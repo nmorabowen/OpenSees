@@ -77,7 +77,7 @@ class DirectIntegrationAnalysis: public TransientAnalysis
     // command that stands in for eigen (ritzVectors) renumbers only when it moved
     int ladrunoDomainStamp(void) const { return domainStamp; }
 
-    int setNumberer(DOF_Numberer &theNumberer);
+    int setNumberer(DOF_Numberer &theNumberer);    
     int setAlgorithm(EquiSolnAlgo &theAlgorithm);
     int setIntegrator(TransientIntegrator &theIntegrator);
     int setLinearSOE(LinearSOE &theSOE); 

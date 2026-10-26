@@ -26,5 +26,9 @@ pr: "#1027"
   (review of #1027): K_s doubled scores 6e-14 with a 50 % forward error, a
   float32 solve 4.7e-12 with 100 %. The kernel also checks the energy balance
   |xᵀKx − xᵀb| / |xᵀb| < max(1e-4, 10 ε |x|ᵀ|K||x| / xᵀKx), which is not
-  diluted (0.5, 1.8, 1.0 for the bad cases). Any solve check under Penalty
-  needs a measure that the α rows cannot swamp.
+  diluted (0.5, 1.8, 1.0 for the bad cases on the k = 500 test fixture).
+  That separation holds for that fixture only: the round-off floor scales as
+  α/k, so with soft springs (k = 5, α = 1e14) the tolerance reaches ≈ 3.9
+  and a K_s-doubled solve passes. Any solve check under Penalty needs a
+  measure that the α rows cannot swamp, and even this one goes blind once
+  α/k approaches 1/ε.

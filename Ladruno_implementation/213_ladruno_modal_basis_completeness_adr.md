@@ -338,8 +338,12 @@ balance of each solve,
 
 exact for any exact solve (under Lagrange the multiplier terms cancel because
 Cu = 0) and floored by the same round-off scale as `residualModes`' Rayleigh
-quotient check. It separates the four cases (good: ≤ 1e-4; doubled K_s 0.5,
-float32 1.8, Diagonal 1.0). `system Diagonal` is refused by both commands
+quotient check. On the k = 500 test fixture it separates the four cases
+(good: ≤ 1e-4; doubled K_s 0.5, float32 1.8, Diagonal 1.0). That separation
+is not general: the round-off floor grows as α/k, so with soft springs
+(k = 5, α = 1e14) the tolerance reaches ≈ 3.9 and a K_s-doubled solve passes.
+The check catches gross failures on stiff-enough models, not every wrong
+solve under Penalty. `system Diagonal` is refused by both commands
 (tested; the energy check fires first); the diluted cases need a solver that
 returns a wrong x on demand, so the two measures are pinned in numpy on the
 tied-floor matrices.
