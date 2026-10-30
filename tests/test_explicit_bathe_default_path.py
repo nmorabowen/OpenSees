@@ -1,18 +1,24 @@
-"""ExplicitBathe: Python registration and bit-identity of the default path.
+"""ExplicitBathe: Python registration and the default path.
 
 The reference values below were produced by the unmodified ExplicitBathe of
 the base branch through the classic Tcl interpreter (OpenSees.exe), on the
 same model: a two-DOF zeroLength chain (k = 100, masses 1.0 and 0.5), a
 linear-in-time load of 1.0 on the free end, an initial velocity of 0.5 on the
 free end, rayleigh 0.1 0 0 0, system Diagonal, algorithm Linear,
-`integrator ExplicitBathe 0.54`, dt = 0.01, values printed with %.17g after
-steps 1, 10, 100 and 500.
+`integrator ExplicitBathe 0.54`, dt = 0.01, after steps 1, 10, 100 and 500.
+The classic Tcl nodeDisp/nodeVel/nodeAccel return the value printed with 20
+decimals ("%35.20f"), so a reference is the double rounded to 1e-20, not the
+double itself: values near 1e-6 lose their last bits.
 
-Checks that the integrator is available from Python and that the default
-path reproduces those values exactly (float equality), with and without the
-critical time step estimate enabled
-(row-sum and HRZ lumping).
+Checks:
+  * the integrator is available from Python;
+  * the default path matches the references to the precision they carry,
+    |x - x_ref| <= 1e-20 + 2 ulp(x_ref);
+  * enabling the critical time step estimate (row-sum and HRZ lumping) does
+    not change the trajectory:
+    the 500-step histories are equal as floats to the default run.
 """
+import math
 
 import pytest
 
@@ -37,6 +43,12 @@ REFERENCE = {
           0.15340941713605091, 0.12126149998048337,
           -2.9663979572977408, 2.6639815916116447),
 }
+
+DEFAULT = ("ExplicitBathe", 0.54)
+VARIANTS = [
+    ("ExplicitBathe", 0.54, 1),
+    ("ExplicitBathe", 0.54, 1, "-lump", "hrz"),
+]
 
 
 def _run(integrator_args):
@@ -63,22 +75,24 @@ def _run(integrator_args):
     ops.algorithm("Linear")
     ops.integrator(*integrator_args)
     ops.analysis("Transient")
-    out = {}
+    history = []
     for i in range(1, 501):
         assert ops.analyze(1, 0.01) == 0, "step %d failed" % i
-        if i in REFERENCE:
-            out[i] = (ops.nodeDisp(2, 1), ops.nodeDisp(3, 1),
-                      ops.nodeVel(2, 1), ops.nodeVel(3, 1),
-                      ops.nodeAccel(2, 1), ops.nodeAccel(3, 1))
-    return out
+        history.append((ops.nodeDisp(2, 1), ops.nodeDisp(3, 1),
+                        ops.nodeVel(2, 1), ops.nodeVel(3, 1),
+                        ops.nodeAccel(2, 1), ops.nodeAccel(3, 1)))
+    return history
 
 
-@pytest.mark.parametrize("integrator_args", [
-    ("ExplicitBathe", 0.54),
-    ("ExplicitBathe", 0.54, 1),
-    ("ExplicitBathe", 0.54, 1, "-lump", "hrz"),
-], ids=["default", "critical-time-step", "critical-time-step-hrz"])
-def test_default_path_matches_reference(integrator_args):
-    out = _run(integrator_args)
+def test_default_path_matches_reference():
+    history = _run(DEFAULT)
     for step, ref in REFERENCE.items():
-        assert out[step] == ref, "step %d: %r != %r" % (step, out[step], ref)
+        for got, exp in zip(history[step - 1], ref):
+            assert abs(got - exp) <= 1.0e-20 + 2.0 * math.ulp(exp), (
+                "step %d: %r != %r" % (step, got, exp))
+
+
+@pytest.mark.parametrize("integrator_args", VARIANTS,
+                         ids=[" ".join(str(a) for a in v[2:]) for v in VARIANTS])
+def test_options_do_not_change_the_trajectory(integrator_args):
+    assert _run(integrator_args) == _run(DEFAULT)
