@@ -10,7 +10,8 @@ steps 1, 10, 100 and 500.
 
 Checks that the integrator is available from Python and that the default
 path reproduces those values exactly (float equality), with and without the
-critical time step estimate enabled.
+critical time step estimate enabled
+(row-sum and HRZ lumping).
 """
 
 import pytest
@@ -75,7 +76,8 @@ def _run(integrator_args):
 @pytest.mark.parametrize("integrator_args", [
     ("ExplicitBathe", 0.54),
     ("ExplicitBathe", 0.54, 1),
-], ids=["default", "critical-time-step"])
+    ("ExplicitBathe", 0.54, 1, "-lump", "hrz"),
+], ids=["default", "critical-time-step", "critical-time-step-hrz"])
 def test_default_path_matches_reference(integrator_args):
     out = _run(integrator_args)
     for step, ref in REFERENCE.items():
