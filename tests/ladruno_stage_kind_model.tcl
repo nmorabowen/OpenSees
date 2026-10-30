@@ -182,7 +182,7 @@ switch -- $case {
         # move), fires the domainChange barrier, binds rayleigh, drives a
         # UniformExcitation and runs Transient.
         gravity; static_chain; analyze 4
-        set lambda [eigen 1]
+        set lambda [eigen -fullGenLapack 1]
         loadConst -time 0.0
         wipeAnalysis
         node 3 1.0 3.0
