@@ -15,6 +15,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+h5py = pytest.importorskip("h5py")  # the reader needs h5py
 import ladruno_basis as lb
 import ladruno_format as lf
 import ladruno_synthetic

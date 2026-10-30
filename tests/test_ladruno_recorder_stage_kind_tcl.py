@@ -21,6 +21,7 @@ import pytest
 
 h5py = pytest.importorskip("h5py")
 
+h5py = pytest.importorskip("h5py")  # the reader needs h5py
 import ladruno_format as lf  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -28,6 +28,7 @@ except ModuleNotFoundError:
 
 h5py = pytest.importorskip("h5py")
 
+h5py = pytest.importorskip("h5py")  # the reader needs h5py
 from ladruno_monitor_reader import MonitorReader  # noqa: E402
 
 os.environ.setdefault("HDF5_USE_FILE_LOCKING", "FALSE")

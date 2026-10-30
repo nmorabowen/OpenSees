@@ -44,6 +44,7 @@ except ModuleNotFoundError:
 
 h5py = pytest.importorskip("h5py")
 
+h5py = pytest.importorskip("h5py")  # the reader needs h5py
 import ladruno_basis  # noqa: E402
 import ladruno_format as lf  # noqa: E402
 
