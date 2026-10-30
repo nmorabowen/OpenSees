@@ -41,5 +41,5 @@ def test_without_transient_integrator_fails():
     _sdof()
     ops.integrator("LoadControl", 1.0)
     ops.analysis("Static")
-    with pytest.raises(Exception):
+    with pytest.raises(ops.OpenSeesError):
         ops.criticalTimeStep()

@@ -158,7 +158,16 @@ def test_tie_does_not_change_stability_limit():
     assert not math.isfinite(b_unstable)
 
 
+def _require_handler():
+    # the refusal must come from the handler, not from a build that lacks it
+    ops.wipe()
+    ops.model("basic", "-ndm", 1, "-ndf", 1)
+    ops.constraints("LadrunoProjection")
+    ops.wipe()
+
+
 def _runs_ok(build):
+    _require_handler()
     try:
         build()
         return ops.analyze(1, 1e-4) == 0

@@ -236,7 +236,16 @@ def test_energy_conserved():
     assert np.max(np.abs(energies - E0)) / E0 < 1e-3
 
 
+def _require_handler():
+    # the refusal must come from the handler, not from a build that lacks it
+    ops.wipe()
+    ops.model("basic", "-ndm", 1, "-ndf", 1)
+    ops.constraints("LadrunoProjection")
+    ops.wipe()
+
+
 def _runs_ok(build):
+    _require_handler()
     try:
         build()
         return ops.analyze(1, 1e-3) == 0
