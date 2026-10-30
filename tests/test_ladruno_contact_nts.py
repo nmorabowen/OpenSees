@@ -23,9 +23,11 @@ relative to the closed form):
 - -geomtan: identical result and iteration count on a flat facet, strictly
   fewer Newton iterations to the same root (1e-8) on a warped facet, identical
   result on ProfileSPD and FullGeneral.
-- Rigid sphere on an elastic block: contact radius sqrt(2*R*delta) to 15
-  percent, centre-peaked pressure, monotone load and radius with depth, radius
-  ratio sqrt(2) to 0.30.
+- Rigid sphere (faceted master) pressed into an elastic stdBrick block whose
+  top nodes are the slaves: contact radius equal to the Hertz value
+  sqrt(R*delta) to 15 percent, centre-peaked pressure, load and radius
+  growing with depth, radius ratio sqrt(2) to 0.30 and load ratio
+  (delta2/delta1)^1.5 to 15 percent for a doubled depth.
 - ladrunoContactForce returns the slave normal force (1e-6) while in contact
   and exactly 0.0 after the pair releases.
 - Contact far from the origin (5e4 and 1e6) holds the slave and gives the
@@ -704,11 +706,13 @@ def test_contact_force_is_zero_after_rebound():
     assert ops.ladrunoContactForce(1) == 0.0
 
 
-def _hertz_indent(nx=16, nz=6, W=3.0, H=1.5, R=20.0, delta=0.004, E=1000.0,
-                  nu=0.3, kn=1.0e4, ns=25, geom=False, span=None):
-    """Rigid sphere (slave nodes fixed on the lowered sphere surface) on an
-    elastic block meshed with stdBrick (master, flat top). Returns
-    (rc, sorted [(r, pressure, force)] of the loaded slaves)."""
+def _hertz_indent(nx=24, nz=8, W=2.0, H=1.0, R=20.0, delta=0.004, E=1000.0,
+                  nu=0.3, kn=1.0e4, nm=41, geom=False, span=None):
+    """Rigid sphere pressed into an elastic stdBrick block. The indenter is the
+    master: fixed quad facets on the sphere surface, lowered by delta. The
+    slaves are the top nodes of the block, so ladrunoContactForce gives the
+    nodal contact force of the deformable body. Returns
+    (rc, sorted [(r, pressure, force)] of the slaves in contact)."""
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     dx, dz = W / nx, H / nz
@@ -735,53 +739,62 @@ def _hertz_indent(nx=16, nz=6, W=3.0, H=1.5, R=20.0, delta=0.004, E=1000.0,
                             nid[(i, j, k + 1)], nid[(i + 1, j, k + 1)],
                             nid[(i + 1, j + 1, k + 1)], nid[(i, j + 1, k + 1)], 1)
                 eid += 1
-    mt = []
-    for j in range(nx):
-        for i in range(nx):
-            mt += [nid[(i, j, nz)], nid[(i + 1, j, nz)],
-                   nid[(i + 1, j + 1, nz)], nid[(i, j + 1, nz)]]
-    ops.contactSurface(10, "-master", 4, *mt)
     if span is None:
-        span = 1.6 * math.sqrt(2 * R * delta)
-    sdx = 2 * span / (ns - 1)
-    slaves, coord = [], {}
-    sid = 500000
-    for jj in range(ns):
-        for ii in range(ns):
+        span = 2.0 * math.sqrt(R * delta)
+    sdx = 2 * span / (nm - 1)
+    mid = {}
+    m = 400000
+    for jj in range(nm):
+        for ii in range(nm):
             x, y = -span + ii * sdx, -span + jj * sdx
-            r = math.hypot(x, y)
-            if r > span:
-                continue
-            ops.node(sid, x, y, (R - math.sqrt(R * R - r * r)) - delta)
-            ops.fix(sid, 1, 1, 1)
-            slaves.append(sid)
-            coord[sid] = (r, sdx * sdx)
-            sid += 1
+            ops.node(m, x, y, (R - math.sqrt(R * R - x * x - y * y)) - delta)
+            ops.fix(m, 1, 1, 1)
+            mid[(ii, jj)] = m
+            m += 1
+    mt = []
+    for jj in range(nm - 1):
+        for ii in range(nm - 1):
+            mt += [mid[(ii, jj)], mid[(ii + 1, jj)],
+                   mid[(ii + 1, jj + 1)], mid[(ii, jj + 1)]]
+    ops.contactSurface(10, "-master", 4, *mt)
+    slaves, coord = [], {}
+    for j in range(nx + 1):
+        for i in range(nx + 1):
+            x, y = -W / 2 + i * dx, -W / 2 + j * dx
+            if abs(x) < span and abs(y) < span:
+                s = nid[(i, j, nz)]
+                slaves.append(s)
+                coord[s] = math.hypot(x, y)
     ops.contactSurface(20, "-slave", *slaves)
-    args = [1, 10, 20, kn, 0.0, 0.0, "-outward", 0.0, 0.0, 1.0]
+    args = [1, 10, 20, kn, 0.0, 0.0, "-outward", 0.0, 0.0, -1.0]
     if geom:
         args.append("-geomtan")
     ops.contact(*args)
-    _static(tol=1e-8, iters=60, system="ProfileSPD")
+    ops.constraints("LadrunoContact")
+    ops.numberer("RCM")
+    ops.system("ProfileSPD")
+    ops.integrator("LoadControl", 1.0)
+    ops.test("NormDispIncr", 1e-10, 60, 0)
+    ops.algorithm("Newton")
+    ops.analysis("Static")
     rc = ops.analyze(1)
     data = []
     for s in slaves:
-        r, area = coord[s]
         f = ops.ladrunoContactForce(s)
-        if f > 1e-9:
-            data.append((r, f / area, f))
+        if f > 0.0:
+            data.append((coord[s], f / (dx * dx), f))
     data.sort()
     return rc, data
 
 
 def test_hertz_contact_radius():
     R, delta = 20.0, 0.004
-    a_geo = math.sqrt(2 * R * delta)
+    a_hertz = math.sqrt(R * delta)
     rc, data = _hertz_indent(R=R, delta=delta)
     assert rc == 0
     assert len(data) > 30, len(data)
     a_fe = max(r for r, _, _ in data)
-    assert abs(a_fe - a_geo) / a_geo < 0.15, (a_fe, a_geo)
+    assert abs(a_fe - a_hertz) / a_hertz < 0.15, (a_fe, a_hertz)
 
 
 def test_hertz_geomtan_same_patch():
@@ -807,14 +820,16 @@ def test_hertz_pressure_peaks_at_centre():
 
 def test_hertz_load_and_radius_grow_with_depth():
     R, d1v, d2v = 20.0, 0.003, 0.006
-    span = 1.6 * math.sqrt(2 * R * d2v)
-    rc1, d1 = _hertz_indent(R=R, delta=d1v, ns=33, span=span)
-    rc2, d2 = _hertz_indent(R=R, delta=d2v, ns=33, span=span)
+    span = 2.0 * math.sqrt(R * d2v)
+    rc1, d1 = _hertz_indent(R=R, delta=d1v, span=span)
+    rc2, d2 = _hertz_indent(R=R, delta=d2v, span=span)
     assert rc1 == 0 and rc2 == 0
     load1, load2 = sum(f for _, _, f in d1), sum(f for _, _, f in d2)
     a1, a2 = max(r for r, _, _ in d1), max(r for r, _, _ in d2)
     assert load2 > load1 and a2 > a1
     assert abs(a2 / a1 - math.sqrt(d2v / d1v)) < 0.30, a2 / a1
+    # Hertz: P grows as delta^1.5
+    assert abs(load2 / load1 - (d2v / d1v) ** 1.5) / (d2v / d1v) ** 1.5 < 0.15, load2 / load1
 
 
 # ================================================ far-from-origin facets
