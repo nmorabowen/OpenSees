@@ -3233,11 +3233,6 @@ static PyObject *Py_ops_NDTest(PyObject *self, PyObject *args) {
         return NULL;
     }
 
-    addCommand("contactSurface", &Py_ops_contactSurface);
-    addCommand("contact", &Py_ops_contact);
-    addCommand("contactPlane", &Py_ops_contactPlane);
-    addCommand("ladrunoContactInfo", &Py_ops_ladrunoContactInfo);
-    addCommand("ladrunoContactForce", &Py_ops_ladrunoContactForce);
     return wrapper->getResults();
 }
 
@@ -3286,6 +3281,11 @@ PythonWrapper::addOpenSeesCommands()
     addCommand("eigen", &Py_ops_eigen);
     addCommand("modalProperties", &Py_ops_modalProperties);
     addCommand("responseSpectrumAnalysis", &Py_ops_responseSpectrumAnalysis);
+    addCommand("contactSurface", &Py_ops_contactSurface);
+    addCommand("contact", &Py_ops_contact);
+    addCommand("contactPlane", &Py_ops_contactPlane);
+    addCommand("ladrunoContactInfo", &Py_ops_ladrunoContactInfo);
+    addCommand("ladrunoContactForce", &Py_ops_ladrunoContactForce);
     addCommand("complexEigen", &Py_ops_complexEigen);
     addCommand("modalResponseHistory", &Py_ops_modalResponseHistory);
     addCommand("frequencyResponse", &Py_ops_frequencyResponse);
