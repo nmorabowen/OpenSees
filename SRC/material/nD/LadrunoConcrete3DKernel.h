@@ -2121,7 +2121,9 @@ inline int returnMapTensor(const Params& mp, const double sig_n[6], const double
                 f *= (grow < 2.0) ? (grow > 1.0 ? grow : 1.0) : 2.0;
                 if (f > 1.0) f = 1.0;
             } else if (st == 0) {
-                f *= 0.9 * probeDk / dkap;                 // predicted shrink (dkap > dk > 0)
+                // predicted shrink (dkap > dk > 0); LADRUNO_C3D_PARTB_BISECT=1 halves instead (the I0b harness variant)
+                static const bool bisect = [] { const char* s = std::getenv("LADRUNO_C3D_PARTB_BISECT"); return s && *s && *s != '0'; }();
+                f *= bisect ? 0.5 : 0.9 * probeDk / dkap;
                 probePartBPredicts()++;
             } else {
                 f *= 0.5; probePartBBackstops()++;
