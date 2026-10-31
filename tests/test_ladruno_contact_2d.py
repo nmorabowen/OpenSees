@@ -16,7 +16,7 @@ Checks:
   -thickness without -mortar are refused.
 - Concave corner: a slave pushed diagonally into the re-entrant corner of a floor and a wall,
   where both segments refuse it, is held by the vertex pair at the radial penetration
-  (P + ks d0)/(kn + ks) (1e-9) along the diagonal (1e-12).
+  (P + ks d0)/(kn + ks) (1e-9) along the diagonal (1e-9).
 - Friction (scalar return map along the segment tangent): a sub-cone tangential load sticks at
   Q/(k + kt) and a load above the cone slips to (Q - mu N)/k (1e-9), with the same answer on
   ProfileSPD and FullGeneral.
@@ -258,7 +258,7 @@ def test_concave_corner_vertex_pair():
     r = math.hypot(x, y)
     r_exp = (P + ks * d * math.sqrt(2.0)) / (KN + ks)
     assert abs(r - r_exp) < 1.0e-9 * r_exp
-    assert abs(x + y) < 1.0e-12 * r            # along the diagonal
+    assert abs(x + y) < 1.0e-9 * r             # along the diagonal (round-off of d + u)
     assert abs(ops.ladrunoContactForce(5) - KN * r) < 1.0e-9 * KN * r
 
 

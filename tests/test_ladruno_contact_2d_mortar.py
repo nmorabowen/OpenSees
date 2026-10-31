@@ -11,9 +11,10 @@ Checks:
   settles at the uniform penetration P/(epsN L) (1e-8): the mortar lane passes the patch test.
 - Augmentation: the held-load loop (ladrunoBeginAugment, analyze at a zero load increment,
   ladrunoEndAugment) drives ladrunoMortarPenetration below 1e-9 for epsN = 1e4 and 1e6.
-- Mesh tie: loads (Qx, Qy) on a tied slave segment give the displacements Q/(epsTie L) in both
+- Mesh tie (on a master longer than the slave, so the overlap stays the whole slave): loads
+  (Qx, Qy) on a tied slave segment give the displacements Q/(epsTie L) in both
   directions (1e-10).
-- Friction: with springs k in x on both slave nodes, a load above the cone slips to
+- Friction (same longer master): with springs k in x on both slave nodes, a load above the cone slips to
   (Q - mu P)/(2 k) (1e-9) and a load below it sticks at a small slip.
 
 Every test fails on the base with an unknown command.
@@ -59,11 +60,12 @@ def _static(system="FullGeneral"):
     ops.analysis("Static")
 
 
-def _pair(extra=(), fix_x=True, loads=(0.0, -P / 2.0)):
-    """Master 1-2 on y = 0 (fixed), slave segment 5-6 seeded below it."""
+def _pair(extra=(), fix_x=True, loads=(0.0, -P / 2.0), master_half=1.0):
+    """Master 1-2 on y = 0 (fixed, from -master_half to master_half), slave segment 5-6
+    (from -1 to 1) seeded below it."""
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
-    for t, x in ((1, -1.0), (2, 1.0)):
+    for t, x in ((1, -master_half), (2, master_half)):
         ops.node(t, x, 0.0)
         ops.fix(t, 1, 1)
     for t, x in ((5, -1.0), (6, 1.0)):
@@ -139,7 +141,9 @@ def test_augmentation_drives_the_penetration_to_zero(epsN):
 
 def test_tie_binds_both_components():
     qx, qy = 3.0, -5.0
-    _pair(extra=("-tie",), fix_x=False, loads=(qx / 2.0, qy / 2.0))
+    # a longer master keeps the displaced slave fully covered, so the overlap
+    # (and with it D) does not change with the tangential displacement
+    _pair(extra=("-tie",), fix_x=False, loads=(qx / 2.0, qy / 2.0), master_half=2.0)
     assert ops.analyze(1) == 0
     for t in (5, 6):
         assert abs(ops.nodeDisp(t, 1) - qx / (EPS * L)) < 1.0e-10 * abs(qx / (EPS * L))
@@ -154,7 +158,7 @@ K_X = 50.0
 def _friction(Q):
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
-    for t, x in ((1, -1.0), (2, 1.0)):
+    for t, x in ((1, -2.0), (2, 2.0)):          # covers the slave after it slides
         ops.node(t, x, 0.0)
         ops.fix(t, 1, 1)
     ops.uniaxialMaterial("Elastic", 1, K_X)
