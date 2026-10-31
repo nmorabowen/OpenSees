@@ -41,6 +41,8 @@
 #include <OPS_Globals.h>
 #include <string.h>
 #include <math.h>
+#include <stdio.h>                    // PROBE recdump (apeGmsh #2621) record file
+#include <stdlib.h>                   // PROBE recdump getenv / atexit
 #include <elementAPI.h>
 
 using Ladruno::Concrete3D::Params;
@@ -507,6 +509,132 @@ static inline int concrete3DTrialCode(bool failed)
   return failed ? LADRUNO_MATERIAL_REFUSED : 0;
 }
 
+// ---------------------------------------------------------------------------
+// PROBE recdump (apeGmsh #2621 diagnosis; branch probe/2621-recdump only; NOT for merge).
+// LADRUNO_C3D_DIAG=<file>        : append text records. Three kinds, one header line `K kind=...` each,
+//                                  then the SAME state block (every committed variable the kernel reads,
+//                                  every material parameter in effect, the trial strain, the outcome):
+//     F  a FINAL return-map failure of one integrate() call (any pass of the sigma_22 loop, or the direct
+//        path), with the kernel's floor-piece description (class, piece index/size, start state);
+//     C  a SAMPLED converged integrate() call (every LADRUNO_C3D_DIAG_SAMPLE-th; every
+//        LADRUNO_C3D_DIAG_SUBSAMPLE-th of the sub-incremented ones), with the kernel's 6x6 tangent;
+//     R  a REFUSED setTrialStrain (rule B), with the sigma_22 loop's per-pass trace.
+//   A counters line `S ...` goes out every 4096 calls and at exit (wrapper + kernel counters).
+// With the env var unset nothing is read or written and the material is byte-identical to d14fb6958.
+// ---------------------------------------------------------------------------
+namespace {
+struct C3DDiag {
+  bool checked = false;
+  FILE* f = 0;
+  unsigned long long sampleN = 0, subSampleN = 0;
+  unsigned long long calls = 0, integ = 0, integFail = 0, integSub = 0, nConv = 0, nSubConv = 0;
+  unsigned long long psCalls = 0, psPasses = 0, direct = 0;
+  unsigned long long refusals = 0, refLast = 0, refS22 = 0, refBoth = 0, refPivot = 0;
+  unsigned long long recF = 0, recC = 0, recR = 0, seq = 0;
+  // per-pass trace of the current sigma_22 loop (R records)
+  double trEps22[30], trS22[30], trD22[30]; int trStatus[30], trSub[30];
+  void init();
+};
+static C3DDiag c3dDiag;
+static void c3dDiagAtExit();
+void C3DDiag::init() {
+  if (checked) return;
+  checked = true;
+  const char* p = getenv("LADRUNO_C3D_DIAG");
+  if (p && *p) {
+    f = fopen(p, "a");
+    const char* s = getenv("LADRUNO_C3D_DIAG_SAMPLE");    sampleN = (s && *s) ? strtoull(s, 0, 10) : 0;
+    const char* u = getenv("LADRUNO_C3D_DIAG_SUBSAMPLE"); subSampleN = (u && *u) ? strtoull(u, 0, 10) : 0;
+    if (f) atexit(c3dDiagAtExit);
+  }
+}
+static void c3dDiagAtExit() {
+  if (!c3dDiag.f) return;
+  const unsigned long long* k = Ladruno::Concrete3D::diagCnt();
+  fprintf(c3dDiag.f, "S kind=exit calls=%llu integ=%llu integFail=%llu integSub=%llu direct=%llu psCalls=%llu psPasses=%llu "
+          "refusals=%llu refLast=%llu refS22=%llu refBoth=%llu refPivot=%llu recF=%llu recC=%llu recR=%llu "
+          "k_rmt=%llu k_rmtSub=%llu k_pieces=%llu k_backstop=%llu k_floorA=%llu k_floorB=%llu k_floorC=%llu k_rmtTan=%llu "
+          "k_floorCTan=%llu k_dtan=%llu k_rmap=%llu k_floorCMain=%llu k_subOkMain=%llu\n",
+          c3dDiag.calls, c3dDiag.integ, c3dDiag.integFail, c3dDiag.integSub, c3dDiag.direct, c3dDiag.psCalls, c3dDiag.psPasses,
+          c3dDiag.refusals, c3dDiag.refLast, c3dDiag.refS22, c3dDiag.refBoth, c3dDiag.refPivot, c3dDiag.recF, c3dDiag.recC, c3dDiag.recR,
+          k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], k[8], k[9], k[10], k[11], k[12]);
+  fflush(c3dDiag.f);
+  fclose(c3dDiag.f);
+  c3dDiag.f = 0;
+}
+}
+
+void LadrunoConcrete3D::diagCounters(const char* kind)
+{
+  if (!c3dDiag.f) return;
+  const unsigned long long* k = Ladruno::Concrete3D::diagCnt();
+  fprintf(c3dDiag.f, "S kind=%s calls=%llu integ=%llu integFail=%llu integSub=%llu direct=%llu psCalls=%llu psPasses=%llu "
+          "refusals=%llu refLast=%llu refS22=%llu refBoth=%llu refPivot=%llu recF=%llu recC=%llu recR=%llu "
+          "k_rmt=%llu k_rmtSub=%llu k_pieces=%llu k_backstop=%llu k_floorA=%llu k_floorB=%llu k_floorC=%llu k_rmtTan=%llu "
+          "k_floorCTan=%llu k_dtan=%llu k_rmap=%llu k_floorCMain=%llu k_subOkMain=%llu\n",
+          kind, c3dDiag.calls, c3dDiag.integ, c3dDiag.integFail, c3dDiag.integSub, c3dDiag.direct, c3dDiag.psCalls, c3dDiag.psPasses,
+          c3dDiag.refusals, c3dDiag.refLast, c3dDiag.refS22, c3dDiag.refBoth, c3dDiag.refPivot, c3dDiag.recF, c3dDiag.recC, c3dDiag.recR,
+          k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], k[8], k[9], k[10], k[11], k[12]);
+  fflush(c3dDiag.f);
+}
+
+// One record: header + the full committed state + the parameters in effect + this pass's trial strain
+// + the outcome of the LAST integrate() (its trial buffers). `pass` = the sigma_22 loop pass index of
+// the integrate() the record describes (-1 on the direct path); `it` = passes run so far (R records).
+void LadrunoConcrete3D::diagRecord(char kind, int pass, int eleTag, double eps22Start, int it)
+{
+  if (!c3dDiag.f) return;
+  FILE* o = c3dDiag.f;
+  const Ladruno::Concrete3D::DiagMap& m = Ladruno::Concrete3D::diagMain();
+  double lch = lchFixed;
+  if (autoReg && ops_TheActiveElement != 0) {
+    double l = ops_TheActiveElement->getCharacteristicLength();
+    if (l > 0.0) lch = l;
+  }
+  const double epsFc = this->compressiveEpsFc(lch);
+  c3dDiag.seq++;
+  fprintf(o, "K kind=%c seq=%llu tag=%d ele=%d dim=%d pass=%d status=%d subInfo=%d cls=%d calls=%llu integ=%llu\n",
+          kind, c3dDiag.seq, this->getTag(), eleTag, dim, pass, lastStatus,
+          (lastStatus == 0 && m.cls == 1) ? m.pieces : (lastStatus == 0 ? 0 : -1), m.cls, c3dDiag.calls, c3dDiag.integ);
+  fprintf(o, "P E=%.17g nu=%.17g rho=%.17g fc=%.17g ft=%.17g e=%.17g m0=%.17g Gf=%.17g Gc=%.17g Df=%.17g As=%.17g qh0=%.17g Hp=%.17g "
+          "Ah=%.17g Bh=%.17g Ch=%.17g Dh=%.17g ctTemper=%d tcTemper=%d tensionLaw=%d epsFc=%.17g flowPotential=%d maxSubIncr=%d "
+          "compDrive=%d eta=%.17g implex=%d implexRmax=%.17g lch=%.17g lch_ref=%.17g ftol=%.17g dt=%.17g\n",
+          E, nu, rho, fc, ft, ecc, m0, Gf, Gc, Df, As, qh0, Hp, Ah, Bh, Ch, Dh, ctTemper, tcTemper, tensionLaw, epsFc,
+          flowPotential, (flowPotential == 1) ? 10 : 0, compDrive, eta, implex ? 1 : 0, 2.0, lch, lch,
+          Ladruno::Concrete3D::F_TOL_HONEST, ops_Dt);
+  fprintf(o, "E"); for (int i = 0; i < 6; i++) fprintf(o, " %.17g", eps_n[i]);
+  fprintf(o, "\nS"); for (int i = 0; i < 6; i++) fprintf(o, " %.17g", sig_n[i]);
+  fprintf(o, "\nX"); for (int i = 0; i < 6; i++) fprintf(o, " %.17g", sigEff_n[i]);
+  fprintf(o, "\nH %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n",
+          kp_n, etmax_n, kdt1_n, kdt2_n, kdc_n, kdc1_n, kdc2_n, sigtmax_n, sigcmax_n, eqc_n, etp_n);
+  fprintf(o, "I %.17g %.17g %.17g %.17g %.17g", wt_n, wc_n, dwt_n, dwc_n, dtn_n);
+  for (int i = 0; i < 6; i++) fprintf(o, " %.17g", depl_n[i]);
+  fprintf(o, "\nC %.17g %.17g\n", cEps22, eps22Start);
+  fprintf(o, "T"); for (int i = 0; i < 6; i++) fprintf(o, " %.17g", strain6[i]);
+  fprintf(o, "\nO %d %d %.17g %.17g %.17g", lastStatus, (lastStatus == 0 && m.cls == 1) ? m.pieces : (lastStatus == 0 ? 0 : -1),
+          kp_t, omegaT, omegaC);
+  for (int i = 0; i < 6; i++) fprintf(o, " %.17g", stress6[i]);
+  for (int i = 0; i < 6; i++) fprintf(o, " %.17g", sigEff6[i]);
+  fprintf(o, "\n");
+  if (kind == 'C') {
+    fprintf(o, "D");
+    for (int i = 0; i < 6; i++) for (int j = 0; j < 6; j++) fprintf(o, " %.17g", Dtan6[i][j]);
+    fprintf(o, "\n");
+  }
+  if (lastStatus != 0) {
+    fprintf(o, "F %d %d %d %d %.17g %.17g %.17g", m.cls, m.pieces, m.backstops, m.st0, m.f, m.done, m.k);
+    for (int i = 0; i < 6; i++) fprintf(o, " %.17g", m.s[i]);
+    for (int i = 0; i < 6; i++) fprintf(o, " %.17g", m.d[i]);
+    fprintf(o, "\n");
+  }
+  if (kind == 'R') {
+    for (int p = 0; p < it && p < 30; p++)
+      fprintf(o, "Z %d %.17g %.17g %.17g %d %d\n", p, c3dDiag.trEps22[p], c3dDiag.trS22[p], c3dDiag.trD22[p],
+              c3dDiag.trStatus[p], c3dDiag.trSub[p]);
+  }
+  fflush(o);
+}
+
 // ===========================================================================
 //  strain interface (element passes ENGINEERING shear; kernel wants TENSOR shear)
 //
@@ -532,6 +660,16 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
     return concrete3DTrialCode(this->integrate(true) != 0);
   }
 
+  // PROBE recdump: counters + records (no effect on the computation; see the C3DDiag note above)
+  c3dDiag.init();
+  const bool dg = (c3dDiag.f != 0);
+  int diagEle = -1;
+  if (dg) {
+    c3dDiag.calls++;
+    if ((c3dDiag.calls % 4096) == 0) this->diagCounters("S");
+    diagEle = (ops_TheActiveElement != 0) ? ops_TheActiveElement->getTag() : -1;
+  }
+
   double eps22 = strain6[2];
   for (int i = 0; i < 6; i++) strain6[i] = 0.0;
   if (condense) strain6[2] = eps22;
@@ -543,8 +681,21 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
     strain6[full] = val;
   }
 
-  if (!condense)
-    return concrete3DTrialCode(this->integrate(true) != 0);
+  if (!condense) {
+    const bool failed = (this->integrate(true) != 0);
+    if (dg) {
+      c3dDiag.integ++; c3dDiag.direct++;
+      if (failed) { c3dDiag.integFail++; c3dDiag.refusals++; c3dDiag.refLast++; c3dDiag.recF++; this->diagRecord('F', -1, diagEle, eps22, 0); }
+      else {
+        const Ladruno::Concrete3D::DiagMap& m = Ladruno::Concrete3D::diagMain();
+        c3dDiag.nConv++; if (m.cls == 1) { c3dDiag.integSub++; c3dDiag.nSubConv++; }
+        if ((c3dDiag.sampleN && c3dDiag.nConv % c3dDiag.sampleN == 0) ||
+            (c3dDiag.subSampleN && m.cls == 1 && c3dDiag.nSubConv % c3dDiag.subSampleN == 0)) { c3dDiag.recC++; this->diagRecord('C', -1, diagEle, eps22, 0); }
+      }
+    }
+    return concrete3DTrialCode(failed);
+  }
+  if (dg) c3dDiag.psCalls++;
 
   // enforce sigma_22 = 0: Newton on eps_22 (= strain6[2]); dSNPO sec 9.2.3. The
   // CDPM2 tangent can soften/lose definiteness post-peak (snap-back) — guard the
@@ -557,9 +708,24 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
   bool lastFailed = false;
   bool s22Converged = false;
   const int maxIt = 30;
+  bool diagPivot = false;
+  int diagPasses = 0;
   for (int it = 0; it < maxIt; it++) {
     lastFailed = (this->integrate(true) != 0);
     double d22 = Dtan6[2][2];
+    if (dg) {   // PROBE recdump: per-pass trace + F / C records for this integrate()
+      const Ladruno::Concrete3D::DiagMap& m = Ladruno::Concrete3D::diagMain();
+      c3dDiag.integ++; c3dDiag.psPasses++;
+      c3dDiag.trEps22[it] = strain6[2]; c3dDiag.trS22[it] = stress6[2]; c3dDiag.trD22[it] = d22;
+      c3dDiag.trStatus[it] = lastStatus; c3dDiag.trSub[it] = (lastStatus == 0 && m.cls == 1) ? m.pieces : (lastStatus == 0 ? 0 : -1);
+      diagPasses = it + 1;
+      if (lastFailed) { c3dDiag.integFail++; c3dDiag.recF++; this->diagRecord('F', it, diagEle, eps22, it + 1); }
+      else {
+        c3dDiag.nConv++; if (m.cls == 1) { c3dDiag.integSub++; c3dDiag.nSubConv++; }
+        if ((c3dDiag.sampleN && c3dDiag.nConv % c3dDiag.sampleN == 0) ||
+            (c3dDiag.subSampleN && m.cls == 1 && c3dDiag.nSubConv % c3dDiag.subSampleN == 0)) { c3dDiag.recC++; this->diagRecord('C', it, diagEle, eps22, it + 1); }
+      }
+    }
     double smag = 0.0;
     for (int i = 0; i < 6; i++) smag += stress6[i]*stress6[i];
     smag = sqrt(smag);
@@ -568,12 +734,22 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
     if (fabs(d22) < 1.0e-300) {        // a near-zero pivot with sigma_22 != 0: unconverged, refuse
       opserr << "WARNING LadrunoConcrete3D: sigma_22 condensation pivot vanished (tag "
              << this->getTag() << ", |s22|=" << fabs(stress6[2]) << ")\n";
+      diagPivot = true;
       break;
     }
     strain6[2] -= stress6[2] / d22;
     if (it == maxIt - 1)
       opserr << "WARNING LadrunoConcrete3D: sigma_22 condensation did not converge (tag "
              << this->getTag() << ", |s22|=" << fabs(stress6[2]) << ")\n";
+  }
+  if (dg && (lastFailed || !s22Converged)) {   // PROBE recdump: the refusal record (rule B) with the pass trace
+    c3dDiag.refusals++;
+    if (lastFailed && !s22Converged) c3dDiag.refBoth++;
+    else if (lastFailed) c3dDiag.refLast++;
+    else c3dDiag.refS22++;
+    if (diagPivot) c3dDiag.refPivot++;
+    c3dDiag.recR++;
+    this->diagRecord('R', lastFailed ? (s22Converged ? 1 : 2) : (diagPivot ? 3 : 0), diagEle, eps22, diagPasses);
   }
   this->condenseTangent();
   return concrete3DTrialCode(lastFailed || !s22Converged);

@@ -78,9 +78,41 @@
 #define LadrunoConcrete3DKernel_h
 
 #include <cmath>
+#include <cstdlib>   // PROBE recdump (apeGmsh #2621): std::getenv for the diag switch
 
 namespace Ladruno {
 namespace Concrete3D {
+
+// ---------------------------------------------------------------------------
+// PROBE recdump (apeGmsh #2621; branch probe/2621-recdump only, NOT for merge). With the env var
+// LADRUNO_C3D_DIAG set, returnMapTensor keeps counters and a description of its LAST call (the piece
+// schedule and, on a floor exit, the floor piece) that the nDMaterial wrapper copies into its records.
+// Nothing here changes a result: every diag branch only reads state and increments counters, and with
+// the env var unset every branch is skipped (byte-identical behaviour).
+// The sub-increment loop's floor exits are split three ways:
+//   A  completed increment: the remainder 1 - done fell below 2^-maxSubIncr after a converged piece.
+//      On the as-is schedule every piece is a power of two >= 2^-maxSubIncr, so 1 - done is an exact
+//      multiple of the floor and this class is EMPTY by construction; it is counted to prove it, and
+//      when it fires the loop still integrates the remainder (a completed increment never fails).
+//   B  cap floor: a CONVERGED piece (or a cap/shrink rule) drove the piece size below the floor. The
+//      as-is loop shrinks only after a failed piece, so this class is also empty by construction.
+//   C  a real failing piece: the piece of size 2^-maxSubIncr did not converge (the only exit as-is).
+// ---------------------------------------------------------------------------
+struct DiagMap {
+    int pieces = 0;       // pieces integrated by the sub-increment loop (0 = direct return only)
+    int cls = 0;          // 0 direct ok, 1 sub-incremented ok, 2 floor A (completed), 3 floor B (cap), 4 floor C (failing piece), 5 direct failure, no sub-incrementation
+    int st0 = 0;          // the direct return's status
+    int backstops = 0;    // halvings in this call
+    double f = 0.0, done = 0.0, k = 0.0;                  // the floor piece: its fraction, done before it, kappa at its start
+    double s[6] = {0, 0, 0, 0, 0, 0}, d[6] = {0, 0, 0, 0, 0, 0};   // the floor piece's start effective stress and strain increment
+};
+enum DiagCnt { DC_RMT = 0, DC_RMT_SUB, DC_PIECES, DC_BACKSTOP, DC_FLOOR_A, DC_FLOOR_B, DC_FLOOR_C, DC_RMT_TAN,
+               DC_FLOOR_C_TAN, DC_DTAN, DC_RMAP, DC_FLOOR_C_MAIN, DC_SUB_OK_MAIN, DC_N };
+inline bool diagOn() { static const bool v = [] { const char* s = std::getenv("LADRUNO_C3D_DIAG"); return s && *s; }(); return v; }
+inline unsigned long long* diagCnt() { static unsigned long long c[DC_N] = {0}; return c; }
+inline DiagMap& diagLast() { static DiagMap m; return m; }     // the last returnMapTensor call (any caller)
+inline DiagMap& diagMain() { static DiagMap m; return m; }     // the last returnMap step-(1) call (the reported stress)
+inline int& diagTanDepth() { static int d = 0; return d; }     // > 0 while damagedTangent runs its micro-FD maps
 
 // ---------------------------------------------------------------------------
 // Material parameters (POD; the nDMaterial wrapper fills + serializes these)
@@ -2068,7 +2100,14 @@ inline int returnMapTensor(const Params& mp, const double sig_n[6], const double
     // subInfo (diagnostic, optional): 0 = direct return, n >= 2 = sub-incremented in n pieces, -1 = FINAL failure
     const int st0 = returnMapTensor1(mp, sig_n, deps, kp_n, hardening, sig_new, kp_new, Dtan6, doTangent);
     if (subInfo) *subInfo = (st0 == 0) ? 0 : -1;
+    const bool dg = diagOn();   // PROBE recdump: counters + last-call description only; no arithmetic changes
+    if (dg) {
+        diagCnt()[DC_RMT]++;
+        if (diagTanDepth() > 0) diagCnt()[DC_RMT_TAN]++;
+        DiagMap& m = diagLast(); m = DiagMap(); m.st0 = st0; m.cls = (st0 == 0) ? 0 : 5;
+    }
     if (st0 == 0 || mp.maxSubIncr <= 0 || !hardening) return st0;
+    if (dg) diagCnt()[DC_RMT_SUB]++;
     int pieces = 0;
     double s[6], k = kp_n, done = 0.0, frac = 0.5;
     const double floorFrac = std::ldexp(1.0, -mp.maxSubIncr);
@@ -2076,6 +2115,7 @@ inline int returnMapTensor(const Params& mp, const double sig_n[6], const double
     double sn[6], kn, Dt[6][6];
     while (done < 1.0) {
         const double f = (frac < 1.0 - done) ? frac : 1.0 - done;
+        if (dg && f < floorFrac) { diagCnt()[DC_FLOOR_A]++; diagLast().cls = 2; }   // class A: a sub-floor remainder (empty as-is)
         double d[6]; for (int i = 0; i < 6; ++i) d[i] = deps[i] * f;
         const int st = returnMapTensor1(mp, s, d, k, true, sn, kn, Dt, doTangent && (done + f >= 1.0));
         if (st == 0) {
@@ -2084,13 +2124,23 @@ inline int returnMapTensor(const Params& mp, const double sig_n[6], const double
             frac = (2.0 * frac < 1.0) ? 2.0 * frac : 1.0;
         } else {
             frac *= 0.5;
-            if (frac < floorFrac) return st0;          // honest failure: keep the direct-return fallback
+            if (dg) { diagCnt()[DC_BACKSTOP]++; diagLast().backstops++; }
+            if (frac < floorFrac) {                    // honest failure: keep the direct-return fallback
+                if (dg) {                              // class C: the piece at the floor did not converge
+                    DiagMap& m = diagLast(); m.pieces = pieces; m.cls = 4; m.f = f; m.done = done; m.k = k;
+                    for (int i = 0; i < 6; ++i) { m.s[i] = s[i]; m.d[i] = d[i]; }
+                    diagCnt()[DC_FLOOR_C]++;
+                    if (diagTanDepth() > 0) diagCnt()[DC_FLOOR_C_TAN]++;
+                }
+                return st0;
+            }
         }
     }
     for (int i = 0; i < 6; ++i) sig_new[i] = s[i];
     kp_new = k;
     if (doTangent) for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Dtan6[i][j] = Dt[i][j];
     if (subInfo) *subInfo = pieces;
+    if (dg) { DiagMap& m = diagLast(); m.pieces = pieces; if (m.cls != 2) m.cls = 1; diagCnt()[DC_PIECES] += pieces; }
     return 0;
 }
 
@@ -2165,6 +2215,12 @@ inline int returnMap(const Params& mp, const double strain[6], const State& in, 
     double sig_eff[6], kp_new;
     int status = returnMapTensor(mp, in.sigEff, deps, in.kp, hardening, sig_eff, kp_new, Dtan6, doTangent,
                                  &out.subInfo);
+    if (diagOn()) {   // PROBE recdump: snapshot the reported map before damagedTangent's micro-FD maps overwrite diagLast
+        diagCnt()[DC_RMAP]++;
+        diagMain() = diagLast();
+        if (diagMain().cls == 4) diagCnt()[DC_FLOOR_C_MAIN]++;
+        if (diagMain().cls == 1) diagCnt()[DC_SUB_OK_MAIN]++;
+    }
     // (1b) Duvaut-Lions viscoplastic relaxation at the PLASTIC level (ADR §4.4; oracle PR #316). Relax the
     //   inviscid effective return + kp toward the elastic trial by beta = dt/(eta+dt) (Simo-Hughes closed
     //   form). beta < 1 only with a positive viscosity AND a positive dt; eta==0 OR dt<=0 => beta=1 =>
@@ -2208,7 +2264,9 @@ inline int returnMap(const Params& mp, const double strain[6], const State& in, 
         if (doTangent && status == 0) {
             double Ceff[6][6];
             for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Ceff[i][j] = Dtan6[i][j];
+            if (diagOn()) { diagCnt()[DC_DTAN]++; diagTanDepth()++; }   // PROBE recdump: mark the micro-FD maps
             damagedTangent(mp, in, sig_eff, strain, kp_new, Ceff, Dtan6);
+            if (diagOn()) diagTanDepth()--;
         }
         return status;
     }

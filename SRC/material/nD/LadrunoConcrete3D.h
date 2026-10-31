@@ -207,6 +207,10 @@ class LadrunoConcrete3D : public NDMaterial {
   void setupDim(void);             // fill ncomp/vmap/condense + size the return buffers
   void condenseTangent(void);      // static condensation of the 33 dof (sigma_22 = 0)
 
+  // PROBE recdump (apeGmsh #2621; branch probe/2621-recdump only, not for merge): record writers
+  void diagRecord(char kind, int pass, int eleTag, double eps22Start, int it);
+  void diagCounters(const char* kind);
+
   // element-facing return buffers
   Vector stressOut;
   Vector strainOut;
