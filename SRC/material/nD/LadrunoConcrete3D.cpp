@@ -545,7 +545,17 @@ void C3DDiag::init() {
     f = fopen(p, "a");
     const char* s = getenv("LADRUNO_C3D_DIAG_SAMPLE");    sampleN = (s && *s) ? strtoull(s, 0, 10) : 0;
     const char* u = getenv("LADRUNO_C3D_DIAG_SUBSAMPLE"); subSampleN = (u && *u) ? strtoull(u, 0, 10) : 0;
-    if (f) atexit(c3dDiagAtExit);
+    if (f) {
+      atexit(c3dDiagAtExit);
+      // Q: libm probes of every transcendental the kernel calls, on runtime (volatile) inputs, so a replay harness can
+      // tell whether its math library resolves to the same code as this binary's (the pyd links the Intel Fortran
+      // runtime, whose libmmt may take over atan2/cos/exp/log/pow from the UCRT).
+      static volatile double qx[3] = {0.37, 1.7, 37.1}, qy[3] = {0.7, -0.9, 2.5}, qz[3] = {0.3, -0.77, 0.999};
+      fprintf(f, "Q");
+      for (int i = 0; i < 3; i++) fprintf(f, " log=%.17g exp=%.17g cos=%.17g sin=%.17g pow=%.17g atan2=%.17g acos=%.17g",
+                                          log(qx[i]), exp(-qx[i]), cos(qx[i]), sin(qx[i]), pow(qx[i], 1.5), atan2(qy[i], qz[i]), acos(qz[i]));
+      fprintf(f, "\n");
+    }
   }
 }
 static void c3dDiagAtExit() {
@@ -619,6 +629,14 @@ void LadrunoConcrete3D::diagRecord(char kind, int pass, int eleTag, double eps22
   if (kind == 'C') {
     fprintf(o, "D");
     for (int i = 0; i < 6; i++) for (int j = 0; j < 6; j++) fprintf(o, " %.17g", Dtan6[i][j]);
+    fprintf(o, "\n");
+  }
+  {   // W: this binary's eigendecomposition of the trial effective stress (the damagedUpdate spectral split input)
+    double A[3][3], w[3], V[3][3];
+    Ladruno::Concrete3D::voigtToMat(sigEff6, A);
+    Ladruno::Concrete3D::eig3sym(A, w, V);
+    fprintf(o, "W %.17g %.17g %.17g", w[0], w[1], w[2]);
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) fprintf(o, " %.17g", V[i][j]);
     fprintf(o, "\n");
   }
   if (lastStatus != 0) {
