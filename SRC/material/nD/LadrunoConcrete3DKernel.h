@@ -78,9 +78,37 @@
 #define LadrunoConcrete3DKernel_h
 
 #include <cmath>
+#include <cstdlib>   // PROBE I0c (apeGmsh #2621): std::getenv / std::atexit for the probe switches
+#include <cstdio>
 
 namespace Ladruno {
 namespace Concrete3D {
+
+// PROBE I0c switches and counters (probe branch only). LADRUNO_C3D_PARTB=<dk> turns criterion B on in
+// returnMapTensor; LADRUNO_C3D_PARTB_LOG=<file> appends the counters at process exit.
+inline unsigned long long& probePartBCalls()     { static unsigned long long n = 0; return n; }
+inline unsigned long long& probePartBPieces()    { static unsigned long long n = 0; return n; }
+inline unsigned long long& probePartBBackstops() { static unsigned long long n = 0; return n; }
+inline unsigned long long& probePartBPredicts()  { static unsigned long long n = 0; return n; }
+inline unsigned long long& probePartBFinalFail() { static unsigned long long n = 0; return n; }
+inline void probePartBDump() {
+    const char* p = std::getenv("LADRUNO_C3D_PARTB_LOG");
+    if (!p || !*p) return;
+    if (FILE* f = std::fopen(p, "a")) {
+        std::fprintf(f, "partB calls=%llu pieces=%llu backstops=%llu predictShrinks=%llu finalFail=%llu\n",
+                     probePartBCalls(), probePartBPieces(), probePartBBackstops(), probePartBPredicts(), probePartBFinalFail());
+        std::fclose(f);
+    }
+}
+inline bool probePartB(double& dk) {
+    static const double v = [] {
+        const char* s = std::getenv("LADRUNO_C3D_PARTB");
+        const double d = (s && *s) ? std::atof(s) : 0.0;
+        if (d > 0.0) std::atexit(probePartBDump);
+        return d;
+    }();
+    dk = v; return v > 0.0;
+}
 
 // ---------------------------------------------------------------------------
 // Material parameters (POD; the nDMaterial wrapper fills + serializes these)
@@ -2068,6 +2096,45 @@ inline int returnMapTensor(const Params& mp, const double sig_n[6], const double
     // subInfo (diagnostic, optional): 0 = direct return, n >= 2 = sub-incremented in n pieces, -1 = FINAL failure
     const int st0 = returnMapTensor1(mp, sig_n, deps, kp_n, hardening, sig_new, kp_new, Dtan6, doTangent);
     if (subInfo) *subInfo = (st0 == 0) ? 0 : -1;
+    // PROBE I0c (apeGmsh #2621, probe branch only; env LADRUNO_C3D_PARTB=<dk>): criterion B, a per-piece cap on
+    // the ACTUAL kappa increment. The first piece is the whole increment, so an increment the direct return
+    // converges with dkappa <= dk is byte-identical to the pin. A converged piece with dkappa > dk is retried at a
+    // PREDICTED size f * 0.9 dk / dkappa (not bisected); the next piece grows by the same prediction (<= 2x). A
+    // failed piece is halved (the counted backstop). Below 2^-maxSubIncr the direct return's own fallback is kept.
+    double probeDk = 0.0;
+    if (probePartB(probeDk) && hardening && mp.maxSubIncr > 0) {
+        double s[6], k = kp_n, done = 0.0, f = 1.0, sn[6], kn, Dt[6][6];
+        const double floorFrac = std::ldexp(1.0, -mp.maxSubIncr);
+        int pieces = 0;
+        for (int i = 0; i < 6; ++i) s[i] = sig_n[i];
+        probePartBCalls()++;
+        while (done < 1.0 - 1.0e-15) {
+            if (f > 1.0 - done) f = 1.0 - done;
+            double d[6]; for (int i = 0; i < 6; ++i) d[i] = deps[i] * f;
+            const bool last = (done + f >= 1.0 - 1.0e-15);
+            const int st = returnMapTensor1(mp, s, d, k, true, sn, kn, Dt, doTangent && last);
+            const double dkap = kn - k;
+            if (st == 0 && dkap <= probeDk) {
+                for (int i = 0; i < 6; ++i) s[i] = sn[i];
+                k = kn; done += f; ++pieces;
+                const double grow = (dkap > 1.0e-12) ? 0.9 * probeDk / dkap : 2.0;
+                f *= (grow < 2.0) ? (grow > 1.0 ? grow : 1.0) : 2.0;
+                if (f > 1.0) f = 1.0;
+            } else if (st == 0) {
+                f *= 0.9 * probeDk / dkap;                 // predicted shrink (dkap > dk > 0)
+                probePartBPredicts()++;
+            } else {
+                f *= 0.5; probePartBBackstops()++;
+            }
+            if (f < floorFrac) { probePartBFinalFail()++; return st0; }   // the kernel's own fallback (elastic predictor, status 2)
+        }
+        for (int i = 0; i < 6; ++i) sig_new[i] = s[i];
+        kp_new = k;
+        if (doTangent) for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Dtan6[i][j] = Dt[i][j];
+        if (subInfo) *subInfo = pieces;
+        probePartBPieces() += pieces;
+        return 0;
+    }
     if (st0 == 0 || mp.maxSubIncr <= 0 || !hardening) return st0;
     int pieces = 0;
     double s[6], k = kp_n, done = 0.0, frac = 0.5;

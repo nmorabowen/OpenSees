@@ -41,6 +41,7 @@
 #include <OPS_Globals.h>
 #include <string.h>
 #include <math.h>
+#include <stdlib.h>                   // PROBE I0c: getenv
 #include <elementAPI.h>
 
 using Ladruno::Concrete3D::Params;
@@ -557,9 +558,19 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
   bool lastFailed = false;
   bool s22Converged = false;
   const int maxIt = 30;
+  // PROBE I0c (LADRUNO_C3D_FDD22=1): D22 for the eps_22 Newton from a central FD (h = 1e-9) of the whole map,
+  // evaluated BEFORE the centre pass so the trial buffers end on the centre state. Two extra integrate() per pass.
+  static const bool probeFdD22 = [] { const char* s = getenv("LADRUNO_C3D_FDD22"); return s && *s && *s != '0'; }();
   for (int it = 0; it < maxIt; it++) {
+    double d22fd = 0.0;
+    if (probeFdD22) {
+      const double h = 1.0e-9, e22c = strain6[2];
+      strain6[2] = e22c + h; this->integrate(false); const double sp = stress6[2];
+      strain6[2] = e22c - h; this->integrate(false); const double sm = stress6[2];
+      strain6[2] = e22c; d22fd = (sp - sm) / (2.0 * h);
+    }
     lastFailed = (this->integrate(true) != 0);
-    double d22 = Dtan6[2][2];
+    double d22 = probeFdD22 ? d22fd : Dtan6[2][2];
     double smag = 0.0;
     for (int i = 0; i < 6; i++) smag += stress6[i]*stress6[i];
     smag = sqrt(smag);
