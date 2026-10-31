@@ -98,7 +98,7 @@ def test_massless_constrained_dof_refused():
     # the refusal must come from the handler, not from a build that lacks it
     ops.wipe()
     ops.model("basic", "-ndm", 1, "-ndf", 1)
-    ops.constraints(*PROJ)
+    ops.constraints(PROJ)
     ops.wipe()
     try:
         u, _ = _run_tied_shm(("ExplicitBathe", 0.54), (PROJ,), m2=0.0)
