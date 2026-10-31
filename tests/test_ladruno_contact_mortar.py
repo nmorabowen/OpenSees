@@ -419,7 +419,7 @@ def test_contact_info_counts_mortar_contacts():
 ])
 def test_refusals(args):
     _two_facets()
-    with pytest.raises(Exception):
+    with pytest.raises(ops.OpenSeesError):
         ops.contact(*args)
 
 

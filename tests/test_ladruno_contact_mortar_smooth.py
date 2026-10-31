@@ -241,7 +241,7 @@ def _refused(capfd, why, opts):
     token")."""
     _facets()
     capfd.readouterr()
-    with pytest.raises(Exception):
+    with pytest.raises(ops.OpenSeesError):
         ops.contact(1, 1, 2, *opts)
     err = capfd.readouterr()
     text = err.out + err.err

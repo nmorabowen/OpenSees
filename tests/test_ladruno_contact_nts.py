@@ -913,7 +913,7 @@ def _two_node_sets():
 def test_duplicate_contact_tag_refused():
     _two_node_sets()
     ops.contact(7, 1, 2, 1e6, 0.0, 0.0, "-outward", 0.0, 0.0, 1.0)
-    with pytest.raises(Exception):
+    with pytest.raises(ops.OpenSeesError):
         ops.contact(7, 1, 2, 1e6, 0.0, 0.0, "-outward", 0.0, 0.0, 1.0)
     ops.contact(8, 1, 2, 1e6, 0.0, 0.0, "-outward", 0.0, 0.0, 1.0)
 
@@ -923,7 +923,7 @@ def test_partial_segment_connectivity_refused():
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     for t in range(1, 8):
         ops.node(t, float(t), 0.0, 0.0)
-    with pytest.raises(Exception):
+    with pytest.raises(ops.OpenSeesError):
         ops.contactSurface(1, "-master", 4, 1, 2, 3, 4, 5, 6, 7)
 
 
@@ -932,7 +932,7 @@ def test_missing_node_refused_at_declaration():
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     for t, (x, y) in zip((1, 2, 3, 4), [(-1, -1), (1, -1), (1, 1), (-1, 1)]):
         ops.node(t, float(x), float(y), 0.0)
-    with pytest.raises(Exception):
+    with pytest.raises(ops.OpenSeesError):
         ops.contactSurface(1, "-master", 4, 1, 2, 3, 999)
     ops.contactSurface(1, "-master", 4, 1, 2, 3, 4)
 

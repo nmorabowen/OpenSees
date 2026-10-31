@@ -539,7 +539,7 @@ def _refusal_rig():
 
 def test_negative_kt_refused():
     _refusal_rig()
-    with pytest.raises(Exception):
+    with pytest.raises(ops.OpenSeesError):
         ops.contact(7, 1, 2, KN, -1.0, 0.4, "-outward", 0.0, 0.0, 1.0)
 
 

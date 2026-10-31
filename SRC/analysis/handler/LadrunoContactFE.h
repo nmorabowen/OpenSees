@@ -33,6 +33,8 @@
 //   Simo, J.C. and Laursen, T.A. (1992). An augmented Lagrangian treatment of
 //     contact problems involving friction. Computers & Structures, 42(1),
 //     97-116. doi:10.1016/0045-7949(92)90540-G
+//   Ericson, C. (2005). Real-Time Collision Detection. Morgan Kaufmann,
+//     San Francisco, Section 5.1.9. doi:10.1201/b14581
 //
 // Description: LadrunoContactFE, an FE_Element adapter that adds contact
 // contributions to the assembly without a Domain Element behind it
@@ -57,6 +59,19 @@
 //            (slave x slave), M (slave x master) and the weighted gap gt.
 //            Connectivity {slave facet nodes, master facet nodes},
 //            ndof = 3 (npsS + npsM).
+//   EDGE_EDGE  edge-to-edge penalty contact of one slave edge against one
+//            master edge, for facets that meet edge-on: the closest points of
+//            the two segments (Ericson 2005, Section 5.1.9), the common
+//            perpendicular as normal and a body-fixed sign
+//            (LadrunoEdgeKernel). Connectivity {slave edge nodes, master edge
+//            nodes}, ndof = 12.
+//
+// 2D (ndm == 2) is a parameterization of the SEGMENT and MORTAR modes, with
+// the geometry of LadrunoContact2DKernel and two DOFs per node:
+//   SEGMENT  a slave node against a 2-node master line (nps = 2), or against
+//            one master vertex (nps = 1, a degenerate segment) at a concave
+//            corner or at an open end of the master chain;
+//   MORTAR   a 2-node slave segment against a 2-node master segment.
 //
 // With myEle == 0 the FE_Element getResidual()/getTangent() and the force
 // helpers have no element to call, so this class owns its buffers and
@@ -127,6 +142,52 @@ class LadrunoContactFE : public FE_Element
                      bool isTie = false, double mu = 0.0, double epsT = 0.0,
                      double cohesion = 0.0, double tauMax = 0.0, bool consistentTan = false,
                      int masterFacetIndex = 0);
+    // Edge-to-edge penalty contact of ONE slave edge (sNodeA, sNodeB) against
+    // ONE master edge (mNodeA, mNodeB). Connectivity = {sa, sb, ma, mb}.
+    //   epsN: normal penalty; orientDir: reference direction of the first sign
+    //     capture (toward the slave's allowed side).
+    //   contactTag, theDomain: the engine keys and lookup (the sign, friction
+    //     and multiplier state is per edge pair on the engine).
+    //   mu, kt, cohesion, tauMax, consistentTan: friction, as for the other
+    //     modes; all of mu, cohesion, tauMax <= 0: frictionless.
+    //   edgeAlm: use the committed multiplier of the pair, p = min(0,
+    //     lambdaN + epsN gN) (augmented Lagrangian, updated by commit()).
+    LadrunoContactFE(int tag, Node *sNodeA, Node *sNodeB, Node *mNodeA, Node *mNodeB,
+                     double epsN, const double orientDir[3], int contactTag,
+                     Domain *theDomain, double mu = 0.0, double kt = 0.0,
+                     double cohesion = 0.0, double tauMax = 0.0, bool consistentTan = false,
+                     bool edgeAlm = false);
+    // 2D node-to-segment contact (SEGMENT mode, ndm2 == 2). nps == 2: the slave
+    // against the master line segNodes[0] -> segNodes[1]; nps == 1: the slave
+    // against the vertex segNodes[0] (connectivity {slave, vertex}).
+    //   sigma: the orientation of the master surface (+1/-1), decided once per
+    //     interface by the handler; Lref: the minimum initial segment length of
+    //     the master surface (the relative gauge of the kernel).
+    //   prevFar, nextFar: the far nodes of the neighbouring segments in surface
+    //     order (null at an open end). On a segment pair a previous neighbour
+    //     makes the previous segment own a slave that both project in bounds;
+    //     on a vertex pair both give the corner (or, with one of them null,
+    //     the end cap). They steer the active set only and are not part of the
+    //     connectivity; they are stored by tag and looked up at every
+    //     evaluation, so a removed node reads as an open end.
+    //   kt, mu, cohesion, tauMax, consistentTan: scalar friction along the
+    //     tangent perp(n); muc: viscous normal stabilization.
+    LadrunoContactFE(int tag, Node *slaveNode, Node **segNodes, int nps, int ndm2,
+                     double kn, double sigma, double Lref, Node *prevFar, Node *nextFar,
+                     double kt, double mu, bool consistentTan, double muc,
+                     Domain *theDomain, int contactTag, int segIndex,
+                     double cohesion = 0.0, double tauMax = 0.0);
+    // 2D mortar contact (MORTAR mode, ndm2 == 2) of a 2-node slave segment
+    // against a 2-node master segment. sigma and Lref as above (Lref over both
+    // surfaces); epsN, epsT, cohesion and tauMax already multiplied by the
+    // thickness. ntsCoDeclared: a node-to-segment contact covers both slave
+    // nodes on the same master, so a pair too nearly perpendicular to be
+    // integrated is left to it silently (else it is reported once).
+    LadrunoContactFE(int tag, Node **slaveNodes, int npsS, Node **masterNodes, int npsM,
+                     int ndm2, double epsN, double sigma, double Lref, int contactTag,
+                     int slaveFacetIndex, Domain *theDomain, bool isTie, double mu,
+                     double epsT, double cohesion, double tauMax, bool consistentTan,
+                     int masterFacetIndex, bool ntsCoDeclared);
     ~LadrunoContactFE();
 
     // Mortar normal-gap shift: gbar_I -> gbar_I + gapOffset, and with adjust
@@ -165,11 +226,10 @@ class LadrunoContactFE : public FE_Element
     const Vector &getC_Force(const Vector &x, double fact = 1.0);
     const Vector &getM_Force(const Vector &x, double fact = 1.0);
 
-    // Current time step of the explicit integrator driving the analysis, for
-    // a penalty sized from the Courant limit (the -soft option). Returns 0 when
-    // the integrator does not report one; the -soft option is refused at the
-    // command level while no integrator does.
-    static double explicitTimeStep(Integrator *theIntegrator);
+    // Soft-constraint penalty (-soft / -edgeSoft) of this pair, s > 0: under
+    // an integrator that assembles no contact stiffness the penalty is
+    // s 4 m_eff / dt^2 (see LadrunoContactDomain::setSoftScale); 0: off.
+    void setSoftScale(double s) { softScale = (s > 0.0) ? s : 0.0; }
 
   private:
     // gap n.(x_s - p0) at the slave's current trial position; < 0 = penetration
@@ -245,10 +305,88 @@ class LadrunoContactFE : public FE_Element
     // the same band and dchi = dchi/dx.
     void mortarSmoothLaw(double pr, double &P, double &dP, double &chi, double &dchi) const;
 
+    // Edge-to-edge geometry at the current trial configuration
+    // (LadrunoEdgeKernel::closestPtSegSeg). Returns false unless the edges are
+    // non-parallel, of non-zero length and cross strictly inside both (a pair
+    // near a vertex belongs to the other lanes). Fills the signed gap gN, the
+    // oriented common-perpendicular normal n, the closest-point parameters s
+    // and t and the gap operator B[4][3] = [(1-s) n, s n, -(1-t) n, -t n].
+    // committedSign (+1/-1) is applied as given; 0 orients n by orientDir and
+    // returns the chosen sign in *outSign for the caller to keep.
+    bool edgeGeom(double &gN, double n[3], double &s, double &t, double B[4][3],
+                  int committedSign, int *outSign) const;
+
+    // Tangential slip of the edge pair at its closest points: the tangential
+    // part of the relative displacement (1-s) u_a0 + s u_a1 - (1-t) u_b0 - t u_b1
+    // (the closest-point construction makes the relative position purely
+    // normal, so positions carry no tangential information).
+    void edgeSlip(double s, double t, const double n[3], double gT[3]) const;
+
+    // Step size of the soft penalty: < 0 when the integrator assembles a
+    // stiffness for this adapter (the configured penalty applies), else the
+    // step size (0 when not known yet).
+    double explicitTimeStep(Integrator *theIntegrator);
+    void softWarning(void);   // once per contact: the soft penalty could not be sized
+    // B M^-1 B^T of the gap operator of a segment pair along dir (N == 0: the
+    // slave only, a rigid plane) and of an edge pair
+    double gapModeInvMass(const double dir[3], const double N[4]) const;
+    double edgeGapModeInvMass(const double dir[3], double s, double t) const;
+    // the normal and stick penalties of this evaluation: the soft values under
+    // an explicit integrator, the configured kn and kt otherwise
+    double softKn(Integrator *theIntegrator, const double n[3], const double N[4]);
+    double softKt(Integrator *theIntegrator, const double n[3], const double N[4]);
+    double softKnEdge(Integrator *theIntegrator, const double n[3], double s, double t);
+    double softKtEdge(Integrator *theIntegrator, const double n[3], double s, double t);
+    // the segment-based soft penalty of a 3D mortar pair (residual only)
+    void addSoft2Penalty(double dt);
+
+    // Edge-to-edge tangent: epsN B^T B on the active set of the residual plus
+    // the friction block; initialStiff uses the stick block.
+    void addEdgeTang(double fact, bool initialStiff);
+
+    // 2D node-to-segment narrow phase (SEGMENT, ndm == 2). nps == 2: the
+    // projection on the segment, refused when the previous segment in surface
+    // order also projects in bounds (it owns the slave). nps == 1 with both
+    // neighbours: the concave vertex, active when both adjacent segments
+    // refuse and the slave is in the wedge (aPrev > 0, aNext < 0); with one
+    // neighbour: the end cap, active past the open end within 5 percent of
+    // Lref. The side sign of a vertex pair is committedSide when non-zero,
+    // else the live one, returned in *liveSideOut for the caller to commit.
+    // Fills gap (< 0), n (n[2] = 0), the weights N (segment: shape functions,
+    // vertex: {1, 0}), B over [slave xy | node xy ...] and, if gTout != 0, the
+    // scalar tangential relative displacement along perp(n). Returns true only
+    // when this adapter owns the slave and it penetrates.
+    bool segment2DActive(double &gap, double n[3], double N[2], double B[6],
+                         double committedSide, double *liveSideOut,
+                         double *gTout = 0) const;
+    // the committed side sign of a 2D vertex pair (0: none or not captured)
+    double vtx2DCommittedSide(void) const;
+    Node *nts2dPrevFarNode(void) const;   // null: no neighbour or removed
+    Node *nts2dNextFarNode(void) const;
+
+    // 2D friction tangent G^T K G, G = [I2 | -N_i I2], with the 2 x 2 block
+    // Kss t (x) t + dTN t (x) n from the scalar kernel (t = perp(n)).
+    void addFrictionTang2D(double fact, const double n[3], const double N2[2], double tn,
+                           double gTeff, double gpT, bool consistent);
+
+    // 2D mortar pair at the current trial configuration
+    // (LadrunoContact2DKernel::mortarSegmentPair2D): D, M, g and the master
+    // normal; refusalOut and cosOut are always written.
+    bool mortarActive2D(double D[2][2], double M[2][2], double g[2], double n[2],
+                        int &refusalOut, double &cosOut) const;
+    // 2D mortar friction force (scalar per slave node along perp(n)), tie
+    // force and tangent, the 2D forms of addMortarFriction, addMortarTieForce
+    // and addMortarTang
+    void addMortarFriction2D(const double D[2][2], const double M[2][2], const double n[2],
+                             const double p_normal[2], class LadrunoContactDomain *cd);
+    void addMortarTie2D(const double D[2][2], const double M[2][2],
+                        class LadrunoContactDomain *cd);
+    void addMortarTang2D(double fact, bool initialStiff = false);
+
     Vector resid;
     Matrix tang;
 
-    enum Mode { RIGID_PLANE = 1, SEGMENT = 2, MORTAR = 3 };
+    enum Mode { RIGID_PLANE = 1, SEGMENT = 2, MORTAR = 3, EDGE_EDGE = 4 };
     Mode mode;
     Node *theSlave;
     int ndm;
@@ -299,6 +437,27 @@ class LadrunoContactFE : public FE_Element
     // smoothed law (setMortarSmoothing); 0: off
     double smoothBand;              // g0
     double smoothSlip;              // r
+
+    // EDGE_EDGE binding (kn holds epsN)
+    Node *edgeNode[4];      // slave edge nodes A, B, master edge nodes A, B
+    bool  edgeAlm;          // use the committed multiplier of the pair
+
+    // 2D bindings (set only by the 2D constructors)
+    double nts2dSigma      = 0.0;   // orientation of the master surface
+    double nts2dLref       = 0.0;   // minimum initial master segment length
+    bool   nts2dHasPrevFar = false; // a previous neighbour was given ...
+    int    nts2dPrevFarTag = 0;     // ... with this node tag
+    bool   nts2dHasNextFar = false;
+    int    nts2dNextFarTag = 0;
+    double mortar2dSigma   = 0.0;
+    double mortar2dLref    = 0.0;   // minimum initial segment length of both surfaces
+    bool   mortar2dNtsCoDeclared = false;
+    bool   mortar2dPerpWarned    = false;   // the perpendicular-pair report was made
+
+    // soft penalty (setSoftScale) and the stiffness probe of explicitTimeStep()
+    double softScale         = 0.0;
+    bool   stiffnessProbe    = false;   // add*ToTang record instead of assembling
+    bool   probeSawStiffness = false;
 };
 
 #endif

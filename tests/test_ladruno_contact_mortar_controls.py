@@ -437,7 +437,7 @@ def _refused(capfd, why, *args):
     """Refused for the named reason (a build without the options also raises, with "unexpected
     token")."""
     capfd.readouterr()
-    with pytest.raises(Exception):
+    with pytest.raises(ops.OpenSeesError):
         ops.contact(*args)
     err = capfd.readouterr()
     text = err.out + err.err

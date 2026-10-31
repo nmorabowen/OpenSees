@@ -199,5 +199,5 @@ def test_tie_requires_mortar():
         ops.node(5 + i, float(x), float(y), 0.0)
     ops.contactSurface(1, "-master", 4, 1, 2, 3, 4)
     ops.contactSurface(2, "-slave-segments", 4, 5, 6, 7, 8)
-    with pytest.raises(Exception):
+    with pytest.raises(ops.OpenSeesError):
         ops.contact(2, 1, 2, "-tie", "-epsTie", 1.0e5)

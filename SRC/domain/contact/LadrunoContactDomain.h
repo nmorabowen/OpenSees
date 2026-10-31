@@ -120,9 +120,18 @@ class LadrunoContactDomain
         bool consistentNormal;  // assemble the geometric normal tangent
         bool consistentTan;     // non-symmetric consistent friction tangent
         double muc;             // viscous normal stabilization coefficient (0: none)
+        // 2D only (-outward winding): the slave lies to the left of the
+        // traversal of the master chain (sigma = +1) instead of the orientation
+        // vote; the master must then form one connected chain
+        bool outwardWinding = false;
+        // -soft s: the soft-constraint penalty of explicit analysis (see
+        // setSoftScale); 0: off
+        double softScale = 0.0;
         bool hasFriction(void) const { return mu > 0.0 || cohesion > 0.0 || tauMax > 0.0; }
     };
     const Contact &getContact(int i) const { return theContacts[i]; }
+    // set -outward winding on an existing node-to-segment contact
+    int setContactOutwardWinding(int tag);
 
     // --- rigid analytical plane (point p0, outward unit normal n) against a
     //     slave node set; one adapter per slave node. ---
@@ -132,6 +141,7 @@ class LadrunoContactDomain
         double p0[3], n[3];     // n stored normalized
         double kn;
         double muc;             // viscous normal stabilization coefficient (0: none)
+        double softScale = 0.0; // -soft s (0: off)
     };
     int addRigidPlane(int tag, int slaveSurfTag,
                       const double p0[3], const double n[3], double kn, double muc = 0.0);
@@ -199,6 +209,44 @@ class LadrunoContactDomain
         //    |rho - cap| < r cap.
         double smoothN     = 0.0;
         double smoothT     = 0.0;
+        // Edge-to-edge contact, set by setMortarEdgeEdge() (-edgeedge). A pair
+        // of facets that meet edge-on (normals more than 50 degrees apart, no
+        // slave vertex on the master face, at least one pair of boundary edges
+        // crossing within the band) is taken from the mortar lane and its
+        // crossing edge pairs get an edge-to-edge penalty adapter instead.
+        //  edgeKn:    edge penalty (<= 0: the mortar penalty of the pair;
+        //             edgeKnAuto: sized from the solid that owns the master facet)
+        //  edgeBand:  distance band of the routing (<= 0: a quarter of the mean
+        //             edge length of the master facet)
+        //  edgeMu, edgeKt, edgeCohesion, edgeTauMax, edgeConsistentTan: the
+        //             friction of the edge pairs, as for the other lanes
+        //             (edgeKt <= 0 with friction: the edge penalty)
+        //  edgeAlm:   one normal multiplier per edge pair, updated by commit()
+        //             like the mortar multipliers (gated by augmentMode);
+        //             edgeAugTol is recorded for scripts
+        bool   edgeEdge          = false;
+        double edgeKn            = 0.0;
+        bool   edgeKnAuto        = false;
+        double edgeBand          = 0.0;
+        double edgeMu            = 0.0;
+        double edgeKt            = 0.0;
+        double edgeCohesion      = 0.0;
+        double edgeTauMax        = 0.0;
+        bool   edgeConsistentTan = false;
+        bool   edgeAlm           = false;
+        double edgeAugTol        = 1e-8;
+        bool hasEdgeFriction(void) const {
+            return edgeMu > 0.0 || edgeCohesion > 0.0 || edgeTauMax > 0.0;
+        }
+        // 2D only (-thickness h): the mortar integrals of a 2D pair are per
+        // unit thickness, so a given epsN, epsT, cohesion and tauMax (per unit
+        // area) are multiplied by h; mu is dimensionless and is not, and an
+        // automatic penalty (sized from the element stiffness, which carries
+        // the thickness) is not either
+        double hThickness = 1.0;
+        // -soft s on the facet pairs and -edgeSoft s on the edge pairs (0: off)
+        double softScale     = 0.0;
+        double edgeSoftScale = 0.0;
     };
     enum { AUG_COMMIT = 0, AUG_REQUEST = 1, AUG_NEVER = 2 };
     // set the controls of an existing mortar contact; < 0 if the tag is not a
@@ -209,6 +257,23 @@ class LadrunoContactDomain
     // options); < 0 with a message on a tie, an augmenting contact, -smoothT
     // without friction, or a value out of range
     int setMortarSmoothing(int tag, double smoothN, double smoothT);
+    // set -thickness on an existing mortar contact (h > 0)
+    int setMortarThickness(int tag, double h);
+    // Soft-constraint penalty (-soft s; -edgeSoft s with edge = true on the
+    // edge pairs of a mortar contact): under an integrator whose element
+    // tangent assembles no stiffness (an explicit one), the penalty of a pair
+    // is replaced at every evaluation by k = s 4 m_eff / dt^2, m_eff the
+    // effective mass of its gap mode and dt the step size, so that the contact
+    // mode satisfies omega dt = 2 sqrt(s) and does not reduce the critical
+    // step (Hallquist 2006, Section 26, the SOFT = 1 and SOFT = 2 options).
+    // Under any other integrator the configured penalty is used. s > 0.
+    int setSoftScale(int tag, double s, bool edge = false);
+    bool hasSoftContact(void) const;
+    // enable edge-to-edge contact on an existing mortar contact; < 0 with a
+    // message on a tie or a value out of range
+    int setMortarEdgeEdge(int tag, double edgeKn, bool edgeKnAuto, double edgeBand,
+                          double edgeMu, double edgeKt, double edgeCohesion, double edgeTauMax,
+                          bool edgeConsistentTan, bool edgeAlm, double edgeAugTol);
     int addMortarContact(int tag, int masterSurfTag, int slaveSurfTag,
                          double kn, bool knAuto, double epsN, bool epsNAuto,
                          double augTol, int maxAug, int ngp, const double *outward = 0,
@@ -303,6 +368,63 @@ class LadrunoContactDomain
     void mortarNormalGCMark(int contactTag, int slaveNodeTag);
     void mortarNormalGCEnd(void);
 
+    // --- edge-to-edge pair state, keyed (contactTag, slave edge, master edge)
+    //     with the two node tags of each edge in ascending order, so an edge
+    //     shared by two facets maps to one slot. signN is the body-fixed sign
+    //     of the common-perpendicular normal, captured at the first engagement
+    //     (LadrunoEdgeKernel::edgeGap); the friction slots mirror
+    //     FrictionState; lambdaN is the multiplier of -edgeAlm, changed only by
+    //     commit(). The adapter writes gN and epsN at every residual evaluation
+    //     while -edgeAlm is on; they feed the commit-time Uzawa update and the
+    //     penetration query and stay 0 otherwise. ---
+    struct EdgeEdgeState {
+        int    signN;            // body-fixed normal sign (+1/-1); 0: not captured yet
+        int    signNcommitted;   // copy restored by revertToLastCommit()
+        double gpT[3], gpTtrial[3], gT0[3];   bool engaged;
+        double gT0committed[3];               bool engagedCommitted;
+        double lambdaN;          // committed normal multiplier (<= 0)
+        double gN;               // gap of the last evaluation (-edgeAlm only)
+        double epsN;             // penalty of the last evaluation (-edgeAlm only, else 0)
+        EdgeEdgeState() : signN(0), signNcommitted(0), engaged(false), engagedCommitted(false),
+                          lambdaN(0.0), gN(0.0), epsN(0.0) {
+            for (int d = 0; d < 3; d++) gpT[d] = gpTtrial[d] = gT0[d] = gT0committed[d] = 0.0;
+        }
+    };
+    EdgeEdgeState &getOrCreateEdgeEdgeState(int contactTag, int sNodeA, int sNodeB,
+                                            int mNodeA, int mNodeB);
+    int getNumEdgeEdgeStates(void) const { return (int)theEdgeEdgeStates.size(); }
+    // max of -gN over the -edgeAlm pairs with a compressive augmented pressure
+    // lambdaN + epsN gN < 0 (0 without such a pair): the convergence measure of
+    // a held-load augmentation loop (ladrunoEdgePenetration)
+    double getMaxEdgePenetration(void) const;
+    // collection of the slots of edge pairs not rebuilt by a handle(), as for
+    // the friction slots
+    void edgeGCBegin(void);
+    void edgeGCMark(int contactTag, int sNodeA, int sNodeB, int mNodeA, int mNodeB);
+    void edgeGCEnd(void);
+
+    // --- 2D vertex pairs: the committed side sign of a (contact, slave node,
+    //     vertex node) pair, captured at the first evaluation that decides it
+    //     and then applied as given (|xs - Xv| is a distance, so the sign of the
+    //     gap must not be derived again while the slave penetrates). Cleared at
+    //     every handle(), where the orientation of the surface it depends on is
+    //     decided again. 0: not captured. ---
+    double getVtx2DSide(int contactTag, int slaveTag, int vtxNodeTag) const;
+    void   setVtx2DSide(int contactTag, int slaveTag, int vtxNodeTag, double side);
+    void   clearVtx2DSide(void);
+
+    // --- assembled nodal masses of the soft penalty: the nodal mass plus the
+    //     diagonal of the element mass matrices (what a lumped explicit
+    //     integrator inverts), translational components only. Built by the
+    //     handler at every handle() when a soft contact exists. ---
+    void   clearNodalMass(void);
+    void   setNodalMass(int nodeTag, const double m[3]);
+    bool   getNodalMass(int nodeTag, double m[3]) const;   // false: not cached
+    // the size of the last committed step (> 0), recorded by commit(); the
+    // step size of the soft penalty for an integrator that evaluates the
+    // residual at the committed time (Domain::getDT() is 0 there)
+    double getLastStepSize(void) const { return lastStepSize; }
+
     // --- node-to-segment normal force readout (ladrunoContactForce) ---
     // Each segment adapter writes its normal penalty force tn = kn <-gap>+ into a
     // (contactTag, slaveTag, segIndex) slot at every residual evaluation, and
@@ -351,7 +473,9 @@ class LadrunoContactDomain
     // (ladrunoBeginAugment / ladrunoEndAugment). A commit performs one Uzawa
     // update of the mortar multipliers of every contact whose augmentMode
     // allows it (AUG_REQUEST: only while augmenting).
-    int commit(bool augmenting = false);
+    // stepSize: the size of the step being committed (Domain::getDT()),
+    // recorded when positive
+    int commit(bool augmenting = false, double stepSize = 0.0);
     int revertToLastCommit(void);
     // Drop all path-dependent state so that Domain::revertToStart() returns
     // contact to the state of a fresh run; the definitions are kept.
@@ -367,7 +491,15 @@ class LadrunoContactDomain
         WARN_MORTAR_ORIENT,         // mortar automatic orientation degenerate (coincident facets)
         WARN_TIE_EXCLUDED,          // tie pairs excluded by the proximity guard
         WARN_EPST,                  // mortar friction without -epsT: the normal penalty is used
-        WARN_CSL                    // mortar -consistanttan needs a non-symmetric solver
+        WARN_CSL,                   // mortar -consistanttan needs a non-symmetric solver
+        WARN_EDGEKT,                // edge friction without -edgeKt: the edge penalty is used
+        WARN_EDGE_SIGN_DEFER,       // edge sign capture deferred (reference perpendicular to n)
+        WARN_VTX2D_DEFER,           // 2D vertex side sign capture deferred
+        WARN_VTX2D_SIDE_FLIP,       // 2D committed side sign differs from the live one
+        WARN_2D_GEOMTAN_NOOP,       // -geomtan has no effect on a 2D contact
+        WARN_2D_PERP_NO_NTS,        // 2D mortar pair nearly perpendicular, not integrated
+        WARN_2D_NGP_NOOP,           // -ngp has no effect on a 2D mortar contact
+        WARN_SOFT_NOMASS            // -soft / -edgeSoft could not size (no step size or no mass)
     };
     bool warnOnce(int contactTag, int topic);
 
@@ -381,6 +513,9 @@ class LadrunoContactDomain
     bool contactTagInUse(int tag) const;
     int numCommits;
     int numReverts;
+    double lastStepSize;
+    struct NodeMass { double m[3]; };
+    std::map<int, NodeMass> theNodalMass;
 
     // (contactTag, slaveTag, segIndex) key of the pair state stores.
     struct PairKey {
@@ -392,6 +527,7 @@ class LadrunoContactDomain
         }
     };
     std::map<PairKey, double> theNtsForce;              // per-pair normal force readout
+    std::map<PairKey, double> theVtx2DSide;             // 2D vertex side signs (per handle())
     std::map<PairKey, FrictionState> theFrictionStates;
     std::set<PairKey> liveKeys;                         // collection scratch (per handle())
     std::set<std::pair<int, int> > theWarnOnce;         // (contactTag, WarnTopic) latches
@@ -425,6 +561,20 @@ class LadrunoContactDomain
     };
     std::map<MortarPairKey, MortarFrictionState> theMortarFrictionStates;
     std::set<MortarPairKey> liveMortarPairKeys;         // collection scratch (per handle())
+    // edge-to-edge state, keyed (contactTag, ordered slave edge, ordered master edge)
+    struct EdgeKey {
+        int c, sa, sb, ma, mb;
+        bool operator<(const EdgeKey &o) const {
+            if (c != o.c) return c < o.c;
+            if (sa != o.sa) return sa < o.sa;
+            if (sb != o.sb) return sb < o.sb;
+            if (ma != o.ma) return ma < o.ma;
+            return mb < o.mb;
+        }
+    };
+    static EdgeKey makeEdgeKey(int c, int sA, int sB, int mA, int mB);
+    std::map<EdgeKey, EdgeEdgeState> theEdgeEdgeStates;
+    std::set<EdgeKey> liveEdgeKeys;                     // collection scratch (per handle())
 };
 
 #endif

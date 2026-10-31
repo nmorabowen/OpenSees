@@ -162,7 +162,7 @@ def _two_surfaces():
 def test_duplicate_tag_refused_across_contact_and_plane():
     _two_surfaces()
     ops.contact(7, 1, 2, KN, 0.0, 0.0, "-outward", 0.0, 0.0, 1.0)
-    with pytest.raises(Exception):
+    with pytest.raises(ops.OpenSeesError):
         ops.contactPlane(7, 2, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, KN)
     ops.contactPlane(8, 2, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, KN)
 
