@@ -78,9 +78,49 @@
 #define LadrunoConcrete3DKernel_h
 
 #include <cmath>
+#include <cstdlib>   // PROBE recdump (apeGmsh #2621 F1 port): std::getenv for the diag switch
 
 namespace Ladruno {
 namespace Concrete3D {
+
+// ---------------------------------------------------------------------------
+// PROBE recdump (apeGmsh #2621 F1 port; local branch probe/2621-recdump-ladruno only, NOT for merge). With the env
+// var LADRUNO_C3D_DIAG set, the return-map entry points keep counters and a description of the LAST returnMapTensor
+// call (mode, deterministic piece count n, ladder level, rescue, the adaptive path's outcome) that the nDMaterial
+// wrapper copies into its records. Nothing here changes a result: every diag branch only reads state and writes
+// these statics, and with the env var unset every branch is skipped.
+// Return classes (DiagMap::cls, the record's K cls=), ladruno's return structure:
+//   0 direct return converged (one returnMapTensor1: n = 1 in the deterministic mode, the direct return of the
+//     adaptive mode, or the refuse mode)
+//   1 deterministic chain converged at ladder level 0 (n >= 2 equal pieces)
+//   2 ladder level 1 converged (2n pieces)      3 ladder level 2 converged (4n pieces)
+//   4 rescue: the ladder failed, the adaptive path's direct return converged
+//   5 adaptive sub-incremented converged (the rescue, or subIncrMode 1)
+//   6 adaptive final failure (the rescue, or subIncrMode 1): the 2^-maxSubIncr floor or the attempt budget
+//   7 direct failure without sub-incrementation (subIncrMode 2, or the ladder exhausted with subIncrRescue 0)
+//   8 a crushed dead point (omega_c,n >= omegaDead): the strict freeze, no return map
+//   +10 on 0-7: a cracked dead point (omega_t,n >= omegaDead): the return map ran on the compressive remainder
+// ---------------------------------------------------------------------------
+struct DiagMap {
+    int mode = 0;        // Params::subIncrMode of the call
+    int n = 0;           // the deterministic piece count (0: not computed)
+    int level = -1;      // ladder level that converged (0, 1, 2), -1 none
+    int rescue = 0;      // 1: the ladder failed and the adaptive path ran
+    int adFail = 0;      // adaptive failure reason: 1 the floor, 2 the attempt budget
+    int attempts = 0;    // adaptive attempts
+    int pieces = 0;      // pieces of the converged chain (ladder L, or adaptive pieces)
+    int st0 = 0;         // the direct return's status (when one ran)
+    int cls = 0;         // the return class above (without the dead offsets, which returnMap adds)
+    int cutT = 0, crushed = 0;
+    double f = 0.0, done = 0.0, k = 0.0;   // the adaptive floor piece: its fraction, done before it, kappa at its start
+};
+enum DiagCnt { DC_RMT = 0, DC_RMT_TAN, DC_DET, DC_LADDER1, DC_LADDER2, DC_RESCUE, DC_RESCUE_OK, DC_AD_FLOOR, DC_AD_BUDGET,
+               DC_RMAP, DC_CRUSHED, DC_CUTT, DC_DTAN, DC_MAIN_FAIL, DC_N };
+inline bool diagOn() { static const bool v = [] { const char* s = std::getenv("LADRUNO_C3D_DIAG"); return s && *s; }(); return v; }
+inline unsigned long long* diagCnt() { static unsigned long long c[DC_N] = {0}; return c; }
+inline DiagMap& diagLast() { static DiagMap m; return m; }     // the last returnMapTensor call (any caller)
+inline DiagMap& diagMain() { static DiagMap m; return m; }     // the last returnMap call's reported map
+inline int& diagTanDepth() { static int d = 0; return d; }     // > 0 while damagedTangent runs its micro-FD maps
 
 // ---------------------------------------------------------------------------
 // Material parameters (POD; the nDMaterial wrapper fills + serializes these)
@@ -2682,9 +2722,12 @@ inline int returnMapTensorDet(const Params& mp, const double sig_n[6], const dou
                               double sig_new[6], double& kp_new, double Dtan6[6][6], bool doTangent, int* subInfo)
 {
     const int n = detPieces(mp, sig_n, deps, kp_n);
+    const bool dg = diagOn();   // PROBE recdump: last-call description only
+    if (dg) { diagLast().n = n; diagCnt()[DC_DET]++; }
     if (n == 1) {
         const int st = returnMapTensor1(mp, sig_n, deps, kp_n, true, sig_new, kp_new, Dtan6, doTangent);
-        if (st == 0) { if (subInfo) *subInfo = 0; return 0; }
+        if (dg) diagLast().st0 = st;
+        if (st == 0) { if (subInfo) *subInfo = 0; if (dg) diagLast().cls = 0; return 0; }
     }
     const int levels[3] = { n, 2 * n, 4 * n };
     for (int li = (n == 1 ? 1 : 0); li < 3; ++li) {
@@ -2736,16 +2779,26 @@ inline int returnMapTensorDet(const Params& mp, const double sig_n[6], const dou
             kp_new = k;
             if (doTangent) for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Dtan6[i][j] = G[i][j];
             if (subInfo) *subInfo = L;
+            if (dg) {
+                DiagMap& m = diagLast(); m.level = li; m.pieces = L; m.cls = 1 + li;
+                if (li == 1) diagCnt()[DC_LADDER1]++;
+                if (li == 2) diagCnt()[DC_LADDER2]++;
+            }
             return 0;
         }
     }
     // ladder exhausted: last resort = the ADAPTIVE path (direct, then halving; bounded by maxSubAttempts), then the
     // honest failure. Reached only in the small share of states the fixed-n chains cannot integrate at all, where the
     // alternative is a step cut. (The deterministic map is NOT continuous overall: see the DISCONTINUITY note above.)
-    if (mp.subIncrRescue)
-        return returnMapTensorAdaptive(mp, sig_n, deps, kp_n, true, sig_new, kp_new, Dtan6, doTangent, subInfo);
+    if (mp.subIncrRescue) {
+        if (dg) { diagLast().rescue = 1; diagCnt()[DC_RESCUE]++; }
+        const int sr = returnMapTensorAdaptive(mp, sig_n, deps, kp_n, true, sig_new, kp_new, Dtan6, doTangent, subInfo);
+        if (dg && sr == 0) diagCnt()[DC_RESCUE_OK]++;
+        return sr;
+    }
     const int st0 = returnMapTensor1(mp, sig_n, deps, kp_n, true, sig_new, kp_new, Dtan6, doTangent);
     if (subInfo) *subInfo = (st0 == 0) ? 0 : -1;
+    if (dg) { diagLast().st0 = st0; diagLast().cls = (st0 == 0) ? 0 : 7; }
     return st0;
 }
 
@@ -2770,9 +2823,15 @@ inline int returnMapTensor(const Params& mp, const double sig_n[6], const double
                            bool doTangent, int* subInfo)
 {
     // subInfo (diagnostic, optional): 0 = direct return, n >= 2 = sub-incremented in n pieces, -1 = FINAL failure
+    if (diagOn()) {   // PROBE recdump: a fresh last-call description
+        diagCnt()[DC_RMT]++;
+        if (diagTanDepth() > 0) diagCnt()[DC_RMT_TAN]++;
+        diagLast() = DiagMap(); diagLast().mode = mp.subIncrMode;
+    }
     if (mp.subIncrMode == 2) {          // REFUSE: direct return only (equals maxSubIncr = 0), a failure is a refusal
         const int st0 = returnMapTensor1(mp, sig_n, deps, kp_n, hardening, sig_new, kp_new, Dtan6, doTangent);
         if (subInfo) *subInfo = (st0 == 0) ? 0 : -1;
+        if (diagOn()) { diagLast().st0 = st0; diagLast().cls = (st0 == 0) ? 0 : 7; }
         return st0;
     }
     if (mp.maxSubIncr > 0 && hardening && mp.subIncrMode == 0)
@@ -2788,6 +2847,11 @@ inline int returnMapTensorAdaptive(const Params& mp, const double sig_n[6], cons
 {
     const int st0 = returnMapTensor1(mp, sig_n, deps, kp_n, hardening, sig_new, kp_new, Dtan6, doTangent);
     if (subInfo) *subInfo = (st0 == 0) ? 0 : -1;
+    const bool dg = diagOn();   // PROBE recdump: last-call description only
+    if (dg) {
+        DiagMap& m = diagLast(); m.st0 = st0;
+        m.cls = (st0 == 0) ? (m.rescue ? 4 : 0) : 7;   // 7 only when no sub-incrementation follows (overwritten below)
+    }
     if (st0 == 0 || mp.maxSubIncr <= 0 || !hardening) return st0;
     const int maxAttempts = (mp.maxSubAttempts > 0) ? mp.maxSubAttempts : 64;
     int pieces = 0, attempts = 0;
@@ -2796,7 +2860,10 @@ inline int returnMapTensorAdaptive(const Params& mp, const double sig_n[6], cons
     for (int i = 0; i < 6; ++i) s[i] = sig_n[i];
     double sn[6], kn, Dt[6][6];
     while (done < 1.0) {
-        if (attempts >= maxAttempts) return st0;        // honest failure: budget exhausted, keep the fallback
+        if (attempts >= maxAttempts) {                  // honest failure: budget exhausted, keep the fallback
+            if (dg) { DiagMap& m = diagLast(); m.cls = 6; m.adFail = 2; m.attempts = attempts; m.pieces = pieces; diagCnt()[DC_AD_BUDGET]++; }
+            return st0;
+        }
         ++attempts;
         const double f = (frac < 1.0 - done) ? frac : 1.0 - done;
         double d[6]; for (int i = 0; i < 6; ++i) d[i] = deps[i] * f;
@@ -2807,13 +2874,20 @@ inline int returnMapTensorAdaptive(const Params& mp, const double sig_n[6], cons
             frac = (2.0 * f < 1.0) ? 2.0 * f : 1.0;     // at most 2x the size that just succeeded (not the stale frac)
         } else {
             frac *= 0.5;
-            if (frac < floorFrac) return st0;          // honest failure: keep the direct-return fallback
+            if (frac < floorFrac) {                    // honest failure: keep the direct-return fallback
+                if (dg) {
+                    DiagMap& m = diagLast(); m.cls = 6; m.adFail = 1; m.attempts = attempts; m.pieces = pieces;
+                    m.f = f; m.done = done; m.k = k; diagCnt()[DC_AD_FLOOR]++;
+                }
+                return st0;
+            }
         }
     }
     for (int i = 0; i < 6; ++i) sig_new[i] = s[i];
     kp_new = k;
     if (doTangent) for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Dtan6[i][j] = Dt[i][j];
     if (subInfo) *subInfo = pieces;
+    if (dg) { DiagMap& m = diagLast(); m.cls = 5; m.attempts = attempts; m.pieces = pieces; }
     return 0;
 }
 
@@ -3000,6 +3074,10 @@ inline int returnMap(const Params& mp, const double strain[6], const State& inRa
             double C0[6][6]; elasticC(mp, C0);
             for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Dtan6[i][j] = kT * C0[i][j];
         }
+        if (diagOn()) {   // PROBE recdump: a crushed point runs no return map
+            diagCnt()[DC_RMAP]++; diagCnt()[DC_CRUSHED]++;
+            diagMain() = DiagMap(); diagMain().mode = mp.subIncrMode; diagMain().crushed = 1; diagMain().cls = 8;
+        }
         return 0;
     }
     // (1)+(1b) dead-aware EFFECTIVE-stress return (CRACKED points: tension cutoff on the plastic flow; see effectiveReturn)
@@ -3007,6 +3085,12 @@ inline int returnMap(const Params& mp, const double strain[6], const State& inRa
     double sig_eff[6], kp_new;
     int status = effectiveReturn(mp, strain, inRaw, hardening, dt, doTangent, cutBuf, inP, cutT, sig_eff, kp_new, Dtan6,
                                  &out.subInfo);
+    if (diagOn()) {   // PROBE recdump: snapshot the reported map before damagedTangent's micro-FD maps overwrite diagLast
+        diagCnt()[DC_RMAP]++;
+        diagMain() = diagLast();
+        if (cutT) { diagMain().cutT = 1; diagMain().cls += 10; diagCnt()[DC_CUTT]++; }
+        if (status != 0) diagCnt()[DC_MAIN_FAIL]++;
+    }
     const State& in = *inP;
     for (int i = 0; i < 6; ++i) { out.eps[i] = strain[i]; out.sigEff[i] = sig_eff[i]; sigEffImplicit[i] = sig_eff[i]; }
     out.kp = kp_new;
@@ -3030,7 +3114,9 @@ inline int returnMap(const Params& mp, const double strain[6], const State& inRa
         if (doTangent && status == 0) {
             double Ceff[6][6];
             for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Ceff[i][j] = Dtan6[i][j];
+            if (diagOn()) { diagCnt()[DC_DTAN]++; diagTanDepth()++; }   // PROBE recdump: mark the micro-FD maps
             damagedTangent(mp, in, sig_eff, strain, kp_new, Ceff, Dtan6);
+            if (diagOn()) diagTanDepth()--;
         }
         return status;
     }
