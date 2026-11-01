@@ -1360,11 +1360,19 @@ LadrunoContactHandler::handle(const ID *nodesLast)
                     if (mc.hasOutward) {
                         for (int d = 0; d < 3; d++) orientDir[d] = mc.outward[d];
                     } else if (mc.isTie) {
-                        // the bond of a tie does not depend on the normal sign
+                        // The bond of a tie does not depend on the normal sign. The
+                        // projection refuses a point whose reference direction is within
+                        // 1e-12 of the facet plane, so a degenerate automatic direction
+                        // (zero on a coincident pair, tangential on a zero-gap non-matching
+                        // pair, where the normal component is round-off) takes the master
+                        // facet normal. The test is relative and 1e3 above that threshold.
                         for (int d = 0; d < 3; d++) orientDir[d] = scen[d] - mcen[d];
                         double nM[3];
                         ladrunoFacetNormalNewell(npsM, Mx, nM);
-                        if (nM[0]*orientDir[0] + nM[1]*orientDir[1] + nM[2]*orientDir[2] == 0.0)
+                        double odn = nM[0]*orientDir[0] + nM[1]*orientDir[1] + nM[2]*orientDir[2];
+                        double od = std::sqrt(orientDir[0]*orientDir[0] + orientDir[1]*orientDir[1]
+                                              + orientDir[2]*orientDir[2]);
+                        if (std::fabs(odn) <= 1e-9 * od)
                             for (int d = 0; d < 3; d++) orientDir[d] = nM[d];
                     } else {
                         for (int d = 0; d < 3; d++) orientDir[d] = scen[d] - mcen[d];

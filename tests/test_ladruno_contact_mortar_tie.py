@@ -13,10 +13,16 @@ Checks:
 - Proximity guard: a slave facet coincident with one master facet and parallel to a second
   master facet one facet size away (the far side of a box) is tied to the near facet only:
   the bond stiffness is epsTie A (1e-10), not twice that.
+- Degenerate automatic orientation: a zero-gap non-matching tie (one master facet, two
+  half-width slave facets) on a plane tilted 17 degrees, where the normal component of the
+  centroid offset is round-off rather than zero, bonds both slave facets: a pull along the
+  normal moves every slave node by P/(epsTie A) (1e-8).
 - Refusals: -tie without -mortar.
 
 Every test fails on the base with an unknown command.
 """
+import math
+
 import pytest
 
 try:
@@ -189,6 +195,50 @@ def _box_tie(extra=()):
 def test_tie_is_not_bonded_to_the_far_side_of_a_closed_surface():
     u, u_one_bond = _box_tie()
     assert u == pytest.approx(u_one_bond, rel=1e-10)
+
+
+def test_zero_gap_staggered_tie_on_a_tilted_plane():
+    """One fixed master quad and two half-width slave quads on the same plane, rotated 17
+    degrees about (1, 3, 2). The centroid offset is tangential, so its component along the
+    master normal is round-off, not an exact zero. Both slave facets must bond: a pull P = 1
+    along the normal moves every slave node by P/(epsTie A) = 1/epsTie along it (A = 1,
+    tributary loads)."""
+    epsTie = 1.0e4
+    ang, ax = math.radians(17.0), (1.0 / math.sqrt(14.0), 3.0 / math.sqrt(14.0), 2.0 / math.sqrt(14.0))
+    c, s = math.cos(ang), math.sin(ang)
+    x, y, z = ax
+    R = [[c + x * x * (1 - c), x * y * (1 - c) - z * s, x * z * (1 - c) + y * s],
+         [y * x * (1 - c) + z * s, c + y * y * (1 - c), y * z * (1 - c) - x * s],
+         [z * x * (1 - c) - y * s, z * y * (1 - c) + x * s, c + z * z * (1 - c)]]
+
+    def rot(p):
+        return [sum(R[i][j] * p[j] for j in range(3)) for i in range(3)]
+
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for t, p in zip((1, 2, 3, 4), ((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))):
+        ops.node(t, *rot(p))
+        ops.fix(t, 1, 1, 1)
+    slave = {11: (0, 0, 0), 12: (0.5, 0, 0), 13: (1, 0, 0),
+             14: (0, 1, 0), 15: (0.5, 1, 0), 16: (1, 1, 0)}
+    for t, p in slave.items():
+        ops.node(t, *rot(p))
+    ops.contactSurface(1, "-master", 4, 1, 2, 3, 4)
+    ops.contactSurface(2, "-slave-segments", 4, 11, 12, 15, 14, 12, 13, 16, 15)
+    ops.contact(1, 1, 2, "-mortar", "-tie", "-epsTie", epsTie)
+    n = rot((0.0, 0.0, 1.0))
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for t in slave:
+        w = 0.25 if t in (12, 15) else 0.125
+        ops.load(t, *(w * n[d] for d in range(3)))
+    _static_setup()
+    ops.integrator("LoadControl", 1.0)
+    assert ops.analyze(1) == 0
+    for t in slave:
+        u = ops.nodeDisp(t)
+        for d in range(3):
+            assert u[d] == pytest.approx(n[d] / epsTie, rel=1e-8, abs=1e-14)
 
 
 def test_tie_requires_mortar():
