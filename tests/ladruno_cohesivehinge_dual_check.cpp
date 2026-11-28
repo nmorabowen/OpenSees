@@ -11,8 +11,8 @@
 //         propagated step by step exactly as the material does it (conditional
 //         stress sensitivity, then commitSensitivity with the total jump
 //         gradient) vs a central FD of the WHOLE path re-run at theta +/- h,
-//         where the perturbed run re-derives the constants the way
-//         updateParameter does. The jump path depends on theta
+//         where the perturbed run is CONSTRUCTED from the raw user inputs at
+//         theta +/- h (a clamped penalty re-clamps). The jump path depends on theta
 //         (k_n = k0_n + (theta - theta0) c_n) so the strain-gradient leg runs.
 //  NOHIST the same DDM with the history sensitivities dropped every step (the
 //         break-the-gate leg: it must miss, or the history storage is untested).
@@ -183,6 +183,7 @@ struct Case {
   int nstep;
   double eps[16];       // jump path
   double c[16];         // d jump / d theta coupling (per unit theta / theta0)
+  bool bitsOnly;        // a clamp-line case: BITS/TAN only (the clamps are kinks)
 };
 
 static double timeFactor(const Case& cs, int committedSteps)
@@ -254,13 +255,16 @@ static D1* fieldD(ParamsT<D1>& p, int which)
   }
 }
 
-// emulates updateParameter(which, value) on the stored (derived) constants
-static Pd updated(const Pd& stored, int which, double v)
+// the material constructed (or updateParameter'd) at theta = v: the raw user
+// inputs with one of them changed, then calibrated. A default Kpen that is the
+// parameter becomes user-set at its derived value, as updateParameter(Kpen) does.
+static Pd updated(const Pd& raw, const Pd& stored, int which, double v)
 {
-  Pd q = stored;
+  Pd q = raw;
+  if (which == 3 && !q.userKpen) q.Kpen = stored.Kpen;
   *field(q, which) = v;
   if (which == 3) q.userKpen = (v > 0.0);
-  if (which <= 3) computeDerived(q);
+  computeDerived(q);
   return q;
 }
 
@@ -282,8 +286,9 @@ static void sensitivity(const Case& cs, int which, const char* pname, bool keepH
   computeDerived(stored);                       // the class's state after construction
 
   // ---- dual DDM, exactly the material's sequence (seededParams + passes) ----
-  ParamsT<D1> pd;
-  pd.Mc = stored.Mc; pd.Gf = stored.Gf; pd.Kpen = stored.Kpen; pd.userKpen = stored.userKpen;
+  ParamsT<D1> pd;      // seededParams: a user penalty from its RAW value
+  pd.Mc = stored.Mc; pd.Gf = stored.Gf;
+  pd.Kpen = cs.p.userKpen ? cs.p.Kpen : stored.Kpen; pd.userKpen = stored.userKpen;
   pd.shape = stored.shape; pd.penaltyRatio = stored.penaltyRatio;
   pd.P0 = stored.P0; pd.alphaPM = stored.alphaPM; pd.P0t = stored.P0t; pd.Pbal = stored.Pbal;
   pd.muBal = stored.muBal; pd.P_axial = stored.P_axial;
@@ -291,7 +296,9 @@ static void sensitivity(const Case& cs, int which, const char* pname, bool keepH
   fieldD(pd, which)->d[0] = 1.0;
   if (which == 3) pd.userKpen = true;
   computeDerived(pd);
-  const double theta0 = *field(stored, which);
+  Pd rawT = cs.p;
+  if (which == 3 && !rawT.userKpen) rawT.Kpen = stored.Kpen;
+  const double theta0 = *field(rawT, which);
   const double scaleC = 1.0 / std::fmax(std::fabs(theta0), 1.0);
 
   StateT<D1> C; C.kappaMax = 0.0; C.kappaMaxOld = 0.0;
@@ -316,8 +323,8 @@ static void sensitivity(const Case& cs, int which, const char* pname, bool keepH
   // ---- FD of the whole path (updateParameter semantics) ----
   double sp[16], sm[16];
   const double h = 1.0e-6 * std::fmax(std::fabs(theta0), 1.0);
-  pathStresses(cs, updated(stored, which, theta0 + h), h, scaleC, sp);
-  pathStresses(cs, updated(stored, which, theta0 - h), -h, scaleC, sm);
+  pathStresses(cs, updated(cs.p, stored, which, theta0 + h), h, scaleC, sp);
+  pathStresses(cs, updated(cs.p, stored, which, theta0 - h), -h, scaleC, sm);
 
   double worst = 0.0, scale = 0.0;
   for (int s = 0; s < cs.nstep; s++) {
@@ -348,11 +355,11 @@ int main()
                           0.006, 0.002, -0.007, 0.012};
   const double CPL[12] = {1e-8, 2e-8, -1e-5, 3e-5, 1e-5, -2e-5, 2e-5, 1e-5,
                           -1e-5, 2e-5, 3e-5, 1e-5};
-  Case cases[10];
+  Case cases[20];
   int n = 0;
-  auto add = [&](const char* name, const Pd& p, bool implex, double clock) {
+  auto add = [&](const char* name, const Pd& p, bool implex, double clock, bool bitsOnly = false) {
     Case& c = cases[n++];
-    c.name = name; c.p = p; c.implex = implex; c.clock = clock; c.nstep = 12;
+    c.name = name; c.p = p; c.implex = implex; c.clock = clock; c.nstep = 12; c.bitsOnly = bitsOnly;
     for (int i = 0; i < 12; i++) { c.eps[i] = CYC[i]; c.c[i] = CPL[i]; }
   };
   add("exp_default", base(100.0, 0.5, -1.0, EXP), false, 1.0);
@@ -369,16 +376,43 @@ int main()
   Pd pix = ppm; pix.shape = LINEAR;
   add("lin_pm_implex_pseudo", pix, true, 1.5);                         // a PSEUDO step ratio
 
+  // clamp lines (BITS/TAN only): every guard of computeDerived and pmMultiplier
+  {
+    Pd q = base(100.0, 0.5, -1.0, EXP); q.P0 = 1000.0; q.alphaPM = 3.0; q.P_axial = -1000.0;
+    add("clamp_pm_upper", q, false, 1.0, true);                         // f = 6 -> 2.5
+    q.alphaPM = 0.5; q.P_axial = 2000.0;
+    add("clamp_pm_lower", q, false, 1.0, true);                         // f = -2 -> 0.05
+    Pd b = base(100.0, 0.5, -1.0, LINEAR);
+    b.P0 = 1000.0; b.P0t = 200.0; b.Pbal = 400.0; b.muBal = 1.4; b.P_axial = 120.0;
+    add("pmbal_tension", b, false, 1.0, true);                          // 0 <= P <= P0t
+    b.muBal = 5.0; b.P_axial = -400.0;
+    add("clamp_pmbal_upper", b, false, 1.0, true);                      // f = 5 -> 3
+    b.muBal = 1.4; b.P_axial = -990.0;
+    add("clamp_pmbal_lower", b, false, 1.0, true);                      // f = 0.046 -> 0.05
+    b.P_axial = -1500.0;
+    add("pmbal_beyond_P0", b, false, 1.0, true);                        // no branch: f = 0 -> 0.05
+    b.P_axial = 500.0;
+    add("pmbal_beyond_P0t", b, false, 1.0, true);                       // tension past P0t
+    Pd r = base(100.0, 0.5, -1.0, EXP); r.penaltyRatio = 0.5;
+    add("ratio_fallback_default", r, false, 1.0, true);                 // r <= 1 -> 1000
+    Pd rc = base(100.0, 0.5, 5.0e3, LINEAR); rc.penaltyRatio = 0.5;
+    add("ratio_fallback_clamp", rc, false, 1.0, true);                  // rSafe <= 1 -> 1000
+    Pd z = base(100.0, 0.5, -1.0, EXP); z.P0 = 1000.0; z.alphaPM = 0.4; z.P_axial = -300.0;
+    add("pm_implex_clamped_kpen", z, true, 1.0, true);
+  }
+
   for (int i = 0; i < n; i++) bitsAndTangent(cases[i]);
 
   const char* pn[9] = {"", "Mc", "Gf", "Kpen", "P0", "alphaPM", "P0t", "Pbal", "muBal"};
   for (int i = 0; i < n; i++) {
+    if (cases[i].bitsOnly) continue;
     const Pd& p = cases[i].p;
     const bool pmBal = p.Pbal > 0.0;
     for (int w = 1; w <= 8; w++) {
       if (w >= 4 && p.P0 <= 0.0) continue;            // no P-M: P-M constants are inert
       if (w == 5 && pmBal) continue;                  // alphaPM is inert under -pmBal
       if (w >= 6 && !pmBal) continue;
+      if (w == 3 && p.userKpen && p.Kpen <= p.Mc*p.Mc/(2.0*p.Gf)) continue;  // clamped: inert
       sensitivity(cases[i], w, pn[w], true);
       sensitivity(cases[i], w, pn[w], false);
     }

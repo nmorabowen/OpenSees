@@ -2,7 +2,7 @@
 
 Compiles tests/ladruno_cohesivehinge_dual_check.cpp (pure: the kernel header
 SRC/material/uniaxial/LadrunoCohesiveHingeKernel.h + LadrunoDual.h) with g++ and
-asserts, on eight hinges (exponential and linear softening; default, user and
+asserts, on eight hinges plus ten clamp-line cases (exponential and linear softening; default, user and
 floor-clamped penalty; parabolic P-M and the -pmBal balance law in two of its
 branches; IMPL-EX with the STEP and a PSEUDO step ratio) over a 12-step cyclic
 jump path:
@@ -33,7 +33,11 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _SRC = os.path.normpath(os.path.join(_HERE, "..", "SRC", "material"))
 
 CASES = {"exp_default", "lin_user", "lin_clamped", "exp_pm", "lin_pmbal_mid",
-         "exp_pmbal_hi", "exp_implex", "lin_pm_implex_pseudo"}
+         "exp_pmbal_hi", "exp_implex", "lin_pm_implex_pseudo",
+         # clamp lines, BITS/TAN only (a mutant of each guard fails BITS)
+         "clamp_pm_upper", "clamp_pm_lower", "pmbal_tension", "clamp_pmbal_upper",
+         "clamp_pmbal_lower", "pmbal_beyond_P0", "pmbal_beyond_P0t",
+         "ratio_fallback_default", "ratio_fallback_clamp", "pm_implex_clamped_kpen"}
 TAN_TOL = 1e-12     # |dM/dk (dual) - reported tangent| / Kpen
 SENS_TOL = 1e-6     # relative to the path's max |dM/dtheta|; measured <= 2.1e-8
 NOHIST_FLOOR = 1e-3  # measured >= 1.47e-3
@@ -75,7 +79,7 @@ def test_kernel_is_bit_identical_to_the_pre_wp_code(run):
     calib, bits, _, _ = run
     assert set(calib) == CASES and all(calib.values()), f"calibration differs: {calib}"
     assert {b["case"] for b in bits} == CASES
-    assert sum(b["soft"] for b in bits) >= 70, "too few softened steps"
+    assert sum(b["soft"] for b in bits) >= 160, "too few softened steps"
     bad = [(b["case"], b["step"]) for b in bits if not b["ok"]]
     assert not bad, f"kernel differs from the pre-WP setTrialStrain at {bad}"
 
@@ -88,8 +92,9 @@ def test_reported_tangent_equals_dual_tangent(run):
 
 def test_ddm_with_history_matches_fd_of_the_whole_path(run):
     _, _, sens, _ = run
-    # 8 cases x (Mc, Gf, Kpen) + exp_pm/pm_implex (P0, alphaPM) + 2 pmBal x (P0, P0t, Pbal, muBal)
-    assert len(sens) == 24 + 4 + 8
+    # 8 cases x (Mc, Gf, Kpen), minus Kpen on lin_clamped (a clamped penalty is
+    # r Mc^2/(2Gf): inert to itself), + 2 x (P0, alphaPM) + 2 pmBal x 4
+    assert len(sens) == 24 - 1 + 4 + 8
     for (case, par), err in sens.items():
         assert err <= SENS_TOL, f"{case}/{par}: DDM vs FD of the path off by {err:.3e}"
 

@@ -16,13 +16,23 @@ status: "fixed-by WP-267"
   4.429e-01, while the kernel check passed. The check's FD used the same frozen
   semantics as the DDM, so it could not see the gap. With an explicit `-s0 0.1` the
   same leg gave 2.0e-9.
-- **Fix (WP-267):** the class keeps a `s0User` flag (s0 > 0 at construction or via
-  `updateParameter(s0)`). `setDerived` and the DDM `seededParams` reset a defaulted
-  s0 to 0 before deriving, so it is re-derived as 0.1·s1 with its derivative. At
-  construction s0 is already 0 there, so no existing value changes. `getCopy` copies
-  the flag. `recvSelf` sets it (the flag is not serialized), so after a send a
-  defaulted s0 is frozen again. The kernel check's FD now emulates construction at
-  theta ± h for the derived defaults.
+- **The same root, wider (the WP-267 review):** `setDerived` wrote EVERY clamp back
+  into the member it read (`s0`, `s2`, `s3`). So `updateParameter` ratcheted:
+  s1 1.0 → 1.3 → 1.0 left s2 = 1.3. The `LadrunoCohesiveHinge` analogue: a `-penalty`
+  below the floor was clamped into `Kpen` with `userKpen` still true, so Kpen
+  stopped following Mc and Gf (DDM vs rebuild FD off by 5.8e-3 to 1.0e-2).
+- **Fix (WP-267):**
+  - Both classes keep the RAW user inputs in separate members: the bond-slip
+    backbone `*_u`, and the hinge's `KpenUser`.
+  - The derive step starts from the raws, never from its own output. `updateParameter`
+    sets a raw and re-derives; the DDM pass derives in Dual from the same raws.
+  - Bit-identity is kept: construction derives once from the constructor arguments,
+    as before. `getCopy` still constructs from the effective values, so a bond-slip
+    copy records `derivedTwice` and derives `derive(derive(raw))`, the pre-WP values
+    (issue #1178). A hinge copy's clamped penalty re-clamps to the same bits.
+  - `recvSelf` takes the sent effective values as raws, since the raws are not
+    serialized.
+  - The kernel checks' FD now constructs from the raws at theta ± h.
 - **Check for it:** when porting the DDM recipe, list every constant that the derive
   step defaults from another one. `LadrunoCohesiveHinge` already does this right: its
   `userKpen` flag re-derives the default `Kpen = penaltyRatio·Mc²/(2Gf)` from Mc and

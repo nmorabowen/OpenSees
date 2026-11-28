@@ -132,7 +132,7 @@ class LadrunoCohesiveHinge : public UniaxialMaterial
   int getResponse(int responseID, Information& matInfo);
 
   int setParameter(const char** argv, int argc, Parameter& param);
-  int updateParameter(int parameterID, Information& info);
+  int updateParameter(int paramID, Information& info);
   int activateParameter(int parameterID);
 
   // WP-267: DDM sensitivities by dual numbers. The calibration, envelope and
@@ -155,6 +155,9 @@ class LadrunoCohesiveHinge : public UniaxialMaterial
   double Gf;            // fracture energy per hinge (energy units)
   double Kpen;          // near-rigid penalty stiffness
   bool   userKpen;      // true if user explicitly specified -penalty / Kpen > 0
+  double KpenUser;      // WP-267: the user's penalty as given (before the floor clamp);
+                        // computeDerived starts from it, so a clamped penalty keeps
+                        // following Mc and Gf on updateParameter and in the DDM
   int    shape;         // EXP or LINEAR
   double penaltyRatio;  // default-penalty multiple of the floor (record for getCopy)
   double P0;            // axial compressive capacity for P-M interaction (<=0 disables)

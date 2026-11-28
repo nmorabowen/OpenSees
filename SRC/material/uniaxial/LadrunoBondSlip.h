@@ -112,8 +112,17 @@ class LadrunoBondSlip : public UniaxialMaterial
   // --- backbone parameters (s3 may be overridden by Gf) ---
   double tau_max, s1, s2, s3, tau_f, alpha, Gf, s0;
   double k0;                 // initial (linear-segment) stiffness = envelope'(0+)
-  bool   s0User;             // WP-267: s0 given by the user (> 0); false => s0 = 0.1*s1,
-                             // re-derived whenever s1 changes (updateParameter, DDM)
+
+  // WP-267: the RAW user inputs, as given (s0 = 0 => default 0.1*s1). setDerived
+  // derives the effective values above from these, never from themselves, so
+  // updateParameter cannot ratchet a clamp (s1 1.0 -> 1.3 -> 1.0 used to leave
+  // s2 = 1.3). derivedTwice: this instance was made by getCopy, whose constructor
+  // derives from the ORIGINAL's effective values, i.e. derive(derive(raw)); it is
+  // kept so the copy's values stay bit-identical (issue #1178: derive is not
+  // idempotent; derive^3 == derive^2, checked in tests/ladruno_bondslip_dual_check.cpp).
+  double tau_max_u, s1_u, s2_u, s3_u, tau_f_u, alpha_u, Gf_u, s0_u;
+  bool   derivedTwice;
+  bool   ddmBranchWarned;    // WP-267: one-time warning, DDM on the plateau / slider
 
   void setDerived(void);     // compute s0 default, k0, and Gf-override of s3
   double envelope(double a) const;      // backbone for a = |slip| >= 0

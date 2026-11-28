@@ -36,7 +36,10 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _SRC = os.path.normpath(os.path.join(_HERE, "..", "SRC", "material"))
 
 CASES = {"mc2010", "gf_override", "short_plateau", "steep_alpha"}
-BR_ENVELOPE, BR_FLOORED, BR_UNLOAD, BR_SLIDE = 0, 1, 2, 3
+# clamp lines, BITS/TAN only, each as constructed and as a getCopy'd instance
+CLAMPS = {c + s for c in ("s1_guard", "s0_gt_s1", "s2_lt_s1", "s3_lt_s2", "gf_tf_ge_tmax")
+          for s in ("", "_copy")}
+BR_ENVELOPE, BR_PLATEAU, BR_UNLOAD, BR_SLIDE, BR_RESIDUAL = 0, 1, 2, 3, 4
 TAN_TOL = 1e-12      # |d tau/d s (dual) - reported tangent| / k0
 SENS_TOL = 1e-6      # relative to the path's max |d tau/d theta|; measured <= 1.2e-9
 NOHIST_FLOOR = 1e-4  # measured >= 4.1e-4 (s2 on steep_alpha: softening-only parameter)
@@ -63,7 +66,7 @@ def run():
         if not p:
             continue
         if p[0] == "CALIB":
-            calib[p[1]] = int(p[2])
+            calib[p[1]] = (int(p[2]), int(p[4]))
         elif p[0] == "BITS":
             bits.append({"case": p[1], "step": int(p[2]), "ok": int(p[3]),
                          "branch": int(p[5]), "tan": float(p[7])})
@@ -76,9 +79,13 @@ def run():
 
 def test_kernel_is_bit_identical_to_the_pre_wp_code(run):
     calib, bits, _, _ = run
-    assert set(calib) == CASES and all(calib.values()), f"derived constants differ: {calib}"
-    assert {b["case"] for b in bits} == CASES
-    for br in (BR_ENVELOPE, BR_FLOORED, BR_UNLOAD, BR_SLIDE):
+    assert set(calib) == CASES | CLAMPS
+    assert all(c for c, _ in calib.values()), f"derived constants differ: {calib}"
+    # derive^3 == derive^2: a copy of a copy keeps the copy's values (the class
+    # derives a getCopy'd instance twice, issue #1178)
+    assert all(i for _, i in calib.values()), f"derive is not idempotent after 2 passes: {calib}"
+    assert {b["case"] for b in bits} == CASES | CLAMPS
+    for br in (BR_ENVELOPE, BR_PLATEAU, BR_UNLOAD, BR_SLIDE, BR_RESIDUAL):
         assert sum(b["branch"] == br for b in bits) >= 4, f"branch {br} barely visited"
     bad = [(b["case"], b["step"]) for b in bits if not b["ok"]]
     assert not bad, f"kernel differs from the pre-WP setTrialStrain at {bad}"
@@ -87,11 +94,14 @@ def test_kernel_is_bit_identical_to_the_pre_wp_code(run):
 def test_tangent_is_consistent_off_the_plateau_and_the_slider(run):
     _, bits, _, _ = run
     for b in bits:
-        if b["branch"] in (BR_ENVELOPE, BR_UNLOAD):
+        if b["branch"] == BR_RESIDUAL:     # -1e-12 k0 instead of 0: consistent to 1e-12
+            assert 0.5e-12 <= b["tan"] <= 1.0001e-12, f"{b['case']} step {b['step']}: residual guard changed"
+        elif b["branch"] in (BR_ENVELOPE, BR_UNLOAD):
             assert b["tan"] <= TAN_TOL, f"{b['case']} step {b['step']}: tangent off by {b['tan']:.3e}"
         else:
-            # the deliberate pivot guard: k0 (relative error 1) or -1e-12 k0
-            assert b["tan"] >= 0.5e-12, f"{b['case']} step {b['step']}: the pivot guard changed"
+            # plateau / slider: the deliberate pivot guard k0 (relative error 1);
+            # the class warns once when a DDM pass lands here
+            assert b["tan"] >= 0.5, f"{b['case']} step {b['step']}: the pivot guard changed"
 
 
 def test_ddm_with_history_matches_fd_of_the_whole_path(run):

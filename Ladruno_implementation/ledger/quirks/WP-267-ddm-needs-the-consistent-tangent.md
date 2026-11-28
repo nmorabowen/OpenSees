@@ -20,6 +20,13 @@ status: "open"
   replaces a zero tangent so the global matrix never gets a zero pivot. Newton still
   converges with that tangent (as a modified Newton). The DDM solve does not iterate,
   so it keeps the wrong tangent.
+- **Measured** (the WP-267 out-of-family review): 80% error on an MC2010 plateau,
+  39–54% of scale under cyclic sliding.
+- **Warning:** the first sensitivity pass that lands on the plateau or the slider
+  prints a one-time `WARNING LadrunoBondSlip tag <t>: DDM sensitivity on the ...`.
+  The flag is per instance (`ddmBranchWarned`): no process-wide static state, which
+  the wipe lint forbids. The residual branch reports −1e-12·k0, which is consistent
+  to 1e-12 and does not warn.
 - **What to do:** keep a DDM-checked run off those branches (the WP-267 end-to-end
   test does: `tests/test_ladrunoBondSlip_ddm.py`), or make the tangent consistent
   first. That is a production tangent change (worker rule 7: behind an option, with

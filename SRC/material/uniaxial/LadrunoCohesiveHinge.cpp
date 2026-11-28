@@ -184,7 +184,7 @@ LadrunoCohesiveHinge::LadrunoCohesiveHinge(int tag, double mc, double gf,
                                            double p0, double apm, bool impl,
                                            double p0t, double pbal, double mubal)
   : UniaxialMaterial(tag, MAT_TAG_LadrunoCohesiveHinge),
-    Mc(mc), Gf(gf), Kpen(kpen), userKpen(kpen > 0.0), shape(shp), penaltyRatio(pratio),
+    Mc(mc), Gf(gf), Kpen(kpen), userKpen(kpen > 0.0), KpenUser(kpen), shape(shp), penaltyRatio(pratio),
     P0(p0), alphaPM(apm), P0t(p0t), Pbal(pbal), muBal(mubal), implex(impl), P_axial(0.0),
     kappa0(0.0), aExp(0.0), kappaf(0.0),
     CkappaMax(0.0), CkappaMax_old(0.0), Cstrain(0.0), Cstress(0.0), Cwork(0.0),
@@ -198,7 +198,7 @@ LadrunoCohesiveHinge::LadrunoCohesiveHinge(int tag, double mc, double gf,
 
 LadrunoCohesiveHinge::LadrunoCohesiveHinge()
   : UniaxialMaterial(0, MAT_TAG_LadrunoCohesiveHinge),
-    Mc(0.0), Gf(0.0), Kpen(0.0), userKpen(false), shape(EXP), penaltyRatio(1000.0),
+    Mc(0.0), Gf(0.0), Kpen(0.0), userKpen(false), KpenUser(0.0), shape(EXP), penaltyRatio(1000.0),
     P0(0.0), alphaPM(0.5), P0t(0.0), Pbal(0.0), muBal(1.0), implex(false), P_axial(0.0),
     kappa0(0.0), aExp(0.0), kappaf(0.0),
     CkappaMax(0.0), CkappaMax_old(0.0), Cstrain(0.0), Cstress(0.0), Cwork(0.0),
@@ -255,7 +255,11 @@ double LadrunoCohesiveHinge::getPMDerivative(void) const
 // ===========================================================================
 void LadrunoCohesiveHinge::computeDerived(void)
 {
-  // WP-267: LadrunoCohesiveHingeKernel.h::computeDerived (double instantiation)
+  // WP-267: LadrunoCohesiveHingeKernel.h::computeDerived (double instantiation).
+  // A user penalty starts from its raw value: at construction Kpen == KpenUser
+  // already (bit-identical); later it re-applies the floor clamp to the raw value
+  // instead of keeping a clamped Kpen frozen.
+  if (userKpen) Kpen = KpenUser;
   ladruno_cohesive_hinge::ParamsT<double> p;
   fillKernelParams(p);
   double KpenIn = 0.0, KpenFloor = 0.0, KpenSafe = 0.0;
@@ -374,6 +378,7 @@ UniaxialMaterial* LadrunoCohesiveHinge::getCopy(void)
                              P0, alphaPM, implex, P0t, Pbal, muBal);
 
   theCopy->userKpen             = userKpen;
+  theCopy->KpenUser             = KpenUser;      // WP-267: the raw penalty (the ctor saw Kpen)
   theCopy->P_axial              = P_axial;
   theCopy->CkappaMax            = CkappaMax;
   theCopy->CkappaMax_old        = CkappaMax_old;
@@ -459,6 +464,7 @@ int LadrunoCohesiveHinge::recvSelf(int cTag, Channel& theChannel, FEM_ObjectBrok
   dtime_n_commit       = data(c++);
   implexCommittedSteps = (int)data(c++);
   userKpen             = (data(c++) != 0.0);
+  KpenUser             = Kpen;   // WP-267: the raw penalty is not serialized
   double savedTstress  = data(c++);
   double savedTtangent = data(c++);
   P0t                  = data(c++);
@@ -596,12 +602,12 @@ int LadrunoCohesiveHinge::setParameter(const char** argv, int argc, Parameter& p
   return -1;
 }
 
-int LadrunoCohesiveHinge::updateParameter(int parameterID, Information& info)
+int LadrunoCohesiveHinge::updateParameter(int paramID, Information& info)
 {
-  switch (parameterID) {
+  switch (paramID) {
     case 1: Mc = info.theDouble; computeDerived(); return 0;
     case 2: Gf = info.theDouble; computeDerived(); return 0;
-    case 3: Kpen = info.theDouble; userKpen = (Kpen > 0.0); computeDerived(); return 0;
+    case 3: Kpen = KpenUser = info.theDouble; userKpen = (Kpen > 0.0); computeDerived(); return 0;
     case 4: P0 = info.theDouble; return 0;
     case 5: alphaPM = info.theDouble; return 0;
     case 6: P0t = info.theDouble; return 0;
@@ -629,9 +635,13 @@ int LadrunoCohesiveHinge::activateParameter(int paramID)
 //  The seed is the active parameter (parameterID: 1 Mc, 2 Gf, 3 Kpen, 4 P0,
 //  5 alphaPM, 6 P0t, 7 Pbal, 8 muBal). The derived constants (kappa0, aExp,
 //  kappaf and a default Kpen = penaltyRatio Mc^2/(2Gf)) are re-derived in Dual,
-//  exactly as updateParameter re-derives them, so the result is the derivative
-//  of what updateParameter + the run would do. Seeding Kpen marks it user-set,
-//  as updateParameter(3) does. The history kappaMax and kappaMax_old (IMPL-EX
+//  exactly as updateParameter re-derives them (a user penalty from its raw value,
+//  through the floor clamp), so the result is the derivative of what
+//  updateParameter + the run would do, and of a model rebuilt at theta +/- h.
+//  Seeding a default Kpen marks it user-set, as updateParameter(3) does; a
+//  clamped user penalty has zero sensitivity to itself (it is r Mc^2/(2Gf)).
+//  At a kink (the activation jump kappa0, full breakage, a P-M clamp at 0.05 /
+//  2.5 / 3, the Kpen floor) the derivative is one-sided. The history kappaMax and kappaMax_old (IMPL-EX
 //  extrapolation) carry their stored sensitivities. Not differentiated: P_axial
 //  (the parent beam's axial force: its sensitivity is the element's business).
 // ===========================================================================
@@ -639,7 +649,7 @@ void LadrunoCohesiveHinge::seededParams(ladruno_cohesive_hinge::ParamsT<ladruno_
 {
   ladruno_cohesive_hinge::ParamsT<double> pd;
   fillKernelParams(pd);
-  p.Mc = pd.Mc; p.Gf = pd.Gf; p.Kpen = pd.Kpen; p.userKpen = pd.userKpen;
+  p.Mc = pd.Mc; p.Gf = pd.Gf; p.Kpen = userKpen ? KpenUser : pd.Kpen; p.userKpen = pd.userKpen;
   p.shape = pd.shape; p.penaltyRatio = pd.penaltyRatio;
   p.P0 = pd.P0; p.alphaPM = pd.alphaPM; p.P0t = pd.P0t; p.Pbal = pd.Pbal; p.muBal = pd.muBal;
   p.P_axial = pd.P_axial;

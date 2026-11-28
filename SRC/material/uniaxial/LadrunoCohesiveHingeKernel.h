@@ -42,6 +42,13 @@
 // Plain C++17 + <math.h>, no OpenSees dependency. The kernel never prints: the
 // calibration returns a "clamped" flag and the class prints the warning.
 // The law itself is documented in LadrunoCohesiveHinge.h.
+//
+// Derivatives at a kink are one-sided (the branch the value test picks): the
+// activation jump kappa0, full breakage (linear), the peak jump, the P-M
+// clamps (0.05 / 2.5 / 3) and branch ends, and the penalty floor. A clamped
+// P-M multiplier has zero parameter sensitivity. The reported tangent is the
+// derivative of the returned moment on every branch (envelope slope on
+// loading, secant on unload/reload, the frozen secant under IMPL-EX).
 
 #ifndef LadrunoCohesiveHingeKernel_h
 #define LadrunoCohesiveHingeKernel_h

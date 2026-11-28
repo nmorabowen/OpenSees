@@ -86,8 +86,15 @@ struct StateT {
   T slip, stress, slipMaxAbs;
 };
 
-// branch of the last trial state (for the tests; the class ignores it)
-enum { BR_ENVELOPE = 0, BR_ENVELOPE_FLOORED = 1, BR_UNLOAD = 2, BR_SLIDE = 3 };
+// Branch of the trial state. The reported tangent is the consistent one on
+// BR_ENVELOPE (ascending and softening), BR_UNLOAD and, to 1e-12 k0,
+// BR_RESIDUAL. It is k0 instead of 0 on BR_PLATEAU and BR_SLIDE (the pivot
+// guard), so a structural DDM solve is not exact there: the class warns once.
+//
+// Derivatives at a kink are one-sided (the branch the value test picks): the
+// branch boundaries s0, s1, s2, s3 and the peak slip, and the setDerived clamps
+// at s2 == s1, s3 == s2, s0 == s1.
+enum { BR_ENVELOPE = 0, BR_PLATEAU = 1, BR_UNLOAD = 2, BR_SLIDE = 3, BR_RESIDUAL = 4 };
 
 // s0 default, k0, and the Gf override of s3 (verbatim LadrunoBondSlip::setDerived)
 template <class P>
@@ -146,9 +153,8 @@ inline int trialState(const ParamsT<P>& p, const T& slip, const StateT<T>& C,
     tangent = envelopeTangent(p, a);   // (>=0 ascending, <0 softening, 0 plateau)
     branch = BR_ENVELOPE;
     if (tangent == 0.0) {              // avoid a hard 0 pivot
-      if (a <= p.s2) tangent = p.k0;
-      else           tangent = -1.0e-12 * p.k0;
-      branch = BR_ENVELOPE_FLOORED;
+      if (a <= p.s2) { tangent = p.k0;            branch = BR_PLATEAU; }
+      else           { tangent = -1.0e-12 * p.k0; branch = BR_RESIDUAL; }
     }
   }
   else {                               // inside the peak: elastic, then friction
