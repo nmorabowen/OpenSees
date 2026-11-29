@@ -1,0 +1,78 @@
+---
+wp: WP-271
+title: "LadrunoUP DDM is exact only on -geom linear with -dynSeepage off; corot and hypo give an approximate sensNodeDisp"
+pr: "#1189"
+date: 2026-11-29
+status: "open"
+---
+### `sensNodeDisp` of a LadrunoUP model disagrees with the FD of the run on `-geom corot` / `-geom hypo` or with `-dynSeepage on`, although the element's own sensitivity gates pass
+
+- **Bites:** a DDM run (`parameter` + `sensitivityAlgorithm -computeAtEachStep`) on
+  `LadrunoUP` with `-geom corot`, `-geom hypo` or `-dynSeepage on`. Each such
+  element prints, on its first sensitivity pass, a one-time
+  `WARNING LadrunoUP tag <t>: DDM sensitivity is APPROXIMATE on this element (...)`.
+- **Why (corot, hypo):** the integrators assemble the sensitivity RHS for a residual
+  of the form `F(U) + M·ü + C·v`, with `C = getDamp`. Under corot/hypo with Δt > 0,
+  `getResistingForceIncInertia` replaces the whole p-row rate term by the
+  INCREMENTAL form `[coupling(u, u_n) + (S + αH̃)(p − p_n)]/Δt` (ADR 78 §3.3).
+  Three things then do not match:
+  - the RHS term `−C·(a6·dU_n + a7·dV_n + a8·dA_n)` (Newmark, LadrunoHHT) is the
+    velocity form's history term. With γ = β, a7 = 0 but a8 = Δt/2 ≠ 0, so even
+    the #1180 workaround leaves a `−(Δt/2)·C_p·dA_n` term the incremental form
+    does not have;
+  - the solve uses the integrator's tangent, `K + c2·C`. On these lanes it drops
+    blocks (WP-266: the hypo "dominant-term" tangent; corot's K_geo polar-Hessian
+    terms) and, for γ ≠ β, scales the p-row rate block by c2 = γ/(βΔt) instead of
+    1/Δt (quirk `WP-266-newmark-c2-vs-incremental-p-row`);
+  - the material history sensitivity is not committed. corot's u_d and hypo's
+    accumulated feed strain need the frame derivative, which the pass does not
+    carry. So the result is exact only for a history-free skeleton, and for hypo
+    only to first order in the strain: there the frozen u_n and feed_n terms
+    cancel at small strain.
+- **What the element does carry on these lanes:** the exact θ-partial of its
+  residual at the converged trial state. That includes the incremental p-row at the
+  LATCHED Δt; the latch is `incPRowLatched_`, set by `getResistingForceIncInertia`
+  and cleared by `getResistingForce`, never re-read from the domain. The damp
+  p-rows of `getDampSensitivity` are zero while that latch is set, so `−∂C/∂θ·v`
+  is not applied to a term the residual never had.
+- **Why (-dynSeepage on):** the seepage drive `b − ü` puts a `k̄ρ_f ∇N_pᵀ N_u`
+  "mass" block in the residual. `getMass` has no p-rows, so neither the tangent
+  nor the integrator's `−M·(…dU_n…)` RHS term sees it.
+- **The exact lane:** `-geom linear` with `-dynSeepage off` (the parser default),
+  under LoadControl, Newmark (any γ, β), LadrunoHHT and LadrunoGeneralizedAlpha.
+  Its p-row is the velocity form `Qᵀ·u̇ + (S + αH̃)·ṗ` with C constant, which is
+  exactly what the integrators differentiate. Gates: `tests/test_ladruno_up_ddm.py`.
+- **The measurement** is `tests/test_ladruno_up_ddm.py::test_measure_corot_hypo_*`
+  (`WP271-MEASURE` lines, run with `-s`): an H8 column at q/E = 0.01 (corot's
+  unstable mode #1186), Newmark (0.6, 0.6) vs (0.6, 0.3025), plus LoadControl.
+  It is the #1180 DDM-accuracy record; fill the numbers in at the first MSVC run.
+- **Skeleton-material parameters:** these come through the GP material's
+  `getStressSensitivity` / `getRhoSensitivity` / `commitSensitivity`.
+  - Vanilla `ElasticIsotropicThreeDimensional` implements them.
+    `ElasticIsotropicPlaneStrain2D` (what a 2D LadrunoUP copies) and every fork nD
+    material do not, so a 2D `E` gives 0 silently.
+  - Not carried for a material parameter: the auto stabilization α = α₀h²/(K + 4G/3),
+    which depends on the material's initial tangent, and the stiffness-proportional
+    Rayleigh terms. Use `-stab off` or a manual value for a material-parameter DDM.
+    Every element parameter has an exactly zero derivative there.
+  - Live `updateParameter` of a material parameter also leaves the cached auto-α
+    stale. It is pre-existing; the element co-registers only for
+    `updateMaterialStage`.
+- **FD lesson for the kernel check:** an FD of the WHOLE element residual cannot
+  check ∂/∂K_f, ∂/∂K_s or ∂/∂n. Their effect, through S·ṗ ~ 1e-13, drowns in the
+  round-off of H·p (measured 5e-6 to 3e-4 "errors"). Compare block by block, each
+  FD rebuilt from the raw inputs. A block with no dependence then has an FD of
+  exactly zero.
+- **Harness lesson:** do not start a γ = β transient with a tiny first step. The
+  1e-3 → 0.1 jump leaves a huge p-acceleration, and the velocity-form p-row of
+  `-geom linear` carries it through `Δt(1 − γ/2β)·a_n`. On a pre-WP build that
+  made |dp/dk| 25× larger on linear than on corot/hypo, where the incremental form
+  ignores a_n.
+
+#### `getStress` and `getStressSensitivity` share one Vector in `ElasticIsotropicThreeDimensional`
+
+`ElasticIsotropicThreeDimensional::getStressSensitivity` writes its result into the
+member `sigma` and returns it. That is the same Vector `getStress` returned, so a
+`const Vector &s = mat->getStress()` reference taken BEFORE the sensitivity call
+then holds the sensitivity. Copy the stress first. `LadrunoUP::sensHypoBlocks`
+does. The next `getStress` recomputes it, so the residual itself is unaffected.
