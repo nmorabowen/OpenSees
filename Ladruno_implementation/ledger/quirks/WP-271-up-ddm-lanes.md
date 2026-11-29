@@ -146,7 +146,10 @@ status: "open"
     `addToParameter … xPerm`). `activateParameter` therefore keeps a MASK; the
     pre-fold code kept only the last id (0.89 off).
   - `perm` sets every k̄ᵢ = θ. It is refused, with a named error, on an anisotropic
-    `-perm`.
+    `-perm`: the element is not registered, so `updateParameter` and the DDM never
+    reach it. The `parameter` COMMAND still succeeds, because `OPS_Parameter` (vanilla
+    too) ignores `Parameter::addComponent`'s -1 (#1204). So check the printed error;
+    the same silent acceptance hits any misspelt parameter name.
   - `xPerm`/`yPerm`/`zPerm` now set the Parameter value, so `getParamValue` reads
     it.
   - `updateParameter` refuses values outside the parser's 0 < n ≤ α ≤ 1, K_f > 0,

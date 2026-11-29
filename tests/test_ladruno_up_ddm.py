@@ -851,18 +851,64 @@ def test_update_parameter_mid_run_unchanged_value_is_a_no_op(geom):
     assert rel <= 1e-12, f"{geom}: mid-run updateParameter changed the run by {rel:.3e}"
 
 
+_PERM_CHILD = """
+import numpy as np
+src = open(%r, encoding="utf-8").read()
+ns = {"__name__": "child", "__file__": %r}
+exec(compile(src, "child", "exec"), ns)
+ops = ns["ops"]
+
+
+def run(k, update):
+    props = dict(ns["COL3"], k=k)
+    nid = ns["_col3"](props, 2, 2.0)
+    top = [nid[(ix, iy, 2)] for iy in range(2) for ix in range(2)]
+    for t in top:
+        ops.fix(t, 0, 0, 0, 1)
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    for t in top:
+        ops.load(t, 0.0, 0.0, -2.5, 0.0)
+    if update:
+        print("PARAM-CMD-RC", ops.parameter(1, "element", 1, "perm"))
+        ops.updateParameter(1, 5.0e-4)
+    ns["_solver"](False)
+    ns["_integrator"](("Newmark", 0.6, 0.6))
+    ops.analysis("Transient")
+    out = []
+    for _ in range(5):
+        assert ops.analyze(1, 0.05) == 0
+        out.append(ops.nodeDisp(nid[(0, 0, 0)], 4))
+    ops.wipe()
+    return np.array(out)
+
+
+aniso, iso = [1.0e-4, 2.0e-4, 3.0e-4], [1.0e-4, 1.0e-4, 1.0e-4]
+da = np.abs(run(aniso, True) - run(aniso, False)).max()
+di = np.abs(run(iso, True) - run(iso, False)).max()
+print("ANISO-CHANGE %%.3e" %% da)
+print("ISO-CHANGE %%.3e" %% di)
+print("CHILD-DONE")
+"""
+
+
 @pytest.mark.t1
 def test_perm_refused_on_anisotropic_k():
-    """m3: `perm` sets every k-bar_i to one value; on an anisotropic -perm it is refused."""
-    props = dict(SEEP)          # k2 differs from k, and k2 is itself anisotropic
-    _col2(props, 4, 2.0)
-    try:
-        ops.parameter(1, "element", 1, "perm")
-        refused = False
-    except Exception:
-        refused = True
-    ops.wipe()
-    assert refused, "perm accepted on an anisotropic element"
+    """m3: `perm` sets every k-bar_i to one value; on an anisotropic -perm the element
+    REFUSES it: it prints a named error and registers nothing, so updateParameter
+    and the DDM never reach it (the run is unchanged). The `parameter` COMMAND still
+    returns success: OPS_Parameter ignores Parameter::addComponent's -1
+    (OpenSeesParameterCommands.cpp, vanilla too; issue #1204), so the refusal cannot
+    fail the command from the element. Control: an isotropic -perm registers."""
+    here = str(Path(__file__).resolve())
+    rc, out = _run_child(_PERM_CHILD % (here, here))
+    assert rc == 0 and "CHILD-DONE" in out, out[-3000:]
+    assert "'perm' sets every" in out and "needs an isotropic -perm" in out, out[-3000:]
+    vals = {ln.split()[0]: float(ln.split()[1]) for ln in out.splitlines()
+            if ln.startswith(("ANISO-CHANGE ", "ISO-CHANGE "))}
+    da, di = vals["ANISO-CHANGE"], vals["ISO-CHANGE"]
+    assert da == 0.0, f"perm reached an anisotropic element: the run changed by {da:.3e}"
+    assert di > 0.0, "control: perm on an isotropic element did not register"
 
 
 @pytest.mark.t1
