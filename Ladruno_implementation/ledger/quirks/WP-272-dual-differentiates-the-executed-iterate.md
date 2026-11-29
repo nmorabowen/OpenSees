@@ -24,6 +24,11 @@ status: "open"
   correction loop), and a single step size is truncation-limited (dual/FD = 4/3
   of the noise, the second-order signature) -- use h, h/2, h/4 with Richardson.
   On an elastic (hold) state alpha_in is not read, so it is not latched there.
+- **Third trap, a Macaulay kink:** at `n:d_eps = 0` (e.g. the first pure-shear step
+  after K0 with an alpha_in reset) the executed map has a kink, the dual returns the
+  derivative of whichever side round-off puts the value on, and the other one-sided
+  FD differs by ~17 % (review of #1195). Neither is wrong; the map is not
+  differentiable there.
 - **Workaround/status (WP-272):** `Params::iftIntersection` defaults to false
   (the executed iterate); `true` is kept for measurement. The check latches all
   four (`Ctx::corrIters`, `Ctx::secantIters`, diagnostics that are 0 in

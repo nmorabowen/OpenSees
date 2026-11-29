@@ -67,7 +67,7 @@ EXTRACT = (
 )
 CASES = {"van_triax", "van_cyclic", "fork_triax", "fork_cyclic", "fork_cyc_tolR", "fork_curvoid",
          "fork_lowp", "fork_cap", "fork_nocorr", "van_liq", "fork_liq", "fork_tension", "van_tension",
-         "fork_forced"}
+         "fork_forced", "van_pnreset", "fork_mefallback"}
 # The oracle: per column, second-order one-sided differences at h = 4e-9, 2e-9, 1e-9 (strain),
 # Richardson-combined pairwise; R(2e-9, 1e-9) is the FD tangent, |R(4e-9, 2e-9) - R(2e-9, 1e-9)|
 # its noise. "Smooth" = all six columns latched and noise <= FD_NOISE_MAX.
@@ -75,6 +75,7 @@ TOL_FD = 5e-6          # ||D_dual - D_fd|| / ||D_fd|| on smooth states (measured
 FD_NOISE_MAX = 1e-6
 MUTANT_FLOOR = 1e-3    # a mutant that the gate must flag is at least this far off
 CPPM = []              # [CPPMBITS dict, CPPMFD rows], filled by the fixture
+KMAX = []              # [pairs, bad]: the kernel's kmax/kmin vs vanilla's fmax/fmin spelling
 TOL_IFT = 2e-5         # IFT tangent vs FD of the executed CPPM map at local TolR 1e-12 (measured max 8.2e-6)
 
 
@@ -158,13 +159,15 @@ def run():
         if p[0] == "BITS":
             v = [int(x) for x in p[2:]]
             bits[p[1]] = dict(calls=v[0], bad=v[1], dualbad=v[2], paths=v[3:9], cap=v[9],
-                              forced=v[10], lowp=v[11], substeps=v[12])
+                              forced=v[10], lowp=v[11], substeps=v[12], fallbacks=v[13])
         elif p[0] == "FD":
             fd.append(dict(case=p[1], id=int(p[2]), cls=p[3], dual=float(p[4]), tan2=float(p[5]),
                            frozen=float(p[6]), sym=float(p[7]), ift=float(p[8]), noise=float(p[9]),
                            ncols=int(p[10])))
         elif p[0] == "MISMATCH":
             mism.append(line)
+        elif p[0] == "KMAX":
+            KMAX[:] = [int(p[1]), int(p[2])]
         elif p[0] == "CPPMBITS":
             cbits[p[1]] = (int(p[2]), int(p[3]))
         elif p[0] == "CPPMFD":
@@ -199,6 +202,15 @@ def test_paths_are_exercised(run):
     assert bits["fork_forced"]["forced"] > 0, "no forced acceptance at dT_min (WP-127 finding C)"
     assert sum(b["lowp"] for b in bits.values()) > 0, "no low-p branch was reached"
     assert bits["fork_tension"]["lowp"] > 0, "the tension path reached no low-p branch"
+    assert bits["van_pnreset"]["paths"][5] > 0, "explicit_integrator's p_n < p_r reset (path 5) not reached"
+    assert bits["fork_mefallback"]["fallbacks"] > 0, "the glue's ME -> CPPM fallback was not reached"
+
+
+def test_kmax_matches_the_vanilla_fmax_spelling(run):
+    """ManzariDafalias.cpp #defines fmax/fmin as std::max/std::min on Windows: the
+    kernel's kmax/kmin must agree bit for bit on NaN operands and signed-zero ties
+    (pinned directly: the integrator never produced a NaN error estimate)."""
+    assert KMAX and KMAX[0] == 36 and KMAX[1] == 0, KMAX
 
 
 def _smooth(rows):
@@ -236,7 +248,12 @@ def test_report_per_state_class(run, capsys):
     by = defaultdict(list)
     for r in _smooth(fd):
         by[r["cls"]].append(r)
+    full = [r for r in fd if r["ncols"] == 6]
     with capsys.disabled():
+        print(f"\nFD rows {len(fd)}: smooth (gated at TOL_FD) {len(_smooth(fd))}, "
+              f"6 columns but FD noise > {FD_NOISE_MAX:g} (gated loosely: dual <= 3 noise + 1e-7) "
+              f"{len(full) - len(_smooth(fd))}, fewer than 6 direction-safe columns (not checked) "
+              f"{len(fd) - len(full)}")
         print("\nclass        n   dual-vs-FD(max)  TanType2-vs-FD(median, max)  frozen-dT(median)  IFT-root(max)")
         for cls, rows in sorted(by.items()):
             def med(k):

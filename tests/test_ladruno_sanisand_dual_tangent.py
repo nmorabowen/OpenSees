@@ -179,18 +179,20 @@ def _rev_incs(e=5.0e-3):
 # succeeds, so BOTH tangents reduce to Ce and agree with the map. The TanType-2
 # defect (quirk WP-272-tantype2-chain-reset-by-drift-correction) needs a plastic
 # substep that Stress_Correction pulls back to the surface; there it is O(1).
-@pytest.mark.parametrize("case", ["mono", "reversal_plastic", "degenerate"])
+@pytest.mark.parametrize("case", ["mono", "mono_p100", "reversal_plastic", "degenerate"])
 def test_element_tangent_is_the_derivative_of_the_executed_map(case):
     if case == "mono":
         r = _fd_case(b127._iso_dev(40, 5.0e-3, 0.5), 5)
     elif case == "reversal_plastic":
         r = _fd_case(_rev_incs(), 23)
+    elif case == "mono_p100":            # review MINOR-5: a state at p ~ 100 kPa
+        r = _fd_case(b127._iso_dev(40, 5.0e-3, 0.5), 5, e_conf=2.0e-4)
     else:
         r = _fd_case(_cyc(), 14)
     assert r["rep"] < 1e-12, f"the replay does not reproduce the step ({r['rep']:.2e})"
     assert r["ncols"] == 6, f"only {r['ncols']} direction-safe FD columns"
-    on, upd, nonfin, other, off, valid = r["stats"]
-    assert on == 1.0 and upd > 0 and other == 0 and valid == 1.0, r["stats"]
+    on, att, nonfin, capped, other, off, valid, lastcap = r["stats"]
+    assert on == 1.0 and att > 0 and other == 0 and valid == 1.0, r["stats"]
     # getTangent under TanType 2 IS the dual tangent
     assert r["tan"] == r["dual"]
     e_dual = _rel(r["dual"], r["fd"])
@@ -203,21 +205,43 @@ def test_element_tangent_is_the_derivative_of_the_executed_map(case):
         assert e_cons > 0.1, "break-the-gate: the TanType-2 chain should be O(1) off the map's derivative"
 
 
+CAP = 3.0   # kLadrunoDualNormCap (LadrunoSANISAND.cpp), x ||Ce||, Frobenius
+
+
+def _fro(A):
+    return math.sqrt(sum(x * x for x in A))
+
+
+def _check_cap_consistency(g, step, record):
+    """After one analyze step: the tangent the element gets is the dual one when it
+    is within CAP ||Ce||, the CONTINUUM tangent mCep (TanType 1) when it is a
+    finite dual above the cap, and the TanType-2 one only off both. dualTangentStats
+    counts integrate() CALLS (the Newton path sets how many), so the per-step test
+    reads the LAST call's flags, not counts."""
+    on, att, nonfin, capped, other, off, valid, lastcap = g("dualTangentStats")
+    tan, dual, ce = g("tangent"), g("dualTangent"), g("elasticTangent")
+    if lastcap == 1.0:
+        record.append(step)
+        assert valid == 0.0
+        assert _fro(dual) > CAP * _fro(ce), (step, _fro(dual) / _fro(ce))
+        assert tan == g("continuumTangent"), f"step {step}: capped, but the tangent is not mCep"
+    elif valid == 1.0:
+        assert _fro(dual) <= CAP * _fro(ce), (step, _fro(dual) / _fro(ce))
+        assert tan == dual
+    else:
+        assert tan == g("consistentTangent")
+    return att, capped
+
+
 def test_ill_conditioned_dual_tangent_falls_back():
-    """The conditioning floor. The cap fires where a step STARTS with alpha_in ==
-    alpha: (alpha - alpha_in):n is exactly 0 at the first substep (h = its 1e10
-    sentinel, a constant), and only a hair above GetStateDependent's 1e-10 threshold
-    at the next one, where d h / d eps ~ b0 / dot^2 makes the exact derivative 5e4
-    x the TanType-2 tangent and more (measured on 00b73f76b). On _rev_incs that is
-    exactly two steps, measured on df63173fe: step 1, the first plastic step after
-    the stage flip (-flipAlphaIn init sets alpha_in := alpha), and step 21, the
-    reversal (integrate()'s test resets alpha_in := alpha_n). No other step of the
-    deck fires it. Above 20 ||Ce|| the material hands out the TanType-2 tangent and
-    counts it in dualTangentStats slot [2].
-    dualTangentStats counts integrate() CALLS, not steps. A zero-free-DOF step
-    makes two of them on this build, and the count depends on the Newton path, so
-    the test asserts only that the cap fired on these steps and on no other, and
-    that the fallback tangent is the one in use."""
+    """The conditioning cap on a PROPORTIONAL deck (review MAJOR-1). One identified
+    source of a dual tangent far above ||Ce||: a step that STARTS with alpha_in ==
+    alpha -- the first plastic step after the stage flip (-flipAlphaIn init) and a
+    loading reversal (alpha_in := alpha_n) -- where (alpha - alpha_in):n is 0 at
+    the first substep and a hair above the 1e-10 sentinel at the next. On _rev_incs
+    those are steps 1 and 21 (measured on df63173fe, at the old 20 ||Ce|| cap); at
+    3 ||Ce|| other steps may join them, so this test asserts that 1 and 21 are
+    capped and that every step hands out the right tangent."""
     b127._build_3d("LadrunoSANISAND", b127._PARAMS, OPTS + DUAL, 10, 3.0e-6, _rev_incs())
     ops.updateMaterialStage("-material", 1, "-stage", 0)
     for _ in range(10):
@@ -226,17 +250,145 @@ def test_ill_conditioned_dual_tangent_falls_back():
     g = lambda name: list(ops.eleResponse(1, "material", 1, name))
     fired = []
     for step in range(1, 25):
-        before = g("dualTangentStats")[2]
         assert ops.analyze(1) == 0
-        on, upd, capped, other, off, valid = g("dualTangentStats")
-        if capped > before:
-            fired.append(step)
-            # the fallback is the tangent in use
-            assert valid == 0.0
-            assert g("tangent") == g("consistentTangent")
+        _check_cap_consistency(g, step, fired)
+    assert 1 in fired and 21 in fired, f"the cap fired on steps {fired}"
+
+
+def _brick_random(seed, nsteps, p0=100.0, magmax=1.0e-3, extra=()):
+    """A fully strain-driven stdBrick (all 24 DOFs prescribed: the Gauss points see
+    exactly the strain history) on a random NON-PROPORTIONAL path: segments of
+    triaxial, pure-shear and random 3D directions, reversed or redrawn every 4-20
+    steps (the out-of-family review's brick.py, condensed)."""
+    import random
+    PAR = list(b127._PARAMS)
+    G0 = PAR[0] * PAR[8] * (2.97 - PAR[2]) ** 2 / (1 + PAR[2])
+    K0 = 2 / 3 * (1 + PAR[1]) / (1 - 2 * PAR[1]) * G0
+    e_conf = p0 / K0 / 3.0
+    rng = random.Random(seed)
+    hist = [[e_conf * i / 10] * 3 + [0.0] * 3 for i in range(11)]
+
+    def newdir():
+        k = rng.random()
+        d = [0.0] * 6
+        if k < 0.35:
+            d[2] = rng.uniform(-1, 1); d[0] = d[1] = -rng.uniform(0, 1) * d[2]
+        elif k < 0.6:
+            d[3] = rng.uniform(-1, 1)
         else:
-            assert valid == 1.0 and g("tangent") == g("dualTangent")
-    assert fired == [1, 21], f"the cap fired on steps {fired}"
+            d = [rng.uniform(-1, 1) for _ in range(6)]
+        n = math.sqrt(sum(x * x for x in d))
+        mag = math.exp(rng.uniform(math.log(magmax / 30), math.log(magmax)))
+        return [x / n * mag for x in d]
+    d, left = newdir(), rng.randint(5, 20)
+    for _ in range(nsteps):
+        if left == 0:
+            d = [-x for x in d] if rng.random() < 0.5 else newdir()
+            left = rng.randint(4, 20)
+        left -= 1
+        hist.append([a + b for a, b in zip(hist[-1], d)])
+    hist.append(hist[-1])
+    XYZ = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for n, (x, y, z) in enumerate(XYZ):
+        ops.node(n + 1, float(x), float(y), float(z))
+    ops.nDMaterial("LadrunoSANISAND", 1, *PAR, *OPTS, *DUAL, *extra)
+    ops.element("stdBrick", 1, 1, 2, 3, 4, 5, 6, 7, 8, 1)
+    ts = 0
+    for n, (x, y, z) in enumerate(XYZ):
+        for dof in range(3):
+            vals = []
+            for e in hist:   # internal compression-positive -> element tension-positive
+                E = [[-e[0], -e[3] / 2, -e[5] / 2], [-e[3] / 2, -e[1], -e[4] / 2], [-e[5] / 2, -e[4] / 2, -e[2]]]
+                vals.append(E[dof][0] * x + E[dof][1] * y + E[dof][2] * z)
+            if all(v == 0.0 for v in vals):
+                ops.fix(n + 1, *[1 if q == dof else 0 for q in range(3)])
+                continue
+            ts += 1
+            ops.timeSeries("Path", ts, "-dt", 1.0, "-values", *vals)
+            ops.pattern("Plain", ts, ts)
+            ops.sp(n + 1, dof + 1, 1.0)
+    ops.constraints("Transformation")
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.test("NormDispIncr", 1e-13, 25, 0)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    ops.updateMaterialStage("-material", 1, "-stage", 0)
+    for _ in range(10):
+        assert ops.analyze(1) == 0
+    ops.updateMaterialStage("-material", 1, "-stage", 1)
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_cap_on_a_non_proportional_path(seed):
+    """Review MAJOR-1(a): on random non-proportional loading the cap fires away from
+    any alpha_in reset too (the review: ~1-2.5 % of plastic updates on g++ paths,
+    10 of 480 brick steps at the old 20 ||Ce|| cap). Per step: the element's
+    tangent is the dual one within CAP ||Ce||, mCep above it; the cap rate is
+    printed and bounded loosely (it is a property of the path, not a target)."""
+    _brick_random(seed, 160)
+    g = lambda name: list(ops.eleResponse(1, "material", 1, name))
+    fired = []
+    for step in range(1, 161):
+        assert ops.analyze(1) == 0, f"step {step}"
+        att, capped = _check_cap_consistency(g, step, fired)
+    print(f"\nseed {seed}: cap fired on {len(fired)} of 160 steps; "
+          f"{capped:.0f} of {att:.0f} dual attempts ({100.0 * capped / max(att, 1):.1f} %)")
+    assert att > 0 and capped / att < 0.25
+
+
+def test_plane_strain_tangent_is_the_dual_subblock():
+    """Review MINOR-5: the plane-strain wrapper hands out the [0, 1, 3] rows and
+    columns of the dual tangent (or of mCep when capped)."""
+    b127._build_ps(b127._CAMPAIGN, (1, 2, 1, 1.0e-7, 1.0e-7, "-Presidual", 0.0, "-Pmin", 0.0101) + DUAL,
+                   10, 3.0e-6, _cyc())
+    ops.updateMaterialStage("-material", 1, "-stage", 0)
+    for _ in range(10):
+        assert ops.analyze(1) == 0
+    ops.updateMaterialStage("-material", 1, "-stage", 1)
+    g = lambda name: list(ops.eleResponse(1, "material", 1, name))
+    idx = (0, 1, 3)
+    checked = 0
+    for step in range(1, 31):
+        assert ops.analyze(1) == 0
+        st = g("dualTangentStats")
+        src = g("dualTangent") if st[6] == 1.0 else (g("continuumTangent") if st[7] == 1.0 else g("consistentTangent"))
+        want = [src[6 * i + j] for i in idx for j in idx]
+        assert g("tangent") == want, f"step {step}"
+        checked += st[6] == 1.0
+    assert checked > 0
+
+
+def test_db_roundtrip_carries_dual_tangent():
+    """Review MAJOR-2: LWIRE_DUAL crosses the wire new -> new. A database written
+    by a PRE-WP-272 engine does NOT restore into this one: FileDatastore keys
+    vectors by size and the block grew by one, so recvVector fails and restore()
+    raises -- it fails closed, never silently (measured by the review)."""
+    import tempfile
+    tag = 30
+    with tempfile.TemporaryDirectory(prefix="wp272_db_", ignore_cleanup_errors=True) as td:
+        dbpath = os.path.join(td, "rt")
+        sani._build("LadrunoSANISAND", tag, DUAL)
+        sani._elastic_leg(tag)
+        ops.updateMaterialStage("-material", tag, "-stage", 1)
+        for _ in range(5):
+            assert ops.analyze(1) == 0
+        mid = sani._stress()
+        try:
+            ops.database("File", dbpath)
+        except Exception as exc:          # noqa: BLE001
+            pytest.skip(f"database() unsupported in this build: {exc}")
+        ops.save(1)
+        sani._build("LadrunoSANISAND", tag, ())          # a skeleton WITHOUT the flag
+        ops.database("File", dbpath)
+        ops.restore(1)
+        assert sani._stress() == mid
+        st = list(ops.eleResponse(1, "material", 1, "dualTangentStats"))
+        assert st[0] == 1.0, f"the restored material lost -dualTangent: {st}"
+        ops.wipe()
 
 
 def test_cppm_ift_tangent_is_the_derivative_of_the_return():
@@ -247,8 +399,8 @@ def test_cppm_ift_tangent_is_the_derivative_of_the_return():
     r = _fd_case(b127._iso_dev(40, 5.0e-3, 0.5), 5, opts=(2, 2, 1, 1e-7, 1e-12))
     assert r["rep"] < 1e-12, f"the replay does not reproduce the step ({r['rep']:.2e})"
     assert r["ncols"] == 6
-    on, upd, nonfin, other, off, valid = r["stats"]
-    assert on == 1.0 and upd > 0 and nonfin == 0 and valid == 1.0, r["stats"]
+    on, att, nonfin, capped, other, off, valid, lastcap = r["stats"]
+    assert on == 1.0 and att > 0 and nonfin == 0 and valid == 1.0, r["stats"]
     assert r["tan"] == r["dual"]
     e_dual = _rel(r["dual"], r["fd"])
     e_cons = _rel(r["cons"], r["fd"])
@@ -259,6 +411,9 @@ def test_cppm_ift_tangent_is_the_derivative_of_the_return():
 
 @pytest.mark.parametrize("opts", [
     (129, 2, 1, 1e-7, 1e-7, "-dualTangent"),            # SAS-ME
+    (129, 2, 1, 1e-7, 1e-7, "-dualTangent", "off"),     # validated on GIVEN, whatever its value
+    (1, 1, 1, 1e-7, 1e-7, "-dualTangent", "off"),
+    (1, 2, 1, 1e-7, 1e-7, "-dualTangent", "on", "-dualTangent", "off"),   # given twice
     (1, 1, 1, 1e-7, 1e-7, "-dualTangent", "on"),        # TanType 1 never reads it
     (1, 0, 1, 1e-7, 1e-7, "-dualTangent"),              # TanType 0
     (1, 2, 1, 1e-7, 1e-7, "-implex", "-dualTangent"),   # -implex: tangent is Ce(p_n)
@@ -276,6 +431,8 @@ def test_parser_refuses_dual_tangent_where_it_cannot_act(opts):
     (1, 2, 1, 1e-7, 1e-7, "-dualTangent", "off"),
     (1, 2, 1, 1e-7, 1e-7, "-dualTangent", "-Pmin", 0.05),
     (2, 2, 1, 1e-7, 1e-10, "-dualTangent", "on"),        # IntScheme 2: the IFT tangent
+    (1, 2, 1, 1e-7, 1e-7, "-dualTangent", 1),            # numeric on (openseespy)
+    (1, 2, 1, 1e-7, 1e-7, "-dualTangent", 0),
 ])
 def test_parser_accepts(opts):
     ops.wipe()

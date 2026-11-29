@@ -381,8 +381,8 @@ class LadrunoSANISAND : public ManzariDafalias
                                int meFallback, int start, int tangentFix,
                                bool verbose);                          // Ladruno WP-130
 
-    // Ladruno WP-272: `-dualTangent on`. The parser validates it (IntScheme 1,
-    // TanType 2, no -implex); this setter stores it. `verbose` echoes one line.
+    // Ladruno WP-272: `-dualTangent on`. The parser validates it (IntScheme 1 or
+    // 2, TanType 2, no -implex); this setter stores it. `verbose` echoes one line.
     void setLadrunoDualTangent(int on, bool verbose);                 // Ladruno WP-272
 
     // `implexError` / `avgImplexError`, on the ASDConcrete3DMaterial.cpp
@@ -463,18 +463,21 @@ class LadrunoSANISAND : public ManzariDafalias
     void integrate();                                                  // Ladruno WP-272
     void ladrunoDualInit(void);                                        // Ladruno WP-272
     void ladrunoCPPMDualTangent(const double *censusBefore);           // Ladruno WP-272 (IntScheme 2)
-    bool ladrunoDualAcceptable(const double *D) const;                 // Ladruno WP-272: finite + norm cap
+    void ladrunoDualAccept(const double *D);                           // Ladruno WP-272: finite + norm cap
     int    mLadrunoDualTangent;   // Ladruno WP-272: -dualTangent; 0 off (DEFAULT), 1 on
-    bool   mLadrunoDualValid;     // Ladruno WP-272: the LAST update left a finite dual tangent
-    Matrix mCepDual;              // Ladruno WP-272: d sigma/d eps of the last update (internal Voigt)
+    bool   mLadrunoDualValid;     // Ladruno WP-272: the LAST update left a usable dual tangent
+    bool   mLadrunoDualCapped;    // Ladruno WP-272: ... a finite one above the cap: TanType 2 hands out mCep
+    Matrix mCepDual;              // Ladruno WP-272: d sigma/d eps of the last finite dual pass (internal Voigt)
     // Ladruno WP-272 census (per instance, since revertToStart; NOT on the wire):
     //   [0] plastic-stage updates with a dual tangent attempted (IntScheme 1: the
-    //   Dual<6> pass; IntScheme 2: the IFT at the root), [1] of which non-finite,
-    //   singular or above the conditioning cap (20 ||Ce||) -> TanType-2 fallback, [2] of which another path produced the
-    //   state (IntScheme 1: the ME -> CPPM rescue; IntScheme 2: a halved, explicit
-    //   or refused CPPM return) -> TanType-2 fallback, [3] updates off both paths
-    //   (the elastic stage)
-    double mLadrunoDualStats[4];
+    //       Dual<6> pass; IntScheme 2: the IFT at the root), of which
+    //   [1] non-finite or singular -> mCep_Consistent,
+    //   [2] above the conditioning cap (kLadrunoDualNormCap = 3 ||Ce||) -> mCep (TanType 1),
+    //   [3] produced by another path (IntScheme 1: the ME -> CPPM rescue, the
+    //       -maxSubsteps cap, a low-p abandon at T < 1; IntScheme 2: a halved,
+    //       explicit or refused CPPM return) -> mCep_Consistent;
+    //   [4] updates off both paths (the elastic stage) -> mCep_Consistent (= Ce)
+    double mLadrunoDualStats[5];
 
     // Ladruno (ADR-86b): the status the wrappers' setTrialStrain returns.
     // 0 = the update integrated; -1 = the substep cap fired, the strain

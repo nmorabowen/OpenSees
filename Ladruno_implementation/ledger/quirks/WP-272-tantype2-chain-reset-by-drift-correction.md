@@ -44,16 +44,19 @@ status: "open"
   (one stdBrick, drained triaxial to 2 % under LoadControl, full Newton, UmfPack,
   NormUnbalance 1e-2 kN) on the pre-WP engine f0b9a1df: TanType 2 needs 40.4
   iterations per step (4 steps rescued by line search), TanType 1 15.6.
-- **Workaround/status (WP-272):** `-dualTangent on` (IntScheme 1, TanType 2)
-  hands out the algorithmic tangent of the executed chain (with a conditioning
-  cap: above 20 ||Ce|| it falls back to TanType 2). The cap fires on a step that
-  STARTS with alpha_in == alpha: (alpha - alpha_in):n is 0 at the first substep
-  (h = the 1e10 sentinel) and a hair above the 1e-10 threshold at the next one,
-  where d h / d eps ~ b0 / dot^2 gives 5e4 x and up to 1e15 x. That is the first
-  plastic step after the stage flip (-flipAlphaIn init sets alpha_in := alpha) and
-  the step of each loading reversal (integrate()'s alpha_in := alpha_n); on
-  `_rev_incs` (test_ladruno_sanisand_dual_tangent.py) exactly steps 1 and 21,
-  measured on df63173fe. dualTangentStats counts integrate() CALLS, two per such
-  step there, a number that follows the Newton path. Opt-in, the default is
-  byte-identical (owner decision pending on the P5 Newton-count numbers). The
-  vanilla chain is NOT fixed: `TanType 2` without the flag is unchanged.
+- **Workaround/status (WP-272):** `-dualTangent on` (TanType 2, IntScheme 1)
+  hands out the algorithmic tangent of the executed chain, with a conditioning cap:
+  a dual tangent above 3 ||Ce|| (Frobenius) is replaced by the CONTINUUM tangent
+  mCep (TanType 1). The review of #1195 binned the secant error by ||D||/||Ce||
+  (median, |v| = 1e-6): <= 1.5 dual 3.1e-3 vs TanType 2 1.1; (1.5, 3] 0.25 vs 1.0;
+  (3, 5] 1.3 vs 1.0; (5, 20] 7.8 vs 1.2; and TanType 1 beats TanType 2 in 72-93 %
+  of the capped states. The cap fires on ~1-2.5 % of plastic updates under
+  non-proportional loading. ONE identified source: a step that starts with
+  alpha_in == alpha (the first plastic step after the stage flip under -flipAlphaIn
+  init; a loading reversal), where (alpha - alpha_in):n is 0 at the first substep
+  and a hair above the 1e-10 sentinel at the next, so d h / d eps ~ b0 / dot^2.
+  The rest is NOT identified: most capped updates are far from any reset, and
+  stripping d h / d eps for |dot| < 1e-2 leaves 393 of 401 still capped (the large
+  derivatives are real: the FD reproduces them). Opt-in; the default is
+  byte-identical (owner decision pending on the P5 numbers). The vanilla chain is
+  NOT fixed: `TanType 2` without the flag is unchanged.

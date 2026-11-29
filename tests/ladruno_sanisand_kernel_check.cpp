@@ -303,6 +303,7 @@ struct Case {
     double p0;
     int path;   // 0 drained triaxial + unload/reload; 1 undrained cyclic shear (liquefaction-like) with holds;
                 // 2 random 3D; 3 volumetric extension through p = 0 (tension); 4 large-amplitude cyclic shear
+    int meFallback = 0;   // -meFallback cppm (needs maxSub > 0): the glue's ME -> CPPM branch
 };
 
 static void setMaterial(MDRef& m, const Case& c)
@@ -314,6 +315,7 @@ static void setMaterial(MDRef& m, const Case& c)
     m.m_Pmin = c.Pmin; m.m_Presidual = c.Presidual; m.m_PreElastic = c.PreElastic;
     m.mTolF = c.TolF; m.mTolR = c.TolR; m.mHonorTolRInME = c.honor; m.mUseCurrentVoidRatioInG = c.curVoid;
     m.mStressCorrectionInUse = c.stressCorr; m.mMaxSubstepsInME = c.maxSub; m.mScheme = 1;
+    m.mLadrunoMEFallback = c.meFallback;
     MDRef::mElastFlag = 1;
     for (int i = 0; i < 3; i++) { m.mSigma(i) = c.p0; m.mSigma_n(i) = c.p0; }
     m.mVoidRatio = m.m_e_init;
@@ -549,8 +551,27 @@ static void runCPPM()
     }
 }
 
+// review MINOR-4 (v_kmaxnan): the kernel's kmax/kmin against the vanilla file's own
+// fmax/fmin spelling (md_ref_defines.inc: std::max/std::min on _WIN32, C99 elsewhere)
+// on the operands where the two families differ: a NaN on either side, signed-zero ties
+static int checkKmax()
+{
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double v[] = {nan, 0.1, -0.0, 0.0, 1e-6, 0.5};
+    int bad = 0, n = 0;
+    for (double a : v)
+        for (double b : v) {
+            n++;
+            if (!sameBits(K::kmax(a, b), fmax(a, b))) bad++;
+            if (!sameBits(K::kmin(a, b), fmin(a, b))) bad++;
+        }
+    printf("KMAX %d %d\n", n, bad);
+    return bad;
+}
+
 int main()
 {
+    checkKmax();
     // vanilla defaults (initialize()): Pmin 1e-4 Patm, Presidual 1e-2 Patm.
     // fork defaults (applyLadrunoConstants): Presidual 0, Pmin 1e-3 Patm.
     const Case cases[] = {
@@ -568,6 +589,10 @@ int main()
         {"fork_tension",   1e-1, 0.0, 0.0, 1e-7, 1e-7, false, false, true, 0, 2.0,   3},
         {"van_tension",    1e-2, 1.0, 0.0, 1e-7, 1e-7, false, false, true, 0, 2.0,   3},
         {"fork_forced",    1e-1, 0.0, 0.0, 1e-7, 1e-15, true, false, true, 14, 100.0, 2},
+        // review MINOR-4: explicit_integrator's p_n < p_r reset (path 5) from a committed
+        // tension state, and the glue's ME -> CPPM fallback (-meFallback cppm)
+        {"van_pnreset",    1e-2, 1.0, 0.0, 1e-7, 1e-7, false, false, true, 0, -0.5, 2},
+        {"fork_mefallback",1e-1, 0.0, 0.0, 1e-7, 1e-8, true, false, true, 6, 100.0, 2, 1},
     };
     for (const Case& c : cases) {
         MDRef st;
@@ -619,7 +644,8 @@ int main()
                 if (f2) { dualbad++; if (printed < 5) { printf("MISMATCH %s %ld dual:%s\n", c.name, calls, f2); printed++; } }
 
                 // ---- P2: the dual tangent against a one-sided, direction-safe FD of the map
-                if (it == 2 && ((s % 4 == 1) || a.mLadrunoLastPath == 0) && !a.mSubstepCapHitInME) {
+                if (it == 2 && ((s % 4 == 1) || a.mLadrunoLastPath == 0) && !a.mSubstepCapHitInME &&
+                    a.mLadrunoMEStats[MDRef::LMS_LAST_CAP] == 0.0) {   // not a CPPM-rescued update
                     const bool reset = !sameV(a.mAlpha_in, base.mAlpha_in_n);
                     const std::string cls = classify(a, base, reset);
                     const std::vector<int> c0 = codes(ta);
@@ -710,9 +736,9 @@ int main()
         long forced  = (long)st.mLadrunoMEStats[MDRef::LMS_FORCED_DTMIN];
         long lowp    = (long)(st.mLadrunoMEStats[MDRef::LMS_REJECTED_LOWP] + st.mLadrunoMEStats[MDRef::LMS_ABANDON_LOWP]
                               + st.mLadrunoMEStats[MDRef::LMS_ENTRY_PMIN] + st.mLadrunoMEStats[MDRef::LMS_PN_RESETS]);
-        printf("BITS %s %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld\n", c.name, calls, bad, dualbad,
+        printf("BITS %s %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld %ld\n", c.name, calls, bad, dualbad,
                paths[0], paths[1], paths[2], paths[3], paths[4], paths[5], capHits, forced, lowp,
-               (long)st.mLadrunoMEStats[MDRef::LMS_SUBSTEPS]);
+               (long)st.mLadrunoMEStats[MDRef::LMS_SUBSTEPS], (long)st.mLadrunoMEStats[MDRef::LMS_ME_FALLBACKS]);
         printf("COST %s %.3f %.3f\n", c.name, tK / nTimed, tD / nTimed);
     }
     runCPPM();

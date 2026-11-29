@@ -89,7 +89,8 @@ struct Glue {
 
     // ManzariDafalias::ModifiedEuler's two warnings, same text, same
     // PROCESS-WIDE budget of 10 (a separate counter from vanilla's, which no
-    // longer runs on this path).
+    // longer runs on this path: a process running both vanilla ManzariDafalias
+    // and LadrunoSANISAND can print up to 10 of each, 20 lines).
     static void warnClampThunk(void *s, double p)
     {
         H &h = *static_cast<H *>(s);

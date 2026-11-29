@@ -588,6 +588,11 @@ OPS_LadrunoSANISAND(void)
         // after the loop: IntScheme 1, TanType 2, not with -implex.
         else if (strcmp(argTok, "-dualTangent") == 0 || strcmp(argTok, "-dualtangent") == 0) {
             seenFlag = true;
+            if (sawDualTangent) {
+                opserr << "WARNING nDMaterial LadrunoSANISAND tag " << tag
+                       << ": -dualTangent given more than once. Give it once." << endln;
+                return 0;
+            }
             sawDualTangent = true;
             dualTangent = 1;
             if (OPS_GetNumRemainingInputArgs() > 0) {
@@ -596,8 +601,20 @@ OPS_LadrunoSANISAND(void)
                 int  mc = 0;
                 while (rawMode != 0 && mc < 15 && rawMode[mc] != '\0') { modeTok[mc] = rawMode[mc]; mc++; }
                 modeTok[mc] = '\0';
-                if (strcmp(modeTok, "on") == 0)       dualTangent = 1;
-                else if (strcmp(modeTok, "off") == 0) dualTangent = 0;
+                if (strcmp(modeTok, "on") == 0 || strcmp(modeTok, "1") == 0)       dualTangent = 1;
+                else if (strcmp(modeTok, "off") == 0 || strcmp(modeTok, "0") == 0) dualTangent = 0;
+                else if (strcmp(modeTok, "Invalid String Input!") == 0) {
+                    // openseespy hands a NUMBER back as this literal (token consumed):
+                    // `-dualTangent 1` / `0` from Python
+                    OPS_ResetCurrentInputArg(-1);
+                    int v = 1, one = 1;
+                    if (OPS_GetIntInput(&one, &v) != 0 || (v != 0 && v != 1)) {
+                        opserr << "WARNING nDMaterial LadrunoSANISAND tag " << tag
+                               << ": -dualTangent wants on|off (or 1|0)" << endln;
+                        return 0;
+                    }
+                    dualTangent = v;
+                }
                 else OPS_ResetCurrentInputArg(-1);   // not ours: the next flag
             }
         }
@@ -1320,7 +1337,7 @@ OPS_LadrunoSANISAND(void)
     // the IFT tangent at the CPPM root); anywhere else it could not act, so it is
     // refused (ADR 86's rule), as is -implex (whose tangent is Ce(p_n) whatever
     // TanType says).
-    if (sawDualTangent && dualTangent != 0) {
+    if (sawDualTangent) {   // validated on GIVEN, whatever its value (ADR 86's rule)
         if ((int)oData[0] != INT_LSANISAND_ModifiedEuler && (int)oData[0] != INT_LSANISAND_BackwardEuler) {
             opserr << "WARNING nDMaterial LadrunoSANISAND tag " << tag
                    << ": -dualTangent needs IntScheme 1 (ModifiedEuler: the dual of the executed"
@@ -1679,8 +1696,9 @@ LadrunoSANISAND::ladrunoDualInit(void)   // Ladruno WP-272
 {
     mLadrunoDualTangent = 0;
     mLadrunoDualValid   = false;
+    mLadrunoDualCapped  = false;
     mCepDual = Matrix(6, 6);
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 5; i++)
         mLadrunoDualStats[i] = 0.0;
 }
 
@@ -1689,6 +1707,7 @@ LadrunoSANISAND::setLadrunoDualTangent(int on, bool verbose)   // Ladruno WP-272
 {
     mLadrunoDualTangent = (on != 0) ? 1 : 0;
     mLadrunoDualValid = false;
+    mLadrunoDualCapped = false;
     if (verbose && mLadrunoDualTangent)
         opserr << "LadrunoSANISAND tag " << this->getTag()
                << ": -dualTangent on -- TanType 2 hands out "
@@ -1702,6 +1721,7 @@ LadrunoSANISAND::setLadrunoDualTangent(int on, bool verbose)   // Ladruno WP-272
 void
 LadrunoSANISAND::integrate()   // Ladruno WP-272
 {
+    mLadrunoDualCapped = false;
     if (mElastFlag == 0 || (int)mScheme != INT_LSANISAND_ModifiedEuler) {
         // IntScheme 2 (BackwardEuler_CPPM) with -dualTangent: the census before the
         // update tells whether the return was a PLAIN converged one (no halving, no
@@ -1718,7 +1738,7 @@ LadrunoSANISAND::integrate()   // Ladruno WP-272
         if (cppmDual)
             this->ladrunoCPPMDualTangent(before);
         else if (mLadrunoDualTangent != 0)
-            mLadrunoDualStats[3] += 1.0;
+            mLadrunoDualStats[4] += 1.0;
         return;
     }
     typedef ladruno_sanisand_kernel::Glue<LadrunoSANISAND> KGlue;
@@ -1731,47 +1751,64 @@ LadrunoSANISAND::integrate()   // Ladruno WP-272
     const bool stands = KGlue::integrateME<ladruno_dual::Dual<6> >(*this, D);
     mLadrunoDualStats[0] += 1.0;
     mLadrunoDualValid = false;
-    if (!stands) {                       // the ME -> CPPM fallback produced this state
-        mLadrunoDualStats[2] += 1.0;
+    // Another path produced the state, or the increment was not integrated to
+    // T = 1: the ME -> CPPM rescue, the -maxSubsteps cap (a refused update), a
+    // low-p abandon at dT_min (ModifiedEuler returns at T < 1). No dual tangent.
+    if (!stands || mSubstepCapHitInME ||
+        (mLadrunoMEEnteredThisUpdate && mLadrunoMEStats[LMS_LAST_ABANDON] > 0.0)) {
+        mLadrunoDualStats[3] += 1.0;
         return;
     }
-    if (!this->ladrunoDualAcceptable(D)) {
-        mLadrunoDualStats[1] += 1.0;
-        return;
-    }
-    for (int i = 0; i < 6; i++)
-        for (int j = 0; j < 6; j++)
-            mCepDual(i, j) = D[i*6 + j];
-    mLadrunoDualValid = true;
+    this->ladrunoDualAccept(D);
 }
 
-// Ladruno WP-272: the conditioning floor of the dual tangent (the D1 lesson of
-// the program). The derivative of the EXECUTED map is exact but not always
-// usable: right after an alpha_in reset (or the stage flip, alpha_in := alpha),
-// h = b0 / ((alpha - alpha_in):n) with the dot just above GetStateDependent's
-// 1e-10 sentinel, and d h / d eps ~ b0 / dot^2 puts entries of 1e8 .. 1e20 into
-// the tangent (measured on the binary, test_ladruno_sanisand_dual_tangent.py:
-// ||D|| / ||Ce|| up to 1e15 on the first plastic step after the flip). TanType 2
-// never sees it: its continuum operator saturates there (Kp -> inf, Cep -> Ce).
-// A dual tangent larger than kLadrunoDualNormCap * ||Ce|| (Frobenius) therefore
-// falls back to mCep_Consistent, counted with the non-finite ones. The cap keeps
-// every smooth state of the g++ battery (1,803 states: median 0.64, p99 1.7,
-// max 9.4 x ||Ce||).
-static const double kLadrunoDualNormCap = 20.0;   // Ladruno WP-272
+// Ladruno WP-272: the conditioning cap of the dual tangent (the D1 lesson of the
+// program). The derivative of the EXECUTED map is exact (the FD reproduces it)
+// but not always a good Newton operator: its norm can run far past ||Ce||.
+//   * One identified source: a step that STARTS with alpha_in == alpha (the
+//     first plastic step after the stage flip under -flipAlphaIn init; a loading
+//     reversal) has (alpha - alpha_in):n = 0 at its first substep and a hair above
+//     GetStateDependent's 1e-10 sentinel at the next, where d h / d eps ~
+//     b0 / dot^2 (measured 5e4 .. 1e15 ||Ce||).
+//   * It is NOT the only one, and the rest is not identified: on random
+//     non-proportional paths (out-of-family review of #1195) the cap fires on
+//     ~1-2.5 % of plastic updates, most of them far from any reset, and stripping
+//     d h / d eps for |dot| < 1e-2 leaves 393 of 401 still above the cap.
+// The threshold is where the dual stops paying (the same review, secant error at
+// |v| = 1e-6, median, binned by ||D||/||Ce||): <= 1.5: dual 3.1e-3 vs TanType 2
+// 1.1; (1.5, 3]: 0.25 vs 1.0; (3, 5]: 1.3 vs 1.0; (5, 20]: 7.8 vs 1.2 -- the
+// dual is worse than TanType 2 past ~3 ||Ce||. Above it the material hands out
+// the CONTINUUM tangent mCep (TanType 1), which beats TanType 2 in 72-93 % of
+// the capped states (median secant error 0.67-0.99 vs 1.1-1.2) and in 91 % of
+// all plastic updates. In the g++ battery's 1,803 smooth states the dual sits
+// at median 0.64, p99 1.7, max 9.4 ||Ce|| (Frobenius).
+static const double kLadrunoDualNormCap = 3.0;   // Ladruno WP-272: x ||Ce||, Frobenius
 
-bool
-LadrunoSANISAND::ladrunoDualAcceptable(const double *D) const   // Ladruno WP-272
+// Ladruno WP-272: store D, and decide what TanType 2 hands out. mCepDual always
+// receives a finite D (the `dualTangent` response reads it, capped or not).
+void
+LadrunoSANISAND::ladrunoDualAccept(const double *D)   // Ladruno WP-272
 {
     double nd = 0.0, nc = 0.0;
     for (int i = 0; i < 6; i++)
         for (int j = 0; j < 6; j++) {
             const double d = D[i*6 + j];
-            if (!std::isfinite(d))
-                return false;
+            if (!std::isfinite(d)) {
+                mLadrunoDualStats[1] += 1.0;
+                return;
+            }
             nd += d * d;
             nc += mCe(i, j) * mCe(i, j);
         }
-    return nd <= kLadrunoDualNormCap * kLadrunoDualNormCap * nc;
+    for (int i = 0; i < 6; i++)
+        for (int j = 0; j < 6; j++)
+            mCepDual(i, j) = D[i*6 + j];
+    if (nd > kLadrunoDualNormCap * kLadrunoDualNormCap * nc) {
+        mLadrunoDualCapped = true;       // getTangent: mCep (TanType 1)
+        mLadrunoDualStats[2] += 1.0;
+        return;
+    }
+    mLadrunoDualValid = true;
 }
 
 // Ladruno WP-272 P3: -dualTangent on IntScheme 2. After a plain converged
@@ -1784,8 +1821,9 @@ LadrunoSANISAND::ladrunoDualAcceptable(const double *D) const   // Ladruno WP-27
 // local TolR (1e-7) the executed map stops short of it, and the two differ by up
 // to ~4e-3 (measured; the stale CSigma does no better there), so tighten TolR
 // (1e-10 .. 1e-12) for a tangent that is exact for the map that ran.
-// A halved, explicit or refused return keeps mCep_Consistent (counted in [2]);
-// an elastic return keeps it too, where it is Ce exactly.
+// A halved, explicit or refused return keeps mCep_Consistent (counted in [3]):
+// measured by the review on a random 3D brick, 126 of 360 dual attempts; an
+// elastic return keeps it too, where it is Ce exactly. The same cap applies.
 void
 LadrunoSANISAND::ladrunoCPPMDualTangent(const double *b)   // Ladruno WP-272
 {
@@ -1799,7 +1837,7 @@ LadrunoSANISAND::ladrunoCPPMDualTangent(const double *b)   // Ladruno WP-272
                        a[LMS_CPPM_EXPL_LOWP] == b[LMS_CPPM_EXPL_LOWP] &&
                        a[LMS_CPPM_REFUSALS]  == b[LMS_CPPM_REFUSALS];
     if (!plain) {
-        mLadrunoDualStats[2] += 1.0;
+        mLadrunoDualStats[3] += 1.0;
         return;
     }
     if (!(mDGamma > 0.0))                // an elastic return: mCep_Consistent = Ce, exact
@@ -1815,15 +1853,11 @@ LadrunoSANISAND::ladrunoCPPMDualTangent(const double *b)   // Ladruno WP-272
     if (!K::cppmIFTTangent(P, x, KGlue::load<double>(mEpsilon), KGlue::load<double>(mEpsilon_n),
                            KGlue::load<double>(mSigma_n), KGlue::load<double>(mEpsilonE_n),
                            KGlue::load<double>(mAlpha_n), KGlue::load<double>(mFabric_n),
-                           KGlue::load<double>(mAlpha_in), mK, mG, D) ||
-        !this->ladrunoDualAcceptable(D)) {
-        mLadrunoDualStats[1] += 1.0;
+                           KGlue::load<double>(mAlpha_in), mK, mG, D)) {
+        mLadrunoDualStats[1] += 1.0;     // singular J or a non-finite entry
         return;
     }
-    for (int i = 0; i < 6; i++)
-        for (int j = 0; j < 6; j++)
-            mCepDual(i, j) = D[i*6 + j];
-    mLadrunoDualValid = true;
+    this->ladrunoDualAccept(D);
 }
 
 void
@@ -2313,9 +2347,10 @@ LadrunoSANISAND::revertToStart(void)
     else
         this->ladrunoResetSasSep();
     mLadrunoCommits = mLadrunoCommitReseats = mLadrunoCommitDAlphaIn = 0.0;   // Ladruno WP-153
-    for (int i = 0; i < 4; i++)                                                // Ladruno WP-272
+    for (int i = 0; i < 5; i++)                                                // Ladruno WP-272
         mLadrunoDualStats[i] = 0.0;
     mLadrunoDualValid = false;                                                 // Ladruno WP-272
+    mLadrunoDualCapped = false;                                                // Ladruno WP-272
 
     return 0;
 }
@@ -5663,6 +5698,8 @@ constexpr int LadrunoSanisandCommitStatsResponseID     = 33102;   // Ladruno WP-
 constexpr int LadrunoSanisandDualTangentResponseID     = 33103;   // Ladruno WP-272
 constexpr int LadrunoSanisandConsistentTanResponseID   = 33104;   // Ladruno WP-272
 constexpr int LadrunoSanisandDualStatsResponseID       = 33105;   // Ladruno WP-272
+constexpr int LadrunoSanisandContinuumTanResponseID    = 33106;   // Ladruno WP-272
+constexpr int LadrunoSanisandElasticTanResponseID      = 33107;   // Ladruno WP-272
 constexpr int LadrunoSanisandImplexGuardsResponseID    = 33096;   // Ladruno ADR-92 P2 (33094/33095 taken by TIMs F4 psi/yieldDistance)
 
 Response *
@@ -5880,39 +5917,47 @@ LadrunoSANISAND::setResponse(const char **argv, int argc, OPS_Stream &output)
         Vector probe(LSAS_COUNT);
         return new MaterialResponse(this, LadrunoSanisandSasStatsResponseID, probe);
     }
-    // Ladruno WP-272: the dual tangent of the LAST update (zeros until the first
-    // valid one), today's TanType-2 chain mCep_Consistent, and the dual census
-    // [flag, dual updates, non-finite fallbacks, CPPM-fallback updates,
-    // updates off the kernel path, last update valid]. 6x6 in the tangentEP
-    // convention (internal Voigt; the element convention for a tangent).
-    if (argc > 0 && (strcmp(argv[0], "dualTangent") == 0 || strcmp(argv[0], "consistentTangent") == 0)) {
+    // Ladruno WP-272: the dual tangent of the LAST finite dual pass (capped or not;
+    // zeros until the first), today's TanType-2 chain mCep_Consistent, the
+    // continuum tangent mCep (TanType 1: the capped fallback), the elastic mCe,
+    // and the dual census [flag, attempts, non-finite/singular, capped (-> mCep),
+    // other path (-> mCep_Consistent), off the kernel path, last valid, last
+    // capped]. 6x6 in the tangentEP convention (internal Voigt; the element
+    // convention for a tangent).
+    if (argc > 0 && (strcmp(argv[0], "dualTangent") == 0 || strcmp(argv[0], "consistentTangent") == 0 ||
+                     strcmp(argv[0], "continuumTangent") == 0 || strcmp(argv[0], "elasticTangent") == 0)) {
         const bool dual = (strcmp(argv[0], "dualTangent") == 0);
+        const int  rid  = dual ? LadrunoSanisandDualTangentResponseID
+                        : strcmp(argv[0], "consistentTangent") == 0 ? LadrunoSanisandConsistentTanResponseID
+                        : strcmp(argv[0], "continuumTangent") == 0 ? LadrunoSanisandContinuumTanResponseID
+                        : LadrunoSanisandElasticTanResponseID;
         output.tag("NdMaterialOutput");
         output.attr("matType", getClassType());
         output.attr("matTag", getTag());
         for (int i = 0; i < 6; i++)
             for (int j = 0; j < 6; j++) {
                 char nm[32];
-                snprintf(nm, sizeof(nm), dual ? "dualTangent_%d%d" : "consistentTangent_%d%d", i + 1, j + 1);
+                snprintf(nm, sizeof(nm), "%s_%d%d", argv[0], i + 1, j + 1);
                 output.tag("ResponseType", nm);
             }
         output.endTag();
         Matrix probe(6, 6);
-        return new MaterialResponse(this, dual ? LadrunoSanisandDualTangentResponseID
-                                               : LadrunoSanisandConsistentTanResponseID, probe);
+        return new MaterialResponse(this, rid, probe);
     }
     if (argc > 0 && strcmp(argv[0], "dualTangentStats") == 0) {
         output.tag("NdMaterialOutput");
         output.attr("matType", getClassType());
         output.attr("matTag", getTag());
         output.tag("ResponseType", "dualTangent_on");
-        output.tag("ResponseType", "dualTangent_updates");
+        output.tag("ResponseType", "dualTangent_attempts");
         output.tag("ResponseType", "dualTangent_nonFinite");
+        output.tag("ResponseType", "dualTangent_capped");
         output.tag("ResponseType", "dualTangent_otherPath");
         output.tag("ResponseType", "dualTangent_offKernel");
         output.tag("ResponseType", "dualTangent_lastValid");
+        output.tag("ResponseType", "dualTangent_lastCapped");
         output.endTag();
-        Vector probe(6);
+        Vector probe(8);
         return new MaterialResponse(this, LadrunoSanisandDualStatsResponseID, probe);
     }
     // Ladruno WP-129 (TIMs F20(c)): 6x6, internal (compression-positive) Voigt,
@@ -6094,12 +6139,19 @@ LadrunoSANISAND::getResponse(int responseID, Information &matInformation)
         return matInformation.setMatrix(mCepDual);
     if (responseID == LadrunoSanisandConsistentTanResponseID)           // Ladruno WP-272
         return matInformation.setMatrix(mCep_Consistent);
+    if (responseID == LadrunoSanisandContinuumTanResponseID)            // Ladruno WP-272
+        return matInformation.setMatrix(mCep);
+    if (responseID == LadrunoSanisandElasticTanResponseID)              // Ladruno WP-272
+        return matInformation.setMatrix(mCe);
     if (responseID == LadrunoSanisandDualStatsResponseID) {             // Ladruno WP-272
-        static Vector outD(6);
+        // Shared scratch, read at response time only (never in the update), on the
+        // pattern of every other response here; setVector copies it at once.
+        static Vector outD(8);
         outD(0) = (double)mLadrunoDualTangent;
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 5; i++)
             outD(1 + i) = mLadrunoDualStats[i];
-        outD(5) = mLadrunoDualValid ? 1.0 : 0.0;
+        outD(6) = mLadrunoDualValid ? 1.0 : 0.0;
+        outD(7) = mLadrunoDualCapped ? 1.0 : 0.0;
         return matInformation.setVector(outD);
     }
     if (responseID == LadrunoSanisandCommitStatsResponseID) {           // Ladruno WP-153
