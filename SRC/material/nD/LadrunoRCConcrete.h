@@ -131,7 +131,7 @@ class LadrunoRCConcrete : public NDMaterial {
 
   // helpers
   void setupDim(void);
-  void integrate(bool do_implex, double tfac);
+  void integrate(bool do_implex, double tfac, bool do_tangent = true);   // do_tangent: Ladruno WP-263
   void condenseTangent(void);
   void resetViewTangent(void);       // elastic tangent of the current view (condensed / confined)
   double implexTimeFactor(void) const;
