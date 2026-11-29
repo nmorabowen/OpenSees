@@ -95,7 +95,7 @@ def _material(kind):
 def _build(elem, extra, kind="elastic"):
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
-    coords = _HEX if elem == "brick" else _TET
+    coords = _TET if elem == "tet10" else _HEX
     for tag, (x, y, z) in coords.items():
         ops.node(tag, x, y, z)
     _material(kind)
