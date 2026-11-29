@@ -39,11 +39,12 @@ Material legs: "j2" (no damage); "lemaitre" (Lemaitre ductile damage, implicit);
 binary twin of tests/test_implex_tangent_gate_cpp.py). Under damage, ssp and uri
 `-hourglass stiffness` FAIL: their hourglass force sHg*Kstab*u reads sHg =
 damageScale() from the material's live trial damage while the tangent is sHg*Kstab
-with no dsHg/du (LadrunoBrick.cpp, a pre-existing defect filed by WP-265). Those
+with no dsHg/du (LadrunoBrick.cpp, a pre-existing defect: issue #1187). Those
 legs are strict xfail, so a fix turns them red until the marker goes.
 
-Scope: small-strain (-geom linear) LadrunoBrick std/bbar/eas/ssp/uri and
-LadrunoBrick20 std. Outside it: -geom corot (1.2e-2 against the FD, the documented
+Scope: small-strain (-geom linear) LadrunoBrick std/bbar/eas/ssp/uri(stiffness,
+physical) and LadrunoBrick20 std, on J2 without damage for every formulation and
+with Lemaitre damage (implicit and -implex) for all but ssp / uri-stiffness. Outside it: -geom corot (1.2e-2 against the FD, the documented
 deferred bound of test_ladrunoBrick_corot.py) and -geom hypo (4.8e-2; no K-vs-FD
 test anywhere).
 """
@@ -249,7 +250,7 @@ def _legs():
         for mat in MATS:
             marks = [pytest.mark.xfail(strict=True, reason="hourglass sHg*Kstab*u with live "
                                        "sHg = damageScale(): no dsHg/du in the tangent "
-                                       "(pre-existing, filed by WP-265)")] \
+                                       "(pre-existing, issue #1187)")] \
                 if (case, mat) in XFAIL else []
             out.append(pytest.param(case, mat, marks=marks, id=f"{case}-{mat}"))
     return out

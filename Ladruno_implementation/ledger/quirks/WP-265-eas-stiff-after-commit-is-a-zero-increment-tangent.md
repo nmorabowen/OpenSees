@@ -19,9 +19,13 @@ status: "open"
   just-committed history. That is a zero increment, so the material returns the
   elastic or unloading tangent. Elements that set strains only in `update()`
   (std, bbar, ssp, uri, LadrunoBrick20) return the material's last TRIAL
-  tangent, which is the step's consistent one. Inside Newton both behave the
-  same, because K is always formed after `update()` at the iterate. Only
-  post-commit probes differ.
+  tangent, which is the step's consistent one. Within a step's Newton
+  iterations both behave the same, because K is formed after `update()` at the
+  iterate. They differ in the FIRST tangent of each step when the integrator
+  forms it before any update (LoadControl): eas then starts from the
+  zero-increment tangent at the committed state, std from the last converged
+  consistent one. Both are valid predictors. Post-commit probes see the same
+  difference.
 - **Fix (probing rule, WP-265):** for such elements, put the probe in a TRIAL
   state on the committed path. Use `setNodeDisp(tag, dof, value, '-commit')` on
   every component. Per WP-158, without `-commit` each call wipes the others; it
