@@ -44,11 +44,47 @@ MASTER = [(0.0, 0.0, 0.0), (1.1, -0.05, 0.0), (0.95, 1.02, 0.0), (-0.07, 0.9, 0.
 SLAVE = [(0.22, 0.15, -0.004 + 0.03 * 0.22), (1.18, 0.08, -0.004 + 0.03 * 1.18),
          (1.05, 0.93, -0.004 + 0.03 * 1.05), (0.31, 0.88, -0.004 + 0.03 * 0.31)]
 NODES = [1, 2, 3, 4, 5, 6, 7, 8]
+_CUR = {"nodes": NODES}          # the node list of the rig built last (_state/_set/_fd read it)
+
+# the multi-pair rig (review m5, the reviewer's p1.py): 2 master quads on a ridge, a 2x2 slave
+# patch of quads (or 8 tris) that does not match them, every node on ground springs.
+M2 = [(0, 0, 0), (1, 0, 0.02), (2, 0, -0.03), (0, 1, 0.01), (1.05, 1, 0.03), (2, 1, 0.0)]
+M2F = [(0, 1, 4, 3), (1, 2, 5, 4)]
+S2 = [(0.15 + 0.8 * i + 0.03 * j, 0.1 + 0.4 * j - 0.02 * i, 0.03 - 0.004 + 0.01 * i - 0.005 * j)
+      for j in range(3) for i in range(3)]
+S2F = [(0, 1, 4, 3), (1, 2, 5, 4), (3, 4, 7, 6), (4, 5, 8, 7)]
+S3F = [(0, 1, 4), (0, 4, 3), (1, 2, 5), (1, 5, 4), (3, 4, 7), (3, 7, 6), (4, 5, 8), (4, 8, 7)]
+
+
+def _rig(master, mfac, slave, sfac, opts, fz):
+    """Build + analysis objects; node t (1-based over master + slave) hangs on a ground spring."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    nodes = []
+    for t, xyz in enumerate(list(master) + list(slave), start=1):
+        ops.node(t, *xyz)
+        ops.node(100 + t, *xyz)
+        ops.fix(100 + t, 1, 1, 1)
+        nodes.append(t)
+    ops.uniaxialMaterial("Elastic", 1, KG)
+    for t in nodes:
+        ops.element("zeroLength", 200 + t, 100 + t, t, "-mat", 1, 1, 1, "-dir", 1, 2, 3)
+    nm = len(master)
+    ops.contactSurface(1, "-master", len(mfac[0]), *[1 + i for f in mfac for i in f])
+    ops.contactSurface(2, "-slave-segments", len(sfac[0]), *[nm + 1 + i for f in sfac for i in f])
+    ops.contact(1, 1, 2, *opts)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for t in range(nm + 1, nm + len(slave) + 1):
+        ops.load(t, 0.0, 0.0, -fz / len(slave))
+    _CUR["nodes"] = nodes
+    _solver()
 
 
 def _pair(flags=(), augment=None, save_to=None):
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
+    _CUR["nodes"] = NODES
     for t, xyz in enumerate(MASTER + SLAVE, start=1):
         ops.node(t, *xyz)
         ops.node(100 + t, *xyz)
@@ -103,11 +139,11 @@ def _B():
 
 
 def _state():
-    return {n: list(ops.nodeDisp(n)) for n in NODES}
+    return {n: list(ops.nodeDisp(n)) for n in _CUR["nodes"]}
 
 
 def _set(state):
-    for n in NODES:
+    for n in _CUR["nodes"]:
         for d in range(3):
             ops.setNodeDisp(n, d + 1, state[n][d], "-commit")
 
@@ -116,7 +152,7 @@ def _fd(state):
     neq = ops.systemSize()
     _set(state)
     K = np.zeros((neq, neq))
-    for n in NODES:
+    for n in _CUR["nodes"]:
         eqs = ops.nodeDOFs(n)
         for d in range(3):
             e, u = eqs[d], state[n][d]
@@ -135,26 +171,45 @@ def _rel(a, b):
 
 
 # --------------------------------------------------------------------------------------- (fd)
-@pytest.mark.parametrize("augment", [None, "never"])
-def test_wp270_geomtan_tangent_is_the_fd_of_the_residual(augment):
-    """At a converged state (ALM: lambda = p after the first commit; or pure penalty), -geomtan's
-    printA equals the FD of printB; the default tangent (the penalty Gram) misses it."""
-    _pair(("-geomtan",), augment)
-    _steps(2)
+_BASE = ["-mortar", "-epsN", EPS, "-outward", 0.0, 0.0, 1.0]
+FD_CASES = {
+    # name: (builder(flags), load steps)
+    "single_alm": (lambda f: _pair(f, None), 2),
+    "single_penalty": (lambda f: _pair(f, "never"), 2),
+    "multi_alm": (lambda f: _rig(M2, M2F, S2, S2F, _BASE + list(f), 80.0), 2),
+    "multi_smoothN_in_band": (lambda f: _rig(M2, M2F, S2, S2F, _BASE + ["-augment", "never",
+                                                                       "-smoothN", 1e-2] + list(f),
+                                             20.0), 2),
+    "multi_adjust": (lambda f: _rig(M2, M2F, S2, S2F, _BASE + ["-augment", "never", "-adjust"]
+                                    + list(f), 80.0), 2),
+    "multi_tri_slave": (lambda f: _rig(M2, M2F, S2, S3F, _BASE + ["-augment", "never"] + list(f),
+                                       80.0), 2),
+}
+
+
+@pytest.mark.parametrize("case", sorted(FD_CASES))
+def test_wp270_geomtan_tangent_is_the_fd_of_the_residual(case):
+    """At a converged state, -geomtan's printA equals the FD of printB; the default tangent (the
+    penalty Gram) misses it. The cases cover what the FE feeds the kernel: the ALM multiplier
+    (lambda = p after the commit), several pairs sharing nodes, the ADR-159 smoothed law INSIDE its
+    band (c_I = P' in (0, 1): a c_I = 1 defect fails here), the ADR-155 -adjust shift, tri slaves."""
+    build, nsteps = FD_CASES[case]
+    build(("-geomtan",))
+    _steps(nsteps)
     s = _state()
     _set(s)
     A = _A()
     Kfd = _fd(s)
     _set(s)
     err = _rel(A, Kfd)
-    assert err <= FD_TOL, f"-geomtan printA vs FD(printB): {err:.3e}"
+    assert err <= FD_TOL, f"{case}: -geomtan printA vs FD(printB): {err:.3e}"
     assert np.abs(A - A.T).max() / np.abs(A).max() > 1e-4, "the consistent tangent is not symmetric"
-    _pair((), augment)
-    _steps(2)
+    build(())
+    _steps(nsteps)
     _set(s)
     G = _A()
     miss = _rel(G, _fd(s))
-    assert miss >= GRAM_MISS and miss >= 100 * err, f"the default tangent is too close: {miss:.3e}"
+    assert miss >= GRAM_MISS and miss >= 100 * err, f"{case}: the default tangent is too close: {miss:.3e}"
 
 
 # -------------------------------------------------------------------------------------- (res)
@@ -196,7 +251,8 @@ def test_wp270_same_converged_state_within_tolerance():
     for n in NODES:
         for d in range(3):
             assert abs(s_d[n][d] - s_g[n][d]) <= 1e-9 * max(1e-3, abs(s_d[n][d])), (n, d)
-    assert sum(its_g) <= sum(its_d), (its_g, its_d)
+    # a -geomtan that silently assembled the Gram would take the same count (review m8)
+    assert sum(its_g) <= 0.6 * sum(its_d), (its_g, its_d)
 
 
 # --------------------------------------------------------------------------------------- (db)
@@ -271,6 +327,9 @@ def test_wp270_tie_geomtan_refused_by_name(capfd):
     err = capfd.readouterr()
     text = err.out + err.err
     assert "-geomtan does not apply to -tie" in text and "WP-270" in text, text
+    # refused BEFORE the contact was added (review m2): the tag is still free, so a plain tie
+    # under the same tag is accepted (a refusal after addMortarContact left a tie there)
+    ops.contact(1, 1, 2, "-mortar", "-epsN", EPS, "-tie")
 
 
 def test_wp270_2d_pair_refused_at_handle(capfd):

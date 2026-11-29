@@ -2813,6 +2813,9 @@ LadrunoContactFE::addMortarTang(double fact, bool initialStiff)
         return;
     }
     double W[4] = {0.0, 0.0, 0.0, 0.0};               // act_I / a_I^facet
+    // WP-270: the residual's own pressure p_I and branch slope c_I = dp_I/dpr_I, recorded beside W
+    // (W_I = c_I/a_I) for the -geomtan tangent below; W's arithmetic is unchanged.
+    double pW[4] = {0.0, 0.0, 0.0, 0.0}, cW[4] = {0.0, 0.0, 0.0, 0.0};
     for (int I = 0; I < npsS; I++) {
         double aFacet = 0.0;
         for (int J = 0; J < npsS; J++) aFacet += D[I][J];
@@ -2825,42 +2828,26 @@ LadrunoContactFE::addMortarTang(double fact, bool initialStiff)
             double P, dP, ch, dch;
             mortarSmoothLaw(pr, P, dP, ch, dch);
             W[I] = dP / aFacet;
+            pW[I] = -P; cW[I] = dP;
             continue;
         }
-        if (pr < 0.0) W[I] = 1.0 / aFacet;            // active iff compression
+        if (pr < 0.0) { W[I] = 1.0 / aFacet; pW[I] = pr; cW[I] = 1.0; }   // active iff compression
         // ADR-155 (G-9): a gap-shifted (-adjust/-gapOffset) node sitting EXACTLY at p = 0 -- every
         // -adjust node at the start -- takes the CLOSED branch of the kink (the residual is 0 on
         // both branches), so the first Newton iterate sees the interface stiffness instead of a
         // floating body. Unshifted contacts never reach this (hasGapShift false => byte-identical).
-        else if (hasGapShift && pr == 0.0) W[I] = 1.0 / aFacet;
+        else if (hasGapShift && pr == 0.0) { W[I] = 1.0 / aFacet; cW[I] = 1.0; }
     }
     // WP-270 -- the consistent normal tangent: K = −∂R/∂x of the residual's normal force at the
-    // frozen λ and the frozen branch. p_I is the residual's own pressure, c_I = dp_I/dpr_I the slope
-    // of its branch (the Gram's W_I = c_I/a_I, computed by the SAME rule as W above).
+    // frozen λ and the frozen branch (pW, cW above). The Gram loop below is the -geomtan fallback
+    // only in principle: mortarActive() succeeded, so integratePair and facetNormal on the same
+    // positions succeed again inside pairNormalTangent, and the FE's facets are linear (nps <= 4),
+    // so pairNormalTangent returns 0 here. Kept as a safety net, not a code path.
     bool geomDone = false;
     if (mortarGeomTan && !initialStiff) {
-        double p[4] = {0.0, 0.0, 0.0, 0.0}, c[4] = {0.0, 0.0, 0.0, 0.0};
-        for (int I = 0; I < npsS; I++) {
-            double aFacet = 0.0;
-            for (int J = 0; J < npsS; J++) aFacet += D[I][J];
-            if (aFacet <= 1e-300) continue;
-            double lambdaI = (cd != 0)
-                ? cd->getOrCreateMortarNormalState(contactTag, mortarSlave[I]->getTag()).lambdaN
-                : 0.0;
-            double pr = lambdaI + kn * (g[I] / aFacet);
-            if (smoothBand > 0.0) {
-                double P, dP, ch, dch;
-                mortarSmoothLaw(pr, P, dP, ch, dch);
-                p[I] = -P; c[I] = dP;
-            } else if (pr < 0.0) {
-                p[I] = pr; c[I] = 1.0;
-            } else if (hasGapShift && pr == 0.0) {
-                c[I] = 1.0;                                // the closed branch of the kink (above)
-            }
-        }
         double Xs[4][3], Xm[4][3], Kc[24][24];
         mortarTrialCoords(Xs, Xm);
-        if (LadrunoMortarKernel::pairNormalTangent(npsS, Xs, npsM, Xm, orientDir, p, c, kn, Kc) == 0) {
+        if (LadrunoMortarKernel::pairNormalTangent(npsS, Xs, npsM, Xm, orientDir, pW, cW, kn, Kc) == 0) {
             const int nd = 3 * nN;
             for (int a = 0; a < nd; a++)
                 for (int b = 0; b < nd; b++)

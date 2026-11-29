@@ -988,7 +988,10 @@ static void linVals(const Case &c, const double Xs[MK::MAXN][3], const double Xm
     }
 }
 
-static void legLin(const Case &c, double h) {
+// fd2: a 2nd-order central FD (h small) instead of the 4th-order one; the quadratic-facet case
+// needs it, because a 4th-order step large enough to beat round-off moves a midside node off its
+// edge midpoint and the ADR-78 guard returns -2.
+static void legLin(const Case &c, double h, bool fd2 = false) {
     MK::linearizePair(c.ns, c.Xs, c.nm, c.Xm, c.ref, gLin);
     static LinVals vp, vm, vp2, vm2;
     double e[9] = {0}, s[9] = {0};    // max |dual − fd|, max |fd| per group
@@ -998,10 +1001,13 @@ static void legLin(const Case &c, double h) {
         double Xs[MK::MAXN][3], Xm[MK::MAXN][3];
         perturb(c, k,  h, Xs, Xm);     linVals(c, Xs, Xm, vp,  gTr[1]);
         perturb(c, k, -h, Xs, Xm);     linVals(c, Xs, Xm, vm,  gTr[2]);
-        perturb(c, k,  2 * h, Xs, Xm); linVals(c, Xs, Xm, vp2, gTr[3]);
-        perturb(c, k, -2 * h, Xs, Xm); linVals(c, Xs, Xm, vm2, gTr[4]);
-        topo = topo && vp.ngp == gLin.ngp && vm.ngp == gLin.ngp && vp2.ngp == gLin.ngp && vm2.ngp == gLin.ngp;
-#define FD4(f) (-(8.0 * (vp.f - vm.f) - (vp2.f - vm2.f)) / (-12.0 * h))
+        if (!fd2) {
+            perturb(c, k,  2 * h, Xs, Xm); linVals(c, Xs, Xm, vp2, gTr[3]);
+            perturb(c, k, -2 * h, Xs, Xm); linVals(c, Xs, Xm, vm2, gTr[4]);
+        } else { vp2 = vp; vm2 = vm; }
+        topo = topo && vp.ngp == gLin.ngp && vm.ngp == gLin.ngp && vp2.ngp == gLin.ngp && vm2.ngp == gLin.ngp
+                    && vp.st == 0 && vm.st == 0;
+#define FD4(f) (fd2 ? (vp.f - vm.f) / (2.0 * h) : (8.0 * (vp.f - vm.f) - (vp2.f - vm2.f)) / (12.0 * h))
 #define ACC(gi, dual, f) { double fd = FD4(f); e[gi] = std::fmax(e[gi], std::fabs((dual) - fd)); \
                            s[gi] = std::fmax(s[gi], std::fabs(fd)); }
         for (int i = 0; i < c.ns; i++) {
@@ -1020,7 +1026,8 @@ static void legLin(const Case &c, double h) {
 #undef ACC
 #undef FD4
     }
-    std::printf("LIN %s ngp %d topo %d", c.name, gLin.ngp, topo ? 1 : 0);
+    std::printf("LIN %s ngp %d topo %d chunks %d", c.name, gLin.ngp, topo ? 1 : 0,
+                (gLin.ndir + MK::LIN_CHUNK - 1) / MK::LIN_CHUNK);
     const char *nm[9] = {"dD", "dM", "dg", "dA", "dn", "dxiS", "dxiM", "dnGP", "dgN"};
     // D, M, g, area, gN: relative to the group's largest FD entry. The parent coordinates and
     // the unit normals are O(1): their error is absolute (a GP whose ξ_s is constant — the clip is
@@ -1119,6 +1126,22 @@ int main() {
         bool warped = (std::strncmp(cs[i].name, "warped", 6) == 0);
         legOracle(cs[i], 5e-4, warped);
         legLin(cs[i], 5e-4);
+    }
+    {   // quad8-quad8 (ADR-78 serendipity, 48 directions = two Dual<24> chunks): LIN only, the
+        // contact FE (and pairNormalTangent) is linear-facet only
+        static Case q; initCase(q, "quad8_quad8", 8, 8);
+        const double M[4][3] = {{0,0,0},{1.1,-0.05,0},{0.95,1.02,0},{-0.07,0.9,0}};
+        const double S[4][3] = {{0.22,0.15,0},{1.18,0.08,0},{1.05,0.93,0},{0.31,0.88,0}};
+        setQuad(q.Xm, M); setQuad(q.Xs, S);
+        tiltLower(q.Xs, 4, 0.08, 0.003, 0.15);
+        for (int k = 0; k < 4; k++)
+            for (int d = 0; d < 3; d++) {
+                q.Xm[4 + k][d] = 0.5 * (q.Xm[k][d] + q.Xm[(k + 1) % 4][d]);
+                q.Xs[4 + k][d] = 0.5 * (q.Xs[k][d] + q.Xs[(k + 1) % 4][d]);
+            }
+        const double ax[3] = {0.2, 0.7, -0.4}, tq[3] = {0.5, -1.0, 0.3};
+        rotateCase(q, ax, 1.3, tq);
+        legLin(q, 1e-7, true);
     }
     int nk = buildCases(cs, true);
     for (int i = 0; i < nk; i++) legKink(cs[i]);

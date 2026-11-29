@@ -21,16 +21,19 @@
 
 // ADR-41 C1 — LadrunoMortarKernel: header-only, OpenSees-free segment-to-segment
 // MORTAR integration. The clip → sub-triangle Gauss → mortar matrices D_IJ, M_IK and
-// the weighted gap g̃_I, for ONE slave/master facet pair. NO OpenSees types — only raw
-// double[] + <cmath> (and the SHIPPED LadrunoContactProjection); numpy-oracle-testable
-// without building OpenSees. Mirrors the LadrunoJ2Kernel.h / LadrunoFrictionKernel.h
-// discipline.
+// the weighted gap g̃_I, for ONE slave/master facet pair. NO OpenSees types — raw arrays of
+// a scalar T (double, or a ladruno_dual::Dual since WP-270) + <cmath> + LadrunoDual.h (and
+// the SHIPPED LadrunoContactProjection); numpy-oracle-testable without building OpenSees.
+// Mirrors the LadrunoJ2Kernel.h / LadrunoFrictionKernel.h discipline.
 //
 // This is the first NET-NEW mortar mechanics in the fork (A1/A2 were extractions). The
 // hard part is the OVERLAP CLIP — the only genuinely new algorithm (Sutherland-Hodgman
 // of slave∩master on a common auxiliary plane, fan-triangulated). The projection of each
-// Gauss point onto the master facet REUSES LadrunoContactProjection::projectFull — the
-// geometry is NOT re-derived here (the fork's one-projection / no-staleness rule).
+// Gauss point onto the master facet is LadrunoContactProjection::projectFull's algorithm;
+// since WP-270 it runs through a VERBATIM T-transcription (projectFullT below, so a dual
+// can pass through it), held equal to the shipped projectFull bit for bit by the PROJ leg
+// of tests/ladruno_mortar_dual_check.cpp (the one-projection / no-staleness rule, now
+// enforced by a gate instead of by a call; follow-up #1198: template the projection header itself).
 //
 // STANDARD (not dual) basis — ADR-47 owns the dual/biorthogonal basis:
 //   D_IJ += w·J · N_I^s · N_J^s              (slave–slave mortar matrix)

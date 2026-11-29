@@ -10,7 +10,8 @@ asserts:
     dual run's value part equals the double run bit for bit; the templated master projection
     equals LadrunoContactProjection::projectFull bit for bit;
   * LIN: linearizePair's dD, dM, dg~, darea, dn, dxi_s, dxi_m, dn_gp, dgN equal a 4th-order
-    central FD on inclined, curved (cylinder / sphere facets) and partially overlapping pairs;
+    central FD on inclined, curved (cylinder / sphere facets) and partially overlapping pairs, and
+    a 2nd-order one on a quad8-quad8 pair (48 directions: two Dual<24> chunks);
   * ORACLE: the dual tangent equals a 4th-order central FD of the pair's normal residual (the
     LadrunoContactFE C2.2 force) at round-off, on the same states plus the ALM, mixed-active and
     ADR-159 smoothed-law variants; the shipped penalty Gram misses it by GRAM_DROP_MIN or more;
@@ -43,6 +44,8 @@ FD_H = 5e-4             # the oracle's FD step (facets ~1 long)
 ORACLE_TOL = 1e-9       # measured <= 2.6e-11
 WARP_TOL = 1e-8         # measured 8.3e-12 (warped master: the projection's IFT carries d.x_,xi-eta)
 LIN_TOL = 1e-7          # measured <= 4.7e-9 (dxi_m: the FD of a 1e-12-converged projection)
+LIN8_TOL = 1e-6         # quad8-quad8, two Dual<24> chunks, 2nd-order FD at h = 1e-7 (the ADR-78
+                        # midside guard forbids a larger step): measured <= 1.1e-7 (dxi_m), dD 3.5e-9
 GRAM_DROP_MIN = 1e-2    # measured 2.7e-2 .. 1.8e-1
 MUT_FLOOR = 1e-3        # measured >= 8.2e-3
 
@@ -51,6 +54,11 @@ MUT_FLOOR = 1e-3        # measured >= 8.2e-3
 def run():
     gpp = shutil.which("g++") or shutil.which("c++") or shutil.which("clang++")
     if gpp is None:
+        # Zone-A (GitHub Actions, Ubuntu) has g++: there this check is the ONLY guard that the
+        # mortar kernel's projectFullT copy equals LadrunoContactProjection::projectFull, so a
+        # missing compiler must fail it, never skip it (WP-270 review m7).
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail("no C++ compiler on the CI runner: the WP-270 bit-identity/PROJ gate cannot run")
         pytest.skip("no C++ compiler available")
     src = os.path.join(_HERE, "ladruno_mortar_dual_check.cpp")
     with tempfile.TemporaryDirectory() as td:
@@ -108,11 +116,13 @@ def test_double_path_is_bit_identical_to_the_pre_wp_kernel(run):
 
 
 def test_linearizePair_matches_fd(run):
-    assert set(run["LIN"]) == ORACLE_CASES | {"warped_master_quad"}
+    assert set(run["LIN"]) == ORACLE_CASES | {"warped_master_quad", "quad8_quad8"}
+    assert run["LIN"]["quad8_quad8"]["chunks"] == 2.0, "the quad8 case must exercise two chunks"
     for case, d in run["LIN"].items():
         assert d["topo"] == 1.0, f"{case}: the FD stencil changed the clip topology"
+        tol = LIN8_TOL if case == "quad8_quad8" else LIN_TOL
         for q in ("dD", "dM", "dg", "dA", "dn", "dxiS", "dxiM", "dnGP", "dgN"):
-            assert d[q] <= LIN_TOL, f"{case}: {q} off by {d[q]:.3e}"
+            assert d[q] <= tol, f"{case}: {q} off by {d[q]:.3e}"
 
 
 def test_dual_tangent_matches_fd_of_the_mortar_residual(run):

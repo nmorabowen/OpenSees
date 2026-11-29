@@ -18,8 +18,8 @@ WHAT IT RUNS
 
     Per variant, on stdout: Newton iterations per step (ops.testIter), total iterations, failed
     steps, wall time, and the converged curve (the mean top-node x / z displacement and the mean
-    bottom-node z displacement after every step). Then the IDENTICAL-CURVES check: the max relative difference
-    of the two curves (it must sit at the convergence tolerance before the iteration counts mean
+    bottom-node z displacement after every step). Then the IDENTICAL-CURVES check: the max ABSOLUTE difference
+    of the two curves (length units; NaN if a variant produced one) (it must sit at the convergence tolerance before the iteration counts mean
     anything). The ladrunoBuild() stamp and the engine path go first.
 
 DIGEST MODE (--digest)
@@ -175,6 +175,14 @@ def run(ops, geomtan, tol, maxit):
     return its, curve, failed, wall, final
 
 
+def digest_lines(ops, tol=1.0e-10, maxit=60):
+    """The default variant's physics as float.hex() lines (the --digest output, one str per line)."""
+    _, curve, _, _, final = run(ops, False, tol, maxit)
+    lines = [" ".join(float(v).hex() for v in c) for c in curve]
+    lines += ["%d %s" % (n, " ".join(float(v).hex() for v in final[n])) for n in sorted(final)]
+    return lines
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dist", default=str(_ROOT / "dist" / "bin"),
@@ -188,11 +196,8 @@ def main(argv=None):
     build_id = str(ops.ladrunoBuild()) if hasattr(ops, "ladrunoBuild") else "unknown"
     if a.digest:
         sys.stderr.write("ladrunoBuild %s  engine %s\n" % (build_id, a.dist))
-        its, curve, failed, _, final = run(ops, False, a.tol, a.maxit)
-        for c in curve:
-            print(" ".join(float(v).hex() for v in c))
-        for n in sorted(final):
-            print(n, " ".join(float(v).hex() for v in final[n]))
+        for line in digest_lines(ops, a.tol, a.maxit):
+            print(line)
         return 0
     print("ladrunoBuild %s  engine %s" % (build_id, a.dist))
     print("deck: R %g, %dx%d master facets; block %gx%gx%g (%dx%dx%d), E %g; epsN %g; FZ %g; "
@@ -212,7 +217,10 @@ def main(argv=None):
         for k in range(n):
             for q in range(3):
                 sa, sb = ca[k][q], cb[k][q]
-                worst = max(worst, abs(sa - sb))
+                d = abs(sa - sb)
+                worst = d if d != d else max(worst, d)     # a NaN stays visible (max() drops it)
+            if worst != worst:
+                break
         print("identical-curves: %d common steps, max |difference| %.3e (length units)%s"
               % (n, worst, "" if len(ca) == len(cb) else "  (a variant stopped early)"))
     for v, (_, curve) in res.items():

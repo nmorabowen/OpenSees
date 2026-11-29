@@ -1151,6 +1151,14 @@ static int ladrunoContactImpl()
                   "relative displacement, so the as-meshed gap is already strain-free (ADR-155)\n";
         return -1;
     }
+    if (isTie && consistentNormal) {
+        // Ladruno WP-270: refused BEFORE addMortarContact (a refusal after it would leave a plain tie
+        // under the tag). The setter keeps the same refusal for the database-unpack path.
+        opserr << "WARNING contact -geomtan does not apply to -tie (the mortar tie tangent is the "
+                  "penalty Gram of the displacement jump; WP-270 linearizes the contact normal "
+                  "force only)\n";
+        return -1;
+    }
     if (isTie && (mortarMu > 0.0 || cohesion > 0.0 || tauMax > 0.0)) {
         // A tie is an EQUALITY bond — it has no friction cone. Refuse the combination explicitly.
         opserr << "WARNING contact -tie is mutually exclusive with friction "
