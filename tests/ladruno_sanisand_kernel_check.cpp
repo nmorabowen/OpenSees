@@ -40,7 +40,8 @@
 static StandardStream sserr;
 OPS_Stream *opserrPtr = &sserr;
 thread_local int ladruno_tlInRegion = 0;
-// LAPACK for NewtonSol's three 6x6 inverses (ladrunoInvertLocal): a plain
+// LAPACK for NewtonSol's three 6x6 inverses (ladrunoInvertLocal), test-local on
+// every platform (no LAPACK is linked): a plain
 // partial-pivot LU and the inverse from it. NOT bit-identical to MKL, and it
 // need not be: the CPPM section compares the dual tangent with an FD of THIS
 // executed map, never against an MSVC number.
@@ -75,6 +76,15 @@ int DGETRI(int* N, double* A, int* LDA, int* ipiv, double*, int*, int* info)
     for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) A[i + j*ld] = X[i + j*n];
     return 0;
 }
+// The same three under the Fortran names Matrix.cpp and ladrunoInvertLocal call off
+// Windows (`#ifdef _WIN32` there): the gate links no LAPACK on any platform, so
+// Zone-A (Ubuntu) needs them too. Matrix::Solve is never reached by the check.
+#ifndef _WIN32
+int dgesv_(int* N, int* NRHS, double* A, int* LDA, int* ipiv, double* B, int* LDB, int* info)
+{ DGESV(N, NRHS, A, LDA, ipiv, B, LDB, info); return 0; }
+int dgetrf_(int* M, int* N, double* A, int* LDA, int* ipiv, int* info) { return DGETRF(M, N, A, LDA, ipiv, info); }
+int dgetri_(int* N, double* A, int* LDA, int* ipiv, double* w, int* lw, int* info) { return DGETRI(N, A, LDA, ipiv, w, lw, info); }
+#endif
 }
 
 // ------------------------------------- the vanilla class, member for member
