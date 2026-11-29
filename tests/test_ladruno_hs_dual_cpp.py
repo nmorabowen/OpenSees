@@ -5,7 +5,9 @@ which pulls in LadrunoDual.h) with g++ and gates, over 69 probes (the five retur
 regimes and the tension corner, Mohr-Coulomb and Matsuoka-Nakai, HS and HSsmall,
 sigma3 and mean-p stiffness, a non-proportional committed path, the WP-210 states
 q_tr -> 0 and the tension cutoff above the apex in all four modes, and states 1e-7
-either side of every regime switch found along eleven strain rays):
+either side of every regime switch found along ten strain rays). Every gate below is
+ALSO applied inside the C++ check, which exits non-zero (FAILTOL lines) on any miss, so a
+mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):
 
   * SENS: the hand-coded sens = d(p, q)/d(p_tr, q_tr, x, Ge) of regimes 1, 2, 3 and the
     tension corner equals the dual IFT sens -J_y^{-1} J_z of the templated residual to
@@ -16,9 +18,14 @@ either side of every regime switch found along eleven strain rays):
     and with `-cornerSens dual` for EVERY regime (7.7e-15), whose stress is bit-identical
     to the default's;
   * the corner regimes' shipped central-difference sens (the default): 2e-9 to 3e-8 away
-    from regime switches, but 0.06 to 1.0 in a band just past the failure -> failure+cap
-    switch, where deps_v^pc < ~3e-11 and the FD step straddles the cap-hardening kink
-    max(0, deps_v^pc) (BAND lines; quirk WP-268-hs-corner-fd-sens-straddles-cap-kink);
+    from regime switches, but 0.07-0.29 off a ONE-SIDED FD of the stress in a band just
+    past the failure -> failure+cap switch (deps_v^pc < ~3e-11, the FD step straddles
+    max(0, deps_v^pc)), while -cornerSens dual, which takes the active cap branch, is
+    <= 1.1e-7 there, including at a round-off negative deps_v^pc (BAND lines; quirk
+    WP-268-hs-corner-fd-sens-straddles-cap-kink);
+  * DEGEN: near a cross-cluster repeated eigenvalue of the increment the reset-projector
+    derivative is floored (kResetGapFloor): max|C| <= ~1.6 C_e over d/a 1e-1 .. 1e-13 and
+    history x0.1-10 (without the floor 1.1e15 / 1.9e5), exact against FD above the floor;
   * LODE: the hand d(Theta, k3, Theta_sig, k1)/dx equal the dual Lode factors (1.3e-15),
     and the transcription's values are bit-identical to the kernel's;
   * GSEC: HSsmall dG_sec/deps equals a dual invariant form without the eigen-solver
@@ -35,8 +42,9 @@ either side of every regime switch found along eleven strain rays):
   * BITID: implex_predictor_3d_comp and the reconstruction transcription bit-identical.
 
 The bit-identity lane compiles tests/ladruno_hs_bitid_dump.cpp (9,792 return-map states
-and 128 direct regime-4 solves, every double printed %a; the 6x6 tangent for HS only,
-since WP-268 corrected HSsmall's dG_sec/deps) and the pre-existing
+and 96 direct regime-4 solves, every double printed %a; the 6x6 tangent of the 128
+HSsmall states with a partial history reset is skipped, since WP-268 corrected dG_sec/deps
+there: 112 of them change, the 16 elastic ones do not) and the pre-existing
 tests/ladruno_hs_kernel_check.cpp twice -- against `git show PRE_SHA:<kernel>` on a first
 -I and against the current header -- and requires byte-identical output. Skipped when the
 pre-WP-268 commit is not in the clone (shallow CI checkouts).
@@ -154,16 +162,44 @@ def test_corner_fd_sens_measured(oracle):
     # off the cap-hardening kink the shipped FD is good to ~1e-8
     off = [l for l in corner if float(_kv(l)["deps_v_pc"]) > 1e-9]
     assert off and all(float(_kv(l)["err"]) <= TOL_FD_OFFBAND for l in off)
-    for line in oracle[1]["BAND"]:
+    rows = oracle[1]["BAND"]
+    assert len(rows) >= 8
+    for line in rows:
         kv = _kv(line)
-        dvpc, err = float(kv["deps_v_pc"]), float(kv["err_fd"])
-        if dvpc > 1e-10:
-            assert err <= TOL_FD_OFFBAND, line
+        if int(kv["dirs"]) == 0:
+            continue
+        # -cornerSens dual vs a one-sided FD of the stress: right everywhere in the band
+        assert float(kv["err_dual"]) <= 1e-5, line
+        if float(kv["deps_v_pc"]) > 1e-9:
+            assert float(kv["err_fd"]) <= TOL_FD_OFFBAND, line
 
 
 def test_qtr_zero_limit(oracle):
+    # with the shear surface inactive (gamma_p = 0.05): O(q_tr) at q_tr = 6.5e-5
     for line in oracle[1]["QTR0"]:
-        assert float(_kv(line)["err"]) <= 1e-6, line   # O(q_tr) at q_tr = 6.5e-5
+        assert float(_kv(line)["err"]) <= 1e-6, line
+
+
+@pytest.mark.xfail(strict=True, reason="pre-existing (WP-210 scope): at a VIRGIN isotropic "
+                   "state any q > 0 activates shear hardening, so the q_tr = 0 cap-only tangent "
+                   "is 10-26 % too stiff against the one-sided limit; first Newton iteration "
+                   "of an isotropic consolidation only. WP-268 review m2; issue #1201")
+def test_qtr_zero_limit_virgin(oracle):
+    for line in oracle[1]["QTR0V"]:
+        assert float(_kv(line)["err"]) <= 1e-6, line
+
+
+def test_reset_projector_floor(oracle):
+    rows = oracle[1]["DEGEN"]
+    assert len(rows) >= 60
+    for line in rows:
+        if "worst" in line:
+            assert float(line.split("max|C|/C_e=")[1].split()[0]) <= 3.0, line
+            continue
+        kv = _kv(line)
+        fd = float(line.split("dGe_vs_fd=")[1])
+        if fd >= 0.0:   # above the floor: the exact derivative is kept
+            assert fd <= 1e-5, line
 
 
 def test_apex_floor_is_documented(oracle):

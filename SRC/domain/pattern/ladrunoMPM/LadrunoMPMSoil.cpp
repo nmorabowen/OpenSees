@@ -297,8 +297,13 @@ LadrunoMPMPattern::unsymmetricSoil(void) const
       if (!static_cast<LadrunoSANISAND *>(m)->getLadrunoImplexOptions().enabled)
         return "LadrunoSANISAND " + std::to_string(m->getTag()) + " (without -implex)";
     } else if (isHSTag(ct)) {
-      if (!static_cast<LadrunoHS *>(m)->usesImplex())
+      const LadrunoHS *hs = static_cast<LadrunoHS *>(m);
+      if (!hs->usesImplex())
         return "LadrunoHS " + std::to_string(m->getTag()) + " (without -implex)";
+      // WP-268: HSsmall's IMPL-EX tangent carries dG_sec/deps and is unsymmetric
+      if (!hs->implexTangentIsSymmetric())
+        return "LadrunoHS " + std::to_string(m->getTag()) +
+               " (small-strain -implex: the tangent carries dG_sec/deps)";
     }
   }
   return "";

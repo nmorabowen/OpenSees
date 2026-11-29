@@ -5,7 +5,7 @@
 // first -I holding `git show <pre-WP-268 sha>:SRC/material/nD/LadrunoHSKernel.h`, once on
 // the current header -- and requires byte-identical stdout. Every double is printed
 // with %a (exact), over a sweep of parameter sets, committed states, multi-step
-// committed paths and direct solver calls (both regime-4 solvers included). The 6x6
+// committed paths and 96 direct regime-4 solves (both solvers). The 6x6
 // tangent is dumped everywhere EXCEPT at HSsmall states whose strain increment resets the
 // history along some but not all eigen-directions: WP-268 corrected dG_sec/deps there (a
 // bug fix, so those tangents change; their stress and history are dumped and must not).

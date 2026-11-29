@@ -23,6 +23,17 @@ status: "fixed-by WP-268"
   computes the stress with C_e(G_sec), unchanged, then ships C_exact. Shipped vs dual is now
   <= 1.3e-15, and <= 7.5e-7 against the FD on reversal states. The extrapolation has no
   time-step ratio: dsig_p_n is latched at the commit, so "the clock latched" is automatic here.
+- **The MPM host relied on the old symmetry (WP-268 review M1).**
+  - `LadrunoMPMPattern::unsymmetricSoil()` (D15) admitted a symmetric-storage SOE for every HS
+    `-implex` particle, on the premise that the IMPL-EX tangent is frozen isotropic elastic.
+  - With the exact tangent, HSsmall `-implex` is unsymmetric (8.5e-2 relative), so a symmetric
+    SOE would solve a different matrix.
+  - Now `LadrunoHS::implexTangentIsSymmetric()` is false for small strain (G0_ref > Gur_ref)
+    and the host refuses (`tests/test_ladruno_mpm_soil_admission.py::test_d15_hssmall_implex_symmetric_soe_refused`;
+    D15 amended in `tests/mpm_soil_interface.md`).
+  - Plain HS `-implex` stays admitted.
+  - Lesson: a tangent fix must grep for consumers of the tangent's SHAPE (symmetry, sparsity,
+    "frozen elastic"), not only of its values.
 - **A test pinned the old artifact:** `test_ladruno_hs_material.py::test_implex_hssmall_and_condensed_planestress_and_responses`
   asserted C01/(C00 + C01) = nu_ur = 0.2 to 1e-12 on the IMPL-EX HSsmall tangent. That
   identity holds only for the isotropic C_e(G_sec). The exact tangent adds the rank-1

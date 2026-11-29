@@ -722,9 +722,9 @@ inline void rowe_dilatancy(
 template <class T>
 inline void cap_pp_and_deriv(
     const HSParams& p, double p_p_n, const typename hs_nd<T>::type& deps_v_pc,
-    T& p_p_new, T& dpp_ddeps) {
+    T& p_p_new, T& dpp_ddeps, bool force_active = false) {
   double pp_hat_n = std::max(p.p_min, p_p_n + p.a_apex);
-  if (deps_v_pc <= 0.0) {
+  if (!force_active && deps_v_pc <= 0.0) {
     p_p_new   = T(p_p_n);
     dpp_ddeps = T(0.0);
     return;
@@ -852,6 +852,22 @@ inline T hssmall_gsec_T(const HSParams& p, double G0, double Gur, bool split, bo
 // dual through the Jacobi rotations (rule 6). Only cross-cluster pairs enter, so
 // repeated eigenvalues inside S or inside its complement are harmless; a cross pair
 // with l_a == l_b is where the reset itself is discontinuous, and its term is dropped.
+// Conditioning floor of the reset-projector derivative (WP-268 review M2). A cross pair
+// (a kept, b reset) with eigen-gap g = l_a - l_b rotates P_S by ~ dA / g, so it adds
+// ~ |H_hist| / g to dgam/deps: the true LOCAL derivative, but of a map that jumps when the
+// pair's reset flags swap, i.e. when the increment turns by ~ g / |de_dev|. Its share of
+// the tangent therefore scales as |H_hist| / g, and the linearisation is valid only within
+// a strain radius ~ g. The floor is relative to s = max(l_max, |H_hist|_F): below
+// g = kResetGapFloor * s the pair's term is dropped (the pre-WP-268 hand form for that
+// pair, the best a jump-straddling tangent can be). Measured (tests/ladruno_hs_dual_check.cpp,
+// DEGEN lines; increment eigenvalues (2a, -a + d, -a - d), non-coaxial history x 0.1-10,
+// a = 1e-4 and 1e-5): with the floor max|C| stays <= ~2.6 C_e; without it max|C| / C_e
+// grows like 1 + 0.013 |H| / g (1.1e15 / 1.9e5 at d/a = 3e-12). At 1e-2 the predicted
+// change of G over a strain step of 5e-4 |de_dev| is within 3 % of the true one; at 1e-4
+// it is 3.4x too large. The measured partial reversals have g / s >= 0.4 and keep the
+// exact derivative (FD-checked above the floor).
+static constexpr double kResetGapFloor = 1.0e-2;
+
 inline void hssmall_dgsec_deps(
     const HSParams& p, const HSState& st_n, const double eps_new[6],
     const double vals[3], const double vecs[3][3], const double w[3],
@@ -874,6 +890,10 @@ inline void hssmall_dgsec_deps(
     for (int i = 0; i < 3; ++i)
       for (int j = 0; j < 3; ++j) P[a][i][j] = vecs[i][a] * vecs[j][a];
   double lmax = std::max(std::fabs(vals[0]), std::max(std::fabs(vals[1]), std::fabs(vals[2])));
+  double hnorm = 0.0;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) hnorm += st_n.H_hist[i][j] * st_n.H_hist[i][j];
+  const double gap_scale = std::max(lmax, std::sqrt(hnorm));
   D6 PS[3][3];
   for (int i = 0; i < 3; ++i)
     for (int j = 0; j < 3; ++j) {
@@ -886,7 +906,9 @@ inline void hssmall_dgsec_deps(
     for (int b = 0; b < 3; ++b) {
       if (w[b] > 0.0) continue;
       double gap = vals[a] - vals[b];
-      if (!(std::fabs(gap) > 1.0e-12 * lmax)) continue;
+      // conditioning floor (WP-268 review M2): below it, drop this pair's term (the
+      // hand form for that pair); see kResetGapFloor
+      if (!(std::fabs(gap) > kResetGapFloor * gap_scale)) continue;
       for (int k = 0; k < 6; ++k) {
         double dA[3][3];
         for (int i = 0; i < 3; ++i)
@@ -1607,7 +1629,7 @@ inline void eval_regime4_residuals(
     const typename hs_nd<T>::type& Th_sig_v, const typename hs_nd<T>::type& k1_v,
     const typename hs_nd<T>::type& Ke_v, const typename hs_nd<T>::type& Ge_v,
     double gamma_p_n, double p_p_n, double void_ratio, bool failure_mode,
-    T& R0, T& R1, T& dgam_p, T& deps_v_pc, T& pp_new) {
+    T& R0, T& R1, T& dgam_p, T& deps_v_pc, T& pp_new, bool cap_active = false) {
   double alpha2 = p.alpha_cap * p.alpha_cap;
   T p_hat       = hs_max(p.p_min, p_val + p.a_apex);
   T q_tilde     = Th_v * q_val;
@@ -1632,7 +1654,11 @@ inline void eval_regime4_residuals(
   deps_v_pc = deps_v_p + s_psim * dgam_p;
 
   T dpp_ddeps = T(0.0);
-  cap_pp_and_deriv<T>(p, p_p_n, hs_max(0.0, deps_v_pc), pp_new, dpp_ddeps);
+  // cap_active (the dual sens pass only): the corner regimes ARE the cap-active branch;
+  // finalize_r4_sens accepts a converged deps_v^pc >= -1e-10, and at a round-off negative
+  // value max(0, .) would otherwise differentiate the inactive branch (WP-268 review m1)
+  if (cap_active) cap_pp_and_deriv<T>(p, p_p_n, deps_v_pc, pp_new, dpp_ddeps, true);
+  else            cap_pp_and_deriv<T>(p, p_p_n, hs_max(0.0, deps_v_pc), pp_new, dpp_ddeps);
   T pp_hat = pp_new + p.a_apex;
 
   if (failure_mode) {
@@ -1664,7 +1690,7 @@ inline bool regime4_sens_dual(
   Ked.d[5] = p.Kur_ref / p.Gur_ref;
   D6 R0, R1, dg, dv, pp;
   eval_regime4_residuals<D6>(p, pv, qv, ptr, qtr, Th, k3d, Thsd, k1d, Ked, Ged,
-                             gamma_p_n, p_p_n, void_ratio, failure_mode, R0, R1, dg, dv, pp);
+                             gamma_p_n, p_p_n, void_ratio, failure_mode, R0, R1, dg, dv, pp, true);
   double J_y[2][2]  = {{R0.d[0], R0.d[1]}, {R1.d[0], R1.d[1]}};
   double J_tr[2][4] = {{R0.d[2], R0.d[3], R0.d[4], R0.d[5]}, {R1.d[2], R1.d[3], R1.d[4], R1.d[5]}};
   for (int r = 0; r < 2; ++r) {

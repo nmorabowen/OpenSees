@@ -1113,6 +1113,10 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   has_sig0_                = (data(c++) != 0.0);
   for (int i = 0; i < 6; ++i) sig0_comp_[i] = data(c++);
   params_.corner_sens      = static_cast<int>(data(c++));  // WP-268
+  if (params_.corner_sens != CORNER_SENS_FD && params_.corner_sens != CORNER_SENS_DUAL) {
+    opserr << "LadrunoHS::recvSelf - corrupt wire: corner_sens = " << params_.corner_sens << "\n";
+    return -1;
+  }
 
   params_.finalize();
   this->setupDim();

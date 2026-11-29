@@ -487,8 +487,11 @@ static void regime_residuals(const HSParams& p, const HSState& st_n, int reg, in
       } else if (tmode == 2) {
         double p_hat = std::max(p.p_min, p_cut + p.a_apex);
         R1 = qv - p.M_c * p_hat / Th;
-      } else {
-        R1 = qv - value(qv);
+      } else {   // mode 3: q on the non-hardening cap at p_cut
+        double alpha2 = p.alpha_cap * p.alpha_cap;
+        double p_hat  = std::max(p.p_min, p_cut + p.a_apex);
+        double pp_hat = st_n.p_p + p.a_apex;
+        R1 = qv - std::sqrt(std::max(0.0, alpha2 * (pp_hat * pp_hat - p_hat * p_hat)));
       }
       break;
     }
@@ -723,6 +726,13 @@ static HSState commit(const HSParams& p, const HSState& st, const double eps[6])
 
 // ---- one probe: every leg ----------------------------------------------------------------
 static int n_fail = 0;
+// m4 (WP-268 review): every gate is applied HERE, so a mutated kernel exits non-zero and
+// never prints LADRUNO_HS_DUAL_OK; the pytest wrapper re-asserts the same numbers.
+static void gate(bool ok, const char* what, const std::string& name, double v, double tol) {
+  if (ok) return;
+  ++n_fail;
+  std::printf("FAILTOL %s %s value=%.3e tol=%.1e\n", what, name.c_str(), v, tol);
+}
 static double worst_sens = 0.0, worst_full = 0.0, worst_full_dualopt = 0.0, worst_resid = 0.0;
 static double worst_fd_sens = 0.0, worst_fd_full = 0.0;
 
@@ -793,6 +803,9 @@ static void probe(const Scenario& sc) {
     if (corner) worst_fd_sens = std::max(worst_fd_sens, err_s);
     else worst_sens = std::max(worst_sens, err_s);
     worst_resid = std::max(worst_resid, resid);
+    gate(resid <= 1.0e-11, "resid", sc.name, resid, 1.0e-11);
+    if (!corner) gate(err_s <= 1.0e-12, "sens_hand", sc.name, err_s, 1.0e-12);
+    else if (dvpc > 1.0e-9) gate(err_s <= 1.0e-6, "sens_fd_offband", sc.name, err_s, 1.0e-6);
   }
   double Cd[6][6], sig_d[6];
   dual_full(sc.p, sc.st, sc.eps, t, reg, tmode, p_sol, q_sol, Cd, sig_d);
@@ -820,6 +833,9 @@ static void probe(const Scenario& sc) {
   if (corner) worst_fd_full = std::max(worst_fd_full, err_f);
   else worst_full = std::max(worst_full, err_f);
   worst_full_dualopt = std::max(worst_full_dualopt, err_fo);
+  if (!corner) gate(err_f <= 1.0e-12, "full_hand", sc.name, err_f, 1.0e-12);
+  gate(err_fo <= 1.0e-12, "full_dualopt", sc.name, err_fo, 1.0e-12);
+  gate(sig_err / sig_den <= 1.0e-13, "sig", sc.name, sig_err / sig_den, 1.0e-13);
 }
 
 // ---- break-the-gate: mutants that must miss -----------------------------------------------
@@ -947,6 +963,10 @@ static void implex_leg(const std::string& name, const HSParams& p, const HSState
               small ? 1 : 0, how, e_ex, e_iso, bitid ? 1 : 0);
   if (std::string(how) == "dual") worst_implex = std::max(worst_implex, e_ex);
   else worst_implex_fd = std::max(worst_implex_fd, e_ex);
+  double tol_ex = (std::string(how) == "dual") ? 1.0e-12 : 1.0e-5;
+  gate(e_ex <= tol_ex, "implex", name, e_ex, tol_ex);
+  if (small && name.find("continue") == std::string::npos)
+    gate(e_iso > 1.0e-3, "implex_pre_wp268_must_miss", name, e_iso, 1.0e-3);
 }
 
 // HSsmall dG_sec/deps: the shipped one vs a dual invariant form (no reversal) or a
@@ -997,6 +1017,9 @@ static void gsec_leg(const std::string& name, const HSParams& p, const HSState& 
               invariant ? "dual" : "fd", e, eo, den / t.Ge, n.is_virgin ? 1 : 0, bitid ? 1 : 0);
   worst_gsec = std::max(worst_gsec, e);
   worst_gsec_old = std::max(worst_gsec_old, eo);
+  double tol_g = invariant ? 1.0e-9 : 1.0e-5;
+  gate(e <= tol_g, "gsec", name, e, tol_g);
+  if (name.rfind("partial_", 0) == 0) gate(eo > 0.1, "gsec_pre_wp268_must_miss", name, eo, 0.1);
 }
 
 // C_alg vs a Richardson central FD of the return map (independent of every hand term;
@@ -1022,6 +1045,7 @@ static void fdc_leg(const std::string& name, const HSParams& p, const HSState& s
   }
   double e = rel66(C, Cfd);
   std::printf("FDC %s %s err=%.3e\n", name.c_str(), reg_name(reg), e);
+  gate(e <= 1.0e-7, "fdc", name, e, 1.0e-7);
   worst_fdc = std::max(worst_fdc, e);
 }
 
@@ -1048,6 +1072,7 @@ int main() {
     }
     std::printf("LODE err=%.3e value_bitid=%d\n", worst, bitid ? 1 : 0);
     if (!bitid) ++n_fail;
+    gate(worst <= 1.0e-13, "lode", "all", worst, 1.0e-13);
   }
 
   // ===== scenarios =====
@@ -1186,10 +1211,33 @@ int main() {
     shipped_solve(p, st_iso, t, reg, ps, qs, sens);
     dual_full(p, st_iso, e_q, t, reg, -1, ps, qs, Cd, sd);
     std::printf("QTR0 %s iso_branch_vs_dual_at_qtr=%.2e err=%.3e\n", lode == LODE_MC ? "mc" : "mn", t.q_tr, rel66(C0, Cd));
+    gate(rel66(C0, Cd) <= 1.0e-6, "qtr0", "gamma_p_0.05", rel66(C0, Cd), 1.0e-6);
+  }
+  // m2 (WP-268 review): the same limit at a VIRGIN isotropic state (gamma_p from the
+  // initial stress, 0 at q = 0). Any q > 0 activates shear hardening there, so the one-
+  // sided limit of the tangent is the shear+cap one and the isotropic branch (cap only)
+  // is too stiff. Pre-existing (WP-210 fix scope), first Newton iteration of an isotropic
+  // consolidation only; measured, NOT gated here (pytest xfail, issue filed).
+  for (int lode : {LODE_MC, LODE_MN}) {
+    HSParams p = base_params(lode);
+    HSState st_v = init_state(p, SIG_ISO, 1.0);
+    HSState s0, s1; double C0[6][6], C1[6][6];
+    return_map_3d_comp(p, st_v, E_ISO, s0, C0);
+    double e_q[6]; std::memcpy(e_q, E_ISO, sizeof(e_q)); e_q[3] = 1.0e-9;
+    int reg = return_map_3d_comp(p, st_v, e_q, s1, C1);
+    Trial t; make_trial(p, st_v, e_q, t);
+    double ps, qs, sens[2][4], Cd[6][6], sd[6];
+    shipped_solve(p, st_v, t, reg, ps, qs, sens);
+    dual_full(p, st_v, e_q, t, reg, -1, ps, qs, Cd, sd);
+    std::printf("QTR0V %s virgin regime_at_qtr=%s err=%.3e C00_ratio=%.4f C22_ratio=%.4f C33_ratio=%.4f\n",
+                lode == LODE_MC ? "mc" : "mn", reg_name(reg), rel66(C0, Cd),
+                C0[0][0] / Cd[0][0], C0[2][2] / Cd[2][2], C0[3][3] / Cd[3][3]);
   }
 
-  // the FD corner sens across the cap-hardening kink max(0, deps_v^pc): just past the
-  // failure -> failure+cap switch along E_FC, shipped FD C_alg vs -cornerSens dual
+  // the corner sens across the cap-hardening kink max(0, deps_v^pc), just past the
+  // failure -> failure+cap switch along E_FC. Reference: a second-order ONE-SIDED FD of the
+  // stress, (-3 s0 + 4 s(h) - s(2h)) / 2h, along four directions that stay in failure+cap
+  // (the review's band2.cpp), for the shipped FD sens and for -cornerSens dual
   {
     HSParams p = base_params(LODE_MC), pd = p;
     pd.corner_sens = CORNER_SENS_DUAL;
@@ -1200,18 +1248,120 @@ int main() {
       HSState sn; double C[6][6];
       if (return_map_3d_comp(p, st, e, sn, C) == REGIME_FAILURE_CAP) hi = mid; else lo = mid;
     }
-    for (double dl : {1.0e-12, 1.0e-10, 1.0e-9, 1.0e-8, 1.0e-7, 1.0e-6, 1.0e-5, 1.0e-4, 1.0e-3, 1.0e-2}) {
+    const double dirs[4][6] = {{2.5e-2, -9.0e-3, -9.0e-3, 3.0e-3, -1.0e-3, 1.0e-3}, {1, 1, 1, 0, 0, 0},
+                               {1, 0.2, 0.1, 0.3, -0.2, 0.1}, {0.5, 1, 0.2, -0.4, 0.1, 0.3}};
+    for (double dl : {1.0e-12, 3.0e-12, 1.0e-11, 1.0e-10, 1.0e-9, 1.0e-8, 1.0e-7, 1.0e-6, 1.0e-5, 1.0e-4, 1.0e-2}) {
       double e[6]; scaled(E_FC, hi * (1.0 + dl), e);
-      HSState s1, s2; double C1[6][6], C2[6][6];
-      int r1 = return_map_3d_comp(p, st, e, s1, C1);
-      return_map_3d_comp(pd, st, e, s2, C2);
+      HSState s0, s1; double Cf[6][6], Cd[6][6];
+      int r = return_map_3d_comp(p, st, e, s0, Cf);
+      return_map_3d_comp(pd, st, e, s1, Cd);
       Trial t; make_trial(p, st, e, t);
       double ps, qs, sens[2][4], r0, rr1, g, dv = 0.0, pp;
-      if (shipped_solve(p, st, t, r1, ps, qs, sens) && r1 == REGIME_FAILURE_CAP)
+      if (shipped_solve(p, st, t, r, ps, qs, sens) && r == REGIME_FAILURE_CAP)
         eval_regime4_residuals<double>(p, ps, qs, t.p_tr, t.q_tr, t.Theta, t.k3, t.Ths, t.k1, t.Ke, t.Ge,
                                        st.gamma_p, st.p_p, st.void_ratio, true, r0, rr1, g, dv, pp);
-      std::printf("BAND failure_cap dt/t=%.0e regime=%s deps_v_pc=%.3e err_fd=%.3e\n", dl, reg_name(r1), dv, rel66(C1, C2));
+      double worst_f = 0.0, worst_d = 0.0;
+      int used = 0;
+      for (int k = 0; k < 4; ++k) {
+        double nd = 0.0, d[6];
+        for (int i = 0; i < 6; ++i) nd += dirs[k][i] * dirs[k][i];
+        for (int i = 0; i < 6; ++i) d[i] = dirs[k][i] / std::sqrt(nd);
+        double best_f = 1e300, best_d = 1e300;
+        for (double h : {1.0e-7, 1.0e-8}) {
+          double e1[6], e2[6];
+          for (int i = 0; i < 6; ++i) { e1[i] = e[i] + h * d[i]; e2[i] = e[i] + 2.0 * h * d[i]; }
+          HSState a1, a2; double C[6][6];
+          if (return_map_3d_comp(p, st, e1, a1, C) != REGIME_FAILURE_CAP) continue;
+          if (return_map_3d_comp(p, st, e2, a2, C) != REGIME_FAILURE_CAP) continue;
+          double nf = 0.0, ndl = 0.0, den = 0.0;
+          for (int i = 0; i < 6; ++i) {
+            double fd = (-3.0 * s0.sig[i] + 4.0 * a1.sig[i] - a2.sig[i]) / (2.0 * h);
+            double cf = 0.0, cd = 0.0;
+            for (int j = 0; j < 6; ++j) { cf += Cf[i][j] * d[j]; cd += Cd[i][j] * d[j]; }
+            nf = std::max(nf, std::fabs(cf - fd)); ndl = std::max(ndl, std::fabs(cd - fd)); den = std::max(den, std::fabs(fd));
+          }
+          best_f = std::min(best_f, nf / den); best_d = std::min(best_d, ndl / den);
+        }
+        if (best_d < 1e300) { ++used; worst_f = std::max(worst_f, best_f); worst_d = std::max(worst_d, best_d); }
+      }
+      std::printf("BAND failure_cap dt/t=%.0e regime=%s deps_v_pc=%.3e dirs=%d err_fd=%.3e err_dual=%.3e\n",
+                  dl, reg_name(r), dv, used, worst_f, worst_d);
+      char nm[32]; std::snprintf(nm, sizeof(nm), "dt/t=%.0e", dl);
+      if (used > 0) gate(worst_d <= 1.0e-5, "band_dual_vs_onesided_fd", nm, worst_d, 1.0e-5);
     }
+  }
+
+  // M2 (WP-268 review): the reset-projector derivative near a CROSS-cluster repeated
+  // eigenvalue. Increment eigenvalues (2a, -a + d, -a - d), a = 1e-4, the near-equal pair
+  // with opposite reset flags, a non-coaxial history scaled by s. Without the floor
+  // max|C| grew like 1/d (1.1e15 at d/a = 3e-12 against 1.9e5); with kResetGapFloor it
+  // must stay a few x the isotropic C_e, and above the floor stay exact (vs FD of G_sec).
+  {
+    HSParams p = hss_params(LODE_MC);
+    p.psi_deg = 0.0; p.alpha_cap = -1.0; p.beta_cap = -1.0;
+    p.finalize();
+    const double ang[3] = {0.7, 0.4, 1.1};
+    double Rx[3][3] = {{1, 0, 0}, {0, std::cos(ang[0]), -std::sin(ang[0])}, {0, std::sin(ang[0]), std::cos(ang[0])}};
+    double Ry[3][3] = {{std::cos(ang[1]), 0, std::sin(ang[1])}, {0, 1, 0}, {-std::sin(ang[1]), 0, std::cos(ang[1])}};
+    double Rz[3][3] = {{std::cos(ang[2]), -std::sin(ang[2]), 0}, {std::sin(ang[2]), std::cos(ang[2]), 0}, {0, 0, 1}};
+    double T[3][3], Q[3][3];
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) { T[i][j] = 0.0; for (int k = 0; k < 3; ++k) T[i][j] += Rx[i][k] * Ry[k][j]; }
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) { Q[i][j] = 0.0; for (int k = 0; k < 3; ++k) Q[i][j] += T[i][k] * Rz[k][j]; }
+    const double Hh[3][3] = {{0.2e-4, 0.3e-4, -0.2e-4}, {0.3e-4, 0.5e-4, 0.25e-4}, {-0.2e-4, 0.25e-4, -0.7e-4}};
+    double worst_ratio = 0.0;
+    struct Case { double sH, a; };
+    for (const Case cs : {Case{0.1, 1e-4}, Case{1.0, 1e-4}, Case{3.0, 1e-4}, Case{10.0, 1e-4}, Case{1.0, 1e-5}}) {
+      const double sH = cs.sH;
+      HSState st;
+      for (int i = 0; i < 6; ++i) { st.sig[i] = (i < 3) ? 100.0 : 0.0; st.eps[i] = 0.0; }
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+          st.e_dev[i][j] = 0.0;
+          double v = 0.0;
+          for (int a = 0; a < 3; ++a) for (int b = 0; b < 3; ++b) v += Q[i][a] * sH * Hh[a][b] * Q[j][b];
+          st.H_hist[i][j] = v;
+        }
+      st.is_virgin = false;
+      st.gamma_hist_max = 1.0;
+      const double a = cs.a;
+      double hn = 0.0;
+      for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) hn += st.H_hist[i][j] * st.H_hist[i][j];
+      const double floor_rel = kResetGapFloor * std::max(2.0 * a, std::sqrt(hn)) / (2.0 * a);  // in d/a
+      for (double rel : {3e-1, 1e-1, 3e-2, 1.1e-2, 9e-3, 1e-3, 1e-4, 1e-6, 1e-8, 1e-10, 1e-11, 3e-12, 1e-13}) {
+        double dd = rel * a, L[3] = {2.0 * a, -a + dd, -a - dd}, A[3][3];
+        for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) { double v = 0.0; for (int k = 0; k < 3; ++k) v += Q[i][k] * L[k] * Q[j][k]; A[i][j] = v; }
+        const double e[6] = {A[0][0], A[1][1], A[2][2], 2.0 * A[0][1], 2.0 * A[1][2], 2.0 * A[0][2]};
+        double G = 0.0, ed[3][3], Hn[3][3], C[6][6], dG[6];
+        bool v = false;
+        hssmall_predictor(p, st, e, 1.0, G, ed, Hn, v, C, dG);
+        double cm = 0.0;
+        for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) cm = std::max(cm, std::fabs(C[i][j]));
+        double ratio = cm / ((p.Kur_ref / p.Gur_ref + 4.0 / 3.0) * G);
+        worst_ratio = std::max(worst_ratio, ratio);
+        double fd_err = -1.0;
+        if (rel > 1.05 * floor_rel) {   // above the floor the derivative is kept and exact
+          double num = 0.0, den = 0.0;
+          for (int j = 0; j < 6; ++j) {
+            double ep[6], em[6], Gp, Gm, d2[6];
+            for (int i = 0; i < 6; ++i) { ep[i] = e[i]; em[i] = e[i]; }
+            double h = 1.0e-3 * dd;
+            ep[j] += h; em[j] -= h;
+            hssmall_predictor(p, st, ep, 1.0, Gp, ed, Hn, v, C, d2);
+            hssmall_predictor(p, st, em, 1.0, Gm, ed, Hn, v, C, d2);
+            num = std::max(num, std::fabs((Gp - Gm) / (2.0 * h) - dG[j]));
+            den = std::max(den, std::fabs(dG[j]));
+          }
+          // relative to max(|dG/deps|, 1e-6 G / a): on the Gur clamp dG/deps is round-off (s = 10)
+          fd_err = num / std::max(den, 1.0e-6 * G / a);
+          char nm[64]; std::snprintf(nm, sizeof(nm), "s=%.1f a=%.0e d/a=%.0e", sH, a, rel);
+          gate(fd_err <= 1.0e-5, "degen_exact_above_floor", nm, fd_err, 1.0e-5);
+        }
+        std::printf("DEGEN s=%.1f a=%.0e d/a=%.1e floor_d/a=%.2e max|C|/C_e=%.4f dGe_vs_fd=%.3e\n", sH, a, rel,
+                    floor_rel, ratio, fd_err);
+      }
+    }
+    gate(worst_ratio <= 3.0, "degen_bounded", "all", worst_ratio, 3.0);
+    std::printf("DEGEN worst max|C|/C_e=%.4f floor=%.0e\n", worst_ratio, kResetGapFloor);
   }
 
   // break-the-gate legs on the regimes that carry each term

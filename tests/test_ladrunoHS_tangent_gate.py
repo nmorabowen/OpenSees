@@ -98,7 +98,7 @@ MATS = {
 TOL = {
     "hs_shear": 5e-8,
     "hs_corner": 5e-7,
-    "hs_corner_dual": 1e-8,
+    "hs_corner_dual": 1e-9,   # review m3: below the FD corner's 4.4e-9, so an ignored flag fails
     "hs_implex": 1e-9,
     "hss_shear": 2e-7,
     "hss_corner": 7e-7,
@@ -350,3 +350,45 @@ def test_corner_sens_survives_database_roundtrip():
     assert np.abs(C_fd - C_dual).max() / scale > 1e-10, "fd and dual agree: the leg cannot see the field"
     assert np.array_equal(restored("dual", "fd"), C_dual)
     assert np.array_equal(restored("fd", "dual"), C_fd)
+
+
+# WP-268 review m6: the one stress path WP-268 can move, pinned against the pre-WP engine
+# PlateFiber, implicit, amplitude >= 1.5e-3: the shell's condensed HSsmall run is
+# ill-conditioned there. The pre-WP engine REFUSES mid-path (steps 11 and 18), the two
+# engines separate at one step and stay ~1.6e-4 apart. PlaneStress with the same membrane
+# strain does not; pre-existing, issue #1202. Only
+# no-regression is asserted: the WP-268 engine must get at least as far.
+_UNSTABLE = {"PlateFiber|implex=0|amp=0.0015", "PlateFiber|implex=0|amp=0.004"}
+
+
+def test_condensed_hssmall_paths_pinned():
+    """Implicit HSsmall in PlaneStress / PlateFiber: the sigma_33 condensation Newton reads its
+    slope from C_alg[2][2], which WP-268 changed at partial resets, so these paths may move
+    at tolerance level (pinned at 1e-12; measured <= 6.3e-15 on 43110c52f). Under -implex
+    the slope is kept (d22Slope_): PlaneStress bit-identical, PlateFiber <= 1.5e-14.
+    Fixture written by the pre-WP-268 engine (tests/ladruno_hs_condensed_paths.py)."""
+    import json
+    import os
+
+    import ladruno_hs_condensed_paths as cp
+
+    pin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "ladruno_hs_condensed_pin.json")
+    with open(pin, encoding="utf-8") as f:
+        ref = json.load(f)["paths"]
+    new = cp.paths(ops)
+    assert set(new) == set(ref)
+    for key, old_rows in ref.items():
+        new_rows = new[key]
+        old_fail = [r[1] for r in old_rows if r[0] == "failed"]
+        new_fail = [r[1] for r in new_rows if r[0] == "failed"]
+        if key in _UNSTABLE:
+            reach_old = old_fail[0] if old_fail else cp.NSTEP + 1
+            reach_new = new_fail[0] if new_fail else cp.NSTEP + 1
+            assert reach_new >= reach_old, f"{key}: refuses at step {reach_new}, pre-WP at {reach_old}"
+            continue
+        assert old_fail == new_fail, f"{key}: refusal changed ({old_fail} -> {new_fail})"
+        a = [r for r in old_rows if r[0] != "failed"]
+        b = [r for r in new_rows if r[0] != "failed"]
+        scale = max(abs(v) for r in a for v in r)
+        dev = max(abs(x - y) for r, s in zip(a, b) for x, y in zip(r, s))
+        assert dev <= 1e-12 * scale, f"{key}: {dev / scale:.2e} relative to the pre-WP path"
