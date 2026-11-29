@@ -24,7 +24,7 @@ status: "open"
   the section initial tangent (ShellMITC4, ASDShellQ4), and ASDShellQ4's EAS
   residual. Kills on those paths are residual changes.
 - **Fix (WP-265):** each gated family's IDENT suite (`paths_by_mode`) is its
-  suite plus a K-vs-FD gate file. IDENT floors are > 0 and provisional until
-  measured. `tests/test_mutation_tangent_gate_registry.py` fails if a gated
+  suite plus a K-vs-FD gate file. IDENT floors are now measured
+  (2026-11-29): CONTINUUM 0.449, SHELLMOD 0.636, CPML 0.750, MPM 1.000, floors 0.40 / 0.55 / 0.65 / 0.90. `tests/test_mutation_tangent_gate_registry.py` fails if a gated
   family's floor returns to 0, or if a gate file leaks into ZERO/SCALE (where K
   and the FD are mutated consistently, so it can only survive).

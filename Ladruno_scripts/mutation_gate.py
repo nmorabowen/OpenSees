@@ -66,9 +66,16 @@ TESTS = REPO / "tests"
 # tests whose only job is the tangent. The new gate files stay OUT of ZERO/SCALE on
 # purpose: there K and the FD of the force are mutated consistently (0 = d0, 1.5K =
 # d(1.5f)), so they would only add survivors.
-# The IDENT floors below are PROVISIONAL (set under the predicted lower bounds, so the
-# first measurement can only RAISE them, as the ratchet rule demands). Replace each
-# with the measured score, rounded down, and record the run here.
+# The IDENT floors below are MEASURED (orchestrator, 2026-11-29), each ~0.05-0.1 under
+# its score like the ZERO/SCALE floors: MSVC build of 9487ef843 (dist\bin) vs
+# dist\mut_<F>_IDENT built by Ladruno_scripts\mutation_build.bat <F> IDENT from the
+# same tree; `mutation_gate.py run/score`, artifacts\wp265\<F>_score.json.
+#   CONTINUUM 118/263 = 0.449 -> floor 0.40   (the 6 test_continuum_tangent_gate legs: 6/6 killed)
+#   SHELLMOD   14/22  = 0.636 -> floor 0.55   (test_shellmod_tangent_gate: 1/1 killed)
+#   CPML      108/144 = 0.750 -> floor 0.65
+#   MPM        14/14  = 1.000 -> floor 0.90   (re-measured on the current tree)
+# The provisional floors (0.30 / 0.40 / 0.55) were set under the predictions so this
+# first measurement could only raise them, as the ratchet rule demands.
 # Families with no LADRUNO_MUTATE_* call sites (UP, CONTACT, EXPLICIT, SANISAND) keep
 # IDENT 0.0: no mutant can change their results (cmd_run refuses them). EXPLICIT has
 # no tangent at all, so IDENT is inapplicable to it even once gated.
@@ -82,7 +89,7 @@ FAMILIES = {
                                     "test_continuum_tangent_gate.py"]},
         # ZERO deletes the internal force outright: a suite that checks
         # equilibrium, reactions or displacements must overwhelmingly notice.
-        "min_score": {"ZERO": 0.60, "SCALE": 0.40, "IDENT": 0.30},   # IDENT provisional (WP-265)
+        "min_score": {"ZERO": 0.60, "SCALE": 0.40, "IDENT": 0.40},   # IDENT measured 0.449 (WP-265)
     },
     # ADR 91 shell stiffness-modifier decorator. Gated at the SECTION accessors
     # (getStressResultant / getSectionTangent / getInitialTangent), not at an
@@ -100,7 +107,7 @@ FAMILIES = {
         # WP-265: + ShellMITC4-on-LadrunoShellModifier K-vs-FD gate at a plastic state.
         "paths_by_mode": {"IDENT": ["test_ladrunoShellModifier*.py",
                                     "test_shellmod_tangent_gate.py"]},
-        "min_score": {"ZERO": 0.60, "SCALE": 0.30, "IDENT": 0.40},   # IDENT provisional (WP-265)
+        "min_score": {"ZERO": 0.60, "SCALE": 0.30, "IDENT": 0.55},   # IDENT measured 0.636 (WP-265)
     },
     "CPML": {
         "paths": [
@@ -113,7 +120,7 @@ FAMILIES = {
         # (waveguide test_group1_opensees_finite_difference_tangent x18, cpml_up
         # test_up_gate0_oracle_14_cases_and_fd_tangent) and printA / 'stiff' /
         # 'damping' oracle reads, so its own paths are the IDENT suite.
-        "min_score": {"ZERO": 0.60, "SCALE": 0.40, "IDENT": 0.55},   # IDENT provisional (WP-265)
+        "min_score": {"ZERO": 0.60, "SCALE": 0.40, "IDENT": 0.65},   # IDENT measured 0.750 (WP-265)
     },
     # WP-232 explicit MPM engine. It has no Element accessor, so the gates sit
     # in the engine step (LadrunoMPMCore.h): ZERO drops the P2G internal force,
@@ -192,9 +199,9 @@ FAMILIES = {
         # "paths_by_mode" replaces "paths" for the named mode. Floors are unchanged.
         "paths_by_mode": {"IDENT": ["test_ladruno_mpm_twophase_oracle.py",
                                     "test_ladruno_mpm_twophase_fe_identity.py"]},
-        # WP-265: IDENT floor from the one measurement there is, 14/14 = 1.0 on
-        # dist/mut_MPM_IDENT built from d77caf8fd (232l_mpm_two_phase.md, T11), held
-        # below it until a re-measurement on the current tree confirms it.
+        # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
+        # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
+        # 2026-11-29); the floor stays under it like the others.
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
