@@ -475,7 +475,8 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
   // WP-232j (K3, amendment 5): the F-bar tangent is unsymmetric even for elastic
   // materials (J10); a symmetric-storage system would solve a different matrix.
   // WP-232k (D15): so are SANISAND's and HS's unless -implex freezes an isotropic
-  // elastic operator (LadrunoHS.cpp:669; ladrunoImplexFreezeTangent).
+  // elastic operator (LadrunoHS::implexTangentIsSymmetric; ladrunoImplexFreezeTangent).
+  // WP-268: HSsmall's -implex tangent carries dG_sec/deps and is unsymmetric: refused too.
   const std::string unsymSoil = unsymmetricSoil();
   // WP-232l (P7 (1)): a two-phase body's [K, -Q; 0, H] with Q^T in the damping is unsymmetric
   const bool twoPh = anyTwoPhase();

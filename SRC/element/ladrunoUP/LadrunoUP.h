@@ -295,6 +295,11 @@ class LadrunoUP : public Element
     // pre-ADR-78 float-op sequence exactly.
     SolidTransformation *theGeom_;
     bool corotActive_;
+    // Ladruno (WP-269): -corotTangent consistent (METHOD_COROT_CONSISTENT): the
+    // seam ships the full consistent K_uu and QrotBlk_ holds the exact coupling
+    // G(Q) (globalizeForce of each Q column) instead of R̄Q. corotActive_ is
+    // true for both corot ids.
+    bool corotConsistent_;
 
     // ---- geometry method: hypo (ADR 79 P2) ----------------------------------
     // Rate-form updated-Lagrangian on the u-p family: per GP the Hughes–Winget

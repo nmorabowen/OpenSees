@@ -83,7 +83,7 @@ static int upSanitizeGeomMethod(int geomMethod, int ndm, int nNodes,
                                 int formulation, int pOrder, int tag,
                                 const char *who)
 {
-  if (geomMethod == SolidTransformation::METHOD_COROT && ndm != 3) {
+  if (SolidTransformation::isCorot(geomMethod) && ndm != 3) {   // Ladruno (WP-269): both corot ids
     opserr << "LadrunoUP::" << who << " - element " << tag
            << ": -geom corot is 3D-only (planar node cloud has no polar "
               "rotation); using -geom linear\n";
@@ -108,6 +108,29 @@ static int upSanitizeGeomMethod(int geomMethod, int ndm, int nNodes,
     return SolidTransformation::METHOD_LINEAR;
   }
   return geomMethod;
+}
+
+// Ladruno (WP-269): the exact u-p coupling under -corotTangent consistent. The
+// corot u-row force is F(x, f_d) with f_d = ∫Bᵀσ′ − Q·p, and F is LINEAR in
+// f_d at a fixed frame (it is globalizeForce), so ∂f_u/∂p = −G(Q) with
+// G(q) = globalizeForce(q) applied column by column. The same G(Q) is the
+// p-row partner: the incremental residual Qᵀ·Δu_d/Δt differentiates to
+// Qᵀ·∂u_d/∂x = G(Q)ᵀ, because the corot force is (∂u_d/∂x)ᵀ f_d. R̄Q (v2.0) is
+// the dominant term of G(Q); the difference −Γᵀ(x⁰ × R Q) − centroid is what
+// it drops. Qrot gets the nU × nP result in the QrotBlk_ layout.
+static void upConsistentCoupling(SolidTransformation *geom,
+                                 const std::vector<double> &Q,
+                                 std::vector<double> &Qrot, int nU, int nP)
+{
+  double buf[3 * UP_MAX_NODES];                // nU <= 30 under corot (3D only)
+  Vector col(buf, nU);                         // wraps the stack buffer: no allocation
+  for (int bb = 0; bb < nP; bb++) {
+    for (int r = 0; r < nU; r++)
+      col(r) = Q[r * nP + bb];
+    geom->globalizeForce(col, col);            // aliasing is contract-legal
+    for (int r = 0; r < nU; r++)
+      Qrot[r * nP + bb] = col(r);
+  }
 }
 
 // ===========================================================================
@@ -137,7 +160,7 @@ LadrunoUP::LadrunoUP(int tag, int ndm, const ID &nodeTags,
    formulation_(formulation), pOrder_(pOrder), lumpedMass_(lumped),
    stabMode_(stabMode), stabValue_(stabValue), dynSeepage_(dynSeepage),
    oneOverQbar_(0.0),
-   theGeom_(0), corotActive_(false),
+   theGeom_(0), corotActive_(false), corotConsistent_(false),
    hypoActive_(false), kozenyCarman_(kozenyCarman),   // ADR 79 P2
    applyLoad_(0), Qload_(),
    kInitSolidValid_(false), kcSolidValid_(false),
@@ -172,7 +195,9 @@ LadrunoUP::LadrunoUP(int tag, int ndm, const ID &nodeTags,
            << "; using -geom linear\n";
     theGeom_ = new SolidTransformationLinear();
   }
-  corotActive_ = (theGeom_->getMethodID() == SolidTransformation::METHOD_COROT);
+  corotActive_ = SolidTransformation::isCorot(theGeom_->getMethodID());   // Ladruno (WP-269)
+  corotConsistent_ = (theGeom_->getMethodID() ==
+                      SolidTransformation::METHOD_COROT_CONSISTENT);
   hypoActive_  = (theGeom_->getMethodID() == SolidTransformation::METHOD_HYPO);
 
   // ---- parameter intake ------------------------------------------------------
@@ -226,7 +251,7 @@ LadrunoUP::LadrunoUP()
    formulation_(0), pOrder_(0), lumpedMass_(false),
    stabMode_(0), stabValue_(0.0), dynSeepage_(true),
    oneOverQbar_(0.0),
-   theGeom_(new SolidTransformationLinear()), corotActive_(false),
+   theGeom_(new SolidTransformationLinear()), corotActive_(false), corotConsistent_(false),
    hypoActive_(false), kozenyCarman_(false),   // ADR 79 P2
    applyLoad_(0), Qload_(),
    kInitSolidValid_(false), kcSolidValid_(false),
@@ -689,6 +714,8 @@ void LadrunoUP::setDomain(Domain *theDomain)
             QrotBlk_[row * nP_ + bb] = s;
           }
         }
+      if (corotConsistent_)                     // Ladruno (WP-269)
+        upConsistentCoupling(theGeom_, Qblk_, QrotBlk_, nNodes_ * 3, nP_);
     }
   }
 
@@ -917,6 +944,8 @@ int LadrunoUP::update(void)
           QrotBlk_[row * nP_ + bb] = s;
         }
       }
+    if (corotConsistent_)                       // Ladruno (WP-269)
+      upConsistentCoupling(theGeom_, Qblk_, QrotBlk_, nNodes_ * 3, nP_);
   }
 
   int ret = 0;
@@ -3178,7 +3207,9 @@ int LadrunoUP::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &th
            << " in the incoming stream; using linear\n";
     theGeom_ = new SolidTransformationLinear();
   }
-  corotActive_ = (theGeom_->getMethodID() == SolidTransformation::METHOD_COROT);
+  corotActive_ = SolidTransformation::isCorot(theGeom_->getMethodID());   // Ladruno (WP-269)
+  corotConsistent_ = (theGeom_->getMethodID() ==
+                      SolidTransformation::METHOD_COROT_CONSISTENT);
   hypoActive_  = (theGeom_->getMethodID() == SolidTransformation::METHOD_HYPO);
 
   // rebuild every size-derived member + per-instance buffer (the SAME helper

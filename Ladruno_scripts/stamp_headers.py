@@ -93,6 +93,7 @@ GLOBS = [
     "SRC/material/uniaxial/LadrunoUniaxialJ2Kernel.h",   # WP-262: templated uniaxial J2 return map
     "SRC/material/uniaxial/LadrunoUniaxialJ2.*",
     "SRC/material/uniaxial/LadrunoRebarBuckling.*",
+    "SRC/material/uniaxial/LadrunoRebarBucklingKernel.h",   # WP-264: templated GA buckling factor
     "SRC/material/uniaxial/LadrunoBondSlip.*",
     "SRC/material/uniaxial/LadrunoBondSlipKernel.h",        # WP-267: templated bond-slip law
     "SRC/material/uniaxial/LadrunoCohesiveHingeKernel.h",   # WP-267: templated cohesive hinge law
