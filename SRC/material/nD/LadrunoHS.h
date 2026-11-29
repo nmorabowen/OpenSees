@@ -91,8 +91,15 @@ class LadrunoHS : public NDMaterial {
 
   // Ladruno WP-232k (MPM soil particles, tests/mpm_soil_interface.md D4): the MPM host
   // refuses -sig0/-sig03 at particles (D6) and admits a symmetric system only under
-  // -implex (D15).
+  // -implex without small strain (D15, amended by WP-268: implexTangentIsSymmetric below).
   bool usesImplex(void) const { return implex_; }
+  // WP-268: under -implex the tangent is the exact derivative of the extrapolated map. For
+  // HS it is C_e(Gur s_n), symmetric; for HSsmall (G0_ref > Gur_ref) it is C_e(G_sec) +
+  // (kappa deps_v m + 2 deps_dev) (x) dG_sec/deps, UNSYMMETRIC (the MPM host reads this,
+  // LadrunoMPMSoil.cpp unsymmetricSoil, D15).
+  bool implexTangentIsSymmetric(void) const {
+    return implex_ && !(params_.use_small_strain && params_.G0_ref > params_.Gur_ref);
+  }
   bool hasInitialStress(void) const { return has_sig0_; }
 
   int sendSelf(int commitTag, Channel& theChannel) override;
@@ -135,6 +142,7 @@ class LadrunoHS : public NDMaterial {
   double cEps22_comp_;        // committed out-of-plane compressive strain in condensed modes
   double Dtan_[6][6];         // 6x6 trial algorithmic tangent
   double Dtan_n_[6][6];       // 6x6 committed algorithmic tangent
+  double d22Slope_;           // sigma_33 condensation Newton slope (WP-268: pre-IMPL-EX-fix Dtan_[2][2])
   bool   refused_;            // WP-99 commit-refusal latch when setTrialStrain fails
   bool   registered_in_tag_map_;  // tracks ref-counted registration in ladrunoHSTagStageMap()
 

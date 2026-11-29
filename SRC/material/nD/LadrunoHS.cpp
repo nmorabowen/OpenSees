@@ -278,6 +278,21 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
       }
     } else if (std::strcmp(flag, "-implex") == 0) {
       implex = true;
+    } else if (std::strcmp(flag, "-cornerSens") == 0) {
+      // WP-268: corner-regime (shear+cap, failure+cap) sensitivity: fd (default) | dual
+      if (OPS_GetNumRemainingInputArgs() < 1) {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -cornerSens wants fd or dual\n";
+        return nullptr;
+      }
+      const char* s = OPS_GetString();
+      if (std::strcmp(s, "fd") == 0) {
+        p.corner_sens = CORNER_SENS_FD;
+      } else if (std::strcmp(s, "dual") == 0) {
+        p.corner_sens = CORNER_SENS_DUAL;
+      } else {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -cornerSens '" << s << "' (want fd or dual)\n";
+        return nullptr;
+      }
     } else if (std::strcmp(flag, "-rho") == 0) {
       numData = 1;
       if (OPS_GetDoubleInput(&numData, &rho) < 0 || rho < 0.0) {
@@ -343,6 +358,7 @@ LadrunoHS::LadrunoHS()
     regime_n_(REGIME_ELASTIC),
     regime_trial_(REGIME_ELASTIC),
     cEps22_comp_(0.0),
+    d22Slope_(0.0),
     refused_(false),
     registered_in_tag_map_(false) {
   params_.finalize();
@@ -376,6 +392,7 @@ LadrunoHS::LadrunoHS(int tag,
     regime_n_(REGIME_ELASTIC),
     regime_trial_(REGIME_ELASTIC),
     cEps22_comp_(0.0),
+    d22Slope_(0.0),
     refused_(false),
     registered_in_tag_map_(true) {
   params_.finalize();
@@ -612,6 +629,7 @@ int LadrunoHS::integrate3D(const double epsComp[6]) {
       dsig_p_trial_[i]   = 0.0;
     }
     regime_trial_ = REGIME_ELASTIC;
+    d22Slope_     = Dtan_[2][2];
     return 0;
   }
 
@@ -626,6 +644,7 @@ int LadrunoHS::integrate3D(const double epsComp[6]) {
     return -1;
   }
   regime_trial_ = (reg == REGIME_ELASTIC && deps_norm_sq <= 1.0e-30) ? regime_n_ : reg;
+  d22Slope_     = Dtan_[2][2];
 
   for (int i = 0; i < 6; ++i) {
     sig_impl_trial_[i] = st_trial_.sig[i];
@@ -640,42 +659,21 @@ int LadrunoHS::integrate3D(const double epsComp[6]) {
     //   3. Record current step's plastic stress correction dsig_p_trial_ = sig_tr - sig_impl_trial_.
     //   4. Expose extrapolated stress sig_tilde = sig_tr - dsig_p_n_ as st_trial_.sig for global
     //      equilibrium while committing sig_impl_trial_ into st_n_.sig at commitState().
-    double norm_sig_n = 0.0;
-    for (int i = 0; i < 6; ++i) norm_sig_n += st_n_.sig[i] * st_n_.sig[i];
-    double s_n = 1.0;
-    if (norm_sig_n > 1.0e-24) {
-      double p_n = 0.0, q_n = 0.0, x_n = 1.0, Th_n = 1.0, dTh_dx_n = 0.0;
-      double k3_n = 1.0 / 3.0, dk3_dx_n = 0.0, Th_sig_n = 1.0, dTh_sig_dx_n = 0.0;
-      double dq[6], dTh[6];
-      invariants_and_lode_grad(params_, st_n_.sig, p_n, q_n, x_n, Th_n, dq, dTh);
-      lode_factors_and_derivs(params_, x_n, Th_n, dTh_dx_n, k3_n, dk3_dx_n, Th_sig_n, dTh_sig_dx_n);
-      double ds1 = 0.0, ds2 = 0.0;
-      stiffness_scale_and_derivs(params_, p_n, q_n, s_n, ds1, ds2, k3_n);
-    } else {
-      double ds1 = 0.0, ds2 = 0.0;  // same zero-stress law as return_map_3d_comp
-      stiffness_scale_and_derivs(params_, 0.0, 0.0, s_n, ds1, ds2);
-    }
-    double Ge_implex = params_.Gur_ref * s_n;
-    if (params_.use_small_strain && params_.G0_ref > params_.Gur_ref) {
-      double e_dev_tmp[3][3], H_tmp[3][3], C_e_tmp[6][6], dGe_tmp[6];
-      bool virgin_tmp = st_n_.is_virgin;
-      hssmall_predictor(
-          params_, st_n_, epsComp, s_n, Ge_implex,
-          e_dev_tmp, H_tmp, virgin_tmp, C_e_tmp, dGe_tmp);
-    }
-    double Ke_implex = (params_.Gur_ref > 0.0)
-                           ? ((params_.Kur_ref / params_.Gur_ref) * Ge_implex)
-                           : (params_.Kur_ref * s_n);
-    build_isotropic_elastic_tangent(Ke_implex, Ge_implex, Dtan_);
-    double deps[6];
-    for (int i = 0; i < 6; ++i) deps[i] = epsComp[i] - st_n_.eps[i];
+    // The predictor lives in the kernel (moved verbatim, WP-268) so the IMPL-EX identity
+    // gate differentiates the code that runs here (tests/ladruno_hs_dual_check.cpp).
+    double sig_tr[6], C_exact[6][6];
+    implex_predictor_3d_comp(params_, st_n_, epsComp, sig_tr, Dtan_, C_exact);
     for (int i = 0; i < 6; ++i) {
-      double dsig_e = 0.0;
-      for (int j = 0; j < 6; ++j) dsig_e += Dtan_[i][j] * deps[j];
-      double sig_tr_i  = st_n_.sig[i] + dsig_e;
-      dsig_p_trial_[i] = sig_tr_i - sig_impl_trial_[i];
-      st_trial_.sig[i] = sig_tr_i - dsig_p_n_[i];
+      dsig_p_trial_[i] = sig_tr[i] - sig_impl_trial_[i];
+      st_trial_.sig[i] = sig_tr[i] - dsig_p_n_[i];
     }
+    // Ladruno WP-268: the tangent is the exact derivative of the extrapolated map. For
+    // HSsmall, G_sec depends on the trial strain and the old C_e(G_sec) dropped
+    // (kappa deps_v m + 2 deps_dev) (x) dG_sec/deps. The stress above is unchanged, and so
+    // is the plane-stress / plate-fiber sigma_33 Newton: it keeps the C_e(G_sec) slope.
+    d22Slope_ = Dtan_[2][2];
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) Dtan_[i][j] = C_exact[i][j];
   }
 
   for (int i = 0; i < 6; ++i) {
@@ -724,7 +722,7 @@ int LadrunoHS::setTrialStrain(const Vector& v) {
       refused_ = true;
       return LADRUNO_MATERIAL_REFUSED;
     }
-    double d22 = Dtan_[2][2];
+    double d22 = d22Slope_;  // Dtan_[2][2] before the WP-268 IMPL-EX tangent correction
     double smag = 0.0;
     for (int i = 0; i < 6; ++i) smag += st_trial_.sig[i] * st_trial_.sig[i];
     smag = std::sqrt(smag);
@@ -983,7 +981,7 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
 // ===========================================================================
 //  Wire Serialization (sendSelf / recvSelf)
 // ===========================================================================
-static constexpr int kLadrunoHSWireSize = 76;
+static constexpr int kLadrunoHSWireSize = 77;
 
 int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   this->syncStageFromRegistry();
@@ -1022,6 +1020,7 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = implex_ ? 1.0 : 0.0;
   data(c++) = has_sig0_ ? 1.0 : 0.0;
   for (int i = 0; i < 6; ++i) data(c++) = sig0_comp_[i];
+  data(c++) = static_cast<double>(params_.corner_sens);  // WP-268
 
   // Committed state st_n_ + IMPL-EX correction + flags (38 doubles):
   for (int i = 0; i < 6; ++i) data(c++) = st_n_.sig[i];
@@ -1113,6 +1112,11 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   implex_                  = (data(c++) != 0.0);
   has_sig0_                = (data(c++) != 0.0);
   for (int i = 0; i < 6; ++i) sig0_comp_[i] = data(c++);
+  params_.corner_sens      = static_cast<int>(data(c++));  // WP-268
+  if (params_.corner_sens != CORNER_SENS_FD && params_.corner_sens != CORNER_SENS_DUAL) {
+    opserr << "LadrunoHS::recvSelf - corrupt wire: corner_sens = " << params_.corner_sens << "\n";
+    return -1;
+  }
 
   params_.finalize();
   this->setupDim();
