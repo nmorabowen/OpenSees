@@ -26,3 +26,6 @@ status: "open"
   axis by ε̃_c, whose argument wc vanishes whenever every tensile principal is cracked and the rest are zero, as in
   plane-stress tension. Guarded in `equivStrainGeneralT`: the linear part's derivative, a finite subgradient. There
   α_c = 0, so `dkdc = ac·detc + …` never reads it, but a NaN times 0 would still have poisoned the tangent.
+  The subgradient is pinned (`concrete3d_dual_check` G4, to 1e-13, with the garbage-subgradient mutant M5). Next to the
+  vertex, where wc carries round-off (1e-14 S), the dual reads a direction-dependent cone derivative that no FD
+  resolves; α_c there is ≤ 7.9e-21 (G4).

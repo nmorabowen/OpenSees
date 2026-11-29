@@ -5,7 +5,8 @@
 // respect to the effective stress. Before WP-264 it took a per-Voigt-slot central FD (dscalarDsig: 12 driver calls, 12
 // eigendecompositions per gradient, step DRIVER_FD_REL * S). WP-264 replaces it off the hydrostatic axis by
 // dscalarDsigDual: a Dual<3> pass in the principal values and the spectral chain rule, with the Lode angle carried
-// through cos 3 theta (lodeRT). The axis keeps its one-sided FD (dscalarDsigAxis). This check proves, with g++ only:
+// through cos 3 theta (lodeRT). The axis keeps its central FD ALONG the axis (dscalarDsigAxis). This check proves, with
+// g++ only:
 //   B  BIT-IDENTITY. The templated double entry points (invariants, equivStrainGeneral, alphaCompression, tcPhi,
 //      damageDrivers, compressiveEquivStrain, scalarDriver, dscalarDsig) against a verbatim transcription of the
 //      pre-WP-264 code (namespace old below), bit for bit, on random, degenerate and record states; and the value of
@@ -16,9 +17,14 @@
 //      replay record states (tests/_testbed/concrete3d_replay_records.txt: the committed and converged effective
 //      stresses of every pass). Plus two exact cross-checks the FD cannot give: the gradient is independent of the
 //      eigenbasis eig3sym picks inside a repeated pair, and for eps_tilde and x_s it equals a Dual<6> pass through the
-//      invariants of the FULL tensor (no eigendecomposition at all).
-//   M  BREAK-THE-GATE. Four mutants the oracle must flag: the shear factor 2 dropped, the Lode derivative dropped, the
-//      eigenvalue/eigenvector pairing scrambled, and the naive dual through acos (the meridian 0 * inf).
+//      invariants of the FULL tensor (no eigendecomposition at all). NOTE: G3's eigen-free pass shares invariantsT and
+//      lodeRT with production, so it is independent of eig3sym and of the spectral lift, NOT of the Lode-angle algebra
+//      (the plateau FD, G2, is the independent check of that). Kinks: the FD step is capped well below the distance to
+//      every nonsmooth point (stepFloor); where no step resolves it, eps_tilde_c's exact vertex is pinned to its
+//      documented subgradient (G4), and the near-axis family is measured against the eigen-free pass (G5).
+//   M  BREAK-THE-GATE. Six mutants the oracle must flag: the shear factor 2 dropped, the Lode derivative dropped, the
+//      eigenvalue/eigenvector pairing scrambled, the naive dual through acos (the meridian 0 * inf), a garbage vertex
+//      subgradient (G4), and the tcPhi derivative dropped (the tcPhi-band family, G2).
 //   T  DAMAGED TANGENT. returnMap's damaged tangent with dual drivers vs FD drivers (driverGradFD(), same build) on the
 //      replay record states and on three damage-advancing paths in MPa, kPa and Pa; both against the FD of the damaged
 //      map; the stress and returned State must be bit-identical between the two modes.
@@ -173,8 +179,9 @@ static void rotated(const double w[3], const double R[3][3], double s6[6])   // 
     }
     K::matToVoigt(M, s6);
 }
-struct St { double s6[6]; int fam; };   // fam: 0 random, 1 exactly repeated pair, 2 near-repeated, 3 record
-static const char* famName[4] = {"random", "repeated pair", "near-repeated", "record"};
+struct St { double s6[6]; int fam; };   // fam: 0 random, 1 exactly repeated pair, 2 near-repeated, 3 record,
+                                        // 4 tcPhi band, 5 near the hydrostatic axis
+static const char* famName[6] = {"random", "repeated pair", "near-repeated", "record", "tcPhi band", "near-axis"};
 
 // synthetic states in MPa-like units (scaled by s afterwards); every one off the hydrostatic axis
 static std::vector<St> synthStates(std::mt19937_64& rng, int nRand)
@@ -202,6 +209,25 @@ static std::vector<St> synthStates(std::mt19937_64& rng, int nRand)
         if (w[0] == w[1]) w[1] += dl * mag; else w[2] += dl * mag;
         randRot(rng, R); St s; rotated(w, R, s.s6); s.fam = 2; v.push_back(s);
     }
+    // the tcPhi band (eps_tilde_c's corners are TC_DEAD ft and TC_BAND ft, ft = 3): one or two tensile principals inside
+    // it, the rest compressive; rotated. The family the tcPhi derivative needs (mutant M6)
+    std::uniform_real_distribution<double> ub(0.15, 0.85), uc(0.0, 1.0);
+    for (int i = 0; i < 100; ++i) {
+        const double t1 = 3.0 * (K::TC_DEAD + ub(rng) * (K::TC_BAND - K::TC_DEAD));
+        const double t2 = (i % 2) ? 3.0 * (K::TC_DEAD + ub(rng) * (K::TC_BAND - K::TC_DEAD)) : -(0.5 + 9.5 * uc(rng));
+        double w[3] = {t1, t2, -(0.5 + 29.5 * uc(rng))};
+        randRot(rng, R); St s; rotated(w, R, s.s6); s.fam = 4; v.push_back(s);
+    }
+    // near the hydrostatic axis: w = p + rho n(alpha), |n| = 1 deviatoric, rho/S = 1e-7 .. 1e-12, S = max(ft, |p|) with
+    // ft = 3; hydrostatic tension (p = 0.9) and compression (p = -10, -40); rotated. Off the axis test (1e-13), so the
+    // dual runs here; the stress itself carries eps S of rounding, so the deviator is known to eps S / rho only.
+    for (double p : {0.9, -10.0, -40.0}) for (int dec = 0; dec < 6; ++dec) for (int r = 0; r < 4; ++r) {
+        const double S = std::fmax(3.0, std::fabs(p)), rho = S * std::pow(10.0, -(7 + dec));
+        const double al = 6.283185307179586 * uc(rng), k = std::sqrt(2.0 / 3.0);
+        double w[3] = {p + rho * k * std::cos(al), p + rho * k * std::cos(al - 2.0943951023931957),
+                       p + rho * k * std::cos(al + 2.0943951023931957)};
+        randRot(rng, R); St s; rotated(w, R, s.s6); s.fam = 5; v.push_back(s);
+    }
     return v;
 }
 
@@ -225,15 +251,25 @@ static double gradScale(int which, const double s6[6], const K::Params& mp)
     double A[3][3], w[3], V[3][3]; K::voigtToMat(s6, A); K::eig3sym(A, w, V);
     return (which == 0 || which == 3) ? 1.0 / mp.E : 1.0 / K::driverStressScale(w, mp);
 }
-// step-plateau central FD: h = S 10^-k, k = 2..9; the plateau is the k whose g(h_k), g(h_k+1) agree best
-static bool plateauFD(int which, const double s6[6], const K::Params& mp, double ref[6], double& quality)
+// step-plateau central FD, 4th order: h = S 10^-k, k = kmin..10 (kmin <= 8: the step floor below a kink, see stepFloor);
+// the plateau is the k whose g(h_k), g(h_k+1) agree best
+static bool plateauFD(int which, const double s6[6], const K::Params& mp, double ref[6], double& quality, int kmin = 2)
 {
     double A[3][3], w[3], V[3][3]; K::voigtToMat(s6, A); K::eig3sym(A, w, V);
     const double S = K::driverStressScale(w, mp), sc = gradScale(which, s6, mp);
     double g[9][6];
-    for (int k = 2; k <= 10; ++k) K::dscalarDsig(which, s6, mp, g[k - 2], S * std::pow(10.0, -k));
-    int best = 0; quality = 1e300;
-    for (int k = 0; k < 8; ++k) {
+    for (int k = kmin; k <= 10; ++k) {   // 4th order: (8 (f(h) - f(-h)) - (f(2h) - f(-2h))) / 12h, per Voigt slot
+        const double h = S * std::pow(10.0, -k);
+        for (int q = 0; q < 6; ++q) {
+            double a1[6], a2[6], b1[6], b2[6];
+            for (int i = 0; i < 6; ++i) a1[i] = a2[i] = b1[i] = b2[i] = s6[i];
+            a1[q] += h; b1[q] -= h; a2[q] += 2 * h; b2[q] -= 2 * h;
+            g[k - 2][q] = (8.0 * (K::scalarDriver(which, a1, mp) - K::scalarDriver(which, b1, mp))
+                           - (K::scalarDriver(which, a2, mp) - K::scalarDriver(which, b2, mp))) / (12.0 * h);
+        }
+    }
+    int best = kmin - 2; quality = 1e300;
+    for (int k = kmin - 2; k < 8; ++k) {
         const double q = diffInf(g[k], g[k + 1]) / std::fmax(normInf(g[k + 1]), 1e-6 * sc);
         if (q < quality) { quality = q; best = k; }
     }
@@ -254,7 +290,7 @@ struct Dist { std::vector<double> v; void add(double x) { v.push_back(x); }
 // record states: every record's committed effective stress X and, run through returnMap at every pass strain, the
 // converged effective stress; with each record's own Params (MPa). And the inputs of every pass, for part T.
 // ===========================================================================
-struct RecPass { K::Params mp; K::State in; double strain[6]; double dt; };
+struct RecPass { K::Params mp; K::State in; double strain[6]; double dt; std::string seq; int pass = -1; };
 static void recordInputs(const Fixture& fx, std::vector<RecPass>& passes, std::vector<std::pair<St, K::Params>>& states)
 {
     for (const Rec& r : fx.recs) {
@@ -263,8 +299,10 @@ static void recordInputs(const Fixture& fx, std::vector<RecPass>& passes, std::v
         std::vector<double> e22;
         if (r.kind == 'R') { e22.push_back(r.c[1]); for (const Pass& p : r.z) e22.push_back(p.eps22); }
         else e22.push_back(r.strain[2]);
+        int ip = -1;
         for (double e : e22) {
             RecPass p; p.mp = mp; p.in = in; p.dt = dt; for (int i = 0; i < 6; ++i) p.strain[i] = r.strain[i]; p.strain[2] = e;
+            p.seq = std::string(1, r.kind) + r.k.at("seq"); p.pass = ip++;
             passes.push_back(p);
             K::State o; double sg[6], se[6], D[6][6];
             K::returnMap(mp, p.strain, in, o, sg, se, D, false, dt, true);
@@ -335,39 +373,95 @@ static void eigenFreeGrad(int which, const double s6[6], const K::Params& mp, do
     for (int k = 0; k < 6; ++k) g[k] = f.d[k];   // per Voigt component: d/d sig6[k] moves both shear entries already
 }
 
-// The distance (relative to S) from the nearest KINK of driver `which` off the axis, where the derivative jumps and a
-// central FD whose stencil straddles it averages two one-sided slopes: alpha_c at w_a = 0 (the negative part); x_s at
-// sigV = 0 (Rs switches on); eps_tilde_c at the two tcPhi corners (TC_DEAD ft, TC_BAND ft) and at the VERTEX of its
-// argument wc (rho(wc) == 0: e.g. every tensile principal past TC_BAND ft and the others zero, plane-stress tension).
-// eps_tilde has none off the axis. A kink-adjacent state (distance < 1e-3) is reported, not gated against the FD.
-static double kinkDistance(int which, const double s6[6], const K::Params& mp)
+// Distances (relative to S) from the nonsmooth points of driver `which` off the axis. A central FD whose stencil
+// straddles one averages two one-sided slopes, so the FD step is capped well below the distance (h <= 0.1 d S):
+//   x_s          sigV = 0 (Rs switches on) and the axis cone (rho);
+//   alpha_c      w_a = 0: only C1 (the negative part squared), so straddling costs O(h) and the FD needs no cap;
+//                the distance only caps the step while it is resolvable;
+//   eps_tilde    the axis cone (rho);
+//   eps_tilde_c  the two tcPhi corners (TC_DEAD ft, TC_BAND ft), the axis cone, and the VERTEX of its argument wc
+//                (rho(wc) == 0: e.g. every tensile principal past TC_BAND ft and the rest zero, plane-stress tension).
+struct Kinks { double d = 1e300, vertex = 1e300; };
+static Kinks kinkDistance(int which, const double s6[6], const K::Params& mp)
 {
     double A[3][3], w[3], V[3][3]; K::voigtToMat(s6, A); K::eig3sym(A, w, V);
     const double S = K::driverStressScale(w, mp);
-    double d = 1e300;
-    if (which == 1) d = std::fabs(w[0] + w[1] + w[2]) / 3.0;
-    if (which == 2) for (int a = 0; a < 3; ++a) d = std::fmin(d, std::fabs(w[a]));
+    double xi, rho, th; { const double sv[6] = {w[0], w[1], w[2], 0, 0, 0}; K::invariants(sv, xi, rho, th); }
+    Kinks k;
+    if (which != 2) k.d = rho;
+    if (which == 1) k.d = std::fmin(k.d, std::fabs(w[0] + w[1] + w[2]) / 3.0);
+    if (which == 2) for (int a = 0; a < 3; ++a) k.d = std::fmin(k.d, std::fabs(w[a]));
     if (which == 3) {
         for (int a = 0; a < 3; ++a)
-            d = std::fmin(d, std::fmin(std::fabs(w[a] - K::TC_DEAD * mp.ft), std::fabs(w[a] - K::TC_BAND * mp.ft)));
-        double wc[3];
-        for (int a = 0; a < 3; ++a) wc[a] = w[a] < 0.0 ? w[a] : K::tcPhi(mp, w[a]) * w[a];
-        double xi, rho, th; const double sv[6] = {wc[0], wc[1], wc[2], 0, 0, 0}; K::invariants(sv, xi, rho, th);
-        d = std::fmin(d, rho);
+            k.d = std::fmin(k.d, std::fmin(std::fabs(w[a] - K::TC_DEAD * mp.ft), std::fabs(w[a] - K::TC_BAND * mp.ft)));
+        double mx = std::fmax(w[0], std::fmax(w[1], w[2]));
+        if (mx > K::TC_DEAD * mp.ft) {
+            double wc[3]; for (int a = 0; a < 3; ++a) wc[a] = w[a] < 0.0 ? w[a] : K::tcPhi(mp, w[a]) * w[a];
+            double xc, rc, tc; const double sv[6] = {wc[0], wc[1], wc[2], 0, 0, 0}; K::invariants(sv, xc, rc, tc);
+            k.vertex = std::fmax(rc, std::fmax(std::fabs(wc[0]), std::fmax(std::fabs(wc[1]), std::fabs(wc[2]))));
+            k.d = std::fmin(k.d, k.vertex);
+        }
     }
-    return d / S;
+    k.d /= S; k.vertex /= S;
+    return k;
+}
+// The EXACT vertex of eps_tilde_c (every wc_a == 0.0, so rad == 0 in equivStrainGeneralT): the dual returns the linear
+// part's derivative, d eps_tilde_c = (eps0 m0 / 2) d sigV(wc) / fc = (eps0 m0 / (6 fc)) sum_a c_a d w_a, with
+// c_a = d wc_a / d w_a = 0 on a cracked principal (w_a >= TC_BAND ft) and 1 on a zero one. The pin: the dual equals
+// that analytic subgradient (lifted on V like the dual) to 1e-13.
+static bool vertexSubgradient(const double s6[6], const K::Params& mp, double g[6])
+{
+    if (mp.tcTemper != 2) return false;
+    double A[3][3], w[3], V[3][3]; K::voigtToMat(s6, A); K::eig3sym(A, w, V);
+    if (!(std::fmax(w[0], std::fmax(w[1], w[2])) > K::TC_DEAD * mp.ft)) return false;
+    double c[3];
+    for (int a = 0; a < 3; ++a) {
+        const double wc = w[a] < 0.0 ? w[a] : K::tcPhi(mp, w[a]) * w[a];
+        if (wc != 0.0) return false;
+        c[a] = (w[a] >= K::TC_BAND * mp.ft) ? 0.0 : 1.0;
+    }
+    const double k = (mp.ft / mp.E) * mp.m0 / (6.0 * mp.fc);
+    static const int I6[6] = {0, 1, 2, 0, 1, 0}, J6[6] = {0, 1, 2, 1, 2, 2};
+    for (int q = 0; q < 6; ++q) {
+        double v = 0.0; for (int a = 0; a < 3; ++a) v += k * c[a] * V[I6[q]][a] * V[J6[q]][a];
+        g[q] = (q < 3) ? v : 2.0 * v;
+    }
+    return true;
+}
+static int stepFloor(double d)   // the first k with 2h = 2 S 10^-k <= 0.1 d S; 99 = unresolvable (d < 2e-8)
+{
+    if (!(d >= 2e-8)) return 99;
+    return std::max(2, (int)std::ceil(std::log10(20.0 / d)));
+}
+// alpha_c's gradient in closed form (hand-derived, independent of the dual): d alpha / d w_a = (2 min(w_a, 0) - 2 alpha
+// w_a) / |w|^2, lifted on V. alpha_c is C1 at w_a = 0, so this is its exact gradient everywhere off sig = 0.
+static void alphaAnalytic(const double s6[6], double g[6])
+{
+    double A[3][3], w[3], V[3][3]; K::voigtToMat(s6, A); K::eig3sym(A, w, V);
+    double n = 0.0, num = 0.0; for (int a = 0; a < 3; ++a) { n += w[a] * w[a]; num += (w[a] < 0.0 ? w[a] : 0.0) * w[a]; }
+    const double al = num / n;
+    double f[3]; for (int a = 0; a < 3; ++a) f[a] = (2.0 * (w[a] < 0.0 ? w[a] : 0.0) - 2.0 * al * w[a]) / n;
+    static const int I6[6] = {0, 1, 2, 0, 1, 0}, J6[6] = {0, 1, 2, 1, 2, 2};
+    for (int q = 0; q < 6; ++q) {
+        double v = 0.0; for (int a = 0; a < 3; ++a) v += f[a] * V[I6[q]][a] * V[J6[q]][a];
+        g[q] = (q < 3) ? v : 2.0 * v;
+    }
 }
 
-struct OracleRow { Dist plateau, shipped, kinkPlateau; int n = 0, skipped = 0, kink = 0; };
+struct OracleRow { Dist plateau, shipped; int n = 0, skipped = 0, capped = 0, unres = 0, pinned = 0, analytic = 0; };
+static const int NFAM = 6;
 static void runGradientOracle(const std::vector<std::pair<St, K::Params>>& all, const char* unitTag)
 {
-    OracleRow rows[4][4];   // [family][driver]
+    OracleRow rows[NFAM][4];   // [family][driver]
     int nonFinite = 0;
-    Dist basisDist, eigenFree;
+    Dist basisDist, eigenFree, pin, vertexAc, alphaAn;
+    std::vector<Dist> nearAxis(6), nearAxisShipped(6);   // eps_tilde / x_s vs the eigen-free Dual<6>, per rho/S decade
     std::mt19937_64 rng(264);
     for (const auto& sp : all) {
         const double* s6 = sp.first.s6; const K::Params& mp = sp.second; const int fam = sp.first.fam;
         if (onAxis(s6, mp)) continue;   // the axis keeps its dedicated FD (dscalarDsigAxis)
+        double A[3][3], w[3], V[3][3]; K::voigtToMat(s6, A); K::eig3sym(A, w, V);
+        const double S = K::driverStressScale(w, mp);
         for (int which = 0; which < 4; ++which) {
             if (which == 3 && mp.tcTemper != 2) continue;
             double gd[6], gs[6], gp[6], q;
@@ -375,33 +469,52 @@ static void runGradientOracle(const std::vector<std::pair<St, K::Params>>& all, 
             bool fin = true; for (int k = 0; k < 6; ++k) fin = fin && std::isfinite(gd[k]);
             auto dbg = [&](const char* what, double e) {
                 if (!std::getenv("LADRUNO_DUAL_DEBUG")) return;
-                double A2[3][3], w2[3], V2[3][3]; K::voigtToMat(s6, A2); K::eig3sym(A2, w2, V2);
                 std::printf("DBG %s fam=%d which=%d tc=%d err=%.3e w=(%.17g %.17g %.17g) ft=%g\n", what, fam, which, mp.tcTemper, e,
-                            w2[0], w2[1], w2[2], mp.ft);
+                            w[0], w[1], w[2], mp.ft);
             };
             if (!fin) { dbg("nonfinite", 0); ++nonFinite; continue; }
-            double A[3][3], w[3], V[3][3]; K::voigtToMat(s6, A); K::eig3sym(A, w, V);
-            K::dscalarDsig(which, s6, mp, gs, K::DRIVER_FD_REL * K::driverStressScale(w, mp));
+            K::dscalarDsig(which, s6, mp, gs, K::DRIVER_FD_REL * S);
             OracleRow& r = rows[fam][which];
-            const bool kink = kinkDistance(which, s6, mp) < 1e-3;
-            if (kink) {
-                ++r.kink;
-                if (plateauFD(which, s6, mp, gp, q)) r.kinkPlateau.add(relErr(which, gd, gp, s6, mp));
-            } else {
+            const Kinks kk = kinkDistance(which, s6, mp);
+            const int kmin = stepFloor(kk.d);
+            if (which == 2) {
+                double ga[6]; alphaAnalytic(s6, ga);
+                const double e = relErr(2, gd, ga, s6, mp);
+                if (e > 1e-12) dbg("alpha-analytic", e);
+                alphaAn.add(e);
+            }
+            if (kmin <= 8) {
+                if (kmin > 2) ++r.capped;
                 r.shipped.add(relErr(which, gd, gs, s6, mp));
-                if (plateauFD(which, s6, mp, gp, q)) {
+                if (plateauFD(which, s6, mp, gp, q, kmin)) {
                     const double e = relErr(which, gd, gp, s6, mp); if (e > 1e-6) dbg("plateau", e); r.plateau.add(e); ++r.n;
                 } else { dbg("noplateau", q); ++r.skipped; }
+            } else {
+                double ga[6];
+                if (which == 3 && vertexSubgradient(s6, mp, ga)) {   // the exact vertex: pin the documented subgradient
+                    ++r.pinned; const double e = relErr(which, gd, ga, s6, mp); if (e > 1e-13) dbg("pin", e); pin.add(e);
+                } else if (which == 2) {
+                    ++r.analytic;                                  // gated against alphaAnalytic above
+                } else {
+                    ++r.unres; dbg("unresolvable", kk.d);
+                    if (which == 3 && kk.vertex < 1e-8) vertexAc.add(K::scalarDriver(2, s6, mp));   // what multiplies it
+                }
             }
-            // exact cross-checks (kink-adjacent states included)
-            if (which <= 1) {
-                double ge[6]; eigenFreeGrad(which, s6, mp, ge);
-                const double e = relErr(which, gd, ge, s6, mp); if (e > 1e-9) dbg("eigenfree", e); eigenFree.add(e);
+            // exact cross-checks: the eigen-free Dual<6> (eps_tilde, x_s); the near-axis family is measured against it
+            const bool allComp = std::fmax(w[0], std::fmax(w[1], w[2])) <= K::TC_DEAD * mp.ft;   // eps_tilde_c == eps_tilde
+            if (which <= 1 || (which == 3 && fam == 5 && allComp)) {
+                double ge[6]; eigenFreeGrad(which == 3 ? 0 : which, s6, mp, ge);
+                const double e = relErr(which, gd, ge, s6, mp);
+                if (fam == 5) {
+                    double xi, rho, th; const double sv[6] = {w[0], w[1], w[2], 0, 0, 0}; K::invariants(sv, xi, rho, th);
+                    const int dec = std::min(5, std::max(0, (int)std::floor(-std::log10(rho / S) - 7.0 + 0.5)));
+                    nearAxis[dec].add(e); nearAxisShipped[dec].add(relErr(which, gs, ge, s6, mp));
+                } else { if (e > 1e-9) dbg("eigenfree", e); eigenFree.add(e); }
             }
-            if (fam == 1 && !kink) {   // rotate the eigenbasis inside the repeated pair: the gradient must not move
+            if (fam == 1 && kk.d >= 1e-3) {   // rotate the eigenbasis inside the repeated pair: the gradient must not move
                 int a = -1, b = -1;
                 for (int i = 0; i < 3 && a < 0; ++i) for (int j = i + 1; j < 3; ++j)
-                    if (std::fabs(w[i] - w[j]) <= 1e-12 * K::driverStressScale(w, mp)) { a = i; b = j; break; }
+                    if (std::fabs(w[i] - w[j]) <= 1e-12 * S) { a = i; b = j; break; }
                 if (a >= 0) {
                     const double phi = std::uniform_real_distribution<double>(0.1, 3.0)(rng), c = std::cos(phi), s = std::sin(phi);
                     double V2[3][3]; for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) V2[i][j] = V[i][j];
@@ -413,24 +526,48 @@ static void runGradientOracle(const std::vector<std::pair<St, K::Params>>& all, 
         }
     }
     static const char* dn[4] = {"eps_tilde", "x_s", "alpha_c", "eps_tilde_c"};
-    std::printf("       units %s: dual vs plateau FD (p50 / p90 / max, n, no-plateau) | vs shipped FD 1e-6 S (p50 / p90 / max)"
-                " | kink-adjacent (n, max vs plateau)\n", unitTag);
-    double worst = 0; int nTot = 0, skipTot = 0;
-    for (int fam = 0; fam < 4; ++fam) for (int which = 0; which < 4; ++which) {
+    std::printf("       units %s: dual vs plateau FD (p50 / p90 / max, n, no-plateau, step capped below a kink) | vs shipped FD 1e-6 S"
+                " (p50 / p90 / max) | at a kink: vertex pinned, unresolvable\n", unitTag);
+    double worst = 0; int nTot = 0, skipTot = 0, unresTot = 0, nFam4 = 0;
+    for (int fam = 0; fam < NFAM; ++fam) for (int which = 0; which < 4; ++which) {
         OracleRow& r = rows[fam][which];
-        if (r.shipped.v.empty() && r.kink == 0) continue;
-        std::printf("       %-13s %-11s %.1e / %.1e / %.1e  n=%3d skip=%d | %.1e / %.1e / %.1e | kink n=%3d max %.1e\n",
-                    famName[fam], dn[which], r.plateau.q(0.5), r.plateau.q(0.9), r.plateau.mx(), r.n, r.skipped,
-                    r.shipped.q(0.5), r.shipped.q(0.9), r.shipped.mx(), r.kink, r.kinkPlateau.mx());
-        worst = std::fmax(worst, r.plateau.mx()); nTot += r.n; skipTot += r.skipped;
+        if (r.n + r.skipped + r.pinned + r.unres + r.analytic == 0) continue;
+        std::printf("       %-13s %-11s %.1e / %.1e / %.1e  n=%3d skip=%d cap=%3d | %.1e / %.1e / %.1e | pin %3d unres %3d"
+                    " analytic-only %3d\n",
+                    famName[fam], dn[which], r.plateau.q(0.5), r.plateau.q(0.9), r.plateau.mx(), r.n, r.skipped, r.capped,
+                    r.shipped.q(0.5), r.shipped.q(0.9), r.shipped.mx(), r.pinned, r.unres, r.analytic);
+        worst = std::fmax(worst, r.plateau.mx()); nTot += r.n; skipTot += r.skipped; unresTot += r.unres;
+        if (fam == 4 && which == 3) nFam4 = r.n;
     }
     std::printf("       exact cross-checks: eigen-free Dual<6> (eps_tilde, x_s) max %.1e (n %zu); basis rotation inside a repeated"
-                " pair max %.1e (n %zu)\n", eigenFree.mx(), eigenFree.v.size(), basisDist.mx(), basisDist.v.size());
-    gate(nonFinite == 0, std::string("G1 [") + unitTag + "] the dual gradient is finite on every off-axis state, repeated pairs and kinks included");
-    gate(nTot > 200 && worst < 1e-6 && skipTot * 50 <= nTot,
-         std::string("G2 [") + unitTag + "] dual == plateau FD to 1e-6 off the kinks (no-plateau <= 2 %)");
-    gate(eigenFree.mx() < 1e-9 && basisDist.mx() < 1e-9 && basisDist.v.size() >= 40,
-         std::string("G3 [") + unitTag + "] dual == eigen-free Dual<6> and basis-independent inside repeated pairs to 1e-9");
+                " pair max %.1e (n %zu); vertex pin max %.1e (n %zu); alpha_c at the unresolvable near-vertex states max %.1e (n %zu);"
+                " alpha_c vs its closed form max %.1e (n %zu)\n",
+                eigenFree.mx(), eigenFree.v.size(), basisDist.mx(), basisDist.v.size(), pin.mx(), pin.v.size(), vertexAc.mx(),
+                vertexAc.v.size(), alphaAn.mx(), alphaAn.v.size());
+    bool nearOk = true; int nNear = 0;
+    std::printf("       near axis (eps_tilde, x_s vs the eigen-free Dual<6>): rho/S | dual max | eps S/rho | shipped FD max\n");
+    for (int dec = 0; dec < 6; ++dec) {
+        if (nearAxis[dec].v.empty()) continue;
+        const double rel = std::pow(10.0, -(7 + dec)), bound = 2.2e-16 / rel;
+        std::printf("         %.0e | %.1e | %.1e | %.1e  (n %zu)\n", rel, nearAxis[dec].mx(), bound, nearAxisShipped[dec].mx(),
+                    nearAxis[dec].v.size());
+        nNear += (int)nearAxis[dec].v.size();
+        nearOk = nearOk && nearAxis[dec].mx() <= 1e3 * bound + 1e-9;
+    }
+    gate(nonFinite == 0, std::string("G1 [") + unitTag + "] the dual gradient is finite on every off-axis state, repeated pairs, "
+                         "near-axis and kink states included");
+    gate(nTot > 200 && worst < 1e-6 && skipTot * 50 <= nTot && nFam4 >= 50,
+         std::string("G2 [") + unitTag + "] dual == plateau FD to 1e-6, the step capped below every kink (no-plateau <= 2 %, "
+                     ">= 50 tcPhi-band states)");
+    gate(eigenFree.mx() < 1e-9 && basisDist.mx() < 1e-9 && basisDist.v.size() >= 40 && alphaAn.mx() < 1e-12,
+         std::string("G3 [") + unitTag + "] dual == eigen-free Dual<6> and basis-independent inside repeated pairs to 1e-9; alpha_c == "
+                     "its closed form to 1e-12 on every state (zero principals included)");
+    gate(pin.v.size() >= 10 && pin.mx() < 1e-13 && vertexAc.mx() < 1e-12,
+         std::string("G4 [") + unitTag + "] eps_tilde_c's vertex subgradient pinned to 1e-13; alpha_c (its factor) < 1e-12 "
+                     "wherever the vertex is unresolvable");
+    gate(nNear >= 60 && nearOk, std::string("G5 [") + unitTag + "] near the axis (rho/S 1e-7 .. 1e-12) the dual stays within "
+                                "1e3 eps S/rho of the eigen-free Dual<6>");
+    (void)unresTot;
 }
 
 // ===========================================================================
@@ -483,27 +620,77 @@ static void mutantGrad(int mut, const double s6[6], const K::Params& mp, double 
         g[k] = (k < 3 || mut == 1) ? v : 2.0 * v;                             // M1: the shear factor 2 dropped
     }
 }
+// M6: eps_tilde_c with the tcPhi derivative dropped (phi frozen at its value)
+static Dual<3> mutEtcFrozenPhi(const Dual<3> w[3], const K::Params& mp)
+{
+    typedef Dual<3> T;
+    const T et = K::equivStrainGeneralT(w, mp);
+    if (mp.tcTemper != 2) return et;
+    const double mx = std::fmax(w[0].v, std::fmax(w[1].v, w[2].v));
+    if (mx <= K::TC_DEAD * mp.ft) return et;
+    T wc[3];
+    for (int a = 0; a < 3; ++a) wc[a] = w[a] < 0.0 ? w[a] : T(ladruno_dual::value(K::tcPhiT(mp, w[a]))) * w[a];
+    return K::equivStrainGeneralT(wc, mp);
+}
+static void liftOnV(const Dual<3>& f, const double V[3][3], double g[6])
+{
+    static const int I6[6] = {0, 1, 2, 0, 1, 0}, J6[6] = {0, 1, 2, 1, 2, 2};
+    for (int k = 0; k < 6; ++k) {
+        double v = 0.0; for (int a = 0; a < 3; ++a) v += f.d[a] * V[I6[k]][a] * V[J6[k]][a];
+        g[k] = (k < 3) ? v : 2.0 * v;
+    }
+}
 static void runMutants(const std::vector<std::pair<St, K::Params>>& all)
 {
-    std::printf("[M] break-the-gate: each mutant of the eps_tilde gradient must fail the plateau-FD gate (1e-6)\n");
+    std::printf("[M] break-the-gate: each mutant must fail the gate that guards it\n");
     static const char* mn[5] = {"", "M1 shear factor 2 dropped", "M2 Lode derivative dropped",
                                 "M3 eigenvalue/eigenvector pairing scrambled", "M4 naive dual through acos (meridians)"};
-    for (int mut = 1; mut <= 4; ++mut) {
+    for (int mut = 1; mut <= 4; ++mut) {   // the eps_tilde gradient vs the plateau FD (G2)
         double worst = 0; int nBad = 0, nNonFinite = 0, n = 0;
         for (const auto& sp : all) {
             const double* s6 = sp.first.s6; const K::Params& mp = sp.second;
             if (onAxis(s6, mp)) continue;
             if (mut == 4 && sp.first.fam != 1) continue;                      // M4 is the meridian hazard: repeated pairs
+            const int kmin = stepFloor(kinkDistance(0, s6, mp).d);
+            if (kmin > 8) continue;
             double gm[6], gp[6], q; mutantGrad(mut, s6, mp, gm);
-            if (!plateauFD(0, s6, mp, gp, q)) continue;
+            if (!plateauFD(0, s6, mp, gp, q, kmin)) continue;
             ++n;
             bool fin = true; for (int k = 0; k < 6; ++k) fin = fin && std::isfinite(gm[k]);
             if (!fin) { ++nNonFinite; ++nBad; continue; }
             const double e = relErr(0, gm, gp, s6, mp);
             worst = std::fmax(worst, e); if (e > 1e-6) ++nBad;
         }
-        std::printf("       %-44s flagged on %d of %d states (non-finite %d), worst finite %.2e\n", mn[mut], nBad, n, nNonFinite, worst);
+        std::printf("       %-48s flagged on %4d of %4d states (non-finite %d), worst finite %.2e\n", mn[mut], nBad, n, nNonFinite, worst);
         gate(nBad > 0, std::string(mn[mut]) + ": flagged");
+    }
+    {   // M5: a garbage vertex subgradient (+1e3 x the vertex slope on slot 0) must fail the pin (G4)
+        int n = 0, nBad = 0;
+        for (const auto& sp : all) {
+            const double* s6 = sp.first.s6; const K::Params& mp = sp.second;
+            double ga[6]; if (onAxis(s6, mp) || !vertexSubgradient(s6, mp, ga)) continue;
+            double gd[6]; dualGrad(3, s6, mp, gd);
+            gd[0] += 1e3 * (mp.ft / mp.E) * mp.m0 / (6.0 * mp.fc);
+            ++n; if (relErr(3, gd, ga, s6, mp) > 1e-13) ++nBad;
+        }
+        std::printf("       %-48s flagged on %4d of %4d states\n", "M5 garbage eps_tilde_c vertex subgradient", nBad, n);
+        gate(n > 0 && nBad == n, "M5 garbage eps_tilde_c vertex subgradient: flagged on every vertex state");
+    }
+    {   // M6: the tcPhi derivative dropped must fail the plateau FD on the tcPhi-band family (G2)
+        int n = 0, nBad = 0; double worst = 0;
+        for (const auto& sp : all) {
+            const double* s6 = sp.first.s6; const K::Params& mp = sp.second;
+            if (sp.first.fam != 4 || mp.tcTemper != 2 || onAxis(s6, mp)) continue;
+            const int kmin = stepFloor(kinkDistance(3, s6, mp).d);
+            if (kmin > 8) continue;
+            double A[3][3], w[3], V[3][3]; K::voigtToMat(s6, A); K::eig3sym(A, w, V);
+            const Dual<3> wd[3] = {Dual<3>::variable(w[0], 0), Dual<3>::variable(w[1], 1), Dual<3>::variable(w[2], 2)};
+            double gm[6], gp[6], q; liftOnV(mutEtcFrozenPhi(wd, mp), V, gm);
+            if (!plateauFD(3, s6, mp, gp, q, kmin)) continue;
+            ++n; const double e = relErr(3, gm, gp, s6, mp); worst = std::fmax(worst, e); if (e > 1e-6) ++nBad;
+        }
+        std::printf("       %-48s flagged on %4d of %4d states, worst %.2e\n", "M6 tcPhi derivative dropped (tcPhi band)", nBad, n, worst);
+        gate(n >= 50 && nBad * 2 >= n, "M6 tcPhi derivative dropped: flagged on the tcPhi-band family");
     }
 }
 
@@ -565,6 +752,9 @@ static void runTangentRecords(const std::vector<RecPass>& passes)
         double ba, bb;   // which is right where they differ: both against the FD of the damaged map
         if (a.st == 0 && mapFDBest(p.mp, p.in, p.strain, p.dt, a.o.subInfo, a.D, b.D, ba, bb)) {
             ++nRef; eA.add(ba); eB.add(bb);
+            if (std::getenv("LADRUNO_DUAL_DEBUG") && ba > 1e-3)
+                std::printf("DBG T1 record %s pass %d (-1 = loop start): dual %.3e FD drivers %.3e vs the map FD, sub %d\n",
+                            p.seq.c_str(), p.pass, ba, bb, a.o.subInfo);
             if (ba > std::fmax(2.0 * bb, 1e-6)) ++worse;
         } else ++noRef;
     }
@@ -628,9 +818,13 @@ static void runTiming(const std::vector<std::pair<St, K::Params>>& all, const st
     double sumFD = 0, sumD = 0;
     for (int which = 0; which < 4; ++which) {
         const long reps = 20;
+        // damagedTangent holds w (and so S) already: the FD's step is precomputed, as the dual's w and V are below
+        std::vector<double> hs; hs.reserve(st.size());
+        for (const auto* sp : st) { double A[3][3], w[3], V[3][3]; K::voigtToMat(sp->first.s6, A); K::eig3sym(A, w, V);
+            hs.push_back(K::DRIVER_FD_REL * K::driverStressScale(w, sp->second)); }
+        size_t ih = 0;
         auto fdFn = [&](const std::pair<St, K::Params>& sp) {
-            double A[3][3], w[3], V[3][3]; K::voigtToMat(sp.first.s6, A); K::eig3sym(A, w, V);   // driverStressScale needs w
-            double g[6]; K::dscalarDsig(which, sp.first.s6, sp.second, g, K::DRIVER_FD_REL * K::driverStressScale(w, sp.second)); gSink += g[0];
+            double g[6]; K::dscalarDsig(which, sp.first.s6, sp.second, g, hs[ih++ % hs.size()]); gSink += g[0];
         };
         // damagedTangent already holds w and V (its own eig3sym of sig_bar): the dual path is the call alone
         std::vector<std::array<double, 12>> wv; wv.reserve(st.size());
@@ -643,7 +837,7 @@ static void runTiming(const std::vector<std::pair<St, K::Params>>& all, const st
             double g[6]; K::dscalarDsigDual(which, w, V, sp.second, g); gSink += g[0];
         };
         auto dualEigFn = [&](const std::pair<St, K::Params>& sp) { double g[6]; dualGrad(which, sp.first.s6, sp.second, g); gSink += g[0]; };
-        const double tFD = perCall(fdFn, reps), tEig = perCall(dualEigFn, reps);
+        const double tFD = perCall(fdFn, reps), tEig = perCall(dualEigFn, reps); ih = 0;
         idx = 0; const double tD = perCall(dualFn, reps);
         std::printf("       %-12s %12.1f %12.1f %14.1f %8.1fx\n", dn[which], tFD, tD, tEig, tFD / tD);
         if (which < 3) { sumFD += tFD; sumD += tD; }

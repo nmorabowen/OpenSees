@@ -49,6 +49,8 @@ set "CLFLAGS=/nologo /O2 /Ob2 /DNDEBUG /EHsc /std:c++17 /MT"
 set "HAVE="
 for /f "usebackq delims=" %%h in (`git hash-object SRC\material\nD\LadrunoConcrete3DKernel.h`) do set "HAVE=%%h"
 if "%HAVE%"=="" (echo ERROR: git hash-object of the kernel header failed & popd & exit /b 2)
+REM The blob is the kernel header ALONE; LadrunoDual.h (included since WP-264) is caught only by the value compares
+REM (quirk WP-264-replay-r-records-move-with-tangent).
 
 if /i "%MODE%"=="replay" goto replay
 if /i "%MODE%"=="replay-ucrt" goto replay_ucrt
