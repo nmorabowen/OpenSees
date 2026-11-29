@@ -82,3 +82,36 @@ Current list:
   residual branches and on elastic unload/reload off the cap. Not exact on the
   plateau or while sliding, where it warns once (quirk
   `WP-267-ddm-needs-the-consistent-tangent`).
+
+#### Follow-up (WP-271)
+
+The same silent zero existed one level up, in an ELEMENT. `LadrunoUP` accepted
+`parameter … element <t> xPerm|yPerm|zPerm`, for `updateParameter`, but had no
+sensitivity method. The `Element` base returns a zero `getResistingForceSensitivity`,
+so `sensNodeDisp` was 0. WP-271 (PR #1189) implements the element's DDM methods by
+the same `Dual<1>` recipe and adds the parameters `perm`, `biotAlpha`, `poro`, `Kf`
+and `Ks`. It is exact on `-geom linear` and approximate, with a warning, on corot
+and hypo (quirk `WP-271-up-ddm-lanes`).
+
+Current list (this supersedes the WP-267 list above):
+- **Still stubbed** (they return 0):
+  - `LadrunoRebarBuckling`, every other fork uniaxial, and every fork nD material
+    (`LadrunoCohesiveHingeBiaxial` included);
+  - the vanilla `ElasticIsotropicPlaneStrain2D`. So a 2D `ElasticIsotropic`
+    `LadrunoUP` skeleton `E` or `nu` gives 0. In 3D, `ElasticIsotropicThreeDimensional`
+    differentiates them, through `getStressSensitivity` only;
+  - `getRhoSensitivity`, for `rho`: among nD materials only `AcousticMedium` has
+    one. So a skeleton `rho` (mass, body load, αM) is a silent zero with every
+    usable skeleton;
+  - `getTangentSensitivity` / `getInitialTangentSensitivity`: no usable skeleton
+    has them (only `CapPlasticity` and `ConcreteMcftNonLinear7`). So the auto
+    stabilization α and stiffness-proportional Rayleigh cannot follow a material
+    parameter; LadrunoUP warns once (quirk `WP-271-up-ddm-lanes`).
+- **Vanilla elements without DDM:** `FourNodeQuad` (`quad`) has no sensitivity
+  method. Its `sensNodeDisp` is 0 for any parameter (found as a would-be control
+  in WP-271).
+- **Hosts that accept a parameter but do not differentiate it:**
+  `LadrunoDispBeamColumn2d` / `LadrunoForceBeamColumn2d` with `hinge` (#1184).
+  `LadrunoIMKBeam` and `LadrunoEmbeddedRebar` have no sensitivity methods.
+- **Fork elements with DDM:** `LadrunoUP` (WP-271). Other fork elements still
+  inherit the zero `Element` base. Check before trusting a DDM run.

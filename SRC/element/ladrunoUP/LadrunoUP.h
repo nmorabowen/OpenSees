@@ -187,6 +187,36 @@ class LadrunoUP : public Element
     // Only sets dirty flags (lazy recompute) — over-dirtying is harmless.
     void dirtyStageCaches(void);
 
+    // ---- DDM sensitivities (WP-271) -----------------------------------------
+    // Element parameters (setParameter name -> id): xPerm 3, yPerm 4, zPerm 5,
+    // perm 6 (every k̄_i), biotAlpha 7, poro|porosity 8, Kf 9, Ks 10. Each
+    // sensitivity is one Dual<1> pass of the block kernels seeded on the
+    // active parameter (LadrunoUPSensKernel.h). Skeleton-material parameters
+    // come through the per-GP material's getStressSensitivity /
+    // getRhoSensitivity / commitSensitivity (zero for a material without DDM:
+    // check it implements them; the auto α_stab and the stiffness-proportional
+    // Rayleigh terms need its tangent sensitivities, else a one-time warning).
+    // EXACT on -geom linear with -dynSeepage off under LoadControl and Newmark
+    // (any gamma, beta) with constraints Plain | Transformation | Auto; under
+    // LadrunoHHT and LadrunoGeneralizedAlpha with Plain | Auto only (#1196:
+    // their -(1-alpha) K dU_n goes through FE_Element::addK_Force, which
+    // TransformationFE does not override). Penalty | Lagrange crash in the
+    // vanilla sensitivity pass (#1200); loadConst staging corrupts every DDM
+    // run (vanilla LoadPattern::applyLoadSensitivity, #1199). APPROXIMATE, with
+    // a one-time warning, on
+    // -geom corot | hypo (the shipped dominant-term tangent, the incremental
+    // p-row vs the integrators' velocity-form RHS, #1180; material history
+    // sensitivity not committed) and under -dynSeepage on (the seepage
+    // inertia term is in the residual but not in getMass).
+    // Quirk: Ladruno_implementation/ledger/quirks/WP-271-up-ddm-lanes.md.
+    int activateParameter(int parameterID);
+    const Vector &getResistingForceSensitivity(int gradIndex);
+    const Matrix &getTangentStiffSensitivity(int gradIndex);
+    const Matrix &getInitialStiffSensitivity(int gradIndex);
+    const Matrix &getMassSensitivity(int gradIndex);
+    const Matrix &getDampSensitivity(int gradIndex);
+    int commitSensitivity(int gradIndex, int numGrads);
+
   protected:
     // shadows the (non-virtual) base helper: SOLID-ONLY Rayleigh forces,
     // never βK·getTangentStiff() (which carries −Q/H under this contract).
@@ -380,6 +410,35 @@ class LadrunoUP : public Element
     // the committed nodal displacements on the receiver.
     Vector uDcur_;                   // nU  trial deformational disp (update())
     Vector uDn_;                     // nU  committed deformational disp
+
+    // ---- DDM state (WP-271) -------------------------------------------------
+    // active element parameter ids as a mask (bit = id, LadrunoUPSensKernel.h
+    // maskBit): one Parameter may hold several ids of this element
+    unsigned paramMask_;
+    // LATCHED by the last residual evaluation (the WP-262 lesson: a sensitivity
+    // pass re-derives nothing from global state): true iff that evaluation was
+    // getResistingForceIncInertia on corot|hypo with dt > 0, i.e. the p-row rate
+    // terms were the INCREMENTAL form [coupling + (S + αH̃)(p − p_n)]/Δt. Reset
+    // by every getResistingForce (statics never take the incremental path).
+    bool incPRowLatched_;
+    double incDtLatched_;            // the Δt that evaluation used
+    Vector sensF_;                   // nDof  resisting-force sensitivity
+    Matrix sensK_;                   // nDof² tangent / initial stiffness sensitivity
+    Matrix sensM_;                   // nDof² mass sensitivity
+    Matrix sensC_;                   // nDof² damping sensitivity
+    void   ddmLaneNotice(void);
+    // ∂α_stab/∂θ of the auto stabilization (α₀h²/(λ + 2G) from GP 0's initial
+    // tangent) through the material's getInitialTangentSensitivity; carried =
+    // false when the material does not provide one (nStr x nStr)
+    double stabAlphaSens(int gradIndex, bool &carried);
+    // ∫ Bᵀ ∂D/∂θ B dv from the materials' getTangentSensitivity (initial:
+    // getInitialTangentSensitivity); false when no GP provides one
+    bool   solidKSens(Matrix &dK, int gradIndex, bool initial);
+    void   sensDrive(int gp, double drive[3]) const;   // the residual's seepage drive
+    void   sensLinearBlocks(double *dQ, double *dH, double *dS) const;
+    void   sensHypoBlocks(int gradIndex, double *dfu, double *dQ, double *dH,
+                          double *dS, double *dfseep, double *dcpl);
+    void   buildSolidMassSens(Matrix &Ms, int gradIndex) const;
 };
 
 #endif

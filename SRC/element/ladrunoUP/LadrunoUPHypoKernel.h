@@ -67,6 +67,13 @@
 // natively in Dual. Any NDMaterial can join through chainStress(): the value is
 // its stress, the derivative D·dε_feed from its consistent tangent.
 //
+// WP-271 (DDM): porosity, kozenyCarmanScale, gpPoroPerm, addQcur and
+// addForceUHypo also take their CONSTANTS (n₀, K_f, α, K_s, k̄) as a second scalar
+// P. P = double is every production caller and the WP-266 oracle (bit-identical
+// expressions); P = T = ladruno_dual::Dual<1> is LadrunoUP's DDM pass, so 1/Q̄,
+// n(J; n₀) and the Kozeny–Carman n₀ normalisation are re-derived as duals from
+// the seeded parameter, never frozen at their stored values (WP-267 lesson).
+//
 // Kinks keep their one-sided handling: the porosity clamp n ∈ [1e-6, 1−1e-6]
 // and the Kozeny–Carman floor kc ≥ 1e-6 return zero slope on the clamped side
 // (correct for the floored function). The polar rotations go through
@@ -142,8 +149,8 @@ inline bool gpKinematics(int nNodes, int nP, const double *dNdX,
 
 // n(J) = 1 − (1−n₀)/J — the kinematic porosity update, clamped away from 0/1
 // so 1/Q̄ and Kozeny–Carman stay finite (zero slope on a clamped side).
-template <class T>
-inline T porosity(const T &J, double n0)
+template <class T, class P>
+inline T porosity(const T &J, const P &n0)
 {
   T n = 1.0 - (1.0 - n0) / J;
   if (n < 1.0e-6)        n = 1.0e-6;
@@ -153,8 +160,8 @@ inline T porosity(const T &J, double n0)
 
 // Kozeny–Carman scale normalized to 1 at n = n₀, floored at 1e-6 so a heavily
 // compacted GP degrades to near-impermeable without singularizing H.
-template <class T>
-inline T kozenyCarmanScale(const T &n, double n0)
+template <class T, class P>
+inline T kozenyCarmanScale(const T &n, const P &n0)
 {
   T kc = (n * n * n / ((1.0 - n) * (1.0 - n)))
        * ((1.0 - n0) * (1.0 - n0) / (n0 * n0 * n0));
@@ -164,9 +171,9 @@ inline T kozenyCarmanScale(const T &n, double n0)
 
 // Porosity-evolved storage coefficient 1/Q̄(n(J)) and the spatial permeability
 // k_sp = kc(n)·R·diag(k̄)·Rᵀ (axes skeleton-attached, ADR 78 §3.4).
-template <class T>
-inline void gpPoroPerm(const T &J1, const T R1[9], double n0, double Kf,
-                       double biotAlpha, double Ks, const double kbar[3],
+template <class T, class P>
+inline void gpPoroPerm(const T &J1, const T R1[9], const P &n0, const P &Kf,
+                       const P &biotAlpha, const P &Ks, const P kbar[3],
                        bool kozenyCarman, T &invQbar, T ksp[9])
 {
   T n = porosity(J1, n0);
@@ -185,9 +192,9 @@ inline void gpPoroPerm(const T &J1, const T R1[9], double n0, double Kf,
 
 // Current-config coupling block, ACCUMULATED: Q[(a·3+i)·nP + b] += ∇ₓN_a,i α N_b dv.
 // Q may NOT alias gU or Np (the accumulation reads them while writing Q).
-template <class T>
+template <class T, class P>
 inline void addQcur(int nNodes, int nP, const T *gU, const double *Np,
-                    double biotAlpha, const T &dvCur, T *Q)
+                    const P &biotAlpha, const T &dvCur, T *Q)
 {
   for (int a = 0; a < nNodes; a++)
     for (int i = 0; i < 3; i++) {
@@ -244,9 +251,9 @@ inline T gpPressure(int nP, const double *Np, const T *pNodal)
 // with the TOTAL Cauchy stress σ = R₁ σ̂ R₁ᵀ − α p m (−α p m against the same
 // spatial gradients is exactly −Q_cur·p: K/Q consistency is structural).
 // fu may NOT alias R1, sMat or gU (the class passes &fu(0) of its own Vector).
-template <class T>
+template <class T, class P>
 inline void addForceUHypo(int nNodes, const T R1[9], const T sMat[6], const T &p,
-                          const T *gU, const T &dvCur, double biotAlpha, T *fu)
+                          const T *gU, const T &dvCur, const P &biotAlpha, T *fu)
 {
   T sSp[6];
   ladruno_hypo::pushStress6(R1, sMat, sSp);
