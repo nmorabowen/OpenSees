@@ -57,6 +57,14 @@ status: "open"
   and a hair above the 1e-10 sentinel at the next, so d h / d eps ~ b0 / dot^2.
   The rest is NOT identified: most capped updates are far from any reset, and
   stripping d h / d eps for |dot| < 1e-2 leaves 393 of 401 still capped (the large
-  derivatives are real: the FD reproduces them). Opt-in; the default is
+  derivatives are real: the FD reproduces them). The RATE is a property of the
+  path, not of the material: on two random non-proportional strain-driven bricks
+  (`test_cap_on_a_non_proportional_path`, 86f7ff652) seed 1 caps 20 of 160 steps
+  (16 % of its 122 plastic steps), seed 2 none of 158. Seed 1's capped states are
+  not the (3, 20] ||Ce|| band the lower cap adds (1 of 20; 10 in (20, 1e3], 9
+  above 1e3, up to 5e10 ||Ce||), and its increments are all below 1e-4, so the
+  review's 6.1 % for |d_eps| > 1e-3 does not explain it: seed 1 reverses or turns
+  every 4-20 steps (9 alpha_in resets in 160), 10 of its capped steps fall within
+  3 updates of a reset and 10 sit 4-14 updates after one. Opt-in; the default is
   byte-identical (owner decision pending on the P5 numbers). The vanilla chain is
   NOT fixed: `TanType 2` without the flag is unchanged.

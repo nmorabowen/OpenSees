@@ -597,9 +597,12 @@ OPS_LadrunoSANISAND(void)
             dualTangent = 1;
             if (OPS_GetNumRemainingInputArgs() > 0) {
                 const char *rawMode = OPS_GetString();
-                char modeTok[16];
+                // 32, not 16: openseespy hands a NUMBER back as the 21-character
+                // "Invalid String Input!", which a 16-byte copy truncated, so
+                // `-dualTangent 1` from Python fell through to the positional check
+                char modeTok[32];
                 int  mc = 0;
-                while (rawMode != 0 && mc < 15 && rawMode[mc] != '\0') { modeTok[mc] = rawMode[mc]; mc++; }
+                while (rawMode != 0 && mc < 31 && rawMode[mc] != '\0') { modeTok[mc] = rawMode[mc]; mc++; }
                 modeTok[mc] = '\0';
                 if (strcmp(modeTok, "on") == 0 || strcmp(modeTok, "1") == 0)       dualTangent = 1;
                 else if (strcmp(modeTok, "off") == 0 || strcmp(modeTok, "0") == 0) dualTangent = 0;

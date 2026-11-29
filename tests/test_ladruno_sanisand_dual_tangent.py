@@ -328,7 +328,16 @@ def test_cap_on_a_non_proportional_path(seed):
     any alpha_in reset too (the review: ~1-2.5 % of plastic updates on g++ paths,
     10 of 480 brick steps at the old 20 ||Ce|| cap). Per step: the element's
     tangent is the dual one within CAP ||Ce||, mCep above it; the cap rate is
-    printed and bounded loosely (it is a property of the path, not a target)."""
+    printed and bounded loosely: it is a property of the PATH, not a target.
+    Measured on 86f7ff652: seed 1 caps 20 of 160 steps (40 of 320 dual attempts,
+    two integrate() calls per step), 16 % of its 122 plastic steps; seed 2 caps 0
+    of 158 plastic steps. Seed 1's capped states are NOT the (3, 20] ||Ce|| band
+    the lower cap added (1 of 20 is there; 10 lie in (20, 1e3], 9 above 1e3, up
+    to 5e10), and all its increments are below 1e-4 -- the review's 6.1 % for
+    |d_eps| > 1e-3 does not apply. Half (10) fall within 3 updates of an alpha_in
+    reset (the path reverses or turns every 4-20 steps: 9 resets in 160); the
+    other 10 sit 4-14 updates after one, in two clusters (steps 116-124, 156-160).
+    See the quirk WP-272-tantype2-chain-reset-by-drift-correction."""
     _brick_random(seed, 160)
     g = lambda name: list(ops.eleResponse(1, "material", 1, name))
     fired = []
@@ -342,24 +351,31 @@ def test_cap_on_a_non_proportional_path(seed):
 
 def test_plane_strain_tangent_is_the_dual_subblock():
     """Review MINOR-5: the plane-strain wrapper hands out the [0, 1, 3] rows and
-    columns of the dual tangent (or of mCep when capped)."""
+    columns of the dual tangent, or of mCep when capped. On _rev_incs (measured on
+    86f7ff652) steps 1-20 and 22-31 have a valid dual tangent and the reversal step
+    21 is capped (the first version of this test, on _cyc(), reached no valid state
+    at all and was vacuous)."""
     b127._build_ps(b127._CAMPAIGN, (1, 2, 1, 1.0e-7, 1.0e-7, "-Presidual", 0.0, "-Pmin", 0.0101) + DUAL,
-                   10, 3.0e-6, _cyc())
+                   10, 3.0e-6, _rev_incs())
     ops.updateMaterialStage("-material", 1, "-stage", 0)
     for _ in range(10):
         assert ops.analyze(1) == 0
     ops.updateMaterialStage("-material", 1, "-stage", 1)
     g = lambda name: list(ops.eleResponse(1, "material", 1, name))
     idx = (0, 1, 3)
-    checked = 0
+    valid_steps, capped_steps = 0, 0
     for step in range(1, 31):
         assert ops.analyze(1) == 0
         st = g("dualTangentStats")
-        src = g("dualTangent") if st[6] == 1.0 else (g("continuumTangent") if st[7] == 1.0 else g("consistentTangent"))
+        if st[6] == 1.0:
+            src = g("dualTangent"); valid_steps += 1
+        elif st[7] == 1.0:
+            src = g("continuumTangent"); capped_steps += 1
+        else:
+            src = g("consistentTangent")
         want = [src[6 * i + j] for i in idx for j in idx]
         assert g("tangent") == want, f"step {step}"
-        checked += st[6] == 1.0
-    assert checked > 0
+    assert valid_steps >= 20 and capped_steps >= 1, (valid_steps, capped_steps)
 
 
 def test_db_roundtrip_carries_dual_tangent():
