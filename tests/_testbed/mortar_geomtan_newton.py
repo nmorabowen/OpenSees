@@ -212,8 +212,8 @@ def main(argv=None):
         for k in range(n):
             for q in range(3):
                 sa, sb = ca[k][q], cb[k][q]
-                worst = max(worst, abs(sa - sb) / max(abs(sa), abs(sb), 1e-12))
-        print("identical-curves: %d common steps, max relative difference %.3e%s"
+                worst = max(worst, abs(sa - sb))
+        print("identical-curves: %d common steps, max |difference| %.3e (length units)%s"
               % (n, worst, "" if len(ca) == len(cb) else "  (a variant stopped early)"))
     for v, (_, curve) in res.items():
         print("%-8s curve (ux, uz top; uz bottom) per step:" % v)
