@@ -165,6 +165,8 @@ target_sources(OPS_Material
     LadrunoSANISAND.h
     LadrunoSANISAND3D.h
     LadrunoSANISANDPlaneStrain.h
+    LadrunoSANISANDKernel.h
+    LadrunoSANISANDKernelGlue.h
     LadrunoRCConcrete.h
     LadrunoRCFiniteStrain.h
     LadrunoUniaxialFiber.h

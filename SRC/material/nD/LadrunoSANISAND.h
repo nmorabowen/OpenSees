@@ -255,9 +255,16 @@ struct LadrunoReplayRequest            // Ladruno WP-127
     }
 };
 
+// Ladruno WP-272: the IntScheme-1 kernel's host adapter
+// (LadrunoSANISANDKernelGlue.h, included by LadrunoSANISAND.cpp only).
+namespace ladruno_sanisand_kernel { template <class H> struct Glue; }
+
 class LadrunoSANISAND : public ManzariDafalias
 {
   public:
+    // Ladruno WP-272: the kernel glue reads and writes the integrator members
+    // (the vanilla names), exactly as ManzariDafalias::integrate() did.
+    template <class H> friend struct ladruno_sanisand_kernel::Glue;
 
     // full constructor, explicit classTag -- used by the parser and by the
     // LadrunoSANISAND3D / LadrunoSANISANDPlaneStrain wrappers.
@@ -374,6 +381,10 @@ class LadrunoSANISAND : public ManzariDafalias
                                int meFallback, int start, int tangentFix,
                                bool verbose);                          // Ladruno WP-130
 
+    // Ladruno WP-272: `-dualTangent on`. The parser validates it (IntScheme 1,
+    // TanType 2, no -implex); this setter stores it. `verbose` echoes one line.
+    void setLadrunoDualTangent(int on, bool verbose);                 // Ladruno WP-272
+
     // `implexError` / `avgImplexError`, on the ASDConcrete3DMaterial.cpp
     // :2073-2077 template, plus this material's own per-point detail response.
     int setParameter(const char **argv, int argc, Parameter &param);  // Ladruno (ADR-92 P1)
@@ -439,6 +450,26 @@ class LadrunoSANISAND : public ManzariDafalias
     }
 
   protected:
+
+    // Ladruno WP-272: HIDES ManzariDafalias::integrate() (non-virtual; every
+    // caller is a LadrunoSANISAND member, so all of them now reach this one).
+    // On the IntScheme-1 plastic stage it runs the extracted kernel
+    // (LadrunoSANISANDKernel.h) through LadrunoSANISANDKernelGlue.h -- in
+    // double, bit-identical to the vanilla code (tests/
+    // test_ladruno_sanisand_kernel_cpp.py), or, under -dualTangent on, in
+    // Dual<6>, whose value path is the same bits and whose derivative is the
+    // algorithmic tangent of the executed substep chain. Every other stage and
+    // scheme calls ManzariDafalias::integrate() unchanged.
+    void integrate();                                                  // Ladruno WP-272
+    void ladrunoDualInit(void);                                        // Ladruno WP-272
+    int    mLadrunoDualTangent;   // Ladruno WP-272: -dualTangent; 0 off (DEFAULT), 1 on
+    bool   mLadrunoDualValid;     // Ladruno WP-272: the LAST update left a finite dual tangent
+    Matrix mCepDual;              // Ladruno WP-272: d sigma/d eps of the last update (internal Voigt)
+    // Ladruno WP-272 census (per instance, since revertToStart; NOT on the wire):
+    //   [0] updates through the dual pass, [1] of which non-finite -> TanType-2
+    //   fallback, [2] of which the ME -> CPPM fallback ran (the CPPM's tangent
+    //   stands), [3] updates OFF the kernel path (elastic stage, another scheme)
+    double mLadrunoDualStats[4];
 
     // Ladruno (ADR-86b): the status the wrappers' setTrialStrain returns.
     // 0 = the update integrated; -1 = the substep cap fired, the strain
@@ -537,7 +568,8 @@ class LadrunoSANISAND : public ManzariDafalias
         LWIRE_SAS_OPT_N = 12,  // WP-129's six + WP-151's hFloor, reseatHyst, softCap (b+6..b+8)
                                // + WP-152's tcPsep, tcPcontact, tcP0Max (b+9..b+11)
         LWIRE_SEP       = LWIRE_SAS + LWIRE_SAS_OPT_N + LSAS_COUNT,   // Ladruno WP-152: sep_n, sepTr_n
-        LWIRE_TAG       = LWIRE_SEP + 2,                              // Ladruno WP-151: layout tag
+        LWIRE_DUAL      = LWIRE_SEP + 2,                              // Ladruno WP-272: -dualTangent
+        LWIRE_TAG       = LWIRE_DUAL + 1,                             // Ladruno WP-151: layout tag
         LWIRE_SIZE      = LWIRE_TAG + 1
     };
     // Ladruno WP-151: FE_Datastore keys a sent Vector by its SIZE, so a block of the

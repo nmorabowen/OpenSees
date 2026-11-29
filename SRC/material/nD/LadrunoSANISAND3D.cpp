@@ -173,6 +173,8 @@ LadrunoSANISAND3D::getTangent()
 		return mCe;
 	else if (mTangType == 1)
 		return mCep;
+	else if (mLadrunoDualTangent != 0 && mLadrunoDualValid)   // Ladruno WP-272: -dualTangent on
+		return mCepDual;
 	else
 		return mCep_Consistent;
 }
