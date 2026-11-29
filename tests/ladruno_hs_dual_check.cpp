@@ -148,6 +148,229 @@ static T gsec_T(const HSParams& p, const HSState& st_n, const T eps[6], double s
   return hs_max(Gur, hs_min(G0, gt0));
 }
 
+// ---- verbatim transcription of the pre-WP-268 hssmall_predictor (git show abdcf1026) ------
+// Its G_sec, H_new, virgin flag and gamma_hist_max must equal the current predictor's bit
+// for bit (only dGe_deps and the C_e correction changed); its dGe_deps is the "before".
+static void old_hssmall_predictor(
+    const HSParams& p,
+    const HSState& st_n,
+    const double eps_new[6],
+    double s_n,
+    double& G_sec,
+    double e_dev_new[3][3],
+    double H_new[3][3],
+    bool& virgin_new,
+    double C_e[6][6],
+    double dGe_deps[6],
+    double* gamma_hist_max_out = nullptr) {
+  static constexpr double I6_M[6] = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
+  double Gur      = p.Gur_ref * s_n;
+  double Kur      = p.Kur_ref * s_n;
+  double kappa_KG = p.Kur_ref / p.Gur_ref;
+
+  double eps_v_new = eps_new[0] + eps_new[1] + eps_new[2];
+  double eps_v_n   = st_n.eps[0] + st_n.eps[1] + st_n.eps[2];
+  double deps_v    = eps_v_new - eps_v_n;
+
+  e_dev_new[0][0] = eps_new[0] - eps_v_new / 3.0;
+  e_dev_new[1][1] = eps_new[1] - eps_v_new / 3.0;
+  e_dev_new[2][2] = eps_new[2] - eps_v_new / 3.0;
+  e_dev_new[0][1] = e_dev_new[1][0] = 0.5 * eps_new[3];
+  e_dev_new[1][2] = e_dev_new[2][1] = 0.5 * eps_new[4];
+  e_dev_new[0][2] = e_dev_new[2][0] = 0.5 * eps_new[5];
+
+  for (int i = 0; i < 6; ++i) dGe_deps[i] = 0.0;
+
+  if (!p.use_small_strain || p.G0_ref <= p.Gur_ref) {
+    G_sec      = Gur;
+    virgin_new = st_n.is_virgin;
+    if (gamma_hist_max_out) *gamma_hist_max_out = st_n.gamma_hist_max;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j)
+        H_new[i][j] = st_n.H_hist[i][j];
+    build_isotropic_elastic_tangent(Kur, Gur, C_e);
+    return;
+  }
+
+  double de_dev[3][3];
+  double sum_edev_sq = 0.0;
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) {
+      de_dev[i][j] = e_dev_new[i][j] - st_n.e_dev[i][j];
+      sum_edev_sq += e_dev_new[i][j] * e_dev_new[i][j];
+    }
+  }
+  double gam_dev_new = std::sqrt(std::max(0.0, 2.0 * sum_edev_sq));
+
+  double G0 = p.G0_ref * s_n;
+  double vals[3];
+  double vecs[3][3];
+  sym_eigen_3x3(de_dev, vals, vecs);
+
+  // H_hat = vecs^T * H_hist * vecs:
+  double H_hat[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+  for (int a = 0; a < 3; ++a) {
+    for (int b = 0; b < 3; ++b) {
+      double sum = 0.0;
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+          sum += vecs[i][a] * st_n.H_hist[i][j] * vecs[j][b];
+      H_hat[a][b] = sum;
+    }
+  }
+
+  double w[3] = {1.0, 1.0, 1.0};
+  bool reversed_any = false;
+  for (int a = 0; a < 3; ++a) {
+    if (vals[a] * H_hat[a][a] < -1.0e-16) {
+      w[a] = 0.0;
+      if (std::abs(vals[a]) > 1.0e-12 && std::abs(H_hat[a][a]) > 1.0e-12) {
+        reversed_any = true;
+      }
+    }
+  }
+
+  virgin_new = st_n.is_virgin && (!reversed_any);
+  double H0_hat[3][3], H1_hat[3][3];
+  for (int a = 0; a < 3; ++a) {
+    for (int b = 0; b < 3; ++b) {
+      H0_hat[a][b] = std::sqrt(w[a] * w[b]) * H_hat[a][b];
+      H1_hat[a][b] = H0_hat[a][b] + ((a == b) ? vals[a] : 0.0);
+    }
+  }
+
+  double H0[3][3];
+  double sum_H0_sq = 0.0;
+  double sum_H1_sq = 0.0;
+  for (int i = 0; i < 3; ++i) {
+    for (int j = 0; j < 3; ++j) {
+      double s0 = 0.0, s1 = 0.0;
+      for (int a = 0; a < 3; ++a) {
+        for (int b = 0; b < 3; ++b) {
+          s0 += vecs[i][a] * H0_hat[a][b] * vecs[j][b];
+          s1 += vecs[i][a] * H1_hat[a][b] * vecs[j][b];
+        }
+      }
+      H0[i][j]    = s0;
+      H_new[i][j] = s1;
+      sum_H0_sq  += s0 * s0;
+      sum_H1_sq  += s1 * s1;
+    }
+  }
+
+  double gam0 = std::sqrt(std::max(0.0, 2.0 * sum_H0_sq));
+  double gam1 = std::sqrt(std::max(0.0, 2.0 * sum_H1_sq));
+  double dgam = gam1 - gam0;
+
+  double tr_H1 = (H_new[0][0] + H_new[1][1] + H_new[2][2]) / 3.0;
+  double H1_dev_voigt[6] = {
+      H_new[0][0] - tr_H1,
+      H_new[1][1] - tr_H1,
+      H_new[2][2] - tr_H1,
+      H_new[0][1],
+      H_new[1][2],
+      H_new[0][2]
+  };
+  double edev_voigt[6] = {
+      e_dev_new[0][0], e_dev_new[1][1], e_dev_new[2][2],
+      e_dev_new[0][1], e_dev_new[1][2], e_dev_new[0][2]
+  };
+
+  // Extended Masing rule (Masing's 2nd rule): when reloading exceeds the historical
+  // maximum deviatoric strain norm (gam_dev_new > gamma_hist_max), split the step at
+  // gamma_hist_max so the loop closes on Masing (m_fac=2) and rejoins the virgin
+  // backbone (m_fac=1) beyond gamma_hist_max:
+  if (!virgin_new && st_n.gamma_hist_max > 0.0 &&
+      gam_dev_new > st_n.gamma_hist_max + 1.0e-12 && dgam > 1.0e-12 && gam1 > 1.0e-14) {
+    double c_h_m = 0.385 / (2.0 * std::max(1.0e-12, p.gamma_07));
+    double c_h_v = 0.385 / std::max(1.0e-12, p.gamma_07);
+
+    double gam_v0 = std::max(st_n.gamma_hist_max, gam_dev_new - dgam);
+    double dgam_v = std::max(0.0, gam_dev_new - gam_v0);
+    double dgam_m = std::max(0.0, dgam - dgam_v);
+    double gam_m1 = gam0 + dgam_m;
+
+    double phi_m1 = 0.0, gt_m1 = Gur, phi_m0 = 0.0, gt_m0 = Gur;
+    double phi_v1 = 0.0, gt_v1 = Gur, phi_v0 = 0.0, gt_v0 = Gur;
+    phi_hssmall_integral(G0, Gur, c_h_m, gam_m1,      phi_m1, gt_m1);
+    phi_hssmall_integral(G0, Gur, c_h_m, gam0,        phi_m0, gt_m0);
+    phi_hssmall_integral(G0, Gur, c_h_v, gam_dev_new, phi_v1, gt_v1);
+    phi_hssmall_integral(G0, Gur, c_h_v, gam_v0,      phi_v0, gt_v0);
+
+    double dphi = (phi_m1 - phi_m0) + (phi_v1 - phi_v0);
+    G_sec       = std::max(Gur, std::min(G0, dphi / dgam));
+
+    double coef_gam1 = 0.0, coef_gcur = 0.0;
+    if (gam_dev_new - dgam < st_n.gamma_hist_max) {
+      coef_gam1 = (gt_m1 - G_sec) / dgam;
+      coef_gcur = (gt_v1 - gt_m1) / dgam;
+    } else {
+      coef_gam1 = (gt_v0 - G_sec) / dgam;
+      coef_gcur = (gt_v1 - gt_v0) / dgam;
+    }
+    for (int i = 0; i < 6; ++i) {
+      dGe_deps[i] = coef_gam1 * (2.0 / gam1) * H1_dev_voigt[i]
+                  + coef_gcur * (2.0 / gam_dev_new) * edev_voigt[i];
+    }
+
+    virgin_new = true;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j)
+        H_new[i][j] = e_dev_new[i][j];
+    if (gamma_hist_max_out) *gamma_hist_max_out = std::max(st_n.gamma_hist_max, gam_dev_new);
+
+    double de_sig[6] = {
+        de_dev[0][0], de_dev[1][1], de_dev[2][2],
+        de_dev[0][1], de_dev[1][2], de_dev[0][2]
+    };
+    double Ke_sec = kappa_KG * G_sec;
+    build_isotropic_elastic_tangent(Ke_sec, G_sec, C_e);
+    for (int i = 0; i < 6; ++i) {
+      double dsig_tr_dGe_i = kappa_KG * deps_v * I6_M[i] + 2.0 * de_sig[i];
+      for (int j = 0; j < 6; ++j) {
+        C_e[i][j] += dsig_tr_dGe_i * dGe_deps[j];
+      }
+    }
+    return;
+  }
+
+  if (gamma_hist_max_out) {
+    *gamma_hist_max_out = std::max(st_n.gamma_hist_max, gam_dev_new);
+  }
+
+  double m_fac = virgin_new ? 1.0 : 2.0;
+  double c_h   = 0.385 / (m_fac * std::max(1.0e-12, p.gamma_07));
+
+  double phi1 = 0.0, gt1 = Gur, phi0 = 0.0, gt0 = Gur;
+  phi_hssmall_integral(G0, Gur, c_h, gam1, phi1, gt1);
+  phi_hssmall_integral(G0, Gur, c_h, gam0, phi0, gt0);
+
+  if (std::abs(dgam) > 1.0e-12 && gam1 > 1.0e-14) {
+    G_sec = std::max(Gur, std::min(G0, (phi1 - phi0) / dgam));
+    double dGsec_dgam1 = (gt1 - G_sec) / dgam;
+
+    for (int i = 0; i < 6; ++i) {
+      dGe_deps[i] = dGsec_dgam1 * (2.0 / gam1) * H1_dev_voigt[i];
+    }
+
+    double de_sig[6] = {
+        de_dev[0][0], de_dev[1][1], de_dev[2][2],
+        de_dev[0][1], de_dev[1][2], de_dev[0][2]
+    };
+    double Ke_sec = kappa_KG * G_sec;
+    build_isotropic_elastic_tangent(Ke_sec, G_sec, C_e);
+    for (int i = 0; i < 6; ++i) {
+      double dsig_tr_dGe_i = kappa_KG * deps_v * I6_M[i] + 2.0 * de_sig[i];
+      for (int j = 0; j < 6; ++j) {
+        C_e[i][j] += dsig_tr_dGe_i * dGe_deps[j];
+      }
+    }
+  } else {
+    G_sec = std::max(Gur, std::min(G0, gt0));
+    build_isotropic_elastic_tangent(kappa_KG * G_sec, G_sec, C_e);
+  }
+}
+
 // ---- trial state exactly as return_map_3d_comp builds it --------------------------
 struct Trial {
   double s_n, Ge, Ke, C_e[6][6], dGe[6], sig_tr[6];
@@ -462,6 +685,20 @@ static const double E_FC[6]  = {2.5e-2, -9.0e-3, -9.0e-3, 3.0e-3, -1.0e-3, 1.0e-
 static const double E_TC[6]  = {-1.3e-3, -1.0e-3, -1.1e-3, 2.0e-3, -5.0e-4, 4.0e-4};
 static const double E_ISO[6] = {2.0e-3, 2.0e-3, 2.0e-3, 0.0, 0.0, 0.0};
 
+// A PARTIAL Masing reversal: two committed steps, then an increment that reverses along
+// two of its three eigen-directions (Gauss point 8 of the hss_shear rig in
+// tests/test_ladrunoHS_tangent_gate.py, rounded; compression-positive).
+static const double PR_SIG0[6] = {120.0, 60.0, 60.0, 0.0, 0.0, 0.0};
+static const double PR_E0[6] = {2.0e-3, 5.0e-4, 5.0e-4, -2.0e-3, 0.0, 0.0};
+static const double PR_E1[6] = {3.0e-3, 1.0e-3, 8.0e-4, 0.0, 0.0, -1.5e-3};
+static const double PR_E2[6] = {4.4013e-3, 5.7345e-4, 1.70718e-3, -3.57954e-3, -2.34673e-3, 1.49721e-3};
+static HSParams pr_params(int lode) {
+  HSParams p = hss_params(lode);
+  p.psi_deg = 10.0;
+  p.finalize();
+  return p;
+}
+
 struct Scenario {
   std::string name;
   HSParams p;
@@ -712,7 +949,18 @@ static void implex_leg(const std::string& name, const HSParams& p, const HSState
   else worst_implex_fd = std::max(worst_implex_fd, e_ex);
 }
 
-// HSsmall dG_sec/deps: hand vs dual invariant (no reversal) or vs central FD (reversal)
+// HSsmall dG_sec/deps: the shipped one vs a dual invariant form (no reversal) or a
+// Richardson-extrapolated central FD (any reversal); also the pre-WP-268 hand form
+static double fd_gsec(const HSParams& p, const HSState& st, const double eps[6], int j, double h) {
+  double ep[6], em[6];
+  for (int i = 0; i < 6; ++i) { ep[i] = eps[i]; em[i] = eps[i]; }
+  ep[j] += h; em[j] -= h;
+  Trial a, b;
+  make_trial(p, st, ep, a);
+  make_trial(p, st, em, b);
+  return (a.Ge - b.Ge) / (2.0 * h);
+}
+static double worst_gsec = 0.0, worst_gsec_old = 0.0;
 static void gsec_leg(const std::string& name, const HSParams& p, const HSState& st, const double eps[6], bool invariant) {
   Trial t;
   make_trial(p, st, eps, t);
@@ -723,21 +971,58 @@ static void gsec_leg(const std::string& name, const HSParams& p, const HSState& 
     D6 G = gsec_T<D6>(p, st, E, t.s_n);
     for (int j = 0; j < 6; ++j) ref[j] = G.d[j];
   } else {
-    const double h = 1.0e-9;
-    for (int j = 0; j < 6; ++j) {
-      double ep[6], em[6];
-      for (int i = 0; i < 6; ++i) { ep[i] = eps[i]; em[i] = eps[i]; }
-      ep[j] += h; em[j] -= h;
-      Trial a, b;
-      make_trial(p, st, ep, a);
-      make_trial(p, st, em, b);
-      ref[j] = (a.Ge - b.Ge) / (2.0 * h);
+    for (int j = 0; j < 6; ++j) {   // Richardson: (4 D(h/2) - D(h)) / 3
+      double d1 = fd_gsec(p, st, eps, j, 2.0e-8), d2 = fd_gsec(p, st, eps, j, 1.0e-8);
+      ref[j] = (4.0 * d2 - d1) / 3.0;
     }
   }
-  double num = 0.0, den = 0.0;
-  for (int j = 0; j < 6; ++j) { num = std::max(num, std::fabs(t.dGe[j] - ref[j])); den = std::max(den, std::fabs(ref[j])); }
-  std::printf("GSEC %s ref=%s err=%.3e |dG/deps|/G=%.3e\n", name.c_str(), invariant ? "dual" : "fd",
-              num / std::max(den, 1e-300), den / t.Ge);
+  // the pre-WP-268 predictor: values bit-identical, dGe_deps the "before"
+  HSState o = st, n = st;
+  double Go, Gn, Co[6][6], Cn[6][6], dgo[6], dgn[6], gho = 0.0, ghn = 0.0;
+  old_hssmall_predictor(p, st, eps, t.s_n, Go, o.e_dev, o.H_hist, o.is_virgin, Co, dgo, &gho);
+  hssmall_predictor(p, st, eps, t.s_n, Gn, n.e_dev, n.H_hist, n.is_virgin, Cn, dgn, &ghn);
+  bool bitid = Go == Gn && gho == ghn && o.is_virgin == n.is_virgin &&
+               std::memcmp(o.H_hist, n.H_hist, sizeof(o.H_hist)) == 0 &&
+               std::memcmp(o.e_dev, n.e_dev, sizeof(o.e_dev)) == 0;
+  if (!bitid) { ++n_fail; std::printf("FAILBITID predictor %s\n", name.c_str()); }
+  double num = 0.0, num_o = 0.0, den = 0.0;
+  for (int j = 0; j < 6; ++j) {
+    num   = std::max(num, std::fabs(t.dGe[j] - ref[j]));
+    num_o = std::max(num_o, std::fabs(dgo[j] - ref[j]));
+    den   = std::max(den, std::fabs(ref[j]));
+  }
+  double e = num / std::max(den, 1e-300), eo = num_o / std::max(den, 1e-300);
+  if (den == 0.0) { e = num; eo = num_o; }
+  std::printf("GSEC %s ref=%s err=%.3e err_pre_wp268=%.3e |dG/deps|/G=%.3e virgin=%d bitid=%d\n", name.c_str(),
+              invariant ? "dual" : "fd", e, eo, den / t.Ge, n.is_virgin ? 1 : 0, bitid ? 1 : 0);
+  worst_gsec = std::max(worst_gsec, e);
+  worst_gsec_old = std::max(worst_gsec_old, eo);
+}
+
+// C_alg vs a Richardson central FD of the return map (independent of every hand term;
+// the leg that caught the partial-reversal dG_sec/deps defect)
+static double worst_fdc = 0.0;
+static void fdc_leg(const std::string& name, const HSParams& p, const HSState& st, const double eps[6]) {
+  HSState sn;
+  double C[6][6], Cfd[6][6];
+  int reg = return_map_3d_comp(p, st, eps, sn, C);
+  for (int j = 0; j < 6; ++j) {
+    double col[2][6];
+    for (int r = 0; r < 2; ++r) {
+      double h = (r == 0) ? 2.0e-8 : 1.0e-8, ep[6], em[6];
+      for (int i = 0; i < 6; ++i) { ep[i] = eps[i]; em[i] = eps[i]; }
+      ep[j] += h; em[j] -= h;
+      HSState a, b;
+      double Ca[6][6], Cb[6][6];
+      return_map_3d_comp(p, st, ep, a, Ca);
+      return_map_3d_comp(p, st, em, b, Cb);
+      for (int i = 0; i < 6; ++i) col[r][i] = (a.sig[i] - b.sig[i]) / (2.0 * h);
+    }
+    for (int i = 0; i < 6; ++i) Cfd[i][j] = (4.0 * col[1][i] - col[0][i]) / 3.0;
+  }
+  double e = rel66(C, Cfd);
+  std::printf("FDC %s %s err=%.3e\n", name.c_str(), reg_name(reg), e);
+  worst_fdc = std::max(worst_fdc, e);
 }
 
 int main() {
@@ -836,6 +1121,9 @@ int main() {
       add("hss_masing_cross", ph, hu, e_cross, REGIME_SHEAR);
       add("hss_cap", ph, init_state(ph, SIG_ISO, 1.0, 0.05), E_CP, REGIME_CAP);
       add("hss_shear_cap", ph, init_state(ph, SIG_K0, 1.0), E_SC, -2);
+      HSParams pr = pr_params(lode);
+      HSState r0 = init_state(pr, PR_SIG0, 8.0), r1 = commit(pr, r0, PR_E0), r2 = commit(pr, r1, PR_E1);
+      add("hss_partial_reversal", pr, r2, PR_E2, REGIME_SHEAR);
     }
     // near regime boundaries: bisect each regime switch along a ray, probe at t*(1 -/+ 1e-7)
     {
@@ -964,6 +1252,23 @@ int main() {
     implex_leg("hss_virgin_continue_" + s, ph, h1, e_pre2, true);
     implex_leg("hss_reversal_" + s, ph, h1, e_unl, false);
     implex_leg("hss_masing_cross_" + s, ph, hu, e_cross, false);
+    // partial reversal (the defect WP-268 fixed) and a synthetic one
+    HSParams pr = pr_params(lode);
+    HSState r0 = init_state(pr, PR_SIG0, 8.0), r1 = commit(pr, r0, PR_E0), r2 = commit(pr, r1, PR_E1);
+    const double e_ps[6] = {2.0e-4, -1.0e-4, 3.0e-4, 1.5e-4, 2.0e-4, -1.0e-4};
+    gsec_leg("partial_reversal_" + s, pr, r2, PR_E2, false);
+    gsec_leg("partial_synthetic_" + s, ph, h1, e_ps, false);
+    implex_leg("hss_partial_reversal_" + s, pr, r2, PR_E2, false);
+    implex_leg("hss_partial_synthetic_" + s, ph, h1, e_ps, false);
+    // C_alg vs a Richardson FD of the whole return map, every HSsmall state
+    const double e_next[6] = {1.4e-3, -6.0e-4, -5.0e-4, 4.0e-4, -1.0e-4, 1.0e-4};
+    fdc_leg("hss_shear_" + s, ph, h1, e_next);
+    fdc_leg("hss_masing_cross_" + s, ph, hu, e_cross);
+    fdc_leg("hss_cap_" + s, ph, init_state(ph, SIG_ISO, 1.0, 0.05), E_CP);
+    fdc_leg("hss_shear_cap_" + s, ph, init_state(ph, SIG_K0, 1.0), E_SC);
+    fdc_leg("hss_partial_reversal_" + s, pr, r2, PR_E2);
+    fdc_leg("hss_partial_synthetic_" + s, ph, h1, e_ps);
+    fdc_leg("hs_shear_" + s, p, init_state(p, SIG_OCR, 15.0), E_SH);
   }
 
   // timing: return_map_3d_comp at the shear+cap state, -cornerSens fd vs dual, and the sens alone
@@ -1012,9 +1317,10 @@ int main() {
   }
 
   std::printf("SUMMARY worst_sens_hand=%.3e worst_full_hand=%.3e worst_sens_fd=%.3e worst_full_fd=%.3e "
-              "worst_full_dualopt=%.3e worst_resid=%.3e worst_implex=%.3e worst_implex_fd=%.3e scenarios=%d\n",
+              "worst_full_dualopt=%.3e worst_resid=%.3e worst_implex=%.3e worst_implex_fd=%.3e "
+              "worst_gsec=%.3e worst_gsec_pre_wp268=%.3e worst_fdc=%.3e scenarios=%d\n",
               worst_sens, worst_full, worst_fd_sens, worst_fd_full, worst_full_dualopt, worst_resid,
-              worst_implex, worst_implex_fd, (int)S.size());
+              worst_implex, worst_implex_fd, worst_gsec, worst_gsec_old, worst_fdc, (int)S.size());
   std::printf(n_fail == 0 ? "LADRUNO_HS_DUAL_OK\n" : "LADRUNO_HS_DUAL_FAIL %d\n", n_fail);
   return n_fail == 0 ? 0 : 1;
 }
