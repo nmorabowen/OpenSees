@@ -236,6 +236,10 @@ class LadrunoContactFE : public FE_Element
     // this 3D mortar adapter (called by the handler when the contact declared -smoothN/-smoothT).
     // Never called => inert (smoothBand == smoothSlip == 0 => the shipped code path, byte-identical).
     void setMortarSmoothing(double smoothN, double smoothT);
+    // Ladruno WP-270 -- arm the consistent mortar normal tangent (`-mortar -geomtan`): addMortarTang
+    // assembles LadrunoMortarKernel::pairNormalTangent (dual numbers: p.dD, p.dM, p.dn, the exact
+    // d(g~/a)) instead of the penalty Gram. Never called => inert (the shipped Gram, byte-identical).
+    void setMortarGeomTangent(bool on) { mortarGeomTan = on; }
 
     // Ladruno (ADR-96, passenger DOFs): fill myID from each node's FIRST ndm
     // equations (the translations, first by the fork's ndf convention) instead
@@ -587,6 +591,13 @@ class LadrunoContactFE : public FE_Element
     double smoothSlip = 0.0;
     // P, dP/dx, chi, dchi/dx of the smoothed law at the augmented pressure argument pr (= -x).
     void mortarSmoothLaw(double pr, double &P, double &dP, double &chi, double &dchi) const;
+
+    // Ladruno WP-270 -- the consistent mortar normal tangent (3D mortar contact, opt-in; NSDMI =>
+    // inert). Replaces only the normal penalty-Gram block of addMortarTang on the CURRENT tangent;
+    // the initial-stiffness path, the -tie Gram and the friction block are unchanged.
+    bool mortarGeomTan = false;
+    // the trial positions x = X + u of this pair's slave / master facet nodes (as mortarActive reads them)
+    void mortarTrialCoords(double Xs[4][3], double Xm[4][3]) const;
 
     // ADR-85 T3 -- 2D MORTAR bindings (mode == MORTAR, ndm == 2). NSDMI so every 3D
     // MORTAR ctor call leaves them at their default/inert value, untouched (the T1b

@@ -909,6 +909,22 @@ LadrunoContactFE::mortarActive(double D[4][4], double M[4][4], double g[4], doub
     return LadrunoMortarKernel::facetNormal(npsM, Xm, orientDir, n);
 }
 
+// WP-270 -- the trial positions of this pair's facet nodes, gathered exactly as mortarActive does.
+void
+LadrunoContactFE::mortarTrialCoords(double Xs[4][3], double Xm[4][3]) const
+{
+    for (int i = 0; i < npsS; i++) {
+        const Vector &X = mortarSlave[i]->getCrds();
+        const Vector &u = mortarSlave[i]->getTrialDisp();
+        for (int d = 0; d < 3; d++) Xs[i][d] = X(d) + u(d);
+    }
+    for (int i = 0; i < npsM; i++) {
+        const Vector &X = mortarMaster[i]->getCrds();
+        const Vector &u = mortarMaster[i]->getTrialDisp();
+        for (int d = 0; d < 3; d++) Xm[i][d] = X(d) + u(d);
+    }
+}
+
 // ADR-155 (G-9) -- arm the gap shift (see the header). The reference cache is lazily filled by
 // the first mortarActive() call; hasGapShift stays false unless an option is actually set.
 void
@@ -2758,6 +2774,9 @@ LadrunoContactFE::addKtToTang(double fact)
 // of the augmented residual at the frozen active set. The λ_I offset only shifts the active
 // SET (∂λ/∂u = 0 within a sweep), so the penalty Gram block is unchanged. theDomain==0 ⇒ the
 // C2.1 fallback (λ≡0).
+// WP-270: with `-mortar -geomtan` (mortarGeomTan) the normal block is the CONSISTENT tangent
+// LadrunoMortarKernel::pairNormalTangent instead (the geometric ∂{D,M,g̃,n}/∂u terms by dual
+// numbers; non-symmetric). The initial-stiffness path keeps the Gram.
 void
 LadrunoContactFE::addMortarTang(double fact, bool initialStiff)
 {
@@ -2815,7 +2834,41 @@ LadrunoContactFE::addMortarTang(double fact, bool initialStiff)
         // floating body. Unshifted contacts never reach this (hasGapShift false => byte-identical).
         else if (hasGapShift && pr == 0.0) W[I] = 1.0 / aFacet;
     }
-    for (int A = 0; A < nN; A++) {
+    // WP-270 -- the consistent normal tangent: K = −∂R/∂x of the residual's normal force at the
+    // frozen λ and the frozen branch. p_I is the residual's own pressure, c_I = dp_I/dpr_I the slope
+    // of its branch (the Gram's W_I = c_I/a_I, computed by the SAME rule as W above).
+    bool geomDone = false;
+    if (mortarGeomTan && !initialStiff) {
+        double p[4] = {0.0, 0.0, 0.0, 0.0}, c[4] = {0.0, 0.0, 0.0, 0.0};
+        for (int I = 0; I < npsS; I++) {
+            double aFacet = 0.0;
+            for (int J = 0; J < npsS; J++) aFacet += D[I][J];
+            if (aFacet <= 1e-300) continue;
+            double lambdaI = (cd != 0)
+                ? cd->getOrCreateMortarNormalState(contactTag, mortarSlave[I]->getTag()).lambdaN
+                : 0.0;
+            double pr = lambdaI + kn * (g[I] / aFacet);
+            if (smoothBand > 0.0) {
+                double P, dP, ch, dch;
+                mortarSmoothLaw(pr, P, dP, ch, dch);
+                p[I] = -P; c[I] = dP;
+            } else if (pr < 0.0) {
+                p[I] = pr; c[I] = 1.0;
+            } else if (hasGapShift && pr == 0.0) {
+                c[I] = 1.0;                                // the closed branch of the kink (above)
+            }
+        }
+        double Xs[4][3], Xm[4][3], Kc[24][24];
+        mortarTrialCoords(Xs, Xm);
+        if (LadrunoMortarKernel::pairNormalTangent(npsS, Xs, npsM, Xm, orientDir, p, c, kn, Kc) == 0) {
+            const int nd = 3 * nN;
+            for (int a = 0; a < nd; a++)
+                for (int b = 0; b < nd; b++)
+                    if (Kc[a][b] != 0.0) tang(a, b) += fact * Kc[a][b];
+            geomDone = true;
+        }
+    }
+    for (int A = 0; A < nN && !geomDone; A++) {
         for (int B = 0; B < nN; B++) {
             double Ks = 0.0;                           // K_scalar[A][B]
             for (int I = 0; I < npsS; I++) {

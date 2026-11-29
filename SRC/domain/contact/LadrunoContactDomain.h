@@ -277,6 +277,11 @@ class LadrunoContactDomain
         //  Both are pure-penalty laws: they require augmentMode == AUG_NEVER (checked by the setter).
         double smoothN     = 0.0;
         double smoothT     = 0.0;
+        // Ladruno WP-270 -- `-geomtan` on a mortar contact, set by setMortarGeomTangent() (only
+        // when given => byte-identical otherwise): assemble the CONSISTENT normal-contact tangent
+        // (the dual-number LadrunoMortarKernel::pairNormalTangent: p.dD, p.dM, p.dn and the exact
+        // d(g~/a)) in place of the penalty Gram. Non-symmetric: needs a non-symmetric solver.
+        bool   geomTan     = false;
     };
     enum { AUG_COMMIT = 0, AUG_REQUEST = 1, AUG_NEVER = 2 };
     // ADR-155 -- set the R0.5 options on an already-added mortar contact (by tag). <0 if the tag
@@ -286,6 +291,9 @@ class LadrunoContactDomain
     // Ladruno ADR-159 -- set -smoothN/-smoothT on an already-added (and already optioned) mortar
     // contact. <0 (named) on a -tie, an augmenting contact, or an out-of-range value.
     int setMortarSmoothing(int tag, double smoothN, double smoothT);
+    // Ladruno WP-270 -- set the mortar `-geomtan` (the consistent geometric normal tangent) on an
+    // already-added mortar contact. <0 (named) on a -tie (a bond's tangent is not the contact one).
+    int setMortarGeomTangent(int tag, bool on);
     int addMortarContact(int tag, int masterSurfTag, int slaveSurfTag,
                          double kn, bool knAuto, double epsN, bool epsNAuto,
                          double augTol, int maxAug, int ngp,

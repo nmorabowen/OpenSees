@@ -1234,12 +1234,13 @@ static int ladrunoContactImpl()
                   "tangent needs a non-symmetric solver (system FullGeneral/UmfPack/BandGeneral); "
                   "symmetric solvers will silently corrupt it.\n";
     if (consistentNormal && isMortar) {
-        // B3 (P2b-2c) is the NTS SEGMENT geometric tangent; the mortar lane's geometric
-        // ∂{D,M,n}/∂u block is a SEPARATE deferral (C2 shipped the penalty Gram only). Refuse
-        // rather than silently ignore -geomtan on a mortar contact.
-        opserr << "WARNING contact -geomtan is an NTS (node-to-segment) option; it does not "
-                  "apply to -mortar (the mortar geometric tangent is separately deferred)\n";
-        return -1;
+        // Ladruno WP-270: on -mortar, -geomtan assembles the CONSISTENT normal-contact tangent
+        // (LadrunoMortarKernel::pairNormalTangent, dual numbers: p.dD, p.dM, p.dn, the exact
+        // d(g~/a)) instead of the penalty Gram. It is NOT symmetric (unlike the NTS B3 block), so
+        // warn about the solver the way -consistanttan does. -tie is refused at the setter.
+        opserr << "WARNING contact -mortar -geomtan: the consistent mortar tangent is "
+                  "non-symmetric; it needs a non-symmetric solver (system FullGeneral/UmfPack/"
+                  "BandGeneral/Pardiso mtype 11); symmetric solvers will silently corrupt it.\n";
     }
     if (enableReemit && isMortar) {
         // ADR-60: re-emit is an NTS feature. The mortar lane is brute-force (every master facet is
@@ -1319,6 +1320,9 @@ static int ladrunoContactImpl()
         // names every refusal (-tie, an augmenting contact, -smoothT without friction).
         if (mres == 0 && (smoothN > 0.0 || smoothT > 0.0))
             mres = cd->setMortarSmoothing(idata[0], smoothN, smoothT);
+        // Ladruno WP-270: the consistent mortar tangent (only when given => byte-identical otherwise).
+        if (mres == 0 && consistentNormal)
+            mres = cd->setMortarGeomTangent(idata[0], true);
         return mres;
     }
     // D2: -visc μ_c (NTS viscous normal stabilization; 0 ⇒ off, byte-identical).
