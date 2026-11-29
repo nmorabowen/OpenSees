@@ -23,6 +23,17 @@ status: "fixed-by WP-268"
   computes the stress with C_e(G_sec), unchanged, then ships C_exact. Shipped vs dual is now
   <= 1.3e-15, and <= 7.5e-7 against the FD on reversal states. The extrapolation has no
   time-step ratio: dsig_p_n is latched at the commit, so "the clock latched" is automatic here.
+- **A test pinned the old artifact:** `test_ladruno_hs_material.py::test_implex_hssmall_and_condensed_planestress_and_responses`
+  asserted C01/(C00 + C01) = nu_ur = 0.2 to 1e-12 on the IMPL-EX HSsmall tangent. That
+  identity holds only for the isotropic C_e(G_sec). The exact tangent adds the rank-1
+  u (x) dG_sec/deps, so the ratio is 0.2000533 at that state.
+  - On the WP-268 build (43110c52f), a central FD of the executed IMPL-EX stress gives the
+    same 0.2000533 and matches the shipped tangent to 1.1e-9; C_e(G_sec) alone misses by 6.7e-5.
+  - The test now checks nu on the isotropic part. Ge = C33 (the shear rows carry no
+    correction); u_1 * row0 - u_0 * row1 eliminates the rank-1 term on a uniaxial step, and
+    that gives Ke. Measured nu = 0.2 to 7e-17.
+  - Side note: the material's `G_sec` response differs from the IMPL-EX Ge by 4.5e-5
+    (relative) at that state. Pre-existing; the test's 1e-4 slack on C33 covers it.
 - **Trap kept:** the sigma_33 condensation Newton (`-PlaneStress`, `PlateFiber`) reads its slope
   from `d22Slope_`, which keeps the pre-fix C_e(G_sec)[2][2] under -implex. So the condensed
   stress path stays bit-identical too. An exact tangent can change a local solve's iterates

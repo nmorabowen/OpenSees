@@ -1219,7 +1219,23 @@ def test_implex_hssmall_and_condensed_planestress_and_responses():
     assert abs(ss_mod[1] - g_tan) < 1e-12
     assert g_sec > 140000.0  # Near G0_ref = 150000 kPa on elastic reversal (vs Gur ~ 31500 kPa)
     assert abs(ctan_imp[3, 3] - g_sec) / g_sec < 1e-4
-    assert abs(ctan_imp[0, 1] / (ctan_imp[0, 0] + ctan_imp[0, 1]) - 0.20) < 1e-12
+    # WP-268: the IMPL-EX tangent is now the exact derivative of the executed map,
+    #   C = C_e(Ge, Ke = (Kur/Gur) Ge) + u (x) dG_sec/deps,  u = kappa deps_v m + 2 deps_dev,
+    # so C01 / (C00 + C01) is no longer exactly nu: it is 0.2000533 here. On the WP-268
+    # MSVC build (43110c52f) a central FD of the executed IMPL-EX stress gives the same
+    # 0.2000533 and matches C to 1.1e-9, while C_e(G_sec) alone misses the FD by 6.7e-5
+    # (quirk WP-268-hssmall-implex-tangent-drops-dgsec). nu_ur is still preserved exactly
+    # by the isotropic part. The shear rows carry no correction (u_3..5 = 0), so Ge = C33.
+    # This step is uniaxial in x, so u_1 = u_2 and u_1 * row0 - u_0 * row1 eliminates the
+    # rank-1 term. Ke then follows from its zz column (measured nu = 0.2 to 7e-17).
+    kap = (2.0 * (1.0 + 0.20)) / (3.0 * (1.0 - 2.0 * 0.20))   # Kur_ref / Gur_ref
+    u = np.array([kap + 4.0 / 3.0, kap - 2.0 / 3.0, kap - 2.0 / 3.0])
+    ge = ctan_imp[3, 3]
+    r = u[1] * ctan_imp[0, :] - u[0] * ctan_imp[1, :]
+    ke = r[2] / (u[1] - u[0]) + 2.0 * ge / 3.0
+    nu_iso = (3.0 * ke - 2.0 * ge) / (2.0 * (3.0 * ke + ge))
+    assert abs(nu_iso - 0.20) < 1e-12
+    assert np.abs(r[3:]).max() <= 1e-9 * np.abs(ctan_imp).max()
 
     # Second elastic unloading step: verify IMPL-EX stress matches implicit elastic stress
     # (confirming dsig_p was identically zero on the preceding elastic step!)

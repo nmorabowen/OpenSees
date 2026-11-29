@@ -30,21 +30,19 @@ Asserted per leg: the probe is plastic (the FD departs from 'stiffInitial'), the
 unsymmetric (ASYM_MIN), max|K - K_fd| <= TOL * max|K|. Break-the-gate, in process: the
 initial (elastic) tangent and the symmetrized sym(K) must miss by > MISS_FACTOR x TOL.
 
-TOL: measured on the pre-WP-268 engine where WP-268 leaves the path unchanged; the
-other legs are PROVISIONAL until re-measured with _diag() on the WP-268 build (see TOL).
+TOL: ~100x the error measured with _diag() on the WP-268 build (see TOL).
 Also the binary twin of the partial-reversal fix: on the pre-WP engine the implicit
 HSsmall legs miss by 4.5-6.8 % (per Gauss point 1-13 %; quirk
 WP-268-hssmall-dgsec-drops-the-reversal-projector).
 
 Also here: -cornerSens parse guards, the stress of -cornerSens dual bit-identical to the
-default along a plastic path (only the tangent may differ), and a database round trip of
-the new wire field (kLadrunoHSWireSize 76 -> 77).
+default along a plastic path (only the tangent may differ), and a database round trip
+that proves the new wire field (kLadrunoHSWireSize 76 -> 77) travels.
 """
 import numpy as np
 import pytest
 
 from _testbed import ops
-from _testbed.roundtrip import database_roundtrip
 
 pytestmark = [pytest.mark.zone_a]
 
@@ -89,23 +87,23 @@ MATS = {
     "hss_implex": _hss(2.0) + ("-implex",),
     "hss_implex_shear": _hss(8.0) + ("-implex",),
 }
-# max|K - K_fd| / max|K|. Measured 2026-11-29 on the PRE-WP-268 engine (dist built
-# 2026-11-15 from a ladruno whose HS kernel and material equal abdcf1026's) where WP-268
-# leaves that path's tangent unchanged; tol ~100x. The rest is PROVISIONAL: re-measure on
-# the WP-268 build with _diag() and tighten.
-#   hs_shear 4.2e-10, hs_corner 4.4e-9 (the central-FD corner sens), hs_implex 9.5e-12;
-#   on the pre-WP engine the HSsmall legs FAILED: hss_shear 6.8e-2, hss_corner 4.5e-2
-#   (dG_sec/deps after a partial reversal), hss_implex / hss_implex_shear 8.5e-2 (that,
-#   plus the dropped (kappa deps_v m + 2 deps_dev) (x) dG_sec/deps IMPL-EX term).
+# max|K - K_fd| / max|K|, tol ~100x the error measured 2026-11-29 on the WP-268 MSVC
+# build (ladrunoBuild 43110c52f); the pre-WP-268 engine (dist built 2026-11-15, HS kernel
+# and material behaving as abdcf1026's) in brackets:
+#   hs_shear 4.2e-10 [4.2e-10]   hs_corner 4.4e-9 [4.4e-9]   hs_corner_dual 9.5e-11 [n/a]
+#   hs_implex 9.5e-12 [9.5e-12]  hss_shear 2.0e-9 [6.8e-2]   hss_corner 6.7e-9 [4.5e-2]
+#   hss_implex 2.0e-9 [8.5e-2]   hss_implex_shear 2.0e-9 [8.5e-2]
+# The HSsmall brackets are the partial-reversal dG_sec/deps defect (implicit) plus the
+# dropped (kappa deps_v m + 2 deps_dev) (x) dG_sec/deps IMPL-EX term: 1e5-1e7 x the tol.
 TOL = {
     "hs_shear": 5e-8,
     "hs_corner": 5e-7,
-    "hs_corner_dual": 5e-7,   # provisional
+    "hs_corner_dual": 1e-8,
     "hs_implex": 1e-9,
-    "hss_shear": 1e-6,        # provisional (kernel: C_alg vs FD 1e-10 at every rig GP)
-    "hss_corner": 1e-6,       # provisional
-    "hss_implex": 1e-6,       # provisional
-    "hss_implex_shear": 1e-6,  # provisional
+    "hss_shear": 2e-7,
+    "hss_corner": 7e-7,
+    "hss_implex": 2e-7,
+    "hss_implex_shear": 2e-7,
 }
 # The HS IMPL-EX map is affine in the strain (G = Gur s_n from the committed stress):
 # its tangent is symmetric and close to 'stiffInitial', so the plastic / asymmetry /
@@ -270,49 +268,85 @@ def test_corner_sens_dual_leaves_stress_bit_identical():
 
 
 def test_corner_sens_survives_database_roundtrip():
-    """kLadrunoHSWireSize 76 -> 77: corner_sens is sent and received."""
-    def build_and_step():
-        cube = {1: (0, 0, 0), 2: (1, 0, 0), 3: (1, 1, 0), 4: (0, 1, 0),
-                5: (0, 0, 1), 6: (1, 0, 1), 7: (1, 1, 1), 8: (0, 1, 1)}
+    """kLadrunoHSWireSize 76 -> 77: corner_sens is sent and received.
+
+    The tangent is NOT on the wire: recvSelf rebuilds Dtan_ as the initial tangent by
+    design (pre-WP-268), so the round trip is judged on the NEXT step's tangent. Build
+    with -cornerSens dual, save, restore onto a skeleton built with -cornerSens fd, take
+    one more (corner-regime) step: that tangent must be the continuous dual run's bit for
+    bit, and fd and dual must differ there, or the leg could not see a lost field.
+    Measured on the WP-268 build (43110c52f): |fd - dual| / max = 2.5e-9; restored vs
+    continuous dual 0 (and the reverse direction, fd onto a dual skeleton, 0).
+    A database written by the pre-WP-268 binary (76 doubles) fails CLOSED with this build
+    (FileDatastore keys vectors by size: "Domain::recv - Ele ... failed in recvSelf()" and
+    restore raises). The fork keeps no legacy wire for this material.
+    """
+    import os
+    import tempfile
+
+    cube = {1: (0, 0, 0), 2: (1, 0, 0), 3: (1, 1, 0), 4: (0, 1, 0),
+            5: (0, 0, 1), 6: (1, 0, 1), 7: (1, 1, 1), 8: (0, 1, 1)}
+
+    def skeleton(flag):
         ops.wipe()
         ops.model("basic", "-ndm", 3, "-ndf", 3)
         for n, xyz in cube.items():
             ops.node(n, *xyz)
-        ops.fix(1, 1, 1, 1)
-        ops.fix(2, 0, 1, 1)
-        ops.fix(3, 0, 0, 1)
-        ops.fix(4, 1, 0, 1)
-        ops.fix(5, 1, 1, 0)
-        ops.fix(6, 0, 1, 0)
-        ops.fix(8, 1, 0, 0)
-        for n in (3, 6, 7):
-            ops.equalDOF(2, n, 1)
-        for n in (3, 7, 8):
-            ops.equalDOF(4, n, 2)
-        for n in (6, 7, 8):
-            ops.equalDOF(5, n, 3)
-        ops.nDMaterial(*(_HS + ("-cornerSens", "dual")))
+            ops.fix(n, 1, 1, 1)
+        ops.nDMaterial(*(_HS + ("-cornerSens", flag)))
         ops.element("stdBrick", 1, 1, 2, 3, 4, 5, 6, 7, 8, 1)
-        ops.timeSeries("Constant", 1)
-        ops.pattern("Plain", 1, 1)
-        ops.load(2, -60.0, 0.0, 0.0)
-        ops.load(4, 0.0, -60.0, 0.0)
-        ops.timeSeries("Linear", 2)
-        ops.pattern("Plain", 2, 2)
-        ops.load(5, 0.0, 0.0, -1.0)
         ops.system("FullGeneral")
         ops.numberer("Plain")
         ops.constraints("Plain")
-        ops.test("NormDispIncr", 1.0e-9, 40, 0)
+        ops.test("NormDispIncr", 1.0e-10, 20, 0)
         ops.algorithm("Newton")
-        ops.integrator("DisplacementControl", 5, 3, -0.002)
+        ops.integrator("LoadControl", 1.0)
         ops.analysis("Static")
-        assert ops.analyze(5) == 0
 
-    def probe_state():
-        return (list(ops.eleResponse(1, "material", 1, "stress"))
-                + list(ops.eleResponse(1, "material", 1, "state"))
-                + list(ops.eleResponse(1, "material", 1, "tangent")))
+    def step(k):
+        t = k / 40.0
+        exx, eyy, ezz = -6.0e-3 * t, -1.0e-3 * t, -1.5e-3 * t
+        gxy, gyz, gxz = 2.0e-3 * np.sin(4 * t), 5.0e-4 * t, -8.0e-4 * t
+        for n, (x, y, z) in cube.items():
+            ops.setNodeDisp(n, 1, exx * x + 0.5 * gxy * y + 0.5 * gxz * z, "-commit")
+            ops.setNodeDisp(n, 2, 0.5 * gxy * x + eyy * y + 0.5 * gyz * z, "-commit")
+            ops.setNodeDisp(n, 3, 0.5 * gxz * x + 0.5 * gyz * y + ezz * z, "-commit")
+        assert ops.analyze(1) == 0
 
-    database_roundtrip(build_and_step, probe_nodes=[2, 4, 5, 7], ndf=3,
-                       dbname="ladruno_hs268_rt", probe_fn=probe_state, rounds=2)
+    def tangent():
+        return np.array(ops.eleResponse(1, "material", 1, "tangent"), dtype=float)
+
+    def continuous(flag, n=21):
+        skeleton(flag)
+        for k in range(1, n + 1):
+            step(k)
+        reg = int(ops.eleResponse(1, "material", 1, "regime")[0])
+        return tangent(), reg
+
+    def restored(build_flag, skel_flag, n=20):
+        with tempfile.TemporaryDirectory(prefix="ladruno_hs268_", ignore_cleanup_errors=True) as td:
+            db = os.path.join(td, "hs")
+            skeleton(build_flag)
+            for k in range(1, n + 1):
+                step(k)
+            try:
+                ops.database("File", db)
+            except Exception as exc:  # noqa: BLE001 - build without FE_Datastore
+                pytest.skip(f"database() unsupported in this build: {exc}")
+            ops.save(1)
+            ops.wipe()
+            skeleton(skel_flag)
+            ops.database("File", db)
+            ops.restore(1)
+            step(n + 1)
+            C = tangent()
+            ops.wipe()   # release the FE_Datastore file handles before cleanup
+        return C
+
+    C_dual, reg = continuous("dual")
+    C_fd, _ = continuous("fd")
+    assert reg in (4, 5), f"step 21 is not in a corner regime ({reg})"
+    scale = np.abs(C_dual).max()
+    assert np.abs(C_fd - C_dual).max() / scale > 1e-10, "fd and dual agree: the leg cannot see the field"
+    assert np.array_equal(restored("dual", "fd"), C_dual)
+    assert np.array_equal(restored("fd", "dual"), C_fd)
