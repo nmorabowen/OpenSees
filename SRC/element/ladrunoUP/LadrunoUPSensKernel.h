@@ -40,7 +40,7 @@
 //    3  xPerm                k̄_x
 //    4  yPerm                k̄_y
 //    5  zPerm (3D)           k̄_z
-//    6  perm                 every k̄_i at once (isotropic scaling)
+//    6  perm                 every k̄_i = θ at once (isotropic k̄ only: refused otherwise)
 //    7  biotAlpha            α      (Q, 1/Q̄, the hypo coupling and −αp·m)
 //    8  poro | porosity      n₀     (1/Q̄; hypo n(J; n₀) and the Kozeny–Carman n₀ normalisation)
 //    9  Kf                   K_f    (1/Q̄)
@@ -82,6 +82,13 @@ enum ParamID {
 
 inline bool isElementParam(int pid) { return pid >= PID_XPERM && pid <= PID_KS; }
 
+// One Parameter may hold SEVERAL of an element's ids (`parameter 1 element 1
+// xPerm` + `addToParameter 1 element 1 yPerm`): Parameter::activate calls
+// activateParameter once per id, so the element keeps a MASK of active ids
+// (bit pid), never just the last one. Every id sets its input to θ in
+// updateParameter, so each seeds a derivative of exactly 1 (not a sum).
+inline unsigned maskBit(int pid) { return isElementParam(pid) ? (1u << pid) : 0u; }
+
 // The element's raw scalar inputs, on scalar P.
 template <class P>
 struct Params {
@@ -91,8 +98,8 @@ struct Params {
 
 // The raw inputs as Dual<1>, derivative 1 on the active parameter (none if pid
 // is not an element parameter: then every derivative below is zero).
-inline Params<D1> seed(int pid, int ndm, double alpha, double n0, double Kf,
-                       double Ks, const double kbar[3])
+inline Params<D1> seedMask(unsigned mask, int ndm, double alpha, double n0,
+                           double Kf, double Ks, const double kbar[3])
 {
   Params<D1> q;
   q.alpha = D1(alpha);
@@ -100,18 +107,23 @@ inline Params<D1> seed(int pid, int ndm, double alpha, double n0, double Kf,
   q.Kf = D1(Kf);
   q.Ks = D1(Ks);
   for (int i = 0; i < 3; i++) q.kbar[i] = D1(kbar[i]);
-  switch (pid) {
-    case PID_XPERM: q.kbar[0].d[0] = 1.0; break;
-    case PID_YPERM: q.kbar[1].d[0] = 1.0; break;
-    case PID_ZPERM: if (ndm == 3) q.kbar[2].d[0] = 1.0; break;
-    case PID_PERM:  for (int i = 0; i < ndm; i++) q.kbar[i].d[0] = 1.0; break;
-    case PID_BIOT_ALPHA: q.alpha.d[0] = 1.0; break;
-    case PID_PORO:  q.n0.d[0] = 1.0; break;
-    case PID_KF:    q.Kf.d[0] = 1.0; break;
-    case PID_KS:    q.Ks.d[0] = 1.0; break;
-    default: break;
-  }
+  if (mask & maskBit(PID_XPERM)) q.kbar[0].d[0] = 1.0;
+  if (mask & maskBit(PID_YPERM)) q.kbar[1].d[0] = 1.0;
+  if ((mask & maskBit(PID_ZPERM)) && ndm == 3) q.kbar[2].d[0] = 1.0;
+  if (mask & maskBit(PID_PERM))
+    for (int i = 0; i < ndm; i++) q.kbar[i].d[0] = 1.0;
+  if (mask & maskBit(PID_BIOT_ALPHA)) q.alpha.d[0] = 1.0;
+  if (mask & maskBit(PID_PORO)) q.n0.d[0] = 1.0;
+  if (mask & maskBit(PID_KF))   q.Kf.d[0] = 1.0;
+  if (mask & maskBit(PID_KS))   q.Ks.d[0] = 1.0;
   return q;
+}
+
+// One id (the check's entry point): seedMask with that id's bit.
+inline Params<D1> seed(int pid, int ndm, double alpha, double n0, double Kf,
+                       double Ks, const double kbar[3])
+{
+  return seedMask(maskBit(pid), ndm, alpha, n0, Kf, Ks, kbar);
 }
 
 // 1/Q̄ with the element constructor's guard (K_f <= 0 => storage 0).

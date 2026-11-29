@@ -97,8 +97,19 @@ Current list (this supersedes the WP-267 list above):
 - **Still stubbed** (they return 0):
   - `LadrunoRebarBuckling`, every other fork uniaxial, and every fork nD material
     (`LadrunoCohesiveHingeBiaxial` included);
-  - the vanilla `ElasticIsotropicPlaneStrain2D`. So a 2D `LadrunoUP` skeleton `E`
-    or `nu` gives 0. In 3D, `ElasticIsotropicThreeDimensional` differentiates them.
+  - the vanilla `ElasticIsotropicPlaneStrain2D`. So a 2D `ElasticIsotropic`
+    `LadrunoUP` skeleton `E` or `nu` gives 0. In 3D, `ElasticIsotropicThreeDimensional`
+    differentiates them, through `getStressSensitivity` only;
+  - `getRhoSensitivity`, for `rho`: among nD materials only `AcousticMedium` has
+    one. So a skeleton `rho` (mass, body load, αM) is a silent zero with every
+    usable skeleton;
+  - `getTangentSensitivity` / `getInitialTangentSensitivity`: no usable skeleton
+    has them (only `CapPlasticity` and `ConcreteMcftNonLinear7`). So the auto
+    stabilization α and stiffness-proportional Rayleigh cannot follow a material
+    parameter; LadrunoUP warns once (quirk `WP-271-up-ddm-lanes`).
+- **Vanilla elements without DDM:** `FourNodeQuad` (`quad`) has no sensitivity
+  method. Its `sensNodeDisp` is 0 for any parameter (found as a would-be control
+  in WP-271).
 - **Hosts that accept a parameter but do not differentiate it:**
   `LadrunoDispBeamColumn2d` / `LadrunoForceBeamColumn2d` with `hinge` (#1184).
   `LadrunoIMKBeam` and `LadrunoEmbeddedRebar` have no sensitivity methods.

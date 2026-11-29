@@ -937,6 +937,15 @@ static void legSeed()
       ok = ok && (US::isElementParam(pid) == (pid >= 3 && pid <= 10));
     }
   gate(ok, "E  seed map: each id seeds exactly its own input (zPerm 2D, ids 0/1/11 and foreign: none)");
+
+  // one Parameter holding several ids of one element (review m2): the mask
+  // seeds every one of them with derivative 1, never just the last
+  const unsigned m = US::maskBit(3) | US::maskBit(4) | US::maskBit(9) | US::maskBit(1);
+  Params<D1> q = US::seedMask(m, 3, 0.9, 0.4, 2e6, 3e7, kb);
+  const bool okm = q.kbar[0].d[0] == 1.0 && q.kbar[1].d[0] == 1.0 && q.kbar[2].d[0] == 0.0 &&
+                   q.Kf.d[0] == 1.0 && q.alpha.d[0] == 0.0 && q.n0.d[0] == 0.0 &&
+                   q.Ks.d[0] == 0.0 && US::maskBit(1) == 0u && US::maskBit(0) == 0u;
+  gate(okm, "E  seed mask: xPerm|yPerm|Kf in one Parameter seeds all three (stage id 1 seeds nothing)");
 }
 
 int main()

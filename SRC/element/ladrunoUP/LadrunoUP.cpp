@@ -143,7 +143,7 @@ LadrunoUP::LadrunoUP(int tag, int ndm, const ID &nodeTags,
    kInitSolidValid_(false), kcSolidValid_(false),
    k0Valid_(false), k0Dirty_(true), stabAlpha_(0.0), stabDirty_(true),
    geomValid_(false), elemH_(0.0), charLen_(0.0),
-   parameterID_(0), ddmNoticeShown_(false),            // WP-271 DDM
+   paramMask_(0),                                      // WP-271 DDM
    incPRowLatched_(false), incDtLatched_(0.0)
 {
   for (int n = 0; n < UP_MAX_NODES; n++)
@@ -232,7 +232,7 @@ LadrunoUP::LadrunoUP()
    kInitSolidValid_(false), kcSolidValid_(false),
    k0Valid_(false), k0Dirty_(true), stabAlpha_(0.0), stabDirty_(true),
    geomValid_(false), elemH_(0.0), charLen_(0.0),
-   parameterID_(0), ddmNoticeShown_(false),            // WP-271 DDM
+   paramMask_(0),                                      // WP-271 DDM
    incPRowLatched_(false), incDtLatched_(0.0)
 {
   for (int n = 0; n < UP_MAX_NODES; n++)
@@ -1830,13 +1830,19 @@ int LadrunoUP::setParameter(const char **argv, int argc, Parameter &param)
 
   // element permeabilities (live k̄ updates — upstream keep, bug-fixed wiring:
   // brickUP's zPerm→y-id defect is one of the §3.5 fix items)
-  if (strcmp(argv[0], "xPerm") == 0)
+  if (strcmp(argv[0], "xPerm") == 0) {
+    param.setValue(kbar_[0]);           // WP-271: getParamValue reads it
     return param.addObject(3, this);
-  if (strcmp(argv[0], "yPerm") == 0)
+  }
+  if (strcmp(argv[0], "yPerm") == 0) {
+    param.setValue(kbar_[1]);
     return param.addObject(4, this);
+  }
   if (strcmp(argv[0], "zPerm") == 0) {
-    if (ndm_ == 3)
+    if (ndm_ == 3) {
+      param.setValue(kbar_[2]);
       return param.addObject(5, this);
+    }
     return -1;
   }
 
@@ -1844,7 +1850,15 @@ int LadrunoUP::setParameter(const char **argv, int argc, Parameter &param)
   // sensitivities (ids: ladruno_up_sens::ParamID). Matched BEFORE the material
   // catch-all, so a skeleton material's parameter of the same name needs the
   // explicit "material <gp> <name>" form.
-  if (strcmp(argv[0], "perm") == 0) {             // every k̄_i at once
+  if (strcmp(argv[0], "perm") == 0) {             // every k̄_i = θ at once
+    for (int i = 1; i < ndm_; i++)
+      if (kbar_[i] != kbar_[0]) {
+        opserr << "LadrunoUP::setParameter - element " << this->getTag()
+               << ": 'perm' sets every k̄_i to one value and needs an isotropic "
+                  "-perm (got " << kbar_[0] << " / " << kbar_[i]
+               << "); use xPerm / yPerm / zPerm\n";
+        return -1;
+      }
     param.setValue(kbar_[0]);
     return param.addObject(ladruno_up_sens::PID_PERM, this);
   }
@@ -1942,9 +1956,16 @@ int LadrunoUP::updateParameter(int parameterID, Information &info)
       }
       k0Dirty_ = true;    // K0_ carries H
       stabDirty_ = true;  // pinned: both caches dirty on perm updates
+      if (hypoActive_ && geomValid_)
+        this->updateHypo();   // WP-271: H_cur / k_sp are per-evaluation caches
       return 0;
     }
     case ladruno_up_sens::PID_PERM: {      // WP-271: every k̄_i
+      if (info.theDouble < 0.0) {
+        opserr << "LadrunoUP::updateParameter - element " << this->getTag()
+               << ": perm must be >= 0 (got " << info.theDouble << "); unchanged\n";
+        return -1;
+      }
       for (int i = 0; i < ndm_; i++)
         kbar_[i] = info.theDouble;
       if (geomValid_) {
@@ -1955,12 +1976,26 @@ int LadrunoUP::updateParameter(int parameterID, Information &info)
       }
       k0Dirty_ = true;
       stabDirty_ = true;
+      if (hypoActive_ && geomValid_)
+        this->updateHypo();
       return 0;
     }
     case ladruno_up_sens::PID_BIOT_ALPHA:  // WP-271: α, n₀, K_f, K_s — re-derive
     case ladruno_up_sens::PID_PORO:        // 1/Q̄ from the raw inputs (never from
     case ladruno_up_sens::PID_KF:          // the stored value) and rebuild Q/H/S
     case ladruno_up_sens::PID_KS: {
+      // the parser's domain (OPS_LadrunoUP): 0 < n <= alpha <= 1, Kf > 0
+      double al = biotAlpha_, n = poro_, kf = Kf_;
+      if (parameterID == ladruno_up_sens::PID_BIOT_ALPHA) al = info.theDouble;
+      else if (parameterID == ladruno_up_sens::PID_PORO)  n = info.theDouble;
+      else if (parameterID == ladruno_up_sens::PID_KF)    kf = info.theDouble;
+      if (!(al > 0.0 && al <= 1.0 && n > 0.0 && n <= al && kf > 0.0)) {
+        opserr << "LadrunoUP::updateParameter - element " << this->getTag()
+               << ": the update leaves n = " << n << ", alpha = " << al
+               << ", Kf = " << kf << " outside 0 < n <= alpha <= 1, Kf > 0; "
+                  "unchanged\n";
+        return -1;
+      }
       if (parameterID == ladruno_up_sens::PID_BIOT_ALPHA) biotAlpha_ = info.theDouble;
       else if (parameterID == ladruno_up_sens::PID_PORO)  poro_ = info.theDouble;
       else if (parameterID == ladruno_up_sens::PID_KF)    Kf_ = info.theDouble;
@@ -1982,6 +2017,8 @@ int LadrunoUP::updateParameter(int parameterID, Information &info)
             }
       }
       k0Dirty_ = true;    // K0_ carries Q
+      if (hypoActive_ && geomValid_)
+        this->updateHypo();   // Q_cur / S_cur / H_cur are per-evaluation caches
       return 0;
     }
     default:
@@ -2001,7 +2038,9 @@ int LadrunoUP::updateParameter(int parameterID, Information &info)
 //   getResistingForceSensitivity = ∂/∂θ [∫Bᵀσ′dv − Q p − body ; H p − f_seep]
 //                                  (σ′ through the material's CONDITIONAL
 //                                   stress sensitivity: its history included)
-//   getDampSensitivity           = ∂/∂θ [αM·M_s, 0 ; Qᵀ, S]  (+ αH̃: no θ in it)
+//   getDampSensitivity           = ∂/∂θ [C_Ray, 0 ; Qᵀ, S + α_stab H̃]  (C_Ray and
+//                                  α_stab through the material's tangent
+//                                  sensitivities: zero for element parameters)
 //   getMassSensitivity           = ∂M_s/∂θ through the material's ∂ρ/∂θ
 // On corot | hypo with Δt > 0 the residual's p-row rate terms are the
 // INCREMENTAL form (getResistingForceIncInertia); their θ-derivative at the
@@ -2010,23 +2049,34 @@ int LadrunoUP::updateParameter(int parameterID, Information &info)
 // The rest of that lane's mismatch (the velocity-form −C·(…dU_n…) RHS terms and
 // the dominant-term tangent) is the integrator's and is documented, not hidden.
 
-static const int UP_MAX_GP = 16;   // shape-provider family cap (H8: 8)
+// Per-GP scratch cap of the sensitivity pass: the largest nGP of the shape
+// providers (LadrunoUPShapes.h: H8 8, Q4 4, BTET10 4, BT6 3, T3 1), with margin;
+// the detJall[16] buffer of setDomain uses the same bound.
+static const int UP_MAX_GP = 16;
 
+// Parameter::activate calls this once per id the Parameter holds on this
+// element (0 when it deactivates): accumulate a mask, never keep only the last.
 int LadrunoUP::activateParameter(int passedParameterID)
 {
-  parameterID_ = passedParameterID;
+  if (passedParameterID == 0)
+    paramMask_ = 0;
+  else
+    paramMask_ |= ladruno_up_sens::maskBit(passedParameterID);
   return 0;
 }
 
+// One-time notices are once per PROCESS (function-local flags, the fork idiom
+// of setDomain's BTET10 winding note): a warning per element floods a mesh.
 void LadrunoUP::ddmLaneNotice(void)
 {
-  if (ddmNoticeShown_)
+  static bool laneShown = false;
+  if (laneShown)
     return;
   if (!(corotActive_ || hypoActive_ || dynSeepage_))
     return;
-  ddmNoticeShown_ = true;   // per instance: no process-wide static state
-  opserr << "WARNING LadrunoUP tag " << this->getTag()
-         << ": DDM sensitivity is APPROXIMATE on this element (";
+  laneShown = true;
+  opserr << "WARNING LadrunoUP (tag " << this->getTag() << " and every other "
+            "such element; printed once): DDM sensitivity is APPROXIMATE (";
   if (corotActive_ || hypoActive_)
     opserr << (corotActive_ ? "-geom corot" : "-geom hypo")
            << ": dominant-term tangent; incremental p-row vs the integrator's "
@@ -2038,6 +2088,47 @@ void LadrunoUP::ddmLaneNotice(void)
               "not in getMass";
   opserr << "). The exact lane is -geom linear with -dynSeepage off "
             "(quirk WP-271-up-ddm-lanes)\n";
+}
+
+// ∂α_stab/∂θ, α_stab = α₀h²/(K + 4G/3) = α₀h²/(λ + 2G) from GP 0's initial
+// tangent (stabAlphaValue). Zero for every element parameter; for a material
+// parameter it needs the material's getInitialTangentSensitivity.
+double LadrunoUP::stabAlphaSens(int gradIndex, bool &carried)
+{
+  carried = true;
+  if (pOrder_ != 0 || stabMode_ != 1)
+    return 0.0;                       // off, manual (a constant) or Taylor–Hood
+  double al = this->stabAlphaValue();
+  if (al == 0.0)
+    return 0.0;                       // disabled by the den <= 0 guard
+  const Matrix &dD0 = theMaterials_[0]->getInitialTangentSensitivity(gradIndex);
+  if (dD0.noRows() != nStr_ || dD0.noCols() != nStr_) {
+    carried = false;
+    return 0.0;
+  }
+  const Matrix &D0 = theMaterials_[0]->getInitialTangent();
+  const int g = (ndm_ == 2) ? 2 : 3;
+  double den = D0(0, 1) + 2.0 * D0(g, g);
+  double dden = dD0(0, 1) + 2.0 * dD0(g, g);
+  return (den != 0.0) ? -al * dden / den : 0.0;
+}
+
+// ∫ Bᵀ ∂D/∂θ B dv (reference B, as buildSolidK) from the GP materials'
+// tangent (or initial-tangent) sensitivity; false if no GP provides one.
+bool LadrunoUP::solidKSens(Matrix &dK, int gradIndex, bool initial)
+{
+  dK.Zero();
+  bool any = false;
+  for (int gp = 0; gp < nGP_; gp++) {
+    const Matrix &dD = initial ? theMaterials_[gp]->getInitialTangentSensitivity(gradIndex)
+                               : theMaterials_[gp]->getTangentSensitivity(gradIndex);
+    if (dD.noRows() != nStr_ || dD.noCols() != nStr_)
+      continue;
+    this->formB(gp, Bscratch_);
+    dK.addMatrixTripleProduct(1.0, Bscratch_, dD, dv_[gp]);
+    any = true;
+  }
+  return any;
 }
 
 // The per-GP seepage drive getResistingForce used (same expressions): fluid
@@ -2065,7 +2156,7 @@ void LadrunoUP::sensDrive(int gp, double drive[3]) const
 void LadrunoUP::sensLinearBlocks(double *dQ, double *dH, double *dS) const
 {
   using namespace ladruno_up_sens;
-  Params<D1> q = seed(parameterID_, ndm_, biotAlpha_, poro_, Kf_, Ks_, kbar_);
+  Params<D1> q = seedMask(paramMask_, ndm_, biotAlpha_, poro_, Kf_, Ks_, kbar_);
   D1 Q[UP_MAX_NODES * 3 * UP_MAX_NODES], H[UP_MAX_NODES * UP_MAX_NODES],
      S[UP_MAX_NODES * UP_MAX_NODES];
   linearBlocks(nGP_, nNodes_, nP_, ndm_, dNuAll_.data(),
@@ -2086,7 +2177,7 @@ void LadrunoUP::sensHypoBlocks(int gradIndex, double *dfu, double *dQ,
                                double *dcpl)
 {
   using namespace ladruno_up_sens;
-  Params<D1> q = seed(parameterID_, ndm_, biotAlpha_, poro_, Kf_, Ks_, kbar_);
+  Params<D1> q = seedMask(paramMask_, ndm_, biotAlpha_, poro_, Kf_, Ks_, kbar_);
   const int nU = nNodes_ * 3;
   D1 fu[UP_MAX_NODES * 3], Q[UP_MAX_NODES * 3 * UP_MAX_NODES],
      H[UP_MAX_NODES * UP_MAX_NODES], S[UP_MAX_NODES * UP_MAX_NODES],
@@ -2158,9 +2249,46 @@ const Vector &LadrunoUP::getResistingForceSensitivity(int gradIndex)
     return sensF_;
   this->ddmLaneNotice();
 
-  const bool elemParam = ladruno_up_sens::isElementParam(parameterID_);
+  const bool elemParam = (paramMask_ != 0);
   const bool inc = incPRowLatched_ && incDtLatched_ > 0.0;
   const double *bAct = (applyLoad_ == 1) ? appliedB_ : b_;
+
+  // a skeleton-material parameter is active iff some GP reports a non-zero
+  // stress sensitivity; then the auto α_stab and the stiffness-proportional
+  // Rayleigh terms need the material's tangent sensitivities
+  bool carried = true;
+  const double dal = this->stabAlphaSens(gradIndex, carried);
+  if (!elemParam) {
+    bool matActive = false;
+    for (int gp = 0; gp < nGP_ && !matActive; gp++) {
+      const Vector &ds = theMaterials_[gp]->getStressSensitivity(gradIndex, true);
+      if (ds.Size() == nStr_ && ds.Norm() > 0.0)
+        matActive = true;
+    }
+    static bool matShown = false;
+    if (matActive && !matShown) {
+      bool lostStab = !carried;
+      bool lostK  = (betaK != 0.0) &&
+                    theMaterials_[0]->getTangentSensitivity(gradIndex).noRows() != nStr_;
+      bool lostK0 = (betaK0 != 0.0) &&
+                    theMaterials_[0]->getInitialTangentSensitivity(gradIndex).noRows() != nStr_;
+      bool lostKc = (betaKc != 0.0);
+      if (lostStab || lostK || lostK0 || lostKc) {
+        matShown = true;
+        opserr << "WARNING LadrunoUP (tag " << this->getTag() << "; printed once): "
+                  "DDM of a skeleton-material parameter is NOT exact here: the "
+                  "material provides no "
+               << (lostStab || lostK0 ? "getInitialTangentSensitivity " : "")
+               << (lostK ? "getTangentSensitivity " : "")
+               << "for the "
+               << (lostStab ? "auto stabilization alpha (-stab auto) " : "")
+               << ((lostK || lostK0) ? "stiffness-proportional Rayleigh term " : "")
+               << (lostKc ? "(betaKc is never carried) " : "")
+               << "- use -stab off or a manual value and mass-proportional "
+                  "Rayleigh (quirk WP-271-up-ddm-lanes)\n";
+      }
+    }
+  }
 
   double pTrial[UP_MAX_NODES], dp[UP_MAX_NODES];
   for (int bb = 0; bb < nP_; bb++) {
@@ -2200,7 +2328,7 @@ const Vector &LadrunoUP::getResistingForceSensitivity(int gradIndex)
       if (inc) {
         double sq = dcpl[bb];
         for (int cc = 0; cc < nP_; cc++)
-          sq += dS[bb * nP_ + cc] * dp[cc];
+          sq += (dS[bb * nP_ + cc] + dal * HtUnit_[bb * nP_ + cc]) * dp[cc];
         s += sq / incDtLatched_;
       }
       sensF_(pOff_[carrierNodes_[bb]]) += s;
@@ -2243,13 +2371,23 @@ const Vector &LadrunoUP::getResistingForceSensitivity(int gradIndex)
         sensF_(uOff_[a] + i) -= Nu[a] * drho * bAct[i] * dv_[gp];
   }
 
-  if (!elemParam)
-    return sensF_;                  // H, f_seep, S, Q hold no other parameter
+  if (!elemParam) {
+    // H, f_seep, S, Q hold no other parameter; corot's incremental row still
+    // carries ∂α_stab/∂θ H̃ Δp / Δt
+    if (inc && corotActive_ && dal != 0.0)
+      for (int bb = 0; bb < nP_; bb++) {
+        double sq = 0.0;
+        for (int cc = 0; cc < nP_; cc++)
+          sq += dal * HtUnit_[bb * nP_ + cc] * dp[cc];
+        sensF_(pOff_[carrierNodes_[bb]]) += sq / incDtLatched_;
+      }
+    return sensF_;
+  }
 
   // ---- p-rows: ∂H/∂θ p − ∂f_seep/∂θ (+ corot's incremental rate terms) -----
   {
     using namespace ladruno_up_sens;
-    Params<D1> q = seed(parameterID_, ndm_, biotAlpha_, poro_, Kf_, Ks_, kbar_);
+    Params<D1> q = seedMask(paramMask_, ndm_, biotAlpha_, poro_, Kf_, Ks_, kbar_);
     double drive[UP_MAX_GP * 3];
     for (int gp = 0; gp < nGP_; gp++)
       this->sensDrive(gp, &drive[gp * 3]);
@@ -2266,7 +2404,7 @@ const Vector &LadrunoUP::getResistingForceSensitivity(int gradIndex)
       for (int row = 0; row < nU_; row++)
         sq += dQ[row * nP_ + bb] * (uDcur_(row) - uDn_(row));
       for (int cc = 0; cc < nP_; cc++)
-        sq += dS[bb * nP_ + cc] * dp[cc];
+        sq += (dS[bb * nP_ + cc] + dal * HtUnit_[bb * nP_ + cc]) * dp[cc];
       s += sq / incDtLatched_;
     }
     sensF_(pOff_[carrierNodes_[bb]]) += s;
@@ -2274,31 +2412,57 @@ const Vector &LadrunoUP::getResistingForceSensitivity(int gradIndex)
   return sensF_;
 }
 
-// ∂(getDamp)/∂θ: [αM ∂M_s/∂θ , 0 ; ∂Qᵀ/∂θ , ∂S/∂θ]. The p-rows are zero while
-// the latched residual used the incremental p-row (corot | hypo, Δt > 0):
-// that row's θ-derivative is already in getResistingForceSensitivity. The
-// stiffness-proportional Rayleigh parts would need the material's tangent
-// sensitivity: zero for every element parameter, not carried for a material
-// parameter (documented in the quirk).
+// ∂(getDamp)/∂θ = [∂C_Ray/∂θ , 0 ; ∂Qᵀ/∂θ , ∂S/∂θ + ∂α_stab/∂θ H̃].
+//  C_Ray = αM M_s + βK K_s + βK0 K_s0 + βKc K_sc (buildCRaySolid): its
+//  derivative through the material's ∂ρ/∂θ, getTangentSensitivity (βK) and
+//  getInitialTangentSensitivity (βK0); βKc's committed tangent has no
+//  sensitivity in the material API and is not carried (warned). Rotated as one
+//  block under corot, like getDamp. Zero for every element parameter.
+//  The p-rows are zero while the latched residual used the incremental p-row
+//  (corot | hypo, Δt > 0): that row's θ-derivative is in
+//  getResistingForceSensitivity.
 const Matrix &LadrunoUP::getDampSensitivity(int gradIndex)
 {
   sensC_.Zero();
   if (!geomValid_)
     return sensC_;
 
-  if (alphaM != 0.0) {              // αM·M_s is rotation-invariant (m·I blocks)
+  CRayScratch_.Zero();
+  bool anyC = false;
+  if (alphaM != 0.0) {
     this->buildSolidMassSens(MsolScratch_, gradIndex);
+    CRayScratch_.addMatrix(1.0, MsolScratch_, alphaM);
+    anyC = true;
+  }
+  if (betaK != 0.0 && this->solidKSens(KsolScratch_, gradIndex, false)) {
+    CRayScratch_.addMatrix(1.0, KsolScratch_, betaK);
+    anyC = true;
+  }
+  if (betaK0 != 0.0 && this->solidKSens(KsolScratch_, gradIndex, true)) {
+    CRayScratch_.addMatrix(1.0, KsolScratch_, betaK0);
+    anyC = true;
+  }
+  if (anyC) {
+    if (corotActive_)
+      theGeom_->globalizeStiff(CRayScratch_, zeroFu_, CRayScratch_);
     for (int a = 0; a < nNodes_; a++)
       for (int i = 0; i < ndm_; i++)
         for (int c = 0; c < nNodes_; c++)
           for (int j = 0; j < ndm_; j++)
-            sensC_(uOff_[a] + i, uOff_[c] + j) =
-                alphaM * MsolScratch_(a * ndm_ + i, c * ndm_ + j);
+            sensC_(uOff_[a] + i, uOff_[c] + j) = CRayScratch_(a * ndm_ + i, c * ndm_ + j);
   }
 
   if (incPRowLatched_ && incDtLatched_ > 0.0)
     return sensC_;
-  if (!ladruno_up_sens::isElementParam(parameterID_))
+
+  bool carried = true;
+  const double dal = this->stabAlphaSens(gradIndex, carried);
+  if (dal != 0.0)
+    for (int bb = 0; bb < nP_; bb++)
+      for (int cc = 0; cc < nP_; cc++)
+        sensC_(pOff_[carrierNodes_[bb]], pOff_[carrierNodes_[cc]]) +=
+            dal * HtUnit_[bb * nP_ + cc];
+  if (paramMask_ == 0)
     return sensC_;
 
   double dQ[UP_MAX_NODES * 3 * UP_MAX_NODES], dH[UP_MAX_NODES * UP_MAX_NODES],
@@ -2313,10 +2477,10 @@ const Matrix &LadrunoUP::getDampSensitivity(int gradIndex)
       for (int a = 0; a < nNodes_; a++)
         for (int i = 0; i < 3; i++)
           for (int bb = 0; bb < nP_; bb++) {
-            double s = 0.0;
+            double sq = 0.0;
             for (int j = 0; j < 3; j++)
-              s += Rcur_(i, j) * dQ[(a * 3 + j) * nP_ + bb];
-            dQr[(a * 3 + i) * nP_ + bb] = s;
+              sq += Rcur_(i, j) * dQ[(a * 3 + j) * nP_ + bb];
+            dQr[(a * 3 + i) * nP_ + bb] = sq;
           }
       for (int k = 0; k < nU_ * nP_; k++) dQ[k] = dQr[k];
     }
@@ -2329,7 +2493,7 @@ const Matrix &LadrunoUP::getDampSensitivity(int gradIndex)
     }
   for (int bb = 0; bb < nP_; bb++)
     for (int cc = 0; cc < nP_; cc++)
-      sensC_(pOff_[carrierNodes_[bb]], pOff_[carrierNodes_[cc]]) = dS[bb * nP_ + cc];
+      sensC_(pOff_[carrierNodes_[bb]], pOff_[carrierNodes_[cc]]) += dS[bb * nP_ + cc];
   return sensC_;
 }
 
@@ -2356,24 +2520,14 @@ const Matrix &LadrunoUP::getTangentStiffSensitivity(int gradIndex)
   if (!geomValid_)
     return sensK_;
   if (!corotActive_ && !hypoActive_) {
-    KsolScratch_.Zero();
-    bool any = false;
-    for (int gp = 0; gp < nGP_; gp++) {
-      const Matrix &dD = theMaterials_[gp]->getTangentSensitivity(gradIndex);
-      if (dD.noRows() != nStr_ || dD.noCols() != nStr_)
-        continue;
-      this->formB(gp, Bscratch_);
-      KsolScratch_.addMatrixTripleProduct(1.0, Bscratch_, dD, dv_[gp]);
-      any = true;
-    }
-    if (any)
+    if (this->solidKSens(KsolScratch_, gradIndex, false))
       for (int a = 0; a < nNodes_; a++)
         for (int i = 0; i < ndm_; i++)
           for (int c = 0; c < nNodes_; c++)
             for (int j = 0; j < ndm_; j++)
               sensK_(uOff_[a] + i, uOff_[c] + j) = KsolScratch_(a * ndm_ + i, c * ndm_ + j);
   }
-  if (!ladruno_up_sens::isElementParam(parameterID_))
+  if (!(paramMask_ != 0))
     return sensK_;
 
   double dQ[UP_MAX_NODES * 3 * UP_MAX_NODES], dH[UP_MAX_NODES * UP_MAX_NODES],
@@ -2415,23 +2569,13 @@ const Matrix &LadrunoUP::getInitialStiffSensitivity(int gradIndex)
   sensK_.Zero();
   if (!geomValid_)
     return sensK_;
-  KsolScratch_.Zero();
-  bool any = false;
-  for (int gp = 0; gp < nGP_; gp++) {
-    const Matrix &dD = theMaterials_[gp]->getInitialTangentSensitivity(gradIndex);
-    if (dD.noRows() != nStr_ || dD.noCols() != nStr_)
-      continue;
-    this->formB(gp, Bscratch_);
-    KsolScratch_.addMatrixTripleProduct(1.0, Bscratch_, dD, dv_[gp]);
-    any = true;
-  }
-  if (any)
+  if (this->solidKSens(KsolScratch_, gradIndex, true))
     for (int a = 0; a < nNodes_; a++)
       for (int i = 0; i < ndm_; i++)
         for (int c = 0; c < nNodes_; c++)
           for (int j = 0; j < ndm_; j++)
             sensK_(uOff_[a] + i, uOff_[c] + j) = KsolScratch_(a * ndm_ + i, c * ndm_ + j);
-  if (!ladruno_up_sens::isElementParam(parameterID_))
+  if (!(paramMask_ != 0))
     return sensK_;
   double dQ[UP_MAX_NODES * 3 * UP_MAX_NODES], dH[UP_MAX_NODES * UP_MAX_NODES],
          dS[UP_MAX_NODES * UP_MAX_NODES];

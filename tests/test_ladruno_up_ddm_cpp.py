@@ -70,7 +70,7 @@ def test_cpp_up_ddm_all_gates(run_check):
     fails = [ln for ln in out.splitlines() if ln.startswith("FAIL")]
     assert rc == 0 and "RESULT: PASS" in out and not fails, "\n".join(fails) + "\n\n" + out
     m = re.search(r"\[checks\] (\d+) gates", out)
-    assert m and int(m.group(1)) >= 147, out
+    assert m and int(m.group(1)) >= 148, out
 
 
 @pytest.mark.zone_a

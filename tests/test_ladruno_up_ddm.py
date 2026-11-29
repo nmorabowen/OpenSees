@@ -22,7 +22,7 @@ rebuilt from the perturbed input, <= 1e-5 relative, at every recorded step):
      column;
   3. 3D H8 transient: biotAlpha, poro, Kf, Ks, zPerm and the material's E in one
      run, under Newmark(0.6, 0.6), Newmark(0.6, 0.3025), and LadrunoHHT and
-     LadrunoGeneralizedAlpha under constraints Plain (-geom linear is consistent
+     LadrunoGeneralizedAlpha under constraints Plain and Auto (-geom linear is consistent
      under every one: its p-row is the velocity form the integrators
      differentiate). The alpha methods under constraints Transformation are xfail:
      #1196, TransformationFE has no addK_Force;
@@ -55,7 +55,8 @@ ops = bind_worktree_engine(_DIST)
 pytestmark = [pytest.mark.zone_a]
 
 TOL = 1.0e-5
-REL_H = 1.0e-6
+REL_H = 1.0e-4     # the review measured FD noise 4.7e-5 on Ks at 1e-6; truncation
+                   # at 1e-4 is O(1e-8) on these decks
 
 # ---------------------------------------------------------------------------
 # parameter specs: name on the element -> how the FD perturbs the model inputs
@@ -64,6 +65,7 @@ REL_H = 1.0e-6
 SPECS = {
     "perm":      ("k", "all", "all"),
     "perm@up":   ("k", "all", "up"),
+    "yPerm+xPerm": ("k", (1, 0), "all"),   # ONE Parameter holding two ids
     "yPerm":     ("k", 1, "all"),
     "zPerm":     ("k", 2, "all"),
     "yPerm@low": ("k2", 1, "low"),
@@ -88,6 +90,9 @@ def _perturb(props, spec, h):
             p[key] = list(p["k"])
         if comp == "all":
             p[key] = [x + h for x in p[key]]
+        elif isinstance(comp, tuple):
+            for c in comp:
+                p[key][c] += h
         else:
             p[key][comp] += h
     else:
@@ -99,7 +104,9 @@ def _base_value(props, spec):
     key, comp, _ = SPECS[spec]
     if key in ("k", "k2"):
         v = props.get(key) or props["k"]
-        return v[0] if comp == "all" else v[comp]
+        if comp == "all":
+            return v[0]
+        return v[comp[0]] if isinstance(comp, tuple) else v[comp]
     return props[key]
 
 
@@ -114,7 +121,11 @@ def _up_args(props, e, nel, ndm, geom, extra):
         args += ["-Ks", props["Ks"]]
     if props.get("body") is not None:
         args += ["-body", *props["body"][:ndm]]
-    args += ["-stab", "off", "-dynSeepage", "off"]
+    # "stab": the -stab tokens ([] = the element default, auto 0.25)
+    stab = props.get("stab", ["off"])
+    if stab:
+        args += ["-stab", *stab]
+    args += ["-dynSeepage", "off"]
     if geom != "linear":
         args += ["-geom", geom]
     return args + list(extra)
@@ -178,6 +189,15 @@ def _params(specs, nel, foreign=False):
     for j, sp in enumerate(specs, start=1):
         if sp == "foreign":
             ops.parameter(j, "element", 1000, "yPerm")
+            continue
+        if "+" in sp:      # one Parameter, several ids per element (the mask)
+            names = sp.split("+")
+            ops.parameter(j, "element", 1, names[0])
+            for e in range(1, nel + 1):
+                for k, nm in enumerate(names):
+                    if e == 1 and k == 0:
+                        continue
+                    ops.addToParameter(j, "element", e, nm)
             continue
         where = SPECS[sp][2]
         eles = {"all": range(1, nel + 1), "low": range(1, nel // 2 + 1),
@@ -245,6 +265,8 @@ def _run_consolidation(dim, props, specs, integ, nel, L, q, dts, resp, geom="lin
         ops.pattern("Plain", 1, 1)
         for t in top:
             ops.load(t, 0.0, 0.0, -q / 4.0, 0.0)
+    if props.get("rayleigh"):
+        ops.rayleigh(*props["rayleigh"])
     if specs:
         _params(specs, nel, foreign)
     _solver(newton, handler)
@@ -483,9 +505,10 @@ def _c3_resp(nid):
 _ALPHA_METHOD_XFAIL = pytest.mark.xfail(
     strict=True,
     reason="#1196: the alpha-method DDM adds -(1-alpha) K dU_n through FE_Element::addK_Force, "
-           "which TransformationFE does not override (mis-indexed when the handler eliminates "
-           "a fixed DOF). Measured on 4fab36868: HHT 0.9 off by 0.07-0.16, generalized-alpha "
-           "(1, 0.8) by 0.15-0.37; exact under constraints Plain.")
+           "which TransformationFE does not override; TransformationFE::setID fills only modID, "
+           "so the base myID stays zero and every DOF of an element touching a constrained node "
+           "reads dU_n(0). Measured on 4fab36868: HHT 0.9 off by 0.07-0.16, generalized-alpha "
+           "(1, 0.8) by 0.15-0.37; exact under constraints Plain and Auto.")
 
 
 @pytest.mark.t1
@@ -494,14 +517,18 @@ _ALPHA_METHOD_XFAIL = pytest.mark.xfail(
     (("Newmark", 0.6, 0.3025), "Transformation"),
     (("LadrunoHHT", 0.9), "Plain"),
     (("LadrunoGeneralizedAlpha", 1.0, 0.8), "Plain"),
+    (("LadrunoHHT", 0.9), "Auto"),
+    (("LadrunoGeneralizedAlpha", 1.0, 0.8), "Auto"),
     pytest.param(("LadrunoHHT", 0.9), "Transformation", marks=_ALPHA_METHOD_XFAIL),
     pytest.param(("LadrunoGeneralizedAlpha", 1.0, 0.8), "Transformation", marks=_ALPHA_METHOD_XFAIL),
 ], ids=["Newmark-0.6-0.6", "Newmark-0.6-0.3025", "LadrunoHHT-0.9-Plain",
-        "LadrunoGeneralizedAlpha-1-0.8-Plain", "LadrunoHHT-0.9-Transformation",
+        "LadrunoGeneralizedAlpha-1-0.8-Plain", "LadrunoHHT-0.9-Auto",
+        "LadrunoGeneralizedAlpha-1-0.8-Auto", "LadrunoHHT-0.9-Transformation",
         "LadrunoGeneralizedAlpha-1-0.8-Transformation"])
 def test_h8_transient_six_parameters(integ, handler):
     """The element is exact under every integrator; the alpha methods' DDM is exact
-    only under constraints Plain until #1196 (an integrator / handler gap)."""
+    only under constraints Plain or Auto until #1196 (an integrator / handler gap).
+    Penalty and Lagrange crash in the vanilla sensitivity pass (#1200): not run."""
     dts = [1.0e-3] + [0.05] * 40
 
     def run(p, sp=()):
@@ -653,3 +680,286 @@ def test_measure_corot_hypo_static(geom):
         geom, ", ".join(f"{k} DDM-vs-FD {v:.3e}" for k, v in out.items())))
     if geom == "linear":
         assert max(out.values()) <= TOL, out
+
+
+# ===========================================================================
+# 7. review folds (WP-271 out-of-family review of 7387512d4)
+# ===========================================================================
+@pytest.mark.t1
+def test_one_parameter_two_ids_on_one_element():
+    """m2: `parameter 1 element e yPerm` + `addToParameter 1 element e xPerm`:
+    Parameter::activate calls activateParameter twice on the same element; the
+    element must keep BOTH ids (a mask), not the last one (xPerm alone has no
+    effect on this laterally-confined column: last-wins would read ~0)."""
+    dts = _terz_dts(tv_end=0.2, dt=0.1)
+
+    def run(p, sp=()):
+        return _run_consolidation(2, p, list(sp), ("Newmark", 0.6, 0.6), T_NEL, T_L, T_Q,
+                                  dts, _terz_resp)
+
+    R, S, _ = run(TERZ, ["yPerm+xPerm"])
+    fd = FD(lambda p: run(p), TERZ, "yPerm+xPerm", R)
+    err, sc = _err(S[:, :, 0], fd)
+    assert sc > 0.0
+    assert err <= TOL, f"one Parameter, two ids: DDM vs FD {err:.3e}"
+
+
+# M1: the element's DEFAULT -stab auto and a stiffness-proportional Rayleigh term
+STAB_CASES = {
+    "stab-auto": dict(stab=[]),                       # the element default
+    "rayleigh-betaK": dict(rayleigh=(0.0, 0.01, 0.0, 0.0)),
+    "rayleigh-betaK0": dict(rayleigh=(0.0, 0.0, 0.01, 0.0)),
+    "rayleigh-alphaM": dict(rayleigh=(0.05, 0.0, 0.0, 0.0)),
+}
+
+
+def _stab_run(case, p, sp=()):
+    q = dict(p, **STAB_CASES[case])
+    return _run_consolidation(3, q, list(sp), ("Newmark", 0.6, 0.3025), C3_NEL, C3_L, C3_Q,
+                              [0.05] * 30, _c3_resp)
+
+
+@pytest.mark.t1
+@pytest.mark.parametrize("case", list(STAB_CASES))
+def test_element_parameters_exact_under_default_stab_and_rayleigh(case):
+    """Element parameters: alpha_stab and C_Ray do not depend on them, so the DDM
+    stays exact with the default -stab auto and with any Rayleigh term."""
+    specs = ["zPerm", "biotAlpha", "poro"]
+    R, S, _ = _stab_run(case, COL3, specs)
+    for j, sp in enumerate(specs):
+        fd = FD(lambda p: _stab_run(case, p), COL3, sp, R)
+        err, sc = _err(S[:, :, j], fd)
+        assert sc > 0.0
+        assert err <= TOL, f"{case}, {sp}: DDM vs FD {err:.3e}"
+
+
+@pytest.mark.t1
+def test_material_parameter_exact_with_mass_proportional_rayleigh():
+    """E under alphaM-only Rayleigh and -stab off: C_Ray = alphaM M does not depend
+    on E (ElasticIsotropic has no rho sensitivity either), so this is exact."""
+    R, S, _ = _stab_run("rayleigh-alphaM", COL3, ["E"])
+    fd = FD(lambda p: _stab_run("rayleigh-alphaM", p), COL3, "E", R)
+    err, sc = _err(S[:, :, 0], fd)
+    assert sc > 0.0 and err <= TOL, f"E, alphaM Rayleigh: DDM vs FD {err:.3e}"
+
+
+_NO_TANGENT_SENS = pytest.mark.xfail(
+    strict=True,
+    reason="M1: ElasticIsotropicThreeDimensional implements getStressSensitivity only (no "
+           "getTangentSensitivity / getInitialTangentSensitivity), so d(alpha_stab)/dE and "
+           "betaK dK/dE cannot be carried; LadrunoUP warns once (quirk WP-271-up-ddm-lanes). "
+           "Review measurement: 0.57 (stab auto), 0.24 (betaK 0.01)")
+
+
+@pytest.mark.t1
+@pytest.mark.parametrize("case", [
+    pytest.param("stab-auto", marks=_NO_TANGENT_SENS),
+    pytest.param("rayleigh-betaK", marks=_NO_TANGENT_SENS),
+])
+def test_material_parameter_under_stab_auto_and_betaK(case):
+    R, S, _ = _stab_run(case, COL3, ["E"])
+    fd = FD(lambda p: _stab_run(case, p), COL3, "E", R)
+    err, sc = _err(S[:, :, 0], fd)
+    print(f"WP271-MEASURE material E under {case}: DDM vs FD {err:.3e}")
+    assert sc > 0.0 and err <= TOL, f"E under {case}: DDM vs FD {err:.3e}"
+
+
+def _run_child(code):
+    """Run a deck in a child interpreter bound to this worktree's engine (C-level
+    stderr and the once-per-process notices are then observable)."""
+    import subprocess
+    import sys
+    pre = ("import sys; sys.path.insert(0, %r)\n"
+           "from _engine import bind_worktree_engine\n"
+           "ops = bind_worktree_engine(%r)\n" % (str(Path(__file__).resolve().parent), _DIST))
+    import os
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    flags = ["-S"] if sys.flags.no_site else []
+    r = subprocess.run([sys.executable, *flags, "-c", pre + code], capture_output=True,
+                       text=True, timeout=600, check=False, env=env)
+    return r.returncode, r.stdout + r.stderr
+
+
+_CHILD_DECK = """
+src = open(%r, encoding="utf-8").read()
+ns = {"__name__": "child", "__file__": %r}
+exec(compile(src, "child", "exec"), ns)
+props = dict(ns["COL3"], **%r)
+for _ in range(2):   # two models: the notice must not repeat across ops.wipe()
+    ns["_run_consolidation"](3, props, ["E"], ("Newmark", 0.6, 0.3025), 2, 2.0, 10.0,
+                             [0.05] * 3, lambda nid: [(nid[(0, 0, 2)], 3)])
+print("CHILD-DONE")
+"""
+
+
+@pytest.mark.t1
+@pytest.mark.parametrize("case,warns", [("stab-auto", True), ("rayleigh-betaK", True),
+                                         ("rayleigh-alphaM", False)])
+def test_material_parameter_warning_printed_once(case, warns):
+    """M1 + m7: the not-carried material-parameter case warns, ONCE per process (two
+    models, 2 elements each, 3 sensitivity passes each); the exact case does not."""
+    here = str(Path(__file__).resolve())
+    rc, out = _run_child(_CHILD_DECK % (here, here, STAB_CASES[case]))
+    assert rc == 0 and "CHILD-DONE" in out, out[-3000:]
+    n = out.count("DDM of a skeleton-material parameter is NOT exact")
+    assert n == (1 if warns else 0), f"{case}: the warning printed {n} times\n{out[-3000:]}"
+
+
+@pytest.mark.t1
+@pytest.mark.parametrize("geom", ["linear", "corot", "hypo"])
+def test_update_parameter_mid_run_unchanged_value_is_a_no_op(geom):
+    """m5 / m6: updateParameter in the middle of a run with the SAME value rebuilds
+    Q/H/S (corot: R-bar Q from the live frame; hypo: the per-evaluation caches) and
+    must leave the run unchanged; a value outside 0 < n <= alpha <= 1 is refused
+    and leaves it unchanged too."""
+    props = dict(MEAS)
+    dts = [0.1] * 12
+
+    def build():
+        nid = _col3(props, M_NEL, M_L, geom)
+        top = [nid[(ix, iy, M_NEL)] for iy in range(2) for ix in range(2)]
+        for t in top:
+            ops.fix(t, 0, 0, 0, 1)
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        for t in top:
+            ops.load(t, 0.0, 0.0, -M_Q / 4.0, 0.0)
+        _params(["biotAlpha", "poro"], M_NEL)
+        _solver(geom != "linear")
+        _integrator(("Newmark", 0.6, 0.6))
+        ops.analysis("Transient")
+        return _m_resp(nid)
+
+    def run(mid):
+        rl = build()
+        R = []
+        for k, dt in enumerate(dts):
+            if k == 6 and mid:
+                ops.updateParameter(1, props["alpha"])      # same value
+                ops.updateParameter(2, props["poro"])
+                try:
+                    ops.updateParameter(2, 0.95)            # n > alpha: refused
+                except Exception:
+                    pass
+            assert ops.analyze(1, dt) == 0
+            R.append([ops.nodeDisp(n, d) for (n, d) in rl])
+        ops.wipe()
+        return np.array(R)
+
+    R0, R1 = run(False), run(True)
+    rel = np.abs(R1 - R0).max() / np.abs(R0).max()
+    assert rel <= 1e-12, f"{geom}: mid-run updateParameter changed the run by {rel:.3e}"
+
+
+@pytest.mark.t1
+def test_perm_refused_on_anisotropic_k():
+    """m3: `perm` sets every k-bar_i to one value; on an anisotropic -perm it is refused."""
+    props = dict(SEEP)          # k2 differs from k, and k2 is itself anisotropic
+    _col2(props, 4, 2.0)
+    try:
+        ops.parameter(1, "element", 1, "perm")
+        refused = False
+    except Exception:
+        refused = True
+    ops.wipe()
+    assert refused, "perm accepted on an anisotropic element"
+
+
+@pytest.mark.t1
+def test_get_param_value_of_permeabilities():
+    """m4: xPerm / yPerm / zPerm set the Parameter's value (getParamValue)."""
+    props = dict(COL3, k=[1.0e-4, 2.0e-4, 3.0e-4])
+    _col3(props, 2, 2.0)
+    for j, nm in enumerate(("xPerm", "yPerm", "zPerm"), start=1):
+        ops.parameter(j, "element", 1, nm)
+    vals = [ops.getParamValue(j) for j in (1, 2, 3)]
+    ops.wipe()
+    assert np.allclose(vals, [1.0e-4, 2.0e-4, 3.0e-4], rtol=0, atol=0), vals
+
+
+# m6: commitSensitivity through a history material (MultiYieldSurfaceClay)
+def _run_clay(ele, G, c, par):
+    """Q4 2 x 3, drained (every p fixed), MultiYieldSurfaceClay PlaneStrain,
+    load - unload - reload in 30 static steps. ele: 'UP' (LadrunoUP) or 'quad'
+    (the vanilla control)."""
+    ops.wipe()
+    ndf = 3 if ele == "UP" else 2
+    ops.model("basic", "-ndm", 2, "-ndf", ndf)
+    nid, t = {}, 1
+    for j in range(4):
+        for i in range(3):
+            ops.node(t, float(i), float(j))
+            nid[(i, j)] = t
+            t += 1
+    ops.nDMaterial("MultiYieldSurfaceClay", 1, 2, 2.0, G, 2.0e4, c, 0.1)
+    eles, e = [], 1
+    for j in range(3):
+        for i in range(2):
+            con = [nid[(i, j)], nid[(i + 1, j)], nid[(i + 1, j + 1)], nid[(i, j + 1)]]
+            if ele == "UP":
+                ops.element("LadrunoUP", e, *con, 1, "-Kf", 2.2e5, "-poro", 0.4, "-rhoF", 1.0,
+                            "-perm", 1.0e-4, 1.0e-4, "-stab", "off")
+            else:
+                ops.element("quad", e, *con, 1.0, "PlaneStrain", 1)
+            eles.append(e)
+            e += 1
+    for (i, j), n in nid.items():
+        if ele == "UP":
+            ops.fix(n, 1 if j == 0 else 0, 1 if j == 0 else 0, 1)   # drained: p = 0
+        elif j == 0:
+            ops.fix(n, 1, 1)
+    ops.timeSeries("Path", 1, "-time", 0, 1, 2, 3, "-values", 0, 1, -0.5, 0.8)
+    ops.pattern("Plain", 1, 1)
+    for i in range(3):
+        if ele == "UP":
+            ops.load(nid[(i, 3)], 1.0, -0.3, 0.0)
+        else:
+            ops.load(nid[(i, 3)], 1.0, -0.3)
+    if par:
+        for j, nm in enumerate(("G", "cohesion"), start=1):
+            ops.parameter(j, "element", eles[0], nm)
+            for ee in eles[1:]:
+                ops.addToParameter(j, "element", ee, nm)
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("BandGeneral")
+    ops.test("NormDispIncr", 1.0e-11, 100)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 0.1)
+    ops.analysis("Static")
+    if par:
+        ops.sensitivityAlgorithm("-computeAtEachStep")
+    nodes = sorted(nid.values())
+    R, S = [], []
+    for k in range(30):
+        assert ops.analyze(1) == 0, f"clay {ele} step {k}"
+        R.append([ops.nodeDisp(n, d) for n in nodes for d in (1, 2)])
+        if par:
+            S.append([[ops.sensNodeDisp(n, d, j) for j in (1, 2)] for n in nodes for d in (1, 2)])
+    ops.wipe()
+    return np.array(R), (np.array(S) if par else None)
+
+
+@pytest.mark.t1
+def test_history_material_commit_sensitivity():
+    """m6: the element forwards dε = B dU/dθ to a path-dependent material's
+    commitSensitivity (MultiYieldSurfaceClay, drained, load - unload - reload).
+    The material's own DDM is not exact to round-off: measured 2.4e-4 (G) and
+    1.6e-4 (cohesion) on the MSVC build of 4fab36868, gated at 1e-3. There is no
+    vanilla control: FourNodeQuad ('quad') has no sensitivity methods at all
+    (its sensNodeDisp is 0, the WP-262 silent zero)."""
+    G0, c0 = 1.0e4, 3.0
+    R, S = _run_clay("UP", G0, c0, True)
+    errs = []
+    for j, base in enumerate((G0, c0)):
+        h = 1.0e-5 * base
+        a = [G0, c0]
+        a[j] += h
+        Rp, _ = _run_clay("UP", a[0], a[1], False)
+        a[j] -= 2.0 * h
+        Rm, _ = _run_clay("UP", a[0], a[1], False)
+        fd = (Rp - Rm) / (2.0 * h)
+        assert np.abs(fd).max() > 0.0
+        errs.append(np.abs(S[:, :, j] - fd).max() / np.abs(fd).max())
+    print(f"WP271-MEASURE MYSClay UP: G {errs[0]:.2e} cohesion {errs[1]:.2e}")
+    assert max(errs) <= 1e-3, errs
