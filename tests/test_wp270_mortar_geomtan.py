@@ -158,19 +158,41 @@ def test_wp270_geomtan_tangent_is_the_fd_of_the_residual(augment):
 
 
 # -------------------------------------------------------------------------------------- (res)
+IMPOSED = {n: [0.004 * (n % 3) - 0.003, 0.002 * (n % 2) - 0.001, (-0.035 if n >= 5 else 0.0005)]
+           for n in NODES}      # every slave corner penetrating, the master nudged too
+
+
+def _imposed_residual(flags):
+    """printB / printA at ONE imposed state with NO solve in between: initialize (sets up the
+    contact FEs; the slave is above the master at u = 0, so nothing is active), then setNodeDisp.
+    Both variants then share an identical history, the springs' stale printB force included."""
+    _pair(flags, "never")
+    ops.initialize()
+    _set(IMPOSED)
+    return _B(), _A()
+
+
 def test_wp270_geomtan_changes_the_tangent_only():
-    """Same state => printB is bit-identical with and without -geomtan; both converge to the same
-    equilibrium (identical curves) before their iteration counts are compared."""
+    """At one imposed state (no solve) printB is bit-identical with and without -geomtan while printA
+    is not. Comparing printB at two CONVERGED states instead fails at 2e-13: setNodeDisp does not
+    update() the springs, so their printB force is from each variant's own last Newton iterate
+    (B_g - B_d == -KG (s_g - s_d) to 8e-16, measured on 9ffc945a5)."""
+    B_d, A_d = _imposed_residual(())
+    B_g, A_g = _imposed_residual(("-geomtan",))
+    assert np.abs(B_d).max() > 1.0, "the imposed state must load the contact"
+    assert np.array_equal(B_d, B_g), "the residual changed with -geomtan"
+    assert _rel(A_g, A_d) >= GRAM_MISS, "-geomtan did not change the tangent"
+
+
+def test_wp270_same_converged_state_within_tolerance():
+    """Identical curves first: both tangents converge to the same equilibrium (to the Newton
+    tolerance, not to the bit — different paths), then the consistent one takes no more iterations."""
     _pair((), "never")
     its_d = _steps(2)
     s_d = _state()
-    B_d = _B()
     _pair(("-geomtan",), "never")
     its_g = _steps(2)
     s_g = _state()
-    _set(s_d)
-    B_g = _B()
-    assert np.array_equal(B_d, B_g), "the residual changed with -geomtan"
     for n in NODES:
         for d in range(3):
             assert abs(s_d[n][d] - s_g[n][d]) <= 1e-9 * max(1e-3, abs(s_d[n][d])), (n, d)
