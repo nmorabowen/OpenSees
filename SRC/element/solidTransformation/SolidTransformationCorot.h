@@ -79,16 +79,37 @@
 //
 //   * Tangent (v2.0): K = R̄ k_d R̄ᵀ + K_geo , R̄ = blockdiag(R), and the
 //     geometric term assembled symmetrically as G1 + G1ᵀ with G1[3b+i,c] =
-//     −[spin(R f_d,b) Γ]_{i,c} (the G2 lever-arm term equals G1ᵀ at equilibrium,
-//     so it is INCLUDED). TWO higher-order geometric pieces remain DEFERRED:
-//       (a) the polar-Hessian   ∂Γ/∂u · m  (curvature of the rotation map), and
+//     −[spin(R f_d,b) Γ]_{i,c} (G1ᵀ is the first part of the lever-arm term
+//     −Γᵀ ∂m/∂u). The pieces v2.0 DEFERS (WP-269 measured each one against a
+//     Dual<3n> oracle, tests/ladruno_corot_dual_check.cpp leg D):
+//       (a) the polar-Hessian   ∂Γ/∂u · m  (curvature of the rotation map);
 //       (b) the material-frame coupling  R k_d (∂Rᵀ/∂u) x⁰  (the k_d-bearing
-//           part of ∂f_d/∂u through u_d = Rᵀx⁰ − X⁰).
-//     Both are O(strain·force)/O(∂Γ·force) — they vanish at small deformation
-//     and are exactly what the (looser) FD-tangent gate tolerates; both must be
-//     added to reach quadratic Newton in v2.1. Because the RESIDUAL is the exact
-//     gradient, Newton converges to the correct equilibrium regardless — only
-//     the asymptotic rate is affected. See the ADR §5/§7.
+//           part of ∂f_d/∂u through u_d = Rᵀx⁰ − X⁰), and its transpose
+//           partner −Γᵀ(x⁰ × R k_d R̄ᵀ ·) through m;
+//       (c) the ROTATIONAL LEVER Γᵀ W Γ, W = Σ_a spin(x_a⁰) spin(R f_d,a): the
+//           rest of −Γᵀ ∂m/∂u. The pre-WP-269 note here said "the G2 lever-arm
+//           term equals G1ᵀ at equilibrium"; it does not — W is the element's
+//           total-stress virial, so (c) scales with the STRESS, not the strain
+//           (an undrained u-p element under p ≈ q carries it at ~1e-4 strain;
+//           quirk WP-269-corot-v2-drops-rotational-lever, issue #1186).
+//     WP-269 ships all of them, OPT-IN (-corotTangent consistent →
+//     METHOD_COROT_CONSISTENT): globalizeStiff then returns d f_global/d x by
+//     Dual<3n> through the templated frame/force algebra of LadrunoCorotKernel.h.
+//     The default stays v2.0. (a) and (b) are O(strain·force)/O(∂Γ·force); (c) is
+//     O(stress) on the rotational modes. Because the RESIDUAL is the exact
+//     gradient, Newton converges to the correct equilibrium when it converges —
+//     only the rate is affected, and (c) can make the error map expand.
+//     SCOPE OF "EXACT" (consistent): the element STATIC tangent (K_uu, and
+//     LadrunoUP's u-p block −G(Q) with its p-row partner G(Q)ᵀ). In a transient
+//     LadrunoUP run the effective Newton matrix is exact only when nothing else
+//     is inexact:
+//       - Newmark γ ≠ β scales the p-row rate block by γ/(βΔt) against the
+//         incremental residual's 1/Δt (#1180): the flag removes the #1186
+//         expanding mode but Newton stays linear at 1 − β/γ (measured 26–27
+//         iterations per step either way on a bending u-p column);
+//       - Rayleigh βK: the damping force R̄CR̄ᵀ·v has no frame derivative in any
+//         tangent (pre-WP-269), so Newton is linear with Rayleigh on (8 vs 9);
+//       - -fluidBody: the seepage drive Rᵀ·b has no ∂R term (no effect seen).
 //
 // STATELESS. R is a pure function of the current nodal positions (continuum
 // nodes carry no rotational DOFs, so there is no committed triad to advance —
@@ -114,11 +135,16 @@
 class SolidTransformationCorot : public SolidTransformation
 {
  public:
-  SolidTransformationCorot();
+  // consistentTangent (WP-269, opt-in): globalizeStiff returns the FULL
+  // consistent corot tangent (Dual<3n>), not the v2.0 dominant-term one.
+  explicit SolidTransformationCorot(bool consistentTangent = false);
   virtual ~SolidTransformationCorot();
 
-  int getMethodID() const { return METHOD_COROT; }
-  const char *getName() const { return "corot"; }
+  int getMethodID() const
+  { return consistent_ ? METHOD_COROT_CONSISTENT : METHOD_COROT; }   // Ladruno (WP-269)
+  const char *getName() const
+  { return consistent_ ? "corot-consistent" : "corot"; }
+  bool consistentTangent() const { return consistent_; }
   SolidTransformation *getCopy() const;
 
   StrainMeasure getStrainMeasure() const { return StrainMeasure::SmallStrain; }
@@ -148,6 +174,8 @@ class SolidTransformationCorot : public SolidTransformation
   double xrel[MAX_NODES][3];    // current centred coords x_a − x_c
   double Xrel[MAX_NODES][3];    // reference centred coords X_a − X_c
   double Gamma[3][MAX_DOF];     // spin map ∂θ/∂u (3 × 3·numNodes)
+  bool   consistent_;           // WP-269: ship the dual-derived consistent tangent
+  bool   frameValid_;           // WP-269: last update() built a valid frame
 };
 
 #endif

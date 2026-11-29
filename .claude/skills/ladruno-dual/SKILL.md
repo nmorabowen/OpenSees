@@ -33,7 +33,8 @@ WAVE 1  WP-263 D-RC      RC returnMap3D Dual<6> tangent + Newton-iteration measu
         WP-265 D-IMPLEX  tangent gates that bite: IMPL-EX identity + non-zero mutation IDENT floor
         WP-266 D-UP1     LadrunoUP hypo GP residual templated; Dual<32> element-Jacobian oracle
         WP-267 D-SENS2   DDM for LadrunoCohesiveHinge + LadrunoBondSlip (WP-262 recipe)
-WAVE 2  D-HS, D-SAN (after D2), D-COROT, D-MORTAR, D-UPDDM, apeGmsh G1     (numbers claimed later)
+WAVE 2  WP-269 D-COROT   corot consistent tangent by Dual<3n>, opt-in -corotTangent consistent (PR #1193)
+        D-HS, D-SAN (after D2), D-MORTAR, D-UPDDM, apeGmsh G1     (numbers claimed later)
 WAVE 3  decided at the wave-2 close
 ```
 

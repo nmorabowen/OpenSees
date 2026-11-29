@@ -101,7 +101,7 @@ class LadrunoBrick : public Element {
                Hourglass hgType = Hourglass::PHYSICAL,
                double hgCoeff = 0.0,
                Damping *theDamping = 0,
-               int geomMethodID = 0,    // 0=linear, 2=finite (SolidTransformation method id)
+               int geomMethodID = 0,    // SolidTransformation::METHOD_*: 0 linear, 1 corot, 2 finite, 3 hypo, 4 corot-consistent
                double b1bv = 0.0, double b2bv = 0.0);   // Ladruno (W2-E1): bulk-viscosity coeffs
 
   virtual ~LadrunoBrick();

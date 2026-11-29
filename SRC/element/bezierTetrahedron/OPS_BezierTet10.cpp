@@ -142,6 +142,8 @@ void *OPS_BezierTet10()
     bool useBbar = false;
     bool cMass = false;
     int geomMethodID = SolidTransformation::METHOD_LINEAR;   // -geom (Ladruno)
+    bool corotConsistent = false;   // Ladruno (WP-269): -corotTangent consistent
+    bool corotTangentGiven = false; // Ladruno (WP-269): -corotTangent seen (any value)
     int fbarMode = BezierTet10::FBAR_CENTROID;               // -fbar (Ladruno)
 
     while (OPS_GetNumRemainingInputArgs() > 0) {
@@ -199,6 +201,25 @@ void *OPS_BezierTet10()
         }
         else if (strcmp(option, "-noMassCache") == 0) {
             massCacheOn = false;   // Ladruno (ADR-77 G2 ext): A/B escape
+        }
+        else if (strcmp(option, "-corotTangent") == 0) {
+            // Ladruno (WP-269): v2 (default) or consistent (Dual<30>).
+            if (OPS_GetNumRemainingInputArgs() < 1) {
+                opserr << "WARNING -corotTangent needs a value for BezierTet10 " << tag
+                       << " (use v2|consistent)\n";
+                return 0;
+            }
+            const char *ct = OPS_GetString();
+            corotTangentGiven = true;
+            if (strcmp(ct, "consistent") == 0)
+                corotConsistent = true;
+            else if (strcmp(ct, "v2") == 0)
+                corotConsistent = false;
+            else {
+                opserr << "WARNING unknown -corotTangent '" << ct << "' for BezierTet10 "
+                       << tag << " (use v2|consistent)\n";
+                return 0;
+            }
         }
         else if (strcmp(option, "-geom") == 0 || strcmp(option, "-geometry") == 0) {
             // Ladruno: geometry method. linear (default), corot, or finite.
@@ -288,6 +309,17 @@ void *OPS_BezierTet10()
                   "linear|corot\n";
         return 0;
     }
+
+    // Ladruno (WP-269): -corotTangent consistent promotes corot to
+    // METHOD_COROT_CONSISTENT (same kinematics/force; full consistent tangent).
+    // Any -corotTangent value without -geom corot is refused.
+    if (corotTangentGiven && geomMethodID != SolidTransformation::METHOD_COROT) {
+        opserr << "WARNING BezierTet10 " << tag
+               << ": -corotTangent requires -geom corot\n";
+        return 0;
+    }
+    if (corotConsistent)
+        geomMethodID = SolidTransformation::METHOD_COROT_CONSISTENT;
 
     // ─── Create element ───────────────────────────────────────
     Element *theEle = new BezierTet10(tag,
