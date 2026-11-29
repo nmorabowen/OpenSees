@@ -16,10 +16,11 @@ Decks (LoadControl only -- no DisplacementControl pseudo-time clock to confound 
   cube_cyc    the same cube, cyclic u_z (three reversals).
   footing     a plane-strain strip footing: 12 x 6 `quad` (PlaneStrain) mesh, 6 m x 3 m, half-model
               (symmetry at x = 0), self-weight by element body force under elastic stage 0 plus a
-              20 kPa surcharge, stage flip, then a rigid-ish strip load (B/2 = 0.5 m) by nodal
-              forces ramped under LoadControl.
+              20 kPa surcharge, stage flip, then a strip load (B/2 = 0.5 m) by nodal forces ramped
+              to 250 kPa under LoadControl.
 A comparison is LIKE-FOR-LIKE only when both runs completed every step and their load-response
-curves agree to --curve-tol (default 1e-3 of the max |response|): different equilibrium paths
+curves agree to --curve-tol (per case: 1e-3 of max |response| for the cube, 1e-2 for the footing,
+whose loosest reachable residual tolerance already moves the settlement ~0.3 %): different equilibrium paths
 make iteration counts incomparable (the WP-263 rule).
 
 Solver (identical for every mode): constraints Transformation, numberer RCM, system UmfPack (the
@@ -58,14 +59,18 @@ PARAMS = [264.32, 0.3129, 0.6944, 1.33090, 0.71, 0.027, 0.83, 0.45, 101.0, 0.005
 CASES = {
     # cube protocols: (target axial compression u_c = -(u_z - u_z0) in m, steps)
     # tol: the case's default NormUnbalance tolerance relative to fscale (override: --tol)
-    "cube_mono": dict(kind="cube", p0=100.0, fscale=100.0, tol=1e-4, protocol=[(0.02, 100)]),
-    "cube_cyc":  dict(kind="cube", p0=100.0, fscale=100.0, tol=1e-4,
+    "cube_mono": dict(kind="cube", p0=100.0, fscale=100.0, tol=1e-4, curve_tol=1e-3, protocol=[(0.02, 100)]),
+    "cube_cyc":  dict(kind="cube", p0=100.0, fscale=100.0, tol=1e-4, curve_tol=1e-3,
                       protocol=[(0.004, 40), (0.001, 30), (0.006, 50), (0.003, 30)]),
     # the footing's residual chatters at ~0.2 kN (5e-4 gamma V) under EVERY tangent and even
     # with -honorTolR 1e-7 (Gauss points near the footing edge flip the alpha_in reversal test
     # between iterates): 1e-3 gamma V is the tightest tolerance every mode reaches
-    "footing":   dict(kind="footing", q0=20.0, fscale=1.7 * 9.81 * 6.0 * 3.0, tol=1e-3,
-                      protocol=[(400.0, 80)]),
+    # and at that tolerance the converged settlement itself moves ~0.2-0.3 % between
+    # tangents (TanType 2 vs 1 at 250 kPa: 5.149 vs 5.160 mm, f0b9a1df), so its curve
+    # tolerance is 1e-2. 250 kPa: TanType 2 already climbs to 61 iterations (step 48)
+    # and takes 27 s against TanType 1's 3 s; past ~300 kPa it no longer finishes.
+    "footing":   dict(kind="footing", q0=20.0, fscale=1.7 * 9.81 * 6.0 * 3.0, tol=1e-3, curve_tol=1e-2,
+                      protocol=[(250.0, 50)]),
 }
 
 
@@ -291,7 +296,8 @@ def main(argv=None):
                          "cube 1e-4, footing 1e-3); NormDispIncr: absolute (m)")
     ap.add_argument("--maxit", type=int, default=60)
     ap.add_argument("--algorithm", default="Newton")
-    ap.add_argument("--curve-tol", type=float, default=CURVE_TOL)
+    ap.add_argument("--curve-tol", type=float, default=None,
+                    help="max |response diff| / max |response| for like-for-like (default per case: cube 1e-3, footing 1e-2)")
     ap.add_argument("--strict", action="store_true", help="exit 1 when default/dual is not like-for-like")
     ap.add_argument("--out", default=None, help="write the full result (per-step iterations) as JSON")
     ap.add_argument("--dry-run", action="store_true", help="print the plan; import no engine")
@@ -338,14 +344,15 @@ def main(argv=None):
             if r["rescued"]:
                 print(f"    rescued: {r['rescued']}")
     print("\nsummary (dual vs default). LIKE-FOR-LIKE: both ran every step and their load-response")
-    print(f"curves agree to {args.curve_tol:g} of max |response|; only then are iterations and wall time compared:")
+    print("curves agree to the case's curve tolerance of max |response|; only then are iterations and wall time compared:")
     summary, unlike = [], []
     for c in cases:
         d0 = next((r for r in results if r["case"] == c and r["mode"] == "default"), None)
         d1 = next((r for r in results if r["case"] == c and r["mode"] == "dual"), None)
         if d0 is None or d1 is None:
             continue
-        n, i0, i1, dv, like, why = compare(d0, d1, args.curve_tol)
+        ctol = args.curve_tol if args.curve_tol is not None else CASES[c]["curve_tol"]
+        n, i0, i1, dv, like, why = compare(d0, d1, ctol)
         tag = "LIKE-FOR-LIKE" if like else "NOT like-for-like (" + ", ".join(why) + ")"
         if like:
             print(f"  {c:10s} iterations {i1}/{i0} = {(i1 / i0) if i0 else float('nan'):.3f} over {n} steps; "
