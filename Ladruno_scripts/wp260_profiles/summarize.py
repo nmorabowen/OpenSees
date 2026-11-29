@@ -689,12 +689,28 @@ def main() -> int:
     if during_all:
         probe_parts.append(f"during_ext: `{_fmt_load_stats(during_all)}`")
 
-    present_d1_set = {(r["deck"], r["size"]) for r in rows if r["size"] != "smoke"}
+    ran_d1_by_pair = {(r["deck"], r["size"]): r for r in rows if r["size"] != "smoke"}
+    present_d1_set = {
+        (r["deck"], r["size"]) for r in rows if r["size"] != "smoke" and r["rankable"]
+    }
     present_d1_pairs = [p for p in EXPECTED_D1_DECK_SIZES if p in present_d1_set]
-    missing_d1_pairs = [p for p in EXPECTED_D1_DECK_SIZES if p not in present_d1_set]
-    is_partial = len(missing_d1_pairs) > 0
+    not_rankable_d1_items = [
+        f"`{d}[{s}]` ({', '.join(ran_d1_by_pair[(d, s)]['not_rankable_reasons'])})"
+        for d, s in EXPECTED_D1_DECK_SIZES
+        if (d, s) in ran_d1_by_pair and (d, s) not in present_d1_set
+    ]
+    missing_d1_pairs = [
+        p for p in EXPECTED_D1_DECK_SIZES
+        if p not in present_d1_set and p not in ran_d1_by_pair
+    ]
+    is_partial = bool(missing_d1_pairs or not_rankable_d1_items)
     present_d1_str = ", ".join(f"`{d}[{s}]`" for d, s in present_d1_pairs) if present_d1_pairs else "none"
-    missing_d1_str = ", ".join(f"`{d}[{s}]`" for d, s in missing_d1_pairs)
+    missing_d1_str = ", ".join(f"`{d}[{s}]`" for d, s in missing_d1_pairs) if missing_d1_pairs else "none"
+    not_rankable_suffix = (
+        f" Not rankable: {', '.join(not_rankable_d1_items)}."
+        if not_rankable_d1_items
+        else ""
+    )
 
     md: List[str] = []
     md.append(f"# WP-260 Wave 0 (`260-w0`) — {mode_tag}")
@@ -702,7 +718,7 @@ def main() -> int:
     if is_partial:
         md.append(
             f"> **Partial (D9): nothing can be picked from this table.** "
-            f"Present: {present_d1_str}. Missing: {missing_d1_str}."
+            f"Present: {present_d1_str}. Missing: {missing_d1_str}.{not_rankable_suffix}"
         )
         md.append("")
     md.append(f"- **Binary SHA (verified `OpenSees.exe` == all `opensees.pyd` records):** `{exe_build}`")
@@ -840,7 +856,7 @@ def main() -> int:
     md.append("## 5. Proposed Pick")
     md.append("")
     if is_partial:
-        md.append(f"- No pick: partial table (D9). Missing: {missing_d1_str}.")
+        md.append(f"- No pick: partial table (D9). Missing: {missing_d1_str}.{not_rankable_suffix}")
     else:
         passing = sorted(
             [m for m in matrix_rows if m["passes"]],

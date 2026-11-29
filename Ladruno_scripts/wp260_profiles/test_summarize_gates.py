@@ -264,8 +264,10 @@ def test_refuses_mixed_missing_load_during_ext(tmp_path):
     assert _row_for(txt, "d3a_explicit_cdl_cpml[smoke]").endswith("| YES |")
 
 
-def _make_sized_snap(tmp_path: Path, pairs: List[tuple], *, smoke_flag: bool = False) -> Path:
-    """Build a synthetic clean-load snapshot from `SMOKE_SNAP` for the given `(deck, size)` pairs."""
+def _make_sized_snap(
+    tmp_path: Path, pairs: List[tuple], *, smoke_flag: bool = False, mutate_fn=None
+) -> Path:
+    """Build a synthetic clean-load, rankable snapshot from `SMOKE_SNAP` for `(deck, size)` pairs."""
     dst = tmp_path / "sized_snap"
     dst.mkdir(parents=True, exist_ok=True)
     src_m = json.loads((SMOKE_SNAP / "manifest.json").read_text(encoding="utf-8"))
@@ -295,12 +297,19 @@ def _make_sized_snap(tmp_path: Path, pairs: List[tuple], *, smoke_flag: bool = F
             if rc["mode"] == "1t_deep" and rc.get("steady_wall_s", rc["wall_s"]) < min_deep:
                 rc["steady_wall_s"] = min_deep
                 rc["wall_s"] = min_deep
+            tr_copy = copy.deepcopy(src_t[old_id])
+            # d4_mpm_modeA[smoke] had +0.67% residual over 4 steps; trim synthetic step wall so it is rankable
+            if deck == "d4_mpm_modeA" and rc["mode"] == "1t_deep":
+                ms = tr_copy["tree"]["children"]["mpm.a.step"]
+                ms["wall_ns"] = sum(ch["wall_ns"] for ch in ms["children"].values())
             new_records.append(rc)
-            new_trees[new_id] = copy.deepcopy(src_t[old_id])
+            new_trees[new_id] = tr_copy
 
     out_m = copy.deepcopy(src_m)
     out_m["smoke"] = smoke_flag
     out_m["records"] = new_records
+    if mutate_fn is not None:
+        mutate_fn(out_m, new_trees)
     (dst / "manifest.json").write_text(json.dumps(out_m), encoding="utf-8")
     (dst / "trees.json").write_text(json.dumps(new_trees), encoding="utf-8")
     return dst
@@ -375,5 +384,48 @@ def test_smoke_only_input_is_partial(tmp_path):
     assert _row_for(txt, "260b").endswith("| PASS |")
     sec5 = txt.split("## 5. Proposed Pick\n", 1)[1].strip()
     assert sec5 == f"- No pick: partial table (D9). Missing: {all_missing}."
+    assert "Immediate unblocked picks" not in txt
+    assert "All passing eligible packages" not in txt
+
+
+def test_all_13_pairs_with_one_not_rankable_is_partial(tmp_path):
+    """F3 (d): All 13 pairs ran, one (`d1a_brick_sanisand[L]`) trips `during_ext=15.0%>10.0%`:
+    banner appears, `d1a_brick_sanisand[L]` is under `Not rankable` (and NOT under `Present`
+    or `Missing`), and §5 prints only the `No pick` line with zero pick lines."""
+    sys.path.insert(0, str(HERE))
+    import summarize as smod
+
+    def mut_d1a_l(m, _t):
+        for r in m["records"]:
+            if r["deck"] == "d1a_brick_sanisand" and r["size"] == "L":
+                r["cpu_load_during_ext_pct"] = 15.0
+
+    snap = _make_sized_snap(tmp_path / "f3_d", list(smod.EXPECTED_D1_DECK_SIZES), mutate_fn=mut_d1a_l)
+    txt = _run_summarize(snap, tmp_path / "f3_d.md")
+
+    expected_present = ", ".join(
+        f"`{d}[{s}]`"
+        for d, s in smod.EXPECTED_D1_DECK_SIZES
+        if (d, s) != ("d1a_brick_sanisand", "L")
+    )
+    expected_nr = "`d1a_brick_sanisand[L]` (cpu_load_during_ext=15.0%>10.0%)"
+    expected_banner = (
+        f"> **Partial (D9): nothing can be picked from this table.** "
+        f"Present: {expected_present}. Missing: none. Not rankable: {expected_nr}."
+    )
+    assert expected_banner in txt
+
+    banner_line = [ln for ln in txt.splitlines() if ln.startswith("> **Partial (D9):")][0]
+    after_present = banner_line.split("Present: ", 1)[1]
+    present_seg, rest_seg = after_present.split(". Missing: ", 1)
+    missing_seg, nr_seg = rest_seg.split(". Not rankable: ", 1)
+    assert "`d1a_brick_sanisand[L]`" not in present_seg
+    assert "`d1a_brick_sanisand[L]`" not in missing_seg
+    assert missing_seg == "none"
+    assert nr_seg == f"{expected_nr}."
+
+    assert _row_for(txt, "260b").endswith("| PASS |")
+    sec5 = txt.split("## 5. Proposed Pick\n", 1)[1].strip()
+    assert sec5 == f"- No pick: partial table (D9). Missing: none. Not rankable: {expected_nr}."
     assert "Immediate unblocked picks" not in txt
     assert "All passing eligible packages" not in txt
