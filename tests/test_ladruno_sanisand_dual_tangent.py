@@ -204,24 +204,39 @@ def test_element_tangent_is_the_derivative_of_the_executed_map(case):
 
 
 def test_ill_conditioned_dual_tangent_falls_back():
-    """The conditioning floor. The first reversed step of _rev_incs resets alpha_in :=
-    alpha, so (alpha - alpha_in):n sits just above GetStateDependent's 1e-10 sentinel
-    and d h / d eps ~ b0 / dot^2: the exact derivative is 5e4 x the TanType-2 tangent
-    (measured on 00b73f76b). Above 20 ||Ce|| the material hands out the TanType-2
-    tangent instead and counts it in dualTangentStats slot [2] (non-finite/capped)."""
+    """The conditioning floor. The cap fires where a step STARTS with alpha_in ==
+    alpha: (alpha - alpha_in):n is exactly 0 at the first substep (h = its 1e10
+    sentinel, a constant), and only a hair above GetStateDependent's 1e-10 threshold
+    at the next one, where d h / d eps ~ b0 / dot^2 makes the exact derivative 5e4
+    x the TanType-2 tangent and more (measured on 00b73f76b). On _rev_incs that is
+    exactly two steps, measured on df63173fe: step 1, the first plastic step after
+    the stage flip (-flipAlphaIn init sets alpha_in := alpha), and step 21, the
+    reversal (integrate()'s test resets alpha_in := alpha_n). No other step of the
+    deck fires it. Above 20 ||Ce|| the material hands out the TanType-2 tangent and
+    counts it in dualTangentStats slot [2].
+    dualTangentStats counts integrate() CALLS, not steps. A zero-free-DOF step
+    makes two of them on this build, and the count depends on the Newton path, so
+    the test asserts only that the cap fired on these steps and on no other, and
+    that the fallback tangent is the one in use."""
     b127._build_3d("LadrunoSANISAND", b127._PARAMS, OPTS + DUAL, 10, 3.0e-6, _rev_incs())
     ops.updateMaterialStage("-material", 1, "-stage", 0)
     for _ in range(10):
         assert ops.analyze(1) == 0
     ops.updateMaterialStage("-material", 1, "-stage", 1)
     g = lambda name: list(ops.eleResponse(1, "material", 1, name))
-    for _ in range(20):
+    fired = []
+    for step in range(1, 25):
+        before = g("dualTangentStats")[2]
         assert ops.analyze(1) == 0
-    capped0 = g("dualTangentStats")[2]
-    assert ops.analyze(1) == 0           # step 21: the reversal
-    on, upd, capped, other, off, valid = g("dualTangentStats")
-    assert capped == capped0 + 1 and valid == 0.0, (on, upd, capped, other, off, valid)
-    assert g("tangent") == g("consistentTangent")
+        on, upd, capped, other, off, valid = g("dualTangentStats")
+        if capped > before:
+            fired.append(step)
+            # the fallback is the tangent in use
+            assert valid == 0.0
+            assert g("tangent") == g("consistentTangent")
+        else:
+            assert valid == 1.0 and g("tangent") == g("dualTangent")
+    assert fired == [1, 21], f"the cap fired on steps {fired}"
 
 
 def test_cppm_ift_tangent_is_the_derivative_of_the_return():

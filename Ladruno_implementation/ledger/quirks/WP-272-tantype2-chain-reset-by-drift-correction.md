@@ -46,7 +46,14 @@ status: "open"
   iterations per step (4 steps rescued by line search), TanType 1 15.6.
 - **Workaround/status (WP-272):** `-dualTangent on` (IntScheme 1, TanType 2)
   hands out the algorithmic tangent of the executed chain (with a conditioning
-  cap: above 20 ||Ce|| -- the 1/((alpha - alpha_in):n)^2 blow-up right after an
-  alpha_in reset, measured 5e4 x and up to 1e15 x -- it falls back to TanType 2); opt-in, the default is
+  cap: above 20 ||Ce|| it falls back to TanType 2). The cap fires on a step that
+  STARTS with alpha_in == alpha: (alpha - alpha_in):n is 0 at the first substep
+  (h = the 1e10 sentinel) and a hair above the 1e-10 threshold at the next one,
+  where d h / d eps ~ b0 / dot^2 gives 5e4 x and up to 1e15 x. That is the first
+  plastic step after the stage flip (-flipAlphaIn init sets alpha_in := alpha) and
+  the step of each loading reversal (integrate()'s alpha_in := alpha_n); on
+  `_rev_incs` (test_ladruno_sanisand_dual_tangent.py) exactly steps 1 and 21,
+  measured on df63173fe. dualTangentStats counts integrate() CALLS, two per such
+  step there, a number that follows the Newton path. Opt-in, the default is
   byte-identical (owner decision pending on the P5 Newton-count numbers). The
   vanilla chain is NOT fixed: `TanType 2` without the flag is unchanged.
