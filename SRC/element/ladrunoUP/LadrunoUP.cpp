@@ -2044,6 +2044,8 @@ int LadrunoUP::updateParameter(int parameterID, Information &info)
                 QrotBlk_[row * nP_ + bb] = sq;
               }
             }
+        if (corotActive_ && corotConsistent_)   // Ladruno (WP-269 x WP-271): same coupling as update()
+          upConsistentCoupling(theGeom_, Qblk_, QrotBlk_, nNodes_ * 3, nP_);
       }
       k0Dirty_ = true;    // K0_ carries Q
       if (hypoActive_ && geomValid_)

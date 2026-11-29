@@ -806,17 +806,24 @@ def test_material_parameter_warning_printed_once(case, warns):
 
 
 @pytest.mark.t1
-@pytest.mark.parametrize("geom", ["linear", "corot", "hypo"])
-def test_update_parameter_mid_run_unchanged_value_is_a_no_op(geom):
+@pytest.mark.parametrize("geom,extra", [("linear", ()), ("corot", ()), ("hypo", ()),
+                                        ("corot", ("-corotTangent", "consistent"))],
+                         ids=["linear", "corot", "hypo", "corot_consistent"])
+def test_update_parameter_mid_run_unchanged_value_is_a_no_op(geom, extra):
     """m5 / m6: updateParameter in the middle of a run with the SAME value rebuilds
     Q/H/S (corot: R-bar Q from the live frame; hypo: the per-evaluation caches) and
     must leave the run unchanged; a value outside 0 < n <= alpha <= 1 is refused
-    and leaves it unchanged too."""
+    and leaves it unchanged too.
+
+    corot_consistent (merge of WP-269 into WP-271): under -corotTangent consistent the
+    rebuilt coupling must be WP-269's exact G(Q), as update() builds it, not plain R-bar Q.
+    On this near-oedometric column R is close to I, so the leg is a no-op regression
+    check more than a sharp discriminator of that branch."""
     props = dict(MEAS)
     dts = [0.1] * 12
 
     def build():
-        nid = _col3(props, M_NEL, M_L, geom)
+        nid = _col3(props, M_NEL, M_L, geom, extra)
         top = [nid[(ix, iy, M_NEL)] for iy in range(2) for ix in range(2)]
         for t in top:
             ops.fix(t, 0, 0, 0, 1)
