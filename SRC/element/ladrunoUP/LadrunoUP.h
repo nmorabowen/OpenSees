@@ -194,9 +194,12 @@ class LadrunoUP : public Element
     // active parameter (LadrunoUPSensKernel.h). Skeleton-material parameters
     // come through the per-GP material's getStressSensitivity /
     // getRhoSensitivity / commitSensitivity (zero for a material without DDM:
-    // check it implements them). EXACT on -geom linear under LoadControl,
-    // Newmark (any gamma, beta), LadrunoHHT and LadrunoGeneralizedAlpha, with
-    // -dynSeepage off. APPROXIMATE, with a one-time per-element warning, on
+    // check it implements them). EXACT on -geom linear with -dynSeepage off
+    // under LoadControl and Newmark (any gamma, beta); under LadrunoHHT and
+    // LadrunoGeneralizedAlpha only with constraints Plain (#1196: their
+    // -(1-alpha) K dU_n term goes through FE_Element::addK_Force, which
+    // TransformationFE does not override). APPROXIMATE, with a one-time
+    // per-element warning, on
     // -geom corot | hypo (the shipped dominant-term tangent, the incremental
     // p-row vs the integrators' velocity-form RHS, #1180; material history
     // sensitivity not committed) and under -dynSeepage on (the seepage

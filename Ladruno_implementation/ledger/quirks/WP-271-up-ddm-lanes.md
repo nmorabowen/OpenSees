@@ -38,14 +38,57 @@ status: "open"
 - **Why (-dynSeepage on):** the seepage drive `b − ü` puts a `k̄ρ_f ∇N_pᵀ N_u`
   "mass" block in the residual. `getMass` has no p-rows, so neither the tangent
   nor the integrator's `−M·(…dU_n…)` RHS term sees it.
-- **The exact lane:** `-geom linear` with `-dynSeepage off` (the parser default),
-  under LoadControl, Newmark (any γ, β), LadrunoHHT and LadrunoGeneralizedAlpha.
+- **The exact lane:** `-geom linear` with `-dynSeepage off` (the parser default).
   Its p-row is the velocity form `Qᵀ·u̇ + (S + αH̃)·ṗ` with C constant, which is
   exactly what the integrators differentiate. Gates: `tests/test_ladruno_up_ddm.py`.
-- **The measurement** is `tests/test_ladruno_up_ddm.py::test_measure_corot_hypo_*`
-  (`WP271-MEASURE` lines, run with `-s`): an H8 column at q/E = 0.01 (corot's
-  unstable mode #1186), Newmark (0.6, 0.6) vs (0.6, 0.3025), plus LoadControl.
-  It is the #1180 DDM-accuracy record; fill the numbers in at the first MSVC run.
+  - Exact under any constraint handler: LoadControl and Newmark (any γ, β).
+  - Exact only under `constraints Plain`: LadrunoHHT and LadrunoGeneralizedAlpha.
+- **LadrunoHHT / LadrunoGeneralizedAlpha with `constraints Transformation` (#1196),
+  integrator-side, for every element:** their sensitivity residual adds the
+  α-method history term `−(1−α)·K·dU_n` through `FE_Element::addK_Force`.
+  `TransformationFE` overrides `addD_Force` and `addM_Force` (it maps through
+  `modID` and `transformResponse`) but not `addK_Force`. So when the handler has
+  eliminated a fixed DOF, the base version gathers `dU_n` over the transformed
+  numbering and multiplies by the original-size tangent.
+  - The same model, measured on the MSVC build of `4fab36868`:
+    - under `constraints Plain` the DDM is exact (worst 2.0e-7);
+    - under `Transformation` it is exact at step 1, where the history is zero, and
+      off by 0.07–0.16 (HHT 0.9) and 0.15–0.37 (generalized-α 1, 0.8) after that.
+  - The ADR-52 tests could not see it: they use `Plain`. Vanilla Newmark never
+    calls `addK_Force`.
+  - The element cannot detect the handler, so there is no element warning. Use
+    `Plain`; the legs are xfail(strict) against #1196.
+- **The measurement** (#1180 record) is `tests/test_ladruno_up_ddm.py::test_measure_corot_hypo_*`;
+  run with `-s` for the `WP271-MEASURE` lines.
+  - Deck: an H8 column, 1×1×4 with 4 elements, q/E = 0.01 (kept small for corot's
+    unstable mode #1186), constant dt = 0.1, 30 steps, `-geom linear | corot | hypo`.
+  - The FD step is rel 1e-6 on linear. On corot/hypo it is rel 1e-3, with Newton
+    to |dU| 1e-9.
+  - Results are DDM vs FD, the worst over steps and responses. MSVC build of
+    `4fab36868`, 2026-11-29, log `%TEMP%\wp271\pytest.log`:
+
+  | integrator | parameter | linear | corot | hypo |
+  |---|---|---|---|---|
+  | Newmark (0.6, 0.6), c2 = 1/Δt | zPerm | 3.8e-9 | 1.08e-1 | 1.09e-1 |
+  | Newmark (0.6, 0.6) | biotAlpha | 2.5e-9 | 1.12e-1 | 1.12e-1 |
+  | Newmark (0.6, 0.3025), c2 = 1.98/Δt | zPerm | 9.3e-9 | 1.28e-1 | 1.30e-1 |
+  | Newmark (0.6, 0.3025) | biotAlpha | 3.0e-9 | 7.7e-2 | 7.9e-2 |
+  | LoadControl (steady seepage + surcharge) | zPerm (lower half) | 4.5e-8 | 5.6e-7 | 1.2e-2 |
+  | LoadControl | biotAlpha | 9.9e-8 | 1.0e-10 | 1.0 (p columns) |
+
+  - **Transient:** the matched c2 of (0.6, 0.6) does not rescue corot/hypo DDM:
+    the error is about 0.1 under either (γ, β). The dominant error is therefore
+    the velocity-form history term of the RHS, `−C·(a6·dU_n + a7·dV_n + a8·dA_n)`,
+    applied to a residual whose p-row is incremental. The c2 mismatch moves it by
+    only ±0.03. Fixing #1180's tangent alone will not make the transient DDM exact
+    on these lanes.
+  - **Static corot** is exact to 6e-7: no rate terms, and its H, S and f_seep stay
+    in the reference frame.
+  - **Static hypo, biotAlpha, reads 1.0 on the p columns:** the FD has dp/dα ≠ 0
+    through H_cur(u)·p, but the shipped hypo tangent has no ∂(H_cur·p − f_seep)/∂u
+    block (WP-266's dropped p-u block), so the DDM gives dp/dα ≈ 1e-14. Its u
+    columns agree to about 6e-3. This is the inexact tangent of the hypo lane, not
+    a defect in the element's parameter derivative (kernel gate C).
 - **Skeleton-material parameters:** these come through the GP material's
   `getStressSensitivity` / `getRhoSensitivity` / `commitSensitivity`.
   - Vanilla `ElasticIsotropicThreeDimensional` implements them.

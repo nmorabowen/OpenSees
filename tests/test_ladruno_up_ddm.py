@@ -21,9 +21,11 @@ rebuilt from the perturbed input, <= 1e-5 relative, at every recorded step):
      of a disconnected element): the foreign sensitivity is exactly zero on the
      column;
   3. 3D H8 transient: biotAlpha, poro, Kf, Ks, zPerm and the material's E in one
-     run, under Newmark(0.6, 0.6), Newmark(0.6, 0.3025), LadrunoHHT and
-     LadrunoGeneralizedAlpha (-geom linear is consistent under every one: its
-     p-row is the velocity form the integrators differentiate);
+     run, under Newmark(0.6, 0.6), Newmark(0.6, 0.3025), and LadrunoHHT and
+     LadrunoGeneralizedAlpha under constraints Plain (-geom linear is consistent
+     under every one: its p-row is the velocity form the integrators
+     differentiate). The alpha methods under constraints Transformation are xfail:
+     #1196, TransformationFE has no addK_Force;
   4. LoadControl steady seepage (2D and 3D, heterogeneous permeability, body
      load): yPerm on half the column, perm, biotAlpha, E; poro is exactly zero
      in statics on both sides;
@@ -198,8 +200,8 @@ def _integrator(integ):
         raise ValueError(integ)
 
 
-def _solver(newton):
-    ops.constraints("Transformation")
+def _solver(newton, handler="Transformation"):
+    ops.constraints(handler)
     ops.numberer("RCM")
     ops.system("BandGeneral")          # the honest-p tangent is unsymmetric
     if newton:
@@ -218,7 +220,7 @@ def _solver(newton):
 # runners: response histories and, if specs, DDM histories
 # ---------------------------------------------------------------------------
 def _run_consolidation(dim, props, specs, integ, nel, L, q, dts, resp, geom="linear",
-                       foreign=False):
+                       foreign=False, handler="Transformation"):
     """Instantaneous surcharge q on a drained-top column; dts: the step list.
     resp(nid) -> list of (node, dof). Returns (R [nstep, nresp], S [nstep, nresp, npar])."""
     newton = geom != "linear"
@@ -245,7 +247,7 @@ def _run_consolidation(dim, props, specs, integ, nel, L, q, dts, resp, geom="lin
             ops.load(t, 0.0, 0.0, -q / 4.0, 0.0)
     if specs:
         _params(specs, nel, foreign)
-    _solver(newton)
+    _solver(newton, handler)
     _integrator(integ)
     ops.analysis("Transient")
     if specs:
@@ -478,16 +480,33 @@ def _c3_resp(nid):
             + [(nid[(1, 1, 2)], 3)])
 
 
+_ALPHA_METHOD_XFAIL = pytest.mark.xfail(
+    strict=True,
+    reason="#1196: the alpha-method DDM adds -(1-alpha) K dU_n through FE_Element::addK_Force, "
+           "which TransformationFE does not override (mis-indexed when the handler eliminates "
+           "a fixed DOF). Measured on 4fab36868: HHT 0.9 off by 0.07-0.16, generalized-alpha "
+           "(1, 0.8) by 0.15-0.37; exact under constraints Plain.")
+
+
 @pytest.mark.t1
-@pytest.mark.parametrize("integ", [("Newmark", 0.6, 0.6), ("Newmark", 0.6, 0.3025),
-                                   ("LadrunoHHT", 0.9), ("LadrunoGeneralizedAlpha", 1.0, 0.8)],
-                         ids=["Newmark-0.6-0.6", "Newmark-0.6-0.3025", "LadrunoHHT-0.9",
-                              "LadrunoGeneralizedAlpha-1-0.8"])
-def test_h8_transient_six_parameters(integ):
+@pytest.mark.parametrize("integ,handler", [
+    (("Newmark", 0.6, 0.6), "Transformation"),
+    (("Newmark", 0.6, 0.3025), "Transformation"),
+    (("LadrunoHHT", 0.9), "Plain"),
+    (("LadrunoGeneralizedAlpha", 1.0, 0.8), "Plain"),
+    pytest.param(("LadrunoHHT", 0.9), "Transformation", marks=_ALPHA_METHOD_XFAIL),
+    pytest.param(("LadrunoGeneralizedAlpha", 1.0, 0.8), "Transformation", marks=_ALPHA_METHOD_XFAIL),
+], ids=["Newmark-0.6-0.6", "Newmark-0.6-0.3025", "LadrunoHHT-0.9-Plain",
+        "LadrunoGeneralizedAlpha-1-0.8-Plain", "LadrunoHHT-0.9-Transformation",
+        "LadrunoGeneralizedAlpha-1-0.8-Transformation"])
+def test_h8_transient_six_parameters(integ, handler):
+    """The element is exact under every integrator; the alpha methods' DDM is exact
+    only under constraints Plain until #1196 (an integrator / handler gap)."""
     dts = [1.0e-3] + [0.05] * 40
 
     def run(p, sp=()):
-        return _run_consolidation(3, p, list(sp), integ, C3_NEL, C3_L, C3_Q, dts, _c3_resp)
+        return _run_consolidation(3, p, list(sp), integ, C3_NEL, C3_L, C3_Q, dts, _c3_resp,
+                                  handler=handler)
 
     R, S, rl = run(COL3, C3_SPECS)
     errs = {}
@@ -496,9 +515,10 @@ def test_h8_transient_six_parameters(integ):
         err, sc = _err(S[:, :, j], fd)
         assert sc > 0.0, f"{sp}: the response does not depend on it"
         errs[sp] = err
-    print("WP271-MEASURE h8 transient %s: %s" % (integ, ", ".join(f"{k} {v:.2e}" for k, v in errs.items())))
+    print("WP271-MEASURE h8 transient %s %s: %s" % (
+        integ, handler, ", ".join(f"{k} {v:.2e}" for k, v in errs.items())))
     bad = {k: v for k, v in errs.items() if v > TOL}
-    assert not bad, f"{integ}: DDM vs FD above {TOL}: {bad}"
+    assert not bad, f"{integ} / {handler}: DDM vs FD above {TOL}: {bad}"
 
 
 # ===========================================================================
