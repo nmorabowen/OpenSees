@@ -40,10 +40,41 @@
 static StandardStream sserr;
 OPS_Stream *opserrPtr = &sserr;
 thread_local int ladruno_tlInRegion = 0;
+// LAPACK for NewtonSol's three 6x6 inverses (ladrunoInvertLocal): a plain
+// partial-pivot LU and the inverse from it. NOT bit-identical to MKL, and it
+// need not be: the CPPM section compares the dual tangent with an FD of THIS
+// executed map, never against an MSVC number.
 extern "C" {
 void DGESV(int*, int*, double*, int*, int*, double*, int*, int* info) { *info = -99; }
-void DGETRF(int*, int*, double*, int*, int*, int* info) { *info = -99; }
-void DGETRI(int*, double*, int*, int*, double*, int*, int* info) { *info = -99; }
+int DGETRF(int* M, int* N, double* A, int* LDA, int* ipiv, int* info)
+{
+    const int n = *N, ld = *LDA; *info = 0; (void)M;
+    for (int k = 0; k < n; k++) {
+        int p = k; double big = fabs(A[k + k*ld]);
+        for (int i = k + 1; i < n; i++) if (fabs(A[i + k*ld]) > big) { big = fabs(A[i + k*ld]); p = i; }
+        ipiv[k] = p + 1;
+        if (big == 0.0) { if (*info == 0) *info = k + 1; continue; }
+        if (p != k) for (int j = 0; j < n; j++) { double t = A[k + j*ld]; A[k + j*ld] = A[p + j*ld]; A[p + j*ld] = t; }
+        for (int i = k + 1; i < n; i++) {
+            A[i + k*ld] /= A[k + k*ld];
+            for (int j = k + 1; j < n; j++) A[i + j*ld] -= A[i + k*ld] * A[k + j*ld];
+        }
+    }
+    return 0;
+}
+int DGETRI(int* N, double* A, int* LDA, int* ipiv, double*, int*, int* info)
+{
+    const int n = *N, ld = *LDA; *info = 0;
+    std::vector<double> X(n * n, 0.0);
+    for (int i = 0; i < n; i++) X[i + i*n] = 1.0;
+    for (int k = 0; k < n; k++) { int p = ipiv[k] - 1; if (p != k) for (int j = 0; j < n; j++) std::swap(X[k + j*n], X[p + j*n]); }
+    for (int c = 0; c < n; c++) {
+        for (int i = 0; i < n; i++) { double s = X[i + c*n]; for (int k = 0; k < i; k++) s -= A[i + k*ld] * X[k + c*n]; X[i + c*n] = s; }
+        for (int i = n - 1; i >= 0; i--) { double s = X[i + c*n]; for (int k = i + 1; k < n; k++) s -= A[i + k*ld] * X[k + c*n]; X[i + c*n] = s / A[i + i*ld]; }
+    }
+    for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) A[i + j*ld] = X[i + j*n];
+    return 0;
+}
 }
 
 // ------------------------------------- the vanilla class, member for member
@@ -124,7 +155,7 @@ class MDRef {
     static char unsigned mElastFlag;
 
     static Vector mI1;
-    static Matrix mIImix;
+    static Matrix mIImix, mIIco, mIIcon, mIIdevCon;
     static const double one3, two3, root23, small;
     static const bool   debugFlag;
 
@@ -147,13 +178,24 @@ class MDRef {
     // never reached at IntScheme 1 (stubs, so the vanilla dispatch compiles)
     MDREF_INTEGRATOR(MaxEnergyInc) { std::abort(); }
     MDREF_INTEGRATOR(MaxStrainInc) { std::abort(); }
-    MDREF_INTEGRATOR(ForwardEuler) { std::abort(); }
+    MDREF_INTEGRATOR(ForwardEuler);
     MDREF_INTEGRATOR(RungeKutta4)  { std::abort(); }
     MDREF_INTEGRATOR(RungeKutta45) { std::abort(); }
-    int BackwardEuler_CPPM(const Vector&, const Vector&, const Vector&, const Vector&, const Vector&,
-                const Vector&, const Vector&, Vector&, Vector&, Vector&, Vector&, double&, double&,
-                double&, double&, Matrix&, Matrix&, Matrix&, int implicitLevel = 1)
-    { (void)implicitLevel; std::abort(); return 0; }
+    int BackwardEuler_CPPM(const Vector& CurStress, const Vector& CurStrain, const Vector& CurElasticStrain,
+                const Vector& CurAlpha, const Vector& CurFabric, const Vector& alpha_in, const Vector& NextStrain,
+                Vector& NextElasticStrain, Vector& NextStress, Vector& NextAlpha, Vector& NextFabric,
+                double& NextDGamma, double& NextVoidRatio, double& G, double& K, Matrix& aC, Matrix& aCep, Matrix& aCep_Consistent,
+                int implicitLevel = 1);
+    int    NewtonIter2(const Vector& xo, const Vector& inVar, Vector& sol, Matrix& aCepPart);
+    int    NewtonSol(const Vector& x, const Vector &inVar, Vector& del, Matrix& Cep);
+    Vector NewtonRes(const Vector &xo, const Vector &inVar);
+    Vector SetManzariComponent(const Vector& stress, const Vector& alpha, const Vector& fabric, const double& dGamma);
+    Vector SetManzariStateInVar(const Vector& nStrain, const Vector& cStrain, const Vector& cStress,
+                const Vector& cEStrain, const Vector& cAlpha, const Vector& cFabric,
+                const double& cVoidRatio, const double& nVoidRatio, const Vector& Alpha_in);
+    int    Check(const Vector& TrialStress, const Vector& stress, const Vector& CurAlpha, const Vector& NextAlpha);
+    Matrix SingleDot2_4(const Vector& v1, const Matrix& m1);
+    Matrix Trans_SingleDot4T_2(const Matrix& m1, const Vector& v1);
     void ladrunoSasIntegrate(void) { std::abort(); }
 
     double IntersectionFactor(const Vector& CurStress, const Vector& CurStrain, const Vector& NextStrain, const Vector& CurAlpha,
@@ -204,9 +246,15 @@ const double  MDRef::root23 = sqrt(2.0/3.0);
 const double  MDRef::small  = 1e-10;
 const bool    MDRef::debugFlag = false;
 Vector MDRef::mI1(6);
-Matrix MDRef::mIImix(6,6);
-static struct InitT { InitT() { MDRef::mI1(0) = MDRef::mI1(1) = MDRef::mI1(2) = 1.0;
-                                for (int i = 0; i < 6; i++) MDRef::mIImix(i,i) = 1.0; } } initT_;
+Matrix MDRef::mIImix(6,6), MDRef::mIIco(6,6), MDRef::mIIcon(6,6), MDRef::mIIdevCon(6,6);
+// ManzariDafalias::initTensors, the four the extracted code reads
+static struct InitT { InitT() {
+    MDRef::mI1(0) = MDRef::mI1(1) = MDRef::mI1(2) = 1.0;
+    for (int i = 0; i < 6; i++) MDRef::mIImix(i,i) = 1.0;
+    MDRef::mIIco = MDRef::mIImix; MDRef::mIIco(3,3) = MDRef::mIIco(4,4) = MDRef::mIIco(5,5) = 2.0;
+    MDRef::mIIcon = MDRef::mIImix; MDRef::mIIcon(3,3) = MDRef::mIIcon(4,4) = MDRef::mIIcon(5,5) = 0.5;
+    Matrix vol(6,6); for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) vol(i,j) = 1.0;
+    MDRef::mIIdevCon = MDRef::mIIcon - MDRef::one3*vol; } } initT_;
 
 #include "md_ref_extracted.inc"
 
@@ -351,6 +399,154 @@ static double relErr(const double* A, const double* B)
     double d[36]; for (int i = 0; i < 36; i++) d[i] = A[i] - B[i];
     const double n = frob(B);
     return frob(d) / (n > 0 ? n : 1.0);
+}
+
+// ===================================================================== P3 ===
+// IntScheme 2 (BackwardEuler_CPPM, vanilla, extracted): the kernel's residual is
+// NewtonRes bit for bit; at every plain converged plastic return the IFT tangent
+// (Dual<19> Jacobian + Dual<6> dR/deps, LU) is compared with a direction-safe
+// Richardson FD of the executed CPPM map and with the CPPM's own TanType-2
+// tangent (+CSigma, -cppmTangent fixed); and NewtonSol's analytic Newton step at
+// the elastic trial is compared with the exact one (-J^-1 R).
+//   CPPMBITS <case> <residual evaluations> <bad>
+//   CPPMFD   <case> <id> <errIFT> <errT2> <fdNoise> <ncols> <errStep(mid-way iterate)> <mIter>
+static void cppmKernelInputs(const MDRef& b, K::V6<double>& e, K::V6<double>& ce, K::V6<double>& cs,
+                             K::V6<double>& cee, K::V6<double>& ca, K::V6<double>& cz, K::V6<double>& ain)
+{
+    for (int i = 0; i < 6; i++) {
+        e[i] = b.mEpsilon(i); ce[i] = b.mEpsilon_n(i); cs[i] = b.mSigma_n(i); cee[i] = b.mEpsilonE_n(i);
+        ca[i] = b.mAlpha_n(i); cz[i] = b.mFabric_n(i); ain[i] = b.mAlpha_in(i);
+    }
+}
+static bool cppmPlain(const MDRef& before, const MDRef& after)
+{
+    const double* a = after.mLadrunoMEStats; const double* b = before.mLadrunoMEStats;
+    return a[MDRef::LMS_CPPM_HALVINGS] == b[MDRef::LMS_CPPM_HALVINGS] &&
+           a[MDRef::LMS_CPPM_EXPL_FAIL] == b[MDRef::LMS_CPPM_EXPL_FAIL] &&
+           a[MDRef::LMS_CPPM_EXPL_LOWP] == b[MDRef::LMS_CPPM_EXPL_LOWP] &&
+           a[MDRef::LMS_CPPM_REFUSALS] == b[MDRef::LMS_CPPM_REFUSALS] &&
+           a[MDRef::LMS_CPPM_NEWTON_FAIL] == b[MDRef::LMS_CPPM_NEWTON_FAIL] && !after.mLadrunoCPPMRefused;
+}
+
+static void runCPPM()
+{
+    struct CC { const char* name; double Pmin, Presidual, TolR; double p0; int path; };
+    const CC cases[] = {
+        {"cppm_triax",       1e-1, 0.0, 1e-7,  100.0, 0},
+        {"cppm_triax_tight", 1e-1, 0.0, 1e-12, 100.0, 0},
+        {"cppm_rand_tight",  1e-1, 0.0, 1e-12, 100.0, 2},
+        {"cppm_cyc_tight",   1e-1, 0.0, 1e-12, 80.0,  1},
+    };
+    for (const CC& cc : cases) {
+        Case c = {cc.name, cc.Pmin, cc.Presidual, 0.0, 1e-7, cc.TolR, false, false, true, 0, cc.p0, cc.path};
+        MDRef st;
+        setMaterial(st, c);
+        st.mScheme = 2;
+        st.mLadrunoCPPMTangentFix = 1;    // the LadrunoSANISAND default (-cppmTangent fixed)
+        std::vector<std::vector<double> > path = makePath(c);
+        if (path.size() > 140) path.resize(140);
+        long nres = 0, badres = 0;
+        int id = 0;
+        for (size_t s = 0; s < path.size(); s++) {
+            Vector eps(6);
+            for (int i = 0; i < 6; i++) eps(i) = path[s][i];
+            MDRef base = st;
+            MDRef a = base; a.mEpsilon = eps;
+            a.integrate();
+            const bool plain = cppmPlain(base, a) && a.mDGamma > 0.0;
+            if (plain) {
+                K::Params P = K::Glue<MDRef>::params(a);
+                K::V6<double> e, ce, cs, cee, ca, cz, ain;
+                cppmKernelInputs(a, e, ce, cs, cee, ca, cz, ain);
+                // (i) the residual, bit for bit, at the converged point and at the trial
+                Vector xs[2];
+                xs[0] = a.SetManzariComponent(a.mSigma, a.mAlpha, a.mFabric, a.mDGamma);
+                {
+                    const double cvr = a.m_e_init - (1 + a.m_e_init) * a.GetTrace(a.mEpsilon_n);
+                    double K0, G0; a.GetElasticModuli(a.mSigma_n, cvr, K0, G0);
+                    Matrix C0 = a.GetStiffness(K0, G0);
+                    Vector tr = a.mSigma_n + C0 * (eps - a.mEpsilon_n);
+                    xs[1] = a.SetManzariComponent(tr, a.mAlpha_n, a.mFabric_n, 0.0);
+                }
+                const double vr = a.m_e_init - (1 + a.m_e_init) * a.GetTrace(eps);
+                const Vector inVar = a.SetManzariStateInVar(eps, a.mEpsilon_n, a.mSigma_n, a.mEpsilonE_n, a.mAlpha_n,
+                    a.mFabric_n, a.m_e_init - (1 + a.m_e_init) * a.GetTrace(a.mEpsilon_n), vr, a.mAlpha_in);
+                for (int q = 0; q < 2; q++) {
+                    Vector rv = a.NewtonRes(xs[q], inVar);
+                    double xk[19], rk[19];
+                    for (int i = 0; i < 19; i++) xk[i] = xs[q](i);
+                    K::cppmResidual(P, xk, e, ce, cs, cee, ca, cz, vr, ain, a.mK, a.mG, rk);
+                    nres++;
+                    for (int i = 0; i < 19; i++) if (!sameBits(rk[i], rv(i))) { badres++; break; }
+                }
+                // (ii) the IFT tangent at the converged point
+                double xc[19], Dift[36];
+                for (int i = 0; i < 19; i++) xc[i] = xs[0](i);
+                if (!K::cppmIFTTangent(P, xc, e, ce, cs, cee, ca, cz, ain, a.mK, a.mG, Dift)) continue;
+                // (iii) NewtonSol's analytic Newton step vs the exact one (-J^-1 R) at a
+                // mid-way iterate (half-way between the elastic trial and the root: at
+                // the trial itself dGamma = 0 and every dGamma-weighted block vanishes)
+                double errStep = -1.0;
+                {
+                    Vector del(19); Matrix cep(6,6);
+                    MDRef w = a;
+                    Vector xm = xs[1]; xm += xs[0]; xm *= 0.5;
+                    if (w.NewtonSol(xm, inVar, del, cep) >= 0) {
+                        double xt[19], J[361], R[19];
+                        for (int i = 0; i < 19; i++) xt[i] = xm(i);
+                        K::cppmResidual(P, xt, e, ce, cs, cee, ca, cz, vr, ain, a.mK, a.mG, R);
+                        K::cppmJacobian(P, xt, e, ce, cs, cee, ca, cz, vr, ain, a.mK, a.mG, J);
+                        for (int i = 0; i < 19; i++) R[i] = -R[i];
+                        if (K::luSolve(19, J, 1, R)) {
+                            double nd = 0, ne = 0;
+                            for (int i = 0; i < 19; i++) { nd += (del(i) - R[i]) * (del(i) - R[i]); ne += R[i] * R[i]; }
+                            errStep = sqrt(nd / (ne > 0 ? ne : 1.0));
+                        }
+                    }
+                }
+                // (iv) the FD of the executed CPPM map, direction-safe, Richardson
+                double Dfd[36], Dfd2[36];
+                int ncols = 0;
+                for (int j = 0; j < 6; j++) {
+                    bool done = false;
+                    for (int sgn = 1; sgn >= -1 && !done; sgn -= 2) {
+                        const double h = 4e-9 * sgn;
+                        double col[3][6];
+                        bool ok = true;
+                        for (int hh = 0; hh < 3 && ok; hh++) {
+                            const double hs = h / (hh == 0 ? 1.0 : (hh == 1 ? 2.0 : 4.0));
+                            double fcol[3][6];
+                            for (int m = 1; m <= 2; m++) {
+                                MDRef r = base; r.mEpsilon = eps; r.mEpsilon(j) += m * hs;
+                                r.integrate();
+                                if (!sameV(r.mAlpha_in, a.mAlpha_in) || !cppmPlain(base, r) || !(r.mDGamma > 0.0) ||
+                                    r.mIter != a.mIter) { ok = false; break; }
+                                for (int i = 0; i < 6; i++) fcol[m][i] = r.mSigma(i);
+                            }
+                            if (!ok) break;
+                            for (int i = 0; i < 6; i++)
+                                col[hh][i] = (-3.0 * a.mSigma(i) + 4.0 * fcol[1][i] - fcol[2][i]) / (2.0 * hs);
+                        }
+                        if (!ok) continue;
+                        for (int i = 0; i < 6; i++) {
+                            Dfd[i*6 + j]  = (4.0 * col[2][i] - col[1][i]) / 3.0;
+                            Dfd2[i*6 + j] = (4.0 * col[1][i] - col[0][i]) / 3.0;
+                        }
+                        done = true;
+                        ncols++;
+                    }
+                    if (!done) for (int i = 0; i < 6; i++) { Dfd[i*6 + j] = Dift[i*6 + j]; Dfd2[i*6 + j] = Dift[i*6 + j]; }
+                }
+                double T2[36];
+                for (int i = 0; i < 6; i++) for (int j = 0; j < 6; j++) T2[i*6 + j] = a.mCep_Consistent(i, j);
+                printf("CPPMFD %s %d %.3e %.3e %.3e %d %.3e %d\n", cc.name, id++, relErr(Dift, Dfd), relErr(T2, Dfd),
+                       relErr(Dfd2, Dfd), ncols, errStep, (int)a.mIter);
+            }
+            st = a;
+            st.commitState();
+        }
+        printf("CPPMBITS %s %ld %ld\n", cc.name, nres, badres);
+    }
 }
 
 int main()
@@ -517,5 +713,6 @@ int main()
                (long)st.mLadrunoMEStats[MDRef::LMS_SUBSTEPS]);
         printf("COST %s %.3f %.3f\n", c.name, tK / nTimed, tD / nTimed);
     }
+    runCPPM();
     return 0;
 }

@@ -462,13 +462,17 @@ class LadrunoSANISAND : public ManzariDafalias
     // scheme calls ManzariDafalias::integrate() unchanged.
     void integrate();                                                  // Ladruno WP-272
     void ladrunoDualInit(void);                                        // Ladruno WP-272
+    void ladrunoCPPMDualTangent(const double *censusBefore);           // Ladruno WP-272 (IntScheme 2)
     int    mLadrunoDualTangent;   // Ladruno WP-272: -dualTangent; 0 off (DEFAULT), 1 on
     bool   mLadrunoDualValid;     // Ladruno WP-272: the LAST update left a finite dual tangent
     Matrix mCepDual;              // Ladruno WP-272: d sigma/d eps of the last update (internal Voigt)
     // Ladruno WP-272 census (per instance, since revertToStart; NOT on the wire):
-    //   [0] updates through the dual pass, [1] of which non-finite -> TanType-2
-    //   fallback, [2] of which the ME -> CPPM fallback ran (the CPPM's tangent
-    //   stands), [3] updates OFF the kernel path (elastic stage, another scheme)
+    //   [0] plastic-stage updates with a dual tangent attempted (IntScheme 1: the
+    //   Dual<6> pass; IntScheme 2: the IFT at the root), [1] of which non-finite or
+    //   singular -> TanType-2 fallback, [2] of which another path produced the
+    //   state (IntScheme 1: the ME -> CPPM rescue; IntScheme 2: a halved, explicit
+    //   or refused CPPM return) -> TanType-2 fallback, [3] updates off both paths
+    //   (the elastic stage)
     double mLadrunoDualStats[4];
 
     // Ladruno (ADR-86b): the status the wrappers' setTrialStrain returns.

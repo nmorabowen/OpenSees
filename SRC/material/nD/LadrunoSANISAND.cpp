@@ -1315,15 +1315,17 @@ OPS_LadrunoSANISAND(void)
         }
     }
 
-    // Ladruno WP-272: -dualTangent acts on ONE tangent (TanType 2) of ONE
-    // integrator (IntScheme 1, the extracted ModifiedEuler kernel); anywhere else
-    // it could not act, so it is refused (ADR 86's rule), as is -implex (whose
-    // tangent is Ce(p_n) whatever TanType says).
+    // Ladruno WP-272: -dualTangent acts on ONE tangent (TanType 2) of TWO
+    // integrators (IntScheme 1, the extracted ModifiedEuler kernel; IntScheme 2,
+    // the IFT tangent at the CPPM root); anywhere else it could not act, so it is
+    // refused (ADR 86's rule), as is -implex (whose tangent is Ce(p_n) whatever
+    // TanType says).
     if (sawDualTangent && dualTangent != 0) {
-        if ((int)oData[0] != INT_LSANISAND_ModifiedEuler) {
+        if ((int)oData[0] != INT_LSANISAND_ModifiedEuler && (int)oData[0] != INT_LSANISAND_BackwardEuler) {
             opserr << "WARNING nDMaterial LadrunoSANISAND tag " << tag
-                   << ": -dualTangent needs IntScheme 1 (ModifiedEuler, the extracted kernel;"
-                      " WP-272); IntScheme " << (int)oData[0] << " has no dual tangent." << endln;
+                   << ": -dualTangent needs IntScheme 1 (ModifiedEuler: the dual of the executed"
+                      " substep chain) or 2 (BackwardEuler_CPPM: the implicit-function tangent at"
+                      " the root; WP-272); IntScheme " << (int)oData[0] << " has no dual tangent." << endln;
             return 0;
         }
         if ((int)oData[1] != 2) {
@@ -1689,18 +1691,33 @@ LadrunoSANISAND::setLadrunoDualTangent(int on, bool verbose)   // Ladruno WP-272
     mLadrunoDualValid = false;
     if (verbose && mLadrunoDualTangent)
         opserr << "LadrunoSANISAND tag " << this->getTag()
-               << ": -dualTangent on -- TanType 2 hands out the algorithmic tangent of the"
-                  " executed ModifiedEuler substep chain (Dual<6>, WP-272), UNSYMMETRIC and"
-                  " possibly indefinite; pair it with an unsymmetric solver." << endln;
+               << ": -dualTangent on -- TanType 2 hands out "
+               << ((int)mScheme == INT_LSANISAND_BackwardEuler
+                   ? "the implicit-function tangent at the CPPM root (Dual<19> Jacobian, WP-272;"
+                     " exact for the map only with a tight TolR)"
+                   : "the algorithmic tangent of the executed ModifiedEuler substep chain (Dual<6>, WP-272)")
+               << ", UNSYMMETRIC and possibly indefinite; pair it with an unsymmetric solver." << endln;
 }
 
 void
 LadrunoSANISAND::integrate()   // Ladruno WP-272
 {
     if (mElastFlag == 0 || (int)mScheme != INT_LSANISAND_ModifiedEuler) {
+        // IntScheme 2 (BackwardEuler_CPPM) with -dualTangent: the census before the
+        // update tells whether the return was a PLAIN converged one (no halving, no
+        // explicit fallback, no refusal); only then is the implicit-function
+        // tangent at the root the derivative of what ran.
+        double before[LMS_COUNT];
+        const bool cppmDual = (mLadrunoDualTangent != 0 && mElastFlag != 0 &&
+                               (int)mScheme == INT_LSANISAND_BackwardEuler);
+        if (cppmDual)
+            for (int i = 0; i < LMS_COUNT; i++)
+                before[i] = mLadrunoMEStats[i];
         ManzariDafalias::integrate();
         mLadrunoDualValid = false;
-        if (mLadrunoDualTangent != 0)
+        if (cppmDual)
+            this->ladrunoCPPMDualTangent(before);
+        else if (mLadrunoDualTangent != 0)
             mLadrunoDualStats[3] += 1.0;
         return;
     }
@@ -1723,6 +1740,57 @@ LadrunoSANISAND::integrate()   // Ladruno WP-272
             mLadrunoDualStats[1] += 1.0;
             return;
         }
+    for (int i = 0; i < 6; i++)
+        for (int j = 0; j < 6; j++)
+            mCepDual(i, j) = D[i*6 + j];
+    mLadrunoDualValid = true;
+}
+
+// Ladruno WP-272 P3: -dualTangent on IntScheme 2. After a plain converged
+// plastic CPPM return, the implicit-function tangent of NewtonRes at the root:
+// dx/deps = -J^-1 dR/deps with J the exact 19x19 Jacobian (Dual<19>) and dR/deps
+// exact (Dual<6>, the void ratio's dependence on eps included) -- at the
+// CONVERGED point, where the CPPM's own +CSigma is one iterate stale and misses
+// the void-ratio and D_factor terms (quirk WP-130-the-sign-corrected-cppm-
+// tangent-is-still-not). It is the derivative of the exact root: with the default
+// local TolR (1e-7) the executed map stops short of it, and the two differ by up
+// to ~4e-3 (measured; the stale CSigma does no better there), so tighten TolR
+// (1e-10 .. 1e-12) for a tangent that is exact for the map that ran.
+// A halved, explicit or refused return keeps mCep_Consistent (counted in [2]);
+// an elastic return keeps it too, where it is Ce exactly.
+void
+LadrunoSANISAND::ladrunoCPPMDualTangent(const double *b)   // Ladruno WP-272
+{
+    mLadrunoDualStats[0] += 1.0;
+    const double *a = mLadrunoMEStats;
+    const bool converged = (a[LMS_CPPM_NEWTON_FAIL] == b[LMS_CPPM_NEWTON_FAIL]) ||
+                           (a[LMS_CPPM_GUESS_OK] > b[LMS_CPPM_GUESS_OK]);
+    const bool plain = converged && !mLadrunoCPPMRefused &&
+                       a[LMS_CPPM_HALVINGS]  == b[LMS_CPPM_HALVINGS] &&
+                       a[LMS_CPPM_EXPL_FAIL] == b[LMS_CPPM_EXPL_FAIL] &&
+                       a[LMS_CPPM_EXPL_LOWP] == b[LMS_CPPM_EXPL_LOWP] &&
+                       a[LMS_CPPM_REFUSALS]  == b[LMS_CPPM_REFUSALS];
+    if (!plain) {
+        mLadrunoDualStats[2] += 1.0;
+        return;
+    }
+    if (!(mDGamma > 0.0))                // an elastic return: mCep_Consistent = Ce, exact
+        return;
+    namespace K = ladruno_sanisand_kernel;
+    typedef K::Glue<LadrunoSANISAND> KGlue;
+    const K::Params P = KGlue::params(*this);
+    double x[19], D[36];
+    for (int i = 0; i < 6; i++) {
+        x[i] = mSigma(i); x[6 + i] = mAlpha(i); x[12 + i] = mFabric(i);
+    }
+    x[18] = mDGamma;
+    if (!K::cppmIFTTangent(P, x, KGlue::load<double>(mEpsilon), KGlue::load<double>(mEpsilon_n),
+                           KGlue::load<double>(mSigma_n), KGlue::load<double>(mEpsilonE_n),
+                           KGlue::load<double>(mAlpha_n), KGlue::load<double>(mFabric_n),
+                           KGlue::load<double>(mAlpha_in), mK, mG, D)) {
+        mLadrunoDualStats[1] += 1.0;
+        return;
+    }
     for (int i = 0; i < 6; i++)
         for (int j = 0; j < 6; j++)
             mCepDual(i, j) = D[i*6 + j];
@@ -5811,7 +5879,7 @@ LadrunoSANISAND::setResponse(const char **argv, int argc, OPS_Stream &output)
         output.tag("ResponseType", "dualTangent_on");
         output.tag("ResponseType", "dualTangent_updates");
         output.tag("ResponseType", "dualTangent_nonFinite");
-        output.tag("ResponseType", "dualTangent_cppmFallback");
+        output.tag("ResponseType", "dualTangent_otherPath");
         output.tag("ResponseType", "dualTangent_offKernel");
         output.tag("ResponseType", "dualTangent_lastValid");
         output.endTag();

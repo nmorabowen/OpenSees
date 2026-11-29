@@ -61,6 +61,9 @@ EXTRACT = (
     "GetStateDependent", "GetElastoPlasticTangent", "GetNormalToYield", "GetTrace", "GetDevPart",
     "SingleDot", "DoubleDot2_2_Contr", "DoubleDot2_2_Cov", "DoubleDot2_2_Mixed", "GetNorm_Contr",
     "GetNorm_Cov", "Dyadic2_2", "DoubleDot4_2", "DoubleDot2_4", "ToContraviant", "ToCovariant",
+    # P3: the live CPPM (BackwardEuler_CPPM -> NewtonIter2 -> NewtonRes / NewtonSol)
+    "BackwardEuler_CPPM", "NewtonIter2", "NewtonRes", "NewtonSol", "SetManzariComponent",
+    "SetManzariStateInVar", "Check", "ForwardEuler", "SingleDot2_4", "Trans_SingleDot4T_2",
 )
 CASES = {"van_triax", "van_cyclic", "fork_triax", "fork_cyclic", "fork_cyc_tolR", "fork_curvoid",
          "fork_lowp", "fork_cap", "fork_nocorr", "van_liq", "fork_liq", "fork_tension", "van_tension",
@@ -71,6 +74,8 @@ CASES = {"van_triax", "van_cyclic", "fork_triax", "fork_cyclic", "fork_cyc_tolR"
 TOL_FD = 5e-6          # ||D_dual - D_fd|| / ||D_fd|| on smooth states (measured max 1.3e-6, low p)
 FD_NOISE_MAX = 1e-6
 MUTANT_FLOOR = 1e-3    # a mutant that the gate must flag is at least this far off
+CPPM = []              # [CPPMBITS dict, CPPMFD rows], filled by the fixture
+TOL_IFT = 2e-5         # IFT tangent vs FD of the executed CPPM map at local TolR 1e-12 (measured max 8.2e-6)
 
 
 def extract(src):
@@ -85,6 +90,13 @@ def extract(src):
                 j += 1
             defines += lines[i:j + 1]
             break
+    # P3: LADRUNO_GUESS_AGREE, the LAPACK declarations and ladrunoInvertLocal (file scope),
+    # emitted after the class (they are used by NewtonSol / BackwardEuler_CPPM)
+    i = next(k for k, ln in enumerate(lines) if ln.startswith("static const double LADRUNO_GUESS_AGREE"))
+    j = next(k for k in range(i, len(lines)) if lines[k].startswith("static int ladrunoInvertLocal"))
+    while lines[j].rstrip() != "}":
+        j += 1
+    filescope = "\n".join(lines[i:j + 1])
     bodies, found = [], defaultdict(int)
     pat = re.compile(r"^(?:[\w\s\*&]*\s)?ManzariDafalias::(\w+)\s*\(")
     i = 0
@@ -106,7 +118,8 @@ def extract(src):
     missing = [n for n in EXTRACT if found[n] == 0]
     assert not missing, f"could not extract {missing} from ManzariDafalias.cpp"
     assert found["GetElasticModuli"] == 3 and found["ToCovariant"] == 2 and found["ToContraviant"] == 2
-    return "\n".join(defines) + "\n", "\n\n".join(bodies) + "\n"
+    assert found["NewtonIter2"] == 1 and found["BackwardEuler_CPPM"] == 1
+    return "\n".join(defines) + "\n", filescope + "\n\n" + "\n\n".join(bodies) + "\n"
 
 
 @pytest.fixture(scope="module")
@@ -137,6 +150,7 @@ def run():
         rr = subprocess.run([exe], stdin=subprocess.DEVNULL, capture_output=True, text=True)
         assert rr.returncode == 0, f"run failed:\n{rr.stderr[-3000:]}"
     bits, fd, mism = {}, [], []
+    cbits, cfd = {}, []
     for line in rr.stdout.splitlines():
         p = line.split()
         if not p:
@@ -151,6 +165,12 @@ def run():
                            ncols=int(p[10])))
         elif p[0] == "MISMATCH":
             mism.append(line)
+        elif p[0] == "CPPMBITS":
+            cbits[p[1]] = (int(p[2]), int(p[3]))
+        elif p[0] == "CPPMFD":
+            cfd.append(dict(case=p[1], id=int(p[2]), ift=float(p[3]), tan2=float(p[4]), noise=float(p[5]),
+                            ncols=int(p[6]), step=float(p[7]), iters=int(p[8])))
+    CPPM[:] = [cbits, cfd]
     return bits, fd, mism
 
 
@@ -225,3 +245,45 @@ def test_report_per_state_class(run, capsys):
             print(f"{cls:12s} {len(rows):4d}  {max(x['dual'] for x in rows):.2e}        "
                   f"{med('tan2'):.2e}  {max(x['tan2'] for x in rows):.2e}      "
                   f"{med('frozen'):.2e}      {max(x['ift'] for x in rows):.2e}")
+
+
+# ------------------------------------------------------------------ P3 (CPPM) ---
+def test_cppm_residual_is_bit_identical_to_newtonres(run):
+    """The kernel's cppmResidual equals ManzariDafalias::NewtonRes (the residual the
+    live local Newton converges) bit for bit, at the converged root and at the trial."""
+    cbits, _ = CPPM
+    assert set(cbits) == {"cppm_triax", "cppm_triax_tight", "cppm_rand_tight", "cppm_cyc_tight"}
+    assert sum(n for n, _ in cbits.values()) > 1000
+    assert all(bad == 0 for _, bad in cbits.values()), cbits
+
+
+def test_cppm_ift_tangent_matches_fd_of_the_return(run):
+    """At a tight local tolerance (TolR 1e-12) the executed CPPM map IS its root, and
+    the implicit-function tangent (Dual<19> Jacobian, Dual<6> dR/deps incl. the void
+    ratio) equals a direction-safe Richardson FD of it; the CPPM's own TanType-2
+    tangent (+CSigma, one iterate stale, no void-ratio / D_factor terms) fails the
+    same gate (break-the-gate)."""
+    _, cfd = CPPM
+    tight = [r for r in cfd if r["case"].endswith("_tight") and r["ncols"] == 6 and r["noise"] <= FD_NOISE_MAX]
+    assert len(tight) > 300, len(tight)
+    worst = max(tight, key=lambda r: r["ift"])
+    assert worst["ift"] <= TOL_IFT, worst
+    assert sum(r["tan2"] > TOL_IFT for r in tight) >= 0.95 * len(tight)
+    assert max(r["tan2"] for r in tight) >= MUTANT_FLOOR
+
+
+def test_cppm_report(run, capsys):
+    """Not a gate: the IFT at the DEFAULT local TolR (1e-7, where the executed map
+    stops short of the root), and NewtonSol's analytic Newton step vs the exact one
+    at a mid-way iterate (the live local Jacobian's error)."""
+    _, cfd = CPPM
+    with capsys.disabled():
+        print("\ncase              n   IFT-vs-FD(med, max)   TanType2-vs-FD(med, max)   NewtonSol step err(med, max)  local iters(max)")
+        for case in ("cppm_triax", "cppm_triax_tight", "cppm_rand_tight", "cppm_cyc_tight"):
+            rows = [r for r in cfd if r["case"] == case and r["ncols"] == 6]
+            def med(k):
+                v = sorted(x[k] for x in rows)
+                return v[len(v) // 2]
+            print(f"{case:17s} {len(rows):4d}  {med('ift'):.2e} {max(r['ift'] for r in rows):.2e}      "
+                  f"{med('tan2'):.2e} {max(r['tan2'] for r in rows):.2e}          "
+                  f"{med('step'):.2e} {max(r['step'] for r in rows):.2e}          {max(r['iters'] for r in rows)}")

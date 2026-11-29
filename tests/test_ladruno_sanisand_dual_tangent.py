@@ -19,6 +19,8 @@ equal to a finite difference of the executed map. These run the ENGINE:
     substep outcome record) -- while the TanType-2 chain (`consistentTangent`)
     is O(1) off it (break-the-gate, and the measured defect: quirk
     WP-272-tantype2-chain-reset-by-drift-correction);
+  * IntScheme 2: the implicit-function tangent at the CPPM root equals the FD of the
+    replayed return at a tight local TolR (1e-12);
   * the parser refuses -dualTangent where it cannot act.
 """
 import math
@@ -103,14 +105,14 @@ def _rel(A, B):
     return num / den
 
 
-def _fd_case(incs, n_before):
+def _fd_case(incs, n_before, opts=OPTS):
     """Run the 3D cube to step n_before + 1 with -dualTangent on; return the
     element tangent, the dualTangent and consistentTangent responses after that
     step, and a direction-safe one-sided second-order FD of the step's map by
     ladrunoSANISANDReplay from the committed state at n_before."""
     import sanisand_replay as sr
 
-    b127._build_3d("LadrunoSANISAND", b127._PARAMS, OPTS + DUAL, 10, 3.0e-6, incs)
+    b127._build_3d("LadrunoSANISAND", b127._PARAMS, tuple(opts) + DUAL, 10, 3.0e-6, incs)
     ops.updateMaterialStage("-material", 1, "-stage", 0)
     for _ in range(10):
         assert ops.analyze(1) == 0
@@ -178,8 +180,25 @@ def test_element_tangent_is_the_derivative_of_the_executed_map(case):
     assert e_cons > 0.1, "break-the-gate: the TanType-2 chain should be O(1) off the map's derivative"
 
 
+def test_cppm_ift_tangent_is_the_derivative_of_the_return():
+    """IntScheme 2 with -dualTangent: the implicit-function tangent at the CPPM root.
+    With a tight local TolR (1e-12) the executed return IS its root, so the element
+    tangent must equal the FD of the replayed return; the CPPM's own +CSigma
+    (consistentTangent) is one iterate stale and misses the void-ratio term."""
+    r = _fd_case(b127._iso_dev(40, 5.0e-3, 0.5), 5, opts=(2, 2, 1, 1e-7, 1e-12))
+    assert r["rep"] < 1e-12, f"the replay does not reproduce the step ({r['rep']:.2e})"
+    assert r["ncols"] == 6
+    on, upd, nonfin, other, off, valid = r["stats"]
+    assert on == 1.0 and upd > 0 and nonfin == 0 and valid == 1.0, r["stats"]
+    assert r["tan"] == r["dual"]
+    e_dual = _rel(r["dual"], r["fd"])
+    e_cons = _rel(r["cons"], r["fd"])
+    print(f"\ncppm: ||D_ift - D_fd|| / ||D_fd|| = {e_dual:.3e}; CPPM +CSigma: {e_cons:.3e}")
+    assert e_dual < 1e-5
+    assert e_cons > e_dual
+
+
 @pytest.mark.parametrize("opts", [
-    (2, 2, 1, 1e-7, 1e-7, "-dualTangent", "on"),        # IntScheme 2: no dual tangent
     (129, 2, 1, 1e-7, 1e-7, "-dualTangent"),            # SAS-ME
     (1, 1, 1, 1e-7, 1e-7, "-dualTangent", "on"),        # TanType 1 never reads it
     (1, 0, 1, 1e-7, 1e-7, "-dualTangent"),              # TanType 0
@@ -197,6 +216,7 @@ def test_parser_refuses_dual_tangent_where_it_cannot_act(opts):
     (1, 2, 1, 1e-7, 1e-7, "-dualTangent", "on", "-maxSubsteps", 500),
     (1, 2, 1, 1e-7, 1e-7, "-dualTangent", "off"),
     (1, 2, 1, 1e-7, 1e-7, "-dualTangent", "-Pmin", 0.05),
+    (2, 2, 1, 1e-7, 1e-10, "-dualTangent", "on"),        # IntScheme 2: the IFT tangent
 ])
 def test_parser_accepts(opts):
     ops.wipe()

@@ -1135,6 +1135,145 @@ inline bool chooseAlphaIn(const M6<double>& Ce, const V6<double>& eps, const V6<
     return false;
 }
 
+// ===================================================== CPPM (IntScheme 2) ====
+// WP-272 P3. BackwardEuler_CPPM itself is NOT extracted (it stays vanilla): what
+// lives here is its residual, its exact Jacobian and the implicit-function
+// tangent at a converged point, used (a) by the oracle and (b) by -dualTangent
+// on IntScheme 2 after a plain converged return.
+//
+// NOTE what the live local Newton uses. ManzariDafalias::NewtonIter2 iterates
+// on NewtonRes with steps from NewtonSol's own ANALYTIC condensation; mJacoType
+// (0 FD / 1 analytic) is read only by NewtonIter, which has NO caller -- so
+// JacoType is inert, and GetJacobian / GetFDMJacobian / GetResidual are dead
+// code (quirk WP-272-cppm-jacotype-is-inert).
+
+// x = [sigma(6), alpha(6), fabric(6), dGamma]; ManzariDafalias::NewtonRes, the
+// residual NewtonIter2 actually converges, with K, G = the integrator's mK, mG.
+template <class T>
+inline void cppmResidual(const Params& P, const T* x, const V6<T>& strain, const V6<T>& curStrain,
+                         const V6<T>& curStress, const V6<T>& curEStrain, const V6<T>& curAlpha,
+                         const V6<T>& curFabric, const T& voidRatio, const V6<T>& alpha_in,
+                         double K, double G, T* res)
+{
+    V6<T> stress, alpha, fabric;
+    for (int i = 0; i < 6; i++) { stress[i] = x[i]; alpha[i] = x[6 + i]; fabric[i] = x[12 + i]; }
+    const T dGamma = x[18];
+
+    const V6<T> TrialElasticStrain = vplus(curEStrain, vminus(strain, curStrain));
+    const M6<double> aD = compliance(K, G);
+
+    StateDep<T> s;
+    stateDependent(P, stress, alpha, fabric, voidRatio, alpha_in, s);
+
+    const V6<T> aBar = vscaled(two3 * s.h, s.b);
+    const V6<T> zBar = vscaled(-1.0 * P.cz * macauley(-1.0 * s.D), vplus(vscaled(P.z_max, s.n), fabric));
+
+    const V6<T> dEstrain = mv(aD, vminus(stress, curStress));
+    const V6<T> eStrain = vplus(curEStrain, dEstrain);
+
+    const V6<T> R1 = vplus(vminus(eStrain, TrialElasticStrain), vscaled(dGamma, toCov(s.R)));
+    const V6<T> R2 = vminus(vminus(alpha, curAlpha), vscaled(dGamma, aBar));
+    const V6<T> R3 = vminus(vminus(fabric, curFabric), vscaled(dGamma, zBar));
+    const T R4 = getF(P, stress, alpha);
+
+    // Vector::Assemble(v, pos, 1.0) on a zeroed Vector(19): 0 + v(j)*1.0
+    for (int i = 0; i < 6; i++) {
+        res[i]      = T(0.0) + R1[i] * 1.0;
+        res[6 + i]  = T(0.0) + R2[i] * 1.0;
+        res[12 + i] = T(0.0) + R3[i] * 1.0;
+    }
+    res[18] = R4;
+}
+
+// Gaussian elimination with partial pivoting: A (n x n, row-major) X = B
+// (n x m, row-major), B overwritten by X. Returns false on a zero pivot.
+inline bool luSolve(int n, double* A, int m, double* B)
+{
+    for (int k = 0; k < n; k++) {
+        int piv = k;
+        double big = fabs(A[k*n + k]);
+        for (int i = k + 1; i < n; i++)
+            if (fabs(A[i*n + k]) > big) { big = fabs(A[i*n + k]); piv = i; }
+        if (!(big > 0.0) || !std::isfinite(big)) return false;
+        if (piv != k) {
+            for (int j = 0; j < n; j++) { double t = A[k*n + j]; A[k*n + j] = A[piv*n + j]; A[piv*n + j] = t; }
+            for (int j = 0; j < m; j++) { double t = B[k*m + j]; B[k*m + j] = B[piv*m + j]; B[piv*m + j] = t; }
+        }
+        for (int i = k + 1; i < n; i++) {
+            const double l = A[i*n + k] / A[k*n + k];
+            if (l == 0.0) continue;
+            for (int j = k; j < n; j++) A[i*n + j] -= l * A[k*n + j];
+            for (int j = 0; j < m; j++) B[i*m + j] -= l * B[k*m + j];
+        }
+    }
+    for (int k = n - 1; k >= 0; k--) {
+        for (int j = 0; j < m; j++) {
+            double s = B[k*m + j];
+            for (int i = k + 1; i < n; i++) s -= A[k*n + i] * B[i*m + j];
+            B[k*m + j] = s / A[k*n + k];
+        }
+    }
+    return true;
+}
+
+// The exact 19x19 Jacobian dR/dx of cppmResidual at x (one Dual<19> pass).
+inline void cppmJacobian(const Params& P, const double* x, const V6<double>& strain, const V6<double>& curStrain,
+                         const V6<double>& curStress, const V6<double>& curEStrain, const V6<double>& curAlpha,
+                         const V6<double>& curFabric, double voidRatio, const V6<double>& alpha_in,
+                         double K, double G, double* J /*19*19 row-major*/)
+{
+    typedef ladruno_dual::Dual<19> D19;
+    D19 xd[19], rd[19];
+    for (int i = 0; i < 19; i++) xd[i] = D19::variable(x[i], i);
+    V6<D19> e, ce, cs, cee, ca, cz, ain;
+    for (int i = 0; i < 6; i++) {
+        e[i] = D19(strain[i]); ce[i] = D19(curStrain[i]); cs[i] = D19(curStress[i]);
+        cee[i] = D19(curEStrain[i]); ca[i] = D19(curAlpha[i]); cz[i] = D19(curFabric[i]); ain[i] = D19(alpha_in[i]);
+    }
+    cppmResidual(P, xd, e, ce, cs, cee, ca, cz, D19(voidRatio), ain, K, G, rd);
+    for (int r = 0; r < 19; r++)
+        for (int c = 0; c < 19; c++)
+            J[r*19 + c] = rd[r].d[c];
+}
+
+// The implicit-function tangent of the CPPM return at a CONVERGED x:
+// dx/deps = -J^-1 dR/deps, both exact (Dual<19>, Dual<6>), the void ratio's
+// dependence on eps (e = e_init - (1 + e_init) tr eps) included. D is row-major
+// d sigma_i / d eps_j (internal Voigt, engineering shear). Returns false when J
+// is singular or a derivative is not finite.
+inline bool cppmIFTTangent(const Params& P, const double* x, const V6<double>& strain, const V6<double>& curStrain,
+                           const V6<double>& curStress, const V6<double>& curEStrain, const V6<double>& curAlpha,
+                           const V6<double>& curFabric, const V6<double>& alpha_in, double K, double G,
+                           double* D /*36*/)
+{
+    const double voidRatio = P.e_init - (1 + P.e_init) * trace(strain);
+    double J[19*19];
+    cppmJacobian(P, x, strain, curStrain, curStress, curEStrain, curAlpha, curFabric, voidRatio, alpha_in, K, G, J);
+
+    typedef ladruno_dual::Dual<6> D6;
+    D6 xd[19], rd[19];
+    for (int i = 0; i < 19; i++) xd[i] = D6(x[i]);
+    V6<D6> e, ce, cs, cee, ca, cz, ain;
+    for (int i = 0; i < 6; i++) {
+        e[i] = D6::variable(strain[i], i); ce[i] = D6(curStrain[i]); cs[i] = D6(curStress[i]);
+        cee[i] = D6(curEStrain[i]); ca[i] = D6(curAlpha[i]); cz[i] = D6(curFabric[i]); ain[i] = D6(alpha_in[i]);
+    }
+    const D6 vr = P.e_init - (1 + P.e_init) * trace(e);
+    cppmResidual(P, xd, e, ce, cs, cee, ca, cz, vr, ain, K, G, rd);
+    double B[19*6];
+    for (int r = 0; r < 19; r++)
+        for (int j = 0; j < 6; j++)
+            B[r*6 + j] = -rd[r].d[j];
+    if (!luSolve(19, J, 6, B))
+        return false;
+    for (int i = 0; i < 6; i++)
+        for (int j = 0; j < 6; j++) {
+            D[i*6 + j] = B[i*6 + j];
+            if (!std::isfinite(D[i*6 + j])) return false;
+        }
+    return true;
+}
+
 } // namespace ladruno_sanisand_kernel
 
 #endif

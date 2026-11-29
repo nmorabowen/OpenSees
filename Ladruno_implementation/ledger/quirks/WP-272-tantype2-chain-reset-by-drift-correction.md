@@ -32,6 +32,10 @@ status: "open"
   substep 2.6, low p 3.2 (max 196). The exact tangent can have NEGATIVE diagonal
   entries (dsigma_22/deps_22 = -2.3e4, dsigma_23/dgamma_23 = -5.4e4 on a triaxial
   state): unsymmetric AND indefinite.
+- **Seen in a global Newton:** `tests/_testbed/sanisand_newton_count.py cube_mono`
+  (one stdBrick, drained triaxial to 2 % under LoadControl, full Newton, UmfPack,
+  NormUnbalance 1e-2 kN) on the pre-WP engine f0b9a1df: TanType 2 needs 40.4
+  iterations per step (4 steps rescued by line search), TanType 1 15.6.
 - **Workaround/status (WP-272):** `-dualTangent on` (IntScheme 1, TanType 2)
   hands out the algorithmic tangent of the executed chain; opt-in, the default is
   byte-identical (owner decision pending on the P5 Newton-count numbers). The
