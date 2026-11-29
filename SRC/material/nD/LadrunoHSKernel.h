@@ -1029,6 +1029,12 @@ inline void hssmall_predictor(
   }
 
   virgin_new = st_n.is_virgin && (!reversed_any);
+  // WP-268: with SOME but not all directions reset, H0 = P_S H_hist P_S depends on eps
+  // through the eigenvectors of de_dev and the hand dGe_deps below (H0 held fixed) is
+  // wrong; hssmall_dgsec_deps differentiates the reset projector. With none or all reset
+  // (P_S = I or 0) the hand form is exact and stays (rule 7).
+  const int n_kept = (w[0] > 0.0 ? 1 : 0) + (w[1] > 0.0 ? 1 : 0) + (w[2] > 0.0 ? 1 : 0);
+  const bool partial_reset = (n_kept > 0 && n_kept < 3);
   double H0_hat[3][3], H1_hat[3][3];
   for (int a = 0; a < 3; ++a) {
     for (int b = 0; b < 3; ++b) {
@@ -1098,10 +1104,22 @@ inline void hssmall_predictor(
     double dphi = (phi_m1 - phi_m0) + (phi_v1 - phi_v0);
     G_sec       = std::max(Gur, std::min(G0, dphi / dgam));
 
-    // WP-268: exact dG_sec/deps (the hand form held H0 fixed; wrong after a partial reversal)
-    hssmall_dgsec_deps(p, st_n, eps_new, vals, vecs, w, G0, Gur, true, false, dGe_deps);
-    (void)H1_dev_voigt;
-    (void)edev_voigt;
+    if (partial_reset) {
+      hssmall_dgsec_deps(p, st_n, eps_new, vals, vecs, w, G0, Gur, true, false, dGe_deps);
+    } else {
+      double coef_gam1 = 0.0, coef_gcur = 0.0;
+      if (gam_dev_new - dgam < st_n.gamma_hist_max) {
+        coef_gam1 = (gt_m1 - G_sec) / dgam;
+        coef_gcur = (gt_v1 - gt_m1) / dgam;
+      } else {
+        coef_gam1 = (gt_v0 - G_sec) / dgam;
+        coef_gcur = (gt_v1 - gt_v0) / dgam;
+      }
+      for (int i = 0; i < 6; ++i) {
+        dGe_deps[i] = coef_gam1 * (2.0 / gam1) * H1_dev_voigt[i]
+                    + coef_gcur * (2.0 / gam_dev_new) * edev_voigt[i];
+      }
+    }
 
     virgin_new = true;
     for (int i = 0; i < 3; ++i)
@@ -1137,8 +1155,14 @@ inline void hssmall_predictor(
 
   if (std::abs(dgam) > 1.0e-12 && gam1 > 1.0e-14) {
     G_sec = std::max(Gur, std::min(G0, (phi1 - phi0) / dgam));
-    // WP-268: exact dG_sec/deps (the hand form held H0 fixed; wrong after a partial reversal)
-    hssmall_dgsec_deps(p, st_n, eps_new, vals, vecs, w, G0, Gur, false, virgin_new, dGe_deps);
+    if (partial_reset) {
+      hssmall_dgsec_deps(p, st_n, eps_new, vals, vecs, w, G0, Gur, false, virgin_new, dGe_deps);
+    } else {
+      double dGsec_dgam1 = (gt1 - G_sec) / dgam;
+      for (int i = 0; i < 6; ++i) {
+        dGe_deps[i] = dGsec_dgam1 * (2.0 / gam1) * H1_dev_voigt[i];
+      }
+    }
 
     double de_sig[6] = {
         de_dev[0][0], de_dev[1][1], de_dev[2][2],

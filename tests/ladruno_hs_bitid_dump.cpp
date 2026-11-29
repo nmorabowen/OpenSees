@@ -6,8 +6,9 @@
 // the current header -- and requires byte-identical stdout. Every double is printed
 // with %a (exact), over a sweep of parameter sets, committed states, multi-step
 // committed paths and direct solver calls (both regime-4 solvers included). The 6x6
-// tangent is dumped for HS only: WP-268 corrected HSsmall's dG_sec/deps (a bug fix, so
-// HSsmall tangents change); HSsmall stress and history are dumped and must not change.
+// tangent is dumped everywhere EXCEPT at HSsmall states whose strain increment resets the
+// history along some but not all eigen-directions: WP-268 corrected dG_sec/deps there (a
+// bug fix, so those tangents change; their stress and history are dumped and must not).
 
 #include <cmath>
 #include <cstdio>
@@ -26,6 +27,26 @@ static void put(double v) {
 }
 
 static bool g_dump_C = true;
+static int g_skipped_C = 0;
+
+// hssmall_predictor's per-direction reset decision (the same arithmetic): true when SOME
+// but not all eigen-directions of the deviatoric increment reverse against H_hist
+static bool partial_reset(const HSParams& p, const HSState& st, const double eps[6]) {
+  if (!p.use_small_strain || p.G0_ref <= p.Gur_ref) return false;
+  double ev = eps[0] + eps[1] + eps[2], e[3][3], de[3][3];
+  e[0][0] = eps[0] - ev / 3.0; e[1][1] = eps[1] - ev / 3.0; e[2][2] = eps[2] - ev / 3.0;
+  e[0][1] = e[1][0] = 0.5 * eps[3]; e[1][2] = e[2][1] = 0.5 * eps[4]; e[0][2] = e[2][0] = 0.5 * eps[5];
+  for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) de[i][j] = e[i][j] - st.e_dev[i][j];
+  double vals[3], V[3][3];
+  sym_eigen_3x3(de, vals, V);
+  int kept = 0;
+  for (int a = 0; a < 3; ++a) {
+    double h = 0.0;
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) h += V[i][a] * st.H_hist[i][j] * V[j][a];
+    if (!(vals[a] * h < -1.0e-16)) ++kept;
+  }
+  return kept > 0 && kept < 3;
+}
 
 static void dump_state(const char* tag, int reg, const HSState& s, const double C[6][6]) {
   std::printf("%s %d", tag, reg);
@@ -35,6 +56,8 @@ static void dump_state(const char* tag, int reg, const HSState& s, const double 
   std::printf(" %d", s.is_virgin ? 1 : 0);
   if (g_dump_C)
     for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) put(C[i][j]);
+  else
+    ++g_skipped_C;
   std::printf("\n");
 }
 
@@ -73,7 +96,6 @@ int main() {
             double sigma_t = 0.0;
             if (ten) sigma_t = (c > 0.0) ? 10.0 * c / std::tan(38.0 * kPi / 180.0) : 2.0;
             HSParams p = make(lode, stiff, small != 0, c, sigma_t, (lode == LODE_MC) ? 10.0 : 0.0);
-            g_dump_C = (small == 0);
             ++nset;
             std::printf("SET %d %d %d %d %g", lode, stiff, small, ten, c);
             put(p.alpha_cap); put(p.beta_cap); std::printf("\n");
@@ -88,6 +110,7 @@ int main() {
                   HSState sn;
                   double C[6][6];
                   int reg = return_map_3d_comp(p, st0, e, sn, C);
+                  g_dump_C = !partial_reset(p, st0, e);
                   dump_state("P", reg, sn, C);
                 }
               // a committed, non-proportional 6-step path cycling through the directions
@@ -100,6 +123,7 @@ int main() {
                 HSState sn;
                 double C[6][6];
                 int reg = return_map_3d_comp(p, st, e_acc, sn, C);
+                g_dump_C = !partial_reset(p, st, e_acc);
                 dump_state("K", reg, sn, C);
                 if (reg != REGIME_REFUSED) st = sn;
               }
@@ -129,6 +153,6 @@ int main() {
           }
     }
   }
-  std::printf("HASH %016llx sets=%d\n", g_hash, nset);
+  std::printf("HASH %016llx sets=%d tangents_skipped=%d\n", g_hash, nset, g_skipped_C);
   return 0;
 }

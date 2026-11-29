@@ -29,3 +29,13 @@ date: 2026-11-09
 - **Generalises to:** any multi-surface return whose surfaces intersect away from the
   model's natural corner. Test continuity of sigma(eps) along a strain path that crosses
   every surface boundary, not only FD tangents inside each regime.
+
+#### Follow-up (WP-268)
+
+The hand-coded `solve_tension_corner` sens is exact. The dual oracle
+(`tests/ladruno_hs_dual_check.cpp`) covers all four modes: q = q_tr (mode 0), the shear root
+at p_cut (1), the failure line (2) and the non-hardening cap (3). It also covers states 1e-7
+either side of the shear -> tension switch. Against the dual IFT, sens and C_alg agree to
+<= 4.5e-16. The apex case (sigma_t >= c cot phi) ships exactly 1e-3 C_e. That is a Newton-rate
+floor in the tangent only, where the exact tangent is 0. It is kept, per WP-263's lesson
+that an exact tangent can break a solve.

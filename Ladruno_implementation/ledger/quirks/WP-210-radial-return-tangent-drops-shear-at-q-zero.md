@@ -23,3 +23,12 @@ date: 2026-11-06
 - **Generalises to:** any (p, q) return map (cap models, Cam-clay family, cone apex
   handling). Look for an `else` branch under `q > tol` that builds the tangent from
   `grad_p` alone.
+
+#### Follow-up (WP-268)
+
+The dual oracle (`tests/ladruno_hs_dual_check.cpp`, `QTR0` lines) confirms the fix is the
+limit. The kernel's isotropic branch at q_tr = 0 differs from the dual tangent at
+q_tr = 6.5e-5 (a 1e-9 shear on the same isotropic cap step) by 1.4e-8, O(q_tr) as it
+should. At q_tr = 6.5e-5 itself, the main branch equals the dual chain to 2.1e-16
+(`cap_qtr_1e-9_*`). The dual chain cannot evaluate q_tr = 0: sqrt(0) has an infinite
+derivative, so the special branch keeps its dedicated handling (rule 6).
