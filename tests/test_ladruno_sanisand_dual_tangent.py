@@ -105,14 +105,14 @@ def _rel(A, B):
     return num / den
 
 
-def _fd_case(incs, n_before, opts=OPTS):
+def _fd_case(incs, n_before, opts=OPTS, e_conf=3.0e-6):
     """Run the 3D cube to step n_before + 1 with -dualTangent on; return the
     element tangent, the dualTangent and consistentTangent responses after that
     step, and a direction-safe one-sided second-order FD of the step's map by
     ladrunoSANISANDReplay from the committed state at n_before."""
     import sanisand_replay as sr
 
-    b127._build_3d("LadrunoSANISAND", b127._PARAMS, tuple(opts) + DUAL, 10, 3.0e-6, incs)
+    b127._build_3d("LadrunoSANISAND", b127._PARAMS, tuple(opts) + DUAL, 10, e_conf, incs)
     ops.updateMaterialStage("-material", 1, "-stage", 0)
     for _ in range(10):
         assert ops.analyze(1) == 0
@@ -160,24 +160,68 @@ def _fd_case(incs, n_before, opts=OPTS):
                 ncols=ncols, rep=rep, stats=k1["st"])
 
 
-@pytest.mark.parametrize("case", ["mono", "reversal"])
+def _rev_incs(e=5.0e-3):
+    """The mono deck's loading leg for 20 steps, then the axial strain reversed (30
+    steps). The first reversed step (21) resets alpha_in := alpha; steps 22 on are
+    plastic in the opposite direction. ladrunoSANISANDReplay reproduces every step
+    of it to ~1e-14 (a deck confined at e_conf = 2e-4 does NOT replay: 5e-3 .. 8e-2)."""
+    return b127._iso_dev(40, e, 0.5)[:20] + [(0.5 * e / 40, -e / 40)] * 30
+
+
+# Measured on the 00b73f76b binary (2026-11-29), ||D - D_fd|| / ||D_fd||:
+#   mono (k1 = step 6)                 dual 1.5e-6   TanType 2 2.25
+#   reversal_plastic (k1 = step 24)    dual 1.4e-7   TanType 2 2.23
+#   degenerate (_cyc(), k1 = step 15)  both 7.3e-11
+# The `degenerate` state is the one the first version of this test called
+# "reversal": the e_conf = 3e-6 cube (p0 ~ 0.3 kPa) sits at the p_min clamp on its
+# extension leg (stress = p_min I, tangent 0) and then follows a leg on which every
+# ModifiedEuler substep takes the dGamma < 0 elastic branch and no drift correction
+# succeeds, so BOTH tangents reduce to Ce and agree with the map. The TanType-2
+# defect (quirk WP-272-tantype2-chain-reset-by-drift-correction) needs a plastic
+# substep that Stress_Correction pulls back to the surface; there it is O(1).
+@pytest.mark.parametrize("case", ["mono", "reversal_plastic", "degenerate"])
 def test_element_tangent_is_the_derivative_of_the_executed_map(case):
     if case == "mono":
-        incs, nb = b127._iso_dev(40, 5.0e-3, 0.5), 5
+        r = _fd_case(b127._iso_dev(40, 5.0e-3, 0.5), 5)
+    elif case == "reversal_plastic":
+        r = _fd_case(_rev_incs(), 23)
     else:
-        incs, nb = _cyc(), 14            # just after the reversal at step 10
-    r = _fd_case(incs, nb)
+        r = _fd_case(_cyc(), 14)
     assert r["rep"] < 1e-12, f"the replay does not reproduce the step ({r['rep']:.2e})"
     assert r["ncols"] == 6, f"only {r['ncols']} direction-safe FD columns"
-    on, upd, nonfin, cppm, off, valid = r["stats"]
-    assert on == 1.0 and upd > 0 and nonfin == 0 and cppm == 0 and valid == 1.0, r["stats"]
+    on, upd, nonfin, other, off, valid = r["stats"]
+    assert on == 1.0 and upd > 0 and other == 0 and valid == 1.0, r["stats"]
     # getTangent under TanType 2 IS the dual tangent
     assert r["tan"] == r["dual"]
     e_dual = _rel(r["dual"], r["fd"])
     e_cons = _rel(r["cons"], r["fd"])
     print(f"\n{case}: ||D_dual - D_fd|| / ||D_fd|| = {e_dual:.3e}; TanType-2 chain: {e_cons:.3e}")
     assert e_dual < 1e-5
-    assert e_cons > 0.1, "break-the-gate: the TanType-2 chain should be O(1) off the map's derivative"
+    if case == "degenerate":
+        assert e_cons < 1e-5, "agree where both should: both tangents are Ce on this leg"
+    else:
+        assert e_cons > 0.1, "break-the-gate: the TanType-2 chain should be O(1) off the map's derivative"
+
+
+def test_ill_conditioned_dual_tangent_falls_back():
+    """The conditioning floor. The first reversed step of _rev_incs resets alpha_in :=
+    alpha, so (alpha - alpha_in):n sits just above GetStateDependent's 1e-10 sentinel
+    and d h / d eps ~ b0 / dot^2: the exact derivative is 5e4 x the TanType-2 tangent
+    (measured on 00b73f76b). Above 20 ||Ce|| the material hands out the TanType-2
+    tangent instead and counts it in dualTangentStats slot [2] (non-finite/capped)."""
+    b127._build_3d("LadrunoSANISAND", b127._PARAMS, OPTS + DUAL, 10, 3.0e-6, _rev_incs())
+    ops.updateMaterialStage("-material", 1, "-stage", 0)
+    for _ in range(10):
+        assert ops.analyze(1) == 0
+    ops.updateMaterialStage("-material", 1, "-stage", 1)
+    g = lambda name: list(ops.eleResponse(1, "material", 1, name))
+    for _ in range(20):
+        assert ops.analyze(1) == 0
+    capped0 = g("dualTangentStats")[2]
+    assert ops.analyze(1) == 0           # step 21: the reversal
+    on, upd, capped, other, off, valid = g("dualTangentStats")
+    assert capped == capped0 + 1 and valid == 0.0, (on, upd, capped, other, off, valid)
+    assert g("tangent") == g("consistentTangent")
 
 
 def test_cppm_ift_tangent_is_the_derivative_of_the_return():

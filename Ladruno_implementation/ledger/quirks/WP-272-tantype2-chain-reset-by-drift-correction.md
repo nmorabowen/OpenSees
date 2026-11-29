@@ -32,11 +32,21 @@ status: "open"
   substep 2.6, low p 3.2 (max 196). The exact tangent can have NEGATIVE diagonal
   entries (dsigma_22/deps_22 = -2.3e4, dsigma_23/dgamma_23 = -5.4e4 on a triaxial
   state): unsymmetric AND indefinite.
+- **Scope (measured on the 00b73f76b binary, `tests/test_ladruno_sanisand_dual_tangent.py`):**
+  the doubling needs a PLASTIC substep that `Stress_Correction` pulls back to the
+  surface. Where every substep takes `ModifiedEuler`'s `dGamma < 0` elastic branch
+  and no correction succeeds (the e_conf = 3e-6 cube after its p_min clamp:
+  stress far outside the surface, `meCalls` 2 / `accepted` 2 per update), the
+  chain is `Ce (aD 0 + T I) = Ce`, exactly the map's derivative (7e-11) -- that
+  state made the first binary break-the-gate leg fail. On plastic states the
+  binary agrees with the g++ battery: mono 2.25, two steps after a reversal 2.23.
 - **Seen in a global Newton:** `tests/_testbed/sanisand_newton_count.py cube_mono`
   (one stdBrick, drained triaxial to 2 % under LoadControl, full Newton, UmfPack,
   NormUnbalance 1e-2 kN) on the pre-WP engine f0b9a1df: TanType 2 needs 40.4
   iterations per step (4 steps rescued by line search), TanType 1 15.6.
 - **Workaround/status (WP-272):** `-dualTangent on` (IntScheme 1, TanType 2)
-  hands out the algorithmic tangent of the executed chain; opt-in, the default is
+  hands out the algorithmic tangent of the executed chain (with a conditioning
+  cap: above 20 ||Ce|| -- the 1/((alpha - alpha_in):n)^2 blow-up right after an
+  alpha_in reset, measured 5e4 x and up to 1e15 x -- it falls back to TanType 2); opt-in, the default is
   byte-identical (owner decision pending on the P5 Newton-count numbers). The
   vanilla chain is NOT fixed: `TanType 2` without the flag is unchanged.

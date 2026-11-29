@@ -1735,15 +1735,43 @@ LadrunoSANISAND::integrate()   // Ladruno WP-272
         mLadrunoDualStats[2] += 1.0;
         return;
     }
-    for (int k = 0; k < 36; k++)
-        if (!std::isfinite(D[k])) {
-            mLadrunoDualStats[1] += 1.0;
-            return;
-        }
+    if (!this->ladrunoDualAcceptable(D)) {
+        mLadrunoDualStats[1] += 1.0;
+        return;
+    }
     for (int i = 0; i < 6; i++)
         for (int j = 0; j < 6; j++)
             mCepDual(i, j) = D[i*6 + j];
     mLadrunoDualValid = true;
+}
+
+// Ladruno WP-272: the conditioning floor of the dual tangent (the D1 lesson of
+// the program). The derivative of the EXECUTED map is exact but not always
+// usable: right after an alpha_in reset (or the stage flip, alpha_in := alpha),
+// h = b0 / ((alpha - alpha_in):n) with the dot just above GetStateDependent's
+// 1e-10 sentinel, and d h / d eps ~ b0 / dot^2 puts entries of 1e8 .. 1e20 into
+// the tangent (measured on the binary, test_ladruno_sanisand_dual_tangent.py:
+// ||D|| / ||Ce|| up to 1e15 on the first plastic step after the flip). TanType 2
+// never sees it: its continuum operator saturates there (Kp -> inf, Cep -> Ce).
+// A dual tangent larger than kLadrunoDualNormCap * ||Ce|| (Frobenius) therefore
+// falls back to mCep_Consistent, counted with the non-finite ones. The cap keeps
+// every smooth state of the g++ battery (1,803 states: median 0.64, p99 1.7,
+// max 9.4 x ||Ce||).
+static const double kLadrunoDualNormCap = 20.0;   // Ladruno WP-272
+
+bool
+LadrunoSANISAND::ladrunoDualAcceptable(const double *D) const   // Ladruno WP-272
+{
+    double nd = 0.0, nc = 0.0;
+    for (int i = 0; i < 6; i++)
+        for (int j = 0; j < 6; j++) {
+            const double d = D[i*6 + j];
+            if (!std::isfinite(d))
+                return false;
+            nd += d * d;
+            nc += mCe(i, j) * mCe(i, j);
+        }
+    return nd <= kLadrunoDualNormCap * kLadrunoDualNormCap * nc;
 }
 
 // Ladruno WP-272 P3: -dualTangent on IntScheme 2. After a plain converged
@@ -1787,7 +1815,8 @@ LadrunoSANISAND::ladrunoCPPMDualTangent(const double *b)   // Ladruno WP-272
     if (!K::cppmIFTTangent(P, x, KGlue::load<double>(mEpsilon), KGlue::load<double>(mEpsilon_n),
                            KGlue::load<double>(mSigma_n), KGlue::load<double>(mEpsilonE_n),
                            KGlue::load<double>(mAlpha_n), KGlue::load<double>(mFabric_n),
-                           KGlue::load<double>(mAlpha_in), mK, mG, D)) {
+                           KGlue::load<double>(mAlpha_in), mK, mG, D) ||
+        !this->ladrunoDualAcceptable(D)) {
         mLadrunoDualStats[1] += 1.0;
         return;
     }

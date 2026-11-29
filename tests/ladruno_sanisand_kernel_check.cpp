@@ -14,7 +14,7 @@
 //
 // Lines printed (parsed by the .py):
 //   BITS    <case> <calls> <bad> <dualbad> <paths0..5> <capHits> <forced> <lowp> <resets>
-//   FD      <case> <id> <class> <errDual> <errTan2> <errFrozen> <errSym> <errIFT> <fdNoise> <ncols>
+//   FD      <case> <id> <class> <errDual> <errTan2> <errFrozen> <errSym> <errIFT> <fdNoise> <ncols> <||D||/||Ce||>
 //   MISMATCH <case> <call> <field>                  (first few only)
 //   COST    <case> <us_double> <us_dual>
 #include <Vector.h>
@@ -696,9 +696,11 @@ int main()
                         printf("DUMP p=%g q-ish=%g substeps=%g corr=%ld sec=%ld\n", MDRef::one3*(a.mSigma(0)+a.mSigma(1)+a.mSigma(2)),
                                a.mSigma(0)-a.mSigma(1), a.mLadrunoMEStats[MDRef::LMS_LAST_SUBSTEPS], diag0[0], diag0[1]);
                     }
-                    printf("FD %s %d %s %.3e %.3e %.3e %.3e %.3e %.3e %d\n", c.name, fdId++, cls.c_str(),
+                    double Ce[36];
+                    for (int i = 0; i < 6; i++) for (int j = 0; j < 6; j++) Ce[i*6 + j] = a.mCe(i, j);
+                    printf("FD %s %d %s %.3e %.3e %.3e %.3e %.3e %.3e %d %.3e\n", c.name, fdId++, cls.c_str(),
                            relErr(D, Dfd), relErr(T2, Dfd), relErr(Dfr, Dfd), relErr(Dsym, Dfd),
-                           relErr(Dift, Dfd), noise, ncols);
+                           relErr(Dift, Dfd), noise, ncols, frob(D) / frob(Ce));
                 }
                 st = a;    // continue from the vanilla answer (identical when BITS is clean)
             }
