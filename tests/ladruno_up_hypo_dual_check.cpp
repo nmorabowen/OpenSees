@@ -20,21 +20,24 @@
 //     dR = R·[ω]×, (tr U·I − U)·ω = 2·axial(skew(Rᵀ dF)).
 //  C. ELEMENT JACOBIAN: elementResidual<Dual<32>> (24 u + 8 p seeded) vs a
 //     central FD of elementResidual<double> on a step plateau, on large-strain,
-//     compacted (near and at the Kozeny–Carman floor), rotated, small-strain and
-//     J2-plastic states. The Dual run's value part must equal the double run bit
+//     compacted (near and at the Kozeny–Carman floor), rotated, small-strain,
+//     J2-plastic, fast-draining and static (dt = 0, steady seepage) states. The Dual run's value part must equal the double run bit
 //     for bit. The chainStress seam (any NDMaterial: stress + consistent tangent)
 //     must equal the native dual material.
 //  D. THE DROPPED-BLOCK TABLE: the full Jacobian vs the shipped tangent
 //     (shippedTangent, c2 = 1/Δt), block by block, with each dropped dependency
 //     attributed by freezing it (Freeze), plus the Newmark c2 = γ/(βΔt) factor.
-//  E. BREAK-THE-GATE: the shipped tangent, a Jacobian without the push-forward
-//     rotation term and one without the porosity terms must each FAIL the
-//     oracle tolerance; the incremental coupling is exactly zero on a rigid
+//  E. BREAK-THE-GATE: the shipped tangent, and Jacobians without the push-forward
+//     rotation term, the porosity terms, the rotating permeability axes or
+//     d(f_seep)/du must each FAIL the oracle tolerance; the incremental coupling is exactly zero on a rigid
 //     increment where the velocity form Q_curᵀ·Δu/Δt is not (ADR 78).
 //  F. COST: ns per element residual, double vs Dual<32> (g++ -O2).
 //
-// Build: g++ -O2 -std=c++17 -I SRC/element/ladrunoUP -I SRC/element/solidTransformation
+// Build: g++ -O2 -std=c++17 -ffp-contract=off -I SRC/element/ladrunoUP -I SRC/element/solidTransformation
 //            -I SRC/material/nD tests/ladruno_up_hypo_dual_check.cpp -o uphd
+// -ffp-contract=off is LOAD-BEARING for the bit-identity gates: with FMA
+// contraction (e.g. -march=haswell) g++ may fuse a*b+c differently in the
+// templated Dual value path and the double path, and the value-part gates fail.
 // Exit code 0 and "RESULT: PASS" iff every gate holds.
 
 #include <LadrunoUPHypoKernel.h>
@@ -1280,11 +1283,11 @@ static void runState(const State& st, Fixture& f, M& mat, int sIdx)
     rowSet(6, "pu  d(alpha tr(deps) dv)/du /dt - Q_cur'/dt  (the Q. coupling)", sIdx, std::sqrt(sq) / nPU);
     sq = 0.0;
     for (int k = 0; k < NP * NU; k++) sq += dS[k] * dS[k];
-    rowSet(7, "pu  d(S(u)(p - p_n))/du /dt  (storage 1/Qbar(n(J)), dv, grads)", sIdx, std::sqrt(sq) / in.dt / nPU);
+    rowSet(7, "pu  d(S(u)(p - p_n))/du /dt  (through 1/Qbar(n(J)) and dv)", sIdx, std::sqrt(sq) / in.dt / nPU);
   } else {
     rowSet(5, "pu  total ||J_pu - Q_cur'/dt|| / ||J_pu||", sIdx, blkNorm(J, K, NDOF, NU, NDOF, 0, NU) / (nPU > 0 ? nPU : 1));
     rowSet(6, "pu  d(alpha tr(deps) dv)/du /dt - Q_cur'/dt  (the Q. coupling)", sIdx, 0.0);
-    rowSet(7, "pu  d(S(u)(p - p_n))/du /dt  (storage 1/Qbar(n(J)), dv, grads)", sIdx, 0.0);
+    rowSet(7, "pu  d(S(u)(p - p_n))/du /dt  (through 1/Qbar(n(J)) and dv)", sIdx, 0.0);
   }
   sq = 0.0;
   for (int k = 0; k < NP * NU; k++) sq += dH[k] * dH[k];
@@ -1312,24 +1315,33 @@ static void runState(const State& st, Fixture& f, M& mat, int sIdx)
     // Newmark gamma = 0.6, beta = 0.3025 (the hypo battery): c2 = gamma/(beta dt)
     double KN[NDOF * NDOF];
     UH::shippedTangent(in, f.u1, f.p1, sMat, Dmat, 0.6 / (0.3025 * in.dt), KN);
-    rowSet(15, "p-rows Newmark c2 = g/(b dt) vs 1/dt: ||K_N - K|| / ||[J_pu J_pp]||", sIdx,
+    rowSet(15, "p-rows Newmark c2 = g/(b dt) vs 1/dt (arithmetic; the deck measures)", sIdx,
            std::sqrt(std::pow(blkNorm(KN, K, NDOF, NU, NDOF, 0, NU), 2) + std::pow(blkNorm(KN, K, NDOF, NU, NDOF, NU, NDOF), 2))
            / nProw);
   } else {
-    rowSet(15, "p-rows Newmark c2 = g/(b dt) vs 1/dt: ||K_N - K|| / ||[J_pu J_pp]||", sIdx, 0.0);
+    rowSet(15, "p-rows Newmark c2 = g/(b dt) vs 1/dt (arithmetic; the deck measures)", sIdx, 0.0);
   }
   gate(blkNorm(J, K, NDOF, 0, NU, NU, NDOF) <= 1e-13 * nUP && blkNorm(J, K, NDOF, NU, NDOF, NU, NDOF) <= 1e-13 * nPP,
        "D [%s] the two blocks the shipped tangent claims exact are exact: up %.2e, pp %.2e",
        st.name, blkNorm(J, K, NDOF, 0, NU, NU, NDOF) / nUP, blkNorm(J, K, NDOF, NU, NDOF, NU, NDOF) / nPP);
 
   // ---- E: break-the-gate legs (judged against the FD columns) ----
-  double eK[4], eR[4], eP[4];
+  double eK[4], eR[4], eP[4], eKr[4], eS[4];
   blkErr(K, Jfd, eK);
   blkErr(Jrot, Jfd, eR);
   blkErr(Jpor, Jfd, eP);
-  printf("MUTANT %s shipped(uu %.2e pu %.2e)  noPushRotation(uu %.2e)  noPorosity(pu %.2e)\n",
-         st.name, eK[0], eK[2], eR[0], eP[2]);
-  if (sIdx == 0 || std::strcmp(st.name, "rotated") == 0 || std::strcmp(st.name, "j2_plastic") == 0)
+  blkErr(Jkr, Jfd, eKr);
+  // no-seepage mutant: the full Jacobian with d(f_seep)/du dropped (r_p carries −f_seep)
+  double Jns[NDOF * NDOF];
+  for (int k = 0; k < NDOF * NDOF; k++) Jns[k] = J[k];
+  for (int b = 0; b < NP; b++)
+    for (int j = 0; j < NU; j++) Jns[(NU + b) * NDOF + j] += dSeep[b * NU + j];
+  blkErr(Jns, Jfd, eS);
+  printf("MUTANT %s shipped(uu %.2e pu %.2e)  noPushRotation(uu %.2e)  noPorosity(pu %.2e)  "
+         "noRotatingAxes(pu %.2e)  noSeepage(pu %.2e)\n",
+         st.name, eK[0], eK[2], eR[0], eP[2], eKr[2], eS[2]);
+  if (sIdx == 0 || std::strcmp(st.name, "rotated") == 0 || std::strcmp(st.name, "j2_plastic") == 0 ||
+      std::strcmp(st.name, "static_seepage") == 0)
     gate(std::fmax(eK[0], eK[2]) > 100.0 * TOL, "E [%s] the shipped tangent FAILS the oracle (%.2e > 100 tol)",
          st.name, std::fmax(eK[0], eK[2]));
   if (std::strcmp(st.name, "rotated") == 0)
@@ -1338,6 +1350,12 @@ static void runState(const State& st, Fixture& f, M& mat, int sIdx)
   if (std::strcmp(st.name, "compacted_kc") == 0 || std::strcmp(st.name, "fast_drain") == 0)
     gate(eP[2] > 100.0 * TOL, "E [%s] a Jacobian without the porosity terms FAILS the oracle (pu %.2e)",
          st.name, eP[2]);
+  if (std::strcmp(st.name, "rotated") == 0 || std::strcmp(st.name, "fast_drain") == 0) {
+    gate(eKr[2] > 100.0 * TOL, "E [%s] a Jacobian without d(R kbar R')/du FAILS the oracle (pu %.2e)",
+         st.name, eKr[2]);
+    gate(eS[2] > 100.0 * TOL, "E [%s] a Jacobian without d(f_seep)/du FAILS the oracle (pu %.2e)",
+         st.name, eS[2]);
+  }
   if (std::strcmp(st.name, "kc_floor") == 0) {
     // at the floor dkc/dn = 0: freezing porosity changes only the storage path
     double sqd = 0.0;
@@ -1425,7 +1443,7 @@ int main()
 
   // ---- the states ----
   const double I9[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-  const int NST = 7;
+  const int NST = 8;
   State S[NST];
   // 1. large strain: stretch + shear, a 4% increment with a quadratic bump
   S[0] = {"large_strain", {1.12, 0.15, 0.0, 0.0, 0.93, 0.05, 0.02, 0.0, 0.85},
@@ -1468,6 +1486,11 @@ int main()
   S[6].name = "fast_drain";
   S[6].kbar[0] = 1e-2; S[6].kbar[1] = 5e-3; S[6].kbar[2] = 1e-3;
   S[6].dt = 0.5;
+  // 8. static branch (dt = 0): drained skeleton + steady seepage, r_p = H(u)p − f_seep(u);
+  //    the shipped static tangent has a ZERO p-u block, so all of J_pu is dropped
+  S[7] = S[0];
+  S[7].name = "static_seepage";
+  S[7].dt = 0.0;
 
   const double prestress[6] = {-150.0, -120.0, -200.0, 15.0, -8.0, 5.0};
   ElasticMat em; em.init(2.0e4, 0.3, prestress);
@@ -1510,7 +1533,7 @@ int main()
   }
 
   // ---- the dropped-block table ----
-  printf("\nTABLE dropped blocks: ||part|| / ||block of the full dual Jacobian|| (Frobenius); c2 = 1/dt (dt = 0.05; fast_drain 0.5)\n");
+  printf("\nTABLE dropped blocks: ||part|| / ||block of the full dual Jacobian|| (Frobenius); c2 = 1/dt (dt = 0.05; fast_drain 0.5; static_seepage dt = 0); rows are NOT additive (parts can cancel)\n");
   printf("TABLE %-72s", "term");
   for (int s = 0; s < g_nstate; s++) printf(" | %-12s", g_stateNames[s]);
   printf("\n");

@@ -5,32 +5,64 @@ pr: "#1177"
 date: 2026-11-28
 status: "open"
 ---
-### LadrunoUP `-geom corot|hypo` under Newmark: Newton on the p-rows converges linearly at 1 − β/γ, whatever the element tangent
+### LadrunoUP `-geom corot|hypo` under Newmark with γ ≠ β: hypo's Newton goes linear at 1 − β/γ, corot's fails
 
-- **Bites:** anyone counting Newton iterations on a transient `LadrunoUP -geom corot` or
-  `-geom hypo` deck, or judging how good the u-p tangent is from them. Also anyone who expects
-  a better element Jacobian (the wave-2 P4 full-Jacobian option) to give quadratic convergence
-  under the battery's `integrator Newmark 0.6 0.3025`.
+- **Bites:** anyone who runs a transient `LadrunoUP -geom hypo` or `-geom corot` deck under
+  `integrator Newmark` with γ ≠ β. The hypo battery's `Newmark 0.6 0.3025` is one such case.
+  - **hypo:** Newton on the p-rows converges linearly at about 1 − β/γ per iteration, whatever
+    the element tangent. A better element Jacobian (wave-2 P4) does not change that.
+  - **corot:** Newton fails at large strain. The mismatch forces ~20 iterations per step, and
+    that exposes a separate, PRE-EXISTING unstable Newton mode (issue #1186).
+  - **`-geom linear`:** not affected. It keeps the velocity-form p-row, which matches c2.
 - **Why:** under corot / hypo, `getResistingForceIncInertia` replaces the whole p-row rate term
-  by the INCREMENTAL form `[α Σ N_p tr(Δε) dv + (S + αH̃)(p − p_n)] / Δt` (ADR 78 §3.3: the
-  chord-defect and mixed-scheme-pump cure). Its derivative carries 1/Δt. The integrator still
-  builds the effective tangent as `K + c2·C` with `getDamp`'s p-rows `[Q_curᵀ, S + αH̃]` and
-  Newmark's c2 = γ/(βΔt). With γ = 0.6, β = 0.3025 that is 1.98/Δt: the p-row rate block of
-  the tangent is twice the residual's derivative. The code comment calls it "a uniform γ/β
-  factor ... absorbed as an inexact-tangent term". In a consolidation step where the rate
-  block dominates the p-rows, Newton contracts the residual by about 1 − β/γ = 0.50 per iteration.
-- **Measured (WP-266):** the `Dual<32>` oracle (`tests/ladruno_up_hypo_dual_check.cpp`, table row
-  "Newmark c2") puts this at ‖K_N − K‖/‖[J_pu J_pp]‖ = 0.94–1.00 on every state. That is larger
-  than every dropped Jacobian block: 3× the fast-draining state's, 50–5000× the others. On the large-strain consolidation deck
-  (`tests/_testbed/up_hypo_consolidation_newton.py`, pre-WP engine f0b9a1df), Newmark(0.6, 0.3025)
-  needs 1045 Newton iterations over 40 steps and Newmark(0.5, 0.5) needs 385. The per-iteration
-  residual ratio is 0.49 with the first and 0.22 with the second. The 0.22 is what the dropped
-  blocks cost.
-- **Workaround:** for quasi-static consolidation use an integrator whose c2 is 1/Δt, such as
-  `integrator Newmark 0.5 0.5` (γ = β; unconditionally stable since 2β ≥ γ ≥ ½, with no numerical
-  damping and a large period error, so a quasi-static choice).
-  Expect the inertia residual to change slightly with it (settlement −0.3839 vs −0.3839 on the
-  deck, 0.4 % after 6 steps).
-- **Open:** a fix belongs to the element (scale the p-row rate block of `getDamp` by
-  (1/Δt)/c2 when the integrator's factors are known) or to the wave-2 P4 full-Jacobian option.
-  Neither is in WP-266. Tracked in issue #1180.
+  by the INCREMENTAL form `[α Σ N_p tr(Δε) dv + (S + αH̃)(p − p_n)] / Δt` (corot:
+  `[Qᵀ Δu_d + (S + αH̃)Δp]/Δt`). ADR 78 §3.3 adopted it to cure the chord defect and the
+  mixed-scheme pump. Its derivative carries 1/Δt.
+  - The integrator still builds the tangent as `K + c2·C`, with `getDamp`'s p-rows
+    `[Q_curᵀ, S + αH̃]` and Newmark's c2 = γ/(βΔt).
+  - At γ = 0.6, β = 0.3025 that is 1.98/Δt: the tangent's p-row rate block is twice the
+    residual's derivative.
+  - The code comment calls this "a uniform γ/β factor ... absorbed as an inexact-tangent term".
+- **The arithmetic:** the WP-266 oracle table row "Newmark c2"
+  (`tests/ladruno_up_hypo_dual_check.cpp`) is arithmetic, not a measurement. It gives
+  ‖(c2 − 1/Δt)[Q_curᵀ, S + αH̃]‖/‖[J_pu J_pp]‖ = 0.94–1.00. That is larger than every
+  dropped Jacobian block: 3× the fast-draining state's, 50–5000× the others.
+- **The measurement** is the deck `tests/_testbed/up_hypo_consolidation_newton.py`. Its defaults
+  are q/E = 0.2 and 40 steps of dt = 0.2. Corot and linear run without `-kozenyCarman`.
+  Total Newton iterations, swept by the WP-266 out-of-family review (2026-11-28):
+
+  | Newmark (γ, β) | c2·Δt | hypo | corot | linear |
+  |---|---|---|---|---|
+  | (0.6, 0.3025), the battery | 1.98 | 1045 | fails at step 2 | 40 |
+  | (0.5, 0.5) | 1.00 | 385 | 40 | 40 |
+  | (0.6, 0.6) | 1.00 | 368 | 40 | 40 |
+  | (0.5, 0.25) | 2.00 | 1051 | fails at step 2 | 40 |
+  | (0.75, 0.5) | 1.50 | 695 | fails at step 4 | 40 |
+
+  - **hypo:** the per-iteration residual ratio is 0.49 under the battery and 0.22 under
+    (0.5, 0.5). The 0.22 is what the dropped Jacobian blocks cost.
+  - **corot under the battery:** step 1 converges in 20 iterations. In step 2 the residual
+    reaches 7.3e-8, then grows ×1.52 per iteration to about 1e3, and the step fails after 96
+    iterations. The pre-WP-266 engine gives the same norms, so WP-266 did not cause it.
+  - **corot control:** Newmark(0.6, 0.6) forced to tol 1e-30 also grows ×1.66 per iteration once
+    it reaches round-off. So an unstable Newton mode, seeded by round-off, exists with matched
+    c2 too. It only matters when the c2 mismatch makes Newton iterate long enough to excite it.
+    At q/E = 0.05 and 0.1, corot converges under the battery. Mechanism unknown: issue #1186.
+- **Workaround:** for quasi-static consolidation on corot / hypo, use γ = β, i.e.
+  `integrator Newmark 0.6 0.6`.
+  - With γ = β, c2 = 1/Δt matches the incremental p-row, and γ = 0.6 keeps the battery's
+    numerical damping.
+  - Settlement / base p on the deck: (0.6, 0.6) −0.383943 / 943.86; battery −0.383942 / 943.82;
+    (0.5, 0.5) −0.383880 / 940.47, 0.36 % off.
+- **Open (the owner's call; not implemented in WP-266, a production change):** the integrator
+  owns c2, and the Element API never exposes it, so the element cannot rescale `getDamp` by
+  (1/Δt)/c2. The natural fix:
+  - The incremental terms are functions of the trial displacement, so put (1/Δt)·[Q_curᵀ, S + αH̃]
+    (corot: [Qᵀ, S + αH̃] on Δu_d) in `getTangentStiff`.
+  - Zero `getDamp`'s p-rows while the incremental path is active.
+  - This is exact for Newmark (c1 = 1), and for any integrator whose c1 = dU_trial/dU. The HHT
+    variants are unchecked.
+  - It needs a transient-context guard. `getTangentStiff` also serves static and eigen analyses,
+    and `Domain::dT` is non-zero in statics (`Domain.cpp:2099`), so `dt > 0` alone does not mean
+    "transient".
+  - Tracked in issue #1180.

@@ -13,14 +13,18 @@ WHAT IT RUNS
       newmark_battery   Newmark(0.6, 0.3025), the -geom hypo battery's integrator.
                         The integrator scales the element's p-row rate block
                         [Q_cur', S + aH~] by c2 = gamma/(beta dt) = 1.98/dt; the
-                        incremental residual differentiates to 1/dt. The WP-266
-                        oracle measures this as an O(1) error on the p-rows.
-      newmark_matched   Newmark(0.5, 0.5): c2 = 1/dt, the rate block exact; what
-                        is left is the dropped Jacobian blocks only.
+                        incremental residual differentiates to 1/dt: an O(1)
+                        p-row tangent error (the oracle's table row is that
+                        arithmetic; THIS deck is the measurement).
+      newmark_matched   Newmark(0.6, 0.6): gamma = beta, so c2 = 1/dt and the rate
+                        block is exact, with the battery's numerical damping
+                        kept. What is left is the dropped Jacobian blocks only.
+                        (Newmark(0.5, 0.5) is also matched but drifts 0.36 % in
+                        settlement; quirk WP-266-newmark-c2-vs-incremental-p-row.)
       <name>=<args>     --variant adds one more: an integrator "gamma,beta" and
                         extra element arguments, e.g. the wave-2 P4 full-Jacobian
                         flag once it exists:
-                        --variant "full=0.5,0.5,-tangent,full"
+                        --variant "full=0.6,0.6,-tangent,full"
 
     Per variant it prints, on stdout: Newton iterations per step (ops.testIter),
     total iterations, failed steps, wall time, the final settlement and base
@@ -46,14 +50,19 @@ DRY RUN (the WP-266 worker, 2026-11-28, on the PRE-WP-266 engine
 C:/Users/nmora/Documents/Github/OpenSees_ladruno/dist/bin, ladrunoBuild
 f0b9a1df699f9634fd89c5942d69d90fe5ad27c4 -- the default tangent path WP-266
 leaves unchanged; the orchestrator re-runs on the WP-266 build):
-    defaults           newmark_battery 1045 iterations / 40 steps (26.1 per step),
-                       newmark_matched  385 (9.6 per step), no failures; settlement
-                       -0.3839 vs -0.3839.
-    --qfrac 0.25 --dt 0.05 (the hard case, --print 1): newmark_battery contracts
+    defaults           Newmark(0.6, 0.3025) 1045 iterations / 40 steps (26.1 per
+                       step), Newmark(0.5, 0.5) 385 (9.6 per step), no failures.
+                       The out-of-family review's sweep adds Newmark(0.6, 0.6) 368
+                       (the current newmark_matched), (0.5, 0.25) 1051, (0.75, 0.5)
+                       695; the same deck with -geom corot fails at step 2 under the
+                       battery integrator (a pre-existing unstable Newton mode,
+                       issue #1186), -geom linear takes 40.
+    --qfrac 0.25 --dt 0.05 (the hard case, --print 1): Newmark(0.6, 0.3025) contracts
                        the residual by 0.49 per iteration (= 1 - beta/gamma, the c2
-                       factor), newmark_matched by 0.22 (the dropped blocks); at step
-                       4 / step 6 Newton DIVERGES (the residual grows from 5e-4 to
-                       3e3) -- the stall the full Jacobian is meant to remove.
+                       factor), Newmark(0.5, 0.5) by 0.22 (the dropped blocks). At
+                       step 4 / step 6 Newton DIVERGES (the residual grows from 5e-4
+                       to 3e3). Whether that is the inexact tangent or an unstable
+                       mode like #1186 is not established.
 """
 import argparse
 import os
@@ -183,7 +192,7 @@ def main(argv=None):
         print("failed %d" % failed)
         return 0
 
-    variants = [("newmark_battery", 0.6, 0.3025, []), ("newmark_matched", 0.5, 0.5, [])]
+    variants = [("newmark_battery", 0.6, 0.3025, []), ("newmark_matched", 0.6, 0.6, [])]
     for spec in a.variant:
         name, rest = spec.split("=", 1)
         parts = rest.split(",")

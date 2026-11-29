@@ -6,8 +6,8 @@ full-Jacobian option). This test runs a short version of it on THIS worktree's
 engine and pins two facts the WP-266 oracle predicts:
 
   * the deck converges every step with the shipped tangent, under both the
-    hypo battery's Newmark(0.6, 0.3025) and Newmark(0.5, 0.5);
-  * Newmark(0.5, 0.5) needs FEWER Newton iterations: it scales the p-row rate
+    hypo battery's Newmark(0.6, 0.3025) and Newmark(0.6, 0.6);
+  * Newmark(0.6, 0.6) needs FEWER Newton iterations: it scales the p-row rate
     block by c2 = gamma/(beta dt) = 1/dt, which is exactly what the incremental
     p-row residual differentiates to, while Newmark(0.6, 0.3025) scales it by
     1.98/dt (quirk WP-266-newmark-c2-vs-incremental-p-row).
@@ -44,12 +44,12 @@ def test_consolidation_deck_converges_and_matched_c2_needs_fewer_iterations():
     deck = _deck()
     args = dict(nz=8, lz=4.0, nsteps=6, dt=0.2, qfrac=0.2, tol=1.0e-8, maxit=100)
     its_b, traj_b, _, failed_b, _ = deck.run(ops, 0.6, 0.3025, [], **args)
-    its_m, traj_m, _, failed_m, _ = deck.run(ops, 0.5, 0.5, [], **args)
+    its_m, traj_m, _, failed_m, _ = deck.run(ops, 0.6, 0.6, [], **args)
     assert failed_b == 0 and failed_m == 0, (its_b, its_m)
     assert len(its_b) == 6 and len(its_m) == 6
     settle_b, settle_m = traj_b[-2], traj_m[-2]
     assert settle_b < -0.05 and settle_m < -0.05, (settle_b, settle_m)   # a real large-strain push
     assert abs(settle_b - settle_m) <= 1e-2 * abs(settle_m), (settle_b, settle_m)
     assert sum(its_m) < sum(its_b), (
-        f"Newmark(0.5,0.5) should need fewer iterations than Newmark(0.6,0.3025): "
+        f"Newmark(0.6,0.6) should need fewer iterations than Newmark(0.6,0.3025): "
         f"{its_m} vs {its_b}")

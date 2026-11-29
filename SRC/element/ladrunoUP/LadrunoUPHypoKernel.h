@@ -184,6 +184,7 @@ inline void gpPoroPerm(const T &J1, const T R1[9], double n0, double Kf,
 }
 
 // Current-config coupling block, ACCUMULATED: Q[(a·3+i)·nP + b] += ∇ₓN_a,i α N_b dv.
+// Q may NOT alias gU or Np (the accumulation reads them while writing Q).
 template <class T>
 inline void addQcur(int nNodes, int nP, const T *gU, const double *Np,
                     double biotAlpha, const T &dvCur, T *Q)
@@ -242,6 +243,7 @@ inline T gpPressure(int nP, const double *Np, const T *pNodal)
 // u-row internal force at one GP, ACCUMULATED: fu[a·3+i] += Σ_j σ_ij ∇ₓN_a,j dv
 // with the TOTAL Cauchy stress σ = R₁ σ̂ R₁ᵀ − α p m (−α p m against the same
 // spatial gradients is exactly −Q_cur·p: K/Q consistency is structural).
+// fu may NOT alias R1, sMat or gU (the class passes &fu(0) of its own Vector).
 template <class T>
 inline void addForceUHypo(int nNodes, const T R1[9], const T sMat[6], const T &p,
                           const T *gU, const T &dvCur, double biotAlpha, T *fu)

@@ -13,7 +13,8 @@ gate it prints:
   B  polar3<Dual<9>> against the closed-form polar derivative;
   C  the Dual<32> element Jacobian = a central FD of the residual on a step
      plateau, on 7 states (large strain, compacted near / at the Kozeny-Carman
-     floor, rotated, small strain, J2-plastic, fast-draining);
+     floor, rotated, small strain, J2-plastic, fast-draining, static drained
+     seepage);
   D  the dropped-block table (what the shipped dominant-term tangent leaves out);
   E  break-the-gate: the shipped tangent and two dependency-dropping mutants
      must fail the oracle; the incremental coupling is exactly zero on a rigid
@@ -37,7 +38,7 @@ _INC = [os.path.join(_ROOT, "SRC", "element", "ladrunoUP"),
         os.path.join(_ROOT, "SRC", "element", "solidTransformation"),
         os.path.join(_ROOT, "SRC", "material", "nD")]
 _STATES = ("large_strain", "compacted_kc", "kc_floor", "rotated", "small_strain",
-           "j2_plastic", "fast_drain")
+           "j2_plastic", "fast_drain", "static_seepage")
 
 
 @pytest.fixture(scope="module")
@@ -48,7 +49,10 @@ def run_check():
     src = os.path.join(_HERE, "ladruno_up_hypo_dual_check.cpp")
     with tempfile.TemporaryDirectory() as td:
         exe = os.path.join(td, "uphd.exe")
-        cmd = [gpp, "-O2", "-std=c++17", "-Wall", "-Wextra"]
+        # -ffp-contract=off is LOAD-BEARING: with FMA contraction allowed (e.g.
+        # -march=haswell) g++ fuses the Dual value path and the double path
+        # differently and the 7 value-part bit-identity gates fail.
+        cmd = [gpp, "-O2", "-std=c++17", "-ffp-contract=off", "-Wall", "-Wextra"]
         for d in _INC:
             cmd += ["-I", d]
         cc = subprocess.run(cmd + [src, "-o", exe, *cxx_runtime_flags()],
@@ -67,7 +71,7 @@ def test_cpp_up_hypo_dual_all_gates(run_check):
     fails = [ln for ln in out.splitlines() if ln.startswith("FAIL")]
     assert rc == 0 and "RESULT: PASS" in out and not fails, "\n".join(fails) + "\n\n" + out
     m = re.search(r"\[checks\] (\d+) gates", out)
-    assert m and int(m.group(1)) >= 60, out
+    assert m and int(m.group(1)) >= 68, out
 
 
 @pytest.mark.zone_a
