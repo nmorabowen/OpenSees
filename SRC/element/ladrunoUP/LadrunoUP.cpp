@@ -121,7 +121,8 @@ static void upConsistentCoupling(SolidTransformation *geom,
                                  const std::vector<double> &Q,
                                  std::vector<double> &Qrot, int nU, int nP)
 {
-  Vector col(nU);
+  double buf[3 * UP_MAX_NODES];                // nU <= 30 under corot (3D only)
+  Vector col(buf, nU);                         // wraps the stack buffer: no allocation
   for (int bb = 0; bb < nP; bb++) {
     for (int r = 0; r < nU; r++)
       col(r) = Q[r * nP + bb];

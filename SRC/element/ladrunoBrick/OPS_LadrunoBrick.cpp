@@ -104,6 +104,7 @@ void *OPS_LadrunoBrick()
   Damping *theDamping = 0;
   int geomMethodID = SolidTransformation::METHOD_LINEAR;   // -geom (default linear)
   bool corotConsistent = false;   // Ladruno (WP-269): -corotTangent consistent
+  bool corotTangentGiven = false; // Ladruno (WP-269): -corotTangent seen (any value)
 
   while (OPS_GetNumRemainingInputArgs() > 0) {
     const char *opt = OPS_GetString();
@@ -247,6 +248,7 @@ void *OPS_LadrunoBrick()
         return 0;
       }
       const char *ct = OPS_GetString();
+      corotTangentGiven = true;
       if (strcmp(ct, "consistent") == 0)
         corotConsistent = true;
       else if (strcmp(ct, "v2") == 0)
@@ -407,17 +409,17 @@ void *OPS_LadrunoBrick()
     return 0;
   }
 
-  // Ladruno (WP-269): -corotTangent consistent is a corot option. It promotes
-  // the method id to METHOD_COROT_CONSISTENT (same kinematics and force; only
-  // the tangent differs), which the element serializes like any method id.
-  if (corotConsistent) {
-    if (geomMethodID != SolidTransformation::METHOD_COROT) {
-      opserr << "WARNING LadrunoBrick " << idata[0]
-             << ": -corotTangent consistent requires -geom corot\n";
-      return 0;
-    }
-    geomMethodID = SolidTransformation::METHOD_COROT_CONSISTENT;
+  // Ladruno (WP-269): -corotTangent is a corot option; any value of it without
+  // -geom corot is refused. consistent promotes the method id to
+  // METHOD_COROT_CONSISTENT (same kinematics and force; only the tangent
+  // differs), which the element serializes like any method id.
+  if (corotTangentGiven && geomMethodID != SolidTransformation::METHOD_COROT) {
+    opserr << "WARNING LadrunoBrick " << idata[0]
+           << ": -corotTangent requires -geom corot\n";
+    return 0;
   }
+  if (corotConsistent)
+    geomMethodID = SolidTransformation::METHOD_COROT_CONSISTENT;
 
   LadrunoBrick *theEle = new LadrunoBrick(idata[0],
                           idata[1], idata[2], idata[3], idata[4],

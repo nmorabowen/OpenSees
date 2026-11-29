@@ -1241,6 +1241,25 @@ int main()
     printf("COST H8 globalizeStiff v2.0 %.0f ns, consistent Dual<24> %.0f ns (x%.1f)  [sink %g]\n",
            nsV2, nsC, nsC / nsV2, sink);
   }
+  {
+    Shape sh; double TX[30]; tet10X(TX); makeTet10(sh, TX);
+    Mat m; double Q[9], u[30];
+    rotXYZ(1.2, -0.8, 0.5, Q); affineDisp(sh, Q, 0.03, BASE, 1.0, u);
+    double f[30], fd[30], kd[900], xr[LC::MAXN][3], Xr[LC::MAXN][3];
+    elemForce(sh, m, u, f, fd, kd, xr, Xr);
+    pre::Corot old; { double x[30]; for (int i = 0; i < 30; i++) x[i] = sh.X[i] + u[i]; old.update(10, sh.X, x); }
+    const int reps = 10000;
+    double K[900], sink = 0.0;
+    auto t0 = std::chrono::steady_clock::now();
+    for (int r = 0; r < reps; r++) { old.globalizeStiff(kd, fd, K); sink += K[r % 900]; }
+    auto t1 = std::chrono::steady_clock::now();
+    for (int r = 0; r < reps; r++) { LC::corotConsistentTangent<30>(10, xr, Xr, kd, fd, K); sink += K[r % 900]; }
+    auto t2 = std::chrono::steady_clock::now();
+    double nsV2 = std::chrono::duration<double, std::nano>(t1 - t0).count() / reps;
+    double nsC = std::chrono::duration<double, std::nano>(t2 - t1).count() / reps;
+    printf("COST Tet10 globalizeStiff v2.0 %.0f ns, consistent Dual<30> %.0f ns (x%.1f)  [sink %g]\n",
+           nsV2, nsC, nsC / nsV2, sink);
+  }
 
   printf("[checks] %d gates, %d failed\n", g_checks, g_fail);
   printf("RESULT: %s\n", g_fail ? "FAIL" : "PASS");

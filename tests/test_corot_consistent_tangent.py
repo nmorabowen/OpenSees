@@ -17,9 +17,15 @@ Gates:
   * elastic: the consistent tangent is symmetric (exact energy gradient);
   * LadrunoUP: the u-u AND u-p blocks are consistent (the u-p block is −G(Q),
     G = globalizeForce, not −R̄Q);
-  * the parsers refuse ``-corotTangent consistent`` without ``-geom corot`` and an
+  * LadrunoUP in a transient bending column (Newmark γ = β, so c2 is matched):
+    consistent converges quadratically in ≤ 4 iterations per step, the default
+    linearly in ≥ 7 — this is what catches a p-row partner left at (R̄Q)ᵀ;
+  * the parsers refuse ``-corotTangent`` (any value) without ``-geom corot`` and an
     unknown value;
-  * a database round trip keeps the option (method id 4 = METHOD_COROT_CONSISTENT).
+  * a database round trip keeps the option (method id 4 = METHOD_COROT_CONSISTENT):
+    the element TANGENT is compared (the force is the same for ids 1 and 4), the
+    model is restored onto a ``-geom corot`` skeleton WITHOUT the flag, two rounds,
+    on LadrunoBrick, BezierTet10 and LadrunoUP.
 
 Binary-level: the orchestrator runs it on the WP-269 build.
 """
@@ -179,6 +185,8 @@ def test_consistent_tangent_matches_fd(elem, kind):
 def test_parser_rejects_misuse():
     for extra in (["-corotTangent", "consistent"],                       # no -geom corot
                   ["-geom", "linear", "-corotTangent", "consistent"],
+                  ["-corotTangent", "v2"],                               # v2 too: a corot option
+                  ["-geom", "linear", "-corotTangent", "v2"],
                   ["-geom", "corot", "-corotTangent", "bogus"]):
         for elem in ("brick", "tet10"):
             with pytest.raises(Exception):
@@ -256,11 +264,16 @@ def test_up_consistent_uu_and_up_blocks():
         if name == "consistent":
             assert euu <= 1.0e-6 and eup <= 1.0e-6, (euu, eup)
         else:
+            # the default misses both: K_uu by the deferred terms, the u-p block by
+            # −Γᵀ(x⁰ × R Q) − centroid (−R̄Q vs −G(Q); 2.5e-3 at this 3 % state)
             assert euu > 1.0e-3, euu
+            assert eup > 1.0e-3, eup
 
 
 def test_up_parser_rejects_misuse():
-    for extra in (["-corotTangent", "consistent"], ["-geom", "corot", "-corotTangent", "x"]):
+    for extra in (["-corotTangent", "consistent"], ["-corotTangent", "v2"],
+                  ["-geom", "linear", "-corotTangent", "v2"],
+                  ["-geom", "corot", "-corotTangent", "x"]):
         with pytest.raises(Exception):
             _up_build(extra)
 
@@ -268,29 +281,120 @@ def test_up_parser_rejects_misuse():
 # --------------------------------------------------------------------------- #
 #  serialization keeps the option                                             #
 # --------------------------------------------------------------------------- #
-def test_brick_consistent_database_roundtrip():
-    def build():
-        ops.wipe()
-        ops.model("basic", "-ndm", 3, "-ndf", 3)
-        for tag, (x, y, z) in _HEX.items():
-            ops.node(tag, x, y, z)
-        _material("elastic")
-        ops.element("LadrunoBrick", 1, *range(1, 9), 1, *_CONS)
+def _rt_model(elem, extra):
+    """One element, base fixed, top loaded, one static step (p1_db.py's model)."""
+    if elem == "up":
+        _up_build(["-geom", "corot", *extra])
         for t in (1, 2, 3, 4):
-            ops.fix(t, 1, 1, 1)
-        ops.timeSeries("Linear", 1)
-        ops.pattern("Plain", 1, 1)
+            ops.fix(t, 1, 1, 1, 0)
         for t in (5, 6, 7, 8):
-            ops.load(t, 4.0, 0.0, -1.0)
-        ops.constraints("Transformation")
-        ops.numberer("RCM")
-        ops.system("FullGeneral")
-        ops.test("NormDispIncr", 1.0e-10, 50, 0)
-        ops.algorithm("Newton")
-        ops.integrator("LoadControl", 1.0)
-        ops.analysis("Static")
-        assert ops.analyze(1) == 0
+            ops.fix(t, 0, 0, 0, 1)
+        top, load = (5, 6, 7, 8), [0.5, 0.0, -0.2, 0.0]
+    else:
+        _build(elem, ["-geom", "corot", *extra])
+        for t in ((1, 2, 3, 4) if elem == "brick" else (1, 2, 3, 5, 6, 7)):
+            ops.fix(t, 1, 1, 1)
+        top, load = ((5, 6, 7, 8) if elem == "brick" else (4, 8, 9, 10)), [0.5, 0.0, -0.2]
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for t in top:
+        ops.load(t, *load)
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("FullGeneral")
+    ops.test("NormDispIncr", 1.0e-10, 50, 0)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    return top
 
-    build()
-    assert abs(ops.nodeDisp(7, 1)) > 1.0e-3, "vacuous round trip"
-    database_roundtrip(build, [5, 6, 7, 8], ndf=3)
+
+@pytest.mark.parametrize("elem", ["brick", "tet10", "up"])
+def test_consistent_option_survives_database_roundtrip(elem):
+    """The saved model has -corotTangent consistent; the skeleton it is restored
+    onto does NOT. The element tangent (not the force: ids 1 and 4 have the same
+    force) must come back bit for bit, over two save/restore rounds."""
+    calls = [0]
+
+    def build():
+        first = calls[0] == 0
+        calls[0] += 1
+        _rt_model(elem, ["-corotTangent", "consistent"] if first else [])
+        rc = ops.analyze(1)
+        if first:
+            assert rc == 0, "round-trip build failed to converge"
+
+    top = _rt_model(elem, ["-corotTangent", "consistent"])
+    assert ops.analyze(1) == 0
+    K_cons = np.array(ops.eleResponse(1, "stiff"), dtype=float)
+    _rt_model(elem, [])
+    assert ops.analyze(1) == 0
+    K_v2 = np.array(ops.eleResponse(1, "stiff"), dtype=float)
+    assert np.abs(K_cons - K_v2).max() > 1.0e-6 * np.abs(K_cons).max(), (
+        "vacuous: the consistent and v2 tangents agree at this state")
+    database_roundtrip(build, list(top), ndf=4 if elem == "up" else 3,
+                       probe_fn=lambda: ops.eleResponse(1, "stiff"), rounds=2)
+
+
+# --------------------------------------------------------------------------- #
+#  LadrunoUP, transient: the p-row partner G(Q)ᵀ under the flag               #
+# --------------------------------------------------------------------------- #
+def _up_bending_column(extra, nz=6):
+    """The reviewer's p3_up.py column: 6 H8 (1 x 1 x 1), base fixed, top drained,
+    lateral tip load P = 400 (linear series), Newmark(0.6, 0.6), dt = 0.05."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 4)
+    tags, t = {}, 1
+    for k in range(nz + 1):
+        for (x, y) in ((0, 0), (1, 0), (1, 1), (0, 1)):
+            ops.node(t, float(x), float(y), float(k))
+            tags[(k, (x, y))] = t
+            t += 1
+    ops.nDMaterial("ElasticIsotropic", 1, 1.0e4, 0.3, 2.0)
+    for k in range(nz):
+        c = [tags[(k, xy)] for xy in ((0, 0), (1, 0), (1, 1), (0, 1))] + \
+            [tags[(k + 1, xy)] for xy in ((0, 0), (1, 0), (1, 1), (0, 1))]
+        ops.element("LadrunoUP", k + 1, *c, 1, "-Kf", 2.2e6, "-poro", 0.4, "-rhoF", 1.0,
+                    "-perm", 1e-4, 1e-4, 1e-4, "-stab", "off", "-geom", "corot", *extra)
+    for (k, xy), tg in tags.items():
+        b = 1 if k == 0 else 0
+        ops.fix(tg, b, b, b, 1 if k == nz else 0)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for xy in ((0, 0), (1, 0), (1, 1), (0, 1)):
+        ops.load(tags[(nz, xy)], 100.0, 0.0, 0.0, 0.0)
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("UmfPack")
+    ops.test("NormUnbalance", 1.0e-9, 40, 0)
+    ops.algorithm("Newton")
+    ops.integrator("Newmark", 0.6, 0.6)
+    ops.analysis("Transient")
+    out = []
+    for _ in range(6):
+        rc = ops.analyze(1, 0.05)
+        out.append((rc, list(ops.testNorm())[:ops.testIter()]))
+        assert rc == 0, "bending column step failed"
+    return out, ops.nodeDisp(tags[(nz, (0, 0))], 1)
+
+
+def test_up_transient_bending_column_is_quadratic():
+    cons, tip_c = _up_bending_column(["-corotTangent", "consistent"])
+    dflt, tip_d = _up_bending_column([])
+    assert abs(tip_c - tip_d) <= 1.0e-6 * abs(tip_d), (tip_c, tip_d)   # same curve
+    for (_, nc), (_, nd) in zip(cons, dflt):
+        print("consistent", " ".join("%.1e" % x for x in nc), "| default", len(nd))
+    last = cons[-1][1]
+    # consistent: <= 4 iterations every step, and a quadratic tail
+    # (reviewer, last step: 1.2e2, 4.4e-2, 2.6e-5, 7.1e-12)
+    assert all(len(n) <= 4 for _, n in cons), [len(n) for _, n in cons]
+    # quadratic vs linear: two Newton corrections take the last step's residual
+    # down >= 6 orders with the consistent tangent (2.6e-5 / 1.2e2), < 5 orders
+    # with the default (1.6e-2 / 1.2e2, then ~x0.04 per iteration)
+    dl = dflt[-1][1]
+    assert len(last) >= 3 and last[2] <= 1.0e-6 * last[0], last
+    assert len(dl) >= 3 and dl[2] >= 1.0e-5 * dl[0], dl
+    # default: linear, and slower as the column bends (5, 6, 6, 7, 8, 9 on the
+    # d63dab7b1 build); the last step takes >= 7
+    assert len(dflt[-1][1]) >= 7, [len(n) for _, n in dflt]
+    assert sum(len(n) for _, n in dflt) >= 1.5 * sum(len(n) for _, n in cons)

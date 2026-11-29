@@ -99,6 +99,17 @@
 //     O(stress) on the rotational modes. Because the RESIDUAL is the exact
 //     gradient, Newton converges to the correct equilibrium when it converges —
 //     only the rate is affected, and (c) can make the error map expand.
+//     SCOPE OF "EXACT" (consistent): the element STATIC tangent (K_uu, and
+//     LadrunoUP's u-p block −G(Q) with its p-row partner G(Q)ᵀ). In a transient
+//     LadrunoUP run the effective Newton matrix is exact only when nothing else
+//     is inexact:
+//       - Newmark γ ≠ β scales the p-row rate block by γ/(βΔt) against the
+//         incremental residual's 1/Δt (#1180): the flag removes the #1186
+//         expanding mode but Newton stays linear at 1 − β/γ (measured 26–27
+//         iterations per step either way on a bending u-p column);
+//       - Rayleigh βK: the damping force R̄CR̄ᵀ·v has no frame derivative in any
+//         tangent (pre-WP-269), so Newton is linear with Rayleigh on (8 vs 9);
+//       - -fluidBody: the seepage drive Rᵀ·b has no ∂R term (no effect seen).
 //
 // STATELESS. R is a pure function of the current nodal positions (continuum
 // nodes carry no rotational DOFs, so there is no committed triad to advance —

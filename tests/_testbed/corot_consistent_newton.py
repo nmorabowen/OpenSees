@@ -1,6 +1,6 @@
-"""WP-269 (D-COROT) -- Newton iterations, default (v2.0) vs ``-corotTangent
-consistent``, on -geom corot decks; a byte-exact digest of the DEFAULT paths;
-and the issue #1186 forced-iteration probe.
+"""WP-269 (D-COROT) -- Newton iterations and convergence RATE, default (v2.0) vs
+``-corotTangent consistent``, on -geom corot decks; a byte-exact digest of the
+DEFAULT paths; and the issue #1186 forced-iteration probe.
 
 WHAT IT RUNS
     brick_elastic   a 1 x 1 x 6 column of LadrunoBrick (std, -geom corot), base
@@ -10,31 +10,55 @@ WHAT IT RUNS
     brick_plastic   the same with J2Plasticity (sigY = --sigy, H = --hiso).
     tet10_elastic   a 1 x 1 x 4 column of BezierTet10 (6 tets per cube cell), the
                     same drive to --tip * 4/6.
-    up_column       the issue #1186 deck: tests/_testbed/up_hypo_consolidation_newton.py's
+    up_bending      a 1 x 1 x 6 LadrunoUP column (-geom corot, -stab off), base
+                    fixed, top drained, lateral tip load 400 (linear series),
+                    Newmark(0.6, 0.6) (gamma = beta: matched c2), dt = 0.05,
+                    6 steps: a u-p case WITH rotation (the review's p3_up.py).
+    up_column_battery / up_column_matched
+                    the issue #1186 deck: tests/_testbed/up_hypo_consolidation_newton.py's
                     oedometric column with -geom corot and no -kozenyCarman, q/E = 0.2,
                     dt = 0.2, 40 steps, under Newmark(0.6, 0.3025) (the battery) and
-                    Newmark(0.6, 0.6) (gamma = beta: matched c2).
+                    Newmark(0.6, 0.6).
+
+    The solid cases converge on NormUnbalance --tol (default 1e-8: the default
+    tangent's residual stagnates near 1e-9 on these columns, so a tighter
+    tolerance makes it fail on round-off, not on its tangent).
 
     Each case runs twice: default (v2.0 tangent) and -corotTangent consistent.
-    THE CURVES ARE COMPARED FIRST (the WP-263 lesson): the per-step trajectory
-    (load factor and tip / settlement values) of the two runs must agree to
-    --curve-tol relative (default 1e-6; both converge to the same equilibrium, the
-    tolerance is the Newton test's). Only when they agree does the harness print
-    the iteration counts and the wall time; otherwise it prints CURVES DIFFER
-    and the first differing step, and no iteration claim.
-
-    A run where one variant fails a step is reported as such (a RESULT): the
-    curves are compared on the common converged prefix and the failure is named.
+    Per case the harness prints, in this order:
+      1. the per-step iteration counts of both runs, and which run FAILED at which
+         step, if any;
+      2. THE CURVES FIRST (the WP-263 lesson): the per-step trajectory (load factor
+         and tip / settlement values) of the two runs on their COMMON converged
+         prefix, compared to --curve-tol relative (default 1e-6). With fewer than
+         --min-common common steps (default 5) it prints TOO FEW COMMON STEPS and
+         makes no claim; when the curves differ it prints CURVES DIFFER and the
+         step, and makes no claim;
+      3. only when the curves agree: the iterations summed over the common prefix.
+         The ratio of iterations and the wall times are printed ONLY when both
+         runs converged every step (a failed run's iteration and time totals are
+         not like-for-like);
+      4. the RATE (the plan's gate is quadratic convergence on the corot
+         battery): per step the asymptotic observed order
+         p = ln(r_{k+1}/r_k) / ln(r_k/r_{k-1}) on the LAST residual triple with
+         r_{k-1}, r_k > 10 * tol and r_{k+1} >= 100 x the run's round-off floor
+         (a triple ending on the floor measures the floor), and its median over
+         steps: "quadratic" when p >= 1.6, else "linear", with the median
+         contraction r_{k+1}/r_k. A run that reaches its floor too fast to leave
+         such a triple is reported as faster than measurable. The last step's
+         residual sequence is printed for both runs (RESID).
 
 #1186 PROBE (--probe1186)
     After step 1 of up_column (Newmark 0.6, 0.6), step 2 is run with the test
     forced to keep iterating (NormUnbalance 1e-30, --probe-iters iterations) and
     prints the residual norms (ops.testNorm()) and the per-iteration ratio, for
     default and consistent. The issue's symptom is a ratio of 1.5-1.7 once the
-    residual reaches round-off; a consistent tangent should stagnate at round-off
-    (ratio ~1, norms ~1e-10 or below). The g++ model of this deck
-    (tests/ladruno_corot_dual_check.cpp leg G) predicts rho = 1.97 for v2.0 and
-    ~0 for the consistent tangent at q/E = 0.2, matched c2.
+    residual reaches round-off; a consistent tangent should stagnate at round-off.
+    Measured on the d63dab7b1 MSVC build: default 1.506 per iteration (1e-11 to
+    6e2 over ~75 iterations), consistent 1.006 over 100 (3.5e-12 ... 1.3e-11).
+    Default --probe-iters 100: a 30-iteration window is noisy. The harness
+    reports the growth from the smallest residual to the largest after it
+    (endpoint to endpoint, x1.46 on that build; the steady phase is x1.506).
 
 DIGEST MODE (--digest)
     Prints ONLY the DEFAULT-tangent physics of every case, one value per line as
@@ -44,7 +68,7 @@ DIGEST MODE (--digest)
 
 USAGE (the orchestrator, after building; from tests/)
     py -3.12 -S _testbed/corot_consistent_newton.py
-    py -3.12 -S _testbed/corot_consistent_newton.py --probe1186
+    py -3.12 -S _testbed/corot_consistent_newton.py --probe1186 --probe-iters 100
     py -3.12 -S _testbed/corot_consistent_newton.py --digest > wp269.digest.txt
     py -3.12 -S _testbed/corot_consistent_newton.py --digest --dist <pre-WP dist/bin> > pre.digest.txt
     fc /b wp269.digest.txt pre.digest.txt
@@ -181,17 +205,18 @@ def _solid_run(ops, builder, kind, extra, a):
     ctrl = tags[(nz, (0, 0))]
     ops.integrator("DisplacementControl", ctrl, 1, tip / a.nsteps)
     ops.analysis("Static")
-    its, traj, failed = [], [], 0
+    its, traj, norms, failed = [], [], [], 0
     t0 = time.perf_counter()
-    for _ in range(a.nsteps):
+    for step in range(1, a.nsteps + 1):
         rc = ops.analyze(1)
         its.append(ops.testIter() if rc == 0 else -ops.testIter())
         if rc != 0:
-            failed = 1
+            failed = step
             break
+        norms.append(list(ops.testNorm())[:ops.testIter()])
         traj.append(ops.getLoadFactor(1))
         traj.append(ops.nodeDisp(ctrl, 3))
-    return its, traj, failed, time.perf_counter() - t0
+    return its, traj, failed, time.perf_counter() - t0, norms
 
 
 # --------------------------------------------------------------------------
@@ -229,17 +254,57 @@ def _up_run(ops, extra, gamma, beta, a):
     ops.algorithm("Newton")
     ops.integrator("Newmark", gamma, beta)
     ops.analysis("Transient")
-    its, traj, failed = [], [], 0
+    its, traj, norms, failed = [], [], [], 0
     t0 = time.perf_counter()
-    for _ in range(40):
+    for step in range(1, 41):
         rc = ops.analyze(1, 0.2)
         its.append(ops.testIter() if rc == 0 else -ops.testIter())
         if rc != 0:
-            failed = 1
+            failed = step
             break
+        norms.append(list(ops.testNorm())[:ops.testIter()])
         traj.append(ops.nodeDisp(tags[(nz, (0, 0))], 3))
         traj.append(ops.nodeDisp(tags[(0, (0, 0))], 4))
-    return its, traj, failed, time.perf_counter() - t0
+    return its, traj, failed, time.perf_counter() - t0, norms
+
+
+def _up_bending_run(ops, extra, a, nz=6, nsteps=6, dt=0.05, P=400.0):
+    """The review's p3_up.py column: u-p with rotation, matched c2."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 4)
+    tags = _grid_nodes(ops, nz, float(nz))
+    ops.nDMaterial("ElasticIsotropic", 1, E_UP, NU_UP, RHO_SAT)
+    for k in range(nz):
+        c = [tags[(k, (0, 0))], tags[(k, (1, 0))], tags[(k, (1, 1))], tags[(k, (0, 1))],
+             tags[(k + 1, (0, 0))], tags[(k + 1, (1, 0))], tags[(k + 1, (1, 1))], tags[(k + 1, (0, 1))]]
+        ops.element("LadrunoUP", k + 1, *c, 1, "-Kf", KF, "-poro", PORO, "-rhoF", 1.0,
+                    "-perm", PERM, PERM, PERM, "-stab", "off", "-geom", "corot", *extra)
+    for (k, xy), t in tags.items():
+        b = 1 if k == 0 else 0
+        ops.fix(t, b, b, b, 1 if k == nz else 0)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for xy in ((0, 0), (1, 0), (1, 1), (0, 1)):
+        ops.load(tags[(nz, xy)], P / 4.0, 0.0, 0.0, 0.0)
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("UmfPack")
+    ops.test("NormUnbalance", 1.0e-9, 40, 0)
+    ops.algorithm("Newton")
+    ops.integrator("Newmark", 0.6, 0.6)
+    ops.analysis("Transient")
+    its, traj, norms, failed = [], [], [], 0
+    t0 = time.perf_counter()
+    for step in range(1, nsteps + 1):
+        rc = ops.analyze(1, dt)
+        its.append(ops.testIter() if rc == 0 else -ops.testIter())
+        if rc != 0:
+            failed = step
+            break
+        norms.append(list(ops.testNorm())[:ops.testIter()])
+        traj.append(ops.nodeDisp(tags[(nz, (0, 0))], 1))
+        traj.append(ops.nodeDisp(tags[(nz, (0, 0))], 3))
+    return its, traj, failed, time.perf_counter() - t0, norms
 
 
 def _probe(ops, extra, a):
@@ -261,18 +326,21 @@ def _probe(ops, extra, a):
 # --------------------------------------------------------------------------
 def _cases(a):
     return [
-        ("brick_elastic", "solid", _brick_column, "elastic"),
-        ("brick_plastic", "solid", _brick_column, "plastic"),
-        ("tet10_elastic", "solid", _tet10_column, "elastic"),
-        ("up_column_battery", "up", (0.6, 0.3025), None),
-        ("up_column_matched", "up", (0.6, 0.6), None),
+        ("brick_elastic", "solid", _brick_column, "elastic", 1e-8),
+        ("brick_plastic", "solid", _brick_column, "plastic", 1e-8),
+        ("tet10_elastic", "solid", _tet10_column, "elastic", 1e-8),
+        ("up_bending", "upbend", None, None, 1e-9),
+        ("up_column_battery", "up", (0.6, 0.3025), None, 1e-8),
+        ("up_column_matched", "up", (0.6, 0.6), None, 1e-8),
     ]
 
 
 def _run(ops, case, extra, a):
-    name, kind, b, mat = case
+    name, kind, b, mat, _ = case
     if kind == "solid":
         return _solid_run(ops, b, mat, extra, a)
+    if kind == "upbend":
+        return _up_bending_run(ops, extra, a)
     return _up_run(ops, extra, b[0], b[1], a)
 
 
@@ -285,6 +353,32 @@ def _compare(t0, t1, tol):
     return 0, 0.0
 
 
+def _rate(norms, tol):
+    """Median over steps of the ASYMPTOTIC observed order: per converged step, the
+    last residual triple (r_{k-1}, r_k, r_{k+1}) with r_{k-1}, r_k > 10 * tol and
+    r_{k+1} >= 100 * floor (floor = the run's smallest residual, its round-off
+    level: a triple ending ON the floor measures the floor, not the tangent),
+    p = ln(r_{k+1}/r_k) / ln(r_k/r_{k-1}); and the median contraction r_{k+1}/r_k.
+    Returns (None, (max iterations, floor)) when no step has such a triple."""
+    allr = [x for n in norms for x in n if x > 0.0]
+    floor = min(allr) if allr else 0.0
+    ps, cs = [], []
+    for n in norms:
+        last = None
+        for k in range(1, len(n) - 1):
+            if n[k - 1] > 10 * tol and n[k] > 10 * tol and n[k + 1] >= 100.0 * floor:
+                a1, a2 = n[k] / n[k - 1], n[k + 1] / n[k]
+                if 0.0 < a1 < 1.0:
+                    last = (math.log(a2) / math.log(a1), a2)
+        if last is not None:
+            ps.append(last[0])
+            cs.append(last[1])
+    if not ps:
+        return None, (max((len(n) for n in norms), default=0), floor)
+    ps.sort(); cs.sort()
+    return ps[len(ps) // 2], cs[len(cs) // 2]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--dist", default=str(_ROOT / "dist" / "bin"))
@@ -292,14 +386,16 @@ def main(argv=None):
     ap.add_argument("--tip", type=float, default=4.0)
     ap.add_argument("--sigy", type=float, default=3.0)
     ap.add_argument("--hiso", type=float, default=10.0)
-    ap.add_argument("--tol", type=float, default=1.0e-9)
-    ap.add_argument("--maxit", type=int, default=50)
+    ap.add_argument("--tol", type=float, default=1.0e-8)
+    ap.add_argument("--maxit", type=int, default=100)
     ap.add_argument("--qfrac", type=float, default=0.2)
     ap.add_argument("--curve-tol", type=float, default=1.0e-6)
+    ap.add_argument("--min-common", type=int, default=5,
+                    help="minimum common converged steps before any curve/iteration claim")
     ap.add_argument("--only", default="", help="comma list of case names")
     ap.add_argument("--digest", action="store_true")
     ap.add_argument("--probe1186", action="store_true")
-    ap.add_argument("--probe-iters", type=int, default=30)
+    ap.add_argument("--probe-iters", type=int, default=100)
     a = ap.parse_args(argv)
 
     ops = _bind(a.dist)
@@ -312,7 +408,7 @@ def main(argv=None):
     if a.digest:
         sys.stderr.write("ladrunoBuild %s  engine %s\n" % (build, a.dist))
         for case in cases:
-            its, traj, failed, _ = _run(ops, case, [], a)
+            its, traj, failed, _, _ = _run(ops, case, [], a)
             print("case %s" % case[0])
             print("iters %s" % " ".join(str(i) for i in its))
             for v in traj:
@@ -329,33 +425,57 @@ def main(argv=None):
             if norms is None:
                 print("PROBE %s: step 1 failed" % label)
                 continue
-            ratios = [norms[i + 1] / norms[i] for i in range(len(norms) - 1) if norms[i] > 0]
-            tail = ratios[-10:] if len(ratios) >= 10 else ratios
-            gm = math.exp(sum(math.log(r) for r in tail) / len(tail)) if tail else float("nan")
+            # the growth phase: from the smallest residual to the largest one AFTER it
+            imin = min(range(len(norms)), key=lambda i: norms[i])
+            imax = max(range(imin, len(norms)), key=lambda i: norms[i])
             print("PROBE %s: norms %s" % (label, " ".join("%.2e" % x for x in norms)))
-            print("PROBE %s: last-10 geometric-mean ratio %.3f  min norm %.2e" % (label, gm, min(norms)))
+            if imax > imin and norms[imax] > 1e3 * norms[imin]:
+                g = (norms[imax] / norms[imin]) ** (1.0 / (imax - imin))
+                print("PROBE %s: GROWS x%.3f per iteration from %.2e (iteration %d) to %.2e (iteration %d)"
+                      % (label, g, norms[imin], imin + 1, norms[imax], imax + 1))
+            else:
+                print("PROBE %s: NO GROWTH: stays in [%.2e, %.2e] over %d iterations (round-off)"
+                      % (label, min(norms), max(norms), len(norms)))
         return 0
 
     for case in cases:
+        tol = case[4] if case[1] == "upbend" or case[1] == "up" else a.tol
         r0 = _run(ops, case, [], a)
         r1 = _run(ops, case, CONS, a)
-        (i0, t0, f0, w0), (i1, t1, f1, w1) = r0, r1
-        step, rel = _compare(t0, t1, a.curve_tol)
+        (i0, t0, f0, w0, n0), (i1, t1, f1, w1, n1) = r0, r1
         print("CASE %s" % case[0])
-        print("  default    iters/step %s  failed %d" % (" ".join(str(i) for i in i0), f0))
-        print("  consistent iters/step %s  failed %d" % (" ".join(str(i) for i in i1), f1))
-        if step:
-            print("  CURVES DIFFER at step %d (rel %.2e > %.0e): no iteration claim" % (step, rel, a.curve_tol))
-            continue
+        print("  default    iters/step %s  %s" % (" ".join(str(i) for i in i0),
+                                                  "FAILED at step %d" % f0 if f0 else "all steps converged"))
+        print("  consistent iters/step %s  %s" % (" ".join(str(i) for i in i1),
+                                                  "FAILED at step %d" % f1 if f1 else "all steps converged"))
         common = min(len(t0), len(t1)) // 2
-        if f0 or f1:
-            print("  curves agree on the %d common converged steps; a variant FAILED "
-                  "(default %s, consistent %s)" % (common, "failed" if f0 else "ok", "failed" if f1 else "ok"))
-        n0 = sum(abs(i) for i in i0)
-        n1 = sum(abs(i) for i in i1)
-        print("  CURVES AGREE (%d steps, rel <= %.0e)" % (common, a.curve_tol))
-        print("  total iterations default %d  consistent %d  (x%.2f)" % (n0, n1, n0 / max(n1, 1)))
-        print("  wall default %.3f s  consistent %.3f s  (x%.2f)" % (w0, w1, w0 / max(w1, 1e-9)))
+        if common < a.min_common:
+            print("  TOO FEW COMMON STEPS (%d < %d): no curve or iteration claim" % (common, a.min_common))
+        else:
+            step, rel = _compare(t0, t1, a.curve_tol)
+            if step:
+                print("  CURVES DIFFER at step %d (rel %.2e > %.0e): no iteration claim" % (step, rel, a.curve_tol))
+            else:
+                print("  CURVES AGREE on the %d-step common converged prefix (rel <= %.0e)" % (common, a.curve_tol))
+                s0 = sum(abs(i) for i in i0[:common])
+                s1 = sum(abs(i) for i in i1[:common])
+                if f0 or f1:
+                    print("  iterations over the common prefix: default %d  consistent %d "
+                          "(no ratio and no wall time: %s failed)"
+                          % (s0, s1, "both" if (f0 and f1) else ("default" if f0 else "consistent")))
+                else:
+                    print("  total iterations default %d  consistent %d  (x%.2f)" % (s0, s1, s0 / max(s1, 1)))
+                    print("  wall default %.3f s  consistent %.3f s  (x%.2f)" % (w0, w1, w0 / max(w1, 1e-9)))
+        for lab, nn in (("default", n0), ("consistent", n1)):
+            p, c = _rate(nn, tol)
+            if p is None:
+                print("  RATE %-10s reaches its round-off floor (%.1e) within %d iterations every step: "
+                      "faster than measurable" % (lab, c[1], c[0]))
+            else:
+                print("  RATE %-10s order p = %.2f (%s), median contraction %.2e"
+                      % (lab, p, "quadratic" if p >= 1.6 else "linear", c))
+            if nn:
+                print("  RESID %-10s last step: %s" % (lab, " ".join("%.1e" % x for x in nn[-1][:16])))
     return 0
 
 

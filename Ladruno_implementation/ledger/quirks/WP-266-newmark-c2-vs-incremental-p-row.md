@@ -77,4 +77,10 @@ status: "open"
     battery; 0.17 / 0.44 at q/E = 0.05 / 0.1. The issue saw ×1.66 / ×1.52, convergence at 0.05, 0.1.
   - With `-corotTangent consistent` the model gives 1e-15 (matched) and 0.485 = 1 − β/γ (battery):
     the c2 mismatch of this quirk is then all that is left.
-  - Binary confirmation: `tests/_testbed/corot_consistent_newton.py --probe1186` (WP-269 deck).
+  - Binary (MSVC d63dab7b1, Newmark(0.6, 0.6), step 2 forced to tol 1e-30): the default grows
+    ×1.506 per iteration (1e-11 → 6e2 over ~75 iterations); `-corotTangent consistent` does not
+    grow (×1.006 over 100 iterations, 3.5e-12 … 1.5e-11). Probe:
+    `tests/_testbed/corot_consistent_newton.py --probe1186 --probe-iters 100`.
+  - The model (1.97), the binary (1.506) and the issue (1.66) disagree by ~30 %; unexplained.
+  - Under the battery integrator the flag lets the column run all 40 steps (default fails at
+    step 2), at 18–20 iterations per step: this quirk's c2 contraction 1 − β/γ is all that is left.

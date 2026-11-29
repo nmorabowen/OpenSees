@@ -118,8 +118,9 @@ class SolidTransformation
   virtual ~SolidTransformation() {}
 
   // ----- identity / bookkeeping ----------------------------------------- //
-  virtual int getMethodID() const = 0;            // Linear=0, Corot=1, Finite=2
-  virtual const char *getName() const = 0;        // "linear" / "corot" / "finite"
+  virtual int getMethodID() const = 0;            // the METHOD_* ids above (0..4)
+  virtual const char *getName() const = 0;        // "linear" / "corot" / "finite" /
+                                                  // "hypo" / "corot-consistent"
   virtual SolidTransformation *getCopy() const = 0;
 
   // ----- strain measure -------------------------------------------------- //

@@ -143,6 +143,7 @@ void *OPS_BezierTet10()
     bool cMass = false;
     int geomMethodID = SolidTransformation::METHOD_LINEAR;   // -geom (Ladruno)
     bool corotConsistent = false;   // Ladruno (WP-269): -corotTangent consistent
+    bool corotTangentGiven = false; // Ladruno (WP-269): -corotTangent seen (any value)
     int fbarMode = BezierTet10::FBAR_CENTROID;               // -fbar (Ladruno)
 
     while (OPS_GetNumRemainingInputArgs() > 0) {
@@ -209,6 +210,7 @@ void *OPS_BezierTet10()
                 return 0;
             }
             const char *ct = OPS_GetString();
+            corotTangentGiven = true;
             if (strcmp(ct, "consistent") == 0)
                 corotConsistent = true;
             else if (strcmp(ct, "v2") == 0)
@@ -310,14 +312,14 @@ void *OPS_BezierTet10()
 
     // Ladruno (WP-269): -corotTangent consistent promotes corot to
     // METHOD_COROT_CONSISTENT (same kinematics/force; full consistent tangent).
-    if (corotConsistent) {
-        if (geomMethodID != SolidTransformation::METHOD_COROT) {
-            opserr << "WARNING BezierTet10 " << tag
-                   << ": -corotTangent consistent requires -geom corot\n";
-            return 0;
-        }
-        geomMethodID = SolidTransformation::METHOD_COROT_CONSISTENT;
+    // Any -corotTangent value without -geom corot is refused.
+    if (corotTangentGiven && geomMethodID != SolidTransformation::METHOD_COROT) {
+        opserr << "WARNING BezierTet10 " << tag
+               << ": -corotTangent requires -geom corot\n";
+        return 0;
     }
+    if (corotConsistent)
+        geomMethodID = SolidTransformation::METHOD_COROT_CONSISTENT;
 
     // ─── Create element ───────────────────────────────────────
     Element *theEle = new BezierTet10(tag,

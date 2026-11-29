@@ -22,14 +22,24 @@ status: "open"
   remainder of the v2.0 gap after the polar Hessian and the material-frame pair are
   removed equals Γᵀ W Γ to 3e-16, and it is the largest single piece on most states
   (H8 rotated 3 %: 1.3e-2 of a 1.4e-2 gap; plastic 15 %: 6.2e-2 of 6.3e-2).
-- **#1186:** the leg-G model of the deck (8 u-p H8, undrained state, x/y fixed) gives the
-  Newton error-map spectral radius ρ(I − A_T⁻¹ A_J):
-  - v2.0 at q/E = 0.05 / 0.1 / 0.2 / 0.25, Newmark(0.6, 0.6): 0.17 / 0.44 / 1.97 / 6.5
-    (the issue: converges at 0.05 and 0.1, residual grows ×1.66 at 0.2);
+- **#1186, the model:** the leg-G model of the deck (8 u-p H8, undrained state, x/y fixed)
+  gives the Newton error-map spectral radius ρ(I − A_T⁻¹ A_J):
+  - v2.0 at q/E = 0.05 / 0.1 / 0.2 / 0.25, Newmark(0.6, 0.6): 0.17 / 0.44 / 1.97 / 6.5;
   - v2.0 + Γᵀ W Γ alone: ≤ 0.001; the full consistent tangent: 1e-15;
   - the consistent u-p coupling G(Q) alone changes nothing (R ≈ I in an oedometer).
-  The deck run (`tests/_testbed/corot_consistent_newton.py --probe1186`) is the
-  binary measurement; until it is run, the model is the evidence.
+- **#1186, the binary** (MSVC build d63dab7b1, 2026-11-29; the review's probe and
+  `tests/_testbed/corot_consistent_newton.py --probe1186 --probe-iters 100`, Newmark(0.6, 0.6),
+  q/E = 0.2, step 2 forced to tol 1e-30):
+  - default: the residual GROWS ×1.506 per iteration in the steady phase, from 1e-11 to 6e2
+    over about 75 iterations, then saturates (×1.46 endpoint to endpoint, iteration 6 → 92);
+  - `-corotTangent consistent`: no growth, ×1.006 over 100 iterations, the residual stays in
+    3.5e-12 … 1.5e-11 (an earlier ×1.088 over 30 iterations was window noise).
+  - The model's ρ = 1.97, the binary's 1.506 and the issue's 1.66 (on a different build and
+    run) disagree by about 30 %. The gap is unexplained: the model uses one undrained
+    linearization state, x/y-fixed nodes, and stabilization off.
 - **Fix:** `-corotTangent consistent` (WP-269) on the element. A cheaper analytic fix
   (v2.0 + Γᵀ W Γ, ~no extra cost) is not shipped: it would change the default path.
+  Under the battery Newmark(0.6, 0.3025) the flag removes the expanding mode (the column
+  runs its 40 steps) but Newton stays linear at 1 − β/γ ≈ 0.49: that is the separate c2
+  mismatch (#1180, quirk WP-266-newmark-c2-vs-incremental-p-row).
 - **Grep:** `G1 + G1ᵀ` / `G2` in `SRC/element/solidTransformation/SolidTransformationCorot.*`.
