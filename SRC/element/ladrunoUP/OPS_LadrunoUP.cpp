@@ -42,6 +42,7 @@
 //       <-stab auto <$alpha0> | off | $alpha>   ;# equal-order default: auto (a0=0.25)
 //       <-dynSeepage on|off>                 ;# default OFF (P4 B5 adjudication)
 //       <-geom linear|corot|hypo>            ;# lanes are NARROWER than the token list — see below
+//       <-corotTangent v2|consistent>        ;# -geom corot only (WP-269; default v2)
 //
 // -b / -body UNIT CONVENTION (the silent factor-of-rho trap, ADR 78 §5): this
 // element's body values are ACCELERATIONS — multiplied by the material's
@@ -230,6 +231,7 @@ void *OPS_LadrunoUP()
   double stabValue = 0.25; // auto: alpha0; manual: alpha
   bool stabGiven = false;
   int geomMethodID = SolidTransformation::METHOD_LINEAR;   // ADR 78 -geom axis
+  bool corotConsistent = false;   // Ladruno (WP-269): -corotTangent consistent
   bool kozenyCarman = false;   // ADR 79 P2: opt-in k(J) evolution (hypo only)
   bool dynSeepage = false;  // P4 B5 adjudication: default OFF. The u-p
                             // dynamic-seepage drive (b - u_ddot) diverges under
@@ -528,6 +530,20 @@ void *OPS_LadrunoUP()
         return 0;
       }
 
+    } else if (strcmp(opt, "-corotTangent") == 0) {
+      // Ladruno (WP-269): which corot tangent ships. v2 (default) = the v2.0
+      // dominant-term tangent with the −R̄Q coupling; consistent = the full
+      // d f/d u by Dual<3n> and the exact coupling G(Q).
+      char ct[32];
+      upGetTok(ct, sizeof(ct));
+      if (strcmp(ct, "consistent") == 0)  corotConsistent = true;
+      else if (strcmp(ct, "v2") == 0)     corotConsistent = false;
+      else {
+        opserr << "ERROR LadrunoUP " << tag << " -- bad -corotTangent '" << ct
+               << "' (want v2|consistent)\n";
+        return 0;
+      }
+
     } else if (strcmp(opt, "-kozenyCarman") == 0 || strcmp(opt, "-kc") == 0) {
       // ADR 79 P2: opt-in Kozeny–Carman k(J) permeability evolution — a
       // constitutive CHOICE (unlike the kinematic n(J), always on under hypo).
@@ -651,6 +667,17 @@ void *OPS_LadrunoUP()
     opserr << "ERROR LadrunoUP " << tag << " -- -kozenyCarman needs -geom hypo "
               "(k(J) evolution requires the hypo path's per-GP J; ADR 79 P2)\n";
     return 0;
+  }
+
+  // Ladruno (WP-269): -corotTangent consistent promotes corot to
+  // METHOD_COROT_CONSISTENT (same kinematics/residual; consistent tangent).
+  if (corotConsistent) {
+    if (geomMethodID != SolidTransformation::METHOD_COROT) {
+      opserr << "ERROR LadrunoUP " << tag << " -- -corotTangent consistent "
+                "requires -geom corot\n";
+      return 0;
+    }
+    geomMethodID = SolidTransformation::METHOD_COROT_CONSISTENT;
   }
 
   // ---- build (pinned WP1.A ctor + the ADR-78/79 geom trailing args) ----------

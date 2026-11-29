@@ -104,6 +104,15 @@ class SolidTransformation
   static const int METHOD_COROT  = 1;
   static const int METHOD_FINITE = 2;
   static const int METHOD_HYPO   = 3;   // Ladruno (ADR 79): rate-form UL marker
+  // Ladruno (WP-269): corot with the OPT-IN full consistent tangent
+  // (-corotTangent consistent). Same kinematics, force and frame as
+  // METHOD_COROT; only globalizeStiff differs. A separate id so the option
+  // survives the element's method-id-only serialization.
+  static const int METHOD_COROT_CONSISTENT = 4;
+
+  // true for either corot id: every "is this corot?" test goes through this
+  static bool isCorot(int methodID)
+  { return methodID == METHOD_COROT || methodID == METHOD_COROT_CONSISTENT; }
 
   SolidTransformation() {}
   virtual ~SolidTransformation() {}

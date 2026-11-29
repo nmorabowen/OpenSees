@@ -66,3 +66,15 @@ status: "open"
     and `Domain::dT` is non-zero in statics (`Domain.cpp:2099`), so `dt > 0` alone does not mean
     "transient".
   - Tracked in issue #1180.
+
+#### Follow-up (WP-269)
+
+- **The #1186 mechanism, from a model:** the corot "unstable Newton mode" is the v2.0 tangent's
+  dropped rotational lever Γᵀ W Γ (W = the element's total-stress virial), which scales with the
+  pore pressure, not the strain. Quirk `WP-269-corot-v2-drops-rotational-lever`.
+  - The leg-G model in `tests/ladruno_corot_dual_check.cpp` (the deck's column, undrained state)
+    gives ρ(I − A_T⁻¹ A_J) = 1.97 at q/E = 0.2 under Newmark(0.6, 0.6) and 1.78 under the
+    battery; 0.17 / 0.44 at q/E = 0.05 / 0.1. The issue saw ×1.66 / ×1.52, convergence at 0.05, 0.1.
+  - With `-corotTangent consistent` the model gives 1e-15 (matched) and 0.485 = 1 − β/γ (battery):
+    the c2 mismatch of this quirk is then all that is left.
+  - Binary confirmation: `tests/_testbed/corot_consistent_newton.py --probe1186` (WP-269 deck).
