@@ -16,7 +16,7 @@
 //
 // Both extrapolate the damage only:  D~ = D_n + dD_n  (LadrunoJ2.cpp:366,
 // LadrunoUniaxialJ2Kernel.h "dScale = C.D + CdD"), with dD_n the committed
-// IMPLICIT increment (LadrunoJ2.cpp:463, LadrunoUniaxialJ2.cpp:304). Neither reads
+// IMPLICIT increment (LadrunoJ2.cpp:463, LadrunoUniaxialJ2.cpp:308). Neither reads
 // LadrunoImplexClock: the step ratio is 1 by construction (the STEP clock). The
 // history threading below repeats those commit lines exactly.
 //
@@ -33,10 +33,13 @@
 //          the same number: by the WP-262 oracle the implicit tangent IS the
 //          derivative of the implicit map, so it is not printed twice.)
 //   CLOCK  MUTANT 2 "unlatched clock": D~ = D_n + f(eps) dD_n with a strain clock
-//          f = |eps - eps_n| / |eps_n - eps_{n-1}| read live at the trial (the
-//          value of f is 1 on these uniform paths, so the mutant has the SAME
-//          stress; only its derivative differs). Must be flagged wherever
-//          dD_n > 0.
+//          f = |eps - eps_n| / |eps_n - eps_{n-1}| read live at the trial. Must be
+//          flagged wherever dD_n > 0.
+//   DVL, DVC  max |sigma_mutant - sigma_implex| / max|sigma| of mutants 1 and 2,
+//          and F the clock's value: the mutants do NOT keep the stress value
+//          (live damage moves it by up to ~0.2; f != 1 off the uniform-increment
+//          steps), so a value check could also see them. The gate is the
+//          derivative leg; these columns are reported, not asserted.
 //   BITS   1 if the Dual IMPL-EX run's value part equals the double run bit for bit
 //   DOUT   1 if the damage the IMPL-EX call returns for commit equals the
 //          fully-implicit call's, bit for bit (IMPL-EX must commit a true
@@ -151,12 +154,20 @@ static void run(const char* name, const Params& p, const double* path, int nstep
     for (int i = 0; i < 6; i++) bits = bits && sameBits(sD[i].v, sig[i]) && sameBits(epsPD[i].v, epsP[i]);
     const bool dout = sameBits(D, DI);
 
-    printf("STEP %d TAN %.3e FD %.3e LIVED %.3e CLOCK %.3e BITS %d DOUT %d GROW %d "
-           "EXTRAP %.6e DAMAGE %.6e\n",
-           s, eTan/scale, eFD/scale, eLive/scale, eClock/scale, bits ? 1 : 0,
-           dout ? 1 : 0, (D > D_n) ? 1 : 0, clampD(Dtil, p.dmg.Dc) - D_n, D);
+    double sscale = 0.0, dvL = 0.0, dvC = 0.0;
+    for (int i = 0; i < 6; i++) {
+      sscale = std::fmax(sscale, std::fabs(sig[i]));
+      dvL = std::fmax(dvL, std::fabs(sL[i].v - sig[i]));
+      dvC = std::fmax(dvC, std::fabs(sC[i].v - sig[i]));
+    }
 
-    // ---- commit (LadrunoJ2::commitState, LadrunoJ2.cpp:459-466) ----
+    printf("STEP %d TAN %.3e FD %.3e LIVED %.3e CLOCK %.3e BITS %d DOUT %d GROW %d "
+           "EXTRAP %.6e DAMAGE %.6e DVL %.3e DVC %.3e F %.6f\n",
+           s, eTan/scale, eFD/scale, eLive/scale, eClock/scale, bits ? 1 : 0,
+           dout ? 1 : 0, (D > D_n) ? 1 : 0, clampD(Dtil, p.dmg.Dc) - D_n, D,
+           dvL/sscale, dvC/sscale, value(f));
+
+    // ---- commit (LadrunoJ2::commitState, LadrunoJ2.cpp:458-466) ----
     double dn = 0.0;
     for (int i = 0; i < 6; i++) { const double w = (i < 3) ? 1.0 : 2.0; dn += (w*(eps[i]-eps_n[i]))*(w*(eps[i]-eps_n[i])); }
     deps_n = sqrt(dn);
@@ -233,11 +244,12 @@ static void run(const char* name, const Pd& pi, const double* path, int nstep)
     const double Dtil = clampD(C.D + CdD, pi.dmgDc);
 
     printf("STEP %d TAN %.3e FD %.3e LIVED %.3e CLOCK %.3e BITS %d DOUT %d GROW %d "
-           "EXTRAP %.6e DAMAGE %.6e\n",
+           "EXTRAP %.6e DAMAGE %.6e DVL %.3e DVC %.3e F %.6f\n",
            s, eTan/scale, eFD/scale, eLive/scale, eClock/scale, bits ? 1 : 0,
-           dout ? 1 : 0, (Tr.D > C.D) ? 1 : 0, Dtil - C.D, Tr.D);
+           dout ? 1 : 0, (Tr.D > C.D) ? 1 : 0, Dtil - C.D, Tr.D,
+           std::fabs(sL.v - sig)/std::fabs(sig), std::fabs(sC.v - sig)/std::fabs(sig), value(f));
 
-    // ---- commit (LadrunoUniaxialJ2::commitState, LadrunoUniaxialJ2.cpp:296-306) ----
+    // ---- commit (LadrunoUniaxialJ2::commitState, LadrunoUniaxialJ2.cpp:302-310) ----
     deps_n = fabs(eps - eps_n);
     eps_n = eps;
     CdD = Tr.D - C.D;

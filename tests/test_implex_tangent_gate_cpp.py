@@ -11,24 +11,32 @@ Compiles tests/ladruno_implex_tangent_gate_check.cpp (OpenSees-free: it includes
 only LadrunoJ2Kernel.h and LadrunoUniaxialJ2Kernel.h) with g++ and runs, on four
 damage paths (two per material, each with an unload/reload or a reversal), the
 production double map with -implex history threading exactly as the classes
-commit it (D~ = D_n + dD_n; LadrunoJ2.cpp:366/463, LadrunoUniaxialJ2.cpp:304)
-against the same map in ladruno_dual::Dual seeded on the strain.
+commit it (D~ = D_n + dD_n; LadrunoJ2.cpp:366/463, LadrunoUniaxialJ2.cpp:308)
+against the same map in ladruno_dual::Dual seeded on the strain. The check
+re-implements that rule and threading; its binary twin is the "implex" leg of
+tests/test_continuum_tangent_gate.py (LadrunoBrick std on LadrunoJ2 -damage
+lemaitre ... -implex, the class itself extrapolating: 1.1e-10 against the FD).
 
 Asserts at every step:
   * TAN  shipped IMPL-EX tangent == dual derivative of the IMPL-EX map
-         (<= 1e-12 relative; measured <= 1.7e-13);
+         (<= 1e-12 relative; measured <= 1.7e-13 with MinGW g++ on Windows -- a
+         tight margin on one toolchain: re-read it on the Zone-A Linux run);
   * BITS the Dual run's value part equals the double run bit for bit;
   * DOUT the damage IMPL-EX returns for commit equals the fully implicit one bit
          for bit (IMPL-EX commits a true backward-Euler history);
 and the two planted mutants (break-the-gate legs), each a "live d/d(eps)" in the
-extrapolated map whose stress VALUE is unchanged:
+extrapolated map:
   * LIVED the map degraded by the implicit damage D(eps): flagged on every step
-          where the damage grows (measured min 1.3e-5 relative);
+          where the damage grows (measured min 1.3e-5 relative). It also moves the
+          stress (by 9e-6 to 0.20 relative on the damaging steps);
   * CLOCK an unlatched strain clock D~ = D_n + f(eps) dD_n: flagged on every step
-          where the extrapolation is active (measured min 2.3e-6 relative).
-The FD column is reported only: at the reload step that returns exactly to the
-previous maximum it straddles the yield kink and misses by 1.3e-1, which is why
-an FD cannot be this gate. Skipped if no C++ compiler is available.
+          where the extrapolation is active (measured min 2.3e-6 relative). f = 1
+          on the uniform-increment J2 paths (same stress there); on the uniaxial
+          paths f != 1 on 8 of 20 steps, moving the stress by up to 3.9e-2.
+The value shifts are printed (DVL, DVC, F), not asserted: the gate is the
+derivative leg. The FD column is reported only: at the reload step that returns
+exactly to the previous maximum it straddles the yield kink and misses by 1.3e-1,
+which is why an FD cannot be this gate. Skipped if no C++ compiler is available.
 """
 import os
 import shutil
@@ -126,7 +134,7 @@ def test_gate_flags_a_live_damage(gate_run):
 
 
 def test_gate_flags_an_unlatched_clock(gate_run):
-    """Break-the-gate leg 2: a strain clock read live at the trial, same stress value."""
+    """Break-the-gate leg 2: a strain clock read live at the trial."""
     for name, rows in gate_run.items():
         active = [r for r in rows if r["extrap"] > 0.0]
         worst = min(r["clock"] for r in active)

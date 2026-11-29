@@ -73,18 +73,25 @@
 //          stiffness eigenvalues leave (0, 2) -- every structural model -- and
 //          a `Linear` step lands at u = F. Implicit dynamics survives only where
 //          a0*M dominates the effective tangent; explicit integrators never
-//          read K. So IDENT kills much of a static suite by divergence, which
-//          is coverage of "a tangent exists", not of "the tangent is right".
-//          The tests that pin the tangent itself compare K with a finite
-//          difference of the force at a nonlinear state (tests/
-//          test_*tangent_gate*.py); mutation_gate.py adds them to each
-//          family's IDENT suite.
-//          IDENT is NOT a pure tangent mutation where a residual is built from
-//          a tangent: Rayleigh betaK / betaK0 damping forces, the CFL critical
-//          step (CriticalTimeStep reads getInitialStiff), shell drilling
-//          stiffness taken from the section's initial tangent (ShellMITC4,
-//          ASDShellQ4) and ASDShellQ4's EAS residual all move with it. Read a
-//          kill on such a path as a residual change, not as tangent coverage.
+//          read K. Measured (WP-265 review, 2026-11-29), the IDENT kills are
+//          mostly the wrong response of a K = I solve (CONTINUUM 36 %, CPML
+//          79 %, SHELLMOD 43 %, mostly `Linear`), K read at an ELASTIC state
+//          (25 / 19 / 50 %) and non-convergence (35 / 2 / 0 %). All of that is
+//          coverage of "a tangent exists", not of "the tangent is right": a
+//          subtly wrong tangent at a nonlinear state (symmetrized, a dropped
+//          history or damage term) is caught only by the K-vs-FD gates at a
+//          nonlinear state (tests/test_*tangent_gate*.py, 5 / 0 / 7 % of the
+//          kills), which mutation_gate.py adds to each IDENT suite and
+//          requires to die (must_kill).
+//          IDENT is NOT a pure tangent mutation wherever something else is
+//          built from a tangent: Rayleigh damping (betaK, betaK0 and betaKc
+//          terms of the damping matrix and forces), CPML's damping matrix Cmat_
+//          (replaced too), shell drilling stiffness taken from the section's
+//          initial tangent (ShellMITC4, ASDShellQ4) and ASDShellQ4's EAS
+//          residual. CriticalTimeStep reads getTangentStiff or getInitialStiff
+//          (by useTangent) and so changes the TIME STEP, not a residual. Read a
+//          kill on such a path as a residual or step change, not as tangent
+//          coverage.
 //
 // USAGE (one line per accessor; FAMILY is a bare token, e.g. CONTINUUM)
 //   const Vector &Foo::getResistingForce(void) {
