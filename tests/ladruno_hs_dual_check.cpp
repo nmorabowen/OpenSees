@@ -1,0 +1,1020 @@
+// WP-268: dual-number IFT oracle for the LadrunoHS stage-1 tangent.
+//
+// Compile (the pytest wrapper tests/test_ladruno_hs_dual_cpp.py does this):
+//   g++ -O2 -std=c++17 -ffp-contract=off -I SRC/material/nD tests/ladruno_hs_dual_check.cpp
+//
+// LadrunoHSKernel.h builds the consistent tangent from hand-coded IFT sensitivity
+// matrices sens[2][4] = d(p, q)/d(p_tr, q_tr, x, Ge), one per regime, and the corner
+// regimes (shear+cap, failure+cap) build theirs by a central difference. This check
+// differentiates the converged regime residuals (eval_regime*_residuals, templated in
+// WP-268) with dual numbers and compares, per scenario:
+//
+//   SENS  the hand / FD sens with the dual IFT sens  -J_y^{-1} J_z  (Dual<6>: the two
+//         local unknowns + (p_tr, q_tr, x, Ge)); "resid" is the residual at the
+//         solver's y, which ties the templated residual to the equations the solver ran;
+//   FULL  the shipped 6x6 C_alg with a Dual<8> chain that owns everything but the
+//         residual: trial stress from the strain, invariants, Lode factors (a templated
+//         transcription with a test-local dual asin/acos), the IFT and the radial
+//         reconstruction. Also C_alg with -cornerSens dual (HSParams::corner_sens);
+//   LODE  the hand dTheta/dx, dk3/dx, dTheta_sig/dx, dk1/dx with the dual Lode factors;
+//   GSEC  HSsmall dG_sec/deps (hand) with a dual invariant form (no eigen-solver);
+//   IMPLEX the IMPL-EX tangent (implex_predictor_3d_comp, the code LadrunoHS runs) with
+//         the dual derivative of the extrapolated map; also the pre-WP-268 tangent C_iso;
+//   MUT   break-the-gate mutants that must miss;
+//   BITID bit-identity legs (verbatim transcriptions of moved / restructured code).
+//
+// Every metric is max|A - B| / max|B| (B the dual); sens entries are first scaled to
+// (MPa of p, q) per relative change of (p_tr, q_tr, x, Ge).
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "LadrunoHSKernel.h"
+
+using namespace LadrunoHSKernel;
+
+// ---- test-local dual primitives (LadrunoDual.h has no asin / acos) -------------
+namespace ladruno_dual {
+template <int N, class S>
+inline Dual<N, S> asin(const Dual<N, S>& a) {
+  using ::asin; using ::sqrt;
+  Dual<N, S> r(asin(a.v));
+  const S k = S(1.0) / sqrt(S(1.0) - a.v * a.v);
+  for (int i = 0; i < N; i++) r.d[i] = a.d[i] * k;
+  return r;
+}
+template <int N, class S>
+inline Dual<N, S> acos(const Dual<N, S>& a) {
+  using ::acos; using ::sqrt;
+  Dual<N, S> r(acos(a.v));
+  const S k = -S(1.0) / sqrt(S(1.0) - a.v * a.v);
+  for (int i = 0; i < N; i++) r.d[i] = a.d[i] * k;
+  return r;
+}
+}  // namespace ladruno_dual
+
+using ladruno_dual::Dual;
+using ladruno_dual::value;
+typedef Dual<6> D6;
+typedef Dual<8> D8;
+
+static const double I6[6] = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
+
+// ---- templated transcriptions (value parts verbatim from the kernel) ------------
+// Lode factors (lode_theta_and_deriv + lode_factors_and_derivs + k1_and_deriv), values only.
+template <class T>
+static void lode_T(const HSParams& p, const T& x_in, T& Theta, T& k3, T& Theta_sig, T& k1) {
+  T x = hs_max(-1.0, hs_min(1.0, x_in));
+  if (p.lode_shape == LODE_MN) {
+    T u    = -p.gamma_mn * x;
+    T phi3 = acos(u) / 3.0;
+    Theta  = cos(phi3) / p.c0_mn;
+  } else {
+    T u        = p.gamma_mc * x;
+    T th_bar   = asin(u) / 3.0;
+    T s_norm   = sin(th_bar) / sin(p.th_max_mc);
+    T c_ratio  = cos(th_bar) / cos(p.th_max_mc);
+    double d   = p.delta_lode;
+    Theta      = 0.5 * ((d + 1.0) * c_ratio - (d - 1.0) * s_norm);
+  }
+  T u       = p.gamma_mc * x;
+  T th_bar  = asin(u) / 3.0;
+  T s_norm  = sin(th_bar) / sin(p.th_max_mc);
+  T c_ratio = cos(th_bar) / cos(p.th_max_mc);
+  k3        = 0.5 * (c_ratio - (1.0 / 3.0) * s_norm);
+  double alpha_phi = 3.0 * (1.0 - p.sin_phi) / (3.0 - p.sin_phi);
+  Theta_sig = (Theta - p.M_c * k3) / alpha_phi;
+  k1        = 0.5 * (c_ratio + (1.0 / 3.0) * s_norm);
+}
+
+// invariants_and_lode_grad, values only (q > 1e-12 branch).
+template <class T>
+static void invariants_T(const T sig[6], T& p_mean, T& q, T& x) {
+  p_mean = (sig[0] + sig[1] + sig[2]) / 3.0;
+  T s0 = sig[0] - p_mean, s1 = sig[1] - p_mean, s2 = sig[2] - p_mean;
+  T s3 = sig[3], s4 = sig[4], s5 = sig[5];
+  T J2 = 0.5 * (s0 * s0 + s1 * s1 + s2 * s2) + s3 * s3 + s4 * s4 + s5 * s5;
+  q    = sqrt(hs_max(0.0, 3.0 * J2));
+  T J3 = s0 * (s1 * s2 - s4 * s4) - s3 * (s3 * s2 - s4 * s5) + s5 * (s3 * s4 - s1 * s5);
+  T q3 = q * q * q;
+  x    = hs_max(-1.0, hs_min(1.0, 13.5 * J3 / q3));
+}
+
+// HSsmall G_sec, invariant form of hssmall_predictor's NO-reversal, NO-Masing-split
+// branch: with every weight w_a = 1, H_new = H_hist + de_dev exactly, so gam1 needs no
+// eigenvectors (the kernel rotates there; at a repeated root a dual through the Jacobi
+// rotations is meaningless, WP-264 lesson).
+template <class T>
+static T gsec_T(const HSParams& p, const HSState& st_n, const T eps[6], double s_n) {
+  double Gur = p.Gur_ref * s_n, G0 = p.G0_ref * s_n;
+  T ev = eps[0] + eps[1] + eps[2];
+  T e[3][3];
+  e[0][0] = eps[0] - ev / 3.0; e[1][1] = eps[1] - ev / 3.0; e[2][2] = eps[2] - ev / 3.0;
+  e[0][1] = e[1][0] = 0.5 * eps[3];
+  e[1][2] = e[2][1] = 0.5 * eps[4];
+  e[0][2] = e[2][0] = 0.5 * eps[5];
+  T s1 = T(0.0);
+  double s0 = 0.0;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      T h1 = st_n.H_hist[i][j] + (e[i][j] - st_n.e_dev[i][j]);
+      s1 += h1 * h1;
+      s0 += st_n.H_hist[i][j] * st_n.H_hist[i][j];
+    }
+  T gam1 = sqrt(hs_max(0.0, 2.0 * s1));
+  double gam0 = std::sqrt(std::max(0.0, 2.0 * s0));
+  T dgam = gam1 - gam0;
+  double m_fac = st_n.is_virgin ? 1.0 : 2.0;
+  double c_h = 0.385 / (m_fac * std::max(1.0e-12, p.gamma_07));
+  auto phi = [&](const T& g, T& gt) -> T {   // phi_hssmall_integral
+    double gam_cut = (std::sqrt(G0 / Gur) - 1.0) / c_h;
+    if (g <= gam_cut) {
+      T op = 1.0 + c_h * g;
+      gt   = G0 / (op * op);
+      return G0 * g / op;
+    }
+    double op_c = 1.0 + c_h * gam_cut;
+    gt = T(Gur);
+    return G0 * gam_cut / op_c + Gur * (g - gam_cut);
+  };
+  T gt1, gt0;
+  T phi1 = phi(gam1, gt1);
+  T phi0 = phi(T(gam0), gt0);
+  if (fabs(dgam) > 1.0e-12 && gam1 > 1.0e-14) return hs_max(Gur, hs_min(G0, (phi1 - phi0) / dgam));
+  return hs_max(Gur, hs_min(G0, gt0));
+}
+
+// ---- trial state exactly as return_map_3d_comp builds it --------------------------
+struct Trial {
+  double s_n, Ge, Ke, C_e[6][6], dGe[6], sig_tr[6];
+  double p_tr, q_tr, x, Theta, dTheta_dx, k3, dk3_dx, Ths, dThs_dx, k1, dk1_dx;
+  double dq_dsig[6], dTh_dsig[6], dx_dsig[6];
+};
+
+static void make_trial(const HSParams& p, const HSState& st_n, const double eps[6], Trial& t) {
+  double deps[6];
+  for (int i = 0; i < 6; ++i) deps[i] = eps[i] - st_n.eps[i];
+  double deps_v = deps[0] + deps[1] + deps[2];
+  double norm_sig_n = 0.0;
+  for (int i = 0; i < 6; ++i) norm_sig_n += st_n.sig[i] * st_n.sig[i];
+  t.s_n = 1.0;
+  double ds_dp = 0.0, ds_dq = 0.0;
+  if (norm_sig_n > 1.0e-24) {
+    double p_n, q_n, x_n, Th_n, dTh_dx_n, k3_n, dk3_dx_n, Th_sig_n, dTh_sig_dx_n, dq[6], dTh[6];
+    invariants_and_lode_grad(p, st_n.sig, p_n, q_n, x_n, Th_n, dq, dTh);
+    lode_factors_and_derivs(p, x_n, Th_n, dTh_dx_n, k3_n, dk3_dx_n, Th_sig_n, dTh_sig_dx_n);
+    stiffness_scale_and_derivs(p, p_n, q_n, t.s_n, ds_dp, ds_dq, k3_n);
+  } else {
+    stiffness_scale_and_derivs(p, 0.0, 0.0, t.s_n, ds_dp, ds_dq);
+  }
+  HSState tmp = st_n;
+  double ghm = 0.0;
+  t.Ge = p.Gur_ref * t.s_n;
+  hssmall_predictor(p, st_n, eps, t.s_n, t.Ge, tmp.e_dev, tmp.H_hist, tmp.is_virgin, t.C_e, t.dGe, &ghm);
+  t.Ke = (p.Kur_ref / p.Gur_ref) * t.Ge;
+  double dd[6] = {deps[0] - deps_v / 3.0, deps[1] - deps_v / 3.0, deps[2] - deps_v / 3.0,
+                  0.5 * deps[3], 0.5 * deps[4], 0.5 * deps[5]};
+  for (int i = 0; i < 6; ++i) t.sig_tr[i] = st_n.sig[i] + t.Ke * deps_v * I6[i] + 2.0 * t.Ge * dd[i];
+  invariants_and_lode_grad(p, t.sig_tr, t.p_tr, t.q_tr, t.x, t.Theta, t.dq_dsig, t.dTh_dsig, t.dx_dsig);
+  lode_factors_and_derivs(p, t.x, t.Theta, t.dTheta_dx, t.k3, t.dk3_dx, t.Ths, t.dThs_dx);
+  k1_and_deriv(p, t.x, t.k1, t.dk1_dx);
+}
+
+static double p_cut_of(const HSParams& p) { return std::max(p.p_min - p.a_apex, -p.sigma_t); }
+
+// tension-corner mode, by the solver's own logic (solve_tension_corner)
+static int tension_mode(const HSParams& p, const HSState& st_n, const Trial& t) {
+  double p_cut  = p_cut_of(p);
+  double alpha2 = p.alpha_cap * p.alpha_cap;
+  double p_hat  = std::max(p.p_min, p_cut + p.a_apex);
+  double q_fail = p.M_c * p_hat / t.Theta;
+  double pp_hat = st_n.p_p + p.a_apex;
+  double q_cap  = std::sqrt(std::max(0.0, alpha2 * (pp_hat * pp_hat - p_hat * p_hat)));
+  bool fail_binds = q_fail <= q_cap;
+  double q_lim  = std::min(q_fail, q_cap);
+  double q_hi   = std::min(t.q_tr, q_lim);
+  double R = 0.0;
+  eval_tension_residual<double>(p, p_cut, q_hi, t.q_tr, t.k3, t.Ths, t.k1, t.Ge, st_n.gamma_p, st_n.void_ratio, R);
+  if (R <= 0.0) return (t.q_tr <= q_lim) ? 0 : (fail_binds ? 2 : 3);
+  return 1;
+}
+
+// the shipped solver for the regime return_map_3d_comp picked, called with its arguments
+static bool shipped_solve(const HSParams& p, const HSState& st_n, const Trial& t, int reg,
+                          double& p_sol, double& q_sol, double sens[2][4]) {
+  double dg = 0.0, pp = 0.0;
+  switch (reg) {
+    case REGIME_SHEAR:
+      return solve_regime1_shear(p, t.p_tr, t.q_tr, t.Theta, t.k3, t.dk3_dx, t.Ths, t.dThs_dx, t.k1, t.dk1_dx,
+                                 t.Ke, t.Ge, st_n.gamma_p, st_n.void_ratio, p_sol, q_sol, dg, sens);
+    case REGIME_FAILURE:
+      return solve_regime2_failure(p, t.p_tr, t.q_tr, t.Theta, t.dTheta_dx, t.k1, t.dk1_dx, t.Ke, t.Ge,
+                                   st_n.void_ratio, p_sol, q_sol, dg, sens);
+    case REGIME_CAP:
+      return solve_regime3_cap(p, t.p_tr, t.q_tr, t.Theta, t.dTheta_dx, t.Ke, t.Ge, st_n.p_p, p_sol, q_sol, pp, sens);
+    case REGIME_SHEAR_CAP:
+    case REGIME_FAILURE_CAP:
+      return solve_regime4_corner(p, t.p_tr, t.q_tr, t.Theta, t.dTheta_dx, t.k3, t.dk3_dx, t.Ths, t.dThs_dx,
+                                  t.k1, t.dk1_dx, t.Ke, t.Ge, st_n.gamma_p, st_n.p_p, st_n.void_ratio,
+                                  reg == REGIME_FAILURE_CAP, p_sol, q_sol, dg, pp, sens);
+    case REGIME_TENSION: {
+      p_sol = p_cut_of(p);
+      return solve_tension_corner(p, p_sol, t.p_tr, t.q_tr, t.Theta, t.dTheta_dx, t.k3, t.dk3_dx, t.Ths,
+                                  t.dThs_dx, t.k1, t.dk1_dx, t.Ke, t.Ge, st_n.gamma_p, st_n.p_p,
+                                  st_n.void_ratio, q_sol, dg, sens);
+    }
+  }
+  return false;
+}
+
+// the converged residual pair of a regime, on any dual. Tension: R0 = p - p_cut and R1 the
+// shear root (mode 1) or q minus its explicit value (mode 0: q_tr, 2: failure line, 3: cap).
+template <class D>
+static void regime_residuals(const HSParams& p, const HSState& st_n, int reg, int tmode,
+                             const D& pv, const D& qv, const D& ptr, const D& qtr, const D& Th,
+                             const D& k3, const D& Ths, const D& k1, const D& Ke, const D& Ge,
+                             D& R0, D& R1) {
+  D dg, dv, pp;
+  switch (reg) {
+    case REGIME_SHEAR:
+      eval_regime1_residuals<D>(p, pv, qv, ptr, qtr, k3, Ths, k1, Ke, Ge, st_n.gamma_p, st_n.void_ratio, R0, R1, dg);
+      break;
+    case REGIME_FAILURE:
+      eval_regime2_residuals<D>(p, pv, qv, ptr, qtr, Th, k1, Ke, Ge, st_n.void_ratio, R0, R1);
+      break;
+    case REGIME_CAP:
+      eval_regime3_residuals<D>(p, pv, qv, ptr, qtr, Ke, Ge, st_n.p_p, R0, R1, pp);
+      break;
+    case REGIME_SHEAR_CAP:
+    case REGIME_FAILURE_CAP:
+      eval_regime4_residuals<D>(p, pv, qv, ptr, qtr, Th, k3, Ths, k1, Ke, Ge, st_n.gamma_p, st_n.p_p,
+                                st_n.void_ratio, reg == REGIME_FAILURE_CAP, R0, R1, dg, dv, pp);
+      break;
+    case REGIME_TENSION: {
+      double p_cut = p_cut_of(p);
+      R0 = pv - p_cut;
+      if (tmode == 1) {
+        eval_tension_residual<D>(p, p_cut, qv, qtr, k3, Ths, k1, Ge, st_n.gamma_p, st_n.void_ratio, R1);
+      } else if (tmode == 0) {
+        R1 = qv - qtr;
+      } else if (tmode == 2) {
+        double p_hat = std::max(p.p_min, p_cut + p.a_apex);
+        R1 = qv - p.M_c * p_hat / Th;
+      } else {
+        R1 = qv - value(qv);
+      }
+      break;
+    }
+  }
+}
+
+// IFT: dy/dz = -J_y^{-1} J_z from the residual pair, directions 0,1 = y
+template <int N>
+static void ift(const Dual<N>& R0, const Dual<N>& R1, double dy[2][N - 2]) {
+  double a = R0.d[0], b = R0.d[1], c = R1.d[0], d = R1.d[1];
+  double det = a * d - b * c;
+  for (int k = 0; k < N - 2; ++k) {
+    dy[0][k] = -(d * R0.d[2 + k] - b * R1.d[2 + k]) / det;
+    dy[1][k] = -(-c * R0.d[2 + k] + a * R1.d[2 + k]) / det;
+  }
+}
+
+// dual sens (Dual<6>: y0, y1, p_tr, q_tr, x, Ge) and the residual value at the solver's y
+static void dual_sens(const HSParams& p, const HSState& st_n, const Trial& t, int reg, int tmode,
+                      double p_sol, double q_sol, double sens[2][4], double& resid) {
+  D6 pv = D6::variable(p_sol, 0), qv = D6::variable(q_sol, 1);
+  D6 ptr = D6::variable(t.p_tr, 2), qtr = D6::variable(t.q_tr, 3);
+  D6 Th(t.Theta), k3(t.k3), Ths(t.Ths), k1(t.k1);
+  Th.d[4] = t.dTheta_dx; k3.d[4] = t.dk3_dx; Ths.d[4] = t.dThs_dx; k1.d[4] = t.dk1_dx;
+  D6 Ge = D6::variable(t.Ge, 5), Ke(t.Ke);
+  Ke.d[5] = p.Kur_ref / p.Gur_ref;
+  D6 R0, R1;
+  regime_residuals<D6>(p, st_n, reg, tmode, pv, qv, ptr, qtr, Th, k3, Ths, k1, Ke, Ge, R0, R1);
+  ift<6>(R0, R1, sens);
+  double sc = std::max(p.p_hat_ref, std::fabs(t.p_tr) + p.a_apex);
+  // residual scale: R in stress units (p, q rows), stress^2 (cap rows) or strain (shear rows)
+  double s0 = (reg == REGIME_SHEAR || reg == REGIME_FAILURE || reg == REGIME_TENSION) ? sc : 1.0;
+  double s1 = (reg == REGIME_CAP || reg == REGIME_SHEAR_CAP || reg == REGIME_FAILURE_CAP) ? sc * sc
+              : (reg == REGIME_SHEAR ? 1.0 : sc);
+  if (reg == REGIME_FAILURE_CAP) s0 = sc;
+  if (reg == REGIME_SHEAR_CAP) s0 = 1.0;
+  resid = std::max(std::fabs(value(R0)) / s0, std::fabs(value(R1)) / s1);
+}
+
+// full consistent tangent by Dual<8>: y0, y1, then the six strains
+static void dual_full(const HSParams& p, const HSState& st_n, const double eps[6], const Trial& t, int reg,
+                      int tmode, double p_sol, double q_sol, double Cd[6][6], double sig_d[6]) {
+  D8 E[6], dep[6];
+  for (int j = 0; j < 6; ++j) E[j] = D8::variable(eps[j], 2 + j);
+  D8 Ge(t.Ge);
+  for (int j = 0; j < 6; ++j) Ge.d[2 + j] = t.dGe[j];
+  D8 Ke = (p.Kur_ref / p.Gur_ref) * Ge;
+  for (int j = 0; j < 6; ++j) dep[j] = E[j] - st_n.eps[j];
+  D8 dv = dep[0] + dep[1] + dep[2];
+  D8 dd[6] = {dep[0] - dv / 3.0, dep[1] - dv / 3.0, dep[2] - dv / 3.0, 0.5 * dep[3], 0.5 * dep[4], 0.5 * dep[5]};
+  D8 str[6];
+  for (int i = 0; i < 6; ++i) str[i] = st_n.sig[i] + Ke * dv * I6[i] + 2.0 * Ge * dd[i];
+  D8 sig[6];
+  if (reg == REGIME_ELASTIC) {
+    for (int i = 0; i < 6; ++i) sig[i] = str[i];
+  } else {
+    D8 ptr, qtr, x, Th, k3, Ths, k1;
+    invariants_T(str, ptr, qtr, x);
+    lode_T(p, x, Th, k3, Ths, k1);
+    D8 pv = D8::variable(p_sol, 0), qv = D8::variable(q_sol, 1);
+    D8 R0, R1;
+    regime_residuals<D8>(p, st_n, reg, tmode, pv, qv, ptr, qtr, Th, k3, Ths, k1, Ke, Ge, R0, R1);
+    double dy[2][6];
+    ift<8>(R0, R1, dy);
+    D8 P(p_sol), Q(q_sol);
+    for (int j = 0; j < 6; ++j) { P.d[2 + j] = dy[0][j]; Q.d[2 + j] = dy[1][j]; }
+    for (int i = 0; i < 6; ++i) sig[i] = P * I6[i] + (Q / qtr) * (str[i] - ptr * I6[i]);
+  }
+  for (int i = 0; i < 6; ++i) {
+    sig_d[i] = value(sig[i]);
+    for (int j = 0; j < 6; ++j) Cd[i][j] = sig[i].d[2 + j];
+  }
+}
+
+// verbatim transcription of return_map_3d_comp's reconstruction (step 4)
+static void reconstruct(const Trial& t, double p_new, double q_new, const double sens[2][4], double C[6][6]) {
+  double s_tr[6];
+  for (int i = 0; i < 6; ++i) s_tr[i] = t.sig_tr[i] - t.p_tr * I6[i];
+  if (t.q_tr > 1.0e-12) {
+    double scale_q = q_new / t.q_tr;
+    double n_s[6];
+    for (int i = 0; i < 6; ++i) n_s[i] = s_tr[i] / t.q_tr;
+    double grad_p[6], grad_q[6];
+    for (int j = 0; j < 6; ++j) {
+      double dp_tr_j = I6[j] / 3.0;
+      grad_p[j] = sens[0][0] * dp_tr_j + sens[0][1] * t.dq_dsig[j] + sens[0][2] * t.dx_dsig[j];
+      grad_q[j] = sens[1][0] * dp_tr_j + sens[1][1] * t.dq_dsig[j] + sens[1][2] * t.dx_dsig[j];
+    }
+    double dsig_dsig_tr[6][6];
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) {
+        double i_dev_ij = ((i == j) ? 1.0 : 0.0) - (I6[i] * I6[j]) / 3.0;
+        dsig_dsig_tr[i][j] = I6[i] * grad_p[j] + n_s[i] * grad_q[j] + scale_q * (i_dev_ij - n_s[i] * t.dq_dsig[j]);
+      }
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) {
+        double sum = 0.0;
+        for (int k = 0; k < 6; ++k) sum += dsig_dsig_tr[i][k] * t.C_e[k][j];
+        C[i][j] = sum + sens[0][3] * I6[i] * t.dGe[j] + sens[1][3] * n_s[i] * t.dGe[j];
+      }
+  } else {
+    double scale_q = std::max(0.0, std::min(1.0, sens[1][1]));
+    (void)scale_q;
+    double grad_p[6];
+    for (int j = 0; j < 6; ++j) grad_p[j] = sens[0][0] * (I6[j] / 3.0);
+    double dsig_dsig_tr[6][6];
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) {
+        double i_dev_ij = ((i == j) ? 1.0 : 0.0) - (I6[i] * I6[j]) / 3.0;
+        dsig_dsig_tr[i][j] = I6[i] * grad_p[j] + scale_q * i_dev_ij;
+      }
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) {
+        double sum = 0.0;
+        for (int k = 0; k < 6; ++k) sum += dsig_dsig_tr[i][k] * t.C_e[k][j];
+        C[i][j] = sum + sens[0][3] * I6[i] * t.dGe[j];
+      }
+  }
+}
+
+// ---- metrics ------------------------------------------------------------------------
+static double rel66(const double A[6][6], const double B[6][6]) {
+  double num = 0.0, den = 0.0;
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) {
+      num = std::max(num, std::fabs(A[i][j] - B[i][j]));
+      den = std::max(den, std::fabs(B[i][j]));
+    }
+  return num / std::max(den, 1.0e-300);
+}
+static double asym66(const double A[6][6]) {
+  // Voigt with engineering shear: the tangent of a potential is symmetric as stored.
+  double num = 0.0, den = 0.0;
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) {
+      num = std::max(num, std::fabs(A[i][j] - A[j][i]));
+      den = std::max(den, std::fabs(A[i][j]));
+    }
+  return num / den;
+}
+static double rel_sens(const HSParams& p, const Trial& t, const double A[2][4], const double B[2][4]) {
+  // scale columns to a relative change of (p_tr, q_tr, x, Ge); rows are stresses
+  double ps = std::max(p.p_hat_ref, std::fabs(t.p_tr) + p.a_apex);
+  double zc[4] = {ps, ps, 1.0, t.Ge};
+  double num = 0.0, den = 0.0;
+  for (int r = 0; r < 2; ++r)
+    for (int c = 0; c < 4; ++c) {
+      num = std::max(num, std::fabs(A[r][c] - B[r][c]) * zc[c]);
+      den = std::max(den, std::fabs(B[r][c]) * zc[c]);
+    }
+  return num / std::max(den, 1.0e-300);
+}
+
+static const char* reg_name(int r) {
+  switch (r) {
+    case REGIME_ELASTIC: return "elastic";
+    case REGIME_SHEAR: return "shear";
+    case REGIME_FAILURE: return "failure";
+    case REGIME_CAP: return "cap";
+    case REGIME_SHEAR_CAP: return "shear_cap";
+    case REGIME_FAILURE_CAP: return "failure_cap";
+    case REGIME_TENSION: return "tension";
+    default: return "refused";
+  }
+}
+
+// ---- parameter sets and states (the existing kernel check's, plus variants) -----------
+static HSParams base_params(int lode) {
+  HSParams p;
+  p.E50_ref = 37000.0; p.Eoed_ref = 29600.0; p.Eur_ref = 90000.0; p.m = 0.50; p.c = 5.0;
+  p.phi_deg = 38.0; p.psi_deg = 10.0; p.K0nc = 0.38; p.lode_shape = lode;
+  p.finalize();
+  return p;
+}
+static HSParams hss_params(int lode) {
+  HSParams p = base_params(lode);
+  p.E50_ref = 30000.0; p.Eoed_ref = 30000.0; p.Eur_ref = 90000.0; p.m = 0.55; p.c = 0.0;
+  p.phi_deg = 38.0; p.psi_deg = 8.0; p.use_small_strain = true; p.G0_ref = 112500.0;
+  p.gamma_07 = 2.0e-4; p.alpha_cap = -1.0; p.beta_cap = -1.0; p.K0nc = 0.38;
+  p.finalize();
+  return p;
+}
+
+static const double SIG_OCR[6]  = {150.0, 95.0, 65.0, 12.0, -8.0, 5.0};
+static const double SIG_FAIL[6] = {415.0, 95.0, 90.0, 12.0, -8.0, 5.0};
+static const double SIG_ISO[6]  = {100.0, 100.0, 100.0, 0.0, 0.0, 0.0};
+static const double SIG_K0[6]   = {100.0, 38.0, 38.0, 0.0, 0.0, 0.0};
+
+static const double E_SH[6]  = {1.2e-3, -4.0e-4, -5.0e-4, 3.0e-4, -1.0e-4, 1.0e-4};
+static const double E_FL[6]  = {2.5e-2, -1.2e-2, -1.2e-2, 3.0e-3, -1.0e-3, 1.0e-3};
+static const double E_CP[6]  = {2.0e-3, 1.9e-3, 1.8e-3, 1.0e-4, -5.0e-5, 5.0e-5};
+static const double E_SC[6]  = {1.5e-3, 0.0, 0.0, 1.0e-4, -5.0e-5, 3.0e-5};
+static const double E_FC[6]  = {2.5e-2, -9.0e-3, -9.0e-3, 3.0e-3, -1.0e-3, 1.0e-3};
+static const double E_TC[6]  = {-1.3e-3, -1.0e-3, -1.1e-3, 2.0e-3, -5.0e-4, 4.0e-4};
+static const double E_ISO[6] = {2.0e-3, 2.0e-3, 2.0e-3, 0.0, 0.0, 0.0};
+
+struct Scenario {
+  std::string name;
+  HSParams p;
+  HSState st;      // committed state the probe starts from
+  double eps[6];   // probe strain
+  int expect;      // expected regime, or -2 = any plastic regime
+};
+
+static HSState init_state(const HSParams& p, const double sig[6], double ocr, double gamma_p = -1.0) {
+  HSState s;
+  initialize_state_from_stress(p, sig, s, ocr);
+  if (gamma_p >= 0.0) s.gamma_p = gamma_p;
+  return s;
+}
+static void scaled(const double a[6], double t, double out[6]) { for (int i = 0; i < 6; ++i) out[i] = t * a[i]; }
+static HSState commit(const HSParams& p, const HSState& st, const double eps[6]) {
+  HSState nx;
+  double C[6][6];
+  return_map_3d_comp(p, st, eps, nx, C);
+  return nx;
+}
+
+// ---- one probe: every leg ----------------------------------------------------------------
+static int n_fail = 0;
+static double worst_sens = 0.0, worst_full = 0.0, worst_full_dualopt = 0.0, worst_resid = 0.0;
+static double worst_fd_sens = 0.0, worst_fd_full = 0.0;
+
+static void probe(const Scenario& sc) {
+  HSState st_new;
+  double C_k[6][6];
+  int reg = return_map_3d_comp(sc.p, sc.st, sc.eps, st_new, C_k);
+  if (sc.expect != -2 && reg != sc.expect) {
+    std::printf("FAILREG %s got=%s want=%s\n", sc.name.c_str(), reg_name(reg), reg_name(sc.expect));
+    ++n_fail;
+    return;
+  }
+  if (sc.expect == -2 && (reg == REGIME_ELASTIC || reg == REGIME_REFUSED)) {
+    std::printf("FAILREG %s got=%s want=plastic\n", sc.name.c_str(), reg_name(reg));
+    ++n_fail;
+    return;
+  }
+  Trial t;
+  make_trial(sc.p, sc.st, sc.eps, t);
+  double p_cut = p_cut_of(sc.p);
+  bool apex = (reg == REGIME_TENSION) && (p_cut <= sc.p.p_min - sc.p.a_apex + 1.0e-12 * std::max(1.0, std::fabs(sc.p.p_min - sc.p.a_apex)));
+  if (apex) {
+    // exact tangent is 0 (sigma = p_cut I for every strain); the kernel ships 1e-3 C_e on
+    // purpose (a Newton-rate floor, never in the stress). Report the floor, do not gate it.
+    double Ce_s[6][6];
+    for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Ce_s[i][j] = 1.0e-3 * t.C_e[i][j];
+    std::printf("APEX %s floor_vs_1e-3Ce=%.3e (exact tangent 0)\n", sc.name.c_str(), rel66(C_k, Ce_s));
+    return;
+  }
+  int tmode = (reg == REGIME_TENSION) ? tension_mode(sc.p, sc.st, t) : -1;
+  double p_sol = t.p_tr, q_sol = t.q_tr;
+  double sens_h[2][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}};
+  if (reg != REGIME_ELASTIC) {
+    if (!shipped_solve(sc.p, sc.st, t, reg, p_sol, q_sol, sens_h)) {
+      std::printf("FAILSOLVE %s %s\n", sc.name.c_str(), reg_name(reg));
+      ++n_fail;
+      return;
+    }
+  }
+  // bit-identity of the reconstruction transcription with the kernel (shipped sens)
+  double C_rec[6][6];
+  reconstruct(t, p_sol, q_sol, sens_h, C_rec);
+  bool rec_bitid = (reg == REGIME_ELASTIC) || std::memcmp(C_rec, C_k, sizeof(C_rec)) == 0;
+  if (!rec_bitid) { std::printf("FAILRECON %s\n", sc.name.c_str()); ++n_fail; }
+
+  if (t.q_tr <= 1.0e-12) {
+    // q_tr = 0: the kernel's isotropic branch (WP-210); the dual chain cannot go through
+    // sqrt(0). Report the limit against the dual at a tiny q_tr in the caller.
+    std::printf("ISO %s %s (kernel isotropic branch)\n", sc.name.c_str(), reg_name(reg));
+    return;
+  }
+
+  double err_s = 0.0, resid = 0.0;
+  if (reg != REGIME_ELASTIC) {
+    double sens_d[2][4];
+    dual_sens(sc.p, sc.st, t, reg, tmode, p_sol, q_sol, sens_d, resid);
+    err_s = rel_sens(sc.p, t, sens_h, sens_d);
+    bool corner = (reg == REGIME_SHEAR_CAP || reg == REGIME_FAILURE_CAP);
+    double dvpc = 0.0;
+    if (corner) {
+      double r0, r1, g, pp;
+      eval_regime4_residuals<double>(sc.p, p_sol, q_sol, t.p_tr, t.q_tr, t.Theta, t.k3, t.Ths, t.k1, t.Ke, t.Ge,
+                                     sc.st.gamma_p, sc.st.p_p, sc.st.void_ratio, reg == REGIME_FAILURE_CAP,
+                                     r0, r1, g, dvpc, pp);
+    }
+    std::printf("SENS %s %s tmode=%d err=%.3e resid=%.3e src=%s deps_v_pc=%.3e\n", sc.name.c_str(), reg_name(reg),
+                tmode, err_s, resid, corner ? "fd" : "hand", dvpc);
+    if (corner) worst_fd_sens = std::max(worst_fd_sens, err_s);
+    else worst_sens = std::max(worst_sens, err_s);
+    worst_resid = std::max(worst_resid, resid);
+  }
+  double Cd[6][6], sig_d[6];
+  dual_full(sc.p, sc.st, sc.eps, t, reg, tmode, p_sol, q_sol, Cd, sig_d);
+  double err_f = rel66(C_k, Cd);
+  double sig_err = 0.0, sig_den = 0.0;
+  for (int i = 0; i < 6; ++i) {
+    sig_err = std::max(sig_err, std::fabs(sig_d[i] - st_new.sig[i]));
+    sig_den = std::max(sig_den, std::fabs(st_new.sig[i]));
+  }
+  // -cornerSens dual: C_alg against the dual chain; the stress must be bit-identical
+  HSParams pd = sc.p;
+  pd.corner_sens = CORNER_SENS_DUAL;
+  HSState st_d;
+  double C_dopt[6][6];
+  int reg_d = return_map_3d_comp(pd, sc.st, sc.eps, st_d, C_dopt);
+  bool stress_bitid = (reg_d == reg) && std::memcmp(st_d.sig, st_new.sig, sizeof(st_d.sig)) == 0 &&
+                      st_d.gamma_p == st_new.gamma_p && st_d.p_p == st_new.p_p;
+  double err_fo = rel66(C_dopt, Cd);
+  double asym = asym66(Cd);
+  bool corner = (reg == REGIME_SHEAR_CAP || reg == REGIME_FAILURE_CAP);
+  std::printf("FULL %s %s err=%.3e err_dualopt=%.3e sig=%.3e asym=%.3e stress_bitid=%d recon_bitid=%d\n",
+              sc.name.c_str(), reg_name(reg), err_f, err_fo, sig_err / sig_den, asym,
+              stress_bitid ? 1 : 0, rec_bitid ? 1 : 0);
+  if (!stress_bitid) { std::printf("FAILBITID %s -cornerSens dual changed the stress\n", sc.name.c_str()); ++n_fail; }
+  if (corner) worst_fd_full = std::max(worst_fd_full, err_f);
+  else worst_full = std::max(worst_full, err_f);
+  worst_full_dualopt = std::max(worst_full_dualopt, err_fo);
+}
+
+// ---- break-the-gate: mutants that must miss -----------------------------------------------
+static void mutants(const Scenario& sc, double tol) {
+  HSState st_new;
+  double C_k[6][6];
+  int reg = return_map_3d_comp(sc.p, sc.st, sc.eps, st_new, C_k);
+  Trial t;
+  make_trial(sc.p, sc.st, sc.eps, t);
+  int tmode = (reg == REGIME_TENSION) ? tension_mode(sc.p, sc.st, t) : -1;
+  double p_sol, q_sol, sens[2][4];
+  shipped_solve(sc.p, sc.st, t, reg, p_sol, q_sol, sens);
+  double Cd[6][6], sig_d[6];
+  dual_full(sc.p, sc.st, sc.eps, t, reg, tmode, p_sol, q_sol, Cd, sig_d);
+  struct M { const char* name; int r, c; };
+  const M ms[] = {{"drop_dq_dx", 1, 2}, {"drop_dp_dx", 0, 2}, {"drop_dq_dqtr", 1, 1},
+                  {"drop_dp_dptr", 0, 0}, {"drop_dq_dGe", 1, 3}};
+  for (const M& m : ms) {
+    double sm[2][4];
+    std::memcpy(sm, sens, sizeof(sm));
+    if (sm[m.r][m.c] == 0.0) continue;  // nothing to drop in this regime
+    sm[m.r][m.c] = 0.0;
+    double Cm[6][6];
+    reconstruct(t, p_sol, q_sol, sm, Cm);
+    double e = rel66(Cm, Cd);
+    bool caught = e > 10.0 * tol;
+    std::printf("MUT %s %s %s err=%.3e caught=%d\n", sc.name.c_str(), reg_name(reg), m.name, e, caught ? 1 : 0);
+    // a dropped Ge column only matters where dG/deps != 0 (HSsmall); every other drop must be caught
+    double dgn = 0.0;
+    for (int j = 0; j < 6; ++j) dgn = std::max(dgn, std::fabs(t.dGe[j]));
+    if (!caught && !(m.c == 3 && dgn == 0.0)) { ++n_fail; std::printf("FAILMUT %s %s\n", sc.name.c_str(), m.name); }
+  }
+  double Cs[6][6];
+  for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Cs[i][j] = 0.5 * (C_k[i][j] + C_k[j][i]);
+  double e = rel66(Cs, Cd);
+  std::printf("MUT %s %s symmetrized err=%.3e caught=%d\n", sc.name.c_str(), reg_name(reg), e, e > 10.0 * tol ? 1 : 0);
+  if (!(e > 10.0 * tol)) { ++n_fail; std::printf("FAILMUT %s symmetrized\n", sc.name.c_str()); }
+}
+
+// ---- verbatim transcription of the pre-WP-268 LadrunoHS::integrate3D IMPL-EX block ---------
+static void old_implex_block(const HSParams& params_, const HSState& st_n_, const double epsComp[6],
+                             double sig_tr_out[6], double Dtan_[6][6]) {
+  double norm_sig_n = 0.0;
+  for (int i = 0; i < 6; ++i) norm_sig_n += st_n_.sig[i] * st_n_.sig[i];
+  double s_n = 1.0;
+  if (norm_sig_n > 1.0e-24) {
+    double p_n = 0.0, q_n = 0.0, x_n = 1.0, Th_n = 1.0, dTh_dx_n = 0.0;
+    double k3_n = 1.0 / 3.0, dk3_dx_n = 0.0, Th_sig_n = 1.0, dTh_sig_dx_n = 0.0;
+    double dq[6], dTh[6];
+    invariants_and_lode_grad(params_, st_n_.sig, p_n, q_n, x_n, Th_n, dq, dTh);
+    lode_factors_and_derivs(params_, x_n, Th_n, dTh_dx_n, k3_n, dk3_dx_n, Th_sig_n, dTh_sig_dx_n);
+    double ds1 = 0.0, ds2 = 0.0;
+    stiffness_scale_and_derivs(params_, p_n, q_n, s_n, ds1, ds2, k3_n);
+  } else {
+    double ds1 = 0.0, ds2 = 0.0;
+    stiffness_scale_and_derivs(params_, 0.0, 0.0, s_n, ds1, ds2);
+  }
+  double Ge_implex = params_.Gur_ref * s_n;
+  if (params_.use_small_strain && params_.G0_ref > params_.Gur_ref) {
+    double e_dev_tmp[3][3], H_tmp[3][3], C_e_tmp[6][6], dGe_tmp[6];
+    bool virgin_tmp = st_n_.is_virgin;
+    hssmall_predictor(
+        params_, st_n_, epsComp, s_n, Ge_implex,
+        e_dev_tmp, H_tmp, virgin_tmp, C_e_tmp, dGe_tmp);
+  }
+  double Ke_implex = (params_.Gur_ref > 0.0)
+                         ? ((params_.Kur_ref / params_.Gur_ref) * Ge_implex)
+                         : (params_.Kur_ref * s_n);
+  build_isotropic_elastic_tangent(Ke_implex, Ge_implex, Dtan_);
+  double deps[6];
+  for (int i = 0; i < 6; ++i) deps[i] = epsComp[i] - st_n_.eps[i];
+  for (int i = 0; i < 6; ++i) {
+    double dsig_e = 0.0;
+    for (int j = 0; j < 6; ++j) dsig_e += Dtan_[i][j] * deps[j];
+    sig_tr_out[i] = st_n_.sig[i] + dsig_e;
+  }
+}
+
+// IMPL-EX identity: tangent shipped vs the dual derivative of the extrapolated map.
+// invariant=true: G_sec(eps) by gsec_T (no reversal); false: central FD of the executed map.
+static double worst_implex = 0.0, worst_implex_fd = 0.0;
+static void implex_leg(const std::string& name, const HSParams& p, const HSState& st, const double eps[6], bool invariant) {
+  double sig_tr[6], C_iso[6][6], C_ex[6][6], sig_o[6], C_o[6][6];
+  implex_predictor_3d_comp(p, st, eps, sig_tr, C_iso, C_ex);
+  old_implex_block(p, st, eps, sig_o, C_o);
+  bool bitid = std::memcmp(sig_tr, sig_o, sizeof(sig_o)) == 0 && std::memcmp(C_iso, C_o, sizeof(C_o)) == 0;
+  if (!bitid) { ++n_fail; std::printf("FAILBITID implex %s\n", name.c_str()); }
+  double Cd[6][6];
+  const char* how = "dual";
+  bool small = p.use_small_strain && p.G0_ref > p.Gur_ref;
+  if (invariant || !small) {
+    // s_n as the predictor computes it
+    Trial t;
+    make_trial(p, st, eps, t);
+    D6 E[6];
+    for (int j = 0; j < 6; ++j) E[j] = D6::variable(eps[j], j);
+    D6 G = small ? gsec_T<D6>(p, st, E, t.s_n) : D6(p.Gur_ref * t.s_n);
+    if (small && std::fabs(value(G) - t.Ge) > 1.0e-10 * t.Ge) {
+      ++n_fail;
+      std::printf("FAILGSEC %s value %.17g vs kernel %.17g\n", name.c_str(), value(G), t.Ge);
+    }
+    D6 K = (p.Kur_ref / p.Gur_ref) * G;
+    D6 dep[6];
+    for (int j = 0; j < 6; ++j) dep[j] = E[j] - st.eps[j];
+    D6 dv = dep[0] + dep[1] + dep[2];
+    D6 dd[6] = {dep[0] - dv / 3.0, dep[1] - dv / 3.0, dep[2] - dv / 3.0, 0.5 * dep[3], 0.5 * dep[4], 0.5 * dep[5]};
+    for (int i = 0; i < 6; ++i) {
+      D6 s = st.sig[i] + K * dv * I6[i] + 2.0 * G * dd[i];
+      for (int j = 0; j < 6; ++j) Cd[i][j] = s.d[j];
+    }
+  } else {
+    how = "fd";
+    const double h = 1.0e-8;
+    for (int j = 0; j < 6; ++j) {
+      double ep[6], em[6], sp[6], sm[6], c1[6][6], c2[6][6];
+      for (int i = 0; i < 6; ++i) { ep[i] = eps[i]; em[i] = eps[i]; }
+      ep[j] += h; em[j] -= h;
+      implex_predictor_3d_comp(p, st, ep, sp, c1, c2);
+      implex_predictor_3d_comp(p, st, em, sm, c1, c2);
+      for (int i = 0; i < 6; ++i) Cd[i][j] = (sp[i] - sm[i]) / (2.0 * h);
+    }
+  }
+  double e_ex = rel66(C_ex, Cd), e_iso = rel66(C_iso, Cd);
+  std::printf("IMPLEX %s small=%d ref=%s err_shipped=%.3e err_pre_wp268=%.3e bitid=%d\n", name.c_str(),
+              small ? 1 : 0, how, e_ex, e_iso, bitid ? 1 : 0);
+  if (std::string(how) == "dual") worst_implex = std::max(worst_implex, e_ex);
+  else worst_implex_fd = std::max(worst_implex_fd, e_ex);
+}
+
+// HSsmall dG_sec/deps: hand vs dual invariant (no reversal) or vs central FD (reversal)
+static void gsec_leg(const std::string& name, const HSParams& p, const HSState& st, const double eps[6], bool invariant) {
+  Trial t;
+  make_trial(p, st, eps, t);
+  double ref[6];
+  if (invariant) {
+    D6 E[6];
+    for (int j = 0; j < 6; ++j) E[j] = D6::variable(eps[j], j);
+    D6 G = gsec_T<D6>(p, st, E, t.s_n);
+    for (int j = 0; j < 6; ++j) ref[j] = G.d[j];
+  } else {
+    const double h = 1.0e-9;
+    for (int j = 0; j < 6; ++j) {
+      double ep[6], em[6];
+      for (int i = 0; i < 6; ++i) { ep[i] = eps[i]; em[i] = eps[i]; }
+      ep[j] += h; em[j] -= h;
+      Trial a, b;
+      make_trial(p, st, ep, a);
+      make_trial(p, st, em, b);
+      ref[j] = (a.Ge - b.Ge) / (2.0 * h);
+    }
+  }
+  double num = 0.0, den = 0.0;
+  for (int j = 0; j < 6; ++j) { num = std::max(num, std::fabs(t.dGe[j] - ref[j])); den = std::max(den, std::fabs(ref[j])); }
+  std::printf("GSEC %s ref=%s err=%.3e |dG/deps|/G=%.3e\n", name.c_str(), invariant ? "dual" : "fd",
+              num / std::max(den, 1e-300), den / t.Ge);
+}
+
+int main() {
+  // ===== LODE: hand derivatives vs dual; value bit-identity of the transcription =====
+  {
+    double worst = 0.0;
+    bool bitid = true;
+    for (int lode : {LODE_MC, LODE_MN}) {
+      HSParams p = base_params(lode);
+      for (int k = -100; k <= 100; ++k) {
+        double x = 0.0099 * k;  // inside (-1, 1)
+        double Th, dTh, k3, dk3, Ths, dThs, k1, dk1;
+        lode_factors_and_derivs(p, x, Th, dTh, k3, dk3, Ths, dThs);
+        k1_and_deriv(p, x, k1, dk1);
+        double Thv, k3v, Thsv, k1v;
+        lode_T<double>(p, x, Thv, k3v, Thsv, k1v);
+        if (Thv != Th || k3v != k3 || Thsv != Ths || k1v != k1) bitid = false;
+        Dual<1> xd = Dual<1>::variable(x, 0), a, b, c, d;
+        lode_T<Dual<1> >(p, xd, a, b, c, d);
+        double h[4] = {dTh, dk3, dThs, dk1}, r[4] = {a.d[0], b.d[0], c.d[0], d.d[0]};
+        for (int i = 0; i < 4; ++i) worst = std::max(worst, std::fabs(h[i] - r[i]) / std::max(1.0, std::fabs(r[i])));
+      }
+    }
+    std::printf("LODE err=%.3e value_bitid=%d\n", worst, bitid ? 1 : 0);
+    if (!bitid) ++n_fail;
+  }
+
+  // ===== scenarios =====
+  std::vector<Scenario> S;
+  for (int lode : {LODE_MC, LODE_MN}) {
+    const char* L = (lode == LODE_MC) ? "mc" : "mn";
+    HSParams p = base_params(lode);
+    HSState st_ocr = init_state(p, SIG_OCR, 15.0), st_fail = init_state(p, SIG_FAIL, 15.0);
+    HSState st_iso = init_state(p, SIG_ISO, 1.0, 0.05), st_k0 = init_state(p, SIG_K0, 1.0);
+    HSState st_fc = init_state(p, SIG_FAIL, 1.0);
+    auto add = [&](const std::string& n, const HSParams& pp, const HSState& s, const double e[6], int ex) {
+      Scenario sc; sc.name = n + "_" + L; sc.p = pp; sc.st = s; std::memcpy(sc.eps, e, sizeof(sc.eps)); sc.expect = ex;
+      S.push_back(sc);
+    };
+    add("shear", p, st_ocr, E_SH, REGIME_SHEAR);
+    add("failure", p, st_fail, E_FL, REGIME_FAILURE);
+    add("cap", p, st_iso, E_CP, REGIME_CAP);
+    add("shear_cap", p, st_k0, E_SC, REGIME_SHEAR_CAP);
+    add("failure_cap", p, st_fc, E_FC, REGIME_FAILURE_CAP);
+    add("tension_corner", p, st_ocr, E_TC, REGIME_TENSION);
+    // WP-210 q_tr -> 0: isotropic cap with a 1e-9 shear (main branch) and exactly 0 (iso branch)
+    double e_q[6]; std::memcpy(e_q, E_ISO, sizeof(e_q)); e_q[3] = 1.0e-9;
+    add("cap_qtr_1e-9", p, st_iso, e_q, REGIME_CAP);
+    add("cap_qtr_0", p, st_iso, E_ISO, REGIME_CAP);
+    // tension cutoff above the apex: the other modes along t * E_TC
+    {
+      bool seen[4] = {false, false, false, false};
+      for (int k = 1; k <= 300; ++k) {
+        double e[6]; scaled(E_TC, 1.5 * k / 300.0, e);
+        HSState sn; double C[6][6];
+        if (return_map_3d_comp(p, st_ocr, e, sn, C) != REGIME_TENSION) continue;
+        Trial t; make_trial(p, st_ocr, e, t);
+        int m = tension_mode(p, st_ocr, t);
+        if (!seen[m]) { seen[m] = true; char nm[64]; std::snprintf(nm, sizeof(nm), "tension_mode%d", m); add(nm, p, st_ocr, e, REGIME_TENSION); }
+      }
+    }
+    // tension cutoff above the apex, modes 0 (q = q_tr), 2 (failure line), 3 (cap): a large
+    // committed gamma_p keeps the shear surface away, so q sits on the limit that binds first
+    {
+      const double e_m0[6] = {-2.0e-2, -2.0e-2, -2.0e-2, 1.0e-4, 0.0, 0.0};
+      const double e_m2[6] = {-2.0e-2, -2.0e-2, -2.0e-2, 5.0e-3, -1.0e-3, 5.0e-4};
+      const double sig_lo[6] = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
+      add("tension_m0", p, st_iso, e_m0, REGIME_TENSION);
+      add("tension_m2", p, st_iso, e_m2, REGIME_TENSION);
+      add("tension_m3", p, init_state(p, sig_lo, 1.0, 0.05), e_m2, REGIME_TENSION);
+    }
+    // non-proportional committed path: shear, then compression, then a mixed probe
+    {
+      const double e1[6] = {6.0e-4, -2.0e-4, -2.0e-4, 4.0e-4, 0.0, 0.0};
+      const double e2[6] = {1.4e-3, 4.0e-4, 1.0e-4, 4.0e-4, 2.0e-4, 0.0};
+      const double e3[6] = {2.3e-3, 3.0e-4, 6.0e-4, 1.0e-4, 3.0e-4, -2.0e-4};
+      HSState s1 = commit(p, st_k0, e1), s2 = commit(p, s1, e2);
+      add("nonprop", p, s2, e3, -2);
+    }
+    // stiffness on the mean stress (STIFF_MEAN_P)
+    {
+      HSParams pm = p; pm.stiff_stress = STIFF_MEAN_P; pm.alpha_cap = -1.0; pm.beta_cap = -1.0; pm.finalize();
+      add("shear_pmean", pm, init_state(pm, SIG_OCR, 15.0), E_SH, REGIME_SHEAR);
+      add("shear_cap_pmean", pm, init_state(pm, SIG_K0, 1.0), E_SC, -2);
+    }
+    // HSsmall
+    {
+      HSParams ph = hss_params(lode);
+      HSState h0 = init_state(ph, SIG_OCR, 5.0);
+      const double e_pre[6]  = {2.0e-4, -1.0e-4, -1.0e-4, 1.5e-4, 0.0, 0.0};
+      const double e_next[6] = {1.4e-3, -6.0e-4, -5.0e-4, 4.0e-4, -1.0e-4, 1.0e-4};
+      const double e_unl[6]  = {-2.0e-4, 1.0e-4, 1.0e-4, -1.5e-4, 0.0, 0.0};
+      const double e_cross[6] = {3.2e-4, -1.4e-4, -1.5e-4, 2.5e-4, -2.0e-5, 1.0e-5};
+      HSState h1 = commit(ph, h0, e_pre), hu = commit(ph, h1, e_unl);
+      add("hss_shear", ph, h1, e_next, REGIME_SHEAR);
+      add("hss_masing_cross", ph, hu, e_cross, REGIME_SHEAR);
+      add("hss_cap", ph, init_state(ph, SIG_ISO, 1.0, 0.05), E_CP, REGIME_CAP);
+      add("hss_shear_cap", ph, init_state(ph, SIG_K0, 1.0), E_SC, -2);
+    }
+    // near regime boundaries: bisect each regime switch along a ray, probe at t*(1 -/+ 1e-7)
+    {
+      struct Ray { const char* n; HSState s; const double* e; double tmax; };
+      const Ray rays[] = {{"ray_sh", st_ocr, E_SH, 1.0}, {"ray_sc", st_k0, E_SC, 1.0},
+                          {"ray_fl", st_fail, E_FL, 1.0}, {"ray_fc", st_fc, E_FC, 1.0},
+                          {"ray_cp", st_iso, E_CP, 1.0}, {"ray_tc", st_ocr, E_TC, 1.5},
+                          {"ray_ocr_fl", st_ocr, E_FL, 1.0}, {"ray_iso_sh", st_iso, E_SH, 3.0},
+                          {"ray_iso_sc", st_iso, E_SC, 3.0}, {"ray_k0_sh", st_k0, E_SH, 2.0}};
+      for (const Ray& r : rays) {
+        int prev = -9; double tp = 0.0;
+        for (int k = 0; k <= 400; ++k) {
+          double tk = r.tmax * k / 400.0, e[6]; scaled(r.e, tk, e);
+          HSState sn; double C[6][6];
+          int rg = return_map_3d_comp(p, r.s, e, sn, C);
+          if (prev != -9 && rg != prev) {
+            double lo = tp, hi = tk;
+            for (int it = 0; it < 60; ++it) {
+              double mid = 0.5 * (lo + hi), em[6]; scaled(r.e, mid, em);
+              HSState sm; double Cm[6][6];
+              if (return_map_3d_comp(p, r.s, em, sm, Cm) == prev) lo = mid; else hi = mid;
+            }
+            for (double f : {1.0 - 1.0e-7, 1.0 + 1.0e-7}) {
+              double e2[6]; scaled(r.e, (f < 1.0 ? lo : hi) * f, e2);
+              HSState s2; double C2[6][6];
+              int r2 = return_map_3d_comp(p, r.s, e2, s2, C2);
+              if (r2 == REGIME_ELASTIC || r2 == REGIME_REFUSED) continue;
+              char nm[96]; std::snprintf(nm, sizeof(nm), "%s_%s_to_%s_%s", r.n, reg_name(prev), reg_name(rg), f < 1.0 ? "below" : "above");
+              add(nm, p, r.s, e2, r2);
+            }
+          }
+          prev = rg; tp = tk;
+        }
+      }
+    }
+  }
+  // tension at the apex (sigma_t >= c cot phi): the documented 1e-3 C_e floor
+  {
+    HSParams pa = base_params(LODE_MC);
+    pa.sigma_t = 10.0 * pa.c / std::tan(pa.phi_deg * kPi / 180.0);
+    pa.finalize();
+    Scenario sc; sc.name = "tension_apex_mc"; sc.p = pa; sc.st = init_state(pa, SIG_OCR, 15.0);
+    const double e_tn[6] = {-2.0e-2, -2.0e-2, -2.0e-2, 0.0, 0.0, 0.0};
+    std::memcpy(sc.eps, e_tn, sizeof(sc.eps)); sc.expect = REGIME_TENSION;
+    S.push_back(sc);
+  }
+
+  for (const Scenario& sc : S) probe(sc);
+
+  // q_tr -> 0 limit (WP-210): kernel isotropic branch vs the dual at q_tr from a 1e-9 shear
+  for (int lode : {LODE_MC, LODE_MN}) {
+    HSParams p = base_params(lode);
+    HSState st_iso = init_state(p, SIG_ISO, 1.0, 0.05);
+    HSState s0, s1; double C0[6][6], C1[6][6];
+    return_map_3d_comp(p, st_iso, E_ISO, s0, C0);
+    double e_q[6]; std::memcpy(e_q, E_ISO, sizeof(e_q)); e_q[3] = 1.0e-9;
+    int reg = return_map_3d_comp(p, st_iso, e_q, s1, C1);
+    Trial t; make_trial(p, st_iso, e_q, t);
+    double ps, qs, sens[2][4], Cd[6][6], sd[6];
+    shipped_solve(p, st_iso, t, reg, ps, qs, sens);
+    dual_full(p, st_iso, e_q, t, reg, -1, ps, qs, Cd, sd);
+    std::printf("QTR0 %s iso_branch_vs_dual_at_qtr=%.2e err=%.3e\n", lode == LODE_MC ? "mc" : "mn", t.q_tr, rel66(C0, Cd));
+  }
+
+  // the FD corner sens across the cap-hardening kink max(0, deps_v^pc): just past the
+  // failure -> failure+cap switch along E_FC, shipped FD C_alg vs -cornerSens dual
+  {
+    HSParams p = base_params(LODE_MC), pd = p;
+    pd.corner_sens = CORNER_SENS_DUAL;
+    HSState st = init_state(p, SIG_FAIL, 1.0);
+    double lo = 0.0, hi = 1.0;
+    for (int it = 0; it < 80; ++it) {
+      double mid = 0.5 * (lo + hi), e[6]; scaled(E_FC, mid, e);
+      HSState sn; double C[6][6];
+      if (return_map_3d_comp(p, st, e, sn, C) == REGIME_FAILURE_CAP) hi = mid; else lo = mid;
+    }
+    for (double dl : {1.0e-12, 1.0e-10, 1.0e-9, 1.0e-8, 1.0e-7, 1.0e-6, 1.0e-5, 1.0e-4, 1.0e-3, 1.0e-2}) {
+      double e[6]; scaled(E_FC, hi * (1.0 + dl), e);
+      HSState s1, s2; double C1[6][6], C2[6][6];
+      int r1 = return_map_3d_comp(p, st, e, s1, C1);
+      return_map_3d_comp(pd, st, e, s2, C2);
+      Trial t; make_trial(p, st, e, t);
+      double ps, qs, sens[2][4], r0, rr1, g, dv = 0.0, pp;
+      if (shipped_solve(p, st, t, r1, ps, qs, sens) && r1 == REGIME_FAILURE_CAP)
+        eval_regime4_residuals<double>(p, ps, qs, t.p_tr, t.q_tr, t.Theta, t.k3, t.Ths, t.k1, t.Ke, t.Ge,
+                                       st.gamma_p, st.p_p, st.void_ratio, true, r0, rr1, g, dv, pp);
+      std::printf("BAND failure_cap dt/t=%.0e regime=%s deps_v_pc=%.3e err_fd=%.3e\n", dl, reg_name(r1), dv, rel66(C1, C2));
+    }
+  }
+
+  // break-the-gate legs on the regimes that carry each term
+  {
+    HSParams p = base_params(LODE_MC);
+    HSParams ph = hss_params(LODE_MC);
+    HSState h0 = init_state(ph, SIG_OCR, 5.0);
+    const double e_pre[6]  = {2.0e-4, -1.0e-4, -1.0e-4, 1.5e-4, 0.0, 0.0};
+    const double e_next[6] = {1.4e-3, -6.0e-4, -5.0e-4, 4.0e-4, -1.0e-4, 1.0e-4};
+    Scenario a; a.name = "shear_mc"; a.p = p; a.st = init_state(p, SIG_OCR, 15.0); std::memcpy(a.eps, E_SH, sizeof(a.eps));
+    Scenario b; b.name = "failure_mc"; b.p = p; b.st = init_state(p, SIG_FAIL, 15.0); std::memcpy(b.eps, E_FL, sizeof(b.eps));
+    Scenario c; c.name = "hss_shear_mc"; c.p = ph; c.st = commit(ph, h0, e_pre); std::memcpy(c.eps, e_next, sizeof(c.eps));
+    Scenario d; d.name = "tension_corner_mc"; d.p = p; d.st = init_state(p, SIG_OCR, 15.0); std::memcpy(d.eps, E_TC, sizeof(d.eps));
+    Scenario e; e.name = "cap_mc"; e.p = p; e.st = init_state(p, SIG_ISO, 1.0, 0.05); std::memcpy(e.eps, E_CP, sizeof(e.eps));
+    for (const Scenario* s : {&a, &b, &c, &d, &e}) mutants(*s, 1.0e-10);
+  }
+
+  // HSsmall dG_sec/deps and the IMPL-EX identity gate
+  for (int lode : {LODE_MC, LODE_MN}) {
+    const char* L = (lode == LODE_MC) ? "mc" : "mn";
+    HSParams ph = hss_params(lode), p = base_params(lode);
+    HSState h0 = init_state(ph, SIG_OCR, 5.0);
+    const double e_pre[6]  = {2.0e-4, -1.0e-4, -1.0e-4, 1.5e-4, 0.0, 0.0};
+    const double e_pre2[6] = {3.0e-4, -1.5e-4, -1.5e-4, 2.25e-4, 0.0, 0.0};
+    const double e_unl[6]  = {-2.0e-4, 1.0e-4, 1.0e-4, -1.5e-4, 0.0, 0.0};
+    const double e_cross[6] = {3.2e-4, -1.4e-4, -1.5e-4, 2.5e-4, -2.0e-5, 1.0e-5};
+    const double e_small[6] = {2.0e-5, -1.0e-5, -1.0e-5, 1.5e-5, 5.0e-6, 0.0};
+    HSState h1 = commit(ph, h0, e_pre), hu = commit(ph, h1, e_unl);
+    std::string s(L);
+    gsec_leg("virgin_first_" + s, ph, h0, e_pre, true);
+    gsec_leg("virgin_small_" + s, ph, h0, e_small, true);
+    gsec_leg("virgin_continue_" + s, ph, h1, e_pre2, true);
+    gsec_leg("reversal_" + s, ph, h1, e_unl, false);
+    gsec_leg("masing_cross_" + s, ph, hu, e_cross, false);
+    implex_leg("hs_" + s, p, init_state(p, SIG_OCR, 15.0), E_SH, true);
+    implex_leg("hss_virgin_first_" + s, ph, h0, e_pre, true);
+    implex_leg("hss_virgin_small_" + s, ph, h0, e_small, true);
+    implex_leg("hss_virgin_continue_" + s, ph, h1, e_pre2, true);
+    implex_leg("hss_reversal_" + s, ph, h1, e_unl, false);
+    implex_leg("hss_masing_cross_" + s, ph, hu, e_cross, false);
+  }
+
+  // timing: return_map_3d_comp at the shear+cap state, -cornerSens fd vs dual, and the sens alone
+  {
+    HSParams p = base_params(LODE_MC), pd = p;
+    pd.corner_sens = CORNER_SENS_DUAL;
+    HSState st = init_state(p, SIG_K0, 1.0), sn;
+    double C[6][6];
+    const int N = 20000;
+    volatile double sink = 0.0;
+    double tf = 1e300, td = 1e300;
+    for (int rep = 0; rep < 5; ++rep) {
+      auto t0 = std::chrono::steady_clock::now();
+      for (int k = 0; k < N; ++k) { return_map_3d_comp(p, st, E_SC, sn, C); sink = sink + C[0][0]; }
+      auto t1 = std::chrono::steady_clock::now();
+      for (int k = 0; k < N; ++k) { return_map_3d_comp(pd, st, E_SC, sn, C); sink = sink + C[0][0]; }
+      auto t2 = std::chrono::steady_clock::now();
+      tf = std::min(tf, std::chrono::duration<double, std::micro>(t1 - t0).count() / N);
+      td = std::min(td, std::chrono::duration<double, std::micro>(t2 - t1).count() / N);
+    }
+    Trial t; make_trial(p, st, E_SC, t);
+    double ps, qs, sens[2][4];
+    shipped_solve(p, st, t, REGIME_SHEAR_CAP, ps, qs, sens);
+    double ts_fd = 1e300, ts_d = 1e300;
+    const int M = 200000;
+    for (int rep = 0; rep < 5; ++rep) {
+      auto t0 = std::chrono::steady_clock::now();
+      for (int k = 0; k < M; ++k) {
+        double r0 = 0, r1 = 0, g = 0, e = 0, pp = 0;
+        for (int f = 0; f < 10; ++f)   // the FD sens is 10 residual evaluations
+          eval_regime4_residuals<double>(p, ps + 1e-9 * f, qs, t.p_tr, t.q_tr, t.Theta, t.k3, t.Ths, t.k1, t.Ke, t.Ge,
+                                         st.gamma_p, st.p_p, st.void_ratio, false, r0, r1, g, e, pp);
+        sink = sink + r0;
+      }
+      auto t1 = std::chrono::steady_clock::now();
+      for (int k = 0; k < M; ++k) {
+        regime4_sens_dual(p, ps, qs, t.p_tr, t.q_tr, t.Theta, t.dTheta_dx, t.k3, t.dk3_dx, t.Ths, t.dThs_dx,
+                          t.k1, t.dk1_dx, t.Ke, t.Ge, st.gamma_p, st.p_p, st.void_ratio, false, sens);
+        sink = sink + sens[0][0];
+      }
+      auto t2 = std::chrono::steady_clock::now();
+      ts_fd = std::min(ts_fd, std::chrono::duration<double, std::micro>(t1 - t0).count() / M);
+      ts_d = std::min(ts_d, std::chrono::duration<double, std::micro>(t2 - t1).count() / M);
+    }
+    std::printf("TIMING return_map_shear_cap_us fd=%.3f dual=%.3f sens_only_us fd=%.4f dual=%.4f\n", tf, td, ts_fd, ts_d);
+  }
+
+  std::printf("SUMMARY worst_sens_hand=%.3e worst_full_hand=%.3e worst_sens_fd=%.3e worst_full_fd=%.3e "
+              "worst_full_dualopt=%.3e worst_resid=%.3e worst_implex=%.3e worst_implex_fd=%.3e scenarios=%d\n",
+              worst_sens, worst_full, worst_fd_sens, worst_fd_full, worst_full_dualopt, worst_resid,
+              worst_implex, worst_implex_fd, (int)S.size());
+  std::printf(n_fail == 0 ? "LADRUNO_HS_DUAL_OK\n" : "LADRUNO_HS_DUAL_FAIL %d\n", n_fail);
+  return n_fail == 0 ? 0 : 1;
+}
