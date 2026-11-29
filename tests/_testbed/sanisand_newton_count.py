@@ -318,6 +318,10 @@ def main(argv=None):
             print(f"    {m:7s}: nDMaterial " + " ".join(str(x) for x in material_args(m)))
         return 0
 
+    try:
+        sys.stdout.reconfigure(line_buffering=True)   # progress is visible when redirected
+    except Exception:
+        pass
     ops = import_engine(args.dist)
     build_sha = ops.ladrunoBuild() if hasattr(ops, "ladrunoBuild") else "unknown"
     print(f"sanisand_newton_count: engine {getattr(ops, '__file__', '?')}  ladrunoBuild {build_sha}")
