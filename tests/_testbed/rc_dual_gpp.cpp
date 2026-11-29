@@ -8,11 +8,11 @@
 //   * mode 3  -- returnMap3D, tangentMode 3 (-dualTangent): one Dual<6> pass of returnMap3DT,
 //                d(sigma)/d(eps_eng) of the executed map;
 //   * FD      -- a central finite difference of the map itself (returnMap3D, do_tangent = false,
-//                the same committed state, the same do_implex), at seven steps h.
+//                the same committed state, the same do_implex), at nine steps h (1e-6 .. 1e-10).
 //
 // and prints, per step:
 //   FD    min over h of ||C_dual - C_fd(h)||_F / ||C_dual||_F      (the oracle)
-//   PLAT  how many of the seven h are within 10x of that minimum   (a step plateau, not one lucky h)
+//   PLAT  how many of the nine h are within 10x of that minimum   (a step plateau, not one lucky h)
 //   OMIT  ||C_dual - C_mode0||_F / ||C_dual||_F                     (what mode 0 leaves out)
 //   SYM   ||sym(C_dual) - C_fd||_F / ||C_dual||_F                   (mutant: must be flagged where the
 //                                                                    damage rate makes C unsymmetric)
@@ -39,6 +39,7 @@
 #include <functional>
 #include <string>
 #include <vector>
+#include <random>
 
 using namespace ladruno_rc_kernel;
 
@@ -167,8 +168,23 @@ static std::vector<Case> makeCases()
 }
 
 // --------------------------------------------------- plane stress (sigma_33 = 0) ---
-// The material's guarded Newton on eps_33 (LadrunoRCConcrete::setTrialStrain), tolerance tightened
-// to 1e-13 so the FD of the condensed map is not Newton noise, then the same Schur condensation.
+// The material's guarded Newton on eps_33, tolerance tightened to 1e-13 so the FD of the condensed
+// map is not Newton noise, then the same Schur condensation. The oracle build runs the PRODUCTION
+// algorithm, the kernel's condenseSigma33 (WP-263 M1: secant-slope iterates, dual tangent at the
+// root); the digest build keeps the pre-WP loop, which the pre-WP header can compile.
+#ifndef RC_DUAL_DOUBLE_ONLY
+static bool psMap(const Params& P, const double e3[3], const RCHist& in, double sig6[6], double D[6][6],
+                  RCHist& out, bool dox, double tf)
+{
+    double eps[6] = { e3[0], e3[1], in.strain[2], e3[2], 0.0, 0.0 };
+    const bool ok = condenseSigma33(P, eps, in, sig6, D, out, dox, tf, 1.0e-13, 200);
+    const double d22 = D[2][2];
+    double col[6], row[6];
+    for (int i = 0; i < 6; i++) { col[i] = D[i][2]; row[i] = D[2][i]; }
+    for (int I = 0; I < 6; I++) for (int J = 0; J < 6; J++) D[I][J] -= col[I] * row[J] / d22;
+    return ok;
+}
+#else
 static bool psMap(const Params& P, const double e3[3], const RCHist& in, double sig6[6], double D[6][6],
                   RCHist& out, bool dox, double tf)
 {
@@ -193,6 +209,7 @@ static bool psMap(const Params& P, const double e3[3], const RCHist& in, double 
     for (int I = 0; I < 6; I++) for (int J = 0; J < 6; J++) D[I][J] -= col[I] * row[J] / d22;
     return ok;
 }
+#endif
 
 static const int PSI[3] = { 0, 1, 3 };
 
@@ -406,6 +423,96 @@ static void oracle(const std::vector<Case>& C)
     }
 }
 
+// ------------------------------------------------ plane-stress random sweep (review M1) ---
+// The out-of-family review's probe (scratchpad p/ps2.cpp), same RNG stream: 4000 random material
+// configurations x 16 random plane-stress strain steps, history committed from mode 0. Per trial it
+// runs the PRODUCTION condensation (condenseSigma33, tol 1e-10, 25 iterations) for mode 0 and mode 3,
+// and the LEGACY mode-3 loop (the pre-review production code: Newton on the DUAL d22). It counts
+// non-converged trials, checks that mode 3's eps33 / stress / history / iteration count equal mode
+// 0's bit for bit, and on every 97th trial compares the condensed dual tangent with an FD of the
+// condensed map (both at the oracle's 1e-13 tolerance).
+static void psBase(Params& P)
+{
+    base(P);
+    double Te[4] = {0.0, 0.0001, 0.0010, 0.0040}, Ts[4] = {0.0, 3.0, 0.5, 0.05}, Td[4] = {0.0, 0.0, 1.0 - 0.5 / 5.0, 0.99};
+    buildBackbone(P.ht, P.E, Te, Ts, Td, 4);
+}
+static int legacyPS(const Params& P, const double e3[3], const RCHist& in, double e33, bool dox)
+{
+    double eps[6] = { e3[0], e3[1], e33, e3[2], 0.0, 0.0 }, sig[6], D[6][6]; RCHist out;
+    double prevAbs = 1.0e300;
+    for (int it = 0; it < 25; ++it) {
+        returnMap3D(P, eps, in, sig, D, out, true, 0, dox, 1.0);   // P.tangentMode: the dual d22
+        double smag = 0.0; for (int i = 0; i < 6; i++) smag += sig[i]*sig[i]; smag = sqrt(smag);
+        const double a33 = fabs(sig[2]);
+        if (a33 <= 1.0e-10 * (smag > 1.0 ? smag : 1.0)) return it;
+        const double d22 = D[2][2];
+        const double step = (fabs(d22) < 1.0e-14 * P.E) ? (sig[2] > 0.0 ? 1.0 : -1.0) * 1.0e-6 : sig[2] / d22;
+        eps[2] -= ((a33 > prevAbs) ? 0.5 : 1.0) * step; prevAbs = a33;
+    }
+    return -1;
+}
+static void psRandom()
+{
+    std::mt19937_64 rng(777); std::uniform_real_distribution<double> U(-1.0, 1.0);
+    auto coin = [&](double p) { return (U(rng) + 1.0) * 0.5 < p; };
+    long n = 0, f0 = 0, f3 = 0, fL = 0, fLonly = 0, it0 = 0, it3 = 0, itL = 0, nbad = 0, nfd = 0, nfdOk = 0;
+    double fdWorst = 0.0; int reviewLegacy = 99, reviewProd = 99;
+    for (int t = 0; t < 4000; ++t) {
+        Params P; psBase(P);
+        P.betaOn = coin(0.6); P.lublinerTCReduced = P.betaOn && coin(0.5);
+        P.tensStiffMode = coin(0.3) ? 1 : 0;
+        if (coin(0.5)) { P.interlockOn = true; P.interlockCyclic = coin(0.6); }
+        P.implex = coin(0.3);
+        setupParams(P);
+        Params P0 = P; P0.tangentMode = 0; Params P3 = P; P3.tangentMode = 3;
+        RCHist h; histZero(h); double c33 = 0.0;
+        double e[3] = {0,0,0}, dir[3] = {0,0,0};
+        for (int s = 1; s <= 16; ++s) {
+            if (s % 4 == 1) for (int a = 0; a < 3; ++a) dir[a] = U(rng);
+            const double mag = 2.0e-4 * (0.3 + (U(rng) + 1.0));
+            for (int a = 0; a < 3; ++a) e[a] += mag * dir[a];
+            double ea[6] = { e[0], e[1], c33, e[2], 0, 0 }, eb[6] = { e[0], e[1], c33, e[2], 0, 0 };
+            double s0[6], D0[6][6], s3[6], D3[6][6]; RCHist o0, o3; int i0 = 0, i3 = 0;
+            const bool k0 = condenseSigma33(P0, ea, h, s0, D0, o0, P.implex, 1.0, 1.0e-10, 25, &i0);
+            const bool k3 = condenseSigma33(P3, eb, h, s3, D3, o3, P.implex, 1.0, 1.0e-10, 25, &i3);
+            const int iL = legacyPS(P3, e, h, c33, P.implex);
+            ++n; if (!k0) ++f0; if (!k3) ++f3; if (iL < 0) ++fL; if (iL < 0 && k0) ++fLonly;
+            if (k0) { it0 += i0; it3 += i3; if (iL >= 0) itL += iL + 1; }
+            const bool same = (k0 == k3) && (i0 == i3) && std::memcmp(&ea[2], &eb[2], sizeof(double)) == 0
+                              && std::memcmp(s0, s3, sizeof(s0)) == 0 && sameHist(o0, o3);
+            if (!same) ++nbad;
+            if (t == 2851 && s == 13) { reviewLegacy = iL; reviewProd = k3 ? i3 : -1; }
+            if (k3 && (n % 97) == 0) {
+                double sd[6], Dd[6][6], sp[6], sm[6], Dx[6][6]; RCHist od;
+                Params Px = P3; Px.betaSrMin = 0.0;   // the exact map (the capped-crack floor is deliberate)
+                psMap(Px, e, h, sd, Dd, od, P.implex, 1.0);
+                double num = 0.0, den = 0.0;
+                for (int b = 0; b < 3; ++b) {
+                    double ep[3] = { e[0], e[1], e[2] }, em[3] = { e[0], e[1], e[2] };
+                    ep[b] += 1e-8; em[b] -= 1e-8;
+                    psMap(Px, ep, h, sp, Dx, od, P.implex, 1.0); psMap(Px, em, h, sm, Dx, od, P.implex, 1.0);
+                    for (int a = 0; a < 3; ++a) {
+                        const double fd = (sp[PSI[a]] - sm[PSI[a]]) / 2e-8, dd = Dd[PSI[a]][PSI[b]] - fd;
+                        num += dd * dd; den += Dd[PSI[a]][PSI[b]] * Dd[PSI[a]][PSI[b]];
+                    }
+                }
+                const double err = sqrt(num) / (sqrt(den) + 1e-300);
+                ++nfd; if (err <= 1e-6) ++nfdOk; if (err > fdWorst) fdWorst = err;
+                if (err > 1e-6) printf("PSFD trial %d step %d err %.3e beta %d ts %d il %d cyc %d implex %d cracked %d dt %.3f dc %.3f bsr %.3f\n", t, s, err, P.betaOn, P.tensStiffMode, P.interlockOn, P.interlockCyclic, P.implex, (int)o3.cracked, o3.dt_bar, o3.dc_bar, o3.betaSr);
+            }
+            if (!k0) break;                       // the material would refuse: end this path
+            if (P.implex) { RCHist oi; double sg[6], Dd[6][6]; double ee[6] = {e[0], e[1], ea[2], e[2], 0, 0};
+                returnMap3D(P0, ee, h, sg, Dd, oi, true, 0, false, 1.0); oi.xt_old = h.xt; oi.xc_old = h.xc; oi.eps1_old = h.eps1; h = oi; }
+            else h = o0;
+            c33 = ea[2];
+        }
+    }
+    printf("PSRAND trials %ld fail0 %ld fail3 %ld failLegacy %ld failLegacyOnly %ld notBitIdentical %ld "
+           "it0 %ld it3 %ld itLegacy %ld fd %ld fdOk %ld fdWorst %.3e reviewLegacy %d reviewProd %d\n",
+           n, f0, f3, fL, fLonly, nbad, it0, it3, itL, nfd, nfdOk, fdWorst, reviewLegacy, reviewProd);
+}
+
 // per-call cost of the tangent, mode 0 vs mode 3 (g++ -O2, no -march=native)
 static void timing(const std::vector<Case>& C)
 {
@@ -442,6 +549,7 @@ int main()
     digest(C);
 #else
     oracle(C);
+    psRandom();
     timing(C);
 #endif
     return 0;

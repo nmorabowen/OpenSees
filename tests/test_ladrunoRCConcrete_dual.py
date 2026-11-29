@@ -143,14 +143,60 @@ def _drive_implex(dual, nsteps=40, exx=1.3e-3, gxy=0.8e-3):
 
 
 def test_implex_dual_keeps_the_implex_stress_path():
+    """The stress path of a prescribed IMPL-EX brick is tangent-independent. The tangents here are
+    read AFTER commit (mode 3: the explicit pass's, kept by the commit since review m1; mode 0: the
+    implicit commit pass's, pre-WP behaviour). The explicit-pass tangent itself is observed by
+    test_implex_explicit_pass_tangent_ndtest."""
     s0, C0, d0 = _drive_implex(dual=False)
     s3, C3, d3 = _drive_implex(dual=True)
     assert d3[0] > 0.3, f"no damage on the IMPL-EX path ({d3})"
     scale = np.abs(s0).max()
     assert np.abs(s3 - s0).max() <= 1e-9 * scale, "the dual tangent changed the IMPL-EX stress path"
     rel = np.abs(C3 - C0).max() / np.abs(C3).max()
-    print(f"\nIMPL-EX: |C_dual - C_secant|/|C_dual| = {rel:.3e}")
-    assert rel >= 1e-2, "the IMPL-EX dual tangent is the frozen-damage secant: mode 3 is not wired"
+    print(f"\nIMPL-EX: |C_dual - C_default|/|C_dual| after commit = {rel:.3e}")
+    assert rel >= 1e-2, "the IMPL-EX dual tangent equals the default: mode 3 is not wired"
+
+
+# ---- IMPL-EX explicit pass, observed with `model testNDMaterial` (classic Tcl exe) ---------
+def _tcl_exe():
+    import os
+    from pathlib import Path
+    exe = os.environ.get("LADRUNO_TCL_EXE")
+    if exe:
+        return exe if Path(exe).exists() else None
+    cand = Path(__file__).resolve().parents[1] / "dist" / "bin" / ("OpenSees.exe" if os.name == "nt" else "OpenSees")
+    return str(cand) if cand.exists() else None
+
+
+def test_implex_explicit_pass_tangent_ndtest():
+    """Review m2. ndTest sets trial strains without committing, so it reads the EXPLICIT-pass
+    tangent of -implex and an FD of trial stresses is the derivative of the explicit map. In both
+    the ThreeDimensional and PlaneStress views (the latter through the sigma_33 condensation):
+    -dualTangent equals the FD, the default misses it, and after `ndTest commit` the dual keeps
+    the explicit tangent (review m1). Deck: tests/tcl/wp263_rc_dual_implex.tcl."""
+    import os
+    import subprocess
+    from pathlib import Path
+    exe = _tcl_exe()
+    if exe is None:
+        pytest.skip("classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)")
+    repo = Path(__file__).resolve().parents[1]
+    deck = repo / "tests" / "tcl" / "wp263_rc_dual_implex.tcl"
+    proc = subprocess.run([exe, str(deck)], capture_output=True, text=True, timeout=300,
+                          env=dict(os.environ, LADRUNO_OPENSEES_QUIET="1"), cwd=str(repo),
+                          stdin=subprocess.DEVNULL)
+    out = proc.stdout + proc.stderr
+    assert "WP263-NDTEST: DONE" in out, out
+    res = {}
+    for line in out.splitlines():
+        p = line.split()
+        if len(p) == 4 and p[0] in ("TAN", "POST"):
+            res[(p[0], p[1], int(p[2]))] = float(p[3])
+    print("\n" + "\n".join(f"{k}: {v:.3e}" for k, v in sorted(res.items())))
+    for view in ("ThreeDimensional", "PlaneStress"):
+        assert res[("TAN", view, 3)] <= 1e-6, f"{view}: explicit-pass dual tangent != FD ({res})"
+        assert res[("TAN", view, 0)] >= 1e-2, f"{view}: the default matches the FD: the leg cannot bite ({res})"
+        assert res[("POST", view, 3)] <= 1e-12, f"{view}: the IMPL-EX commit replaced the explicit dual tangent ({res})"
 
 
 # ---- PlateFiber view: ASDShellQ4 + LayeredShell, the sigma_33 condensation --------------

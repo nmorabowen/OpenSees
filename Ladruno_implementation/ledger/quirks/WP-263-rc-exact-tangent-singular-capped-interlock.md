@@ -22,9 +22,12 @@ pr: "#1181"
   `d tau_ci / d gamma = 0`. The in-plane tangent then has a zero crack-shear stiffness: the
   condensed plane-stress `dsig_xy/dgamma_xy` is exactly 0 on that path (`rc_dual_gpp.cpp`
   `ps_shell_test_path`, SH0 = 0). EAS updates the enhanced modes with `KQQ^-1`,
-  `KQQ = int G^T D G`, which is singular. The material's sigma_33 Newton was NOT the cause: at
-  the material point, on the prescribed strains, it converges in both tangent modes. Its failure
-  was downstream of the absurd strains. This is research downside D1 (an exact tangent can be
+  `KQQ = int G^T D G`, which is singular. The material's sigma_33 Newton was not the cause HERE:
+  on this path's prescribed strains it converged in both modes, and its failure was downstream of
+  the absurd strains. It is not robust in general, though. The review's random sweep found a
+  softening state where Newton on the exact d22 diverges: quirk
+  `WP-263-rc-sigma33-newton-on-exact-d22`, fixed by iterating on the secant slope. This is
+  research downside D1 (an exact tangent can be
   singular or indefinite where the secant is SPD), found in an ELEMENT-local solve. It bears on
   decision D2: a production exact tangent needs the same conditioning floors the secant carries.
 - **Fix (WP-263):** the Dual keeps mode 0's documented `-betaSrMin` floor on a capped crack,

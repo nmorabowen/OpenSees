@@ -339,9 +339,9 @@ int LadrunoRCFiniteStrain::regularizeIfNeeded(void)
   return 0;
 }
 
-void LadrunoRCFiniteStrain::integrate(bool do_implex, double tfac)
+void LadrunoRCFiniteStrain::integrate(bool do_implex, double tfac, bool do_tangent)
 {
-  status = returnMap3D(P, strain6, histN, stress6, Dtan, histTr, true, 0, do_implex, tfac);
+  status = returnMap3D(P, strain6, histN, stress6, Dtan, histTr, do_tangent, 0, do_implex, tfac);
 }
 
 // ===========================================================================
@@ -425,7 +425,11 @@ int LadrunoRCFiniteStrain::commitState(void)
 {
   if (P.implex) {
     double dt_ex = histTr.dt_bar, dc_ex = histTr.dc_bar;
-    this->integrate(false, 1.0);                       // implicit pass -> histTr = true state
+    // Ladruno WP-263 (m1): under -dualTangent the implicit commit pass builds no tangent, so Dtan stays
+    // the explicit pass's (condensed on PlaneStress/PlateFiber): the derivative of the map the step
+    // executed, which DisplacementControl::newStep reads for its predictor. Modes 0/1/2 keep the
+    // pre-WP behaviour (the implicit tangent is left here), bit-identical.
+    this->integrate(false, 1.0, P.tangentMode != 3);   // implicit pass -> histTr = true state
     implexError = fmax(fabs(dt_ex - histTr.dt_bar), fabs(dc_ex - histTr.dc_bar));
     histTr.xt_old = histN.xt; histTr.xc_old = histN.xc; histTr.eps1_old = histN.eps1;
     dtime_n_commit = dtime_n;

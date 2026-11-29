@@ -981,9 +981,12 @@ template <class T>
 inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
                         T sig6[6], double Dtan6[6][6], RCHist& out,
                         bool do_tangent, double* residual,
-                        bool do_implex, double time_factor)
+                        bool do_implex, double time_factor, int tmodeIn = -1)
 {
     const bool implexExplicit = (P.implex && do_implex);
+    // WP-263 M1: the tangent mode this call builds (-1: P.tangentMode). condenseSigma33 iterates
+    // a dual material on the mode-0 slope, so the double path must build mode 0 on request.
+    const int tmode = (tmodeIn >= 0) ? tmodeIn : P.tangentMode; (void)tmode;
     const double E = P.E;
     // Ladruno (C2) -crackedNu: once the in-plane principal tensile strain reaches the cracking
     // strain, the elastic operator of the effective-stress predictor (and of every tangent built
@@ -1111,7 +1114,10 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     // (a micro-plateau of the map), which a condensation divides by. On that clamp the Dual takes
     // the elastic-side derivative beta dSC (the limit from x > YTOL/E, where dc = 0 exactly); the
     // value is untouched (fix has a zero value part). Quirk WP-263-rc-compression-ytol-micro-load.
-    const bool microC = (value(pc.q) <= YTOL); (void)microC;
+    // Gated on cdf == 0 (review m4): with cross-damage (cdf > 0) the elastic-side factor is not 1 but
+    // 1 - dc_bar of the mixed tension damage R aux_d, which beta dSC would drop. Both parsers hard-wire
+    // cdf = 0, so the cdf > 0 branch is unreachable today; there the exact (noisy) derivative is kept.
+    const bool microC = (value(pc.q) <= YTOL) && P.cdf == 0.0; (void)microC;
     for (int a = 0; a < 6; ++a) {
         T cterm = beta * (1.0 - dc_bar) * D.SC[a];
         if constexpr (ladruno_dual::is_dual<T>::value) {
@@ -1363,7 +1369,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
         // (do_implex defaults false), so the quotient mixes branches (O(implexError/h),
         // huge). IMPL-EX always uses the frozen-damage secant below — matching the
         // reference, which disables the numerical tangent whenever implex is on.
-        if (P.tangentMode == 2 && !implexExplicit) {
+        if (tmode == 2 && !implexExplicit) {
             // numerical (forward difference) -- reserved diagnostic
             double base[6]; for (int a = 0; a < 6; ++a) base[a] = sig6[a];
             for (int b = 0; b < 6; ++b) {
@@ -1391,7 +1397,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
             // beta cross-term (algorithmic only, tangentMode 0):
             //   d sigma/d eps += (1-dc_bar) SC (x) [dBeta/deps1 * deps1/deps]
             //   deps1/deps (engineering dual) = [p1x^2, p1y^2, 0, p1x p1y, 0, 0]
-            if (P.tangentMode == 0 && P.betaOn && !implexExplicit) {
+            if (tmode == 0 && P.betaOn && !implexExplicit) {
                 double dbeta = dBetaCompr(e1, P.betaFloor, P.betaC);
                 if (dbeta != 0.0) {
                     double P1[6] = { 0,0,0,0,0,0 };
@@ -1416,7 +1422,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
             // projector-secant character of the W_B/beta tangents. Skipped under IMPL-EX (e1 frozen
             // => constant secant). Placed before the interlock tangent so the interlock cross-term
             // reads the floored Dtan (consistent with the floored stress order).
-            if (P.tangentMode == 0 && ts_active && !implexExplicit) {
+            if (tmode == 0 && ts_active && !implexExplicit) {
                 double row[6];                                              // d(q)/deps, all cols
                 for (int c = 0; c < 6; ++c) {
                     double acc = 0.0;
@@ -1513,14 +1519,63 @@ inline int returnMap3DDual(const Params& P, const double eps6[6], const RCHist& 
     return st;
 }
 
+// The tangent mode as an argument (WP-263 M1): mode 3 is the Dual pass, 0/1/2 the double path.
+inline int returnMap3DMode(const Params& P, int mode, const double eps6[6], const RCHist& in,
+                           double sig6[6], double Dtan6[6][6], RCHist& out,
+                           bool do_tangent = true, double* residual = 0,
+                           bool do_implex = false, double time_factor = 1.0)
+{
+    if (do_tangent && mode == 3)
+        return returnMap3DDual(P, eps6, in, sig6, Dtan6, out, residual, do_implex, time_factor);
+    return returnMap3DT<double>(P, eps6, in, sig6, Dtan6, out, do_tangent, residual, do_implex, time_factor, mode);
+}
+
 inline int returnMap3D(const Params& P, const double eps6[6], const RCHist& in,
                        double sig6[6], double Dtan6[6][6], RCHist& out,
                        bool do_tangent, double* residual,
                        bool do_implex, double time_factor)
 {
-    if (do_tangent && P.tangentMode == 3)
-        return returnMap3DDual(P, eps6, in, sig6, Dtan6, out, residual, do_implex, time_factor);
-    return returnMap3DT<double>(P, eps6, in, sig6, Dtan6, out, do_tangent, residual, do_implex, time_factor);
+    return returnMap3DMode(P, P.tangentMode, eps6, in, sig6, Dtan6, out, do_tangent, residual, do_implex, time_factor);
+}
+
+// ---------------------------------------------------------------------------
+// The sigma_33 = 0 condensation of the PlaneStress / PlateFiber views (moved here from
+// LadrunoRCConcrete::setTrialStrain by WP-263, arithmetic unchanged): a guarded Newton on
+// eps6[2], dSNPO sec 9.4. tol: |sigma_33| <= tol * max(|sigma|, 1); maxIt iterations. Returns true
+// on convergence; eps6 / sig6 / Dtan6 / out hold the last evaluation, Dtan6 NOT condensed (the
+// caller condenses). *iters (optional): the evaluations used.
+// WP-263 M1: the Newton ALWAYS steps on the mode-0 (secant) d22, also for tangentMode 3. The exact
+// d22 can be negative on a softening branch (out-of-family review: d22 = -11 at s33 = +0.5 with
+// dt = 0.905, the iterate then left for eps33 = 5.9e2 and stalled), the secant W_B C0 never is.
+// A dual material then takes ONE Dual pass at the converged eps33 for the tangent it reports: the
+// root is sigma_33 = 0, the same one, so eps33, the stress and the history are mode 0's bit for bit.
+inline bool condenseSigma33(const Params& P, double eps6[6], const RCHist& in, double sig6[6],
+                            double Dtan6[6][6], RCHist& out, bool do_implex, double time_factor,
+                            double tol = 1.0e-10, int maxIt = 25, int* iters = 0)
+{
+    const int itMode = (P.tangentMode == 3) ? 0 : P.tangentMode;
+    double prevAbs = 1.0e300;
+    bool converged = false;
+    int it = 0;
+    for (; it < maxIt; it++) {
+        returnMap3DMode(P, itMode, eps6, in, sig6, Dtan6, out, true, 0, do_implex, time_factor);
+        double smag = 0.0; for (int i = 0; i < 6; i++) smag += sig6[i]*sig6[i];
+        smag = sqrt(smag);
+        double tol22 = tol * (smag > 1.0 ? smag : 1.0);
+        double abs33 = fabs(sig6[2]);
+        if (abs33 <= tol22) { converged = true; break; }
+        double d22 = Dtan6[2][2];
+        double step;
+        if (fabs(d22) < 1.0e-14 * P.E) step = (sig6[2] > 0.0 ? 1.0 : -1.0) * 1.0e-6;  // bisection nudge
+        else                          step = sig6[2] / d22;
+        double lambda = (abs33 > prevAbs) ? 0.5 : 1.0;   // damp if residual grew
+        eps6[2] -= lambda * step;
+        prevAbs = abs33;
+    }
+    if (iters) *iters = converged ? it + 1 : it;
+    if (converged && P.tangentMode == 3)
+        returnMap3DMode(P, 3, eps6, in, sig6, Dtan6, out, true, 0, do_implex, time_factor);
+    return converged;
 }
 
 // ===========================================================================

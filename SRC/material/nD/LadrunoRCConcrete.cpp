@@ -412,9 +412,9 @@ void LadrunoRCConcrete::condenseTangent(void)
 // ===========================================================================
 extern double ops_Dt;   // current (pseudo-)time increment, from OPS_Globals
 
-void LadrunoRCConcrete::integrate(bool do_implex, double tfac)
+void LadrunoRCConcrete::integrate(bool do_implex, double tfac, bool do_tangent)
 {
-  status = returnMap3D(P, strain6, histN, stress6, Dtan, histTr, true, 0, do_implex, tfac);
+  status = returnMap3D(P, strain6, histN, stress6, Dtan, histTr, do_tangent, 0, do_implex, tfac);
 }
 
 double LadrunoRCConcrete::implexTimeFactor(void) const
@@ -506,25 +506,12 @@ int LadrunoRCConcrete::setTrialStrain(const Vector& e)
 
   if (!condense) { this->integrate(dox, tf); return (status == STATUS_NO_CONVERGE) ? LADRUNO_MATERIAL_REFUSED : 0; }
 
-  // enforce sigma_33 = 0: guarded Newton on eps_33 (= strain6[2]); dSNPO sec 9.4
-  const int maxIt = 25;
-  double prevAbs = 1.0e300;
-  bool converged = false;
-  for (int it = 0; it < maxIt; it++) {
-    this->integrate(dox, tf);
-    double smag = 0.0; for (int i = 0; i < 6; i++) smag += stress6[i]*stress6[i];
-    smag = sqrt(smag);
-    double tol22 = 1.0e-10 * (smag > 1.0 ? smag : 1.0);
-    double abs33 = fabs(stress6[2]);
-    if (abs33 <= tol22) { converged = true; break; }
-    double d22 = Dtan[2][2];
-    double step;
-    if (fabs(d22) < 1.0e-14 * P.E) step = (stress6[2] > 0.0 ? 1.0 : -1.0) * 1.0e-6;  // bisection nudge
-    else                          step = stress6[2] / d22;
-    double lambda = (abs33 > prevAbs) ? 0.5 : 1.0;   // damp if residual grew
-    strain6[2] -= lambda * step;
-    prevAbs = abs33;
-  }
+  // enforce sigma_33 = 0: guarded Newton on eps_33 (= strain6[2]); dSNPO sec 9.4. Ladruno WP-263:
+  // the loop lives in the kernel (condenseSigma33, arithmetic unchanged) so the g++ oracle runs the
+  // production algorithm; under -dualTangent it steps on the secant d22 and takes the dual tangent
+  // at the converged eps_33 (stress path = mode 0's bit for bit).
+  status = STATUS_OK;
+  const bool converged = condenseSigma33(P, strain6, histN, stress6, Dtan, histTr, dox, tf);
   if (!converged) {
     status = STATUS_NO_CONVERGE;
     opserr << "WARNING LadrunoRCConcrete: sigma_33 condensation did not converge (tag "
@@ -603,7 +590,11 @@ int LadrunoRCConcrete::commitState(void)
     // frozen damage). Re-integrate IMPLICITLY at the converged strain to advance the
     // TRUE thresholds for next step's extrapolation and measure the implex error.
     double dt_ex = histTr.dt_bar, dc_ex = histTr.dc_bar;
-    this->integrate(false, 1.0);                       // implicit pass -> histTr = true state
+    // Ladruno WP-263 (m1): under -dualTangent the implicit commit pass builds no tangent, so Dtan stays
+    // the explicit pass's (condensed on PlaneStress/PlateFiber): the derivative of the map the step
+    // executed, which DisplacementControl::newStep reads for its predictor. Modes 0/1/2 keep the
+    // pre-WP behaviour (the implicit tangent is left here), bit-identical.
+    this->integrate(false, 1.0, P.tangentMode != 3);   // implicit pass -> histTr = true state
     implexError = fmax(fabs(dt_ex - histTr.dt_bar), fabs(dc_ex - histTr.dc_bar));
     // roll n -> n-1: the previously committed thresholds become the 'old' generation
     histTr.xt_old = histN.xt; histTr.xc_old = histN.xc; histTr.eps1_old = histN.eps1;

@@ -84,7 +84,7 @@ def _gpp():
 def _build_run(gpp, td, name, extra, includes):
     exe = os.path.join(td, name + ".exe")
     inc = [a for d in includes for a in ("-I", d)]
-    cc = subprocess.run([gpp, "-O2", "-std=c++17", *extra, *inc, _SRC, "-o", exe, *cxx_runtime_flags()],
+    cc = subprocess.run([gpp, "-O2", "-std=c++17", "-ffp-contract=off", *extra, *inc, _SRC, "-o", exe, *cxx_runtime_flags()],
                         stdin=subprocess.DEVNULL, capture_output=True, text=True)
     assert cc.returncode == 0, f"g++ failed:\n{cc.stderr}"
     rr = subprocess.run([exe], stdin=subprocess.DEVNULL, capture_output=True, text=True)
@@ -115,6 +115,8 @@ def oracle():
         elif p[0] == "IL":
             kv = {k: float(v) for k, v in zip(p[1::2], p[2::2])}
             rows[cur][-1].update({"cap": int(kv["CAP"]), "sh0": kv["SH0"], "shf": kv["SHF"], "floor": kv["FLOOR"]})
+        elif p[0] == "PSRAND":
+            timing["psrand"] = {k: float(v) for k, v in zip(p[1::2], p[2::2])}
         elif p[0] == "TIMING" and p[1] == "mode":
             timing[int(p[2])] = float(p[3])
     return rows, cls, timing
@@ -219,6 +221,25 @@ def test_capped_interlock_floor_and_conditioning(oracle):
     for r in shell:
         assert abs(r["sh0"]) <= 1e-12, f"exact capped shear stiffness not singular: {r['sh0']}"
         assert r["shf"] >= 0.5 * 0.01, f"production capped shear stiffness {r['shf']} < betaSrMin G / 2"
+
+
+def test_plane_stress_condensation_random_sweep(oracle):
+    """Review M1. The out-of-family review's random plane-stress probe (same RNG stream, 4000
+    configurations x 16 steps). The PRODUCTION condensation (kernel condenseSigma33, the material's
+    loop) steps on the mode-0 secant d22 for a dual material and takes the dual tangent at the
+    root, so: it never fails where mode 0 converges, and its eps33 / stress / history / iteration
+    count are mode 0's bit for bit. Break-the-gate: the LEGACY loop (Newton on the exact dual d22)
+    fails on the review's state (trial 2851 step 13: d22 = -11 at s33 = +0.5, dt = 0.905).
+    The condensed dual tangent equals an FD of the condensed map on every sampled state."""
+    _, _, extra = oracle
+    r = extra["psrand"]
+    assert r["trials"] >= 60000
+    assert r["fail0"] == 0 and r["fail3"] == 0, r
+    assert r["notBitIdentical"] == 0, f"mode 3's condensed stress path is not mode 0's: {r}"
+    assert r["it3"] == r["it0"], r
+    assert r["failLegacyOnly"] >= 1 and r["reviewLegacy"] == -1, f"the legacy dual-slope loop did not fail: {r}"
+    assert r["reviewProd"] >= 1, f"the production loop does not converge on the review's state: {r}"
+    assert r["fd"] >= 500 and r["fdOk"] == r["fd"] and r["fdWorst"] <= 1e-6, r
 
 
 def test_print_omitted_term_table(oracle):
