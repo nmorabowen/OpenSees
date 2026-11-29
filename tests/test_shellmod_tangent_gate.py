@@ -10,7 +10,7 @@ section, on elastic states.
 The rig: one ShellMITC4 on a LadrunoShellModifier with eight distinct, non-unit
 modifiers, wrapping a 4-layer LayeredShell of LadrunoJ2 plate fibres (Voce + two
 Armstrong-Frederick terms). Every DOF is driven: two COMMITTED imposed steps
-(Lagrange) of a membrane + bending + twist field, then the probe as a TRIAL state
+(Lagrange) along other modes, then the membrane + bending + twist probe as a TRIAL state
 set with setNodeDisp. ShellMITC4 strains its section from the nodal trial
 displacements on every force/tangent call, so a tangent read after a commit would
 be the tangent of a zero increment from the new committed state (the WP-265 eas
@@ -23,8 +23,14 @@ Asserted: the probe is plastic (the FD departs from the elastic K) and
 max|K - K_fd| <= FD_TOL * max|K|; the identity and the elastic tangents miss by
 more than 1e3 * FD_TOL (break-the-gate legs).
 
-Measured 2026-11-28 on the WP-262 build (ladrunoBuild ac449a03c): max|K - K_fd| /
-max|K| = 2.0e-7; the identity misses by 0.77 and the elastic tangent by 0.55.
+The committed path is NON-proportional (membrane shear + twist, then a reversed
+bending): there the AF consistent tangent is unsymmetric (asym of the FD 4.6e-3), so
+the symmetrized sym(K) is a break-the-gate leg that must miss.
+
+Measured 2026-11-29 on the WP-265 build (ladrunoBuild 9487ef843): max|K - K_fd| /
+max|K| = 4.5e-7; sym(K) misses by 2.3e-3, the identity by 0.52, the elastic tangent
+by 0.79. FD_TOL = 1e-5 is ~20x the error, not 100x: the FD noise floor of the
+plate-fibre condensation is ~1e-6, so a tighter gate would test the FD.
 """
 import numpy as np
 import pytest
@@ -40,12 +46,13 @@ _H, _NLAYERS = 0.1, 4
 _MODS = {"-f11": 0.7, "-f22": 0.9, "-f12": 0.6, "-m11": 0.5, "-m22": 0.8, "-m12": 0.4,
          "-v13": 0.9, "-v23": 0.7}
 _NODES = {1: (0.0, 0.0, 0.0), 2: (1.0, 0.05, 0.0), 3: (1.05, 1.0, 0.0), 4: (0.0, 0.95, 0.0)}
-_PATH = (0.4, 0.7)
-# h = 1e-6 is the measured optimum: 2.0e-7 (1e-5: 1.3e-6 truncation; 1e-7: 1.1e-6
-# and 1e-8: 3.9e-6, the noise floor of the plate-fibre sigma_zz condensation).
+# h = 1e-6 is the measured optimum (1e-5: truncation; 1e-7 and 1e-8: the noise floor
+# of the plate-fibre sigma_zz condensation, 1.1e-6 and 3.9e-6 on the first rig).
 FD_H = 1.0e-6
 FD_TOL = 1.0e-5
 PLASTIC_MIN = 0.05
+ASYM_MIN = 1.0e-5           # the non-proportional path must make the FD unsymmetric
+MISS_FACTOR = 10.0          # elastic / identity / symmetrized tangents miss by > 10 x tol
 
 # Only ShellMITC4: it re-strains its section on every force/tangent call, so the
 # trial rig drives it. ASDShellQ4 does not (setNodeDisp leaves its force unchanged:
@@ -98,20 +105,33 @@ def _build(ele):
     ops.timeSeries("Constant", 1)
 
 
-def _committed_path(ele, path=_PATH):
+def _path_modes():
+    """The committed path: two modes OTHER than the probe's (non-proportional):
+    membrane shear + twist, then a reversed bending with a stretch. On a
+    proportional path the AF consistent tangent is symmetric and a symmetrized
+    tangent would pass the gate."""
+    ua = np.zeros(24)
+    ub = np.zeros(24)
+    for tag, (x, y, _z) in _NODES.items():
+        ua[6 * (tag - 1):6 * tag] = [0.010 * y, 0.0, -0.10 * x * y, -0.10 * x, 0.10 * y, 0.0]
+        ub[6 * (tag - 1):6 * tag] = [-0.008 * x, 0.010 * y, 0.06 * x * x, 0.0, -0.12 * x, 0.001]
+    return ua, ub
+
+
+def _committed_path(ele, scale=1.0):
     """Imposed committed steps. The LAST step's pattern is kept, so its Lagrange
     constraint objects stay alive for printA's formTangent (removing it would leave
     the analysis model pointing at deleted SP constraints until the next analyze)."""
     _build(ele)
-    u_t = _target()
-    for k, a in enumerate(path):
+    modes = _path_modes()
+    for k, u in enumerate(modes):
         pat = 100 + k
         ops.pattern("Plain", pat, 1)
         for tag in _NODES:
             for d in range(6):
-                ops.sp(tag, d + 1, float(a * u_t[6 * (tag - 1) + d]))
+                ops.sp(tag, d + 1, float(scale * u[6 * (tag - 1) + d]))
         assert ops.analyze(1) == 0, f"imposed step {k} failed"
-        if k < len(path) - 1:
+        if k < len(modes) - 1:
             ops.remove("loadPattern", pat)
 
 
@@ -141,8 +161,8 @@ def _probe_trial(u, want_k=False):
 
 def _diag(case):
     ele = CASES[case]
-    # the elastic reference: the same rig after one tiny imposed step (strain ~1e-6)
-    _committed_path(ele, path=(1.0e-4,))
+    # the elastic reference: the same path scaled to strains ~1e-6
+    _committed_path(ele, scale=1.0e-4)
     K0 = _element_K()
     _committed_path(ele)
     probe = _probe_trial
@@ -154,10 +174,13 @@ def _diag(case):
         Kfd[:, d] = (probe(up) - probe(um)) / (2.0 * FD_H)
     f0, K = probe(u, want_k=True)
     scale = np.abs(K).max()
+    fds = np.abs(Kfd).max()
     return {"finite": float(np.isfinite(K).all() and np.isfinite(f0).all()),
             "plastic": np.abs(Kfd - K0).max() / np.abs(K0).max(),
+            "asym_fd": np.abs(Kfd - Kfd.T).max() / fds,
             "err": np.abs(K - Kfd).max() / scale,
-            "ident_err": np.abs(np.eye(24) - Kfd).max() / np.abs(Kfd).max()}
+            "sym_err": np.abs(0.5 * (K + K.T) - Kfd).max() / scale,
+            "ident_err": np.abs(np.eye(24) - Kfd).max() / fds}
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
@@ -166,7 +189,13 @@ def test_shellmod_tangent_matches_fd_at_a_plastic_state(case):
     assert r["finite"] == 1.0
     assert r["plastic"] >= PLASTIC_MIN, (
         f"{case}: probe not plastic enough (|K_fd-K0|/|K0| = {r['plastic']:.3e})")
+    assert r["asym_fd"] >= ASYM_MIN, (
+        f"{case}: the FD tangent is symmetric ({r['asym_fd']:.2e}); a symmetrized tangent "
+        f"would pass")
     assert r["err"] <= FD_TOL, (
         f"{case}: shell tangent on LadrunoShellModifier != FD of the resisting force: "
         f"max rel err {r['err']:.3e} (> {FD_TOL:.0e})")
-    assert r["plastic"] >= 1.0e3 * FD_TOL and r["ident_err"] >= 1.0e3 * FD_TOL
+    # break-the-gate legs: elastic, identity (the IDENT mutant) and symmetrized tangents
+    for name in ("plastic", "ident_err", "sym_err"):
+        assert r[name] >= MISS_FACTOR * FD_TOL, (
+            f"{case}: the '{name}' mutant misses by only {r[name]:.3e} (tol {FD_TOL:.0e})")
