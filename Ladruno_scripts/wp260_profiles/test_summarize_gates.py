@@ -329,6 +329,7 @@ def test_partial_d9_d2_d3_only_suppresses_pick_keeps_sec4_pass(tmp_path):
     ]
     snap = _make_sized_snap(tmp_path / "d9", d2_d3_pairs)
     txt = _run_summarize(snap, tmp_path / "d9.md")
+    assert txt.splitlines()[0] == "# WP-260 Wave 0 (`260-w0`) — PARTIAL (D9)"
 
     expected_present = (
         "`d2_cpml_wave[S]`, `d2_cpml_wave[L]`, `d3a_explicit_cdl_cpml[S]`, "
@@ -359,6 +360,7 @@ def test_complete_d1_input_prints_proposed_pick(tmp_path):
 
     snap = _make_sized_snap(tmp_path / "full", list(smod.EXPECTED_D1_DECK_SIZES))
     txt = _run_summarize(snap, tmp_path / "full.md")
+    assert txt.splitlines()[0] == "# WP-260 Wave 0 (`260-w0`) — FULL BASELINE"
 
     assert "Partial (D9)" not in txt
     assert "No pick: partial table (D9)" not in txt
@@ -375,6 +377,7 @@ def test_smoke_only_input_is_partial(tmp_path):
 
     clean_smoke = _make_clean_snap(tmp_path / "clean_smoke", SMOKE_SNAP)
     txt = _run_summarize(clean_smoke, tmp_path / "clean_smoke.md")
+    assert txt.splitlines()[0] == "# WP-260 Wave 0 (`260-w0`) — SMOKE / PRE-#1153/#1154 VERIFICATION"
 
     all_missing = ", ".join(f"`{d}[{s}]`" for d, s in smod.EXPECTED_D1_DECK_SIZES)
     assert (
@@ -402,6 +405,7 @@ def test_all_13_pairs_with_one_not_rankable_is_partial(tmp_path):
 
     snap = _make_sized_snap(tmp_path / "f3_d", list(smod.EXPECTED_D1_DECK_SIZES), mutate_fn=mut_d1a_l)
     txt = _run_summarize(snap, tmp_path / "f3_d.md")
+    assert txt.splitlines()[0] == "# WP-260 Wave 0 (`260-w0`) — PARTIAL (D9)"
 
     expected_present = ", ".join(
         f"`{d}[{s}]`"

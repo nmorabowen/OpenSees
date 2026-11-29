@@ -674,8 +674,6 @@ def main() -> int:
         })
 
     # Format 5-part deliverable (`wp-briefs.md` §5)
-    mode_tag = "SMOKE / PRE-#1153/#1154 VERIFICATION" if manifest.get("smoke") else "FULL BASELINE"
-
     def _fmt_load_stats(vals: List[float]) -> str:
         return (
             f"min={min(vals):.1f}%, med={statistics.median(vals):.1f}%, max={max(vals):.1f}%"
@@ -711,6 +709,12 @@ def main() -> int:
         if not_rankable_d1_items
         else ""
     )
+    if manifest.get("smoke"):
+        mode_tag = "SMOKE / PRE-#1153/#1154 VERIFICATION"
+    elif is_partial:
+        mode_tag = "PARTIAL (D9)"
+    else:
+        mode_tag = "FULL BASELINE"
 
     md: List[str] = []
     md.append(f"# WP-260 Wave 0 (`260-w0`) — {mode_tag}")
