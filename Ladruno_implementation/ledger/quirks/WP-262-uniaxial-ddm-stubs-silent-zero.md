@@ -52,3 +52,33 @@ status: "open"
   element updated. Latch whatever the trial state used. `LadrunoUniaxialJ2`
   latches `lchScaleTrial`, with a truss-chain regression in
   `tests/test_ladrunoUniaxialJ2_ddm_fiber.py`.
+
+#### Follow-up (WP-267)
+
+The **Still stubbed** bullet above is WP-262's text, kept as history. It is out of
+date for two materials. `LadrunoCohesiveHinge` and `LadrunoBondSlip` now implement
+the four sensitivity methods by the same recipe (templated kernels
+`LadrunoCohesiveHingeKernel.h`, `LadrunoBondSlipKernel.h`; PR #1176).
+`LadrunoBondSlip` also gained the `setParameter` / `updateParameter` it never had.
+
+Current list:
+- **Still stubbed** (they return 0): `LadrunoRebarBuckling` (WP-264 owns the file
+  this wave), every other fork uniaxial, and every fork nD material,
+  `LadrunoCohesiveHingeBiaxial` included.
+- **A material with DDM is not enough: its HOST must call it.**
+  - `LadrunoDispBeamColumn2d` and `LadrunoForceBeamColumn2d` accept
+    `parameter ... hinge Mc`, but their sensitivity methods never touch the hinge.
+    `sensNodeDisp` is 0 with no warning (DDM 0 vs FD up to −7.06e-3; #1184).
+  - `LadrunoIMKBeam` and `LadrunoEmbeddedRebar` (the `LadrunoBondSlip` host) have no
+    sensitivity methods.
+  - Only vanilla hosts such as `zeroLength` consume these two materials' DDM today.
+    So the hinge's P-M constants (P0, alphaPM, P0t, Pbal, muBal) cannot have a
+    non-zero sensitivity in any current host.
+- **Not differentiated** in `LadrunoCohesiveHinge`: the parent beam's axial force
+  `P_axial`.
+- **Not sent by `sendSelf`**, in either material: `SHV` and the raw inputs (the
+  user's penalty; the bond-slip raw backbone).
+- **`LadrunoBondSlip` DDM valid range:** exact on the ascending, softening and
+  residual branches and on elastic unload/reload off the cap. Not exact on the
+  plateau or while sliding, where it warns once (quirk
+  `WP-267-ddm-needs-the-consistent-tangent`).
