@@ -31,10 +31,12 @@ Recipe (OpenSeesPy)::
     n_fb = analyze_with_tangent_fallback(100, None, [("all", "exactTangent"), ("contact", 1)])
 
 Caveats:
-  * a refused switch raises (``setParameter`` / ``contactTangent`` fail by name since WP-274);
-  * DDM sensitivities (``sensitivityAlgorithm -computeAtEachStep``) of a step that COMMITS on the
-    robust tangent are wrong: ``analyze`` commits, and the sensitivity solve uses the converged
-    tangent. The engine warns once per process (D-B); pass ``log=[]`` to learn which steps fell back;
+  * a refused switch raises TangentFallbackError (``refused`` = True, ``reason`` = why), with no
+    retry: ``setParameter`` / ``contactTangent`` fail by name since WP-274;
+  * under DDM sensitivities (``sensitivityAlgorithm``) the engine REFUSES every switch to the
+    robust tangent (owner decision D-B, 2026-11-30: the sensitivities of a step that commits on a
+    non-consistent tangent are wrong, and ``analyze`` commits). So under DDM the recipe cannot
+    fall back: a failed step raises TangentFallbackError at once (the exact tangent stays on);
   * a static ``cutback`` needs ``set_increment(scale)``: the helper cannot read the integrator's
     load increment, so it asks the script to scale it (``scale`` = 1/n before the sub-steps, 1.0
     after).
@@ -42,12 +44,22 @@ Caveats:
 
 
 class TangentFallbackError(RuntimeError):
-    """A step failed on the robust tangent too, after every retry."""
+    """A step failed on the robust tangent too, after every retry -- or the switch itself was
+    refused (``refused`` True; under DDM sensitivities a switch to robust always is, D-B)."""
 
-    def __init__(self, step, code, fallbacks):
-        super().__init__(f"analyze_with_tangent_fallback: step {step} failed (analyze -> {code}) "
-                         f"after {fallbacks} fallback(s)")
+    def __init__(self, step, code, fallbacks, reason=None):
+        msg = (f"analyze_with_tangent_fallback: step {step} failed (analyze -> {code}) "
+               f"after {fallbacks} fallback(s)")
+        if reason:
+            msg += f"; {reason}"
+        super().__init__(msg)
         self.step, self.code, self.fallbacks = step, code, fallbacks
+        self.refused, self.reason = reason is not None, reason
+
+
+_REFUSED = ("the switch of the targets to {v} was REFUSED by the engine ({exc}); read the WARNING "
+            "on stderr. Under DDM sensitivities (sensitivityAlgorithm) every switch to the robust "
+            "tangent is refused by design (WP-274, D-B), so no fallback was attempted")
 
 
 def _resolve_ops(ops):
@@ -108,7 +120,12 @@ def analyze_with_tangent_fallback(nsteps, dt, targets, robust=0, exact=1, maxRet
         if dt is None and set_increment is None:
             raise ValueError("a static cutback needs set_increment(scale) (the helper cannot read "
                              "the integrator's load increment)")
-    switch_targets(targets, exact, ops)
+    try:
+        switch_targets(targets, exact, ops)
+    except TangentFallbackError:
+        raise
+    except Exception as exc:                       # refused before the first step
+        raise TangentFallbackError(-1, 0, 0, _REFUSED.format(v=exact, exc=exc)) from exc
     fallbacks = 0
     for k in range(int(nsteps)):
         code = _step(ops, dt, 1, set_increment)
@@ -116,6 +133,10 @@ def analyze_with_tangent_fallback(nsteps, dt, targets, robust=0, exact=1, maxRet
             continue
         try:
             switch_targets(targets, robust, ops)
+        except Exception as exc:                   # e.g. DDM on (D-B): fail the step honestly
+            switch_targets(targets, exact, ops)    # undo a partial switch; exact is always allowed
+            raise TangentFallbackError(k, code, fallbacks, _REFUSED.format(v=robust, exc=exc)) from exc
+        try:
             for r in range(1, int(maxRetry) + 1):
                 fallbacks += 1
                 if log is not None:

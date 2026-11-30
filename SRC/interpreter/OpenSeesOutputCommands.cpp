@@ -313,7 +313,7 @@ int OPS_LadrunoProjectionTieForce()
 #include <FE_EleIter.h>
 #include <LadrunoContactFE.h>
 #include <atomic>
-#include "LadrunoTangentSwitch.h"  // Ladruno WP-274: the D-B DDM warning
+#include "LadrunoTangentSwitch.h"  // Ladruno WP-274: the D-B refusal under DDM
 
 // ---------------------------------------------------------------------------
 // Ladruno (ADR-78 P4, finding 1) — a declaration refusal is only HALF a contract
@@ -1740,6 +1740,8 @@ int OPS_LadrunoContactTangent()
                   "changed (WP-274)\n";
         return -1;
     }
+    if (on == 0 && ladruno_tangent_switch::refuseRobustUnderDDM("contactTangent", 0.0))
+        return -1;                                  // D-B: refused before anything changes
     if (on == 1 && lane == 2 && twoD) {
         opserr << "WARNING contactTangent " << tag << ": -geomtan on -mortar is a 3D-mortar option "
                   "(WP-270); this pair is 2D. Refused, nothing changed (WP-274)\n";
@@ -1775,8 +1777,6 @@ int OPS_LadrunoContactTangent()
                       "needs a non-symmetric solver (system FullGeneral/UmfPack/BandGeneral/Pardiso "
                       "mtype 11). Printed once per process (WP-274)\n";
     }
-    if (on == 0 && ladruno_tangent_switch::sensitivityActive())
-        ladruno_tangent_switch::warnRobustUnderDDM("contactTangent");
     int m = on;
     return (OPS_SetIntOutput(&one, &m, true) < 0) ? -1 : 0;
 }

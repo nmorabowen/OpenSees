@@ -12222,7 +12222,9 @@ setParameter(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
   // (owner, 2026-11-30: the general fix is #1204's follow-up).
   if (argLoc >= argc)
     return TCL_OK;
-  if (ladruno_tangent_switch::switchTokenIn((const char **)&argv[argLoc], argc - argLoc) != 0) {
+  if (const char *tok = ladruno_tangent_switch::switchTokenIn((const char **)&argv[argLoc], argc - argLoc)) {
+    if (ladruno_tangent_switch::refuseRobustUnderDDM(tok, newValue))   // D-B: refused, untouched
+      return TCL_ERROR;
     ladruno_tangent_switch::ApplyResult res =
         ladruno_tangent_switch::applyElementState(&theDomain, newValue, (const char **)&argv[argLoc],
                                                   argc - argLoc, flag, eleIDs);

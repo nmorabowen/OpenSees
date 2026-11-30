@@ -32,7 +32,6 @@ Binary-level: the orchestrator runs it on the WP-274 build.
 """
 import math
 import os
-import subprocess
 import tempfile
 
 import numpy as np
@@ -40,7 +39,6 @@ import pytest
 
 from _testbed import ops
 from _testbed import sanisand_newton_count as snc
-from _testbed.subprocess_run import pinned_child
 
 pytestmark = [pytest.mark.zone_a]
 
@@ -914,34 +912,37 @@ def _nts_2d():
 
 
 # =============================================================================
-#  gate 7: DDM -- a switch to robust with sensitivities on warns once per process
+#  gate 7: DDM -- D-B (owner, 2026-11-30, revised): a switch to robust is REFUSED while
+#  sensitivities are on; a switch to exact stays allowed. Decided at the command (objects
+#  cannot see the integrator's SensitivityKey), before any object is touched.
 # =============================================================================
-_DDM_CHILD = r"""
-import sys
-sys.path.insert(0, {here!r})
-import test_wp274_runtime_tangent_switch as t
-from _testbed import ops
-t.CASES["brick_corot"]["build"](False)
-ops.setParameter("-val", 0, "-ele", 1, "corotTangent")        # sensitivities OFF: no warning
-print("MARK-A", flush=True)
-if {ddm}:
+_DDM_MSG = "refused -- DDM sensitivities are on"
+
+
+def test_ddm_refuses_a_switch_to_robust(capfd):
+    CASES["brick_corot"]["build"](False)
+    ops.setParameter("-val", 0, "-ele", 1, "corotTangent")          # sensitivities OFF: accepted
     ops.sensitivityAlgorithm("-computeAtEachStep")
-ops.setParameter("-val", 1, "-ele", 1, "corotTangent")        # exact: no warning
-ops.setParameter("-val", 0, "-ele", 1, "corotTangent")        # robust: THE warning
-ops.setParameter("-val", 0, "-ele", 2, "corotTangent")        # once per process
-print("MARK-B", flush=True)
-"""
+    ops.setParameter("-val", 1, "-ele", 1, 2, "corotTangent")       # exact: allowed under DDM
+    assert list(ops.eleResponse(1, "tangentMode")) == [1.0]
+    for args in ((0, "-ele", 1, "corotTangent"), (0, "corotTangent"), (0, "-ele", 1, "exactTangent"),
+                 (0, "-eleRange", 1, 6, "corotTangent")):
+        _refused(lambda: ops.setParameter("-val", *args), capfd, _DDM_MSG, "WP-274, D-B")
+    assert all(list(ops.eleResponse(e, "tangentMode")) == [1.0] for e in (1, 2)),         "a refused switch to robust changed a mode"
+    assert list(ops.eleResponse(3, "tangentMode")) == [0.0]        # untouched by the refusals
 
 
-@pytest.mark.parametrize("ddm", [True, False], ids=["ddm_on", "ddm_off"])
-def test_ddm_warning_once_per_process(ddm):
-    argv, env = pinned_child(["-u", "-c", _DDM_CHILD.format(here=_HERE, ddm=ddm)])
-    p = subprocess.run(argv, env=env, cwd=_HERE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-                       timeout=300)
-    out = p.stdout
-    assert p.returncode == 0 and "MARK-B" in out, out[-3000:]
-    n = out.count("a ROBUST (non-consistent) tangent is now active while DDM")
-    assert n == (1 if ddm else 0), out[-3000:]
-    if ddm:
-        assert out.index("MARK-A") < out.index("a ROBUST (non-consistent)")
+def test_ddm_refuses_a_material_switch_to_robust(capfd):
+    _rc_build(True)
+    ops.sensitivityAlgorithm("-computeAtEachStep")
+    _refused(lambda: ops.setParameter("-val", 0, "-ele", 1, "dualTangent"), capfd, _DDM_MSG)
+    assert list(ops.eleResponse(1, "material", 1, "tangentMode"))[0] == 1.0
+
+
+@pytest.mark.parametrize("lane,robust", [("mortar", "gram"), ("nts", "robust")])
+def test_ddm_refuses_contact_robust(lane, robust, capfd):
+    CASES[lane]["build"](True)
+    ops.sensitivityAlgorithm("-computeAtEachStep")
+    _refused(lambda: ops.contactTangent(1, robust), capfd, _DDM_MSG)
+    assert ops.contactTangent(1) == 1
+    assert ops.contactTangent(1, "exact") == 1                       # exact: allowed

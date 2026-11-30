@@ -79,6 +79,24 @@ def test_every_retry_failing_raises_and_ends_on_exact():
     assert list(ops.eleResponse(1, "tangentMode")) == [1.0]
 
 
+def test_under_ddm_the_recipe_fails_the_step_without_falling_back(capfd):
+    """D-B (refuse): under DDM sensitivities the switch to robust is refused, so a failed step
+    raises at once, refused=True, no retry, the exact tangent left on."""
+    t._up_build(True, maxit=1)                       # every step fails at maxit 1
+    ops.sensitivityAlgorithm("-computeAtEachStep")
+    with pytest.raises(TangentFallbackError) as ei:
+        analyze_with_tangent_fallback(3, 0.05, UP_TARGETS, maxRetry=2, ops=ops)
+    e = ei.value
+    assert e.refused and e.fallbacks == 0 and e.step == 0, (e.refused, e.fallbacks, e.step)
+    assert "REFUSED" in str(e) and "D-B" in str(e)
+    assert "refused -- DDM sensitivities are on" in capfd.readouterr().err
+    assert list(ops.eleResponse(1, "tangentMode")) == [1.0]
+    # robust-first cannot even start under DDM: its first switch is to 0
+    with pytest.raises(TangentFallbackError) as ei:
+        analyze_with_tangent_fallback(1, 0.05, UP_TARGETS, robust=1, exact=0, ops=ops)
+    assert ei.value.refused and ei.value.step == -1
+
+
 def test_cutback_retries_in_substeps():
     """maxRetry 2 with cutback 2: the second retry runs 4 sub-steps of dt/4."""
     t._up_build(False, maxit=1)
@@ -170,3 +188,76 @@ def test_tcl_helper_on_classic_tcl(tmp_path):
     assert float(res["RES-after"][0]) == 1.0
     assert res["RES-contactTangent"] == ["1"]
     assert abs(float(res["RES-tip"][0]) - 3.0) < 1e-9
+
+
+# ------------------------------------------------------- rollback across a failed step
+# Review 08 §5 (2026-11-30): the retry on the other tangent must start from the clean committed
+# state. Each deck runs to step k, then step k is taken two ways:
+#   A  fail -> switch -> retry: step k is forced to fail (the deck's test at 1e-30, 1 iteration),
+#      OpenSees reverts (Domain::revertToLastCommit: nodes, elements, the contact domain, then
+#      Domain::update() at the committed displacement), the targets switch, step k is retried
+#      with the deck's own test;
+#   B  switch -> run: the targets switch, step k runs.
+# The committed state after step k must be bit-identical (both take the same tangent from the
+# same committed state; trial state leaked from A's failed attempt would show), and so must the
+# per-object probes below. Counters that DEFINE themselves as "every attempt" are excluded and
+# checked to have grown instead: the SANISAND substep census and dual-tangent attempt counters
+# ("NOT reset by revertToLastCommit -- a failed step's cost must survive for the post-mortem").
+_TESTS = {
+    "sanisand": ("NormUnbalance", 1.0e-2, 100, 0), "rc": ("NormUnbalance", 1.0e-7, 200, 0),
+    "hs": ("NormUnbalance", 1.0e-8, 200, 0), "brick_corot": ("NormUnbalance", 1.0e-8, 50, 0),
+    "tet10_corot": ("NormUnbalance", 1.0e-8, 50, 0), "up_corot": ("NormUnbalance", 1.0e-9, 40, 0),
+    "mortar": ("NormDispIncr", 1.0e-13, 60, 0), "nts": ("NormDispIncr", 1.0e-11, 60, 0),
+}
+
+
+def _probe(case):
+    """(state that a leaked trial could corrupt, attempt counters) beyond the nodal displacements."""
+    if case == "sanisand":
+        g = lambda n: list(ops.eleResponse(1, "material", 1, n))
+        st = g("dualTangentStats")
+        return [*g("stress"), *g("state"), st[0], st[6], st[7]], g("substepStats") + st[1:6]
+    if case == "rc":
+        out = []
+        for gp in range(1, 9):
+            out += list(ops.eleResponse(1, "material", gp, "crackState"))
+            out += list(ops.eleResponse(1, "material", gp, "damage"))
+            out += list(ops.eleResponse(1, "material", gp, "stress"))
+        return out, []
+    if case == "hs":
+        return (list(ops.eleResponse(1, "material", 1, "stress"))
+                + list(ops.eleResponse(1, "material", 1, "regime")), [])
+    if case == "mortar":
+        return [ops.ladrunoMortarPenetration()], []
+    if case == "nts":
+        return [ops.ladrunoContactForce(1)], []
+    return list(ops.eleResponse(1, "stiff")), []
+
+
+def _step_k(case, exact, k, fail_first):
+    c = t.CASES[case]
+    c["build"](exact)
+    for j in range(k):
+        assert c["step"](j) == 0
+    if fail_first:
+        ops.test(_TESTS[case][0], 1.0e-30, 1, 0)
+        assert c["step"](k) != 0, f"{case}: the forced failure did not fail"
+    ops.test(*_TESTS[case])
+    c["switch"](0 if exact else 1)
+    assert c["step"](k) == 0, f"{case}: step {k} failed after the switch (fail_first={fail_first})"
+    probe, census = _probe(case)
+    return c["snap"](), [float(v).hex() for v in probe], census
+
+
+@pytest.mark.parametrize("case", sorted(t.CASES))
+@pytest.mark.parametrize("exact", [True, False], ids=["exact_to_robust", "robust_to_exact"])
+def test_failed_step_rollback_leaks_no_trial_state(case, exact):
+    k = t.CASES[case]["n"] // 2
+    snap_b, probe_b, census_b = _step_k(case, exact, k, fail_first=False)
+    snap_a, probe_a, census_a = _step_k(case, exact, k, fail_first=True)
+    assert snap_a == snap_b, f"{case}: the retried step differs from the switched-first step"
+    assert probe_a == probe_b, f"{case}: object state leaked across the failed step"
+    assert len(census_a) == len(census_b)
+    assert all(a >= b for a, b in zip(census_a, census_b)), (census_a, census_b)
+    if case == "sanisand":
+        assert sum(census_a) > sum(census_b), "the failed attempt left no trace in the census"

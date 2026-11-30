@@ -39,16 +39,15 @@
 //      its SensitivityKey set by `sensitivityAlgorithm`). An OBJECT cannot know
 //      this: the key lives on the integrator, which no DomainComponent can reach,
 //      and activateParameter() tells only the parameter's own target -- while the
-//      DDM solve uses EVERY object's converged tangent. So the D-B warning is
-//      raised here, at the command, not in the objects.
-//   3. warnRobustUnderDDM(): the D-B warning, once per process (an atomic latch:
-//      a diagnostic, not model state, so WP-258's no-shared-state rule for mode
-//      flags is not engaged).
+//      DDM solve uses EVERY object's converged tangent. So the D-B refusal is
+//      decided here, at the command, not in the objects.
+//   3. refuseRobustUnderDDM(): D-B (owner, 2026-11-30, revised from "warn"):
+//      a switch to the robust tangent (value 0) while sensitivities are on is
+//      REFUSED before any object is touched; switching to exact stays allowed.
 
 #ifndef LadrunoTangentSwitch_h
 #define LadrunoTangentSwitch_h
 
-#include <atomic>
 #include <cstring>
 
 #include <Domain.h>
@@ -90,17 +89,18 @@ inline bool sensitivityActive(void)
     return false;
 }
 
-// D-B (owner, 2026-11-30): warn, do not refuse; once per process.
-inline void warnRobustUnderDDM(const char *what)
+// D-B (owner, 2026-11-30, revised: REFUSE, not warn -- a stderr line is missed in batch
+// runs, and silent wrong sensitivities are what the dual program exists to remove). True =
+// refused: the caller returns an error and changes nothing.
+inline bool refuseRobustUnderDDM(const char *what, double value)
 {
-    static std::atomic<bool> warned(false);
-    if (warned.exchange(true))
-        return;
-    opserr << "WARNING " << what << ": a ROBUST (non-consistent) tangent is now active while DDM "
-              "sensitivities are on (sensitivityAlgorithm). The DDM solve uses the converged "
-              "tangent, so the sensitivities of every step that COMMITS on the robust tangent "
-              "are wrong. Switch back to the exact tangent before the step commits (the "
-              "analyze_with_tangent_fallback recipe does). WP-274; printed once per process.\n";
+    if (value != 0.0 || !sensitivityActive())
+        return false;
+    opserr << "WARNING " << what << " 0: refused -- DDM sensitivities are on (sensitivityAlgorithm), "
+              "and the DDM solve uses the converged tangent, so every step that committed on a "
+              "robust (non-consistent) tangent would have WRONG sensitivities. Nothing was "
+              "switched; switching to the exact tangent (1) is allowed. (Ladruno WP-274, D-B)\n";
+    return true;
 }
 
 struct ApplyResult {
@@ -150,7 +150,8 @@ inline ApplyResult applyElementState(Domain *theDomain, double value, const char
 //  * a token that NO element claimed fails too (a switch that switched nothing:
 //    `corotTangent` on a vanilla element, `dualTangent` on an element whose
 //    materials have no dual tangent);
-//  * a switch to the robust tangent while sensitivities are on warns (D-B).
+//  (a switch to robust while sensitivities are on never gets here: the callers
+//  refuse it first, refuseRobustUnderDDM, D-B.)
 inline int verdict(const ApplyResult &r, double value, const char **argv, int argc)
 {
     const char *tok = switchTokenIn(argv, argc);
@@ -168,8 +169,6 @@ inline int verdict(const ApplyResult &r, double value, const char **argv, int ar
                   "LadrunoUP with -geom corot, exactTangent -> any of them); nothing was switched\n";
         return -1;
     }
-    if (tok != 0 && value == 0.0 && r.claimed > 0 && sensitivityActive())
-        warnRobustUnderDDM(tok);
     return 0;
 }
 

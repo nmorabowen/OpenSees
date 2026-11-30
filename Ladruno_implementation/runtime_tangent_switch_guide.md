@@ -86,8 +86,12 @@ the exact tangent cheaper overall in almost every deck.
 
 A DDM solve uses the converged tangent. A step that commits on the robust tangent has wrong
 sensitivities, and `analyze` commits inside, so the recipe cannot restore exact first. The engine
-warns once per process when a switch to robust happens while `sensitivityAlgorithm` is on
-(owner decision D-B: warn, do not refuse); pass `log=[]` to the Python helper to learn which steps
+REFUSES every switch to robust while `sensitivityAlgorithm` is on (owner decision D-B,
+2026-11-30: refuse, not warn); a switch to exact is allowed. Under DDM the recipe therefore
+cannot fall back: a failed step raises `TangentFallbackError` with `refused=True` and no retry.
+The gap: objects that are robust when `sensitivityAlgorithm` is called (built robust, which is
+every default, or switched before) run DDM on that tangent, as they always could. Pass `log=[]`
+to the Python helper outside DDM to learn which steps
 fell back.
 
 ## Not here

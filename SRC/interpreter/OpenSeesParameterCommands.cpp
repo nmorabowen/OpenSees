@@ -679,7 +679,9 @@ int OPS_setParameter() {
   // void). For a WP-274 switch token the same loop runs with the counts kept,
   // and a refusal -- or a token no element claims -- fails the command
   // (LadrunoTangentSwitch.h). Every other name keeps the vanilla path verbatim.
-  if (ladruno_tangent_switch::switchTokenIn(&argv[0], (int)argv.size()) != 0) {
+  if (const char *tok = ladruno_tangent_switch::switchTokenIn(&argv[0], (int)argv.size())) {
+    if (ladruno_tangent_switch::refuseRobustUnderDDM(tok, newValue))   // D-B: refused, untouched
+      return -1;
     ladruno_tangent_switch::ApplyResult res =
         ladruno_tangent_switch::applyElementState(theDomain, newValue, &argv[0], (int)argv.size(),
                                                   flag, eleIDs);

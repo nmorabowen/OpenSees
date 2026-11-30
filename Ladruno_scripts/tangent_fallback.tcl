@@ -15,7 +15,9 @@
 # dt: {} (or 0) = static (analyze 1), else transient (analyze 1 dt).
 # cutback: {} or an int >= 2; retry r runs the step in cutback**r sub-steps. A static cutback
 # needs setIncrement, a command prefix called with the scale (1/n before, 1.0 after).
-# Returns the number of fallbacks; a step that fails on every retry is an error.
+# Returns the number of fallbacks; a step that fails on every retry is an error. A REFUSED switch
+# is an error too, with no retry: under DDM sensitivities the engine refuses every switch to the
+# robust tangent (WP-274 D-B), so a failed step there is an error at once.
 
 proc tangent_fallback_switch {targets value} {
     foreach t $targets {
@@ -53,7 +55,12 @@ proc analyze_with_tangent_fallback {nsteps dt targets {robust 0} {exact 1} {maxR
     for {set k 0} {$k < $nsteps} {incr k} {
         set code [tangent_fallback_step $dt 1 $setIncrement]
         if {$code == 0} { continue }
-        tangent_fallback_switch $targets $robust
+        if {[catch {tangent_fallback_switch $targets $robust} msg]} {
+            tangent_fallback_switch $targets $exact
+            error "analyze_with_tangent_fallback: step $k failed (analyze -> $code); the switch to\
+                   the robust tangent was REFUSED ($msg; see the WARNING on stderr). Under DDM\
+                   sensitivities every switch to robust is refused by design (WP-274, D-B)"
+        }
         for {set r 1} {$r <= $maxRetry} {incr r} {
             incr fallbacks
             set nsub [expr {$cutback ne "" ? int(pow($cutback, $r)) : 1}]
