@@ -316,6 +316,13 @@ int OPS_Parameter() {
     }
   }
 
+  // Ladruno WP-274 (review of #1207, M3a): the WP-274 tangent switches are not
+  // registrable as parameter components (no D-B check, refusals discarded).
+  if (ladruno_tangent_switch::refuseParameterRoute("parameter", argv.data(), (int)argv.size())) {
+    for (int i = 0; i < (int)argv.size(); ++i) delete[] argv[i];
+    return -1;
+  }
+
   // Create new parameter
   Parameter *newParameter;
   if (element != 0) {
@@ -443,6 +450,13 @@ int OPS_addToParameter() {
       argv[i] = new char[128];
 
       strcpy(argv[i], OPS_GetStringFromAll(buffer, 128));
+    }
+
+    // Ladruno WP-274 (review of #1207, M3a): see OPS_Parameter.
+    if (ladruno_tangent_switch::refuseParameterRoute("addToParameter", (const char **)argv, numr)) {
+      for (int i = 0; i < numr; ++i) delete[] argv[i];
+      delete[] argv;
+      return -1;
     }
 
     theParameter->addComponent(theObject, (const char **)argv, numr);
@@ -595,17 +609,20 @@ int OPS_setParameter() {
 
   opt = OPS_GetString();
 
-  // Ladruno WP-274: for a WP-274 switch token with no element selector, the
-  // first arg IS the token (flag 0 = every element). Vanilla consumes it here
-  // as the selector, which for any other name stays exactly as it was (owner,
-  // 2026-11-30: the general fix is #1204's follow-up).
+  // Ladruno WP-274: with no element selector vanilla consumes the first arg here
+  // as if it were one. Kept as `lostOpt`: when the command names a WP-274 switch
+  // token (the token itself, or `material <k> <token>`), it is put back below and
+  // the token reaches every element (flag 0); any other name stays exactly as in
+  // vanilla (owner, 2026-11-30: the general fix is #1204's follow-up).
+  const char *lostOpt = 0;      // Ladruno WP-274
+  bool eleListGiven = false;    // Ladruno WP-274
   if (strcmp(opt, "-ele") != 0 && strcmp(opt, "-eles") != 0 &&
-      strcmp(opt, "-element") != 0 && strcmp(opt, "-eleRange") != 0 &&
-      ladruno_tangent_switch::isSwitchToken(opt))
-    OPS_ResetCurrentInputArg(-1);
+      strcmp(opt, "-element") != 0 && strcmp(opt, "-eleRange") != 0)
+    lostOpt = opt;
 
   if ((strcmp(opt, "-ele") == 0) || (strcmp(opt, "-eles") == 0) ||
       (strcmp(opt, "-element") == 0)) {
+    eleListGiven = true;        // Ladruno WP-274
     //
     // read in a list of ele until end of command or other flag
     //
@@ -669,6 +686,12 @@ int OPS_setParameter() {
     argv.push_back(opt);
   }
 
+  // Ladruno WP-274: put a consumed non-selector back when the command names a
+  // switch token (see lostOpt above).
+  if (lostOpt != 0 && (ladruno_tangent_switch::isSwitchToken(lostOpt) ||
+                       ladruno_tangent_switch::switchTokenIn(argv.data(), (int)argv.size()) != 0))
+    argv.insert(argv.begin(), lostOpt);
+
   if (argv.empty()) return 0;
 
   Domain* theDomain = OPS_GetDomain();
@@ -682,6 +705,8 @@ int OPS_setParameter() {
   if (const char *tok = ladruno_tangent_switch::switchTokenIn(&argv[0], (int)argv.size())) {
     if (ladruno_tangent_switch::refuseRobustUnderDDM(tok, newValue))   // D-B: refused, untouched
       return -1;
+    if (ladruno_tangent_switch::refuseSelection(theDomain, tok, eleListGiven, flag, eleIDs))
+      return -1;                                    // empty -ele / a missing tag: untouched
     ladruno_tangent_switch::ApplyResult res =
         ladruno_tangent_switch::applyElementState(theDomain, newValue, &argv[0], (int)argv.size(),
                                                   flag, eleIDs);

@@ -78,15 +78,23 @@ inline const char *switchTokenIn(const char **argv, int argc)
     return 0;
 }
 
-inline bool sensitivityActive(void)
+// DDM-capable, conservatively (review of #1207, M3b): 1 = an integrator's SensitivityKey is
+// set (`sensitivityAlgorithm`); 2 = an integrator exists AND the domain holds a Parameter, so
+// `computeGradients` can run DDM without the key ever being set. 0 = neither. Case 2 also
+// catches a `parameter` used only for `updateParameter`: the refusal names it.
+// Caveat (DL): the interpreter keeps a static integrator after a switch to a transient analysis
+// (and the reverse), so a finished DDM stage keeps answering 1 until `wipe`/`wipeAnalysis`.
+inline int sensitivityActive(void)
 {
     StaticIntegrator **si = OPS_GetStaticIntegrator();
-    if (si != 0 && *si != 0 && (*si)->activateSensitivity())
-        return true;
     TransientIntegrator **ti = OPS_GetTransientIntegrator();
-    if (ti != 0 && *ti != 0 && (*ti)->activateSensitivity())
-        return true;
-    return false;
+    const bool haveSI = (si != 0 && *si != 0), haveTI = (ti != 0 && *ti != 0);
+    if ((haveSI && (*si)->activateSensitivity()) || (haveTI && (*ti)->activateSensitivity()))
+        return 1;
+    Domain *d = OPS_GetDomain();
+    if ((haveSI || haveTI) && d != 0 && d->getNumParameters() > 0)
+        return 2;
+    return 0;
 }
 
 // D-B (owner, 2026-11-30, revised: REFUSE, not warn -- a stderr line is missed in batch
@@ -94,13 +102,54 @@ inline bool sensitivityActive(void)
 // refused: the caller returns an error and changes nothing.
 inline bool refuseRobustUnderDDM(const char *what, double value)
 {
-    if (value != 0.0 || !sensitivityActive())
+    if (value != 0.0)
         return false;
-    opserr << "WARNING " << what << " 0: refused -- DDM sensitivities are on (sensitivityAlgorithm), "
-              "and the DDM solve uses the converged tangent, so every step that committed on a "
+    const int why = sensitivityActive();
+    if (why == 0)
+        return false;
+    opserr << "WARNING " << what << " 0: refused -- "
+           << (why == 1 ? "DDM sensitivities are on (sensitivityAlgorithm)"
+                        : "DDM sensitivities are possible (an integrator and a `parameter` exist, so "
+                          "computeGradients can run DDM; remove the parameter to switch)")
+           << ", and the DDM solve uses the converged tangent, so every step that committed on a "
               "robust (non-consistent) tangent would have WRONG sensitivities. Nothing was "
               "switched; switching to the exact tangent (1) is allowed. (Ladruno WP-274, D-B)\n";
     return true;
+}
+
+// Review of #1207, M3a: the `parameter` / `addToParameter` + `updateParameter` route would
+// switch a tangent with no D-B check and no verdict (Parameter::update's result is discarded,
+// #1204). The four tokens are therefore NOT registrable that way: refused by name.
+inline bool refuseParameterRoute(const char *cmd, const char **argv, int argc)
+{
+    const char *tok = switchTokenIn(argv, argc);
+    if (tok == 0)
+        return false;
+    opserr << "WARNING " << cmd << ": '" << tok << "' is a WP-274 tangent switch; switch it with "
+              "`setParameter -val 1|0 ... " << tok << "` (which checks DDM and surfaces refusals), "
+              "not through a parameter object. Refused.\n";
+    return true;
+}
+
+// Review of #1207, m2: for a switch token, an explicit element selection must be explicit:
+// `-ele` with no tag (vanilla falls back to EVERY element) or a tag that is not in the domain
+// (vanilla skips it silently) is refused BEFORE anything is switched. True = refused.
+inline bool refuseSelection(Domain *theDomain, const char *tok, bool selectorGiven, int flag,
+                            const ID &eleIDs)
+{
+    if (selectorGiven && flag == 0) {
+        opserr << "WARNING setParameter " << tok << ": -ele with no element tag (vanilla would "
+                  "switch EVERY element); refused, nothing switched (WP-274)\n";
+        return true;
+    }
+    if (flag == 1 && theDomain != 0)
+        for (int i = 0; i < eleIDs.Size(); i++)
+            if (theDomain->getElement(eleIDs(i)) == 0) {
+                opserr << "WARNING setParameter " << tok << ": element " << eleIDs(i)
+                       << " is not in the domain; refused, nothing switched (WP-274)\n";
+                return true;
+            }
+    return false;
 }
 
 struct ApplyResult {

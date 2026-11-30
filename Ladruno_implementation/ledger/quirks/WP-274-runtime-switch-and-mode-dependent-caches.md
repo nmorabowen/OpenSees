@@ -29,4 +29,12 @@ status: "open"
     `integrate3D()` before the σ₃₃ condensation reads it. RC under `-implex` with tangentMode 3:
     the commit pass leaves the explicit pass's tangent (WP-263 m1), so a switch right after a
     commit moves the next predictor only.
-- **Gate:** `tests/test_wp274_runtime_tangent_switch.py::test_toggle_is_a_bit_identical_no_op`.
+  - **LadrunoRCConcrete, condensed views (review of #1207, m4):** not state, but a path: the σ₃₃
+    condensation iterates on the d22 of `itMode = (tangentMode == 3) ? 0 : tangentMode`
+    (`LadrunoRCKernel.h`). Built in mode 0 a switch keeps the stress path bit-identical; built
+    `-secant`/`-numericalTangent`, mode 3 iterates on mode 0's d22, not its own, so in PlaneStress
+    and PlateFiber the switch moves the stress path at the condensation tolerance. Not changed
+    (a kernel edit, and the default path is mode 0).
+- **Gate:** `tests/test_wp274_runtime_tangent_switch.py::test_toggle_is_a_bit_identical_no_op`;
+  the failed-step rollback (fail → switch → retry == switch → run, bit for bit) is
+  `tests/test_wp274_tangent_fallback.py::test_failed_step_rollback_leaks_no_trial_state`.

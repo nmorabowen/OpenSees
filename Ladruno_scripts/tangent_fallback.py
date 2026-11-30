@@ -43,23 +43,32 @@ Caveats:
 """
 
 
+
 class TangentFallbackError(RuntimeError):
     """A step failed on the robust tangent too, after every retry -- or the switch itself was
-    refused (``refused`` True; under DDM sensitivities a switch to robust always is, D-B)."""
+    refused (``refused`` True; under DDM sensitivities a switch to robust always is, D-B).
 
-    def __init__(self, step, code, fallbacks, reason=None):
+    ``committed`` is the fraction of the failed step that IS committed: cut-back sub-steps that
+    converged stay committed, so the model sits at t_n + committed * dt (static: the load factor
+    advanced by committed increments). 0 when nothing of the step was committed."""
+
+    def __init__(self, step, code, fallbacks, reason=None, committed=0.0):
         msg = (f"analyze_with_tangent_fallback: step {step} failed (analyze -> {code}) "
                f"after {fallbacks} fallback(s)")
+        if committed:
+            msg += (f"; {committed:g} of the step is COMMITTED (converged cut-back sub-steps): the "
+                    f"model is at t_n + {committed:g} * dt, not at the last full step")
         if reason:
             msg += f"; {reason}"
         super().__init__(msg)
-        self.step, self.code, self.fallbacks = step, code, fallbacks
+        self.step, self.code, self.fallbacks, self.committed = step, code, fallbacks, committed
         self.refused, self.reason = reason is not None, reason
 
 
 _REFUSED = ("the switch of the targets to {v} was REFUSED by the engine ({exc}); read the WARNING "
-            "on stderr. Under DDM sensitivities (sensitivityAlgorithm) every switch to the robust "
-            "tangent is refused by design (WP-274, D-B), so no fallback was attempted")
+            "on stderr. Under DDM sensitivities every switch to the robust tangent is refused by "
+            "design (WP-274, D-B), so no fallback was attempted. Targets listed BEFORE the refusing "
+            "one may have switched: the recipe switched them back to {back}")
 
 
 def _resolve_ops(ops):
@@ -73,12 +82,16 @@ def _resolve_ops(ops):
 
 
 def switch_targets(targets, value, ops=None):
-    """Switch every target to ``value`` (1 exact, 0 robust). Raises on a refusal."""
+    """Switch every target to ``value`` (1 exact, 0 robust). Raises on a refusal (targets before
+    the refusing one stay switched: the caller restores them)."""
     ops = _resolve_ops(ops)
     for t in targets:
         kind = t[0]
         if kind == "ele":
             tags, token = list(t[1]), t[2]
+            if not tags:
+                raise ValueError(f"tangent target {t!r}: an empty element list (setParameter would "
+                                 "switch EVERY element)")
             ops.setParameter("-val", value, "-ele", *tags, token)
         elif kind == "range":
             ops.setParameter("-val", value, "-eleRange", int(t[1]), int(t[2]), t[3])
@@ -90,16 +103,34 @@ def switch_targets(targets, value, ops=None):
             raise ValueError(f"unknown tangent target kind {kind!r} (ele|range|all|contact)")
 
 
-def _step(ops, dt, nsub, set_increment):
-    if dt is None:
-        if nsub == 1:
-            return ops.analyze(1)
-        set_increment(1.0 / nsub)
-        try:
-            return ops.analyze(nsub)
-        finally:
+def _substeps(ops, dt, nsub, set_increment, frac):
+    """Run the fraction ``frac`` of the nominal step as ``nsub`` equal sub-steps, ONE analyze at a
+    time (each converged sub-step commits). Returns (code, the fraction now committed)."""
+    h = frac / nsub
+    scaled = dt is None and h != 1.0
+    if scaled:
+        set_increment(h)
+    try:
+        for i in range(nsub):
+            code = ops.analyze(1) if dt is None else ops.analyze(1, dt * h)
+            if code != 0:
+                return code, i * h
+        return 0, frac
+    finally:
+        if scaled:
             set_increment(1.0)
-    return ops.analyze(nsub, dt / nsub)
+
+
+def _switch_or_raise(targets, value, back, ops, k, code, fallbacks, committed):
+    try:
+        switch_targets(targets, value, ops)
+    except (TangentFallbackError, ValueError):
+        raise
+    except Exception as exc:                       # refused (e.g. D-B under DDM)
+        if back is not None:
+            switch_targets(targets, back, ops)     # undo a partial switch; exact is always allowed
+        raise TangentFallbackError(k, code, fallbacks, _REFUSED.format(v=value, exc=exc, back=back),
+                                   committed) from exc
 
 
 def analyze_with_tangent_fallback(nsteps, dt, targets, robust=0, exact=1, maxRetry=1, cutback=None,
@@ -107,10 +138,13 @@ def analyze_with_tangent_fallback(nsteps, dt, targets, robust=0, exact=1, maxRet
     """Run ``nsteps`` steps exact-first with a robust fallback; return the number of fallbacks.
 
     ``dt`` None = a static analysis (``analyze(1)``), else transient (``analyze(1, dt)``).
-    On a failed step: up to ``maxRetry`` retries on the robust tangent; retry r runs the step in
-    ``cutback**r`` sub-steps when ``cutback`` (an int >= 2) is given, in one step otherwise. Every
-    retry counts as one fallback. The targets go back to exact after the retries, failed or not.
-    Raises TangentFallbackError if a step fails on every retry.
+    On a failed step: up to ``maxRetry`` retries on the robust tangent. Retry r runs what is LEFT
+    of the step in ``cutback**r`` equal sub-steps when ``cutback`` (an int >= 2) is given, in one
+    step otherwise; sub-steps run one ``analyze`` at a time and the converged ones stay committed,
+    so the next retry covers only the remainder and every step ends exactly on the step grid.
+    Every retry counts as one fallback. The targets go back to exact after the retries, failed or
+    not. Raises TangentFallbackError if a step fails on every retry (``committed`` says how much
+    of it is committed) or if a switch is refused.
     """
     ops = _resolve_ops(ops)
     if cutback is not None:
@@ -120,33 +154,26 @@ def analyze_with_tangent_fallback(nsteps, dt, targets, robust=0, exact=1, maxRet
         if dt is None and set_increment is None:
             raise ValueError("a static cutback needs set_increment(scale) (the helper cannot read "
                              "the integrator's load increment)")
-    try:
-        switch_targets(targets, exact, ops)
-    except TangentFallbackError:
-        raise
-    except Exception as exc:                       # refused before the first step
-        raise TangentFallbackError(-1, 0, 0, _REFUSED.format(v=exact, exc=exc)) from exc
+    _switch_or_raise(targets, exact, None, ops, -1, 0, 0, 0.0)
     fallbacks = 0
     for k in range(int(nsteps)):
-        code = _step(ops, dt, 1, set_increment)
+        code, _ = _substeps(ops, dt, 1, set_increment, 1.0)
         if code == 0:
             continue
-        try:
-            switch_targets(targets, robust, ops)
-        except Exception as exc:                   # e.g. DDM on (D-B): fail the step honestly
-            switch_targets(targets, exact, ops)    # undo a partial switch; exact is always allowed
-            raise TangentFallbackError(k, code, fallbacks, _REFUSED.format(v=robust, exc=exc)) from exc
+        _switch_or_raise(targets, robust, exact, ops, k, code, fallbacks, 0.0)
+        done = 0.0
         try:
             for r in range(1, int(maxRetry) + 1):
                 fallbacks += 1
                 if log is not None:
                     log.append(k)
                 nsub = cutback ** r if cutback is not None else 1
-                code = _step(ops, dt, nsub, set_increment)
+                code, now = _substeps(ops, dt, nsub, set_increment, 1.0 - done)
+                done += now
                 if code == 0:
                     break
         finally:
             switch_targets(targets, exact, ops)
         if code != 0:
-            raise TangentFallbackError(k, code, fallbacks)
+            raise TangentFallbackError(k, code, fallbacks, committed=done)
     return fallbacks

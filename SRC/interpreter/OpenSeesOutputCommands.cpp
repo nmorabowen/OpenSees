@@ -1718,7 +1718,15 @@ int OPS_LadrunoContactTangent()
         int m = geomTan ? 1 : 0;
         return (OPS_SetIntOutput(&one, &m, true) < 0) ? -1 : 0;
     }
-    const char *mode = OPS_GetString();
+    // a numeric 1 / 0 is accepted too (openseespy passes an int; OPS_GetString would refuse it)
+    const char *mode = 0;
+    int ival = -1;
+    if (OPS_GetIntInput(&one, &ival) == 0)
+        mode = (ival == 1) ? "1" : (ival == 0) ? "0" : "<int>";
+    else {
+        OPS_ResetCurrentInputArg(-1);
+        mode = OPS_GetString();
+    }
     int on = -1;
     if (strcmp(mode, "geomtan") == 0 || strcmp(mode, "exact") == 0 || strcmp(mode, "1") == 0)
         on = 1;

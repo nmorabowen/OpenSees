@@ -975,9 +975,14 @@ Response* LadrunoRCConcrete::setResponse(const char** argv, int argc, OPS_Stream
 // Takes effect at the next material update: getTangent hands out Dtan, the tangent
 // the LAST update formed (the previous mode's, at the CURRENT state -- consistent
 // with it, not stale; it matters only to a tangent formed before any update, e.g.
-// DisplacementControl's predictor). Nothing else is mode-dependent state: the
-// sigma_33 condensation steps on the mode-0 d22 under mode 3 (kernel, WP-263 M1),
-// so the stress path is the same whichever mode is set.
+// DisplacementControl's predictor). Nothing else is mode-dependent STATE. The
+// sigma_33 condensation (PlaneStress / PlateFiber views) iterates on the d22 of
+// `itMode = (tangentMode == 3) ? 0 : tangentMode` (LadrunoRCKernel.h, WP-263 M1):
+// for a material built in mode 0 the switch leaves the stress path bit-identical,
+// but for one built -secant / -numericalTangent, mode 3 iterates on mode 0's d22,
+// not on its own, so in a condensed view the switch moves the stress path at the
+// condensation tolerance (review of #1207, m4; the 3D and BeamFiber views do not
+// condense on d22 and are unaffected).
 int LadrunoRCConcrete::setParameter(const char** argv, int argc, Parameter& param)
 {
   if (argc < 1) return -1;

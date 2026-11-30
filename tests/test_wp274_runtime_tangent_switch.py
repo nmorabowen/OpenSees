@@ -862,6 +862,80 @@ def test_contact_tangent_refusals(lane, good, bad, capfd):
     assert ops.contactTangent(1) == 0
     assert ops.contactTangent(1, good) == 0
     assert ops.contactTangent(1, "exact") == 1
+    # numeric modes, as openseespy passes them (review nit)
+    assert ops.contactTangent(1, 0) == 0
+    assert ops.contactTangent(1, 1) == 1
+    _refused(lambda: ops.contactTangent(1, 2), capfd, "unknown mode")
+
+
+def test_material_point_without_selector_reaches_every_element():
+    """Review m1: `setParameter -val 1 material 2 dualTangent` (no -ele): vanilla DL consumed
+    `material` as the selector; for a switch token it is put back, as classic Tcl reads it."""
+    _rc_build(False)
+    ops.setParameter("-val", 1, "material", "2", "dualTangent")
+    for e in range(1, 9):
+        assert list(ops.eleResponse(e, "material", 2, "tangentMode"))[0] == 1.0
+        assert list(ops.eleResponse(e, "material", 1, "tangentMode"))[0] == 0.0
+
+
+def test_empty_or_partly_missing_element_list_is_refused(capfd):
+    """Review m2: for a switch token, `-ele` with no tag (vanilla: every element) and a tag
+    that is not in the domain (vanilla: skipped silently) are refused, nothing switched."""
+    CASES["brick_corot"]["build"](False)
+    _refused(lambda: ops.setParameter("-val", 1, "-ele", "corotTangent"), capfd, "with no element tag")
+    _refused(lambda: ops.setParameter("-val", 1, "-ele", 1, 99, "corotTangent"), capfd,
+             "element 99 is not in the domain")
+    assert all(list(ops.eleResponse(e, "tangentMode")) == [0.0] for e in range(1, 7))
+
+
+def test_parameter_route_refuses_the_switch_tokens(capfd):
+    """Review M3a: `parameter` / `addToParameter` + `updateParameter` would switch with no D-B
+    check and no verdict; the four tokens are not registrable that way."""
+    CASES["brick_corot"]["build"](False)
+    for tok in ("corotTangent", "exactTangent"):
+        _refused(lambda: ops.parameter(1, "element", 1, tok), capfd, "is a WP-274 tangent switch")
+    ops.parameter(2)
+    _refused(lambda: ops.addToParameter(2, "element", 1, "corotTangent"), capfd,
+             "is a WP-274 tangent switch")
+    _rc_build(False)
+    _refused(lambda: ops.parameter(3, "element", 1, "dualTangent"), capfd, "is a WP-274 tangent switch")
+
+
+def test_ddm_capable_domain_refuses_robust_without_sensitivity_algorithm(capfd):
+    """Review M3b: `computeGradients` runs DDM without the SensitivityKey, so "an integrator AND
+    a parameter in the domain" counts as DDM-capable: a switch to robust is refused there."""
+    CASES["brick_corot"]["build"](True)
+    ops.setParameter("-val", 0, "-ele", 1, "corotTangent")       # no parameter yet: accepted
+    ops.setParameter("-val", 1, "-ele", 1, "corotTangent")
+    ops.parameter(7)
+    _refused(lambda: ops.setParameter("-val", 0, "-ele", 1, "corotTangent"), capfd,
+             "computeGradients")
+    assert list(ops.eleResponse(1, "tangentMode")) == [1.0]
+    ops.setParameter("-val", 1, "-ele", 2, "corotTangent")       # exact: allowed
+    ops.remove("parameter", 7)
+    ops.setParameter("-val", 0, "-ele", 1, "corotTangent")       # parameter gone: accepted
+
+
+def test_db_rc_exact_to_robust_round_trip():
+    """Review m5: built -dualTangent (robust mode 0), switched to robust, restored onto a
+    -dualTangent skeleton: it comes back robust ([0, 0]), and switches to dual again."""
+    with tempfile.TemporaryDirectory(prefix="wp274_rc2_", ignore_cleanup_errors=True) as td:
+        db = os.path.join(td, "rc")
+        mat = ("LadrunoRCConcrete", 1, _RC_E, _RC_NU, *_RC_BACK, "-dualTangent")
+        _strain_cube(mat)
+        _strain_step(1, -0.1)
+        ops.setParameter("-val", 0, "-ele", 1, "dualTangent")
+        assert list(ops.eleResponse(1, "material", 1, "tangentMode")) == [0.0, 0.0]
+        _db_try(db)
+        ops.save(1)
+        ops.wipe()
+        _strain_cube(mat)
+        ops.database("File", db)
+        ops.restore(1)
+        assert list(ops.eleResponse(1, "material", 1, "tangentMode")) == [0.0, 0.0]
+        ops.setParameter("-val", 1, "-ele", 1, "dualTangent")
+        assert list(ops.eleResponse(1, "material", 1, "tangentMode")) == [1.0, 3.0]
+        ops.wipe()
 
 
 def test_contact_tangent_refuses_tie_2d_and_smooth(capfd):

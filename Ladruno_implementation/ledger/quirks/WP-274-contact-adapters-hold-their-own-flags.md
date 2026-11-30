@@ -22,4 +22,10 @@ status: "open"
   alone). No `domainChange` is forced: a rebuild would renumber and re-size the SOE and is not a
   bit-identical no-op. The umbrella `exactTangent` cannot reach contacts for the same reason; the
   fallback recipe takes `("contact", tag)` targets instead.
+- **The readback reads the record:** `contactTangent $tag` answers the record's flag. A contact
+  declared `-smoothNormal -geomtan` at parse time reads 1, but its adapters suppress the faceted
+  dn/du block (the handler warns once, WARN_SMOOTH_DOWNGRADE); a runtime switch to geomtan on it is
+  refused.
+- **OpenSeesSP:** the adapters live in the subdomains' analysis models; `contactTangent` is
+  refused by name there (review of #1207, M5).
 - **Grep:** `getLadrunoContactTag` in `SRC/`.

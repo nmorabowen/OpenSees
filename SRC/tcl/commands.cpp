@@ -7451,6 +7451,13 @@ ladrunoContactForce(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Cha
 int
 ladrunoContactTangent(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv)
 {
+#ifdef _PARALLEL_PROCESSING
+    // Review of #1207, M5: under OpenSeesSP the contact adapters live in the subdomains'
+    // analysis models, which this command cannot reach. Refused by name.
+    opserr << "WARNING contactTangent: not available in OpenSeesSP (the contact adapters live in "
+              "the subdomains); use OpenSees or OpenSeesMP (WP-274)\n";
+    return TCL_ERROR;
+#endif
     OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);
     if (OPS_LadrunoContactTangent() < 0)
 	    return TCL_ERROR;
@@ -12155,12 +12162,14 @@ setParameter(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
   argLoc += 2;
 
   bool eleSelector = false;   // Ladruno WP-274
+  bool eleListGiven = false;  // Ladruno WP-274
   if (argLoc < argc && strstr(argv[argLoc],"-ele") != 0) {    // Ladruno WP-274: argc guard
     eleSelector = true;       // Ladruno WP-274
 
     if ((strcmp(argv[argLoc],"-ele") == 0) ||
 	(strcmp(argv[argLoc],"-eles") == 0) ||
 	(strcmp(argv[argLoc],"-element") == 0)) {
+      eleListGiven = true;    // Ladruno WP-274
       
       //
       // read in a list of ele until end of command or other flag
@@ -12225,6 +12234,27 @@ setParameter(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
   if (const char *tok = ladruno_tangent_switch::switchTokenIn((const char **)&argv[argLoc], argc - argLoc)) {
     if (ladruno_tangent_switch::refuseRobustUnderDDM(tok, newValue))   // D-B: refused, untouched
       return TCL_ERROR;
+#ifdef _PARALLEL_PROCESSING
+    // Ladruno WP-274 (review of #1207, M5): OpenSeesSP. After partitioning the elements live
+    // in the subdomains, which only PartitionedDomain::addParameter reaches (it forwards the
+    // ElementStateParameter). So the token takes the vanilla transport, with the D-B check
+    // above but WITHOUT the verdict: an object's refusal is not surfaced under OpenSeesSP.
+    {
+      int tempParamId = 0;
+      Parameter* tempParam;
+      ParameterIter& tempParamIter = theDomain.getParameters();
+      while ((tempParam = tempParamIter()) != 0)
+        if (tempParam->getTag() > tempParamId)
+          tempParamId = tempParam->getTag();
+      ++tempParamId;
+      ElementStateParameter theParameter(tempParamId, newValue, &argv[argLoc], argc-argLoc, flag, &eleIDs);
+      theDomain.addParameter(&theParameter);
+      theDomain.removeParameter(tempParamId);
+      return TCL_OK;
+    }
+#endif
+    if (ladruno_tangent_switch::refuseSelection(&theDomain, tok, eleListGiven, flag, eleIDs))
+      return TCL_ERROR;                             // empty -ele / a missing tag: untouched
     ladruno_tangent_switch::ApplyResult res =
         ladruno_tangent_switch::applyElementState(&theDomain, newValue, (const char **)&argv[argLoc],
                                                   argc - argLoc, flag, eleIDs);
