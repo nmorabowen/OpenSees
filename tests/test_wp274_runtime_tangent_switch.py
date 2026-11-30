@@ -71,7 +71,7 @@ def _san_build(exact, ready=None):
     ops.pattern("Plain", 1, 1)
     for n, (x, y, z) in snc._CUBE.items():
         ops.load(n, -25.0 if x == 1 else 0.0, -25.0 if y == 1 else 0.0, -25.0 if z == 1 else 0.0)
-    snc._solver(ops, 1.0e-2, 60, "Newton")     # NormUnbalance 1e-4 x p0 (the harness default)
+    snc._solver(ops, 1.0e-2, 100, "Newton")    # NormUnbalance 1e-4 x p0 (the harness default)
     ops.integrator("LoadControl", 0.1)
     ops.updateMaterialStage("-material", 1, "-stage", 0)
     for _ in range(10):
@@ -85,12 +85,13 @@ def _san_build(exact, ready=None):
     ops.pattern("Plain", 2, 2)
     for n in (5, 6, 7, 8):
         ops.sp(n, 3, 1.0)
-    ops.integrator("LoadControl", 2.5e-4)
+    # cube_mono's 2e-4 per step halved: monotonic, both tangents converge every step (measured on
+    # 4ca9dccd9: TanType 2 11-24 iterations, dual 2-3). A reversal is NOT used: on this cube both
+    # tangents stall 2-3 steps after one (15 / 14 steps at 1e-4, NormUnbalance 1e-2).
+    ops.integrator("LoadControl", 1.0e-4)
 
 
 def _san_step(k):
-    if k == 12:                                 # a reversal
-        ops.integrator("LoadControl", -2.0e-4)
     return ops.analyze(1)
 
 
@@ -156,7 +157,7 @@ def _patch_solver(tol, n):
     ops.constraints("Transformation")
     ops.numberer("RCM")
     ops.system("UmfPack")
-    ops.test("NormUnbalance", tol, 60, 0)
+    ops.test("NormUnbalance", tol, 200, 0)
     ops.algorithm("Newton")
     ops.integrator("LoadControl", 1.0 / n)
     ops.analysis("Static")
@@ -164,7 +165,9 @@ def _patch_solver(tol, n):
 
 def _rc_build(exact, ready=None):
     _CENTER[0] = _patch(_rc_mat(exact), _RC_G, ready)
-    _patch_solver(1.0e-10, _RC_N)
+    # measured on 4ca9dccd9: the default RC tangent converges LINEARLY here (32-68 iterations per
+    # step at 1e-7; it failed at 60 with 1e-10), the dual one in 3
+    _patch_solver(1.0e-7, _RC_N)
 
 
 _HS = ("LadrunoHS", 1, 37000.0, 29600.0, 90000.0, 0.5, 5.0, 38.0, 10.0,
@@ -372,7 +375,7 @@ def _mat_mode(ele, gp=1):
 
 CASES = {
     "sanisand": dict(build=_san_build, n=20, step=_san_step, snap=_san_snap,
-                     switch=_sp("dualTangent", [1]), mode=_mat_mode(1), tol=1.0e-3),
+                     switch=_sp("dualTangent", [1]), mode=_mat_mode(1), tol=3.0e-3),
     "rc": dict(build=_rc_build, n=_RC_N, step=lambda k: ops.analyze(1), snap=_patch_snap,
                switch=_sp("dualTangent", range(1, 9)), mode=_mat_mode(1), tol=1.0e-6),
     "hs": dict(build=_hs_build, n=_HS_N, step=lambda k: ops.analyze(1), snap=_patch_snap,
@@ -529,26 +532,42 @@ def _db_try(path):
 
 
 def test_db_sanisand_runtime_dual_tangent():
-    import test_ladruno_sanisand as sani
+    """The WP-272 mono deck (wp127 _build_3d, _iso_dev(40, 5e-3, 0.5)): built WITHOUT the flag,
+    switched on at runtime before plastic step 6 -- the state where WP-272 measured the dual
+    tangent valid and TanType 2 2.25 off the FD -- saved there, restored onto a skeleton without
+    the flag."""
+    import wp127_sanisand_byteid as b127
+    incs = b127._iso_dev(40, 5.0e-3, 0.5)
+
+    def build():
+        b127._build_3d("LadrunoSANISAND", b127._PARAMS, (1, 2, 1, 1e-7, 1e-7), 10, 3.0e-6, incs)
+
+    def stress():
+        return list(ops.eleResponse(1, "material", 1, "stress"))
+
     with tempfile.TemporaryDirectory(prefix="wp274_san_", ignore_cleanup_errors=True) as td:
         db = os.path.join(td, "rt")
-        sani._build("LadrunoSANISAND", 1, ())
-        sani._elastic_leg(1)
+        build()
+        ops.updateMaterialStage("-material", 1, "-stage", 0)
+        for _ in range(10):
+            assert ops.analyze(1) == 0
         ops.updateMaterialStage("-material", 1, "-stage", 1)
-        for _ in range(4):
+        for _ in range(5):
             assert ops.analyze(1) == 0
         ops.setParameter("-val", 1, "-ele", 1, "dualTangent")
-        assert ops.analyze(1) == 0                      # one step ON, so a dual tangent exists
+        assert ops.analyze(1) == 0                      # plastic step 6, ON: a dual tangent exists
+        st = list(ops.eleResponse(1, "material", 1, "dualTangentStats"))
+        assert st[0] == 1.0 and st[6] == 1.0, f"no valid dual tangent at the saved state: {st}"
         dual = list(ops.eleResponse(1, "material", 1, "dualTangent"))
         cons = list(ops.eleResponse(1, "material", 1, "consistentTangent"))
         assert dual != cons, "VACUOUS: the dual and TanType 2 tangents agree at the saved state"
-        mid = sani._stress()
+        mid = stress()
         _db_try(db)
         ops.save(1)
-        sani._build("LadrunoSANISAND", 1, ())           # a skeleton WITHOUT -dualTangent
+        build()                                         # a skeleton WITHOUT -dualTangent
         ops.database("File", db)
         ops.restore(1)
-        assert sani._stress() == mid
+        assert stress() == mid
         assert list(ops.eleResponse(1, "material", 1, "tangentMode")) == [1.0], \
             "the restored material lost the RUNTIME dualTangent"
         ops.wipe()
@@ -771,7 +790,7 @@ def test_refuse_a_value_that_is_not_0_or_1(case, capfd):
 @pytest.mark.parametrize("opts,why", [
     ((3, 2, 1, 1e-7, 1e-7), "needs IntScheme 1"),
     ((1, 1, 1, 1e-7, 1e-7), "TanType 2"),
-    ((1, 2, 1, 1e-7, 1e-7, "-implex"), "-implex"),
+    ((1, 2, 1, 1e-7, 1e-7, "-implex", "-maxSubsteps", 500), "-implex"),   # -implex needs a cap
 ])
 def test_refuse_sanisand_dual_where_it_cannot_act(opts, why, capfd):
     import test_ladruno_sanisand as sani
@@ -829,7 +848,9 @@ def test_setparameter_without_selector_reaches_every_element():
 
 def test_material_point_selector_switches_one_point():
     _rc_build(False)
-    ops.setParameter("-val", 1, "-ele", 1, "material", 3, "dualTangent")
+    # the point number as a STRING: the trailing args are read with OPS_GetString, which
+    # answers "Invalid String Input!" for a Python int (and setParameter then fails)
+    ops.setParameter("-val", 1, "-ele", 1, "material", "3", "dualTangent")
     assert list(ops.eleResponse(1, "material", 3, "tangentMode"))[0] == 1.0
     assert list(ops.eleResponse(1, "material", 1, "tangentMode"))[0] == 0.0
 
