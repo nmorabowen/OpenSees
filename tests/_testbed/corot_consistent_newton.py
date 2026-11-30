@@ -1,6 +1,15 @@
-"""WP-269 (D-COROT) -- Newton iterations and convergence RATE, default (v2.0) vs
-``-corotTangent consistent``, on -geom corot decks; a byte-exact digest of the
-DEFAULT paths; and the issue #1186 forced-iteration probe.
+"""WP-269 (D-COROT) / WP-276 -- Newton iterations and convergence RATE of the
+corot tangents (``v2``, ``lever`` = v2 + the rotational lever (WP-276),
+``consistent`` (WP-269)), on -geom corot decks; a byte-exact digest of one
+tangent's paths; and the issue #1186 forced-iteration probe.
+
+TANGENTS (--tangent / --pair names)
+    default     no -corotTangent flag: the ELEMENT's default (WP-276 option B):
+                v2 on LadrunoBrick and BezierTet10, lever on LadrunoUP
+    v2          -corotTangent v2 (the pre-WP-276 tangent, bit for bit)
+    legacy      -corotTangent legacy (an alias of v2)
+    lever       -corotTangent lever (v2 + Gamma^T W Gamma)
+    consistent  -corotTangent consistent (WP-269, the exact tangent)
 
 WHAT IT RUNS
     brick_elastic   a 1 x 1 x 6 column of LadrunoBrick (std, -geom corot), base
@@ -24,7 +33,8 @@ WHAT IT RUNS
     tangent's residual stagnates near 1e-9 on these columns, so a tighter
     tolerance makes it fail on round-off, not on its tangent).
 
-    Each case runs twice: default (v2.0 tangent) and -corotTangent consistent.
+    Each case runs twice, the two tangents of --pair (default
+    "default,consistent"; "v2,lever" compares the two non-consistent tangents).
     Per case the harness prints, in this order:
       1. the per-step iteration counts of both runs, and which run FAILED at which
          step, if any;
@@ -52,28 +62,36 @@ WHAT IT RUNS
     After step 1 of up_column (Newmark 0.6, 0.6), step 2 is run with the test
     forced to keep iterating (NormUnbalance 1e-30, --probe-iters iterations) and
     prints the residual norms (ops.testNorm()) and the per-iteration ratio, for
-    default and consistent. The issue's symptom is a ratio of 1.5-1.7 once the
-    residual reaches round-off; a consistent tangent should stagnate at round-off.
-    Measured on the d63dab7b1 MSVC build: default 1.506 per iteration (1e-11 to
-    6e2 over ~75 iterations), consistent 1.006 over 100 (3.5e-12 ... 1.3e-11).
-    Default --probe-iters 100: a 30-iteration window is noisy. The harness
-    reports the growth from the smallest residual to the largest after it
-    (endpoint to endpoint, x1.46 on that build; the steady phase is x1.506).
+    default (lever on the UP), v2 and consistent. The issue's symptom is a ratio
+    of 1.5-1.7 once the residual reaches round-off; a consistent tangent should
+    stagnate at round-off. v2 (the pre-WP-276 UP default): steady phase x1.506
+    per iteration (d63dab7b1); the harness prints the endpoint-to-endpoint growth
+    from the smallest residual to the largest after it (x1.46 on d63dab7b1,
+    x1.449 on ae06bb6c0, up to 6.8e2). lever and consistent: NO GROWTH
+    (ae06bb6c0: lever stays in 2.6e-12 ... 1.5e-11).
+    Default --probe-iters 100: a 30-iteration window is noisy.
 
-DIGEST MODE (--digest)
-    Prints ONLY the DEFAULT-tangent physics of every case, one value per line as
-    float.hex() plus the iteration counts. WP-269 leaves the default corot path
-    unchanged, so the digest of a pre-WP-269 build and of the WP-269 build must be
-    IDENTICAL AS BYTES. Build stamps go to stderr.
+DIGEST MODE (--digest [--tangent NAME])
+    Prints ONLY the physics of the --tangent tangent (default: the default) for
+    every case, one value per line as float.hex() plus the iteration counts. The
+    format is unchanged since WP-269. Identity checks for WP-276 (option B), AS
+    BYTES, against `--digest` on a pre-WP-276 build (the reference, after
+    WP-275's deck rows: sha256 AC29490F..., 406 lines, build 87a50e2db):
+      `--digest --tangent v2` on the WP-276 build: EVERY case identical;
+      `--digest` (the default) on the WP-276 build: the brick_* and tet10_*
+      cases identical (Brick / Tet10 default = v2); the up_* cases differ (the UP
+      default is lever). Build stamps go to stderr.
 
 USAGE (the orchestrator, after building; from tests/)
     py -3.12 -S _testbed/corot_consistent_newton.py
     py -3.12 -S _testbed/corot_consistent_newton.py --probe1186 --probe-iters 100
-    py -3.12 -S _testbed/corot_consistent_newton.py --digest > wp269.digest.txt
+    py -3.12 -S _testbed/corot_consistent_newton.py --pair v2,lever
+    py -3.12 -S _testbed/corot_consistent_newton.py --digest --tangent v2 > wp276.v2.digest.txt
     py -3.12 -S _testbed/corot_consistent_newton.py --digest --dist <pre-WP dist/bin> > pre.digest.txt
-    fc /b wp269.digest.txt pre.digest.txt
+    fc /b wp276.v2.digest.txt pre.digest.txt
 
-    (--digest on a pre-WP-269 engine never passes -corotTangent, so it runs there.)
+    (--digest with the default --tangent never passes -corotTangent, so it runs on
+    a pre-WP-269 engine too.)
 
     exit 0: every case ran (failed steps are results); exit 2: no engine.
 """
@@ -103,6 +121,14 @@ def _bind(dist):
 
 
 CONS = ["-corotTangent", "consistent"]
+# WP-276: every corot tangent by name (the --tangent / --pair vocabulary)
+TANGENTS = {
+    "default": [],
+    "v2": ["-corotTangent", "v2"],
+    "legacy": ["-corotTangent", "legacy"],
+    "lever": ["-corotTangent", "lever"],
+    "consistent": CONS,
+}
 
 
 # --------------------------------------------------------------------------
@@ -396,7 +422,14 @@ def main(argv=None):
     ap.add_argument("--digest", action="store_true")
     ap.add_argument("--probe1186", action="store_true")
     ap.add_argument("--probe-iters", type=int, default=100)
+    ap.add_argument("--tangent", default="default", choices=sorted(TANGENTS),
+                    help="the tangent --digest runs (WP-276)")
+    ap.add_argument("--pair", default="default,consistent",
+                    help="the two tangents the comparison runs, e.g. v2,lever (WP-276)")
     a = ap.parse_args(argv)
+    pair = a.pair.split(",")
+    if len(pair) != 2 or any(t not in TANGENTS for t in pair):
+        ap.error("--pair wants two of %s" % ",".join(sorted(TANGENTS)))
 
     ops = _bind(a.dist)
     build = str(ops.ladrunoBuild()) if hasattr(ops, "ladrunoBuild") else "unknown"
@@ -408,7 +441,7 @@ def main(argv=None):
     if a.digest:
         sys.stderr.write("ladrunoBuild %s  engine %s\n" % (build, a.dist))
         for case in cases:
-            its, traj, failed, _, _ = _run(ops, case, [], a)
+            its, traj, failed, _, _ = _run(ops, case, TANGENTS[a.tangent], a)
             print("case %s" % case[0])
             print("iters %s" % " ".join(str(i) for i in its))
             for v in traj:
@@ -418,10 +451,12 @@ def main(argv=None):
 
     print("ladrunoBuild %s" % build)
     print("engine %s" % a.dist)
+    if not a.probe1186:
+        print("pair %s vs %s" % (pair[0], pair[1]))
 
     if a.probe1186:
-        for label, extra in (("default", []), ("consistent", CONS)):
-            norms = _probe(ops, extra, a)
+        for label in ("default", "v2", "consistent"):
+            norms = _probe(ops, TANGENTS[label], a)
             if norms is None:
                 print("PROBE %s: step 1 failed" % label)
                 continue
@@ -440,14 +475,15 @@ def main(argv=None):
 
     for case in cases:
         tol = case[4] if case[1] == "upbend" or case[1] == "up" else a.tol
-        r0 = _run(ops, case, [], a)
-        r1 = _run(ops, case, CONS, a)
+        r0 = _run(ops, case, TANGENTS[pair[0]], a)
+        r1 = _run(ops, case, TANGENTS[pair[1]], a)
         (i0, t0, f0, w0, n0), (i1, t1, f1, w1, n1) = r0, r1
+        A, B = pair
         print("CASE %s" % case[0])
-        print("  default    iters/step %s  %s" % (" ".join(str(i) for i in i0),
-                                                  "FAILED at step %d" % f0 if f0 else "all steps converged"))
-        print("  consistent iters/step %s  %s" % (" ".join(str(i) for i in i1),
-                                                  "FAILED at step %d" % f1 if f1 else "all steps converged"))
+        print("  %-10s iters/step %s  %s" % (A, " ".join(str(i) for i in i0),
+                                             "FAILED at step %d" % f0 if f0 else "all steps converged"))
+        print("  %-10s iters/step %s  %s" % (B, " ".join(str(i) for i in i1),
+                                             "FAILED at step %d" % f1 if f1 else "all steps converged"))
         common = min(len(t0), len(t1)) // 2
         if common < a.min_common:
             print("  TOO FEW COMMON STEPS (%d < %d): no curve or iteration claim" % (common, a.min_common))
@@ -460,13 +496,13 @@ def main(argv=None):
                 s0 = sum(abs(i) for i in i0[:common])
                 s1 = sum(abs(i) for i in i1[:common])
                 if f0 or f1:
-                    print("  iterations over the common prefix: default %d  consistent %d "
+                    print("  iterations over the common prefix: %s %d  %s %d "
                           "(no ratio and no wall time: %s failed)"
-                          % (s0, s1, "both" if (f0 and f1) else ("default" if f0 else "consistent")))
+                          % (A, s0, B, s1, "both" if (f0 and f1) else (A if f0 else B)))
                 else:
-                    print("  total iterations default %d  consistent %d  (x%.2f)" % (s0, s1, s0 / max(s1, 1)))
-                    print("  wall default %.3f s  consistent %.3f s  (x%.2f)" % (w0, w1, w0 / max(w1, 1e-9)))
-        for lab, nn in (("default", n0), ("consistent", n1)):
+                    print("  total iterations %s %d  %s %d  (x%.2f)" % (A, s0, B, s1, s0 / max(s1, 1)))
+                    print("  wall %s %.3f s  %s %.3f s  (x%.2f)" % (A, w0, B, w1, w0 / max(w1, 1e-9)))
+        for lab, nn in ((A, n0), (B, n1)):
             p, c = _rate(nn, tol)
             if p is None:
                 print("  RATE %-10s reaches its round-off floor (%.1e) within %d iterations every step: "

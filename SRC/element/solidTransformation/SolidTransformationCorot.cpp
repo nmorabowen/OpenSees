@@ -37,6 +37,7 @@
 #include <math.h>
 #include <OPS_Globals.h>   // opserr
 #include <LadrunoCorotKernel.h>   // Ladruno (WP-269): templated frame/force algebra
+#include <LadrunoCorotLever.h>    // Ladruno (WP-276): the rotational lever Γᵀ W Γ
 
 // =========================================================================== //
 //  The frame / force algebra lives in LadrunoCorotKernel.h (WP-269), written
@@ -53,9 +54,11 @@ using ladruno_corot::spin3;
 
 // =========================================================================== //
 
-SolidTransformationCorot::SolidTransformationCorot(bool consistentTangent)
+SolidTransformationCorot::SolidTransformationCorot(bool consistentTangent,
+                                                   bool leverTangent)
   : SolidTransformation(), numNodes(0),
-    consistent_(consistentTangent), frameValid_(false)   // Ladruno (WP-269)
+    consistent_(consistentTangent), lever_(leverTangent),   // Ladruno (WP-269, WP-276)
+    frameValid_(false)
 {
   mat3_iden(Rmat);
   for (int a = 0; a < MAX_NODES; a++)
@@ -71,7 +74,7 @@ SolidTransformationCorot::~SolidTransformationCorot()
 SolidTransformation *
 SolidTransformationCorot::getCopy() const
 {
-  return new SolidTransformationCorot(consistent_);   // Ladruno (WP-269): keep the tangent option
+  return new SolidTransformationCorot(consistent_, lever_);   // Ladruno (WP-269, WP-276): keep the tangent option
 }
 
 // --------------------------------------------------------------------------- //
@@ -172,12 +175,14 @@ SolidTransformationCorot::globalizeForce(const Vector &fCore,
 }
 
 // --------------------------------------------------------------------------- //
-// (seam 3 + K_geo) stiffness to global. v2.0:
-//   K = R̄ k_d R̄ᵀ  +  K_geo ,
+// (seam 3 + K_geo) stiffness to global. v2:
+//   K = R̄ k_d R̄ᵀ  +  G1 + G1ᵀ ,
 //   R̄ = blockdiag(R) (rotate every 3x3 block: K(a,b) = R k_d(a,b) Rᵀ),
-//   K_geo[3b+i, c] = − [ spin(R f_d,b) Γ ]_{i,c}  (dominant load/spin term),
-//   then symmetrise K. The polar-Hessian (∂Γ/∂u·m) and lever-arm terms are
-//   deferred (see header / ADR §5). kGlobal MAY alias kCore.
+//   G1[3b+i, c] = − [ spin(R f_d,b) Γ ]_{i,c}  (dominant load/spin term).
+//   lever (WP-276) adds Γᵀ W Γ last (W = Σ spin(x⁰) spin(R f_d)); v2 skips
+//   it and is the pre-WP-276 tangent bit for bit. NOT symmetrised. The polar
+//   Hessian (∂Γ/∂u·m) and the material-frame coupling stay deferred (header;
+//   -corotTangent consistent ships them). kGlobal MAY alias kCore.
 // --------------------------------------------------------------------------- //
 int
 SolidTransformationCorot::globalizeStiff(const Matrix &kCore,
@@ -200,7 +205,9 @@ SolidTransformationCorot::globalizeStiff(const Matrix &kCore,
   // frame with a non-zero core force: the zero-force calls (initial stiffness,
   // Rayleigh / damping rotation, the EAS fallback) keep the v2.0 rotation, as
   // does a degraded frame (R = I, Γ = 0 — the matched pair the force uses).
-  // The default (v2.0) path below is untouched.
+  // Otherwise the v2 path below runs (+ the lever under -corotTangent lever,
+  // WP-276; the lever is skipped at zero force, so those calls stay pure
+  // rotations).
   if (consistent_ && frameValid_) {
     bool loaded = false;
     for (int r = 0; r < ndof && !loaded; r++)
@@ -251,11 +258,11 @@ SolidTransformationCorot::globalizeStiff(const Matrix &kCore,
   //     dominant geometric stiffness is its symmetric pair G1 + G1ᵀ (G1ᵀ is the
   //     first part of the lever-arm term −Γᵀ∂m/∂u). Assemble BOTH halves so the
   //     full magnitude survives — assembling only G1 and then averaging would
-  //     halve it (review finding C1). Deferred (header; WP-269 ships them under
-  //     -corotTangent consistent, above): the polar-Hessian ∂Γ/∂u·m, the
-  //     material-frame coupling R k_d (∂Rᵀ/∂u)x⁰ with its transpose partner,
-  //     and the rotational lever Γᵀ W Γ (O(stress), not O(strain): WP-269
-  //     quirk).  // Ladruno (sweep #10)
+  //     halve it (review finding C1). The rest of the lever arm, Γᵀ W Γ, is
+  //     step (2b). Deferred (header; WP-269 ships them under -corotTangent
+  //     consistent, above): the polar-Hessian ∂Γ/∂u·m and the material-frame
+  //     coupling R k_d (∂Rᵀ/∂u)x⁰ with its transpose partner, both
+  //     O(strain).  // Ladruno (sweep #10, WP-276)
   for (int b = 0; b < n; b++) {
     double fd[3] = { fCore(3*b), fCore(3*b+1), fCore(3*b+2) };
     double Rfb[3]; matvec3(Rmat, fd, Rfb);
@@ -267,6 +274,34 @@ SolidTransformationCorot::globalizeStiff(const Matrix &kCore,
         K(3*b + i, c) += -v;   // G1 into rows
         K(c, 3*b + i) += -v;   // G1ᵀ into columns ⇒ symmetric G1 + G1ᵀ
       }
+  }
+
+  // (2b) Ladruno (WP-276, -corotTangent lever; the LadrunoUP default): the
+  //      ROTATIONAL LEVER Γᵀ W Γ, W = Σ_a spin(x_a⁰)
+  //      spin(R f_d,a), the rest of the lever-arm term −Γᵀ ∂m/∂u that the
+  //      v2.0 "G2 = G1ᵀ at equilibrium" note dropped. It scales with the
+  //      total stress (W is the element's virial), not the strain; without it
+  //      Newton expands on #1186 (spectral radius 1.97 → ≤ 1e-3 in the WP-269
+  //      model). Closed form in double (LadrunoCorotLever.h), from the frame
+  //      and the core force this call already has; added last, so v2
+  //      (which skips it) is the pre-WP v2.0 bit for bit. Not symmetric
+  //      (W − Wᵀ = spin(m)).
+  //      Skipped for a zero core force (W = 0: the initial-stiffness and
+  //      damping-rotation callers keep the pure rotation exactly, quirk
+  //      WP-269-globalizestiff-zero-force-is-a-rotation) and on a degraded
+  //      frame (Γ = 0 there, so the term is zero anyway).
+  if (lever_ && frameValid_) {
+    bool loaded = false;
+    for (int r = 0; r < ndof && !loaded; r++)
+      if (fCore(r) != 0.0) loaded = true;
+    if (loaded) {
+      double fd[MAX_DOF], L[MAX_DOF * MAX_DOF];
+      for (int r = 0; r < ndof; r++) fd[r] = fCore(r);
+      ladruno_corot::corotRotationalLever(n, Rmat, xrel, Gamma, fd, L);
+      for (int r = 0; r < ndof; r++)
+        for (int c = 0; c < ndof; c++)
+          K(r, c) += L[r * ndof + c];
+    }
   }
 
   // (3) NO symmetrisation. The core k_d is the full BᵀDB, which is

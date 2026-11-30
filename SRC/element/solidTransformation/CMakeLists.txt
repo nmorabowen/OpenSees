@@ -22,6 +22,7 @@ target_sources(OPS_Element
     SolidTransformationHypo.h
     LadrunoHypoKernel.h
     LadrunoCorotKernel.h
+    LadrunoCorotLever.h
 )
 
 target_include_directories(OPS_Element PUBLIC ${CMAKE_CURRENT_LIST_DIR})

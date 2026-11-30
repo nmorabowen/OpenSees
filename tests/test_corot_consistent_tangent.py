@@ -22,7 +22,13 @@ Gates:
     linearly in ≥ 7 — this is what catches a p-row partner left at (R̄Q)ᵀ;
   * the parsers refuse ``-corotTangent`` (any value) without ``-geom corot`` and an
     unknown value;
-  * a database round trip keeps the option (method id 4 = METHOD_COROT_CONSISTENT):
+  * WP-276 (owner option B): ``-corotTangent lever`` = v2 + the rotational lever
+    Γᵀ W Γ (method id 5) is the LadrunoUP DEFAULT; Brick and Tet10 keep v2 (the
+    pre-WP tangent, id 1) as their default, bit for bit, with lever opt-in;
+    ``legacy`` is an alias of v2. The UP tests that pinned the OLD UP default
+    (the K_uu miss, the linear bending comparator) now pin ``v2`` explicitly;
+  * a database round trip keeps the option (method id 4 = METHOD_COROT_CONSISTENT;
+    WP-276: id 5 = METHOD_COROT_LEVER on Brick / Tet10, id 1 = v2 on the UP):
     the element TANGENT is compared (the force is the same for ids 1 and 4), the
     model is restored onto a ``-geom corot`` skeleton WITHOUT the flag, two rounds,
     on LadrunoBrick, BezierTet10 and LadrunoUP.
@@ -147,6 +153,8 @@ def _fd(elem, extra, u, kind, h=1.0e-6):
 
 _CONS = ["-geom", "corot", "-corotTangent", "consistent"]
 _V2 = ["-geom", "corot", "-corotTangent", "v2"]
+_LEG = ["-geom", "corot", "-corotTangent", "legacy"]   # WP-276: an alias of v2
+_LEV = ["-geom", "corot", "-corotTangent", "lever"]    # WP-276: v2 + Γᵀ W Γ
 _DEF = ["-geom", "corot"]
 
 
@@ -160,6 +168,13 @@ def test_default_unchanged_and_force_untouched(elem):
     assert np.array_equal(f0, f2) and np.array_equal(K0, K2), "-corotTangent v2 must BE the default"
     assert np.array_equal(f0, fc), "the consistent option must not touch the force"
     assert not np.array_equal(K0, Kc), "the consistent option did not change the tangent"
+    # WP-276 (option B): Brick / Tet10 default = v2 = legacy, bit for bit; lever
+    # changes only the tangent
+    fg, Kg = _impose(elem, _LEG, u)
+    fv, Kv = _impose(elem, _LEV, u)
+    assert np.array_equal(f0, fg) and np.array_equal(K0, Kg), "-corotTangent legacy must BE v2"
+    assert np.array_equal(f0, fv), "the lever option must not touch the force"
+    assert np.abs(Kv - K0).max() > 1.0e-6 * np.abs(K0).max(), "the lever option did not change the tangent"
 
 
 @pytest.mark.parametrize("elem,kind", [("brick", "elastic"), ("brick", "j2"),
@@ -171,13 +186,22 @@ def test_consistent_tangent_matches_fd(elem, kind):
     u = _disp(coords, F, wiggle=1.0)
     _, Kc = _impose(elem, _CONS, u, kind)
     _, K0 = _impose(elem, _DEF, u, kind)
+    _, Kv = _impose(elem, _LEV, u, kind)
     J = _fd(elem, _DEF, u, kind)
     sc = np.abs(J).max()
     e_cons = np.abs(Kc - J).max() / sc
     e_def = np.abs(K0 - J).max() / sc
-    print(f"{elem}/{kind}: consistent {e_cons:.2e}  default v2.0 {e_def:.2e}")
+    e_lev = np.abs(Kv - J).max() / sc
+    print(f"{elem}/{kind}: consistent {e_cons:.2e}  default v2.0 {e_def:.2e}  lever {e_lev:.2e}")
     assert e_cons <= 1.0e-6, f"consistent corot tangent != FD: {e_cons:.2e}"
     assert e_def > 1.0e-3, f"the default should miss here (break-the-gate): {e_def:.2e}"
+    # WP-276: lever still defers the O(strain) polar Hessian and material-frame
+    # pair, so it misses too, by less here (g++ HBIN model of these std / Tet10
+    # states: v2 1.4e-2 / 2.0e-2 / 1.7e-2 / 3.2e-2, lever 8.1e-3 / 1.5e-3 /
+    # 9.1e-3 / 5.4e-3); bbar is printed only (no g++ model)
+    assert e_lev > 1.0e-5, f"lever cannot match FD: {e_lev:.2e}"
+    if elem != "brick_bbar":
+        assert e_lev < e_def, f"lever should be closer than v2 here: {e_lev:.2e} vs {e_def:.2e}"
     if kind == "elastic":
         assert np.abs(Kc - Kc.T).max() / sc <= 1.0e-10, "elastic consistent tangent must be symmetric"
 
@@ -187,6 +211,8 @@ def test_parser_rejects_misuse():
                   ["-geom", "linear", "-corotTangent", "consistent"],
                   ["-corotTangent", "v2"],                               # v2 too: a corot option
                   ["-geom", "linear", "-corotTangent", "v2"],
+                  ["-corotTangent", "lever"],                            # WP-276
+                  ["-geom", "linear", "-corotTangent", "legacy"],
                   ["-geom", "corot", "-corotTangent", "bogus"]):
         for elem in ("brick", "tet10"):
             with pytest.raises(Exception):
@@ -245,6 +271,17 @@ def test_up_consistent_uu_and_up_blocks():
     f0, K0 = _up_impose(["-geom", "corot"], u, p)
     fc, _ = _up_impose(["-geom", "corot", "-corotTangent", "consistent"], u, p)
     assert np.array_equal(f0, fc), "the consistent option must not touch the static residual"
+    # WP-276 (option B): the UP default IS lever; v2 (= legacy) differs only in K_uu
+    fl, Kl = _up_impose(_LEV, u, p)
+    fv, Kv = _up_impose(_V2, u, p)
+    fg, Kg = _up_impose(_LEG, u, p)
+    assert np.array_equal(f0, fl) and np.array_equal(K0, Kl), "the UP default must be lever"
+    assert np.array_equal(fv, fg) and np.array_equal(Kv, Kg), "legacy must be v2"
+    assert np.array_equal(f0, fv), "v2 must not touch the static residual"
+    nonuu = np.ones((32, 32), dtype=bool)
+    nonuu[np.ix_(urow, urow)] = False
+    assert np.array_equal(K0[nonuu], Kv[nonuu]), "the lever must not touch the u-p coupling or the p rows"
+    assert not np.array_equal(K0[np.ix_(urow, urow)], Kv[np.ix_(urow, urow)]), "the lever is missing in K_uu"
     h = 1.0e-6
     J = np.zeros((32, 32))
     for j in range(32):
@@ -257,22 +294,29 @@ def test_up_consistent_uu_and_up_blocks():
             J[:, j] += s * _up_impose(["-geom", "corot"], uu, pp)[0]
         J[:, j] /= 2 * h * (1.0 if j % 4 < 3 else _E)
     Juu, Jup = J[np.ix_(urow, urow)], J[np.ix_(urow, prow)]
-    for name, Kx in (("consistent", Kc), ("default", K0)):
+    for name, Kx in (("consistent", Kc), ("v2", Kv), ("default", K0)):
         euu = np.abs(Kx[np.ix_(urow, urow)] - Juu).max() / np.abs(Juu).max()
         eup = np.abs(Kx[np.ix_(urow, prow)] - Jup).max() / np.abs(Jup).max()
         print(f"UP {name}: uu {euu:.2e}  up {eup:.2e}")
         if name == "consistent":
             assert euu <= 1.0e-6 and eup <= 1.0e-6, (euu, eup)
-        else:
-            # the default misses both: K_uu by the deferred terms, the u-p block by
-            # −Γᵀ(x⁰ × R Q) − centroid (−R̄Q vs −G(Q); 2.5e-3 at this 3 % state)
+        elif name == "v2":
+            # v2 (the pre-WP-276 UP default, which WP-269 pinned here) misses
+            # both: K_uu by the deferred terms, the u-p block by −Γᵀ(x⁰ × R Q) −
+            # centroid (−R̄Q vs −G(Q); 2.5e-3 at this 3 % state)
             assert euu > 1.0e-3, euu
+            assert eup > 1.0e-3, eup
+        else:
+            # the default (lever): K_uu still defers the O(strain) polar Hessian
+            # and the material-frame pair; the u-p block is still −R̄Q
+            assert euu > 1.0e-5, euu
             assert eup > 1.0e-3, eup
 
 
 def test_up_parser_rejects_misuse():
     for extra in (["-corotTangent", "consistent"], ["-corotTangent", "v2"],
                   ["-geom", "linear", "-corotTangent", "v2"],
+                  ["-corotTangent", "lever"], ["-geom", "linear", "-corotTangent", "legacy"],
                   ["-geom", "corot", "-corotTangent", "x"]):
         with pytest.raises(Exception):
             _up_build(extra)
@@ -309,29 +353,34 @@ def _rt_model(elem, extra):
     return top
 
 
-@pytest.mark.parametrize("elem", ["brick", "tet10", "up"])
-def test_consistent_option_survives_database_roundtrip(elem):
-    """The saved model has -corotTangent consistent; the skeleton it is restored
-    onto does NOT. The element tangent (not the force: ids 1 and 4 have the same
-    force) must come back bit for bit, over two save/restore rounds."""
+@pytest.mark.parametrize("elem,flag", [("brick", "consistent"), ("tet10", "consistent"),
+                                       ("up", "consistent"),
+                                       ("brick", "lever"), ("tet10", "lever"),   # WP-276: id 5
+                                       ("up", "v2")])                            # WP-276: id 1 on the UP
+def test_consistent_option_survives_database_roundtrip(elem, flag):
+    """The saved model has -corotTangent <flag>, a tangent that is NOT the
+    element's default; the skeleton it is restored onto has no flag (the
+    default: v2 = id 1 on Brick / Tet10, lever = id 5 on the UP, WP-276). The
+    element tangent (not the force: ids 1, 4 and 5 have the same force) must
+    come back bit for bit, over two save/restore rounds."""
     calls = [0]
 
     def build():
         first = calls[0] == 0
         calls[0] += 1
-        _rt_model(elem, ["-corotTangent", "consistent"] if first else [])
+        _rt_model(elem, ["-corotTangent", flag] if first else [])
         rc = ops.analyze(1)
         if first:
             assert rc == 0, "round-trip build failed to converge"
 
-    top = _rt_model(elem, ["-corotTangent", "consistent"])
+    top = _rt_model(elem, ["-corotTangent", flag])
     assert ops.analyze(1) == 0
-    K_cons = np.array(ops.eleResponse(1, "stiff"), dtype=float)
+    K_flag = np.array(ops.eleResponse(1, "stiff"), dtype=float)
     _rt_model(elem, [])
     assert ops.analyze(1) == 0
-    K_v2 = np.array(ops.eleResponse(1, "stiff"), dtype=float)
-    assert np.abs(K_cons - K_v2).max() > 1.0e-6 * np.abs(K_cons).max(), (
-        "vacuous: the consistent and v2 tangents agree at this state")
+    K_def = np.array(ops.eleResponse(1, "stiff"), dtype=float)
+    assert np.abs(K_flag - K_def).max() > 1.0e-6 * np.abs(K_flag).max(), (
+        "vacuous: the %s and default tangents agree at this state" % flag)
     database_roundtrip(build, list(top), ndf=4 if elem == "up" else 3,
                        probe_fn=lambda: ops.eleResponse(1, "stiff"), rounds=2)
 
@@ -380,7 +429,15 @@ def _up_bending_column(extra, nz=6):
 
 def test_up_transient_bending_column_is_quadratic():
     cons, tip_c = _up_bending_column(["-corotTangent", "consistent"])
-    dflt, tip_d = _up_bending_column([])
+    # WP-276: the linear comparator is v2, the pre-WP-276 UP default these
+    # counts were measured with (d63dab7b1). The UP default is now lever, which
+    # keeps −R̄Q and so stays linear too; it must reach the same tip, no slower
+    # (ae06bb6c0: 39 vs 41 iterations).
+    dflt, tip_d = _up_bending_column(["-corotTangent", "v2"])
+    newd, tip_n = _up_bending_column([])
+    assert abs(tip_n - tip_d) <= 1.0e-6 * abs(tip_d), (tip_n, tip_d)
+    assert sum(len(n) for _, n in newd) <= sum(len(n) for _, n in dflt), (
+        [len(n) for _, n in newd], [len(n) for _, n in dflt])
     assert abs(tip_c - tip_d) <= 1.0e-6 * abs(tip_d), (tip_c, tip_d)   # same curve
     for (_, nc), (_, nd) in zip(cons, dflt):
         print("consistent", " ".join("%.1e" % x for x in nc), "| default", len(nd))
@@ -390,11 +447,11 @@ def test_up_transient_bending_column_is_quadratic():
     assert all(len(n) <= 4 for _, n in cons), [len(n) for _, n in cons]
     # quadratic vs linear: two Newton corrections take the last step's residual
     # down >= 6 orders with the consistent tangent (2.6e-5 / 1.2e2), < 5 orders
-    # with the default (1.6e-2 / 1.2e2, then ~x0.04 per iteration)
+    # with v2 (1.6e-2 / 1.2e2, then ~x0.04 per iteration)
     dl = dflt[-1][1]
     assert len(last) >= 3 and last[2] <= 1.0e-6 * last[0], last
     assert len(dl) >= 3 and dl[2] >= 1.0e-5 * dl[0], dl
-    # default: linear, and slower as the column bends (5, 6, 6, 7, 8, 9 on the
+    # v2: linear, and slower as the column bends (5, 6, 6, 7, 8, 9 on the
     # d63dab7b1 build); the last step takes >= 7
     assert len(dflt[-1][1]) >= 7, [len(n) for _, n in dflt]
     assert sum(len(n) for _, n in dflt) >= 1.5 * sum(len(n) for _, n in cons)
