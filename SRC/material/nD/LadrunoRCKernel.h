@@ -71,15 +71,9 @@ using ladruno_dual::value;   // WP-263: value(x) is the identity on double, the 
 // WP-263: makes a parameter a non-deduced context, so tensStiff(e1, ..., 0) still deduces T from e1.
 template <class T> struct rc_ident { typedef T type; };
 
-// WP-263: sqrt at a cone apex (J2 = 0, the hydrostatic axis). The value is ::sqrt; a Dual at a
-// non-positive argument gets a ZERO derivative (the subgradient at the apex) instead of 0.5/0.
-inline double sqrtKink(double x) { return sqrt(x); }
-template <int N, class S>
-inline ladruno_dual::Dual<N, S> sqrtKink(const ladruno_dual::Dual<N, S>& x)
-{
-    if (!(value(x) > 0.0)) return ladruno_dual::Dual<N, S>(sqrtKink(x.v));
-    return sqrt(x);
-}
+// WP-263: sqrt at a cone apex (J2 = 0, the hydrostatic axis) is ladruno_dual::sqrt_kink (WP-277
+// moved this file's sqrtKink there, unchanged): the value is ::sqrt; a Dual at a non-positive
+// argument gets a ZERO derivative (the subgradient at the apex) instead of 0.5/0.
 
 enum { STATUS_OK = 0, STATUS_SINGULAR = 1, STATUS_NO_CONVERGE = 2 };
 
@@ -337,7 +331,7 @@ inline T lublinerCriterion(const T& s1, const T& s2, const T& s3,
     T smax = macauley(s1);
     T smin = macauley(T(-s1));
     return (1.0 / (1.0 - alpha) *
-            (alpha * I1 + sqrtKink(3.0 * J2) + k1 * beta_lub * smax - gamma * smin)) * scale;
+            (alpha * I1 + ladruno_dual::sqrt_kink(3.0 * J2) + k1 * beta_lub * smax - gamma * smin)) * scale;
 }
 
 // ---------------------------------------------------------------------------

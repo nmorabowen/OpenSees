@@ -2,7 +2,7 @@
 numbers, and the consistent normal-contact tangent pairNormalTangent.
 
 Compiles tests/ladruno_mortar_dual_check.cpp (pure: SRC/domain/contact/LadrunoMortarKernel.h,
-LadrunoContactProjection.h and SRC/material/nD/LadrunoDual.h) with g++ -ffp-contract=off and
+LadrunoContactProjection.h and SRC/utility/LadrunoDual.h) with g++ -ffp-contract=off and
 asserts:
 
   * BITS / DVAL / PROJ: the double path is bit-identical to a VERBATIM copy of the pre-WP kernel

@@ -14,7 +14,7 @@
 //         solver's y, which ties the templated residual to the equations the solver ran;
 //   FULL  the shipped 6x6 C_alg with a Dual<8> chain that owns everything but the
 //         residual: trial stress from the strain, invariants, Lode factors (a templated
-//         transcription with a test-local dual asin/acos), the IFT and the radial
+//         transcription with LadrunoDual.h asin/acos), the IFT and the radial
 //         reconstruction. Also C_alg with -cornerSens dual (HSParams::corner_sens);
 //   LODE  the hand dTheta/dx, dk3/dx, dTheta_sig/dx, dk1/dx with the dual Lode factors;
 //   GSEC  HSsmall dG_sec/deps (hand) with a dual invariant form (no eigen-solver);
@@ -37,25 +37,8 @@
 
 using namespace LadrunoHSKernel;
 
-// ---- test-local dual primitives (LadrunoDual.h has no asin / acos) -------------
-namespace ladruno_dual {
-template <int N, class S>
-inline Dual<N, S> asin(const Dual<N, S>& a) {
-  using ::asin; using ::sqrt;
-  Dual<N, S> r(asin(a.v));
-  const S k = S(1.0) / sqrt(S(1.0) - a.v * a.v);
-  for (int i = 0; i < N; i++) r.d[i] = a.d[i] * k;
-  return r;
-}
-template <int N, class S>
-inline Dual<N, S> acos(const Dual<N, S>& a) {
-  using ::acos; using ::sqrt;
-  Dual<N, S> r(acos(a.v));
-  const S k = -S(1.0) / sqrt(S(1.0) - a.v * a.v);
-  for (int i = 0; i < N; i++) r.d[i] = a.d[i] * k;
-  return r;
-}
-}  // namespace ladruno_dual
+// asin / acos for Dual: LadrunoDual.h since WP-277 (the test-local copies that stood here moved
+// there, lane formula term for term).
 
 using ladruno_dual::Dual;
 using ladruno_dual::value;

@@ -53,25 +53,11 @@ namespace ladruno_bond_slip {
 
 using ladruno_dual::value;
 
-// x^y for the backbone power law. LadrunoDual.h has pow(Dual, double) only; the
-// exponent alpha is a parameter, so a seeded alpha needs pow(Dual, Dual). The
-// value is ::pow(x, y) (bit-identical), d = y x^(y-1) dx + x^y ln(x) dy.
-// Only called at x > 0 (the power-law branch is s0 < a <= s1, and s0/s1 > 0).
-inline double powT(double x, double y) { return ::pow(x, y); }
-template <int N>
-inline ladruno_dual::Dual<N> powT(const ladruno_dual::Dual<N>& x, double y)
-{
-  return ladruno_dual::pow(x, y);
-}
-template <int N>
-inline ladruno_dual::Dual<N> powT(const ladruno_dual::Dual<N>& x, const ladruno_dual::Dual<N>& y)
-{
-  ladruno_dual::Dual<N> r(::pow(x.v, y.v));
-  const double kx = y.v * ::pow(x.v, y.v - 1.0);
-  const double ky = r.v * ::log(x.v);
-  for (int i = 0; i < N; i++) r.d[i] = kx*x.d[i] + ky*y.d[i];
-  return r;
-}
+// x^y for the backbone power law: unqualified pow, so ::pow for double and, by ADL,
+// ladruno_dual::pow(Dual, double) / pow(Dual, Dual) (a seeded alpha) for a Dual. WP-277
+// moved this file's former powT(Dual, Dual) into LadrunoDual.h as pow(Dual, Dual), lane
+// formula term for term (d = y x^(y-1) dx + x^y ln(x) dy); the value is ::pow(x, y), bit
+// for bit. Only called at x > 0 (the power-law branch is s0 < a <= s1, and s0/s1 > 0).
 
 // backbone constants (P = double in production; a Dual to seed one of them)
 template <class P>
@@ -104,7 +90,7 @@ inline void setDerived(ParamsT<P>& p)
   if (p.s0 <= 0.0) p.s0 = 0.1 * p.s1;
   if (p.s0 > p.s1) p.s0 = p.s1;
   // initial stiffness = secant to the power-law value at s0 (D4.1 linear segment)
-  P tau_s0 = p.tau_max * powT(p.s0 / p.s1, p.alpha);
+  P tau_s0 = p.tau_max * pow(p.s0 / p.s1, p.alpha);
   if (p.s0 > 0.0) p.k0 = tau_s0 / p.s0;
   else            p.k0 = p.tau_max / p.s1;
   // D4.3: Gf overrides s3 so the softening triangle dissipates Gf per unit area
@@ -120,7 +106,7 @@ template <class T, class P>
 inline T envelope(const ParamsT<P>& p, const T& a)
 {
   if (a <= p.s0)  return p.k0 * a;
-  if (a <= p.s1)  return p.tau_max * powT(a / p.s1, p.alpha);
+  if (a <= p.s1)  return p.tau_max * pow(a / p.s1, p.alpha);
   if (a <= p.s2)  return T(p.tau_max);
   if (a <= p.s3)  return p.tau_max - (p.tau_max - p.tau_f) * (a - p.s2) / (p.s3 - p.s2);
   return T(p.tau_f);
@@ -131,7 +117,7 @@ template <class T, class P>
 inline T envelopeTangent(const ParamsT<P>& p, const T& a)
 {
   if (a <= p.s0)  return T(p.k0);
-  if (a <= p.s1)  return p.tau_max * p.alpha / p.s1 * powT(a / p.s1, p.alpha - 1.0);
+  if (a <= p.s1)  return p.tau_max * p.alpha / p.s1 * pow(a / p.s1, p.alpha - 1.0);
   if (a <= p.s2)  return T(0.0);
   if (a <= p.s3)  return T(-(p.tau_max - p.tau_f) / (p.s3 - p.s2));
   return T(0.0);

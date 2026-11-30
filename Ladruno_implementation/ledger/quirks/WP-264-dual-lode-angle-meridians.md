@@ -29,3 +29,6 @@ status: "open"
   The subgradient is pinned (`concrete3d_dual_check` G4, to 1e-13, with the garbage-subgradient mutant M5). Next to the
   vertex, where wc carries round-off (1e-14 S), the dual reads a direction-dependent cone derivative that no FD
   resolves; α_c there is ≤ 7.9e-21 (G4).
+
+#### Follow-up (WP-277)
+- `clampValueKeepDerivative` is now `ladruno_dual::set_value` in `SRC/utility/LadrunoDual.h`, unchanged (leg R of `tests/ladruno_dual_check.cpp` checks it bit for bit against the old helper). `invariantsT` calls `set_value`.

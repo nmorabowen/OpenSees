@@ -3,7 +3,7 @@ Dual<3n>, checked WITHOUT building OpenSees.
 
 Compiles tests/ladruno_corot_dual_check.cpp (pure: it includes only
 SRC/element/solidTransformation/LadrunoCorotKernel.h and
-SRC/material/nD/LadrunoDual.h), runs it and asserts every gate it prints:
+SRC/utility/LadrunoDual.h, via the nD stub), runs it and asserts every gate it prints:
 
   A  bit-identity of the double path: corotFrame / corotLocalize / corotForce
      <double> against a verbatim copy of the pre-WP-269 SolidTransformationCorot

@@ -5,7 +5,7 @@ Compiles tests/ladruno_up_ddm_check.cpp (pure: it includes only
 SRC/element/ladrunoUP/LadrunoUPSensKernel.h -> LadrunoUPKernel.h,
 LadrunoUPHypoKernel.h, LadrunoUPShapes.h, and through them
 SRC/element/solidTransformation/LadrunoHypoKernel.h and
-SRC/material/nD/LadrunoDual.h), runs it and asserts every gate it prints:
+SRC/utility/LadrunoDual.h), runs it and asserts every gate it prints:
 
   A1 bit-identity of the double path: the WP-271-templated kernels (addQ, addH,
      addS, addFseep, oneOverQbar; hypo porosity, kozenyCarmanScale, gpPoroPerm,
