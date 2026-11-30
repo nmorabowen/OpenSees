@@ -106,12 +106,73 @@ def test_converged_answer_unchanged(lane, integ):
     its, settle, pbase, failed = DECK.run(ops, lane, integ, nsteps=40)
     assert failed == 0, (lane, integ, its)
     s0, p0 = PRE_40[(lane, integ)]
-    # the printed pre-WP values carry 7 significant digits
-    assert abs(settle - s0) <= 2e-6 * abs(s0), (lane, integ, settle, s0)
-    assert abs(pbase - p0) <= 2e-6 * abs(p0), (lane, integ, pbase, p0)
+    # the printed pre-WP values carry 7 significant digits, and the pre-WP
+    # gamma != beta corot runs stopped a LINEARLY converging Newton at
+    # NormUnbalance 1e-8, which leaves ~1.5e-6 relative in base p (measured:
+    # 510.0620 / 479.9568 / 506.9417 pre vs 510.0612 / 479.9561 / 506.9410 on
+    # the WP-275 build, which converges in 1 iteration); hypo agrees to 7 digits
+    assert abs(settle - s0) <= 5e-6 * abs(s0), (lane, integ, settle, s0)
+    assert abs(pbase - p0) <= 5e-6 * abs(p0), (lane, integ, pbase, p0)
 
 
 @pytest.mark.parametrize("integ", ["battery", "matched", "avgacc", "hht", "genalpha"])
 def test_linear_lane_untouched(integ):
     its, settle, pbase, failed = DECK.run(ops, "linear", integ, nsteps=NSTEPS)
     assert failed == 0 and its == [1] * NSTEPS, (integ, its)
+
+
+def _transient_then_static(lane, static_algo):
+    """3 transient Newton steps (battery Newmark), then ONE static LoadControl
+    step of d(lambda) = 0.1 with `static_algo`; returns every nodal value."""
+    extra = DECK.LANES[lane]
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 4)
+    tags, conns = DECK._column(ops, 4, 2.0)
+    ops.nDMaterial("ElasticIsotropic", 1, DECK.E, DECK.NU, DECK.RHO_SAT)
+    for e, conn in enumerate(conns, start=1):
+        ops.element("LadrunoUP", e, *conn, 1, "-Kf", DECK.KF, "-poro", DECK.PORO, "-rhoF", 1.0,
+                    "-perm", DECK.PERM, DECK.PERM, DECK.PERM, *extra)
+    for (k, xy), t in tags.items():
+        ops.fix(t, 1, 1, 1 if k == 0 else 0, 1 if k == 4 else 0)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for xy in ((0, 0), (1, 0), (1, 1), (0, 1)):
+        ops.load(tags[(4, xy)], 0.0, 0.0, -0.05 * DECK.E / 4.0, 0.0)
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("UmfPack")
+    ops.test("NormUnbalance", 1.0e-10, 50, 0)
+    ops.algorithm("Newton")
+    ops.integrator("Newmark", 0.6, 0.3025)
+    ops.analysis("Transient")
+    for _ in range(3):
+        assert ops.analyze(1, 0.2) == 0
+    # switch to statics WITHOUT a residual call in between: the element's latch
+    # still holds the last transient step
+    if static_algo == "Linear":
+        ops.algorithm("Linear")
+    else:
+        ops.test("FixedNumIter", 1, 0)
+        ops.algorithm("Newton")
+    ops.integrator("LoadControl", 0.1)
+    ops.analysis("Static")
+    assert ops.analyze(1) == 0
+    out = []
+    for t in sorted(tags.values()):
+        out.extend(ops.nodeDisp(t))
+    ops.wipe()
+    return out
+
+
+@pytest.mark.parametrize("lane", ["hypo", "corot", "corot_cons"])
+def test_linear_algorithm_after_transient_sees_no_stale_guard(lane):
+    """The Linear algorithm forms the tangent BEFORE the unbalance
+    (Linear.cpp), so the first tangent of a static Linear step right after a
+    transient one would read the transient step's latch. The guard also
+    requires the latch to come from THIS step (Domain::getCurrentTime()), so
+    that tangent is the plain [K, -Q; 0, H]: one Linear solve then equals one
+    Newton iteration (which forms the unbalance, clearing the latch, first)
+    from the same state, bit for bit."""
+    lin = _transient_then_static(lane, "Linear")
+    newt = _transient_then_static(lane, "Newton1")
+    assert lin == newt, max(abs(a - b) for a, b in zip(lin, newt))

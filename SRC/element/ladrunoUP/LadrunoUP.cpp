@@ -167,7 +167,7 @@ LadrunoUP::LadrunoUP(int tag, int ndm, const ID &nodeTags,
    k0Valid_(false), k0Dirty_(true), stabAlpha_(0.0), stabDirty_(true),
    geomValid_(false), elemH_(0.0), charLen_(0.0),
    paramMask_(0),                                      // WP-271 DDM
-   incPRowLatched_(false), incDtLatched_(0.0)
+   incPRowLatched_(false), incDtLatched_(0.0), incTimeLatched_(0.0)
 {
   for (int n = 0; n < UP_MAX_NODES; n++)
     theNodes_[n] = 0;
@@ -258,7 +258,7 @@ LadrunoUP::LadrunoUP()
    k0Valid_(false), k0Dirty_(true), stabAlpha_(0.0), stabDirty_(true),
    geomValid_(false), elemH_(0.0), charLen_(0.0),
    paramMask_(0),                                      // WP-271 DDM
-   incPRowLatched_(false), incDtLatched_(0.0)
+   incPRowLatched_(false), incDtLatched_(0.0), incTimeLatched_(0.0)
 {
   for (int n = 0; n < UP_MAX_NODES; n++)
     theNodes_[n] = 0;
@@ -872,6 +872,7 @@ int LadrunoUP::revertToStart(void)
   kcSolidValid_ = false;
   incPRowLatched_ = false;            // WP-275: no transient context at the start
   incDtLatched_ = 0.0;
+  incTimeLatched_ = 0.0;
   if (corotActive_) {                 // rewind the corot committed state too
     uDn_.Zero();
     uDcur_.Zero();
@@ -1352,7 +1353,12 @@ bool LadrunoUP::incPRowActive(double &dt)
   if (dom == 0)
     return false;
   dt = dom->getDT();
-  if (dt > 0.0)
+  // the latch must come from THIS step's residual: a tangent formed before
+  // the step's first unbalance (the Linear algorithm forms K first) sees the
+  // previous step's latch; it then takes the unguarded operator (getDamp's
+  // p-rows restored: the pre-WP-275 tangent, so a Linear transient step is
+  // unchanged and a Linear static step after a transient one is plain)
+  if (dt > 0.0 && dom->getCurrentTime() == incTimeLatched_)
     return true;
   dt = 0.0;
   return false;
@@ -1687,6 +1693,7 @@ const Vector &LadrunoUP::getResistingForceIncInertia(void)
     if (dt > 0.0) {
       incPRowLatched_ = true;      // WP-271: the DDM pass differentiates this form
       incDtLatched_ = dt;
+      incTimeLatched_ = dom->getCurrentTime();   // WP-275: which step latched
       dtInc = dt;
     }
   }
@@ -2175,10 +2182,12 @@ void LadrunoUP::ddmLaneNotice(void)
   opserr << "WARNING LadrunoUP (tag " << this->getTag() << " and every other "
             "such element; printed once): DDM sensitivity is APPROXIMATE (";
   if (corotActive_ || hypoActive_)
-    opserr << (corotActive_ ? "-geom corot" : "-geom hypo")
-           << ": dominant-term tangent; incremental p-row vs the integrator's "
-              "velocity-form sensitivity RHS, issue #1180; no material history "
-              "sensitivity";
+    opserr << (corotActive_
+               ? "-geom corot: the incremental p-row's committed-frame history "
+                 "is taken in the trial frame (O(rotation per step)); no "
+                 "material history sensitivity"
+               : "-geom hypo: dominant-term tangent (WP-266); no material "
+                 "history sensitivity");
   if (dynSeepage_)
     opserr << ((corotActive_ || hypoActive_) ? "; " : "")
            << "-dynSeepage on: the seepage inertia term is in the residual but "

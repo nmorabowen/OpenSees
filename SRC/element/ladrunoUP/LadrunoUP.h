@@ -216,10 +216,15 @@ class LadrunoUP : public Element
     // vanilla sensitivity pass (#1200); loadConst staging corrupts every DDM
     // run (vanilla LoadPattern::applyLoadSensitivity, #1199). APPROXIMATE, with
     // a one-time warning, on
-    // -geom corot | hypo (the shipped dominant-term tangent, the incremental
-    // p-row vs the integrators' velocity-form RHS, #1180; material history
-    // sensitivity not committed) and under -dynSeepage on (the seepage
-    // inertia term is in the residual but not in getMass).
+    // -geom corot | hypo and under -dynSeepage on (the seepage inertia term is
+    // in the residual but not in getMass). Since WP-275 the element supplies
+    // the incremental p-row's committed-state history itself (the transient
+    // guard zeroes getDamp's p-rows, so the integrators' velocity-form RHS
+    // term is gone): corot is then exact up to the trial-frame approximation
+    // of that history (O(rotation per step); 2.4e-7 on the oedometer measure
+    // deck) for a history-free skeleton, hypo up to its dominant-term tangent
+    // (6.5e-3 there; static dp/dα 1.0, the dropped p-u block). Material history
+    // sensitivity is not committed on either.
     // Quirk: Ladruno_implementation/ledger/quirks/WP-271-up-ddm-lanes.md.
     int activateParameter(int parameterID);
     const Vector &getResistingForceSensitivity(int gradIndex);
@@ -434,9 +439,11 @@ class LadrunoUP : public Element
     // by every getResistingForce (statics never take the incremental path).
     bool incPRowLatched_;
     double incDtLatched_;            // the Δt that evaluation used
+    double incTimeLatched_;          // WP-275: Domain::getCurrentTime() at that evaluation
     // WP-275 transient guard (#1180): true, with dt = the domain step, iff the
-    // latch is set on corot|hypo AND Domain::getDT() > 0 (dt > 0 alone is not
-    // a transient test: statics have dT > 0 too; the latch is)
+    // latch is set on corot|hypo by THIS step's residual (incTimeLatched_ ==
+    // Domain::getCurrentTime()) AND Domain::getDT() > 0 (dt > 0 alone is not a
+    // transient test: statics have dT > 0 too; the latch is)
     bool   incPRowActive(double &dt);
     // the cached reference [K₀, −Q; 0, H] (getInitialStiff minus the guard)
     const Matrix &getInitialStiffCached(void);
