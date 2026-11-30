@@ -17,8 +17,9 @@ status: "resolved in WP-273"
   so ξ is the same bits), then take only the IFT step in Dual, with N and ∂N evaluated in double
   (ξ has no lanes there, so they are constants). The lanes change only by round-off: ξ'_in = 0
   removes the `ξ'_in − A⁻¹Aξ'_in` cancellation. The FD oracle gates of
-  `tests/ladruno_mortar_dual_check.cpp` pass at their WP-270 tolerances (the largest printed
-  error moved in its fourth digit). Measured: `pairNormalTangent` 100 → 48 µs.
+  `tests/ladruno_mortar_dual_check.cpp` pass at their WP-270 tolerances; old against new over 40
+  warped-master states, the tangent moves by at most 1.5e-16 of max|K| (review E3). Measured
+  (g++ 15.2 -O2, scratch bench, 2026-11-29, code 4d8befc7d): `pairNormalTangent` 100 → 48 µs.
 - **Does not apply** where the map that executes IS the iterate (SANISAND's intersection
   factor: quirk WP-272-dual-differentiates-the-executed-iterate). There the lanes must ride the
   iterations.

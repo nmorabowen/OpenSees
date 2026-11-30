@@ -12,9 +12,13 @@ status: "resolved in WP-273"
   constructor zero-fills all N lanes before the loop that writes every one of them. g++ -O2
   did not always drop the dead stores (`-fopt-info-vec-missed` reports
   `statement clobbers memory: __builtin_memset (_, 0, 192)` inside `LadrunoDual.h`), so each
-  operation paid an extra N stores. Measured on g++ 15.2 -O2 (quiet host): corot H8
-  `corotConsistentTangent<24>` 41 → 22 µs, mortar quad-quad `pairNormalTangent` 194 → 100 µs from
-  this change alone; Dual<6> (SANISAND, RC) barely moves, because six lanes are cheap to clear.
+  operation paid an extra N stores. Measured on g++ 15.2 -O2 (scratch benches, 2026-11-29): corot
+  H8 `corotConsistentTangent<24>` 41 → 22 µs, mortar quad-quad `pairNormalTangent` 194 → 100 µs
+  from this change alone; Dual<6> (SANISAND, RC) barely moves, because six lanes are cheap to clear.
+- **MSVC is not g++ here (M0, the second review's point):** `cl /O2` (VS 2022 17.14, no /arch) already
+  dropped most of these stores. The same pre-WP code costs 17–23 µs (corot H8) and 98 µs (mortar)
+  under MSVC, against 41 and 194 µs under g++. So g++ benches OVERSTATE this lever; measure what
+  ships (MSVC) before claiming a factor.
 - **Fix (WP-273):** a tag constructor `Dual(uninit_t, value)` that leaves the lanes unwritten,
   used only by operators that write every lane next. Value and lane arithmetic are untouched;
   `tests/ladruno_dual_perf_check.cpp` leg P proves every operator equal to a verbatim copy of
