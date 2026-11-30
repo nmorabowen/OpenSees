@@ -108,3 +108,16 @@ The deliverable is a documented recipe plus a small helper, not an engine-level 
 - **D-B:** robust tangent with sensitivities active: warn or refuse?
 - **D-C:** engine-level automatic fallback, now or after the recipe has been used on real models? Recommendation: after.
 - **Scope:** include NTS-segment `-geomtan` (ADR-39 B3) in `contactTangent`, or mortar only?
+
+## 8. As built (worker, 2026-11-30)
+
+Owner decisions applied: D-A both (per-feature tokens + `exactTangent`), D-B warn, D-C later, NTS segment `-geomtan` in scope (scope correction of 2026-11-30).
+
+- **§3.1 tokens:** as proposed. SANISAND id 27401, RC id 1 (new `setParameter`/`updateParameter`), HS id 14, elements 27411 (switch) / 27412 (refuse by name). Corot: a one-line inline `SolidTransformationCorot::setConsistentTangent` (the method id follows the flag, the frame state is kept); no transformation rebuild. LadrunoUP rebuilds `QrotBlk_` at the current frame for the new mode.
+- **§3.2 refusals:** `OPS_setParameter` did NOT propagate a refusal (it discarded every `updateParameter` result through `ElementStateParameter::setDomain`), and the classic-Tcl `setParameter` is a separate implementation with the same hole. Both now fail on a refusal (`SRC/interpreter/LadrunoTangentSwitch.h`). A switch token no element claims fails too. Without a selector both reach every element (the DL one was a silent no-op). Switching to 0 is always accepted; the umbrella skips objects where it has nothing to switch.
+- **§3.2 persistence:** SANISAND (`LWIRE_DUAL`), HS (wire field 77), corot (method id), mortar (v6 slot), NTS (`consistentNormal` slot) already carried the runtime value. RC carried `tanMode` but not the robust mode to return to: `RC_SCHEMA_VERSION` 9 -> 10 adds `tanModeRobust`.
+- **§3.2 stale state:** no flag is reset by the runtime switch (SANISAND's `setLadrunoDualTangent` resets would break the toggle no-op); see quirk `WP-274-runtime-switch-and-mode-dependent-caches`.
+- **§3.2 DDM:** objects cannot know sensitivities are on (quirk `WP-274-objects-cannot-see-the-ddm-key`); the warning is raised by the commands.
+- **Contacts:** `contactTangent $tag [geomtan|exact|1|gram|frozen|robust|0]` writes the record and the live adapters (quirk `WP-274-contact-adapters-hold-their-own-flags`). `exactTangent` cannot reach contacts (adapters are not domain elements); the recipe takes `("contact", tag)` targets.
+- **§3.3 recipe:** `Ladruno_scripts/tangent_fallback.{py,tcl}`; guide `Ladruno_implementation/runtime_tangent_switch_guide.md`.
+- **Not touched** (WP-273 #1206): `LadrunoDual.h`, the corot / mortar / SANISAND kernels and glue, `LadrunoContactFE.cpp`. `LadrunoContactFE.h` gains four inline accessors/setters only.

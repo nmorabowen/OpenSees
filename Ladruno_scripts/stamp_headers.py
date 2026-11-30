@@ -176,6 +176,7 @@ GLOBS = [
     "SRC/interpreter/PythonMPIModule.cpp",
     "SRC/interpreter/LadrunoCommand*.h",   # WP-168 command table + DL registration hooks
     "SRC/interpreter/LadrunoSchema.h",     # WP-185 ladrunoSchema generator
+    "SRC/interpreter/LadrunoTangentSwitch.h",   # WP-274 runtime tangent switch (setParameter verdict, D-B warning)
     "SRC/tcl/LadrunoCommandsClassicTcl.h",   # WP-168 classic-Tcl registration hook
     "SRC/material/nD/LadrunoDamage.h",
     "SRC/utility/LadrunoThreads.*",

@@ -42,6 +42,7 @@
 #include <LadrunoUPShapes.h>
 #include <SolidTransformation.h>        // ADR 78 — geometry-method seam
 #include <SolidTransformationLinear.h>  // ADR 78 — identity method / safe fallback
+#include <SolidTransformationCorot.h>   // Ladruno (WP-274): the runtime corot tangent switch
 #include <LadrunoHypoKernel.h>          // ADR 79 P2 — hypo objective increment
 #include <LadrunoUPHypoKernel.h>        // Ladruno (WP-266): hypo per-GP residual, templated on T
 #include <LadrunoUPSensKernel.h>        // Ladruno (WP-271): DDM parameter-seeded pass (Dual<1>)
@@ -1908,6 +1909,29 @@ int LadrunoUP::setParameter(const char **argv, int argc, Parameter &param)
     return param.addObject(ladruno_up_sens::PID_KS, this);
   }
 
+  // Ladruno (WP-274): the runtime corot tangent switch. `corotTangent` is
+  // element-only and always claimed (a non-corot element refuses by name);
+  // `exactTangent` is claimed here only under corot and is ALSO forwarded to
+  // every GP material. Ids 27411/27412 are outside ladruno_up_sens's element
+  // parameters, so activateParameter's maskBit ignores them (paramMask_ stays 0).
+  if (strcmp(argv[0], "corotTangent") == 0) {
+    param.setValue(corotConsistent_ ? 1.0 : 0.0);
+    return param.addObject(corotActive_ ? 27411 : 27412, this);
+  }
+  if (strcmp(argv[0], "exactTangent") == 0) {
+    int res = -1;
+    if (corotActive_) {
+      param.addObject(27411, this);
+      res = 0;
+    }
+    for (int i = 0; i < nGP_; i++) {
+      int matRes = theMaterials_[i]->setParameter(argv, argc, param);
+      if (matRes != -1)
+        res = matRes;
+    }
+    return res;
+  }
+
   // per-GP material forwarding (family idiom)
   if ((strstr(argv[0], "material") != 0) && (strcmp(argv[0], "materialState") != 0)) {
     if (argc < 3)
@@ -1936,6 +1960,30 @@ int LadrunoUP::setParameter(const char **argv, int argc, Parameter &param)
   return res;
 }
 
+// Ladruno (WP-274): the corot u-p coupling at the current frame, for the current
+// mode -- the arithmetic of update() (and of the WP-269 x WP-271 block in
+// updateParameter), so switching back and forth with no update between returns
+// QrotBlk_ bit for bit. The residual does not read QrotBlk_ (the u-row force is
+// globalizeForce(∫Bᵀσ′ − Q·p); the p-row swaps QrotBlkᵀ·u̇ for Qᵀ·Δu_d/Δt), so
+// the switch moves only the tangent and the damping block.
+void LadrunoUP::ladrunoRefreshCorotCoupling(void)
+{
+  if (!corotActive_ || !geomValid_)
+    return;   // setDomain / the first update() build it with the current mode
+  for (int a = 0; a < nNodes_; a++)
+    for (int i = 0; i < 3; i++) {
+      int row = a * 3 + i;
+      for (int bb = 0; bb < nP_; bb++) {
+        double s = 0.0;
+        for (int j = 0; j < 3; j++)
+          s += Rcur_(i, j) * Qblk_[(a * 3 + j) * nP_ + bb];
+        QrotBlk_[row * nP_ + bb] = s;
+      }
+    }
+  if (corotConsistent_)
+    upConsistentCoupling(theGeom_, Qblk_, QrotBlk_, nNodes_ * 3, nP_);
+}
+
 void LadrunoUP::dirtyStageCaches(void)
 {
   stabDirty_ = true;
@@ -1948,6 +1996,25 @@ int LadrunoUP::updateParameter(int parameterID, Information &info)
   switch (parameterID) {
     case -1:
       return -1;
+    case 27412:   // Ladruno (WP-274)
+      opserr << "WARNING LadrunoUP " << this->getTag()
+             << ": corotTangent applies to -geom corot only (this element runs -geom "
+             << (theGeom_ ? theGeom_->getName() : "?") << "); refused (WP-274)\n";
+      return -1;
+    case 27411: {   // Ladruno (WP-274): the method id follows the flag (sendSelf persists it)
+      const double v = info.theDouble;
+      SolidTransformationCorot *c = dynamic_cast<SolidTransformationCorot *>(theGeom_);
+      if (c == 0 || (v != 0.0 && v != 1.0)) {
+        opserr << "WARNING LadrunoUP " << this->getTag()
+               << ": corotTangent / exactTangent wants 1 (consistent) or 0 (v2), got " << v
+               << "; refused (WP-274)\n";
+        return -1;
+      }
+      c->setConsistentTangent(v == 1.0);
+      corotConsistent_ = (v == 1.0);
+      this->ladrunoRefreshCorotCoupling();   // QrotBlk_: G(Q) vs R̄Q, at the current frame
+      return 0;
+    }
     case 1: {
       // updateMaterialStage flipped the materials' constitutive stage: the
       // initial tangent (→ K₀, initial solid K, auto-α skeleton moduli) is
@@ -2692,6 +2759,9 @@ Response *LadrunoUP::setResponse(const char **argv, int argc, OPS_Stream &output
     if (shapeKind_ == SHAPE_NONE) return 0;
     return new ElementResponse(this, 103, Vector(this->shapeNGP()));
   }
+  // Ladruno (WP-274): the element's corot tangent (1 consistent, 0 v2.0, -1 not corot)
+  if (strcmp(argv[0], "tangentMode") == 0)
+    return new ElementResponse(this, 27411, Vector(1));
 
   output.tag("ElementOutput");
   output.attr("eleType", "LadrunoUP");
@@ -2813,6 +2883,11 @@ int LadrunoUP::getResponse(int responseID, Information &eleInfo)
   // answer before the geometry guard (a zero Matrix would read as GP_PARAM).
   if (responseID == 101)
     return 0;   // basisInfo sentinel -- metadata went out through the stream
+  if (responseID == 27411) {   // Ladruno (WP-274): tangentMode
+    Vector m(1);
+    m(0) = !corotActive_ ? -1.0 : (corotConsistent_ ? 1.0 : 0.0);
+    return eleInfo.setVector(m);
+  }
   if (responseID == 102 || responseID == 103) {
     const double *xi = 0, *w = 0;
     switch (shapeKind_) {

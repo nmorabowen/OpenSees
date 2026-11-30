@@ -145,6 +145,9 @@ class SolidTransformationCorot : public SolidTransformation
   const char *getName() const
   { return consistent_ ? "corot-consistent" : "corot"; }
   bool consistentTangent() const { return consistent_; }
+  // Ladruno (WP-274): the runtime switch (`setParameter ... corotTangent`). Only
+  // globalizeStiff reads it; the frame and the force do not depend on it.
+  void setConsistentTangent(bool on) { consistent_ = on; }
   SolidTransformation *getCopy() const;
 
   StrainMeasure getStrainMeasure() const { return StrainMeasure::SmallStrain; }

@@ -384,6 +384,7 @@ class LadrunoSANISAND : public ManzariDafalias
     // Ladruno WP-272: `-dualTangent on`. The parser validates it (IntScheme 1 or
     // 2, TanType 2, no -implex); this setter stores it. `verbose` echoes one line.
     void setLadrunoDualTangent(int on, bool verbose);                 // Ladruno WP-272
+    const char *ladrunoDualUnqualified(void) const;                   // Ladruno WP-274: 0 = -dualTangent can act
 
     // `implexError` / `avgImplexError`, on the ASDConcrete3DMaterial.cpp
     // :2073-2077 template, plus this material's own per-point detail response.

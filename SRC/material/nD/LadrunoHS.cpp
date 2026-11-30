@@ -1206,6 +1206,11 @@ int LadrunoHS::setParameter(const char** argv, int argc, Parameter& param) {
   if (std::strcmp(a, "OCR") == 0) return param.addObject(10, this);
   if (std::strcmp(a, "pop") == 0) return param.addObject(11, this);
   if (std::strcmp(a, "rho") == 0) return param.addObject(12, this);
+  // Ladruno WP-274: the runtime -cornerSens (1 dual / 0 fd), and the umbrella.
+  if (std::strcmp(a, "cornerSens") == 0 || std::strcmp(a, "exactTangent") == 0) {
+    param.setValue(params_.corner_sens == CORNER_SENS_DUAL ? 1.0 : 0.0);
+    return param.addObject(14, this);
+  }
   return -1;
 }
 
@@ -1247,6 +1252,24 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
     case 10: params_.OCR     = info.theDouble; return 0;
     case 11: params_.pop     = info.theDouble; return 0;
     case 12: rho_            = info.theDouble; return 0;
+    // Ladruno WP-274: -cornerSens at runtime. It changes the corner-regime
+    // sensitivity matrix, i.e. the tangent only; the parser accepts it on every
+    // configuration, so the one refusal is a value that is not exactly 0 or 1.
+    // No stale state: d22Slope_ (the sigma_33 condensation slope) is rewritten by
+    // every integrate3D() before the condensation Newton reads it, and Dtan_ is the
+    // last update's tangent at the current state until the next update.
+    case 14: {
+      const double v = info.theDouble;
+      if (v != 0.0 && v != 1.0) {
+        opserr << "WARNING LadrunoHS (tag " << this->getTag()
+               << "): cornerSens / exactTangent wants 1 (dual) or 0 (fd), got " << v
+               << "; refused, -cornerSens stays "
+               << (params_.corner_sens == CORNER_SENS_DUAL ? "dual" : "fd") << " (WP-274)\n";
+        return -1;
+      }
+      params_.corner_sens = (v == 1.0) ? CORNER_SENS_DUAL : CORNER_SENS_FD;
+      return 0;
+    }
     default: return -1;
   }
 }
@@ -1304,6 +1327,8 @@ Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
     return new MaterialResponse(this, 11, Vector(1));
   if (std::strcmp(a, "smallStrainModulus") == 0)
     return new MaterialResponse(this, 12, Vector(2));
+  if (std::strcmp(a, "tangentMode") == 0)   // Ladruno WP-274: 1 = -cornerSens dual
+    return new MaterialResponse(this, 13, Vector(1));
 
   return NDMaterial::setResponse(argv, argc, s);
 }
@@ -1426,6 +1451,10 @@ int LadrunoHS::getResponse(int responseID, Information& matInfo) {
         (*(matInfo.theVector))(0) = G_sec;
         (*(matInfo.theVector))(1) = G_tan;
       }
+      return 0;
+    case 13:   // Ladruno WP-274
+      if (matInfo.theVector)
+        (*(matInfo.theVector))(0) = (params_.corner_sens == CORNER_SENS_DUAL) ? 1.0 : 0.0;
       return 0;
     default:
       return -1;

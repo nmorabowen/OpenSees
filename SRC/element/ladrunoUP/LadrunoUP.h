@@ -187,6 +187,12 @@ class LadrunoUP : public Element
     // Only sets dirty flags (lazy recompute) — over-dirtying is harmless.
     void dirtyStageCaches(void);
 
+    // Ladruno (WP-274): the runtime corot tangent switch (`corotTangent`,
+    // `exactTangent`). Rebuilds the corot u-p coupling QrotBlk_ at the CURRENT
+    // frame for the new mode (R̄Q for v2.0, G(Q) for consistent), exactly as
+    // update() would, so a tangent formed before the next update is consistent.
+    void ladrunoRefreshCorotCoupling(void);
+
     // ---- DDM sensitivities (WP-271) -----------------------------------------
     // Element parameters (setParameter name -> id): xPerm 3, yPerm 4, zPerm 5,
     // perm 6 (every k̄_i), biotAlpha 7, poro|porosity 8, Kf 9, Ks 10. Each

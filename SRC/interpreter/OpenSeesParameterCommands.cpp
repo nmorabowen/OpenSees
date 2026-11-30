@@ -38,6 +38,7 @@
 #include <string.h>
 
 #include <vector>
+#include "LadrunoTangentSwitch.h"   // Ladruno WP-274: setParameter surfaces refusals
 
 #ifdef _RELIABILITY
 
@@ -594,6 +595,13 @@ int OPS_setParameter() {
 
   opt = OPS_GetString();
 
+  // Ladruno WP-274: with no element selector the first token IS the parameter
+  // name (flag 0 = every element). Vanilla consumed it here and then found argv
+  // empty, so `setParameter -val v name` was a silent no-op. Put it back.
+  if (strcmp(opt, "-ele") != 0 && strcmp(opt, "-eles") != 0 &&
+      strcmp(opt, "-element") != 0 && strcmp(opt, "-eleRange") != 0)
+    OPS_ResetCurrentInputArg(-1);
+
   if ((strcmp(opt, "-ele") == 0) || (strcmp(opt, "-eles") == 0) ||
       (strcmp(opt, "-element") == 0)) {
     //
@@ -664,20 +672,13 @@ int OPS_setParameter() {
   Domain* theDomain = OPS_GetDomain();
   if (theDomain == 0) return 0;
 
-  int tempParamId = 0;
-  Parameter* tempParam;
-  ParameterIter& tempParamIter = theDomain->getParameters();
-  while ((tempParam = tempParamIter()) != 0) {
-      if (tempParam->getTag() > tempParamId)
-          tempParamId = tempParam->getTag();
-  }
-  ++tempParamId;
-  ElementStateParameter theParameter(tempParamId, newValue, &argv[0], (int)argv.size(),
-                                     flag, &eleIDs);
-
-  
-  theDomain->addParameter(&theParameter);
-  theDomain->removeParameter(tempParamId);
-
-  return 0;
+  // Ladruno WP-274 (#1204 sibling): vanilla built a transient
+  // ElementStateParameter, added it (its setDomain runs the element loop) and
+  // removed it, discarding every updateParameter result -- a refused update, and
+  // a switch no element claimed, both returned 0. The same loop, with the counts
+  // kept; a refusal fails the command (LadrunoTangentSwitch.h).
+  ladruno_tangent_switch::ApplyResult res =
+      ladruno_tangent_switch::applyElementState(theDomain, newValue, &argv[0], (int)argv.size(),
+                                                flag, eleIDs);
+  return ladruno_tangent_switch::verdict(res, newValue, &argv[0], (int)argv.size());
 }

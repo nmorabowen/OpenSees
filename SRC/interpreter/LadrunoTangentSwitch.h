@@ -1,0 +1,176 @@
+// LADRUNO-HEADER-START
+// ==========================================================================
+//
+//   ▄█          ▄████████ ████████▄     ▄████████ ███    █▄  ███▄▄▄▄    ▄██████▄
+//  ███         ███    ███ ███   ▀███   ███    ███ ███    ███ ███▀▀▀██▄ ███    ███
+//  ███         ███    ███ ███    ███   ███    ███ ███    ███ ███   ███ ███    ███
+//  ███         ███    ███ ███    ███  ▄███▄▄▄▄██▀ ███    ███ ███   ███ ███    ███
+//  ███       ▀███████████ ███    ███ ▀▀███▀▀▀▀▀   ███    ███ ███   ███ ███    ███
+//  ███         ███    ███ ███    ███ ▀███████████ ███    ███ ███   ███ ███    ███
+//  ███▌    ▄   ███    ███ ███   ▄███   ███    ███ ███    ███ ███   ███ ███    ███
+//  █████▄▄██   ███    █▀  ████████▀    ███    ███ ████████▀   ▀█   █▀   ▀██████▀
+//  ▀                                   ███    ███
+//
+//  Ladruno — a research fork of OpenSees
+//  Created by:  Nicolas Mora Bowen  ·  Patricio Palacios  ·  José Abell  ·  Guppi
+//
+// Header auto-stamped by Ladruno_scripts/stamp_headers.py (art: banner_ASCII.txt).
+// Do not hand-edit between the markers; edit the script/art and re-run instead.
+// ==========================================================================
+// LADRUNO-HEADER-END
+
+// Ladruno WP-274: the runtime tangent switch, interpreter side.
+//
+// The switches themselves live in the objects (setParameter/updateParameter
+// tokens `dualTangent`, `cornerSens`, `corotTangent`, the umbrella
+// `exactTangent`; the `contactTangent` command for contacts). This header holds
+// the three things the COMMANDS need and the objects cannot do:
+//
+//   1. applyElementState(): the body of vanilla ElementStateParameter::setDomain,
+//      with the two numbers it threw away -- how many elements claimed the
+//      parameter, and how many of the claimed objects REFUSED the update
+//      (updateParameter < 0). Vanilla setParameter (DL OPS_setParameter and the
+//      classic-Tcl proc) discarded both, so a refused switch looked accepted
+//      (issue #1204's sibling on the setParameter path). Both commands call this
+//      and fail on a refusal.
+//   2. sensitivityActive(): whether DDM sensitivities are on (an integrator with
+//      its SensitivityKey set by `sensitivityAlgorithm`). An OBJECT cannot know
+//      this: the key lives on the integrator, which no DomainComponent can reach,
+//      and activateParameter() tells only the parameter's own target -- while the
+//      DDM solve uses EVERY object's converged tangent. So the D-B warning is
+//      raised here, at the command, not in the objects.
+//   3. warnRobustUnderDDM(): the D-B warning, once per process (an atomic latch:
+//      a diagnostic, not model state, so WP-258's no-shared-state rule for mode
+//      flags is not engaged).
+
+#ifndef LadrunoTangentSwitch_h
+#define LadrunoTangentSwitch_h
+
+#include <atomic>
+#include <cstring>
+
+#include <Domain.h>
+#include <Element.h>
+#include <ElementIter.h>
+#include <ID.h>
+#include <OPS_Globals.h>
+#include <Parameter.h>
+#include <StaticIntegrator.h>
+#include <TransientIntegrator.h>
+#include <elementAPI.h>
+
+namespace ladruno_tangent_switch {
+
+// The WP-274 switch tokens: value 1 = the exact tangent, 0 = the robust one.
+inline bool isSwitchToken(const char *t)
+{
+    return t != 0 && (std::strcmp(t, "dualTangent") == 0 || std::strcmp(t, "cornerSens") == 0 ||
+                      std::strcmp(t, "corotTangent") == 0 || std::strcmp(t, "exactTangent") == 0);
+}
+
+// The token may sit behind a selector (`material 3 dualTangent`): scan every arg.
+inline const char *switchTokenIn(const char **argv, int argc)
+{
+    for (int i = 0; i < argc; i++)
+        if (isSwitchToken(argv[i]))
+            return argv[i];
+    return 0;
+}
+
+inline bool sensitivityActive(void)
+{
+    StaticIntegrator **si = OPS_GetStaticIntegrator();
+    if (si != 0 && *si != 0 && (*si)->activateSensitivity())
+        return true;
+    TransientIntegrator **ti = OPS_GetTransientIntegrator();
+    if (ti != 0 && *ti != 0 && (*ti)->activateSensitivity())
+        return true;
+    return false;
+}
+
+// D-B (owner, 2026-11-30): warn, do not refuse; once per process.
+inline void warnRobustUnderDDM(const char *what)
+{
+    static std::atomic<bool> warned(false);
+    if (warned.exchange(true))
+        return;
+    opserr << "WARNING " << what << ": a ROBUST (non-consistent) tangent is now active while DDM "
+              "sensitivities are on (sensitivityAlgorithm). The DDM solve uses the converged "
+              "tangent, so the sensitivities of every step that COMMITS on the robust tangent "
+              "are wrong. Switch back to the exact tangent before the step commits (the "
+              "analyze_with_tangent_fallback recipe does). WP-274; printed once per process.\n";
+}
+
+struct ApplyResult {
+    int claimed = 0;   // elements whose setParameter answered (!= -1)
+    int refused = 0;   // of those, the ones whose update returned < 0
+};
+
+// flag 0: every element; 1: the tags in eleIDs; 2: the range [eleIDs(0), eleIDs(1)] --
+// vanilla ElementStateParameter::setDomain, loop for loop, plus the two counts.
+inline ApplyResult applyElementState(Domain *theDomain, double value, const char **argv, int argc,
+                                     int flag, const ID &eleIDs)
+{
+    ApplyResult r;
+    if (theDomain == 0 || argc < 1)
+        return r;
+    Parameter theParameter(0, 0, 0, 0);
+    auto visit = [&](Element *theEle) {
+        if (theEle->setParameter(argv, argc, theParameter) != -1) {
+            r.claimed++;
+            if (theParameter.update(value) < 0)
+                r.refused++;
+            theParameter.clean();
+        }
+    };
+    if (flag == 1) {
+        for (int i = 0; i < eleIDs.Size(); i++) {
+            Element *theEle = theDomain->getElement(eleIDs(i));
+            if (theEle != 0)
+                visit(theEle);
+        }
+    } else {
+        const int lo = (flag == 2) ? eleIDs(0) : 0;
+        const int hi = (flag == 2) ? eleIDs(1) : 0;
+        ElementIter &theEles = theDomain->getElements();
+        Element *theEle;
+        while ((theEle = theEles()) != 0)
+            if (flag == 0 || (theEle->getTag() >= lo && theEle->getTag() <= hi))
+                visit(theEle);
+    }
+    return r;
+}
+
+// The verdict both setParameter commands return: 0 = accepted, -1 = refused.
+//  * a refusal (any claimed object's update < 0) fails the command, for every
+//    token: the refusing object printed why and kept its old value;
+//  * a WP-274 switch token that NO element claimed fails too (a switch that
+//    switched nothing -- `corotTangent` on a vanilla element, `dualTangent` on an
+//    element whose materials have no dual tangent). Other tokens keep vanilla's
+//    silence on "nobody claimed it";
+//  * a switch to the robust tangent while sensitivities are on warns (D-B).
+inline int verdict(const ApplyResult &r, double value, const char **argv, int argc)
+{
+    const char *tok = switchTokenIn(argv, argc);
+    if (r.refused > 0) {
+        opserr << "WARNING setParameter " << (argc > 0 ? argv[argc - 1] : "") << " -val " << value
+               << ": refused by " << r.refused << " of the " << r.claimed
+               << " element(s) that claimed it (see the warning above); a refusing object keeps "
+                  "its previous value (Ladruno WP-274 / #1204)\n";
+        return -1;
+    }
+    if (tok != 0 && r.claimed == 0) {
+        opserr << "WARNING setParameter " << tok << ": no element in the selection has this "
+                  "tangent switch (WP-274: dualTangent -> LadrunoSANISAND / LadrunoRCConcrete, "
+                  "cornerSens -> LadrunoHS, corotTangent -> LadrunoBrick / BezierTet10 / "
+                  "LadrunoUP with -geom corot, exactTangent -> any of them); nothing was switched\n";
+        return -1;
+    }
+    if (tok != 0 && value == 0.0 && r.claimed > 0 && sensitivityActive())
+        warnRobustUnderDDM(tok);
+    return 0;
+}
+
+}  // namespace ladruno_tangent_switch
+
+#endif

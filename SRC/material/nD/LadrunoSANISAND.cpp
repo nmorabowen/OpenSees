@@ -5426,6 +5426,22 @@ LadrunoSANISAND::ladrunoRunStageFlipOnce(void)
 static const int LadrunoSanisandImplexErrorParamID    = 33087;   // Ladruno (ADR-92 P1)
 static const int LadrunoSanisandAvgImplexErrorParamID = 33088;   // Ladruno (ADR-92 P1)
 static const int LadrunoSanisandImplexDtParamID       = 33089;   // Ladruno (ADR-92 P1)
+static const int LadrunoSanisandDualTangentParamID    = 27401;   // Ladruno WP-274: dualTangent / exactTangent
+
+// Ladruno WP-274: where -dualTangent can act -- the parser's three refusals
+// (IntScheme 1 or 2, TanType 2, no -implex), read off the live members so a
+// runtime IntegrationScheme update is honoured. 0 = qualified, else the reason.
+const char *
+LadrunoSANISAND::ladrunoDualUnqualified(void) const
+{
+    if ((int)mScheme != INT_LSANISAND_ModifiedEuler && (int)mScheme != INT_LSANISAND_BackwardEuler)
+        return "needs IntScheme 1 (ModifiedEuler) or 2 (BackwardEuler_CPPM)";
+    if ((int)mTangType != 2)
+        return "replaces the TanType 2 (consistent) tangent, and this material runs another TanType";
+    if (mImplexOpt.enabled)
+        return "is not qualified with -implex (the IMPL-EX tangent is Ce(p_n) whatever TanType says)";
+    return 0;
+}
 
 int
 LadrunoSANISAND::setParameter(const char **argv, int argc, Parameter &param)
@@ -5468,6 +5484,16 @@ LadrunoSANISAND::setParameter(const char **argv, int argc, Parameter &param)
             param.setValue(mStressCorrectionInUse ? 1.0 : 0.0);
             return param.addObject(9, this);
         }
+        // Ladruno WP-274: the runtime tangent switch. `dualTangent` is always
+        // claimed, so a refusal (an unqualified material asked for 1) reaches
+        // updateParameter and fails the command by name. The umbrella
+        // `exactTangent` is claimed only where -dualTangent can act: on any other
+        // SANISAND it has nothing to switch, so it is not this material's token.
+        if (strcmp(argv[0], "dualTangent") == 0 ||
+            (strcmp(argv[0], "exactTangent") == 0 && this->ladrunoDualUnqualified() == 0)) {
+            param.setValue((double)mLadrunoDualTangent);
+            return param.addObject(LadrunoSanisandDualTangentParamID, this);
+        }
     }
     return ManzariDafalias::setParameter(argv, argc, param);
 }
@@ -5499,6 +5525,37 @@ LadrunoSANISAND::updateParameter(int parameterID, Information &info)
     if (parameterID == LadrunoSanisandImplexErrorParamID ||
         parameterID == LadrunoSanisandAvgImplexErrorParamID)
         return 0;
+
+    // Ladruno WP-274: the runtime -dualTangent. The integer travels as a double:
+    // exactly 1 (exact) or 0 (robust: TanType 2's mCep_Consistent), else refused.
+    // Switching to 1 needs the parser's qualification; 0 is always accepted.
+    // NO flag reset (unlike setLadrunoDualTangent): mLadrunoDualValid/Capped are
+    // rewritten by EVERY integrate() -- false whenever the flag was off -- so they
+    // always describe the current trial state. Switching on after an off update
+    // hands out mCep_Consistent until the next update (Valid is false: robust, not
+    // stale); off -> on with no update between reuses the dual tangent of THIS
+    // state, so a toggle with no step between is a bit-identical no-op.
+    if (parameterID == LadrunoSanisandDualTangentParamID) {
+        const double v = info.theDouble;
+        if (v != 0.0 && v != 1.0) {
+            opserr << "WARNING LadrunoSANISAND tag " << this->getTag()
+                   << ": dualTangent / exactTangent wants 1 (exact) or 0 (robust), got " << v
+                   << "; refused, the tangent stays "
+                   << (mLadrunoDualTangent ? "dual" : "TanType 2") << " (WP-274)" << endln;
+            return -1;
+        }
+        if (v == 1.0) {
+            const char *why = this->ladrunoDualUnqualified();
+            if (why != 0) {
+                opserr << "WARNING LadrunoSANISAND tag " << this->getTag()
+                       << ": dualTangent 1 refused: -dualTangent " << why
+                       << "; the tangent stays TanType 2 (WP-274)" << endln;
+                return -1;
+            }
+        }
+        mLadrunoDualTangent = (v == 1.0) ? 1 : 0;
+        return 0;
+    }
 
     if (parameterID == LadrunoSanisandImplexDtParamID) {
         if (info.theDouble < 0.0) {
@@ -5703,6 +5760,7 @@ constexpr int LadrunoSanisandConsistentTanResponseID   = 33104;   // Ladruno WP-
 constexpr int LadrunoSanisandDualStatsResponseID       = 33105;   // Ladruno WP-272
 constexpr int LadrunoSanisandContinuumTanResponseID    = 33106;   // Ladruno WP-272
 constexpr int LadrunoSanisandElasticTanResponseID      = 33107;   // Ladruno WP-272
+constexpr int LadrunoSanisandTangentModeResponseID     = 33108;   // Ladruno WP-274
 constexpr int LadrunoSanisandImplexGuardsResponseID    = 33096;   // Ladruno ADR-92 P2 (33094/33095 taken by TIMs F4 psi/yieldDistance)
 
 Response *
@@ -5947,6 +6005,16 @@ LadrunoSANISAND::setResponse(const char **argv, int argc, OPS_Stream &output)
         Matrix probe(6, 6);
         return new MaterialResponse(this, rid, probe);
     }
+    // Ladruno WP-274: the runtime switch's readback, 1 = the exact (dual) tangent
+    // is selected, 0 = robust. The same first entry on every WP-274 object.
+    if (argc > 0 && strcmp(argv[0], "tangentMode") == 0) {
+        output.tag("NdMaterialOutput");
+        output.attr("matType", getClassType());
+        output.attr("matTag", getTag());
+        output.tag("ResponseType", "exactTangent");
+        output.endTag();
+        return new MaterialResponse(this, LadrunoSanisandTangentModeResponseID, Vector(1));
+    }
     if (argc > 0 && strcmp(argv[0], "dualTangentStats") == 0) {
         output.tag("NdMaterialOutput");
         output.attr("matType", getClassType());
@@ -6146,6 +6214,11 @@ LadrunoSANISAND::getResponse(int responseID, Information &matInformation)
         return matInformation.setMatrix(mCep);
     if (responseID == LadrunoSanisandElasticTanResponseID)              // Ladruno WP-272
         return matInformation.setMatrix(mCe);
+    if (responseID == LadrunoSanisandTangentModeResponseID) {           // Ladruno WP-274
+        Vector m(1);
+        m(0) = (double)mLadrunoDualTangent;
+        return matInformation.setVector(m);
+    }
     if (responseID == LadrunoSanisandDualStatsResponseID) {             // Ladruno WP-272
         // Shared scratch, read at response time only (never in the update), on the
         // pattern of every other response here; setVector copies it at once.

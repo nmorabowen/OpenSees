@@ -240,6 +240,13 @@ class LadrunoContactFE : public FE_Element
     // assembles LadrunoMortarKernel::pairNormalTangent (dual numbers: p.dD, p.dM, p.dn, the exact
     // d(g~/a)) instead of the penalty Gram. Never called => inert (the shipped Gram, byte-identical).
     void setMortarGeomTangent(bool on) { mortarGeomTan = on; }
+    // Ladruno WP-274 -- the runtime tangent switch (`contactTangent`) reaches the LIVE adapters
+    // through these (the handler rebuilds them from the contact record only at handle()). Both
+    // flags are read by the tangent only (addKtToTang / addMortarTang), never by the residual.
+    void setConsistentNormal(bool on) { consistentNormal = on; }   // NTS segment (B3)
+    int  getLadrunoContactTag(void) const { return contactTag; }
+    bool isLadrunoSegment3D(void) const { return mode == SEGMENT && ndm == 3; }
+    bool isLadrunoMortar3D(void) const { return mode == MORTAR && ndm == 3; }
 
     // Ladruno (ADR-96, passenger DOFs): fill myID from each node's FIRST ndm
     // equations (the translations, first by the fork's ndf convention) instead

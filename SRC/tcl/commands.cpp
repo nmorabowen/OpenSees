@@ -313,6 +313,7 @@ extern int OPS_LadrunoContact(void);                // ADR-39:     contact
 extern int OPS_LadrunoContactPlane(void);           // ADR-39 P2a: contactPlane
 extern int OPS_LadrunoContactInfo(void);            // ADR-39:     ladrunoContactInfo
 extern int OPS_LadrunoContactForce(void);           // ADR-39 B3:  ladrunoContactForce
+extern int OPS_LadrunoContactTangent(void);         // Ladruno WP-274: contactTangent
 extern int OPS_LadrunoMortarPenetration(void);      // ADR-41 C2.2
 extern int OPS_LadrunoMortarTieResidual(void);      // ADR-41 C4
 extern int OPS_LadrunoEdgePenetration(void);        // ADR-57 E6
@@ -696,6 +697,7 @@ static Timer *theTimer = 0;
 #include <FileStream.h>
 #include <SimulationInformation.h>
 #include "../interpreter/LadrunoSchema.h"   // Ladruno WP-185 ladrunoSchema
+#include "../interpreter/LadrunoTangentSwitch.h"   // Ladruno WP-274: setParameter surfaces refusals
 SimulationInformation simulationInfo;
 SimulationInformation *theSimulationInfoPtr = 0;
 
@@ -7444,6 +7446,17 @@ ladrunoContactForce(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Cha
     return TCL_OK;
 }
 
+// Ladruno WP-274: contactTangent. OPS_GetAnalysisModel / OPS_GetStaticIntegrator resolve to
+// this engine's own state through elementAPI_TCL.cpp, so the shared OPS_ form serves here.
+int
+ladrunoContactTangent(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv)
+{
+    OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);
+    if (OPS_LadrunoContactTangent() < 0)
+	    return TCL_ERROR;
+    return TCL_OK;
+}
+
 int
 ladrunoMortarPenetration(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv)
 {
@@ -12141,7 +12154,7 @@ setParameter(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
 
   argLoc += 2;
 
-  if (strstr(argv[argLoc],"-ele") != 0) {    
+  if (argLoc < argc && strstr(argv[argLoc],"-ele") != 0) {    // Ladruno WP-274: argc guard
 
     if ((strcmp(argv[argLoc],"-ele") == 0) ||
 	(strcmp(argv[argLoc],"-eles") == 0) ||
@@ -12197,19 +12210,21 @@ setParameter(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
       argLoc += 3;
     }
 
-    int tempParamId = 0;
-    Parameter* tempParam;
-    ParameterIter& tempParamIter = theDomain.getParameters();
-    while ((tempParam = tempParamIter()) != 0) {
-        if (tempParam->getTag() > tempParamId)
-            tempParamId = tempParam->getTag();
-    }
-    ++tempParamId;
-    ElementStateParameter theParameter(tempParamId, newValue, &argv[argLoc], argc-argLoc, flag, &eleIDs);
-    theDomain.addParameter(&theParameter);
-    theDomain.removeParameter(tempParamId);
   }
+  // Ladruno WP-274: no element selector = every element (flag 0), as the DL
+  // OPS_setParameter documents; vanilla classic Tcl did nothing (TCL_OK) here.
 
+  // Ladruno WP-274 (#1204 sibling): vanilla added a transient
+  // ElementStateParameter (its setDomain runs the element loop) and discarded
+  // every updateParameter result, so a refused update returned TCL_OK. The same
+  // loop with the counts kept; a refusal fails the command.
+  if (argLoc >= argc)
+    return TCL_OK;
+  ladruno_tangent_switch::ApplyResult res =
+      ladruno_tangent_switch::applyElementState(&theDomain, newValue, (const char **)&argv[argLoc],
+                                                argc - argLoc, flag, eleIDs);
+  if (ladruno_tangent_switch::verdict(res, newValue, (const char **)&argv[argLoc], argc - argLoc) < 0)
+    return TCL_ERROR;
   return TCL_OK;
 }
 
