@@ -90,7 +90,9 @@ struct Dual {
 
   Dual() : v(0.0) { for (int i = 0; i < N; i++) d[i] = S(0.0); }
   Dual(const S& x) : v(x) { for (int i = 0; i < N; i++) d[i] = S(0.0); }
-  Dual(uninit_t, const S& x) : v(x) {}          // lanes written by the caller (WP-273)
+  // WP-273: for LadrunoDual's own operators only. The lanes are left UNWRITTEN: the caller
+  // must write all N before anything reads them. Kernel code uses Dual() / Dual(x).
+  Dual(uninit_t, const S& x) : v(x) {}
   template <class A, typename std::enable_if<std::is_arithmetic<A>::value, int>::type = 0>
   Dual(A x) : v(S(x)) { for (int i = 0; i < N; i++) d[i] = S(0.0); }
 
@@ -269,6 +271,11 @@ template <int N, class S, class A, LADRUNO_DUAL_ARITH(A)>
 inline Dual<N, S> pow(const Dual<N, S>& a, A b)
 {
   using ::pow;
+  // WP-273: x^0 at x == 0 is the constant 1. The general lane factor b*x^(b-1) is
+  // 0*pow(0,-1) = 0*inf = NaN there, so every lane came out NaN (and, nested, so did
+  // x^1, whose factor evaluates the inner x^0). Value unchanged (pow(0, 0) == 1); every
+  // other (x, b) takes the general path, bit for bit as before.
+  if (b == A(0) && a.v == 0.0) return Dual<N, S>(S(1.0));
   Dual<N, S> r(uninit_t(), pow(a.v, b));
   const S k = S(b)*pow(a.v, b - 1.0);
   for (int i = 0; i < N; i++) r.d[i] = a.d[i]*k;
