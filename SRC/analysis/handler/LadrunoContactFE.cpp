@@ -2847,7 +2847,13 @@ LadrunoContactFE::addMortarTang(double fact, bool initialStiff)
     if (mortarGeomTan && !initialStiff) {
         double Xs[4][3], Xm[4][3], Kc[24][24];
         mortarTrialCoords(Xs, Xm);
-        if (LadrunoMortarKernel::pairNormalTangent(npsS, Xs, npsM, Xm, orientDir, pW, cW, kn, Kc) == 0) {
+        // WP-273: the kernel seeds only the columns the system assembles (myID >= 0); a column
+        // of a constrained dof never reaches the SOE, and the assembled ones are bit-identical.
+        int eqn[24];
+        const int ndK = 3 * nN;
+        for (int j = 0; j < ndK; j++) eqn[j] = (j < myID.Size()) ? myID(j) : 0;
+        if (LadrunoMortarKernel::pairNormalTangent(npsS, Xs, npsM, Xm, orientDir, pW, cW, kn, Kc,
+                                                   2, 0, eqn) == 0) {
             const int nd = 3 * nN;
             for (int a = 0; a < nd; a++)
                 for (int b = 0; b < nd; b++)

@@ -36,6 +36,8 @@ WAVE 1  WP-263 D-RC      RC returnMap3D Dual<6> tangent + Newton-iteration measu
 WAVE 2  WP-269 D-COROT   corot consistent tangent by Dual<3n>, opt-in -corotTangent consistent (PR #1193)
         D-HS, D-SAN (after D2), D-MORTAR, D-UPDDM, apeGmsh G1     (numbers claimed later)
 WAVE 3  decided at the wave-2 close
+        WP-273 D-PERF    per-call cost of the dual tangents (corot, mortar -geomtan, SANISAND/RC
+                         -dualTangent, LadrunoDual.h); defaults and tangents unchanged (PR #1206)
 ```
 
 - Wave-1 branches are cut from **WP-262's head** (they need `LadrunoDual.h`). Each PR is opened
@@ -113,6 +115,12 @@ WAVE 3  decided at the wave-2 close
    zeroed: `T c = R/dR; ladruno_dual::zero_value(c); x -= c;` inside
    `if constexpr (ladruno_dual::is_dual<T>::value)`. A vector local solve uses the converged
    Jacobian. Quirk: `WP-262-dual-derivative-lags-local-newton.md`.
+   **Iterate on the values, not in Dual** (WP-273): run the loop with the `double`
+   instantiation (same operations, same bits) and take only that step in Dual, with the
+   EXACT Jacobian; its lanes do not depend on the lanes the iterate carried, so iterating them
+   is pure cost (mortar: half the pass). Exception: a map defined by its iterate (SANISAND's
+   intersection factor) keeps its lanes through the iterations. Quirk:
+   `WP-273-iterating-a-local-newton-in-dual-is-dead-work.md`.
 5. **Every oracle has a break-the-gate leg:** a mutant it must flag, such as a symmetrized
    tangent, dropped history sensitivities or a dropped term.
 6. **Kinks keep their dedicated handling:** apex, the hydrostatic axis, repeated eigenvalues,

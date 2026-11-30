@@ -246,6 +246,63 @@ inline int polarRotation(const ladruno_dual::Dual<N> H[9], ladruno_dual::Dual<N>
 }
 
 // --------------------------------------------------------------------------- //
+//  WP-273: the spin map Γ in Dual<N>, value bit for bit, lanes reassociated   //
+// --------------------------------------------------------------------------- //
+// corotFrame's Γ loop computes, per column (b,k),
+//   rhs = 2 axial(skew(r_k X_bᵀ)) = X_b × r_k   (r_k = Rᵀ e_k, row k of R),
+//   w = A_S⁻¹ rhs,   Γ_{:,bk} = R w.
+// In Dual<N> every product there costs 2N lane multiplies. This helper keeps
+// the VALUE of every Γ entry by evaluating the double expressions above in
+// their exact order on the value parts, and builds the LANES from the
+// reassociated form  dΓ = dB · rhs + B · d(rhs),  B = R A_S⁻¹,
+// d(rhs) = X_b × d(r_k): about half the lane work (24 multiplies per lane and
+// column instead of ~50). Lanes change only by round-off (reassociation);
+// tests/ladruno_corot_dual_check.cpp holds them to the FD oracle.
+template <int N>
+inline void corotSpinMapDual(int nn, const ladruno_dual::Dual<N> Rmat[9],
+                             const ladruno_dual::Dual<N> ASinv[9],
+                             const double (*Xrel)[3],
+                             ladruno_dual::Dual<N> (*Gamma)[MAXDOF])
+{
+  typedef ladruno_dual::Dual<N> D;
+  double Rv[9], Av[9];
+  for (int i = 0; i < 9; i++) { Rv[i] = Rmat[i].v; Av[i] = ASinv[i].v; }
+  D B[9]; matmul3(Rmat, ASinv, B);                 // lanes of d(R A_S⁻¹); value below
+  double Bv[9];
+  for (int i = 0; i < 9; i++) Bv[i] = B[i].v;
+
+  for (int b = 0; b < nn; b++) {
+    const double *X = Xrel[b];
+    for (int k = 0; k < 3; k++) {
+      // value: the double path's expressions, verbatim
+      double M[9];
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+          M[3*i+j] = Rv[3*k+i] * X[j];
+      double v[3]; axialSkew(M, v);
+      double rhs[3] = {2.0*v[0], 2.0*v[1], 2.0*v[2]};
+      double w[3]; matvec3(Av, rhs, w);
+      double ws[3]; matvec3(Rv, w, ws);
+      // lanes: dΓ_i = Σ_j dB_ij rhs_j + B_ij (X × dr_k)_j
+      const D &r0 = Rmat[3*k], &r1 = Rmat[3*k+1], &r2 = Rmat[3*k+2];
+      for (int i = 0; i < 3; i++) {
+        D &g = Gamma[i][3*b + k];
+        g.v = ws[i];
+        const D &b0 = B[3*i], &b1 = B[3*i+1], &b2 = B[3*i+2];
+        const double B0 = Bv[3*i], B1 = Bv[3*i+1], B2 = Bv[3*i+2];
+        for (int l = 0; l < N; l++) {
+          const double c0 = X[1]*r2.d[l] - X[2]*r1.d[l];
+          const double c1 = X[2]*r0.d[l] - X[0]*r2.d[l];
+          const double c2 = X[0]*r1.d[l] - X[1]*r0.d[l];
+          g.d[l] = (b0.d[l]*rhs[0] + b1.d[l]*rhs[1] + b2.d[l]*rhs[2])
+                 + (B0*c0 + B1*c1 + B2*c2);
+        }
+      }
+    }
+  }
+}
+
+// --------------------------------------------------------------------------- //
 //  seam 0: the corotational frame                                             //
 // --------------------------------------------------------------------------- //
 // Xref, xcur: nn x 3 row-major reference / current nodal coordinates.
@@ -310,8 +367,15 @@ inline int corotFrame(int nn, const double *Xref, const T *xcur,
 
   // Spin map Γ[:,3b+k] = R · A_S⁻¹ · ( 2 · axial( skew( Rᵀ δH ) ) ),
   //   δH = e_k ⊗ X_b⁰  ⇒  (Rᵀ δH)(i,j) = Rᵀ(i,k) X_b⁰(j) = R[3k+i] X_b⁰(j).
+  // Columns 0 .. 3nn−1 are all written below; only the tail is zeroed (WP-273:
+  // in Dual<N> the full zero pass was 3·MAXDOF·(N+1) stores, the same result).
   for (int i = 0; i < 3; i++)
-    for (int j = 0; j < MAXDOF; j++) Gamma[i][j] = 0.0;
+    for (int j = 3*nn; j < MAXDOF; j++) Gamma[i][j] = 0.0;
+
+  if constexpr (ladruno_dual::is_dual<T>::value) {
+    corotSpinMapDual(nn, Rmat, ASinv, Xrel, Gamma);   // WP-273: same values, cheaper lanes
+    return 0;
+  }
 
   for (int b = 0; b < nn; b++) {
     for (int k = 0; k < 3; k++) {
@@ -419,16 +483,19 @@ inline int corotConsistentTangent(int n, const double (*xrel)[3],
   corotLocalize<D>(n, R, xr, Xr, ud);
 
   // adapter: f_d = fCore + kCore · δu_d  (value: fCore; derivative: kCore·∂u_d)
+  // WP-273: c outermost per row, lanes innermost (vectorizes); each lane still
+  // sums c = 0 .. ndof−1 in order from 0.0, so the lanes are bit-identical.
   D fd[MAXDOF];
   for (int r = 0; r < ndof; r++) {
-    D f(fCore[r]);
-    for (int j = 0; j < ndof; j++) {
-      double s = 0.0;
-      for (int c = 0; c < ndof; c++)
-        s += kCore[r*ndof + c] * ud[c].d[j];
-      f.d[j] = s;
+    D &f = fd[r];
+    f.v = fCore[r];
+    for (int j = 0; j < N; j++) f.d[j] = 0.0;
+    const double *kr = kCore + r*ndof;
+    for (int c = 0; c < ndof; c++) {
+      const double kc = kr[c];
+      const double *uc = ud[c].d;
+      for (int j = 0; j < N; j++) f.d[j] += kc * uc[j];
     }
-    fd[r] = f;
   }
 
   D fg[MAXDOF];

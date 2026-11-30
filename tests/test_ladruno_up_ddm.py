@@ -35,6 +35,8 @@ rebuilt from the perturbed input, <= 1e-5 relative, at every recorded step):
      Newmark(0.6, 0.3025) (c2 = 1.98/dt), small load (corot #1186), and
      LoadControl. Printed as `WP271-MEASURE ...` lines (run pytest with -s).
      These lanes are documented APPROXIMATE (quirk WP-271-up-ddm-lanes).
+     Since WP-275 the transient corot leg is gated at 1e-5 and the transient
+     hypo leg at 2e-2 (regression guards on the element-side history term).
 
 Run (orchestrator, after the MSVC build):
   py -3.12 -S Ladruno_scripts/ci_run_pytest.py -- tests/test_ladruno_up_ddm.py -s
@@ -658,6 +660,41 @@ def test_measure_corot_hypo_transient(geom, integ):
         geom, integ, ", ".join(f"{k} DDM-vs-FD {v:.3e}" for k, v in out.items())))
     if geom == "linear":   # the exact lane, under either (gamma, beta)
         assert max(out.values()) <= TOL, out
+    elif geom == "corot":
+        # WP-275: the element supplies the incremental p-row's committed-state
+        # history (pre-WP 0.08-0.13 here, through the integrators' velocity-
+        # form term); measured 2.4e-7 / 1.2e-6. This oedometer has R ~ I, so
+        # the trial-frame approximation of that history is not exercised.
+        assert max(out.values()) <= 1.0e-5, out
+    else:
+        # hypo: what is left is WP-266's dominant-term tangent (6.5e-3 / 5.8e-3
+        # measured on the WP-275 build; pre-WP 0.08-0.13): a regression guard
+        assert max(out.values()) <= 2.0e-2, out
+
+
+@pytest.mark.parametrize("integ", [("LadrunoHHT", 0.9), ("LadrunoGeneralizedAlpha", 1.0, 0.8)],
+                         ids=["LadrunoHHT-0.9", "LadrunoGeneralizedAlpha-1-0.8"])
+def test_corot_alpha_method_ddm_history(integ):
+    """WP-275: under the alpha methods the incremental p-row's committed-state
+    history is the integrator's -(1-alpha)*K*dU_n (K carrying the guard's
+    rate block, addK_Force) plus the element's -(1/dt)[Q^T dU_n + S dp_n]:
+    -alpha/dt in total, exact. Plain handler: #1196 rules out Transformation."""
+    dts = [0.1] * 30
+
+    def run(p, sp=()):
+        return _run_consolidation(3, p, list(sp), integ, M_NEL, M_L, M_Q, dts, _m_resp,
+                                  geom="corot", handler="Plain")
+
+    R, S, rl = run(MEAS, M_SPECS)
+    out = {}
+    for j, sp in enumerate(M_SPECS):
+        fd = FD(lambda p: run(p), MEAS, sp, R, 1.0e-3)
+        err, sc = _err(S[:, :, j], fd)
+        out[sp] = err
+        assert np.isfinite(S[:, :, j]).all() and np.abs(S[:, :, j]).max() > 0.0
+    print("WP271-MEASURE transient geom=corot %s Plain: %s" % (
+        integ, ", ".join(f"{k} DDM-vs-FD {v:.3e}" for k, v in out.items())))
+    assert max(out.values()) <= 1.0e-5, out
 
 
 @pytest.mark.parametrize("geom", ["linear", "corot", "hypo"])
