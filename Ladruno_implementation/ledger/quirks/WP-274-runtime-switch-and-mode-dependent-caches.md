@@ -38,3 +38,11 @@ status: "open"
 - **Gate:** `tests/test_wp274_runtime_tangent_switch.py::test_toggle_is_a_bit_identical_no_op`;
   the failed-step rollback (fail → switch → retry == switch → run, bit for bit) is
   `tests/test_wp274_tangent_fallback.py::test_failed_step_rollback_leaks_no_trial_state`.
+
+#### Follow-up (WP-274 x WP-276, merge reconciliation)
+- **Rule:** after WP-276 (option B), the corot defaults differ per element: LadrunoUP defaults to the lever (method id 5), while LadrunoBrick and BezierTet10 default to v2 (id 1). A runtime `corotTangent 0` returns to the element's OWN non-consistent mode: `setConsistentTangent(false)` keeps `lever_`.
+- **The hole:** an element BUILT `-corotTangent consistent` (id 4) carries no lever flag.
+- **The fix:** `LadrunoUP::ladrunoSetCorotRobustDefault`, called from the constructor and from `recvSelf`, sets `lever_` for a consistent UP, so `0` returns it to the lever. Brick and Tet10 need nothing, since their default is v2.
+- **Why it's harmless:** the consistent seam never reads `lever_`. It returns before the v2 path on a loaded frame, and the lever is skipped at zero force.
+- **Limit:** a UP built `-corotTangent v2`, switched to consistent at runtime and then saved, restores as id 4. It therefore returns to the lever, not to v2, because method id 4 does not record the build-time mode.
+- **Gate:** `test_up_built_consistent_returns_to_its_default_lever`. Three UP columns follow the same consistent path and then switch to 0. Built-consistent and default give a bit-identical K; v2 gives a different K.

@@ -213,6 +213,9 @@ class LadrunoUP : public Element
     // frame for the new mode (R̄Q for v2.0, G(Q) for consistent), exactly as
     // update() would, so a tangent formed before the next update is consistent.
     void ladrunoRefreshCorotCoupling(void);
+    // Ladruno (WP-274 x WP-276): a UP built `consistent` returns to ITS default
+    // (the lever) on a runtime `corotTangent 0`; see LadrunoUP.cpp.
+    void ladrunoSetCorotRobustDefault(void);
 
     // ---- DDM sensitivities (WP-271) -----------------------------------------
     // Element parameters (setParameter name -> id): xPerm 3, yPerm 4, zPerm 5,

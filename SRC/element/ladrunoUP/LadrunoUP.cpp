@@ -199,6 +199,7 @@ LadrunoUP::LadrunoUP(int tag, int ndm, const ID &nodeTags,
   corotActive_ = SolidTransformation::isCorot(theGeom_->getMethodID());   // Ladruno (WP-269)
   corotConsistent_ = (theGeom_->getMethodID() ==
                       SolidTransformation::METHOD_COROT_CONSISTENT);
+  ladrunoSetCorotRobustDefault();   // Ladruno (WP-274 x WP-276)
   hypoActive_  = (theGeom_->getMethodID() == SolidTransformation::METHOD_HYPO);
 
   // ---- parameter intake ------------------------------------------------------
@@ -2051,6 +2052,24 @@ int LadrunoUP::setParameter(const char **argv, int argc, Parameter &param)
 // QrotBlk_ bit for bit. The residual does not read QrotBlk_ (the u-row force is
 // globalizeForce(∫Bᵀσ′ − Q·p); the p-row swaps QrotBlkᵀ·u̇ for Qᵀ·Δu_d/Δt), so
 // the switch moves only the tangent and the damping block.
+// Ladruno (WP-274 x WP-276): the non-consistent mode a runtime `corotTangent 0`
+// returns to is the element's own default. For LadrunoUP that is the lever
+// (WP-276 option B). An element built `-corotTangent consistent` (method id 4)
+// carries no lever flag, through the constructor or recvSelf, so set it here;
+// the consistent seam itself never reads it (it returns before the v2 path on a
+// loaded frame, and the lever is skipped at zero force). Limit: a UP built
+// `-corotTangent v2`, switched to consistent at runtime and then saved, restores
+// as id 4 and so returns to the lever, not v2 (quirk WP-274-runtime-switch-and-
+// mode-dependent-caches).
+void LadrunoUP::ladrunoSetCorotRobustDefault(void)
+{
+  if (!corotConsistent_)
+    return;
+  SolidTransformationCorot *c = dynamic_cast<SolidTransformationCorot *>(theGeom_);
+  if (c != 0)
+    c->setLeverTangent(true);
+}
+
 void LadrunoUP::ladrunoRefreshCorotCoupling(void)
 {
   if (!corotActive_ || !geomValid_)
@@ -3442,6 +3461,7 @@ int LadrunoUP::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &th
   corotActive_ = SolidTransformation::isCorot(theGeom_->getMethodID());   // Ladruno (WP-269)
   corotConsistent_ = (theGeom_->getMethodID() ==
                       SolidTransformation::METHOD_COROT_CONSISTENT);
+  ladrunoSetCorotRobustDefault();   // Ladruno (WP-274 x WP-276)
   hypoActive_  = (theGeom_->getMethodID() == SolidTransformation::METHOD_HYPO);
 
   // rebuild every size-derived member + per-instance buffer (the SAME helper

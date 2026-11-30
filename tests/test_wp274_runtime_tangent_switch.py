@@ -303,6 +303,57 @@ def _up_build(exact, ready=None, maxit=40):
     _COL["tip"] = tags[(6, (0, 0))]
 
 
+def _up_k_after_consistent_then_robust(built_with):
+    """WP-274 x WP-276: build the UP bending column with `-corotTangent <built_with>`
+    (or the default when None), run 3 steps on the CONSISTENT tangent (a runtime
+    switch to 1 where it was not built so), switch `corotTangent 0`, and return
+    element 1's tangent. Every variant follows the same consistent path, so the
+    state at the switch is bit-identical across variants and only the mode the
+    switch returns to can differ."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 4)
+    tags = _grid(6)
+    ops.nDMaterial("ElasticIsotropic", 1, 1.0e4, 0.3, 2.0)
+    extra = [] if built_with is None else ["-corotTangent", built_with]
+    for k in range(6):
+        ops.element("LadrunoUP", k + 1, *_cell(tags, k), 1, "-Kf", 2.2e6, "-poro", 0.4, "-rhoF", 1.0,
+                    "-perm", 1e-4, 1e-4, 1e-4, "-stab", "off", "-geom", "corot", *extra)
+    for (k, xy), tg in tags.items():
+        b = 1 if k == 0 else 0
+        ops.fix(tg, b, b, b, 1 if k == 6 else 0)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for xy in ((0, 0), (1, 0), (1, 1), (0, 1)):
+        ops.load(tags[(6, xy)], 100.0, 0.0, 0.0, 0.0)
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("UmfPack")
+    ops.test("NormUnbalance", 1.0e-9, 40, 0)
+    ops.algorithm("Newton")
+    ops.integrator("Newmark", 0.6, 0.6)
+    ops.analysis("Transient")
+    if built_with != "consistent":
+        ops.setParameter("-val", 1, "-ele", *range(1, 7), "corotTangent")
+    for _ in range(3):
+        assert ops.analyze(1, 0.05) == 0
+    ops.setParameter("-val", 0, "-ele", *range(1, 7), "corotTangent")
+    return np.array(ops.eleResponse(1, "stiff"), dtype=float)
+
+
+def test_up_built_consistent_returns_to_its_default_lever():
+    """WP-274 x WP-276 (option B): `corotTangent 0` returns an element to ITS OWN
+    non-consistent default. For LadrunoUP that is the lever, also for a UP BUILT
+    `-corotTangent consistent` (method id 4 carries no lever flag, so the element
+    sets it: LadrunoUP::ladrunoSetCorotRobustDefault). A UP built `v2` returns to v2."""
+    k_built_consistent = _up_k_after_consistent_then_robust("consistent")
+    k_default = _up_k_after_consistent_then_robust(None)          # default = lever
+    k_v2 = _up_k_after_consistent_then_robust("v2")
+    assert np.array_equal(k_built_consistent, k_default), \
+        "a UP built consistent must return to the UP default (lever), bit for bit"
+    assert not np.array_equal(k_built_consistent, k_v2), \
+        "vacuous: lever and v2 tangents must differ at this loaded state"
+
+
 def _col_snap():
     n = _COL["tip"]
     return _hex(list(ops.nodeDisp(n)) + [ops.nodeDisp(_COL["tags"][(3, (1, 1))], 1), ops.testIter()])
