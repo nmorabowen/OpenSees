@@ -8,9 +8,18 @@ of tests/_testbed/corot_consistent_newton.py (imported, not copied):
     iterations): ``-corotTangent legacy`` (the pre-WP-276 default) GROWS — the
     break-the-gate; the default does NOT (it stays at round-off, as
     ``consistent`` did on d63dab7b1: 3.5e-12 ... 1.5e-11);
-  * the #1186 battery column, Newmark(0.6, 0.3025), 40 steps: legacy fails at
-    step 2 (the issue); the default runs every step (linearly, at the #1180
-    c2-mismatch rate; that mismatch is WP-275's, not this WP's);
+  * the #1186 battery column, Newmark(0.6, 0.3025), 40 steps: the default runs
+    every step. It is NOT a break-the-gate any more: before WP-275 legacy failed
+    there at step 2, because the #1180 c2 mismatch kept Newton iterating ~20
+    times per step, long enough for the lever's expanding mode to grow from
+    round-off. WP-275 removed that mismatch, so on its build legacy also runs
+    40 steps at 1 iteration per step (ae06bb6c0). The #1186 mode is shown by the
+    forced-iteration probe above, where legacy still grows (x1.449 per
+    iteration on ae06bb6c0);
+  * a deck where legacy still FAILS after WP-275: the Brick elastic column of
+    the deck (large rotation, DisplacementControl to tip 4.0): legacy fails at
+    step 29 (ae06bb6c0, and d63dab7b1 before it), the default completes every
+    step on the same curve;
   * CONVERGED ANSWERS: on every deck the legacy tangent converged before, the
     default reaches the same answers (the residual is unchanged; only the
     iteration path may change): the matched UP column, the Brick J2 column and
@@ -61,13 +70,27 @@ def test_issue1186_probe_default_does_not_grow():
 
 
 def test_issue1186_battery_column_runs_with_the_default():
+    """Default completes the battery column. Legacy is printed, not asserted:
+    after WP-275 (#1180) it completes too (see the module docstring)."""
     a = _args()
     its_l, _, failed_l, _, _ = deck._up_run(ops, _LEG, 0.6, 0.3025, a)
     its_d, _, failed_d, _, _ = deck._up_run(ops, _DEF, 0.6, 0.3025, a)
     print("battery legacy  iters", its_l, "failed at", failed_l)
     print("battery default iters", its_d, "failed at", failed_d)
-    assert failed_l != 0, "legacy should fail the battery column (#1186)"
     assert failed_d == 0 and len(its_d) == 40, ("the default must run all 40 steps", its_d)
+
+
+def test_brick_elastic_column_legacy_fails_default_completes():
+    """Break-the-gate that survives WP-275: legacy fails the Brick elastic
+    column (step 29 on ae06bb6c0), the default completes it, and the two agree
+    on the common converged prefix (the residual is unchanged)."""
+    a = _args()
+    r_l = deck._solid_run(ops, deck._brick_column, "elastic", _LEG, a)
+    r_d = deck._solid_run(ops, deck._brick_column, "elastic", _DEF, a)
+    its_l, its_d, f_l, f_d = _same_answers(r_l, r_d)
+    print("brick_elastic legacy", its_l, "failed at", f_l, "| default", its_d, "failed at", f_d)
+    assert f_l != 0, ("legacy should still fail the Brick elastic column", its_l)
+    assert f_d == 0 and len(its_d) == a.nsteps, ("the default must complete it", its_d)
 
 
 def _same_answers(r_leg, r_def, rel=1.0e-6, min_common=5):
