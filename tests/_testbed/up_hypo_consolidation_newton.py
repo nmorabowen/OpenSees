@@ -15,7 +15,11 @@ WHAT IT RUNS
                         [Q_cur', S + aH~] by c2 = gamma/(beta dt) = 1.98/dt; the
                         incremental residual differentiates to 1/dt: an O(1)
                         p-row tangent error (the oracle's table row is that
-                        arithmetic; THIS deck is the measurement).
+                        arithmetic; THIS deck is the measurement). Since WP-275
+                        (#1180) the element's transient guard puts that block
+                        in getTangentStiff, scaled by c1 = 1, so the battery
+                        and matched variants need about as many iterations
+                        (the c2 description above is the PRE-WP-275 engine).
       newmark_matched   Newmark(0.6, 0.6): gamma = beta, so c2 = 1/dt and the rate
                         block is exact, with the battery's numerical damping
                         kept. What is left is the dropped Jacobian blocks only.
