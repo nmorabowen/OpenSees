@@ -58,6 +58,27 @@
 //                                   damp·vel themselves, the element must)
 //   addInertiaLoadToUnbalance    −M·(R·üg), p-slots zeroed
 //
+// THE TRANSIENT GUARD (WP-275, issue #1180) — -geom corot | hypo only: while
+// THIS step's residual was the INCREMENTAL p-row [Qᵀ·Δu_d + (S + αH̃)·Δp]/Δt
+// (the incPRowLatched_ latch, stamped with Domain::getCurrentTime() and
+// cleared at commit / revert) and the domain step Δt > 0, the p-row rate block
+// moves out of getDamp and into getTangentStiff / getInitialStiff as
+// (1/Δt)·[Q_effᵀ , S + αH̃]. The incremental terms are functions of the TRIAL
+// displacement, so the integrator's c1 (= dU_trial/dU: 1 for Newmark, α for
+// the α-methods, which also scale K by α) is exactly their derivative, where
+// getDamp's c2 = γ/(βΔt) differs from 1/Δt by γ/β. getDamp's p-rows are zero
+// while the guard is on. Domain::commit sets Δt = 0, so an eigen or report
+// call after a committed step sees the plain [K, −Q; 0, H]. -geom linear
+// never takes the guard (its p-row is the velocity form, exact under c2).
+// LIMITS: a RESIDUAL-FIRST algorithm is needed (Newton, ModifiedNewton,
+// KrylovNewton, NewtonLineSearch, their -initial forms). Tangent-first ones
+// (Linear, ExpressNewton; BFGS / Broyden on their first pass) form K before
+// the step's latch exists and keep the pre-WP-275 c2-scaled block, so the
+// γ = β workaround still applies to them. Explicit integrators that assemble
+// no K (NewmarkExplicit, HHTExplicit, HHTGeneralizedExplicit) under a Newton
+// algorithm get zero p-rows (singular): corot | hypo transients need an
+// implicit integrator. HALL tangents scale the block by cFactor + iFactor.
+//
 // Rayleigh is SOLID-ONLY by contract: this class overrides getDamp,
 // getResistingForceIncInertia, setRayleighDampingFactors and shadows
 // getRayleighDampingForces — C_Ray = αM·M_s + βK·K_s(current) + βK0·K_s(initial)
@@ -210,10 +231,15 @@ class LadrunoUP : public Element
     // vanilla sensitivity pass (#1200); loadConst staging corrupts every DDM
     // run (vanilla LoadPattern::applyLoadSensitivity, #1199). APPROXIMATE, with
     // a one-time warning, on
-    // -geom corot | hypo (the shipped dominant-term tangent, the incremental
-    // p-row vs the integrators' velocity-form RHS, #1180; material history
-    // sensitivity not committed) and under -dynSeepage on (the seepage
-    // inertia term is in the residual but not in getMass).
+    // -geom corot | hypo and under -dynSeepage on (the seepage inertia term is
+    // in the residual but not in getMass). Since WP-275 the element supplies
+    // the incremental p-row's committed-state history itself (the transient
+    // guard zeroes getDamp's p-rows, so the integrators' velocity-form RHS
+    // term is gone): corot is then exact up to the trial-frame approximation
+    // of that history (O(rotation per step); 2.4e-7 on the oedometer measure
+    // deck) for a history-free skeleton, hypo up to its dominant-term tangent
+    // (6.5e-3 there; static dp/dα 1.0, the dropped p-u block). Material history
+    // sensitivity is not committed on either.
     // Quirk: Ladruno_implementation/ledger/quirks/WP-271-up-ddm-lanes.md.
     int activateParameter(int parameterID);
     const Vector &getResistingForceSensitivity(int gradIndex);
@@ -428,6 +454,28 @@ class LadrunoUP : public Element
     // by every getResistingForce (statics never take the incremental path).
     bool incPRowLatched_;
     double incDtLatched_;            // the Δt that evaluation used
+    double incTimeLatched_;          // WP-275: Domain::getCurrentTime() at that evaluation
+    // WP-275 transient guard (#1180): true, with dt = the domain step, iff the
+    // latch is set on corot|hypo by THIS step's residual (incTimeLatched_ ==
+    // Domain::getCurrentTime()) AND Domain::getDT() > 0 (dt > 0 alone is not a
+    // transient test: statics have dT > 0 too; the latch is)
+    bool   incPRowActive(double &dt);
+    // the cached reference [K₀, −Q; 0, H] (getInitialStiff minus the guard)
+    const Matrix &getInitialStiffCached(void);
+    // K += (1/dt)·[Q_effᵀ , S + αH̃] on the p-rows (Q_eff = QrotBlk_: R̄Q, G(Q)
+    // under -corotTangent consistent, Q_cur under hypo)
+    void   addIncPRowBlock(Matrix &K, double dt);
+    // M += scale·[∂Q_effᵀ/∂θ , ∂S/∂θ + ∂α_stab/∂θ H̃] on the p-rows — the
+    // p-row rate block's θ-derivative (getDampSensitivity with scale 1,
+    // getTangentStiffSensitivity with 1/dt under the guard)
+    void   addPRowRateSens(Matrix &M, int gradIndex, double scale);
+    // sensF_ p-rows −= (1/Δt)·[Q_effᵀ·dU_n/dθ + (S + αH̃)·dp_n/dθ]: the
+    // incremental p-row's dependence on the committed state, which the
+    // integrators' velocity-form history term −C·(a6 dU_n + …) no longer
+    // supplies once getDamp's p-rows are zero. Q_eff is the trial-frame
+    // coupling (exact on hypo's dominant term; corot's committed-frame
+    // derivative ∂u_d,n/∂x_n is approximated by it, O(Δθ))
+    void   addIncPRowHistorySens(int gradIndex);
     Vector sensF_;                   // nDof  resisting-force sensitivity
     Matrix sensK_;                   // nDof² tangent / initial stiffness sensitivity
     Matrix sensM_;                   // nDof² mass sensitivity

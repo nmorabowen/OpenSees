@@ -273,8 +273,32 @@ template <class T> inline V6<T> singleDot(const V6<T>& a, const V6<T>& b)
     return r;
 }
 
+// WP-273: the contractions in Dual<N>. ddContr/ddCov spell the Voigt weights as
+// double(int(i > 2)) * a[i] * b[i], i.e. (c*a)*b: for i <= 2 that is a product by 0.0,
+// for ddContr's i > 2 one by 1.0. With every operand finite, (0*a)*b is a signed zero
+// in value and lanes, and adding it to a*b, then to r, changes no bit (r starts at +0
+// and a round-to-nearest sum from +0 is never -0, and r + (+-0) == r); (1.0*a)*b is
+// a*b bit for bit. So the Dual pass skips the zero terms and forms a*b once, and
+// falls back to the verbatim loop when the result is not finite (an inf/NaN operand
+// is the only case where the skipped terms could have mattered, and it always makes
+// the short result non-finite). Half the N-lane products of the two contractions.
+template <int N>
+inline bool dualFinite(const ladruno_dual::Dual<N>& x)
+{
+    if (!std::isfinite(x.v)) return false;
+    for (int k = 0; k < N; k++) if (!std::isfinite(x.d[k])) return false;
+    return true;
+}
+inline bool dualFinite(double x) { return std::isfinite(x); }
+
 template <class T> inline T ddContr(const V6<T>& a, const V6<T>& b)
 {
+    if constexpr (is_dual<T>::value) {
+        T r = T(0.0);
+        for (int i = 0; i < 3; i++) r += a[i] * b[i];
+        for (int i = 3; i < 6; i++) { const T ab = a[i] * b[i]; r += ab + ab; }
+        if (dualFinite(r)) return r;
+    }
     T r = T(0.0);
     for (int i = 0; i < 6; i++)
         r += a[i] * b[i] + double(int(i > 2)) * a[i] * b[i];
@@ -282,6 +306,12 @@ template <class T> inline T ddContr(const V6<T>& a, const V6<T>& b)
 }
 template <class T> inline T ddCov(const V6<T>& a, const V6<T>& b)
 {
+    if constexpr (is_dual<T>::value) {          // WP-273: see ddContr
+        T r = T(0.0);
+        for (int i = 0; i < 3; i++) r += a[i] * b[i];
+        for (int i = 3; i < 6; i++) r += a[i] * b[i] - 0.5 * a[i] * b[i];
+        if (dualFinite(r)) return r;
+    }
     T r = T(0.0);
     for (int i = 0; i < 6; i++)
         r += a[i] * b[i] - double(int(i > 2)) * 0.5 * a[i] * b[i];
@@ -337,6 +367,16 @@ template <class T>
 inline T getPSI(const Params& P, const T& e, const T& p)
 {
     return e - (P.e0 - P.lambda_c * pow((p / P.P_atm), P.ksi));
+}
+
+// WP-273: lodeAngle from tr(n·n·n) already in hand (the same clamp, the same bits)
+template <class T>
+inline T lodeAngleTr(const T& nnnTr)
+{
+    T c3 = sqrt(6.0) * nnnTr;
+    if (c3 > 1)  c3 = T(1);
+    if (c3 < -1) c3 = T(-1);
+    return c3;
 }
 
 template <class T>
@@ -410,6 +450,10 @@ template <class T>
 struct StateDep {
     V6<T> n, d, b, R;
     T cos3Theta, h, psi, alphaBtheta, alphaDtheta, b0, A, D, B, C;
+    // WP-273: n·n and tr(n·n·n), computed once here; ModifiedEuler's temp4 and dSigma
+    // read them instead of recomputing the same expressions (same values, bit for bit)
+    V6<T> nn;
+    T nnnTr;
 };
 
 template <class T>
@@ -426,7 +470,9 @@ inline void stateDependent(const Params& P, const V6<T>& stress, const V6<T>& al
     T AlphaAlphaInDotN = ddContr(tmp0, s.n);
 
     s.psi = getPSI(P, e, p);
-    s.cos3Theta = lodeAngle(s.n);
+    s.nn = singleDot(s.n, s.n);
+    s.nnnTr = trace(singleDot(s.n, s.nn));
+    s.cos3Theta = lodeAngleTr(s.nnnTr);   // == lodeAngle(s.n), WP-273
     s.alphaBtheta = gfun(s.cos3Theta, P.c) * P.Mc * exp(-1.0 * P.nb * s.psi) - P.m;
     s.alphaDtheta = gfun(s.cos3Theta, P.c) * P.Mc * exp(P.nd * s.psi) - P.m;
     s.b0 = P.G0 * P.h0 * (1.0 - P.ch * e) / sqrt(p / P.P_atm);
@@ -452,7 +498,7 @@ inline void stateDependent(const Params& P, const V6<T>& stress, const V6<T>& al
     s.C = 3.0 * sqrt(1.5) * (1 - P.c) / P.c * gfun(s.cos3Theta, P.c);
 
     s.R = s.n; vmul(s.R, s.B);
-    tmp0 = vI1<T>(); vmul(tmp0, -1.0 * one3); vadd(tmp0, singleDot(s.n, s.n)); vmul(tmp0, s.C);
+    tmp0 = vI1<T>(); vmul(tmp0, -1.0 * one3); vadd(tmp0, s.nn); vmul(tmp0, s.C);
     V6<T> tmp1 = vI1<T>(); vmul(tmp1, one3 * s.D);
     vsub(s.R, tmp0); vadd(s.R, tmp1);
 }
@@ -839,7 +885,7 @@ inline void modifiedEuler(const Params& P, Ctx& X,
         r = devPart(NextStress); vdiv(r, p);
         Kp = two3 * p * s.h * ddContr(s.b, s.n);
 
-        temp4 = (Kp + 2.0*G*(s.B - s.C*trace(singleDot(s.n, singleDot(s.n, s.n))))
+        temp4 = (Kp + 2.0*G*(s.B - s.C*s.nnnTr)
             - K*s.D*ddContr(s.n, r));
 
         if (fabs(temp4) < kSmall)
@@ -863,7 +909,7 @@ inline void modifiedEuler(const Params& P, Ctx& X,
             } else {
                 tmp0 = vI1<T>(); vmul(tmp0, K * dVolStrain);
                 tmp1 = s.n; vmul(tmp1, s.B);
-                tmp2 = vI1<T>(); vmul(tmp2, -1.0 / 3.0); vadd(tmp2, singleDot(s.n, s.n)); vmul(tmp2, s.C);
+                tmp2 = vI1<T>(); vmul(tmp2, -1.0 / 3.0); vadd(tmp2, s.nn); vmul(tmp2, s.C);
                 vsub(tmp1, tmp2); vmul(tmp1, 2.0 * G);
                 tmp3 = vI1<T>(); vmul(tmp3, K * s.D); vadd(tmp1, tmp3); vmul(tmp1, -macauley(NextDGamma));
                 dSigma1 = toContra(dDevStrain); vmul(dSigma1, 2.0 * G);
@@ -901,7 +947,7 @@ inline void modifiedEuler(const Params& P, Ctx& X,
         r = devPart(tmp0); vdiv(r, p);
         Kp = two3 * p * s.h * ddContr(s.b, s.n);
 
-        temp4 = (Kp + 2.0*G*(s.B - s.C*trace(singleDot(s.n, singleDot(s.n, s.n))))
+        temp4 = (Kp + 2.0*G*(s.B - s.C*s.nnnTr)
             - K*s.D*ddContr(s.n, r));
 
         if (fabs(temp4) < kSmall)
@@ -925,7 +971,7 @@ inline void modifiedEuler(const Params& P, Ctx& X,
             } else {
                 tmp0 = vI1<T>(); vmul(tmp0, K * dVolStrain);
                 tmp1 = s.n; vmul(tmp1, s.B);
-                tmp2 = vI1<T>(); vmul(tmp2, -1.0 / 3.0); vadd(tmp2, singleDot(s.n, s.n)); vmul(tmp2, s.C);
+                tmp2 = vI1<T>(); vmul(tmp2, -1.0 / 3.0); vadd(tmp2, s.nn); vmul(tmp2, s.C);
                 vsub(tmp1, tmp2); vmul(tmp1, 2.0 * G);
                 tmp3 = vI1<T>(); vmul(tmp3, K * s.D); vadd(tmp1, tmp3); vmul(tmp1, -macauley(NextDGamma));
                 dSigma2 = toContra(dDevStrain); vmul(dSigma2, 2.0 * G);

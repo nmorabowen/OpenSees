@@ -74,6 +74,13 @@
 
 namespace ladruno_dual {
 
+// WP-273: tag for the operators' result constructor. It sets the value and
+// leaves the derivative lanes unwritten; every operator that uses it then
+// writes all N lanes before anything reads them. It removes a zero-fill pass
+// per operation (N stores the optimizer did not always drop) and changes no
+// arithmetic: value and lane formulas are the pre-WP ones, bit for bit.
+struct uninit_t {};
+
 template <int N, class S = double>
 struct Dual {
   static_assert(N >= 1, "Dual<N> needs at least one derivative direction");
@@ -83,6 +90,9 @@ struct Dual {
 
   Dual() : v(0.0) { for (int i = 0; i < N; i++) d[i] = S(0.0); }
   Dual(const S& x) : v(x) { for (int i = 0; i < N; i++) d[i] = S(0.0); }
+  // WP-273: for LadrunoDual's own operators only. The lanes are left UNWRITTEN: the caller
+  // must write all N before anything reads them. Kernel code uses Dual() / Dual(x).
+  Dual(uninit_t, const S& x) : v(x) {}
   template <class A, typename std::enable_if<std::is_arithmetic<A>::value, int>::type = 0>
   Dual(A x) : v(S(x)) { for (int i = 0; i < N; i++) d[i] = S(0.0); }
 
@@ -132,7 +142,7 @@ template <int N, class S> inline void zero_value(Dual<N, S>& x) { zero_value(x.v
 template <int N, class S> inline Dual<N, S> operator+(const Dual<N, S>& a) { return a; }
 template <int N, class S> inline Dual<N, S> operator-(const Dual<N, S>& a)
 {
-  Dual<N, S> r(-a.v);
+  Dual<N, S> r(uninit_t(), -a.v);
   for (int i = 0; i < N; i++) r.d[i] = -a.d[i];
   return r;
 }
@@ -140,28 +150,28 @@ template <int N, class S> inline Dual<N, S> operator-(const Dual<N, S>& a)
 template <int N, class S>
 inline Dual<N, S> operator+(const Dual<N, S>& a, const Dual<N, S>& b)
 {
-  Dual<N, S> r(a.v + b.v);
+  Dual<N, S> r(uninit_t(), a.v + b.v);
   for (int i = 0; i < N; i++) r.d[i] = a.d[i] + b.d[i];
   return r;
 }
 template <int N, class S>
 inline Dual<N, S> operator-(const Dual<N, S>& a, const Dual<N, S>& b)
 {
-  Dual<N, S> r(a.v - b.v);
+  Dual<N, S> r(uninit_t(), a.v - b.v);
   for (int i = 0; i < N; i++) r.d[i] = a.d[i] - b.d[i];
   return r;
 }
 template <int N, class S>
 inline Dual<N, S> operator*(const Dual<N, S>& a, const Dual<N, S>& b)
 {
-  Dual<N, S> r(a.v * b.v);
+  Dual<N, S> r(uninit_t(), a.v * b.v);
   for (int i = 0; i < N; i++) r.d[i] = a.d[i]*b.v + a.v*b.d[i];
   return r;
 }
 template <int N, class S>
 inline Dual<N, S> operator/(const Dual<N, S>& a, const Dual<N, S>& b)
 {
-  Dual<N, S> r(a.v / b.v);
+  Dual<N, S> r(uninit_t(), a.v / b.v);
   const S inv = S(1.0)/b.v;
   for (int i = 0; i < N; i++) r.d[i] = (a.d[i] - r.v*b.d[i])*inv;
   return r;
@@ -178,35 +188,35 @@ inline Dual<N, S> operator-(const Dual<N, S>& a, A b) { Dual<N, S> r(a); r.v = a
 template <int N, class S, class A, LADRUNO_DUAL_ARITH(A)>
 inline Dual<N, S> operator-(A a, const Dual<N, S>& b)
 {
-  Dual<N, S> r(a - b.v);
+  Dual<N, S> r(uninit_t(), a - b.v);
   for (int i = 0; i < N; i++) r.d[i] = -b.d[i];
   return r;
 }
 template <int N, class S, class A, LADRUNO_DUAL_ARITH(A)>
 inline Dual<N, S> operator*(const Dual<N, S>& a, A b)
 {
-  Dual<N, S> r(a.v * b);
+  Dual<N, S> r(uninit_t(), a.v * b);
   for (int i = 0; i < N; i++) r.d[i] = a.d[i] * b;
   return r;
 }
 template <int N, class S, class A, LADRUNO_DUAL_ARITH(A)>
 inline Dual<N, S> operator*(A a, const Dual<N, S>& b)
 {
-  Dual<N, S> r(a * b.v);
+  Dual<N, S> r(uninit_t(), a * b.v);
   for (int i = 0; i < N; i++) r.d[i] = a * b.d[i];
   return r;
 }
 template <int N, class S, class A, LADRUNO_DUAL_ARITH(A)>
 inline Dual<N, S> operator/(const Dual<N, S>& a, A b)
 {
-  Dual<N, S> r(a.v / b);
+  Dual<N, S> r(uninit_t(), a.v / b);
   for (int i = 0; i < N; i++) r.d[i] = a.d[i] / b;
   return r;
 }
 template <int N, class S, class A, LADRUNO_DUAL_ARITH(A)>
 inline Dual<N, S> operator/(A a, const Dual<N, S>& b)
 {
-  Dual<N, S> r(a / b.v);                         // d(a/b) = -(a/b) db / b
+  Dual<N, S> r(uninit_t(), a / b.v);                         // d(a/b) = -(a/b) db / b
   const S inv = S(1.0)/b.v;
   for (int i = 0; i < N; i++) r.d[i] = -(r.v*b.d[i])*inv;
   return r;
@@ -235,7 +245,7 @@ template <int N, class S>
 inline Dual<N, S> sqrt(const Dual<N, S>& a)
 {
   using ::sqrt;
-  Dual<N, S> r(sqrt(a.v));
+  Dual<N, S> r(uninit_t(), sqrt(a.v));
   const S k = S(0.5)/r.v;                        // infinite at a.v == 0 (see header)
   for (int i = 0; i < N; i++) r.d[i] = a.d[i]*k;
   return r;
@@ -244,7 +254,7 @@ template <int N, class S>
 inline Dual<N, S> exp(const Dual<N, S>& a)
 {
   using ::exp;
-  Dual<N, S> r(exp(a.v));
+  Dual<N, S> r(uninit_t(), exp(a.v));
   for (int i = 0; i < N; i++) r.d[i] = a.d[i]*r.v;
   return r;
 }
@@ -252,7 +262,7 @@ template <int N, class S>
 inline Dual<N, S> log(const Dual<N, S>& a)
 {
   using ::log;
-  Dual<N, S> r(log(a.v));
+  Dual<N, S> r(uninit_t(), log(a.v));
   const S inv = S(1.0)/a.v;
   for (int i = 0; i < N; i++) r.d[i] = a.d[i]*inv;
   return r;
@@ -261,7 +271,12 @@ template <int N, class S, class A, LADRUNO_DUAL_ARITH(A)>
 inline Dual<N, S> pow(const Dual<N, S>& a, A b)
 {
   using ::pow;
-  Dual<N, S> r(pow(a.v, b));
+  // WP-273: x^0 at x == 0 is the constant 1. The general lane factor b*x^(b-1) is
+  // 0*pow(0,-1) = 0*inf = NaN there, so every lane came out NaN (and, nested, so did
+  // x^1, whose factor evaluates the inner x^0). Value unchanged (pow(0, 0) == 1); every
+  // other (x, b) takes the general path, bit for bit as before.
+  if (b == A(0) && a.v == 0.0) return Dual<N, S>(S(1.0));
+  Dual<N, S> r(uninit_t(), pow(a.v, b));
   const S k = S(b)*pow(a.v, b - 1.0);
   for (int i = 0; i < N; i++) r.d[i] = a.d[i]*k;
   return r;
@@ -270,7 +285,7 @@ template <int N, class S>
 inline Dual<N, S> sin(const Dual<N, S>& a)
 {
   using ::sin; using ::cos;
-  Dual<N, S> r(sin(a.v));
+  Dual<N, S> r(uninit_t(), sin(a.v));
   const S c = cos(a.v);
   for (int i = 0; i < N; i++) r.d[i] = a.d[i]*c;
   return r;
@@ -279,7 +294,7 @@ template <int N, class S>
 inline Dual<N, S> cos(const Dual<N, S>& a)
 {
   using ::sin; using ::cos;
-  Dual<N, S> r(cos(a.v));
+  Dual<N, S> r(uninit_t(), cos(a.v));
   const S s = -sin(a.v);
   for (int i = 0; i < N; i++) r.d[i] = a.d[i]*s;
   return r;

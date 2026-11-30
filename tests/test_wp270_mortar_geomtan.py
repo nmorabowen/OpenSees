@@ -156,6 +156,8 @@ def _fd(state):
         eqs = ops.nodeDOFs(n)
         for d in range(3):
             e, u = eqs[d], state[n][d]
+            if e < 0:                         # a constrained dof (WP-273 fixed-master rigs)
+                continue
             ops.setNodeDisp(n, d + 1, u + H, "-commit")
             Rp = _B()
             ops.setNodeDisp(n, d + 1, u - H, "-commit")
@@ -168,6 +170,57 @@ def _fd(state):
 
 def _rel(a, b):
     return float(np.abs(a - b).max() / np.abs(b).max())
+
+
+def _pair_fixed_master(flags=(), fix_slave_dof=False):
+    """WP-273: the single pair with the MASTER FIXED (its 12 dofs carry no equation), the slave on
+    ground springs. LadrunoContactFE passes myID to pairNormalTangent, which then seeds only the
+    12 live columns (Dual<12>); with one slave dof fixed too, 11 live columns. The rigs above hang
+    every node on springs, so they never reach the eqn < 0 branch."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for t, xyz in enumerate(MASTER + SLAVE, start=1):
+        ops.node(t, *xyz)
+    for t in (1, 2, 3, 4):
+        ops.fix(t, 1, 1, 1)
+    ops.uniaxialMaterial("Elastic", 1, KG)
+    for t in (5, 6, 7, 8):
+        ops.node(100 + t, *ops.nodeCoord(t))
+        ops.fix(100 + t, 1, 1, 1)
+        ops.element("zeroLength", 200 + t, 100 + t, t, "-mat", 1, 1, 1, "-dir", 1, 2, 3)
+    if fix_slave_dof:
+        ops.fix(5, 1, 0, 0)
+    ops.contactSurface(1, "-master", 4, 1, 2, 3, 4)
+    ops.contactSurface(2, "-slave-segments", 4, 5, 6, 7, 8)
+    ops.contact(1, 1, 2, "-mortar", "-epsN", EPS, "-outward", 0.0, 0.0, 1.0, *flags)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for t in (5, 6, 7, 8):
+        ops.load(t, 0.0, 0.0, -FZ / 4.0)
+    _CUR["nodes"] = [5, 6, 7, 8]
+    _solver()
+
+
+@pytest.mark.parametrize("fix_slave_dof", [False, True], ids=["master_fixed", "master_and_one_slave_dof_fixed"])
+def test_wp273_geomtan_with_constrained_dofs_is_the_fd(fix_slave_dof):
+    """WP-273 (review F2): the FE-level equation mask. With the master fixed (and one slave dof),
+    -geomtan's printA over the free dofs equals the FD of printB, and the default Gram misses it:
+    a mask that dropped, zeroed or permuted a live column fails here."""
+    _pair_fixed_master(("-geomtan",), fix_slave_dof)
+    _steps(2)
+    assert ops.systemSize() == (11 if fix_slave_dof else 12)
+    s = _state()
+    _set(s)
+    A = _A()
+    Kfd = _fd(s)
+    _set(s)
+    err = _rel(A, Kfd)
+    assert err <= FD_TOL, f"-geomtan printA vs FD(printB) with constrained dofs: {err:.3e}"
+    _pair_fixed_master((), fix_slave_dof)
+    _steps(2)
+    _set(s)
+    miss = _rel(_A(), _fd(s))
+    assert miss >= GRAM_MISS and miss >= 100 * err, f"the default tangent is too close: {miss:.3e}"
 
 
 # --------------------------------------------------------------------------------------- (fd)
