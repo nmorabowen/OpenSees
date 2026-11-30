@@ -12154,7 +12154,9 @@ setParameter(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
 
   argLoc += 2;
 
+  bool eleSelector = false;   // Ladruno WP-274
   if (argLoc < argc && strstr(argv[argLoc],"-ele") != 0) {    // Ladruno WP-274: argc guard
+    eleSelector = true;       // Ladruno WP-274
 
     if ((strcmp(argv[argLoc],"-ele") == 0) ||
 	(strcmp(argv[argLoc],"-eles") == 0) ||
@@ -12211,20 +12213,38 @@ setParameter(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
     }
 
   }
-  // Ladruno WP-274: no element selector = every element (flag 0), as the DL
-  // OPS_setParameter documents; vanilla classic Tcl did nothing (TCL_OK) here.
 
-  // Ladruno WP-274 (#1204 sibling): vanilla added a transient
-  // ElementStateParameter (its setDomain runs the element loop) and discarded
-  // every updateParameter result, so a refused update returned TCL_OK. The same
-  // loop with the counts kept; a refusal fails the command.
+  // Ladruno WP-274 (#1204 sibling, WP-274 scope ONLY): for a WP-274 switch token
+  // the element loop runs with its counts kept (LadrunoTangentSwitch.h): a
+  // refusal, or a token no element claims, fails the command, and with no
+  // selector the token reaches every element (flag 0). Every other name keeps
+  // the vanilla path below verbatim: nothing without -ele, refusals discarded
+  // (owner, 2026-11-30: the general fix is #1204's follow-up).
   if (argLoc >= argc)
     return TCL_OK;
-  ladruno_tangent_switch::ApplyResult res =
-      ladruno_tangent_switch::applyElementState(&theDomain, newValue, (const char **)&argv[argLoc],
-                                                argc - argLoc, flag, eleIDs);
-  if (ladruno_tangent_switch::verdict(res, newValue, (const char **)&argv[argLoc], argc - argLoc) < 0)
-    return TCL_ERROR;
+  if (ladruno_tangent_switch::switchTokenIn((const char **)&argv[argLoc], argc - argLoc) != 0) {
+    ladruno_tangent_switch::ApplyResult res =
+        ladruno_tangent_switch::applyElementState(&theDomain, newValue, (const char **)&argv[argLoc],
+                                                  argc - argLoc, flag, eleIDs);
+    if (ladruno_tangent_switch::verdict(res, newValue, (const char **)&argv[argLoc], argc - argLoc) < 0)
+      return TCL_ERROR;
+    return TCL_OK;
+  }
+  if (!eleSelector)
+    return TCL_OK;
+
+    int tempParamId = 0;
+    Parameter* tempParam;
+    ParameterIter& tempParamIter = theDomain.getParameters();
+    while ((tempParam = tempParamIter()) != 0) {
+        if (tempParam->getTag() > tempParamId)
+            tempParamId = tempParam->getTag();
+    }
+    ++tempParamId;
+    ElementStateParameter theParameter(tempParamId, newValue, &argv[argLoc], argc-argLoc, flag, &eleIDs);
+    theDomain.addParameter(&theParameter);
+    theDomain.removeParameter(tempParamId);
+
   return TCL_OK;
 }
 

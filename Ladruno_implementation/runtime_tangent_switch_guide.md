@@ -29,7 +29,7 @@ Value `1` is the exact tangent, `0` the robust one. Anything else is refused.
 ```tcl
 setParameter -val 0 -eleRange 1 5000 exactTangent    ;# everything in scope -> robust
 setParameter -val 1 -ele 12 13 corotTangent          ;# element-level
-setParameter -val 1 dualTangent                      ;# no selector: every element
+setParameter -val 1 dualTangent                      ;# no selector: every element (WP-274 tokens only)
 contactTangent 1 robust                              ;# mortar: gram; NTS: frozen
 contactTangent 1                                     ;# readback: 1 exact, 0 robust
 eleResponse 7 material 1 tangentMode                 ;# material readback
@@ -44,6 +44,11 @@ that cannot run `-dualTangent` (IntScheme not 1 or 2, TanType not 2, `-implex`),
 without `-geom corot`, a contact `-tie`, a 2D pair, an NTS `-smoothNormal` contact, a token no
 element in the selection has. The refusing object keeps its mode; objects earlier in the
 selection are already switched. The umbrella skips objects where it has nothing to switch.
+
+This strictness is **WP-274 scope only**: it applies to the four switch tokens. Any other
+`setParameter` name behaves exactly as in vanilla (a refused update still returns OK; without a
+selector the DL engines drop the name and classic Tcl does nothing). The general fix is #1204's
+follow-up.
 
 **When it acts:** at the next tangent formation (elements, contacts) or the next material update
 (materials: the tangent formed before the next update is the previous mode's tangent of the

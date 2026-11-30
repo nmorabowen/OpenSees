@@ -797,22 +797,31 @@ def test_refuse_a_switch_nothing_claims(capfd):
                  "no element in the selection has this tangent switch")
 
 
-def test_setparameter_surfaces_a_refusal_of_any_parameter(capfd):
-    """#1204's setParameter sibling: vanilla discarded every updateParameter result. A refused
-    non-switch update (LadrunoUP perm < 0, WP-271) now fails the command, value unchanged."""
+def test_non_token_refusal_keeps_vanilla_behaviour(capfd):
+    """Owner, 2026-11-30: the setParameter strictness is WP-274 scope only. A refused update of
+    any OTHER name (LadrunoUP `perm < 0`, WP-271: the element prints its warning and keeps the
+    value) still returns OK, as vanilla did; the general fix is #1204's follow-up. The WP-274
+    verdict text must not appear."""
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 4)
     _grid(1)
     ops.nDMaterial("ElasticIsotropic", 1, 1.0e4, 0.3, 2.0)
     ops.element("LadrunoUP", 1, *range(1, 9), 1, "-Kf", 2.2e6, "-poro", 0.4, "-rhoF", 1.0,
                 "-perm", 1e-4, 1e-4, 1e-4)
-    _refused(lambda: ops.setParameter("-val", -1.0, "-ele", 1, "perm"), capfd,
-             "perm must be >= 0", "refused by 1 of the 1 element(s)")
-    ops.setParameter("-val", 2.0e-4, "-ele", 1, "perm")             # a valid one still passes
+    capfd.readouterr()
+    ops.setParameter("-val", -1.0, "-ele", 1, "perm")                # no exception (vanilla)
+    err = capfd.readouterr().err
+    assert "perm must be >= 0" in err, err                           # the element did refuse
+    assert "refused by" not in err and "WP-274" not in err, err      # ... and no verdict ran
+    ops.setParameter("-val", 2.0e-4, "-ele", 1, "perm")
+    # vanilla's no-selector form of a non-token name stays a silent no-op (no error either)
+    ops.setParameter("-val", 2.0e-4, "perm")
+    assert "WP-274" not in capfd.readouterr().err
 
 
 def test_setparameter_without_selector_reaches_every_element():
-    """Vanilla consumed the parameter name as the selector and did nothing."""
+    """For a WP-274 token, no selector = every element (vanilla consumed the name as the
+    selector and did nothing; it still does for every other name)."""
     CASES["brick_corot"]["build"](False)
     ops.setParameter("-val", 1, "corotTangent")
     assert all(list(ops.eleResponse(e, "tangentMode")) == [1.0] for e in range(1, 7))

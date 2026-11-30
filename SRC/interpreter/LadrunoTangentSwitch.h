@@ -32,7 +32,9 @@
 //      (updateParameter < 0). Vanilla setParameter (DL OPS_setParameter and the
 //      classic-Tcl proc) discarded both, so a refused switch looked accepted
 //      (issue #1204's sibling on the setParameter path). Both commands call this
-//      and fail on a refusal.
+//      ONLY for a WP-274 switch token, and fail on its refusal; every other name
+//      keeps the vanilla path, refusals discarded (owner, 2026-11-30: WP-274
+//      scope only; the general fix is #1204's follow-up).
 //   2. sensitivityActive(): whether DDM sensitivities are on (an integrator with
 //      its SensitivityKey set by `sensitivityAlgorithm`). An OBJECT cannot know
 //      this: the key lives on the integrator, which no DomainComponent can reach,
@@ -141,13 +143,13 @@ inline ApplyResult applyElementState(Domain *theDomain, double value, const char
     return r;
 }
 
-// The verdict both setParameter commands return: 0 = accepted, -1 = refused.
-//  * a refusal (any claimed object's update < 0) fails the command, for every
-//    token: the refusing object printed why and kept its old value;
-//  * a WP-274 switch token that NO element claimed fails too (a switch that
-//    switched nothing -- `corotTangent` on a vanilla element, `dualTangent` on an
-//    element whose materials have no dual tangent). Other tokens keep vanilla's
-//    silence on "nobody claimed it";
+// The verdict both setParameter commands return for a WP-274 switch token (the
+// callers take the vanilla path for any other name): 0 = accepted, -1 = refused.
+//  * a refusal (any claimed object's update < 0) fails the command: the
+//    refusing object printed why and kept its old value;
+//  * a token that NO element claimed fails too (a switch that switched nothing:
+//    `corotTangent` on a vanilla element, `dualTangent` on an element whose
+//    materials have no dual tangent);
 //  * a switch to the robust tangent while sensitivities are on warns (D-B).
 inline int verdict(const ApplyResult &r, double value, const char **argv, int argc)
 {
