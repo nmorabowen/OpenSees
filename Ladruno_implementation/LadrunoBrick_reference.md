@@ -114,6 +114,7 @@ the assembled stiffness of `std`/`bbar`/`ssp` is **provably identical** to
 element('LadrunoBrick', eleTag, n1,n2,n3,n4,n5,n6,n7,n8, matTag
         [, '-formulation', <std|bbar|uri|ssp|eas>]  # default: std
         [, '-geom',        <linear|corot|finite>]  # default: linear
+        [, '-corotTangent', <v2|consistent|legacy>]  # -geom corot only; default v2 (§8.2)
         [, '-hourglass',   <stiffness|physical|viscous> [, coeff]]  # uri only
         [, '-hourglassFloor', f] [, '-hgDamage', <gauss|centroid>] [, '-hgLegacy']   # ssp / uri-stiffness Tier-A (§9)
         [, '-lumped']                              # diagonal mass (explicit)
@@ -630,6 +631,23 @@ kernel runs in the corotated frame, and forces/stiffness are rotated back out
 only**. Works with a small-strain material as long as strains stay small (e.g.
 small-strain concrete that merely rotates a lot). Validated by rigid-rotation →
 zero stress, FD-tangent match for elastic and J2 (`test_ladrunoBrick_corot.py`).
+
+**Which tangent — `-corotTangent <v2|consistent|legacy>`** (corot only; the same
+option on BezierTet10 and LadrunoUP). The residual is the same for all three;
+only the Newton rate differs.
+
+| Value | Tangent | Method id | Use |
+|---|---|---|---|
+| `v2` (default) | $\bar{\mathbf R} k_d \bar{\mathbf R}^T + G_1 + G_1^T + \Gamma^T W \Gamma$ (WP-276) | 1 | everything |
+| `consistent` | the exact $d\mathbf f/d\mathbf u$ by `Dual<3n>` (WP-269) | 4 | quadratic Newton at finite strain; ~×40 the seam cost |
+| `legacy` | the pre-WP-276 v2.0, $\bar{\mathbf R} k_d \bar{\mathbf R}^T + G_1 + G_1^T$, bit for bit | 5 | reproducing runs made before WP-276 |
+
+$\Gamma^T W \Gamma$, $W = \sum_a \mathrm{spin}(x^0_a)\,\mathrm{spin}(\mathbf R f_{d,a})$, is the
+rotational lever: it scales with the element's total stress, not its strain.
+Without it Newton expands on stressed, barely strained elements (an undrained
+u-p column, issue #1186). `v2` still defers the polar Hessian and the
+material-frame coupling, both O(strain). Ledger: quirk
+`WP-269-corot-v2-drops-rotational-lever`, implementation `WP-276-corot-lever-default`.
 
 ### 8.3 `finite` (large strain, updated-Lagrangian)
 

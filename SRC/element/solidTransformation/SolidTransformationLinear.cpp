@@ -118,6 +118,8 @@ SolidTransformation::create(int methodID)
     return new SolidTransformationCorot();
   case METHOD_COROT_CONSISTENT:
     return new SolidTransformationCorot(true);   // Ladruno (WP-269)
+  case METHOD_COROT_LEGACY:
+    return new SolidTransformationCorot(false, true);   // Ladruno (WP-276)
   case METHOD_HYPO:
     return new SolidTransformationHypo();   // Ladruno (ADR 79)
   default:

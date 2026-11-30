@@ -42,7 +42,7 @@
 //       <-stab auto <$alpha0> | off | $alpha>   ;# equal-order default: auto (a0=0.25)
 //       <-dynSeepage on|off>                 ;# default OFF (P4 B5 adjudication)
 //       <-geom linear|corot|hypo>            ;# lanes are NARROWER than the token list — see below
-//       <-corotTangent v2|consistent>        ;# -geom corot only (WP-269; default v2)
+//       <-corotTangent v2|consistent|legacy> ;# -geom corot only (WP-269/WP-276; default v2)
 //
 // -b / -body UNIT CONVENTION (the silent factor-of-rho trap, ADR 78 §5): this
 // element's body values are ACCELERATIONS — multiplied by the material's
@@ -232,6 +232,7 @@ void *OPS_LadrunoUP()
   bool stabGiven = false;
   int geomMethodID = SolidTransformation::METHOD_LINEAR;   // ADR 78 -geom axis
   bool corotConsistent = false;   // Ladruno (WP-269): -corotTangent consistent
+  bool corotLegacy = false;       // Ladruno (WP-276): -corotTangent legacy
   bool corotTangentGiven = false; // Ladruno (WP-269): -corotTangent seen (any value)
   bool kozenyCarman = false;   // ADR 79 P2: opt-in k(J) evolution (hypo only)
   bool dynSeepage = false;  // P4 B5 adjudication: default OFF. The u-p
@@ -532,17 +533,19 @@ void *OPS_LadrunoUP()
       }
 
     } else if (strcmp(opt, "-corotTangent") == 0) {
-      // Ladruno (WP-269): which corot tangent ships. v2 (default) = the v2.0
-      // dominant-term tangent with the −R̄Q coupling; consistent = the full
-      // d f/d u by Dual<3n> and the exact coupling G(Q).
+      // Ladruno (WP-269, WP-276): which corot tangent ships. v2 (default) =
+      // the dominant-term tangent v2.0 + the rotational lever Γᵀ W Γ, with the
+      // −R̄Q coupling; consistent = the full d f/d u by Dual<3n> and the exact
+      // coupling G(Q); legacy = the pre-WP-276 v2.0 (no lever), −R̄Q.
       char ct[32] = {0};
       upGetTok(ct, sizeof(ct));
       corotTangentGiven = true;
-      if (strcmp(ct, "consistent") == 0)  corotConsistent = true;
-      else if (strcmp(ct, "v2") == 0)     corotConsistent = false;
+      if (strcmp(ct, "consistent") == 0)  { corotConsistent = true;  corotLegacy = false; }
+      else if (strcmp(ct, "v2") == 0)     { corotConsistent = false; corotLegacy = false; }
+      else if (strcmp(ct, "legacy") == 0) { corotConsistent = false; corotLegacy = true; }   // Ladruno (WP-276)
       else {
         opserr << "ERROR LadrunoUP " << tag << " -- bad -corotTangent '" << ct
-               << "' (want v2|consistent)\n";
+               << "' (want v2|consistent|legacy)\n";
         return 0;
       }
 
@@ -681,6 +684,8 @@ void *OPS_LadrunoUP()
   }
   if (corotConsistent)
     geomMethodID = SolidTransformation::METHOD_COROT_CONSISTENT;
+  else if (corotLegacy)   // Ladruno (WP-276): legacy = v2.0 without the lever
+    geomMethodID = SolidTransformation::METHOD_COROT_LEGACY;
 
   // ---- build (pinned WP1.A ctor + the ADR-78/79 geom trailing args) ----------
   return new LadrunoUP(tag, ndm, nodeTags, *mat,

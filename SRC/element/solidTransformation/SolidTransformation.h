@@ -109,18 +109,25 @@ class SolidTransformation
   // METHOD_COROT; only globalizeStiff differs. A separate id so the option
   // survives the element's method-id-only serialization.
   static const int METHOD_COROT_CONSISTENT = 4;
+  // Ladruno (WP-276): corot with the pre-WP-276 v2.0 tangent (-corotTangent
+  // legacy: no rotational lever Γᵀ W Γ), kept to reproduce earlier runs.
+  // METHOD_COROT itself now ships v2.0 + the lever. Same kinematics, force and
+  // frame; only globalizeStiff differs.
+  static const int METHOD_COROT_LEGACY = 5;
 
-  // true for either corot id: every "is this corot?" test goes through this
+  // true for any corot id: every "is this corot?" test goes through this
   static bool isCorot(int methodID)
-  { return methodID == METHOD_COROT || methodID == METHOD_COROT_CONSISTENT; }
+  { return methodID == METHOD_COROT || methodID == METHOD_COROT_CONSISTENT ||
+           methodID == METHOD_COROT_LEGACY; }
 
   SolidTransformation() {}
   virtual ~SolidTransformation() {}
 
   // ----- identity / bookkeeping ----------------------------------------- //
-  virtual int getMethodID() const = 0;            // the METHOD_* ids above (0..4)
+  virtual int getMethodID() const = 0;            // the METHOD_* ids above (0..5)
   virtual const char *getName() const = 0;        // "linear" / "corot" / "finite" /
-                                                  // "hypo" / "corot-consistent"
+                                                  // "hypo" / "corot-consistent" /
+                                                  // "corot-legacy"
   virtual SolidTransformation *getCopy() const = 0;
 
   // ----- strain measure -------------------------------------------------- //

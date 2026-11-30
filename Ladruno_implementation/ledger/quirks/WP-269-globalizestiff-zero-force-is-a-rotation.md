@@ -28,3 +28,11 @@ status: "open"
   (`rotateStiff(k)`) for the zero-force callers would remove the sniff; not done in
   WP-269 (it changes the seam API on three elements).
 - **Grep:** `globalizeStiff(.*zero` in `SRC/element/`.
+
+#### Follow-up (WP-276)
+
+- The default (v2) now adds the rotational lever Γᵀ W Γ after G1 + G1ᵀ. It keeps the
+  pure rotation: W = 0 when f_d = 0, and the lever step is also skipped outright on an
+  all-zero core force (and on a degraded frame), so `globalizeStiff(k, zeroF)` stays
+  R̄ k R̄ᵀ bit for bit. For the lever the value sniff costs nothing: an exactly-zero
+  force has a zero lever anyway.

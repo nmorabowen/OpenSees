@@ -77,28 +77,31 @@
 //     quantity and must NOT be rotated by R — the element keeps it out of fCore and
 //     adds it back after globalize (see LadrunoBrick "// Ladruno (COROT-1)").
 //
-//   * Tangent (v2.0): K = R̄ k_d R̄ᵀ + K_geo , R̄ = blockdiag(R), and the
-//     geometric term assembled symmetrically as G1 + G1ᵀ with G1[3b+i,c] =
-//     −[spin(R f_d,b) Γ]_{i,c} (G1ᵀ is the first part of the lever-arm term
-//     −Γᵀ ∂m/∂u). The pieces v2.0 DEFERS (WP-269 measured each one against a
-//     Dual<3n> oracle, tests/ladruno_corot_dual_check.cpp leg D):
+//   * Tangent (v2, the default since WP-276): K = R̄ k_d R̄ᵀ + G1 + G1ᵀ + Γᵀ W Γ,
+//     R̄ = blockdiag(R), G1[3b+i,c] = −[spin(R f_d,b) Γ]_{i,c}, and the
+//     ROTATIONAL LEVER Γᵀ W Γ, W = Σ_a spin(x_a⁰) spin(R f_d,a)
+//     = Σ_a R f_d,a ⊗ x_a⁰ − (Σ_a x_a⁰·R f_d,a) I (LadrunoCorotLever.h). G1ᵀ and
+//     Γᵀ W Γ together are the lever-arm term −Γᵀ ∂m/∂u at fixed f_d. W is the
+//     element's total-stress virial, so the lever scales with the STRESS, not
+//     the strain: an undrained u-p element under p ≈ q carries it at ~1e-4
+//     strain (issue #1186; quirk WP-269-corot-v2-drops-rotational-lever).
+//     The pieces v2 still DEFERS (measured against the Dual<3n> oracle,
+//     tests/ladruno_corot_dual_check.cpp legs D and H), both O(strain):
 //       (a) the polar-Hessian   ∂Γ/∂u · m  (curvature of the rotation map);
 //       (b) the material-frame coupling  R k_d (∂Rᵀ/∂u) x⁰  (the k_d-bearing
 //           part of ∂f_d/∂u through u_d = Rᵀx⁰ − X⁰), and its transpose
-//           partner −Γᵀ(x⁰ × R k_d R̄ᵀ ·) through m;
-//       (c) the ROTATIONAL LEVER Γᵀ W Γ, W = Σ_a spin(x_a⁰) spin(R f_d,a): the
-//           rest of −Γᵀ ∂m/∂u. The pre-WP-269 note here said "the G2 lever-arm
-//           term equals G1ᵀ at equilibrium"; it does not — W is the element's
-//           total-stress virial, so (c) scales with the STRESS, not the strain
-//           (an undrained u-p element under p ≈ q carries it at ~1e-4 strain;
-//           quirk WP-269-corot-v2-drops-rotational-lever, issue #1186).
-//     WP-269 ships all of them, OPT-IN (-corotTangent consistent →
-//     METHOD_COROT_CONSISTENT): globalizeStiff then returns d f_global/d x by
-//     Dual<3n> through the templated frame/force algebra of LadrunoCorotKernel.h.
-//     The default stays v2.0. (a) and (b) are O(strain·force)/O(∂Γ·force); (c) is
-//     O(stress) on the rotational modes. Because the RESIDUAL is the exact
-//     gradient, Newton converges to the correct equilibrium when it converges —
-//     only the rate is affected, and (c) can make the error map expand.
+//           partner −Γᵀ(x⁰ × R k_d R̄ᵀ ·) through m.
+//     -corotTangent legacy (METHOD_COROT_LEGACY, WP-276) is the pre-WP-276 v2.0
+//     tangent bit for bit: R̄ k_d R̄ᵀ + G1 + G1ᵀ, without the lever. The pre-
+//     WP-269 note here said "the G2 lever-arm term equals G1ᵀ at equilibrium";
+//     it does not, and the dropped lever made Newton EXPAND (×1.5–2 per
+//     iteration) on #1186. Keep legacy only to reproduce earlier runs.
+//     -corotTangent consistent (METHOD_COROT_CONSISTENT, WP-269, opt-in):
+//     globalizeStiff returns d f_global/d x by Dual<3n> through the templated
+//     frame/force algebra of LadrunoCorotKernel.h — every term, (a) and (b)
+//     included. Because the RESIDUAL is the exact gradient, Newton converges to
+//     the correct equilibrium under any of the three when it converges — only
+//     the rate differs (legacy can make the error map expand).
 //     SCOPE OF "EXACT" (consistent): the element STATIC tangent (K_uu, and
 //     LadrunoUP's u-p block −G(Q) with its p-row partner G(Q)ᵀ). In a transient
 //     LadrunoUP run the effective Newton matrix is exact only when nothing else
@@ -136,14 +139,18 @@ class SolidTransformationCorot : public SolidTransformation
 {
  public:
   // consistentTangent (WP-269, opt-in): globalizeStiff returns the FULL
-  // consistent corot tangent (Dual<3n>), not the v2.0 dominant-term one.
-  explicit SolidTransformationCorot(bool consistentTangent = false);
+  // consistent corot tangent (Dual<3n>), not the v2 dominant-term one.
+  // legacyTangent (WP-276): the pre-WP-276 v2.0 tangent (no rotational lever),
+  // to reproduce earlier runs. consistent wins when both are set.
+  explicit SolidTransformationCorot(bool consistentTangent = false,
+                                    bool legacyTangent = false);
   virtual ~SolidTransformationCorot();
 
   int getMethodID() const
-  { return consistent_ ? METHOD_COROT_CONSISTENT : METHOD_COROT; }   // Ladruno (WP-269)
+  { return consistent_ ? METHOD_COROT_CONSISTENT
+         : (legacy_ ? METHOD_COROT_LEGACY : METHOD_COROT); }   // Ladruno (WP-269, WP-276)
   const char *getName() const
-  { return consistent_ ? "corot-consistent" : "corot"; }
+  { return consistent_ ? "corot-consistent" : (legacy_ ? "corot-legacy" : "corot"); }
   bool consistentTangent() const { return consistent_; }
   SolidTransformation *getCopy() const;
 
@@ -175,6 +182,7 @@ class SolidTransformationCorot : public SolidTransformation
   double Xrel[MAX_NODES][3];    // reference centred coords X_a − X_c
   double Gamma[3][MAX_DOF];     // spin map ∂θ/∂u (3 × 3·numNodes)
   bool   consistent_;           // WP-269: ship the dual-derived consistent tangent
+  bool   legacy_;               // WP-276: ship the pre-WP-276 v2.0 tangent (no lever)
   bool   frameValid_;           // WP-269: last update() built a valid frame
 };
 

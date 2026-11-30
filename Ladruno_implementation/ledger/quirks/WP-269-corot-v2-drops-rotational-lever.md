@@ -2,7 +2,7 @@
 wp: WP-269
 title: "SolidTransformationCorot v2.0 tangent drops the rotational lever Gamma^T W Gamma, a total-stress term, not O(strain)"
 date: 2026-11-29
-status: "open"
+status: "fixed-by WP-276"
 ---
 ### `-geom corot` Newton expands (residual grows ×1.5–2 per iteration) when the element carries a large stress at small strain: the v2.0 tangent drops Γᵀ W Γ
 
@@ -43,3 +43,20 @@ status: "open"
   runs its 40 steps) but Newton stays linear at 1 − β/γ ≈ 0.49: that is the separate c2
   mismatch (#1180, quirk WP-266-newmark-c2-vs-incremental-p-row).
 - **Grep:** `G1 + G1ᵀ` / `G2` in `SRC/element/solidTransformation/SolidTransformationCorot.*`.
+
+#### Follow-up (WP-276)
+
+- **Fixed in the default.** `-geom corot` now ships v2 = v2.0 + Γᵀ W Γ (closed form,
+  `SRC/element/solidTransformation/LadrunoCorotLever.h`, step (2b) of
+  `SolidTransformationCorot::globalizeStiff`). The #1186 model gives ρ ≤ 8.2e-4 at
+  Newmark(0.6, 0.6) for every q/E (legacy: 1.97 at q/E 0.2), and 0.485 under the battery
+  Newmark(0.6, 0.3025): the #1180 c2 mismatch remains, WP-275's.
+- **The old tangent:** `-corotTangent legacy` (METHOD_COROT_LEGACY = 5), bit for bit, to
+  reproduce a run made before WP-276. A database saved before WP-276 carries id 1 and so
+  restores with the NEW default; rebuild it with `-corotTangent legacy` to replay it.
+- **What v2 still defers:** the polar Hessian and the material-frame coupling with its
+  transpose partner, both O(strain). v2 equals the Dual oracle minus exactly those two to
+  4e-16 (leg H). It is not uniformly closer entry-wise: on the Tet10 rotated 3 % state the
+  max-norm gap reads 1.5e-2 (v2) vs 1.3e-2 (legacy), the lever cancelling part of the
+  material-frame pair at the worst entry. `-corotTangent consistent` remains the exact one.
+- **Grep:** `corotRotationalLever` / `METHOD_COROT_LEGACY` in `SRC/element/solidTransformation/`.

@@ -4,6 +4,7 @@
 //
 // Includes ONLY header-only, OpenSees-free code:
 //   SRC/element/solidTransformation/LadrunoCorotKernel.h (the corot algebra, templated)
+//   SRC/element/solidTransformation/LadrunoCorotLever.h (WP-276: the default lever, leg H)
 //   SRC/material/nD/LadrunoDual.h
 //
 // The element CORE is written here (the corot seam is element-agnostic): the
@@ -52,6 +53,18 @@
 //     assembled from these element pieces at its undrained state; the spectral
 //     radius of the Newton error map I − A_T⁻¹ A_J per tangent variant.
 //  F. COST: ns per element tangent, v2.0 vs consistent (g++ -O2).
+//  H. WP-276, THE NEW DEFAULT: v2 = the pre-WP v2.0 (pre::globalizeStiff, which
+//     -corotTangent legacy keeps) + ladruno_corot::corotRotationalLever (the
+//     closed-form helper SolidTransformationCorot::globalizeStiff calls). On
+//     every leg-C state: the helper equals the spin-product Γᵀ W Γ (rotLever);
+//     v2 equals the oracle with ONLY the two deferred terms removed (the polar
+//     Hessian and the material-frame coupling with its transpose partner) to
+//     round-off, so its gap to the oracle is exactly those two; the gap is
+//     below the legacy gap. Break-the-gate: the lever with its sign flipped and
+//     the lever dropped (W = 0, which is legacy) must both fail that identity.
+//     Zero core force: the lever is exactly zero. Also prints the gaps at the
+//     binary tests' states (tests/test_corot_consistent_tangent.py) and the
+//     #1186 model's spectral radius with the production helper (leg G).
 //
 // Build: g++ -O2 -std=c++17 -ffp-contract=off -I SRC/element/solidTransformation
 //            -I SRC/material/nD tests/ladruno_corot_dual_check.cpp -o corotd
@@ -60,6 +73,7 @@
 // Exit code 0 and "RESULT: PASS" iff every gate holds.
 
 #include <LadrunoCorotKernel.h>
+#include <LadrunoCorotLever.h>   // WP-276: the production rotational lever (leg H)
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -872,8 +886,9 @@ static void issue1186Model()
   auto pIdx = [&](int k, int c) { return (k <= NZ - 1) ? NUF + k * 4 + c : -1; };
 
   printf("G issue #1186 model: oedometric LadrunoUP -geom corot column, undrained state, rho(I - A_T^-1 A_J)\n");
-  printf("TABLE1186 q/E | integrator | v2.0 (shipped) | v2.0 + rotational lever | consistent K_uu only | consistent couplings only | fully consistent\n");
+  printf("TABLE1186 q/E | integrator | legacy v2.0 | WP-276 default (v2.0 + lever) | consistent K_uu only | consistent couplings only | fully consistent\n");
   double rhoShipped02Matched = 0.0, rhoFull02Matched = 1e300;
+  double rhoNewMatchedMax = 0.0, rhoNewAllMax = 0.0, rhoNew02Matched = 1e300;   // WP-276
   for (int iq = 0; iq < 4; iq++) {
     const double q = qfr[iq] * E;
     const double epsz = q / (Eoed + 1.0 / invM);
@@ -929,7 +944,7 @@ static void issue1186Model()
         pre::Corot old; old.update(8, X, x);
         double Kv2[576], Kex[576], Kvl[576], Wl[576];
         old.globalizeStiff(kd, fc, Kv2);
-        rotLever(8, R, xr, G, fc, Wl);
+        LC::corotRotationalLever(8, R, xr, G, fc, Wl);   // WP-276: the production helper
         for (int i = 0; i < 576; i++) Kvl[i] = Kv2[i] + Wl[i];
         LC::corotConsistentTangent<24>(8, xr, Xr, kd, fc, Kex);
         double Qv2[24][8], Qex[24][8];
@@ -972,13 +987,21 @@ static void issue1186Model()
       for (int v = 0; v < 6; v++) if (v != 4) rho[v] = newtonRho(NA, A[v], A[4]);
       printf("TABLE1186 %.2f | Newmark(%.2f,%.4f) | %.3f | %.3f | %.3f | %.3f | %.2e\n", qfr[iq], gam, bet,
              rho[0], rho[5], rho[1], rho[2], rho[3]);
-      if (iq == 2 && ig == 1) { rhoShipped02Matched = rho[0]; rhoFull02Matched = rho[3]; }
+      if (iq == 2 && ig == 1) { rhoShipped02Matched = rho[0]; rhoFull02Matched = rho[3]; rhoNew02Matched = rho[5]; }
+      rhoNewAllMax = std::fmax(rhoNewAllMax, rho[5]);
+      if (ig == 1) rhoNewMatchedMax = std::fmax(rhoNewMatchedMax, rho[5]);
     }
   }
   gate(rhoFull02Matched < 1e-6, "G [#1186 model] the fully consistent tangent with matched c2 is the exact Jacobian: rho %.2e",
        rhoFull02Matched);
-  printf("G [#1186 model] q/E = 0.2, Newmark(0.6, 0.6): shipped-tangent error map rho = %.3f (> 1 = a growing mode)\n",
+  printf("G [#1186 model] q/E = 0.2, Newmark(0.6, 0.6): legacy v2.0 error map rho = %.3f (> 1 = a growing mode)\n",
          rhoShipped02Matched);
+  gate(rhoShipped02Matched > 1.0, "G [#1186 model] break-the-gate: legacy v2.0 at q/E = 0.2, Newmark(0.6, 0.6) expands: rho %.3f > 1",
+       rhoShipped02Matched);
+  gate(rhoNewMatchedMax <= 1e-2, "H [#1186 model] the WP-276 default (v2.0 + corotRotationalLever), matched c2, every q/E: "
+       "rho <= %.2e (q/E = 0.2: %.2e)", rhoNewMatchedMax, rhoNew02Matched);
+  gate(rhoNewAllMax < 1.0, "H [#1186 model] the WP-276 default has no expanding mode under either integrator: max rho %.3f < 1 "
+       "(Newmark(0.6, 0.3025) keeps the separate #1180 c2 mismatch)", rhoNewAllMax);
 }
 
 // =========================================================================== //
@@ -1091,6 +1114,7 @@ int main()
   const int NS = sizeof(states) / sizeof(states[0]);
   const double ORACLE_TOL = 1e-7;
   double tab[NS][6];
+  double tabH[NS][4];   // WP-276: legacy gap, v2 (default) gap, polar Hessian, material-frame pair
   const double MUTANT_TOL = 10.0 * ORACLE_TOL;
 
   for (int s = 0; s < NS; s++) {
@@ -1208,6 +1232,50 @@ int main()
     // the v2.0 tangent equals the oracle with BOTH deferred terms removed, up to
     // the off-equilibrium remainder: the decomposition is what it claims
     gate(std::isfinite(tab[s][5]), "D [%s] decomposition finite", st.name);
+
+    // ---- H: WP-276, the new default v2 = legacy v2.0 + corotRotationalLever ----
+    {
+      double Rv[9], xrr[LC::MAXN][3], Xrr[LC::MAXN][3], G[3][LC::MAXDOF], x[30];
+      for (int i = 0; i < nd; i++) x[i] = sh.X[i] + u[i];
+      LC::corotFrame<double>(n, sh.X, x, Rv, xrr, Xrr, G);
+      double L[900], Wspin[900], Knew[900], Kflip[900], pair[900];
+      LC::corotRotationalLever(n, Rv, xrr, G, fd, L);
+      rotLever(n, Rv, xrr, G, fd, Wspin);
+      const double eHelp = maxDiff(L, Wspin, nd*nd) / sc;
+      gate(eHelp <= 1e-14, "H [%s] the production corotRotationalLever (closed-form W) == the spin-product "
+           "Gamma^T W Gamma: %.2e", st.name, eHelp);
+      for (int i = 0; i < nd*nd; i++) {
+        Knew[i]  = Kv2[i] + L[i];               // what globalizeStiff now ships (step 2b added last)
+        Kflip[i] = Kv2[i] - L[i];               // mutant: the lever's sign flipped
+        pair[i]  = matf[i] + lev[i];            // the material-frame coupling + its transpose partner
+      }
+      // J3 = the oracle without the polar Hessian and without the material-frame pair
+      const double eId = maxDiff(Knew, J3, nd*nd) / sc;
+      gate(eId <= 1e-12, "H [%s] v2 == the oracle minus ONLY the polar Hessian and the material-frame pair: %.2e",
+           st.name, eId);
+      const double eFlip = maxDiff(Kflip, J3, nd*nd) / sc;
+      const double eDrop = maxDiff(Kv2, J3, nd*nd) / sc;
+      gate(eFlip > MUTANT_TOL && eFlip > 1e3 * eId,
+           "H [%s] break-the-gate: the lever with its sign FLIPPED fails that identity: %.2e", st.name, eFlip);
+      gate(eDrop > MUTANT_TOL && eDrop > 1e3 * eId,
+           "H [%s] break-the-gate: the lever DROPPED (W = 0, = legacy) fails that identity: %.2e", st.name, eDrop);
+      tabH[s][0] = tab[s][1];
+      tabH[s][1] = maxDiff(Knew, J, nd*nd) / sc;
+      tabH[s][2] = tab[s][2];
+      tabH[s][3] = maxAbs(pair, nd*nd) / sc;
+      // the v2 gap is bounded by the two deferred terms (triangle inequality on the
+      // identity above). NOT "v2 gap < legacy gap" entry-wise: on tet10_rot_large the
+      // lever cancels part of the material-frame pair at the worst entry, so the
+      // max-norm gap reads 1.51e-2 (v2) vs 1.28e-2 (legacy); the expanding #1186 mode
+      // is the lever's, and the oracle identity is the exactness claim.
+      gate(tabH[s][1] <= tabH[s][2] + tabH[s][3] + 1e-12,
+           "H [%s] the v2 gap %.2e <= polar Hessian %.2e + material-frame pair %.2e (legacy gap %.2e)",
+           st.name, tabH[s][1], tabH[s][2], tabH[s][3], tabH[s][0]);
+      // zero core force: the lever vanishes EXACTLY (initial stiffness / damping callers)
+      double f0[30] = {0}, L0[900];
+      LC::corotRotationalLever(n, Rv, xrr, G, f0, L0);
+      gate(maxAbs(L0, nd*nd) == 0.0, "H [%s] zero core force: the lever is exactly zero", st.name);
+    }
   }
 
   printf("TABLE state | max strain | v2.0 gap | polar Hessian | material-frame | force-variation lever | rotational lever GtWG\n");
@@ -1217,6 +1285,77 @@ int main()
   // the measured v2.0 gap grows with strain (O(strain)): small < large
   gate(tab[5][1] < 1e-2 * tab[2][1], "D the v2.0 gap is O(strain): small-strain %.2e << large-strain %.2e",
        tab[5][1], tab[2][1]);
+
+  // WP-276: the residual gap of the new default is the two deferred terms only
+  printf("TABLEH state | max strain | legacy v2.0 gap | WP-276 v2 gap | polar Hessian | material-frame pair\n");
+  for (int s = 0; s < NS; s++)
+    printf("TABLEH %s | %.3e | %.3e | %.3e | %.3e | %.3e\n", states[s].name,
+           tab[s][0], tabH[s][0], tabH[s][1], tabH[s][2], tabH[s][3]);
+  gate(tabH[5][1] < 1e-2 * tabH[2][1], "H the v2 gap is O(strain): small-strain %.2e << large-strain %.2e",
+       tabH[5][1], tabH[2][1]);
+
+  // WP-276: the gaps at the binary tests' states (tests/test_corot_consistent_tangent.py
+  // ::test_consistent_tangent_matches_fd, std formulation): the same H8 nodes (_HEX = H8X),
+  // the Tet10 nodes of _TET mapped to this file's edge order, u = (F − I) X +
+  // 0.013 sin(1.7 tag + 2.3 k + 0.4), F = R(1.2, −0.8, 0.5)·S, S = _STRAIN (elastic) or
+  // 1.6 (_STRAIN − I) + I (J2, E 200, nu 0.3, sigY 0.30, H 2.0, one step from virgin).
+  {
+    const double STRAIN[9] = {1.03, 0.015, -0.010, 0.015, 0.975, 0.012, -0.010, 0.012, 1.020};
+    // binary Rx Ry Rz with (thz, thy, thx) = (1.2, -0.8, 0.5)
+    double Rb[9];
+    { double cz = cos(1.2), sz = sin(1.2), cy = cos(-0.8), sy = sin(-0.8), cx = cos(0.5), sx = sin(0.5);
+      double Rz[9] = {cz,-sz,0, sz,cz,0, 0,0,1}, Ry[9] = {cy,0,sy, 0,1,0, -sy,0,cy};
+      double Rx[9] = {1,0,0, 0,cx,-sx, 0,sx,cx}, T[9];
+      LC::matmul3(Ry, Rz, T); LC::matmul3(Rx, T, Rb); }
+    const double TV[4][3] = {{0.00,0.00,0.00},{1.00,0.12,0.05},{0.18,1.00,0.08},{0.07,0.15,1.00}};
+    // this file's Tet10 edge order {01,12,02,03,13,23} -> the binary's node tag
+    const int E[6][2] = {{0,1},{1,2},{0,2},{0,3},{1,3},{2,3}};
+    const int edgeTag[6] = {5, 6, 7, 8, 10, 9};
+    for (int c = 0; c < 4; c++) {
+      const bool tet = (c >= 2), j2 = (c % 2 == 1);
+      Shape sh; double X[30]; int tagOf[10];
+      if (!tet) { for (int i = 0; i < 24; i++) X[i] = H8X[i]; for (int a = 0; a < 8; a++) tagOf[a] = a + 1; }
+      else {
+        for (int v = 0; v < 4; v++) { for (int d = 0; d < 3; d++) X[3*v+d] = TV[v][d]; tagOf[v] = v + 1; }
+        for (int e = 0; e < 6; e++) {
+          for (int d = 0; d < 3; d++) X[3*(4+e)+d] = 0.5 * (TV[E[e][0]][d] + TV[E[e][1]][d]);
+          tagOf[4+e] = edgeTag[e];
+        }
+      }
+      bool ok = tet ? makeTet10(sh, X) : makeH8(sh, X);
+      if (!ok) { gate(false, "H [binary state %d] shape invalid", c); continue; }
+      const int n = sh.n, nd = 3*n;
+      double S[9], F[9];
+      for (int i = 0; i < 9; i++) S[i] = j2 ? 1.6 * (STRAIN[i] - ((i % 4 == 0) ? 1.0 : 0.0)) + ((i % 4 == 0) ? 1.0 : 0.0)
+                                            : STRAIN[i];
+      LC::matmul3(Rb, S, F);
+      double u[30];
+      for (int a = 0; a < n; a++) {
+        double y[3]; LC::matvec3(F, &sh.X[3*a], y);
+        for (int k = 0; k < 3; k++)
+          u[3*a+k] = y[k] - sh.X[3*a+k] + 0.013 * std::sin(1.7 * tagOf[a] + 2.3 * k + 0.4);
+      }
+      Mat m; m.plastic = j2;
+      double f[30], fd[30], kd[900], xr[LC::MAXN][3], Xr[LC::MAXN][3], J[900];
+      if (!elemForce(sh, m, u, f, fd, kd, xr, Xr) ||
+          !(tet ? elemJacobian<30>(sh, m, u, J, 0) : elemJacobian<24>(sh, m, u, J, 0))) {
+        gate(false, "H [binary state %d] frame failed", c); continue;
+      }
+      pre::Corot old; { double x[30]; for (int i = 0; i < nd; i++) x[i] = sh.X[i] + u[i]; old.update(n, sh.X, x); }
+      double Kv2[900], L[900], Knew[900], Rv[9], xrr[LC::MAXN][3], Xrr[LC::MAXN][3], G[3][LC::MAXDOF];
+      old.globalizeStiff(kd, fd, Kv2);
+      { double x[30]; for (int i = 0; i < nd; i++) x[i] = sh.X[i] + u[i];
+        LC::corotFrame<double>(n, sh.X, x, Rv, xrr, Xrr, G); }
+      LC::corotRotationalLever(n, Rv, xrr, G, fd, L);
+      for (int i = 0; i < nd*nd; i++) Knew[i] = Kv2[i] + L[i];
+      const double sc = maxAbs(J, nd*nd);
+      const double eL = maxDiff(Kv2, J, nd*nd) / sc, eN = maxDiff(Knew, J, nd*nd) / sc;
+      printf("HBIN %s/%s | legacy gap %.3e | WP-276 v2 gap %.3e\n", tet ? "tet10" : "brick",
+             j2 ? "j2" : "elastic", eL, eN);
+      gate(eL > 1e-3 && eN < eL, "H [binary %s/%s] legacy misses by %.2e > 1e-3 (the binary break-the-gate "
+           "holds for legacy); v2 %.2e is closer", tet ? "tet10" : "brick", j2 ? "j2" : "elastic", eL, eN);
+    }
+  }
 
   // ---------------- G. the issue #1186 model ----------------
   issue1186Model();
@@ -1240,6 +1379,15 @@ int main()
     double nsC = std::chrono::duration<double, std::nano>(t2 - t1).count() / reps;
     printf("COST H8 globalizeStiff v2.0 %.0f ns, consistent Dual<24> %.0f ns (x%.1f)  [sink %g]\n",
            nsV2, nsC, nsC / nsV2, sink);
+    // WP-276: the lever the default now adds on top of v2.0
+    double Rv[9], xrr[LC::MAXN][3], Xrr[LC::MAXN][3], G[3][LC::MAXDOF], x[24], L[576];
+    for (int i = 0; i < 24; i++) x[i] = sh.X[i] + u[i];
+    LC::corotFrame<double>(8, sh.X, x, Rv, xrr, Xrr, G);
+    auto t3 = std::chrono::steady_clock::now();
+    for (int r = 0; r < reps; r++) { LC::corotRotationalLever(8, Rv, xrr, G, fd, L); sink += L[r % 576]; }
+    auto t4 = std::chrono::steady_clock::now();
+    double nsL = std::chrono::duration<double, std::nano>(t4 - t3).count() / reps;
+    printf("COST H8 WP-276 corotRotationalLever %.0f ns (+%.0f %% of v2.0)  [sink %g]\n", nsL, 100.0 * nsL / nsV2, sink);
   }
   {
     Shape sh; double TX[30]; tet10X(TX); makeTet10(sh, TX);
@@ -1259,6 +1407,14 @@ int main()
     double nsC = std::chrono::duration<double, std::nano>(t2 - t1).count() / reps;
     printf("COST Tet10 globalizeStiff v2.0 %.0f ns, consistent Dual<30> %.0f ns (x%.1f)  [sink %g]\n",
            nsV2, nsC, nsC / nsV2, sink);
+    double Rv[9], xrr[LC::MAXN][3], Xrr[LC::MAXN][3], G[3][LC::MAXDOF], x[30], L[900];
+    for (int i = 0; i < 30; i++) x[i] = sh.X[i] + u[i];
+    LC::corotFrame<double>(10, sh.X, x, Rv, xrr, Xrr, G);
+    auto t3 = std::chrono::steady_clock::now();
+    for (int r = 0; r < reps; r++) { LC::corotRotationalLever(10, Rv, xrr, G, fd, L); sink += L[r % 900]; }
+    auto t4 = std::chrono::steady_clock::now();
+    double nsL = std::chrono::duration<double, std::nano>(t4 - t3).count() / reps;
+    printf("COST Tet10 WP-276 corotRotationalLever %.0f ns (+%.0f %% of v2.0)  [sink %g]\n", nsL, 100.0 * nsL / nsV2, sink);
   }
 
   printf("[checks] %d gates, %d failed\n", g_checks, g_fail);

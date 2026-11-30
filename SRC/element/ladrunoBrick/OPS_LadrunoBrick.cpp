@@ -32,7 +32,7 @@
 //   element('LadrunoBrick', tag, n1..n8, matTag
 //           [, '-formulation', <std|bbar|uri|ssp|eas>]   # default std
 //           [, '-geom', <linear|corot|finite|hypo>]  # default linear
-//           [, '-corotTangent', <v2|consistent>]  # -geom corot only (WP-269; default v2)
+//           [, '-corotTangent', <v2|consistent|legacy>]  # -geom corot only (WP-269/WP-276; default v2)
 //           [, '-hourglass', <viscous|stiffness|physical>, coeff]  # uri only
 //           [, '-bulkViscosity', b1, b2]                # explicit bulk viscosity (alias -bv)
 //           [, '-lumped']
@@ -104,6 +104,7 @@ void *OPS_LadrunoBrick()
   Damping *theDamping = 0;
   int geomMethodID = SolidTransformation::METHOD_LINEAR;   // -geom (default linear)
   bool corotConsistent = false;   // Ladruno (WP-269): -corotTangent consistent
+  bool corotLegacy = false;       // Ladruno (WP-276): -corotTangent legacy
   bool corotTangentGiven = false; // Ladruno (WP-269): -corotTangent seen (any value)
 
   while (OPS_GetNumRemainingInputArgs() > 0) {
@@ -240,22 +241,26 @@ void *OPS_LadrunoBrick()
       }
     }
     else if (strcmp(opt, "-corotTangent") == 0) {
-      // Ladruno (WP-269): which corot tangent globalizeStiff ships. v2 (default)
-      // = R̄ k_d R̄ᵀ + G1 + G1ᵀ; consistent = the full d f/d u by Dual<24>.
+      // Ladruno (WP-269, WP-276): which corot tangent globalizeStiff ships. v2
+      // (default) = R̄ k_d R̄ᵀ + G1 + G1ᵀ + the rotational lever Γᵀ W Γ;
+      // consistent = the full d f/d u by Dual<24>; legacy = the pre-WP-276
+      // v2.0 (no lever), to reproduce earlier runs.
       if (OPS_GetNumRemainingInputArgs() < 1) {
         opserr << "WARNING -corotTangent needs a value for LadrunoBrick " << idata[0]
-               << " (use v2|consistent)\n";
+               << " (use v2|consistent|legacy)\n";
         return 0;
       }
       const char *ct = OPS_GetString();
       corotTangentGiven = true;
       if (strcmp(ct, "consistent") == 0)
-        corotConsistent = true;
+        { corotConsistent = true; corotLegacy = false; }
       else if (strcmp(ct, "v2") == 0)
-        corotConsistent = false;
+        { corotConsistent = false; corotLegacy = false; }
+      else if (strcmp(ct, "legacy") == 0)   // Ladruno (WP-276): pre-WP-276 v2.0, no lever
+        { corotConsistent = false; corotLegacy = true; }
       else {
         opserr << "WARNING unknown -corotTangent '" << ct << "' for LadrunoBrick "
-               << idata[0] << " (use v2|consistent)\n";
+               << idata[0] << " (use v2|consistent|legacy)\n";
         return 0;
       }
     }
@@ -420,6 +425,8 @@ void *OPS_LadrunoBrick()
   }
   if (corotConsistent)
     geomMethodID = SolidTransformation::METHOD_COROT_CONSISTENT;
+  else if (corotLegacy)   // Ladruno (WP-276): v2 = v2.0 + the rotational lever; legacy = without
+    geomMethodID = SolidTransformation::METHOD_COROT_LEGACY;
 
   LadrunoBrick *theEle = new LadrunoBrick(idata[0],
                           idata[1], idata[2], idata[3], idata[4],

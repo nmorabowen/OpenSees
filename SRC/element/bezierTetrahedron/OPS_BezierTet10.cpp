@@ -143,6 +143,7 @@ void *OPS_BezierTet10()
     bool cMass = false;
     int geomMethodID = SolidTransformation::METHOD_LINEAR;   // -geom (Ladruno)
     bool corotConsistent = false;   // Ladruno (WP-269): -corotTangent consistent
+    bool corotLegacy = false;       // Ladruno (WP-276): -corotTangent legacy
     bool corotTangentGiven = false; // Ladruno (WP-269): -corotTangent seen (any value)
     int fbarMode = BezierTet10::FBAR_CENTROID;               // -fbar (Ladruno)
 
@@ -203,21 +204,25 @@ void *OPS_BezierTet10()
             massCacheOn = false;   // Ladruno (ADR-77 G2 ext): A/B escape
         }
         else if (strcmp(option, "-corotTangent") == 0) {
-            // Ladruno (WP-269): v2 (default) or consistent (Dual<30>).
+            // Ladruno (WP-269, WP-276): v2 (default) = R̄ k_d R̄ᵀ + G1 + G1ᵀ + the
+            // rotational lever Γᵀ W Γ; consistent = the full d f/d u by Dual<30>;
+            // legacy = the pre-WP-276 v2.0 (no lever), to reproduce earlier runs.
             if (OPS_GetNumRemainingInputArgs() < 1) {
                 opserr << "WARNING -corotTangent needs a value for BezierTet10 " << tag
-                       << " (use v2|consistent)\n";
+                       << " (use v2|consistent|legacy)\n";
                 return 0;
             }
             const char *ct = OPS_GetString();
             corotTangentGiven = true;
             if (strcmp(ct, "consistent") == 0)
-                corotConsistent = true;
+                { corotConsistent = true; corotLegacy = false; }
             else if (strcmp(ct, "v2") == 0)
-                corotConsistent = false;
+                { corotConsistent = false; corotLegacy = false; }
+            else if (strcmp(ct, "legacy") == 0)   // Ladruno (WP-276): pre-WP-276 v2.0
+                { corotConsistent = false; corotLegacy = true; }
             else {
                 opserr << "WARNING unknown -corotTangent '" << ct << "' for BezierTet10 "
-                       << tag << " (use v2|consistent)\n";
+                       << tag << " (use v2|consistent|legacy)\n";
                 return 0;
             }
         }
@@ -320,6 +325,8 @@ void *OPS_BezierTet10()
     }
     if (corotConsistent)
         geomMethodID = SolidTransformation::METHOD_COROT_CONSISTENT;
+    else if (corotLegacy)   // Ladruno (WP-276): legacy = v2.0 without the lever
+        geomMethodID = SolidTransformation::METHOD_COROT_LEGACY;
 
     // ─── Create element ───────────────────────────────────────
     Element *theEle = new BezierTet10(tag,

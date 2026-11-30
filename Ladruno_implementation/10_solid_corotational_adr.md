@@ -265,6 +265,16 @@ completion (§8).
 > & confirmed) hardened it. The v2.0 tangent is the reduced form described in
 > §2 — the completion is §8 below.
 
+> **STATUS UPDATE (2026-11, WP-269 / WP-276).** The §8 statement below that
+> v2.0 omits only "two O(strain) terms" was incomplete: v2.0 also dropped the
+> rotational lever $\Gamma^T W \Gamma$, $W = \sum_a \mathrm{spin}(x^0_a)\,\mathrm{spin}(\mathbf R f_{d,a})$,
+> the rest of $-\Gamma^T\partial m/\partial u$, which scales with the STRESS
+> (issue #1186). WP-269 (#1193) shipped the full consistent tangent opt-in
+> (`-corotTangent consistent`, Dual<3n>). WP-276 makes the default `v2` =
+> v2.0 + $\Gamma^T W \Gamma$ (closed form); `-corotTangent legacy` keeps the
+> pre-WP-276 v2.0 bit for bit. The two O(strain) terms below are still deferred
+> in `v2`.
+
 ---
 
 ## 8. v2.1 — consistent-tangent completion (numerical-tangent entry point)
