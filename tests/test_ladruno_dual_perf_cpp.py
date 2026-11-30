@@ -72,7 +72,7 @@ def test_all_gates_pass(out):
     fails = [ln for ln in text.splitlines() if ln.startswith("FAIL")]
     assert rc == 0 and "RESULT: PASS" in text and not fails, "\n".join(fails) + "\n\n" + text
     m = re.search(r"\[checks\] (\d+) gates", text)
-    assert m and int(m.group(1)) >= 11, text
+    assert m and int(m.group(1)) >= 14, text
 
 
 def test_break_the_gate_legs_bite(out):
@@ -93,11 +93,17 @@ def test_primitive_bit_identical(out):
 def test_mortar_mask_bit_identical(out):
     _, text = out
     ln = _line(text, "ok  : M pairNormalTangent with an eqn mask")
-    m = ln and re.search(r"\((\d+) pairs, (\d+) entries, Dual<12> (\d+) / Dual<24> (\d+) masks\), (\d+) mismatches", ln)
+    m = ln and re.search(r"\((\d+) pairs, (\d+) entries, Dual<12> (\d+) / Dual<18> (\d+) / Dual<24> (\d+) masks\), (\d+) mismatches", ln)
     assert m, text
-    pairs, entries, n12, n24, bad = (int(g) for g in m.groups())
-    assert pairs >= 300 and entries > 100000 and n12 > 0 and n24 > 0 and bad == 0, ln
+    pairs, entries, n12, n18, n24, bad = (int(g) for g in m.groups())
+    assert pairs >= 300 and entries > 100000 and n12 > 0 and n18 > 0 and n24 > 0 and bad == 0, ln
     assert _line(text, "ok  : M masked") and _line(text, "ok  : M an inactive pair"), text
+    assert _line(text, "ok  : M a non-finite tangent returns -4"), text
+
+
+def test_pow_zero_power_at_zero(out):
+    _, text = out
+    assert _line(text, "ok  : P pow(x, 0) at x = 0"), text
 
 
 def test_sanisand_shortcuts_bit_identical(out):

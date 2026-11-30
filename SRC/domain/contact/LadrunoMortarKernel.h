@@ -347,9 +347,10 @@ inline bool inverseIsomap2D(int nps, const T UV[4][2], const T q[2],
         eta = (-a10*rx + a00*ry) / det;
         return true;
     }
-    T N[4], dNxi[4], dNeta[4];
     bool conv = false;
     if constexpr (ladruno_dual::is_dual<T>::value) {
+        static_assert(std::is_same<decltype(T().v), double>::value,
+                      "WP-273: the value-iterated local solve takes a first-order Dual only");
         // WP-273: iterate on the VALUES (the double instantiation: the same operations, so
         // the same ξ bit for bit), then take only the implicit-function step below in Dual.
         // The IFT step's lanes are −J⁻¹ ∂r/∂p whatever lanes ξ carried in, so iterating
@@ -359,6 +360,7 @@ inline bool inverseIsomap2D(int nps, const T UV[4][2], const T q[2],
         conv = inverseIsomap2D<double>(nps, UVv, qv, xv, ev, tolR, maxIt);
         xi = T(xv); eta = T(ev);
     } else {
+    T N[4], dNxi[4], dNeta[4];
     xi = 0.0; eta = 0.0;
     for (int it = 0; it < maxIt; it++) {
         shapeT(4, xi, eta, N, dNxi, dNeta);
@@ -441,9 +443,11 @@ inline void tangentsT(int nps, const T dNxi[4], const T dNeta[4], const T X[4][3
 template <class T>
 inline int projectT(int nps, const T X[4][3], const T xs[3], T &xi, T &eta,
                     double tolR, int maxIt, double tolP = 1e-8) {
-    T N[4], dNxi[4], dNeta[4], xbar[3], g1[3], g2[3];
+    T xbar[3], g1[3], g2[3];
     bool converged = false;
     if constexpr (ladruno_dual::is_dual<T>::value) {
+        static_assert(std::is_same<decltype(T().v), double>::value,
+                      "WP-273: the value-iterated local solve takes a first-order Dual only");
         // WP-273: the Gauss-Newton loop on the VALUES (bit-identical ξ, see inverseIsomap2D);
         // only the IFT step below runs in Dual.
         double Xv[4][3], xsv[3] = { vv(xs[0]), vv(xs[1]), vv(xs[2]) }, xv = 0.0, ev = 0.0;
@@ -453,6 +457,7 @@ inline int projectT(int nps, const T X[4][3], const T xs[3], T &xi, T &eta,
         if (rv < 0) return rv;
         converged = true;
     } else {
+    T N[4], dNxi[4], dNeta[4];
     xi = (nps == 4) ? 0.0 : (1.0/3.0);
     eta = (nps == 4) ? 0.0 : (1.0/3.0);
     for (int it = 0; it < maxIt; it++) {
@@ -963,8 +968,12 @@ inline int pairNormalTangentLanes(int nps_s, const double Xs[4][3], int nps_m, c
 // A column with eqn < 0 (a constrained dof the system never assembles) is not seeded and
 // returns 0; the others are bit-identical to the full pass. With ≤ 12 live columns (one side
 // fixed, the deck's rigid master) the pass runs on Dual<12> lanes instead of Dual<24>.
-// A pair with every p_I = c_I = 0 (no active node: R ≡ 0 at the frozen branch) returns K = 0
-// without integrating. Status 0 there, as the FE's Gram with W ≡ 0 adds nothing either.
+// A pair with every p_I = c_I = 0 (no active node: R ≡ 0 at the frozen branch), or with no live
+// column, returns K = 0 WITHOUT integrating: status 0 then no longer says the pair integrates
+// (before WP-273 a non-overlapping inactive pair returned -1). The FE's Gram with W ≡ 0 adds
+// nothing either, so what LadrunoContactFE assembles is unchanged.
+// Lane widths: Dual<12> (<= 12 live columns), Dual<18> (<= 18: tri3-tri3), else Dual<24>.
+// A non-finite entry anywhere in K returns -4 (the caller falls back), K then undefined.
 inline int pairNormalTangent(int nps_s, const double Xs[4][3], int nps_m, const double Xm[4][3],
                              const double refDir[3], const double p[4], const double c[4],
                              double epsN, double K[24][24], int order = 2, int drop = 0,
@@ -979,11 +988,29 @@ inline int pairNormalTangent(int nps_s, const double Xs[4][3], int nps_m, const 
     const int nd = 3 * (nps_s + nps_m);
     int dirs[24], nl = 0;
     for (int j = 0; j < nd; j++) if (eqn == 0 || eqn[j] >= 0) dirs[nl++] = j;
+    if (nl == 0) {                                     // every dof constrained: nothing assembles
+        for (int i = 0; i < 24; i++) for (int j = 0; j < 24; j++) K[i][j] = 0.0;
+        return 0;
+    }
+    int st;
     if (nl <= 12)
-        return detail::pairNormalTangentLanes<12>(nps_s, Xs, nps_m, Xm, refDir, p, c, epsN, K,
-                                                  order, drop, dirs, nl);
-    return detail::pairNormalTangentLanes<LIN_CHUNK>(nps_s, Xs, nps_m, Xm, refDir, p, c, epsN, K,
-                                                     order, drop, dirs, nl);
+        st = detail::pairNormalTangentLanes<12>(nps_s, Xs, nps_m, Xm, refDir, p, c, epsN, K,
+                                                order, drop, dirs, nl);
+    else if (nl <= 18)                                 // tri3-tri3, or quads with a few fixed dofs
+        st = detail::pairNormalTangentLanes<18>(nps_s, Xs, nps_m, Xm, refDir, p, c, epsN, K,
+                                                order, drop, dirs, nl);
+    else
+        st = detail::pairNormalTangentLanes<LIN_CHUNK>(nps_s, Xs, nps_m, Xm, refDir, p, c, epsN, K,
+                                                       order, drop, dirs, nl);
+    if (st != 0) return st;
+    // WP-273 (second review): the IFT steps divide by the exact Jacobians' determinants, which
+    // are not guarded (a warped master with the gap near its centre of curvature drives
+    // A = K - H singular). A non-finite tangent must not reach the system: report it, and the
+    // contact FE assembles its penalty Gram instead (its fallback for any non-zero status).
+    for (int i = 0; i < 24; i++)
+        for (int j = 0; j < 24; j++)
+            if (!std::isfinite(K[i][j])) return -4;
+    return 0;
 }
 
 } // namespace LadrunoMortarKernel

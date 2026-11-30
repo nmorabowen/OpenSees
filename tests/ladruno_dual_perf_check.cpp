@@ -406,6 +406,8 @@ static long legPrimitive(int reps, double pSpecial, long& checked)
         CMP1(LD::log(x.a), pre273::log(x.b))
         CMP1(LD::pow(x.a, ex), pre273::pow(x.b, ex))
         CMP1(LD::pow(x.a, 2), pre273::pow(x.b, 2))
+        CMP1(LD::pow(x.a, 1), pre273::pow(x.b, 1))
+        if (!(x.a.v == 0.0)) CMP1(LD::pow(x.a, 0.0), pre273::pow(x.b, 0.0))   // x == 0: the WP-273 fix
         CMP1(LD::sin(x.a), pre273::sin(x.b))
         CMP1(LD::cos(x.a), pre273::cos(x.b))
         CMP1(LD::fabs(x.a), pre273::fabs(x.b))
@@ -499,7 +501,7 @@ static void randomPair(int& ns, int& nm, double Xs[4][3], double Xm[4][3], doubl
 
 static void legMortar(int reps)
 {
-    long pairs = 0, live = 0, colsBad = 0, zeroBad = 0, nl12 = 0, nl24 = 0, inactiveBad = 0;
+    long pairs = 0, live = 0, colsBad = 0, zeroBad = 0, nl12 = 0, nl18 = 0, nl24 = 0, inactiveBad = 0;
     for (int r = 0; r < reps; r++) {
         int ns, nm; double Xs[4][3], Xm[4][3], ref[3];
         randomPair(ns, nm, Xs, Xm, ref);
@@ -522,7 +524,7 @@ static void legMortar(int reps)
                 else eqn[j] = (j == (r % nd)) ? -1 : j;
             }
             int nfree = 0; for (int j = 0; j < nd; j++) if (eqn[j] >= 0) nfree++;
-            if (nfree <= 12) nl12++; else nl24++;
+            if (nfree <= 12) nl12++; else if (nfree <= 18) nl18++; else nl24++;
             const int st = MK::pairNormalTangent(ns, Xs, nm, Xm, ref, p, c, epsN, Km, 2, 0, eqn);
             if (st != 0) { colsBad++; continue; }
             for (int i = 0; i < 24; i++)
@@ -539,10 +541,26 @@ static void legMortar(int reps)
     }
     gate(pairs >= reps / 2 && colsBad == 0,
          "M pairNormalTangent with an eqn mask: every assembled column bit-identical to the "
-         "all-direction pass (%ld pairs, %ld entries, Dual<12> %ld / Dual<24> %ld masks), %ld mismatches",
-         pairs, live, nl12, nl24, colsBad);
+         "all-direction pass (%ld pairs, %ld entries, Dual<12> %ld / Dual<18> %ld / Dual<24> %ld masks), %ld mismatches",
+         pairs, live, nl12, nl18, nl24, colsBad);
     gate(zeroBad == 0, "M masked (eqn < 0) columns are exactly 0: %ld non-zero", zeroBad);
-    gate(nl12 > 0 && nl24 > 0, "M both lane widths exercised (Dual<12> %ld, Dual<24> %ld)", nl12, nl24);
+    gate(nl12 > 0 && nl18 > 0 && nl24 > 0, "M all three lane widths exercised (Dual<12> %ld, Dual<18> %ld, Dual<24> %ld)",
+         nl12, nl18, nl24);
+    {   // a non-finite tangent is refused (-4) so the FE falls back to its Gram
+        int ns, nm; double Xs[4][3], Xm[4][3], ref[3];
+        long tried = 0, refused = 0;
+        for (int r = 0; r < 40; r++) {
+            randomPair(ns, nm, Xs, Xm, ref);
+            double p[4] = {-1, -2, -3, -1}, c[4] = {1, 1, 1, 1};
+            static double Kn[24][24];
+            if (MK::pairNormalTangent(ns, Xs, nm, Xm, ref, p, c, 1e3, Kn) != 0) continue;
+            p[0] = NAN;
+            tried++;
+            if (MK::pairNormalTangent(ns, Xs, nm, Xm, ref, p, c, 1e3, Kn) == -4) refused++;
+        }
+        gate(tried > 10 && refused == tried, "M a non-finite tangent returns -4 (the FE's Gram fallback): %ld of %ld",
+             refused, tried);
+    }
     gate(inactiveBad == 0, "M an inactive pair (p = c = 0) returns status 0 and K = 0: %ld bad", inactiveBad);
     // break-the-gate for M: the same comparison with epsN one ulp up must see differences
     long mutPairs = 0, mutCaught = 0;
@@ -562,6 +580,30 @@ static void legMortar(int reps)
     }
     gate(mutPairs > 20 && mutCaught == mutPairs,
          "M break-the-gate: epsN one ulp up is caught on %ld of %ld pairs", mutCaught, mutPairs);
+    // break-the-gate (review F3): a scatter off by one column (lane k written to dirs[k+1]) and a
+    // seed on the wrong direction must both be caught by the live-column comparison
+    long shCaught = 0, shPairs = 0;
+    for (int r = 0; r < 60; r++) {
+        int ns, nm; double Xs[4][3], Xm[4][3], ref[3];
+        randomPair(ns, nm, Xs, Xm, ref);
+        double p[4] = {-1, -2, -3, -1.5}, c[4] = {1, 1, 1, 1};
+        static double K1[24][24], K2[24][24];
+        if (MK::pairNormalTangent(ns, Xs, nm, Xm, ref, p, c, 1e3, K1) != 0) continue;
+        int eqn[24]; const int nd = 3 * (ns + nm);
+        for (int j = 0; j < nd; j++) eqn[j] = (j < 3 * ns) ? j : -1;
+        MK::pairNormalTangent(ns, Xs, nm, Xm, ref, p, c, 1e3, K2, 2, 0, eqn);
+        shPairs++;
+        bool shifted = false, wrongSeed = false;
+        for (int i = 0; i < 24; i++)
+            for (int j = 0; j + 1 < 3 * ns; j++) {
+                if (!sameBits(K2[i][j], K1[i][j + 1])) shifted = true;      // scatter to dirs[k+1]
+                if (!sameBits(K2[i][j + 1], K1[i][j])) wrongSeed = true;    // seed on dirs[k-1]
+            }
+        if (shifted && wrongSeed) shCaught++;
+    }
+    gate(shPairs > 20 && shCaught == shPairs,
+         "M break-the-gate: an off-by-one scatter and a wrong-direction seed are caught on %ld of %ld pairs",
+         shCaught, shPairs);
 }
 
 // ---------------------------------------------------------------------------
@@ -717,6 +759,26 @@ int main()
     const long nbad = legNested(3000, nchk);
     gate(nbad == 0, "P nested Dual<2, Dual<3>> equals the pre-WP-273 copy bit for bit: %ld results, "
          "%ld mismatches", nchk, nbad);
+    {   // the WP-273 pow fix: x^0 at x = 0 is the constant 1 (the pre-WP lanes were NaN)
+        LD::Dual<6> z(0.0); for (int i = 0; i < 6; i++) z.d[i] = srand1();
+        pre273::Dual<6> zo; std::memcpy((void*)&zo, (const void*)&z, sizeof(z));
+        const LD::Dual<6> q = LD::pow(z, 0.0), qm = LD::pow(-z, 0), q1 = LD::pow(z, 1.0);
+        const pre273::Dual<6> qo = pre273::pow(zo, 0.0);
+        bool ok = (q.v == 1.0 && qm.v == 1.0 && q1.v == 0.0);
+        for (int i = 0; i < 6; i++) ok = ok && q.d[i] == 0.0 && qm.d[i] == 0.0 && q1.d[i] == z.d[i];
+        bool oldNaN = true; for (int i = 0; i < 6; i++) oldNaN = oldNaN && (qo.d[i] != qo.d[i]);
+        // nested: x^1 at x = 0 evaluates the inner x^0 in its lane factor
+        typedef LD::Dual<2, LD::Dual<3> > O;
+        O y(LD::Dual<3>(0.0)); y.d[0] = LD::Dual<3>(1.0); y.d[1] = LD::Dual<3>(-2.0);
+        const O y1 = LD::pow(y, 1.0), y0 = LD::pow(y, 0.0);
+        bool nfin = true;
+        const double* py = reinterpret_cast<const double*>(&y1);
+        for (int k = 0; k < (int)(sizeof(O) / sizeof(double)); k++) nfin = nfin && std::isfinite(py[k]);
+        nfin = nfin && y1.d[0].v == 1.0 && y1.d[1].v == -2.0 && y0.v.v == 1.0 && y0.d[0].v == 0.0;
+        gate(ok && oldNaN && nfin, "P pow(x, 0) at x = 0: value 1, every lane 0 (pre-WP: NaN lanes %s); "
+             "pow(x, 1) lanes = dx; nested Dual<2, Dual<3>> x^1 at 0 finite: %s", oldNaN ? "confirmed" : "NOT seen",
+             nfin ? "yes" : "NO");
+    }
     const double fP = legPrimitiveMutant(4000);
     gate(fP > 0.3, "P break-the-gate: a regrouped division is caught on %.0f %% of draws", 100.0 * fP);
     legMortar(600);
