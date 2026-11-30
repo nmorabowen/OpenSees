@@ -427,6 +427,23 @@ static long legPrimitive(int reps, double pSpecial, long& checked)
     return bad;
 }
 
+// break-the-gate for P: a division whose lanes are regrouped as a.d/b.v - r.v*b.d/b.v
+// (the same derivative, different rounding) must be caught on most draws
+static double legPrimitiveMutant(int reps)
+{
+    long n = 0, caught = 0;
+    for (int r = 0; r < reps; r++) {
+        LD::Dual<6> a, b;
+        a.v = srand1() * 10.0; b.v = 0.5 + urand();
+        for (int i = 0; i < 6; i++) { a.d[i] = srand1(); b.d[i] = srand1(); }
+        const LD::Dual<6> q = a / b;
+        LD::Dual<6> m(q.v);
+        for (int i = 0; i < 6; i++) m.d[i] = a.d[i] / b.v - q.v * b.d[i] / b.v;
+        n++; if (!sameBits(q, m)) caught++;
+    }
+    return (double)caught / (double)n;
+}
+
 // nested Dual<2, Dual<3>> (second derivatives): the operators recurse through S
 static long legNested(int reps, long& checked)
 {
@@ -527,6 +544,24 @@ static void legMortar(int reps)
     gate(zeroBad == 0, "M masked (eqn < 0) columns are exactly 0: %ld non-zero", zeroBad);
     gate(nl12 > 0 && nl24 > 0, "M both lane widths exercised (Dual<12> %ld, Dual<24> %ld)", nl12, nl24);
     gate(inactiveBad == 0, "M an inactive pair (p = c = 0) returns status 0 and K = 0: %ld bad", inactiveBad);
+    // break-the-gate for M: the same comparison with epsN one ulp up must see differences
+    long mutPairs = 0, mutCaught = 0;
+    for (int r = 0; r < 60; r++) {
+        int ns, nm; double Xs[4][3], Xm[4][3], ref[3];
+        randomPair(ns, nm, Xs, Xm, ref);
+        double p[4] = {-1, -2, -3, -1.5}, c[4] = {1, 1, 1, 1};
+        static double K1[24][24], K2[24][24];
+        const double epsN = 1e3;
+        if (MK::pairNormalTangent(ns, Xs, nm, Xm, ref, p, c, epsN, K1) != 0) continue;
+        int eqn[24]; for (int j = 0; j < 24; j++) eqn[j] = (j < 3 * ns) ? j : -1;
+        MK::pairNormalTangent(ns, Xs, nm, Xm, ref, p, c, nextafter(epsN, 2e3), K2, 2, 0, eqn);
+        mutPairs++;
+        bool diff = false;
+        for (int i = 0; i < 24 && !diff; i++) for (int j = 0; j < 3 * ns; j++) if (!sameBits(K1[i][j], K2[i][j])) { diff = true; break; }
+        if (diff) mutCaught++;
+    }
+    gate(mutPairs > 20 && mutCaught == mutPairs,
+         "M break-the-gate: epsN one ulp up is caught on %ld of %ld pairs", mutCaught, mutPairs);
 }
 
 // ---------------------------------------------------------------------------
@@ -568,6 +603,16 @@ static void legSanisand(int reps)
         if (!sameBits(c1, c0)) bad++;
         if (!sameBits(v1, v0)) bad++;
     }
+    long mutN = 0, mutCaught = 0;                    // break-the-gate: reversed summation
+    for (int r = 0; r < 4000; r++) {
+        SK::V6<D6> a, b;
+        for (int i = 0; i < 6; i++) { a[i] = D6::variable(srand1(), i); b[i] = D6(srand1()); b[i].d[(i + 1) % 6] = srand1(); }
+        D6 rev = D6(0.0);
+        for (int i = 5; i >= 0; i--) rev += a[i] * b[i] + double(int(i > 2)) * a[i] * b[i];
+        mutN++; if (!sameBits(rev, SK::ddContr(a, b))) mutCaught++;
+    }
+    gate((double)mutCaught > 0.3 * mutN, "S break-the-gate: ddContr summed in reverse is caught on %ld of %ld",
+         mutCaught, mutN);
     gate(bad == 0 && nonfinite > 0,
          "S ddContr / ddCov in Dual<6>: the short forms equal the verbatim loops bit for bit "
          "(%ld contractions, %ld with a non-finite result through the fallback), %ld mismatches",
@@ -672,6 +717,8 @@ int main()
     const long nbad = legNested(3000, nchk);
     gate(nbad == 0, "P nested Dual<2, Dual<3>> equals the pre-WP-273 copy bit for bit: %ld results, "
          "%ld mismatches", nchk, nbad);
+    const double fP = legPrimitiveMutant(4000);
+    gate(fP > 0.3, "P break-the-gate: a regrouped division is caught on %.0f %% of draws", 100.0 * fP);
     legMortar(600);
     legSanisand(20000);
     legCost();
