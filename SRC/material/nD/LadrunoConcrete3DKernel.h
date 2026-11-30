@@ -255,9 +255,7 @@ static const double NESTED_LOWER_DQH2 = 1.0;
 // The |c3| <= 1 clamp is a round-off guard for acos, not a kink: c3 is smooth and reaches +-1 at the meridians with a
 // ZERO gradient. So a clamped Dual keeps its derivative (only the value is clamped); clamping the whole Dual would drop
 // a real derivative wherever round-off pushes c3 past +-1 next to a meridian (measured up to 5e-6 of the gradient).
-inline void clampValueKeepDerivative(double& x, double v) { x = v; }
-template <int N, class S>
-inline void clampValueKeepDerivative(ladruno_dual::Dual<N, S>& x, double v) { clampValueKeepDerivative(x.v, v); }
+// The value-only clamp is ladruno_dual::set_value (WP-277 moved this file's clampValueKeepDerivative there, unchanged).
 template <class T>
 inline void invariantsT(const T sig[6], T& xi, T& rho, T& c3, double& theta)
 {
@@ -277,7 +275,7 @@ inline void invariantsT(const T sig[6], T& xi, T& rho, T& c3, double& theta)
         c3 = T(1.0);
     } else {
         c3 = (3.0 * SQRT3 / 2.0) * J3 / pow(J2, 1.5);
-        if (c3 > 1.0) clampValueKeepDerivative(c3, 1.0); else if (c3 < -1.0) clampValueKeepDerivative(c3, -1.0);
+        if (c3 > 1.0) ladruno_dual::set_value(c3, 1.0); else if (c3 < -1.0) ladruno_dual::set_value(c3, -1.0);
         theta = std::acos(ladruno_dual::value(c3)) / 3.0;
     }
 }
