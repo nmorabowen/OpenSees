@@ -167,7 +167,7 @@ LadrunoUP::LadrunoUP(int tag, int ndm, const ID &nodeTags,
    k0Valid_(false), k0Dirty_(true), stabAlpha_(0.0), stabDirty_(true),
    geomValid_(false), elemH_(0.0), charLen_(0.0),
    paramMask_(0),                                      // WP-271 DDM
-   incPRowLatched_(false), incDtLatched_(0.0)
+   incPRowLatched_(false), incDtLatched_(0.0), incTimeLatched_(0.0)
 {
   for (int n = 0; n < UP_MAX_NODES; n++)
     theNodes_[n] = 0;
@@ -258,7 +258,7 @@ LadrunoUP::LadrunoUP()
    k0Valid_(false), k0Dirty_(true), stabAlpha_(0.0), stabDirty_(true),
    geomValid_(false), elemH_(0.0), charLen_(0.0),
    paramMask_(0),                                      // WP-271 DDM
-   incPRowLatched_(false), incDtLatched_(0.0)
+   incPRowLatched_(false), incDtLatched_(0.0), incTimeLatched_(0.0)
 {
   for (int n = 0; n < UP_MAX_NODES; n++)
     theNodes_[n] = 0;
@@ -818,6 +818,16 @@ double LadrunoUP::stabAlphaValue(void)
 
 int LadrunoUP::commitState(void)
 {
+  // WP-275: the incremental-p-row latch belongs to the step being committed.
+  // Clear it FIRST: Domain::commit sets dT = 0 only after the elements commit,
+  // so a getTangentStiff inside this commit (Element::commitState's Kc
+  // snapshot, just below) or a later step whose clock coincides with the
+  // latched time (loadConst -time 0, then a static step to the same
+  // pseudo-time) must not see the guard. Every pre-commit consumer (Newton,
+  // the DDM pass) is done by now.
+  incPRowLatched_ = false;
+  incDtLatched_ = 0.0;
+
   int retVal = 0;
   if ((retVal = this->Element::commitState()) != 0)
     opserr << "LadrunoUP::commitState() - failed in base class\n";
@@ -855,6 +865,8 @@ int LadrunoUP::revertToLastCommit(void)
   // Rcur_/QrotBlk_ refresh at the next update(), as everywhere else.
   if (corotActive_)
     uDcur_ = uDn_;
+  incPRowLatched_ = false;            // WP-275: the abandoned step's latch
+  incDtLatched_ = 0.0;
   if (hypoActive_)                    // hypo (ADR 79 P2): rewind the trial feed
     hypoFeed_ = hypoFeedCommit_;
   return retVal;
@@ -870,6 +882,9 @@ int LadrunoUP::revertToStart(void)
   k0Dirty_ = true;
   kInitSolidValid_ = false;
   kcSolidValid_ = false;
+  incPRowLatched_ = false;            // WP-275: no transient context at the start
+  incDtLatched_ = 0.0;
+  incTimeLatched_ = 0.0;
   if (corotActive_) {                 // rewind the corot committed state too
     uDn_.Zero();
     uDcur_.Zero();
@@ -1330,7 +1345,56 @@ const Matrix &LadrunoUP::getTangentStiff(void)
     for (int cc = 0; cc < nP_; cc++)
       K_(pOff_[carrierNodes_[bb]], pOff_[carrierNodes_[cc]]) = Huse[bb * nP_ + cc];
 
+  // WP-275 transient guard (#1180): the incremental p-row's rate block, scaled
+  // by c1 here instead of by c2 in getDamp (whose p-rows are zero meanwhile)
+  double dtInc = 0.0;
+  if (this->incPRowActive(dtInc))
+    this->addIncPRowBlock(K_, dtInc);
+
   return K_;
+}
+
+// ---- WP-275: the transient guard ------------------------------------------
+
+bool LadrunoUP::incPRowActive(double &dt)
+{
+  dt = 0.0;
+  if (!(corotActive_ || hypoActive_) || !incPRowLatched_)
+    return false;
+  Domain *dom = this->getDomain();
+  if (dom == 0)
+    return false;
+  dt = dom->getDT();
+  // the latch must come from THIS step's residual: a tangent formed before
+  // the step's first unbalance (the Linear algorithm forms K first) sees the
+  // previous step's latch; it then takes the unguarded operator (getDamp's
+  // p-rows restored: the pre-WP-275 tangent, so a Linear transient step is
+  // unchanged and a Linear static step after a transient one is plain)
+  if (dt > 0.0 && dom->getCurrentTime() == incTimeLatched_)
+    return true;
+  dt = 0.0;
+  return false;
+}
+
+// (1/dt)·[Q_effᵀ , S + αH̃] onto the p-rows of K — the exact derivative of the
+// incremental rate terms [Qᵀ·Δu_d + (S + αH̃)·Δp]/Δt in the shipped coupling
+// (corot: the p-row partner of the tangent's u-p block, R̄Q or the exact G(Q);
+// hypo: Q_cur, the dominant term of ∂(α tr Δε dv)/∂u, WP-266). The SAME
+// blocks getDamp places when the guard is off, so only their scale changes.
+void LadrunoUP::addIncPRowBlock(Matrix &K, double dt)
+{
+  const double *Quse = QrotBlk_.data();      // corot | hypo only
+  const double *Suse = hypoActive_ ? ScurBlk_.data() : Sblk_.data();
+  const double al = this->stabAlphaValue();
+  for (int bb = 0; bb < nP_; bb++) {
+    const int pr = pOff_[carrierNodes_[bb]];
+    for (int a = 0; a < nNodes_; a++)
+      for (int i = 0; i < ndm_; i++)
+        K(pr, uOff_[a] + i) += Quse[(a * ndm_ + i) * nP_ + bb] / dt;
+    for (int cc = 0; cc < nP_; cc++)
+      K(pr, pOff_[carrierNodes_[cc]]) +=
+          (Suse[bb * nP_ + cc] + al * HtUnit_[bb * nP_ + cc]) / dt;
+  }
 }
 
 // [ K₀ , −Q ; 0 , H ] with NONZERO p-rows — a family-idiom copy of upstream's
@@ -1346,6 +1410,20 @@ const Matrix &LadrunoUP::getInitialStiff(void)
     K_.Zero();
     return K_;
   }
+  // WP-275 transient guard: INITIAL_TANGENT / HALL schemes pair this with
+  // getDamp, whose p-rows are zero under the guard, so the rate block rides
+  // here too (on a copy: K0_ stays the cached reference operator)
+  double dtInc = 0.0;
+  if (this->incPRowActive(dtInc)) {
+    K_ = this->getInitialStiffCached();
+    this->addIncPRowBlock(K_, dtInc);
+    return K_;
+  }
+  return this->getInitialStiffCached();
+}
+
+const Matrix &LadrunoUP::getInitialStiffCached(void)
+{
   if (k0Valid_ && !k0Dirty_)
     return K0_;
 
@@ -1400,6 +1478,13 @@ const Matrix &LadrunoUP::getDamp(void)
       for (int c = 0; c < nNodes_; c++)
         for (int j = 0; j < ndm_; j++)
           damp_(uOff_[a] + i, uOff_[c] + j) = CRayScratch_(a * ndm_ + i, c * ndm_ + j);
+
+  // WP-275 transient guard (#1180): the p-row rate block lives in
+  // getTangentStiff (scaled by c1, the exact derivative of the incremental
+  // p-row) while the guard is on — the p-rows here stay zero.
+  double dtInc = 0.0;
+  if (this->incPRowActive(dtInc))
+    return damp_;
 
   // Qᵀ — p-rows, u-cols (the transpose of the tangent's −Q partner: the two
   // Q blocks living in DIFFERENT matrices is what makes the effective
@@ -1604,9 +1689,26 @@ const Vector &LadrunoUP::getResistingForce(void)
 // [C_Ray·u̇ ; Qᵀ·u̇ + (S+H̃)·ṗ] — the p-slot "velocity" IS ṗ.
 const Vector &LadrunoUP::getResistingForceIncInertia(void)
 {
-  this->getResistingForce();          // fills resid_
+  this->getResistingForce();          // fills resid_ (and clears the latch)
   if (!geomValid_)
     return resid_;
+
+  // corot | hypo with a transient step (Δt > 0): the p-row takes the
+  // incremental form below. Latch it BEFORE getDamp, so the WP-275 transient
+  // guard zeroes getDamp's p-rows: the damp product then carries C_Ray·u̇ only
+  // and the incremental terms are the whole p-row rate residual (the guard
+  // moves their derivative into getTangentStiff).
+  double dtInc = 0.0;
+  if (corotActive_ || hypoActive_) {
+    Domain *dom = this->getDomain();
+    double dt = (dom != 0) ? dom->getDT() : 0.0;
+    if (dt > 0.0) {
+      incPRowLatched_ = true;      // WP-271: the DDM pass differentiates this form
+      incDtLatched_ = dt;
+      incTimeLatched_ = dom->getCurrentTime();   // WP-275: which step latched
+      dtInc = dt;
+    }
+  }
 
   double buf[UP_MAX_DOF];
 
@@ -1650,35 +1752,29 @@ const Vector &LadrunoUP::getResistingForceIncInertia(void)
   // difference on the WHOLE p-row): under corot every p-row rate term goes
   // incremental — Qᵀ·Δu_d/Δt + (S + αH̃)·Δp/Δt — the standard
   // finite-deformation continuity discretization. Committed p comes from the
-  // nodes (no extra state). getDamp keeps [(R̄Q)ᵀ, S+H̃] as the Newton
-  // sensitivity surrogate (the integrator scales it by c2 = γ/(βΔt) vs the
-  // true 1/Δt — a uniform γ/β factor on the p-row rate block, absorbed as an
-  // inexact-tangent term under the corot v2.0 policy). Δt ≤ 0 (no transient
-  // step context, e.g. post-commit reporting) falls back to the velocity
-  // form, where Δu_d = Δp = 0 anyway.
-  if (corotActive_) {
-    Domain *dom = this->getDomain();
-    double dt = (dom != 0) ? dom->getDT() : 0.0;
-    if (dt > 0.0) {
-      incPRowLatched_ = true;      // WP-271: the DDM pass differentiates this form
-      incDtLatched_ = dt;
-      double al = this->stabAlphaValue();
-      for (int bb = 0; bb < nP_; bb++) {
-        double sOld = 0.0, sNew = 0.0;
-        for (int a = 0; a < nNodes_; a++)
-          for (int i = 0; i < 3; i++) {
-            int row = a * 3 + i;
-            sOld += QrotBlk_[row * nP_ + bb] * buf[uOff_[a] + i];
-            sNew += Qblk_[row * nP_ + bb] * (uDcur_(row) - uDn_(row));
-          }
-        for (int cc = 0; cc < nP_; cc++) {
-          double spc = Sblk_[bb * nP_ + cc] + al * HtUnit_[bb * nP_ + cc];
-          Node *nc = theNodes_[carrierNodes_[cc]];
-          sOld += spc * buf[pOff_[carrierNodes_[cc]]];          // Newmark ṗ
-          sNew += spc * (nc->getTrialDisp()(ndm_) - nc->getDisp()(ndm_));
+  // nodes (no extra state). Its Newton derivative (1/Δt)·[(R̄Q)ᵀ or G(Q)ᵀ,
+  // S + αH̃] is placed in getTangentStiff by the WP-275 transient guard, so
+  // the integrator scales it by c1 (exact), not by getDamp's c2 = γ/(βΔt)
+  // (issue #1180: a γ/β factor on the p-row rate block, Newton linear at
+  // 1 − β/γ). getDamp's p-rows are zero meanwhile, so the damp product above
+  // added nothing to the p-rows and the increments below ARE the p-row rate
+  // terms. Δt ≤ 0 (no transient step context, e.g. post-commit reporting)
+  // falls back to the velocity form, where Δu_d = Δp = 0 anyway.
+  if (corotActive_ && dtInc > 0.0) {
+    const double al = this->stabAlphaValue();
+    for (int bb = 0; bb < nP_; bb++) {
+      double sNew = 0.0;
+      for (int a = 0; a < nNodes_; a++)
+        for (int i = 0; i < 3; i++) {
+          int row = a * 3 + i;
+          sNew += Qblk_[row * nP_ + bb] * (uDcur_(row) - uDn_(row));
         }
-        resid_(pOff_[carrierNodes_[bb]]) += sNew / dt - sOld;
+      for (int cc = 0; cc < nP_; cc++) {
+        double spc = Sblk_[bb * nP_ + cc] + al * HtUnit_[bb * nP_ + cc];
+        Node *nc = theNodes_[carrierNodes_[cc]];
+        sNew += spc * (nc->getTrialDisp()(ndm_) - nc->getDisp()(ndm_));
       }
+      resid_(pOff_[carrierNodes_[bb]]) += sNew / dtInc;
     }
   }
 
@@ -1688,32 +1784,21 @@ const Vector &LadrunoUP::getResistingForceIncInertia(void)
   // the midpoint limit (the Δln J continuity) and is EXACTLY zero on a rigid
   // increment, so the chord defect cannot arise by construction. S (evolved
   // with n(J)) and αH̃ go incremental with it — mixing schemes on the p-row is
-  // the measured ADR-78 pump.
-  if (hypoActive_) {
-    Domain *dom = this->getDomain();
-    double dt = (dom != 0) ? dom->getDT() : 0.0;
-    if (dt > 0.0) {
-      incPRowLatched_ = true;      // WP-271: the DDM pass differentiates this form
-      incDtLatched_ = dt;
-      double al = this->stabAlphaValue();
-      for (int bb = 0; bb < nP_; bb++) {
-        double sOld = 0.0, sNew = 0.0;
-        for (int a = 0; a < nNodes_; a++)
-          for (int i = 0; i < 3; i++) {
-            int row = a * 3 + i;
-            sOld += QrotBlk_[row * nP_ + bb] * buf[uOff_[a] + i];  // Q_curᵀ·u̇
-          }
-        for (int gp = 0; gp < nGP_; gp++)                          // α·Δln J
-          sNew += NpAll_[gp * nP_ + bb] * biotAlpha_
-                * hypoTrDeps_[gp] * hypoDvCur_[gp];
-        for (int cc = 0; cc < nP_; cc++) {
-          double spc = ScurBlk_[bb * nP_ + cc] + al * HtUnit_[bb * nP_ + cc];
-          Node *nc = theNodes_[carrierNodes_[cc]];
-          sOld += spc * buf[pOff_[carrierNodes_[cc]]];             // Newmark ṗ
-          sNew += spc * (nc->getTrialDisp()(ndm_) - nc->getDisp()(ndm_));
-        }
-        resid_(pOff_[carrierNodes_[bb]]) += sNew / dt - sOld;
+  // the measured ADR-78 pump. The WP-275 transient guard applies as for corot
+  // (getDamp's p-rows zero, the rate block in getTangentStiff with Q_cur).
+  if (hypoActive_ && dtInc > 0.0) {
+    const double al = this->stabAlphaValue();
+    for (int bb = 0; bb < nP_; bb++) {
+      double sNew = 0.0;
+      for (int gp = 0; gp < nGP_; gp++)                          // α·Δln J
+        sNew += NpAll_[gp * nP_ + bb] * biotAlpha_
+              * hypoTrDeps_[gp] * hypoDvCur_[gp];
+      for (int cc = 0; cc < nP_; cc++) {
+        double spc = ScurBlk_[bb * nP_ + cc] + al * HtUnit_[bb * nP_ + cc];
+        Node *nc = theNodes_[carrierNodes_[cc]];
+        sNew += spc * (nc->getTrialDisp()(ndm_) - nc->getDisp()(ndm_));
       }
+      resid_(pOff_[carrierNodes_[bb]]) += sNew / dtInc;
     }
   }
 
@@ -2109,10 +2194,12 @@ void LadrunoUP::ddmLaneNotice(void)
   opserr << "WARNING LadrunoUP (tag " << this->getTag() << " and every other "
             "such element; printed once): DDM sensitivity is APPROXIMATE (";
   if (corotActive_ || hypoActive_)
-    opserr << (corotActive_ ? "-geom corot" : "-geom hypo")
-           << ": dominant-term tangent; incremental p-row vs the integrator's "
-              "velocity-form sensitivity RHS, issue #1180; no material history "
-              "sensitivity";
+    opserr << (corotActive_
+               ? "-geom corot: the incremental p-row's committed-frame history "
+                 "is taken in the trial frame (O(rotation per step)); no "
+                 "material history sensitivity"
+               : "-geom hypo: dominant-term tangent (WP-266); no material "
+                 "history sensitivity");
   if (dynSeepage_)
     opserr << ((corotActive_ || hypoActive_) ? "; " : "")
            << "-dynSeepage on: the seepage inertia term is in the residual but "
@@ -2364,6 +2451,7 @@ const Vector &LadrunoUP::getResistingForceSensitivity(int gradIndex)
       }
       sensF_(pOff_[carrierNodes_[bb]]) += s;
     }
+    this->addIncPRowHistorySens(gradIndex);   // WP-275
     return sensF_;
   }
 
@@ -2412,6 +2500,7 @@ const Vector &LadrunoUP::getResistingForceSensitivity(int gradIndex)
           sq += dal * HtUnit_[bb * nP_ + cc] * dp[cc];
         sensF_(pOff_[carrierNodes_[bb]]) += sq / incDtLatched_;
       }
+    this->addIncPRowHistorySens(gradIndex);   // WP-275
     return sensF_;
   }
 
@@ -2440,7 +2529,42 @@ const Vector &LadrunoUP::getResistingForceSensitivity(int gradIndex)
     }
     sensF_(pOff_[carrierNodes_[bb]]) += s;
   }
+  this->addIncPRowHistorySens(gradIndex);   // WP-275
   return sensF_;
+}
+
+// WP-275: the latched incremental p-row R_p ∋ [Q_effᵀ·(u − u_n) + (S + αH̃)·
+// (p − p_n)]/Δt depends on the COMMITTED state; its share of the conditional
+// θ-derivative is −(1/Δt)·[Q_effᵀ·dU_n/dθ + (S + αH̃)·dp_n/dθ]. The nodes
+// still hold the PREVIOUS step's sensitivities here (the integrator saves the
+// new ones after this RHS). Before WP-275 the integrators supplied a velocity-
+// form surrogate −C_p·(a6 dU_n + a7 dV_n + a8 dA_n) through getDamp's p-rows
+// (γ/β-scaled, plus a spurious a8 term); under the transient guard those
+// rows are zero, so the element owns the term. α-methods: their own
+// −(1−α)·K·dU_n history (through addK_Force, K now carrying the rate block)
+// combines with this to the exact −α/Δt (#1196 still applies to
+// TransformationFE).
+void LadrunoUP::addIncPRowHistorySens(int gradIndex)
+{
+  double dtG = 0.0;                   // the SAME predicate as getDamp: the element
+  if (!this->incPRowActive(dtG))      // owns the history exactly when C's p-rows are 0
+    return;
+  double du[UP_MAX_NODES * 3], dpn[UP_MAX_NODES];
+  for (int a = 0; a < nNodes_; a++)
+    for (int i = 0; i < 3; i++)
+      du[a * 3 + i] = theNodes_[a]->getDispSensitivity(i + 1, gradIndex);
+  for (int cc = 0; cc < nP_; cc++)
+    dpn[cc] = theNodes_[carrierNodes_[cc]]->getDispSensitivity(ndm_ + 1, gradIndex);
+  const double *Suse = hypoActive_ ? ScurBlk_.data() : Sblk_.data();
+  const double al = this->stabAlphaValue();
+  for (int bb = 0; bb < nP_; bb++) {
+    double s = 0.0;
+    for (int row = 0; row < nU_; row++)
+      s += QrotBlk_[row * nP_ + bb] * du[row];
+    for (int cc = 0; cc < nP_; cc++)
+      s += (Suse[bb * nP_ + cc] + al * HtUnit_[bb * nP_ + cc]) * dpn[cc];
+    sensF_(pOff_[carrierNodes_[bb]]) -= s / incDtLatched_;
+  }
 }
 
 // ∂(getDamp)/∂θ = [∂C_Ray/∂θ , 0 ; ∂Qᵀ/∂θ , ∂S/∂θ + ∂α_stab/∂θ H̃].
@@ -2483,18 +2607,33 @@ const Matrix &LadrunoUP::getDampSensitivity(int gradIndex)
             sensC_(uOff_[a] + i, uOff_[c] + j) = CRayScratch_(a * ndm_ + i, c * ndm_ + j);
   }
 
-  if (incPRowLatched_ && incDtLatched_ > 0.0)
+  // the latched incremental p-row (corot | hypo, Δt > 0): getDamp's p-rows are
+  // zero (the WP-275 guard, same predicate); their θ-derivative rides
+  // getTangentStiffSensitivity
+  double dtG = 0.0;
+  if (this->incPRowActive(dtG))
     return sensC_;
 
+  this->addPRowRateSens(sensC_, gradIndex, 1.0);
+  return sensC_;
+}
+
+// scale·[∂Q_effᵀ/∂θ , ∂S/∂θ + ∂α_stab/∂θ H̃] added onto M's p-rows (M's p-u
+// entries are zero on entry in every caller, so += is value-equal to the former
+// =, up to the sign of a −0.0). Under corot it rotates ∂Q by R̄ (getDamp's v2
+// partner); under -corotTangent consistent the partner is G(Q) (WP-271 legacy;
+// the integrators never call the K sensitivities, only getDampSensitivity)
+void LadrunoUP::addPRowRateSens(Matrix &M, int gradIndex, double scale)
+{
   bool carried = true;
   const double dal = this->stabAlphaSens(gradIndex, carried);
   if (dal != 0.0)
     for (int bb = 0; bb < nP_; bb++)
       for (int cc = 0; cc < nP_; cc++)
-        sensC_(pOff_[carrierNodes_[bb]], pOff_[carrierNodes_[cc]]) +=
-            dal * HtUnit_[bb * nP_ + cc];
+        M(pOff_[carrierNodes_[bb]], pOff_[carrierNodes_[cc]]) +=
+            dal * HtUnit_[bb * nP_ + cc] * scale;
   if (paramMask_ == 0)
-    return sensC_;
+    return;
 
   double dQ[UP_MAX_NODES * 3 * UP_MAX_NODES], dH[UP_MAX_NODES * UP_MAX_NODES],
          dS[UP_MAX_NODES * UP_MAX_NODES];
@@ -2520,12 +2659,11 @@ const Matrix &LadrunoUP::getDampSensitivity(int gradIndex)
     for (int i = 0; i < ndm_; i++) {
       int row = a * ndm_ + i;
       for (int bb = 0; bb < nP_; bb++)
-        sensC_(pOff_[carrierNodes_[bb]], uOff_[a] + i) = dQ[row * nP_ + bb];
+        M(pOff_[carrierNodes_[bb]], uOff_[a] + i) += dQ[row * nP_ + bb] * scale;
     }
   for (int bb = 0; bb < nP_; bb++)
     for (int cc = 0; cc < nP_; cc++)
-      sensC_(pOff_[carrierNodes_[bb]], pOff_[carrierNodes_[cc]]) += dS[bb * nP_ + cc];
-  return sensC_;
+      M(pOff_[carrierNodes_[bb]], pOff_[carrierNodes_[cc]]) += dS[bb * nP_ + cc] * scale;
 }
 
 const Matrix &LadrunoUP::getMassSensitivity(int gradIndex)
@@ -2558,8 +2696,16 @@ const Matrix &LadrunoUP::getTangentStiffSensitivity(int gradIndex)
             for (int j = 0; j < ndm_; j++)
               sensK_(uOff_[a] + i, uOff_[c] + j) = KsolScratch_(a * ndm_ + i, c * ndm_ + j);
   }
-  if (!(paramMask_ != 0))
+  // WP-275 transient guard: getTangentStiff carries (1/Δt)·[Q_effᵀ, S + αH̃]
+  // on the p-rows, so its θ-derivative does too (the p-row part getDamp-
+  // Sensitivity drops under the latch)
+  double dtInc = 0.0;
+  const bool guard = this->incPRowActive(dtInc);
+  if (!(paramMask_ != 0)) {
+    if (guard)
+      this->addPRowRateSens(sensK_, gradIndex, 1.0 / dtInc);
     return sensK_;
+  }
 
   double dQ[UP_MAX_NODES * 3 * UP_MAX_NODES], dH[UP_MAX_NODES * UP_MAX_NODES],
          dS[UP_MAX_NODES * UP_MAX_NODES];
@@ -2590,6 +2736,8 @@ const Matrix &LadrunoUP::getTangentStiffSensitivity(int gradIndex)
   for (int bb = 0; bb < nP_; bb++)
     for (int cc = 0; cc < nP_; cc++)
       sensK_(pOff_[carrierNodes_[bb]], pOff_[carrierNodes_[cc]]) = dH[bb * nP_ + cc];
+  if (guard)
+    this->addPRowRateSens(sensK_, gradIndex, 1.0 / dtInc);
   return sensK_;
 }
 
@@ -2606,8 +2754,13 @@ const Matrix &LadrunoUP::getInitialStiffSensitivity(int gradIndex)
         for (int c = 0; c < nNodes_; c++)
           for (int j = 0; j < ndm_; j++)
             sensK_(uOff_[a] + i, uOff_[c] + j) = KsolScratch_(a * ndm_ + i, c * ndm_ + j);
-  if (!(paramMask_ != 0))
+  double dtInc = 0.0;                 // WP-275: getInitialStiff carries the
+  const bool guard = this->incPRowActive(dtInc);   // guard's rate block too
+  if (!(paramMask_ != 0)) {
+    if (guard)
+      this->addPRowRateSens(sensK_, gradIndex, 1.0 / dtInc);
     return sensK_;
+  }
   double dQ[UP_MAX_NODES * 3 * UP_MAX_NODES], dH[UP_MAX_NODES * UP_MAX_NODES],
          dS[UP_MAX_NODES * UP_MAX_NODES];
   this->sensLinearBlocks(dQ, dH, dS);
@@ -2620,6 +2773,8 @@ const Matrix &LadrunoUP::getInitialStiffSensitivity(int gradIndex)
   for (int bb = 0; bb < nP_; bb++)
     for (int cc = 0; cc < nP_; cc++)
       sensK_(pOff_[carrierNodes_[bb]], pOff_[carrierNodes_[cc]]) = dH[bb * nP_ + cc];
+  if (guard)
+    this->addPRowRateSens(sensK_, gradIndex, 1.0 / dtInc);
   return sensK_;
 }
 

@@ -7,10 +7,12 @@ engine and pins two facts the WP-266 oracle predicts:
 
   * the deck converges every step with the shipped tangent, under both the
     hypo battery's Newmark(0.6, 0.3025) and Newmark(0.6, 0.6);
-  * Newmark(0.6, 0.6) needs FEWER Newton iterations: it scales the p-row rate
-    block by c2 = gamma/(beta dt) = 1/dt, which is exactly what the incremental
-    p-row residual differentiates to, while Newmark(0.6, 0.3025) scales it by
-    1.98/dt (quirk WP-266-newmark-c2-vs-incremental-p-row).
+  * since WP-275 (issue #1180) the two integrators need about the SAME number
+    of Newton iterations. Before it, Newmark(0.6, 0.3025) scaled the incremental
+    p-row's rate block by c2 = gamma/(beta dt) = 1.98/dt against the residual's
+    1/dt and needed ~2.8x the iterations of Newmark(0.6, 0.6) (1045 vs 368 over
+    40 steps; quirk WP-266-newmark-c2-vs-incremental-p-row). The WP-275
+    transient guard puts that block in getTangentStiff, scaled by c1 = 1.
 
 Run:  py -3.12 -S Ladruno_scripts/ci_run_pytest.py -- tests/test_ladruno_up_hypo_newton_deck.py
 """
@@ -40,7 +42,7 @@ def _deck():
     return mod
 
 
-def test_consolidation_deck_converges_and_matched_c2_needs_fewer_iterations():
+def test_consolidation_deck_converges_and_c2_no_longer_matters():
     deck = _deck()
     args = dict(nz=8, lz=4.0, nsteps=6, dt=0.2, qfrac=0.2, tol=1.0e-8, maxit=100)
     its_b, traj_b, _, failed_b, _ = deck.run(ops, 0.6, 0.3025, [], **args)
@@ -50,6 +52,9 @@ def test_consolidation_deck_converges_and_matched_c2_needs_fewer_iterations():
     settle_b, settle_m = traj_b[-2], traj_m[-2]
     assert settle_b < -0.05 and settle_m < -0.05, (settle_b, settle_m)   # a real large-strain push
     assert abs(settle_b - settle_m) <= 1e-2 * abs(settle_m), (settle_b, settle_m)
-    assert sum(its_m) < sum(its_b), (
-        f"Newmark(0.6,0.6) should need fewer iterations than Newmark(0.6,0.3025): "
-        f"{its_m} vs {its_b}")
+    # WP-275: the battery integrator is no longer penalised (pre-WP: 26-27
+    # iterations per step vs 10-14 matched on this deck). A regression to the
+    # c2-scaled rate block brings back the ~2x gap.
+    assert sum(its_b) <= 1.2 * sum(its_m) + len(its_m), (
+        f"Newmark(0.6,0.3025) should need about as many iterations as Newmark(0.6,0.6) "
+        f"since WP-275 (#1180): {its_b} vs {its_m}")
