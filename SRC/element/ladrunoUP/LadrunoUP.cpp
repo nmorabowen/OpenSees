@@ -818,6 +818,16 @@ double LadrunoUP::stabAlphaValue(void)
 
 int LadrunoUP::commitState(void)
 {
+  // WP-275: the incremental-p-row latch belongs to the step being committed.
+  // Clear it FIRST: Domain::commit sets dT = 0 only after the elements commit,
+  // so a getTangentStiff inside this commit (Element::commitState's Kc
+  // snapshot, just below) or a later step whose clock coincides with the
+  // latched time (loadConst -time 0, then a static step to the same
+  // pseudo-time) must not see the guard. Every pre-commit consumer (Newton,
+  // the DDM pass) is done by now.
+  incPRowLatched_ = false;
+  incDtLatched_ = 0.0;
+
   int retVal = 0;
   if ((retVal = this->Element::commitState()) != 0)
     opserr << "LadrunoUP::commitState() - failed in base class\n";
@@ -855,6 +865,8 @@ int LadrunoUP::revertToLastCommit(void)
   // Rcur_/QrotBlk_ refresh at the next update(), as everywhere else.
   if (corotActive_)
     uDcur_ = uDn_;
+  incPRowLatched_ = false;            // WP-275: the abandoned step's latch
+  incDtLatched_ = 0.0;
   if (hypoActive_)                    // hypo (ADR 79 P2): rewind the trial feed
     hypoFeed_ = hypoFeedCommit_;
   return retVal;
@@ -2534,7 +2546,8 @@ const Vector &LadrunoUP::getResistingForceSensitivity(int gradIndex)
 // TransformationFE).
 void LadrunoUP::addIncPRowHistorySens(int gradIndex)
 {
-  if (!(corotActive_ || hypoActive_) || !(incPRowLatched_ && incDtLatched_ > 0.0))
+  double dtG = 0.0;                   // the SAME predicate as getDamp: the element
+  if (!this->incPRowActive(dtG))      // owns the history exactly when C's p-rows are 0
     return;
   double du[UP_MAX_NODES * 3], dpn[UP_MAX_NODES];
   for (int a = 0; a < nNodes_; a++)
@@ -2595,8 +2608,10 @@ const Matrix &LadrunoUP::getDampSensitivity(int gradIndex)
   }
 
   // the latched incremental p-row (corot | hypo, Δt > 0): getDamp's p-rows are
-  // zero (the WP-275 guard); their θ-derivative rides getTangentStiffSensitivity
-  if (incPRowLatched_ && incDtLatched_ > 0.0)
+  // zero (the WP-275 guard, same predicate); their θ-derivative rides
+  // getTangentStiffSensitivity
+  double dtG = 0.0;
+  if (this->incPRowActive(dtG))
     return sensC_;
 
   this->addPRowRateSens(sensC_, gradIndex, 1.0);
@@ -2604,7 +2619,10 @@ const Matrix &LadrunoUP::getDampSensitivity(int gradIndex)
 }
 
 // scale·[∂Q_effᵀ/∂θ , ∂S/∂θ + ∂α_stab/∂θ H̃] added onto M's p-rows (M's p-u
-// entries are zero on entry in both callers, so += equals the former =)
+// entries are zero on entry in every caller, so += is value-equal to the former
+// =, up to the sign of a −0.0). Under corot it rotates ∂Q by R̄ (getDamp's v2
+// partner); under -corotTangent consistent the partner is G(Q) (WP-271 legacy;
+// the integrators never call the K sensitivities, only getDampSensitivity)
 void LadrunoUP::addPRowRateSens(Matrix &M, int gradIndex, double scale)
 {
   bool carried = true;

@@ -174,3 +174,31 @@ member `sigma` and returns it. That is the same Vector `getStress` returned, so 
 `const Vector &s = mat->getStress()` reference taken BEFORE the sensitivity call
 then holds the sensitivity. Copy the stress first. `LadrunoUP::sensHypoBlocks`
 does. The next `getStress` recomputes it, so the residual itself is unaffected.
+
+#### Follow-up (WP-275)
+
+- **The transient corot/hypo DDM error was mostly the history term, now element-side.**
+  The WP-275 transient guard (#1180, #1208) zeroes `getDamp`'s p-rows while the
+  incremental p-row is latched. So the integrators' velocity-form `−C_p·(a6 dU_n + a7 dV_n
+  + a8 dA_n)` is gone, and `getResistingForceSensitivity` adds the element's own
+  `−(1/Δt)·[Q_effᵀ·dU_n + (S + αH̃)·dp_n]` (`addIncPRowHistorySens`; the nodes still hold
+  step n's sensitivities during the RHS).
+- **Measured,** with this quirk's measurement tests: MSVC WP-275 build, 2026-11-29, same
+  deck and FD steps as the table above.
+
+  | integrator | parameter | corot (pre → WP-275) | hypo (pre → WP-275) |
+  |---|---|---|---|
+  | Newmark (0.6, 0.6) | zPerm | 1.08e-1 → 2.4e-7 | 1.09e-1 → 6.5e-3 |
+  | Newmark (0.6, 0.6) | biotAlpha | 1.12e-1 → 1.2e-6 | 1.12e-1 → 5.8e-3 |
+  | Newmark (0.6, 0.3025) | zPerm | 1.28e-1 → 2.4e-7 | 1.30e-1 → 6.5e-3 |
+  | Newmark (0.6, 0.3025) | biotAlpha | 7.7e-2 → 1.1e-6 | 7.9e-2 → 5.5e-3 |
+
+  Static lanes are unchanged (no rate terms). Static hypo dp/dα is still 1.0: the dropped
+  p-u block.
+- **What is left:**
+  - **corot:** the committed-frame history is taken in the trial frame, O(rotation per
+    step). It is invisible on this oedometer (R ≈ I). There is no material history
+    sensitivity, so it is exact only for a history-free skeleton.
+  - **hypo:** the dominant-term tangent (WP-266); the sensitivity solve uses it.
+  - The one-time lane warning now names these two, not #1180.
+

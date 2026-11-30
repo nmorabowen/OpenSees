@@ -101,6 +101,22 @@ def test_default_corot_no_longer_fails(integ):
     assert max(its) <= 5, (integ, its)
 
 
+@pytest.mark.parametrize("integ", ["battery", "hht"])
+def test_initial_tangent_carries_the_guard(integ):
+    """ModifiedNewton -initial assembles getInitialStiff (+ c2 getDamp + c3
+    getMass): under the guard getDamp's p-rows are zero, so getInitialStiff
+    must carry the (1/dt) rate block too (its WP-275 branch). Without it the
+    p-rows hold H alone and the initial-tangent iteration on this undrained
+    column barely contracts. Corot consistent: K0 is the reference operator,
+    so matched and battery differ only in c2's reach into C_Ray (none: no
+    Rayleigh here) -- the counts must match closely."""
+    algo = ("ModifiedNewton", "-initial")
+    its_m, *_rest_m, failed_m = DECK.run(ops, "corot_cons", "matched", nsteps=5, algo=algo, maxit=400)
+    its, *_rest, failed = DECK.run(ops, "corot_cons", integ, nsteps=5, algo=algo, maxit=400)
+    assert failed_m == 0 and failed == 0, (its_m, its)
+    assert sum(its) <= 1.25 * sum(its_m) + 5, (integ, its, its_m)
+
+
 @pytest.mark.parametrize("lane,integ", sorted(PRE_40), ids=lambda v: str(v))
 def test_converged_answer_unchanged(lane, integ):
     its, settle, pbase, failed = DECK.run(ops, lane, integ, nsteps=40)
@@ -121,9 +137,13 @@ def test_linear_lane_untouched(integ):
     assert failed == 0 and its == [1] * NSTEPS, (integ, its)
 
 
-def _transient_then_static(lane, static_algo):
+def _transient_then_static(lane, static_algo, coincide=False):
     """3 transient Newton steps (battery Newmark), then ONE static LoadControl
-    step of d(lambda) = 0.1 with `static_algo`; returns every nodal value."""
+    step of d(lambda) = 0.1 with `static_algo`; returns every nodal value.
+    coincide: 4 transient steps of 0.25 (time 1.0, exactly representable),
+    `loadConst -time 0`, then a static step of d(lambda) = 1.0, so the static
+    step's clock EQUALS the last transient step's: only clearing the latch at
+    commit (not the time stamp) keeps the guard off there."""
     extra = DECK.LANES[lane]
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 4)
@@ -145,8 +165,11 @@ def _transient_then_static(lane, static_algo):
     ops.algorithm("Newton")
     ops.integrator("Newmark", 0.6, 0.3025)
     ops.analysis("Transient")
-    for _ in range(3):
-        assert ops.analyze(1, 0.2) == 0
+    nst, dtt = (4, 0.25) if coincide else (3, 0.2)
+    for _ in range(nst):
+        assert ops.analyze(1, dtt) == 0
+    if coincide:
+        ops.loadConst("-time", 0.0)
     # switch to statics WITHOUT a residual call in between: the element's latch
     # still holds the last transient step
     if static_algo == "Linear":
@@ -154,7 +177,7 @@ def _transient_then_static(lane, static_algo):
     else:
         ops.test("FixedNumIter", 1, 0)
         ops.algorithm("Newton")
-    ops.integrator("LoadControl", 0.1)
+    ops.integrator("LoadControl", 1.0 if coincide else 0.1)
     ops.analysis("Static")
     assert ops.analyze(1) == 0
     out = []
@@ -164,15 +187,16 @@ def _transient_then_static(lane, static_algo):
     return out
 
 
+@pytest.mark.parametrize("coincide", [False, True], ids=["later-clock", "same-clock"])
 @pytest.mark.parametrize("lane", ["hypo", "corot", "corot_cons"])
-def test_linear_algorithm_after_transient_sees_no_stale_guard(lane):
+def test_linear_algorithm_after_transient_sees_no_stale_guard(lane, coincide):
     """The Linear algorithm forms the tangent BEFORE the unbalance
     (Linear.cpp), so the first tangent of a static Linear step right after a
-    transient one would read the transient step's latch. The guard also
-    requires the latch to come from THIS step (Domain::getCurrentTime()), so
-    that tangent is the plain [K, -Q; 0, H]: one Linear solve then equals one
+    transient one would read the transient step's latch. The latch is
+    cleared at commit, and the guard also requires it to come from THIS step
+    (Domain::getCurrentTime()), so that tangent is the plain [K, -Q; 0, H]: one Linear solve then equals one
     Newton iteration (which forms the unbalance, clearing the latch, first)
     from the same state, bit for bit."""
-    lin = _transient_then_static(lane, "Linear")
-    newt = _transient_then_static(lane, "Newton1")
+    lin = _transient_then_static(lane, "Linear", coincide)
+    newt = _transient_then_static(lane, "Newton1", coincide)
     assert lin == newt, max(abs(a - b) for a, b in zip(lin, newt))

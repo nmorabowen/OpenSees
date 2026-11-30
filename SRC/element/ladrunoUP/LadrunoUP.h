@@ -59,8 +59,9 @@
 //   addInertiaLoadToUnbalance    −M·(R·üg), p-slots zeroed
 //
 // THE TRANSIENT GUARD (WP-275, issue #1180) — -geom corot | hypo only: while
-// the last residual was the INCREMENTAL p-row [Qᵀ·Δu_d + (S + αH̃)·Δp]/Δt (the
-// incPRowLatched_ latch) and the domain step Δt > 0, the p-row rate block
+// THIS step's residual was the INCREMENTAL p-row [Qᵀ·Δu_d + (S + αH̃)·Δp]/Δt
+// (the incPRowLatched_ latch, stamped with Domain::getCurrentTime() and
+// cleared at commit / revert) and the domain step Δt > 0, the p-row rate block
 // moves out of getDamp and into getTangentStiff / getInitialStiff as
 // (1/Δt)·[Q_effᵀ , S + αH̃]. The incremental terms are functions of the TRIAL
 // displacement, so the integrator's c1 (= dU_trial/dU: 1 for Newmark, α for
@@ -69,6 +70,14 @@
 // while the guard is on. Domain::commit sets Δt = 0, so an eigen or report
 // call after a committed step sees the plain [K, −Q; 0, H]. -geom linear
 // never takes the guard (its p-row is the velocity form, exact under c2).
+// LIMITS: a RESIDUAL-FIRST algorithm is needed (Newton, ModifiedNewton,
+// KrylovNewton, NewtonLineSearch, their -initial forms). Tangent-first ones
+// (Linear, ExpressNewton; BFGS / Broyden on their first pass) form K before
+// the step's latch exists and keep the pre-WP-275 c2-scaled block, so the
+// γ = β workaround still applies to them. Explicit integrators that assemble
+// no K (NewmarkExplicit, HHTExplicit, HHTGeneralizedExplicit) under a Newton
+// algorithm get zero p-rows (singular): corot | hypo transients need an
+// implicit integrator. HALL tangents scale the block by cFactor + iFactor.
 //
 // Rayleigh is SOLID-ONLY by contract: this class overrides getDamp,
 // getResistingForceIncInertia, setRayleighDampingFactors and shadows

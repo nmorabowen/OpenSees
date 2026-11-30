@@ -90,9 +90,10 @@ def _column(ops, nz, lz):
     return tags, conns
 
 
-def run(ops, lane, integ, nz=8, lz=4.0, nsteps=40, dt=0.2, qfrac=0.2, tol=1.0e-8, maxit=100):
+def run(ops, lane, integ, nz=8, lz=4.0, nsteps=40, dt=0.2, qfrac=0.2, tol=1.0e-8, maxit=100,
+        algo=("Newton",)):
     """One run. lane: a LANES key (or an element-argument list); integ: an
-    INTEGRATORS key (or a tuple). Returns (iters, settlement, base_p, failed);
+    INTEGRATORS key (or a tuple); algo: the ops.algorithm arguments. Returns (iters, settlement, base_p, failed);
     a failed step's iteration count is stored negative and ends the run."""
     extra = LANES[lane] if isinstance(lane, str) else list(lane)
     spec = INTEGRATORS[integ] if isinstance(integ, str) else tuple(integ)
@@ -115,7 +116,7 @@ def run(ops, lane, integ, nz=8, lz=4.0, nsteps=40, dt=0.2, qfrac=0.2, tol=1.0e-8
     ops.numberer("RCM")
     ops.system("UmfPack")
     ops.test("NormUnbalance", tol, maxit, 0)
-    ops.algorithm("Newton")
+    ops.algorithm(*algo)
     ops.integrator(*spec)
     ops.analysis("Transient")
     its, failed = [], 0
