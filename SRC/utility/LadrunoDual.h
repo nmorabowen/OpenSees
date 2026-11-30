@@ -66,7 +66,8 @@
 //     0 (0 * inf). Kernels keep their existing guards (normFloor).
 //   * WP-277 adds the same kind of limit to its new functions: asin/acos at
 //     +-1 (infinite slope), atan2 at the origin (0/0), pow(x, y) at x <= 0
-//     with a seeded exponent (log x). Kernels guard these points themselves,
+//     with a Dual exponent, seeded or not (log x; NaN lanes at x < 0 even
+//     where x^y itself is finite). Kernels guard these points themselves,
 //     as sqrt_kink and set_value below do for RC and Concrete3D.
 //   * fabs/fmax/fmin and every value-based branch return the derivative of the
 //     active branch: one-sided at the kink itself.
@@ -133,28 +134,36 @@ struct Dual {
   // Before WP-277 `x op= s` went through Dual(s) and the Dual/Dual loops above, so
   // every lane carried a v*0 term (d*s + v*0, (d - v*0)*inv, d + 0). Here those terms
   // are DROPPED. The value is bit for bit the same. A lane differs only where it
-  // was exactly +-0 (the sign of the zero) or where v was inf/NaN (v*0 = NaN used to
-  // poison every lane; now a finite lane stays finite). The result now equals the
-  // binary scalar forms x + s, x - s, x * s bit for bit (they never had the term).
-  // x /= s keeps the old lane rounding d*(1/s), which differs from x / s (d/s):
-  // finite lanes stay bit-identical to the pre-WP-277 x /= s.
+  // was exactly +-0 (the sign of the zero), or where the value, the scalar or the
+  // resulting value is inf/NaN (v*0 = NaN used to poison every lane; x /= 0 or an
+  // overflowing quotient did the same). The result equals the binary scalar forms
+  // x + s, x - s, x * s bit for bit (they never had the term), for a double, float
+  // or integer s. x /= s keeps the old lane rounding d*(1/s), which differs from
+  // x / s (d/s): finite lanes stay bit-identical to the pre-WP-277 x /= s.
+  // The scalar is COPIED first: x *= x.d[0] must not read a lane the loop has just
+  // overwritten. An arithmetic scalar is converted to double, as Dual(s) did, so a
+  // long double s rounds before the operation (the binary forms do not).
   // Nested: v op= s recurses, so the inner lanes drop their v*0 terms as well.
+  template <class B> struct op_scalar
+  { typedef typename std::conditional<std::is_arithmetic<B>::value, double, S>::type type; };
   template <class B, typename std::enable_if<std::is_arithmetic<B>::value || std::is_same<B, S>::value, int>::type = 0>
-  Dual& operator+=(const B& b) { v += b; return *this; }
+  Dual& operator+=(const B& b) { const typename op_scalar<B>::type s(b); v += s; return *this; }
   template <class B, typename std::enable_if<std::is_arithmetic<B>::value || std::is_same<B, S>::value, int>::type = 0>
-  Dual& operator-=(const B& b) { v -= b; return *this; }
+  Dual& operator-=(const B& b) { const typename op_scalar<B>::type s(b); v -= s; return *this; }
   template <class B, typename std::enable_if<std::is_arithmetic<B>::value || std::is_same<B, S>::value, int>::type = 0>
   Dual& operator*=(const B& b)
   {
-    for (int i = 0; i < N; i++) d[i] = d[i]*b;
-    v *= b;
+    const typename op_scalar<B>::type s(b);
+    for (int i = 0; i < N; i++) d[i] = d[i]*s;
+    v *= s;
     return *this;
   }
   template <class B, typename std::enable_if<std::is_arithmetic<B>::value || std::is_same<B, S>::value, int>::type = 0>
   Dual& operator/=(const B& b)
   {
-    const S inv = S(1.0)/b;
-    v /= b;
+    const typename op_scalar<B>::type s(b);
+    const S inv = S(1.0)/s;
+    v /= s;
     for (int i = 0; i < N; i++) d[i] = d[i]*inv;
     return *this;
   }
@@ -379,7 +388,9 @@ inline Dual<N, S> pow(const Dual<N, S>& a, A b)
 // At x == 0 the y-term x^y ln x is 0*(-inf): for y > 0 it is replaced by its limit 0,
 // and y == 0 returns the constant 1 (the convention of pow(x, 0) above; the
 // y-derivative there is singular). x < 0, or x == 0 with y < 0, keeps the general
-// formula and its NaN / inf lanes (log of a non-positive number).
+// formula and its NaN / inf lanes (log of a non-positive number): with a Dual
+// exponent that holds even when y carries no lanes (r*log(x) = NaN, NaN*0 = NaN).
+// Type the exponent double, and call pow(Dual, double), where x may be negative.
 template <int N, class S>
 inline Dual<N, S> pow(const Dual<N, S>& x, const Dual<N, S>& y)
 {

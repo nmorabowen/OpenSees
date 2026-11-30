@@ -38,7 +38,7 @@ fix="$here/concrete3d_replay_records.txt"
 glibc_fix="$here/concrete3d_replay_records.linux-glibc.txt"
 kernel="SRC/material/nD/LadrunoConcrete3DKernel.h"
 blob="$(git -C "$repo" hash-object "$repo/$kernel")"
-# The blob is the kernel header ALONE. Since WP-264 the kernel also includes SRC/material/nD/LadrunoDual.h, which is
+# The blob is the kernel header ALONE. Since WP-264 the kernel also includes LadrunoDual.h (SRC/utility/ since WP-277; the nD path is a stub), which is
 # on the byte-exact surface too, but is not in the blob (hashing both would change the recorded value): a LadrunoDual.h
 # change is caught only if it moves a compared value. Quirk WP-264-replay-r-records-move-with-tangent.
 

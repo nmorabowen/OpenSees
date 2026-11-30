@@ -4,7 +4,7 @@
 //
 // Includes ONLY header-only, OpenSees-free code:
 //   SRC/element/solidTransformation/LadrunoCorotKernel.h (the corot algebra, templated)
-//   SRC/material/nD/LadrunoDual.h
+//   SRC/utility/LadrunoDual.h (through the SRC/material/nD forwarding stub, WP-277)
 //
 // The element CORE is written here (the corot seam is element-agnostic): the
 // std small-strain kernel f_d = Σ_gp Bᵀσ(B u_d) w detJ on the reference

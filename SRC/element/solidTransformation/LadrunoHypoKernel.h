@@ -80,7 +80,7 @@
 // Every existing caller passes double arrays, deduces T = double and runs the
 // same expressions in the same order as before (bit-identical; proven by
 // tests/ladruno_up_hypo_dual_check.cpp against a verbatim copy of the pre-WP
-// functions). T = ladruno_dual::Dual<N> (SRC/material/nD/LadrunoDual.h) pushes
+// functions). T = ladruno_dual::Dual<N> (SRC/utility/LadrunoDual.h) pushes
 // forward-mode derivatives through the same code: the LadrunoUP hypo
 // element-Jacobian oracle seeds the 24 nodal displacements. Math calls stay
 // unqualified (sqrt) so argument-dependent lookup picks the Dual overload;

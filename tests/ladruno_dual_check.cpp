@@ -16,8 +16,8 @@
 //  C  SCALAR COMPOUND ASSIGNMENT (decision: the v*0 lane term is dropped).
 //     x op= s equals the binary x op s bit for bit for + - * (the binary forms never
 //     had the term). The value equals the pre-WP-277 x op= s always. A lane
-//     differs from it only where both lanes are a signed zero, or where the value or
-//     the scalar is non-finite. The same holds nested, with an arithmetic and with an
+//     differs from it only where both lanes are a signed zero, or where the value,
+//     the scalar or the resulting value is non-finite. The same holds nested, with an arithmetic and with an
 //     inner-type scalar.
 //  V  VALUE-EXACT. Every new function's value equals <math.h> bit for bit at
 //     N = 1, 6, 30 and nested, specials included.
@@ -28,9 +28,10 @@
 //  K  KINKS AND SPECIALS. pow(0, 0) in all three forms (value 1, lanes exactly 0,
 //     nested too), nested x^1 at 0, fabs/abs(-0.0), NaN in fmax/fmin, sqrt_kink at
 //     and below 0, set_value, and self-aliasing (x op= x, x op= x.v).
-//  B  BREAK-THE-GATE. Each leg flags a mutant: a regrouped division (P), a
-//     reassociated powT (R), the old v*0 term (C), tan as sin/cos (V), a wrong atan
-//     slope (D), pow without its ln term (H).
+//  B  BREAK-THE-GATE. Each leg's own comparison flags a mutant: a regrouped division
+//     (P), a reassociated powT (R), the old v*0 term in x *= s (C), a Dual tan built as
+//     sin/cos (V), a wrong atan slope (D), and a tanh whose slope drops its inner lanes
+//     (H: the gradient stays right, the Hessian does not).
 //
 // Build: g++ -O2 -std=c++17 -ffp-contract=off -I SRC/utility (no -march=native),
 // see tests/test_ladruno_dual_cpp.py.
@@ -599,8 +600,11 @@ static void compoundCase(CStats& st, const NewT& x, const Sc& s, const OldSc& so
     st.checked++;
     if (op < 3 && !sameBits(n, b)) st.binaryBad++;
     if (!sameD(LD::value(n), pre277::value(o))) st.valueBad++;
+    // the exemption reads the VALUE parts only (x.v, the result's v, the scalar): a non-finite
+    // lane elsewhere does not excuse a difference in another lane
     bool allFinite = true;
-    for (int k = 0; k < ndoubles<NewT>(); k++) if (!fin(comp(x, k)) || !fin(comp(n, k))) allFinite = false;
+    const int nv = (int)(sizeof(x.v) / sizeof(double));
+    for (int k = 0; k < nv; k++) if (!fin(comp(x, k)) || !fin(comp(n, k))) allFinite = false;
     for (int k = 0; k < ndoubles<Sc>(); k++) if (!fin(comp(s, k))) allFinite = false;
     for (int k = 0; k < ndoubles<NewT>(); k++) {
         const double a = comp(n, k), c = comp(o, k);
@@ -631,6 +635,8 @@ static void legCompoundNested(CStats& st, int reps)
     typedef LD::Dual<2, I> O; typedef pre277::Dual<2, IO> OO;
     for (int r = 0; r < reps; r++) {
         O x; fillRange(x, -3.0, 3.0);
+        for (int k = 0; k < ndoubles<O>(); k++)                // signed-zero parts, so the inner v*0 drop shows
+            if (k > 0 && urand() < 0.25) { const double z = (urand() < 0.5) ? 0.0 : -0.0; std::memcpy(reinterpret_cast<char*>(&x) + k * sizeof(double), &z, sizeof(double)); }
         const double s = uin(0.5, 2.0) * (urand() < 0.5 ? -1.0 : 1.0);
         I si; fillRange(si, -2.0, 2.0); si.v = uin(0.5, 2.0);
         IO sio; copyBits(sio, si);
@@ -640,17 +646,18 @@ static void legCompoundNested(CStats& st, int reps)
         }
     }
 }
-// mutant: the old form (v*0 kept) against the binary form, on draws with a non-finite value
+// mutant: gate C's first comparison (x op= s against LadrunoDual's binary x op s), run with
+// the pre-WP-277 x *= s (v*0 kept) in place of the new one, on draws with a non-finite value
+// or a signed-zero lane: it must flag them
 static long legCompoundMutant(int reps)
 {
     long caught = 0;
     for (int r = 0; r < reps; r++) {
-        pre277::Dual<4> o; fillRange(o, -1.0, 1.0);
-        o.v = (r % 2) ? HUGE_VAL : NAN;
+        LD::Dual<4> x; fillRange(x, -1.0, 1.0);
+        if (r % 2) x.v = (r % 4 == 1) ? HUGE_VAL : NAN; else { x.v = 0.1 + fabs(x.v); x.d[1] = -0.0; }  // v > 0: v*0 = +0 flips -0
         const double s = uin(0.5, 2.0);
-        pre277::Dual<4> a = o; a *= s;
-        const pre277::Dual<4> b = o * s;
-        if (!sameBits(a, b)) caught++;
+        pre277::Dual<4> o; copyBits(o, x); o *= s;           // the mutant op=
+        if (!sameBits(o, x * s)) caught++;
     }
     return caught;
 }
@@ -687,11 +694,15 @@ static long legValues(int reps, double p, long& checked)
 #undef VCHK
     return bad;
 }
-// mutant: tan as sin/cos must differ from ::tan on some draws
+// mutant: gate V's comparison run on a Dual tan built as LD::sin/LD::cos (the same value
+// in exact arithmetic): it must differ from ::tan on some draws
 static long legValuesMutant(int reps)
 {
     long caught = 0;
-    for (int r = 0; r < reps; r++) { const double x = uin(-1.5, 1.5); if (!sameD(::sin(x) / ::cos(x), ::tan(x))) caught++; }
+    for (int r = 0; r < reps; r++) {
+        const LD::Dual<2> x = LD::Dual<2>::variable(uin(-1.5, 1.5), 0);
+        if (!sameD(LD::value(LD::sin(x) / LD::cos(x)), ::tan(LD::value(x)))) caught++;
+    }
     return caught;
 }
 
@@ -732,11 +743,22 @@ static double fdErr2(F f, double xlo, double xhi, double ylo, double yhi, int re
 // ============================================================================
 // f uses every new primitive and, through c, the mixed operators: c is a double for
 // the gradient pass and an inner Dual<2> (zero lanes) for the Hessian pass.
-template <class T, class C>
+// mutant for the H leg: tanh with its slope taken through value(), the classic nesting bug.
+// First derivatives are unchanged (bit for bit at T = Dual<2>); the slope's own inner lanes
+// are lost, so only the Hessian is wrong.
+template <class T>
+static T tanhFlat(const T& a)
+{
+    T r = LD::tanh(a);
+    const double k = 1.0 - LD::value(r) * LD::value(r);
+    for (int i = 0; i < (int)(sizeof(a.d) / sizeof(a.d[0])); i++) r.d[i] = a.d[i] * k;
+    return r;
+}
+template <bool MUT, class T, class C>
 static T fH(const T& x, const T& y, const C& c)
 {
     using namespace ladruno_dual;
-    T r = pow(x, y) * sin(x) + atan2(y, x) + tanh(x * y) + asin(x / 3.0) + cosh(y) / (1.0 + x * x)
+    T r = pow(x, y) * sin(x) + atan2(y, x) + (MUT ? tanhFlat(x * y) : tanh(x * y)) + asin(x / 3.0) + cosh(y) / (1.0 + x * x)
         + sinh(x) * tan(y / 2.0) + acos(y / 4.0) + atan(x - y) + abs(x - 3.0) + sqrt_kink(x * x + y)
         + pow(1.7, x * y) + atan2(y, 2.5) + atan2(0.5, x);
     r += x * c + c / y - (y - c) * (c + x) + c * x * y / c;
@@ -745,27 +767,44 @@ static T fH(const T& x, const T& y, const C& c)
     return r;
 }
 typedef LD::Dual<2, D2> H2;
+template <bool MUT>
 static void hessian(double x, double y, double Hm[2][2], double gH[2], double gG[2])
 {
     H2 X, Y;
     X.v = D2::variable(x, 0); X.d[0] = D2(1.0); X.d[1] = D2(0.0);
     Y.v = D2::variable(y, 1); Y.d[0] = D2(0.0); Y.d[1] = D2(1.0);
-    const H2 F = fH(X, Y, D2(2.5));
+    const H2 F = fH<MUT>(X, Y, D2(2.5));
     for (int j = 0; j < 2; j++) { gH[j] = F.d[j].v; for (int i = 0; i < 2; i++) Hm[j][i] = F.d[j].d[i]; }
     gG[0] = F.v.d[0]; gG[1] = F.v.d[1];
 }
+template <bool MUT>
 static void gradient(double x, double y, double g[2])
 {
-    const D2 F = fH(D2::variable(x, 0), D2::variable(y, 1), 2.5);
+    const D2 F = fH<MUT>(D2::variable(x, 0), D2::variable(y, 1), 2.5);
     g[0] = F.d[0]; g[1] = F.d[1];
 }
 
-// mutant: pow(x, y) without its ln-term must break the Hessian gate
-template <class T>
-static T powNoLn(const T& x, const T& y)
+// the H gate's measurement: worst relative difference between the nested Hessian and a
+// central difference of the dual gradient, over random (x, y)
+template <bool MUT>
+static void hessianGate(int reps, double& worstH, double& worstSym, double& worstG)
 {
-    T r = LD::pow(x, LD::value(y));
-    return r;
+    worstH = worstSym = worstG = 0.0;
+    for (int r = 0; r < reps; r++) {
+        const double x = uin(0.3, 2.0), y = uin(0.3, 2.0);
+        double Hm[2][2], gH[2], gG[2], g0[2];
+        hessian<MUT>(x, y, Hm, gH, gG);
+        gradient<MUT>(x, y, g0);
+        for (int j = 0; j < 2; j++) {
+            worstG = fmax(worstG, fmax(relErr(gH[j], g0[j]), relErr(gG[j], g0[j])));
+            const double h = 1e-5 * fmax(1.0, fabs(j == 0 ? x : y));
+            double gp[2], gm[2];
+            gradient<MUT>(x + (j == 0 ? h : 0.0), y + (j == 1 ? h : 0.0), gp);
+            gradient<MUT>(x - (j == 0 ? h : 0.0), y - (j == 1 ? h : 0.0), gm);
+            for (int i = 0; i < 2; i++) worstH = fmax(worstH, relErr(Hm[j][i], (gp[i] - gm[i]) / (2.0 * h)));
+        }
+        worstSym = fmax(worstSym, relErr(Hm[0][1], Hm[1][0]));
+    }
 }
 
 // ============================================================================
@@ -814,7 +853,7 @@ int main()
         legCompoundNested(sn, 3000);
         gate(sn.binaryBad == 0 && sn.valueBad == 0 && sn.laneBad == 0, "C nested Dual<2, Dual<3>> op= double and op= Dual<3>: binary forms equal, innermost value equal, other parts differ only as signed zeros (%ld cases; %ld signed zeros, %ld/%ld/%ld bad)", sn.checked, sn.zeroSign, sn.binaryBad, sn.valueBad, sn.laneBad);
         const long caught = legCompoundMutant(200);
-        gate(caught == 200, "C break-the-gate: the pre-WP-277 x *= s (v*0 kept) differs from x * s at a non-finite value on %ld/200 draws", caught);
+        gate(caught == 200, "C break-the-gate: with the pre-WP-277 x *= s (v*0 kept), the binary-form comparison flags %ld/200 draws (non-finite value or a -0 lane)", caught);
     }
 
     // ---------------- V ----------------
@@ -826,7 +865,7 @@ int main()
         bad += legValues<LD::Dual<2, LD::Dual<3> > >(2000, 0.3, checked);
         gate(bad == 0, "V tan asin acos atan atan2 (3 forms) sinh cosh tanh abs pow (Dual,Dual / A,Dual) sqrt_kink: value equals <math.h> bit for bit (%ld results, %ld differ; specials, nested)", checked, bad);
         const long caught = legValuesMutant(2000);
-        gate(caught > 0, "V break-the-gate: tan computed as sin/cos differs from ::tan on %ld/2000 draws", caught);
+        gate(caught > 0, "V break-the-gate: a Dual tan built as sin/cos fails the value comparison on %ld/2000 draws", caught);
     }
 
     // ---------------- D ----------------
@@ -855,22 +894,8 @@ int main()
 
     // ---------------- H ----------------
     {
-        double worstH = 0.0, worstSym = 0.0, worstG = 0.0;
-        for (int r = 0; r < 500; r++) {
-            const double x = uin(0.3, 2.0), y = uin(0.3, 2.0);
-            double Hm[2][2], gH[2], gG[2], g0[2];
-            hessian(x, y, Hm, gH, gG);
-            gradient(x, y, g0);
-            for (int j = 0; j < 2; j++) {
-                worstG = fmax(worstG, fmax(relErr(gH[j], g0[j]), relErr(gG[j], g0[j])));
-                const double h = 1e-5 * fmax(1.0, fabs(j == 0 ? x : y));
-                double gp[2], gm[2];
-                gradient(x + (j == 0 ? h : 0.0), y + (j == 1 ? h : 0.0), gp);
-                gradient(x - (j == 0 ? h : 0.0), y - (j == 1 ? h : 0.0), gm);
-                for (int i = 0; i < 2; i++) worstH = fmax(worstH, relErr(Hm[j][i], (gp[i] - gm[i]) / (2.0 * h)));
-            }
-            worstSym = fmax(worstSym, relErr(Hm[0][1], Hm[1][0]));
-        }
+        double worstH, worstSym, worstG;
+        hessianGate<false>(500, worstH, worstSym, worstG);
         gate(worstH < 1e-6 && worstSym < 1e-10 && worstG < 1e-12, "H Dual<2, Dual<2>> Hessian of a function using every new primitive and the mixed nested/inner operators = FD of the dual gradient (worst rel %.2e; symmetry %.2e; both gradient copies %.2e)", worstH, worstSym, worstG);
 
         // the mixed nested/inner operators against the promoted forms
@@ -884,6 +909,7 @@ int main()
             PROM(X + s, X + Sp) PROM(s + X, Sp + X) PROM(X - s, X - Sp) PROM(s - X, Sp - X)
             PROM(X * s, X * Sp) PROM(s * X, Sp * X)
             PROM(LD::fmax(X, s), LD::fmax(X, Sp)) PROM(LD::fmin(s, X), LD::fmin(Sp, X))
+            PROM(LD::fmax(s, X), LD::fmax(Sp, X)) PROM(LD::fmin(X, s), LD::fmin(X, Sp))
 #undef PROM
             checked++; if ((X < s) != (X < Sp) || (s >= X) != (Sp >= X) || (X == s) != (X == Sp)) bad++;
             const O q1 = X / s, q2 = X / Sp, q3 = s / X, q4 = Sp / X;
@@ -891,16 +917,10 @@ int main()
         }
         gate(bad == 0 && worstDiv < 1e-14, "H nested X op s (s the inner Dual<3>) equals X op Dual<2, Dual<3>>(s): + - * fmax fmin and comparisons bit for bit, / to %.1e (%ld results)", worstDiv, checked);
 
-        // break-the-gate: pow without the y-term
-        double worstM = 0.0;
-        for (int r = 0; r < 50; r++) {
-            const double x = uin(0.3, 2.0), y = uin(0.3, 2.0);
-            const D2 F = powNoLn(D2::variable(x, 0), D2::variable(y, 1));
-            const double h = 1e-6;
-            const double fy = (::pow(x, y + h) - ::pow(x, y - h)) / (2.0 * h);
-            worstM = fmax(worstM, relErr(F.d[1], fy));
-        }
-        gate(worstM > 1e-3, "H break-the-gate: pow without its ln term is flagged (rel %.2e)", worstM);
+        // break-the-gate: the same gate on f with a flat-slope tanh (gradient right, Hessian wrong)
+        double mH, mS, mG;
+        hessianGate<true>(100, mH, mS, mG);
+        gate(mH > 1e-6 && mG < 1e-12, "H break-the-gate: a tanh whose slope drops its inner lanes keeps the gradient (%.1e) but fails the Hessian gate (rel %.2e)", mG, mH);
     }
 
     // ---------------- K ----------------
@@ -962,12 +982,22 @@ int main()
             a = x; a *= a.v; okA = okA && sameBits(a, c * c.v);
             a = x; a /= a.v; { LD::Dual<5> b = c; const double s = c.v; b /= s; okA = okA && sameBits(a, b); }
             a = x; a += a.v; okA = okA && sameBits(a, c + c.v);
+            // the scalar aliases a LANE the loop overwrites (review F2): it is copied first
+            for (int k = 0; k < 5; k++) {
+                const double sk = c.d[k];
+                a = x; a *= a.d[k]; okA = okA && sameBits(a, c * sk);
+                a = x; a /= a.d[k]; { LD::Dual<5> b = c; b /= sk; okA = okA && sameBits(a, b); }
+                a = x; a += a.d[k]; okA = okA && sameBits(a, c + sk);
+                a = x; a -= a.d[k]; okA = okA && sameBits(a, c - sk);
+            }
             O X; fillRange(X, 0.5, 2.0); const O C = X;
             O A = X; A *= A; okA = okA && sameBits(A, C * C);
             A = X; A /= A; okA = okA && LD::value(A) == 1.0;
             A = X; A *= A.v; okA = okA && sameBits(A, C * C.v);
+            { const LD::Dual<3> s0 = C.d[0]; A = X; A *= A.d[0]; okA = okA && sameBits(A, C * s0); }
+            { const LD::Dual<3> s1 = C.d[1]; A = X; A /= A.d[1]; O B = C; B /= s1; okA = okA && sameBits(A, B); }
         }
-        gate(okA, "K self-aliasing: x *= x, x /= x, x += x, x -= x, x op= x.v (plain and nested) equal their non-aliased forms (x/x = 1 with zero lanes)");
+        gate(okA, "K self-aliasing: x *= x, x /= x, x += x, x -= x, x op= x.v and x op= x.d[k] (plain and nested) equal their non-aliased forms (x/x = 1 with zero lanes)");
     }
 
     printf("[checks] %d gates, %d failed\n", g_checks, g_fail);

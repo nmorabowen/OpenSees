@@ -31,3 +31,6 @@ pr: "#1181"
   - `sqrtKink`: zero derivative at a non-positive argument.
   Oracle: `tests/test_ladrunoRCConcrete_dual_cpp.py`. On an equal TENSILE cluster the map has a
   genuine kink (max eigenvalue), and the central FD converges to the dual at first order only.
+
+#### Follow-up (WP-277)
+- `sqrtKink` is now `ladruno_dual::sqrt_kink` in `SRC/utility/LadrunoDual.h`, with the same kink semantics (leg R of `tests/ladruno_dual_check.cpp` checks it bit for bit against the old helper). The RC kernel calls it qualified.

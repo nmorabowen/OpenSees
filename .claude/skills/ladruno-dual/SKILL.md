@@ -38,6 +38,8 @@ WAVE 2  WP-269 D-COROT   corot consistent tangent by Dual<3n>, opt-in -corotTang
 WAVE 3  decided at the wave-2 close
         WP-273 D-PERF    per-call cost of the dual tangents (corot, mortar -geomtan, SANISAND/RC
                          -dualTangent, LadrunoDual.h); defaults and tangents unchanged (PR #1206)
+        WP-277 D-HYG     LadrunoDual hygiene: header to SRC/utility/, the missing primitives, the
+                         ad-hoc copies consolidated, scalar op=, nested mixed ops (PR #1211)
 ```
 
 - Wave-1 branches are cut from **WP-262's head** (they need `LadrunoDual.h`). Each PR is opened
@@ -110,7 +112,14 @@ WAVE 3  decided at the wave-2 close
 
    Byte-exact replay lanes, Concrete3D's above all, must stay byte-exact.
 3. **Branches and tolerances read `value(x)`.** There is no implicit `Dual → double`; never add one.
-   Mixed `double`/`Dual` operators exist in `LadrunoDual.h`.
+   Mixed `double`/`Dual` operators exist in `LadrunoDual.h` (`SRC/utility/` since WP-277; the
+   `SRC/material/nD/` path is a forwarding stub). It has every elementary function a kernel
+   needs: `sqrt exp log pow` (all three forms) `sin cos tan asin acos atan atan2 sinh cosh tanh
+   fabs abs fmax fmin`, plus `sqrt_kink` (zero lanes at an apex) and `set_value` (a value
+   clamp that keeps the lanes). **Do not write a local copy**: a missing primitive goes into
+   the header with a gate in `tests/ladruno_dual_check.cpp`. Scalar `x op= s` drops the `v*0`
+   lane term, but `x /= s` still rounds its lanes unlike `x / s`: do not swap one for the
+   other in a bit-identical kernel (quirk `WP-277-dual-scalar-compound-assignment-lanes.md`).
 4. **A local Newton gets the IFT step:** after convergence, one Newton step with its value
    zeroed: `T c = R/dR; ladruno_dual::zero_value(c); x -= c;` inside
    `if constexpr (ladruno_dual::is_dual<T>::value)`. A vector local solve uses the converged

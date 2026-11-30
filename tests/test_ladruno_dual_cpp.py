@@ -11,15 +11,15 @@ Compiles tests/ladruno_dual_check.cpp (header-only: SRC/utility/LadrunoDual.h) w
      test-local asin/acos);
   C  scalar compound assignment drops the v*0 lane term: x op= s equals the binary form
      for + - *, the value equals the pre-WP-277 x op= s, and a lane differs only as a
-     signed zero or with a non-finite operand;
+     signed zero or where the value, the scalar or the result's value is non-finite;
   V  every new function's value equals <math.h> bit for bit;
   D  every new function's lanes match a central difference;
   H  Dual<2, Dual<2>> Hessians match FD of the dual gradient; the nested/inner mixed
      operators equal their promoted forms;
   K  pow(0, 0), nested x^1 at 0, fabs(-0.0), NaN in fmax/fmin, sqrt_kink, set_value,
-     self-aliasing.
+     self-aliasing (x op= x, x op= x.v, x op= x.d[k]).
 
-Each leg has a break-the-gate mutant it must catch.
+Each leg has a break-the-gate mutant that its own comparison must catch.
 """
 import os
 import re
