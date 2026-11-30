@@ -347,9 +347,21 @@ inline bool inverseIsomap2D(int nps, const T UV[4][2], const T q[2],
         eta = (-a10*rx + a00*ry) / det;
         return true;
     }
-    xi = 0.0; eta = 0.0;
-    T N[4], dNxi[4], dNeta[4];
     bool conv = false;
+    if constexpr (ladruno_dual::is_dual<T>::value) {
+        static_assert(std::is_same<decltype(T().v), double>::value,
+                      "WP-273: the value-iterated local solve takes a first-order Dual only");
+        // WP-273: iterate on the VALUES (the double instantiation: the same operations, so
+        // the same ξ bit for bit), then take only the implicit-function step below in Dual.
+        // The IFT step's lanes are −J⁻¹ ∂r/∂p whatever lanes ξ carried in, so iterating
+        // the lanes was pure cost; a non-converged solve is skipped by the caller either way.
+        double UVv[4][2], qv[2] = { vv(q[0]), vv(q[1]) }, xv = 0.0, ev = 0.0;
+        for (int i = 0; i < 4; i++) { UVv[i][0] = vv(UV[i][0]); UVv[i][1] = vv(UV[i][1]); }
+        conv = inverseIsomap2D<double>(nps, UVv, qv, xv, ev, tolR, maxIt);
+        xi = T(xv); eta = T(ev);
+    } else {
+    T N[4], dNxi[4], dNeta[4];
+    xi = 0.0; eta = 0.0;
     for (int it = 0; it < maxIt; it++) {
         shapeT(4, xi, eta, N, dNxi, dNeta);
         T rx = -q[0], ry = -q[1], j00 = 0, j01 = 0, j10 = 0, j11 = 0;
@@ -375,17 +387,20 @@ inline bool inverseIsomap2D(int nps, const T UV[4][2], const T q[2],
         // the convex-facet guard admits.
         if (fabs(dxi) + fabs(deta) < 1e-10) { conv = true; break; }
     }
+    }
     if constexpr (ladruno_dual::is_dual<T>::value) {
         // WP-270 rule 4: one implicit-function step at the converged root, the EXACT Jacobian
         // (the bilinear map's), its value zeroed so ξ stays bit-identical to the double path.
         if (conv) {
-            shapeT(4, xi, eta, N, dNxi, dNeta);
+            // WP-273: ξ carries no lanes here, so N and ∂N are double constants.
+            double Nv[4], dNxv[4], dNev[4];
+            shapeT<double>(4, vv(xi), vv(eta), Nv, dNxv, dNev);
             T rx = -q[0], ry = -q[1];
             double j00 = 0, j01 = 0, j10 = 0, j11 = 0;
             for (int i = 0; i < 4; i++) {
-                rx += N[i]*UV[i][0];  ry += N[i]*UV[i][1];
-                j00 += vv(dNxi[i])*vv(UV[i][0]);  j01 += vv(dNeta[i])*vv(UV[i][0]);
-                j10 += vv(dNxi[i])*vv(UV[i][1]);  j11 += vv(dNeta[i])*vv(UV[i][1]);
+                rx += Nv[i]*UV[i][0];  ry += Nv[i]*UV[i][1];
+                j00 += dNxv[i]*vv(UV[i][0]);  j01 += dNev[i]*vv(UV[i][0]);
+                j10 += dNxv[i]*vv(UV[i][1]);  j11 += dNev[i]*vv(UV[i][1]);
             }
             double det = j00*j11 - j01*j10;
             T cxi  = ( j11*rx - j01*ry) / det;
@@ -428,10 +443,23 @@ inline void tangentsT(int nps, const T dNxi[4], const T dNeta[4], const T X[4][3
 template <class T>
 inline int projectT(int nps, const T X[4][3], const T xs[3], T &xi, T &eta,
                     double tolR, int maxIt, double tolP = 1e-8) {
+    T xbar[3], g1[3], g2[3];
+    bool converged = false;
+    if constexpr (ladruno_dual::is_dual<T>::value) {
+        static_assert(std::is_same<decltype(T().v), double>::value,
+                      "WP-273: the value-iterated local solve takes a first-order Dual only");
+        // WP-273: the Gauss-Newton loop on the VALUES (bit-identical ξ, see inverseIsomap2D);
+        // only the IFT step below runs in Dual.
+        double Xv[4][3], xsv[3] = { vv(xs[0]), vv(xs[1]), vv(xs[2]) }, xv = 0.0, ev = 0.0;
+        for (int i = 0; i < 4; i++) for (int k = 0; k < 3; k++) Xv[i][k] = vv(X[i][k]);
+        int rv = projectT<double>(nps, Xv, xsv, xv, ev, tolR, maxIt, tolP);
+        xi = T(xv); eta = T(ev);
+        if (rv < 0) return rv;
+        converged = true;
+    } else {
+    T N[4], dNxi[4], dNeta[4];
     xi = (nps == 4) ? 0.0 : (1.0/3.0);
     eta = (nps == 4) ? 0.0 : (1.0/3.0);
-    T N[4], dNxi[4], dNeta[4], xbar[3], g1[3], g2[3];
-    bool converged = false;
     for (int it = 0; it < maxIt; it++) {
         shapeT(nps, xi, eta, N, dNxi, dNeta);
         interpT(nps, N, X, xbar);
@@ -447,26 +475,39 @@ inline int projectT(int nps, const T X[4][3], const T xs[3], T &xi, T &eta,
         xi += dxi; eta += deta;
         if (fabs(dxi) + fabs(deta) < tolP) { converged = true; break; }
     }
+    }
     if (!converged) return -1;
     if constexpr (ladruno_dual::is_dual<T>::value) {
         // WP-270 rule 4: IFT step with the EXACT Jacobian of R_a = d·g_a, A = K − H with
         // H_12 = H_21 = d·x_,ξη (the Gauss-Newton loop above drops it; it is 0 in value on a
         // flat master and nonzero on a warped one). Value zeroed: ξ stays bit-identical.
-        shapeT(nps, xi, eta, N, dNxi, dNeta);
-        interpT(nps, N, X, xbar);
-        tangentsT(nps, dNxi, dNeta, X, g1, g2);
-        T d[3] = { xs[0]-xbar[0], xs[1]-xbar[1], xs[2]-xbar[2] };
+        // WP-273: ξ carries no lanes here (the loop ran on values), so N and ∂N are
+        // constants: they are evaluated in double, x̄ and g_a are Dual×double sums, and A is
+        // formed from the double x̄, g_a (the same values the Dual path read through vv()).
+        double Nv[4], dNxv[4], dNev[4], Xv[4][3], xbv[3], g1v[3], g2v[3];
+        shapeT<double>(nps, vv(xi), vv(eta), Nv, dNxv, dNev);
+        for (int i = 0; i < 4; i++) for (int k = 0; k < 3; k++) Xv[i][k] = vv(X[i][k]);
+        interpT<double>(nps, Nv, Xv, xbv);
+        tangentsT<double>(nps, dNxv, dNev, Xv, g1v, g2v);
+        T d[3];
+        for (int k = 0; k < 3; k++) {
+            xbar[k] = 0.0; g1[k] = 0.0; g2[k] = 0.0;
+            for (int i = 0; i < nps; i++) { xbar[k] += Nv[i] * X[i][k];
+                                            g1[k] += dNxv[i] * X[i][k]; g2[k] += dNev[i] * X[i][k]; }
+            d[k] = xs[k] - xbar[k];
+        }
         T R0 = dot3(d, g1), R1 = dot3(d, g2);
         double h12 = 0.0;
         if (nps == 4)
             for (int k = 0; k < 3; k++)
-                h12 += vv(d[k]) * 0.25 * (vv(X[0][k]) - vv(X[1][k]) + vv(X[2][k]) - vv(X[3][k]));
-        double A00 = vv(dot3(g1,g1)), A01 = vv(dot3(g1,g2)) - h12, A11 = vv(dot3(g2,g2));
+                h12 += (vv(xs[k]) - xbv[k]) * 0.25 * (Xv[0][k] - Xv[1][k] + Xv[2][k] - Xv[3][k]);
+        double A00 = dot3(g1v,g1v), A01 = dot3(g1v,g2v) - h12, A11 = dot3(g2v,g2v);
         double detA = A00*A11 - A01*A01;
         T cxi  = ( A11*R0 - A01*R1) / detA;
         T ceta = (-A01*R0 + A00*R1) / detA;
         ladruno_dual::zero_value(cxi);  ladruno_dual::zero_value(ceta);
         xi += cxi;  eta += ceta;
+        return LP::inBounds(nps, vv(xi), vv(eta)) ? 0 : 1;
     }
     return LP::inBounds(nps, vv(xi), vv(eta)) ? 0 : 1;
 }
@@ -498,6 +539,21 @@ inline int projectFullT(int nps, const T X[4][3], const T xs[3], const double re
     if (st < 0) return st;                            // no valid projection (sentinel)
     T dNxi[4], dNeta[4];
     shapeT(nps, p.xi, p.eta, p.phi, dNxi, dNeta);
+    if constexpr (ladruno_dual::is_dual<T>::value) {
+        // WP-273: normalOrientedT's own operations on the ∂N just computed (it would
+        // re-evaluate shapeT at the same (ξ,η) and an x̄ it never reads): same values,
+        // same lanes, one shapeT and one interpolation fewer in Dual.
+        T g1[3], g2[3], raw[3];
+        tangentsT(nps, dNxi, dNeta, X, g1, g2);
+        cross3(g1, g2, raw);
+        T j = norm3(raw);
+        if (j < 1e-300) { p.status = -1; return -1; }
+        for (int d = 0; d < 3; d++) p.n[d] = raw[d] / j;
+        T proj = dot3(p.n, refDir);
+        if (fabs(proj) < 1e-12 * (LP::norm3(refDir) + 1e-300)) { p.status = -1; return -1; }
+        if (proj < 0.0) for (int d = 0; d < 3; d++) p.n[d] = -p.n[d];
+        return st;
+    }
     if (!normalOrientedT(nps, p.xi, p.eta, X, refDir, p.n)) { p.status = -1; return -1; }
     return st;                                        // 0 in-bounds, 1 out-of-bounds
 }
@@ -698,9 +754,13 @@ inline int integratePairT(int nps_s, const T Xs[MAXN][3],
             out.area += wJ;
             out.gapL1 += wJ * fabs(gN);
             for (int i = 0; i < nps_s; i++) {
-                out.g[i] += wJ * Ns[i] * gN;
-                for (int j = 0; j < nps_s; j++) out.D[i][j] += wJ * Ns[i] * Ns[j];
-                for (int k = 0; k < nps_m; k++) out.M[i][k] += wJ * Ns[i] * phi[k];
+                // WP-273: wJ*Ns[i] once per row. C++ evaluates wJ * Ns[i] * x as
+                // (wJ * Ns[i]) * x, so this is the same arithmetic, bit for bit, in
+                // double and in every Dual lane; in Dual<N> it saves 2·nps N-lane products.
+                const T wNi = wJ * Ns[i];
+                out.g[i] += wNi * gN;
+                for (int j = 0; j < nps_s; j++) out.D[i][j] += wNi * Ns[j];
+                for (int k = 0; k < nps_m; k++) out.M[i][k] += wNi * phi[k];
             }
             if (trace != 0 && trace->n < MAXGPPAIR) {
                 int t = trace->n++;
@@ -835,60 +895,121 @@ inline int linearizePair(int nps_s, const double Xs[MAXN][3],
 // == a_I·W_I of the penalty Gram). K layout [3A+dA][3B+dB], A,B over [slave | master] nodes
 // (the LadrunoContactFE `tang` layout). Unlike the penalty Gram εN·B̃ᵀdiag(c/a)B̃ ⊗ n⊗n
 // it keeps p·dD, p·dM, p·dn, the exact d(g̃/a) (curvature, the area variation, the GP motion)
-// — NOT symmetric in general. Returns the integratePair status (K untouched unless 0).
+// — NOT symmetric in general. Returns the integratePair status (K untouched unless 0;
+// see the WP-273 note at the entry point for the eqn mask and the inactive-pair exit).
 // `drop` (oracle only, 0 in production): a break-the-gate mutant mask (DROP_* below).
 enum { DROP_DN = 1, DROP_DDM = 2, DROP_DA = 4 };
 
-inline int pairNormalTangent(int nps_s, const double Xs[4][3], int nps_m, const double Xm[4][3],
-                             const double refDir[3], const double p[4], const double c[4],
-                             double epsN, double K[24][24], int order = 2, int drop = 0) {
-    using detail::DualC;
-    if (nps_s > 4 || nps_m > 4) return -2;             // linear facets only (the contact FE)
-    double XsP[MAXN][3], XmP[MAXN][3];
+namespace detail {
+// WP-273: the tangent on NL lanes, lane k ↔ global direction dirs[k] (3A+e over
+// [slave | master] nodes). Every LadrunoDual operation is lane-wise (lane k reads only
+// lane k of its operands and the values), so column dirs[k] here is BIT-IDENTICAL to
+// column dirs[k] of the all-24-direction pass; unlisted columns are 0.
+template <int NL>
+inline int pairNormalTangentLanes(int nps_s, const double Xs[4][3], int nps_m, const double Xm[4][3],
+                                  const double refDir[3], const double p[4], const double c[4],
+                                  double epsN, double K[24][24], int order, int drop,
+                                  const int *dirs, int nl) {
+    typedef ladruno_dual::Dual<NL> DL;
+    DL XsD[MAXN][3], XmD[MAXN][3];
     for (int a = 0; a < MAXN; a++)
-        for (int e = 0; e < 3; e++) { XsP[a][e] = (a < nps_s) ? Xs[a][e] : 0.0;
-                                      XmP[a][e] = (a < nps_m) ? Xm[a][e] : 0.0; }
-    DualC XsD[MAXN][3], XmD[MAXN][3];
-    detail::seedPair(nps_s, XsP, nps_m, XmP, 0, XsD, XmD);
-    PairResultT<DualC> r;
-    int st = integratePairT<DualC>(nps_s, XsD, nps_m, XmD, refDir, r, order, 0);
+        for (int e = 0; e < 3; e++) {
+            XsD[a][e] = DL(a < nps_s ? Xs[a][e] : 0.0);
+            XmD[a][e] = DL(a < nps_m ? Xm[a][e] : 0.0);
+        }
+    for (int k = 0; k < nl; k++) {
+        const int a = dirs[k] / 3, e = dirs[k] % 3;
+        if (a < nps_s) XsD[a][e].d[k] = 1.0;
+        else           XmD[a - nps_s][e].d[k] = 1.0;
+    }
+    PairResultT<DL> r;
+    int st = integratePairT<DL>(nps_s, XsD, nps_m, XmD, refDir, r, order, 0);
     if (st != 0) return st;
-    DualC n[3];
+    DL n[3];
     if (!facetNormal(nps_m, XmD, refDir, n)) return -1;
-    if (drop & DROP_DN) for (int e = 0; e < 3; e++) n[e] = DualC(n[e].v);
-    DualC pd[4];
+    if (drop & DROP_DN) for (int e = 0; e < 3; e++) n[e] = DL(n[e].v);
+    DL pd[4];
     for (int I = 0; I < nps_s; I++) {
-        DualC a = 0.0;
+        DL a = 0.0;
         for (int J = 0; J < nps_s; J++) a += r.D[I][J];
-        pd[I] = DualC(p[I]);
+        pd[I] = DL(p[I]);
         if (a.v <= 1e-300) continue;                    // unreferenced (the FE skips it too)
-        if (drop & DROP_DA) a = DualC(a.v);
-        DualC gb = r.g[I] / a;                          // d(g̃/a): every variation of the gap
-        for (int k = 0; k < LIN_CHUNK; k++) pd[I].d[k] = c[I] * epsN * gb.d[k];
+        if (drop & DROP_DA) a = DL(a.v);
+        DL gb = r.g[I] / a;                             // d(g̃/a): every variation of the gap
+        for (int k = 0; k < NL; k++) pd[I].d[k] = c[I] * epsN * gb.d[k];
     }
     if (drop & DROP_DDM)
         for (int I = 0; I < nps_s; I++) {
-            for (int J = 0; J < nps_s; J++) r.D[I][J] = DualC(r.D[I][J].v);
-            for (int L = 0; L < nps_m; L++) r.M[I][L] = DualC(r.M[I][L].v);
+            for (int J = 0; J < nps_s; J++) r.D[I][J] = DL(r.D[I][J].v);
+            for (int L = 0; L < nps_m; L++) r.M[I][L] = DL(r.M[I][L].v);
         }
-    const int nd = 3 * (nps_s + nps_m);
     for (int i = 0; i < 24; i++) for (int j = 0; j < 24; j++) K[i][j] = 0.0;
     for (int Kn = 0; Kn < nps_s; Kn++) {                // slave block: R = −(D·p)_K n
-        DualC Dp = 0.0;
+        DL Dp = 0.0;
         for (int I = 0; I < nps_s; I++) Dp += r.D[Kn][I] * pd[I];
         for (int d = 0; d < 3; d++) {
-            DualC R = -Dp * n[d];
-            for (int j = 0; j < nd; j++) K[3 * Kn + d][j] = -R.d[j];
+            DL R = -Dp * n[d];
+            for (int k = 0; k < nl; k++) K[3 * Kn + d][dirs[k]] = -R.d[k];
         }
     }
     for (int L = 0; L < nps_m; L++) {                   // master block: R = +(Mᵀ·p)_L n
-        DualC Mp = 0.0;
+        DL Mp = 0.0;
         for (int I = 0; I < nps_s; I++) Mp += r.M[I][L] * pd[I];
         for (int d = 0; d < 3; d++) {
-            DualC R = Mp * n[d];
-            for (int j = 0; j < nd; j++) K[3 * (nps_s + L) + d][j] = -R.d[j];
+            DL R = Mp * n[d];
+            for (int k = 0; k < nl; k++) K[3 * (nps_s + L) + d][dirs[k]] = -R.d[k];
         }
     }
+    return 0;
+}
+} // namespace detail
+
+// `eqn` (WP-273, optional): the caller's equation numbers of the nd = 3·(nps_s+nps_m) columns.
+// A column with eqn < 0 (a constrained dof the system never assembles) is not seeded and
+// returns 0; the others are bit-identical to the full pass. With ≤ 12 live columns (one side
+// fixed, the deck's rigid master) the pass runs on Dual<12> lanes instead of Dual<24>.
+// A pair with every p_I = c_I = 0 (no active node: R ≡ 0 at the frozen branch), or with no live
+// column, returns K = 0 WITHOUT integrating: status 0 then no longer says the pair integrates
+// (before WP-273 a non-overlapping inactive pair returned -1). The FE's Gram with W ≡ 0 adds
+// nothing either, so what LadrunoContactFE assembles is unchanged.
+// Lane widths: Dual<12> (<= 12 live columns), Dual<18> (<= 18: tri3-tri3), else Dual<24>.
+// A non-finite entry anywhere in K returns -4 (the caller falls back), K then undefined.
+inline int pairNormalTangent(int nps_s, const double Xs[4][3], int nps_m, const double Xm[4][3],
+                             const double refDir[3], const double p[4], const double c[4],
+                             double epsN, double K[24][24], int order = 2, int drop = 0,
+                             const int *eqn = 0) {
+    if (nps_s > 4 || nps_m > 4) return -2;             // linear facets only (the contact FE)
+    bool live = false;
+    for (int I = 0; I < nps_s; I++) if (p[I] != 0.0 || c[I] != 0.0) live = true;
+    if (!live) {
+        for (int i = 0; i < 24; i++) for (int j = 0; j < 24; j++) K[i][j] = 0.0;
+        return 0;
+    }
+    const int nd = 3 * (nps_s + nps_m);
+    int dirs[24], nl = 0;
+    for (int j = 0; j < nd; j++) if (eqn == 0 || eqn[j] >= 0) dirs[nl++] = j;
+    if (nl == 0) {                                     // every dof constrained: nothing assembles
+        for (int i = 0; i < 24; i++) for (int j = 0; j < 24; j++) K[i][j] = 0.0;
+        return 0;
+    }
+    int st;
+    if (nl <= 12)
+        st = detail::pairNormalTangentLanes<12>(nps_s, Xs, nps_m, Xm, refDir, p, c, epsN, K,
+                                                order, drop, dirs, nl);
+    else if (nl <= 18)                                 // tri3-tri3, or quads with a few fixed dofs
+        st = detail::pairNormalTangentLanes<18>(nps_s, Xs, nps_m, Xm, refDir, p, c, epsN, K,
+                                                order, drop, dirs, nl);
+    else
+        st = detail::pairNormalTangentLanes<LIN_CHUNK>(nps_s, Xs, nps_m, Xm, refDir, p, c, epsN, K,
+                                                       order, drop, dirs, nl);
+    if (st != 0) return st;
+    // WP-273 (second review): the IFT steps divide by the exact Jacobians' determinants, which
+    // are not guarded (a warped master with the gap near its centre of curvature drives
+    // A = K - H singular). A non-finite tangent must not reach the system: report it, and the
+    // contact FE assembles its penalty Gram instead (its fallback for any non-zero status).
+    for (int i = 0; i < 24; i++)
+        for (int j = 0; j < 24; j++)
+            if (!std::isfinite(K[i][j])) return -4;
     return 0;
 }
 
