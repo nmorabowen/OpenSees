@@ -55,9 +55,9 @@ using ladruno_corot::spin3;
 // =========================================================================== //
 
 SolidTransformationCorot::SolidTransformationCorot(bool consistentTangent,
-                                                   bool legacyTangent)
+                                                   bool leverTangent)
   : SolidTransformation(), numNodes(0),
-    consistent_(consistentTangent), legacy_(legacyTangent),   // Ladruno (WP-269, WP-276)
+    consistent_(consistentTangent), lever_(leverTangent),   // Ladruno (WP-269, WP-276)
     frameValid_(false)
 {
   mat3_iden(Rmat);
@@ -74,7 +74,7 @@ SolidTransformationCorot::~SolidTransformationCorot()
 SolidTransformation *
 SolidTransformationCorot::getCopy() const
 {
-  return new SolidTransformationCorot(consistent_, legacy_);   // Ladruno (WP-269, WP-276): keep the tangent option
+  return new SolidTransformationCorot(consistent_, lever_);   // Ladruno (WP-269, WP-276): keep the tangent option
 }
 
 // --------------------------------------------------------------------------- //
@@ -175,15 +175,14 @@ SolidTransformationCorot::globalizeForce(const Vector &fCore,
 }
 
 // --------------------------------------------------------------------------- //
-// (seam 3 + K_geo) stiffness to global. v2 (the default):
-//   K = R̄ k_d R̄ᵀ  +  G1 + G1ᵀ  +  Γᵀ W Γ ,
+// (seam 3 + K_geo) stiffness to global. v2:
+//   K = R̄ k_d R̄ᵀ  +  G1 + G1ᵀ ,
 //   R̄ = blockdiag(R) (rotate every 3x3 block: K(a,b) = R k_d(a,b) Rᵀ),
-//   G1[3b+i, c] = − [ spin(R f_d,b) Γ ]_{i,c}  (dominant load/spin term),
-//   Γᵀ W Γ the rotational lever (WP-276; W = Σ spin(x⁰) spin(R f_d)).
-//   NOT symmetrised. -corotTangent legacy stops before the lever (the
-//   pre-WP-276 v2.0, bit for bit). The polar Hessian (∂Γ/∂u·m) and the
-//   material-frame coupling stay deferred (header; -corotTangent consistent
-//   ships them). kGlobal MAY alias kCore.
+//   G1[3b+i, c] = − [ spin(R f_d,b) Γ ]_{i,c}  (dominant load/spin term).
+//   lever (WP-276) adds Γᵀ W Γ last (W = Σ spin(x⁰) spin(R f_d)); v2 skips
+//   it and is the pre-WP-276 tangent bit for bit. NOT symmetrised. The polar
+//   Hessian (∂Γ/∂u·m) and the material-frame coupling stay deferred (header;
+//   -corotTangent consistent ships them). kGlobal MAY alias kCore.
 // --------------------------------------------------------------------------- //
 int
 SolidTransformationCorot::globalizeStiff(const Matrix &kCore,
@@ -206,8 +205,9 @@ SolidTransformationCorot::globalizeStiff(const Matrix &kCore,
   // frame with a non-zero core force: the zero-force calls (initial stiffness,
   // Rayleigh / damping rotation, the EAS fallback) keep the v2.0 rotation, as
   // does a degraded frame (R = I, Γ = 0 — the matched pair the force uses).
-  // Otherwise the v2 path below runs (v2.0 + the lever since WP-276; the
-  // lever is zero at zero force, so those calls stay pure rotations).
+  // Otherwise the v2 path below runs (+ the lever under -corotTangent lever,
+  // WP-276; the lever is skipped at zero force, so those calls stay pure
+  // rotations).
   if (consistent_ && frameValid_) {
     bool loaded = false;
     for (int r = 0; r < ndof && !loaded; r++)
@@ -276,19 +276,21 @@ SolidTransformationCorot::globalizeStiff(const Matrix &kCore,
       }
   }
 
-  // (2b) Ladruno (WP-276): the ROTATIONAL LEVER Γᵀ W Γ, W = Σ_a spin(x_a⁰)
+  // (2b) Ladruno (WP-276, -corotTangent lever; the LadrunoUP default): the
+  //      ROTATIONAL LEVER Γᵀ W Γ, W = Σ_a spin(x_a⁰)
   //      spin(R f_d,a), the rest of the lever-arm term −Γᵀ ∂m/∂u that the
   //      v2.0 "G2 = G1ᵀ at equilibrium" note dropped. It scales with the
   //      total stress (W is the element's virial), not the strain; without it
   //      Newton expands on #1186 (spectral radius 1.97 → ≤ 1e-3 in the WP-269
   //      model). Closed form in double (LadrunoCorotLever.h), from the frame
-  //      and the core force this call already has; added last, so
-  //      -corotTangent legacy (which skips it) is the pre-WP v2.0 bit for bit.
+  //      and the core force this call already has; added last, so v2
+  //      (which skips it) is the pre-WP v2.0 bit for bit. Not symmetric
+  //      (W − Wᵀ = spin(m)).
   //      Skipped for a zero core force (W = 0: the initial-stiffness and
   //      damping-rotation callers keep the pure rotation exactly, quirk
   //      WP-269-globalizestiff-zero-force-is-a-rotation) and on a degraded
   //      frame (Γ = 0 there, so the term is zero anyway).
-  if (!legacy_ && frameValid_) {
+  if (lever_ && frameValid_) {
     bool loaded = false;
     for (int r = 0; r < ndof && !loaded; r++)
       if (fCore(r) != 0.0) loaded = true;

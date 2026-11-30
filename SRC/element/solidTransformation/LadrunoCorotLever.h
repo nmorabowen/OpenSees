@@ -39,8 +39,14 @@
 // WP-269-corot-v2-drops-rotational-lever; issue #1186). With f_d = 0, W = 0.
 //
 // x_a⁰ are the CURRENT centred coordinates (SolidTransformationCorot::xrel),
-// Γ the spatial spin map of the same frame. Not symmetrised (W is not symmetric
-// off equilibrium; nothing downstream assumes a symmetric corot tangent).
+// Γ the spatial spin map of the same frame. NOT symmetric: W − Wᵀ = spin(m),
+// m = Σ_a x_a⁰ × R f_d,a the force moment (zero only when the element force is
+// in moment balance); not symmetrised, and nothing downstream assumes a
+// symmetric corot tangent.
+//
+// Who ships it (WP-276, owner option B): -corotTangent lever (METHOD_COROT_LEVER
+// = 5), the LadrunoUP default; opt-in on LadrunoBrick and BezierTet10, whose
+// default stays v2 (no lever).
 
 #ifndef LadrunoCorotLever_h
 #define LadrunoCorotLever_h

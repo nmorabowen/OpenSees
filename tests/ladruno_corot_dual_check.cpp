@@ -53,15 +53,17 @@
 //     assembled from these element pieces at its undrained state; the spectral
 //     radius of the Newton error map I − A_T⁻¹ A_J per tangent variant.
 //  F. COST: ns per element tangent, v2.0 vs consistent (g++ -O2).
-//  H. WP-276, THE NEW DEFAULT: v2 = the pre-WP v2.0 (pre::globalizeStiff, which
-//     -corotTangent legacy keeps) + ladruno_corot::corotRotationalLever (the
-//     closed-form helper SolidTransformationCorot::globalizeStiff calls). On
+//  H. WP-276, -corotTangent lever (the LadrunoUP default; opt-in on Brick and
+//     Tet10): lever = v2 (pre::globalizeStiff, the pre-WP tangent, which
+//     -corotTangent v2 keeps bit for bit) + ladruno_corot::corotRotationalLever
+//     (the closed-form helper SolidTransformationCorot::globalizeStiff calls). On
 //     every leg-C state: the helper equals the spin-product Γᵀ W Γ (rotLever);
-//     v2 equals the oracle with ONLY the two deferred terms removed (the polar
+//     lever equals the oracle with ONLY the two deferred terms removed (the polar
 //     Hessian and the material-frame coupling with its transpose partner) to
-//     round-off, so its gap to the oracle is exactly those two; the gap is
-//     below the legacy gap. Break-the-gate: the lever with its sign flipped and
-//     the lever dropped (W = 0, which is legacy) must both fail that identity.
+//     round-off, so its gap to the oracle is exactly those two (bounded by
+//     their sum; not always below the v2 gap entry-wise). Break-the-gate: the
+//     lever with its sign flipped and the lever dropped (W = 0, which is v2)
+//     must both fail that identity.
 //     Zero core force: the lever is exactly zero. Also prints the gaps at the
 //     binary tests' states (tests/test_corot_consistent_tangent.py) and the
 //     #1186 model's spectral radius with the production helper (leg G).
@@ -886,7 +888,7 @@ static void issue1186Model()
   auto pIdx = [&](int k, int c) { return (k <= NZ - 1) ? NUF + k * 4 + c : -1; };
 
   printf("G issue #1186 model: oedometric LadrunoUP -geom corot column, undrained state, rho(I - A_T^-1 A_J)\n");
-  printf("TABLE1186 q/E | integrator | legacy v2.0 | WP-276 default (v2.0 + lever) | consistent K_uu only | consistent couplings only | fully consistent\n");
+  printf("TABLE1186 q/E | integrator | v2 | lever (v2 + Gamma^T W Gamma, the UP default) | consistent K_uu only | consistent couplings only | fully consistent\n");
   double rhoShipped02Matched = 0.0, rhoFull02Matched = 1e300;
   double rhoNewMatchedMax = 0.0, rhoNewAllMax = 0.0, rhoNew02Matched = 1e300;   // WP-276
   for (int iq = 0; iq < 4; iq++) {
@@ -994,14 +996,14 @@ static void issue1186Model()
   }
   gate(rhoFull02Matched < 1e-6, "G [#1186 model] the fully consistent tangent with matched c2 is the exact Jacobian: rho %.2e",
        rhoFull02Matched);
-  printf("G [#1186 model] q/E = 0.2, Newmark(0.6, 0.6): legacy v2.0 error map rho = %.3f (> 1 = a growing mode)\n",
+  printf("G [#1186 model] q/E = 0.2, Newmark(0.6, 0.6): v2 error map rho = %.3f (> 1 = a growing mode)\n",
          rhoShipped02Matched);
-  gate(rhoShipped02Matched > 1.0, "G [#1186 model] break-the-gate: legacy v2.0 at q/E = 0.2, Newmark(0.6, 0.6) expands: rho %.3f > 1",
+  gate(rhoShipped02Matched > 1.0, "G [#1186 model] break-the-gate: v2 at q/E = 0.2, Newmark(0.6, 0.6) expands: rho %.3f > 1",
        rhoShipped02Matched);
-  gate(rhoNewMatchedMax <= 1e-2, "H [#1186 model] the WP-276 default (v2.0 + corotRotationalLever), matched c2, every q/E: "
+  gate(rhoNewMatchedMax <= 1e-2, "H [#1186 model] lever (v2 + corotRotationalLever, the UP default), matched c2, every q/E: "
        "rho <= %.2e (q/E = 0.2: %.2e)", rhoNewMatchedMax, rhoNew02Matched);
-  gate(rhoNewAllMax < 1.0, "H [#1186 model] the WP-276 default has no expanding mode under either integrator: max rho %.3f < 1 "
-       "(Newmark(0.6, 0.3025) keeps the separate #1180 c2 mismatch)", rhoNewAllMax);
+  gate(rhoNewAllMax < 1.0, "H [#1186 model] lever has no expanding mode under either integrator: max rho %.3f < 1 "
+       "(the model's Newmark(0.6, 0.3025) rows keep the pre-WP-275 #1180 c2 mismatch)", rhoNewAllMax);
 }
 
 // =========================================================================== //
@@ -1114,7 +1116,7 @@ int main()
   const int NS = sizeof(states) / sizeof(states[0]);
   const double ORACLE_TOL = 1e-7;
   double tab[NS][6];
-  double tabH[NS][4];   // WP-276: legacy gap, v2 (default) gap, polar Hessian, material-frame pair
+  double tabH[NS][4];   // WP-276: v2 gap, lever gap, polar Hessian, material-frame pair
   const double MUTANT_TOL = 10.0 * ORACLE_TOL;
 
   for (int s = 0; s < NS; s++) {
@@ -1233,7 +1235,7 @@ int main()
     // the off-equilibrium remainder: the decomposition is what it claims
     gate(std::isfinite(tab[s][5]), "D [%s] decomposition finite", st.name);
 
-    // ---- H: WP-276, the new default v2 = legacy v2.0 + corotRotationalLever ----
+    // ---- H: WP-276, lever = v2 + corotRotationalLever ----
     {
       double Rv[9], xrr[LC::MAXN][3], Xrr[LC::MAXN][3], G[3][LC::MAXDOF], x[30];
       for (int i = 0; i < nd; i++) x[i] = sh.X[i] + u[i];
@@ -1251,25 +1253,25 @@ int main()
       }
       // J3 = the oracle without the polar Hessian and without the material-frame pair
       const double eId = maxDiff(Knew, J3, nd*nd) / sc;
-      gate(eId <= 1e-12, "H [%s] v2 == the oracle minus ONLY the polar Hessian and the material-frame pair: %.2e",
+      gate(eId <= 1e-12, "H [%s] lever == the oracle minus ONLY the polar Hessian and the material-frame pair: %.2e",
            st.name, eId);
       const double eFlip = maxDiff(Kflip, J3, nd*nd) / sc;
       const double eDrop = maxDiff(Kv2, J3, nd*nd) / sc;
       gate(eFlip > MUTANT_TOL && eFlip > 1e3 * eId,
            "H [%s] break-the-gate: the lever with its sign FLIPPED fails that identity: %.2e", st.name, eFlip);
       gate(eDrop > MUTANT_TOL && eDrop > 1e3 * eId,
-           "H [%s] break-the-gate: the lever DROPPED (W = 0, = legacy) fails that identity: %.2e", st.name, eDrop);
+           "H [%s] break-the-gate: the lever DROPPED (W = 0, = v2) fails that identity: %.2e", st.name, eDrop);
       tabH[s][0] = tab[s][1];
       tabH[s][1] = maxDiff(Knew, J, nd*nd) / sc;
       tabH[s][2] = tab[s][2];
       tabH[s][3] = maxAbs(pair, nd*nd) / sc;
-      // the v2 gap is bounded by the two deferred terms (triangle inequality on the
-      // identity above). NOT "v2 gap < legacy gap" entry-wise: on tet10_rot_large the
+      // the lever gap is bounded by the two deferred terms (triangle inequality on the
+      // identity above). NOT "lever gap < v2 gap" entry-wise: on tet10_rot_large the
       // lever cancels part of the material-frame pair at the worst entry, so the
-      // max-norm gap reads 1.51e-2 (v2) vs 1.28e-2 (legacy); the expanding #1186 mode
+      // max-norm gap reads 1.51e-2 (lever) vs 1.28e-2 (v2); the expanding #1186 mode
       // is the lever's, and the oracle identity is the exactness claim.
       gate(tabH[s][1] <= tabH[s][2] + tabH[s][3] + 1e-12,
-           "H [%s] the v2 gap %.2e <= polar Hessian %.2e + material-frame pair %.2e (legacy gap %.2e)",
+           "H [%s] the lever gap %.2e <= polar Hessian %.2e + material-frame pair %.2e (v2 gap %.2e)",
            st.name, tabH[s][1], tabH[s][2], tabH[s][3], tabH[s][0]);
       // zero core force: the lever vanishes EXACTLY (initial stiffness / damping callers)
       double f0[30] = {0}, L0[900];
@@ -1286,12 +1288,12 @@ int main()
   gate(tab[5][1] < 1e-2 * tab[2][1], "D the v2.0 gap is O(strain): small-strain %.2e << large-strain %.2e",
        tab[5][1], tab[2][1]);
 
-  // WP-276: the residual gap of the new default is the two deferred terms only
-  printf("TABLEH state | max strain | legacy v2.0 gap | WP-276 v2 gap | polar Hessian | material-frame pair\n");
+  // WP-276: the residual gap of lever is the two deferred terms only
+  printf("TABLEH state | max strain | v2 gap | lever gap | polar Hessian | material-frame pair\n");
   for (int s = 0; s < NS; s++)
     printf("TABLEH %s | %.3e | %.3e | %.3e | %.3e | %.3e\n", states[s].name,
            tab[s][0], tabH[s][0], tabH[s][1], tabH[s][2], tabH[s][3]);
-  gate(tabH[5][1] < 1e-2 * tabH[2][1], "H the v2 gap is O(strain): small-strain %.2e << large-strain %.2e",
+  gate(tabH[5][1] < 1e-2 * tabH[2][1], "H the lever gap is O(strain): small-strain %.2e << large-strain %.2e",
        tabH[5][1], tabH[2][1]);
 
   // WP-276: the gaps at the binary tests' states (tests/test_corot_consistent_tangent.py
@@ -1350,10 +1352,10 @@ int main()
       for (int i = 0; i < nd*nd; i++) Knew[i] = Kv2[i] + L[i];
       const double sc = maxAbs(J, nd*nd);
       const double eL = maxDiff(Kv2, J, nd*nd) / sc, eN = maxDiff(Knew, J, nd*nd) / sc;
-      printf("HBIN %s/%s | legacy gap %.3e | WP-276 v2 gap %.3e\n", tet ? "tet10" : "brick",
+      printf("HBIN %s/%s | v2 gap %.3e | lever gap %.3e\n", tet ? "tet10" : "brick",
              j2 ? "j2" : "elastic", eL, eN);
-      gate(eL > 1e-3 && eN < eL, "H [binary %s/%s] legacy misses by %.2e > 1e-3 (the binary break-the-gate "
-           "holds for legacy); v2 %.2e is closer", tet ? "tet10" : "brick", j2 ? "j2" : "elastic", eL, eN);
+      gate(eL > 1e-3 && eN < eL, "H [binary %s/%s] v2 misses by %.2e > 1e-3 (the binary break-the-gate "
+           "holds for v2); lever %.2e is closer", tet ? "tet10" : "brick", j2 ? "j2" : "elastic", eL, eN);
     }
   }
 

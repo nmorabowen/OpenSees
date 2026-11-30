@@ -17,7 +17,7 @@ SRC/material/nD/LadrunoDual.h), runs it and asserts every gate it prints:
      Gamma^T W Gamma;
   E  break-the-gate: the shipped v2.0 tangent and two term-dropping mutants fail;
   G  the issue #1186 model (LadrunoUP corot consolidation column);
-  H  WP-276: the default v2 = legacy v2.0 + the rotational lever (the production
+  H  WP-276: lever (the UP default) = v2 + the rotational lever (the production
      helper LadrunoCorotLever.h) is the oracle minus only the two deferred terms;
      sign-flip and dropped-lever mutants fail; the #1186 model loses its mode.
 
@@ -123,12 +123,12 @@ def test_cpp_corot_issue1186_model(run_check):
 
 
 # --------------------------------------------------------------------------- #
-#  WP-276: the default corot tangent v2 = legacy v2.0 + the rotational lever  #
+#  WP-276: -corotTangent lever = v2 + the rotational lever (the UP default)  #
 # --------------------------------------------------------------------------- #
 @pytest.mark.zone_a
 @pytest.mark.t1
 def test_cpp_corot_wp276_default_is_oracle_minus_deferred(run_check):
-    """Leg H: v2 (legacy + ladruno_corot::corotRotationalLever, the helper
+    """Leg H: lever (v2 + ladruno_corot::corotRotationalLever, the helper
     globalizeStiff calls) equals the Dual oracle with ONLY the polar Hessian and
     the material-frame pair removed, to round-off, on every state; the sign-flip
     and the dropped-lever mutants fail that identity; the lever is exactly zero
@@ -137,7 +137,7 @@ def test_cpp_corot_wp276_default_is_oracle_minus_deferred(run_check):
     for st in _STATES:
         m = re.search(r"ok  : H \[%s\] the production corotRotationalLever .*: (\S+)" % st, out)
         assert m and float(m.group(1)) <= 1e-14, f"{st}:\n{out}"
-        m = re.search(r"ok  : H \[%s\] v2 == the oracle minus ONLY .*: (\S+)" % st, out)
+        m = re.search(r"ok  : H \[%s\] lever == the oracle minus ONLY .*: (\S+)" % st, out)
         assert m and float(m.group(1)) <= 1e-12, f"{st}:\n{out}"
         for mut in ("FLIPPED", "DROPPED"):
             assert re.search(r"ok  : H \[%s\] break-the-gate: the lever .*%s" % (st, mut), out), f"{st} {mut}:\n{out}"
@@ -148,10 +148,10 @@ def test_cpp_corot_wp276_default_is_oracle_minus_deferred(run_check):
         c = [x.strip() for x in ln[len("TABLEH "):].split(" | ")]
         body[c[0]] = [float(x) for x in c[1:]]
     assert set(body) == set(_STATES), rows
-    # [max strain, legacy gap, v2 gap, polar Hessian, material-frame pair]
+    # [max strain, v2 gap, lever gap, polar Hessian, material-frame pair]
     for st, (eps, leg, new, hess, pair) in body.items():
         assert new <= hess + pair + 1e-12, (st, body[st])
-    # the lever is the bulk of the legacy gap on the plastic H8 states
+    # the lever is the bulk of the v2 gap on the plastic H8 states
     assert body["h8_plastic"][2] < 0.1 * body["h8_plastic"][1]
     assert body["h8_plastic_large"][2] < 0.1 * body["h8_plastic_large"][1]
 
@@ -159,12 +159,13 @@ def test_cpp_corot_wp276_default_is_oracle_minus_deferred(run_check):
 @pytest.mark.zone_a
 @pytest.mark.t1
 def test_cpp_corot_wp276_issue1186_model(run_check):
-    """Leg G with the production helper: the WP-276 default removes the
+    """Leg G with the production helper: lever (the UP default) removes the
     expanding #1186 mode (rho <= 1e-2 with matched c2 at every q/E; < 1 under
-    the battery Newmark(0.6, 0.3025), where the #1180 c2 mismatch remains)."""
+    the model's Newmark(0.6, 0.3025) rows, which keep the pre-WP-275 #1180 c2
+    mismatch)."""
     _, out = run_check
-    assert re.search(r"ok  : G \[#1186 model\] break-the-gate: legacy v2.0 .* expands", out), out
-    assert re.search(r"ok  : H \[#1186 model\] the WP-276 default .*matched c2", out), out
-    assert re.search(r"ok  : H \[#1186 model\] the WP-276 default has no expanding mode", out), out
+    assert re.search(r"ok  : G \[#1186 model\] break-the-gate: v2 .* expands", out), out
+    assert re.search(r"ok  : H \[#1186 model\] lever .*matched c2", out), out
+    assert re.search(r"ok  : H \[#1186 model\] lever has no expanding mode", out), out
     for kind in ("brick/elastic", "brick/j2", "tet10/elastic", "tet10/j2"):
-        assert re.search(r"ok  : H \[binary %s\] legacy misses" % kind, out), (kind, out)
+        assert re.search(r"ok  : H \[binary %s\] v2 misses" % kind, out), (kind, out)

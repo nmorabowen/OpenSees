@@ -31,8 +31,8 @@ status: "open"
 
 #### Follow-up (WP-276)
 
-- The default (v2) now adds the rotational lever Γᵀ W Γ after G1 + G1ᵀ. It keeps the
-  pure rotation: W = 0 when f_d = 0, and the lever step is also skipped outright on an
+- `-corotTangent lever` (the LadrunoUP default; opt-in on Brick / Tet10) adds the
+  rotational lever Γᵀ W Γ after G1 + G1ᵀ. It keeps the pure rotation: W = 0 when f_d = 0, and the lever step is also skipped outright on an
   all-zero core force (and on a degraded frame), so `globalizeStiff(k, zeroF)` stays
   R̄ k R̄ᵀ bit for bit. For the lever the value sniff costs nothing: an exactly-zero
   force has a zero lever anyway.

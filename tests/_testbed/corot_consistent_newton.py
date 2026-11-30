@@ -1,13 +1,14 @@
 """WP-269 (D-COROT) / WP-276 -- Newton iterations and convergence RATE of the
-corot tangents (default v2 = v2.0 + the rotational lever since WP-276;
-``-corotTangent legacy`` = the pre-WP-276 v2.0; ``-corotTangent consistent``),
-on -geom corot decks; a byte-exact digest of one tangent's paths; and the issue
-#1186 forced-iteration probe.
+corot tangents (``v2``, ``lever`` = v2 + the rotational lever (WP-276),
+``consistent`` (WP-269)), on -geom corot decks; a byte-exact digest of one
+tangent's paths; and the issue #1186 forced-iteration probe.
 
 TANGENTS (--tangent / --pair names)
-    default     no -corotTangent flag (WP-276: v2.0 + the rotational lever)
-    v2          -corotTangent v2 (the same as default)
-    legacy      -corotTangent legacy (the pre-WP-276 default, bit for bit)
+    default     no -corotTangent flag: the ELEMENT's default (WP-276 option B):
+                v2 on LadrunoBrick and BezierTet10, lever on LadrunoUP
+    v2          -corotTangent v2 (the pre-WP-276 tangent, bit for bit)
+    legacy      -corotTangent legacy (an alias of v2)
+    lever       -corotTangent lever (v2 + Gamma^T W Gamma)
     consistent  -corotTangent consistent (WP-269, the exact tangent)
 
 WHAT IT RUNS
@@ -33,8 +34,7 @@ WHAT IT RUNS
     tolerance makes it fail on round-off, not on its tangent).
 
     Each case runs twice, the two tangents of --pair (default
-    "default,consistent"; "legacy,default" compares the WP-276 default with the
-    tangent it replaced).
+    "default,consistent"; "v2,lever" compares the two non-consistent tangents).
     Per case the harness prints, in this order:
       1. the per-step iteration counts of both runs, and which run FAILED at which
          step, if any;
@@ -62,32 +62,33 @@ WHAT IT RUNS
     After step 1 of up_column (Newmark 0.6, 0.6), step 2 is run with the test
     forced to keep iterating (NormUnbalance 1e-30, --probe-iters iterations) and
     prints the residual norms (ops.testNorm()) and the per-iteration ratio, for
-    default, legacy and consistent. The issue's symptom is a ratio of 1.5-1.7 once
-    the residual reaches round-off; a consistent tangent should stagnate at
-    round-off. Measured on the d63dab7b1 MSVC build (pre-WP-276, so its "default"
-    is today's legacy): 1.506 per iteration (1e-11 to 6e2 over ~75 iterations),
-    consistent 1.006 over 100 (3.5e-12 ... 1.3e-11). WP-276 expects default to
-    print NO GROWTH (the g++ model: rho 1.97 -> 6e-4).
-    Default --probe-iters 100: a 30-iteration window is noisy. The harness
-    reports the growth from the smallest residual to the largest after it
-    (endpoint to endpoint, x1.46 on that build; the steady phase is x1.506).
+    default (lever on the UP), v2 and consistent. The issue's symptom is a ratio
+    of 1.5-1.7 once the residual reaches round-off; a consistent tangent should
+    stagnate at round-off. v2 (the pre-WP-276 UP default): steady phase x1.506
+    per iteration (d63dab7b1); the harness prints the endpoint-to-endpoint growth
+    from the smallest residual to the largest after it (x1.46 on d63dab7b1,
+    x1.449 on ae06bb6c0, up to 6.8e2). lever and consistent: NO GROWTH
+    (ae06bb6c0: lever stays in 2.6e-12 ... 1.5e-11).
+    Default --probe-iters 100: a 30-iteration window is noisy.
 
 DIGEST MODE (--digest [--tangent NAME])
     Prints ONLY the physics of the --tangent tangent (default: the default) for
     every case, one value per line as float.hex() plus the iteration counts. The
-    format is unchanged since WP-269. WP-269 left the default corot path
-    unchanged (pre-WP-269 digest == WP-269 digest, sha256 45A6A8A4...15D105D6, 328
-    lines, PR #1193). WP-276 changes the default, so the identity check is now
-    `--digest --tangent legacy` on a WP-276 build == `--digest` on a pre-WP-276
-    build, AS BYTES. Build stamps go to stderr.
+    format is unchanged since WP-269. Identity checks for WP-276 (option B), AS
+    BYTES, against `--digest` on a pre-WP-276 build (the reference, after
+    WP-275's deck rows: sha256 AC29490F..., 406 lines, build 87a50e2db):
+      `--digest --tangent v2` on the WP-276 build: EVERY case identical;
+      `--digest` (the default) on the WP-276 build: the brick_* and tet10_*
+      cases identical (Brick / Tet10 default = v2); the up_* cases differ (the UP
+      default is lever). Build stamps go to stderr.
 
 USAGE (the orchestrator, after building; from tests/)
     py -3.12 -S _testbed/corot_consistent_newton.py
     py -3.12 -S _testbed/corot_consistent_newton.py --probe1186 --probe-iters 100
-    py -3.12 -S _testbed/corot_consistent_newton.py --pair legacy,default
-    py -3.12 -S _testbed/corot_consistent_newton.py --digest --tangent legacy > wp276.legacy.digest.txt
+    py -3.12 -S _testbed/corot_consistent_newton.py --pair v2,lever
+    py -3.12 -S _testbed/corot_consistent_newton.py --digest --tangent v2 > wp276.v2.digest.txt
     py -3.12 -S _testbed/corot_consistent_newton.py --digest --dist <pre-WP dist/bin> > pre.digest.txt
-    fc /b wp276.legacy.digest.txt pre.digest.txt
+    fc /b wp276.v2.digest.txt pre.digest.txt
 
     (--digest with the default --tangent never passes -corotTangent, so it runs on
     a pre-WP-269 engine too.)
@@ -125,6 +126,7 @@ TANGENTS = {
     "default": [],
     "v2": ["-corotTangent", "v2"],
     "legacy": ["-corotTangent", "legacy"],
+    "lever": ["-corotTangent", "lever"],
     "consistent": CONS,
 }
 
@@ -423,7 +425,7 @@ def main(argv=None):
     ap.add_argument("--tangent", default="default", choices=sorted(TANGENTS),
                     help="the tangent --digest runs (WP-276)")
     ap.add_argument("--pair", default="default,consistent",
-                    help="the two tangents the comparison runs, e.g. legacy,default (WP-276)")
+                    help="the two tangents the comparison runs, e.g. v2,lever (WP-276)")
     a = ap.parse_args(argv)
     pair = a.pair.split(",")
     if len(pair) != 2 or any(t not in TANGENTS for t in pair):
@@ -453,7 +455,7 @@ def main(argv=None):
         print("pair %s vs %s" % (pair[0], pair[1]))
 
     if a.probe1186:
-        for label in ("default", "legacy", "consistent"):
+        for label in ("default", "v2", "consistent"):
             norms = _probe(ops, TANGENTS[label], a)
             if norms is None:
                 print("PROBE %s: step 1 failed" % label)

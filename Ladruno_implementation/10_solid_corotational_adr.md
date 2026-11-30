@@ -270,10 +270,12 @@ completion (§8).
 > rotational lever $\Gamma^T W \Gamma$, $W = \sum_a \mathrm{spin}(x^0_a)\,\mathrm{spin}(\mathbf R f_{d,a})$,
 > the rest of $-\Gamma^T\partial m/\partial u$, which scales with the STRESS
 > (issue #1186). WP-269 (#1193) shipped the full consistent tangent opt-in
-> (`-corotTangent consistent`, Dual<3n>). WP-276 makes the default `v2` =
-> v2.0 + $\Gamma^T W \Gamma$ (closed form); `-corotTangent legacy` keeps the
-> pre-WP-276 v2.0 bit for bit. The two O(strain) terms below are still deferred
-> in `v2`.
+> (`-corotTangent consistent`, Dual<3n>). WP-276 adds `-corotTangent lever` =
+> v2.0 + $\Gamma^T W \Gamma$ (closed form, method id 5): the LadrunoUP default
+> (owner option B); LadrunoBrick and BezierTet10 keep v2.0 (`v2`, alias
+> `legacy`) as their default, bit for bit, with `lever` opt-in (it changes βK
+> Rayleigh answers there, #1213, and is slower on Tet10 + J2, #1212). The two
+> O(strain) terms below are still deferred in `v2` and `lever`.
 
 ---
 
