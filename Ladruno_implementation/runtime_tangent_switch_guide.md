@@ -79,11 +79,22 @@ written by a pre-WP-274 build does not restore (it fails closed, by name).
 `-smoothNormal -geomtan` at parse time reads 1, but its adapters suppress the faceted block (the
 handler warns once); a runtime switch to geomtan on it is refused.
 
-**OpenSeesSP:** after partitioning the elements live in the subdomains, so `setParameter` takes
-the vanilla transport for the four tokens (the DDM check still runs on the master, but an
-object's refusal is NOT surfaced). `contactTangent` is refused under OpenSeesSP. OpenSees and
-OpenSeesMP (one domain per process) have the full behaviour. Deck:
-`tests/_testbed/wp274_sp_deck.tcl`.
+**OpenSeesMP** (`OpenSeesMP.exe`, `openseesmp.pyd`): every rank runs the script on its own
+Domain, and the switch acts on that rank's objects. Refusals are **per rank**: the same command
+fails only on the rank whose selection is refused (an element that lives on another rank, a token
+none of the rank's objects has); the engine reduces nothing. So give each rank its OWN targets.
+`analyze`'s return code and iteration counts are identical on every rank under Mumps (every rank
+gets the same summed B and solution X), and the recipe reduces each decision across the ranks
+(`getNP` / `send` / `recv` / `Bcast`, Tcl `send` / `recv`): a failed step falls back on every
+rank or on none, a switch refused on any rank raises on every rank, and a step that fails on
+SOME ranks only raises everywhere (their committed states already differ). Not covered: a
+material refusing INSIDE `analyze` (LADRUNO_MATERIAL_REFUSED) on one rank can desynchronize the
+ranks within the solve before the recipe sees a code. Gates: `tests/test_wp274_mp.py`
+(`tests/_testbed/wp274_mp_check.py`, `tests/_testbed/wp274_mp_deck.tcl`).
+
+**OpenSeesSP is not supported** (owner, 2026-11-30: the fork runs MP): the four tokens and
+`contactTangent` are refused by name there ("not supported under OpenSeesSP; use OpenSees or
+OpenSeesMP"). Check deck: `tests/_testbed/wp274_sp_deck.tcl`.
 
 ## The recipe: exact first, robust fallback
 

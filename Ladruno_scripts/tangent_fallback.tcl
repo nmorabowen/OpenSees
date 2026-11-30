@@ -22,6 +22,43 @@
 #     the robust tangent (WP-274 D-B), so a failed step there is an error at once. Targets listed
 #     before the refusing one are switched back.
 
+# OpenSeesMP: every rank runs the deck on its own Domain. Each decision (did the step fail? was a
+# switch refused?) is reduced across the ranks with the MP interpreter's send / recv (rank 0
+# gathers, then broadcasts with `send data` / `recv var`), so every rank takes the same branch.
+# Pass each rank its OWN targets. Sequential (getNP absent or 1): no reduction.
+proc tangent_fallback_np {} {
+    if {[info commands getNP] eq ""} { return 1 }
+    return [getNP]
+}
+
+proc tangent_fallback_mp_sum {x} {
+    set np [tangent_fallback_np]
+    if {$np < 2} { return $x }
+    if {[getPID] == 0} {
+        set tot $x
+        for {set p 1} {$p < $np} {incr p} {
+            recv -pid $p v
+            set tot [expr {$tot + $v}]
+        }
+        send $tot
+        return $tot
+    }
+    send -pid 0 $x
+    recv tot
+    return $tot
+}
+
+# the code every rank acts on: all failed -> fail, none -> 0, SOME -> an error on every rank
+proc tangent_fallback_agree {code k} {
+    set np [tangent_fallback_np]
+    if {$np < 2} { return $code }
+    set nfail [tangent_fallback_mp_sum [expr {$code != 0 ? 1 : 0}]]
+    if {$nfail == 0} { return 0 }
+    if {$nfail == $np} { return [expr {$code != 0 ? $code : -3}] }
+    error "analyze_with_tangent_fallback: step $k: OpenSeesMP analyze failed on $nfail of $np ranks\
+           only; the ranks' committed states differ and the recipe cannot continue consistently"
+}
+
 proc tangent_fallback_switch {targets value} {
     foreach t $targets {
         set kind [lindex $t 0]
@@ -42,7 +79,7 @@ proc tangent_fallback_switch {targets value} {
 
 # the fraction `frac` of the nominal step as `nsub` equal sub-steps, one analyze each;
 # returns {code committedFraction}
-proc tangent_fallback_substeps {dt nsub setIncrement frac} {
+proc tangent_fallback_substeps {dt nsub setIncrement frac {k 0}} {
     set h [expr {double($frac) / $nsub}]
     set static [expr {$dt eq "" || $dt == 0}]
     set scaled [expr {$static && $h != 1.0}]
@@ -50,6 +87,7 @@ proc tangent_fallback_substeps {dt nsub setIncrement frac} {
     set code 0
     for {set i 0} {$i < $nsub} {incr i} {
         if {$static} { set code [analyze 1] } else { set code [analyze 1 [expr {$dt * $h}]] }
+        set code [tangent_fallback_agree $code $k]
         if {$code != 0} { break }
     }
     if {$scaled} { {*}$setIncrement 1.0 }
@@ -57,7 +95,12 @@ proc tangent_fallback_substeps {dt nsub setIncrement frac} {
 }
 
 proc tangent_fallback_switch_or_error {targets value back k code fallbacks} {
-    if {[catch {tangent_fallback_switch $targets $value} msg]} {
+    set failed [catch {tangent_fallback_switch $targets $value} msg]
+    if {[tangent_fallback_np] > 1} {                    ;# MP: a refusal on any rank stops all
+        set nref [tangent_fallback_mp_sum $failed]
+        if {$nref > 0 && !$failed} { set failed 1; set msg "refused on $nref other rank(s)" }
+    }
+    if {$failed} {
         if {$back ne ""} { tangent_fallback_switch $targets $back }
         error "analyze_with_tangent_fallback: step $k failed (analyze -> $code) after $fallbacks\
                fallback(s); the switch of the targets to $value was REFUSED ($msg; see the WARNING\
@@ -76,14 +119,14 @@ proc analyze_with_tangent_fallback {nsteps dt targets {robust 0} {exact 1} {maxR
     tangent_fallback_switch_or_error $targets $exact {} -1 0 0
     set fallbacks 0
     for {set k 0} {$k < $nsteps} {incr k} {
-        set code [lindex [tangent_fallback_substeps $dt 1 $setIncrement 1.0] 0]
+        set code [lindex [tangent_fallback_substeps $dt 1 $setIncrement 1.0 $k] 0]
         if {$code == 0} { continue }
         tangent_fallback_switch_or_error $targets $robust $exact $k $code $fallbacks
         set done 0.0
         for {set r 1} {$r <= $maxRetry} {incr r} {
             incr fallbacks
             set nsub [expr {$cutback ne "" ? int(pow($cutback, $r)) : 1}]
-            lassign [tangent_fallback_substeps $dt $nsub $setIncrement [expr {1.0 - $done}]] code now
+            lassign [tangent_fallback_substeps $dt $nsub $setIncrement [expr {1.0 - $done}] $k] code now
             set done [expr {$done + $now}]
             if {$code == 0} { break }
         }

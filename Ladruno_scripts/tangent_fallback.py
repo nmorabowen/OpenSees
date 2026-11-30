@@ -37,6 +37,14 @@ Caveats:
     robust tangent (owner decision D-B, 2026-11-30: the sensitivities of a step that commits on a
     non-consistent tangent are wrong, and ``analyze`` commits). So under DDM the recipe cannot
     fall back: a failed step raises TangentFallbackError at once (the exact tangent stays on);
+  * OpenSeesMP (``openseesmp.pyd``; every rank runs the script on its own Domain): pass each rank
+    its OWN targets (a rank whose elements have no such switch refuses an ``("all", token)``
+    target: "no element claimed"). Every decision is reduced across the ranks (``getNP`` /
+    ``send`` / ``recv`` / ``Bcast``): a failed step falls back on every rank or none, a switch
+    refused on any rank stops every rank, and a step that fails on SOME ranks only raises
+    everywhere (the committed states already differ). An element-local refusal INSIDE ``analyze``
+    (a material returning LADRUNO_MATERIAL_REFUSED) can still desynchronize the ranks inside the
+    solve, before the recipe sees a return code: that is outside its reach;
   * a static ``cutback`` needs ``set_increment(scale)``: the helper cannot read the integrator's
     load increment, so it asks the script to scale it (``scale`` = 1/n before the sub-steps, 1.0
     after).
@@ -103,7 +111,52 @@ def switch_targets(targets, value, ops=None):
             raise ValueError(f"unknown tangent target kind {kind!r} (ele|range|all|contact)")
 
 
-def _substeps(ops, dt, nsub, set_increment, frac):
+# ---- OpenSeesMP (openseesmp.pyd): every rank runs this on its own Domain. Each DECISION the
+# recipe takes (did the step fail? was a switch refused?) is reduced across the ranks, so every
+# rank takes the same branch; a rank-local decision would desynchronize the ranks and deadlock
+# the next collective solve. Sequential engines (no getNP, or getNP() == 1) skip all of it.
+def _nproc(ops):
+    try:
+        return int(ops.getNP())
+    except Exception:                              # sequential pyd / mocks: no MP commands
+        return 1
+
+
+def _scalar(v):
+    return float(v[0] if isinstance(v, (list, tuple)) else v)
+
+
+def _mp_sum(ops, x):
+    """Sum of x over the ranks, the same on every rank (rank 0 gathers, then broadcasts)."""
+    np_, pid = _nproc(ops), int(ops.getPID())
+    if pid == 0:
+        tot = float(x)
+        for p in range(1, np_):
+            tot += _scalar(ops.recv("-pid", p))
+        ops.Bcast(tot)
+        return tot
+    ops.send("-pid", 0, float(x))
+    return _scalar(ops.Bcast())
+
+
+def _agree(ops, code, k):
+    """The analyze code every rank acts on. All ranks failed -> a failure everywhere; none -> 0;
+    SOME -> the committed states already differ (the failed ranks reverted, the others committed):
+    no consistent continuation exists, so every rank raises."""
+    np_ = _nproc(ops)
+    if np_ < 2:
+        return code
+    nfail = int(round(_mp_sum(ops, 1.0 if code != 0 else 0.0)))
+    if nfail == 0:
+        return 0
+    if nfail == np_:
+        return code if code != 0 else -3
+    raise TangentFallbackError(k, code, 0, f"OpenSeesMP: analyze failed on {nfail} of {np_} "
+                               "ranks only; the ranks' committed states differ and the recipe "
+                               "cannot continue consistently")
+
+
+def _substeps(ops, dt, nsub, set_increment, frac, k=0):
     """Run the fraction ``frac`` of the nominal step as ``nsub`` equal sub-steps, ONE analyze at a
     time (each converged sub-step commits). Returns (code, the fraction now committed)."""
     h = frac / nsub
@@ -113,6 +166,7 @@ def _substeps(ops, dt, nsub, set_increment, frac):
     try:
         for i in range(nsub):
             code = ops.analyze(1) if dt is None else ops.analyze(1, dt * h)
+            code = _agree(ops, code, k)
             if code != 0:
                 return code, i * h
         return 0, frac
@@ -122,15 +176,22 @@ def _substeps(ops, dt, nsub, set_increment, frac):
 
 
 def _switch_or_raise(targets, value, back, ops, k, code, fallbacks, committed):
+    err = None
     try:
         switch_targets(targets, value, ops)
-    except (TangentFallbackError, ValueError):
+    except ValueError:
         raise
     except Exception as exc:                       # refused (e.g. D-B under DDM)
+        err = exc
+    if _nproc(ops) > 1:                            # MP: a refusal on ANY rank stops every rank
+        nref = int(round(_mp_sum(ops, 1.0 if err is not None else 0.0)))
+        if nref > 0 and err is None:
+            err = RuntimeError(f"refused on {nref} other rank(s)")
+    if err is not None:
         if back is not None:
             switch_targets(targets, back, ops)     # undo a partial switch; exact is always allowed
-        raise TangentFallbackError(k, code, fallbacks, _REFUSED.format(v=value, exc=exc, back=back),
-                                   committed) from exc
+        raise TangentFallbackError(k, code, fallbacks, _REFUSED.format(v=value, exc=err, back=back),
+                                   committed) from err
 
 
 def analyze_with_tangent_fallback(nsteps, dt, targets, robust=0, exact=1, maxRetry=1, cutback=None,
@@ -157,7 +218,7 @@ def analyze_with_tangent_fallback(nsteps, dt, targets, robust=0, exact=1, maxRet
     _switch_or_raise(targets, exact, None, ops, -1, 0, 0, 0.0)
     fallbacks = 0
     for k in range(int(nsteps)):
-        code, _ = _substeps(ops, dt, 1, set_increment, 1.0)
+        code, _ = _substeps(ops, dt, 1, set_increment, 1.0, k)
         if code == 0:
             continue
         _switch_or_raise(targets, robust, exact, ops, k, code, fallbacks, 0.0)
@@ -168,7 +229,7 @@ def analyze_with_tangent_fallback(nsteps, dt, targets, robust=0, exact=1, maxRet
                 if log is not None:
                     log.append(k)
                 nsub = cutback ** r if cutback is not None else 1
-                code, now = _substeps(ops, dt, nsub, set_increment, 1.0 - done)
+                code, now = _substeps(ops, dt, nsub, set_increment, 1.0 - done, k)
                 done += now
                 if code == 0:
                     break

@@ -7452,10 +7452,9 @@ int
 ladrunoContactTangent(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv)
 {
 #ifdef _PARALLEL_PROCESSING
-    // Review of #1207, M5: under OpenSeesSP the contact adapters live in the subdomains'
-    // analysis models, which this command cannot reach. Refused by name.
-    opserr << "WARNING contactTangent: not available in OpenSeesSP (the contact adapters live in "
-              "the subdomains); use OpenSees or OpenSeesMP (WP-274)\n";
+    // Ladruno WP-274 (owner, 2026-11-30): OpenSeesSP is not a supported build. Refused.
+    opserr << "WARNING contactTangent: the WP-274 tangent switch is not supported under "
+              "OpenSeesSP; use OpenSees or OpenSeesMP\n";
     return TCL_ERROR;
 #endif
     OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);
@@ -12235,23 +12234,11 @@ setParameter(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **arg
     if (ladruno_tangent_switch::refuseRobustUnderDDM(tok, newValue))   // D-B: refused, untouched
       return TCL_ERROR;
 #ifdef _PARALLEL_PROCESSING
-    // Ladruno WP-274 (review of #1207, M5): OpenSeesSP. After partitioning the elements live
-    // in the subdomains, which only PartitionedDomain::addParameter reaches (it forwards the
-    // ElementStateParameter). So the token takes the vanilla transport, with the D-B check
-    // above but WITHOUT the verdict: an object's refusal is not surfaced under OpenSeesSP.
-    {
-      int tempParamId = 0;
-      Parameter* tempParam;
-      ParameterIter& tempParamIter = theDomain.getParameters();
-      while ((tempParam = tempParamIter()) != 0)
-        if (tempParam->getTag() > tempParamId)
-          tempParamId = tempParam->getTag();
-      ++tempParamId;
-      ElementStateParameter theParameter(tempParamId, newValue, &argv[argLoc], argc-argLoc, flag, &eleIDs);
-      theDomain.addParameter(&theParameter);
-      theDomain.removeParameter(tempParamId);
-      return TCL_OK;
-    }
+    // Ladruno WP-274 (owner, 2026-11-30): OpenSeesSP is not a supported build (the fork
+    // runs OpenSeesMP); its partitioned elements are out of this loop's reach. Refused.
+    opserr << "WARNING setParameter " << tok << ": the WP-274 tangent switch is not supported "
+              "under OpenSeesSP; use OpenSees or OpenSeesMP\n";
+    return TCL_ERROR;
 #endif
     if (ladruno_tangent_switch::refuseSelection(&theDomain, tok, eleListGiven, flag, eleIDs))
       return TCL_ERROR;                             // empty -ele / a missing tag: untouched

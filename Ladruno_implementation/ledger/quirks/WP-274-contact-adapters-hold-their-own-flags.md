@@ -26,6 +26,6 @@ status: "open"
   declared `-smoothNormal -geomtan` at parse time reads 1, but its adapters suppress the faceted
   dn/du block (the handler warns once, WARN_SMOOTH_DOWNGRADE); a runtime switch to geomtan on it is
   refused.
-- **OpenSeesSP:** the adapters live in the subdomains' analysis models; `contactTangent` is
-  refused by name there (review of #1207, M5).
+- **OpenSeesSP:** not a supported build (owner, 2026-11-30); `contactTangent` and the four
+  setParameter tokens are refused by name there.
 - **Grep:** `getLadrunoContactTag` in `SRC/`.
