@@ -85,8 +85,8 @@ def _run(n_conf, n_steps, ladruno=True):
 # WP-278: `-dualTangent on` became the LadrunoSANISAND parser default wherever it can
 # act (IntScheme 1 or 2 with TanType 2, no -implex). These decks pin the EXISTING
 # schemes, tangent included, so those decks name the pre-WP-278 default explicitly:
-# `-dualTangent off`. Every other deck is quietly off already, and an explicit flag
-# there is refused (ADR 86's rule), so it is not given.
+# `-dualTangent off`. Every other deck is quietly off already (an explicit `off` would
+# be accepted there as a no-op since the owner's WP-278 ruling, but is not needed).
 _OFF = ("-dualTangent", "off")
 
 

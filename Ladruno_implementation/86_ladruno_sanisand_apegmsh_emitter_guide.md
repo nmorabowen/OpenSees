@@ -87,9 +87,10 @@ different command name plus the flags. Class tags 33019 / 33020 / 33021 (base / 
 > (`-dualTangent on (DEFAULT since WP-278 ...)`). It is unsymmetric, as TanType 2 was: the
 > unsymmetric-system rule above is unchanged.
 >
-> **Emit `-dualTangent off` to reproduce a pre-WP-278 run bit for bit**, and only where it can act
-> (IntScheme 1 or 2 with TanType 2, no `-implex`): an explicit `-dualTangent` -- on OR off -- on any
-> other deck is refused, as every flag that cannot act is.
+> **Emit `-dualTangent off` to reproduce a pre-WP-278 run bit for bit.** It is accepted on every
+> deck (owner, 2026-12-01): where the dual cannot act (IntScheme other than 1 or 2, TanType 0 or
+> 1, `-implex`) it is a reported no-op, never a WARNING, so an emitter may write it
+> unconditionally. An explicit `-dualTangent on` on such a deck is refused.
 
 Registered in **both** interpreters, so both emitters work with no further wiring.
 

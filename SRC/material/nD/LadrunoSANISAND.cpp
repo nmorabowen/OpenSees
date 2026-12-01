@@ -215,7 +215,7 @@ OPS_LadrunoSANISAND(void)
                << " <-cppmLineSearch on|off> <-cppmStart trial|explicit>"       // Ladruno WP-130
                << " <-cppmTangent fixed|vanilla>"                                // Ladruno WP-130
                << " <-meFallback cppm|off>"                                      // Ladruno WP-130
-               << " <-dualTangent [on|off] (default: on where it can act, WP-278)>"  // Ladruno WP-272, WP-278
+               << " <-dualTangent [on|off] (default: on where it can act; off accepted anywhere, WP-278)>"  // Ladruno WP-272, WP-278
                << " <-errFloor sigRef?> <-alphaBoundTol kappa?> <-alphaEntryTol kappaEntry?> <-alphaProject 0|1>"  // Ladruno WP-129
                << " <-sasAlphaIn reseat|bracket|stale> <-sasErrorVars full|stress>"   // Ladruno WP-129
                << " <-sasHFloor cA?> <-sasReseatHyst cRev?> <-sasSoftCap kappa?>"     // Ladruno WP-151
@@ -1341,7 +1341,11 @@ OPS_LadrunoSANISAND(void)
     // the IFT tangent at the CPPM root); anywhere else it could not act, so it is
     // refused (ADR 86's rule), as is -implex (whose tangent is Ce(p_n) whatever
     // TanType says).
-    if (sawDualTangent) {   // validated on GIVEN, whatever its value (ADR 86's rule)
+    // Ladruno WP-278 (owner, 2026-12-01): an explicit `-dualTangent off` is
+    // ACCEPTED everywhere -- where the dual cannot act it is a no-op (the
+    // startup line says so), so a deck can name `off` unconditionally to
+    // reproduce pre-WP-278 behaviour. Only `on` is validated (WP-272's rule).
+    if (sawDualTangent && dualTangent != 0) {
         if ((int)oData[0] != INT_LSANISAND_ModifiedEuler && (int)oData[0] != INT_LSANISAND_BackwardEuler) {
             opserr << "WARNING nDMaterial LadrunoSANISAND tag " << tag
                    << ": -dualTangent needs IntScheme 1 (ModifiedEuler: the dual of the executed"
@@ -1749,10 +1753,18 @@ LadrunoSANISAND::setLadrunoDualTangent(int on, bool verbose, bool byDefault)   /
                << ": -dualTangent off (default for this deck: the dual tangent "
                << (why != 0 ? why : "cannot act here") << ")" << endln;
     }
-    else
-        opserr << "LadrunoSANISAND tag " << this->getTag()
-               << ": -dualTangent off (user) -- TanType 2 hands out mCep_Consistent,"
-                  " the pre-WP-278 default" << endln;
+    else {
+        // Ladruno WP-278: `off` is accepted where the dual cannot act; say it is a no-op
+        const char *why = this->ladrunoDualUnqualified();
+        if (why != 0)
+            opserr << "LadrunoSANISAND tag " << this->getTag()
+                   << ": -dualTangent off (user; a no-op on this deck: the dual tangent "
+                   << why << ")" << endln;
+        else
+            opserr << "LadrunoSANISAND tag " << this->getTag()
+                   << ": -dualTangent off (user) -- TanType 2 hands out mCep_Consistent,"
+                      " the pre-WP-278 default" << endln;
+    }
 }
 
 // Ladruno WP-278: the parser's default (see the header). 0 = on.

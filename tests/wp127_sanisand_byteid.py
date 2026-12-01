@@ -168,7 +168,7 @@ def deck_md3d():
 
 # WP-278: appended to the ls3d deck only (set by run_all). ls3d is the one deck
 # here where the dual tangent can act (IntScheme 1 + TanType 2 by default; the
-# campaign decks run TanType 0, where an explicit -dualTangent is refused). The
+# campaign decks run TanType 0, where it is quietly off). The
 # deck has zero free DOF and pins no tangent, so the default (dual) run and the
 # ("-dualTangent", "off") run must BOTH reproduce the pre-WP-127 baseline.
 LS3D_EXTRA = ()

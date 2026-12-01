@@ -20,11 +20,19 @@ status: "open"
   small decks the dual needs 3-12x fewer iterations with no failed steps (research bench
   `gitAPE/dual-numbers-opensees/research/07_dsan_measurement.md`, `09_large_model_measurement.md`).
 - **Reproducing a pre-WP-278 run:** `-dualTangent off` restores it bit for bit (the WP-127 /
-  129 / 130 byte-id baselines run that way). It is accepted only where the dual could act: an
-  explicit `-dualTangent` (on OR off) on IntScheme 129 / 0..9 other than 1, 2 / TanType 0, 1 /
-  `-implex` is refused, as every flag that cannot act is (ADR 86). Where it cannot act the
-  default is quietly off (one echo line, no WARNING). `-cppmTangent vanilla` on IntScheme 2 also
-  turns the default off (the dual would replace the reproduction the deck asks for).
+  129 / 130 byte-id baselines run that way). By the owner's ruling (2026-12-01) `off` is
+  accepted on EVERY deck: where the dual cannot act (IntScheme other than 1 or 2 -- SAS-ME 129
+  included --, TanType 0 or 1, `-implex`) it is a no-op, and the startup line says so
+  (`-dualTangent off (user; a no-op on this deck: ...)`), with no WARNING -- so a deck can name
+  `off` unconditionally. An explicit `-dualTangent on` there is still refused (ADR 86). Where
+  it cannot act the default is quietly off (one echo line, no WARNING). `-cppmTangent vanilla`
+  on IntScheme 2 also turns the default off (the dual would replace the reproduction the deck
+  asks for; owner-confirmed).
+- **IntScheme 2 at the default local TolR 1e-7 keeps the dual default (owner-confirmed):** the
+  implicit-function tangent is the derivative of the CPPM's exact root, not of the return the
+  loose local Newton stopped at, yet the WP-272 review measured it off-axis at a median 5.7e-5
+  from the FD of the executed return, against 1.7e-2 for the CPPM's own `+CSigma`. Tighten TolR
+  (1e-10 .. 1e-12) for a tangent exact to the executed map.
 - **Persistence (the trap avoided):** the default lives in the PARSER, applied after
   construction; the member's construction value is still 0. getCopy, recvSelf and the wire
   (`LWIRE_DUAL`, layout tag 272.1 unchanged) carry the value they are handed, so a database

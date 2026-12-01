@@ -429,8 +429,6 @@ def test_cppm_ift_tangent_is_the_derivative_of_the_return():
 
 @pytest.mark.parametrize("opts", [
     (129, 2, 1, 1e-7, 1e-7, "-dualTangent"),            # SAS-ME
-    (129, 2, 1, 1e-7, 1e-7, "-dualTangent", "off"),     # validated on GIVEN, whatever its value
-    (1, 1, 1, 1e-7, 1e-7, "-dualTangent", "off"),
     (1, 2, 1, 1e-7, 1e-7, "-dualTangent", "on", "-dualTangent", "off"),   # given twice
     (1, 1, 1, 1e-7, 1e-7, "-dualTangent", "on"),        # TanType 1 never reads it
     (1, 0, 1, 1e-7, 1e-7, "-dualTangent"),              # TanType 0
@@ -451,6 +449,9 @@ def test_parser_refuses_dual_tangent_where_it_cannot_act(opts):
     (2, 2, 1, 1e-7, 1e-10, "-dualTangent", "on"),        # IntScheme 2: the IFT tangent
     (1, 2, 1, 1e-7, 1e-7, "-dualTangent", 1),            # numeric on (openseespy)
     (1, 2, 1, 1e-7, 1e-7, "-dualTangent", 0),
+    # WP-278 (owner): an explicit `off` is accepted where the dual cannot act (a no-op)
+    (129, 2, 1, 1e-7, 1e-7, "-dualTangent", "off"),
+    (1, 1, 1, 1e-7, 1e-7, "-dualTangent", "off"),
 ])
 def test_parser_accepts(opts):
     ops.wipe()

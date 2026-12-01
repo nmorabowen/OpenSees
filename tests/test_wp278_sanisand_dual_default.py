@@ -22,7 +22,8 @@ Gates here:
     onto an off skeleton restores on; with LADRUNO_PRE_WP278_DIST pointing at a pre-WP-278 dist
     (opensees.pyd), a database written by THAT engine restores off here;
   * the quiet-off decks (IntScheme 129, TanType 0 and 1, -implex, IntScheme 2 under
-    -cppmTangent vanilla) build without error or WARNING and report off;
+    -cppmTangent vanilla) build without error or WARNING and report off; an EXPLICIT
+    `-dualTangent off` there is accepted as a no-op (owner, WP-278), `on` still refused;
   * the startup line names the mode;
   * WP-274: `dualTangent 0` returns the default deck to TanType 2 and `tangentMode` reads it;
   * MPM soil particles (WP-232k, mode A) run with the default and use the dual tangent.
@@ -343,6 +344,26 @@ def test_quiet_off_where_the_dual_cannot_act(opts, why, capfd):
         ops.analyze(1)
     st = _g("dualTangentStats")
     assert st[0] == 0.0 and st[1] == 0.0, st
+
+
+@pytest.mark.parametrize("opts,why", [
+    ((129, 2, 1, 1e-7, 1e-7), "needs IntScheme 1"),
+    ((1, 1, 1, 1e-7, 1e-7), "TanType"),
+    ((1, 2, 1, 1e-7, 1e-7, "-implex", "-maxSubsteps", 500), "-implex"),
+], ids=["sasme", "tantype1", "implex"])
+def test_explicit_off_is_accepted_as_a_no_op_there(opts, why, capfd):
+    """Owner's WP-278 ruling: `-dualTangent off` may be written on EVERY deck (to reproduce
+    pre-WP-278 behaviour); where the dual cannot act it is a no-op, reported, never warned."""
+    warn = lambda t: [ln for ln in t.splitlines() if "WARNING" in ln]
+    capfd.readouterr()
+    sani._build("LadrunoSANISAND", 1, tuple(opts))
+    base = "".join(capfd.readouterr())
+    sani._build("LadrunoSANISAND", 1, tuple(opts) + OFF)
+    text = "".join(capfd.readouterr())
+    assert "-dualTangent off (user; a no-op on this deck" in text and why in text, text[-3000:]
+    assert not any("dualTangent" in ln for ln in warn(text)), text[-3000:]
+    assert warn(text) == warn(base), "the explicit `off` added a WARNING"
+    assert _g("tangentMode") == [0.0]
 
 
 @pytest.mark.parametrize("opts", [
