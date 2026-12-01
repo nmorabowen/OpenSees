@@ -4,14 +4,15 @@ The C++ gates (test_ladruno_sanisand_kernel_cpp.py) prove the extracted kernel
 and its glue bit-identical to vanilla ManzariDafalias and the Dual<6> tangent
 equal to a finite difference of the executed map. These run the ENGINE:
 
-  * DEFAULT unchanged: the WP-127/129/130 byte-identity baselines
+  * `-dualTangent off` unchanged: the WP-127/129/130 byte-identity baselines
     (test_ladruno_sanisand_replay_counters.py, test_ladruno_sanisand_sasme.py,
-    test_ladruno_sanisand_cppm_newton.py) already pin LadrunoSANISAND IntScheme 1
-    to the pre-WP binary; nothing here re-pins them;
+    test_ladruno_sanisand_cppm_newton.py) pin LadrunoSANISAND IntScheme 1 and 2
+    to the pre-WP binary, run with `-dualTangent off` where the dual could act
+    (WP-278 made `on` the parser default there; test_wp278_sanisand_dual_default.py);
   * STATE identical with the flag: -dualTangent on runs the update in Dual<6>,
     whose value path must leave every committed stress / strain / state slot and
-    the substep census bit-identical to the default run (3D cube and plane-strain
-    quad, cyclic, with a reversal);
+    the substep census bit-identical to the `-dualTangent off` run (3D cube and
+    plane-strain quad, cyclic, with a reversal);
   * the TANGENT the element gets (eleResponse 'tangent' = getTangent) is the
     `dualTangent` response, and equals a one-sided, direction-safe finite
     difference of the engine's own map (ladrunoSANISANDReplay from the committed
@@ -40,6 +41,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "Ladruno_scripts"))
 
 OPTS = (1, 2, 1, 1e-7, 1e-7)          # IntScheme 1, TanType 2
 DUAL = ("-dualTangent", "on")
+OFF = ("-dualTangent", "off")         # WP-278: the parser default is now on
 
 
 def _snap():
@@ -84,7 +86,7 @@ def test_dual_pass_leaves_the_state_bit_identical(which):
         f, incs = _rows3d, _cyc()
     else:
         f, incs = _rows_ps, _cyc()
-    a = f(incs, ())
+    a = f(incs, OFF)
     b = f(incs, DUAL)
     assert len(a) == len(b)
     for k, (ra, rb) in enumerate(zip(a, b)):
@@ -398,7 +400,7 @@ def test_db_roundtrip_carries_dual_tangent():
         except Exception as exc:          # noqa: BLE001
             pytest.skip(f"database() unsupported in this build: {exc}")
         ops.save(1)
-        sani._build("LadrunoSANISAND", tag, ())          # a skeleton WITHOUT the flag
+        sani._build("LadrunoSANISAND", tag, OFF)         # an OFF skeleton (WP-278: no flag is on)
         ops.database("File", dbpath)
         ops.restore(1)
         assert sani._stress() == mid

@@ -20,7 +20,7 @@ Value `1` is the exact tangent, `0` the robust one. Anything else is refused.
 
 | Object | Token | `1` | `0` |
 |---|---|---|---|
-| LadrunoSANISAND | `dualTangent` | `-dualTangent on` | TanType 2 (`mCep_Consistent`) |
+| LadrunoSANISAND | `dualTangent` | `-dualTangent on` (the parser default since WP-278 where it can act) | TanType 2 (`mCep_Consistent`) |
 | LadrunoRCConcrete | `dualTangent` | tangentMode 3 | the constructor's mode (default, `-secant`, `-numericalTangent`) |
 | LadrunoHS | `cornerSens` | `-cornerSens dual` | `fd` |
 | LadrunoBrick, BezierTet10, LadrunoUP (`-geom corot`) | `corotTangent` | consistent | v2.0 |

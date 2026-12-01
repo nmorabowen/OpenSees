@@ -61,7 +61,9 @@ def _san_build(exact, ready=None):
     for n, (x, y, z) in snc._CUBE.items():
         ops.node(n, float(x), float(y), float(z))
         ops.fix(n, 1 if x == 0 else 0, 1 if y == 0 else 0, 1 if z == 0 else 0)
-    ops.nDMaterial(*snc.material_args("dual" if exact else "default"))
+    # WP-278: the parser default is now the dual tangent, so the ROBUST build names
+    # `-dualTangent off` (TanType 2's mCep_Consistent, the pre-WP-278 default)
+    ops.nDMaterial(*snc.material_args("dual" if exact else "off"))
     ops.element("stdBrick", 1, 1, 2, 3, 4, 5, 6, 7, 8, 1)
     if ready:
         ready()
@@ -581,15 +583,16 @@ def _db_try(path):
 
 
 def test_db_sanisand_runtime_dual_tangent():
-    """The WP-272 mono deck (wp127 _build_3d, _iso_dev(40, 5e-3, 0.5)): built WITHOUT the flag,
-    switched on at runtime before plastic step 6 -- the state where WP-272 measured the dual
-    tangent valid and TanType 2 2.25 off the FD -- saved there, restored onto a skeleton without
-    the flag."""
+    """The WP-272 mono deck (wp127 _build_3d, _iso_dev(40, 5e-3, 0.5)): built with
+    `-dualTangent off` (WP-278: no flag is now ON), switched on at runtime before plastic step
+    6 -- the state where WP-272 measured the dual tangent valid and TanType 2 2.25 off the FD --
+    saved there, restored onto an off skeleton: the 1 can only come from the wire."""
     import wp127_sanisand_byteid as b127
     incs = b127._iso_dev(40, 5.0e-3, 0.5)
 
     def build():
-        b127._build_3d("LadrunoSANISAND", b127._PARAMS, (1, 2, 1, 1e-7, 1e-7), 10, 3.0e-6, incs)
+        b127._build_3d("LadrunoSANISAND", b127._PARAMS, (1, 2, 1, 1e-7, 1e-7, "-dualTangent", "off"),
+                       10, 3.0e-6, incs)
 
     def stress():
         return list(ops.eleResponse(1, "material", 1, "stress"))
@@ -603,6 +606,7 @@ def test_db_sanisand_runtime_dual_tangent():
         ops.updateMaterialStage("-material", 1, "-stage", 1)
         for _ in range(5):
             assert ops.analyze(1) == 0
+        assert list(ops.eleResponse(1, "material", 1, "tangentMode")) == [0.0]   # built off
         ops.setParameter("-val", 1, "-ele", 1, "dualTangent")
         assert ops.analyze(1) == 0                      # plastic step 6, ON: a dual tangent exists
         st = list(ops.eleResponse(1, "material", 1, "dualTangentStats"))
@@ -613,7 +617,7 @@ def test_db_sanisand_runtime_dual_tangent():
         mid = stress()
         _db_try(db)
         ops.save(1)
-        build()                                         # a skeleton WITHOUT -dualTangent
+        build()                                         # an OFF skeleton (-dualTangent off)
         ops.database("File", db)
         ops.restore(1)
         assert stress() == mid

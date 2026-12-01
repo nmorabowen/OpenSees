@@ -75,6 +75,22 @@ different command name plus the flags. Class tags 33019 / 33020 / 33021 (base / 
 > (`tests/test_ladruno_sanisand_integrator.py::test_tantype_does_not_change_the_converged_answer`).
 > The second measurement is the one that warrants moving a default.
 
+> [!warning] The tangent default moved again, as of WP-278 (owner, 2026-12-01): **`-dualTangent on`**
+> A deck that does not name `-dualTangent` now runs the dual tangent wherever it can act --
+> `IntScheme` 1 or 2, `TanType 2`, no `-implex`, and not `IntScheme 2` under `-cppmTangent vanilla`:
+> the exact derivative of the executed ModifiedEuler substep chain (IntScheme 1) or the
+> implicit-function tangent at the CPPM root (IntScheme 2), capped at 3 ||Ce|| (above it, the
+> continuum `mCep`). Elsewhere the default is quietly off (no refusal). Why: on the SFIM model
+> (9,248 SANISAND elements) `mCep_Consistent` converged to a DIFFERENT load path, -29 % settlement
+> at step 20 against a 1e-8 reference (#1215); the dual and TanType 1 agree with it. On small decks
+> the dual needs 3-12x fewer Newton iterations. The construction echo names the mode
+> (`-dualTangent on (DEFAULT since WP-278 ...)`). It is unsymmetric, as TanType 2 was: the
+> unsymmetric-system rule above is unchanged.
+>
+> **Emit `-dualTangent off` to reproduce a pre-WP-278 run bit for bit**, and only where it can act
+> (IntScheme 1 or 2 with TanType 2, no `-implex`): an explicit `-dualTangent` -- on OR off -- on any
+> other deck is refused, as every flag that cannot act is.
+
 Registered in **both** interpreters, so both emitters work with no further wiring.
 
 ### Argument-ordering rule the parser enforces

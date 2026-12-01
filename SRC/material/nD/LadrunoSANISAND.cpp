@@ -6328,6 +6328,8 @@ LadrunoSANISAND::Print(OPS_Stream &s, int flag)
         s << "   (input " << mPminInput << ", user)" << endln;
     s << "  P_atm      = " << m_P_atm << ",  IntScheme = " << (int)mScheme
       << ",  TanType = " << (int)mTangType << ",  JacoType = " << (int)mJacoType << endln;
+    s << "  -dualTangent " << (mLadrunoDualTangent ? "on" : "off")                    // Ladruno WP-278
+      << " (WP-272; the parser default where it can act since WP-278)" << endln;
     s << "  TolF       = " << mTolF << ",  TolR = " << mTolR
       << ",  honorTolR = " << mHonorTolR << endln;
     // Ladruno ADR-92 P2-5: reported unconditionally, like reversalTol's echo --

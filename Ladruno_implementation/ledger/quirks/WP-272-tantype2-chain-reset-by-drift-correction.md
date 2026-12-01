@@ -68,3 +68,9 @@ status: "open"
   3 updates of a reset and 10 sit 4-14 updates after one. Opt-in; the default is
   byte-identical (owner decision pending on the P5 numbers). The vanilla chain is
   NOT fixed: `TanType 2` without the flag is unchanged.
+#### Follow-up (WP-278)
+- Since WP-278 (#1216) `LadrunoSANISAND` hands out the dual tangent by default on IntScheme 1
+  and 2 with TanType 2 (no `-implex`): this tangent now bites `-dualTangent off` decks, vanilla
+  `ManzariDafalias`, and the dual's fallbacks (non-finite, ME -> CPPM rescue, capped or
+  abandoned substep chains). On the SFIM model it did not only slow Newton down: it converged to
+  a different load path (#1215). Quirk WP-278-sanisand-default-tangent-is-dual.
