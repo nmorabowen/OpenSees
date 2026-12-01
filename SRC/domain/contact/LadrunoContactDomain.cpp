@@ -599,6 +599,60 @@ LadrunoContactDomain::setMortarGeomTangent(int tag, bool on)
     return 0;
 }
 
+// Ladruno WP-274 -- the NTS twin of setMortarGeomTangent, for the runtime switch.
+int
+LadrunoContactDomain::setNtsGeomTangent(int tag, bool on)
+{
+    Contact *c = 0;
+    for (size_t i = 0; i < theContacts.size(); i++)
+        if (theContacts[i].tag == tag) { c = &theContacts[i]; break; }
+    if (c == 0) {
+        opserr << "WARNING LadrunoContactDomain::setNtsGeomTangent() - contact " << tag
+               << " is not an NTS (node-to-segment) contact\n";
+        return -1;
+    }
+    if (!on) { c->consistentNormal = false; return 0; }
+    if (c->smoothNormal) {
+        opserr << "WARNING LadrunoContactDomain::setNtsGeomTangent() - contact " << tag
+               << ": -geomtan does not apply with -smoothNormal (the adapter suppresses the "
+                  "faceted dn/du block under smoothing, ADR-63 D4); refused (WP-274)\n";
+        return -1;
+    }
+    LadrunoContactSurface *ms = getSurface(c->masterSurfTag);
+    if (ms != 0 && ms->getNodesPerSeg() == 2) {
+        opserr << "WARNING LadrunoContactDomain::setNtsGeomTangent() - contact " << tag
+               << ": -geomtan is a no-op on the 2D NTS lane (ADR-85 T1b: the 2D tangent is "
+                  "kn*B^T*B with or without it); refused (WP-274)\n";
+        return -1;
+    }
+    c->consistentNormal = true;
+    return 0;
+}
+
+int
+LadrunoContactDomain::getContactTangentLane(int tag, bool &geomTan, bool &isTie, bool &twoD) const
+{
+    geomTan = isTie = twoD = false;
+    for (size_t i = 0; i < theContacts.size(); i++)
+        if (theContacts[i].tag == tag) {
+            const LadrunoContactSurface *ms = getSurface(theContacts[i].masterSurfTag);
+            geomTan = theContacts[i].consistentNormal;
+            twoD = (ms != 0 && ms->getNodesPerSeg() == 2);
+            return 1;
+        }
+    for (size_t i = 0; i < theMortarContacts.size(); i++)
+        if (theMortarContacts[i].tag == tag) {
+            const MortarContact &m = theMortarContacts[i];
+            const LadrunoContactSurface *ms = getSurface(m.masterSurfTag);
+            const LadrunoContactSurface *ss = getSurface(m.slaveSurfTag);
+            geomTan = m.geomTan;
+            isTie = m.isTie;
+            twoD = (ms != 0 && ms->getNodesPerSeg() == 2) || (ss != 0 && ss->getNodesPerSeg() == 2);
+            return 2;
+        }
+    return 0;
+}
+
 int
 LadrunoContactDomain::addRigidPlane(int tag, int slaveSurfTag,
                                     const double p0[3], const double n[3], double kn, double muc,

@@ -50,6 +50,7 @@
 #include <LadrunoElementShell.h>   // Ladruno (WP-124): shared Element-contract helpers
 #include <SolidTransformation.h>          // Ladruno — geometry-method seam (2/3)
 #include <SolidTransformationLinear.h>    // Ladruno — v1 identity method
+#include <SolidTransformationCorot.h>     // Ladruno (WP-274): the runtime corot tangent switch
 #include <FiniteStrainNDMaterial.h>       // Ladruno — v3 finite: setTrialF(F) seam
 #include <shp3d.h>
 #include <Renderer.h>
@@ -4253,6 +4254,11 @@ LadrunoBrick::setResponse(const char **argv, int argc, OPS_Stream &output)
   } else if (LadrunoResp::is(argv[0], "stiffInitial")) {
     theResponse = new ElementResponse(this, 10, Matrix(24, 24));
 
+  } else if (strcmp(argv[0], "tangentMode") == 0) {   // Ladruno (WP-274)
+    // the element's own corot tangent: 1 consistent, 0 v2.0, -1 not -geom corot
+    output.tag("ResponseType", "corotTangent");
+    theResponse = new ElementResponse(this, 27411, Vector(1));
+
   } else if (LadrunoResp::is(argv[0], "material")) {
     if (argc > 1) {                        // guard before reading argv[1]
       int pointNum = atoi(argv[1]);
@@ -4450,14 +4456,48 @@ LadrunoBrick::getResponse(int responseID, Information &eleInfo)
   } else if (responseID == 10)
     return eleInfo.setMatrix(this->getInitialStiff());
 
+  else if (responseID == 27411) {   // Ladruno (WP-274): tangentMode
+    Vector m(1);
+    m(0) = (theGeom == 0 || !SolidTransformation::isCorot(theGeom->getMethodID())) ? -1.0
+         : (theGeom->getMethodID() == SolidTransformation::METHOD_COROT_CONSISTENT) ? 1.0 : 0.0;
+    return eleInfo.setVector(m);
+  }
+
   return this->Element::getResponse(responseID, eleInfo);
 }
+
+// Ladruno (WP-274): the runtime corot tangent switch. Element-level parameter ids
+// (the materials register their own ids on the same Parameter, as objects of their
+// own, so these never reach a material). 27411 = switch, 27412 = refuse by name.
+static const int kLadrunoBrickCorotTangentID = 27411;
+static const int kLadrunoBrickCorotRefuseID  = 27412;
 
 int
 LadrunoBrick::setParameter(const char **argv, int argc, Parameter &param)
 {
   int res = -1;
   if (argc < 1) return -1;
+
+  // Ladruno (WP-274): `corotTangent` (1 consistent / 0 v2.0) is element-only and
+  // always claimed, so `-geom` other than corot is refused BY NAME in
+  // updateParameter. The umbrella `exactTangent` is claimed at the element only
+  // under corot, and ALSO forwarded to every material point (a SANISAND / RC /
+  // HS point switches its own tangent).
+  if (strcmp(argv[0], "corotTangent") == 0) {
+    param.setValue((theGeom != 0 &&
+                    theGeom->getMethodID() == SolidTransformation::METHOD_COROT_CONSISTENT) ? 1.0 : 0.0);
+    return param.addObject((theGeom != 0 && SolidTransformation::isCorot(theGeom->getMethodID()))
+                               ? kLadrunoBrickCorotTangentID : kLadrunoBrickCorotRefuseID, this);
+  }
+  if (strcmp(argv[0], "exactTangent") == 0) {
+    if (theGeom != 0 && SolidTransformation::isCorot(theGeom->getMethodID())) {
+      param.addObject(kLadrunoBrickCorotTangentID, this);
+      res = 0;
+    }
+    bvCdCacheDisabled = true;   // Ladruno (WP-260b): a material parameter may attach
+    int matRes = LadrunoShell::forwardToMaterials(materialPointers, 8, argv, argc, param);
+    return (matRes != -1) ? matRes : res;
+  }
 
   // damping  (// Ladruno: upstream Brick looped i<4 over an 8-entry array — bug.
   //           LadrunoBrick iterates all 8.)
@@ -4493,6 +4533,29 @@ LadrunoBrick::updateParameter(int parameterID, Information &info)
 
   if (parameterID == res)
     return -1;
+
+  // Ladruno (WP-274): the corot tangent switch. The method id follows the flag
+  // (getMethodID), so sendSelf persists the runtime value; the frame state is
+  // kept (no transformation rebuild), so the switch is a no-op on everything but
+  // the next globalizeStiff.
+  if (parameterID == kLadrunoBrickCorotRefuseID) {
+    opserr << "WARNING LadrunoBrick " << this->getTag()
+           << ": corotTangent applies to -geom corot only (this element runs -geom "
+           << (theGeom ? theGeom->getName() : "?") << "); refused (WP-274)\n";
+    return -1;
+  }
+  if (parameterID == kLadrunoBrickCorotTangentID) {
+    const double v = info.theDouble;
+    SolidTransformationCorot *c = dynamic_cast<SolidTransformationCorot *>(theGeom);
+    if (c == 0 || (v != 0.0 && v != 1.0)) {
+      opserr << "WARNING LadrunoBrick " << this->getTag()
+             << ": corotTangent / exactTangent wants 1 (consistent) or 0 (v2), got " << v
+             << "; refused (WP-274)\n";
+      return -1;
+    }
+    c->setConsistentTangent(v == 1.0);
+    return 0;
+  }
 
   for (int i = 0; i < 8; i++)
     matRes = materialPointers[i]->updateParameter(parameterID, info);

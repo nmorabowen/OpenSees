@@ -157,7 +157,14 @@ class SolidTransformationCorot : public SolidTransformation
   const char *getName() const
   { return consistent_ ? "corot-consistent" : (lever_ ? "corot-lever" : "corot"); }
   bool consistentTangent() const { return consistent_; }
+  // Ladruno (WP-274): the runtime switch (`setParameter ... corotTangent`). Only
+  // globalizeStiff reads it; the frame and the force do not depend on it.
+  void setConsistentTangent(bool on) { consistent_ = on; }
   bool leverTangent() const { return lever_; }   // Ladruno (WP-276)
+  // Ladruno (WP-274 x WP-276): the non-consistent mode a runtime `corotTangent 0`
+  // returns to. An element built `consistent` sets it to ITS default (LadrunoUP:
+  // lever; LadrunoBrick / BezierTet10: v2), since method id 4 does not carry it.
+  void setLeverTangent(bool on) { lever_ = on; }
   SolidTransformation *getCopy() const;
 
   StrainMeasure getStrainMeasure() const { return StrainMeasure::SmallStrain; }

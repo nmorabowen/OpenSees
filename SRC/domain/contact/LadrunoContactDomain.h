@@ -294,6 +294,17 @@ class LadrunoContactDomain
     // Ladruno WP-270 -- set the mortar `-geomtan` (the consistent geometric normal tangent) on an
     // already-added mortar contact. <0 (named) on a -tie (a bond's tangent is not the contact one).
     int setMortarGeomTangent(int tag, bool on);
+    // Ladruno WP-274 -- the runtime tangent switch of an already-added contact (`contactTangent`).
+    // setNtsGeomTangent: the NTS segment `-geomtan` record (ADR-39 B3, kn·gN·∂²gN/∂u²). <0 (named)
+    // on a -smoothNormal contact (the adapter suppresses the faceted block there) or a 2D master
+    // (the 2D lane accepts -geomtan as a no-op), where switching it ON would switch nothing. OFF
+    // (the frozen-normal kn·BᵀB) always succeeds. The record feeds every later handle() and the
+    // definitions stream (already on the wire, NTS slot); the live adapters are flipped by the
+    // command, which owns the AnalysisModel.
+    int setNtsGeomTangent(int tag, bool on);
+    // 1 = NTS contact, 2 = mortar contact, 0 = no such contact. geomTan <- its record's flag,
+    // isTie <- a mortar tie, twoD <- a 2D pair (a 2-node master or slave facet).
+    int getContactTangentLane(int tag, bool &geomTan, bool &isTie, bool &twoD) const;
     int addMortarContact(int tag, int masterSurfTag, int slaveSurfTag,
                          double kn, bool knAuto, double epsN, bool epsNAuto,
                          double augTol, int maxAug, int ngp,
