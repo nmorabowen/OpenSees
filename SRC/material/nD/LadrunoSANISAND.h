@@ -383,8 +383,15 @@ class LadrunoSANISAND : public ManzariDafalias
 
     // Ladruno WP-272: `-dualTangent on`. The parser validates it (IntScheme 1 or
     // 2, TanType 2, no -implex); this setter stores it. `verbose` echoes one line.
-    void setLadrunoDualTangent(int on, bool verbose);                 // Ladruno WP-272
+    // Ladruno WP-278: `byDefault` says the deck gave no -dualTangent (the line
+    // then names the default and, when off, why); it changes nothing stored.
+    void setLadrunoDualTangent(int on, bool verbose, bool byDefault = false);   // Ladruno WP-272, WP-278
     const char *ladrunoDualUnqualified(void) const;                   // Ladruno WP-274: 0 = -dualTangent can act
+    // Ladruno WP-278: the PARSER's default for a deck without -dualTangent: on
+    // (returns 0) wherever it can act, else the reason it is quietly off (the
+    // three WP-274 refusals, plus IntScheme 2 under -cppmTangent vanilla, whose
+    // reproduction the dual would replace). Called on the constructed material.
+    const char *ladrunoDualDefaultOff(void) const;                    // Ladruno WP-278
 
     // `implexError` / `avgImplexError`, on the ASDConcrete3DMaterial.cpp
     // :2073-2077 template, plus this material's own per-point detail response.
@@ -465,7 +472,11 @@ class LadrunoSANISAND : public ManzariDafalias
     void ladrunoDualInit(void);                                        // Ladruno WP-272
     void ladrunoCPPMDualTangent(const double *censusBefore);           // Ladruno WP-272 (IntScheme 2)
     void ladrunoDualAccept(const double *D);                           // Ladruno WP-272: finite + norm cap
-    int    mLadrunoDualTangent;   // Ladruno WP-272: -dualTangent; 0 off (DEFAULT), 1 on
+    // Ladruno WP-278: the PARSER defaults it to 1 where it can act
+    // (ladrunoDualDefaultOff); the MEMBER's construction value stays 0, so every
+    // non-parser path (getCopy, recvSelf, the wire) carries the value it is handed
+    // and an older database, which carries 0, restores off.
+    int    mLadrunoDualTangent;   // Ladruno WP-272: -dualTangent; 0 off, 1 on (parser default, WP-278)
     bool   mLadrunoDualValid;     // Ladruno WP-272: the LAST update left a usable dual tangent
     bool   mLadrunoDualCapped;    // Ladruno WP-272: ... a finite one above the cap: TanType 2 hands out mCep
     Matrix mCepDual;              // Ladruno WP-272: d sigma/d eps of the last finite dual pass (internal Voigt)

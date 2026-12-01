@@ -215,7 +215,7 @@ OPS_LadrunoSANISAND(void)
                << " <-cppmLineSearch on|off> <-cppmStart trial|explicit>"       // Ladruno WP-130
                << " <-cppmTangent fixed|vanilla>"                                // Ladruno WP-130
                << " <-meFallback cppm|off>"                                      // Ladruno WP-130
-               << " <-dualTangent [on|off]>"                                     // Ladruno WP-272
+               << " <-dualTangent [on|off] (default: on where it can act, WP-278)>"  // Ladruno WP-272, WP-278
                << " <-errFloor sigRef?> <-alphaBoundTol kappa?> <-alphaEntryTol kappaEntry?> <-alphaProject 0|1>"  // Ladruno WP-129
                << " <-sasAlphaIn reseat|bracket|stale> <-sasErrorVars full|stress>"   // Ladruno WP-129
                << " <-sasHFloor cA?> <-sasReseatHyst cRev?> <-sasSoftCap kappa?>"     // Ladruno WP-151
@@ -268,7 +268,8 @@ OPS_LadrunoSANISAND(void)
     int    cppmTangent   = 1;       // 1 = fixed, the DEFAULT (owner decision, WP-130);
                                     // 0 = vanilla (sign-flipped), explicit opt-out
     bool   sawCppmTangent = false;  // given explicitly (only then validated)
-    int    dualTangent   = 0;       // Ladruno WP-272: -dualTangent [on|off], 0 = off (DEFAULT)
+    int    dualTangent   = 0;       // Ladruno WP-272: -dualTangent [on|off] as GIVEN; WP-278: when not
+                                    // given, on where it can act (decided after construction)
     bool   sawDualTangent = false;  // Ladruno WP-272
     // Review round 1 (#868): EVERY WP-130 flag is validated on having been
     // GIVEN, not on its value -- an explicitly given default ("-cppmOnFail
@@ -1401,8 +1402,22 @@ OPS_LadrunoSANISAND(void)
         ((LadrunoSANISAND *)theMaterial)->setLadrunoCPPMOptions(cppmOnFail, cppmHalvings,
                                                                 cppmLineSearch, meFallback,
                                                                 cppmStart, cppmTangent, true);
+    // Ladruno WP-278 (owner, 2026-12-01): without -dualTangent the dual tangent is
+    // ON wherever it can act (IntScheme 1 or 2, TanType 2, no -implex, and not
+    // IntScheme 2 under -cppmTangent vanilla) and quietly OFF elsewhere -- no
+    // refusal: the deck asked for nothing. Decided HERE, on the constructed
+    // material, never in a constructor: getCopy, recvSelf and the wire carry the
+    // value they are handed, so a database saved before WP-278 (which carries 0)
+    // restores off. Why: on the SFIM model (9,248 SANISAND elements) TanType 2's
+    // mCep_Consistent converges to a DIFFERENT load path (-29 % settlement at step
+    // 20 against a 1e-8 reference, #1215); the dual and TanType 1 agree with it.
+    // `-dualTangent off` restores the pre-WP-278 tangent bit for bit.
     if (sawDualTangent)                                                         // Ladruno WP-272
         ((LadrunoSANISAND *)theMaterial)->setLadrunoDualTangent(dualTangent, true);
+    else {                                                                      // Ladruno WP-278
+        LadrunoSANISAND *san = (LadrunoSANISAND *)theMaterial;
+        san->setLadrunoDualTangent(san->ladrunoDualDefaultOff() == 0 ? 1 : 0, true, true);
+    }
 
     return theMaterial;
 }
@@ -1692,7 +1707,8 @@ LadrunoSANISAND::applyLadrunoConstants(void)
 //  correction). Fallbacks, counted in mLadrunoDualStats: a non-finite derivative,
 //  or an update the ME -> CPPM fallback rescued (the CPPM's own tangent stands), or
 //  an update off the kernel path (elastic stage: Ce is exact there) all hand out
-//  mCep_Consistent exactly as without the flag. The default (off) is byte-identical.
+//  mCep_Consistent exactly as without the flag. `-dualTangent off` is byte-identical
+//  to the pre-WP-272 build; WP-278 made `on` the parser default where it can act.
 // ===========================================================================
 void
 LadrunoSANISAND::ladrunoDualInit(void)   // Ladruno WP-272
@@ -1706,19 +1722,49 @@ LadrunoSANISAND::ladrunoDualInit(void)   // Ladruno WP-272
 }
 
 void
-LadrunoSANISAND::setLadrunoDualTangent(int on, bool verbose)   // Ladruno WP-272
+LadrunoSANISAND::setLadrunoDualTangent(int on, bool verbose, bool byDefault)   // Ladruno WP-272, WP-278
 {
     mLadrunoDualTangent = (on != 0) ? 1 : 0;
     mLadrunoDualValid = false;
     mLadrunoDualCapped = false;
-    if (verbose && mLadrunoDualTangent)
+    if (!verbose)
+        return;
+    // Ladruno WP-278: one line per deck command (the parser's object only; copies
+    // pass verbose = false), whichever way the tangent was chosen. No WARNING:
+    // a default that cannot act is quietly off, and the line only names it.
+    if (mLadrunoDualTangent)
         opserr << "LadrunoSANISAND tag " << this->getTag()
-               << ": -dualTangent on -- TanType 2 hands out "
+               << ": -dualTangent on"
+               << (byDefault ? " (DEFAULT since WP-278; -dualTangent off restores the pre-WP-278"
+                               " TanType 2 tangent mCep_Consistent bit for bit)" : " (user)")
+               << " -- TanType 2 hands out "
                << ((int)mScheme == INT_LSANISAND_BackwardEuler
                    ? "the implicit-function tangent at the CPPM root (Dual<19> Jacobian, WP-272;"
                      " exact for the map only with a tight TolR)"
                    : "the algorithmic tangent of the executed ModifiedEuler substep chain (Dual<6>, WP-272)")
                << ", UNSYMMETRIC and possibly indefinite; pair it with an unsymmetric solver." << endln;
+    else if (byDefault) {
+        const char *why = this->ladrunoDualDefaultOff();
+        opserr << "LadrunoSANISAND tag " << this->getTag()
+               << ": -dualTangent off (default for this deck: the dual tangent "
+               << (why != 0 ? why : "cannot act here") << ")" << endln;
+    }
+    else
+        opserr << "LadrunoSANISAND tag " << this->getTag()
+               << ": -dualTangent off (user) -- TanType 2 hands out mCep_Consistent,"
+                  " the pre-WP-278 default" << endln;
+}
+
+// Ladruno WP-278: the parser's default (see the header). 0 = on.
+const char *
+LadrunoSANISAND::ladrunoDualDefaultOff(void) const
+{
+    const char *why = this->ladrunoDualUnqualified();
+    if (why != 0)
+        return why;
+    if ((int)mScheme == INT_LSANISAND_BackwardEuler && mCPPMTangentFix == 0)
+        return "would replace the -cppmTangent vanilla reproduction this deck asks for";
+    return 0;
 }
 
 void
