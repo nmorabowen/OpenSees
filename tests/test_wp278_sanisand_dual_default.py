@@ -249,10 +249,14 @@ def test_on_database_restores_on_onto_an_off_skeleton():
 _OLD_ENGINE_CHILD = r'''
 import os, sys
 dist = {dist!r}
+# started with -S and PYTHONPATH = dist only: no site .pth may have imported an engine
+assert "opensees" not in sys.modules, "an opensees was imported before the script ran"
+sys.path.insert(0, dist)
 if hasattr(os, "add_dll_directory"):
     os.add_dll_directory(dist)
-sys.path.insert(0, dist)
 import opensees as ops
+eng = os.path.normcase(os.path.abspath(ops.__file__))
+assert eng.startswith(os.path.normcase(dist)), ("the child loaded another engine", eng, dist)
 P = {params!r}
 XY = [(0., 0.), (1., 0.), (1., 1.), (0., 1.)]
 ops.wipe()
@@ -297,13 +301,22 @@ print("OLDENGINE", ops.ladrunoBuild() if hasattr(ops, "ladrunoBuild") else "?",
 def test_pre_wp278_engine_database_restores_off():
     """A database written by a GENUINE pre-WP-278 engine (its default deck, no -dualTangent)
     restores off onto this engine's default (on) skeleton. Local-only: needs the old dist."""
-    from _testbed.subprocess_run import run_python_script
+    import subprocess
     dist = os.path.abspath(os.environ["LADRUNO_PRE_WP278_DIST"])
+    # A CLEAN child (first version: run_python_script, no -S and the parent's PYTHONPATH,
+    # so a site .pth / the path handed it THIS engine): `-S` (no site), PYTHONPATH = the
+    # old dist only, no engine pin. The old database is written there and restored here.
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("PYTHONPATH", "PYTHONHOME", "LADRUNO_EXPECT_OPENSEES")}
+    env["PYTHONPATH"] = dist
     with tempfile.TemporaryDirectory(prefix="wp278_olddb_", ignore_cleanup_errors=True) as td:
         db = os.path.join(td, "old")
         script = _OLD_ENGINE_CHILD.format(dist=dist, params=list(sani._PARAMS), lat=sani._LAT,
                                           eax=sani._E_AX, ntot=sani._NTOT, nel=sani._N_EL, db=db)
-        rc, out = run_python_script(script, cwd=td, timeout=300)
+        p = subprocess.run([sys.executable, "-S", "-u", "-c", script], cwd=td, env=env,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=300)
+        rc, out = p.returncode, p.stdout + (p.stderr or "")
         line = next((ln for ln in out.splitlines() if ln.startswith("OLDENGINE")), None)
         assert rc == 0 and line is not None, out[-3000:]
         old_build, *sig_hex = line.split()[1:]
