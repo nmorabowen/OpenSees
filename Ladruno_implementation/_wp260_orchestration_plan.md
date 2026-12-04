@@ -9,10 +9,11 @@ updated: 2026-11-26
 
 # WP-260 Orchestration Plan (`Solver & Wave Acceleration`)
 
-## 0. Dual-Agent Mechanics (Gemini Author + Claude Reviewer)
+## 0. Dual-Agent Mechanics (Claude Author + Gemini Critic; revised 2026-12-04)
 
-- **Gemini / Antigravity** discovers workspace skills in `.agents/skills/ladruno-solver-accel/` and runs in-workspace worktrees under `.agents/worktrees/wp260*` (gitignored via `.gitignore`: `.agents/*` except `.agents/skills/`), keeping all file edits, `build.bat`, static gates and `pytest` inside its worktree.
-- **Claude** does not author WP-260 code. It runs the adversarial bug-finding review on each Draft PR before ready-flip. That review is **not** the ADR-87 D4 out-of-family review: D4 is the owner-run handoff pack + committed verdict (ADR §7, decision D7).
+- **Claude** orchestrates and authors. The orchestrator session runs `/ladruno-solver-accel <wp>` (skill `.claude/skills/ladruno-solver-accel/`), dispatches Claude workers into worktrees under `.claude/worktrees/wp260*`, and reviews each worker's PR in-family before ready-flip. Its focus desk is the gitAPE Habitat `ladruno-solver-accel` (plan notes, research, measurement scratch, review drafts, prompts); live state never lives there.
+- **Gemini / Antigravity** is the out-of-family critic at ready-flip. It loads `.agents/skills/ladruno-solver-accel-critic/SKILL.md`, reviews read-only (its own worktrees under `.agents/worktrees/`, gitignored via `.agents/*` except `.agents/skills/`), and never pushes to a WP branch. Neither review is the ADR-87 D4 out-of-family review: D4 is the owner-run handoff pack + committed verdict (ADR §7, decision D7).
+- *Until 2026-12-04 Gemini authored and Claude reviewed; `260-w0` (#1158) was authored under that split and continues on its branch under the new one.*
 - **GitHub holds all live state** (`Ladruno_internal/ISSUES.md`): one `program` issue (#1156), board `#937`, and one Draft PR per WP (`wp/260<x>-<slug>`) with `### Handoff` comments.
 - **Local Windows builds are serialized:** never run two `Ladruno_scripts\build.bat` builds at once on the same workstation; run static gates and coding in parallel, then queue local 5-target builds one worktree at a time before firing parallel Zone-A Ubuntu CI runs.
 
@@ -84,12 +85,12 @@ Ownership is disjoint **between WP-260 packages**. It is **not** disjoint from t
 
 ---
 
-## 3. Review Protocol (Claude Reviews Every WP-260 PR)
+## 3. Review Protocol (In-Family Review + Gemini Critic on Every WP-260 PR)
 
-Gemini authors; **Claude reviews**. The full checklist is `.agents/skills/ladruno-solver-accel/references/review-protocol.md`. In short:
+Claude authors; the Claude orchestrator reviews in-family; **Gemini critiques at ready-flip**. The full checklist is `.claude/skills/ladruno-solver-accel/references/review-protocol.md`. In short:
 
 1. **Request.** When the warrant package is green (static gates, local 5-target build, Zone-A, before/after profiles), the author posts a `### Review request — 260<x> — <head sha>` comment on the draft PR: what changed, contracts touched, the gate type claimed per change, and the measured table.
-2. **Review.** Claude reviews the PR at that SHA against the checklist (scope and ownership, correctness gate proof, contract conformance, performance evidence, fork rules, threading) and posts **one** PR review comment with numbered findings and a verdict: `ready`, `changes needed`, or `stop — ADR amendment needed`.
-3. **Response.** The author answers every finding by number: `fixed in <sha>` or `declined: <rationale>`. Claude re-checks the fixes and posts an updated verdict. No ready-flip while any finding is unanswered.
-4. **Program-level review.** After each merge Claude also reviews the re-ranked menu (§0.5 rule 5) before the next pick, and flags any package whose measured gain fell far below its projection.
+2. **Review.** The orchestrator reviews the PR at that SHA against the checklist (scope and ownership, correctness gate proof, contract conformance, performance evidence, fork rules, threading) and posts **one** PR review comment with numbered findings and a verdict: `ready`, `changes needed`, or `stop — ADR amendment needed`.
+3. **Response.** The author answers every finding by number: `fixed in <sha>` or `declined: <rationale>`. The orchestrator re-checks the fixes and posts an updated verdict. At ready-flip, Gemini posts a `### Critic review`; its findings are answered the same way. No ready-flip while any finding is unanswered.
+4. **Program-level review.** After each merge the orchestrator also reviews the re-ranked menu (§0.5 rule 5) before the next pick, and flags any package whose measured gain fell far below its projection.
 
