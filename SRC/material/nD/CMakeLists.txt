@@ -72,6 +72,7 @@ target_sources(OPS_Material
     LadrunoRCConcrete.cpp
     LadrunoRCFiniteStrain.cpp
     LadrunoUniaxialFiber.cpp
+    LadrunoMCFTStrip.cpp
     LadrunoConcrete3D.cpp
     LadrunoHS.cpp
     IncrementalElasticIsotropicThreeDimensional.cpp
@@ -164,9 +165,14 @@ target_sources(OPS_Material
     LadrunoSANISAND.h
     LadrunoSANISAND3D.h
     LadrunoSANISANDPlaneStrain.h
+    # Ladruno WP-272: the extracted IntScheme-1 kernel (header-only)
+    LadrunoSANISANDKernel.h
+    LadrunoSANISANDKernelGlue.h
     LadrunoRCConcrete.h
     LadrunoRCFiniteStrain.h
     LadrunoUniaxialFiber.h
+    LadrunoMCFTStrip.h
+    LadrunoMCFTKernel.h
     LadrunoRCKernel.h
     LadrunoHardening.h
     LadrunoConcrete3D.h

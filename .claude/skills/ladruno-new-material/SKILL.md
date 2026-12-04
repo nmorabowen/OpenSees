@@ -47,6 +47,22 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       `recvSelf` reallocation, plus a test that creates >20 materials after the one under test.
       Quirks: "hard-coded its critical-state line".
 
+## Threads (WP-107 / WP-192 / WP-258)
+
+- [ ] **[lint]** A material that answers `ladrunoThreadSafeUpdate` / `ladrunoThreadSafeForm` true
+      has no plain function-scope static (`thread-static`) and no class-scope static return
+      buffer (`thread-class-static`: `static Vector stress;` behind `getStress` is one buffer for
+      every thread). Make them `static thread_local`; waive a main-thread-only flag with a reason.
+- [ ] Print from a worker only through `opserr` under `LadrunoOutputGuard`, and never call a
+      `Py*` API from a loop body: under openseespy a worker has no Python thread state. This was
+      the WP-107 ManzariDafalias "segfault on a worker". Quirks: "`opserr` from an OpenMP worker
+      under openseespy" (WP-258).
+- [ ] A process-wide diagnostic accumulator written at commit (IMPL-EX error, refusal counts):
+      atomic integers, and per-thread partials folded before any read for FP sums
+      (`LadrunoSANISAND` `LadrunoImplexGlobals`, ASDConcrete WP-192). Opt in per option, and
+      gate it with a threaded-vs-1-thread bit-identity test on a deck that is really plastic
+      (`tests/test_wp258_soil_threads.py`). Quirks: "a static grep is an audit" (WP-107).
+
 ## Return map, tangent, substepping
 
 - [ ] A non-converged return map must FAIL (return < 0), never commit `f > 0` as success, and
@@ -74,6 +90,16 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       isotropic strain from an isotropic state): a `q > tol` guard whose `else` keeps only
       `grad_p` drops all shear stiffness (WP-210). Quirks: "ZERO shear stiffness under
       isotropic loading".
+- [ ] A tangent can be checked exactly with dual numbers (`LadrunoDual.h`, WP-262): template
+      the kernel on `T` (double callers unchanged, bit-identical), seed `Dual<6>` on the strain,
+      compare with the analytic tangent to round-off (`tests/ladrunoj2_dual_check.cpp`). Through a
+      local Newton, take one value-zeroed Newton step at the converged point. Quirks:
+      "the derivative lags the local Newton by one iterate".
+- [ ] A material that accepts `setParameter` names but does not implement
+      `getStressSensitivity` / `commitSensitivity` contributes **0** to a DDM run, silently
+      (the base stubs; `FiberSection` ignores the -1). Implement them, or refuse the parameter
+      for sensitivity. Dual-number recipe: `LadrunoUniaxialJ2` (WP-262). Quirks:
+      "contributes d(sigma)/d(theta) = 0 to a fiber beam, silently".
 - [ ] Implement `getInitialTangent()` honestly: the base default returns `getTangent()`, so
       `-initial` silently becomes full Newton. Quirks: "`NDMaterial::getInitialTangent()` DEFAULTS".
 - [ ] Substep schemes need error control and yield-drift correction, and must honour the
@@ -167,6 +193,11 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
 - [ ] Pin a number only from a step a RESIDUAL test converged, and re-measure pins after merging
       `ladruno`. A determinism gate needs no convergence: use `FixedNumIter`. Quirks: "where ONE
       tangent stopped".
+- [ ] Moving a material DEFAULT moves every pin taken on it: put the default in the parser (after
+      construction), never in a constructor or `recvSelf` fallback, so the wire keeps carrying old
+      values (an old database restores as it was saved); name the OLD value explicitly in the
+      byte-id harnesses that are about the old path. Quirks: "changed its Newton path in WP-278",
+      "none of the three tangents actually solves that step".
 - [ ] **[lint]** A `zone_a` test that branches on the platform declares `# ci-coverage:` (L8): PR CI
       is Ubuntu, so a win32-only leg never runs there. Gate only the MKL-specific leg. Quirks:
       "A win32-only `zone_a` test is NEVER run by PR CI".

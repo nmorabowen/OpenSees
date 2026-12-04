@@ -127,6 +127,8 @@ void* OPS_LadrunoRCFiniteStrain(void)
     else if (strcmp(opt, "-lublinerReduced") == 0)   lubRed = true;
     else if (strcmp(opt, "-secant") == 0)            tanMode = 1;
     else if (strcmp(opt, "-numericalTangent") == 0)  tanMode = 2;
+    // Ladruno WP-263: d(tau)/d(eps_e) by one Dual<6> pass of the return map (exact, valid under -implex)
+    else if (strcmp(opt, "-dualTangent") == 0)       tanMode = 3;
     else if (strcmp(opt, "-interlock") == 0)         interlockOn = true;
     else if (strcmp(opt, "-cyclic") == 0)            interlockCyclic = true;
     else if (strcmp(opt, "-agg") == 0)          { int nd = 1; if (OPS_GetDoubleInput(&nd, &aggSize) < 0)      { opserr << "LadrunoRCFiniteStrain: -agg needs a value.\n";          return 0; } }
@@ -184,9 +186,10 @@ void* OPS_LadrunoRCFiniteStrain(void)
       autoReg = true; int nd = 1;
       if (OPS_GetDoubleInput(&nd, &lchRef) < 0) { opserr << "LadrunoRCFiniteStrain: -autoRegularization needs $lch_ref.\n"; return 0; }
     }
-    // Ladruno WP-243: the ties and the crack check belong to LadrunoRCConcrete's BeamFiber view; this class has no
+    // Ladruno WP-243/247: the ties, the crack check and -lateralNoRoot belong to LadrunoRCConcrete's BeamFiber view; this class has no
     // BeamFiber view (finite-strain fibres are not a beam-section object), so they fail closed.
-    else if (strcmp(opt, "-ties") == 0 || strcmp(opt, "-tieHardening") == 0 || strcmp(opt, "-crackCheck") == 0) {
+    else if (strcmp(opt, "-ties") == 0 || strcmp(opt, "-tieHardening") == 0 || strcmp(opt, "-crackCheck") == 0
+             || strcmp(opt, "-lateralNoRoot") == 0) {   // WP-247
       opserr << "nDMaterial LadrunoRCFiniteStrain error: " << opt << " is a BeamFiber-view option of "
                 "LadrunoRCConcrete; LadrunoRCFiniteStrain has no BeamFiber view.\n";
       return 0;
@@ -336,9 +339,9 @@ int LadrunoRCFiniteStrain::regularizeIfNeeded(void)
   return 0;
 }
 
-void LadrunoRCFiniteStrain::integrate(bool do_implex, double tfac)
+void LadrunoRCFiniteStrain::integrate(bool do_implex, double tfac, bool do_tangent)
 {
-  status = returnMap3D(P, strain6, histN, stress6, Dtan, histTr, true, 0, do_implex, tfac);
+  status = returnMap3D(P, strain6, histN, stress6, Dtan, histTr, do_tangent, 0, do_implex, tfac);
 }
 
 // ===========================================================================
@@ -422,7 +425,11 @@ int LadrunoRCFiniteStrain::commitState(void)
 {
   if (P.implex) {
     double dt_ex = histTr.dt_bar, dc_ex = histTr.dc_bar;
-    this->integrate(false, 1.0);                       // implicit pass -> histTr = true state
+    // Ladruno WP-263 (m1): under -dualTangent the implicit commit pass builds no tangent, so Dtan stays
+    // the explicit pass's (condensed on PlaneStress/PlateFiber): the derivative of the map the step
+    // executed, which DisplacementControl::newStep reads for its predictor. Modes 0/1/2 keep the
+    // pre-WP behaviour (the implicit tangent is left here), bit-identical.
+    this->integrate(false, 1.0, P.tangentMode != 3);   // implicit pass -> histTr = true state
     implexError = fmax(fabs(dt_ex - histTr.dt_bar), fabs(dc_ex - histTr.dc_bar));
     histTr.xt_old = histN.xt; histTr.xc_old = histN.xc; histTr.eps1_old = histN.eps1;
     dtime_n_commit = dtime_n;
