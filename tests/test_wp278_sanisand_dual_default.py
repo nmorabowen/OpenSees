@@ -1,25 +1,31 @@
-"""WP-278 (dual-number program #1174): `-dualTangent on` is the LadrunoSANISAND default.
+"""WP-278 (dual-number program #1174): the LadrunoSANISAND default is the dual tangent, with a
+safe first step.
 
-Owner decision 2026-12-01. Why: on the SFIM model (9,248 SANISAND elements) the old default
-(TanType 2's substep-chained mCep_Consistent, IntScheme 1) converges to a DIFFERENT load path,
--29 % settlement at step 20 against a 1e-8 reference (#1215); the dual tangent and TanType 1
-agree with the reference.
+Owner decisions 2026-12-01 and 2026-12-03. Why a dual default: on the SFIM model (9,248
+SANISAND elements) a run on the old default (TanType 2's substep-chained mCep_Consistent,
+IntScheme 1) reached a DIFFERENT load path, -29 % settlement at step 20 against a 1e-8 reference
+(#1215; its cause is not proven); the dual tangent and TanType 1 agreed with the reference. Why
+the safe step: on a staged footing an explicit `on` fails the first push after the stage flip,
+where `off` runs (tests/test_wp278_sanisand_safe_step.py).
 
 The parser decides it (LadrunoSANISAND.cpp, OPS_LadrunoSANISAND, after construction): without
-`-dualTangent` the dual tangent is ON wherever it can act -- IntScheme 1 or 2, TanType 2, no
--implex, and not IntScheme 2 under `-cppmTangent vanilla` -- and quietly OFF elsewhere. The
-MEMBER's construction value stays 0, so getCopy, recvSelf and the wire carry the value they are
-handed: a database written before WP-278 (flag 0) restores off.
+`-dualTangent` the mode is 2 wherever the dual can act -- IntScheme 1 or 2, TanType 2, no
+-implex, and not IntScheme 2 under `-cppmTangent vanilla` -- and 0 (off) elsewhere. Mode 2 is
+the dual, except that each point hands out what `off` hands out during its first real plastic
+step after a stage flip. The MEMBER's construction value stays 0, so getCopy, recvSelf and the
+wire carry the value they are handed: a database written before WP-278 (flag 0 or 1) restores
+it unchanged. `tangentMode` reads [exact, raw mode]: off [0, 0], on [1, 1], default [1, 2].
 
 Gates here:
   * the default is the dual tangent on a plastic deck (dualTangentStats attempts > 0), for
-    IntScheme 1 and 2, and runs bit for bit as `-dualTangent on` (zero-free-DOF tangent rows,
-    and a free-DOF Newton deck), differing from `-dualTangent off`;
+    IntScheme 1 and 2: its first plastic step is `off`'s, bit for bit, and every later one is
+    `-dualTangent on`'s (zero-free-DOF tangent rows); on a free-DOF Newton deck its first push
+    step is `off`'s and the rest is the dual from there;
   * `-dualTangent off` reproduces the PRE-WP digest bit for bit, tangent included (the WP-129
     baseline, deck ls3d_s1; the full WP-127/129/130 baselines run under `-dualTangent off` in
     their own tests);
-  * persistence: an off database restores off onto a DEFAULT (on) skeleton, and an on database
-    onto an off skeleton restores on; with LADRUNO_PRE_WP278_DIST pointing at a pre-WP-278 dist
+  * persistence: an off database restores off onto a DEFAULT skeleton, and a default database
+    onto an off skeleton restores the default; with LADRUNO_PRE_WP278_DIST pointing at a pre-WP-278 dist
     (opensees.pyd), a database written by THAT engine restores off here;
   * the quiet-off decks (IntScheme 129, TanType 0 and 1, -implex, IntScheme 2 under
     -cppmTangent vanilla) build without error or WARNING and report off; an EXPLICIT
@@ -85,18 +91,20 @@ def _plastic_rows(positionals, extra):
 
 @pytest.mark.parametrize("positionals", [(), (2, 2, 1, 1e-7, 1e-7)], ids=["intscheme1", "intscheme2"])
 def test_default_is_the_dual_tangent(positionals):
+    """Rows 0-9 are stage 0, row 10 the first plastic step (the safe step: off's tangent), rows
+    11+ the dual (on's tangent: the state is the same bits in all three runs)."""
     dflt, st, mode = _plastic_rows(positionals, ())
-    on, st_on, _ = _plastic_rows(positionals, ON)
+    on, st_on, mode_on = _plastic_rows(positionals, ON)
     off, st_off, mode_off = _plastic_rows(positionals, OFF)
-    assert mode == [1.0] and mode_off == [0.0], (mode, mode_off)
+    assert mode == [1.0, 2.0] and mode_on == [1.0, 1.0] and mode_off == [0.0, 0.0], (mode, mode_on, mode_off)
     assert st[0] == 1.0 and st[1] > 0, f"the default did not run the dual tangent: {st}"
-    assert st_off[0] == 0.0 and st_off[1] == 0.0, st_off
-    assert dflt == on, "the default does not run bit for bit as -dualTangent on"
-    assert st == st_on
-    # the state is the same bits (the dual pass's value path), the tangent is not
-    assert all(a[-6:] == b[-6:] for a, b in zip(dflt, off)), "the default moved the state"
+    assert st[8] > 0 and st[9] == 0.0, f"the safe step did not run, or did not close: {st}"
+    assert st_on[8] == 0.0 and st_off[1] == 0.0 and st_off[8] == 0.0, (st_on, st_off)
+    assert all(a[-6:] == b[-6:] == c[-6:] for a, b, c in zip(dflt, on, off)), "the state moved"
     assert dflt[:10] == off[:10], "the elastic stage moved"
-    assert any(a[1:37] != b[1:37] for a, b in zip(dflt[10:], off[10:])), \
+    assert dflt[10] == off[10], "the first plastic step is not off's, bit for bit"
+    assert dflt[11:] == on[11:], "after the first plastic step the default is not on, bit for bit"
+    assert any(a[1:37] != b[1:37] for a, b in zip(dflt[11:], off[11:])), \
         "VACUOUS: the default and -dualTangent off hand out the same tangent on every plastic step"
 
 
@@ -137,12 +145,16 @@ def _free_cube(extra, nsteps=8):
     return out
 
 
-def test_default_equals_on_and_differs_from_off_on_a_free_dof_deck():
-    """Like for like: the same deck and solver, the tangent the only difference."""
+def test_default_on_a_free_dof_deck():
+    """Like for like: the same deck and solver, the tangent the only difference. The settle step
+    after the flip is a hold (measured ||deps|| ~1e-19), so the safe step is push step 1: it is
+    off's, bit for bit (same tangent, same iterates, same committed state); from step 2 on the
+    default runs the dual from that state, so it differs from both."""
     dflt, on, off = _free_cube(()), _free_cube(ON), _free_cube(OFF)
     assert all(r[0] == 0 for r in dflt + on + off), (dflt, on, off)
-    assert dflt == on, "the default does not run bit for bit as -dualTangent on"
-    assert dflt != off, "VACUOUS: the default and -dualTangent off took the same Newton path"
+    assert dflt[0] == off[0], "push step 1 is not off's, bit for bit"
+    assert dflt[1:] != off[1:], "VACUOUS: after step 1 the default still took off's Newton path"
+    assert dflt != on, "VACUOUS: the safe step changed nothing"
     print(f"\nfree cube, {len(dflt)} steps: Newton iterations default {sum(r[1] for r in dflt)}, "
           f"-dualTangent off {sum(r[1] for r in off)}")
 
@@ -233,17 +245,51 @@ def test_off_database_restores_off_onto_a_default_skeleton():
         mode, before, after = _save_restore(lambda: sani._build("LadrunoSANISAND", 1, OFF),
                                              lambda: sani._build("LadrunoSANISAND", 1, ()), td)
         ops.wipe()
-    assert mode == [0.0], f"an off database restored as {mode} onto a default skeleton"
+    assert mode == [0.0, 0.0], f"an off database restored as {mode} onto a default skeleton"
     assert after[0] == 0.0 and after[1] == before[1], (before, after)
 
 
-def test_on_database_restores_on_onto_an_off_skeleton():
+def test_default_database_restores_the_default_onto_an_off_skeleton():
     with tempfile.TemporaryDirectory(prefix="wp278_db_", ignore_cleanup_errors=True) as td:
         mode, before, after = _save_restore(lambda: sani._build("LadrunoSANISAND", 1, ()),
                                             lambda: sani._build("LadrunoSANISAND", 1, OFF), td)
         ops.wipe()
-    assert mode == [1.0], f"a default (on) database restored as {mode} onto an off skeleton"
+    assert mode == [1.0, 2.0], f"a default database restored as {mode} onto an off skeleton"
     assert after[0] == 1.0 and after[1] > before[1], (before, after)
+
+
+def test_on_database_restores_on_onto_a_default_skeleton():
+    """An explicit `on` saved stays `on` (1, no safe step), whatever the skeleton's default."""
+    with tempfile.TemporaryDirectory(prefix="wp278_db_", ignore_cleanup_errors=True) as td:
+        mode, before, after = _save_restore(lambda: sani._build("LadrunoSANISAND", 1, ON),
+                                            lambda: sani._build("LadrunoSANISAND", 1, ()), td)
+        ops.wipe()
+    assert mode == [1.0, 1.0], f"an on database restored as {mode} onto a default skeleton"
+    assert after[8] == 0.0, after
+
+
+def test_restore_mid_window_keeps_the_safe_step(capfd):
+    """A default point saved in its window (after the stage flip and a hold, before any real
+    plastic step) restores armed, and its next real step is still the safe one. The restore
+    prints the mode in force once, since it differs from the skeleton's printed one."""
+    with tempfile.TemporaryDirectory(prefix="wp278_db_", ignore_cleanup_errors=True) as td:
+        db = os.path.join(td, "rt")
+        sani._build("LadrunoSANISAND", 1, ())
+        sani._elastic_leg(1)
+        assert _g("dualTangentStats")[9] == 1.0, "a stage-0 commit did not arm"
+        _db_try(db)
+        ops.save(1)
+        sani._build("LadrunoSANISAND", 1, OFF)
+        capfd.readouterr()
+        ops.database("File", db)
+        ops.restore(1)
+        err = "".join(capfd.readouterr())
+        assert err.count("LadrunoSANISAND tag 1: restored with -dualTangent default") == 1, err[-2000:]
+        assert _g("tangentMode") == [1.0, 2.0] and _g("dualTangentStats")[9] == 1.0
+        _one_plastic_step()
+        st = _g("dualTangentStats")
+        assert st[8] > 0 and st[9] == 0.0, f"the restored point did not take its safe step: {st}"
+        ops.wipe()
 
 
 _OLD_ENGINE_CHILD = r'''
@@ -321,12 +367,12 @@ def test_pre_wp278_engine_database_restores_off():
         assert rc == 0 and line is not None, out[-3000:]
         old_build, *sig_hex = line.split()[1:]
         assert old_build != ops.ladrunoBuild(), "LADRUNO_PRE_WP278_DIST is this engine"
-        sani._build("LadrunoSANISAND", 1, ())       # the NEW default skeleton: on
-        assert _g("tangentMode") == [1.0]
+        sani._build("LadrunoSANISAND", 1, ())       # the NEW default skeleton: mode 2
+        assert _g("tangentMode") == [1.0, 2.0]
         ops.database("File", db)
         ops.restore(1)
         assert _hex(sani._stress()) == sig_hex
-        assert _g("tangentMode") == [0.0], "a pre-WP-278 database restored ON"
+        assert _g("tangentMode") == [0.0, 0.0], "a pre-WP-278 database restored ON"
         _one_plastic_step()
         st = _g("dualTangentStats")
         assert st[0] == 0.0 and st[1] == 0.0, st
@@ -350,7 +396,7 @@ def test_quiet_off_where_the_dual_cannot_act(opts, why, capfd):
     text = err.err + err.out
     assert "-dualTangent off (default for this deck" in text and why in text, text[-3000:]
     assert not any("WARNING" in ln and "dualTangent" in ln for ln in text.splitlines()), text
-    assert _g("tangentMode") == [0.0]
+    assert _g("tangentMode") == [0.0, 0.0]
     sani._elastic_leg(1)
     ops.updateMaterialStage("-material", 1, "-stage", 1)
     for _ in range(3):
@@ -376,7 +422,7 @@ def test_explicit_off_is_accepted_as_a_no_op_there(opts, why, capfd):
     assert "-dualTangent off (user; a no-op on this deck" in text and why in text, text[-3000:]
     assert not any("dualTangent" in ln for ln in warn(text)), text[-3000:]
     assert warn(text) == warn(base), "the explicit `off` added a WARNING"
-    assert _g("tangentMode") == [0.0]
+    assert _g("tangentMode") == [0.0, 0.0]
 
 
 @pytest.mark.parametrize("opts", [
@@ -395,8 +441,8 @@ def test_explicit_on_is_still_refused_there(opts):
 #  5. the startup line names the mode
 # =============================================================================
 @pytest.mark.parametrize("opts,want", [
-    ((), "-dualTangent on (DEFAULT since WP-278"),
-    ((2, 2, 1, 1e-7, 1e-7), "-dualTangent on (DEFAULT since WP-278"),
+    ((), "-dualTangent default (dual with a safe first step) (WP-278"),
+    ((2, 2, 1, 1e-7, 1e-7), "-dualTangent default (dual with a safe first step) (WP-278"),
     (ON, "-dualTangent on (user)"),
     (OFF, "-dualTangent off (user)"),
 ])
@@ -422,13 +468,13 @@ def test_runtime_switch_on_the_default_deck():
     ops.updateMaterialStage("-material", 1, "-stage", 1)
     for _ in range(5):
         assert ops.analyze(1) == 0
-    assert _g("tangentMode") == [1.0]
+    assert _g("tangentMode") == [1.0, 2.0]
     ops.setParameter("-val", 0, "-ele", 1, "dualTangent")
-    assert _g("tangentMode") == [0.0]
+    assert _g("tangentMode") == [0.0, 0.0]
     assert ops.analyze(1) == 0
     assert _g("tangent") == _g("consistentTangent"), "dualTangent 0 did not return to TanType 2"
-    ops.setParameter("-val", 1, "-ele", 1, "dualTangent")
-    assert _g("tangentMode") == [1.0]
+    ops.setParameter("-val", 2, "-ele", 1, "dualTangent")        # WP-278: back to the default
+    assert _g("tangentMode") == [1.0, 2.0]
     before = _g("dualTangentStats")
     assert ops.analyze(1) == 0
     st = _g("dualTangentStats")
@@ -466,8 +512,8 @@ def test_mpm_soil_column_runs_with_the_default():
         ops.mpm("particleBodyForce", *bf)
         assert int(ops.mpm("analyze", 1, 0.1)) == 0
     st = S._l(ops.mpm("particleResponse", "dualTangentStats"))
-    assert len(st) % 8 == 0 and st, st
-    per = [st[8 * p:8 * p + 8] for p in range(len(st) // 8)]
+    assert len(st) % 10 == 0 and st, st
+    per = [st[10 * p:10 * p + 10] for p in range(len(st) // 10)]
     assert all(r[0] == 1.0 for r in per), "a particle lost the default"
     assert sum(r[1] for r in per) > 0, "no particle ran a dual tangent"
     sig = S._l(ops.mpm("particleData", "sig"))

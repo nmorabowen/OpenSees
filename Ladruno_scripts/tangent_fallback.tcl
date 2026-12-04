@@ -16,6 +16,10 @@
 # one analyze at a time (converged sub-steps stay committed, so the next retry covers only the
 # remainder and the step ends on the grid). A static cutback needs setIncrement, a command prefix
 # called with the scale of the nominal increment (h before the sub-steps, 1.0 after).
+# LadrunoSANISAND's default mode (WP-278): points built without -dualTangent run mode 2 (tangentMode
+# reads {1 2}). The proc reads them first and, every time it switches the targets to exact (1), puts
+# them back to 2 (setParameter -val 2 ... dualTangent). Under DDM 2 is refused like 0, so there they
+# stay on 1.
 # Returns the number of fallbacks. Errors (all start "analyze_with_tangent_fallback:"):
 #   * a step that fails on every retry -- the message says how much of the step is COMMITTED;
 #   * a REFUSED switch, with no retry: under DDM sensitivities the engine refuses every switch to
@@ -59,7 +63,33 @@ proc tangent_fallback_agree {code k} {
            only; the ranks' committed states differ and the recipe cannot continue consistently"
 }
 
-proc tangent_fallback_switch {targets value} {
+# WP-278: the {element point} pairs in the targets whose LadrunoSANISAND runs mode 2
+proc tangent_fallback_default_points {targets} {
+    set eles {}
+    foreach t $targets {
+        set kind [lindex $t 0]
+        if {$kind eq "contact" || [lsearch -exact {dualTangent exactTangent} [lindex $t end]] < 0} { continue }
+        switch -- $kind {
+            ele   { foreach e [lindex $t 1] { lappend eles $e } }
+            range { foreach e [getEleTags] { if {$e >= [lindex $t 1] && $e <= [lindex $t 2]} { lappend eles $e } } }
+            all   { foreach e [getEleTags] { lappend eles $e } }
+        }
+    }
+    set pts {}
+    foreach e [lsort -integer -unique $eles] {
+        for {set gp 1} {$gp <= 64} {incr gp} {
+            if {[catch {eleResponse $e material $gp tangentMode} m] || [llength $m] == 0} { break }
+            if {[llength $m] == 2 && [lindex $m 0] == 1.0 && [lindex $m 1] == 2.0} { lappend pts [list $e $gp] }
+        }
+    }
+    return $pts
+}
+
+proc tangent_fallback_restore_default {pts} {
+    foreach p $pts { setParameter -val 2 -ele [lindex $p 0] material [lindex $p 1] dualTangent }
+}
+
+proc tangent_fallback_switch {targets value {dflt {}}} {
     foreach t $targets {
         set kind [lindex $t 0]
         switch -- $kind {
@@ -75,6 +105,7 @@ proc tangent_fallback_switch {targets value} {
             default { error "unknown tangent target kind '$kind' (ele|range|all|contact)" }
         }
     }
+    if {$value == 1 && [llength $dflt]} { tangent_fallback_restore_default $dflt }
 }
 
 # the fraction `frac` of the nominal step as `nsub` equal sub-steps, one analyze each;
@@ -94,14 +125,14 @@ proc tangent_fallback_substeps {dt nsub setIncrement frac {k 0}} {
     return [list $code [expr {$code == 0 ? $frac : $i * $h}]]
 }
 
-proc tangent_fallback_switch_or_error {targets value back k code fallbacks} {
-    set failed [catch {tangent_fallback_switch $targets $value} msg]
+proc tangent_fallback_switch_or_error {targets value back k code fallbacks {dflt {}}} {
+    set failed [catch {tangent_fallback_switch $targets $value $dflt} msg]
     if {[tangent_fallback_np] > 1} {                    ;# MP: a refusal on any rank stops all
         set nref [tangent_fallback_mp_sum $failed]
         if {$nref > 0 && !$failed} { set failed 1; set msg "refused on $nref other rank(s)" }
     }
     if {$failed} {
-        if {$back ne ""} { tangent_fallback_switch $targets $back }
+        if {$back ne ""} { tangent_fallback_switch $targets $back $dflt }
         error "analyze_with_tangent_fallback: step $k failed (analyze -> $code) after $fallbacks\
                fallback(s); the switch of the targets to $value was REFUSED ($msg; see the WARNING\
                on stderr). Under DDM sensitivities every switch to the robust tangent is refused by\
@@ -116,12 +147,17 @@ proc analyze_with_tangent_fallback {nsteps dt targets {robust 0} {exact 1} {maxR
             error "a static cutback needs setIncrement (the proc cannot read the load increment)"
         }
     }
-    tangent_fallback_switch_or_error $targets $exact {} -1 0 0
+    set dflt [tangent_fallback_default_points $targets]   ;# WP-278: SANISAND points on mode 2
+    if {[catch {tangent_fallback_switch_or_error $targets $exact {} -1 0 0 $dflt} msg]} {
+        if {[llength $dflt] == 0} { error $msg }
+        set dflt {}                                     ;# DDM refuses 2: those points stay on 1
+        tangent_fallback_switch_or_error $targets $exact {} -1 0 0
+    }
     set fallbacks 0
     for {set k 0} {$k < $nsteps} {incr k} {
         set code [lindex [tangent_fallback_substeps $dt 1 $setIncrement 1.0 $k] 0]
         if {$code == 0} { continue }
-        tangent_fallback_switch_or_error $targets $robust $exact $k $code $fallbacks
+        tangent_fallback_switch_or_error $targets $robust $exact $k $code $fallbacks $dflt
         set done 0.0
         for {set r 1} {$r <= $maxRetry} {incr r} {
             incr fallbacks
@@ -130,7 +166,7 @@ proc analyze_with_tangent_fallback {nsteps dt targets {robust 0} {exact 1} {maxR
             set done [expr {$done + $now}]
             if {$code == 0} { break }
         }
-        tangent_fallback_switch $targets $exact
+        tangent_fallback_switch $targets $exact $dflt
         if {$code != 0} {
             error "analyze_with_tangent_fallback: step $k failed (analyze -> $code) after $fallbacks\
                    fallback(s); $done of the step is COMMITTED (converged cut-back sub-steps): the\

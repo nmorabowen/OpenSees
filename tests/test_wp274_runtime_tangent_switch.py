@@ -606,7 +606,7 @@ def test_db_sanisand_runtime_dual_tangent():
         ops.updateMaterialStage("-material", 1, "-stage", 1)
         for _ in range(5):
             assert ops.analyze(1) == 0
-        assert list(ops.eleResponse(1, "material", 1, "tangentMode")) == [0.0]   # built off
+        assert list(ops.eleResponse(1, "material", 1, "tangentMode")) == [0.0, 0.0]   # built off
         ops.setParameter("-val", 1, "-ele", 1, "dualTangent")
         assert ops.analyze(1) == 0                      # plastic step 6, ON: a dual tangent exists
         st = list(ops.eleResponse(1, "material", 1, "dualTangentStats"))
@@ -621,7 +621,7 @@ def test_db_sanisand_runtime_dual_tangent():
         ops.database("File", db)
         ops.restore(1)
         assert stress() == mid
-        assert list(ops.eleResponse(1, "material", 1, "tangentMode")) == [1.0], \
+        assert list(ops.eleResponse(1, "material", 1, "tangentMode")) == [1.0, 1.0], \
             "the restored material lost the RUNTIME dualTangent"
         ops.wipe()
 
@@ -850,7 +850,7 @@ def test_refuse_sanisand_dual_where_it_cannot_act(opts, why, capfd):
     sani._build("LadrunoSANISAND", 1, opts)
     _refused(lambda: ops.setParameter("-val", 1, "-ele", 1, "dualTangent"), capfd,
              "dualTangent 1 refused", why)
-    assert list(ops.eleResponse(1, "material", 1, "tangentMode")) == [0.0]
+    assert list(ops.eleResponse(1, "material", 1, "tangentMode")) == [0.0, 0.0]   # WP-278: [exact, raw mode]
     ops.setParameter("-val", 0, "-ele", 1, "dualTangent")        # robust is always accepted
     # the umbrella does not claim an unqualified SANISAND: nothing in the deck can switch
     _refused(lambda: ops.setParameter("-val", 1, "-ele", 1, "exactTangent"), capfd,

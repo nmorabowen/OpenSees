@@ -1,0 +1,252 @@
+"""WP-278: the safe first step of LadrunoSANISAND's default tangent, on a staged footing.
+
+Owner decision 2026-12-03 (review of #1216, MAJOR-1): on a staged plane-strain strip footing an
+explicit `-dualTangent on` fails the first push step after the stage flip, where `off` runs.
+The default (mode 2) therefore hands out what `off` hands out during each point's first REAL
+plastic step after the flip, then the dual. A hold after the flip (no load, dt = 0.1, strain
+increments ~1e-19) does not spend it; a failed step does not; the first converged real step
+does (||deps|| > 1e-10; on this deck every point moves > 7e-7 in it).
+
+The deck is the review's (`strip` in its probe 2): 12 x 8 plane-strain `quad`, unit cells,
+fixed base, rollers on the sides, self-weight (17 kN/m3) plus a 20 kPa surcharge in stage 0,
+the flip, an optional hold, then a strip load of q = 120 kPa on the first three cells (the left
+edge is the symmetry plane), LadrunoSANISAND IntScheme 1, TanType 2, -maxSubsteps 2000,
+NormDispIncr 1e-4 with 50 iterations, 60 or 240 load steps.
+
+Measured on the WP-278 review binary (1bf9d213f), emulating the default with per-point
+`setParameter` switches (off until the point's first real commit, then on), 2026-12-04;
+settlement = top-left node displacement minus its value after gravity:
+  init,    hold, 60 steps:  on fails step 1; off 5.983 mm; emulated default 5.927 mm (0.95 %)
+  init,    hold, 240 steps: on fails step 1; off 5.903 mm; emulated default 5.981 mm (1.3 %)
+  vanilla, hold, 60 steps:  on fails step 1; off 7.539 mm; emulated default 7.566 mm (0.35 %)
+  vanilla, hold, 240 steps: on fails step 1; off 6.951 mm; emulated default 6.415 mm (7.7 %)
+  init, no hold, 60 steps:  on runs (5.471 mm); off 5.469 mm; emulated default 5.471 mm
+The loose displacement test lets `off` stop after one or two iterations a step, so its own
+settlement moves 6-8 % between 60 and 240 steps under `vanilla`: the 2 % gate is set where the
+two runs are converged alike (the 60-step decks and the `init` decks), and the vanilla 240-step
+deck gates completion and a 10 % bound, with the number printed.
+
+The default's runs are gated against those numbers here; the per-point window logic is also
+gated without a binary by tests/test_wp278_sanisand_dual_window_cpp.py.
+"""
+
+import pytest
+
+from _testbed import ops
+
+pytestmark = [pytest.mark.zone_a]
+
+P = [264.32, 0.3129, 0.6944, 1.3309, 0.71, 0.027, 0.83, 0.45, 101.0, 0.005, 1.3, 0.968, 3.5,
+     0.05, 5.75, 12.5, 1100.0, 2.0]
+NX, NY = 12, 8
+
+
+def nid(i, j):
+    return 1 + i + j * (NX + 1)
+
+
+TOP = nid(0, NY)
+
+
+def _g(name, ele, gp):
+    return list(ops.eleResponse(ele, "material", gp, name))
+
+
+def _points():
+    return [(e, gp) for e in range(1, NX * NY + 1) for gp in range(1, 5)]
+
+
+def build(mode=(), flip="init", hold=True, nstep=60, q=120.0, scheme=1):
+    """Gravity on stage 0, the flip, an optional hold; returns with the push pattern and its
+    integrator set up (nothing pushed yet) and the settlement datum u0."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    for j in range(NY + 1):
+        for i in range(NX + 1):
+            ops.node(nid(i, j), float(i), float(j))
+            ops.fix(nid(i, j), 1 if (i in (0, NX) or j == 0) else 0, 1 if j == 0 else 0)
+    ops.nDMaterial("LadrunoSANISAND", 1, *P, scheme, 2, 1, 1e-7, 1e-7, "-maxSubsteps", 2000,
+                   "-flipAlphaIn", flip, *mode)
+    e = 0
+    for j in range(NY):
+        for i in range(NX):
+            e += 1
+            ops.element("quad", e, nid(i, j), nid(i + 1, j), nid(i + 1, j + 1), nid(i, j + 1),
+                        1.0, "PlaneStrain", 1, 0.0, 1.7, 0.0, -17.0)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for i in range(NX + 1):
+        ops.load(nid(i, NY), 0.0, -20.0 * (0.5 if i in (0, NX) else 1.0))
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("UmfPack")
+    ops.test("NormDispIncr", 1e-8, 50, 0)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 0.1)
+    ops.analysis("Static")
+    ops.updateMaterialStage("-material", 1, "-stage", 0)
+    assert ops.analyze(10) == 0, "gravity failed"
+    ops.loadConst("-time", 0.0)
+    ops.updateMaterialStage("-material", 1, "-stage", 1)
+    ops.test("NormDispIncr", 1e-4, 50, 0)
+    if hold:
+        assert ops.analyze(1) == 0, "the hold failed"
+    u0 = ops.nodeDisp(TOP, 2)
+    ops.timeSeries("Linear", 2)
+    ops.pattern("Plain", 2, 2)
+    for i in range(4):
+        ops.load(nid(i, NY), 0.0, -q * (0.5 if i in (0, 3) else 1.0))
+    ops.integrator("LoadControl", 1.0 / nstep)
+    return u0
+
+
+def push(nstep):
+    """Returns (steps completed, settlement in m)."""
+    done = 0
+    for _ in range(nstep):
+        if ops.analyze(1) != 0:
+            break
+        done += 1
+    return done
+
+
+def run(mode, **kw):
+    nstep = kw.get("nstep", 60)
+    u0 = build(mode, **kw)
+    done = push(nstep)
+    return done, -(ops.nodeDisp(TOP, 2) - u0)
+
+
+OFF, ON = ("-dualTangent", "off"), ("-dualTangent", "on")
+
+
+@pytest.mark.parametrize("flip,hold,nstep,tol", [
+    ("init", True, 60, 0.02),
+    ("init", True, 240, 0.02),
+    ("vanilla", True, 60, 0.02),
+    ("vanilla", True, 240, 0.10),     # see the module note: off itself moves 6-8 % here
+], ids=["init_60", "init_240", "vanilla_60", "vanilla_240"])
+def test_default_finishes_where_on_fails(flip, hold, nstep, tol):
+    kw = dict(flip=flip, hold=hold, nstep=nstep)
+    n_on, _ = run(ON, **kw)
+    assert n_on == 0, f"VACUOUS: explicit `on` passed step 1 ({n_on} steps) -- the deck lost its point"
+    n_off, s_off = run(OFF, **kw)
+    assert n_off == nstep, f"`off` failed at step {n_off + 1}"
+    n_d, s_d = run((), **kw)
+    rel = abs(s_d - s_off) / abs(s_off)
+    print(f"\n{flip} hold={hold} {nstep} steps: settlement default {s_d * 1e3:.3f} mm, off "
+          f"{s_off * 1e3:.3f} mm ({rel:.2%})")
+    assert n_d == nstep, f"the default failed at step {n_d + 1} (explicit on: step 1, off: none)"
+    assert rel <= tol, f"the default's settlement is {rel:.2%} from off's (gate {tol:.0%})"
+    st = [_g("dualTangentStats", e, gp) for e, gp in _points()]
+    assert all(r[9] == 0.0 for r in st), "a point is still in its safe step at the end"
+    assert all(r[8] > 0 for r in st), "a point never took its safe step"
+    assert sum(r[1] for r in st) > 0, "the dual never ran after the safe step"
+
+
+def test_default_without_a_hold():
+    """No hold after the flip: explicit `on` runs here; the default's first push step is the
+    safe one, and the settlement stays within 2 % of off's."""
+    n_d, s_d = run((), hold=False)
+    n_off, s_off = run(OFF, hold=False)
+    assert n_d == n_off == 60, (n_d, n_off)
+    assert abs(s_d - s_off) <= 0.02 * abs(s_off), (s_d, s_off)
+
+
+def test_window_per_point():
+    """The hold does not close it, a failed (cut) step does not, the first converged real step
+    does -- at every point; and the hold runs on off's path at every point."""
+    build(())
+    st = [_g("dualTangentStats", e, gp) for e, gp in _points()]
+    assert all(r[9] == 1.0 for r in st), "the stage-0 commits did not arm every point, or the hold closed one"
+    assert all(r[1] == 0.0 for r in st), "a dual pass ran before the first real step"
+    ops.test("NormDispIncr", 1e-14, 1, 0)                # one iteration: the step fails
+    assert ops.analyze(1) != 0, "VACUOUS: the cut step converged"
+    st = [_g("dualTangentStats", e, gp) for e, gp in _points()]
+    assert all(r[9] == 1.0 for r in st), "a failed step closed the window"
+    ops.test("NormDispIncr", 1e-4, 50, 0)
+    assert ops.analyze(1) == 0, "the first real step failed under the default"
+    st = [_g("dualTangentStats", e, gp) for e, gp in _points()]
+    assert all(r[9] == 0.0 for r in st), "the first real step left a point armed"
+    assert ops.analyze(1) == 0
+    assert sum(r[1] for r in [_g("dualTangentStats", e, gp) for e, gp in _points()]) > 0
+
+
+def test_back_to_stage_0_rearms():
+    build(())
+    assert ops.analyze(2) == 0
+    assert _g("dualTangentStats", 1, 1)[9] == 0.0
+    ops.updateMaterialStage("-material", 1, "-stage", 0)
+    assert _g("dualTangentStats", 1, 1)[9] == 0.0, "the stage switch alone armed"
+    ops.integrator("LoadControl", 0.0)
+    assert ops.analyze(1) == 0
+    assert all(_g("dualTangentStats", e, gp)[9] == 1.0 for e, gp in _points()), \
+        "a stage-0 commit did not re-arm"
+
+
+def test_no_stage_0_commit_runs_as_on():
+    """A default point that never commits on stage 0 never arms: mode 2 is mode 1, bit for bit.
+    The footing with the stage flipped before gravity (the class-wide flag set first)."""
+    def rows(mode):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        for j in range(NY + 1):
+            for i in range(NX + 1):
+                ops.node(nid(i, j), float(i), float(j))
+                ops.fix(nid(i, j), 1 if (i in (0, NX) or j == 0) else 0, 1 if j == 0 else 0)
+        ops.nDMaterial("LadrunoSANISAND", 1, *P, 1, 2, 1, 1e-7, 1e-7, "-maxSubsteps", 2000, *mode)
+        for e, (i, j) in enumerate([(i, j) for j in range(NY) for i in range(NX)], start=1):
+            ops.element("quad", e, nid(i, j), nid(i + 1, j), nid(i + 1, j + 1), nid(i, j + 1),
+                        1.0, "PlaneStrain", 1, 0.0, 1.7, 0.0, -17.0)
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        for i in range(NX + 1):
+            ops.load(nid(i, NY), 0.0, -20.0 * (0.5 if i in (0, NX) else 1.0))
+        ops.constraints("Transformation")
+        ops.numberer("RCM")
+        ops.system("UmfPack")
+        ops.test("NormDispIncr", 1e-6, 50, 0)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 0.1)
+        ops.analysis("Static")
+        ops.updateMaterialStage("-material", 1, "-stage", 1)     # plastic from the first step
+        out = []
+        for _ in range(10):
+            out.append((ops.analyze(1), ops.testIter(), float(ops.nodeDisp(TOP, 2)).hex()))
+        return out, _g("dualTangentStats", 1, 1)
+    d, sd = rows(())
+    o, so = rows(ON)
+    assert d == o, "a default point with no stage-0 commit did not run as `on`"
+    assert sd == so and sd[8] == 0.0 and sd[9] == 0.0, (sd, so)
+
+
+@pytest.mark.parametrize("ps", [True, False], ids=["plane_strain", "3d"])
+def test_save_restore_mid_window(ps, tmp_path):
+    """A default point saved inside its window (after the flip and the hold) restores armed,
+    plane strain and 3D (NIT-6)."""
+    if ps:
+        build(())
+    else:
+        import test_ladruno_sanisand as sani
+        sani._build("LadrunoSANISAND", 1, ())
+        sani._elastic_leg(1)
+        ops.updateMaterialStage("-material", 1, "-stage", 1)
+    pts = _points() if ps else [(1, gp) for gp in range(1, 9)]
+    assert all(_g("dualTangentStats", e, gp)[9] == 1.0 for e, gp in pts)
+    db = str(tmp_path / "mid")
+    try:
+        ops.database("File", db)
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"database() unsupported in this build: {exc}")
+    ops.save(1)
+    if ps:
+        build(OFF)                                           # an OFF skeleton
+    else:
+        sani._build("LadrunoSANISAND", 1, ("-dualTangent", "off"))
+    assert all(_g("tangentMode", e, gp) == [0.0, 0.0] for e, gp in pts[:4])
+    ops.database("File", db)
+    ops.restore(1)
+    for e, gp in pts:
+        assert _g("tangentMode", e, gp) == [1.0, 2.0], (e, gp)
+        assert _g("dualTangentStats", e, gp)[9] == 1.0, f"point {(e, gp)} lost its window on restore"
+    ops.wipe()

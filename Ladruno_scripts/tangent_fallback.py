@@ -30,6 +30,13 @@ Recipe (OpenSeesPy)::
     from tangent_fallback import analyze_with_tangent_fallback
     n_fb = analyze_with_tangent_fallback(100, None, [("all", "exactTangent"), ("contact", 1)])
 
+LadrunoSANISAND's default mode (WP-278): a point built without ``-dualTangent`` runs mode 2, the
+dual tangent with a safe first step after a stage flip (``tangentMode`` reads ``[1, 2]``). The
+recipe reads those points before it switches anything, and every time it switches the targets to
+exact (1) it puts them back to 2, so the deck keeps its default: ``setParameter -val 2 ...
+dualTangent``. Under DDM sensitivities 2 is refused like 0 (its safe step commits on the robust
+tangent), so there they stay on 1, the exact tangent.
+
 Caveats:
   * a refused switch raises TangentFallbackError (``refused`` = True, ``reason`` = why), with no
     retry: ``setParameter`` / ``contactTangent`` fail by name since WP-274;
@@ -89,9 +96,63 @@ def _resolve_ops(ops):
     return mod
 
 
-def switch_targets(targets, value, ops=None):
+def _default_points(targets, ops):
+    """WP-278: the (element, point) pairs in the targets whose LadrunoSANISAND runs mode 2 (the
+    default: ``tangentMode`` reads [1, 2]). Only `dualTangent` / `exactTangent` targets; an engine
+    or mock without ``getEleTags`` / ``eleResponse`` has none."""
+    eles = set()
+    for t in targets:
+        if t[0] == "contact" or t[-1] not in ("dualTangent", "exactTangent"):
+            continue
+        try:
+            if t[0] == "ele":
+                eles.update(int(e) for e in t[1])
+            else:
+                tags = [int(e) for e in ops.getEleTags()]
+                eles.update(e for e in tags if t[0] == "all" or int(t[1]) <= e <= int(t[2]))
+        except Exception:                          # no getEleTags (a mock): nothing to read
+            return []
+    pts = []
+    for e in sorted(eles):
+        for gp in range(1, 65):
+            try:
+                m = ops.eleResponse(e, "material", str(gp), "tangentMode")
+            except Exception:
+                m = None
+            m = list(m) if isinstance(m, (list, tuple)) else []
+            if not m:
+                break
+            if len(m) == 2 and m[0] == 1.0 and m[1] == 2.0:
+                pts.append((e, gp))
+    return pts
+
+
+def _restore_default(points, ops):
+    """Put the mode-2 points back to 2 (a whole element in one command when all its points are)."""
+    by_ele = {}
+    for e, gp in points:
+        by_ele.setdefault(e, []).append(gp)
+    for e, gps in by_ele.items():
+        n = 0
+        while True:                                # how many points the element has
+            try:
+                m = ops.eleResponse(e, "material", str(n + 1), "tangentMode")
+            except Exception:
+                m = None
+            if not (isinstance(m, (list, tuple)) and len(m)):
+                break
+            n += 1
+        if len(gps) == n:
+            ops.setParameter("-val", 2, "-ele", e, "dualTangent")
+        else:
+            for gp in gps:
+                ops.setParameter("-val", 2, "-ele", e, "material", str(gp), "dualTangent")
+
+
+def switch_targets(targets, value, ops=None, default_points=()):
     """Switch every target to ``value`` (1 exact, 0 robust). Raises on a refusal (targets before
-    the refusing one stay switched: the caller restores them)."""
+    the refusing one stay switched: the caller restores them). WP-278: after a switch to 1, the
+    ``default_points`` (LadrunoSANISAND points that ran mode 2) go back to 2."""
     ops = _resolve_ops(ops)
     for t in targets:
         kind = t[0]
@@ -109,6 +170,8 @@ def switch_targets(targets, value, ops=None):
             ops.contactTangent(int(t[1]), "exact" if value else "robust")
         else:
             raise ValueError(f"unknown tangent target kind {kind!r} (ele|range|all|contact)")
+    if value == 1 and default_points:
+        _restore_default(default_points, ops)
 
 
 # ---- OpenSeesMP (openseesmp.pyd): every rank runs this on its own Domain. Each DECISION the
@@ -175,10 +238,10 @@ def _substeps(ops, dt, nsub, set_increment, frac, k=0):
             set_increment(1.0)
 
 
-def _switch_or_raise(targets, value, back, ops, k, code, fallbacks, committed):
+def _switch_or_raise(targets, value, back, ops, k, code, fallbacks, committed, dflt=()):
     err = None
     try:
-        switch_targets(targets, value, ops)
+        switch_targets(targets, value, ops, dflt)
     except ValueError:
         raise
     except Exception as exc:                       # refused (e.g. D-B under DDM)
@@ -189,7 +252,7 @@ def _switch_or_raise(targets, value, back, ops, k, code, fallbacks, committed):
             err = RuntimeError(f"refused on {nref} other rank(s)")
     if err is not None:
         if back is not None:
-            switch_targets(targets, back, ops)     # undo a partial switch; exact is always allowed
+            switch_targets(targets, back, ops, dflt)   # undo a partial switch; exact is always allowed
         raise TangentFallbackError(k, code, fallbacks, _REFUSED.format(v=value, exc=err, back=back),
                                    committed) from err
 
@@ -215,13 +278,20 @@ def analyze_with_tangent_fallback(nsteps, dt, targets, robust=0, exact=1, maxRet
         if dt is None and set_increment is None:
             raise ValueError("a static cutback needs set_increment(scale) (the helper cannot read "
                              "the integrator's load increment)")
-    _switch_or_raise(targets, exact, None, ops, -1, 0, 0, 0.0)
+    dflt = _default_points(targets, ops)              # WP-278: SANISAND points on mode 2
+    try:
+        _switch_or_raise(targets, exact, None, ops, -1, 0, 0, 0.0, dflt)
+    except TangentFallbackError:
+        if not dflt:
+            raise
+        dflt = []                                  # DDM refuses 2: those points stay on 1 (exact)
+        _switch_or_raise(targets, exact, None, ops, -1, 0, 0, 0.0)
     fallbacks = 0
     for k in range(int(nsteps)):
         code, _ = _substeps(ops, dt, 1, set_increment, 1.0, k)
         if code == 0:
             continue
-        _switch_or_raise(targets, robust, exact, ops, k, code, fallbacks, 0.0)
+        _switch_or_raise(targets, robust, exact, ops, k, code, fallbacks, 0.0, dflt)
         done = 0.0
         try:
             for r in range(1, int(maxRetry) + 1):
@@ -234,7 +304,7 @@ def analyze_with_tangent_fallback(nsteps, dt, targets, robust=0, exact=1, maxRet
                 if code == 0:
                     break
         finally:
-            switch_targets(targets, exact, ops)
+            switch_targets(targets, exact, ops, dflt)
         if code != 0:
             raise TangentFallbackError(k, code, fallbacks, committed=done)
     return fallbacks

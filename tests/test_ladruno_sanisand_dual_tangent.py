@@ -220,7 +220,7 @@ def _check_cap_consistency(g, step, record):
     finite dual above the cap, and the TanType-2 one only off both. dualTangentStats
     counts integrate() CALLS (the Newton path sets how many), so the per-step test
     reads the LAST call's flags, not counts."""
-    on, att, nonfin, capped, other, off, valid, lastcap = g("dualTangentStats")
+    on, att, nonfin, capped, other, off, valid, lastcap = g("dualTangentStats")[:8]   # WP-278 appends 2
     tan, dual, ce = g("tangent"), g("dualTangent"), g("elasticTangent")
     if lastcap == 1.0:
         record.append(step)

@@ -3,8 +3,11 @@
 Runs LadrunoSANISAND boundary-value decks with FREE equations under the same solver and the
 tangent as the only difference:
 
-  default   IntScheme 1, TanType 2, no -dualTangent: the LadrunoSANISAND parser default, which
-            WP-278 made the dual tangent (it must run bit for bit as `dual`)
+  default   IntScheme 1, TanType 2, no -dualTangent: the LadrunoSANISAND parser default since
+            WP-278, the dual with a safe first step: in each point's first real plastic step
+            after the stage flip it hands out what `off` does. On these decks the step after
+            the flip is a hold (||deps|| ~1e-19), so push step 1 must run bit for bit as `off`,
+            and the rest is the dual from there
   dual      the same + `-dualTangent on`: the Dual<6> algorithmic tangent of the executed chain
   off       the same + `-dualTangent off`: the substep-chained mCep_Consistent, the parser
             default before WP-278 (quirk WP-272-tantype2-chain-reset-by-drift-correction:
@@ -304,8 +307,8 @@ def main(argv=None):
     ap.add_argument("--curve-tol", type=float, default=None,
                     help="max |response diff| / max |response| for like-for-like (default per case: cube 1e-3, footing 1e-2)")
     ap.add_argument("--strict", action="store_true",
-                    help="exit 1 when dual/off is not like-for-like, or (WP-278) the default does not run "
-                         "bit for bit as dual or does not differ from off")
+                    help="exit 1 when dual/off is not like-for-like, or (WP-278) the default's push "
+                         "step 1 is not off's bit for bit, or the default does not leave off's path after it")
     ap.add_argument("--out", default=None, help="write the full result (per-step iterations) as JSON")
     ap.add_argument("--dry-run", action="store_true", help="print the plan; import no engine")
     args = ap.parse_args(argv)
@@ -373,20 +376,20 @@ def main(argv=None):
                             wall_dual=d1["wall_s"], wall_off=d0["wall_s"], like_for_like=like, why=why))
         if not like:
             unlike.append(c)
-    # WP-278: the parser default must BE the dual tangent (same iterations, same curve, bit for
-    # bit) and must differ from `-dualTangent off`
-    print("\nWP-278 default check (default == dual bit for bit, default != off):")
+    # WP-278: the parser default's push step 1 is the safe step (off's, bit for bit), and after
+    # it the default runs the dual (so it leaves off's path)
+    print("\nWP-278 default check (push step 1 == off bit for bit, then != off):")
     for c in cases:
         dd = next((r for r in results if r["case"] == c and r["mode"] == "default"), None)
         d1 = next((r for r in results if r["case"] == c and r["mode"] == "dual"), None)
         d0 = next((r for r in results if r["case"] == c and r["mode"] == "off"), None)
         if dd is None or d1 is None or d0 is None:
             continue
-        same = dd["iters"] == d1["iters"] and dd["curve"] == d1["curve"]
-        differs = dd["iters"] != d0["iters"] or dd["curve"] != d0["curve"]
-        print(f"  {c:10s} default == dual: {same}; default != off: {differs} "
+        same = (dd["iters"][:1] == d0["iters"][:1] and dd["curve"][:1] == d0["curve"][:1])
+        differs = dd["iters"][1:] != d0["iters"][1:] or dd["curve"][1:] != d0["curve"][1:]
+        print(f"  {c:10s} step 1 == off: {same}; then != off: {differs} "
               f"(iterations default {dd['total']}, dual {d1['total']}, off {d0['total']})")
-        summary.append(dict(case=c, check="wp278_default", default_equals_dual=same,
+        summary.append(dict(case=c, check="wp278_default", first_step_equals_off=same,
                             default_differs_from_off=differs))
         if not (same and differs):
             unlike.append(c + " (WP-278 default)")
