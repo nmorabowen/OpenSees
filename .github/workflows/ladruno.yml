@@ -233,7 +233,10 @@ jobs:
     runs-on: ubuntu-24.04
     # 60, not 40 (WP-250): a normal run takes ~32 min, and Azure-region runners
     # (westus*, eastus) are ~1.4x slower, so they hit 40 and got cancelled.
-    timeout-minutes: 60
+    # 80, not 60 (WP-258, 2026-12-04): the WP-258 threaded-soil gates
+    # (~6 min) and the 3D IS2 recorded-miss xfails (~5.5 min) put pytest at
+    # ~56 min; run 47375653013 was cancelled at 98% with nothing failing.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
         with:

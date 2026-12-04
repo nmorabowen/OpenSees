@@ -35,11 +35,15 @@
 #include <string>
 
 #include <LadrunoSANISANDKernelGlue.h>
+#include <LadrunoThreads.h>      // LadrunoOutputGuard: WP-258 wraps the vanilla bodies' opserr
 
 // ----------------------------------------------------------------- link stubs
 static StandardStream sserr;
 OPS_Stream *opserrPtr = &sserr;
 thread_local int ladruno_tlInRegion = 0;
+// WP-258's LadrunoOutputGuard locks only inside a threaded region, which this check never enters.
+void ladruno_outputLock(void) {}
+void ladruno_outputUnlock(void) {}
 // LAPACK for NewtonSol's three 6x6 inverses (ladrunoInvertLocal), test-local on
 // every platform (no LAPACK is linked): a plain
 // partial-pivot LU and the inverse from it. NOT bit-identical to MKL, and it
