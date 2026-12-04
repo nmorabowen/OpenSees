@@ -28,6 +28,7 @@
 #include <elementAPI.h>
 
 
+#include <LadrunoMaterialStatus.h>
 #include <LadrunoSANISAND.h>
 #include <LadrunoSANISAND3D.h>
 #include <LadrunoSANISANDPlaneStrain.h>
@@ -190,6 +191,8 @@ static void gravity(const Case &c, NDMaterial *m)
     for (int i = 1; i <= 5; i++) { m->setTrialStrain(eps(c, ISO * i, 0.0)); m->commitState(); }
 }
 static void trial(const Case &c, NDMaterial *m, double b) { m->setTrialStrain(eps(c, 5 * ISO, b)); }
+// what StaticAnalysis / DirectIntegrationAnalysis do on a FAILED step (WP-278)
+static void failedRevert(NDMaterial *m) { LadrunoFailedStepRevertScope s; m->revertToLastCommit(); }
 
 static void run(const Case &c)
 {
@@ -265,10 +268,13 @@ static void run(const Case &c)
     check(stat(d, S_ATT) > 0.0, "after the window the dual pass runs");
 
     // ---- 3b. mode 2: a FAILED step re-opens the safe step; a revert with no real trial does not
-    d->revertToLastCommit();
+    failedRevert(d);
     check(stat(d, S_ARMED) == 0.0 && stat(d, S_REARM) == 0.0, "a revert with no trial since the commit does not re-arm");
+    trial(c, d, 2.0e-4 * 9);
+    d->revertToLastCommit();                      // a driver's by-design revert: no flag
+    check(stat(d, S_ARMED) == 0.0 && stat(d, S_REARM) == 0.0, "a by-design revert (no failed-step flag) does not re-arm");
     trial(c, d, 2.0e-4 * 9); trial(c, f, 2.0e-4 * 9); trial(c, o, 2.0e-4 * 9);
-    d->revertToLastCommit(); f->revertToLastCommit(); o->revertToLastCommit();
+    failedRevert(d); failedRevert(f); failedRevert(o);
     check(stat(d, S_ARMED) == 1.0 && stat(d, S_REARM) == 1.0, "a failed real step re-arms (mode 2), and is counted");
     check(stat(o, S_ARMED) == 0.0 && stat(o, S_REARM) == 0.0 && stat(f, S_REARM) == 0.0, "modes 0 and 1 never re-arm");
     trial(c, d, 2.0e-4 * 9); trial(c, f, 2.0e-4 * 9); trial(c, o, 2.0e-4 * 9);
@@ -277,11 +283,16 @@ static void run(const Case &c)
     check(stat(d, S_ARMED) == 0.0 && stat(d, S_REARM) == 1.0, "the retry's real commit closes it again");
     trial(c, d, 2.0e-4 * 10); trial(c, o, 2.0e-4 * 10);
     check(same(tang(d), tang(o)), "after the retry the tangent is on's again");
-    d->revertToLastCommit(); o->revertToLastCommit();
+    failedRevert(d); failedRevert(o);
     check(stat(d, S_REARM) == 2.0 && stat(d, S_ARMED) == 1.0, "the next failed real step re-arms again");
     trial(c, d, 2.0e-4 * 10); trial(c, o, 2.0e-4 * 10);
     d->commitState(); o->commitState();
     check(stat(d, S_ARMED) == 0.0, "and its retry's real commit closes it again");
+    trial(c, d, 2.0e-4 * 11);
+    d->revertToLastCommit();                      // by design, after the failed ones above
+    check(stat(d, S_ARMED) == 0.0 && stat(d, S_REARM) == 2.0 && !ladrunoFailedStepRevert(),
+          "the flag is not left set: a later by-design revert does not re-arm");
+    trial(c, d, 2.0e-4 * 10);
     {   // a closed point stays closed over the wire, and older values mean what they meant
         MemChannel c2; d->sendSelf(1, c2);
         r->recvSelf(1, c2, *nobroker);

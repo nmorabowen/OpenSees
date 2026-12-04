@@ -311,3 +311,111 @@ def test_save_restore_mid_window(ps, tmp_path):
         assert _g("tangentMode", e, gp) == [1.0, 2.0], (e, gp)
         assert _g("dualTangentStats", e, gp)[9] == 1.0, f"point {(e, gp)} lost its window on restore"
     ops.wipe()
+
+
+# =============================================================================
+#  The re-arm happens only on a revert that undoes a FAILED analysis step
+# =============================================================================
+def _column_stats(eles):
+    return [_g("dualTangentStats", e, gp) for e in eles for gp in range(1, 5)]
+
+
+def test_staggered_driver_reverts_do_not_re_arm():
+    """Review of #1216, MAJOR-A (the reviewer's probe, rebuilt here): LadrunoStaggeredDriver
+    reverts at the top of every fixed-stress iteration and before its final resolve, by design.
+    Before the failed-step flag those reverts re-opened the safe step on every step (24 re-arms
+    per step on this column, ~93 % of the updates on mCep_Consistent, no failure at all). Now:
+    no re-arm, the safe step only in staggered step 1, the dual afterwards."""
+    nely, L = 6, 6.0
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    nidc = {}
+    k = 1
+    for j in range(nely + 1):
+        for i in range(2):
+            ops.node(k, float(i), L * j / nely)
+            nidc[(i, j)] = k
+            k += 1
+    ops.nDMaterial("LadrunoSANISAND", 1, *P, 1, 2, 1, 1e-7, 1e-7, "-maxSubsteps", 2000)
+    eles = []
+    for j in range(nely):
+        ops.element("quad", j + 1, nidc[(0, j)], nidc[(1, j)], nidc[(1, j + 1)], nidc[(0, j + 1)],
+                    1.0, "PlaneStrain", 1, 0.0, 1.7, 0.0, -17.0)
+        eles.append(j + 1)
+    for j in range(nely + 1):
+        for i in range(2):
+            ops.fix(nidc[(i, j)], 1, 1 if j == 0 else 0)
+    top = [nidc[(0, nely)], nidc[(1, nely)]]
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for n in top:
+        ops.load(n, 0.0, -20.0)
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("UmfPack")
+    ops.test("NormDispIncr", 1e-8, 50, 0)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 0.1)
+    ops.analysis("Static")
+    ops.updateMaterialStage("-material", 1, "-stage", 0)
+    assert ops.analyze(10) == 0
+    ops.loadConst("-time", 0.0)
+    ops.updateMaterialStage("-material", 1, "-stage", 1)
+    if not hasattr(ops, "LadrunoStaggeredAnalyze"):
+        pytest.skip("this build has no LadrunoStaggeredAnalyze")
+    ops.pattern("LadrunoPorousOverlay", 77, "-region", *eles, "-Kf", 2.2e4, "-rhoF", 1.0,
+                "-perm", 1e-4, 1e-4, "-poro", 0.4, "-moduli", 5e4, 0.3, "-drained", *top)
+    ops.timeSeries("Linear", 2)
+    ops.pattern("Plain", 2, 2)
+    for n in top:
+        ops.load(n, 0.0, -50.0)
+    ops.wipeAnalysis()
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("UmfPack")
+    ops.test("NormDispIncr", 1e-6, 50, 0)
+    ops.algorithm("Newton")
+    ops.integrator("Newmark", 0.6, 0.3025)
+    ops.analysis("Transient")
+    after1 = None
+    for s in range(10):
+        rc = ops.LadrunoStaggeredAnalyze(1, 0.01, "-tol", 1e-4, "-maxIter", 60)
+        assert rc == 0, f"VACUOUS: staggered step {s + 1} failed (rc {rc}); the deck must run every step"
+        if s == 0:
+            after1 = _column_stats(eles)
+    end = _column_stats(eles)
+    assert all(r[10] == 0.0 for r in end), "a by-design revert of the staggered driver re-armed a point"
+    assert all(r[9] == 0.0 for r in after1), "the safe step did not close in staggered step 1"
+    assert all(a[8] > 0 for a in after1), "a point did not take its safe step in staggered step 1"
+    assert all(b[8] == a[8] for a, b in zip(after1, end)), "safe-step updates after staggered step 1"
+    assert sum(b[1] for b in end) > sum(a[1] for a in after1), "the dual did not run after step 1"
+
+
+def test_transient_failed_step_re_arms():
+    """DirectIntegrationAnalysis: the footing, then Newmark steps. The first real step is the
+    safe one and closes it; a step forced to fail (one Newton iteration) re-opens it at every
+    point (slot 10 = 1), and the plain retry passes on the safe tangent and closes it again."""
+    build(())
+    ops.wipeAnalysis()
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("UmfPack")
+    ops.test("NormDispIncr", 1e-4, 50, 0)
+    ops.algorithm("Newton")
+    ops.integrator("Newmark", 0.5, 0.25)
+    ops.analysis("Transient")
+    dt = 1.0 / 60
+    assert ops.analyze(1, dt) == 0, "the first (safe) transient step failed"
+    st = [_g("dualTangentStats", e, gp) for e, gp in _points()]
+    assert all(r[9] == 0.0 for r in st) and all(r[10] == 0.0 for r in st), "the safe step did not close"
+    ops.test("NormDispIncr", 1e-14, 1, 0)
+    assert ops.analyze(1, dt) != 0, "VACUOUS: the one-iteration transient step converged"
+    st = [_g("dualTangentStats", e, gp) for e, gp in _points()]
+    assert all(r[9] == 1.0 for r in st), "a failed transient step did not re-open the safe step at every point"
+    assert all(r[10] == 1.0 for r in st), "the transient re-arm was not counted once at every point"
+    att = sum(r[1] for r in st)
+    ops.test("NormDispIncr", 1e-4, 50, 0)
+    assert ops.analyze(1, dt) == 0, "the transient retry on the safe tangent failed"
+    st = [_g("dualTangentStats", e, gp) for e, gp in _points()]
+    assert all(r[9] == 0.0 for r in st), "the transient retry left a point armed"
+    assert sum(r[1] for r in st) == att, "a dual pass ran during the transient retry"

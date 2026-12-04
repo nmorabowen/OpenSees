@@ -25,6 +25,7 @@ pytestmark = [pytest.mark.zone_a]
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _SRC = os.path.join(os.path.dirname(_HERE), "SRC")
 _MAT = os.path.join(_SRC, "material", "nD", "LadrunoSANISAND.cpp")
+_HDR = os.path.join(_SRC, "material", "LadrunoMaterialStatus.h")
 _FILES = ["material/nD/LadrunoSANISAND3D.cpp", "material/nD/LadrunoSANISANDPlaneStrain.cpp",
           "material/nD/LadrunoSANISANDSasME.cpp", "material/nD/UWmaterials/ManzariDafalias.cpp",
           "material/nD/UWmaterials/ManzariDafalias3D.cpp",
@@ -39,8 +40,22 @@ _FILES = ["material/nD/LadrunoSANISAND3D.cpp", "material/nD/LadrunoSANISANDPlane
           "domain/component/Parameter.cpp", "handler/OPS_Stream.cpp", "handler/DummyStream.cpp",
           "handler/StandardStream.cpp"]
 
-# name -> ([(old, new), ...], the checks that must fail)
+# name -> ([(old, new), ...], the checks that must fail); a name in HEADER_MUTANTS edits
+# LadrunoMaterialStatus.h (the failed-step flag) instead of LadrunoSANISAND.cpp
+HEADER_MUTANTS = {"flag_never_set", "flag_left_set_after_the_revert"}
 MUTANTS = {
+    "rearm_without_the_flag": (
+        [("    if (ladrunoFailedStepRevert() &&\n        mLadrunoDualTangent == 2",
+          "    if (\n        mLadrunoDualTangent == 2")],
+        ["a by-design revert (no failed-step flag) does not re-arm"]),
+    "flag_never_set": (
+        [("    LadrunoFailedStepRevertScope() { ++ladrunoFailedStepRevertDepth(); }",
+          "    LadrunoFailedStepRevertScope() { }")],
+        ["a failed real step re-arms (mode 2), and is counted"]),
+    "flag_left_set_after_the_revert": (
+        [("    ~LadrunoFailedStepRevertScope() { --ladrunoFailedStepRevertDepth(); }",
+          "    ~LadrunoFailedStepRevertScope() { }")],
+        ["a by-design revert (no failed-step flag) does not re-arm"]),
     "close_on_the_first_commit": (
         [("    if (this->GetNorm_Cov(d) > kLadrunoDualRealStep)\n        mLadrunoDualArmed = false;",
           "    mLadrunoDualArmed = false;")],
@@ -85,8 +100,8 @@ MUTANTS = {
           "        if (true) {\n            mLadrunoDualArmed = true;")],
         ["a revert with no trial since the commit does not re-arm"]),
     "rearm_in_every_mode": (
-        [("    if (mLadrunoDualTangent == 2 && mElastFlag != 0 && !mLadrunoDualArmed) {",
-          "    if (mElastFlag != 0 && !mLadrunoDualArmed) {")],
+        [("        mLadrunoDualTangent == 2 && mElastFlag != 0 && !mLadrunoDualArmed) {",
+          "        mElastFlag != 0 && !mLadrunoDualArmed) {")],
         ["modes 0 and 1 never re-arm"]),
     "explicit_on_gets_the_window": (
         [("    const bool window = (mLadrunoDualTangent == 2 && mLadrunoDualArmed);       // Ladruno WP-278",
@@ -96,13 +111,13 @@ MUTANTS = {
 CASES = ["scheme1_3d", "scheme1_ps", "scheme2_3d", "scheme2_ps"]
 
 
-def _source():
-    with open(_MAT, encoding="utf-8", newline="") as fh:
+def _source(name=None):
+    with open(_HDR if name in HEADER_MUTANTS else _MAT, encoding="utf-8", newline="") as fh:
         return fh.read().replace("\r\n", "\n")
 
 
 def _mutate(name):
-    s = _source()
+    s = _source(name)
     for old, new in MUTANTS[name][0]:
         want = 2 if name == "flag_not_in_getCopy" else 1
         assert s.count(old) == want, f"mutant {name}: its anchor is gone (found {s.count(old)}): {old!r}"
@@ -112,7 +127,7 @@ def _mutate(name):
 
 @pytest.mark.parametrize("name", sorted(MUTANTS))
 def test_mutant_anchors_are_in_the_source(name):
-    assert _mutate(name) != _source()
+    assert _mutate(name) != _source(name)
 
 
 class _Build:
@@ -128,10 +143,11 @@ class _Build:
             fh.write("\n".join('"%s"' % a.replace("\\", "/") if a != "-I" else a for a in self.inc))
         self.rsp = "@" + rsp
 
-    def obj(self, src, name):
+    def obj(self, src, name, first_inc=None):
         out = os.path.join(self.td, name + ".o")
+        pre = ["-I", first_inc] if first_inc else []
         cc = subprocess.run([self.gpp, "-O1", "-std=c++17", "-ffp-contract=off",
-                             "-DOPS_PROFILE_DISABLE", "-w", self.rsp, "-c", src, "-o", out],
+                             "-DOPS_PROFILE_DISABLE", "-w", *pre, self.rsp, "-c", src, "-o", out],
                             stdin=subprocess.DEVNULL, capture_output=True, text=True)
         assert cc.returncode == 0, f"g++ failed on {src}:\n{cc.stderr[-4000:]}"
         return out
@@ -156,6 +172,7 @@ def build(tmp_path_factory):
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as ex:
         objs = list(ex.map(lambda j: b.obj(*j), jobs))
     b.common, b.real = objs[:-1], objs[-1]
+    b.check = objs[-2]
     return b
 
 
@@ -168,10 +185,20 @@ def test_window_on_the_real_classes(build):
 
 @pytest.mark.parametrize("name", sorted(MUTANTS))
 def test_break_the_gate(build, name):
-    src = os.path.join(build.td, f"mut_{name}.cpp")
-    with open(src, "w", encoding="utf-8") as fh:
-        fh.write(_mutate(name))
-    rc, _, bad, out = build.run(build.common + [build.obj(src, f"mut_{name}")], f"mut_{name}")
+    if name in HEADER_MUTANTS:     # the header is inlined into the check and the material: rebuild both
+        inc = os.path.join(build.td, f"inc_{name}")
+        os.makedirs(inc, exist_ok=True)
+        with open(os.path.join(inc, "LadrunoMaterialStatus.h"), "w", encoding="utf-8") as fh:
+            fh.write(_mutate(name))
+        objs = [o for o in build.common if o != build.check]
+        objs += [build.obj(os.path.join(_HERE, "ladruno_sanisand_dual_window_check.cpp"), f"chk_{name}", inc),
+                 build.obj(_MAT, f"mat_{name}", inc)]
+    else:
+        src = os.path.join(build.td, f"mut_{name}.cpp")
+        with open(src, "w", encoding="utf-8") as fh:
+            fh.write(_mutate(name))
+        objs = build.common + [build.obj(src, f"mut_{name}")]
+    rc, _, bad, out = build.run(objs, f"mut_{name}")
     assert rc != 0 and bad, f"mutant {name} SURVIVED:\n{out[-2000:]}"
     for want in MUTANTS[name][1]:
         assert any(want in ln for ln in bad), (name, want, bad)
