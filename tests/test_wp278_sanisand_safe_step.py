@@ -200,40 +200,85 @@ def test_back_to_stage_0_rearms():
         "a stage-0 commit did not re-arm"
 
 
-def test_no_stage_0_commit_runs_as_on():
-    """A default point that never commits on stage 0 never arms: mode 2 is mode 1, bit for bit.
-    The footing with the stage flipped before gravity (the class-wide flag set first)."""
-    def rows(mode):
-        ops.wipe()
-        ops.model("basic", "-ndm", 2, "-ndf", 2)
-        for j in range(NY + 1):
-            for i in range(NX + 1):
-                ops.node(nid(i, j), float(i), float(j))
-                ops.fix(nid(i, j), 1 if (i in (0, NX) or j == 0) else 0, 1 if j == 0 else 0)
-        ops.nDMaterial("LadrunoSANISAND", 1, *P, 1, 2, 1, 1e-7, 1e-7, "-maxSubsteps", 2000, *mode)
-        for e, (i, j) in enumerate([(i, j) for j in range(NY) for i in range(NX)], start=1):
-            ops.element("quad", e, nid(i, j), nid(i + 1, j), nid(i + 1, j + 1), nid(i, j + 1),
-                        1.0, "PlaneStrain", 1, 0.0, 1.7, 0.0, -17.0)
-        ops.timeSeries("Linear", 1)
-        ops.pattern("Plain", 1, 1)
-        for i in range(NX + 1):
-            ops.load(nid(i, NY), 0.0, -20.0 * (0.5 if i in (0, NX) else 1.0))
-        ops.constraints("Transformation")
-        ops.numberer("RCM")
-        ops.system("UmfPack")
-        ops.test("NormDispIncr", 1e-6, 50, 0)
-        ops.algorithm("Newton")
-        ops.integrator("LoadControl", 0.1)
-        ops.analysis("Static")
-        ops.updateMaterialStage("-material", 1, "-stage", 1)     # plastic from the first step
-        out = []
-        for _ in range(10):
-            out.append((ops.analyze(1), ops.testIter(), float(ops.nodeDisp(TOP, 2)).hex()))
-        return out, _g("dualTangentStats", 1, 1)
-    d, sd = rows(())
-    o, so = rows(ON)
+_CUBE = {1: (0, 0, 0), 2: (1, 0, 0), 3: (1, 1, 0), 4: (0, 1, 0),
+         5: (0, 0, 1), 6: (1, 0, 1), 7: (1, 1, 1), 8: (0, 1, 1)}
+
+
+def _plastic_from_the_start(mode, fail_at=None):
+    """A free-DOF cube on the PLASTIC stage from its first step, so no point ever commits on
+    stage 0: the M1 harness cube (symmetry planes, all-round confining loads to 100 kPa in 20
+    LoadControl steps from zero stress, then 15 steps of prescribed top u_z), NormUnbalance 1e-2
+    (the harness's own tolerance) and Newton. Measured on the review binary (1bf9d213f): every
+    step converges, 50 Newton iterations with the dual against 305 with `off`. `fail_at`: that
+    push step is first tried with ONE Newton iteration at an impossible tolerance (it fails and
+    is reverted), then run normally. Returns (per step (rc, iterations, top displacement hex),
+    dualTangentStats of Gauss point 1, the failed step's rc)."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for n, (x, y, z) in _CUBE.items():
+        ops.node(n, float(x), float(y), float(z))
+        ops.fix(n, 1 if x == 0 else 0, 1 if y == 0 else 0, 1 if z == 0 else 0)
+    ops.nDMaterial("LadrunoSANISAND", 1, *P, 1, 2, 1, 1e-7, 1e-7, *mode)
+    ops.element("stdBrick", 1, 1, 2, 3, 4, 5, 6, 7, 8, 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for n, (x, y, z) in _CUBE.items():
+        ops.load(n, -25.0 if x == 1 else 0.0, -25.0 if y == 1 else 0.0, -25.0 if z == 1 else 0.0)
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("UmfPack")
+    ops.test("NormUnbalance", 1e-2, 100, 0)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 0.05)
+    ops.analysis("Static")
+    ops.updateMaterialStage("-material", 1, "-stage", 1)     # plastic from the first step
+    rows, failed = [], None
+    for _ in range(20):
+        rows.append((ops.analyze(1), ops.testIter(), float(ops.nodeDisp(7, 1)).hex()))
+    ops.loadConst("-time", 0.0)
+    uz0 = ops.nodeDisp(5, 3)
+    ops.timeSeries("Path", 2, "-time", 0.0, 1.0e3, "-values", uz0, uz0 - 1.0e3)
+    ops.pattern("Plain", 2, 2)
+    for n in (5, 6, 7, 8):
+        ops.sp(n, 3, 1.0)
+    ops.integrator("LoadControl", 1.0e-4)
+    for k in range(15):
+        if k == fail_at:
+            ops.test("NormUnbalance", 1e-14, 1, 0)
+            failed = ops.analyze(1)
+            ops.test("NormUnbalance", 1e-2, 100, 0)
+        rows.append((ops.analyze(1), ops.testIter(), float(ops.nodeDisp(7, 1)).hex()))
+    return rows, _g("dualTangentStats", 1, 1), failed
+
+
+def test_no_stage_0_commit_runs_as_on_while_no_step_fails():
+    """The contract: a default point that never commits on stage 0 never arms, so mode 2 is
+    mode 1, bit for bit, AS LONG AS NO STEP FAILS (after a failed step mode 2 re-arms, by
+    design, as at any point: the next test). The first version of this test flipped a footing to
+    stage 1 before gravity: every step returned -3 in both modes, so it compared two identical
+    failures (review of the WP-278 build at 58ad6ee9a). Hence the guard on every step."""
+    d, sd, _ = _plastic_from_the_start(())
+    o, so, _ = _plastic_from_the_start(ON)
+    f, _, _ = _plastic_from_the_start(OFF)
+    for name, rows in (("default", d), ("on", o), ("off", f)):
+        assert all(r[0] == 0 for r in rows), f"VACUOUS: a step failed under {name}: {rows}"
+    assert d != f, "VACUOUS: on this deck the tangent does not change the Newton path"
     assert d == o, "a default point with no stage-0 commit did not run as `on`"
-    assert sd == so and sd[8] == 0.0 and sd[9] == 0.0, (sd, so)
+    assert sd == so and sd[8] == 0.0 and sd[9] == 0.0 and sd[10] == 0.0, (sd, so)
+
+
+def test_no_stage_0_commit_a_failed_step_re_arms_mode_2_only():
+    """The same deck with one deliberately failed push step (one Newton iteration): mode 2
+    re-arms the point and runs the retry on off's tangent; mode 1 does not re-arm."""
+    d, sd, fd = _plastic_from_the_start((), fail_at=3)
+    o, so, fo = _plastic_from_the_start(ON, fail_at=3)
+    assert fd != 0 and fo != 0, f"VACUOUS: the one-iteration step converged ({fd}, {fo})"
+    for name, rows in (("default", d), ("on", o)):
+        assert all(r[0] == 0 for r in rows), f"a regular step failed under {name}: {rows}"
+    assert sd[10] == 1.0 and sd[8] > 0 and sd[9] == 0.0, f"mode 2: no re-arm, no safe retry, or left open: {sd}"
+    assert so[10] == 0.0 and so[8] == 0.0, f"mode 1 re-armed: {so}"
+    assert d[:23] == o[:23], "before the failed step mode 2 and mode 1 differ"
+    assert d[23:] != o[23:], "VACUOUS: the safe retry changed nothing"
 
 
 @pytest.mark.parametrize("ps", [True, False], ids=["plane_strain", "3d"])

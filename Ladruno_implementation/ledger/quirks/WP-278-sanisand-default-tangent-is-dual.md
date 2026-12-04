@@ -34,7 +34,10 @@ status: "open"
   footing where `off` ran (quirk WP-278-a-reverted-step-is-not-invisible). Going back to stage 0
   and committing re-arms it; `revertToStart` clears it except under
   InitialStateAnalysis. A point with no stage-0 commit never arms: mode 2 is then mode 1, bit
-  for bit. The armed flag travels in `getCopy` and in the existing `LWIRE_DUAL` wire slot (3 =
+  for bit, as long as no step fails (a failed step re-arms it, as at any point). Gated on a
+  free-DOF cube that is plastic from its first step and converges every step; a first version
+  flipped a footing before gravity, failed every step in both modes, and so compared two
+  identical failures. The armed flag travels in `getCopy` and in the existing `LWIRE_DUAL` wire slot (3 =
   default and armed), so older databases still restore 0 or 1 unchanged.
 - **Why a dual default (owner, 2026-12-01, program #1174):** on the SFIM model (9,248 SANISAND
   elements) a run on `mCep_Consistent` -- about `(1 + T) Cep` after any drift correction, O(1)

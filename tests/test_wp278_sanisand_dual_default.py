@@ -96,6 +96,8 @@ def test_default_is_the_dual_tangent(positionals):
     dflt, st, mode = _plastic_rows(positionals, ())
     on, st_on, mode_on = _plastic_rows(positionals, ON)
     off, st_off, mode_off = _plastic_rows(positionals, OFF)
+    for name, rows in (("default", dflt), ("on", on), ("off", off)):
+        assert all(r[0] == 0 for r in rows), f"VACUOUS: a step failed under {name}"
     assert mode == [1.0, 2.0] and mode_on == [1.0, 1.0] and mode_off == [0.0, 0.0], (mode, mode_on, mode_off)
     assert st[0] == 1.0 and st[1] > 0, f"the default did not run the dual tangent: {st}"
     assert st[8] > 0 and st[9] == 0.0, f"the safe step did not run, or did not close: {st}"
@@ -194,6 +196,7 @@ def test_off_reproduces_the_pre_wp_digest():
     b127._build_3d("LadrunoSANISAND", b129._PARAMS, (1, 2, 1, 1.0e-7, 1.0e-7), 10, 3.0e-6,
                    b129._INCS_3D)
     dflt = b129._run(10, len(b129._INCS_3D))
+    assert all(r[0] == 0 for r in dflt), "VACUOUS: a step of the default run failed"
     nstate = len(_g("state"))
     nstats = len(_g("substepStats"))
     t0 = 1 + 6 + 6 + nstate                  # rc, stress, strain, state, then the tangent
