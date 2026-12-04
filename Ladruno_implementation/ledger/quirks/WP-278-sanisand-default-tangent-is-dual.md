@@ -9,8 +9,9 @@ status: "open"
   ADR-86b parser default) and no `-implex`. From WP-278 on, such a deck runs mode 2, "default":
   the dual tangent of WP-272 (the exact derivative of the executed ModifiedEuler chain, or the
   implicit-function tangent at the CPPM root, capped at 3 ||Ce||, above which it hands out
-  `mCep`), EXCEPT during each point's first real plastic step after a stage flip, where it
-  hands out what `-dualTangent off` hands out (`mCep_Consistent`) and runs no dual pass. The
+  `mCep`), EXCEPT in the safe step: the safe step covers each point's first real plastic step
+  after the flip, and the retry after any failed step. There it hands out what `-dualTangent
+  off` hands out (`mCep_Consistent`) and runs no dual pass. The
   stress update is the same bits in every mode, so a zero-free-DOF deck commits the same state;
   the `tangent` response, the Newton path, the iteration counts and every free-DOF answer move.
   A pin taken before WP-278 on such a deck is a pin of the OLD tangent.
@@ -18,15 +19,20 @@ status: "open"
   `-dualTangent on` `[1, 1]`, exactly WP-272's (no safe step); the default `[1, 2]`.
   `setParameter ... dualTangent` takes 0, 1 or 2 (2 puts a point back on the default; under
   DDM sensitivities 2 is refused like 0, because its safe step commits on the robust tangent).
-  `dualTangentStats` gains [8] (updates inside the safe step) and [9] (armed now).
+  `dualTangentStats` gains [8] (updates inside the safe step), [9] (armed now) and [10]
+  (re-arms by a failed step).
 - **The safe step, exactly.** ARMED by an accepted commit on stage 0 (never by a trial).
   CLOSED by the first accepted commit on the plastic stage whose strain increment
   `||eps - eps_n||` exceeds 1e-10 (reversalTol's default, as a fixed constant because
   reversalTol may be 0). A hold after the flip does NOT close it: on the review's footing the
   hold's increments are ~1e-19 and every point moves > 7e-7 in the first real push step. Do not
   close on "the first commit" or on `ops_Dt`/`mPrimed`: that hold has dt = 0.1 and primes the
-  point. A failed step does not close it (the retry runs on the old tangent again); going back
-  to stage 0 and committing re-arms it; `revertToStart` clears it except under
+  point. A failed step does not close it (the retry runs on the old tangent again), and in mode
+  2 a failed step RE-OPENS it at every point whose reverted trial was real (`||eps - eps_n|| >
+  1e-10`, measured in `revertToLastCommit` before anything is restored; a revert with no trial
+  since the commit changes nothing): after a cut the dual's next step failed on the review's
+  footing where `off` ran (quirk WP-278-a-reverted-step-is-not-invisible). Going back to stage 0
+  and committing re-arms it; `revertToStart` clears it except under
   InitialStateAnalysis. A point with no stage-0 commit never arms: mode 2 is then mode 1, bit
   for bit. The armed flag travels in `getCopy` and in the existing `LWIRE_DUAL` wire slot (3 =
   default and armed), so older databases still restore 0 or 1 unchanged.

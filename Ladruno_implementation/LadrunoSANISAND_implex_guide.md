@@ -737,8 +737,8 @@ parser refuses the combination). A flag that could not act on the deck is refuse
 - **WP-278: the dual tangent, with a safe first step, is the parser default on IntScheme 2 +
   TanType 2** (no `-implex`). After a plain converged plastic return the element then gets the
   implicit-function tangent at the CPPM root (WP-272) instead of `+CSigma`; a halved, explicit or
-  refused return keeps `+CSigma`, and so does each point's first real plastic step after a stage
-  flip (the safe step).
+  refused return keeps `+CSigma`, and so does the safe step: each point's first real plastic
+  step after a stage flip, and the retry after any failed step.
   `-dualTangent off` restores the `-cppmTangent fixed` tangent above bit for bit (the WP-130
   fixed baseline is pinned that way), and `-cppmTangent vanilla` turns the dual default off by
   itself (a reproduction deck keeps reproducing).

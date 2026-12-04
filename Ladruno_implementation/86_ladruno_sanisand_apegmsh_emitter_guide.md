@@ -80,8 +80,9 @@ different command name plus the flags. Class tags 33019 / 33020 / 33021 (base / 
 > `IntScheme` 1 or 2, `TanType 2`, no `-implex`, and not `IntScheme 2` under `-cppmTangent vanilla`.
 > Mode 2 is the dual tangent (the exact derivative of the executed ModifiedEuler substep chain on
 > IntScheme 1, the implicit-function tangent at the CPPM root on IntScheme 2, capped at 3 ||Ce||,
-> above which it is the continuum `mCep`), except that during each point's first real plastic step
-> after a stage flip it hands out what `-dualTangent off` hands out. Elsewhere the default is
+> above which it is the continuum `mCep`), except in the safe step, where it hands out what
+> `-dualTangent off` hands out: the safe step covers each point's first real plastic step after the
+> flip, and the retry after any failed step. Elsewhere the default is
 > quietly off (no refusal). The construction echo names the mode
 > (`-dualTangent default (dual with a safe first step) (WP-278 ...)`). It is unsymmetric, as
 > TanType 2 was: the unsymmetric-system rule above is unchanged.

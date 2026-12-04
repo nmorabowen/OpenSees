@@ -17,8 +17,9 @@ built `-secant`/`-numericalTangent` in a condensed view).
 ## The switches
 
 Value `1` is the exact tangent, `0` the robust one. Anything else is refused, except `2` on
-LadrunoSANISAND (WP-278): its default mode, the dual with a safe first step after a stage flip
-(`tangentMode` reads `[1, 2]`). Under DDM sensitivities `2` is refused like `0`. The recipe below
+LadrunoSANISAND (WP-278): its default mode, the dual with a safe step (each point's first real
+plastic step after a stage flip, and the retry after any failed step; `tangentMode` reads
+`[1, 2]`). Under DDM sensitivities `2` is refused like `0`. The recipe below
 reads the points on mode 2 first and puts them back to 2 whenever it switches to exact.
 
 | Object | Token | `1` | `0` |
