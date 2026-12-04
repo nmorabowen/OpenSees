@@ -1035,6 +1035,41 @@ which the driver refuses); its test arrives with the first admitted length consu
 
 ---
 
+> **Amendment (232m kickoff, 2026-12-04): phase 7's scope, its algorithm and its gates, fixed
+> before any contact MPM number.** The brief is `wp-briefs.md` "232m" (decisions K1–K10, gates
+> C0–C11).
+>
+> - **Scope.** Body-to-body frictional contact (§3 S7) in mode F only, 2D plane strain and 3D, with
+>   every shape function the engine ships. Mode A keeps its refusal; implicit contact is decided
+>   with phase 8's seam. Route S (two-phase) refuses contact, as it refuses walls. Rigid bodies stay
+>   grid conditions (`wall`, `gridvel`).
+> - **Opt-in, bit-identical when off.** `mpm contact <bodyA> <bodyB> -mu <μ>`, one row per pair. A
+>   body named in a row gets its own nodal field. Every other body shares the common field, as
+>   today. With no row the existing single-field path runs unchanged, serial and threaded.
+> - **The algorithm** is the multi-velocity grid of Bardenhagen, Brackbill & Sulsky (2000) and
+>   Huang et al. (2011):
+>   - Each field runs its own P2G, image folds, grid update and conditions.
+>   - At a node shared by two contacting fields: the centre-of-mass velocity, the approach test
+>     (v_b − v_cm)·n_b > 0, then the normal relative velocity is removed and the tangential part is
+>     reduced in the impulse form that `mpm wall` already uses: red = min(μ|Δv_n|, |Δv_t|).
+>   - The correction is an equal and opposite momentum exchange, applied after the conditions on
+>     the grid update and again (no-penetration only) on the second projection.
+>   - The normal is the normalized difference of the two bodies' mass gradients, so it is symmetric
+>     under a swap of labels.
+> - **Known limits in v1, stated now.**
+>   - Contact uses the velocity criterion only, with no gap check, so it switches on about one
+>     cell early. The early-contact distance is reported, and a displacement criterion is a
+>     follow-up.
+>   - A node where three or more contacting fields carry mass is refused loudly, and the step fails.
+> - **Threads.** Per-field arrays are field-major. The WP-253 gather is filtered by field and keeps
+>   ascending particle order, so 1/2/4/8 threads stay bit-identical to 1 thread by construction.
+> - **References** are closed forms (the incline slide 0.97678 m, Hertz), the numpy oracle written
+>   from `tests/mpm_contact_interface.md` alone, and the fork's FE contact on the same geometry,
+>   never MPM. The oracle match (C0) and off-path bit-identity (C1) are the first contact numbers.
+> - **No contract change.** Body ids already exist in Contracts 1 and 2. Contact impulses and
+>   dissipated work are read through `mpm debug contact`. `MPM_PACK_VERSION` goes up by one for
+>   the contact rows, and an older pack loads with none.
+
 ## 9. The first slice and the phase order
 
 **Slice 1 — the fork and apeGmsh together, contract first.**
