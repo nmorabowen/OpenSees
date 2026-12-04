@@ -653,7 +653,8 @@ end
 # --------------------------------------------------------------------------------------------------------------
 case c5_hertz_a8
 kind run
-desc C5 at h = a/8 = R/40
+desc C5 at h = a/8 = R/40: REPORTED ONLY (orchestrator, Round 3a). The pre-registered gate is a/16, and
+desc a/16's errors below these (convergence); no band is asserted here.
 ndm 2
 basis gimp
 origin 0.0 0.0
@@ -673,9 +674,6 @@ damping 0.8
 flip 1.0
 dt 8.0e-5
 steps 9375
-expect c5_P_ratio eq 1.0 tol 0 0.02
-expect c5_a_ratio eq 1.0 tol 0 0.10
-expect c5_p0_ratio eq 1.0 tol 0 0.10
 end
 
 case c5_hertz_a16

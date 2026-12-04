@@ -78,6 +78,8 @@ class ContactEngine(R.Engine):
         e.tally = np.zeros(NTALLY)
         e.tally[1] = -1.0       # accepted: no contact step attempted in this epoch
         e.nodes_dump, e.grid_dump = [], []
+        e.gap_mode = None       # Round 3a prototype of K5' (default OFF: the frozen spec)
+        e.gap_last = None
         return e
 
     # -- §2.1 ----------------------------------------------------------------
@@ -123,6 +125,55 @@ class ContactEngine(R.Engine):
         t[12] += t[8]
         t[13] += t[9]
         return out
+
+    def _gap(self, mode, idx, fA, fB, n, fld, nid, S, m, nN):
+        """Round 3a, K5' candidates (prototype, not spec). n is A's outward normal (toward B).
+        The particle's half-size along n is l_p = sum_d |n_d| lp_pd (d ascending, from 0.0), the
+        support function of its GIMP box. Positions are x^n.
+        - "extent": d = min_{p in B, S_ip > 0} (x_p.n - l_p) - max_{p in A, S_ip > 0} (x_p.n + l_p),
+          the gap between the faces of the two bodies' particle domains that reach the node.
+          min/max are order-free, and swapping the labels negates n and swaps the roles: d is
+          bit-identical.
+        - "centroid": d = (xbar_B - xbar_A).n - (lbar_A + lbar_B), xbar_b = sum m_p S_ip x_p / m_b,
+          lbar_b = sum m_p S_ip l_p / m_b (the mass-weighted form).
+        Contact (correction and second projection) only where approaching AND d <= 0."""
+        nd = self.ndm
+        nP = idx.size
+        pj = np.full(nN, -1, dtype=np.int64)
+        pj[idx] = np.arange(nP)
+        P, K = nid.shape
+        pp = np.repeat(np.arange(P), K)
+        nn_ = nid.ravel()
+        ss = S.ravel()
+        j = pj[nn_]
+        keep = (j >= 0) & (ss > 0.0)
+        pp, j, ss = pp[keep], j[keep], ss[keep]
+        f = fld[pp]
+        inA = f == fA[j]
+        inB = f == fB[j]
+        nj = n[j]
+        xn = np.zeros(pp.size)
+        ln = np.zeros(pp.size)
+        for d in range(nd):
+            xn = xn + self.x[pp, d] * nj[:, d]
+            ln = ln + np.abs(nj[:, d]) * self.lp[pp, d]
+        if mode == "extent":
+            sA = np.full(nP, -np.inf)
+            sB = np.full(nP, np.inf)
+            np.maximum.at(sA, j[inA], (xn + ln)[inA])
+            np.minimum.at(sB, j[inB], (xn - ln)[inB])
+            return sB - sA
+        if mode == "centroid":
+            w = self.m[pp] * ss
+            out = []
+            for sel in (inA, inB):
+                mw = np.bincount(j[sel], weights=w[sel], minlength=nP)
+                xb = np.bincount(j[sel], weights=(w * xn)[sel], minlength=nP) / mw
+                lb = np.bincount(j[sel], weights=(w * ln)[sel], minlength=nP) / mw
+                out.append((xb, lb))
+            (xa, la), (xb, lb) = out
+            return (xb - xa) - (la + lb)
+        raise ValueError(mode)
 
     def _cond_at(self, v, active, full, nodes):
         """The condition operator applied at `nodes` only (§4.8, §4.11)."""
@@ -241,6 +292,12 @@ class ContactEngine(R.Engine):
         vr = vA0 - vB0
         vrn = _dot(vr, n)
         app = (~zero) & (vrn > 0.0)
+        ingap = np.ones(nP, dtype=bool)
+        if self.gap_mode is not None and nP:
+            dgap = self._gap(self.gap_mode, idx, fA, fB, n, fld, nid, S, m, nN)
+            ingap = dgap <= 0.0
+            self.gap_last = {"d": dgap, "app": app.copy(), "idx": idx.copy()}
+            app = app & ingap
         w = vr - vrn[:, None] * n
         tt = _norm(w)
         pos = tt > 0.0
@@ -300,7 +357,7 @@ class ContactEngine(R.Engine):
         sA = vs[fA, idx]
         sB = vs[fB, idx]
         vrn2 = _dot(sA - sB, n)
-        app2 = (~zero) & (vrn2 > 0.0)
+        app2 = (~zero) & (vrn2 > 0.0) & ingap
         dp2 = (-mr * vrn2)[:, None] * n
         vs[fA, idx] = np.where(app2[:, None], sA + dp2 / mA[:, None], sA)
         vs[fB, idx] = np.where(app2[:, None], sB - dp2 / mB[:, None], sB)
