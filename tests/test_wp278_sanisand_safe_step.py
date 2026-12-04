@@ -155,7 +155,12 @@ def test_default_without_a_hold():
 
 def test_window_per_point():
     """The hold does not close it, a failed (cut) step does not, the first converged real step
-    does -- at every point; and the hold runs on off's path at every point."""
+    does -- at every point; and the hold runs on off's path at every point. Then the re-arm:
+    measured (orchestrator probes on the WP-278 build, 2026-12-04), after that cut the dual's
+    step 2 fails (-3) where off runs -- the cut changes which side of an edge the dual lands on
+    (quirk WP-278-a-reverted-step-is-not-invisible). In mode 2 a failed step re-opens the safe
+    step at every point whose trial was real, so a plain retry runs on off's tangent, passes,
+    and closes it again."""
     build(())
     st = [_g("dualTangentStats", e, gp) for e, gp in _points()]
     assert all(r[9] == 1.0 for r in st), "the stage-0 commits did not arm every point, or the hold closed one"
@@ -168,8 +173,19 @@ def test_window_per_point():
     assert ops.analyze(1) == 0, "the first real step failed under the default"
     st = [_g("dualTangentStats", e, gp) for e, gp in _points()]
     assert all(r[9] == 0.0 for r in st), "the first real step left a point armed"
-    assert ops.analyze(1) == 0
-    assert sum(r[1] for r in [_g("dualTangentStats", e, gp) for e, gp in _points()]) > 0
+    assert all(r[10] == 0.0 for r in st), "a re-arm was counted without a failed step after the window"
+    if ops.analyze(1) == 0:
+        pytest.fail("VACUOUS: the dual's step 2 after the cut passed (measured -3 on the WP-278 build): "
+                    "the deck no longer reaches the edge the re-arm exists for; re-measure it")
+    st = [_g("dualTangentStats", e, gp) for e, gp in _points()]
+    assert all(r[9] == 1.0 for r in st), "a failed real step did not re-open the safe step at every point"
+    assert all(r[10] == 1.0 for r in st), "the re-arm was not counted once at every point"
+    att = sum(r[1] for r in st)
+    assert ops.analyze(1) == 0, "the retry on the safe tangent failed"
+    st = [_g("dualTangentStats", e, gp) for e, gp in _points()]
+    assert all(r[9] == 0.0 for r in st), "the retry's real commit left a point armed"
+    assert sum(r[1] for r in st) == att, "a dual pass ran during the retry"
+    assert all(r[10] == 1.0 for r in st)
 
 
 def test_back_to_stage_0_rearms():

@@ -1728,7 +1728,7 @@ LadrunoSANISAND::ladrunoDualInit(void)   // Ladruno WP-272
     mLadrunoDualValid   = false;
     mLadrunoDualCapped  = false;
     mCepDual = Matrix(6, 6);
-    for (int i = 0; i < 6; i++)                                                // Ladruno WP-278: 5 -> 6
+    for (int i = 0; i < 7; i++)                                                // Ladruno WP-278: 5 -> 7
         mLadrunoDualStats[i] = 0.0;
 }
 
@@ -2461,7 +2461,7 @@ LadrunoSANISAND::revertToStart(void)
     mLadrunoCommits = mLadrunoCommitReseats = mLadrunoCommitDAlphaIn = 0.0;   // Ladruno WP-153
     if (!ops_InitialStateAnalysis)                                             // Ladruno WP-278: a kept state keeps its window
         mLadrunoDualArmed = false;
-    for (int i = 0; i < 6; i++)                                                // Ladruno WP-272
+    for (int i = 0; i < 7; i++)                                                // Ladruno WP-272
         mLadrunoDualStats[i] = 0.0;
     mLadrunoDualValid = false;                                                 // Ladruno WP-272
     mLadrunoDualCapped = false;                                                // Ladruno WP-272
@@ -5407,6 +5407,23 @@ LadrunoSANISAND::commitState(void)
 int
 LadrunoSANISAND::revertToLastCommit(void)
 {
+    // Ladruno WP-278 (orchestrator, within the owner's "safe first step"): in mode 2
+    // a FAILED step re-opens the safe step at this point, so the retry runs on off's
+    // tangent and the next real commit closes it again. Measured on the review's
+    // footing: after a failed and reverted step the state is bit-identical, yet the
+    // next step does not repeat its history (quirk WP-278-a-reverted-step-is-not-
+    // invisible), and the dual's second step then failed where off ran. Only when
+    // the reverted trial was REAL (measured before anything is restored), so a revert
+    // with no trial since the last commit changes nothing. Modes 0 and 1 untouched.
+    if (mLadrunoDualTangent == 2 && mElastFlag != 0 && !mLadrunoDualArmed) {
+        Vector d(mEpsilon);
+        d.addVector(1.0, mEpsilon_n, -1.0);
+        if (this->GetNorm_Cov(d) > kLadrunoDualRealStep) {
+            mLadrunoDualArmed = true;
+            mLadrunoDualStats[6] += 1.0;
+        }
+    }
+
     int res = ManzariDafalias::revertToLastCommit();   // an empty `return 0` today
 
     mLadrunoSas.sep = mLadrunoSas.sep_n;               // Ladruno WP-152
@@ -6168,8 +6185,9 @@ LadrunoSANISAND::setResponse(const char **argv, int argc, OPS_Stream &output)
         output.tag("ResponseType", "dualTangent_lastCapped");
         output.tag("ResponseType", "dualTangent_safeStep");             // Ladruno WP-278
         output.tag("ResponseType", "dualTangent_armed");                // Ladruno WP-278
+        output.tag("ResponseType", "dualTangent_rearms");               // Ladruno WP-278: failed steps
         output.endTag();
-        Vector probe(10);
+        Vector probe(11);
         return new MaterialResponse(this, LadrunoSanisandDualStatsResponseID, probe);
     }
     // Ladruno WP-129 (TIMs F20(c)): 6x6, internal (compression-positive) Voigt,
@@ -6364,7 +6382,7 @@ LadrunoSANISAND::getResponse(int responseID, Information &matInformation)
     if (responseID == LadrunoSanisandDualStatsResponseID) {             // Ladruno WP-272
         // Shared scratch, read at response time only (never in the update), on the
         // pattern of every other response here; setVector copies it at once.
-        static Vector outD(10);
+        static Vector outD(11);
         outD(0) = (mLadrunoDualTangent != 0) ? 1.0 : 0.0;
         for (int i = 0; i < 5; i++)
             outD(1 + i) = mLadrunoDualStats[i];
@@ -6372,6 +6390,7 @@ LadrunoSANISAND::getResponse(int responseID, Information &matInformation)
         outD(7) = mLadrunoDualCapped ? 1.0 : 0.0;
         outD(8) = mLadrunoDualStats[5];                                 // Ladruno WP-278
         outD(9) = mLadrunoDualArmed ? 1.0 : 0.0;                        // Ladruno WP-278
+        outD(10) = mLadrunoDualStats[6];                                // Ladruno WP-278: re-arms on revert
         return matInformation.setVector(outD);
     }
     if (responseID == LadrunoSanisandCommitStatsResponseID) {           // Ladruno WP-153

@@ -53,7 +53,9 @@ MUTANTS = {
         [("    mLadrunoDualCapped = false;\n    if (mElastFlag == 0 ||",
           "    mLadrunoDualCapped = false;\n    if (mElastFlag != 0) this->ladrunoDualWindowCommit();\n"
           "    if (mElastFlag == 0 ||")],
-        ["a cut step does not close"]),
+        # (a cut step re-arms in mode 2 since the re-arm on revert, so this mutant is caught
+        # where a trial closes the window before the step that should be the safe one)
+        ["in the window the tangent is off's, bit for bit"]),
     "arm_in_a_trial": (
         [("    mLadrunoDualCapped = false;\n    if (mElastFlag == 0 ||",
           "    mLadrunoDualCapped = false;\n    if (mElastFlag == 0) mLadrunoDualArmed = true;\n"
@@ -74,6 +76,18 @@ MUTANTS = {
     "window_never_closes": (
         [("    if (this->GetNorm_Cov(d) > kLadrunoDualRealStep)\n        mLadrunoDualArmed = false;", "")],
         ["the first real plastic commit closes"]),
+    "no_rearm_on_revert": (
+        [("            mLadrunoDualArmed = true;\n            mLadrunoDualStats[6] += 1.0;",
+          "            mLadrunoDualStats[6] += 1.0;")],
+        ["a failed real step re-arms (mode 2), and is counted"]),
+    "rearm_on_a_revert_without_a_real_trial": (
+        [("        if (this->GetNorm_Cov(d) > kLadrunoDualRealStep) {\n            mLadrunoDualArmed = true;",
+          "        if (true) {\n            mLadrunoDualArmed = true;")],
+        ["a revert with no trial since the commit does not re-arm"]),
+    "rearm_in_every_mode": (
+        [("    if (mLadrunoDualTangent == 2 && mElastFlag != 0 && !mLadrunoDualArmed) {",
+          "    if (mElastFlag != 0 && !mLadrunoDualArmed) {")],
+        ["modes 0 and 1 never re-arm"]),
     "explicit_on_gets_the_window": (
         [("    const bool window = (mLadrunoDualTangent == 2 && mLadrunoDualArmed);       // Ladruno WP-278",
           "    const bool window = (mLadrunoDualTangent != 0 && mLadrunoDualArmed);")],

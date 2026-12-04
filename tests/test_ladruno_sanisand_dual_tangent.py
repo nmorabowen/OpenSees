@@ -193,7 +193,7 @@ def test_element_tangent_is_the_derivative_of_the_executed_map(case):
         r = _fd_case(_cyc(), 14)
     assert r["rep"] < 1e-12, f"the replay does not reproduce the step ({r['rep']:.2e})"
     assert r["ncols"] == 6, f"only {r['ncols']} direction-safe FD columns"
-    on, att, nonfin, capped, other, off, valid, lastcap = r["stats"]
+    on, att, nonfin, capped, other, off, valid, lastcap = r["stats"][:8]   # WP-278 appends 3
     assert on == 1.0 and att > 0 and other == 0 and valid == 1.0, r["stats"]
     # getTangent under TanType 2 IS the dual tangent
     assert r["tan"] == r["dual"]
@@ -417,7 +417,7 @@ def test_cppm_ift_tangent_is_the_derivative_of_the_return():
     r = _fd_case(b127._iso_dev(40, 5.0e-3, 0.5), 5, opts=(2, 2, 1, 1e-7, 1e-12))
     assert r["rep"] < 1e-12, f"the replay does not reproduce the step ({r['rep']:.2e})"
     assert r["ncols"] == 6
-    on, att, nonfin, capped, other, off, valid, lastcap = r["stats"]
+    on, att, nonfin, capped, other, off, valid, lastcap = r["stats"][:8]   # WP-278 appends 3
     assert on == 1.0 and att > 0 and nonfin == 0 and valid == 1.0, r["stats"]
     assert r["tan"] == r["dual"]
     e_dual = _rel(r["dual"], r["fd"])

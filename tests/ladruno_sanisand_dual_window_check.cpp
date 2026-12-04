@@ -127,7 +127,7 @@ static void check(bool ok, const char *what)
     if (!ok) failures++;
 }
 
-enum { S_ON = 0, S_ATT = 1, S_WINDOW = 8, S_ARMED = 9 };
+enum { S_ON = 0, S_ATT = 1, S_WINDOW = 8, S_ARMED = 9, S_REARM = 10 };
 typedef std::vector<double> Row;
 
 static Row resp(NDMaterial *m, const char *name)
@@ -263,6 +263,25 @@ static void run(const Case &c)
     check(eq && dif, "after the window the tangent is on's, bit for bit, and not off's");
     check(eqs, "the state stays off's");
     check(stat(d, S_ATT) > 0.0, "after the window the dual pass runs");
+
+    // ---- 3b. mode 2: a FAILED step re-opens the safe step; a revert with no real trial does not
+    d->revertToLastCommit();
+    check(stat(d, S_ARMED) == 0.0 && stat(d, S_REARM) == 0.0, "a revert with no trial since the commit does not re-arm");
+    trial(c, d, 2.0e-4 * 9); trial(c, f, 2.0e-4 * 9); trial(c, o, 2.0e-4 * 9);
+    d->revertToLastCommit(); f->revertToLastCommit(); o->revertToLastCommit();
+    check(stat(d, S_ARMED) == 1.0 && stat(d, S_REARM) == 1.0, "a failed real step re-arms (mode 2), and is counted");
+    check(stat(o, S_ARMED) == 0.0 && stat(o, S_REARM) == 0.0 && stat(f, S_REARM) == 0.0, "modes 0 and 1 never re-arm");
+    trial(c, d, 2.0e-4 * 9); trial(c, f, 2.0e-4 * 9); trial(c, o, 2.0e-4 * 9);
+    check(same(tang(d), tang(f)) && same(sig(d), sig(f)), "the retry runs on off's tangent");
+    d->commitState(); f->commitState(); o->commitState();
+    check(stat(d, S_ARMED) == 0.0 && stat(d, S_REARM) == 1.0, "the retry's real commit closes it again");
+    trial(c, d, 2.0e-4 * 10); trial(c, o, 2.0e-4 * 10);
+    check(same(tang(d), tang(o)), "after the retry the tangent is on's again");
+    d->revertToLastCommit(); o->revertToLastCommit();
+    check(stat(d, S_REARM) == 2.0 && stat(d, S_ARMED) == 1.0, "the next failed real step re-arms again");
+    trial(c, d, 2.0e-4 * 10); trial(c, o, 2.0e-4 * 10);
+    d->commitState(); o->commitState();
+    check(stat(d, S_ARMED) == 0.0, "and its retry's real commit closes it again");
     {   // a closed point stays closed over the wire, and older values mean what they meant
         MemChannel c2; d->sendSelf(1, c2);
         r->recvSelf(1, c2, *nobroker);
@@ -296,7 +315,7 @@ static void run(const Case &c)
         d2->commitState(); o2->commitState();
     }
     Row sd = resp(d2, "dualTangentStats"), so = resp(o2, "dualTangentStats");
-    check(all && same(sd, so) && sd.size() == 10, "a deck with no stage 0 runs as `on`, bit for bit");
+    check(all && same(sd, so) && sd.size() == 11, "a deck with no stage 0 runs as `on`, bit for bit");
 
     // ---- 6. the runtime switch: 2 is accepted, 3 refused, the window keeps its place
     NDMaterial *s = make(c, 2);

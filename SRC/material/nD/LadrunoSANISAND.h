@@ -485,9 +485,11 @@ class LadrunoSANISAND : public ManzariDafalias
     // pass. ARMED by an accepted commit on the elastic stage (never by a trial);
     // CLOSED by the first accepted commit on the plastic stage whose strain
     // increment norm exceeds 1e-10: a hold's is ~1e-19 (measured), a real step's
-    // > 1e-7. A failed trial leaves it alone; going back to stage 0 and committing
-    // re-arms. Bookkeeping in every mode (it acts in mode 2 only), so a runtime
-    // 2 -> 0 -> 2 keeps its place. A point with no stage-0 commit never arms.
+    // > 1e-7. In mode 2 a FAILED step re-arms it (revertToLastCommit, when the
+    // reverted trial was real), so the retry runs on off's tangent too; going back
+    // to stage 0 and committing re-arms. Arming and closing are bookkeeping in every
+    // mode (they act in mode 2 only), so a runtime 2 -> 0 -> 2 keeps its place; the
+    // re-arm on a revert is mode 2's only. A point with no stage-0 commit never arms.
     bool   mLadrunoDualArmed;     // Ladruno WP-278
     void   ladrunoDualWindowCommit(void);                              // Ladruno WP-278: call BEFORE the base commit
     bool   mLadrunoDualValid;     // Ladruno WP-272: the LAST update left a usable dual tangent
@@ -504,7 +506,8 @@ class LadrunoSANISAND : public ManzariDafalias
     //   [4] updates off both paths (the elastic stage) -> mCep_Consistent (= Ce)
     //   [5] WP-278: plastic-stage updates of mode 2 inside its safe first step
     //       (no dual pass; mCep_Consistent handed out, as `off`)
-    double mLadrunoDualStats[6];
+    //   [6] WP-278: re-arms by a failed (reverted) step in mode 2
+    double mLadrunoDualStats[7];
 
     // Ladruno (ADR-86b): the status the wrappers' setTrialStrain returns.
     // 0 = the update integrated; -1 = the substep cap fired, the strain
