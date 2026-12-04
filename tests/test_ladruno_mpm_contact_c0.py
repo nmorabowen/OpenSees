@@ -1,0 +1,356 @@
+"""WP-232m gate C0: the contact engine against the numpy oracle, rel 1e-12.
+
+The oracle (tests/mpm_contact_reference.py) is written from tests/mpm_contact_interface.md alone;
+its numbers are stored in tests/mpm_contact_cases.txt (the c0_* cases: (i) one grid update on a
+2x2 patch, gimp, linear and the normal's tie branch; (ii) two blocks closing on a 6x6 grid for 10
+steps, mu 0 and 0.3, gimp and linear). The engine runs the same decks through the documented
+commands (232c's harness translation, then `mpm contact`, `mpm debug contact record on`,
+`mpm analyze`) and is compared through `mpm debug contact`, its `nodes` and `grid` dumps
+(interface §7) and `mpm particleData`.
+
+The engine half skips cleanly while the build has no `mpm contact`. The oracle half (self-checks:
+the case file is the oracle's, momentum to round-off, label-swap symmetry, the dumps' own algebra,
+a contact step with no pair node is 232b's step, the C5 helpers) is numpy only and always runs.
+No contact number runs before C0 passes (232m brief).
+"""
+from __future__ import annotations
+
+import math
+import os
+import sys
+import tempfile
+
+import numpy as np
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import mpm_contact_reference as C  # noqa: E402
+import mpm_reference as R  # noqa: E402
+
+pytestmark = pytest.mark.zone_a
+
+CASES = C.parse_cases()
+C0 = [n for n in CASES if n.startswith("c0_")]
+REL = 1e-12
+INT_NODE_COLS = (0, 1, 2, 3, 4, 5)       # id, fA, fB, bodyA, bodyB, flag
+INT_GRID_COLS = (0, 1)                   # f, id
+
+
+def _expected(name, obs):
+    for t in CASES[name]:
+        if t[0] == "expect" and t[1] == obs:
+            o, args, op, vals, tol = R.split_expect(t[1:])
+            return np.array([float(v) for v in vals])
+    raise KeyError((name, obs))
+
+
+def _expected_body(name, obs, body):
+    for t in CASES[name]:
+        if t[0] == "expect" and t[1] == obs and len(t) > 2 and t[2] == str(body):
+            o, args, op, vals, tol = R.split_expect(t[1:])
+            return np.array([float(v) for v in vals])
+    raise KeyError((name, obs, body))
+
+
+def _cmp_records(got, exp, int_cols, what):
+    """Record-by-record, column-by-column: integer columns exactly, the others to rel 1e-12 with a
+    floor of the column's largest magnitude (a component that is round-off zero in one code)."""
+    bad = []
+    if len(got) != len(exp):
+        return [f"{what}: {len(got)} records, {len(exp)} expected"]
+    if not exp:
+        return bad
+    E = np.array(exp)
+    Gt = np.array(got)
+    if Gt.shape != E.shape:
+        return [f"{what}: shape {Gt.shape}, expected {E.shape}"]
+    scale = np.max(np.abs(E), axis=0)
+    for r in range(E.shape[0]):
+        for c in range(E.shape[1]):
+            g, x = Gt[r, c], E[r, c]
+            if c in int_cols:
+                ok = g == x
+            else:
+                ok = abs(g - x) <= REL * max(abs(x), scale[c])
+            if not ok:
+                bad.append(f"{what} record {r} (id {E[r, int_cols[-1] if what == 'grid' else 0]:.0f}) "
+                           f"col {c}: got {g!r}, expected {x!r}")
+    return bad
+
+
+# --------------------------------------------------------------------------- #
+#  The oracle's self-checks (numpy only)                                       #
+# --------------------------------------------------------------------------- #
+
+_RUNS: dict = {}
+
+
+def oracle(name, lines=None):
+    if lines is not None:
+        return C.run_case(lines)
+    if name not in _RUNS:
+        _RUNS[name] = C.run_case(CASES[name])
+    return _RUNS[name]
+
+
+@pytest.mark.parametrize("name", C0)
+def test_oracle_reproduces_the_case_file(name):
+    """The stored numbers are the oracle's (a stale case file fails here, not in the engine test)."""
+    res = oracle(name)
+    lines = CASES[name]
+    assert np.array_equal(res["contact_last"], _expected(name, "contact_last"))
+    assert not _cmp_records(res["nodes"], C.records(lines, "cnode"), INT_NODE_COLS, "nodes")
+    assert not _cmp_records(res["grid"], C.records(lines, "cgrid"), INT_GRID_COLS, "grid")
+    stored = {int(r[0]): r[1:] for r in C.records(lines, "field")}
+    for pid, vec in res["fields"].items():
+        assert np.allclose(vec, stored[pid], rtol=1e-15, atol=0.0), pid
+
+
+@pytest.mark.parametrize("name", [n for n in C0 if "blocks" in n])
+def test_oracle_momentum_to_roundoff(name):
+    """No gravity, no conditions: Σ m v is the initial one after every step (the exchange is equal
+    and opposite, §4.7), to round-off: 1e-14 of Σ m |v|."""
+    res = oracle(name)
+    eng = res["engine"]
+    ref = float(np.sum(eng.m * np.linalg.norm(eng.v, axis=1)))
+    h = np.array(res["momentum_hist"])
+    assert len(h) == 11
+    assert np.max(np.abs(h - h[0])) <= 1e-14 * ref, np.max(np.abs(h - h[0])) / ref
+
+
+def _swap_labels(lines):
+    """Bodies 1 and 2 exchange labels; particles, order and ids unchanged."""
+    sw = {"1": "2", "2": "1"}
+    out = []
+    for t in lines:
+        t = list(t)
+        if t[0] in ("body", "velocity", "stress", "shift", "rings"):
+            t[1] = sw.get(t[1], t[1])
+        elif t[0] == "particle":
+            t[2] = sw.get(t[2], t[2])
+        elif t[0] == "contact":
+            t[1], t[2] = sw.get(t[1], t[1]), sw.get(t[2], t[2])
+        out.append(t)
+    return out
+
+
+@pytest.mark.parametrize("name", C0)
+def test_oracle_label_swap_is_bit_identical(name):
+    """§4.6: swapping the labels gives −n bit for bit, so every particle state is unchanged bit for
+    bit (C2's symmetry, here at the oracle)."""
+    a = oracle(name)
+    b = oracle(None, _swap_labels(CASES[name]))
+    for pid in a["fields"]:
+        assert np.array_equal(a["fields"][pid], b["fields"][pid]), pid
+    for ra, rb in zip(a["nodes"], b["nodes"]):
+        nd = 2
+        n_a = ra[8 + 2 * nd:8 + 3 * nd]
+        n_b = rb[8 + 2 * nd:8 + 3 * nd]
+        assert np.array_equal(n_a, -n_b) or int(ra[5]) == 0
+    assert np.array_equal(a["contact_last"], b["contact_last"])
+
+
+@pytest.mark.parametrize("name", C0)
+def test_oracle_dumps_obey_the_impulse_algebra(name):
+    """Every corrected pair node: vA1 = vA0 + dp/mA, vB1 = vB0 − dp/mB (no conditions here), the
+    pair's momentum unchanged, the normal relative velocity removed, |red| ≤ μ v_rn, and the
+    tallies are the sums of the records."""
+    res = oracle(name)
+    nd = 2
+    mu = float([t for t in CASES[name] if t[0] == "contact"][0][3])
+    Jn = Jt = W = 0.0
+    for r in res["nodes"]:
+        flag, mA, mB = int(r[5]), r[6], r[7]
+        o = 8
+        n = r[o + 2 * nd:o + 3 * nd]
+        vA0, vB0 = r[o + 3 * nd:o + 4 * nd], r[o + 4 * nd:o + 5 * nd]
+        q = o + 6 * nd
+        vrn, t, red, dp = r[q], r[q + 1], r[q + 2], r[q + 3:q + 3 + nd]
+        vA1, vB1 = r[q + 3 + nd:q + 3 + 2 * nd], r[q + 3 + 2 * nd:q + 3 + 3 * nd]
+        if flag < 2:
+            assert np.array_equal(vA1, vA0) and np.array_equal(vB1, vB0)
+            continue
+        assert np.allclose(vA1, vA0 + dp / mA, rtol=1e-14, atol=1e-15)
+        assert np.allclose(vB1, vB0 - dp / mB, rtol=1e-14, atol=1e-15)
+        p0 = mA * vA0 + mB * vB0
+        assert np.allclose(mA * vA1 + mB * vB1, p0, rtol=0, atol=1e-13 * (mA + mB) * max(1.0, np.abs(vA0).max()))
+        assert abs(np.dot(vA1 - vB1, n)) <= 1e-13 * max(1.0, abs(vrn))
+        assert red <= mu * vrn * (1 + 1e-15) and red <= t * (1 + 1e-15)
+        assert (flag == 3) == (mu * vrn >= t)
+        mr = (mA * mB) / (mA + mB)
+        Jn += mr * vrn
+        Jt += mr * red
+        W += r[-1]
+    tl = res["contact_last"]
+    assert tl[7] == Jn and tl[8] == Jt and tl[9] == W
+
+
+def test_oracle_contact_without_pair_nodes_is_the_232b_step():
+    """A row between two bodies that never share a node: the contact step's per-field sums are the
+    single field's (each node sees one body's particles, in the same ascending order), so the
+    state equals 232b's oracle (rel 1e-14; 232b forms the external force as m_i·b, the contact
+    step as Σ S m b, §4.2, and there is no gravity here)."""
+    base = [list(t) for t in CASES["c0_blocks_2d_gimp_mu03"]]
+    lines = []
+    for t in base:
+        if t[0] == "body" and t[1] == "2":
+            t = ["body", "2", "box", "4.5", "2.5", "6.0", "4.5"] + t[7:]
+        if t[0] == "velocity":
+            t = t[:3] + ["0.0", "0.3"] if t[1] == "1" else t[:3] + ["0.0", "-0.3"]
+        if t[0] in ("expect", "cnode", "cgrid", "field"):
+            continue
+        lines.append(t)
+    a = C.run_case(lines)
+    assert a["contact_last"][2] == 0.0, "the bodies were meant never to share a node"
+    b = R.run_case([t for t in lines if t[0] != "contact"])
+    for pid in a["fields"]:
+        assert np.allclose(a["fields"][pid], b["fields"][pid], rtol=1e-14, atol=1e-14), pid
+
+
+def test_c5_helpers():
+    """Hertz in plane strain (Johnson §4.3) at the C5 numbers; the semi-ellipse fit recovers a
+    sampled Hertz profile; the half-ring seeding carries the half disc's area exactly."""
+    t = C.c5_target(0.2, 1.0, 1.0e7, 0.3, 10.0)
+    a, p0, Es = C.hertz_2d(t["P"], 1.0, 1.0e7, 0.3, 1.0e7, 0.3)
+    assert math.isclose(Es, 1.0e7 / (2 * (1 - 0.09)), rel_tol=1e-15)
+    assert math.isclose(a, 0.2, rel_tol=1e-14) and math.isclose(p0, t["p0"], rel_tol=1e-14)
+    assert math.isclose(t["rho_cyl"], 5494.505494505494, rel_tol=1e-14)
+    h = 0.0125
+    x = np.arange(0.0, 0.5, h)
+    p = 5.4945e5 * np.sqrt(np.clip(1 - (x / 0.2) ** 2, 0, None))
+    w = np.where(x == 0.0, h / 2, h)
+    af, pf, rms = C.fit_semi_ellipse(x, p, w)
+    assert abs(af / 0.2 - 1) < 2e-3 and abs(pf / 5.4945e5 - 1) < 2e-3
+    xs, V0, lp = C.ring_particles(0.0, 3.0, 1.0, 0.00625, True)
+    assert np.all(xs[:, 0] > 0.0) and np.all(lp <= h / 2)
+    assert math.isclose(float(np.sum(V0)), math.pi / 2, rel_tol=1e-12)
+
+
+# --------------------------------------------------------------------------- #
+#  The engine (skips while the build lacks `mpm contact`)                      #
+# --------------------------------------------------------------------------- #
+
+def _ops():
+    try:
+        from _testbed import ops
+    except Exception as exc:  # pragma: no cover - environment
+        pytest.skip(f"opensees module not importable: {exc}")
+    if not hasattr(ops, "mpm"):
+        pytest.skip("this opensees build has no `mpm` command")
+    return ops
+
+
+def _harness_case(name):
+    """232c's harness translation of the deck's 232b keys (contact keys and records dropped)."""
+    import ladruno_mpm_harness as H
+    keep = ("kind", "desc", "ndm", "basis", "origin", "h", "cells", "material", "body", "shift",
+            "velocity", "stress", "particle", "fix", "wall", "gravity", "series", "damping", "flip",
+            "masscut", "safety", "dt", "steps")
+    lines = C.expand_rings(CASES[name])
+    text = [f"case {name}"] + [" ".join(t) for t in lines if t[0] in keep] + ["end", ""]
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="ascii") as fh:
+        fh.write("\n".join(text))
+        path = fh.name
+    try:
+        return H, H.parse_cases(path)[0]
+    finally:
+        os.unlink(path)
+
+
+def _flat(v):
+    if v is None:
+        return []
+    if isinstance(v, (list, tuple)):
+        return [float(x) for x in v]
+    return [float(v)]
+
+
+_ENGINE: dict = {}
+
+
+def engine(name):
+    if name in _ENGINE:
+        return _ENGINE[name]
+    ops = _ops()
+    H, c = _harness_case(name)
+    for cmd, args in H.setup_commands(c):
+        getattr(ops, cmd)(*H._py_args(args))
+    rows = [t for t in CASES[name] if t[0] == "contact"]
+    try:
+        for t in rows:
+            ops.mpm("contact", int(t[1]), int(t[2]), "-mu", float(t[3]))
+        ops.mpm("debug", "contact", "record", "on")
+    except Exception as exc:
+        pytest.skip(f"this build has no working `mpm contact` yet ({exc})")
+    for _ in range(c["steps"]):
+        ops.mpm("analyze", 1, c["dt"])
+    nd = c["ndm"]
+    r = {"last": _flat(ops.mpm("debug", "contact")),
+         "nodes": _flat(ops.mpm("debug", "contact", "nodes")),
+         "grid": _flat(ops.mpm("debug", "contact", "grid")),
+         "id": [int(round(v)) for v in _flat(ops.mpm("particleData", "id"))],
+         "m": _flat(ops.mpm("particleData", "m")),
+         "body": [int(round(v)) for v in _flat(ops.mpm("particleData", "body"))]}
+    for f in H.FIELDS_END:
+        r[f] = _flat(ops.mpm("particleData", f))
+    ln, lg = 12 + 9 * nd, 3 + 5 * nd
+    assert len(r["nodes"]) % ln == 0 and len(r["grid"]) % lg == 0
+    r["node_records"] = [np.array(r["nodes"][k:k + ln]) for k in range(0, len(r["nodes"]), ln)]
+    r["grid_records"] = [np.array(r["grid"][k:k + lg]) for k in range(0, len(r["grid"]), lg)]
+    r["nd"] = nd
+    _ENGINE[name] = r
+    return r
+
+
+@pytest.mark.parametrize("name", C0)
+def test_c0_tallies(name):
+    r = engine(name)
+    exp = _expected(name, "contact_last")
+    got = np.array(r["last"])
+    assert got.shape == exp.shape, (got, exp)
+    bad = [f"value {k} ({C.TALLY_NAMES[k]}): got {g!r}, expected {x!r}"
+           for k, (g, x) in enumerate(zip(got, exp)) if abs(g - x) > REL * abs(x)]
+    assert not bad, "\n".join(bad)
+
+
+@pytest.mark.parametrize("name", C0)
+def test_c0_pair_node_dump(name):
+    r = engine(name)
+    bad = _cmp_records(r["node_records"], C.records(CASES[name], "cnode"), INT_NODE_COLS, "nodes")
+    assert not bad, "\n".join(bad[:40])
+
+
+@pytest.mark.parametrize("name", C0)
+def test_c0_field_node_dump(name):
+    r = engine(name)
+    bad = _cmp_records(r["grid_records"], C.records(CASES[name], "cgrid"), INT_GRID_COLS, "grid")
+    assert not bad, "\n".join(bad[:40])
+
+
+@pytest.mark.parametrize("name", C0)
+def test_c0_particle_fields_and_momentum(name):
+    r = engine(name)
+    nd = r["nd"]
+    nv, nn = (6, 9) if nd == 3 else (3, 4)
+    stored = {int(rec[0]): rec[1:] for rec in C.records(CASES[name], "field")}
+    got = []
+    for p, pid in enumerate(r["id"]):
+        got.append(np.array(r["x"][nd * p:nd * p + nd] + r["v"][nd * p:nd * p + nd] +
+                            r["F"][nn * p:nn * p + nn] + [r["V"][p]] + r["sig"][nv * p:nv * p + nv] +
+                            r["sigHat"][nv * p:nv * p + nv] + r["epsHat"][nv * p:nv * p + nv]))
+    exp = [stored[pid] for pid in r["id"]]
+    bad = _cmp_records(got, exp, (), "fields")
+    assert not bad, "\n".join(bad[:40])
+    m = np.array(r["m"])
+    v = np.array(r["v"]).reshape(-1, nd)
+    mom = np.sum(m[:, None] * v, axis=0)
+    exp_m = _expected(name, "momentum")
+    scale = float(np.sum(m * np.linalg.norm(v, axis=1)))
+    assert np.all(np.abs(mom - exp_m) <= REL * scale), (mom, exp_m)
+    if "blocks" in name:
+        b1 = np.array(r["body"]) == 1
+        mom1 = np.sum(m[b1, None] * v[b1], axis=0)
+        assert np.all(np.abs(mom1 - _expected_body(name, "momentum", 1)) <= REL * scale)
