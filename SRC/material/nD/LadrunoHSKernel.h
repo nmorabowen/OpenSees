@@ -53,9 +53,34 @@
 #include <cstdint>
 #include <limits>
 
+#include "LadrunoDual.h"
+
 namespace LadrunoHSKernel {
 
 static constexpr double kPi = 3.141592653589793238462643383279502884;
+
+// ---------------------------------------------------------------------------
+//  Scalar-generic helpers (WP-268). The regime residuals and the functions they
+//  call are templated on the scalar T (double or ladruno_dual::Dual<N>). The
+//  double instantiation must be bit-identical to the pre-WP-268 code, so:
+//    * hs_max / hs_min reproduce std::max / std::min EXACTLY (std::max(a, b) is
+//      (a < b) ? b : a, std::min(a, b) is (b < a) ? b : a) and, for a Dual, pick
+//      the active branch by value;
+//    * math calls are unqualified (pow, exp, fabs): ::pow for double (the same
+//      function std::pow(double, double) calls), ladruno_dual::pow by ADL;
+//    * inputs are taken in a non-deduced context (hs_nd<T>::type), so T comes from
+//      the output references and double arguments convert to T.
+// ---------------------------------------------------------------------------
+template <class T> struct hs_nd { typedef T type; };
+
+inline double hs_max(double a, double b) { return std::max(a, b); }
+inline double hs_min(double a, double b) { return std::min(a, b); }
+template <class T> inline T hs_max(const T& a, const T& b) { return (a < b) ? b : a; }
+template <class T> inline T hs_max(double a, const T& b) { return (a < b) ? b : T(a); }
+template <class T> inline T hs_max(const T& a, double b) { return (a < b) ? T(b) : a; }
+template <class T> inline T hs_min(const T& a, const T& b) { return (b < a) ? b : a; }
+template <class T> inline T hs_min(double a, const T& b) { return (b < a) ? b : T(a); }
+template <class T> inline T hs_min(const T& a, double b) { return (b < a) ? T(b) : a; }
 
 enum LodeShape : int {
   LODE_MC = 0,  // Mohr-Coulomb (Schanz et al. 1999 / PLAXIS HS / FLAC PH)
@@ -65,6 +90,11 @@ enum LodeShape : int {
 enum StiffStress : int {
   STIFF_SIGMA3 = 0,  // minor principal stress sigma'_3 (PLAXIS HS default)
   STIFF_MEAN_P = 1   // mean effective stress p' (GHS / isotropic variant)
+};
+
+enum CornerSens : int {
+  CORNER_SENS_FD   = 0,  // central difference of eval_regime4_residuals (shipped default)
+  CORNER_SENS_DUAL = 1   // Dual<6> IFT pass on the converged residual (WP-268)
 };
 
 enum ActiveRegime : int {
@@ -105,6 +135,11 @@ struct HSParams {
   // Formulation switches:
   int    lode_shape   = LODE_MC;
   int    stiff_stress = STIFF_SIGMA3;
+  // Corner-regime (4/5) sensitivity matrix (WP-268): CORNER_SENS_FD = the shipped
+  // central difference of eval_regime4_residuals (h = 1e-8); CORNER_SENS_DUAL = one
+  // Dual<6> pass on the converged residual (implicit-function theorem, exact). Only the
+  // tangent changes; the stress path is the same either way.
+  int    corner_sens  = 0;
 
   // Cap parameters (<= 0 -> closed-form auto-calibration from Eoed_ref & K0nc):
   double alpha_cap      = -1.0;
@@ -166,17 +201,18 @@ struct HSParams {
   // ramped in linearly over the first kPsiRampFrac * sin(phi) above the threshold; outside that
   // band this is the PLAXIS rule.
   static constexpr double kPsiRampFrac = 0.05;
-  double mobilised_sin_psi(double s_phim, double* dRowe_out = nullptr) const {
-    if (dRowe_out) *dRowe_out = 0.0;
+  template <class T>
+  T mobilised_sin_psi(const T& s_phim, T* dRowe_out = nullptr) const {
+    if (dRowe_out) *dRowe_out = T(0.0);
     double s_t = 0.75 * sin_phi;
-    if (sin_psi <= 0.0 || s_phim < s_t) return 0.0;
-    double den  = 1.0 - s_phim * sin_phicv;
-    double rowe = (s_phim - sin_phicv) / den;
-    if (rowe <= 0.0) return 0.0;
-    double drowe = (1.0 - sin_phicv * sin_phicv) / (den * den);
+    if (sin_psi <= 0.0 || s_phim < s_t) return T(0.0);
+    T den  = 1.0 - s_phim * sin_phicv;
+    T rowe = (s_phim - sin_phicv) / den;
+    if (rowe <= 0.0) return T(0.0);
+    T drowe = (1.0 - sin_phicv * sin_phicv) / (den * den);
     double delta = kPsiRampFrac * sin_phi;
     if (s_phim < s_t + delta) {
-      double r = (s_phim - s_t) / delta;
+      T r = (s_phim - s_t) / delta;
       if (dRowe_out) *dRowe_out = drowe * r + rowe / delta;
       return rowe * r;
     }
@@ -456,9 +492,11 @@ inline void k1_and_deriv(const HSParams& p, double x_sin3, double& k1, double& d
 // With the radial deviatoric flow at the trial Lode angle, e_1^p = (3/2) k1 d(eps_q^p), so
 //   d(gamma^p) = c_gam * d(eps_q^p),  c_gam = 3 k1 / (1 - sin(psi_m) / 3).
 // c_gam = 2 in TXC with psi_m = 0 (the previous 2 d(eps_q^p) everywhere); 1 in TXE (psi_m = 0).
-inline void gamma_factor(double k1, double dk1_dx, double s_psim,
-                         double& c_gam, double& dc_dx, double& dc_dspsi) {
-  double w = 1.0 - s_psim / 3.0;
+template <class T>
+inline void gamma_factor(const typename hs_nd<T>::type& k1, const typename hs_nd<T>::type& dk1_dx,
+                         const typename hs_nd<T>::type& s_psim,
+                         T& c_gam, T& dc_dx, T& dc_dspsi) {
+  T w = 1.0 - s_psim / 3.0;
   c_gam    = 3.0 * k1 / w;
   dc_dx    = 3.0 * dk1_dx / w;
   dc_dspsi = k1 / (w * w);
@@ -540,165 +578,170 @@ inline void invariants_and_lode_grad(
 // ---------------------------------------------------------------------------
 //  Constitutive Helper Functions in 3D Haigh-Westergaard Space (p, q, x)
 // ---------------------------------------------------------------------------
+template <class T>
 inline void stiffness_scale_and_derivs(
-    const HSParams& p, double p_mean, double q,
-    double& s, double& ds_dp, double& ds_dq,
-    double k3 = 1.0 / 3.0, double* ds_dk3_out = nullptr) {
-  double p_hat = p_mean + p.a_apex;
+    const HSParams& p, const typename hs_nd<T>::type& p_mean, const typename hs_nd<T>::type& q,
+    T& s, T& ds_dp, T& ds_dq,
+    const typename hs_nd<T>::type& k3 = T(1.0 / 3.0), T* ds_dk3_out = nullptr) {
+  T p_hat = p_mean + p.a_apex;
   if (p.stiff_stress == STIFF_SIGMA3) {
-    double sig3_hat = p_hat - k3 * q;
+    T sig3_hat = p_hat - k3 * q;
     if (sig3_hat <= p.p_min) {
-      s     = std::pow(p.p_min / p.p_hat_ref, p.m);
-      ds_dp = 0.0;
-      ds_dq = 0.0;
-      if (ds_dk3_out) *ds_dk3_out = 0.0;
+      s     = T(std::pow(p.p_min / p.p_hat_ref, p.m));
+      ds_dp = T(0.0);
+      ds_dq = T(0.0);
+      if (ds_dk3_out) *ds_dk3_out = T(0.0);
       return;
     }
-    double ratio  = sig3_hat / p.p_hat_ref;
-    s             = std::pow(ratio, p.m);
-    double ds_ds3 = (p.m > 0.0) ? ((p.m / p.p_hat_ref) * std::pow(ratio, p.m - 1.0)) : 0.0;
-    ds_dp         = ds_ds3;
-    ds_dq         = -k3 * ds_ds3;
+    T ratio  = sig3_hat / p.p_hat_ref;
+    s        = pow(ratio, p.m);
+    T ds_ds3 = (p.m > 0.0) ? T((p.m / p.p_hat_ref) * pow(ratio, p.m - 1.0)) : T(0.0);
+    ds_dp    = ds_ds3;
+    ds_dq    = -k3 * ds_ds3;
     if (ds_dk3_out) *ds_dk3_out = -q * ds_ds3;
   } else {
     if (p_hat <= p.p_min) {
-      s     = std::pow(p.p_min / p.p_hat_ref, p.m);
-      ds_dp = 0.0;
-      ds_dq = 0.0;
-      if (ds_dk3_out) *ds_dk3_out = 0.0;
+      s     = T(std::pow(p.p_min / p.p_hat_ref, p.m));
+      ds_dp = T(0.0);
+      ds_dq = T(0.0);
+      if (ds_dk3_out) *ds_dk3_out = T(0.0);
       return;
     }
-    double ratio = p_hat / p.p_hat_ref;
-    s            = std::pow(ratio, p.m);
-    ds_dp        = (p.m > 0.0) ? ((p.m / p.p_hat_ref) * std::pow(ratio, p.m - 1.0)) : 0.0;
-    ds_dq        = 0.0;
-    if (ds_dk3_out) *ds_dk3_out = 0.0;
+    T ratio = p_hat / p.p_hat_ref;
+    s       = pow(ratio, p.m);
+    ds_dp   = (p.m > 0.0) ? T((p.m / p.p_hat_ref) * pow(ratio, p.m - 1.0)) : T(0.0);
+    ds_dq   = T(0.0);
+    if (ds_dk3_out) *ds_dk3_out = T(0.0);
   }
 }
 
+template <class T>
 inline void phi_shear(
-    const HSParams& p, double p_mean, double q,
-    double& Phi_s, double& dPhi_dp, double& dPhi_dq,
-    double k3 = 1.0 / 3.0, double Theta_sig = 1.0,
-    double dk3_dx = 0.0, double dTheta_sig_dx = 0.0,
-    double* dPhi_dx_out = nullptr) {
-  double p_hat     = std::max(p.p_min, p_mean + p.a_apex);
-  double s3_raw    = p_hat - k3 * q;
-  double sig3_hat  = std::max(p.p_min, s3_raw);
+    const HSParams& p, const typename hs_nd<T>::type& p_mean, const typename hs_nd<T>::type& q,
+    T& Phi_s, T& dPhi_dp, T& dPhi_dq,
+    const typename hs_nd<T>::type& k3 = T(1.0 / 3.0), const typename hs_nd<T>::type& Theta_sig = T(1.0),
+    const typename hs_nd<T>::type& dk3_dx = T(0.0), const typename hs_nd<T>::type& dTheta_sig_dx = T(0.0),
+    T* dPhi_dx_out = nullptr) {
+  T p_hat          = hs_max(p.p_min, p_mean + p.a_apex);
+  T s3_raw         = p_hat - k3 * q;
+  T sig3_hat       = hs_max(p.p_min, s3_raw);
   double dsig3_dp  = (s3_raw > p.p_min && (p_mean + p.a_apex) > p.p_min) ? 1.0 : 0.0;
-  double dsig3_dq  = (s3_raw > p.p_min) ? -k3 : 0.0;
-  double dsig3_dk3 = (s3_raw > p.p_min) ? -q  : 0.0;
+  T dsig3_dq       = (s3_raw > p.p_min) ? T(-k3) : T(0.0);
+  T dsig3_dk3      = (s3_raw > p.p_min) ? T(-q)  : T(0.0);
 
-  double q_sig      = Theta_sig * q;
-  double dqsig_dq   = Theta_sig;
-  double dqsig_dThs = q;
+  T q_sig      = Theta_sig * q;
+  T dqsig_dq   = Theta_sig;
+  T dqsig_dThs = q;
 
   double kf      = 2.0 * p.sin_phi / (1.0 - p.sin_phi);
-  double qa      = (kf / p.Rf) * sig3_hat;
+  T qa           = (kf / p.Rf) * sig3_hat;
   double dqa_ds3 = kf / p.Rf;
 
-  double r_raw    = q_sig / qa;
-  double r        = std::min(0.9999, std::max(0.0, r_raw));
-  double dr_ds3   = 0.0;
-  double dr_dqsig = 0.0;
+  T r_raw    = q_sig / qa;
+  T r        = hs_min(0.9999, hs_max(0.0, r_raw));
+  T dr_ds3   = T(0.0);
+  T dr_dqsig = T(0.0);
   if (r_raw > 0.0 && r_raw < 0.9999) {
     dr_ds3   = -(q_sig / (qa * qa)) * dqa_ds3;
     dr_dqsig = 1.0 / qa;
   }
 
-  double one_m_r   = 1.0 - r;
-  double c_hyp_raw = 2.0 / (p.Ei_ref * one_m_r) - 2.0 / p.Eur_ref;
-  double c_hyp     = std::max(0.0, c_hyp_raw);
-  double dc_dr     = (c_hyp_raw > 0.0) ? (2.0 / (p.Ei_ref * one_m_r * one_m_r)) : 0.0;
+  T one_m_r   = 1.0 - r;
+  T c_hyp_raw = 2.0 / (p.Ei_ref * one_m_r) - 2.0 / p.Eur_ref;
+  T c_hyp     = hs_max(0.0, c_hyp_raw);
+  T dc_dr     = (c_hyp_raw > 0.0) ? T(2.0 / (p.Ei_ref * one_m_r * one_m_r)) : T(0.0);
 
-  double s = 1.0, ds_dp = 0.0, ds_dq = 0.0, ds_dk3 = 0.0;
-  stiffness_scale_and_derivs(p, p_mean, q, s, ds_dp, ds_dq, k3, &ds_dk3);
+  T s = T(1.0), ds_dp = T(0.0), ds_dq = T(0.0), ds_dk3 = T(0.0);
+  stiffness_scale_and_derivs<T>(p, p_mean, q, s, ds_dp, ds_dq, k3, &ds_dk3);
 
   Phi_s = c_hyp * q_sig / s;
 
-  double dc_dp = dc_dr * (dr_ds3 * dsig3_dp);
-  double dc_dq = dc_dr * (dr_ds3 * dsig3_dq + dr_dqsig * dqsig_dq);
-  dPhi_dp      = (dc_dp * q_sig) / s - (Phi_s / s) * ds_dp;
-  dPhi_dq      = (dc_dq * q_sig + c_hyp * dqsig_dq) / s - (Phi_s / s) * ds_dq;
+  T dc_dp = dc_dr * (dr_ds3 * dsig3_dp);
+  T dc_dq = dc_dr * (dr_ds3 * dsig3_dq + dr_dqsig * dqsig_dq);
+  dPhi_dp = (dc_dp * q_sig) / s - (Phi_s / s) * ds_dp;
+  dPhi_dq = (dc_dq * q_sig + c_hyp * dqsig_dq) / s - (Phi_s / s) * ds_dq;
 
   if (dPhi_dx_out) {
-    double dsig3_dx = dsig3_dk3 * dk3_dx;
-    double dqsig_dx = dqsig_dThs * dTheta_sig_dx;
-    double ds_dx    = ds_dk3 * dk3_dx;
-    double dc_dx    = dc_dr * (dr_ds3 * dsig3_dx + dr_dqsig * dqsig_dx);
-    *dPhi_dx_out    = (dc_dx * q_sig + c_hyp * dqsig_dx) / s - (Phi_s / s) * ds_dx;
+    T dsig3_dx   = dsig3_dk3 * dk3_dx;
+    T dqsig_dx   = dqsig_dThs * dTheta_sig_dx;
+    T ds_dx      = ds_dk3 * dk3_dx;
+    T dc_dx      = dc_dr * (dr_ds3 * dsig3_dx + dr_dqsig * dqsig_dx);
+    *dPhi_dx_out = (dc_dx * q_sig + c_hyp * dqsig_dx) / s - (Phi_s / s) * ds_dx;
   }
 }
 
+template <class T>
 inline void rowe_dilatancy(
-    const HSParams& p, double p_mean, double q, double void_ratio,
-    double& s_psim, double& dspsim_dp, double& dspsim_dq,
-    double k3 = 1.0 / 3.0, double Theta_sig = 1.0,
-    double dk3_dx = 0.0, double dTheta_sig_dx = 0.0,
-    double* dspsim_dx_out = nullptr) {
-  double p_hat     = std::max(p.p_min, p_mean + p.a_apex);
-  double s3_raw    = p_hat - k3 * q;
-  double sig3_hat  = std::max(p.p_min, s3_raw);
+    const HSParams& p, const typename hs_nd<T>::type& p_mean, const typename hs_nd<T>::type& q,
+    double void_ratio,
+    T& s_psim, T& dspsim_dp, T& dspsim_dq,
+    const typename hs_nd<T>::type& k3 = T(1.0 / 3.0), const typename hs_nd<T>::type& Theta_sig = T(1.0),
+    const typename hs_nd<T>::type& dk3_dx = T(0.0), const typename hs_nd<T>::type& dTheta_sig_dx = T(0.0),
+    T* dspsim_dx_out = nullptr) {
+  T p_hat          = hs_max(p.p_min, p_mean + p.a_apex);
+  T s3_raw         = p_hat - k3 * q;
+  T sig3_hat       = hs_max(p.p_min, s3_raw);
   double dsig3_dp  = (s3_raw > p.p_min && (p_mean + p.a_apex) > p.p_min) ? 1.0 : 0.0;
-  double dsig3_dq  = (s3_raw > p.p_min) ? -k3 : 0.0;
-  double dsig3_dk3 = (s3_raw > p.p_min) ? -q  : 0.0;
+  T dsig3_dq       = (s3_raw > p.p_min) ? T(-k3) : T(0.0);
+  T dsig3_dk3      = (s3_raw > p.p_min) ? T(-q)  : T(0.0);
 
-  double q_sig      = Theta_sig * q;
-  double dqsig_dq   = Theta_sig;
-  double dqsig_dThs = q;
+  T q_sig      = Theta_sig * q;
+  T dqsig_dq   = Theta_sig;
+  T dqsig_dThs = q;
 
-  double denom_raw    = 2.0 * sig3_hat + q_sig;
-  double denom        = std::max(p.p_min, denom_raw);
-  double sp_raw       = q_sig / denom;
-  double s_phim       = std::min(0.995, std::max(0.0, sp_raw));
-  double dsphim_ds3   = 0.0;
-  double dsphim_dqsig = 0.0;
+  T denom_raw    = 2.0 * sig3_hat + q_sig;
+  T denom        = hs_max(p.p_min, denom_raw);
+  T sp_raw       = q_sig / denom;
+  T s_phim       = hs_min(0.995, hs_max(0.0, sp_raw));
+  T dsphim_ds3   = T(0.0);
+  T dsphim_dqsig = T(0.0);
   if (sp_raw > 0.0 && sp_raw < 0.995 && denom_raw > p.p_min) {
     dsphim_ds3   = -2.0 * q_sig / (denom * denom);
     dsphim_dqsig =  2.0 * sig3_hat / (denom * denom);
   }
 
-  double dspsim_dsphim = 0.0;
+  T dspsim_dsphim = T(0.0);
   s_psim = p.mobilised_sin_psi(s_phim, &dspsim_dsphim);
 
   if (p.emax > 0.0 && void_ratio >= p.emax && s_psim > 0.0) {
-    s_psim    = 0.0;
-    dspsim_dp = 0.0;
-    dspsim_dq = 0.0;
-    if (dspsim_dx_out) *dspsim_dx_out = 0.0;
+    s_psim    = T(0.0);
+    dspsim_dp = T(0.0);
+    dspsim_dq = T(0.0);
+    if (dspsim_dx_out) *dspsim_dx_out = T(0.0);
     return;
   }
   dspsim_dp = dspsim_dsphim * (dsphim_ds3 * dsig3_dp);
   dspsim_dq = dspsim_dsphim * (dsphim_ds3 * dsig3_dq + dsphim_dqsig * dqsig_dq);
   if (dspsim_dx_out) {
-    double dsig3_dx = dsig3_dk3 * dk3_dx;
-    double dqsig_dx = dqsig_dThs * dTheta_sig_dx;
-    *dspsim_dx_out  = dspsim_dsphim * (dsphim_ds3 * dsig3_dx + dsphim_dqsig * dqsig_dx);
+    T dsig3_dx     = dsig3_dk3 * dk3_dx;
+    T dqsig_dx     = dqsig_dThs * dTheta_sig_dx;
+    *dspsim_dx_out = dspsim_dsphim * (dsphim_ds3 * dsig3_dx + dsphim_dqsig * dqsig_dx);
   }
 }
 
+template <class T>
 inline void cap_pp_and_deriv(
-    const HSParams& p, double p_p_n, double deps_v_pc,
-    double& p_p_new, double& dpp_ddeps) {
+    const HSParams& p, double p_p_n, const typename hs_nd<T>::type& deps_v_pc,
+    T& p_p_new, T& dpp_ddeps, bool force_active = false) {
   double pp_hat_n = std::max(p.p_min, p_p_n + p.a_apex);
-  if (deps_v_pc <= 0.0) {
-    p_p_new   = p_p_n;
-    dpp_ddeps = 0.0;
+  if (!force_active && deps_v_pc <= 0.0) {
+    p_p_new   = T(p_p_n);
+    dpp_ddeps = T(0.0);
     return;
   }
   if (std::abs(1.0 - p.m) > 1.0e-8) {
-    double om         = 1.0 - p.m;
-    double base_n     = std::pow(pp_hat_n / p.p_hat_ref, om);
-    double inc        = om * deps_v_pc / (p.beta_cap * p.p_hat_ref);
-    double val        = std::max(1.0e-12, base_n + inc);
-    double pp_hat_new = p.p_hat_ref * std::pow(val, 1.0 / om);
-    dpp_ddeps         = (1.0 / p.beta_cap) * std::pow(pp_hat_new / p.p_hat_ref, p.m);
-    p_p_new           = pp_hat_new - p.a_apex;
+    double om     = 1.0 - p.m;
+    double base_n = std::pow(pp_hat_n / p.p_hat_ref, om);
+    T inc         = om * deps_v_pc / (p.beta_cap * p.p_hat_ref);
+    T val         = hs_max(1.0e-12, base_n + inc);
+    T pp_hat_new  = p.p_hat_ref * pow(val, 1.0 / om);
+    dpp_ddeps     = (1.0 / p.beta_cap) * pow(pp_hat_new / p.p_hat_ref, p.m);
+    p_p_new       = pp_hat_new - p.a_apex;
   } else {
-    double arg        = deps_v_pc / (p.beta_cap * p.p_hat_ref);
-    double pp_hat_new = pp_hat_n * std::exp(std::min(50.0, arg));
-    dpp_ddeps         = pp_hat_new / (p.beta_cap * p.p_hat_ref);
-    p_p_new           = pp_hat_new - p.a_apex;
+    T arg        = deps_v_pc / (p.beta_cap * p.p_hat_ref);
+    T pp_hat_new = pp_hat_n * exp(hs_min(50.0, arg));
+    dpp_ddeps    = pp_hat_new / (p.beta_cap * p.p_hat_ref);
+    p_p_new      = pp_hat_new - p.a_apex;
   }
 }
 
@@ -744,24 +787,172 @@ inline void initialize_state_from_stress(
 // ---------------------------------------------------------------------------
 //  Benz (2007) HSsmall Paraelastic Predictor & Exact Fourth-Order Tangent
 // ---------------------------------------------------------------------------
+template <class T>
 inline void phi_hssmall_integral(
-    double G0, double Gur, double c_h, double gam,
-    double& phi_val, double& gt_val) {
+    double G0, double Gur, double c_h, const typename hs_nd<T>::type& gam,
+    T& phi_val, T& gt_val) {
   if (G0 <= Gur || c_h <= 0.0) {
     phi_val = Gur * gam;
-    gt_val  = Gur;
+    gt_val  = T(Gur);
     return;
   }
   double gam_cut = (std::sqrt(G0 / Gur) - 1.0) / c_h;
   if (gam <= gam_cut) {
-    double op = 1.0 + c_h * gam;
-    phi_val   = G0 * gam / op;
-    gt_val    = G0 / (op * op);
+    T op    = 1.0 + c_h * gam;
+    phi_val = G0 * gam / op;
+    gt_val  = G0 / (op * op);
   } else {
     double op_c = 1.0 + c_h * gam_cut;
     phi_val     = G0 * gam_cut / op_c + Gur * (gam - gam_cut);
-    gt_val      = Gur;
+    gt_val      = T(Gur);
   }
+}
+
+// G_sec as a function of the three strain norms the predictor uses (gam0 = |H0|,
+// gam1 = |H1|, gam_dev_new = |e_dev_new|), with the branch decisions (Masing split,
+// virgin) taken by the double path. Its double instantiation is the predictor's value
+// formula; hssmall_dgsec_deps differentiates it (WP-268).
+template <class T>
+inline T hssmall_gsec_T(const HSParams& p, double G0, double Gur, bool split, bool virgin_new,
+                        double gamma_hist_max, const T& gam0, const T& gam1, const T& gam_dev_new) {
+  T dgam = gam1 - gam0;
+  if (split) {
+    double c_h_m = 0.385 / (2.0 * std::max(1.0e-12, p.gamma_07));
+    double c_h_v = 0.385 / std::max(1.0e-12, p.gamma_07);
+    T gam_v0 = hs_max(gamma_hist_max, gam_dev_new - dgam);
+    T dgam_v = hs_max(0.0, gam_dev_new - gam_v0);
+    T dgam_m = hs_max(0.0, dgam - dgam_v);
+    T gam_m1 = gam0 + dgam_m;
+    T phi_m1 = T(0.0), phi_m0 = T(0.0), phi_v1 = T(0.0), phi_v0 = T(0.0), gt = T(0.0);
+    phi_hssmall_integral<T>(G0, Gur, c_h_m, gam_m1,      phi_m1, gt);
+    phi_hssmall_integral<T>(G0, Gur, c_h_m, gam0,        phi_m0, gt);
+    phi_hssmall_integral<T>(G0, Gur, c_h_v, gam_dev_new, phi_v1, gt);
+    phi_hssmall_integral<T>(G0, Gur, c_h_v, gam_v0,      phi_v0, gt);
+    T dphi = (phi_m1 - phi_m0) + (phi_v1 - phi_v0);
+    return hs_max(Gur, hs_min(G0, dphi / dgam));
+  }
+  double m_fac = virgin_new ? 1.0 : 2.0;
+  double c_h   = 0.385 / (m_fac * std::max(1.0e-12, p.gamma_07));
+  T phi1 = T(0.0), gt1 = T(0.0), phi0 = T(0.0), gt0 = T(0.0);
+  phi_hssmall_integral<T>(G0, Gur, c_h, gam1, phi1, gt1);
+  phi_hssmall_integral<T>(G0, Gur, c_h, gam0, phi0, gt0);
+  return hs_max(Gur, hs_min(G0, (phi1 - phi0) / dgam));
+}
+
+// Exact dG_sec/deps of hssmall_predictor (WP-268), by one Dual<6> pass over the six
+// strains. The predictor resets the history along every eigen-direction of the strain
+// increment that reverses (w_a = 0), so H0 = P_S H_hist P_S and H1 = H0 + de_dev, with
+// P_S the projector onto the NON-reversed eigen-directions. P_S depends on eps through
+// the eigenvectors of de_dev. Before WP-268 the hand-coded dGe_deps held H0 fixed, which
+// is exact only when no direction or every direction reverses (P_S = I or 0): after a
+// PARTIAL reversal it was wrong (measured: dG_sec/deps off by ~40x, C_alg by 6-13 %
+// at a Gauss point; quirk WP-268-hssmall-dgsec-drops-the-reversal-projector).
+// The eigen-solve stays in double; the projector's derivative is the spectral chain
+// rule dP_S = sum_{a in S, b not in S} (P_a dA P_b + P_b dA P_a) / (l_a - l_b), never a
+// dual through the Jacobi rotations (rule 6). Only cross-cluster pairs enter, so
+// repeated eigenvalues inside S or inside its complement are harmless; a cross pair
+// with l_a == l_b is where the reset itself is discontinuous, and its term is dropped.
+// Conditioning floor of the reset-projector derivative (WP-268 review M2). A cross pair
+// (a kept, b reset) with eigen-gap g = l_a - l_b rotates P_S by ~ dA / g, so it adds
+// ~ |H_hist| / g to dgam/deps: the true LOCAL derivative, but of a map that jumps when the
+// pair's reset flags swap, i.e. when the increment turns by ~ g / |de_dev|. Its share of
+// the tangent therefore scales as |H_hist| / g, and the linearisation is valid only within
+// a strain radius ~ g. The floor is relative to s = max(l_max, |H_hist|_F): below
+// g = kResetGapFloor * s the pair's term is dropped (the pre-WP-268 hand form for that
+// pair, the best a jump-straddling tangent can be). Measured (tests/ladruno_hs_dual_check.cpp,
+// DEGEN lines; increment eigenvalues (2a, -a + d, -a - d), non-coaxial history x 0.1-10,
+// a = 1e-4 and 1e-5): with the floor max|C| stays <= ~2.6 C_e; without it max|C| / C_e
+// grows like 1 + 0.013 |H| / g (1.1e15 / 1.9e5 at d/a = 3e-12). At 1e-2 the predicted
+// change of G over a strain step of 5e-4 |de_dev| is within 3 % of the true one; at 1e-4
+// it is 3.4x too large. The measured partial reversals have g / s >= 0.4 and keep the
+// exact derivative (FD-checked above the floor).
+static constexpr double kResetGapFloor = 1.0e-2;
+
+inline void hssmall_dgsec_deps(
+    const HSParams& p, const HSState& st_n, const double eps_new[6],
+    const double vals[3], const double vecs[3][3], const double w[3],
+    double G0, double Gur, bool split, bool virgin_new, double dGe_deps[6]) {
+  typedef ladruno_dual::Dual<6> D6;
+  D6 e[6];
+  for (int j = 0; j < 6; ++j) e[j] = D6::variable(eps_new[j], j);
+  D6 ev = e[0] + e[1] + e[2];
+  D6 E[3][3];
+  E[0][0] = e[0] - ev / 3.0; E[1][1] = e[1] - ev / 3.0; E[2][2] = e[2] - ev / 3.0;
+  E[0][1] = E[1][0] = 0.5 * e[3];
+  E[1][2] = E[2][1] = 0.5 * e[4];
+  E[0][2] = E[2][0] = 0.5 * e[5];
+  D6 dE[3][3];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) dE[i][j] = E[i][j] - st_n.e_dev[i][j];
+
+  double P[3][3][3];
+  for (int a = 0; a < 3; ++a)
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) P[a][i][j] = vecs[i][a] * vecs[j][a];
+  double lmax = std::max(std::fabs(vals[0]), std::max(std::fabs(vals[1]), std::fabs(vals[2])));
+  double hnorm = 0.0;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) hnorm += st_n.H_hist[i][j] * st_n.H_hist[i][j];
+  const double gap_scale = std::max(lmax, std::sqrt(hnorm));
+  D6 PS[3][3];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      double v = 0.0;
+      for (int a = 0; a < 3; ++a) if (w[a] > 0.0) v += P[a][i][j];
+      PS[i][j] = D6(v);
+    }
+  for (int a = 0; a < 3; ++a) {
+    if (!(w[a] > 0.0)) continue;
+    for (int b = 0; b < 3; ++b) {
+      if (w[b] > 0.0) continue;
+      double gap = vals[a] - vals[b];
+      // conditioning floor (WP-268 review M2): below it, drop this pair's term (the
+      // hand form for that pair); see kResetGapFloor
+      if (!(std::fabs(gap) > kResetGapFloor * gap_scale)) continue;
+      for (int k = 0; k < 6; ++k) {
+        double dA[3][3];
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j) dA[i][j] = dE[i][j].d[k];
+        double PaA[3][3], PbA[3][3];
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j) {
+            double s1 = 0.0, s2 = 0.0;
+            for (int m = 0; m < 3; ++m) { s1 += P[a][i][m] * dA[m][j]; s2 += P[b][i][m] * dA[m][j]; }
+            PaA[i][j] = s1;
+            PbA[i][j] = s2;
+          }
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j) {
+            double s = 0.0;
+            for (int m = 0; m < 3; ++m) s += PaA[i][m] * P[b][m][j] + PbA[i][m] * P[a][m][j];
+            PS[i][j].d[k] += s / gap;
+          }
+      }
+    }
+  }
+  D6 H0[3][3], H1[3][3];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      D6 s = D6(0.0);
+      for (int m = 0; m < 3; ++m)
+        for (int n = 0; n < 3; ++n) s += PS[i][m] * st_n.H_hist[m][n] * PS[n][j];
+      H0[i][j] = s;
+      H1[i][j] = s + dE[i][j];
+    }
+  D6 s0 = D6(0.0), s1 = D6(0.0), sd = D6(0.0);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      s0 += H0[i][j] * H0[i][j];
+      s1 += H1[i][j] * H1[i][j];
+      sd += E[i][j] * E[i][j];
+    }
+  // sqrt at an exact zero norm (no history, or every direction reset) has a zero
+  // derivative here, not 0 * inf
+  D6 gam0 = (s0.v > 0.0) ? sqrt(2.0 * s0) : D6(0.0);
+  D6 gam1 = (s1.v > 0.0) ? sqrt(2.0 * s1) : D6(0.0);
+  D6 gdev = (sd.v > 0.0) ? sqrt(2.0 * sd) : D6(0.0);
+  D6 G = hssmall_gsec_T<D6>(p, G0, Gur, split, virgin_new, st_n.gamma_hist_max, gam0, gam1, gdev);
+  for (int j = 0; j < 6; ++j) dGe_deps[j] = std::isfinite(G.d[j]) ? G.d[j] : 0.0;
 }
 
 inline void build_isotropic_elastic_tangent(double Kur, double Gur, double C_e[6][6]) {
@@ -860,6 +1051,12 @@ inline void hssmall_predictor(
   }
 
   virgin_new = st_n.is_virgin && (!reversed_any);
+  // WP-268: with SOME but not all directions reset, H0 = P_S H_hist P_S depends on eps
+  // through the eigenvectors of de_dev and the hand dGe_deps below (H0 held fixed) is
+  // wrong; hssmall_dgsec_deps differentiates the reset projector. With none or all reset
+  // (P_S = I or 0) the hand form is exact and stays (rule 7).
+  const int n_kept = (w[0] > 0.0 ? 1 : 0) + (w[1] > 0.0 ? 1 : 0) + (w[2] > 0.0 ? 1 : 0);
+  const bool partial_reset = (n_kept > 0 && n_kept < 3);
   double H0_hat[3][3], H1_hat[3][3];
   for (int a = 0; a < 3; ++a) {
     for (int b = 0; b < 3; ++b) {
@@ -929,17 +1126,21 @@ inline void hssmall_predictor(
     double dphi = (phi_m1 - phi_m0) + (phi_v1 - phi_v0);
     G_sec       = std::max(Gur, std::min(G0, dphi / dgam));
 
-    double coef_gam1 = 0.0, coef_gcur = 0.0;
-    if (gam_dev_new - dgam < st_n.gamma_hist_max) {
-      coef_gam1 = (gt_m1 - G_sec) / dgam;
-      coef_gcur = (gt_v1 - gt_m1) / dgam;
+    if (partial_reset) {
+      hssmall_dgsec_deps(p, st_n, eps_new, vals, vecs, w, G0, Gur, true, false, dGe_deps);
     } else {
-      coef_gam1 = (gt_v0 - G_sec) / dgam;
-      coef_gcur = (gt_v1 - gt_v0) / dgam;
-    }
-    for (int i = 0; i < 6; ++i) {
-      dGe_deps[i] = coef_gam1 * (2.0 / gam1) * H1_dev_voigt[i]
-                  + coef_gcur * (2.0 / gam_dev_new) * edev_voigt[i];
+      double coef_gam1 = 0.0, coef_gcur = 0.0;
+      if (gam_dev_new - dgam < st_n.gamma_hist_max) {
+        coef_gam1 = (gt_m1 - G_sec) / dgam;
+        coef_gcur = (gt_v1 - gt_m1) / dgam;
+      } else {
+        coef_gam1 = (gt_v0 - G_sec) / dgam;
+        coef_gcur = (gt_v1 - gt_v0) / dgam;
+      }
+      for (int i = 0; i < 6; ++i) {
+        dGe_deps[i] = coef_gam1 * (2.0 / gam1) * H1_dev_voigt[i]
+                    + coef_gcur * (2.0 / gam_dev_new) * edev_voigt[i];
+      }
     }
 
     virgin_new = true;
@@ -976,10 +1177,13 @@ inline void hssmall_predictor(
 
   if (std::abs(dgam) > 1.0e-12 && gam1 > 1.0e-14) {
     G_sec = std::max(Gur, std::min(G0, (phi1 - phi0) / dgam));
-    double dGsec_dgam1 = (gt1 - G_sec) / dgam;
-
-    for (int i = 0; i < 6; ++i) {
-      dGe_deps[i] = dGsec_dgam1 * (2.0 / gam1) * H1_dev_voigt[i];
+    if (partial_reset) {
+      hssmall_dgsec_deps(p, st_n, eps_new, vals, vecs, w, G0, Gur, false, virgin_new, dGe_deps);
+    } else {
+      double dGsec_dgam1 = (gt1 - G_sec) / dgam;
+      for (int i = 0; i < 6; ++i) {
+        dGe_deps[i] = dGsec_dgam1 * (2.0 / gam1) * H1_dev_voigt[i];
+      }
     }
 
     double de_sig[6] = {
@@ -1012,6 +1216,107 @@ inline bool solve_2x4_neg(const double J_y[2][2], const double J_tr[2][4], doubl
     sens[1][col] = inv_det * (-J_y[1][0] * J_tr[0][col] + J_y[0][0] * J_tr[1][col]);
   }
   return true;
+}
+
+// ---------------------------------------------------------------------------
+//  Regime residuals templated on the scalar (WP-268)
+// ---------------------------------------------------------------------------
+//  Each one is the equation set its solver drives to zero, written in the local
+//  unknowns y and the trial inputs z = (p_tr, q_tr, x, Ge). The Lode coordinate x
+//  enters through (Theta, k3, Theta_sig, k1)(x), the elastic modulus through
+//  (Ge, Ke = (Kur_ref / Gur_ref) Ge). A Dual pass seeded on (y, z) at the converged y
+//  gives J_y and J_z, and sens = -J_y^{-1} J_z (implicit-function theorem). Used by
+//  the dual oracle tests/ladruno_hs_dual_check.cpp for the hand sens matrices and,
+//  for the corner regimes, by the optional production sens (HSParams::corner_sens).
+//  The solvers below do not call them (regimes 1-3 and the tension corner keep their
+//  hand-coded residuals and Jacobians); the oracle ties each one to its solver by
+//  checking that it vanishes at the solver's converged y.
+
+// Regime 1 (shear hardening), y = (p, q):
+//   R0 = p - p_tr - Ke sin(psi_m) dgam,  R1 = Phi_s(p, q) - gamma_p_n - dgam,
+//   dgam = c_gam(k1, sin psi_m(p, q)) (q_tr - q) / (3 Ge).
+template <class T>
+inline void eval_regime1_residuals(
+    const HSParams& p,
+    const typename hs_nd<T>::type& p_v, const typename hs_nd<T>::type& q_v,
+    const typename hs_nd<T>::type& p_tr, const typename hs_nd<T>::type& q_tr,
+    const typename hs_nd<T>::type& k3, const typename hs_nd<T>::type& Theta_sig,
+    const typename hs_nd<T>::type& k1,
+    const typename hs_nd<T>::type& Ke, const typename hs_nd<T>::type& Ge,
+    double gamma_p_n, double void_ratio,
+    T& R0, T& R1, T& dgam) {
+  T s_psim = T(0.0), d1 = T(0.0), d2 = T(0.0);
+  rowe_dilatancy<T>(p, p_v, q_v, void_ratio, s_psim, d1, d2, k3, Theta_sig);
+  T Phi_s = T(0.0);
+  phi_shear<T>(p, p_v, q_v, Phi_s, d1, d2, k3, Theta_sig);
+  T cg = T(0.0), dc1 = T(0.0), dc2 = T(0.0);
+  gamma_factor<T>(k1, T(0.0), s_psim, cg, dc1, dc2);
+  T e  = (q_tr - q_v) / (3.0 * Ge);
+  dgam = cg * e;
+  R0   = p_v - p_tr - Ke * s_psim * dgam;
+  R1   = Phi_s - gamma_p_n - dgam;
+}
+
+// Regime 2 (failure line), y = (p, q), constant sin(psi) (0 above e_max):
+//   R0 = p - p_tr - Ke sin(psi) dgam,  R1 = Theta q - M_c (p + a),
+//   dgam = (q_tr - q) / (g Ge),  g = 3 / c_gam(k1, sin psi).
+template <class T>
+inline void eval_regime2_residuals(
+    const HSParams& p,
+    const typename hs_nd<T>::type& p_v, const typename hs_nd<T>::type& q_v,
+    const typename hs_nd<T>::type& p_tr, const typename hs_nd<T>::type& q_tr,
+    const typename hs_nd<T>::type& Theta, const typename hs_nd<T>::type& k1,
+    const typename hs_nd<T>::type& Ke, const typename hs_nd<T>::type& Ge,
+    double void_ratio,
+    T& R0, T& R1) {
+  double s_psi = (p.emax > 0.0 && void_ratio >= p.emax && p.sin_psi > 0.0) ? 0.0 : p.sin_psi;
+  T cg = T(0.0), dc1 = T(0.0), dc2 = T(0.0);
+  gamma_factor<T>(k1, T(0.0), T(s_psi), cg, dc1, dc2);
+  T g    = 3.0 / cg;
+  T dgam = (q_tr - q_v) / (g * Ge);
+  R0     = p_v - p_tr - Ke * s_psi * dgam;
+  R1     = Theta * q_v - p.M_c * (p_v + p.a_apex);
+}
+
+// Regime 3 (associative cap), y = (p, q):
+//   R0 = q - q_tr p_hat / (p_hat + c_q deps_v^pc),  R1 = q^2/alpha^2 + p_hat^2 - pp_hat^2,
+//   deps_v^pc = (p_tr - p) / Ke,  c_q = 3 Ge / alpha^2,  pp from cap_pp_and_deriv.
+template <class T>
+inline void eval_regime3_residuals(
+    const HSParams& p,
+    const typename hs_nd<T>::type& p_v, const typename hs_nd<T>::type& q_v,
+    const typename hs_nd<T>::type& p_tr, const typename hs_nd<T>::type& q_tr,
+    const typename hs_nd<T>::type& Ke, const typename hs_nd<T>::type& Ge,
+    double p_p_n,
+    T& R0, T& R1, T& pp_new) {
+  double alpha2 = p.alpha_cap * p.alpha_cap;
+  T deps_pos    = hs_max(0.0, (p_tr - p_v) / Ke);
+  T p_hat       = hs_max(p.p_min, p_v + p.a_apex);
+  T dpp         = T(0.0);
+  cap_pp_and_deriv<T>(p, p_p_n, deps_pos, pp_new, dpp);
+  T pp_hat = pp_new + p.a_apex;
+  T c_q    = (3.0 * Ge) / alpha2;
+  R0       = q_v - q_tr * p_hat / (p_hat + c_q * deps_pos);
+  R1       = (q_v * q_v) / alpha2 + p_hat * p_hat - pp_hat * pp_hat;
+}
+
+// Tension corner above the apex, shear-root mode, y = q (p = p_cut fixed):
+//   R = Phi_s(p_cut, q) - gamma_p_n - c_gam(k1, sin psi_m(p_cut, q)) (q_tr - q) / (3 Ge).
+template <class T>
+inline void eval_tension_residual(
+    const HSParams& p, double p_cut,
+    const typename hs_nd<T>::type& q, const typename hs_nd<T>::type& q_tr,
+    const typename hs_nd<T>::type& k3, const typename hs_nd<T>::type& Theta_sig,
+    const typename hs_nd<T>::type& k1, const typename hs_nd<T>::type& Ge,
+    double gamma_p_n, double void_ratio,
+    T& R) {
+  T Phi = T(0.0), d1 = T(0.0), d2 = T(0.0);
+  phi_shear<T>(p, T(p_cut), q, Phi, d1, d2, k3, Theta_sig);
+  T sp = T(0.0);
+  rowe_dilatancy<T>(p, T(p_cut), q, void_ratio, sp, d1, d2, k3, Theta_sig);
+  T cg = T(0.0), dc1 = T(0.0), dc2 = T(0.0);
+  gamma_factor<T>(k1, T(0.0), sp, cg, dc1, dc2);
+  R = Phi - gamma_p_n - cg * ((q_tr - q) / (3.0 * Ge));
 }
 
 // ---------------------------------------------------------------------------
@@ -1315,49 +1620,85 @@ inline bool solve_regime3_cap(
 // ---------------------------------------------------------------------------
 //  Regime 4: Two-Surface Corner Return Map (Shear/Failure + Cap Active)
 // ---------------------------------------------------------------------------
+template <class T>
 inline void eval_regime4_residuals(
     const HSParams& p,
-    double p_val, double q_val,
-    double p_tr_v, double q_tr_v,
-    double Th_v, double k3_v, double Th_sig_v, double k1_v,
-    double Ke_v, double Ge_v,
+    const typename hs_nd<T>::type& p_val, const typename hs_nd<T>::type& q_val,
+    const typename hs_nd<T>::type& p_tr_v, const typename hs_nd<T>::type& q_tr_v,
+    const typename hs_nd<T>::type& Th_v, const typename hs_nd<T>::type& k3_v,
+    const typename hs_nd<T>::type& Th_sig_v, const typename hs_nd<T>::type& k1_v,
+    const typename hs_nd<T>::type& Ke_v, const typename hs_nd<T>::type& Ge_v,
     double gamma_p_n, double p_p_n, double void_ratio, bool failure_mode,
-    double& R0, double& R1, double& dgam_p, double& deps_v_pc, double& pp_new) {
-  double alpha2   = p.alpha_cap * p.alpha_cap;
-  double p_hat    = std::max(p.p_min, p_val + p.a_apex);
-  double q_tilde  = Th_v * q_val;
-  double deps_v_p = (p_tr_v - p_val) / Ke_v;
-  double deps_q_p = (q_tr_v - q_val) / (3.0 * Ge_v);
+    T& R0, T& R1, T& dgam_p, T& deps_v_pc, T& pp_new, bool cap_active = false) {
+  double alpha2 = p.alpha_cap * p.alpha_cap;
+  T p_hat       = hs_max(p.p_min, p_val + p.a_apex);
+  T q_tilde     = Th_v * q_val;
+  T deps_v_p    = (p_tr_v - p_val) / Ke_v;
+  T deps_q_p    = (q_tr_v - q_val) / (3.0 * Ge_v);
 
-  double s_psim = 0.0, d1 = 0.0, d2 = 0.0;
+  T s_psim = T(0.0), d1 = T(0.0), d2 = T(0.0);
   if (failure_mode) {
-    s_psim = (p.emax > 0.0 && void_ratio >= p.emax && p.sin_psi > 0.0) ? 0.0 : p.sin_psi;
+    s_psim = T((p.emax > 0.0 && void_ratio >= p.emax && p.sin_psi > 0.0) ? 0.0 : p.sin_psi);
   } else {
-    rowe_dilatancy(p, p_val, q_val, void_ratio, s_psim, d1, d2, k3_v, Th_sig_v);
+    rowe_dilatancy<T>(p, p_val, q_val, void_ratio, s_psim, d1, d2, k3_v, Th_sig_v);
   }
 
-  double k_cap = q_val / (alpha2 * p_hat);
+  T k_cap = q_val / (alpha2 * p_hat);
   // d(eps_q^p) = dgam / c_gam + k_cap d(eps_v^pc), d(eps_v^p) = -s_psim dgam + d(eps_v^pc)
   // (PLAXIS gamma^p, see gamma_factor). s_psim >= 0 and k_cap >= 0, so the shear and cap
   // flow directions are never parallel and denom >= 1 / c_gam > 0.
-  double c_gam = 0.0, dc_dx_u = 0.0, dc_ds_u = 0.0;
-  gamma_factor(k1_v, 0.0, s_psim, c_gam, dc_dx_u, dc_ds_u);
-  double denom = 1.0 / c_gam + k_cap * s_psim;
-  dgam_p       = (deps_q_p - k_cap * deps_v_p) / denom;
-  deps_v_pc    = deps_v_p + s_psim * dgam_p;
+  T c_gam = T(0.0), dc_dx_u = T(0.0), dc_ds_u = T(0.0);
+  gamma_factor<T>(k1_v, T(0.0), s_psim, c_gam, dc_dx_u, dc_ds_u);
+  T denom   = 1.0 / c_gam + k_cap * s_psim;
+  dgam_p    = (deps_q_p - k_cap * deps_v_p) / denom;
+  deps_v_pc = deps_v_p + s_psim * dgam_p;
 
-  double dpp_ddeps = 0.0;
-  cap_pp_and_deriv(p, p_p_n, std::max(0.0, deps_v_pc), pp_new, dpp_ddeps);
-  double pp_hat = pp_new + p.a_apex;
+  T dpp_ddeps = T(0.0);
+  // cap_active (the dual sens pass only): the corner regimes ARE the cap-active branch;
+  // finalize_r4_sens accepts a converged deps_v^pc >= -1e-10, and at a round-off negative
+  // value max(0, .) would otherwise differentiate the inactive branch (WP-268 review m1)
+  if (cap_active) cap_pp_and_deriv<T>(p, p_p_n, deps_v_pc, pp_new, dpp_ddeps, true);
+  else            cap_pp_and_deriv<T>(p, p_p_n, hs_max(0.0, deps_v_pc), pp_new, dpp_ddeps);
+  T pp_hat = pp_new + p.a_apex;
 
   if (failure_mode) {
     R0 = q_tilde - p.M_c * p_hat;
   } else {
-    double Phi_s = 0.0;
-    phi_shear(p, p_val, q_val, Phi_s, d1, d2, k3_v, Th_sig_v);
+    T Phi_s = T(0.0);
+    phi_shear<T>(p, p_val, q_val, Phi_s, d1, d2, k3_v, Th_sig_v);
     R0 = Phi_s - gamma_p_n - dgam_p;
   }
   R1 = (q_val * q_val) / alpha2 + p_hat * p_hat - pp_hat * pp_hat;
+}
+
+// Corner-regime sens (2x4) by one Dual<6> pass on eval_regime4_residuals at the
+// converged (p, q): directions 0,1 = (p, q), 2..5 = (p_tr, q_tr, x, Ge). Exact up to
+// round-off; replaces the central difference of finalize_r4_sens when
+// p.corner_sens == CORNER_SENS_DUAL. Touches the tangent only, never the stress.
+inline bool regime4_sens_dual(
+    const HSParams& p, double p_sol, double q_sol, double p_tr, double q_tr,
+    double Theta, double dTheta_dx, double k3, double dk3_dx, double Theta_sig, double dTheta_sig_dx,
+    double k1, double dk1_dx, double Ke, double Ge,
+    double gamma_p_n, double p_p_n, double void_ratio, bool failure_mode, double sens[2][4]) {
+  typedef ladruno_dual::Dual<6> D6;
+  D6 pv  = D6::variable(p_sol, 0), qv = D6::variable(q_sol, 1);
+  D6 ptr = D6::variable(p_tr, 2), qtr = D6::variable(q_tr, 3);
+  D6 Th(Theta), k3d(k3), Thsd(Theta_sig), k1d(k1);
+  Th.d[4] = dTheta_dx; k3d.d[4] = dk3_dx; Thsd.d[4] = dTheta_sig_dx; k1d.d[4] = dk1_dx;
+  D6 Ged = D6::variable(Ge, 5);
+  D6 Ked(Ke);
+  Ked.d[5] = p.Kur_ref / p.Gur_ref;
+  D6 R0, R1, dg, dv, pp;
+  eval_regime4_residuals<D6>(p, pv, qv, ptr, qtr, Th, k3d, Thsd, k1d, Ked, Ged,
+                             gamma_p_n, p_p_n, void_ratio, failure_mode, R0, R1, dg, dv, pp, true);
+  double J_y[2][2]  = {{R0.d[0], R0.d[1]}, {R1.d[0], R1.d[1]}};
+  double J_tr[2][4] = {{R0.d[2], R0.d[3], R0.d[4], R0.d[5]}, {R1.d[2], R1.d[3], R1.d[4], R1.d[5]}};
+  for (int r = 0; r < 2; ++r) {
+    if (!std::isfinite(J_y[r][0]) || !std::isfinite(J_y[r][1])) return false;
+    for (int c = 0; c < 4; ++c)
+      if (!std::isfinite(J_tr[r][c])) return false;
+  }
+  return solve_2x4_neg(J_y, J_tr, sens);
 }
 
 inline bool solve_regime4_corner(
@@ -1383,6 +1724,17 @@ inline bool solve_regime4_corner(
   auto finalize_r4_sens = [&](double p_sol, double q_sol, double dgam_p, double deps_v_pc, double pp_new) -> bool {
     if (dgam_p < -1.0e-10 || deps_v_pc < -1.0e-10) return false;
     if (!failure_mode && (Theta * q_sol) > p.M_c * (p_sol + p.a_apex) + 1.0e-10) return false;
+    if (p.corner_sens == CORNER_SENS_DUAL) {
+      // WP-268: exact IFT sens by one Dual<6> pass (tangent only; the stress is unchanged).
+      if (!regime4_sens_dual(p, p_sol, q_sol, p_tr, q_tr, Theta, dTheta_dx, k3, dk3_dx,
+                             Theta_sig, dTheta_sig_dx, k1, dk1_dx, Ke, Ge,
+                             gamma_p_n, p_p_n, void_ratio, failure_mode, sens)) return false;
+      p_out      = p_sol;
+      q_out      = q_sol;
+      dgam_s_out = std::max(0.0, dgam_p);
+      pp_out     = pp_new;
+      return true;
+    }
     double J_y[2][2]  = {{0.0, 0.0}, {0.0, 0.0}};
     double J_tr[2][4] = {{0.0, 0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 0.0}};
     double hp  = std::max(1.0e-8, 1.0e-8 * std::abs(p_sol));
@@ -1983,6 +2335,66 @@ inline ActiveRegime return_map_3d_comp(
   }
 
   return regime;
+}
+
+// ---------------------------------------------------------------------------
+//  IMPL-EX elastic predictor (Oliver et al. 2008) of LadrunoHS::integrate3D
+// ---------------------------------------------------------------------------
+//  Moved here verbatim from LadrunoHS.cpp (WP-268) so the IMPL-EX identity gate
+//  (tests/ladruno_hs_dual_check.cpp) differentiates the code the material runs.
+//  The extrapolated stress the material exposes is sig_tr - dsig_p_n, with
+//      sig_tr = sig_n + C_e(Ge) : (eps_new - eps_n),   Ke = (Kur_ref / Gur_ref) Ge,
+//  and dsig_p_n the committed plastic correction (no time-step ratio: the
+//  extrapolation is latched at the commit, so it is a constant here).
+//    * C_iso   : C_e(Ge), the matrix the stress is computed with (unchanged);
+//    * C_exact : d(sig_tr)/d(eps_new). For HS it equals C_iso (Ge = Gur_ref s_n
+//      depends on the committed stress only). For HSsmall Ge = G_sec(eps_new), so
+//      C_exact = C_iso + (kappa deps_v m + 2 deps_dev) (x) dG_sec/deps, which is the
+//      predictor's own C_e. Before WP-268 the material shipped C_iso there and
+//      dropped that term.
+inline void implex_predictor_3d_comp(
+    const HSParams& p, const HSState& st_n, const double eps_new[6],
+    double sig_tr[6], double C_iso[6][6], double C_exact[6][6]) {
+  double norm_sig_n = 0.0;
+  for (int i = 0; i < 6; ++i) norm_sig_n += st_n.sig[i] * st_n.sig[i];
+  double s_n = 1.0;
+  if (norm_sig_n > 1.0e-24) {
+    double p_n = 0.0, q_n = 0.0, x_n = 1.0, Th_n = 1.0, dTh_dx_n = 0.0;
+    double k3_n = 1.0 / 3.0, dk3_dx_n = 0.0, Th_sig_n = 1.0, dTh_sig_dx_n = 0.0;
+    double dq[6], dTh[6];
+    invariants_and_lode_grad(p, st_n.sig, p_n, q_n, x_n, Th_n, dq, dTh);
+    lode_factors_and_derivs(p, x_n, Th_n, dTh_dx_n, k3_n, dk3_dx_n, Th_sig_n, dTh_sig_dx_n);
+    double ds1 = 0.0, ds2 = 0.0;
+    stiffness_scale_and_derivs(p, p_n, q_n, s_n, ds1, ds2, k3_n);
+  } else {
+    double ds1 = 0.0, ds2 = 0.0;  // same zero-stress law as return_map_3d_comp
+    stiffness_scale_and_derivs(p, 0.0, 0.0, s_n, ds1, ds2);
+  }
+  double Ge_implex = p.Gur_ref * s_n;
+  bool small = false;
+  if (p.use_small_strain && p.G0_ref > p.Gur_ref) {
+    double e_dev_tmp[3][3], H_tmp[3][3], dGe_tmp[6];
+    bool virgin_tmp = st_n.is_virgin;
+    hssmall_predictor(
+        p, st_n, eps_new, s_n, Ge_implex,
+        e_dev_tmp, H_tmp, virgin_tmp, C_exact, dGe_tmp);
+    small = true;
+  }
+  double Ke_implex = (p.Gur_ref > 0.0)
+                         ? ((p.Kur_ref / p.Gur_ref) * Ge_implex)
+                         : (p.Kur_ref * s_n);
+  build_isotropic_elastic_tangent(Ke_implex, Ge_implex, C_iso);
+  double deps[6];
+  for (int i = 0; i < 6; ++i) deps[i] = eps_new[i] - st_n.eps[i];
+  for (int i = 0; i < 6; ++i) {
+    double dsig_e = 0.0;
+    for (int j = 0; j < 6; ++j) dsig_e += C_iso[i][j] * deps[j];
+    sig_tr[i] = st_n.sig[i] + dsig_e;
+  }
+  if (!small) {
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) C_exact[i][j] = C_iso[i][j];
+  }
 }
 
 }  // namespace LadrunoHSKernel

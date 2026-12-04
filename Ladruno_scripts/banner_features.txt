@@ -108,3 +108,11 @@ mpm — soil particles: LadrunoSANISAND and LadrunoHS, one stage walk in both mo
 mpm — two-phase saturated u-p particles: route E (mode A) and route S (mode F) (WP-232l)
 mpm — mode F on ladrunoThreads, bit-identical to 1 thread; soil models thread the transfer loops (WP-253)
 testNDMaterial — nD material tester: views, mixed strain/stress control, explicit commit (WP-248)
+
+LadrunoDual — dual tangents & DDM: J2, C3D, UP, hinges (WP-262..267)
+LadrunoRCConcrete -dualTangent — exact crack-model tangent (WP-263)
+LadrunoHS -cornerSens dual; exact HSsmall reversal tangent (WP-268)
+-corotTangent consistent — exact corotational solid tangent (WP-269)
+contact -mortar -geomtan — consistent mortar normal tangent (WP-270)
+LadrunoUP DDM — perm, biotAlpha, poro, Kf, Ks sensitivities (WP-271)
+LadrunoSANISAND -dualTangent — exact ME tangent, 3|Ce| cap (WP-272)

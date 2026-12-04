@@ -165,6 +165,9 @@ target_sources(OPS_Material
     LadrunoSANISAND.h
     LadrunoSANISAND3D.h
     LadrunoSANISANDPlaneStrain.h
+    # Ladruno WP-272: the extracted IntScheme-1 kernel (header-only)
+    LadrunoSANISANDKernel.h
+    LadrunoSANISANDKernelGlue.h
     LadrunoRCConcrete.h
     LadrunoRCFiniteStrain.h
     LadrunoUniaxialFiber.h

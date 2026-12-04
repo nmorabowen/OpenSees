@@ -239,6 +239,13 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • mpm — two-phase saturated u-p particles: route E (mode A) and route S (mode F) (WP-232l)\n"
 "        • mpm — mode F on ladrunoThreads, bit-identical to 1 thread; soil models thread the transfer loops (WP-253)\n"
 "        • testNDMaterial — nD material tester: views, mixed strain/stress control, explicit commit (WP-248)\n"
+"        • LadrunoDual — dual tangents & DDM: J2, C3D, UP, hinges (WP-262..267)\n"
+"        • LadrunoRCConcrete -dualTangent — exact crack-model tangent (WP-263)\n"
+"        • LadrunoHS -cornerSens dual; exact HSsmall reversal tangent (WP-268)\n"
+"        • -corotTangent consistent — exact corotational solid tangent (WP-269)\n"
+"        • contact -mortar -geomtan — consistent mortar normal tangent (WP-270)\n"
+"        • LadrunoUP DDM — perm, biotAlpha, poro, Kf, Ks sensitivities (WP-271)\n"
+"        • LadrunoSANISAND -dualTangent — exact ME tangent, 3|Ce| cap (WP-272)\n"
 "\n";
     // FEATURES-END
 

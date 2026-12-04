@@ -2001,6 +2001,14 @@ LadrunoContactHandler::handle(const ID *nodesLast)
                                                  /*lane2DLive=*/true, &pairDim))
                     return ladrunoContactFatal();
             }
+            if (pairDim == 2 && mc.geomTan) {
+                // WP-270: the consistent mortar tangent is wired to the 3D mortar lane only (the 2D
+                // segment kernel is a separate one). Named FATAL, never a silent no-op.
+                opserr << "FATAL LadrunoContactHandler::handle() - mortar contact " << mc.tag
+                       << ": -geomtan on -mortar is a 3D-mortar option (WP-270); this pair is 2D. "
+                          "ABORTING\n";
+                return ladrunoContactFatal();
+            }
             if (pairDim == 2 && (mc.smoothN > 0.0 || mc.smoothT > 0.0)) {
                 // ADR-159: the smoothed law is wired to the 3D mortar lane only. Named FATAL.
                 opserr << "FATAL LadrunoContactHandler::handle() - mortar contact " << mc.tag
@@ -2584,6 +2592,9 @@ LadrunoContactHandler::handle(const ID *nodesLast)
                     // ADR-159: arm the smoothed law (off => never called => inert).
                     if (mc.smoothN > 0.0 || mc.smoothT > 0.0)
                         fe->setMortarSmoothing(mc.smoothN, mc.smoothT);
+                    // WP-270: arm the consistent mortar tangent (off => never called => inert).
+                    if (mc.geomTan)
+                        fe->setMortarGeomTangent(true);
                     theModel->addFE_Element(fe);
                     // C2.2: this pair's slave nodes have a live λ_N slot this handle().
                     for (int k = 0; k < npsS; k++)
