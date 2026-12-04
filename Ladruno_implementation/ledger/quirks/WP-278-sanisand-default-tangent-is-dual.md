@@ -34,7 +34,7 @@ status: "open"
   footing where `off` ran (quirk WP-278-a-reverted-step-is-not-invisible). That re-arm happens
   ONLY on a revert an analysis makes because a step failed: `Domain::revertToLastCommit()`
   cannot tell, so a process-wide flag (`ladrunoFailedStepRevert()`, `LadrunoMaterialStatus.h`)
-  is set by an RAII scope around the reverts on the failure branches of StaticAnalysis::analyze, DirectIntegrationAnalysis::analyzeStep, VariableTimeStepDirectIntegrationAnalysis::analyze and `mpm analyze` (its res == -1 branch). Drivers that revert by design
+  is set by an RAII scope around the reverts on the failure branches of StaticAnalysis::analyze, DirectIntegrationAnalysis::analyzeStep, VariableTimeStepDirectIntegrationAnalysis::analyze and `mpm analyze` (its res == -1 branch; its res == -2 abort is not flagged, since nothing retries until `mpm reset`). Drivers that revert by design
   (LadrunoStaggeredDriver's fixed-stress iterations, the MPM implicit and two-phase loops,
   contact, CentralDifferenceLadruno, LadrunoDynamicRelaxation, ...) do not set it: before the
   flag the staggered driver re-armed every point on every step (24 re-arms a step on a 6-quad
