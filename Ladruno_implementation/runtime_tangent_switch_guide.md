@@ -16,11 +16,14 @@ built `-secant`/`-numericalTangent` in a condensed view).
 
 ## The switches
 
-Value `1` is the exact tangent, `0` the robust one. Anything else is refused.
+Value `1` is the exact tangent, `0` the robust one. Anything else is refused, except `2` on
+LadrunoSANISAND (WP-278): its default mode, the dual with a safe first step after a stage flip
+(`tangentMode` reads `[1, 2]`). Under DDM sensitivities `2` is refused like `0`. The recipe below
+reads the points on mode 2 first and puts them back to 2 whenever it switches to exact.
 
 | Object | Token | `1` | `0` |
 |---|---|---|---|
-| LadrunoSANISAND | `dualTangent` | `-dualTangent on` (the parser default since WP-278 where it can act) | TanType 2 (`mCep_Consistent`) |
+| LadrunoSANISAND | `dualTangent` | `-dualTangent on` (`2`: the parser default since WP-278, the same with a safe first step) | TanType 2 (`mCep_Consistent`) |
 | LadrunoRCConcrete | `dualTangent` | tangentMode 3 | the constructor's mode (default, `-secant`, `-numericalTangent`) |
 | LadrunoHS | `cornerSens` | `-cornerSens dual` | `fd` |
 | LadrunoBrick, BezierTet10, LadrunoUP (`-geom corot`) | `corotTangent` | consistent | v2.0 |

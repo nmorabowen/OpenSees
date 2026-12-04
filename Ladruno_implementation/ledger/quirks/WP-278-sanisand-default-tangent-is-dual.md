@@ -1,46 +1,78 @@
 ---
 wp: WP-278
-title: "LadrunoSANISAND without -dualTangent runs the DUAL tangent since WP-278; TanType 2's mCep_Consistent took a different load path on a real model (#1215)"
+title: "LadrunoSANISAND without -dualTangent runs the DUAL tangent (with a safe first step) since WP-278; old pins of TanType 2's tangent move"
 date: 2026-12-01
 status: "open"
 ---
-### A `LadrunoSANISAND` deck without `-dualTangent` changed its Newton path in WP-278: the default tangent is now the dual one (TanType 2's `mCep_Consistent` converged to a DIFFERENT load path on SFIM, #1215)
+### A `LadrunoSANISAND` deck without `-dualTangent` changed its Newton path in WP-278: the default tangent is now the dual one, with a safe first step after the stage flip
 - **Bites:** every `LadrunoSANISAND` deck on `IntScheme` 1 or 2 with `TanType 2` (the
-  ADR-86b parser default) and no `-implex`. From WP-278 on, such a deck runs `-dualTangent on`
-  (WP-272: the exact derivative of the executed ModifiedEuler chain, or the implicit-function
-  tangent at the CPPM root, capped at 3 ||Ce|| where it hands out `mCep`). The stress update is
-  the same bits (the dual pass's value path), so a zero-free-DOF deck commits the same state;
-  the `tangent` response, the global Newton path, the iteration counts and every free-DOF
-  answer move. A pin taken before WP-278 on such a deck is a pin of the OLD tangent.
-- **Why the default moved (owner, 2026-12-01, program #1174):** on the SFIM model (9,248
-  SANISAND elements) `mCep_Consistent` -- about `(1 + T) Cep` after any drift correction, O(1)
-  off the map's derivative (quirk WP-272-tantype2-chain-reset-by-drift-correction) -- did not
-  merely converge slower: it converged to a DIFFERENT load path, -29 % settlement at step 20
-  against a 1e-8 reference (#1215). The dual tangent and TanType 1 agree with the reference. On
-  small decks the dual needs 3-12x fewer iterations with no failed steps (research bench
-  `gitAPE/dual-numbers-opensees/research/07_dsan_measurement.md`, `09_large_model_measurement.md`).
+  ADR-86b parser default) and no `-implex`. From WP-278 on, such a deck runs mode 2, "default":
+  the dual tangent of WP-272 (the exact derivative of the executed ModifiedEuler chain, or the
+  implicit-function tangent at the CPPM root, capped at 3 ||Ce||, above which it hands out
+  `mCep`), EXCEPT during each point's first real plastic step after a stage flip, where it
+  hands out what `-dualTangent off` hands out (`mCep_Consistent`) and runs no dual pass. The
+  stress update is the same bits in every mode, so a zero-free-DOF deck commits the same state;
+  the `tangent` response, the Newton path, the iteration counts and every free-DOF answer move.
+  A pin taken before WP-278 on such a deck is a pin of the OLD tangent.
+- **The three modes.** `tangentMode` reads `[exact, raw mode]`: off `[0, 0]`; an explicit
+  `-dualTangent on` `[1, 1]`, exactly WP-272's (no safe step); the default `[1, 2]`.
+  `setParameter ... dualTangent` takes 0, 1 or 2 (2 puts a point back on the default; under
+  DDM sensitivities 2 is refused like 0, because its safe step commits on the robust tangent).
+  `dualTangentStats` gains [8] (updates inside the safe step) and [9] (armed now).
+- **The safe step, exactly.** ARMED by an accepted commit on stage 0 (never by a trial).
+  CLOSED by the first accepted commit on the plastic stage whose strain increment
+  `||eps - eps_n||` exceeds 1e-10 (reversalTol's default, as a fixed constant because
+  reversalTol may be 0). A hold after the flip does NOT close it: on the review's footing the
+  hold's increments are ~1e-19 and every point moves > 7e-7 in the first real push step. Do not
+  close on "the first commit" or on `ops_Dt`/`mPrimed`: that hold has dt = 0.1 and primes the
+  point. A failed step does not close it (the retry runs on the old tangent again); going back
+  to stage 0 and committing re-arms it; `revertToStart` clears it except under
+  InitialStateAnalysis. A point with no stage-0 commit never arms: mode 2 is then mode 1, bit
+  for bit. The armed flag travels in `getCopy` and in the existing `LWIRE_DUAL` wire slot (3 =
+  default and armed), so older databases still restore 0 or 1 unchanged.
+- **Why a dual default (owner, 2026-12-01, program #1174):** on the SFIM model (9,248 SANISAND
+  elements) a run on `mCep_Consistent` -- about `(1 + T) Cep` after any drift correction, O(1)
+  off the map's derivative (quirk WP-272-tantype2-chain-reset-by-drift-correction) -- reached a
+  DIFFERENT load path, -29 % settlement at step 20 against a 1e-8 reference (#1215); the dual
+  and TanType 1 agreed with the reference. **#1215's cause is not proven.** On the three
+  standard decks of `tests/_testbed/sanisand_newton_count.py` (research bench
+  `07_dsan_measurement.md`, normal tolerance, total Newton iterations with failed steps in
+  brackets, old default vs dual): cube_mono 4040 (4) vs 334 (0), wall 3.34 vs 1.62 s;
+  cube_cyc 2183 (2) vs 346 (0), wall 0.91 vs 0.92 s; footing 325 (1) vs 109 (0), wall 2.73
+  vs 1.95 s. Those are those three decks, not a general rule.
+- **Why the safe step (owner, 2026-12-03, review of #1216):** on a staged plane-strain strip
+  footing an explicit `on` fails the first push after the flip, where `off` runs (quirk
+  WP-278-first-plastic-step-after-the-flip-is-not-solved).
+- **What it costs, and when to turn it off.** One dual pass costs ~6x a plain ModifiedEuler
+  call. Where the linear solver does not dominate (small decks) the review measured 2-4x the
+  wall time. Where nobody reads the tangent the dual pass is pure cost: explicit analyses,
+  MPM mode F, `ModifiedNewton -initial`, `algorithm Linear`, `ladrunoSANISANDReplay`. Write
+  `-dualTangent off` there.
 - **Reproducing a pre-WP-278 run:** `-dualTangent off` restores it bit for bit (the WP-127 /
   129 / 130 byte-id baselines run that way). By the owner's ruling (2026-12-01) `off` is
-  accepted on EVERY deck: where the dual cannot act (IntScheme other than 1 or 2 -- SAS-ME 129
-  included --, TanType 0 or 1, `-implex`) it is a no-op, and the startup line says so
-  (`-dualTangent off (user; a no-op on this deck: ...)`), with no WARNING -- so a deck can name
-  `off` unconditionally. An explicit `-dualTangent on` there is still refused (ADR 86). Where
-  it cannot act the default is quietly off (one echo line, no WARNING). `-cppmTangent vanilla`
-  on IntScheme 2 also turns the default off (the dual would replace the reproduction the deck
-  asks for; owner-confirmed).
+  accepted on EVERY deck: where the dual cannot act (IntScheme other than 1 or 2, SAS-ME 129
+  included; TanType 0 or 1; `-implex`) it is a no-op, and the startup line says so, with no
+  WARNING, so a deck can name `off` unconditionally. Engines before that ruling (before
+  `4d13ee2d6`) refuse `off` on those decks, and engines before WP-272 refuse the flag
+  entirely. An explicit `-dualTangent on` on such a deck is still refused (ADR 86). Where the
+  dual cannot act the default is quietly off (one echo line, no WARNING). `-cppmTangent
+  vanilla` on IntScheme 2 also turns the default off (the dual would replace the reproduction
+  the deck asks for; owner-confirmed).
 - **IntScheme 2 at the default local TolR 1e-7 keeps the dual default (owner-confirmed):** the
   implicit-function tangent is the derivative of the CPPM's exact root, not of the return the
   loose local Newton stopped at, yet the WP-272 review measured it off-axis at a median 5.7e-5
   from the FD of the executed return, against 1.7e-2 for the CPPM's own `+CSigma`. Tighten TolR
   (1e-10 .. 1e-12) for a tangent exact to the executed map.
+- **The default is decided once, when the `nDMaterial` command is parsed.** A later runtime
+  change of IntegrationScheme or TanType keeps the mode; use `setParameter ... dualTangent` to
+  change it.
 - **Persistence (the trap avoided):** the default lives in the PARSER, applied after
   construction; the member's construction value is still 0. getCopy, recvSelf and the wire
-  (`LWIRE_DUAL`, layout tag 272.1 unchanged) carry the value they are handed, so a database
-  written before WP-278 (flag 0) restores OFF even onto a skeleton built with the new default.
-  A default put in the constructor would have been overwritten by recvSelf anyway, but a
-  default put in `recvSelf`'s fallback, or a "flag absent -> default" read, would have flipped
-  old databases silently. Gate: `tests/test_wp278_sanisand_dual_default.py` (an off database
-  onto a default skeleton; with `LADRUNO_PRE_WP278_DIST`, a database written by a genuine
-  pre-WP-278 engine).
+  carry the value they are handed, so a database written before WP-278 (0 or 1) restores it
+  unchanged even onto a skeleton built with the new default. A default put in `recvSelf`'s
+  fallback, or a "flag absent -> default" read, would have flipped old databases silently. A
+  restore that changes the mode the deck's `nDMaterial` line printed says so, once per tag and
+  mode (`LadrunoSANISAND tag N: restored with -dualTangent ...`). Gates:
+  `tests/test_wp278_sanisand_dual_default.py`, `tests/test_wp278_sanisand_dual_window_cpp.py`.
 - **Test rule:** a test ABOUT the old tangent names `-dualTangent off`; a test about the default
   runs the default. WP-278's per-test decisions are in PR #1216.
