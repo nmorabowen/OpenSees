@@ -909,6 +909,22 @@ LadrunoContactFE::mortarActive(double D[4][4], double M[4][4], double g[4], doub
     return LadrunoMortarKernel::facetNormal(npsM, Xm, orientDir, n);
 }
 
+// WP-270 -- the trial positions of this pair's facet nodes, gathered exactly as mortarActive does.
+void
+LadrunoContactFE::mortarTrialCoords(double Xs[4][3], double Xm[4][3]) const
+{
+    for (int i = 0; i < npsS; i++) {
+        const Vector &X = mortarSlave[i]->getCrds();
+        const Vector &u = mortarSlave[i]->getTrialDisp();
+        for (int d = 0; d < 3; d++) Xs[i][d] = X(d) + u(d);
+    }
+    for (int i = 0; i < npsM; i++) {
+        const Vector &X = mortarMaster[i]->getCrds();
+        const Vector &u = mortarMaster[i]->getTrialDisp();
+        for (int d = 0; d < 3; d++) Xm[i][d] = X(d) + u(d);
+    }
+}
+
 // ADR-155 (G-9) -- arm the gap shift (see the header). The reference cache is lazily filled by
 // the first mortarActive() call; hasGapShift stays false unless an option is actually set.
 void
@@ -2758,6 +2774,9 @@ LadrunoContactFE::addKtToTang(double fact)
 // of the augmented residual at the frozen active set. The λ_I offset only shifts the active
 // SET (∂λ/∂u = 0 within a sweep), so the penalty Gram block is unchanged. theDomain==0 ⇒ the
 // C2.1 fallback (λ≡0).
+// WP-270: with `-mortar -geomtan` (mortarGeomTan) the normal block is the CONSISTENT tangent
+// LadrunoMortarKernel::pairNormalTangent instead (the geometric ∂{D,M,g̃,n}/∂u terms by dual
+// numbers; non-symmetric). The initial-stiffness path keeps the Gram.
 void
 LadrunoContactFE::addMortarTang(double fact, bool initialStiff)
 {
@@ -2794,6 +2813,9 @@ LadrunoContactFE::addMortarTang(double fact, bool initialStiff)
         return;
     }
     double W[4] = {0.0, 0.0, 0.0, 0.0};               // act_I / a_I^facet
+    // WP-270: the residual's own pressure p_I and branch slope c_I = dp_I/dpr_I, recorded beside W
+    // (W_I = c_I/a_I) for the -geomtan tangent below; W's arithmetic is unchanged.
+    double pW[4] = {0.0, 0.0, 0.0, 0.0}, cW[4] = {0.0, 0.0, 0.0, 0.0};
     for (int I = 0; I < npsS; I++) {
         double aFacet = 0.0;
         for (int J = 0; J < npsS; J++) aFacet += D[I][J];
@@ -2806,16 +2828,40 @@ LadrunoContactFE::addMortarTang(double fact, bool initialStiff)
             double P, dP, ch, dch;
             mortarSmoothLaw(pr, P, dP, ch, dch);
             W[I] = dP / aFacet;
+            pW[I] = -P; cW[I] = dP;
             continue;
         }
-        if (pr < 0.0) W[I] = 1.0 / aFacet;            // active iff compression
+        if (pr < 0.0) { W[I] = 1.0 / aFacet; pW[I] = pr; cW[I] = 1.0; }   // active iff compression
         // ADR-155 (G-9): a gap-shifted (-adjust/-gapOffset) node sitting EXACTLY at p = 0 -- every
         // -adjust node at the start -- takes the CLOSED branch of the kink (the residual is 0 on
         // both branches), so the first Newton iterate sees the interface stiffness instead of a
         // floating body. Unshifted contacts never reach this (hasGapShift false => byte-identical).
-        else if (hasGapShift && pr == 0.0) W[I] = 1.0 / aFacet;
+        else if (hasGapShift && pr == 0.0) { W[I] = 1.0 / aFacet; cW[I] = 1.0; }
     }
-    for (int A = 0; A < nN; A++) {
+    // WP-270 -- the consistent normal tangent: K = −∂R/∂x of the residual's normal force at the
+    // frozen λ and the frozen branch (pW, cW above). The Gram loop below is the -geomtan fallback
+    // only in principle: mortarActive() succeeded, so integratePair and facetNormal on the same
+    // positions succeed again inside pairNormalTangent, and the FE's facets are linear (nps <= 4),
+    // so pairNormalTangent returns 0 here. Kept as a safety net, not a code path.
+    bool geomDone = false;
+    if (mortarGeomTan && !initialStiff) {
+        double Xs[4][3], Xm[4][3], Kc[24][24];
+        mortarTrialCoords(Xs, Xm);
+        // WP-273: the kernel seeds only the columns the system assembles (myID >= 0); a column
+        // of a constrained dof never reaches the SOE, and the assembled ones are bit-identical.
+        int eqn[24];
+        const int ndK = 3 * nN;
+        for (int j = 0; j < ndK; j++) eqn[j] = (j < myID.Size()) ? myID(j) : 0;
+        if (LadrunoMortarKernel::pairNormalTangent(npsS, Xs, npsM, Xm, orientDir, pW, cW, kn, Kc,
+                                                   2, 0, eqn) == 0) {
+            const int nd = 3 * nN;
+            for (int a = 0; a < nd; a++)
+                for (int b = 0; b < nd; b++)
+                    if (Kc[a][b] != 0.0) tang(a, b) += fact * Kc[a][b];
+            geomDone = true;
+        }
+    }
+    for (int A = 0; A < nN && !geomDone; A++) {
         for (int B = 0; B < nN; B++) {
             double Ks = 0.0;                           // K_scalar[A][B]
             for (int I = 0; I < npsS; I++) {

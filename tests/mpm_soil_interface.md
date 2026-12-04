@@ -137,8 +137,13 @@ clears (`:871`). So HS has no reachable W17 path at particles.
 
 - **D15 K7:** 232j's C3 list (`LadrunoMPMImplicit.cpp:406-425`) refuses when `antiLocking`, **or**
   when any particle material is SANISAND or HS without `-implex`. Under `-implex` both tangents are
-  frozen isotropic elastic, so symmetric (`LadrunoHS.cpp:669`; SANISAND
+  frozen isotropic elastic, so symmetric (`LadrunoHS::implexTangentIsSymmetric`; SANISAND
   `ladrunoImplexFreezeTangent`). The message names the material.
+  **Amended by WP-268:** HSsmall under `-implex` (small strain active, `G0_ref > Gur_ref`) is
+  refused too. Its IMPL-EX tangent is now the exact derivative of the extrapolated map,
+  C_e(G_sec) + (κ Δε_v m + 2 Δe) ⊗ dG_sec/dε. That is unsymmetric (8.5e-2 relative on the
+  WP-268 rig), because G_sec depends on the trial strain. `unsymmetricSoil()` reports it as
+  "small-strain -implex". Plain HS `-implex` stays admitted.
 - **D16 K8: no contract change.** New queries only. `mpm particleData sigZZ`: in plane strain,
   `getStressZZ()` of each particle material (ElasticIsotropic, DP and HS have it,
   `ElasticIsotropicPlaneStrain2D.cpp:138`, `DruckerPragerPlaneStrain.cpp:122`,

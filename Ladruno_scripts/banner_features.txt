@@ -82,6 +82,7 @@ LadrunoSANISAND — -implex, p_r/p_min, -maxSubsteps, psi/yieldDistance
 LadrunoLoadControl — -tangentPredictor for prescribed-disp paths
 LadrunoShellModifier — ETABS-style shell stiffness modifiers
 LadrunoNDFiber — shear-profile NDFiber section (Model C parabola) + LadrunoUniaxialFiber bars
+LadrunoMCFTStrip — Model C MCFT strip fibre (one transverse unknown, smeared ties) + LadrunoMCFTSteel bars
 ASDPlasticMaterial3D — fail-loud, parser, Voigt+apex (ADR-94)
 ASDPlasticMaterial3D — Closest_Point return map (opt-in, ADR-97)
 IMPL-EX commit-time refusal latch — no silent partial commits
@@ -107,3 +108,11 @@ mpm — soil particles: LadrunoSANISAND and LadrunoHS, one stage walk in both mo
 mpm — two-phase saturated u-p particles: route E (mode A) and route S (mode F) (WP-232l)
 mpm — mode F on ladrunoThreads, bit-identical to 1 thread; soil models thread the transfer loops (WP-253)
 testNDMaterial — nD material tester: views, mixed strain/stress control, explicit commit (WP-248)
+
+LadrunoDual — dual tangents & DDM: J2, C3D, UP, hinges (WP-262..267)
+LadrunoRCConcrete -dualTangent — exact crack-model tangent (WP-263)
+LadrunoHS -cornerSens dual; exact HSsmall reversal tangent (WP-268)
+-corotTangent consistent — exact corotational solid tangent (WP-269)
+contact -mortar -geomtan — consistent mortar normal tangent (WP-270)
+LadrunoUP DDM — perm, biotAlpha, poro, Kf, Ks sensitivities (WP-271)
+LadrunoSANISAND -dualTangent — exact ME tangent, 3|Ce| cap (WP-272)
