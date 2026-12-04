@@ -3,7 +3,8 @@
 The oracle (tests/mpm_contact_reference.py) is written from tests/mpm_contact_interface.md alone;
 its numbers are stored in tests/mpm_contact_cases.txt (the c0_* cases: (i) one grid update on a
 2x2 patch, gimp, linear and the normal's tie branch; (ii) two blocks closing on a 6x6 grid for 10
-steps, mu 0 and 0.3, gimp and linear). The engine runs the same decks through the documented
+steps, mu 0 and 0.3, gimp and linear; (iii) clarification A8: a fix face at the pair nodes (K3a),
+local damping (K3'), the zero-normal branch, explicit ids out of storage order (A5)). The engine runs the same decks through the documented
 commands (232c's harness translation, then `mpm contact`, `mpm debug contact record on`,
 `mpm analyze`) and is compared through `mpm debug contact`, its `nodes` and `grid` dumps
 (interface §7) and `mpm particleData`.
@@ -161,6 +162,12 @@ def test_oracle_dumps_obey_the_impulse_algebra(name):
     res = oracle(name)
     nd = 2
     mu = float([t for t in CASES[name] if t[0] == "contact"][0][3])
+    eng = res["engine"]
+    fixed = {}                     # node -> axes a `fix` face holds (K3a acts there)
+    for face, axes in eng.fixes:
+        nodes, _ = eng.grid.face_nodes(face)
+        for i in nodes:
+            fixed.setdefault(int(i), set()).update(axes)
     Jn = Jt = W = 0.0
     for r in res["nodes"]:
         flag, mA, mB = int(r[5]), r[6], r[7]
@@ -173,11 +180,17 @@ def test_oracle_dumps_obey_the_impulse_algebra(name):
         if flag < 2:
             assert np.array_equal(vA1, vA0) and np.array_equal(vB1, vB0)
             continue
-        assert np.allclose(vA1, vA0 + dp / mA, rtol=1e-14, atol=1e-15)
-        assert np.allclose(vB1, vB0 - dp / mB, rtol=1e-14, atol=1e-15)
+        fx = fixed.get(int(r[0]), set())
+        free = [a for a in range(nd) if a not in fx]
+        for a in fx:               # K3a: the conditions win over the correction
+            assert vA1[a] == 0.0 and vB1[a] == 0.0
+        assert np.allclose(vA1[free], (vA0 + dp / mA)[free], rtol=1e-14, atol=1e-15)
+        assert np.allclose(vB1[free], (vB0 - dp / mB)[free], rtol=1e-14, atol=1e-15)
         p0 = mA * vA0 + mB * vB0
-        assert np.allclose(mA * vA1 + mB * vB1, p0, rtol=0, atol=1e-13 * (mA + mB) * max(1.0, np.abs(vA0).max()))
-        assert abs(np.dot(vA1 - vB1, n)) <= 1e-13 * max(1.0, abs(vrn))
+        assert np.allclose((mA * vA1 + mB * vB1)[free], p0[free], rtol=0,
+                           atol=1e-13 * (mA + mB) * max(1.0, np.abs(vA0).max()))
+        if not fx:
+            assert abs(np.dot(vA1 - vB1, n)) <= 1e-13 * max(1.0, abs(vrn))
         assert red <= mu * vrn * (1 + 1e-15) and red <= t * (1 + 1e-15)
         assert (flag == 3) == (mu * vrn >= t)
         mr = (mA * mB) / (mA + mB)
@@ -186,6 +199,49 @@ def test_oracle_dumps_obey_the_impulse_algebra(name):
         W += r[-1]
     tl = res["contact_last"]
     assert tl[7] == Jn and tl[8] == Jt and tl[9] == W
+
+
+def test_oracle_fixture_iii_reaches_its_branches():
+    """A8: fixture (iii) reaches the zero-normal branch (flag 0, n = 0, no correction, vcm still
+    dumped: A6), K3a (a corrected node on the fix face whose impulse has a y part the roller
+    removes again), damping above zero (K3'), and storage order that is not id order (A5)."""
+    name = "c0_fixdamp_2d_gimp"
+    res = oracle(name)
+    eng = res["engine"]
+    nd = 2
+    assert eng.damping > 0.0
+    assert not np.all(np.diff(eng.id) > 0), "storage order should differ from id order here"
+    flags = [int(r[5]) for r in res["nodes"]]
+    assert 0 in flags and res["contact_last"][5] == flags.count(0) > 0
+    for r in res["nodes"]:
+        if int(r[5]) == 0:
+            GA, GB = r[8:8 + nd], r[8 + nd:8 + 2 * nd]
+            assert np.array_equal(GA, GB)                      # an exact tie, zero difference
+            assert not np.any(r[8 + 2 * nd:8 + 3 * nd])        # n = 0
+            mA, mB = r[6], r[7]
+            vA0, vB0 = r[8 + 3 * nd:8 + 4 * nd], r[8 + 4 * nd:8 + 5 * nd]
+            assert np.array_equal(r[8 + 5 * nd:8 + 6 * nd], (mA * vA0 + mB * vB0) / (mA + mB))
+    face, _ = eng.grid.face_nodes("ymin")
+    q = 8 + 6 * nd
+    k3a = [r for r in res["nodes"] if int(r[5]) >= 2 and int(r[0]) in set(face.tolist())
+           and r[q + 3 + 1] != 0.0]
+    assert k3a, "no corrected node on the fix face with a y impulse"
+    for r in k3a:
+        assert r[q + 3 + nd + 1] == 0.0 and r[q + 3 + 2 * nd + 1] == 0.0
+
+
+def test_oracle_storage_order_is_insertion_order():
+    """A5: listing the same explicit particles in another order changes the storage order and
+    therefore may change the last bits of the sums, never the physics: rel 1e-13."""
+    lines = [list(t) for t in CASES["c0_fixdamp_2d_gimp"]
+             if t[0] not in ("expect", "cnode", "cgrid", "field")]
+    parts = [t for t in lines if t[0] == "particle"]
+    other = [t for t in lines if t[0] != "particle"] + sorted(parts, key=lambda t: int(t[1]))
+    a = C.run_case(lines)
+    b = C.run_case(other)
+    assert list(a["engine"].id[-4:]) == [35, 34, 33, 32] and list(b["engine"].id[-4:]) == [32, 33, 34, 35]
+    for pid in a["fields"]:
+        assert np.allclose(a["fields"][pid], b["fields"][pid], rtol=1e-13, atol=1e-13), pid
 
 
 def test_oracle_contact_without_pair_nodes_is_the_232b_step():

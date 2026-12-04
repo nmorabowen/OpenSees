@@ -12,8 +12,8 @@ behaviour: a model with no contact row runs `mpm_reference.Engine.step` itself.
 
 Scope (the C0 ruling): gimp and linear, away from faces, no anti-locking, no image folds, no
 `gridvel`, no particle body force b_p; the condition operator is 232b's (walls, then fix).
-Particle storage order is the id order (232b's `finalize`); the cases list ids in seeding order,
-so it is also the engine's storage order (§5).
+Sums follow particle storage order (insertion order, clarification A5): `build_engine` undoes
+232b's id sort (`storage_order`). Products are evaluated left to right as written (A1).
 
     python3.12 tests/mpm_contact_reference.py            # fill pending values in the case file
     python3.12 tests/mpm_contact_reference.py --report   # print the C0 summaries
@@ -407,9 +407,27 @@ def expand_rings(lines):
     return out
 
 
+PARTICLE_ARRAYS = ("id", "body", "mat", "x", "lp", "V0", "m", "v", "V", "F", "R", "eps_hat",
+                   "sig0_hat", "sig_hat", "sig", "lam", "mu", "D", "X0")
+
+
+def storage_order(eng, lines):
+    """Clarification A5: the sums follow particle STORAGE order (insertion: the lattice bodies in
+    file order, ids 0.. in seeding order, then the explicit `particle` lines in file order), not
+    id order. 232b's `finalize` sorts by id; this puts the arrays back in insertion order."""
+    nlat = sum(R._lattice(eng.grid, t[1:])[0].shape[0] for t in lines if t[0] == "body")
+    order = np.array(list(range(nlat)) + [int(t[1]) for t in lines if t[0] == "particle"],
+                     dtype=np.int64)
+    perm = np.searchsorted(eng.id, order)
+    assert np.array_equal(eng.id[perm], order), "particle ids are not unique"
+    for k in PARTICLE_ARRAYS:
+        setattr(eng, k, getattr(eng, k)[perm])
+    return eng
+
+
 def build_engine(lines):
     lines = expand_rings(lines)
-    eng = ContactEngine.from_engine(R.build_engine(lines))
+    eng = ContactEngine.from_engine(storage_order(R.build_engine(lines), lines))
     for t in R._all(lines, "contact"):
         eng.contact(int(t[0]), int(t[1]), float(t[2]))
     return eng
