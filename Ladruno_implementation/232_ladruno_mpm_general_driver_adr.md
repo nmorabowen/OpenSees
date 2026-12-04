@@ -1047,28 +1047,35 @@ which the driver refuses); its test arrives with the first admitted length consu
 >   body named in a row gets its own nodal field. Every other body shares the common field, as
 >   today. With no row the existing single-field path runs unchanged, serial and threaded.
 > - **The algorithm** is the multi-velocity grid of Bardenhagen, Brackbill & Sulsky (2000) and
->   Huang et al. (2011):
+>   Huang et al. (2011), as revised by the Round-1 rulings (`wp-briefs.md` "232m"):
 >   - Each field runs its own P2G, image folds, grid update and conditions.
 >   - At a node shared by two contacting fields: the centre-of-mass velocity, the approach test
 >     (v_b − v_cm)·n_b > 0, then the normal relative velocity is removed and the tangential part is
 >     reduced in the impulse form that `mpm wall` already uses: red = min(μ|Δv_n|, |Δv_t|).
 >   - The correction is an equal and opposite momentum exchange, applied after the conditions on
 >     the grid update and again (no-penetration only) on the second projection.
->   - The normal is the normalized difference of the two bodies' mass gradients, so it is symmetric
->     under a swap of labels.
+>   - The normal is the larger of the two bodies' mass gradients, G = Σ m_p ∇S_ip, signed, with
+>     their difference only on an exact tie (K4′). It is symmetric under a swap of labels. The
+>     difference normal first proposed tilted 18° at a sliding block's corners and cut the incline
+>     slide by 43 % in the prototype, so it was replaced before any engine number.
+>   - The node's conditions are re-applied after the correction (K3a), and local damping acts on
+>     the net, post-contact force (K3′).
 > - **Known limits in v1, stated now.**
 >   - Contact uses the velocity criterion only, with no gap check, so it switches on about one
 >     cell early. The early-contact distance is reported, and a displacement criterion is a
 >     follow-up.
 >   - A node where three or more contacting fields carry mass is refused loudly, and the step fails.
+>     So is a node where a contact field meets a field it has no `mpm contact` row with (K6a), since
+>     those bodies would otherwise pass through each other silently.
 > - **Threads.** Per-field arrays are field-major. The WP-253 gather is filtered by field and keeps
 >   ascending particle order, so 1/2/4/8 threads stay bit-identical to 1 thread by construction.
 > - **References** are closed forms (the incline slide 0.97678 m, Hertz), the numpy oracle written
 >   from `tests/mpm_contact_interface.md` alone, and the fork's FE contact on the same geometry,
 >   never MPM. The oracle match (C0) and off-path bit-identity (C1) are the first contact numbers.
 > - **No contract change.** Body ids already exist in Contracts 1 and 2. Contact impulses and
->   dissipated work are read through `mpm debug contact`. `MPM_PACK_VERSION` goes up by one for
->   the contact rows, and an older pack loads with none.
+>   dissipated work are read through `mpm debug contact`. There is no restart with contact in v1:
+>   mode F refuses `database` save (§5.2) and mode A refuses contact, so the restart pack is
+>   unchanged. Mode-F restart with contact is a follow-up.
 
 ## 9. The first slice and the phase order
 

@@ -2208,6 +2208,60 @@ the oracle, or the fork's own FE contact on the same geometry, never MPM.
 4. C2–C10.
 5. The warrant run on one build, then C11.
 
+**Round-1 rulings (orchestrator, 2026-12-04).** These were ruled before the freeze and before any contact number from the engine, and they supersede the decisions and gates above where they differ. Each was verified in the source or re-run by the orchestrator before it was ruled.
+
+*From 232m-C (`tests/mpm_contact_interface.md` @ `5cde5fcdd`, its §12):*
+- **Q1 (accepted): `bspline3` is admitted.** The ADR's phase-3 amendment admits it (ADR `:695`), so K1's shape list reads `linear`, `gimp`, `bspline2`, `bspline3`. C7's thread cases add a `bspline3` run of C2.
+- **Q2 (accepted, as K6a): a silent pass-through is refused.**
+  - **The rule:** a node is refused loudly where a contact field carries mass above the cutoff together with any field it has no `mpm contact` row with. That other field can be the common field 0, or another contact field with no row between them.
+  - **On refusal:** the message names the node, the bodies and the step, and the step fails as under K6.
+  - **C8 adds** both cases.
+- **Q3 (accepted, as K3a): the conditions win.** After the contact correction, each field's conditions (`fix`, `wall`, `gridvel`) are applied again. This happens on the grid update and on the second projection. C2's fixtures have no conditions near the contact, so its momentum gate stays exact. C6 measures momentum on a free block, with no conditioned base.
+- **Q4 (accepted): the K9 dissipated work** is W = ½ m_r (v_rn² + red(2|v_rt| − red)), with m_r the pair's reduced mass. This replaces ½Δm|Δv|². The figure stays reported (R row), not gated.
+- **Q5 (accepted, with a change): there is no restart with contact in v1.**
+  - **Why:** mode F refuses `database` save (`LadrunoMPMPattern.cpp:383-390`, ADR §5.2), and mode A refuses contact (K1). So contact rows can never be in a restart pack.
+  - **K10:** there is no pack change and `MPM_PACK_VERSION` is unchanged.
+  - **C9 is replaced by C9′:** the existing mode-A restart tests pass unchanged (part of C1), and an `mpm contact` row in a mode-A model is refused at its first `mpm analyze`.
+  - **Follow-up:** mode-F restart with contact is a follow-up issue.
+- **Q6 (accepted, a fixed convention): the mass gradient.** G_i = Σ_p m_p ∇S_ip(x_p), at t_n. At the body's boundary nodes it points out of the body, from the particles toward the node. The normal of K4′ (below) is built from these G. The approach test (v_A − v_cm)·n_A > 0 is unchanged and strict.
+
+*From 232m-V (its scratch numpy prototype was written from the brief only; the orchestrator re-ran C4 at μ 0.3 and reproduced both numbers):*
+- **K4′ (accepted, replaces K4): the larger-gradient normal.**
+  - n_A = G_A/|G_A| if |G_A| > |G_B|, or −G_B/|G_B| if |G_B| > |G_A|; n_B = −n_A.
+  - On an exact tie, n_A = (G_A − G_B)/|G_A − G_B|. A label swap therefore changes nothing, and C2's swap gate still holds.
+  - If the chosen vector is zero, the node takes no correction and is counted.
+  - **Why:** with the difference normal, the normal at the block's end nodes on the C4 incline tilts by 18°. The approach test then strips the sliding velocity at the leading corner. The slide was 0.55605 m against 0.97678 (−43 %); with K4′ it is 0.97635 (−0.04 %). The orchestrator re-ran both.
+- **K3′ (accepted): damping acts on the net force.** Local non-viscous damping is applied to each field's net force *after* the contact correction, f_net = m(v1_c − v_n)/dt. It is never applied per field before contact, which left a pressure ring and a drifting load in 232m-V's Hertz runs. With damping 0 (C2, C3, C4, C6) this changes nothing.
+- **C4 (accepted, set-up fixed).** The `incline_slide_2d` deck as it stands (h 0.1, 50×10 cells, block [0.5,1.5]×[0.4,0.8], dt 2e-4, 5000 steps, series linear 0.2, gravity (5, −8.660)), plus:
+  - an elastic slab, body 2, at [0,5]×[0,0.4];
+  - both bodies E 1e7, ν 0.3, ρ 1000, ppc 2, `gimp`, damping 0;
+  - `fix ymin xy`, `fix xmin x`, `fix xmax x`.
+  The gate measures `com_disp_x 1`, with the band unchanged. The closed form holds for the deformable block by the centre-of-mass theorem (tan 30° > μ at every load level). The slab-top drift is reported, not subtracted.
+- **C5 (redesigned before any engine number; the band is unchanged).** As first written, C5 could not be met: the bonded single-field control, with no contact at all, misses Hertz at a/R = 0.25. A lattice-seeded disc steps by h/2, which at R/16 equals the Hertz gap at the contact edge, and top-row particle σ_yy cannot carry the pressure. The new C5:
+  - **Geometry and seeding:** the cylinder is seeded conformally (explicit particle rings). The target is a/R = 0.2. The resolutions are h = a/8 and a/16 (R/40, R/80), on a half model (`fix xmin x`) with a 2R × 2R half-space and ≤ 1.5e5 particles.
+  - **Loading:** P is the cylinder's weight under gravity, on a geostatic half-space with local damping (K3′).
+  - **Pressure:** read from the per-node normal impulses in `mpm debug contact`, Δp_n/(dt·h). A semi-ellipse fit gives a and p0, which are compared with Johnson §4.3 (eqs 4.43, 4.45) at the measured P.
+  - **Gates:** a and p0 within 0.10 at h = a/16, and the error falls from a/8 to a/16. Equilibrium: ΣΔp_n/dt within 0.02 of P.
+  - **Reported:** the bonded single-field control (with identical materials, frictionless and bonded contact coincide, Dundurs β = 0).
+  - **Where it runs:** C5 runs on esmeralda.
+- **R row:** 232m-V builds the FE reference for C5 from documented commands only (quad plane strain, `contactSurface` / `contact … -outward`, adapting `tests/test_adr85_contact2d_t4_hertz.py`) after C0.
+- **C0:** it covers `gimp` and `linear` away from faces, as the 232b oracle does. `bspline2`/`bspline3`, anti-locking and image folds are covered by C1/C2/C7 against the engine's own serial path, not by the oracle.
+
+**Freeze condition.** 232m-C revises `tests/mpm_contact_interface.md` to carry every ruling above. The revision must also fix each item 232m-V needs for rel 1e-12:
+- G at t_n;
+- the normal and its zero test, and the v_cm expression;
+- the strict approach test;
+- the pair ordering (A is the lower field index, Δp_B = −Δp_A, v_B −= Δp/m_B);
+- the friction rule at |v_t| = 0;
+- the order: damping, then conditions, contact and the re-applied conditions;
+- the corrected v1 feeding both the acceleration and the second projection;
+- the second projection reusing n with a fresh v_cm;
+- m_ref global;
+- the K9 formulas;
+- a node-dump format for C0.
+
+The orchestrator checks the revision against this list, and the spec is then frozen.
+
 ## WP-244 — the footing box keeps the soil (fix #1112; not a §9 phase)
 
 Draft #1136, branch `wp/244-mpm-footing-track`. Pre-registered 2026-11-20, before any footing
