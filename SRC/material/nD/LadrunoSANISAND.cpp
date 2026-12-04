@@ -5415,7 +5415,13 @@ LadrunoSANISAND::revertToLastCommit(void)
     // invisible), and the dual's second step then failed where off ran. Only when
     // the reverted trial was REAL (measured before anything is restored), so a revert
     // with no trial since the last commit changes nothing. Modes 0 and 1 untouched.
-    if (mLadrunoDualTangent == 2 && mElastFlag != 0 && !mLadrunoDualArmed) {
+    // ONLY on a revert an analysis makes because a step FAILED (the flag set around
+    // the failure branches of StaticAnalysis, DirectIntegrationAnalysis, VariableTime-
+    // StepDirectIntegrationAnalysis and `mpm analyze`): drivers that revert by design
+    // (LadrunoStaggeredDriver's fixed-stress iterations, MPM implicit/two-phase,
+    // contact, ...) must not re-open it on every step (review of #1216, MAJOR-A).
+    if (ladrunoFailedStepRevert() &&
+        mLadrunoDualTangent == 2 && mElastFlag != 0 && !mLadrunoDualArmed) {
         Vector d(mEpsilon);
         d.addVector(1.0, mEpsilon_n, -1.0);
         if (this->GetNorm_Cov(d) > kLadrunoDualRealStep) {

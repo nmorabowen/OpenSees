@@ -506,7 +506,7 @@ class LadrunoSANISAND : public ManzariDafalias
     //   [4] updates off both paths (the elastic stage) -> mCep_Consistent (= Ce)
     //   [5] WP-278: plastic-stage updates of mode 2 inside its safe first step
     //       (no dual pass; mCep_Consistent handed out, as `off`)
-    //   [6] WP-278: re-arms by a failed (reverted) step in mode 2
+    //   [6] WP-278: re-arms after a failed analysis step (mode 2; see ladrunoFailedStepRevert)
     double mLadrunoDualStats[7];
 
     // Ladruno (ADR-86b): the status the wrappers' setTrialStrain returns.

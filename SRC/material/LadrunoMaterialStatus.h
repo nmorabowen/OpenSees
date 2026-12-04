@@ -164,4 +164,30 @@ inline int ladrunoPendingCommitRefusals(void) { return ladrunoCommitRefusalCount
 // Called by Domain::commit() once it has acted on them.
 inline void ladrunoClearCommitRefusals(void) { ladrunoCommitRefusalCounter().store(0); }
 
+// Ladruno WP-278: "this revertToLastCommit is an analysis undoing a FAILED step".
+// Domain::revertToLastCommit() cannot say why it is called: a driver that reverts by
+// design (LadrunoStaggeredDriver's fixed-stress iterations, the MPM implicit and
+// two-phase loops, contact, ...) calls the same function every step. A material that
+// must react to a failed step only (LadrunoSANISAND's default re-opens its safe first
+// step) reads ladrunoFailedStepRevert(). Set ONLY by a LadrunoFailedStepRevertScope
+// around the revert on the failure branches of StaticAnalysis::analyze,
+// DirectIntegrationAnalysis::analyzeStep, VariableTimeStepDirectIntegrationAnalysis::
+// analyze and `mpm analyze` (LadrunoMPMPattern). Atomic, not thread_local: the element
+// loop of a revert may run on worker threads.
+inline std::atomic<int> &ladrunoFailedStepRevertDepth(void)
+{
+    static std::atomic<int> nDepth(0);
+    return nDepth;
+}
+
+inline bool ladrunoFailedStepRevert(void) { return ladrunoFailedStepRevertDepth().load() > 0; }
+
+struct LadrunoFailedStepRevertScope {
+    LadrunoFailedStepRevertScope() { ++ladrunoFailedStepRevertDepth(); }
+    ~LadrunoFailedStepRevertScope() { --ladrunoFailedStepRevertDepth(); }
+  private:
+    LadrunoFailedStepRevertScope(const LadrunoFailedStepRevertScope &);
+    LadrunoFailedStepRevertScope &operator=(const LadrunoFailedStepRevertScope &);
+};
+
 #endif
