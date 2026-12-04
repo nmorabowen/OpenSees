@@ -951,7 +951,7 @@ def export_program(directory, program):
 
 
 def result_document(program, solver_status, x=None, solver=None, wall_time_s=None, interior=None, apex_zero=None,
-                    apex_zero_dual=None):
+                    apex_zero_dual=None, polish=True):
     """The result document and arrays of a solved program (interface 15.3). Values are estimates.
 
     A ray-form Upper field whose reference work ``W1`` is not positive gives no number: it is recorded as
@@ -961,6 +961,10 @@ def result_document(program, solver_status, x=None, solver=None, wall_time_s=Non
     the result array ``apex_zero`` before hashing, so ``result_sha256`` covers it; ``None`` or an empty face
     writes no array (an empty array is refused). ``apex_zero_dual`` is the optional ``(n_Z, 6)`` dual of item 11.
     A face is refused on a Lower (``apex_zero_lower``) and dropped from a result without a field (item 1).
+
+    With ``polish`` (the default) an Upper field and its interior field are first put on the projection rows
+    of 17.4 step 2 augmented by the face (:func:`polish_upper_field`, at most ``POLISH_MAX_MOVE``); the
+    stored ``value`` is the polished field's, ``objective`` stays ``c^T x`` of the solver's ``x``.
     """
     problem, query = program.problem, program.query
     stem = record_stem(problem, query["id"], program.formulation)
@@ -980,8 +984,14 @@ def result_document(program, solver_status, x=None, solver=None, wall_time_s=Non
             # Amendment 1, item 2: the value of the stored field (17.4 step 6), not c^T x. An interior-point
             # solution keeps r slightly above |z|, which would put the objective a few 1e-6 above the
             # field's own value and fail TOL_VALUE_MATCH for no defect.
-            velocity = arrays["element_velocity"] if program.layout["broken"] else arrays["velocity"]
+            name = "element_velocity" if program.layout["broken"] else "velocity"
+            velocity = arrays[name]
             geo = program.layout["geometry"]
+            if polish:
+                velocity, footing, _, applied = polish_upper_field(program, velocity, arrays["footing_velocity"], face)
+                if applied:
+                    arrays[name] = velocity = np.ascontiguousarray(velocity, dtype="<f8")
+                    arrays["footing_velocity"] = np.ascontiguousarray(footing, dtype="<f8")
             value, _, _, w1 = upper_field_value(problem, geo.arrays, query["id"], velocity, arrays["footing_velocity"],
                                                 geo, apex_zero=face)
             if query["form"] != "support" and not w1 > 0.0:
@@ -1003,8 +1013,11 @@ def result_document(program, solver_status, x=None, solver=None, wall_time_s=Non
                 doc["interior_value"] = float(interior[1])
             else:
                 name = "interior_element_velocity" if program.layout["broken"] else "interior_velocity"
-                arrays[name] = np.asarray(interior[0], dtype="<f8")
-                arrays["interior_footing_velocity"] = np.asarray(interior[1], dtype="<f8")
+                v_int, f_int = interior[0], interior[1]
+                if polish:
+                    v_int, f_int, _, _ = polish_upper_field(program, v_int, f_int, face)
+                arrays[name] = np.ascontiguousarray(v_int, dtype="<f8")
+                arrays["interior_footing_velocity"] = np.ascontiguousarray(f_int, dtype="<f8")
         if face is not None:
             arrays["apex_zero"] = face
             if apex_zero_dual is not None:
@@ -1350,6 +1363,40 @@ CLEARANCE_RETRIES = ({}, {"dynamic_regularization_enable": False},
                      {"reduced_tol_gap_rel": 1e-3, "reduced_tol_gap_abs": 1e-3, "reduced_tol_feas": 1e-6})
 
 
+# The clearance program is as large as the main program (same rows plus one slack per condition), so its
+# factorisation cost is the main solve's. Clarabel's default ``direct_solve_method`` is the single-threaded
+# QDLDL; on the track-E meshes that made the apex-face step ten times the (multithreaded faer) main solve
+# (upper3d_fixed_phi30 v0 iter4, 3,495 tets: main 352 s, apex face 4,023 s). Producer setting: the clearance
+# program only builds Z and the interior field, which the checker judges. Falls back to the default when the
+# installed Clarabel has no faer.
+CLEARANCE_SOLVE_METHOD = "faer"
+
+
+_CLEARANCE_METHOD_OK = {}
+
+
+def clearance_solver_settings():
+    """Clarabel overrides of every clearance solve: ``direct_solve_method`` when the build offers it.
+
+    Clarabel checks the method only when a solver is built, so a one-variable program probes it once.
+    """
+    import clarabel
+    method = CLEARANCE_SOLVE_METHOD
+    if method is None:
+        return {}
+    if method not in _CLEARANCE_METHOD_OK:
+        settings = clarabel.DefaultSettings()
+        settings.verbose = False
+        settings.direct_solve_method = method
+        try:
+            clarabel.DefaultSolver(sp.csc_matrix((1, 1)), np.ones(1), sp.csc_matrix(np.array([[1.0], [-1.0]])),
+                                   np.array([1.0, 0.0]), [clarabel.NonnegativeConeT(2)], settings).solve()
+            _CLEARANCE_METHOD_OK[method] = True
+        except Exception:  # a Clarabel build without that method
+            _CLEARANCE_METHOD_OK[method] = False
+    return {"direct_solve_method": method} if _CLEARANCE_METHOD_OK[method] else {}
+
+
 class _ClearanceProgram:
     """The capped clearance program shared by :func:`find_apex_zero` and :func:`upper_interior_field`.
 
@@ -1428,6 +1475,7 @@ class _ClearanceProgram:
         # both): Clarabel at its defaults first, then the settings that cleared the solver study's
         # numerical errors, each only after a numerical_error.
         for overrides in CLEARANCE_RETRIES:
+            overrides = {**clearance_solver_settings(), **overrides}
             status, x, _, _ = _clarabel_solve(self.matrix, b, c, cones, time_limit, overrides)
             if status != "numerical_error":
                 break
@@ -1579,9 +1627,13 @@ def find_apex_zero(program, time_limit=CLARABEL_TIME_LIMIT_S):
                 max_argument_in_z=extreme(np.max, relative[apex]),
                 min_argument_raised=extreme(np.min, relative[~stuck]),
                 min_argument_stuck_off_apex=extreme(np.min, relative[off]))
-    if not apex.any():
+    face = apex_zero_array(key[apex]) if apex.any() else None
+    # The final clearance field raises every condition outside Z: it is the interior field of that face
+    # once it is put on the Z rows exactly (upper_interior_field reuses it, interior_from_apex_clearance).
+    program._apex_clearance = {"face": face, "x": x[: clear.n_var].copy(), "raised": key[~stuck]}
+    if face is None:
         return None, info
-    return apex_zero_array(key[apex]), info
+    return face, info
 
 
 def row_forced_conditions(program, key, probes=Z_ROW_PROBES, seed=Z_ROW_PROBE_SEED):
@@ -1614,6 +1666,81 @@ def row_forced_conditions(program, key, probes=Z_ROW_PROBES, seed=Z_ROW_PROBE_SE
             relative[jump_rows] = jump.reshape(-1)[flat[jump_rows]] / jmp
         forced &= relative <= Z_ROW_FORCED_REL
     return forced
+
+
+# Reuse of the apex-face clearance field as the interior field (A2b). find_apex_zero has already maximised
+# one capped clearance per condition over the step-2 rows: at its optimum every condition outside Z sits at
+# its cap (Z_CAP_FRACTION of its natural bound), the Z conditions at the apex to the solver's tolerance. Put
+# on the augmented rows (face_projection with Z), that field is an interior field of the face, and the
+# second clearance solve of upper_interior_field (as costly as the first) is skipped. The reuse is accepted
+# only when, after the projection, every raised condition clears by INTERIOR_REUSE_MIN of its kind's scale
+# (a hundred times the checker's TOL_INTERIOR_MIN) and no condition outside Z exceeds TOL_CONE_MARGIN of
+# its scale; otherwise the full construction runs. Producer settings; the checker judges the field.
+INTERIOR_REUSE_MIN = 1e-4
+INTERIOR_REUSE_MAX_MOVE = 1e-3
+
+
+def interior_from_apex_clearance(program, apex_zero=None):
+    """The interior field of :func:`upper_interior_field` from the clearance solve of :func:`find_apex_zero`.
+
+    Returns ``(velocity, footing_velocity, info)`` or ``None`` when no matching clearance solve is cached on
+    ``program`` (same face ``Z``) or the projected field does not clear every raised condition by
+    :data:`INTERIOR_REUSE_MIN` of its kind's scale.
+    """
+    cache = getattr(program, "_apex_clearance", None)
+    face = apex_zero_array(apex_zero) if apex_zero is not None and len(apex_zero) else None
+    if cache is None or (cache["face"] is None) != (face is None) or (
+            face is not None and not np.array_equal(cache["face"], face)):
+        return None
+    geo = program.layout["geometry"]
+    fields = extract_fields(program, cache["x"])
+    velocity = fields["element_velocity"] if program.layout["broken"] else fields["velocity"]
+    velocity, footing, move = face_projection(program, velocity, fields["footing_velocity"], face)
+    if not move <= INTERIOR_REUSE_MAX_MOVE:
+        return None
+    cv, cj, vol, jmp = upper_conditions(geo, velocity)
+    flow_z, jump_z = apex_zero_masks(geo, face)
+    rel_v, rel_j = np.full(cv.shape, -np.inf), np.full(cj.shape, -np.inf)
+    for c, z, scale, rel in ((cv, flow_z, vol, rel_v), (cj, jump_z, jmp, rel_j)):
+        live = np.isfinite(c) & ~z
+        if scale > 0.0:
+            rel[live] = c[live] / scale
+        else:                                             # a kind whose conditions all vanish clears nothing
+            rel[live] = np.where(c[live] <= 0.0, 0.0, np.inf)
+    worst = float(max(rel_v.max(initial=-np.inf), rel_j.max(initial=-np.inf)))
+    raised = cache["raised"]
+    if face is not None:                                  # a raised condition is never in Z; keep it explicit
+        in_face = {tuple(row) for row in face.tolist()}
+        raised = np.array([row for row in raised.tolist() if tuple(row) not in in_face], dtype=np.int64).reshape(-1, 2)
+    clear_rel = np.concatenate([rel_v.reshape(-1)[raised[raised[:, 0] == 0, 1]],
+                                rel_j.reshape(-1)[raised[raised[:, 0] == 1, 1]]])
+    worst_raised = float(clear_rel.max(initial=-np.inf))
+    info = {"source": "apex_clearance", "projection_move": move, "worst_condition": worst,
+            "worst_raised_clearance": worst_raised, "n_raised": int(len(raised)), "n_unraised": 0,
+            "n_apex_zero": 0 if face is None else int(len(face))}
+    if worst > contract.TOLERANCES["TOL_CONE_MARGIN"] or worst_raised > -INTERIOR_REUSE_MIN:
+        return None
+    return velocity, footing, info
+
+
+# The stored Upper field is put on the projection rows of 17.4 step 2, augmented by a declared face Z
+# (19.2.1 item 4), before it is written (A2b). An interior-point solution meets its equality rows only to
+# the solver's tolerance and the Z conditions sit near, not at, the apex: on upper3d_fixed_phi20 v1 iter4 and
+# iter5 (3,421 and 7,946 tets) the checker's projection then moved the field by 1.1e-6 and 2.5e-6 of v_ref,
+# above TOL_PROJECTION_MOVE, and the result stayed an estimate. The polished field is the candidate the
+# result states: its value (17.4 step 6) is recomputed from it, and the checker tests its conditions as for
+# any field. A polish that would move the field by more than POLISH_MAX_MOVE of its largest entry is not
+# applied (the solver's field is kept and the checker judges it as before): it would no longer be the
+# solver's candidate. Producer setting.
+POLISH_MAX_MOVE = 1e-4
+
+
+def polish_upper_field(program, velocity, footing_velocity, apex_zero=None, max_move=POLISH_MAX_MOVE):
+    """Project an Upper field onto :func:`face_rows` (with ``Z``). Returns ``(velocity, footing, move, applied)``."""
+    new_v, new_f, move = face_projection(program, velocity, footing_velocity, apex_zero)
+    if not move <= max_move:
+        return np.asarray(velocity, float), np.asarray(footing_velocity, float), move, False
+    return new_v, new_f, move, True
 
 
 # Relative-interior construction of 17.4 step 4. Each slack is capped at a small fraction of its natural
@@ -1651,6 +1778,10 @@ def upper_interior_field(program, time_limit=CLARABEL_TIME_LIMIT_S, weights=None
         fail("no_interior_field", "upper_interior_field needs an Upper program")
     if not np.any(geo.alpha > 0.0):
         fail("no_interior_field", "every alpha = 0: no inequality condition exists, so no repair is needed")
+    if weights is None:
+        reused = interior_from_apex_clearance(program, apex_zero)
+        if reused is not None:
+            return reused
     clear = _ClearanceProgram(program, apex_zero)
     n_s, s_max = clear.n_s, clear.s_max
     weight = np.ones(n_s) if weights is None else np.asarray(weights, dtype=float)
@@ -1676,7 +1807,8 @@ def upper_interior_field(program, time_limit=CLARABEL_TIME_LIMIT_S, weights=None
         fail("no_interior_field", f"interior program not solved ({status})")
     velocity, footing = clear.field(best)
     s = best[clear.n_var:]
-    info = {"rounds": rounds, "n_conditions": n_s, "n_unraised": int(np.sum(s < 1e-6 * s_max)), "v_box": clear.v_box,
+    info = {"source": "interior_solve", "rounds": rounds, "n_conditions": n_s,
+            "n_unraised": int(np.sum(s < 1e-6 * s_max)), "v_box": clear.v_box,
             "n_apex_zero": 0 if apex_zero is None else int(len(apex_zero))}
     return velocity, footing, info
 
