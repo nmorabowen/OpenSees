@@ -13,6 +13,17 @@ The engine half skips cleanly while the build has no `mpm contact`. The oracle h
 the case file is the oracle's, momentum to round-off, label-swap symmetry, the dumps' own algebra,
 a contact step with no pair node is 232b's step, the C5 helpers) is numpy only and always runs.
 No contact number runs before C0 passes (232m brief).
+
+Comparison rule (orchestrator ruling on the first engine run): integer columns exactly; every
+other column to rel 1e-12 of a scale that is the max |.| over its whole field GROUP (all records,
+all components of that group: x, v, F, V, sigma, sigma_hat, eps_hat for particles; the masses, the
+gradients, the normal, the velocities, the impulse, the work for the pair-node dump; the mass, the
+gradient, the momentum, the velocities, the acceleration for the field-node dump), never per
+column. F's scale is 1, so an off-diagonal of F that is round-off zero in both codes passes. This
+fixes the scale; it does not widen rel 1e-12.
+
+Command order: the explicit `mpm particle` commands go after the body initial conditions (see
+`_ordered`), so that each keeps its own v and s, as the case grammar and the oracle have it.
 """
 from __future__ import annotations
 
@@ -56,9 +67,22 @@ def _expected_body(name, obs, body):
     raise KeyError((name, obs, body))
 
 
+def _groups(what, nd):
+    """The field groups of a record (module docstring, comparison rule): lists of column indices."""
+    r = lambda a, n: list(range(a, a + n))  # noqa: E731
+    if what == "nodes":     # id fA fB bA bB flag | mA mB | GA GB | n | vA vB vcm vrn t red | dp | vA1 vB1 | dW
+        vel = r(8 + 3 * nd, 3 * nd) + r(8 + 6 * nd, 3) + r(11 + 7 * nd, 2 * nd)
+        return [[6, 7], r(8, 2 * nd), r(8 + 2 * nd, nd), vel, r(11 + 6 * nd, nd), [11 + 9 * nd]]
+    if what == "grid":      # f id | m | G | p | v1 | acc | vs
+        return [[2], r(3, nd), r(3 + nd, nd), r(3 + 2 * nd, nd) + r(3 + 4 * nd, nd), r(3 + 3 * nd, nd)]
+    nv, nn = (6, 9) if nd == 3 else (3, 4)   # fields: x | v | F | V | sig | sigHat | epsHat
+    o = 2 * nd + nn + 1
+    return [r(0, nd), r(nd, nd), r(2 * nd, nn), [2 * nd + nn]] + [r(o + k * nv, nv) for k in range(3)]
+
+
 def _cmp_records(got, exp, int_cols, what):
-    """Record-by-record, column-by-column: integer columns exactly, the others to rel 1e-12 with a
-    floor of the column's largest magnitude (a component that is round-off zero in one code)."""
+    """Record-by-record, column-by-column: integer columns exactly, the others to rel 1e-12 of
+    their field group's largest magnitude (module docstring, comparison rule)."""
     bad = []
     if len(got) != len(exp):
         return [f"{what}: {len(got)} records, {len(exp)} expected"]
@@ -69,6 +93,13 @@ def _cmp_records(got, exp, int_cols, what):
     if Gt.shape != E.shape:
         return [f"{what}: shape {Gt.shape}, expected {E.shape}"]
     scale = np.max(np.abs(E), axis=0)
+    nd = {"nodes": (E.shape[1] - 12) // 9, "grid": (E.shape[1] - 3) // 5}.get(what)
+    if nd is None:
+        nd = 3 if E.shape[1] == 2 * 3 + 9 + 1 + 3 * 6 else 2
+    cols = [c for g in _groups(what, nd) for c in g]
+    assert sorted(cols + list(int_cols)) == list(range(E.shape[1])), (what, E.shape)
+    for g in _groups(what, nd):
+        scale[g] = np.max(scale[g])
     for r in range(E.shape[0]):
         for c in range(E.shape[1]):
             g, x = Gt[r, c], E[r, c]
@@ -327,12 +358,27 @@ def _flat(v):
 _ENGINE: dict = {}
 
 
+def _ordered(cmds):
+    """The explicit `mpm particle` commands after the body initial conditions. A case's explicit
+    particle carries its own v and s (mpm_cases.txt grammar; interface section 5 gives the body's
+    velocity and stress to the lattice particles), but `mpm velocity|stress <body>` sets every
+    particle the body has when it is issued, and the harness emits the particles first: fixture
+    (iii)'s coincident particles would start at +-(1, 0.2) and stop coinciding after step 1."""
+    def is_(x, keys):
+        return x[0] == "mpm" and x[1][0] in keys
+    parts = [x for x in cmds if is_(x, ("particle",))]
+    rest = [x for x in cmds if not is_(x, ("particle",))]
+    at = [i for i, x in enumerate(rest) if is_(x, ("grid", "body", "shift", "velocity", "stress"))]
+    k = at[-1] + 1 if at else len(rest)
+    return rest[:k] + parts + rest[k:]
+
+
 def engine(name):
     if name in _ENGINE:
         return _ENGINE[name]
     ops = _ops()
     H, c = _harness_case(name)
-    for cmd, args in H.setup_commands(c):
+    for cmd, args in _ordered(H.setup_commands(c)):
         getattr(ops, cmd)(*H._py_args(args))
     rows = [t for t in CASES[name] if t[0] == "contact"]
     try:
