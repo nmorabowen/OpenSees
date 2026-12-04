@@ -20,7 +20,7 @@ status: "open"
   `setParameter ... dualTangent` takes 0, 1 or 2 (2 puts a point back on the default; under
   DDM sensitivities 2 is refused like 0, because its safe step commits on the robust tangent).
   `dualTangentStats` gains [8] (updates inside the safe step), [9] (armed now) and [10]
-  (re-arms by a failed step).
+  (re-arms after a failed analysis step).
 - **The safe step, exactly.** ARMED by an accepted commit on stage 0 (never by a trial).
   CLOSED by the first accepted commit on the plastic stage whose strain increment
   `||eps - eps_n||` exceeds 1e-10 (reversalTol's default, as a fixed constant because
@@ -31,10 +31,21 @@ status: "open"
   2 a failed step RE-OPENS it at every point whose reverted trial was real (`||eps - eps_n|| >
   1e-10`, measured in `revertToLastCommit` before anything is restored; a revert with no trial
   since the commit changes nothing): after a cut the dual's next step failed on the review's
-  footing where `off` ran (quirk WP-278-a-reverted-step-is-not-invisible). Going back to stage 0
-  and committing re-arms it; `revertToStart` clears it except under
+  footing where `off` ran (quirk WP-278-a-reverted-step-is-not-invisible). That re-arm happens
+  ONLY on a revert an analysis makes because a step failed: `Domain::revertToLastCommit()`
+  cannot tell, so a process-wide flag (`ladrunoFailedStepRevert()`, `LadrunoMaterialStatus.h`)
+  is set by an RAII scope around the reverts on the failure branches of StaticAnalysis::analyze, DirectIntegrationAnalysis::analyzeStep, VariableTimeStepDirectIntegrationAnalysis::analyze and `mpm analyze` (its res == -1 branch). Drivers that revert by design
+  (LadrunoStaggeredDriver's fixed-stress iterations, the MPM implicit and two-phase loops,
+  contact, CentralDifferenceLadruno, LadrunoDynamicRelaxation, ...) do not set it: before the
+  flag the staggered driver re-armed every point on every step (24 re-arms a step on a 6-quad
+  column, ~93 % of the updates on `mCep_Consistent`, no failure at all; review of #1216).
+  Any other analysis class (the domain-decomposition ones of OpenSeesSP, which the fork does not
+  support; BasicAnalysisBuilder, which the fork does not compile) retries a failed step on the
+  dual. Going back to stage 0 and committing re-arms it; `revertToStart` clears it except under
   InitialStateAnalysis. A point with no stage-0 commit never arms: mode 2 is then mode 1, bit
-  for bit, as long as no step fails (a failed step re-arms it, as at any point). Gated on a
+  for bit, as long as no step fails (a failed step re-arms it, as at any point). That includes
+  elements added AFTER the flip (staged construction): they copy an unarmed prototype, so
+  their first plastic step runs on the dual. Gated on a
   free-DOF cube that is plastic from its first step and converges every step; a first version
   flipped a footing before gravity, failed every step in both modes, and so compared two
   identical failures. The armed flag travels in `getCopy` and in the existing `LWIRE_DUAL` wire slot (3 =

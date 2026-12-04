@@ -24,5 +24,7 @@ status: "open"
   dual's step 2 then FAILS, while `off` passes 6 of 6 and an explicit `on` passes 6 of 6 there.
   So in mode 2 a failed step re-opens the safe step at every point whose reverted trial was
   real, and the retry runs on `off`'s tangent (quirk WP-278-sanisand-default-tangent-is-dual).
+  "Failed" is told by a flag the analysis sets around its failure-branch reverts, because
+  drivers also revert by design every step.
 - **Rule:** do not pin "cut then retry == uncut" bit for bit, and do not read a pass or fail
   after a cut as a property of the tangent alone.

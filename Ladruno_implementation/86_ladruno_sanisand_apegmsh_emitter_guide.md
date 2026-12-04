@@ -82,7 +82,9 @@ different command name plus the flags. Class tags 33019 / 33020 / 33021 (base / 
 > IntScheme 1, the implicit-function tangent at the CPPM root on IntScheme 2, capped at 3 ||Ce||,
 > above which it is the continuum `mCep`), except in the safe step, where it hands out what
 > `-dualTangent off` hands out: the safe step covers each point's first real plastic step after the
-> flip, and the retry after any failed step. Elsewhere the default is
+> flip, and the retry after any failed analysis step (Static, DirectIntegration, VariableTimeStep,
+> `mpm analyze`). A point with no stage-0 commit never takes it -- that includes elements added
+> after the flip (staged construction), whose first plastic step runs on the dual. Elsewhere the default is
 > quietly off (no refusal). The construction echo names the mode
 > (`-dualTangent default (dual with a safe first step) (WP-278 ...)`). It is unsymmetric, as
 > TanType 2 was: the unsymmetric-system rule above is unchanged.
@@ -99,6 +101,9 @@ different command name plus the flags. Class tags 33019 / 33020 / 33021 (base / 
 > decks, where the linear solver does not dominate, and pure cost wherever nobody reads the tangent
 > (explicit analyses, MPM mode F, `ModifiedNewton -initial`, `algorithm Linear`,
 > `ladrunoSANISANDReplay`). Emit `-dualTangent off` for those.
+>
+> **Emit nothing to get the default.** An explicit `-dualTangent on` is WP-272's full dual, with no
+> safe step: it fails the staged strip footing's first push step after the flip.
 >
 > **Emit `-dualTangent off` to reproduce a pre-WP-278 run bit for bit.** It is accepted on every
 > deck since `4d13ee2d6` (owner, 2026-12-01): where the dual cannot act (IntScheme other than 1 or
