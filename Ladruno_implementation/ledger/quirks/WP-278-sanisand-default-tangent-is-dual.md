@@ -61,7 +61,11 @@ status: "open"
   cube_cyc 2183 (2) vs 346 (0), wall 0.91 vs 0.92 s; footing 325 (1) vs 109 (0), wall 2.73
   vs 1.95 s. Those are those three decks, not a general rule.
 - **Why the safe step (owner, 2026-12-03, review of #1216):** on a staged plane-strain strip
-  footing an explicit `on` fails the first push after the flip, where `off` runs (quirk
+  footing an explicit `on` failed the first push after the flip on the Windows build, where
+  `off` ran (on that deck pass/fail differs by platform: quirk
+  WP-278-staged-strip-pass-fail-differs-by-platform). The safe step guarantees step 1 only;
+  later steps may still fail on some platforms, and a retry of a failed step runs on `off`'s
+  tangent (quirk
   WP-278-first-plastic-step-after-the-flip-is-not-solved).
 - **What it costs, and when to turn it off.** One dual pass costs ~6x a plain ModifiedEuler
   call. Where the linear solver does not dominate (small decks) the review measured 2-4x the

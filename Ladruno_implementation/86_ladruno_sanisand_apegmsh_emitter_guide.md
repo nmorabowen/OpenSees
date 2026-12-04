@@ -94,8 +94,11 @@ different command name plus the flags. Class tags 33019 / 33020 / 33021 (base / 
 > dual and TanType 1 agreed with it. On the three standard decks of
 > `tests/_testbed/sanisand_newton_count.py` (old default vs dual, total Newton iterations, failed
 > steps in brackets): cube_mono 4040 (4) vs 334 (0); cube_cyc 2183 (2) vs 346 (0); footing 325 (1)
-> vs 109 (0). The safe step exists because an explicit `-dualTangent on` fails the first push after
-> the flip on a staged footing, where `off` runs.
+> vs 109 (0). The safe step exists because an explicit `-dualTangent on` failed the first push after
+> the flip on a staged footing, where `off` ran (Windows build; on that knife-edge deck which tangent
+> passes which step differs by platform). The safe step guarantees step 1 only: later steps may
+> still fail on some platforms, and a retry of a failed step runs on `off`'s tangent (a failed step
+> re-opens the safe step), so a script that retries a failed step once gets that.
 >
 > **Cost.** One dual pass costs about 6x a plain ModifiedEuler call: 2-4x the wall time on small
 > decks, where the linear solver does not dominate, and pure cost wherever nobody reads the tangent
@@ -103,7 +106,8 @@ different command name plus the flags. Class tags 33019 / 33020 / 33021 (base / 
 > `ladrunoSANISANDReplay`). Emit `-dualTangent off` for those.
 >
 > **Emit nothing to get the default.** An explicit `-dualTangent on` is WP-272's full dual, with no
-> safe step: it fails the staged strip footing's first push step after the flip.
+> safe step: on the staged strip footing it can fail the first push step after the flip (it did on
+> the Windows build).
 >
 > **Emit `-dualTangent off` to reproduce a pre-WP-278 run bit for bit.** It is accepted on every
 > deck since `4d13ee2d6` (owner, 2026-12-01): where the dual cannot act (IntScheme other than 1 or

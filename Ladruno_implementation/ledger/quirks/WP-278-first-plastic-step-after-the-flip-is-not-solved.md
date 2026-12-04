@@ -8,7 +8,9 @@ status: "open"
 - **Bites:** staged LadrunoSANISAND models (gravity on stage 0, `updateMaterialStage` to 1,
   then load). Measured on the review's plane-strain strip footing (12 x 8 `quad`, gravity plus
   20 kPa, flip, a hold, a 120 kPa strip load, 240 steps; tests/test_wp278_sanisand_safe_step.py):
-  with an explicit `-dualTangent on` push step 1 fails; with `off` (TanType 2) it passes.
+  with an explicit `-dualTangent on` push step 1 fails; with `off` (TanType 2) it passes. That
+  was the Windows build; on Linux the same commit passed it (quirk
+  WP-278-staged-strip-pass-fail-differs-by-platform) -- which is the point of this entry.
 - **What the step really does.** With a leftover-force test on push step 1 (the load added has a
   nodal norm of about 0.8 kN), 60 Newton iterations bring the leftover force down to: `off` 0.92
   kN, TanType 1 2.4 kN, the dual 9.2 kN and then it diverges. So none of the three solves the
