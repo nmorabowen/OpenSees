@@ -692,6 +692,11 @@ initopensees(void)
 "        • contact -mortar -geomtan — consistent mortar normal tangent (WP-270)\n"
 "        • LadrunoUP DDM — perm, biotAlpha, poro, Kf, Ks sensitivities (WP-271)\n"
 "        • LadrunoSANISAND -dualTangent — exact ME tangent, 3|Ce| cap (WP-272)\n"
+"        • LadrunoDual — cheaper dual tangents, same numbers (WP-273)\n"
+"        • setParameter exactTangent/contactTangent — runtime switch (WP-274)\n"
+"        • LadrunoUP — transient guard: p-row rate block in the tangent (WP-275)\n"
+"        • -corotTangent lever — rotational lever, LadrunoUP default (WP-276)\n"
+"        • LadrunoSANISAND — dual tangent by default, safe first step (WP-278)\n"
 "\n";
         // FEATURES-END
         PySys_FormatStdout("%s\n", kFeatures);
