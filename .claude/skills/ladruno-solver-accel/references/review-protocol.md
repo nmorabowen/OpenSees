@@ -1,6 +1,8 @@
-# WP-260 Review Protocol — Gemini Authors, Claude Reviews
+# WP-260 Review Protocol — Claude Authors, Claude Reviews In-Family, Gemini Critiques
 
-Every WP-260 PR gets a Claude review before ready-flip. This file is what the author prepares and what the reviewer checks, so neither side has to guess. It does not replace ADR-87 D4 (owner-run out-of-family review with a committed verdict, ADR §7 / D7).
+Every WP-260 PR gets two reviews before ready-flip: the orchestrator's in-family review at each `### Review request` (§2), and an out-of-family critic review by Gemini / Antigravity at ready-flip (§2b). This file is what the author prepares and what both reviewers check, so nobody has to guess. It does not replace ADR-87 D4 (owner-run out-of-family review with a committed verdict, ADR §7 / D7).
+
+*History: until 2026-12-04, Gemini authored and Claude reviewed (§0 records what those reviews found). The owner then moved authorship to Claude and made Gemini the critic (ADR §7 revision).*
 
 ## 0. Evidence rules (both sides)
 
@@ -35,7 +37,9 @@ Post on the draft PR only when the warrant package is green (fork-checklist §5 
 
 Every claim in the request, the PR body and the handoff has a row. Rows are what the reviewer checks; prose without a row is not a claim (rule 1).
 
-## 2. Reviewer: what Claude does
+## 2. In-family reviewer: what the orchestrator does
+
+The orchestrator reviews its worker's PR as adversarially as it would anyone else's: it re-runs, it does not take the worker's word.
 
 1. Reviews the PR **at the requested SHA** (a later push needs a new request).
 2. Checks every row of the evidence table: the test exists and runs what its row says, the file is committed, the run belongs to the SHA. A row that fails is an `important` finding (§0 rule 1).
@@ -47,6 +51,17 @@ Every claim in the request, the PR body and the handoff has a row. Rows are what
    - `stop — ADR amendment needed` — the WP conflicts with a contract, a prior ADR closure, or the selection rule.
 6. Re-checks after the author answers and posts an updated verdict.
 7. Updates the evidence scorecard: one running comment on the `program` issue (#1156) with, per review, the claims made, claims verified, claims reproduced, and claims found false (with the finding number). The owner reads it to decide how much of a WP to delegate.
+
+## 2b. Out-of-family critic: what Gemini does
+
+Gemini runs from `.agents/skills/ladruno-solver-accel-critic/SKILL.md`, on the prompt the orchestrator writes and the owner relays, once the in-family verdict is `ready`.
+
+1. Reviews **at the stated head SHA**, read-only: it may build and run tests in its own worktree under `.agents/worktrees/`, but never pushes to the WP branch and never edits `.claude/`.
+2. Applies §0 and §3 with a different family's eyes: it looks first for what the in-family review would share a blind spot on (a self-comparing oracle, a gate the script does not implement, a claim stronger than its artifact).
+3. Posts **one** comment, `### Critic review — 260<x> — <sha> — Gemini`: numbered findings (severity `important` / `nit`, file:line, what goes wrong, fix) and a verdict (`ready` / `changes needed` / `stop — ADR amendment needed`).
+4. Keeps host details off GitHub: no process names, command lines or load breakdowns of the measurement host in the comment.
+
+The author answers every critic finding by number (`fixed in <sha>` / `declined: <rationale>`) before ready-flip. A declined `important` finding goes to the owner.
 
 ## 3. Review checklist
 
@@ -89,7 +104,7 @@ Every claim in the request, the PR body and the handoff has a row. Rows are what
 
 ## 4. Program-level review
 
-After `260-w0` and after each merge, Claude reviews the phase-share table and the re-ranked menu (plan §0.5). Findings go on the `program` issue (#1156); script nits go on the `260-w0` PR. The checks follow the `260-w0` brief:
+After `260-w0` and after each merge, the orchestrator reviews the phase-share table and the re-ranked menu (plan §0.5). Findings go on the `program` issue (#1156); script nits go on the `260-w0` PR. The checks follow the `260-w0` brief:
 - **Decks (§1):** each deck is the D1 configuration (or an owner amendment recorded before the run), at production solver settings (factor reuse, `Linear -factorOnce` on a linear deck), and the implicit decks are run at two sizes, with one ≥ 10⁵ DOF.
 - **Runs (§2):** one SHA across all records; `1t_deep`, `1t_coarse` and `nt_coarse` all present; no non-default `OMP_*`/`KMP_*` override; the "threaded?" column agrees with the `ladrunoThreads` announcement; step 1 dropped; spread ≤ 5 % or 5 reps.
 - **Scopes (§3):** `elem_by_type` and `soe.addA` disjoint; residual within ±0.5 %; no unexplained remainder above 5 %.

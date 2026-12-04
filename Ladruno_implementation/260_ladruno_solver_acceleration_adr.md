@@ -17,7 +17,7 @@ aliases:
   - WP-260
   - Solver & Wave Acceleration
   - FastSolve
-updated: 2026-11-26
+updated: 2026-12-04
 ---
 
 # WP-260 — Solver & Wave Acceleration Program (`FastSolve`)
@@ -28,6 +28,12 @@ updated: 2026-11-26
 > of `Domain::commit()`, `setSize()` being per-subclass), corrected the de-duplication status
 > of #1147/#1153/#1154/#933 and their file overlaps, pinned the MKL floor (oneMKL 2024.2.2),
 > fixed the ADR-87 D4 wording, and added owner decisions D5–D7.
+>
+> **Revision 2026-12-04 (owner: Claude takes WP-260 over).** Roles only; no contract,
+> gate or pick rule changes. Claude orchestrates and authors (skill moved to
+> `.claude/skills/ladruno-solver-accel/`, `/ladruno-solver-accel <wp>`); Gemini /
+> Antigravity becomes the out-of-family critic at ready-flip
+> (`.agents/skills/ladruno-solver-accel-critic/`). §7 **Review** updated.
 
 ## 1. Purpose & Scope
 
@@ -192,7 +198,7 @@ All WP-260 work packages compose through six seams. They are frozen when the own
   - ADR-68 `G-BYTE` (MD5/signbit identity), `G-EQUIV` (independent oracle + fail-closed/refusal + Linux TSan), or `G-OPT` gates; anything inside the WP-132 `-deterministic` block re-proves CNR bit identity,
   - Before/after `profiler start -perStep -deep` measurements pasted into the PR, and
   - Zone-A Ubuntu CI (`workflow_dispatch` on drafts).
-- **Review.** Gemini authors; Claude runs an adversarial review on each draft PR (a bug-finding pass, logged in the PR). **ADR-87 D4** is a separate, owner-run step for family-level PRs and for accepting this ADR: the agent writes the handoff pack `Ladruno_implementation/reviews/handoff_260<x>.md` (the ADR section, key diffs, specific questions), the owner runs it through an out-of-family model, and the verdict is committed as `Ladruno_implementation/reviews/adr260<x>_verdict.md`. A Gemini-author + Claude-critic pass does not replace that unless the owner amends ADR-87.
+- **Review.** Claude authors (an orchestrator session dispatching Claude workers) and reviews in-family at each review request; Gemini / Antigravity runs an out-of-family critic pass at ready-flip (revision 2026-12-04; until then Gemini authored and Claude reviewed). Both are logged in the PR. **ADR-87 D4** is a separate, owner-run step for family-level PRs and for accepting this ADR: the agent writes the handoff pack `Ladruno_implementation/reviews/handoff_260<x>.md` (the ADR section, key diffs, specific questions), the owner runs it through an out-of-family model, and the verdict is committed as `Ladruno_implementation/reviews/adr260<x>_verdict.md`. The Gemini critic pass does not replace that unless the owner amends ADR-87.
 
 ---
 
