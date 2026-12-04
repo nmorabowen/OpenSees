@@ -38,6 +38,11 @@ static StandardStream sserr;
 static DummyStream dserr;
 OPS_Stream *opserrPtr = &dserr;
 thread_local int ladruno_tlInRegion = 0;
+// WP-258's thread symbols: the output guard locks, and the loop id is read, only inside a
+// threaded region, which this check never enters.
+thread_local long long ladruno_tlLoopId = 0;
+void ladruno_outputLock(void) {}
+void ladruno_outputUnlock(void) {}
 double ops_Dt = 0.1;
 bool ops_InitialStateAnalysis = false;
 void ladrunoConcrete3dResetWarningBudget(void) {}
