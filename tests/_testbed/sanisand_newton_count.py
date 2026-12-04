@@ -3,9 +3,15 @@
 Runs LadrunoSANISAND boundary-value decks with FREE equations under the same solver and the
 tangent as the only difference:
 
-  default   IntScheme 1, TanType 2: today's substep-chained mCep_Consistent (the LadrunoSANISAND
-            parser default; quirk WP-272-tantype2-chain-reset-by-drift-correction: ~(1+T) Cep)
+  default   IntScheme 1, TanType 2, no -dualTangent: the LadrunoSANISAND parser default since
+            WP-278, the dual with a safe first step: in each point's first real plastic step
+            after the stage flip it hands out what `off` does. On these decks the step after
+            the flip is a hold (||deps|| ~1e-19), so push step 1 must run bit for bit as `off`,
+            and the rest is the dual from there
   dual      the same + `-dualTangent on`: the Dual<6> algorithmic tangent of the executed chain
+  off       the same + `-dualTangent off`: the substep-chained mCep_Consistent, the parser
+            default before WP-278 (quirk WP-272-tantype2-chain-reset-by-drift-correction:
+            ~(1+T) Cep)
   tan1      IntScheme 1, TanType 1: the continuum tangent at the end state (context only)
 
 Decks (LoadControl only -- no DisplacementControl pseudo-time clock to confound the tangent):
@@ -49,7 +55,7 @@ import sys
 import time
 
 ALGOS_FALLBACK = ("NewtonLineSearch", "KrylovNewton", "ModifiedNewton")
-MODES = ("default", "dual", "tan1")
+MODES = ("default", "dual", "off", "tan1")
 CURVE_TOL = 1.0e-3
 
 # Gorini's calibrated set (tests/test_ladruno_sanisand.py::_PARAMS, kPa, P_atm = 101)
@@ -84,6 +90,8 @@ def material_args(mode, tag=1):
         a += ["-honorTolR", 1]
     if mode == "dual":
         a += ["-dualTangent", "on"]
+    elif mode == "off":                    # WP-278: the pre-WP-278 default, named explicitly
+        a += ["-dualTangent", "off"]
     return a
 
 
@@ -298,7 +306,9 @@ def main(argv=None):
     ap.add_argument("--algorithm", default="Newton")
     ap.add_argument("--curve-tol", type=float, default=None,
                     help="max |response diff| / max |response| for like-for-like (default per case: cube 1e-3, footing 1e-2)")
-    ap.add_argument("--strict", action="store_true", help="exit 1 when default/dual is not like-for-like")
+    ap.add_argument("--strict", action="store_true",
+                    help="exit 1 when dual/off is not like-for-like, or (WP-278) the default's push "
+                         "step 1 is not off's bit for bit, or the default does not leave off's path after it")
     ap.add_argument("--out", default=None, help="write the full result (per-step iterations) as JSON")
     ap.add_argument("--dry-run", action="store_true", help="print the plan; import no engine")
     args = ap.parse_args(argv)
@@ -343,11 +353,12 @@ def main(argv=None):
             print(f"    iters/step: {' '.join(str(i) for i in r['iters'])}")
             if r["rescued"]:
                 print(f"    rescued: {r['rescued']}")
-    print("\nsummary (dual vs default). LIKE-FOR-LIKE: both ran every step and their load-response")
-    print("curves agree to the case's curve tolerance of max |response|; only then are iterations and wall time compared:")
+    print("\nsummary (dual vs off: the tangent is the only difference). LIKE-FOR-LIKE: both ran every step and")
+    print("their load-response curves agree to the case's curve tolerance of max |response|; only then are")
+    print("iterations and wall time compared:")
     summary, unlike = [], []
     for c in cases:
-        d0 = next((r for r in results if r["case"] == c and r["mode"] == "default"), None)
+        d0 = next((r for r in results if r["case"] == c and r["mode"] == "off"), None)
         d1 = next((r for r in results if r["case"] == c and r["mode"] == "dual"), None)
         if d0 is None or d1 is None:
             continue
@@ -361,10 +372,27 @@ def main(argv=None):
         else:
             print(f"  {c:10s} curve diff {dv:.2e}; steps {d1['steps']}/{d0['steps']}; failed "
                   f"{len(d1['failed'])}/{len(d0['failed'])}  {tag} -- iterations NOT compared")
-        summary.append(dict(case=c, iters_dual=i1, iters_default=i0, common_steps=n, curve_diff=dv,
-                            wall_dual=d1["wall_s"], wall_default=d0["wall_s"], like_for_like=like, why=why))
+        summary.append(dict(case=c, iters_dual=i1, iters_off=i0, common_steps=n, curve_diff=dv,
+                            wall_dual=d1["wall_s"], wall_off=d0["wall_s"], like_for_like=like, why=why))
         if not like:
             unlike.append(c)
+    # WP-278: the parser default's push step 1 is the safe step (off's, bit for bit), and after
+    # it the default runs the dual (so it leaves off's path)
+    print("\nWP-278 default check (push step 1 == off bit for bit, then != off):")
+    for c in cases:
+        dd = next((r for r in results if r["case"] == c and r["mode"] == "default"), None)
+        d1 = next((r for r in results if r["case"] == c and r["mode"] == "dual"), None)
+        d0 = next((r for r in results if r["case"] == c and r["mode"] == "off"), None)
+        if dd is None or d1 is None or d0 is None:
+            continue
+        same = (dd["iters"][:1] == d0["iters"][:1] and dd["curve"][:1] == d0["curve"][:1])
+        differs = dd["iters"][1:] != d0["iters"][1:] or dd["curve"][1:] != d0["curve"][1:]
+        print(f"  {c:10s} step 1 == off: {same}; then != off: {differs} "
+              f"(iterations default {dd['total']}, dual {d1['total']}, off {d0['total']})")
+        summary.append(dict(case=c, check="wp278_default", first_step_equals_off=same,
+                            default_differs_from_off=differs))
+        if not (same and differs):
+            unlike.append(c + " (WP-278 default)")
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
             json.dump(dict(build=build_sha, tol=args.tol, maxit=args.maxit, algorithm=args.algorithm,

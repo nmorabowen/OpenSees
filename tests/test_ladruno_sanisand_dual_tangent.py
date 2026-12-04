@@ -4,14 +4,15 @@ The C++ gates (test_ladruno_sanisand_kernel_cpp.py) prove the extracted kernel
 and its glue bit-identical to vanilla ManzariDafalias and the Dual<6> tangent
 equal to a finite difference of the executed map. These run the ENGINE:
 
-  * DEFAULT unchanged: the WP-127/129/130 byte-identity baselines
+  * `-dualTangent off` unchanged: the WP-127/129/130 byte-identity baselines
     (test_ladruno_sanisand_replay_counters.py, test_ladruno_sanisand_sasme.py,
-    test_ladruno_sanisand_cppm_newton.py) already pin LadrunoSANISAND IntScheme 1
-    to the pre-WP binary; nothing here re-pins them;
+    test_ladruno_sanisand_cppm_newton.py) pin LadrunoSANISAND IntScheme 1 and 2
+    to the pre-WP binary, run with `-dualTangent off` where the dual could act
+    (WP-278 made `on` the parser default there; test_wp278_sanisand_dual_default.py);
   * STATE identical with the flag: -dualTangent on runs the update in Dual<6>,
     whose value path must leave every committed stress / strain / state slot and
-    the substep census bit-identical to the default run (3D cube and plane-strain
-    quad, cyclic, with a reversal);
+    the substep census bit-identical to the `-dualTangent off` run (3D cube and
+    plane-strain quad, cyclic, with a reversal);
   * the TANGENT the element gets (eleResponse 'tangent' = getTangent) is the
     `dualTangent` response, and equals a one-sided, direction-safe finite
     difference of the engine's own map (ladrunoSANISANDReplay from the committed
@@ -40,6 +41,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "Ladruno_scripts"))
 
 OPTS = (1, 2, 1, 1e-7, 1e-7)          # IntScheme 1, TanType 2
 DUAL = ("-dualTangent", "on")
+OFF = ("-dualTangent", "off")         # WP-278: the parser default is now on
 
 
 def _snap():
@@ -84,7 +86,7 @@ def test_dual_pass_leaves_the_state_bit_identical(which):
         f, incs = _rows3d, _cyc()
     else:
         f, incs = _rows_ps, _cyc()
-    a = f(incs, ())
+    a = f(incs, OFF)
     b = f(incs, DUAL)
     assert len(a) == len(b)
     for k, (ra, rb) in enumerate(zip(a, b)):
@@ -191,7 +193,7 @@ def test_element_tangent_is_the_derivative_of_the_executed_map(case):
         r = _fd_case(_cyc(), 14)
     assert r["rep"] < 1e-12, f"the replay does not reproduce the step ({r['rep']:.2e})"
     assert r["ncols"] == 6, f"only {r['ncols']} direction-safe FD columns"
-    on, att, nonfin, capped, other, off, valid, lastcap = r["stats"]
+    on, att, nonfin, capped, other, off, valid, lastcap = r["stats"][:8]   # WP-278 appends 3
     assert on == 1.0 and att > 0 and other == 0 and valid == 1.0, r["stats"]
     # getTangent under TanType 2 IS the dual tangent
     assert r["tan"] == r["dual"]
@@ -218,7 +220,7 @@ def _check_cap_consistency(g, step, record):
     finite dual above the cap, and the TanType-2 one only off both. dualTangentStats
     counts integrate() CALLS (the Newton path sets how many), so the per-step test
     reads the LAST call's flags, not counts."""
-    on, att, nonfin, capped, other, off, valid, lastcap = g("dualTangentStats")
+    on, att, nonfin, capped, other, off, valid, lastcap = g("dualTangentStats")[:8]   # WP-278 appends 2
     tan, dual, ce = g("tangent"), g("dualTangent"), g("elasticTangent")
     if lastcap == 1.0:
         record.append(step)
@@ -398,7 +400,7 @@ def test_db_roundtrip_carries_dual_tangent():
         except Exception as exc:          # noqa: BLE001
             pytest.skip(f"database() unsupported in this build: {exc}")
         ops.save(1)
-        sani._build("LadrunoSANISAND", tag, ())          # a skeleton WITHOUT the flag
+        sani._build("LadrunoSANISAND", tag, OFF)         # an OFF skeleton (WP-278: no flag is on)
         ops.database("File", dbpath)
         ops.restore(1)
         assert sani._stress() == mid
@@ -415,7 +417,7 @@ def test_cppm_ift_tangent_is_the_derivative_of_the_return():
     r = _fd_case(b127._iso_dev(40, 5.0e-3, 0.5), 5, opts=(2, 2, 1, 1e-7, 1e-12))
     assert r["rep"] < 1e-12, f"the replay does not reproduce the step ({r['rep']:.2e})"
     assert r["ncols"] == 6
-    on, att, nonfin, capped, other, off, valid, lastcap = r["stats"]
+    on, att, nonfin, capped, other, off, valid, lastcap = r["stats"][:8]   # WP-278 appends 3
     assert on == 1.0 and att > 0 and nonfin == 0 and valid == 1.0, r["stats"]
     assert r["tan"] == r["dual"]
     e_dual = _rel(r["dual"], r["fd"])
@@ -427,8 +429,6 @@ def test_cppm_ift_tangent_is_the_derivative_of_the_return():
 
 @pytest.mark.parametrize("opts", [
     (129, 2, 1, 1e-7, 1e-7, "-dualTangent"),            # SAS-ME
-    (129, 2, 1, 1e-7, 1e-7, "-dualTangent", "off"),     # validated on GIVEN, whatever its value
-    (1, 1, 1, 1e-7, 1e-7, "-dualTangent", "off"),
     (1, 2, 1, 1e-7, 1e-7, "-dualTangent", "on", "-dualTangent", "off"),   # given twice
     (1, 1, 1, 1e-7, 1e-7, "-dualTangent", "on"),        # TanType 1 never reads it
     (1, 0, 1, 1e-7, 1e-7, "-dualTangent"),              # TanType 0
@@ -449,6 +449,9 @@ def test_parser_refuses_dual_tangent_where_it_cannot_act(opts):
     (2, 2, 1, 1e-7, 1e-10, "-dualTangent", "on"),        # IntScheme 2: the IFT tangent
     (1, 2, 1, 1e-7, 1e-7, "-dualTangent", 1),            # numeric on (openseespy)
     (1, 2, 1, 1e-7, 1e-7, "-dualTangent", 0),
+    # WP-278 (owner): an explicit `off` is accepted where the dual cannot act (a no-op)
+    (129, 2, 1, 1e-7, 1e-7, "-dualTangent", "off"),
+    (1, 1, 1, 1e-7, 1e-7, "-dualTangent", "off"),
 ])
 def test_parser_accepts(opts):
     ops.wipe()

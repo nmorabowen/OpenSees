@@ -62,8 +62,7 @@ def _sanisand_strict(exact, tol_rel=1.0e-6, tolr=1.0e-8):
         ops.node(n, float(x), float(y), float(z))
         ops.fix(n, 1 if x == 0 else 0, 1 if y == 0 else 0, 1 if z == 0 else 0)
     mat = ["LadrunoSANISAND", 1, *snc.PARAMS, 1, 2, 1, 1e-7, tolr, "-honorTolR", 1]
-    if exact:
-        mat += ["-dualTangent", "on"]
+    mat += ["-dualTangent", "on" if exact else "off"]     # WP-278: no flag is now on
     ops.nDMaterial(*mat)
     ops.element("stdBrick", 1, 1, 2, 3, 4, 5, 6, 7, 8, 1)
     ops.timeSeries("Linear", 1)

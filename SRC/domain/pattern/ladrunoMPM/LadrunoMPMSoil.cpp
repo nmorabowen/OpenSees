@@ -294,6 +294,9 @@ LadrunoMPMPattern::unsymmetricSoil(void) const
     if (m == 0) continue;
     const int ct = m->getClassTag();
     if (isSanisandTag(ct)) {
+      // WP-278: without -implex every TanType is treated as unsymmetric; the default dual
+      // tangent (on wherever it can act, never with -implex) is, as TanType 2 was, so the
+      // rule needs no change. -implex keeps the dual off, and Ce(p_n) symmetric.
       if (!static_cast<LadrunoSANISAND *>(m)->getLadrunoImplexOptions().enabled)
         return "LadrunoSANISAND " + std::to_string(m->getTag()) + " (without -implex)";
     } else if (isHSTag(ct)) {

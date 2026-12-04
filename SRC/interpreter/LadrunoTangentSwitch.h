@@ -44,6 +44,8 @@
 //   3. refuseRobustUnderDDM(): D-B (owner, 2026-11-30, revised from "warn"):
 //      a switch to the robust tangent (value 0) while sensitivities are on is
 //      REFUSED before any object is touched; switching to exact stays allowed.
+//      WP-278: so is 2 (LadrunoSANISAND's default mode), whose safe first step
+//      commits on the robust tangent.
 
 #ifndef LadrunoTangentSwitch_h
 #define LadrunoTangentSwitch_h
@@ -102,12 +104,12 @@ inline int sensitivityActive(void)
 // refused: the caller returns an error and changes nothing.
 inline bool refuseRobustUnderDDM(const char *what, double value)
 {
-    if (value != 0.0)
+    if (value != 0.0 && value != 2.0)          // WP-278: 2 may commit on the robust tangent
         return false;
     const int why = sensitivityActive();
     if (why == 0)
         return false;
-    opserr << "WARNING " << what << " 0: refused -- "
+    opserr << "WARNING " << what << " " << (int)value << ": refused -- "
            << (why == 1 ? "DDM sensitivities are on (sensitivityAlgorithm)"
                         : "DDM sensitivities are possible (an integrator and a `parameter` exist, so "
                           "computeGradients can run DDM; remove the parameter to switch)")
