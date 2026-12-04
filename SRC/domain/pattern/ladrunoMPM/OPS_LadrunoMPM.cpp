@@ -368,15 +368,24 @@ int cmdFix(LadrunoMPMPattern *h, bool wall)
 // WP-232m (tests/mpm_contact_interface.md §2): mpm contact <bodyA> <bodyB> -mu <mu> | -clear.
 // One row per unordered pair, stored (min, max); a repeated pair replaces mu. Nothing is stored
 // on a refusal.
+// The next argument as text; "" when it is not a string (the Python interpreter's
+// OPS_GetString returns null for a number) or when none is left.
+std::string nextText()
+{
+  if (OPS_GetNumRemainingInputArgs() < 1) return std::string();
+  const char *s = OPS_GetString();
+  return s != 0 ? std::string(s) : std::string();
+}
+
 int cmdContact(LadrunoMPMPattern *h)
 {
   const char *usage = "contact <bodyA> <bodyB> -mu <mu> | -clear";
   ladruno_mpm::Engine &E = h->engine();
   if (OPS_GetNumRemainingInputArgs() < 1) return fail(usage);
-  const std::string first = OPS_GetString();
+  const std::string first = nextText();
   if (first == "-clear") {
     if (OPS_GetNumRemainingInputArgs() > 0)
-      return fail(std::string("contact -- unknown option '") + OPS_GetString() + "'");
+      return fail("contact -- unknown option '" + nextText() + "'");
     E.contact.clear();
     return 0;
   }
@@ -389,7 +398,7 @@ int cmdContact(LadrunoMPMPattern *h)
   bool haveMu = false;
   double mu = 0.0;
   while (OPS_GetNumRemainingInputArgs() > 0) {
-    const std::string opt = OPS_GetString();
+    const std::string opt = nextText();
     if (opt == "-mu") {
       if (!readDoubles(1, &mu)) return fail(usage);
       haveMu = true;
@@ -816,9 +825,9 @@ int cmdDebug(LadrunoMPMPattern *h)
     return outDoubles(out);
   }
   if (what == "contact") {                                             // WP-232m (§7)
-    const std::string which = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
+    const std::string which = nextText();
     if (which == "record") {
-      const std::string onoff = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
+      const std::string onoff = nextText();
       if (onoff != "on" && onoff != "off") return fail("debug contact record on|off");
       E.contactRecord = onoff == "on";
       return 0;
