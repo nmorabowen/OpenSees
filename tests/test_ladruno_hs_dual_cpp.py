@@ -1,0 +1,282 @@
+"""WP-268: dual-number IFT oracle and bit-identity lane for the LadrunoHS kernel.
+
+Compiles tests/ladruno_hs_dual_check.cpp (pure: SRC/material/nD/LadrunoHSKernel.h,
+which pulls in LadrunoDual.h) with g++ and gates, over 69 probes (the five return-map
+regimes and the tension corner, Mohr-Coulomb and Matsuoka-Nakai, HS and HSsmall,
+sigma3 and mean-p stiffness, a non-proportional committed path, the WP-210 states
+q_tr -> 0 and the tension cutoff above the apex in all four modes, and states 1e-7
+either side of every regime switch found along ten strain rays). Every gate below is
+ALSO applied inside the C++ check, which exits non-zero (FAILTOL lines) on any miss, so a
+mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):
+
+  * SENS: the hand-coded sens = d(p, q)/d(p_tr, q_tr, x, Ge) of regimes 1, 2, 3 and the
+    tension corner equals the dual IFT sens -J_y^{-1} J_z of the templated residual to
+    round-off (measured worst 1.9e-15). "resid" ties the residual to the solver: it
+    vanishes at the solver's converged point;
+  * FULL: the shipped 6x6 C_alg equals a Dual<8> chain (trial stress, invariants, Lode
+    factors, IFT, radial reconstruction) to round-off for every hand regime (2.6e-15),
+    and with `-cornerSens dual` for EVERY regime (7.7e-15), whose stress is bit-identical
+    to the default's;
+  * the corner regimes' shipped central-difference sens (the default): 2e-9 to 3e-8 away
+    from regime switches, but 0.07-0.29 off a ONE-SIDED FD of the stress in a band just
+    past the failure -> failure+cap switch (deps_v^pc < ~3e-11, the FD step straddles
+    max(0, deps_v^pc)), while -cornerSens dual, which takes the active cap branch, is
+    <= 1.1e-7 there, including at a round-off negative deps_v^pc (BAND lines; quirk
+    WP-268-hs-corner-fd-sens-straddles-cap-kink);
+  * DEGEN: near a cross-cluster repeated eigenvalue of the increment the reset-projector
+    derivative is floored (kResetGapFloor): max|C| <= ~1.6 C_e over d/a 1e-1 .. 1e-13 and
+    history x0.1-10 (without the floor 1.1e15 / 1.9e5), exact against FD above the floor;
+  * LODE: the hand d(Theta, k3, Theta_sig, k1)/dx equal the dual Lode factors (1.3e-15),
+    and the transcription's values are bit-identical to the kernel's;
+  * GSEC: HSsmall dG_sec/deps equals a dual invariant form without the eigen-solver
+    (no-reversal states, 2e-11) or a Richardson central FD (reversal, Masing split and
+    PARTIAL reversal, <= 2.7e-6); the predictor's values are bit-identical to a verbatim
+    copy of the pre-WP-268 predictor, whose hand dG_sec/deps is 82-98 % off after a
+    partial reversal (WP-268 fix; quirk WP-268-hssmall-dgsec-drops-the-reversal-projector);
+  * FDC: C_alg vs a Richardson FD of the whole return map on every HSsmall state
+    (<= 3.3e-9; the shear+cap state carries the corner FD sens);
+  * IMPLEX: the IMPL-EX tangent LadrunoHS ships (implex_predictor_3d_comp) equals the
+    dual derivative of the extrapolated map, and the pre-WP-268 tangent C_e(G_sec) does
+    NOT on HSsmall (18.5 % at first loading, 16-19 % after a reversal): break-the-gate;
+  * MUT: dropping one sens term or symmetrizing C_alg misses by > 10x tol;
+  * BITID: implex_predictor_3d_comp and the reconstruction transcription bit-identical.
+
+The bit-identity lane compiles tests/ladruno_hs_bitid_dump.cpp (9,792 return-map states
+and 96 direct regime-4 solves, every double printed %a; the 6x6 tangent of the 128
+HSsmall states with a partial history reset is skipped, since WP-268 corrected dG_sec/deps
+there: 112 of them change, the 16 elastic ones do not) and the pre-existing
+tests/ladruno_hs_kernel_check.cpp twice -- against `git show PRE_SHA:<kernel>` on a first
+-I and against the current header -- and requires byte-identical output. Skipped when the
+pre-WP-268 commit is not in the clone (shallow CI checkouts).
+"""
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+
+import pytest
+
+from _cxx import cxx_runtime_flags  # WP-199: static GCC runtime on Windows
+
+pytestmark = [pytest.mark.zone_a, pytest.mark.t1]
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_REPO = os.path.normpath(os.path.join(_HERE, ".."))
+_SRC_ND = os.path.join(_REPO, "SRC", "material", "nD")
+PRE_SHA = "abdcf10262496bca4a14d4e7ec4d8781c272f362"   # origin/ladruno when WP-268 branched
+_KERNEL_REL = "SRC/material/nD/LadrunoHSKernel.h"
+
+TOL_HAND = 1e-12      # hand sens and hand-regime C_alg vs dual (measured <= 2.6e-15)
+TOL_DUALOPT = 1e-12   # -cornerSens dual C_alg vs dual chain, all regimes (measured 7.7e-15)
+TOL_RESID = 1e-11     # templated residual at the solver's converged point (measured 1.0e-12)
+TOL_FD_OFFBAND = 1e-6  # corner FD sens away from the cap kink (measured <= 3e-8)
+TOL_IMPLEX = 1e-12    # IMPL-EX tangent vs dual derivative of the executed map (1.3e-15)
+TOL_IMPLEX_FD = 1e-5  # ... vs central FD where the eigen-solver forbids a dual (7.5e-7)
+GAP_MIN = 1e-3        # the pre-WP-268 HSsmall IMPL-EX tangent must miss by at least this
+
+
+def _gxx():
+    g = shutil.which("g++") or shutil.which("c++") or shutil.which("clang++")
+    if g is None:
+        pytest.skip("no C++ compiler available")
+    return g
+
+
+def _build_run(src, includes, td, name):
+    exe = os.path.join(td, name + ".exe")
+    cmd = [_gxx(), "-O2", "-std=c++17", "-ffp-contract=off"]
+    for inc in includes:
+        cmd += ["-I", inc]
+    cmd += [src, "-o", exe, *cxx_runtime_flags()]
+    cc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    assert cc.returncode == 0, f"g++ failed:\n{cc.stderr}"
+    rr = subprocess.run([exe], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    return rr
+
+
+@pytest.fixture(scope="module")
+def oracle():
+    with tempfile.TemporaryDirectory() as td:
+        rr = _build_run(os.path.join(_HERE, "ladruno_hs_dual_check.cpp"), [_SRC_ND], td, "hsdual")
+    assert rr.returncode == 0, f"oracle failed:\n{rr.stdout[-4000:]}\n{rr.stderr}"
+    rows = {}
+    for line in rr.stdout.splitlines():
+        p = line.split()
+        if p:
+            rows.setdefault(p[0], []).append(line)
+    return rr.stdout, rows
+
+
+def _kv(line):
+    return {k: v for k, v in re.findall(r"(\w+)=(\S+)", line)}
+
+
+def test_oracle_ok(oracle):
+    out, rows = oracle
+    assert "LADRUNO_HS_DUAL_OK" in out
+    assert not any(k.startswith("FAIL") for k in rows), [k for k in rows if k.startswith("FAIL")]
+    m = re.search(r"scenarios=(\d+)", out)
+    assert m and int(m.group(1)) >= 60
+
+
+def test_lode_factors(oracle):
+    (line,) = oracle[1]["LODE"]
+    kv = _kv(line)
+    assert kv["value_bitid"] == "1"
+    assert float(kv["err"]) <= 1e-13
+
+
+def test_hand_sens_equal_dual_ift(oracle):
+    rows = oracle[1]["SENS"]
+    regimes = set()
+    for line in rows:
+        p, kv = line.split(), _kv(line)
+        assert float(kv["resid"]) <= TOL_RESID, line
+        if kv["src"] == "hand":
+            regimes.add(p[2])
+            assert float(kv["err"]) <= TOL_HAND, line
+    assert {"shear", "failure", "cap", "tension"} <= regimes
+
+
+def test_full_tangent_equals_dual_chain(oracle):
+    rows = oracle[1]["FULL"]
+    seen = set()
+    for line in rows:
+        p, kv = line.split(), _kv(line)
+        seen.add(p[2])
+        assert kv["stress_bitid"] == "1" and kv["recon_bitid"] == "1", line
+        assert float(kv["err_dualopt"]) <= TOL_DUALOPT, line
+        assert float(kv["sig"]) <= 1e-13, line
+        if p[2] not in ("shear_cap", "failure_cap"):
+            assert float(kv["err"]) <= TOL_HAND, line
+    assert {"shear", "failure", "cap", "shear_cap", "failure_cap", "tension"} <= seen
+    # the gate can tell a symmetrized tangent: the non-associated states are unsymmetric
+    assert max(float(_kv(l)["asym"]) for l in rows) > 0.1
+
+
+def test_corner_fd_sens_measured(oracle):
+    rows = oracle[1]["SENS"]
+    corner = [l for l in rows if _kv(l)["src"] == "fd"]
+    assert len(corner) >= 10
+    # off the cap-hardening kink the shipped FD is good to ~1e-8
+    off = [l for l in corner if float(_kv(l)["deps_v_pc"]) > 1e-9]
+    assert off and all(float(_kv(l)["err"]) <= TOL_FD_OFFBAND for l in off)
+    rows = oracle[1]["BAND"]
+    assert len(rows) >= 8
+    for line in rows:
+        kv = _kv(line)
+        if int(kv["dirs"]) == 0:
+            continue
+        # -cornerSens dual vs a one-sided FD of the stress: right everywhere in the band
+        assert float(kv["err_dual"]) <= 1e-5, line
+        if float(kv["deps_v_pc"]) > 1e-9:
+            assert float(kv["err_fd"]) <= TOL_FD_OFFBAND, line
+
+
+def test_qtr_zero_limit(oracle):
+    # with the shear surface inactive (gamma_p = 0.05): O(q_tr) at q_tr = 6.5e-5
+    for line in oracle[1]["QTR0"]:
+        assert float(_kv(line)["err"]) <= 1e-6, line
+
+
+@pytest.mark.xfail(strict=True, reason="pre-existing (WP-210 scope): at a VIRGIN isotropic "
+                   "state any q > 0 activates shear hardening, so the q_tr = 0 cap-only tangent "
+                   "is 10-26 % too stiff against the one-sided limit; first Newton iteration "
+                   "of an isotropic consolidation only. WP-268 review m2; issue #1201")
+def test_qtr_zero_limit_virgin(oracle):
+    for line in oracle[1]["QTR0V"]:
+        assert float(_kv(line)["err"]) <= 1e-6, line
+
+
+def test_reset_projector_floor(oracle):
+    rows = oracle[1]["DEGEN"]
+    assert len(rows) >= 60
+    for line in rows:
+        if "worst" in line:
+            assert float(line.split("max|C|/C_e=")[1].split()[0]) <= 3.0, line
+            continue
+        kv = _kv(line)
+        fd = float(line.split("dGe_vs_fd=")[1])
+        if fd >= 0.0:   # above the floor: the exact derivative is kept
+            assert fd <= 1e-5, line
+
+
+def test_apex_floor_is_documented(oracle):
+    # sigma_t >= c cot(phi): the exact tangent is 0; the kernel ships exactly 1e-3 C_e
+    # (a Newton-rate floor in the tangent only, never in the stress). Kept on purpose.
+    (line,) = oracle[1]["APEX"]
+    assert "floor_vs_1e-3Ce=0.000e+00" in line
+
+
+def test_mutants_are_caught(oracle):
+    rows = oracle[1]["MUT"]
+    assert len(rows) >= 20
+    for line in rows:
+        kv = _kv(line)
+        if "drop_dq_dGe" in line and not line.split()[1].startswith("hss"):
+            continue   # dG/deps = 0 without HSsmall: the Ge column multiplies zero
+        assert kv["caught"] == "1", line
+
+
+def test_hssmall_dgsec(oracle):
+    partial = 0
+    for line in oracle[1]["GSEC"]:
+        kv = _kv(line)
+        assert kv["bitid"] == "1", line   # G_sec, H_new, virgin, gamma_hist_max unchanged
+        tol = 1e-9 if kv["ref"] == "dual" else 1e-5
+        assert float(kv["err"]) <= tol, line
+        if line.split()[1].startswith("partial_"):
+            # break-the-gate: the pre-WP-268 hand dG_sec/deps held H0 fixed (82-98 % off)
+            partial += 1
+            assert float(kv["err_pre_wp268"]) > 0.1, line
+    assert partial >= 4
+
+
+def test_return_map_tangent_vs_fd(oracle):
+    # C_alg vs a Richardson central FD of the whole return map: independent of every hand
+    # term (this is the leg that sees the partial-reversal defect; measured <= 3.3e-9)
+    rows = oracle[1]["FDC"]
+    assert len(rows) >= 14
+    for line in rows:
+        assert float(_kv(line)["err"]) <= 1e-7, line
+
+
+def test_implex_identity_gate(oracle):
+    rows = oracle[1]["IMPLEX"]
+    assert len(rows) >= 10
+    for line in rows:
+        kv = _kv(line)
+        assert kv["bitid"] == "1", line
+        tol = TOL_IMPLEX if kv["ref"] == "dual" else TOL_IMPLEX_FD
+        assert float(kv["err_shipped"]) <= tol, line
+        if kv["small"] == "1" and "continue" not in line:
+            # break-the-gate: the pre-WP-268 tangent C_e(G_sec) drops dG_sec/deps
+            assert float(kv["err_pre_wp268"]) > GAP_MIN, line
+
+
+def _pre_header(td):
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git not available")
+    r = subprocess.run([git, "-C", _REPO, "show", f"{PRE_SHA}:{_KERNEL_REL}"],
+                       stdin=subprocess.DEVNULL, capture_output=True)
+    if r.returncode != 0:
+        pytest.skip(f"pre-WP-268 commit {PRE_SHA[:9]} not in this clone")
+    d = os.path.join(td, "pre")
+    os.makedirs(d)
+    with open(os.path.join(d, "LadrunoHSKernel.h"), "wb") as f:
+        f.write(r.stdout)
+    return d
+
+
+@pytest.mark.parametrize("src", ["ladruno_hs_bitid_dump.cpp", "ladruno_hs_kernel_check.cpp"])
+def test_double_path_bit_identical_to_pre_wp268(src):
+    with tempfile.TemporaryDirectory() as td:
+        pre = _pre_header(td)
+        path = os.path.join(_HERE, src)
+        old = _build_run(path, [pre, _SRC_ND], td, "old")
+        new = _build_run(path, [_SRC_ND], td, "new")
+    assert old.returncode == 0 and new.returncode == 0
+    assert len(new.stdout) > 0
+    assert new.stdout == old.stdout, "double path of LadrunoHSKernel.h changed bits"

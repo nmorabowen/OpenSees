@@ -199,6 +199,10 @@ LadrunoSANISANDPlaneStrain::getTangent()
 		C = mCe;
 	else if (mTangType == 1)
 		C = mCep;
+	else if (mLadrunoDualTangent != 0 && mLadrunoDualValid)   // Ladruno WP-272: -dualTangent on
+		C = mCepDual;
+	else if (mLadrunoDualTangent != 0 && mLadrunoDualCapped)  // Ladruno WP-272: above the cap
+		C = mCep;
 	else
 		C = mCep_Consistent;
 

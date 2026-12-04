@@ -1212,7 +1212,8 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
     }
     eng.presc.clear();          // WP-232k (D18): per step; nothing else (affineCheck) sees it
     if (res == -1) {
-      dom->revertToLastCommit();
+      { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
+        dom->revertToLastCommit(); }
       if (adapter->trialFail >= 0)                   // WP-232k (D14): name the material and tag
         err += " (" + refuserText(adapter->trialFail) + ")";
       opserr << "ERROR mpm analyze -- step failed at t = " << t0 + dt << ": " << err.c_str()

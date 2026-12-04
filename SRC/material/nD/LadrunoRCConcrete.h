@@ -99,7 +99,17 @@ class LadrunoRCConcrete : public NDMaterial {
   Response* setResponse(const char** argv, int argc, OPS_Stream& s);
   int getResponse(int responseID, Information& matInfo);
 
+  // Ladruno WP-274: the runtime tangent switch -- `dualTangent` (and the umbrella
+  // `exactTangent`) 1 = tangentMode 3 (dual), 0 = the constructor's robust mode.
+  int setParameter(const char** argv, int argc, Parameter& param);
+  int updateParameter(int parameterID, Information& info);
+
  private:
+  // Ladruno WP-274: the mode `dualTangent 0` returns to -- the constructor's
+  // (0 default, 1 -secant, 2 -numericalTangent; 0 when built -dualTangent).
+  // On the wire (schema v10) and copied by getCopy, so a runtime switch survives
+  // a database round trip and comes back to the same robust mode.
+  int tanModeRobust;
   ladruno_rc_kernel::Params P;       // material constants + backbones (kernel-side)
   ladruno_rc_kernel::RCHist histN;   // committed history
   ladruno_rc_kernel::RCHist histTr;  // trial history (overwritten each integrate)
@@ -139,7 +149,7 @@ class LadrunoRCConcrete : public NDMaterial {
 
   // helpers
   void setupDim(void);
-  void integrate(bool do_implex, double tfac);
+  void integrate(bool do_implex, double tfac, bool do_tangent = true);   // do_tangent: Ladruno WP-263
   void condenseTangent(void);
   void resetViewTangent(void);       // elastic tangent of the current view (condensed / confined)
   double implexTimeFactor(void) const;
