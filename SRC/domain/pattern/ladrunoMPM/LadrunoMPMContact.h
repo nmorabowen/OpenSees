@@ -538,19 +538,35 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
       double *vA = &cv1[VI(fA, i)], *vB = &cv1[VI(fB, i)];
       double *r = &rec[(size_t)q * RL];
       double *n = &pairN[(size_t)q * nd];
+      // Amendment 2 (K4''): the components a `fix` holds at the node (the fix part of
+      // applyConditions, the same in every field) leave both gradients before the normal
+      unsigned held = 0u;
+      {
+        int ijk[3];
+        grid.extIJK(i, ijk);
+        for (int d = 0; d < nd; d++) {
+          if (ijk[d] <= 0) held |= fc.fixMask[2 * d];
+          if (ijk[d] >= grid.n[d]) held |= fc.fixMask[2 * d + 1];
+        }
+      }
+      double gA[3], gB[3];
+      for (int a = 0; a < nd; a++) {
+        gA[a] = (held & (1u << a)) ? 0.0 : GA[a];
+        gB[a] = (held & (1u << a)) ? 0.0 : GB[a];
+      }
       // K4': the larger mass gradient gives the normal, out of A into B
       double sA = 0.0, sB = 0.0;
-      for (int a = 0; a < nd; a++) sA += GA[a] * GA[a];
-      for (int a = 0; a < nd; a++) sB += GB[a] * GB[a];
+      for (int a = 0; a < nd; a++) sA += gA[a] * gA[a];
+      for (int a = 0; a < nd; a++) sB += gB[a] * gB[a];
       const double NA = std::sqrt(sA), NB = std::sqrt(sB);
       bool zeroN = false;
       if (NA > NB) {
-        for (int a = 0; a < nd; a++) n[a] = GA[a] / NA;
+        for (int a = 0; a < nd; a++) n[a] = gA[a] / NA;
       } else if (NB > NA) {
-        for (int a = 0; a < nd; a++) n[a] = -GB[a] / NB;
+        for (int a = 0; a < nd; a++) n[a] = -gB[a] / NB;
       } else {
         double dd[3], sD = 0.0;
-        for (int a = 0; a < nd; a++) dd[a] = GA[a] - GB[a];
+        for (int a = 0; a < nd; a++) dd[a] = gA[a] - gB[a];
         for (int a = 0; a < nd; a++) sD += dd[a] * dd[a];
         const double ND = std::sqrt(sD);
         if (ND > 0.0) for (int a = 0; a < nd; a++) n[a] = dd[a] / ND;

@@ -337,3 +337,37 @@ def test_k5p_gap_open_then_closed():
     assert corrected > 0, "the gap never closed"
     q = _l(ops.mpm("debug", "contact"))
     assert q[11] > 0.0, q
+
+
+# --------------------------------------------------------------------------- #
+#  Amendment 2 (K4''): fixed components leave the normal                       #
+# --------------------------------------------------------------------------- #
+def test_k4pp_symmetry_plane_normal_is_vertical_and_corrected():
+    """A half model on `fix xmin x`: block 2 falls onto block 1, both against x = 0. At the pair
+    nodes on the plane the raw gradients keep an x part (no mirror mass), but x is held by the
+    fix, so K4'' zeroes it: n = (0, +-1) exactly, and the node is corrected once the gap closes
+    (with K4' alone n was almost horizontal there and v_rn ~ 0: never corrected, C5's 0.14 h)."""
+    nd = 2
+    ops = _ops()
+    cmds = [("wipe", []), ("model", ["basic", "-ndm", 2, "-ndf", 2]),
+            ("nDMaterial", ["ElasticIsotropic", 1, 2.0e7, 0.3]),
+            ("mpm", ["grid", 232, "-origin", 0.0, 0.0, "-h", 0.125, "-cells", 8, 16,
+                     "-basis", "linear"]),
+            ("mpm", ["body", 1, "box", 0.0, 0.5, 0.5, 1.0, "-ppc", 2, "-mat", 1, "-rho", 2000.0]),
+            ("mpm", ["body", 2, "box", 0.0, 1.0625, 0.5, 1.5625, "-ppc", 2, "-mat", 1,
+                     "-rho", 2000.0]),
+            ("mpm", ["velocity", 2, "uniform", 0.0, -5.0]),
+            ("mpm", ["fix", "xmin", "x"]), ("mpm", ["contact", 1, 2, "-mu", 0.3])]
+    build(ops, cmds)
+    ops.mpm("debug", "contact", "record", "on")
+    plane, corrected = 0, 0
+    for _ in range(100):
+        ops.mpm("analyze", 1, 2.0e-4)
+        for r in _records(_l(ops.mpm("debug", "contact", "nodes")), nd):
+            GA, n = r[8:8 + nd], r[8 + 2 * nd:8 + 3 * nd]
+            if GA[0] != 0.0 and n[0] == 0.0 and r[5] != 0.0:   # a plane node: raw x kept, n has none
+                plane += 1
+                assert abs(n[1]) == 1.0, r
+                corrected += r[5] in (2.0, 3.0)
+    assert plane > 0, "no pair node on the symmetry plane"
+    assert corrected > 0, "the plane's pair nodes were never corrected"

@@ -599,7 +599,9 @@ mpm contact 1 2 -mu 0.3
 - **What it does.** Every body named in a row gets its own velocity field on the grid (a
   multi-velocity grid, Bardenhagen, Brackbill & Sulsky 2000). Every other body shares the
   common field, which is today's single field. Where two joined fields meet at a node, the
-  normal comes from the larger mass gradient. If they approach **and** their particle extents
+  normal comes from the larger mass gradient, without the components a `fix` holds at that node
+  (K4″: on a symmetry plane the normal is the plane's own, not the half model's edge). If they
+  approach **and** their particle extents
   along the normal meet (the gap test, K5′: the farthest particle edge of one body reaches the
   nearest of the other, at the step start), their normal relative velocity is removed and
   friction acts once per step. Without the gap test a pair engaged up to 1.5–3 h before the
