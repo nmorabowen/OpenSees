@@ -1674,9 +1674,13 @@ def row_forced_conditions(program, key, probes=Z_ROW_PROBES, seed=Z_ROW_PROBE_SE
 # on the augmented rows (face_projection with Z), that field is an interior field of the face, and the
 # second clearance solve of upper_interior_field (as costly as the first) is skipped. The reuse is accepted
 # only when, after the projection, every raised condition clears by INTERIOR_REUSE_MIN of its kind's scale
-# (a hundred times the checker's TOL_INTERIOR_MIN) and no condition outside Z exceeds TOL_CONE_MARGIN of
-# its scale; otherwise the full construction runs. Producer settings; the checker judges the field.
-INTERIOR_REUSE_MIN = 1e-4
+# (ten times the checker's TOL_INTERIOR_MIN) and no condition outside Z exceeds TOL_CONE_MARGIN of its
+# scale; otherwise the full construction runs, and program._interior_reuse says why. Producer settings; the
+# checker judges the field. Not a hundred times: a clearance at its cap is Z_CAP_FRACTION / h_e (halved
+# when the second solve held it), the kind's scale about 1 / h_min, so on an adapted mesh (h_e / h_min of
+# ten or more) the clearances of the large elements sit near 1e-5 of the scale: upper3d_fixed_phi30 v0
+# iter4 refused a 1e-4 margin and fell back to the full construction, which clears to the same order.
+INTERIOR_REUSE_MIN = 1e-5
 INTERIOR_REUSE_MAX_MOVE = 1e-3
 
 
@@ -1697,6 +1701,7 @@ def interior_from_apex_clearance(program, apex_zero=None):
     velocity = fields["element_velocity"] if program.layout["broken"] else fields["velocity"]
     velocity, footing, move = face_projection(program, velocity, fields["footing_velocity"], face)
     if not move <= INTERIOR_REUSE_MAX_MOVE:
+        program._interior_reuse = {"source": "apex_clearance", "refused": True, "projection_move": move}
         return None
     cv, cj, vol, jmp = upper_conditions(geo, velocity)
     flow_z, jump_z = apex_zero_masks(geo, face)
@@ -1718,7 +1723,9 @@ def interior_from_apex_clearance(program, apex_zero=None):
     info = {"source": "apex_clearance", "projection_move": move, "worst_condition": worst,
             "worst_raised_clearance": worst_raised, "n_raised": int(len(raised)), "n_unraised": 0,
             "n_apex_zero": 0 if face is None else int(len(face))}
+    program._interior_reuse = info
     if worst > contract.TOLERANCES["TOL_CONE_MARGIN"] or worst_raised > -INTERIOR_REUSE_MIN:
+        info["refused"] = True
         return None
     return velocity, footing, info
 
