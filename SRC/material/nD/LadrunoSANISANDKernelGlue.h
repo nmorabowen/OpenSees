@@ -66,6 +66,7 @@
 #include <cstring>        // Ladruno WP-279: memcmp, the replay's bit check
 #include <limits>
 #include <LadrunoSANISANDKernel.h>
+#include <LadrunoThreads.h>   // Ladruno WP-279: LadrunoOutputGuard (the warn thunks run on update workers)
 
 namespace ladruno_sanisand_kernel {
 
@@ -98,18 +99,31 @@ struct Glue {
     // PROCESS-WIDE budget of 10 (a separate counter from vanilla's, which no
     // longer runs on this path: a process running both vanilla ManzariDafalias
     // and LadrunoSANISAND can print up to 10 of each, 20 lines).
+    //
+    // Ladruno WP-279: both run on OpenMP update workers since WP-258 admitted
+    // IntScheme 1 to the threaded loops. WP-258 put ManzariDafalias.cpp's copies of
+    // these prints under LadrunoOutputGuard, but on LadrunoSANISAND that vanilla code
+    // no longer runs (WP-272 routes IntScheme 1 here), so these two were unguarded:
+    // concurrent multi-part `opserr <<` writes from workers into one stream. Now the
+    // budget is claimed with ONE fetch_add (k < 10 prints, k + 1 == 10 also prints the
+    // suppression line: the serial sequence exactly, no overshoot; the pre-check keeps
+    // the counter bounded) and the lines print under the guard.
     static void warnClampThunk(void *s, double p)
     {
         H &h = *static_cast<H *>(s);
         static std::atomic<int> ladrunoClampWarnCount(0);
-        if (ladrunoClampWarnCount.load() < 10) {
+        if (ladrunoClampWarnCount.load() >= 10)
+            return;
+        const int k = ladrunoClampWarnCount.fetch_add(1);
+        if (k < 10) {
+            LadrunoOutputGuard ladrunoOut;                       // Ladruno WP-279
             opserr << "WARNING ManzariDafalias::ModifiedEuler() - material tag "
                    << h.getTag() << ": mean stress p = " << p
                    << " is below the floor m_Pmin + m_Presidual = " << h.m_Pmin + h.m_Presidual
                    << "; CLAMPING the stress to p = " << h.m_Pmin
                    << " (deviator preserved). The result at this integration point is set "
                    << "by the clamp, not by the model." << endln;
-            if (ladrunoClampWarnCount.fetch_add(1) + 1 == 10)
+            if (k + 1 == 10)
                 opserr << "WARNING ManzariDafalias: further ModifiedEuler() low-p clamp "
                        << "warnings suppressed (budget 10 per process)." << endln;
         }
@@ -119,7 +133,11 @@ struct Glue {
     {
         H &h = *static_cast<H *>(s);
         static std::atomic<int> ladrunoSubstepCapWarnCount(0);
-        if (ladrunoSubstepCapWarnCount.load() < 10) {
+        if (ladrunoSubstepCapWarnCount.load() >= 10)
+            return;
+        const int k = ladrunoSubstepCapWarnCount.fetch_add(1);
+        if (k < 10) {
+            LadrunoOutputGuard ladrunoOut;                       // Ladruno WP-279
             opserr << "WARNING ManzariDafalias::ModifiedEuler() - material tag "
                    << h.getTag() << ": substep cap " << h.mMaxSubstepsInME
                    << " reached at T = " << T << ", dT = " << dT
@@ -141,7 +159,7 @@ struct Glue {
                    << " COMMIT time no element acts on it at all --"
                    << " Domain::commit() drops the return."
                    << endln;
-            if (ladrunoSubstepCapWarnCount.fetch_add(1) + 1 == 10)
+            if (k + 1 == 10)
                 opserr << "WARNING ManzariDafalias: further ModifiedEuler() substep-cap"
                        << " warnings suppressed (budget 10 per process)." << endln;
         }

@@ -12,11 +12,18 @@ leave the state and the census untouched; and the census of what was computed.
 BREAK THE GATE: each sabotaged copy in MUTANTS must make that program fail on the checks named
 for it. A mutant is an exact text replacement in one source file, and its anchor must still be
 in the source, so a refactor cannot turn one into a no-op unnoticed.
+
+THREADS (the 4-thread hang of #1223): when this g++ can build OpenMP, the check is compiled with
+-fopenmp and its section 10 drives 48 instances per strategy and scheme through `omp parallel
+for` update / tangent / commit loops (4 threads, 1 MB worker stacks) against a serial twin set,
+bit for bit.
 """
 import os
+import subprocess
 
 import pytest
 
+from _cxx import cxx_runtime_flags
 import test_wp278_sanisand_dual_window_cpp as w278
 
 pytestmark = [pytest.mark.zone_a]
@@ -114,32 +121,83 @@ def test_mutant_anchors_are_in_the_source(name):
     assert _mutate(name) != _source(MUTANTS[name][0])
 
 
+def _openmp_flag(b):
+    """'-fopenmp' when this g++ builds and links an OpenMP program, else None (the check's
+    threaded leg, section 10, is then compiled out and test_threaded_leg_ran skips)."""
+    src = os.path.join(b.td, "omp_probe.cpp")
+    with open(src, "w", encoding="utf-8") as fh:
+        fh.write("#include <omp.h>\nint main() { int n = 0;\n#pragma omp parallel reduction(+:n)\n"
+                 "n += 1;\nreturn n > 0 ? 0 : 1; }\n")
+    exe = os.path.join(b.td, "omp_probe.exe")
+    r = subprocess.run([b.gpp, "-fopenmp", src, "-o", exe, *cxx_runtime_flags()],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    return "-fopenmp" if r.returncode == 0 else None
+
+
+def _obj_omp(b, src, name, flag):
+    """b.obj with the OpenMP flag (the check only: the material sources carry no pragma)."""
+    if flag is None:
+        return b.obj(src, name)
+    out = os.path.join(b.td, name + ".o")
+    cc = subprocess.run([b.gpp, "-O1", "-std=c++17", "-ffp-contract=off", "-DOPS_PROFILE_DISABLE",
+                         "-w", flag, b.rsp, "-c", src, "-o", out],
+                        stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    assert cc.returncode == 0, f"g++ failed on {src}:\n{cc.stderr[-4000:]}"
+    return out
+
+
 @pytest.fixture(scope="module")
 def build(tmp_path_factory):
     import concurrent.futures
     b = w278._Build(tmp_path_factory.mktemp("wp279_lazy"))
+    b.omp = _openmp_flag(b)
     jobs = [(os.path.join(_SRC, f), os.path.basename(f)[:-4]) for f in w278._FILES]
-    jobs.append((_CHECK, "check279"))
     jobs.append((_TARGETS["mat"], "LadrunoSANISAND"))
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 2) as ex:
         objs = list(ex.map(lambda j: b.obj(*j), jobs))
     b.objs = dict(zip([j[1] for j in jobs], objs))
+    b.objs["check279"] = _obj_omp(b, _CHECK, "check279", b.omp)
     return b
 
 
 def _link(build, replace=None):
-    """Every object, with `replace` = {basename: object} swapped in."""
+    """Every object, with `replace` = {basename: object} swapped in, plus the OpenMP flag when
+    the check was built with it (b.run hands this list straight to the linker)."""
     objs = dict(build.objs)
     objs.update(replace or {})
-    return list(objs.values())
+    return list(objs.values()) + ([build.omp] if build.omp else [])
 
 
-def test_lazy_dual_on_the_real_classes(build):
+@pytest.fixture
+def omp_env(monkeypatch):
+    # 4 threads, and 1 MB worker stacks (the Windows default reserve): a replay whose frames
+    # would not fit an OpenMP worker fails here too, not only on the engine
+    monkeypatch.setenv("OMP_STACKSIZE", "1M")
+    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+
+
+def test_lazy_dual_on_the_real_classes(build, omp_env):
     rc, ok, bad, out = build.run(_link(build), "real279")
     assert rc == 0 and not bad, "\n".join(bad) or out[-3000:]
-    assert {ln.split("/")[0] for ln in ok} == set(CASES)
+    labels = {ln.split("/")[0] for ln in ok}
+    assert set(CASES) <= labels <= set(CASES) | {"omp_scheme1", "omp_scheme2"}, labels
     assert len(ok) >= 4 * 30, len(ok)
     print(f"\n{len(ok)} checks passed")
+
+
+def test_threaded_leg_ran(build, omp_env):
+    """The 4-thread hang of #1223: the OpenMP leg must have run, on more than one thread, for
+    all three strategies and both schemes, bit-identical to its serial twins."""
+    if build.omp is None:
+        pytest.skip("this g++ cannot build OpenMP programs")
+    rc, ok, bad, out = build.run(_link(build), "omp279")
+    assert rc == 0 and not bad, "\n".join(bad) or out[-3000:]
+    omp = [ln for ln in ok if ln.startswith("omp_")]
+    assert any("more than one thread" in ln for ln in omp), omp
+    for sch in ("omp_scheme1", "omp_scheme2"):
+        for s in ("eager", "lazy", "adaptive"):
+            assert any(ln.startswith(sch + "/") and f"OpenMP, {s}: every read" in ln for ln in omp), \
+                (sch, s, omp)
 
 
 @pytest.mark.parametrize("name", sorted(MUTANTS))

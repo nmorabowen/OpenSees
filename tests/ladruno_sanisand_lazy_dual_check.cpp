@@ -21,6 +21,9 @@
 #include <map>
 #include <utility>
 #include <vector>
+#ifdef _OPENMP
+#include <omp.h>                 // WP-279: the threaded leg (runOmp)
+#endif
 
 #include <Channel.h>
 #include <DummyStream.h>
@@ -457,10 +460,83 @@ static void run(const Case &c)
     w.del();
 }
 
+#ifdef _OPENMP
+// ---- 10. the threaded loops (the WP-279 hang under 4 threads, #1223): many instances,
+// each driven on its own path, in the order Domain::update / the WP-192 tangent loop /
+// Domain::commit use -- an update loop, a tangent loop, a second update loop, a commit
+// loop and a tangent loop AFTER the commit (where a lazy point replays) -- every loop an
+// `omp parallel for`, against a serial twin set driven identically. Every read and every
+// state must be the serial twin's bits, under all three strategies and both schemes. Each
+// body sets ladruno_tlInRegion, as ladruno_parallelFor does, so the material takes its
+// threaded-region branches (Matrix per-thread work areas, the output guard). Built only
+// with -fopenmp (the harness probes for it).
+static Vector ompEps(const Case &c, int i, int k, double f)
+{   // a distinct path per instance (a different deviatoric rate)
+    return eps(c, 5 * ISO, DEV * (k - 1 + f) * (1.0 + 0.07 * (i % 9)));
+}
+static void runOmp()
+{
+    const int N = 48;
+    static const char *SN[3] = { "eager", "lazy", "adaptive" };
+    for (int sch = 1; sch <= 2; sch++)
+    for (int s = 0; s < 3; s++) {
+        const Case c = { sch, false };
+        snprintf(label, sizeof(label), "omp_scheme%d", sch);
+        std::vector<NDMaterial *> par(N), ser(N);
+        for (int i = 0; i < N; i++) {
+            par[i] = make(c, 1, STRATEGY_CODE[s]);
+            ser[i] = make(c, 1, STRATEGY_CODE[s]);
+            gravity(c, par[i]); gravity(c, ser[i]);
+            stage(par[i], 1); stage(ser[i], 1);
+        }
+        std::vector<Row> tp(N), ts(N), tp2(N), ts2(N);
+        bool reads = true, states = true;
+        for (int k = 1; k <= 8; k++) {
+            #pragma omp parallel for schedule(dynamic, 1)
+            for (int i = 0; i < N; i++) { ladruno_tlInRegion = 1; par[i]->setTrialStrain(ompEps(c, i, k, 0.5)); }
+            #pragma omp parallel for schedule(dynamic, 1)
+            for (int i = 0; i < N; i++) { ladruno_tlInRegion = 1; tp[i] = tang(par[i]); }
+            #pragma omp parallel for schedule(dynamic, 1)
+            for (int i = 0; i < N; i++) { ladruno_tlInRegion = 1; par[i]->setTrialStrain(ompEps(c, i, k, 1.0)); }
+            #pragma omp parallel for schedule(dynamic, 1)
+            for (int i = 0; i < N; i++) { ladruno_tlInRegion = 1; par[i]->commitState(); }
+            #pragma omp parallel for schedule(dynamic, 1)
+            for (int i = 0; i < N; i++) { ladruno_tlInRegion = 1; tp2[i] = tang(par[i]); }
+            ladruno_tlInRegion = 0;      // back on the main thread (it is thread_local)
+            for (int i = 0; i < N; i++) {
+                ser[i]->setTrialStrain(ompEps(c, i, k, 0.5));
+                ts[i] = tang(ser[i]);
+                ser[i]->setTrialStrain(ompEps(c, i, k, 1.0));
+                ser[i]->commitState();
+                ts2[i] = tang(ser[i]);
+            }
+            for (int i = 0; i < N; i++) {
+                reads = reads && same(tp[i], ts[i]) && same(tp2[i], ts2[i]);
+                states = states && same(state(par[i]), state(ser[i]));
+            }
+        }
+        double mis = 0.0, rep = 0.0;
+        for (int i = 0; i < N; i++) { mis += stat(par[i], S_MISMATCH); rep += stat(par[i], S_REPLAY); }
+        char what[160];
+        snprintf(what, sizeof(what), "OpenMP, %s: every read and state is the serial twin's", SN[s]);
+        check(reads && states, what);
+        snprintf(what, sizeof(what), "OpenMP, %s: no replay missed the double pass's bits", SN[s]);
+        check(mis == 0.0 && (s != LAZY || sch != 1 || rep > 0.0), what);
+        for (int i = 0; i < N; i++) { delete par[i]; delete ser[i]; }
+    }
+    snprintf(label, sizeof(label), "omp_scheme1");
+    check(omp_get_max_threads() > 1, "OpenMP: more than one thread (else the leg is vacuous)");
+}
+#endif
+
 int main()
 {
     const Case cases[4] = { {1, false}, {1, true}, {2, false}, {2, true} };
     for (int i = 0; i < 4; i++) run(cases[i]);
+#ifdef _OPENMP
+    omp_set_num_threads(4);
+    runOmp();
+#endif
     printf("failures %d\n", failures);
     return failures ? 1 : 0;
 }
