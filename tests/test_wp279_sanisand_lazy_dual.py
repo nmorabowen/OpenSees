@@ -307,27 +307,46 @@ def test_lazy_computes_only_what_is_read(case):
 
 
 def test_replay_command_costs_what_off_costs():
-    """ladrunoSANISANDReplay integrates a private getCopy of the prototype once per call and
-    never reads its tangent: under the default it records and computes nothing. Printed, not
-    gated: the wall time against `off` (WP-278 measured 1.35x before WP-279)."""
+    """ladrunoSANISANDReplay integrates a private getCopy(type) of the PROTOTYPE once per call and
+    never reads its tangent: under the default (adaptive) that fresh copy runs the double kernel
+    and owes a dual that nobody computes. The command deletes the copy, so its dualTangentStats
+    cannot be read. What is gated is that the default and `off` replay the SAME input state to
+    the same bits, census and trace included (no dual pass, no double count). The wall time
+    against `off` is printed, not gated (WP-278 measured 1.35x before WP-279).
+
+    The input state is built ONCE, on an `off` free cube. On a free-DOF deck the tangent moves
+    the converged path (the WP-278 free-cube pins), so states taken from a Newton run in each
+    mode differ (the first version of this test did that, and failed)."""
     import sys
     import os
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                     "Ladruno_scripts"))
     import sanisand_replay as sr
+    _free_cube(("-dualTangent", "off"))
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 2.0e-4)
+    assert ops.analyze(5) == 0
+    sig, alpha, ain, z = _g("stress"), _g("alpha"), _g("alpha_in"), _g("fabric")
+    e = _g("state")[24]
+    de = [-1.0e-4, -1.0e-4, 4.0e-4, 0.0, 0.0, 0.0]
+
+    def digest(r):
+        return ([r["rc"]] + _hex(r["sigma"]) + _hex(r["alpha"]) + _hex(r["alpha_in"]) + _hex(r["z"])
+                + _hex([r["e"]]) + _hex(list(r["stats"].values()))
+                + [(x["code"], float(x["T"]).hex(), float(x["dT"]).hex()) for x in r["trace"]])
+
     walls, outs = {}, {}
     for name, extra in (("off", ("-dualTangent", "off")), ("default", ())):
-        _free_cube(extra)
-        ops.algorithm("Newton")
-        ops.integrator("LoadControl", 2.0e-4)
-        assert ops.analyze(5) == 0
-        sig, alpha, ain, z = _g("stress"), _g("alpha"), _g("alpha_in"), _g("fabric")
-        e = _g("state")[24]
-        de = [-1.0e-4, -1.0e-4, 4.0e-4, 0.0, 0.0, 0.0]
+        # only the prototype (tag 1) matters: the command copies it and loads the state above
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 3)
+        ops.nDMaterial("LadrunoSANISAND", 1, *snc.PARAMS, 1, 2, 1, 1e-7, 1e-7, *extra)
         t0 = time.perf_counter()
         res = [sr.replay(ops, 1, sig, alpha, ain, z, e, de, "tensionPositive") for _ in range(200)]
         walls[name] = time.perf_counter() - t0
-        outs[name] = [_hex(r["sigma"]) for r in res]
-    assert outs["default"] == outs["off"], "the replay's stress moved with the tangent mode"
+        outs[name] = [digest(r) for r in res]
+    assert all(r[0] == 0 for r in outs["off"]), "VACUOUS: a replay was refused"
+    assert all(r == outs["off"][0] for r in outs["off"]), "the replay is not repeatable"
+    assert outs["default"] == outs["off"], "the replay's output moved with the tangent mode"
     print(f"\nreplay x200: off {walls['off']:.3f} s, default {walls['default']:.3f} s "
           f"({walls['default'] / walls['off']:.2f}x)")
