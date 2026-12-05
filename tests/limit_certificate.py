@@ -1045,12 +1045,17 @@ class Conditioning:
         self.estimate = float(s[0]) / kept
         self.text = "dense singular value decomposition of the whole reduced system"
 
+    direct_first = True     # tests switch it off to exercise the deflation route on small cases
+
     def _factor_sparse(self):
-        """An eigenvalue route on a normal matrix of A_hat (17.1): A_hat A_hat^T first, with its proved dependent rows
-        deleted, then, if that proves nothing and A_hat has no more rows than unknowns, A_hat^T A_hat, which can prove
-        full row rank only. The first refusal is the one reported."""
+        """An eigenvalue route on a normal matrix of A_hat (17.1): A_hat A_hat^T, with its proved dependent rows, and,
+        when A_hat has no more rows than unknowns, A_hat^T A_hat, which can prove full row rank only; the sparser one
+        first (footing rows that all share the six footing unknowns). The first refusal is the one reported."""
         first = None
-        for by_rows in ((True, False) if self.n_rows <= self.n_cols else (True,)):
+        counts = np.bincount(self.a_hat.indices, minlength=self.n_cols).astype(float)
+        fill_rows, fill_cols = float(np.sum(counts ** 2)), float(np.sum(np.diff(self.a_hat.indptr).astype(float) ** 2))
+        order = (True, False) if fill_rows <= fill_cols else (False, True)       # the sparser normal matrix first
+        for by_rows in (order if self.n_rows <= self.n_cols else (True,)):
             self.refusal, self.dependent, self.proofs = None, 0, [proof for proof in self.proofs if proof["route"] == "shape_forced_zeros"]
             try:
                 self._normal_route(by_rows)
@@ -1095,7 +1100,43 @@ class Conditioning:
             self.factor_bytes = max(self.factor_bytes, lu.bytes_peak)
             return lu
 
-        keep, full_value = None, None
+        def search(matrix, pattern_order, wanted):
+            """A shift with exactly ``wanted`` eigenvalues of ``matrix`` below it, above its own residual bound.
+
+            Returns (shift, Ritz value or None, residual, first estimate, refusal text or None)."""
+            lu = factor(matrix, low, pattern_order)
+            if lu.negative != wanted:
+                return (None, None, None, None,
+                        f"{lu.negative - wanted} eigenvalues of the normal matrix lie below {low:.3e} beyond the {wanted} "
+                        f"proved zeros: a singular value may lie between the rank threshold and {math.sqrt(SHIFT_REL):.0e} sigma_max")
+            size = matrix.shape[0]
+            inverse = spla.LinearOperator((size, size), matvec=lu.solve, dtype=float)
+            rough = float(spla.eigsh(matrix, k=1, sigma=low, which="LA", OPinv=inverse, return_eigenvectors=False, tol=1e-6)[0])
+            del lu, inverse                     # one factorisation in memory at a time
+            residual = None
+            for share in (0.9, 0.7, 0.5, 0.25, 0.1, 0.01, 0.001):       # the rough value may sit above the eigenvalue
+                trial = share * rough
+                if trial <= 2.0 * low:
+                    break
+                lu_two = factor(matrix, trial, pattern_order)
+                if lu_two.negative == wanted:
+                    residual = (lu_two.residual() + formation + 4.0 * UNIT_ROUNDOFF * (upper ** 2 + trial)) * RESIDUAL_SAFETY
+                    if trial > residual and math.sqrt(trial - residual) > threshold:
+                        value = None
+                        try:
+                            inverse_two = spla.LinearOperator((size, size), matvec=lu_two.solve, dtype=float)
+                            pair = spla.eigsh(matrix, k=1, sigma=trial, which="LA", OPinv=inverse_two, tol=1e-10)
+                            z, value = pair[1][:, 0], float(pair[0][0])
+                            self.ritz_residual = float(np.linalg.norm(matrix @ z - value * z) / (abs(value) * np.linalg.norm(z)))
+                        except spla.ArpackError:
+                            value = None
+                        return trial, value, residual, rough, None
+                del lu_two                      # an eigenvalue lies below this shift, or the shift is within its residual
+            return (None, None, residual, rough,
+                    f"no shift above {low:.3e} has exactly the {wanted} proved zero eigenvalues below it and exceeds its "
+                    f"residual bound (first estimate {rough:.3e}, last residual bound {residual})")
+
+        keep, full_value, found = None, None, None
         seen = factor(normal, low, order).negative   # a first look just above zero: how many zeros to explain
         if by_rows:
             wanted = 0
@@ -1117,49 +1158,29 @@ class Conditioning:
                 bound, drop = proved
                 self.dependent = seen
                 self.proofs.append({"route": "null_space_basis", "count": int(seen), "residual_bound": bound})
-                keep = np.setdiff1d(np.arange(self.n_rows), drop)
-                kept = self.a_hat[keep]
-                normal = (kept @ kept.T).tocsc()
-                order = nested_dissection(normal)
+                # Direct first: A_hat A_hat^T - s I with exactly the seen proved eigenvalues below s. It is the tighter
+                # bound (sigma_r(A_hat) itself) and holds unless the factors grow; then deflate (below).
+                found = search(normal, order, seen) if self.direct_first else (None,) * 5
+                keep = np.setdiff1d(np.arange(self.n_rows), drop)     # the minimum-norm correction uses the kept rows
+                if found[0] is None:
+                    kept = self.a_hat[keep]
+                    normal = (kept @ kept.T).tocsc()
+                    order = nested_dissection(normal)
         else:
             wanted = self.n_cols - self.n_rows          # the zeros of A_hat^T A_hat when no row is dependent
             if seen != wanted:
                 return
-        lu = factor(normal, low, order)
-        if lu.negative != wanted:
-            self._refuse("conditioning", "kappa_bound", f"after deleting the {seen} proved dependent rows, {lu.negative - wanted} "
-                         f"eigenvalues of the kept rows' normal matrix lie below {low:.3e}: a singular value may lie between the rank "
-                         f"threshold and {math.sqrt(SHIFT_REL):.0e} sigma_max")
-            return
-        size = normal.shape[0]
-        inverse = spla.LinearOperator((size, size), matvec=lu.solve, dtype=float)
-        rough = float(spla.eigsh(normal, k=1, sigma=low, which="LA", OPinv=inverse, return_eigenvectors=False, tol=1e-6)[0])
-        del lu, inverse                     # one factorisation in memory at a time
-        shift, value, residual = None, None, None
-        for share in (0.9, 0.7, 0.5, 0.25, 0.1, 0.01, 0.001):       # the rough value may sit above the eigenvalue
-            trial = share * rough
-            if trial <= 2.0 * low:
-                break
-            lu_two = factor(normal, trial, order)
-            if lu_two.negative == wanted:
-                residual = (lu_two.residual() + formation + 4.0 * UNIT_ROUNDOFF * (upper ** 2 + trial)) * RESIDUAL_SAFETY
-                if trial > residual and math.sqrt(trial - residual) > threshold:
-                    shift = trial
-                    try:
-                        inverse_two = spla.LinearOperator((size, size), matvec=lu_two.solve, dtype=float)
-                        pair = spla.eigsh(normal, k=1, sigma=shift, which="LA", OPinv=inverse_two, tol=1e-10)
-                        z, value = pair[1][:, 0], float(pair[0][0])
-                        self.ritz_residual = float(np.linalg.norm(normal @ z - value * z) / (abs(value) * np.linalg.norm(z)))
-                    except spla.ArpackError:
-                        value = None
-                    break
-            del lu_two                      # an eigenvalue lies below this shift, or the shift is within its residual
+        if found is None or found[0] is None:
+            found = search(normal, order, wanted)
+        shift, value, residual, rough, message = found
         if shift is None:
-            self._refuse("conditioning", "kappa_bound",
-                         f"no shift above {low:.3e} has exactly the {wanted} proved zero eigenvalues below it and exceeds its "
-                         f"residual bound (first estimate {rough:.3e}, last residual bound {residual})")
+            self._refuse("conditioning", "kappa_bound", message)
             return
-        self._normal_shift = (normal, order, keep) if by_rows else None
+        deflated = keep is not None and normal.shape[0] == len(keep) and len(keep) < self.n_rows
+        if by_rows:
+            self._normal_shift = (normal, order, keep) if keep is None or deflated else (None, None, keep)
+        else:
+            self._normal_shift = None
         self.refusal = None
         self.method = "eigen_normal_rows" if by_rows else "eigen_normal_columns"
         lower = math.sqrt(shift - residual)
@@ -1171,12 +1192,12 @@ class Conditioning:
         below = (seen + self.empty_rows) if by_rows else wanted + self.total_unknowns - self.n_cols
         self.completeness = {"route": "inertia", "shift": shift, "count_below": int(below)}
         self.kappa = self.sigma_max_upper / self.sigma_min_lower
-        estimate_value = full_value if keep is not None and full_value else value
+        estimate_value = full_value if deflated and full_value else value
         self.estimate = math.sqrt(top / estimate_value) if estimate_value else None
-        what = "A_hat^T A_hat" if not by_rows else ("A_K A_K^T, the rows kept after the proved dependent ones" if keep is not None
+        what = "A_hat^T A_hat" if not by_rows else ("A_K A_K^T, the rows kept after the proved dependent ones" if deflated
                                                      else "A_hat A_hat^T")
         self.text = (f"inertia of the factorised {what} at shift {shift:.3e}; sigma_max from a norm bound"
-                     + (f"; null-space basis from {self.null_route}; interlacing" if self.dependent else ""))
+                     + (f"; null-space basis from {self.null_route}" if self.dependent else "") + ("; interlacing" if deflated else ""))
 
     def _dependent_rows(self, lu, low, threshold, seen):
         """Prove ``seen`` dependent rows with left null vectors. Returns the residual bound, or None after a refusal.
@@ -1311,6 +1332,11 @@ class Conditioning:
             return vt.T @ ((u.T @ residual_hat) / s)
         if self._normal_shift is not None:
             normal, order, keep = self._normal_shift
+            if normal is None:             # proved on A_hat A_hat^T; the correction solves on the kept rows A_K
+                kept = self.a_hat[keep]
+                normal = (kept @ kept.T).tocsc()
+                order = nested_dissection(normal)
+                self._normal_shift = (normal, order, keep)
             if self._lu is None:           # factorised again on first use: only one factorisation is held at a time
                 self._lu = FrontalLDL(normal, order, self.factor_bytes_max)     # positive definite: no shift
             if keep is None:

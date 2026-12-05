@@ -2256,3 +2256,20 @@ def test_checker_files_carry_no_private_material():
         assert text.isascii(), path.name
         for word in forbidden:
             assert word not in text, f"{word!r} in {path.name}"
+
+
+def test_deflation_route_proves_a_looser_bound_on_the_kept_rows(monkeypatch):
+    """A2: when A_hat A_hat^T - s I cannot be counted (factor growth), the proved dependent rows are deleted and the
+    kept rows' normal matrix is counted instead. Interlacing makes its bound sound and no tighter than the direct one."""
+    problem, arrays = case_problem("vm_plate_shear", 1)
+    value, sigma, velocity, footing = exact_fields("vm_plate_shear", arrays)
+    rng = np.random.default_rng(11)
+    doc, fields = lower_result("vm_plate_shear", problem, arrays, value, sigma + 1e-9 * rng.normal(size=sigma.shape), 1)
+    direct = certified(problem, arrays, doc, fields, dense_entries_max=0)
+    monkeypatch.setattr(lc.Conditioning, "direct_first", False)
+    deflated = certified(problem, arrays, doc, fields, dense_entries_max=0)
+    assert "interlacing" not in direct.report["kappa_route"] and "interlacing" in deflated.report["kappa_route"]
+    assert deflated.method["rows_skipped"] == direct.method["rows_skipped"] > 0
+    assert deflated.certificate["checks"]["kappa_eq"] >= direct.certificate["checks"]["kappa_eq"]
+    assert deflated.report["kappa_estimate"] == pytest.approx(direct.report["kappa_estimate"], rel=1e-6)
+    assert deflated.certificate["value_certified"] == pytest.approx(direct.certificate["value_certified"], rel=1e-12)
