@@ -1432,6 +1432,8 @@ def assert_face_is_needed_and_sufficient(problem, arrays, geo, program, x, face)
     np.testing.assert_array_equal(out["apex_zero"], face)
     # On the face: project both fields with the augmented rows (19.2.1 items 4, 7).
     candidate, cand_footing, move = lr.face_projection(program, out["element_velocity"], out["footing_velocity"], face)
+    # The stored interior field (polished, and scaled to the candidate: rows homogeneous here).
+    velocity, footing = out["interior_element_velocity"], out["interior_footing_velocity"]
     interior, _, interior_move = lr.face_projection(program, velocity, footing, face)
     assert move < 1e-6 and interior_move < 1e-6
     # A2b: the stored fields are already on the augmented rows (result_document polishes them).

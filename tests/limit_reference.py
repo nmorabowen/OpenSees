@@ -984,7 +984,7 @@ def result_document(program, solver_status, x=None, solver=None, wall_time_s=Non
             # Amendment 1, item 2: the value of the stored field (17.4 step 6), not c^T x. An interior-point
             # solution keeps r slightly above |z|, which would put the objective a few 1e-6 above the
             # field's own value and fail TOL_VALUE_MATCH for no defect.
-            name = "element_velocity" if program.layout["broken"] else "velocity"
+            name = velocity_name = "element_velocity" if program.layout["broken"] else "velocity"
             velocity = arrays[name]
             geo = program.layout["geometry"]
             if polish:
@@ -1016,6 +1016,7 @@ def result_document(program, solver_status, x=None, solver=None, wall_time_s=Non
                 v_int, f_int = interior[0], interior[1]
                 if polish:
                     v_int, f_int, _, _ = polish_upper_field(program, v_int, f_int, face)
+                    v_int, f_int = scale_interior_field(program, arrays[velocity_name], v_int, f_int, face)
                 arrays[name] = np.ascontiguousarray(v_int, dtype="<f8")
                 arrays["interior_footing_velocity"] = np.ascontiguousarray(f_int, dtype="<f8")
         if face is not None:
@@ -1079,7 +1080,7 @@ def _clarabel_cones(clarabel, n_zero, cones, extra_nonneg=0):
     return out
 
 
-def _clarabel_solve(matrix, b, c, cones, time_limit, overrides=None):
+def _clarabel_solve(matrix, b, c, cones, time_limit, overrides=None, quadratic=None):
     import clarabel
     n = matrix.shape[1]
     settings = clarabel.DefaultSettings()
@@ -1087,7 +1088,8 @@ def _clarabel_solve(matrix, b, c, cones, time_limit, overrides=None):
     settings.time_limit = float(time_limit)
     for name, value in (overrides or {}).items():
         setattr(settings, name, value)
-    solver = clarabel.DefaultSolver(sp.csc_matrix((n, n)), np.asarray(c, float), sp.csc_matrix(matrix),
+    p = sp.csc_matrix((n, n)) if quadratic is None else sp.triu(quadratic).tocsc()
+    solver = clarabel.DefaultSolver(p, np.asarray(c, float), sp.csc_matrix(matrix),
                                     np.asarray(b, float), cones, settings)
     start = time.perf_counter()
     solution = solver.solve()
@@ -1372,6 +1374,28 @@ CLEARANCE_RETRIES = ({}, {"dynamic_regularization_enable": False},
 CLEARANCE_SOLVE_METHOD = "faer"
 
 
+# A proximal term (eps / 2) |x|^2 over the program variables of the clearance program (A2b). Without it the
+# optimum is a huge face (every field that puts the raisable conditions at their caps; the velocity box is
+# not active) and Clarabel crawls: upper3d_fixed_phi30 v0 iter4 (3,495 tets, 52,493 clearances) stopped
+# with InsufficientProgress after 91 iterations and 938 s with 325 conditions still partial, then ran the
+# retries, 4,495 s in all against 413 s for the main solve. With eps = 1 it solved in 30 iterations but held
+# back 8,873 conditions (Z has 1,715); eps = 1e-3 solved in 32 iterations with 1,889 stuck, 86 partial;
+# eps = 1e-6 crawled again (step lengths 0.2 to 0.3). The term never forces a condition: raising a raisable
+# condition along an admissible field gains linearly and costs quadratically, so it is raised, if less than
+# to its cap; the second solve of find_apex_zero then settles the partial and off-apex ones. Producer setting.
+CLEARANCE_REGULARIZATION = 1e-3
+# The second solve of find_apex_zero raises only the partial and off-apex conditions, the others held: their
+# objective weight is SECOND_SOLVE_WEIGHT, so the proximal term is that much weaker for them. On
+# upper3d_fixed_phi30 mesh 0 a weight of 1 left 9 conditions stuck off the apex (arguments >= 0.03 of their
+# scale); 1e3 and 1e6 both give Z = 305 with none off the apex, the 18.3 count (2026-12-05).
+SECOND_SOLVE_WEIGHT = 1e3
+# Passes of the second solve, (weight, proximal term), each only for what the previous pass left partial or
+# stuck off the apex; the first retries every condition below its cap. upper3d_fixed_phi30 v0 iter4 (3,495
+# tets): retrying only the partial and off-apex ones (174) left 80 stuck on rays of their cones in the last
+# field (arguments >= 1.2e-4) that the first field had shown at the apex; an unregularised third pass raised
+# none of the last two and cost as much as the rest.
+SECOND_SOLVE_PASSES = ((SECOND_SOLVE_WEIGHT, True), (SECOND_SOLVE_WEIGHT ** 2, True))
+
 _CLEARANCE_METHOD_OK = {}
 
 
@@ -1392,7 +1416,7 @@ def clearance_solver_settings():
             clarabel.DefaultSolver(sp.csc_matrix((1, 1)), np.ones(1), sp.csc_matrix(np.array([[1.0], [-1.0]])),
                                    np.array([1.0, 0.0]), [clarabel.NonnegativeConeT(2)], settings).solve()
             _CLEARANCE_METHOD_OK[method] = True
-        except Exception:  # a Clarabel build without that method
+        except Exception:  # noqa: BLE001  (a Clarabel build without that method raises a plain error)
             _CLEARANCE_METHOD_OK[method] = False
     return {"direct_solve_method": method} if _CLEARANCE_METHOD_OK[method] else {}
 
@@ -1465,7 +1489,7 @@ class _ClearanceProgram:
         self.b_eq, self.b_cone = b_eq, b_cone
         self.n_eq, self.n_box = a_eq.shape[0], n_box
 
-    def solve(self, cap, held, weight, time_limit):
+    def solve(self, cap, held, weight, time_limit, regularize=True):
         import clarabel
         cones = _clarabel_cones(clarabel, self.n_eq, self.program.cones, extra_nonneg=2 * self.n_box + 2 * self.n_s)
         b = np.concatenate([self.b_eq, self.b_cone, self.bounds, self.bounds, cap, -held])
@@ -1474,9 +1498,13 @@ class _ClearanceProgram:
         # Producer retries (the clearance program only builds Z and the interior field; the checker judges
         # both): Clarabel at its defaults first, then the settings that cleared the solver study's
         # numerical errors, each only after a numerical_error.
+        quadratic = None
+        if CLEARANCE_REGULARIZATION and regularize:
+            quadratic = sp.diags(np.concatenate([np.full(self.n_var, float(CLEARANCE_REGULARIZATION)),
+                                                 np.zeros(self.n_s)])).tocsc()
         for overrides in CLEARANCE_RETRIES:
             overrides = {**clearance_solver_settings(), **overrides}
-            status, x, _, _ = _clarabel_solve(self.matrix, b, c, cones, time_limit, overrides)
+            status, x, _, _ = _clarabel_solve(self.matrix, b, c, cones, time_limit, overrides, quadratic)
             if status != "numerical_error":
                 break
         return status, x
@@ -1563,6 +1591,20 @@ def rho_apex(geo, velocity, apex_zero):
     return max(parts)
 
 
+def relative_arguments(geo, clear, x):
+    """Full cone argument of every clearance condition at the clearance field ``x``, over its kind's scale."""
+    velocity, _ = clear.field(x)
+    flow, jump, vol, jmp = condition_arguments(geo, velocity)
+    key = clear.key
+    flow_rows, jump_rows = key[:, 0] == 0, key[:, 0] == 1
+    relative = np.zeros(len(key))
+    if vol > 0.0:
+        relative[flow_rows] = flow.reshape(-1)[key[flow_rows, 1]] / vol
+    if jmp > 0.0:
+        relative[jump_rows] = jump.reshape(-1)[key[jump_rows, 1]] / jmp
+    return relative
+
+
 def find_apex_zero(program, time_limit=CLARABEL_TIME_LIMIT_S):
     """The conditions of an Upper program forced onto their cone's apex: the face ``Z`` of 19.2.1.
 
@@ -1589,32 +1631,52 @@ def find_apex_zero(program, time_limit=CLARABEL_TIME_LIMIT_S):
     s = x[clear.n_var:]
     stuck = s < Z_SLACK_FRACTION * cap
     at_cap = s > 0.99 * cap
+    relative = relative_arguments(geo, clear, x)
     partial = ~at_cap & ~stuck
     info["n_partial_first"] = int(partial.sum())
-    if partial.any():
+    # A2b: the proximal term can hold a raisable condition back at s = 0, at the apex or on a ray of its cone,
+    # where the first field cannot tell it from a forced one. So every condition not at its cap is retried.
+    if CLEARANCE_REGULARIZATION:
+        partial |= stuck
+    else:
+        partial |= stuck & (relative > Z_APEX_ARGUMENT_REL)
+    stuck &= ~partial
+    info["n_retry_second"] = int(partial.sum())
+    info["second_passes"] = []
+    for weight, regularize in SECOND_SOLVE_PASSES:
+        if not partial.any():
+            break
         # Second solve for the conditions left between the two thresholds (solver noise, or a vertex of
-        # the LP): the conditions that reached their cap are held at half their value and only the partial
-        # ones are raised. A raisable partial condition then clears (the cone argument: half the first
-        # field plus half its own maximiser keeps the others at half), a forced one stays stuck.
+        # the LP) or stuck off the apex: the conditions that reached their cap are held at half their value
+        # and only the retried ones are raised. A raisable retried condition then clears (the cone
+        # argument: half the first field plus half its own maximiser keeps the others at half), a forced
+        # one stays stuck. A pass that leaves some partial or off the apex is followed by the next, with a
+        # larger weight and, last, without the proximal term.
         held = np.where(at_cap, 0.5 * s, 0.0)
-        status2, x2 = clear.solve(cap, held, partial.astype(float), time_limit)
+        start = time.perf_counter()
+        status2, x2 = clear.solve(cap, held, weight * partial.astype(float), time_limit, regularize)
         info["status_second"] = status2
-        if status2 in contract.SOLVER_STATUS_WITH_VALUE:
-            s2 = x2[clear.n_var:]
-            raised2 = partial & (s2 >= Z_SLACK_FRACTION * cap)
-            stuck = stuck | (partial & ~raised2)
-            at_cap = at_cap | raised2
-            x = x2
-            s = np.where(partial, s2, s)
-    velocity, _ = clear.field(x)
-    flow, jump, vol, jmp = condition_arguments(geo, velocity)
+        record = {"weight": weight, "regularize": regularize, "status": status2, "n_retried": int(partial.sum()),
+                  "wall_s": round(time.perf_counter() - start, 3)}
+        info["second_passes"].append(record)
+        if status2 not in contract.SOLVER_STATUS_WITH_VALUE:
+            continue
+        s2 = x2[clear.n_var:]
+        raised2 = partial & (s2 >= 0.99 * cap)
+        stuck2 = partial & (s2 < Z_SLACK_FRACTION * cap)
+        x = x2
+        s = np.where(partial, s2, s)
+        at_cap = at_cap | raised2
+        stuck = (stuck & ~partial) | stuck2
+        relative2 = relative_arguments(geo, clear, x)
+        partial = (partial & ~raised2 & ~stuck2) | (stuck2 & (relative2 > Z_APEX_ARGUMENT_REL))
+        stuck &= ~partial
+        record.update(n_raised=int(raised2.sum()), n_left=int(partial.sum()))
+    # A condition still retried counts as stuck (on or off the apex, as its argument says) only when its
+    # clearance stayed below Z_SLACK_FRACTION of its cap; above that it was raised, if not to its cap.
+    stuck |= partial & (s < Z_SLACK_FRACTION * cap)
     key = clear.key
-    flow_rows, jump_rows = key[:, 0] == 0, key[:, 0] == 1
-    relative = np.zeros(len(key))
-    if vol > 0.0:
-        relative[flow_rows] = flow.reshape(-1)[key[flow_rows, 1]] / vol
-    if jmp > 0.0:
-        relative[jump_rows] = jump.reshape(-1)[key[jump_rows, 1]] / jmp
+    relative = relative_arguments(geo, clear, x)
     apex = stuck & (relative <= Z_APEX_ARGUMENT_REL)
     off = stuck & ~apex
 
@@ -1740,6 +1802,24 @@ def interior_from_apex_clearance(program, apex_zero=None):
 # applied (the solver's field is kept and the checker judges it as before): it would no longer be the
 # solver's candidate. Producer setting.
 POLISH_MAX_MOVE = 1e-4
+
+
+def scale_interior_field(program, velocity, interior_velocity, interior_footing, apex_zero=None):
+    """Scale an interior field to the candidate's largest velocity when the projection rows are homogeneous.
+
+    The repair blend of 17.4 step 4 is ``mu = max c~ / (c~ - c~_int)``: it shrinks as the interior field
+    grows. With homogeneous rows (``g = 0`` in :func:`face_rows`: no ``V = d``, no fixed component) a positive
+    multiple of an interior field satisfies the same rows and, the conditions being positively homogeneous,
+    clears every condition by the same fraction of its own scale. The proximal term of the clearance program
+    (CLEARANCE_REGULARIZATION) keeps that field small: on the mini pad its largest velocity was 1e-5 of the
+    candidate's and mu was 8e-3, above TOL_REPAIR_MAX; scaled, 8e-5. Otherwise the field is returned unchanged.
+    """
+    _, g = face_rows(program, apex_zero)
+    big, big_int = float(np.abs(velocity).max(initial=0.0)), float(np.abs(interior_velocity).max(initial=0.0))
+    if np.any(g != 0.0) or not big > 0.0 or not big_int > 0.0:
+        return interior_velocity, interior_footing
+    factor = big / big_int
+    return np.asarray(interior_velocity, float) * factor, np.asarray(interior_footing, float) * factor
 
 
 def polish_upper_field(program, velocity, footing_velocity, apex_zero=None, max_move=POLISH_MAX_MOVE):
