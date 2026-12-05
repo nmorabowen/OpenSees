@@ -41,10 +41,15 @@ Round 3a diagnostics (the table above is the engine BEFORE Amendment 1, K5'):
   and with ux fixed in both fields v_rn ~ 0, so the node is flag 1 and the bodies overlap 0.14 h
   there. A spec question (zero the gradient's fixed components before section 4.6), not a test fix.
 - K5''s profile alternates with period 2 h (a grid checkerboard, not particle stepping: the
-  lattice is h-periodic); even-only and odd-only columns fit a/a_H 1.15 and 0.90. A force-
-  conserving [1, 2, 1]/4 filter on the column forces (mirrored at the axis) removes that mode
-  exactly; at a/8 it gives 1.017 / 1.005. Proposed, not applied: it needs a ruling before any
-  engine number.
+  lattice is h-periodic); even-only and odd-only columns fit a/a_H 1.15 and 0.90.
+
+PRE-REGISTERED EXTRACTION RULE (orchestrator ruling, 2026-12-04, before any engine C5 number
+under Amendment 1): the column forces f_k = sum dp_n / dt are filtered with the force-conserving
+[1, 2, 1]/4 filter, mirrored at the axis (mpm_contact_reference.smooth121: g_0 = f_0/2 + f_1/4,
+g_1 = f_0/2 + f_1/2 + f_2/4, g_k = f_{k-1}/4 + f_k/2 + f_{k+1}/4, sum g = sum f), and the gates
+use the semi-ellipse fit of the filtered profile g / w. Reported beside it, as R rows (never
+gated): the unfiltered fit and the fits of the even and of the odd columns alone. P is the
+unfiltered sum. The bands are unchanged.
 
 Tiers: every case is `slow`. a/16 and the bonded control also need LADRUNO_C5_A16=1 (about
 25 min each here, an esmeralda job).
@@ -112,6 +117,9 @@ def run_c5(name):
         nodes = np.array(T0._flat(ops.mpm("debug", "contact", "nodes"))).reshape(-1, 13 + 9 * nd)
         r = C.c5_measure(list(nodes), grid, c["dt"], RAD, E, NU, E, NU)
         out = {"P_ratio": r["P"] / TARGET["P"], "a_ratio": r["a_ratio"], "p0_ratio": r["p0_ratio"]}
+        # R rows, reported beside the gate (never gated): unfiltered, even and odd columns
+        out.update({k: r[k] for k in ("a_raw_ratio", "p0_raw_ratio", "a_even_ratio",
+                                       "p0_even_ratio", "a_odd_ratio", "p0_odd_ratio") if k in r})
     else:
         x = np.array(T0._flat(ops.mpm("particleData", "x"))).reshape(-1, nd)
         sig = np.array(T0._flat(ops.mpm("particleData", "sig"))).reshape(-1, 3)

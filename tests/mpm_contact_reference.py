@@ -667,16 +667,60 @@ def fit_semi_ellipse(x, p, w=None, x0=0.0):
     return a, p0, math.sqrt(J / max(float(np.sum(w)), 1e-300))
 
 
+def smooth121(x, f, h, x_sym=None):
+    """C5's pre-registered extraction rule (2026-12-04): the [1, 2, 1]/4 filter on the COLUMN
+    FORCES f(x), force-conserving, which removes the period-2h (checkerboard) mode exactly. The
+    columns are put on the contiguous grid x_k = x_first + k h (missing columns are 0) with one
+    zero column added past each end. On a half model (x_sym given, columns at x_sym + k h, k >= 0)
+    the full model's column forces are mirrored at the axis: F_0 = 2 f_0, F_-k = F_k = f_k, the
+    full filter G is applied and halved back on the axis column, i.e.
+        g_0 = f_0/2 + f_1/4,   g_1 = f_0/2 + f_1/2 + f_2/4,   g_k = f_{k-1}/4 + f_k/2 + f_{k+1}/4,
+    and sum g = sum f. Returns (x on the contiguous grid, g)."""
+    x = np.asarray(x, float)
+    f = np.asarray(f, float)
+    x_first = float(x_sym) if x_sym is not None else float(x.min()) - h
+    k = np.rint((x - x_first) / h).astype(np.int64)
+    n = int(k.max()) + 2
+    F = np.zeros(n)
+    F[k] = f
+    if x_sym is not None:
+        F[0] = 2.0 * F[0]
+        Fe = np.concatenate([[F[1]], F, [0.0]])
+    else:
+        Fe = np.concatenate([[0.0], F, [0.0]])
+    G = 0.25 * Fe[:-2] + 0.5 * Fe[1:-1] + 0.25 * Fe[2:]
+    if x_sym is not None:
+        G[0] = 0.5 * G[0]
+    xs = x_first + np.arange(n) * h
+    keep = G != 0.0
+    return xs[keep], G[keep]
+
+
 def c5_measure(node_records, grid, dt, Rad, E1, nu1, E2, nu2, x_sym=0.0, half=True):
     """The C5 gate quantities from one accepted quasi-static step's pair-node dump: the measured
-    load P (doubled for a half model), the fitted a and p0, and Hertz at the measured P."""
-    x, p, Pm = impulse_pressure(node_records, grid, dt, x_sym=x_sym if half else None)
+    load P (doubled for a half model, from the unfiltered column forces), and Hertz at it. The
+    gate's a and p0 are the semi-ellipse fit of the FILTERED profile (smooth121, pre-registered
+    2026-12-04); reported beside them (R rows): the unfiltered fit and the fits of the even and of
+    the odd columns alone (each with doubled tributary)."""
+    xsym = x_sym if half else None
+    x0 = x_sym if half else 0.0
+    x, p, Pm = impulse_pressure(node_records, grid, dt, x_sym=xsym)
     P = 2.0 * Pm if half else Pm
-    w = _tributary(grid, x, x_sym if half else None)
-    a_fit, p0_fit, rms = fit_semi_ellipse(x, p, w, x0=x_sym if half else 0.0)
+    w = _tributary(grid, x, xsym)
     aH, p0H, _ = hertz_2d(P, Rad, E1, nu1, E2, nu2)
-    return {"P": P, "a": a_fit, "p0": p0_fit, "rms": rms, "a_hertz": aH, "p0_hertz": p0H,
-            "a_ratio": a_fit / aH, "p0_ratio": p0_fit / p0H, "x": x, "p": p}
+    xf, g = smooth121(x, p * w, grid.h, xsym)
+    wf = _tributary(grid, xf, xsym)
+    a_fit, p0_fit, rms = fit_semi_ellipse(xf, g / wf, wf, x0=x0)
+    a_raw, p0_raw, _ = fit_semi_ellipse(x, p, w, x0=x0)
+    k = np.rint((x - (x0 if half else x.min())) / grid.h).astype(np.int64)
+    out = {"P": P, "a": a_fit, "p0": p0_fit, "rms": rms, "a_hertz": aH, "p0_hertz": p0H,
+           "a_ratio": a_fit / aH, "p0_ratio": p0_fit / p0H, "x": x, "p": p, "x_f": xf,
+           "p_f": g / wf, "a_raw_ratio": a_raw / aH, "p0_raw_ratio": p0_raw / p0H}
+    for tag, sel in (("even", k % 2 == 0), ("odd", k % 2 == 1)):
+        if np.count_nonzero(sel) >= 2:
+            a_s, p0_s, _ = fit_semi_ellipse(x[sel], p[sel], 2.0 * w[sel], x0=x0)
+            out[f"a_{tag}_ratio"], out[f"p0_{tag}_ratio"] = a_s / aH, p0_s / p0H
+    return out
 
 
 def report(path: str = CASES_PATH):
