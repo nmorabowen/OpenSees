@@ -962,6 +962,7 @@ class Engine {
   struct ContactTally {
     int    accepted = -1;               // 1 accepted, 0 failed, -1 no contact step this epoch
     long   nPair = 0, nApproach = 0, nStick = 0, nZeroNormal = 0, nRefused = 0, nApproach2 = 0;
+    long   nGapOpen = 0;                // Amendment 1 (K5'): approached, d > 0, not corrected
     double Jn = 0.0, Jt = 0.0, W = 0.0;
   };
   ContactTally ctLast;
@@ -979,13 +980,13 @@ class Engine {
     contactNodesDump.clear();
     contactGridDump.clear();
   }
-  // the 15 values of `mpm debug contact` (interface §7)
+  // the 16 values of `mpm debug contact` (interface §7; index 15 by Amendment 1, A1.6)
   void contactQuery(std::vector<double> &o) const
   {
     o = {(double)contact.size(), (double)ctLast.accepted, (double)ctLast.nPair,
          (double)ctLast.nApproach, (double)ctLast.nStick, (double)ctLast.nZeroNormal,
          (double)ctLast.nRefused, ctLast.Jn, ctLast.Jt, ctLast.W, (double)ctSteps, ctJnCum, ctJtCum,
-         ctWCum, (double)ctLast.nApproach2};
+         ctWCum, (double)ctLast.nApproach2, (double)ctLast.nGapOpen};
   }
   void countAntiLocking(const std::vector<unsigned char> &f)
   {

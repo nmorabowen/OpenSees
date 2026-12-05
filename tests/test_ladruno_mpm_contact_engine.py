@@ -11,6 +11,9 @@ real `mpm` command:
 * §6 -- K6 (three fields at a node) and K6a (a contact body against the common field) refuse the
   step with nothing changed, and the host line names the step (C8);
 * C1 (structural) -- bodies with a row that never meet give the no-row run bit for bit;
+* Amendment 1 (K5') -- the extent gap test: a pair node that approaches with its bodies' extents
+  apart is flag 4, uncorrected, counted in `nGapOpen` (index 15), its `d > 0` the last column of a
+  13 + 9 nd pair record; every corrected node has `d <= 0`;
 * C2 / C7 smoke -- two approaching bodies: total momentum conserved, swapping the bodies'
   labels gives the same bits, the contact is active (impulses > 0), and n threads equal 1
   thread bit for bit, tallies and dumps included.
@@ -177,7 +180,7 @@ def test_rows_tallies_and_reset():
     build(ops, blocks(contact=False))
     assert _l(ops.mpm("debug", "contact", "rows")) == []
     q = _l(ops.mpm("debug", "contact"))
-    assert len(q) == 15 and q[0] == 0.0 and q[1] == -1.0, q
+    assert len(q) == 16 and q[0] == 0.0 and q[1] == -1.0, q
     ops.mpm("contact", 2, 1, "-mu", 0.3)                 # stored canonically (1, 2)
     assert _l(ops.mpm("debug", "contact", "rows")) == [1.0, 2.0, 0.3]
     ops.mpm("contact", 1, 2, "-mu", 0.5)                 # a repeated pair replaces mu
@@ -227,7 +230,7 @@ def _refused_step(cmds, tag):
     assert steps[n][1] == steps[n + 4][1], "a refused step must leave the particles untouched"
     q = steps[n + 5][1]
     assert q[1] == 0.0 and q[6] > 0.0 and q[10] == 0.0, q
-    assert all(q[k] == 0.0 for k in (2, 3, 4, 5, 7, 8, 9, 14)), q
+    assert all(q[k] == 0.0 for k in (2, 3, 4, 5, 7, 8, 9, 14, 15)), q
     return err[-1], steps, n
 
 
@@ -287,3 +290,50 @@ def test_threads_bit_identical_with_contact():
         got = run(blocks(), k=60, nthreads=nt, record=True)
         for f in FIELDS + ("tally", "nodes", "grid"):
             assert got[f] == ref[f], (nt, f)
+
+
+# --------------------------------------------------------------------------- #
+#  Amendment 1 (K5'): the extent gap test                                      #
+# --------------------------------------------------------------------------- #
+def _records(nodes, nd=2):
+    L = 13 + 9 * nd
+    assert len(nodes) % L == 0, (len(nodes), L)
+    return [nodes[k:k + L] for k in range(0, len(nodes), L)]
+
+
+def test_k5p_gap_open_then_closed():
+    """blocks(): the faces start 0.0625 apart (half a cell), so the first steps have approaching
+    pair nodes whose extents do not meet: flag 4, no correction, d > 0 last, counted in nGapOpen
+    and not in nApproach. Later the gap closes and the corrected nodes all carry d <= 0."""
+    nd = 2
+    ops = _ops()
+    build(ops, blocks())
+    ops.mpm("debug", "contact", "record", "on")
+    ops.mpm("analyze", 1, 2.0e-4)
+    q = _l(ops.mpm("debug", "contact"))
+    assert len(q) == 16, q
+    recs = _records(_l(ops.mpm("debug", "contact", "nodes")), nd)
+    assert len(recs) == q[2] > 0, (len(recs), q)
+    open4 = [r for r in recs if r[5] == 4.0]
+    assert q[15] == len(open4) > 0, q
+    assert q[3] == len([r for r in recs if r[5] in (2.0, 3.0)]), q
+    for r in open4:
+        rsc = 8 + 6 * nd
+        assert r[-1] > 0.0 and r[rsc] > 0.0, r                  # d > 0, v_rn > 0
+        assert r[rsc + 1] == r[rsc + 2] == 0.0 and r[-2] == 0.0, r   # t, red, dW
+        assert all(v == 0.0 for v in r[rsc + 3:rsc + 3 + nd]), r      # dp
+        assert r[rsc + 3 + nd:rsc + 3 + 3 * nd] == r[8 + 3 * nd:8 + 5 * nd], r   # v1 == v0
+    corrected = 0
+    for _ in range(80):
+        ops.mpm("analyze", 1, 2.0e-4)
+        for r in _records(_l(ops.mpm("debug", "contact", "nodes")), nd):
+            if r[5] in (2.0, 3.0):
+                corrected += 1
+                assert r[-1] <= 0.0, r
+            elif r[5] == 4.0:
+                assert r[-1] > 0.0, r
+            elif r[5] == 0.0:
+                assert r[-1] == 0.0, r
+    assert corrected > 0, "the gap never closed"
+    q = _l(ops.mpm("debug", "contact"))
+    assert q[11] > 0.0, q

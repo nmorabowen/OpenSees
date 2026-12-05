@@ -501,7 +501,31 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
 
   // ---- §4.6-§4.8: the normal, the impulse, the conditions again (per pair node) ----------
   const long nPair = (long)pairT.size();
-  const int RL = 12 + 9 * nd;                    // a pair record (§7)
+  const int RL = 13 + 9 * nd;                    // a pair record (§7; d appended, Amendment 1 A1.7)
+  // Amendment 1 (K5'): the slaves of each image, so a pair node's extents see its ghosts' entries
+  std::vector<std::pair<long, int>> imgSl;
+  for (size_t s = 0; s < slave.size(); s++) imgSl.push_back(std::make_pair(slaveImg[s], (int)s));
+  std::sort(imgSl.begin(), imgSl.end());
+  // A1.1: over the entries (S > 0) at touched slot ts of fields fA / fB, A's farthest extent
+  // x.n + l_p (max) and B's nearest x.n - l_p (min); x reflected about c2/2 on the axes `mir`
+  auto extentAt = [&](long ts, int fA, int fB, const double *n, const int *mir, const double *c2,
+                      double &eA, double &eB) {
+    if (ts < 0 || ts >= nT) return;              // an image no entry touched directly
+    for (int e = tPtr[ts]; e < tPtr[ts + 1]; e++) {
+      const int k = tEntry[e];
+      if (!(supS[k] > 0.0)) continue;
+      const int p = pOf[k], f = cField[p];
+      if (f != fA && f != fB) continue;
+      double xn = 0.0, l = 0.0;
+      for (int a = 0; a < nd; a++) {
+        const double xa = mir[a] ? c2[a] - P.x[nd * p + a] : P.x[nd * p + a];
+        xn += xa * n[a];
+      }
+      for (int a = 0; a < nd; a++) l += std::fabs(n[a]) * P.lp[nd * p + a];
+      if (f == fA) eA = std::max(eA, xn + l);
+      else eB = std::min(eB, xn - l);
+    }
+  };
   std::vector<double> rec((size_t)nPair * RL, 0.0), pairN((size_t)nPair * nd, 0.0),
       pairMr((size_t)nPair, 0.0);
   pfor(nPair, [&](long lo, long hi, int) {
@@ -544,7 +568,7 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
       r[7] = mB;
       double *rGA = r + 8, *rGB = rGA + nd, *rn = rGB + nd, *rvA0 = rn + nd, *rvB0 = rvA0 + nd,
              *rvcm = rvB0 + nd, *rsc = rvcm + nd, *rdp = rsc + 3, *rvA1 = rdp + nd,
-             *rvB1 = rvA1 + nd, *rdW = rvB1 + nd;
+             *rvB1 = rvA1 + nd, *rdW = rvB1 + nd, *rd = rdW + 1;
       for (int a = 0; a < nd; a++) {
         rGA[a] = GA[a];
         rGB[a] = GB[a];
@@ -560,7 +584,33 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
         for (int a = 0; a < nd; a++) vrn += vr[a] * n[a];
         rsc[0] = vrn;
         flag = 1;
-        if (vrn > 0.0 || LADRUNO_MUTATE_MPM == MUT_C_NOAPPROACH) {
+        // Amendment 1 (K5', A1.1): the extent gap d = s_B - s_A along n, at t_n, over the node's
+        // own entries and those of the ghosts slaved to it (reflected about the crossed face)
+        double eA = -std::numeric_limits<double>::infinity();
+        double eB = std::numeric_limits<double>::infinity();
+        {
+          const int noMir[3] = {0, 0, 0};
+          const double noC[3] = {0.0, 0.0, 0.0};
+          extentAt(t, fA, fB, n, noMir, noC, eA, eB);
+          auto it = std::lower_bound(imgSl.begin(), imgSl.end(), std::make_pair(i, -1));
+          for (; it != imgSl.end() && it->first == i; ++it) {
+            const size_t s = (size_t)it->second;
+            int ijk[3], mir[3] = {0, 0, 0};
+            double c2[3] = {0.0, 0.0, 0.0};
+            grid.extIJK(slave[s], ijk);
+            for (int a = 0; a < nd; a++) {
+              if (!(slaveQ[3 * s + a] < 0.0)) continue;
+              mir[a] = 1;
+              c2[a] = 2.0 * (ijk[a] < 0 ? grid.x0[a] : grid.x0[a] + grid.n[a] * grid.h);
+            }
+            extentAt(slaveT[s], fA, fB, n, mir, c2, eA, eB);
+          }
+        }
+        const double dgap = eB - eA;
+        rd[0] = dgap;
+        const bool approach = vrn > 0.0 || LADRUNO_MUTATE_MPM == MUT_C_NOAPPROACH;
+        if (approach && dgap > 0.0) flag = 4;          // A1.2: gap open, no correction
+        else if (approach) {
           double w[3], s2 = 0.0;
           for (int a = 0; a < nd; a++) w[a] = vr[a] - vrn * n[a];
           for (int a = 0; a < nd; a++) s2 += w[a] * w[a];
@@ -598,12 +648,13 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
     const int flag = (int)r[5];
     if (flag == 0) { ctLast.nZeroNormal++; continue; }
     if (flag == 1) continue;
+    if (flag == 4) { ctLast.nGapOpen++; continue; }   // Amendment 1 (A1.6)
     const double *rsc = r + 8 + 6 * nd;
     ctLast.nApproach++;
     if (flag == 3) ctLast.nStick++;
     ctLast.Jn += pairMr[q] * rsc[0];
     ctLast.Jt += pairMr[q] * rsc[2];
-    ctLast.W += r[RL - 1];
+    ctLast.W += r[RL - 2];                   // dW (d is the last column)
   }
   if (contactRecord) contactNodesDump = rec;
 
@@ -725,6 +776,7 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
   pfor(nPair, [&](long lo, long hi, int) {
     for (long q = lo; q < hi; q++) {
       if (rec[(size_t)q * RL + 5] == 0.0) continue;    // a zero normal: no correction
+      if (rec[(size_t)q * RL + RL - 1] > 0.0) continue; // A1.3: the first pass's gap verdict
       const long t = pairT[q], i = touched[t];
       const int fA = nodeFA[t], fB = nodeFB[t];
       const double mA = cm[SI(fA, i)], mB = cm[SI(fB, i)];

@@ -599,8 +599,11 @@ mpm contact 1 2 -mu 0.3
 - **What it does.** Every body named in a row gets its own velocity field on the grid (a
   multi-velocity grid, Bardenhagen, Brackbill & Sulsky 2000). Every other body shares the
   common field, which is today's single field. Where two joined fields meet at a node, the
-  normal comes from the larger mass gradient. If they approach, their normal relative velocity
-  is removed and friction acts once per step. Momentum is conserved, swapping the bodies' labels
+  normal comes from the larger mass gradient. If they approach **and** their particle extents
+  along the normal meet (the gap test, K5′: the farthest particle edge of one body reaches the
+  nearest of the other, at the step start), their normal relative velocity is removed and
+  friction acts once per step. Without the gap test a pair engaged up to 1.5–3 h before the
+  surfaces met. Momentum is conserved, swapping the bodies' labels
   gives the same bits, and grid conditions (fix, wall, gridvel) still win at that node. Local
   damping acts on each field's net force after contact. A no-penetration pass also runs in the
   second projection.
@@ -616,10 +619,11 @@ mpm contact 1 2 -mu 0.3
   - a row whose body has no particle.
 
   There is no restart with contact: mode F refuses a database save anyway.
-- **Reading it.** `mpm debug contact` returns 15 numbers: the rows, the last attempt (accepted,
+- **Reading it.** `mpm debug contact` returns 16 numbers: the rows, the last attempt (accepted,
   pair nodes, approaching, sticking, zero-normal and refused nodes, then the normal and tangential
   impulse and the energy removed), and the epoch's accepted steps and cumulative impulses and
-  energy. `rows` lists [A B μ]. `record on` keeps the last attempt's per-node dumps for
+  energy, then the second-projection corrections and the nodes the gap test held open (approaching,
+  gap > 0). `rows` lists [A B μ]. `record on` keeps the last attempt's per-node dumps for
   `nodes` (the pair nodes) and `grid` (every active field node). Classic Tcl returns them at full
   precision.
 - **Mutation gate (C10).** Family MPM has three contact mutants: NOAPPROACH (no approach test),

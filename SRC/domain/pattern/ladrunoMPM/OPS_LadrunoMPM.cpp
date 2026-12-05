@@ -65,7 +65,7 @@
 //   mpm debug failTrial|failCommit <id ..> | off   WP-253: those particles' trial fails / commit
 //                                         refuses at every step, until off
 //   mpm debug quietSpan                   -> 1 when the OpenMP quiet span can act (libiomp)
-//   mpm debug contact [rows | nodes | grid | record on|off]   WP-232m: the 15 contact tallies,
+//   mpm debug contact [rows | nodes | grid | record on|off]   WP-232m: the 16 contact tallies,
 //                                         the rows, the last attempt's C0 dumps (§7)
 //
 // Mode A (WP-232f, tests/mpm_implicit_interface.md §5):
