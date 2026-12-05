@@ -9,9 +9,25 @@ C5 are 232m-V's and live in their own files. No band here was set after a run.
   conserved to rel 1e-13 of sum |m v| at every step; swapping the two bodies' labels (same seeding
   order, so the same particle storage) gives the same particle states to rel 1e-13.
 * **C3 separation.** The same impact: the centres' normal relative velocity changes sign, and no
-  particle of one disc is inside the other's particle cloud by more than 0.5 h at any step. The
-  restitution coefficient at h = R/8 and R/16, with contact and with the single-field run (no
-  row), and contact's must exceed single-field's. The K5 early-contact distance is reported.
+  particle of one disc is inside the other's particle cloud by more than 0.5 h at any step (h =
+  R/4). At h = R/8 and R/16 (orchestrator ruling, 2026-12-04, made before any engine number for
+  these gates; it replaces the strict-xfail "contact e beats single-field e", whose premise was
+  wrong: frictionless elastic discs conserve energy and rebound with e < 1 because vibration stays
+  trapped, and single-field MPM is no reference for e, its shared field cushions the impact over
+  ~2 h and excites less vibration):
+  - separation without bonding: vrel changes sign, no pair node is corrected (nApproach +
+    nApproach2 = 0) in the last 10 % of the steps, and the particle extents end apart along the
+    centre line (min_B x.n - max_A x.n - 2 w > 0, w = h / (2 ppc));
+  - e converges: |e(R/16) - e(R/8)| <= 0.5 |e(R/8) - e(R/4)|;
+  - energy GUARD, not a precision claim: |E_end / E0 - 1| <= 0.05 (E = kinetic + strain,
+    1/2 sum V sigHat . epsHat; sigma0 = 0). The band was set AFTER seeing the oracle's +2.7 % at
+    R/16; it guards against a loss or a blow-up only. Energy growth with refinement is a v1 open
+    finding, filed as a follow-up issue.
+  - reported only (never gated): e with contact and single-field, E_end / E0 of both, the rigid
+    KE fraction, K9 W_cum / KE0.
+  The oracle (tests/mpm_contact_reference.py, Amendments 1-2), R/4 . R/8 . R/16: contact e 0.775 .
+  0.886 . 0.899, E_end/E0 0.949 . 1.009 . 1.027; single-field e 0.929 . 0.944 . 0.929, E_end/E0
+  1.003 . 1.006 . 1.011; contact corrections end 0.58-0.66 s after the sign change.
 * **C6 3D.** A cube thrown down onto a FREE block (no grid condition anywhere: the K3a ruling),
   mu 0.3, with a tangential velocity so that friction acts: momentum rel 1e-13 every step,
   interpenetration <= 0.5 h (measured as in C3), 1/2/4/8 threads bit-identical. No gravity, so
@@ -226,7 +242,8 @@ def run_pair(cmds, dt, steps, h, ppc=2, nthreads=1, track=True, normal=None, sna
     v = _a(ops, "v", nd)
     p0, scale = momentum(m, v)
     out = {"p0": p0, "scale": scale, "ke0": 0.5 * math.fsum(m * (v * v).sum(axis=1)), "drift": 0.0, "pen": -math.inf, "pen_step": -1,
-           "vrel": [], "k5_gap": None, "k5_step": None, "snaps": [], "stopped": None}
+           "vrel": [], "k5_gap": None, "k5_step": None, "snaps": [], "stopped": None, "corr": []}
+    out["E0"] = out["ke0"] + _strain_energy(ops)
 
     def centres(x, v):
         cA = (m[A, None] * x[A]).sum(0) / MA
@@ -256,13 +273,24 @@ def run_pair(cmds, dt, steps, h, ppc=2, nthreads=1, track=True, normal=None, sna
         pen = penetration(x[A], x[B], n, w)
         if pen > out["pen"]:
             out["pen"], out["pen_step"] = pen, s + 1
-        if out["k5_step"] is None and _l(ops.mpm("debug", "contact"))[3] > 0.0:
+        tl = _l(ops.mpm("debug", "contact"))
+        out["corr"].append(tl[3] + tl[14])               # corrected pair nodes, both projections
+        if out["k5_step"] is None and tl[3] > 0.0:
             # the first step with an approaching pair node: the clouds' face gap at its start
             sa, sb = xprev[A] @ n, xprev[B] @ n
             out["k5_step"], out["k5_gap"] = s + 1, float(sb.min() - sa.max() - 2.0 * w)
         if snap_every and (s + 1) % snap_every == 0:
             out["snaps"].append({f: _l(ops.mpm("particleData", f)) for f in FIELDS})
     out["end"] = {f: _l(ops.mpm("particleData", f)) for f in FIELDS}
+    x, v = _a(ops, "x", nd), _a(ops, "v", nd)
+    out["E1"] = 0.5 * math.fsum(m * (v * v).sum(axis=1)) + _strain_energy(ops)
+    rig = 0.0
+    for sel, M in ((A, MA), (B, MB)):
+        vc = (m[sel, None] * v[sel]).sum(0) / M
+        rig += 0.5 * M * float(vc @ vc)
+    out["rigid_ke"] = rig
+    n_end, _ = centres(x, v)
+    out["gap_end"] = float((x[B] @ n_end).min() - (x[A] @ n_end).max() - 2.0 * w)
     out["tally"] = _l(ops.mpm("debug", "contact"))
     out["nodes"] = _l(ops.mpm("debug", "contact", "nodes"))
     ops.ladrunoThreads(1)
@@ -271,6 +299,15 @@ def run_pair(cmds, dt, steps, h, ppc=2, nthreads=1, track=True, normal=None, sna
 
 def restitution(r):
     return -r["vrel"][-1] / r["vrel"][0]
+
+
+def _strain_energy(ops):
+    """1/2 sum V sigHat . epsHat (Voigt: tensor-shear stress, engineering-shear strain, so the
+    dot is the work); exact for an elastic body with zero initial stress."""
+    V = np.array(_l(ops.mpm("particleData", "V")))
+    sh = np.array(_l(ops.mpm("particleData", "sigHat"))).reshape(V.size, -1)
+    eh = np.array(_l(ops.mpm("particleData", "epsHat"))).reshape(V.size, -1)
+    return 0.5 * math.fsum(V * (sh * eh).sum(axis=1))
 
 
 def run_plain(cmds, dt, steps, nthreads, record=True):
@@ -348,31 +385,55 @@ def test_c3_separation_and_interpenetration(c2_runs):
     assert a["pen"] <= 0.5 * h, (a["pen"] / h, a["pen_step"])
 
 
-def _restitution_pair(div):
-    cmds, dt, steps, h = discs(div=div)
-    c = run_pair(cmds, dt, steps, h)
-    cmds, dt, steps, h = discs(div=div, contact=False)
-    s = run_pair(cmds, dt, steps, h)
-    def sep(r):
-        return next((k for k, v in enumerate(r["vrel"]) if v > 0.0), None)
-    print(f"\nC3 (h = R/{div}): e contact {restitution(c):.4f} (separates at step {sep(c)}), "
-          f"e single-field {restitution(s):.4f} (step {sep(s)}); contact max depth "
-          f"{c['pen'] / h:.4f} h; K5 face gap {(c['k5_gap'] or 0.0) / h:.3f} h at step "
-          f"{c['k5_step']}; K9 WCum / KE0 {c['tally'][13] / c['ke0']:.4f}; momentum drift "
-          f"{c['drift'] / c['scale']:.2e}")
-    assert c["stopped"] is None and s["stopped"] is None, (c["stopped"], s["stopped"])
-    assert restitution(c) > restitution(s), (restitution(c), restitution(s))
+@pytest.fixture(scope="module")
+def c3_runs(c2_runs):
+    """Contact at R/4 (C2's run), R/8, R/16; single-field at R/8, R/16 (reported only)."""
+    out = {("c", 4): c2_runs[0]}
+    for div in (8, 16):
+        for contact in (True, False):
+            cmds, dt, steps, h = discs(div=div, contact=contact)
+            r = run_pair(cmds, dt, steps, h)
+            r["h"] = h
+            out[("c" if contact else "s", div)] = r
+    for div in (4, 8, 16):
+        c, s_ = out[("c", div)], out.get(("s", div))
+        print(f"\nC3 (h = R/{div}) reported: e contact {restitution(c):.4f}"
+              + (f", single-field {restitution(s_):.4f}" if s_ else "")
+              + f"; E_end/E0 contact {c['E1'] / c['E0']:.4f}"
+              + (f", single-field {s_['E1'] / s_['E0']:.4f}" if s_ else "")
+              + f"; rigid KE / KE0 {c['rigid_ke'] / c['ke0']:.4f}; K9 WCum / KE0 "
+              f"{c['tally'][13] / c['ke0']:.4f}")
+    return out
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "C3 restitution: a MISS on 32b1d5cd3, band unchanged, awaiting the orchestrator's ruling. "
-    "The single-field discs do not stick: they separate at the same step as the contact run and "
-    "rebound with e = 0.944 (R/8) and 0.929 (R/16), the classic elastic-disc rebound of "
-    "single-field MPM; contact gives 0.918 and 0.897, lower, as K3's nodal impulses dissipate "
-    "(K9 W_cum/KE0 0.55, 0.94) and K5 switches the pair on 2.3-3.0 h early along the 45 deg line."))
 @pytest.mark.parametrize("div", [8, 16])
-def test_c3_restitution_beats_single_field(div):
-    _restitution_pair(div)
+def test_c3_separates_without_bonding(c3_runs, div):
+    r = c3_runs[("c", div)]
+    assert r["stopped"] is None, r["stopped"]
+    vr = r["vrel"]
+    assert vr[0] < 0.0 and any(v > 0.0 for v in vr), "the discs never separate"
+    tail = r["corr"][-max(1, len(r["corr"]) // 10):]
+    last = max((k + 1 for k, c in enumerate(r["corr"]) if c > 0.0), default=None)
+    print(f"\nC3 (h = R/{div}): last corrected step {last} of {len(r['corr'])}; end gap "
+          f"{r['gap_end'] / r['h']:.3f} h")
+    assert not any(c > 0.0 for c in tail), f"corrections in the last 10 % (last at step {last})"
+    assert r["gap_end"] > 0.0, r["gap_end"]
+
+
+def test_c3_restitution_converges(c3_runs):
+    e4, e8, e16 = (restitution(c3_runs[("c", d)]) for d in (4, 8, 16))
+    print(f"\nC3 e: R/4 {e4:.4f}, R/8 {e8:.4f}, R/16 {e16:.4f}")
+    assert abs(e16 - e8) <= 0.5 * abs(e8 - e4), (e4, e8, e16)
+
+
+@pytest.mark.parametrize("div", [8, 16])
+def test_c3_energy_guard(c3_runs, div):
+    """A guard against a loss or a blow-up, NOT a precision claim; the band was set after the
+    oracle's +2.7 % at R/16 was seen (module docstring)."""
+    c, s_ = c3_runs[("c", div)], c3_runs[("s", div)]
+    rc, rs = c["E1"] / c["E0"], s_["E1"] / s_["E0"]
+    print(f"\nC3 (h = R/{div}) energy: E_end/E0 contact {rc:.4f}, single-field {rs:.4f}")
+    assert abs(rc - 1.0) <= 0.05, rc
 
 
 # --------------------------------------------------------------------------- #
