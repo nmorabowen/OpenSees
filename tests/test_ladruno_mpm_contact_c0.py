@@ -4,7 +4,10 @@ The oracle (tests/mpm_contact_reference.py) is written from tests/mpm_contact_in
 its numbers are stored in tests/mpm_contact_cases.txt (the c0_* cases: (i) one grid update on a
 2x2 patch, gimp, linear and the normal's tie branch; (ii) two blocks closing on a 6x6 grid for 10
 steps, mu 0 and 0.3, gimp and linear; (iii) clarification A8: a fix face at the pair nodes (K3a),
-local damping (K3'), the zero-normal branch, explicit ids out of storage order (A5)). The engine runs the same decks through the documented
+local damping (K3'), the zero-normal branch, explicit ids out of storage order (A5)). Amendment 1
+(K5', the extent gap test) is in: the pair record carries d last (13 + 9 nd), the tallies are 16
+(nGapOpen), flag 4 is a gap-open node; the blocks of (ii) show flag 4, those of (iii) start with
+their extents touching (d = 0 is closed) so its face-node K3a and damping paths stay exercised. The engine runs the same decks through the documented
 commands (232c's harness translation, then `mpm contact`, `mpm debug contact record on`,
 `mpm analyze`) and is compared through `mpm debug contact`, its `nodes` and `grid` dumps
 (interface §7) and `mpm particleData`.
@@ -70,9 +73,10 @@ def _expected_body(name, obs, body):
 def _groups(what, nd):
     """The field groups of a record (module docstring, comparison rule): lists of column indices."""
     r = lambda a, n: list(range(a, a + n))  # noqa: E731
-    if what == "nodes":     # id fA fB bA bB flag | mA mB | GA GB | n | vA vB vcm vrn t red | dp | vA1 vB1 | dW
+    if what == "nodes":     # id fA fB bA bB flag | mA mB | GA GB | n | vA vB vcm vrn t red | dp | vA1 vB1 | dW | d
         vel = r(8 + 3 * nd, 3 * nd) + r(8 + 6 * nd, 3) + r(11 + 7 * nd, 2 * nd)
-        return [[6, 7], r(8, 2 * nd), r(8 + 2 * nd, nd), vel, r(11 + 6 * nd, nd), [11 + 9 * nd]]
+        return [[6, 7], r(8, 2 * nd), r(8 + 2 * nd, nd), vel, r(11 + 6 * nd, nd), [11 + 9 * nd],
+                [12 + 9 * nd]]
     if what == "grid":      # f id | m | G | p | v1 | acc | vs
         return [[2], r(3, nd), r(3 + nd, nd), r(3 + 2 * nd, nd) + r(3 + 4 * nd, nd), r(3 + 3 * nd, nd)]
     nv, nn = (6, 9) if nd == 3 else (3, 4)   # fields: x | v | F | V | sig | sigHat | epsHat
@@ -93,7 +97,7 @@ def _cmp_records(got, exp, int_cols, what):
     if Gt.shape != E.shape:
         return [f"{what}: shape {Gt.shape}, expected {E.shape}"]
     scale = np.max(np.abs(E), axis=0)
-    nd = {"nodes": (E.shape[1] - 12) // 9, "grid": (E.shape[1] - 3) // 5}.get(what)
+    nd = {"nodes": (E.shape[1] - 13) // 9, "grid": (E.shape[1] - 3) // 5}.get(what)
     if nd is None:
         nd = 3 if E.shape[1] == 2 * 3 + 9 + 1 + 3 * 6 else 2
     cols = [c for g in _groups(what, nd) for c in g]
@@ -208,9 +212,11 @@ def test_oracle_dumps_obey_the_impulse_algebra(name):
         q = o + 6 * nd
         vrn, t, red, dp = r[q], r[q + 1], r[q + 2], r[q + 3:q + 3 + nd]
         vA1, vB1 = r[q + 3 + nd:q + 3 + 2 * nd], r[q + 3 + 2 * nd:q + 3 + 3 * nd]
-        if flag < 2:
+        if flag not in (2, 3):     # 0 zero normal, 1 not approaching, 4 gap open (Amendment 1)
             assert np.array_equal(vA1, vA0) and np.array_equal(vB1, vB0)
+            assert flag != 4 or (vrn > 0.0 and r[12 + 9 * nd] > 0.0 and t == red == 0.0)
             continue
+        assert r[12 + 9 * nd] <= 0.0                      # corrected only with the gap closed
         fx = fixed.get(int(r[0]), set())
         free = [a for a in range(nd) if a not in fx]
         for a in fx:               # K3a: the conditions win over the correction
@@ -227,7 +233,7 @@ def test_oracle_dumps_obey_the_impulse_algebra(name):
         mr = (mA * mB) / (mA + mB)
         Jn += mr * vrn
         Jt += mr * red
-        W += r[-1]
+        W += r[11 + 9 * nd]        # dW; d is the last column (A1.7)
     tl = res["contact_last"]
     assert tl[7] == Jn and tl[8] == Jt and tl[9] == W
 
@@ -398,7 +404,7 @@ def engine(name):
          "body": [int(round(v)) for v in _flat(ops.mpm("particleData", "body"))]}
     for f in H.FIELDS_END:
         r[f] = _flat(ops.mpm("particleData", f))
-    ln, lg = 12 + 9 * nd, 3 + 5 * nd
+    ln, lg = 13 + 9 * nd, 3 + 5 * nd            # Amendment 1, A1.7: d appended
     assert len(r["nodes"]) % ln == 0 and len(r["grid"]) % lg == 0
     r["node_records"] = [np.array(r["nodes"][k:k + ln]) for k in range(0, len(r["nodes"]), ln)]
     r["grid_records"] = [np.array(r["grid"][k:k + lg]) for k in range(0, len(r["grid"]), lg)]

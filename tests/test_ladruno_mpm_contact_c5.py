@@ -32,6 +32,20 @@ pressure is ~0, because the K4' normal (mass gradient, no mirror mass) tilts tow
 xmin fix undoes the impulse's x part. The bonded control is no Hertz either: one field glues
 the bodies over the same band (an edge peak 2.6 p0 at x = 1.08 a).
 
+Round 3a diagnostics (the table above is the engine BEFORE Amendment 1, K5'):
+- extraction fix: c5_measure counts corrected nodes only (flags 2, 3) and drops the ghost column
+  x < 0 (GIMP padding, ~0 impulse), which the fit's |x| folded onto x = h. Re-fitting the K5'
+  prototype's a/8 profile without it: a/a_H 1.059, p0/p0_H 0.944 (with it: 1.185, 0.777).
+- the symmetry column x = 0 carries ~0 pressure: not extraction. Its K4' normal is nearly
+  horizontal (n = (-0.999, -0.041) at y = 2.0): the one-sided mass gradient has no mirror mass,
+  and with ux fixed in both fields v_rn ~ 0, so the node is flag 1 and the bodies overlap 0.14 h
+  there. A spec question (zero the gradient's fixed components before section 4.6), not a test fix.
+- K5''s profile alternates with period 2 h (a grid checkerboard, not particle stepping: the
+  lattice is h-periodic); even-only and odd-only columns fit a/a_H 1.15 and 0.90. A force-
+  conserving [1, 2, 1]/4 filter on the column forces (mirrored at the axis) removes that mode
+  exactly; at a/8 it gives 1.017 / 1.005. Proposed, not applied: it needs a ruling before any
+  engine number.
+
 Tiers: every case is `slow`. a/16 and the bonded control also need LADRUNO_C5_A16=1 (about
 25 min each here, an esmeralda job).
 """
@@ -95,7 +109,7 @@ def run_c5(name):
         ops.mpm("debug", "contact", "record", "on")
     ops.mpm("analyze", 1, c["dt"])
     if rows:
-        nodes = np.array(T0._flat(ops.mpm("debug", "contact", "nodes"))).reshape(-1, 12 + 9 * nd)
+        nodes = np.array(T0._flat(ops.mpm("debug", "contact", "nodes"))).reshape(-1, 13 + 9 * nd)
         r = C.c5_measure(list(nodes), grid, c["dt"], RAD, E, NU, E, NU)
         out = {"P_ratio": r["P"] / TARGET["P"], "a_ratio": r["a_ratio"], "p0_ratio": r["p0_ratio"]}
     else:

@@ -42,9 +42,9 @@ from hypo_incremental_reference import (  # noqa: E402
 
 CASES_PATH = os.path.join(HERE, "mpm_contact_cases.txt")
 PENDING = R.PENDING
-NTALLY = 15
+NTALLY = 16
 TALLY_NAMES = ("nRows", "accepted", "nPair", "nApproach", "nStick", "nZeroNormal", "nRefused",
-               "Jn", "Jt", "W", "nSteps", "JnCum", "JtCum", "WCum", "nApproach2")
+               "Jn", "Jt", "W", "nSteps", "JnCum", "JtCum", "WCum", "nApproach2", "nGapOpen")
 
 
 class ContactRefused(R.StepRefused):
@@ -78,8 +78,6 @@ class ContactEngine(R.Engine):
         e.tally = np.zeros(NTALLY)
         e.tally[1] = -1.0       # accepted: no contact step attempted in this epoch
         e.nodes_dump, e.grid_dump = [], []
-        e.gap_mode = None       # Round 3a prototype of K5' (default OFF: the frozen spec)
-        e.gap_last = None
         return e
 
     # -- §2.1 ----------------------------------------------------------------
@@ -114,6 +112,7 @@ class ContactEngine(R.Engine):
         t[1] = 0.0
         t[2:10] = 0.0
         t[14] = 0.0
+        t[15] = 0.0
         try:
             out = self._contact_step(dt)
         except R.StepRefused:
@@ -126,54 +125,38 @@ class ContactEngine(R.Engine):
         t[13] += t[9]
         return out
 
-    def _gap(self, mode, idx, fA, fB, n, fld, nid, S, m, nN):
-        """Round 3a, K5' candidates (prototype, not spec). n is A's outward normal (toward B).
-        The particle's half-size along n is l_p = sum_d |n_d| lp_pd (d ascending, from 0.0), the
-        support function of its GIMP box. Positions are x^n.
-        - "extent": d = min_{p in B, S_ip > 0} (x_p.n - l_p) - max_{p in A, S_ip > 0} (x_p.n + l_p),
-          the gap between the faces of the two bodies' particle domains that reach the node.
-          min/max are order-free, and swapping the labels negates n and swaps the roles: d is
-          bit-identical.
-        - "centroid": d = (xbar_B - xbar_A).n - (lbar_A + lbar_B), xbar_b = sum m_p S_ip x_p / m_b,
-          lbar_b = sum m_p S_ip l_p / m_b (the mass-weighted form).
-        Contact (correction and second projection) only where approaching AND d <= 0."""
+    def _gap(self, idx, fA, fB, n, zero, fld, nid, S, nN):
+        """Amendment 1, A1.1 (K5', the extent gap test). n is A's outward normal (toward B), x_p and
+        lp_p at t_n. l_p = sum_a |n_a| * lp_{p,a}; s_A = max over A's entries (S_ip > 0) of
+        (x_p.n + l_p); s_B = min over B's entries of (x_p.n - l_p); d = s_B - s_A (A1.5 order:
+        axes ascending from 0.0; max and min are order-free). GIMP and linear grids have no images,
+        so the entries are the node's own. Zero-normal nodes take no gap test (d = 0)."""
         nd = self.ndm
         nP = idx.size
+        d = np.zeros(nP)
+        if nP == 0:
+            return d
         pj = np.full(nN, -1, dtype=np.int64)
         pj[idx] = np.arange(nP)
         P, K = nid.shape
         pp = np.repeat(np.arange(P), K)
-        nn_ = nid.ravel()
-        ss = S.ravel()
-        j = pj[nn_]
-        keep = (j >= 0) & (ss > 0.0)
-        pp, j, ss = pp[keep], j[keep], ss[keep]
+        j = pj[nid.ravel()]
+        keep = (j >= 0) & (S.ravel() > 0.0)
+        pp, j = pp[keep], j[keep]
         f = fld[pp]
         inA = f == fA[j]
         inB = f == fB[j]
         nj = n[j]
         xn = np.zeros(pp.size)
         ln = np.zeros(pp.size)
-        for d in range(nd):
-            xn = xn + self.x[pp, d] * nj[:, d]
-            ln = ln + np.abs(nj[:, d]) * self.lp[pp, d]
-        if mode == "extent":
-            sA = np.full(nP, -np.inf)
-            sB = np.full(nP, np.inf)
-            np.maximum.at(sA, j[inA], (xn + ln)[inA])
-            np.minimum.at(sB, j[inB], (xn - ln)[inB])
-            return sB - sA
-        if mode == "centroid":
-            w = self.m[pp] * ss
-            out = []
-            for sel in (inA, inB):
-                mw = np.bincount(j[sel], weights=w[sel], minlength=nP)
-                xb = np.bincount(j[sel], weights=(w * xn)[sel], minlength=nP) / mw
-                lb = np.bincount(j[sel], weights=(w * ln)[sel], minlength=nP) / mw
-                out.append((xb, lb))
-            (xa, la), (xb, lb) = out
-            return (xb - xa) - (la + lb)
-        raise ValueError(mode)
+        for a in range(nd):
+            xn = xn + self.x[pp, a] * nj[:, a]
+            ln = ln + np.abs(nj[:, a]) * self.lp[pp, a]
+        sA = np.full(nP, -np.inf)
+        sB = np.full(nP, np.inf)
+        np.maximum.at(sA, j[inA], (xn + ln)[inA])
+        np.minimum.at(sB, j[inB], (xn - ln)[inB])
+        return np.where(zero, 0.0, sB - sA)
 
     def _cond_at(self, v, active, full, nodes):
         """The condition operator applied at `nodes` only (§4.8, §4.11)."""
@@ -291,13 +274,12 @@ class ContactEngine(R.Engine):
         vcm = (mA[:, None] * vA0 + mB[:, None] * vB0) / (mA + mB)[:, None]
         vr = vA0 - vB0
         vrn = _dot(vr, n)
-        app = (~zero) & (vrn > 0.0)
-        ingap = np.ones(nP, dtype=bool)
-        if self.gap_mode is not None and nP:
-            dgap = self._gap(self.gap_mode, idx, fA, fB, n, fld, nid, S, m, nN)
-            ingap = dgap <= 0.0
-            self.gap_last = {"d": dgap, "app": app.copy(), "idx": idx.copy()}
-            app = app & ingap
+        # Amendment 1 (K5'): the gap at every pair node with a non-zero normal (A1.1), the decision
+        # (A1.2): not approaching -> flag 1; approaching with d > 0 -> flag 4; else corrected
+        dgap = self._gap(idx, fA, fB, n, zero, fld, nid, S, nN)
+        closed = (~zero) & (dgap <= 0.0)
+        gapopen = (~zero) & (vrn > 0.0) & (dgap > 0.0)
+        app = (~zero) & (vrn > 0.0) & closed
         w = vr - vrn[:, None] * n
         tt = _norm(w)
         pos = tt > 0.0
@@ -316,6 +298,7 @@ class ContactEngine(R.Engine):
         vB1 = v1[fB, idx].copy()
         dW = np.where(app, 0.5 * mr * (vrn * vrn + red * (2.0 * tt - red)), 0.0)
         tally[3] = int(app.sum())
+        tally[15] = int(gapopen.sum())
         tally[4] = int(stick.sum())
         Jn = Jt = W = 0.0
         for k in range(nP):            # §5: ascending public node id, from 0.0
@@ -357,7 +340,7 @@ class ContactEngine(R.Engine):
         sA = vs[fA, idx]
         sB = vs[fB, idx]
         vrn2 = _dot(sA - sB, n)
-        app2 = (~zero) & (vrn2 > 0.0) & ingap
+        app2 = (~zero) & (vrn2 > 0.0) & closed            # A1.3: the first pass's gap verdict
         dp2 = (-mr * vrn2)[:, None] * n
         vs[fA, idx] = np.where(app2[:, None], sA + dp2 / mA[:, None], sA)
         vs[fB, idx] = np.where(app2[:, None], sB - dp2 / mB[:, None], sB)
@@ -379,7 +362,7 @@ class ContactEngine(R.Engine):
         sig_new = push_stress(R1, sig_hat_new)
         # the dumps of §7 (pair nodes ascending by id; fields ascending, then id)
         bodies = [0] + C
-        flag = np.where(zero, 0, np.where(~app, 1, np.where(stick, 3, 2)))
+        flag = np.where(zero, 0, np.where(gapopen, 4, np.where(~app, 1, np.where(stick, 3, 2))))
         for k in range(nP):
             fl = int(flag[k])
             vals = [idx[k], fA[k], fB[k], bodies[fA[k]], bodies[fB[k]], fl, mA[k], mB[k]]
@@ -387,11 +370,12 @@ class ContactEngine(R.Engine):
             vals += list(vA0[k]) + list(vB0[k]) + list(vcm[k])
             if fl == 0:
                 vals += [0.0, 0.0, 0.0] + [0.0] * nd
-            elif fl == 1:
+            elif fl in (1, 4):
                 vals += [vrn[k], 0.0, 0.0] + [0.0] * nd
             else:
                 vals += [vrn[k], tt[k], red[k]] + list(dp[k])
-            vals += list(vA1[k]) + list(vB1[k]) + [dW[k] if fl >= 2 else 0.0]
+            vals += list(vA1[k]) + list(vB1[k]) + [dW[k] if fl in (2, 3) else 0.0]
+            vals += [0.0 if fl == 0 else dgap[k]]          # A1.7: d, the last column
             self.nodes_dump.append(np.array(vals, dtype=float))
         for f in range(NF):
             for i in np.nonzero(act[f])[0]:
@@ -623,14 +607,19 @@ def impulse_pressure(node_records, grid, dt, x_sym=None, axis_n=1, axis_t=0):
     on the half-space at node i is dp_i/Δt along −axis_n. Per column (one x) the normal
     components are summed over the column's pair nodes with flag 2 or 3 and divided by the
     tributary width (h; h/2 on the symmetry column x = x_sym): p(x) = Σ dp_{i,n}/(Δt·w).
+    Only corrected nodes (flags 2 and 3) count; on a half model (x_sym given) a column with
+    x < x_sym is a ghost column outside the body (GIMP padding, about zero impulse) and is dropped:
+    kept, the fit's |x − x_sym| folds it onto x_sym + h (Round 3a diagnosis).
     Returns (x sorted, p, P_measured = Σ p·w)."""
     nd = grid.ndm
     off_dp = 8 + 6 * nd + 3          # id..mB (8), GA GB n vA0 vB0 vcm (6·nd), v_rn t red (3)
     cols = {}
     for r in node_records:
-        if int(r[5]) < 2:
+        if int(r[5]) not in (2, 3):
             continue
         xi = grid.x0[axis_t] + grid.ijk[int(r[0]), axis_t] * grid.h
+        if x_sym is not None and xi < x_sym - 1e-9 * grid.h:
+            continue
         cols[xi] = cols.get(xi, 0.0) + r[off_dp + axis_n] / dt
     xs = np.array(sorted(cols))
     f = np.array([cols[x] for x in xs])
