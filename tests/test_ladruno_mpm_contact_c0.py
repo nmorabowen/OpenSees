@@ -240,8 +240,9 @@ def test_oracle_dumps_obey_the_impulse_algebra(name):
 
 def test_oracle_fixture_iii_reaches_its_branches():
     """A8: fixture (iii) reaches the zero-normal branch (flag 0, n = 0, no correction, vcm still
-    dumped: A6), K3a (a corrected node on the fix face whose impulse has a y part the roller
-    removes again), damping above zero (K3'), and storage order that is not id order (A5)."""
+    dumped: A6), K4'' (Amendment 2: a corrected node on the fix face whose raw G has a y part,
+    dumped, while its normal and impulse have none), K3a (the held component is 0 after the
+    correction), damping above zero (K3'), and storage order that is not id order (A5)."""
     name = "c0_fixdamp_2d_gimp"
     res = oracle(name)
     eng = res["engine"]
@@ -260,11 +261,12 @@ def test_oracle_fixture_iii_reaches_its_branches():
             assert np.array_equal(r[8 + 5 * nd:8 + 6 * nd], (mA * vA0 + mB * vB0) / (mA + mB))
     face, _ = eng.grid.face_nodes("ymin")
     q = 8 + 6 * nd
-    k3a = [r for r in res["nodes"] if int(r[5]) >= 2 and int(r[0]) in set(face.tolist())
-           and r[q + 3 + 1] != 0.0]
-    assert k3a, "no corrected node on the fix face with a y impulse"
-    for r in k3a:
-        assert r[q + 3 + nd + 1] == 0.0 and r[q + 3 + 2 * nd + 1] == 0.0
+    k4 = [r for r in res["nodes"] if int(r[5]) in (2, 3) and int(r[0]) in set(face.tolist())
+          and (r[8 + 1] != 0.0 or r[8 + nd + 1] != 0.0)]
+    assert k4, "no corrected node on the fix face with a raw y gradient"
+    for r in k4:
+        assert r[8 + 2 * nd + 1] == 0.0 and r[q + 3 + 1] == 0.0          # n_y = 0, dp_y = 0
+        assert r[q + 3 + nd + 1] == 0.0 and r[q + 3 + 2 * nd + 1] == 0.0  # vA1_y = vB1_y = 0
 
 
 def test_oracle_storage_order_is_insertion_order():

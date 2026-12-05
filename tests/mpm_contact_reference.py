@@ -250,17 +250,28 @@ class ContactEngine(R.Engine):
         # §4.6 the normal (K4'): the larger gradient; the difference on an exact tie
         GA = G[fA, idx]
         GB = G[fB, idx]
-        NA = _norm(GA)
-        NB = _norm(GB)
-        dG = GA - GB
+        # Amendment 2 (K4''): a component held by `fix` at the node (the fix part of §4.4's
+        # operator: the face layer and its ghosts, the face's mask) is zeroed in both gradients
+        # before the normal is formed; the dump keeps the raw G (A2.2)
+        held = np.zeros((nN, nd), dtype=bool)
+        for face, axes in self.fixes:
+            fnodes, _ = g.face_nodes(face)
+            for ax in axes:
+                held[fnodes, ax] = True
+        hp = held[idx]
+        GAp = np.where(hp, 0.0, GA)
+        GBp = np.where(hp, 0.0, GB)
+        NA = _norm(GAp)
+        NB = _norm(GBp)
+        dG = GAp - GBp
         ND = _norm(dG)
         n = np.zeros((nP, nd))
         zero = np.zeros(nP, dtype=bool)
         for k in range(nP):
             if NA[k] > NB[k]:
-                n[k] = GA[k] / NA[k]
+                n[k] = GAp[k] / NA[k]
             elif NB[k] > NA[k]:
-                n[k] = -GB[k] / NB[k]
+                n[k] = -GBp[k] / NB[k]
             elif ND[k] > 0.0:
                 n[k] = dG[k] / ND[k]
             else:
