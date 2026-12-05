@@ -257,6 +257,9 @@ n_A = n,  n_B = −n
 
 ### 4.7 The contact correction on the grid update (K3, in impulse form)
 
+> **Amended (Amendment 1, K5′):** the gap `d` of A1.1 is computed after §4.6, and a node that
+> approaches is corrected only if `d ≤ 0` (A1.2); otherwise it is flag 4, gap open.
+
 At a pair node with a non-zero normal, with `v_A = v1_{A,i}`, `v_B = v1_{B,i}` after §4.4 (undamped,
 conditioned) and `m_A = m_{A,i}`, `m_B = m_{B,i}`:
 
@@ -337,6 +340,9 @@ Then Amendment 7's check on every trial centre, unchanged (`Core.h:1316-1334`).
 
 ### 4.11 The second projection, per field, with no-penetration contact
 
+> **Amended (Amendment 1, K5′):** only pair nodes whose first-pass gap verdict is closed
+> (`d ≤ 0`, A1.3) are eligible below; `d` is not recomputed.
+
 ```
 p*_{f,i}   = Σ_{p∈f} S_ip m_p v_p^{n+1}              ascending p, per field
 fold the slaves of field f (R_g, §4.3 order)
@@ -410,14 +416,15 @@ contact node sums, `v_rn` near 0). The C++ keeps it everywhere (§8).
 ## 7. `mpm debug contact` (K9) and the C0 dump
 
 ```
-mpm debug contact                 -> 15 doubles (below)
+mpm debug contact                 -> 16 doubles (below; index 15 by Amendment 1, A1.6)
 mpm debug contact rows            -> [A B μ]* in ascending (A, B)
 mpm debug contact record on|off   -> 0; on: keep the dumps of every step attempt (default off)
 mpm debug contact nodes           -> the pair-node dump of the last attempt (empty when off)
 mpm debug contact grid            -> the field-node dump of the last attempt (empty when off)
 ```
 
-**The 15 values** (the last mode-F step attempt of the epoch, then cumulative):
+**The 15 values** (the last mode-F step attempt of the epoch, then cumulative; Amendment 1 adds
+index 15, `nGapOpen`, A1.6):
 
 | # | Name | Definition |
 |---|---|---|
@@ -447,7 +454,7 @@ mpm debug contact grid            -> the field-node dump of the last attempt (em
   `mpm debug activeNodes` and `mpm debug affineCheck` are unchanged (single-field hooks).
 
 **The pair-node dump** (`nodes`; C0 (i) and C5's pressure), one record per pair node, ascending
-public id, length `12 + 9·nd`:
+public id, length `12 + 9·nd` (`13 + 9·nd` with Amendment 1's `d` appended, A1.7):
 
 ```
 id, fA, fB, bodyA, bodyB, flag, mA, mB,
@@ -512,7 +519,7 @@ The `tests/mpm_cases.txt` format (its header, `:1-56`), plus:
 | Key / observable | Meaning |
 |---|---|
 | `contact <A> <B> <μ>` | a row (§2.1) |
-| `expect contact_last eq <15 values>` | `mpm debug contact` after the last step |
+| `expect contact_last eq <16 values>` (Amendment 1) | `mpm debug contact` after the last step |
 | `expect contact_nodes eq nodes tol …`, then `cnode <record>` lines | the pair-node dump of the last step (§7) |
 | `expect contact_grid eq grid tol …`, then `cgrid <record>` lines | the field-node dump of the last step (§7) |
 | `expect contact_refused_node eq <id>` with `refused_step` | the K6 / K6a refusal (§6) |
@@ -545,4 +552,81 @@ The `tests/mpm_cases.txt` format (its header, `:1-56`), plus:
 
 ## Amendments
 
-None yet. The file is frozen when the orchestrator declares it on #1220.
+### Amendment 1 — K5′, the extent gap test (owner ruling, 2026-12-04)
+
+**Why.** With the velocity criterion alone (K5), pair nodes engage before the surfaces meet:
+0.6–1.5 h in C5 (a/8: a/a_H 1.631, p0/p0_H 0.607) and 2.3–3.0 h along C3's 45° line (contact
+restitution below single-field, `W_cum` growing with refinement). 232m-V's numpy prototype of the
+extent test, rerun by the orchestrator at a/8: a/a_H 1.185, p0/p0_H 0.777, P/P_t 1.032; C4 holds
+(slide ratio 1.0012, stick 3.57e-4 m). K5′ replaces K5: a pair node is corrected only when it
+approaches **and** the two bodies' particle extents along `n` meet or overlap.
+
+**A1.1 The gap at a pair node** (new §4.6a, after §4.6's `n`, before §4.7's approach test). At every
+pair node `i` with a non-zero normal:
+
+```
+l_p  = Σ_a |n_a| · lp_{p,a}                                   p's half-extent along n
+s_A  = max over e ∈ E_A(i) of ( Σ_a x̂_{e,a} n_a + l_{p(e)} )   A's farthest extent toward B
+s_B  = min over e ∈ E_B(i) of ( Σ_a x̂_{e,a} n_a − l_{p(e)} )   B's nearest extent toward A
+d    = s_B − s_A                                               d ≤ 0: the extents meet or overlap
+```
+
+- `x_p`, `lp_p` (the particle half-lengths, `lp_{p,a}` per axis) are the particle state at `t_n`,
+  the same instant as `G` and the supports (§4.1). **Non-predictive:** no `Δt·v_rn` term.
+- `E_f(i)`, the **entries of field f at node i**: every support entry (§4.1) at node `i` of a
+  particle of field f with `S_ip > 0`, with `x̂_e = x_p^n`; and, when `i` is the image of slaved
+  ghosts (§4.3), every entry with `S > 0` of a field-f particle at each ghost `g` slaved to `i`,
+  with `x_p^n` **reflected** about the face plane(s) the ghost crossed: `x̂_{e,a} = 2 c_a − x_{p,a}`
+  on each axis `a` along which `g` was mirrored (`c_a` that face's coordinate: the grid's lower
+  bound `x0_a` or upper bound `x0_a + n_a h`, the planes `imageOfNode` reflects node indices about,
+  `Core.h:472-492`), `x_{p,a}` otherwise. `lp` is not reflected. GIMP and linear grids have no images: `E_f(i)` is the node's own
+  entries (the oracle's scope).
+- `E_A(i)` and `E_B(i)` are not empty: `active(f, i)` needs `m_{f,i} > 0`, hence an entry with
+  `S > 0` at `i` or at a ghost slaved to it.
+- **Folds.** `s_A` and `s_B` are a max and a min, not sums: the ghost entries above join the image's
+  extremum directly; nothing is added or signed. Max and min do not depend on the order of the
+  entries.
+
+**A1.2 The decision** (§4.7's first line becomes):
+
+```
+if not (v_rn > 0):   flag 1, not approaching (strict, unchanged): no correction
+elif d > 0:          flag 4, gap open: no correction
+else:                the §4.7 correction (flag 2 sliding, flag 3 stick), then §4.8
+```
+
+`d` is computed at every pair node with a non-zero normal (flags 1–4); a zero normal (flag 0) takes
+no gap test and no correction, as before. `d` is compared as the double `s_B − s_A`; `d == 0` is
+closed. The classification (§4.5, K6 and K6a) is unchanged: it does not look at `d`.
+
+**A1.3 The second projection** (§4.11) **reuses the gap verdict** of A1.2 per node and does not
+recompute `d`: a pair node is eligible for the no-penetration correction iff its normal is non-zero
+**and** its `d ≤ 0` from A1.1. The approach test there stays fresh, as frozen (`v_rn > 0` from the
+conditioned `v*`). A flag-4 node therefore takes no correction in either projection; a flag-1 node
+with `d ≤ 0` can still be corrected in the second projection, as before the amendment.
+
+**A1.4 The order in the step** (§4): §4.1–§4.5 unchanged → §4.6 the normal → **A1.1 the gap** →
+§4.7 with A1.2's decision → §4.8 → §4.9 → §4.10 → §4.11 with A1.3 → §4.12.
+
+**A1.5 Floating-point order** (§5, new rows). `l_p`: `Σ_a |n_a| * lp_{p,a}`, axes ascending, from
+0.0. `x̂·n`: axes ascending, from 0.0; then `(x̂·n) + l_p` for A, `(x̂·n) − l_p` for B. The
+reflection: `2.0 * c_a − x_{p,a}`. The extrema are order-independent, so 1/2/4/8 threads stay
+bit-identical (§8): each pair node reads its own and its slaved ghosts' entry lists from the
+transpose, filtered by field, read-only.
+
+**A1.6 Tallies** (§7): **16 values**. New index 15:
+
+| # | Name | Definition |
+|---|---|---|
+| 15 | `nGapOpen` | pair nodes rejected by the gap test in §4.7: non-zero normal, `v_rn > 0`, `d > 0` (flag 4) |
+
+`nApproach` (3) keeps counting the corrected nodes only (flags 2 and 3), so a flag-4 node is in
+`nGapOpen`, not in `nApproach`. `Jn`, `Jt`, `W` are unchanged (corrected nodes only). `mpm reset`
+zeroes 1–15 (`accepted = −1`). A refused step (§6) has `nGapOpen = 0`. §10's
+`expect contact_last eq <15 values>` becomes `<16 values>`.
+
+**A1.7 The pair-node dump** (§7, `nodes`): one column `d` **appended at the end** of each record,
+after `dW`; length `13 + 9·nd` (the frozen record is `12 + 9·nd`: 8 scalars, `GA, GB, n, vA0, vB0,
+vcm` (6 nd), `v_rn, t, red` (3), `dp` (nd), `vA1, vB1` (2 nd), `dW` (1)). `d` is 0 for flag 0.
+Flag 4 is dumped as flag 1 is: `n`, `v_rn` and `d` computed; `t, red, dp, dW` 0; `vA1 = vA0`,
+`vB1 = vB0`. The field-node dump (`grid`) is unchanged.
