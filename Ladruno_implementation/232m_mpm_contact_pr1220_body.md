@@ -57,29 +57,30 @@ Program #1075, phase 7 (ADR 232 §9; §3 S7). Branch `wp/232m-mpm-contact`, base
 
 ## Gates (pre-registered; bands never widened)
 
-Rows marked *32b1d5cd3* were measured before Amendments 1–2. The build with both amendments is
-pending, and every row is re-run on it for the warrant.
+All results are on engine `2b845a566` (Amendments 1 and 2 in), unless a row says otherwise.
+- **Zone-A run 47454314333:** green. 5635 passed, 0 failed, 27 xfailed. The contact tests: 80 passed, 4 skipped (C5 and the FE reference run on esmeralda), 2 xfailed (C3).
+- **Esmeralda job 12500**, same build (`ladrunoBuild` verified): ran C5.
 
 | Row | Gate | Result |
 |---|---|---|
-| C0 | Oracle match, rel 1e-12: the 2×2 patch and two blocks closing on a 6×6 grid, μ 0 and 0.3 | 56/56 on *32b1d5cd3*. 232m-V refilled C0 for K5′ (`f96f6a41a`) and K4″ (`2b845a566`); pending |
-| C1 | Off is bit-identical: the MPM suite, T10 digests, 1/2/4/8 threads | Engine-side checks green (bodies that never meet = no-row bits; WP-253 thread suite 29/29); T10 digests at the warrant run |
-| C2 | Two-disc impact, μ 0: momentum rel 1e-13 every step; label swap rel 1e-13 | Pass on *32b1d5cd3*: drift 1.8e-15; the swap is bit-identical |
-| C3 | Separation; interpenetration ≤ 0.5 h; restitution at R/8 and R/16 above single-field | Separation and interpenetration pass (−0.53 h at R/4). Restitution is a **miss**, strict xfail under review: contact 0.918 / 0.897 against single-field 0.944 / 0.929, pre-K5′ |
-| C4 | Frictional slide on a deformable slab: μ 0.3 within 0.03 of 0.97678 m; μ 0.7 slide ≤ 0.01 m | Extent prototype: slide ratio 1.0012, stick 3.57e-4 m. Engine run pending |
-| C5 | Hertz: a and p0 within 0.10 at a/16, converging from a/8; ΣΔp_n/dt within 0.02 of P | Under diagnosis: P_ratio 0.938. Extent prototype at a/8: a/a_H 1.185, p0/p0_H 0.777. a/16 runs on esmeralda |
-| C6 | 3D cube on a free block, μ 0.3: momentum rel 1e-13, interpenetration ≤ 0.5 h, threads | Pass on *32b1d5cd3*: drift 1.3e-15, depth −0.87 h, bit-identical |
-| C7 | 1/2/4/8 threads bit-identical: C2, C4, C6, shuffled particles, `bspline3` C2 | Pass on *32b1d5cd3* (particles, tallies, both dumps) |
+| C0 | Oracle match, rel 1e-12: the 2×2 patch and two blocks closing on a 6×6 grid, μ 0 and 0.3 | Pass. 232m-V refilled the oracle for K5′ and K4″ |
+| C1 | Off is bit-identical: the MPM suite, T10 digests, 1/2/4/8 threads | MPM suite green in Zone-A 47454314333. T10 digests at the warrant run |
+| C2 | Two-disc impact, μ 0: momentum rel 1e-13 every step; label swap rel 1e-13 | Pass |
+| C3 | Separation; interpenetration ≤ 0.5 h; restitution at R/8 and R/16 above single-field | Separation and interpenetration pass. Restitution **open** |
+| C4 | Frictional slide on a deformable slab: μ 0.3 within 0.03 of 0.97678 m; μ 0.7 slide ≤ 0.01 m | Pass |
+| C5 | Hertz: a and p0 within 0.10 at a/16, converging from a/8; equilibrium within 0.02 of P | a/8: P 0.992, a 1.030, p0 0.957. a/16: a 0.989, p0 1.000, and convergence holds. a/16 equilibrium (P 0.938) **open**. Bonded control, reported: a 1.41, p0 1.56 |
+| C6 | 3D cube on a free block, μ 0.3: momentum rel 1e-13, interpenetration ≤ 0.5 h, threads | Pass |
+| C7 | 1/2/4/8 threads bit-identical: C2, C4, C6, shuffled particles, `bspline3` C2 | Pass |
 | C8 | Refusals: mode A, route S, unknown body, self-pair, μ < 0, K6, both K6a cases | Pass. "Body has no particle" cannot be reached from the command set; it stays as a guard |
-| C9′ | The mode-A restart tests unchanged; a row is refused at mode A's first `mpm analyze` | Pass (142 tests) |
-| C10 | Three mutants (NOAPPROACH, NORMALFLIP, NOFRICTION) turn C0 red; MPM ZERO/SCALE not lowered | Wired in `mutation_gate.py` (`32c70a448`); mutant builds in progress |
+| C9′ | The mode-A restart tests unchanged; a row is refused at mode A's first `mpm analyze` | Pass |
+| C10 | Three mutants turn C0 red; MPM ZERO/SCALE not lowered | **open** |
 | C11 | `regress.py` against the WP-253 baseline; contact overhead per particle-step | At the warrant run |
-| R | K5 distance, W against KE, FE Hertz reference | K5: 3.03 h at R/4 before K5′. W_cum/KE0 0.31 / 0.55 / 0.94 at R/4, R/8, R/16. FE reference in `c94085ddc` |
+| R | K5 distance, W against KE, FE Hertz reference | Measured before K5′, on `32b1d5cd3`: K5 3.03 h at R/4; W_cum/KE0 0.31 / 0.55 / 0.94 at R/4, R/8, R/16. FE reference in `c94085ddc` |
 
 ## Open items
 
-- **C5:** P_ratio 0.938 is under diagnosis, and a/16 is an esmeralda job (`--runslow`, `LADRUNO_C5_A16=1`).
-- **C3 restitution** is a strict xfail under review. Single-field discs rebound elastically and do not stick, so the gate's premise is in question. Re-measure on the post-amendment build; an unexpected pass there means the xfail mark should be removed.
+- **C5:** the a/16 equilibrium (P 0.938) misses its 0.02 band; a and p0 pass and converge.
+- **C3 restitution:** still a strict xfail on `2b845a566`. The gate's premise is under review: single-field discs rebound rather than stick.
 - **C10:** the mutant builds are in progress.
 - **#1221:** the follow-up.
 - **Esmeralda quirk:** compute nodes lack the login node's libraries. Ledger quirk `WP-232m-esmeralda-compute-nodes-lack-login-node-libs`, guide §10.

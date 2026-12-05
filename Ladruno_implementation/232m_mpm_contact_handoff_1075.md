@@ -5,7 +5,7 @@ Draft text for a comment on #1075; the orchestrator posts it. The details are in
 
 **State.** Draft PR #1220, branch `wp/232m-mpm-contact`. The engine, spec, oracle and gate tests
 are on the branch, with Amendments 1 (K5′) and 2 (K4″) implemented. The post-amendment 5-target
-build is the orchestrator's to launch. The ledger implementations fragment is `in-review`.
+build is `2b845a566`. The ledger implementations fragment is `in-review`.
 
 **What landed.**
 - **The feature:** `mpm contact` rows switch mode F to a multi-velocity grid, with one field per contact body and a common field for the rest.
@@ -17,18 +17,19 @@ build is the orchestrator's to launch. The ledger implementations fragment is `i
 **Spec.** `tests/mpm_contact_interface.md` was frozen at `9534c9769`. Amendment 1 is at
 `44f6b5933` and Amendment 2 at `60b8a0ef7`.
 
-**Gates.** Most rows were measured on `32b1d5cd3`, before the amendments. Every row re-runs on the
-new build for the warrant.
-- **Pass:** C0 (56/56), C2, C3 separation and interpenetration, C6, C7, C8, C9′.
-- **C3 restitution: miss.** It is a strict xfail under review: single-field discs rebound (e 0.944 / 0.929 at R/8, R/16), above contact's (0.918 / 0.897, pre-K5′).
-- **C4:** the extent prototype gives slide ratio 1.0012 and stick 3.57e-4 m; the engine run is pending.
-- **C5:** P_ratio 0.938, under diagnosis. Extent prototype at a/8: a/a_H 1.185, p0/p0_H 0.777.
-- **C10:** wired; the three mutants are building.
-- **C1** (T10 digests) **and C11** (`regress.py`): at the warrant run.
+**Gates.** All on engine `2b845a566`.
+- **Zone-A run 47454314333:** green. 5635 passed, 0 failed, 27 xfailed. The contact tests: 80 passed, 4 skipped (esmeralda), 2 xfailed.
+- **Pass:** C0, C2, C3 separation and interpenetration, C4, C6, C7, C8, C9′.
+- **C5** (esmeralda job 12500):
+  - a/8: P 0.992, a 1.030, p0 0.957;
+  - a/16: a 0.989, p0 1.000, and convergence holds;
+  - the a/16 equilibrium (P 0.938) is open.
+- **Open:** C3 restitution, C5 equilibrium, C10.
+- **At the warrant run:** C1's T10 digests, and C11.
 
 **Open items.**
-1. C5 P_ratio 0.938: diagnosis, then the a/16 esmeralda run (`--runslow`, `LADRUNO_C5_A16=1`).
-2. C3 restitution xfail: the owner's ruling on the gate's premise. Re-measure after K5′.
+1. C5 a/16 equilibrium: P 0.938 against its 0.02 band (esmeralda job 12500).
+2. C3 restitution (strict xfail on `2b845a566`): needs the owner's ruling on the gate's premise.
 3. C10 mutant scores. The floors are provisional at one kill; ratchet them after the first measurement.
 4. #1221, the follow-up.
 5. The warrant run on one build, then C11, the ready-flip critic and `/code-review high`.
@@ -38,8 +39,8 @@ node's `libpython3.10`, `libgfortran` and apt MKL. A login-node `OpenSeesPy.so` 
 an sbatch job until its dependencies are shipped with `LD_LIBRARY_PATH` and `LD_PRELOAD`
 (quirk `WP-232m-esmeralda-compute-nodes-lack-login-node-libs`; esmeralda guide §10).
 
-**Resume here.** Wait for the post-amendment build. Then:
-1. Re-run C0 (refilled), C2, C3, C4, C6, C7, C8 and C9′.
-2. Re-measure C3 restitution.
-3. Score the three C10 mutants.
-4. Run C5 a/16 on esmeralda with `--exclude=node1,node2,node12,node13`.
+**Resume here.**
+1. Score the C10 mutants.
+2. The warrant run on one build: C1's T10 digests and C11's `regress.py`.
+3. The ready-flip critic and `/code-review high`.
+4. The C3 and C5-equilibrium rulings.
