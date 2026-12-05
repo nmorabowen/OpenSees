@@ -1425,8 +1425,13 @@ def assert_face_is_needed_and_sufficient(problem, arrays, geo, program, x, face)
     assert not forced.any(), "Z holds no condition the rows force on their own"
     velocity, footing, info = lr.upper_interior_field(program, apex_zero=face)
     assert info["n_unraised"] == 0 and info["n_apex_zero"] == len(face)
-    # A2b: the interior field is the apex-face clearance field, put on the face; no second clearance solve.
-    assert info["source"] == "apex_clearance" and info["worst_raised_clearance"] <= -lr.INTERIOR_REUSE_MIN, info
+    # A2b: the apex-face clearance field, put on the face, when it clears by INTERIOR_REUSE_MIN; else the
+    # construction on the face.
+    assert info["source"] in ("apex_clearance", "interior_solve"), info
+    if info["source"] == "apex_clearance":
+        assert info["worst_raised_clearance"] <= -lr.INTERIOR_REUSE_MIN, info
+    else:
+        assert program._interior_reuse["source"] == "apex_clearance", program._interior_reuse
     doc, out = lr.result_document(program, "solved", x, interior=(velocity, footing), apex_zero=face)
     contract.validate_result(doc, out, problem, arrays)
     np.testing.assert_array_equal(out["apex_zero"], face)
@@ -1482,8 +1487,17 @@ def test_a2b_interior_reuse_needs_the_same_face_and_the_polish_is_capped():
     status, x, _, _ = lr.solve(program)
     assert lr.interior_from_apex_clearance(program, None) is None          # nothing cached yet
     face, _ = lr.find_apex_zero(program)
-    assert lr.interior_from_apex_clearance(program, face) is not None
+    reused = lr.interior_from_apex_clearance(program, face)                # judged: a field or a recorded refusal
+    assert program._interior_reuse["source"] == "apex_clearance"
+    assert (reused is None) == bool(program._interior_reuse.get("refused")), program._interior_reuse
+    lr.INTERIOR_REUSE_MIN, saved = 1e-9, lr.INTERIOR_REUSE_MIN
+    try:
+        assert lr.interior_from_apex_clearance(program, face) is not None  # the field itself is interior
+    finally:
+        lr.INTERIOR_REUSE_MIN = saved
+    del program._interior_reuse
     assert lr.interior_from_apex_clearance(program, face[:-1]) is None      # another face: full construction
+    assert not hasattr(program, "_interior_reuse")
     _, _, info = lr.upper_interior_field(program, apex_zero=face[:-1])
     assert info["source"] == "interior_solve"
     fields = lr.extract_fields(program, x)

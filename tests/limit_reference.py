@@ -1394,7 +1394,23 @@ SECOND_SOLVE_WEIGHT = 1e3
 # tets): retrying only the partial and off-apex ones (174) left 80 stuck on rays of their cones in the last
 # field (arguments >= 1.2e-4) that the first field had shown at the apex; an unregularised third pass raised
 # none of the last two and cost as much as the rest.
-SECOND_SOLVE_PASSES = ((SECOND_SOLVE_WEIGHT, True), (SECOND_SOLVE_WEIGHT ** 2, True))
+# Measured on esmeralda (32 threads), fixed phi30 iter4: the first pass 416 s, the retry-all pass at 1e3
+# 1,242 s (raised 254 of 1,975, left 6), the pass at 1e6 1,024 s (raised 3 of 6). The last pass is off: a
+# condition still stuck off the apex is not in Z, and the interior field, built on the face without the
+# proximal term (upper_interior_field), raises it when it can. With one pass, fixed phi30 mesh 0 keeps the
+# 18.3 face (305 conditions, none off the apex).
+SECOND_SOLVE_PASSES = ((SECOND_SOLVE_WEIGHT, True),)
+# The proximal term is a fallback (A2b): find_apex_zero first solves the clearance program without it,
+# capped at CLEARANCE_PLAIN_MAX_ITER iterations, and keeps that field when Clarabel reports it Solved; only a
+# stall (InsufficientProgress, the cap, AlmostSolved) switches to the regularised solve and its retry pass.
+# Without the term the field is the old one (a good interior field, n_partial 0 on the phi20 meshes) and
+# the step costs about one main solve: fixed phi20 v1 iter5 (7,946 tets) 2,071 s plain against 4,486 s
+# regularised, roller phi20 iter5 680 s against 2,790 s. The crawl of upper3d_fixed_phi30 v0 iter4 was
+# still 3e-2 off its gap at 39 iterations and stopped at 91 (InsufficientProgress); the plain solves that
+# converge take few: fixed phi20 v1 iter4 (3,421 tets) Solved in 35, roller phi20 iter5 in 18 (local, faer).
+CLEARANCE_PLAIN_MAX_ITER = 50
+# The retry pass after a plain first solve: the partial and off-apex conditions raised, weight 1.
+PLAIN_SECOND_SOLVE_PASSES = ((1.0, False),)
 
 _CLEARANCE_METHOD_OK = {}
 
@@ -1489,7 +1505,7 @@ class _ClearanceProgram:
         self.b_eq, self.b_cone = b_eq, b_cone
         self.n_eq, self.n_box = a_eq.shape[0], n_box
 
-    def solve(self, cap, held, weight, time_limit, regularize=True):
+    def solve(self, cap, held, weight, time_limit, regularize=True, max_iter=None):
         import clarabel
         cones = _clarabel_cones(clarabel, self.n_eq, self.program.cones, extra_nonneg=2 * self.n_box + 2 * self.n_s)
         b = np.concatenate([self.b_eq, self.b_cone, self.bounds, self.bounds, cap, -held])
@@ -1502,8 +1518,11 @@ class _ClearanceProgram:
         if CLEARANCE_REGULARIZATION and regularize:
             quadratic = sp.diags(np.concatenate([np.full(self.n_var, float(CLEARANCE_REGULARIZATION)),
                                                  np.zeros(self.n_s)])).tocsc()
-        for overrides in CLEARANCE_RETRIES:
+        # A capped attempt (max_iter) is one solve: its caller falls back on a stall, not the retries.
+        for overrides in (CLEARANCE_RETRIES[:1] if max_iter else CLEARANCE_RETRIES):
             overrides = {**clearance_solver_settings(), **overrides}
+            if max_iter:
+                overrides["max_iter"] = int(max_iter)
             status, x, _, _ = _clarabel_solve(self.matrix, b, c, cones, time_limit, overrides, quadratic)
             if status != "numerical_error":
                 break
@@ -1624,7 +1643,16 @@ def find_apex_zero(program, time_limit=CLARABEL_TIME_LIMIT_S):
     if clear.n_s == 0:
         return None, info
     cap = Z_CAP_FRACTION * clear.s_max
-    status, x = clear.solve(cap, np.zeros(clear.n_s), np.ones(clear.n_s), time_limit)
+    regularized = not CLEARANCE_PLAIN_MAX_ITER
+    if not regularized:
+        start = time.perf_counter()
+        status, x = clear.solve(cap, np.zeros(clear.n_s), np.ones(clear.n_s), time_limit, regularize=False,
+                                max_iter=CLEARANCE_PLAIN_MAX_ITER)
+        info["plain_first"] = {"status": status, "wall_s": round(time.perf_counter() - start, 3)}
+        regularized = status != "solved"
+    if regularized:
+        status, x = clear.solve(cap, np.zeros(clear.n_s), np.ones(clear.n_s), time_limit)
+    info["regularized"] = bool(regularized and CLEARANCE_REGULARIZATION)
     info["status"] = status
     if status not in contract.SOLVER_STATUS_WITH_VALUE:
         fail("no_interior_field", f"apex-face clearance program not solved ({status})")
@@ -1636,14 +1664,14 @@ def find_apex_zero(program, time_limit=CLARABEL_TIME_LIMIT_S):
     info["n_partial_first"] = int(partial.sum())
     # A2b: the proximal term can hold a raisable condition back at s = 0, at the apex or on a ray of its cone,
     # where the first field cannot tell it from a forced one. So every condition not at its cap is retried.
-    if CLEARANCE_REGULARIZATION:
+    if info["regularized"]:
         partial |= stuck
     else:
         partial |= stuck & (relative > Z_APEX_ARGUMENT_REL)
     stuck &= ~partial
     info["n_retry_second"] = int(partial.sum())
     info["second_passes"] = []
-    for weight, regularize in SECOND_SOLVE_PASSES:
+    for weight, regularize in (SECOND_SOLVE_PASSES if info["regularized"] else PLAIN_SECOND_SOLVE_PASSES):
         if not partial.any():
             break
         # Second solve for the conditions left between the two thresholds (solver noise, or a vertex of
@@ -1692,7 +1720,7 @@ def find_apex_zero(program, time_limit=CLARABEL_TIME_LIMIT_S):
     face = apex_zero_array(key[apex]) if apex.any() else None
     # The final clearance field raises every condition outside Z: it is the interior field of that face
     # once it is put on the Z rows exactly (upper_interior_field reuses it, interior_from_apex_clearance).
-    program._apex_clearance = {"face": face, "x": x[: clear.n_var].copy(), "raised": key[~stuck]}
+    program._apex_clearance = {"face": face, "x": x[: clear.n_var].copy(), "raised": key[~stuck], "off_apex": key[off]}
     if face is None:
         return None, info
     return face, info
@@ -1736,13 +1764,14 @@ def row_forced_conditions(program, key, probes=Z_ROW_PROBES, seed=Z_ROW_PROBE_SE
 # on the augmented rows (face_projection with Z), that field is an interior field of the face, and the
 # second clearance solve of upper_interior_field (as costly as the first) is skipped. The reuse is accepted
 # only when, after the projection, every raised condition clears by INTERIOR_REUSE_MIN of its kind's scale
-# (ten times the checker's TOL_INTERIOR_MIN) and no condition outside Z exceeds TOL_CONE_MARGIN of its
-# scale; otherwise the full construction runs, and program._interior_reuse says why. Producer settings; the
-# checker judges the field. Not a hundred times: a clearance at its cap is Z_CAP_FRACTION / h_e (halved
-# when the second solve held it), the kind's scale about 1 / h_min, so on an adapted mesh (h_e / h_min of
-# ten or more) the clearances of the large elements sit near 1e-5 of the scale: upper3d_fixed_phi30 v0
-# iter4 refused a 1e-4 margin and fell back to the full construction, which clears to the same order.
-INTERIOR_REUSE_MIN = 1e-5
+# and no condition outside Z exceeds TOL_CONE_MARGIN of its scale; otherwise the full construction runs on
+# the face, and program._interior_reuse says why. The bar is the clearance of a good interior field, not
+# the checker's TOL_INTERIOR_MIN: the repair blend mu grows as the interior field's clearances shrink, and
+# the proximal term of the clearance program leaves them small. Roller phi20 v1 iter5 (7,987 tets): the
+# apex clearance field cleared the repaired conditions by 0.7e-3 to 1.7e-3 of their scale and mu = 1.6e-3
+# (repair_too_large); the interior field built on the face without the term cleared them by about 3e-2 and
+# mu = 5e-5. Producer settings; the checker judges the field.
+INTERIOR_REUSE_MIN = 1e-2
 INTERIOR_REUSE_MAX_MOVE = 1e-3
 
 
@@ -1836,6 +1865,10 @@ def polish_upper_field(program, velocity, footing_velocity, apex_zero=None, max_
 # cap is re-raised next round with a cap ten times smaller while the reached ones are held at half their
 # value. Producer settings, uncalibrated; the checker judges the field.
 INTERIOR_CAP_FRACTION = 1e-3
+# The proximal term of the clearance program is off here (A2b): it leaves every clearance at its cap, so
+# the repair blend grows. Fixed phi30 mesh 0: without it mu = 9e-6 in 8 s; with it 1.4e-4, and with larger
+# caps some conditions were never raised. Roller phi20 iter5: mu 1.6e-3 (refused) against 2.7e-5.
+INTERIOR_REGULARIZE = False
 INTERIOR_REACHED_FRACTION = 0.5
 INTERIOR_HOLD_FRACTION = 0.5
 INTERIOR_CAP_SHRINK = 0.1
@@ -1877,7 +1910,9 @@ def upper_interior_field(program, time_limit=CLARABEL_TIME_LIMIT_S, weights=None
     active = weight > 0.0
     best, rounds, status = None, 0, "not_run"
     for rounds in range(1, INTERIOR_ROUNDS + 1):
-        status, x = clear.solve(cap, held, np.where(active, weight, 0.0), time_limit)
+        # On the face Z the cones the face forces onto the apex are rows, so the plain program converges;
+        # the proximal term would shrink the clearances the repair needs (INTERIOR_REUSE_MIN).
+        status, x = clear.solve(cap, held, np.where(active, weight, 0.0), time_limit, regularize=INTERIOR_REGULARIZE)
         if status not in contract.SOLVER_STATUS_WITH_VALUE:
             break
         best = x
