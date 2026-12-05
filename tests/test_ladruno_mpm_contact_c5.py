@@ -51,6 +51,20 @@ use the semi-ellipse fit of the filtered profile g / w. Reported beside it, as R
 gated): the unfiltered fit and the fits of the even and of the odd columns alone. P is the
 unfiltered sum. The bands are unchanged.
 
+QUASI-STATIC CRITERION K-C5s (orchestrator ruling, 2026-12-05; a set-up fix from a diagnostic,
+before any further engine number; bands unchanged). Evidence: esmeralda jobs 12512/12513 on engine
+2b845a566 recorded every step of the last 1000: a/8 is settled (P/Pt 0.9914 +- 0.0001, cylinder
+mean vy -1.8e-4 m/s); a/16 is NOT at step 18750 (t = 0.75 s): P/Pt climbs 0.924 -> 0.938, vy
+-0.0136 m/s and decaying, so its P/Pt 0.938 was read mid-settling (the engine loses no force).
+The rule: run the deck's `steps`; then, while not settled, continue in blocks of 1000 steps; a
+block end is settled when (i) |P/Pt(end) - P/Pt(start of block)| < 0.002 and (ii) |v_cm,y| of
+the cylinder (body 1, weighted by `mpm particleData m`) < 1e-3 m/s. The deck's last 1000 steps
+are the first block (P/Pt also measured at steps - 1000). Cap 3 x `steps`: a run not settled by
+then FAILS C5 and says so; it is never measured unsettled. P/Pt, a and p0 are read on the dump of
+the first settled block end's step (the dump recorded for that step only). The same for a/8,
+a/16 and the bonded control (its P from the top row's particle stress, 2 sum p h/2); the step at
+which each settled is printed. The oracle has no C5 runner (its C5 side is the extraction only).
+
 Tiers: every case is `slow`. a/16 and the bonded control also need LADRUNO_C5_A16=1 (about
 25 min each here, an esmeralda job).
 """
@@ -89,8 +103,15 @@ def _expect(name, key):
     raise KeyError((name, key))
 
 
+BLOCK = 1000           # K-C5s block length (steps)
+TOL_P = 0.002          # K-C5s (i): |P/Pt(block end) - P/Pt(block start)|
+TOL_V = 1.0e-3         # K-C5s (ii): |v_cm,y| of the cylinder, m/s
+
+
 def run_c5(name):
-    """One deck through the documented commands; the last step's measures."""
+    """One deck through the documented commands, run to the quasi-static criterion K-C5s (module
+    docstring): the deck's `steps`, then blocks of BLOCK steps until a block end is settled, at
+    most 3 x `steps`; the measures are those of the first settled block end's step."""
     if name in _RUNS:
         return _RUNS[name]
     ops = T0._ops()
@@ -106,36 +127,77 @@ def run_c5(name):
     lines = C.expand_rings(T0.CASES[name])
     grid = R.Grid([float(v) for v in R._get(lines, "origin")], float(R._get(lines, "h")[0]),
                   [int(v) for v in R._get(lines, "cells")])
-    nd = c["ndm"]
+    nd, dt, steps = c["ndm"], c["dt"], c["steps"]
     body = np.array(T0._flat(ops.mpm("particleData", "body"))).astype(int)
+    m = np.array(T0._flat(ops.mpm("particleData", "m")))          # the documented mass query
     X0 = np.array(T0._flat(ops.mpm("particleData", "x"))).reshape(-1, nd)
-    ops.mpm("analyze", c["steps"] - 1, c["dt"])
-    if rows:
-        ops.mpm("debug", "contact", "record", "on")
-    ops.mpm("analyze", 1, c["dt"])
-    if rows:
-        nodes = np.array(T0._flat(ops.mpm("debug", "contact", "nodes"))).reshape(-1, 13 + 9 * nd)
-        r = C.c5_measure(list(nodes), grid, c["dt"], RAD, E, NU, E, NU)
-        out = {"P_ratio": r["P"] / TARGET["P"], "a_ratio": r["a_ratio"], "p0_ratio": r["p0_ratio"]}
-        # R rows, reported beside the gate (never gated): unfiltered, even and odd columns
-        out.update({k: r[k] for k in ("a_raw_ratio", "p0_raw_ratio", "a_even_ratio",
-                                       "p0_even_ratio", "a_odd_ratio", "p0_odd_ratio") if k in r})
-    else:
-        x = np.array(T0._flat(ops.mpm("particleData", "x"))).reshape(-1, nd)
-        sig = np.array(T0._flat(ops.mpm("particleData", "sig"))).reshape(-1, 3)
-        eng = types.SimpleNamespace(X0=X0, body=body, x=x, sig=sig,
-                                    lp=np.full((len(body), nd), grid.h / 4))
-        xs, p = C.particle_pressure(eng, 2, 2.0, 1000.0, G)
-        keep = xs >= 0.0
-        a, p0, _rms = C.fit_semi_ellipse(xs[keep], p[keep], np.full(int(keep.sum()), grid.h / 2))
-        out = {"a_ratio": a / TARGET["a"], "p0_ratio": p0 / TARGET["p0"]}
+    cyl = body == 1
+    M1 = float(np.sum(m[cyl]))
+
+    def vcm_y():
+        v = np.array(T0._flat(ops.mpm("particleData", "v"))).reshape(-1, nd)
+        return float(np.sum(m[cyl] * v[cyl, 1]) / M1)
+
+    def measure_step():
+        """Advance ONE step and measure on it (the dump recorded for that step only)."""
+        if rows:
+            ops.mpm("debug", "contact", "record", "on")
+        ops.mpm("analyze", 1, dt)
+        if rows:
+            nodes = np.array(T0._flat(ops.mpm("debug", "contact", "nodes"))).reshape(-1, 13 + 9 * nd)
+            ops.mpm("debug", "contact", "record", "off")
+            r = C.c5_measure(list(nodes), grid, dt, RAD, E, NU, E, NU)
+            out = {"P_ratio": r["P"] / TARGET["P"], "a_ratio": r["a_ratio"], "p0_ratio": r["p0_ratio"]}
+            # R rows, reported beside the gate (never gated): unfiltered, even and odd columns
+            out.update({k: r[k] for k in ("a_raw_ratio", "p0_raw_ratio", "a_even_ratio",
+                                           "p0_even_ratio", "a_odd_ratio", "p0_odd_ratio") if k in r})
+        else:
+            # the bonded control: no dump; the half-space top row's particle stress, its load
+            # P = 2 sum p (h/2) over x >= 0 (the particles' tributary, half model)
+            x = np.array(T0._flat(ops.mpm("particleData", "x"))).reshape(-1, nd)
+            sig = np.array(T0._flat(ops.mpm("particleData", "sig"))).reshape(-1, 3)
+            eng = types.SimpleNamespace(X0=X0, body=body, x=x, sig=sig,
+                                        lp=np.full((len(body), nd), grid.h / 4))
+            xs, p = C.particle_pressure(eng, 2, 2.0, 1000.0, G)
+            keep = xs >= 0.0
+            wq = np.full(int(keep.sum()), grid.h / 2)
+            a, p0, _rms = C.fit_semi_ellipse(xs[keep], p[keep], wq)
+            out = {"P_ratio": 2.0 * float(np.sum(p[keep] * wq)) / TARGET["P"],
+                   "a_ratio": a / TARGET["a"], "p0_ratio": p0 / TARGET["p0"]}
+        out["vcm_y"] = vcm_y()
+        return out
+
+    # the deck's last BLOCK steps are the first block: measure at steps - BLOCK and at steps
+    ops.mpm("analyze", steps - BLOCK - 1, dt)
+    prev = measure_step()
+    step = steps - BLOCK
+    hist = []
+    while True:
+        ops.mpm("analyze", BLOCK - 1, dt)
+        cur = measure_step()
+        step += BLOCK
+        dP = abs(cur["P_ratio"] - prev["P_ratio"])
+        hist.append((step, round(cur["P_ratio"], 5), round(cur["vcm_y"], 6)))
+        settled = dP < TOL_P and abs(cur["vcm_y"]) < TOL_V
+        if settled or step + BLOCK > 3 * steps:
+            break
+        prev = cur
+    out = dict(cur)
+    out.update(settled=settled, settled_step=step if settled else None, last_step=step,
+               blocks=hist)
     print(name, out)
     _RUNS[name] = out
     return out
 
 
+def _settled(name, r):
+    assert r["settled"], (f"{name}: NOT quasi-static by the cap 3 x steps (K-C5s), last block end "
+                          f"{r['last_step']}: {r['blocks']}; C5 fails, nothing measured")
+
+
 def _gate(name):
     r = run_c5(name)
+    _settled(name, r)
     for key in ("P_ratio", "a_ratio", "p0_ratio"):
         want, band = _expect(name, "c5_" + key)
         assert abs(r[key] - want) <= band, f"{name}: {key} = {r[key]:.4f}, band {band}"
@@ -145,7 +207,8 @@ def _gate(name):
 def test_c5_a8_reported():
     """Reported only: a/8 is the convergence baseline of the a/16 gate, no band."""
     r = run_c5("c5_hertz_a8")
-    assert all(np.isfinite(v) for v in r.values()), r
+    _settled("c5_hertz_a8", r)
+    assert all(np.isfinite(r[k]) for k in ("P_ratio", "a_ratio", "p0_ratio")), r
 
 
 @A16
@@ -160,4 +223,5 @@ def test_c5_a16():
 def test_c5_a16_bonded_control_reported():
     """Reported only (clarification A9): the particle-stress pressure of the bonded deck."""
     r = run_c5("c5_hertz_a16_bonded")
+    _settled("c5_hertz_a16_bonded", r)
     assert np.isfinite(r["a_ratio"]) and np.isfinite(r["p0_ratio"])
