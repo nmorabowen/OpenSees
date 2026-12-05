@@ -1046,61 +1046,93 @@ class Conditioning:
         self.text = "dense singular value decomposition of the whole reduced system"
 
     def _factor_sparse(self):
-        """An eigenvalue route on a normal matrix of A_hat (17.1). A_hat^T A_hat is tried first when it is the sparser
-        one, as for footing rows that all share the six footing unknowns; it can prove full row rank only."""
-        counts = np.bincount(self.a_hat.indices, minlength=self.n_cols).astype(float)
-        fill_rows, fill_cols = float(np.sum(counts ** 2)), float(np.sum(np.diff(self.a_hat.indptr).astype(float) ** 2))
-        for by_rows in ((True,) if fill_rows <= fill_cols else (False, True)):
+        """An eigenvalue route on a normal matrix of A_hat (17.1): A_hat A_hat^T first, with its proved dependent rows
+        deleted, then, if that proves nothing and A_hat has no more rows than unknowns, A_hat^T A_hat, which can prove
+        full row rank only. The first refusal is the one reported."""
+        first = None
+        for by_rows in ((True, False) if self.n_rows <= self.n_cols else (True,)):
             self.refusal, self.dependent, self.proofs = None, 0, [proof for proof in self.proofs if proof["route"] == "shape_forced_zeros"]
             try:
-                if self._normal_route(by_rows):
-                    return
+                self._normal_route(by_rows)
             except (RuntimeError, MemoryError, spla.ArpackError) as error:
                 self._refuse("capacity", "kappa_bound", f"sparse factorisation of {self.n_rows} rows by {self.n_cols} unknowns failed: "
                              f"{type(error).__name__}" + (f" ({error})" if str(error) else ""))
-                if by_rows:
-                    return
+            if self.kappa is not None:
+                return
+            first = first or self.refusal
+        self.kappa, self.refusal = None, first or {"kind": "conditioning", "stage": "kappa_bound",
+                                                   "detail": "no normal matrix gave a counted inertia"}
+        self.dependent, self.proofs = 0, [proof for proof in self.proofs if proof["route"] == "shape_forced_zeros"]
 
     def _normal_route(self, by_rows):
-        """One normal matrix. Returns True when it settles the matter, False to hand over to the row matrix."""
-        size, other = (self.n_rows, self.n_cols) if by_rows else (self.n_cols, self.n_rows)
+        """One normal matrix; on success sets kappa, otherwise leaves a refusal (or nothing, to hand over).
+
+        Rows (amendment 1 route, A2 form): the inertia of A_hat A_hat^T - s I at a small s counts the eigenvalues to
+        explain; the null space is then proved on the factorised A_hat A_hat^T + s I, which is positive definite, so its
+        unpivoted factorisation does not grow; and the n_dep rows a pivoted QR of the null basis selects are deleted.
+        The kept rows A_K give sigma_min_lower by a counted inertia of A_K A_K^T - s I with none below: by interlacing
+        sigma_r(A_hat) >= sigma_min(A_K) for any n_dep rows deleted, and A_hat A_hat^T then has at most n_dep
+        eigenvalues below s, which the basis shows lie at or below its bound, so exactly n_dep (the reported count).
+        Factorising A_hat A_hat^T - s I with n_dep eigenvalues near -s instead would grow the factors by about
+        sigma_max^2 / s and cap the provable kappa near 10^3 (measured, A2)."""
+        size = self.n_rows if by_rows else self.n_cols
         if size > self.sparse_rows_max:
             self._refuse("capacity", "kappa_bound", f"{self.n_rows} rows and {self.n_cols} unknowns exceed the sparse factorisation "
                          f"limit of {self.sparse_rows_max:.0f}")
-            return by_rows
-        if not by_rows and self.n_rows > self.n_cols:
-            return False                    # more rows than unknowns: dependent rows exist and need the row matrix
+            return
         normal = (self.a_hat @ self.a_hat.T if by_rows else self.a_hat.T @ self.a_hat).tocsc()
-        identity = sp.identity(size, format="csc")
         norm_one, norm_inf = float(abs(self.a_hat).sum(axis=0).max()), float(abs(self.a_hat).sum(axis=1).max())
         # A proved bound on lambda_max: Gershgorin on the normal matrix and the product of the 1 and infinity norms.
         upper = math.sqrt(min(float(abs(normal).sum(axis=1).max()), norm_one * norm_inf)) * (1.0 + 1e-12)
         threshold = TOLERANCES["TOL_RANK"] * upper
         formation = (int(np.diff(self.a_hat.indptr).max()) + int(counts_max(self.a_hat)) + 4) * UNIT_ROUNDOFF * norm_one * norm_inf
-
-        order = nested_dissection(normal)   # one order for every shift: the pattern is the same
-
-        def factor(shift):
-            lu = FrontalLDL((normal - shift * identity).tocsc(), order, self.factor_bytes_max)
-            self.factor_bytes = max(self.factor_bytes, lu.bytes_peak)
-            # With diagonal pivots only, L D L^T is a congruence and the negative pivots are its negative eigenvalues.
-            return lu, lu.negative, spla.LinearOperator((size, size), matvec=lu.solve, dtype=float)
-
         top = float(spla.eigsh(normal, k=1, which="LA", return_eigenvectors=False, tol=1e-10)[0])
         low = SHIFT_REL * top
-        lu, seen, inverse = factor(low)     # a first look just above zero: how many zeros to explain, and a rough value
+        order = nested_dissection(normal)       # one order for every shift: the pattern is the same
+
+        def factor(matrix, shift, pattern_order):
+            lu = FrontalLDL((matrix - shift * sp.identity(matrix.shape[0], format="csc")).tocsc(), pattern_order, self.factor_bytes_max)
+            self.factor_bytes = max(self.factor_bytes, lu.bytes_peak)
+            return lu
+
+        keep, full_value = None, None
+        seen = factor(normal, low, order).negative   # a first look just above zero: how many zeros to explain
         if by_rows:
-            wanted = seen
+            wanted = 0
             if seen:
-                proved = self._dependent_rows(lu, low, threshold, seen)
+                plus = factor(normal, -low, order)
+                proved = self._dependent_rows(plus, low, threshold, seen)
                 if proved is None:
-                    return True
+                    return
+                # The report's estimate is of sigma_r(A_hat), the proof's of sigma_min(A_K) <= sigma_r(A_hat): the
+                # (seen + 1)-th eigenvalue of A_hat A_hat^T, by shift-invert on the positive definite factor (no proof).
+                try:
+                    near = spla.LinearOperator(normal.shape, matvec=plus.solve, dtype=float)
+                    values = np.sort(spla.eigsh(normal, k=seen + 1, sigma=-low, which="LM", OPinv=near,
+                                                return_eigenvectors=False, tol=1e-8))
+                    full_value = float(values[seen]) if values[seen] > 0.0 else None
+                except (spla.ArpackError, ValueError):
+                    full_value = None
+                del plus
+                bound, drop = proved
                 self.dependent = seen
-                self.proofs.append({"route": "null_space_basis", "count": int(seen), "residual_bound": proved})
+                self.proofs.append({"route": "null_space_basis", "count": int(seen), "residual_bound": bound})
+                keep = np.setdiff1d(np.arange(self.n_rows), drop)
+                kept = self.a_hat[keep]
+                normal = (kept @ kept.T).tocsc()
+                order = nested_dissection(normal)
         else:
             wanted = self.n_cols - self.n_rows          # the zeros of A_hat^T A_hat when no row is dependent
             if seen != wanted:
-                return False
+                return
+        lu = factor(normal, low, order)
+        if lu.negative != wanted:
+            self._refuse("conditioning", "kappa_bound", f"after deleting the {seen} proved dependent rows, {lu.negative - wanted} "
+                         f"eigenvalues of the kept rows' normal matrix lie below {low:.3e}: a singular value may lie between the rank "
+                         f"threshold and {math.sqrt(SHIFT_REL):.0e} sigma_max")
+            return
+        size = normal.shape[0]
+        inverse = spla.LinearOperator((size, size), matvec=lu.solve, dtype=float)
         rough = float(spla.eigsh(normal, k=1, sigma=low, which="LA", OPinv=inverse, return_eigenvectors=False, tol=1e-6)[0])
         del lu, inverse                     # one factorisation in memory at a time
         shift, value, residual = None, None, None
@@ -1108,25 +1140,26 @@ class Conditioning:
             trial = share * rough
             if trial <= 2.0 * low:
                 break
-            lu_two, count_two, inverse_two = factor(trial)
-            if count_two == wanted:
+            lu_two = factor(normal, trial, order)
+            if lu_two.negative == wanted:
                 residual = (lu_two.residual() + formation + 4.0 * UNIT_ROUNDOFF * (upper ** 2 + trial)) * RESIDUAL_SAFETY
                 if trial > residual and math.sqrt(trial - residual) > threshold:
                     shift = trial
                     try:
+                        inverse_two = spla.LinearOperator((size, size), matvec=lu_two.solve, dtype=float)
                         pair = spla.eigsh(normal, k=1, sigma=shift, which="LA", OPinv=inverse_two, tol=1e-10)
                         z, value = pair[1][:, 0], float(pair[0][0])
                         self.ritz_residual = float(np.linalg.norm(normal @ z - value * z) / (abs(value) * np.linalg.norm(z)))
                     except spla.ArpackError:
                         value = None
                     break
-            del lu_two, inverse_two         # an eigenvalue lies below this shift, or the shift is within its residual
+            del lu_two                      # an eigenvalue lies below this shift, or the shift is within its residual
         if shift is None:
             self._refuse("conditioning", "kappa_bound",
                          f"no shift above {low:.3e} has exactly the {wanted} proved zero eigenvalues below it and exceeds its "
                          f"residual bound (first estimate {rough:.3e}, last residual bound {residual})")
-            return True
-        self._normal_shift = (normal, low, order) if by_rows else None
+            return
+        self._normal_shift = (normal, order, keep) if by_rows else None
         self.refusal = None
         self.method = "eigen_normal_rows" if by_rows else "eigen_normal_columns"
         lower = math.sqrt(shift - residual)
@@ -1135,23 +1168,28 @@ class Conditioning:
         self.sigma_max_upper, self.sigma_min_lower = upper, lower
         self.perturbation, self.residual = residual, residual
         # The interface counts zeros over the whole reduced system: rows without entries and unknowns in no row included.
-        below = wanted + (self.empty_rows if by_rows else self.total_unknowns - self.n_cols)
+        below = (seen + self.empty_rows) if by_rows else wanted + self.total_unknowns - self.n_cols
         self.completeness = {"route": "inertia", "shift": shift, "count_below": int(below)}
         self.kappa = self.sigma_max_upper / self.sigma_min_lower
-        self.estimate = math.sqrt(top / value) if value else None
-        self.text = (f"inertia of the factorised {'A_hat A_hat^T' if by_rows else 'A_hat^T A_hat'} at shift {shift:.3e}; "
-                     "sigma_max from a norm bound" + (f"; null-space basis from {self.null_route}" if self.dependent else ""))
-        return True
+        estimate_value = full_value if keep is not None and full_value else value
+        self.estimate = math.sqrt(top / estimate_value) if estimate_value else None
+        what = "A_hat^T A_hat" if not by_rows else ("A_K A_K^T, the rows kept after the proved dependent ones" if keep is not None
+                                                     else "A_hat A_hat^T")
+        self.text = (f"inertia of the factorised {what} at shift {shift:.3e}; sigma_max from a norm bound"
+                     + (f"; null-space basis from {self.null_route}; interlacing" if self.dependent else ""))
 
     def _dependent_rows(self, lu, low, threshold, seen):
         """Prove ``seen`` dependent rows with left null vectors. Returns the residual bound, or None after a refusal.
 
-        -low (M - low I)^-1 is, to rounding, the projector onto the null space of M = A_hat A_hat^T. Applied to random
+        ``lu`` factorises M + low I, M = A_hat A_hat^T, positive definite. low (M + low I)^-1 is, to rounding, the
+        projector onto the null space of M (its other eigenvalues map to low / (lambda + low)). Applied to random
         vectors it marks the rows that null vectors touch. Marked rows that share an unknown form a block; blocks share
         no unknown, so the null space splits over them, and the left singular vectors of each block for its values at
         or below the threshold, extended by zero, are null vectors Z of A_hat with |Z^T A_hat| the largest block
         residual. If a block is too large for a dense decomposition, subspace iteration gives the basis instead.
-        Missing a row can lose a proof; it cannot create one.
+        Missing a row can lose a proof; it cannot create one. Returns (bound, rows to delete): a pivoted QR of each
+        piece of Z picks rows on which Z is non-singular, so the kept rows have the rank of A_hat when the proof holds;
+        any choice keeps the interlacing bound valid, a poor one only fails the count that follows.
         """
         from scipy.sparse.csgraph import connected_components
         rng = np.random.default_rng(0)
@@ -1159,7 +1197,7 @@ class Conditioning:
         for _ in range(PROBES):
             probe = rng.standard_normal(self.n_rows)
             for _ in range(3):
-                probe = -low * lu.solve(probe)
+                probe = low * lu.solve(probe)
             size = float(np.max(np.abs(probe)))
             if size > 0.0:
                 marked |= np.abs(probe) > PROBE_REL * size
@@ -1169,7 +1207,7 @@ class Conditioning:
         pattern.data = np.ones_like(pattern.data)
         blocks, label = connected_components(pattern @ pattern.T, directed=False) if len(rows) else (0, np.zeros(0, dtype=int))
         order = np.argsort(label, kind="stable")
-        proved, residual, departure, start, too_large = 0, 0.0, 0.0, 0, 0
+        proved, residual, departure, start, too_large, drop = 0, 0.0, 0.0, 0, 0, []
         for stop in np.cumsum(np.bincount(label, minlength=blocks)):
             members = order[start:stop]
             start = stop
@@ -1186,6 +1224,7 @@ class Conditioning:
             if not small.any():
                 continue
             z = u[:, small]
+            drop.append(rows[members[_pivot_rows(z)]])
             image = z.T @ dense
             residual = max(residual, float(np.linalg.norm(image)) + 8.0 * dense.shape[1] * UNIT_ROUNDOFF * float(np.linalg.norm(dense)))
             departure = max(departure, float(np.linalg.norm(z.T @ z - np.eye(z.shape[1]))))
@@ -1197,7 +1236,9 @@ class Conditioning:
                 # First on the marked rows alone (rows that hold no null vector cost nothing), then on every row.
                 basis = self._marked_null_space_basis(rows, low, seen)
                 self.null_route = f"subspace iteration on the {len(rows)} marked rows"
-                if basis is None and room:
+                if basis is not None:
+                    basis = basis[:2] + (rows[basis[2]],)
+                elif room:
                     basis = self._null_space_basis(lu, low, seen)
                     self.null_route = "subspace iteration"
             if basis is None:
@@ -1208,15 +1249,16 @@ class Conditioning:
                              + ", and no null-space basis of that size meets TOL_RANK sigma_max: a singular value may lie between "
                              f"the rank threshold and {math.sqrt(SHIFT_REL):.0e} sigma_max")
                 return None
-            residual, departure = basis
+            residual, departure, drop = basis
         else:
+            drop = np.concatenate(drop) if drop else np.zeros(0, dtype=np.int64)
             self.null_route = f"left singular vectors of {blocks} row blocks"
         bound = residual / math.sqrt(max(1e-300, 1.0 - departure)) * RESIDUAL_SAFETY
         if not (departure < 0.5 and bound <= threshold):
             self._refuse("conditioning", "dependent_rows", f"the null-space basis of {seen} vectors has residual bound {bound:.3e} "
                          f"above the rank threshold {threshold:.3e}")
             return None
-        return bound
+        return bound, np.asarray(drop, dtype=np.int64)
 
     def _null_space_basis(self, lu, low, count):
         """(|Y^T A_hat| bound, departure of Y from orthonormality) of a basis from subspace iteration, or None."""
@@ -1239,18 +1281,19 @@ class Conditioning:
         sub = sub[:, np.unique(sub.indices)].tocsr()
         if (sub.shape[0] + sub.shape[1]) * count > NULL_BASIS_ENTRIES_MAX:
             return None
-        normal = (sub @ sub.T - low * sp.identity(sub.shape[0], format="csr")).tocsc()
+        normal = (sub @ sub.T + low * sp.identity(sub.shape[0], format="csr")).tocsc()
         try:
             return self._subspace_bound(sub, FrontalLDL(normal, bytes_max=self.factor_bytes_max), low, count)
         except (RuntimeError, MemoryError):
             return None
 
     def _subspace_bound(self, matrix, lu, low, count):
-        """Three steps of subspace iteration with -low (M - low I)^-1, M = matrix matrix^T, from a fixed random start;
-        then (a bound on |Y^T matrix|_2, departure of Y from orthonormality), or None if the iterate lost rank."""
+        """Three steps of subspace iteration with low (M + low I)^-1, M = matrix matrix^T, from a fixed random start;
+        then (a bound on |Y^T matrix|_2, departure of Y from orthonormality, rows to delete), or None if the iterate lost
+        rank."""
         basis = np.random.default_rng(1).standard_normal((matrix.shape[0], count))
         for _ in range(3):
-            basis, triangle = np.linalg.qr(-low * lu.solve(basis))
+            basis, triangle = np.linalg.qr(low * lu.solve(basis))
             diagonal = np.abs(np.diag(triangle))
             if not diagonal.min() > 1e-8 * diagonal.max():
                 return None                 # the iterate lost rank: fewer independent null vectors than counted
@@ -1259,7 +1302,7 @@ class Conditioning:
         # Rounding of the product matrix^T Y, with the counts and norms of A_hat, which bound those of any row subset.
         rounding = 8.0 * int(counts_max(self.a_hat)) * UNIT_ROUNDOFF * math.sqrt(float(abs(self.a_hat).sum(axis=0).max())
                                                                                 * float(abs(self.a_hat).sum(axis=1).max()))
-        return worst + rounding, float(np.linalg.norm(basis.T @ basis - np.eye(count)))
+        return worst + rounding, float(np.linalg.norm(basis.T @ basis - np.eye(count))), _pivot_rows(basis)
 
     def minimum_norm(self, residual_hat):
         """The minimum-norm correction of the scaled unknowns for one scaled residual."""
@@ -1267,10 +1310,13 @@ class Conditioning:
             u, s, vt = self._dense
             return vt.T @ ((u.T @ residual_hat) / s)
         if self._normal_shift is not None:
+            normal, order, keep = self._normal_shift
             if self._lu is None:           # factorised again on first use: only one factorisation is held at a time
-                normal, low, order = self._normal_shift
-                self._lu = FrontalLDL((normal - low * sp.identity(normal.shape[0], format="csc")).tocsc(), order, self.factor_bytes_max)
-            return self.a_hat.T @ self._lu.solve(residual_hat)
+                self._lu = FrontalLDL(normal, order, self.factor_bytes_max)     # positive definite: no shift
+            if keep is None:
+                return self.a_hat.T @ self._lu.solve(residual_hat)
+            # The deleted rows are combinations of the kept ones: the kept rows' correction, checked on all rows after.
+            return self.a_hat[keep].T @ self._lu.solve(residual_hat[keep])
         return spla.lsmr(self.a_hat, residual_hat, atol=1e-15, btol=1e-15, conlim=1e14, maxiter=20 * max(self.a_hat.shape))[0]
 
 
@@ -1286,6 +1332,13 @@ def _capacity(options):
             "sparse_rows_max": options.get("sparse_rows_max", SPARSE_ROWS_MAX),
             "block_entries_max": options.get("block_entries_max", DENSE_ENTRIES_MAX),
             "factor_bytes_max": options.get("factor_bytes_max", FACTOR_BYTES_MAX)}
+
+
+def _pivot_rows(basis):
+    """The rows a pivoted QR of basis^T takes first, one per column: rows on which the basis is non-singular."""
+    if basis.shape[1] == 0:
+        return np.zeros(0, dtype=np.int64)
+    return np.asarray(scipy.linalg.qr(basis.T, mode="r", pivoting=True)[1][: basis.shape[1]], dtype=np.int64)
 
 
 def counts_max(matrix):
@@ -1337,13 +1390,21 @@ def nested_dissection(pattern, leaf=ND_LEAF):
             for piece in np.split(part[np.argsort(label, kind="stable")], np.cumsum(sizes)[:-1]):
                 if len(piece) > leaf:
                     stack.append((piece, parent, False))
-            small = np.isin(label, np.nonzero(sizes <= leaf)[0])
-            if np.any(small):
-                packed = part[small][np.argsort(label[small], kind="stable")]
-                stack.extend((group, parent, True) for group in np.array_split(packed, -(-len(packed) // leaf)))
+            small = np.nonzero(sizes <= leaf)[0]
+            if len(small):
+                # Whole pieces only: a group closes at a piece boundary once it holds ``leaf`` vertices or more.
+                packed = part[np.isin(label, small)]
+                packed = packed[np.argsort(label[np.isin(label, small)], kind="stable")]
+                ends = np.cumsum(sizes[small])
+                cuts, base = [], 0
+                for end in ends[:-1]:
+                    if end - base >= leaf:
+                        cuts.append(int(end))
+                        base = end
+                stack.extend((group, parent, True) for group in np.split(packed, cuts))
             continue
         separator = None
-        if len(part) > leaf:
+        if sub is not None:
             start = 0
             for _ in range(2):
                 start = int(np.argmax(shortest_path(sub, method="D", indices=start, unweighted=True, directed=False)))
@@ -1430,6 +1491,7 @@ class FrontalLDL:
         self.n = matrix.shape[0]
         self.perm, tree = order if order is not None else nested_dissection(matrix)
         k = matrix[self.perm][:, self.perm].tocsc()
+        k.eliminate_zeros()             # stored zeros (exact cancellations) are not edges of the order's graph
         k.sort_indices()
         children = [[] for _ in tree]
         for t, (_, _, parent) in enumerate(tree):
