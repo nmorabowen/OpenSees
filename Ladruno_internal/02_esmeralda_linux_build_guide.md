@@ -315,3 +315,39 @@ Gotchas:
   `OpenSeesPy.so` to `tests/opensees.so`, as the Zone-A CI job does.
 - **`OpenSeesSP`** — same MPI recipe as §7 should apply
   (`--target OpenSeesSP`). Untested.
+
+## 10. An OpenSeesPy module in an sbatch job (WP-232m, 2026-12-04)
+
+The compute nodes do not have the login node's libraries. `node9` (seen 2026-12-04) has no
+shared `libpython3.10`, no `libgfortran` and no apt MKL, so an `OpenSeesPy.so` built on the login
+node imports fine there and fails with `ImportError: ... cannot open shared object file` in an
+sbatch job. The fix that worked:
+
+1. On the login node, copy the module's dependencies into a directory the compute nodes see.
+   Take every `ldd` line except the C runtime (libc, libm, libpthread, libdl, librt and
+   ld-linux), plus every apt MKL library:
+
+   ```bash
+   MOD=tests/opensees.so                       # the OpenSeesPy.so the tests load (section 9)
+   DEP=/path/the/compute/nodes/mount/pydeps    # e.g. under /mnt/nfshare (section 7); not node-local
+   mkdir -p "$DEP"
+   ldd "$MOD" | awk '/=> \//{print $3}' \
+     | grep -Ev '/(libc|libm|libpthread|libdl|librt)\.so|ld-linux' \
+     | xargs -I{} cp -L {} "$DEP"/
+   cp -L /lib/x86_64-linux-gnu/libmkl_*.so "$DEP"/
+   ```
+
+2. In the sbatch script, before Python starts:
+
+   ```bash
+   export LD_LIBRARY_PATH="$DEP:$LD_LIBRARY_PATH"
+   export LD_PRELOAD="$DEP/libmkl_core.so:$DEP/libmkl_sequential.so:$DEP/libmkl_gf_lp64.so"
+   ```
+
+   The run that worked set both; which of the two each library needs was not bisected.
+
+3. Check it from the job itself: `python3 -c "import opensees; print(opensees.ladrunoBuild())"`.
+
+Keep `--exclude=node1,node2,node12,node13` on every `sbatch` / `srun`. The WP-232m C5 tests are
+slow-tier and their a/16 cases are esmeralda jobs: run them with `--runslow` and
+`LADRUNO_C5_A16=1`. Ledger quirk: `WP-232m-esmeralda-compute-nodes-lack-login-node-libs`.
