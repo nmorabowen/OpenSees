@@ -233,6 +233,9 @@ computed for A; B receives `−Δp`.
 
 ### 4.6 The normal (K4′)
 
+> **Amended (Amendment 2, K4″):** at a pair node, the components of `G_A` and `G_B` that a
+> `fix` holds at the node are zeroed before the normal below is formed (A2.1).
+
 At a pair node, from §4.2's `G` (at `t_n`, after §4.3's folds):
 
 ```
@@ -630,3 +633,42 @@ after `dW`; length `13 + 9·nd` (the frozen record is `12 + 9·nd`: 8 scalars, `
 vcm` (6 nd), `v_rn, t, red` (3), `dp` (nd), `vA1, vB1` (2 nd), `dW` (1)). `d` is 0 for flag 0.
 Flag 4 is dumped as flag 1 is: `n`, `v_rn` and `d` computed; `t, red, dp, dW` 0; `vA1 = vA0`,
 `vB1 = vB0`. The field-node dump (`grid`) is unchanged.
+
+### Amendment 2 — K4″, fixed components leave the normal (owner ruling, 2026-12-04)
+
+**Why** (232m-V's C5 diagnosis). At a pair node on a `fix xmin x` symmetry plane the mass gradient
+has no mirror mass to cancel its x part, so K4′ gives an almost horizontal normal,
+`n = (−0.999, −0.041)`. Both fields have `ux` fixed there, so `v_rn ≈ 0`: the node is never
+corrected, and the bodies overlap at the plane by 0.14 h.
+
+**A2.1 The rule** (new first step of §4.6, after §4.5 and §4.3's folds). At every pair node `i`, for
+every component `a` that the `fix` conditions hold at `i`, set
+
+```
+G'_{A,i,a} = 0,   G'_{B,i,a} = 0;        every other component: G' = G
+```
+
+and form §4.6's normal (`NA`, `NB`, the tie, the zero test) from `G'_A`, `G'_B` in place of
+`G_A`, `G_B`.
+
+- **"Held by `fix` at `i`"** is exactly the `fix` part of §4.4's condition operator: component `a`
+  is held when some face `F` has node `i` on its layer (`ijk_d ≤ 0` for the lower face of axis `d`,
+  `ijk_d ≥ n_d` for the upper; `Core.h` `applyConditions`) and `F`'s `fix` mask contains `a`. The
+  operator is node-based and the same for every field (K8), so a component held at `i` is held in
+  both fields.
+- `wall` and `gridvel` do not zero anything.
+- **Zero result:** if `G'` gives a zero normal (both zeroed vectors equal, the tie branch with
+  `ND = 0`), §4.6's zero-normal path applies unchanged: flag 0, no correction in either
+  projection, counted in `nZeroNormal`.
+- **Everything downstream uses this `n`:** the gap of A1.1 (`l_p`, `x̂·n`), §4.7, §4.8, the second
+  projection (§4.11 reuses `n`), and the swap argument (zeroing the same components of both
+  vectors keeps it bit-exact).
+- **`G` itself is unchanged:** P2G, §4.3's folds (and their face-layer zeroing on B-spline grids)
+  and the field-node dump keep the raw `G`.
+- **Scope:** every basis, since `fix` acts on GIMP and linear grids too. A pair node away from
+  every fixed face is unchanged, so C0's cases away from faces are unchanged.
+
+**A2.2 The dump** (§7). The pair record's `GA`, `GB` stay the raw `G_{A,i}`, `G_{B,i}` (after §4.3);
+`n` is the normal formed from `G'`. The record length is unchanged (`13 + 9·nd`).
+
+**A2.3 Floating-point order.** The zeroing assigns `0.0`; nothing else changes in §5.
