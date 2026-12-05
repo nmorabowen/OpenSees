@@ -21,10 +21,11 @@ date: 2026-12-05
   It also ran on the default single-threaded QDLDL while the study's main solve used faer.
 - **Do instead (WP-237b A2b):** `result_document` projects the stored Upper field and its interior
   field onto the augmented rows before hashing (`polish_upper_field`; the value is recomputed from it).
-  The clearance solves use faer and a proximal term `CLEARANCE_REGULARIZATION = 1e-3` (about 30
-  iterations, not 91 stalled). The term can hold a raisable condition back at `s = 0`, even at its apex,
-  where the first field cannot tell it from a forced one: so the second solve retries **every** condition
-  below its cap (weight 1e3, then 1e6 for what is left), never only the off-apex ones. The apex clearance
-  field is reused as the interior field, scaled to the candidate when the rows are homogeneous so the
-  repair `mu` stays small. Don't read `interior_field.source = none` as the cause: read
-  `certificate.reasons`. Fixed phi30 at 3,495 tets then certifies (45.716, `Z` = 1,715) in 3,111 s.
+  The clearance solves use faer. `find_apex_zero` solves the clearance program plain first, capped at
+  `CLEARANCE_PLAIN_MAX_ITER = 50` iterations (the phi20 meshes converge in 18 to 35); only when Clarabel
+  does not report `Solved` does it switch to a proximal term `CLEARANCE_REGULARIZATION = 1e-3` (about 30
+  iterations, not 91 stalled). That term can hold a raisable condition back at `s = 0`, even at its
+  apex, so after a regularised solve the retry pass retries **every** condition below its cap. Don't
+  regularise when the plain solve converges: on fixed phi20 iter5 (7,946 tets) the regularised step took
+  4,486 s against 1,972 s plain, and timed the run out. Don't read `interior_field.source = none` as
+  the cause: read `certificate.reasons`.
