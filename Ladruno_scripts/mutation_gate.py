@@ -223,10 +223,12 @@ FAMILIES = {
         # WP-232m (C10): three contact mutants, each scored on C0 alone (232m-V's oracle match,
         # tests/mpm_contact_interface.md): NOAPPROACH corrects every pair node, approaching or
         # not; NORMALFLIP negates n_A; NOFRICTION drops the tangential reduction (mu -> 0).
-        # The gate row is "each mutant turns C0 red", so the floor is one kill (any C0 test
-        # that dies). It is provisional, set before any mutant was built: ratchet it to just
-        # under the measured score after the first run, never lower. ZERO and SCALE do not
-        # select the contact files, so their recorded scores are untouched.
+        # The gate row is "each mutant turns C0 red". The floors were provisional at one kill
+        # (0.01) until measured, then ratcheted to just under the scores; never lower them.
+        # Measured 2026-12-05, esmeralda job 12516, engine 2b845a566 with the mutants built from
+        # that tree, C0 56 tests (baseline 56/56): NOAPPROACH 16/56 = 0.286, NORMALFLIP 28/56 =
+        # 0.500, NOFRICTION 24/56 = 0.429; the survivors are C0's oracle-only self-checks.
+        # ZERO and SCALE do not select the contact files, so their recorded scores are untouched.
         "paths_by_mode": {"IDENT": ["test_ladruno_mpm_twophase_oracle.py",
                                     "test_ladruno_mpm_twophase_fe_identity.py"],
                           "NOAPPROACH": ["test_ladruno_mpm_contact_c0.py"],
@@ -238,7 +240,7 @@ FAMILIES = {
         "must_kill": {"IDENT": ["test_ladruno_mpm_twophase_oracle::",
                                 "test_ladruno_mpm_twophase_fe_identity::"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
-                      "NOAPPROACH": 0.01, "NORMALFLIP": 0.01, "NOFRICTION": 0.01},
+                      "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

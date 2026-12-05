@@ -73,7 +73,7 @@ All results are on engine `2b845a566` (Amendments 1 and 2 in), unless a row says
 | C7 | 1/2/4/8 threads bit-identical: C2, C4, C6, shuffled particles, `bspline3` C2 | Pass |
 | C8 | Refusals: mode A, route S, unknown body, self-pair, μ < 0, K6, both K6a cases | Pass. "Body has no particle" cannot be reached from the command set; it stays as a guard |
 | C9′ | The mode-A restart tests unchanged; a row is refused at mode A's first `mpm analyze` | Pass |
-| C10 | Three mutants turn C0 red; MPM ZERO/SCALE not lowered | **open** |
+| C10 | Three mutants turn C0 red; MPM ZERO/SCALE not lowered | Pass (esmeralda job 12516, mutants built from `2b845a566`, C0 baseline 56/56): NOAPPROACH 16/56 = 0.286, NORMALFLIP 28/56 = 0.500, NOFRICTION 24/56 = 0.429; survivors are C0's oracle-only self-checks. Floors ratcheted to 0.28 / 0.49 / 0.42. ZERO/SCALE suites untouched |
 | C11 | `regress.py` against the WP-253 baseline; contact overhead per particle-step | At the warrant run |
 | R | K5 distance, W against KE, FE Hertz reference | Measured before K5′, on `32b1d5cd3`: K5 3.03 h at R/4; W_cum/KE0 0.31 / 0.55 / 0.94 at R/4, R/8, R/16. FE reference in `c94085ddc` |
 
@@ -81,7 +81,6 @@ All results are on engine `2b845a566` (Amendments 1 and 2 in), unless a row says
 
 - **C5:** the a/16 equilibrium (P 0.938) misses its 0.02 band; a and p0 pass and converge.
 - **C3 restitution:** still a strict xfail on `2b845a566`. The gate's premise is under review: single-field discs rebound rather than stick.
-- **C10:** the mutant builds are in progress.
 - **#1221:** the follow-up.
 - **Esmeralda quirk:** compute nodes lack the login node's libraries. Ledger quirk `WP-232m-esmeralda-compute-nodes-lack-login-node-libs`, guide §10.
 
