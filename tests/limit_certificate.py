@@ -1315,6 +1315,8 @@ def nested_dissection(pattern, leaf=ND_LEAF):
     degree = np.diff(graph.indptr)
     limit = max(64.0, min(10.0 * math.sqrt(graph.shape[0]), 64.0 * float(np.median(degree)) if len(degree) else 0.0))
     dense = degree > limit
+    if dense.sum() > math.sqrt(graph.shape[0]):
+        dense[:] = False            # many: a clique of rows, not a few hubs; dissection handles it (measured, A2)
     top = -1
     if np.any(dense) and not np.all(dense):
         nodes.append(np.nonzero(dense)[0])
@@ -1344,8 +1346,8 @@ def nested_dissection(pattern, leaf=ND_LEAF):
         if len(part) > leaf:
             start = 0
             for _ in range(2):
-                start = int(np.argmax(shortest_path(sub, indices=start, unweighted=True, directed=False)))
-            level = shortest_path(sub, indices=start, unweighted=True, directed=False).astype(np.int64)
+                start = int(np.argmax(shortest_path(sub, method="D", indices=start, unweighted=True, directed=False)))
+            level = shortest_path(sub, method="D", indices=start, unweighted=True, directed=False).astype(np.int64)
             sizes = np.bincount(level)
             if len(sizes) >= 3:
                 cumulative = np.cumsum(sizes)
@@ -1358,6 +1360,8 @@ def nested_dissection(pattern, leaf=ND_LEAF):
                 separator = np.zeros(len(part), dtype=bool)
                 separator[on_cut[touches]] = True
                 near = ~far & ~separator
+                if max(near.sum(), far.sum()) > 0.95 * len(part):
+                    separator = None        # no balanced level cut: the piece stays one front, sized by the symbolic pass
         own = part if separator is None else part[separator]
         nodes.append(own)
         parents.append(parent)
