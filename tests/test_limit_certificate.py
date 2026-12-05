@@ -478,6 +478,88 @@ def test_near_dependent_block_is_never_counted_as_dependent_rows():
         lc.NULL_BASIS_ENTRIES_MAX = room
 
 
+def grid_laplacian(n):
+    """The 7-point Laplacian of an n^3 grid: a sparse, mesh-like symmetric positive definite matrix."""
+    import scipy.sparse as sp
+    one = sp.identity(n, format="csr")
+    path = sp.diags([-np.ones(n - 1), 2.0 * np.ones(n), -np.ones(n - 1)], [-1, 0, 1], format="csr")
+    return (sp.kron(sp.kron(path, one), one) + sp.kron(sp.kron(one, path), one) + sp.kron(sp.kron(one, one), path)).tocsc()
+
+
+def test_nested_dissection_separates_every_subtree():
+    """A2: the order is a permutation, the tree is in postorder, and no edge joins two nodes of which neither is an
+    ancestor of the other: the property that lets each front hold only its own and its ancestors' unknowns."""
+    matrix = grid_laplacian(9)
+    perm, tree = lc.nested_dissection(matrix, leaf=16)
+    assert sorted(perm.tolist()) == list(range(matrix.shape[0])) and len(tree) > 10
+    assert tree[0][0] == 0 and tree[-1][1] == matrix.shape[0]
+    assert all(tree[t][1] == tree[t + 1][0] for t in range(len(tree) - 1)), "contiguous ranges"
+    assert all(parent > t for t, (_, _, parent) in enumerate(tree) if parent >= 0), "children precede their parent"
+    node = np.empty(matrix.shape[0], dtype=np.int64)
+    for t, (start, stop, _) in enumerate(tree):
+        node[start:stop] = t
+
+    def ancestors(t):
+        chain = {t}
+        while tree[t][2] >= 0:
+            t = tree[t][2]
+            chain.add(t)
+        return chain
+    permuted = matrix[perm][:, perm].tocoo()
+    for i, j in zip(node[permuted.row], node[permuted.col]):
+        assert i in ancestors(j) or j in ancestors(i)
+
+
+def test_frontal_ldl_counts_inertia_and_bounds_its_residual():
+    """A2: the multifrontal L D L^T with diagonal pivots solves the shifted matrix, its negative pivots are the
+    eigenvalues below the shift, and its stated residual bound covers the residual formed in exact terms."""
+    import scipy.sparse as sp
+    laplacian = grid_laplacian(6)
+    eigen = np.linalg.eigvalsh(laplacian.toarray())
+    rng = np.random.default_rng(3)
+    for shift in (0.0, 0.3, 0.9):
+        matrix = (laplacian - shift * sp.identity(laplacian.shape[0])).tocsc()
+        factor = lc.FrontalLDL(matrix, lc.nested_dissection(matrix, leaf=8))
+        assert factor.negative == int(np.sum(eigen < shift))
+        right = rng.standard_normal((matrix.shape[0], 2))
+        assert np.abs(matrix @ factor.solve(right) - right).max() < 1e-10
+        lower = np.zeros(matrix.shape)
+        for start, stop, struct, block in factor.fronts:
+            p = stop - start
+            lower[start:stop, start:stop] = np.tril(block[:p], -1) + np.eye(p)
+            lower[struct, start:stop] = block[p:]
+        error = lower @ np.diag(factor.d) @ lower.T - matrix[factor.perm][:, factor.perm].toarray()
+        assert np.linalg.norm(error, 2) <= factor.residual()
+    # The symbolic pass refuses a factorisation that would not fit, before any front is formed.
+    with pytest.raises(MemoryError):
+        lc.FrontalLDL(laplacian, bytes_max=1000.0)
+    refused = lc.Conditioning(*near_dependent_block(0.0), dense_entries_max=0, factor_bytes_max=1000.0)
+    assert refused.kappa is None and refused.refusal["kind"] == "capacity" and "MemoryError" in refused.refusal["detail"]
+
+
+def test_marked_row_basis_proves_only_what_the_marked_rows_hold(monkeypatch):
+    """A2: a null-space basis built on the marked rows alone proves the dependent rows when the full basis would not
+    fit; Z^T A_hat = Z_R^T A_R because the other rows enter with weight zero. A row the probes miss loses the proof: with
+    no row marked, the only proof left is the full basis, and without room for it the refusal is one of capacity."""
+    matrix, rhs, scale, zero = near_dependent_block(0.0)
+    monkeypatch.setattr(lc, "NULL_BASIS_ENTRIES_MAX", 300.0)       # the 60-row block fits, the 360-row system does not
+    marked = lc.Conditioning(matrix, rhs, scale, zero, dense_entries_max=0, block_entries_max=100)
+    assert marked.rank == 359 and "marked rows" in marked.text
+    assert marked.proofs[0]["route"] == "null_space_basis" and marked.proofs[0]["residual_bound"] <= T["TOL_RANK"] * marked.sigma_max_upper
+    monkeypatch.setattr(lc, "PROBE_REL", 2.0)                       # no row is marked
+    missed = lc.Conditioning(matrix, rhs, scale, zero, dense_entries_max=0, block_entries_max=100)
+    assert missed.kappa is None and missed.refusal["kind"] == "capacity" and missed.refusal["stage"] == "dependent_rows"
+    monkeypatch.setattr(lc, "NULL_BASIS_ENTRIES_MAX", 1e8)
+    full = lc.Conditioning(matrix, rhs, scale, zero, dense_entries_max=0, block_entries_max=100)
+    assert full.rank == 359 and full.null_route == "subspace iteration"
+    # The nearly dependent block is not rescued by the marked rows either.
+    matrix, rhs, scale, zero = near_dependent_block(1e-7)
+    monkeypatch.setattr(lc, "PROBE_REL", 1e-6)
+    monkeypatch.setattr(lc, "NULL_BASIS_ENTRIES_MAX", 300.0)
+    near = lc.Conditioning(matrix, rhs, scale, zero, dense_entries_max=0, block_entries_max=100)
+    assert near.kappa is None and near.refusal["stage"] == "dependent_rows"
+
+
 def test_dense_route_refuses_a_singular_value_inside_the_rank_band(monkeypatch):
     """17.1: a value counts as zero only at or below TOL_RANK sigma_max_upper, and the kept ones must clear that
     threshold by the perturbation bound on both sides. A value in between proves nothing either way."""

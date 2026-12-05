@@ -133,7 +133,8 @@ TRACTION_MAP = (((0, 0), (3, 1), (5, 2)), ((1, 1), (3, 0), (4, 2)), ((2, 2), (4,
 
 # Capacity limits of this implementation. They bound cost; none is an acceptance threshold.
 DENSE_ENTRIES_MAX = 3.6e7      # a dense singular value decomposition is used up to this many matrix entries
-SPARSE_ROWS_MAX = 250_000      # largest normal matrix handed to the sparse direct factorisation
+SPARSE_ROWS_MAX = 2_000_000    # largest normal matrix handed to the sparse direct factorisation
+FACTOR_BYTES_MAX = 2.4e10      # most memory one sparse factorisation may hold, from its symbolic pass (A2: 32 GB a bound)
 SHIFT_REL = 1e-12              # positive shift of the shift-invert step, relative to sigma_max^2 (interface 17.1)
 PROBE_REL = 1e-6               # rows above this share of a null-space probe are examined for dependence
 PROBES = 2                     # random probes of the null space of the normal matrix
@@ -980,8 +981,9 @@ class Conditioning:
     """
 
     def __init__(self, matrix, rhs, scale, zero, dense_entries_max=DENSE_ENTRIES_MAX, sparse_rows_max=SPARSE_ROWS_MAX,
-                 block_entries_max=DENSE_ENTRIES_MAX):
+                 block_entries_max=DENSE_ENTRIES_MAX, factor_bytes_max=FACTOR_BYTES_MAX):
         self.sparse_rows_max, self.block_entries_max = sparse_rows_max, block_entries_max
+        self.factor_bytes_max, self.factor_bytes = factor_bytes_max, 0.0
         keep_cols = np.nonzero(~zero)[0]
         reduced = (matrix[:, keep_cols] @ sp.diags(scale[keep_cols])).tocsr()
         row_max = abs(reduced).max(axis=1).toarray().reshape(-1) if reduced.shape[1] else np.zeros(reduced.shape[0])
@@ -1055,7 +1057,7 @@ class Conditioning:
                     return
             except (RuntimeError, MemoryError, spla.ArpackError) as error:
                 self._refuse("capacity", "kappa_bound", f"sparse factorisation of {self.n_rows} rows by {self.n_cols} unknowns failed: "
-                             f"{type(error).__name__}")
+                             f"{type(error).__name__}" + (f" ({error})" if str(error) else ""))
                 if by_rows:
                     return
 
@@ -1079,7 +1081,8 @@ class Conditioning:
         order = nested_dissection(normal)   # one order for every shift: the pattern is the same
 
         def factor(shift):
-            lu = FrontalLDL((normal - shift * identity).tocsc(), order)
+            lu = FrontalLDL((normal - shift * identity).tocsc(), order, self.factor_bytes_max)
+            self.factor_bytes = max(self.factor_bytes, lu.bytes_peak)
             # With diagonal pivots only, L D L^T is a congruence and the negative pivots are its negative eigenvalues.
             return lu, lu.negative, spla.LinearOperator((size, size), matvec=lu.solve, dtype=float)
 
@@ -1198,7 +1201,7 @@ class Conditioning:
                     basis = self._null_space_basis(lu, low, seen)
                     self.null_route = "subspace iteration"
             if basis is None:
-                kind = "capacity" if too_large and not room else "conditioning"
+                kind = "capacity" if not room else "conditioning"     # the full basis did not fit: not every route ran
                 self._refuse(kind, "dependent_rows",
                              f"{seen} eigenvalues of A_hat A_hat^T lie just above zero; row blocks prove {proved} dependent rows"
                              + (f", one block of {too_large} rows is too large for a dense decomposition" if too_large else "")
@@ -1238,7 +1241,7 @@ class Conditioning:
             return None
         normal = (sub @ sub.T - low * sp.identity(sub.shape[0], format="csr")).tocsc()
         try:
-            return self._subspace_bound(sub, FrontalLDL(normal), low, count)
+            return self._subspace_bound(sub, FrontalLDL(normal, bytes_max=self.factor_bytes_max), low, count)
         except (RuntimeError, MemoryError):
             return None
 
@@ -1266,12 +1269,12 @@ class Conditioning:
         if self._normal_shift is not None:
             if self._lu is None:           # factorised again on first use: only one factorisation is held at a time
                 normal, low, order = self._normal_shift
-                self._lu = FrontalLDL((normal - low * sp.identity(normal.shape[0], format="csc")).tocsc(), order)
+                self._lu = FrontalLDL((normal - low * sp.identity(normal.shape[0], format="csc")).tocsc(), order, self.factor_bytes_max)
             return self.a_hat.T @ self._lu.solve(residual_hat)
         return spla.lsmr(self.a_hat, residual_hat, atol=1e-15, btol=1e-15, conlim=1e14, maxiter=20 * max(self.a_hat.shape))[0]
 
 
-CAPACITY_OPTIONS = ("dense_entries_max", "sparse_rows_max", "block_entries_max", "feasibility_dense_unknowns")
+CAPACITY_OPTIONS = ("dense_entries_max", "sparse_rows_max", "block_entries_max", "feasibility_dense_unknowns", "factor_bytes_max")
 
 
 def _capacity(options):
@@ -1281,7 +1284,8 @@ def _capacity(options):
         raise TypeError(f"unknown option {unknown}: only capacity limits can be set")
     return {"dense_entries_max": options.get("dense_entries_max", DENSE_ENTRIES_MAX),
             "sparse_rows_max": options.get("sparse_rows_max", SPARSE_ROWS_MAX),
-            "block_entries_max": options.get("block_entries_max", DENSE_ENTRIES_MAX)}
+            "block_entries_max": options.get("block_entries_max", DENSE_ENTRIES_MAX),
+            "factor_bytes_max": options.get("factor_bytes_max", FACTOR_BYTES_MAX)}
 
 
 def counts_max(matrix):
@@ -1295,7 +1299,8 @@ def nested_dissection(pattern, leaf=ND_LEAF):
     A connected piece is split at the smallest BFS level set from a pseudo-peripheral vertex in its middle third; the
     separator is that level set, thinned to the vertices that touch the far side. Removing it leaves two pieces with no
     edge between them, so every vertex is adjacent only to vertices of its own subtree and of its ancestors' separators.
-    Returns ``perm`` (new position to old index) and the tree in postorder: ``(start, stop, parent)`` per node, each node
+    Vertices of outlying degree form one root node, ordered last. Returns ``perm`` (new position to old index) and the
+    tree in postorder: ``(start, stop, parent)`` per node, each node
     the contiguous positions ``start:stop``. The order changes no number in any proof: inertia and the factorisation
     error bound are those of P M P^T, congruent to M.
     """
@@ -1305,15 +1310,35 @@ def nested_dissection(pattern, leaf=ND_LEAF):
     graph.setdiag(0.0)
     graph.eliminate_zeros()
     nodes, parents, children = [], [], []
-    stack = [(np.arange(graph.shape[0]), -1)]
+    # Dense vertices (degree far above the rest: footing-resultant rows, rows sharing the footing unknowns) collapse the
+    # BFS levels, so they are set aside as one root node, ordered last, above every other piece (AMD's dense rows).
+    degree = np.diff(graph.indptr)
+    limit = max(64.0, min(10.0 * math.sqrt(graph.shape[0]), 64.0 * float(np.median(degree)) if len(degree) else 0.0))
+    dense = degree > limit
+    top = -1
+    if np.any(dense) and not np.all(dense):
+        nodes.append(np.nonzero(dense)[0])
+        parents.append(-1)
+        children.append([])
+        top = 0
+    stack = [(np.nonzero(~dense)[0] if top == 0 else np.arange(graph.shape[0]), top, False)]
     while stack:
-        part, parent = stack.pop()
+        part, parent, final = stack.pop()
         if len(part) == 0:
             continue
-        sub = graph[part][:, part]
-        count, label = connected_components(sub, directed=False) if len(part) > leaf else (1, None)
+        sub = None if final or len(part) <= leaf else graph[part][:, part]
+        count, label = connected_components(sub, directed=False) if sub is not None else (1, None)
         if count > 1:
-            stack.extend((part[label == c], parent) for c in range(count))
+            # Split in one pass. Pieces small enough to stay whole are packed together, a leaf of up to ``leaf`` vertices
+            # holding several pieces: a front may hold unknowns with no edge between them.
+            sizes = np.bincount(label)
+            for piece in np.split(part[np.argsort(label, kind="stable")], np.cumsum(sizes)[:-1]):
+                if len(piece) > leaf:
+                    stack.append((piece, parent, False))
+            small = np.isin(label, np.nonzero(sizes <= leaf)[0])
+            if np.any(small):
+                packed = part[small][np.argsort(label[small], kind="stable")]
+                stack.extend((group, parent, True) for group in np.array_split(packed, -(-len(packed) // leaf)))
             continue
         separator = None
         if len(part) > leaf:
@@ -1340,8 +1365,8 @@ def nested_dissection(pattern, leaf=ND_LEAF):
         if parent >= 0:
             children[parent].append(len(nodes) - 1)
         if separator is not None:
-            stack.append((part[far], len(nodes) - 1))
-            stack.append((part[near], len(nodes) - 1))
+            stack.append((part[far], len(nodes) - 1, False))
+            stack.append((part[near], len(nodes) - 1, False))
     # Postorder: every node after its subtree.
     order, visit = [], [(t, False) for t in range(len(nodes)) if parents[t] < 0]
     while visit:
@@ -1396,41 +1421,55 @@ class FrontalLDL:
     It replaces SuperLU with diagonal pivots (amendment 1 route, same proof): SuperLU with a minimum-degree order runs
     single-threaded and did not finish a 280,000-row normal matrix within the hour (track E, A2)."""
 
-    def __init__(self, matrix, order=None):
+    def __init__(self, matrix, order=None, bytes_max=None):
         matrix = sp.csc_matrix(matrix)
         self.n = matrix.shape[0]
         self.perm, tree = order if order is not None else nested_dissection(matrix)
         k = matrix[self.perm][:, self.perm].tocsc()
         k.sort_indices()
-        self.fronts, self.d = [], np.empty(self.n)
         children = [[] for _ in tree]
         for t, (_, _, parent) in enumerate(tree):
             if parent >= 0:
                 children[parent].append(t)
-        updates = {}                                               # child -> (its struct, its Schur complement)
-        for t, (start, stop, parent) in enumerate(tree):
-            p = stop - start
+        # Symbolic pass: the structure of every front and the memory the numeric pass will hold at its peak, so that a
+        # factorisation that would not fit is refused before anything is allocated.
+        structs, live, stored, self.bytes_peak = [], {}, 0.0, 0.0
+        for t, (start, stop, _) in enumerate(tree):
             column = k[:, start:stop]
-            pieces = [column.indices[column.indices >= stop]] + [updates[c][0][updates[c][0] >= stop] for c in children[t] if c in updates]
+            pieces = [column.indices[column.indices >= stop]] + [structs[c][structs[c] >= stop] for c in children[t]]
             struct = np.unique(np.concatenate(pieces)).astype(np.int64)
+            structs.append(struct)
+            size, p = stop - start + len(struct), stop - start
+            pending = sum(live.values())
+            self.bytes_peak = max(self.bytes_peak, 8.0 * (stored + pending + 3.0 * size * size))
+            for c in children[t]:
+                live.pop(c, None)
+            stored += size * p
+            if len(struct):
+                live[t] = float(len(struct)) ** 2
+        if bytes_max is not None and self.bytes_peak > bytes_max:
+            raise MemoryError(f"the factorisation would hold {self.bytes_peak:.3e} bytes, above the limit of {bytes_max:.3e}")
+        self.fronts, self.d = [], np.empty(self.n)
+        updates = {}                                               # child -> its Schur complement, lower triangle
+        for t, (start, stop, parent) in enumerate(tree):
+            p, struct = stop - start, structs[t]
             index = np.concatenate([np.arange(start, stop), struct])
             front = np.zeros((len(index), len(index)))
-            coo = column.tocoo()
+            coo = k[:, start:stop].tocoo()
             keep = coo.row >= start
             rows, cols = np.searchsorted(index, coo.row[keep]), coo.col[keep]
             lower = rows >= cols                                   # each entry once, from its lower triangle
             np.add.at(front, (rows[lower], cols[lower]), coo.data[keep][lower])
             for c in children[t]:
                 if c in updates:
-                    child_struct, update = updates.pop(c)
-                    where = np.searchsorted(index, child_struct)
-                    front[np.ix_(where, where)] += update
-            front = np.tril(front) + np.tril(front, -1).T
+                    where = np.searchsorted(index, structs[c])
+                    front[np.ix_(where, where)] += updates.pop(c)
+            front += np.tril(front, -1).T
             self.d[start:stop] = _ldl_partial(front, p)
             self.fronts.append((start, stop, struct, front[:, :p].copy()))
             if len(struct):
                 _require(parent >= 0, "checker_internal", "a root front with ancestors")
-                updates[t] = (struct, np.tril(front[p:, p:]))
+                updates[t] = np.tril(front[p:, p:])
             del front
         if not np.all(np.isfinite(self.d)):
             raise RuntimeError("non-finite pivot")
