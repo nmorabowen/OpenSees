@@ -1,6 +1,6 @@
 # WP-260 Wave 0 (`260-w0`) — FULL BASELINE
 
-- **Binary SHA (verified `OpenSees.exe` == all `opensees.pyd` records):** `111375db763f7c65329df774c07a4b9ca8da54d1`
+- **Build commit (`ladrunoBuild` of the standalone binary == every Python-module record):** `111375db763f7c65329df774c07a4b9ca8da54d1`
 - **Platform:** `Linux x86_64`, `32` logical CPUs, Python `3.10.22`
 - **Environment (`OMP_*`/`KMP_*`/`MKL_*`/`LADRUNO_*`):** `{}`
 - **Affinity arg:** `none` | **Production threads:** `8`
@@ -8,6 +8,11 @@
 - **Per-run CPU load probes:** before: `min=0.0%, med=0.0%, max=0.1%` | after: `min=0.0%, med=0.0%, max=0.1%` | during_ext: `min=0.0%, med=0.0%, max=0.3%`
 - **Step-1 exclusion (Finding 2):** step 1 runs BEFORE `profiler reset/start`, so step-1 symbolic/first-touch/D2 one-off factor costs are excluded from BOTH wall times AND rollup phase shares (and reported separately below).
 - **Accounting & rankability gates (Findings 1 & 3, brief §6):** `residual = step_wall - accounted` is NEVER clamped (`sum > 100.5%` fails hard). Any deck with `deep_ovh < 0.95`, mode call-count mismatch, `|residual| > 0.5%`, unresolved remainder `> 5.0%`, or host CPU load `> 10.0%` (or missing) is marked `NO` (not rankable) and excluded from ranking.
+- **D2 `Linear -factorOnce` vs `Newton` (smoke deck):** `max|u|=7.191648e-04`, `max|du|=8.673617e-19` (source: stdout of SLURM job 12941, printed by `run_profiles.py --verify-d2-linear` before the table; transcribed, because the harness at 078a80053 did not store it in the manifest)
+- **Limits of this table:**
+  - `nt_coarse` ran the element loop serially on `d1a_brick_sanisand[L]`, `d1a_brick_sanisand[S]`, `d1b_brick_concrete3d[L]`, `d1b_brick_concrete3d[S]`, `d3c_explicit_sms_cons[S]`, `d4_mpm_modeA[S]`, `d5_mcft_2cld12[S]`: their element types are not on the ADR-192 thread-safe allowlist, so `1tc/ntc` there measures MKL/solver threading only (opting the elements in is `260f`'s scope); it is below 1.00x on `d1a_brick_sanisand[L]` (0.90x), `d1a_brick_sanisand[S]` (0.89x).
+  - Already in this binary, so not ranked: `260b`. The shares are what is left after them.
+  - Timed on Linux, not Windows: costs that exist only in the Windows toolchain (`260e`: the `vcomp` dual OpenMP pool, CRT heap contention, `/GL /LTCG`) are not visible here.
 
 ## 1. Phase-Share Table (`1t_deep`) & 3-Mode Wall Times
 
@@ -48,14 +53,14 @@
 - **`soe.{symbolic,factor,trisolve,cgs}`** -> `260a` (`soe.factor` on Pardiso via opt-in `iparm`; `soe.addA`/`dc.setSize` on MUMPS only), `260g` (mixed-precision IR, unranked), `260m` (AMG, Wave 3).
 - **`soe.addA`** -> `260a` (MUMPS only), `260f` (persistent assembly/fast scatter, unranked).
 - **`elem_by_type`** -> `260c1` (`LogStrain` finite-strain, N/A in small-strain D1), `260c2` (`LadrunoConcrete3D` on D1b; `#1154` merged), `260h` (analytic return maps, unranked; `#1153/#1154` merged), `260k` (Wave 3).
-- **Explicit `LadrunoCPML` + `commit.elements` + `ExplicitBathe formTangent` + SMS `soe.trisolve`** -> `260b` (`Unblocked`).
+- **Explicit `LadrunoCPML` + `commit.elements` + `ExplicitBathe formTangent` + SMS `soe.trisolve`** -> `260b` (merged in #1160 and part of this binary: these shares are what is LEFT after 260b).
 - **`upd_constrained` (`TransformationConstraintHandler::enforceSPs`)** -> unbucketed double element update on constrained elements inside `newStep`/`update`. **Handler dependence (Finding 9):** on D1b this share (`d1b_brick_concrete3d[L]`=21.9%, `d1b_brick_concrete3d[S]`=27.9%) comes from `constraints Transformation` (fixed base + `equalDOF` top cap); a production D1b using a different constraint handler would not see it.
-- **`260c2` conservative ranking note (Finding 5):** `_p_260c2` ranks D1b using ONLY the `LadrunoBrick` (`33002`) `elem_by_type` share (conservative), excluding `upd_constrained` (which would raise D1b's total Concrete3D-evaluating share if counted, because `enforceSPs` calls `LadrunoBrick::update()` on constrained elements).
+- **What `260c2`'s `p` is (Finding 5):** `_p_260c2` is the whole `LadrunoBrick` (`33002`) `elem_by_type` share on D1b, across its tangent, residual and update calls. The Concrete3D material fraction inside it is not instrumented, so `p` is neither a lower nor an upper bound on the material share: it counts the tangent/residual calls a stress-only skip may not change, and it leaves out `upd_constrained` (`enforceSPs` re-runs `LadrunoBrick::update()` on constrained elements), which the skip may also change.
 - **`mpm.a.prepare`** -> MPM host work (program `#1075`, tracked cleanly in its own column).
 - **`commit.record`** -> recorders (outside WP-260; flagged automatically below if >= 10 %).
 - **Coverage gaps >= 10 % (computed from rankable rows):**
-  - `d1a_brick_sanisand[L]` uncovered `elem_kernel` ≈ 99.0% (dominant `LadrunoBrick`; no eligible Wave-1 package covers it)
-  - `d1a_brick_sanisand[S]` uncovered `elem_kernel` ≈ 99.6% (dominant `LadrunoBrick`; no eligible Wave-1 package covers it)
+  - `d1a_brick_sanisand[L]` uncovered `elem_kernel` ≈ 99.0% (dominant `LadrunoBrick`; no eligible Wave-1 package covers it; its threading is `260f`'s (unranked))
+  - `d1a_brick_sanisand[S]` uncovered `elem_kernel` ≈ 99.6% (dominant `LadrunoBrick`; no eligible Wave-1 package covers it; its threading is `260f`'s (unranked))
   - `d1b_brick_concrete3d[L]` `upd_constrained` = 21.9% (`TransformationConstraintHandler::enforceSPs` — no WP-260 package targets it; depends on `constraints Transformation`)
   - `d1b_brick_concrete3d[S]` `upd_constrained` = 27.9% (`TransformationConstraintHandler::enforceSPs` — no WP-260 package targets it; depends on `constraints Transformation`)
   - `d2_cpml_wave[L]` `upd_constrained` = 14.0% (`TransformationConstraintHandler::enforceSPs` — no WP-260 package targets it; depends on `constraints Transformation`)
@@ -67,21 +72,21 @@
   - `d3a_explicit_cdl_cpml[S]` `upd_constrained` = 19.9% (`TransformationConstraintHandler::enforceSPs` — no WP-260 package targets it; depends on `constraints Transformation`)
   - `d3b_explicit_bathe_cpml[L]` `upd_constrained` = 26.6% (`TransformationConstraintHandler::enforceSPs` — no WP-260 package targets it; depends on `constraints Transformation`)
   - `d3b_explicit_bathe_cpml[S]` `upd_constrained` = 30.4% (`TransformationConstraintHandler::enforceSPs` — no WP-260 package targets it; depends on `constraints Transformation`)
-  - `d3c_explicit_sms_cons[S]` uncovered `elem_kernel` ≈ 81.9% (dominant `LadrunoBrick`; no eligible Wave-1 package covers it)
-  - `d4_mpm_modeA[S]` uncovered `elem_kernel` ≈ 31.1% (dominant `LadrunoMPMPoint`; no eligible Wave-1 package covers it)
-  - `d5_mcft_2cld12[S]` uncovered `elem_kernel` ≈ 97.6% (dominant `LadrunoForceBeamColumn3d`; no eligible Wave-1 package covers it)
+  - `d3c_explicit_sms_cons[S]` uncovered `elem_kernel` ≈ 81.9% (dominant `LadrunoBrick`; no eligible Wave-1 package covers it; its threading is `260f`'s (unranked))
+  - `d4_mpm_modeA[S]` uncovered `elem_kernel` ≈ 31.1% (dominant `LadrunoMPMPoint`; no eligible Wave-1 package covers it; its threading is `260f`'s (unranked))
+  - `d5_mcft_2cld12[S]` uncovered `elem_kernel` ≈ 97.6% (dominant `LadrunoForceBeamColumn3d`; no eligible Wave-1 package covers it; its threading is `260f`'s (unranked))
 
 ## 4. Plan §0.5 + Brief §4 Per-Deck Ranking (`p >= 10 %`, `G >= 1.10x`, rule-2 `s`)
 
 | Pkg | Tier | Status / Blocker | Plan Hypothesis | Rule-2 `s` | Source | `d1a_brick_sanisand[L]` | `d1a_brick_sanisand[S]` | `d1b_brick_concrete3d[L]` | `d1b_brick_concrete3d[S]` | `d2_cpml_wave[L]` | `d2_cpml_wave[S]` | `d3a_explicit_cdl_cpml[L]` | `d3a_explicit_cdl_cpml[S]` | `d3b_explicit_bathe_cpml[L]` | `d3b_explicit_bathe_cpml[S]` | `d3c_explicit_sms_cons[S]` | `d4_mpm_modeA[S]` | `d5_mcft_2cld12[S]` | Peak L `p / G` | Gate |
 |---|---|---|---|---:|---|---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---:|---:|:---:|
 | `260a` | G-BYTE+G-OPT | Unblocked | 1.3-2x PARDISO factor | 1.15x | plan §1 rule-2: 1+(1.3-1)/2 (MUMPS 3-20x N/A on Pardiso) | 0.0% / 1.00x | 0.0% / 1.00x | 6.0% / 1.01x | 2.2% / 1.00x | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 15.5% / 1.02x | 0.0% / 1.00x | 15.5% / **1.02x** (`d4_mpm_modeA[S]`) | BELOW |
-| `260b` | G-BYTE/G-EQUIV | Unblocked | 1.4-2.2x explicit | 1.20x | plan §1 rule-2: 1+(1.4-1)/2 | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 72.9% / 1.14x | 77.6% / 1.15x | 64.8% / 1.12x | 67.1% / 1.13x | 12.2% / 1.02x | 0.0% | 0.0% | 72.9% / **1.14x** (`d3a_explicit_cdl_cpml[L]`) | PASS |
+| `260b` | G-BYTE/G-EQUIV | Merged (#1160, in baseline) | 1.4-2.2x explicit | — | #1160 merged 2026-11-26 (`f56ba9c55`, an ancestor of the binary): these shares are post-260b; plan §0.5 rule 5 asks for its measured whole-run gain, not a projection | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 72.9% / in baseline | 77.6% / in baseline | 64.8% / in baseline | 67.1% / in baseline | 12.2% / in baseline | 0.0% | 0.0% | — | merged |
 | `260c1` | G-BYTE/G-EQUIV | Unblocked | 3-6x finite-strain GP | 2.00x | plan §1 rule-2: 1+(3.0-1)/2 | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | — | BELOW |
 | `260c2` | G-BYTE/G-EQUIV | Unblocked | 1.5-4x Concrete3D/HS | 1.25x | plan §1 rule-2: 1+(1.5-1)/2 | 0.0% | 0.0% | 67.7% / 1.16x | 68.4% / 1.16x | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 67.7% / **1.16x** (`d1b_brick_concrete3d[L]`) | PASS |
 | `260d` | G-EQUIV/G-OPT | Unblocked | 2-5x adaptive runs | — | changes step count -> whole-run bench required | - | - | - | - | - | - | - | - | - | - | - | - | - | — | not phase-rankable |
 | `260e` | G-BYTE | D4 + build bench | to be measured | — | global allocator/OMP -> whole-run bench required | - | - | - | - | - | - | - | - | - | - | - | - | - | — | not phase-rankable |
-| `260f` | G-BYTE/G-EQUIV | Unblocked | no number in plan | — | unranked (threading belongs to #1147/#1153/#1154) | 0.0% / unranked | 0.0% / unranked | 0.5% / unranked | 0.5% / unranked | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 13.4% / unranked | 0.0% / unranked | — | unranked |
+| `260f` | G-BYTE/G-EQUIV | Unblocked | no number in plan | — | unranked (no number in plan); p = soe.addA + the element share of 33002/33026/33025, serial in this table | 99.1% / unranked | 99.6% / unranked | 68.2% / unranked | 68.9% / unranked | 21.9% / unranked | 13.2% / unranked | 7.6% / unranked | 2.2% / unranked | 8.0% / unranked | 2.2% / unranked | 81.9% / unranked | 44.5% / unranked | 97.6% / unranked | — | unranked |
 | `260g` | G-OPT | Unblocked | no number in plan | — | unranked (mixed-precision PARDISO requires bench) | 0.1% / unranked | 0.0% / unranked | 9.6% / unranked | 3.2% / unranked | 22.6% / unranked | 7.8% / unranked | 0.0% | 0.0% | 0.0% | 0.0% | 12.2% / unranked | 17.6% / unranked | 0.0% / unranked | — | unranked |
 | `260h` | G-EQUIV/G-OPT | Unblocked | no number in plan | — | unranked (SAS-RK / analytic Concrete3D micro-bench needed) | 93.3% / unranked | 96.2% / unranked | 67.7% / unranked | 68.4% / unranked | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | 0.0% | — | unranked |
 | `260i` | G-OPT | Post-Wave 1 | no number in plan | — | unranked (global IMPL-EX / H5DRM v2) | - | - | - | - | - | - | - | - | - | - | - | - | - | — | unranked |
@@ -96,8 +101,6 @@
 
 **Immediate unblocked picks (eligible now):**
 - **`260c2`** (G-BYTE/G-EQUIV, blocker: Unblocked): peak on `d1b_brick_concrete3d[L]`, `p = 67.7%`, rule-2 `s = 1.25x` -> **`G = 1.16x`**.
-- **`260b`** (G-BYTE/G-EQUIV, blocker: Unblocked): peak on `d3a_explicit_cdl_cpml[L]`, `p = 72.9%`, rule-2 `s = 1.20x` -> **`G = 1.14x`**.
 
 **All passing eligible packages (with blockers):**
 - **`260c2`** (G-BYTE/G-EQUIV, blocker: Unblocked): peak on `d1b_brick_concrete3d[L]`, `p = 67.7%`, rule-2 `s = 1.25x` -> **`G = 1.16x`**.
-- **`260b`** (G-BYTE/G-EQUIV, blocker: Unblocked): peak on `d3a_explicit_cdl_cpml[L]`, `p = 72.9%`, rule-2 `s = 1.20x` -> **`G = 1.14x`**.

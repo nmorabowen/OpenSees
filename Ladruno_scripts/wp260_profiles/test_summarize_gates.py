@@ -316,9 +316,12 @@ def _make_sized_snap(
 
 
 def test_partial_d9_d2_d3_only_suppresses_pick_keeps_sec4_pass(tmp_path):
-    """F1 (a): D2+D3-only input where >=1 package passes §4 gets the Partial (D9) banner,
-    prints no pick lines in §5, and keeps `PASS` on its §4 row."""
+    """F1 (a): partial input (D1b + D2 + D3; no D1a/D4/D5) where a package passes §4 gets the
+    Partial (D9) banner, prints no pick lines in §5, and keeps `PASS` on its §4 row. (260b merged
+    in #1160, so 260c2 on D1b is the passing package.)"""
     d2_d3_pairs = [
+        ("d1b_brick_concrete3d", "S"),
+        ("d1b_brick_concrete3d", "L"),
         ("d2_cpml_wave", "S"),
         ("d2_cpml_wave", "L"),
         ("d3a_explicit_cdl_cpml", "S"),
@@ -332,20 +335,21 @@ def test_partial_d9_d2_d3_only_suppresses_pick_keeps_sec4_pass(tmp_path):
     assert txt.splitlines()[0] == "# WP-260 Wave 0 (`260-w0`) — PARTIAL (D9)"
 
     expected_present = (
+        "`d1b_brick_concrete3d[S]`, `d1b_brick_concrete3d[L]`, "
         "`d2_cpml_wave[S]`, `d2_cpml_wave[L]`, `d3a_explicit_cdl_cpml[S]`, "
         "`d3a_explicit_cdl_cpml[L]`, `d3b_explicit_bathe_cpml[S]`, "
         "`d3b_explicit_bathe_cpml[L]`, `d3c_explicit_sms_cons[S]`"
     )
     expected_missing = (
-        "`d1a_brick_sanisand[S]`, `d1a_brick_sanisand[L]`, `d1b_brick_concrete3d[S]`, "
-        "`d1b_brick_concrete3d[L]`, `d4_mpm_modeA[S]`, `d5_mcft_2cld12[S]`"
+        "`d1a_brick_sanisand[S]`, `d1a_brick_sanisand[L]`, `d4_mpm_modeA[S]`, `d5_mcft_2cld12[S]`"
     )
     expected_banner = (
         f"> **Partial (D9): nothing can be picked from this table.** "
         f"Present: {expected_present}. Missing: {expected_missing}."
     )
     assert expected_banner in txt
-    assert _row_for(txt, "260b").endswith("| PASS |")
+    assert _row_for(txt, "260c2").endswith("| PASS |")
+    assert _row_for(txt, "260b").endswith("| merged |")
 
     sec5 = txt.split("## 5. Proposed Pick\n", 1)[1].strip()
     assert sec5 == f"- No pick: partial table (D9). Missing: {expected_missing}."
@@ -364,10 +368,12 @@ def test_complete_d1_input_prints_proposed_pick(tmp_path):
 
     assert "Partial (D9)" not in txt
     assert "No pick: partial table (D9)" not in txt
-    assert _row_for(txt, "260b").endswith("| PASS |")
+    assert _row_for(txt, "260c2").endswith("| PASS |")
+    assert _row_for(txt, "260b").endswith("| merged |")
     assert "**Immediate unblocked picks (eligible now):**" in txt
     assert "**All passing eligible packages (with blockers):**" in txt
-    assert "- **`260b`**" in txt
+    assert "- **`260c2`**" in txt
+    assert "- **`260b`**" not in txt  # merged in #1160: never offered as a pick
 
 
 def test_smoke_only_input_is_partial(tmp_path):
@@ -377,14 +383,14 @@ def test_smoke_only_input_is_partial(tmp_path):
 
     clean_smoke = _make_clean_snap(tmp_path / "clean_smoke", SMOKE_SNAP)
     txt = _run_summarize(clean_smoke, tmp_path / "clean_smoke.md")
-    assert txt.splitlines()[0] == "# WP-260 Wave 0 (`260-w0`) — SMOKE / PRE-#1153/#1154 VERIFICATION"
+    assert txt.splitlines()[0] == "# WP-260 Wave 0 (`260-w0`) — SMOKE"
 
     all_missing = ", ".join(f"`{d}[{s}]`" for d, s in smod.EXPECTED_D1_DECK_SIZES)
     assert (
         f"> **Partial (D9): nothing can be picked from this table.** "
         f"Present: none. Missing: {all_missing}."
     ) in txt
-    assert _row_for(txt, "260b").endswith("| PASS |")
+    assert _row_for(txt, "260c2").endswith("| PASS |")
     sec5 = txt.split("## 5. Proposed Pick\n", 1)[1].strip()
     assert sec5 == f"- No pick: partial table (D9). Missing: {all_missing}."
     assert "Immediate unblocked picks" not in txt
@@ -428,7 +434,7 @@ def test_all_13_pairs_with_one_not_rankable_is_partial(tmp_path):
     assert missing_seg == "none"
     assert nr_seg == f"{expected_nr}."
 
-    assert _row_for(txt, "260b").endswith("| PASS |")
+    assert _row_for(txt, "260c2").endswith("| PASS |")
     sec5 = txt.split("## 5. Proposed Pick\n", 1)[1].strip()
     assert sec5 == f"- No pick: partial table (D9). Missing: none. Not rankable: {expected_nr}."
     assert "Immediate unblocked picks" not in txt
@@ -479,7 +485,8 @@ def test_full_linux_baseline_snapshot_headline(tmp_path):
     """The committed 260-w0 table (D8 revised: one exclusive Linux node, binary 111375db7).
 
     Every record carries all three load probes, all 13 pairs are rankable, and with
-    #1147/#1153/#1154 merged (2026-12-04) both passing packages are immediate picks.
+    #1147/#1153/#1154 merged (2026-12-04) 260c2 is an immediate pick. 260b merged in #1160 and is
+    part of the binary, so it is never offered; the table states its limits and the D2 check.
     """
     m = json.loads((FULL_LINUX_SNAP / "manifest.json").read_text(encoding="utf-8"))
     recs = m["records"]
@@ -496,4 +503,11 @@ def test_full_linux_baseline_snapshot_headline(tmp_path):
     rows = [ln for ln in sec1.splitlines() if ln.startswith("| `d")]
     assert len(rows) == 13 and all(ln.endswith("| YES |") for ln in rows)
     immediate = txt.split("**Immediate unblocked picks (eligible now):**", 1)[1].split("**All passing", 1)[0]
-    assert "**`260b`**" in immediate and "**`260c2`**" in immediate
+    assert "**`260c2`**" in immediate and "`260b`" not in immediate
+    assert _row_for(txt, "260b").endswith("| merged |")
+    assert "`max|u|=7.191648e-04`, `max|du|=8.673617e-19`" in txt
+    limits = txt.split("- **Limits of this table:**", 1)[1].split("## 1.", 1)[0]
+    assert "not on the ADR-192 thread-safe allowlist" in limits
+    assert "`d1a_brick_sanisand[L]` (0.90x)" in limits
+    assert "Already in this binary, so not ranked: `260b`" in limits
+    assert "not visible here" in limits

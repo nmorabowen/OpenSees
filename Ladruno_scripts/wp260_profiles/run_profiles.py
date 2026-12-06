@@ -592,6 +592,7 @@ def main() -> int:
             print(f"ABORT: host CPU load median {med_load:.2f}% exceeds --max-load {args.max_load:.1f}%", file=sys.stderr)
             return 3
 
+    d2_verify: Optional[Dict[str, Any]] = None
     if args.verify_d2_linear:
         drm_smoke = _parent_write_h5drm(out_dir, "smoke")
         cp = subprocess.run([
@@ -603,6 +604,10 @@ def main() -> int:
         if cp.returncode != 0:
             print(cp.stderr, file=sys.stderr)
             return cp.returncode
+        mv = re.search(r"max\|u\|=([-+0-9.eE]+), max\|du\|=([-+0-9.eE]+)", cp.stdout or "")
+        if mv:
+            d2_verify = {"size": "smoke", "max_u": float(mv.group(1)), "max_du": float(mv.group(2)),
+                         "source": "manifest (run_profiles.py --verify-d2-linear)"}
 
     only_decks = set(args.only.split(",")) if args.only else set(decks.DECKS)
     filter_sizes = set(args.sizes.split(",")) if args.sizes else None
@@ -718,6 +723,7 @@ def main() -> int:
             "logical_cpus": os.cpu_count(),
         },
         "base_reps": base_reps,
+        "d2_verify": d2_verify,
         "records": records,
     }
     mpath.write_text(json.dumps(manifest, indent=2), encoding="utf-8")

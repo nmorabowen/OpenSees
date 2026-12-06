@@ -94,9 +94,16 @@ def _p_260c2(sh: Dict[str, float], tags: Dict[int, float], meta: Dict[str, Any])
     return 0.0
 
 
+# Element types whose threading is in 260f's scope (plan §1: de-static & opt-in `LadrunoBrick*`, Mode-A
+# implicit MPM, Model C fiber/MCFT sections) and that the ADR-192 allowlist refuses on this binary, so
+# their element loops run serial in `nt_coarse`.
+TAGS_260F_THREADING = (33002, 33026, 33025)
+
+
 def _p_260f_narrow(sh: Dict[str, float], tags: Dict[int, float], meta: Dict[str, Any]) -> Optional[float]:
-    # Threading #1147/#1153/#1154 deliver is theirs; 260f owns persistent assembly + soe.addA scatter only
-    return sh["soe.addA"]
+    # #1147/#1153/#1154 (merged 2026-12-04) made the materials thread-safe; opting these ELEMENTS in to
+    # the threaded loop, plus persistent assembly / soe.addA scatter, is 260f's.
+    return sh["soe.addA"] + sum(tags.get(t, 0.0) for t in TAGS_260F_THREADING)
 
 
 def _p_260h_narrow(sh: Dict[str, float], tags: Dict[int, float], meta: Dict[str, Any]) -> Optional[float]:
@@ -112,8 +119,10 @@ PACKAGE_SPECS = [
     ("260a", "G-BYTE+G-OPT", "eligible", "Unblocked",
      "1.3-2x PARDISO factor", 1.15, "plan §1 rule-2: 1+(1.3-1)/2 (MUMPS 3-20x N/A on Pardiso)",
      "soe.factor (Pardiso)", _p_260a),
-    ("260b", "G-BYTE/G-EQUIV", "eligible", "Unblocked",
-     "1.4-2.2x explicit", 1.20, "plan §1 rule-2: 1+(1.4-1)/2",
+    ("260b", "G-BYTE/G-EQUIV", "merged", "Merged (#1160, in baseline)",
+     "1.4-2.2x explicit", None,
+     "#1160 merged 2026-11-26 (`f56ba9c55`, an ancestor of the binary): these shares are post-260b; "
+     "plan §0.5 rule 5 asks for its measured whole-run gain, not a projection",
      "CPML + cmt_el (+Bathe tan / SMS tri)", _p_260b),
     ("260c1", "G-BYTE/G-EQUIV", "eligible", "Unblocked",
      "3-6x finite-strain GP", 2.00, "plan §1 rule-2: 1+(3.0-1)/2",
@@ -128,8 +137,9 @@ PACKAGE_SPECS = [
      "to be measured", None, "global allocator/OMP -> whole-run bench required",
      "not phase-rankable", None),
     ("260f", "G-BYTE/G-EQUIV", "unranked", "Unblocked",  # #1147/#1153 merged 2026-12-04
-     "no number in plan", None, "unranked (threading belongs to #1147/#1153/#1154)",
-     "soe.addA only", _p_260f_narrow),
+     "no number in plan", None,
+     "unranked (no number in plan); p = soe.addA + the element share of 33002/33026/33025, serial in this table",
+     "soe.addA + allowlist-refused element share", _p_260f_narrow),
     ("260g", "G-OPT", "unranked", "Unblocked",
      "no number in plan", None, "unranked (mixed-precision PARDISO requires bench)",
      "soe.factor + soe.trisolve", lambda sh, tags, m: sh["soe.factor"] + sh["soe.trisolve"]),
@@ -421,9 +431,12 @@ def _compute_coverage_gaps(rows: List[Dict[str, Any]]) -> List[str]:
                 if uncov_tags else (max(tags.items(), key=lambda kv: kv[1])[0] if tags else None)
             )
             tname = TAG_NAMES.get(dom_tag, f"tag{dom_tag}") if dom_tag is not None else "elem_kernel"
+            owner = (
+                "; its threading is `260f`'s (unranked)" if dom_tag in TAGS_260F_THREADING else ""
+            )
             gaps.append(
                 f"`{lbl}` uncovered `elem_kernel` ≈ {100 * uncovered_elem:.1f}% "
-                f"(dominant `{tname}`; no eligible Wave-1 package covers it)"
+                f"(dominant `{tname}`; no eligible Wave-1 package covers it{owner})"
             )
         # 5. soe.symbolic / soe.trisolve / soe.cgs >= 10% when no eligible package covers them
         for sk in ("soe.symbolic", "soe.trisolve", "soe.cgs"):
@@ -655,7 +668,9 @@ def main() -> int:
                 deck_cells[r["label"]] = "-"
                 continue
             p = max(0.0, min(1.0, float(pfn(r["shares"], r["tag_shares"], {"family": r["family"]}))))
-            if s_r2 is not None and p > 0.0:
+            if rstatus == "merged":
+                deck_cells[r["label"]] = f"{100 * p:.1f}% / in baseline" if p > 0.0 else "0.0%"
+            elif s_r2 is not None and p > 0.0:
                 g = 1.0 / ((1.0 - p) + (p / s_r2))
                 deck_cells[r["label"]] = f"{100 * p:.1f}% / {g:.2f}x"
                 is_rank_size = (r["size"] == "L") or (r["deck"] not in has_L)
@@ -710,7 +725,7 @@ def main() -> int:
         else ""
     )
     if manifest.get("smoke"):
-        mode_tag = "SMOKE / PRE-#1153/#1154 VERIFICATION"
+        mode_tag = "SMOKE"
     elif is_partial:
         mode_tag = "PARTIAL (D9)"
     else:
@@ -725,7 +740,7 @@ def main() -> int:
             f"Present: {present_d1_str}. Missing: {missing_d1_str}.{not_rankable_suffix}"
         )
         md.append("")
-    md.append(f"- **Binary SHA (verified `OpenSees.exe` == all `opensees.pyd` records):** `{exe_build}`")
+    md.append(f"- **Build commit (`ladrunoBuild` of the standalone binary == every Python-module record):** `{exe_build}`")
     plat = manifest.get("platform")
     if plat:
         md.append(
@@ -738,6 +753,44 @@ def main() -> int:
     md.append(f"- **Per-run CPU load probes:** {' | '.join(probe_parts)}")
     md.append("- **Step-1 exclusion (Finding 2):** step 1 runs BEFORE `profiler reset/start`, so step-1 symbolic/first-touch/D2 one-off factor costs are excluded from BOTH wall times AND rollup phase shares (and reported separately below).")
     md.append(f"- **Accounting & rankability gates (Findings 1 & 3, brief §6):** `residual = step_wall - accounted` is NEVER clamped (`sum > 100.5%` fails hard). Any deck with `deep_ovh < 0.95`, mode call-count mismatch, `|residual| > 0.5%`, unresolved remainder `> 5.0%`, or host CPU load `> {args.max_load:.1f}%` (or missing) is marked `NO` (not rankable) and excluded from ranking.")
+    d2v = manifest.get("d2_verify")
+    if d2v is None and args.from_json is not None and (args.from_json / "d2_verify.json").exists():
+        d2v = json.loads((args.from_json / "d2_verify.json").read_text(encoding="utf-8"))
+    if d2v:
+        md.append(
+            f"- **D2 `Linear -factorOnce` vs `Newton` ({d2v.get('size', 'smoke')} deck):** "
+            f"`max|u|={d2v['max_u']:.6e}`, `max|du|={d2v['max_du']:.6e}` (source: {d2v.get('source', 'manifest')})"
+        )
+    limits = []
+    serial = [r for r in rows if str(r["threaded"]).startswith("no (refused")]
+    if serial:
+        slow = [r for r in serial if round(r["scale"], 2) < 1.0]
+        limits.append(
+            "`nt_coarse` ran the element loop serially on "
+            + ", ".join(f"`{r['label']}`" for r in serial)
+            + ": their element types are not on the ADR-192 thread-safe allowlist, so `1tc/ntc` there measures "
+            "MKL/solver threading only (opting the elements in is `260f`'s scope)"
+            + (
+                "; it is below 1.00x on " + ", ".join(f"`{r['label']}` ({r['scale']:.2f}x)" for r in slow)
+                if slow else ""
+            )
+            + "."
+        )
+    merged = [s[0] for s in PACKAGE_SPECS if s[2] == "merged"]
+    if merged:
+        limits.append(
+            "Already in this binary, so not ranked: " + ", ".join(f"`{m}`" for m in merged)
+            + ". The shares are what is left after them."
+        )
+    if plat and str(plat.get("system", "")).lower() != "windows":
+        limits.append(
+            f"Timed on {plat.get('system')}, not Windows: costs that exist only in the Windows toolchain "
+            "(`260e`: the `vcomp` dual OpenMP pool, CRT heap contention, `/GL /LTCG`) are not visible here."
+        )
+    if limits:
+        md.append("- **Limits of this table:**")
+        for lim in limits:
+            md.append(f"  - {lim}")
     md.append("")
 
     # Part 1: Phase-share table
@@ -820,14 +873,14 @@ def main() -> int:
     md.append("- **`soe.{symbolic,factor,trisolve,cgs}`** -> `260a` (`soe.factor` on Pardiso via opt-in `iparm`; `soe.addA`/`dc.setSize` on MUMPS only), `260g` (mixed-precision IR, unranked), `260m` (AMG, Wave 3).")
     md.append("- **`soe.addA`** -> `260a` (MUMPS only), `260f` (persistent assembly/fast scatter, unranked).")
     md.append("- **`elem_by_type`** -> `260c1` (`LogStrain` finite-strain, N/A in small-strain D1), `260c2` (`LadrunoConcrete3D` on D1b; `#1154` merged), `260h` (analytic return maps, unranked; `#1153/#1154` merged), `260k` (Wave 3).")
-    md.append("- **Explicit `LadrunoCPML` + `commit.elements` + `ExplicitBathe formTangent` + SMS `soe.trisolve`** -> `260b` (`Unblocked`).")
+    md.append("- **Explicit `LadrunoCPML` + `commit.elements` + `ExplicitBathe formTangent` + SMS `soe.trisolve`** -> `260b` (merged in #1160 and part of this binary: these shares are what is LEFT after 260b).")
     d1b_rows = [r for r in rows if r["family"] == "D1b-Brick-Concrete3D"]
     d1b_uc_desc = (
         ", ".join(f"`{r['label']}`={100 * r['shares']['upd_constrained']:.1f}%" for r in d1b_rows)
         if d1b_rows else "~29 %"
     )
     md.append(f"- **`upd_constrained` (`TransformationConstraintHandler::enforceSPs`)** -> unbucketed double element update on constrained elements inside `newStep`/`update`. **Handler dependence (Finding 9):** on D1b this share ({d1b_uc_desc}) comes from `constraints Transformation` (fixed base + `equalDOF` top cap); a production D1b using a different constraint handler would not see it.")
-    md.append("- **`260c2` conservative ranking note (Finding 5):** `_p_260c2` ranks D1b using ONLY the `LadrunoBrick` (`33002`) `elem_by_type` share (conservative), excluding `upd_constrained` (which would raise D1b's total Concrete3D-evaluating share if counted, because `enforceSPs` calls `LadrunoBrick::update()` on constrained elements).")
+    md.append("- **What `260c2`'s `p` is (Finding 5):** `_p_260c2` is the whole `LadrunoBrick` (`33002`) `elem_by_type` share on D1b, across its tangent, residual and update calls. The Concrete3D material fraction inside it is not instrumented, so `p` is neither a lower nor an upper bound on the material share: it counts the tangent/residual calls a stress-only skip may not change, and it leaves out `upd_constrained` (`enforceSPs` re-runs `LadrunoBrick::update()` on constrained elements), which the skip may also change.")
     md.append("- **`mpm.a.prepare`** -> MPM host work (program `#1075`, tracked cleanly in its own column).")
     md.append("- **`commit.record`** -> recorders (outside WP-260; flagged automatically below if >= 10 %).")
     gaps = _compute_coverage_gaps(rankable_rows)
@@ -849,7 +902,7 @@ def main() -> int:
     for mr in matrix_rows:
         s_str = f"{mr['s']:.2f}x" if mr["s"] is not None else "—"
         cells = " | ".join(mr["cells"].get(r["label"], "-") for r in rows)
-        if mr["status"] in ("not phase-rankable", "unranked", "not eligible (Wave 3)"):
+        if mr["status"] in ("not phase-rankable", "unranked", "not eligible (Wave 3)", "merged"):
             gate = mr["status"]
             peak = "—"
         else:
