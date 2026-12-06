@@ -33,6 +33,25 @@ status: "open"
 - **Do not** count the replay in the census or let it warn: it reruns the kernel, so the WP-127
   substep census, the low-p clamp and substep-cap warning budgets and the replay trace must point
   at scratch (the double pass already counted and printed once).
+- **A parameter changed between the update and the read** (e.g. `setParameter ... ShearModulus`,
+  id 6, which feeds `Params` through the hardening `b0`) does NOT reach the tangent of that
+  update: the replay uses the record's `Params`, the ones the update ran with, exactly as the
+  eager pass computed D at the update. It reaches the next update. Gated by
+  `test_parameter_change_between_update_and_read`.
+- **The census changed meaning, and so did reading it.** `dualTangentStats` slots 2, 3, 6 and 7
+  (non-finite, capped, last valid, last capped) describe a COMPUTED dual, and under the lazy
+  path they read 0 until a tangent read computes it (slot 16 = 1 means a dual is owed). The
+  census response is not a reader. A script that reads the stats first and then predicts which
+  tangent comes back holds only where the last update ran eagerly, i.e. under full Newton with
+  the default (adaptive) strategy: `tests/test_ladruno_sanisand_dual_tangent.py` (the cap check
+  and the plane-strain loop) and `tests/test_wp274_runtime_tangent_switch.py` (the saved-state
+  check) rely on that, and say so. Read the `tangent` or `dualTangent` response first to force it.
+- **The response grew from 11 to 18 slots** (slots appended, none moved), and so did the MPM
+  `particleResponse dualTangentStats` stride (one 18-slot block per particle). An external script
+  that slices by 11 must change.
+- **The strategy is not on the wire** (`sendSelf` carries the mode and the armed flag, not
+  `dualTangentStrategy`): an OpenSeesMP copy or a restored point takes the construction default,
+  `LADRUNO_SANISAND_DUAL_STRATEGY` or adaptive. This moves cost only, never values.
 - **Gate:** `tests/test_wp279_sanisand_lazy_dual_cpp.py` (mutants
   `record_dropped_at_commit`, `record_dropped_at_revert`, `inputs_read_at_the_read`,
   `cppm_inputs_read_at_the_read`, `replay_writes_state`), and the bit-identity legs of
