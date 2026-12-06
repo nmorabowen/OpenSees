@@ -543,7 +543,7 @@ class LadrunoSANISAND : public ManzariDafalias
     bool   mLadrunoDualReadSinceUpdate;   // Ladruno WP-279
     bool   mLadrunoDualReadThisStep;      // Ladruno WP-279
     bool   mLadrunoDualEagerUnread;       // Ladruno WP-279
-    ladruno_sanisand_kernel::DualRecord mLadrunoDualRec;   // Ladruno WP-279 (~0.8 kB per point)
+    ladruno_sanisand_kernel::DualRecord mLadrunoDualRec;   // Ladruno WP-279 (~1.1 kB per point)
     // Ladruno WP-272 census (per instance, since revertToStart; NOT on the wire).
     // The `dualTangentStats` response's slots are given at its definition
     // (LadrunoSANISAND::getResponse); the internal indices:

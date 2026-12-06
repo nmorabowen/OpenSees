@@ -97,6 +97,9 @@ struct Params {
 // IntScheme 2 (BackwardEuler_CPPM): the implicit-function tangent at the root reads
 //   P, the committed state, alpha_in, the trial strain, mK, mG and the root
 //   x = [S, A, Z, DG].
+// Ce (row-major) is the elastic operator the update left in mCe: the conditioning cap's
+// reference (IntScheme 2 reads it from here; IntScheme 1's replay recomputes it and must
+// reproduce it bit for bit, part of the mismatch check).
 struct DualRecord {
     Params P;
     double curS[6], curE[6], curEe[6], curA[6], curZ[6];   // mSigma_n, mEpsilon_n, mEpsilonE_n, mAlpha_n, mFabric_n
@@ -105,11 +108,14 @@ struct DualRecord {
     double G, K;                                           // mG, mK as the update read them
     double preZ[6], preDG;                                 // IntScheme 1: mFabric, mDGamma before the update
     double S[6], A[6], Z[6], Ee[6], DG;                    // the result (IntScheme 2: S, A, Z, DG = the root)
+    double Ce[36];                                         // mCe after the update, row-major (the cap)
     DualRecord() : G(0.0), K(0.0), preDG(0.0), DG(0.0)
     {
         for (int i = 0; i < 6; i++)
             curS[i] = curE[i] = curEe[i] = curA[i] = curZ[i] = ain[i] = eps[i] = preZ[i]
                     = S[i] = A[i] = Z[i] = Ee[i] = 0.0;
+        for (int i = 0; i < 36; i++)
+            Ce[i] = 0.0;
     }
 };
 

@@ -2089,9 +2089,9 @@ LadrunoSANISAND::ladrunoCPPMDualTangent(const double *b, bool eager)   // Ladrun
 
 // Ladruno WP-279: IntScheme 2's implicit-function tangent from mLadrunoDualRec
 // (the same call, the same arguments as WP-272's eager code read off the members
-// right after the return), then the same acceptance. The cap reads mCe, which
-// nothing between the return and a read rewrites (commitState and a non-IMPL-EX
-// revertToLastCommit leave it; -dualTangent is refused with -implex).
+// right after the return), then the same acceptance. The cap reads the RECORDED Ce
+// (mCe as the return left it, the very values WP-272 read at that moment), so every
+// input of a replay comes from the record, as on IntScheme 1 (review of #1223).
 void
 LadrunoSANISAND::ladrunoCPPMDualCompute(void)
 {
@@ -2101,7 +2101,7 @@ LadrunoSANISAND::ladrunoCPPMDualCompute(void)
         mLadrunoDualStats[1] += 1.0;     // singular J or a non-finite entry
         return;
     }
-    this->ladrunoDualAccept(D);
+    this->ladrunoDualAccept(D, mLadrunoDualRec.Ce);
 }
 
 void
@@ -7141,6 +7141,16 @@ LadrunoSANISAND::ladrunoReplayRun(const LadrunoReplayRequest &q,
     for (int i = 0; i < 6; i++)
         for (int j = 0; j < 6; j++)
             out.push_back(tangentEPBefore(i, j));
+    // Ladruno WP-279: a second appended tail (a reader that stops after the WP-129
+    // tail is unaffected): 279 (tag), 3, then this private copy's dual census for the
+    // update -- eager passes (dualTangentStats slot 11), replays (slot 12), and 1 if the
+    // update's dual tangent is owed (slot 16). The copy dies with the command, so this
+    // is the only place its census can be read.
+    out.push_back(279.0);
+    out.push_back(3.0);
+    out.push_back(mLadrunoDualStats[7]);
+    out.push_back(mLadrunoDualStats[8]);
+    out.push_back((mLadrunoDualPending != 0) ? 1.0 : 0.0);
     return 0;
 }
 
@@ -7165,6 +7175,8 @@ LadrunoSANISAND::ladrunoReplayRun(const LadrunoReplayRequest &q,
 //                          f after, path code, elastic ratio, tr(alpha),
 //                          tr(alpha_in), tr(z) as GIVEN (before projection)
 //    then nRecords x 5     T, dT, err, outcome code, at-dT_min (0/1)
+//    then two tails        WP-129 (tag 129: sasStats, alpha ratios, tangentEP) and
+//                          WP-279 (tag 279, 3: eager passes, replays, dual owed)
 //
 //  Ladruno_scripts/sanisand_replay.py is the Python reader; the guide
 //  (LadrunoSANISAND_implex_guide.md section 6.3) documents every code.

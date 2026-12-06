@@ -303,6 +303,9 @@ struct Glue {
             r.S[i] = h.mSigma(i); r.A[i] = h.mAlpha(i); r.Z[i] = h.mFabric(i); r.Ee[i] = h.mEpsilonE(i);
         }
         r.G = h.mG; r.K = h.mK; r.preDG = preDG; r.DG = h.mDGamma;
+        for (int i = 0; i < 6; i++)
+            for (int j = 0; j < 6; j++)
+                r.Ce[i*6 + j] = h.mCe(i, j);
     }
 
     template <class T> static V6<T> loadA(const double *a)
@@ -358,6 +361,8 @@ struct Glue {
             }
         bool same = !capHit && !(stats[KS_LAST_ABANDON] > 0.0)
                     && sameBits(value(dG), r.DG) && sameBits(value(G), r.G) && sameBits(value(K), r.K);
+        for (int i = 0; i < 36; i++)
+            same = same && sameBits(Ce[i], r.Ce[i]);
         for (int i = 0; i < 6; i++)
             same = same && sameBits(value(nS[i]), r.S[i]) && sameBits(value(nA[i]), r.A[i])
                         && sameBits(value(nZ[i]), r.Z[i]) && sameBits(value(nEe[i]), r.Ee[i]);
