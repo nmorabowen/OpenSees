@@ -470,3 +470,30 @@ def test_children_cpu_ticks_counts_a_reaped_child():
     subprocess.run([sys.executable, "-c", "x = 0\nfor i in range(30_000_000): x += i"], check=True)
     k1 = run_profiles._children_cpu_ticks()
     assert k1 is not None and k1 > k0
+
+
+FULL_LINUX_SNAP = HERE / "results" / "full_111375db7_linux"
+
+
+def test_full_linux_baseline_snapshot_headline(tmp_path):
+    """The committed 260-w0 table (D8 revised: one exclusive Linux node, binary 111375db7).
+
+    Every record carries all three load probes, all 13 pairs are rankable, and with
+    #1147/#1153/#1154 merged (2026-12-04) both passing packages are immediate picks.
+    """
+    m = json.loads((FULL_LINUX_SNAP / "manifest.json").read_text(encoding="utf-8"))
+    recs = m["records"]
+    assert len(recs) == 117 and all(r["ok"] for r in recs)
+    assert {r["build_id"] for r in recs} == {"111375db763f7c65329df774c07a4b9ca8da54d1"}
+    for k in ("cpu_load_before_pct", "cpu_load_after_pct", "cpu_load_during_ext_pct"):
+        vals = [r[k] for r in recs]
+        assert None not in vals and max(vals) <= 10.0, k
+
+    txt = _run_summarize(FULL_LINUX_SNAP, tmp_path / "full.md")
+    assert txt.splitlines()[0] == "# WP-260 Wave 0 (`260-w0`) — FULL BASELINE"
+    assert "- **Platform:** `Linux x86_64`, `32` logical CPUs, Python `3.10.22`" in txt
+    sec1 = txt.split("## 1.", 1)[1].split("## 2.", 1)[0]
+    rows = [ln for ln in sec1.splitlines() if ln.startswith("| `d")]
+    assert len(rows) == 13 and all(ln.endswith("| YES |") for ln in rows)
+    immediate = txt.split("**Immediate unblocked picks (eligible now):**", 1)[1].split("**All passing", 1)[0]
+    assert "**`260b`**" in immediate and "**`260c2`**" in immediate

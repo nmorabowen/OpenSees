@@ -1,0 +1,95 @@
+{
+  "what": "Runtime provenance of the 260-w0 timed table (manifest.json in this folder).",
+  "decision": "https://github.com/nmorabowen/OpenSees/issues/1156#issuecomment-7460926211",
+  "run": {
+    "slurm_job": 12941,
+    "exclusive_node": true,
+    "start_utc": "2026-12-06T17:10:57Z",
+    "end_utc": "2026-12-06T17:40:20Z",
+    "harness_commit": "078a80053",
+    "command": "run_profiles.py --full --verify-d2-linear --max-load 10.0 --pyd <campaign>/bin/opensees.so --exe <campaign>/bin/OpenSees"
+  },
+  "build": {
+    "commit": "111375db763f7c65329df774c07a4b9ca8da54d1",
+    "compiler": "GCC 11.4 (Ubuntu 22.04 build host)",
+    "cmake": "-DLADRUNO_MKL_PARDISO_LINUX=ON -DLADRUNO_MKL_PARDISO_LINUX_THREADED=ON, MKL 2024.2.2 intel_lp64 + gnu_thread + core, libgomp; LADRUNO_OPENMP element loop ON",
+    "opensees.so": "OpenSeesPy target, renamed"
+  },
+  "captured": "2026-12-06, after the run, on the same node, with the job's own environment file; a process that imported opensees.so and created system Pardiso. loaded_libraries are read from /proc/self/maps; dir_kind names where each was loaded from.",
+  "notes": [
+    "libgfortran.so.5 is the build host's copy (the node has none); libpython3.10 is the interpreter's own.",
+    "LD_LIBRARY_PATH had an empty element (current directory) and /opt/openmpi/lib ahead of RUNPATH; the loaded list shows MKL, libgomp and libgfortran resolved as intended, none from either. Later runs drop the empty element."
+  ],
+  "ladrunoBuild": "111375db763f7c65329df774c07a4b9ca8da54d1",
+  "binaries_sha256": {
+    "OpenSees": "8dff2cc2cce52a6a4c80574d7ff13e46f8d6d264438195c4de081ec285ac2dcc",
+    "opensees.so": "57f26aa3bce84ed66a2736eef19320815b588bedae41e24ec711b5752d6f2ed0"
+  },
+  "cpu_model": "AMD Ryzen 9 9950X 16-Core Processor",
+  "logical_cpus": 32,
+  "os": "Debian GNU/Linux 13 (trixie)",
+  "python": "3.10.22",
+  "loaded_libraries": [
+    {
+      "name": "libpython3.10.so.1.0",
+      "dir_kind": "interpreter",
+      "sha256": "1a5acaef9cdeb9024d3173a9f2097e323931c303ec9248da32d33d14c29a0d55"
+    },
+    {
+      "name": "opensees.so",
+      "dir_kind": "campaign",
+      "sha256": "57f26aa3bce84ed66a2736eef19320815b588bedae41e24ec711b5752d6f2ed0"
+    },
+    {
+      "name": "libgfortran.so.5",
+      "dir_kind": "campaign",
+      "sha256": "f7379c9331de9d66c03b439a070e8056b7419fc4213320d647952b998d026b30"
+    },
+    {
+      "name": "libmkl_core.so.2",
+      "dir_kind": "spack-mkl-2024.2.2",
+      "sha256": "51a2ea1e495cf616d0477a33a76c0e2feb604b77ee7054fb15d992e8747fd1e0"
+    },
+    {
+      "name": "libmkl_gnu_thread.so.2",
+      "dir_kind": "spack-mkl-2024.2.2",
+      "sha256": "ade94432475c8dd990e67237fcb2507fa22cb001bd89581112b443806c3a7e3d"
+    },
+    {
+      "name": "libmkl_intel_lp64.so.2",
+      "dir_kind": "spack-mkl-2024.2.2",
+      "sha256": "9fb50542a28df8632006285eb192f2bd4ac7164ca32605f4c347ae219661affc"
+    },
+    {
+      "name": "libc.so.6",
+      "dir_kind": "system",
+      "sha256": "9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92"
+    },
+    {
+      "name": "libgomp.so.1.0.0",
+      "dir_kind": "system",
+      "sha256": "6456b504ac347bd50c419667440b691f6966ad8aff5309d2f06c977fe2f9debe"
+    },
+    {
+      "name": "libm.so.6",
+      "dir_kind": "system",
+      "sha256": "6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+    },
+    {
+      "name": "libquadmath.so.0.0.0",
+      "dir_kind": "system",
+      "sha256": "da70fb5c2cbdc1a3fbe984f44dd06a3b19454c75ca40bd92684328cc7a4d275a"
+    },
+    {
+      "name": "libstdc++.so.6.0.33",
+      "dir_kind": "system",
+      "sha256": "972bb2a18b71140dab0240f8a1f68ab3fb1d56bcd4c4f824a91b70888faf5a00"
+    }
+  ],
+  "ld_library_path_elements": [
+    "campaign/lib",
+    "interpreter libdir",
+    "<empty: current dir>",
+    "/opt/openmpi/lib/"
+  ]
+}

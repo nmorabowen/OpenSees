@@ -118,7 +118,7 @@ PACKAGE_SPECS = [
     ("260c1", "G-BYTE/G-EQUIV", "eligible", "Unblocked",
      "3-6x finite-strain GP", 2.00, "plan §1 rule-2: 1+(3.0-1)/2",
      "LogStrain GP (none in D1)", _p_260c1),
-    ("260c2", "G-BYTE/G-EQUIV", "eligible", "Blocked (#1153/#1154)",
+    ("260c2", "G-BYTE/G-EQUIV", "eligible", "Unblocked",  # #1153/#1154 merged 2026-12-04
      "1.5-4x Concrete3D/HS", 1.25, "plan §1 rule-2: 1+(1.5-1)/2",
      "LadrunoBrick Concrete3D (D1b, 33002 only)", _p_260c2),
     ("260d", "G-EQUIV/G-OPT", "not phase-rankable", "Unblocked",
@@ -127,13 +127,13 @@ PACKAGE_SPECS = [
     ("260e", "G-BYTE", "not phase-rankable", "D4 + build bench",
      "to be measured", None, "global allocator/OMP -> whole-run bench required",
      "not phase-rankable", None),
-    ("260f", "G-BYTE/G-EQUIV", "unranked", "Blocked (#1147/#1153)",
+    ("260f", "G-BYTE/G-EQUIV", "unranked", "Unblocked",  # #1147/#1153 merged 2026-12-04
      "no number in plan", None, "unranked (threading belongs to #1147/#1153/#1154)",
      "soe.addA only", _p_260f_narrow),
     ("260g", "G-OPT", "unranked", "Unblocked",
      "no number in plan", None, "unranked (mixed-precision PARDISO requires bench)",
      "soe.factor + soe.trisolve", lambda sh, tags, m: sh["soe.factor"] + sh["soe.trisolve"]),
-    ("260h", "G-EQUIV/G-OPT", "unranked", "Blocked (#1153/#1154)",
+    ("260h", "G-EQUIV/G-OPT", "unranked", "Unblocked",  # #1153/#1154 merged 2026-12-04
      "no number in plan", None, "unranked (SAS-RK / analytic Concrete3D micro-bench needed)",
      "sasME.substeps / Concrete3D", _p_260h_narrow),
     ("260i", "G-OPT", "unranked", "Post-Wave 1",
@@ -819,7 +819,7 @@ def main() -> int:
     md.append("")
     md.append("- **`soe.{symbolic,factor,trisolve,cgs}`** -> `260a` (`soe.factor` on Pardiso via opt-in `iparm`; `soe.addA`/`dc.setSize` on MUMPS only), `260g` (mixed-precision IR, unranked), `260m` (AMG, Wave 3).")
     md.append("- **`soe.addA`** -> `260a` (MUMPS only), `260f` (persistent assembly/fast scatter, unranked).")
-    md.append("- **`elem_by_type`** -> `260c1` (`LogStrain` finite-strain, N/A in small-strain D1), `260c2` (`LadrunoConcrete3D` on D1b, blocked `#1154`), `260h` (analytic return maps, unranked & blocked `#1153/#1154`), `260k` (Wave 3).")
+    md.append("- **`elem_by_type`** -> `260c1` (`LogStrain` finite-strain, N/A in small-strain D1), `260c2` (`LadrunoConcrete3D` on D1b; `#1154` merged), `260h` (analytic return maps, unranked; `#1153/#1154` merged), `260k` (Wave 3).")
     md.append("- **Explicit `LadrunoCPML` + `commit.elements` + `ExplicitBathe formTangent` + SMS `soe.trisolve`** -> `260b` (`Unblocked`).")
     d1b_rows = [r for r in rows if r["family"] == "D1b-Brick-Concrete3D"]
     d1b_uc_desc = (
