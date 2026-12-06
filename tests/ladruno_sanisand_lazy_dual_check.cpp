@@ -301,8 +301,11 @@ static void run(const Case &c)
     check(states, "Newton pattern: the state and the census are eager's");
     if (s1)
         check(dif, "VACUOUS unless the dual tangent differs from off's");
-    // (IntScheme 2: only a plain converged CPPM return owes a dual; the scheme-2 mutants of
-    // the gate are what proves those cases are not vacuous)
+    // (IntScheme 2: only a plain converged CPPM return with dGamma > 0 owes a dual, so the
+    // per-section counts are IntScheme 1's; IntScheme 2 must show replays over sections 1-5
+    // together, checked before t.del() below, and mismatches are 0 under every scheme)
+    check(t.st(EAGER, S_MISMATCH) == 0.0 && t.st(LAZY, S_MISMATCH) == 0.0 && t.st(ADAPTIVE, S_MISMATCH) == 0.0,
+          "Newton pattern: no replay missed the double pass's bits");
     check(t.st(LAZY, S_EAGER) == 0.0 && (t.st(LAZY, S_REPLAY) > 0.0 || !s1), "lazy computes every dual at a read");
     check(t.st(EAGER, S_REPLAY) == 0.0 && (t.st(EAGER, S_EAGER) > 0.0 || !s1), "eager computes every dual in the update");
     check(t.st(ADAPTIVE, S_EAGER) > 0.0 || !s1, "adaptive runs eagerly after reads");
@@ -358,6 +361,13 @@ static void run(const Case &c)
         t.commit();
         check(t.states(), "after the read and the commit the state is eager's");
     }
+    // sections 1-5 together, under EVERY scheme: the lazy point replayed (IntScheme 2: at
+    // least one plain converged CPPM return with dGamma > 0 owed a dual and was read), never
+    // ran an eager pass, and no replay missed the double pass's bits
+    check(t.st(LAZY, S_REPLAY) > 0.0 && t.st(LAZY, S_EAGER) == 0.0,
+          "sections 1-5: the lazy point replayed, and ran no eager pass");
+    check(t.st(EAGER, S_MISMATCH) == 0.0 && t.st(LAZY, S_MISMATCH) == 0.0 && t.st(ADAPTIVE, S_MISMATCH) == 0.0,
+          "sections 1-5: no replay missed the double pass's bits");
     t.del();
 
     // ---- 6. nothing read, nothing computed (ModifiedNewton -initial, explicit)
@@ -373,6 +383,8 @@ static void run(const Case &c)
     }
     check(u.read(), "the one read, after the commit, is eager's");
     check(u.st(LAZY, S_REPLAY) <= 1.0 && u.st(LAZY, S_OWED) == 0.0, "computed once, on that read");
+    check(u.st(LAZY, S_MISMATCH) == 0.0 && u.st(ADAPTIVE, S_MISMATCH) == 0.0,
+          "no reads, then one: no replay missed the double pass's bits");
 
     // ---- 7. adaptive: a read makes the next update eager; no read keeps it lazy; the carry
     {
@@ -456,7 +468,9 @@ static void run(const Case &c)
     bool nomis = true;
     for (int i = 0; i < 3; i++)
         nomis = nomis && w.st(i, S_MISMATCH) == 0.0;
-    check(nomis && (w.st(LAZY, S_REPLAY) > 0.0 || !s1), "mode 2: no replay missed the double pass's bits");
+    check(nomis, "mode 2: no replay missed the double pass's bits");
+    if (s1)   // IntScheme 2 is gated for replays over sections 1-5 (a plain CPPM return is not guaranteed here)
+        check(w.st(LAZY, S_REPLAY) > 0.0, "mode 2: the lazy point replayed");
     w.del();
 }
 
