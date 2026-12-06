@@ -244,8 +244,10 @@ def test_strategies_run_the_staged_strip_bit_for_bit(flip):
 # =============================================================================
 def _set_g0(v):
     # ManzariDafalias id 6 (`ShearModulus` / `refShearModulus`: m_G0), the element route: Brick
-    # forwards the args to every point, and the base wants the material tag in argv[1]
-    ops.setParameter("-val", float(v), "-ele", 1, "ShearModulus", 1)
+    # forwards the args to every point, and the base wants the material tag in argv[1]. The tag goes
+    # as a STRING: the element args are read with OPS_GetString, which answers an int with the
+    # placeholder "Invalid String Input!", so atoi() never sees the tag and the command fails.
+    ops.setParameter("-val", float(v), "-ele", 1, "ShearModulus", "1")
 
 
 def _g0_rows(code, when):
