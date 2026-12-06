@@ -12,8 +12,9 @@ Script-only instrumentation, no C++ change. Two passes per run:
 2. FORENSIC pass (not timed, not part of the wall-time numbers). A failed step is
    rolled back by the analysis (Domain::revertToLastCommit), so its iterates are
    gone by the time the script regains control. Newton is deterministic, so the
-   script rebuilds the model, replays the accepted increments up to the failure,
-   and re-runs the failed increment under `test FixedNumIter k`: the step then
+   script rebuilds the model, replays every attempt before the failure (failed
+   ones too, so whatever a failed attempt leaves behind is replayed as well), and
+   re-runs the failed increment under `test FixedNumIter k`: the step then
    "converges" after exactly k iterations and commits iterate k, whose contact
    gaps the script reads from node coordinates + displacements. Repeating for
    k = 1..K gives the penetration trajectory of the failed attempt.
@@ -173,8 +174,8 @@ class Footing:
     Soil: LX x LX x HZ block of stdBrick, J2Plasticity (E=3e4 kPa, nu=0.3,
     sigY=100 kPa -> su=57.7 kPa, perfectly plastic), base fixed, sides on rollers.
     Footing: B x B x 0.5 m elastic block (E=3e7 kPa) centred on the surface, its
-    bottom nodes coincide with soil-surface nodes (flush, zero gap) and are the
-    NTS slaves; the soil-surface facets under and around it are the master.
+    bottom nodes coincide with soil-surface nodes (flush, zero gap; --offset shifts
+    them off those nodes) and are the NTS slaves; the soil-surface facets under and around it are the master.
     Contact `contact 1 1 2 <kn> <kt> <mu> -outward 0 0 1`. Weak springs (k=1)
     hold the footing's top corners so the first iteration is not singular (the
     ADR-41/85 decks do the same with a weak truss).
@@ -202,6 +203,7 @@ class Footing:
         self.tol_pen = 0.02 * (self.LX / self.n)
         self.h = self.LX / self.n
         self.exact = a.exact_tangent
+        self.off = a.offset * self.h   # plan shift of the footing, in soil elements
 
     def snode(self, i, j, k):
         return 1 + i + (self.n + 1) * (j + (self.n + 1) * k)
@@ -243,7 +245,7 @@ class Footing:
         for k in range(2):
             for j in range(nb + 1):
                 for i in range(nb + 1):
-                    ops.node(self.fnode(i, j, k), (i0 + i) * h, (i0 + j) * h, k * 0.5)
+                    ops.node(self.fnode(i, j, k), (i0 + i) * h + self.off, (i0 + j) * h + self.off, k * 0.5)
         for j in range(nb):
             for i in range(nb):
                 nd = [self.fnode(i, j, 0), self.fnode(i + 1, j, 0), self.fnode(i + 1, j + 1, 0),
@@ -255,7 +257,7 @@ class Footing:
         ops.uniaxialMaterial("Elastic", 9, 1.0)
         for c, (i, j) in enumerate(((0, 0), (nb, 0), (nb, nb), (0, nb))):
             g = 900000 + c
-            x, y, z = (i0 + i) * h, (i0 + j) * h, 0.5
+            x, y, z = (i0 + i) * h + self.off, (i0 + j) * h + self.off, 0.5
             ops.node(g, x, y, z)
             ops.fix(g, 1, 1, 1)
             ops.element("zeroLength", 900000 + c, g, self.fnode(i, j, 1),
@@ -339,7 +341,7 @@ def timed_run(ops, m, inc_min, verbose=False):
     m.build(ops)
     t, inc, ok_streak = 0.0, m.inc0, 0
     T = m.target()
-    accepted, rejected = [], []
+    accepted, rejected, attempts = [], [], []
     wall0 = time.perf_counter()
     while t < T - 1e-12 * max(1.0, T):
         h = min(inc, T - t)
@@ -347,6 +349,7 @@ def timed_run(ops, m, inc_min, verbose=False):
         rc = m.step(ops, h)
         el, cpu = time.perf_counter() - t0, time.process_time() - c0
         it = int(ops.testIter())
+        attempts.append({"h": h, "ok": rc == 0})
         if rc == 0:
             g = m.gaps(ops)
             accepted.append({"t": t, "h": h, "iters": it, "wall": el, "cpu": cpu,
@@ -359,7 +362,7 @@ def timed_run(ops, m, inc_min, verbose=False):
         else:
             norms = [float(x) for x in ops.testNorm()] if hasattr(ops, "testNorm") else []
             rejected.append({"t": t, "h": h, "iters": it, "wall": el, "cpu": cpu, "rc": int(rc),
-                             "index": len(accepted), "norms": norms})
+                             "index": len(accepted), "attempt": len(attempts) - 1, "norms": norms})
             ok_streak = 0
             inc = 0.5 * h
             if verbose:
@@ -368,15 +371,30 @@ def timed_run(ops, m, inc_min, verbose=False):
                 break
     wall = time.perf_counter() - wall0
     finished = t >= T - 1e-12 * max(1.0, T)
-    return {"accepted": accepted, "rejected": rejected, "wall_total": wall,
+    return {"accepted": accepted, "rejected": rejected, "attempts": attempts, "wall_total": wall,
             "t_reached": t, "finished": finished}
 
 
-def replay_to(ops, m, accepted, index):
+def replay_to(ops, m, run, r):
+    """Rebuild and re-run EVERY attempt before rejected attempt r, failed ones included
+    (each with the normal test), so the state at r's start is the timed run's even if a
+    failed attempt leaves something behind. Raises if an attempt's outcome differs."""
     m.build(ops)
-    for a in accepted[:index]:
+    for n, a in enumerate(run["attempts"][:r["attempt"]]):
+        if (m.step(ops, a["h"]) == 0) != a["ok"]:
+            raise RuntimeError("replay outcome differs at attempt %d" % n)
+
+
+def accepted_only_replay_ok(ops, m, run, r):
+    """Does replaying only the ACCEPTED increments reach r's start and fail r again with
+    the same iteration count? False flags path dependence through failed attempts (or
+    roundoff sensitivity strong enough to change the outcome)."""
+    m.build(ops)
+    for a in run["accepted"][:r["index"]]:
         if m.step(ops, a["h"]) != 0:
-            raise RuntimeError("replay diverged at accepted step %d" % index)
+            return False
+    rc = m.step(ops, r["h"])
+    return bool(rc != 0 and int(ops.testIter()) == r["iters"])
 
 
 def probe_ks(K, cap):
@@ -391,16 +409,19 @@ def forensics(ops, m, run, max_rejected, kcap, verbose=False):
     for r in run["rejected"][:max_rejected]:
         K = max(1, r["iters"])
         # sanity: the replayed attempt must fail again with the same iteration count
-        replay_to(ops, m, run["accepted"], r["index"])
+        replay_to(ops, m, run, r)
         m.set_test(ops)
         rc_re = m.step(ops, r["h"])
         r["repro"] = bool(rc_re != 0 and int(ops.testIter()) == r["iters"])
-        replay_to(ops, m, run["accepted"], r["index"])
+        r["accepted_only_repro"] = accepted_only_replay_ok(ops, m, run, r)
+        m.set_test(ops)
+        replay_to(ops, m, run, r)
         g0 = m.gaps(ops)
         traj = [{"k": 0, "pen": max([0.0] + [-g for g in g0]),
                  "state": [1 if g < 0 else 0 for g in g0], "ncon": ncontacts(ops)}]
         for k in probe_ks(K, kcap):
-            replay_to(ops, m, run["accepted"], r["index"])
+            m.set_test(ops)
+            replay_to(ops, m, run, r)
             m.set_test(ops, fixed_k=k)
             rc = m.step(ops, r["h"])
             if rc != 0:
@@ -515,6 +536,7 @@ def summarize(run, rej):
         "classified": len(rej), "class_counts": cls,
         "class_cpu_s": cls_cpu, "class_wall_s": cls_wall,
         "replay_reproduced": sum(1 for r in rej if r.get("repro")),
+        "accepted_only_replay_reproduced": sum(1 for r in rej if r.get("accepted_only_repro")),
     }
 
 
@@ -547,6 +569,9 @@ def main():
     p.add_argument("--vfrac", type=float, default=0.5)
     p.add_argument("--hfrac", type=float, default=0.35)
     p.add_argument("--mu", type=float, default=0.5)
+    p.add_argument("--offset", type=float, default=0.0,
+                   help="shift the footing in plan by this fraction of a soil element, so its "
+                        "slave nodes stop coinciding with soil-surface (master corner) nodes")
     a = p.parse_args()
     ops = load_ops(a.bin)
     m = MODELS[a.model](a)
@@ -559,7 +584,8 @@ def main():
     s["opensees"] = os.path.abspath(ops.__file__)
     print(json.dumps({k: v for k, v in s.items() if k != "args"}, indent=1))
     with open(a.out, "w") as f:
-        json.dump({"summary": s, "accepted": run["accepted"], "rejected": run["rejected"]}, f, indent=1)
+        json.dump({"summary": s, "accepted": run["accepted"], "rejected": run["rejected"],
+                   "attempts": run["attempts"]}, f, indent=1)
 
 
 if __name__ == "__main__":

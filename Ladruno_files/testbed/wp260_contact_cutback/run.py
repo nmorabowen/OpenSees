@@ -28,6 +28,9 @@ for _ps in (1.0, 10.0):
 for _dt in ("2e-4", "1e-3", "4e-3"):   # the stiff/fast family again, consistent NTS tangent
     POUND.append(("pound_p10_kn1e9_dt%s_exact" % _dt,
                   ["--model", "pound", "--dt0", _dt, "--pscale", "10", "--kn", "1e9", "--exact-tangent"]))
+# slaves 1 cm inside the master facet instead of on its corner nodes (#1227)
+POUND.append(("pound_p10_kn1e9_dt2e-4_inset0.01",
+              ["--model", "pound", "--dt0", "2e-4", "--pscale", "10", "--kn", "1e9", "--inset", "0.01"]))
 
 FOOTING = [
     ("footing_base", ["--model", "footing", "--hfrac", "0.25"]),
@@ -35,6 +38,11 @@ FOOTING = [
     ("footing_softkn", ["--model", "footing", "--hfrac", "0.25", "--kn", "1.5e4"]),
     ("footing_collapse", ["--model", "footing", "--hfrac", "0.35"]),
     ("footing_base_exact", ["--model", "footing", "--hfrac", "0.25", "--exact-tangent"]),
+    ("footing_softkn_off0.1", ["--model", "footing", "--hfrac", "0.25", "--kn", "1.5e4", "--offset", "0.1"]),
+    # H = 0.6 V > mu V: load control past the frictional sliding capacity (forensics sampled)
+    # (each replay re-runs ~200 attempts here, so 4 sampled rejections, timing only for the twin)
+    ("footing_slide", ["--model", "footing", "--hfrac", "0.6", "--max-rejected", "4", "--kcap", "6"]),
+    ("footing_slide_off0.1", ["--model", "footing", "--hfrac", "0.6", "--offset", "0.1", "--no-forensics"]),
 ]
 
 
@@ -56,6 +64,7 @@ def reclassify(js):
            "t_reached": s["t_reached"], "finished": s["finished"]}
     s2 = study.summarize(run, rej)
     s2["replay_reproduced"] = sum(1 for r in rej if r.get("repro"))
+    s2["accepted_only_replay_reproduced"] = sum(1 for r in rej if r.get("accepted_only_repro"))
     ov = [r["overshoot"] for r in rej if r.get("overshoot")]
     s2["overshoot_max"] = max(ov) if ov else None
     s2["args"], s2["tol_pen"] = s["args"], tol
@@ -93,6 +102,7 @@ def main():
     p.add_argument("--bin", required=True)
     p.add_argument("--out", default=os.path.join(HERE, "_out"))
     p.add_argument("--only", choices=["pound", "footing"])
+    p.add_argument("--case", action="append", help="run only these case names (repeatable)")
     p.add_argument("--reclass", action="store_true",
                    help="no runs: rebuild RESULTS.md from the JSON records already in --out")
     a = p.parse_args()
@@ -102,7 +112,7 @@ def main():
     rows = []
     for name, args in cases:
         js = os.path.join(a.out, name + ".json")
-        if a.reclass:
+        if a.reclass or (a.case and name not in a.case):
             if os.path.exists(js):
                 rows.append((name, reclassify(js)))
             continue
