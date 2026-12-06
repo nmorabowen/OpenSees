@@ -726,6 +726,12 @@ def main() -> int:
         )
         md.append("")
     md.append(f"- **Binary SHA (verified `OpenSees.exe` == all `opensees.pyd` records):** `{exe_build}`")
+    plat = manifest.get("platform")
+    if plat:
+        md.append(
+            f"- **Platform:** `{plat.get('system')} {plat.get('machine')}`, "
+            f"`{plat.get('logical_cpus')}` logical CPUs, Python `{plat.get('python')}`"
+        )
     md.append(f"- **Environment (`OMP_*`/`KMP_*`/`MKL_*`/`LADRUNO_*`):** `{json.dumps(manifest.get('parent_env', {}))}`")
     md.append(f"- **Affinity arg:** `{manifest.get('affinity_arg', 'none')}` | **Production threads:** `{manifest.get('production_threads', 8)}`")
     md.append(f"- **Host CPU load gate (`--max-load`):** `<= {args.max_load:.1f}%` (fail-closed on `cpu_load_before_pct`, `cpu_load_after_pct`, and `cpu_load_during_ext_pct` when present)")

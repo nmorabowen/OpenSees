@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 import json
 import math
 import os
+import platform
 import re
 import statistics
 import subprocess
@@ -74,6 +75,28 @@ def _read_process_cpu_100ns(proc_handle: int) -> Optional[int]:
     ):
         return None
     return _ft_u64(kernel) + _ft_u64(user)
+
+
+def _cpu_seconds_to_ticks(seconds: float, clk_tck: int) -> int:
+    """Convert CPU seconds to `/proc/stat` ticks (`USER_HZ`), the unit `_snap_system_times` uses off Windows."""
+    return round(seconds * clk_tck)
+
+
+def _children_cpu_ticks() -> Optional[int]:
+    """POSIX: `user + sys` CPU of waited-for children, in `/proc/stat` ticks.
+
+    Off Windows there is no process handle, so `_spawn_one` takes the child's CPU as the
+    delta of this counter across the run. Without it `cpu_load_during_ext_pct` would be
+    `None` on every Linux record and the during-run D8 gate would silently not apply.
+    """
+    if sys.platform == "win32":
+        return None
+    try:
+        import resource
+        ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return _cpu_seconds_to_ticks(ru.ru_utime + ru.ru_stime, os.sysconf("SC_CLK_TCK"))
+    except (ImportError, OSError, ValueError):
+        return None
 
 
 def _probe_cpu_load(sample_s: float = 0.25) -> Optional[float]:
@@ -452,6 +475,7 @@ def _spawn_one(pyd: Path, out_dir: Path, deck: str, size: str, mode: str, thread
     cpu_before = _probe_cpu_load(0.25)
     ts_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
     sys0 = _snap_system_times()
+    kids0 = _children_cpu_ticks()
     proc_busy: Optional[int] = None
     with subprocess.Popen(cmd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         stdout_txt, stderr_txt = proc.communicate()
@@ -460,6 +484,10 @@ def _spawn_one(pyd: Path, out_dir: Path, deck: str, size: str, mode: str, thread
         handle = getattr(proc, "_handle", None)
         if handle is not None:
             proc_busy = _read_process_cpu_100ns(int(handle))
+        elif kids0 is not None:
+            kids1 = _children_cpu_ticks()  # the child was reaped by communicate()
+            if kids1 is not None:
+                proc_busy = max(0, kids1 - kids0)
     cpu_during_ext: Optional[float] = None
     if sys0 is not None and sys1 is not None and proc_busy is not None:
         d_idle = sys1[0] - sys0[0]
@@ -683,6 +711,12 @@ def main() -> int:
         "production_threads": args.threads,
         "affinity_arg": args.affinity,
         "parent_env": _collect_env(),
+        "platform": {
+            "system": platform.system(),
+            "machine": platform.machine(),
+            "python": platform.python_version(),
+            "logical_cpus": os.cpu_count(),
+        },
         "base_reps": base_reps,
         "records": records,
     }

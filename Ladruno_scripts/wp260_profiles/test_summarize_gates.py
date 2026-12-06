@@ -433,3 +433,40 @@ def test_all_13_pairs_with_one_not_rankable_is_partial(tmp_path):
     assert sec5 == f"- No pick: partial table (D9). Missing: none. Not rankable: {expected_nr}."
     assert "Immediate unblocked picks" not in txt
     assert "All passing eligible packages" not in txt
+
+
+def test_platform_line_only_when_manifest_names_it(tmp_path):
+    """D8 revised (2026-12-06): a table timed on Linux names its platform in RESULTS.md."""
+    txt_old = _run_summarize(_make_clean_snap(tmp_path / "old", QUIET_SNAP), tmp_path / "old.md")
+    assert "**Platform:**" not in txt_old
+
+    def mut(m, _t):
+        m["platform"] = {"system": "Linux", "machine": "x86_64", "python": "3.10.12", "logical_cpus": 32}
+
+    txt_new = _run_summarize(_make_clean_snap(tmp_path / "new", QUIET_SNAP, mut), tmp_path / "new.md")
+    assert "- **Platform:** `Linux x86_64`, `32` logical CPUs, Python `3.10.12`" in txt_new
+
+
+def test_cpu_seconds_to_ticks_uses_user_hz():
+    sys.path.insert(0, str(HERE))
+    import run_profiles
+
+    assert run_profiles._cpu_seconds_to_ticks(1.234, 100) == 123
+    assert run_profiles._cpu_seconds_to_ticks(0.0, 100) == 0
+
+
+def test_children_cpu_ticks_counts_a_reaped_child():
+    """Off Windows the during-run gate needs the child's CPU; without it every record has
+    `cpu_load_during_ext_pct = None` and the D8 during-run gate silently does not apply."""
+    import pytest
+
+    if sys.platform == "win32":
+        pytest.skip("Windows reads the child's CPU through its process handle")
+    sys.path.insert(0, str(HERE))
+    import run_profiles
+
+    k0 = run_profiles._children_cpu_ticks()
+    assert k0 is not None
+    subprocess.run([sys.executable, "-c", "x = 0\nfor i in range(30_000_000): x += i"], check=True)
+    k1 = run_profiles._children_cpu_ticks()
+    assert k1 is not None and k1 > k0
