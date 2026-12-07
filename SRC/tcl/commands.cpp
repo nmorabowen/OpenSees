@@ -313,7 +313,7 @@ extern int OPS_LadrunoContact(void);                // ADR-39:     contact
 extern int OPS_LadrunoContactPlane(void);           // ADR-39 P2a: contactPlane
 extern int OPS_LadrunoContactInfo(void);            // ADR-39:     ladrunoContactInfo
 extern int OPS_LadrunoContactForce(void);           // ADR-39 B3:  ladrunoContactForce
-extern int OPS_LadrunoNtsOwner(void);               // #1227:      ladrunoNtsOwner
+extern int OPS_LadrunoNtsOwner(void);               // Ladruno #1227: ladrunoNtsOwner
 extern int OPS_LadrunoContactTangent(void);         // Ladruno WP-274: contactTangent
 extern int OPS_LadrunoMortarPenetration(void);      // ADR-41 C2.2
 extern int OPS_LadrunoMortarTieResidual(void);      // ADR-41 C4
