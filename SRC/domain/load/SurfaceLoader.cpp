@@ -28,7 +28,7 @@
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
 
-Vector SurfaceLoader::data(1);
+thread_local Vector SurfaceLoader::data(1);  // Ladruno WP-283
 
 SurfaceLoader::SurfaceLoader(int tag, int theElementTag)
   : ElementalLoad(tag, LOAD_TAG_SurfaceLoader, theElementTag)

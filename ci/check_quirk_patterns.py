@@ -201,6 +201,9 @@ bodies are seen whole).
                 makes two instances on two threads fill one buffer:
                 DruckerPragerPlaneStrain's strain/stress/tangent and the
                 ManzariDafalias 3D/PlaneStrain wrappers' mSigma_M/mTangent.
+                Every header under SRC/domain/load is scanned too (WP-283):
+                ElementalLoad::getData() returned a class-static `data` that
+                the frames read on the threaded update / form paths.
                 Make it `static thread_local` (bit-identical serially) or a
                 member. Exempt: const/constexpr/inline, thread_local,
                 std::atomic/mutex/once_flag. A class-wide flag written only on
@@ -1621,6 +1624,10 @@ def check_thread_class_static(root, rel, used_waivers=None):
     findings = []
     used = set() if used_waivers is None else used_waivers
     stems = {p.with_suffix("") for p in _thread_material_files(root)}
+    # WP-283: element loads too. ElementalLoad::getData() returns a reference
+    # to the class's buffer and is called from the frames' update / form paths
+    # (ForceBeamColumn reads its eleLoads[] there), on worker threads.
+    stems |= {p.with_suffix("") for p in sorted((root / "SRC" / "domain" / "load").glob("*.h"))}
     for stem in sorted(stems):
         for path in (stem.with_suffix(sfx) for sfx in (".h", ".hpp")):
             if not path.is_file():

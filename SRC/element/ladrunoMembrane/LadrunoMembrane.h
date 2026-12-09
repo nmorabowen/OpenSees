@@ -118,6 +118,15 @@ public:
   void setTransferMemo(bool on);
   bool isGeometryValid(void) const { return m_geometryValid; }
 
+  // Ladruno WP-283: the WP-192 threaded loops. Opted in only once the
+  // transfer is resolved (the lazy resolveAndBuildTransfer() reads other
+  // elements and the Domain and may print, so an unresolved membrane runs
+  // serially in its place and resolves there). Frame loads are written only
+  // in addLoad(), on the serial Domain::applyLoad path -- see the WP-283
+  // addendum of Ladruno_implementation/192_ladruno_threaded_element_loops_adr.md.
+  bool ladrunoThreadSafeUpdate(void) const override;
+  bool ladrunoThreadSafeForm(void) const override;
+
 private:
   struct CachedSubLoad {
     int frameIdx = 0;
@@ -130,7 +139,11 @@ private:
 
   struct CachedFrameInfo {
     int frameTag = 0;
-    Element *framePtr = nullptr;
+    // Ladruno WP-283: no cached Element*. The frame is looked up by tag at
+    // every addLoad(); its end-node tags at resolve time detect a frame that
+    // was removed and re-added with other end nodes (re-resolve).
+    int frameNodeTagI = -1;
+    int frameNodeTagJ = -1;
     double length = 0.0;
     double aL = 0.0;
     double bL = 1.0;
@@ -150,6 +163,7 @@ private:
   void rebuildExternalNodeIndex(void);
   bool buildPlaneBasis(void);
   int resolveAndBuildTransfer(void);
+  int lookupFrames(std::vector<Element *> &frames);   // Ladruno WP-283
   bool hasMass(void) const;
   void computeMeanInPlaneStrain(Vector &eps2d) const;
   // WP-204: in-plane displacement of every external node in the e1/e2 frame
