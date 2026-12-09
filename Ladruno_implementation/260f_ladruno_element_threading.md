@@ -284,6 +284,15 @@ list on Linux); the per-call cost itself is code reading, not measured here. Raw
 `3d8cac4ae`, script `Ladruno_scripts/wp260f_threadcount.py`):
 `perf/wp260f/d1a_thread_snapshot_3d8cac4ae.txt`.
 
+### 8.6 After merging origin/ladruno (WP-279 lazy dual), binary `8441d035b`
+
+Merge `ec0b6b700` (one conflict, `LadrunoSANISANDKernelGlue.h`: WP-279's guard kept, §3). Full
+5-target build, `ladrunoBuild` = `8441d035b` on both binaries. Determinism gate 18 / 18
+(`perf/wp260f/gate_8441d035b.log`); race stress 0 / 110
+(`perf/wp260f/race_stress_8441d035b.{json,log}`); WP-279's tests including its thread gate
+`test_wp279_sanisand_lazy_dual_threads.py`, plus the SANISAND kernel C++ check, 53 / 53
+(`perf/wp260f/wp279_tests_8441d035b.log`); `ci/check_quirk_patterns.py` 0 findings.
+
 ## 9. Out of scope, found on the way
 
 * `PerfClock::cpu_ns()` = `getrusage(RUSAGE_SELF)` per scope, O(threads) (§7).
