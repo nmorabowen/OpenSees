@@ -220,6 +220,8 @@ def _check_cap_consistency(g, step, record):
     finite dual above the cap, and the TanType-2 one only off both. dualTangentStats
     counts integrate() CALLS (the Newton path sets how many), so the per-step test
     reads the LAST call's flags, not counts."""
+    # WP-279: slots 6/7 describe a COMPUTED dual; read before any tangent read they hold only
+    # because full Newton runs the last update eagerly (adaptive). Under lazy they read 0, slot 16 = 1.
     on, att, nonfin, capped, other, off, valid, lastcap = g("dualTangentStats")[:8]   # WP-278 appends 2
     tan, dual, ce = g("tangent"), g("dualTangent"), g("elasticTangent")
     if lastcap == 1.0:
@@ -368,6 +370,8 @@ def test_plane_strain_tangent_is_the_dual_subblock():
     valid_steps, capped_steps = 0, 0
     for step in range(1, 31):
         assert ops.analyze(1) == 0
+        # WP-279: slots 6/7 describe a COMPUTED dual; read before any tangent read they hold only
+        # because full Newton runs the last update eagerly (adaptive). Under lazy they read 0, slot 16 = 1.
         st = g("dualTangentStats")
         if st[6] == 1.0:
             src = g("dualTangent"); valid_steps += 1
