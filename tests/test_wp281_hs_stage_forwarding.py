@@ -21,6 +21,11 @@ default (-1) answered for them:
 
 quad (PlaneStrain) and stdBrick forward, and are the controls: they pass before and after.
 
+Section 4 pins a side effect (WP-281 review): in a mixed mesh MaterialStageParameter stops at the
+first element that accepts, so a lower-tagged forwarding element takes the flip from a
+LadrunoUP, whose stage caches then stay at stage 0. Higher tag passes; lower tag is a strict
+xfail until the LadrunoUP-side follow-up.
+
 Deck (job 13796): one element, homogeneous oedometric strain prescribed by sp on every node,
 LadrunoHS 20000 20000 60000 0.5 1 30 0 -nu 0.2 -pref 100 -stage 0. Stage 0 to eps_v = -1e-3 in
 10 steps, the flip, stage 1 to eps_v = -1.1e-2 in 20 steps.
@@ -226,3 +231,109 @@ def test_tangent_switch_reaches_hs(name):
     ops.setParameter("-val", 1, "-ele", 1, "cornerSens")
     assert [_gp(k, "tangentMode")[0] for k in range(1, ngp + 1)] == [1.0] * ngp
     ops.wipe()
+
+
+# =============================================================================
+#  4. mixed meshes: MaterialStageParameter stops at the first element that accepts
+# =============================================================================
+# LadrunoUP caches K0, the initial solid K and the auto-alpha moduli and dirties them in its
+# updateParameter(1). That call happens only when a LadrunoUP is the element where
+# MaterialStageParameter's scan stopped: LadrunoUP co-registers itself on an accepted
+# updateMaterialStage and then dirties every LadrunoUP sibling. The scan runs in ascending
+# element tag and stops at the first acceptor. Since WP-281, 20NodeBrick and LadrunoSolidShell
+# accept, so one with a lower tag than the LadrunoUP takes the flip and the LadrunoUP keeps its
+# stage-0 K0 (quirk WP-281-element-without-setparameter, Corollary). stdBrick accepted before
+# WP-281 and shows the same thing. Found by the WP-281 review (probe mixed_mesh.py); the root fix
+# belongs to LadrunoUP and is a follow-up issue linked from PR #1236.
+#
+# Deck: LadrunoUP H8, tag 10, -stab auto, on PDMY 3D, plus one disconnected, fully fixed element
+# on the same PDMY tag. Observable: LadrunoUP's stiffInitial after `updateMaterialStage 1`,
+# against the same LadrunoUP alone. Every run builds a new PDMY tag (each PDMY construction takes
+# a fresh stage slot set to 0, so a tag reused after wipe would also start at stage 0).
+_UP_TAG = 10
+_PDMY = (3, 2.0, 5.5e4, 1.5e5, 33.0, 0.1, 80.0, 0.5, 27.0, 0.17, 0.0, 0.0, 10.0, 0.02, 1.0, 20)
+_UP_OPTS = ("-Kf", 2.2e5, "-poro", 0.4, "-rhoF", 1.0, "-perm", 1e-5, 1e-5, 1e-5,
+            "-dynSeepage", "off", "-stab", "auto", 0.25)
+_MIXED = {
+    "stdBrick": (_H8, "stdBrick"),
+    "20NodeBrick": (_H20, "20NodeBrick"),
+    "LadrunoSolidShell": (_H8, "LadrunoSolidShell"),
+}
+# Tolerances fixed when this section was written (WP-281 review), not after a run:
+# - vacuity: on the LadrunoUP alone the flip moves K0 by 0.925 relative (Frobenius; the PDMY
+#   stage-1 initial tangent at zero confinement is far softer than the stage-0 elastic one).
+#   0.5 asserts a move of that order without depending on its last digits.
+# - agreement: the LadrunoUP with and without the extra element runs the same arithmetic on the
+#   same material state, so the expected difference is 0 (the review probe measured 0.0). 1e-12
+#   leaves room for summation order only, 13 orders of magnitude under the failure (12.4).
+_K0_MOVE_MIN = 0.5
+_K0_RTOL = 1.0e-12
+
+
+def _rel_diff(a, b):
+    """Frobenius norm of a - b over that of b (flat lists of the same length)."""
+    assert len(a) == len(b) and len(b) > 0
+    num = math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
+    den = math.sqrt(sum(y * y for y in b))
+    return num / den
+
+
+def _up_stiff_initial(pdmy_tag, other=None, other_tag=None):
+    """LadrunoUP stiffInitial before and after `updateMaterialStage 1` (flat lists)."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 4)
+    ops.nDMaterial("PressureDependMultiYield", pdmy_tag, *_PDMY)
+    for i, xyz in enumerate(_H8, 1):
+        ops.node(i, *map(float, xyz))
+    ops.element("LadrunoUP", _UP_TAG, *range(1, 9), pdmy_tag, *_UP_OPTS)
+    if other is not None:
+        coords, ele_type = _MIXED[other]
+        ops.model("basic", "-ndm", 3, "-ndf", 3)
+        for i, xyz in enumerate(coords, 1):
+            ops.node(100 + i, float(xyz[0]) + 5.0, float(xyz[1]), float(xyz[2]))
+            ops.fix(100 + i, 1, 1, 1)
+        ops.element(ele_type, other_tag, *range(101, 101 + len(coords)), pdmy_tag)
+    pre = list(ops.eleResponse(_UP_TAG, "stiffInitial"))
+    ops.updateMaterialStage("-material", pdmy_tag, "-stage", 1)
+    post = list(ops.eleResponse(_UP_TAG, "stiffInitial"))
+    ops.wipe()
+    return pre, post
+
+
+def _check_mixed(other, other_tag, pdmy_tag):
+    ref_pre, ref_post = _up_stiff_initial(pdmy_tag)
+    moved = _rel_diff(ref_post, ref_pre)
+    assert moved > _K0_MOVE_MIN, f"vacuity: the flip moved LadrunoUP K0 by only {moved:.3e}"
+    pre, post = _up_stiff_initial(pdmy_tag + 1, other, other_tag)
+    d_pre = _rel_diff(pre, ref_pre)
+    assert d_pre <= _K0_RTOL, f"{other} tag {other_tag}: K0 before the flip differs by {d_pre:.3e}"
+    d_post = _rel_diff(post, ref_post)
+    assert d_post <= _K0_RTOL, \
+        f"{other} tag {other_tag}: LadrunoUP K0 after the flip differs from LadrunoUP alone " \
+        f"by {d_post:.3e} (the flip moves it by {moved:.3e})"
+
+
+@pytest.mark.parametrize("other", list(_MIXED))
+def test_mixed_mesh_higher_tag_leaves_the_flip_to_ladrunoup(other):
+    """The forwarding element has a higher tag than the LadrunoUP: the scan stops at the
+    LadrunoUP, which dirties its stage caches."""
+    _check_mixed(other, 20, 28400 + 2 * list(_MIXED).index(other))
+
+
+_SCAN_XFAIL = ("known limitation, quirk WP-281-element-without-setparameter (Corollary); "
+               "follow-up issue linked from PR #1236: MaterialStageParameter stops at the "
+               "lower-tagged element, LadrunoUP never co-registers and keeps its stage-0 K0")
+
+
+@pytest.mark.parametrize("other", [
+    pytest.param("stdBrick", marks=pytest.mark.xfail(
+        strict=True, reason="pre-existing (stdBrick forwarded before WP-281); " + _SCAN_XFAIL)),
+    pytest.param("20NodeBrick", marks=pytest.mark.xfail(
+        strict=True, reason="since WP-281; " + _SCAN_XFAIL)),
+    pytest.param("LadrunoSolidShell", marks=pytest.mark.xfail(
+        strict=True, reason="since WP-281; " + _SCAN_XFAIL)),
+])
+def test_mixed_mesh_lower_tag_takes_the_flip_from_ladrunoup(other):
+    """The forwarding element has a lower tag than the LadrunoUP: the LadrunoUP must still see
+    the flip. Strict xfail: it does not (a fix turns this into XPASS, which fails)."""
+    _check_mixed(other, 1, 28410 + 2 * list(_MIXED).index(other))
