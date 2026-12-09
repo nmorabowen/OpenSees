@@ -238,7 +238,9 @@ class LadrunoConcrete3D : public NDMaterial {
   // dt; a failed commit-time return refuses the commit (WP-99 latch). implexPending = the last trial deferred it.
   // Since #1231 plain -implex also refuses a failed implicit return only at commit, so -implexCommit reports the
   // same stresses, tangents, commits and refusals as -implex (only the substeps / returnFailures counters and the
-  // warning lines differ: it runs the return once per step instead of once per trial).
+  // warning lines differ: it runs the return once per step instead of once per trial). The implicit-history readouts
+  // ("damage", "kappaP") of a trial that is never committed (a failed step) show the committed values under
+  // -implexCommit (no implicit return ran for it) and that trial's implicit return under -implex.
   bool   implexCommit;
   bool   implexPending;
   int    implexClockMode;      // -1 = the legacy raw ops_Dt ratio (default); LadrunoImplexClock::STEP / PSEUDO
