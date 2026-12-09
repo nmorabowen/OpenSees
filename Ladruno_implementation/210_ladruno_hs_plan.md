@@ -38,20 +38,21 @@ nDMaterial LadrunoHS $tag \
 
 ### Runtime parameters (`parameter` / `setParameter` / `updateMaterialStage`; WP-282 G19)
 
-Every name acts on the Gauss points it reaches (per object), except the stage, which is tag-wide (registry). A refused value prints a warning per Gauss point and keeps the old value; `parameter` + `updateParameter` and plain `setParameter` still return 0 (#1204), OpenSeesPy `updateMaterialStage` raises. A non-finite value is refused for every id.
+Every name acts on the Gauss points it reaches (per object), except the stage, which is tag-wide (registry). A refused value prints a warning per Gauss point and keeps the old value; `parameter` + `updateParameter` and plain `setParameter` still return 0 (#1204), OpenSeesPy `updateMaterialStage` raises. A non-finite value is refused for every id. Each point counts its refusals: the response `updateRefusals` reads [count, last refused id] (G06), so a script can check that an update took.
 
 | Name (aliases), id | Changes | Validation | Acts |
 |---|---|---|---|
 | `updateMaterialStage` (1), `stage` / `materialState` / `firstStage` (13) | stage 0 (elastic gravity) / 1 (HS) | 0 or 1 only (G22). Same stage: a no-op. 1 -> 0 is **refused once the point has committed a stage-1 step** (G19): stage 0 is the gravity law and the next 0 -> 1 would re-initialise p_p, gamma_p and the small-strain history from the current stress. Allowed before any stage-1 commit (the PDMY habit) and after `reset` / `mpm reset` | 0 -> 1 initialises p_p, gamma_p, H (OCR/POP, G03); at once at the point reached, lazily at every other point of the tag |
-| `E50`/`E50ref` (2), `Eoed`/`Eoedref` (3), `Eur`/`Eurref` (4), `c`/`cohesion` (5), `phi` (6), `psi` (7), `G0`/`G0ref` (8), `gamma07` (9) | the property; the cap is re-calibrated unless `-alphaCap`/`-betaCap` | the parser's `finalize()` (c >= 0); an invalid set is refused | next step |
+| `E50`/`E50ref` (2), `Eoed`/`Eoedref` (3), `Eur`/`Eurref` (4), `c`/`cohesion` (5), `phi` (6), `psi` (7), `G0`/`G0ref` (8), `gamma07` (9) | the property; the cap is re-calibrated unless `-alphaCap`/`-betaCap`, with an auto K0nc re-resolved by Jaky at the NEW phi (G06) | the parser's `finalize()` (c >= 0); an invalid set is refused; refused during a strength reduction (below) | next step |
 | `m` (23), `nu`/`nu_ur`/`nuur` (24), `Rf`/`rf` (25) | the property, cap re-calibrated | `finalize()`: m in [0, 1], nu in (-0.99, 0.499), Rf in (0, 1), Eur >= 1.001 Ei | next step |
-| `K0nc`/`k0nc` (26) | K0nc of the cap calibration and of the stage-0 Poisson ratio | a value <= 0 means Jaky at the current phi (the parser refuses <= 0); K0nc >= 1 or a K0nc path at the shear limit (auto cap) refused | next step; it does not follow a later `phi` update by itself (G06) |
+| `K0nc`/`k0nc` (26) | K0nc of the cap calibration and of the stage-0 Poisson ratio | a value <= 0 means auto: Jaky at the current phi (the parser refuses <= 0); K0nc >= 1 or a K0nc path at the shear limit (auto cap) refused | next step. A value > 0 stays fixed when phi changes; auto (also the parser default without `-K0nc`) follows every later `phi` update (G06; before, Jaky at the parse phi stayed). Response `K0nc` reads the resolved value |
 | `sigmat`/`sigma_t` (27) | tension cutoff p_cut = max(p_min - a, -sigma_t) | sigma_t >= 0 | next step (lowering it inside the old cutoff moves the stress, as lowering c) |
 | `pMinRatio` (28) | p_min = max(1e-6, ratio p_ref) | ratio > 0 | next step |
 | `OCR` (10), `pop` (11) | initial-state parameters | OCR >= 1, pop >= 0 (G22) | **only** at the next 0 -> 1 flip or the next `reset` / `revertToStart`; the current p_p and gamma_p are not moved (as PLAXIS, where they enter only the K0 procedure) |
 | `rho` (12) | mass density | rho >= 0 | next mass assembly |
 | `cornerSens`/`exactTangent` (14) | corner-regime tangent, dual (1) / FD (0) | 0 or 1 | tangent only (WP-274) |
 | `K0y`, `K0z`, `initStress11/22/33/12/23/13` (15-22) | per-point initial stress, stage 0 only | see "Runtime initial stress" below (G04) | at once |
+| `Msf`/`SRF`/`strengthReductionFactor` (30) | phi-c strength reduction, PLAXIS SumMsf (G06): see "Strength reduction" below | F > 0 finite; refused after a database restore taken during a reduction | next step, also at a zero strain increment |
 | `resetSmallStrain` (29) | PLAXIS "Reset small strain": the HSsmall history H = 0, `is_virgin`, gamma_hist_max = 0 (what the 0 -> 1 flip resets); stress, strain, gamma_p, p_p and void ratio kept | 1 = reset now, 0 = no-op, anything else refused; silent no-op on plain HS and at stage 0 | at once, per point |
 
 - Not runtime-settable, by design: `-lodeShape`, `-stiffStress`, `-implex` (formulation switches), `-e0` (initial state only), `-ocrPath` (parse-time). Not yet (cheap on the same pattern if wanted): `-pref`, `-emax`, `-alphaCap`/`-betaCap`.
@@ -59,6 +60,28 @@ Every name acts on the Gauss points it reaches (per object), except the stage, w
 - A property update leaves the last step's tangent, the IMPL-EX correction and the elements' tangent caches until the next step (as for E50, phi ...); elements without `setParameter` forwarding ignore all names until WP-281 (G01).
 - Residual edge of the stage rule: an element added after the stage-1 commits with a LOWER tag than the others answers `updateMaterialStage` first (ascending element tag), accepts 1 -> 0 and the tag follows (quirk `WP-282-hs-stage-one-to-zero-wipes-the-hardening`).
 - After `resetSmallStrain`, as after the 0 -> 1 flip, the Masing rejoin still measures the total deviatoric strain from the strain origin (Known Differences, "Masing rejoin").
+
+### Strength reduction (`Msf`, phi-c reduction; WP-282 G06)
+
+`Msf` (aliases `SRF`, `strengthReductionFactor`; id 30) is PLAXIS's SumMsf applied to each Gauss point it reaches. At the first accepted `Msf` the point stores phi, c, psi and sigma_t as references; every `Msf F` then sets
+
+$\tan\varphi = \tan\varphi_{ref}/F$, $c = c_{ref}/F$, $\sigma_t = \sigma_{t,ref}/F$, $\psi = \min(\psi_{ref}, \varphi)$,
+
+and `Msf 1` gives the references back exactly. The cap ($\alpha$, $\beta$) and K0nc are frozen at their values when the reduction starts (no recalibration, so no fail-closed at low phi), and the nil-step shortcut is off at that point: the next `analyze` returns a committed stress the reduction made inadmissible even with a zero strain increment (quirk `WP-282-zero-increment-step-keeps-an-inadmissible-initial-stress`, follow-up).
+
+```tcl
+# load held, F raised step by step: one update for every HS element, then one step
+for {set i 1} {$i <= $nInc} {incr i} {
+    set F [expr {1.0 + $i*$dF}]
+    setParameter -val $F -eleRange 1 $nEle Msf      ;# add the HS tag to filter a mixed mesh
+    if {[analyze 1] != 0} { puts "no equilibrium at Msf = $F"; break }
+}
+```
+
+- While a reduction is on, `c`, `phi`, `psi`, `sigmat` (reduced through `Msf` only) and `Eoed`, `K0nc` (they only calibrate the frozen cap) are refused and counted in `updateRefusals`; stiffness (`E50`, `Eur`, `G0`, `gamma07`, `m`, `nu`, `Rf`, `pMinRatio`), the stage, OCR / pop / rho, `cornerSens`, the initial-stress writes and `resetSmallStrain` stay allowed and re-finalize with the cap kept. A plain `phi` / `c` update outside the mode is a material redefinition (Jaky K0nc, cap recalibrated, nil-step shortcut kept), not a strength reduction.
+- Response `strengthReduction` (alias `srf`): [state (0 off, 1 on, -1 restored mid-reduction), F (1 unless on), phi, c, psi, sigma_t, K0nc].
+- A database restore keeps the reduced strengths, the frozen cap and the zero-step return but not F and the references (77-double wire; slot 30 bit 3 only flags the mode): state -1, and `Msf` is refused. Restart the reduction from the unreduced material. The refusal counters are not on the wire either.
+- Differences from PLAXIS Safety: the HS shear and cap hardening and the stress-dependent stiffness stay on (PLAXIS runs advanced models as Mohr-Coulomb in a Safety phase), so the collapse path, and with non-associated flow the F at which it is reached, can differ; there is no automatic F control (the loop above is the user's). Only elements that forward `setParameter` are reduced (not bbarQuad, 20NodeBrick, NineNodeMixedQuad or LadrunoSolidShell until WP-281 / G01); check `strengthReduction` on a few elements. IMPL-EX sees the new strength one step late. Quirk `WP-282-hs-strength-reduction-msf`.
 
 ### Runtime initial stress, per Gauss point (WP-282 G04)
 
@@ -109,4 +132,5 @@ analyze 1                                      ;# nil-load step: re-equilibrate
 | HSsmall strain measure | $\gamma = \sqrt{2\,\mathbf e:\mathbf e}$ | $\gamma_s = \tfrac32\varepsilon_q$ | $\gamma = (2/\sqrt3)\gamma_s$: PLAXIS $\gamma_{0.7}$ degrades ~13 % early unless scaled by $2/\sqrt3$ |
 | Masing rejoin | total deviatoric-strain norm from the strain origin | Benz (2007) history tensor | offset cyclic loops rejoin the backbone at a different point; after `resetSmallStrain` (WP-282 G19) or the 0 → 1 flip, a reversal and reloading past the post-reset maximum can bring pre-reset strain back into H |
 | IMPL-EX | previous-step correction, no $\Delta t$ ratio | n/a | use only with constant step size |
+| Safety (phi-c reduction) | `Msf` (WP-282 G06): SumMsf on tan(phi), c, sigma_t, psi = min(psi, phi); HS hardening and stiffness stay on, cap and K0nc frozen; F stepped by the user | Safety phase runs the model as Mohr-Coulomb, F controlled automatically | same reduced failure surface; the path to collapse, and with non-associated flow the F reached, can differ |
 | Initial state | `-sig0`/`-sig03`, or stage 0 → 1 (OCR/POP applied at the transition); stress-free start is NC with cap at POP. OCR/POP: one construction for every route (WP-282 G03), PLAXIS's K0nc line by default; `-ocrPath radial`, and the default at an isotropic `-sig0`/`-sig03` start, scale p_eq of the given stress instead (FLAC3D-like, no shear memory). `InitialStateAnalysis on/off` supported with `InitialStateAnalysisWrapper` (WP-282); bare: state kept, displacements re-settle. Per-Gauss-point K0 procedure and stress writes in stage 0 (`K0y`/`K0z`/`initStressIJ`, WP-282 G04, above), projected onto the failure surface at the flip. Runtime `OCR` / `pop` updates act at the next 0 → 1 flip or `reset` / `revertToStart`, never on the current p_p (WP-282 G19). Stage 1 → 0 after stage-1 steps is refused (G19) | K0 procedure / gravity loading | without `-sig0`, OCR is ignored until the stage 0 → 1 transition; a `-sig0`/`-sig03` or stage-0 gravity stress outside the failure surface is NOT projected at the flip (only written points are; PLAXIS returns every K0-procedure point) |

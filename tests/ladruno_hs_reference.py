@@ -119,6 +119,10 @@ class HSParams:
     # material's parser resolves `-ocrPath auto` with ocr_path_default). After p_min_ratio:
     # callers build HSParams positionally.
     ocr_path: str = "k0nc"
+    # WP-282 (G06): mirror of HSParams::zero_step_return (the material's strength-reduction mode):
+    # a zero strain increment still returns a stress outside the surfaces. False = the nil-step
+    # shortcut. HSParams::user_K0nc has no mirror: the oracle has no runtime-update path.
+    zero_step_return: bool = False
 
     # Derived constants populated in __post_init__
     phi: float = field(init=False)
@@ -1623,7 +1627,9 @@ def return_map_3d(
     pp_hat_n = st_n.p_p + p.a_apex
     f_cap_tr = (q_tr * q_tr) / (p.alpha_cap ** 2) + p_hat_tr * p_hat_tr - pp_hat_n * pp_hat_n
 
-    if (not solved) and (float(np.dot(deps, deps)) <= 1.0e-30 or (
+    # Nil-step shortcut, mirrors the kernel: off in the strength-reduction mode (WP-282 G06,
+    # p.zero_step_return), where a committed stress outside the reduced surfaces is returned at deps = 0.
+    if (not solved) and ((float(np.dot(deps, deps)) <= 1.0e-30 and not p.zero_step_return) or (
         f_shear_tr <= 1.0e-12 and f_fail_tr <= 1.0e-12 and f_cap_tr <= 1.0e-10
     )):
         st_new.sig = sig_tr

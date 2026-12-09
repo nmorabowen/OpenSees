@@ -1385,6 +1385,9 @@ def test_database_roundtrip_two_rounds_mid_plastic_hssmall():
             list(ops.eleResponse(1, "material", 1, "stress"))
             + list(ops.eleResponse(1, "material", 1, "state"))
             + list(ops.eleResponse(1, "material", 1, "capParams"))
+            # WP-282 (G06): the resolved K0nc; the wire's slot 11 carries its auto/user status in
+            # the sign, so the restore must give back the magnitude exactly
+            + list(ops.eleResponse(1, "material", 1, "K0nc"))
         )
 
     database_roundtrip(

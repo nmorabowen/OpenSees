@@ -3,7 +3,7 @@ wp: WP-282
 title: "A zero-increment step keeps an initial stress outside the LadrunoHS failure surface (the tension cutoff is the only surface checked before the nil-step shortcut)"
 pr: "#1237"
 date: 2026-12-09
-status: "open (kernel behaviour); projected at the flip for runtime-written points (WP-282 G04)"
+status: "open (kernel behaviour); projected at the flip for runtime-written points (WP-282 G04); returned at a zero step in the strength-reduction mode (WP-282 G06)"
 ---
 ### A zero-increment step keeps a LadrunoHS initial stress that lies outside the failure surface
 - **Symptom:** `-sig03 10 100 10 -stage 0` (K0 0.1, below Ka 0.198 at phi 42) flipped to stage 1
@@ -26,4 +26,18 @@ status: "open (kernel behaviour); projected at the flip for runtime-written poin
   (owner decision, G04 open question 1).
 - **Rule:** do not read a nil step after the flip as proof that the initial state is admissible;
   check `Theta q - M_c (p + a)` from the `state` response, or write the state with the G04 tokens.
-  G06 edits THIS fragment for the same trap (no second `###`).
+
+#### Follow-up (WP-282 G06): strength reduction
+- **Same trap, other trigger:** lowering the strength at runtime makes a COMMITTED stress
+  inadmissible without any strain increment. A phi-c reduction that follows each update with a
+  zero-increment step (PLAXIS SumMsf, load held) would read the old stress as admissible.
+- **Closed in the strength-reduction mode (WP-282 G06, #1237):** `Msf` (id 30) sets
+  `HSParams::zero_step_return`, which removes `norm_deps_sq <= 1e-30` from the shortcut (the
+  trial-state test `f_shear, f_fail <= 1e-12, f_cap <= 1e-10` still short-circuits an admissible
+  point), so the next `analyze` returns the stress onto the reduced surfaces at deps = 0 (cube,
+  `-sig0 100`, c 5, phi 35, simple shear to gamma 0.015, then Msf 1.5: before G06 f_MC(reduced)
+  stayed +18.47 kPa through a zero step; now it is <= 1e-9 p after one, every Gauss point,
+  `tests/test_wp282_hs_strength_reduction.py::test_msf_returns_at_zero_strain_increment`; kernel
+  and oracle agree to 1e-12, `test_cpp17_kernel_zero_step_return_matches_oracle`). Plain
+  `phi` / `c` updates keep the shortcut, so every deck without `Msf` is bit-identical (pinned by
+  `test_plain_phi_c_update_keeps_the_nil_step_shortcut`); the G04 rule above still holds for them.

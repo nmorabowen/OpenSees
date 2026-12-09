@@ -127,6 +127,10 @@ class LadrunoHS : public NDMaterial {
   // written in commitState by the thread committing this instance's element (and on the main
   // thread by initStartState, getCopy, recvSelf) and read only in updateParameter, on the main
   // thread after the threaded loops joined; resetSmallStrainHistory runs from updateParameter.
+  // WP-282 G06: the strength-reduction state, the refusal counters and params_.user_K0nc /
+  // zero_step_return are per instance, written only by updateParameter / recvSelf / getCopy on
+  // the main thread; a worker reads only params_.zero_step_return, through the kernel's const
+  // HSParams&. No tag-wide state, so the WP-258 registry rule is not involved.
   bool ladrunoThreadSafeUpdate(void) const override { return true; }
   bool ladrunoThreadSafeForm(void) const override { return true; }
 
@@ -140,6 +144,9 @@ class LadrunoHS : public NDMaterial {
   void resetSmallStrainHistory(void);  // WP-282 (G19): PLAXIS "Reset small strain", this point
   void initStartState(void);  // WP-282 (G02): the start state; revertToStart minus the ISA guard
   int  initialStressWrite(int parameterID, double value);  // WP-282 (G04): ids 15-22
+  int  refuseUpdate(int parameterID);  // WP-282 G06: count a refused update, return -1 (no print)
+  int  strengthReductionUpdate(double F);  // WP-282 G06: id 30, `Msf`
+  void copyStrengthReductionFrom(const LadrunoHS& o);  // WP-282 G06: getCopy / getCopy(type)
   int  integrate3D(const double epsComp[6]);
   void condenseTangent(double D[6][6]) const;
   void buildInitialTangent6x6(double Kt[6][6]) const;
@@ -176,6 +183,16 @@ class LadrunoHS : public NDMaterial {
   // re-initialising revertToStart (initStartState). Gates the stage 1 -> 0 refusal. Not on the
   // wire: recvSelf sets it to (stage_ == 1).
   bool   stage1Committed_;
+  // Ladruno WP-282 G06: phi-c strength reduction (runtime `Msf`, setParameter id 30). 0 = off,
+  // 1 = active (srf_factor_ = the last accepted F), -1 = lost: restored from a database written
+  // during a reduction (the factor and the references are not on the wire; Msf is refused).
+  int    srf_state_;
+  double srf_factor_;
+  double srf_phi_ref_, srf_c_ref_, srf_psi_ref_, srf_sigt_ref_;   // captured at the first Msf
+  // Ladruno WP-282 G06: recognised-but-refused runtime updates of this instance (the
+  // `updateRefusals` response; #1204: the commands discard the refusal). Not on the wire.
+  int    nUpdateRefusals_;
+  int    lastRefusedParam_;
   bool   registered_in_tag_map_;  // tracks ref-counted registration in ladrunoHSTagStageMap()
   unsigned long long stageGenSeen_;  // Ladruno WP-258: registry generation at this instance's last sync
 

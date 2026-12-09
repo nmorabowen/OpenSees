@@ -190,7 +190,8 @@ enum RuntimeParamId : int {
   PID_SIGMAT    = 27,
   PID_PMINRATIO = 28,
   PID_RESET_SS  = 29,
-  PID_LAST      = PID_RESET_SS
+  PID_MSF       = 30,   // Ladruno WP-282 G06: strength reduction (strengthReductionUpdate)
+  PID_LAST      = PID_MSF
 };
 
 struct RuntimeParamToken {
@@ -201,7 +202,9 @@ constexpr RuntimeParamToken kRuntimeParamTokens[] = {
     {"m", PID_M},           {"nu", PID_NU},         {"nu_ur", PID_NU},
     {"nuur", PID_NU},       {"Rf", PID_RF},         {"rf", PID_RF},
     {"K0nc", PID_K0NC},     {"k0nc", PID_K0NC},     {"sigmat", PID_SIGMAT},
-    {"sigma_t", PID_SIGMAT}, {"pMinRatio", PID_PMINRATIO}, {"resetSmallStrain", PID_RESET_SS}};
+    {"sigma_t", PID_SIGMAT}, {"pMinRatio", PID_PMINRATIO}, {"resetSmallStrain", PID_RESET_SS},
+    // Ladruno WP-282 G06: PLAXIS SumMsf (strengthReductionUpdate).
+    {"Msf", PID_MSF},       {"SRF", PID_MSF},       {"strengthReductionFactor", PID_MSF}};
 
 int runtimeParamTokenId(const char* s) {
   if (s == nullptr) return -1;
@@ -231,6 +234,30 @@ const char* runtimeParamName(int id) {
   for (const RuntimeParamToken& t : kRuntimeParamTokens)
     if (t.id == id) return t.name;
   return initialStressTokenName(id);
+}
+
+// Ladruno WP-282 G06: what a runtime update may do while a strength reduction is on (Msf; the
+// srf state is not 0). Default-deny: an id of this material not listed here is refused, so an id
+// added later cannot bypass the freeze until it is placed.
+//   allowed, stiffness: E50 2, Eur 4, G0 8, gamma07 9, m, nu_ur, Rf, pMinRatio; re-finalized
+//     WITHOUT resetting the frozen cap and K0nc;
+//   allowed, state and switches: the stage 1 / 13, OCR 10, pop 11, rho 12, cornerSens 14, the
+//     initial-stress writes 15-22 (stage 0 only anyway), resetSmallStrain, Msf itself;
+//   refused, strengths (reduced through Msf only): c 5, phi 6, psi 7, sigma_t;
+//   refused, frozen (they only calibrate the cap): Eoed 3, K0nc.
+enum SrfRule : int { SRF_ALLOW = 0, SRF_REFUSE_STRENGTH = 1, SRF_REFUSE_FROZEN = 2 };
+
+SrfRule srfRule(int id) {
+  switch (id) {
+    case 1: case 13: case 2: case 4: case 8: case 9: case 10: case 11: case 12: case 14:
+    case 15: case 16: case 17: case 18: case 19: case 20: case 21: case 22:
+    case PID_M: case PID_NU: case PID_RF: case PID_PMINRATIO: case PID_RESET_SS: case PID_MSF:
+      return SRF_ALLOW;
+    case 5: case 6: case 7: case PID_SIGMAT:
+      return SRF_REFUSE_STRENGTH;
+    default:
+      return SRF_REFUSE_FROZEN;
+  }
 }
 
 // Ladruno WP-282 (G04): project an initial stress (kernel sign, compression positive) onto the
@@ -353,6 +380,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -K0nc wants K0nc > 0\n";
         return nullptr;
       }
+      p.user_K0nc = p.K0nc;   // Ladruno WP-282 G06: user-set, does not follow a phi update
     } else if (std::strcmp(flag, "-sigmat") == 0 || std::strcmp(flag, "-sigma_t") == 0) {
       numData = 1;
       if (OPS_GetDoubleInput(&numData, &p.sigma_t) < 0 || p.sigma_t < 0.0) {
@@ -598,6 +626,14 @@ LadrunoHS::LadrunoHS()
     d22Slope_(0.0),
     refused_(false),
     stage1Committed_(false),   // Ladruno WP-282 (G19)
+    srf_state_(0),             // Ladruno WP-282 G06
+    srf_factor_(1.0),
+    srf_phi_ref_(0.0),
+    srf_c_ref_(0.0),
+    srf_psi_ref_(0.0),
+    srf_sigt_ref_(0.0),
+    nUpdateRefusals_(0),
+    lastRefusedParam_(0),
     registered_in_tag_map_(false),
     stageGenSeen_(0) {   // Ladruno WP-258: 0 is never a generation -> first call syncs
   params_.finalize();
@@ -636,6 +672,14 @@ LadrunoHS::LadrunoHS(int tag,
     d22Slope_(0.0),
     refused_(false),
     stage1Committed_(false),   // Ladruno WP-282 (G19)
+    srf_state_(0),             // Ladruno WP-282 G06
+    srf_factor_(1.0),
+    srf_phi_ref_(0.0),
+    srf_c_ref_(0.0),
+    srf_psi_ref_(0.0),
+    srf_sigt_ref_(0.0),
+    nUpdateRefusals_(0),
+    lastRefusedParam_(0),
     registered_in_tag_map_(true),
     stageGenSeen_(0) {   // Ladruno WP-258: 0 is never a generation -> first call syncs
   params_.finalize();
@@ -1235,6 +1279,7 @@ NDMaterial* LadrunoHS::getCopy(void) {
   copy->sig0_written_ = this->sig0_written_;   // Ladruno WP-282 (G04): the projection mark
   copy->sig0_vaxis_   = this->sig0_vaxis_;
   copy->stage1Committed_ = this->stage1Committed_;   // Ladruno WP-282 (G19): with st_n_
+  copy->copyStrengthReductionFrom(*this);              // Ladruno WP-282 G06
   for (int i = 0; i < 6; ++i) {
     copy->dsig_p_n_[i]       = this->dsig_p_n_[i];
     copy->dsig_p_trial_[i]   = this->dsig_p_trial_[i];
@@ -1245,6 +1290,21 @@ NDMaterial* LadrunoHS::getCopy(void) {
     }
   }
   return copy;
+}
+
+// Ladruno WP-282 G06: the strength-reduction state and the refusal counters, per instance. The
+// constructor already copied params_ (reduced strengths, frozen cap / K0nc, user_K0nc,
+// zero_step_return); both getCopy calls copy the rest here, getCopy(type) before its condensed
+// return (getCopy must propagate a latch).
+void LadrunoHS::copyStrengthReductionFrom(const LadrunoHS& o) {
+  srf_state_        = o.srf_state_;
+  srf_factor_       = o.srf_factor_;
+  srf_phi_ref_      = o.srf_phi_ref_;
+  srf_c_ref_        = o.srf_c_ref_;
+  srf_psi_ref_      = o.srf_psi_ref_;
+  srf_sigt_ref_     = o.srf_sigt_ref_;
+  nUpdateRefusals_  = o.nUpdateRefusals_;
+  lastRefusedParam_ = o.lastRefusedParam_;
 }
 
 NDMaterial* LadrunoHS::getCopy(const char* type) {
@@ -1269,6 +1329,7 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
       this->getTag(), params_, rho_, d, this->stage_, implex_, has_sig0_, sig0_comp_);
   copy->sig0_written_ = this->sig0_written_;   // Ladruno WP-282 (G04): before the condensed return
   copy->sig0_vaxis_   = this->sig0_vaxis_;
+  copy->copyStrengthReductionFrom(*this);       // Ladruno WP-282 G06: before the condensed return
   if (copy->condense_ && !this->condense_) {
     // Condensed copy from a 3D prototype: keep the plane-stress / plate-fiber
     // initialization from initStartState() (where sig0_comp_[2] == 0.0 and st_n_.sig[2] == 0.0)
@@ -1317,7 +1378,10 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = params_.nu_ur;
   data(c++) = params_.p_ref;
   data(c++) = params_.Rf;
-  data(c++) = params_.K0nc;
+  // Ladruno WP-282 G06: slot 11 carries the auto / user status of K0nc in its sign. Negative =
+  // auto (Jaky, follows a phi update), and |value| is the resolved K0nc; a database written
+  // before G06 always holds a positive value and restores as user-set (the old frozen K0nc).
+  data(c++) = (params_.user_K0nc > 0.0) ? params_.K0nc : -params_.K0nc;
   data(c++) = params_.sigma_t;
   data(c++) = params_.OCR;
   data(c++) = params_.pop;
@@ -1336,7 +1400,10 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = rho_;
   data(c++) = static_cast<double>(dim_);
   data(c++) = static_cast<double>(stage_);
-  data(c++) = implex_ ? 1.0 : 0.0;
+  // Ladruno WP-282 G06: slot 30 is a bit field (an exact integer in a double): bit 0 implex,
+  // bits 1-2 reserved for PR #1233 (IMPL-EX options), bit 3 strength reduction active. A deck
+  // without strength reduction sends 0 / 1 as before.
+  data(c++) = (implex_ ? 1.0 : 0.0) + (srf_state_ != 0 ? 8.0 : 0.0);
   // Ladruno WP-282 (G03): slot 31 is a small bit field (an exact integer in a double): bit 0
   // has_sig0, bits 1-2 the -ocrPath code + 1 (1 k0nc, 2 radial, 3 auto; 0 = written before
   // WP-282), bit 3 sig0_written (G04, only with bit 0), bits 4-5 its vertical axis (G04: 0 none,
@@ -1417,7 +1484,13 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   params_.nu_ur            = data(c++);
   params_.p_ref            = data(c++);
   params_.Rf               = data(c++);
-  params_.K0nc             = data(c++);
+  {
+    // Ladruno WP-282 G06: the sign of slot 11 is the auto / user status (see sendSelf); K0nc is
+    // the magnitude, > 0, so finalize below keeps the resolved value bit for bit.
+    const double k = data(c++);
+    params_.K0nc      = std::fabs(k);
+    params_.user_K0nc = (k > 0.0) ? k : -1.0;
+  }
   params_.sigma_t          = data(c++);
   params_.OCR              = data(c++);
   params_.pop              = data(c++);
@@ -1439,7 +1512,28 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   // Ladruno WP-282 (G19): the flag is not on the wire (77 doubles kept). Conservative: a point
   // restored at stage 1 is taken to have committed there, so 1 -> 0 is refused until a reset.
   stage1Committed_         = (stage_ == 1);
-  implex_                  = (data(c++) != 0.0);
+  {
+    // Ladruno WP-282 G06: slot 30 bit field (see sendSelf), decoded by mask. A non-integer value
+    // or a bit above 3 is a corrupt (or newer) wire, refused. Bits 1-2 (PR #1233's IMPL-EX
+    // options) are accepted and not read on this branch. Bit 3: the database was written during
+    // a strength reduction. Its factor and reference strengths are not on the wire, so the point
+    // comes back with the reduced strengths, the frozen cap / K0nc and the zero-step return, in
+    // state -1: Msf is refused from here on (strengthReductionUpdate).
+    const double v = data(c++);
+    const int f = (std::isfinite(v) && v >= 0.0 && v <= 15.0 && v == std::floor(v))
+                      ? static_cast<int>(v) : -1;
+    if (f < 0) {
+      opserr << "LadrunoHS::recvSelf - corrupt wire: implex / strength-reduction code = " << v << "\n";
+      return -1;
+    }
+    implex_                  = (f & 1) != 0;
+    srf_state_               = (f & 8) ? -1 : 0;
+    params_.zero_step_return = (f & 8) != 0;
+    srf_factor_   = 1.0;
+    srf_phi_ref_  = srf_c_ref_ = srf_psi_ref_ = srf_sigt_ref_ = 0.0;
+    nUpdateRefusals_  = 0;   // the refusal record is not on the wire
+    lastRefusedParam_ = 0;
+  }
   {
     // Ladruno WP-282 (G03): slot 31 bit field (see sendSelf). Decoded by mask; a non-integer value
     // or an unknown bit is a corrupt (or newer) wire, refused rather than guessed. G04 adds bit 3
@@ -1576,12 +1670,81 @@ int LadrunoHS::setParameter(const char** argv, int argc, Parameter& param) {
     return param.addObject(14, this);
   }
   // Ladruno WP-282 (G19): m, nu (nu_ur, nuur), Rf (rf), K0nc (k0nc), sigmat (sigma_t), pMinRatio
-  // and resetSmallStrain, ids 23-29 (kRuntimeParamTokens).
+  // and resetSmallStrain, ids 23-29 (kRuntimeParamTokens). WP-282 G06: Msf (SRF,
+  // strengthReductionFactor), id 30, seeds the Parameter with the current factor (1 when off).
   {
     const int id = runtimeParamTokenId(a);
+    if (id == PID_MSF) param.setValue(srf_state_ == 1 ? srf_factor_ : 1.0);
     if (id > 0) return param.addObject(id, this);
   }
   return -1;
+}
+
+// Ladruno WP-282 G06: every recognised-but-refused runtime update returns through here. It counts
+// the refusal for the `updateRefusals` response ([count, last refused id]: the commands discard
+// the -1, #1204) and returns -1. It prints nothing: each site keeps its own message, which tests
+// and decks grep. An id this material does not know (`default` of updateParameter) is not counted.
+int LadrunoHS::refuseUpdate(int parameterID) {
+  ++nUpdateRefusals_;
+  lastRefusedParam_ = parameterID;
+  return -1;
+}
+
+// Ladruno WP-282 G06: `Msf` (id 30), phi-c strength reduction as PLAXIS SumMsf. The reference
+// strengths are captured at the first accepted Msf: tan(phi) = tan(phi_ref) / F, c = c_ref / F,
+// sigma_t = sigma_t_ref / F, psi = min(psi_ref, phi) (PLAXIS: psi is kept until phi falls below
+// it). The cap (alpha, beta) and K0nc are frozen: they are > 0 after the first finalize, so
+// finalize keeps them and runs neither the closed form nor its fail-closed (c and tan(phi) share
+// F, so a = c cot(phi), the cap ellipse in p-hat and the stiffness law are unchanged up to
+// round-off). CALIB_K0_AT_LIMIT may be set by finalize; it refuses nothing and is not printed.
+// Msf 1 gives back the reference strengths exactly. The zero-step return is switched on: the
+// next analyze returns a committed stress the reduced strength made inadmissible, also at a zero
+// strain increment. Per instance, main thread only (updateParameter).
+int LadrunoHS::strengthReductionUpdate(double F) {
+  if (!(F > 0.0)) {   // the non-finite case was refused by updateParameter
+    opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): Msf wants a finite factor > 0, got "
+           << F << "; update refused (WP-282 G06)\n";
+    return this->refuseUpdate(PID_MSF);
+  }
+  if (srf_state_ == -1) {
+    opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): Msf " << F
+           << ": the strength-reduction reference values are not on the database wire; Msf cannot"
+           << " continue after a restore (WP-282 G06); update refused\n";
+    return this->refuseUpdate(PID_MSF);
+  }
+  const bool first = (srf_state_ == 0);
+  const double phi_ref = first ? params_.phi_deg : srf_phi_ref_;
+  const double c_ref   = first ? params_.c : srf_c_ref_;
+  const double psi_ref = first ? params_.psi_deg : srf_psi_ref_;
+  const double sigt_ref = first ? params_.sigma_t : srf_sigt_ref_;
+  HSParams t = params_;   // the resolved K0nc, alpha_cap and beta_cap are kept: frozen
+  if (F == 1.0) {
+    t.phi_deg = phi_ref;
+    t.c       = c_ref;
+    t.sigma_t = sigt_ref;
+  } else {
+    t.phi_deg = std::atan(std::tan(phi_ref * (kPi / 180.0)) / F) * (180.0 / kPi);
+    t.c       = c_ref / F;
+    t.sigma_t = sigt_ref / F;
+  }
+  t.psi_deg = std::min(psi_ref, t.phi_deg);
+  t.zero_step_return = true;
+  if (!t.finalize()) {   // only phi_red >= 89 deg, i.e. a tiny F
+    opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): Msf " << F
+           << " gives an invalid parameter set (phi = " << t.phi_deg
+           << "); update refused (WP-282 G06)\n";
+    return this->refuseUpdate(PID_MSF);
+  }
+  if (first) {
+    srf_phi_ref_  = phi_ref;
+    srf_c_ref_    = c_ref;
+    srf_psi_ref_  = psi_ref;
+    srf_sigt_ref_ = sigt_ref;
+  }
+  params_     = t;
+  srf_state_  = 1;
+  srf_factor_ = F;
+  return 0;
 }
 
 int LadrunoHS::updateParameter(int parameterID, Information& info) {
@@ -1589,16 +1752,25 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
   // parameters are kept; before, finalize()'s verdict was ignored and the material ran on
   // a half-finalized parameter set.
   const HSParams saved = params_;
-  auto recalibrateCapAndFinalize = [this, &saved]() -> int {
-    params_.alpha_cap = params_.user_alpha_cap;
-    params_.beta_cap  = params_.user_beta_cap;
+  auto recalibrateCapAndFinalize = [this, &saved, parameterID]() -> int {
+    // Ladruno WP-282 G06: during a strength reduction the cap and K0nc stay frozen (finalize keeps
+    // alpha, beta and K0nc > 0) and the calib bits are not reported: nothing was calibrated.
+    const bool srf = (srf_state_ != 0);
+    if (!srf) {
+      params_.alpha_cap = params_.user_alpha_cap;
+      params_.beta_cap  = params_.user_beta_cap;
+      // Ladruno WP-282 G06: K0nc is the user's -K0nc, or (<= 0) Jaky at the CURRENT phi. Before,
+      // the K0nc resolved by the first finalize stayed, so a phi update recalibrated the cap with
+      // Jaky(phi_parse) (alpha clamped to 5, or the K0nc path at the shear limit: refused).
+      params_.K0nc = params_.user_K0nc;
+    }
     if (!params_.finalize()) {
       opserr << "WARNING LadrunoHS (tag " << this->getTag()
              << "): updateParameter gives an invalid parameter set; update refused\n";
       // Ladruno WP-282 (G22): the parser's K0nc hint, when the K0nc shear limit is the cause.
-      if (params_.calib_flags & HSParams::CALIB_K0_AT_LIMIT) reportK0ncAtLimit(params_);
+      if (!srf && (params_.calib_flags & HSParams::CALIB_K0_AT_LIMIT)) reportK0ncAtLimit(params_);
       params_ = saved;
-      return -1;
+      return this->refuseUpdate(parameterID);
     }
     // Ladruno WP-282 (G22): report the guards the parser reports for this set (cap
     // calibration, inert small-strain overlay), once per tag and verdict: a mesh-wide update
@@ -1606,7 +1778,7 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
     // last one reported prints. A verdict that clears to 0 is stored silently. Main thread
     // only; WP-258 rule (lock, generation bump).
     const int tag = this->getTag();
-    const int verdict = paramGuardVerdict(params_);
+    const int verdict = srf ? inertSmallStrainBit(params_) : paramGuardVerdict(params_);
     bool report = false;
     {
       std::lock_guard<std::mutex> lock(ladrunoHSTagMutex());
@@ -1623,11 +1795,24 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
   };
   // Ladruno WP-282 (G19): a non-finite value is refused for every double-valued id (all but 1,
   // which updateMaterialStage passes as an int). finalize()'s range tests are false for NaN, so
-  // before, a NaN E50 / m / ... reached the kernel. Finite input: unchanged.
+  // before, a NaN E50 / m / ... reached the kernel. Finite input: unchanged. (G06: and Msf, 30.)
   if (parameterID >= 2 && parameterID <= PID_LAST && !std::isfinite(info.theDouble)) {
     opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): " << runtimeParamName(parameterID)
            << " wants a finite value, got " << info.theDouble << "; refused, unchanged (WP-282)\n";
-    return -1;
+    return this->refuseUpdate(parameterID);
+  }
+  // Ladruno WP-282 G06: the strength-reduction freeze, default-deny over this material's ids
+  // (srfRule): the strengths are reduced only through Msf, Eoed and K0nc only calibrate the
+  // frozen cap. An unknown id is not this material's and falls through to `default`.
+  if (srf_state_ != 0 && parameterID >= 1 && parameterID <= PID_LAST) {
+    const SrfRule rule = srfRule(parameterID);
+    if (rule != SRF_ALLOW) {
+      opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): " << runtimeParamName(parameterID)
+             << (rule == SRF_REFUSE_STRENGTH ? " is reduced through Msf during strength reduction"
+                                             : " is frozen during strength reduction")
+             << " (WP-282 G06); update refused\n";
+      return this->refuseUpdate(parameterID);
+    }
   }
   switch (parameterID) {
     case 1:
@@ -1646,7 +1831,7 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
         if (parameterID == 1) opserr << info.theInt;
         else                  opserr << info.theDouble;
         opserr << "; refused, the stage is unchanged (WP-282)\n";
-        return -1;
+        return this->refuseUpdate(parameterID);
       }
       int newStage = (parameterID == 1) ? info.theInt : static_cast<int>(info.theDouble);
       // Ladruno WP-282 (G19): the stage rule. The tag's stage is the registry entry, read here
@@ -1675,7 +1860,7 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
                << " 0 -> 1 would re-initialise p_p, gamma_p and the small-strain history from the"
                << " current stress. Use another tag for a new elastic phase; resetSmallStrain resets"
                << " the HSsmall history (WP-282 G19)\n";
-        return -1;
+        return this->refuseUpdate(parameterID);
       }
       {
         std::lock_guard<std::mutex> lock(ladrunoHSTagMutex());
@@ -1703,7 +1888,7 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
       if (!(info.theDouble >= 1.0)) {
         opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): OCR wants OCR >= 1.0, got "
                << info.theDouble << "; refused, OCR stays " << params_.OCR << " (WP-282)\n";
-        return -1;
+        return this->refuseUpdate(parameterID);
       }
       params_.OCR = info.theDouble;
       return 0;
@@ -1711,7 +1896,7 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
       if (!(info.theDouble >= 0.0)) {
         opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): pop wants pop >= 0.0, got "
                << info.theDouble << "; refused, pop stays " << params_.pop << " (WP-282)\n";
-        return -1;
+        return this->refuseUpdate(parameterID);
       }
       params_.pop = info.theDouble;
       return 0;
@@ -1719,7 +1904,7 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
       if (!(info.theDouble >= 0.0)) {
         opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): rho wants rho >= 0, got "
                << info.theDouble << "; refused, rho stays " << rho_ << " (WP-282)\n";
-        return -1;
+        return this->refuseUpdate(parameterID);
       }
       rho_ = info.theDouble;
       return 0;
@@ -1736,7 +1921,7 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
                << "): cornerSens / exactTangent wants 1 (dual) or 0 (fd), got " << v
                << "; refused, -cornerSens stays "
                << (params_.corner_sens == CORNER_SENS_DUAL ? "dual" : "fd") << " (WP-274)\n";
-        return -1;
+        return this->refuseUpdate(parameterID);
       }
       params_.corner_sens = (v == 1.0) ? CORNER_SENS_DUAL : CORNER_SENS_FD;
       return 0;
@@ -1754,8 +1939,10 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
     case PID_K0NC:
       // K0nc <= 0 re-runs Jaky at the current phi (finalize); K0nc >= 1, or a K0nc path at the
       // shear limit with auto-calibrated cap, is refused and restored. Acts at once on the cap
-      // calibration and on the stage-0 Poisson ratio (integrate3D).
-      params_.K0nc = (info.theDouble > 0.0) ? info.theDouble : -1.0;
+      // calibration and on the stage-0 Poisson ratio (integrate3D). WP-282 G06: it sets the
+      // user's K0nc, so the choice holds for later updates: a value > 0 stays fixed when phi
+      // changes, <= 0 (auto) follows phi (recalibrateCapAndFinalize resets K0nc to it).
+      params_.user_K0nc = (info.theDouble > 0.0) ? info.theDouble : -1.0;
       return recalibrateCapAndFinalize();
     case PID_SIGMAT:
       // sigma_t enters only p_cut in the return map: no finalize needed. Lowering it at a
@@ -1763,7 +1950,7 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
       if (!(info.theDouble >= 0.0)) {
         opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): sigmat wants sigma_t >= 0, got "
                << info.theDouble << "; refused, sigma_t stays " << params_.sigma_t << " (WP-282)\n";
-        return -1;
+        return this->refuseUpdate(parameterID);
       }
       params_.sigma_t = info.theDouble;
       return 0;
@@ -1772,7 +1959,7 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
         opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): pMinRatio wants ratio > 0, got "
                << info.theDouble << "; refused, pMinRatio stays " << params_.p_min_ratio
                << " (WP-282)\n";
-        return -1;
+        return this->refuseUpdate(parameterID);
       }
       params_.p_min_ratio = info.theDouble;   // finalize rebuilds p_min
       return recalibrateCapAndFinalize();
@@ -1787,7 +1974,9 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
       opserr << "WARNING LadrunoHS (tag " << this->getTag()
              << "): resetSmallStrain wants 1 (reset now) or 0 (no-op), got " << info.theDouble
              << "; refused (WP-282)\n";
-      return -1;
+      return this->refuseUpdate(parameterID);
+    // Ladruno WP-282 G06: Msf (SRF, strengthReductionFactor), phi-c strength reduction.
+    case PID_MSF: return this->strengthReductionUpdate(info.theDouble);
     default: return -1;
   }
 }
@@ -1803,10 +1992,10 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
 int LadrunoHS::initialStressWrite(int parameterID, double value) {
   this->syncStageFromRegistry();   // a pending lazy flip first: stage_ must be current
   const char* tok = initialStressTokenName(parameterID);
-  auto refuse = [this, tok, value](const char* why) -> int {
+  auto refuse = [this, tok, value, parameterID](const char* why) -> int {
     opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): " << tok << " " << value << ": "
            << why << "; refused, the stress is unchanged (WP-282)\n";
-    return -1;
+    return this->refuseUpdate(parameterID);   // Ladruno WP-282 G06: counted
   };
   if (condense_)
     return refuse("initial-stress writes need ThreeDimensional, PlaneStrain or AxiSymmetric");
@@ -1881,7 +2070,14 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
   s << "  E50_ref=" << params_.E50_ref << " Eoed_ref=" << params_.Eoed_ref
     << " Eur_ref=" << params_.Eur_ref << " m=" << params_.m << endln;
   s << "  c=" << params_.c << " phi=" << params_.phi_deg << " psi=" << params_.psi_deg
-    << " Rf=" << params_.Rf << " K0nc=" << params_.K0nc << endln;
+    << " Rf=" << params_.Rf << " K0nc=" << params_.K0nc
+    << (params_.user_K0nc > 0.0 ? " (user)" : " (auto)") << endln;   // Ladruno WP-282 G06
+  if (srf_state_ == 1)   // Ladruno WP-282 G06
+    s << "  strength reduction: Msf=" << srf_factor_ << " (refs phi=" << srf_phi_ref_
+      << " c=" << srf_c_ref_ << " psi=" << srf_psi_ref_ << " sigma_t=" << srf_sigt_ref_
+      << "; cap and K0nc frozen)" << endln;
+  else if (srf_state_ == -1)
+    s << "  strength reduction: restored from a database mid-reduction (Msf refused)" << endln;
   // Ladruno WP-282 (G19): the other runtime-settable values, so an update shows in printModel
   s << "  nu_ur=" << params_.nu_ur << " p_ref=" << params_.p_ref << " sigma_t=" << params_.sigma_t
     << " pMinRatio=" << params_.p_min_ratio << " stage=" << stage_ << endln;
@@ -1940,6 +2136,17 @@ Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
     return new MaterialResponse(this, 12, Vector(2));
   if (std::strcmp(a, "tangentMode") == 0)   // Ladruno WP-274: 1 = -cornerSens dual
     return new MaterialResponse(this, 13, Vector(1));
+  // Ladruno WP-282 G06 (response 14 is PR #1233's implexError):
+  //   K0nc               the resolved K0nc (the cap calibration's and the stage-0 Poisson ratio's);
+  //   updateRefusals     [count, last refused setParameter id] of this point's refused updates;
+  //   strengthReduction  [state (0 off, 1 Msf active, -1 restored mid-reduction), F (1 unless
+  //                      active), phi, c, psi, sigma_t, K0nc]; alias srf.
+  if (std::strcmp(a, "K0nc") == 0)
+    return new MaterialResponse(this, 15, Vector(1));
+  if (std::strcmp(a, "updateRefusals") == 0)
+    return new MaterialResponse(this, 16, Vector(2));
+  if (std::strcmp(a, "strengthReduction") == 0 || std::strcmp(a, "srf") == 0)
+    return new MaterialResponse(this, 17, Vector(7));
 
   return NDMaterial::setResponse(argv, argc, s);
 }
@@ -2066,6 +2273,27 @@ int LadrunoHS::getResponse(int responseID, Information& matInfo) {
     case 13:   // Ladruno WP-274
       if (matInfo.theVector)
         (*(matInfo.theVector))(0) = (params_.corner_sens == CORNER_SENS_DUAL) ? 1.0 : 0.0;
+      return 0;
+    case 15:   // Ladruno WP-282 G06
+      if (matInfo.theVector) (*(matInfo.theVector))(0) = params_.K0nc;
+      return 0;
+    case 16:   // Ladruno WP-282 G06
+      if (matInfo.theVector) {
+        (*(matInfo.theVector))(0) = static_cast<double>(nUpdateRefusals_);
+        (*(matInfo.theVector))(1) = static_cast<double>(lastRefusedParam_);
+      }
+      return 0;
+    case 17:   // Ladruno WP-282 G06
+      if (matInfo.theVector) {
+        Vector& v = *(matInfo.theVector);
+        v(0) = static_cast<double>(srf_state_);
+        v(1) = (srf_state_ == 1) ? srf_factor_ : 1.0;
+        v(2) = params_.phi_deg;
+        v(3) = params_.c;
+        v(4) = params_.psi_deg;
+        v(5) = params_.sigma_t;
+        v(6) = params_.K0nc;
+      }
       return 0;
     default:
       return -1;

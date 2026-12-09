@@ -50,6 +50,11 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       a re-initialising `revertToStart`), and make a same-stage call a no-op that writes no
       tag-wide state (WP-282 G19, `LadrunoHS`). Quirks: "`updateMaterialStage 0` after stage-1
       steps silently wipes the hardening at the next stage 1".
+- [ ] A runtime update that re-runs a calibration must re-resolve every AUTO input from the
+      user's value: keep the user's value next to the resolved one (`user_alpha_cap`,
+      `user_K0nc`), or a value resolved at parse stays frozen and the update calibrates against
+      it (WP-282 G06, `LadrunoHS` K0nc). Quirks: "A runtime `phi` update on LadrunoHS
+      recalibrated the cap with the K0nc of the first finalize".
 - [ ] A runtime parameter name must not CONTAIN "material" or "damp": vanilla quad / stdBrick
       send such a name to the Gauss-point selector (strstr), so aimed at the element it reaches no
       material (WP-282 G19). Quirks: "is claimed by nobody on a vanilla quad or stdBrick".

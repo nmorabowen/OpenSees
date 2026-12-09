@@ -131,6 +131,9 @@ struct HSParams {
   double p_ref    = 100.0;
   double Rf       = 0.90;
   double K0nc     = -1.0;     // <= 0 -> auto Jaky (1 - sin(phi))
+  // Ladruno WP-282 G06: the user's -K0nc (> 0), or <= 0 = auto Jaky that follows phi; read only
+  // by the material's update path (it resets K0nc to this before finalize), never by finalize().
+  double user_K0nc = -1.0;
   double sigma_t  = 0.0;
   double OCR      = 1.0;
   double pop      = 0.0;
@@ -155,6 +158,9 @@ struct HSParams {
   // Dual<6> pass on the converged residual (implicit-function theorem, exact). Only the
   // tangent changes; the stress path is the same either way.
   int    corner_sens  = 0;
+  // WP-282 G06: strength-reduction mode only. A zero strain increment still returns a committed
+  // stress that violates the (reduced) surfaces. false = the shipped nil-step shortcut.
+  bool   zero_step_return = false;
 
   // Cap parameters (<= 0 -> closed-form auto-calibration from Eoed_ref & K0nc):
   double alpha_cap      = -1.0;
@@ -2275,7 +2281,11 @@ inline ActiveRegime return_map_3d_comp(
   double f_cap_tr = (q_tr * q_tr) / (p.alpha_cap * p.alpha_cap)
                   + p_hat_tr * p_hat_tr - pp_hat_n * pp_hat_n;
 
-  if (!solved && (norm_deps_sq <= 1.0e-30 ||
+  // Nil-step shortcut: a zero strain increment returns the committed stress as elastic, whatever
+  // the trial yield functions say (the tension cutoff above runs first). WP-282 G06: off in the
+  // strength-reduction mode (p.zero_step_return), where a committed stress that the reduced
+  // strength made inadmissible must be returned at the next step, also at deps = 0.
+  if (!solved && ((norm_deps_sq <= 1.0e-30 && !p.zero_step_return) ||
       (f_shear_tr <= 1.0e-12 && f_fail_tr <= 1.0e-12 && f_cap_tr <= 1.0e-10))) {
     for (int i = 0; i < 6; ++i) {
       st_new.sig[i] = sig_tr[i];

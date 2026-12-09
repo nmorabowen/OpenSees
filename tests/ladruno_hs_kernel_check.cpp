@@ -169,6 +169,67 @@ static int check_g03_initialize_with_history() {
   }
   return 0;
 }
+
+// WP-282 (G06): HSParams::zero_step_return, the strength-reduction mode's zero-step return. Built
+// only against the current header (the pre-WP-268 one has no such field) and printing only to
+// stderr, like the G03 block above.
+//   * the Msf update of the material (tan(phi) and c divided by F = 1.5, psi = min(psi, phi), the
+//     cap alpha / beta and K0nc kept because they are > 0) applied to a state that is admissible
+//     at phi 35 and outside the reduced surfaces (OCR 2, so the cap is not active);
+//   * flag off (the shipped default): a zero strain increment is the nil-step shortcut, ELASTIC
+//     and the stress bit for bit; else exit 22;
+//   * flag on: a non-elastic regime, Theta q - M_c (p + a) <= 1e-9 (p + a) and a finite C_alg;
+//     else exit 23;
+//   * ZEROSTEP <regime> <sig 6> <gamma_p> <p_p> (stderr): compared with the oracle's
+//     return_map_3d on the same inputs by test_ladruno_hs_kernel_cpp.py (rel 1e-12). The inputs
+//     are mirrored there as _G06_ZEROSTEP: keep the two in step.
+static int check_g06_zero_step() {
+  HSParams p;
+  p.E50_ref = 35000.0; p.Eoed_ref = 35000.0; p.Eur_ref = 105000.0; p.m = 0.5;
+  p.c = 5.0; p.phi_deg = 35.0; p.psi_deg = 5.0;
+  if (!p.finalize()) return 22;
+  const double sig[6] = {180.0, 80.0, 100.0, 40.0, 0.0, 0.0};
+  HSState st;
+  initialize_state_from_stress(p, sig, st, 2.0);
+  const double F = 1.5;
+  HSParams pr = p;
+  pr.phi_deg = std::atan(std::tan(p.phi_deg * (kPi / 180.0)) / F) * (180.0 / kPi);
+  pr.c       = p.c / F;
+  pr.psi_deg = std::min(p.psi_deg, pr.phi_deg);
+  if (!pr.finalize()) return 22;
+  if (pr.alpha_cap != p.alpha_cap || pr.beta_cap != p.beta_cap || pr.K0nc != p.K0nc) {
+    std::fprintf(stderr, "FAIL [g06 frozen cap]: finalize moved alpha, beta or K0nc\n");
+    return 22;
+  }
+
+  HSState out;
+  double C[6][6];
+  ActiveRegime reg = return_map_3d_comp(pr, st, st.eps, out, C);
+  if (reg != REGIME_ELASTIC || std::memcmp(out.sig, st.sig, sizeof(st.sig)) != 0) {
+    std::fprintf(stderr, "FAIL [g06 nil step]: flag off gave regime %d or moved the stress\n",
+                 static_cast<int>(reg));
+    return 22;
+  }
+
+  pr.zero_step_return = true;
+  reg = return_map_3d_comp(pr, st, st.eps, out, C);
+  double pm = 0.0, q = 0.0, x = 1.0, Th = 1.0, dq[6], dTh[6];
+  invariants_and_lode_grad(pr, out.sig, pm, q, x, Th, dq, dTh);
+  const double p_hat = pm + pr.a_apex;
+  const double f_fail = Th * q - pr.M_c * p_hat;
+  bool finite = true;
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) finite = finite && std::isfinite(C[i][j]);
+  if (reg == REGIME_ELASTIC || reg == REGIME_REFUSED || !(f_fail <= 1.0e-9 * p_hat) || !finite) {
+    std::fprintf(stderr, "FAIL [g06 zero-step return]: regime %d f_fail %.6e p_hat %.6e finite %d\n",
+                 static_cast<int>(reg), f_fail, p_hat, static_cast<int>(finite));
+    return 23;
+  }
+  std::cerr << std::setprecision(17) << "ZEROSTEP " << static_cast<int>(reg);
+  for (int i = 0; i < 6; ++i) std::cerr << " " << out.sig[i];
+  std::cerr << " " << out.gamma_p << " " << out.p_p << "\n";
+  return 0;
+}
 #endif
 
 int main() {
@@ -446,6 +507,8 @@ int main() {
   {
     const int rc_g03 = check_g03_initialize_with_history();   // WP-282 (G03), stderr only
     if (rc_g03 != 0) return rc_g03;
+    const int rc_g06 = check_g06_zero_step();                 // WP-282 (G06), stderr only
+    if (rc_g06 != 0) return rc_g06;
   }
 #endif
   std::cout << "LADRUNO_HS_KERNEL_OK\n";
