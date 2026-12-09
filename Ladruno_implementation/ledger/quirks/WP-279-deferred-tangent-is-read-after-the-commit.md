@@ -43,15 +43,16 @@ status: "open"
   path they read 0 until a tangent read computes it (slot 16 = 1 means a dual is owed). The
   census response is not a reader. A script that reads the stats first and then predicts which
   tangent comes back holds only where the last update ran eagerly, i.e. under full Newton with
-  the default (adaptive) strategy: `tests/test_ladruno_sanisand_dual_tangent.py` (the cap check
-  and the plane-strain loop) and `tests/test_wp274_runtime_tangent_switch.py` (the saved-state
-  check) rely on that, and say so. Read the `tangent` or `dualTangent` response first to force it.
+  the adaptive strategy, which is not the default since WP-280 (lazy). Read the `tangent` or
+  `dualTangent` response first to force it: `tests/test_ladruno_sanisand_dual_tangent.py` (the
+  cap check and the plane-strain loop) and `tests/test_wp274_runtime_tangent_switch.py` (the
+  saved-state check) relied on adaptive until WP-280 and now read `dualTangent` first.
 - **The response grew from 11 to 18 slots** (slots appended, none moved), and so did the MPM
   `particleResponse dualTangentStats` stride (one 18-slot block per particle). An external script
   that slices by 11 must change.
 - **The strategy is not on the wire** (`sendSelf` carries the mode and the armed flag, not
   `dualTangentStrategy`): an OpenSeesMP copy or a restored point takes the construction default,
-  `LADRUNO_SANISAND_DUAL_STRATEGY` or adaptive. This moves cost only, never values.
+  `LADRUNO_SANISAND_DUAL_STRATEGY` or lazy (adaptive before WP-280). This moves cost only, never values.
 - **Gate:** `tests/test_wp279_sanisand_lazy_dual_cpp.py` (mutants
   `record_dropped_at_commit`, `record_dropped_at_revert`, `inputs_read_at_the_read`,
   `cppm_inputs_read_at_the_read`, `replay_writes_state`), and the bit-identity legs of

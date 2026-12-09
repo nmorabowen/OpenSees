@@ -93,6 +93,10 @@ MUTANTS = {
     "no_carry_at_commit": ("mat", [
         ("    if (mLadrunoDualReadThisStep)\n        mLadrunoDualReadSinceUpdate = true;\n", "")],
         ["a read before the commit makes the update after it eager (the carry)"]),
+    # WP-280: the construction default slides back to adaptive
+    "default_not_lazy": ("mat", [
+        ("    if (s == 0)\n        return 2;", "    if (s == 0)\n        return 0;")],
+        ["lazy is the default (WP-280)"]),
     # the 3D wrapper's getTangent bypasses the gate
     "getTangent_without_the_gate": ("w3d", [
         ("\tif (mLadrunoDualTangent != 0)                             // Ladruno WP-279: compute an owed dual tangent\n"
@@ -166,6 +170,12 @@ def _link(build, replace=None):
     objs = dict(build.objs)
     objs.update(replace or {})
     return list(objs.values()) + ([build.omp] if build.omp else [])
+
+
+@pytest.fixture(autouse=True)
+def _no_strategy_override(monkeypatch):
+    # WP-280: the check pins the construction default; an inherited override would move it
+    monkeypatch.delenv("LADRUNO_SANISAND_DUAL_STRATEGY", raising=False)
 
 
 @pytest.fixture
