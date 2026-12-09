@@ -34,5 +34,5 @@ files above (5b562c4bc) are kept as history; the ones below are the evidence for
   race_stress_b222715ef.{json,log}                               wp259_race_stress.py --repeats 10 --threads 8 -> 0 mismatches
   regress_b222715ef.log                                          the regression list above -> 123 passed, 1 xfailed
   test_wp260c2_b222715ef.log                                     pytest tests/test_wp260c2_lazy_tangent.py -> 47 passed
-mutant_stale_tangent_run.log is not re-run: the lazy-tangent code (integrate's  /  lines, getTangent,
+mutant_stale_tangent_run.log is not re-run: the lazy-tangent code (integrate's lazy / tanValid lines, getTangent,
 the kernel) is unchanged since the mutated build; the kernel blob is b7205fd0 in both.
