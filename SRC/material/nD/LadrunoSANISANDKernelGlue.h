@@ -56,6 +56,7 @@
 #include <Vector.h>
 #include <Matrix.h>
 #include <OPS_Globals.h>
+#include <LadrunoThreads.h>   // Ladruno WP-260f: LadrunoOutputGuard
 #include <atomic>
 #include <limits>
 #include <LadrunoSANISANDKernel.h>
@@ -87,6 +88,22 @@ struct Glue {
         static_cast<H *>(s)->ladrunoTraceSubstep(T, dT, err, code, atMin);
     }
 
+    // Ladruno WP-260f: an EXACT claim on a 10-line budget (the WP-259 pattern):
+    // returns the slot k in [0, 10) this event may print in, or -1 when the
+    // budget is spent. Serially it is the old check-then-increment sequence;
+    // under the threaded element loops (this kernel runs inside setTrialStrain on
+    // a worker) exactly 10 events print and none overshoots. The print itself
+    // takes LadrunoOutputGuard (opserr is one shared stream, Element.h item 4).
+    static int claimWarnSlot(std::atomic<int> &budget)
+    {
+        int k = budget.load(std::memory_order_relaxed);
+        do {
+            if (k >= 10)
+                return -1;
+        } while (!budget.compare_exchange_weak(k, k + 1, std::memory_order_relaxed));
+        return k;
+    }
+
     // ManzariDafalias::ModifiedEuler's two warnings, same text, same
     // PROCESS-WIDE budget of 10 (a separate counter from vanilla's, which no
     // longer runs on this path: a process running both vanilla ManzariDafalias
@@ -95,14 +112,16 @@ struct Glue {
     {
         H &h = *static_cast<H *>(s);
         static std::atomic<int> ladrunoClampWarnCount(0);
-        if (ladrunoClampWarnCount.load() < 10) {
+        const int slot = claimWarnSlot(ladrunoClampWarnCount);   // Ladruno WP-260f
+        if (slot >= 0) {
+            LadrunoOutputGuard ladrunoOut;                       // Ladruno WP-260f
             opserr << "WARNING ManzariDafalias::ModifiedEuler() - material tag "
                    << h.getTag() << ": mean stress p = " << p
                    << " is below the floor m_Pmin + m_Presidual = " << h.m_Pmin + h.m_Presidual
                    << "; CLAMPING the stress to p = " << h.m_Pmin
                    << " (deviator preserved). The result at this integration point is set "
                    << "by the clamp, not by the model." << endln;
-            if (ladrunoClampWarnCount.fetch_add(1) + 1 == 10)
+            if (slot + 1 == 10)                                  // Ladruno WP-260f
                 opserr << "WARNING ManzariDafalias: further ModifiedEuler() low-p clamp "
                        << "warnings suppressed (budget 10 per process)." << endln;
         }
@@ -112,7 +131,9 @@ struct Glue {
     {
         H &h = *static_cast<H *>(s);
         static std::atomic<int> ladrunoSubstepCapWarnCount(0);
-        if (ladrunoSubstepCapWarnCount.load() < 10) {
+        const int slot = claimWarnSlot(ladrunoSubstepCapWarnCount);   // Ladruno WP-260f
+        if (slot >= 0) {
+            LadrunoOutputGuard ladrunoOut;                            // Ladruno WP-260f
             opserr << "WARNING ManzariDafalias::ModifiedEuler() - material tag "
                    << h.getTag() << ": substep cap " << h.mMaxSubstepsInME
                    << " reached at T = " << T << ", dT = " << dT
@@ -134,7 +155,7 @@ struct Glue {
                    << " COMMIT time no element acts on it at all --"
                    << " Domain::commit() drops the return."
                    << endln;
-            if (ladrunoSubstepCapWarnCount.fetch_add(1) + 1 == 10)
+            if (slot + 1 == 10)                                       // Ladruno WP-260f
                 opserr << "WARNING ManzariDafalias: further ModifiedEuler() substep-cap"
                        << " warnings suppressed (budget 10 per process)." << endln;
         }

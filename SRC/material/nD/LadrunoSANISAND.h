@@ -429,6 +429,16 @@ class LadrunoSANISAND : public ManzariDafalias
     // (a diagnostic; the ASDConcrete WP-192 precedent). Nothing that feeds the
     // answer reads the ledger. 258_thread_safe_soil_materials.md section 2.2.
     virtual bool ladrunoThreadSafeUpdate(void) const;   // Ladruno WP-107
+    // Ladruno WP-260f: the form answer (getStress / getTangent /
+    // getInitialTangent / commitState / revertToLastCommit), spelled here rather
+    // than inherited from ManzariDafalias::ladrunoThreadSafeForm() so that a
+    // change to the vanilla base's answer cannot widen or narrow this class's
+    // silently. Same schemes as the update answer: the getters return
+    // per-instance state (mCep, mCep_Consistent, the wrappers' thread_local
+    // buffers), and commitState's ledger is per-thread since WP-258. The SAS-ME
+    // path (129) was re-audited for WP-260f: no mutable static, every print under
+    // LadrunoOutputGuard (260f_ladruno_element_threading.md section 3).
+    virtual bool ladrunoThreadSafeForm(void) const;     // Ladruno WP-260f
 
     // Ladruno WP-127 (TIMs F21): load a state into THIS instance and apply one
     // strain increment through the ordinary setTrialStrain path (so the
