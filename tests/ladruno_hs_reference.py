@@ -150,6 +150,10 @@ class HSParams:
             raise ValueError("Poisson ratio nu_ur must be in (-1, 0.495).")
         if not (0.0 < self.Rf < 1.0):
             raise ValueError("Failure ratio Rf must be in (0, 1).")
+        # WP-282 (G22), mirror of HSParams::finalize: c < 0 puts the apex on the compressive
+        # side; `not (c >= 0)` refuses NaN too.
+        if not (self.c >= 0.0):
+            raise ValueError("Cohesion c must be >= 0.")
 
         self.phi = math.radians(self.phi_deg)
         self.psi = math.radians(self.psi_deg)

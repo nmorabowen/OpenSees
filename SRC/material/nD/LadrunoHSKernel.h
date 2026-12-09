@@ -229,6 +229,9 @@ struct HSParams {
     if (psi_deg < 0.0 || psi_deg > phi_deg + 1.0e-12) return false;
     if (nu_ur <= -0.99 || nu_ur >= 0.499) return false;
     if (p_ref <= 0.0 || Rf <= 0.0 || Rf >= 1.0) return false;
+    // Ladruno WP-282 (G22): c < 0 puts the apex a = c cot(phi) on the compressive side; PLAXIS
+    // asks c >= 0. Written !(c >= 0) so NaN is refused too.
+    if (!(c >= 0.0)) return false;
     if (use_small_strain && (G0_ref <= 0.0 || gamma_07 <= 0.0)) return false;
 
     phi     = phi_deg * (kPi / 180.0);

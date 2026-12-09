@@ -87,6 +87,21 @@ int main() {
     p.K0nc       = 0.38;
     p.lode_shape = lode;
     if (!p.finalize()) return 1;
+#ifndef LADRUNO_HS_CHECK_PRE_WP268_KERNEL
+    {
+      // WP-282 (G22): finalize refuses c < 0 (the apex a = c cot(phi) would sit on the
+      // compressive side). Exit code 20 (G22's slot of the WP-282 allocation). Prints nothing
+      // to stdout. Not built when the WP-268 bit-identity lane (test_ladruno_hs_dual_cpp.py)
+      // compiles this harness against the pre-WP-268 header, which accepts c < 0: that lane
+      // compares the double path's stdout of the old and new builds and needs both to exit 0.
+      HSParams pn = p;
+      pn.c = -1.0;
+      if (pn.finalize()) {
+        std::fprintf(stderr, "FAIL [%s]: finalize accepted c = -1\n", lode == LODE_MC ? "mc" : "mn");
+        return 20;
+      }
+    }
+#endif
 
     HSState st_ocr, st_fail, st_iso, st_k0, st_fail_cap;
     const double sig_ocr[6]  = {150.0, 95.0, 65.0, 12.0, -8.0, 5.0};

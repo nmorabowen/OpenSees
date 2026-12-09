@@ -23,11 +23,17 @@ status: "open"
   11 bulkModulus, 12 frictionAngle, 13 cohesion) and the wrapper passes them to the wrapped material's
   `updateParameter` unchanged. Those ids are the UW soil materials' (PIMY / PDMY family). For
   LadrunoHS they mean 10 OCR, 11 pop, 12 rho, 13 stage, so `parameter ... cohesion <wrapperTag>` sets the
-  HS stage to `int(value)`, and `shearModulus 50000 <wrapperTag>` sets OCR = 50000, silently. Once G22
-  (WP-282) refuses bad stages, `cohesion` is refused for any value other than 0 / 1 and only 0 or 1 still
-  flips the stage; ids 10/11/12 still store silently as long as G22's bounds pass. Address the wrapped
-  material by ITS tag (`cohesion <hsTag>` reaches HS id 5, `c`), never the wrapper's, for anything but
-  `updateMaterialStage`.
+  HS stage (before G22 to `int(value)`, for any value), and `shearModulus 50000 <wrapperTag>` sets OCR = 50000, silently. Address
+  the wrapped material by ITS tag (`cohesion <hsTag>` reaches HS id 5, `c`), never the wrapper's, for
+  anything but `updateMaterialStage`.
+- **Since G22 (WP-282, measured on a stdBrick with HS tag 2 inside wrapper 1):** `cohesion <wrapperTag>`
+  with any value other than 0 / 1 is refused by HS's stage check ("stage wants 0 (elastic) or 1
+  (plastic)", once per Gauss point; the `parameter` route does not raise) and the stage is unchanged;
+  0 or 1 still flips it (1.0 flipped and initialised p_p). `updateMaterialStage -material <wrapperTag>
+  -stage 2` raises. `shearModulus` / `bulkModulus` / `frictionAngle <wrapperTag>` reach HS ids 10/11/12,
+  which now refuse OCR < 1, pop < 0 and rho < 0 ("OCR wants OCR >= 1", "pop wants pop >= 0", "rho wants
+  rho >= 0"), but any value inside those bounds is still stored silently: `shearModulus 50000
+  <wrapperTag>` still sets OCR = 50000.
 - **Still open -- `getCopy` drops the strain offset:** it builds a new wrapper from the wrapped
   material's copy, with `mEpsilon_o` and `mStrain` zeroed. A copy taken after `InitialStateAnalysis off`
   (an element built later from the prototype, a `getCopy`-based clone) restarts from the material's

@@ -77,6 +77,8 @@ std::unordered_map<int, int>& ladrunoHSTagRefCountMap() {
 }
 
 // Ladruno WP-258: generation of the tag registry. Every writer of the two maps
+// (and of the WP-282 guard map below, whose writes change no stage, so a bump
+// from it only costs each instance one locked no-op sync)
 // bumps it while holding ladrunoHSTagMutex(); syncStageFromRegistry() skips the
 // lock when nothing was written since this instance's last sync. Invariant: if
 // the generation is unchanged since an instance synced, its stage_ already
@@ -88,6 +90,67 @@ std::unordered_map<int, int>& ladrunoHSTagRefCountMap() {
 std::atomic<unsigned long long>& ladrunoHSTagGen() {
   static std::atomic<unsigned long long> s_gen(1);
   return s_gen;
+}
+
+// Ladruno WP-282 (G22): the parameter-guard verdict (paramGuardVerdict) last reported per
+// material tag. Diagnostic, not material state (never serialized): it only stops a runtime
+// update from printing the same warning at every Gauss point of the tag. Written only on the
+// main thread (parser, updateParameter, destructor, recvSelf) under ladrunoHSTagMutex with a
+// generation bump (WP-258 rule), erased with the stage map when the tag's last instance goes,
+// and never read on a worker thread (syncStageFromRegistry reads only the stage map).
+std::unordered_map<int, int>& ladrunoHSTagGuardMap() {
+  // ladruno-lint: thread-ok immortal registry object, written only on the main thread under ladrunoHSTagMutex; never read on a worker thread
+  static auto* s_guard = new std::unordered_map<int, int>();
+  return *s_guard;
+}
+
+// Ladruno WP-282 (G22): verdict bit for an inert HSsmall overlay. The CALIB bits of
+// HSParams::CalibFlag are 1/2/4/8, so 16 is free.
+constexpr int kGuardInertSmallStrain = 16;
+
+int inertSmallStrainBit(const HSParams& p) {
+  // The kernel's own gate (LadrunoHSKernel.h hssmall_predictor; applyStageTransition and
+  // evalSmallStrainModuli here): with G0ref <= Gurref the overlay is skipped and the material
+  // runs as plain HS. Warned, not refused: refusing it would change implexTangentIsSymmetric.
+  return (p.use_small_strain && p.G0_ref <= p.Gur_ref) ? kGuardInertSmallStrain : 0;
+}
+
+// The guards a runtime update reports. The calib bits count only when the closed-form cap
+// calibration ran: finalize sets CALIB_K0_AT_LIMIT before the user-cap branch, so a material
+// with -alphaCap/-betaCap can carry that bit although nothing was calibrated.
+int paramGuardVerdict(const HSParams& p) {
+  const bool autoCap = (p.user_alpha_cap <= 0.0 || p.user_beta_cap <= 0.0);
+  return (autoCap ? p.calib_flags : 0) | inertSmallStrainBit(p);
+}
+
+// Prints the guards named in `flags` (calib bits and/or kGuardInertSmallStrain). The calib
+// text is the parser's, verbatim; `when` goes after "(tag N)" and is "" from the parser, so
+// the parser's calib line is byte-identical to before.
+void reportParamGuards(int tag, const HSParams& p, int flags, const char* when) {
+  const int calib = flags & (HSParams::CALIB_ALPHA_CLAMPED | HSParams::CALIB_AV_FLOORED |
+                             HSParams::CALIB_AQ_FLOORED | HSParams::CALIB_K0_AT_LIMIT);
+  if (calib != 0) {
+    opserr << "WARNING LadrunoHS (tag " << tag << ")" << when << ": cap auto-calibration hit a guard"
+           << " (alpha = " << p.alpha_cap << ", beta = " << p.beta_cap << "):";
+    if (calib & HSParams::CALIB_ALPHA_CLAMPED) opserr << " alpha clipped to [0.2, 5];";
+    if (calib & HSParams::CALIB_AV_FLOORED)    opserr << " volumetric cap rate floored;";
+    if (calib & HSParams::CALIB_AQ_FLOORED)    opserr << " deviatoric cap rate floored;";
+    if (calib & HSParams::CALIB_K0_AT_LIMIT)   opserr << " K0nc at the shear limit;";
+    opserr << " the oedometer will NOT reproduce Eoedref / K0nc exactly."
+           << " Check Eoedref against E50ref/Eurref, or give -alphaCap/-betaCap.\n";
+  }
+  if (flags & kGuardInertSmallStrain) {
+    opserr << "WARNING LadrunoHS (tag " << tag << ")" << when << ": G0ref = " << p.G0_ref
+           << " <= Gurref = Eurref / (2 (1 + nu_ur)) = " << p.Gur_ref
+           << ": the small-strain overlay is inert and the material runs as plain HS (WP-282)\n";
+  }
+}
+
+// The hint the parser prints after a finalize failure caused by the K0nc shear limit; a
+// runtime update refused for the same reason prints it too (WP-282, G22).
+void reportK0ncAtLimit(const HSParams& p) {
+  opserr << "         K0nc = " << p.K0nc << " puts the K0nc path at the hyperbolic shear limit "
+         << "(Rf (1-K0nc) / (K0nc kf) >= 0.99): raise K0nc or give -alphaCap/-betaCap\n";
 }
 
 static void* parseLadrunoHSCommon(bool presetSmallStrain) {
@@ -123,6 +186,12 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   p.c        = core[4];
   p.phi_deg  = core[5];
   p.psi_deg  = core[6];
+  // Ladruno WP-282 (G22): finalize refuses c < 0 too; this names the parameter.
+  if (!(p.c >= 0.0)) {
+    opserr << "WARNING LadrunoHS (tag " << tag << "): c = " << p.c
+           << "; cohesion wants c >= 0 (WP-282)\n";
+    return nullptr;
+  }
 
   if (presetSmallStrain) {
     double ss[2];
@@ -283,6 +352,13 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -sig03 wants s11 s22 s33 (compressive > 0)\n";
         return nullptr;
       }
+      // Ladruno WP-282 (G22): the same sign rule as -sig0 (a tensile component was taken as
+      // given: -sig03 -50 100 100 started at sigma11 = +50).
+      if (!(s3[0] >= 0.0) || !(s3[1] >= 0.0) || !(s3[2] >= 0.0)) {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -sig03 " << s3[0] << " " << s3[1] << " "
+               << s3[2] << ": -sig03 wants compressive s11 s22 s33 >= 0 (WP-282)\n";
+        return nullptr;
+      }
       hasSig0 = true;
       sig0Comp[0] = s3[0];
       sig0Comp[1] = s3[1];
@@ -323,30 +399,31 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     }
   }
 
+  // Ladruno WP-282 (G22): the dilatancy cut-off (psi_m = 0 once e >= emax) must not act from
+  // the first step. emax <= 0 (no -emax) keeps the cut-off disabled.
+  if (p.emax > 0.0 && !(p.emax > p.e0)) {
+    opserr << "WARNING LadrunoHS (tag " << tag << "): -emax " << p.emax << " <= e0 " << p.e0
+           << " (e0 is 0.50 unless -e0 is given): the dilatancy cut-off would act from the first"
+           << " step; want emax > e0 (WP-282)\n";
+    return nullptr;
+  }
+
   if (!p.finalize()) {
     opserr << "WARNING LadrunoHS (tag " << tag
            << "): invalid material parameter combination (check E50ref, Eoedref, Eurref, m, phi, nu, Rf, G0ref, gamma07)\n";
-    if (p.calib_flags & HSParams::CALIB_K0_AT_LIMIT) {
-      opserr << "         K0nc = " << p.K0nc << " puts the K0nc path at the hyperbolic shear limit "
-             << "(Rf (1-K0nc) / (K0nc kf) >= 0.99): raise K0nc or give -alphaCap/-betaCap\n";
-    }
+    if (p.calib_flags & HSParams::CALIB_K0_AT_LIMIT) reportK0ncAtLimit(p);
     return nullptr;
   }
-  if (p.calib_flags != 0) {
-    opserr << "WARNING LadrunoHS (tag " << tag << "): cap auto-calibration hit a guard"
-           << " (alpha = " << p.alpha_cap << ", beta = " << p.beta_cap << "):";
-    if (p.calib_flags & HSParams::CALIB_ALPHA_CLAMPED) opserr << " alpha clipped to [0.2, 5];";
-    if (p.calib_flags & HSParams::CALIB_AV_FLOORED)    opserr << " volumetric cap rate floored;";
-    if (p.calib_flags & HSParams::CALIB_AQ_FLOORED)    opserr << " deviatoric cap rate floored;";
-    if (p.calib_flags & HSParams::CALIB_K0_AT_LIMIT)   opserr << " K0nc at the shear limit;";
-    opserr << " the oedometer will NOT reproduce Eoedref / K0nc exactly."
-           << " Check Eoedref against E50ref/Eurref, or give -alphaCap/-betaCap.\n";
-  }
+  // Ladruno WP-282 (G22): the parser prints the calib guard on calib_flags != 0, as before
+  // (byte-identical), plus the inert-overlay warning; the runtime path reports through the
+  // same function, de-duplicated per tag (paramGuardVerdict, ladrunoHSTagGuardMap).
+  reportParamGuards(tag, p, p.calib_flags | inertSmallStrainBit(p), "");
 
   {
     std::lock_guard<std::mutex> lock(ladrunoHSTagMutex());
     ladrunoHSTagGen().fetch_add(1, std::memory_order_release);   // Ladruno WP-258
     ladrunoHSTagStageMap()[tag] = stage;
+    ladrunoHSTagGuardMap()[tag] = paramGuardVerdict(p);          // Ladruno WP-282 (G22)
   }
   return new LadrunoHS(tag, p, rho, LadrunoHS::DIM_3D, stage, implex, hasSig0, sig0Comp);
 }
@@ -448,6 +525,7 @@ LadrunoHS::~LadrunoHS() {
       if (it->second <= 0) {
         refs.erase(it);
         ladrunoHSTagStageMap().erase(t);
+        ladrunoHSTagGuardMap().erase(t);   // Ladruno WP-282 (G22)
       }
     }
   }
@@ -1124,6 +1202,7 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
       if (it->second <= 0) {
         refs.erase(it);
         ladrunoHSTagStageMap().erase(oldTag);
+        ladrunoHSTagGuardMap().erase(oldTag);   // Ladruno WP-282 (G22)
       }
     }
     registered_in_tag_map_ = false;
@@ -1275,14 +1354,51 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
     if (!params_.finalize()) {
       opserr << "WARNING LadrunoHS (tag " << this->getTag()
              << "): updateParameter gives an invalid parameter set; update refused\n";
+      // Ladruno WP-282 (G22): the parser's K0nc hint, when the K0nc shear limit is the cause.
+      if (params_.calib_flags & HSParams::CALIB_K0_AT_LIMIT) reportK0ncAtLimit(params_);
       params_ = saved;
       return -1;
     }
+    // Ladruno WP-282 (G22): report the guards the parser reports for this set (cap
+    // calibration, inert small-strain overlay), once per tag and verdict: a mesh-wide update
+    // reaches every Gauss point of the tag, and only the first whose verdict differs from the
+    // last one reported prints. A verdict that clears to 0 is stored silently. Main thread
+    // only; WP-258 rule (lock, generation bump).
+    const int tag = this->getTag();
+    const int verdict = paramGuardVerdict(params_);
+    bool report = false;
+    {
+      std::lock_guard<std::mutex> lock(ladrunoHSTagMutex());
+      auto& guards = ladrunoHSTagGuardMap();
+      auto it = guards.find(tag);
+      if (it == guards.end() || it->second != verdict) {
+        ladrunoHSTagGen().fetch_add(1, std::memory_order_release);
+        guards[tag] = verdict;
+        report = (verdict != 0);
+      }
+    }
+    if (report) reportParamGuards(tag, params_, verdict, " after a runtime parameter update");
     return 0;
   };
   switch (parameterID) {
     case 1:
     case 13: {
+      // Ladruno WP-282 (G22): a stage is 0 (elastic) or 1 (plastic). Any other value
+      // (`updateMaterialStage -stage 2`, a PressureDependMultiYield habit; id 13 with 0.5) is
+      // refused BEFORE the tag registry is written: a stored 2 made every Gauss point of the
+      // tag elastoplastic without the 0 -> 1 initialisation, and 0.5 was truncated to 0. No
+      // syncStageFromRegistry on this path, so no pending transition is applied early. Id 1
+      // arrives as an int (updateMaterialStage), id 13 as a double, compared exactly.
+      const bool stageOk = (parameterID == 1) ? (info.theInt == 0 || info.theInt == 1)
+                                              : (info.theDouble == 0.0 || info.theDouble == 1.0);
+      if (!stageOk) {
+        opserr << "WARNING LadrunoHS (tag " << this->getTag()
+               << "): stage wants 0 (elastic) or 1 (plastic), got ";
+        if (parameterID == 1) opserr << info.theInt;
+        else                  opserr << info.theDouble;
+        opserr << "; refused, the stage is unchanged (WP-282)\n";
+        return -1;
+      }
       int newStage = (parameterID == 1) ? info.theInt : static_cast<int>(info.theDouble);
       {
         std::lock_guard<std::mutex> lock(ladrunoHSTagMutex());
@@ -1300,9 +1416,32 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
     case 7: params_.psi_deg  = info.theDouble; return recalibrateCapAndFinalize();
     case 8: params_.G0_ref   = info.theDouble; return recalibrateCapAndFinalize();
     case 9: params_.gamma_07 = info.theDouble; return recalibrateCapAndFinalize();
-    case 10: params_.OCR     = info.theDouble; return 0;
-    case 11: params_.pop     = info.theDouble; return 0;
-    case 12: rho_            = info.theDouble; return 0;
+    // Ladruno WP-282 (G22): the parser's bounds (-OCR, -pop, -rho). A value outside them is
+    // refused and the old value kept; written !(v >= bound) so NaN is refused too.
+    case 10:
+      if (!(info.theDouble >= 1.0)) {
+        opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): OCR wants OCR >= 1.0, got "
+               << info.theDouble << "; refused, OCR stays " << params_.OCR << " (WP-282)\n";
+        return -1;
+      }
+      params_.OCR = info.theDouble;
+      return 0;
+    case 11:
+      if (!(info.theDouble >= 0.0)) {
+        opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): pop wants pop >= 0.0, got "
+               << info.theDouble << "; refused, pop stays " << params_.pop << " (WP-282)\n";
+        return -1;
+      }
+      params_.pop = info.theDouble;
+      return 0;
+    case 12:
+      if (!(info.theDouble >= 0.0)) {
+        opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): rho wants rho >= 0, got "
+               << info.theDouble << "; refused, rho stays " << rho_ << " (WP-282)\n";
+        return -1;
+      }
+      rho_ = info.theDouble;
+      return 0;
     // Ladruno WP-274: -cornerSens at runtime. It changes the corner-regime
     // sensitivity matrix, i.e. the tangent only; the parser accepts it on every
     // configuration, so the one refusal is a value that is not exactly 0 or 1.

@@ -41,6 +41,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       apply the stage transition lazily at the top of `setTrialStrain`, and adopt the active
       stage in `getCopy()` without clobbering the map (WP-210 `LadrunoHS`). Quirks:
       "`updateMaterialStage` reaches one element; the static `mElastFlag` hides it".
+- [ ] `updateMaterialStage` forwards ANY integer (`-stage 2` is a PDMY habit): range-check the
+      stage id in `updateParameter` and refuse an undefined one BEFORE writing any tag-wide
+      state (WP-282 G22, `LadrunoHS`). Quirks: "`updateMaterialStage -stage 2` is accepted by any
+      material that does not range-check its stage id".
 
 - [ ] Vanilla materials that keep per-material data in static `...x[matN]` arrays (PDMY/PIMY
       family): a new field needs the constructor store, the `matCount%20` copy loop AND the
@@ -195,6 +199,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
 - [ ] Tune test paths against plastic response, not elastic estimates. Quirks:
       "must be tuned against PLASTIC response".
 - [ ] Break each new gate on purpose once. Quirks: "A test can be GREEN because of the very bug".
+- [ ] A check added to `tests/ladruno_hs_kernel_check.cpp` is also built against the pre-WP-268
+      header by the WP-268 bit-identity lane: put it inside `#ifndef
+      LADRUNO_HS_CHECK_PRE_WP268_KERNEL` and print only to stderr (WP-282). Quirks: "A new check
+      in `ladruno_hs_kernel_check.cpp` fails `test_double_path_bit_identical_to_pre_wp268`".
 - [ ] A tangent READ as "algorithmic" is not verified: compare it with a finite difference of the
       return map (the replay facility gives one at a real state). Quirks: "`TanType 2` tangent is
       MINUS the derivative of its own return map" (WP-130).
