@@ -144,6 +144,9 @@ class LadrunoHS : public NDMaterial {
   void resetSmallStrainHistory(void);  // WP-282 (G19): PLAXIS "Reset small strain", this point
   void initStartState(void);  // WP-282 (G02): the start state; revertToStart minus the ISA guard
   int  initialStressWrite(int parameterID, double value);  // WP-282 (G04): ids 15-22
+  // WP-282 review (finding 1): sigma_v for G03's K0nc-line construction: the axis of a K0y / K0z
+  // write, else -vertical, else -1 (none: the kernel takes sigma_1); a tensile value counts as 0.
+  double verticalStressOf(const double s[6]) const;
   int  refuseUpdate(int parameterID);  // WP-282 G06: count a refused update, return -1 (no print)
   int  strengthReductionUpdate(double F);  // WP-282 G06: id 30, `Msf`
   void copyStrengthReductionFrom(const LadrunoHS& o);  // WP-282 G06: getCopy / getCopy(type)
@@ -180,8 +183,8 @@ class LadrunoHS : public NDMaterial {
   double d22Slope_;           // sigma_33 condensation Newton slope (WP-268: pre-IMPL-EX-fix Dtan_[2][2])
   bool   refused_;            // WP-99 commit-refusal latch when setTrialStrain fails
   // WP-282 (G19): this instance committed a step at stage 1 since construction or the last
-  // re-initialising revertToStart (initStartState). Gates the stage 1 -> 0 refusal. Not on the
-  // wire: recvSelf sets it to (stage_ == 1).
+  // re-initialising revertToStart (initStartState). Gates the stage 1 -> 0 refusal. On the wire
+  // (slot 30 bit 4, review finding 2); a pre-WP-282 database restores it as (stage_ == 1).
   bool   stage1Committed_;
   // Ladruno WP-282 G06: phi-c strength reduction (runtime `Msf`, setParameter id 30). 0 = off,
   // 1 = active (srf_factor_ = the last accepted F), -1 = lost: restored from a database written

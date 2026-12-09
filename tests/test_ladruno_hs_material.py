@@ -1856,3 +1856,94 @@ def test_g03_ocr_path_survives_database_roundtrip(capfd):
                 assert abs(got[0] - flipped[0]) <= _G03_REL * flipped[0], (label, got, flipped)
                 assert abs(got[1] - flipped[1]) <= _G03_REL * flipped[1], (label, got, flipped)
             ops.wipe()
+
+
+# ==============================================================================
+# WP-282 review fixes (findings 2 and 3 of the PR #1237 review)
+# ==============================================================================
+def _g03_view_start(view: str, **kw):
+    """(p_p, gamma_p) of GP1 at the start in `view` ("3D" = the prescribed stdBrick, else one quad
+    on four fixed nodes with that plane type). Read in stage 0, for the reason given at case E of
+    test_g03_ocr_pop_initialisation_is_plaxis_and_route_independent."""
+    mat = _hostun_args(1, stage=0, **kw)
+    if view == "3D":
+        _build_prescribed_cube(mat)
+    else:
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        for n, (x, y) in ((1, (0.0, 0.0)), (2, (1.0, 0.0)), (3, (1.0, 1.0)), (4, (0.0, 1.0))):
+            ops.node(n, x, y)
+            ops.fix(n, 1, 1)
+        ops.nDMaterial(*mat)
+        ops.element("quad", 1, 1, 2, 3, 4, 1.0, view, 1)
+    return _g03_read()
+
+
+def test_g03_auto_iso_start_keeps_the_pre_wp282_arithmetic():
+    """WP-282 review (finding 3): the default `-ocrPath auto` at an isotropic -sig0/-sig03 START keeps
+    the pre-WP-282 arithmetic bit for bit, p_p = max(p_min, max(OCR p_eq, p_eq + POP)) and gamma_p at
+    the given stress (the memory-free primitive). G03 routed it through radial, p_p = max(OCR,
+    1 + POP/sigma_1) p_eq, which is the same number only in exact arithmetic and only for an
+    isotropic stress: with POP > 0 it moved by 1 ulp in about a third of the inputs (-sig0 73.1
+    -pop 50: 123.09999999999998, was 123.1), by 15 % in the condensed PlaneStress view, whose start
+    stress is (s, s, 0) (-sig0 73.1 -pop 50: 85.68, was 100.88), and below p_min it took the K0nc
+    line (-sig0 0 -pop 50: 28.49, was 50.1). None of these moves was declared.
+
+    Expected values come from the normally consolidated deck of the same view and stress: its p_p
+    is max(p_min, p_eq) = p_eq here (c = 0; at sigma = 0 p_eq = sqrt(p_min^2) = p_min exactly), so
+    the pre-WP-282 value is the same one-flop expression evaluated in Python, compared with ==.
+    gamma_p does not depend on OCR / POP in the primitive, so it equals the NC deck's exactly."""
+    for view in ("3D", "PlaneStrain", "PlaneStress"):
+        for s in (73.1, 100.0, 0.0):
+            sig_kw = [dict(sig0=s)] + ([dict(sig03=(s, s, s))] if view == "3D" else [])
+            for sk in sig_kw:
+                pp_nc, gam_nc = _g03_view_start(view, **sk)
+                for ocr, pop in ((1.0, 50.0), (1.7, 0.0), (1.2, 50.0)):
+                    oc = dict(pop=pop) if ocr == 1.0 else dict(OCR=ocr, pop=pop)
+                    pp, gam = _g03_view_start(view, **sk, **oc)
+                    want = max(pp_nc * ocr, pp_nc + pop)
+                    assert (pp, gam) == (want, gam_nc), (view, sk, oc, pp, want, gam, gam_nc)
+
+
+def test_g19_stage1_commit_mark_rides_the_wire(capfd):
+    """WP-282 review (finding 2): the per-point "committed a stage-1 step" mark rides the wire
+    (slot 30 bit 4). Before, recvSelf set it to (stage == 1), so a stage-1 point restored from a
+    database (or received by an OpenSeesSP partition) before any analysis refused
+    `updateMaterialStage 0`, the PDMY habit, with the false message "this material point has
+    committed stage-1 steps". Guard leg: a point that did commit a stage-1 step stays refused after
+    the restore. Each leg is also run without the round trip, as the control."""
+    eps = np.array([3.0e-4, 3.0e-4, 3.0e-4, 0.0, 0.0, 0.0])          # compression positive
+
+    def deck(steps: bool):
+        _build_prescribed_cube(_hostun_args(1, sig0=100.0))          # default stage 1
+        if steps:
+            assert _impose_cube_strain_open(-eps) == 0               # one committed stage-1 step
+
+    def stage0():
+        capfd.readouterr()
+        raised = False
+        try:
+            ops.updateMaterialStage("-material", 1, "-stage", 0)
+        except Exception:  # noqa: BLE001 - OpenSeesError on a refusal
+            raised = True
+        err = capfd.readouterr().err
+        return raised, "stage 1 -> 0 refused" in err, list(ops.eleResponse(1, "material", 1, "updateRefusals"))
+
+    for steps, refused in ((False, False), (True, True)):
+        deck(steps)
+        want = (refused, refused, [1.0, 1.0] if refused else [0.0, 0.0])
+        assert stage0() == want, ("control", steps)
+        with tempfile.TemporaryDirectory(prefix="ladruno_g19_", ignore_cleanup_errors=True) as td:
+            dbpath = os.path.join(td, "g19")
+            deck(steps)
+            try:
+                ops.database("File", dbpath)
+            except Exception as exc:  # noqa: BLE001 - build without FE_Datastore
+                pytest.skip(f"database() unsupported in this build: {exc}")
+            ops.save(1)
+            ops.wipe()
+            deck(False)                  # the skeleton never committed: the mark must come from the wire
+            ops.database("File", dbpath)
+            ops.restore(1)
+            assert stage0() == want, ("restored", steps)
+            ops.wipe()                   # release the datastore files

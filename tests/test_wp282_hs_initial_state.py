@@ -460,3 +460,180 @@ def test_g04_refusals_leave_the_stress_unchanged(capfd):
 
     _quad("-stage", 1)
     refused("initStress22", -100.0, "stage-0 operation")
+
+
+# --------------------------------------------------------------------------------------------
+# 10. K0 > 1 on every route: -vertical names the vertical axis (WP-282 review, finding 1)
+# --------------------------------------------------------------------------------------------
+# Deck: HOSTUN with -K0nc 0.5 -OCR 4, sigma_v = 60 on y and sigma_h = 100 (K0 = 1.67 > 1, a
+# heavily overconsolidated clay). PLAXIS (MMM 2015 Eqs 2.41-2.46) builds the cap on the K0nc line
+# at sigma_p = OCR sigma_v = 240. G03 took sigma_v = sigma_1 unless a K0y / K0z write named the
+# axis, so `-sig03 100 60 100` and a stage-0 state written component by component got sigma_p =
+# 400 (p_p +67 %, measured 317.61 against 190.57 on the review's phi-30 deck). Tolerances, fixed
+# before the first run: the K0nc-line p_p rel 1e-12 (as test 7); route independence of
+# (p_p, gamma_p) rel 1e-12 (the G03 bar); a database round trip 1e-10 (module notes).
+_OC4 = ("-K0nc", 0.5, "-OCR", 4.0)
+_K0GT1 = (100.0, 60.0, 100.0)
+
+
+def _pp_k0nc_line(sv, alpha, ocr=4.0, k0nc=0.5):
+    """p_p of the PLAXIS K0nc-line pre-state at sigma_p = OCR sv (c = 0: a = 0, p_hat = p)."""
+    sp = ocr * sv
+    p = (sp + 2.0 * k0nc * sp) / 3.0
+    q = sp - k0nc * sp
+    return math.sqrt(p * p + (q / alpha) ** 2)
+
+
+def _pp_gam(gps=(1, 8)):
+    return [(_gp(g, "pp")[0], _gp(g, "gamma_p")[0]) for g in gps]
+
+
+def _flip_cube(write, *opts):
+    _cube(*_OC4, *opts, "-stage", 0)
+    write()
+    ops.updateMaterialStage("-material", 1, "-stage", 1)
+    return _pp_gam()
+
+
+def _write_components():
+    for tok, v in (("initStress11", -100.0), ("initStress22", -60.0), ("initStress33", -100.0)):
+        _write(tok, v)
+
+
+def _write_k0y():
+    _write("initStress22", -60.0)
+    _write("K0y", 100.0 / 60.0)
+
+
+def test_review_vertical_axis_gives_one_k0_above_one_state_on_every_route(capfd):
+    _cube(*_OC4)
+    alpha = _gp(1, "capParams")[0]
+    pp_v = _pp_k0nc_line(60.0, alpha)                     # sigma_v = 60, the PLAXIS value
+    pp_1 = _pp_k0nc_line(100.0, alpha)                    # sigma_v = sigma_1 = 100
+
+    # The reference route of G04 (no -vertical): a K0y write names y. Passes before this fix.
+    ref_route = _flip_cube(_write_k0y)
+    assert all(_rel(pp, pp_v, 1.0e-12) for pp, _ in ref_route), (ref_route, pp_v)
+    assert all(g > 0.0 for _, g in ref_route), ref_route           # the pre-state's shear memory
+    assert _gp(1, "stress")[:3] == [-100.0, -60.0, -100.0]
+
+    capfd.readouterr()
+    routes = {}
+    _cube(*_OC4, "-sig03", *_K0GT1, "-vertical", 2)
+    routes["-sig03 -vertical 2 (auto: k0nc)"] = _pp_gam()
+    _cube(*_OC4, "-sig03", *_K0GT1, "-vertical", 2, "-ocrPath", "k0nc")
+    routes["-sig03 -vertical 2 -ocrPath k0nc"] = _pp_gam()
+    routes["-sig03 -vertical 2 -stage 0, flip"] = _flip_cube(lambda: None, "-sig03", *_K0GT1, "-vertical", 2)
+    routes["components -vertical 2, flip"] = _flip_cube(_write_components, "-vertical", 2)
+    routes["K0y -vertical 2, flip"] = _flip_cube(_write_k0y, "-vertical", 2)
+    _quad(*_OC4, "-sig03", *_K0GT1, "-vertical", 2)
+    routes["PlaneStrain -sig03 -vertical 2"] = _pp_gam((1, 4))
+    assert "-vertical" not in capfd.readouterr().err               # no hint once the axis is named
+    for label, got in routes.items():
+        for (pp, gam), (pp_r, gam_r) in zip(got, ref_route):
+            assert _rel(pp, pp_r, 1.0e-12) and _rel(gam, gam_r, 1.0e-12), (label, got, ref_route)
+
+    # 3D with z vertical: the same state rotated (sigma_v = 60 on z).
+    _cube(*_OC4, "-sig03", 100.0, 100.0, 60.0, "-vertical", 3)
+    for (pp, gam), (pp_r, gam_r) in zip(_pp_gam(), ref_route):
+        assert _rel(pp, pp_r, 1.0e-12) and _rel(gam, gam_r, 1.0e-12), (pp, gam, ref_route)
+
+    # The default (no -vertical) keeps sigma_v = sigma_1, now with a hint at parse time; a written
+    # point without a K0 write likewise (no hint there: the flip runs on worker threads).
+    capfd.readouterr()
+    _cube(*_OC4, "-sig03", *_K0GT1)
+    err = capfd.readouterr().err
+    assert "-vertical" in err and "K0 > 1" in err, err
+    assert all(_rel(pp, pp_1, 1.0e-12) for pp, _ in _pp_gam()), (_pp_gam(), pp_1)
+    assert all(_rel(pp, pp_1, 1.0e-12) for pp, _ in _flip_cube(_write_components)), pp_1
+    assert pp_1 > 1.5 * pp_v                                         # non-vacuous: +67 %
+    capfd.readouterr()
+    _cube(*_OC4, "-sig03", 100.0, 60.0, 60.0)                       # K0 < 1: sigma_1 is vertical
+    assert "-vertical" not in capfd.readouterr().err
+
+    # A zero vertical stress on the named axis means sigma_p = max(OCR 0, 0 + POP) = 0: no OC memory,
+    # the normally consolidated state exactly (before, sigma_v <= 0 fell back to sigma_1).
+    _cube("-K0nc", 0.5, "-sig03", 50.0, 0.0, 50.0)
+    nc = _pp_gam()
+    _cube(*_OC4, "-sig03", 50.0, 0.0, 50.0, "-vertical", 2)
+    assert _pp_gam() == nc, (_pp_gam(), nc)
+
+
+def test_review_vertical_axis_refusals_and_database(capfd):
+    # parse: only 2 (y) or 3 (z), the axes of K0y / K0z
+    for bad in ((1,), (4,), (0,), ("y",), ()):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 3)
+        with pytest.raises(Exception):
+            ops.nDMaterial("LadrunoHS", 1, *HOSTUN, "-vertical", *bad)
+
+    # a K0 write that names another axis than -vertical is refused, the stress unchanged
+    def refused(tok, why):
+        before = [_gp(g, "stress") for g in range(1, 9)]
+        capfd.readouterr()
+        _write(tok, 0.5)
+        err = capfd.readouterr().err
+        assert why in err and "-vertical" in err, (tok, err)
+        assert [_gp(g, "stress") for g in range(1, 9)] == before, tok
+
+    _cube("-vertical", 2, "-stage", 0)
+    _write("initStress33", -100.0)
+    refused("K0z", "names z")
+    _cube("-vertical", 3, "-stage", 0)
+    _write("initStress22", -100.0)
+    refused("K0y", "names y")
+
+    # -vertical survives a database restore into a skeleton WITHOUT it (slot 31 bits 6-7): the
+    # restored point flips on sigma_v = s22, and printModel shows the axis.
+    _cube(*_OC4, "-sig03", *_K0GT1, "-vertical", 2, "-stage", 0)
+    ops.updateMaterialStage("-material", 1, "-stage", 1)
+    want = _pp_gam()
+    with tempfile.TemporaryDirectory(prefix="ladruno_vax_", ignore_cleanup_errors=True) as td:
+        dbpath = os.path.join(td, "vax")
+        _cube(*_OC4, "-sig03", *_K0GT1, "-vertical", 2, "-stage", 0)
+        try:
+            ops.database("File", dbpath)
+        except Exception as exc:  # noqa: BLE001 - build without FE_Datastore
+            pytest.skip(f"database() unsupported in this build: {exc}")
+        ops.save(1)
+        ops.wipe()
+        _cube(*_OC4, "-sig03", *_K0GT1, "-stage", 0)              # skeleton: sigma_1 route
+        ops.database("File", dbpath)
+        ops.restore(1)
+        capfd.readouterr()
+        ops.printModel("-ele", 1)
+        out = capfd.readouterr()
+        assert "vertical=y" in out.out + out.err, (out.out[-600:], out.err[-600:])
+        ops.updateMaterialStage("-material", 1, "-stage", 1)
+        for (pp, gam), (pp_w, gam_w) in zip(_pp_gam(), want):
+            assert _rel(pp, pp_w, 1.0e-10) and _rel(gam, gam_w, 1.0e-10), (_pp_gam(), want)
+        ops.wipe()
+
+
+_VERTICAL_Z_2D_CHILD = r'''
+import sys
+sys.path.insert(0, sys.argv[1])
+import opensees as ops
+hs = [float(v) for v in sys.argv[2].split(",")]
+ops.wipe()
+ops.model("basic", "-ndm", 2, "-ndf", 2)
+for n, (x, y) in ((1, (0.0, 0.0)), (2, (1.0, 0.0)), (3, (1.0, 1.0)), (4, (0.0, 1.0))):
+    ops.node(n, x, y)
+ops.nDMaterial("LadrunoHS", 1, *hs, "-vertical", 3)
+print("PARSED", flush=True)
+ops.element("quad", 1, 1, 2, 3, 4, 1.0, "PlaneStrain", 1)
+print("ELEMENT BUILT", flush=True)
+'''
+
+
+def test_review_vertical_z_is_refused_in_a_two_dimensional_view():
+    """-vertical 3 names z, which a 2D view does not have as a vertical axis (out of plane in
+    PlaneStrain, hoop in AxiSymmetric, zero in PlaneStress): the 2D copy is refused. The vanilla
+    quad exits on a refused copy, hence the child process."""
+    from _testbed.subprocess_run import run_python_script
+    pyd = os.path.abspath(ops.__file__)
+    rc, text = run_python_script(_VERTICAL_Z_2D_CHILD,
+                                 argv=[os.path.dirname(pyd), ",".join(map(str, HOSTUN))])
+    assert "PARSED" in text, text[-3000:]
+    assert "ELEMENT BUILT" not in text, text[-3000:]
+    assert "-vertical 3" in text and "PlaneStrain" in text, text[-3000:]

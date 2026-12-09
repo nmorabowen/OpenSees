@@ -18,8 +18,13 @@ status: "fixed-by WP-282 (G19) for LadrunoHS; the residual edge below is open (o
 - **Fix (WP-282 G19, #1237):** `LadrunoHS::updateParameter` ids 1 / 13 refuse 1 -> 0 once THIS
   Gauss point has committed a stage-1 step (a per-instance flag set in `commitState`, cleared by a
   re-initialising `revertToStart`, i.e. `initStartState`; NOT cleared by `InitialStateAnalysis off`,
-  which keeps the state; copied by `getCopy`; `recvSelf` sets it to (stage == 1), the flag is not on
-  the wire). The warning contains "stage 1 -> 0 refused". Still accepted: 1 -> 0 before any stage-1
+  which keeps the state; copied by `getCopy`; on the wire as slot 30 bit 4, so a database restore or
+  an OpenSeesSP partition transfer keeps it; a database written before WP-282 restores a stage-1
+  point as committed). The warning contains "stage 1 -> 0 refused". (The first G19 cut kept the flag
+  off the wire and set it to (stage == 1) in `recvSelf`: a point saved before any analysis then
+  refused the PDMY-habit stage 0 after `restore` with the false "has committed stage-1 steps";
+  review finding 2, `test_g19_stage1_commit_mark_rides_the_wire`. A flag that gates a refusal
+  travels with the state it describes, or every transfer turns it into a guess.) Still accepted: 1 -> 0 before any stage-1
   commit (the PDMY habit on a default stage-1 tag), and after `reset` / `mpm reset`. A same-stage call
   (0 -> 0, 1 -> 1) is now a no-op with no registry write. OpenSeesPy `updateMaterialStage` raises on
   the refusal (summed -1s); `parameter` + `updateParameter` and the legacy Tcl command only warn

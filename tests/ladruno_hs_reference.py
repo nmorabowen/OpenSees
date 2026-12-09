@@ -119,6 +119,8 @@ class HSParams:
     # material's parser resolves `-ocrPath auto` with ocr_path_default). After p_min_ratio:
     # callers build HSParams positionally.
     ocr_path: str = "k0nc"
+    # (HSParams::vertical_axis, `-vertical`, has no mirror: the material resolves sigma_v and passes
+    # it as sig_v, which initialize_state_with_history below takes as an argument.)
     # WP-282 (G06): mirror of HSParams::zero_step_return (the material's strength-reduction mode):
     # a zero strain increment still returns a stress outside the surfaces. False = the nil-step
     # shortcut. HSParams::user_K0nc has no mirror: the oracle has no runtime-update path.
@@ -530,9 +532,10 @@ def ocr_path_default(has_sig0: bool, sig0) -> str:
 
 
 def ocr_path_for_route(ocr_path: str, stage_flip: bool) -> str:
-    """auto_iso is radial at the start and k0nc at the stage 0 -> 1 flip."""
+    """auto_iso stays auto_iso at the start (the pre-WP-282 arithmetic) and is k0nc at the stage
+    0 -> 1 flip."""
     if ocr_path == "auto_iso":
-        return "k0nc" if stage_flip else "radial"
+        return "k0nc" if stage_flip else "auto_iso"
     return ocr_path
 
 
@@ -541,16 +544,18 @@ def initialize_state_with_history(
 ) -> HSState:
     """OCR/POP initial state of the start route (path None: p.ocr_path at the start).
 
-    NC: the primitive. "radial": p_p = lam p_eq(current), lam = max(OCR, 1 + POP/sigma_1), gamma_p
-    at the current stress. "k0nc" (PLAXIS MMM 2015 Eqs 2.41-2.46): sigma_p = max(OCR sigma_v,
-    sigma_v + POP), sigma_v = sigma_1 (or sig_v > 0), cap and cone through the unshifted K0nc
+    NC, and "auto_iso" (an isotropic -sig0/-sig03 start, WP-282 review finding 3): the primitive
+    with p.OCR / p.pop, the pre-WP-282 arithmetic bit for bit. "radial": p_p = lam p_eq(current),
+    lam = max(OCR, 1 + POP/sigma_1), gamma_p at the current stress. "k0nc" (PLAXIS MMM 2015 Eqs
+    2.41-2.46): sigma_p = max(OCR sigma_v, sigma_v + POP), sigma_v = sig_v when given (>= 0: a
+    named vertical axis, 0 included, review finding 1) else sigma_1, cap and cone through the unshifted K0nc
     pre-state (sigma_p, K0nc sigma_p, K0nc sigma_p); p_p and gamma_p are the max of the current and
     pre-state values.
     """
     s = np.array(sig0_comp, dtype=float).copy()
     if path is None:
         path = ocr_path_for_route(p.ocr_path, False)
-    if not overconsolidated(p):
+    if not overconsolidated(p) or path == "auto_iso":
         return initialize_state_from_stress(p, s)
     sig1 = float(np.max(np.linalg.eigvalsh(stress_voigt_to_tensor(s))))
     if path == "radial" and (sig1 > p.p_min or not (p.pop > 0.0)):
@@ -559,7 +564,7 @@ def initialize_state_with_history(
             lam = max(lam, 1.0 + p.pop / sig1)
         return initialize_state_from_stress(p, s, ocr=lam, pop=0.0)
     st = initialize_state_from_stress(p, s, ocr=1.0, pop=0.0)
-    sv = sig_v if (sig_v is not None and sig_v > 0.0) else max(0.0, sig1)
+    sv = sig_v if (sig_v is not None and sig_v >= 0.0) else max(0.0, sig1)
     sp = max(p.OCR * sv, sv + p.pop)
     pre = np.array([sp, p.K0nc * sp, p.K0nc * sp, 0.0, 0.0, 0.0])
     p_pre, q_pre, x_pre, Th_pre, _, _ = invariants_and_lode_grad(p, pre)

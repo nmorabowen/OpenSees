@@ -876,12 +876,28 @@ def test_g03_initialize_with_history_closed_form() -> None:
         a = hs.initialize_state_with_history(P(OCR=1.5), sig, path="radial")
         b = hs.initialize_state_from_stress(P(OCR=1.5), sig)
         assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p), sig
-    # auto_iso starts radial; the parse rule picks it only for an isotropic -sig0/-sig03:
+    # auto_iso; the parse rule picks it only for an isotropic -sig0/-sig03:
     assert hs.ocr_path_default(True, s6(100, 100, 100)) == "auto_iso"
     assert hs.ocr_path_default(True, s6(100, 100, 99.9)) == "k0nc"
     assert hs.ocr_path_default(False, np.zeros(6)) == "k0nc"
     st = hs.initialize_state_with_history(P(OCR=1.5, ocr_path="auto_iso"), s6(100, 100, 100))
     assert st.p_p == 150.0 and st.gamma_p == 0.0
+    # WP-282 review (finding 3): auto_iso at the START is the pre-WP-282 -sig0 arithmetic exactly,
+    # the primitive with OCR and POP, also with POP > 0 (radial's lam p_eq is p_eq + POP only in
+    # exact arithmetic: 73.1 + 50 came out 123.09999999999998), on a condensed view's (s, s, 0)
+    # start stress and below p_min (radial fell back to the K0nc line there); k0nc at the flip.
+    assert hs.ocr_path_for_route("auto_iso", False) == "auto_iso"
+    assert hs.ocr_path_for_route("auto_iso", True) == "k0nc"
+    for kw in (dict(pop=50.0), dict(OCR=1.2, pop=50.0), dict(OCR=1.7)):
+        for sig in (s6(73.1, 73.1, 73.1), s6(73.1, 73.1, 0.0), np.zeros(6)):
+            a = hs.initialize_state_with_history(P(ocr_path="auto_iso", **kw), sig)
+            b = hs.initialize_state_from_stress(P(**kw), sig)
+            assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p) and np.array_equal(a.sig, b.sig), (kw, sig)
+    # ... and a named vertical axis with zero vertical stress is sigma_v = 0 (sigma_p = POP = 0, no
+    # OC memory: the primitive at OCR 1, POP 0), not a fallback to sigma_1 (review finding 1):
+    a = hs.initialize_state_with_history(P(OCR=4.0), s6(100, 0, 100), path="k0nc", sig_v=0.0)
+    b = hs.initialize_state_from_stress(P(OCR=4.0), s6(100, 0, 100), ocr=1.0, pop=0.0)
+    assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p), (a.p_p, b.p_p)
 
     # Normally consolidated: the new function IS the primitive, on every route.
     for sig in (s6(100, 50, 50), s6(100, 70, 70, 10.0), np.zeros(6)):

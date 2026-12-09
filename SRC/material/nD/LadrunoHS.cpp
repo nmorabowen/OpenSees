@@ -401,11 +401,13 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
       }
     } else if (std::strcmp(flag, "-ocrPath") == 0) {
       // Ladruno WP-282 (G03): how OCR / POP build the initial p_p and gamma_p.
-      //   k0nc   PLAXIS: sigma_p = max(OCR sigma_1, sigma_1 + POP) on the K0nc line, with the
-      //          shear memory of that pre-state (every route);
+      //   k0nc   PLAXIS: sigma_p = max(OCR sigma_v, sigma_v + POP) on the K0nc line, with the
+      //          shear memory of that pre-state (every route); sigma_v = sigma_1 unless the
+      //          vertical axis is named (-vertical, or a K0y / K0z write): wrong when K0 > 1;
       //   radial FLAC3D-like: p_p = max(OCR, 1 + POP / sigma_1) p_eq(current), no shear memory;
-      //   auto   (default) radial at an isotropic -sig0/-sig03 start (-sig03 100 100 100 is
-      //          isotropic, 100 100 99.9 is not), k0nc at the stage 0 -> 1 flip and everywhere else.
+      //   auto   (default) at an isotropic -sig0/-sig03 start (-sig03 100 100 100 is isotropic,
+      //          100 100 99.9 is not) the pre-WP-282 arithmetic p_p = max(OCR p_eq, p_eq + POP)
+      //          (review finding 3), k0nc at the stage 0 -> 1 flip and everywhere else.
       if (OPS_GetNumRemainingInputArgs() < 1) {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -ocrPath wants k0nc, radial or auto\n";
         return nullptr;
@@ -424,6 +426,19 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
                << "' (want k0nc, radial or auto)\n";
         return nullptr;
       }
+    } else if (std::strcmp(flag, "-vertical") == 0) {
+      // Ladruno WP-282 review (finding 1): the vertical axis, named as -sig03's s22 / s33 (the axes
+      // of K0y / K0z). The K0nc-line construction then takes sigma_v = that normal stress (PLAXIS
+      // sigma'_yy0) on every route instead of sigma_1, which is horizontal when K0 > 1.
+      int ax = 0;
+      numData = 1;
+      if (OPS_GetNumRemainingInputArgs() < 1 || OPS_GetIntInput(&numData, &ax) < 0 ||
+          (ax != 2 && ax != 3)) {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -vertical wants 2 (y) or 3 (z), the "
+               << "vertical axis as -sig03's s22 / s33 and K0y / K0z name it (WP-282)\n";
+        return nullptr;
+      }
+      p.vertical_axis = ax - 1;   // kernel stress index: 1 y, 2 z
     } else if (std::strcmp(flag, "-e0") == 0) {
       numData = 1;
       if (OPS_GetDoubleInput(&numData, &p.e0) < 0 || p.e0 <= 0.0) {
@@ -565,6 +580,27 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   // Ladruno WP-282 (G03): `-ocrPath auto` is resolved here, once, on the stress as given (the
   // condensed copies inherit it; recvSelf of a pre-WP-282 database uses the same rule).
   if (ocrPathAuto) p.ocr_path = ocr_path_default(hasSig0, sig0Comp);
+
+  // Ladruno WP-282 review (finding 1): a hint, results unchanged. An overconsolidated -sig03 on the
+  // K0nc line without -vertical takes sigma_v = sigma_1. When the two largest components are equal
+  // and the third is smaller, that is the K0 > 1 shape (sigma_h > sigma_v on both horizontal
+  // axes), where sigma_1 is a horizontal stress and sigma_p comes out too high.
+  if (hasSig0 && p.overconsolidated() && p.ocr_path == OCR_PATH_K0NC && p.vertical_axis == 0) {
+    const double* s = sig0Comp;
+    int lo = -1;
+    if (s[0] == s[1] && s[2] < s[0]) lo = 2;
+    else if (s[0] == s[2] && s[1] < s[0]) lo = 1;
+    else if (s[1] == s[2] && s[0] < s[1]) lo = 0;
+    if (lo >= 0) {
+      opserr << "WARNING LadrunoHS (tag " << tag << "): -sig03 " << s[0] << " " << s[1] << " " << s[2]
+             << " with -OCR/-pop: the K0nc-line construction takes sigma_v = sigma_1 = "
+             << std::max(s[0], std::max(s[1], s[2])) << ", a horizontal stress if s" << (lo + 1)
+             << (lo + 1) << " = " << s[lo] << " is the vertical one (K0 > 1); name the vertical axis"
+             << (lo == 0 ? " (y or z) with -vertical 2|3, or" : (lo == 1 ? " with -vertical 2, or"
+                                                                         : " with -vertical 3, or"))
+             << " use -ocrPath radial (WP-282)\n";
+    }
+  }
 
   // Ladruno WP-282 (G22): the dilatancy cut-off (psi_m = 0 once e >= emax) must not act from
   // the first step. emax <= 0 (no -emax) keeps the cut-off disabled.
@@ -837,10 +873,10 @@ void LadrunoHS::applyStageTransition(int newStage) {
     // Ladruno WP-282 (G04): a point written at runtime (ids 15-22) is projected onto the
     // admissible set (failure surface, tension cutoff) BEFORE p_p and gamma_p are seeded, and a
     // K0y / K0z write hands its vertical axis to the OC construction (sigma_1 is horizontal when
-    // K0 > 1). Unwritten points (-sig0/-sig03, stage-0 gravity): proj = 0 and sig_v = -1, the
-    // G03 call exactly.
+    // K0 > 1), as does -vertical on every point (review finding 1). Unwritten points (-sig0/-sig03,
+    // stage-0 gravity) without -vertical: proj = 0 and sig_v = -1, the G03 call exactly.
     const int proj = sig0_written_ ? projectInitialStress(params_, st_n_.sig) : 0;
-    const double sig_v = (sig0_written_ && sig0_vaxis_ > 0) ? st_n_.sig[sig0_vaxis_] : -1.0;
+    const double sig_v = this->verticalStressOf(st_n_.sig);
     // Ladruno WP-282 (G03): the start route's OCR/POP construction (PLAXIS K0nc line by default,
     // -ocrPath radial for the FLAC3D-like one); it replaces the flip-only p_pre / eta_k0nc seed.
     initialize_state_with_history(params_, st_n_.sig, st_n_, ocr_path_for_route(params_.ocr_path, true),
@@ -1190,6 +1226,15 @@ int LadrunoHS::revertToLastCommit(void) {
   return 0;
 }
 
+// Ladruno WP-282 review (finding 1): sigma_v of G03's K0nc-line construction (PLAXIS sigma'_yy0),
+// from the stress s (kernel sign) about to seed p_p / gamma_p. The axis is the one a K0y / K0z
+// write named on this point, else the material's -vertical, else none (-1: the kernel takes
+// sigma_1, wrong when K0 > 1). A tensile vertical stress counts as 0 (sigma_p = POP).
+double LadrunoHS::verticalStressOf(const double s[6]) const {
+  const int ax = (sig0_written_ && sig0_vaxis_ > 0) ? sig0_vaxis_ : params_.vertical_axis;
+  return (ax > 0) ? std::max(0.0, s[ax]) : -1.0;
+}
+
 // Ladruno WP-282 (G02): the start state, i.e. the body revertToStart had before the ISA
 // guard, verbatim. Both constructors call it (revertToStart is a no-op while the
 // InitialStateAnalysis flag is on, so an instance built under ISA would otherwise start from
@@ -1200,7 +1245,8 @@ int LadrunoHS::revertToLastCommit(void) {
 // not depend on the IMPL-EX options.
 void LadrunoHS::initStartState(void) {
   // Ladruno WP-282 (G03): one OCR/POP construction for every route (initialize_state_with_history;
-  // the stage 0 -> 1 flip calls it too). `auto` is radial here at an isotropic -sig0/-sig03.
+  // the stage 0 -> 1 flip calls it too). `auto` at an isotropic -sig0/-sig03 is the pre-WP-282
+  // arithmetic here (review finding 3).
   int proj = 0;
   if (has_sig0_) {
     // Ladruno WP-282 (G04): a sig0_comp_ WRITTEN at runtime (ids 15-22) is a geostatic state. In
@@ -1209,11 +1255,12 @@ void LadrunoHS::initStartState(void) {
     // flip's stress, p_p and gamma_p (the flip's gamma_p cap at the failure line is a no-op on a
     // projected or admissible point, to round-off). stage_ is read without a sync (a reset before a pending
     // lazy flip re-initialises unprojected, and that flip then projects: the same state). An
-    // unwritten point (-sig0/-sig03): the G03 call exactly (s0 is a copy, sig_v = -1).
+    // unwritten point (-sig0/-sig03): the G03 call exactly (s0 is a copy, sig_v = -1 unless
+    // -vertical names the axis, review finding 1).
     double s0[6];
     for (int i = 0; i < 6; ++i) s0[i] = sig0_comp_[i];
     if (sig0_written_ && stage_ == 1) proj = projectInitialStress(params_, s0);
-    const double sig_v = (sig0_written_ && sig0_vaxis_ > 0) ? s0[sig0_vaxis_] : -1.0;
+    const double sig_v = this->verticalStressOf(s0);
     initialize_state_with_history(params_, s0, st_n_, ocr_path_for_route(params_.ocr_path, sig0_written_),
                                   sig_v);
   } else {
@@ -1324,6 +1371,15 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
   if (d < 0) {
     return NDMaterial::getCopy(type);
   }
+  // Ladruno WP-282 review (finding 1): z is not a vertical axis in a 2D view (out of plane in
+  // PlaneStrain, hoop in AxiSymmetric, zero in PlaneStress / PlateFiber), as for K0z. Refused
+  // rather than read: the element reports the failed copy.
+  if (d != DIM_3D && params_.vertical_axis == 2) {
+    opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): -vertical 3 (z) has no vertical "
+           << "meaning in the " << type << " view (its vertical axis is y: use -vertical 2); "
+           << "copy refused (WP-282)\n";
+    return nullptr;
+  }
 
   LadrunoHS* copy = new LadrunoHS(
       this->getTag(), params_, rho_, d, this->stage_, implex_, has_sig0_, sig0_comp_);
@@ -1401,16 +1457,19 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = static_cast<double>(dim_);
   data(c++) = static_cast<double>(stage_);
   // Ladruno WP-282 G06: slot 30 is a bit field (an exact integer in a double): bit 0 implex,
-  // bits 1-2 reserved for PR #1233 (IMPL-EX options), bit 3 strength reduction active. A deck
-  // without strength reduction sends 0 / 1 as before.
-  data(c++) = (implex_ ? 1.0 : 0.0) + (srf_state_ != 0 ? 8.0 : 0.0);
+  // bits 1-2 reserved for PR #1233 (IMPL-EX options), bit 3 strength reduction active, bit 4
+  // stage1Committed_ (G19; review finding 2). A deck without strength reduction that has not
+  // committed a stage-1 step sends 0 / 1 as before.
+  data(c++) = (implex_ ? 1.0 : 0.0) + (srf_state_ != 0 ? 8.0 : 0.0) + (stage1Committed_ ? 16.0 : 0.0);
   // Ladruno WP-282 (G03): slot 31 is a small bit field (an exact integer in a double): bit 0
   // has_sig0, bits 1-2 the -ocrPath code + 1 (1 k0nc, 2 radial, 3 auto; 0 = written before
   // WP-282), bit 3 sig0_written (G04, only with bit 0), bits 4-5 its vertical axis (G04: 0 none,
-  // 1 y, 2 z). An unwritten point sends the G03 value exactly. A pre-WP-282 binary reads any
+  // 1 y, 2 z), bits 6-7 the -vertical axis (review finding 1: 0 none, 1 y, 2 z). An unwritten
+  // point without -vertical sends the G03 value exactly. A pre-WP-282 binary reads any
   // non-zero value as has_sig0 = true: databases written from here on are NOT readable by it.
   data(c++) = (has_sig0_ ? 1.0 : 0.0) + 2.0 * static_cast<double>(params_.ocr_path + 1) +
-              (sig0_written_ ? 8.0 : 0.0) + 16.0 * static_cast<double>(sig0_vaxis_);
+              (sig0_written_ ? 8.0 : 0.0) + 16.0 * static_cast<double>(sig0_vaxis_) +
+              64.0 * static_cast<double>(params_.vertical_axis);
   for (int i = 0; i < 6; ++i) data(c++) = sig0_comp_[i];
   data(c++) = static_cast<double>(params_.corner_sens);  // WP-268
 
@@ -1509,18 +1568,19 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   rho_                     = data(c++);
   dim_                     = static_cast<int>(data(c++));
   stage_                   = static_cast<int>(data(c++));
-  // Ladruno WP-282 (G19): the flag is not on the wire (77 doubles kept). Conservative: a point
-  // restored at stage 1 is taken to have committed there, so 1 -> 0 is refused until a reset.
-  stage1Committed_         = (stage_ == 1);
+  // Ladruno WP-282 (G19): stage1Committed_ rides slot 30 bit 4 (review finding 2: before, it was
+  // set to (stage == 1), so a restored or partition-received point that never committed refused
+  // stage 0). Decoded below, after slot 31 says whether the wire predates WP-282.
+  bool stage1CommittedWire = false;
   {
     // Ladruno WP-282 G06: slot 30 bit field (see sendSelf), decoded by mask. A non-integer value
-    // or a bit above 3 is a corrupt (or newer) wire, refused. Bits 1-2 (PR #1233's IMPL-EX
+    // or a bit above 4 is a corrupt (or newer) wire, refused. Bits 1-2 (PR #1233's IMPL-EX
     // options) are accepted and not read on this branch. Bit 3: the database was written during
     // a strength reduction. Its factor and reference strengths are not on the wire, so the point
     // comes back with the reduced strengths, the frozen cap / K0nc and the zero-step return, in
-    // state -1: Msf is refused from here on (strengthReductionUpdate).
+    // state -1: Msf is refused from here on (strengthReductionUpdate). Bit 4: stage1Committed_.
     const double v = data(c++);
-    const int f = (std::isfinite(v) && v >= 0.0 && v <= 15.0 && v == std::floor(v))
+    const int f = (std::isfinite(v) && v >= 0.0 && v <= 31.0 && v == std::floor(v))
                       ? static_cast<int>(v) : -1;
     if (f < 0) {
       opserr << "LadrunoHS::recvSelf - corrupt wire: implex / strength-reduction code = " << v << "\n";
@@ -1529,6 +1589,7 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
     implex_                  = (f & 1) != 0;
     srf_state_               = (f & 8) ? -1 : 0;
     params_.zero_step_return = (f & 8) != 0;
+    stage1CommittedWire      = (f & 16) != 0;   // Ladruno WP-282 (G19, review finding 2)
     srf_factor_   = 1.0;
     srf_phi_ref_  = srf_c_ref_ = srf_psi_ref_ = srf_sigt_ref_ = 0.0;
     nUpdateRefusals_  = 0;   // the refusal record is not on the wire
@@ -1537,21 +1598,28 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   {
     // Ladruno WP-282 (G03): slot 31 bit field (see sendSelf). Decoded by mask; a non-integer value
     // or an unknown bit is a corrupt (or newer) wire, refused rather than guessed. G04 adds bit 3
-    // (sig0_written, only with bit 0) and bits 4-5 (its vertical axis 0/1/2, only with bit 3).
+    // (sig0_written, only with bit 0) and bits 4-5 (its vertical axis 0/1/2, only with bit 3); the
+    // review (finding 1) bits 6-7 (-vertical 0/1/2; z only in the ThreeDimensional view).
     const double v = data(c++);
-    const int code = (std::isfinite(v) && v >= 0.0 && v <= 63.0 && v == std::floor(v))
+    const int code = (std::isfinite(v) && v >= 0.0 && v <= 255.0 && v == std::floor(v))
                          ? static_cast<int>(v) : -1;
     const int vaxis = (code >> 4) & 3;
+    const int vert  = (code >> 6) & 3;
     if (code < 0 || ((code & 8) != 0 && (code & 1) == 0) || vaxis == 3 ||
-        (vaxis != 0 && (code & 8) == 0)) {
-      opserr << "LadrunoHS::recvSelf - corrupt wire: has_sig0/ocrPath/sig0_written code = " << v << "\n";
+        (vaxis != 0 && (code & 8) == 0) || vert == 3 || (vert == 2 && dim_ != DIM_3D)) {
+      opserr << "LadrunoHS::recvSelf - corrupt wire: has_sig0/ocrPath/sig0_written/vertical code = " << v << "\n";
       return -1;
     }
     has_sig0_      = (code & 1) != 0;
     sig0_written_  = (code & 8) != 0;   // Ladruno WP-282 (G04)
     sig0_vaxis_    = vaxis;
+    params_.vertical_axis = vert;       // Ladruno WP-282 review (finding 1)
     for (int i = 0; i < 6; ++i) sig0_comp_[i] = data(c++);
     const int ocr = (code >> 1) & 3;
+    // Ladruno WP-282 (G19, review finding 2): a wire written before WP-282 (ocr code 0) has no
+    // stage-1 mark; a point restored at stage 1 is then taken to have committed there (1 -> 0
+    // refused until a reset), the conservative reading.
+    stage1Committed_ = (ocr == 0) ? (stage_ == 1) : stage1CommittedWire;
     if (ocr == 0) {
       // Written before WP-282: resolve `auto` as the parser does. A condensed material
       // (PlaneStress / PlateFiber) stored sig0_comp_[2] = 0, so its isotropy is judged in-plane
@@ -2013,6 +2081,11 @@ int LadrunoHS::initialStressWrite(int parameterID, double value) {
                     "AxiSymmetric is y: use K0y)");
     const int iv = (parameterID == 15) ? 1 : 2;     // the vertical axis
     const int ih = (parameterID == 15) ? 2 : 1;     // the second horizontal (the first is 0)
+    // Ladruno WP-282 review (finding 1): the write names its axis; a different -vertical on the
+    // material is a contradiction, refused rather than one of the two silently winning.
+    if (params_.vertical_axis != 0 && params_.vertical_axis != iv)
+      return refuse(iv == 1 ? "K0y names y as the vertical axis, but the material has -vertical 3 (z)"
+                            : "K0z names z as the vertical axis, but the material has -vertical 2 (y)");
     const double sv = s[iv];
     if (sv < 0.0)
       return refuse("the vertical stress is tensile: write a compressive vertical stress first");
@@ -2088,8 +2161,12 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
   s << "  OCR=" << params_.OCR << " POP=" << params_.pop << " ocrPath="
     << (params_.ocr_path == OCR_PATH_RADIAL ? "radial (FLAC3D-like: p_p = max(OCR, 1 + POP/sigma_1) p_eq, no shear memory)"
         : params_.ocr_path == OCR_PATH_AUTO_ISO
-            ? "auto (radial at this isotropic -sig0/-sig03 start, k0nc at the stage 0->1 flip)"
-            : "k0nc (PLAXIS: sigma_p = max(OCR sigma_1, sigma_1 + POP) on the K0nc line)")
+            ? "auto (at this isotropic -sig0/-sig03 start p_p = max(OCR p_eq, p_eq + POP), as before "
+              "WP-282; k0nc at the stage 0->1 flip)"
+            : "k0nc (PLAXIS: sigma_p = max(OCR sigma_v, sigma_v + POP) on the K0nc line)")
+    // Ladruno WP-282 review (finding 1): the axis of sigma_v on the K0nc line
+    << " vertical=" << (params_.vertical_axis == 1 ? "y" : params_.vertical_axis == 2 ? "z"
+                        : "none (sigma_v = sigma_1 unless a K0y / K0z write names it)")
     << endln;
   if (params_.use_small_strain) {
     s << "  HSsmall: G0_ref=" << params_.G0_ref << " gamma_07=" << params_.gamma_07 << endln;

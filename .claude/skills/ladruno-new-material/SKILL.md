@@ -224,6 +224,14 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       header by the WP-268 bit-identity lane: put it inside `#ifndef
       LADRUNO_HS_CHECK_PRE_WP268_KERNEL` and print only to stderr (WP-282). Quirks: "A new check
       in `ladruno_hs_kernel_check.cpp` fails `test_double_path_bit_identical_to_pre_wp268`".
+- [ ] A default path declared bit-identical keeps calling the OLD expression; an algebraically
+      equal rewrite moves results by an ulp, and a condensed view or a clamp by more. Test the claim
+      with `==` on non-round inputs in every view (WP-282 review). Quirks: "A default-path formula
+      restated in an algebraically equal form moved".
+- [ ] A per-instance flag that gates a refusal rides the wire (a spare bit of an existing slot
+      keeps the wire size); a `recvSelf` default turns every restore and partition transfer into a
+      guess (WP-282 review, LadrunoHS stage-1 mark). Quirks: "`updateMaterialStage 0` after stage-1
+      steps silently wipes the hardening at the next stage 1".
 - [ ] A tangent READ as "algorithmic" is not verified: compare it with a finite difference of the
       return map (the replay facility gives one at a real state). Quirks: "`TanType 2` tangent is
       MINUS the derivative of its own return map" (WP-130).

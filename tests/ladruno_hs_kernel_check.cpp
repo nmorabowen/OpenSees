@@ -83,8 +83,10 @@ static bool check_fd_tangent(
 //   * INITHIST <id> <p_p> <gamma_p> lines (stderr): parsed by test_ladruno_hs_kernel_cpp.py and
 //     compared with tests/ladruno_hs_reference.py at rel 1e-12 (that file's bar for state fields).
 //     The table is mirrored there as _G03_INITHIST: keep the two in step.
-//   * exit 21 (G03's slot of the WP-282 allocation): the normally consolidated path, and the radial
-//     path with POP = 0, are NOT bit-identical to the memory-free primitive.
+//   * exit 21 (G03's slot of the WP-282 allocation): the normally consolidated path, the radial
+//     path with POP = 0, and the `auto` start at an isotropic -sig0/-sig03 with any OCR / POP
+//     (review finding 3), are NOT bit-identical to the memory-free primitive; or a named vertical
+//     axis with zero vertical stress does not give sigma_v = 0 (review finding 1).
 static bool same_init_state(const HSState& a, const HSState& b) {
   if (std::memcmp(&a.p_p, &b.p_p, sizeof(double)) != 0) return false;
   if (std::memcmp(&a.gamma_p, &b.gamma_p, sizeof(double)) != 0) return false;
@@ -165,6 +167,52 @@ static int check_g03_initialize_with_history() {
           return 21;
         }
       }
+    }
+  }
+
+  // WP-282 review (finding 3): `-ocrPath auto` at an isotropic -sig0/-sig03 START is the pre-WP-282
+  // arithmetic bit for bit, the primitive with OCR and POP, also with POP > 0, on the (s, s, 0)
+  // start stress of a condensed view and below p_min; the flip takes k0nc.
+  if (ocr_path_for_route(OCR_PATH_AUTO_ISO, false) != OCR_PATH_AUTO_ISO ||
+      ocr_path_for_route(OCR_PATH_AUTO_ISO, true) != OCR_PATH_K0NC) {
+    std::fprintf(stderr, "FAIL [g03 auto route]: ocr_path_for_route(AUTO_ISO)\n");
+    return 21;
+  }
+  const double iso_sigs[][6] = {{73.1, 73.1, 73.1, 0.0, 0.0, 0.0},
+                                {100.0, 100.0, 100.0, 0.0, 0.0, 0.0},
+                                {73.1, 73.1, 0.0, 0.0, 0.0, 0.0},
+                                {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}};
+  const double oc_pairs[][2] = {{1.0, 50.0}, {1.2, 50.0}, {1.7, 0.0}};
+  for (double c : {0.0, 10.0}) {
+    for (const auto& s : iso_sigs) {
+      for (const auto& op : oc_pairs) {
+        HSParams p_oc = host(c, 0.5, op[0], op[1]);
+        if (!p_oc.finalize()) return 21;
+        HSState a, b;
+        initialize_state_with_history(p_oc, s, a, OCR_PATH_AUTO_ISO);
+        initialize_state_from_stress(p_oc, s, b);
+        if (!same_init_state(a, b)) {
+          std::fprintf(stderr, "FAIL [g03 auto bit-identity]: c=%g OCR=%g POP=%g s=%g,%g,%g p_p %.17g vs %.17g\n",
+                       c, op[0], op[1], s[0], s[1], s[2], a.p_p, b.p_p);
+          return 21;
+        }
+      }
+    }
+  }
+
+  // WP-282 review (finding 1): a named vertical axis with zero vertical stress is sigma_v = 0, so
+  // sigma_p = max(OCR 0, 0 + POP) = 0 with POP = 0: the current state, no OC memory (before, a
+  // sig_v <= 0 fell back to sigma_1 and seeded sigma_p = OCR sigma_1).
+  {
+    const double s[6] = {100.0, 0.0, 100.0, 0.0, 0.0, 0.0};
+    HSParams p_oc = host(0.0, 0.5, 4.0, 0.0);
+    if (!p_oc.finalize()) return 21;
+    HSState a, b;
+    initialize_state_with_history(p_oc, s, a, OCR_PATH_K0NC, 0.0);
+    initialize_state_from_stress(p_oc, s, b, 1.0, 0.0);
+    if (!same_init_state(a, b)) {
+      std::fprintf(stderr, "FAIL [g03 sig_v = 0]: p_p %.17g vs %.17g\n", a.p_p, b.p_p);
+      return 21;
     }
   }
   return 0;
