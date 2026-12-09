@@ -106,6 +106,14 @@ particle material answers Update **and** Form. Mode A's point uses the same one.
 | 4 prints | the not-in-step error (warn budget 3) and the trial-refused print | exact atomic budget; both under `LadrunoOutputGuard` |
 | 5 throws | none | — |
 
+**What this reaches.** The profiled d4 is 2D `ElasticIsotropic`, whose PlaneStrain copy
+(`ElasticIsotropicPlaneStrain2D`) answers Update but **not** Form (class-wide `D` / `sigma`,
+the Element.h example); the point reads `getStress()` inside `update()`, so it refuses, and
+d4 as profiled stays serial (the gate asserts the refusal line). 3D `ElasticIsotropic`
+(`ElasticIsotropicThreeDimensional`) and 2D `DruckerPrager` answer both and thread. Opening
+the 2D elastic case needs a Form audit of `ElasticIsotropicPlaneStrain2D` (vanilla, not owned
+here: one-line finding in §9).
+
 Refused: a two-phase epoch (`ndfN != ndm` or `tpOn`: the host's `mpmFluidDrive` scratch and
 the u-p Rayleigh tail were not audited) and a point with no host. **Commit is refused**
 (`ladrunoThreadSafeCommit() { return false; }`): `commitState()` calls
@@ -139,8 +147,11 @@ only by constructors with constant values). Vanilla ledger fragment WP-260f.
 
 ### 6.1 Determinism (`tests/test_wp260f_element_threads.py`)
 
-Smoke versions of the D1 decks with `system BandGeneral` (threaded PARDISO is not reproducible
-across MKL thread counts; the gate isolates the element loops), plus a LadrunoBrick formulation
+Smoke versions of the D1 decks with `system BandGeneral` and `MKL_NUM_THREADS=1` in every child
+(threaded PARDISO is not reproducible across MKL thread counts, and a small dense `dgesv` takes
+MKL's multithreaded path at top level but its sequential path inside a region — quirk
+`WP-260f-mkl-dgesv-serial-vs-region`, reproduced on LadrunoForceBeamColumn3d `-monolithic` with
+stock FiberSection3d + Hysteretic; the gate isolates the element loops), plus a LadrunoBrick formulation
 sweep, a crush that refuses steps (the brick's reporter budget saturates at 10 + 1 lines), an
 MPM step that fails and is retried (`mpm debug failAttempt`), and `-geom corot`, which must
 refuse and say so. 1 vs 2 / 4 / 8 threads, bit for bit: every node displacement (or particle
@@ -197,9 +208,34 @@ own work) is what that predicts, and a proportional slowdown is not what the num
 
 Untimed check run here: §8.
 
-## 8. Results
+## 8. Results (Windows, nmb; binary `a3c2d3bf5`, `ladrunoBuild` = HEAD on OpenSees.exe and opensees.pyd)
 
-(Filled in from the runs on this branch.)
+### 8.1 Determinism gate
+
+`py -3.12 -m pytest -v tests/test_wp260f_element_threads.py`: **18 / 18 passed** (test file at
+`94a7fa756`, no SRC change after `a3c2d3bf5`). Decks: d1a, d1b, d3c, d4 (refuses, serial, says
+so), d4_3d, d4dp, d4fail, d5, brick_{std, bbar, uri, urik, urip, ssp, eas, sas}, crush (steps
+refused; LadrunoBrick's reporter printed exactly 10 + 1 lines at every thread count), corot
+(refuses, serial, says so). Every threaded deck announced `element update loop THREADED on n
+threads (N elements)` and the listed tangent / residual lines with N of N FE_Elements; none
+printed `PARTLY threaded`.
+
+### 8.2 Race stress
+
+`Ladruno_scripts/wp260f_race_stress.py --repeats 10 --threads 8`: d1a, d1b, d3c, d4_3d, d4dp,
+d4fail, d5, brick_eas, brick_urik, brick_sas, crush — **0 mismatches in 110 runs** against the
+1-thread digest (binary `a3c2d3bf5`).
+
+### 8.3 Mutation
+
+(below)
+
+### 8.4 d1a: untimed thread count (Windows, `threadcount.py`, Toolhelp snapshot)
+
+Process OS threads after `import opensees`: 4. After two PARDISO solves: 4 at
+`OMP_NUM_THREADS = MKL_NUM_THREADS = 1`, **11** at 8 (7 workers stay alive for the rest of the
+run). This is the premise of §7's hypothesis (every later `getrusage` walks the larger thread
+list on Linux); the per-call cost itself is code reading, not measured here.
 
 ## 9. Out of scope, found on the way
 
@@ -207,3 +243,8 @@ Untimed check run here: §8.
 * `SolidTransformationCorot` prints from update without `LadrunoOutputGuard` (why corot refuses).
 * `LadrunoMPMPattern::mpmTrialRefused` keeps the first caller, not the lowest index (§4).
 * Domain's commit loop has no announce line (the update / tangent / residual loops do).
+* `ElasticIsotropicPlaneStrain2D` answers Update but not Form (class-wide `D` / `sigma`), so the
+  profiled 2D-elastic d4 cannot thread its MPM points (§4).
+* MKL `dgesv` differs between top level and a threaded region (quirk fragment): N-thread vs
+  1-thread results of dense-solving elements (LadrunoForceBeamColumn3d `-monolithic`) differ in
+  the last bits unless MKL is pinned to one thread.
