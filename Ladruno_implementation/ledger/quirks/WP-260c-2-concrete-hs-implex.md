@@ -6,7 +6,7 @@ date: 2026-12-08
 ### A lazy (on-demand) material tangent: DisplacementControl asks for it AFTER commitState, condensed views read it INSIDE the trial
 
 Found making `LadrunoConcrete3D`'s tangent lazy (WP-260c2). Four traps for any material that defers its tangent
-to `getTangent()` (Contract #1a):
+to `getTangent()` (Contract #1a), and one for any material that defers work to `commitState()`:
 
 #### The cache must outlive commitState
 
@@ -31,3 +31,13 @@ refusal channel (it returns a `Matrix&`), so a lazy HS tangent would move that r
 #### Classic `OpenSees.exe` writes Tcl `puts` to stderr
 
 A harness that parses `ndTest` output from `OpenSees.exe` must read `stdout + stderr`; stdout is empty.
+
+#### A commit-time refusal aborts the analysis: never move a trial refusal to commitState
+
+`Domain::commit()` (`SRC/domain/domain/Domain.cpp`, the WP-99 `ladrunoPendingCommitRefusals()` block) does not cut
+the step when a material declares a commit refusal: nodes and the sibling integration points have already committed,
+so it reports the commit INCONSISTENT and returns -1, and the analysis aborts. "The material reverts and the committed
+state stays clean" holds for that material only. WP-260c2 first deferred the IMPL-EX implicit return map to
+`commitState` (`-implexCommit`, and #1231's "refuse a failed companion return at commit"); both turned a recoverable
+trial refusal (the integrator cuts the step) into an abort, and both were dropped (owner, 2026-12-09). A refusal that
+must stay recoverable belongs in `setTrialStrain`.

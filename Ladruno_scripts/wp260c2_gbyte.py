@@ -1,4 +1,4 @@
-"""WP-260c2 G-BYTE battery: LadrunoConcrete3D's lazy tangent (and -implexCommit) vs a reference build.
+"""WP-260c2 G-BYTE battery: LadrunoConcrete3D's lazy tangent vs a reference build.
 
 Every case is one small finite-element run in a fresh child process (``python -S``, the given dist's
 opensees.pyd). The digest is exact (``float.hex``): every step's return code and load factor, every node's
@@ -23,11 +23,10 @@ Algorithms: Newton, ModifiedNewton, KrylovNewton -maxDim 20 -reuseFactor 3 -reus
 
 Usage (Python 3.12, the pyd's ABI):
   py -3.12 Ladruno_scripts/wp260c2_gbyte.py run <dist/bin> <out.json> [--flags "-eagerTangent"] [--only k1,k2]
-  py -3.12 Ladruno_scripts/wp260c2_gbyte.py compare <ref.json> <new.json> [--map implexCommit=implex]
+  py -3.12 Ladruno_scripts/wp260c2_gbyte.py compare <ref.json> <new.json>
   py -3.12 Ladruno_scripts/wp260c2_gbyte.py counts <out.json>
-``--flags`` appends nDMaterial options to every case (the lazy-vs-eager A/B inside one build). ``--map a=b``
-compares the new file's cases whose material key is ``a`` with the reference's ``b`` (the -implexCommit
-G-EQUIV check against a -implex reference). tests/test_wp260c2_lazy_tangent.py imports this module.
+``--flags`` appends nDMaterial options to every case (the lazy-vs-eager A/B inside one build).
+tests/test_wp260c2_lazy_tangent.py imports this module.
 """
 import json
 import os
@@ -40,7 +39,6 @@ C3D = ["LadrunoConcrete3D", 30000.0, 0.2, 30.0, 3.0, 0.1, 5.0, "-lch", 50.0]
 MATS = {
     "default": [],
     "implex": ["-implex"],
-    "implexCommit": ["-implex", "-implexCommit"],
     "eta": ["-eta", 0.05],
     "refuse": ["-subIncr", "refuse"],
     "adaptive": ["-subIncr", "adaptive"],
@@ -64,10 +62,9 @@ def _cases():
             if host == "d1b" and alg != "krylov":
                 continue
             out.append((host, alg, "default"))
-    for mat in ("implex", "implexCommit"):
-        for host in ("brick3d", "lbrick3d", "ps", "shell"):
-            for alg in ALGS:
-                out.append((host, alg, mat))
+    for host in ("brick3d", "lbrick3d", "ps", "shell"):
+        for alg in ALGS:
+            out.append((host, alg, "implex"))
     out += [("brick3d", "newton", "eta"), ("brick3d", "krylov", "eta"), ("pe", "newton", "eta"),
             ("brick3d", "newton", "refuse"), ("brick3dcr", "newton", "refuse"), ("brick3dcr", "krylov", "refuse"),
             ("brick3dc", "newton", "adaptive"), ("brick3dcr", "newton", "adaptive")]
@@ -320,19 +317,9 @@ def digest(r):
     return {k: r[k] for k in ("pre", "steps", "pts", "warnings")}
 
 
-# the per-return-map-call counters: -implexCommit runs the implicit return once per step instead of once per trial, so
-# these (and the warning lines) count calls, not results -- excluded when comparing -implexCommit against -implex
-CALL_COUNTERS = ("substeps", "returnFailures")
-
-
-def diff(a, b, ignore=()):
-    """'' when the two digests are bit-identical, else a short description of the first difference. ``ignore`` names
-    Gauss-point diagnostics to leave out (and then the warning count too)."""
+def diff(a, b):
+    """'' when the two digests are bit-identical, else a short description of the first difference."""
     da, db = digest(a), digest(b)
-    if ignore:
-        for d in (da, db):
-            d["pts"] = {k: v for k, v in d["pts"].items() if k not in ignore}
-            d["warnings"] = 0
     if da == db:
         return ""
     if da["pre"] != db["pre"]:
@@ -391,22 +378,15 @@ def _main(argv):
             ref = json.load(f)
         with open(argv[2]) as f:
             new = json.load(f)
-        mp = {}
-        if "--map" in argv:
-            a, b = argv[argv.index("--map") + 1].split("=")
-            mp[a] = b
         bad = 0
         n = 0
         seen = {}
         for key in sorted(new):
-            host, alg, mat = key.split("/")
-            if mp and mat not in mp:
-                continue                    # --map compares only the mapped cases
-            rkey = "%s/%s/%s" % (host, alg, mp.get(mat, mat))
+            rkey = key
             if rkey not in ref:
                 continue
             n += 1
-            d = diff(ref[rkey], new[key], CALL_COUNTERS if mp else ())
+            d = diff(ref[rkey], new[key])
             br = branches(new[key])
             for k, v in br.items():
                 seen[k] = seen.get(k, False) or v

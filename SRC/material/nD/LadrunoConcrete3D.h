@@ -63,7 +63,6 @@
 #include <NDMaterial.h>
 #include <Matrix.h>
 #include <Vector.h>
-#include <LadrunoImplexClock.h>   // Ladruno WP-260c2: -implexClock step|pseudo
 
 namespace Ladruno { namespace Concrete3D { struct TangentPlan; struct Params; struct State; } }   // WP-260c2
 
@@ -86,8 +85,7 @@ class LadrunoConcrete3D : public NDMaterial {
                     double hoopK = 0.0, double hoopFy = 1.0e30, int dimMode = DIM_3D,
                     int tensionLaw = 1, double epsFcUser = 0.0, int flowPotential = 1,
                     int compDrive = 1, bool verbose = false, int tcTemper = 2, int subIncrMode = 0,
-                    double omegaDead = 0.998, bool eagerTangent = false, bool implexCommit = false,
-                    int implexClockMode = -1);
+                    double omegaDead = 0.998, bool eagerTangent = false);
   LadrunoConcrete3D(const LadrunoConcrete3D&) = delete;              // WP-260c2: owns tanPlan
   LadrunoConcrete3D& operator=(const LadrunoConcrete3D&) = delete;
   ~LadrunoConcrete3D();
@@ -124,11 +122,6 @@ class LadrunoConcrete3D : public NDMaterial {
   bool ladrunoThreadSafeForm(void) const { return this->ladrunoThreadSafeUpdate(); }
 
   double getRho(void) { return rho; }
-
-  // Ladruno WP-260c2 (Contract #1b, on the existing API): the IMPL-EX error of the last commit,
-  // max(|omega_t~ - omega_t|, |omega_c~ - omega_c|) between the extrapolated (explicit) damage the step ran
-  // on and the implicit damage committed. 0 without -implex.
-  double getImplexError(void) const { return implexError; }
 
   int sendSelf(int commitTag, Channel& theChannel);
   int recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& theBroker);
@@ -222,7 +215,7 @@ class LadrunoConcrete3D : public NDMaterial {
   int    lastStatus;           // 0 converged, 2 no-converge (honest off-surface flag) of the LAST integrate()
   bool   trialRefused;         // the last setTrialStrain returned LADRUNO_MATERIAL_REFUSED (rule B); commitState refuses it
 
-  // ---- Ladruno WP-260c2: lazy tangent + commit-deferred IMPL-EX ----
+  // ---- Ladruno WP-260c2: lazy tangent ----
   // A trial on a non-condensed, non-confined view records what its tangent needs (tanPlan) and forms
   // no tangent; getTangent() forms it from that record on the first request after the trial and keeps it
   // (tanValid) until the next trial or a revert. The condensed views (sigma_22 = 0 Newton) and the
@@ -230,24 +223,13 @@ class LadrunoConcrete3D : public NDMaterial {
   // (a test switch, not serialized) forces the pre-WP eager path on every view.
   bool   eagerTangent;
   bool   tanValid;             // Dtan6 holds the current trial's tangent
-  double trialLch, trialEpsFc, trialDt;   // the last kernel trial's Params inputs (lch, eps_fc) and dt
+  double trialLch, trialEpsFc;            // the last kernel trial's Params inputs (lch, eps_fc)
   double nKernelTrial, nTanForm;          // diagnostics "tangentForms": kernel trials, tangents formed (cumulative)
   Ladruno::Concrete3D::TangentPlan* tanPlan;   // owned (one per instance; getCopy builds a fresh one)
-  // -implexCommit (G-OPT, needs -implex): the trial evaluates only the explicit (extrapolated) stress and
-  // the implicit return map runs once, at commitState, at the converged strain with the trial's Params and
-  // dt; a failed commit-time return refuses the commit (WP-99 latch). implexPending = the last trial deferred it.
-  bool   implexCommit;
-  bool   implexPending;
-  int    implexClockMode;      // -1 = the legacy raw ops_Dt ratio (default); LadrunoImplexClock::STEP / PSEUDO
-  LadrunoImplexClock implexClock;
-  double implexWtX, implexWcX; // the extrapolated damages the last trial ran on (IMPL-EX error)
-  double implexError;          // getImplexError()
   void   fillParams(Ladruno::Concrete3D::Params& p, double lch, double epsFc) const;
   void   fillCommitted(Ladruno::Concrete3D::State& in) const;
   void   absorbKernelOut(const Ladruno::Concrete3D::State& out);   // trial (_t) state <- the kernel's out
   void   noteReturnStatus(int subInfo);                             // nSub/nFail + the budgeted warning
-  double implexDt(void);       // the dt the IMPL-EX extrapolation reads (raw ops_Dt, or the clock's)
-  int    integrateCommit(void);     // -implexCommit: the deferred implicit return map, at commitState
 
   // helpers
   // One kernel call; returns its status (0 / 2). setTrialStrain returns LADRUNO_MATERIAL_REFUSED when

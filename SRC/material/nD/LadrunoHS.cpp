@@ -140,7 +140,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   double rho = 0.0;
   int stage = 1;
   bool implex = false;
-  int implexOpts = 0;          // Ladruno WP-260c2: LadrunoHS::IMPLEX_COMMIT | IMPLEX_FREEZE_GE
+  int implexOpts = 0;          // Ladruno WP-260c2: LadrunoHS::IMPLEX_FREEZE_GE
   bool hasSig0 = false;
   double sig0Comp[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
@@ -297,8 +297,6 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
       }
     } else if (std::strcmp(flag, "-implex") == 0) {
       implex = true;
-    } else if (std::strcmp(flag, "-implexCommit") == 0) {   // Ladruno WP-260c2 (G-OPT)
-      implexOpts |= LadrunoHS::IMPLEX_COMMIT;
     } else if (std::strcmp(flag, "-implexGe") == 0) {       // Ladruno WP-260c2 (G-OPT): secant (default) | frozen
       if (OPS_GetNumRemainingInputArgs() < 1) {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -implexGe wants secant or frozen\n";
@@ -341,7 +339,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   }
 
   if (implexOpts != 0 && !implex) {
-    opserr << "WARNING LadrunoHS (tag " << tag << "): -implexCommit / -implexGe need -implex\n";
+    opserr << "WARNING LadrunoHS (tag " << tag << "): -implexGe needs -implex\n";
     return nullptr;
   }
   if (!p.finalize()) {
@@ -400,9 +398,7 @@ LadrunoHS::LadrunoHS()
     cEps22_comp_(0.0),
     d22Slope_(0.0),
     refused_(false),
-    implexCommit_(false),
     implexFreezeGe_(false),
-    implexPending_(false),
     implexError_(0.0),
     registered_in_tag_map_(false),
     stageGenSeen_(0) {   // Ladruno WP-258: 0 is never a generation -> first call syncs
@@ -412,7 +408,6 @@ LadrunoHS::LadrunoHS()
     dsig_p_n_[i]       = 0.0;
     dsig_p_trial_[i]   = 0.0;
     sig_impl_trial_[i] = 0.0;
-    sig_tr_trial_[i]   = 0.0;
   }
   this->setupDim();
   this->revertToStart();
@@ -441,9 +436,7 @@ LadrunoHS::LadrunoHS(int tag,
     cEps22_comp_(0.0),
     d22Slope_(0.0),
     refused_(false),
-    implexCommit_(implex && (implexOpts & IMPLEX_COMMIT) != 0),
     implexFreezeGe_(implex && (implexOpts & IMPLEX_FREEZE_GE) != 0),
-    implexPending_(false),
     implexError_(0.0),
     registered_in_tag_map_(true),
     stageGenSeen_(0) {   // Ladruno WP-258: 0 is never a generation -> first call syncs
@@ -453,7 +446,6 @@ LadrunoHS::LadrunoHS(int tag,
     dsig_p_n_[i]       = 0.0;
     dsig_p_trial_[i]   = 0.0;
     sig_impl_trial_[i] = 0.0;
-    sig_tr_trial_[i]   = 0.0;
   }
   this->setupDim();
   if (condense_) {
@@ -699,32 +691,6 @@ int LadrunoHS::integrate3D(const double epsComp[6]) {
     double di = epsComp[i] - st_n_.eps[i];
     deps_norm_sq += di * di;
   }
-  if (implex_ && implexCommit_) {
-    // Ladruno WP-260c2 -implexCommit: the IMPL-EX predictor alone. The reported stress and tangent are the ones the
-    // -implex trial below reports (the same kernel call); return_map_3d_comp's own refusals of the strain (non-finite,
-    // |deps| > 5) are applied here, and its implicit return runs at commitState (integrateImplexCommit).
-    for (int i = 0; i < 6; ++i) {
-      if (!std::isfinite(epsComp[i])) return -1;
-    }
-    if (deps_norm_sq > 25.0) return -1;
-    st_trial_ = st_n_;
-    for (int i = 0; i < 6; ++i) st_trial_.eps[i] = epsComp[i];
-    double C_exact[6][6];
-    implex_predictor_3d_comp(params_, st_n_, epsComp, sig_tr_trial_, Dtan_, C_exact, implexFreezeGe_);
-    for (int i = 0; i < 6; ++i) st_trial_.sig[i] = sig_tr_trial_[i] - dsig_p_n_[i];
-    d22Slope_ = Dtan_[2][2];
-    for (int i = 0; i < 6; ++i)
-      for (int j = 0; j < 6; ++j) Dtan_[i][j] = C_exact[i][j];
-    implexPending_ = true;
-    for (int i = 0; i < 6; ++i) {
-      if (!std::isfinite(st_trial_.sig[i])) return -1;
-      for (int j = 0; j < 6; ++j) {
-        if (!std::isfinite(Dtan_[i][j])) return -1;
-      }
-    }
-    return 0;
-  }
-  implexPending_ = false;
   // WP-260c2: under -implex the implicit tangent is never reported (the IMPL-EX one replaces it below): skip it
   ActiveRegime reg = return_map_3d_comp(params_, st_n_, epsComp, st_trial_, Dtan_, !implex_);
   if (reg == REGIME_REFUSED) {
@@ -918,16 +884,6 @@ int LadrunoHS::commitState(void) {
     ladrunoNoteCommitRefusal();
     return LADRUNO_MATERIAL_REFUSED;
   }
-  // Ladruno WP-260c2 -implexCommit: the implicit return map the trials deferred, at the converged strain. A refusal
-  // refuses the commit (fail-closed) and restores the committed state, like a refused trial.
-  if (implexPending_) {
-    implexPending_ = false;
-    if (this->integrateImplexCommit() < 0) {
-      ladrunoNoteCommitRefusal();
-      this->revertToLastCommit();
-      return LADRUNO_MATERIAL_REFUSED;
-    }
-  }
   if (implex_ && stage_ == 1) {     // WP-260c2: getImplexError()
     double num = 0.0, den = 0.0;
     for (int i = 0; i < 6; ++i) {
@@ -974,34 +930,6 @@ int LadrunoHS::revertToLastCommit(void) {
     }
   }
   refused_ = false;
-  implexPending_ = false;          // WP-260c2: a reverted trial's deferred implicit map is dropped with it
-  return 0;
-}
-
-// Ladruno WP-260c2 -implexCommit: what the -implex trial's return_map_3d_comp call computed, run at commitState on the
-// last trial's strain (st_trial_.eps) from the committed state; the trial's reported stress (st_trial_.sig) and tangent
-// are kept. Writes only this instance's members (the commit loop threads, WP-258).
-int LadrunoHS::integrateImplexCommit(void) {
-  double eps[6];
-  double deps_norm_sq = 0.0;
-  for (int i = 0; i < 6; ++i) {
-    eps[i] = st_trial_.eps[i];
-    double di = eps[i] - st_n_.eps[i];
-    deps_norm_sq += di * di;
-  }
-  LadrunoHSKernel::HSState st;
-  double Cscratch[6][6];
-  ActiveRegime reg = return_map_3d_comp(params_, st_n_, eps, st, Cscratch, false);
-  if (reg == REGIME_REFUSED) return -1;
-  regime_trial_ = (reg == REGIME_ELASTIC && deps_norm_sq <= 1.0e-30) ? regime_n_ : reg;
-  double sx[6];
-  for (int i = 0; i < 6; ++i) {
-    sig_impl_trial_[i] = st.sig[i];
-    dsig_p_trial_[i]   = sig_tr_trial_[i] - sig_impl_trial_[i];
-    sx[i]              = st_trial_.sig[i];
-  }
-  st_trial_ = st;
-  for (int i = 0; i < 6; ++i) st_trial_.sig[i] = sx[i];
   return 0;
 }
 
@@ -1027,8 +955,7 @@ int LadrunoHS::revertToStart(void) {
   regime_trial_ = REGIME_ELASTIC;
   cEps22_comp_  = 0.0;
   refused_      = false;
-  implexPending_ = false;          // WP-260c2
-  implexError_   = 0.0;
+  implexError_   = 0.0;           // WP-260c2
   for (int i = 0; i < 6; ++i) {
     dsig_p_n_[i]       = 0.0;
     dsig_p_trial_[i]   = 0.0;
@@ -1056,13 +983,11 @@ NDMaterial* LadrunoHS::getCopy(void) {
   copy->regime_trial_ = this->regime_trial_;
   copy->cEps22_comp_  = this->cEps22_comp_;
   copy->refused_      = this->refused_;
-  copy->implexPending_ = this->implexPending_;   // WP-260c2
-  copy->implexError_   = this->implexError_;
+  copy->implexError_  = this->implexError_;     // WP-260c2
   for (int i = 0; i < 6; ++i) {
     copy->dsig_p_n_[i]       = this->dsig_p_n_[i];
     copy->dsig_p_trial_[i]   = this->dsig_p_trial_[i];
     copy->sig_impl_trial_[i] = this->sig_impl_trial_[i];
-    copy->sig_tr_trial_[i]   = this->sig_tr_trial_[i];
     for (int j = 0; j < 6; ++j) {
       copy->Dtan_[i][j]   = this->Dtan_[i][j];
       copy->Dtan_n_[i][j] = this->Dtan_n_[i][j];
@@ -1254,9 +1179,7 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   {                                                   // WP-260c2: see sendSelf
     const int iw     = static_cast<int>(data(c++));
     implex_          = (iw & 1) != 0;
-    implexCommit_    = implex_ && ((iw >> 1) & IMPLEX_COMMIT) != 0;
     implexFreezeGe_  = implex_ && ((iw >> 1) & IMPLEX_FREEZE_GE) != 0;
-    implexPending_   = false;
   }
   has_sig0_                = (data(c++) != 0.0);
   for (int i = 0; i < 6; ++i) sig0_comp_[i] = data(c++);

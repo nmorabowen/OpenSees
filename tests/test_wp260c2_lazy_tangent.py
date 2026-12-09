@@ -1,4 +1,4 @@
-"""WP-260c2 -- the lazy material tangent and the commit-deferred IMPL-EX of LadrunoConcrete3D / LadrunoHS.
+"""WP-260c2 -- the lazy material tangent of LadrunoConcrete3D and the IMPL-EX trial work of LadrunoHS.
 
 LAZY TANGENT (G-BYTE). A LadrunoConcrete3D trial on a non-condensed, non-confined view records what its tangent
 needs and forms none; getTangent() forms it from that record on the first request after the trial. `-eagerTangent`
@@ -20,12 +20,12 @@ needs and forms none; getTangent() forms it from that record on the first reques
     tangents where the element or the algorithm asks for none (`tangentForms`).
   The battery against a reference BUILD (origin/ladruno) is the script's `compare` mode; see the ledger fragment.
 
-COMMIT-DEFERRED IMPL-EX (G-OPT, opt-in). `-implexCommit` (both materials) runs the implicit return map once, at
-commitState, instead of in every trial. On a path where no return map refuses, it equals `-implex` bit for bit
-(the reported stress and tangent come from the same explicit evaluation; the committed state from the same implicit
-call on the same strain): gated here at the material point and in finite elements. Where a return refuses, the
-refusal moves from the trial to the commit (fail-closed): gated by `test_implex_commit_refusal_fails_closed`.
-`LadrunoHS -implexGe frozen` (HSsmall) freezes Ge at the committed state (kernel check in hs_implex_skip_check.cpp).
+LADRUNOHS -implex (G-BYTE): the trial no longer forms the implicit tangent it never reports (kernel check in
+tests/_testbed/hs_implex_skip_check.cpp). `LadrunoHS -implexGe frozen` (G-OPT, HSsmall) freezes Ge at the committed
+state, so a step is linear and the IMPL-EX tangent symmetric (kernel check there + the FE test below).
+
+The commit-deferred IMPL-EX (-implexCommit) was dropped from this WP: Domain::commit() aborts the analysis after a
+WP-99 commit refusal, so moving a refusal from the trial to the commit turns a recoverable cut step into an abort.
 """
 import json
 import os
@@ -77,8 +77,6 @@ def test_hs_kernel_implex_skip_and_frozen_ge(tmp_path):
 
 # ------------------------------------------------------------------------------------------------ material point
 C3D = "LadrunoConcrete3D 1 30000.0 0.2 30.0 3.0 0.1 5.0 -lch 50.0"
-HSARGS = ("LadrunoHS 1 35000.0 35000.0 105000.0 0.5 10.0 38.0 8.0 -nu 0.2 -pref 100.0 -Rf 0.9 -OCR 1.5 "
-          "-sig03 120.0 60.0 60.0")
 _ORDER = {"ThreeDimensional": 6, "PlaneStrain": 3, "PlaneStress": 3, "PlateFiber": 5, "BeamFiber": 3}
 
 
@@ -162,46 +160,17 @@ def test_material_point_lazy_equals_eager(view, flags, scale, tmp_path):
     assert len(ks) > 2 and (lazy.count("C") > 10 or lazy.count("R") > 5), (len(ks), lazy.count("C"), lazy.count("R"))
 
 
-# the materials and paths of the IMPL-EX equivalence at the material point: no return map refuses on them
-_MPI_CASES = [("c3d", "ThreeDimensional", 1.5e-4), ("c3d", "PlaneStrain", 1.5e-4), ("c3d", "PlaneStress", 1.5e-4),
-              ("c3d", "ThreeDimensional", 1.0e-3), ("hs", "ThreeDimensional", 4.0e-4), ("hs", "PlaneStrain", 4.0e-4),
-              ("hs_small", "ThreeDimensional", 4.0e-4)]
-
-
-def _mat(kind):
-    if kind == "c3d":
-        return C3D + " -implex"
-    if kind == "hs":
-        return HSARGS + " -implex"
-    return HSARGS + " -smallStrain 1.0e5 1.0e-4 -implex"
-
-
 @pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
-@pytest.mark.parametrize("kind,view,scale", _MPI_CASES)
-def test_material_point_implex_commit_equals_implex(kind, view, scale, tmp_path):
-    ops = _sequence(7 + int(scale * 1e6), _ORDER[view], scale if kind == "c3d" else -scale)
-    ref = _run_tcl(_tcl(_mat(kind), view, ops), tmp_path, "implex")
-    new = _run_tcl(_tcl(_mat(kind) + " -implexCommit", view, ops), tmp_path, "implexCommit")
-    assert "R" not in ref and "CR" not in ref, "the path must not refuse (it is the converged-path gate)"
-    assert ref == new
-
-
-@pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
-def test_implex_commit_refusal_fails_closed(tmp_path):
-    """Where the implicit return map refuses (-subIncr refuse, large increments): -implex refuses TRIALS (and every
-    commit whose last trial it refused); -implexCommit accepts every trial (they are explicit) and refuses exactly
-    the same COMMITS. Both keep the same committed states: the commit outcomes, and every stress after a final
-    revert-and-probe, agree."""
-    ops = _sequence(0, 6, 2.0e-3) + [("revert",), ("strain", [-1.0e-4, 2.0e-5, 2.0e-5, 0.0, 0.0, 0.0]), ("stress",),
-                                     ("tan",)]
-    mat = C3D + " -implex -subIncr refuse"
-    ref = _run_tcl(_tcl(mat, "ThreeDimensional", ops), tmp_path, "implex")
-    new = _run_tcl(_tcl(mat + " -implexCommit", "ThreeDimensional", ops), tmp_path, "implexCommit")
-    assert ref.count("R") > 0 and new.count("R") == 0            # the trial refusals are gone ...
-    assert new.count("CR") > 0                                   # ... and the commit refuses instead (fail-closed)
-    commits = lambda lines: [ln for ln in lines if ln in ("C", "CR")]
-    assert commits(ref) == commits(new)                          # the same commits are refused
-    assert ref[-3:] == new[-3:]                                  # the same final committed state (probe stress, tangent)
+@pytest.mark.parametrize("view", ["ThreeDimensional", "PlaneStrain", "PlaneStress"])
+def test_implex_non_finite_trial_still_refuses(view, tmp_path):
+    """Under -implex a trial whose strain overflows (the elastic predictor goes to inf) is refused at the trial, and
+    the material stays usable: revert, then an ordinary strain integrates and commits."""
+    n = {"ThreeDimensional": 6, "PlaneStrain": 3, "PlaneStress": 3}[view]
+    small = [-1.0e-4] + [0.0] * (n - 1)
+    huge = [1.0e305] + [0.0] * (n - 1)
+    out = _run_tcl(_tcl(C3D + " -implex", view, [("strain", small), ("commit",), ("strain", huge), ("revert",),
+                                                  ("strain", small), ("commit",)]), tmp_path, "nf")
+    assert out == ["T", "C", "R", "V", "T", "C", "DONE"], out
 
 
 # ------------------------------------------------------------------------------------------------ finite elements
@@ -229,25 +198,11 @@ def test_fe_lazy_equals_eager(key):
             assert formed_l < formed_e, (key, lazy["forms"])
 
 
-_FE_IMPLEX = ["brick3d/krylov/%s", "lbrick3d/newton/%s", "lbrick3d/krylov/%s", "ps/krylov/%s", "shell/krylov/%s"]
-
-
 @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
-@pytest.mark.parametrize("key", _FE_IMPLEX)
-def test_fe_implex_commit_equals_implex(key):
-    ref = gb.run_case(_DIST_BIN, key % "implex")
-    new = gb.run_case(_DIST_BIN, key % "implexCommit")
-    assert all(s[0] == 0 for s in ref["steps"]), "the converged-path gate needs a path with no failed step"
-    # every displacement, load factor, stress, strain, damage and tangent bit; only the per-call counters differ
-    assert gb.diff(ref, new, gb.CALL_COUNTERS) == "", gb.diff(ref, new, gb.CALL_COUNTERS)
-    assert gb.diff(ref, new) != ""                  # (the counters do differ: the return really runs once per step)
-
-
-@pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
-@pytest.mark.parametrize("key", ["brick3d/krylov/default", "brick3d/krylov/implexCommit", "shell/krylov/implexCommit"])
+@pytest.mark.parametrize("key", ["brick3d/krylov/default", "brick3d/krylov/implex", "shell/krylov/implex"])
 def test_fe_threaded_equals_serial(key):
-    """The lazy tangent is formed on the threaded tangent loop and the deferred implicit map on the threaded commit
-    loop (stdBrick, ASDShellQ4): 8 threads give the 1-thread bits."""
+    """The lazy tangent is formed on the threaded tangent loop (stdBrick, ASDShellQ4): 8 threads give the 1-thread
+    bits."""
     one = gb.run_case(_DIST_BIN, key)
     eight = gb.run_case(_DIST_BIN, key, threads=8)
     assert gb.diff(one, eight) == "", gb.diff(one, eight)
@@ -340,14 +295,30 @@ def _hs_fe(mat):
     return json.loads(res[-1][len("RESULT "):])
 
 
+def _tangents(r):
+    return [[float.fromhex(v) for v in p] for p in r["pts"][2::6]]
+
+
 @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
-@pytest.mark.parametrize("small", [False, True])
-def test_fe_hs_implex_commit_equals_implex(small):
-    mat = _HS + (["-smallStrain", 1.0e5, 1.0e-4] if small else [])
-    ref = _hs_fe(mat)
-    new = _hs_fe(mat + ["-implexCommit"])
-    assert all(r == 0 for r in ref["rcs"]) and all(s[0] == 0 for s in ref["steps"])
-    assert ref == new
-    # the push really yields somewhere (a plastic regime) -- not an elastic no-op
-    regimes = {float.fromhex(p[0]) for p in ref["pts"][4::6] if p}
-    assert any(r > 0 for r in regimes), regimes
+def test_fe_hs_implex_frozen_ge():
+    """HSsmall -implex on the footing: the default (secant Ge) IMPL-EX tangent is unsymmetric somewhere; with
+    -implexGe frozen every Gauss-point tangent is symmetric, the run converges, the push yields, the results differ
+    from the secant run (the option is not inert), and implexError (getImplexError) is finite, >= 0 and > 0 somewhere."""
+    mat = _HS + ["-smallStrain", 1.0e5, 1.0e-4]
+    sec = _hs_fe(mat)
+    frz = _hs_fe(mat + ["-implexGe", "frozen"])
+    for r in (sec, frz):
+        assert all(x == 0 for x in r["rcs"]) and all(st[0] == 0 for st in r["steps"])
+        err = [float.fromhex(p[0]) for p in r["pts"][5::6] if p]
+        assert err and all(e >= 0.0 and e == e and e != float("inf") for e in err) and max(err) > 0.0
+    assert frz["steps"] != sec["steps"]
+
+    def asym(K):
+        assert len(K) == 36, len(K)
+        scale = max(abs(x) for x in K) or 1.0
+        return max(abs(K[6 * i + j] - K[6 * j + i]) for i in range(6) for j in range(6)) / scale
+
+    assert max(asym(K) for K in _tangents(sec)) > 1.0e-8
+    assert max(asym(K) for K in _tangents(frz)) <= 1.0e-12
+    regimes = {float.fromhex(p[0]) for p in frz["pts"][4::6] if p}
+    assert any(x > 0 for x in regimes), regimes
