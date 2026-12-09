@@ -226,9 +226,28 @@ printed `PARTLY threaded`.
 d4fail, d5, brick_eas, brick_urik, brick_sas, crush — **0 mismatches in 110 runs** against the
 1-thread digest (binary `a3c2d3bf5`).
 
-### 8.3 Mutation
+### 8.3 Mutation (working tree, built and run, reverted, never committed)
 
-(below)
+Mutant: `LadrunoBrick::stiff` back to a plain class static (`LadrunoBrick.h:293`,
+`LadrunoBrick.cpp:86`), on top of `3d8cac4ae`, built with `build.bat`. Gate:
+**10 of 18 red** — every deck whose LadrunoBrick tangent runs in the threaded tangent loop
+(brick_std, bbar, eas, ssp, urik, urip, sas, crush, d1a, d1b). Green, as they must be: the
+two explicit LadrunoBrick decks (brick_uri, d3c: lumped / SMS mass, no per-step stiffness
+through `stiff`), the refused corot and 2D d4 decks, and the non-brick decks (d4_3d, d4dp,
+d4fail, d5). Reverted (`git checkout`), rebuilt: `ladrunoBuild` = `3d8cac4ae` on both
+binaries.
+
+### 8.5 Final runs on `3d8cac4ae` (after the revert rebuild)
+
+* determinism gate 18 / 18; race stress 0 / 110;
+* neighbouring thread gates `test_wp192_threaded_element_loops.py`,
+  `test_wp258_soil_threads.py`, `test_wp259_concrete_threads.py`: 51 passed;
+* regressions for the touched classes (`test_ladrunoBrick_*`, `test_brick_inertia_skip`,
+  `test_wp195_brick_tangent_cache`, `test_ladrunoMCFTStrip*`, `test_ladrunoNDFiberSection3d*`,
+  `test_ladrunoUniaxialFiber_dowel`, `test_ladruno_mpm_implicit_{engine,gates}`,
+  `test_ladruno_mpm_wp258_soil_threads`, `test_ladruno_sanisand*` incl. the kernel C++ check,
+  `test_wp278_*`): 765 passed, 13 skipped, 3 xfailed;
+* static gates of fork-checklist §1 and `ci/check_quirk_patterns.py`: clean.
 
 ### 8.4 d1a: untimed thread count (Windows, `threadcount.py`, Toolhelp snapshot)
 
