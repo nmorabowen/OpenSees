@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <iomanip>
 
@@ -73,6 +74,102 @@ static bool check_fd_tangent(
   }
   return true;
 }
+
+#ifndef LADRUNO_HS_CHECK_PRE_WP268_KERNEL
+// WP-282 (G03): initialize_state_with_history, the one OCR/POP initial state of every route.
+// Built only against the current header (the pre-WP-268 one has no such function) and printing
+// only to stderr, so the WP-268 bit-identity lane, which compares this harness's stdout across
+// the two headers, is unchanged (quirk "A new check in ladruno_hs_kernel_check.cpp ...").
+//   * INITHIST <id> <p_p> <gamma_p> lines (stderr): parsed by test_ladruno_hs_kernel_cpp.py and
+//     compared with tests/ladruno_hs_reference.py at rel 1e-12 (that file's bar for state fields).
+//     The table is mirrored there as _G03_INITHIST: keep the two in step.
+//   * exit 21 (G03's slot of the WP-282 allocation): the normally consolidated path, and the radial
+//     path with POP = 0, are NOT bit-identical to the memory-free primitive.
+static bool same_init_state(const HSState& a, const HSState& b) {
+  if (std::memcmp(&a.p_p, &b.p_p, sizeof(double)) != 0) return false;
+  if (std::memcmp(&a.gamma_p, &b.gamma_p, sizeof(double)) != 0) return false;
+  if (std::memcmp(a.sig, b.sig, sizeof(a.sig)) != 0) return false;
+  return std::memcmp(&a.void_ratio, &b.void_ratio, sizeof(double)) == 0;
+}
+
+static int check_g03_initialize_with_history() {
+  struct Case { int id; double c, K0nc, OCR, pop; double sig[6]; int path; };
+  const Case cases[] = {
+      {1, 0.0, 0.5, 1.0, 50.0, {100.0, 50.0, 50.0, 0.0, 0.0, 0.0}, OCR_PATH_K0NC},        // A
+      {2, 0.0, 0.5, 1.5, 0.0, {100.0, 50.0, 50.0, 0.0, 0.0, 0.0}, OCR_PATH_K0NC},         // B
+      {3, 0.0, 0.5, 1.5, 0.0, {100.0, 70.0, 70.0, 0.0, 0.0, 0.0}, OCR_PATH_K0NC},         // D
+      {4, 0.0, 0.5, 1.5, 0.0, {100.0, 70.0, 70.0, 0.0, 0.0, 0.0}, OCR_PATH_RADIAL},       // D radial
+      {5, 0.0, 0.5, 1.0, 50.0, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, OCR_PATH_K0NC},            // E
+      {6, 10.0, 0.4264, 2.5, 0.0, {95.0, 40.5, 40.5, 0.0, 0.0, 0.0}, OCR_PATH_K0NC},      // c 10 gravity
+      {7, 0.0, -1.0, 2.5, 0.0, {100.0, 100.0, 100.0, 21.875, 0.0, 0.0}, OCR_PATH_K0NC},   // sheared: eigen
+      {8, 0.0, 0.5, 1.0, 50.0, {100.0, 70.0, 70.0, 0.0, 0.0, 0.0}, OCR_PATH_RADIAL},      // radial, lam = 1.5
+      {9, 0.0, -1.0, 2.5, 0.0, {100.0, 100.0, 100.0, 21.875, 0.0, 0.0}, OCR_PATH_RADIAL}, // sheared radial
+      {10, 10.0, 0.4264, 1.0, 30.0, {95.0, 40.5, 40.5, 0.0, 0.0, 0.0}, OCR_PATH_RADIAL},  // c 10 radial, POP
+      {11, 10.0, 0.4264, 1.0, 30.0, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, OCR_PATH_RADIAL},     // stress-free radial
+      {12, 0.0, 0.5, 1.2, 50.0, {100.0, 50.0, 50.0, 0.0, 0.0, 0.0}, OCR_PATH_K0NC},       // OCR and POP
+  };
+  auto host = [](double c, double K0nc, double OCR, double pop) {
+    HSParams p;
+    p.E50_ref = 35000.0; p.Eoed_ref = 35000.0; p.Eur_ref = 105000.0; p.m = 0.5;
+    p.c = c; p.phi_deg = 42.0; p.psi_deg = 12.0; p.K0nc = K0nc; p.OCR = OCR; p.pop = pop;
+    return p;
+  };
+  for (const Case& cs : cases) {
+    HSParams p = host(cs.c, cs.K0nc, cs.OCR, cs.pop);
+    if (!p.finalize()) return 21;
+    HSState st;
+    initialize_state_with_history(p, cs.sig, st, cs.path);
+    std::cerr << std::setprecision(17) << "INITHIST " << cs.id << " " << st.p_p << " "
+              << st.gamma_p << "\n";
+    // Aliasing: the stage route passes the state's own stress as the input.
+    HSState st_alias;
+    for (int i = 0; i < 6; ++i) st_alias.sig[i] = cs.sig[i];
+    initialize_state_with_history(p, st_alias.sig, st_alias, cs.path);
+    if (!same_init_state(st, st_alias)) {
+      std::fprintf(stderr, "FAIL [g03 alias %d]: st.sig as the input changed the result\n", cs.id);
+      return 21;
+    }
+  }
+
+  // Bit-identity with the memory-free primitive: every NC input on both paths, and radial with
+  // POP = 0 (the pre-G03 -sig0/-sig03 arithmetic, kept by -ocrPath radial).
+  const double sigs[][6] = {{100.0, 50.0, 50.0, 0.0, 0.0, 0.0},
+                            {120.0, 60.0, 60.0, 0.0, 0.0, 0.0},
+                            {100.0, 80.0, 120.0, 0.0, 0.0, 0.0},
+                            {150.0, 95.0, 65.0, 12.0, -8.0, 5.0},
+                            {100.0, 100.0, 100.0, 21.875, 0.0, 0.0},
+                            {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}};
+  for (double c : {0.0, 10.0}) {
+    for (const auto& s : sigs) {
+      HSParams p_nc = host(c, 0.5, 1.0, 0.0);
+      if (!p_nc.finalize()) return 21;
+      for (int path : {OCR_PATH_K0NC, OCR_PATH_RADIAL}) {
+        HSState a, b;
+        initialize_state_with_history(p_nc, s, a, path);
+        initialize_state_from_stress(p_nc, s, b);
+        if (!same_init_state(a, b)) {
+          std::fprintf(stderr, "FAIL [g03 NC bit-identity]: c=%g path=%d p_p %.17g vs %.17g\n", c, path,
+                       a.p_p, b.p_p);
+          return 21;
+        }
+      }
+      for (double ocr : {1.5, 8.0}) {
+        HSParams p_oc = host(c, 0.38, ocr, 0.0);
+        if (!p_oc.finalize()) return 21;
+        HSState a, b;
+        initialize_state_with_history(p_oc, s, a, OCR_PATH_RADIAL);
+        initialize_state_from_stress(p_oc, s, b);
+        if (!same_init_state(a, b)) {
+          std::fprintf(stderr, "FAIL [g03 radial bit-identity]: c=%g OCR=%g p_p %.17g vs %.17g\n", c,
+                       ocr, a.p_p, b.p_p);
+          return 21;
+        }
+      }
+    }
+  }
+  return 0;
+}
+#endif
 
 int main() {
   for (int lode : {LODE_MC, LODE_MN}) {
@@ -345,6 +442,12 @@ int main() {
               << st_out.gamma_p << " " << st_out.p_p << " "
               << C_out[0][0] << " " << C_out[0][1] << " " << C_out[3][3] << "\n";
   }
+#ifndef LADRUNO_HS_CHECK_PRE_WP268_KERNEL
+  {
+    const int rc_g03 = check_g03_initialize_with_history();   // WP-282 (G03), stderr only
+    if (rc_g03 != 0) return rc_g03;
+  }
+#endif
   std::cout << "LADRUNO_HS_KERNEL_OK\n";
   return 0;
 }

@@ -97,6 +97,8 @@ def _hostun_args(tag: int = 1, **kw) -> list:
         args += ["-OCR", kw.pop("OCR")]
     if "pop" in kw:
         args += ["-pop", kw.pop("pop")]
+    if "ocrPath" in kw:                       # WP-282 (G03)
+        args += ["-ocrPath", kw.pop("ocrPath")]
     if "e0" in kw:
         args += ["-e0", kw.pop("e0")]
     if "emax" in kw:
@@ -1313,3 +1315,209 @@ def test_implex_hssmall_and_condensed_planestress_and_responses():
     rel_err_ps = np.linalg.norm(tan_ps - tan_ps_fd) / max(1.0, np.linalg.norm(tan_ps_fd))
     assert rel_err_ps < 1.0e-5
 
+
+
+# ==============================================================================
+# WP-282 (G03): one PLAXIS K0nc-line OCR/POP initial state for every route
+# ==============================================================================
+# Deck: HOST (E50 = Eoed = 35000, Eur = 105000, m 0.5, c 0, phi 42, psi 12, Rf 0.9, pref 100)
+# with K0nc = 0.5, one prescribed stdBrick. Tolerances, fixed before the first run:
+#   p_p      rel 1e-12 against the closed form: the kernel differs only in the order of one
+#            3-term sum and a sqrt (~1e-16);
+#   gamma_p  abs 1e-12, the bar the stage test below already uses for its closed form;
+#   route independence (p_p, gamma_p) rel 1e-12.
+_G03_K0NC = 0.5
+_G03_REL = 1.0e-12
+_G03_GAM_ABS = 1.0e-12
+
+
+def _g03_cone_gamma(sig3_pre: float, q_pre: float) -> float:
+    """HOST hyperbolic cone in TXC, Phi = (2/Ei) q / (1 - q/qa) - 2 q / Eur (the closed form of the
+    stage test below), at sigma_3 = sig3_pre, q = q_pre."""
+    sin_phi = math.sin(math.radians(42.0))
+    qa = (2.0 * sin_phi / (1.0 - sin_phi)) * sig3_pre / 0.9
+    ei = (2.0 * 35000.0 / (2.0 - 0.9)) * (sig3_pre / 100.0) ** 0.5
+    eur = 105000.0 * (sig3_pre / 100.0) ** 0.5
+    return (2.0 / ei) * (q_pre / (1.0 - q_pre / qa)) - 2.0 * q_pre / eur
+
+
+def _g03_plaxis_pair(alpha: float, sigma_p: float, K0nc: float = _G03_K0NC):
+    """PLAXIS 2015 Material Models Manual Eqs 2.45-2.46 (c = 0): p_p is the cap through
+    sigma_1 = sigma_p, sigma_2 = sigma_3 = K0nc sigma_p; gamma_p is the cone through that state."""
+    p_pre = (1.0 + 2.0 * K0nc) / 3.0 * sigma_p
+    q_pre = (1.0 - K0nc) * sigma_p
+    p_p = math.sqrt(p_pre * p_pre + (q_pre / alpha) ** 2)
+    return p_p, _g03_cone_gamma(K0nc * sigma_p, q_pre)
+
+
+def _g03_read():
+    return (ops.eleResponse(1, "material", 1, "pp")[0],
+            ops.eleResponse(1, "material", 1, "gamma_p")[0])
+
+
+def _g03_start(**kw):
+    """(p_p, gamma_p) at the start (constructor / revertToStart route)."""
+    _build_prescribed_cube(_hostun_args(1, K0nc=_G03_K0NC, **kw))
+    return _g03_read()
+
+
+def _g03_flip(**kw):
+    """(p_p, gamma_p) right after updateMaterialStage 0 -> 1, with no strain (stage route)."""
+    _build_prescribed_cube(_hostun_args(1, K0nc=_G03_K0NC, stage=0, **kw))
+    ops.updateMaterialStage("-material", 1, "-stage", 1)
+    return _g03_read()
+
+
+def _g03_assert_pair(got, want, label):
+    assert abs(got[0] - want[0]) <= _G03_REL * abs(want[0]), f"{label}: p_p {got[0]!r} vs {want[0]!r}"
+    assert abs(got[1] - want[1]) <= _G03_GAM_ABS, f"{label}: gamma_p {got[1]!r} vs {want[1]!r}"
+
+
+def test_g03_ocr_pop_initialisation_is_plaxis_and_route_independent():
+    """WP-282 (G03): OCR and POP build the initial state on the PLAXIS K0nc line on every route.
+
+    PLAXIS (MMM 2015 Eqs 2.41-2.46) takes sigma_p = max(OCR sigma_v, sigma_v + POP) with
+    sigma_v = sigma_1 here, and puts the cap through sigma_1 = sigma_p, sigma_2 = sigma_3 =
+    K0nc sigma_p. Before G03 the -sig03 route added POP to p_eq (case A +6.2 %), scaled p_eq of an
+    OC K0 input radially (case D +1.8 %), took gamma_p at the current stress, the stage route
+    seeded gamma_p on another line (+22 %), and the stress-free start seeded no gamma_p.
+    `-ocrPath radial` keeps the pre-G03 -sig0/-sig03 arithmetic (POP = 0); the default (`auto`)
+    is radial at an isotropic -sig0/-sig03 start and k0nc everywhere else.
+    """
+    # The expected pair at sigma_1 = 100 with OCR 1.5 or POP 50 (sigma_p = 150):
+    _build_prescribed_cube(_hostun_args(1, K0nc=_G03_K0NC))
+    alpha = ops.eleResponse(1, "material", 1, "capParams")[0]
+    pair150 = _g03_plaxis_pair(alpha, 150.0)
+
+    # Every route with sigma_1 = 100 and OCR 1.5 or POP 50 gives the PLAXIS pair:
+    cases = {
+        "A  -sig03 100 50 50 -pop 50": _g03_start(sig03=(100.0, 50.0, 50.0), pop=50.0),
+        "B  -sig03 100 50 50 -OCR 1.5": _g03_start(sig03=(100.0, 50.0, 50.0), OCR=1.5),
+        "C  stage flip, -pop 50": _g03_flip(sig03=(100.0, 50.0, 50.0), pop=50.0),
+        "C2 stage flip, -OCR 1.5": _g03_flip(sig03=(100.0, 50.0, 50.0), OCR=1.5),
+        "D  -sig03 100 70 70 -OCR 1.5 (OC K0 input)": _g03_start(sig03=(100.0, 70.0, 70.0), OCR=1.5),
+        "F' -sig0 100 -OCR 1.5 -ocrPath k0nc": _g03_start(sig0=100.0, OCR=1.5, ocrPath="k0nc"),
+        "G  -sig0 100 -OCR 1.5, stage flip (auto: k0nc at the flip)": _g03_flip(sig0=100.0, OCR=1.5),
+        "H  -sig03 100 50 50 -OCR 1.2 -pop 50 (max: POP wins)":
+            _g03_start(sig03=(100.0, 50.0, 50.0), OCR=1.2, pop=50.0),
+    }
+    for label, got in cases.items():
+        _g03_assert_pair(got, pair150, label)
+    ref_pair = cases["A  -sig03 100 50 50 -pop 50"]
+    for label, got in cases.items():      # route independence, among the measured pairs
+        assert abs(got[0] - ref_pair[0]) <= _G03_REL * ref_pair[0], label
+        assert abs(got[1] - ref_pair[1]) <= _G03_REL * ref_pair[1], label
+
+    # E: stress-free start, -pop 50 -> sigma_p = POP = 50 on the K0nc line (p_p as before G03;
+    # gamma_p was 0). An explicit -ocrPath radial falls back to k0nc: no stress to scale. Read in
+    # stage 0: in stage 1 the element's first update (zero strain) moves a stress-free c = 0 point
+    # to the apex p_min and books ~1.8e-5 of gamma_p (pre-existing: integrate3D runs the return map
+    # on a zero increment too), so the trial state there is not the start state.
+    pair50 = _g03_plaxis_pair(alpha, 50.0)
+    _g03_assert_pair(_g03_start(pop=50.0, stage=0), pair50, "E  stress-free -pop 50 (start)")
+    _g03_assert_pair(_g03_start(pop=50.0, stage=0, ocrPath="radial"), pair50, "E' stress-free radial")
+    _g03_assert_pair(_g03_flip(pop=50.0), pair50, "E  stress-free -pop 50 (flip)")
+
+    # F: isotropic -sig0 with OCR > 1 keeps the radial (FLAC3D) arithmetic exactly: p_p = OCR p_eq.
+    for kw in (dict(), dict(ocrPath="auto"), dict(ocrPath="radial")):
+        pp, gp = _g03_start(sig0=100.0, OCR=1.5, **kw)
+        assert pp == 150.0 and gp == 0.0, (kw, pp, gp)
+    # ... and an explicit radial at the flip stays radial:
+    pp, gp = _g03_flip(sig0=100.0, OCR=1.5, ocrPath="radial")
+    assert pp == 150.0 and gp == 0.0, (pp, gp)
+
+    # D-radial: -ocrPath radial on an anisotropic -sig03 is the pre-G03 arithmetic (POP = 0):
+    # p_p = OCR p_eq(current), gamma_p = Phi_s(current), i.e. the memory-free oracle primitive.
+    p_host = ref.HSParams(35000.0, 35000.0, 105000.0, 0.5, 0.0, 42.0, 12.0, K0nc=_G03_K0NC, OCR=1.5)
+    st_old = ref.initialize_state_from_stress(p_host, np.array([100.0, 70.0, 70.0, 0.0, 0.0, 0.0]))
+    got = _g03_start(sig03=(100.0, 70.0, 70.0), OCR=1.5, ocrPath="radial")
+    _g03_assert_pair(got, (st_old.p_p, st_old.gamma_p), "D-radial")
+    assert got[0] > pair150[0] * (1.0 + 1.0e-3)       # 128.65, not the K0nc-line 126.38
+
+    # Normally consolidated: unchanged, the memory-free primitive at the current stress.
+    p_nc = ref.HSParams(35000.0, 35000.0, 105000.0, 0.5, 0.0, 42.0, 12.0, K0nc=_G03_K0NC)
+    for sig, route in (((100.0, 50.0, 50.0), _g03_start), ((100.0, 50.0, 50.0), _g03_flip)):
+        st_nc = ref.initialize_state_from_stress(p_nc, np.array([*sig, 0.0, 0.0, 0.0]))
+        _g03_assert_pair(route(sig03=sig), (st_nc.p_p, st_nc.gamma_p), f"NC {route.__name__}")
+
+    # The parser refuses an unknown or missing -ocrPath word.
+    for bad in (_hostun_args(1, ocrPath="plaxis"), _hostun_args(1) + ["-ocrPath"]):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 3)
+        with pytest.raises(Exception):
+            ops.nDMaterial(*bad)
+
+
+def test_g03_ocr_path_survives_database_roundtrip(capfd):
+    """WP-282 (G03): -ocrPath rides in the has_sig0 wire slot (bit 0 has_sig0, bits 1-2 the ocr code
+    1 k0nc / 2 radial / 3 auto-isotropic), so a restored LadrunoHS reverts and flips on the path it
+    was SAVED with, not on the path of the skeleton it was restored into (built here with the other
+    path on purpose). Round 2 restores with no skeleton (the broker builds the material)."""
+    base = dict(K0nc=0.38, OCR=2.0)
+    decks = (
+        # (label, saved deck, skeleton deck, printed path, stage route?)
+        ("radial", dict(sig03=(120.0, 60.0, 60.0), ocrPath="radial"), dict(sig03=(120.0, 60.0, 60.0)),
+         "radial", False),
+        ("default k0nc", dict(sig03=(120.0, 60.0, 60.0)), dict(sig03=(120.0, 60.0, 60.0), ocrPath="radial"),
+         "k0nc", False),
+        ("auto iso", dict(sig0=100.0, stage=0), dict(sig0=100.0, stage=0, ocrPath="radial"),
+         "auto", True),
+    )
+
+    def build(deck):
+        _build_prescribed_cube(_hostun_args(1, **base, **deck))
+
+    def probe():
+        return (list(ops.eleResponse(1, "material", 1, "stress"))
+                + list(ops.eleResponse(1, "material", 1, "state")))
+
+    def fresh(deck, flip):
+        build(deck)
+        start = _g03_read()
+        if not flip:
+            return start, None
+        ops.updateMaterialStage("-material", 1, "-stage", 1)
+        return start, _g03_read()
+
+    for label, deck, skel, printed, staged in decks:
+        start, flipped = fresh(deck, staged)
+        start_s, flipped_s = fresh(skel, staged)
+        # non-vacuous: the skeleton's path gives another start (or flip) state
+        assert start != start_s or flipped != flipped_s, label
+
+        build(deck)
+        assert _impose_cube_strain_open(np.array([-2.0e-4, 0.0, 0.0, 1.0e-4, 0.0, 0.0])) == 0
+        before = probe()
+        with tempfile.TemporaryDirectory(prefix="ladruno_g03_", ignore_cleanup_errors=True) as td:
+            dbpath = os.path.join(td, "g03")
+            try:
+                ops.database("File", dbpath)
+            except Exception as exc:  # noqa: BLE001 - build without FE_Datastore
+                pytest.skip(f"database() unsupported in this build: {exc}")
+            for commit_tag in (1, 2):
+                ops.save(commit_tag)
+                ops.wipe()
+                if commit_tag == 1:
+                    build(skel)          # round 1 lands on a skeleton with the OTHER path
+                ops.database("File", dbpath)
+                ops.restore(commit_tag)
+                after = probe()
+                # restore copies the doubles; the shared database_roundtrip bar (rtol 1e-10)
+                for i, (b, a) in enumerate(zip(before, after)):
+                    assert abs(a - b) <= 1.0e-10 * abs(b) + 1.0e-12, (label, commit_tag, i, b, a)
+
+            capfd.readouterr()
+            ops.printModel("-ele", 1)
+            out = capfd.readouterr()
+            assert f"ocrPath={printed}" in out.out + out.err, (label, out.out[-400:], out.err[-400:])
+
+            ops.reset()                  # revertToStart on the restored instance: its start route
+            got = _g03_read()
+            assert abs(got[0] - start[0]) <= _G03_REL * start[0], (label, got, start)
+            assert abs(got[1] - start[1]) <= _G03_REL * max(start[1], 1.0e-300), (label, got, start)
+            if staged:                   # ... and its flip route
+                ops.updateMaterialStage("-material", 1, "-stage", 1)
+                got = _g03_read()
+                assert abs(got[0] - flipped[0]) <= _G03_REL * flipped[0], (label, got, flipped)
+                assert abs(got[1] - flipped[1]) <= _G03_REL * flipped[1], (label, got, flipped)
+            ops.wipe()
