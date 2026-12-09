@@ -689,6 +689,16 @@ static inline int concrete3DTrialCode(bool failed)
   return failed ? LADRUNO_MATERIAL_REFUSED : 0;
 }
 
+// #1231 (WP-260c2): under IMPL-EX the trial refuses on its REPORTED stress, not on the implicit companion return. The
+// explicit stress (Kernel.h implexExplicit) has no status of its own, so a non-finite trial strain or reported stress
+// (an overflowing strain: the elastic predictor goes to inf) is caught here.
+static inline bool concrete3DFinite6(const double* a)
+{
+  for (int i = 0; i < 6; ++i)
+    if (!std::isfinite(a[i])) return false;
+  return true;
+}
+
 // ===========================================================================
 //  strain interface (element passes ENGINEERING shear; kernel wants TENSOR shear)
 //
@@ -741,9 +751,10 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
     // Ladruno #1231 (WP-260c2, behaviour change): under -implex the stress and tangent this trial reports come from
     // the extrapolated damage and never read the implicit companion return, so its failure at a Newton iterate does
     // not refuse the trial. It stays in lastStatus: if the return fails at the CONVERGED strain, commitState refuses
-    // the commit through the WP-99 latch (the step is cut, the committed state stays clean).
+    // the commit through the WP-99 latch (the step is cut, the committed state stays clean). A non-finite trial strain
+    // or reported stress still refuses the trial (concrete3DFinite6).
     const int st = this->integrate(true);
-    trialRefused = implex ? false : (st != 0);
+    trialRefused = implex ? !(concrete3DFinite6(strain6) && concrete3DFinite6(stress6)) : (st != 0);
     return concrete3DTrialCode(trialRefused);
   }
 
@@ -787,7 +798,9 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
   // (trialRefused), so a host that drops the code cannot commit them either.
   // #1231 (WP-260c2): under -implex a failed implicit companion return refuses at commit (lastStatus), not here; a
   // sigma_22 miss is a failure of the reported (explicit) stress and still refuses the trial.
-  trialRefused = ((lastFailed && !implex) || !s22Converged);
+  // (a non-finite stress can pass the sigma_22 test: tol22 scales with |sigma| = inf)
+  trialRefused = ((lastFailed && !implex) || !s22Converged ||
+                  (implex && !(concrete3DFinite6(strain6) && concrete3DFinite6(stress6))));
   return concrete3DTrialCode(trialRefused);
 }
 
