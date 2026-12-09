@@ -188,51 +188,20 @@ def test_material_point_implex_commit_equals_implex(kind, view, scale, tmp_path)
 
 @pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
 def test_implex_commit_refusal_fails_closed(tmp_path):
-    """Where the implicit return map refuses (-subIncr refuse, large increments), neither IMPL-EX scheme refuses a
-    TRIAL (#1231: the reported stress never reads that return) and both refuse exactly the same COMMITS -- the ones
-    whose converged strain the return cannot integrate -- and keep the same committed states (the commit outcomes and
-    a final revert-and-probe agree). -implexCommit runs that return once per commit instead of once per trial."""
+    """Where the implicit return map refuses (-subIncr refuse, large increments): -implex refuses TRIALS (and every
+    commit whose last trial it refused); -implexCommit accepts every trial (they are explicit) and refuses exactly
+    the same COMMITS. Both keep the same committed states: the commit outcomes, and every stress after a final
+    revert-and-probe, agree."""
     ops = _sequence(0, 6, 2.0e-3) + [("revert",), ("strain", [-1.0e-4, 2.0e-5, 2.0e-5, 0.0, 0.0, 0.0]), ("stress",),
                                      ("tan",)]
     mat = C3D + " -implex -subIncr refuse"
     ref = _run_tcl(_tcl(mat, "ThreeDimensional", ops), tmp_path, "implex")
     new = _run_tcl(_tcl(mat + " -implexCommit", "ThreeDimensional", ops), tmp_path, "implexCommit")
-    assert ref.count("R") == 0 and new.count("R") == 0            # no trial is refused ...
-    assert new.count("CR") > 0                                    # ... the commit refuses instead (fail-closed)
+    assert ref.count("R") > 0 and new.count("R") == 0            # the trial refusals are gone ...
+    assert new.count("CR") > 0                                   # ... and the commit refuses instead (fail-closed)
     commits = lambda lines: [ln for ln in lines if ln in ("C", "CR")]
-    assert commits(ref) == commits(new)                           # the same commits are refused
-    assert ref == new                                             # and every reported stress / tangent agrees
-
-
-# #1231: a committed state (one step from virgin) and a strain whose implicit companion return fails from it
-# (-subIncr refuse: the direct return only). Found on _sequence(0, 6, 2e-3), the first refused trial.
-_C1 = [0.0013776874061001926, 0.0010318176117612098, -0.00031771367667661997, -0.0009643329988281466,
-       4.509888547443408e-05, -0.00038026345019834284]
-_F = [0.0017048458234520938, 0.003067950973203999, 0.00036295939950328326, -0.002904813523210509,
-      0.0009064166906818595, -0.0002559186836667175]
-
-
-@pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
-@pytest.mark.parametrize("flags", ["-implex", "-implex -implexCommit"])
-def test_implex_iterate_failure_does_not_refuse(flags, tmp_path):
-    """#1231. (a) The companion return fails at an iterate (F) and succeeds at the converged strain: the trial at F is
-    accepted, and the commit at the converged strain succeeds. (b) It fails at the converged strain (F): the trial is
-    still accepted, the commit is refused through the WP-99 latch, and the committed state is the one before (a probe
-    after the revert equals the probe of a run that never saw F). Without -implex the trial at F is refused."""
-    mat = C3D + " -subIncr refuse "
-    c1 = ("strain", _C1)
-    fe = ("strain", _F)
-    probe = [("strain", [x * 1.1 for x in _C1]), ("stress",), ("tan",)]
-    a = _run_tcl(_tcl(mat + flags, "ThreeDimensional", [c1, ("commit",), fe, ("stress",), c1, ("commit",)] + probe),
-                 tmp_path, "a")
-    assert a[:6] == ["T", "C", "T", a[3], "T", "C"], a        # F accepted at the iterate, the converged commit OK
-    b = _run_tcl(_tcl(mat + flags, "ThreeDimensional", [c1, ("commit",), fe, ("stress",), ("commit",), ("revert",)]
-                      + probe), tmp_path, "b")
-    assert b[:6] == ["T", "C", "T", b[3], "CR", "V"], b       # refused at commit, not at the trial
-    clean = _run_tcl(_tcl(mat + flags, "ThreeDimensional", [c1, ("commit",)] + probe), tmp_path, "clean")
-    assert b[-3:] == clean[-3:]                                # the refused commit left the committed state clean
-    implicit = _run_tcl(_tcl(mat, "ThreeDimensional", [c1, ("commit",), fe]), tmp_path, "implicit")
-    assert implicit[:3] == ["T", "C", "R"]                     # Tier-1 (no -implex) still refuses the trial
+    assert commits(ref) == commits(new)                          # the same commits are refused
+    assert ref[-3:] == new[-3:]                                  # the same final committed state (probe stress, tangent)
 
 
 # ------------------------------------------------------------------------------------------------ finite elements

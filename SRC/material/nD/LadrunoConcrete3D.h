@@ -236,11 +236,6 @@ class LadrunoConcrete3D : public NDMaterial {
   // -implexCommit (G-OPT, needs -implex): the trial evaluates only the explicit (extrapolated) stress and
   // the implicit return map runs once, at commitState, at the converged strain with the trial's Params and
   // dt; a failed commit-time return refuses the commit (WP-99 latch). implexPending = the last trial deferred it.
-  // Since #1231 plain -implex also refuses a failed implicit return only at commit, so -implexCommit reports the
-  // same stresses, tangents, commits and refusals as -implex (only the substeps / returnFailures counters and the
-  // warning lines differ: it runs the return once per step instead of once per trial). The implicit-history readouts
-  // ("damage", "kappaP") of a trial that is never committed (a failed step) show the committed values under
-  // -implexCommit (no implicit return ran for it) and that trial's implicit return under -implex.
   bool   implexCommit;
   bool   implexPending;
   int    implexClockMode;      // -1 = the legacy raw ops_Dt ratio (default); LadrunoImplexClock::STEP / PSEUDO
