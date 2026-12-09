@@ -210,10 +210,15 @@ Untimed check run here: §8.
 
 ## 8. Results (Windows, nmb; binary `a3c2d3bf5`, `ladrunoBuild` = HEAD on OpenSees.exe and opensees.pyd)
 
+Raw outputs are committed under `Ladruno_files/testbed/perf/wp260f/` (its README says which file
+is the original run and which was regenerated on `3d8cac4ae` because the original kept only a
+summary line).
+
 ### 8.1 Determinism gate
 
 `py -3.12 -m pytest -v tests/test_wp260f_element_threads.py`: **18 / 18 passed** (test file at
-`94a7fa756`, no SRC change after `a3c2d3bf5`). Decks: d1a, d1b, d3c, d4 (refuses, serial, says
+`94a7fa756`, no SRC change after `a3c2d3bf5`). Raw: `perf/wp260f/gate_a3c2d3bf5.txt`
+(result lines); full log on `3d8cac4ae`: `perf/wp260f/gate_3d8cac4ae.log`. Decks: d1a, d1b, d3c, d4 (refuses, serial, says
 so), d4_3d, d4dp, d4fail, d5, brick_{std, bbar, uri, urik, urip, ssp, eas, sas}, crush (steps
 refused; LadrunoBrick's reporter printed exactly 10 + 1 lines at every thread count), corot
 (refuses, serial, says so). Every threaded deck announced `element update loop THREADED on n
@@ -224,7 +229,10 @@ printed `PARTLY threaded`.
 
 `Ladruno_scripts/wp260f_race_stress.py --repeats 10 --threads 8`: d1a, d1b, d3c, d4_3d, d4dp,
 d4fail, d5, brick_eas, brick_urik, brick_sas, crush — **0 mismatches in 110 runs** against the
-1-thread digest (binary `a3c2d3bf5`).
+1-thread digest (binary `a3c2d3bf5`). Raw: `perf/wp260f/race_stress_a3c2d3bf5.json` holds the
+first 9 decks (its `d4` is the 2D refused deck); the console output of the 3 decks added after
+(d4_3d, d4dp, brick_sas, 0 / 30) was not kept. Regenerated on `3d8cac4ae`, all 11 decks:
+`perf/wp260f/race_stress_3d8cac4ae.{json,log}`, 0 / 110.
 
 ### 8.3 Mutation (working tree, built and run, reverted, never committed)
 
@@ -235,11 +243,14 @@ Mutant: `LadrunoBrick::stiff` back to a plain class static (`LadrunoBrick.h:293`
 two explicit LadrunoBrick decks (brick_uri, d3c: lumped / SMS mass, no per-step stiffness
 through `stiff`), the refused corot and 2D d4 decks, and the non-brick decks (d4_3d, d4dp,
 d4fail, d5). Reverted (`git checkout`), rebuilt: `ladrunoBuild` = `3d8cac4ae` on both
-binaries.
+binaries. Raw: `perf/wp260f/mutation_stiff_static_diffstat.txt` (the mutant's diff stat) and
+`perf/wp260f/mutation_stiff_static_gate.txt` (pytest result lines: which 10 failed); the failure
+tracebacks were not kept.
 
 ### 8.5 Final runs on `3d8cac4ae` (after the revert rebuild)
 
-* determinism gate 18 / 18; race stress 0 / 110;
+* determinism gate 18 / 18 (`perf/wp260f/gate_3d8cac4ae.log`); race stress 0 / 110
+  (`perf/wp260f/race_stress_3d8cac4ae.{json,log}`);
 * neighbouring thread gates `test_wp192_threaded_element_loops.py`,
   `test_wp258_soil_threads.py`, `test_wp259_concrete_threads.py`: 51 passed;
 * regressions for the touched classes (`test_ladrunoBrick_*`, `test_brick_inertia_skip`,
@@ -254,7 +265,9 @@ binaries.
 Process OS threads after `import opensees`: 4. After two PARDISO solves: 4 at
 `OMP_NUM_THREADS = MKL_NUM_THREADS = 1`, **11** at 8 (7 workers stay alive for the rest of the
 run). This is the premise of §7's hypothesis (every later `getrusage` walks the larger thread
-list on Linux); the per-call cost itself is code reading, not measured here.
+list on Linux); the per-call cost itself is code reading, not measured here. Raw (regenerated on
+`3d8cac4ae`, script `Ladruno_scripts/wp260f_threadcount.py`):
+`perf/wp260f/d1a_thread_snapshot_3d8cac4ae.txt`.
 
 ## 9. Out of scope, found on the way
 
