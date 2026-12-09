@@ -1663,6 +1663,21 @@ struct PieceSens {
     double Kk = 1.0;
 };
 
+// Ladruno WP-260c2 (lazy tangent): the inputs of ONE direct return's consistent tangent, captured by a trial that
+// defers its tangent (TangentPlan). consistentTangent(sig_tr, w, V, pr, mp, hardening, ., &ps) on them is the tangent
+// (and directKappaRow(ps) the kappa row) the eager trial forms; nonFinite = the safety net took the elastic predictor
+// (tangent elasticC). valid = a top-level direct return is the effective map's tangent source (false when a
+// sub-incremented chain produced it: the chain's tangent is formed eagerly, TangentPlan::Ceff).
+struct PieceCapture {
+    bool valid = false;
+    bool nonFinite = false;
+    bool hardening = true;
+    double sig_tr[6] = {0, 0, 0, 0, 0, 0};
+    double w[3] = {0, 0, 0};
+    double V[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    PrincipalResult pr;
+};
+
 // ---------------------------------------------------------------------------
 // Principal Jacobian D[a][b] = d(sp_a)/d(w_b) by the implicit-function theorem on
 // the SAME residual the inner Newton solved (perfect-plastic OR hardening). This is
@@ -2873,11 +2888,12 @@ inline void damagedTangent(const Params& mp, const State& in, const double sig_e
 // ---------------------------------------------------------------------------
 inline int returnMapTensor1(const Params& mp, const double sig_n[6], const double deps[6], double kp_n,
                             bool hardening, double sig_new[6], double& kp_new, double Dtan6[6][6],
-                            bool doTangent, PieceSens* ps = nullptr);
+                            bool doTangent, PieceSens* ps = nullptr, PieceCapture* cap = nullptr);
 
 inline int returnMapTensorAdaptive(const Params& mp, const double sig_n[6], const double deps[6], double kp_n,
                                    bool hardening, double sig_new[6], double& kp_new, double Dtan6[6][6],
-                                   bool doTangent, int* subInfo, double dkpDeps[6] = nullptr, bool wrtStart = false);
+                                   bool doTangent, int* subInfo, double dkpDeps[6] = nullptr, bool wrtStart = false,
+                                   PieceCapture* cap = nullptr);
 
 // ---------------------------------------------------------------------------
 // The sub-step chain rule (apeGmsh #2621 F2; Perez-Foguet, Rodriguez-Ferran & Huerta, CMAME 2001), one piece. With
@@ -2993,14 +3009,18 @@ inline int detPieces(const Params& mp, const double sig_n[6], const double deps[
 // last piece's; Params::subIncrForceN pins n for finite-difference references of it.
 inline int returnMapTensorDet(const Params& mp, const double sig_n[6], const double deps[6], double kp_n,
                               double sig_new[6], double& kp_new, double Dtan6[6][6], bool doTangent, int* subInfo,
-                              double dkpDeps[6] = nullptr, bool wrtStart = false)
+                              double dkpDeps[6] = nullptr, bool wrtStart = false, PieceCapture* cap = nullptr)
 {
     const bool wantK = doTangent && dkpDeps != nullptr;      // F2: d kp/d(deps), the kappa row of the same chain
+    // WP-260c2: with cap, the top-level DIRECT returns (n == 1, the last-resort fallback) capture their tangent inputs
+    // instead of forming it (the lazy tangent forms it from cap later); the chains below still form theirs.
+    const bool wantKd = wantK && cap == nullptr;
     const int n = detPieces(mp, sig_n, deps, kp_n);
     if (n == 1) {
         PieceSens ps1;
-        const int st = returnMapTensor1(mp, sig_n, deps, kp_n, true, sig_new, kp_new, Dtan6, doTangent, wantK ? &ps1 : nullptr);
-        if (st == 0) { if (subInfo) *subInfo = 0; if (wantK) directKappaRow(ps1, mp, dkpDeps); return 0; }
+        const int st = returnMapTensor1(mp, sig_n, deps, kp_n, true, sig_new, kp_new, Dtan6, doTangent, wantKd ? &ps1 : nullptr,
+                                        cap);
+        if (st == 0) { if (subInfo) *subInfo = 0; if (wantKd) directKappaRow(ps1, mp, dkpDeps); return 0; }
     }
     const int levels[3] = { n, 2 * n, 4 * n };
     for (int li = (n == 1 ? 1 : 0); li < 3; ++li) {
@@ -3053,6 +3073,7 @@ inline int returnMapTensorDet(const Params& mp, const double sig_n[6], const dou
             kp_new = k;
             if (doTangent) for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Dtan6[i][j] = G[i][j];
             if (wantK) for (int i = 0; i < 6; ++i) dkpDeps[i] = g[i];
+            if (cap) cap->valid = false;                     // WP-260c2: the chain's tangent (Dtan6) is the source
             if (subInfo) *subInfo = L;
             return 0;
         }
@@ -3062,11 +3083,12 @@ inline int returnMapTensorDet(const Params& mp, const double sig_n[6], const dou
     // alternative is a step cut. (The deterministic map is NOT continuous overall: see the DISCONTINUITY note above.)
     if (mp.subIncrRescue)
         return returnMapTensorAdaptive(mp, sig_n, deps, kp_n, true, sig_new, kp_new, Dtan6, doTangent, subInfo, dkpDeps,
-                                       wrtStart);
+                                       wrtStart, cap);
     PieceSens ps0;
-    const int st0 = returnMapTensor1(mp, sig_n, deps, kp_n, true, sig_new, kp_new, Dtan6, doTangent, wantK ? &ps0 : nullptr);
+    const int st0 = returnMapTensor1(mp, sig_n, deps, kp_n, true, sig_new, kp_new, Dtan6, doTangent, wantKd ? &ps0 : nullptr,
+                                     cap);
     if (subInfo) *subInfo = (st0 == 0) ? 0 : -1;
-    if (st0 == 0 && wantK) directKappaRow(ps0, mp, dkpDeps);
+    if (st0 == 0 && wantKd) directKappaRow(ps0, mp, dkpDeps);
     return st0;
 }
 
@@ -3090,36 +3112,41 @@ inline int returnMapTensorDet(const Params& mp, const double sig_n[6], const dou
 // != 0 cuts the step. maxSubIncr = 0 stays byte-identical (the budget only applies inside this loop).
 inline int returnMapTensor(const Params& mp, const double sig_n[6], const double deps[6], double kp_n,
                            bool hardening, double sig_new[6], double& kp_new, double Dtan6[6][6],
-                           bool doTangent, int* subInfo = nullptr, double dkpDeps[6] = nullptr, bool wrtStart = false)
+                           bool doTangent, int* subInfo = nullptr, double dkpDeps[6] = nullptr, bool wrtStart = false,
+                           PieceCapture* cap = nullptr)
 {
     ++kernelCallCounters().returnMapTensor;
     if (doTangent && dkpDeps) for (int i = 0; i < 6; ++i) dkpDeps[i] = 0.0;
     // subInfo (diagnostic, optional): 0 = direct return, n >= 2 = sub-incremented in n pieces, -1 = FINAL failure
+    // WP-260c2: cap (optional) = defer the DIRECT returns' tangents (see returnMapTensorDet).
     if (mp.subIncrMode == 2) {          // REFUSE: direct return only (equals maxSubIncr = 0), a failure is a refusal
         PieceSens ps;
-        const bool wantK = doTangent && dkpDeps != nullptr;
-        const int st0 = returnMapTensor1(mp, sig_n, deps, kp_n, hardening, sig_new, kp_new, Dtan6, doTangent, wantK ? &ps : nullptr);
+        const bool wantK = doTangent && dkpDeps != nullptr && cap == nullptr;
+        const int st0 = returnMapTensor1(mp, sig_n, deps, kp_n, hardening, sig_new, kp_new, Dtan6, doTangent, wantK ? &ps : nullptr,
+                                         cap);
         if (subInfo) *subInfo = (st0 == 0) ? 0 : -1;
         if (st0 == 0 && wantK) directKappaRow(ps, mp, dkpDeps);
         return st0;
     }
     if (mp.maxSubIncr > 0 && hardening && mp.subIncrMode == 0)
-        return returnMapTensorDet(mp, sig_n, deps, kp_n, sig_new, kp_new, Dtan6, doTangent, subInfo, dkpDeps, wrtStart);
+        return returnMapTensorDet(mp, sig_n, deps, kp_n, sig_new, kp_new, Dtan6, doTangent, subInfo, dkpDeps, wrtStart, cap);
     return returnMapTensorAdaptive(mp, sig_n, deps, kp_n, hardening, sig_new, kp_new, Dtan6, doTangent, subInfo, dkpDeps,
-                                   wrtStart);
+                                   wrtStart, cap);
 }
 
 // ADAPTIVE sub-incrementation (subIncrMode = 1, and the deterministic mode's last resort): direct return first, on
 // failure halving/doubling down to 2^-maxSubIncr, bounded by maxSubAttempts. See the comments above.
 inline int returnMapTensorAdaptive(const Params& mp, const double sig_n[6], const double deps[6], double kp_n,
                                    bool hardening, double sig_new[6], double& kp_new, double Dtan6[6][6],
-                                   bool doTangent, int* subInfo, double dkpDeps[6], bool wrtStart)
+                                   bool doTangent, int* subInfo, double dkpDeps[6], bool wrtStart, PieceCapture* cap)
 {
     const bool wantK = doTangent && dkpDeps != nullptr;
+    const bool wantKd = wantK && cap == nullptr;           // WP-260c2: the direct return defers its tangent into cap
     PieceSens ps0;
-    const int st0 = returnMapTensor1(mp, sig_n, deps, kp_n, hardening, sig_new, kp_new, Dtan6, doTangent, wantK ? &ps0 : nullptr);
+    const int st0 = returnMapTensor1(mp, sig_n, deps, kp_n, hardening, sig_new, kp_new, Dtan6, doTangent, wantKd ? &ps0 : nullptr,
+                                     cap);
     if (subInfo) *subInfo = (st0 == 0) ? 0 : -1;
-    if (st0 == 0) { if (wantK) directKappaRow(ps0, mp, dkpDeps); return 0; }
+    if (st0 == 0) { if (wantKd) directKappaRow(ps0, mp, dkpDeps); return 0; }
     if (mp.maxSubIncr <= 0 || !hardening) return st0;
     const int maxAttempts = (mp.maxSubAttempts > 0) ? mp.maxSubAttempts : 64;
     int pieces = 0, attempts = 0;
@@ -3152,13 +3179,14 @@ inline int returnMapTensorAdaptive(const Params& mp, const double sig_n[6], cons
     kp_new = k;
     if (doTangent) for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Dtan6[i][j] = G[i][j];
     if (wantK) for (int i = 0; i < 6; ++i) dkpDeps[i] = g[i];
+    if (cap) cap->valid = false;                             // WP-260c2: the chain's tangent (Dtan6) is the source
     if (subInfo) *subInfo = pieces;
     return 0;
 }
 
 inline int returnMapTensor1(const Params& mp, const double sig_n[6], const double deps[6], double kp_n,
                             bool hardening, double sig_new[6], double& kp_new, double Dtan6[6][6],
-                            bool doTangent, PieceSens* ps)
+                            bool doTangent, PieceSens* ps, PieceCapture* cap)
 {
     ++kernelCallCounters().pieceReturns;
     if (ps) *ps = PieceSens();
@@ -3189,13 +3217,114 @@ inline int returnMapTensor1(const Params& mp, const double sig_n[6], const doubl
     if (!finite) {
         for (int i = 0; i < 6; ++i) sig_new[i] = sig_tr[i];   // elastic predictor (best available)
         kp_new = kp_n;
-        if (doTangent) elasticC(mp, Dtan6);
+        if (cap) { cap->valid = true; cap->nonFinite = true; }   // WP-260c2: lazy tangent = elasticC
+        else if (doTangent) elasticC(mp, Dtan6);
         return 2;
     }
 
-    if (doTangent) consistentTangent(sig_tr, w, V, pr, mp, hardening, Dtan6, ps);
+    if (cap) {
+        // WP-260c2: capture what consistentTangent reads; the lazy tangent (planTangent) forms it on demand
+        cap->valid = true; cap->nonFinite = false; cap->hardening = hardening;
+        for (int i = 0; i < 6; ++i) cap->sig_tr[i] = sig_tr[i];
+        for (int a = 0; a < 3; ++a) { cap->w[a] = w[a]; for (int b = 0; b < 3; ++b) cap->V[a][b] = V[a][b]; }
+        cap->pr = pr;
+    } else if (doTangent) consistentTangent(sig_tr, w, V, pr, mp, hardening, Dtan6, ps);
     return pr.converged ? 0 : 2;   // 0 OK, 2 = no-converge (honest flag)
 }
+
+// ===========================================================================
+// Ladruno WP-260c2 — LAZY TANGENT. The tangent tail of effectiveReturn / returnMap as functions, so the eager trial
+// (doTangent, no plan) and the lazy one (a TangentPlan: the trial records what the tangent needs, planTangent forms it
+// on demand) run the SAME arithmetic on the SAME values and agree bit for bit. Nothing on the stress path reads a
+// tangent, so a trial that defers it returns the same stress and state.
+// ===========================================================================
+// Duvaut-Lions: C_eff <- (1-beta) C0 + beta C_eff, d kp/d eps <- beta d kp/d eps (beta = dt/(eta+dt))
+inline void dlBlendTangent(const Params& mp, double beta, double Dtan6[6][6], double dkp[6])
+{
+    double C0[6][6]; elasticC(mp, C0);
+    for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j)
+        Dtan6[i][j] = (1.0 - beta) * C0[i][j] + beta * Dtan6[i][j];
+    for (int i = 0; i < 6; ++i) dkp[i] *= beta;    // (F2) kp_new = (1-beta) kp_n + beta kp
+}
+
+// The tension-dead cut (see effectiveReturn): sig_eff = Plus(sig_tr) + RM(Minus(sig_tr)):
+// d sig_eff/d eps = C0 + (Dret C0^-1 - I) Ddam- C0, with Dret = H C0 (H the start-derivative of the return map at the
+// compressive remainder, wrtStart) and Ddam- the spectral derivative of the negative-part map. cutW/cutV = the
+// spectral pair of the trial; Dtan6/dkp in = the return map's, out = the cut map's.
+inline void cutTangent(const Params& mp, const double cutW[3], const double cutV[3][3], double Dtan6[6][6], double dkp[6])
+{
+    double yv[3], ypv[3], Ddam[6][6], C0[6][6], C0i[6][6], T1[6][6], T2[6][6];
+    for (int a = 0; a < 3; ++a) { yv[a] = cutW[a] < 0.0 ? cutW[a] : 0.0; ypv[a] = cutW[a] < 0.0 ? 1.0 : 0.0; }
+    isotropicTangent(cutW, cutV, yv, ypv, Ddam);
+    elasticC(mp, C0); invert6(C0, C0i);
+    for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) {
+        double v = 0.0; for (int k = 0; k < 6; ++k) v += Dtan6[i][k] * C0i[k][j];
+        T1[i][j] = v - (i == j ? 1.0 : 0.0);                           // Dret C0^-1 - I
+    }
+    for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) {
+        double v = 0.0; for (int k = 0; k < 6; ++k) v += Ddam[i][k] * C0[k][j];
+        T2[i][j] = v;                                                  // Ddam- C0
+    }
+    for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) {
+        double v = C0[i][j]; for (int k = 0; k < 6; ++k) v += T1[i][k] * T2[k][j];
+        Dtan6[i][j] = v;
+    }
+    // (F2) the kappa row through the same cut: kp = K(Minus(sig_tr)), d kp/d eps = (dkp C0^-1) Ddam- C0, with dkp C0^-1
+    // the return map's own kappa row at the compressive remainder (the same reading of the map as Dret C0^-1 above)
+    double kr[6], kn[6];
+    for (int j = 0; j < 6; ++j) { double v = 0.0; for (int k = 0; k < 6; ++k) v += dkp[k] * C0i[k][j]; kr[j] = v; }
+    for (int j = 0; j < 6; ++j) { double v = 0.0; for (int k = 0; k < 6; ++k) v += kr[k] * T2[k][j]; kn[j] = v; }
+    for (int j = 0; j < 6; ++j) dkp[j] = kn[j];
+}
+
+// A CRUSHED (frozen) point: (1-OMEGA_MAX) C0, floored at OMEGA_TAN_FLOOR (see returnMap)
+inline void crushedTangent(const Params& mp, double Dtan6[6][6])
+{
+    const double k = 1.0 - OMEGA_MAX;
+    const double kT = k > OMEGA_TAN_FLOOR ? k : OMEGA_TAN_FLOOR;
+    double C0[6][6]; elasticC(mp, C0);
+    for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Dtan6[i][j] = kT * C0[i][j];
+}
+
+// TIER-2 IMPL-EX: the degraded-elastic SECANT D_dam(w~) : C0 on the spectral pair (w, V) of the extrapolated effective
+// stress, with the FROZEN damages (wt_x, wc_x) (see returnMap)
+inline void implexSecantTangent(const Params& mp, const double w[3], const double V[3][3], double wt_x, double wc_x,
+                                double Dtan6[6][6])
+{
+    double yv[3], ypv[3];
+    for (int i = 0; i < 3; ++i) {
+        yv[i] = (1.0 - wt_x) * (w[i] > 0.0 ? w[i] : 0.0) + (1.0 - wc_x) * (w[i] < 0.0 ? w[i] : 0.0);
+        ypv[i] = (w[i] > 0.0) ? (1.0 - wt_x) : (1.0 - wc_x);
+    }
+    double Ddam[6][6], C0[6][6]; isotropicTangent(w, V, yv, ypv, Ddam); elasticC(mp, C0);
+    for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) {
+        double v = 0.0; for (int k = 0; k < 6; ++k) v += Ddam[i][k] * C0[k][j];
+        Dtan6[i][j] = v;                                             // D_dam(w~) : C0
+    }
+}
+
+// What a deferred trial records (returnMap(..., plan)). Self-contained by value: forming the tangent reads only this
+// and the trial's Params, never the material's committed state (which commitState overwrites) or a global.
+struct TangentPlan {
+    enum { TIER1 = 0, CRUSHED = 1, IMPLEX = 2 };
+    int    kind = TIER1;
+    int    status = 0;                 // the trial's return-map status (the damage tail runs only on 0)
+    PieceCapture cap;                  // the direct return (cap.valid) ...
+    double Ceff[6][6] = {};            // ... or the sub-incremented chain's EFFECTIVE tangent, formed eagerly
+    double dkp[6] = {0, 0, 0, 0, 0, 0};// ... and its kappa row
+    bool   dl = false;                 // Duvaut-Lions blend applied (beta)
+    double dlBeta = 0.0;
+    bool   cutT = false;               // the tension-dead cut applied (cutW, cutV)
+    double cutW[3] = {0, 0, 0};
+    double cutV[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    State  in;                         // damagedTangent's inputs: the (possibly re-based) committed state,
+    double sigEff[6] = {0, 0, 0, 0, 0, 0};  // the effective stress,
+    double strain[6] = {0, 0, 0, 0, 0, 0};  // the trial strain,
+    double kp = 0.0;                        // kappa_p
+    double w[3] = {0, 0, 0};                // IMPLEX: the extrapolated effective stress's spectral pair
+    double V[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    double wtX = 0.0, wcX = 0.0;            // IMPLEX: the frozen damages
+};
 
 // ===========================================================================
 // DEAD-AWARE EFFECTIVE-stress return, shared by returnMap and driveConfinedFiber (review M2: the BeamFiber view called
@@ -3211,12 +3340,16 @@ inline int returnMapTensor1(const Params& mp, const double sig_n[6], const doubl
 // dkpDeps (optional, with doTangent; apeGmsh #2621 F2) = d kp_new/d strain of the SAME effective map (the chain rule's
 // kappa row, through the cut and the Duvaut-Lions blend), the input damagedTangent's beta_c gradient needs.
 // Includes the Duvaut-Lions relaxation (only when !implex && eta > 0 && dt > 0).
+// WP-260c2: plan (optional, with doTangent) = DEFER the tangent: a direct return captures its tangent inputs in
+// plan->cap (a sub-incremented chain still forms its own, into Dtan6/dkpDeps), and the Duvaut-Lions blend and the cut
+// are recorded in plan (dl/dlBeta, cutT/cutW/cutV) instead of applied; planTangent applies them, in this order.
 // ===========================================================================
 inline int effectiveReturn(const Params& mp, const double strain[6], const State& inRaw, bool hardening, double dt,
                            bool doTangent, State& cutBuf, const State*& inEff, bool& cutT,
                            double sig_eff[6], double& kp_new, double Dtan6[6][6], int* subInfo,
-                           double dkpDeps[6] = nullptr)
+                           double dkpDeps[6] = nullptr, TangentPlan* plan = nullptr)
 {
+    if (plan) { plan->cap.valid = false; plan->dl = false; plan->cutT = false; }
     double dkpLoc[6] = {0, 0, 0, 0, 0, 0};
     double* dkp = dkpDeps ? dkpDeps : dkpLoc;
     for (int i = 0; i < 6; ++i) dkp[i] = 0.0;
@@ -3246,7 +3379,7 @@ inline int effectiveReturn(const Params& mp, const double strain[6], const State
     // (F2 port) the cut differentiates the map with respect to its START (the compressive remainder; zero increment):
     // wrtStart. #877 used d/d(deps) C^-1 there, which equals it for a one-piece return only (O(1) off at n >= 2 pieces).
     int status = returnMapTensor(mp, cutT ? sigMinus : in.sigEff, deps, in.kp, hardening, sig_eff, kp_new, Dtan6, doTangent,
-                                 subInfo, dkp, cutT);
+                                 subInfo, dkp, cutT, plan ? &plan->cap : nullptr);
     if (cutT) for (int i = 0; i < 6; ++i) sig_eff[i] += sigPlus[i];   // tensile part carried elastically
     // (1b) Duvaut-Lions viscoplastic relaxation at the PLASTIC level (ADR §4.4; oracle PR #316). Relax the
     //   inviscid effective return + kp toward the elastic trial by beta = dt/(eta+dt) (Simo-Hughes closed
@@ -3264,37 +3397,15 @@ inline int effectiveReturn(const Params& mp, const double strain[6], const State
         for (int i = 0; i < 6; ++i) sig_eff[i] = (1.0 - beta) * sig_tr[i] + beta * sig_eff[i];
         kp_new = (1.0 - beta) * in.kp + beta * kp_new;
         if (doTangent && status == 0) {
-            double C0[6][6]; elasticC(mp, C0);
-            for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j)
-                Dtan6[i][j] = (1.0 - beta) * C0[i][j] + beta * Dtan6[i][j];
-            for (int i = 0; i < 6; ++i) dkp[i] *= beta;    // (F2) kp_new = (1-beta) kp_n + beta kp
+            if (plan) { plan->dl = true; plan->dlBeta = beta; }      // WP-260c2: applied by planTangent
+            else dlBlendTangent(mp, beta, Dtan6, dkp);
         }
     }
     if (cutT && doTangent && status == 0) {
-        // sig_eff = Plus(sig_tr) + RM(Minus(sig_tr)):  d sig_eff/d eps = C0 + (Dret C0^-1 - I) Ddam- C0, with Dret = H C0 (H the
-        // start-derivative of the return map at the compressive remainder, wrtStart) and Ddam- the spectral derivative of the negative-part map.
-        double yv[3], ypv[3], Ddam[6][6], C0[6][6], C0i[6][6], T1[6][6], T2[6][6];
-        for (int a = 0; a < 3; ++a) { yv[a] = cutW[a] < 0.0 ? cutW[a] : 0.0; ypv[a] = cutW[a] < 0.0 ? 1.0 : 0.0; }
-        isotropicTangent(cutW, cutV, yv, ypv, Ddam);
-        elasticC(mp, C0); invert6(C0, C0i);
-        for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) {
-            double v = 0.0; for (int k = 0; k < 6; ++k) v += Dtan6[i][k] * C0i[k][j];
-            T1[i][j] = v - (i == j ? 1.0 : 0.0);                           // Dret C0^-1 - I
-        }
-        for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) {
-            double v = 0.0; for (int k = 0; k < 6; ++k) v += Ddam[i][k] * C0[k][j];
-            T2[i][j] = v;                                                  // Ddam- C0
-        }
-        for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) {
-            double v = C0[i][j]; for (int k = 0; k < 6; ++k) v += T1[i][k] * T2[k][j];
-            Dtan6[i][j] = v;
-        }
-        // (F2) the kappa row through the same cut: kp = K(Minus(sig_tr)), d kp/d eps = (dkp C0^-1) Ddam- C0, with dkp C0^-1
-        // the return map's own kappa row at the compressive remainder (the same reading of the map as Dret C0^-1 above)
-        double kr[6], kn[6];
-        for (int j = 0; j < 6; ++j) { double v = 0.0; for (int k = 0; k < 6; ++k) v += dkp[k] * C0i[k][j]; kr[j] = v; }
-        for (int j = 0; j < 6; ++j) { double v = 0.0; for (int k = 0; k < 6; ++k) v += kr[k] * T2[k][j]; kn[j] = v; }
-        for (int j = 0; j < 6; ++j) dkp[j] = kn[j];
+        if (plan) {                                                   // WP-260c2: applied by planTangent
+            plan->cutT = true;
+            for (int a = 0; a < 3; ++a) { plan->cutW[a] = cutW[a]; for (int b = 0; b < 3; ++b) plan->cutV[a][b] = cutV[a][b]; }
+        } else cutTangent(mp, cutW, cutV, Dtan6, dkp);
     }
     return status;
 }
@@ -3319,12 +3430,57 @@ inline int effectiveReturn(const Params& mp, const double strain[6], const State
 //   is symmetric-part SPD only in SINGLE-SIGN principal regimes (review NUM-1) — it is still the exact
 //   d(sigma)/d(strain) of the reported explicit stress. sigEffImplicit stays the IMPLICIT effective
 //   stress regardless of tier (the LogStrain b^e contract, ADR R3).
+// WP-260c2: plan (optional, with doTangent) = DEFER the tangent. The trial returns the same stress, state and status
+// and records in *plan what the tangent needs; planTangent(mp, *plan, Dtan6) forms, on demand, the tangent this call
+// would have written into Dtan6 (bit for bit; Dtan6 is not touched here). Under IMPL-EX the deferred trial forms no
+// effective tangent at all (the reported secant never reads it).
 // ===========================================================================
+// TIER-2 IMPL-EX explicit stress (the reported one): the plastic-strain increment and the dual damage extrapolated
+// from the committed state at the ratio r = dt/dt_n (forward-only, clamped [0, implexRmax]), on the elastic predictor
+// of the frozen-plastic increment. Reads only the committed state, the strain and dt (no return map); outputs the
+// stress, the spectral pair (w, V) of the extrapolated effective stress and the frozen damages, which the secant needs.
+// (A tension-dead re-based state differs from the committed one only in eps/sigEff, which this does not read off it.)
+inline double implexRatio(const Params& mp, const State& inRaw, double dt)
+{
+    double r = (inRaw.dt_n > 0.0 && dt > 0.0) ? (dt / inRaw.dt_n) : 0.0;   // forward-only; floored at 0
+    if (r > mp.implexRmax) r = mp.implexRmax;                              // clamp (review ALG-2/NUM-2/NUM-3)
+    return r;
+}
+// the extrapolated (frozen) damages at the ratio r
+inline void implexDamageX(double r, const State& inRaw, double& wt_x, double& wc_x)
+{
+    wt_x = inRaw.wt + r * inRaw.dwt; if (wt_x < 0.0) wt_x = 0.0; if (wt_x > 1.0 - 1.0e-12) wt_x = 1.0 - 1.0e-12;
+    wc_x = inRaw.wc + r * inRaw.dwc; if (wc_x < 0.0) wc_x = 0.0; if (wc_x > 1.0 - 1.0e-12) wc_x = 1.0 - 1.0e-12;
+}
+inline void implexExplicit(const Params& mp, const double strain[6], const State& inRaw, double dt, double sigma[6],
+                           double w[3], double V[3][3], double& wt_x, double& wc_x)
+{
+    const double r = implexRatio(mp, inRaw, dt);
+    implexDamageX(r, inRaw, wt_x, wc_x);
+    double deps_eff[6];
+    for (int i = 0; i < 6; ++i) deps_eff[i] = (strain[i] - inRaw.eps[i]) - r * inRaw.depl[i];   // frozen plastic-strain increment
+    double sig_bar_x[6];
+    elasticPredTensor(inRaw.sigEff, deps_eff, mp, sig_bar_x);               // LINEAR in deps => elastic tangent
+    double A[3][3]; voigtToMat(sig_bar_x, A); eig3sym(A, w, V);
+    double sp[3];
+    for (int i = 0; i < 3; ++i) {
+        const double st = w[i] > 0.0 ? w[i] : 0.0, sc = w[i] < 0.0 ? w[i] : 0.0;
+        sp[i] = (1.0 - wt_x) * st + (1.0 - wc_x) * sc;                   // Eq.1 with FROZEN damage
+    }
+    double S[3][3];
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) {
+        double v = 0.0; for (int a = 0; a < 3; ++a) v += V[i][a] * sp[a] * V[j][a];
+        S[i][j] = v;
+    }
+    matToVoigt(S, sigma);
+}
+
 inline int returnMap(const Params& mp, const double strain[6], const State& inRaw, State& out,
                      double sigma[6], double sigEffImplicit[6], double Dtan6[6][6],
                      bool doTangent, double dt = 0.0, bool hardening = true,
-                     double* wtOut = nullptr, double* wcOut = nullptr)
+                     double* wtOut = nullptr, double* wcOut = nullptr, TangentPlan* plan = nullptr)
 {
+    if (!doTangent) plan = nullptr;
     // (0) DEAD POINTS (WP concrete3d-hang-diagnosis #877 follow-up, owner decision 2026-09-28; see Params::omegaDead).
     // Mirror of the oracle damaged_step_tensor. Decided on the COMMITTED damage.
     double deps[6];
@@ -3350,19 +3506,20 @@ inline int returnMap(const Params& mp, const double strain[6], const State& inRa
         out.dt_n = (dt > 0.0) ? dt : inRaw.dt_n;
         if (wtOut) *wtOut = OMEGA_MAX;
         if (wcOut) *wcOut = OMEGA_MAX;
-        if (doTangent) {
-            const double kT = k > OMEGA_TAN_FLOOR ? k : OMEGA_TAN_FLOOR;
-            double C0[6][6]; elasticC(mp, C0);
-            for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Dtan6[i][j] = kT * C0[i][j];
-        }
+        if (plan) { plan->kind = TangentPlan::CRUSHED; plan->status = 0; }   // WP-260c2
+        else if (doTangent) crushedTangent(mp, Dtan6);
         return 0;
     }
     // (1)+(1b) dead-aware EFFECTIVE-stress return (CRACKED points: tension cutoff on the plastic flow; see effectiveReturn)
     State cutBuf; const State* inP = nullptr; bool cutT = false;
     double sig_eff[6], kp_new;
     double dkp[6] = {0, 0, 0, 0, 0, 0};                // d kp/dε (F2: beta_c's qh2(kp) in the damaged tangent)
-    int status = effectiveReturn(mp, strain, inRaw, hardening, dt, doTangent, cutBuf, inP, cutT, sig_eff, kp_new, Dtan6,
-                                 &out.subInfo, dkp);
+    // WP-260c2: a deferred trial keeps the effective tangent pieces in the plan (Ceff/dkp/cap); under IMPL-EX it forms
+    // none (the secant does not read it), which leaves the stress path untouched
+    const bool effTan = doTangent && !(plan && mp.implex);
+    TangentPlan* effPlan = (plan && effTan) ? plan : nullptr;
+    int status = effectiveReturn(mp, strain, inRaw, hardening, dt, effTan, cutBuf, inP, cutT, sig_eff, kp_new,
+                                 effPlan ? effPlan->Ceff : Dtan6, &out.subInfo, effPlan ? effPlan->dkp : dkp, effPlan);
     const State& in = *inP;
     for (int i = 0; i < 6; ++i) { out.eps[i] = strain[i]; out.sigEff[i] = sig_eff[i]; sigEffImplicit[i] = sig_eff[i]; }
     out.kp = kp_new;
@@ -3383,7 +3540,11 @@ inline int returnMap(const Params& mp, const double strain[6], const State& inRa
     if (!mp.implex) {
         // ---- TIER-1: report the implicit nominal + the analytic damaged tangent (P3b) ----
         for (int i = 0; i < 6; ++i) sigma[i] = out.sig[i];
-        if (doTangent && status == 0) {
+        if (plan) {                                       // WP-260c2: damagedTangent's inputs, by value
+            plan->kind = TangentPlan::TIER1; plan->status = status;
+            plan->in = in; plan->kp = kp_new;
+            for (int i = 0; i < 6; ++i) { plan->sigEff[i] = sig_eff[i]; plan->strain[i] = strain[i]; }
+        } else if (doTangent && status == 0) {
             double Ceff[6][6];
             for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Ceff[i][j] = Dtan6[i][j];
             damagedTangent(mp, in, sig_eff, strain, kp_new, Ceff, dkp, Dtan6);
@@ -3392,39 +3553,39 @@ inline int returnMap(const Params& mp, const double strain[6], const State& inRa
     }
 
     // ---- TIER-2 IMPL-EX: report the EXPLICIT extrapolated stress + the degraded-elastic SECANT ----
-    double r = (in.dt_n > 0.0 && dt > 0.0) ? (dt / in.dt_n) : 0.0;   // forward-only; floored at 0
-    if (r > mp.implexRmax) r = mp.implexRmax;                        // clamp (review ALG-2/NUM-2/NUM-3)
-    double wt_x = in.wt + r * in.dwt; if (wt_x < 0.0) wt_x = 0.0; if (wt_x > 1.0 - 1.0e-12) wt_x = 1.0 - 1.0e-12;
-    double wc_x = in.wc + r * in.dwc; if (wc_x < 0.0) wc_x = 0.0; if (wc_x > 1.0 - 1.0e-12) wc_x = 1.0 - 1.0e-12;
-    double deps_eff[6];
-    for (int i = 0; i < 6; ++i) deps_eff[i] = (strain[i] - inRaw.eps[i]) - r * inRaw.depl[i];   // frozen plastic-strain increment
-    double sig_bar_x[6];
-    elasticPredTensor(inRaw.sigEff, deps_eff, mp, sig_bar_x);               // LINEAR in deps => elastic tangent
-    double A[3][3], w[3], V[3][3]; voigtToMat(sig_bar_x, A); eig3sym(A, w, V);
-    double sp[3];
-    for (int i = 0; i < 3; ++i) {
-        const double st = w[i] > 0.0 ? w[i] : 0.0, sc = w[i] < 0.0 ? w[i] : 0.0;
-        sp[i] = (1.0 - wt_x) * st + (1.0 - wc_x) * sc;                   // Eq.1 with FROZEN damage
-    }
-    double S[3][3];
-    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) {
-        double v = 0.0; for (int a = 0; a < 3; ++a) v += V[i][a] * sp[a] * V[j][a];
-        S[i][j] = v;
-    }
-    matToVoigt(S, sigma);
-    if (doTangent) {
-        double yv[3], ypv[3];
-        for (int i = 0; i < 3; ++i) {
-            yv[i] = (1.0 - wt_x) * (w[i] > 0.0 ? w[i] : 0.0) + (1.0 - wc_x) * (w[i] < 0.0 ? w[i] : 0.0);
-            ypv[i] = (w[i] > 0.0) ? (1.0 - wt_x) : (1.0 - wc_x);
-        }
-        double Ddam[6][6], C0[6][6]; isotropicTangent(w, V, yv, ypv, Ddam); elasticC(mp, C0);
-        for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) {
-            double v = 0.0; for (int k = 0; k < 6; ++k) v += Ddam[i][k] * C0[k][j];
-            Dtan6[i][j] = v;                                             // D_dam(w~) : C0
-        }
-    }
+    double w[3], V[3][3], wt_x = 0.0, wc_x = 0.0;
+    implexExplicit(mp, strain, inRaw, dt, sigma, w, V, wt_x, wc_x);
+    if (plan) {                                           // WP-260c2
+        plan->kind = TangentPlan::IMPLEX; plan->status = status; plan->wtX = wt_x; plan->wcX = wc_x;
+        for (int a = 0; a < 3; ++a) { plan->w[a] = w[a]; for (int b = 0; b < 3; ++b) plan->V[a][b] = V[a][b]; }
+    } else if (doTangent) implexSecantTangent(mp, w, V, wt_x, wc_x, Dtan6);
     return status;
+}
+
+// WP-260c2: the tangent a deferred trial (returnMap(..., plan)) would have formed, from the plan alone (pure: no
+// return map, no committed state, no global). mp = the trial's Params. Repeatable: the same plan gives the same bits.
+inline void planTangent(const Params& mp, const TangentPlan& plan, double Dtan6[6][6])
+{
+    if (plan.kind == TangentPlan::CRUSHED) { crushedTangent(mp, Dtan6); return; }
+    if (plan.kind == TangentPlan::IMPLEX) { implexSecantTangent(mp, plan.w, plan.V, plan.wtX, plan.wcX, Dtan6); return; }
+    // TIER-1: the effective tangent (the direct return's consistent tangent, or the chain's), then the Duvaut-Lions blend
+    // and the tension-dead cut (effectiveReturn's order), then the damaged tangent (returnMap's)
+    double Ceff[6][6], dkp[6] = {0, 0, 0, 0, 0, 0};
+    if (plan.cap.valid) {
+        PieceSens ps;
+        if (plan.cap.nonFinite) elasticC(mp, Ceff);
+        else consistentTangent(plan.cap.sig_tr, plan.cap.w, plan.cap.V, plan.cap.pr, mp, plan.cap.hardening, Ceff, &ps);
+        if (plan.status == 0) directKappaRow(ps, mp, dkp);
+    } else {
+        for (int i = 0; i < 6; ++i) { dkp[i] = plan.dkp[i]; for (int j = 0; j < 6; ++j) Ceff[i][j] = plan.Ceff[i][j]; }
+    }
+    if (plan.status != 0) {                              // no damage tail on a failed return (returnMap's rule)
+        for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Dtan6[i][j] = Ceff[i][j];
+        return;
+    }
+    if (plan.dl) dlBlendTangent(mp, plan.dlBeta, Ceff, dkp);
+    if (plan.cutT) cutTangent(mp, plan.cutW, plan.cutV, Ceff, dkp);
+    damagedTangent(mp, plan.in, plan.sigEff, plan.strain, plan.kp, Ceff, dkp, Dtan6);
 }
 
 // The deterministic piece count that returnMap(mp, strain, inRaw, ...) uses for its (first) return map -- for tests and
