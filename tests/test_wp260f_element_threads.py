@@ -18,8 +18,11 @@ thread counts, and this gate isolates the ELEMENT loops.
              DisplacementControl push;
   * `d3c`:   LadrunoBrick bbar + ElasticIsotropic, CentralDifferenceSMSConsistent;
   * `d4`:    mode-A implicit MPM (LadrunoMPMPoint) cantilever under gravity, Newmark,
-             ElasticIsotropic; `d4dp` the same with DruckerPrager; `d4fail` with
-             `mpm debug failAttempt` (the update loop fails, the step is cut and retried);
+             2D ElasticIsotropic as profiled: its PlaneStrain copy answers Update but not
+             Form, so the point REFUSES and the loop must say so; `d4_3d` the same in 3D
+             (ElasticIsotropicThreeDimensional answers both: threaded); `d4dp` 2D with
+             DruckerPrager (threaded); `d4fail` = `d4_3d` with `mpm debug failAttempt`
+             (the update loop fails, the step is cut and retried);
   * `d5`:    LadrunoForceBeamColumn -monolithic + LadrunoNDFiber (parabolic, modelC) +
              LadrunoMCFTStrip / LadrunoUniaxialFiber(LadrunoMCFTSteel), axial load then a
              DisplacementControl push;
@@ -31,6 +34,14 @@ thread counts, and this gate isolates the ELEMENT loops.
              of 10 lines), steps fail;
   * `corot`: LadrunoBrick -geom corot, which REFUSES the opt-in: the loop must say so
              and run serial (the refusal is truthful, not silent).
+
+MKL runs on ONE thread in every child (`MKL_NUM_THREADS=1`). Without it the serial run's small
+dense solves (`Matrix::Solve` -> MKL `dgesv`, e.g. LadrunoForceBeamColumn3d `-monolithic`'s
+~36-unknown block system) take MKL's multithreaded path at top level, while the same call
+inside a threaded element loop runs MKL's sequential path: the two differ in the last bit,
+whoever the element is (reproduced with stock FiberSection3d + Hysteretic, none of this WP's
+classes). That is an MKL / Matrix property, not an element race; it is recorded as a quirk
+(WP-260f) and this gate holds MKL fixed so it tests the element loops.
 
 Elements are created in a SHUFFLED tag order where the deck allows it. The digest is
 every node's displacement (or every particle's x, v, sig) after every step, the load
@@ -91,7 +102,8 @@ pytestmark = [
 _THREADS = [n for n in (1, 2, 4, 8) if _HW == 0 or n <= max(_HW, 1)]
 
 _CHILD = r'''
-import json, math, random, sys
+import json, math, os, random, sys
+os.environ["MKL_NUM_THREADS"] = "1"   # isolate the element loops (module docstring, MKL)
 sys.path.insert(0, sys.argv[1])
 sys.path.insert(0, sys.argv[2])
 from _testbed import ops
@@ -192,7 +204,36 @@ if deck == "d1a":
         steps.append([r, ops.getTime().hex(), disp_digest()])
     eout = ele_out(range(1, nele + 1), ("stresses",))
 
-elif deck == "d1b" or deck == "crush":
+elif deck == "crush":
+    # WP-259's `3dcr` prism (known to refuse past the crush) on LadrunoBrick std
+    L, Bw, Hd, NX, NY, NZ = 400.0, 100.0, 100.0, 12, 2, 4
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    hex_nodes([L * i / NX for i in range(NX + 1)], [Bw * j / NY for j in range(NY + 1)],
+              [Hd * k / NZ for k in range(NZ + 1)])
+    ops.nDMaterial("LadrunoConcrete3D", 1, 30000.0, 0.2, 30.0, 3.0, 0.1, 5.0, "-lch", 50.0)
+    nele = bricks(NX, NY, NZ, 1, ["-formulation", "std"])
+    for k in range(NZ + 1):
+        for j in range(NY + 1):
+            ops.fix(nid(0, j, k, NX, NY), 1, 1, 1)
+    m = nid(NX, 0, 0, NX, NY)
+    ops.ladrunoThreads(nthreads)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for k in range(NZ + 1):
+        for j in range(NY + 1):
+            n = nid(NX, j, k, NX, NY)
+            if n != m:
+                ops.equalDOF(m, n, 1)
+    ops.load(m, -1.0, 0.0, 0.0)
+    ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("BandGeneral")
+    ops.test("FixedNumIter", 8, 0); ops.algorithm("Newton")
+    ops.integrator("DisplacementControl", m, 1, -0.12); ops.analysis("Static")
+    for s in range(cfg["nsteps"]):
+        r = ops.analyze(1)
+        steps.append([r, ops.getLoadFactor(1).hex(), disp_digest()])
+    eout = ele_out(range(1, nele + 1), ("stresses",))
+
+elif deck == "d1b":
     nx, ny, nz = 3, 3, 6
     B, D, H = 300.0, 300.0, 900.0
     ops.model("basic", "-ndm", 3, "-ndf", 3)
@@ -209,11 +250,10 @@ elif deck == "d1b" or deck == "crush":
                 ops.equalDOF(top, n, 1, 2, 3)
     ops.nDMaterial("LadrunoConcrete3D", 1, 30000.0, 0.2, 35.0, 3.0, 0.14, 35.0,
                    "-lch", H / nz, "-rho", 2.4e-9)
-    form = "bbar" if deck == "d1b" else "std"
-    nele = bricks(nx, ny, nz, 1, ["-formulation", form])
+    nele = bricks(nx, ny, nz, 1, ["-formulation", "bbar"])
     ops.ladrunoThreads(nthreads)
     ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("BandGeneral")
-    if deck == "d1b":
+    if True:
         ops.timeSeries("Constant", 1)
         ops.pattern("Plain", 1, 1)
         ops.load(top, 0.0, 0.0, -0.05 * 35.0 * B * D)
@@ -230,15 +270,6 @@ elif deck == "d1b" or deck == "crush":
         ops.test("NormDispIncr", 1e-6, 60); ops.algorithm("KrylovNewton", "-maxDim", 20)
         ops.integrator("DisplacementControl", top, 1, 0.08); ops.analysis("Static")
         pat = 2
-    else:
-        # crushed axially in large steps with a fixed iteration count: return maps fail and
-        # LadrunoBrick reports the refused trial strains (budget 10), steps are refused
-        ops.timeSeries("Linear", 1)
-        ops.pattern("Plain", 1, 1)
-        ops.load(top, 0.0, 0.0, -1.0)
-        ops.test("FixedNumIter", 6, 0); ops.algorithm("Newton")
-        ops.integrator("DisplacementControl", top, 3, -0.9); ops.analysis("Static")
-        pat = 1
     for s in range(cfg["nsteps"]):
         r = ops.analyze(1)
         steps.append([r, ops.getLoadFactor(pat).hex(), disp_digest()])
@@ -273,7 +304,7 @@ elif deck == "d3c":
 elif deck.startswith("brick_"):
     var = deck[len("brick_"):]
     opts = {"std": ["-formulation", "std"], "bbar": ["-formulation", "bbar"],
-            "uri": ["-formulation", "uri", "-hourglass", "viscous"],
+            "uri": ["-formulation", "uri", "-hourglass", "viscous", "-lumped"],
             "urik": ["-formulation", "uri", "-hourglass", "stiffness"],
             "urip": ["-formulation", "uri", "-hourglass", "physical"],
             "ssp": ["-formulation", "ssp"], "eas": ["-formulation", "eas"],
@@ -298,28 +329,42 @@ elif deck.startswith("brick_"):
     for n in tip:
         if n != m:
             ops.equalDOF(m, n, 3)
-    ops.load(m, 0.0, 0.0, -1.0)
+    ops.load(m, 0.0, 0.0, -1.0e9 if var == "uri" else -1.0)
     ops.constraints("Transformation"); ops.numberer("RCM"); ops.system("BandGeneral")
     ops.test("NormDispIncr", 1e-9, 30); ops.algorithm("Newton")
-    ops.integrator("DisplacementControl", m, 3, -0.01 if var == "sas" else -0.2)
-    ops.analysis("Static")
+    if var == "uri":   # viscous hourglass control is the explicit form: central difference
+        ops.algorithm("Linear")
+        ops.integrator("CentralDifference"); ops.analysis("Transient")
+    else:
+        ops.integrator("DisplacementControl", m, 3, -0.01 if var == "sas" else -0.2)
+        ops.analysis("Static")
     for s in range(cfg["nsteps"]):
-        r = ops.analyze(1)
+        r = ops.analyze(1, 5.0e-6) if var == "uri" else ops.analyze(1)
         steps.append([r, ops.getLoadFactor(1).hex(), disp_digest()])
     eout = ele_out(range(1, nele + 1), ("stresses",))
 
 elif deck.startswith("d4"):
-    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    three = deck in ("d4_3d", "d4fail")
+    ops.model("basic", "-ndm", 3 if three else 2, "-ndf", 3 if three else 2)
     if deck == "d4dp":
         ops.nDMaterial("DruckerPrager", 1, 6.7e7, 5.0e7, 2.0e4, 0.2, 0.2, 0.0, 0.0, 0.0, 0.0,
                        0.0, 0.0, 1000.0)
     else:
         ops.nDMaterial("ElasticIsotropic", 1, 1.2e8, 0.2, 1000.0)
-    ops.mpm("grid", 232, "-origin", 0.0, -4.0, "-h", 0.25, "-cells", 44, 22, "-basis", "gimp")
-    ops.mpm("mode", "implicit")
-    ops.mpm("body", 1, "box", 0.0, 0.0, 10.0, 1.0, "-ppc", 2, "-mat", 1, "-rho", 1000.0)
-    ops.mpm("fix", "xmin", "xy")
-    ops.mpm("gravity", 0.0, -10.0)
+    if three:
+        ops.mpm("grid", 232, "-origin", 0.0, -2.0, -1.0, "-h", 0.25, "-cells", 16, 12, 10,
+                "-basis", "gimp")
+        ops.mpm("mode", "implicit")
+        ops.mpm("body", 1, "box", 0.0, 0.0, 0.0, 2.5, 0.5, 0.5, "-ppc", 2, "-mat", 1,
+                "-rho", 1000.0)
+        ops.mpm("fix", "xmin", "xyz")
+        ops.mpm("gravity", 0.0, -10.0, 0.0)
+    else:
+        ops.mpm("grid", 232, "-origin", 0.0, -4.0, "-h", 0.25, "-cells", 44, 22, "-basis", "gimp")
+        ops.mpm("mode", "implicit")
+        ops.mpm("body", 1, "box", 0.0, 0.0, 10.0, 1.0, "-ppc", 2, "-mat", 1, "-rho", 1000.0)
+        ops.mpm("fix", "xmin", "xy")
+        ops.mpm("gravity", 0.0, -10.0)
     if deck == "d4fail":
         ops.mpm("debug", "failAttempt", 2, 1)
     ops.ladrunoThreads(nthreads)
@@ -403,19 +448,22 @@ DECKS = {
     "d1a": (5, ("tangent", "residual"), "ok"),
     "d1b": (5, ("tangent", "residual"), "ok"),
     "d3c": (12, ("residual",), "ok"),
-    "d4": (4, ("tangent", "residual"), "ok"),
+    # the profiled d4 (2D ElasticIsotropic): the PlaneStrain copy (ElasticIsotropicPlaneStrain2D)
+    # answers Update but not Form (class-wide D / sigma), so the point truthfully refuses
+    "d4": (4, (), "serial"),
+    "d4_3d": (4, ("tangent", "residual"), "ok"),
     "d4dp": (4, ("tangent", "residual"), "ok"),
     "d4fail": (4, ("tangent", "residual"), "retry"),
     "d5": (5, ("tangent", "residual"), "ok"),
     "brick_std": (4, ("tangent", "residual"), "ok"),
     "brick_bbar": (4, ("tangent", "residual"), "ok"),
-    "brick_uri": (4, ("tangent", "residual"), "ok"),
+    "brick_uri": (20, ("residual",), "ok"),
     "brick_urik": (4, ("tangent", "residual"), "ok"),
     "brick_urip": (4, ("tangent", "residual"), "ok"),
     "brick_ssp": (4, ("tangent", "residual"), "ok"),
     "brick_eas": (4, ("tangent", "residual"), "ok"),
     "brick_sas": (4, ("tangent", "residual"), "ok"),
-    "crush": (6, ("tangent", "residual"), "fail"),
+    "crush": (9, ("tangent", "residual"), "fail"),
     "corot": (3, (), "serial"),
 }
 
@@ -476,7 +524,8 @@ def test_threaded_equal_serial(deck):
         assert got["eout"] == base["eout"], (deck, n, "element output differs")
         assert digest_of(got, text) == ref, (deck, n, "counted prints differ")
         if outcome == "serial":
-            # LadrunoBrick -geom corot refuses the opt-in: the loop says so and runs serial
+            # a refused opt-in (LadrunoBrick -geom corot; the 2D elastic MPM point): the loop
+            # says so and runs serial
             assert "is not on the thread-safe allowlist" in text, (deck, n, text[-3000:])
             assert "update loop THREADED" not in text, (deck, n)
             continue
