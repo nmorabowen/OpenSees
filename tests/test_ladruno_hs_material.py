@@ -232,7 +232,8 @@ def test_prescribed_cube_matches_python_oracle_mc_and_mn():
             gamma_07=2.0e-4,
         )
         sig0_comp = np.array([100.0, 80.0, 120.0, 0.0, 0.0, 0.0])
-        st = ref.initialize_state_from_stress(p, sig0_comp)
+        # WP-282 (G03): an anisotropic -sig03 with OCR > 1 starts on the K0nc line (the default)
+        st = ref.initialize_state_with_history(p, sig0_comp, path="k0nc")
 
         _build_prescribed_cube(
             _hostun_args(
@@ -865,8 +866,10 @@ def test_stage_transition_and_implex_mode():
         assert abs(cap_after[1] - 1.2e-4) < 1e-15
 
     # Verify (a) tag reuse with -stage 0 after wipe resets registry to 0,
-    # (b) overconsolidated (OCR = 2.5) Stage 0 -> Stage 1 transition initializes prior shear cone gamma_p
-    #     evaluated at p_pre (NOT unloaded p_n) while preserving virgin small-strain state (is_virgin == True), and
+    # (b) overconsolidated (OCR = 2.5) Stage 0 -> Stage 1 transition initializes the prior shear cone gamma_p
+    #     on the PLAXIS K0nc line through sigma_1 = OCR * sigma_1(stage-0 stress) (WP-282 G03; the default
+    #     path is k0nc at the flip even for an isotropic -sig0), while preserving virgin small-strain
+    #     state (is_virgin == True), and
     # (c) multi-threaded assembly under ladrunoThreads(2) safely synchronizes stage across all elements:
     _build_prescribed_cube(
         _hostun_args(
@@ -880,15 +883,18 @@ def test_stage_transition_and_implex_mode():
     )
     assert _impose_cube_strain_open(np.array([0.0, 0.0, 0.0, 5.0e-4, 0.0, 0.0])) == 0
     assert ops.eleResponse(1, "material", 1, "gamma_p")[0] == 0.0  # Still in Stage 0 (not polluted by prior run!)
+    # sigma_1 of the stage-0 stress just before the flip (100 + |tau|, tau ~ 21.875):
+    s_open = np.array(ops.eleResponse(1, "material", 1, "stress"))
+    sig1_flip = float(np.max(np.linalg.eigvalsh(ref.stress_voigt_to_tensor(-s_open))))
     ops.updateMaterialStage("-material", 1, "-stage", 1)
     gam_oc_after = ops.eleResponse(1, "material", 1, "gamma_p")[0]
-    # Exact analytical preconsolidation shear cone at p_pre = 2.5 * 100 = 250 kPa along K0_nc = 1 - sin(42 deg):
+    # Exact analytical preconsolidation shear cone at sigma_1 = 2.5 sigma_1(flip),
+    # sigma_3 = K0_nc sigma_1 along K0_nc = 1 - sin(42 deg) (PLAXIS MMM Eq 2.45, c = 0):
     sin_phi = math.sin(math.radians(42.0))
     k0_nc = 1.0 - sin_phi
-    eta_k0 = 3.0 * (1.0 - k0_nc) / (1.0 + 2.0 * k0_nc)
-    p_pre = 250.0
-    q_pre = eta_k0 * p_pre
-    sig3_pre = p_pre - q_pre / 3.0
+    sigma1_pre = 2.5 * sig1_flip
+    q_pre = (1.0 - k0_nc) * sigma1_pre
+    sig3_pre = k0_nc * sigma1_pre
     qf_pre = (2.0 * sin_phi / (1.0 - sin_phi)) * sig3_pre
     qa_pre = qf_pre / 0.9
     ei_pre = (2.0 * 35000.0 / (2.0 - 0.9)) * (sig3_pre / 100.0) ** 0.5

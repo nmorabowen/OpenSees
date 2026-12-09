@@ -115,6 +115,10 @@ class HSParams:
     alpha_cap: float = -1.0     # <= 0 means auto-calibrate from (Eoed_ref, K0nc)
     beta_cap: float = -1.0      # <= 0 means auto-calibrate from (Eoed_ref, K0nc)
     p_min_ratio: float = 1.0e-3
+    # WP-282 (G03): "k0nc" | "radial" | "auto_iso" (mirror of OcrPath in LadrunoHSKernel.h; the
+    # material's parser resolves `-ocrPath auto` with ocr_path_default). After p_min_ratio:
+    # callers build HSParams positionally.
+    ocr_path: str = "k0nc"
 
     # Derived constants populated in __post_init__
     phi: float = field(init=False)
@@ -195,6 +199,8 @@ class HSParams:
         self.stiff_stress = self.stiff_stress.lower()
         if self.stiff_stress not in ("sigma3", "p"):
             raise ValueError(f"Unknown stiff_stress '{self.stiff_stress}' (expected 'sigma3' or 'p').")
+        if self.ocr_path not in ("k0nc", "radial", "auto_iso"):
+            raise ValueError(f"Unknown ocr_path '{self.ocr_path}' (expected 'k0nc', 'radial' or 'auto_iso').")
 
         if self.K0nc >= 1.0:
             raise ValueError("K0nc must be < 1.")
@@ -495,6 +501,86 @@ def initialize_state_from_stress(
         st.gamma_p = max(0.0, _phi_shear(p, p_mean, q, k3, Th_sig)[0])
     else:
         st.gamma_p = 0.0
+    return st
+
+
+# --------------------------------------------------------------------------- #
+#  WP-282 (G03): the overconsolidated initial state of every route            #
+#  (mirror of ocr_path_default / ocr_path_for_route /                         #
+#   initialize_state_with_history in LadrunoHSKernel.h, operation for         #
+#   operation; sigma_1 from numpy eigvalsh: exact on a diagonal input, ~1e-16 #
+#   from the kernel's Jacobi otherwise)                                       #
+# --------------------------------------------------------------------------- #
+OC_TOL = 1.0e-12  # HSParams::overconsolidated()
+
+
+def overconsolidated(p: HSParams) -> bool:
+    return p.OCR > 1.0 + OC_TOL or p.pop > OC_TOL
+
+
+def ocr_path_default(has_sig0: bool, sig0) -> str:
+    """The parser's `-ocrPath auto`: "auto_iso" for an isotropic -sig0/-sig03, else "k0nc"."""
+    s = [float(v) for v in sig0]
+    iso = has_sig0 and s[0] == s[1] == s[2] and s[3] == 0.0 and s[4] == 0.0 and s[5] == 0.0
+    return "auto_iso" if iso else "k0nc"
+
+
+def ocr_path_for_route(ocr_path: str, stage_flip: bool) -> str:
+    """auto_iso is radial at the start and k0nc at the stage 0 -> 1 flip."""
+    if ocr_path == "auto_iso":
+        return "k0nc" if stage_flip else "radial"
+    return ocr_path
+
+
+def initialize_state_with_history(
+    p: HSParams, sig0_comp: np.ndarray, path: str = None, sig_v: float = None
+) -> HSState:
+    """OCR/POP initial state of the start route (path None: p.ocr_path at the start).
+
+    NC: the primitive. "radial": p_p = lam p_eq(current), lam = max(OCR, 1 + POP/sigma_1), gamma_p
+    at the current stress. "k0nc" (PLAXIS MMM 2015 Eqs 2.41-2.46): sigma_p = max(OCR sigma_v,
+    sigma_v + POP), sigma_v = sigma_1 (or sig_v > 0), cap and cone through the unshifted K0nc
+    pre-state (sigma_p, K0nc sigma_p, K0nc sigma_p); p_p and gamma_p are the max of the current and
+    pre-state values.
+    """
+    s = np.array(sig0_comp, dtype=float).copy()
+    if path is None:
+        path = ocr_path_for_route(p.ocr_path, False)
+    if not overconsolidated(p):
+        return initialize_state_from_stress(p, s)
+    sig1 = float(np.max(np.linalg.eigvalsh(stress_voigt_to_tensor(s))))
+    if path == "radial" and (sig1 > p.p_min or not (p.pop > 0.0)):
+        lam = p.OCR
+        if p.pop > 0.0:
+            lam = max(lam, 1.0 + p.pop / sig1)
+        return initialize_state_from_stress(p, s, ocr=lam, pop=0.0)
+    st = initialize_state_from_stress(p, s, ocr=1.0, pop=0.0)
+    sv = sig_v if (sig_v is not None and sig_v > 0.0) else max(0.0, sig1)
+    sp = max(p.OCR * sv, sv + p.pop)
+    pre = np.array([sp, p.K0nc * sp, p.K0nc * sp, 0.0, 0.0, 0.0])
+    p_pre, q_pre, x_pre, Th_pre, _, _ = invariants_and_lode_grad(p, pre)
+    _, _, k3_pre, _, Ths_pre, _ = lode_factors_and_derivs(p, x_pre)
+    p_hat_pre = max(p.p_min, p_pre + p.a_apex)
+    p_eq_pre = math.sqrt(p_hat_pre * p_hat_pre + (q_pre / p.alpha_cap) * (q_pre / p.alpha_cap)) - p.a_apex
+    st.p_p = max(st.p_p, p_eq_pre)
+    q_seed = min(q_pre, 0.95 * p.M_c * p_hat_pre / Th_pre)
+    if q_seed > 1.0e-12:
+        st.gamma_p = max(st.gamma_p, max(0.0, _phi_shear(p, p_pre, q_seed, k3_pre, Ths_pre)[0]))
+    return st
+
+
+def stage_transition_state(p: HSParams, sig: np.ndarray) -> HSState:
+    """State part of LadrunoHS::applyStageTransition (stage 0 -> 1) from the stage-0 stress `sig`:
+    initialize_state_with_history on the flip's path, then (normally consolidated only) gamma_p
+    capped at the failure line through the current stress."""
+    st = initialize_state_with_history(p, sig, path=ocr_path_for_route(p.ocr_path, True))
+    if not overconsolidated(p):
+        p_n, q_n, x_n, Th_n, _, _ = invariants_and_lode_grad(p, st.sig)
+        _, _, k3_n, _, Ths_n, _ = lode_factors_and_derivs(p, x_n)
+        if q_n > 1.0e-12:
+            p_hat_n = max(p.p_min, p_n + p.a_apex)
+            q_cap = min(q_n, p.M_c * p_hat_n / Th_n)
+            st.gamma_p = min(st.gamma_p, max(0.0, _phi_shear(p, p_n, q_cap, k3_n, Ths_n)[0]))
     return st
 
 

@@ -22,6 +22,9 @@ nDMaterial LadrunoHS $tag \
     <-sigmat $sigma_t>     ;# default 0.0 (Rankine tension cutoff; alias -sigma_t)
     <-OCR $ocr>            ;# default 1.0
     <-pop $pop>            ;# default 0.0 (pre-overburden pressure)
+    <-ocrPath k0nc|radial|auto> ;# default auto (WP-282 G03): k0nc = PLAXIS sigma_p = max(OCR sigma_1, sigma_1 + POP)
+                           ;#   on the K0nc line with its shear memory; radial = p_p = max(OCR, 1 + POP/sigma_1) p_eq;
+                           ;#   auto = radial at an isotropic -sig0/-sig03 start, k0nc everywhere else
     <-e0 $e0 -emax $emax>  ;# optional void ratio + dilatancy cutoff
     <-smallStrain $G0_ref $gamma_07> ;# activates Benz (2007) HSsmall overlay
     <-lodeShape mc|mn>     ;# default mc (Schanz 1999); mn = Panteghini-Lagioia (2014) convex Matsuoka-Nakai
@@ -56,4 +59,4 @@ nDMaterial LadrunoHS $tag \
 | HSsmall strain measure | $\gamma = \sqrt{2\,\mathbf e:\mathbf e}$ | $\gamma_s = \tfrac32\varepsilon_q$ | $\gamma = (2/\sqrt3)\gamma_s$: PLAXIS $\gamma_{0.7}$ degrades ~13 % early unless scaled by $2/\sqrt3$ |
 | Masing rejoin | total deviatoric-strain norm from the strain origin | Benz (2007) history tensor | offset cyclic loops rejoin the backbone at a different point |
 | IMPL-EX | previous-step correction, no $\Delta t$ ratio | n/a | use only with constant step size |
-| Initial state | `-sig0`/`-sig03`, or stage 0 → 1 (OCR/POP applied at the transition); stress-free start is NC with cap at POP. `InitialStateAnalysis on/off` supported with `InitialStateAnalysisWrapper` (WP-282); bare: state kept, displacements re-settle | K0 procedure / gravity loading | without `-sig0`, OCR is ignored until the stage 0 → 1 transition |
+| Initial state | `-sig0`/`-sig03`, or stage 0 → 1 (OCR/POP applied at the transition); stress-free start is NC with cap at POP. OCR/POP: one construction for every route (WP-282 G03), PLAXIS's K0nc line by default; `-ocrPath radial`, and the default at an isotropic `-sig0`/`-sig03` start, scale p_eq of the given stress instead (FLAC3D-like, no shear memory). `InitialStateAnalysis on/off` supported with `InitialStateAnalysisWrapper` (WP-282); bare: state kept, displacements re-settle | K0 procedure / gravity loading | without `-sig0`, OCR is ignored until the stage 0 → 1 transition |

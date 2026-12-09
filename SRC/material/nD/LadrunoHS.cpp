@@ -211,6 +211,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   bool implex = false;
   bool hasSig0 = false;
   double sig0Comp[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  bool ocrPathAuto = true;   // Ladruno WP-282 (G03): -ocrPath absent or `auto`
 
   while (OPS_GetNumRemainingInputArgs() > 0) {
     const char* flag = OPS_GetString();
@@ -259,6 +260,31 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
       numData = 1;
       if (OPS_GetDoubleInput(&numData, &p.pop) < 0 || p.pop < 0.0) {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -pop wants pop >= 0.0\n";
+        return nullptr;
+      }
+    } else if (std::strcmp(flag, "-ocrPath") == 0) {
+      // Ladruno WP-282 (G03): how OCR / POP build the initial p_p and gamma_p.
+      //   k0nc   PLAXIS: sigma_p = max(OCR sigma_1, sigma_1 + POP) on the K0nc line, with the
+      //          shear memory of that pre-state (every route);
+      //   radial FLAC3D-like: p_p = max(OCR, 1 + POP / sigma_1) p_eq(current), no shear memory;
+      //   auto   (default) radial at an isotropic -sig0/-sig03 start (-sig03 100 100 100 is
+      //          isotropic, 100 100 99.9 is not), k0nc at the stage 0 -> 1 flip and everywhere else.
+      if (OPS_GetNumRemainingInputArgs() < 1) {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -ocrPath wants k0nc, radial or auto\n";
+        return nullptr;
+      }
+      const char* s = OPS_GetString();
+      if (s != nullptr && std::strcmp(s, "k0nc") == 0) {
+        p.ocr_path  = OCR_PATH_K0NC;
+        ocrPathAuto = false;
+      } else if (s != nullptr && std::strcmp(s, "radial") == 0) {
+        p.ocr_path  = OCR_PATH_RADIAL;
+        ocrPathAuto = false;
+      } else if (s != nullptr && std::strcmp(s, "auto") == 0) {
+        ocrPathAuto = true;
+      } else {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -ocrPath '" << (s ? s : "")
+               << "' (want k0nc, radial or auto)\n";
         return nullptr;
       }
     } else if (std::strcmp(flag, "-e0") == 0) {
@@ -398,6 +424,10 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
       return nullptr;
     }
   }
+
+  // Ladruno WP-282 (G03): `-ocrPath auto` is resolved here, once, on the stress as given (the
+  // condensed copies inherit it; recvSelf of a pre-WP-282 database uses the same rule).
+  if (ocrPathAuto) p.ocr_path = ocr_path_default(hasSig0, sig0Comp);
 
   // Ladruno WP-282 (G22): the dilatancy cut-off (psi_m = 0 once e >= emax) must not act from
   // the first step. emax <= 0 (no -emax) keeps the cut-off disabled.
@@ -645,7 +675,9 @@ void LadrunoHS::applyStageTransition(int newStage) {
     double eps_saved[6];
     for (int i = 0; i < 6; ++i) eps_saved[i] = st_n_.eps[i];
     double e_saved = st_n_.void_ratio;
-    initialize_state_from_stress(params_, st_n_.sig, st_n_);
+    // Ladruno WP-282 (G03): the start route's OCR/POP construction (PLAXIS K0nc line by default,
+    // -ocrPath radial for the FLAC3D-like one); it replaces the flip-only p_pre / eta_k0nc seed.
+    initialize_state_with_history(params_, st_n_.sig, st_n_, ocr_path_for_route(params_.ocr_path, true));
     for (int i = 0; i < 6; ++i) {
       st_n_.eps[i]       = eps_saved[i];
       sig_impl_trial_[i] = st_n_.sig[i];
@@ -668,18 +700,7 @@ void LadrunoHS::applyStageTransition(int newStage) {
     invariants_and_lode_grad(params_, st_n_.sig, p_n, q_n, x_n, Th_n, dq, dTh);
     lode_factors_and_derivs(params_, x_n, Th_n, dTh_dx_n, k3_n, dk3_dx_n, Th_sig_n, dTh_sig_dx_n);
     double s_n = 1.0, ds1 = 0.0, ds2 = 0.0;
-    if (params_.OCR > 1.0 + 1.0e-12 || params_.pop > 1.0e-12) {
-      double p_pre     = std::max(params_.p_min, p_n) * params_.OCR
-                       + ((1.0 + 2.0 * params_.K0nc) / 3.0) * params_.pop;
-      double p_hat_pre = std::max(params_.p_min, p_pre + params_.a_apex);
-      double eta_k0nc  = 3.0 * (1.0 - params_.K0nc) / (1.0 + 2.0 * params_.K0nc);
-      double q_pre     = eta_k0nc * p_hat_pre;
-      double q_cap_pre = std::min(q_pre, 0.95 * params_.M_c * p_hat_pre);
-      double Phi_pre   = 0.0;
-      phi_shear(params_, p_pre, q_cap_pre, Phi_pre, ds1, ds2, 1.0 / 3.0, 1.0);
-      st_n_.gamma_p     = std::max(st_n_.gamma_p, std::max(0.0, Phi_pre));
-      st_trial_.gamma_p = st_n_.gamma_p;
-    } else if (q_n > 1.0e-12) {
+    if (!params_.overconsolidated() && q_n > 1.0e-12) {
       double p_hat_n = std::max(params_.p_min, p_n + params_.a_apex);
       double q_cap   = std::min(q_n, params_.M_c * p_hat_n / Th_n);
       double Phi_cap = 0.0;
@@ -985,21 +1006,21 @@ int LadrunoHS::revertToLastCommit(void) {
 // #1233) go HERE, never into revertToStart's ISA branch, which must keep everything. It must
 // not depend on the IMPL-EX options.
 void LadrunoHS::initStartState(void) {
+  // Ladruno WP-282 (G03): one OCR/POP construction for every route (initialize_state_with_history;
+  // the stage 0 -> 1 flip calls it too). `auto` is radial here at an isotropic -sig0/-sig03.
   if (has_sig0_) {
-    initialize_state_from_stress(params_, sig0_comp_, st_n_);
+    initialize_state_with_history(params_, sig0_comp_, st_n_, ocr_path_for_route(params_.ocr_path, false));
   } else {
     // Stress-free start (no -sig0): the material has no stress history except an explicit
-    // -pop, so the cap sits at the K0nc state with sigma_1 = POP (p_min when POP = 0) and
-    // loading from zero (stage-1 gravity) follows normally consolidated cap hardening.
-    // Previously p_p was taken from a hidden sigma_1 = p_ref K0nc state, which made every
-    // stress-free Gauss point overconsolidated to ~p_ref regardless of depth. OCR has no
-    // meaning without a stress to multiply: it is applied at the stage 0 -> 1 transition
-    // (applyStageTransition) or with -sig0/-sig03.
-    const double s1 = params_.pop;
-    const double sigRef[6] = {s1, s1 * params_.K0nc, s1 * params_.K0nc, 0.0, 0.0, 0.0};
-    initialize_state_from_stress(params_, sigRef, st_n_, 1.0, 0.0);
-    for (int i = 0; i < 6; ++i) st_n_.sig[i] = 0.0;
-    st_n_.gamma_p = 0.0;
+    // -pop. sigma_v = 0, so sigma_p = POP: the cap sits at the K0nc state sigma_1 = POP (p_min when
+    // POP = 0), as before G03, and gamma_p is that pre-state's mobilised shear (0 before G03).
+    // Loading from zero (stage-1 gravity) follows normally consolidated cap hardening. Previously
+    // p_p was taken from a hidden sigma_1 = p_ref K0nc state, which made every stress-free Gauss
+    // point overconsolidated to ~p_ref regardless of depth. OCR has no meaning without a stress to
+    // multiply: it is applied at the stage 0 -> 1 transition (applyStageTransition) or with
+    // -sig0/-sig03. Nothing to scale radially, so every -ocrPath takes the K0nc line here.
+    const double zero[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    initialize_state_with_history(params_, zero, st_n_, OCR_PATH_K0NC);
   }
   st_trial_     = st_n_;
   regime_n_     = REGIME_ELASTIC;
@@ -1144,7 +1165,11 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = static_cast<double>(dim_);
   data(c++) = static_cast<double>(stage_);
   data(c++) = implex_ ? 1.0 : 0.0;
-  data(c++) = has_sig0_ ? 1.0 : 0.0;
+  // Ladruno WP-282 (G03): slot 31 is a small bit field (an exact integer in a double): bit 0
+  // has_sig0, bits 1-2 the -ocrPath code + 1 (1 k0nc, 2 radial, 3 auto; 0 = written before
+  // WP-282), bits 3-5 reserved (G04: sig0_written, vertical axis). A pre-WP-282 binary reads any
+  // non-zero value as has_sig0 = true: databases written from here on are NOT readable by it.
+  data(c++) = (has_sig0_ ? 1.0 : 0.0) + 2.0 * static_cast<double>(params_.ocr_path + 1);
   for (int i = 0; i < 6; ++i) data(c++) = sig0_comp_[i];
   data(c++) = static_cast<double>(params_.corner_sens);  // WP-268
 
@@ -1238,8 +1263,30 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   dim_                     = static_cast<int>(data(c++));
   stage_                   = static_cast<int>(data(c++));
   implex_                  = (data(c++) != 0.0);
-  has_sig0_                = (data(c++) != 0.0);
-  for (int i = 0; i < 6; ++i) sig0_comp_[i] = data(c++);
+  {
+    // Ladruno WP-282 (G03): slot 31 bit field (see sendSelf). Decoded by mask; a non-integer value
+    // or an unknown bit is a corrupt (or newer) wire, refused rather than guessed.
+    const double v = data(c++);
+    if (!std::isfinite(v) || v < 0.0 || v > 7.0 || v != std::floor(v)) {
+      opserr << "LadrunoHS::recvSelf - corrupt wire: has_sig0/ocrPath code = " << v << "\n";
+      return -1;
+    }
+    const int code = static_cast<int>(v);
+    has_sig0_      = (code & 1) != 0;
+    for (int i = 0; i < 6; ++i) sig0_comp_[i] = data(c++);
+    const int ocr = (code >> 1) & 3;
+    if (ocr == 0) {
+      // Written before WP-282: resolve `auto` as the parser does. A condensed material
+      // (PlaneStress / PlateFiber) stored sig0_comp_[2] = 0, so its isotropy is judged in-plane
+      // (a -sig03 a a b deck reads as isotropic there).
+      double s0[6];
+      for (int i = 0; i < 6; ++i) s0[i] = sig0_comp_[i];
+      if (dim_ == DIM_PSTRESS || dim_ == DIM_PLATEFIBER) s0[2] = s0[0];
+      params_.ocr_path = ocr_path_default(has_sig0_, s0);
+    } else {
+      params_.ocr_path = ocr - 1;
+    }
+  }
   params_.corner_sens      = static_cast<int>(data(c++));  // WP-268
   if (params_.corner_sens != CORNER_SENS_FD && params_.corner_sens != CORNER_SENS_DUAL) {
     opserr << "LadrunoHS::recvSelf - corrupt wire: corner_sens = " << params_.corner_sens << "\n";
@@ -1474,6 +1521,13 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
   s << "  lodeShape=" << (params_.lode_shape == LODE_MN ? "mn" : "mc")
     << " stiffStress=" << (params_.stiff_stress == STIFF_MEAN_P ? "p" : "sigma3")
     << " alpha_cap=" << params_.alpha_cap << " beta_cap=" << params_.beta_cap << endln;
+  // Ladruno WP-282 (G03)
+  s << "  OCR=" << params_.OCR << " POP=" << params_.pop << " ocrPath="
+    << (params_.ocr_path == OCR_PATH_RADIAL ? "radial (FLAC3D-like: p_p = max(OCR, 1 + POP/sigma_1) p_eq, no shear memory)"
+        : params_.ocr_path == OCR_PATH_AUTO_ISO
+            ? "auto (radial at this isotropic -sig0/-sig03 start, k0nc at the stage 0->1 flip)"
+            : "k0nc (PLAXIS: sigma_p = max(OCR sigma_1, sigma_1 + POP) on the K0nc line)")
+    << endln;
   if (params_.use_small_strain) {
     s << "  HSsmall: G0_ref=" << params_.G0_ref << " gamma_07=" << params_.gamma_07 << endln;
   }

@@ -97,6 +97,16 @@ enum CornerSens : int {
   CORNER_SENS_DUAL = 1   // Dual<6> IFT pass on the converged residual (WP-268)
 };
 
+// Overconsolidated initial state (WP-282 G03, `-ocrPath k0nc|radial|auto`). The kernel function
+// initialize_state_with_history() takes K0NC or RADIAL; OCR_PATH_AUTO_ISO is the parser's
+// resolution of `auto` for an isotropic -sig0/-sig03 and becomes RADIAL at the start and K0NC at
+// the stage 0 -> 1 flip (ocr_path_for_route). `auto` on any other deck resolves to K0NC.
+enum OcrPath : int {
+  OCR_PATH_K0NC     = 0,  // PLAXIS (MMM 2015 Eqs 2.41-2.46): sigma_p on the K0nc line
+  OCR_PATH_RADIAL   = 1,  // FLAC3D-like: p_p = lam p_eq(current), no shear memory
+  OCR_PATH_AUTO_ISO = 2   // radial at an isotropic -sig0/-sig03 start, k0nc at the flip
+};
+
 enum ActiveRegime : int {
   REGIME_REFUSED     = -1,
   REGIME_ELASTIC     = 0,
@@ -124,6 +134,11 @@ struct HSParams {
   double sigma_t  = 0.0;
   double OCR      = 1.0;
   double pop      = 0.0;
+  // WP-282 (G03): how OCR/POP build the initial p_p and gamma_p (OcrPath). A parse-time
+  // constant: no setParameter id changes it.
+  int    ocr_path = OCR_PATH_K0NC;
+  // The OC threshold of every initial-state route (applyStageTransition's test before G03).
+  bool overconsolidated() const { return OCR > 1.0 + 1.0e-12 || pop > 1.0e-12; }
   double e0       = 0.50;
   double emax     = -1.0;     // <= 0 -> dilatancy cutoff disabled
 
@@ -784,6 +799,83 @@ inline void initialize_state_from_stress(
     st.gamma_p = std::max(0.0, Phi_s);
   } else {
     st.gamma_p = 0.0;
+  }
+}
+
+// ---------------------------------------------------------------------------
+//  WP-282 (G03): the overconsolidated initial state of every route
+// ---------------------------------------------------------------------------
+// The parser's resolution of `-ocrPath auto` (the default), shared with recvSelf for a database
+// written before WP-282: an isotropic -sig0/-sig03 (isotropic, lab-style consolidation history)
+// gets OCR_PATH_AUTO_ISO, anything else (anisotropic -sig03, stress-free) OCR_PATH_K0NC. Decided
+// once on the INPUT stress, never on an evolving state, so round-off cannot switch it.
+inline int ocr_path_default(bool has_sig0, const double s[6]) {
+  const bool iso = has_sig0 && s[0] == s[1] && s[1] == s[2] && s[3] == 0.0 && s[4] == 0.0 && s[5] == 0.0;
+  return iso ? OCR_PATH_AUTO_ISO : OCR_PATH_K0NC;
+}
+
+// The path a route applies: OCR_PATH_AUTO_ISO is radial at the start (constructor / revertToStart)
+// and k0nc at the stage 0 -> 1 flip, whose stage-0 stress is a gravity (K0) state.
+inline int ocr_path_for_route(int ocr_path, bool stage_flip) {
+  if (ocr_path == OCR_PATH_AUTO_ISO) return stage_flip ? OCR_PATH_K0NC : OCR_PATH_RADIAL;
+  return ocr_path;
+}
+
+// One construction for the start (-sig0/-sig03 and stress-free) and the stage 0 -> 1 flip.
+// initialize_state_from_stress above stays the memory-free primitive. `path` is K0NC or RADIAL
+// (ocr_path_for_route). With sigma_1 the major principal stress of sig_in (or sig_v > 0 when given:
+// reserved for a caller that knows the vertical axis, WP-282 G04):
+//   normally consolidated (!p.overconsolidated()): the primitive with the default OCR/POP, i.e. the
+//     pre-G03 call exactly, on every route;
+//   RADIAL (FLAC3D-like): p_p = lam p_eq(current), lam = max(OCR, 1 + POP / sigma_1), and
+//     gamma_p = Phi_s(current), no shear memory. With POP = 0 this is the pre-G03 -sig0/-sig03
+//     arithmetic bit for bit. A point with sigma_1 <= p_min and POP > 0 has no stress to scale and
+//     takes the K0NC branch;
+//   K0NC (PLAXIS 2015 Material Models Manual Eqs 2.41-2.46): sigma_p = max(OCR sigma_v,
+//     sigma_v + POP) with sigma_v = sigma_1 (wrong when K0 > 1: pass sig_v there), the pre-state
+//     sigma_1 = sigma_p, sigma_2 = sigma_3 = K0nc sigma_p on the UNSHIFTED line (Eq 2.45), and
+//     p_p = max(p_eq(current), p_eq(pre)), gamma_p = max(Phi_s(current), Phi_s(pre)), the pre-state
+//     q capped at 0.95 M_c p_hat / Theta as the stage route did. Stress-free with POP: sigma_v = 0, so
+//     sigma_p = POP, which reproduces the pre-G03 stress-free p_p bit for bit.
+inline void initialize_state_with_history(
+    const HSParams& p, const double sig_in[6], HSState& st, int path, double sig_v = -1.0) {
+  double s[6];
+  for (int i = 0; i < 6; ++i) s[i] = sig_in[i];   // the stage route passes st.sig itself
+  if (!p.overconsolidated()) {
+    initialize_state_from_stress(p, s, st);
+    return;
+  }
+  const double A[3][3] = {{s[0], s[3], s[5]}, {s[3], s[1], s[4]}, {s[5], s[4], s[2]}};
+  double vals[3], vecs[3][3];
+  sym_eigen_3x3(A, vals, vecs);   // ascending; a diagonal input returns its diagonal exactly
+  const double sig1 = vals[2];
+
+  if (path == OCR_PATH_RADIAL && (sig1 > p.p_min || !(p.pop > 0.0))) {
+    double lam = p.OCR;
+    if (p.pop > 0.0) lam = std::max(lam, 1.0 + p.pop / sig1);
+    initialize_state_from_stress(p, s, st, lam, 0.0);
+    return;
+  }
+
+  initialize_state_from_stress(p, s, st, 1.0, 0.0);   // p_p = p_eq(current), gamma_p = Phi_s(current)
+  const double sv    = (sig_v > 0.0) ? sig_v : std::max(0.0, sig1);
+  const double sp    = std::max(p.OCR * sv, sv + p.pop);
+  const double pre[6] = {sp, p.K0nc * sp, p.K0nc * sp, 0.0, 0.0, 0.0};
+  double p_pre = 0.0, q_pre = 0.0, x_pre = 1.0, Th_pre = 1.0, dTh_dx = 0.0;
+  double k3_pre = 1.0 / 3.0, dk3_dx = 0.0, Ths_pre = 1.0, dThs_dx = 0.0;
+  double dq[6], dTh[6];
+  invariants_and_lode_grad(p, pre, p_pre, q_pre, x_pre, Th_pre, dq, dTh);
+  lode_factors_and_derivs(p, x_pre, Th_pre, dTh_dx, k3_pre, dk3_dx, Ths_pre, dThs_dx);
+  const double p_hat_pre = std::max(p.p_min, p_pre + p.a_apex);
+  // the primitive's p_eq expression, operation for operation:
+  const double p_eq_pre =
+      std::sqrt(p_hat_pre * p_hat_pre + (q_pre / p.alpha_cap) * (q_pre / p.alpha_cap)) - p.a_apex;
+  st.p_p = std::max(st.p_p, p_eq_pre);
+  const double q_seed = std::min(q_pre, 0.95 * p.M_c * p_hat_pre / Th_pre);
+  if (q_seed > 1.0e-12) {
+    double Phi_pre = 0.0, d1 = 0.0, d2 = 0.0;
+    phi_shear(p, p_pre, q_seed, Phi_pre, d1, d2, k3_pre, Ths_pre);
+    st.gamma_p = std::max(st.gamma_p, std::max(0.0, Phi_pre));
   }
 }
 
