@@ -123,6 +123,10 @@ class LadrunoHS : public NDMaterial {
   // WP-282 (G04): the runtime initial-stress writes run in updateParameter on the main thread
   // and write this instance only; the projection of a written point at the 0 -> 1 flip
   // (projectInitialStress, inside the lazy applyStageTransition) is per instance and pure.
+  // WP-282 (G19): stage1Committed_ and the small-strain reset are per instance: the flag is
+  // written in commitState by the thread committing this instance's element (and on the main
+  // thread by initStartState, getCopy, recvSelf) and read only in updateParameter, on the main
+  // thread after the threaded loops joined; resetSmallStrainHistory runs from updateParameter.
   bool ladrunoThreadSafeUpdate(void) const override { return true; }
   bool ladrunoThreadSafeForm(void) const override { return true; }
 
@@ -133,6 +137,7 @@ class LadrunoHS : public NDMaterial {
   void setupDim(void);
   void syncStageFromRegistry(void);
   void applyStageTransition(int newStage);
+  void resetSmallStrainHistory(void);  // WP-282 (G19): PLAXIS "Reset small strain", this point
   void initStartState(void);  // WP-282 (G02): the start state; revertToStart minus the ISA guard
   int  initialStressWrite(int parameterID, double value);  // WP-282 (G04): ids 15-22
   int  integrate3D(const double epsComp[6]);
@@ -167,6 +172,10 @@ class LadrunoHS : public NDMaterial {
   double Dtan_n_[6][6];       // 6x6 committed algorithmic tangent
   double d22Slope_;           // sigma_33 condensation Newton slope (WP-268: pre-IMPL-EX-fix Dtan_[2][2])
   bool   refused_;            // WP-99 commit-refusal latch when setTrialStrain fails
+  // WP-282 (G19): this instance committed a step at stage 1 since construction or the last
+  // re-initialising revertToStart (initStartState). Gates the stage 1 -> 0 refusal. Not on the
+  // wire: recvSelf sets it to (stage_ == 1).
+  bool   stage1Committed_;
   bool   registered_in_tag_map_;  // tracks ref-counted registration in ladrunoHSTagStageMap()
   unsigned long long stageGenSeen_;  // Ladruno WP-258: registry generation at this instance's last sync
 

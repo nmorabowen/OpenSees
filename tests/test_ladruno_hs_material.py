@@ -113,6 +113,8 @@ def _hostun_args(tag: int = 1, **kw) -> list:
         args += ["-alphaCap", kw.pop("alphaCap")]
     if "betaCap" in kw:
         args += ["-betaCap", kw.pop("betaCap")]
+    if "pMinRatio" in kw:                     # WP-282 (G19)
+        args += ["-pMinRatio", kw.pop("pMinRatio")]
     if "sig0" in kw:
         args += ["-sig0", kw.pop("sig0")]
     if "sig03" in kw:
@@ -768,7 +770,7 @@ def test_plane_strain_biaxial_and_footing_mn_strictly_bounds_mc():
     assert r_mn > r_mc * 1.02
 
 
-def test_stage_transition_and_implex_mode():
+def test_stage_transition_and_implex_mode(capfd):
     """Verify -stage 0 (elastic gravity) -> updateMaterialStage -stage 1 (plastic), -implex, and user cap preservation across multiple elements."""
     for use_implex in (False, True):
         ops.wipe()
@@ -848,10 +850,20 @@ def test_stage_transition_and_implex_mode():
         assert ops.analyze(1) == 0
         assert ops.eleResponse(3, "material", 1, "gamma_p")[0] > 1.0e-3
 
-        # Verify parameterID == 13 ("stage" / "materialState") also updates ladrunoHSTagStageMap ([M-1]):
+        # WP-282 (G19): after stage-1 commits, id 13 = 0 is refused (stage 0 is the gravity law, and
+        # the 0 -> 1 that followed re-initialised p_p, gamma_p and the small-strain history from the
+        # current stress), and the 1 that follows is a same-stage no-op: nothing is re-initialised.
+        # The id-13 registry coverage ([M-1]) moved to
+        # test_g19_stage_one_to_zero_refused_after_stage1_commit.
         ops.parameter(20, "element", 1, "material", 1, "stage")
+        held = [(ops.eleResponse(e, "material", 1, "pp")[0], ops.eleResponse(e, "material", 1, "gamma_p")[0])
+                for e in (1, 2, 3)]
+        capfd.readouterr()
         ops.updateParameter(20, 0)
         ops.updateParameter(20, 1)
+        assert "stage 1 -> 0 refused" in capfd.readouterr().err
+        assert [(ops.eleResponse(e, "material", 1, "pp")[0], ops.eleResponse(e, "material", 1, "gamma_p")[0])
+                for e in (1, 2, 3)] == held
         for n, (x, y) in (*node_coords, (7, (3.0, 0.0)), (8, (3.0, 1.0))):
             ops.setNodeDisp(n, 1, 0.015 * y, "-commit")
         assert ops.analyze(1) == 0
@@ -944,6 +956,320 @@ def test_stage_transition_and_implex_mode():
         ops.ladrunoThreads(1)
 
 
+# ==============================================================================
+# WP-282 (G19): runtime ids m / nu / Rf / K0nc / sigmat / pMinRatio, the stage 1 -> 0 rule and
+# the PLAXIS-style "Reset small strain"
+# ==============================================================================
+# Every comparison below is EXACT (tuple ==, i.e. np.array_equal on the raw doubles): a runtime
+# update leaves params_ equal to a fresh finalize() of the same primaries, the start states used
+# do not depend on the updated parameter, and prescribed displacements give the kernel identical
+# inputs. The one tolerance (test 3's modulus ratio) is stated where it is used.
+
+
+def _g19_gp(ele: int = 1, gp: int = 1) -> tuple:
+    """One Gauss point as exact floats: stress, state (p, q, Theta q, gamma_p, p_p, e, regime), capParams."""
+    return (tuple(ops.eleResponse(ele, "material", gp, "stress")),
+            tuple(ops.eleResponse(ele, "material", gp, "state")),
+            tuple(ops.eleResponse(ele, "material", gp, "capParams")))
+
+
+# (name, deck, old, new, runtime value, invalid value). Decks:
+#   general (m, nu, Rf, K0nc): -sig0 100 (isotropic, q = 0: the start state does not depend on these
+#     parameters), then test_prescribed_cube's 8-step general 3D path;
+#   sigmat: c 20, phi 30, psi 0, -sig0 20, then 10 steps of isotropic extension (open +2e-4 per normal
+#     component and step) into the mean-stress cutoff p_cut = max(p_min - a, -sigma_t);
+#   pMinRatio: -stage 0, stress-free, no strain, then the 0 -> 1 flip, where p_p = p_min.
+_G19_GENERAL = dict(c=5.0, phi=38.0, psi=8.0, sig0=100.0)
+_G19_SIGMAT = dict(c=20.0, phi=30.0, psi=0.0, sig0=20.0)
+_G19_CASES = (
+    ("m", _G19_GENERAL, dict(m=0.5), dict(m=0.7), 0.7, 1.5),
+    ("nu", _G19_GENERAL, dict(nu=0.2), dict(nu=0.3), 0.3, 0.5),
+    ("Rf", _G19_GENERAL, dict(Rf=0.9), dict(Rf=0.8), 0.8, 1.0),
+    ("K0nc", _G19_GENERAL, dict(), dict(K0nc=0.45), 0.45, 1.0),
+    ("sigmat", _G19_SIGMAT, dict(sigmat=0.0), dict(sigmat=10.0), 10.0, -1.0),
+    ("pMinRatio", dict(stage=0), dict(), dict(pMinRatio=1.0e-2), 1.0e-2, 0.0),
+)
+_G19_REF_NAME = {"m": "m", "c": "c", "phi": "phi_deg", "psi": "psi_deg", "nu": "nu_ur", "Rf": "Rf",
+                 "K0nc": "K0nc", "sigmat": "sigma_t", "pMinRatio": "p_min_ratio"}
+
+
+def _g19_ref(deck: dict, kw: dict):
+    d = dict(E50_ref=35000.0, Eoed_ref=35000.0, Eur_ref=105000.0, m=0.5, c=0.0, phi_deg=42.0, psi_deg=12.0)
+    for k, v in {**deck, **kw}.items():
+        if k not in ("sig0", "stage"):
+            d[_G19_REF_NAME[k]] = v
+    return ref.HSParams(**d)
+
+
+def _g19_path(name: str) -> list:
+    """The case's path on the built cube: GP1 (stress, state, capParams) after every step."""
+    if name == "pMinRatio":
+        ops.updateMaterialStage("-material", 1, "-stage", 1)
+        return [_g19_gp()]
+    out = []
+    if name == "sigmat":
+        eps_open = np.zeros(6)
+        for _ in range(10):
+            eps_open[:3] += 2.0e-4
+            assert _impose_cube_strain_open(eps_open) == 0
+            out.append(_g19_gp())
+        return out
+    deps_comp = np.array([5.0e-4, -1.5e-4, -1.0e-4, 6.0e-4, -2.0e-4, 1.5e-4])
+    eps_comp = np.zeros(6)
+    for _ in range(8):
+        eps_comp = eps_comp + deps_comp
+        assert _impose_cube_strain_open(-eps_comp) == 0
+        out.append(_g19_gp())
+    return out
+
+
+@pytest.mark.parametrize("name,deck,old,new,value,bad", _G19_CASES, ids=[c[0] for c in _G19_CASES])
+def test_g19_runtime_ids_equal_a_fresh_material(capfd, name, deck, old, new, value, bad):
+    """WP-282 (G19): m, nu, Rf, K0nc, sigmat and pMinRatio are runtime ids. A material built with the
+    old value and updated before the first step (A) runs exactly as one built with the new value (B);
+    an invalid value is refused and keeps the valid one. Before G19 none of these names was answered
+    (`parameter` prints "no objects were able to identify parameter"), so A ran as the old material (C)."""
+    def runtime(*values):
+        _build_prescribed_cube(_hostun_args(1, **deck, **old))
+        ops.parameter(1, "element", 1, name)
+        for v in values:
+            ops.updateParameter(1, v)
+
+    _build_prescribed_cube(_hostun_args(1, **deck, **new))
+    path_b = _g19_path(name)
+    _build_prescribed_cube(_hostun_args(1, **deck, **old))
+    path_c = _g19_path(name)
+    assert path_b != path_c, "sensitivity guard: the deck does not see the parameter"
+    p_new = _g19_ref(deck, new)
+    # abs 1e-12 on alpha / beta of order 1: ref.HSParams.finalize mirrors the C++ calibration
+    # operation for operation (the mirror rule), so only the last-bit round-off of libm may differ.
+    assert abs(path_b[0][2][0] - p_new.alpha_cap) < 1e-12
+    assert abs(path_b[0][2][1] - p_new.beta_cap) < 1e-12
+
+    runtime(value)
+    path_a = _g19_path(name)
+    assert path_a == path_b
+    if name == "pMinRatio":
+        assert path_a[0][1][4] == max(1.0e-6, 1.0e-2 * 100.0)
+
+    # An invalid value is refused: warned, capParams and state unchanged, and the rest of the path
+    # is the valid runtime value's.
+    runtime(value)
+    before = _g19_gp()
+    capfd.readouterr()
+    ops.updateParameter(1, bad)
+    err = capfd.readouterr().err
+    assert "refused" in err, err
+    assert _g19_gp() == before
+    assert _g19_path(name) == path_b
+
+    if name == "K0nc":
+        # K0nc <= 0 at runtime means "back to Jaky at the current phi": C exactly.
+        runtime(value, -1.0)
+        assert _g19_path(name) == path_c
+
+
+def test_g19_runtime_non_finite_value_refused(capfd):
+    """WP-282 (G19): a non-finite runtime value is refused for every double-valued id, the state
+    and parameters kept. Before, finalize()'s range tests (all false for NaN) let a NaN E50, phi
+    or G0 through, and the next step's stress was NaN."""
+    for name in ("E50", "phi", "G0", "m", "K0nc", "sigmat"):
+        _build_prescribed_cube(_hostun_args(1, cmd="LadrunoHSSmall", smallStrain=(140000.0, 1.5e-4), sig0=100.0))
+        before = _g19_gp()
+        ops.parameter(1, "element", 1, name)
+        capfd.readouterr()
+        ops.updateParameter(1, float("nan"))
+        assert "wants a finite value" in capfd.readouterr().err, name
+        assert _g19_gp() == before, name
+        assert _impose_cube_strain_open(np.array([-1.0e-4, 0.0, 0.0, 1.0e-4, 0.0, 0.0])) == 0, name
+        assert all(math.isfinite(v) for v in ops.eleResponse(1, "material", 1, "stress")), name
+
+
+def _g19_gp18() -> list:
+    """GP1 and GP8 of element 1: (stress, state) as exact floats."""
+    return [(tuple(ops.eleResponse(1, "material", k, "stress")),
+             tuple(ops.eleResponse(1, "material", k, "state"))) for k in (1, 8)]
+
+
+def test_g19_stage_one_to_zero_refused_after_stage1_commit(capfd):
+    """WP-282 (G19): once a Gauss point has committed a stage-1 step, stage 1 -> 0 is refused.
+    Before G19 it was accepted, and the 0 -> 1 that follows re-ran the initialisation from the
+    current stress: an unloaded point lost its preconsolidation (p_p -> p_eq(current)) and gamma_p
+    was re-seeded, silently. Positive controls: the PDMY habit (stage 0 on a default stage-1 tag
+    before any analysis) and `reset` followed by stage 0 keep working."""
+    eps = np.array([3.0e-4, 3.0e-4, 3.0e-4, 0.0, 0.0, 0.0])          # compression positive
+
+    def deck(calls):
+        _build_prescribed_cube(_hostun_args(1, stage=0, sig0=100.0))
+        assert _impose_cube_strain_open(-eps) == 0                   # stage 0
+        ops.parameter(20, "element", 1, "material", 1, "stage")      # id 13 on GP1 only
+        ops.updateParameter(20, 1)
+        flip = ops.eleResponse(1, "material", 8, "pp")[0]            # GP8: lazy, via the registry
+        e = eps.copy()
+        for _ in range(3):                                           # oedometric, stage 1
+            e[0] += 2.0e-3
+            assert _impose_cube_strain_open(-e) == 0
+        e[0] -= 1.0e-3                                               # unload: p_p > p_eq(current)
+        assert _impose_cube_strain_open(-e) == 0
+        held = _g19_gp18()
+        capfd.readouterr()
+        raised = calls()
+        err = capfd.readouterr().err
+        after = _g19_gp18()
+        e[0] += 1.0e-3                                               # reload
+        assert _impose_cube_strain_open(-e) == 0
+        return flip, held, err, raised, after, _g19_gp18()
+
+    def refused_calls():
+        raised = False
+        try:
+            ops.updateMaterialStage("-material", 1, "-stage", 0)    # 8 refusals: OpenSeesPy raises
+        except Exception:  # noqa: BLE001 - OpenSeesError
+            raised = True
+        ops.updateParameter(20, 0)                                   # id 13: warns, no exception (#1204)
+        ops.updateParameter(20, 1)                                   # same stage: a no-op
+        return raised
+
+    # The id-13 flip on GP1 reaches GP8 only through the tag registry ([M-1]): GP8's p_p is the one
+    # of an eager flip of every point (updateMaterialStage), not the unflipped start value 100.
+    # (GP1 and GP8 of the cube differ by round-off, so GP8 is compared with GP8.)
+    _build_prescribed_cube(_hostun_args(1, stage=0, sig0=100.0))
+    assert _impose_cube_strain_open(-eps) == 0
+    ops.updateMaterialStage("-material", 1, "-stage", 1)
+    pp8_eager = ops.eleResponse(1, "material", 8, "pp")[0]
+
+    flip, held, err, raised, after, reload = deck(refused_calls)
+    assert flip == pp8_eager and flip > 101.0, (flip, pp8_eager)
+    # the deck is sensitive: an unloaded point, p_p above the cap through the current stress
+    p, q, pp = held[0][1][0], held[0][1][1], held[0][1][4]
+    alpha = ops.eleResponse(1, "material", 1, "capParams")[0]
+    assert pp > math.sqrt(p * p + (q / alpha) ** 2) * (1.0 + 1.0e-3), (p, q, pp)
+    assert after == held                                             # p_p, gamma_p, stress kept
+    assert "stage 1 -> 0 refused" in err, err
+    assert raised
+
+    # `InitialStateAnalysis off` reverts the Domain while the flag is still on, and the point keeps
+    # its state (G02): it has still committed at stage 1, so 1 -> 0 stays refused.
+    ops.InitialStateAnalysis("on")
+    ops.InitialStateAnalysis("off")
+    capfd.readouterr()
+    with pytest.raises(Exception):
+        ops.updateMaterialStage("-material", 1, "-stage", 0)
+    assert "stage 1 -> 0 refused" in capfd.readouterr().err
+
+    # (b) `reset` re-initialises the point, so stage 0 is accepted again and the next stage-0 step
+    # is the fresh -stage 0 deck's first step, exactly.
+    capfd.readouterr()
+    ops.reset()
+    ops.updateMaterialStage("-material", 1, "-stage", 0)
+    assert "refused" not in capfd.readouterr().err
+    assert _impose_cube_strain_open(-eps) == 0
+    reset_step = _g19_gp18()
+    _build_prescribed_cube(_hostun_args(1, stage=0, sig0=100.0))
+    assert _impose_cube_strain_open(-eps) == 0
+    assert reset_step == _g19_gp18()
+
+    # The reload after the refused calls is the control's (no stage calls), exactly.
+    _, held_c, _, _, _, reload_c = deck(lambda: False)
+    assert held_c == held
+    assert reload == reload_c
+
+    # (a) The PDMY habit: stage 0 on a default (stage 1) tag before any analysis, the stage-0 step,
+    # the flip and a stage-1 step equal the same deck created with -stage 0.
+    def habit(**stage_kw):
+        _build_prescribed_cube(_hostun_args(1, sig0=100.0, **stage_kw))
+        if not stage_kw:
+            ops.updateMaterialStage("-material", 1, "-stage", 0)
+        assert _impose_cube_strain_open(-eps) == 0
+        s0 = _g19_gp18()
+        ops.updateMaterialStage("-material", 1, "-stage", 1)
+        e = eps.copy()
+        e[0] += 2.0e-3
+        assert _impose_cube_strain_open(-e) == 0
+        return s0, _g19_gp18()
+
+    capfd.readouterr()
+    assert habit() == habit(stage=0)
+    assert "refused" not in capfd.readouterr().err
+
+
+def test_g19_reset_small_strain_history(capfd):
+    """WP-282 (G19): `resetSmallStrain` (PLAXIS "Reset small strain") zeroes the HSsmall strain
+    history H, sets is_virgin and clears gamma_hist_max at the Gauss points it reaches, i.e. the
+    three fields the 0 -> 1 flip resets; stress, strain, gamma_p, p_p and void ratio are kept.
+    Before G19 the name was not answered and H kept the 5e-4 history."""
+    _build_prescribed_cube(_hostun_args(1, cmd="LadrunoHSSmall", smallStrain=(140000.0, 1.5e-4), sig0=100.0))
+    for k in range(1, 6):                                            # monotonic simple shear to 5e-4
+        assert _impose_cube_strain_open(np.array([0.0, 0.0, 0.0, 1.0e-4 * k, 0.0, 0.0])) == 0
+
+    def gp(k):
+        return {w: tuple(ops.eleResponse(1, "material", k, w))
+                for w in ("stress", "strain", "state", "smallStrainModulus")}
+
+    gp1, gp2 = gp(1), gp(2)
+    assert gp1["smallStrainModulus"][0] != gp1["smallStrainModulus"][1]   # past gam_cut ~3.07e-4
+
+    ops.parameter(30, "element", 1, "material", 1, "resetSmallStrain")
+    ops.updateParameter(30, 1.0)
+    r1 = gp(1)
+    g_sec, g_tan = r1["smallStrainModulus"]
+    # H = 0: both are G0 s (gam = 0 in evalSmallStrainModuli and phi_hssmall_integral)
+    assert g_sec == g_tan and g_sec > gp1["smallStrainModulus"][0], (g_sec, g_tan)
+    for w in ("stress", "strain", "state"):
+        assert r1[w] == gp1[w], w
+    assert gp(2) == gp2                                              # per Gauss point
+
+    ops.setParameter("-val", 1.0, "-ele", 1, "resetSmallStrain")    # every point of element 1
+    g = gp(2)["smallStrainModulus"]
+    assert g[0] == g[1], g
+    snap = [gp(k) for k in range(1, 9)]
+    capfd.readouterr()
+    ops.updateParameter(30, 0.0)                                     # 0: a no-op
+    assert [gp(k) for k in range(1, 9)] == snap
+    ops.updateParameter(30, 2.0)
+    assert "resetSmallStrain wants" in capfd.readouterr().err
+    assert [gp(k) for k in range(1, 9)] == snap
+
+    # One more shear step dgamma = gamma07 from the reset (virgin) history: G_sec / G_tan =
+    # 1 + 0.385 dgamma / gamma07 = 1.385. Tolerance 1e-10 relative, fixed before the first run: both
+    # moduli come from one phi_hssmall_integral call, so the ratio is exactly 1 + c_h |H|, and |H| goes
+    # through sym_eigen_3x3 with ~1e-14 relative rotation round-off. Without the reset it is ~1.2.
+    assert _impose_cube_strain_open(np.array([0.0, 0.0, 0.0, 5.0e-4 + 1.5e-4, 0.0, 0.0])) == 0
+    g_sec, g_tan = ops.eleResponse(1, "material", 1, "smallStrainModulus")
+    assert abs(g_sec / g_tan - 1.385) <= 1.0e-10 * 1.385, g_sec / g_tan
+
+
+def test_g19_ocr_pop_runtime_act_at_the_flip_or_revert_to_start(capfd):
+    """WP-282 (G19), a declared guard, not fail-first: G22 already refuses OCR < 1 and pop < 0 at
+    runtime (test_wp282_hs_input_guards.py, which also covers OCR at the flip). This pins the
+    documented semantics: a runtime OCR / POP is an initial-state parameter. It acts at the next
+    stage 0 -> 1 flip or the next revertToStart (`reset`), never on the current p_p or gamma_p."""
+    def flip(parsed: dict, runtime: tuple):
+        _build_prescribed_cube(_hostun_args(1, stage=0, sig0=100.0, **parsed))
+        assert _impose_cube_strain_open(np.array([-3.0e-4, 0.0, 0.0, 0.0, 0.0, 0.0])) == 0
+        for i, (nm, values) in enumerate(runtime):
+            ops.parameter(40 + i, "element", 1, "material", 1, nm)
+            for v in values:
+                ops.updateParameter(40 + i, v)
+        ops.updateMaterialStage("-material", 1, "-stage", 1)
+        return (ops.eleResponse(1, "material", 1, "pp")[0], ops.eleResponse(1, "material", 1, "gamma_p")[0])
+
+    twin = flip(dict(pop=20.0), ())
+    assert twin != flip({}, ())
+    capfd.readouterr()
+    assert flip({}, (("pop", (20.0, -1.0)),)) == twin
+    assert "pop wants pop >= 0" in capfd.readouterr().err
+
+    # Stage 1, -sig0 100 (radial start): the update does not move the current cap; `reset` applies it.
+    for parsed, nm, v in ((dict(OCR=2.0), "OCR", 2.0), (dict(pop=20.0), "pop", 20.0)):
+        _build_prescribed_cube(_hostun_args(1, sig0=100.0, **parsed))
+        want = ops.eleResponse(1, "material", 1, "pp")[0]
+        _build_prescribed_cube(_hostun_args(1, sig0=100.0))
+        ops.parameter(50, "element", 1, "material", 1, nm)
+        ops.updateParameter(50, v)
+        assert ops.eleResponse(1, "material", 1, "pp")[0] == 100.0, nm
+        ops.reset()
+        assert ops.eleResponse(1, "material", 1, "pp")[0] == want and want > 100.0, (nm, want)
 
 
 def test_reduced_dimensional_views_planestress_and_platefiber():

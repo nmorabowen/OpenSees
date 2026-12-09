@@ -45,6 +45,14 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       stage id in `updateParameter` and refuse an undefined one BEFORE writing any tag-wide
       state (WP-282 G22, `LadrunoHS`). Quirks: "`updateMaterialStage -stage 2` is accepted by any
       material that does not range-check its stage id".
+- [ ] A stage change that re-initialises state (HS 0 -> 1) must not be re-armable once the point
+      carries history: refuse 1 -> 0 after a stage-1 commit (a per-instance flag cleared only by
+      a re-initialising `revertToStart`), and make a same-stage call a no-op that writes no
+      tag-wide state (WP-282 G19, `LadrunoHS`). Quirks: "`updateMaterialStage 0` after stage-1
+      steps silently wipes the hardening at the next stage 1".
+- [ ] A runtime parameter name must not CONTAIN "material" or "damp": vanilla quad / stdBrick
+      send such a name to the Gauss-point selector (strstr), so aimed at the element it reaches no
+      material (WP-282 G19). Quirks: "is claimed by nobody on a vanilla quad or stdBrick".
 
 - [ ] Vanilla materials that keep per-material data in static `...x[matN]` arrays (PDMY/PIMY
       family): a new field needs the constructor store, the `matCount%20` copy loop AND the

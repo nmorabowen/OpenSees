@@ -178,6 +178,61 @@ const char* initialStressTokenName(int id) {
   return "initStress";
 }
 
+// Ladruno WP-282 (G19): runtime material-property ids, after G04's 15-22 (G06's Msf takes 30;
+// append after PID_RESET_SS). Names must not contain "material" or "damp": vanilla quad and
+// stdBrick route any name holding those substrings (strstr) to the Gauss-point selector or the
+// damping, so such a name aimed at the element would reach no material.
+enum RuntimeParamId : int {
+  PID_M         = 23,
+  PID_NU        = 24,
+  PID_RF        = 25,
+  PID_K0NC      = 26,
+  PID_SIGMAT    = 27,
+  PID_PMINRATIO = 28,
+  PID_RESET_SS  = 29,
+  PID_LAST      = PID_RESET_SS
+};
+
+struct RuntimeParamToken {
+  const char* name;
+  int id;
+};
+constexpr RuntimeParamToken kRuntimeParamTokens[] = {
+    {"m", PID_M},           {"nu", PID_NU},         {"nu_ur", PID_NU},
+    {"nuur", PID_NU},       {"Rf", PID_RF},         {"rf", PID_RF},
+    {"K0nc", PID_K0NC},     {"k0nc", PID_K0NC},     {"sigmat", PID_SIGMAT},
+    {"sigma_t", PID_SIGMAT}, {"pMinRatio", PID_PMINRATIO}, {"resetSmallStrain", PID_RESET_SS}};
+
+int runtimeParamTokenId(const char* s) {
+  if (s == nullptr) return -1;
+  for (const RuntimeParamToken& t : kRuntimeParamTokens)
+    if (std::strcmp(s, t.name) == 0) return t.id;
+  return -1;
+}
+
+// The name a warning shows for a setParameter id (the first alias).
+const char* runtimeParamName(int id) {
+  switch (id) {
+    case 2:  return "E50";
+    case 3:  return "Eoed";
+    case 4:  return "Eur";
+    case 5:  return "c";
+    case 6:  return "phi";
+    case 7:  return "psi";
+    case 8:  return "G0";
+    case 9:  return "gamma07";
+    case 10: return "OCR";
+    case 11: return "pop";
+    case 12: return "rho";
+    case 13: return "stage";
+    case 14: return "cornerSens";
+    default: break;
+  }
+  for (const RuntimeParamToken& t : kRuntimeParamTokens)
+    if (t.id == id) return t.name;
+  return initialStressTokenName(id);
+}
+
 // Ladruno WP-282 (G04): project an initial stress (kernel sign, compression positive) onto the
 // admissible set of return_map_3d_comp: the tension cutoff p >= p_cut = max(p_min - a, -sigma_t)
 // ("Tension cutoff on the MEAN stress" there) and the failure surface f_fail = Theta q -
@@ -542,6 +597,7 @@ LadrunoHS::LadrunoHS()
     cEps22_comp_(0.0),
     d22Slope_(0.0),
     refused_(false),
+    stage1Committed_(false),   // Ladruno WP-282 (G19)
     registered_in_tag_map_(false),
     stageGenSeen_(0) {   // Ladruno WP-258: 0 is never a generation -> first call syncs
   params_.finalize();
@@ -579,6 +635,7 @@ LadrunoHS::LadrunoHS(int tag,
     cEps22_comp_(0.0),
     d22Slope_(0.0),
     refused_(false),
+    stage1Committed_(false),   // Ladruno WP-282 (G19)
     registered_in_tag_map_(true),
     stageGenSeen_(0) {   // Ladruno WP-258: 0 is never a generation -> first call syncs
   params_.finalize();
@@ -787,6 +844,27 @@ void LadrunoHS::applyStageTransition(int newStage) {
     }
   }
   stage_ = newStage;
+}
+
+// Ladruno WP-282 (G19): PLAXIS "Reset small strain" at this Gauss point (id 29,
+// `resetSmallStrain`, main thread, from updateParameter). Zeroes the HSsmall strain history H,
+// sets is_virgin and clears gamma_hist_max in the committed and trial states: the three fields
+// initialize_state_from_stress zeroes (LadrunoHSKernel.h), i.e. what the 0 -> 1 flip already
+// resets. Nothing else moves: stress, strain, e_dev (already dev(eps) in both stages), gamma_p,
+// p_p and the void ratio stay; Dtan_ / Dtan_n_ and the IMPL-EX buffers are rebuilt by the next
+// setTrialStrain (converged results do not depend on them). A no-op on plain HS and at stage 0,
+// where H is not used. Caveat (as after the 0 -> 1 flip): the Masing rejoin compares and re-seeds
+// H with the total deviatoric strain from the strain origin (Known Differences, "Masing rejoin"),
+// so a reversal followed by reloading past the post-reset maximum can bring pre-reset strain back
+// into H; a strain-origin offset would need a kernel and wire change (out of scope, G08-G10).
+void LadrunoHS::resetSmallStrainHistory(void) {
+  this->syncStageFromRegistry();   // a pending lazy flip first (it resets the same fields)
+  for (HSState* st : {&st_n_, &st_trial_}) {
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) st->H_hist[i][j] = 0.0;
+    st->is_virgin      = true;
+    st->gamma_hist_max = 0.0;
+  }
 }
 
 int LadrunoHS::integrate3D(const double epsComp[6]) {
@@ -1044,6 +1122,9 @@ int LadrunoHS::commitState(void) {
   }
   regime_n_    = regime_trial_;
   cEps22_comp_ = st_trial_.eps[2];
+  // Ladruno WP-282 (G19): a committed stage-1 step (stage_ is current: synced above; a refused
+  // commit returned before) arms the stage 1 -> 0 refusal (updateParameter ids 1 / 13).
+  if (stage_ == 1) stage1Committed_ = true;
   return 0;
 }
 
@@ -1108,6 +1189,10 @@ void LadrunoHS::initStartState(void) {
   regime_trial_ = regime_n_;
   cEps22_comp_  = 0.0;
   refused_      = false;
+  // Ladruno WP-282 (G19): the point is re-initialised, so stage 0 is allowed again (`reset` /
+  // `mpm reset` followed by stage 0). Never cleared on revertToStart's ISA branch, which keeps
+  // the history.
+  stage1Committed_ = false;
   for (int i = 0; i < 6; ++i) {
     dsig_p_n_[i]       = 0.0;
     dsig_p_trial_[i]   = 0.0;
@@ -1149,6 +1234,7 @@ NDMaterial* LadrunoHS::getCopy(void) {
   copy->refused_      = this->refused_;
   copy->sig0_written_ = this->sig0_written_;   // Ladruno WP-282 (G04): the projection mark
   copy->sig0_vaxis_   = this->sig0_vaxis_;
+  copy->stage1Committed_ = this->stage1Committed_;   // Ladruno WP-282 (G19): with st_n_
   for (int i = 0; i < 6; ++i) {
     copy->dsig_p_n_[i]       = this->dsig_p_n_[i];
     copy->dsig_p_trial_[i]   = this->dsig_p_trial_[i];
@@ -1196,6 +1282,7 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
   copy->regime_trial_ = this->regime_trial_;
   copy->cEps22_comp_  = this->cEps22_comp_;
   copy->refused_      = this->refused_;
+  copy->stage1Committed_ = this->stage1Committed_;   // Ladruno WP-282 (G19): with st_n_
   for (int i = 0; i < 6; ++i) {
     copy->dsig_p_n_[i]       = this->dsig_p_n_[i];
     copy->dsig_p_trial_[i]   = this->dsig_p_trial_[i];
@@ -1349,6 +1436,9 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   rho_                     = data(c++);
   dim_                     = static_cast<int>(data(c++));
   stage_                   = static_cast<int>(data(c++));
+  // Ladruno WP-282 (G19): the flag is not on the wire (77 doubles kept). Conservative: a point
+  // restored at stage 1 is taken to have committed there, so 1 -> 0 is refused until a reset.
+  stage1Committed_         = (stage_ == 1);
   implex_                  = (data(c++) != 0.0);
   {
     // Ladruno WP-282 (G03): slot 31 bit field (see sendSelf). Decoded by mask; a non-integer value
@@ -1485,6 +1575,12 @@ int LadrunoHS::setParameter(const char** argv, int argc, Parameter& param) {
     param.setValue(params_.corner_sens == CORNER_SENS_DUAL ? 1.0 : 0.0);
     return param.addObject(14, this);
   }
+  // Ladruno WP-282 (G19): m, nu (nu_ur, nuur), Rf (rf), K0nc (k0nc), sigmat (sigma_t), pMinRatio
+  // and resetSmallStrain, ids 23-29 (kRuntimeParamTokens).
+  {
+    const int id = runtimeParamTokenId(a);
+    if (id > 0) return param.addObject(id, this);
+  }
   return -1;
 }
 
@@ -1525,6 +1621,14 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
     if (report) reportParamGuards(tag, params_, verdict, " after a runtime parameter update");
     return 0;
   };
+  // Ladruno WP-282 (G19): a non-finite value is refused for every double-valued id (all but 1,
+  // which updateMaterialStage passes as an int). finalize()'s range tests are false for NaN, so
+  // before, a NaN E50 / m / ... reached the kernel. Finite input: unchanged.
+  if (parameterID >= 2 && parameterID <= PID_LAST && !std::isfinite(info.theDouble)) {
+    opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): " << runtimeParamName(parameterID)
+           << " wants a finite value, got " << info.theDouble << "; refused, unchanged (WP-282)\n";
+    return -1;
+  }
   switch (parameterID) {
     case 1:
     case 13: {
@@ -1545,6 +1649,34 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
         return -1;
       }
       int newStage = (parameterID == 1) ? info.theInt : static_cast<int>(info.theDouble);
+      // Ladruno WP-282 (G19): the stage rule. The tag's stage is the registry entry, read here
+      // without applying a pending lazy transition (G22: nothing is applied early on this path);
+      // this instance follows it at its next sync either way.
+      //   same stage (0 -> 0, 1 -> 1): a no-op, no registry write, no generation bump (the
+      //     WP-258 invariant holds: stage_ is still only written with the map);
+      //   1 -> 0 after this point committed a stage-1 step: refused, nothing written. Stage 0 is
+      //     the gravity law (stress-independent stiffness), and the 0 -> 1 that followed re-ran
+      //     the initialisation from the current stress: p_p, gamma_p and the small-strain history
+      //     were silently wiped. Accepted before any stage-1 commit (the PDMY habit: stage 0 on a
+      //     default stage-1 tag before the analysis) and after a re-initialising revertToStart
+      //     (`reset`, `mpm reset`), which clears the flag;
+      //   otherwise as before: 0 -> 1 initialises (applyStageTransition), 1 -> 0 sets the stage.
+      int regStage = stage_;
+      {
+        std::lock_guard<std::mutex> lock(ladrunoHSTagMutex());
+        auto it = ladrunoHSTagStageMap().find(this->getTag());
+        if (it != ladrunoHSTagStageMap().end()) regStage = it->second;
+      }
+      if (newStage == regStage) return 0;
+      if (newStage == 0 && stage1Committed_) {
+        opserr << "WARNING LadrunoHS (tag " << this->getTag()
+               << "): stage 1 -> 0 refused: this material point has committed stage-1 steps; stage 0"
+               << " is the gravity-initialisation law (stress-independent stiffness) and a later"
+               << " 0 -> 1 would re-initialise p_p, gamma_p and the small-strain history from the"
+               << " current stress. Use another tag for a new elastic phase; resetSmallStrain resets"
+               << " the HSsmall history (WP-282 G19)\n";
+        return -1;
+      }
       {
         std::lock_guard<std::mutex> lock(ladrunoHSTagMutex());
         ladrunoHSTagGen().fetch_add(1, std::memory_order_release);   // Ladruno WP-258
@@ -1563,6 +1695,10 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
     case 9: params_.gamma_07 = info.theDouble; return recalibrateCapAndFinalize();
     // Ladruno WP-282 (G22): the parser's bounds (-OCR, -pop, -rho). A value outside them is
     // refused and the old value kept; written !(v >= bound) so NaN is refused too.
+    // WP-282 (G19): OCR and pop are initial-state parameters. They act at the next stage 0 -> 1
+    // flip (applyStageTransition) or the next re-initialising revertToStart (initStartState),
+    // never on the current p_p or gamma_p: the current cap is not moved (as PLAXIS, where OCR /
+    // POP enter only the K0 procedure).
     case 10:
       if (!(info.theDouble >= 1.0)) {
         opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): OCR wants OCR >= 1.0, got "
@@ -1608,6 +1744,50 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
     // Ladruno WP-282 (G04): K0y, K0z, initStress11/22/33/12/23/13.
     case 15: case 16: case 17: case 18: case 19: case 20: case 21: case 22:
       return this->initialStressWrite(parameterID, info.theDouble);
+    // Ladruno WP-282 (G19): material properties. A refusal warns, keeps the old value and
+    // returns -1 (plain setParameter / updateParameter discard it, #1204). Like the ids above,
+    // an update leaves Dtan_ and the IMPL-EX correction of the last step until the next
+    // setTrialStrain, and the elements' tangent caches as they are (G01 / WP-281).
+    case PID_M:  params_.m     = info.theDouble; return recalibrateCapAndFinalize();
+    case PID_NU: params_.nu_ur = info.theDouble; return recalibrateCapAndFinalize();
+    case PID_RF: params_.Rf    = info.theDouble; return recalibrateCapAndFinalize();
+    case PID_K0NC:
+      // K0nc <= 0 re-runs Jaky at the current phi (finalize); K0nc >= 1, or a K0nc path at the
+      // shear limit with auto-calibrated cap, is refused and restored. Acts at once on the cap
+      // calibration and on the stage-0 Poisson ratio (integrate3D).
+      params_.K0nc = (info.theDouble > 0.0) ? info.theDouble : -1.0;
+      return recalibrateCapAndFinalize();
+    case PID_SIGMAT:
+      // sigma_t enters only p_cut in the return map: no finalize needed. Lowering it at a
+      // committed state inside the old cutoff moves the stress at the next step (as lowering c).
+      if (!(info.theDouble >= 0.0)) {
+        opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): sigmat wants sigma_t >= 0, got "
+               << info.theDouble << "; refused, sigma_t stays " << params_.sigma_t << " (WP-282)\n";
+        return -1;
+      }
+      params_.sigma_t = info.theDouble;
+      return 0;
+    case PID_PMINRATIO:
+      if (!(info.theDouble > 0.0)) {
+        opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): pMinRatio wants ratio > 0, got "
+               << info.theDouble << "; refused, pMinRatio stays " << params_.p_min_ratio
+               << " (WP-282)\n";
+        return -1;
+      }
+      params_.p_min_ratio = info.theDouble;   // finalize rebuilds p_min
+      return recalibrateCapAndFinalize();
+    case PID_RESET_SS:
+      // 1 resets this point's small-strain history now, 0 is a no-op. Accepted silently on plain
+      // HS and at stage 0 (H is unused there), so an -eleRange sweep over a mixed mesh stays quiet.
+      if (info.theDouble == 0.0) return 0;
+      if (info.theDouble == 1.0) {
+        this->resetSmallStrainHistory();
+        return 0;
+      }
+      opserr << "WARNING LadrunoHS (tag " << this->getTag()
+             << "): resetSmallStrain wants 1 (reset now) or 0 (no-op), got " << info.theDouble
+             << "; refused (WP-282)\n";
+      return -1;
     default: return -1;
   }
 }
@@ -1702,6 +1882,9 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
     << " Eur_ref=" << params_.Eur_ref << " m=" << params_.m << endln;
   s << "  c=" << params_.c << " phi=" << params_.phi_deg << " psi=" << params_.psi_deg
     << " Rf=" << params_.Rf << " K0nc=" << params_.K0nc << endln;
+  // Ladruno WP-282 (G19): the other runtime-settable values, so an update shows in printModel
+  s << "  nu_ur=" << params_.nu_ur << " p_ref=" << params_.p_ref << " sigma_t=" << params_.sigma_t
+    << " pMinRatio=" << params_.p_min_ratio << " stage=" << stage_ << endln;
   s << "  lodeShape=" << (params_.lode_shape == LODE_MN ? "mn" : "mc")
     << " stiffStress=" << (params_.stiff_stress == STIFF_MEAN_P ? "p" : "sigma3")
     << " alpha_cap=" << params_.alpha_cap << " beta_cap=" << params_.beta_cap << endln;
