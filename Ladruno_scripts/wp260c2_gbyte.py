@@ -320,9 +320,19 @@ def digest(r):
     return {k: r[k] for k in ("pre", "steps", "pts", "warnings")}
 
 
-def diff(a, b):
-    """'' when the two digests are bit-identical, else a short description of the first difference."""
+# the per-return-map-call counters: -implexCommit runs the implicit return once per step instead of once per trial, so
+# these (and the warning lines) count calls, not results -- excluded when comparing -implexCommit against -implex
+CALL_COUNTERS = ("substeps", "returnFailures")
+
+
+def diff(a, b, ignore=()):
+    """'' when the two digests are bit-identical, else a short description of the first difference. ``ignore`` names
+    Gauss-point diagnostics to leave out (and then the warning count too)."""
     da, db = digest(a), digest(b)
+    if ignore:
+        for d in (da, db):
+            d["pts"] = {k: v for k, v in d["pts"].items() if k not in ignore}
+            d["warnings"] = 0
     if da == db:
         return ""
     if da["pre"] != db["pre"]:
@@ -396,7 +406,7 @@ def _main(argv):
             if rkey not in ref:
                 continue
             n += 1
-            d = diff(ref[rkey], new[key])
+            d = diff(ref[rkey], new[key], CALL_COUNTERS if mp else ())
             br = branches(new[key])
             for k, v in br.items():
                 seen[k] = seen.get(k, False) or v

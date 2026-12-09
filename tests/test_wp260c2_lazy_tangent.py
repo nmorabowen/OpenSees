@@ -269,7 +269,9 @@ def test_fe_implex_commit_equals_implex(key):
     ref = gb.run_case(_DIST_BIN, key % "implex")
     new = gb.run_case(_DIST_BIN, key % "implexCommit")
     assert all(s[0] == 0 for s in ref["steps"]), "the converged-path gate needs a path with no failed step"
-    assert gb.diff(ref, new) == "", gb.diff(ref, new)
+    # every displacement, load factor, stress, strain, damage and tangent bit; only the per-call counters differ
+    assert gb.diff(ref, new, gb.CALL_COUNTERS) == "", gb.diff(ref, new, gb.CALL_COUNTERS)
+    assert gb.diff(ref, new) != ""                  # (the counters do differ: the return really runs once per step)
 
 
 @pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
