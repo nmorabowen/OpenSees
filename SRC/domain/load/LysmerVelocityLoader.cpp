@@ -28,7 +28,7 @@
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
 
-Vector LysmerVelocityLoader::data(3);
+thread_local Vector LysmerVelocityLoader::data(3);  // Ladruno WP-283
 
 LysmerVelocityLoader::LysmerVelocityLoader(int tag, int theElementTag, int dir_)
   : ElementalLoad(tag, LOAD_TAG_LysmerVelocityLoader, theElementTag), dir(dir_)

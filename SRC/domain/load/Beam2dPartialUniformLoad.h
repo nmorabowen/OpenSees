@@ -61,7 +61,7 @@ class Beam2dPartialUniformLoad : public ElementalLoad
   double wAxial_b;
   double aOverL;
   double bOverL;
-  static Vector data;
+  static thread_local Vector data;  // Ladruno WP-283: getData() runs on threaded element loops
   
   int parameterID;
 };
