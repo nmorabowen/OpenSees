@@ -1,7 +1,7 @@
 ---
 title: "ADR-283 — LadrunoConcrete3D IMPL-EX: the implicit companion at commit, and a commit that never refuses"
 project: Ladruno
-status: proposed (design only; no code in WP-283)
+status: accepted design, owner decisions 2026-12-09 (no code in WP-283)
 date: 2026-12-09
 wp: WP-283
 supersedes: "ADR-31 §16 'Real IMPL-EX behaviour' (the trial-time companion) once implemented"
@@ -180,16 +180,20 @@ Every refusal is at the trial, so it is recoverable on forwarding hosts (`Ladrun
 - **G8 — `-implexControl`.** Error-controlled steps on K&R: refusals only at the trial, the step cut recovers, the result is
   within 1 % of implicit Tier-1 at a stated tolerance.
 
-## 4. Open questions for the owner
+## 4. Owner decisions (2026-12-09, recorded on #1238)
 
-- **Q1 — default or opt-in.** Should `-implex` itself become the deferred path (recommended: G2 proves it bit-identical
-  wherever today's run never refuses), or ship it as `-implexDefer` first? Runs that today rely on refusal-driven step cuts
-  will change their results under the default switch; `-implexControl` keeps their behaviour.
-- **Q2 — fallback policy.** Explicit commit (recommended, D2), or an option that aborts with a clear message instead
-  (`-implexStrict`), for users who prefer a stop to one unverified step?
-- **Q3 — error-based step control.** v1 exposes the error only. Is a step-advice hook (a load-control integrator reading a
-  domain-level IMPL-EX error after commit and shrinking the NEXT step) worth a WP of its own, shared with LadrunoHS and the
-  cohesive hinges?
+- **Q1 — default or opt-in: DEFAULT.** `-implex` itself becomes the deferred path. G2 proves it bit-identical wherever
+  today's companion converges, so only runs that refuse today change (#1231's class, and the aborts on discarding hosts).
+  `-implexControl` keeps the trial-time behaviour. The implementation develops behind a temporary flag and flips the
+  default in the same PR once G2 passes, so no released build carries two IMPL-EX behaviours.
+- **Q2 — fallback policy: EXPLICIT COMMIT ONLY.** No `-implexStrict` abort in v1: a commit-time abort is the harmful case
+  (CR-02). Users who prefer a stop to one uncorrected step use `-implexControl`, which refuses at the trial, where the step
+  cut recovers. Every explicit commit is counted, warned and given an infinite error estimate (D2 step 3).
+- **Q3 — error-based step control: NOT YET.** v1 exposes the error per point (D3), and the implementation measures its
+  size on the study's `-implex` decks. A step-advice hook, if the numbers justify it, is one WP shared with WP-260
+  (LadrunoHS and the cohesive hinges would use the same mechanism).
+- **Order.** The implementation follows the units-free tolerance fix (assessment V1). Both wait for #1233 to release the
+  Concrete3D files.
 
 ## 5. Out of scope
 
