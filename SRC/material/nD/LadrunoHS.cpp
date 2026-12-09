@@ -140,6 +140,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   double rho = 0.0;
   int stage = 1;
   bool implex = false;
+  int implexOpts = 0;          // Ladruno WP-260c2: LadrunoHS::IMPLEX_COMMIT | IMPLEX_FREEZE_GE
   bool hasSig0 = false;
   double sig0Comp[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
@@ -296,6 +297,22 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
       }
     } else if (std::strcmp(flag, "-implex") == 0) {
       implex = true;
+    } else if (std::strcmp(flag, "-implexCommit") == 0) {   // Ladruno WP-260c2 (G-OPT)
+      implexOpts |= LadrunoHS::IMPLEX_COMMIT;
+    } else if (std::strcmp(flag, "-implexGe") == 0) {       // Ladruno WP-260c2 (G-OPT): secant (default) | frozen
+      if (OPS_GetNumRemainingInputArgs() < 1) {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -implexGe wants secant or frozen\n";
+        return nullptr;
+      }
+      const char* s = OPS_GetString();
+      if (std::strcmp(s, "frozen") == 0) {
+        implexOpts |= LadrunoHS::IMPLEX_FREEZE_GE;
+      } else if (std::strcmp(s, "secant") == 0) {
+        implexOpts &= ~LadrunoHS::IMPLEX_FREEZE_GE;
+      } else {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -implexGe '" << s << "' (want secant or frozen)\n";
+        return nullptr;
+      }
     } else if (std::strcmp(flag, "-cornerSens") == 0) {
       // WP-268: corner-regime (shear+cap, failure+cap) sensitivity: fd (default) | dual
       if (OPS_GetNumRemainingInputArgs() < 1) {
@@ -323,6 +340,10 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     }
   }
 
+  if (implexOpts != 0 && !implex) {
+    opserr << "WARNING LadrunoHS (tag " << tag << "): -implexCommit / -implexGe need -implex\n";
+    return nullptr;
+  }
   if (!p.finalize()) {
     opserr << "WARNING LadrunoHS (tag " << tag
            << "): invalid material parameter combination (check E50ref, Eoedref, Eurref, m, phi, nu, Rf, G0ref, gamma07)\n";
@@ -348,7 +369,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     ladrunoHSTagGen().fetch_add(1, std::memory_order_release);   // Ladruno WP-258
     ladrunoHSTagStageMap()[tag] = stage;
   }
-  return new LadrunoHS(tag, p, rho, LadrunoHS::DIM_3D, stage, implex, hasSig0, sig0Comp);
+  return new LadrunoHS(tag, p, rho, LadrunoHS::DIM_3D, stage, implex, hasSig0, sig0Comp, implexOpts);
 }
 
 }  // namespace
@@ -379,6 +400,10 @@ LadrunoHS::LadrunoHS()
     cEps22_comp_(0.0),
     d22Slope_(0.0),
     refused_(false),
+    implexCommit_(false),
+    implexFreezeGe_(false),
+    implexPending_(false),
+    implexError_(0.0),
     registered_in_tag_map_(false),
     stageGenSeen_(0) {   // Ladruno WP-258: 0 is never a generation -> first call syncs
   params_.finalize();
@@ -387,6 +412,7 @@ LadrunoHS::LadrunoHS()
     dsig_p_n_[i]       = 0.0;
     dsig_p_trial_[i]   = 0.0;
     sig_impl_trial_[i] = 0.0;
+    sig_tr_trial_[i]   = 0.0;
   }
   this->setupDim();
   this->revertToStart();
@@ -399,7 +425,8 @@ LadrunoHS::LadrunoHS(int tag,
                      int stage,
                      bool implex,
                      bool hasSig0,
-                     const double sig0Comp[6])
+                     const double sig0Comp[6],
+                     int implexOpts)
   : NDMaterial(tag, ND_TAG_LadrunoHS),
     params_(params),
     rho_(rho),
@@ -414,6 +441,10 @@ LadrunoHS::LadrunoHS(int tag,
     cEps22_comp_(0.0),
     d22Slope_(0.0),
     refused_(false),
+    implexCommit_(implex && (implexOpts & IMPLEX_COMMIT) != 0),
+    implexFreezeGe_(implex && (implexOpts & IMPLEX_FREEZE_GE) != 0),
+    implexPending_(false),
+    implexError_(0.0),
     registered_in_tag_map_(true),
     stageGenSeen_(0) {   // Ladruno WP-258: 0 is never a generation -> first call syncs
   params_.finalize();
@@ -422,6 +453,7 @@ LadrunoHS::LadrunoHS(int tag,
     dsig_p_n_[i]       = 0.0;
     dsig_p_trial_[i]   = 0.0;
     sig_impl_trial_[i] = 0.0;
+    sig_tr_trial_[i]   = 0.0;
   }
   this->setupDim();
   if (condense_) {
@@ -667,7 +699,34 @@ int LadrunoHS::integrate3D(const double epsComp[6]) {
     double di = epsComp[i] - st_n_.eps[i];
     deps_norm_sq += di * di;
   }
-  ActiveRegime reg = return_map_3d_comp(params_, st_n_, epsComp, st_trial_, Dtan_);
+  if (implex_ && implexCommit_) {
+    // Ladruno WP-260c2 -implexCommit: the IMPL-EX predictor alone. The reported stress and tangent are the ones the
+    // -implex trial below reports (the same kernel call); return_map_3d_comp's own refusals of the strain (non-finite,
+    // |deps| > 5) are applied here, and its implicit return runs at commitState (integrateImplexCommit).
+    for (int i = 0; i < 6; ++i) {
+      if (!std::isfinite(epsComp[i])) return -1;
+    }
+    if (deps_norm_sq > 25.0) return -1;
+    st_trial_ = st_n_;
+    for (int i = 0; i < 6; ++i) st_trial_.eps[i] = epsComp[i];
+    double C_exact[6][6];
+    implex_predictor_3d_comp(params_, st_n_, epsComp, sig_tr_trial_, Dtan_, C_exact, implexFreezeGe_);
+    for (int i = 0; i < 6; ++i) st_trial_.sig[i] = sig_tr_trial_[i] - dsig_p_n_[i];
+    d22Slope_ = Dtan_[2][2];
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) Dtan_[i][j] = C_exact[i][j];
+    implexPending_ = true;
+    for (int i = 0; i < 6; ++i) {
+      if (!std::isfinite(st_trial_.sig[i])) return -1;
+      for (int j = 0; j < 6; ++j) {
+        if (!std::isfinite(Dtan_[i][j])) return -1;
+      }
+    }
+    return 0;
+  }
+  implexPending_ = false;
+  // WP-260c2: under -implex the implicit tangent is never reported (the IMPL-EX one replaces it below): skip it
+  ActiveRegime reg = return_map_3d_comp(params_, st_n_, epsComp, st_trial_, Dtan_, !implex_);
   if (reg == REGIME_REFUSED) {
     return -1;
   }
@@ -690,7 +749,7 @@ int LadrunoHS::integrate3D(const double epsComp[6]) {
     // The predictor lives in the kernel (moved verbatim, WP-268) so the IMPL-EX identity
     // gate differentiates the code that runs here (tests/ladruno_hs_dual_check.cpp).
     double sig_tr[6], C_exact[6][6];
-    implex_predictor_3d_comp(params_, st_n_, epsComp, sig_tr, Dtan_, C_exact);
+    implex_predictor_3d_comp(params_, st_n_, epsComp, sig_tr, Dtan_, C_exact, implexFreezeGe_);
     for (int i = 0; i < 6; ++i) {
       dsig_p_trial_[i] = sig_tr[i] - sig_impl_trial_[i];
       st_trial_.sig[i] = sig_tr[i] - dsig_p_n_[i];
@@ -859,6 +918,26 @@ int LadrunoHS::commitState(void) {
     ladrunoNoteCommitRefusal();
     return LADRUNO_MATERIAL_REFUSED;
   }
+  // Ladruno WP-260c2 -implexCommit: the implicit return map the trials deferred, at the converged strain. A refusal
+  // refuses the commit (fail-closed) and restores the committed state, like a refused trial.
+  if (implexPending_) {
+    implexPending_ = false;
+    if (this->integrateImplexCommit() < 0) {
+      ladrunoNoteCommitRefusal();
+      this->revertToLastCommit();
+      return LADRUNO_MATERIAL_REFUSED;
+    }
+  }
+  if (implex_ && stage_ == 1) {     // WP-260c2: getImplexError()
+    double num = 0.0, den = 0.0;
+    for (int i = 0; i < 6; ++i) {
+      const double d = dsig_p_trial_[i] - dsig_p_n_[i];
+      num += d * d;
+      den += sig_impl_trial_[i] * sig_impl_trial_[i];
+    }
+    const double floorS = 1.0e-6 * params_.p_ref;
+    implexError_ = std::sqrt(num) / std::max(std::sqrt(den), floorS > 0.0 ? floorS : 1.0e-30);
+  }
   st_n_        = st_trial_;
   if (implex_) {
     for (int i = 0; i < 6; ++i) {
@@ -895,6 +974,34 @@ int LadrunoHS::revertToLastCommit(void) {
     }
   }
   refused_ = false;
+  implexPending_ = false;          // WP-260c2: a reverted trial's deferred implicit map is dropped with it
+  return 0;
+}
+
+// Ladruno WP-260c2 -implexCommit: what the -implex trial's return_map_3d_comp call computed, run at commitState on the
+// last trial's strain (st_trial_.eps) from the committed state; the trial's reported stress (st_trial_.sig) and tangent
+// are kept. Writes only this instance's members (the commit loop threads, WP-258).
+int LadrunoHS::integrateImplexCommit(void) {
+  double eps[6];
+  double deps_norm_sq = 0.0;
+  for (int i = 0; i < 6; ++i) {
+    eps[i] = st_trial_.eps[i];
+    double di = eps[i] - st_n_.eps[i];
+    deps_norm_sq += di * di;
+  }
+  LadrunoHSKernel::HSState st;
+  double Cscratch[6][6];
+  ActiveRegime reg = return_map_3d_comp(params_, st_n_, eps, st, Cscratch, false);
+  if (reg == REGIME_REFUSED) return -1;
+  regime_trial_ = (reg == REGIME_ELASTIC && deps_norm_sq <= 1.0e-30) ? regime_n_ : reg;
+  double sx[6];
+  for (int i = 0; i < 6; ++i) {
+    sig_impl_trial_[i] = st.sig[i];
+    dsig_p_trial_[i]   = sig_tr_trial_[i] - sig_impl_trial_[i];
+    sx[i]              = st_trial_.sig[i];
+  }
+  st_trial_ = st;
+  for (int i = 0; i < 6; ++i) st_trial_.sig[i] = sx[i];
   return 0;
 }
 
@@ -920,6 +1027,8 @@ int LadrunoHS::revertToStart(void) {
   regime_trial_ = REGIME_ELASTIC;
   cEps22_comp_  = 0.0;
   refused_      = false;
+  implexPending_ = false;          // WP-260c2
+  implexError_   = 0.0;
   for (int i = 0; i < 6; ++i) {
     dsig_p_n_[i]       = 0.0;
     dsig_p_trial_[i]   = 0.0;
@@ -940,17 +1049,20 @@ int LadrunoHS::revertToStart(void) {
 NDMaterial* LadrunoHS::getCopy(void) {
   this->syncStageFromRegistry();
   LadrunoHS* copy = new LadrunoHS(
-      this->getTag(), params_, rho_, dim_, this->stage_, implex_, has_sig0_, sig0_comp_);
+      this->getTag(), params_, rho_, dim_, this->stage_, implex_, has_sig0_, sig0_comp_, this->implexOptsWord());
   copy->st_n_         = this->st_n_;
   copy->st_trial_     = this->st_trial_;
   copy->regime_n_     = this->regime_n_;
   copy->regime_trial_ = this->regime_trial_;
   copy->cEps22_comp_  = this->cEps22_comp_;
   copy->refused_      = this->refused_;
+  copy->implexPending_ = this->implexPending_;   // WP-260c2
+  copy->implexError_   = this->implexError_;
   for (int i = 0; i < 6; ++i) {
     copy->dsig_p_n_[i]       = this->dsig_p_n_[i];
     copy->dsig_p_trial_[i]   = this->dsig_p_trial_[i];
     copy->sig_impl_trial_[i] = this->sig_impl_trial_[i];
+    copy->sig_tr_trial_[i]   = this->sig_tr_trial_[i];
     for (int j = 0; j < 6; ++j) {
       copy->Dtan_[i][j]   = this->Dtan_[i][j];
       copy->Dtan_n_[i][j] = this->Dtan_n_[i][j];
@@ -978,7 +1090,7 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
   }
 
   LadrunoHS* copy = new LadrunoHS(
-      this->getTag(), params_, rho_, d, this->stage_, implex_, has_sig0_, sig0_comp_);
+      this->getTag(), params_, rho_, d, this->stage_, implex_, has_sig0_, sig0_comp_, this->implexOptsWord());
   if (copy->condense_ && !this->condense_) {
     // Condensed copy from a 3D prototype: keep the plane-stress / plate-fiber
     // initialization from revertToStart() (where sig0_comp_[2] == 0.0 and st_n_.sig[2] == 0.0)
@@ -1045,7 +1157,8 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = rho_;
   data(c++) = static_cast<double>(dim_);
   data(c++) = static_cast<double>(stage_);
-  data(c++) = implex_ ? 1.0 : 0.0;
+  // WP-260c2: the implex slot also carries implexOptsWord() << 1 (an old file's 0 / 1 reads back without them)
+  data(c++) = (implex_ ? 1.0 : 0.0) + 2.0 * static_cast<double>(this->implexOptsWord());
   data(c++) = has_sig0_ ? 1.0 : 0.0;
   for (int i = 0; i < 6; ++i) data(c++) = sig0_comp_[i];
   data(c++) = static_cast<double>(params_.corner_sens);  // WP-268
@@ -1138,7 +1251,13 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   rho_                     = data(c++);
   dim_                     = static_cast<int>(data(c++));
   stage_                   = static_cast<int>(data(c++));
-  implex_                  = (data(c++) != 0.0);
+  {                                                   // WP-260c2: see sendSelf
+    const int iw     = static_cast<int>(data(c++));
+    implex_          = (iw & 1) != 0;
+    implexCommit_    = implex_ && ((iw >> 1) & IMPLEX_COMMIT) != 0;
+    implexFreezeGe_  = implex_ && ((iw >> 1) & IMPLEX_FREEZE_GE) != 0;
+    implexPending_   = false;
+  }
   has_sig0_                = (data(c++) != 0.0);
   for (int i = 0; i < 6; ++i) sig0_comp_[i] = data(c++);
   params_.corner_sens      = static_cast<int>(data(c++));  // WP-268
@@ -1360,6 +1479,8 @@ Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
     return new MaterialResponse(this, 12, Vector(2));
   if (std::strcmp(a, "tangentMode") == 0)   // Ladruno WP-274: 1 = -cornerSens dual
     return new MaterialResponse(this, 13, Vector(1));
+  if (std::strcmp(a, "implexError") == 0)   // Ladruno WP-260c2: getImplexError() of the last commit
+    return new MaterialResponse(this, 14, Vector(1));
 
   return NDMaterial::setResponse(argv, argc, s);
 }
@@ -1486,6 +1607,9 @@ int LadrunoHS::getResponse(int responseID, Information& matInfo) {
     case 13:   // Ladruno WP-274
       if (matInfo.theVector)
         (*(matInfo.theVector))(0) = (params_.corner_sens == CORNER_SENS_DUAL) ? 1.0 : 0.0;
+      return 0;
+    case 14:   // Ladruno WP-260c2
+      if (matInfo.theVector) (*(matInfo.theVector))(0) = implexError_;
       return 0;
     default:
       return -1;

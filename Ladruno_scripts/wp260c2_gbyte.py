@@ -254,6 +254,8 @@ else:                                                       # shell wall, PlateF
             ops.equalDOF(master, n, vdof)
     ops.load(master, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
+if cfg.get("threads", 1) > 1:
+    ops.ladrunoThreads(cfg["threads"])          # WP-107 / WP-192 threaded element loops (update, tangent, commit)
 if host != "d1b":
     ops.constraints("Transformation")
     ops.numberer("RCM")
@@ -284,16 +286,16 @@ print("RESULT " + json.dumps({"build": ops.ladrunoBuild(), "pre": pre, "steps": 
 '''
 
 
-def case_cfg(key, extra_flags=()):
+def case_cfg(key, extra_flags=(), threads=1):
     host, alg, mat = key.split("/")
     n_push, ds = HOSTS[host]
     return {"host": host, "alg": alg, "matkey": mat, "mat": C3D + MATS[mat] + list(extra_flags),
-            "alg_args": ALGS[alg], "n_push": n_push, "ds": ds}
+            "alg_args": ALGS[alg], "n_push": n_push, "ds": ds, "threads": threads}
 
 
-def run_case(dist, key, extra_flags=(), timeout=1800):
+def run_case(dist, key, extra_flags=(), timeout=1800, threads=1):
     """Run one case on `dist` (a dist/bin directory); return the child's RESULT dict (+ 'warnings')."""
-    cfg = case_cfg(key, extra_flags)
+    cfg = case_cfg(key, extra_flags, threads)
     fd, path = tempfile.mkstemp(suffix="_wp260c2_child.py")
     with os.fdopen(fd, "w") as f:
         f.write(CHILD)

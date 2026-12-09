@@ -62,7 +62,9 @@ class LadrunoHS : public NDMaterial {
             int stage = 1,
             bool implex = false,
             bool hasSig0 = false,
-            const double sig0Comp[6] = nullptr);
+            const double sig0Comp[6] = nullptr,
+            int implexOpts = 0);   // Ladruno WP-260c2: IMPLEX_COMMIT | IMPLEX_FREEZE_GE (needs implex)
+  enum { IMPLEX_COMMIT = 1, IMPLEX_FREEZE_GE = 2 };
   ~LadrunoHS() override;
 
   const char* getClassType(void) const override { return "LadrunoHS"; }
@@ -97,8 +99,16 @@ class LadrunoHS : public NDMaterial {
   // HS it is C_e(Gur s_n), symmetric; for HSsmall (G0_ref > Gur_ref) it is C_e(G_sec) +
   // (kappa deps_v m + 2 deps_dev) (x) dG_sec/deps, UNSYMMETRIC (the MPM host reads this,
   // LadrunoMPMSoil.cpp unsymmetricSoil, D15).
+  // WP-260c2: -implexGe frozen makes the HSsmall IMPL-EX tangent C_e(Ge frozen), symmetric.
   bool implexTangentIsSymmetric(void) const {
-    return implex_ && !(params_.use_small_strain && params_.G0_ref > params_.Gur_ref);
+    return implex_ && (implexFreezeGe_ || !(params_.use_small_strain && params_.G0_ref > params_.Gur_ref));
+  }
+  // Ladruno WP-260c2 (Contract #1b, on the existing API): the IMPL-EX error of the last commit,
+  // |dsig_p_trial - dsig_p_n| / max(|sig_impl|, p_ref * 1e-6): the extrapolated plastic correction the step ran on vs
+  // the implicit one it committed, relative to the implicit stress. 0 without -implex.
+  double getImplexError(void) const { return implexError_; }
+  int implexOptsWord(void) const {           // WP-260c2: the IMPLEX_* bits this instance runs with
+    return (implexCommit_ ? IMPLEX_COMMIT : 0) | (implexFreezeGe_ ? IMPLEX_FREEZE_GE : 0);
   }
   bool hasInitialStress(void) const { return has_sig0_; }
 
@@ -127,6 +137,7 @@ class LadrunoHS : public NDMaterial {
   void syncStageFromRegistry(void);
   void applyStageTransition(int newStage);
   int  integrate3D(const double epsComp[6]);
+  int  integrateImplexCommit(void);   // WP-260c2 -implexCommit: the deferred implicit return map, at commitState
   void condenseTangent(double D[6][6]) const;
   void buildInitialTangent6x6(double Kt[6][6]) const;
 
@@ -154,6 +165,14 @@ class LadrunoHS : public NDMaterial {
   double Dtan_n_[6][6];       // 6x6 committed algorithmic tangent
   double d22Slope_;           // sigma_33 condensation Newton slope (WP-268: pre-IMPL-EX-fix Dtan_[2][2])
   bool   refused_;            // WP-99 commit-refusal latch when setTrialStrain fails
+  // Ladruno WP-260c2. -implexCommit (G-OPT): an IMPL-EX trial evaluates the predictor only and the implicit return map
+  // runs once, at commitState, at the converged strain (a refused return refuses the commit). -implexGe frozen (G-OPT,
+  // HSsmall): the predictor's Ge is the committed one (implex_predictor_3d_comp freezeGe), so a step is linear.
+  bool   implexCommit_;
+  bool   implexFreezeGe_;
+  bool   implexPending_;      // the last trial deferred its implicit return map
+  double sig_tr_trial_[6];    // the last deferred trial's IMPL-EX predictor stress
+  double implexError_;        // getImplexError()
   bool   registered_in_tag_map_;  // tracks ref-counted registration in ladrunoHSTagStageMap()
   unsigned long long stageGenSeen_;  // Ladruno WP-258: registry generation at this instance's last sync
 
