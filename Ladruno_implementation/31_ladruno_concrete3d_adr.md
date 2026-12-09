@@ -741,7 +741,7 @@ ADR-94's pin and unchanged.
 the IMPL-EX pair (return map plus the P2 damage update) runs at TRIAL time inside `returnMap`; the explicit extrapolated stress and the
 degraded-elastic secant are what the trial reports, and the implicit result is what is stored for the next extrapolation. A trial therefore
 refuses whenever the implicit solve fails, and `refuse` gives it no chain. `-implexControl` is not an option of this material (the parser
-rejects it). A trial-versus-commit rule for sub-incrementation would require moving the implicit solve into `commitState`.
+rejects it). A trial-versus-commit rule for sub-incrementation would require moving the implicit solve into `commitState`. *Proposed redesign (2026-12): ADR-283 (`283_ladruno_concrete3d_implex_commit_adr.md`) runs the companion once at commit and replaces a failed one by an explicit commit, never a refusal.*
 
 **`LadrunoProbeCommitScope`** (`LadrunoMaterialStatus.h`): throwaway material copies (the hourglass-shadow probes of `LadrunoBrick` and
 `LadrunoQuad`) are committed inside a scope during which `ladrunoNoteCommitRefusal()` is a no-op, so a refusal in a probe cannot fail the
