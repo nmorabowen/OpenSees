@@ -153,6 +153,60 @@ void reportK0ncAtLimit(const HSParams& p) {
          << "(Rf (1-K0nc) / (K0nc kf) >= 0.99): raise K0nc or give -alphaCap/-betaCap\n";
 }
 
+// Ladruno WP-282 (G04): the runtime initial-stress tokens and their setParameter ids (15-22),
+// one table for setParameter and LadrunoHS::isInitialStressToken, so the MPM refusal (WP-232k
+// D6) cannot drift from the names the material answers. Namespace-scope const (no static).
+struct InitialStressToken {
+  const char* name;
+  int id;
+};
+constexpr InitialStressToken kInitialStressTokens[] = {
+    {"K0y", 15},          {"K0z", 16},          {"initStress11", 17},
+    {"initStress22", 18}, {"initStress33", 19}, {"initStress12", 20},
+    {"initStress23", 21}, {"initStress13", 22}, {"initStress31", 22}};
+
+int initialStressTokenId(const char* s) {
+  if (s == nullptr) return -1;
+  for (const InitialStressToken& t : kInitialStressTokens)
+    if (std::strcmp(s, t.name) == 0) return t.id;
+  return -1;
+}
+
+const char* initialStressTokenName(int id) {
+  for (const InitialStressToken& t : kInitialStressTokens)
+    if (t.id == id) return t.name;
+  return "initStress";
+}
+
+// Ladruno WP-282 (G04): project an initial stress (kernel sign, compression positive) onto the
+// admissible set of return_map_3d_comp: the tension cutoff p >= p_cut = max(p_min - a, -sigma_t)
+// ("Tension cutoff on the MEAN stress" there) and the failure surface f_fail = Theta q -
+// M_c (p + a) <= 0 (the same 1e-12 bar). Radial in the deviatoric plane, so the Lode angle and
+// Theta are kept, and at constant p unless p < p_cut. Returns 0 and leaves sig untouched when it
+// is admissible, else REGIME_TENSION (p raised to p_cut) or REGIME_FAILURE. Pure: no statics, no
+// output, deterministic -- it runs inside the lazy stage flip, i.e. on worker threads (WP-258).
+int projectInitialStress(const HSParams& p, double sig[6]) {
+  double pm = 0.0, q = 0.0, x = 1.0, Th = 1.0, dq[6], dTh[6];
+  invariants_and_lode_grad(p, sig, pm, q, x, Th, dq, dTh);
+  const double p_cut = std::max(p.p_min - p.a_apex, -p.sigma_t);
+  double p_new = pm;
+  int code = 0;
+  if (pm < p_cut) {
+    p_new = p_cut;
+    code  = REGIME_TENSION;
+  }
+  double scale = 1.0;
+  if (Th * q - p.M_c * (p_new + p.a_apex) > 1.0e-12) {
+    const double q_max = std::max(0.0, p.M_c * (p_new + p.a_apex) / Th);
+    scale = (q > 1.0e-12) ? q_max / q : 0.0;
+    if (code == 0) code = REGIME_FAILURE;
+  }
+  if (code == 0) return 0;
+  for (int i = 0; i < 3; ++i) sig[i] = p_new + scale * (sig[i] - pm);
+  for (int i = 3; i < 6; ++i) sig[i] = scale * sig[i];
+  return code;
+}
+
 static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   const int minArgs = presetSmallStrain ? 10 : 8;
   if (OPS_GetNumRemainingInputArgs() < minArgs) {
@@ -481,6 +535,8 @@ LadrunoHS::LadrunoHS()
     stage_(1),
     implex_(false),
     has_sig0_(false),
+    sig0_written_(false),   // Ladruno WP-282 (G04): set before initStartState runs
+    sig0_vaxis_(0),
     regime_n_(REGIME_ELASTIC),
     regime_trial_(REGIME_ELASTIC),
     cEps22_comp_(0.0),
@@ -516,6 +572,8 @@ LadrunoHS::LadrunoHS(int tag,
     stage_(stage),
     implex_(implex),
     has_sig0_(hasSig0),
+    sig0_written_(false),   // Ladruno WP-282 (G04): set before initStartState runs
+    sig0_vaxis_(0),
     regime_n_(REGIME_ELASTIC),
     regime_trial_(REGIME_ELASTIC),
     cEps22_comp_(0.0),
@@ -675,9 +733,17 @@ void LadrunoHS::applyStageTransition(int newStage) {
     double eps_saved[6];
     for (int i = 0; i < 6; ++i) eps_saved[i] = st_n_.eps[i];
     double e_saved = st_n_.void_ratio;
+    // Ladruno WP-282 (G04): a point written at runtime (ids 15-22) is projected onto the
+    // admissible set (failure surface, tension cutoff) BEFORE p_p and gamma_p are seeded, and a
+    // K0y / K0z write hands its vertical axis to the OC construction (sigma_1 is horizontal when
+    // K0 > 1). Unwritten points (-sig0/-sig03, stage-0 gravity): proj = 0 and sig_v = -1, the
+    // G03 call exactly.
+    const int proj = sig0_written_ ? projectInitialStress(params_, st_n_.sig) : 0;
+    const double sig_v = (sig0_written_ && sig0_vaxis_ > 0) ? st_n_.sig[sig0_vaxis_] : -1.0;
     // Ladruno WP-282 (G03): the start route's OCR/POP construction (PLAXIS K0nc line by default,
     // -ocrPath radial for the FLAC3D-like one); it replaces the flip-only p_pre / eta_k0nc seed.
-    initialize_state_with_history(params_, st_n_.sig, st_n_, ocr_path_for_route(params_.ocr_path, true));
+    initialize_state_with_history(params_, st_n_.sig, st_n_, ocr_path_for_route(params_.ocr_path, true),
+                                  sig_v);
     for (int i = 0; i < 6; ++i) {
       st_n_.eps[i]       = eps_saved[i];
       sig_impl_trial_[i] = st_n_.sig[i];
@@ -693,6 +759,8 @@ void LadrunoHS::applyStageTransition(int newStage) {
     st_n_.e_dev[0][2] = st_n_.e_dev[2][0] = 0.5 * eps_saved[5];
     st_n_.void_ratio = e_saved;
     st_trial_ = st_n_;
+    if (proj != 0)   // Ladruno WP-282 (G04): a projected point reports where it sits (2 or 6)
+      regime_n_ = regime_trial_ = static_cast<ActiveRegime>(proj);
 
     double p_n = 0.0, q_n = 0.0, x_n = 1.0, Th_n = 1.0, dTh_dx_n = 0.0;
     double k3_n = 1.0 / 3.0, dk3_dx_n = 0.0, Th_sig_n = 1.0, dTh_sig_dx_n = 0.0;
@@ -1008,8 +1076,21 @@ int LadrunoHS::revertToLastCommit(void) {
 void LadrunoHS::initStartState(void) {
   // Ladruno WP-282 (G03): one OCR/POP construction for every route (initialize_state_with_history;
   // the stage 0 -> 1 flip calls it too). `auto` is radial here at an isotropic -sig0/-sig03.
+  int proj = 0;
   if (has_sig0_) {
-    initialize_state_with_history(params_, sig0_comp_, st_n_, ocr_path_for_route(params_.ocr_path, false));
+    // Ladruno WP-282 (G04): a sig0_comp_ WRITTEN at runtime (ids 15-22) is a geostatic state. In
+    // stage 1 it is projected onto the admissible set first, as at the flip, and it always takes
+    // the flip's OCR/POP route with its vertical axis, so a stage-1 revertToStart gives the
+    // flip's stress, p_p and gamma_p (the flip's gamma_p cap at the failure line is a no-op on a
+    // projected or admissible point, to round-off). stage_ is read without a sync (a reset before a pending
+    // lazy flip re-initialises unprojected, and that flip then projects: the same state). An
+    // unwritten point (-sig0/-sig03): the G03 call exactly (s0 is a copy, sig_v = -1).
+    double s0[6];
+    for (int i = 0; i < 6; ++i) s0[i] = sig0_comp_[i];
+    if (sig0_written_ && stage_ == 1) proj = projectInitialStress(params_, s0);
+    const double sig_v = (sig0_written_ && sig0_vaxis_ > 0) ? s0[sig0_vaxis_] : -1.0;
+    initialize_state_with_history(params_, s0, st_n_, ocr_path_for_route(params_.ocr_path, sig0_written_),
+                                  sig_v);
   } else {
     // Stress-free start (no -sig0): the material has no stress history except an explicit
     // -pop. sigma_v = 0, so sigma_p = POP: the cap sits at the K0nc state sigma_1 = POP (p_min when
@@ -1023,8 +1104,8 @@ void LadrunoHS::initStartState(void) {
     initialize_state_with_history(params_, zero, st_n_, OCR_PATH_K0NC);
   }
   st_trial_     = st_n_;
-  regime_n_     = REGIME_ELASTIC;
-  regime_trial_ = REGIME_ELASTIC;
+  regime_n_     = (proj != 0) ? static_cast<ActiveRegime>(proj) : REGIME_ELASTIC;   // WP-282 (G04)
+  regime_trial_ = regime_n_;
   cEps22_comp_  = 0.0;
   refused_      = false;
   for (int i = 0; i < 6; ++i) {
@@ -1066,6 +1147,8 @@ NDMaterial* LadrunoHS::getCopy(void) {
   copy->regime_trial_ = this->regime_trial_;
   copy->cEps22_comp_  = this->cEps22_comp_;
   copy->refused_      = this->refused_;
+  copy->sig0_written_ = this->sig0_written_;   // Ladruno WP-282 (G04): the projection mark
+  copy->sig0_vaxis_   = this->sig0_vaxis_;
   for (int i = 0; i < 6; ++i) {
     copy->dsig_p_n_[i]       = this->dsig_p_n_[i];
     copy->dsig_p_trial_[i]   = this->dsig_p_trial_[i];
@@ -1098,6 +1181,8 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
 
   LadrunoHS* copy = new LadrunoHS(
       this->getTag(), params_, rho_, d, this->stage_, implex_, has_sig0_, sig0_comp_);
+  copy->sig0_written_ = this->sig0_written_;   // Ladruno WP-282 (G04): before the condensed return
+  copy->sig0_vaxis_   = this->sig0_vaxis_;
   if (copy->condense_ && !this->condense_) {
     // Condensed copy from a 3D prototype: keep the plane-stress / plate-fiber
     // initialization from initStartState() (where sig0_comp_[2] == 0.0 and st_n_.sig[2] == 0.0)
@@ -1167,9 +1252,11 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = implex_ ? 1.0 : 0.0;
   // Ladruno WP-282 (G03): slot 31 is a small bit field (an exact integer in a double): bit 0
   // has_sig0, bits 1-2 the -ocrPath code + 1 (1 k0nc, 2 radial, 3 auto; 0 = written before
-  // WP-282), bits 3-5 reserved (G04: sig0_written, vertical axis). A pre-WP-282 binary reads any
+  // WP-282), bit 3 sig0_written (G04, only with bit 0), bits 4-5 its vertical axis (G04: 0 none,
+  // 1 y, 2 z). An unwritten point sends the G03 value exactly. A pre-WP-282 binary reads any
   // non-zero value as has_sig0 = true: databases written from here on are NOT readable by it.
-  data(c++) = (has_sig0_ ? 1.0 : 0.0) + 2.0 * static_cast<double>(params_.ocr_path + 1);
+  data(c++) = (has_sig0_ ? 1.0 : 0.0) + 2.0 * static_cast<double>(params_.ocr_path + 1) +
+              (sig0_written_ ? 8.0 : 0.0) + 16.0 * static_cast<double>(sig0_vaxis_);
   for (int i = 0; i < 6; ++i) data(c++) = sig0_comp_[i];
   data(c++) = static_cast<double>(params_.corner_sens);  // WP-268
 
@@ -1265,14 +1352,20 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   implex_                  = (data(c++) != 0.0);
   {
     // Ladruno WP-282 (G03): slot 31 bit field (see sendSelf). Decoded by mask; a non-integer value
-    // or an unknown bit is a corrupt (or newer) wire, refused rather than guessed.
+    // or an unknown bit is a corrupt (or newer) wire, refused rather than guessed. G04 adds bit 3
+    // (sig0_written, only with bit 0) and bits 4-5 (its vertical axis 0/1/2, only with bit 3).
     const double v = data(c++);
-    if (!std::isfinite(v) || v < 0.0 || v > 7.0 || v != std::floor(v)) {
-      opserr << "LadrunoHS::recvSelf - corrupt wire: has_sig0/ocrPath code = " << v << "\n";
+    const int code = (std::isfinite(v) && v >= 0.0 && v <= 63.0 && v == std::floor(v))
+                         ? static_cast<int>(v) : -1;
+    const int vaxis = (code >> 4) & 3;
+    if (code < 0 || ((code & 8) != 0 && (code & 1) == 0) || vaxis == 3 ||
+        (vaxis != 0 && (code & 8) == 0)) {
+      opserr << "LadrunoHS::recvSelf - corrupt wire: has_sig0/ocrPath/sig0_written code = " << v << "\n";
       return -1;
     }
-    const int code = static_cast<int>(v);
     has_sig0_      = (code & 1) != 0;
+    sig0_written_  = (code & 8) != 0;   // Ladruno WP-282 (G04)
+    sig0_vaxis_    = vaxis;
     for (int i = 0; i < 6; ++i) sig0_comp_[i] = data(c++);
     const int ocr = (code >> 1) & 3;
     if (ocr == 0) {
@@ -1382,6 +1475,11 @@ int LadrunoHS::setParameter(const char** argv, int argc, Parameter& param) {
   if (std::strcmp(a, "OCR") == 0) return param.addObject(10, this);
   if (std::strcmp(a, "pop") == 0) return param.addObject(11, this);
   if (std::strcmp(a, "rho") == 0) return param.addObject(12, this);
+  // Ladruno WP-282 (G04): the runtime initial-stress writes, ids 15-22 (initialStressWrite).
+  {
+    const int id = initialStressTokenId(a);
+    if (id > 0) return param.addObject(id, this);
+  }
   // Ladruno WP-274: the runtime -cornerSens (1 dual / 0 fd), and the umbrella.
   if (std::strcmp(a, "cornerSens") == 0 || std::strcmp(a, "exactTangent") == 0) {
     param.setValue(params_.corner_sens == CORNER_SENS_DUAL ? 1.0 : 0.0);
@@ -1507,8 +1605,94 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
       params_.corner_sens = (v == 1.0) ? CORNER_SENS_DUAL : CORNER_SENS_FD;
       return 0;
     }
+    // Ladruno WP-282 (G04): K0y, K0z, initStress11/22/33/12/23/13.
+    case 15: case 16: case 17: case 18: case 19: case 20: case 21: case 22:
+      return this->initialStressWrite(parameterID, info.theDouble);
     default: return -1;
   }
+}
+
+// Ladruno WP-282 (G04): a runtime initial-stress write at THIS Gauss point (setParameter /
+// updateParameter ids 15-22; main thread only: ElementStateParameter::setDomain, Parameter::
+// update). Stage 0 only (the material is linear elastic there, so the stress is all that needs
+// re-seeding, and single-component writes are order-independent); the 0 -> 1 flip projects the
+// written stress and seeds p_p / gamma_p (applyStageTransition). Acts on the COMMITTED state: an
+// uncommitted trial is discarded. Values in the OpenSees sign convention (the `stress`
+// response's); K0y / K0z take the point's own committed vertical stress. A refusal warns and
+// returns -1 with the state untouched (plain setParameter discards the code, #1204).
+int LadrunoHS::initialStressWrite(int parameterID, double value) {
+  this->syncStageFromRegistry();   // a pending lazy flip first: stage_ must be current
+  const char* tok = initialStressTokenName(parameterID);
+  auto refuse = [this, tok, value](const char* why) -> int {
+    opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): " << tok << " " << value << ": "
+           << why << "; refused, the stress is unchanged (WP-282)\n";
+    return -1;
+  };
+  if (condense_)
+    return refuse("initial-stress writes need ThreeDimensional, PlaneStrain or AxiSymmetric");
+  if (stage_ != 0)
+    return refuse("initial-stress writes are a stage-0 operation: write in stage 0, then "
+                  "updateMaterialStage 1");
+  if (!std::isfinite(value)) return refuse("an initial-stress write wants a finite value");
+  const bool is3D = (dim_ == DIM_3D);
+  double s[6];
+  for (int i = 0; i < 6; ++i) s[i] = st_n_.sig[i];   // kernel sign: compression positive
+  int vaxis = sig0_vaxis_;
+  if (parameterID == 15 || parameterID == 16) {
+    if (parameterID == 16 && !is3D)
+      return refuse("K0z needs ThreeDimensional (the vertical axis of PlaneStrain and "
+                    "AxiSymmetric is y: use K0y)");
+    const int iv = (parameterID == 15) ? 1 : 2;     // the vertical axis
+    const int ih = (parameterID == 15) ? 2 : 1;     // the second horizontal (the first is 0)
+    const double sv = s[iv];
+    if (sv < 0.0)
+      return refuse("the vertical stress is tensile: write a compressive vertical stress first");
+    if (value < 0.0)
+      return refuse("K0y / K0z wants K0 > 0, or 0 for the PLAXIS overconsolidated K0");
+    double sh = value * sv;
+    if (value == 0.0) {
+      // PLAXIS 2015 MMM section 2.9 (Eqs 2.48-2.50): sigma_p from OCR / POP, unloading along
+      // nu_ur from the K0nc state at sigma_p.
+      const double sp = std::max(params_.OCR * sv, sv + params_.pop);
+      sh = params_.K0nc * sp - params_.nu_ur / (1.0 - params_.nu_ur) * (sp - sv);
+      if (sh < 0.0) return refuse("auto K0 is negative for this nu_ur/OCR, give K0 explicitly");
+    }
+    s[0]  = sh;
+    s[ih] = sh;
+    s[3] = s[4] = s[5] = 0.0;
+    vaxis = iv;
+  } else {
+    const int k = parameterID - 17;                 // 0..5: 11 22 33 12 23 13
+    if (!is3D && k > 3)
+      return refuse("needs ThreeDimensional (PlaneStrain and AxiSymmetric have no 23 / 13 shear)");
+    if (k < 3 && value > 0.0)
+      return refuse("a normal component wants a compressive normal stress <= 0 (OpenSees sign), "
+                    "as -sig03");
+    s[k] = -value;
+  }
+  // Commit the write: committed and trial stress, a fresh trial, the start state for
+  // revertToStart (sig0_comp_ keeps all six components), and the projection mark. p_p and
+  // gamma_p are not re-seeded (stage 0 does not read them; the flip seeds them), nor is the
+  // stage-0 tangent (it does not depend on the stress).
+  for (int i = 0; i < 6; ++i) {
+    st_n_.sig[i]       = s[i];
+    sig0_comp_[i]      = s[i];
+    sig_impl_trial_[i] = s[i];
+    dsig_p_n_[i]       = 0.0;
+    dsig_p_trial_[i]   = 0.0;
+    for (int j = 0; j < 6; ++j) Dtan_[i][j] = Dtan_n_[i][j];
+  }
+  st_trial_     = st_n_;
+  regime_trial_ = regime_n_;
+  refused_      = false;
+  has_sig0_     = true;
+  sig0_written_ = true;
+  sig0_vaxis_   = vaxis;
+  return 0;
+}
+
+bool LadrunoHS::isInitialStressToken(const char* s) {   // Ladruno WP-282 (G04)
+  return initialStressTokenId(s) > 0;
 }
 
 void LadrunoHS::Print(OPS_Stream& s, int) {

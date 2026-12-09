@@ -130,6 +130,11 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       (`InitialStateAnalysis off` reverts the Domain BEFORE clearing the flag), and constructors
       call a private init, never `revertToStart()` (WP-282, LadrunoHS). Quirks:
       "`InitialStateAnalysis off` ends with a domain update on the ZEROED displacements".
+- [ ] An initial stress outside the yield surface survives a nil step: a zero strain increment
+      returns the committed stress as elastic, and only checks placed before that shortcut (HS: the
+      tension cutoff) see it. Project a written initial state where it is seeded, in a pure helper
+      if the seeding runs in a lazy (worker-thread) flip (WP-282 G04, LadrunoHS). Quirks: "A
+      zero-increment step keeps a LadrunoHS initial stress that lies outside the failure surface".
 - [ ] Constants that multiply a stress are dimensional: make them unit-consistent or document
       the units. Quirks: "`D_factor` dilatancy sigmoid is DIMENSIONAL".
 
@@ -199,6 +204,9 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
 - [ ] Tune test paths against plastic response, not elastic estimates. Quirks:
       "must be tuned against PLASTIC response".
 - [ ] Break each new gate on purpose once. Quirks: "A test can be GREEN because of the very bug".
+- [ ] OpenSeesPy `setParameter ... 'material', k, name`: pass the Gauss-point index k as a STRING
+      ('1') and always give `-ele` / `-eleRange`, or the command aborts / drops the name (WP-282).
+      Quirks: "OpenSeesPy `setParameter ... '-ele', e, 'material', 1, name` aborts with".
 - [ ] A check added to `tests/ladruno_hs_kernel_check.cpp` is also built against the pre-WP-268
       header by the WP-268 bit-identity lane: put it inside `#ifndef
       LADRUNO_HS_CHECK_PRE_WP268_KERNEL` and print only to stderr (WP-282). Quirks: "A new check

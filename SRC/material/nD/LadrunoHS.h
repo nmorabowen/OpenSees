@@ -101,6 +101,10 @@ class LadrunoHS : public NDMaterial {
     return implex_ && !(params_.use_small_strain && params_.G0_ref > params_.Gur_ref);
   }
   bool hasInitialStress(void) const { return has_sig0_; }
+  // Ladruno WP-282 (G04): true for the runtime initial-stress tokens (K0y, K0z, initStress11/22/33/
+  // 12/23/13 and the alias initStress31), setParameter ids 15-22. The MPM host and the mode-A
+  // particle element refuse them at particles (WP-232k D6), from the same table as setParameter.
+  static bool isInitialStressToken(const char* s);
 
   int sendSelf(int commitTag, Channel& theChannel) override;
   int recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& theBroker) override;
@@ -116,6 +120,9 @@ class LadrunoHS : public NDMaterial {
   // on these paths writes opserr or throws, and the tag-stage registry is read
   // through an atomic generation (written only on the main thread). Audit:
   // Ladruno_implementation/258_thread_safe_soil_materials.md section 2.3.
+  // WP-282 (G04): the runtime initial-stress writes run in updateParameter on the main thread
+  // and write this instance only; the projection of a written point at the 0 -> 1 flip
+  // (projectInitialStress, inside the lazy applyStageTransition) is per instance and pure.
   bool ladrunoThreadSafeUpdate(void) const override { return true; }
   bool ladrunoThreadSafeForm(void) const override { return true; }
 
@@ -127,6 +134,7 @@ class LadrunoHS : public NDMaterial {
   void syncStageFromRegistry(void);
   void applyStageTransition(int newStage);
   void initStartState(void);  // WP-282 (G02): the start state; revertToStart minus the ISA guard
+  int  initialStressWrite(int parameterID, double value);  // WP-282 (G04): ids 15-22
   int  integrate3D(const double epsComp[6]);
   void condenseTangent(double D[6][6]) const;
   void buildInitialTangent6x6(double Kt[6][6]) const;
@@ -141,6 +149,10 @@ class LadrunoHS : public NDMaterial {
   bool   implex_;      // Oliver et al. (2008) IMPL-EX explicit-implicit scheme
   bool   has_sig0_;
   double sig0_comp_[6];
+  // Ladruno WP-282 (G04): sig0_comp_ came from a runtime write (ids 15-22); such a point is
+  // projected onto the admissible set at the 0 -> 1 flip and on a stage-1 revertToStart.
+  bool   sig0_written_;
+  int    sig0_vaxis_;   // vertical axis of the last K0y / K0z write: 0 none, 1 y, 2 z (kernel index)
 
   // Committed state & trial state (compression-positive inside kernel):
   LadrunoHSKernel::HSState st_n_;

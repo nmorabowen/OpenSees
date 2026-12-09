@@ -36,6 +36,32 @@ nDMaterial LadrunoHS $tag \
 
 *(Convenience alias `nDMaterial LadrunoHSSmall $tag $E50_ref $Eoed_ref $Eur_ref $m $c $phi_deg $psi_deg $G0_ref $gamma_07 <optional flags...>` dispatches to the same `LadrunoHS` class).*
 
+### Runtime initial stress, per Gauss point (WP-282 G04)
+
+`setParameter` / `parameter` names (ids 15-22), **stage 0 only**, in the `ThreeDimensional`, `PlaneStrain` and `AxiSymmetric` views (`PlaneStress` / `PlateFiber` refuse them):
+
+| Token | Effect at each Gauss point it reaches |
+|---|---|
+| `K0y $K0`, `K0z $K0` | the horizontal normal stresses become K0 times the point's own committed vertical stress (y; z in 3D only), the shears are zeroed. `K0 = 0` asks for the PLAXIS overconsolidated K0 (MMM 2015 §2.9): $\sigma_h = K_0^{nc}\sigma_p - \frac{\nu_{ur}}{1-\nu_{ur}}(\sigma_p - \sigma_v)$, $\sigma_p = \max(\text{OCR}\,\sigma_v, \sigma_v + \text{POP})$ from the tag's `-OCR`, `-pop`, `-K0nc`, `-nu`; a negative result is refused |
+| `initStress11/22/33/12/23/13 $s` (`initStress31` = `initStress13`) | one component, in the OpenSees sign convention (tension positive, as the `stress` response); a tensile normal component is refused, as for `-sig03`; `23` / `13` need 3D |
+
+- A write sets the committed and trial stress (an uncommitted trial is discarded) and becomes the point's start state: `reset` / `revertToStart` returns to it.
+- At `updateMaterialStage 1` a written point is projected onto the admissible set (failure surface $\Theta q \le M_c(p + a)$, tension cutoff $p \ge p_{cut}$), radially in the deviatoric plane at constant Lode angle and constant $p$, before $p_p$ and $\gamma^p$ are seeded; `regime` then reads 2 (failure) or 6 (tension), like a PLAXIS failure point. A `K0y` / `K0z` write hands its vertical axis to the OCR/POP construction (G03), because $\sigma_1$ is horizontal when K0 > 1. A stage-1 `revertToStart` projects the same way. `-sig0`/`-sig03` and plain stage-0 gravity are NOT projected (bit-identical to before G04).
+- `K0y` / `K0z` read the vertical stress at the time of the write: write $\sigma_v$ first. Both horizontal axes get the same K0; distinct values need component writes. In `PlaneStrain`, `K0y` sets $\sigma_{zz}$ too.
+- Give an element selector: in the DL engines `setParameter -val v K0y` without `-ele` / `-eleRange` drops the token silently (quirk `WP-274-setparameter-discarded-refusals`). In OpenSeesPy the Gauss-point index of `material <k>` is a string: `ops.setParameter('-val', -100.0, '-ele', 7, 'material', '1', 'initStress22')` (quirk `WP-282-openseespy-setparameter-gauss-point-index-is-a-string`).
+- A refusal prints a warning, once per Gauss point, but plain `setParameter` still returns 0 (#1204).
+- Elements that do not forward `setParameter` to their Gauss points ignore the writes silently until WP-281 (G01): `bbarQuad`, `20NodeBrick`, `LadrunoSolidShell`, `NineNodeMixedQuad`.
+- After the flip run one nil-load `analyze` step: a projected point changes the internal force, and the next solve re-equilibrates (a nil step itself keeps the projected stress). An element that cached its initial tangent before the writes keeps it (G07).
+- Refused at MPM particles (WP-232k D6), by the host and by the mode-A particle element.
+
+```tcl
+nDMaterial LadrunoHS 1 35000 35000 105000 0.5 0 35 5 -OCR 2 -stage 0
+# ... gravity in stage 0 (analyze), or direct writes: setParameter -val -100 -ele 7 material 1 initStress22
+setParameter -val 0 -eleRange 1 $nEle K0y      ;# 0 = the PLAXIS OC K0 from -OCR / -pop; or e.g. -val 0.5
+updateMaterialStage -material 1 -stage 1       ;# written points outside the failure surface are projected
+analyze 1                                      ;# nil-load step: re-equilibrate
+```
+
 ## Phased Implementation Plan
 
 | Phase | Content | Gate |
@@ -59,4 +85,4 @@ nDMaterial LadrunoHS $tag \
 | HSsmall strain measure | $\gamma = \sqrt{2\,\mathbf e:\mathbf e}$ | $\gamma_s = \tfrac32\varepsilon_q$ | $\gamma = (2/\sqrt3)\gamma_s$: PLAXIS $\gamma_{0.7}$ degrades ~13 % early unless scaled by $2/\sqrt3$ |
 | Masing rejoin | total deviatoric-strain norm from the strain origin | Benz (2007) history tensor | offset cyclic loops rejoin the backbone at a different point |
 | IMPL-EX | previous-step correction, no $\Delta t$ ratio | n/a | use only with constant step size |
-| Initial state | `-sig0`/`-sig03`, or stage 0 → 1 (OCR/POP applied at the transition); stress-free start is NC with cap at POP. OCR/POP: one construction for every route (WP-282 G03), PLAXIS's K0nc line by default; `-ocrPath radial`, and the default at an isotropic `-sig0`/`-sig03` start, scale p_eq of the given stress instead (FLAC3D-like, no shear memory). `InitialStateAnalysis on/off` supported with `InitialStateAnalysisWrapper` (WP-282); bare: state kept, displacements re-settle | K0 procedure / gravity loading | without `-sig0`, OCR is ignored until the stage 0 → 1 transition |
+| Initial state | `-sig0`/`-sig03`, or stage 0 → 1 (OCR/POP applied at the transition); stress-free start is NC with cap at POP. OCR/POP: one construction for every route (WP-282 G03), PLAXIS's K0nc line by default; `-ocrPath radial`, and the default at an isotropic `-sig0`/`-sig03` start, scale p_eq of the given stress instead (FLAC3D-like, no shear memory). `InitialStateAnalysis on/off` supported with `InitialStateAnalysisWrapper` (WP-282); bare: state kept, displacements re-settle. Per-Gauss-point K0 procedure and stress writes in stage 0 (`K0y`/`K0z`/`initStressIJ`, WP-282 G04, above), projected onto the failure surface at the flip | K0 procedure / gravity loading | without `-sig0`, OCR is ignored until the stage 0 → 1 transition; a `-sig0`/`-sig03` or stage-0 gravity stress outside the failure surface is NOT projected at the flip (only written points are; PLAXIS returns every K0-procedure point) |
