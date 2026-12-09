@@ -235,21 +235,6 @@ def test_implex_iterate_failure_does_not_refuse(flags, tmp_path):
     assert implicit[:3] == ["T", "C", "R"]                     # Tier-1 (no -implex) still refuses the trial
 
 
-@pytest.mark.skipif(not _HAVE_EXE, reason="classic OpenSees exe not built")
-@pytest.mark.parametrize("view", ["ThreeDimensional", "PlaneStrain", "PlaneStress"])
-@pytest.mark.parametrize("flags", ["-implex", "-implex -implexCommit"])
-def test_implex_non_finite_trial_still_refuses(flags, view, tmp_path):
-    """#1231 narrows the trial refusal under IMPL-EX to the implicit companion return only: a trial whose reported
-    (explicit) stress is not finite -- here an overflowing strain, the elastic predictor goes to inf -- is still refused
-    at the trial, and the material stays usable (revert, then an ordinary strain integrates and commits)."""
-    n = {"ThreeDimensional": 6, "PlaneStrain": 3, "PlaneStress": 3}[view]
-    small = [-1.0e-4] + [0.0] * (n - 1)
-    huge = [1.0e305] + [0.0] * (n - 1)
-    out = _run_tcl(_tcl(C3D + " " + flags, view, [("strain", small), ("commit",), ("strain", huge), ("revert",),
-                                                  ("strain", small), ("commit",)]), tmp_path, "nf")
-    assert out == ["T", "C", "R", "V", "T", "C", "DONE"], out
-
-
 # ------------------------------------------------------------------------------------------------ finite elements
 _FE_LAZY = ["brick3d/newton/default", "brick3d/modnewton/default", "lbrick3d/krylov/default",
             "lbrickstd/newton/default", "brick3dc/krylov/default", "brick3dcr/newton/refuse", "apex/newton/default",

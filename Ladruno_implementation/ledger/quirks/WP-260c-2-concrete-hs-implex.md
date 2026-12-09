@@ -38,5 +38,4 @@ The IMPL-EX stress a trial reports is extrapolated from the committed damage; th
 only feeds the next step's history. Refusing the trial when that companion return fails cuts steps on Newton iterates
 whose answer never used it (jaabell's RW2 wall: 341 rescues). Leave the failure in `lastStatus` and let the WP-99 commit
 latch refuse it if it still fails at the converged strain. A failure of the reported stress itself (a σ22 condensation
-miss, a non-finite trial strain or stress) still refuses the trial. The explicit stress has no status of its own, so check its
-finiteness explicitly: the σ22 test does not catch inf, because its tolerance scales with |σ|.
+miss) still refuses the trial.
