@@ -23,3 +23,16 @@ regress_5b562c4bc.log          pytest test_wp259_concrete_threads, test_wp258_so
                                test_ladruno_mpm_wp258_soil_threads, test_ladrunoHS_tangent_gate,
                                test_ladruno_hs_{dual_cpp,kernel_cpp,material,oracle} -> 123 passed, 1 xfailed
 frozen_envelope.py + frozen_envelope_e14985c8d.txt   -implexGe frozen accuracy envelope (HS footing)
+
+== Narrowed scope, build b222715ef (owner 2026-12-09: -implexCommit / -implexClock / the #1231 change dropped) ==
+ladrunoBuild b222715ef on OpenSees.exe and opensees.pyd. The battery has 48 cases (no implexCommit). The older
+files above (5b562c4bc) are kept as history; the ones below are the evidence for the narrowed scope.
+  gbyte_run_lazy-b222715ef.log, gbyte_run_eager-b222715ef.log    run <dist> ... [--flags "-eagerTangent"]
+  gbyte_compare_ref-d2147da83_vs_lazy-b222715ef.txt              compare gbyte_ref.json gbyte_new-b222715ef.json -> 48/48 OK
+  gbyte_compare_eager_vs_lazy-b222715ef.txt                      compare gbyte_eager-b222715ef.json gbyte_new-b222715ef.json -> 48/48 OK
+  gbyte_counts_{lazy,eager}-b222715ef.txt                        counts (d1b: 14,336 vs 39,680 tangents formed)
+  race_stress_b222715ef.{json,log}                               wp259_race_stress.py --repeats 10 --threads 8 -> 0 mismatches
+  regress_b222715ef.log                                          the regression list above -> 123 passed, 1 xfailed
+  test_wp260c2_b222715ef.log                                     pytest tests/test_wp260c2_lazy_tangent.py -> 47 passed
+mutant_stale_tangent_run.log is not re-run: the lazy-tangent code (integrate's  /  lines, getTangent,
+the kernel) is unchanged since the mutated build; the kernel blob is b7205fd0 in both.
