@@ -25,7 +25,8 @@ os.environ.setdefault("LADRUNO_OPENSEES_QUIET", "1")
 
 import test_wp260f_element_threads as FE                  # noqa: E402
 
-CASES = ["d1a", "d1b", "d3c", "d4", "d4fail", "d5", "brick_eas", "brick_urik", "crush"]
+CASES = ["d1a", "d1b", "d3c", "d4_3d", "d4dp", "d4fail", "d5", "brick_eas", "brick_urik", "brick_sas",
+         "crush"]
 
 
 def digest(deck, n):
