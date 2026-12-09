@@ -31,3 +31,11 @@ refusal channel (it returns a `Matrix&`), so a lazy HS tangent would move that r
 #### Classic `OpenSees.exe` writes Tcl `puts` to stderr
 
 A harness that parses `ndTest` output from `OpenSees.exe` must read `stdout + stderr`; stdout is empty.
+
+#### Under IMPL-EX the implicit companion return refuses at commit, not at the iterate (#1231)
+
+The IMPL-EX stress a trial reports is extrapolated from the committed damage; the implicit return the same trial runs
+only feeds the next step's history. Refusing the trial when that companion return fails cuts steps on Newton iterates
+whose answer never used it (jaabell's RW2 wall: 341 rescues). Leave the failure in `lastStatus` and let the WP-99 commit
+latch refuse it if it still fails at the converged strain. A failure of the reported stress itself (a σ22 condensation
+miss) still refuses the trial.

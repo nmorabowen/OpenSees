@@ -300,7 +300,7 @@ void* OPS_LadrunoConcrete3D(void)
   // is the safe default in both tiers.
   if (implexCommit)
     opserr << "LadrunoConcrete3D (tag " << tag << "): -implexCommit — the implicit return map runs once per step, "
-           << "at commit (a failed return refuses the commit); results equal -implex on every converged step.\n";
+           << "at commit (a failed return refuses the commit); same results as -implex, one return per step.\n";
   if (implex)
     opserr << "LadrunoConcrete3D (tag " << tag << "): -implex (Tier-2) — the secant is the degraded-elastic "
            << "D_dam(w~):C0, symmetric-part SPD on single-sign states; an unsymmetric solver is still "
@@ -738,7 +738,12 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
   }
 
   if (!condense) {
-    trialRefused = (this->integrate(true) != 0);
+    // Ladruno #1231 (WP-260c2, behaviour change): under -implex the stress and tangent this trial reports come from
+    // the extrapolated damage and never read the implicit companion return, so its failure at a Newton iterate does
+    // not refuse the trial. It stays in lastStatus: if the return fails at the CONVERGED strain, commitState refuses
+    // the commit through the WP-99 latch (the step is cut, the committed state stays clean).
+    const int st = this->integrate(true);
+    trialRefused = implex ? false : (st != 0);
     return concrete3DTrialCode(trialRefused);
   }
 
@@ -780,7 +785,9 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
   // sigma_22 miss (deferring it to WP-141 P1a); ladruno's merged #1038/rule B decided otherwise, so the
   // miss refuses here, and commitState's WP-99 latch refuses exactly the trials this code refused
   // (trialRefused), so a host that drops the code cannot commit them either.
-  trialRefused = (lastFailed || !s22Converged);
+  // #1231 (WP-260c2): under -implex a failed implicit companion return refuses at commit (lastStatus), not here; a
+  // sigma_22 miss is a failure of the reported (explicit) stress and still refuses the trial.
+  trialRefused = ((lastFailed && !implex) || !s22Converged);
   return concrete3DTrialCode(trialRefused);
 }
 
