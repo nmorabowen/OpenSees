@@ -1,0 +1,25 @@
+WP-260c2 raw evidence (PR #1233). Builds: reference = d2147da83 (day-one, == origin/ladruno 8f3a83341 + docs);
+evidence build = 5b562c4bc (ladrunoBuild on OpenSees.exe and opensees.pyd); 5b562c4bc..e14985c8d changes no
+compiled code (one comment in LadrunoConcrete3D.h).
+
+G-BYTE battery (Ladruno_scripts/wp260c2_gbyte.py, 60 cases; the raw JSONs are 36-45 MB and are not committed:
+their sha256 is in gbyte_json_sha256.txt, the per-case run lines in gbyte_run_*.log):
+  gbyte_run_ref-d2147da83.log        run <ref dist> gbyte_ref.json      (48 cases: no -implexCommit on the ref build)
+  gbyte_run_lazy-5b562c4bc.log       run <dist> gbyte_new.json
+  gbyte_run_eager-5b562c4bc.log      run <dist> gbyte_eager.json --flags "-eagerTangent"
+  gbyte_compare_ref-d2147da83_vs_lazy-5b562c4bc.txt   compare gbyte_ref.json gbyte_new.json         -> 48/48 OK
+  gbyte_compare_eager_vs_lazy-5b562c4bc.txt          compare gbyte_eager.json gbyte_new.json       -> 60/60 OK
+  gbyte_compare_implexCommit_vs_ref-implex.txt       compare ... --map implexCommit=implex, then the same pairs
+                                                     ignoring the per-call counters and the damage/kappaP readouts
+                                                     of a never-committed trial                   -> 12/12 OK
+  gbyte_counts_{lazy,eager}-5b562c4bc.txt            counts: kernel trials and tangents formed per case
+
+mutant_stale_tangent_run.log   stale-tangent mutant (LadrunoConcrete3D.cpp `if (lazy) tanValid = false;` removed),
+                               built, run, reverted, never committed:
+                               pytest tests/test_wp260c2_lazy_tangent.py -k "material_point_lazy or fe_lazy"
+                               -> 21 failed, 17 passed
+race_stress_5b562c4bc.{json,log}   Ladruno_scripts/wp259_race_stress.py --repeats 10 --threads 8 -> 0 mismatches
+regress_5b562c4bc.log          pytest test_wp259_concrete_threads, test_wp258_soil_threads,
+                               test_ladruno_mpm_wp258_soil_threads, test_ladrunoHS_tangent_gate,
+                               test_ladruno_hs_{dual_cpp,kernel_cpp,material,oracle} -> 123 passed, 1 xfailed
+frozen_envelope.py + frozen_envelope_e14985c8d.txt   -implexGe frozen accuracy envelope (HS footing)
