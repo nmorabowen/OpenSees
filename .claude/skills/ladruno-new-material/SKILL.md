@@ -122,6 +122,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       extrapolation factor. Quirks: "IMPL-EX in a STATIC analysis".
 - [ ] `revertToStart()` must not reset calibrated constants mid-analysis. Quirks:
       "`ManzariDafalias::revertToStart()` silently restores".
+- [ ] `revertToStart()` keeps the committed state while `ops_InitialStateAnalysis` is true
+      (`InitialStateAnalysis off` reverts the Domain BEFORE clearing the flag), and constructors
+      call a private init, never `revertToStart()` (WP-282, LadrunoHS). Quirks:
+      "`InitialStateAnalysis off` ends with a domain update on the ZEROED displacements".
 - [ ] Constants that multiply a stress are dimensional: make them unit-consistent or document
       the units. Quirks: "`D_factor` dilatancy sigmoid is DIMENSIONAL".
 

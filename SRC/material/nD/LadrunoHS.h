@@ -126,6 +126,7 @@ class LadrunoHS : public NDMaterial {
   void setupDim(void);
   void syncStageFromRegistry(void);
   void applyStageTransition(int newStage);
+  void initStartState(void);  // WP-282 (G02): the start state; revertToStart minus the ISA guard
   int  integrate3D(const double epsComp[6]);
   void condenseTangent(double D[6][6]) const;
   void buildInitialTangent6x6(double Kt[6][6]) const;

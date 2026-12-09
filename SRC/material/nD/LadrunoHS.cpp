@@ -389,7 +389,7 @@ LadrunoHS::LadrunoHS()
     sig_impl_trial_[i] = 0.0;
   }
   this->setupDim();
-  this->revertToStart();
+  this->initStartState();   // Ladruno WP-282 (G02): not revertToStart (a no-op while ISA is on)
 }
 
 LadrunoHS::LadrunoHS(int tag,
@@ -433,7 +433,7 @@ LadrunoHS::LadrunoHS(int tag,
     ladrunoHSTagStageMap()[this->getTag()] = stage_;
     ladrunoHSTagRefCountMap()[this->getTag()] += 1;
   }
-  this->revertToStart();
+  this->initStartState();   // Ladruno WP-282 (G02): not revertToStart (a no-op while ISA is on)
 }
 
 LadrunoHS::~LadrunoHS() {
@@ -898,7 +898,15 @@ int LadrunoHS::revertToLastCommit(void) {
   return 0;
 }
 
-int LadrunoHS::revertToStart(void) {
+// Ladruno WP-282 (G02): the start state, i.e. the body revertToStart had before the ISA
+// guard, verbatim. Both constructors call it (revertToStart is a no-op while the
+// InitialStateAnalysis flag is on, so an instance built under ISA would otherwise start from
+// the HSState defaults with an uninitialised Dtan_), and revertToStart calls it on a real
+// revert. This is THE start-state function of the WP-282 chain: later changes to the start
+// state (a new init call, a sig0 projection, a flag clear, the IMPL-EX window resets of PR
+// #1233) go HERE, never into revertToStart's ISA branch, which must keep everything. It must
+// not depend on the IMPL-EX options.
+void LadrunoHS::initStartState(void) {
   if (has_sig0_) {
     initialize_state_from_stress(params_, sig0_comp_, st_n_);
   } else {
@@ -931,6 +939,18 @@ int LadrunoHS::revertToStart(void) {
       Dtan_n_[i][j] = Dtan_[i][j];
     }
   }
+}
+
+int LadrunoHS::revertToStart(void) {
+  // Ladruno WP-282 (G02): McGann's InitialStateAnalysis contract (UWmaterials/DruckerPrager.cpp
+  // :322-332, LadrunoSANISAND.cpp:2560-2577). `InitialStateAnalysis off` calls Domain::revertToStart
+  // BEFORE it clears the flag (OpenSeesMiscCommands.cpp:1375) to zero the displacements:
+  // keep the committed state -- stress, p_p, gamma_p, void ratio, HSsmall history, regime,
+  // IMPL-EX correction, the WP-99 latch (cleared only on a real revert, as SANISAND F7).
+  // Wrapped (InitialStateAnalysisWrapper) the next update sees a zero strain increment;
+  // bare, the zeroed displacements unload the point (WP-152 quirk) and re-settle.
+  if (ops_InitialStateAnalysis) return 0;
+  this->initStartState();
   return 0;
 }
 
@@ -981,7 +1001,7 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
       this->getTag(), params_, rho_, d, this->stage_, implex_, has_sig0_, sig0_comp_);
   if (copy->condense_ && !this->condense_) {
     // Condensed copy from a 3D prototype: keep the plane-stress / plate-fiber
-    // initialization from revertToStart() (where sig0_comp_[2] == 0.0 and st_n_.sig[2] == 0.0)
+    // initialization from initStartState() (where sig0_comp_[2] == 0.0 and st_n_.sig[2] == 0.0)
     // and propagate only the refusal latch.
     copy->refused_ = this->refused_;
     return copy;

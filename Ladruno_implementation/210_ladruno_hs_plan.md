@@ -56,4 +56,4 @@ nDMaterial LadrunoHS $tag \
 | HSsmall strain measure | $\gamma = \sqrt{2\,\mathbf e:\mathbf e}$ | $\gamma_s = \tfrac32\varepsilon_q$ | $\gamma = (2/\sqrt3)\gamma_s$: PLAXIS $\gamma_{0.7}$ degrades ~13 % early unless scaled by $2/\sqrt3$ |
 | Masing rejoin | total deviatoric-strain norm from the strain origin | Benz (2007) history tensor | offset cyclic loops rejoin the backbone at a different point |
 | IMPL-EX | previous-step correction, no $\Delta t$ ratio | n/a | use only with constant step size |
-| Initial state | `-sig0`/`-sig03`, or stage 0 → 1 (OCR/POP applied at the transition); stress-free start is NC with cap at POP | K0 procedure / gravity loading | without `-sig0`, OCR is ignored until the stage 0 → 1 transition |
+| Initial state | `-sig0`/`-sig03`, or stage 0 → 1 (OCR/POP applied at the transition); stress-free start is NC with cap at POP. `InitialStateAnalysis on/off` supported with `InitialStateAnalysisWrapper` (WP-282); bare: state kept, displacements re-settle | K0 procedure / gravity loading | without `-sig0`, OCR is ignored until the stage 0 → 1 transition |
