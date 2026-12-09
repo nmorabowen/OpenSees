@@ -11,8 +11,9 @@ date: 2026-12-08
   with fewer, coarser scopes (d1b, d5) showed no change.
 - **Why (hypothesis, code reading).** `ScopedTimer` reads `PerfClock::cpu_ns()` at entry and
   exit; on Linux that is `getrusage(RUSAGE_SELF)`, which sums over every thread of the process
-  under the sighand lock. With `OMP_NUM_THREADS = MKL_NUM_THREADS = 8` the first PARDISO call
-  leaves 7 libgomp workers alive, so every scope pays a walk of 8 threads. Threaded element
+  under the sighand lock. With `OMP_NUM_THREADS = MKL_NUM_THREADS = 8` the first parallel region
+  (in d1a the first PARDISO solve) leaves the OpenMP pool's 7 workers alive for the rest of
+  the run, so every scope pays a walk of 8 threads. Threaded element
   loops would add lock contention on top. Not timed here (D8).
 - **Workaround / status.** Time hot-material decks with the profiler off, or read a per-thread
   clock (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`) in `PerfClock`, or keep per-call scopes in

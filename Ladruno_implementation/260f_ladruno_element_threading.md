@@ -87,11 +87,23 @@ static; the getters return per-instance state (`mCep`, `mCep_Consistent`) or the
 thread_local buffers (WP-258); the refusal print is guarded. Commit's implex ledger is per
 thread since WP-258.
 
-One regression found and fixed: WP-272's IntScheme-1 kernel glue
-(`LadrunoSANISANDKernelGlue.h`, reached through `LadrunoSANISAND::integrate` → `integrateME`
-on the plastic stage, an admitted scheme) printed its clamp / substep-cap warnings from workers
-without a guard, behind a check-then-increment budget. Both thunks now claim an exact atomic
-slot (`claimWarnSlot`) and print under `LadrunoOutputGuard`. Serially the lines are the same.
+One regression found: WP-272's IntScheme-1 kernel glue (`LadrunoSANISANDKernelGlue.h`,
+reached through `LadrunoSANISAND::integrate` → `integrateME` on the plastic stage, an admitted
+scheme) printed its clamp / substep-cap warnings from workers without a guard, behind a
+check-then-increment budget. WP-260f fixed it independently of WP-279, which landed the same fix
+first (ea1135cb2: one `fetch_add` claim, print under `LadrunoOutputGuard`); on the merge WP-279's
+version was kept and WP-260f's dropped, so the fork has one guard idiom.
+
+**WP-279's lazy dual (merged into this branch at `ec0b6b700`) against the Form answer.** The
+lazy dual adds only per-instance state (`mLadrunoDualPending`, `mLadrunoDualStrategy`, the three
+read flags, the ~1.1 kB `mLadrunoDualRec`, the `mLadrunoDualStats` census). The deferred tangent
+is computed inside the wrappers' `getTangent` (`ladrunoDualEnsure`), which writes only that
+instance's members; `replayME` touches only locals; `ladrunoDualEnsure` / `Accept` /
+`BeginUpdate` / `Drop` / `ladrunoCPPMDualCompute` print nothing, keep no static and do not throw;
+the strategy's environment variable is read at construction (main thread). The adaptive
+strategy keys on this instance's own read flags, whose call sequence is the same at every
+thread count. Nothing shared is written, so the Form answer stays true (the gate's d1a and
+brick_sas, both TanType-0 SAS-ME, and WP-279's own tests re-run on the merged build: §8.6).
 
 ## 4. LadrunoMPMPoint (`SRC/element/ladrunoMPMPoint/LadrunoMPMPoint.{h,cpp}`)
 
@@ -189,8 +201,9 @@ so no OpenMP region opens in the element update; the SAS-ME path makes no MKL/LA
 deep). Every `ScopedTimer` constructor and destructor calls `PerfClock::cpu_ns()`, which on
 Linux is `getrusage(RUSAGE_SELF)`: the kernel sums CPU time over every thread of the process
 (`thread_group_cputime` / `accumulate_thread_rusage` walk the thread list under the sighand
-lock). At `OMP_NUM_THREADS = MKL_NUM_THREADS = 8` the first PARDISO call starts 7 libgomp
-workers that then live for the rest of the run, so every one of the ≈ 400 M `getrusage` calls
+lock). At `OMP_NUM_THREADS = MKL_NUM_THREADS = 8` the first parallel region (in d1a, the first
+PARDISO solve) starts the OpenMP pool's 7 worker threads, which then live for the rest of the
+run (they are the pool's, not PARDISO's: §8.4 sees the same 11 threads with BandGeneral), so every one of the ≈ 400 M `getrusage` calls
 walks 8 threads instead of 1. A near-constant addend per scope (17–21 ns, whatever the scope's
 own work) is what that predicts, and a proportional slowdown is not what the numbers show.
 `1t_deep ≈ 1t_coarse` fits too: both pay the same coarse SAS-ME scopes.
@@ -262,9 +275,11 @@ tracebacks were not kept.
 
 ### 8.4 d1a: untimed thread count (Windows, `threadcount.py`, Toolhelp snapshot)
 
-Process OS threads after `import opensees`: 4. After two PARDISO solves: 4 at
-`OMP_NUM_THREADS = MKL_NUM_THREADS = 1`, **11** at 8 (7 workers stay alive for the rest of the
-run). This is the premise of §7's hypothesis (every later `getrusage` walks the larger thread
+Process OS threads after `import opensees`: 4. After an analysis: 4 at
+`OMP_NUM_THREADS = MKL_NUM_THREADS = 1`, **11** at 8, with `system Pardiso` and equally with
+`system BandGeneral` (the LadrunoBrick element loops now thread). The 7 extra threads are the
+OpenMP pool's workers, started by the first parallel region of either kind, and they stay
+alive for the rest of the run. This is the premise of §7's hypothesis (every later `getrusage` walks the larger thread
 list on Linux); the per-call cost itself is code reading, not measured here. Raw (regenerated on
 `3d8cac4ae`, script `Ladruno_scripts/wp260f_threadcount.py`):
 `perf/wp260f/d1a_thread_snapshot_3d8cac4ae.txt`.
