@@ -609,6 +609,8 @@ def test_db_sanisand_runtime_dual_tangent():
         assert list(ops.eleResponse(1, "material", 1, "tangentMode")) == [0.0, 0.0]   # built off
         ops.setParameter("-val", 1, "-ele", 1, "dualTangent")
         assert ops.analyze(1) == 0                      # plastic step 6, ON: a dual tangent exists
+        # WP-279: slots 6/7 describe a COMPUTED dual; read before any tangent read they hold only
+        # because full Newton runs the last update eagerly (adaptive). Under lazy they read 0, slot 16 = 1.
         st = list(ops.eleResponse(1, "material", 1, "dualTangentStats"))
         assert st[0] == 1.0 and st[6] == 1.0, f"no valid dual tangent at the saved state: {st}"
         dual = list(ops.eleResponse(1, "material", 1, "dualTangent"))
