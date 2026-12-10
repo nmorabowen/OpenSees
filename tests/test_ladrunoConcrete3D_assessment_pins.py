@@ -9,9 +9,10 @@ raises RuntimeError instead, which ``raises=AssertionError`` does not absorb: if
 setting the defect needs, the case FAILS loudly rather than xfailing for the wrong reason.
 
 - V1, units-dependent fine-step softening. Uniaxial strain (NDTest, committed each step), the same physical material in
-  SI (Pa, m) and in MPa-mm. At d_eps = 5e-6/256 and 5e-6/512 the SI softening branch is far too ductile (sigma_xx at
+  SI (Pa, m) and in MPa-mm. At d_eps = 5e-6/256 and 5e-6/512 the SI softening branch was far too ductile (sigma_xx at
   3e-4: 2.639 MPa against 0.891); MPa-mm is step-converged and SI agrees with it at d_eps 5e-6/128 (challenge
   c2_finestep_nd.py). The pin: SI equals MPa-mm to 1e-6 relative at every probe (the assessment's done-when).
+  FIXED by WP-287 (the elastic check compared the dimensionless f with tol * fc): now a plain regression gate.
 - V2, the Tier-1 global Newton fails at the dead-point crossing. One unit cube (lch 0.1 m, SI), uniaxial stress,
   path 0 -> 1e-3 -> -3e-3 at d_eps 5e-6, NormDispIncr 1e-9: the step after omega_t passes 0.998 under compression
   does not converge (step 928, eps -2.64e-3), on stdBrick and LadrunoBrick alike; ``-noDead`` completes the same deck
@@ -84,10 +85,7 @@ def _uniaxial_strain_curve(units, de):
 _V1_REF_DE = 5.0e-6 / 128          # SI is still right here (challenge c2: 0.89137 at 3e-4, as MPa-mm)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="V1: SI tension softening is far too ductile at d_eps <= 1.95e-8 (MPa-mm is right); "
-                          "flips when fixed")
-@pytest.mark.parametrize("refine", [256, 512])
+@pytest.mark.parametrize("refine", [256, 512])                       # WP-287 fixed V1: no longer xfail
 def test_v1_si_equals_mpa_mm_at_fine_steps(refine):
     de = 5.0e-6 / refine
     mm_ref = _uniaxial_strain_curve(_MM, _V1_REF_DE)
