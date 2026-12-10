@@ -698,6 +698,7 @@ initopensees(void)
 "        • -corotTangent lever — rotational lever, LadrunoUP default (WP-276)\n"
 "        • LadrunoSANISAND — dual tangent by default, safe first step (WP-278)\n"
 "        • LadrunoSANISAND — lazy dual tangent, computed only when read (WP-279/280)\n"
+"        • LadrunoSANISAND — SAS-ME (IntScheme 129) -dualTangent on, exact substep-chain tangent (WP-286)\n"
 "\n";
         // FEATURES-END
         PySys_FormatStdout("%s\n", kFeatures);

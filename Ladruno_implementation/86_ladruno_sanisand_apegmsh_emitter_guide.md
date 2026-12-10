@@ -112,7 +112,28 @@ different command name plus the flags. Class tags 33019 / 33020 / 33021 (base / 
 > **Emit `-dualTangent off` to reproduce a pre-WP-278 run bit for bit.** It is accepted on every
 > deck since `4d13ee2d6` (owner, 2026-12-01): where the dual cannot act (IntScheme other than 1 or
 > 2, TanType 0 or 1, `-implex`) it is a reported no-op, never a WARNING, so an emitter may write
-> it unconditionally. An explicit `-dualTangent on` on such a deck is refused.
+> it unconditionally. An explicit `-dualTangent on` on such a deck is refused, except on IntScheme 129 (below).
+
+> [!note] SAS-ME (IntScheme 129) takes `-dualTangent on` -- opt-in, as of WP-286
+> On `IntScheme 129` with `TanType 2`, `-dualTangent on` hands Newton the exact derivative of the
+> executed SAS-ME update: the accepted AND rejected substeps, the step-size controller, every
+> decision frozen as it ran (alpha_in re-seats, H floor, re-seat hysteresis, soft cap, drift
+> correction, predictor path), capped at `3·||Ce||` as on IntScheme 1. It is **opt-in**: a SAS-ME
+> deck that does not name the flag runs `off` (no WP-278 default, no safe step), and `off` or no
+> flag is bit for bit the pre-WP-286 run, tangent included. Any other `TanType` with `on` is
+> refused. The update itself is untouched: `on` changes the tangent only.
+>
+> Where the dual cannot be formed the point hands out the continuum tangent it always did, and
+> the census counts it (`eleResponse … dualTangentStats`, 20 slots): a refused update, the
+> `-maxSubsteps` cap, the tension-cutoff (separated) branch [3]; a replay that does not
+> reproduce the production update bit for bit [14] (must stay 0) and [10]; the conditioning cap
+> [8]. Slot [18] counts the duals actually handed out, [19] the updates that ended on the elastic
+> predictor (their dual is `Ce` at the end state, the derivative of what ran).
+>
+> Emit `system FullGeneral`/`UmfPack`/`Pardiso -matrixType 0` (unsymmetric), as for TanType 2.
+> At the adopted `TolR 1e-4` the SAS-ME map has a near-singular direction at axisymmetric states
+> (quirk WP-286): the dual reproduces it faithfully, the cap then hands out the continuum
+> tangent there. `TolR 1e-6` removes it; prefer it when Newton plateaus.
 >
 > **Caveats for apeGmsh today.** apeGmsh cannot emit `-dualTangent` yet: decks it writes get the
 > default. Engines older than `4d13ee2d6` refuse `-dualTangent off` on decks outside the dual's
