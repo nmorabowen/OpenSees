@@ -345,6 +345,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   double rho = 0.0;
   int stage = 1;
   bool implex = false;
+  int implexOpts = 0;          // Ladruno WP-260c2: LadrunoHS::IMPLEX_FREEZE_GE
   bool hasSig0 = false;
   double sig0Comp[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
   bool ocrPathAuto = true;   // Ladruno WP-282 (G03): -ocrPath absent or `auto`
@@ -550,6 +551,20 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
       }
     } else if (std::strcmp(flag, "-implex") == 0) {
       implex = true;
+    } else if (std::strcmp(flag, "-implexGe") == 0) {       // Ladruno WP-260c2 (G-OPT): secant (default) | frozen
+      if (OPS_GetNumRemainingInputArgs() < 1) {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -implexGe wants secant or frozen\n";
+        return nullptr;
+      }
+      const char* s = OPS_GetString();
+      if (std::strcmp(s, "frozen") == 0) {
+        implexOpts |= LadrunoHS::IMPLEX_FREEZE_GE;
+      } else if (std::strcmp(s, "secant") == 0) {
+        implexOpts &= ~LadrunoHS::IMPLEX_FREEZE_GE;
+      } else {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -implexGe '" << s << "' (want secant or frozen)\n";
+        return nullptr;
+      }
     } else if (std::strcmp(flag, "-cornerSens") == 0) {
       // WP-268: corner-regime (shear+cap, failure+cap) sensitivity: fd (default) | dual
       if (OPS_GetNumRemainingInputArgs() < 1) {
@@ -577,6 +592,10 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     }
   }
 
+  if (implexOpts != 0 && !implex) {
+    opserr << "WARNING LadrunoHS (tag " << tag << "): -implexGe needs -implex\n";
+    return nullptr;
+  }
   // Ladruno WP-282 (G03): `-ocrPath auto` is resolved here, once, on the stress as given (the
   // condensed copies inherit it; recvSelf of a pre-WP-282 database uses the same rule).
   if (ocrPathAuto) p.ocr_path = ocr_path_default(hasSig0, sig0Comp);
@@ -621,6 +640,12 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   // (byte-identical), plus the inert-overlay warning; the runtime path reports through the
   // same function, de-duplicated per tag (paramGuardVerdict, ladrunoHSTagGuardMap).
   reportParamGuards(tag, p, p.calib_flags | inertSmallStrainBit(p), "");
+  // Ladruno WP-260c2 (with WP-282 G22's inert-overlay guard): -implexGe frozen freezes the HSsmall Ge; without an
+  // active overlay (no -smallStrain, or G0ref <= Gurref) Ge is already constant and the option changes nothing.
+  // Warned, not refused, like the inert overlay itself.
+  if ((implexOpts & LadrunoHS::IMPLEX_FREEZE_GE) && !(p.use_small_strain && p.G0_ref > p.Gur_ref))
+    opserr << "WARNING LadrunoHS (tag " << tag << "): -implexGe frozen has no effect without an active"
+           << " small-strain overlay (-smallStrain with G0ref > Gurref); the material runs as -implex (WP-260c2)\n";
 
   {
     std::lock_guard<std::mutex> lock(ladrunoHSTagMutex());
@@ -628,7 +653,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     ladrunoHSTagStageMap()[tag] = stage;
     ladrunoHSTagGuardMap()[tag] = paramGuardVerdict(p);          // Ladruno WP-282 (G22)
   }
-  return new LadrunoHS(tag, p, rho, LadrunoHS::DIM_3D, stage, implex, hasSig0, sig0Comp);
+  return new LadrunoHS(tag, p, rho, LadrunoHS::DIM_3D, stage, implex, hasSig0, sig0Comp, implexOpts);
 }
 
 }  // namespace
@@ -661,6 +686,8 @@ LadrunoHS::LadrunoHS()
     cEps22_comp_(0.0),
     d22Slope_(0.0),
     refused_(false),
+    implexFreezeGe_(false),
+    implexError_(0.0),
     stage1Committed_(false),   // Ladruno WP-282 (G19)
     srf_state_(0),             // Ladruno WP-282 G06
     srf_factor_(1.0),
@@ -690,7 +717,8 @@ LadrunoHS::LadrunoHS(int tag,
                      int stage,
                      bool implex,
                      bool hasSig0,
-                     const double sig0Comp[6])
+                     const double sig0Comp[6],
+                     int implexOpts)
   : NDMaterial(tag, ND_TAG_LadrunoHS),
     params_(params),
     rho_(rho),
@@ -707,6 +735,8 @@ LadrunoHS::LadrunoHS(int tag,
     cEps22_comp_(0.0),
     d22Slope_(0.0),
     refused_(false),
+    implexFreezeGe_(implex && (implexOpts & IMPLEX_FREEZE_GE) != 0),
+    implexError_(0.0),
     stage1Committed_(false),   // Ladruno WP-282 (G19)
     srf_state_(0),             // Ladruno WP-282 G06
     srf_factor_(1.0),
@@ -992,7 +1022,8 @@ int LadrunoHS::integrate3D(const double epsComp[6]) {
     double di = epsComp[i] - st_n_.eps[i];
     deps_norm_sq += di * di;
   }
-  ActiveRegime reg = return_map_3d_comp(params_, st_n_, epsComp, st_trial_, Dtan_);
+  // WP-260c2: under -implex the implicit tangent is never reported (the IMPL-EX one replaces it below): skip it
+  ActiveRegime reg = return_map_3d_comp(params_, st_n_, epsComp, st_trial_, Dtan_, !implex_);
   if (reg == REGIME_REFUSED) {
     return -1;
   }
@@ -1015,7 +1046,7 @@ int LadrunoHS::integrate3D(const double epsComp[6]) {
     // The predictor lives in the kernel (moved verbatim, WP-268) so the IMPL-EX identity
     // gate differentiates the code that runs here (tests/ladruno_hs_dual_check.cpp).
     double sig_tr[6], C_exact[6][6];
-    implex_predictor_3d_comp(params_, st_n_, epsComp, sig_tr, Dtan_, C_exact);
+    implex_predictor_3d_comp(params_, st_n_, epsComp, sig_tr, Dtan_, C_exact, implexFreezeGe_);
     for (int i = 0; i < 6; ++i) {
       dsig_p_trial_[i] = sig_tr[i] - sig_impl_trial_[i];
       st_trial_.sig[i] = sig_tr[i] - dsig_p_n_[i];
@@ -1184,6 +1215,16 @@ int LadrunoHS::commitState(void) {
     ladrunoNoteCommitRefusal();
     return LADRUNO_MATERIAL_REFUSED;
   }
+  if (implex_ && stage_ == 1) {     // WP-260c2: getImplexError()
+    double num = 0.0, den = 0.0;
+    for (int i = 0; i < 6; ++i) {
+      const double d = dsig_p_trial_[i] - dsig_p_n_[i];
+      num += d * d;
+      den += sig_impl_trial_[i] * sig_impl_trial_[i];
+    }
+    const double floorS = 1.0e-6 * params_.p_ref;
+    implexError_ = std::sqrt(num) / std::max(std::sqrt(den), floorS > 0.0 ? floorS : 1.0e-30);
+  }
   st_n_        = st_trial_;
   if (implex_) {
     for (int i = 0; i < 6; ++i) {
@@ -1280,6 +1321,7 @@ void LadrunoHS::initStartState(void) {
   regime_trial_ = regime_n_;
   cEps22_comp_  = 0.0;
   refused_      = false;
+  implexError_   = 0.0;           // WP-260c2
   // Ladruno WP-282 (G19): the point is re-initialised, so stage 0 is allowed again (`reset` /
   // `mpm reset` followed by stage 0). Never cleared on revertToStart's ISA branch, which keeps
   // the history.
@@ -1316,13 +1358,14 @@ int LadrunoHS::revertToStart(void) {
 NDMaterial* LadrunoHS::getCopy(void) {
   this->syncStageFromRegistry();
   LadrunoHS* copy = new LadrunoHS(
-      this->getTag(), params_, rho_, dim_, this->stage_, implex_, has_sig0_, sig0_comp_);
+      this->getTag(), params_, rho_, dim_, this->stage_, implex_, has_sig0_, sig0_comp_, this->implexOptsWord());
   copy->st_n_         = this->st_n_;
   copy->st_trial_     = this->st_trial_;
   copy->regime_n_     = this->regime_n_;
   copy->regime_trial_ = this->regime_trial_;
   copy->cEps22_comp_  = this->cEps22_comp_;
   copy->refused_      = this->refused_;
+  copy->implexError_  = this->implexError_;     // WP-260c2
   copy->sig0_written_ = this->sig0_written_;   // Ladruno WP-282 (G04): the projection mark
   copy->sig0_vaxis_   = this->sig0_vaxis_;
   copy->stage1Committed_ = this->stage1Committed_;   // Ladruno WP-282 (G19): with st_n_
@@ -1382,7 +1425,7 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
   }
 
   LadrunoHS* copy = new LadrunoHS(
-      this->getTag(), params_, rho_, d, this->stage_, implex_, has_sig0_, sig0_comp_);
+      this->getTag(), params_, rho_, d, this->stage_, implex_, has_sig0_, sig0_comp_, this->implexOptsWord());
   copy->sig0_written_ = this->sig0_written_;   // Ladruno WP-282 (G04): before the condensed return
   copy->sig0_vaxis_   = this->sig0_vaxis_;
   copy->copyStrengthReductionFrom(*this);       // Ladruno WP-282 G06: before the condensed return
@@ -1457,10 +1500,11 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = static_cast<double>(dim_);
   data(c++) = static_cast<double>(stage_);
   // Ladruno WP-282 G06: slot 30 is a bit field (an exact integer in a double): bit 0 implex,
-  // bits 1-2 reserved for PR #1233 (IMPL-EX options), bit 3 strength reduction active, bit 4
-  // stage1Committed_ (G19; review finding 2). A deck without strength reduction that has not
-  // committed a stage-1 step sends 0 / 1 as before.
-  data(c++) = (implex_ ? 1.0 : 0.0) + (srf_state_ != 0 ? 8.0 : 0.0) + (stage1Committed_ ? 16.0 : 0.0);
+  // bits 1-2 PR #1233's IMPL-EX options (WP-260c2: bit 1 = -implexGe frozen, implexOptsWord() << 1;
+  // bit 2 unused), bit 3 strength reduction active, bit 4 stage1Committed_ (G19; review finding 2).
+  // A deck without these options, strength reduction or a committed stage-1 step sends 0 / 1 as before.
+  data(c++) = (implex_ ? 1.0 : 0.0) + 2.0 * static_cast<double>(this->implexOptsWord()) +
+              (srf_state_ != 0 ? 8.0 : 0.0) + (stage1Committed_ ? 16.0 : 0.0);
   // Ladruno WP-282 (G03): slot 31 is a small bit field (an exact integer in a double): bit 0
   // has_sig0, bits 1-2 the -ocrPath code + 1 (1 k0nc, 2 radial, 3 auto; 0 = written before
   // WP-282), bit 3 sig0_written (G04, only with bit 0), bits 4-5 its vertical axis (G04: 0 none,
@@ -1574,8 +1618,8 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   bool stage1CommittedWire = false;
   {
     // Ladruno WP-282 G06: slot 30 bit field (see sendSelf), decoded by mask. A non-integer value
-    // or a bit above 4 is a corrupt (or newer) wire, refused. Bits 1-2 (PR #1233's IMPL-EX
-    // options) are accepted and not read on this branch. Bit 3: the database was written during
+    // or a bit above 4 is a corrupt (or newer) wire, refused. Bits 1-2 are PR #1233's IMPL-EX
+    // options (WP-260c2: bit 1 = -implexGe frozen, only with implex; bit 2 unused). Bit 3: the database was written during
     // a strength reduction. Its factor and reference strengths are not on the wire, so the point
     // comes back with the reduced strengths, the frozen cap / K0nc and the zero-step return, in
     // state -1: Msf is refused from here on (strengthReductionUpdate). Bit 4: stage1Committed_.
@@ -1587,6 +1631,7 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
       return -1;
     }
     implex_                  = (f & 1) != 0;
+    implexFreezeGe_          = implex_ && ((f >> 1) & IMPLEX_FREEZE_GE) != 0;   // Ladruno WP-260c2
     srf_state_               = (f & 8) ? -1 : 0;
     params_.zero_step_return = (f & 8) != 0;
     stage1CommittedWire      = (f & 16) != 0;   // Ladruno WP-282 (G19, review finding 2)
@@ -2213,6 +2258,8 @@ Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
     return new MaterialResponse(this, 12, Vector(2));
   if (std::strcmp(a, "tangentMode") == 0)   // Ladruno WP-274: 1 = -cornerSens dual
     return new MaterialResponse(this, 13, Vector(1));
+  if (std::strcmp(a, "implexError") == 0)   // Ladruno WP-260c2: getImplexError() of the last commit
+    return new MaterialResponse(this, 14, Vector(1));
   // Ladruno WP-282 G06 (response 14 is PR #1233's implexError):
   //   K0nc               the resolved K0nc (the cap calibration's and the stage-0 Poisson ratio's);
   //   updateRefusals     [count, last refused setParameter id] of this point's refused updates;
@@ -2350,6 +2397,9 @@ int LadrunoHS::getResponse(int responseID, Information& matInfo) {
     case 13:   // Ladruno WP-274
       if (matInfo.theVector)
         (*(matInfo.theVector))(0) = (params_.corner_sens == CORNER_SENS_DUAL) ? 1.0 : 0.0;
+      return 0;
+    case 14:   // Ladruno WP-260c2
+      if (matInfo.theVector) (*(matInfo.theVector))(0) = implexError_;
       return 0;
     case 15:   // Ladruno WP-282 G06
       if (matInfo.theVector) (*(matInfo.theVector))(0) = params_.K0nc;

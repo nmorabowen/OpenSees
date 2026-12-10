@@ -2162,12 +2162,16 @@ inline bool solve_tension_corner(
 // ---------------------------------------------------------------------------
 //  Master 3D Constitutive Return Map (Compression-Positive Mechanics Sign)
 // ---------------------------------------------------------------------------
+// Ladruno WP-260c2: doTangent = false skips C_alg (left untouched) and nothing else -- the stress, the state and the
+// regime are the same bits (the tangent is formed after them and feeds none of them). LadrunoHS -implex reports the
+// IMPL-EX tangent, never this one, so its trial passes false.
 inline ActiveRegime return_map_3d_comp(
     const HSParams& p,
     const HSState& st_n,
     const double eps_new[6],
     HSState& st_new,
-    double C_alg[6][6]) {
+    double C_alg[6][6],
+    bool doTangent = true) {
   static constexpr double I6_M[6] = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
 
   st_new = st_n;
@@ -2261,9 +2265,10 @@ inline ActiveRegime return_map_3d_comp(
     if (p_cut <= p_apex + 1.0e-12 * std::max(1.0, std::abs(p_apex))) {
       for (int i = 0; i < 6; ++i) {
         st_new.sig[i] = p_cut * I6_M[i];
-        for (int j = 0; j < 6; ++j) {
-          C_alg[i][j] = 1.0e-3 * C_e_alg[i][j];
-        }
+        if (doTangent)
+          for (int j = 0; j < 6; ++j) {
+            C_alg[i][j] = 1.0e-3 * C_e_alg[i][j];
+          }
       }
       if (Ge > 0.0) st_new.gamma_p = st_n.gamma_p + k1 * q_tr / Ge + (p_cut - p_tr) / (3.0 * Ke);
       return REGIME_TENSION;
@@ -2300,9 +2305,10 @@ inline ActiveRegime return_map_3d_comp(
       (f_shear_tr <= 1.0e-12 && f_fail_tr <= 1.0e-12 && f_cap_tr <= 1.0e-10))) {
     for (int i = 0; i < 6; ++i) {
       st_new.sig[i] = sig_tr[i];
-      for (int j = 0; j < 6; ++j) {
-        C_alg[i][j] = C_e_alg[i][j];
-      }
+      if (doTangent)
+        for (int j = 0; j < 6; ++j) {
+          C_alg[i][j] = C_e_alg[i][j];
+        }
     }
     return REGIME_ELASTIC;
   }
@@ -2396,6 +2402,7 @@ inline ActiveRegime return_map_3d_comp(
       st_new.sig[i] = p_new * I6_M[i] + scale_q * s_tr[i];
       n_s[i]        = s_tr[i] / q_tr;
     }
+    if (!doTangent) return regime;                 // WP-260c2
 
     double grad_p[6], grad_q[6];
     for (int j = 0; j < 6; ++j) {
@@ -2432,6 +2439,7 @@ inline ActiveRegime return_map_3d_comp(
     // singular element matrix at the start of every isotropic (CIU/CID) consolidation.
     double scale_q = std::max(0.0, std::min(1.0, sens[1][1]));
     for (int i = 0; i < 6; ++i) st_new.sig[i] = p_new * I6_M[i] + scale_q * s_tr[i];
+    if (!doTangent) return regime;                 // WP-260c2
     double grad_p[6];
     for (int j = 0; j < 6; ++j) grad_p[j] = sens[0][0] * (I6_M[j] / 3.0);
     double dsig_dsig_tr[6][6];
@@ -2468,9 +2476,12 @@ inline ActiveRegime return_map_3d_comp(
 //      C_exact = C_iso + (kappa deps_v m + 2 deps_dev) (x) dG_sec/deps, which is the
 //      predictor's own C_e. Before WP-268 the material shipped C_iso there and
 //      dropped that term.
+//  Ladruno WP-260c2: freezeGe (LadrunoHS -implexGe frozen, HSsmall only; G-OPT) evaluates Ge at the COMMITTED
+//  strain (hssmall_predictor at a zero increment: the small-strain tangent modulus of the committed history, clamped to
+//  [Gur, G0]) instead of G_sec(eps_new), so the predictor is linear in eps_new within the step and C_exact = C_iso.
 inline void implex_predictor_3d_comp(
     const HSParams& p, const HSState& st_n, const double eps_new[6],
-    double sig_tr[6], double C_iso[6][6], double C_exact[6][6]) {
+    double sig_tr[6], double C_iso[6][6], double C_exact[6][6], bool freezeGe = false) {
   double norm_sig_n = 0.0;
   for (int i = 0; i < 6; ++i) norm_sig_n += st_n.sig[i] * st_n.sig[i];
   double s_n = 1.0;
@@ -2492,9 +2503,9 @@ inline void implex_predictor_3d_comp(
     double e_dev_tmp[3][3], H_tmp[3][3], dGe_tmp[6];
     bool virgin_tmp = st_n.is_virgin;
     hssmall_predictor(
-        p, st_n, eps_new, s_n, Ge_implex,
+        p, st_n, freezeGe ? st_n.eps : eps_new, s_n, Ge_implex,
         e_dev_tmp, H_tmp, virgin_tmp, C_exact, dGe_tmp);
-    small = true;
+    small = !freezeGe;                               // WP-260c2: frozen Ge -> C_exact = C_iso below
   }
   double Ke_implex = (p.Gur_ref > 0.0)
                          ? ((p.Kur_ref / p.Gur_ref) * Ge_implex)

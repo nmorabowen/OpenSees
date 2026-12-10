@@ -64,6 +64,8 @@
 #include <Matrix.h>
 #include <Vector.h>
 
+namespace Ladruno { namespace Concrete3D { struct TangentPlan; struct Params; struct State; } }   // WP-260c2
+
 class LadrunoConcrete3D : public NDMaterial {
  public:
   // dimensional views (element-facing ordering, engineering shear)
@@ -83,7 +85,9 @@ class LadrunoConcrete3D : public NDMaterial {
                     double hoopK = 0.0, double hoopFy = 1.0e30, int dimMode = DIM_3D,
                     int tensionLaw = 1, double epsFcUser = 0.0, int flowPotential = 1,
                     int compDrive = 1, bool verbose = false, int tcTemper = 2, int subIncrMode = 0,
-                    double omegaDead = 0.998);
+                    double omegaDead = 0.998, bool eagerTangent = false);
+  LadrunoConcrete3D(const LadrunoConcrete3D&) = delete;              // WP-260c2: owns tanPlan
+  LadrunoConcrete3D& operator=(const LadrunoConcrete3D&) = delete;
   ~LadrunoConcrete3D();
 
   const char* getClassType(void) const { return "LadrunoConcrete3D"; }
@@ -210,6 +214,22 @@ class LadrunoConcrete3D : public NDMaterial {
   double omegaT, omegaC;       // trial damage variables (for recorders)
   int    lastStatus;           // 0 converged, 2 no-converge (honest off-surface flag) of the LAST integrate()
   bool   trialRefused;         // the last setTrialStrain returned LADRUNO_MATERIAL_REFUSED (rule B); commitState refuses it
+
+  // ---- Ladruno WP-260c2: lazy tangent ----
+  // A trial on a non-condensed, non-confined view records what its tangent needs (tanPlan) and forms
+  // no tangent; getTangent() forms it from that record on the first request after the trial and keeps it
+  // (tanValid) until the next trial or a revert. The condensed views (sigma_22 = 0 Newton) and the
+  // confined fibre (lateral Newton) read the tangent inside the trial, so they stay eager. -eagerTangent
+  // (a test switch, not serialized) forces the pre-WP eager path on every view.
+  bool   eagerTangent;
+  bool   tanValid;             // Dtan6 holds the current trial's tangent
+  double trialLch, trialEpsFc;            // the last kernel trial's Params inputs (lch, eps_fc)
+  double nKernelTrial, nTanForm;          // diagnostics "tangentForms": kernel trials, tangents formed (cumulative)
+  Ladruno::Concrete3D::TangentPlan* tanPlan;   // owned (one per instance; getCopy builds a fresh one)
+  void   fillParams(Ladruno::Concrete3D::Params& p, double lch, double epsFc) const;
+  void   fillCommitted(Ladruno::Concrete3D::State& in) const;
+  void   absorbKernelOut(const Ladruno::Concrete3D::State& out);   // trial (_t) state <- the kernel's out
+  void   noteReturnStatus(int subInfo);                             // nSub/nFail + the budgeted warning
 
   // helpers
   // One kernel call; returns its status (0 / 2). setTrialStrain returns LADRUNO_MATERIAL_REFUSED when
