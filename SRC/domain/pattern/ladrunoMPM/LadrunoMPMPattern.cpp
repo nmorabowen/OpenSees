@@ -65,6 +65,10 @@
 static_assert(ladruno_mpm::MUT_ZERO == LADRUNO_MUT_ZERO, "MPM mutation code ZERO drifted");
 static_assert(ladruno_mpm::MUT_SCALE == LADRUNO_MUT_SCALE, "MPM mutation code SCALE drifted");
 static_assert(ladruno_mpm::MUT_IDENT == LADRUNO_MUT_IDENT, "MPM mutation code IDENT drifted");   // WP-232l T11
+// WP-232m (C10): the contact mutants
+static_assert(ladruno_mpm::MUT_C_NOAPPROACH == LADRUNO_MUT_NOAPPROACH, "MPM mutation code NOAPPROACH drifted");
+static_assert(ladruno_mpm::MUT_C_NORMALFLIP == LADRUNO_MUT_NORMALFLIP, "MPM mutation code NORMALFLIP drifted");
+static_assert(ladruno_mpm::MUT_C_NOFRICTION == LADRUNO_MUT_NOFRICTION, "MPM mutation code NOFRICTION drifted");
 
 // ---------------------------------------------------------------------------
 //  The material seam: one owned NDMaterial copy per particle
@@ -965,6 +969,18 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
       return -1;
     }
   }
+  // WP-232m (tests/mpm_contact_interface.md §2.3): every contact row's bodies carry a particle
+  for (const auto &row : eng.contact)
+    for (int bb : {row.first.first, row.first.second}) {
+      bool has = false;
+      for (int pb : eng.P.body)
+        if (pb == bb) { has = true; break; }
+      if (!has) {
+        opserr << "ERROR mpm analyze -- contact row (" << row.first.first << ", "
+               << row.first.second << "): body " << bb << " has no particle\n";
+        return -1;
+      }
+    }
   // WP-232k (D18, #1109): mode F used to accept `mpm pforce` and ignore it, a silent wrong
   // answer. Particle point forces are mode A's (interface §5); refused here.
   for (double f : pforce)
@@ -1216,6 +1232,8 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
         dom->revertToLastCommit(); }
       if (adapter->trialFail >= 0)                   // WP-232k (D14): name the material and tag
         err += " (" + refuserText(adapter->trialFail) + ")";
+      if (eng.ctRefused)                           // WP-232m (§6): K6 / K6a name the step
+        err += " (step " + std::to_string(s + 1) + " of this mpm analyze)";
       opserr << "ERROR mpm analyze -- step failed at t = " << t0 + dt << ": " << err.c_str()
              << "; particles keep their committed state\n";
       rc = -1;
@@ -1307,6 +1325,7 @@ LadrunoMPMPattern::reset(void)
   eng.alAveraged = eng.alFallback = 0;
   for (GridVel &g : gridVels) { g.nodes.clear(); g.force.assign(eng.ndm(), 0.0); }
   eng.presc.clear();                // WP-232k (D18)
+  eng.contactResetTallies();        // WP-232m (§7): the rows stay, the tallies are per epoch
   sanisandStage = 0;                // WP-232k (D10): the particles go back to stage 0
   hsWalked.clear();                 // AMEND A1
   piInitApplied = false;            // WP-232l A': the particles go back to their initial p
