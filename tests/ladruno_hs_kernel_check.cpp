@@ -278,6 +278,32 @@ static int check_g06_zero_step() {
   std::cerr << " " << out.gamma_p << " " << out.p_p << "\n";
   return 0;
 }
+
+// WP-285 (G15, issue 1201): the isotropic cap tangent at a gamma_p-virgin isotropic state (the
+// base deck, sig 100 iso, OCR 1, so the committed gamma_p is 0) under the isotropic step
+// {2e-3, 2e-3, 2e-3, 0, 0, 0}: q_tr = 0, the isotropic branch, and the tangent-only shear+cap limit
+// scale. Prints only to stderr (the WP-268 lane compares stdout across headers), no exit code:
+//   * QTR0V <lode> <regime> <36 C_alg entries row by row> (stderr): compared with the oracle's
+//     return_map_3d on the same inputs by test_ladruno_hs_kernel_cpp.py (rel 1e-7, the file's
+//     tangent-entry bar). The inputs are mirrored there as _G15_QTR0V: keep the two in step.
+static void check_g15_qtr0v_tangent() {
+  for (int lode : {LODE_MC, LODE_MN}) {
+    HSParams p;
+    p.E50_ref = 37000.0; p.Eoed_ref = 29600.0; p.Eur_ref = 90000.0; p.m = 0.50; p.c = 5.0;
+    p.phi_deg = 38.0; p.psi_deg = 10.0; p.K0nc = 0.38; p.lode_shape = lode;
+    if (!p.finalize()) continue;
+    const double sig_iso[6] = {100.0, 100.0, 100.0, 0.0, 0.0, 0.0};
+    const double e_iso[6]   = {2.0e-3, 2.0e-3, 2.0e-3, 0.0, 0.0, 0.0};
+    HSState st, out;
+    initialize_state_from_stress(p, sig_iso, st, 1.0);
+    double C[6][6];
+    ActiveRegime reg = return_map_3d_comp(p, st, e_iso, out, C);
+    std::cerr << std::setprecision(17) << "QTR0V " << lode << " " << static_cast<int>(reg);
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) std::cerr << " " << C[i][j];
+    std::cerr << "\n";
+  }
+}
 #endif
 
 int main() {
@@ -557,6 +583,7 @@ int main() {
     if (rc_g03 != 0) return rc_g03;
     const int rc_g06 = check_g06_zero_step();                 // WP-282 (G06), stderr only
     if (rc_g06 != 0) return rc_g06;
+    check_g15_qtr0v_tangent();                                 // WP-285 (G15), stderr only
   }
 #endif
   std::cout << "LADRUNO_HS_KERNEL_OK\n";

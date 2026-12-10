@@ -9,6 +9,9 @@
 // tangent is dumped everywhere EXCEPT at HSsmall states whose strain increment resets the
 // history along some but not all eigen-directions: WP-268 corrected dG_sec/deps there (a
 // bug fix, so those tangents change; their stress and history are dumped and must not).
+// WP-285 (G15, issue 1201) also skips the tangent of the gamma_p-virgin isotropic cap states
+// with q_tr = 0 (the isotropic branch now takes the shear+cap limit there; the state columns
+// are still dumped and must not move). Declared count: 128 + 160 = 288 tangents skipped.
 
 #include <cmath>
 #include <cstdio>
@@ -46,6 +49,44 @@ static bool partial_reset(const HSParams& p, const HSState& st, const double eps
     if (!(vals[a] * h < -1.0e-16)) ++kept;
   }
   return kept > 0 && kept < 3;
+}
+
+// WP-285 (G15): the kernel's own trigger of the tangent-only shear+cap limit scale -- regime cap,
+// committed gamma_p <= 1e-12 (gamma_p-virgin; not HSState::is_virgin, the HSsmall flag) and
+// q_tr <= 1e-12, with q_tr from return_map_3d_comp's trial arithmetic copied call for call (s_n,
+// Ge from hssmall_predictor, sig_tr, invariants_and_lode_grad), all of which the pre-WP-268
+// header has with the same signatures. Not an exact-equality proxy on the inputs.
+static bool g15_gpvirgin_iso_cap(const HSParams& p, const HSState& st_n, const double eps[6], int reg) {
+  if (reg != REGIME_CAP || !(st_n.gamma_p <= 1.0e-12)) return false;
+  double deps[6];
+  for (int i = 0; i < 6; ++i) deps[i] = eps[i] - st_n.eps[i];
+  double deps_v = deps[0] + deps[1] + deps[2];
+  double norm_sig_n = 0.0;
+  for (int i = 0; i < 6; ++i) norm_sig_n += st_n.sig[i] * st_n.sig[i];
+  double s_n = 1.0, ds_dp = 0.0, ds_dq = 0.0;
+  if (norm_sig_n > 1.0e-24) {
+    double p_n = 0.0, q_n = 0.0, x_n = 1.0, Th_n = 1.0, dTh_dx_n = 0.0;
+    double k3_n = 1.0 / 3.0, dk3_dx_n = 0.0, Th_sig_n = 1.0, dTh_sig_dx_n = 0.0;
+    double dq_dummy[6], dTh_dummy[6];
+    invariants_and_lode_grad(p, st_n.sig, p_n, q_n, x_n, Th_n, dq_dummy, dTh_dummy);
+    lode_factors_and_derivs(p, x_n, Th_n, dTh_dx_n, k3_n, dk3_dx_n, Th_sig_n, dTh_sig_dx_n);
+    stiffness_scale_and_derivs(p, p_n, q_n, s_n, ds_dp, ds_dq, k3_n);
+  } else {
+    stiffness_scale_and_derivs(p, 0.0, 0.0, s_n, ds_dp, ds_dq);
+  }
+  double Ge = p.Gur_ref * s_n;
+  HSState tmp = st_n;
+  double C_e[6][6], dGe[6], ghm = 0.0;
+  hssmall_predictor(p, st_n, eps, s_n, Ge, tmp.e_dev, tmp.H_hist, tmp.is_virgin, C_e, dGe, &ghm);
+  double Ke = (p.Kur_ref / p.Gur_ref) * Ge;
+  static const double I6_M[6] = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
+  double dd[6] = {deps[0] - deps_v / 3.0, deps[1] - deps_v / 3.0, deps[2] - deps_v / 3.0,
+                  0.5 * deps[3], 0.5 * deps[4], 0.5 * deps[5]};
+  double sig_tr[6];
+  for (int i = 0; i < 6; ++i) sig_tr[i] = st_n.sig[i] + Ke * deps_v * I6_M[i] + 2.0 * Ge * dd[i];
+  double p_tr = 0.0, q_tr = 0.0, x_tr = 1.0, Th = 1.0, dq[6], dTh[6], dx[6];
+  invariants_and_lode_grad(p, sig_tr, p_tr, q_tr, x_tr, Th, dq, dTh, dx);
+  return !(q_tr > 1.0e-12);
 }
 
 static void dump_state(const char* tag, int reg, const HSState& s, const double C[6][6]) {
@@ -110,7 +151,7 @@ int main() {
                   HSState sn;
                   double C[6][6];
                   int reg = return_map_3d_comp(p, st0, e, sn, C);
-                  g_dump_C = !partial_reset(p, st0, e);
+                  g_dump_C = !partial_reset(p, st0, e) && !g15_gpvirgin_iso_cap(p, st0, e, reg);
                   dump_state("P", reg, sn, C);
                 }
               // a committed, non-proportional 6-step path cycling through the directions
@@ -123,7 +164,7 @@ int main() {
                 HSState sn;
                 double C[6][6];
                 int reg = return_map_3d_comp(p, st, e_acc, sn, C);
-                g_dump_C = !partial_reset(p, st, e_acc);
+                g_dump_C = !partial_reset(p, st, e_acc) && !g15_gpvirgin_iso_cap(p, st, e_acc, reg);
                 dump_state("K", reg, sn, C);
                 if (reg != REGIME_REFUSED) st = sn;
               }

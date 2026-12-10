@@ -21,7 +21,10 @@
 //   IMPLEX the IMPL-EX tangent (implex_predictor_3d_comp, the code LadrunoHS runs) with
 //         the dual derivative of the extrapolated map; also the pre-WP-268 tangent C_iso;
 //   MUT   break-the-gate mutants that must miss;
-//   BITID bit-identity legs (verbatim transcriptions of moved / restructured code).
+//   BITID bit-identity legs (verbatim transcriptions of moved / restructured code);
+//   QTR0VT / QTR0VD  (WP-285 G15, issue 1201) the q_tr = 0 isotropic cap tangent at a
+//         gamma_p-virgin state: exact along TXC (the kernel's x = +1 convention) against the dual
+//         and a one-sided FD2, and no direction worse than the pre-WP-285 cap-only tangent.
 //
 // Every metric is max|A - B| / max|B| (B the dual); sens entries are first scaled to
 // (MPa of p, q) per relative change of (p_tr, q_tr, x, Ge).
@@ -566,8 +569,11 @@ static void dual_full(const HSParams& p, const HSState& st_n, const double eps[6
   }
 }
 
-// verbatim transcription of return_map_3d_comp's reconstruction (step 4)
-static void reconstruct(const Trial& t, double p_new, double q_new, const double sens[2][4], double C[6][6]) {
+// verbatim transcription of return_map_3d_comp's reconstruction (step 4). WP-285 (G15): the
+// isotropic branch's tangent-only scale needs the parameters, the regime, the solved p and the
+// committed gamma_p (p.Ei_ref / Eur_ref, stiffness_scale_and_derivs at (p_new, 0)).
+static void reconstruct(const HSParams& p, const Trial& t, int regime, double gamma_p_n, double p_new,
+                        double q_new, const double sens[2][4], double C[6][6]) {
   double s_tr[6];
   for (int i = 0; i < 6; ++i) s_tr[i] = t.sig_tr[i] - t.p_tr * I6[i];
   if (t.q_tr > 1.0e-12) {
@@ -594,14 +600,23 @@ static void reconstruct(const Trial& t, double p_new, double q_new, const double
       }
   } else {
     double scale_q = std::max(0.0, std::min(1.0, sens[1][1]));
-    (void)scale_q;
+    double scale_t = scale_q;
+    if (regime == REGIME_CAP && gamma_p_n <= 1.0e-12) {
+      double s_v = 1.0, ds_dp_v = 0.0, ds_dq_v = 0.0;
+      stiffness_scale_and_derivs(p, p_new, 0.0, s_v, ds_dp_v, ds_dq_v);
+      double c_gam = 0.0, dc_dx_v = 0.0, dc_ds_v = 0.0;
+      gamma_factor<double>(t.k1, t.dk1_dx, 0.0, c_gam, dc_dx_v, dc_ds_v);
+      double c_hyp0 = std::max(0.0, 2.0 / p.Ei_ref - 2.0 / p.Eur_ref);
+      double a_sh = 3.0 * t.Ge * c_hyp0 * t.Ths / (s_v * c_gam);
+      scale_t = std::max(0.0, std::min(1.0, sens[1][1] / (1.0 + a_sh * sens[1][1])));
+    }
     double grad_p[6];
     for (int j = 0; j < 6; ++j) grad_p[j] = sens[0][0] * (I6[j] / 3.0);
     double dsig_dsig_tr[6][6];
     for (int i = 0; i < 6; ++i)
       for (int j = 0; j < 6; ++j) {
         double i_dev_ij = ((i == j) ? 1.0 : 0.0) - (I6[i] * I6[j]) / 3.0;
-        dsig_dsig_tr[i][j] = I6[i] * grad_p[j] + scale_q * i_dev_ij;
+        dsig_dsig_tr[i][j] = I6[i] * grad_p[j] + scale_t * i_dev_ij;
       }
     for (int i = 0; i < 6; ++i)
       for (int j = 0; j < 6; ++j) {
@@ -610,6 +625,27 @@ static void reconstruct(const Trial& t, double p_new, double q_new, const double
         C[i][j] = sum + sens[0][3] * I6[i] * t.dGe[j];
       }
   }
+}
+
+// WP-285 (G15): the pre-WP-285 isotropic-branch tangent, the cap-only limit scale_q = dq/dq_tr
+// of regime 3 on the whole deviatoric block, transcribed verbatim from the kernel before the fix.
+// The QTR0VT / QTR0VD rows compare it with the shipped tangent (break-the-gate: it must miss).
+static void old_isotropic_tangent(const Trial& t, const double sens[2][4], double C[6][6]) {
+  double scale_q = std::max(0.0, std::min(1.0, sens[1][1]));
+  double grad_p[6];
+  for (int j = 0; j < 6; ++j) grad_p[j] = sens[0][0] * (I6[j] / 3.0);
+  double dsig_dsig_tr[6][6];
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) {
+      double i_dev_ij = ((i == j) ? 1.0 : 0.0) - (I6[i] * I6[j]) / 3.0;
+      dsig_dsig_tr[i][j] = I6[i] * grad_p[j] + scale_q * i_dev_ij;
+    }
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) {
+      double sum = 0.0;
+      for (int k = 0; k < 6; ++k) sum += dsig_dsig_tr[i][k] * t.C_e[k][j];
+      C[i][j] = sum + sens[0][3] * I6[i] * t.dGe[j];
+    }
 }
 
 // ---- metrics ------------------------------------------------------------------------
@@ -774,7 +810,7 @@ static void probe(const Scenario& sc) {
   }
   // bit-identity of the reconstruction transcription with the kernel (shipped sens)
   double C_rec[6][6];
-  reconstruct(t, p_sol, q_sol, sens_h, C_rec);
+  reconstruct(sc.p, t, reg, sc.st.gamma_p, p_sol, q_sol, sens_h, C_rec);
   bool rec_bitid = (reg == REGIME_ELASTIC) || std::memcmp(C_rec, C_k, sizeof(C_rec)) == 0;
   if (!rec_bitid) { std::printf("FAILRECON %s\n", sc.name.c_str()); ++n_fail; }
 
@@ -859,7 +895,7 @@ static void mutants(const Scenario& sc, double tol) {
     if (sm[m.r][m.c] == 0.0) continue;  // nothing to drop in this regime
     sm[m.r][m.c] = 0.0;
     double Cm[6][6];
-    reconstruct(t, p_sol, q_sol, sm, Cm);
+    reconstruct(sc.p, t, reg, sc.st.gamma_p, p_sol, q_sol, sm, Cm);
     double e = rel66(Cm, Cd);
     bool caught = e > 10.0 * tol;
     std::printf("MUT %s %s %s err=%.3e caught=%d\n", sc.name.c_str(), reg_name(reg), m.name, e, caught ? 1 : 0);
@@ -1097,6 +1133,9 @@ int main() {
     double e_q[6]; std::memcpy(e_q, E_ISO, sizeof(e_q)); e_q[3] = 1.0e-9;
     add("cap_qtr_1e-9", p, st_iso, e_q, REGIME_CAP);
     add("cap_qtr_0", p, st_iso, E_ISO, REGIME_CAP);
+    // WP-285 (G15): the same isotropic cap step from a gamma_p-virgin state (committed gamma_p 0):
+    // the reconstruction transcription's shear+cap limit scale is held bit for bit (FAILRECON)
+    add("cap_qtr_0_gpvirgin", p, init_state(p, SIG_ISO, 1.0), E_ISO, REGIME_CAP);
     // tension cutoff above the apex: the other modes along t * E_TC
     {
       bool seen[4] = {false, false, false, false};
@@ -1145,6 +1184,7 @@ int main() {
       add("hss_shear", ph, h1, e_next, REGIME_SHEAR);
       add("hss_masing_cross", ph, hu, e_cross, REGIME_SHEAR);
       add("hss_cap", ph, init_state(ph, SIG_ISO, 1.0, 0.05), E_CP, REGIME_CAP);
+      add("hss_cap_qtr_0_gpvirgin", ph, init_state(ph, SIG_ISO, 1.0), E_ISO, REGIME_CAP);   // WP-285 (G15)
       add("hss_shear_cap", ph, init_state(ph, SIG_K0, 1.0), E_SC, -2);
       HSParams pr = pr_params(lode);
       HSState r0 = init_state(pr, PR_SIG0, 8.0), r1 = commit(pr, r0, PR_E0), r2 = commit(pr, r1, PR_E1);
@@ -1213,11 +1253,15 @@ int main() {
     std::printf("QTR0 %s iso_branch_vs_dual_at_qtr=%.2e err=%.3e\n", lode == LODE_MC ? "mc" : "mn", t.q_tr, rel66(C0, Cd));
     gate(rel66(C0, Cd) <= 1.0e-6, "qtr0", "gamma_p_0.05", rel66(C0, Cd), 1.0e-6);
   }
-  // m2 (WP-268 review): the same limit at a VIRGIN isotropic state (gamma_p from the
-  // initial stress, 0 at q = 0). Any q > 0 activates shear hardening there, so the one-
-  // sided limit of the tangent is the shear+cap one and the isotropic branch (cap only)
-  // is too stiff. Pre-existing (WP-210 fix scope), first Newton iteration of an isotropic
-  // consolidation only; measured, NOT gated here (pytest xfail, issue filed).
+  // m2 (WP-268 review): the same limit at a gamma_p-VIRGIN isotropic state (gamma_p from the
+  // initial stress, 0 at q = 0), along shear 12. Any q > 0 activates shear hardening there, so
+  // the one-sided limit of the tangent is the shear+cap one. Measured, NOT gated here (strict
+  // pytest xfail, issue 1201). WP-285 (G15) gave the isotropic branch the shear+cap limit at the
+  // kernel's q = 0 Lode convention x = +1 (TXC; QTR0VT below, gated), but along shear 12 the
+  // dual tangent carries an O(1) shear-normal Lode coupling (C[3][0], C[3][2]) that every
+  // isotropic tangent leaves at zero: the "iso_floor" printed in QTR0VD is a lower bound of err
+  // for ANY q_tr = 0 tangent, so this row cannot reach 1e-6 (quirk
+  // WP-285-hs-isotropic-tangent-is-a-directional-limit).
   for (int lode : {LODE_MC, LODE_MN}) {
     HSParams p = base_params(lode);
     HSState st_v = init_state(p, SIG_ISO, 1.0);
@@ -1232,6 +1276,173 @@ int main() {
     std::printf("QTR0V %s virgin regime_at_qtr=%s err=%.3e C00_ratio=%.4f C22_ratio=%.4f C33_ratio=%.4f\n",
                 lode == LODE_MC ? "mc" : "mn", reg_name(reg), rel66(C0, Cd),
                 C0[0][0] / Cd[0][0], C0[2][2] / Cd[2][2], C0[3][3] / Cd[3][3]);
+  }
+
+  // WP-285 (G15, issue 1201): the gamma_p-virgin isotropic cap tangent along TXC, the direction
+  // the kernel's q = 0 convention names (invariants_and_lode_grad resolves q < 1e-12 to x = +1,
+  // Theta = 1, zero Lode gradients). There the one-sided limit is a linear map (dx/dsig = 0), and
+  // the isotropic branch must equal it:
+  //   err     kernel q_tr = 0 tangent vs the dual at q_tr from a 1e-9 TXC strain, <= 1e-6 (the
+  //           WP-268 QTR0 tolerance; the gap is O(q_tr), 1.4e-8 for the gamma_p 0.05 QTR0 rows);
+  //   err_fd2 kernel tangent . d vs an independent ONE-SIDED second-order FD of the stress along
+  //           d = TXC, (-3 s0 + 4 s(h) - s(2h)) / 2h at h = 1e-7, <= 1e-6 (a central FD straddles
+  //           the kink at q = 0);
+  //   err_old the pre-WP-285 cap-only tangent (old_isotropic_tangent) vs the same dual: must
+  //           miss by > 1e-2 (break-the-gate; it is the 10-26 % defect of issue 1201).
+  // Plain HS, MC and MN, sigma3 and mean-p stiffness, c = 5 and 0. HSsmall is in QTR0VD only:
+  // its gamma_p-virgin point has a second, O(1) kink of its own (dGe/deps at gamma = 0).
+  for (int lode : {LODE_MC, LODE_MN})
+    for (int stiff : {STIFF_SIGMA3, STIFF_MEAN_P})
+      for (double c : {5.0, 0.0}) {
+        HSParams p = base_params(lode);
+        p.stiff_stress = stiff; p.c = c; p.alpha_cap = -1.0; p.beta_cap = -1.0; p.finalize();
+        char nm[64];
+        std::snprintf(nm, sizeof(nm), "%s_%s_c%g", lode == LODE_MC ? "mc" : "mn",
+                      stiff == STIFF_SIGMA3 ? "sigma3" : "pmean", c);
+        HSState st = init_state(p, SIG_ISO, 1.0);
+        HSState s0; double C0[6][6];
+        int reg0 = return_map_3d_comp(p, st, E_ISO, s0, C0);
+        if (!(st.gamma_p <= 1.0e-12) || reg0 != REGIME_CAP) {
+          std::printf("FAILSTATE qtr0vt %s gamma_p=%.3e regime=%s\n", nm, st.gamma_p, reg_name(reg0));
+          ++n_fail;
+          continue;
+        }
+        const double d_txc[6] = {2.0, -1.0, -1.0, 0.0, 0.0, 0.0};
+        double e_q[6];
+        for (int i = 0; i < 6; ++i) e_q[i] = E_ISO[i] + 1.0e-9 * d_txc[i];
+        HSState s1; double C1[6][6];
+        int reg = return_map_3d_comp(p, st, e_q, s1, C1);
+        Trial t; make_trial(p, st, e_q, t);
+        double ps, qs, sens[2][4], Cd[6][6], sd[6];
+        shipped_solve(p, st, t, reg, ps, qs, sens);
+        dual_full(p, st, e_q, t, reg, -1, ps, qs, Cd, sd);
+        Trial t0; make_trial(p, st, E_ISO, t0);
+        double ps0, qs0, sens0[2][4], C_old[6][6];
+        shipped_solve(p, st, t0, REGIME_CAP, ps0, qs0, sens0);
+        old_isotropic_tangent(t0, sens0, C_old);
+        double err = rel66(C0, Cd), err_old = rel66(C_old, Cd);
+        // one-sided FD2 of the stress along TXC from the q_tr = 0 point
+        const double h = 1.0e-7;
+        double e1[6], e2[6];
+        for (int i = 0; i < 6; ++i) { e1[i] = E_ISO[i] + h * d_txc[i]; e2[i] = E_ISO[i] + 2.0 * h * d_txc[i]; }
+        HSState sa, sb; double Ca[6][6], Cb[6][6];
+        return_map_3d_comp(p, st, e1, sa, Ca);
+        return_map_3d_comp(p, st, e2, sb, Cb);
+        double num = 0.0, num_old = 0.0, den = 0.0;
+        for (int i = 0; i < 6; ++i) {
+          double fd = (-3.0 * s0.sig[i] + 4.0 * sa.sig[i] - sb.sig[i]) / (2.0 * h);
+          double cd = 0.0, co = 0.0;
+          for (int j = 0; j < 6; ++j) { cd += C0[i][j] * d_txc[j]; co += C_old[i][j] * d_txc[j]; }
+          num = std::max(num, std::fabs(fd - cd));
+          num_old = std::max(num_old, std::fabs(fd - co));
+          den = std::max(den, std::fabs(fd));
+        }
+        double err_fd2 = num / den, err_old_fd2 = num_old / den;
+        std::printf("QTR0VT %s regime_at_qtr=%s q_tr=%.2e err=%.3e err_fd2=%.3e err_old=%.3e err_old_fd2=%.3e "
+                    "C33_ratio=%.4f C33_ratio_old=%.4f\n",
+                    nm, reg_name(reg), t.q_tr, err, err_fd2, err_old, err_old_fd2,
+                    C0[3][3] / Cd[3][3], C_old[3][3] / Cd[3][3]);
+        gate(err <= 1.0e-6, "qtr0v_txc", nm, err, 1.0e-6);
+        gate(err_fd2 <= 1.0e-6, "qtr0v_txc_fd2", nm, err_fd2, 1.0e-6);
+        gate(err_old > 1.0e-2, "qtr0v_txc_old_must_miss", nm, err_old, 1.0e-2);
+      }
+
+  // WP-285 (G15): off x = +-1 no q_tr = 0 tangent is exact (the limit depends on the Lode angle
+  // of the perturbation and carries an O(1) n_s (x) q_tr dk/dx term), so the criterion fixed
+  // before the change is "no direction worse than the shipped pre-WP-285 tangent". Metric: the
+  // error along the step direction itself (what Newton's first iterate sees),
+  //   err = |C d - C_dual d| / |C_dual d|,  C_dual the dual at the 1e-9 perturbation along d,
+  // for the kernel tangent (err_new) and old_isotropic_tangent (err_old). Directions: TXE, shear
+  // 12, x = 0 (1, -1, 0), a mixed one and 8 fixed pseudo-random deviatoric ones (splitmix64,
+  // seed 1201: the same on every compiler). Plain HS (MC, MN): err_new < err_old, STRICT.
+  // HSsmall: err_new <= err_old (non-strict). Its gamma_p-virgin point keeps an O(1) kink
+  // (dGe/deps = G'(gamma) (2/gamma1) H1_dev at gamma = 0) that no tangent removes, so both are
+  // ~1 there; G15 claims only that it is not made worse. iso_floor: max over the entries an
+  // isotropic tangent leaves at zero (shear-normal and shear-shear off-diagonal) of |C_dual| /
+  // max|C_dual| -- a lower bound of rel66 for ANY q_tr = 0 tangent (why the QTR0V xfail stays).
+  {
+    struct SplitMix {
+      unsigned long long s;
+      double next() {   // uniform in [-1, 1)
+        unsigned long long z = (s += 0x9E3779B97F4A7C15ULL);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        z = z ^ (z >> 31);
+        return 2.0 * (static_cast<double>(z >> 11) * (1.0 / 9007199254740992.0)) - 1.0;
+      }
+    };
+    struct Dir { std::string n; double d[6]; };
+    std::vector<Dir> dirs;
+    dirs.push_back({"txe", {-2.0, 1.0, 1.0, 0.0, 0.0, 0.0}});
+    dirs.push_back({"d12", {0.0, 0.0, 0.0, 1.0, 0.0, 0.0}});
+    dirs.push_back({"x0", {1.0, -1.0, 0.0, 0.0, 0.0, 0.0}});
+    dirs.push_back({"mix", {1.0, 0.2, -1.2, 0.3, -0.2, 0.1}});
+    SplitMix rng{1201ULL};
+    for (int k = 0; k < 8; ++k) {
+      Dir r; r.n = "rnd" + std::to_string(k);
+      for (int i = 0; i < 6; ++i) r.d[i] = rng.next();
+      dirs.push_back(r);
+    }
+    for (Dir& dd : dirs) {   // deviatoric, unit norm
+      double m = (dd.d[0] + dd.d[1] + dd.d[2]) / 3.0;
+      for (int i = 0; i < 3; ++i) dd.d[i] -= m;
+      double nn = 0.0;
+      for (int i = 0; i < 6; ++i) nn += dd.d[i] * dd.d[i];
+      nn = std::sqrt(nn);
+      for (int i = 0; i < 6; ++i) dd.d[i] /= nn;
+    }
+    auto along = [](const double A[6][6], const double B[6][6], const double d[6]) {
+      double num = 0.0, den = 0.0;
+      for (int i = 0; i < 6; ++i) {
+        double a = 0.0, b = 0.0;
+        for (int j = 0; j < 6; ++j) { a += A[i][j] * d[j]; b += B[i][j] * d[j]; }
+        num += (a - b) * (a - b);
+        den += b * b;
+      }
+      return std::sqrt(num / den);
+    };
+    for (int small = 0; small < 2; ++small)
+      for (int lode : {LODE_MC, LODE_MN}) {
+        HSParams p = small ? hss_params(lode) : base_params(lode);
+        std::string set = std::string(small ? "hss_" : "hs_") + (lode == LODE_MC ? "mc" : "mn");
+        HSState st = init_state(p, SIG_ISO, 1.0);
+        HSState s0; double C0[6][6];
+        int reg0 = return_map_3d_comp(p, st, E_ISO, s0, C0);
+        if (!(st.gamma_p <= 1.0e-12) || reg0 != REGIME_CAP) {
+          std::printf("FAILSTATE qtr0vd %s gamma_p=%.3e regime=%s\n", set.c_str(), st.gamma_p, reg_name(reg0));
+          ++n_fail;
+          continue;
+        }
+        Trial t0; make_trial(p, st, E_ISO, t0);
+        double ps0, qs0, sens0[2][4], C_old[6][6];
+        shipped_solve(p, st, t0, REGIME_CAP, ps0, qs0, sens0);
+        old_isotropic_tangent(t0, sens0, C_old);
+        for (const Dir& dd : dirs) {
+          double e_q[6];
+          for (int i = 0; i < 6; ++i) e_q[i] = E_ISO[i] + 1.0e-9 * dd.d[i];
+          HSState s1; double C1[6][6];
+          int reg = return_map_3d_comp(p, st, e_q, s1, C1);
+          Trial t; make_trial(p, st, e_q, t);
+          double ps, qs, sens[2][4], Cd[6][6], sd[6];
+          shipped_solve(p, st, t, reg, ps, qs, sens);
+          dual_full(p, st, e_q, t, reg, -1, ps, qs, Cd, sd);
+          double err_new = along(C0, Cd, dd.d), err_old = along(C_old, Cd, dd.d);
+          double mx = 0.0, fl = 0.0;
+          for (int i = 0; i < 6; ++i)
+            for (int j = 0; j < 6; ++j) {
+              mx = std::max(mx, std::fabs(Cd[i][j]));
+              bool iso_zero = ((i < 3) != (j < 3)) || (i >= 3 && j >= 3 && i != j);
+              if (iso_zero) fl = std::max(fl, std::fabs(Cd[i][j]));
+            }
+          std::printf("QTR0VD %s %s x=%+.3f regime_at_qtr=%s err_new=%.3e err_old=%.3e rel66_new=%.3e "
+                      "rel66_old=%.3e iso_floor=%.3e\n",
+                      set.c_str(), dd.n.c_str(), t.x, reg_name(reg), err_new, err_old, rel66(C0, Cd),
+                      rel66(C_old, Cd), fl / mx);
+          std::string nm = set + "_" + dd.n;
+          if (small) gate(err_new <= err_old, "qtr0vd_hss_no_worse", nm, err_new, err_old);
+          else gate(err_new < err_old, "qtr0vd_no_worse", nm, err_new, err_old);
+        }
+      }
   }
 
   // the corner sens across the cap-hardening kink max(0, deps_v^pc), just past the

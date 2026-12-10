@@ -2432,13 +2432,41 @@ inline ActiveRegime return_map_3d_comp(
     // singular element matrix at the start of every isotropic (CIU/CID) consolidation.
     double scale_q = std::max(0.0, std::min(1.0, sens[1][1]));
     for (int i = 0; i < 6; ++i) st_new.sig[i] = p_new * I6_M[i] + scale_q * s_tr[i];
+    // Ladruno WP-285 (G15, issue 1201): TANGENT-ONLY scale; the stress above keeps scale_q, so
+    // stress, history and regime are the same bits. sens[1][1] is the cap-only limit, right
+    // while the shear surface stays inactive for small q > 0 (committed gamma_p > 0). At a
+    // gamma_p-virgin state (committed gamma_p <= 1e-12, the q_tr guard's threshold; NOT
+    // HSState::is_virgin, the HSsmall flag) Phi_s(p, q) - gamma_p_n = Phi_s > 0 for every q > 0,
+    // so any deviatoric perturbation activates shear and the one-sided limit q_tr -> 0+ is the
+    // shear+cap (regime 4) return at s_psim = 0, k_cap -> 0, dp/dq_tr -> 0. Its shear compliance
+    // adds in series with the cap one:
+    //   1/r_sc = 1/r_cap + A,  A = 3 Ge c_hyp0 Theta_sig / (s c_gam),
+    //   c_hyp0 = max(0, 2/Ei - 2/Eur) (phi_shear's hyperbola slope at r = 0), c_gam = 3 k1
+    //   (gamma_factor at s_psim = 0), s = the stiffness scale at (p_new, q = 0).
+    // Theta_sig / (3 k1) depends on the Lode angle of the perturbation (1/2 TXC, 2/3 pure shear
+    // MC, 1 TXE): the point is NOT differentiable, and off x = +-1 the one-sided limit is not even
+    // linear (an O(1) shear-normal Lode coupling no isotropic tangent can carry). Theta_sig and
+    // k1 here are at the trial Lode angle, which invariants_and_lode_grad resolves at q < 1e-12
+    // to x = +1 (TXC): the limit along TXC is exact, every other direction is closer than the
+    // cap-only scale (quirk WP-285-hs-isotropic-tangent-is-a-directional-limit). Computed after
+    // the stress write, so a tangent-off return placed right after it skips it.
+    double scale_t = scale_q;
+    if (regime == REGIME_CAP && st_n.gamma_p <= 1.0e-12) {
+      double s_v = 1.0, ds_dp_v = 0.0, ds_dq_v = 0.0;
+      stiffness_scale_and_derivs(p, p_new, 0.0, s_v, ds_dp_v, ds_dq_v);
+      double c_gam = 0.0, dc_dx_v = 0.0, dc_ds_v = 0.0;
+      gamma_factor<double>(k1, dk1_dx, 0.0, c_gam, dc_dx_v, dc_ds_v);
+      double c_hyp0 = std::max(0.0, 2.0 / p.Ei_ref - 2.0 / p.Eur_ref);
+      double a_sh = 3.0 * Ge * c_hyp0 * Theta_sig / (s_v * c_gam);
+      scale_t = std::max(0.0, std::min(1.0, sens[1][1] / (1.0 + a_sh * sens[1][1])));
+    }
     double grad_p[6];
     for (int j = 0; j < 6; ++j) grad_p[j] = sens[0][0] * (I6_M[j] / 3.0);
     double dsig_dsig_tr[6][6];
     for (int i = 0; i < 6; ++i) {
       for (int j = 0; j < 6; ++j) {
         double i_dev_ij = ((i == j) ? 1.0 : 0.0) - (I6_M[i] * I6_M[j]) / 3.0;
-        dsig_dsig_tr[i][j] = I6_M[i] * grad_p[j] + scale_q * i_dev_ij;
+        dsig_dsig_tr[i][j] = I6_M[i] * grad_p[j] + scale_t * i_dev_ij;
       }
     }
     for (int i = 0; i < 6; ++i) {

@@ -1745,10 +1745,24 @@ def return_map_3d(
         # Isotropic trial state: radial scale -> dq/dq_tr = sens[1, 1] (keeps shear stiffness).
         scale_q = max(0.0, min(1.0, float(sens[1, 1])))
         st_new.sig = p_new * _I6_M + scale_q * s_tr
+        # WP-285 (G15, issue 1201), tangent only: at a gamma_p-virgin state (committed gamma_p
+        # <= 1e-12) any q > 0 activates shear (Phi_s(p, q, 0) = q-proportional), so the one-sided
+        # limit q_tr -> 0+ is the shear+cap return at s_psim = 0: 1/r_sc = 1/r_cap + A,
+        # A = 3 Ge c_hyp0 Theta_sig / (s c_gam), c_hyp0 = max(0, 2/Ei - 2/Eur), c_gam = 3 k1,
+        # s at (p_new, q = 0), Theta_sig and k1 at the trial Lode angle (x = +1 at q = 0).
+        scale_t = scale_q
+        if regime == "cap" and st_n.gamma_p <= 1.0e-12:
+            s_v, _, _ = _stiffness_scale_and_derivs(p, p_new, 0.0)
+            k1_v, dk1_v = k1_and_deriv(p, x_tr)
+            c_gam, _, _ = gamma_factor(k1_v, dk1_v, 0.0)
+            c_hyp0 = max(0.0, 2.0 / p.Ei_ref - 2.0 / p.Eur_ref)
+            a_sh = 3.0 * Ge * c_hyp0 * Th_sig_tr / (s_v * c_gam)
+            r_cap = float(sens[1, 1])
+            scale_t = max(0.0, min(1.0, r_cap / (1.0 + a_sh * r_cap)))
         dp_tr_dsig = _I6_M / 3.0
         grad_p = sens[0, 0] * dp_tr_dsig
         I_dev_stress = np.eye(6, dtype=float) - np.outer(_I6_M, _I6_M) / 3.0
-        dsig_dsig_tr = np.outer(_I6_M, grad_p) + scale_q * I_dev_stress
+        dsig_dsig_tr = np.outer(_I6_M, grad_p) + scale_t * I_dev_stress
         C_alg = dsig_dsig_tr @ C_e_alg + sens[0, 3] * np.outer(_I6_M, dGe_deps)
 
     return st_new, C_alg, regime

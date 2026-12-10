@@ -38,6 +38,12 @@ WP-268-hssmall-dgsec-drops-the-reversal-projector).
 Also here: -cornerSens parse guards, the stress of -cornerSens dual bit-identical to the
 default along a plastic path (only the tangent may differ), and a database round trip
 that proves the new wire field (kLadrunoHSWireSize 76 -> 77) travels.
+
+WP-285 (G15, issue 1201): test_virgin_isotropic_cap_tangent_is_the_shear_limit is the binary
+twin of the QTR0VT / QTR0VD kernel rows: the first tangent of an isotropic compression step
+from a gamma_p-virgin isotropic -sig0 start (q_tr = 0, regime 3) against a ONE-SIDED FD2 of the
+element force: exact along TXC (x = +1), and better than the pre-WP-285 cap-only tangent along
+TXE and shear xy, where no q_tr = 0 tangent is exact.
 """
 import numpy as np
 import pytest
@@ -210,6 +216,86 @@ def test_hs_tangent_matches_fd_at_plastic_state(mat):
     assert m["asym_fd"] > ASYM_MIN, f"{mat}: FD symmetric ({m['asym_fd']:.3e}); the gate cannot see sym(K)"
     # break-the-gate
     assert m["sym_err"] > MISS_FACTOR * tol, f"{mat}: sym(K) passes ({m['sym_err']:.3e})"
+
+
+# WP-285 (G15, issue 1201): binary twin of the QTR0VT / QTR0VD rows of tests/ladruno_hs_dual_check.cpp.
+# A gamma_p-virgin isotropic start (-sig0 100, OCR 1: committed gamma_p 0) and one isotropic
+# compression step: q_tr = 0, the isotropic branch, regime 3 at every Gauss point. Any q > 0 there
+# activates shear, so the one-sided limit of the tangent is the shear+cap return; the branch
+# shipped the cap-only limit (the deviatoric block 0.753 / 0.631 = 1.19 x too stiff on this deck).
+_G15_CUBE = {1: (0.0, 0.0, 0.0), 2: (1.0, 0.0, 0.0), 3: (1.0, 1.0, 0.0), 4: (0.0, 1.0, 0.0),
+             5: (0.0, 0.0, 1.0), 6: (1.0, 0.0, 1.0), 7: (1.0, 1.0, 1.0), 8: (0.0, 1.0, 1.0)}
+_G15_MAT = ("LadrunoHS", 1, 37000.0, 29600.0, 90000.0, 0.5, 5.0, 38.0, 10.0, "-K0nc", 0.38, "-sig0", 100.0)
+_G15_EPS_ISO = -2.0e-3   # tension-positive: isotropic compression
+# deformation-gradient modes G (u = G X), tension-positive. txc = diag(1, 1, -2) is TXC about z
+# (x = +1, the kernel's q = 0 Lode convention), where the limit is a linear map: gated at 1e-6, the
+# WP-268 QTR0 tolerance (the kernel-level twin measures 4.4e-10 on a one-sided FD2).
+_G15_MODES = {"txc": np.diag([1.0, 1.0, -2.0]), "txe": np.diag([-1.0, -1.0, 2.0]),
+              "sxy": np.array([[0.0, 0.5, 0.0], [0.5, 0.0, 0.0], [0.0, 0.0, 0.0]])}
+_G15_TOL_TXC = 1.0e-6
+# Off x = +-1 no q_tr = 0 tangent is exact (the limit depends on the perturbation's Lode angle); the
+# criterion is "better than the pre-WP-285 tangent": max|K d - FD2| / max|FD2| measured on the
+# pre-fix engine (ladrunoBuild b328fadf0 = source 85479c9fa: txe 3.883134e-1, sxy 2.588756e-1 at
+# h = 1e-7 and 1e-8, txc 1.941567e-1), rounded down, strict '<'.
+_G15_PRE_FIX = {"txe": 3.883e-1, "sxy": 2.588e-1}
+
+
+def _g15_probe(u, want_k=False):
+    """ONE imposed step from the start state, on a model rebuilt per call: every FD point is an
+    evaluation of the same return-map step (same committed start, a different trial strain), not
+    a continuation from another committed point. The start is asserted before the step."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for tag, X in _G15_CUBE.items():
+        ops.node(tag, *X)
+    ops.nDMaterial(*_G15_MAT)
+    ops.element("LadrunoBrick", 1, *sorted(_G15_CUBE), 1, "-formulation", "std")
+    for g in range(1, 9):   # committed start: exactly isotropic (q = 0) and gamma_p-virgin
+        assert list(ops.eleResponse(1, "material", g, "stress")) == [-100.0, -100.0, -100.0, 0.0, 0.0, 0.0]
+        assert ops.eleResponse(1, "material", g, "gamma_p")[0] == 0.0
+    ops.constraints("Lagrange")
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.test("NormDispIncr", 1.0e-12, 50, 0)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 100, 1)
+    for tag in _G15_CUBE:
+        for d in range(3):
+            ops.sp(tag, d + 1, float(u[3 * (tag - 1) + d]))
+    assert ops.analyze(1) == 0
+    f = np.array(ops.eleForce(1), dtype=float)
+    reg = [int(ops.eleResponse(1, "material", g, "regime")[0]) for g in range(1, 9)]
+    gp = [ops.eleResponse(1, "material", g, "gamma_p")[0] for g in range(1, 9)]
+    if not want_k:
+        return f, reg
+    K = np.array(ops.eleResponse(1, "stiff"), dtype=float).reshape(len(u), len(u))
+    return f, reg, gp, K
+
+
+def test_virgin_isotropic_cap_tangent_is_the_shear_limit():
+    u0 = _affine(_G15_CUBE, (1.0 + _G15_EPS_ISO) * np.eye(3))
+    f0, reg0, gp0, K = _g15_probe(u0, want_k=True)
+    # guard against a vacuous pass: the probe IS the q_tr = 0 isotropic cap branch, gamma_p-virgin
+    assert reg0 == [3] * 8, reg0
+    assert gp0 == [0.0] * 8, gp0
+    errs = {}
+    for name, G in _G15_MODES.items():
+        d = _affine(_G15_CUBE, np.eye(3) + G)
+        for h in (1.0e-7, 1.0e-8):
+            f1, r1 = _g15_probe(u0 + h * d)
+            f2, r2 = _g15_probe(u0 + 2.0 * h * d)
+            assert r1 == [4] * 8 and r2 == [4] * 8, (name, h, r1, r2)   # q > 0: shear+cap
+            fd = (-3.0 * f0 + 4.0 * f1 - f2) / (2.0 * h)   # one-sided: a central FD straddles q = 0
+            errs[(name, h)] = np.abs(K @ d - fd).max() / np.abs(fd).max()
+    for h in (1.0e-7, 1.0e-8):
+        e = errs[("txc", h)]
+        assert e <= _G15_TOL_TXC, f"txc h={h:.0e}: |K d - FD2| / |FD2| = {e:.3e} > {_G15_TOL_TXC:.0e}"
+        for name, pre in _G15_PRE_FIX.items():
+            e = errs[(name, h)]
+            assert e < pre, f"{name} h={h:.0e}: {e:.4e} not below the pre-WP-285 {pre:.3e}"
 
 
 def test_corner_sens_parse_guards():

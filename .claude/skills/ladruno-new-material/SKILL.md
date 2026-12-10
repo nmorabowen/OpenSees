@@ -111,6 +111,12 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       isotropic strain from an isotropic state): a `q > tol` guard whose `else` keeps only
       `grad_p` drops all shear stiffness (WP-210). Quirks: "ZERO shear stiffness under
       isotropic loading".
+- [ ] Where the shear surface passes through q = 0 at the committed state (no shear hardening
+      yet), that q_tr = 0 point is a kink: the one-sided limit depends on the Lode angle of the
+      perturbation, so the isotropic branch is the limit along ONE direction at most (LadrunoHS:
+      the kernel's x = +1, TXC). Gate that direction with a one-sided FD, and every other one as
+      "no worse"; a pure-shear gate cannot pass for any isotropic tangent (WP-285 G15). Quirks:
+      "An isotropic-branch tangent cannot match the one-sided limit in every direction".
 - [ ] A tangent can be checked exactly with dual numbers (`LadrunoDual.h`, WP-262): template
       the kernel on `T` (double callers unchanged, bit-identical), seed `Dual<6>` on the strain,
       compare with the analytic tangent to round-off (`tests/ladrunoj2_dual_check.cpp`). Through a

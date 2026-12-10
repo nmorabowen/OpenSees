@@ -13,6 +13,9 @@ verifies:
      (HSParams::zero_step_return), matches the oracle's return_map_3d to <= 1e-12 (the harness
      exits 22 if the flag-off nil step is not the bit-identical shortcut, 23 if the flag-on
      return is elastic, outside the reduced failure surface or has a non-finite tangent).
+  5. WP-285 (G15): the QTR0V lines (stderr), the q_tr = 0 isotropic cap tangent at a
+     gamma_p-virgin state (the shear+cap limit scale, issue 1201), match the oracle's mirror to
+     <= 1e-7 per entry (the bar for tangent entries).
 """
 
 from __future__ import annotations
@@ -179,3 +182,37 @@ def test_cpp17_kernel_zero_step_return_matches_oracle(tmp_path: Path) -> None:
     for k, (v_cpp, v_py) in enumerate(zip(vals, ref)):
         rel = abs(v_cpp - v_py) / max(1.0, abs(v_py))
         assert rel < 1.0e-12, f"ZEROSTEP field={k}: cpp={v_cpp} vs py={v_py} (rel={rel:.2e})"
+
+
+# WP-285 (G15): mirror of check_g15_qtr0v_tangent in tests/ladruno_hs_kernel_check.cpp: the base
+# deck (E50 37000, Eoed 29600, Eur 90000, m 0.5, c 5, phi 38, psi 10, K0nc 0.38), a gamma_p-virgin
+# isotropic state (sig 100 iso, OCR 1) and an isotropic cap step (q_tr = 0).
+_G15_QTR0V = dict(sig=[100.0, 100.0, 100.0, 0.0, 0.0, 0.0], ocr=1.0,
+                  eps=[2.0e-3, 2.0e-3, 2.0e-3, 0.0, 0.0, 0.0])
+
+
+def test_cpp17_kernel_g15_qtr0v_tangent_matches_oracle(tmp_path: Path) -> None:
+    """WP-285 (G15, issue 1201): the q_tr = 0 isotropic cap tangent at a gamma_p-virgin state takes
+    the shear+cap limit scale in the kernel as in the oracle (36 entries, rel 1e-7: this file's
+    bar for tangent entries, as the PARITY line's C entries). The oracle mirrors the formula
+    (tests/ladruno_hs_reference.py, isotropic branch); before the kernel fix the kernel's cap-only
+    deviatoric block is 0.753 / 0.631 = 1.19 x the oracle's."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("QTR0V ")]
+    assert sorted(int(r[1]) for r in rows) == [0, 1], stderr
+    case = _G15_QTR0V
+    for r in rows:
+        lode_str = "mc" if int(r[1]) == 0 else "mn"
+        assert int(r[2]) == 3, f"QTR0V {lode_str}: regime {r[2]}, want 3 (cap)"
+        vals = [float(v) for v in r[3:]]
+        assert len(vals) == 36
+        p_py = hs.HSParams(37000.0, 29600.0, 90000.0, 0.50, 5.0, 38.0, 10.0, K0nc=0.38,
+                           lode_shape=lode_str)
+        st = hs.initialize_state_from_stress(p_py, np.array(case["sig"]), ocr=case["ocr"])
+        assert st.gamma_p <= 1.0e-12
+        out, C_py, reg = hs.return_map_3d(p_py, st, np.array(case["eps"]))
+        assert reg == "cap"
+        for k, (v_cpp, v_py) in enumerate(zip(vals, C_py.reshape(-1))):
+            rel = abs(v_cpp - v_py) / max(1.0, abs(v_py))
+            assert rel < 1.0e-7, (f"QTR0V {lode_str} C[{k // 6}][{k % 6}]: cpp={v_cpp} vs py={v_py} "
+                                  f"(rel={rel:.2e})")

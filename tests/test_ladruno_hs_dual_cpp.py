@@ -39,12 +39,24 @@ mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):
     dual derivative of the extrapolated map, and the pre-WP-268 tangent C_e(G_sec) does
     NOT on HSsmall (18.5 % at first loading, 16-19 % after a reversal): break-the-gate;
   * MUT: dropping one sens term or symmetrizing C_alg misses by > 10x tol;
-  * BITID: implex_predictor_3d_comp and the reconstruction transcription bit-identical.
+  * BITID: implex_predictor_3d_comp and the reconstruction transcription bit-identical;
+  * QTR0VT / QTR0VD (WP-285 G15, issue 1201): at a gamma_p-virgin isotropic state (committed
+    gamma_p <= 1e-12) an isotropic cap step has q_tr = 0, and any q > 0 activates shear there,
+    so the one-sided limit of the tangent is the shear+cap return, not the cap-only one the
+    isotropic branch shipped (10-26 % too stiff). Along TXC, the kernel's q = 0 Lode convention
+    (x = +1), the fixed tangent equals the dual (<= 1e-6, measured 1.4e-7 on the prototype) and
+    a one-sided FD2 of the stress (<= 1e-6); the old tangent misses by > 1e-2. Off x = +-1 no
+    q_tr = 0 tangent is exact (an O(1) shear-normal Lode coupling, the printed iso_floor), so
+    the criterion there is "no direction worse than the shipped tangent": strict for plain HS,
+    non-strict for HSsmall, whose gamma_p-virgin point keeps an O(1) dGe/deps kink of its own.
+    The QTR0V rows stay on shear 12 under the strict xfail (unattainable for any q_tr = 0 tangent).
 
 The bit-identity lane compiles tests/ladruno_hs_bitid_dump.cpp (9,792 return-map states
 and 96 direct regime-4 solves, every double printed %a; the 6x6 tangent of the 128
 HSsmall states with a partial history reset is skipped, since WP-268 corrected dG_sec/deps
-there: 112 of them change, the 16 elastic ones do not) and the pre-existing
+there: 112 of them change, the 16 elastic ones do not; WP-285 G15 also skips the 160
+gamma_p-virgin isotropic cap states with q_tr = 0, whose tangent G15 corrected: 288 in all,
+the state columns still compared) and the pre-existing
 tests/ladruno_hs_kernel_check.cpp twice -- against `git show PRE_SHA:<kernel>` on a first
 -I and against the current header -- and requires byte-identical output. Skipped when the
 pre-WP-268 commit is not in the clone (shallow CI checkouts). The old build defines
@@ -184,13 +196,51 @@ def test_qtr_zero_limit(oracle):
         assert float(_kv(line)["err"]) <= 1e-6, line
 
 
-@pytest.mark.xfail(strict=True, reason="pre-existing (WP-210 scope): at a VIRGIN isotropic "
-                   "state any q > 0 activates shear hardening, so the q_tr = 0 cap-only tangent "
-                   "is 10-26 % too stiff against the one-sided limit; first Newton iteration "
-                   "of an isotropic consolidation only. WP-268 review m2; issue #1201")
+@pytest.mark.xfail(strict=True, reason="unattainable for ANY isotropic q_tr = 0 tangent (WP-285 "
+                   "G15): along shear 12 the one-sided limit at a gamma_p-virgin isotropic state "
+                   "carries an O(1) shear-normal Lode coupling (C[3][0], C[3][2]) that every "
+                   "isotropic tangent leaves at zero, a floor of 4.94e-2 (MC) / 6.50e-2 (MN) on "
+                   "this row's err (QTR0VD iso_floor). G15 gave the branch the shear+cap limit "
+                   "at x = +1, gated along TXC in test_qtr_zero_limit_virgin_txc. WP-268 review "
+                   "m2; issue 1201; quirk WP-285-hs-isotropic-tangent-is-a-directional-limit")
 def test_qtr_zero_limit_virgin(oracle):
     for line in oracle[1]["QTR0V"]:
         assert float(_kv(line)["err"]) <= 1e-6, line
+
+
+def test_qtr_zero_limit_virgin_txc(oracle):
+    """WP-285 G15 (issue 1201): the gamma_p-virgin isotropic cap tangent along TXC (x = +1, the
+    kernel's q = 0 convention) equals the one-sided limit. Tolerance 1e-6 = the WP-268 QTR0 one,
+    not moved: the gap to the dual at q_tr = 6.5e-5 is O(q_tr). Break-the-gate: the pre-WP-285
+    cap-only tangent misses by > 1e-2 (measured 8.3e-2 to 9.6e-2)."""
+    rows = oracle[1]["QTR0VT"]
+    assert len(rows) == 8, rows   # MC/MN x sigma3/mean-p x c 5/0
+    for line in rows:
+        kv = _kv(line)
+        assert kv["regime_at_qtr"] == "shear_cap", line
+        assert float(kv["err"]) <= 1e-6, line
+        assert float(kv["err_fd2"]) <= 1e-6, line
+        assert float(kv["err_old"]) > 1e-2, line
+
+
+def test_qtr_zero_virgin_no_direction_worse(oracle):
+    """WP-285 G15: off x = +-1 no q_tr = 0 tangent is exact; the fixed criterion is that no
+    direction gets worse than with the shipped pre-WP-285 tangent (error along the direction):
+    strictly better for plain HS, not worse for HSsmall (its own O(1) dGe/deps kink at gamma = 0
+    dominates both, ~1.0)."""
+    rows = oracle[1]["QTR0VD"]
+    sets = {}
+    for line in rows:
+        p, kv = line.split(), _kv(line)
+        sets.setdefault(p[1], []).append(p[2])
+        new, old = float(kv["err_new"]), float(kv["err_old"])
+        if p[1].startswith("hss_"):
+            assert new <= old, line
+        else:
+            assert new < old, line
+    assert sorted(sets) == ["hs_mc", "hs_mn", "hss_mc", "hss_mn"], sets
+    for dirs in sets.values():
+        assert len(dirs) == 12 and {"txe", "d12", "x0", "mix"} <= set(dirs), dirs
 
 
 def test_reset_projector_floor(oracle):
@@ -288,3 +338,9 @@ def test_double_path_bit_identical_to_pre_wp268(src):
     assert old.returncode == 0 and new.returncode == 0
     assert len(new.stdout) > 0
     assert new.stdout == old.stdout, "double path of LadrunoHSKernel.h changed bits"
+    if src == "ladruno_hs_bitid_dump.cpp":
+        # accounting, not a gap gate: the tangents the lane does not compare. 128 HSsmall partial
+        # resets (WP-268) + 160 gamma_p-virgin isotropic cap states with q_tr = 0 (WP-285 G15,
+        # declared before the run from the kernel's own trial arithmetic). A predicate that
+        # skipped more would hide a moved tangent; one that skipped fewer fails the stdout match.
+        assert "tangents_skipped=288" in new.stdout, new.stdout.splitlines()[-1]
