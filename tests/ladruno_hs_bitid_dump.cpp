@@ -13,8 +13,9 @@
 // with q_tr = 0 (the isotropic branch now takes the shear+cap limit there; the state columns
 // are still dumped and must not move). WP-285 (G07 floor, owner decision 2026-12-10) adds
 // 1e-3 C_e to the tangent of a fully detached tension return (solve_tension_corner modes 2 and
-// 3: p and q both pinned at p_cut), so those tangents are skipped too, the state columns still
-// dumped.
+// 3: p and q both pinned at p_cut; since WP-285 part 3 also mode 0 at q_lim == 0, the stress-free
+// c' = 0 apex point, which no dumped record reaches), so those tangents are skipped too, the state
+// columns still dumped.
 // WP-285 (G07) removed the collapse of the tension cutoff at the floored apex (p_cut = p_min - a,
 // sigma_t >= a - p_min: every c = 0 set and every set with sigma_t = c cot phi below) to
 // sigma = p_cut I: every return whose trial mean stress reaches that p_cut now goes through
@@ -137,7 +138,11 @@ static bool g07_floored_apex_trial(const HSParams& p, const HSState& st_n, const
 // g07 marker above, never dumped) in mode 2 or 3, i.e. R(q_hi) <= 0 with q_tr > q_lim: the solver's
 // own mode selection copied verbatim (q_lim, q_hi and the shear residual through phi_shear,
 // rowe_dilatancy and gamma_factor, whose double calls the pre-WP-268 header has too), on the
-// kernel's trial (kernel_trial). Input plus the regime: identical in every header.
+// kernel's trial (kernel_trial). Input plus the regime: identical in every header. WP-285 part 3
+// (owner decision 2026-12-10): mode 0 with q_lim == 0.0 (the stress-free c' = 0 apex point, cap
+// collapsed to the apex) is floored too. Above the floored apex q_lim > 0 (p_p >= p_min, sigma_t
+// >= 0), so no dumped record meets that term: the counts below did not move (measured 0 of 435
+// dumped tension records before the term was added).
 static int g_skipped_floor = 0;   // every detached record, also one another predicate skips
 static bool floor_detached(const HSParams& p, const HSState& st_n, const double eps[6], int reg) {
   if (reg != REGIME_TENSION) return false;
@@ -161,7 +166,7 @@ static bool floor_detached(const HSParams& p, const HSState& st_n, const double 
   double cg = 0.0, dcg_dx = 0.0, dcg_ds = 0.0;
   gamma_factor(t.k1, t.dk1_dx, sp, cg, dcg_dx, dcg_ds);
   const double R_hi = Phi - st_n.gamma_p - cg * ((t.q_tr - q_hi) * i3G);
-  const bool det = R_hi <= 0.0 && !(t.q_tr <= q_lim);
+  const bool det = R_hi <= 0.0 && (!(t.q_tr <= q_lim) || q_lim == 0.0);   // modes 2/3, or 0 at q_lim 0
   if (det) ++g_skipped_floor;
   return det;
 }

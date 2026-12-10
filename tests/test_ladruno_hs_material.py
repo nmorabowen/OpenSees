@@ -1749,7 +1749,8 @@ def test_g03_ocr_pop_initialisation_is_plaxis_and_route_independent():
     # to the floored apex p_min I (integrate3D runs the return map on a zero increment too; the
     # tension cutoff runs before the nil-step shortcut), so the trial stress there is not the start
     # stress. Before WP-285 G07 that return also booked ~1.8e-5 of gamma_p and returned a 1e-3 C_e
-    # tangent; since G07 it books none and returns the tension corner's 2 G I_dev.
+    # tangent; since G07 it books none and returns the tension corner's 2 G I_dev (here p_p = 50 >
+    # p_min, so q_lim > 0 and the WP-285 part-3 floor, mode 0 at q_lim = 0 only, does not apply).
     pair50 = _g03_plaxis_pair(alpha, 50.0)
     _g03_assert_pair(_g03_start(pop=50.0, stage=0), pair50, "E  stress-free -pop 50 (start)")
     _g03_assert_pair(_g03_start(pop=50.0, stage=0, ocrPath="radial"), pair50, "E' stress-free radial")

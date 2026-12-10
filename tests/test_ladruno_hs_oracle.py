@@ -664,6 +664,44 @@ def test_t2c_consistent_tangent_fd_all_regimes(lode: str) -> None:
     assert np.max(np.abs(sens_hi2d - sens_hi1d) / np.maximum(1.0, np.abs(sens_hi2d))) < 1.0e-6  # FD-built sens: relative
 
 
+@pytest.mark.parametrize("lode", ["mc", "mn"])
+def test_g07_floor_at_the_stress_free_cohesionless_apex_point(lode: str) -> None:
+    """WP-285 G07 floor at the stress-free c' = 0 apex point (owner decision 2026-12-10, part 3:
+    "Floor it: floor mode 0 only where q_lim = 0, the stress-free c' = 0 point. That keeps the old
+    apex floor as 'keep' said."). A tension-corner return in mode 0 whose q_lim (the solver's own
+    min(q_fail, q_cap)) is exactly 0.0 -- the cap collapsed to the apex at p_cut (c' = 0, p_p = p_min)
+    -- is detached like modes 2/3: C_alg = C_consistent + 1e-3 C_e, the consistent part being the
+    mode-0 I_dev C_e, so the bulk m^T C m / 9 is 1e-3 K_e (the pre-G07 apex tangent's bulk part)
+    instead of ~0. Mode 0 with q_lim > 0 (c' = 1; c' = 0.02, the T5 cohesion, whose cap at the floored
+    apex has not collapsed) keeps its tangent exactly. Tangent only: state and regime equal with and
+    without the floor. Bars, fixed before the first run (scratch notes_mode0.md): the G14 sand
+    (30000/30000/90000 m 0.5 phi 35 psi 5) from the stress-free state at zero strain (the first
+    tangent of a stress-free stage-1 point): c' = 0 C_ship == C_cons + 1e-3 C_e (array_equal) and
+    != C_cons, |bulk / (1e-3 K_e) - 1| <= 1e-6 (the I_dev part's m-projection is round-off, 2.1e-13
+    measured); c' = 1 and 0.02 C_ship == C_cons. Before part 3 the c' = 0 row returns the unfloored
+    I_dev C_e (bulk 2.1e-13)."""
+    for c, floored in ((0.0, True), (1.0, False), (0.02, False)):
+        p = hs.HSParams(30000.0, 30000.0, 90000.0, 0.5, c, 35.0, 5.0, lode_shape=lode)
+        st = hs.initialize_state_with_history(p, np.zeros(6))
+        eps = st.eps.copy()   # zero increment
+        s_on, C_on, r_on = hs.return_map_3d(p, st, eps)
+        s_off, C_off, r_off = hs.return_map_3d(p, st, eps, tension_floor=False)
+        assert r_on == r_off == "tension", (c, r_on, r_off)
+        for f in ("sig", "eps", "e_dev", "H_hist", "e_dev_ref"):
+            assert np.array_equal(getattr(s_on, f), getattr(s_off, f)), (c, f)
+        for f in ("gamma_p", "p_p", "void_ratio", "gamma_hist_max", "is_virgin"):
+            assert getattr(s_on, f) == getattr(s_off, f), (c, f)
+        Ce = _trial_Ce(p, st, eps)
+        if floored:
+            assert np.array_equal(C_on, C_off + 1.0e-3 * Ce), c
+            assert not np.array_equal(C_on, C_off), c
+            bulk = np.ones(3) @ C_on[:3, :3] @ np.ones(3) / 9.0
+            K_e = np.ones(3) @ Ce[:3, :3] @ np.ones(3) / 9.0
+            assert abs(bulk / (1.0e-3 * K_e) - 1.0) <= 1.0e-6, (c, bulk, K_e)
+        else:
+            assert np.array_equal(C_on, C_off), c
+
+
 def test_t1b_cide_triaxial_extension_hyperbolic_backbone_and_dilatancy() -> None:
     """In Drained Triaxial Extension (TXE, theta = -30 deg, x = -1) at constant minor
     principal stress sig3 = p_ref = 100 kPa (with sig1 = sig2 >= sig3), verify:

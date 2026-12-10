@@ -1,11 +1,12 @@
 """WP-268: dual-number IFT oracle and bit-identity lane for the LadrunoHS kernel.
 
 Compiles tests/ladruno_hs_dual_check.cpp (pure: SRC/material/nD/LadrunoHSKernel.h,
-which pulls in LadrunoDual.h) with g++ and gates, over 82 scenarios (the five return-map
+which pulls in LadrunoDual.h) with g++ and gates, over 86 scenarios (the five return-map
 regimes and the tension corner, Mohr-Coulomb and Matsuoka-Nakai, HS and HSsmall,
 sigma3 and mean-p stiffness, a non-proportional committed path, the WP-210 states
 q_tr -> 0 and the tension cutoff above the apex in all four modes, the tension cutoff at
-the floored apex p_cut = p_min - a (WP-285 G07), and states 1e-7 either side of every
+the floored apex p_cut = p_min - a (WP-285 G07), the stress-free c' = 0 / c' = 1 apex point
+(WP-285 part 3, SFAPEX), and states 1e-7 either side of every
 regime switch found along ten strain rays). Every gate below is
 ALSO applied inside the C++ check, which exits non-zero (FAILTOL lines) on any miss, so a
 mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):
@@ -20,6 +21,8 @@ mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):
     to the default's. At a fully detached tension return (modes 2 and 3: p and q both pinned
     at p_cut) the kernel ships the consistent tangent PLUS 1e-3 C_e (WP-285 G07 floor, owner
     decision), so those rows (floor=1) compare C_alg with the dual chain plus that floor;
+    since WP-285 part 3 (owner decision 2026-12-10) also a mode-0 return whose q_lim is exactly
+    0 (the stress-free c' = 0 apex point; SFAPEX rows, the reconstruction transcription gated);
   * the corner regimes' shipped central-difference sens (the default): 2e-9 to 3e-8 away
     from regime switches, but 0.07-0.29 off a ONE-SIDED FD of the stress in a band just
     past the failure -> failure+cap switch (deps_v^pc < ~3e-11, the FD step straddles
@@ -330,6 +333,28 @@ def test_detached_tension_rows_carry_the_floor(oracle):
         assert any(n.endswith("_" + lode) for n in apex), (lode, sorted(apex))
 
 
+def test_stress_free_c0_apex_point_carries_the_floor(oracle):
+    """WP-285 G07 floor at the stress-free c' = 0 apex point (owner decision 2026-12-10, part 3:
+    "Floor it: floor mode 0 only where q_lim = 0, the stress-free c' = 0 point. That keeps the old
+    apex floor as 'keep' said."). The trigger: a tension-corner return in mode 0 whose q_lim (the
+    solver's own min(q_fail, q_cap), the value its mode test compared q_tr with) is exactly 0.0, i.e.
+    the cap has collapsed to the apex at p_cut; q_tr == 0 there and every q_tr > 0 is mode 3, already
+    floored. Bars, fixed before the first run (scratch notes_mode0.md): the G14 sand from the
+    stress-free state at zero strain (the first tangent of a stress-free stage-1 point), MC and MN:
+    c' = 0 is tmode 0, qlim0 1, floor 1; c' = 1 (q_lim > 0) is tmode 0, qlim0 0, floor 0; every row
+    recon_bitid 1 (the kernel's C_alg equals the reconstruction transcription plus the predicate's
+    floor, bit for bit; the C++ check also fails FAILRECON / FAILSFAPEX). Before part 3 the c' = 0
+    rows FAILRECON (the kernel shipped the unfloored 2 G I_dev) and the oracle exits non-zero."""
+    out, rows = oracle
+    got = {ln.split()[1]: _kv(ln) for ln in rows.get("SFAPEX", [])}
+    want = {f"tension_sf_c{c}_zero_{lode}" for c in (0, 1) for lode in ("mc", "mn")}
+    assert set(got) == want, sorted(got)
+    for name, kv in got.items():
+        assert kv["tmode"] == "0" and kv["recon_bitid"] == "1", (name, kv)
+        c0 = "_c0_" in name
+        assert kv["qlim0"] == ("1" if c0 else "0") and kv["floor"] == ("1" if c0 else "0"), (name, kv)
+
+
 def test_mutants_are_caught(oracle):
     rows = oracle[1]["MUT"]
     assert len(rows) >= 20
@@ -439,5 +464,7 @@ def test_double_path_bit_identical_to_pre_wp268(src):
         # plus the regime of case-(b) records, which G07 does not change) on the floored pre-G07
         # header and the pre-WP-268 header, which print the same line. A predicate that skipped more
         # would hide a moved record or tangent; one that skipped fewer fails the stdout match.
+        # WP-285 part 3 (mode 0 at q_lim == 0 floored too): declared unchanged before the run, since
+        # above the floored apex q_lim > 0 (measured: 0 of the 435 dumped tension records meet it).
         assert "tangents_skipped=448 g07_skipped=1232 floor_detached=184" in new.stdout, \
             new.stdout.splitlines()[-1]

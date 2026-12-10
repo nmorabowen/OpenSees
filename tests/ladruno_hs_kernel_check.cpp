@@ -827,10 +827,20 @@ static int check_g14_substep() {
 //         phi deck (the old exit-7 states), the T5 deck (c 0.02, phi 27.47, psi 27.47 and 0: c cot phi
 //         0.0385 < p_min 0.1) and c = 0 -- obeys (i) and (ii), with at least one detached return per
 //         lode shape; and the same oedometer state with c' = 0 (the WP-282 deck itself) is detached.
-// stderr: "TFLOOR row <lode> <name> <mode> <detached> <ok>", "TFLOOR modes <lode> <n0> <n1> <n2> <n3>",
-// "TFLOOR casea <lode> <n_tension> <n_detached>", "TFLOOR oedo <lode> <mode> <C_yy no floor> <C_yy>
-// <C_e_yy>" (c' = 1), "TFLOOR oedo_c0 <lode> ..." (c' = 0), "TFLOOR dotangent <ok>", read back by
-// test_ladruno_hs_kernel_cpp.py.
+//   (vii) WP-285 G07 floor at the stress-free c' = 0 apex point (owner decision 2026-12-10, part 3:
+//         "Floor it: floor mode 0 only where q_lim = 0, the stress-free c' = 0 point"; bars fixed
+//         before the first run). A mode-0 return whose q_lim (the solver's own min(q_fail, q_cap),
+//         copied in tf_mode) is exactly 0.0 -- the cap collapsed to the apex at p_cut, so q_tr == 0
+//         there and every q_tr > 0 is mode 3 -- is detached too. Rows from the stress-free state of the
+//         (v)/(vi) decks: sf_c0_zero (c' = 0, zero increment: mode 0, q_lim == 0, detached, the floor
+//         form exactly), sf_c0_isoe / sf_c0_isoc (isotropic extension / compression 1e-6: detached,
+//         mode 0 at q_lim 0 or mode 3, as rounding gives), sf_c1_zero / sf_c1_isoe (c' = 1: mode 0 with
+//         q_lim > 0, NOT detached, memcmp-unchanged), each also obeying (i).
+// stderr: "TFLOOR row <lode> <name> <mode> <qlim0> <detached> <ok>" (qlim0: tf_mode's q_lim == 0.0),
+// "TFLOOR modes <lode> <n0> <n1> <n2> <n3>", "TFLOOR casea <lode> <n_tension> <n_detached>",
+// "TFLOOR oedo <lode> <mode> <C_yy no floor> <C_yy> <C_e_yy>" (c' = 1), "TFLOOR oedo_c0 <lode> ..."
+// (c' = 0), "TFLOOR sf <lode> <name> <mode> <qlim0> <detached> <ok> <mCm/9 no floor> <mCm/9> <mC_em/9>",
+// "TFLOOR dotangent <ok>", read back by test_ladruno_hs_kernel_cpp.py.
 struct TFTrial {
   double Ge = 0.0, Ke = 0.0, C_e[6][6], dGe[6], p_tr = 0.0, q_tr = 0.0, x = 1.0;
   double Theta = 1.0, dTheta_dx = 0.0, k3 = 1.0 / 3.0, dk3_dx = 0.0, Ths = 1.0, dThs_dx = 0.0;
@@ -869,8 +879,9 @@ static void tf_trial(const HSParams& p, const HSState& st_n, const double eps[6]
   k1_and_deriv(p, t.x, t.k1, t.dk1_dx);
 }
 
-// solve_tension_corner's mode selection, copied verbatim (q_lim, q_hi, the shear residual at q_hi)
-static int tf_mode(const HSParams& p, const HSState& st_n, const TFTrial& t) {
+// solve_tension_corner's mode selection, copied verbatim (q_lim, q_hi, the shear residual at q_hi);
+// q_lim_out (WP-285 part 3) gets the q_lim the selection compared q_tr with
+static int tf_mode(const HSParams& p, const HSState& st_n, const TFTrial& t, double* q_lim_out = nullptr) {
   const double p_cut  = std::max(p.p_min - p.a_apex, -p.sigma_t);
   const double alpha2 = p.alpha_cap * p.alpha_cap;
   const double p_hat  = std::max(p.p_min, p_cut + p.a_apex);
@@ -879,6 +890,7 @@ static int tf_mode(const HSParams& p, const HSState& st_n, const TFTrial& t) {
   const double q_cap  = std::sqrt(std::max(0.0, alpha2 * (pp_hat * pp_hat - p_hat * p_hat)));
   const bool fail_binds = q_fail <= q_cap;
   const double q_lim  = std::min(q_fail, q_cap);
+  if (q_lim_out) *q_lim_out = q_lim;
   const double q_hi   = std::min(t.q_tr, q_lim);
   double Phi = 0.0, dPp = 0.0, dPq = 0.0;
   phi_shear(p, p_cut, q_hi, Phi, dPp, dPq, t.k3, t.Ths);
@@ -948,10 +960,11 @@ static int check_tension_floor() {
     HSParams po0 = po;
     po0.c = 0.0;
     if (!po0.finalize()) return 34;
-    HSState so, so0;
+    HSState so, so0, sf1, sf0;   // sf1 / sf0: the stress-free starts, kept for (vii)
     for (const HSParams* pp : {&po, &po0}) {
       HSState& sg = (pp == &po) ? so : so0;
       initialize_state_with_history(*pp, zero6, sg, OCR_PATH_K0NC);
+      ((pp == &po) ? sf1 : sf0) = sg;
       double ey = 0.0;
       for (int k = 1; k <= 10; ++k) {
         HSState sn;
@@ -973,6 +986,16 @@ static int check_tension_floor() {
     }
     add("oedo_c1_off", po, so, zero6);
     add("oedo_c0_off", po0, so0, zero6);
+    // (vii) the stress-free apex point (WP-285 part 3): c' = 0 (q_lim = 0) and c' = 1 (q_lim > 0)
+    {
+      const double e_isoe[6] = {-1.0e-6, -1.0e-6, -1.0e-6, 0.0, 0.0, 0.0};
+      const double e_isoc[6] = {1.0e-6, 1.0e-6, 1.0e-6, 0.0, 0.0, 0.0};
+      add("sf_c0_zero", po0, sf0, zero6);
+      add("sf_c0_isoe", po0, sf0, e_isoe);
+      add("sf_c0_isoc", po0, sf0, e_isoc);
+      add("sf_c1_zero", po, sf1, zero6);
+      add("sf_c1_isoe", po, sf1, e_isoe);
+    }
     // (vi) case (a): the floored apex p_cut = p_min - a
     HSParams pa = p;
     pa.sigma_t = 10.0 * pa.c / std::tan(pa.phi_deg * kPi / 180.0);
@@ -1038,15 +1061,25 @@ static int check_tension_floor() {
         std::fprintf(stderr, "FAIL [tfloor %s]: the floor moved the state or the regime\n", r.name.c_str());
         return 34;
       }
-      if (r_on != REGIME_TENSION) continue;
+      const bool sf = r.name.compare(0, 3, "sf_") == 0;   // (vii)
+      if (r_on != REGIME_TENSION) {
+        if (sf) {
+          std::fprintf(stderr, "FAIL [tfloor %s]: regime %d, not tension\n", r.name.c_str(), static_cast<int>(r_on));
+          return 34;
+        }
+        continue;
+      }
       TFTrial t;
       tf_trial(*r.p, r.st, r.e, t);
-      const int m = tf_mode(*r.p, r.st, t);
-      const bool det = (m == 2 || m == 3);
+      double q_lim = -1.0;
+      const int m = tf_mode(*r.p, r.st, t, &q_lim);
+      const bool qlim0 = q_lim == 0.0;
+      // detached: modes 2/3, and (WP-285 part 3) mode 0 at q_lim == 0 (the stress-free c' = 0 apex)
+      const bool det = (m == 2 || m == 3) || (m == 0 && qlim0);
       if (case_a) {
         ++n_a_ten;
         if (det) ++n_a_det;
-      } else if (r.name != "oedo_c0_off") {
+      } else if (r.name != "oedo_c0_off" && !sf) {
         ++n_mode[m];
       }
       bool ok = true;
@@ -1056,8 +1089,23 @@ static int check_tension_floor() {
       } else {
         ok = std::memcmp(C_on, C_off, sizeof(C_on)) == 0;
       }
-      std::cerr << "TFLOOR row " << lode << " " << r.name << " " << m << " " << (det ? 1 : 0) << " "
-                << (ok ? 1 : 0) << "\n";
+      std::cerr << "TFLOOR row " << lode << " " << r.name << " " << m << " " << (qlim0 ? 1 : 0) << " "
+                << (det ? 1 : 0) << " " << (ok ? 1 : 0) << "\n";
+      if (sf) {   // (vii): bulk m^T C m / 9 without and with the floor, and of C_e (%.17g)
+        double b_off = 0.0, b_on = 0.0, b_e = 0.0;
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j) { b_off += C_off[i][j]; b_on += C_on[i][j]; b_e += t.C_e[i][j]; }
+        std::fprintf(stderr, "TFLOOR sf %d %s %d %d %d %d %.17g %.17g %.17g\n", lode, r.name.c_str(), m,
+                     qlim0 ? 1 : 0, det ? 1 : 0, ok ? 1 : 0, b_off / 9.0, b_on / 9.0, b_e / 9.0);
+        const bool c0 = r.name.compare(0, 6, "sf_c0_") == 0;
+        const bool want = c0 ? (det && (r.name != "sf_c0_zero" || (m == 0 && qlim0)))
+                             : (m == 0 && !qlim0 && !det);
+        if (!want) {
+          std::fprintf(stderr, "FAIL [tfloor %s]: mode %d qlim0 %d detached %d, not the declared class\n",
+                       r.name.c_str(), m, qlim0 ? 1 : 0, det ? 1 : 0);
+          return 34;
+        }
+      }
       if (r.name == "oedo_c1_off" || r.name == "oedo_c0_off")   // %.17g: the reader's 1e-6 ratio bar
         std::fprintf(stderr, "TFLOOR %s %d %d %.17g %.17g %.17g\n", r.name == "oedo_c1_off" ? "oedo" : "oedo_c0",
                      lode, m, C_off[1][1], C_on[1][1], t.C_e[1][1]);
@@ -1238,8 +1286,9 @@ static int check_g07_floored_apex(const HSParams& p_base, const HSState& st_ocr,
   const double rel = frob_norm_diff(C_off, C_fd) / std::max(1.0, frob_norm(C_fd));
   TFTrial t;
   tf_trial(pa, st_ocr, e_ta, t);
-  const int m = tf_mode(pa, st_ocr, t);
-  const bool det = (m == 2 || m == 3);
+  double q_lim = -1.0;
+  const int m = tf_mode(pa, st_ocr, t, &q_lim);
+  const bool det = (m == 2 || m == 3) || (m == 0 && q_lim == 0.0);   // as check 34 (vii)
   bool ok_floor = true;
   if (det) {
     for (int i = 0; i < 6; ++i)

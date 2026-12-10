@@ -25,9 +25,10 @@ verifies:
      with the default map, the strength-reduction and stress-free projections, continuity and
      the wild-increment bound (the harness exits 26-29).
   8. WP-285 (G07 floor, owner decision): the TFLOOR lines (stderr) of the tension-tangent floor at a
-     fully detached tension return (tension corner modes 2 and 3): state and regime bit for bit with
-     the no-floor computation, C_alg == C_nofloor + 1e-3 C_e there and untouched elsewhere, nothing
-     done when doTangent is false (the harness exits 34).
+     fully detached tension return (tension corner modes 2 and 3, and since WP-285 part 3 mode 0 at
+     q_lim == 0, the stress-free c' = 0 apex point): state and regime bit for bit with the no-floor
+     computation, C_alg == C_nofloor + 1e-3 C_e there and untouched elsewhere, nothing done when
+     doTangent is false (the harness exits 34).
   9. WP-285 (G07): the G07 lines (stderr) of the floored-apex tension check: continuity sweeps of
      p_tr across p_cut = p_min - c cot phi for six variants x three (p0, q_tr) cases, and the FD
      tangent at a floored-apex tension return against the no-floor tangent plus the floor form there
@@ -373,16 +374,44 @@ def test_cpp17_kernel_tension_floor(tmp_path: Path) -> None:
             same for c' = 0 (oedo_c0: the G07 report measured 4.1e-13 kPa without a floor);
       casea (WP-285 G07, fixed before the G07 run) the floored-apex decks (sigma_t = 10 c cot phi,
             T5, c = 0) have tension returns, at least one detached per lode shape, every one ok;
-      dotangent  doTangent = false at a detached return leaves C_alg untouched.
+      dotangent  doTangent = false at a detached return leaves C_alg untouched;
+      sf    (WP-285 G07 floor at the stress-free c' = 0 apex point, owner decision 2026-12-10, part 3:
+            "Floor it: floor mode 0 only where q_lim = 0, the stress-free c' = 0 point"; bars fixed
+            before the first run) a mode-0 return whose q_lim (the solver's own min(q_fail, q_cap),
+            copied in tf_mode) is exactly 0.0 is detached too: the cap has collapsed to the apex at
+            p_cut, q_tr == 0 there and every q_tr > 0 is mode 3. Five rows per lode shape from the
+            stress-free start of the oedo decks: sf_c0_zero (zero increment: mode 0, qlim0 1),
+            sf_c0_isoe / sf_c0_isoc (isotropic 1e-6) detached and ok, their bulk m^T C m / 9 the
+            floor's, 1e-3 m^T C_e m / 9 to 1e-6 relative (the oedo bar): the pre-G07 apex tangent's bulk
+            part restored; sf_c1_zero / sf_c1_isoe (c' = 1: mode 0 with q_lim > 0) NOT detached,
+            memcmp-unchanged, bulk <= 1e-6 of the floor's (the unfloored 2 G I_dev kept). Every row:
+            detached exactly when the mode is 2 or 3, or 0 with qlim0 1.
     Before the floor (the hook declared, no floor) the harness exits 34 at the first detached row
-    (hs_m2, MC)."""
+    (hs_m2, MC). Before part 3 (header of 14c6fa0cc) it exits 34 at sf_c0_zero (C_alg not the floor
+    form: the mode-0 tangent 2 G I_dev with zero bulk)."""
     _, stderr = _compile_and_run_cpp_check(tmp_path)
     rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("TFLOOR ")]
     body = [r[2:] for r in rows if r[1] == "row"]
     assert len(body) >= 40, stderr
-    for lode, name, mode, det, ok in body:
-        assert ok == "1", (lode, name, mode, det)
-        assert det == ("1" if mode in ("2", "3") else "0"), (lode, name, mode, det)
+    for lode, name, mode, qlim0, det, ok in body:
+        assert ok == "1", (lode, name, mode, qlim0, det)
+        floored = mode in ("2", "3") or (mode == "0" and qlim0 == "1")
+        assert det == ("1" if floored else "0"), (lode, name, mode, qlim0, det)
+    sf = [r[2:] for r in rows if r[1] == "sf"]
+    assert sorted((r[0], r[1]) for r in sf) == sorted(
+        (lode, n) for lode in ("0", "1")
+        for n in ("sf_c0_zero", "sf_c0_isoe", "sf_c0_isoc", "sf_c1_zero", "sf_c1_isoe")), rows
+    for lode, name, mode, qlim0, det, ok, b_off, b_on, b_e in sf:
+        b_off, b_on, b_e = float(b_off), float(b_on), float(b_e)
+        assert ok == "1", (lode, name, mode, qlim0, det)
+        if name.startswith("sf_c0_"):
+            assert det == "1", (lode, name, mode, qlim0)
+            if name == "sf_c0_zero":
+                assert mode == "0" and qlim0 == "1", (lode, name, mode, qlim0)
+            assert abs(b_on / (1.0e-3 * b_e) - 1.0) <= 1.0e-6, (lode, name, b_off, b_on, b_e)
+        else:
+            assert (mode, qlim0, det) == ("0", "0", "0"), (lode, name, mode, qlim0, det)
+            assert abs(b_on) <= 1.0e-6 * 1.0e-3 * b_e, (lode, name, b_on, b_e)
     modes = {r[2]: [int(v) for v in r[3:7]] for r in rows if r[1] == "modes"}
     assert sorted(modes) == ["0", "1"], modes   # LODE_MC, LODE_MN
     for lode, counts in modes.items():

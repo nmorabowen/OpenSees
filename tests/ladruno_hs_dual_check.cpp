@@ -415,8 +415,9 @@ static void make_trial(const HSParams& p, const HSState& st_n, const double eps[
 
 static double p_cut_of(const HSParams& p) { return std::max(p.p_min - p.a_apex, -p.sigma_t); }
 
-// tension-corner mode, by the solver's own logic (solve_tension_corner)
-static int tension_mode(const HSParams& p, const HSState& st_n, const Trial& t) {
+// tension-corner mode, by the solver's own logic (solve_tension_corner); q_lim_out (WP-285 part 3)
+// gets the q_lim the selection compared q_tr with
+static int tension_mode(const HSParams& p, const HSState& st_n, const Trial& t, double* q_lim_out = nullptr) {
   double p_cut  = p_cut_of(p);
   double alpha2 = p.alpha_cap * p.alpha_cap;
   double p_hat  = std::max(p.p_min, p_cut + p.a_apex);
@@ -425,6 +426,7 @@ static int tension_mode(const HSParams& p, const HSState& st_n, const Trial& t) 
   double q_cap  = std::sqrt(std::max(0.0, alpha2 * (pp_hat * pp_hat - p_hat * p_hat)));
   bool fail_binds = q_fail <= q_cap;
   double q_lim  = std::min(q_fail, q_cap);
+  if (q_lim_out) *q_lim_out = q_lim;
   double q_hi   = std::min(t.q_tr, q_lim);
   double R = 0.0;
   eval_tension_residual<double>(p, p_cut, q_hi, t.q_tr, t.k3, t.Ths, t.k1, t.Ge, st_n.gamma_p, st_n.void_ratio, R);
@@ -795,12 +797,17 @@ static void probe(const Scenario& sc) {
   // p_min - a) goes through solve_tension_corner like the case above it, so its hand sens and
   // C_alg are gated against the dual below (the pre-WP-285 collapse to p_cut I shipped 1e-3 C_e
   // and was only reported, as APEX); a detached return there carries the G07 floor like any other.
-  int tmode = (reg == REGIME_TENSION) ? tension_mode(sc.p, sc.st, t) : -1;
+  double qlim_t = -1.0;
+  int tmode = (reg == REGIME_TENSION) ? tension_mode(sc.p, sc.st, t, &qlim_t) : -1;
   // WP-285 (G07 floor, owner decision 2026-12-10): a fully detached tension return (modes 2 and 3:
   // p and q both pinned at p_cut) ships its consistent tangent PLUS 1e-3 C_e (tangent only). The
   // reconstruction transcription adds it as the kernel does, and the FULL rows compare C_alg with
   // the dual chain plus the same floor; every other row is compared exactly as before.
-  const bool detached = (reg == REGIME_TENSION) && (tmode == 2 || tmode == 3);
+  // WP-285 part 3 (owner decision 2026-12-10: "floor mode 0 only where q_lim = 0, the stress-free
+  // c' = 0 point"): a mode-0 return whose q_lim (the solver's own value) is exactly 0.0 is detached
+  // too (the cap collapsed to the apex at p_cut; there q_tr == 0, and every q_tr > 0 is mode 3).
+  const bool qlim0 = (reg == REGIME_TENSION) && tmode == 0 && qlim_t == 0.0;
+  const bool detached = (reg == REGIME_TENSION) && (tmode == 2 || tmode == 3 || qlim0);
   double p_sol = t.p_tr, q_sol = t.q_tr;
   double sens_h[2][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}};
   if (reg != REGIME_ELASTIC) {
@@ -818,6 +825,18 @@ static void probe(const Scenario& sc) {
       for (int j = 0; j < 6; ++j) C_rec[i][j] += 1.0e-3 * t.C_e[i][j];
   bool rec_bitid = (reg == REGIME_ELASTIC) || std::memcmp(C_rec, C_k, sizeof(C_rec)) == 0;
   if (!rec_bitid) { std::printf("FAILRECON %s\n", sc.name.c_str()); ++n_fail; }
+  if (sc.name.compare(0, 11, "tension_sf_") == 0) {
+    // WP-285 part 3: the stress-free apex rows. c' = 0: mode 0 at q_lim == 0, floored; c' = 1: mode 0
+    // with q_lim > 0, not floored. The gate is FAILRECON above (transcription + the predicate's floor
+    // == the kernel's C_alg, bit for bit); here the declared class of each row.
+    const bool c0 = sc.name.find("_c0_") != std::string::npos;
+    std::printf("SFAPEX %s tmode=%d qlim0=%d floor=%d recon_bitid=%d\n", sc.name.c_str(), tmode,
+                (tmode == 0 && qlim_t == 0.0) ? 1 : 0, detached ? 1 : 0, rec_bitid ? 1 : 0);
+    if (tmode != 0 || detached != c0) {
+      std::printf("FAILSFAPEX %s tmode=%d floor=%d\n", sc.name.c_str(), tmode, detached ? 1 : 0);
+      ++n_fail;
+    }
+  }
 
   if (t.q_tr <= 1.0e-12) {
     // q_tr = 0: the kernel's isotropic branch (WP-210); the dual chain cannot go through
@@ -1426,6 +1445,26 @@ int main() {
     const double e_tn[6] = {-2.0e-2, -2.0e-2, -2.0e-2, 0.0, 0.0, 0.0};
     std::memcpy(sc.eps, e_tn, sizeof(sc.eps)); sc.expect = REGIME_TENSION;
     S.push_back(sc);
+  }
+  // WP-285 part 3 (owner decision 2026-12-10, "floor mode 0 only where q_lim = 0, the stress-free
+  // c' = 0 point"): the G14 sand (30000/30000/90000 m 0.5 phi 35 psi 5 nu 0.2) from the stress-free
+  // state at zero strain, the first tangent of a stress-free stage-1 point. c' = 0: tension mode 0
+  // with q_lim == 0 (cap collapsed to the apex), floored; c' = 1: mode 0 with q_lim > 0, not floored.
+  // q_tr = 0, so each row stops at ISO after the FAILRECON gate (SFAPEX prints its class).
+  for (int lode : {LODE_MC, LODE_MN}) {
+    for (double c : {0.0, 1.0}) {
+      HSParams ps;
+      ps.E50_ref = 30000.0; ps.Eoed_ref = 30000.0; ps.Eur_ref = 90000.0; ps.m = 0.5; ps.c = c;
+      ps.phi_deg = 35.0; ps.psi_deg = 5.0; ps.nu_ur = 0.2; ps.p_ref = 100.0; ps.Rf = 0.9; ps.lode_shape = lode;
+      if (!ps.finalize()) { std::printf("FAILPARAMS sf_c%g\n", c); ++n_fail; continue; }
+      const double zero6[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      Scenario sc;
+      initialize_state_with_history(ps, zero6, sc.st, OCR_PATH_K0NC);
+      char nm[64];
+      std::snprintf(nm, sizeof(nm), "tension_sf_c%d_zero_%s", static_cast<int>(c), lode == LODE_MC ? "mc" : "mn");
+      sc.name = nm; sc.p = ps; std::memcpy(sc.eps, zero6, sizeof(sc.eps)); sc.expect = REGIME_TENSION;
+      S.push_back(sc);
+    }
   }
 
   for (const Scenario& sc : S) probe(sc);

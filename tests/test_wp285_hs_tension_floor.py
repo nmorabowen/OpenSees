@@ -19,7 +19,8 @@ at p_cut. "Fully detached" (the trigger, fixed before any run) is modes 2 and 3:
 as well as p, both independent of the trial, so the consistent tangent annihilates the whole
 meridional plane (the volumetric direction and the radial deviator) and along an axisymmetric
 deviator every strain (an oedometer). Modes 0 and 1 keep a deviatoric stiffness (2 G I_dev, or
-dq/dq_tr in (0, 1]) and get no floor. The floor form: C_alg = C_consistent + 1e-3 C_e (C_e the
+dq/dq_tr in (0, 1]) and get no floor -- except (owner decision 2026-12-10, WP-285 part 3) mode 0
+where q_lim = 0, the stress-free c' = 0 apex point: test_stress_free_apex_first_tangent below. The floor form: C_alg = C_consistent + 1e-3 C_e (C_e the
 predictor tangent), the matrix and factor the floored-apex collapse (case a) returned from WP-210
 until WP-285 G07; where the consistent tangent vanishes it is that tangent bit for bit. Stress, history and
 regime keep their bits (kernel_check 34, the dual check's floor rows).
@@ -37,8 +38,10 @@ passes only through the case-(a) collapse, which WP-285 G07 removes; since G07 i
 tension corner in mode 2 with this floor (C_yy 63.94 = 1e-3 C_e,yy, kernel_check 34 oedo_c0), and
 WP-282's own test, which runs that c' = 0 deck, passes.
 """
+import numpy as np
 import pytest
 
+import ladruno_hs_reference as ref
 from _testbed import ops
 
 pytestmark = [pytest.mark.zone_a]
@@ -129,3 +132,68 @@ def test_bare_isa_off_hold_resettles(row):
     assert abs(h["uy"] / g["uy"] - 1.0) <= T_HOLD_UY, f"bare hold did not re-settle: {why}"
     assert abs(h["syy"] + 100.0) <= T_HOLD_SYY, f"bare hold syy: {why}"
     assert abs(h["p_p"] - g["p_p"]) <= T_HOLD_STATE * abs(g["p_p"]), f"bare hold p_p: {why}"
+
+
+# ---------------------------------------------------------------------------------------------
+# WP-285 part 3: the stress-free c' = 0 apex point. Owner decision 2026-12-10: "Floor it: floor mode
+# 0 only where q_lim = 0, the stress-free c' = 0 point. That keeps the old apex floor as 'keep' said."
+# At a stress-free stage-1 point the element's first update (zero strain) is a tension-corner return
+# at p_cut = p_min - c cot phi. With c' = 0 and p_p = p_min the cap has collapsed to the apex there:
+# q_lim = min(q_fail, q_cap) is exactly 0.0 (the solver's own value), q_tr == 0, mode 0, and its
+# consistent tangent 2 G I_dev has ZERO bulk stiffness (since G07; before G07 the floored-apex
+# collapse shipped 1e-3 C_e). The floor now adds 1e-3 C_e there: bulk m^T C m / 9 = 1e-3 K_e, the
+# pre-G07 apex tangent's bulk part. Mode 0 with q_lim > 0 (c' = 1; c' = 0.02, the T5 cohesion, whose
+# cap at the floored apex has not collapsed) keeps the unfloored 2 G I_dev.
+# Bars, fixed before the first run (scratch notes_mode0.md): the binary's first tangent (prescribed
+# cube, zero strain) against the Python mirror (tests/ladruno_hs_reference.py, which moves with the
+# kernel): c' = 0 |bulk / (1e-3 K_e) - 1| <= 1e-6 (the I_dev part's m-projection is round-off,
+# 2.1e-13 of 1e-3 K_e = 1.581 kPa measured), K_e = m^T C_e m / 9 of the mirror's predictor at the
+# stress-free state; every deck: the 6x6 equals the mirror's (floored) tangent to 1e-9 of its largest
+# entry, regime tension; c' = 1 and 0.02: bulk <= 1e-6 * 1e-3 K_e (not floored). Before (14c6fa0cc):
+# the c' = 0 bulk is ~2e-13 kPa.
+# ---------------------------------------------------------------------------------------------
+T_SF_BULK = 1.0e-6
+T_SF_MIRROR = 1.0e-9
+SF_ROWS = {"c0": (0.0, True), "c002": (0.02, False), "c1": (1.0, False)}
+
+
+@pytest.mark.parametrize("row", list(SF_ROWS))
+def test_stress_free_apex_first_tangent(row):
+    """The first tangent of a stress-free stage-1 LadrunoHS point (the G14 sand, 30000/30000/90000
+    m 0.5 phi 35 psi 5, no -sig0): c' = 0 carries the 1e-3 C_e floor (bulk 1e-3 K_e), c' = 0.02 and 1
+    keep the unfloored mode-0 tangent (bulk ~0)."""
+    c, floored = SF_ROWS[row]
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for i, (x, y, z) in enumerate(CUBE, 1):
+        ops.node(i, float(x), float(y), float(z))
+        ops.fix(i, 1, 1, 1)
+    ops.nDMaterial("LadrunoHS", 1, 30000.0, 30000.0, 90000.0, 0.5, c, 35.0, 5.0)
+    ops.element("stdBrick", 1, *range(1, 9), 1)
+    ops.system("FullGeneral")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.test("NormDispIncr", 1.0e-10, 20, 0)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 0.0)
+    ops.analysis("Static")
+    assert ops.analyze(1) == 0, row
+    C = np.array(ops.eleResponse(1, "material", 1, "tangent"), dtype=float).reshape(6, 6)
+    regime = float(ops.eleResponse(1, "material", 1, "regime")[0])
+    ops.wipe()
+
+    p = ref.HSParams(30000.0, 30000.0, 90000.0, 0.5, c, 35.0, 5.0)
+    st = ref.initialize_state_with_history(p, np.zeros(6))
+    _, C_ref, reg_ref = ref.return_map_3d(p, st, np.zeros(6))
+    s_n = ref._stiffness_scale_and_derivs(p, 0.0, 0.0)[0]
+    Ce = ref._hssmall_predictor(p, st, np.zeros(6), s_n)[5]
+    one = np.ones(3)
+    bulk = one @ C[:3, :3] @ one / 9.0
+    K_e = one @ Ce[:3, :3] @ one / 9.0
+    why = (row, regime, bulk, K_e, C.tolist())
+    assert regime == 6.0 and reg_ref == "tension", why
+    assert np.max(np.abs(C - C_ref)) <= T_SF_MIRROR * np.max(np.abs(C_ref)), (why, C_ref.tolist())
+    if floored:
+        assert abs(bulk / (1.0e-3 * K_e) - 1.0) <= T_SF_BULK, why
+    else:
+        assert abs(bulk) <= T_SF_BULK * 1.0e-3 * K_e, why

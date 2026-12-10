@@ -290,16 +290,26 @@ def test_g07_associated_half_strip_reaches_target(row, corner):
 
 
 # ---------------------------------------------------------------------------------------------
-# (c) guard (critic 1): a stress-free cohesionless point. With case (a) gone its first tangent is
-# the tension mode-0 one, 2 G I_dev, with ZERO bulk stiffness (before: 1e-3 C_e; mode 0 is not
-# fully detached, so the owner's floor does not apply: q = q_tr keeps the deviatoric stiffness). A force-driven
-# isotropic load on a stress-free c' = 0 body can then meet a singular K at the first iterate.
-# Criterion, fixed before the run: analyze either converges with finite results, or fails loudly
-# (rc != 0); never rc == 0 with a non-finite displacement or stress. A singular-K outcome is an
-# owner decision (no silent floor; the owner's floor of 2026-12-10 covers the detached modes 2 and 3
-# only, so the isotropic rows still meet the mode-0 tangent: rc -3, finite, as before G07).
+# (c) guard (critic 1): a stress-free cohesionless point. With case (a) gone its first trial (zero
+# strain) is a tension-corner mode-0 return, whose consistent tangent is 2 G I_dev with ZERO bulk
+# stiffness (before G07: 1e-3 C_e). On 14c6fa0cc a force-driven isotropic load on a stress-free
+# c' = 0 cube therefore met a singular K: rc -3 with NormDispIncr 1.59e15 / 3.97e14 / 9.94e13 after
+# 100 iterations at N = 1 / 4 / 16, where the pre-G07 build (b328fadf0) failed bounded, 292 / 73 / 18.
+# Owner decision 2026-12-10 (WP-285 part 3): "Floor it: floor mode 0 only where q_lim = 0, the
+# stress-free c' = 0 point. That keeps the old apex floor as 'keep' said." There the cap has collapsed
+# to the apex at p_cut (q_lim = min(q_fail, q_cap) == 0.0 exactly, the solver's own value), q_tr == 0,
+# and the tangent is now 2 G I_dev + 1e-3 C_e: the pre-G07 bulk part 1e-3 K_e is back.
+# Criteria, re-declared before the part-3 run (scratch notes_mode0.md), replacing "rc != 0 or finite",
+# which passed both a bounded non-convergence and a singular K:
+#   iso:  converge with finite results, or fail BOUNDED: the last NormDispIncr norm of the failed
+#         step is finite and <= T_BOUNDED. 1e6 is 3.5 decades above the largest bounded value (292)
+#         and 7.9 below the smallest singular one (9.94e13); for a 1 m cube a 1e6 m displacement
+#         increment only means "numerically singular" (|du| ~ |F| / (eps_mach |K|)).
+#   oedo: converge (rc 0) with finite results: it does on 14c6fa0cc at N = 1, 4, 16 (u_z -0.141807 /
+#         -0.045192 / -0.0209018); a return to non-convergence must fail here, not pass as "loud".
 # ---------------------------------------------------------------------------------------------
 SAND = [30000.0, 30000.0, 90000.0, 0.5, 0.0, 35.0, 5.0]
+T_BOUNDED = 1.0e6
 
 
 def _guard_cube(kind, corner, N):
@@ -330,8 +340,13 @@ def _guard_cube(kind, corner, N):
     rc = ops.analyze(N)
     u = [ops.nodeDisp(7, d) for d in (1, 2, 3)]
     sig = list(ops.eleResponse(1, "material", 1, "stress"))
+    # The last NormDispIncr norm of the last (failed or converged) step. After a failed step
+    # testIter() is maxIter + 1 (101) while testNorm() holds the step's 100 norms, hence the min.
+    it = ops.testIter()
+    norms = [float(v) for v in ops.testNorm()]
+    last = norms[min(it, len(norms)) - 1] if it > 0 and norms else float("nan")
     ops.wipe()
-    return rc, u, sig
+    return rc, u, sig, last
 
 
 @pytest.mark.parametrize("corner", CORNERS)
@@ -339,8 +354,16 @@ def _guard_cube(kind, corner, N):
 @pytest.mark.parametrize("kind", ["iso", "oedo"])
 def test_g07_stress_free_cohesionless_guard(kind, N, corner):
     """A stress-free c' = 0 sand cube (the G14 SAND, no -sig0, stage 1, option off) loaded to 400 kPa
-    by forces in N steps, isotropically (three symmetry rollers) or in the G14 oedometer: converge
-    with finite results, or fail loudly."""
-    rc, u, sig = _guard_cube(kind, corner, N)
+    by forces in N steps, isotropically (three symmetry rollers) or in the G14 oedometer. iso:
+    converge with finite results, or fail bounded (last NormDispIncr norm <= T_BOUNDED, not a
+    singular K); oedo: converge with finite results. Before WP-285 part 3 (14c6fa0cc) the iso rows
+    fail (1.59e15 / 3.97e14 / 9.94e13)."""
+    rc, u, sig, last = _guard_cube(kind, corner, N)
     finite = all(math.isfinite(v) for v in u + sig)
-    assert rc != 0 or finite, (kind, N, corner, rc, u, sig)
+    why = (kind, N, corner, rc, u, sig, last)
+    if kind == "oedo":
+        assert rc == 0 and finite, why
+    elif rc == 0:
+        assert finite, why
+    else:
+        assert math.isfinite(last) and last <= T_BOUNDED, why
