@@ -41,6 +41,23 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       apply the stage transition lazily at the top of `setTrialStrain`, and adopt the active
       stage in `getCopy()` without clobbering the map (WP-210 `LadrunoHS`). Quirks:
       "`updateMaterialStage` reaches one element; the static `mElastFlag` hides it".
+- [ ] `updateMaterialStage` forwards ANY integer (`-stage 2` is a PDMY habit): range-check the
+      stage id in `updateParameter` and refuse an undefined one BEFORE writing any tag-wide
+      state (WP-282 G22, `LadrunoHS`). Quirks: "`updateMaterialStage -stage 2` is accepted by any
+      material that does not range-check its stage id".
+- [ ] A stage change that re-initialises state (HS 0 -> 1) must not be re-armable once the point
+      carries history: refuse 1 -> 0 after a stage-1 commit (a per-instance flag cleared only by
+      a re-initialising `revertToStart`), and make a same-stage call a no-op that writes no
+      tag-wide state (WP-282 G19, `LadrunoHS`). Quirks: "`updateMaterialStage 0` after stage-1
+      steps silently wipes the hardening at the next stage 1".
+- [ ] A runtime update that re-runs a calibration must re-resolve every AUTO input from the
+      user's value: keep the user's value next to the resolved one (`user_alpha_cap`,
+      `user_K0nc`), or a value resolved at parse stays frozen and the update calibrates against
+      it (WP-282 G06, `LadrunoHS` K0nc). Quirks: "A runtime `phi` update on LadrunoHS
+      recalibrated the cap with the K0nc of the first finalize".
+- [ ] A runtime parameter name must not CONTAIN "material" or "damp": vanilla quad / stdBrick
+      send such a name to the Gauss-point selector (strstr), so aimed at the element it reaches no
+      material (WP-282 G19). Quirks: "is claimed by nobody on a vanilla quad or stdBrick".
 
 - [ ] Vanilla materials that keep per-material data in static `...x[matN]` arrays (PDMY/PIMY
       family): a new field needs the constructor store, the `matCount%20` copy loop AND the
@@ -122,6 +139,15 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       extrapolation factor. Quirks: "IMPL-EX in a STATIC analysis".
 - [ ] `revertToStart()` must not reset calibrated constants mid-analysis. Quirks:
       "`ManzariDafalias::revertToStart()` silently restores".
+- [ ] `revertToStart()` keeps the committed state while `ops_InitialStateAnalysis` is true
+      (`InitialStateAnalysis off` reverts the Domain BEFORE clearing the flag), and constructors
+      call a private init, never `revertToStart()` (WP-282, LadrunoHS). Quirks:
+      "`InitialStateAnalysis off` ends with a domain update on the ZEROED displacements".
+- [ ] An initial stress outside the yield surface survives a nil step: a zero strain increment
+      returns the committed stress as elastic, and only checks placed before that shortcut (HS: the
+      tension cutoff) see it. Project a written initial state where it is seeded, in a pure helper
+      if the seeding runs in a lazy (worker-thread) flip (WP-282 G04, LadrunoHS). Quirks: "A
+      zero-increment step keeps a LadrunoHS initial stress that lies outside the failure surface".
 - [ ] Constants that multiply a stress are dimensional: make them unit-consistent or document
       the units. Quirks: "`D_factor` dilatancy sigmoid is DIMENSIONAL".
 
@@ -191,6 +217,21 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
 - [ ] Tune test paths against plastic response, not elastic estimates. Quirks:
       "must be tuned against PLASTIC response".
 - [ ] Break each new gate on purpose once. Quirks: "A test can be GREEN because of the very bug".
+- [ ] OpenSeesPy `setParameter ... 'material', k, name`: pass the Gauss-point index k as a STRING
+      ('1') and always give `-ele` / `-eleRange`, or the command aborts / drops the name (WP-282).
+      Quirks: "OpenSeesPy `setParameter ... '-ele', e, 'material', 1, name` aborts with".
+- [ ] A check added to `tests/ladruno_hs_kernel_check.cpp` is also built against the pre-WP-268
+      header by the WP-268 bit-identity lane: put it inside `#ifndef
+      LADRUNO_HS_CHECK_PRE_WP268_KERNEL` and print only to stderr (WP-282). Quirks: "A new check
+      in `ladruno_hs_kernel_check.cpp` fails `test_double_path_bit_identical_to_pre_wp268`".
+- [ ] A default path declared bit-identical keeps calling the OLD expression; an algebraically
+      equal rewrite moves results by an ulp, and a condensed view or a clamp by more. Test the claim
+      with `==` on non-round inputs in every view (WP-282 review). Quirks: "A default-path formula
+      restated in an algebraically equal form moved".
+- [ ] A per-instance flag that gates a refusal rides the wire (a spare bit of an existing slot
+      keeps the wire size); a `recvSelf` default turns every restore and partition transfer into a
+      guess (WP-282 review, LadrunoHS stage-1 mark). Quirks: "`updateMaterialStage 0` after stage-1
+      steps silently wipes the hardening at the next stage 1".
 - [ ] A tangent READ as "algorithmic" is not verified: compare it with a finite difference of the
       return map (the replay facility gives one at a real state). Quirks: "`TanType 2` tangent is
       MINUS the derivative of its own return map" (WP-130).

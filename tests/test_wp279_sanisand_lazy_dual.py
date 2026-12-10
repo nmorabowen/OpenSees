@@ -13,7 +13,7 @@ command). WP-279 computes it only when read:
 
 The tangent handed out must be the same bits under every strategy, so Newton runs are bit for
 bit the merged engine's. The strategy is a DIAGNOSTIC switch (setParameter `dualTangentStrategy`
-0 adaptive = the default, 1 eager, 2 lazy); `dualTangentStats` grew 11 -> 18 slots:
+0 adaptive, 1 eager, 2 lazy = the default since WP-280); `dualTangentStats` grew 11 -> 18 slots:
   11 eager passes, 12 replays (lazy computations), 13 wanted updates never read (never
   computed), 14 replay value mismatches (must be 0), 15 eager passes nobody read, 16 owed now,
   17 strategy.
@@ -55,6 +55,13 @@ def _g(name, ele=1, gp=1):
 
 def _hex(v):
     return [float(x).hex() for x in v]
+
+
+@pytest.fixture(autouse=True)
+def _no_strategy_override(monkeypatch):
+    # WP-280: "default" below means the construction default; an inherited
+    # LADRUNO_SANISAND_DUAL_STRATEGY would move it
+    monkeypatch.delenv("LADRUNO_SANISAND_DUAL_STRATEGY", raising=False)
 
 
 def set_strategy(code, last_ele=10 ** 6):
@@ -381,23 +388,26 @@ def _savings_run(case, extra, code):
 def test_lazy_computes_only_what_is_read(case):
     off = _savings_run(case, ("-dualTangent", "off"), None)
     eager = _savings_run(case, (), STRATEGIES["eager"])
-    dflt = _savings_run(case, (), None)                 # the default strategy (adaptive)
+    dflt = _savings_run(case, (), None)                 # the default strategy (lazy, WP-280)
     lazy = _savings_run(case, (), STRATEGIES["lazy"])
+    adapt = _savings_run(case, (), STRATEGIES["adaptive"])
     assert all(rc == 0 for rc in eager[0]), f"VACUOUS: {case} failed a step: {eager[0]}"
-    for name, run in (("default", dflt), ("lazy", lazy)):
+    for name, run in (("default", dflt), ("lazy", lazy), ("adaptive", adapt)):
         assert run[0] == eager[0] and run[1] == eager[1], f"{case}/{name}: the state moved"
         _no_mismatch(run[2], f"{case}/{name}")
-    assert dflt[2][0][S_STRATEGY] == 0.0
+    assert dflt[2][0][S_STRATEGY] == 2.0, "WP-280: lazy is the construction default"
+    assert adapt[2][0][S_STRATEGY] == 0.0
     wanted = _sum(eager[2], S_WANTED)
     assert wanted > 0, f"VACUOUS: {case} ran no plastic update with the dual wanted"
     assert _sum(eager[2], S_EAGER) == wanted, "eager: one Dual<6> pass per wanted update"
     computed = {n: _sum(r[2], S_EAGER) + _sum(r[2], S_REPLAY) for n, r in
-                (("eager", eager), ("default", dflt), ("lazy", lazy))}
+                (("eager", eager), ("default", dflt), ("lazy", lazy), ("adaptive", adapt))}
     if case == "Linear_factorOnce":
         # one tangent read, when the first step factors: at most one dual per point
-        assert computed["default"] <= 8 and computed["lazy"] <= 8, computed
+        assert max(computed["default"], computed["lazy"], computed["adaptive"]) <= 8, computed
     else:
-        assert computed["default"] == 0 and computed["lazy"] == 0, computed
+        assert computed["default"] == 0 and computed["lazy"] == 0 and computed["adaptive"] == 0, \
+            computed
         assert _sum(dflt[2], S_NEVER) > 0, "the default's records were never retired as unread"
     print(f"\n{case}: wanted {wanted:.0f} duals, computed {computed}; wall off {off[3]:.3f} s, "
           f"eager {eager[3]:.3f} s, default {dflt[3]:.3f} s ({dflt[3] / off[3]:.2f}x off; "
@@ -406,7 +416,8 @@ def test_lazy_computes_only_what_is_read(case):
 
 def test_replay_command_costs_what_off_costs():
     """ladrunoSANISANDReplay integrates a private getCopy(type) of the PROTOTYPE once per call and
-    never reads its tangent: under the default (adaptive) that fresh copy runs the double kernel
+    never reads its tangent: under the default (lazy since WP-280; adaptive acts the same here,
+    nothing is read) that fresh copy runs the double kernel
     and owes a dual that nobody computes. The command deletes the copy, so WP-279 appends the
     copy's dual census to its output (tag 279: eager passes, replays, owed). Gated: under the
     default no eager pass and no replay ran and the dual IS owed (so it was wanted: not

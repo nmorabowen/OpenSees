@@ -101,6 +101,10 @@ class LadrunoHS : public NDMaterial {
     return implex_ && !(params_.use_small_strain && params_.G0_ref > params_.Gur_ref);
   }
   bool hasInitialStress(void) const { return has_sig0_; }
+  // Ladruno WP-282 (G04): true for the runtime initial-stress tokens (K0y, K0z, initStress11/22/33/
+  // 12/23/13 and the alias initStress31), setParameter ids 15-22. The MPM host and the mode-A
+  // particle element refuse them at particles (WP-232k D6), from the same table as setParameter.
+  static bool isInitialStressToken(const char* s);
 
   int sendSelf(int commitTag, Channel& theChannel) override;
   int recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& theBroker) override;
@@ -116,6 +120,17 @@ class LadrunoHS : public NDMaterial {
   // on these paths writes opserr or throws, and the tag-stage registry is read
   // through an atomic generation (written only on the main thread). Audit:
   // Ladruno_implementation/258_thread_safe_soil_materials.md section 2.3.
+  // WP-282 (G04): the runtime initial-stress writes run in updateParameter on the main thread
+  // and write this instance only; the projection of a written point at the 0 -> 1 flip
+  // (projectInitialStress, inside the lazy applyStageTransition) is per instance and pure.
+  // WP-282 (G19): stage1Committed_ and the small-strain reset are per instance: the flag is
+  // written in commitState by the thread committing this instance's element (and on the main
+  // thread by initStartState, getCopy, recvSelf) and read only in updateParameter, on the main
+  // thread after the threaded loops joined; resetSmallStrainHistory runs from updateParameter.
+  // WP-282 G06: the strength-reduction state, the refusal counters and params_.user_K0nc /
+  // zero_step_return are per instance, written only by updateParameter / recvSelf / getCopy on
+  // the main thread; a worker reads only params_.zero_step_return, through the kernel's const
+  // HSParams&. No tag-wide state, so the WP-258 registry rule is not involved.
   bool ladrunoThreadSafeUpdate(void) const override { return true; }
   bool ladrunoThreadSafeForm(void) const override { return true; }
 
@@ -126,6 +141,15 @@ class LadrunoHS : public NDMaterial {
   void setupDim(void);
   void syncStageFromRegistry(void);
   void applyStageTransition(int newStage);
+  void resetSmallStrainHistory(void);  // WP-282 (G19): PLAXIS "Reset small strain", this point
+  void initStartState(void);  // WP-282 (G02): the start state; revertToStart minus the ISA guard
+  int  initialStressWrite(int parameterID, double value);  // WP-282 (G04): ids 15-22
+  // WP-282 review (finding 1): sigma_v for G03's K0nc-line construction: the axis of a K0y / K0z
+  // write, else -vertical, else -1 (none: the kernel takes sigma_1); a tensile value counts as 0.
+  double verticalStressOf(const double s[6]) const;
+  int  refuseUpdate(int parameterID);  // WP-282 G06: count a refused update, return -1 (no print)
+  int  strengthReductionUpdate(double F);  // WP-282 G06: id 30, `Msf`
+  void copyStrengthReductionFrom(const LadrunoHS& o);  // WP-282 G06: getCopy / getCopy(type)
   int  integrate3D(const double epsComp[6]);
   void condenseTangent(double D[6][6]) const;
   void buildInitialTangent6x6(double Kt[6][6]) const;
@@ -140,6 +164,10 @@ class LadrunoHS : public NDMaterial {
   bool   implex_;      // Oliver et al. (2008) IMPL-EX explicit-implicit scheme
   bool   has_sig0_;
   double sig0_comp_[6];
+  // Ladruno WP-282 (G04): sig0_comp_ came from a runtime write (ids 15-22); such a point is
+  // projected onto the admissible set at the 0 -> 1 flip and on a stage-1 revertToStart.
+  bool   sig0_written_;
+  int    sig0_vaxis_;   // vertical axis of the last K0y / K0z write: 0 none, 1 y, 2 z (kernel index)
 
   // Committed state & trial state (compression-positive inside kernel):
   LadrunoHSKernel::HSState st_n_;
@@ -154,6 +182,20 @@ class LadrunoHS : public NDMaterial {
   double Dtan_n_[6][6];       // 6x6 committed algorithmic tangent
   double d22Slope_;           // sigma_33 condensation Newton slope (WP-268: pre-IMPL-EX-fix Dtan_[2][2])
   bool   refused_;            // WP-99 commit-refusal latch when setTrialStrain fails
+  // WP-282 (G19): this instance committed a step at stage 1 since construction or the last
+  // re-initialising revertToStart (initStartState). Gates the stage 1 -> 0 refusal. On the wire
+  // (slot 30 bit 4, review finding 2); a pre-WP-282 database restores it as (stage_ == 1).
+  bool   stage1Committed_;
+  // Ladruno WP-282 G06: phi-c strength reduction (runtime `Msf`, setParameter id 30). 0 = off,
+  // 1 = active (srf_factor_ = the last accepted F), -1 = lost: restored from a database written
+  // during a reduction (the factor and the references are not on the wire; Msf is refused).
+  int    srf_state_;
+  double srf_factor_;
+  double srf_phi_ref_, srf_c_ref_, srf_psi_ref_, srf_sigt_ref_;   // captured at the first Msf
+  // Ladruno WP-282 G06: recognised-but-refused runtime updates of this instance (the
+  // `updateRefusals` response; #1204: the commands discard the refusal). Not on the wire.
+  int    nUpdateRefusals_;
+  int    lastRefusedParam_;
   bool   registered_in_tag_map_;  // tracks ref-counted registration in ladrunoHSTagStageMap()
   unsigned long long stageGenSeen_;  // Ladruno WP-258: registry generation at this instance's last sync
 

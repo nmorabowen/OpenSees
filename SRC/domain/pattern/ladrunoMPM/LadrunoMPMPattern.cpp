@@ -56,6 +56,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>              // WP-282 (G04): std::strcmp in setParameter
 #include <filesystem>
 #include <optional>             // WP-253: the phase timer
 #include <set>
@@ -499,6 +500,21 @@ LadrunoMPMPattern::setParameter(const char **argv, int argc, Parameter &param)
     // the user's Parameter lives in the Domain: recorded, so detachParameters can clean it
     paramRefs.push_back(ParamRef{this->getDomain(), param.getTag(), &param});
     return param.addObject(stageRegId(stageTag, false), this);
+  }
+  // WP-282 (G04): LadrunoHS's runtime initial-stress tokens (K0y/K0z, initStress11..13) are refused
+  // at particles like -sig0 (D6), with one warning for the host and before any particle answers.
+  if (argc > 0 && argv[0] != 0) {
+    const char *tok = (argc >= 3 && std::strcmp(argv[0], "material") == 0) ? argv[2] : argv[0];
+    if (LadrunoHS::isInitialStressToken(tok)) {
+      for (NDMaterial *m : mats) {
+        if (m != 0 && isHSTag(m->getClassTag())) {
+          opserr << "WARNING LadrunoMPMPattern " << this->getTag() << " -- LadrunoHS '" << tok
+                 << "' refused at particles (WP-232k D6: stage 0 under gravity, then the flip, is "
+                    "the geostatic route)\n";
+          return -1;
+        }
+      }
+    }
   }
   int res = -1;
   for (NDMaterial *m : mats)

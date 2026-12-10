@@ -532,9 +532,9 @@ class LadrunoSANISAND : public ManzariDafalias
     //                         LoadControl step is read after the commit and before
     //                         any update, and the retry after a failed step reads the
     //                         failed trial's tangent before its first update.
-    //   mLadrunoDualStrategy  0 adaptive (DEFAULT), 1 eager (the WP-272 pass inside
-    //                         every integrate), 2 lazy (always record, compute on
-    //                         read). A DIAGNOSTIC (setParameter `dualTangentStrategy`,
+    //   mLadrunoDualStrategy  0 adaptive, 1 eager (the WP-272 pass inside every
+    //                         integrate), 2 lazy (always record, compute on read;
+    //                         the DEFAULT since WP-280, was adaptive). A DIAGNOSTIC (setParameter `dualTangentStrategy`,
     //                         or LADRUNO_SANISAND_DUAL_STRATEGY=adaptive|eager|lazy at
     //                         construction): the tangent handed out is the same bits
     //                         under all three; only the cost moves.
