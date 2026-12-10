@@ -569,6 +569,24 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -cornerSens '" << s << "' (want fd or dual)\n";
         return nullptr;
       }
+    } else if (std::strcmp(flag, "-substep") == 0) {
+      // Ladruno WP-285 (G14): modified-Euler substepping of the stiffness scale with local error
+      // control, tol = 10^-k for an integer k in 1..12 (the wire carries k in slot-30 bits 5-8).
+      double tol = 0.0;
+      numData = 1;
+      int k = 0;
+      bool ok = OPS_GetNumRemainingInputArgs() >= 1 && OPS_GetDoubleInput(&numData, &tol) >= 0 &&
+                std::isfinite(tol) && tol > 0.0;
+      if (ok) {
+        const double lg = -std::log10(tol);
+        k  = static_cast<int>(std::lround(lg));
+        ok = k >= 1 && k <= 12 && std::fabs(lg - k) < 1.0e-9;
+      }
+      if (!ok) {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -substep wants 1e-1 ... 1e-12 (a power of ten)\n";
+        return nullptr;
+      }
+      p.substep_exp = k;
     } else if (std::strcmp(flag, "-rho") == 0) {
       numData = 1;
       if (OPS_GetDoubleInput(&numData, &rho) < 0 || rho < 0.0) {
@@ -579,6 +597,13 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
       opserr << "WARNING LadrunoHS (tag " << tag << "): unknown option '" << flag << "'\n";
       return nullptr;
     }
+  }
+
+  // Ladruno WP-285 (G14): -substep integrates the implicit return map; IMPL-EX has no such map in
+  // its predictor. Refused in either option order (recvSelf refuses the pair as well).
+  if (implex && p.substep_exp > 0) {
+    opserr << "WARNING LadrunoHS (tag " << tag << "): -substep and -implex are exclusive (WP-285)\n";
+    return nullptr;
   }
 
   // Ladruno WP-282 (G03): `-ocrPath auto` is resolved here, once, on the stress as given (the
@@ -962,6 +987,7 @@ void LadrunoHS::resetSmallStrainHistory(void) {
 
 int LadrunoHS::integrate3D(const double epsComp[6]) {
   this->syncStageFromRegistry();
+  substepInfo_ = LadrunoHSKernel::HSSubstepInfo();   // Ladruno WP-285 (G14): this call's diagnostics
   if (stage_ == 0) {
     // Stage 0: pressure-independent linear elastic gravity initialization
     for (int i = 0; i < 6; ++i) {
@@ -1005,7 +1031,11 @@ int LadrunoHS::integrate3D(const double epsComp[6]) {
     double di = epsComp[i] - st_n_.eps[i];
     deps_norm_sq += di * di;
   }
-  ActiveRegime reg = return_map_3d_comp(params_, st_n_, epsComp, st_trial_, Dtan_);
+  // Ladruno WP-285 (G14): -substep integrates the same map in substeps (never with -implex, refused
+  // at parse and in recvSelf); off, the default map as before.
+  ActiveRegime reg = params_.substep_exp > 0
+      ? return_map_3d_comp_substep(params_, st_n_, epsComp, st_trial_, Dtan_, &substepInfo_)
+      : return_map_3d_comp(params_, st_n_, epsComp, st_trial_, Dtan_);
   if (reg == REGIME_REFUSED) {
     return -1;
   }
@@ -1326,6 +1356,8 @@ int LadrunoHS::revertToStart(void) {
 // ===========================================================================
 //  Copies (Propagating State & Refusal Latch per Quirk Rule)
 // ===========================================================================
+// Ladruno WP-285 (G14): both copies are built from params_, so -substep (params_.substep_exp)
+// propagates without code; substepInfo_ (trial-only diagnostics) starts at zero in the copy.
 NDMaterial* LadrunoHS::getCopy(void) {
   this->syncStageFromRegistry();
   LadrunoHS* copy = new LadrunoHS(
@@ -1474,9 +1506,11 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = static_cast<double>(stage_);
   // Ladruno WP-282 G06: slot 30 is a bit field (an exact integer in a double): bit 0 implex,
   // bits 1-2 reserved for PR #1233 (IMPL-EX options), bit 3 strength reduction active, bit 4
-  // stage1Committed_ (G19; review finding 2). A deck without strength reduction that has not
-  // committed a stage-1 step sends 0 / 1 as before.
-  data(c++) = (implex_ ? 1.0 : 0.0) + (srf_state_ != 0 ? 8.0 : 0.0) + (stage1Committed_ ? 16.0 : 0.0);
+  // stage1Committed_ (G19; review finding 2), bits 5-8 the -substep exponent k (WP-285 G14,
+  // 32 k, k = 0..12; later options take bit 9 or higher). A deck without strength reduction or
+  // -substep that has not committed a stage-1 step sends 0 / 1 as before.
+  data(c++) = (implex_ ? 1.0 : 0.0) + (srf_state_ != 0 ? 8.0 : 0.0) + (stage1Committed_ ? 16.0 : 0.0)
+            + 32.0 * params_.substep_exp;
   // Ladruno WP-282 (G03): slot 31 is a small bit field (an exact integer in a double): bit 0
   // has_sig0, bits 1-2 the -ocrPath code + 1 (1 k0nc, 2 radial, 3 auto; 0 = written before
   // WP-282), bit 3 sig0_written (G04, only with bit 0), bits 4-5 its vertical axis (G04: 0 none,
@@ -1597,18 +1631,25 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   bool stage1CommittedWire = false;
   {
     // Ladruno WP-282 G06: slot 30 bit field (see sendSelf), decoded by mask. A non-integer value
-    // or a bit above 4 is a corrupt (or newer) wire, refused. Bits 1-2 (PR #1233's IMPL-EX
+    // or a bit above 8 is a corrupt (or newer) wire, refused. Bits 1-2 (PR #1233's IMPL-EX
     // options) are accepted and not read on this branch. Bit 3: the database was written during
     // a strength reduction. Its factor and reference strengths are not on the wire, so the point
     // comes back with the reduced strengths, the frozen cap / K0nc and the zero-step return, in
     // state -1: Msf is refused from here on (strengthReductionUpdate). Bit 4: stage1Committed_.
+    // Bits 5-8 (WP-285 G14): the -substep exponent k; k > 12, or k > 0 with implex, is refused.
+    // A binary from before WP-285 refuses a database written with -substep on (v > 31): fail
+    // closed, as intended.
     const double v = data(c++);
-    const int f = (std::isfinite(v) && v >= 0.0 && v <= 31.0 && v == std::floor(v))
-                      ? static_cast<int>(v) : -1;
+    int f = (std::isfinite(v) && v >= 0.0 && v <= 511.0 && v == std::floor(v))
+                ? static_cast<int>(v) : -1;
+    const int k_sub = (f >= 0) ? ((f >> 5) & 15) : 0;
+    if (f >= 0 && (k_sub > 12 || (k_sub > 0 && (f & 1) != 0))) f = -1;
     if (f < 0) {
-      opserr << "LadrunoHS::recvSelf - corrupt wire: implex / strength-reduction code = " << v << "\n";
+      opserr << "LadrunoHS::recvSelf - corrupt wire: implex / strength-reduction / substep code = " << v
+             << "\n";
       return -1;
     }
+    params_.substep_exp      = k_sub;   // Ladruno WP-285 (G14), before params_.finalize() below
     implex_                  = (f & 1) != 0;
     srf_state_               = (f & 8) ? -1 : 0;
     params_.zero_step_return = (f & 8) != 0;
@@ -2202,6 +2243,8 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
   if (params_.use_small_strain) {
     s << "  HSsmall: G0_ref=" << params_.G0_ref << " gamma_07=" << params_.gamma_07 << endln;
   }
+  if (params_.substep_exp > 0)   // Ladruno WP-285 (G14)
+    s << "  substep tol 1e-" << params_.substep_exp << " (modified Euler on the stiffness scale)" << endln;
 }
 
 // ===========================================================================
@@ -2255,6 +2298,10 @@ Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
     return new MaterialResponse(this, 16, Vector(2));
   if (std::strcmp(a, "strengthReduction") == 0 || std::strcmp(a, "srf") == 0)
     return new MaterialResponse(this, 17, Vector(7));
+  // Ladruno WP-285 (G14): substepStats = [accepted, rejected, forced, projected, tangent_fallback]
+  // of this point's last trial call (all 0 without -substep, and at stage 0).
+  if (std::strcmp(a, "substepStats") == 0)
+    return new MaterialResponse(this, 18, Vector(5));
 
   return NDMaterial::setResponse(argv, argc, s);
 }
@@ -2401,6 +2448,16 @@ int LadrunoHS::getResponse(int responseID, Information& matInfo) {
         v(4) = params_.psi_deg;
         v(5) = params_.sigma_t;
         v(6) = params_.K0nc;
+      }
+      return 0;
+    case 18:   // Ladruno WP-285 (G14)
+      if (matInfo.theVector) {
+        Vector& v = *(matInfo.theVector);
+        v(0) = static_cast<double>(substepInfo_.accepted);
+        v(1) = static_cast<double>(substepInfo_.rejected);
+        v(2) = static_cast<double>(substepInfo_.forced);
+        v(3) = static_cast<double>(substepInfo_.projected);
+        v(4) = static_cast<double>(substepInfo_.tangent_fallback);
       }
       return 0;
     default:

@@ -52,6 +52,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 #include "LadrunoDual.h"
 
@@ -168,6 +169,11 @@ struct HSParams {
   // WP-282 G06: strength-reduction mode only. A zero strain increment still returns a committed
   // stress that violates the (reduced) surfaces. false = the shipped nil-step shortcut.
   bool   zero_step_return = false;
+  // Ladruno WP-285 (G14): -substep <tol>, tol = 10^-substep_exp. 0 = off (the default map, one
+  // return_map_3d_comp per call); k in 1..12 = modified-Euler substepping of the stiffness scale s
+  // with local error control (return_map_3d_comp_substep). A parse-time constant (slot-30 bits 5-8
+  // of the wire); nothing is derived from it.
+  int    substep_exp = 0;
 
   // Cap parameters (<= 0 -> closed-form auto-calibration from Eoed_ref & K0nc):
   double alpha_cap      = -1.0;
@@ -261,6 +267,7 @@ struct HSParams {
     // asks c >= 0. Written !(c >= 0) so NaN is refused too.
     if (!(c >= 0.0)) return false;
     if (use_small_strain && (G0_ref <= 0.0 || gamma_07 <= 0.0)) return false;
+    if (substep_exp < 0 || substep_exp > 12) return false;   // Ladruno WP-285 (G14)
 
     phi     = phi_deg * (kPi / 180.0);
     psi     = psi_deg * (kPi / 180.0);
@@ -2180,6 +2187,27 @@ inline bool solve_tension_corner(
 }
 
 // ---------------------------------------------------------------------------
+//  Ladruno WP-285 (G14): optional hooks of return_map_3d_comp, used only by the -substep driver
+//  (return_map_3d_comp_substep below).
+//    s_override   replaces the stiffness scale s_n of the committed stress;
+//    ds_deps_ext  d(s)/d(eps_new) of that scale (6, Voigt, engineering shear). Ge (HS: Gur_ref s;
+//                 HSsmall: G_sec, with G0 and Gur both proportional to s) is homogeneous of degree 1
+//                 in s and Ke is proportional to Ge, so dGe/ds = Ge / s: dGe_deps gains
+//                 (Ge / s) ds/deps and C_e the trial-stress term (kappa deps_v m + 2 deps_dev) (x)
+//                 that, and the existing composition then returns the exact derivative of the map
+//                 with s = s(eps_new), with -cornerSens fd or dual alike.
+//  Default-constructed (both null) it is the default map, bit for bit: two null tests, no other
+//  arithmetic. Taken by const REFERENCE, never as trailing pointers: PR #1233 appends
+//  `bool doTangent = true` to this signature, and a pointer argument converts to bool silently, so
+//  in one merge order a call passing a pointer would bind it to doTangent and drop the override.
+//  A struct reference does not convert to bool (nor a bool to it): either order fails to compile.
+// ---------------------------------------------------------------------------
+struct HSReturnHooks {
+  const double* s_override  = nullptr;
+  const double* ds_deps_ext = nullptr;
+};
+
+// ---------------------------------------------------------------------------
 //  Master 3D Constitutive Return Map (Compression-Positive Mechanics Sign)
 // ---------------------------------------------------------------------------
 inline ActiveRegime return_map_3d_comp(
@@ -2187,7 +2215,8 @@ inline ActiveRegime return_map_3d_comp(
     const HSState& st_n,
     const double eps_new[6],
     HSState& st_new,
-    double C_alg[6][6]) {
+    double C_alg[6][6],
+    const HSReturnHooks& hooks = HSReturnHooks()) {
   static constexpr double I6_M[6] = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
 
   st_new = st_n;
@@ -2228,6 +2257,7 @@ inline ActiveRegime return_map_3d_comp(
     double ds_dp = 0.0, ds_dq = 0.0;
     stiffness_scale_and_derivs(p, 0.0, 0.0, s_n, ds_dp, ds_dq);
   }
+  if (hooks.s_override) s_n = *hooks.s_override;   // Ladruno WP-285 (G14): -substep only
 
   double Ge = p.Gur_ref * s_n;
   double C_e_alg[6][6];
@@ -2237,6 +2267,18 @@ inline ActiveRegime return_map_3d_comp(
       st_new.e_dev, st_new.H_hist, st_new.is_virgin,
       C_e_alg, dGe_deps, &st_new.gamma_hist_max);
   double Ke = (p.Kur_ref / p.Gur_ref) * Ge;
+  if (hooks.ds_deps_ext) {
+    // Ladruno WP-285 (G14): -substep only. s = s(eps_new) (the modified-Euler mean scale of pass 2):
+    // dGe/deps += (Ge / s) ds/deps, d(sig_tr)/deps += (kappa deps_v m + 2 deps_dev) (x) that.
+    const double kap = p.Kur_ref / p.Gur_ref;
+    const double dd[6] = {deps[0] - deps_v / 3.0, deps[1] - deps_v / 3.0, deps[2] - deps_v / 3.0,
+                          0.5 * deps[3], 0.5 * deps[4], 0.5 * deps[5]};
+    for (int j = 0; j < 6; ++j) {
+      const double g = (Ge / s_n) * hooks.ds_deps_ext[j];
+      dGe_deps[j] += g;
+      for (int i = 0; i < 6; ++i) C_e_alg[i][j] += (kap * deps_v * I6_M[i] + 2.0 * dd[i]) * g;
+    }
+  }
 
   double deps_dev_sig[6] = {
       deps[0] - deps_v / 3.0,
@@ -2502,6 +2544,38 @@ inline ActiveRegime return_map_3d_comp(
 }
 
 // ---------------------------------------------------------------------------
+//  Ladruno WP-285 (G14): the stiffness scale s(sigma) and its gradient ds/dsigma
+// ---------------------------------------------------------------------------
+//  The same calls, in the same order, as return_map_3d_comp's committed-stress block, so s is
+//  bitwise the kernel's s_n for the same stress (kernel_check's zero-increment and first-pass
+//  identity gates assert it). grad (6, Voigt) has invariants_and_lode_grad's convention, the
+//  derivative by the Voigt stress entry (dq[3] = 3 s3 / q):
+//    grad = ds/dp m / 3 + ds/dq dq/dsig + ds/dk3 dk3/dx dx/dsig,
+//  and 0 at the exactly stress-free state (the p_min floor, flat there).
+inline double stiffness_scale_at(const HSParams& p, const double sig[6], double grad[6]) {
+  static constexpr double I6_M[6] = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
+  double norm_sig = 0.0;
+  for (int i = 0; i < 6; ++i) norm_sig += sig[i] * sig[i];
+  double s = 1.0;
+  for (int i = 0; i < 6; ++i) grad[i] = 0.0;
+  if (norm_sig > 1.0e-24) {
+    double p_m = 0.0, q = 0.0, x = 1.0, Th = 1.0, dTh_dx = 0.0;
+    double k3 = 1.0 / 3.0, dk3_dx = 0.0, Th_sig = 1.0, dTh_sig_dx = 0.0;
+    double dq[6], dTh[6], dx[6];
+    invariants_and_lode_grad(p, sig, p_m, q, x, Th, dq, dTh, dx);
+    lode_factors_and_derivs(p, x, Th, dTh_dx, k3, dk3_dx, Th_sig, dTh_sig_dx);
+    double ds_dp = 0.0, ds_dq = 0.0, ds_dk3 = 0.0;
+    stiffness_scale_and_derivs(p, p_m, q, s, ds_dp, ds_dq, k3, &ds_dk3);
+    for (int i = 0; i < 6; ++i)
+      grad[i] = ds_dp * I6_M[i] / 3.0 + ds_dq * dq[i] + ds_dk3 * dk3_dx * dx[i];
+  } else {
+    double ds_dp = 0.0, ds_dq = 0.0;
+    stiffness_scale_and_derivs(p, 0.0, 0.0, s, ds_dp, ds_dq);
+  }
+  return s;
+}
+
+// ---------------------------------------------------------------------------
 //  IMPL-EX elastic predictor (Oliver et al. 2008) of LadrunoHS::integrate3D
 // ---------------------------------------------------------------------------
 //  Moved here verbatim from LadrunoHS.cpp (WP-268) so the IMPL-EX identity gate
@@ -2559,6 +2633,219 @@ inline void implex_predictor_3d_comp(
     for (int i = 0; i < 6; ++i)
       for (int j = 0; j < 6; ++j) C_exact[i][j] = C_iso[i][j];
   }
+}
+
+// ---------------------------------------------------------------------------
+//  Ladruno WP-285 (G14): -substep, modified-Euler substepping of the stiffness scale s
+// ---------------------------------------------------------------------------
+//  return_map_3d_comp freezes the elastic moduli at the committed stress (Ge = Gur_ref s_n): a
+//  forward-Euler predictor on s, first order in the step size (soft-clay oedometer: 4-9 % at 16
+//  steps, 0.25-0.63 % at 256). This driver splits the increment into substeps [T, Tb] of the
+//  linear strain path and runs the unchanged return map twice per substep, from the substep's
+//  start state S:
+//    pass 1  s_a = s(sig_S)                         (forward Euler: the default map from S);
+//    pass 2  s_m = (s_a + s(sig_1)) / 2             (modified Euler), with ds_m/deps;
+//  err = max(|sig_2 - sig_1|, |p_p2 - p_p1|, 3 Gur_ref s_m |gamma_p2 - gamma_p1|) / max(|sig_2|, p_min),
+//  accepted when err <= tol = 10^-substep_exp (Sloan et al. 2001, relative error with a stress
+//  floor). Every evolved variable is in the error or cannot differ between the passes: p_p (a
+//  stress) enters as is, gamma_p as the q error 3 G dgamma_p of the same size (its stress-free
+//  regimes, failure and failure+cap, are where a stress-only test would miss it, WP-128); the void
+//  ratio, e_dev, H, is_virgin and gamma_hist_max are functions of the strain path alone
+//  (hssmall_predictor reads no s), identical in both passes. Step control: q = 0.9 sqrt(tol / err)
+//  clamped to [0.1, 2], dT_min = 1/4096 of the increment, no step size remembered between calls
+//  (the result depends on (st_n, eps_new) only: threads, restarts and call history cannot move it).
+//  Traps designed out (quirks WP-285-hs-substep-dtmin-float-compare, -apex-absorption):
+//    * the realized h = (T + dT_min) - T can round to just above dT_min: the minimum is compared
+//      with a 1e-9 relative slack, and more than 16384 attempts refuse;
+//    * a committed stress outside the tension cutoff (p < p_cut: a stress-free cohesionless start),
+//      and any committed stress in the strength-reduction mode (p.zero_step_return: the reduced
+//      surfaces may exclude it), is first returned with a ZERO strain increment of the default map
+//      (the nil step when it is admissible), else the first small substep lands at the apex and
+//      absorbs a schedule-dependent part of the strain, or is forced at dT_min; a projection that
+//      does not reach p >= p_cut refuses. A zero increment in the strength-reduction mode is that
+//      projection alone: one default call, bit for bit.
+//  Returned tangent: K = 1 substep, the exact derivative of pass 2 (ds_m/deps included, the hooks
+//  of return_map_3d_comp); K > 1, the forward difference (h = 1e-7 max(|deps|, 1e-4)) of the whole
+//  substepped map with the accepted schedule frozen, the numerical consistent tangent of
+//  Perez-Foguet, Rodriguez-Ferran & Huerta (2000); if a perturbed run is refused, the last substep's
+//  tangent is kept and counted (tangent_fallback). Cost: 2K return maps, plus 12K for the tangent
+//  when K > 1. Everything is local (the schedule vector is allocated only when K > 1); nothing is
+//  static, so the driver is re-entrant on different instances (WP-258).
+struct HSSubstepInfo {
+  int accepted         = 0;  // substeps accepted, K
+  int rejected         = 0;  // substeps rejected (err > tol, or a pass refused)
+  int forced           = 0;  // substeps accepted at dT_min with err > tol
+  int projected        = 0;  // 1: the committed state was returned with a zero increment first
+  int tangent_fallback = 0;  // 1: a frozen-schedule re-run was refused, last-substep tangent kept
+};
+
+// One substepped integration. fixed_T (the end points Tb of an accepted schedule, last = 1) replays
+// that schedule with no error control (the frozen-schedule map of the tangent); used_T receives the
+// accepted end points when K > 1 (left empty when the first substep is the whole increment).
+inline ActiveRegime return_map_3d_comp_substep_run(
+    const HSParams& p, const HSState& st_n, const double eps_new[6],
+    HSState& st_new, double C_alg[6][6], HSSubstepInfo& info,
+    const std::vector<double>* fixed_T, std::vector<double>* used_T) {
+  const double tol    = std::pow(10.0, -static_cast<double>(p.substep_exp));
+  const double dTmin  = 1.0 / 4096.0;
+  const double at_min = dTmin * (1.0 + 1.0e-9);
+  const int max_attempts = 16384;
+
+  // (a) the default map's refusal of a wild increment (|deps| > 5, or NaN), here too: the
+  //     substeps of such an increment would each pass the per-call guard.
+  double deps[6];
+  double norm_sq = 0.0;
+  for (int i = 0; i < 6; ++i) {
+    deps[i] = eps_new[i] - st_n.eps[i];
+    norm_sq += deps[i] * deps[i];
+  }
+  if (!(norm_sq <= 25.0)) return REGIME_REFUSED;
+
+  // Strength-reduction mode (p.zero_step_return, WP-282 G06), zero increment: the return of the
+  // committed stress onto the reduced surfaces is not a strain path. Substepping it repeats the
+  // same zero step at every Tb (the error cannot shrink with the substep) and ends on a nil
+  // substep reported ELASTIC; one default call is the answer, bit for bit.
+  if (p.zero_step_return && norm_sq <= 1.0e-30) {
+    info.accepted = 1;
+    return return_map_3d_comp(p, st_n, eps_new, st_new, C_alg);
+  }
+
+  // (b) admissibility projection at T = 0: a zero strain increment of the default map (its tension
+  //     branch runs first; in the strength-reduction mode it also returns a stress the reduced
+  //     surfaces exclude, and is the nil step when the stress is admissible). Without it the
+  //     first substeps absorb a schedule-dependent part of the strain at the apex (quirk
+  //     WP-285-hs-substep-apex-absorption).
+  HSState S = st_n;
+  const double p_n   = (st_n.sig[0] + st_n.sig[1] + st_n.sig[2]) / 3.0;
+  const double p_cut = std::max(p.p_min - p.a_apex, -p.sigma_t);
+  if (p_n < p_cut || p.zero_step_return) {
+    double Cz[6][6];
+    if (return_map_3d_comp(p, st_n, st_n.eps, S, Cz) == REGIME_REFUSED) return REGIME_REFUSED;
+    const double p_s = (S.sig[0] + S.sig[1] + S.sig[2]) / 3.0;
+    // the zero step can come back unprojected (no regime solves and the nil-step shortcut keeps
+    // the committed stress): refuse rather than substep from an inadmissible stress
+    if (!(p_s >= p_cut - 1.0e-12 * std::max(1.0, std::abs(p_cut)))) return REGIME_REFUSED;
+    for (int i = 0; i < 6; ++i)
+      if (S.sig[i] != st_n.sig[i]) info.projected = 1;
+  }
+
+  // (c) substeps
+  double T = 0.0, dT = 1.0;
+  ActiveRegime reg = REGIME_ELASTIC;
+  std::size_t k = 0;
+  int attempts = 0;
+  while (T < 1.0) {
+    if (++attempts > max_attempts) return REGIME_REFUSED;
+    if (fixed_T && k >= fixed_T->size()) return REGIME_REFUSED;
+    const double Tb = fixed_T ? (*fixed_T)[k] : std::min(1.0, T + dT);
+    const double h  = Tb - T;
+    double eb[6];
+    for (int i = 0; i < 6; ++i) eb[i] = (Tb >= 1.0) ? eps_new[i] : st_n.eps[i] + Tb * deps[i];
+
+    double g_a[6], g_1[6];
+    const double s_a = stiffness_scale_at(p, S.sig, g_a);
+    HSReturnHooks h1;
+    h1.s_override = &s_a;
+    HSState S1, S2;
+    double C1[6][6], C2[6][6];
+    ActiveRegime r1 = return_map_3d_comp(p, S, eb, S1, C1, h1);
+    ActiveRegime r2 = REGIME_REFUSED;
+    double s_m = s_a;
+    if (r1 != REGIME_REFUSED) {
+      const double s_1 = stiffness_scale_at(p, S1.sig, g_1);
+      s_m = 0.5 * (s_a + s_1);
+      double dsm[6];
+      for (int j = 0; j < 6; ++j) {
+        double acc = 0.0;
+        for (int i = 0; i < 6; ++i) acc += g_1[i] * C1[i][j];
+        dsm[j] = 0.5 * acc;
+      }
+      HSReturnHooks h2;
+      h2.s_override  = &s_m;
+      h2.ds_deps_ext = dsm;
+      r2 = return_map_3d_comp(p, S, eb, S2, C2, h2);
+    }
+    if (r1 == REGIME_REFUSED || r2 == REGIME_REFUSED) {
+      if (fixed_T || h <= at_min) return REGIME_REFUSED;
+      ++info.rejected;
+      dT = std::max(0.25 * h, dTmin);
+      continue;
+    }
+
+    double d2 = 0.0, n2 = 0.0;
+    for (int i = 0; i < 6; ++i) {
+      const double d = S2.sig[i] - S1.sig[i];
+      d2 += d * d;
+      n2 += S2.sig[i] * S2.sig[i];
+    }
+    double e_abs = std::sqrt(d2);
+    e_abs = std::max(e_abs, std::abs(S2.p_p - S1.p_p));
+    e_abs = std::max(e_abs, 3.0 * p.Gur_ref * s_m * std::abs(S2.gamma_p - S1.gamma_p));
+    const double err = e_abs / std::max(std::sqrt(n2), p.p_min);
+    if (!std::isfinite(err)) return REGIME_REFUSED;
+
+    if (fixed_T || err <= tol || h <= at_min) {
+      if (!fixed_T && err > tol) ++info.forced;
+      ++info.accepted;
+      S   = S2;
+      T   = Tb;
+      reg = r2;
+      for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j) C_alg[i][j] = C2[i][j];
+      if (used_T && !(k == 0 && Tb >= 1.0)) used_T->push_back(Tb);
+      ++k;
+      const double q = (err > 0.0) ? 0.9 * std::sqrt(tol / err) : 2.0;
+      dT = std::max(dTmin, h * std::min(2.0, std::max(0.1, q)));
+      if (T < 1.0) dT = std::min(dT, 1.0 - T);
+    } else {
+      ++info.rejected;
+      dT = std::max(dTmin, h * std::max(0.1, 0.9 * std::sqrt(tol / err)));
+    }
+  }
+  st_new = S;
+  return reg;
+}
+
+// The material's entry point under -substep (LadrunoHS::integrate3D): one substepped
+// integration, then the tangent (see the block comment above). used_T, if given, receives the
+// accepted schedule when K > 1 (the kernel_check FD gates replay it).
+inline ActiveRegime return_map_3d_comp_substep(
+    const HSParams& p, const HSState& st_n, const double eps_new[6],
+    HSState& st_new, double C_alg[6][6], HSSubstepInfo* info = nullptr,
+    std::vector<double>* used_T = nullptr) {
+  HSSubstepInfo loc;
+  std::vector<double> sched_local;
+  std::vector<double>& sched = used_T ? *used_T : sched_local;
+  sched.clear();
+  const ActiveRegime reg = return_map_3d_comp_substep_run(p, st_n, eps_new, st_new, C_alg, loc, nullptr, &sched);
+  if (reg != REGIME_REFUSED && sched.size() > 1) {
+    double n2 = 0.0;
+    for (int i = 0; i < 6; ++i) n2 += (eps_new[i] - st_n.eps[i]) * (eps_new[i] - st_n.eps[i]);
+    const double hfd = 1.0e-7 * std::max(std::sqrt(n2), 1.0e-4);
+    double Cfd[6][6];
+    bool ok = true;
+    for (int j = 0; j < 6 && ok; ++j) {
+      double ep[6];
+      for (int i = 0; i < 6; ++i) ep[i] = eps_new[i];
+      ep[j] += hfd;
+      HSState sp;
+      double Cp[6][6];
+      HSSubstepInfo dummy;
+      if (return_map_3d_comp_substep_run(p, st_n, ep, sp, Cp, dummy, &sched, nullptr) == REGIME_REFUSED) {
+        ok = false;
+        break;
+      }
+      for (int i = 0; i < 6; ++i) Cfd[i][j] = (sp.sig[i] - st_new.sig[i]) / hfd;
+    }
+    if (ok) {
+      for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j) C_alg[i][j] = Cfd[i][j];
+    } else {
+      loc.tangent_fallback = 1;
+    }
+  }
+  if (info) *info = loc;
+  return reg;
 }
 
 }  // namespace LadrunoHSKernel

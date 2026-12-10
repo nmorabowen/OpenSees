@@ -4,12 +4,14 @@
 // or:
 //   cl /EHsc /O2 /std:c++17 tests\ladruno_hs_kernel_check.cpp /I SRC\material\nD
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <iomanip>
+#include <vector>
 
 #include "LadrunoHSKernel.h"
 
@@ -403,6 +405,369 @@ static int check_g08_strain_origin() {
   }
   return 0;
 }
+
+// WP-285 (G14): -substep, the modified-Euler substepping of the stiffness scale with local error
+// control (return_map_3d_comp_substep). Built only against the current header (the pre-WP-268 one
+// has no driver) and printing only to stderr (the WP-268 lane compares stdout). Exit codes 26-29
+// (the WP-285 allocation: G08 24-25, G14 26-29, G07 33). The bars of 26, 27, 28a and 29 are the G14
+// spec's (fixed before any run, from its prototype g14_proto.cpp); 28b, 28c and the projection and
+// wild-increment criteria were added for the critic's corrections and fixed 2026-12-10 on a
+// scratch copy of the kernel, before the first run against the fork header:
+//   26  K = 1: the returned tangent, the exact derivative of pass 2 with ds_m/deps, against a
+//       central FD (delta 1e-7) of the one-substep map (schedule {1}), Frobenius relative <= 1e-6,
+//       -cornerSens fd and dual; each case must take exactly one substep. Prototype 1.6e-10 to
+//       4.0e-7; without the ds_m/deps term 7.6e-4 to 7.6e-3, so the bar discriminates. No
+//       stress-free state and no |deps| < 1e-4 (the central FD truncation there is 6e-4).
+//   27  K > 1: the returned forward-FD tangent against a central FD (delta 1e-7) of the map with
+//       the accepted schedule frozen, Frobenius relative <= 1e-4; each case must take more than one
+//       substep. Prototype 2.6e-8 to 3.1e-5 (regime 4, the error scales with the FD step); the
+//       free-schedule derivative is 2.2e-3 to 1.8e-2 off and the last-substep tangent 6.5e-2 to 0.69.
+//   28  identities, bit for bit (memcmp): (a) a ZERO increment gives return_map_3d_comp's stress,
+//       tangent and regime (4 stresses x mc/mn x HS/HSsmall, zero_step_return off: with it on, a
+//       zero step from an inadmissible stress is a real return, see (c)); (b) the
+//       first pass of the first substep, return_map_3d_comp with s_override = stiffness_scale_at of
+//       the committed stress, is return_map_3d_comp for nonzero increments too (the helper repeats
+//       the kernel's s_n arithmetic; 16 states x 4 increments x fd/dual); (c) the strength-reduction
+//       mode (check_g06_zero_step's state and reduction): a zero increment is the default map bit for
+//       bit (the driver hands it over: substepping a zero step repeats it at every Tb, 13 substeps
+//       and one forced on the scratch kernel, and ends on a nil substep reported ELASTIC); three
+//       nonzero increments from the now inadmissible stress are projected first (projected = 1)
+//       and take no forced substep, end inside the reduced failure surface (G06's bar
+//       Theta q - M_c (p + a) <= 1e-9 (p + a)) with a finite tangent. Without the projection in
+//       this mode the first substep is forced at dT_min (forced = 1 on the scratch kernel).
+//   29  stress-free cohesionless sand (p_n = 0 < p_cut = p_min): every call projects first (zero
+//       strain; p >= p_cut after it, the guard the driver refuses on), sigma_33(eps_33) on 25 points
+//       in [5.8e-4, 6.4e-4] is continuous: max neighbour difference <= 2 x the mean (without the
+//       projection the prototype gives about 25, a jump of 0.198 against 0.008, where K changes
+//       from 89 to 95; 12 on the scratch kernel with this check's spacing); and a wild increment
+//       (|deps| = 4.99, just under the default map's refusal at 5) ends, refused or finite, within 16384 attempts and 30 s wall clock (the worst case is
+//       16384 attempts x 2 return maps plus 6 x 2 x 4097 frozen re-runs, about 82k maps; 30 s
+//       catches a hang, not a slow machine).
+//   SUBSTEP <check> <case> <values> lines on stderr, read by test_ladruno_hs_kernel_cpp.py.
+static bool g14_same_state(const HSState& a, const HSState& b) {
+  return std::memcmp(a.sig, b.sig, sizeof(a.sig)) == 0 && std::memcmp(a.eps, b.eps, sizeof(a.eps)) == 0 &&
+         std::memcmp(&a.gamma_p, &b.gamma_p, sizeof(double)) == 0 &&
+         std::memcmp(&a.p_p, &b.p_p, sizeof(double)) == 0 &&
+         std::memcmp(&a.void_ratio, &b.void_ratio, sizeof(double)) == 0 &&
+         std::memcmp(a.e_dev, b.e_dev, sizeof(a.e_dev)) == 0 &&
+         std::memcmp(a.H_hist, b.H_hist, sizeof(a.H_hist)) == 0 && a.is_virgin == b.is_virgin &&
+         std::memcmp(&a.gamma_hist_max, &b.gamma_hist_max, sizeof(double)) == 0 &&
+         std::memcmp(a.e_dev_ref, b.e_dev_ref, sizeof(a.e_dev_ref)) == 0;
+}
+
+static HSParams g14_clay(int corner, bool small) {
+  HSParams p;
+  p.E50_ref = 3000.0; p.Eoed_ref = 2000.0; p.Eur_ref = 12000.0; p.m = 1.0; p.c = 4.0;
+  p.phi_deg = 23.0; p.psi_deg = 0.0; p.nu_ur = 0.2; p.p_ref = 100.0; p.Rf = 0.9; p.K0nc = 0.61;
+  if (small) { p.use_small_strain = true; p.G0_ref = 30000.0; p.gamma_07 = 2.0e-4; }
+  p.corner_sens = corner;
+  p.substep_exp = 4;
+  return p;
+}
+
+// central FD (delta 1e-7) of the substepped map with the schedule `sched` frozen
+static void g14_central_fd(const HSParams& p, const HSState& st, const double eps[6],
+                           const std::vector<double>& sched, double Cfd[6][6], bool& ok) {
+  const double d = 1.0e-7;
+  ok = true;
+  for (int j = 0; j < 6; ++j) {
+    double ep[6], em[6];
+    for (int i = 0; i < 6; ++i) { ep[i] = eps[i]; em[i] = eps[i]; }
+    ep[j] += d;
+    em[j] -= d;
+    HSState sp, sm;
+    double Cp[6][6], Cm[6][6];
+    HSSubstepInfo ip, im;
+    if (return_map_3d_comp_substep_run(p, st, ep, sp, Cp, ip, &sched, nullptr) == REGIME_REFUSED ||
+        return_map_3d_comp_substep_run(p, st, em, sm, Cm, im, &sched, nullptr) == REGIME_REFUSED) {
+      ok = false;
+      return;
+    }
+    for (int i = 0; i < 6; ++i) Cfd[i][j] = (sp.sig[i] - sm.sig[i]) / (2.0 * d);
+  }
+}
+
+static int check_g14_substep() {
+  std::cerr << std::setprecision(6);
+  const double zero6[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  const double s200[6]  = {200.0, 122.0, 122.0, 0.0, 0.0, 0.0};
+  const double s10[6]   = {10.0, 10.0, 10.0, 0.0, 0.0, 0.0};
+  const double e_k1a[6] = {3e-5, -1e-5, 2e-4, 2e-5, -1e-5, 5e-6};
+  const double e_k1b[6] = {-1e-5, 0.0, -2e-5, 1e-5, 0.0, 0.0};
+  const double e_k1c[6] = {1e-4, 1e-4, 1e-4, 0.0, 0.0, 0.0};
+  const double e_gen[6] = {3e-3, -1e-3, 2e-2, 2e-3, -1e-3, 5e-4};
+  const double e_unl[6] = {-1e-3, 0.0, -2e-3, 1e-3, 0.0, 0.0};
+  const double e_oed[6] = {0.0, 0.0, 2e-2, 0.0, 0.0, 0.0};
+
+  // ---- 26: K = 1 --------------------------------------------------------------------------
+  for (int corner : {CORNER_SENS_FD, CORNER_SENS_DUAL}) {
+    HSParams p = g14_clay(corner, false), ps = g14_clay(corner, true);
+    if (!p.finalize() || !ps.finalize()) return 26;
+    HSState k0, k0s, i10;
+    initialize_state_with_history(p, s200, k0, OCR_PATH_K0NC);
+    initialize_state_with_history(ps, s200, k0s, OCR_PATH_K0NC);
+    initialize_state_with_history(p, s10, i10, OCR_PATH_AUTO_ISO);
+    struct Case { const char* name; const HSParams* p; const HSState* st; const double* e; };
+    const Case cases[] = {{"k0_200_k1a", &p, &k0, e_k1a}, {"k0_200_k1b", &p, &k0, e_k1b},
+                          {"k0_200_k1c", &p, &k0, e_k1c}, {"hss_k0_200_k1b", &ps, &k0s, e_k1b},
+                          {"sig10_k1a", &p, &i10, e_k1a}};
+    for (const Case& c : cases) {
+      HSState out;
+      double C[6][6], Cfd[6][6];
+      HSSubstepInfo info;
+      std::vector<double> sched;
+      const ActiveRegime reg = return_map_3d_comp_substep(*c.p, *c.st, c.e, out, C, &info, &sched);
+      if (reg == REGIME_REFUSED || info.accepted != 1) {
+        std::fprintf(stderr, "FAIL [g14 26 %s corner %d]: regime %d, K = %d (want 1)\n", c.name, corner,
+                     static_cast<int>(reg), info.accepted);
+        return 26;
+      }
+      const std::vector<double> one(1, 1.0);
+      bool ok = false;
+      g14_central_fd(*c.p, *c.st, c.e, one, Cfd, ok);
+      const double rel = ok ? frob_norm_diff(C, Cfd) / frob_norm(Cfd) : 1.0;
+      std::cerr << "SUBSTEP 26 " << c.name << " " << corner << " " << static_cast<int>(reg) << " "
+                << info.accepted << " " << rel << "\n";
+      if (!(rel <= 1.0e-6)) {
+        std::fprintf(stderr, "FAIL [g14 26 %s corner %d]: |C - FD| / |FD| = %.3e > 1e-6\n", c.name, corner, rel);
+        return 26;
+      }
+    }
+  }
+
+  // ---- 27: K > 1 --------------------------------------------------------------------------
+  {
+    HSParams p = g14_clay(CORNER_SENS_FD, false), ps = g14_clay(CORNER_SENS_FD, true);
+    if (!p.finalize() || !ps.finalize()) return 27;
+    HSState fr, k0, k0s, i10;
+    initialize_state_with_history(p, zero6, fr, OCR_PATH_K0NC);
+    initialize_state_with_history(p, s200, k0, OCR_PATH_K0NC);
+    initialize_state_with_history(ps, s200, k0s, OCR_PATH_K0NC);
+    initialize_state_with_history(p, s10, i10, OCR_PATH_AUTO_ISO);
+    struct Case { const char* name; const HSParams* p; const HSState* st; const double* e; };
+    const Case cases[] = {{"free_oed", &p, &fr, e_oed},       {"sig10_oed", &p, &i10, e_oed},
+                          {"sig10_gen", &p, &i10, e_gen},     {"k0_200_unl", &p, &k0, e_unl},
+                          {"k0_200_gen", &p, &k0, e_gen},     {"hss_k0_200_gen", &ps, &k0s, e_gen},
+                          {"hss_k0_200_unl", &ps, &k0s, e_unl}};
+    for (const Case& c : cases) {
+      HSState out;
+      double C[6][6], Cfd[6][6];
+      HSSubstepInfo info;
+      std::vector<double> sched;
+      const ActiveRegime reg = return_map_3d_comp_substep(*c.p, *c.st, c.e, out, C, &info, &sched);
+      if (reg == REGIME_REFUSED || info.accepted < 2 || static_cast<int>(sched.size()) != info.accepted ||
+          info.tangent_fallback != 0) {
+        std::fprintf(stderr, "FAIL [g14 27 %s]: regime %d, K = %d, schedule %d, fallback %d\n", c.name,
+                     static_cast<int>(reg), info.accepted, static_cast<int>(sched.size()), info.tangent_fallback);
+        return 27;
+      }
+      bool ok = false;
+      g14_central_fd(*c.p, *c.st, c.e, sched, Cfd, ok);
+      const double rel = ok ? frob_norm_diff(C, Cfd) / frob_norm(Cfd) : 1.0;
+      std::cerr << "SUBSTEP 27 " << c.name << " " << static_cast<int>(reg) << " " << info.accepted << " "
+                << info.rejected << " " << rel << "\n";
+      if (!(rel <= 1.0e-4)) {
+        std::fprintf(stderr, "FAIL [g14 27 %s]: |C - FD| / |FD| = %.3e > 1e-4\n", c.name, rel);
+        return 27;
+      }
+    }
+  }
+
+  // ---- 28: identities ---------------------------------------------------------------------
+  {
+    const double sigs[4][6] = {{150.0, 95.0, 65.0, 12.0, -8.0, 5.0}, {100.0, 38.0, 38.0, 0.0, 0.0, 0.0},
+                               {100.0, 100.0, 100.0, 0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}};
+    const double incs[4][6] = {{-1.0e-4, 5.0e-5, 5.0e-5, -2.0e-5, 1.0e-5, -1.0e-5},
+                               {1.2e-3, -4.0e-4, -5.0e-4, 3.0e-4, -1.0e-4, 1.0e-4},
+                               {2.0e-3, 1.9e-3, 1.8e-3, 1.0e-4, -5.0e-5, 5.0e-5},
+                               {1.5e-3, 0.0, 0.0, 1.0e-4, -5.0e-5, 3.0e-5}};
+    int n_zero = 0, n_first = 0;
+    for (int lode : {LODE_MC, LODE_MN})
+      for (int small : {0, 1})
+        for (int corner : {CORNER_SENS_FD, CORNER_SENS_DUAL}) {
+          HSParams p;
+          p.E50_ref = 37000.0; p.Eoed_ref = 29600.0; p.Eur_ref = 90000.0; p.m = 0.5; p.c = 5.0;
+          p.phi_deg = 38.0; p.psi_deg = 10.0; p.K0nc = 0.38; p.lode_shape = lode; p.corner_sens = corner;
+          if (small) { p.use_small_strain = true; p.G0_ref = 150000.0; p.gamma_07 = 2.0e-4; }
+          p.substep_exp = 4;
+          if (!p.finalize()) return 28;
+          for (const auto& sg : sigs) {
+            HSState st;
+            initialize_state_from_stress(p, sg, st, 1.5);
+            if (corner == CORNER_SENS_FD) {   // (a) zero increment (no corner tangent there)
+              HSState a, b;
+              double Ca[6][6], Cb[6][6];
+              const ActiveRegime ra = return_map_3d_comp(p, st, st.eps, a, Ca);
+              HSSubstepInfo info;
+              const ActiveRegime rb = return_map_3d_comp_substep(p, st, st.eps, b, Cb, &info);
+              if (ra != rb || !g14_same_state(a, b) || std::memcmp(Ca, Cb, sizeof(Ca)) != 0 || info.accepted != 1) {
+                std::fprintf(stderr, "FAIL [g14 28a lode %d small %d sig %g]: regime %d vs %d, K %d\n", lode, small,
+                             sg[0], static_cast<int>(ra), static_cast<int>(rb), info.accepted);
+                return 28;
+              }
+              ++n_zero;
+            }
+            for (const auto& de : incs) {   // (b) first pass == default map, nonzero increments
+              double e[6];
+              for (int i = 0; i < 6; ++i) e[i] = st.eps[i] + de[i];
+              double g[6];
+              const double s_a = stiffness_scale_at(p, st.sig, g);
+              HSReturnHooks hk;
+              hk.s_override = &s_a;
+              HSState a, b;
+              double Ca[6][6], Cb[6][6];
+              const ActiveRegime ra = return_map_3d_comp(p, st, e, a, Ca);
+              const ActiveRegime rb = return_map_3d_comp(p, st, e, b, Cb, hk);
+              if (ra != rb || !g14_same_state(a, b) || std::memcmp(Ca, Cb, sizeof(Ca)) != 0) {
+                std::fprintf(stderr, "FAIL [g14 28b lode %d small %d corner %d sig %g]: regime %d vs %d\n", lode,
+                             small, corner, sg[0], static_cast<int>(ra), static_cast<int>(rb));
+                return 28;
+              }
+              ++n_first;
+            }
+          }
+        }
+    std::cerr << "SUBSTEP 28 identity " << n_zero << " " << n_first << "\n";
+    // (c) the strength-reduction zero step, declared (check_g06_zero_step's state and reduction)
+    HSParams p;
+    p.E50_ref = 35000.0; p.Eoed_ref = 35000.0; p.Eur_ref = 105000.0; p.m = 0.5;
+    p.c = 5.0; p.phi_deg = 35.0; p.psi_deg = 5.0;
+    if (!p.finalize()) return 28;
+    const double sig[6] = {180.0, 80.0, 100.0, 40.0, 0.0, 0.0};
+    HSState st;
+    initialize_state_from_stress(p, sig, st, 2.0);
+    HSParams pr = p;
+    pr.phi_deg = std::atan(std::tan(p.phi_deg * (kPi / 180.0)) / 1.5) * (180.0 / kPi);
+    pr.c       = p.c / 1.5;
+    pr.psi_deg = std::min(p.psi_deg, pr.phi_deg);
+    pr.zero_step_return = true;
+    pr.substep_exp = 4;
+    if (!pr.finalize()) return 28;
+    {   // zero increment: the default map, bit for bit
+      HSState a, b;
+      double Ca[6][6], Cb[6][6];
+      HSSubstepInfo info;
+      const ActiveRegime ra = return_map_3d_comp(pr, st, st.eps, a, Ca);
+      const ActiveRegime rb = return_map_3d_comp_substep(pr, st, st.eps, b, Cb, &info);
+      std::cerr << "SUBSTEP 28 srf_zero " << static_cast<int>(ra) << " " << static_cast<int>(rb) << " "
+                << info.accepted << "\n";
+      if (ra != rb || ra == REGIME_ELASTIC || !g14_same_state(a, b) || std::memcmp(Ca, Cb, sizeof(Ca)) != 0) {
+        std::fprintf(stderr, "FAIL [g14 28c srf zero step]: regime %d vs %d\n", static_cast<int>(ra),
+                     static_cast<int>(rb));
+        return 28;
+      }
+    }
+    for (const double* de : {e_k1a, e_k1b, e_unl}) {   // nonzero: projected first, no forced substep
+      double e[6];
+      for (int i = 0; i < 6; ++i) e[i] = st.eps[i] + de[i];
+      HSState out;
+      double C[6][6];
+      HSSubstepInfo info;
+      const ActiveRegime reg = return_map_3d_comp_substep(pr, st, e, out, C, &info);
+      double pm = 0.0, q = 0.0, x = 1.0, Th = 1.0, dq[6], dTh[6];
+      invariants_and_lode_grad(pr, out.sig, pm, q, x, Th, dq, dTh);
+      const double p_hat = pm + pr.a_apex;
+      const double f_fail = Th * q - pr.M_c * p_hat;
+      bool finite = true;
+      for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j) finite = finite && std::isfinite(C[i][j]);
+      std::cerr << "SUBSTEP 28 srf " << static_cast<int>(reg) << " " << info.accepted << " " << info.rejected
+                << " " << info.forced << " " << info.projected << " " << f_fail / p_hat << "\n";
+      if (reg == REGIME_REFUSED || info.projected != 1 || info.forced != 0 || !(f_fail <= 1.0e-9 * p_hat) ||
+          !finite) {
+        std::fprintf(stderr, "FAIL [g14 28c srf]: regime %d projected %d forced %d f_fail %.6e finite %d\n",
+                     static_cast<int>(reg), info.projected, info.forced, f_fail, static_cast<int>(finite));
+        return 28;
+      }
+    }
+  }
+
+  // ---- 29: stress-free sand, projection, continuity; wild increments ---------------------
+  {
+    HSParams p;
+    p.E50_ref = 30000.0; p.Eoed_ref = 30000.0; p.Eur_ref = 90000.0; p.m = 0.5; p.c = 0.0;
+    p.phi_deg = 35.0; p.psi_deg = 5.0; p.substep_exp = 4;
+    if (!p.finalize()) return 29;
+    HSState st;
+    initialize_state_with_history(p, zero6, st, OCR_PATH_K0NC);
+    const double p_cut = std::max(p.p_min - p.a_apex, -p.sigma_t);
+    {
+      HSState out;
+      double C[6][6];
+      HSSubstepInfo info;
+      const ActiveRegime reg = return_map_3d_comp_substep(p, st, st.eps, out, C, &info);
+      const double pm = (out.sig[0] + out.sig[1] + out.sig[2]) / 3.0;
+      if (reg == REGIME_REFUSED || info.projected != 1 || !(pm >= p_cut - 1.0e-12 * std::max(1.0, std::abs(p_cut)))) {
+        std::fprintf(stderr, "FAIL [g14 29 projection]: regime %d projected %d p %.6e p_cut %.6e\n",
+                     static_cast<int>(reg), info.projected, pm, p_cut);
+        return 29;
+      }
+    }
+    double prev = 0.0, dmax = 0.0, dsum = 0.0;
+    for (int k = 0; k < 25; ++k) {
+      const double e33 = 5.8e-4 + (6.4e-4 - 5.8e-4) * k / 24.0;
+      const double e[6] = {0.0, 0.0, e33, 0.0, 0.0, 0.0};
+      HSState out;
+      double C[6][6];
+      HSSubstepInfo info;
+      if (return_map_3d_comp_substep(p, st, e, out, C, &info) == REGIME_REFUSED || info.projected != 1) {
+        std::fprintf(stderr, "FAIL [g14 29 continuity]: point %d refused or not projected\n", k);
+        return 29;
+      }
+      if (k > 0) {
+        const double d = std::fabs(out.sig[2] - prev);
+        dmax = std::max(dmax, d);
+        dsum += d;
+      }
+      prev = out.sig[2];
+    }
+    const double ratio = dmax / (dsum / 24.0);
+    std::cerr << "SUBSTEP 29 continuity " << ratio << " " << dmax << "\n";
+    if (!(ratio <= 2.0)) {
+      std::fprintf(stderr, "FAIL [g14 29 continuity]: max/mean neighbour difference %.3f > 2\n", ratio);
+      return 29;
+    }
+
+    HSParams pc = g14_clay(CORNER_SENS_FD, false);
+    if (!pc.finalize()) return 29;
+    HSState k0;
+    initialize_state_with_history(pc, s200, k0, OCR_PATH_K0NC);
+    const double a = 4.99, u = 1.0 / std::sqrt(6.0);
+    const double wild[3][6] = {{0.0, 0.0, a, 0.0, 0.0, 0.0}, {a * u, -a * u, a * u, a * u, -a * u, a * u},
+                               {0.0, 0.0, -a, 0.0, 0.0, 0.0}};
+    const auto t0 = std::chrono::steady_clock::now();
+    int w = 0;
+    for (const auto& de : wild) {
+      for (int base = 0; base < 2; ++base) {
+        const HSParams& pp = base ? p : pc;
+        const HSState& s0 = base ? st : k0;
+        double e[6];
+        for (int i = 0; i < 6; ++i) e[i] = s0.eps[i] + de[i];
+        HSState out;
+        double C[6][6];
+        HSSubstepInfo info;
+        const ActiveRegime reg = return_map_3d_comp_substep(pp, s0, e, out, C, &info);
+        bool finite = true;
+        for (int i = 0; i < 6; ++i) finite = finite && std::isfinite(out.sig[i]);
+        std::cerr << "SUBSTEP 29 wild " << w << " " << base << " " << static_cast<int>(reg) << " " << info.accepted
+                  << " " << info.rejected << " " << info.forced << "\n";
+        if ((reg != REGIME_REFUSED && !finite) || info.accepted + info.rejected > 16384) {
+          std::fprintf(stderr, "FAIL [g14 29 wild %d %d]: regime %d finite %d attempts %d\n", w, base,
+                       static_cast<int>(reg), static_cast<int>(finite), info.accepted + info.rejected);
+          return 29;
+        }
+      }
+      ++w;
+    }
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::cerr << "SUBSTEP 29 wall " << secs << "\n";
+    if (!(secs <= 30.0)) {
+      std::fprintf(stderr, "FAIL [g14 29 wild]: %.1f s > 30 s\n", secs);
+      return 29;
+    }
+  }
+  return 0;
+}
 #endif
 
 int main() {
@@ -685,6 +1050,8 @@ int main() {
     check_g15_qtr0v_tangent();                                 // WP-285 (G15), stderr only
     const int rc_g08 = check_g08_strain_origin();              // WP-285 (G08), stderr only
     if (rc_g08 != 0) return rc_g08;
+    const int rc_g14 = check_g14_substep();                    // WP-285 (G14), stderr only
+    if (rc_g14 != 0) return rc_g14;
   }
 #endif
   std::cout << "LADRUNO_HS_KERNEL_OK\n";

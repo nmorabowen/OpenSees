@@ -150,6 +150,16 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
 - [ ] A substep count sized from the increment (`|Δε|/h`) must be capped, and past the cap the
       trial refused: a Newton iterate can be ~1e4 and ask for ~1e9 substeps (an apparent hang).
       Quirks: "one wild Newton iterate makes `setSubStrainRate()` ask for".
+- [ ] An adaptive substepper must compare the realized substep with its floor by a relative
+      slack, never `h <= dT_min`: `(T + dT_min) - T` can round a few ulp above `dT_min`, and the
+      same minimum step is then rejected forever; cap the attempts and refuse past the cap
+      (LadrunoHS `-substep`, WP-285 G14). Quirks: "An adaptive substepper that tests `h <= dT_min`
+      on the realized step".
+- [ ] Substep only from an admissible state: return a committed stress the surfaces exclude (a
+      stress-free cohesionless start, a strength-reduction state) with a ZERO strain increment
+      first, else the first substep's return swallows a schedule-dependent part of the strain and
+      sigma(eps) jumps where the substep count changes (WP-285 G14). Quirks: "Substepping from an
+      inadmissible committed stress absorbs a schedule-dependent part of the strain".
 - [ ] IMPL-EX in a static analysis: `ops_Dt` is pseudo-time and erratic; guard the
       extrapolation factor. Quirks: "IMPL-EX in a STATIC analysis".
 - [ ] `revertToStart()` must not reset calibrated constants mid-analysis. Quirks:

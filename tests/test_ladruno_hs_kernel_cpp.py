@@ -20,6 +20,10 @@ verifies:
      post-flip reversal and rejoin (the Masing rejoin measured from the last small-strain reset,
      HSState::e_dev_ref), match the oracle to <= 1e-12 (the harness exits 24 if the flipped point
      and its -sig03 twin differ, 25 if initialize_state_from_stress keeps a stale e_dev_ref).
+  7. WP-285 (G14): the SUBSTEP lines (stderr) of the -substep driver: the K = 1 analytic and K > 1
+     frozen-schedule FD tangents against central FD, the zero-increment and first-pass identities
+     with the default map, the strength-reduction and stress-free projections, continuity and
+     the wild-increment bound (the harness exits 26-29).
 """
 
 from __future__ import annotations
@@ -288,3 +292,48 @@ def test_cpp17_kernel_g08_strain_origin_matches_oracle(tmp_path: Path) -> None:
             rel = abs(v_cpp - v_py) / max(scale, abs(v_py))
             assert rel < 1.0e-12, f"ORIGIN {r[1]} field={k}: cpp={v_cpp} vs py={v_py} (rel={rel:.2e})"
         assert int(r[16]) == (1 if st.is_virgin else 0), (r[1], r[16], st.is_virgin)
+
+
+def test_cpp17_kernel_g14_substep_driver(tmp_path: Path) -> None:
+    """WP-285 (G14): return_map_3d_comp_substep, the -substep driver (modified Euler on the stiffness
+    scale with local error control). The harness exits 26-29 on a failed gate (see the comment
+    block above check_g14_substep in ladruno_hs_kernel_check.cpp, where the bars are fixed with
+    their reasons); here the SUBSTEP lines (stderr) are read back, so a block that stopped printing
+    or a case that ran on the wrong branch fails too:
+      26  ten K = 1 cases (5 x fd/dual), one substep each, |C - FD| / |FD| <= 1e-6;
+      27  seven K > 1 cases, more than one substep each, <= 1e-4 against the frozen-schedule FD;
+      28  16 zero-increment and 128 first-pass identities; the strength-reduction zero step is the
+          default map (same regime, not elastic), its three nonzero increments are projected with
+          no forced substep;
+      29  continuity ratio <= 2; six wild increments, each within 16384 attempts, 30 s in all.
+    The bars are the harness's (fixed 2026-12-10 before the first run against the fork header)."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("SUBSTEP ")]
+    by = {}
+    for r in rows:
+        by.setdefault(r[1], []).append(r[2:])
+    k1 = by.get("26", [])
+    assert len(k1) == 10, stderr
+    for name, corner, reg, K, rel in k1:
+        assert int(K) == 1 and int(reg) >= 0 and float(rel) <= 1.0e-6, (name, corner, reg, K, rel)
+    kn = by.get("27", [])
+    assert len(kn) == 7, stderr
+    for name, reg, K, rej, rel in kn:
+        assert int(K) > 1 and float(rel) <= 1.0e-4, (name, reg, K, rej, rel)
+    r28 = by.get("28", [])
+    assert ["identity", "16", "128"] in r28, r28
+    zero = [r for r in r28 if r[0] == "srf_zero"]
+    assert len(zero) == 1 and zero[0][1] == zero[0][2] != "0" and zero[0][3] == "1", zero
+    srf = [r for r in r28 if r[0] == "srf"]
+    assert len(srf) == 3, r28
+    for _, reg, K, rej, forced, proj, f_rel in srf:
+        assert int(forced) == 0 and int(proj) == 1 and float(f_rel) <= 1.0e-9, (reg, K, rej, forced, proj, f_rel)
+    r29 = by.get("29", [])
+    cont = [r for r in r29 if r[0] == "continuity"]
+    assert len(cont) == 1 and float(cont[0][1]) <= 2.0, r29
+    wild = [r for r in r29 if r[0] == "wild"]
+    assert len(wild) == 6, r29
+    for _, w, base, reg, K, rej, forced in wild:
+        assert int(K) + int(rej) <= 16384, (w, base, reg, K, rej, forced)
+    wall = [r for r in r29 if r[0] == "wall"]
+    assert len(wall) == 1 and float(wall[0][1]) <= 30.0, r29
