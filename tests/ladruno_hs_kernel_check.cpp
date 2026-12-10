@@ -624,7 +624,7 @@ static int check_g14_substep() {
               HSState a, b;
               double Ca[6][6], Cb[6][6];
               const ActiveRegime ra = return_map_3d_comp(p, st, e, a, Ca);
-              const ActiveRegime rb = return_map_3d_comp(p, st, e, b, Cb, hk);
+              const ActiveRegime rb = return_map_3d_comp(p, st, e, b, Cb, true, hk);   // doTangent (WP-260c2), hooks
               if (ra != rb || !g14_same_state(a, b) || std::memcmp(Ca, Cb, sizeof(Ca)) != 0) {
                 std::fprintf(stderr, "FAIL [g14 28b lode %d small %d corner %d sig %g]: regime %d vs %d\n", lode,
                              small, corner, sg[0], static_cast<int>(ra), static_cast<int>(rb));

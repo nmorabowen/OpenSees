@@ -2196,10 +2196,12 @@ inline bool solve_tension_corner(
 //                 that, and the existing composition then returns the exact derivative of the map
 //                 with s = s(eps_new), with -cornerSens fd or dual alike.
 //  Default-constructed (both null) it is the default map, bit for bit: two null tests, no other
-//  arithmetic. Taken by const REFERENCE, never as trailing pointers: PR #1233 appends
+//  arithmetic. Taken by const REFERENCE, never as trailing pointers: WP-260c2 (PR #1233) adds
 //  `bool doTangent = true` to this signature, and a pointer argument converts to bool silently, so
-//  in one merge order a call passing a pointer would bind it to doTangent and drop the override.
-//  A struct reference does not convert to bool (nor a bool to it): either order fails to compile.
+//  a call passing a pointer would bind it to doTangent and drop the override. A struct reference
+//  does not convert to bool (nor a bool to it): a misbound call fails to compile. Merged order
+//  (the merge of origin/ladruno 644e10fcb into wp/285-hs-numerics): (..., C_alg, doTangent,
+//  hooks), so a hooks call names doTangent first (the -substep driver passes true).
 // ---------------------------------------------------------------------------
 struct HSReturnHooks {
   const double* s_override  = nullptr;
@@ -2209,12 +2211,16 @@ struct HSReturnHooks {
 // ---------------------------------------------------------------------------
 //  Master 3D Constitutive Return Map (Compression-Positive Mechanics Sign)
 // ---------------------------------------------------------------------------
+// Ladruno WP-260c2: doTangent = false skips C_alg (left untouched) and nothing else -- the stress, the state and the
+// regime are the same bits (the tangent is formed after them and feeds none of them). LadrunoHS -implex reports the
+// IMPL-EX tangent, never this one, so its trial passes false.
 inline ActiveRegime return_map_3d_comp(
     const HSParams& p,
     const HSState& st_n,
     const double eps_new[6],
     HSState& st_new,
     double C_alg[6][6],
+    bool doTangent = true,
     const HSReturnHooks& hooks = HSReturnHooks()) {
   static constexpr double I6_M[6] = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
 
@@ -2322,9 +2328,10 @@ inline ActiveRegime return_map_3d_comp(
     if (p_cut <= p_apex + 1.0e-12 * std::max(1.0, std::abs(p_apex))) {
       for (int i = 0; i < 6; ++i) {
         st_new.sig[i] = p_cut * I6_M[i];
-        for (int j = 0; j < 6; ++j) {
-          C_alg[i][j] = 1.0e-3 * C_e_alg[i][j];
-        }
+        if (doTangent)
+          for (int j = 0; j < 6; ++j) {
+            C_alg[i][j] = 1.0e-3 * C_e_alg[i][j];
+          }
       }
       if (Ge > 0.0) st_new.gamma_p = st_n.gamma_p + k1 * q_tr / Ge + (p_cut - p_tr) / (3.0 * Ke);
       return REGIME_TENSION;
@@ -2361,9 +2368,10 @@ inline ActiveRegime return_map_3d_comp(
       (f_shear_tr <= 1.0e-12 && f_fail_tr <= 1.0e-12 && f_cap_tr <= 1.0e-10))) {
     for (int i = 0; i < 6; ++i) {
       st_new.sig[i] = sig_tr[i];
-      for (int j = 0; j < 6; ++j) {
-        C_alg[i][j] = C_e_alg[i][j];
-      }
+      if (doTangent)
+        for (int j = 0; j < 6; ++j) {
+          C_alg[i][j] = C_e_alg[i][j];
+        }
     }
     return REGIME_ELASTIC;
   }
@@ -2457,6 +2465,7 @@ inline ActiveRegime return_map_3d_comp(
       st_new.sig[i] = p_new * I6_M[i] + scale_q * s_tr[i];
       n_s[i]        = s_tr[i] / q_tr;
     }
+    if (!doTangent) return regime;                 // WP-260c2
 
     double grad_p[6], grad_q[6];
     for (int j = 0; j < 6; ++j) {
@@ -2493,6 +2502,7 @@ inline ActiveRegime return_map_3d_comp(
     // singular element matrix at the start of every isotropic (CIU/CID) consolidation.
     double scale_q = std::max(0.0, std::min(1.0, sens[1][1]));
     for (int i = 0; i < 6; ++i) st_new.sig[i] = p_new * I6_M[i] + scale_q * s_tr[i];
+    if (!doTangent) return regime;                 // WP-260c2
     // Ladruno WP-285 (G15, issue 1201): TANGENT-ONLY scale; the stress above keeps scale_q, so
     // stress, history and regime are the same bits. sens[1][1] is the cap-only limit, right
     // while the shear surface stays inactive for small q > 0 (committed gamma_p > 0). At a
@@ -2510,7 +2520,7 @@ inline ActiveRegime return_map_3d_comp(
     // k1 here are at the trial Lode angle, which invariants_and_lode_grad resolves at q < 1e-12
     // to x = +1 (TXC): the limit along TXC is exact, every other direction is closer than the
     // cap-only scale (quirk WP-285-hs-isotropic-tangent-is-a-directional-limit). Computed after
-    // the stress write, so a tangent-off return placed right after it skips it.
+    // the stress write and below WP-260c2's tangent-off return, which skips it.
     double scale_t = scale_q;
     if (regime == REGIME_CAP && st_n.gamma_p <= 1.0e-12) {
       double s_v = 1.0, ds_dp_v = 0.0, ds_dq_v = 0.0;
@@ -2589,9 +2599,12 @@ inline double stiffness_scale_at(const HSParams& p, const double sig[6], double 
 //      C_exact = C_iso + (kappa deps_v m + 2 deps_dev) (x) dG_sec/deps, which is the
 //      predictor's own C_e. Before WP-268 the material shipped C_iso there and
 //      dropped that term.
+//  Ladruno WP-260c2: freezeGe (LadrunoHS -implexGe frozen, HSsmall only; G-OPT) evaluates Ge at the COMMITTED
+//  strain (hssmall_predictor at a zero increment: the small-strain tangent modulus of the committed history, clamped to
+//  [Gur, G0]) instead of G_sec(eps_new), so the predictor is linear in eps_new within the step and C_exact = C_iso.
 inline void implex_predictor_3d_comp(
     const HSParams& p, const HSState& st_n, const double eps_new[6],
-    double sig_tr[6], double C_iso[6][6], double C_exact[6][6]) {
+    double sig_tr[6], double C_iso[6][6], double C_exact[6][6], bool freezeGe = false) {
   double norm_sig_n = 0.0;
   for (int i = 0; i < 6; ++i) norm_sig_n += st_n.sig[i] * st_n.sig[i];
   double s_n = 1.0;
@@ -2613,9 +2626,9 @@ inline void implex_predictor_3d_comp(
     double e_dev_tmp[3][3], H_tmp[3][3], dGe_tmp[6];
     bool virgin_tmp = st_n.is_virgin;
     hssmall_predictor(
-        p, st_n, eps_new, s_n, Ge_implex,
+        p, st_n, freezeGe ? st_n.eps : eps_new, s_n, Ge_implex,
         e_dev_tmp, H_tmp, virgin_tmp, C_exact, dGe_tmp);
-    small = true;
+    small = !freezeGe;                               // WP-260c2: frozen Ge -> C_exact = C_iso below
   }
   double Ke_implex = (p.Gur_ref > 0.0)
                          ? ((p.Kur_ref / p.Gur_ref) * Ge_implex)
@@ -2674,6 +2687,10 @@ inline void implex_predictor_3d_comp(
 //  tangent is kept and counted (tangent_fallback). Cost: 2K return maps, plus 12K for the tangent
 //  when K > 1. Everything is local (the schedule vector is allocated only when K > 1); nothing is
 //  static, so the driver is re-entrant on different instances (WP-258).
+//  doTangent (WP-260c2): true in every return map the driver calls. Pass 1's C1 gives ds_m/deps and
+//  pass 2's C2 is the returned tangent, and the one caller that turns the tangent off, LadrunoHS
+//  -implex, never reaches the driver (-substep and -implex refuse each other at parse time and in
+//  recvSelf). The calls with hooks name it explicitly, the others take the default.
 struct HSSubstepInfo {
   int accepted         = 0;  // substeps accepted, K
   int rejected         = 0;  // substeps rejected (err > tol, or a pass refused)
@@ -2751,7 +2768,7 @@ inline ActiveRegime return_map_3d_comp_substep_run(
     h1.s_override = &s_a;
     HSState S1, S2;
     double C1[6][6], C2[6][6];
-    ActiveRegime r1 = return_map_3d_comp(p, S, eb, S1, C1, h1);
+    ActiveRegime r1 = return_map_3d_comp(p, S, eb, S1, C1, true, h1);
     ActiveRegime r2 = REGIME_REFUSED;
     double s_m = s_a;
     if (r1 != REGIME_REFUSED) {
@@ -2766,7 +2783,7 @@ inline ActiveRegime return_map_3d_comp_substep_run(
       HSReturnHooks h2;
       h2.s_override  = &s_m;
       h2.ds_deps_ext = dsm;
-      r2 = return_map_3d_comp(p, S, eb, S2, C2, h2);
+      r2 = return_map_3d_comp(p, S, eb, S2, C2, true, h2);
     }
     if (r1 == REGIME_REFUSED || r2 == REGIME_REFUSED) {
       if (fixed_T || h <= at_min) return REGIME_REFUSED;
