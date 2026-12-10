@@ -47,7 +47,9 @@ HSsmall states with a partial history reset is skipped, since WP-268 corrected d
 there: 112 of them change, the 16 elastic ones do not) and the pre-existing
 tests/ladruno_hs_kernel_check.cpp twice -- against `git show PRE_SHA:<kernel>` on a first
 -I and against the current header -- and requires byte-identical output. Skipped when the
-pre-WP-268 commit is not in the clone (shallow CI checkouts).
+pre-WP-268 commit is not in the clone (shallow CI checkouts). The old build defines
+LADRUNO_HS_CHECK_PRE_WP268_KERNEL, which compiles out the kernel_check admissibility checks
+added after WP-268 (WP-282 G22: finalize refuses c < 0); they print nothing to stdout.
 """
 import os
 import re
@@ -83,9 +85,11 @@ def _gxx():
     return g
 
 
-def _build_run(src, includes, td, name):
+def _build_run(src, includes, td, name, defines=()):
     exe = os.path.join(td, name + ".exe")
     cmd = [_gxx(), "-O2", "-std=c++17", "-ffp-contract=off"]
+    for d in defines:
+        cmd += ["-D" + d]
     for inc in includes:
         cmd += ["-I", inc]
     cmd += [src, "-o", exe, *cxx_runtime_flags()]
@@ -275,7 +279,11 @@ def test_double_path_bit_identical_to_pre_wp268(src):
     with tempfile.TemporaryDirectory() as td:
         pre = _pre_header(td)
         path = os.path.join(_HERE, src)
-        old = _build_run(path, [pre, _SRC_ND], td, "old")
+        # WP-282 (G22): the old build compiles out the harness's post-WP-268 admissibility
+        # checks (finalize refuses c < 0), which the old header fails by design and which
+        # print nothing to stdout; the comparison below is unchanged.
+        old = _build_run(path, [pre, _SRC_ND], td, "old",
+                         defines=("LADRUNO_HS_CHECK_PRE_WP268_KERNEL",))
         new = _build_run(path, [_SRC_ND], td, "new")
     assert old.returncode == 0 and new.returncode == 0
     assert len(new.stdout) > 0

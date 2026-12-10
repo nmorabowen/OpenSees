@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <iomanip>
 
@@ -74,6 +75,211 @@ static bool check_fd_tangent(
   return true;
 }
 
+#ifndef LADRUNO_HS_CHECK_PRE_WP268_KERNEL
+// WP-282 (G03): initialize_state_with_history, the one OCR/POP initial state of every route.
+// Built only against the current header (the pre-WP-268 one has no such function) and printing
+// only to stderr, so the WP-268 bit-identity lane, which compares this harness's stdout across
+// the two headers, is unchanged (quirk "A new check in ladruno_hs_kernel_check.cpp ...").
+//   * INITHIST <id> <p_p> <gamma_p> lines (stderr): parsed by test_ladruno_hs_kernel_cpp.py and
+//     compared with tests/ladruno_hs_reference.py at rel 1e-12 (that file's bar for state fields).
+//     The table is mirrored there as _G03_INITHIST: keep the two in step.
+//   * exit 21 (G03's slot of the WP-282 allocation): the normally consolidated path, the radial
+//     path with POP = 0, and the `auto` start at an isotropic -sig0/-sig03 with any OCR / POP
+//     (review finding 3), are NOT bit-identical to the memory-free primitive; or a named vertical
+//     axis with zero vertical stress does not give sigma_v = 0 (review finding 1).
+static bool same_init_state(const HSState& a, const HSState& b) {
+  if (std::memcmp(&a.p_p, &b.p_p, sizeof(double)) != 0) return false;
+  if (std::memcmp(&a.gamma_p, &b.gamma_p, sizeof(double)) != 0) return false;
+  if (std::memcmp(a.sig, b.sig, sizeof(a.sig)) != 0) return false;
+  return std::memcmp(&a.void_ratio, &b.void_ratio, sizeof(double)) == 0;
+}
+
+static int check_g03_initialize_with_history() {
+  struct Case { int id; double c, K0nc, OCR, pop; double sig[6]; int path; };
+  const Case cases[] = {
+      {1, 0.0, 0.5, 1.0, 50.0, {100.0, 50.0, 50.0, 0.0, 0.0, 0.0}, OCR_PATH_K0NC},        // A
+      {2, 0.0, 0.5, 1.5, 0.0, {100.0, 50.0, 50.0, 0.0, 0.0, 0.0}, OCR_PATH_K0NC},         // B
+      {3, 0.0, 0.5, 1.5, 0.0, {100.0, 70.0, 70.0, 0.0, 0.0, 0.0}, OCR_PATH_K0NC},         // D
+      {4, 0.0, 0.5, 1.5, 0.0, {100.0, 70.0, 70.0, 0.0, 0.0, 0.0}, OCR_PATH_RADIAL},       // D radial
+      {5, 0.0, 0.5, 1.0, 50.0, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, OCR_PATH_K0NC},            // E
+      {6, 10.0, 0.4264, 2.5, 0.0, {95.0, 40.5, 40.5, 0.0, 0.0, 0.0}, OCR_PATH_K0NC},      // c 10 gravity
+      {7, 0.0, -1.0, 2.5, 0.0, {100.0, 100.0, 100.0, 21.875, 0.0, 0.0}, OCR_PATH_K0NC},   // sheared: eigen
+      {8, 0.0, 0.5, 1.0, 50.0, {100.0, 70.0, 70.0, 0.0, 0.0, 0.0}, OCR_PATH_RADIAL},      // radial, lam = 1.5
+      {9, 0.0, -1.0, 2.5, 0.0, {100.0, 100.0, 100.0, 21.875, 0.0, 0.0}, OCR_PATH_RADIAL}, // sheared radial
+      {10, 10.0, 0.4264, 1.0, 30.0, {95.0, 40.5, 40.5, 0.0, 0.0, 0.0}, OCR_PATH_RADIAL},  // c 10 radial, POP
+      {11, 10.0, 0.4264, 1.0, 30.0, {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, OCR_PATH_RADIAL},     // stress-free radial
+      {12, 0.0, 0.5, 1.2, 50.0, {100.0, 50.0, 50.0, 0.0, 0.0, 0.0}, OCR_PATH_K0NC},       // OCR and POP
+  };
+  auto host = [](double c, double K0nc, double OCR, double pop) {
+    HSParams p;
+    p.E50_ref = 35000.0; p.Eoed_ref = 35000.0; p.Eur_ref = 105000.0; p.m = 0.5;
+    p.c = c; p.phi_deg = 42.0; p.psi_deg = 12.0; p.K0nc = K0nc; p.OCR = OCR; p.pop = pop;
+    return p;
+  };
+  for (const Case& cs : cases) {
+    HSParams p = host(cs.c, cs.K0nc, cs.OCR, cs.pop);
+    if (!p.finalize()) return 21;
+    HSState st;
+    initialize_state_with_history(p, cs.sig, st, cs.path);
+    std::cerr << std::setprecision(17) << "INITHIST " << cs.id << " " << st.p_p << " "
+              << st.gamma_p << "\n";
+    // Aliasing: the stage route passes the state's own stress as the input.
+    HSState st_alias;
+    for (int i = 0; i < 6; ++i) st_alias.sig[i] = cs.sig[i];
+    initialize_state_with_history(p, st_alias.sig, st_alias, cs.path);
+    if (!same_init_state(st, st_alias)) {
+      std::fprintf(stderr, "FAIL [g03 alias %d]: st.sig as the input changed the result\n", cs.id);
+      return 21;
+    }
+  }
+
+  // Bit-identity with the memory-free primitive: every NC input on both paths, and radial with
+  // POP = 0 (the pre-G03 -sig0/-sig03 arithmetic, kept by -ocrPath radial).
+  const double sigs[][6] = {{100.0, 50.0, 50.0, 0.0, 0.0, 0.0},
+                            {120.0, 60.0, 60.0, 0.0, 0.0, 0.0},
+                            {100.0, 80.0, 120.0, 0.0, 0.0, 0.0},
+                            {150.0, 95.0, 65.0, 12.0, -8.0, 5.0},
+                            {100.0, 100.0, 100.0, 21.875, 0.0, 0.0},
+                            {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}};
+  for (double c : {0.0, 10.0}) {
+    for (const auto& s : sigs) {
+      HSParams p_nc = host(c, 0.5, 1.0, 0.0);
+      if (!p_nc.finalize()) return 21;
+      for (int path : {OCR_PATH_K0NC, OCR_PATH_RADIAL}) {
+        HSState a, b;
+        initialize_state_with_history(p_nc, s, a, path);
+        initialize_state_from_stress(p_nc, s, b);
+        if (!same_init_state(a, b)) {
+          std::fprintf(stderr, "FAIL [g03 NC bit-identity]: c=%g path=%d p_p %.17g vs %.17g\n", c, path,
+                       a.p_p, b.p_p);
+          return 21;
+        }
+      }
+      for (double ocr : {1.5, 8.0}) {
+        HSParams p_oc = host(c, 0.38, ocr, 0.0);
+        if (!p_oc.finalize()) return 21;
+        HSState a, b;
+        initialize_state_with_history(p_oc, s, a, OCR_PATH_RADIAL);
+        initialize_state_from_stress(p_oc, s, b);
+        if (!same_init_state(a, b)) {
+          std::fprintf(stderr, "FAIL [g03 radial bit-identity]: c=%g OCR=%g p_p %.17g vs %.17g\n", c,
+                       ocr, a.p_p, b.p_p);
+          return 21;
+        }
+      }
+    }
+  }
+
+  // WP-282 review (finding 3): `-ocrPath auto` at an isotropic -sig0/-sig03 START is the pre-WP-282
+  // arithmetic bit for bit, the primitive with OCR and POP, also with POP > 0, on the (s, s, 0)
+  // start stress of a condensed view and below p_min; the flip takes k0nc.
+  if (ocr_path_for_route(OCR_PATH_AUTO_ISO, false) != OCR_PATH_AUTO_ISO ||
+      ocr_path_for_route(OCR_PATH_AUTO_ISO, true) != OCR_PATH_K0NC) {
+    std::fprintf(stderr, "FAIL [g03 auto route]: ocr_path_for_route(AUTO_ISO)\n");
+    return 21;
+  }
+  const double iso_sigs[][6] = {{73.1, 73.1, 73.1, 0.0, 0.0, 0.0},
+                                {100.0, 100.0, 100.0, 0.0, 0.0, 0.0},
+                                {73.1, 73.1, 0.0, 0.0, 0.0, 0.0},
+                                {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}};
+  const double oc_pairs[][2] = {{1.0, 50.0}, {1.2, 50.0}, {1.7, 0.0}};
+  for (double c : {0.0, 10.0}) {
+    for (const auto& s : iso_sigs) {
+      for (const auto& op : oc_pairs) {
+        HSParams p_oc = host(c, 0.5, op[0], op[1]);
+        if (!p_oc.finalize()) return 21;
+        HSState a, b;
+        initialize_state_with_history(p_oc, s, a, OCR_PATH_AUTO_ISO);
+        initialize_state_from_stress(p_oc, s, b);
+        if (!same_init_state(a, b)) {
+          std::fprintf(stderr, "FAIL [g03 auto bit-identity]: c=%g OCR=%g POP=%g s=%g,%g,%g p_p %.17g vs %.17g\n",
+                       c, op[0], op[1], s[0], s[1], s[2], a.p_p, b.p_p);
+          return 21;
+        }
+      }
+    }
+  }
+
+  // WP-282 review (finding 1): a named vertical axis with zero vertical stress is sigma_v = 0, so
+  // sigma_p = max(OCR 0, 0 + POP) = 0 with POP = 0: the current state, no OC memory (before, a
+  // sig_v <= 0 fell back to sigma_1 and seeded sigma_p = OCR sigma_1).
+  {
+    const double s[6] = {100.0, 0.0, 100.0, 0.0, 0.0, 0.0};
+    HSParams p_oc = host(0.0, 0.5, 4.0, 0.0);
+    if (!p_oc.finalize()) return 21;
+    HSState a, b;
+    initialize_state_with_history(p_oc, s, a, OCR_PATH_K0NC, 0.0);
+    initialize_state_from_stress(p_oc, s, b, 1.0, 0.0);
+    if (!same_init_state(a, b)) {
+      std::fprintf(stderr, "FAIL [g03 sig_v = 0]: p_p %.17g vs %.17g\n", a.p_p, b.p_p);
+      return 21;
+    }
+  }
+  return 0;
+}
+
+// WP-282 (G06): HSParams::zero_step_return, the strength-reduction mode's zero-step return. Built
+// only against the current header (the pre-WP-268 one has no such field) and printing only to
+// stderr, like the G03 block above.
+//   * the Msf update of the material (tan(phi) and c divided by F = 1.5, psi = min(psi, phi), the
+//     cap alpha / beta and K0nc kept because they are > 0) applied to a state that is admissible
+//     at phi 35 and outside the reduced surfaces (OCR 2, so the cap is not active);
+//   * flag off (the shipped default): a zero strain increment is the nil-step shortcut, ELASTIC
+//     and the stress bit for bit; else exit 22;
+//   * flag on: a non-elastic regime, Theta q - M_c (p + a) <= 1e-9 (p + a) and a finite C_alg;
+//     else exit 23;
+//   * ZEROSTEP <regime> <sig 6> <gamma_p> <p_p> (stderr): compared with the oracle's
+//     return_map_3d on the same inputs by test_ladruno_hs_kernel_cpp.py (rel 1e-12). The inputs
+//     are mirrored there as _G06_ZEROSTEP: keep the two in step.
+static int check_g06_zero_step() {
+  HSParams p;
+  p.E50_ref = 35000.0; p.Eoed_ref = 35000.0; p.Eur_ref = 105000.0; p.m = 0.5;
+  p.c = 5.0; p.phi_deg = 35.0; p.psi_deg = 5.0;
+  if (!p.finalize()) return 22;
+  const double sig[6] = {180.0, 80.0, 100.0, 40.0, 0.0, 0.0};
+  HSState st;
+  initialize_state_from_stress(p, sig, st, 2.0);
+  const double F = 1.5;
+  HSParams pr = p;
+  pr.phi_deg = std::atan(std::tan(p.phi_deg * (kPi / 180.0)) / F) * (180.0 / kPi);
+  pr.c       = p.c / F;
+  pr.psi_deg = std::min(p.psi_deg, pr.phi_deg);
+  if (!pr.finalize()) return 22;
+  if (pr.alpha_cap != p.alpha_cap || pr.beta_cap != p.beta_cap || pr.K0nc != p.K0nc) {
+    std::fprintf(stderr, "FAIL [g06 frozen cap]: finalize moved alpha, beta or K0nc\n");
+    return 22;
+  }
+
+  HSState out;
+  double C[6][6];
+  ActiveRegime reg = return_map_3d_comp(pr, st, st.eps, out, C);
+  if (reg != REGIME_ELASTIC || std::memcmp(out.sig, st.sig, sizeof(st.sig)) != 0) {
+    std::fprintf(stderr, "FAIL [g06 nil step]: flag off gave regime %d or moved the stress\n",
+                 static_cast<int>(reg));
+    return 22;
+  }
+
+  pr.zero_step_return = true;
+  reg = return_map_3d_comp(pr, st, st.eps, out, C);
+  double pm = 0.0, q = 0.0, x = 1.0, Th = 1.0, dq[6], dTh[6];
+  invariants_and_lode_grad(pr, out.sig, pm, q, x, Th, dq, dTh);
+  const double p_hat = pm + pr.a_apex;
+  const double f_fail = Th * q - pr.M_c * p_hat;
+  bool finite = true;
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) finite = finite && std::isfinite(C[i][j]);
+  if (reg == REGIME_ELASTIC || reg == REGIME_REFUSED || !(f_fail <= 1.0e-9 * p_hat) || !finite) {
+    std::fprintf(stderr, "FAIL [g06 zero-step return]: regime %d f_fail %.6e p_hat %.6e finite %d\n",
+                 static_cast<int>(reg), f_fail, p_hat, static_cast<int>(finite));
+    return 23;
+  }
+  std::cerr << std::setprecision(17) << "ZEROSTEP " << static_cast<int>(reg);
+  for (int i = 0; i < 6; ++i) std::cerr << " " << out.sig[i];
+  std::cerr << " " << out.gamma_p << " " << out.p_p << "\n";
+  return 0;
+}
+#endif
+
 int main() {
   for (int lode : {LODE_MC, LODE_MN}) {
     HSParams p;
@@ -87,6 +293,21 @@ int main() {
     p.K0nc       = 0.38;
     p.lode_shape = lode;
     if (!p.finalize()) return 1;
+#ifndef LADRUNO_HS_CHECK_PRE_WP268_KERNEL
+    {
+      // WP-282 (G22): finalize refuses c < 0 (the apex a = c cot(phi) would sit on the
+      // compressive side). Exit code 20 (G22's slot of the WP-282 allocation). Prints nothing
+      // to stdout. Not built when the WP-268 bit-identity lane (test_ladruno_hs_dual_cpp.py)
+      // compiles this harness against the pre-WP-268 header, which accepts c < 0: that lane
+      // compares the double path's stdout of the old and new builds and needs both to exit 0.
+      HSParams pn = p;
+      pn.c = -1.0;
+      if (pn.finalize()) {
+        std::fprintf(stderr, "FAIL [%s]: finalize accepted c = -1\n", lode == LODE_MC ? "mc" : "mn");
+        return 20;
+      }
+    }
+#endif
 
     HSState st_ocr, st_fail, st_iso, st_k0, st_fail_cap;
     const double sig_ocr[6]  = {150.0, 95.0, 65.0, 12.0, -8.0, 5.0};
@@ -330,6 +551,14 @@ int main() {
               << st_out.gamma_p << " " << st_out.p_p << " "
               << C_out[0][0] << " " << C_out[0][1] << " " << C_out[3][3] << "\n";
   }
+#ifndef LADRUNO_HS_CHECK_PRE_WP268_KERNEL
+  {
+    const int rc_g03 = check_g03_initialize_with_history();   // WP-282 (G03), stderr only
+    if (rc_g03 != 0) return rc_g03;
+    const int rc_g06 = check_g06_zero_step();                 // WP-282 (G06), stderr only
+    if (rc_g06 != 0) return rc_g06;
+  }
+#endif
   std::cout << "LADRUNO_HS_KERNEL_OK\n";
   return 0;
 }
