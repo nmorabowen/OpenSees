@@ -2,7 +2,8 @@
 wp: WP-282
 title: "ops_InitialStateAnalysis survives wipe(): a deck or test that dies between `InitialStateAnalysis on` and `off` makes every later ops.reset() of a guarded material keep its state"
 date: 2026-12-09
-status: "open"
+status: "open, #1255"
+pr: "#1237"
 ---
 ### `ops_InitialStateAnalysis` survives `wipe()`: a run that dies between `on` and `off` makes every later `ops.reset()` keep the state of a guarded material
 - **Bites:** a script, notebook or pytest process that calls `InitialStateAnalysis on` and then fails

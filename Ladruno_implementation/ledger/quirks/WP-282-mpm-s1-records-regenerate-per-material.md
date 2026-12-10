@@ -3,7 +3,7 @@ wp: WP-282
 title: "Regenerating an MPM S1 record rewrites every leg; the SANISAND IS2 legs of s1_onepoint_options.json no longer reproduce on the WP-282 base build"
 pr: "#1237"
 date: 2026-12-09
-status: "open (rule; the IS2 drift is pre-existing and not investigated)"
+status: "open, #1254 (rule; the IS2 drift is pre-existing and not investigated)"
 ---
 ### Regenerating `s1_onepoint_options.json` moves the SANISAND IS2 legs although nothing in SANISAND changed
 - **Symptom:** WP-282 (G03) changed only the LadrunoHS stage 0 -> 1 flip state and had to regenerate
@@ -27,4 +27,4 @@ status: "open (rule; the IS2 drift is pre-existing and not investigated)"
   unchanged and that the moved flip state equals the oracle's prediction (G03: `stage_transition_state`).
   A wholesale regeneration would silently re-baseline the other material's legs to whatever the
   current build does.
-- **Open:** whether the IS2 legs should be re-recorded (an owner decision for the MPM program, #1075).
+- **Open (#1254):** whether the IS2 legs should be re-recorded (an owner decision for the MPM program, #1075).

@@ -3,6 +3,7 @@ wp: WP-282
 title: "InitialStateAnalysisWrapper forwards vanilla ids 1/10-13 as the wrapped material's ids, drops its strain offset in getCopy, keeps it across a real reset, and returns 0 from setTrialStrain"
 date: 2026-12-09
 status: "open"
+pr: "#1237"
 ---
 ### `InitialStateAnalysisWrapper` forwards vanilla ids 1/10-13 as the wrapped material's ids: `cohesion <wrapperTag>` sets the LadrunoHS STAGE
 - **Fixed in WP-282 (G02, #1237):** the wrapper's `setParameter` answered only its five own names

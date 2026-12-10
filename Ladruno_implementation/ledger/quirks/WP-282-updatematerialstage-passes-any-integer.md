@@ -28,7 +28,7 @@ status: "fixed-by WP-282 for LadrunoHS (G22); the rule holds for every material 
   object refused the value", #1204): a warning, the stage unchanged. The legacy Tcl
   `TclModelBuilderUpdateMaterialStageCommand` (`SRC/material/nD/soil/TclUpdateMaterialStageCommand.cpp:78`)
   also discards the update's return, so in OpenSees.exe the refusal is a warning, not a Tcl error.
-- **Still open:** id 1 read through the `parameter ... updateMaterialStage` + `updateParameter v`
+- **Still open (#1256):** id 1 read through the `parameter ... updateMaterialStage` + `updateParameter v`
   double path sees an uninitialised `Information::theInt` (`Information()` does not initialise it;
   `Parameter`'s constructor sets only `theDouble`): the same trap as quirk "`setParameter ...
   stressCorrection` is a silent no-op". Since G22 most garbage values are refused, but a garbage 0 or

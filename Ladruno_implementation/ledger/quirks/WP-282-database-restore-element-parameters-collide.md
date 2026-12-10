@@ -3,7 +3,7 @@ wp: WP-282
 title: "A File database that holds two or more element parameters fails to restore: ElementParameter sends under dbTag 0, so they all come back with one tag"
 pr: "#1237"
 date: 2026-12-09
-status: "open (vanilla ElementParameter / FileDatastore; worked around in the WP-282 G06 test)"
+status: "open, #1252 (vanilla ElementParameter / FileDatastore; worked around in the WP-282 G06 test)"
 ---
 ### `restore` fails with "parameter with tag N already exists" when the saved domain had several `parameter ... element` objects
 - **Symptom:** a cube with `parameter 2 element 1 Msf`, `parameter 3 element 1 phi`,
