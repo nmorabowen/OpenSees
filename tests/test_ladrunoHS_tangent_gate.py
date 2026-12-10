@@ -478,6 +478,15 @@ def test_corner_sens_survives_database_roundtrip():
 # strain does not; pre-existing, issue #1202. Only
 # no-regression is asserted: the WP-268 engine must get at least as far.
 _UNSTABLE = {"PlateFiber|implex=0|amp=0.0015", "PlateFiber|implex=0|amp=0.004"}
+# WP-285 (G07 floor, owner decision 2026-12-10): the implicit PlaneStress paths that cross the
+# tension cutoff (amp 1.5e-3: regime 6 at steps 9-15 and 31-37; 4e-3: 7-15 and 29-37) pass fully
+# detached tension returns, whose tangent now carries 1e-3 C_e; the sigma_33 condensation slope
+# changes there and the paths move by 1.5e-11 / 3.0e-11 of their scale (A/B on one tree, the
+# pre-floor engine within 1.8e-15 of the pin). The fixture re-pins them ("repinned", the floored
+# engine) and they are held to the re-pin at the unchanged 1e-12, and to the pre-WP-268 path at the
+# floor's bound declared before the run: the condensation Newton's own tolerance,
+# LadrunoHS::setTrialStrain tol22 = 1e-10 max(1, |sig|).
+_FLOOR_MOVE_TOL = 1.0e-10
 
 
 def test_condensed_hssmall_paths_pinned():
@@ -485,7 +494,9 @@ def test_condensed_hssmall_paths_pinned():
     slope from C_alg[2][2], which WP-268 changed at partial resets, so these paths may move
     at tolerance level (pinned at 1e-12; measured <= 6.3e-15 on 43110c52f). Under -implex
     the slope is kept (d22Slope_): PlaneStress bit-identical, PlateFiber <= 1.5e-14.
-    Fixture written by the pre-WP-268 engine (tests/ladruno_hs_condensed_paths.py)."""
+    Fixture written by the pre-WP-268 engine (tests/ladruno_hs_condensed_paths.py); the two
+    implicit PlaneStress paths through the tension cutoff are re-pinned by WP-285's G07 floor
+    (see _FLOOR_MOVE_TOL above)."""
     import json
     import os
 
@@ -493,10 +504,20 @@ def test_condensed_hssmall_paths_pinned():
 
     pin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "ladruno_hs_condensed_pin.json")
     with open(pin, encoding="utf-8") as f:
-        ref = json.load(f)["paths"]
+        data = json.load(f)
+    ref, repinned = data["paths"], data.get("repinned", {})
+    assert sorted(repinned) == ["PlaneStress|implex=0|amp=0.0015", "PlaneStress|implex=0|amp=0.004"]
     new = cp.paths(ops)
     assert set(new) == set(ref)
+    for key, rows in repinned.items():   # WP-285 G07 floor: the pre-WP-268 path, within the declared bound
+        a = ref[key]
+        b = [r for r in new[key] if r[0] != "failed"]
+        assert len(b) == len(a) == len(rows), key
+        scale = max(abs(v) for r in a for v in r)
+        dev = max(abs(x - y) for r, s in zip(a, b) for x, y in zip(r, s))
+        assert dev <= _FLOOR_MOVE_TOL * max(1.0, scale), f"{key}: {dev / scale:.2e} from the pre-WP-268 path"
     for key, old_rows in ref.items():
+        old_rows = repinned.get(key, old_rows)
         new_rows = new[key]
         old_fail = [r[1] for r in old_rows if r[0] == "failed"]
         new_fail = [r[1] for r in new_rows if r[0] == "failed"]

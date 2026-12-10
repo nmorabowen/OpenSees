@@ -4,6 +4,7 @@
 // or:
 //   cl /EHsc /O2 /std:c++17 tests\ladruno_hs_kernel_check.cpp /I SRC\material\nD
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <iostream>
 #include <iomanip>
+#include <string>
 #include <vector>
 
 #include "LadrunoHSKernel.h"
@@ -799,6 +801,231 @@ static int check_g14_substep() {
   }
   return 0;
 }
+
+// WP-285 (G07 floor, owner decision 2026-12-10: "keep a 1e-3*C_e tangent floor at a fully detached
+// tension point, in both apex cases. Only the tangent changes"). A tension return of
+// solve_tension_corner in mode 2 (q on the failure line at p_cut) or 3 (q on the cap at p_cut) pins p
+// AND q independently of the trial, so its consistent tangent annihilates the meridional plane (bulk
+// and radial deviator; along an axisymmetric deviator, e.g. an oedometer, every strain): that is
+// "fully detached", and return_map_3d_comp adds 1e-3 C_e (the predictor tangent, the pre-G07 apex
+// floor) to it. Modes 0 (q = q_tr) and 1 (shear root) keep a deviatoric stiffness and get nothing.
+// Exit 34. Bars, fixed 2026-12-10 before the first run against the floored header:
+//   (i)   every tension return of the scenarios below: regime and HSState (g14_same_state) bit for bit
+//         equal to the no-floor computation (HSReturnHooks::tension_floor = false);
+//   (ii)  detached (mode 2/3, by the solver's own selection copied here, tf_mode): C_alg[i][j] ==
+//         C_nofloor[i][j] + 1e-3 * C_e[i][j] for all 36 entries (==, C_e from the kernel's trial
+//         arithmetic copied call for call); not detached (mode 0/1): memcmp(C_alg, C_nofloor) == 0;
+//   (iii) doTangent = false at a detached return leaves C_alg untouched (a sentinel survives) and gives
+//         the same state;
+//   (iv)  per lode shape, every mode 0..3 is exercised at least once (case b: p_cut above the floored
+//         apex; the case-(a) apex collapse keeps its own 1e-3 C_e and is not covered here);
+//   (v)   the WP-282 bare InitialStateAnalysis-off oedometer state with c' = 1 (30000/30000/90000 m 0.5
+//         phi 35 psi 5 nu 0.2, gravity 100 kPa from the stress-free start in 10 steps, then the trial
+//         at zero strain) is detached; its C_yy is printed with and without the floor.
+// stderr: "TFLOOR row <lode> <name> <mode> <detached> <ok>", "TFLOOR modes <lode> <n0> <n1> <n2> <n3>",
+// "TFLOOR oedo <lode> <mode> <C_yy no floor> <C_yy> <C_e_yy>", "TFLOOR dotangent <ok>", read back by
+// test_ladruno_hs_kernel_cpp.py.
+struct TFTrial {
+  double Ge = 0.0, Ke = 0.0, C_e[6][6], dGe[6], p_tr = 0.0, q_tr = 0.0, x = 1.0;
+  double Theta = 1.0, dTheta_dx = 0.0, k3 = 1.0 / 3.0, dk3_dx = 0.0, Ths = 1.0, dThs_dx = 0.0;
+  double k1 = 2.0 / 3.0, dk1_dx = 0.0;
+};
+
+// return_map_3d_comp's trial arithmetic, call for call (as ladruno_hs_dual_check.cpp make_trial)
+static void tf_trial(const HSParams& p, const HSState& st_n, const double eps[6], TFTrial& t) {
+  static const double I6_M[6] = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
+  double deps[6];
+  for (int i = 0; i < 6; ++i) deps[i] = eps[i] - st_n.eps[i];
+  const double deps_v = deps[0] + deps[1] + deps[2];
+  double norm_sig_n = 0.0;
+  for (int i = 0; i < 6; ++i) norm_sig_n += st_n.sig[i] * st_n.sig[i];
+  double s_n = 1.0, ds_dp = 0.0, ds_dq = 0.0;
+  if (norm_sig_n > 1.0e-24) {
+    double p_n = 0.0, q_n = 0.0, x_n = 1.0, Th_n = 1.0, dTh_dx_n = 0.0;
+    double k3_n = 1.0 / 3.0, dk3_dx_n = 0.0, Th_sig_n = 1.0, dTh_sig_dx_n = 0.0, dq[6], dTh[6];
+    invariants_and_lode_grad(p, st_n.sig, p_n, q_n, x_n, Th_n, dq, dTh);
+    lode_factors_and_derivs(p, x_n, Th_n, dTh_dx_n, k3_n, dk3_dx_n, Th_sig_n, dTh_sig_dx_n);
+    stiffness_scale_and_derivs(p, p_n, q_n, s_n, ds_dp, ds_dq, k3_n);
+  } else {
+    stiffness_scale_and_derivs(p, 0.0, 0.0, s_n, ds_dp, ds_dq);
+  }
+  HSState tmp = st_n;
+  double ghm = 0.0;
+  t.Ge = p.Gur_ref * s_n;
+  hssmall_predictor(p, st_n, eps, s_n, t.Ge, tmp.e_dev, tmp.H_hist, tmp.is_virgin, t.C_e, t.dGe, &ghm);
+  t.Ke = (p.Kur_ref / p.Gur_ref) * t.Ge;
+  const double dd[6] = {deps[0] - deps_v / 3.0, deps[1] - deps_v / 3.0, deps[2] - deps_v / 3.0,
+                        0.5 * deps[3], 0.5 * deps[4], 0.5 * deps[5]};
+  double sig_tr[6], dq[6], dTh[6], dx[6];
+  for (int i = 0; i < 6; ++i) sig_tr[i] = st_n.sig[i] + t.Ke * deps_v * I6_M[i] + 2.0 * t.Ge * dd[i];
+  invariants_and_lode_grad(p, sig_tr, t.p_tr, t.q_tr, t.x, t.Theta, dq, dTh, dx);
+  lode_factors_and_derivs(p, t.x, t.Theta, t.dTheta_dx, t.k3, t.dk3_dx, t.Ths, t.dThs_dx);
+  k1_and_deriv(p, t.x, t.k1, t.dk1_dx);
+}
+
+// solve_tension_corner's mode selection, copied verbatim (q_lim, q_hi, the shear residual at q_hi)
+static int tf_mode(const HSParams& p, const HSState& st_n, const TFTrial& t) {
+  const double p_cut  = std::max(p.p_min - p.a_apex, -p.sigma_t);
+  const double alpha2 = p.alpha_cap * p.alpha_cap;
+  const double p_hat  = std::max(p.p_min, p_cut + p.a_apex);
+  const double q_fail = p.M_c * p_hat / t.Theta;
+  const double pp_hat = st_n.p_p + p.a_apex;
+  const double q_cap  = std::sqrt(std::max(0.0, alpha2 * (pp_hat * pp_hat - p_hat * p_hat)));
+  const bool fail_binds = q_fail <= q_cap;
+  const double q_lim  = std::min(q_fail, q_cap);
+  const double q_hi   = std::min(t.q_tr, q_lim);
+  double Phi = 0.0, dPp = 0.0, dPq = 0.0;
+  phi_shear(p, p_cut, q_hi, Phi, dPp, dPq, t.k3, t.Ths);
+  double sp = 0.0, dsp = 0.0, dsq = 0.0;
+  rowe_dilatancy(p, p_cut, q_hi, st_n.void_ratio, sp, dsp, dsq, t.k3, t.Ths);
+  double cg = 0.0, dcg_dx = 0.0, dcg_ds = 0.0;
+  gamma_factor(t.k1, t.dk1_dx, sp, cg, dcg_dx, dcg_ds);
+  const double R_hi = Phi - st_n.gamma_p - cg * ((t.q_tr - q_hi) * (1.0 / (3.0 * t.Ge)));
+  if (R_hi <= 0.0) return (t.q_tr <= q_lim) ? 0 : (fail_binds ? 2 : 3);
+  return 1;
+}
+
+static int check_tension_floor() {
+  const double sig_ocr[6] = {150.0, 95.0, 65.0, 12.0, -8.0, 5.0};
+  const double sig_iso[6] = {100.0, 100.0, 100.0, 0.0, 0.0, 0.0};
+  const double sig_lo[6]  = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
+  const double e_tc[6]    = {-1.3e-3, -1.0e-3, -1.1e-3, 2.0e-3, -5.0e-4, 4.0e-4};
+  const double e_m0[6]    = {-2.0e-2, -2.0e-2, -2.0e-2, 1.0e-4, 0.0, 0.0};
+  const double e_m2[6]    = {-2.0e-2, -2.0e-2, -2.0e-2, 5.0e-3, -1.0e-3, 5.0e-4};
+  const double zero6[6]   = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  bool dotangent_done = false;
+  for (int lode : {LODE_MC, LODE_MN}) {
+    // the kernel_check / dual_check deck (c 5, phi 38: case b) and an HSsmall twin with c 5
+    HSParams p;
+    p.E50_ref = 37000.0; p.Eoed_ref = 29600.0; p.Eur_ref = 90000.0; p.m = 0.5; p.c = 5.0;
+    p.phi_deg = 38.0; p.psi_deg = 10.0; p.K0nc = 0.38; p.lode_shape = lode;
+    HSParams ph;
+    ph.E50_ref = 30000.0; ph.Eoed_ref = 30000.0; ph.Eur_ref = 90000.0; ph.m = 0.55; ph.c = 5.0;
+    ph.phi_deg = 38.0; ph.psi_deg = 8.0; ph.K0nc = 0.38; ph.lode_shape = lode;
+    ph.use_small_strain = true; ph.G0_ref = 112500.0; ph.gamma_07 = 2.0e-4;
+    // the WP-282 bare InitialStateAnalysis-off deck with c' = 1 (c cot phi 1.43 > p_min: case b)
+    HSParams po;
+    po.E50_ref = 30000.0; po.Eoed_ref = 30000.0; po.Eur_ref = 90000.0; po.m = 0.5; po.c = 1.0;
+    po.phi_deg = 35.0; po.psi_deg = 5.0; po.nu_ur = 0.2; po.p_ref = 100.0; po.Rf = 0.9; po.lode_shape = lode;
+    if (!p.finalize() || !ph.finalize() || !po.finalize()) return 34;
+
+    struct Row { std::string name; const HSParams* p; HSState st; double e[6]; };
+    std::vector<Row> rows;
+    auto add = [&](const std::string& n, const HSParams& pp, const HSState& s, const double e[6]) {
+      Row r; r.name = n; r.p = &pp; r.st = s; std::memcpy(r.e, e, sizeof(r.e)); rows.push_back(r);
+    };
+    for (const HSParams* pp : {&p, &ph}) {
+      const std::string tag = (pp == &p) ? "hs" : "hss";
+      HSState st_ocr, st_iso, st_lo;
+      initialize_state_from_stress(*pp, sig_ocr, st_ocr, 15.0);
+      initialize_state_from_stress(*pp, sig_iso, st_iso, 1.0);
+      st_iso.gamma_p = 0.05;
+      initialize_state_from_stress(*pp, sig_lo, st_lo, 1.0);
+      st_lo.gamma_p = 0.05;
+      for (int k = 1; k <= 60; ++k) {   // the dual check's tension_corner ray, t in (0, 1.5]
+        double e[6];
+        for (int i = 0; i < 6; ++i) e[i] = (1.5 * k / 60.0) * e_tc[i];
+        add(tag + "_ray_tc_" + std::to_string(k), *pp, st_ocr, e);
+      }
+      add(tag + "_m0", *pp, st_iso, e_m0);
+      add(tag + "_m2", *pp, st_iso, e_m2);
+      add(tag + "_m3", *pp, st_lo, e_m2);
+      for (int k = 1; k <= 20; ++k) {   // the same deep extension, scaled
+        double e[6];
+        for (int i = 0; i < 6; ++i) e[i] = (0.1 * k) * e_m2[i];
+        add(tag + "_iso_m2_" + std::to_string(k), *pp, st_iso, e);
+        add(tag + "_lo_m2_" + std::to_string(k), *pp, st_lo, e);
+      }
+    }
+    // (v) gravity 100 kPa in 10 steps on the oedometer (eps_yy only, compression positive) from the
+    // stress-free start, then the trial at zero strain
+    HSState so;
+    initialize_state_with_history(po, zero6, so, OCR_PATH_K0NC);
+    double ey = 0.0;
+    for (int k = 1; k <= 10; ++k) {
+      HSState sn;
+      double C[6][6];
+      bool conv = false;
+      for (int it = 0; it < 60; ++it) {
+        const double e[6] = {0.0, ey, 0.0, 0.0, 0.0, 0.0};
+        if (return_map_3d_comp(po, so, e, sn, C) == REGIME_REFUSED) break;
+        const double R = 10.0 * k - sn.sig[1];
+        if (std::abs(R) <= 1.0e-10) { conv = true; break; }
+        ey += R / C[1][1];
+      }
+      if (!conv) {
+        std::fprintf(stderr, "FAIL [tfloor oedo]: gravity step %d did not converge\n", k);
+        return 34;
+      }
+      so = sn;
+    }
+    add("oedo_c1_off", po, so, zero6);
+
+    int n_mode[4] = {0, 0, 0, 0};
+    for (const Row& r : rows) {
+      HSState s_on, s_off;
+      double C_on[6][6], C_off[6][6];
+      HSReturnHooks nofloor;
+      nofloor.tension_floor = false;
+      const ActiveRegime r_on  = return_map_3d_comp(*r.p, r.st, r.e, s_on, C_on);
+      const ActiveRegime r_off = return_map_3d_comp(*r.p, r.st, r.e, s_off, C_off, true, nofloor);
+      if (r_on != r_off || !g14_same_state(s_on, s_off)) {
+        std::fprintf(stderr, "FAIL [tfloor %s]: the floor moved the state or the regime\n", r.name.c_str());
+        return 34;
+      }
+      if (r_on != REGIME_TENSION) continue;
+      TFTrial t;
+      tf_trial(*r.p, r.st, r.e, t);
+      const int m = tf_mode(*r.p, r.st, t);
+      const bool det = (m == 2 || m == 3);
+      ++n_mode[m];
+      bool ok = true;
+      if (det) {
+        for (int i = 0; i < 6; ++i)
+          for (int j = 0; j < 6; ++j) ok = ok && (C_on[i][j] == C_off[i][j] + 1.0e-3 * t.C_e[i][j]);
+      } else {
+        ok = std::memcmp(C_on, C_off, sizeof(C_on)) == 0;
+      }
+      std::cerr << "TFLOOR row " << lode << " " << r.name << " " << m << " " << (det ? 1 : 0) << " "
+                << (ok ? 1 : 0) << "\n";
+      if (r.name == "oedo_c1_off")   // %.17g: the reader's 1e-6 ratio bar needs the full digits
+        std::fprintf(stderr, "TFLOOR oedo %d %d %.17g %.17g %.17g\n", lode, m, C_off[1][1], C_on[1][1],
+                     t.C_e[1][1]);
+      if (!ok) {
+        std::fprintf(stderr, "FAIL [tfloor %s mode %d]: C_alg is not the declared %s\n", r.name.c_str(), m,
+                     det ? "floor form C_nofloor + 1e-3 C_e" : "no-floor tangent");
+        return 34;
+      }
+      if (r.name == "oedo_c1_off" && !det) {
+        std::fprintf(stderr, "FAIL [tfloor oedo]: the c' = 1 bare-hold state is not detached (mode %d)\n", m);
+        return 34;
+      }
+      if (det && !dotangent_done) {   // (iii) doTangent = false: no floor work, C_alg untouched
+        double C_s[6][6], C_ref[6][6];
+        for (int i = 0; i < 6; ++i)
+          for (int j = 0; j < 6; ++j) C_s[i][j] = C_ref[i][j] = 7.0 + i - 0.5 * j;
+        HSState s_nt;
+        const ActiveRegime r_nt = return_map_3d_comp(*r.p, r.st, r.e, s_nt, C_s, false);
+        const bool ok_nt = r_nt == r_on && g14_same_state(s_nt, s_on) && std::memcmp(C_s, C_ref, sizeof(C_s)) == 0;
+        std::cerr << "TFLOOR dotangent " << (ok_nt ? 1 : 0) << "\n";
+        if (!ok_nt) {
+          std::fprintf(stderr, "FAIL [tfloor %s]: doTangent = false touched C_alg or moved the state\n",
+                       r.name.c_str());
+          return 34;
+        }
+        dotangent_done = true;
+      }
+    }
+    std::cerr << "TFLOOR modes " << lode << " " << n_mode[0] << " " << n_mode[1] << " " << n_mode[2] << " "
+              << n_mode[3] << "\n";
+    for (int m = 0; m < 4; ++m)
+      if (n_mode[m] == 0) {
+        std::fprintf(stderr, "FAIL [tfloor lode %d]: tension mode %d not exercised\n", lode, m);
+        return 34;
+      }
+  }
+  return 0;
+}
 #endif
 
 int main() {
@@ -1083,6 +1310,8 @@ int main() {
     if (rc_g08 != 0) return rc_g08;
     const int rc_g14 = check_g14_substep();                    // WP-285 (G14), stderr only
     if (rc_g14 != 0) return rc_g14;
+    const int rc_tf = check_tension_floor();                   // WP-285 (G07 floor), stderr only
+    if (rc_tf != 0) return rc_tf;
   }
 #endif
   std::cout << "LADRUNO_HS_KERNEL_OK\n";

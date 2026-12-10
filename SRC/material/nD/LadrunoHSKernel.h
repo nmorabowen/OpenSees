@@ -2097,11 +2097,14 @@ inline bool solve_regime4_corner(
 //  Returns false when the shear dilatancy alone lifts p back above p_cut
 //  (lambda_t = (p_cut - p_tr)/Ke - sin(psi_m) dgamma < 0): the tension surface is then
 //  not active and the ordinary regimes apply. sens rows: (p, q) wrt (p_tr, q_tr, x, Ge).
+//  mode_out (Ladruno WP-285, G07 floor), written only on a true return: 0 q = q_tr, 1 shear root,
+//  2 failure line, 3 cap. Modes 2 and 3 pin q as well as p (both independent of the trial), the
+//  "fully detached" returns that get the tangent floor in return_map_3d_comp.
 inline bool solve_tension_corner(
     const HSParams& p, double p_cut, double p_tr, double q_tr,
     double Theta, double dTheta_dx, double k3, double dk3_dx, double Theta_sig, double dTheta_sig_dx,
     double k1, double dk1_dx, double Ke, double Ge, double gamma_p_n, double p_p_n, double void_ratio,
-    double& q_out, double& dgam_out, double sens[2][4]) {
+    double& q_out, double& dgam_out, double sens[2][4], int* mode_out = nullptr) {
   for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = 0.0;
   const double alpha2 = p.alpha_cap * p.alpha_cap;
   const double p_hat  = std::max(p.p_min, p_cut + p.a_apex);
@@ -2167,6 +2170,7 @@ inline bool solve_tension_corner(
 
   q_out    = q;
   dgam_out = dgam;
+  if (mode_out) *mode_out = mode;
   if (mode == 0) {
     sens[1][1] = 1.0;
   } else if (mode == 1) {
@@ -2202,10 +2206,15 @@ inline bool solve_tension_corner(
 //  does not convert to bool (nor a bool to it): a misbound call fails to compile. Merged order
 //  (the merge of origin/ladruno 644e10fcb into wp/285-hs-numerics): (..., C_alg, doTangent,
 //  hooks), so a hooks call names doTangent first (the -substep driver passes true).
+//    tension_floor  Ladruno WP-285 (G07 floor): true (the default, and the only value the material
+//                 and the -substep driver use) adds the 1e-3 C_e tangent floor at a fully detached
+//                 tension return; false omits it, the no-floor reference of
+//                 tests/ladruno_hs_kernel_check.cpp check 34. Tangent only either way.
 // ---------------------------------------------------------------------------
 struct HSReturnHooks {
   const double* s_override  = nullptr;
   const double* ds_deps_ext = nullptr;
+  bool tension_floor        = true;
 };
 
 // ---------------------------------------------------------------------------
@@ -2317,14 +2326,22 @@ inline ActiveRegime return_map_3d_comp(
   //        stays continuous with the cone regimes (solve_tension_corner). Collapsing to
   //        q = 0 here was a stress jump of ~M_c a_apex at p_tr = p_cut that stalled Newton
   //        in footing BVPs (WP-210 round 4).
+  //        Ladruno WP-285 (G07 floor, owner decision 2026-12-10): in the corner's modes 2
+  //        (failure line at p_cut) and 3 (cap at p_cut) q is pinned as well as p, so the
+  //        consistent tangent annihilates the meridional plane (along an axisymmetric
+  //        deviator, e.g. an oedometer, every strain). At such a FULLY DETACHED point the
+  //        tangent gets the same 1e-3 * C_e as (a), added to the consistent one at the end
+  //        (TANGENT ONLY: stress, history and regime keep their bits; nothing when !doTangent).
   const double p_apex = p.p_min - p.a_apex;
   double p_cut = std::max(p_apex, -p.sigma_t);
   ActiveRegime regime = REGIME_ELASTIC;
   double p_new = p_tr, q_new = q_tr;
   double sens[2][4] = {{1.0, 0.0, 0.0, 0.0}, {0.0, 1.0, 0.0, 0.0}};
   bool solved = false;
+  bool detached = false;   // WP-285 G07 floor: tension corner mode 2 or 3
   if (p_tr <= p_cut) {
     double q_t = 0.0, dgam_t = 0.0, sens_t[2][4];
+    int mode_t = -1;
     if (p_cut <= p_apex + 1.0e-12 * std::max(1.0, std::abs(p_apex))) {
       for (int i = 0; i < 6; ++i) {
         st_new.sig[i] = p_cut * I6_M[i];
@@ -2337,11 +2354,13 @@ inline ActiveRegime return_map_3d_comp(
       return REGIME_TENSION;
     }
     if (solve_tension_corner(p, p_cut, p_tr, q_tr, Theta, dTheta_dx, k3, dk3_dx, Theta_sig, dTheta_sig_dx,
-                             k1, dk1_dx, Ke, Ge, st_n.gamma_p, st_n.p_p, st_n.void_ratio, q_t, dgam_t, sens_t)) {
+                             k1, dk1_dx, Ke, Ge, st_n.gamma_p, st_n.p_p, st_n.void_ratio, q_t, dgam_t, sens_t,
+                             &mode_t)) {
       p_new = p_cut; q_new = q_t; st_new.gamma_p = st_n.gamma_p + dgam_t;
       for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens_t[r][c];
       regime = REGIME_TENSION;
       solved = true;
+      detached = (mode_t == 2 || mode_t == 3);
     }
   }
 
@@ -2547,6 +2566,16 @@ inline ActiveRegime return_map_3d_comp(
         C_alg[i][j] = sum + sens[0][3] * I6_M[i] * dGe_deps[j];
       }
     }
+  }
+
+  // Ladruno WP-285 (G07 floor, owner decision 2026-12-10: "keep a 1e-3*C_e tangent floor at a
+  // fully detached tension point ... Only the tangent changes"): C_alg = C_consistent + 1e-3 C_e at
+  // a tension-corner return in mode 2 or 3 (see 1.(b)); where the consistent tangent vanishes this
+  // is the case-(a) apex tangent bit for bit. Both branches above returned already when !doTangent.
+  // HSReturnHooks::tension_floor = false is the no-floor reference of kernel_check check 34 only.
+  if (detached && hooks.tension_floor) {
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) C_alg[i][j] += 1.0e-3 * C_e_alg[i][j];
   }
 
   return regime;

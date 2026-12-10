@@ -802,6 +802,11 @@ static void probe(const Scenario& sc) {
     return;
   }
   int tmode = (reg == REGIME_TENSION) ? tension_mode(sc.p, sc.st, t) : -1;
+  // WP-285 (G07 floor, owner decision 2026-12-10): a fully detached tension return (modes 2 and 3:
+  // p and q both pinned at p_cut) ships its consistent tangent PLUS 1e-3 C_e (tangent only). The
+  // reconstruction transcription adds it as the kernel does, and the FULL rows compare C_alg with
+  // the dual chain plus the same floor; every other row is compared exactly as before.
+  const bool detached = (reg == REGIME_TENSION) && (tmode == 2 || tmode == 3);
   double p_sol = t.p_tr, q_sol = t.q_tr;
   double sens_h[2][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}};
   if (reg != REGIME_ELASTIC) {
@@ -814,6 +819,9 @@ static void probe(const Scenario& sc) {
   // bit-identity of the reconstruction transcription with the kernel (shipped sens)
   double C_rec[6][6];
   reconstruct(sc.p, t, reg, sc.st.gamma_p, p_sol, q_sol, sens_h, C_rec);
+  if (detached)
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) C_rec[i][j] += 1.0e-3 * t.C_e[i][j];
   bool rec_bitid = (reg == REGIME_ELASTIC) || std::memcmp(C_rec, C_k, sizeof(C_rec)) == 0;
   if (!rec_bitid) { std::printf("FAILRECON %s\n", sc.name.c_str()); ++n_fail; }
 
@@ -848,6 +856,9 @@ static void probe(const Scenario& sc) {
   }
   double Cd[6][6], sig_d[6];
   dual_full(sc.p, sc.st, sc.eps, t, reg, tmode, p_sol, q_sol, Cd, sig_d);
+  if (detached)   // the dual consistent tangent + the declared floor (WP-285 G07 floor)
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) Cd[i][j] += 1.0e-3 * t.C_e[i][j];
   double err_f = rel66(C_k, Cd);
   double sig_err = 0.0, sig_den = 0.0;
   for (int i = 0; i < 6; ++i) {
@@ -865,9 +876,9 @@ static void probe(const Scenario& sc) {
   double err_fo = rel66(C_dopt, Cd);
   double asym = asym66(Cd);
   bool corner = (reg == REGIME_SHEAR_CAP || reg == REGIME_FAILURE_CAP);
-  std::printf("FULL %s %s err=%.3e err_dualopt=%.3e sig=%.3e asym=%.3e stress_bitid=%d recon_bitid=%d\n",
+  std::printf("FULL %s %s err=%.3e err_dualopt=%.3e sig=%.3e asym=%.3e stress_bitid=%d recon_bitid=%d floor=%d\n",
               sc.name.c_str(), reg_name(reg), err_f, err_fo, sig_err / sig_den, asym,
-              stress_bitid ? 1 : 0, rec_bitid ? 1 : 0);
+              stress_bitid ? 1 : 0, rec_bitid ? 1 : 0, detached ? 1 : 0);
   if (!stress_bitid) { std::printf("FAILBITID %s -cornerSens dual changed the stress\n", sc.name.c_str()); ++n_fail; }
   if (corner) worst_fd_full = std::max(worst_fd_full, err_f);
   else worst_full = std::max(worst_full, err_f);

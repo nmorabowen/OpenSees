@@ -117,6 +117,12 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       the kernel's x = +1, TXC). Gate that direction with a one-sided FD, and every other one as
       "no worse"; a pure-shear gate cannot pass for any isotropic tangent (WP-285 G15). Quirks:
       "An isotropic-branch tangent cannot match the one-sided limit in every direction".
+- [ ] A corner return that pins every invariant the strain can move (LadrunoHS: the tension corner
+      holding p = p_cut AND q on the failure line or the cap) has a singular consistent tangent: an
+      oedometer strain lies in its null space and Newton cannot move (the c' = 1 bare
+      InitialStateAnalysis hold, rc -3). Keep a small tangent-only floor there (LadrunoHS: + 1e-3 C_e,
+      WP-285 G07 floor) and gate it with a deck whose strain is in the null space. Quirks: "A
+      tension-corner return that pins both p and q has a singular consistent tangent".
 - [ ] A reset of a history (stage flip, "reset small strain") must reset EVERY origin that history
       is measured from, or the gravity strain re-enters it at the first post-reset cycle (LadrunoHS
       Masing rejoin, WP-285 G08). Gate it with a staged point against its `-sig03` twin on the

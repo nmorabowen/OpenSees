@@ -1505,8 +1505,9 @@ def _solve_tension_corner(
 
     Mirrors LadrunoHSKernel.h solve_tension_corner. The shear-mechanism hardening is the
     PLAXIS measure dgam = c_gam(k1, sin psi_m(q)) (q_tr - q)/(3 Ge), as in regimes 1/2/4.
-    Returns (ok, q, dgam, sens[2x4]); ok is False when shear dilatancy alone lifts p above
-    p_cut (tension inactive).
+    Returns (ok, q, dgam, sens[2x4], mode); ok is False when shear dilatancy alone lifts p above
+    p_cut (tension inactive). mode (the kernel's mode_out, WP-285 G07 floor): 0 q = q_tr,
+    1 shear root, 2 failure line at p_cut, 3 cap at p_cut; 2 and 3 are "fully detached".
     """
     Theta, dTheta_dx, k3, dk3_dx, Th_sig, dTh_sig_dx = lode_factors_and_derivs(p, x)
     k1, dk1_dx = k1_and_deriv(p, x)
@@ -1555,7 +1556,7 @@ def _solve_tension_corner(
     cg, dcg_dx, dcg_ds = gamma_factor(k1, dk1_dx, s_psim)
     dgam = 0.0 if mode == 0 else cg * (q_tr - q) * i3G
     if (p_cut - p_tr) / Ke - s_psim * dgam < 0.0:
-        return False, 0.0, 0.0, sens
+        return False, 0.0, 0.0, sens, -1
 
     if mode == 0:
         sens[1, 1] = 1.0
@@ -1569,13 +1570,17 @@ def _solve_tension_corner(
         sens[1, 3] = -(cg * e / Ge) / Rq
     elif mode == 2:
         sens[1, 2] = -q / Theta * dTheta_dx
-    return True, q, dgam, sens
+    return True, q, dgam, sens, mode
 
 
 def return_map_3d(
-    p: HSParams, st_n: HSState, eps_new: np.ndarray
+    p: HSParams, st_n: HSState, eps_new: np.ndarray, tension_floor: bool = True
 ) -> Tuple[HSState, np.ndarray, str]:
     """Perform the 4-surface Hardening Soil + HSsmall return map for strain eps_new.
+
+    tension_floor (WP-285 G07 floor, mirrors HSReturnHooks::tension_floor): True, the kernel's
+    default, adds 1e-3 C_e to the tangent at a fully detached tension return (tension corner mode
+    2 or 3); False gives the consistent tangent there (the FD reference). Tangent only.
 
     Returns:
       (st_new, C_alg_6x6, regime_label)
@@ -1626,13 +1631,16 @@ def return_map_3d(
 
     # 1. Tension cutoff on the MEAN stress (Surface 4), mirrors the kernel:
     #    at the apex -> exact apex stress (residual 1e-3 C_e in the tangent only);
-    #    above the apex (default sigma_t = 0, c > 0) -> p = p_cut, q continuous (WP-210 r4).
+    #    above the apex (default sigma_t = 0, c > 0) -> p = p_cut, q continuous (WP-210 r4);
+    #    in its modes 2 and 3 (q pinned as well as p: fully detached) the tangent gets
+    #    + 1e-3 C_e at the end (WP-285 G07 floor, owner decision; tangent only).
     p_apex = p.p_min - p.a_apex
     p_cut = max(p_apex, -p.sigma_t)
     regime = "elastic"
     p_new, q_new = p_tr, q_tr
     sens = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]], dtype=float)
     solved = False
+    detached = False
     if p_tr <= p_cut:
         if p_cut <= p_apex + 1.0e-12 * max(1.0, abs(p_apex)):
             st_new.sig = p_cut * _I6_M
@@ -1643,7 +1651,7 @@ def return_map_3d(
                 st_new.gamma_p = st_n.gamma_p + k1_tr * q_tr / Ge + (p_cut - p_tr) / (3.0 * Ke)
             C_floor = 1.0e-3 * C_e_alg
             return st_new, C_floor, "tension"
-        okt, q_t, dgam_t, sens_t = _solve_tension_corner(
+        okt, q_t, dgam_t, sens_t, mode_t = _solve_tension_corner(
             p, p_cut, p_tr, q_tr, x_tr, Ke, Ge, st_n.gamma_p, st_n.p_p, st_n.void_ratio
         )
         if okt:
@@ -1652,6 +1660,7 @@ def return_map_3d(
             sens = sens_t
             regime = "tension"
             solved = True
+            detached = mode_t in (2, 3)
 
     # 2. Evaluate trial yield functions at (p_tr, q_tr, x_tr):
     q_tilde_tr = Theta * q_tr
@@ -1798,6 +1807,9 @@ def return_map_3d(
         I_dev_stress = np.eye(6, dtype=float) - np.outer(_I6_M, _I6_M) / 3.0
         dsig_dsig_tr = np.outer(_I6_M, grad_p) + scale_t * I_dev_stress
         C_alg = dsig_dsig_tr @ C_e_alg + sens[0, 3] * np.outer(_I6_M, dGe_deps)
+
+    if detached and tension_floor:   # WP-285 G07 floor (kernel: after both reconstruction branches)
+        C_alg = C_alg + 1.0e-3 * C_e_alg
 
     return st_new, C_alg, regime
 

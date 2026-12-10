@@ -24,6 +24,10 @@ verifies:
      frozen-schedule FD tangents against central FD, the zero-increment and first-pass identities
      with the default map, the strength-reduction and stress-free projections, continuity and
      the wild-increment bound (the harness exits 26-29).
+  8. WP-285 (G07 floor, owner decision): the TFLOOR lines (stderr) of the tension-tangent floor at a
+     fully detached tension return (tension corner modes 2 and 3): state and regime bit for bit with
+     the no-floor computation, C_alg == C_nofloor + 1e-3 C_e there and untouched elsewhere, nothing
+     done when doTangent is false (the harness exits 34).
 """
 
 from __future__ import annotations
@@ -346,3 +350,40 @@ def test_cpp17_kernel_g14_substep_driver(tmp_path: Path) -> None:
     for name, (reg, K, rej, min_ref) in dtmin.items():
         refuse = name in ("clay_0.12", "sand_0.02")
         assert (int(reg) == -1) == refuse and int(min_ref) == int(refuse), (name, reg, K, rej, min_ref)
+
+
+def test_cpp17_kernel_tension_floor(tmp_path: Path) -> None:
+    """WP-285 (G07 floor, owner decision 2026-12-10: "keep a 1e-3*C_e tangent floor at a fully
+    detached tension point, in both apex cases. Only the tangent changes"). The harness exits 34 on
+    a failed gate (the block comment above check_tension_floor in ladruno_hs_kernel_check.cpp); here
+    the TFLOOR lines (stderr) are read back, so a block that stopped printing fails too. Bars, fixed
+    2026-12-10 before the first run against the floored header:
+      row   every tension return of the scenarios (MC and MN, HS and HSsmall, case b) has ok = 1 (state
+            and regime == the no-floor computation; C_alg == C_nofloor + 1e-3 C_e entry for entry
+            where detached, memcmp-equal elsewhere), and detached exactly when the mode is 2 or 3;
+      modes per lode shape every tension mode 0..3 is exercised;
+      oedo  the WP-282 bare InitialStateAnalysis-off oedometer state with c' = 1 is detached, its
+            no-floor C_yy is singular (<= 1e-6 C_e_yy: the G07 report measured 1.2e-11 kPa on the
+            binary) and its C_yy is the floor, 1e-3 C_e_yy to 1e-6 relative;
+      dotangent  doTangent = false at a detached return leaves C_alg untouched.
+    Before the floor (the hook declared, no floor) the harness exits 34 at the first detached row
+    (hs_m2, MC)."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("TFLOOR ")]
+    body = [r[2:] for r in rows if r[1] == "row"]
+    assert len(body) >= 40, stderr
+    for lode, name, mode, det, ok in body:
+        assert ok == "1", (lode, name, mode, det)
+        assert det == ("1" if mode in ("2", "3") else "0"), (lode, name, mode, det)
+    modes = {r[2]: [int(v) for v in r[3:7]] for r in rows if r[1] == "modes"}
+    assert sorted(modes) == ["0", "1"], modes   # LODE_MC, LODE_MN
+    for lode, counts in modes.items():
+        assert all(n > 0 for n in counts), (lode, counts)
+    oedo = [r[2:] for r in rows if r[1] == "oedo"]
+    assert len(oedo) == 2, rows
+    for lode, mode, c_off, c_on, c_e in oedo:
+        c_off, c_on, c_e = float(c_off), float(c_on), float(c_e)
+        assert mode in ("2", "3"), (lode, mode)
+        assert abs(c_off) <= 1.0e-6 * c_e, (lode, c_off, c_e)
+        assert abs(c_on / (1.0e-3 * c_e) - 1.0) <= 1.0e-6, (lode, c_on, c_e)
+    assert [r[2] for r in rows if r[1] == "dotangent"] == ["1"], rows

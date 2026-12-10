@@ -11,8 +11,12 @@
 // bug fix, so those tangents change; their stress and history are dumped and must not).
 // WP-285 (G15, issue 1201) also skips the tangent of the gamma_p-virgin isotropic cap states
 // with q_tr = 0 (the isotropic branch now takes the shear+cap limit there; the state columns
-// are still dumped and must not move). Declared count: 128 + 160 = 288 tangents skipped.
+// are still dumped and must not move). WP-285 (G07 floor, owner decision 2026-12-10) adds
+// 1e-3 C_e to the tangent of a fully detached tension return (solve_tension_corner modes 2 and
+// 3: p and q both pinned at p_cut), so those tangents are skipped too, the state columns still
+// dumped. Declared counts: see test_ladruno_hs_dual_cpp.py.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -51,13 +55,16 @@ static bool partial_reset(const HSParams& p, const HSState& st, const double eps
   return kept > 0 && kept < 3;
 }
 
-// WP-285 (G15): the kernel's own trigger of the tangent-only shear+cap limit scale -- regime cap,
-// committed gamma_p <= 1e-12 (gamma_p-virgin; not HSState::is_virgin, the HSsmall flag) and
-// q_tr <= 1e-12, with q_tr from return_map_3d_comp's trial arithmetic copied call for call (s_n,
-// Ge from hssmall_predictor, sig_tr, invariants_and_lode_grad), all of which the pre-WP-268
-// header has with the same signatures. Not an exact-equality proxy on the inputs.
-static bool g15_gpvirgin_iso_cap(const HSParams& p, const HSState& st_n, const double eps[6], int reg) {
-  if (reg != REGIME_CAP || !(st_n.gamma_p <= 1.0e-12)) return false;
+// return_map_3d_comp's trial, its own arithmetic copied call for call (s_n, Ge from
+// hssmall_predictor, Ke, sig_tr, invariants_and_lode_grad, lode_factors_and_derivs,
+// k1_and_deriv), all of which the pre-WP-268 header has with the same signatures. Shared by the
+// WP-285 G15 and G07-floor predicates below.
+struct DumpTrial {
+  double Ge = 0.0, Ke = 0.0, p_tr = 0.0, q_tr = 0.0, x_tr = 1.0;
+  double Theta = 1.0, dTheta_dx = 0.0, k3 = 1.0 / 3.0, dk3_dx = 0.0, Ths = 1.0, dThs_dx = 0.0;
+  double k1 = 2.0 / 3.0, dk1_dx = 0.0;
+};
+static void kernel_trial(const HSParams& p, const HSState& st_n, const double eps[6], DumpTrial& t) {
   double deps[6];
   for (int i = 0; i < 6; ++i) deps[i] = eps[i] - st_n.eps[i];
   double deps_v = deps[0] + deps[1] + deps[2];
@@ -84,9 +91,57 @@ static bool g15_gpvirgin_iso_cap(const HSParams& p, const HSState& st_n, const d
                   0.5 * deps[3], 0.5 * deps[4], 0.5 * deps[5]};
   double sig_tr[6];
   for (int i = 0; i < 6; ++i) sig_tr[i] = st_n.sig[i] + Ke * deps_v * I6_M[i] + 2.0 * Ge * dd[i];
-  double p_tr = 0.0, q_tr = 0.0, x_tr = 1.0, Th = 1.0, dq[6], dTh[6], dx[6];
-  invariants_and_lode_grad(p, sig_tr, p_tr, q_tr, x_tr, Th, dq, dTh, dx);
-  return !(q_tr > 1.0e-12);
+  double dq[6], dTh[6], dx[6];
+  t.Ge = Ge;
+  t.Ke = Ke;
+  invariants_and_lode_grad(p, sig_tr, t.p_tr, t.q_tr, t.x_tr, t.Theta, dq, dTh, dx);
+  lode_factors_and_derivs(p, t.x_tr, t.Theta, t.dTheta_dx, t.k3, t.dk3_dx, t.Ths, t.dThs_dx);
+  k1_and_deriv(p, t.x_tr, t.k1, t.dk1_dx);
+}
+
+// WP-285 (G15): the kernel's own trigger of the tangent-only shear+cap limit scale -- regime cap,
+// committed gamma_p <= 1e-12 (gamma_p-virgin; not HSState::is_virgin, the HSsmall flag) and
+// q_tr <= 1e-12, with q_tr from the kernel's trial arithmetic (kernel_trial). Not an
+// exact-equality proxy on the inputs.
+static bool g15_gpvirgin_iso_cap(const HSParams& p, const HSState& st_n, const double eps[6], int reg) {
+  if (reg != REGIME_CAP || !(st_n.gamma_p <= 1.0e-12)) return false;
+  DumpTrial t;
+  kernel_trial(p, st_n, eps, t);
+  return !(t.q_tr > 1.0e-12);
+}
+
+// WP-285 (G07 floor): the kernel's trigger of the tangent-only 1e-3 C_e floor -- regime tension
+// returned by solve_tension_corner (p_cut above the floored apex: the case-(a) collapse keeps its
+// own 1e-3 C_e and is not skipped) in mode 2 or 3, i.e. R(q_hi) <= 0 with q_tr > q_lim: the solver's
+// own mode selection copied verbatim (q_lim, q_hi and the shear residual through phi_shear,
+// rowe_dilatancy and gamma_factor, whose double calls the pre-WP-268 header has too), on the
+// kernel's trial (kernel_trial). Input plus the regime: identical in every header.
+static int g_skipped_floor = 0;   // every detached record, also one another predicate skips
+static bool floor_detached(const HSParams& p, const HSState& st_n, const double eps[6], int reg) {
+  if (reg != REGIME_TENSION) return false;
+  const double p_apex = p.p_min - p.a_apex;
+  const double p_cut  = std::max(p_apex, -p.sigma_t);
+  if (p_cut <= p_apex + 1.0e-12 * std::max(1.0, std::abs(p_apex))) return false;
+  DumpTrial t;
+  kernel_trial(p, st_n, eps, t);
+  const double alpha2 = p.alpha_cap * p.alpha_cap;
+  const double p_hat  = std::max(p.p_min, p_cut + p.a_apex);
+  const double q_fail = p.M_c * p_hat / t.Theta;
+  const double pp_hat = st_n.p_p + p.a_apex;
+  const double q_cap  = std::sqrt(std::max(0.0, alpha2 * (pp_hat * pp_hat - p_hat * p_hat)));
+  const double q_lim  = std::min(q_fail, q_cap);
+  const double q_hi   = std::min(t.q_tr, q_lim);
+  const double i3G    = 1.0 / (3.0 * t.Ge);
+  double Phi = 0.0, dPp = 0.0, dPq = 0.0;
+  phi_shear(p, p_cut, q_hi, Phi, dPp, dPq, t.k3, t.Ths);
+  double sp = 0.0, dsp = 0.0, dsq = 0.0;
+  rowe_dilatancy(p, p_cut, q_hi, st_n.void_ratio, sp, dsp, dsq, t.k3, t.Ths);
+  double cg = 0.0, dcg_dx = 0.0, dcg_ds = 0.0;
+  gamma_factor(t.k1, t.dk1_dx, sp, cg, dcg_dx, dcg_ds);
+  const double R_hi = Phi - st_n.gamma_p - cg * ((t.q_tr - q_hi) * i3G);
+  const bool det = R_hi <= 0.0 && !(t.q_tr <= q_lim);
+  if (det) ++g_skipped_floor;
+  return det;
 }
 
 static void dump_state(const char* tag, int reg, const HSState& s, const double C[6][6]) {
@@ -151,7 +206,8 @@ int main() {
                   HSState sn;
                   double C[6][6];
                   int reg = return_map_3d_comp(p, st0, e, sn, C);
-                  g_dump_C = !partial_reset(p, st0, e) && !g15_gpvirgin_iso_cap(p, st0, e, reg);
+                  const bool det = floor_detached(p, st0, e, reg);
+                  g_dump_C = !partial_reset(p, st0, e) && !g15_gpvirgin_iso_cap(p, st0, e, reg) && !det;
                   dump_state("P", reg, sn, C);
                 }
               // a committed, non-proportional 6-step path cycling through the directions
@@ -164,7 +220,8 @@ int main() {
                 HSState sn;
                 double C[6][6];
                 int reg = return_map_3d_comp(p, st, e_acc, sn, C);
-                g_dump_C = !partial_reset(p, st, e_acc) && !g15_gpvirgin_iso_cap(p, st, e_acc, reg);
+                const bool det = floor_detached(p, st, e_acc, reg);
+                g_dump_C = !partial_reset(p, st, e_acc) && !g15_gpvirgin_iso_cap(p, st, e_acc, reg) && !det;
                 dump_state("K", reg, sn, C);
                 if (reg != REGIME_REFUSED) st = sn;
               }
@@ -194,6 +251,7 @@ int main() {
           }
     }
   }
-  std::printf("HASH %016llx sets=%d tangents_skipped=%d\n", g_hash, nset, g_skipped_C);
+  std::printf("HASH %016llx sets=%d tangents_skipped=%d floor_detached=%d\n", g_hash, nset, g_skipped_C,
+              g_skipped_floor);
   return 0;
 }
