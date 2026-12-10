@@ -1742,19 +1742,21 @@ LadrunoSANISAND::ladrunoDualInit(void)   // Ladruno WP-272
 }
 
 // Ladruno WP-279: the diagnostic strategy switch's construction default. Read per
-// construction (not cached in a static, so nothing here outlives a `wipe`); unset or
-// unknown = adaptive.
+// construction (not cached in a static, so nothing here outlives a `wipe`).
+// Ladruno WP-280: unset or unknown = lazy (was adaptive). Lazy hands out the same bits
+// and never computes more duals than adaptive: it skips the converged update's dual
+// under full Newton and the eager pass under ModifiedNewton (note 09 sec. 9.5).
 int
 LadrunoSANISAND::ladrunoDualStrategyFromEnv(void)
 {
     const char *s = std::getenv("LADRUNO_SANISAND_DUAL_STRATEGY");
     if (s == 0)
+        return 2;                                                              // Ladruno WP-280
+    if (strcmp(s, "adaptive") == 0 || strcmp(s, "0") == 0)                     // Ladruno WP-280
         return 0;
     if (strcmp(s, "eager") == 0 || strcmp(s, "1") == 0)
         return 1;
-    if (strcmp(s, "lazy") == 0 || strcmp(s, "2") == 0)
-        return 2;
-    return 0;
+    return 2;                                                                  // Ladruno WP-280
 }
 
 // Ladruno WP-279: retire a pending record nobody read (census [9]).
@@ -6701,7 +6703,7 @@ LadrunoSANISAND::getResponse(int responseID, Information &matInformation)
         //   14  WP-279: replays whose value lanes missed the double pass's bits (must be 0)
         //   15  WP-279: eager passes nobody read (the adaptive guess wasted)
         //   16  WP-279: the current update's dual tangent is owed (not yet computed)
-        //   17  WP-279: strategy (0 adaptive, the default; 1 eager; 2 lazy)
+        //   17  WP-279: strategy (0 adaptive; 1 eager; 2 lazy, the default since WP-280)
         // Computed duals = 11 + 12. Slots 2, 3, 6, 7 count computed duals only, so
         // under the lazy strategy they cover the updates someone read.
         Vector outD(18);

@@ -7,7 +7,7 @@ model is built:
   * eager    (1): the WP-272 Dual<6> pass inside every update -- what the merged engine runs;
   * lazy     (2): every update records, every read REPLAYS in Dual<6>, so the replay runs inside
                   the threaded tangent loop (getTangent on OpenMP workers);
-  * adaptive (0): the default.
+  * adaptive (0): eager after a read (the default until WP-280; lazy is the default now).
 Each strategy at 1 and at 4 threads must give the same rows bit for bit, and the three strategies
 the same rows as each other (the tangent is the same bits under all three). A child that runs past
 CHILD_TIMEOUT fails at once, naming the strategy and the thread count: on the review build the

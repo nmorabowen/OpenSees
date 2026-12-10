@@ -6,7 +6,7 @@
 // copies and requires this program to fail on each.
 //
 // Each check drives the same point three times -- strategy eager (the WP-272 pass in every
-// update), lazy (record, compute at the read) and adaptive (the default) -- through the same
+// update), lazy (record, compute at the read; the default since WP-280) and adaptive -- through the same
 // calls, and requires lazy and adaptive to hand out eager's tangent bit for bit at every
 // read: after an update, after a commit (the first read of a LoadControl step), after a
 // revert (a retry's first read), after a new update (no stale cache), from a getCopy, across
@@ -274,9 +274,17 @@ static void run(const Case &c)
 
     // ---- 0. the switch itself
     {
+        // WP-280: the construction default is read BEFORE any setStrategy (make() sets one,
+        // so the default is checked on a bare copy; the runner unsets the env override)
+        LadrunoSANISAND proto(1, 264.32, 0.3129, 0.6944, 1.3309, 0.71, 0.027, 0.83, 0.45, 101.0,
+                              0.005, 1.3, 0.968, 3.5, 0.05, 5.75, 12.5, 1100.0, 2.0, c.scheme, 2, 1,
+                              1e-7, 1e-7);
+        NDMaterial *d = proto.getCopy(c.ps ? "PlaneStrain" : "ThreeDimensional");
+        check(stat(d, S_STRATEGY) == 2.0 && resp(d, "dualTangentStats").size() == NSTATS,
+              "18 census slots; lazy is the default (WP-280)");
+        delete d;
         NDMaterial *m = make(c, 1, 0.0);
-        check(stat(m, S_STRATEGY) == 0.0 && resp(m, "dualTangentStats").size() == NSTATS,
-              "18 census slots; adaptive is the default");
+        check(stat(m, S_STRATEGY) == 0.0, "strategy 0 (adaptive) is accepted");
         check(setStrategy(m, 2.0) == 0 && stat(m, S_STRATEGY) == 2.0, "strategy 2 is accepted");
         check(setStrategy(m, 3.0) < 0 && stat(m, S_STRATEGY) == 2.0, "strategy 3 is refused");
         delete m;
