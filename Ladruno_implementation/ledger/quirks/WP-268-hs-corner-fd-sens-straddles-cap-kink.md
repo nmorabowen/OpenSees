@@ -73,7 +73,8 @@ that commit: the default stays fd, and this entry stays open. Flipping it is the
   | amp 4e-3 | refuses at 18 | refuses at 20 | refuses at 13 |
 
   Dual is earlier than the pin at 4e-3. Under the flip the gate had been pointed at fd, so nothing
-  watched the default. Reverting puts the default (fd) back under the gate.
+  watched the default. Reverting puts the default (fd) back under the gate. This table is posted
+  as a comment on #1202 (2026-12-10), the issue of that condensation.
 - **If the flip comes back:** put it in the parser, never in the `HSParams` struct (so the wire, the
   broker, `getCopy` and the C++ harnesses keep the stored value). Name fd in every test that MEANS
   fd: `tests/test_wp274_runtime_tangent_switch.py` `_HS` (the robust build),

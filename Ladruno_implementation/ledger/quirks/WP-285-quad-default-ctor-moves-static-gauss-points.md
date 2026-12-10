@@ -2,7 +2,7 @@
 wp: WP-285
 title: "A database restore of a vanilla quad overwrites its class-static Gauss points with a 15-digit literal: every quad in the process computes strain with different round-off afterwards, so a restored run is not bit-identical to the continuous one"
 date: 2026-12-10
-status: "open (vanilla; worked around in the WP-285 G08 gate)"
+status: "open, #1268 (vanilla; worked around in the WP-285 G08 gate)"
 ---
 ### A database restore of a vanilla `quad` moves its class-static Gauss points by an ulp, so the restored run is not bit-identical
 - **Bites:** a bit-identity (`==`) gate of `database` + `save` / `restore` on a model with
@@ -24,7 +24,7 @@ status: "open (vanilla; worked around in the WP-285 G08 gate)"
   compare with a tolerance justified by the ulp shift; never conclude "the wire lost a field"
   from an ulp mismatch on a `quad` deck. `tests/test_wp285_g08_hssmall_strain_origin.py::
   test_g08_strain_origin_survives_database_roundtrip` uses a `stdBrick` unit cube for this reason.
-- **Not changed:** the vanilla element (a one-line fix, writing the same literal in both
+- **Not changed (#1268):** the vanilla element (a one-line fix, writing the same literal in both
   constructors, would move every quad result after a restore by an ulp; it is a follow-up for
   the owner, with a `// Ladruno` comment and a ledger/vanilla row if taken).
 - **Generalises to:** any element or material with class-static data that more than one

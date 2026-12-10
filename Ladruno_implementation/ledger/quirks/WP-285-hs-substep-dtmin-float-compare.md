@@ -2,7 +2,7 @@
 wp: WP-285
 title: "An adaptive substepper that compares the realized substep with its minimum by plain <= can reject the same minimum step forever: (T + dT_min) - T rounds to just above dT_min"
 date: 2026-12-10
-status: "open (rule; designed out of LadrunoHS -substep in WP-285 G14)"
+status: "open (rule; designed out of LadrunoHS -substep in WP-285 G14; -substep open items #1266)"
 ---
 ### An adaptive substepper that tests `h <= dT_min` on the realized step can reject the same minimum step forever
 - **Bites:** any local-error-controlled substepping loop (Sloan-type modified Euler, RK pairs)

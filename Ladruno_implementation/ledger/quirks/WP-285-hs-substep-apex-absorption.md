@@ -2,7 +2,7 @@
 wp: WP-285
 title: "Substepping from an inadmissible committed stress absorbs a schedule-dependent part of the strain at the return: sigma(eps) jumps where the number of substeps changes; return the committed stress with a zero increment first"
 date: 2026-12-10
-status: "open (rule; designed out of LadrunoHS -substep in WP-285 G14)"
+status: "open (rule; designed out of LadrunoHS -substep in WP-285 G14; -substep open items #1266)"
 ---
 ### Substepping from an inadmissible committed stress absorbs a schedule-dependent part of the strain at the return
 - **Bites:** an adaptive substepper (LadrunoHS `-substep`, WP-285 G14) whose start state is

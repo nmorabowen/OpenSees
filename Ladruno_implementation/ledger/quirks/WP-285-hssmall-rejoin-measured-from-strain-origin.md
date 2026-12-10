@@ -2,7 +2,7 @@
 wp: WP-285
 title: "A history reset that zeroes the HSsmall history H but not the strain origin of the Masing rejoin lets the stage-0 strain back into H; every later per-direction reset then jumps G_sec 30-45 % and Newton 2-cycles"
 date: 2026-12-10
-status: "fixed-by WP-285 (G08); open (rule)"
+status: "fixed-by WP-285 (G08); open (rule; the per-trial reset toggle #1262, the gap floor #1263)"
 ---
 ### A history reset that zeroes H but not the strain origin of the Masing rejoin lets the stage-0 strain back into H; every later per-direction reset then jumps `G_sec` 30-45 % and Newton 2-cycles
 - **Bites:** `LadrunoHSSmall` after the stage 0 -> 1 flip or `resetSmallStrain` (WP-282 G19),
@@ -30,15 +30,24 @@ status: "fixed-by WP-285 (G08); open (rule)"
   (pre-WP-285 databases fail closed). Every path without a reset with nonzero strain keeps its
   bits (`x - 0.0 == x`; the WP-268 bit-identity lane). After it: twin 2e-13 / 1.7e-11 kPa, closed
   form 1.8e-14 kPa, static column 200/200 (max 3 iterations), Newmark 400/400 (max 4).
-- **Not fixed:** the reset decision is still per trial and discontinuous; F1 only shrinks the
-  jumps. A per-step latch (F2) would close the toggle on its own but moves converged results
-  (0.41 kPa static); it is a follow-up option (slot 30 bit 9 or higher), not the default.
+- **Not fixed (#1262):** the reset decision is still per trial and discontinuous; F1 only shrinks
+  the jumps. A per-step latch (F2) would close the toggle on its own but moves converged results
+  (0.41 kPa static); it is a follow-up option (slot 30 bit 9 or higher), not the default. F1 also
+  moves where the toggle fires: the same column with `-OCR 2` (probe `dyn_hss_ocr2`), which
+  converged every step before G08 (400 / 400, mean 2.95 iterations), now 2-cycles at Newmark step
+  78 (|dU| 1.471076e-6 for 50 iterations; element 5, GP 1, regime 1, `G_sec` 51962 <-> 101436),
+  on Esmeralda (Linux, 1fa753c38) and on Windows (6c9b36b31) to the same digits. Owner decision
+  2026-12-10: pin it, ship G08 (strict xfail `test_g08_ocr2_newmark_column_two_cycle`).
+- **Also open (#1263):** the reset-projector derivative `hssmall_dgsec_deps` drops a kept/reset
+  pair below `kResetGapFloor` x max(l_max, |H|_F), so a large stage-1 history against small
+  increments still loses that term (G08 shrinks |H|, it does not change the floor).
 - **Rule:** a reset of a history variable must reset EVERY origin that history is measured
   from (here the rejoin's deviatoric-strain origin, with H). Test it with a staged point against
   its `-sig03` twin at the same stress on the same strain increments: the two must agree to
   round-off from the first post-reset reversal on.
 - **Gates:** `tests/test_wp285_g08_hssmall_strain_origin.py` (twin, static and Newmark columns,
-  Masing closed form after the flip and after `resetSmallStrain`, database round trip);
+  Masing closed form after the flip and after `resetSmallStrain`, database round trip; the
+  `-OCR 2` Newmark column as a strict xfail that accepts only the #1262 2-cycle near step 78);
   `tests/test_ladruno_hs_oracle.py::test_g08_strain_origin_*`; `tests/ladruno_hs_kernel_check.cpp`
   exits 24 (twin) / 25 (`initialize_state_from_stress` keeps a stale origin) and its ORIGIN rows;
   `tests/ladruno_hs_dual_check.cpp` ORIGIN rows (dGe_deps vs FD, twin, the pre-WP-268

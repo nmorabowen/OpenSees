@@ -43,6 +43,13 @@ Every deck names -cornerSens, so no result depends on the parser default (fd; a 
 was reverted in review). T1, T4 and W prescribe
 every displacement (zero free equations), so the tangent never enters and fd / dual give the same
 stress bits; T2 and T3 run both.
+
+T3-OCR2 pins a regression G08 brings and does not cure (owner decision 2026-12-10: pin it, ship
+G08; issue #1262): the T3 column with -OCR 2 (probe_skeptic dyn_hss_ocr2) converged every step on
+85479c9fa, and after G08 Newton enters an exact 2-cycle at step 78 (Esmeralda job 14367 on
+1fa753c38): element 5 toggles its per-trial small-strain reset between iterates, G_sec 51962 <->
+101436. It is a strict xfail that accepts only that failure; a fix of #1262 turns it into XPASS,
+which fails, so the mark must then go.
 """
 import math
 import os
@@ -171,14 +178,16 @@ def test_g08_staged_point_matches_its_sig03_twin(C):
 # T2 / T3. the 10-quad HSsmall column, staged
 # ---------------------------------------------------------------------------------------------
 N_COL = 10
+COL_TOL, COL_MAXIT = 1.0e-8, 50     # the column decks' NormDispIncr
 
 
-def _column(corner):
+def _column(corner, *opts):
     """10 PlaneStrain quads 1 x 1, equalDOF levels, -stage 0 -rho 2, gravity in LoadControl 0.1 x 10,
-    flip, loadConst (probes-old/probe_static_cyc.py with -cornerSens named)."""
+    flip, loadConst (probes-old/probe_static_cyc.py with -cornerSens named; opts are appended to the
+    material, e.g. -OCR 2 for probe_skeptic dyn_hss_ocr2)."""
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
-    ops.nDMaterial("LadrunoHSSmall", 1, *CORE, "-stage", 0, "-rho", 2.0, "-cornerSens", corner)
+    ops.nDMaterial("LadrunoHSSmall", 1, *CORE, "-stage", 0, "-rho", 2.0, "-cornerSens", corner, *opts)
     for j in range(N_COL + 1):
         ops.node(2 * j + 1, 0.0, float(j))
         ops.node(2 * j + 2, 1.0, float(j))
@@ -192,7 +201,7 @@ def _column(corner):
     ops.system("UmfPack")
     ops.numberer("RCM")
     ops.constraints("Transformation")
-    ops.test("NormDispIncr", 1.0e-8, 50, 0)
+    ops.test("NormDispIncr", COL_TOL, COL_MAXIT, 0)
     ops.algorithm("Newton")
     ops.integrator("LoadControl", 0.1)
     ops.analysis("Static")
@@ -203,7 +212,7 @@ def _column(corner):
     ops.system("UmfPack")
     ops.numberer("RCM")
     ops.constraints("Transformation")
-    ops.test("NormDispIncr", 1.0e-8, 50, 0)
+    ops.test("NormDispIncr", COL_TOL, COL_MAXIT, 0)
     ops.algorithm("Newton")
     return 2 * N_COL + 1
 
@@ -229,12 +238,9 @@ def test_g08_static_cyclic_column_converges(corner):
     assert done == 200
 
 
-@pytest.mark.parametrize("corner", ["fd", "dual"])
-def test_g08_newmark_column_converges(corner):
-    """Trig 0.2 g at 2 Hz (UniformExcitation dof 1), Rayleigh 2 % at 2 and 10 Hz, Newmark 0.5 / 0.25,
-    dt 0.005, 400 steps. Before the fix the first failure was step 7 (t = 0.035) for fd and dual;
-    plain HS converges every step (mean 2.23 iterations)."""
-    _column(corner)
+def _newmark(corner, *opts):
+    """The T3 shaking on the staged column; returns dt."""
+    _column(corner, *opts)
     dt = 0.005
     ops.timeSeries("Trig", 2, 0.0, 2.0, 0.5, "-factor", 0.2 * 9.81)
     ops.pattern("UniformExcitation", 2, 1, "-accel", 2)
@@ -242,9 +248,71 @@ def test_g08_newmark_column_converges(corner):
     ops.rayleigh(2.0 * xi * w1 * w2 / (w1 + w2), 0.0, 0.0, 2.0 * xi / (w1 + w2))
     ops.integrator("Newmark", 0.5, 0.25)
     ops.analysis("Transient")
+    return dt
+
+
+@pytest.mark.parametrize("corner", ["fd", "dual"])
+def test_g08_newmark_column_converges(corner):
+    """Trig 0.2 g at 2 Hz (UniformExcitation dof 1), Rayleigh 2 % at 2 and 10 Hz, Newmark 0.5 / 0.25,
+    dt 0.005, 400 steps. Before the fix the first failure was step 7 (t = 0.035) for fd and dual;
+    plain HS converges every step (mean 2.23 iterations)."""
+    dt = _newmark(corner)
     for k in range(400):
         rc = ops.analyze(1, dt)
         assert rc == 0, f"{corner}: Newmark step {k} failed (rc {rc}) at t = {ops.getTime():.3f}"
+
+
+# ---------------------------------------------------------------------------------------------
+# T3-OCR2. the T3 column with -OCR 2: a Newton 2-cycle G08 brings and does not cure (issue #1262)
+# ---------------------------------------------------------------------------------------------
+# probe_skeptic dyn_hss_ocr2, measured on Esmeralda (Linux, 1 thread), job 14367:
+#   85479c9fa (before G08): 400/400 steps, 0 failed, mean 2.95 iterations;
+#   1fa753c38 (G08 + review round 1): step 78 (t 0.390 -> 0.395) fails. |dU| stays at 1.47108e-6 and
+#   Norm R alternates 1.44976 / 0.950589 for all 50 iterations; the FixedNumIter iterates show element
+#   5 (GP 1, regime 1) toggling G_sec 51962 <-> 101436 and tau 30.0312 <-> 30.0249. 4 x dt/4 recovers
+#   the step, so the run completes, but plain Newton does not.
+#
+# Criterion, fixed 2026-12-10 before the first run of this test: T3's own -- every one of the 400
+# steps converges with plain Newton at the deck's NormDispIncr 1e-8 / 50, no retry, no sub-step. The
+# xfail accepts only the measured defect (raises=_Ocr2TwoCycle); any other failure raises a plain
+# AssertionError, which pytest reports as FAILED, not XFAIL. The measured defect is:
+K_CYCLE = 78            # the first failed step, 0-based (job 14367)
+K_SLACK = 2             # +-2 steps = +-0.01 s, 2 % of the 0.5 s Trig period: room for a platform
+                        # round-off shift of the same reversal, not for another failure
+CYCLE_TAIL = 10         # the last 10 of the 50 displacement-increment norms of the failed step agree
+CYCLE_RTOL = 1.0e-4     # to 1e-4 relative and stay above COL_TOL: a period-2 orbit U_a <-> U_b has a
+                        # constant |dU_k| (1.47108e-6 printed to 6 digits from iteration 5 to 50 in
+                        # job 14367), a slow or diverging Newton has a monotone one; and the
+                        # convergence test itself ran out (testIter > COL_MAXIT), which a material
+                        # refusal or a solver failure does not reach.
+
+
+class _Ocr2TwoCycle(AssertionError):
+    """The #1262 2-cycle near step 78: the only failure the xfail below accepts."""
+
+
+@pytest.mark.xfail(strict=True, raises=_Ocr2TwoCycle, reason=(
+    "issue #1262 (HSsmall per-trial small-strain reset toggle): since G08 the -OCR 2 Newmark column "
+    "2-cycles at step 78, |dU| 1.47108e-6 for 50 iterations, element 5 G_sec 51962 <-> 101436 "
+    "(Esmeralda job 14367, 1fa753c38; 85479c9fa converged). Owner decision 2026-12-10: pin it, "
+    "ship G08"))
+def test_g08_ocr2_newmark_column_two_cycle():
+    """T3 with -OCR 2 (probe_skeptic dyn_hss_ocr2, -cornerSens fd named; fd is also the parser
+    default the probe ran on). Must converge every step; it does not (issue #1262), and the failure
+    must be the measured 2-cycle (see the criterion above)."""
+    dt = _newmark("fd", "-OCR", 2.0)
+    for k in range(400):
+        rc = ops.analyze(1, dt)
+        if rc == 0:
+            continue
+        n_test = int(ops.testIter())
+        norms = [float(x) for x in ops.testNorm()]
+        tail = norms[COL_MAXIT - CYCLE_TAIL:COL_MAXIT]
+        msg = (f"Newmark step {k} failed (rc {rc}) at t = {ops.getTime():.3f}: testIter {n_test}, "
+               f"last {CYCLE_TAIL} |dU| " + " ".join(f"{x:.6e}" for x in tail))
+        two_cycle = (abs(k - K_CYCLE) <= K_SLACK and n_test > COL_MAXIT and len(tail) == CYCLE_TAIL
+                     and min(tail) > COL_TOL and max(tail) - min(tail) <= CYCLE_RTOL * max(tail))
+        raise (_Ocr2TwoCycle if two_cycle else AssertionError)(msg)
 
 
 # ---------------------------------------------------------------------------------------------
