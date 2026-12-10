@@ -321,7 +321,7 @@ def test_mixed_mesh_higher_tag_leaves_the_flip_to_ladrunoup(other):
 
 
 _SCAN_XFAIL = ("known limitation, quirk WP-281-element-without-setparameter (Corollary); "
-               "follow-up issue linked from PR #1236: MaterialStageParameter stops at the "
+               "issue #1249: MaterialStageParameter stops at the "
                "lower-tagged element, LadrunoUP never co-registers and keeps its stage-0 K0")
 
 
