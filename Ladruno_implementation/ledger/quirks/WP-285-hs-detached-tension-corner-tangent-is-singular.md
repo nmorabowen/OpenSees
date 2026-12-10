@@ -26,7 +26,10 @@ status: "fixed (WP-285 G07 floor, owner decision 2026-12-10: + 1e-3 C_e at a ful
   tangent) to the consistent tangent at a tension return in mode 2 or 3, after both reconstruction
   branches and below WP-260c2's tangent-off return; where the consistent tangent vanishes that is
   the apex floor bit for bit. Modes 0 (q = q_tr) and 1 (the shear root) keep a deviatoric stiffness
-  and get nothing. Gates: `tests/test_wp285_hs_tension_floor.py` (the c' = 1 hold re-settles;
+  and get nothing, except at the stress-free c' = 0 apex point: there q_cap = 0 makes mode 0 a single
+  point (q_tr = 0, sigma = p_cut I; every q_tr > 0 tension trial is mode 3), its 2 G I_dev with zero
+  bulk replaced the old apex's 1e-3 C_e, and whether it gets the floor is open for the owner (WP-285
+  ledger, G07). Gates: `tests/test_wp285_hs_tension_floor.py` (the c' = 1 hold re-settles;
   c' = 5 guard), kernel_check exit 34 (state bit for bit with and without the floor, C_alg the
   floor form exactly, untouched elsewhere, nothing done when doTangent is false), the dual oracle's
   four detached rows against the dual chain + floor, and the bit-identity lane's 184 skipped
