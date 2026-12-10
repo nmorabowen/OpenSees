@@ -322,3 +322,73 @@ def test_fe_hs_implex_frozen_ge():
     assert max(asym(K) for K in _tangents(frz)) <= 1.0e-12
     regimes = {float.fromhex(p[0]) for p in frz["pts"][4::6] if p}
     assert any(x > 0 for x in regimes), regimes
+
+
+# ------------------------------------------------------------------------------------------------ -implexGe on the wire
+# Merged with WP-282 (#1237): sendSelf slot 30 is WP-282's bit field; bit 1 carries -implexGe frozen. A database written
+# by a frozen material and restored into a secant (-implex only) model must come back frozen.
+_HS_DB = r'''
+import json, os, sys
+d = sys.argv[1]
+os.add_dll_directory(d); sys.path.insert(0, d); os.environ["LADRUNO_OPENSEES_QUIET"] = "1"
+import opensees as ops
+mat, mode, db = json.loads(sys.argv[2]), sys.argv[3], sys.argv[4]
+CUBE = {1: (0., 0., 0.), 2: (1., 0., 0.), 3: (1., 1., 0.), 4: (0., 1., 0.),
+        5: (0., 0., 1.), 6: (1., 0., 1.), 7: (1., 1., 1.), 8: (0., 1., 1.)}
+def cube(m):
+    ops.wipe(); ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for n, xyz in CUBE.items():
+        ops.node(n, *xyz); ops.fix(n, 1, 1, 1)
+    ops.nDMaterial(*m); ops.element("stdBrick", 1, *CUBE.keys(), 1)
+    ops.system("FullGeneral"); ops.numberer("Plain"); ops.constraints("Plain")
+    ops.test("NormDispIncr", 1.0e-10, 20, 0); ops.algorithm("Newton"); ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+def step(k):
+    exx, eyy, ezz, gxy = 0.0, 0.0, -2.0e-4 * k, 1.5e-4 * k
+    for n, (x, y, z) in CUBE.items():
+        ops.setNodeDisp(n, 1, exx * x + 0.5 * gxy * y, "-commit")
+        ops.setNodeDisp(n, 2, 0.5 * gxy * x + eyy * y, "-commit")
+        ops.setNodeDisp(n, 3, ezz * z, "-commit")
+    return ops.analyze(1)
+def gps():
+    return [[float(v).hex() for w in ("stress", "tangent", "implexError")
+             for v in ops.eleResponse(1, "material", g, w)] for g in range(1, 9)]
+cube(mat)
+rcs = []
+if mode == "restore":
+    ops.database("File", db); ops.restore(1); first = 6
+else:
+    first = 1
+for k in range(first, 11):
+    rcs.append(step(k))
+    if mode == "save" and k == 5:
+        ops.database("File", db); ops.save(1)
+print("RESULT " + json.dumps({"rcs": rcs, "gps": gps()}))
+'''
+
+
+def _hs_db(mat, mode, db):
+    p = subprocess.run([sys.executable, "-S", "-c", _HS_DB, _DIST_BIN, json.dumps(mat), mode, db], capture_output=True,
+                       text=True, timeout=600, stdin=subprocess.DEVNULL)
+    res = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT ")]
+    assert p.returncode == 0 and res, p.stdout[-3000:] + p.stderr[-3000:]
+    return json.loads(res[-1][len("RESULT "):])
+
+
+@pytest.mark.skipif(not _HAVE_PYD, reason="opensees.pyd not built")
+def test_hs_implex_frozen_ge_survives_database_restore(tmp_path):
+    """Save a frozen HSsmall -implex cube at step 5, restore it into a model built WITHOUT -implexGe frozen, run steps
+    6-10: bit for bit the uninterrupted frozen run (stress, tangent, implexError), so slot 30 bit 1 came back. Control:
+    the secant run differs, and a secant database restored into a frozen-built model runs as secant."""
+    base = ["LadrunoHS", 1, 35000.0, 35000.0, 105000.0, 0.5, 5.0, 35.0, 5.0, "-sig0", 100.0, "-implex",
+            "-smallStrain", 1.0e5, 1.0e-4]
+    frozen = base + ["-implexGe", "frozen"]
+    db_f, db_s = str(tmp_path / "frz"), str(tmp_path / "sec")
+    full_f = _hs_db(frozen, "save", db_f)
+    full_s = _hs_db(base, "save", db_s)
+    assert all(r == 0 for r in full_f["rcs"] + full_s["rcs"])
+    assert full_f["gps"] != full_s["gps"]                      # the option is not inert on this path
+    back_f = _hs_db(base, "restore", db_f)                     # secant-built model, frozen database
+    back_s = _hs_db(frozen, "restore", db_s)                   # frozen-built model, secant database
+    assert back_f["rcs"] == full_f["rcs"][5:] and back_f["gps"] == full_f["gps"]
+    assert back_s["rcs"] == full_s["rcs"][5:] and back_s["gps"] == full_s["gps"]
