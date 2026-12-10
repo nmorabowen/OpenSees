@@ -1,9 +1,9 @@
 ---
-title: "ADR-283 — LadrunoConcrete3D IMPL-EX: the implicit companion at commit, and a commit that never refuses"
+title: "ADR-288 — LadrunoConcrete3D IMPL-EX: the implicit companion at commit, and a commit that never refuses"
 project: Ladruno
-status: accepted design, owner decisions 2026-12-09 (no code in WP-283)
+status: accepted design, owner decisions 2026-12-09 (no code in WP-288)
 date: 2026-12-09
-wp: WP-283
+wp: WP-288
 supersedes: "ADR-31 §16 'Real IMPL-EX behaviour' (the trial-time companion) once implemented"
 related: ["ADR-31", "WP-99 commit latch", "ADR-86b refusal contract", "WP-260c2 (#1233)", "#1231", "#1234"]
 tags:
@@ -12,7 +12,7 @@ tags:
   - implex
 ---
 
-# ADR-283 — LadrunoConcrete3D IMPL-EX: the implicit companion at commit, and a commit that never refuses
+# ADR-288 — LadrunoConcrete3D IMPL-EX: the implicit companion at commit, and a commit that never refuses
 
 ## 1. Context
 
@@ -131,7 +131,7 @@ Every refusal is at the trial, so it is recoverable on forwarding hosts (`Ladrun
 | 3D, PlaneStrain | straightforward. |
 | PlaneStress, PlateFiber (sigma_22 = 0 condensation) | the condensation Newton iterates on the explicit stress and its secant (linear in strain, so it converges in one or two iterations); the companion runs at commit at the condensed strain the trial recorded. |
 | BeamFiber confined (`driveConfinedFiber`) | `-implex` is inert in this view today (`LadrunoConcrete3D.cpp:317-319`); unchanged. |
-| LogStrain finite strain | **check before implementing.** `LogStrainNDMaterial::setTrialF` (`:196-210`) recovers eps_e = Ce:tau from the RETURNED stress, not from the implicit effective stress ADR-31 §4.4 [BLOCKING] promised. That gap predates this ADR and also affects Tier-1 damage. D1 does not make it worse (the returned stress is explicit today too), but WP-283's implementation must not build on the assumption that the contract is wired. |
+| LogStrain finite strain | **check before implementing.** `LogStrainNDMaterial::setTrialF` (`:196-210`) recovers eps_e = Ce:tau from the RETURNED stress, not from the implicit effective stress ADR-31 §4.4 [BLOCKING] promised. That gap predates this ADR and also affects Tier-1 damage. D1 does not make it worse (the returned stress is explicit today too), but WP-288's implementation must not build on the assumption that the contract is wired. |
 | hourglass-shadow probes (`LadrunoQuad::commitHgShadows`, `LadrunoBrick`) | the shadow copies run their own trial/commit cycle inside `LadrunoProbeCommitScope`. Today their companion runs in `setTrialStrain`; under D1 it runs in their `commitState`. Same count, no new refusal path (the scope already mutes probe refusals). |
 | Explicit dynamics (Tier-3) | `implex` is false; unaffected. |
 
