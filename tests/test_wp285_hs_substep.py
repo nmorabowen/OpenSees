@@ -164,7 +164,9 @@ def _rel(a, b):
 def test_g14_oedometer_step_insensitive(mat, start, corner):
     """With -substep 1e-4, N = 16 and 64 load (and unload) steps land within 1 % of N = 256 in
     eps@400 and in the unload swing; every run converges. The sand legs guard the zero-strain
-    projection of the stress-free cohesionless start (the default fails that deck at N = 1, 4, 16)."""
+    projection of the stress-free cohesionless start (the default failed that deck at N = 1, 4, 16
+    before WP-285 G07; since G07 it converges there, step-sensitive: eps@400 0.1418 / 0.0452 /
+    0.0209, test_wp285_hs_tension_apex.py's guard)."""
     ref = _oedo(mat, start, 256, corner)
     assert ref["ok"], (mat, start, corner, 256, ref)
     for N in (16, 64):

@@ -412,6 +412,36 @@ def test_t2b_plane_strain_compression_bounding_mc_vs_mn() -> None:
 # --------------------------------------------------------------------------- #
 #  Gate T2-C: Central Finite-Difference Algorithmic Tangent Across All Regimes#
 # --------------------------------------------------------------------------- #
+def _trial_deviator(p, st, eps):
+    """The deviator of return_map_3d's elastic trial stress (its own Ge: s_n at the committed
+    stress, then the HSsmall predictor), Voigt as the stress."""
+    if float(np.dot(st.sig, st.sig)) <= 1.0e-24:
+        s_n, _, _ = hs._stiffness_scale_and_derivs(p, 0.0, 0.0)
+    else:
+        p_n, q_n, x_n, _, _, _ = hs.invariants_and_lode_grad(p, st.sig)
+        _, _, k3_n, _, _, _ = hs.lode_factors_and_derivs(p, x_n)
+        s_n, _, _ = hs._stiffness_scale_and_derivs(p, p_n, q_n, k3_n)
+    Ge = hs._hssmall_predictor(p, st, np.asarray(eps, dtype=float), s_n)[0]
+    d = np.asarray(eps, dtype=float) - st.eps
+    dv = d[:3].sum()
+    p_n = st.sig[:3].mean()
+    s_n_dev = st.sig - p_n * np.array([1, 1, 1, 0, 0, 0.0])
+    return s_n_dev + 2.0 * Ge * np.array([d[0] - dv / 3, d[1] - dv / 3, d[2] - dv / 3,
+                                          0.5 * d[3], 0.5 * d[4], 0.5 * d[5]])
+
+
+def _trial_Ce(p, st, eps):
+    """return_map_3d's predictor tangent C_e (its own s_n, then the HSsmall predictor): the matrix of
+    the WP-285 G07 tension-tangent floor."""
+    if float(np.dot(st.sig, st.sig)) <= 1.0e-24:
+        s_n, _, _ = hs._stiffness_scale_and_derivs(p, 0.0, 0.0)
+    else:
+        p_n, q_n, x_n, _, _, _ = hs.invariants_and_lode_grad(p, st.sig)
+        _, _, k3_n, _, _, _ = hs.lode_factors_and_derivs(p, x_n)
+        s_n, _, _ = hs._stiffness_scale_and_derivs(p, p_n, q_n, k3_n)
+    return hs._hssmall_predictor(p, st, np.asarray(eps, dtype=float), s_n)[5]
+
+
 @pytest.mark.parametrize("lode", ["mc", "mn"])
 def test_t2c_consistent_tangent_fd_all_regimes(lode: str) -> None:
     p = hs.HSParams(
@@ -449,19 +479,58 @@ def test_t2c_consistent_tangent_fd_all_regimes(lode: str) -> None:
         ("tension", st_ocr, np.array([-1.3e-3, -1.0e-3, -1.1e-3, 2.0e-3, -5.0e-4, 4.0e-4])),
     ]
 
-    # Tension cutoff AT the apex (sigma_t >= c cot phi): the stress map is exactly constant
-    # (sigma = p_cut I), so its FD derivative is zero; the tangent is the residual 1e-3 C_e.
+    # Tension cutoff AT the floored apex (WP-285 G07): p_cut = p_min - a whenever sigma_t >= a - p_min
+    # (here sigma_t = 10 c cot phi; also every c = 0 deck and every c cot phi <= p_min). The
+    # admissible set there is the disc q <= M_c p_min / Theta, not a point: the return goes through
+    # solve_tension_corner like the case above the apex, p = p_cut with q kept on the failure line
+    # (deep trials), the deviator along the trial deviator. Before WP-285 these trials collapsed to
+    # sigma = p_cut I (q = 0, f_fail = -0.155 here) with a 1e-3 C_e tangent and no lambda_t test.
+    # Bars fixed 2026-12-10 before the run: p on p_cut and the deviator direction to 1e-10 / 1e-9
+    # (the reconstruction is p_cut I + (q / q_tr) s_tr), the failure line to 1e-9 (|M_c (p + a)| ~ 0.2).
     pa = hs.HSParams(
         37000.0, 29600.0, 90000.0, 0.50, 5.0, 38.0, 10.0, K0nc=0.38, lode_shape=lode,
         sigma_t=10.0 * 5.0 / math.tan(math.radians(38.0)),
     )
-    sig_t, C_t, reg_t = hs.return_map_3d(pa, st_ocr, np.array([-2.0e-2, -2.0e-2, -2.0e-2, 0.0, 0.0, 0.0]))
-    assert reg_t == "tension"
     p_cut_a = max(pa.p_min - pa.a_apex, -pa.sigma_t)
-    assert np.allclose(sig_t.sig, p_cut_a * np.array([1, 1, 1, 0, 0, 0.0]), atol=1e-12)
-    s_t2, _, _ = hs.return_map_3d(pa, st_ocr, np.array([-2.1e-2, -1.9e-2, -2.0e-2, 1e-3, 0.0, 0.0]))
-    assert np.allclose(s_t2.sig, sig_t.sig, atol=1e-12), "apex return must not depend on the trial deviator"
-    assert sig_t.gamma_p > st_ocr.gamma_p
+    assert p_cut_a == pa.p_min - pa.a_apex
+    for e_a in (np.array([-2.0e-2, -2.0e-2, -2.0e-2, 0.0, 0.0, 0.0]),
+                np.array([-2.1e-2, -1.9e-2, -2.0e-2, 1e-3, 0.0, 0.0])):
+        s_a, _, reg_a = hs.return_map_3d(pa, st_ocr, e_a)
+        assert reg_a == "tension"
+        p_a, q_a, _, th_a, _, _ = hs.invariants_and_lode_grad(pa, s_a.sig)
+        assert abs(p_a - p_cut_a) < 1e-10, (p_a, p_cut_a)
+        assert q_a > 0.0 and abs(th_a * q_a - pa.M_c * (p_a + pa.a_apex)) <= 1e-9, (q_a, th_a)
+        s_tr = _trial_deviator(pa, st_ocr, e_a)
+        dev_a = s_a.sig - p_a * np.array([1, 1, 1, 0, 0, 0.0])
+        assert np.linalg.norm(dev_a / np.linalg.norm(dev_a) - s_tr / np.linalg.norm(s_tr)) < 1e-9
+    # (WP-285 G07) No jump across p_tr = p_cut at the floored apex: the T5 deck (c 0.02, phi 27.47,
+    # c cot phi = 0.0385 < p_min = 0.1) and c = 0, psi = phi, one return per point from isotropic
+    # p0 = 0.5 (pop 1000) with q_tr = 20 fixed and p_tr swept to -0.3 (801 points); the bar is the
+    # case-(b) scan's below (max < 20 x mean). Before: 12.19 against a mean of 0.0153; after, with
+    # psi = phi the dilatancy keeps p above p_cut (lambda_t < 0) and the whole scan returns to the
+    # cone. With psi = 0 (lambda_t >= 0) the scan enters tension and q does not collapse there
+    # (>= 0.5 x q at the last cone point; before: 0.080 -> 0).
+    for c5, psi5 in ((0.02, 27.47), (0.0, 27.47), (0.02, 0.0)):
+        p5 = hs.HSParams(45000.0, 45000.0, 135000.0, 0.0, c5, 27.47, psi5, nu_ur=0.45, Rf=0.9,
+                         lode_shape=lode, pop=1000.0)
+        st5 = hs.initialize_state_from_stress(p5, np.array([0.5, 0.5, 0.5, 0.0, 0.0, 0.0]))
+        g5 = 20.0 / (math.sqrt(3.0) * p5.Gur_ref)
+        sigs5, regs5 = [], []
+        for t in np.linspace(0.0, 1.0, 801):
+            ev = (t * (-0.3 - 0.5)) / p5.Kur_ref
+            s_k, _, r_k = hs.return_map_3d(p5, st5, np.array([ev / 2 + g5 / 2, ev / 2 - g5 / 2, 0, 0, 0, 0.0]))
+            sigs5.append(s_k.sig.copy())
+            regs5.append(r_k)
+        steps5 = np.linalg.norm(np.diff(np.array(sigs5), axis=0), axis=1)
+        assert steps5.max() < 20.0 * steps5.mean(), (c5, psi5, steps5.max(), steps5.mean())
+        if psi5 == 0.0:
+            assert "tension" in regs5 and regs5[0] != "tension", (c5, psi5, sorted(set(regs5)))
+            k5 = regs5.index("tension")
+            q_ten = hs.invariants_and_lode_grad(p5, sigs5[k5])[1]
+            q_cone = hs.invariants_and_lode_grad(p5, sigs5[k5 - 1])[1]
+            assert q_ten >= 0.5 * q_cone, (c5, psi5, q_cone, q_ten)
+    # the FD tangent at a floored-apex tension return (the kernel check's e_ta), the FD loop below
+    cases.append(("tension", st_ocr, np.array([-2.0e-2, -1.9e-2, -2.1e-2, 2.0e-3, -5.0e-4, 4.0e-4]), pa))
 
     # Above the apex: p sits on p_cut, and sigma(eps) has no jump across p_tr = p_cut.
     p_cut = max(p.p_min - p.a_apex, -p.sigma_t)
@@ -478,8 +547,13 @@ def test_t2c_consistent_tangent_fd_all_regimes(lode: str) -> None:
     assert steps.max() < 20.0 * steps.mean(), "stress jump across the tension cutoff"
 
     delta = 1.0e-7
-    for expected_reg, st_base, eps_target in cases:
-        _, C_alg, reg = hs.return_map_3d(p, st_base, eps_target)
+    for expected_reg, st_base, eps_target, *prm in cases:
+        pc = prm[0] if prm else p   # WP-285 (G07): the floored-apex case carries its own params
+        # WP-285 (G07 floor, owner decision 2026-12-10): a central FD of the stress measures the
+        # consistent tangent; at a fully detached tension return (the floored-apex case: q on the
+        # failure line at p_cut) the shipped tangent adds 1e-3 C_e, checked exactly after this loop.
+        # Every other case returns the same tangent with or without the floor.
+        _, C_alg, reg = hs.return_map_3d(pc, st_base, eps_target, tension_floor=False)
         assert reg == expected_reg
         if expected_reg == "cap" and abs(eps_target[3]) == 0.0:
             G_shear = C_alg[3, 3]
@@ -490,11 +564,24 @@ def test_t2c_consistent_tangent_fd_all_regimes(lode: str) -> None:
             ep[j] += delta
             em = eps_target.copy()
             em[j] -= delta
-            sp, _, _ = hs.return_map_3d(p, st_base, ep)
-            sm, _, _ = hs.return_map_3d(p, st_base, em)
+            sp, _, _ = hs.return_map_3d(pc, st_base, ep)
+            sm, _, _ = hs.return_map_3d(pc, st_base, em)
             C_fd[:, j] = (sp.sig - sm.sig) / (2.0 * delta)
         rel_err = np.linalg.norm(C_alg - C_fd) / max(1.0, np.linalg.norm(C_fd))
         assert rel_err < 1.0e-7, f"lode={lode} regime={reg}: FD rel_err={rel_err:.2e}"
+
+    # WP-285 (G07 floor): the shipped tangent at the floored-apex return is the consistent one plus
+    # 1e-3 C_e exactly (C_e the predictor tangent, _trial_Ce), and differs from it (detached); at the
+    # case-(b) tension return of the loop (the shear-root mode) the two are the same.
+    for pc, st_base, eps_target, detached in ((pa, st_ocr, cases[-1][2], True), (p, st_ocr, e_tc, False)):
+        _, C_ship, r1 = hs.return_map_3d(pc, st_base, eps_target)
+        _, C_cons, r2 = hs.return_map_3d(pc, st_base, eps_target, tension_floor=False)
+        assert r1 == r2 == "tension"
+        if detached:
+            assert np.array_equal(C_ship, C_cons + 1.0e-3 * _trial_Ce(pc, st_base, eps_target))
+            assert not np.array_equal(C_ship, C_cons)
+        else:
+            assert np.array_equal(C_ship, C_cons)
 
     # Also check HSsmall elastoplastic tangent:
     p_hss = hs.HSParams(

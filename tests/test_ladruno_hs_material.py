@@ -1746,8 +1746,10 @@ def test_g03_ocr_pop_initialisation_is_plaxis_and_route_independent():
     # E: stress-free start, -pop 50 -> sigma_p = POP = 50 on the K0nc line (p_p as before G03;
     # gamma_p was 0). An explicit -ocrPath radial falls back to k0nc: no stress to scale. Read in
     # stage 0: in stage 1 the element's first update (zero strain) moves a stress-free c = 0 point
-    # to the apex p_min and books ~1.8e-5 of gamma_p (pre-existing: integrate3D runs the return map
-    # on a zero increment too), so the trial state there is not the start state.
+    # to the floored apex p_min I (integrate3D runs the return map on a zero increment too; the
+    # tension cutoff runs before the nil-step shortcut), so the trial stress there is not the start
+    # stress. Before WP-285 G07 that return also booked ~1.8e-5 of gamma_p and returned a 1e-3 C_e
+    # tangent; since G07 it books none and returns the tension corner's 2 G I_dev.
     pair50 = _g03_plaxis_pair(alpha, 50.0)
     _g03_assert_pair(_g03_start(pop=50.0, stage=0), pair50, "E  stress-free -pop 50 (start)")
     _g03_assert_pair(_g03_start(pop=50.0, stage=0, ocrPath="radial"), pair50, "E' stress-free radial")

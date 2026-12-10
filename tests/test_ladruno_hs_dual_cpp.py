@@ -1,11 +1,12 @@
 """WP-268: dual-number IFT oracle and bit-identity lane for the LadrunoHS kernel.
 
 Compiles tests/ladruno_hs_dual_check.cpp (pure: SRC/material/nD/LadrunoHSKernel.h,
-which pulls in LadrunoDual.h) with g++ and gates, over 69 probes (the five return-map
+which pulls in LadrunoDual.h) with g++ and gates, over 82 scenarios (the five return-map
 regimes and the tension corner, Mohr-Coulomb and Matsuoka-Nakai, HS and HSsmall,
 sigma3 and mean-p stiffness, a non-proportional committed path, the WP-210 states
-q_tr -> 0 and the tension cutoff above the apex in all four modes, and states 1e-7
-either side of every regime switch found along ten strain rays). Every gate below is
+q_tr -> 0 and the tension cutoff above the apex in all four modes, the tension cutoff at
+the floored apex p_cut = p_min - a (WP-285 G07), and states 1e-7 either side of every
+regime switch found along ten strain rays). Every gate below is
 ALSO applied inside the C++ check, which exits non-zero (FAILTOL lines) on any miss, so a
 mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):
 
@@ -58,14 +59,18 @@ mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):
     and the pre-WP-268 transcription, which measures the rejoin from the strain origin, missing
     the twin (> 1e-3, measured >= 1.04); the same states join FDC (<= 1.6e-11).
 
-The bit-identity lane compiles tests/ladruno_hs_bitid_dump.cpp (9,792 return-map states
-and 96 direct regime-4 solves, every double printed %a; the 6x6 tangent of the 128
-HSsmall states with a partial history reset is skipped, since WP-268 corrected dG_sec/deps
-there: 112 of them change, the 16 elastic ones do not; WP-285 G15 also skips the 160
-gamma_p-virgin isotropic cap states with q_tr = 0, whose tangent G15 corrected, and the WP-285
-G07 floor the 184 fully detached tension returns (tension corner modes 2 and 3 above the floored
-apex), whose tangent carries the 1e-3 C_e floor: 472 in all, the state columns still compared)
-and the pre-existing
+The bit-identity lane compiles tests/ladruno_hs_bitid_dump.cpp (9,552 return-map records
+and 96 direct regime-4 solves, every double printed %a). WP-285 G07 changed the return of
+every trial with p_cut at the floored apex and p_tr <= p_cut, so those 1,232 trials print a
+"g07" placeholder instead of the record (1,172 P lines; on a K path the first one ends the
+path, 60 K lines, since every later committed state inherits the change), leaving 8,320
+records compared in full. Of these, the 6x6 tangent of the 104 HSsmall states with a partial
+history reset is skipped, since WP-268 corrected dG_sec/deps there (the elastic ones do not
+change), WP-285 G15 also skips the 160 gamma_p-virgin isotropic cap states with q_tr = 0,
+whose tangent G15 corrected, and the WP-285 G07 floor the 184 fully detached tension returns
+above the floored apex (tension corner modes 2 and 3), whose tangent carries the 1e-3 C_e floor:
+448 in all, the state columns still compared. Before G07 the dump had 9,792 records with
+128 + 160 + 184 = 472 skipped tangents. The lane also compiles the pre-existing
 tests/ladruno_hs_kernel_check.cpp twice -- against `git show PRE_SHA:<kernel>` on a first
 -I and against the current header -- and requires byte-identical output. Skipped when the
 pre-WP-268 commit is not in the clone (shallow CI checkouts). The old build defines
@@ -265,16 +270,37 @@ def test_reset_projector_floor(oracle):
             assert fd <= 1e-5, line
 
 
-def test_apex_floor_is_documented(oracle):
-    # sigma_t >= c cot(phi): the exact tangent is 0; the kernel ships exactly 1e-3 C_e
-    # (a Newton-rate floor in the tangent only, never in the stress). Kept on purpose.
-    (line,) = oracle[1]["APEX"]
-    assert "floor_vs_1e-3Ce=0.000e+00" in line
+def test_floored_apex_tension_matches_dual(oracle):
+    """WP-285 (G07): the tension cutoff at the floored apex (p_cut = p_min - a: sigma_t = 10 c cot
+    phi, the T5 deck c 0.02 / phi 27.47 and c = 0, MC and MN) goes through solve_tension_corner, so
+    its hand sens and its C_alg equal the dual to TOL_HAND (1e-12, this file's hand-sens bar, not
+    moved); a fully detached row (mode 2 or 3) is compared with the dual chain plus the G07 floor
+    (1e-3 C_e, owner decision), as every detached row (test_detached_tension_rows_carry_the_floor).
+    Before WP-285 the kernel collapsed these trials to sigma = p_cut I with 1e-3 C_e and no
+    lambda_t test, reported as an APEX row and not gated (FAILSOLVE where solve_tension_corner says
+    lambda_t < 0, FAILRECON / full_hand 0.98-1.06 on the rest)."""
+    out, rows = oracle
+    assert "APEX" not in rows, rows.get("APEX")
+    sens = [ln for ln in rows["SENS"] if ln.split()[1].startswith("tension_apex")]
+    full = [ln for ln in rows["FULL"] if ln.split()[1].startswith("tension_apex")]
+    for lode in ("mc", "mn"):
+        assert any(ln.split()[1].endswith("_" + lode) for ln in sens), (lode, sens)
+        assert any(ln.split()[1].endswith("_" + lode) for ln in full), (lode, full)
+    assert {ln.split()[1] for ln in sens} == {ln.split()[1] for ln in full}, (sens, full)
+    for line in sens:
+        kv = _kv(line)
+        assert kv["src"] == "hand" and float(kv["err"]) <= TOL_HAND, line
+    for line in full:
+        kv = _kv(line)
+        assert kv["recon_bitid"] == "1" and kv["stress_bitid"] == "1", line
+        assert float(kv["err"]) <= TOL_HAND and float(kv["err_dualopt"]) <= TOL_DUALOPT, line
 
 
 # WP-285 (G07 floor, owner decision 2026-12-10): the FULL rows of fully detached tension returns
-# (solve_tension_corner modes 2 and 3), declared before the run from the tmode column of the
-# pre-floor oracle (HEAD 153841d50): exactly these four carry the floor.
+# (solve_tension_corner modes 2 and 3) above the floored apex, declared before the run from the tmode
+# column of the pre-floor oracle (HEAD 153841d50): these four carry the floor. Since WP-285 G07 the
+# floored-apex rows (tension_apex*) go through the corner too; their detached ones carry it as well
+# (declared before the G07 run: the tension_apex* rows with tmode 2/3, at least one per lode shape).
 DETACHED_ROWS = {"tension_m2_mc", "tension_m3_mc", "tension_m2_mn", "tension_m3_mn"}
 
 
@@ -297,7 +323,11 @@ def test_detached_tension_rows_carry_the_floor(oracle):
             assert float(kv["err"]) <= TOL_HAND and float(kv["err_dualopt"]) <= TOL_DUALOPT, line
         elif reg == "tension":
             assert tmode[name] in (0, 1), line
-    assert floored == DETACHED_ROWS, sorted(floored)
+    assert DETACHED_ROWS <= floored, sorted(floored)
+    apex = floored - DETACHED_ROWS
+    assert all(n.startswith("tension_apex") for n in apex), sorted(apex)
+    for lode in ("mc", "mn"):
+        assert any(n.endswith("_" + lode) for n in apex), (lode, sorted(apex))
 
 
 def test_mutants_are_caught(oracle):
@@ -399,11 +429,15 @@ def test_double_path_bit_identical_to_pre_wp268(src):
     assert len(new.stdout) > 0
     assert new.stdout == old.stdout, "double path of LadrunoHSKernel.h changed bits"
     if src == "ladruno_hs_bitid_dump.cpp":
-        # accounting, not a gap gate: the tangents the lane does not compare. 128 HSsmall partial
-        # resets (WP-268) + 160 gamma_p-virgin isotropic cap states with q_tr = 0 (WP-285 G15,
-        # declared before the run from the kernel's own trial arithmetic) + 184 fully detached
-        # tension returns (WP-285 G07 floor: tension corner modes 2/3 above the floored apex, the
-        # solver's own mode selection; declared 2026-12-10 from the predicate on the pre-floor and
-        # the pre-WP-268 headers, which print the same line). A predicate that skipped more would
-        # hide a moved tangent; one that skipped fewer fails the stdout match.
-        assert "tangents_skipped=472 floor_detached=184" in new.stdout, new.stdout.splitlines()[-1]
+        # accounting, not a gap gate: what the lane does not compare. Whole records: the 1232
+        # floored-apex tension trials (WP-285 G07: 1172 "P g07" and 60 "K g07" markers, a committed
+        # path stopping at its first), whose return G07 changed on purpose. Tangents of the records
+        # still compared: 104 HSsmall partial resets (WP-268) + 160 gamma_p-virgin isotropic cap
+        # states with q_tr = 0 (WP-285 G15) + 184 fully detached tension returns above the floored
+        # apex (WP-285 G07 floor: tension corner modes 2/3, the solver's own mode selection) = 448.
+        # Declared before the G07 run from the predicates (the kernel's own trial arithmetic; input
+        # plus the regime of case-(b) records, which G07 does not change) on the floored pre-G07
+        # header and the pre-WP-268 header, which print the same line. A predicate that skipped more
+        # would hide a moved record or tangent; one that skipped fewer fails the stdout match.
+        assert "tangents_skipped=448 g07_skipped=1232 floor_detached=184" in new.stdout, \
+            new.stdout.splitlines()[-1]

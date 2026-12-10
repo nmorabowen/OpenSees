@@ -34,6 +34,10 @@ status: "fixed (WP-285 G07 floor, owner decision 2026-12-10: + 1e-3 C_e at a ful
   implicit PlaneStress paths of the condensed pin that cross the cutoff moved by 1.5e-11 / 3.0e-11
   of their scale (re-pinned), and the PlateFiber implicit legs at 1.5e-3 / 4e-3, which refused at
   steps 19 / 20 without the floor, now complete all 40 steps (#1202's ill-conditioned legs).
+  Since WP-285 G07 the floored apex (p_cut = p_min - a) goes through `solve_tension_corner` too,
+  and its detached returns carry the same floor: the c' = 0 hold lands in mode 2 with a consistent
+  C_yy of 2.1e-12 kPa and ships 63.94 = 1e-3 C_e,yy, the value the old collapse shipped, so it
+  still re-settles (`test_bare_isa_off_keeps_the_state_and_resettles`; kernel_check 34 `oedo_c0`).
 - **Generalises to:** any multi-surface return whose corner fixes every invariant the strain can
   change (an apex, a corner between a cutoff and a perfectly plastic surface): its exact tangent
   is singular, and a strain path inside the null space (oedometer, isotropic compression) stalls

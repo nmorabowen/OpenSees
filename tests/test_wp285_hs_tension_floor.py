@@ -20,8 +20,8 @@ as well as p, both independent of the trial, so the consistent tangent annihilat
 meridional plane (the volumetric direction and the radial deviator) and along an axisymmetric
 deviator every strain (an oedometer). Modes 0 and 1 keep a deviatoric stiffness (2 G I_dev, or
 dq/dq_tr in (0, 1]) and get no floor. The floor form: C_alg = C_consistent + 1e-3 C_e (C_e the
-predictor tangent), the matrix and factor the floored-apex collapse (case a) has returned since
-WP-210; where the consistent tangent vanishes it is that tangent bit for bit. Stress, history and
+predictor tangent), the matrix and factor the floored-apex collapse (case a) returned from WP-210
+until WP-285 G07; where the consistent tangent vanishes it is that tangent bit for bit. Stress, history and
 regime keep their bits (kernel_check 34, the dual check's floor rows).
 
 The deck that shows it is WP-282's bare InitialStateAnalysis hold
@@ -33,7 +33,9 @@ in the tension corner, mode 2 with an axisymmetric deviator, and its consistent 
 along the oedometer: C_yy 1.2e-11 kPa (G07 report, measured on the binary). Measured on the build
 before the floor (ladrunoBuild 6c9b36b31, source = HEAD 153841d50), 2026-12-10: the hold fails,
 analyze rc -3 (NormDispIncr 1e-10 not met in 50 iterations). c' = 5 passes there (guard); c' = 0
-passes only through the case-(a) collapse, which WP-285 G07 removes.
+passes only through the case-(a) collapse, which WP-285 G07 removes; since G07 its return is the
+tension corner in mode 2 with this floor (C_yy 63.94 = 1e-3 C_e,yy, kernel_check 34 oedo_c0), and
+WP-282's own test, which runs that c' = 0 deck, passes.
 """
 import pytest
 

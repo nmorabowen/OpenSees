@@ -14,7 +14,16 @@
 // are still dumped and must not move). WP-285 (G07 floor, owner decision 2026-12-10) adds
 // 1e-3 C_e to the tangent of a fully detached tension return (solve_tension_corner modes 2 and
 // 3: p and q both pinned at p_cut), so those tangents are skipped too, the state columns still
-// dumped. Declared counts: see test_ladruno_hs_dual_cpp.py.
+// dumped.
+// WP-285 (G07) removed the collapse of the tension cutoff at the floored apex (p_cut = p_min - a,
+// sigma_t >= a - p_min: every c = 0 set and every set with sigma_t = c cot phi below) to
+// sigma = p_cut I: every return whose trial mean stress reaches that p_cut now goes through
+// solve_tension_corner (q kept on the cone, lambda_t tested, no gamma_p booked for the tension
+// strain, a consistent tangent, floored where detached), so its whole record changes on purpose.
+// Such records print a bare "P g07" / "K g07" marker (an input-only test, g07_floored_apex_trial),
+// and a committed path stops at its first one, since its later states inherit the change.
+// Declared counts (computed with the predicates before the G07 header was built): see
+// test_ladruno_hs_dual_cpp.py.
 
 #include <algorithm>
 #include <cmath>
@@ -110,9 +119,22 @@ static bool g15_gpvirgin_iso_cap(const HSParams& p, const HSState& st_n, const d
   return !(t.q_tr > 1.0e-12);
 }
 
+// WP-285 (G07): the trigger of the removed floored-apex collapse, the kernel's own test -- p_cut =
+// max(p_min - a, -sigma_t) is the floored apex p_min - a (to the kernel's 1e-12 relative slack) and
+// the trial mean stress p_tr (kernel_trial) reaches it. Input-only: identical in every header.
+static int g_skipped_g07 = 0;
+static bool g07_floored_apex_trial(const HSParams& p, const HSState& st_n, const double eps[6]) {
+  const double p_apex = p.p_min - p.a_apex;
+  const double p_cut  = std::max(p_apex, -p.sigma_t);
+  if (!(p_cut <= p_apex + 1.0e-12 * std::max(1.0, std::abs(p_apex)))) return false;
+  DumpTrial t;
+  kernel_trial(p, st_n, eps, t);
+  return t.p_tr <= p_cut;
+}
+
 // WP-285 (G07 floor): the kernel's trigger of the tangent-only 1e-3 C_e floor -- regime tension
-// returned by solve_tension_corner (p_cut above the floored apex: the case-(a) collapse keeps its
-// own 1e-3 C_e and is not skipped) in mode 2 or 3, i.e. R(q_hi) <= 0 with q_tr > q_lim: the solver's
+// returned by solve_tension_corner with p_cut above the floored apex (a floored-apex trial is a
+// g07 marker above, never dumped) in mode 2 or 3, i.e. R(q_hi) <= 0 with q_tr > q_lim: the solver's
 // own mode selection copied verbatim (q_lim, q_hi and the shear residual through phi_shear,
 // rowe_dilatancy and gamma_factor, whose double calls the pre-WP-268 header has too), on the
 // kernel's trial (kernel_trial). Input plus the regime: identical in every header.
@@ -203,6 +225,11 @@ int main() {
                 for (double sc : scales) {
                   double e[6];
                   for (int i = 0; i < 6; ++i) e[i] = sc * dirs[d][i];
+                  if (g07_floored_apex_trial(p, st0, e)) {   // WP-285 (G07): moved on purpose
+                    std::printf("P g07\n");
+                    ++g_skipped_g07;
+                    continue;
+                  }
                   HSState sn;
                   double C[6][6];
                   int reg = return_map_3d_comp(p, st0, e, sn, C);
@@ -217,6 +244,11 @@ int main() {
                 const double* dd = dirs[(s + 2 * k) % 9];
                 double f = (k % 2 == 0) ? 0.4 : -0.25;
                 for (int i = 0; i < 6; ++i) e_acc[i] += f * dd[i];
+                if (g07_floored_apex_trial(p, st, e_acc)) {   // WP-285 (G07): the rest of the path moves
+                  std::printf("K g07\n");
+                  ++g_skipped_g07;
+                  break;
+                }
                 HSState sn;
                 double C[6][6];
                 int reg = return_map_3d_comp(p, st, e_acc, sn, C);
@@ -251,7 +283,7 @@ int main() {
           }
     }
   }
-  std::printf("HASH %016llx sets=%d tangents_skipped=%d floor_detached=%d\n", g_hash, nset, g_skipped_C,
-              g_skipped_floor);
+  std::printf("HASH %016llx sets=%d tangents_skipped=%d g07_skipped=%d floor_detached=%d\n", g_hash, nset,
+              g_skipped_C, g_skipped_g07, g_skipped_floor);
   return 0;
 }

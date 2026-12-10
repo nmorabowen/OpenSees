@@ -8,7 +8,7 @@ Pure-numpy reference implementation of SRC/material/nD/LadrunoHSKernel.h:
       - Surface 3 (f^c): Circular-q elliptical volumetric cap with exact 3D associated
         flow in (p', q) space and exact constructor auto-calibration of (alpha, beta)
         from (E_oed^ref, K_0^nc).
-      - Surface 4 (f^t): Rankine/apex tension cutoff at p + a >= p_cut.
+      - Surface 4 (f^t): mean-stress tension cutoff p >= p_cut = max(p_min - a, -sigma_t).
   * Dual Lode-angle formulations (-lodeShape mc | mn):
       - 'mc': Mohr-Coulomb hexagon (Schanz et al. 1999 / PLAXIS HS / FLAC PH)
         with C^infinity endpoint-preserving corner smoothing at sin(3*theta) = +-1.
@@ -1501,7 +1501,8 @@ def _solve_tension_corner(
     p: HSParams, p_cut: float, p_tr: float, q_tr: float, x: float,
     Ke: float, Ge: float, gamma_p_n: float, p_p_n: float, void_ratio: float,
 ):
-    """Tension cutoff above the apex: p = p_cut, q continuous with the cone (WP-210 r4).
+    """Tension cutoff at and above the floored apex: p = p_cut, q continuous with the cone
+    (WP-210 r4; at the floored apex p_cut = p_min - a since WP-285 G07).
 
     Mirrors LadrunoHSKernel.h solve_tension_corner. The shear-mechanism hardening is the
     PLAXIS measure dgam = c_gam(k1, sin psi_m(q)) (q_tr - q)/(3 Ge), as in regimes 1/2/4.
@@ -1629,10 +1630,12 @@ def return_map_3d(
     )
     _, _, k3_tr, _, Th_sig_tr, _ = lode_factors_and_derivs(p, x_tr)
 
-    # 1. Tension cutoff on the MEAN stress (Surface 4), mirrors the kernel:
-    #    at the apex -> exact apex stress (residual 1e-3 C_e in the tangent only);
-    #    above the apex (default sigma_t = 0, c > 0) -> p = p_cut, q continuous (WP-210 r4);
-    #    in its modes 2 and 3 (q pinned as well as p: fully detached) the tangent gets
+    # 1. Tension cutoff on the MEAN stress (Surface 4, p >= p_cut = max(p_min - a, -sigma_t)),
+    #    mirrors the kernel: every p_tr <= p_cut trial goes through _solve_tension_corner, p = p_cut
+    #    with q continuous with the cone at p_hat = max(p_min, p_cut + a), only while lambda_t >= 0
+    #    (WP-210 r4 above the apex; WP-285 G07 at the floored apex p_cut = p_min - a too, where the
+    #    pre-WP-285 kernel collapsed to p_cut I with a 1e-3 C_e tangent and no lambda_t test).
+    #    In the corner's modes 2 and 3 (q pinned as well as p: fully detached) the tangent gets
     #    + 1e-3 C_e at the end (WP-285 G07 floor, owner decision; tangent only).
     p_apex = p.p_min - p.a_apex
     p_cut = max(p_apex, -p.sigma_t)
@@ -1642,15 +1645,6 @@ def return_map_3d(
     solved = False
     detached = False
     if p_tr <= p_cut:
-        if p_cut <= p_apex + 1.0e-12 * max(1.0, abs(p_apex)):
-            st_new.sig = p_cut * _I6_M
-            if Ge > 0.0:
-                # PLAXIS gamma^p = 3 k1 d(eps_q^p) - d(eps_v^p)/3, d(eps_q^p) = q_tr/(3 Ge),
-                # d(eps_v^p) = (p_tr - p_cut)/Ke (mirrors the kernel apex return)
-                k1_tr, _ = k1_and_deriv(p, x_tr)
-                st_new.gamma_p = st_n.gamma_p + k1_tr * q_tr / Ge + (p_cut - p_tr) / (3.0 * Ke)
-            C_floor = 1.0e-3 * C_e_alg
-            return st_new, C_floor, "tension"
         okt, q_t, dgam_t, sens_t, mode_t = _solve_tension_corner(
             p, p_cut, p_tr, q_tr, x_tr, Ke, Ge, st_n.gamma_p, st_n.p_p, st_n.void_ratio
         )

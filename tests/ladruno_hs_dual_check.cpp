@@ -791,16 +791,10 @@ static void probe(const Scenario& sc) {
   }
   Trial t;
   make_trial(sc.p, sc.st, sc.eps, t);
-  double p_cut = p_cut_of(sc.p);
-  bool apex = (reg == REGIME_TENSION) && (p_cut <= sc.p.p_min - sc.p.a_apex + 1.0e-12 * std::max(1.0, std::fabs(sc.p.p_min - sc.p.a_apex)));
-  if (apex) {
-    // exact tangent is 0 (sigma = p_cut I for every strain); the kernel ships 1e-3 C_e on
-    // purpose (a Newton-rate floor, never in the stress). Report the floor, do not gate it.
-    double Ce_s[6][6];
-    for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Ce_s[i][j] = 1.0e-3 * t.C_e[i][j];
-    std::printf("APEX %s floor_vs_1e-3Ce=%.3e (exact tangent 0)\n", sc.name.c_str(), rel66(C_k, Ce_s));
-    return;
-  }
+  // WP-285 (G07): no apex short-circuit any more. The tension cutoff at the floored apex (p_cut =
+  // p_min - a) goes through solve_tension_corner like the case above it, so its hand sens and
+  // C_alg are gated against the dual below (the pre-WP-285 collapse to p_cut I shipped 1e-3 C_e
+  // and was only reported, as APEX); a detached return there carries the G07 floor like any other.
   int tmode = (reg == REGIME_TENSION) ? tension_mode(sc.p, sc.st, t) : -1;
   // WP-285 (G07 floor, owner decision 2026-12-10): a fully detached tension return (modes 2 and 3:
   // p and q both pinned at p_cut) ships its consistent tangent PLUS 1e-3 C_e (tangent only). The
@@ -1379,7 +1373,51 @@ int main() {
       }
     }
   }
-  // tension at the apex (sigma_t >= c cot phi): the documented 1e-3 C_e floor
+  // WP-285 (G07): tension at the floored apex (p_cut = p_min - a, the pre-WP-285 kernel case (a))
+  // goes through solve_tension_corner like the case above it: the hand sens must equal the dual IFT
+  // sens, and C_alg the dual chain, in every mode found. Three decks, each with MC and MN: sigma_t
+  // = 10 c cot phi (the old APEX row's deck), the T5 deck (c 0.02, phi 27.47, psi = phi: c cot phi
+  // = 0.0385 < p_min = 0.1) and c = 0 (every cohesionless deck); the modes are found along three
+  // rays from a low-stress state (the first tension return of each mode is kept).
+  {
+    struct FA { const char* name; double c, phi, psi, sigt_mult; };
+    const FA fas[] = {{"apex_sigt", 5.0, 38.0, 10.0, 10.0},
+                      {"apex_t5", 0.02, 27.47, 27.47, 0.0},
+                      {"apex_c0", 0.0, 38.0, 10.0, 0.0}};
+    const double sig_lo[6] = {2.0, 1.5, 1.2, 0.3, -0.2, 0.1};
+    const double dirs[3][6] = {{-1.0e-4, -0.8e-4, -0.9e-4, 2.0e-4, -5.0e-5, 4.0e-5},
+                               {-2.0e-4, -2.0e-4, -2.0e-4, 1.0e-6, 0.0, 0.0},
+                               {-2.0e-4, -2.0e-4, -2.0e-4, 5.0e-5, -1.0e-5, 5.0e-6}};
+    for (const FA& fa : fas) {
+      for (int lode : {LODE_MC, LODE_MN}) {
+        HSParams pa = base_params(lode);
+        pa.c = fa.c; pa.phi_deg = fa.phi; pa.psi_deg = fa.psi; pa.K0nc = -1.0;
+        pa.alpha_cap = -1.0; pa.beta_cap = -1.0;
+        pa.sigma_t = (fa.c > 0.0) ? fa.sigt_mult * fa.c / std::tan(fa.phi * kPi / 180.0) : 0.0;
+        if (!pa.finalize()) { std::printf("FAILPARAMS %s\n", fa.name); ++n_fail; continue; }
+        HSState s0 = init_state(pa, sig_lo, 15.0);
+        bool seen[4] = {false, false, false, false};
+        for (const auto& d : dirs) {
+          for (int k = 1; k <= 400; ++k) {
+            double e[6]; scaled(d, 3.0 * k / 400.0, e);
+            HSState sn; double C[6][6];
+            if (return_map_3d_comp(pa, s0, e, sn, C) != REGIME_TENSION) continue;
+            Trial t; make_trial(pa, s0, e, t);
+            if (t.q_tr <= 1.0e-12) continue;
+            int m = tension_mode(pa, s0, t);
+            if (seen[m]) continue;
+            seen[m] = true;
+            Scenario sc; char nm[96];
+            std::snprintf(nm, sizeof(nm), "tension_%s_m%d_%s", fa.name, m, lode == LODE_MC ? "mc" : "mn");
+            sc.name = nm; sc.p = pa; sc.st = s0; std::memcpy(sc.eps, e, sizeof(sc.eps)); sc.expect = REGIME_TENSION;
+            S.push_back(sc);
+          }
+        }
+      }
+    }
+  }
+  // the pre-WP-285 APEX row's state (sigma_t = 10 c cot phi, a deep isotropic extension from st_ocr):
+  // now a floored-apex tension return like the ones above, gated the same way
   {
     HSParams pa = base_params(LODE_MC);
     pa.sigma_t = 10.0 * pa.c / std::tan(pa.phi_deg * kPi / 180.0);

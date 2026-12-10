@@ -123,6 +123,13 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       InitialStateAnalysis hold, rc -3). Keep a small tangent-only floor there (LadrunoHS: + 1e-3 C_e,
       WP-285 G07 floor) and gate it with a deck whose strain is in the null space. Quirks: "A
       tension-corner return that pins both p and q has a singular consistent tangent".
+- [ ] A floored or regularised apex is a small admissible REGION, not a point: the return there must
+      apply the same complementarity test as everywhere else (LadrunoHS: the tension multiplier
+      lambda_t >= 0; the old floored-apex collapse to p_cut I skipped it, so with psi > 0 the update
+      jumped by O(q_tr) and the associated Prandtl strip walled, WP-285 G07). Scan sigma(eps) across
+      the cutoff AT the floored apex with dilatancy on. Quirks: "A mean-stress tension cutoff at a
+      FLOORED apex that collapses every p_tr <= p_cut trial to p_cut*I skips the tension multiplier
+      test".
 - [ ] A reset of a history (stage flip, "reset small strain") must reset EVERY origin that history
       is measured from, or the gravity strain re-enters it at the first post-reset cycle (LadrunoHS
       Masing rejoin, WP-285 G08). Gate it with a staged point against its `-sig03` twin on the

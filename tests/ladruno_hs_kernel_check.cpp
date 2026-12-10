@@ -818,12 +818,18 @@ static int check_g14_substep() {
 //   (iii) doTangent = false at a detached return leaves C_alg untouched (a sentinel survives) and gives
 //         the same state;
 //   (iv)  per lode shape, every mode 0..3 is exercised at least once (case b: p_cut above the floored
-//         apex; the case-(a) apex collapse keeps its own 1e-3 C_e and is not covered here);
+//         apex);
 //   (v)   the WP-282 bare InitialStateAnalysis-off oedometer state with c' = 1 (30000/30000/90000 m 0.5
 //         phi 35 psi 5 nu 0.2, gravity 100 kPa from the stress-free start in 10 steps, then the trial
-//         at zero strain) is detached; its C_yy is printed with and without the floor.
+//         at zero strain) is detached; its C_yy is printed with and without the floor;
+//   (vi)  WP-285 G07 (bars fixed 2026-12-10 before the first G07 run): case (a), p_cut at the floored
+//         apex p_min - a, which G07 routes through solve_tension_corner too -- the sigma_t = 10 c cot
+//         phi deck (the old exit-7 states), the T5 deck (c 0.02, phi 27.47, psi 27.47 and 0: c cot phi
+//         0.0385 < p_min 0.1) and c = 0 -- obeys (i) and (ii), with at least one detached return per
+//         lode shape; and the same oedometer state with c' = 0 (the WP-282 deck itself) is detached.
 // stderr: "TFLOOR row <lode> <name> <mode> <detached> <ok>", "TFLOOR modes <lode> <n0> <n1> <n2> <n3>",
-// "TFLOOR oedo <lode> <mode> <C_yy no floor> <C_yy> <C_e_yy>", "TFLOOR dotangent <ok>", read back by
+// "TFLOOR casea <lode> <n_tension> <n_detached>", "TFLOOR oedo <lode> <mode> <C_yy no floor> <C_yy>
+// <C_e_yy>" (c' = 1), "TFLOOR oedo_c0 <lode> ..." (c' = 0), "TFLOOR dotangent <ok>", read back by
 // test_ladruno_hs_kernel_cpp.py.
 struct TFTrial {
   double Ge = 0.0, Ke = 0.0, C_e[6][6], dGe[6], p_tr = 0.0, q_tr = 0.0, x = 1.0;
@@ -938,31 +944,90 @@ static int check_tension_floor() {
       }
     }
     // (v) gravity 100 kPa in 10 steps on the oedometer (eps_yy only, compression positive) from the
-    // stress-free start, then the trial at zero strain
-    HSState so;
-    initialize_state_with_history(po, zero6, so, OCR_PATH_K0NC);
-    double ey = 0.0;
-    for (int k = 1; k <= 10; ++k) {
-      HSState sn;
-      double C[6][6];
-      bool conv = false;
-      for (int it = 0; it < 60; ++it) {
-        const double e[6] = {0.0, ey, 0.0, 0.0, 0.0, 0.0};
-        if (return_map_3d_comp(po, so, e, sn, C) == REGIME_REFUSED) break;
-        const double R = 10.0 * k - sn.sig[1];
-        if (std::abs(R) <= 1.0e-10) { conv = true; break; }
-        ey += R / C[1][1];
+    // stress-free start, then the trial at zero strain; (vi) the same with c' = 0
+    HSParams po0 = po;
+    po0.c = 0.0;
+    if (!po0.finalize()) return 34;
+    HSState so, so0;
+    for (const HSParams* pp : {&po, &po0}) {
+      HSState& sg = (pp == &po) ? so : so0;
+      initialize_state_with_history(*pp, zero6, sg, OCR_PATH_K0NC);
+      double ey = 0.0;
+      for (int k = 1; k <= 10; ++k) {
+        HSState sn;
+        double C[6][6];
+        bool conv = false;
+        for (int it = 0; it < 60; ++it) {
+          const double e[6] = {0.0, ey, 0.0, 0.0, 0.0, 0.0};
+          if (return_map_3d_comp(*pp, sg, e, sn, C) == REGIME_REFUSED) break;
+          const double R = 10.0 * k - sn.sig[1];
+          if (std::abs(R) <= 1.0e-10) { conv = true; break; }
+          ey += R / C[1][1];
+        }
+        if (!conv) {
+          std::fprintf(stderr, "FAIL [tfloor oedo c %g]: gravity step %d did not converge\n", pp->c, k);
+          return 34;
+        }
+        sg = sn;
       }
-      if (!conv) {
-        std::fprintf(stderr, "FAIL [tfloor oedo]: gravity step %d did not converge\n", k);
-        return 34;
-      }
-      so = sn;
     }
     add("oedo_c1_off", po, so, zero6);
+    add("oedo_c0_off", po0, so0, zero6);
+    // (vi) case (a): the floored apex p_cut = p_min - a
+    HSParams pa = p;
+    pa.sigma_t = 10.0 * pa.c / std::tan(pa.phi_deg * kPi / 180.0);
+    if (!pa.finalize()) return 34;
+    {
+      HSState st_ocr, st_iso, st_lo;
+      initialize_state_from_stress(pa, sig_ocr, st_ocr, 15.0);
+      initialize_state_from_stress(pa, sig_iso, st_iso, 1.0);
+      st_iso.gamma_p = 0.05;
+      initialize_state_from_stress(pa, sig_lo, st_lo, 1.0);
+      st_lo.gamma_p = 0.05;
+      const double e_tn[6] = {-2.0e-2, -2.0e-2, -2.0e-2, 0.0, 0.0, 0.0};
+      const double e_ta[6] = {-2.0e-2, -1.9e-2, -2.1e-2, 2.0e-3, -5.0e-4, 4.0e-4};
+      add("a_sigt_tn", pa, st_ocr, e_tn);
+      add("a_sigt_ta", pa, st_ocr, e_ta);
+      for (int k = 1; k <= 60; ++k) {
+        double e[6];
+        for (int i = 0; i < 6; ++i) e[i] = (1.5 * k / 60.0) * e_tc[i];
+        add("a_sigt_ray_tc_" + std::to_string(k), pa, st_ocr, e);
+      }
+      add("a_sigt_m0", pa, st_iso, e_m0);
+      add("a_sigt_m2", pa, st_iso, e_m2);
+      add("a_sigt_m3", pa, st_lo, e_m2);
+    }
+    // the T5 deck (check_g07_floored_apex's material) and c = 0, from isotropic p0 = 0.5 (pop 1000),
+    // q_tr 5 and 20, p_tr swept from p0 to -0.3 kPa in 41 points
+    HSParams pt[3];
+    const double t5[3][2] = {{0.02, 27.47}, {0.02, 0.0}, {0.0, 27.47}};
+    for (int v = 0; v < 3; ++v) {
+      HSParams& q5 = pt[v];
+      q5.E50_ref = 45000.0; q5.Eoed_ref = 45000.0; q5.Eur_ref = 135000.0; q5.m = 0.0; q5.c = t5[v][0];
+      q5.phi_deg = 27.47; q5.psi_deg = t5[v][1]; q5.nu_ur = 0.45; q5.p_ref = 100.0; q5.Rf = 0.9;
+      q5.lode_shape = lode; q5.pop = 1000.0;
+      if (!q5.finalize()) return 34;
+    }
+    for (int v = 0; v < 3; ++v) {
+      const double sig0[6] = {0.5, 0.5, 0.5, 0.0, 0.0, 0.0};
+      HSState st0;
+      initialize_state_from_stress(pt[v], sig0, st0);
+      for (double qt : {5.0, 20.0}) {
+        const double g = qt / (std::sqrt(3.0) * pt[v].Gur_ref);
+        for (int k = 0; k <= 40; ++k) {
+          const double ptr = 0.5 + (k / 40.0) * (-0.3 - 0.5);
+          const double ev = (ptr - 0.5) / pt[v].Kur_ref;
+          const double e[6] = {ev / 2 + g / 2, ev / 2 - g / 2, 0.0, 0.0, 0.0, 0.0};
+          add("a_t5_" + std::to_string(v) + "_q" + std::to_string(static_cast<int>(qt)) + "_" + std::to_string(k),
+              pt[v], st0, e);
+        }
+      }
+    }
 
     int n_mode[4] = {0, 0, 0, 0};
+    int n_a_ten = 0, n_a_det = 0;
     for (const Row& r : rows) {
+      const bool case_a = r.name.compare(0, 2, "a_") == 0;
       HSState s_on, s_off;
       double C_on[6][6], C_off[6][6];
       HSReturnHooks nofloor;
@@ -978,7 +1043,12 @@ static int check_tension_floor() {
       tf_trial(*r.p, r.st, r.e, t);
       const int m = tf_mode(*r.p, r.st, t);
       const bool det = (m == 2 || m == 3);
-      ++n_mode[m];
+      if (case_a) {
+        ++n_a_ten;
+        if (det) ++n_a_det;
+      } else if (r.name != "oedo_c0_off") {
+        ++n_mode[m];
+      }
       bool ok = true;
       if (det) {
         for (int i = 0; i < 6; ++i)
@@ -988,16 +1058,16 @@ static int check_tension_floor() {
       }
       std::cerr << "TFLOOR row " << lode << " " << r.name << " " << m << " " << (det ? 1 : 0) << " "
                 << (ok ? 1 : 0) << "\n";
-      if (r.name == "oedo_c1_off")   // %.17g: the reader's 1e-6 ratio bar needs the full digits
-        std::fprintf(stderr, "TFLOOR oedo %d %d %.17g %.17g %.17g\n", lode, m, C_off[1][1], C_on[1][1],
-                     t.C_e[1][1]);
+      if (r.name == "oedo_c1_off" || r.name == "oedo_c0_off")   // %.17g: the reader's 1e-6 ratio bar
+        std::fprintf(stderr, "TFLOOR %s %d %d %.17g %.17g %.17g\n", r.name == "oedo_c1_off" ? "oedo" : "oedo_c0",
+                     lode, m, C_off[1][1], C_on[1][1], t.C_e[1][1]);
       if (!ok) {
         std::fprintf(stderr, "FAIL [tfloor %s mode %d]: C_alg is not the declared %s\n", r.name.c_str(), m,
                      det ? "floor form C_nofloor + 1e-3 C_e" : "no-floor tangent");
         return 34;
       }
-      if (r.name == "oedo_c1_off" && !det) {
-        std::fprintf(stderr, "FAIL [tfloor oedo]: the c' = 1 bare-hold state is not detached (mode %d)\n", m);
+      if ((r.name == "oedo_c1_off" || r.name == "oedo_c0_off") && !det) {
+        std::fprintf(stderr, "FAIL [tfloor %s]: the bare-hold state is not detached (mode %d)\n", r.name.c_str(), m);
         return 34;
       }
       if (det && !dotangent_done) {   // (iii) doTangent = false: no floor work, C_alg untouched
@@ -1018,11 +1088,174 @@ static int check_tension_floor() {
     }
     std::cerr << "TFLOOR modes " << lode << " " << n_mode[0] << " " << n_mode[1] << " " << n_mode[2] << " "
               << n_mode[3] << "\n";
+    std::cerr << "TFLOOR casea " << lode << " " << n_a_ten << " " << n_a_det << "\n";
+    if (n_a_det == 0) {
+      std::fprintf(stderr, "FAIL [tfloor lode %d]: no detached case-(a) tension return\n", lode);
+      return 34;
+    }
     for (int m = 0; m < 4; ++m)
       if (n_mode[m] == 0) {
         std::fprintf(stderr, "FAIL [tfloor lode %d]: tension mode %d not exercised\n", lode, m);
         return 34;
       }
+  }
+  return 0;
+}
+
+// WP-285 (G07): the tension cutoff at the floored apex. p_cut = max(p_min - a, -sigma_t) is the
+// floored apex p_min - a whenever sigma_t >= a - p_min (every c = 0 deck, and the T5 deck: c 0.02,
+// phi 27.47, a = 0.0385 < p_min = 0.1). Before WP-285 every p_tr <= p_cut trial there collapsed to
+// sigma = p_cut I with a 1e-3 C_e tangent and no lambda_t test (kernel case (a)); the failure cone
+// admits the disc q <= M_c p_min / Theta at that p, so the update jumped by O(q_tr) for psi > 0 (the
+// T5 associated wall). Now every such trial goes through solve_tension_corner. Exit 33. Bars, fixed
+// 2026-12-10 before the first run against the fork header:
+//   (i)   the T5 f4 material, one return from isotropic p0 (pop 1000, the binary deck of
+//         test_wp285_hs_tension_apex.py) along a plane-strain trial with a fixed deviator (q_tr) and
+//         p_tr swept from p0 to -0.3 kPa (401 points), for default / sigmat (= c cot phi) /
+//         pmin5_sigmat / psi3 / c0 / psi0 x (p0, q_tr) = (0.5, 5) (0.5, 20) (2, 10): no neighbour
+//         stress change > 100x the median AND > 0.01 kPa (apex_jump_sweep.py's criterion, fixed
+//         before the T5 probe) and no refusal (with psi > 0 the returns may all stay on the cone,
+//         lambda_t < 0; a psi = 0 sweep must reach tension);
+//   (ii)  p = p_cut at every tension return, within 1e-9 max(1, |p_cut|);
+//   (iii) psi = 0: q at the first tension point >= 0.5 x q at the last cone point (the old collapse
+//         returned q = 0 exactly; a continuous map moves q by about one sweep step);
+//   (iv)  the FD tangent (check_fd_tangent's delta and 1e-7 bar) at a floored-apex tension return of
+//         this deck with sigma_t = 10 c cot phi (the old exit-7 state; the old 1e-3 C_e tangent misses
+//         by ~1). That return is on the failure line, fully detached, so the shipped tangent carries
+//         the G07 floor (owner decision 2026-12-10, check 34): the FD of the stress is compared with
+//         the no-floor tangent (HSReturnHooks::tension_floor = false), and the shipped one must be
+//         exactly that + 1e-3 C_e (memcmp-equal to it if the return were not detached).
+// stderr: "G07 sweep <lode> <variant> <p0> <q_tr> <max> <median> <n_tension>",
+// "G07 fd <lode> <rel_err>" and "G07 floor <lode> <mode> <detached> <ok>", read back by
+// test_ladruno_hs_kernel_cpp.py.
+static int check_g07_floored_apex(const HSParams& p_base, const HSState& st_ocr, int lode) {
+  const double a_t5 = 0.02 / std::tan(27.47 * kPi / 180.0);
+  struct V { double c, psi, pmr, sigt; const char* name; };
+  const V vars[] = {{0.02, 27.47, 1.0e-3, 0.0, "default"}, {0.02, 27.47, 1.0e-3, a_t5, "sigmat"},
+                    {0.02, 27.47, 1.0e-5, a_t5, "pmin5_sigmat"}, {0.02, 3.0, 1.0e-3, 0.0, "psi3"},
+                    {0.0, 27.47, 1.0e-3, 0.0, "c0"}, {0.02, 0.0, 1.0e-3, 0.0, "psi0"}};
+  const double cases[3][2] = {{0.5, 5.0}, {0.5, 20.0}, {2.0, 10.0}};
+  for (const V& v : vars) {
+    for (const auto& cs : cases) {
+      HSParams p;
+      p.E50_ref = 45000.0; p.Eoed_ref = 45000.0; p.Eur_ref = 135000.0; p.m = 0.0; p.c = v.c;
+      p.phi_deg = 27.47; p.psi_deg = v.psi; p.nu_ur = 0.45; p.p_ref = 100.0; p.Rf = 0.9;
+      p.lode_shape = LODE_MC; p.pop = 1000.0; p.p_min_ratio = v.pmr; p.sigma_t = v.sigt;
+      if (!p.finalize()) return 33;
+      const double p_cut = std::max(p.p_min - p.a_apex, -p.sigma_t);
+      const double p0 = cs[0], g = cs[1] / (std::sqrt(3.0) * p.Gur_ref);
+      const double sig0[6] = {p0, p0, p0, 0.0, 0.0, 0.0};
+      HSState st0;
+      initialize_state_from_stress(p, sig0, st0);
+      const int n = 401;
+      std::vector<double> d;
+      double prev[6] = {0, 0, 0, 0, 0, 0}, q_last_cone = -1.0, q_first_ten = -1.0;
+      int n_ten = 0;
+      for (int k = 0; k < n; ++k) {
+        const double ptr = p0 + (static_cast<double>(k) / (n - 1)) * (-0.3 - p0);
+        const double ev = (ptr - p0) / p.Kur_ref;
+        const double e[6] = {ev / 2 + g / 2, ev / 2 - g / 2, 0.0, 0.0, 0.0, 0.0};
+        HSState sn;
+        double C[6][6];
+        const ActiveRegime reg = return_map_3d_comp(p, st0, e, sn, C);
+        if (reg == REGIME_REFUSED) {
+          std::fprintf(stderr, "FAIL [g07 %s p0 %g q %g]: refused at p_tr %.6g\n", v.name, p0, cs[1], ptr);
+          return 33;
+        }
+        const double pm = (sn.sig[0] + sn.sig[1] + sn.sig[2]) / 3.0;
+        double dd = 0.0;
+        for (int i = 0; i < 3; ++i) dd += (sn.sig[i] - pm) * (sn.sig[i] - pm);
+        for (int i = 3; i < 6; ++i) dd += 2.0 * sn.sig[i] * sn.sig[i];
+        const double q = std::sqrt(1.5 * dd);
+        if (reg == REGIME_TENSION) {
+          ++n_ten;
+          if (std::abs(pm - p_cut) > 1.0e-9 * std::max(1.0, std::abs(p_cut))) {
+            std::fprintf(stderr, "FAIL [g07 %s]: tension p = %.9g != p_cut %.9g\n", v.name, pm, p_cut);
+            return 33;
+          }
+          if (q_first_ten < 0.0) q_first_ten = q;
+        } else if (q_first_ten < 0.0) {
+          q_last_cone = q;
+        }
+        if (k > 0) {
+          double s2 = 0.0;
+          for (int i = 0; i < 6; ++i) s2 += (sn.sig[i] - prev[i]) * (sn.sig[i] - prev[i]);
+          d.push_back(std::sqrt(s2));
+        }
+        for (int i = 0; i < 6; ++i) prev[i] = sn.sig[i];
+      }
+      std::vector<double> srt = d;
+      std::nth_element(srt.begin(), srt.begin() + srt.size() / 2, srt.end());
+      const double med = srt[srt.size() / 2];
+      const double mx = *std::max_element(d.begin(), d.end());
+      std::fprintf(stderr, "G07 sweep %d %s %g %g %.6e %.6e %d\n", lode, v.name, p0, cs[1], mx, med, n_ten);
+      // the trial crosses p_cut by construction (p_tr ends at -0.3 < p_cut); with psi > 0 the
+      // dilatancy can keep every return on the cone (lambda_t < 0), with psi = 0 it cannot
+      if (v.psi == 0.0 && n_ten == 0) {
+        std::fprintf(stderr, "FAIL [g07 %s p0 %g q %g]: psi = 0 never reaches tension\n", v.name, p0, cs[1]);
+        return 33;
+      }
+      if (mx > 100.0 * std::max(med, 1.0e-15) && mx > 0.01) {
+        std::fprintf(stderr, "FAIL [g07 %s p0 %g q %g]: stress jump %.4g kPa (median %.3g)\n", v.name, p0, cs[1], mx, med);
+        return 33;
+      }
+      if (v.psi == 0.0 && q_last_cone > 0.0 && q_first_ten < 0.5 * q_last_cone) {
+        std::fprintf(stderr, "FAIL [g07 %s p0 %g q %g]: q %.4g at the first tension point vs %.4g on the cone\n",
+                     v.name, p0, cs[1], q_first_ten, q_last_cone);
+        return 33;
+      }
+    }
+  }
+  // (iv) the FD tangent at a floored-apex tension return (sigma_t >= c cot phi, the old exit-7 deck)
+  HSParams pa = p_base;
+  pa.sigma_t = 10.0 * pa.c / std::tan(pa.phi_deg * kPi / 180.0);
+  if (!pa.finalize()) return 33;
+  const double e_ta[6] = {-2.0e-2, -1.9e-2, -2.1e-2, 2.0e-3, -5.0e-4, 4.0e-4};
+  HSReturnHooks nofloor;
+  nofloor.tension_floor = false;
+  HSState s_on, s_off;
+  double C_on[6][6], C_off[6][6];
+  const ActiveRegime r_on  = return_map_3d_comp(pa, st_ocr, e_ta, s_on, C_on);
+  const ActiveRegime r_off = return_map_3d_comp(pa, st_ocr, e_ta, s_off, C_off, true, nofloor);
+  if (r_on != REGIME_TENSION || r_off != REGIME_TENSION) {
+    std::fprintf(stderr, "FAIL [g07_floored_apex]: regime %d / %d, not tension\n", static_cast<int>(r_on),
+                 static_cast<int>(r_off));
+    return 33;
+  }
+  const double delta = 1.0e-7;   // check_fd_tangent's
+  double C_fd[6][6];
+  for (int j = 0; j < 6; ++j) {
+    double ep[6], em[6];
+    for (int i = 0; i < 6; ++i) ep[i] = em[i] = e_ta[i];
+    ep[j] += delta;
+    em[j] -= delta;
+    HSState sp, sm;
+    double Cp[6][6], Cm[6][6];
+    return_map_3d_comp(pa, st_ocr, ep, sp, Cp);
+    return_map_3d_comp(pa, st_ocr, em, sm, Cm);
+    for (int i = 0; i < 6; ++i) C_fd[i][j] = (sp.sig[i] - sm.sig[i]) / (2.0 * delta);
+  }
+  const double rel = frob_norm_diff(C_off, C_fd) / std::max(1.0, frob_norm(C_fd));
+  TFTrial t;
+  tf_trial(pa, st_ocr, e_ta, t);
+  const int m = tf_mode(pa, st_ocr, t);
+  const bool det = (m == 2 || m == 3);
+  bool ok_floor = true;
+  if (det) {
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) ok_floor = ok_floor && (C_on[i][j] == C_off[i][j] + 1.0e-3 * t.C_e[i][j]);
+  } else {
+    ok_floor = std::memcmp(C_on, C_off, sizeof(C_on)) == 0;
+  }
+  std::fprintf(stderr, "G07 fd %d %.6e\n", lode, rel);
+  std::fprintf(stderr, "G07 floor %d %d %d %d\n", lode, m, det ? 1 : 0, ok_floor ? 1 : 0);
+  if (rel > 1.0e-7) {
+    std::fprintf(stderr, "FAIL [g07_floored_apex]: FD rel_err=%.3e > 1e-7 (no-floor tangent)\n", rel);
+    return 33;
+  }
+  if (!ok_floor) {
+    std::fprintf(stderr, "FAIL [g07_floored_apex mode %d]: C_alg is not the declared floor form\n", m);
+    return 33;
   }
   return 0;
 }
@@ -1075,7 +1308,6 @@ int main() {
     const double e_cp[6]   = {2.0e-3, 1.9e-3, 1.8e-3, 1.0e-4, -5.0e-5, 5.0e-5};
     const double e_sc[6]   = {1.5e-3, 0.0, 0.0, 1.0e-4, -5.0e-5, 3.0e-5};
     const double e_fc[6]   = {2.5e-2, -9.0e-3, -9.0e-3, 3.0e-3, -1.0e-3, 1.0e-3};
-    const double e_tn[6]   = {-2.0e-2, -2.0e-2, -2.0e-2, 0.0, 0.0, 0.0};
 
     if (!check_fd_tangent(p, st_ocr,      e_el, REGIME_ELASTIC,     "elastic"))     return 2;
     if (!check_fd_tangent(p, st_ocr,      e_sh, REGIME_SHEAR,       "shear"))       return 3;
@@ -1088,27 +1320,16 @@ int main() {
     const double e_iso[6]  = {2.0e-3, 2.0e-3, 2.0e-3, 0.0, 0.0, 0.0};
     if (!check_fd_tangent(p, st_iso,      e_iso, REGIME_CAP,        "cap_isotropic")) return 17;
 
-    // Tension cutoff AT the apex (sigma_t >= c cot phi): exact apex stress, independent of
-    // the trial deviator (the old 1e-3-leak return was step-size dependent).
+#ifndef LADRUNO_HS_CHECK_PRE_WP268_KERNEL
+    // WP-285 (G07): the tension cutoff at the floored apex (p_cut = p_min - a: sigma_t >= a - p_min,
+    // or c cot phi <= p_min, i.e. every c = 0 deck) goes through solve_tension_corner like the case
+    // above the apex. It replaces the pre-WP-285 apex block (exit 7), which pinned sigma = p_cut I
+    // for a deep isotropic trial. stderr only (the WP-268 bit-identity lane compares stdout). Exit 33.
     {
-      HSParams pa = p;
-      pa.sigma_t = 10.0 * pa.c / std::tan(pa.phi_deg * std::acos(-1.0) / 180.0);
-      if (!pa.finalize()) return 7;
-      HSState s_a, s_b;
-      double C_a[6][6], C_b[6][6];
-      const double e_tn2[6] = {-2.1e-2, -1.9e-2, -2.0e-2, 1.0e-3, 0.0, 0.0};
-      if (return_map_3d_comp(pa, st_ocr, e_tn,  s_a, C_a) != REGIME_TENSION) return 7;
-      if (return_map_3d_comp(pa, st_ocr, e_tn2, s_b, C_b) != REGIME_TENSION) return 7;
-      const double p_cut = std::max(pa.p_min - pa.a_apex, -pa.sigma_t);
-      for (int i = 0; i < 6; ++i) {
-        const double expect = (i < 3) ? p_cut : 0.0;
-        if (std::abs(s_a.sig[i] - expect) > 1.0e-12 || std::abs(s_b.sig[i] - expect) > 1.0e-12) {
-          std::fprintf(stderr, "FAIL [tension]: stress not at the apex\n");
-          return 7;
-        }
-      }
-      if (!(s_a.gamma_p > st_ocr.gamma_p)) return 7;
+      const int rc_g07 = check_g07_floored_apex(p, st_ocr, lode);
+      if (rc_g07 != 0) return rc_g07;
     }
+#endif
 
     // Tension cutoff ABOVE the apex (default sigma_t = 0 with c > 0): p = p_cut, q kept
     // on the cone (WP-210 round 4). (i) consistent tangent in the shear-root mode;

@@ -28,6 +28,11 @@ verifies:
      fully detached tension return (tension corner modes 2 and 3): state and regime bit for bit with
      the no-floor computation, C_alg == C_nofloor + 1e-3 C_e there and untouched elsewhere, nothing
      done when doTangent is false (the harness exits 34).
+  9. WP-285 (G07): the G07 lines (stderr) of the floored-apex tension check: continuity sweeps of
+     p_tr across p_cut = p_min - c cot phi for six variants x three (p0, q_tr) cases, and the FD
+     tangent at a floored-apex tension return against the no-floor tangent plus the floor form there
+     (the harness exits 33; it replaces the pre-WP-285 apex block, exit 7, which pinned
+     sigma = p_cut I).
 """
 
 from __future__ import annotations
@@ -364,7 +369,10 @@ def test_cpp17_kernel_tension_floor(tmp_path: Path) -> None:
       modes per lode shape every tension mode 0..3 is exercised;
       oedo  the WP-282 bare InitialStateAnalysis-off oedometer state with c' = 1 is detached, its
             no-floor C_yy is singular (<= 1e-6 C_e_yy: the G07 report measured 1.2e-11 kPa on the
-            binary) and its C_yy is the floor, 1e-3 C_e_yy to 1e-6 relative;
+            binary) and its C_yy is the floor, 1e-3 C_e_yy to 1e-6 relative; since WP-285 G07 the
+            same for c' = 0 (oedo_c0: the G07 report measured 4.1e-13 kPa without a floor);
+      casea (WP-285 G07, fixed before the G07 run) the floored-apex decks (sigma_t = 10 c cot phi,
+            T5, c = 0) have tension returns, at least one detached per lode shape, every one ok;
       dotangent  doTangent = false at a detached return leaves C_alg untouched.
     Before the floor (the hook declared, no floor) the harness exits 34 at the first detached row
     (hs_m2, MC)."""
@@ -379,11 +387,47 @@ def test_cpp17_kernel_tension_floor(tmp_path: Path) -> None:
     assert sorted(modes) == ["0", "1"], modes   # LODE_MC, LODE_MN
     for lode, counts in modes.items():
         assert all(n > 0 for n in counts), (lode, counts)
-    oedo = [r[2:] for r in rows if r[1] == "oedo"]
-    assert len(oedo) == 2, rows
+    casea = {r[2]: (int(r[3]), int(r[4])) for r in rows if r[1] == "casea"}
+    assert sorted(casea) == ["0", "1"], rows
+    for lode, (n_ten, n_det) in casea.items():
+        assert n_ten > 0 and n_det > 0, (lode, n_ten, n_det)
+    oedo = [r[2:] for r in rows if r[1] in ("oedo", "oedo_c0")]
+    assert len(oedo) == 4, rows
     for lode, mode, c_off, c_on, c_e in oedo:
         c_off, c_on, c_e = float(c_off), float(c_on), float(c_e)
         assert mode in ("2", "3"), (lode, mode)
         assert abs(c_off) <= 1.0e-6 * c_e, (lode, c_off, c_e)
         assert abs(c_on / (1.0e-3 * c_e) - 1.0) <= 1.0e-6, (lode, c_on, c_e)
     assert [r[2] for r in rows if r[1] == "dotangent"] == ["1"], rows
+
+
+def test_cpp17_kernel_g07_floored_apex(tmp_path: Path) -> None:
+    """WP-285 (G07): the tension cutoff at the floored apex p_cut = p_min - c cot phi goes through
+    solve_tension_corner. The harness exits 33 on a failed gate (see the comment block above
+    check_g07_floored_apex in ladruno_hs_kernel_check.cpp); here the G07 lines (stderr) are read
+    back, so a block that stopped printing fails too. Bars, fixed 2026-12-10 before the first run:
+      sweep  per lode shape 6 variants x 3 (p0, q_tr) cases, 401 returns each from isotropic p0 with
+             p_tr swept to -0.3 kPa: no neighbour stress change > 100x the median AND > 0.01 kPa
+             (apex_jump_sweep.py's criterion, fixed before the T5 probe); psi = 0 reaches tension;
+      fd     the 6x6 tangent at a floored-apex tension return against central FD, <= 1e-7 (the
+             harness's FD bar for every regime). That return is on the failure line, fully detached,
+             so (G07 floor, owner decision 2026-12-10, declared before the G07 run) the FD is compared
+             with the no-floor tangent and the shipped one must be exactly that + 1e-3 C_e (floor).
+    Before the fix the harness exits 33 at the first sweep (2.921 kPa against a median of 1.2e-4)
+    and the FD error at the floored apex is 156.6 (the 1e-3 C_e floor against an exact map)."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("G07 ")]
+    sweeps = [r for r in rows if r[1] == "sweep"]
+    fds = [r for r in rows if r[1] == "fd"]
+    floors = [r for r in rows if r[1] == "floor"]
+    assert len(sweeps) == 36 and len(fds) == 2 and len(floors) == 2, stderr
+    for _, _, lode, name, p0, q, mx, med, n_ten in sweeps:
+        mx, med = float(mx), float(med)
+        assert not (mx > 100.0 * max(med, 1.0e-15) and mx > 0.01), (lode, name, p0, q, mx, med)
+        if name == "psi0":
+            assert int(n_ten) > 0, (lode, name, p0, q, n_ten)
+    for _, _, lode, rel in fds:
+        assert float(rel) <= 1.0e-7, (lode, rel)
+    for _, _, lode, mode, det, ok in floors:
+        assert det == "1" and mode in ("2", "3") and ok == "1", (lode, mode, det, ok)
+
