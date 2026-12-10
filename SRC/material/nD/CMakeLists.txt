@@ -169,6 +169,7 @@ target_sources(OPS_Material
     LadrunoSANISANDKernel.h
     LadrunoSANISANDKernelGlue.h
     LadrunoSANISANDKernelTypes.h    # Ladruno WP-279: Params + DualRecord (header-only)
+    LadrunoSANISANDSasMEKernel.h    # Ladruno WP-286: the SAS-ME dual replay (header-only)
     LadrunoRCConcrete.h
     LadrunoRCFiniteStrain.h
     LadrunoUniaxialFiber.h
