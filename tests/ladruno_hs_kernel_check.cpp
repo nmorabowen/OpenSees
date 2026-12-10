@@ -304,6 +304,105 @@ static void check_g15_qtr0v_tangent() {
     std::cerr << "\n";
   }
 }
+
+// WP-285 (G08): the HSsmall extended-Masing rejoin measures the deviatoric strain since the last
+// small-strain reset (HSState::e_dev_ref). Built only against the current header (the pre-WP-268
+// one has no e_dev_ref) and printing only to stderr (the WP-268 lane compares stdout):
+//   * exit 25 (G08's slots of the WP-285 allocation are 24-25): initialize_state_from_stress does
+//     not zero e_dev_ref;
+//   * exit 24: a staged point A (initialize_state_with_history on the flip's route, then the
+//     flip's restore of LadrunoHS::applyStageTransition: eps = eps0, e_dev = e_dev_ref =
+//     dev(eps0)) and its -sig03 twin B (the start route, eps = 0) at the same stress, driven by the
+//     same strain increments through return_map_3d_comp, differ by more than 1e-10 relative
+//     (max_k |sig_A - sig_B|_inf / max_k |sig_A|_inf; the oracle measures 0 and 4.8e-14);
+//   * ORIGIN <id> <regime> <sig 6> <gamma_hist_max> <H 00 11 22 01 12 02> <is_virgin> (stderr):
+//     A at the end of each path, compared with tests/ladruno_hs_reference.py by
+//     test_ladruno_hs_kernel_cpp.py at rel 1e-12 (state values only). The inputs are mirrored
+//     there as _G08_ORIGIN: keep the two in step.
+// Paths (kernel sign, compression positive; the gamma grid g = a + (b - a) k / n, mirrored):
+//   1  OCR 20, stiff p (paraelastic): gamma 0 -> 1e-4 (10) -> -1e-4 (20) -> 2e-4 (30), eps_yy fixed
+//      (the T4 flip leg of tests/test_wp285_g08_hssmall_strain_origin.py);
+//   2  normally consolidated: gamma 0 -> 1e-4 (10) -> -1e-4 (20) -> 1.5e-4 (25), eps_yy += 0.2 x
+//      cumulative |dgamma| (the T1 compaction twin).
+static int check_g08_strain_origin() {
+  {
+    HSParams p;
+    p.E50_ref = 40000.0; p.Eoed_ref = 40000.0; p.Eur_ref = 120000.0; p.m = 0.5;
+    p.c = 1.0; p.phi_deg = 35.0; p.psi_deg = 5.0;
+    if (!p.finalize()) return 25;
+    HSState st;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) st.e_dev_ref[i][j] = 1.0;
+    const double sig[6] = {100.0, 50.0, 60.0, 5.0, 0.0, 0.0};
+    initialize_state_from_stress(p, sig, st);
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j)
+        if (st.e_dev_ref[i][j] != 0.0) {
+          std::fprintf(stderr, "FAIL [g08 init]: e_dev_ref[%d][%d] = %.3e after initialize_state_from_stress\n",
+                       i, j, st.e_dev_ref[i][j]);
+          return 25;
+        }
+  }
+  const double sig[6]  = {74.3447, 174.3447, 74.3447, 0.0, 0.0, 0.0};
+  const double eps0[6] = {0.0, 1.0e-3, 0.0, 0.0, 0.0, 0.0};
+  for (int id : {1, 2}) {
+    HSParams p;
+    p.E50_ref = 40000.0; p.Eoed_ref = 40000.0; p.Eur_ref = 120000.0; p.m = 0.5;
+    p.c = 1.0; p.phi_deg = 35.0; p.psi_deg = 5.0;
+    p.use_small_strain = true; p.G0_ref = 150000.0; p.gamma_07 = 2.0e-4;
+    if (id == 1) { p.OCR = 20.0; p.stiff_stress = STIFF_MEAN_P; }
+    if (!p.finalize()) return 24;
+    HSState a, b;
+    initialize_state_with_history(p, sig, a, ocr_path_for_route(OCR_PATH_K0NC, true));
+    for (int i = 0; i < 6; ++i) a.eps[i] = eps0[i];
+    const double ev = (eps0[0] + eps0[1] + eps0[2]) / 3.0;
+    a.e_dev[0][0] = eps0[0] - ev;
+    a.e_dev[1][1] = eps0[1] - ev;
+    a.e_dev[2][2] = eps0[2] - ev;
+    a.e_dev[0][1] = a.e_dev[1][0] = 0.5 * eps0[3];
+    a.e_dev[1][2] = a.e_dev[2][1] = 0.5 * eps0[4];
+    a.e_dev[0][2] = a.e_dev[2][0] = 0.5 * eps0[5];
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) a.e_dev_ref[i][j] = a.e_dev[i][j];
+    initialize_state_with_history(p, sig, b, ocr_path_for_route(ocr_path_default(true, sig), false));
+    const double ga = 1.0e-4, cc = (id == 1) ? 0.0 : 0.2;
+    const int n_leg[3] = {10, 20, (id == 1) ? 30 : 25};
+    const double ends[4] = {0.0, ga, -ga, (id == 1) ? 2.0e-4 : 1.5e-4};
+    double cum = 0.0, gp = 0.0, smax = 0.0, dmax = 0.0;
+    ActiveRegime reg = REGIME_ELASTIC;
+    for (int l = 0; l < 3; ++l) {
+      const int n = n_leg[l];
+      for (int k = 1; k <= n; ++k) {
+        const double g = ends[l] + (ends[l + 1] - ends[l]) * k / n;
+        cum += std::fabs(g - gp);
+        gp = g;
+        const double ea[6] = {0.0, eps0[1] + cc * cum, 0.0, g, 0.0, 0.0};
+        const double eb[6] = {0.0, cc * cum, 0.0, g, 0.0, 0.0};
+        HSState an, bn;
+        double C[6][6];
+        reg = return_map_3d_comp(p, a, ea, an, C);
+        return_map_3d_comp(p, b, eb, bn, C);
+        a = an;
+        b = bn;
+        for (int i = 0; i < 6; ++i) {
+          smax = std::max(smax, std::fabs(a.sig[i]));
+          dmax = std::max(dmax, std::fabs(a.sig[i] - b.sig[i]));
+        }
+      }
+    }
+    if (!(dmax <= 1.0e-10 * smax)) {
+      std::fprintf(stderr, "FAIL [g08 twin %d]: max|sig_A - sig_B| = %.3e (rel %.3e > 1e-10)\n", id, dmax,
+                   dmax / smax);
+      return 24;
+    }
+    std::cerr << std::setprecision(17) << "ORIGIN " << id << " " << static_cast<int>(reg);
+    for (int i = 0; i < 6; ++i) std::cerr << " " << a.sig[i];
+    std::cerr << " " << a.gamma_hist_max << " " << a.H_hist[0][0] << " " << a.H_hist[1][1] << " "
+              << a.H_hist[2][2] << " " << a.H_hist[0][1] << " " << a.H_hist[1][2] << " " << a.H_hist[0][2]
+              << " " << (a.is_virgin ? 1 : 0) << "\n";
+  }
+  return 0;
+}
 #endif
 
 int main() {
@@ -584,6 +683,8 @@ int main() {
     const int rc_g06 = check_g06_zero_step();                 // WP-282 (G06), stderr only
     if (rc_g06 != 0) return rc_g06;
     check_g15_qtr0v_tangent();                                 // WP-285 (G15), stderr only
+    const int rc_g08 = check_g08_strain_origin();              // WP-285 (G08), stderr only
+    if (rc_g08 != 0) return rc_g08;
   }
 #endif
   std::cout << "LADRUNO_HS_KERNEL_OK\n";

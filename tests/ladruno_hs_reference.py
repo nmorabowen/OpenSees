@@ -467,6 +467,10 @@ class HSState:
     H_hist: np.ndarray = field(default_factory=lambda: np.zeros((3, 3), dtype=float))
     gamma_hist_max: float = 0.0
     is_virgin: bool = True
+    # WP-285 (G08): the deviatoric strain at the last small-strain reset (0 at the start, dev(eps)
+    # at the 0 -> 1 flip and at resetSmallStrain); the extended-Masing rejoin measures from it.
+    # The LAST field, so a positional construction is unchanged.
+    e_dev_ref: np.ndarray = field(default_factory=lambda: np.zeros((3, 3), dtype=float))
 
     def copy(self) -> "HSState":
         return HSState(
@@ -479,6 +483,7 @@ class HSState:
             H_hist=self.H_hist.copy(),
             gamma_hist_max=float(self.gamma_hist_max),
             is_virgin=bool(self.is_virgin),
+            e_dev_ref=self.e_dev_ref.copy(),
         )
 
 
@@ -578,11 +583,26 @@ def initialize_state_with_history(
     return st
 
 
-def stage_transition_state(p: HSParams, sig: np.ndarray) -> HSState:
+def stage_transition_state(p: HSParams, sig: np.ndarray, eps0: np.ndarray = None) -> HSState:
     """State part of LadrunoHS::applyStageTransition (stage 0 -> 1) from the stage-0 stress `sig`:
     initialize_state_with_history on the flip's path, then (normally consolidated only) gamma_p
-    capped at the failure line through the current stress."""
+    capped at the failure line through the current stress.
+
+    WP-285 (G08): with `eps0`, the committed stage-0 strain (kernel 6-vector, compression
+    positive), also the flip's restore and its new line: eps = eps0, e_dev = dev(eps0) and the
+    small-strain origin e_dev_ref = dev(eps0), in the kernel's arithmetic (eps_i - (eps_0 + eps_1 +
+    eps_2) / 3 on the diagonal, 0.5 gamma off it). The void ratio is left to the caller. Without
+    `eps0` (G03's calls) nothing changes."""
     st = initialize_state_with_history(p, sig, path=ocr_path_for_route(p.ocr_path, True))
+    if eps0 is not None:
+        e = np.array(eps0, dtype=float).copy()
+        ev = (e[0] + e[1] + e[2]) / 3.0
+        ed = np.array([[e[0] - ev, 0.5 * e[3], 0.5 * e[5]],
+                       [0.5 * e[3], e[1] - ev, 0.5 * e[4]],
+                       [0.5 * e[5], 0.5 * e[4], e[2] - ev]])
+        st.eps = e
+        st.e_dev = ed
+        st.e_dev_ref = ed.copy()
     if not overconsolidated(p):
         p_n, q_n, x_n, Th_n, _, _ = invariants_and_lode_grad(p, st.sig)
         _, _, k3_n, _, Ths_n, _ = lode_factors_and_derivs(p, x_n)
@@ -590,6 +610,16 @@ def stage_transition_state(p: HSParams, sig: np.ndarray) -> HSState:
             p_hat_n = max(p.p_min, p_n + p.a_apex)
             q_cap = min(q_n, p.M_c * p_hat_n / Th_n)
             st.gamma_p = min(st.gamma_p, max(0.0, _phi_shear(p, p_n, q_cap, k3_n, Ths_n)[0]))
+    return st
+
+
+def reset_small_strain(st: HSState) -> HSState:
+    """WP-282 (G19) / WP-285 (G08): LadrunoHS::resetSmallStrainHistory on a committed state, in
+    place: H = 0, is_virgin, gamma_hist_max = 0 and the small-strain origin e_dev_ref = e_dev."""
+    st.H_hist = np.zeros((3, 3), dtype=float)
+    st.is_virgin = True
+    st.gamma_hist_max = 0.0
+    st.e_dev_ref = st.e_dev.copy()
     return st
 
 
@@ -788,6 +818,9 @@ def _hssmall_predictor(
     eps_v_new = np.trace(e_new)
     e_dev_new = e_new - (eps_v_new / 3.0) * _I3
     de_dev = e_dev_new - st_n.e_dev
+    # WP-285 (G08): the deviatoric strain since the last small-strain reset; the rejoin test, its
+    # gamma_hist_max and the H re-seed measure it (de_dev and the returned e_dev_new do not)
+    e_rel = e_dev_new - st_n.e_dev_ref
     deps_v = float((eps_new[0] - st_n.eps[0]) + (eps_new[1] - st_n.eps[1]) + (eps_new[2] - st_n.eps[2]))
 
     if (not p.use_small_strain) or p.G0_ref <= p.Gur_ref:
@@ -815,16 +848,17 @@ def _hssmall_predictor(
     gam0 = math.sqrt(max(0.0, 2.0 * float(np.sum(H0 * H0))))
     gam1 = math.sqrt(max(0.0, 2.0 * float(np.sum(H1 * H1))))
     dgam = gam1 - gam0
-    gam_cur = math.sqrt(max(0.0, 2.0 * float(np.sum(e_dev_new * e_dev_new))))
+    gam_cur = math.sqrt(max(0.0, 2.0 * float(np.sum(e_rel * e_rel))))
 
     H1_voigt = stress_tensor_to_voigt(H1 - (np.trace(H1) / 3.0) * _I3)
-    edev_voigt = stress_tensor_to_voigt(e_dev_new)
+    edev_voigt = stress_tensor_to_voigt(e_rel)
     de_voigt = stress_tensor_to_voigt(de_dev)
 
     # Extended Masing rule: when reloading exceeds the historical maximum
-    # deviatoric strain norm (gam_cur > gamma_hist_max), split the step at
+    # deviatoric strain norm since the last small-strain reset (gam_cur =
+    # |e_dev_new - e_dev_ref| > gamma_hist_max, WP-285 G08), split the step at
     # gamma_hist_max so the loop closes on Masing (m_fac=2) and rejoins the
-    # virgin backbone (m_fac=1) beyond gamma_hist_max.
+    # virgin backbone (m_fac=1) beyond gamma_hist_max; H is re-seeded with e_rel.
     if (
         (not virgin_new)
         and st_n.gamma_hist_max > 0.0
@@ -858,7 +892,7 @@ def _hssmall_predictor(
 
         dGe_deps = coef_gam1 * (2.0 / gam1) * H1_voigt + coef_gcur * (2.0 / gam_cur) * edev_voigt
         virgin_new = True
-        H1 = e_dev_new.copy()
+        H1 = e_rel.copy()
         gam_hist_max_new = max(st_n.gamma_hist_max, gam_cur)
         C_e = (
             K_sec * np.outer(_I6_M, _I6_M)

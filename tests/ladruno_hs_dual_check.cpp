@@ -25,6 +25,9 @@
 //   QTR0VT / QTR0VD  (WP-285 G15, issue 1201) the q_tr = 0 isotropic cap tangent at a
 //         gamma_p-virgin state: exact along TXC (the kernel's x = +1 convention) against the dual
 //         and a one-sided FD2, and no direction worse than the pre-WP-285 cap-only tangent.
+//   ORIGIN (WP-285 G08) Masing splits of a flipped HSsmall point (e_dev_ref = dev(eps0) != 0), no
+//         / full / partial reset: dGe_deps vs FD, the flipped point against its -sig03 twin, and
+//         the pre-WP-268 transcription (which measures from the origin) missing the twin.
 //
 // Every metric is max|A - B| / max|B| (B the dual); sens entries are first scaled to
 // (MPa of p, q) per relative change of (p_tr, q_tr, x, Ge).
@@ -1085,6 +1088,146 @@ static void fdc_leg(const std::string& name, const HSParams& p, const HSState& s
   worst_fdc = std::max(worst_fdc, e);
 }
 
+// ---- WP-285 (G08): the HSsmall Masing rejoin measured from the last small-strain reset -----
+// A flipped point A (initialize_state_with_history on the flip's route + applyStageTransition's
+// restore: eps = eps0, e_dev = e_dev_ref = dev(eps0)) and its -sig03 twin B (the start route,
+// eps = 0) at the same K0 stress, OCR 20 and mean-p stiffness (paraelastic), take the same
+// committed increments d1 then -0.6 d1 (a full reversal: both non-virgin, H = -1.6 dev d1,
+// gamma_hist_max = |dev d1|). Each ORIGIN probe is a Masing split (reload past gamma_hist_max) of a
+// given reset class. Per row, fixed before the first run (2026-12-10):
+//   class   the reset class (n_kept directions kept) holds, the split fires, and the state sits
+//           away from every switch the FD steps (1e-8, 2e-8) could cross: min |vals_a Hhat_aa|
+//           > 1e-10 (the reset test is at 1e-16), gamma margin > 1e-6, and for a partial reset
+//           every kept/reset eigen-gap > 5 x kResetGapFloor of its scale (the floor is a separate
+//           question, a WP-285 follow-up);
+//   err     dGe_deps vs the Richardson FD of G_sec: <= 1e-5 (the GSEC FD bar, measured <= 2.7e-6);
+//   twin    G_sec, H_new, gamma_hist_max and virgin of A against B: <= 1e-12 (the two differ by a
+//           constant strain; round-off of eps0 + d against d is ~1e-16 relative of H);
+//   twin_pre the pre-WP-268 transcription (old_hssmall_predictor), which measures from the origin
+//           as the kernel did before WP-285, on A against B: > 1e-3 (break-the-gate);
+// and the same states join FDC (C_alg vs the FD of the return map, <= 1e-7).
+static HSParams g08_params() {
+  HSParams p;
+  p.E50_ref = 40000.0; p.Eoed_ref = 40000.0; p.Eur_ref = 120000.0; p.m = 0.5; p.c = 1.0;
+  p.phi_deg = 35.0; p.psi_deg = 5.0; p.use_small_strain = true; p.G0_ref = 150000.0;
+  p.gamma_07 = 2.0e-4; p.OCR = 20.0; p.stiff_stress = STIFF_MEAN_P;
+  p.finalize();
+  return p;
+}
+static const double G08_SIG[6]  = {74.3447, 174.3447, 74.3447, 0.0, 0.0, 0.0};
+static const double G08_EPS0[6] = {0.0, 1.0e-3, 0.0, 0.0, 0.0, 0.0};
+static const double G08_D1[6]   = {2.0e-5, 1.0e-4, -5.0e-5, 8.0e-5, 3.0e-5, -2.0e-5};
+static void g08_states(const HSParams& p, HSState& a, HSState& b) {
+  initialize_state_with_history(p, G08_SIG, a, ocr_path_for_route(OCR_PATH_K0NC, true));
+  for (int i = 0; i < 6; ++i) a.eps[i] = G08_EPS0[i];
+  const double ev = (G08_EPS0[0] + G08_EPS0[1] + G08_EPS0[2]) / 3.0;
+  a.e_dev[0][0] = G08_EPS0[0] - ev;
+  a.e_dev[1][1] = G08_EPS0[1] - ev;
+  a.e_dev[2][2] = G08_EPS0[2] - ev;
+  a.e_dev[0][1] = a.e_dev[1][0] = 0.5 * G08_EPS0[3];
+  a.e_dev[1][2] = a.e_dev[2][1] = 0.5 * G08_EPS0[4];
+  a.e_dev[0][2] = a.e_dev[2][0] = 0.5 * G08_EPS0[5];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) a.e_dev_ref[i][j] = a.e_dev[i][j];
+  initialize_state_with_history(p, G08_SIG, b, ocr_path_for_route(ocr_path_default(true, G08_SIG), false));
+  for (double t : {1.0, -0.6}) {
+    double ea[6], eb[6];
+    for (int i = 0; i < 6; ++i) { eb[i] = t * G08_D1[i]; ea[i] = G08_EPS0[i] + eb[i]; }
+    a = commit(p, a, ea);
+    b = commit(p, b, eb);
+  }
+}
+static double g08_twin(double Ga, double Gb, const HSState& na, const HSState& nb, double gha, double ghb) {
+  double hmax = 0.0, dh = 0.0;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      hmax = std::max(hmax, std::fabs(na.H_hist[i][j]));
+      dh = std::max(dh, std::fabs(na.H_hist[i][j] - nb.H_hist[i][j]));
+    }
+  double t = std::fabs(Ga - Gb) / std::fabs(Ga);
+  t = std::max(t, dh / std::max(hmax, 1e-300));
+  t = std::max(t, std::fabs(gha - ghb) / std::max(std::fabs(gha), 1e-300));
+  if (na.is_virgin != nb.is_virgin) t = std::max(t, 1.0);
+  return t;
+}
+static double worst_origin = 0.0, worst_origin_twin = 0.0, least_origin_pre = 1e300;
+static int n_origin = 0;
+static void origin_leg(const std::string& name, const HSParams& p, const HSState& a, const HSState& b,
+                       const double P[6], int want_kept) {
+  double ea[6], eb[6];
+  for (int i = 0; i < 6; ++i) { eb[i] = P[i]; ea[i] = G08_EPS0[i] + P[i]; }
+  // class: the predictor's own reset test and the floor's gap scale, on A
+  double ev = ea[0] + ea[1] + ea[2], e[3][3], de[3][3], er[3][3], sr = 0.0;
+  e[0][0] = ea[0] - ev / 3.0; e[1][1] = ea[1] - ev / 3.0; e[2][2] = ea[2] - ev / 3.0;
+  e[0][1] = e[1][0] = 0.5 * ea[3]; e[1][2] = e[2][1] = 0.5 * ea[4]; e[0][2] = e[2][0] = 0.5 * ea[5];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      de[i][j] = e[i][j] - a.e_dev[i][j];
+      er[i][j] = e[i][j] - a.e_dev_ref[i][j];
+      sr += er[i][j] * er[i][j];
+    }
+  double vals[3], vecs[3][3], w[3];
+  sym_eigen_3x3(de, vals, vecs);
+  int kept = 0;
+  double minprod = 1e300, hn = 0.0;
+  for (int k = 0; k < 3; ++k) {
+    double h = 0.0;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) h += vecs[i][k] * a.H_hist[i][j] * vecs[j][k];
+    w[k] = (vals[k] * h < -1.0e-16) ? 0.0 : 1.0;
+    kept += (w[k] > 0.0) ? 1 : 0;
+    minprod = std::min(minprod, std::fabs(vals[k] * h));
+  }
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) hn += a.H_hist[i][j] * a.H_hist[i][j];
+  const double lmax = std::max(std::fabs(vals[0]), std::max(std::fabs(vals[1]), std::fabs(vals[2])));
+  const double gscale = std::max(lmax, std::sqrt(hn));
+  double gapmin = 1e300;
+  for (int k = 0; k < 3; ++k)
+    for (int l = 0; l < 3; ++l)
+      if (w[k] > 0.0 && !(w[l] > 0.0)) gapmin = std::min(gapmin, std::fabs(vals[k] - vals[l]) / gscale);
+  const double gmargin = std::sqrt(2.0 * sr) - a.gamma_hist_max;
+  gate(kept == want_kept, "origin_class_kept", name, kept, want_kept);
+  gate(minprod > 1.0e-10, "origin_class_reset_margin", name, minprod, 1.0e-10);
+  gate(gmargin > 1.0e-6, "origin_class_split_margin", name, gmargin, 1.0e-6);
+  if (kept > 0 && kept < 3) gate(gapmin > 5.0 * kResetGapFloor, "origin_class_gap", name, gapmin, 5.0 * kResetGapFloor);
+  // dGe_deps vs the Richardson FD of G_sec
+  Trial t, tb;
+  make_trial(p, a, ea, t);
+  make_trial(p, b, eb, tb);
+  double num = 0.0, den = 0.0;
+  for (int j = 0; j < 6; ++j) {
+    double d1 = fd_gsec(p, a, ea, j, 2.0e-8), d2 = fd_gsec(p, a, ea, j, 1.0e-8);
+    double ref = (4.0 * d2 - d1) / 3.0;
+    num = std::max(num, std::fabs(t.dGe[j] - ref));
+    den = std::max(den, std::fabs(ref));
+  }
+  const double err = num / std::max(den, 1e-300);
+  // the twin, through the shipped predictor and the pre-WP-268 transcription
+  HSState na = a, nb = b, oa = a, ob = b;
+  double Ga, Gb, Goa, Gob, C[6][6], dg[6], gha = 0.0, ghb = 0.0, ghoa = 0.0, ghob = 0.0;
+  hssmall_predictor(p, a, ea, t.s_n, Ga, na.e_dev, na.H_hist, na.is_virgin, C, dg, &gha);
+  hssmall_predictor(p, b, eb, tb.s_n, Gb, nb.e_dev, nb.H_hist, nb.is_virgin, C, dg, &ghb);
+  old_hssmall_predictor(p, a, ea, t.s_n, Goa, oa.e_dev, oa.H_hist, oa.is_virgin, C, dg, &ghoa);
+  old_hssmall_predictor(p, b, eb, tb.s_n, Gob, ob.e_dev, ob.H_hist, ob.is_virgin, C, dg, &ghob);
+  bool split = !a.is_virgin && na.is_virgin;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) split = split && (na.H_hist[i][j] == er[i][j]);
+  gate(split, "origin_class_split", name, split ? 1.0 : 0.0, 1.0);
+  const double twin = g08_twin(Ga, Gb, na, nb, gha, ghb);
+  const double twin_pre = g08_twin(Goa, Gob, oa, ob, ghoa, ghob);
+  std::printf("ORIGIN %s kept=%d split=%d err=%.3e twin=%.3e twin_pre=%.3e minprod=%.3e gapmin=%.3e "
+              "gmargin=%.3e G=%.6g\n", name.c_str(), kept, split ? 1 : 0, err, twin, twin_pre, minprod,
+              (gapmin > 1e299) ? 0.0 : gapmin, gmargin, Ga);
+  gate(err <= 1.0e-5, "origin_gsec", name, err, 1.0e-5);
+  gate(twin <= 1.0e-12, "origin_twin", name, twin, 1.0e-12);
+  gate(twin_pre > 1.0e-3, "origin_pre_wp285_must_miss", name, twin_pre, 1.0e-3);
+  worst_origin = std::max(worst_origin, err);
+  worst_origin_twin = std::max(worst_origin_twin, twin);
+  least_origin_pre = std::min(least_origin_pre, twin_pre);
+  ++n_origin;
+}
+
 int main() {
   // ===== LODE: hand derivatives vs dual; value bit-identity of the transcription =====
   {
@@ -1630,6 +1773,28 @@ int main() {
     fdc_leg("hss_partial_reversal_" + s, pr, r2, PR_E2);
     fdc_leg("hss_partial_synthetic_" + s, ph, h1, e_ps);
     fdc_leg("hs_shear_" + s, p, init_state(p, SIG_OCR, 15.0), E_SH);
+  }
+
+  // WP-285 (G08): Masing splits after a reset with stage-0 strain (e_dev_ref != 0)
+  {
+    HSParams p = g08_params();
+    HSState a, b;
+    g08_states(p, a, b);
+    double Pn[6], Pf[6];
+    for (int i = 0; i < 6; ++i) { Pn[i] = -1.5 * G08_D1[i]; Pf[i] = 1.5 * G08_D1[i]; }
+    const double P1[6] = {-3.3e-5, -2.5e-5, 6.4e-5, 3.0e-5, -8.0e-5, 1.84e-4};
+    const double P2[6] = {-3.3e-5, -3.0e-6, 1.2e-4, -1.45e-4, -1.0e-5, 1.59e-4};
+    struct Row { const char* name; const double* P; int kept; };
+    const Row rows[4] = {{"noreset_split", Pn, 3}, {"fullreset_split", Pf, 0},
+                         {"partial1_split", P1, 1}, {"partial2_split", P2, 2}};
+    for (const Row& r : rows) {
+      origin_leg(r.name, p, a, b, r.P, r.kept);
+      double ea[6];
+      for (int i = 0; i < 6; ++i) ea[i] = G08_EPS0[i] + r.P[i];
+      fdc_leg(std::string("origin_") + r.name, p, a, ea);
+    }
+    std::printf("ORIGINSUM rows=%d worst_err=%.3e worst_twin=%.3e least_twin_pre=%.3e\n", n_origin, worst_origin,
+                worst_origin_twin, least_origin_pre);
   }
 
   // timing: return_map_3d_comp at the shear+cap state, -cornerSens fd vs dual, and the sens alone

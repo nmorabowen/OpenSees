@@ -16,6 +16,10 @@ verifies:
   5. WP-285 (G15): the QTR0V lines (stderr), the q_tr = 0 isotropic cap tangent at a
      gamma_p-virgin state (the shear+cap limit scale, issue 1201), match the oracle's mirror to
      <= 1e-7 per entry (the bar for tangent entries).
+  6. WP-285 (G08): the ORIGIN lines (stderr), a flipped HSsmall point's end state after a
+     post-flip reversal and rejoin (the Masing rejoin measured from the last small-strain reset,
+     HSState::e_dev_ref), match the oracle to <= 1e-12 (the harness exits 24 if the flipped point
+     and its -sig03 twin differ, 25 if initialize_state_from_stress keeps a stale e_dev_ref).
 """
 
 from __future__ import annotations
@@ -216,3 +220,71 @@ def test_cpp17_kernel_g15_qtr0v_tangent_matches_oracle(tmp_path: Path) -> None:
             rel = abs(v_cpp - v_py) / max(1.0, abs(v_py))
             assert rel < 1.0e-7, (f"QTR0V {lode_str} C[{k // 6}][{k % 6}]: cpp={v_cpp} vs py={v_py} "
                                   f"(rel={rel:.2e})")
+
+
+# WP-285 (G08): mirror of check_g08_strain_origin in tests/ladruno_hs_kernel_check.cpp: the G08
+# column set (E50 = Eoed = 40000, Eur 120000, m 0.5, c 1, phi 35, psi 5; HSsmall G0_ref 150000,
+# gamma_07 2e-4), the stage-0 K0 stress and strain of a flipped point, id -> (OCR, stiff_stress,
+# compaction C, gamma legs (n, end)).
+_G08_SIG = [74.3447, 174.3447, 74.3447, 0.0, 0.0, 0.0]
+_G08_EPS0 = [0.0, 1.0e-3, 0.0, 0.0, 0.0, 0.0]
+_G08_ORIGIN = {
+    1: (20.0, "p", 0.0, ((10, 1.0e-4), (20, -1.0e-4), (30, 2.0e-4))),
+    2: (1.0, "sigma3", 0.2, ((10, 1.0e-4), (20, -1.0e-4), (25, 1.5e-4))),
+}
+
+
+def _g08_origin_oracle(ocr, stiff, cc, legs):
+    """The harness's staged point A on the oracle: initialize_state_with_history on the flip's
+    route, then applyStageTransition's restore (eps = eps0, e_dev = e_dev_ref = dev(eps0), the
+    kernel's arithmetic), then return_map_3d along the same gamma grid (a + (b - a) k / n)."""
+    p = hs.HSParams(40000.0, 40000.0, 120000.0, 0.5, 1.0, 35.0, 5.0, OCR=ocr, stiff_stress=stiff,
+                    use_small_strain=True, G0_ref=150000.0, gamma_07=2.0e-4)
+    st = hs.initialize_state_with_history(p, np.array(_G08_SIG), path=hs.ocr_path_for_route("k0nc", True))
+    e = np.array(_G08_EPS0)
+    ev = (e[0] + e[1] + e[2]) / 3.0
+    st.eps = e.copy()
+    st.e_dev = np.array([[e[0] - ev, 0.5 * e[3], 0.5 * e[5]], [0.5 * e[3], e[1] - ev, 0.5 * e[4]],
+                         [0.5 * e[5], 0.5 * e[4], e[2] - ev]])
+    st.e_dev_ref = st.e_dev.copy()
+    a, cum, gp, reg = 0.0, 0.0, 0.0, "elastic"
+    for n, b in legs:
+        for k in range(1, n + 1):
+            g = a + (b - a) * k / n
+            cum += abs(g - gp)
+            gp = g
+            st, _, reg = hs.return_map_3d(p, st, np.array([0.0, e[1] + cc * cum, 0.0, g, 0.0, 0.0]))
+        a = b
+    return st, reg
+
+
+def test_cpp17_kernel_g08_strain_origin_matches_oracle(tmp_path: Path) -> None:
+    """WP-285 (G08): the HSsmall extended-Masing rejoin measures |e_dev - e_dev_ref| from the last
+    small-strain reset, in the kernel as in the oracle. The harness itself exits 24 if a flipped
+    point and its -sig03 twin differ (> 1e-10 relative) and 25 if initialize_state_from_stress keeps
+    a stale e_dev_ref. Here the ORIGIN lines (stderr: A's end state after a flip with stage-0
+    strain and a post-flip reversal and rejoin) match the oracle.
+
+    Tolerances, fixed 2026-12-10 before the first run (state values only, no tangent entries):
+    rel < 1e-12, this file's parity bar for state fields; the denominator is max(1, |v|) for
+    stresses (kPa, the file's convention) and max(gamma_07, |v|) for the strain-like gamma_hist_max
+    and H, so a strain of order 1e-4 is not compared against a floor of 1 (which would pass
+    vacuously); regime and is_virgin exactly."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("ORIGIN ")]
+    assert sorted(int(r[1]) for r in rows) == sorted(_G08_ORIGIN), stderr
+    codes = {"elastic": 0, "shear": 1, "failure": 2, "cap": 3, "shear_cap": 4, "failure_cap": 5,
+             "tension": 6}
+    for r in rows:
+        ocr, stiff, cc, legs = _G08_ORIGIN[int(r[1])]
+        st, reg = _g08_origin_oracle(ocr, stiff, cc, legs)
+        assert codes[reg] == int(r[2]), (r[1], reg, r[2])
+        vals = [float(v) for v in r[3:16]]
+        assert len(vals) == 13 and len(r) == 17, r
+        H = st.H_hist
+        ref = list(st.sig) + [st.gamma_hist_max, H[0, 0], H[1, 1], H[2, 2], H[0, 1], H[1, 2], H[0, 2]]
+        for k, (v_cpp, v_py) in enumerate(zip(vals, ref)):
+            scale = 1.0 if k < 6 else 2.0e-4
+            rel = abs(v_cpp - v_py) / max(scale, abs(v_py))
+            assert rel < 1.0e-12, f"ORIGIN {r[1]} field={k}: cpp={v_cpp} vs py={v_py} (rel={rel:.2e})"
+        assert int(r[16]) == (1 if st.is_virgin else 0), (r[1], r[16], st.is_virgin)

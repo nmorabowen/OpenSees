@@ -871,6 +871,9 @@ void LadrunoHS::applyStageTransition(int newStage) {
     // Transition from elastic gravity stage (0) to elastoplastic HS (1):
     // Initialize p_p and gamma_p from the committed gravity stress st_n_.sig
     // while preserving the committed strain st_n_.eps, deviatoric strain e_dev, and void_ratio!
+    // The HSsmall history (H, is_virgin, gamma_hist_max) restarts here, and so does its strain
+    // origin: e_dev_ref = dev(eps) at the flip (WP-285 G08), so the Masing rejoin never loads
+    // the stage-0 strain into H.
     double eps_saved[6];
     for (int i = 0; i < 6; ++i) eps_saved[i] = st_n_.eps[i];
     double e_saved = st_n_.void_ratio;
@@ -898,6 +901,10 @@ void LadrunoHS::applyStageTransition(int newStage) {
     st_n_.e_dev[0][1] = st_n_.e_dev[1][0] = 0.5 * eps_saved[3];
     st_n_.e_dev[1][2] = st_n_.e_dev[2][1] = 0.5 * eps_saved[4];
     st_n_.e_dev[0][2] = st_n_.e_dev[2][0] = 0.5 * eps_saved[5];
+    // Ladruno WP-285 (G08): the small-strain origin. initialize_state_with_history zeroed H,
+    // is_virgin and gamma_hist_max; the Masing rejoin norm and its H re-seed start here too.
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) st_n_.e_dev_ref[i][j] = st_n_.e_dev[i][j];
     st_n_.void_ratio = e_saved;
     st_trial_ = st_n_;
     if (proj != 0)   // Ladruno WP-282 (G04): a projected point reports where it sits (2 or 6)
@@ -934,18 +941,20 @@ void LadrunoHS::applyStageTransition(int newStage) {
 // `resetSmallStrain`, main thread, from updateParameter). Zeroes the HSsmall strain history H,
 // sets is_virgin and clears gamma_hist_max in the committed and trial states: the three fields
 // initialize_state_from_stress zeroes (LadrunoHSKernel.h), i.e. what the 0 -> 1 flip already
-// resets. Nothing else moves: stress, strain, e_dev (already dev(eps) in both stages), gamma_p,
-// p_p and the void ratio stay; Dtan_ / Dtan_n_ and the IMPL-EX buffers are rebuilt by the next
-// setTrialStrain (converged results do not depend on them). A no-op on plain HS and at stage 0,
-// where H is not used. Caveat (as after the 0 -> 1 flip): the Masing rejoin compares and re-seeds
-// H with the total deviatoric strain from the strain origin (Known Differences, "Masing rejoin"),
-// so a reversal followed by reloading past the post-reset maximum can bring pre-reset strain back
-// into H; a strain-origin offset would need a kernel and wire change (out of scope, G08-G10).
+// resets. The origin is reset with H (WP-285 G08): e_dev_ref = the committed e_dev, so the Masing
+// rejoin measures and re-seeds H with the deviatoric strain since this reset, as after the flip.
+// Nothing else moves: stress, strain, e_dev (already dev(eps) in both stages), gamma_p, p_p and the
+// void ratio stay; Dtan_ / Dtan_n_ and the IMPL-EX buffers are rebuilt by the next setTrialStrain
+// (converged results do not depend on them). A no-op on plain HS and at stage 0, where H is not
+// used (a stage-0 reset is superseded by the flip, which sets the origin again).
 void LadrunoHS::resetSmallStrainHistory(void) {
   this->syncStageFromRegistry();   // a pending lazy flip first (it resets the same fields)
   for (HSState* st : {&st_n_, &st_trial_}) {
     for (int i = 0; i < 3; ++i)
-      for (int j = 0; j < 3; ++j) st->H_hist[i][j] = 0.0;
+      for (int j = 0; j < 3; ++j) {
+        st->H_hist[i][j]    = 0.0;
+        st->e_dev_ref[i][j] = st_n_.e_dev[i][j];   // Ladruno WP-285 (G08): the committed e_dev
+      }
     st->is_virgin      = true;
     st->gamma_hist_max = 0.0;
   }
@@ -1421,7 +1430,10 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
 // ===========================================================================
 //  Wire Serialization (sendSelf / recvSelf)
 // ===========================================================================
-static constexpr int kLadrunoHSWireSize = 77;
+// Ladruno WP-285 (G08): +6, st_n_.e_dev_ref appended after dsig_p_n_ (77 -> 83). A database
+// written before WP-285 (77 doubles) fails closed: FileDatastore keys vectors by size, as at
+// WP-268's 76 -> 77. Slots 0-76 keep their positions (slots 30 / 31 bit fields untouched).
+static constexpr int kLadrunoHSWireSize = 83;
 
 int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   this->syncStageFromRegistry();
@@ -1477,7 +1489,7 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   for (int i = 0; i < 6; ++i) data(c++) = sig0_comp_[i];
   data(c++) = static_cast<double>(params_.corner_sens);  // WP-268
 
-  // Committed state st_n_ + IMPL-EX correction + flags (38 doubles):
+  // Committed state st_n_ + IMPL-EX correction + flags + small-strain origin (44 doubles):
   for (int i = 0; i < 6; ++i) data(c++) = st_n_.sig[i];
   for (int i = 0; i < 6; ++i) data(c++) = st_n_.eps[i];
   data(c++) = st_n_.gamma_p;
@@ -1501,6 +1513,13 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = cEps22_comp_;
   data(c++) = refused_ ? 1.0 : 0.0;
   for (int i = 0; i < 6; ++i) data(c++) = dsig_p_n_[i];
+  // Ladruno WP-285 (G08): the small-strain origin (symmetric; xx yy zz xy yz xz)
+  data(c++) = st_n_.e_dev_ref[0][0];
+  data(c++) = st_n_.e_dev_ref[1][1];
+  data(c++) = st_n_.e_dev_ref[2][2];
+  data(c++) = st_n_.e_dev_ref[0][1];
+  data(c++) = st_n_.e_dev_ref[1][2];
+  data(c++) = st_n_.e_dev_ref[0][2];
 
   if (c != kLadrunoHSWireSize) {
     opserr << "LadrunoHS::sendSelf - wire size mismatch (" << c << " vs " << kLadrunoHSWireSize << ")\n";
@@ -1672,6 +1691,14 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
     dsig_p_trial_[i]   = dsig_p_n_[i];
     sig_impl_trial_[i] = st_n_.sig[i];
   }
+  // Ladruno WP-285 (G08): the small-strain origin, read before the size check and before
+  // st_trial_ = st_n_ below, so the trial state carries it too
+  st_n_.e_dev_ref[0][0] = data(c++);
+  st_n_.e_dev_ref[1][1] = data(c++);
+  st_n_.e_dev_ref[2][2] = data(c++);
+  st_n_.e_dev_ref[0][1] = st_n_.e_dev_ref[1][0] = data(c++);
+  st_n_.e_dev_ref[1][2] = st_n_.e_dev_ref[2][1] = data(c++);
+  st_n_.e_dev_ref[0][2] = st_n_.e_dev_ref[2][0] = data(c++);
   if (c != kLadrunoHSWireSize) {
     opserr << "LadrunoHS::recvSelf - wire size mismatch (" << c << " vs " << kLadrunoHSWireSize << ")\n";
     return -1;

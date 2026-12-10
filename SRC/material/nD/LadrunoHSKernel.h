@@ -377,6 +377,11 @@ struct HSState {
   double H_hist[3][3]   = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
   bool   is_virgin      = true;
   double gamma_hist_max = 0.0;
+  // Ladruno WP-285 (G08): the deviatoric strain at the last small-strain reset (0 at the start;
+  // dev(eps) at the 0 -> 1 flip and at resetSmallStrain). The extended-Masing rejoin measures
+  // |e_dev - e_dev_ref| and re-seeds H with it, so strain from before a reset (stage-0 gravity)
+  // never re-enters the history. Zero on every path without a reset: those keep their bits.
+  double e_dev_ref[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
 };
 
 // ---------------------------------------------------------------------------
@@ -786,8 +791,9 @@ inline void initialize_state_from_stress(
   st.void_ratio = p.e0;
   for (int i = 0; i < 3; ++i) {
     for (int j = 0; j < 3; ++j) {
-      st.e_dev[i][j]  = 0.0;
-      st.H_hist[i][j] = 0.0;
+      st.e_dev[i][j]     = 0.0;
+      st.H_hist[i][j]    = 0.0;
+      st.e_dev_ref[i][j] = 0.0;   // Ladruno WP-285 (G08): the strain origin is the reset point
     }
   }
   st.is_virgin      = true;
@@ -922,9 +928,10 @@ inline void phi_hssmall_integral(
 }
 
 // G_sec as a function of the three strain norms the predictor uses (gam0 = |H0|,
-// gam1 = |H1|, gam_dev_new = |e_dev_new|), with the branch decisions (Masing split,
-// virgin) taken by the double path. Its double instantiation is the predictor's value
-// formula; hssmall_dgsec_deps differentiates it (WP-268).
+// gam1 = |H1|, gam_dev_new = |e_dev_new - e_dev_ref|, the deviatoric strain since the last
+// small-strain reset, WP-285 G08), with the branch decisions (Masing split, virgin) taken by the
+// double path. Its double instantiation is the predictor's value formula; hssmall_dgsec_deps
+// differentiates it (WP-268).
 template <class T>
 inline T hssmall_gsec_T(const HSParams& p, double G0, double Gur, bool split, bool virgin_new,
                         double gamma_hist_max, const T& gam0, const T& gam1, const T& gam_dev_new) {
@@ -953,7 +960,8 @@ inline T hssmall_gsec_T(const HSParams& p, double G0, double Gur, bool split, bo
 }
 
 // Exact dG_sec/deps of hssmall_predictor (WP-268), by one Dual<6> pass over the six
-// strains. The predictor resets the history along every eigen-direction of the strain
+// strains (the rejoin norm gdev = |E - e_dev_ref|, from the last small-strain reset, WP-285
+// G08). The predictor resets the history along every eigen-direction of the strain
 // increment that reverses (w_a = 0), so H0 = P_S H_hist P_S and H1 = H0 + de_dev, with
 // P_S the projector onto the NON-reversed eigen-directions. P_S depends on eps through
 // the eigenvectors of de_dev. Before WP-268 the hand-coded dGe_deps held H0 fixed, which
@@ -1057,7 +1065,8 @@ inline void hssmall_dgsec_deps(
     for (int j = 0; j < 3; ++j) {
       s0 += H0[i][j] * H0[i][j];
       s1 += H1[i][j] * H1[i][j];
-      sd += E[i][j] * E[i][j];
+      const D6 er = E[i][j] - st_n.e_dev_ref[i][j];   // WP-285 (G08): since the last reset
+      sd += er * er;
     }
   // sqrt at an exact zero norm (no history, or every direction reset) has a zero
   // derivative here, not 0 * inf
@@ -1125,12 +1134,19 @@ inline void hssmall_predictor(
     return;
   }
 
+  // Ladruno WP-285 (G08): e_rel = e_dev_new - e_dev_ref, the deviatoric strain since the last
+  // small-strain reset (the start, the 0 -> 1 flip or resetSmallStrain). The rejoin test, its
+  // gamma_hist_max and the H re-seed below measure it; de_dev, the stress update and the returned
+  // e_dev_new (dev(eps)) do not. Keep the literal difference and this summation order: with
+  // e_dev_ref = 0, x - 0.0 == x is the bit-identity argument of every path without a reset.
   double de_dev[3][3];
+  double e_rel[3][3];
   double sum_edev_sq = 0.0;
   for (int i = 0; i < 3; ++i) {
     for (int j = 0; j < 3; ++j) {
       de_dev[i][j] = e_dev_new[i][j] - st_n.e_dev[i][j];
-      sum_edev_sq += e_dev_new[i][j] * e_dev_new[i][j];
+      e_rel[i][j]  = e_dev_new[i][j] - st_n.e_dev_ref[i][j];
+      sum_edev_sq += e_rel[i][j] * e_rel[i][j];
     }
   }
   double gam_dev_new = std::sqrt(std::max(0.0, 2.0 * sum_edev_sq));
@@ -1210,15 +1226,18 @@ inline void hssmall_predictor(
       H_new[1][2],
       H_new[0][2]
   };
-  double edev_voigt[6] = {
-      e_dev_new[0][0], e_dev_new[1][1], e_dev_new[2][2],
-      e_dev_new[0][1], e_dev_new[1][2], e_dev_new[0][2]
+  double edev_voigt[6] = {   // d gam_dev_new / d eps = (2 / gam_dev_new) edev_voigt (e_rel is traceless)
+      e_rel[0][0], e_rel[1][1], e_rel[2][2],
+      e_rel[0][1], e_rel[1][2], e_rel[0][2]
   };
 
   // Extended Masing rule (Masing's 2nd rule): when reloading exceeds the historical
-  // maximum deviatoric strain norm (gam_dev_new > gamma_hist_max), split the step at
-  // gamma_hist_max so the loop closes on Masing (m_fac=2) and rejoins the virgin
-  // backbone (m_fac=1) beyond gamma_hist_max:
+  // maximum deviatoric strain norm since the last small-strain reset (gam_dev_new =
+  // |e_dev_new - e_dev_ref| > gamma_hist_max, WP-285 G08), split the step at gamma_hist_max
+  // so the loop closes on Masing (m_fac=2) and rejoins the virgin backbone (m_fac=1)
+  // beyond gamma_hist_max; H is re-seeded with e_rel. Before WP-285 the norm and the re-seed
+  // used the total e_dev_new, so the first rejoin after a flip loaded the stage-0 strain
+  // into H (quirk WP-285-hssmall-rejoin-measured-from-strain-origin):
   if (!virgin_new && st_n.gamma_hist_max > 0.0 &&
       gam_dev_new > st_n.gamma_hist_max + 1.0e-12 && dgam > 1.0e-12 && gam1 > 1.0e-14) {
     double c_h_m = 0.385 / (2.0 * std::max(1.0e-12, p.gamma_07));
@@ -1259,7 +1278,7 @@ inline void hssmall_predictor(
     virgin_new = true;
     for (int i = 0; i < 3; ++i)
       for (int j = 0; j < 3; ++j)
-        H_new[i][j] = e_dev_new[i][j];
+        H_new[i][j] = e_rel[i][j];   // WP-285 (G08): the history since the last reset
     if (gamma_hist_max_out) *gamma_hist_max_out = std::max(st_n.gamma_hist_max, gam_dev_new);
 
     double de_sig[6] = {

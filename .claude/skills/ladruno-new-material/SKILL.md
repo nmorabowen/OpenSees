@@ -117,6 +117,15 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       the kernel's x = +1, TXC). Gate that direction with a one-sided FD, and every other one as
       "no worse"; a pure-shear gate cannot pass for any isotropic tangent (WP-285 G15). Quirks:
       "An isotropic-branch tangent cannot match the one-sided limit in every direction".
+- [ ] A reset of a history (stage flip, "reset small strain") must reset EVERY origin that history
+      is measured from, or the gravity strain re-enters it at the first post-reset cycle (LadrunoHS
+      Masing rejoin, WP-285 G08). Gate it with a staged point against its `-sig03` twin on the
+      same strain increments, from the first post-reset reversal on. Quirks: "A history reset that
+      zeroes H but not the strain origin of the Masing rejoin".
+- [ ] A bit-identity (`==`) database restore gate of a MATERIAL needs an element whose quadrature
+      is a `const static`: vanilla `quad` rewrites its class-static Gauss points with a 15-digit
+      literal in the broker's default constructor (one ulp off), `stdBrick` does not (WP-285).
+      Quirks: "A database restore of a vanilla `quad` moves its class-static Gauss points by an ulp".
 - [ ] A tangent can be checked exactly with dual numbers (`LadrunoDual.h`, WP-262): template
       the kernel on `T` (double callers unchanged, bit-identical), seed `Dual<6>` on the strain,
       compare with the analytic tangent to round-off (`tests/ladrunoj2_dual_check.cpp`). Through a

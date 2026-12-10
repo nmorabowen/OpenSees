@@ -20,6 +20,10 @@ Covers:
     between -lodeShape mc (lower bound) and -lodeShape mn (upper bound).
   * Gate T2-C: Central finite-difference check of the 6x6 consistent algorithmic
     tangent C_alg across all active-set regimes for both mc and mn.
+  * WP-285 (G08): the HSsmall extended-Masing rejoin measures the deviatoric strain
+    since the last small-strain reset (HSState.e_dev_ref): a staged point equals its
+    -sig03 twin, and the Masing closed form holds after the 0 -> 1 flip and after
+    resetSmallStrain.
 """
 from __future__ import annotations
 
@@ -905,3 +909,109 @@ def test_g03_initialize_with_history_closed_form() -> None:
             a = hs.initialize_state_with_history(P(), sig, path=path)
             b = hs.initialize_state_from_stress(P(), sig)
             assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p) and np.array_equal(a.sig, b.sig), (sig, path)
+
+
+# --------------------------------------------------------------------------- #
+#  WP-285 (G08): the HSsmall Masing rejoin measures from the last reset       #
+# --------------------------------------------------------------------------- #
+# The oracle mirror of tests/test_wp285_g08_hssmall_strain_origin.py (T1 and T4), in the kernel's
+# sign convention (compression positive; gamma = eps[3]). The G08 column set; a K0 stage-0 stress
+# at eps_yy = 1e-3 (szz = sxx: uniaxial strain), rounded.
+_G08_CORE = (40000.0, 40000.0, 120000.0, 0.5, 1.0, 35.0, 5.0)
+_G08_SIG = np.array([74.3447, 174.3447, 74.3447, 0.0, 0.0, 0.0])
+_G08_EPS0 = np.array([0.0, 1.0e-3, 0.0, 0.0, 0.0, 0.0])
+# Tolerances, fixed 2026-12-10 before the first run:
+#  twin: the same increments from origins that differ by a constant strain; round-off of (eps0 + d)
+#    against d is ~1e-19, so 1e-12 relative leaves 6 orders (the F1 prototype measured 0 and 4.8e-14);
+#  closed form: test_t1d's 1e-11 kPa absolute (tau ~ 25 kPa: 4e-13 relative).
+_G08_TOL_TWIN = 1.0e-12
+_G08_TOL_CF = 1.0e-11
+
+
+def _g08_params(**kw):
+    return hs.HSParams(*_G08_CORE, nu_ur=0.2, use_small_strain=True, G0_ref=150000.0, gamma_07=2.0e-4,
+                       **kw)
+
+
+def _g08_cycle(n_up, n_down, n_re, amp, amp_re):
+    return (list(np.linspace(0.0, amp, n_up + 1)[1:]) + list(np.linspace(amp, -amp, n_down + 1)[1:])
+            + list(np.linspace(-amp, amp_re, n_re + 1)[1:]))
+
+
+def _g08_eps(ev, g):
+    return np.array([0.0, ev, 0.0, g, 0.0, 0.0])
+
+
+@pytest.mark.parametrize("C", [0.0, 0.2])
+def test_g08_strain_origin_twin(C) -> None:
+    """A staged point (stage_transition_state with the stage-0 strain eps0) and its -sig03 twin
+    (the start route, eps = 0) at the same stress take the same stage-1 increments: gamma 0 ->
+    +1e-4 (10) -> -1e-4 (20) -> +1.5e-4 (25), eps_yy += C cumulative |dgamma|. With the rejoin
+    measured from the last reset they agree; measured from the origin (before WP-285) A rejoins
+    with the gravity strain in H (compiled: 6.9e-3 relative at C = 0, 6.2e-2 at C = 0.2)."""
+    P = _g08_params()
+    a = hs.stage_transition_state(P, _G08_SIG, eps0=_G08_EPS0)
+    b = hs.initialize_state_with_history(P, _G08_SIG, path=hs.ocr_path_for_route(
+        hs.ocr_path_default(True, _G08_SIG), False))
+    # the same committed start (the NC route is the primitive at the flip and at -sig03)
+    assert np.array_equal(a.sig, b.sig) and (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p)
+    assert np.array_equal(a.e_dev_ref, a.e_dev) and not np.any(b.e_dev_ref) and np.any(a.e_dev_ref)
+    sa, sb, cum, gp = [], [], 0.0, 0.0
+    for g in _g08_cycle(10, 20, 25, 1.0e-4, 1.5e-4):
+        cum += abs(g - gp)
+        gp = g
+        a, _, _ = hs.return_map_3d(P, a, _g08_eps(_G08_EPS0[1] + C * cum, g))
+        b, _, _ = hs.return_map_3d(P, b, _g08_eps(C * cum, g))
+        sa.append(a.sig.copy())
+        sb.append(b.sig.copy())
+    smax = max(np.abs(s).max() for s in sa)
+    d = max(np.abs(x - y).max() for x, y in zip(sa, sb))
+    assert d <= _G08_TOL_TWIN * smax, (C, d, d / smax)
+
+
+@pytest.mark.parametrize("leg", ["sig03", "flip", "reset"])
+def test_g08_strain_origin_masing_closed_form(leg) -> None:
+    """OCR 20, stiff_stress p (paraelastic, constant p under pure shear): gamma 0 -> +1e-4 (10) ->
+    -1e-4 (20) -> +2e-4 (30) from the last small-strain reset follows the extended-Masing closed form
+    (Benz 2007, the fork's rule): virgin backbone to +ga, Masing (2 gamma_07) back to -ga and up to
+    +ga, the backbone beyond. Legs: -sig03 start (no reset), the 0 -> 1 flip with eps0, and
+    resetSmallStrain (reset_small_strain) after a stage-1 eps_yy of 3e-4."""
+    P = _g08_params(OCR=20.0, stiff_stress="p")
+    ga = 1.0e-4
+    if leg == "flip":
+        st = hs.stage_transition_state(P, _G08_SIG, eps0=_G08_EPS0)
+        ev = _G08_EPS0[1]
+    else:
+        st = hs.initialize_state_with_history(P, _G08_SIG, path="k0nc")
+        ev = 0.0
+        if leg == "reset":
+            for k in range(1, 6):
+                st, _, reg = hs.return_map_3d(P, st, _g08_eps(3.0e-4 * k / 5, 0.0))
+                assert reg == "elastic", reg
+            ev = 3.0e-4
+            hs.reset_small_strain(st)
+            assert np.array_equal(st.e_dev_ref, st.e_dev) and np.any(st.e_dev_ref)
+    p0 = float(np.mean(st.sig[:3]))
+    G0 = P.G0_ref * hs._stiffness_scale_and_derivs(P, p0, 0.0)[0]
+    g7 = P.gamma_07
+
+    def tv(g):
+        return G0 * g / (1.0 + 0.385 * abs(g) / g7)
+
+    def tm(dg):
+        return G0 * dg / (1.0 + 0.385 * abs(dg) / (2.0 * g7))
+
+    err = 0.0
+    for k, g in enumerate(_g08_cycle(10, 20, 30, ga, 2.0 * ga)):
+        st, _, reg = hs.return_map_3d(P, st, _g08_eps(ev, g))
+        assert reg == "elastic", (leg, k, reg)
+        if k < 10:
+            cf = tv(g)
+        elif k < 30:
+            cf = tv(ga) + tm(g - ga)
+        elif g <= ga:
+            cf = -tv(ga) + tm(g + ga)
+        else:
+            cf = tv(g)
+        err = max(err, abs(st.sig[3] - cf))
+    assert err <= _G08_TOL_CF, (leg, err)

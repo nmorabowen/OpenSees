@@ -50,6 +50,11 @@ mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):
     the criterion there is "no direction worse than the shipped tangent": strict for plain HS,
     non-strict for HSsmall, whose gamma_p-virgin point keeps an O(1) dGe/deps kink of its own.
     The QTR0V rows stay on shear 12 under the strict xfail (unattainable for any q_tr = 0 tangent).
+  * ORIGIN (WP-285 G08): Masing splits of a flipped HSsmall point (small-strain origin
+    e_dev_ref = dev(eps0) != 0) with no, full and partial reset: dGe_deps vs a Richardson FD
+    (<= 1e-5, measured 7.6e-11), the flipped point against its -sig03 twin (<= 1e-12, 1.2e-15),
+    and the pre-WP-268 transcription, which measures the rejoin from the strain origin, missing
+    the twin (> 1e-3, measured >= 1.04); the same states join FDC (<= 1.6e-11).
 
 The bit-identity lane compiles tests/ladruno_hs_bitid_dump.cpp (9,792 return-map states
 and 96 direct regime-4 solves, every double printed %a; the 6x6 tangent of the 128
@@ -285,6 +290,29 @@ def test_hssmall_dgsec(oracle):
             partial += 1
             assert float(kv["err_pre_wp268"]) > 0.1, line
     assert partial >= 4
+
+
+def test_hssmall_strain_origin(oracle):
+    """WP-285 (G08): Masing splits (reload past gamma_hist_max) of a flipped HSsmall point, whose
+    small-strain origin e_dev_ref = dev(eps0) is not zero, in each reset class (none, full, partial
+    with one and two directions kept). Bars fixed 2026-12-10 before the first run, the same as the
+    C++ gates: dGe_deps vs the Richardson FD <= 1e-5 (the GSEC FD bar); the flipped point against
+    its -sig03 twin (G_sec, H_new, gamma_hist_max, virgin) <= 1e-12; the pre-WP-268 transcription,
+    which measures the rejoin from the strain origin as the kernel did before WP-285, misses the
+    twin by > 1e-3 (break-the-gate). The same states join FDC (test_return_map_tangent_vs_fd)."""
+    rows = oracle[1].get("ORIGIN", [])
+    assert len(rows) >= 3, rows
+    kept = set()
+    for line in rows:
+        kv = _kv(line)
+        assert kv["split"] == "1", line
+        assert float(kv["err"]) <= 1e-5, line
+        assert float(kv["twin"]) <= 1e-12, line
+        assert float(kv["twin_pre"]) > 1e-3, line
+        kept.add(int(kv["kept"]))
+    assert {0, 3} <= kept and (kept & {1, 2}), kept   # no reset, full reset and a partial reset
+    fdc = [ln for ln in oracle[1]["FDC"] if ln.split()[1].startswith("origin_")]
+    assert len(fdc) == len(rows), fdc
 
 
 def test_return_map_tangent_vs_fd(oracle):
