@@ -200,7 +200,7 @@ Every refusal is at the trial, so it is recoverable on forwarding hosts (`Ladrun
 - Units-free tolerances (assessment V1), the Tier-1 Newton stall at the dead-point crossing (V2), material-call cost
   (P2/P3, eig3sym's absolute stop), the C3 crawl (defect #20): separate concrete WPs after #1233 merges.
 - LadrunoHS IMPL-EX (WP-260's), the cohesive hinges' `LadrunoImplexClock` use, threading the commit loop (WP-260).
-- The LogStrain eps_e recovery gap of D5 (to be filed as its own issue).
+- The LogStrain eps_e recovery gap of D5: filed as #1257 (blocked by #1233; implemented with this ADR, the recovery moves to LogStrain::commitState).
 
 ## 6. Implementation sketch (for the follow-up WP, after #1233 merges)
 
