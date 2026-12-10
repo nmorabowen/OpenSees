@@ -816,3 +816,92 @@ def test_t1f_plastic_shear_strain_is_plaxis_principal_measure(label, sig0, deps)
     # misses the TXE case by 100 % and the intermediate case by tens of per cent.
     tol = 1.0e-8 if label in ("txc_dilating", "txe") else 5.0e-4
     assert abs(dgam_booked - dgam_principal) <= tol * abs(dgam_booked), (label, dgam_booked, dgam_principal)
+
+
+# --------------------------------------------------------------------------- #
+#  WP-282 (G03): OCR/POP initial state on the PLAXIS K0nc line                #
+# --------------------------------------------------------------------------- #
+def _g03_plaxis_pair(p: hs.HSParams, sigma_p: float):
+    """PLAXIS 2015 MMM Eqs 2.45-2.46 (c = 0): cap through sigma_1 = sigma_p, sigma_2 = sigma_3 =
+    K0nc sigma_p; hyperbolic cone in TXC at that state (Schanz et al. 1999)."""
+    K = p.K0nc
+    p_pre = (1.0 + 2.0 * K) / 3.0 * sigma_p
+    q_pre = (1.0 - K) * sigma_p
+    s3 = K * sigma_p
+    pp = math.sqrt(p_pre * p_pre + (q_pre / p.alpha_cap) ** 2)
+    qa = (2.0 * p.sin_phi / (1.0 - p.sin_phi)) * s3 / p.Rf
+    s = (s3 / p.p_ref) ** p.m
+    gam = (2.0 / (p.Ei_ref * s)) * q_pre / (1.0 - q_pre / qa) - 2.0 * q_pre / (p.Eur_ref * s)
+    return pp, gam
+
+
+def test_g03_initialize_with_history_closed_form() -> None:
+    """The oracle's initialize_state_with_history (mirror of LadrunoHSKernel.h) against the PLAXIS
+    closed forms of the G03 cases (HOST, K0nc 0.5, sigma_1 = 100, OCR 1.5 or POP 50), the route
+    rules (radial = the memory-free primitive with lam = OCR; stage flip = the start route), and
+    bit-identity on the normally consolidated path. Tolerances: rel 1e-12 on p_p (closed form,
+    ~1e-16 apart), abs 1e-12 on gamma_p (the material test's stage-flip bar)."""
+    def P(**kw):
+        return hs.HSParams(35000.0, 35000.0, 105000.0, 0.5, 0.0, 42.0, 12.0, K0nc=0.5, **kw)
+
+    def s6(*v):
+        return np.array([*map(float, v), 0.0, 0.0, 0.0][:6])
+
+    def close(st, pair, label):
+        assert abs(st.p_p - pair[0]) <= 1.0e-12 * pair[0], (label, st.p_p, pair[0])
+        assert abs(st.gamma_p - pair[1]) <= 1.0e-12, (label, st.gamma_p, pair[1])
+
+    pair150 = _g03_plaxis_pair(P(), 150.0)
+    assert abs(pair150[0] - 126.3817) < 1.0e-4 and abs(pair150[1] - 0.0018512) < 1.0e-7
+    close(hs.initialize_state_with_history(P(pop=50.0), s6(100, 50, 50)), pair150, "A")
+    close(hs.initialize_state_with_history(P(OCR=1.5), s6(100, 50, 50)), pair150, "B")
+    close(hs.initialize_state_with_history(P(OCR=1.5), s6(100, 70, 70)), pair150, "D")
+    close(hs.initialize_state_with_history(P(OCR=1.5), s6(100, 100, 100), path="k0nc"), pair150, "F'")
+    close(hs.stage_transition_state(P(pop=50.0), s6(100, 50, 50)), pair150, "C")
+    # E: stress-free POP 50 -> sigma_p = 50; radial falls back to k0nc (no stress to scale)
+    pair50 = _g03_plaxis_pair(P(), 50.0)
+    close(hs.initialize_state_with_history(P(pop=50.0), np.zeros(6)), pair50, "E")
+    close(hs.initialize_state_with_history(P(pop=50.0), np.zeros(6), path="radial"), pair50, "E radial")
+
+    # The stage route is the start route with the flip's path (k0nc unless -ocrPath radial):
+    for kw, sig in ((dict(OCR=2.5), s6(100, 100, 100, 21.875)), (dict(pop=50.0), s6(95, 40.5, 40.5))):
+        a = hs.initialize_state_with_history(P(**kw), sig, path="k0nc")
+        b = hs.stage_transition_state(P(**kw), sig)
+        assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p), kw
+        b = hs.stage_transition_state(P(ocr_path="auto_iso", **kw), sig)
+        assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p), ("auto_iso flip", kw)
+
+    # Radial (POP = 0) is the pre-G03 arithmetic exactly: the primitive with the default OCR.
+    for sig in (s6(100, 70, 70), s6(120, 60, 60), s6(100, 100, 100, 21.875)):
+        a = hs.initialize_state_with_history(P(OCR=1.5), sig, path="radial")
+        b = hs.initialize_state_from_stress(P(OCR=1.5), sig)
+        assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p), sig
+    # auto_iso; the parse rule picks it only for an isotropic -sig0/-sig03:
+    assert hs.ocr_path_default(True, s6(100, 100, 100)) == "auto_iso"
+    assert hs.ocr_path_default(True, s6(100, 100, 99.9)) == "k0nc"
+    assert hs.ocr_path_default(False, np.zeros(6)) == "k0nc"
+    st = hs.initialize_state_with_history(P(OCR=1.5, ocr_path="auto_iso"), s6(100, 100, 100))
+    assert st.p_p == 150.0 and st.gamma_p == 0.0
+    # WP-282 review (finding 3): auto_iso at the START is the pre-WP-282 -sig0 arithmetic exactly,
+    # the primitive with OCR and POP, also with POP > 0 (radial's lam p_eq is p_eq + POP only in
+    # exact arithmetic: 73.1 + 50 came out 123.09999999999998), on a condensed view's (s, s, 0)
+    # start stress and below p_min (radial fell back to the K0nc line there); k0nc at the flip.
+    assert hs.ocr_path_for_route("auto_iso", False) == "auto_iso"
+    assert hs.ocr_path_for_route("auto_iso", True) == "k0nc"
+    for kw in (dict(pop=50.0), dict(OCR=1.2, pop=50.0), dict(OCR=1.7)):
+        for sig in (s6(73.1, 73.1, 73.1), s6(73.1, 73.1, 0.0), np.zeros(6)):
+            a = hs.initialize_state_with_history(P(ocr_path="auto_iso", **kw), sig)
+            b = hs.initialize_state_from_stress(P(**kw), sig)
+            assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p) and np.array_equal(a.sig, b.sig), (kw, sig)
+    # ... and a named vertical axis with zero vertical stress is sigma_v = 0 (sigma_p = POP = 0, no
+    # OC memory: the primitive at OCR 1, POP 0), not a fallback to sigma_1 (review finding 1):
+    a = hs.initialize_state_with_history(P(OCR=4.0), s6(100, 0, 100), path="k0nc", sig_v=0.0)
+    b = hs.initialize_state_from_stress(P(OCR=4.0), s6(100, 0, 100), ocr=1.0, pop=0.0)
+    assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p), (a.p_p, b.p_p)
+
+    # Normally consolidated: the new function IS the primitive, on every route.
+    for sig in (s6(100, 50, 50), s6(100, 70, 70, 10.0), np.zeros(6)):
+        for path in ("k0nc", "radial"):
+            a = hs.initialize_state_with_history(P(), sig, path=path)
+            b = hs.initialize_state_from_stress(P(), sig)
+            assert (a.p_p, a.gamma_p) == (b.p_p, b.gamma_p) and np.array_equal(a.sig, b.sig), (sig, path)

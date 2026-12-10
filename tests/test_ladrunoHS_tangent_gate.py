@@ -63,14 +63,17 @@ PLASTIC_MIN = 0.05
 ASYM_MIN = 1.0e-5
 MISS_FACTOR = 10.0
 
+# WP-282 (G03): -ocrPath radial keeps the pre-G03 initial state of these decks bit for bit. The
+# decks are tuned for regimes 4 (OCR 2) / 1 (OCR 8) and a corner at step 21; the K0nc default
+# (anisotropic -sig03) moves step 21 to cap-only.
 def _hs(ocr):
     return ("LadrunoHS", 1, 37000.0, 29600.0, 90000.0, 0.5, 5.0, 38.0, 10.0,
-            "-K0nc", 0.38, "-OCR", ocr, "-sig03", 120.0, 60.0, 60.0)
+            "-K0nc", 0.38, "-OCR", ocr, "-sig03", 120.0, 60.0, 60.0, "-ocrPath", "radial")
 
 
 def _hss(ocr):
     return ("LadrunoHSSmall", 1, 30000.0, 30000.0, 90000.0, 0.55, 0.0, 38.0, 10.0, 112500.0, 2.0e-4,
-            "-K0nc", 0.38, "-OCR", ocr, "-sig03", 120.0, 60.0, 60.0)
+            "-K0nc", 0.38, "-OCR", ocr, "-sig03", 120.0, 60.0, 60.0, "-ocrPath", "radial")
 
 
 _HS = _hs(2.0)

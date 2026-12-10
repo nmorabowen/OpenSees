@@ -42,6 +42,7 @@
 #include <OPS_Stream.h>
 #include <Ladruno_mutation.h>
 #include <LadrunoElementShell.h>
+#include <LadrunoHS.h>      // WP-282 (G04): LadrunoHS::isInitialStressToken (D6 refusal)
 
 #include <algorithm>
 #include <cmath>
@@ -1579,6 +1580,18 @@ LadrunoMPMPoint::setParameter(const char **argv, int argc, Parameter &param)
     if (h != 0) {
       const int r = h->mpmStageParameter(argv, argc, param);
       if (r != -2) return r;
+    }
+  }
+  // WP-282 (G04): LadrunoHS's runtime initial-stress tokens are refused at particles (D6), here
+  // for mode A (particles are elements). A stateless token check, not a per-instance lock: a
+  // restored particle material comes back through element recvSelf, not admitMaterial.
+  {
+    const char *tok = (argc >= 3 && LadrunoShell::isMaterialPointToken(argv[0])) ? argv[2] : argv[0];
+    if (LadrunoHS::isInitialStressToken(tok) && mat->getClassTag() == ND_TAG_LadrunoHS) {
+      opserr << "WARNING LadrunoMPMPoint " << this->getTag() << " -- LadrunoHS '" << tok
+             << "' refused at particles (WP-232k D6: stage 0 under gravity, then the flip, is "
+                "the geostatic route)\n";
+      return -1;
     }
   }
   // `parameter ... element <tag> material 1 <args>` or a forall broadcast
