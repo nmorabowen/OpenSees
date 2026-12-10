@@ -19,6 +19,11 @@ engine:
 The engine was the main checkout's dist built 2026-11-15, whose HS kernel and material
 behave as abdcf1026's. `tests/test_ladrunoHS_tangent_gate.py::test_condensed_hssmall_paths_pinned`
 compares against it.
+
+WP-285 (G15): the parser default of -cornerSens became dual. The comparison run passes
+`paths(ops, extra=("-cornerSens", "fd"))`, the corner sensitivity the pre-WP-268 engine had
+(it has no -cornerSens flag, so `--write` keeps `extra=()`: regenerating on a post-WP-285
+engine without naming fd would pin the dual path instead).
 """
 import json
 import math
@@ -51,7 +56,7 @@ def _digest(vals):
     return [sum(a * b for a, b in zip(w, vals)), math.sqrt(sum(v * v for v in vals))]
 
 
-def _run(ops, view, implex, amp):
+def _run(ops, view, implex, amp, extra=()):
     ops.wipe()
     shell = view == "PlateFiber"
     if shell:
@@ -66,7 +71,7 @@ def _run(ops, view, implex, amp):
         else:
             ops.node(n, x, y)
             ops.fix(n, 1, 1)
-    ops.nDMaterial(*(MAT + (("-implex",) if implex else ())))
+    ops.nDMaterial(*(MAT + tuple(extra) + (("-implex",) if implex else ())))
     if shell:
         ops.section("LayeredShell", 1, 3, 1, 0.1, 1, 0.1, 1, 0.1)
         ops.element("ASDShellQ4", 1, 1, 2, 3, 4, 1)
@@ -97,12 +102,12 @@ def _run(ops, view, implex, amp):
     return out
 
 
-def paths(ops):
+def paths(ops, extra=()):
     res = {}
     for view in ("PlaneStress", "PlateFiber"):
         for implex in (False, True):
             for amp in AMPS:
-                res[f"{view}|implex={int(implex)}|amp={amp:g}"] = _run(ops, view, implex, amp)
+                res[f"{view}|implex={int(implex)}|amp={amp:g}"] = _run(ops, view, implex, amp, extra)
     return res
 
 

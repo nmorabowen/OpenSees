@@ -93,7 +93,8 @@ enum StiffStress : int {
 };
 
 enum CornerSens : int {
-  CORNER_SENS_FD   = 0,  // central difference of eval_regime4_residuals (shipped default)
+  CORNER_SENS_FD   = 0,  // central difference of eval_regime4_residuals (kernel struct default;
+                        // the parser default is dual since WP-285 G15)
   CORNER_SENS_DUAL = 1   // Dual<6> IFT pass on the converged residual (WP-268)
 };
 
@@ -159,7 +160,7 @@ struct HSParams {
   // Formulation switches:
   int    lode_shape   = LODE_MC;
   int    stiff_stress = STIFF_SIGMA3;
-  // Corner-regime (4/5) sensitivity matrix (WP-268): CORNER_SENS_FD = the shipped
+  // Corner-regime (4/5) sensitivity matrix (WP-268): CORNER_SENS_FD = the (pre-WP-285 default)
   // central difference of eval_regime4_residuals (h = 1e-8); CORNER_SENS_DUAL = one
   // Dual<6> pass on the converged residual (implicit-function theorem, exact). Only the
   // tangent changes; the stress path is the same either way.

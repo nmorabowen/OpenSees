@@ -89,7 +89,7 @@ class Deck:
         return [0.0, fy] + ([0.0] if self.ndim == 3 else [])
 
 
-def build(elem="stdBrick", cmd="LadrunoHS", wrap=False, stage=None, isa_before_mesh=False):
+def build(elem="stdBrick", cmd="LadrunoHS", wrap=False, stage=None, isa_before_mesh=False, mat_extra=()):
     """The oedometer deck. Wrapped: HS tag 2 inside InitialStateAnalysisWrapper 1; bare: HS
     tag 1. The element always uses material tag 1."""
     ops.wipe()
@@ -105,7 +105,7 @@ def build(elem="stdBrick", cmd="LadrunoHS", wrap=False, stage=None, isa_before_m
         for i, (x, y) in enumerate(SQUARE, 1):
             ops.node(i, float(x), float(y))
             ops.fix(i, 1, int(y == 0))
-    extra = ["-stage", stage] if stage is not None else []
+    extra = (["-stage", stage] if stage is not None else []) + list(mat_extra)
     if wrap:
         ops.nDMaterial(cmd, 2, *MATS[cmd], *extra)
         ops.nDMaterial("InitialStateAnalysisWrapper", 1, 2, d.ndim)
@@ -318,7 +318,7 @@ def test_wrapper_forwards_what_it_does_not_own(capfd):
         f"flip via the HS tag gives p_p {pp_hs_tag!r}, via the wrapper tag {pp_wrapper_tag!r}"
 
     # (b) the WP-274 runtime switch through the wrapper.
-    build("stdBrick", "LadrunoHS", wrap=True)
+    build("stdBrick", "LadrunoHS", wrap=True, mat_extra=("-cornerSens", "fd"))   # WP-285: default dual
     assert [mat("tangentMode", gp) for gp in range(1, 9)] == [0.0] * 8
     ops.setParameter("-val", 1, "-ele", 1, "cornerSens")
     modes = [mat("tangentMode", gp) for gp in range(1, 9)]

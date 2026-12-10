@@ -315,6 +315,10 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   }
 
   HSParams p;
+  // Ladruno WP-285 (G15): parser default -cornerSens dual (the exact corner tangent). The HSParams
+  // struct default stays FD, so the wire, the object broker, recvSelf, getCopy and the C++
+  // harnesses keep their stored / fd value; -cornerSens fd still selects the central difference.
+  p.corner_sens = CORNER_SENS_DUAL;
   p.E50_ref  = core[0];
   p.Eoed_ref = core[1];
   p.Eur_ref  = core[2];
@@ -551,7 +555,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     } else if (std::strcmp(flag, "-implex") == 0) {
       implex = true;
     } else if (std::strcmp(flag, "-cornerSens") == 0) {
-      // WP-268: corner-regime (shear+cap, failure+cap) sensitivity: fd (default) | dual
+      // WP-268: corner-regime (shear+cap, failure+cap) sensitivity: dual (default, WP-285) | fd
       if (OPS_GetNumRemainingInputArgs() < 1) {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -cornerSens wants fd or dual\n";
         return nullptr;
