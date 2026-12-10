@@ -22,8 +22,8 @@ of the substepped map with the accepted schedule frozen. A committed stress outs
 set (p < p_cut, a stress-free cohesionless start; or any stress in the strength-reduction mode) is
 first returned with a zero strain increment. The default path is unchanged (option off).
 
-Every deck names -cornerSens (WP-285 G15 B made dual the parser default; the prototype numbers were
-taken with fd). The oedometer gate runs both.
+Every deck names -cornerSens, so no result depends on the parser default (fd; a WP-285 flip to dual
+was reverted in review; the prototype numbers were taken with fd). The oedometer gate runs both.
 
 Measured on the build before the fix (ladrunoBuild 60e361f2c = WP-285 G08): every option-on test
 fails at nDMaterial ("unknown option '-substep'"); the control and the refusals pass (the refusals
@@ -34,10 +34,18 @@ value is +0.253 / -0.526 % and +0.474 / -0.535 %.
 Measured after the fix (2026-12-10), -substep 1e-4, fd and dual alike: N = 16 against N = 256 at
 most 0.0059 % (clay, swing from -sig0 10) and 0.0012 % (sand); N = 64 at most 0.0048 %; substep
 N = 256 against the Richardson value of the default -0.0054 / -0.0123 / +0.0283 % (eps@400, eps@50,
-swing; -sig0 10) and +0.0279 / +0.0296 / +0.0166 % (stress-free). Not gated: N = 1 converges for
+swing; -sig0 10) and +0.0279 / +0.0296 / +0.0166 % (stress-free). Not gated: N = 1 converged for
 every leg; N = 4 converges for sand, and for clay Newton fails (100 iterations) in the first unload
 step from both starts (a 2-cycle in the prototype). The first N = 16 clay step takes 34 substeps
 (3 rejected); stress-free sand 205 (projected).
+
+Review round 1 (2026-12-10): a substep that still fails its error test at dT_min refuses the call
+(it was force-accepted and counted). Measured after: from the stress-free start N = 1 and N = 4
+refuse in the first load step, clay and sand (before, they converged with substeps forced at
+dT_min); from -sig0 10 nothing moved (sand N = 1, 4 and clay N = 1 converge, clay N = 4 still
+2-cycles in the first unload step); every N >= 16 deck is unchanged. A halving driver recovers the
+stress-free decks from one step: clay 4 halvings, sand 3, the unload in one step; eps@400 / swing
+within 1.3e-6 / 3.6e-5 (clay) and 6.3e-6 / 1.8e-5 (sand, not gated) of N = 256.
 """
 import math
 
@@ -64,6 +72,17 @@ TOL_RICH = 1.0e-3           # |substep(256) - R| / |R| for eps@400, eps@50, swin
 # Control (option off): the deck discriminates only if the default is step-sensitive on it. On the
 # build before the fix default N = 16 vs N = 256 is 4.3 / 7.6 % (-sig0 10) and 8.7 / 7.8 % (free).
 CONTROL_MIN = 3.0e-2        # default: max(|d eps@400|, |d swing|) relative > 3 %
+# Review round 1 (WP-285): a substep that still fails its error test at dT_min REFUSES (the global
+# step is cut); it is never force-accepted (the bounded-work rule of the material guide; SANISAND
+# ModifiedEuler force-accepted there, WP-127 finding C, WP-129). Fixed 2026-12-10 before the run:
+# the stress-free clay deck in ONE load step must refuse (on the build before the review its
+# converged call force-accepted 3 substeps at dT_min, substepStats slot 2 = 3); a cut-back driver
+# from that one step (halve a failed step, never grow) must complete the load and the unload within
+# CUT_MAX halvings per phase and land within TOL_STEP of N = 256, the oedometer gate's bar. CUT_MAX:
+# no call of the N >= 16 decks reaches dT_min (the G14 design harness counted 0 forced substeps over
+# every call at N = 16, 64, 256), so 1/16 of the load needs 4 halvings; 8 leaves margin and bounds
+# the run.
+CUT_MAX = 8
 
 TOL = 1.0e-4
 SUBSTEP = ["-substep", TOL]
@@ -185,8 +204,8 @@ def _stats():
 
 
 def test_g14_substep_stats_and_copy():
-    """substepStats = [accepted, rejected, forced, projected, tangent_fallback] of the point's last
-    trial call. The first N = 16 load step of the clay deck takes more than one substep with the
+    """substepStats = [accepted, rejected, refused at dT_min, projected, tangent_fallback] of the
+    point's last trial call. The first N = 16 load step of the clay deck takes more than one substep with the
     option, and the response is all zeros without it. A PlaneStrain quad (getCopy("PlaneStrain"))
     with the option takes at least one: the copy carries the option."""
     _oedo_build("clay", "sig0_10", "fd", True, 16)
@@ -218,6 +237,54 @@ def test_g14_substep_stats_and_copy():
     st = _stats()
     ops.wipe()
     assert len(st) == 5 and st[0] >= 1, st
+
+
+def _march(n0):
+    """Pseudo-time 0 -> 1 of the current patterns in LoadControl steps of 1 / n0; a failed step is
+    halved (the domain is reverted by the analysis), a step is never grown. Returns (ok, cuts)."""
+    t, dt, cuts = 0.0, 1.0 / n0, 0
+    while t < 1.0 - 1.0e-12:
+        h = min(dt, 1.0 - t)
+        ops.integrator("LoadControl", h)
+        if ops.analyze(1) == 0:
+            t += h
+            continue
+        cuts += 1
+        if cuts > CUT_MAX:
+            return False, cuts
+        dt = 0.5 * h
+    return True, cuts
+
+
+def test_g14_dtmin_refuses_and_a_cut_step_recovers():
+    """Review round 1: at dT_min a substep that fails its error test refuses, so one load step to
+    400 kPa on the stress-free clay deck fails (on the build before the review it converged with 3
+    substeps force-accepted at dT_min). Cutting the step recovers: from one step, a halving driver
+    completes the load and the unload, and eps@400 and the swing land within 1 % of N = 256."""
+    _oedo_build("clay", "free", "fd", True, 1)
+    rc = ops.analyze(1)
+    st = _stats()
+    ops.wipe()
+    assert rc != 0, ("one load step converged: a dT_min failure was accepted", st)
+
+    _oedo_build("clay", "free", "fd", True, 1)
+    ok_load, cuts_load = _march(1)
+    e400 = -ops.nodeDisp(5, 3)
+    ok_unload, cuts_unload = False, 0
+    if ok_load:
+        ops.loadConst("-time", 0.0)
+        ops.timeSeries("Linear", 3)
+        ops.pattern("Plain", 3, 3)
+        for n in (5, 6, 7, 8):
+            ops.load(n, 0.0, 0.0, 0.25 * 350.0)
+        ok_unload, cuts_unload = _march(1)
+    e50 = -ops.nodeDisp(5, 3)
+    ops.wipe()
+    assert ok_load and ok_unload and cuts_load >= 1, (ok_load, cuts_load, ok_unload, cuts_unload)
+    ref = _oedo("clay", "free", 256, "fd")
+    assert ref["ok"], ref
+    for x, v in (("e400", e400), ("swing", e400 - e50)):
+        assert _rel(v, ref[x]) <= TOL_STEP, (x, v, ref[x], cuts_load, cuts_unload)
 
 
 def _builds(args) -> bool:

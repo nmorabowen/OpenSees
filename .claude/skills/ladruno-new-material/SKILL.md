@@ -145,8 +145,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       ...), not only the stress: a stress-only test accepts an O(1) back-stress jump when both
       stages are elastic in stress. Quirks: "substep error is STRESS-ONLY" (WP-128).
 - [ ] A substep scheme must not ACCEPT a substep that failed its error test at the minimum
-      step, or return early at `T < 1`, without saying so: count it (WP-127 `substepStats`).
-      Quirks: "ACCEPTS a substep that FAILED its error test".
+      step, or return early at `T < 1`: REFUSE (the bounded-work item above), and report it
+      (`substepStats`, WP-127). Counting a forced accept is not enough: the result silently misses
+      the tolerance (LadrunoHS `-substep` did this until the WP-285 review). Quirks: "ACCEPTS a
+      substep that FAILED its error test".
 - [ ] A substep count sized from the increment (`|Δε|/h`) must be capped, and past the cap the
       trial refused: a Newton iterate can be ~1e4 and ask for ~1e9 substeps (an apparent hang).
       Quirks: "one wild Newton iterate makes `setSubStrainRate()` ask for".
@@ -266,10 +268,8 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
 - [ ] Moving a material DEFAULT moves every pin taken on it: put the default in the parser (after
       construction), never in a constructor or `recvSelf` fallback, so the wire keeps carrying old
       values (an old database restores as it was saved); name the OLD value explicitly in the
-      byte-id harnesses that are about the old path. Grep for "default vs option" comparisons too:
-      after the flip they compare the option with itself and pass vacuously (WP-285). Quirks:
-      "changed its Newton path in WP-278", "none of the three tangents actually solves that step",
-      "changed its corner-regime tangent in WP-285".
+      byte-id harnesses that are about the old path. Quirks: "changed its Newton path in WP-278",
+      "none of the three tangents actually solves that step".
 - [ ] **[lint]** A `zone_a` test that branches on the platform declares `# ci-coverage:` (L8): PR CI
       is Ubuntu, so a win32-only leg never runs there. Gate only the MKL-specific leg. Quirks:
       "A win32-only `zone_a` test is NEVER run by PR CI".

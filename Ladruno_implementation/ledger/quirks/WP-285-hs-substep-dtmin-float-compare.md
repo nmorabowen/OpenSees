@@ -18,7 +18,11 @@ status: "open (rule; designed out of LadrunoHS -substep in WP-285 G14)"
 - **What is right:** compare with a relative slack, `h <= dT_min (1 + 1e-9)` (the realized step
   differs from `dT_min` by a few ulp, far below 1e-9), and cap the attempts (LadrunoHS: 16384,
   four times the 4096 minimum substeps of one increment) with a refusal (`REGIME_REFUSED`, the
-  element cuts the step) rather than an endless loop. A refused pass at the minimum refuses too.
+  element cuts the step) rather than an endless loop. A refused pass at the minimum refuses too,
+  and so does a substep that still fails its error test there: never force-accept it (the
+  bounded-work rule of the material guide). The first G14 commit force-accepted and counted it;
+  the WP-285 review made it a refusal (`substepStats` slot 2 = 1). The slack still matters: the
+  loop must REACH the minimum to refuse.
   `return_map_3d_comp_substep` (`LadrunoHSKernel.h`) does both; kernel_check exit 29 feeds wild
   increments (|deps| = 4.99, just under the map's guard at 5) and bounds attempts and wall clock.
 - **Generalises to:** every "accept at the floor" test on a quantity computed by subtraction

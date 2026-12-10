@@ -39,7 +39,8 @@ Measured after the fix (2026-12-10): T1 1.99e-13 kPa (C = 0) and 1.68e-11 kPa (C
 dual; plain HS on the same deck 2.00 / 3); T3 400/400, mean 2.96, max 4 (fd and dual); T4 flip
 1.8e-14 kPa, reset 1.2e-14 kPa.
 
-Every deck names -cornerSens (WP-285 G15 B made dual the parser default). T1, T4 and W prescribe
+Every deck names -cornerSens, so no result depends on the parser default (fd; a WP-285 flip to dual
+was reverted in review). T1, T4 and W prescribe
 every displacement (zero free equations), so the tangent never enters and fd / dual give the same
 stress bits; T2 and T3 run both.
 """

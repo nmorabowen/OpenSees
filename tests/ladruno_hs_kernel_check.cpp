@@ -432,9 +432,10 @@ static int check_g08_strain_origin() {
 //       bit (the driver hands it over: substepping a zero step repeats it at every Tb, 13 substeps
 //       and one forced on the scratch kernel, and ends on a nil substep reported ELASTIC); three
 //       nonzero increments from the now inadmissible stress are projected first (projected = 1)
-//       and take no forced substep, end inside the reduced failure surface (G06's bar
-//       Theta q - M_c (p + a) <= 1e-9 (p + a)) with a finite tangent. Without the projection in
-//       this mode the first substep is forced at dT_min (forced = 1 on the scratch kernel).
+//       and never fail the error test at dT_min (min_refused = 0), end inside the reduced failure
+//       surface (G06's bar Theta q - M_c (p + a) <= 1e-9 (p + a)) with a finite tangent. Without
+//       the projection in this mode the first substep fails it at dT_min (forced = 1 on the
+//       scratch kernel; since the review a refusal).
 //   29  stress-free cohesionless sand (p_n = 0 < p_cut = p_min): every call projects first (zero
 //       strain; p >= p_cut after it, the guard the driver refuses on), sigma_33(eps_33) on 25 points
 //       in [5.8e-4, 6.4e-4] is continuous: max neighbour difference <= 2 x the mean (without the
@@ -442,7 +443,13 @@ static int check_g08_strain_origin() {
 //       from 89 to 95; 12 on the scratch kernel with this check's spacing); and a wild increment
 //       (|deps| = 4.99, just under the default map's refusal at 5) ends, refused or finite, within 16384 attempts and 30 s wall clock (the worst case is
 //       16384 attempts x 2 return maps plus 6 x 2 x 4097 frozen re-runs, about 82k maps; 30 s
-//       catches a hang, not a slow machine).
+//       catches a hang, not a slow machine). (e) review round 1: a substep that still fails its
+//       error test at dT_min REFUSES (REGIME_REFUSED, min_refused = 1), never force-accepted (the
+//       bounded-work rule; SANISAND WP-127 finding C / WP-129). Fixed before the run from the
+//       pre-review kernel's counts (e86a8a3f8): the stress-free oedometer increments clay e33 = 0.12
+//       (5 substeps forced) and sand e33 = 0.02 (11 forced) must refuse; clay 0.08 and sand 0.012
+//       (none forced: their schedules never reach dT_min with err > tol) must be accepted with
+//       min_refused = 0.
 //   SUBSTEP <check> <case> <values> lines on stderr, read by test_ladruno_hs_kernel_cpp.py.
 static bool g14_same_state(const HSState& a, const HSState& b) {
   return std::memcmp(a.sig, b.sig, sizeof(a.sig)) == 0 && std::memcmp(a.eps, b.eps, sizeof(a.eps)) == 0 &&
@@ -657,7 +664,7 @@ static int check_g14_substep() {
         return 28;
       }
     }
-    for (const double* de : {e_k1a, e_k1b, e_unl}) {   // nonzero: projected first, no forced substep
+    for (const double* de : {e_k1a, e_k1b, e_unl}) {   // nonzero: projected first, no dT_min failure
       double e[6];
       for (int i = 0; i < 6; ++i) e[i] = st.eps[i] + de[i];
       HSState out;
@@ -672,11 +679,11 @@ static int check_g14_substep() {
       for (int i = 0; i < 6; ++i)
         for (int j = 0; j < 6; ++j) finite = finite && std::isfinite(C[i][j]);
       std::cerr << "SUBSTEP 28 srf " << static_cast<int>(reg) << " " << info.accepted << " " << info.rejected
-                << " " << info.forced << " " << info.projected << " " << f_fail / p_hat << "\n";
-      if (reg == REGIME_REFUSED || info.projected != 1 || info.forced != 0 || !(f_fail <= 1.0e-9 * p_hat) ||
+                << " " << info.min_refused << " " << info.projected << " " << f_fail / p_hat << "\n";
+      if (reg == REGIME_REFUSED || info.projected != 1 || info.min_refused != 0 || !(f_fail <= 1.0e-9 * p_hat) ||
           !finite) {
-        std::fprintf(stderr, "FAIL [g14 28c srf]: regime %d projected %d forced %d f_fail %.6e finite %d\n",
-                     static_cast<int>(reg), info.projected, info.forced, f_fail, static_cast<int>(finite));
+        std::fprintf(stderr, "FAIL [g14 28c srf]: regime %d projected %d min_refused %d f_fail %.6e finite %d\n",
+                     static_cast<int>(reg), info.projected, info.min_refused, f_fail, static_cast<int>(finite));
         return 28;
       }
     }
@@ -750,7 +757,7 @@ static int check_g14_substep() {
         bool finite = true;
         for (int i = 0; i < 6; ++i) finite = finite && std::isfinite(out.sig[i]);
         std::cerr << "SUBSTEP 29 wild " << w << " " << base << " " << static_cast<int>(reg) << " " << info.accepted
-                  << " " << info.rejected << " " << info.forced << "\n";
+                  << " " << info.rejected << " " << info.min_refused << "\n";
         if ((reg != REGIME_REFUSED && !finite) || info.accepted + info.rejected > 16384) {
           std::fprintf(stderr, "FAIL [g14 29 wild %d %d]: regime %d finite %d attempts %d\n", w, base,
                        static_cast<int>(reg), static_cast<int>(finite), info.accepted + info.rejected);
@@ -764,6 +771,30 @@ static int check_g14_substep() {
     if (!(secs <= 30.0)) {
       std::fprintf(stderr, "FAIL [g14 29 wild]: %.1f s > 30 s\n", secs);
       return 29;
+    }
+
+    // (e) review round 1: the error test failed at dT_min refuses (see the block comment)
+    HSState fr_c;
+    initialize_state_with_history(pc, zero6, fr_c, OCR_PATH_K0NC);
+    struct DtCase { const char* name; const HSParams* p; const HSState* s0; double e33; bool refuse; };
+    const DtCase dcases[] = {{"clay_0.12", &pc, &fr_c, 0.12, true}, {"clay_0.08", &pc, &fr_c, 0.08, false},
+                             {"sand_0.02", &p, &st, 0.02, true},    {"sand_0.012", &p, &st, 0.012, false}};
+    for (const DtCase& c : dcases) {
+      double e[6];
+      for (int i = 0; i < 6; ++i) e[i] = c.s0->eps[i];
+      e[2] += c.e33;
+      HSState out;
+      double C[6][6];
+      HSSubstepInfo info;
+      const ActiveRegime reg = return_map_3d_comp_substep(*c.p, *c.s0, e, out, C, &info);
+      std::cerr << "SUBSTEP 29 dtmin " << c.name << " " << static_cast<int>(reg) << " " << info.accepted << " "
+                << info.rejected << " " << info.min_refused << "\n";
+      const bool refused = (reg == REGIME_REFUSED);
+      if (refused != c.refuse || info.min_refused != (c.refuse ? 1 : 0)) {
+        std::fprintf(stderr, "FAIL [g14 29 dtmin %s]: regime %d min_refused %d (want %s)\n", c.name,
+                     static_cast<int>(reg), info.min_refused, c.refuse ? "a refusal at dT_min" : "accepted");
+        return 29;
+      }
     }
   }
   return 0;

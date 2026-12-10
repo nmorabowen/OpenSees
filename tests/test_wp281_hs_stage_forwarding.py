@@ -226,7 +226,7 @@ def test_parameter_route_reaches_every_gauss_point(name, capfd):
 def test_tangent_switch_reaches_hs(name):
     tag = 28300 + _ALL_ELEMENTS.index(name)
     ngp = _ELEMENTS[name][3]
-    _build(name, tag, mat=_MAT + ("-cornerSens", "fd"))   # WP-285 (G15): the default is dual
+    _build(name, tag)
     assert [_gp(k, "tangentMode")[0] for k in range(1, ngp + 1)] == [0.0] * ngp
     ops.setParameter("-val", 1, "-ele", 1, "cornerSens")
     assert [_gp(k, "tangentMode")[0] for k in range(1, ngp + 1)] == [1.0] * ngp

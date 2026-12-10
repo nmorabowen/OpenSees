@@ -16,9 +16,8 @@ WP-265 branch):
     perturbs only the probe target (central, FD_H).
 
 Legs (OCR 2 puts the rig in the shear+cap corner, OCR 8 in shear hardening):
-  hs_corner       LadrunoHS -cornerSens fd (central-FD sens; the default before WP-285);
+  hs_corner       LadrunoHS, the shipped corner tangent (central-FD sens);
   hs_corner_dual  LadrunoHS -cornerSens dual (the WP-268 Dual<6> IFT sens);
-  hs_corner_default  LadrunoHS with no -cornerSens: the parser default, dual since WP-285 (G15);
   hs_shear        LadrunoHS, hand-coded regime-1 sens;
   hss_corner, hss_shear   LadrunoHSSmall, implicit;
   hs_implex       LadrunoHS -implex (G = Gur s_n: the tangent was already exact);
@@ -36,19 +35,19 @@ Also the binary twin of the partial-reversal fix: on the pre-WP engine the impli
 HSsmall legs miss by 4.5-6.8 % (per Gauss point 1-13 %; quirk
 WP-268-hssmall-dgsec-drops-the-reversal-projector).
 
-Also here: -cornerSens parse guards, the stress of -cornerSens dual bit-identical to
--cornerSens fd along a plastic path (only the tangent may differ), and a database round trip
+Also here: -cornerSens parse guards, the stress of -cornerSens dual bit-identical to the
+default along a plastic path (only the tangent may differ), and a database round trip
 that proves the new wire field (kLadrunoHSWireSize 76 -> 77) travels.
-
-WP-285 (G15): the parser default of -cornerSens is dual (test_default_corner_sens_is_dual and the
-hs_corner_default leg at the dual leg's tolerance); the HSParams struct default stays fd, so a
-restored or copied point keeps its stored value. Decks that mean fd name it.
 
 WP-285 (G15, issue 1201): test_virgin_isotropic_cap_tangent_is_the_shear_limit is the binary
 twin of the QTR0VT / QTR0VD kernel rows: the first tangent of an isotropic compression step
 from a gamma_p-virgin isotropic -sig0 start (q_tr = 0, regime 3) against a ONE-SIDED FD2 of the
 element force: exact along TXC (x = +1), and better than the pre-WP-285 cap-only tangent along
 TXE and shear xy, where no q_tr = 0 tangent is exact.
+
+WP-285 review round 1: test_default_corner_sens_is_fd pins the parser default (fd). A flip to dual
+was reverted (no measured gain; the condensed PlateFiber leg of test_condensed_hssmall_paths_pinned,
+which runs the default deck, refused at step 13 against the pin's 18 under it).
 """
 import numpy as np
 import pytest
@@ -92,9 +91,8 @@ _HS = _hs(2.0)
 # corner sens); OCR 8: shear hardening (regime 1: the hand sens). Checked on the kernel
 # with the homogeneous part of the rig's deformations.
 MATS = {
-    "hs_corner": _hs(2.0) + ("-cornerSens", "fd"),
+    "hs_corner": _hs(2.0),
     "hs_corner_dual": _hs(2.0) + ("-cornerSens", "dual"),
-    "hs_corner_default": _hs(2.0),   # WP-285 (G15): no flag = the parser default (dual)
     "hs_shear": _hs(8.0),
     "hss_corner": _hss(2.0),
     "hss_shear": _hss(8.0),
@@ -114,9 +112,6 @@ TOL = {
     "hs_shear": 5e-8,
     "hs_corner": 5e-7,
     "hs_corner_dual": 1e-9,   # review m3: below the FD corner's 4.4e-9, so an ignored flag fails
-    # WP-285 (G15): the default deck must be the dual leg, at the dual leg's tolerance (fixed in
-    # WP-268, not moved): fd's 4.4e-9 fails it (measured 4.449e-9 on 85479c9fa, default fd)
-    "hs_corner_default": 1e-9,
     "hs_implex": 1e-9,
     "hss_shear": 2e-7,
     "hss_corner": 7e-7,
@@ -322,10 +317,13 @@ def test_corner_sens_parse_guards():
     ops.nDMaterial(*((_HS[0], 2) + _HS[2:] + ("-cornerSens", "dual")))
 
 
-def test_default_corner_sens_is_dual():
-    """WP-285 (G15): a LadrunoHS deck without -cornerSens uses the dual corner sensitivity
-    (tangentMode 1 at every Gauss point); -cornerSens fd still selects fd (0), dual 1. The
-    pre-WP-285 default was fd (tangentMode [0.0], measured on 85479c9fa)."""
+def test_default_corner_sens_is_fd():
+    """WP-285 review round 1: the parser default of -cornerSens is fd (tangentMode 0 at every Gauss
+    point); -cornerSens dual selects 1. A WP-285 commit (ab2ad72ac) had flipped the default to dual
+    with no measured gain and a regression of the condensed PlateFiber leg (quirk
+    WP-268-hs-corner-fd-sens-straddles-cap-kink, follow-up); the review reverted it, and flipping it
+    is the owner's decision. On the flipped build (ladrunoBuild 60e361f2c, source e86a8a3f8) the
+    default deck reads [1.0] at 8 Gauss points."""
     cube = {1: (0, 0, 0), 2: (1, 0, 0), 3: (1, 1, 0), 4: (0, 1, 0),
             5: (0, 0, 1), 6: (1, 0, 1), 7: (1, 1, 1), 8: (0, 1, 1)}
 
@@ -340,7 +338,7 @@ def test_default_corner_sens_is_dual():
         ops.wipe()
         return out
 
-    assert modes(()) == [[1.0]] * 8, "the default -cornerSens is not dual"
+    assert modes(()) == [[0.0]] * 8, "the default -cornerSens is not fd"
     assert modes(("-cornerSens", "fd")) == [[0.0]] * 8
     assert modes(("-cornerSens", "dual")) == [[1.0]] * 8
 
@@ -379,11 +377,8 @@ def _path_stresses(mat_args):
 
 
 def test_corner_sens_dual_leaves_stress_bit_identical():
-    """-cornerSens dual changes the tangent only: the stress path is bit-identical.
-
-    WP-285 (G15): fd is named; the default is dual now, and default vs dual would compare a leg
-    with itself."""
-    a = _path_stresses(_HS + ("-cornerSens", "fd"))
+    """-cornerSens dual changes the tangent only: the stress path is bit-identical."""
+    a = _path_stresses(_HS)
     b = _path_stresses(_HS + ("-cornerSens", "dual"))
     assert [r for _, r in a] == [r for _, r in b]
     assert any(r in (4, 5) for _, r in a), "the path never reaches a corner regime"
@@ -499,10 +494,7 @@ def test_condensed_hssmall_paths_pinned():
     pin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "ladruno_hs_condensed_pin.json")
     with open(pin, encoding="utf-8") as f:
         ref = json.load(f)["paths"]
-    # WP-285 (G15): the fixture is the fd corner path (the pre-WP-268 engine had no dual); the
-    # default is dual now, so the comparison names fd. The dual default's own reach on the
-    # _UNSTABLE legs is recorded in quirk WP-268-hs-corner-fd-sens-straddles-cap-kink.
-    new = cp.paths(ops, extra=("-cornerSens", "fd"))
+    new = cp.paths(ops)
     assert set(new) == set(ref)
     for key, old_rows in ref.items():
         new_rows = new[key]

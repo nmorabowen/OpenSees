@@ -315,10 +315,6 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   }
 
   HSParams p;
-  // Ladruno WP-285 (G15): parser default -cornerSens dual (the exact corner tangent). The HSParams
-  // struct default stays FD, so the wire, the object broker, recvSelf, getCopy and the C++
-  // harnesses keep their stored / fd value; -cornerSens fd still selects the central difference.
-  p.corner_sens = CORNER_SENS_DUAL;
   p.E50_ref  = core[0];
   p.Eoed_ref = core[1];
   p.Eur_ref  = core[2];
@@ -555,7 +551,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     } else if (std::strcmp(flag, "-implex") == 0) {
       implex = true;
     } else if (std::strcmp(flag, "-cornerSens") == 0) {
-      // WP-268: corner-regime (shear+cap, failure+cap) sensitivity: dual (default, WP-285) | fd
+      // WP-268: corner-regime (shear+cap, failure+cap) sensitivity: fd (default) | dual
       if (OPS_GetNumRemainingInputArgs() < 1) {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -cornerSens wants fd or dual\n";
         return nullptr;
@@ -2298,7 +2294,9 @@ Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
     return new MaterialResponse(this, 16, Vector(2));
   if (std::strcmp(a, "strengthReduction") == 0 || std::strcmp(a, "srf") == 0)
     return new MaterialResponse(this, 17, Vector(7));
-  // Ladruno WP-285 (G14): substepStats = [accepted, rejected, forced, projected, tangent_fallback]
+  // Ladruno WP-285 (G14): substepStats = [accepted, rejected, refused at dT_min (0/1; review round 1:
+  // the error test failed at the minimum substep refuses the call, never force-accepted), projected,
+  // tangent_fallback]
   // of this point's last trial call (all 0 without -substep, and at stage 0).
   if (std::strcmp(a, "substepStats") == 0)
     return new MaterialResponse(this, 18, Vector(5));
@@ -2455,7 +2453,7 @@ int LadrunoHS::getResponse(int responseID, Information& matInfo) {
         Vector& v = *(matInfo.theVector);
         v(0) = static_cast<double>(substepInfo_.accepted);
         v(1) = static_cast<double>(substepInfo_.rejected);
-        v(2) = static_cast<double>(substepInfo_.forced);
+        v(2) = static_cast<double>(substepInfo_.min_refused);
         v(3) = static_cast<double>(substepInfo_.projected);
         v(4) = static_cast<double>(substepInfo_.tangent_fallback);
       }

@@ -303,10 +303,14 @@ def test_cpp17_kernel_g14_substep_driver(tmp_path: Path) -> None:
       26  ten K = 1 cases (5 x fd/dual), one substep each, |C - FD| / |FD| <= 1e-6;
       27  seven K > 1 cases, more than one substep each, <= 1e-4 against the frozen-schedule FD;
       28  16 zero-increment and 128 first-pass identities; the strength-reduction zero step is the
-          default map (same regime, not elastic), its three nonzero increments are projected with
-          no forced substep;
-      29  continuity ratio <= 2; six wild increments, each within 16384 attempts, 30 s in all.
-    The bars are the harness's (fixed 2026-12-10 before the first run against the fork header)."""
+          default map (same regime, not elastic), its three nonzero increments are projected and
+          never fail the error test at dT_min;
+      29  continuity ratio <= 2; six wild increments, each within 16384 attempts, 30 s in all;
+          (review round 1) four stress-free oedometer increments: clay 0.12 and sand 0.02 fail the
+          error test at dT_min and must REFUSE (min_refused 1; the pre-review kernel force-accepted
+          5 and 11 substeps there), clay 0.08 and sand 0.012 must be accepted (min_refused 0).
+    The bars are the harness's (fixed 2026-12-10 before the first run against the fork header;
+    the dtmin rows before the review run)."""
     _, stderr = _compile_and_run_cpp_check(tmp_path)
     rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("SUBSTEP ")]
     by = {}
@@ -326,14 +330,19 @@ def test_cpp17_kernel_g14_substep_driver(tmp_path: Path) -> None:
     assert len(zero) == 1 and zero[0][1] == zero[0][2] != "0" and zero[0][3] == "1", zero
     srf = [r for r in r28 if r[0] == "srf"]
     assert len(srf) == 3, r28
-    for _, reg, K, rej, forced, proj, f_rel in srf:
-        assert int(forced) == 0 and int(proj) == 1 and float(f_rel) <= 1.0e-9, (reg, K, rej, forced, proj, f_rel)
+    for _, reg, K, rej, min_ref, proj, f_rel in srf:
+        assert int(min_ref) == 0 and int(proj) == 1 and float(f_rel) <= 1.0e-9, (reg, K, rej, min_ref, proj, f_rel)
     r29 = by.get("29", [])
     cont = [r for r in r29 if r[0] == "continuity"]
     assert len(cont) == 1 and float(cont[0][1]) <= 2.0, r29
     wild = [r for r in r29 if r[0] == "wild"]
     assert len(wild) == 6, r29
-    for _, w, base, reg, K, rej, forced in wild:
-        assert int(K) + int(rej) <= 16384, (w, base, reg, K, rej, forced)
+    for _, w, base, reg, K, rej, min_ref in wild:
+        assert int(K) + int(rej) <= 16384, (w, base, reg, K, rej, min_ref)
     wall = [r for r in r29 if r[0] == "wall"]
     assert len(wall) == 1 and float(wall[0][1]) <= 30.0, r29
+    dtmin = {r[1]: r[2:] for r in r29 if r[0] == "dtmin"}
+    assert sorted(dtmin) == ["clay_0.08", "clay_0.12", "sand_0.012", "sand_0.02"], r29
+    for name, (reg, K, rej, min_ref) in dtmin.items():
+        refuse = name in ("clay_0.12", "sand_0.02")
+        assert (int(reg) == -1) == refuse and int(min_ref) == int(refuse), (name, reg, K, rej, min_ref)

@@ -94,8 +94,7 @@ enum StiffStress : int {
 };
 
 enum CornerSens : int {
-  CORNER_SENS_FD   = 0,  // central difference of eval_regime4_residuals (kernel struct default;
-                        // the parser default is dual since WP-285 G15)
+  CORNER_SENS_FD   = 0,  // central difference of eval_regime4_residuals (shipped default)
   CORNER_SENS_DUAL = 1   // Dual<6> IFT pass on the converged residual (WP-268)
 };
 
@@ -161,7 +160,7 @@ struct HSParams {
   // Formulation switches:
   int    lode_shape   = LODE_MC;
   int    stiff_stress = STIFF_SIGMA3;
-  // Corner-regime (4/5) sensitivity matrix (WP-268): CORNER_SENS_FD = the (pre-WP-285 default)
+  // Corner-regime (4/5) sensitivity matrix (WP-268): CORNER_SENS_FD = the shipped
   // central difference of eval_regime4_residuals (h = 1e-8); CORNER_SENS_DUAL = one
   // Dual<6> pass on the converged residual (implicit-function theorem, exact). Only the
   // tangent changes; the stress path is the same either way.
@@ -2655,15 +2654,19 @@ inline void implex_predictor_3d_comp(
 //  clamped to [0.1, 2], dT_min = 1/4096 of the increment, no step size remembered between calls
 //  (the result depends on (st_n, eps_new) only: threads, restarts and call history cannot move it).
 //  Traps designed out (quirks WP-285-hs-substep-dtmin-float-compare, -apex-absorption):
+//    * a substep that still fails its error test at dT_min REFUSES the call (REGIME_REFUSED, the
+//      global step is cut; HSSubstepInfo::min_refused = 1); it is never force-accepted (the
+//      bounded-work rule: SANISAND ModifiedEuler force-accepted there, WP-127 finding C / WP-129;
+//      WP-285 review round 1, the first G14 commit did force-accept and counted it);
 //    * the realized h = (T + dT_min) - T can round to just above dT_min: the minimum is compared
 //      with a 1e-9 relative slack, and more than 16384 attempts refuse;
 //    * a committed stress outside the tension cutoff (p < p_cut: a stress-free cohesionless start),
 //      and any committed stress in the strength-reduction mode (p.zero_step_return: the reduced
 //      surfaces may exclude it), is first returned with a ZERO strain increment of the default map
 //      (the nil step when it is admissible), else the first small substep lands at the apex and
-//      absorbs a schedule-dependent part of the strain, or is forced at dT_min; a projection that
-//      does not reach p >= p_cut refuses. A zero increment in the strength-reduction mode is that
-//      projection alone: one default call, bit for bit.
+//      absorbs a schedule-dependent part of the strain, or fails the error test at dT_min; a
+//      projection that does not reach p >= p_cut refuses. A zero increment in the
+//      strength-reduction mode is that projection alone: one default call, bit for bit.
 //  Returned tangent: K = 1 substep, the exact derivative of pass 2 (ds_m/deps included, the hooks
 //  of return_map_3d_comp); K > 1, the forward difference (h = 1e-7 max(|deps|, 1e-4)) of the whole
 //  substepped map with the accepted schedule frozen, the numerical consistent tangent of
@@ -2674,7 +2677,7 @@ inline void implex_predictor_3d_comp(
 struct HSSubstepInfo {
   int accepted         = 0;  // substeps accepted, K
   int rejected         = 0;  // substeps rejected (err > tol, or a pass refused)
-  int forced           = 0;  // substeps accepted at dT_min with err > tol
+  int min_refused      = 0;  // 1: the call refused because a substep failed its error test at dT_min
   int projected        = 0;  // 1: the committed state was returned with a zero increment first
   int tangent_fallback = 0;  // 1: a frozen-schedule re-run was refused, last-substep tangent kept
 };
@@ -2784,8 +2787,13 @@ inline ActiveRegime return_map_3d_comp_substep_run(
     const double err = e_abs / std::max(std::sqrt(n2), p.p_min);
     if (!std::isfinite(err)) return REGIME_REFUSED;
 
-    if (fixed_T || err <= tol || h <= at_min) {
-      if (!fixed_T && err > tol) ++info.forced;
+    if (!fixed_T && err > tol && h <= at_min) {
+      // Ladruno WP-285 review round 1: the error test failed at the minimum substep. Refuse, so the
+      // global step is cut; never force-accept (the result would silently miss tol).
+      info.min_refused = 1;
+      return REGIME_REFUSED;
+    }
+    if (fixed_T || err <= tol) {
       ++info.accepted;
       S   = S2;
       T   = Tb;

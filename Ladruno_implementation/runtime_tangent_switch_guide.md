@@ -26,7 +26,7 @@ reads the points on mode 2 first and puts them back to 2 whenever it switches to
 |---|---|---|---|
 | LadrunoSANISAND | `dualTangent` | `-dualTangent on` (`2`: the parser default since WP-278, the same with a safe first step) | TanType 2 (`mCep_Consistent`) |
 | LadrunoRCConcrete | `dualTangent` | tangentMode 3 | the constructor's mode (default, `-secant`, `-numericalTangent`) |
-| LadrunoHS | `cornerSens` | `-cornerSens dual` (the parser default since WP-285 G15) | `-cornerSens fd` |
+| LadrunoHS | `cornerSens` | `-cornerSens dual` | `fd` |
 | LadrunoBrick, BezierTet10, LadrunoUP (`-geom corot`) | `corotTangent` | consistent | v2.0 |
 | any of them | `exactTangent` | the object's own switch | the object's own switch |
 | mortar or NTS-segment contact | `contactTangent $tag exact` | `-geomtan` | `gram` (mortar) / `frozen` (NTS) |
