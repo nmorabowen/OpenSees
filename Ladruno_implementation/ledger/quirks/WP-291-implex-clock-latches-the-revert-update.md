@@ -3,6 +3,7 @@ wp: WP-291
 title: "An IMPL-EX step clock that reopens in revertToLastCommit latches dt = 0: Domain::revertToLastCommit updates the reverted state with dT = 0, so the retried step runs with no step ratio"
 date: 2026-12-11
 status: "open (designed out of LadrunoHS -implexClock pseudo in WP-291; the four WP-217 users keep it, follow-up #1276)"
+pr: "#1275"
 ---
 ### A cut-back under `-implexDt pseudo` / `-implexClock pseudo` gives the retried step f = 1 instead of the step ratio
 - **Bites:** a material whose IMPL-EX extrapolation factor is latched from `ops_Dt` at the first

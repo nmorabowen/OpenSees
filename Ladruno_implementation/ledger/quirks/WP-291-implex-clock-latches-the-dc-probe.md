@@ -2,7 +2,8 @@
 wp: WP-291
 title: "Under DisplacementControl with the Transformation or Auto handler an IMPL-EX step clock latched from ops_Dt takes the 1.0 of the integrator's unit-load probe: the handler updates its elements inside the probe, so their second step gets the predictor's increment over 1.0"
 date: 2026-12-11
-status: "open (documented: keep -implexClock step under DisplacementControl or arc-length; no fix in WP-291)"
+status: "open (documented: keep -implexClock step under DisplacementControl or arc-length; no fix in WP-291; follow-up #1277)"
+pr: "#1275"
 ---
 ### `-implexClock pseudo` under DisplacementControl: the second step's ratio is the predictor's load-factor increment over 1.0 (Transformation or Auto handler)
 - **Bites:** a material whose IMPL-EX extrapolation factor is latched from `ops_Dt` at the first
@@ -16,10 +17,11 @@ status: "open (documented: keep -implexClock step under DisplacementControl or a
 - **Why:** `DisplacementControl::domainChanged` finds the reference load by applying the load at
   lambda, then at lambda + 1, and then setting the time back. Each apply is
   `AnalysisModel::applyLoadDomain`, which calls `Domain::applyLoad` (it sets `ops_Dt = dT`: 0 at lambda
-  on the first step, 1.0 at lambda + 1) and then the handler's `applyLoad`.
+  whenever the probe runs at the committed time, 1.0 at lambda + 1) and then the handler's `applyLoad`.
   `TransformationConstraintHandler::applyLoad` (`enforceSPs`, the `updateElement` loop, upstream too) and
   `AutoConstraintHandler::applyLoad` (the ADR-80 loop) update every element they hold, so at lambda + 1
-  those elements run a trial with `ops_Dt = 1.0`, the first trial since the last commit, and latch 1.0.
+  those elements run a trial with `ops_Dt = 1.0`, the first trial since the last commit with
+  `ops_Dt != 0` (the lambda apply runs one with `ops_Dt = 0`, which does not latch), and latch 1.0.
   The latch is taken inside the probe. The 1.0 that setting the time back leaves in `ops_Dt` is never
   latched: `DisplacementControl::newStep` calls `applyLoadDomain` (which overwrites `ops_Dt`) before
   any element update, and `formTangent` before it does not run a trial on `stdBrick`. Every element the
@@ -59,4 +61,4 @@ status: "open (documented: keep -implexClock step under DisplacementControl or a
   `domainChanged` (materials have no hook for it today); do not latch on a probe-time update (the
   material cannot tell one today); have the handler skip or flag its probe-time `updateElement` (a
   base-handler change every material would see); or have LadrunoHS refuse or warn about `pseudo` under
-  a probing integrator.
+  a probing integrator. Tracked in #1277.

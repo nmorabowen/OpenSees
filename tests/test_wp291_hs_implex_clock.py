@@ -818,7 +818,7 @@ def test_dc_latch_takes_the_first_trial():
     "latches 1.0 and step 2 gets f = 9.0, the predictor's dlambda over 1.0, and q = -23.6 kPa there against 9.7 in "
     "step mode (review round 2: Penalty and Lagrange do not update elements in the probe, step 1 latches the "
     "predictor and f = 1 at step 2). Keep `step` under DisplacementControl (210 plan, Known Differences 'IMPL-EX'; "
-    "quirk WP-291-implex-clock-latches-the-dc-probe)"))
+    "quirk WP-291-implex-clock-latches-the-dc-probe; follow-up #1277)"))
 def test_dc_pseudo_ratio_is_about_one():
     """Declared T-DC L3: under DisplacementControl f stays within 1e-2 of 1 at every step after the first."""
     rcs, rows = _dc_rows()
