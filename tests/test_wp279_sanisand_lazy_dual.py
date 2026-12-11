@@ -46,7 +46,7 @@ pytestmark = [pytest.mark.zone_a]
 STRATEGIES = {"adaptive": 0, "eager": 1, "lazy": 2}
 S_ON, S_WANTED, S_EAGER, S_REPLAY, S_NEVER, S_MISMATCH, S_UNREAD, S_OWED, S_STRATEGY = \
     0, 1, 11, 12, 13, 14, 15, 16, 17
-NSTATS = 18
+NSTATS = 20          # WP-286 added validHandedOut [18], sasElasticPredictor [19]
 
 
 def _g(name, ele=1, gp=1):

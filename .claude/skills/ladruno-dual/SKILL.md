@@ -40,6 +40,9 @@ WAVE 3  decided at the wave-2 close
                          -dualTangent, LadrunoDual.h); defaults and tangents unchanged (PR #1206)
         WP-279 D-LAZY    SANISAND lazy dual: computed only when the tangent is read (adaptive
                          eager/lazy), same bits as the eager pass (PR #1223)
+        WP-286 D-SAS     SANISAND IntScheme 129 (SAS-ME) dual tangent, opt-in -dualTangent on:
+                         templated SAS-ME transcription (LadrunoSANISANDSasMEKernel.h), lazy
+                         replay of the recorded update, bit-checked against production
 ```
 
 - Branches are cut from `origin/ladruno`, which carries `LadrunoDual.h`. Each PR is opened with

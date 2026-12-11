@@ -490,6 +490,11 @@ class LadrunoSANISAND : public ManzariDafalias
     bool ladrunoDualBeginUpdate(void);                                // Ladruno WP-279
     void ladrunoDualDrop(void);                                        // Ladruno WP-279: forget a pending record
     void ladrunoCPPMDualCompute(void);                                 // Ladruno WP-279: IntScheme 2 from the record
+    // Ladruno WP-286: IntScheme 129 (SAS-ME) under -dualTangent on: the double
+    // update, unchanged, then (eager) or at the first read (lazy, pending kind 3) a
+    // Dual<6> replay of it from mLadrunoDualRec (LadrunoSANISANDSasMEKernel.h).
+    void ladrunoSasDualUpdate(bool eager);                             // Ladruno WP-286
+    void ladrunoSasDualCompute(void);                                  // Ladruno WP-286
     static int ladrunoDualStrategyFromEnv(void);                       // Ladruno WP-279: diagnostic
     // Ladruno WP-278: the PARSER defaults it to 2 where it can act
     // (ladrunoDualDefaultOff); the MEMBER's construction value stays 0, so every
@@ -516,7 +521,7 @@ class LadrunoSANISAND : public ManzariDafalias
     // clear the record; getCopy() copies it memberwise, as it copies mCepDual).
     //   mLadrunoDualPending   0 none; 1 the current update's IntScheme-1 dual is owed
     //                         (a Dual<6> replay of mLadrunoDualRec); 2 its IntScheme-2
-    //                         IFT is owed. Valid/Capped are false while it is owed.
+    //                         IFT is owed; 3 its IntScheme-129 (SAS-ME) replay is owed (WP-286). Valid/Capped are false while it is owed.
     //                         It SURVIVES commitState and revertToLastCommit, exactly
     //                         as mLadrunoDualValid does: the first tangent of a
     //                         LoadControl step is read after the commit and before
@@ -568,9 +573,15 @@ class LadrunoSANISAND : public ManzariDafalias
     //   [9] WP-279: wanted updates whose dual tangent was never read, so never
     //       computed (the record retired by the next update or a reset)
     //   [10] WP-279: replays whose value lanes did NOT reproduce the double pass bit for
-    //       bit (must be 0; the D is accepted anyway, counted so a gate sees it)
+    //       bit (must be 0; the D is accepted anyway, counted so a gate sees it).
+    //       WP-286: on IntScheme 129 such a D is NOT accepted (TanType 2 keeps the
+    //       continuum tangent): the SAS-ME replay is a transcription, not the update itself
     //   [11] WP-279: eager passes whose tangent nobody read (the adaptive guess wasted)
-    enum { LDUAL_STATS_N = 12 };
+    //   [12] WP-286: IntScheme 129 duals of elastic-predictor updates (the exact
+    //       elastic path's derivative, in place of Ce at the end state)
+    //   [13] WP-286: dual tangents accepted (finite, below the cap): what TanType 2
+    //       handed out, every scheme
+    enum { LDUAL_STATS_N = 14 };                                       // Ladruno WP-286: 12 -> 14
     double mLadrunoDualStats[LDUAL_STATS_N];
 
     // Ladruno (ADR-86b): the status the wrappers' setTrialStrain returns.
