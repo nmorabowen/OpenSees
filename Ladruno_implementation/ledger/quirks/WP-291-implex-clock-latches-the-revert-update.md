@@ -2,7 +2,7 @@
 wp: WP-291
 title: "An IMPL-EX step clock that reopens in revertToLastCommit latches dt = 0: Domain::revertToLastCommit updates the reverted state with dT = 0, so the retried step runs with no step ratio"
 date: 2026-12-11
-status: "open (designed out of LadrunoHS -implexClock pseudo in WP-291; the four WP-217 users keep it, follow-up)"
+status: "open (designed out of LadrunoHS -implexClock pseudo in WP-291; the four WP-217 users keep it, follow-up #1276)"
 ---
 ### A cut-back under `-implexDt pseudo` / `-implexClock pseudo` gives the retried step f = 1 instead of the step ratio
 - **Bites:** a material whose IMPL-EX extrapolation factor is latched from `ops_Dt` at the first
@@ -32,9 +32,10 @@ status: "open (designed out of LadrunoHS -implexClock pseudo in WP-291; the four
 - **What is right:** do not latch on a trial with `ops_Dt == 0` exactly (f = 1 for that trial,
   no latch); the first trial with a nonzero dt latches. A hold step (dt = 0 throughout) still
   gives f = 1 and records dt = 0, which is what the clock gives. LadrunoHS does this in
-  `integrate3D` (WP-291), HS-local: the shared header is unchanged. Under DisplacementControl a
+  `integrate3D` (WP-291), HS-local: the shared header's latch is unchanged (WP-291 gave it only a per-instance
+  cap). Under DisplacementControl a
   predictor with a dλ of exactly 0 would latch at a later iterate (degenerate). Gate:
   `tests/test_wp291_hs_implex_clock.py::test_cutback_relatches` (static and Newmark: the
   forced cut-back equals the planned halving within 1e-9 q_max, f = 0.5 at the retried step).
-- **Open:** the four WP-217 users (follow-up; the fix is the same one-line guard in each
+- **Open:** the four WP-217 users (follow-up #1276; the fix is the same one-line guard in each
   `factor` call, or in `LadrunoImplexClock::factor` itself once its users are re-pinned).

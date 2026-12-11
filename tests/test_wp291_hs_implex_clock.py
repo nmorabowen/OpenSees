@@ -4,7 +4,9 @@ Under `-implex` LadrunoHS reports sigma = sigma_tr - dsig_p_n, the previous step
 step ratio, so a cut-back or any change of step injects a wrong correction (validation repo
 `validation/gap-assessment/GAPS.md`, G16: 2-4 % of q_max for a few steps). `-implexClock pseudo` scales it by
 f = dt/dt_n from the shared WP-217 clock (`LadrunoImplexClock.h`): latched at the first trial of the step,
-capped at 2, f = 1 with no ratio. `step` (the default) keeps the old expression bit for bit.
+f = 1 with no ratio, and NO cap for LadrunoHS (owner decision 2026-12-11, "Lift it for HS, measured": the clock's
+cap is per instance, 2 by default, so the four WP-217 users keep it). `step` (the default) keeps the old expression
+bit for bit.
 
 THE PROBE DECK (S). One stdBrick unit cube, drained triaxial compression from -sig0 100 (the GAPS dense-sand
 style, q_f = 269 kPa): symmetry fixities, 100 kPa lateral confinement as nodal forces, an sp on the top nodes
@@ -12,17 +14,21 @@ driven by LoadControl (eps_a = lambda), so ops_Dt is the step's load increment. 
 to 5 %); the reference is the implicit material on 1600 steps; e = |q - q_ref(eps)| / q_max in %.
 Criteria (declared before any run, WP-291 declarations): E_C = the constant run's max e over eps 1.85-3 %;
 B = max(3 E_C, 0.1 %). Mode step must show the GAPS jump (> 1 %, the control that the deck exercises the
-defect); mode pseudo must stay within B after every change. The step after a 1/10 cut is restored has a ratio
-of 10, above the clock's cap of 2, so pseudo runs it with f = 2 (declared S3: no worse than step there; and the
-steps after it held to B). Those two declared items FAIL (test_probe_gate_restore_after_tenth_cut, a strict
-xfail): the capped step is as wrong as step mode's, and the error rides the lateral strain for about ten steps.
+defect); mode pseudo must stay within B after every change. The step that restores a 1/10 cut has a ratio of
+10 (declared S3: no worse than step there; the steps after it held to B). With the WP-217 cap of 2 (the first
+WP-291 commit) those two items FAILED, 3.24 % then 2.04 % for about ten steps (the error rides the lateral strain),
+and were a strict xfail. With no cap (the owner's decision, declared before the run: S2/S3 unchanged, plus a 1/100
+cut restored with a ratio of 100, every window held to B) they pass: test_probe_gate_restore_after_tenth_cut and
+test_probe_gate_restore_after_hundredth_cut. test_wp217_users_keep_the_cap_of_2 guards the four WP-217 users.
 
 Measured on the build before the change (e3a18da6c, mode step = the only one): E_C 0.0122 %, halved 2.084 %,
 restored 2.050 %, 1/10 cut 3.860 %, restored after it 3.140 % then 2.838 %, half-size final step 2.084 % (q_end
 263.41 vs 269.02), implicit halving 0.0023 %; dynamic (Newmark, HSsmall) E_DC 0.0103 %, halved 2.455 %.
 With pseudo (WP-291): halved 0.0104 %, restored 0.0147 %, 1/10 cut 0.0100 %, restored after it 3.236 % then
-2.036 % (the cap), half-size final step 0.0051 % (q_end 269.031); forced cut-back 0.0104 %, bit for bit the
-planned halving; dynamic halved 0.0076 %, restored 0.0103 %. Mode step and no option: the before build's bits.
+2.036 % with the cap of 2 and 0.017 % then 0.015 % with none; 1/100 cut 0.010 %, restored after it 0.091 % then
+0.012 % with no cap (3.971 % then 2.503 % with the cap; step mode 1.832 % then 3.333 %); half-size final step 0.0051 %
+(q_end 269.031); forced cut-back 0.0104 %, bit for bit the planned halving; dynamic halved 0.0076 %, restored
+0.0103 %. Mode step and no option: the before build's bits.
 
 THE REVERT TRAP (declared D-5, from the source): Domain::revertToLastCommit calls the materials' revert (which
 reopens the clock) and THEN applyLoad + update with dT = 0. A plain reopen latches ops_Dt = 0 there and the
@@ -31,6 +37,7 @@ forces a failed step and retries it at dt/2 (static and Newmark).
 """
 import functools
 import hashlib
+import itertools
 import json
 import os
 import subprocess
@@ -119,6 +126,7 @@ def _sched(name):
         "C": [one] * 400,
         "H": [one] * 160 + [(0.5, False)] * 20 + [one] * 230,
         "T": [one] * 160 + [(0.1, False)] * 5 + [one] * 239,
+        "U": [one] * 160 + [(0.01, False)] * 5 + [one] * 239,      # WP-291 cap lift: restored with a ratio of 100
         "F": [one] * 399 + [(0.5, False)],
         "K": [one] * 160 + [fail] + [(0.5, False)] * 2 + [one] * 239,
         "Kp": [one] * 160 + [(0.5, False)] * 2 + [one] * 239,
@@ -202,7 +210,7 @@ def _static_errors():
 def test_probe_gate_static():
     """S1 (step shows the GAPS jump > 1 %), S2 (pseudo <= B after the halving, its restore, the 1/10 cut and the
     half-size final step), S5 (implicit with the same halving <= B). The declared S2 item on the restore after the
-    1/10 cut and S3 are test_probe_gate_restore_after_tenth_cut (they fail: the cap)."""
+    1/10 cut and S3 are test_probe_gate_restore_after_tenth_cut (they failed with the WP-217 cap of 2)."""
     _, qmax, ec, B = _baseline(False)
     assert abs(qmax - 269.0) < 1.0, qmax                     # the deck is the GAPS one (q_f = 269 kPa)
     e = _static_errors()
@@ -216,20 +224,37 @@ def test_probe_gate_static():
     assert max(_w(imp, 161, 165), _w(imp, 181, 185)) <= B, "S5"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "WP-291 declared S2 (restore window k 167-170 <= B) and S3 (pseudo <= step at k 166) FAIL by the clock's cap: "
-    "the first step after a 1/10 cut has a ratio of 10, the shared WP-217 clock caps f at 2 (fixed by the plan), "
-    "so pseudo applies 0.2 of a full step's correction there. Measured on the WP-291 build: k 166 pseudo 3.236 % vs "
-    "step 3.140 % of q_max; k 167-170 pseudo 2.036 % vs step 2.838 % (the error rides the lateral strain for about "
-    "ten steps); B = 0.1 %. The declaration assumed the error would not outlive the capped step. Owner decision "
-    "pending: the cap for HS (follow-up)."))
 def test_probe_gate_restore_after_tenth_cut():
     """Declared S2 on the restore window after the 1/10 cut (k 167..170 <= B) and S3 (pseudo no worse than step at the
-    capped step k 166), unchanged. Recorded as a strict xfail: both fail because f is capped at 2."""
+    restore step k 166, ratio 10), unchanged since the first declaration. With the WP-217 cap of 2 (commit 7c2900d21)
+    both failed (k 166 3.236 % vs step 3.140 %, k 167-170 2.036 %; a strict xfail); with no cap for HS (owner decision
+    2026-12-11, declared before the run) they are the gate."""
     B = _baseline(False)[3]
     e = _static_errors()
     assert _w(e["T", "pseudo"], 167, 170) <= B, ("S2 T restore", _w(e["T", "pseudo"], 167, 170), B)
     assert e["T", "pseudo"][165] <= e["T", "step"][165], ("S3", e["T", "pseudo"][165], e["T", "step"][165])
+
+
+@functools.cache
+def _hundredth_cut():
+    ref = _baseline(False)[0]
+    st = _err(ref, _run(_mat(HS, "step"), _sched("U")))
+    run = _run(_mat(HS, "pseudo"), _sched("U"), clock=True)
+    return st, _err(ref, run), run["clock"]
+
+
+def test_probe_gate_restore_after_hundredth_cut():
+    """The 1/100 cut (160 h, 5 x h/100, 239 h), declared with the cap lift: U1 control (step shows the jump > 1 % over
+    the cut and at the restore step k 166, ratio 100), U2 gate (pseudo <= B over the cut k 161-165, the restore step
+    k 166 and k 167-170: no cap, so k 166 is held to B too), U3 (the response implexClock reads the true ratio: 0.01 at
+    k 161 and 100 at k 166, within 1e-9 relative; 2 there with a cap)."""
+    B = _baseline(False)[3]
+    st, ps, clock = _hundredth_cut()
+    assert _w(st, 161, 165) > 1.0 and st[165] > 1.0, ("U1", _w(st, 161, 165), st[165])
+    u2 = {"cut": _w(ps, 161, 165), "restore-1": ps[165], "restore": _w(ps, 167, 170)}
+    assert max(u2.values()) <= B, ("U2", u2, B)
+    f161, f166 = clock[160][1], clock[165][1]
+    assert abs(f161 / 0.01 - 1.0) <= 1.0e-9 and abs(f166 / 100.0 - 1.0) <= 1.0e-9, ("U3", f161, f166)
 
 
 # ------------------------------------------------------------------------------------------------ 2. cut-back
@@ -427,6 +452,79 @@ def test_getcopy_views(view):
             assert f6 == 1.0, (view, rows[5:8])
 
 
+def _open_cube(mat):
+    """_strain_cube's model, kept open (for a database save / restore)."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for i, xyz in enumerate(CUBE, 1):
+        ops.node(i, *map(float, xyz))
+        ops.fix(i, 1, 1, 1)
+    ops.nDMaterial(*mat)
+    ops.element("stdBrick", 1, *range(1, 9), 1)
+    ops.system("FullGeneral"); ops.numberer("Plain"); ops.constraints("Plain")
+    ops.test("NormDispIncr", 1.0e-10, 20, 0); ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0); ops.analysis("Static")
+
+
+def _cube_step(lam, d):
+    """One step of _strain_cube's path on the open cube, at the total lambda `lam` with dlambda `d`."""
+    for i, (x, y, z) in enumerate(CUBE, 1):
+        ops.setNodeDisp(i, 1, 0.25 * lam * x, "-commit")
+        ops.setNodeDisp(i, 2, 0.25 * lam * y, "-commit")
+        ops.setNodeDisp(i, 3, -lam * z, "-commit")
+    ops.integrator("LoadControl", d)
+    assert ops.analyze(1) == 0
+    return {w: [float(v) for v in ops.eleResponse(1, "material", 1, w)]
+            for w in ("stress", "tangent", "implexError", "implexClock")}
+
+
+def _save_restore_run(mat, sched, n_save, skeleton):
+    """Run `mat` on the open cube for sched[:n_save], save to a File database, restore into a model built with
+    `skeleton`, run sched[n_save:]; returns the restored steps' responses (skips where the build has no database)."""
+    with tempfile.TemporaryDirectory(prefix="ladruno_wp291_", ignore_cleanup_errors=True) as td:
+        db = os.path.join(td, "wp291")
+        _open_cube(mat)
+        lam = 0.0
+        for d in sched[:n_save]:
+            lam += d
+            _cube_step(lam, d)
+        try:
+            ops.database("File", db)
+        except Exception as exc:  # noqa: BLE001 - build without FE_Datastore
+            ops.wipe()
+            pytest.skip(f"database() unsupported in this build: {exc}")
+        ops.save(1)
+        _open_cube(skeleton)
+        ops.database("File", db)
+        ops.restore(1)
+        mode = float(ops.eleResponse(1, "material", 1, "implexClock")[0])
+        back = []
+        for d in sched[n_save:]:
+            lam += d
+            back.append(_cube_step(lam, d))
+        ops.wipe()
+    return mode, back
+
+
+@pytest.mark.parametrize("view", ["ThreeDimensional", "PlaneStrain", "PlaneStress", "database"])
+def test_no_cap_reaches_every_copy(view):
+    """LadrunoHS sets no cap on its clock (WP-291 cap lift, owner decision 2026-12-11). The cap is a property of the
+    class, not on the wire, so it must hold in every copy: getCopy() (stdBrick), getCopy(type) (quad PlaneStrain /
+    PlaneStress) and the clock recvSelf rebuilds after a database restore into a `-implexClock step` skeleton. Step 12
+    of the strain-driven schedule restores 1e-4 to 1e-3: f = 10 within 1e-9 relative (2 with the WP-217 cap)."""
+    mat = HS + ["-implex", "-implexClock", "pseudo"]
+    if view == "ThreeDimensional":
+        rows = [r["implexClock"] for r in _strain_cube(mat, _SD, clock=True)]
+    elif view == "database":
+        mode, back = _save_restore_run(mat, _SD, 11, HS + ["-implex", "-implexClock", "step"])
+        assert mode == 1.0, mode
+        rows = [None] * 11 + [r["implexClock"] for r in back]
+    else:
+        rows = _quad_strain(mat, view, _SD)
+    assert _SD[10] == 1.0e-4 and _SD[11] == 1.0e-3
+    assert abs(rows[11][1] / 10.0 - 1.0) <= 1.0e-9, (view, rows[11])
+
+
 # ------------------------------------------------------------------------------------------------ 8. the wire
 def test_wire_roundtrip_pseudo():
     """Save a pseudo run after its last halved step, restore it into a skeleton built with `-implexClock step`, run
@@ -435,50 +533,9 @@ def test_wire_roundtrip_pseudo():
     sched = [1.0e-3] * 5 + [5.0e-4] * 3 + [1.0e-3] * 6
     pseudo = HSS + ["-implex", "-implexClock", "pseudo"]
     full = _strain_cube(pseudo, sched, clock=True)
-    with tempfile.TemporaryDirectory(prefix="ladruno_wp291_", ignore_cleanup_errors=True) as td:
-        db = os.path.join(td, "wp291")
-
-        def cube(mat):          # _strain_cube's model, kept open for the save
-            ops.wipe()
-            ops.model("basic", "-ndm", 3, "-ndf", 3)
-            for i, xyz in enumerate(CUBE, 1):
-                ops.node(i, *map(float, xyz))
-                ops.fix(i, 1, 1, 1)
-            ops.nDMaterial(*mat)
-            ops.element("stdBrick", 1, *range(1, 9), 1)
-            ops.system("FullGeneral"); ops.numberer("Plain"); ops.constraints("Plain")
-            ops.test("NormDispIncr", 1.0e-10, 20, 0); ops.algorithm("Newton")
-            ops.integrator("LoadControl", 1.0); ops.analysis("Static")
-
-        def step(lam, d):
-            for i, (x, y, z) in enumerate(CUBE, 1):
-                ops.setNodeDisp(i, 1, 0.25 * lam * x, "-commit")
-                ops.setNodeDisp(i, 2, 0.25 * lam * y, "-commit")
-                ops.setNodeDisp(i, 3, -lam * z, "-commit")
-            ops.integrator("LoadControl", d)
-            assert ops.analyze(1) == 0
-            return {w: [float(v) for v in ops.eleResponse(1, "material", 1, w)]
-                    for w in ("stress", "tangent", "implexError", "implexClock")}
-
-        cube(pseudo)
-        lam = 0.0
-        for d in sched[:8]:
-            lam += d
-            step(lam, d)
-        try:
-            ops.database("File", db)
-        except Exception as exc:  # noqa: BLE001 - build without FE_Datastore
-            pytest.skip(f"database() unsupported in this build: {exc}")
-        ops.save(1)
-        cube(HSS + ["-implex", "-implexClock", "step"])        # the skeleton: the mode must come from the wire
-        ops.database("File", db)
-        ops.restore(1)
-        assert float(ops.eleResponse(1, "material", 1, "implexClock")[0]) == 1.0
-        back = []
-        for d in sched[8:]:
-            lam += d
-            back.append(step(lam, d))
-        ops.wipe()
+    # the skeleton is built with step: the mode must come from the wire
+    mode, back = _save_restore_run(pseudo, sched, 8, HSS + ["-implex", "-implexClock", "step"])
+    assert mode == 1.0, mode
     assert abs(back[0]["implexClock"][1] - 2.0) <= 1.0e-9, back[0]["implexClock"]
     for k, (a, b) in enumerate(zip(full[8:], back)):
         for w in ("stress", "tangent", "implexError", "implexClock"):
@@ -650,3 +707,107 @@ def test_threaded_pseudo_equals_serial():
         pytest.skip("binary built with LADRUNO_OPENMP=OFF")
     assert "element update loop THREADED on 4 threads" in text, text[-3000:]
     assert one == four
+
+
+# ------------------------------------------------------------------------------------------------ 12. the cap
+# WP-291 cap lift (owner decision 2026-12-11, "Lift it for HS, measured"): LadrunoImplexClock's cap is per instance,
+# 2 by default, and only LadrunoHS sets none. The four WP-217 users must keep f = min(ratio, 2). Each is driven along
+# a fixed strain path on a dyadic grid (an sp on a Path series under LoadControl) with three dlambda schedules that
+# share the path. At each event step the step is cut to 1/4 and the next one restored: A by 4 (ratio 4, f = 2 with the
+# cap), B by 2 (ratio 2, f = 2: the same f history as A if and only if the cap is 2), D by 1.5 (f = 1.5). Every time
+# and ratio is exact in binary. A == B bit for bit shows the cap; A != D shows the restore steps depend on f.
+_BILIN_ARGS = (2.0e7, 0.05, 0.05, 100.0e3, -100.0e3,
+               1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+               0.01, 0.01, 0.02, 0.02, 0.3, 0.3, 0.4, 0.4, 1.0, 1.0)   # as test_ladruno_cohesive_hinge_implex_bk
+
+
+def _int_path(vertices):
+    """Integer polyline through `vertices`, unit steps (the strain is m * h)."""
+    out = [vertices[0]]
+    for a, b in itertools.pairwise(vertices):
+        s = 1 if b > a else -1
+        out += list(range(a + s, b + s, s))
+    return out
+
+
+_CAP_CASES = {
+    "LadrunoCohesiveHinge": ("uni", ("LadrunoCohesiveHinge", 1, 120.0, 1.5, "-exp", "-penalty", 48000.0, "-implex",
+                                     "-implexDt", "pseudo"), 2.0 ** -13, _int_path([0, 80]), (24, 30, 36, 42, 48, 54)),
+    "LadrunoCohesiveHingeBiaxial": ("bi", ("LadrunoCohesiveHingeBiaxial", 1, 120.0, 1.5, 80.0, 1.0, "-exp", "-implex",
+                                           "-implexDt", "pseudo"), 2.0 ** -19, _int_path([0, 70]),
+                                    (16, 22, 28, 34, 40, 46)),
+    "ModIMKPeakOriented": ("uni", ("ModIMKPeakOriented", 1, *_BILIN_ARGS, "-implex", "-implexDt", "pseudo"),
+                           2.0 ** -12, _int_path([0, 64, -16, 82, -82]), (30, 56, 100, 160, 230, 330)),
+    "Bilin": ("uni", ("Bilin", 1, *_BILIN_ARGS, "-implex", "-implexDt", "pseudo"),
+              2.0 ** -12, _int_path([0, 64, -16, 82, -82]), (30, 56, 100, 160, 230, 330)),
+}
+
+
+def _cap_dts(n, events, restore):
+    """dlambda per step: 1, cut to 1/4 at each event step, multiplied by `restore` on the step after it."""
+    dts, d = [], 1.0
+    for k in range(1, n + 1):
+        if k in events:
+            d *= 0.25
+        elif k - 1 in events:
+            d *= restore
+        dts.append(d)
+    return dts
+
+
+def _cap_drive(name, restore):
+    kind, args, h, path, events = _CAP_CASES[name]
+    dts = _cap_dts(len(path) - 1, events, restore)
+    times = [0.0]
+    for d in dts:
+        times.append(times[-1] + d)
+    ops.wipe()
+    if kind == "uni":
+        ops.model("basic", "-ndm", 1, "-ndf", 1)
+        ops.node(1, 0.0)
+        ops.node(2, 0.0)
+        ops.fix(1, 1)
+        ops.uniaxialMaterial(*args)
+        ops.element("zeroLength", 1, 1, 2, "-mat", 1, "-dir", 1)
+        series = [[m * h for m in path]]
+    else:
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 0, 0, 1)
+        ops.nDMaterial(*args)
+        ops.element("zeroLengthND", 1, 1, 2, 1)
+        series = [[m * h for m in path], [m * h * 0.5 for m in path]]   # alpha_y = alpha_z / 2: radial, off-axis
+    for j, vals in enumerate(series):
+        ops.timeSeries("Path", j + 1, "-time", *times, "-values", *vals)
+        ops.pattern("Plain", j + 1, j + 1)
+        ops.sp(2, j + 1, 1.0)
+    ops.system("FullGeneral")
+    ops.numberer("Plain")
+    ops.constraints("Transformation")
+    ops.test("NormDispIncr", 1.0e-12, 25, 0)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", dts[0])
+    ops.analysis("Static")
+    out = []
+    for k, d in enumerate(dts, 1):
+        ops.integrator("LoadControl", d)
+        assert ops.analyze(1) == 0, (name, restore, k)
+        if kind == "uni":
+            out.append(float(ops.eleResponse(1, "basicForce")[0]))
+        else:
+            out += [float(ops.eleResponse(1, "material", "momentZ")[0]),
+                    float(ops.eleResponse(1, "material", "momentY")[0])]
+    ops.wipe()
+    return out
+
+
+@pytest.mark.parametrize("name", sorted(_CAP_CASES))
+def test_wp217_users_keep_the_cap_of_2(name):
+    """The four WP-217 users keep f = min(dt/dt_n, 2) under -implexDt pseudo (LadrunoHS alone has no cap): a restore by
+    4 equals a restore by 2 bit for bit (both f = 2), and a restore by 1.5 differs (the restore steps depend on f)."""
+    a, b, d = _cap_drive(name, 4.0), _cap_drive(name, 2.0), _cap_drive(name, 1.5)
+    assert [v.hex() for v in a] == [v.hex() for v in b], (name, "a restore by 4 is not capped at 2")
+    scale = max(abs(v) for v in a)
+    assert max(abs(x - y) for x, y in zip(a, d)) > 1.0e-9 * scale, (name, "the restore steps do not depend on f")

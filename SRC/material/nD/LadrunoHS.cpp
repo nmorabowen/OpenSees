@@ -568,7 +568,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     } else if (std::strcmp(flag, "-implexClock") == 0) {
       // Ladruno WP-291 (G16): the IMPL-EX step ratio, the shared WP-217 clock (LadrunoImplexClock.h). step
       // (default): the previous step's plastic correction as is, bit for bit as before. pseudo: scaled by
-      // f = dt/dt_n (ops_Dt, latched per step, capped at 2). Needs -implex, as -implexGe.
+      // f = dt/dt_n (ops_Dt, latched per step, no cap: the clock is built with NO_CAP). Needs -implex, as -implexGe.
       int m = LadrunoImplexClock::STEP;
       const char* s = (OPS_GetNumRemainingInputArgs() > 0) ? OPS_GetString() : nullptr;
       if (!LadrunoImplexClock::parse(s, m)) {
@@ -728,7 +728,7 @@ LadrunoHS::LadrunoHS()
     refused_(false),
     implexFreezeGe_(false),
     implexError_(0.0),
-    implexClock_(),            // Ladruno WP-291 (G16): STEP
+    implexClock_(LadrunoImplexClock::NO_CAP),   // Ladruno WP-291 (G16): STEP; no cap (owner decision 2026-12-11)
     implexDtCommit_(0.0),
     implexFactor_(1.0),
     stage1Committed_(false),   // Ladruno WP-282 (G19)
@@ -780,7 +780,7 @@ LadrunoHS::LadrunoHS(int tag,
     refused_(false),
     implexFreezeGe_(implex && (implexOpts & IMPLEX_FREEZE_GE) != 0),
     implexError_(0.0),
-    implexClock_(),            // Ladruno WP-291 (G16): the mode is set in the body
+    implexClock_(LadrunoImplexClock::NO_CAP),   // Ladruno WP-291 (G16): no cap; the mode is set in the body
     implexDtCommit_(0.0),
     implexFactor_(1.0),
     stage1Committed_(false),   // Ladruno WP-282 (G19)
@@ -1114,7 +1114,7 @@ int LadrunoHS::integrate3D(const double epsComp[6]) {
     double sig_tr[6], C_exact[6][6];
     implex_predictor_3d_comp(params_, st_n_, epsComp, sig_tr, Dtan_, C_exact, implexFreezeGe_);
     if (implexClock_.mode == LadrunoImplexClock::PSEUDO) {
-      // Ladruno WP-291 (G16): f latched at the first trial of the step (capped at 2, 1 with no ratio),
+      // Ladruno WP-291 (G16): f latched at the first trial of the step (no cap, 1 with no ratio),
       // so dsig_p_n_ and f are constant in the step and the tangent below is unchanged. A trial with
       // ops_Dt == 0 does not latch: Domain::revertToLastCommit reverts the materials (reopen) and
       // THEN re-evaluates the committed state with dT = 0, and a latch there would give the retried
@@ -1756,7 +1756,7 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
     params_.substep_exp      = k_sub;   // Ladruno WP-285 (G14), before params_.finalize() below
     implex_                  = (f & 1) != 0;
     implexFreezeGe_          = implex_ && ((f >> 1) & IMPLEX_FREEZE_GE) != 0;   // Ladruno WP-260c2
-    implexClock_             = LadrunoImplexClock();                          // Ladruno WP-291 (G16)
+    implexClock_             = LadrunoImplexClock(LadrunoImplexClock::NO_CAP);   // WP-291 (G16): the cap is not on the wire
     if (implex_ && ((f >> 1) & IMPLEX_CLOCK_PSEUDO) != 0) implexClock_.mode = LadrunoImplexClock::PSEUDO;
     implexFactor_            = 1.0;
     srf_state_               = (f & 8) ? -1 : 0;
@@ -2355,7 +2355,7 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
   if (params_.substep_exp > 0)   // Ladruno WP-285 (G14)
     s << "  substep tol 1e-" << params_.substep_exp << " (modified Euler on the stiffness scale)" << endln;
   if (implexClock_.mode == LadrunoImplexClock::PSEUDO)   // Ladruno WP-291 (G16)
-    s << "  implex clock pseudo (correction scaled by f = dt/dt_n, capped at 2)" << endln;
+    s << "  implex clock pseudo (correction scaled by f = dt/dt_n, no cap)" << endln;
 }
 
 // ===========================================================================

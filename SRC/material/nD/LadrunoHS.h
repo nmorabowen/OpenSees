@@ -210,7 +210,8 @@ class LadrunoHS : public NDMaterial {
   bool   implexFreezeGe_;
   double implexError_;        // getImplexError()
   // Ladruno WP-291 (G16): -implexClock. The mode (STEP default: the correction as before, bit for bit;
-  // PSEUDO: f = dt/dt_n latched at the first trial with a nonzero ops_Dt, capped at 2, 1 with no ratio),
+  // PSEUDO: f = dt/dt_n latched at the first trial with a nonzero ops_Dt, no cap (NO_CAP: owner decision 2026-12-11,
+  // the WP-217 users keep their cap of 2), 1 with no ratio),
   // the dt recorded at the last commit (on the wire, double 84) and f of the last stage-1 IMPL-EX trial
   // (trial-only, 1 in step mode; implexError uses it). Response `implexClock` (id 19).
   LadrunoImplexClock implexClock_;
