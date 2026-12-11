@@ -369,9 +369,11 @@ def test_cpp17_kernel_tension_floor(tmp_path: Path) -> None:
             where detached, memcmp-equal elsewhere), and detached exactly when the mode is 2 or 3;
       modes per lode shape every tension mode 0..3 is exercised;
       oedo  the WP-282 bare InitialStateAnalysis-off oedometer state with c' = 1 is detached, its
-            no-floor C_yy is singular (<= 1e-6 C_e_yy: the G07 report measured 1.2e-11 kPa on the
-            binary) and its C_yy is the floor, 1e-3 C_e_yy to 1e-6 relative; since WP-285 G07 the
-            same for c' = 0 (oedo_c0: the G07 report measured 4.1e-13 kPa without a floor);
+            no-floor C_yy is singular (<= 1e-6 C_e_yy; round-off: this check prints 3.2e-11 kPa MC
+            and 4.0e-14 MN, the G07 report's probe of the binary measured 1.2e-11) and its C_yy is
+            the floor, 1e-3 C_e_yy to 1e-6 relative; since WP-285 G07 the same for c' = 0 (oedo_c0:
+            at most 2.1e-12 kPa in magnitude here without a floor, 4.1e-13 in the G07 report's
+            unfloored first attempt);
       casea (WP-285 G07, fixed before the G07 run) the floored-apex decks (sigma_t = 10 c cot phi,
             T5, c = 0) have tension returns, at least one detached per lode shape, every one ok;
       dotangent  doTangent = false at a detached return leaves C_alg untouched;

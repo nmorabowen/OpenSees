@@ -22,7 +22,8 @@ compares against it.
 
 WP-285 (G07 floor, owner decision 2026-12-10): the implicit PlaneStress paths at amp 1.5e-3
 and 4e-3 DO cross the tension cutoff (regime 6 at steps 9-15 and 31-37, resp. 7-15 and 29-37;
-the compression bias below keeps only amp 3e-4 out of it). There the kernel's tension corner
+the compression bias below keeps only amp 3e-4 out of it, so the pin's "stays out of tension"
+premise is false at amp >= 1.5e-3: issue #1272). There the kernel's tension corner
 can return fully detached (mode 2 or 3: q pinned on the failure line or the cap at p_cut), whose
 consistent tangent is singular in the meridional plane; WP-285 adds 1e-3 C_e to it, which changes the sigma_33 condensation slope
 d22Slope_ and so these two paths by 1.5e-11 and 3.0e-11 of their scale (measured A/B: the same
@@ -49,11 +50,13 @@ NSTEP = 40
 def _strain(amp, k):
     """Compression-biased, non-proportional cycle (tension-positive OpenSees strains).
 
-    Biased to stay OUT of the tension cutoff: there the sigma_33 condensation is nearly
-    flat (sigma_33 hardly depends on eps_33), so eps_33 and the void ratio drift with the
-    element and any tangent change. A quad and a shell already disagree from step 8 on one
-    engine (pre-existing, issue #1202), and a pin through it would measure that,
-    not WP-268.
+    Biased toward compression to keep the paths out of the tension cutoff, where the sigma_33
+    condensation is nearly flat (sigma_33 hardly depends on eps_33), so eps_33 and the void
+    ratio drift with the element and any tangent change. A quad and a shell already disagree
+    from step 8 on one engine (pre-existing, issue #1202), and a pin through it would measure
+    that, not WP-268. The bias keeps only amp 3e-4 out of it: the implicit PlaneStress paths at
+    amp 1.5e-3 and 4e-3 reach the tension regime from steps 9 and 7 (found in WP-285, issue
+    #1272; module docstring).
     """
     exx = -amp * (2.0 + math.sin(0.31 * k))
     eyy = -0.6 * amp * (2.0 + math.sin(0.23 * k + 1.0))

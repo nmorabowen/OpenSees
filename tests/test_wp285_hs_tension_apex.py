@@ -298,7 +298,8 @@ def test_g07_associated_half_strip_reaches_target(row, corner):
 # Owner decision 2026-12-10 (WP-285 part 3): "Floor it: floor mode 0 only where q_lim = 0, the
 # stress-free c' = 0 point. That keeps the old apex floor as 'keep' said." There the cap has collapsed
 # to the apex at p_cut (q_lim = min(q_fail, q_cap) == 0.0 exactly, the solver's own value), q_tr == 0,
-# and the tangent is now 2 G I_dev + 1e-3 C_e: the pre-G07 bulk part 1e-3 K_e is back.
+# and the tangent is now 2 G I_dev + 1e-3 C_e: the pre-G07 bulk part 1e-3 K_e is back. The isotropic
+# start still fails, bounded as before G07 (issue #1271).
 # Criteria, re-declared before the part-3 run (scratch notes_mode0.md), replacing "rc != 0 or finite",
 # which passed both a bounded non-convergence and a singular K:
 #   iso:  converge with finite results, or fail BOUNDED: the last NormDispIncr norm of the failed

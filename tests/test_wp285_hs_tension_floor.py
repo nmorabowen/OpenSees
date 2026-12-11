@@ -31,7 +31,8 @@ c' = 1: one stdBrick unit-cube oedometer, HS 30000 30000 90000 m 0.5 c 1 phi 35 
 -pref 100 -Rf 0.9, gravity 100 kPa in 10 steps with InitialStateAnalysis on, then off (bare, the
 zeroed displacements unload the point to zero strain), then a hold step. After `off` the point sits
 in the tension corner, mode 2 with an axisymmetric deviator, and its consistent tangent is singular
-along the oedometer: C_yy 1.2e-11 kPa (G07 report, measured on the binary). Measured on the build
+along the oedometer: C_yy at round-off against C_e,yy = 6.6e4 (3.2e-11 kPa MC / 4.0e-14 MN in
+kernel_check 34, the oedo line; 1.2e-11 in the G07 report's probe of the binary). Measured on the build
 before the floor (ladrunoBuild 6c9b36b31, source = HEAD 153841d50), 2026-12-10: the hold fails,
 analyze rc -3 (NormDispIncr 1e-10 not met in 50 iterations). c' = 5 passes there (guard); c' = 0
 passes only through the case-(a) collapse, which WP-285 G07 removes; since G07 its return is the
@@ -143,7 +144,8 @@ def test_bare_isa_off_hold_resettles(row):
 # consistent tangent 2 G I_dev has ZERO bulk stiffness (since G07; before G07 the floored-apex
 # collapse shipped 1e-3 C_e). The floor now adds 1e-3 C_e there: bulk m^T C m / 9 = 1e-3 K_e, the
 # pre-G07 apex tangent's bulk part. Mode 0 with q_lim > 0 (c' = 1; c' = 0.02, the T5 cohesion, whose
-# cap at the floored apex has not collapsed) keeps the unfloored 2 G I_dev.
+# cap at the floored apex has not collapsed) keeps the unfloored 2 G I_dev. Issue #1271: an
+# isotropic force-driven start from this point still fails, bounded as before G07.
 # Bars, fixed before the first run (scratch notes_mode0.md): the binary's first tangent (prescribed
 # cube, zero strain) against the Python mirror (tests/ladruno_hs_reference.py, which moves with the
 # kernel): c' = 0 |bulk / (1e-3 K_e) - 1| <= 1e-6 (the I_dev part's m-projection is round-off,
