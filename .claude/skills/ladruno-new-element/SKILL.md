@@ -61,6 +61,12 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       `getResistingForceIncInertia` calls `getResistingForce()` (which subtracts it), it must not
       subtract it again. Quirks: "`ElasticBeam2d` subtracts the ground-motion load Q TWICE". Copy the
       rigid-body probe: every node's relative acceleration must be exactly `−a_g`.
+- [ ] An element cannot refuse a ground motion (or an element load) by its return code: the pattern
+      drops it. Carry the refusal in state that `update()` reads, clear it in `zeroLoad()`. Quirks:
+      "A ground-motion pattern drops the element's addInertiaLoadToUnbalance return code".
+- [ ] A material that refuses its copy (`getCopy(type)` returns 0) must not `exit(-1)` the
+      constructor: set a flag, return, and let the parser delete the element and return 0 (the command
+      fails, the interpreter lives). `LadrunoQuad::constructedOK()` (WP-294) is the pattern.
 - [ ] One mass model per element: the `M·a` in `getResistingForceIncInertia` uses the SAME matrix
       `getMass()` returns (lumped flag included) — else Newton's Jacobian is not the residual's
       derivative. Quirks: "A `-lumped` element must use the lumped mass in the inertia RESIDUAL too".

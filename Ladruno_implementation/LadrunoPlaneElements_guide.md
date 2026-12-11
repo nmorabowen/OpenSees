@@ -2,7 +2,7 @@
 title: "LadrunoQuad & LadrunoCST — 2D Plane Continuum Elements"
 project: Ladruno
 type: reference / user guide
-status: v1 shipped (ADR 25 Phase 1 std/bbar + Phase 2 ssp + crack-band lch + Tier-A damage; 2D linear kinematics). LadrunoQuad 33007, LadrunoCST 33008
+status: v1 shipped (ADR 25 Phase 1 std/bbar + Phase 2 ssp + crack-band lch + Tier-A damage; 2D linear kinematics); LadrunoQuad -type AxiSymmetric (std|bbar, WP-294 G21, draft PR #1281). LadrunoQuad 33007, LadrunoCST 33008
 element: "element LadrunoQuad / element LadrunoCST"
 classTag: 33007 (LadrunoQuad), 33008 (LadrunoCST)
 related:
@@ -17,6 +17,7 @@ tags:
   - element
   - plane-stress
   - plane-strain
+  - axisymmetric
   - quad
   - cst
   - triangle
@@ -24,7 +25,7 @@ tags:
   - ssp
   - crack-band
   - 2d-continuum
-updated: 2026-06-10
+updated: 2026-12-11
 ---
 
 # LadrunoQuad & LadrunoCST — 2D plane continuum elements
@@ -36,7 +37,9 @@ class**: one element name spans standard displacement, B-bar, and stabilized
 single-point. `element LadrunoCST` (classTag **33008**) is its **thin 3-node
 constant-strain-triangle** sibling: `std` only (a 1-point triangle is
 rank-sufficient — there is nothing to stabilize), shipped as the baseline /
-triangular-mesh fallback / future E-FEM carrier.
+triangular-mesh fallback / future E-FEM carrier. Since WP-294 (gap G21 of the
+LadrunoHS gap assessment) `LadrunoQuad` also has an **axisymmetric** mode,
+`-type AxiSymmetric` (x = r, y = z, hoop strain u_r/r, `std` and `bbar`), §4.1.
 
 Both shipped **small-strain, geometrically linear** in v1 (ADR 25 Phase 1/2) and
 are careful ports of the upstream plane elements that reduce to them bit-for-bit
@@ -215,7 +218,7 @@ probe and the 0.01 floor** — the same hinge is expected in brick crack bands (
 ```
 element LadrunoQuad $tag $n1 $n2 $n3 $n4 $matTag
         [-formulation {std | bbar | ssp | eas}]      # default std; eas reserved
-        [-type {PlaneStrain | PlaneStress}]          # default PlaneStrain
+        [-type {PlaneStrain | PlaneStress | AxiSymmetric}]   # default PlaneStrain
         [-thick $t] [-rho $r] [-body $bx $by] [-pressure $p]
         [-hourglassFloor $f] [-hgDamage {gauss | centroid}] [-hgLegacy]   # ssp Tier-A (§1.5)
 
@@ -227,10 +230,10 @@ element LadrunoCST  $tag $n1 $n2 $n3 $matTag
 | Token | Meaning | Default |
 |---|---|---|
 | `$n1..n4` / `$n1..n3` | corner nodes, **CCW**, each `ndf = 2` | — |
-| `$matTag` | an `nDMaterial` that supports the requested plane view (`getCopy("PlaneStrain"/"PlaneStress")`) | — |
+| `$matTag` | an `nDMaterial` that supports the requested view (`getCopy("PlaneStrain"/"PlaneStress"/"AxiSymmetric")`; AxiSymmetric needs a 4-component view) | — |
 | `-formulation` | quad only: `std`/`bbar`/`ssp` (`eas` reserved) | `std` |
-| `-type` | `PlaneStrain` or `PlaneStress` | `PlaneStrain` |
-| `-thick $t` | out-of-plane thickness | `1.0` |
+| `-type` | `PlaneStrain`, `PlaneStress` or (quad only) `AxiSymmetric` (alias `AxiSymmetric2D`; §4.1) | `PlaneStrain` |
+| `-thick $t` | out-of-plane thickness; under `AxiSymmetric` the subtended angle θ in **radians** (1 = per radian, 2π = the full ring) | `1.0` |
 | `-rho $r` | mass density override (else the material's `getRho()`) | `0.0` |
 | `-body $bx $by` | constant body-force per unit volume | `0, 0` |
 | `-pressure $p` | uniform edge pressure (consistent nodal load) | `0.0` |
@@ -239,7 +242,11 @@ element LadrunoCST  $tag $n1 $n2 $n3 $matTag
 | `-hgLegacy` | ssp: the pre-C1 Tier-A (`centroid`, floor 0.01) | off |
 
 The model **must** be `ndm 2, ndf 2`; nodes must carry exactly 2 DOFs or
-`setDomain` refuses. `bbar` + `PlaneStress` is refused; `eas` is refused. Unknown
+`setDomain` refuses. `bbar` + `PlaneStress` is refused; `eas` is refused. Under
+`-type AxiSymmetric`, `ssp`, `eas`, `-geom finite` and `-bulkViscosity` are refused,
+each with its reason (§4.1). A material that refuses its copy refuses the element:
+the command fails and the interpreter lives on (before WP-294 the constructor
+called `exit(-1)`). Unknown
 options are **warn-and-ignore** (permissive OpenSees style) — watch for a typo'd
 flag silently building a default element. Build nodes CCW so `detJ > 0` (see §6).
 
@@ -262,18 +269,79 @@ better pick. `bbar` stays closest to the textbook B-bar element for verification
 
 ---
 
-## 4. Plane stress vs plane strain
+## 4. Plane stress, plane strain, axisymmetric
 
 `-type` selects the material view via `material->getCopy(type)`, so the **material**
 enforces the constraint (`σ_zz = 0` for plane stress; `ε_zz = 0` for plane strain) —
 the element is view-agnostic. Make sure the assigned `nDMaterial` actually offers
 the requested view (`ElasticIsotropic`, J2, ASDConcrete plane views, …); a material
-that returns 0 for `getCopy("PlaneStrain")` will fail at construction.
+that returns 0 for `getCopy("PlaneStrain")` refuses the element (the command fails;
+WP-294).
 
 - **Plane strain** — long prismatic bodies (dams, tunnels, retaining walls, a slice
   of a long structure). The locking regime; reach for `bbar`/`ssp`.
 - **Plane stress** — thin in-plane-loaded plates / shear walls / membranes. No
   volumetric locking, so `bbar` is disallowed; use `std` or `ssp`.
+- **Axisymmetric** — bodies of revolution under axisymmetric loads: triaxial
+  cells, circular footings and piles, shafts, tanks (§4.1).
+
+### 4.1 Axisymmetric (`-type AxiSymmetric`, quad only; WP-294 G21)
+
+Kinematics: x = r (radius), y = z (axis), axis at r = 0. At each of the 2x2
+Gauss points $r_g = \sum N_a r_a$, $dV = \theta\, r_g \det J\, w$ with θ = `-thick`
+(radians; default 1, so forces and masses are **per radian**), and
+
+$$\boldsymbol\varepsilon = [\varepsilon_{rr}, \varepsilon_{zz}, \varepsilon_{\theta\theta}, \gamma_{rz}]
+ = [\partial_r u_r,\ \partial_z u_z,\ u_r/r,\ \partial_z u_r + \partial_r u_z]$$
+
+in the order of the material's `AxiSymmetric` view `[11, 22, 33, 12]` (11 = r,
+22 = z, 33 = θ, engineering shear). `bbar` is the mean dilatation over the
+**three** normal strains: $b_a = [\partial_r N_a + N_a/r,\ \partial_z N_a]$, its
+r-weighted element mean $\bar b_a$, and rows rr, zz, θθ get $(\bar b_a - b_a)/3$
+(not the planar 1/2). Sources: the standard axisymmetric displacement element
+(Zienkiewicz, Taylor & Zhu, *The Finite Element Method: its Basis and Fundamentals*,
+axisymmetric analysis); B-bar after Hughes (1980).
+
+- **Materials:** any `nDMaterial` with a 4-component `AxiSymmetric` view:
+  `ElasticIsotropic`, `J2Plasticity` (J2AxiSymm), `LadrunoJ2`, `LadrunoHS` /
+  `LadrunoHSSmall`, `LadrunoConcrete3D`, `InitStrain`, `StagedStrain`. A material
+  with no such view refuses the element (`PM4Sand`, 2D plane-strain only; a
+  `LadrunoHS -vertical 3`, whose 2D copies WP-282 refuses: use `-vertical 2`, the
+  axis is y).
+- **Lanes:** `std` and `bbar` (use `bbar` near incompressibility: at ν = 0.4999 the
+  Lamé cylinder error is 0.50 with `std`, 2.7e-4 with `bbar`). `ssp` and `eas`
+  (planar hourglass / enhanced modes), `-geom finite` (no hoop stretch in the 2x2 F)
+  and `-bulkViscosity` (no v_r/r term) are refused at parse.
+- **Loads are per θ.** A nodal load is the ring load integrated over θ: a traction
+  t on a radial segment $r_1 \to r_2$ gives $t(r_2-r_1)(2r_1+r_2)/6$ and
+  $t(r_2-r_1)(r_1+2r_2)/6$; on a vertical side at radius R, $t R\,\Delta z/2$ per end.
+  `-body` and `eleLoad -selfWeight` are integrated with the r-weighted dV.
+  `-pressure p` is the r-weighted edge integral, **times θ**:
+  $F_i \mathrel{+}= p\theta(\Delta z, -\Delta r)(2r_i + r_j)/6$, $F_j \mathrel{+}= p\theta(\Delta z, -\Delta r)(r_i + 2r_j)/6$
+  per CCW edge. (The planar `-pressure` carries no thickness factor, the upstream
+  FourNodeQuad convention; the axisymmetric one does, like every other
+  axisymmetric force.)
+- **Axis:** fix u_r = 0 on nodes at r = 0 (nothing does it for you). Nodes must have
+  r ≥ 0: a node at r < 0 prints a warning when the element is created and every
+  analysis step fails; a Gauss point at r ≤ 0 fails the step.
+- **Dynamics:** lumped mass with the r-weighted dV (total ρθ∫r dA). A
+  `UniformExcitation` along the axis (dof 2) runs; along r (dof 1) it is the Fourier
+  n = 1 mode, not axisymmetric, and is refused: a warning, and the step fails (the
+  pattern ignores the element's return code, so the refusal is carried to
+  `update()`; quirk `WP-294-uniform-excitation-ignores-the-element-refusal`).
+- **Staging and initial stress:** `updateMaterialStage` and `setParameter` reach every
+  Gauss point (forwarded as for the planar types); under `AxiSymmetric` `K0y` writes
+  σ_rr and σ_θθ (both tested).
+- **Responses:** `stress` / `strain` give 16 values, [rr, zz, θθ, rz] per Gauss point
+  (XML tags `sigma11 sigma22 sigma33 sigma12`, `eps11 eps22 eps33 eps12`);
+  `stressPlaneStrain` is refused (there is no out-of-plane stress; the hoop stress is
+  component 3 of `stress`).
+- **Threads, database:** the element update stays re-entrant (WP-107), and
+  `planeType` 3 rides the existing slot of the 18-double wire, so a database
+  restore keeps the mode; `recvSelf` refuses a plane type outside 1..3.
+- Not available: axisymmetric triangles (`LadrunoCST` / `LadrunoLST` refuse the
+  type), and a fallback through the material's 3D view for materials without a
+  4-component view (both follow-ups).
 
 ---
 
@@ -286,7 +354,8 @@ diagonal form is `DiagonalSOE`-safe for explicit central-difference. Density com
 from `-rho` or the material's `getRho()`; zero density ⇒ zero mass matrix.
 **Consequence:** "reduces to FourNodeQuad" holds for **statics** (stiffness /
 stress / force) — the dynamic mass differs by design. For `ssp` the lumped mass
-uses the SSP `J₀ + J₁ξ + J₂η` weights.
+uses the SSP `J₀ + J₁ξ + J₂η` weights. Under `AxiSymmetric` the lumped mass uses
+the r-weighted dV: the total is ρθ∫r dA (§4.1).
 
 ### 5.2 Near-incompressibility
 Use `bbar` (plane strain) or `ssp`. `std` plane-strain displacements stiffen
@@ -338,7 +407,14 @@ per-point `material`/`integrPoint` response (§7).
 - **`-geom finite` is PlaneStrain-only** (the volume weight omits the
   plane-stress thickness stretch) and needs a `FiniteStrainND2DMaterial`;
   `-geom corot` is still deferred (§8).
-- **Material must support the requested plane view** or construction fails.
+- **Material must support the requested plane view** or the element is refused
+  (the command fails; before WP-294 a refused copy called `exit(-1)` and killed the
+  interpreter).
+- **AxiSymmetric** (§4.1): fix u_r on the axis yourself; nodes at r ≥ 0; nodal loads
+  are per θ (r-weighted); `-pressure` scales with θ while the planar one does not;
+  `ssp`/`eas`/`-geom finite`/`-bulkViscosity` are refused; a radial
+  `UniformExcitation` fails the step. `displaySelf` mode 3 draws σ_θθ (the material's
+  third component), not τ_xy.
 - **`LadrunoQuad`/`CST`/`LST` propagate ANY nonzero `setTrialStrain` code** — `update()`
   sums them (`ret += theMaterial[i]->setTrialStrain(eps)`) and the EAS path tests
   `!= 0` — so a material refusal cuts the step here, whereas `LadrunoBrick` acts only
@@ -360,6 +436,7 @@ per-point `material`/`integrPoint` response (§7).
 | `force` | `forces` | 8 / 6 | element resisting force vector |
 | `stresses` | `stress` | 12 / 3 | per-GP stress `[σxx,σyy,τxy]` (Quad: 4 GP; `ssp` mirrors the centroid to all 4) |
 | `strains` | `strain` | 12 / 3 | per-GP strain (same layout) |
+| `stress` / `strain` under `-type AxiSymmetric` | | 16 | per-GP `[rr, zz, θθ, rz]` (4 GP), with XML component tags; `stressPlaneStrain` is refused (§4.1) |
 | `charLength` | `characteristicLength` | 1 | crack-band length (`√A` quad, `√(2A)` CST) |
 | `material $i …` | `integrPoint $i …` | — | forward to integration-point `i`'s material response (`ssp` always uses point 1) |
 
@@ -378,6 +455,9 @@ per-point `material`/`integrPoint` response (§7).
 | `LogStrain2D` finite-strain material adaptor (`33016`) | **SHIPPED** (#536) — the `setTrialF` seam `-geom finite` drives |
 | Gradient-damage / phase-field localization (T1/T2) | research frontier — [[26_ladruno_plane_frontier_adr]] |
 | Element-level `-initStrain` | not planned — use `InitStrainNDMaterial` / `StagedStrain` (§5.4) |
+| Axisymmetric triangles (`LadrunoCST` / `LadrunoLST` `-type AxiSymmetric`) | follow-up (WP-294 G21 shipped the quad only; LST first) |
+| Axisymmetric `ssp` / `eas` / `-geom finite` / `-bulkViscosity` | refused at parse; each needs its own hoop-term derivation |
+| Axisymmetric through the material's 3D view (materials without a 4-component view, e.g. PM4Sand) | follow-up; today refused |
 
 ---
 
@@ -392,6 +472,7 @@ per-point `material`/`integrPoint` response (§7).
 | Crack-band | `getCharacteristicLength()` (`√A` / `√(2A)`); `damageScale()` reads the cached `"damage"` probe (ssp) |
 | Residual / tangent | `getResistingForce` (`∫Bᵀσ` − body − pressure − Q), `getTangentStiff` (`∫BᵀDB`), `getInitialStiff` (cached `*Ki`) |
 | Mass / loads | `getMass` (lumped), `addLoad` (`SelfWeight`), `setPressureLoadAtNodes` (consistent edge pressure) |
+| AxiSymmetric (WP-294 G21) | `planeType == 3`; `gaussRadius`, `computeShapeBarAxi`, `formBaxi`, `updateAxi`, `formAxiK`, `formAxiP`, `formAxiMass`, `setPressureLoadAtNodesAxi` (one section at the end of `LadrunoQuad.cpp`); refusals in `OPS_LadrunoQuad.cpp`; `constructedOK()` replaces the constructor's `exit(-1)` |
 | Serialization | `sendSelf`/`recvSelf` carry tag/thickness/body/pressure/rho/formulation/planeType + Rayleigh + material tags; SSP state & `B` recomputed in `setDomain` on receive (the cached damage probe is dropped in `recvSelf` so it can't dangle) |
 | Plumbing | `classTags.h` (33007 / 33008), `FEM_ObjectBrokerAllClasses.cpp`, `OpenSeesElementCommands.cpp`, CMake — see [[LEDGER_vanilla_files]] |
 
@@ -415,6 +496,27 @@ Zone-A battery `tests/test_ladrunoPlane_element.py`:
 - **Crack-band `lch`:** `√(a·b)` for a stretched quad, `√(p·q)` for a right-triangle
   CST (≠ min edge).
 - **Guards:** `eas` refused, `bbar`+PlaneStress refused, `ssp` builds.
+
+Axisymmetric (`tests/test_wp294_g21_axisym_quad.py`, oracle `tests/_testbed/axiq4_ref.py`,
+an independent numpy element; numbers on the WP-294 build):
+
+- **Affine patch** (distorted 3x3 with the axis, u_r = c₁r, u_z = c₄z + d): nodal error
+  1.7e-16 / 6.1e-16 (std / bbar), Gauss-point stress = D[c₁, c₄, c₁, 0] to 1.8e-15,
+  hoop strain = c₁ to 3e-18; the force-driven twin gives the uniform stress.
+- **Measures:** total mass ρθ∫r dA, body force, the closed-form `-pressure` vector,
+  `-thick 2π` = 2π × per radian.
+- **Lamé cylinder** (a = 1, b = 2, n = 16 / 32): u_r(a) error std 6.46e-4 → 1.62e-4,
+  bbar 2.46e-4 → 6.16e-5 (order 2.0); ν = 0.4999 bbar 2.71e-4, std 0.504 (locks).
+- **Circular footing** (Boussinesq, exact data on the far boundary, n = 16/32/64):
+  w(a) error std 1.17e-2 / 3.54e-3 / 1.04e-3, bbar 8.85e-3 / 2.63e-3 / 7.64e-4
+  (order 1.8); w(0) 5.4e-4 / 7.5e-4 at n = 64. Equal to the oracle to 1e-14.
+- **LadrunoHS drained TXC** (Dense Hostun, soft Bangkok clay, HSsmall; 400 steps):
+  one axisymmetric cell and a distorted 2x3 cell against the `stdBrick` path of the
+  validation suite: |Δq| ≤ 6.7e-10 q_max, |Δε_v| ≤ 4.5e-12, |Δγᵖ| ≤ 7.2e-12.
+- **Consistent tangent** (LadrunoHS, plastic, distorted element): ‖K − K_FD‖/‖K_FD‖
+  4.2e-8 / 4.6e-8; staging and `K0y` (σ_rr = σ_θθ = K0 σ_zz), database save/restore
+  mid-plastic, 1/2/4 threads bit-identical, responses and XML tags, the radial
+  excitation refusal, Tcl parity.
 
 ---
 
@@ -444,13 +546,25 @@ ops.element('LadrunoQuad', 5, 16,17,18,19, 20, '-type', 'PlaneStrain')
 
 # ── self-weight / body force ──
 ops.element('LadrunoQuad', 6, 20,21,22,23, 1, '-body', 0.0, -9.81*rho)
+
+# ── axisymmetric drained triaxial cell (x = r, y = z; one element, r in [0, R]) ──
+ops.nDMaterial('LadrunoHS', 30, 37000, 29600, 90000, 0.5, 0.0, 41.0, 14.0, '-sig0', s3)
+ops.element('LadrunoQuad', 7, 1,2,3,4, 30, '-type', 'AxiSymmetric', '-formulation', 'bbar')
+ops.fix(1, 1, 1); ops.fix(2, 0, 1); ops.fix(4, 1, 0)        # axis u_r = 0, base u_z = 0
+ops.load(2, -s3*R*H/2, 0.0); ops.load(3, -s3*R*H/2, 0.0)    # cell pressure on r = R, per radian
+# then a displacement (sp) on the top nodes, as for a brick
+
+# ── circular footing of radius a: per-radian consistent nodal loads on the surface ──
+# each surface segment r1 -> r2 under q:  F1 = q(r2-r1)(2r1+r2)/6,  F2 = q(r2-r1)(r1+2r2)/6
+# fix u_r on the axis nodes; -thick 6.283185307179586 gives full-ring forces instead
 ```
 
 ### apeGmsh
 For a 2D structural mesh, emit `LadrunoQuad` per quad face (`-formulation ssp` for
 nonlinear/softening, `bbar` for verification plane-strain), `LadrunoCST` only where
 the mesh is genuinely triangular, passing `-type`, `-thick`, and the resolved
-`nDMaterial` tag.
+`nDMaterial` tag. For an axisymmetric model pass `-type AxiSymmetric` and give the
+loads per radian (r-weighted), §4.1.
 
 ---
 
