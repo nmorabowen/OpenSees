@@ -38,11 +38,13 @@ status: "fixed (WP-285 G07 floor, owner decisions 2026-12-10: + 1e-3 C_e at a fu
   q_lim == 0.0, no new tolerance. An isotropic force-driven load from that point still cannot start,
   bounded as before G07 (NormDispIncr 292 / 73 / 18 after 100 iterations at N = 1 / 4 / 16; a
   singular K, 1.59e15, between the routing and part 3): the floor is a regularisation, not a
-  compressive stiffness (#1271). Every stress-free point with c' > 0 is mode 0 with q_lim > 0 and
+  compressive stiffness (#1271). At the default sigma_t = 0 (or any sigma_t when
+  c' cot phi' <= p_min) every stress-free point with c' > 0 is mode 0 with q_lim > 0 and
   keeps the unfloored 2 G I_dev, as decided, so an isotropic force-driven start there meets a
   singular K (NormDispIncr 2.29e15 at c' = 0.02, 4.57e14 at c' = 1, N = 1): a G07 regression for
   0 < c' cot phi' <= p_min (c' = 0.02 had 1e-3 C_e before G07), older than WP-285 for
-  c' cot phi' > p_min (c' = 1). An oedometer, or a gravity block with rollers, starts. Gates:
+  c' cot phi' > p_min (c' = 1; by code reading, not measured on a pre-WP-285 build). With
+  sigma_t > 0 and c' cot phi' > p_min, p_cut < 0 and a stress-free point stays elastic. An oedometer, or a gravity block with rollers, starts. Gates:
   `tests/test_wp285_hs_tension_floor.py` (the c' = 1 hold re-settles; c' = 5 guard; the stress-free
   first tangent, c' 0 / 0.02 / 1), kernel_check exit 34 (state bit for bit with and without the
   floor, C_alg the floor form exactly, untouched elsewhere, nothing done when doTangent is false;
