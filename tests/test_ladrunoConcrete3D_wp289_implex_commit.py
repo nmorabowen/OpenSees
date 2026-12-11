@@ -139,7 +139,8 @@ def test_deferred_trial_runs_no_return_map():
 # G1 / G5: the #1231 class commits explicitly instead of refusing
 # ---------------------------------------------------------------------------------------------------------------------
 def _c4(opts, ele="LadrunoBrick", extra_steps=0):
-    """The assessment's c4 deck: 40 steps to 40 eps_cr along (1, -0.2, -0.2), one 0.6 step along x, then `extra_steps`
+    """The assessment's c4 deck: 40 steps to 40 eps_cr along (1, -0.2, -0.2), one 0.8 step along x (WP-295: 0.6 is a
+    `deterministic` knife-edge, see test_ladrunoConcrete3D_assessment_pins._c4_step), then `extra_steps`
     steps holding the strain. Returns (codes after the preload, GP1 stress, fallbacks)."""
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
@@ -149,7 +150,7 @@ def _c4(opts, ele="LadrunoBrick", extra_steps=0):
     ops.element(ele, 1, *range(1, 9), 1)
     npre = 40
     e0 = (40.0 * _ECR, -0.2 * 40.0 * _ECR, -0.2 * 40.0 * _ECR)
-    e1 = (e0[0] + 0.6, e0[1], e0[2])
+    e1 = (e0[0] + 0.8, e0[1], e0[2])
     tag = 0
     for i, c in _CUBE.items():
         for d in range(3):
@@ -170,7 +171,8 @@ def _c4(opts, ele="LadrunoBrick", extra_steps=0):
     codes = [ops.analyze(1) for _ in range(1 + extra_steps)]
     sig = list(ops.eleResponse(1, "material", 1, "stress"))
     # summed over the 8 Gauss points: the homogeneous deck's points drift apart by round-off, and under `deterministic`
-    # some converge their companion on the wild step while others fall back (measured: GP 1 converges, 4 of 8 fall back)
+    # some converge their companion on the wild step while others fall back (measured at 0.8: GP 1 converges, 3 of 8 fall back,
+    # which 3 depends on round-off: they differ between the Jacobi and the SD eigensolver; at 0.6 it was 4 of 8)
     fb = sum(ops.eleResponse(1, "material", g, "implexFallbacks")[0] for g in range(1, 9)) if ele == "LadrunoBrick" else None
     return codes, sig, fb
 
@@ -186,7 +188,7 @@ def test_g1_c4_wild_step_commits_explicitly_and_continues(mode):
 @pytest.mark.parametrize("mode", ["refuse", "deterministic"])
 def test_g1_implex_control_still_refuses_the_wild_step_at_the_trial(mode):
     codes, _, _ = _c4(("-subIncr", mode, "-implexControl", 1.0e300, 0.0))
-    assert codes[0] < 0, f"-implexControl keeps the trial-time companion, which refuses the 0.6 step ({codes})"
+    assert codes[0] < 0, f"-implexControl keeps the trial-time companion, which refuses the 0.8 step ({codes})"
 
 
 def test_g5_discarding_host_does_not_abort_on_a_commit_refusal():
