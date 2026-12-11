@@ -3576,6 +3576,66 @@ inline int returnMap(const Params& mp, const double strain[6], const State& inRa
     return status;
 }
 
+// ===========================================================================
+// WP-289 (ADR-288 D1): the IMPL-EX trial WITHOUT the implicit companion. The reported stress and secant of Tier-2 are
+// built from the committed state alone (implexExplicit), so the trial needs no return map: the companion runs once, at
+// commit (the wrapper's commitState, through returnMap at the converged strain). Same stress, same secant and the same
+// plan as returnMap's Tier-2 branch, bit for bit; the status is the explicit stress's own (0, or 2 when it is not
+// finite), never the companion's. The caller handles a CRUSHED point (inRaw.wc >= omegaDead) through returnMap, whose
+// crushed branch runs no return map either. wtX/wcX (optional) = the frozen (extrapolated) damages.
+// ===========================================================================
+inline int implexDeferredTrial(const Params& mp, const double strain[6], const State& inRaw, double dt,
+                               double sigma[6], double Dtan6[6][6], bool doTangent, TangentPlan* plan,
+                               double* wtX = nullptr, double* wcX = nullptr)
+{
+    if (!doTangent) plan = nullptr;
+    double w[3], V[3][3], wt_x = 0.0, wc_x = 0.0;
+    implexExplicit(mp, strain, inRaw, dt, sigma, w, V, wt_x, wc_x);
+    int status = 0;
+    for (int i = 0; i < 6; ++i) if (!std::isfinite(sigma[i])) status = 2;
+    if (plan) {
+        plan->kind = TangentPlan::IMPLEX; plan->status = status; plan->wtX = wt_x; plan->wcX = wc_x;
+        for (int a = 0; a < 3; ++a) { plan->w[a] = w[a]; for (int b = 0; b < 3; ++b) plan->V[a][b] = V[a][b]; }
+    } else if (doTangent) implexSecantTangent(mp, w, V, wt_x, wc_x, Dtan6);
+    if (wtX) *wtX = wt_x;
+    if (wcX) *wcX = wc_x;
+    return status;
+}
+
+// ===========================================================================
+// WP-289 (ADR-288 D2): the EXPLICIT COMMIT, for a commit whose implicit companion failed. Commits the extrapolated state
+// that produced the reported stress: damages w~ = w_n + r dw_n (clamped as the trial clamped them), the plastic strain
+// advanced by r depl_n (so sigEff is the trial's elastic predictor sig_bar_x and eps - C^-1 sigEff = epl_n + r depl_n),
+// the nominal stress = the reported explicit one. kappa_p and the damage-drive histories are HELD at their committed
+// values: the next companion measures its drives against them, so the growth this step skipped is taken up there,
+// instead of a guessed history increment that damagedUpdate could not undo. Next-step increments dwt = w~ - w_n,
+// dwc = w~ - w_n, depl = r depl_n, dt_n = dt: the point keeps extrapolating at its last known rate. subInfo = -1.
+// ===========================================================================
+inline void implexExplicitCommit(const Params& mp, const double strain[6], const State& inRaw, double dt, State& out,
+                                 double* wtX = nullptr, double* wcX = nullptr)
+{
+    const double r = implexRatio(mp, inRaw, dt);
+    double wt_x = 0.0, wc_x = 0.0;
+    implexDamageX(r, inRaw, wt_x, wc_x);
+    double deps_eff[6];
+    for (int i = 0; i < 6; ++i) deps_eff[i] = (strain[i] - inRaw.eps[i]) - r * inRaw.depl[i];
+    double sig_bar_x[6];
+    elasticPredTensor(inRaw.sigEff, deps_eff, mp, sig_bar_x);
+    double sigma[6], w[3], V[3][3], wt2 = 0.0, wc2 = 0.0;
+    implexExplicit(mp, strain, inRaw, dt, sigma, w, V, wt2, wc2);
+    out = inRaw;                                            // kappa_p and the damage-drive histories held
+    for (int i = 0; i < 6; ++i) {
+        out.eps[i] = strain[i]; out.sigEff[i] = sig_bar_x[i]; out.sig[i] = sigma[i];
+        out.depl[i] = r * inRaw.depl[i];
+    }
+    out.wt = wt_x; out.wc = wc_x;
+    out.dwt = wt_x - inRaw.wt; out.dwc = wc_x - inRaw.wc;
+    out.dt_n = (dt > 0.0) ? dt : inRaw.dt_n;
+    out.subInfo = -1;
+    if (wtX) *wtX = wt_x;
+    if (wcX) *wcX = wc_x;
+}
+
 // WP-260c2: the tangent a deferred trial (returnMap(..., plan)) would have formed, from the plan alone (pure: no
 // return map, no committed state, no global). mp = the trial's Params. Repeatable: the same plan gives the same bits.
 inline void planTangent(const Params& mp, const TangentPlan& plan, double Dtan6[6][6])
