@@ -1460,21 +1460,41 @@ void  LadrunoBrick::formResidAndTangent(int tang_flag)
 
   double xsj;
   double volume = 0.0;
-  static thread_local double dvol[numberGauss];
-  static thread_local double gaussPoint[3];
-  static thread_local double shp[nShape][numberNodes];
-  static thread_local double Shape[nShape][numberNodes][numberGauss];
-  static thread_local double shpBar[nShape][numberNodes];
-  static thread_local Vector residJ(ndf);
-  static thread_local Vector bodyForce(numberNodes * ndf);   // external (global-frame) body load
-  static thread_local Matrix stiffJK(ndf, ndf);
-  static thread_local Vector stress(nstress);
-  static thread_local Vector dampingStress(nstress);
-  static thread_local Matrix dd(nstress, nstress);
-  static thread_local Matrix BJ(nstress, ndf);
-  static thread_local Matrix BJtran(ndf, nstress);
-  static thread_local Matrix BK(nstress, ndf);
-  static thread_local Matrix BJtranD(ndf, nstress);
+  // WP-260f (serial cost, timing job 15274: elem.tangent +61%, elem.residual +25%
+  // at 1 thread): the per-thread scratch is taken ONCE per call. Every use of a
+  // dynamically initialised thread_local goes through its init guard and a TLS
+  // lookup, and the J x K loop below uses this scratch about 44 times per pass.
+  // The plain arrays are written in full before they are read, so they live on
+  // the stack (private to the thread, no lookup); the Matrix/Vector scratch stays
+  // thread_local (a stack Matrix allocates) and is reached through a reference.
+  // Same storage, same operations, same order: results are bit-identical.
+  double dvol[numberGauss];
+  double gaussPoint[3];
+  double shp[nShape][numberNodes];
+  double Shape[nShape][numberNodes][numberGauss];
+  double shpBar[nShape][numberNodes];
+  static thread_local Vector tlResidJ(ndf);
+  static thread_local Vector tlBodyForce(numberNodes * ndf);   // external (global-frame) body load
+  static thread_local Matrix tlStiffJK(ndf, ndf);
+  static thread_local Vector tlStress(nstress);
+  static thread_local Vector tlDampingStress(nstress);
+  static thread_local Matrix tlDd(nstress, nstress);
+  static thread_local Matrix tlBJ(nstress, ndf);
+  static thread_local Matrix tlBJtran(ndf, nstress);
+  static thread_local Matrix tlBK(nstress, ndf);
+  static thread_local Matrix tlBJtranD(ndf, nstress);
+  Vector &residJ = tlResidJ;
+  Vector &bodyForce = tlBodyForce;
+  Matrix &stiffJK = tlStiffJK;
+  Vector &stress = tlStress;
+  Vector &dampingStress = tlDampingStress;
+  Matrix &dd = tlDd;
+  Matrix &BJ = tlBJ;
+  Matrix &BJtran = tlBJtran;
+  Matrix &BK = tlBK;
+  Matrix &BJtranD = tlBJtranD;
+  Matrix &stiff = LadrunoBrick::stiff;   // the class's per-thread buffers (qualified:
+  Vector &resid = LadrunoBrick::resid;   // the local names shadow the members)
 
   const bool useBbar = (formulation == Formulation::BBAR);
 
@@ -2256,9 +2276,14 @@ LadrunoBrick::computeB(int node, const double shp[4][8])
 const Matrix &
 LadrunoBrick::computeBbar(int node, const double shp[4][8], const double shpBar[4][8])
 {
-  static thread_local Matrix Bbar(6, 3);
-  static thread_local double Bdev[3][3];
-  static thread_local double BbarVol[3][3];
+  // WP-260f (serial cost): take the thread_local once per call. Every use of a
+  // dynamically initialised thread_local goes through its guard and TLS lookup;
+  // in the B-bar assembly this function runs 72 times per Gauss point. Bdev and
+  // BbarVol are written in full before they are read, so they live on the stack.
+  static thread_local Matrix tlBbar(6, 3);
+  Matrix &Bbar = tlBbar;
+  double Bdev[3][3];
+  double BbarVol[3][3];
   static const double one3 = 1.0 / 3.0;
 
   Bbar.Zero();
