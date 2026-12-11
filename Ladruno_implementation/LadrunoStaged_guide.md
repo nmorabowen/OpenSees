@@ -18,6 +18,7 @@ related:
   - "[[LadrunoBrick_reference]]"
   - "[[solid_transformation_wrapper]]"
   - "[[Ladruno_materials_guide]]"
+  - "[[210_ladruno_hs_plan]]"
 tags:
   - material
   - staged-analysis
@@ -81,6 +82,7 @@ increment.
 | **Large-deformation staged construction** — appending finite-strain bricks onto a mesh that has already deformed substantially | `InitDefGrad( LogStrain( realMat ) )` + `-geom finite` | objective birth gradient $\mathbf F_0$; survives large rotation/stretch at birth |
 | **Staged build *with* a prestress** (small strain) | `StagedStrain( InitStrain( realMat, ε_pre ) )` | composes — born carrying exactly $\sigma(\varepsilon_{\text{pre}})$, no inherited geometric stress (§6) |
 | **Multi-lift sequence** (several appends at different stages) | either member | each append is a fresh wrapper instance ⇒ each captures its *own* birth state automatically |
+| **Soil staged construction with `LadrunoHS`** — an embankment lift, a backfill, a fill against a displaced wall, then excavation by element removal | `StagedStrain( LadrunoHS on the fill's own stress-free tag )` | born stress-free and normally consolidated at the deformed geometry, as PLAXIS activates a cluster; plain HS books the birth strain into its first increment (§8.5, WP-294 G20) |
 
 > [!tip] Pick the member by **strain regime**, not by element
 > `StagedStrain` is **additive** ($\boldsymbol\varepsilon_{\text{rel}}=\boldsymbol\varepsilon-\boldsymbol\varepsilon_0$) and therefore correct for **small strain
@@ -479,6 +481,40 @@ F0 = ops.eleResponse(1, "material", 1, "F0")
 > under large rotation (the dSNPO §14.11 boundary — see [[LadrunoJ2_guide]] §10.1);
 > for finite kinematic hardening use `LadrunoJ2Finite` instead.
 
+### 8.5 Soil staged construction with `LadrunoHS` (WP-294 G20)
+
+`StagedStrain` over a `LadrunoHS` / `LadrunoHSSmall` tag is the general activation route for a
+soil layer: the new element is born at the birth apex ($p_{min}\mathbf I$, 0.1 kPa at the
+defaults) with zero relative strain and zero $\gamma^p$, takes the tag's stage from the HS
+registry, and is normally consolidated as it is loaded. The full recipe (the fill's own tag, the
+first increment, removal, the stage flip) is in [[210_ladruno_hs_plan]] "Activation, removal
+and staged construction".
+
+```tcl
+# the ground (tag 1) went through stage-0 gravity and updateMaterialStage -material 1 -stage 1
+nDMaterial LadrunoHS    2 30000 30000 90000 0.5 0 35 5 -substep 1e-4 ;# the fill: own tag, stress-free, POP 0, OCR 1
+nDMaterial StagedStrain 3 2                                        ;# born stress-free at the deformed geometry
+node 23 0 11; node 24 1 11; fix 23 1 0; fix 24 1 0
+element quad 11 21 22 24 23 1.0 PlaneStrain 3                      ;# bbarQuad and LadrunoQuad tested alike
+# its self-weight in steps whose first vertical stress at the top is >= 2 p_min
+```
+
+- **Why the wrapper matters for HS.** `Domain::addElement` evaluates a new element once at the
+  current nodal displacements. Plain HS takes that strain as its first increment: a quad born on
+  nodes displaced in simple shear 0.01 books $\gamma^p$ = 0.01 at a stress-free c' = 0 point
+  (quirk `WP-294-plain-activation-loads-the-birth-strain`); `StagedStrain` gives $\gamma^p$ = 0.
+- **A layer on a free surface** (an embankment lift on a settled ground) gets the same stresses
+  through plain elements or nodes moved first with `setNodeDisp -commit` (measured to 4e-13 on a
+  1D column), because equilibrium fixes the converged strain there. The displacements differ:
+  plain and `setNodeDisp` are born at the mesh geometry, `StagedStrain` at the deformed one, so
+  the new layer's compression on the test column is 18.1 mm against 11.2 mm (the first new
+  element's birth stretch).
+- **Not the tag of the ground with `-sig0` or `-pop`.** Every instance of an HS tag starts from
+  the tag's start state: on a `-sig0` tag the new layer is born at sig0 and expands; on a
+  stress-free `-pop` tag it is born overconsolidated (the POP pre-state's $p_p$ and
+  $\gamma^p$). `StagedStrain` does not change that: it removes the birth STRAIN, not the start
+  STATE. Give the fill its own stress-free tag.
+
 ---
 
 ## 9. Verification and validation
@@ -513,6 +549,21 @@ Run through `FourNodeQuad` (2D) and `stdBrick` (3D):
 | **composition `StagedStrain∘InitStrain`** | born stress independent of the birth deformation and equal to $\boldsymbol\sigma(\varepsilon_{\text{pre}})$ |
 | **graceful failure** | succeeds on a non-3D inner exactly where `InitStrain` `exit(-1)`s |
 
+### 9.3 `StagedStrain` over `LadrunoHS` — `tests/test_wp294_g20_hs_activation_removal.py` (WP-294 G20)
+
+A plane-strain oedometric column (10 elements through stage-0 gravity and the flip, then 4
+added and their self-weight ramped in 10 steps) against the same column built in one piece:
+
+| Test intent | What it pins |
+|---|---|
+| stress-free activation, `quad` plain / `setNodeDisp` / `StagedStrain`, `bbarQuad` and `LadrunoQuad` with `StagedStrain`, the fill on its own tag | sxx, syy, $p_p$, $\gamma^p$ of the new layer equal the one-piece column within 1e-6 at every step (measured 4e-13); NC at the end ($p_p = p_{eq}$) |
+| activation on a `-sig0` / stress-free `-pop` tag | born at sig0 / with the POP pre-state's $p_p$ (exact formula) and $\gamma^p > 0$: the tag's start state, not PLAXIS's NC rule |
+| the birth strain (quad born on nodes sheared 0.01) | plain HS: $\gamma^p$ = 0.01 (quirk pin); `StagedStrain`: $\gamma^p$ = 0, relative strain 0, stress at the apex $-p_{min}$ |
+| removal, ramped equivalent force / one shot under KrylovNewton and NewtonLineSearch | every step converges; the remaining column unloads elastically: syy back to its own-weight value, $p_p$ and $\gamma^p$ unchanged, regime 0 |
+| the HS stage registry | stage 1 survives the removal of every element of the tag; `updateMaterialStage` with no element of the tag is lost (quirk pin) |
+| threads | activation and removal on a stdBrick column bit-identical at 1 and 4 threads |
+| first increment from a stress-free c' = 0 point | 2 $p_{min}$ starts; 0.5 $p_{min}$ does not (G20-F1, strict xfail, follow-up) |
+
 ---
 
 ## 10. Limitations and deferred work
@@ -531,6 +582,20 @@ Run through `FourNodeQuad` (2D) and `stdBrick` (3D):
 >   wrapper; the small-strain `StagedStrain ∘ InitStrain` route has no finite analog
 >   (§6.3). Deferred (v2) for `InitDefGrad`: a `totalStrain` recorder channel (Hencky
 >   from $X_{\text{ref}}$, on top of the default *relative* Hencky channel).
+> - **Removal is deletion, not deactivation.** `remove element` takes the element out at
+>   once, so what remains sees the full load reversal in one step (plain Newton 2-cycles there
+>   with `LadrunoHS`). Ramp the removed action off as equivalent nodal forces (removed loads
+>   minus the removed elements' resisting force at the kept nodes, Path series 1 → 0), or use
+>   KrylovNewton / NewtonLineSearch for that step ([[210_ladruno_hs_plan]], WP-294 G20).
+> - **An Element recorder on a removed element crashes the run.** It keeps the element's
+>   `Response` objects and calls them at the next `record`: the next `analyze` segfaults
+>   (quirk `WP-294-element-recorder-on-removed-element-segfaults`, a follow-up). Record
+>   elements that will be removed in a separate recorder and `remove recorder` it first.
+> - **Birth geometry against PLAXIS, unverified.** `StagedStrain` is born at the deformed
+>   geometry; plain elements and `setNodeDisp` at the mesh geometry. On a layer on a free
+>   surface the stresses are the same and the displacements differ by the birth stretch.
+>   Which convention PLAXIS uses for an activated cluster is not verified here (no manual
+>   available locally).
 
 > [!note] Do not re-add the PK1 push-back
 > The single most likely correctness mistake when touching `InitDefGrad` is to add a
@@ -556,6 +621,8 @@ Run through `FourNodeQuad` (2D) and `stdBrick` (3D):
 - [[Ladruno_materials_guide]] — the material catalog (§4.2/§4.3 staged wrappers, §7
   composition rules).
 - [[LEDGER_implementations]] — authoritative class-tag + PR registry.
+- [[210_ladruno_hs_plan]] — `LadrunoHS`; its "Activation, removal and staged construction"
+  section is the soil staged-construction recipe behind §8.5 (WP-294 G20).
 
 **Theory**
 - de Souza Neto, Perić & Owen (2008), *Computational Methods for Plasticity* — Ch. 14
@@ -567,4 +634,5 @@ Run through `FourNodeQuad` (2D) and `stdBrick` (3D):
 **Source**
 - `SRC/material/nD/InitDefGradNDMaterial.{h,cpp}` (classTag 33013),
   `SRC/material/nD/StagedStrainNDMaterial.{h,cpp}` (classTag 33014).
-- Tests: `tests/test_initDefGrad_material.py`, `tests/test_stagedStrain_material.py`.
+- Tests: `tests/test_initDefGrad_material.py`, `tests/test_stagedStrain_material.py`,
+  `tests/test_wp294_g20_hs_activation_removal.py` (`StagedStrain` over `LadrunoHS`).
