@@ -940,7 +940,9 @@ const Vector &  LadrunoBrick::getResistingForce(void)
 
 const Vector &  LadrunoBrick::getResistingForceIncInertia(void)
 {
-  static thread_local Vector res(24);
+  static thread_local Vector tlRes(24);
+  Vector &res = tlRes;                   // WP-260f: one thread_local lookup per call
+  Vector &resid = LadrunoBrick::resid;
 
   formResidAndTangent(0);
   // ADR-87 D2 gate -- before inertia and Rayleigh damping are added, so the
@@ -984,10 +986,17 @@ void   LadrunoBrick::formInertiaTerms(int tangFlag)
 
   double xsj;
   double dvol[numberGauss];
-  static thread_local double shp[nShape][numberNodes];
-  static thread_local double Shape[nShape][numberNodes][numberGauss];
-  static thread_local double gaussPoint[ndm];
-  static thread_local Vector momentum(ndf);
+  // WP-260f (serial cost, timing job 15304: brick.inertia +73% at 1 thread): as in
+  // formResidAndTangent, the plain arrays live on the stack (written in full
+  // before they are read) and the Matrix/Vector scratch is reached through
+  // references bound once per call. Same storage, same operations, same order.
+  double shp[nShape][numberNodes];
+  double Shape[nShape][numberNodes][numberGauss];
+  double gaussPoint[ndm];
+  static thread_local Vector tlMomentum(ndf);
+  Vector &momentum = tlMomentum;
+  Matrix &mass = LadrunoBrick::mass;     // the class's per-thread buffers (qualified:
+  Vector &resid = LadrunoBrick::resid;   // the local names shadow the members)
   double mL[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};   // Ladruno (WP-139): lumped nodal mass
 
   double temp, rho, massJK;
@@ -1483,6 +1492,7 @@ void  LadrunoBrick::formResidAndTangent(int tang_flag)
   static thread_local Matrix tlBJtran(ndf, nstress);
   static thread_local Matrix tlBK(nstress, ndf);
   static thread_local Matrix tlBJtranD(ndf, nstress);
+  static thread_local Vector tlDForce(ndf);                    // damping force (element damping only)
   Vector &residJ = tlResidJ;
   Vector &bodyForce = tlBodyForce;
   Matrix &stiffJK = tlStiffJK;
@@ -1618,7 +1628,7 @@ void  LadrunoBrick::formResidAndTangent(int tang_flag)
       residJ.addMatrixVector(0.0, BJtran, stress, 1.0);
 
       if (theDamping[i]) {
-        static thread_local Vector dForce(ndf);
+        Vector &dForce = tlDForce;
         dForce.addMatrixVector(0.0, BJtran, dampingStress, 1.0);
         residJ += dForce;
       }
