@@ -135,7 +135,7 @@ static T gsec_T(const HSParams& p, const HSState& st_n, const T eps[6], double s
   double gam0 = std::sqrt(std::max(0.0, 2.0 * s0));
   T dgam = gam1 - gam0;
   double m_fac = st_n.is_virgin ? 1.0 : 2.0;
-  double c_h = 0.385 / (m_fac * std::max(1.0e-12, p.gamma_07));
+  double c_h = 0.385 / (m_fac * std::max(1.0e-12, p.gamma07_k()));
   auto phi = [&](const T& g, T& gt) -> T {   // phi_hssmall_integral
     double gam_cut = (std::sqrt(G0 / Gur) - 1.0) / c_h;
     if (g <= gam_cut) {
@@ -288,8 +288,8 @@ static void old_hssmall_predictor(
   // backbone (m_fac=1) beyond gamma_hist_max:
   if (!virgin_new && st_n.gamma_hist_max > 0.0 &&
       gam_dev_new > st_n.gamma_hist_max + 1.0e-12 && dgam > 1.0e-12 && gam1 > 1.0e-14) {
-    double c_h_m = 0.385 / (2.0 * std::max(1.0e-12, p.gamma_07));
-    double c_h_v = 0.385 / std::max(1.0e-12, p.gamma_07);
+    double c_h_m = 0.385 / (2.0 * std::max(1.0e-12, p.gamma07_k()));
+    double c_h_v = 0.385 / std::max(1.0e-12, p.gamma07_k());
 
     double gam_v0 = std::max(st_n.gamma_hist_max, gam_dev_new - dgam);
     double dgam_v = std::max(0.0, gam_dev_new - gam_v0);
@@ -345,7 +345,7 @@ static void old_hssmall_predictor(
   }
 
   double m_fac = virgin_new ? 1.0 : 2.0;
-  double c_h   = 0.385 / (m_fac * std::max(1.0e-12, p.gamma_07));
+  double c_h   = 0.385 / (m_fac * std::max(1.0e-12, p.gamma07_k()));
 
   double phi1 = 0.0, gt1 = Gur, phi0 = 0.0, gt0 = Gur;
   phi_hssmall_integral(G0, Gur, c_h, gam1, phi1, gt1);
@@ -1878,6 +1878,23 @@ int main() {
     fdc_leg("hss_partial_reversal_" + s, pr, r2, PR_E2);
     fdc_leg("hss_partial_synthetic_" + s, ph, h1, e_ps);
     fdc_leg("hs_shear_" + s, p, init_state(p, SIG_OCR, 15.0), E_SH);
+    // WP-293 (G10): -smallStrainMeasure plaxis, every gamma_07 read through HSParams::gamma07_k()
+    // (gamma_07 * 2/sqrt3; the transcriptions above read it too, so under NORM they are verbatim). The
+    // same states and increments on the rescaled gamma: dG_sec/deps against the dual (virgin) and the
+    // Richardson FD (Masing cross), the IMPL-EX tangent, and C_alg against the FD of the return map. The
+    // existing gates judge them (GSEC 1e-9 / 1e-5, IMPLEX 1e-12 and the pre-WP-268 must-miss, FDC 1e-7).
+    {
+      HSParams pp = ph;
+      pp.ss_measure = SS_MEASURE_PLAXIS;
+      pp.finalize();
+      HSState q0 = init_state(pp, SIG_OCR, 5.0);
+      HSState q1 = commit(pp, q0, e_pre), qu = commit(pp, q1, e_unl);
+      gsec_leg("plaxis_virgin_first_" + s, pp, q0, e_pre, true);
+      gsec_leg("plaxis_masing_cross_" + s, pp, qu, e_cross, false);
+      implex_leg("plaxis_hss_virgin_first_" + s, pp, q0, e_pre, true);
+      fdc_leg("plaxis_hss_shear_" + s, pp, q1, e_next);
+      fdc_leg("plaxis_hss_masing_cross_" + s, pp, qu, e_cross);
+    }
   }
 
   // WP-285 (G08): Masing splits after a reset with stage-0 strain (e_dev_ref != 0)

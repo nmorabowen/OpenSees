@@ -125,6 +125,11 @@ class HSParams:
     # a zero strain increment still returns a stress outside the surfaces. False = the nil-step
     # shortcut. HSParams::user_K0nc has no mirror: the oracle has no runtime-update path.
     zero_step_return: bool = False
+    # WP-293 (G10): mirror of HSParams::ss_measure (`-smallStrainMeasure`): "norm" (default, the
+    # kernel's gamma = sqrt(2 e:e)) or "plaxis" (gamma_07 given in PLAXIS's gamma_s = sqrt(3/2 e:e);
+    # every read is gamma_07 * _TWO_OVER_SQRT3, the property gamma07_k). The LAST field: positional
+    # constructions are unchanged.
+    ss_measure: str = "norm"
 
     # Derived constants populated in __post_init__
     phi: float = field(init=False)
@@ -164,6 +169,11 @@ class HSParams:
         # side; `not (c >= 0)` refuses NaN too.
         if not (self.c >= 0.0):
             raise ValueError("Cohesion c must be >= 0.")
+        # WP-293 (G10), mirror of HSParams::finalize.
+        if self.ss_measure not in ("norm", "plaxis"):
+            raise ValueError(f"Unknown ss_measure '{self.ss_measure}' (expected 'norm' or 'plaxis').")
+        if self.ss_measure == "plaxis" and not self.use_small_strain:
+            raise ValueError("ss_measure 'plaxis' needs use_small_strain.")
 
         self.phi = math.radians(self.phi_deg)
         self.psi = math.radians(self.psi_deg)
@@ -218,6 +228,16 @@ class HSParams:
             if self.beta_cap <= 0.0:
                 self.beta_cap = beta_cal
 
+    @property
+    def gamma07_k(self) -> float:
+        """WP-293 (G10), mirror of HSParams::gamma07_k(): gamma_07 in the kernel's measure. "norm":
+        gamma_07 itself (no arithmetic); "plaxis": gamma_07 * _TWO_OVER_SQRT3."""
+        return self.gamma_07 * _TWO_OVER_SQRT3 if self.ss_measure == "plaxis" else self.gamma_07
+
+
+# WP-293 (G10): HSParams::kTwoOverSqrt3, the double nearest 2/sqrt(3) (2.0 / math.sqrt(3.0) is one ulp
+# above it): the literal, not the expression.
+_TWO_OVER_SQRT3 = 1.1547005383792515
 
 PSI_RAMP_FRAC = 0.05  # mirrors HSParams::kPsiRampFrac
 
@@ -866,8 +886,8 @@ def _hssmall_predictor(
         and dgam > 1.0e-12
         and gam1 > 1.0e-14
     ):
-        c_h_m = 0.385 / (2.0 * max(1.0e-12, p.gamma_07))
-        c_h_v = 0.385 / max(1.0e-12, p.gamma_07)
+        c_h_m = 0.385 / (2.0 * max(1.0e-12, p.gamma07_k))
+        c_h_v = 0.385 / max(1.0e-12, p.gamma07_k)
 
         gam_v0 = max(st_n.gamma_hist_max, gam_cur - dgam)
         dgam_v = max(0.0, gam_cur - gam_v0)
@@ -905,7 +925,7 @@ def _hssmall_predictor(
     gam_hist_max_new = max(st_n.gamma_hist_max, gam_cur)
 
     m_fac = 1.0 if virgin_new else 2.0
-    c_h = 0.385 / (m_fac * max(1.0e-12, p.gamma_07))
+    c_h = 0.385 / (m_fac * max(1.0e-12, p.gamma07_k))
 
     phi1, gt1 = _phi_hssmall_integral(G0, Gur, c_h, gam1)
     phi0, _ = _phi_hssmall_integral(G0, Gur, c_h, gam0)

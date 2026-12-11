@@ -62,6 +62,10 @@ mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):
     (<= 1e-5, measured 7.6e-11), the flipped point against its -sig03 twin (<= 1e-12, 1.2e-15),
     and the pre-WP-268 transcription, which measures the rejoin from the strain origin, missing
     the twin (> 1e-3, measured >= 1.04); the same states join FDC (<= 1.6e-11).
+  * plaxis_ rows (WP-293 G10): `-smallStrainMeasure plaxis` reads gamma_07 as gamma_07 * 2/sqrt3
+    (HSParams::gamma07_k(); the transcriptions read it through the accessor too). The HSsmall states
+    and increments again on the rescaled gamma, MC and MN: GSEC virgin (dual) and Masing cross (FD),
+    IMPLEX virgin (with the pre-WP-268 must-miss), FDC shear and Masing cross, under the gates above.
 
 The bit-identity lane compiles tests/ladruno_hs_bitid_dump.cpp (9,552 return-map records
 and 96 direct regime-4 solves, every double printed %a). WP-285 G07 changed the return of
@@ -431,6 +435,27 @@ def test_implex_identity_gate(oracle):
         if kv["small"] == "1" and "continue" not in line:
             # break-the-gate: the pre-WP-268 tangent C_e(G_sec) drops dG_sec/deps
             assert float(kv["err_pre_wp268"]) > GAP_MIN, line
+
+
+def test_g10_plaxis_measure_rows(oracle):
+    """WP-293 (G10): the plaxis_ legs ran (per Lode shape 2 GSEC, 1 IMPLEX, 2 FDC) and are judged by the
+    gates of test_hssmall_dgsec, test_implex_identity_gate and test_return_map_tangent_vs_fd (bars unchanged;
+    repeated here so a missing row cannot pass)."""
+    rows = oracle[1]
+    g = [ln for ln in rows["GSEC"] if ln.split()[1].startswith("plaxis_")]
+    i = [ln for ln in rows["IMPLEX"] if ln.split()[1].startswith("plaxis_")]
+    f = [ln for ln in rows["FDC"] if ln.split()[1].startswith("plaxis_")]
+    assert len(g) == 4 and len(i) == 2 and len(f) == 4, (g, i, f)
+    for line in g:
+        kv = _kv(line)
+        assert kv["bitid"] == "1", line
+        assert float(kv["err"]) <= (1e-9 if kv["ref"] == "dual" else 1e-5), line
+    for line in i:
+        kv = _kv(line)
+        assert kv["bitid"] == "1" and kv["small"] == "1", line
+        assert float(kv["err_shipped"]) <= TOL_IMPLEX and float(kv["err_pre_wp268"]) > GAP_MIN, line
+    for line in f:
+        assert float(_kv(line)["err"]) <= 1e-7, line
 
 
 def _pre_header(td):

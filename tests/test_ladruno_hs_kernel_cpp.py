@@ -34,6 +34,11 @@ verifies:
      tangent at a floored-apex tension return against the no-floor tangent plus the floor form there
      (the harness exits 33; it replaces the pre-WP-285 apex block, exit 7, which pinned
      sigma = p_cut I).
+ 10. WP-293 (G10): `-smallStrainMeasure plaxis` (HSParams::ss_measure, gamma07_k()): the G10 lines
+     (stderr). The constant kTwoOverSqrt3 is the double nearest 2/sqrt(3) (checked exactly here); the
+     PLAXIS path's end state (G10PAR) matches the oracle with ss_measure="plaxis" to <= 1e-12 (the harness
+     exits 32 if the accessor, the predictor's G0 / 1.385 at gamma_s = gamma_07, the rescale identity
+     plaxis(g) == norm(g k) bit for bit, or the FD tangents under PLAXIS fail).
 """
 
 from __future__ import annotations
@@ -472,3 +477,85 @@ def test_cpp17_kernel_g07_floored_apex(tmp_path: Path) -> None:
     for _, _, lode, mode, det, ok in floors:
         assert det == "1" and mode in ("2", "3") and ok == "1", (lode, mode, det, ok)
 
+
+
+def _g10_kernel_constant_is_nearest(k: float) -> bool:
+    """k is the double nearest 2/sqrt(3): the root lies between the midpoints of k and its two neighbours,
+    tested in exact rationals as 3 d^2 < 4 (d > 0), so no square root is evaluated."""
+    from fractions import Fraction
+
+    def below_root(d: Fraction) -> bool:   # d < 2/sqrt(3)  <=>  3 d^2 < 4 (d > 0)
+        return 3 * d * d < 4
+
+    lo, hi = Fraction(math.nextafter(k, 0.0)), Fraction(math.nextafter(k, 2.0))
+    kf = Fraction(k)
+    # 2/sqrt3 lies in [(lo + k)/2, (k + hi)/2]: the lower midpoint is below the root, the upper one not.
+    return below_root((lo + kf) / 2) and not below_root((kf + hi) / 2)
+
+
+def _g10_oracle_path(lode: str):
+    p = hs.HSParams(30000.0, 30000.0, 90000.0, 0.55, 0.0, 38.0, 8.0, K0nc=0.38, lode_shape=lode,
+                    use_small_strain=True, G0_ref=112500.0, gamma_07=2.0e-4, ss_measure="plaxis")
+    st = hs.initialize_state_from_stress(p, np.array([150.0, 95.0, 65.0, 12.0, -8.0, 5.0]), ocr=5.0)
+    path = [[2.0e-4, -1.0e-4, -1.0e-4, 1.5e-4, 0.0, 0.0],
+            [4.0e-4, -2.0e-4, -2.0e-4, 3.0e-4, 0.0, 0.0],
+            [-2.0e-4, 1.0e-4, 1.0e-4, -1.5e-4, 0.0, 0.0],
+            [3.2e-4, -1.4e-4, -1.5e-4, 2.5e-4, -2.0e-5, 1.0e-5],
+            [1.4e-3, -6.0e-4, -5.0e-4, 4.0e-4, -1.0e-4, 1.0e-4],
+            [2.4e-3, -1.0e-3, -9.0e-4, 6.0e-4, -1.0e-4, 1.0e-4]]
+    reg = "elastic"
+    for e in path:
+        st, _, reg = hs.return_map_3d(p, st, np.array(e))
+    return st, reg
+
+
+def test_cpp17_kernel_g10_plaxis_measure(tmp_path: Path) -> None:
+    """WP-293 (G10): `-smallStrainMeasure plaxis` reads gamma_07 as gamma_07 * kTwoOverSqrt3 (PLAXIS's
+    gamma_s = sqrt(3/2 e:e) against the kernel's gamma = sqrt(2 e:e)). The harness exits 32 on a failed
+    gate (the comment block above check_g10_plaxis_measure); here the G10 lines (stderr) are read back, so
+    a block that stopped printing fails too. Bars, fixed before the first run (wave-c/G10/declarations_after.md):
+      K      kTwoOverSqrt3 == 1.1547005383792515 and it is the double nearest 2/sqrt(3) (exact rationals);
+      PATH   per Lode shape the path reaches shear yielding (regime 1) and its virgin flags go 1 -> 0 (the
+             reversal) -> 1 (the rejoin past the maximum): the rescale identity ran through every branch;
+             the unscaled control differs by > 1e-3 kPa;
+      PAR    the PLAXIS path's end state against tests/ladruno_hs_reference.py with ss_measure="plaxis":
+             rel < 1e-12 (this file's bar for state fields; denominator max(1, |v|) for stresses and
+             p_p, max(gamma_07, |v|) for gamma_p, gamma_hist_max and H), regime and virgin exactly."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    assert "G10 OK" in stderr, stderr[-3000:]
+    k_rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("G10 K ")]
+    assert len(k_rows) == 1, stderr[-3000:]
+    k = float(k_rows[0][2])
+    assert k == 1.1547005383792515 == hs._TWO_OVER_SQRT3
+    assert _g10_kernel_constant_is_nearest(k)
+    assert not _g10_kernel_constant_is_nearest(2.0 / math.sqrt(3.0))   # the expression is one ulp off
+
+    paths = [ln for ln in stderr.splitlines() if ln.startswith("G10PATH ")]
+    assert len(paths) == 2, stderr[-3000:]
+    for ln in paths:
+        head, tail = ln.split("|")
+        regs = [int(v) for v in head.split()[2:]]
+        virg, ctrl = tail.split("control")
+        flags = [int(v) for v in virg.split()]
+        assert len(regs) == 6 and len(flags) == 6, ln
+        assert 1 in regs, ln
+        assert flags[1] == 1 and flags[2] == 0 and flags[4] == 1, ln
+        assert float(ctrl) > 1.0e-3, ln
+
+    codes = {"elastic": 0, "shear": 1, "failure": 2, "cap": 3, "shear_cap": 4, "failure_cap": 5,
+             "tension": 6}
+    rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("G10PAR ")]
+    assert sorted(int(r[1]) for r in rows) == [0, 1], stderr[-3000:]
+    for r in rows:
+        assert len(r) == 19, r
+        st, reg = _g10_oracle_path("mc" if int(r[1]) == 0 else "mn")
+        assert codes[reg] == int(r[2]), (r[1], reg, r[2])
+        H = st.H_hist
+        ref = list(st.sig) + [st.gamma_p, st.p_p, st.gamma_hist_max,
+                              H[0, 0], H[1, 1], H[2, 2], H[0, 1], H[1, 2], H[0, 2]]
+        vals = [float(v) for v in r[3:18]]
+        for i, (v_cpp, v_py) in enumerate(zip(vals, ref)):
+            scale = 1.0 if (i < 6 or i == 7) else 2.0e-4
+            rel = abs(v_cpp - v_py) / max(scale, abs(v_py))
+            assert rel < 1.0e-12, f"G10PAR {r[1]} field={i}: cpp={v_cpp} vs py={v_py} (rel={rel:.2e})"
+        assert int(r[18]) == (1 if st.is_virgin else 0), (r[1], r[18], st.is_virgin)

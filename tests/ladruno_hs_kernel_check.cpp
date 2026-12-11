@@ -1326,6 +1326,137 @@ static int check_g07_floored_apex(const HSParams& p_base, const HSState& st_ocr,
   }
   return 0;
 }
+
+// WP-293 (G10): `-smallStrainMeasure plaxis` (HSParams::ss_measure). The kernel reads gamma_07 through
+// gamma07_k(): NORM returns gamma_07 itself, PLAXIS gamma_07 * kTwoOverSqrt3 (PLAXIS's gamma_s =
+// sqrt(3/2 e:e) against the kernel's gamma = sqrt(2 e:e)). Built only against the current header (the
+// pre-WP-268 one has no measure) and printing only to stderr (the WP-268 lane compares stdout). Exit 32
+// (WP-293's G10 slot). Bars fixed before the first run (wave-c/G10/declarations_after.md):
+//   (a) gamma07_k() is gamma_07 under NORM and gamma_07 * kTwoOverSqrt3 under PLAXIS, bit for bit
+//       (memcmp); finalize refuses a measure other than NORM / PLAXIS, and PLAXIS without the overlay;
+//   (b) hssmall_predictor at a virgin, history-free state with s_n = 1: a pure shear of kernel gamma =
+//       gamma07_k() (PLAXIS gamma_s = gamma_07) gives G_sec = G0 / 1.385 within 1e-14 relative;
+//   (c) the measure is a rescale: PLAXIS with gamma_07 = g and NORM with gamma_07 = g * kTwoOverSqrt3 give
+//       the same regime, state and tangent bit for bit at every step of a path through virgin loading, a
+//       reversal, a Masing reload, a rejoin past the historical maximum and shear yielding (mc and mn);
+//       control: NORM with gamma_07 = g differs;
+//   (d) check_fd_tangent (bar 1e-7) at hss_shear and hss_masing_cross (main's HSsmall states) under PLAXIS.
+//   G10 K <kTwoOverSqrt3>, G10PATH <lode> <regimes> <virgin flags> and G10PAR <lode> <regime> <sig x6>
+//   <gamma_p> <p_p> <gamma_hist_max> <H xx yy zz xy yz xz> <virgin> lines (stderr): the end state of (c)'s
+//   PLAXIS path, compared with tests/ladruno_hs_reference.py (ss_measure="plaxis") at 1e-12 by
+//   test_ladruno_hs_kernel_cpp.py.
+static HSParams g10_params(int lode, int measure, double g07) {
+  HSParams p;
+  p.E50_ref = 30000.0; p.Eoed_ref = 30000.0; p.Eur_ref = 90000.0; p.m = 0.55; p.c = 0.0;
+  p.phi_deg = 38.0; p.psi_deg = 8.0; p.K0nc = 0.38; p.lode_shape = lode;
+  p.use_small_strain = true; p.G0_ref = 112500.0; p.gamma_07 = g07; p.ss_measure = measure;
+  return p;
+}
+
+static int check_g10_plaxis_measure() {
+  const double k = HSParams::kTwoOverSqrt3;
+  std::cerr << std::setprecision(17) << "G10 K " << k << "\n";
+  {   // (a)
+    HSParams pn = g10_params(LODE_MC, SS_MEASURE_NORM, 2.0e-4);
+    HSParams pp = g10_params(LODE_MC, SS_MEASURE_PLAXIS, 2.0e-4);
+    if (!pn.finalize() || !pp.finalize()) return 32;
+    const double gn = pn.gamma07_k(), gp = pp.gamma07_k(), want = pp.gamma_07 * k;
+    if (std::memcmp(&gn, &pn.gamma_07, sizeof(double)) != 0 || std::memcmp(&gp, &want, sizeof(double)) != 0) {
+      std::fprintf(stderr, "FAIL [g10 accessor]: norm %.17g (gamma_07 %.17g), plaxis %.17g (want %.17g)\n", gn,
+                   pn.gamma_07, gp, want);
+      return 32;
+    }
+    HSParams bad = pn;
+    bad.ss_measure = 2;
+    HSParams hs = pp;
+    hs.use_small_strain = false;
+    if (bad.finalize() || hs.finalize()) {
+      std::fprintf(stderr, "FAIL [g10 finalize]: accepted measure 2 or plaxis without -smallStrain\n");
+      return 32;
+    }
+  }
+  {   // (b)
+    HSParams p = g10_params(LODE_MC, SS_MEASURE_PLAXIS, 2.0e-4);
+    if (!p.finalize()) return 32;
+    HSState st;
+    const double g = p.gamma07_k();
+    const double eps[6] = {0.0, 0.0, 0.0, g, 0.0, 0.0};
+    double G_sec = 0.0, e_dev_new[3][3], H_new[3][3], C_e[6][6], dGe[6];
+    bool virgin_new = true;
+    hssmall_predictor(p, st, eps, 1.0, G_sec, e_dev_new, H_new, virgin_new, C_e, dGe);
+    const double want = p.G0_ref / 1.385;
+    const double rel = std::fabs(G_sec / want - 1.0);
+    std::fprintf(stderr, "G10 predictor G_sec/G0 %.17g rel %.3e virgin %d\n", G_sec / p.G0_ref, rel,
+                 virgin_new ? 1 : 0);
+    if (!(rel <= 1.0e-14) || !virgin_new) {
+      std::fprintf(stderr, "FAIL [g10 predictor]: G_sec = %.17g, want G0 / 1.385 = %.17g (rel %.3e)\n", G_sec,
+                   want, rel);
+      return 32;
+    }
+  }
+  const double sig_ocr[6] = {150.0, 95.0, 65.0, 12.0, -8.0, 5.0};
+  const double path[6][6] = {
+      {2.0e-4, -1.0e-4, -1.0e-4, 1.5e-4, 0.0, 0.0},          // virgin loading
+      {4.0e-4, -2.0e-4, -2.0e-4, 3.0e-4, 0.0, 0.0},          // virgin, continued
+      {-2.0e-4, 1.0e-4, 1.0e-4, -1.5e-4, 0.0, 0.0},         // full reversal (Masing)
+      {3.2e-4, -1.4e-4, -1.5e-4, 2.5e-4, -2.0e-5, 1.0e-5},  // Masing reload, below the maximum
+      {1.4e-3, -6.0e-4, -5.0e-4, 4.0e-4, -1.0e-4, 1.0e-4},  // past the maximum: split and rejoin
+      {2.4e-3, -1.0e-3, -9.0e-4, 6.0e-4, -1.0e-4, 1.0e-4}}; // virgin again
+  for (int lode : {LODE_MC, LODE_MN}) {   // (c)
+    HSParams pp = g10_params(lode, SS_MEASURE_PLAXIS, 2.0e-4);
+    HSParams pn = g10_params(lode, SS_MEASURE_NORM, 2.0e-4 * k);
+    HSParams pu = g10_params(lode, SS_MEASURE_NORM, 2.0e-4);
+    if (!pp.finalize() || !pn.finalize() || !pu.finalize()) return 32;
+    HSState a, b, u;
+    initialize_state_from_stress(pp, sig_ocr, a, 5.0);
+    initialize_state_from_stress(pn, sig_ocr, b, 5.0);
+    initialize_state_from_stress(pu, sig_ocr, u, 5.0);
+    double dmax = 0.0;
+    int reg_a = 0;
+    std::string regs, virg;
+    for (int s = 0; s < 6; ++s) {
+      HSState an, bn, un;
+      double Ca[6][6], Cb[6][6], Cu[6][6];
+      reg_a = return_map_3d_comp(pp, a, path[s], an, Ca);
+      const int reg_b = return_map_3d_comp(pn, b, path[s], bn, Cb);
+      return_map_3d_comp(pu, u, path[s], un, Cu);
+      if (reg_a != reg_b || !g14_same_state(an, bn) || std::memcmp(Ca, Cb, sizeof(Ca)) != 0) {
+        std::fprintf(stderr, "FAIL [g10 rescale %s step %d]: plaxis(g) != norm(g k)\n", lode == LODE_MC ? "mc" : "mn",
+                     s);
+        return 32;
+      }
+      for (int i = 0; i < 6; ++i) dmax = std::max(dmax, std::fabs(an.sig[i] - un.sig[i]));
+      regs += " " + std::to_string(reg_a);
+      virg += an.is_virgin ? " 1" : " 0";
+      a = an;
+      b = bn;
+      u = un;
+    }
+    std::fprintf(stderr, "G10PATH %d%s |%s control %.3e\n", lode, regs.c_str(), virg.c_str(), dmax);
+    if (!(dmax > 1.0e-3)) {
+      std::fprintf(stderr, "FAIL [g10 control %d]: plaxis equals the unscaled norm run (%.3e)\n", lode, dmax);
+      return 32;
+    }
+    std::cerr << std::setprecision(17) << "G10PAR " << lode << " " << reg_a;
+    for (int i = 0; i < 6; ++i) std::cerr << " " << a.sig[i];
+    std::cerr << " " << a.gamma_p << " " << a.p_p << " " << a.gamma_hist_max << " " << a.H_hist[0][0] << " "
+              << a.H_hist[1][1] << " " << a.H_hist[2][2] << " " << a.H_hist[0][1] << " " << a.H_hist[1][2] << " "
+              << a.H_hist[0][2] << " " << (a.is_virgin ? 1 : 0) << "\n";
+  }
+  for (int lode : {LODE_MC, LODE_MN}) {   // (d): main's hss_shear / hss_masing_cross states, PLAXIS
+    HSParams p = g10_params(lode, SS_MEASURE_PLAXIS, 2.0e-4);
+    if (!p.finalize()) return 32;
+    HSState st0, st1, stu;
+    double C[6][6];
+    initialize_state_from_stress(p, sig_ocr, st0, 5.0);
+    return_map_3d_comp(p, st0, path[0], st1, C);
+    if (!check_fd_tangent(p, st1, path[4], REGIME_SHEAR, "g10_plaxis_hss_shear")) return 32;
+    return_map_3d_comp(p, st1, path[2], stu, C);
+    if (!check_fd_tangent(p, stu, path[3], REGIME_SHEAR, "g10_plaxis_hss_masing_cross")) return 32;
+  }
+  std::fprintf(stderr, "G10 OK\n");
+  return 0;
+}
 #endif
 
 int main() {
@@ -1600,6 +1731,8 @@ int main() {
     if (rc_g14 != 0) return rc_g14;
     const int rc_tf = check_tension_floor();                   // WP-285 (G07 floor), stderr only
     if (rc_tf != 0) return rc_tf;
+    const int rc_g10 = check_g10_plaxis_measure();             // WP-293 (G10), stderr only
+    if (rc_g10 != 0) return rc_g10;
   }
 #endif
   std::cout << "LADRUNO_HS_KERNEL_OK\n";

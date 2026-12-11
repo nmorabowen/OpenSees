@@ -109,6 +109,17 @@ enum OcrPath : int {
   OCR_PATH_AUTO_ISO = 2   // isotropic -sig0/-sig03 start: max(OCR p_eq, p_eq + POP); k0nc at the flip
 };
 
+// Ladruno WP-293 (G10): the strain measure gamma_07 is given in (`-smallStrainMeasure norm|plaxis`). The
+// kernel's history norm is gamma = sqrt(2 e:e) (e the deviatoric strain since the last reversal); PLAXIS
+// HSsmall's is gamma_s = 3/2 eps_q = sqrt(3/2 e:e) (eps_a - eps_lat in a triaxial test). Both are
+// multiples of sqrt(e:e), so gamma = (2/sqrt3) gamma_s on every strain path and a PLAXIS gamma_07 is the
+// kernel's gamma_07 * 2/sqrt3 (HSParams::gamma07_k). Only gamma_07 is rescaled: G0, the cut-off and the
+// Masing doubling are the kernel's.
+enum SmallStrainMeasure : int {
+  SS_MEASURE_NORM   = 0,  // gamma_07 in the kernel's gamma = sqrt(2 e:e) (default; the pre-G10 arithmetic)
+  SS_MEASURE_PLAXIS = 1   // gamma_07 in PLAXIS's gamma_s = sqrt(3/2 e:e); every read is gamma_07 * 2/sqrt3
+};
+
 enum ActiveRegime : int {
   REGIME_REFUSED     = -1,
   REGIME_ELASTIC     = 0,
@@ -156,6 +167,16 @@ struct HSParams {
   bool   use_small_strain = false;
   double G0_ref           = 0.0;
   double gamma_07         = 1.0e-4;
+  // Ladruno WP-293 (G10): the measure gamma_07 is given in (SmallStrainMeasure). A parse-time constant
+  // (slot-30 bit 9 of the wire): a runtime `gamma07` update is read in it too. Every kernel read of
+  // gamma_07 goes through gamma07_k(); under NORM that returns gamma_07 itself, no arithmetic, so the
+  // default is bit for bit the pre-G10 kernel.
+  int    ss_measure       = SS_MEASURE_NORM;
+  // The double nearest 2/sqrt(3) (error 6.7e-17; 2.0 / std::sqrt(3.0) rounds one ulp above it).
+  static constexpr double kTwoOverSqrt3 = 1.1547005383792515;
+  double gamma07_k() const {
+    return (ss_measure == SS_MEASURE_PLAXIS) ? gamma_07 * kTwoOverSqrt3 : gamma_07;
+  }
 
   // Formulation switches:
   int    lode_shape   = LODE_MC;
@@ -266,6 +287,9 @@ struct HSParams {
     // asks c >= 0. Written !(c >= 0) so NaN is refused too.
     if (!(c >= 0.0)) return false;
     if (use_small_strain && (G0_ref <= 0.0 || gamma_07 <= 0.0)) return false;
+    // Ladruno WP-293 (G10): a measure other than NORM / PLAXIS, or PLAXIS without the overlay.
+    if (ss_measure != SS_MEASURE_NORM && ss_measure != SS_MEASURE_PLAXIS) return false;
+    if (ss_measure == SS_MEASURE_PLAXIS && !use_small_strain) return false;
     if (substep_exp < 0 || substep_exp > 12) return false;   // Ladruno WP-285 (G14)
 
     phi     = phi_deg * (kPi / 180.0);
@@ -943,8 +967,8 @@ inline T hssmall_gsec_T(const HSParams& p, double G0, double Gur, bool split, bo
                         double gamma_hist_max, const T& gam0, const T& gam1, const T& gam_dev_new) {
   T dgam = gam1 - gam0;
   if (split) {
-    double c_h_m = 0.385 / (2.0 * std::max(1.0e-12, p.gamma_07));
-    double c_h_v = 0.385 / std::max(1.0e-12, p.gamma_07);
+    double c_h_m = 0.385 / (2.0 * std::max(1.0e-12, p.gamma07_k()));
+    double c_h_v = 0.385 / std::max(1.0e-12, p.gamma07_k());
     T gam_v0 = hs_max(gamma_hist_max, gam_dev_new - dgam);
     T dgam_v = hs_max(0.0, gam_dev_new - gam_v0);
     T dgam_m = hs_max(0.0, dgam - dgam_v);
@@ -958,7 +982,7 @@ inline T hssmall_gsec_T(const HSParams& p, double G0, double Gur, bool split, bo
     return hs_max(Gur, hs_min(G0, dphi / dgam));
   }
   double m_fac = virgin_new ? 1.0 : 2.0;
-  double c_h   = 0.385 / (m_fac * std::max(1.0e-12, p.gamma_07));
+  double c_h   = 0.385 / (m_fac * std::max(1.0e-12, p.gamma07_k()));
   T phi1 = T(0.0), gt1 = T(0.0), phi0 = T(0.0), gt0 = T(0.0);
   phi_hssmall_integral<T>(G0, Gur, c_h, gam1, phi1, gt1);
   phi_hssmall_integral<T>(G0, Gur, c_h, gam0, phi0, gt0);
@@ -1246,8 +1270,8 @@ inline void hssmall_predictor(
   // into H (quirk WP-285-hssmall-rejoin-measured-from-strain-origin):
   if (!virgin_new && st_n.gamma_hist_max > 0.0 &&
       gam_dev_new > st_n.gamma_hist_max + 1.0e-12 && dgam > 1.0e-12 && gam1 > 1.0e-14) {
-    double c_h_m = 0.385 / (2.0 * std::max(1.0e-12, p.gamma_07));
-    double c_h_v = 0.385 / std::max(1.0e-12, p.gamma_07);
+    double c_h_m = 0.385 / (2.0 * std::max(1.0e-12, p.gamma07_k()));
+    double c_h_v = 0.385 / std::max(1.0e-12, p.gamma07_k());
 
     double gam_v0 = std::max(st_n.gamma_hist_max, gam_dev_new - dgam);
     double dgam_v = std::max(0.0, gam_dev_new - gam_v0);
@@ -1307,7 +1331,7 @@ inline void hssmall_predictor(
   }
 
   double m_fac = virgin_new ? 1.0 : 2.0;
-  double c_h   = 0.385 / (m_fac * std::max(1.0e-12, p.gamma_07));
+  double c_h   = 0.385 / (m_fac * std::max(1.0e-12, p.gamma07_k()));
 
   double phi1 = 0.0, gt1 = Gur, phi0 = 0.0, gt0 = Gur;
   phi_hssmall_integral(G0, Gur, c_h, gam1, phi1, gt1);

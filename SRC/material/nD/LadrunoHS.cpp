@@ -117,12 +117,25 @@ int inertSmallStrainBit(const HSParams& p) {
   return (p.use_small_strain && p.G0_ref <= p.Gur_ref) ? kGuardInertSmallStrain : 0;
 }
 
+// Ladruno WP-293 (G10): verdict bit for G0ref / Gurref > 10. PLAXIS HSsmall bounds the ratio by 10
+// (per the validation inventory; the MMM is not at hand). A diagnostic only (owner question Q3 (a)):
+// a larger ratio raises the cut-off strain and the hysteretic damping, and the material runs as given.
+// Exclusive with kGuardInertSmallStrain (G0ref <= Gurref).
+constexpr int kGuardG0GurAboveTen = 32;
+
+// The small-strain guards of a parameter set: the inert overlay (G22) and the ratio bound (G10). The
+// strength-reduction branch of updateParameter reports these only (no calibration ran).
+int smallStrainGuardBits(const HSParams& p) {
+  return inertSmallStrainBit(p) |
+         ((p.use_small_strain && p.G0_ref > 10.0 * p.Gur_ref) ? kGuardG0GurAboveTen : 0);
+}
+
 // The guards a runtime update reports. The calib bits count only when the closed-form cap
 // calibration ran: finalize sets CALIB_K0_AT_LIMIT before the user-cap branch, so a material
 // with -alphaCap/-betaCap can carry that bit although nothing was calibrated.
 int paramGuardVerdict(const HSParams& p) {
   const bool autoCap = (p.user_alpha_cap <= 0.0 || p.user_beta_cap <= 0.0);
-  return (autoCap ? p.calib_flags : 0) | inertSmallStrainBit(p);
+  return (autoCap ? p.calib_flags : 0) | smallStrainGuardBits(p);
 }
 
 // Prints the guards named in `flags` (calib bits and/or kGuardInertSmallStrain). The calib
@@ -145,6 +158,12 @@ void reportParamGuards(int tag, const HSParams& p, int flags, const char* when) 
     opserr << "WARNING LadrunoHS (tag " << tag << ")" << when << ": G0ref = " << p.G0_ref
            << " <= Gurref = Eurref / (2 (1 + nu_ur)) = " << p.Gur_ref
            << ": the small-strain overlay is inert and the material runs as plain HS (WP-282)\n";
+  }
+  if (flags & kGuardG0GurAboveTen) {
+    opserr << "WARNING LadrunoHS (tag " << tag << ")" << when << ": G0ref / Gurref = " << p.G0_ref / p.Gur_ref
+           << " > 10 (Gurref = Eurref / (2 (1 + nu_ur)) = " << p.Gur_ref << "): PLAXIS HSsmall bounds this ratio"
+           << " by 10; a larger ratio raises the cut-off strain and the hysteretic damping. Results are not"
+           << " changed (WP-293 G10)\n";
   }
 }
 
@@ -464,6 +483,21 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
       p.use_small_strain = true;
       p.G0_ref           = ss[0];
       p.gamma_07         = ss[1];
+    } else if (std::strcmp(flag, "-smallStrainMeasure") == 0) {
+      // Ladruno WP-293 (G10): the measure gamma07 is given in. norm (default): the kernel's gamma =
+      // sqrt(2 e:e), bit for bit as before. plaxis: PLAXIS HSsmall's gamma_s = sqrt(3/2 e:e) (eps_a -
+      // eps_lat in a triaxial test); the kernel reads gamma07 * 2/sqrt3 (HSParams::gamma07_k). Needs
+      // -smallStrain (checked after the loop, so the two options come in either order).
+      const char* s = (OPS_GetNumRemainingInputArgs() > 0) ? OPS_GetString() : nullptr;
+      if (s != nullptr && std::strcmp(s, "norm") == 0) {
+        p.ss_measure = SS_MEASURE_NORM;
+      } else if (s != nullptr && std::strcmp(s, "plaxis") == 0) {
+        p.ss_measure = SS_MEASURE_PLAXIS;
+      } else {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -smallStrainMeasure '" << (s ? s : "")
+               << "' (want norm or plaxis) (WP-293 G10)\n";
+        return nullptr;
+      }
     } else if (std::strcmp(flag, "-lodeShape") == 0 || std::strcmp(flag, "-lode") == 0) {
       if (OPS_GetNumRemainingInputArgs() < 1) {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -lodeShape wants mc or mn\n";
@@ -625,6 +659,14 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     }
   }
 
+  // Ladruno WP-293 (G10): the measure rescales gamma07, which only the small-strain overlay reads.
+  // Refused in either option order (recvSelf refuses bit 9 without -smallStrain as well).
+  if (p.ss_measure == SS_MEASURE_PLAXIS && !p.use_small_strain) {
+    opserr << "WARNING LadrunoHS (tag " << tag << "): -smallStrainMeasure plaxis needs -smallStrain"
+           << " (or LadrunoHSSmall) (WP-293 G10)\n";
+    return nullptr;
+  }
+
   // Ladruno WP-285 (G14): -substep integrates the implicit return map; IMPL-EX has no such map in
   // its predictor. Refused in either option order (recvSelf refuses the pair as well).
   if (implex && p.substep_exp > 0) {
@@ -685,7 +727,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   // Ladruno WP-282 (G22): the parser prints the calib guard on calib_flags != 0, as before
   // (byte-identical), plus the inert-overlay warning; the runtime path reports through the
   // same function, de-duplicated per tag (paramGuardVerdict, ladrunoHSTagGuardMap).
-  reportParamGuards(tag, p, p.calib_flags | inertSmallStrainBit(p), "");
+  reportParamGuards(tag, p, p.calib_flags | smallStrainGuardBits(p), "");
   // Ladruno WP-260c2 (with WP-282 G22's inert-overlay guard): -implexGe frozen freezes the HSsmall Ge; without an
   // active overlay (no -smallStrain, or G0ref <= Gurref) Ge is already constant and the option changes nothing.
   // Warned, not refused, like the inert overlay itself.
@@ -1572,6 +1614,10 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
 // -implexClock pseudo forms the same first ratio (the hinges carry dtime_n_commit too); the mode rides
 // slot 30 bit 2. A database written before WP-291 (83 doubles) fails closed, as at 77 -> 83.
 static constexpr int kLadrunoHSWireSize = 84;
+// Ladruno WP-293 (G10): the slot-30 bits this build reads (bits 0-8 as above, bit 9 -smallStrainMeasure
+// plaxis). recvSelf refuses a value with any other bit set: a later option takes the next free bit and adds
+// it here, so a database written with it fails closed on this build (before G10 the test was v <= 511).
+static constexpr int kSlot30KnownBits = 0x3FF;
 
 int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   this->syncStageFromRegistry();
@@ -1613,12 +1659,14 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   // Ladruno WP-282 G06: slot 30 is a bit field (an exact integer in a double): bit 0 implex,
   // bits 1-2 PR #1233's IMPL-EX options (implexOptsWord() << 1; WP-260c2: bit 1 = -implexGe frozen;
   // WP-291: bit 2 = -implexClock pseudo), bit 3 strength reduction active, bit 4 stage1Committed_ (G19; review finding 2),
-  // bits 5-8 the -substep exponent k (WP-285 G14, 32 k, k = 0..12; never with bit 0; later options
-  // take bit 9 or higher). A deck without these options, strength reduction or -substep that has
-  // not committed a stage-1 step sends 0 / 1 as before.
+  // bits 5-8 the -substep exponent k (WP-285 G14, 32 k, k = 0..12; never with bit 0), bit 9
+  // -smallStrainMeasure plaxis (WP-293 G10; only with -smallStrain); later options take bit 10 or
+  // higher and add it to kSlot30KnownBits. A deck without these options, strength reduction or
+  // -substep that has not committed a stage-1 step sends 0 / 1 as before.
   data(c++) = (implex_ ? 1.0 : 0.0) + 2.0 * static_cast<double>(this->implexOptsWord()) +
               (srf_state_ != 0 ? 8.0 : 0.0) + (stage1Committed_ ? 16.0 : 0.0) +
-              32.0 * params_.substep_exp;
+              32.0 * params_.substep_exp +
+              (params_.ss_measure == SS_MEASURE_PLAXIS ? 512.0 : 0.0);
   // Ladruno WP-282 (G03): slot 31 is a small bit field (an exact integer in a double): bit 0
   // has_sig0, bits 1-2 the -ocrPath code + 1 (1 k0nc, 2 radial, 3 auto; 0 = written before
   // WP-282), bit 3 sig0_written (G04, only with bit 0), bits 4-5 its vertical axis (G04: 0 none,
@@ -1748,18 +1796,23 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
     // state -1: Msf is refused from here on (strengthReductionUpdate). Bit 4: stage1Committed_.
     // Bits 5-8 (WP-285 G14): the -substep exponent k; k > 12, or k > 0 with implex, is refused.
     // A binary from before WP-285 refuses a database written with -substep on (v > 31): fail
-    // closed, as intended.
+    // closed, as intended. Bit 9 (WP-293 G10): -smallStrainMeasure plaxis, refused without
+    // -smallStrain (slot 17, decoded above). Since G10 any bit outside kSlot30KnownBits is refused
+    // (before, the test was v <= 511); a binary from before G10 refuses a plaxis database (v > 511).
     const double v = data(c++);
-    int f = (std::isfinite(v) && v >= 0.0 && v <= 511.0 && v == std::floor(v))
+    int f = (std::isfinite(v) && v >= 0.0 && v < 65536.0 && v == std::floor(v))
                 ? static_cast<int>(v) : -1;
+    if (f >= 0 && (f & ~kSlot30KnownBits) != 0) f = -1;
     const int k_sub = (f >= 0) ? ((f >> 5) & 15) : 0;
     if (f >= 0 && (k_sub > 12 || (k_sub > 0 && (f & 1) != 0))) f = -1;
+    if (f >= 0 && (f & 512) != 0 && !params_.use_small_strain) f = -1;
     if (f < 0) {
-      opserr << "LadrunoHS::recvSelf - corrupt wire: implex / strength-reduction / substep code = " << v
-             << "\n";
+      opserr << "LadrunoHS::recvSelf - corrupt wire: slot-30 code (implex / strength-reduction / substep /"
+             << " small-strain measure) = " << v << "\n";
       return -1;
     }
     params_.substep_exp      = k_sub;   // Ladruno WP-285 (G14), before params_.finalize() below
+    params_.ss_measure       = (f & 512) ? SS_MEASURE_PLAXIS : SS_MEASURE_NORM;   // Ladruno WP-293 (G10)
     implex_                  = (f & 1) != 0;
     implexFreezeGe_          = implex_ && ((f >> 1) & IMPLEX_FREEZE_GE) != 0;   // Ladruno WP-260c2
     implexClock_             = LadrunoImplexClock(LadrunoImplexClock::NO_CAP);   // WP-291 (G16): the cap is not on the wire
@@ -2033,7 +2086,7 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
     // last one reported prints. A verdict that clears to 0 is stored silently. Main thread
     // only; WP-258 rule (lock, generation bump).
     const int tag = this->getTag();
-    const int verdict = srf ? inertSmallStrainBit(params_) : paramGuardVerdict(params_);
+    const int verdict = srf ? smallStrainGuardBits(params_) : paramGuardVerdict(params_);
     bool report = false;
     {
       std::lock_guard<std::mutex> lock(ladrunoHSTagMutex());
@@ -2356,7 +2409,10 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
                         : "none (sigma_v = sigma_1 unless a K0y / K0z write names it)")
     << endln;
   if (params_.use_small_strain) {
-    s << "  HSsmall: G0_ref=" << params_.G0_ref << " gamma_07=" << params_.gamma_07 << endln;
+    s << "  HSsmall: G0_ref=" << params_.G0_ref << " gamma_07=" << params_.gamma_07;
+    if (params_.ss_measure == SS_MEASURE_PLAXIS)   // Ladruno WP-293 (G10); the default line is unchanged
+      s << " measure=plaxis (gamma_s = sqrt(3/2 e:e); kernel gamma_07 = " << params_.gamma07_k() << ")";
+    s << endln;
   }
   if (params_.substep_exp > 0)   // Ladruno WP-285 (G14)
     s << "  substep tol 1e-" << params_.substep_exp << " (modified Euler on the stiffness scale)" << endln;
@@ -2562,7 +2618,7 @@ int LadrunoHS::getResponse(int responseID, Information& matInfo) {
         sum_H_sq += st_trial_.H_hist[i][j] * st_trial_.H_hist[i][j];
     double gam_cur = std::sqrt(std::max(0.0, 2.0 * sum_H_sq));
     double m_fac   = st_trial_.is_virgin ? 1.0 : 2.0;
-    double c_h     = 0.385 / (m_fac * std::max(1.0e-12, params_.gamma_07));
+    double c_h     = 0.385 / (m_fac * std::max(1.0e-12, params_.gamma07_k()));   // WP-293 G10
     double phi_val = 0.0;
     phi_hssmall_integral(G0, Gur, c_h, gam_cur, phi_val, G_tan_out);
 

@@ -277,6 +277,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       keeps the wire size); a `recvSelf` default turns every restore and partition transfer into a
       guess (WP-282 review, LadrunoHS stage-1 mark). Quirks: "`updateMaterialStage 0` after stage-1
       steps silently wipes the hardening at the next stage 1".
+- [ ] Decode a wire bit-field slot by a KNOWN-BIT MASK (finite, integer, `(f & ~kKnownBits) == 0`), not by
+      a bound `v <= 2^n - 1`: bits allocated in parallel by two packages pass each other's bound and are
+      read as the default. Each package adds exactly its bits to the mask (WP-293 G10, LadrunoHS slot 30).
+      Quirks: "A wire bit field decoded by an upper bound".
 - [ ] A tangent READ as "algorithmic" is not verified: compare it with a finite difference of the
       return map (the replay facility gives one at a real state). Quirks: "`TanType 2` tangent is
       MINUS the derivative of its own return map" (WP-130).
