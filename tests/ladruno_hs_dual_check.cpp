@@ -828,11 +828,15 @@ static void probe(const Scenario& sc) {
   if (sc.name.compare(0, 11, "tension_sf_") == 0) {
     // WP-285 part 3: the stress-free apex rows. c' = 0: mode 0 at q_lim == 0, floored; c' = 1: mode 0
     // with q_lim > 0, not floored. The gate is FAILRECON above (transcription + the predicate's floor
-    // == the kernel's C_alg, bit for bit); here the declared class of each row.
-    const bool c0 = sc.name.find("_c0_") != std::string::npos;
-    std::printf("SFAPEX %s tmode=%d qlim0=%d floor=%d recon_bitid=%d\n", sc.name.c_str(), tmode,
-                (tmode == 0 && qlim_t == 0.0) ? 1 : 0, detached ? 1 : 0, rec_bitid ? 1 : 0);
-    if (tmode != 0 || detached != c0) {
+    // == the kernel's C_alg, bit for bit); here the declared class of each row. The boundary rows
+    // (review round 1: c' = 0 with the cap not collapsed, _hard_ / _ulp_) are mode 0 with
+    // 0 < q_lim < 1e-6 / 1e-8 and NOT floored: a toleranced trigger in the kernel fails FAILRECON.
+    const bool edge = sc.name.find("_hard_") != std::string::npos || sc.name.find("_ulp_") != std::string::npos;
+    const bool c0 = !edge && sc.name.find("_c0_") != std::string::npos;
+    const double q_bar = sc.name.find("_ulp_") != std::string::npos ? 1.0e-8 : 1.0e-6;
+    std::printf("SFAPEX %s tmode=%d qlim0=%d floor=%d recon_bitid=%d qlim=%.17g\n", sc.name.c_str(), tmode,
+                (tmode == 0 && qlim_t == 0.0) ? 1 : 0, detached ? 1 : 0, rec_bitid ? 1 : 0, qlim_t);
+    if (tmode != 0 || detached != c0 || (edge && !(qlim_t > 0.0 && qlim_t < q_bar))) {
       std::printf("FAILSFAPEX %s tmode=%d floor=%d\n", sc.name.c_str(), tmode, detached ? 1 : 0);
       ++n_fail;
     }
@@ -1449,7 +1453,8 @@ int main() {
   // WP-285 part 3 (owner decision 2026-12-10, "floor mode 0 only where q_lim = 0, the stress-free
   // c' = 0 point"): the G14 sand (30000/30000/90000 m 0.5 phi 35 psi 5 nu 0.2) from the stress-free
   // state at zero strain, the first tangent of a stress-free stage-1 point. c' = 0: tension mode 0
-  // with q_lim == 0 (cap collapsed to the apex), floored; c' = 1: mode 0 with q_lim > 0, not floored.
+  // with q_lim == 0 (cap collapsed to the apex), floored; c' = 1: mode 0 with q_lim > 0, not floored;
+  // and the c' = 0 boundary rows (_hard_, _ulp_), not floored.
   // q_tr = 0, so each row stops at ISO after the FAILRECON gate (SFAPEX prints its class).
   for (int lode : {LODE_MC, LODE_MN}) {
     for (double c : {0.0, 1.0}) {
@@ -1464,6 +1469,18 @@ int main() {
       std::snprintf(nm, sizeof(nm), "tension_sf_c%d_zero_%s", static_cast<int>(c), lode == LODE_MC ? "mc" : "mn");
       sc.name = nm; sc.p = ps; std::memcpy(sc.eps, zero6, sizeof(sc.eps)); sc.expect = REGIME_TENSION;
       S.push_back(sc);
+      if (c != 0.0) continue;
+      // the boundary of the rule (review round 1): the same c' = 0 point at sigma = (3/32) I (exactly
+      // isotropic, below p_cut = p_min) with the cap NOT collapsed, p_p = p_min (1 + 1e-12) (q_lim
+      // 2.4e-7) or nextafter(p_min) (the deck's smallest positive q_lim): mode 0, no floor
+      for (int v = 0; v < 2; ++v) {
+        Scenario se = sc;
+        for (int i = 0; i < 3; ++i) se.st.sig[i] = 0.09375;
+        se.st.p_p = (v == 0) ? ps.p_min * (1.0 + 1.0e-12) : std::nextafter(ps.p_min, 2.0 * ps.p_min);
+        std::snprintf(nm, sizeof(nm), "tension_sf_c0_%s_%s", v == 0 ? "hard" : "ulp", lode == LODE_MC ? "mc" : "mn");
+        se.name = nm;
+        S.push_back(se);
+      }
     }
   }
 

@@ -146,7 +146,7 @@ def test_bare_isa_off_hold_resettles(row):
 # pre-G07 apex tangent's bulk part. Mode 0 with q_lim > 0 (c' = 1; c' = 0.02, the T5 cohesion, whose
 # cap at the floored apex has not collapsed) keeps the unfloored 2 G I_dev. Issue #1271: an
 # isotropic force-driven start from this point still fails, bounded as before G07.
-# Bars, fixed before the first run (scratch notes_mode0.md): the binary's first tangent (prescribed
+# Bars, fixed before the first run (commit dbba1d893): the binary's first tangent (prescribed
 # cube, zero strain) against the Python mirror (tests/ladruno_hs_reference.py, which moves with the
 # kernel): c' = 0 |bulk / (1e-3 K_e) - 1| <= 1e-6 (the I_dev part's m-projection is round-off,
 # 2.1e-13 of 1e-3 K_e = 1.581 kPa measured), K_e = m^T C_e m / 9 of the mirror's predictor at the

@@ -38,12 +38,16 @@ status: "fixed (WP-285 G07 floor, owner decisions 2026-12-10: + 1e-3 C_e at a fu
   q_lim == 0.0, no new tolerance. An isotropic force-driven load from that point still cannot start,
   bounded as before G07 (NormDispIncr 292 / 73 / 18 after 100 iterations at N = 1 / 4 / 16; a
   singular K, 1.59e15, between the routing and part 3): the floor is a regularisation, not a
-  compressive stiffness (#1271). A stress-free point with 0 < c' cot phi' <= p_min (c' = 0.02) is
-  mode 0 with q_lim > 0 and keeps the unfloored 2 G I_dev, as decided. Gates:
+  compressive stiffness (#1271). Every stress-free point with c' > 0 is mode 0 with q_lim > 0 and
+  keeps the unfloored 2 G I_dev, as decided, so an isotropic force-driven start there meets a
+  singular K (NormDispIncr 2.29e15 at c' = 0.02, 4.57e14 at c' = 1, N = 1): a G07 regression for
+  0 < c' cot phi' <= p_min (c' = 0.02 had 1e-3 C_e before G07), older than WP-285 for
+  c' cot phi' > p_min (c' = 1). An oedometer, or a gravity block with rollers, starts. Gates:
   `tests/test_wp285_hs_tension_floor.py` (the c' = 1 hold re-settles; c' = 5 guard; the stress-free
   first tangent, c' 0 / 0.02 / 1), kernel_check exit 34 (state bit for bit with and without the
   floor, C_alg the floor form exactly, untouched elsewhere, nothing done when doTangent is false;
-  the `sf` rows), the dual oracle's four detached rows and four SFAPEX scenarios against the dual
+  the `sf` rows, with sf_c0_hard / sf_c0_ulp at the rule's boundary: mode 0, q_lim 2.4e-7 /
+  2.2e-9, no floor), the dual oracle's four detached rows and eight SFAPEX scenarios against the dual
   chain + floor, and the bit-identity lane's 184 skipped detached tangents. The -substep K > 1
   tangent (a forward FD of the substepped map) gets no floor (#1266, comment 2026-12-10). Condensed
   views move: the sigma_33 condensation reads Dtan_[2][2], so the two implicit PlaneStress paths of

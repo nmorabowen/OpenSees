@@ -1,12 +1,13 @@
 """WP-268: dual-number IFT oracle and bit-identity lane for the LadrunoHS kernel.
 
 Compiles tests/ladruno_hs_dual_check.cpp (pure: SRC/material/nD/LadrunoHSKernel.h,
-which pulls in LadrunoDual.h) with g++ and gates, over 86 scenarios (the five return-map
+which pulls in LadrunoDual.h) with g++ and gates, over 90 scenarios (the five return-map
 regimes and the tension corner, Mohr-Coulomb and Matsuoka-Nakai, HS and HSsmall,
 sigma3 and mean-p stiffness, a non-proportional committed path, the WP-210 states
 q_tr -> 0 and the tension cutoff above the apex in all four modes, the tension cutoff at
 the floored apex p_cut = p_min - a (WP-285 G07), the stress-free c' = 0 / c' = 1 apex point
-(WP-285 part 3, SFAPEX), and states 1e-7 either side of every
+and the c' = 0 point with a cap a hair above the apex (WP-285 part 3, SFAPEX), and states 1e-7
+either side of every
 regime switch found along ten strain rays). Every gate below is
 ALSO applied inside the C++ check, which exits non-zero (FAILTOL lines) on any miss, so a
 mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):
@@ -339,20 +340,28 @@ def test_stress_free_c0_apex_point_carries_the_floor(oracle):
     apex floor as 'keep' said."). The trigger: a tension-corner return in mode 0 whose q_lim (the
     solver's own min(q_fail, q_cap), the value its mode test compared q_tr with) is exactly 0.0, i.e.
     the cap has collapsed to the apex at p_cut; q_tr == 0 there and every q_tr > 0 is mode 3, already
-    floored. Bars, fixed before the first run (scratch notes_mode0.md): the G14 sand from the
+    floored. Bars, fixed before the first run (commit dbba1d893): the G14 sand from the
     stress-free state at zero strain (the first tangent of a stress-free stage-1 point), MC and MN:
     c' = 0 is tmode 0, qlim0 1, floor 1; c' = 1 (q_lim > 0) is tmode 0, qlim0 0, floor 0; every row
     recon_bitid 1 (the kernel's C_alg equals the reconstruction transcription plus the predicate's
     floor, bit for bit; the C++ check also fails FAILRECON / FAILSFAPEX). Before part 3 the c' = 0
-    rows FAILRECON (the kernel shipped the unfloored 2 G I_dev) and the oracle exits non-zero."""
+    rows FAILRECON (the kernel shipped the unfloored 2 G I_dev) and the oracle exits non-zero.
+    The boundary of the rule (review round 1, bars fixed before the run): the c' = 0 point at
+    sigma = (3/32) I with p_p = p_min (1 + 1e-12) (_hard_) or nextafter(p_min) (_ulp_), the cap not
+    collapsed, is tmode 0, qlim0 0, floor 0, 0 < qlim < 1e-6 / 1e-8: a toleranced trigger in the
+    kernel (q_lim < 1e-6: both; < 1e-8: _ulp_) fails FAILRECON there."""
     out, rows = oracle
     got = {ln.split()[1]: _kv(ln) for ln in rows.get("SFAPEX", [])}
     want = {f"tension_sf_c{c}_zero_{lode}" for c in (0, 1) for lode in ("mc", "mn")}
+    want |= {f"tension_sf_c0_{v}_{lode}" for v in ("hard", "ulp") for lode in ("mc", "mn")}
     assert set(got) == want, sorted(got)
     for name, kv in got.items():
         assert kv["tmode"] == "0" and kv["recon_bitid"] == "1", (name, kv)
-        c0 = "_c0_" in name
+        edge = "_hard_" in name or "_ulp_" in name
+        c0 = "_c0_" in name and not edge
         assert kv["qlim0"] == ("1" if c0 else "0") and kv["floor"] == ("1" if c0 else "0"), (name, kv)
+        if edge:
+            assert 0.0 < float(kv["qlim"]) < (1.0e-8 if "_ulp_" in name else 1.0e-6), (name, kv)
 
 
 def test_mutants_are_caught(oracle):

@@ -674,12 +674,16 @@ def test_g07_floor_at_the_stress_free_cohesionless_apex_point(lode: str) -> None
     mode-0 I_dev C_e, so the bulk m^T C m / 9 is 1e-3 K_e (the pre-G07 apex tangent's bulk part)
     instead of ~0. Mode 0 with q_lim > 0 (c' = 1; c' = 0.02, the T5 cohesion, whose cap at the floored
     apex has not collapsed) keeps its tangent exactly. Tangent only: state and regime equal with and
-    without the floor. Bars, fixed before the first run (scratch notes_mode0.md): the G14 sand
+    without the floor. Bars, fixed before the first run (commit dbba1d893): the G14 sand
     (30000/30000/90000 m 0.5 phi 35 psi 5) from the stress-free state at zero strain (the first
     tangent of a stress-free stage-1 point): c' = 0 C_ship == C_cons + 1e-3 C_e (array_equal) and
     != C_cons, |bulk / (1e-3 K_e) - 1| <= 1e-6 (the I_dev part's m-projection is round-off, 2.1e-13
     measured); c' = 1 and 0.02 C_ship == C_cons. Before part 3 the c' = 0 row returns the unfloored
-    I_dev C_e (bulk 2.1e-13)."""
+    I_dev C_e (bulk 2.1e-13). The boundary of the rule (review round 1, bars fixed before the run):
+    the c' = 0 point at sigma = (3/32) I (exactly isotropic, below p_cut = p_min) with the cap NOT
+    collapsed, p_p = p_min (1 + 1e-12) ("hard") or nextafter(p_min) ("ulp", the deck's smallest
+    positive q_lim), zero increment: the corner's mode 0 with 0 < q_lim < 1e-6 / 1e-8 and
+    C_ship == C_cons; a toleranced trigger (q_lim < 1e-6: both; < 1e-8: "ulp") floors them."""
     for c, floored in ((0.0, True), (1.0, False), (0.02, False)):
         p = hs.HSParams(30000.0, 30000.0, 90000.0, 0.5, c, 35.0, 5.0, lode_shape=lode)
         st = hs.initialize_state_with_history(p, np.zeros(6))
@@ -700,6 +704,26 @@ def test_g07_floor_at_the_stress_free_cohesionless_apex_point(lode: str) -> None
             assert abs(bulk / (1.0e-3 * K_e) - 1.0) <= 1.0e-6, (c, bulk, K_e)
         else:
             assert np.array_equal(C_on, C_off), c
+    p = hs.HSParams(30000.0, 30000.0, 90000.0, 0.5, 0.0, 35.0, 5.0, lode_shape=lode)
+    p_cut = max(p.p_min - p.a_apex, -p.sigma_t)
+    for row, p_p, q_bar in (("hard", p.p_min * (1.0 + 1.0e-12), 1.0e-6),
+                            ("ulp", math.nextafter(p.p_min, math.inf), 1.0e-8)):
+        st = hs.initialize_state_with_history(p, np.zeros(6))
+        st.sig = np.array([0.09375, 0.09375, 0.09375, 0.0, 0.0, 0.0])
+        st.p_p = p_p
+        eps = st.eps.copy()   # zero increment: the trial is sig_n, q_tr == 0, p_tr < p_cut
+        p_tr, q_tr, x_tr, _, _, _ = hs.invariants_and_lode_grad(p, st.sig)
+        ok, _, _, _, mode, q_lim = hs._solve_tension_corner(
+            p, p_cut, p_tr, q_tr, x_tr, p.Kur_ref, p.Gur_ref, st.gamma_p, st.p_p, st.void_ratio)
+        assert ok and q_tr == 0.0 and p_tr < p_cut and mode == 0 and 0.0 < q_lim < q_bar, (row, mode, q_lim)
+        s_on, C_on, r_on = hs.return_map_3d(p, st, eps)
+        s_off, C_off, r_off = hs.return_map_3d(p, st, eps, tension_floor=False)
+        assert r_on == r_off == "tension", (row, r_on, r_off)
+        for f in ("sig", "eps", "e_dev", "H_hist", "e_dev_ref"):
+            assert np.array_equal(getattr(s_on, f), getattr(s_off, f)), (row, f)
+        for f in ("gamma_p", "p_p", "void_ratio", "gamma_hist_max", "is_virgin"):
+            assert getattr(s_on, f) == getattr(s_off, f), (row, f)
+        assert np.array_equal(C_on, C_off), (row, q_lim)
 
 
 def test_t1b_cide_triaxial_extension_hyperbolic_backbone_and_dilatancy() -> None:

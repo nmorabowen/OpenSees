@@ -835,11 +835,17 @@ static int check_g14_substep() {
 //         (v)/(vi) decks: sf_c0_zero (c' = 0, zero increment: mode 0, q_lim == 0, detached, the floor
 //         form exactly), sf_c0_isoe / sf_c0_isoc (isotropic extension / compression 1e-6: detached,
 //         mode 0 at q_lim 0 or mode 3, as rounding gives), sf_c1_zero / sf_c1_isoe (c' = 1: mode 0 with
-//         q_lim > 0, NOT detached, memcmp-unchanged), each also obeying (i).
+//         q_lim > 0, NOT detached, memcmp-unchanged), each also obeying (i). The boundary of the rule
+//         (review round 1, bars fixed before the run): the c' = 0 deck at sigma = (3/32) I (exactly
+//         isotropic, below p_cut = p_min) with the cap NOT collapsed, zero increment: sf_c0_hard
+//         (p_p = p_min (1 + 1e-12): 0 < q_lim < 1e-6, 2.4e-7) and sf_c0_ulp (p_p = nextafter(p_min),
+//         the smallest positive q_lim of the deck: 0 < q_lim < 1e-8), both mode 0, NOT detached,
+//         memcmp-unchanged: a toleranced trigger (q_lim < 1e-6 or < 1e-8) floors them and exits 34.
 // stderr: "TFLOOR row <lode> <name> <mode> <qlim0> <detached> <ok>" (qlim0: tf_mode's q_lim == 0.0),
 // "TFLOOR modes <lode> <n0> <n1> <n2> <n3>", "TFLOOR casea <lode> <n_tension> <n_detached>",
 // "TFLOOR oedo <lode> <mode> <C_yy no floor> <C_yy> <C_e_yy>" (c' = 1), "TFLOOR oedo_c0 <lode> ..."
-// (c' = 0), "TFLOOR sf <lode> <name> <mode> <qlim0> <detached> <ok> <mCm/9 no floor> <mCm/9> <mC_em/9>",
+// (c' = 0), "TFLOOR sf <lode> <name> <mode> <qlim0> <detached> <ok> <mCm/9 no floor> <mCm/9> <mC_em/9>
+// <q_lim>",
 // "TFLOOR dotangent <ok>", read back by test_ladruno_hs_kernel_cpp.py.
 struct TFTrial {
   double Ge = 0.0, Ke = 0.0, C_e[6][6], dGe[6], p_tr = 0.0, q_tr = 0.0, x = 1.0;
@@ -995,6 +1001,14 @@ static int check_tension_floor() {
       add("sf_c0_isoc", po0, sf0, e_isoc);
       add("sf_c1_zero", po, sf1, zero6);
       add("sf_c1_isoe", po, sf1, e_isoe);
+      // the boundary of the rule (review round 1): c' = 0, the cap above the apex by a hair, so
+      // mode 0 with 0 < q_lim << 1 and no floor; sigma = (3/32) I exactly (q_tr == 0, p_tr < p_cut)
+      HSState sh = sf0, su = sf0;
+      for (int i = 0; i < 3; ++i) sh.sig[i] = su.sig[i] = 0.09375;
+      sh.p_p = po0.p_min * (1.0 + 1.0e-12);
+      su.p_p = std::nextafter(po0.p_min, 2.0 * po0.p_min);
+      add("sf_c0_hard", po0, sh, zero6);
+      add("sf_c0_ulp", po0, su, zero6);
     }
     // (vi) case (a): the floored apex p_cut = p_min - a
     HSParams pa = p;
@@ -1095,11 +1109,15 @@ static int check_tension_floor() {
         double b_off = 0.0, b_on = 0.0, b_e = 0.0;
         for (int i = 0; i < 3; ++i)
           for (int j = 0; j < 3; ++j) { b_off += C_off[i][j]; b_on += C_on[i][j]; b_e += t.C_e[i][j]; }
-        std::fprintf(stderr, "TFLOOR sf %d %s %d %d %d %d %.17g %.17g %.17g\n", lode, r.name.c_str(), m,
-                     qlim0 ? 1 : 0, det ? 1 : 0, ok ? 1 : 0, b_off / 9.0, b_on / 9.0, b_e / 9.0);
-        const bool c0 = r.name.compare(0, 6, "sf_c0_") == 0;
-        const bool want = c0 ? (det && (r.name != "sf_c0_zero" || (m == 0 && qlim0)))
-                             : (m == 0 && !qlim0 && !det);
+        std::fprintf(stderr, "TFLOOR sf %d %s %d %d %d %d %.17g %.17g %.17g %.17g\n", lode, r.name.c_str(), m,
+                     qlim0 ? 1 : 0, det ? 1 : 0, ok ? 1 : 0, b_off / 9.0, b_on / 9.0, b_e / 9.0, q_lim);
+        // sf_c0_hard / sf_c0_ulp: mode 0 with 0 < q_lim < 1e-6 / 1e-8, not detached (the boundary)
+        const bool edge = r.name == "sf_c0_hard" || r.name == "sf_c0_ulp";
+        const double q_bar = (r.name == "sf_c0_ulp") ? 1.0e-8 : 1.0e-6;
+        const bool c0 = !edge && r.name.compare(0, 6, "sf_c0_") == 0;
+        const bool want = edge ? (m == 0 && !qlim0 && !det && q_lim > 0.0 && q_lim < q_bar)
+                        : c0   ? (det && (r.name != "sf_c0_zero" || (m == 0 && qlim0)))
+                               : (m == 0 && !qlim0 && !det);
         if (!want) {
           std::fprintf(stderr, "FAIL [tfloor %s]: mode %d qlim0 %d detached %d, not the declared class\n",
                        r.name.c_str(), m, qlim0 ? 1 : 0, det ? 1 : 0);

@@ -300,7 +300,7 @@ def test_g07_associated_half_strip_reaches_target(row, corner):
 # to the apex at p_cut (q_lim = min(q_fail, q_cap) == 0.0 exactly, the solver's own value), q_tr == 0,
 # and the tangent is now 2 G I_dev + 1e-3 C_e: the pre-G07 bulk part 1e-3 K_e is back. The isotropic
 # start still fails, bounded as before G07 (issue #1271).
-# Criteria, re-declared before the part-3 run (scratch notes_mode0.md), replacing "rc != 0 or finite",
+# Criteria, re-declared before the part-3 run (commit dbba1d893), replacing "rc != 0 or finite",
 # which passed both a bounded non-convergence and a singular K:
 #   iso:  converge with finite results, or fail BOUNDED: the last NormDispIncr norm of the failed
 #         step is finite and <= T_BOUNDED. 1e6 is 3.5 decades above the largest bounded value (292)
@@ -308,6 +308,11 @@ def test_g07_associated_half_strip_reaches_target(row, corner):
 #         increment only means "numerically singular" (|du| ~ |F| / (eps_mach |K|)).
 #   oedo: converge (rc 0) with finite results: it does on 14c6fa0cc at N = 1, 4, 16 (u_z -0.141807 /
 #         -0.045192 / -0.0209018); a return to non-convergence must fail here, not pass as "loud".
+# The norm READER (not the criterion) was fixed after the first after-run: the declared read
+# testNorm()[testIter() - 1] fell off the end after a failed step (testIter() is maxIter + 1 there)
+# and returned nan, on both builds. It is now norms[min(testIter(), len(norms)) - 1], the last norm
+# of the step; the criterion and T_BOUNDED (1e6) did not move, and the before build (14c6fa0cc) was
+# re-run with the fixed reader: the iso rows fail on 1.59e15 / 3.97e14 / 9.94e13 > 1e6.
 # ---------------------------------------------------------------------------------------------
 SAND = [30000.0, 30000.0, 90000.0, 0.5, 0.0, 35.0, 5.0]
 T_BOUNDED = 1.0e6

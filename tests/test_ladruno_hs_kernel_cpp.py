@@ -387,7 +387,12 @@ def test_cpp17_kernel_tension_floor(tmp_path: Path) -> None:
             floor's, 1e-3 m^T C_e m / 9 to 1e-6 relative (the oedo bar): the pre-G07 apex tangent's bulk
             part restored; sf_c1_zero / sf_c1_isoe (c' = 1: mode 0 with q_lim > 0) NOT detached,
             memcmp-unchanged, bulk <= 1e-6 of the floor's (the unfloored 2 G I_dev kept). Every row:
-            detached exactly when the mode is 2 or 3, or 0 with qlim0 1.
+            detached exactly when the mode is 2 or 3, or 0 with qlim0 1. The boundary of the rule
+            (review round 1, bars fixed before the run; the last field of an sf line is q_lim):
+            sf_c0_hard / sf_c0_ulp, the c' = 0 deck at sigma = (3/32) I with p_p = p_min (1 + 1e-12)
+            / nextafter(p_min) (the cap not collapsed), zero increment: mode 0, 0 < q_lim < 1e-6 /
+            1e-8, NOT detached, memcmp-unchanged, bulk <= 1e-6 of the floor's. A toleranced trigger
+            (q_lim < 1e-6: both rows; < 1e-8: sf_c0_ulp) floors them, and the harness exits 34.
     Before the floor (the hook declared, no floor) the harness exits 34 at the first detached row
     (hs_m2, MC). Before part 3 (header of 14c6fa0cc) it exits 34 at sf_c0_zero (C_alg not the floor
     form: the mode-0 tangent 2 G I_dev with zero bulk)."""
@@ -402,11 +407,16 @@ def test_cpp17_kernel_tension_floor(tmp_path: Path) -> None:
     sf = [r[2:] for r in rows if r[1] == "sf"]
     assert sorted((r[0], r[1]) for r in sf) == sorted(
         (lode, n) for lode in ("0", "1")
-        for n in ("sf_c0_zero", "sf_c0_isoe", "sf_c0_isoc", "sf_c1_zero", "sf_c1_isoe")), rows
-    for lode, name, mode, qlim0, det, ok, b_off, b_on, b_e in sf:
-        b_off, b_on, b_e = float(b_off), float(b_on), float(b_e)
+        for n in ("sf_c0_zero", "sf_c0_isoe", "sf_c0_isoc", "sf_c1_zero", "sf_c1_isoe",
+                  "sf_c0_hard", "sf_c0_ulp")), rows
+    for lode, name, mode, qlim0, det, ok, b_off, b_on, b_e, q_lim in sf:
+        b_off, b_on, b_e, q_lim = float(b_off), float(b_on), float(b_e), float(q_lim)
         assert ok == "1", (lode, name, mode, qlim0, det)
-        if name.startswith("sf_c0_"):
+        if name in ("sf_c0_hard", "sf_c0_ulp"):   # mode 0 with a small positive q_lim: no floor
+            assert (mode, qlim0, det) == ("0", "0", "0"), (lode, name, mode, qlim0, det)
+            assert 0.0 < q_lim < (1.0e-8 if name == "sf_c0_ulp" else 1.0e-6), (lode, name, q_lim)
+            assert abs(b_on) <= 1.0e-6 * 1.0e-3 * b_e, (lode, name, b_on, b_e)
+        elif name.startswith("sf_c0_"):
             assert det == "1", (lode, name, mode, qlim0)
             if name == "sf_c0_zero":
                 assert mode == "0" and qlim0 == "1", (lode, name, mode, qlim0)
