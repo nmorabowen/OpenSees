@@ -940,9 +940,7 @@ const Vector &  LadrunoBrick::getResistingForce(void)
 
 const Vector &  LadrunoBrick::getResistingForceIncInertia(void)
 {
-  static thread_local Vector tlRes(24);
-  Vector &res = tlRes;                   // WP-260f: one thread_local lookup per call
-  Vector &resid = LadrunoBrick::resid;
+  static thread_local Vector res(24);
 
   formResidAndTangent(0);
   // ADR-87 D2 gate -- before inertia and Rayleigh damping are added, so the

@@ -34,7 +34,7 @@ Timed on one exclusive cluster node, the same CPU as the #1158 baseline table, w
 | 15307 (`timing/job15307_*`) | `85479c9fa` → `8de09c23a` | **After fix 2, every 1T row is ≥ 0.99×** (d1a profiler-off 1.00×). At 8T: d1a 2.18× / 2.28× (S / L), 7.05× / 6.48× with the profiler off; d1b 2.33× / 2.66×; d5 1.00×. |
 
 - **The cause:** 260f made the brick's scratch `thread_local`. Every use of a dynamically initialised `thread_local` goes through its init guard and a TLS lookup. The B-bar assembly's J×K loop and the inertia loop used that scratch on every pass.
-- **The fix:** `d4f845ecc` covers `formResidAndTangent` and `computeBbar`; `8de09c23a` covers `formInertiaTerms` and `getResistingForceIncInertia`. Plain arrays move to the stack, since they are written in full before they are read. The `Matrix`/`Vector` scratch is reached through references bound once per call.
+- **The fix:** `d4f845ecc` covers `formResidAndTangent` and `computeBbar`; `8de09c23a` covers `formInertiaTerms`. It also aliased `res` in `getResistingForceIncInertia`; the `rayleigh` lint rule (#562) forbids a reference there, so the next commit restores that function's original lines. The timed binary is `8de09c23a`. For d1a the difference is two accesses per call (Newmark, no Rayleigh damping), so the timing is unaffected. Plain arrays move to the stack, since they are written in full before they are read. The `Matrix`/`Vector` scratch is reached through references bound once per call.
 - `85479c9fa` is this branch's merge base after the `ladruno` merge, so the gain is 260f's alone.
 
 | File | What | Binary |
