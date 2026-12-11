@@ -809,7 +809,9 @@ inline PrincipalResult returnMapPrincipal(const double sigTr[3], const Params& m
     for (int a = 0; a < 3; ++a) R.s_tr[a] = sigTr[a] - p_tr;
 
     const double f_tr = yieldF(sv, mp);
-    if (f_tr <= tol * fc) {
+    // WP-287 (V1): f is DIMENSIONLESS (yieldF normalises by fc), so the elastic band is tol itself. It was tol * fc:
+    // 3e-4 in Pa against 3e-10 in MPa, and SI fine steps then skipped the return (assessment 2026-12-09, V1).
+    if (f_tr <= tol) {
         for (int a = 0; a < 3; ++a) R.sp[a] = sigTr[a];
         R.plastic = false; R.converged = true; R.f_after = f_tr;
         R.xi = xi_tr; R.rho = rho_tr; R.dlam = 0.0;
@@ -824,7 +826,8 @@ inline PrincipalResult returnMapPrincipal(const double sigTr[3], const Params& m
         const double R1 = xi - xi_tr + 3.0 * K * dlam * m_v;
         const double R2 = rho - rho_tr + 2.0 * G * dlam * m_s;
         const double R3 = yfInv(xi, rho, r, mp);
-        if (std::fabs(R1) + std::fabs(R2) + std::fabs(R3) < tol * (fc + 1.0)) { converged = true; break; }
+        // WP-287: each residual in its own unit (R1, R2 stress; R3 the dimensionless f), as returnMapHardening does
+        if (std::fabs(R1) < tol * fc && std::fabs(R2) < tol * fc && std::fabs(R3) < tol) { converged = true; break; }
         // analytic 3x3 Jacobian (matches the oracle)
         const double J00 = 1.0,                       J01 = 0.0,                                   J02 = 3.0 * K * m_v;
         const double J10 = 0.0,                       J11 = 1.0 + 2.0 * G * dlam * (3.0 / (fc * fc)), J12 = 2.0 * G * m_s;
@@ -849,7 +852,7 @@ inline PrincipalResult returnMapPrincipal(const double sigTr[3], const Params& m
         R.apex = true; R.plastic = true;
         const double f_apex = yfInv(xi, 0.0, r, mp);
         R.f_after = f_apex;
-        R.converged = std::fabs(f_apex) < tol * (fc + 1.0);
+        R.converged = std::fabs(f_apex) < tol;                                   // WP-287: f is dimensionless
         return R;
     }
 
@@ -1159,10 +1162,21 @@ inline bool returnMapNested(double xi_tr, double rho_tr, double r_val, double co
         if (!std::isfinite(fb)) return false;
         if (fb < 0.0) {
             a = xi_tr; fa = fb; b = xi_tr + 40.0 * fc; fb = phi1(rho, b, kd, dd);
-            while (!(fb >= 0.0) && b < xi_tr + 200.0 * fc) { b += 20.0 * fc; fb = phi1(rho, b, kd, dd); }
+            // WP-287 (#1248): a COUNT cap and a no-progress stop. Bounded only by b < xi_tr + 200 fc, this looped forever
+            // once 20 fc fell below half an ulp of xi_tr (|eps| ~ 1e15 and up): b += 20 fc left b unchanged. A widening
+            // that terminated before needs at most 9 steps, so every such case is unchanged.
+            for (int w = 0; w < 64 && !(fb >= 0.0) && b < xi_tr + 200.0 * fc; ++w) {
+                const double bn = b + 20.0 * fc;
+                if (!(bn > b)) break;
+                b = bn; fb = phi1(rho, b, kd, dd);
+            }
             if (!(fb >= 0.0)) return false;
         } else {
-            while (!(fa <= 0.0) && a > xi_tr - 200.0 * fc) { a -= 20.0 * fc; fa = phi1(rho, a, kd, dd); }
+            for (int w = 0; w < 64 && !(fa <= 0.0) && a > xi_tr - 200.0 * fc; ++w) {   // WP-287 (#1248): as above
+                const double an = a - 20.0 * fc;
+                if (!(an < a)) break;
+                a = an; fa = phi1(rho, a, kd, dd);
+            }
             if (!(fa <= 0.0)) return false;
         }
         xi_res = bracketedRoot([&](double x) { return phi1(rho, x, kd, dd); }, a, fa, b, fb,
@@ -1294,7 +1308,7 @@ inline PrincipalResult returnMapHardening(const double sigTr[3], const Params& m
     for (int a = 0; a < 3; ++a) R.s_tr[a] = sigTr[a] - p_tr;
 
     const double f_tr = yfInvHard(xi_tr, rho_tr, r, kp_n, mp);
-    if (f_tr <= tol * fc) {
+    if (f_tr <= tol) {                                                  // WP-287 (V1): dimensionless f, see returnMapPrincipal
         for (int a = 0; a < 3; ++a) R.sp[a] = sigTr[a];
         R.kp = kp_n; R.plastic = false; R.converged = true; R.f_after = f_tr;
         R.xi = xi_tr; R.rho = rho_tr; R.dlam = 0.0;
