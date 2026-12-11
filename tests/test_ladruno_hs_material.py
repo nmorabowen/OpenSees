@@ -1746,8 +1746,11 @@ def test_g03_ocr_pop_initialisation_is_plaxis_and_route_independent():
     # E: stress-free start, -pop 50 -> sigma_p = POP = 50 on the K0nc line (p_p as before G03;
     # gamma_p was 0). An explicit -ocrPath radial falls back to k0nc: no stress to scale. Read in
     # stage 0: in stage 1 the element's first update (zero strain) moves a stress-free c = 0 point
-    # to the apex p_min and books ~1.8e-5 of gamma_p (pre-existing: integrate3D runs the return map
-    # on a zero increment too), so the trial state there is not the start state.
+    # to the floored apex p_min I (integrate3D runs the return map on a zero increment too; the
+    # tension cutoff runs before the nil-step shortcut), so the trial stress there is not the start
+    # stress. Before WP-285 G07 that return also booked ~1.8e-5 of gamma_p and returned a 1e-3 C_e
+    # tangent; since G07 it books none and returns the tension corner's 2 G I_dev (here p_p = 50 >
+    # p_min, so q_lim > 0 and the WP-285 part-3 floor, mode 0 at q_lim = 0 only, does not apply).
     pair50 = _g03_plaxis_pair(alpha, 50.0)
     _g03_assert_pair(_g03_start(pop=50.0, stage=0), pair50, "E  stress-free -pop 50 (start)")
     _g03_assert_pair(_g03_start(pop=50.0, stage=0, ocrPath="radial"), pair50, "E' stress-free radial")
@@ -1947,3 +1950,80 @@ def test_g19_stage1_commit_mark_rides_the_wire(capfd):
             ops.restore(1)
             assert stage0() == want, ("restored", steps)
             ops.wipe()                   # release the datastore files
+
+
+_G14_CUBE = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
+_G14_CLAY = [3000.0, 2000.0, 12000.0, 1.0, 4.0, 23.0, 0.0, "-nu", 0.2, "-pref", 100.0, "-Rf", 0.9,
+             "-K0nc", 0.61, "-cornerSens", "fd", "-sig0", 10.0]
+
+
+def test_g14_substep_rides_the_wire():
+    """WP-285 (G14): -substep rides the wire (slot 30 bits 5-8, 32 k for -substep 1e-k). The soft-clay
+    oedometer of test_wp285_hs_substep.py (-sig0 10, -substep 1e-4, N = 16) is saved after load step 8,
+    wiped, restored into a skeleton built WITHOUT -substep and finished (8 load steps, 16 unload
+    steps): eps@400 and eps@50 equal the uninterrupted run to rtol 1e-10, the database_roundtrip
+    default (load control: the restored point rebuilds its tangent, so the first restored Newton
+    iterate differs and only the converged answer, NormDispIncr 1e-12, is compared). Control,
+    defined before the run: the same deck without -substep from the start (the default map) differs
+    from the uninterrupted run by more than 1e-4 relative in eps@400, so a restore that dropped the
+    option would fail. Break-the-gate, by hand: see the WP-285 ledger fragment (G14)."""
+    def deck(substep: bool):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 3)
+        for i, (x, y, z) in enumerate(_G14_CUBE, 1):
+            ops.node(i, float(x), float(y), float(z))
+            ops.fix(i, 1, 1, int(z == 0))
+        ops.nDMaterial("LadrunoHS", 1, *_G14_CLAY, *(["-substep", 1.0e-4] if substep else []))
+        ops.element("stdBrick", 1, *range(1, 9), 1)
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        for n in (5, 6, 7, 8):
+            ops.load(n, 0.0, 0.0, -0.25 * 10.0)
+        ops.timeSeries("Linear", 2)
+        ops.pattern("Plain", 2, 2)
+        for n in (5, 6, 7, 8):
+            ops.load(n, 0.0, 0.0, -0.25 * 390.0)
+        ops.system("FullGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Plain")
+        ops.test("NormDispIncr", 1.0e-12, 100, 0)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0 / 16)
+        ops.analysis("Static")
+
+    def finish():
+        assert ops.analyze(8) == 0
+        e400 = -ops.nodeDisp(5, 3)
+        ops.loadConst("-time", 0.0)
+        ops.timeSeries("Linear", 3)
+        ops.pattern("Plain", 3, 3)
+        for n in (5, 6, 7, 8):
+            ops.load(n, 0.0, 0.0, 0.25 * 350.0)
+        ops.integrator("LoadControl", 1.0 / 16)
+        assert ops.analyze(16) == 0
+        return np.array([e400, -ops.nodeDisp(5, 3)])
+
+    deck(True)
+    assert ops.analyze(8) == 0
+    cont = finish()
+    deck(False)
+    assert ops.analyze(8) == 0
+    ctrl = finish()
+    assert abs(ctrl[0] - cont[0]) > 1.0e-4 * abs(cont[0]), (ctrl, cont)
+
+    with tempfile.TemporaryDirectory(prefix="ladruno_g14_", ignore_cleanup_errors=True) as td:
+        dbpath = os.path.join(td, "g14")
+        deck(True)
+        assert ops.analyze(8) == 0
+        try:
+            ops.database("File", dbpath)
+        except Exception as exc:  # noqa: BLE001 - build without FE_Datastore
+            pytest.skip(f"database() unsupported in this build: {exc}")
+        ops.save(1)
+        ops.wipe()
+        deck(False)                      # the skeleton has no -substep: the option must come from the wire
+        ops.database("File", dbpath)
+        ops.restore(1)
+        rest = finish()
+        ops.wipe()                       # release the FE_Datastore file handles
+    assert np.allclose(rest, cont, rtol=1.0e-10, atol=0.0), (rest, cont, ctrl)

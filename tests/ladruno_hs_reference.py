@@ -8,7 +8,7 @@ Pure-numpy reference implementation of SRC/material/nD/LadrunoHSKernel.h:
       - Surface 3 (f^c): Circular-q elliptical volumetric cap with exact 3D associated
         flow in (p', q) space and exact constructor auto-calibration of (alpha, beta)
         from (E_oed^ref, K_0^nc).
-      - Surface 4 (f^t): Rankine/apex tension cutoff at p + a >= p_cut.
+      - Surface 4 (f^t): mean-stress tension cutoff p >= p_cut = max(p_min - a, -sigma_t).
   * Dual Lode-angle formulations (-lodeShape mc | mn):
       - 'mc': Mohr-Coulomb hexagon (Schanz et al. 1999 / PLAXIS HS / FLAC PH)
         with C^infinity endpoint-preserving corner smoothing at sin(3*theta) = +-1.
@@ -467,6 +467,10 @@ class HSState:
     H_hist: np.ndarray = field(default_factory=lambda: np.zeros((3, 3), dtype=float))
     gamma_hist_max: float = 0.0
     is_virgin: bool = True
+    # WP-285 (G08): the deviatoric strain at the last small-strain reset (0 at the start, dev(eps)
+    # at the 0 -> 1 flip and at resetSmallStrain); the extended-Masing rejoin measures from it.
+    # The LAST field, so a positional construction is unchanged.
+    e_dev_ref: np.ndarray = field(default_factory=lambda: np.zeros((3, 3), dtype=float))
 
     def copy(self) -> "HSState":
         return HSState(
@@ -479,6 +483,7 @@ class HSState:
             H_hist=self.H_hist.copy(),
             gamma_hist_max=float(self.gamma_hist_max),
             is_virgin=bool(self.is_virgin),
+            e_dev_ref=self.e_dev_ref.copy(),
         )
 
 
@@ -578,11 +583,26 @@ def initialize_state_with_history(
     return st
 
 
-def stage_transition_state(p: HSParams, sig: np.ndarray) -> HSState:
+def stage_transition_state(p: HSParams, sig: np.ndarray, eps0: np.ndarray = None) -> HSState:
     """State part of LadrunoHS::applyStageTransition (stage 0 -> 1) from the stage-0 stress `sig`:
     initialize_state_with_history on the flip's path, then (normally consolidated only) gamma_p
-    capped at the failure line through the current stress."""
+    capped at the failure line through the current stress.
+
+    WP-285 (G08): with `eps0`, the committed stage-0 strain (kernel 6-vector, compression
+    positive), also the flip's restore and its new line: eps = eps0, e_dev = dev(eps0) and the
+    small-strain origin e_dev_ref = dev(eps0), in the kernel's arithmetic (eps_i - (eps_0 + eps_1 +
+    eps_2) / 3 on the diagonal, 0.5 gamma off it). The void ratio is left to the caller. Without
+    `eps0` (G03's calls) nothing changes."""
     st = initialize_state_with_history(p, sig, path=ocr_path_for_route(p.ocr_path, True))
+    if eps0 is not None:
+        e = np.array(eps0, dtype=float).copy()
+        ev = (e[0] + e[1] + e[2]) / 3.0
+        ed = np.array([[e[0] - ev, 0.5 * e[3], 0.5 * e[5]],
+                       [0.5 * e[3], e[1] - ev, 0.5 * e[4]],
+                       [0.5 * e[5], 0.5 * e[4], e[2] - ev]])
+        st.eps = e
+        st.e_dev = ed
+        st.e_dev_ref = ed.copy()
     if not overconsolidated(p):
         p_n, q_n, x_n, Th_n, _, _ = invariants_and_lode_grad(p, st.sig)
         _, _, k3_n, _, Ths_n, _ = lode_factors_and_derivs(p, x_n)
@@ -590,6 +610,16 @@ def stage_transition_state(p: HSParams, sig: np.ndarray) -> HSState:
             p_hat_n = max(p.p_min, p_n + p.a_apex)
             q_cap = min(q_n, p.M_c * p_hat_n / Th_n)
             st.gamma_p = min(st.gamma_p, max(0.0, _phi_shear(p, p_n, q_cap, k3_n, Ths_n)[0]))
+    return st
+
+
+def reset_small_strain(st: HSState) -> HSState:
+    """WP-282 (G19) / WP-285 (G08): LadrunoHS::resetSmallStrainHistory on a committed state, in
+    place: H = 0, is_virgin, gamma_hist_max = 0 and the small-strain origin e_dev_ref = e_dev."""
+    st.H_hist = np.zeros((3, 3), dtype=float)
+    st.is_virgin = True
+    st.gamma_hist_max = 0.0
+    st.e_dev_ref = st.e_dev.copy()
     return st
 
 
@@ -788,6 +818,9 @@ def _hssmall_predictor(
     eps_v_new = np.trace(e_new)
     e_dev_new = e_new - (eps_v_new / 3.0) * _I3
     de_dev = e_dev_new - st_n.e_dev
+    # WP-285 (G08): the deviatoric strain since the last small-strain reset; the rejoin test, its
+    # gamma_hist_max and the H re-seed measure it (de_dev and the returned e_dev_new do not)
+    e_rel = e_dev_new - st_n.e_dev_ref
     deps_v = float((eps_new[0] - st_n.eps[0]) + (eps_new[1] - st_n.eps[1]) + (eps_new[2] - st_n.eps[2]))
 
     if (not p.use_small_strain) or p.G0_ref <= p.Gur_ref:
@@ -815,16 +848,17 @@ def _hssmall_predictor(
     gam0 = math.sqrt(max(0.0, 2.0 * float(np.sum(H0 * H0))))
     gam1 = math.sqrt(max(0.0, 2.0 * float(np.sum(H1 * H1))))
     dgam = gam1 - gam0
-    gam_cur = math.sqrt(max(0.0, 2.0 * float(np.sum(e_dev_new * e_dev_new))))
+    gam_cur = math.sqrt(max(0.0, 2.0 * float(np.sum(e_rel * e_rel))))
 
     H1_voigt = stress_tensor_to_voigt(H1 - (np.trace(H1) / 3.0) * _I3)
-    edev_voigt = stress_tensor_to_voigt(e_dev_new)
+    edev_voigt = stress_tensor_to_voigt(e_rel)
     de_voigt = stress_tensor_to_voigt(de_dev)
 
     # Extended Masing rule: when reloading exceeds the historical maximum
-    # deviatoric strain norm (gam_cur > gamma_hist_max), split the step at
+    # deviatoric strain norm since the last small-strain reset (gam_cur =
+    # |e_dev_new - e_dev_ref| > gamma_hist_max, WP-285 G08), split the step at
     # gamma_hist_max so the loop closes on Masing (m_fac=2) and rejoins the
-    # virgin backbone (m_fac=1) beyond gamma_hist_max.
+    # virgin backbone (m_fac=1) beyond gamma_hist_max; H is re-seeded with e_rel.
     if (
         (not virgin_new)
         and st_n.gamma_hist_max > 0.0
@@ -858,7 +892,7 @@ def _hssmall_predictor(
 
         dGe_deps = coef_gam1 * (2.0 / gam1) * H1_voigt + coef_gcur * (2.0 / gam_cur) * edev_voigt
         virgin_new = True
-        H1 = e_dev_new.copy()
+        H1 = e_rel.copy()
         gam_hist_max_new = max(st_n.gamma_hist_max, gam_cur)
         C_e = (
             K_sec * np.outer(_I6_M, _I6_M)
@@ -1467,12 +1501,16 @@ def _solve_tension_corner(
     p: HSParams, p_cut: float, p_tr: float, q_tr: float, x: float,
     Ke: float, Ge: float, gamma_p_n: float, p_p_n: float, void_ratio: float,
 ):
-    """Tension cutoff above the apex: p = p_cut, q continuous with the cone (WP-210 r4).
+    """Tension cutoff at and above the floored apex: p = p_cut, q continuous with the cone
+    (WP-210 r4; at the floored apex p_cut = p_min - a since WP-285 G07).
 
     Mirrors LadrunoHSKernel.h solve_tension_corner. The shear-mechanism hardening is the
     PLAXIS measure dgam = c_gam(k1, sin psi_m(q)) (q_tr - q)/(3 Ge), as in regimes 1/2/4.
-    Returns (ok, q, dgam, sens[2x4]); ok is False when shear dilatancy alone lifts p above
-    p_cut (tension inactive).
+    Returns (ok, q, dgam, sens[2x4], mode, q_lim); ok is False when shear dilatancy alone lifts p
+    above p_cut (tension inactive). mode (the kernel's mode_out, WP-285 G07 floor): 0 q = q_tr,
+    1 shear root, 2 failure line at p_cut, 3 cap at p_cut; 2 and 3 are "fully detached". q_lim (the
+    kernel's q_lim_out, WP-285 part 3): the min(q_fail, q_cap) the mode test compared q_tr with;
+    mode 0 with q_lim == 0.0 (the stress-free c' = 0 apex point) is detached too.
     """
     Theta, dTheta_dx, k3, dk3_dx, Th_sig, dTh_sig_dx = lode_factors_and_derivs(p, x)
     k1, dk1_dx = k1_and_deriv(p, x)
@@ -1521,7 +1559,7 @@ def _solve_tension_corner(
     cg, dcg_dx, dcg_ds = gamma_factor(k1, dk1_dx, s_psim)
     dgam = 0.0 if mode == 0 else cg * (q_tr - q) * i3G
     if (p_cut - p_tr) / Ke - s_psim * dgam < 0.0:
-        return False, 0.0, 0.0, sens
+        return False, 0.0, 0.0, sens, -1, q_lim
 
     if mode == 0:
         sens[1, 1] = 1.0
@@ -1535,13 +1573,18 @@ def _solve_tension_corner(
         sens[1, 3] = -(cg * e / Ge) / Rq
     elif mode == 2:
         sens[1, 2] = -q / Theta * dTheta_dx
-    return True, q, dgam, sens
+    return True, q, dgam, sens, mode, q_lim
 
 
 def return_map_3d(
-    p: HSParams, st_n: HSState, eps_new: np.ndarray
+    p: HSParams, st_n: HSState, eps_new: np.ndarray, tension_floor: bool = True
 ) -> Tuple[HSState, np.ndarray, str]:
     """Perform the 4-surface Hardening Soil + HSsmall return map for strain eps_new.
+
+    tension_floor (WP-285 G07 floor, mirrors HSReturnHooks::tension_floor): True, the kernel's
+    default, adds 1e-3 C_e to the tangent at a fully detached tension return (tension corner mode
+    2 or 3, and since WP-285 part 3 mode 0 with q_lim == 0.0, the stress-free c' = 0 apex point);
+    False gives the consistent tangent there (the FD reference). Tangent only.
 
     Returns:
       (st_new, C_alg_6x6, regime_label)
@@ -1590,26 +1633,26 @@ def return_map_3d(
     )
     _, _, k3_tr, _, Th_sig_tr, _ = lode_factors_and_derivs(p, x_tr)
 
-    # 1. Tension cutoff on the MEAN stress (Surface 4), mirrors the kernel:
-    #    at the apex -> exact apex stress (residual 1e-3 C_e in the tangent only);
-    #    above the apex (default sigma_t = 0, c > 0) -> p = p_cut, q continuous (WP-210 r4).
+    # 1. Tension cutoff on the MEAN stress (Surface 4, p >= p_cut = max(p_min - a, -sigma_t)),
+    #    mirrors the kernel: every p_tr <= p_cut trial goes through _solve_tension_corner, p = p_cut
+    #    with q continuous with the cone at p_hat = max(p_min, p_cut + a), only while lambda_t >= 0
+    #    (WP-210 r4 above the apex; WP-285 G07 at the floored apex p_cut = p_min - a too, where the
+    #    pre-WP-285 kernel collapsed to p_cut I with a 1e-3 C_e tangent and no lambda_t test).
+    #    In the corner's modes 2 and 3 (q pinned as well as p: fully detached) the tangent gets
+    #    + 1e-3 C_e at the end (WP-285 G07 floor, owner decision; tangent only). WP-285 part 3 (owner
+    #    decision 2026-12-10, "floor mode 0 only where q_lim = 0, the stress-free c' = 0 point"): so
+    #    does mode 0 when the solver's q_lim is exactly 0.0 (the cap collapsed to the apex at p_cut).
+    #    NOTE: this mirror's invariants return q = 0 below 1e-12 (the kernel does not), so here that
+    #    mode-0 case covers q_tr < 1e-12, where the kernel is mode 3 (also floored).
     p_apex = p.p_min - p.a_apex
     p_cut = max(p_apex, -p.sigma_t)
     regime = "elastic"
     p_new, q_new = p_tr, q_tr
     sens = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]], dtype=float)
     solved = False
+    detached = False
     if p_tr <= p_cut:
-        if p_cut <= p_apex + 1.0e-12 * max(1.0, abs(p_apex)):
-            st_new.sig = p_cut * _I6_M
-            if Ge > 0.0:
-                # PLAXIS gamma^p = 3 k1 d(eps_q^p) - d(eps_v^p)/3, d(eps_q^p) = q_tr/(3 Ge),
-                # d(eps_v^p) = (p_tr - p_cut)/Ke (mirrors the kernel apex return)
-                k1_tr, _ = k1_and_deriv(p, x_tr)
-                st_new.gamma_p = st_n.gamma_p + k1_tr * q_tr / Ge + (p_cut - p_tr) / (3.0 * Ke)
-            C_floor = 1.0e-3 * C_e_alg
-            return st_new, C_floor, "tension"
-        okt, q_t, dgam_t, sens_t = _solve_tension_corner(
+        okt, q_t, dgam_t, sens_t, mode_t, q_lim_t = _solve_tension_corner(
             p, p_cut, p_tr, q_tr, x_tr, Ke, Ge, st_n.gamma_p, st_n.p_p, st_n.void_ratio
         )
         if okt:
@@ -1618,6 +1661,7 @@ def return_map_3d(
             sens = sens_t
             regime = "tension"
             solved = True
+            detached = mode_t in (2, 3) or (mode_t == 0 and q_lim_t == 0.0)
 
     # 2. Evaluate trial yield functions at (p_tr, q_tr, x_tr):
     q_tilde_tr = Theta * q_tr
@@ -1745,11 +1789,28 @@ def return_map_3d(
         # Isotropic trial state: radial scale -> dq/dq_tr = sens[1, 1] (keeps shear stiffness).
         scale_q = max(0.0, min(1.0, float(sens[1, 1])))
         st_new.sig = p_new * _I6_M + scale_q * s_tr
+        # WP-285 (G15, issue 1201), tangent only: at a gamma_p-virgin state (committed gamma_p
+        # <= 1e-12) any q > 0 activates shear (Phi_s(p, q, 0) = q-proportional), so the one-sided
+        # limit q_tr -> 0+ is the shear+cap return at s_psim = 0: 1/r_sc = 1/r_cap + A,
+        # A = 3 Ge c_hyp0 Theta_sig / (s c_gam), c_hyp0 = max(0, 2/Ei - 2/Eur), c_gam = 3 k1,
+        # s at (p_new, q = 0), Theta_sig and k1 at the trial Lode angle (x = +1 at q = 0).
+        scale_t = scale_q
+        if regime == "cap" and st_n.gamma_p <= 1.0e-12:
+            s_v, _, _ = _stiffness_scale_and_derivs(p, p_new, 0.0)
+            k1_v, dk1_v = k1_and_deriv(p, x_tr)
+            c_gam, _, _ = gamma_factor(k1_v, dk1_v, 0.0)
+            c_hyp0 = max(0.0, 2.0 / p.Ei_ref - 2.0 / p.Eur_ref)
+            a_sh = 3.0 * Ge * c_hyp0 * Th_sig_tr / (s_v * c_gam)
+            r_cap = float(sens[1, 1])
+            scale_t = max(0.0, min(1.0, r_cap / (1.0 + a_sh * r_cap)))
         dp_tr_dsig = _I6_M / 3.0
         grad_p = sens[0, 0] * dp_tr_dsig
         I_dev_stress = np.eye(6, dtype=float) - np.outer(_I6_M, _I6_M) / 3.0
-        dsig_dsig_tr = np.outer(_I6_M, grad_p) + scale_q * I_dev_stress
+        dsig_dsig_tr = np.outer(_I6_M, grad_p) + scale_t * I_dev_stress
         C_alg = dsig_dsig_tr @ C_e_alg + sens[0, 3] * np.outer(_I6_M, dGe_deps)
+
+    if detached and tension_floor:   # WP-285 G07 floor (kernel: after both reconstruction branches)
+        C_alg = C_alg + 1.0e-3 * C_e_alg
 
     return st_new, C_alg, regime
 

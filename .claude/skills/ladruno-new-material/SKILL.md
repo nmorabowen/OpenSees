@@ -111,6 +111,34 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       isotropic strain from an isotropic state): a `q > tol` guard whose `else` keeps only
       `grad_p` drops all shear stiffness (WP-210). Quirks: "ZERO shear stiffness under
       isotropic loading".
+- [ ] Where the shear surface passes through q = 0 at the committed state (no shear hardening
+      yet), that q_tr = 0 point is a kink: the one-sided limit depends on the Lode angle of the
+      perturbation, so the isotropic branch is the limit along ONE direction at most (LadrunoHS:
+      the kernel's x = +1, TXC). Gate that direction with a one-sided FD, and every other one as
+      "no worse"; a pure-shear gate cannot pass for any isotropic tangent (WP-285 G15). Quirks:
+      "An isotropic-branch tangent cannot match the one-sided limit in every direction".
+- [ ] A corner return that pins every invariant the strain can move (LadrunoHS: the tension corner
+      holding p = p_cut AND q on the failure line or the cap) has a singular consistent tangent: an
+      oedometer strain lies in its null space and Newton cannot move (the c' = 1 bare
+      InitialStateAnalysis hold, rc -3). Keep a small tangent-only floor there (LadrunoHS: + 1e-3 C_e,
+      WP-285 G07 floor) and gate it with a deck whose strain is in the null space. Quirks: "A
+      tension-corner return that pins both p and q has a singular consistent tangent".
+- [ ] A floored or regularised apex is a small admissible REGION, not a point: the return there must
+      apply the same complementarity test as everywhere else (LadrunoHS: the tension multiplier
+      lambda_t >= 0; the old floored-apex collapse to p_cut I skipped it, so with psi > 0 the update
+      jumped by O(q_tr) and the associated Prandtl strip walled, WP-285 G07). Scan sigma(eps) across
+      the cutoff AT the floored apex with dilatancy on. Quirks: "A mean-stress tension cutoff at a
+      FLOORED apex that collapses every p_tr <= p_cut trial to p_cut*I skips the tension multiplier
+      test".
+- [ ] A reset of a history (stage flip, "reset small strain") must reset EVERY origin that history
+      is measured from, or the gravity strain re-enters it at the first post-reset cycle (LadrunoHS
+      Masing rejoin, WP-285 G08). Gate it with a staged point against its `-sig03` twin on the
+      same strain increments, from the first post-reset reversal on. Quirks: "A history reset that
+      zeroes H but not the strain origin of the Masing rejoin".
+- [ ] A bit-identity (`==`) database restore gate of a MATERIAL needs an element whose quadrature
+      is a `const static`: vanilla `quad` rewrites its class-static Gauss points with a 15-digit
+      literal in the broker's default constructor (one ulp off), `stdBrick` does not (WP-285).
+      Quirks: "A database restore of a vanilla `quad` moves its class-static Gauss points by an ulp".
 - [ ] A tangent can be checked exactly with dual numbers (`LadrunoDual.h`, WP-262): template
       the kernel on `T` (double callers unchanged, bit-identical), seed `Dual<6>` on the strain,
       compare with the analytic tangent to round-off (`tests/ladrunoj2_dual_check.cpp`). Through a
@@ -130,11 +158,23 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       ...), not only the stress: a stress-only test accepts an O(1) back-stress jump when both
       stages are elastic in stress. Quirks: "substep error is STRESS-ONLY" (WP-128).
 - [ ] A substep scheme must not ACCEPT a substep that failed its error test at the minimum
-      step, or return early at `T < 1`, without saying so: count it (WP-127 `substepStats`).
-      Quirks: "ACCEPTS a substep that FAILED its error test".
+      step, or return early at `T < 1`: REFUSE (the bounded-work item above), and report it
+      (`substepStats`, WP-127). Counting a forced accept is not enough: the result silently misses
+      the tolerance (LadrunoHS `-substep` did this until the WP-285 review). Quirks: "ACCEPTS a
+      substep that FAILED its error test".
 - [ ] A substep count sized from the increment (`|Δε|/h`) must be capped, and past the cap the
       trial refused: a Newton iterate can be ~1e4 and ask for ~1e9 substeps (an apparent hang).
       Quirks: "one wild Newton iterate makes `setSubStrainRate()` ask for".
+- [ ] An adaptive substepper must compare the realized substep with its floor by a relative
+      slack, never `h <= dT_min`: `(T + dT_min) - T` can round a few ulp above `dT_min`, and the
+      same minimum step is then rejected forever; cap the attempts and refuse past the cap
+      (LadrunoHS `-substep`, WP-285 G14). Quirks: "An adaptive substepper that tests `h <= dT_min`
+      on the realized step".
+- [ ] Substep only from an admissible state: return a committed stress the surfaces exclude (a
+      stress-free cohesionless start, a strength-reduction state) with a ZERO strain increment
+      first, else the first substep's return swallows a schedule-dependent part of the strain and
+      sigma(eps) jumps where the substep count changes (WP-285 G14). Quirks: "Substepping from an
+      inadmissible committed stress absorbs a schedule-dependent part of the strain".
 - [ ] IMPL-EX in a static analysis: `ops_Dt` is pseudo-time and erratic; guard the
       extrapolation factor. Quirks: "IMPL-EX in a STATIC analysis".
 - [ ] `revertToStart()` must not reset calibrated constants mid-analysis. Quirks:

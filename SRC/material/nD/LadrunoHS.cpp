@@ -580,6 +580,24 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -cornerSens '" << s << "' (want fd or dual)\n";
         return nullptr;
       }
+    } else if (std::strcmp(flag, "-substep") == 0) {
+      // Ladruno WP-285 (G14): modified-Euler substepping of the stiffness scale with local error
+      // control, tol = 10^-k for an integer k in 1..12 (the wire carries k in slot-30 bits 5-8).
+      double tol = 0.0;
+      numData = 1;
+      int k = 0;
+      bool ok = OPS_GetNumRemainingInputArgs() >= 1 && OPS_GetDoubleInput(&numData, &tol) >= 0 &&
+                std::isfinite(tol) && tol > 0.0;
+      if (ok) {
+        const double lg = -std::log10(tol);
+        k  = static_cast<int>(std::lround(lg));
+        ok = k >= 1 && k <= 12 && std::fabs(lg - k) < 1.0e-9;
+      }
+      if (!ok) {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -substep wants 1e-1 ... 1e-12 (a power of ten)\n";
+        return nullptr;
+      }
+      p.substep_exp = k;
     } else if (std::strcmp(flag, "-rho") == 0) {
       numData = 1;
       if (OPS_GetDoubleInput(&numData, &rho) < 0 || rho < 0.0) {
@@ -590,6 +608,13 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
       opserr << "WARNING LadrunoHS (tag " << tag << "): unknown option '" << flag << "'\n";
       return nullptr;
     }
+  }
+
+  // Ladruno WP-285 (G14): -substep integrates the implicit return map; IMPL-EX has no such map in
+  // its predictor. Refused in either option order (recvSelf refuses the pair as well).
+  if (implex && p.substep_exp > 0) {
+    opserr << "WARNING LadrunoHS (tag " << tag << "): -substep and -implex are exclusive (WP-285)\n";
+    return nullptr;
   }
 
   if (implexOpts != 0 && !implex) {
@@ -897,6 +922,9 @@ void LadrunoHS::applyStageTransition(int newStage) {
     // Transition from elastic gravity stage (0) to elastoplastic HS (1):
     // Initialize p_p and gamma_p from the committed gravity stress st_n_.sig
     // while preserving the committed strain st_n_.eps, deviatoric strain e_dev, and void_ratio!
+    // The HSsmall history (H, is_virgin, gamma_hist_max) restarts here, and so does its strain
+    // origin: e_dev_ref = dev(eps) at the flip (WP-285 G08), so the Masing rejoin never loads
+    // the stage-0 strain into H.
     double eps_saved[6];
     for (int i = 0; i < 6; ++i) eps_saved[i] = st_n_.eps[i];
     double e_saved = st_n_.void_ratio;
@@ -924,6 +952,10 @@ void LadrunoHS::applyStageTransition(int newStage) {
     st_n_.e_dev[0][1] = st_n_.e_dev[1][0] = 0.5 * eps_saved[3];
     st_n_.e_dev[1][2] = st_n_.e_dev[2][1] = 0.5 * eps_saved[4];
     st_n_.e_dev[0][2] = st_n_.e_dev[2][0] = 0.5 * eps_saved[5];
+    // Ladruno WP-285 (G08): the small-strain origin. initialize_state_with_history zeroed H,
+    // is_virgin and gamma_hist_max; the Masing rejoin norm and its H re-seed start here too.
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) st_n_.e_dev_ref[i][j] = st_n_.e_dev[i][j];
     st_n_.void_ratio = e_saved;
     st_trial_ = st_n_;
     if (proj != 0)   // Ladruno WP-282 (G04): a projected point reports where it sits (2 or 6)
@@ -960,18 +992,20 @@ void LadrunoHS::applyStageTransition(int newStage) {
 // `resetSmallStrain`, main thread, from updateParameter). Zeroes the HSsmall strain history H,
 // sets is_virgin and clears gamma_hist_max in the committed and trial states: the three fields
 // initialize_state_from_stress zeroes (LadrunoHSKernel.h), i.e. what the 0 -> 1 flip already
-// resets. Nothing else moves: stress, strain, e_dev (already dev(eps) in both stages), gamma_p,
-// p_p and the void ratio stay; Dtan_ / Dtan_n_ and the IMPL-EX buffers are rebuilt by the next
-// setTrialStrain (converged results do not depend on them). A no-op on plain HS and at stage 0,
-// where H is not used. Caveat (as after the 0 -> 1 flip): the Masing rejoin compares and re-seeds
-// H with the total deviatoric strain from the strain origin (Known Differences, "Masing rejoin"),
-// so a reversal followed by reloading past the post-reset maximum can bring pre-reset strain back
-// into H; a strain-origin offset would need a kernel and wire change (out of scope, G08-G10).
+// resets. The origin is reset with H (WP-285 G08): e_dev_ref = the committed e_dev, so the Masing
+// rejoin measures and re-seeds H with the deviatoric strain since this reset, as after the flip.
+// Nothing else moves: stress, strain, e_dev (already dev(eps) in both stages), gamma_p, p_p and the
+// void ratio stay; Dtan_ / Dtan_n_ and the IMPL-EX buffers are rebuilt by the next setTrialStrain
+// (converged results do not depend on them). A no-op on plain HS and at stage 0, where H is not
+// used (a stage-0 reset is superseded by the flip, which sets the origin again).
 void LadrunoHS::resetSmallStrainHistory(void) {
   this->syncStageFromRegistry();   // a pending lazy flip first (it resets the same fields)
   for (HSState* st : {&st_n_, &st_trial_}) {
     for (int i = 0; i < 3; ++i)
-      for (int j = 0; j < 3; ++j) st->H_hist[i][j] = 0.0;
+      for (int j = 0; j < 3; ++j) {
+        st->H_hist[i][j]    = 0.0;
+        st->e_dev_ref[i][j] = st_n_.e_dev[i][j];   // Ladruno WP-285 (G08): the committed e_dev
+      }
     st->is_virgin      = true;
     st->gamma_hist_max = 0.0;
   }
@@ -979,6 +1013,7 @@ void LadrunoHS::resetSmallStrainHistory(void) {
 
 int LadrunoHS::integrate3D(const double epsComp[6]) {
   this->syncStageFromRegistry();
+  substepInfo_ = LadrunoHSKernel::HSSubstepInfo();   // Ladruno WP-285 (G14): this call's diagnostics
   if (stage_ == 0) {
     // Stage 0: pressure-independent linear elastic gravity initialization
     for (int i = 0; i < 6; ++i) {
@@ -1022,8 +1057,12 @@ int LadrunoHS::integrate3D(const double epsComp[6]) {
     double di = epsComp[i] - st_n_.eps[i];
     deps_norm_sq += di * di;
   }
+  // Ladruno WP-285 (G14): -substep integrates the same map in substeps (never with -implex, refused
+  // at parse and in recvSelf, so the driver always forms the tangent); off, the default map as before.
   // WP-260c2: under -implex the implicit tangent is never reported (the IMPL-EX one replaces it below): skip it
-  ActiveRegime reg = return_map_3d_comp(params_, st_n_, epsComp, st_trial_, Dtan_, !implex_);
+  ActiveRegime reg = params_.substep_exp > 0
+      ? return_map_3d_comp_substep(params_, st_n_, epsComp, st_trial_, Dtan_, &substepInfo_)
+      : return_map_3d_comp(params_, st_n_, epsComp, st_trial_, Dtan_, !implex_);
   if (reg == REGIME_REFUSED) {
     return -1;
   }
@@ -1355,6 +1394,8 @@ int LadrunoHS::revertToStart(void) {
 // ===========================================================================
 //  Copies (Propagating State & Refusal Latch per Quirk Rule)
 // ===========================================================================
+// Ladruno WP-285 (G14): both copies are built from params_, so -substep (params_.substep_exp)
+// propagates without code; substepInfo_ (trial-only diagnostics) starts at zero in the copy.
 NDMaterial* LadrunoHS::getCopy(void) {
   this->syncStageFromRegistry();
   LadrunoHS* copy = new LadrunoHS(
@@ -1460,7 +1501,10 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
 // ===========================================================================
 //  Wire Serialization (sendSelf / recvSelf)
 // ===========================================================================
-static constexpr int kLadrunoHSWireSize = 77;
+// Ladruno WP-285 (G08): +6, st_n_.e_dev_ref appended after dsig_p_n_ (77 -> 83). A database
+// written before WP-285 (77 doubles) fails closed: FileDatastore keys vectors by size, as at
+// WP-268's 76 -> 77. Slots 0-76 keep their positions (slots 30 / 31 bit fields untouched).
+static constexpr int kLadrunoHSWireSize = 83;
 
 int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   this->syncStageFromRegistry();
@@ -1501,10 +1545,13 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = static_cast<double>(stage_);
   // Ladruno WP-282 G06: slot 30 is a bit field (an exact integer in a double): bit 0 implex,
   // bits 1-2 PR #1233's IMPL-EX options (WP-260c2: bit 1 = -implexGe frozen, implexOptsWord() << 1;
-  // bit 2 unused), bit 3 strength reduction active, bit 4 stage1Committed_ (G19; review finding 2).
-  // A deck without these options, strength reduction or a committed stage-1 step sends 0 / 1 as before.
+  // bit 2 unused), bit 3 strength reduction active, bit 4 stage1Committed_ (G19; review finding 2),
+  // bits 5-8 the -substep exponent k (WP-285 G14, 32 k, k = 0..12; never with bit 0; later options
+  // take bit 9 or higher). A deck without these options, strength reduction or -substep that has
+  // not committed a stage-1 step sends 0 / 1 as before.
   data(c++) = (implex_ ? 1.0 : 0.0) + 2.0 * static_cast<double>(this->implexOptsWord()) +
-              (srf_state_ != 0 ? 8.0 : 0.0) + (stage1Committed_ ? 16.0 : 0.0);
+              (srf_state_ != 0 ? 8.0 : 0.0) + (stage1Committed_ ? 16.0 : 0.0) +
+              32.0 * params_.substep_exp;
   // Ladruno WP-282 (G03): slot 31 is a small bit field (an exact integer in a double): bit 0
   // has_sig0, bits 1-2 the -ocrPath code + 1 (1 k0nc, 2 radial, 3 auto; 0 = written before
   // WP-282), bit 3 sig0_written (G04, only with bit 0), bits 4-5 its vertical axis (G04: 0 none,
@@ -1517,7 +1564,7 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   for (int i = 0; i < 6; ++i) data(c++) = sig0_comp_[i];
   data(c++) = static_cast<double>(params_.corner_sens);  // WP-268
 
-  // Committed state st_n_ + IMPL-EX correction + flags (38 doubles):
+  // Committed state st_n_ + IMPL-EX correction + flags + small-strain origin (44 doubles):
   for (int i = 0; i < 6; ++i) data(c++) = st_n_.sig[i];
   for (int i = 0; i < 6; ++i) data(c++) = st_n_.eps[i];
   data(c++) = st_n_.gamma_p;
@@ -1541,6 +1588,13 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = cEps22_comp_;
   data(c++) = refused_ ? 1.0 : 0.0;
   for (int i = 0; i < 6; ++i) data(c++) = dsig_p_n_[i];
+  // Ladruno WP-285 (G08): the small-strain origin (symmetric; xx yy zz xy yz xz)
+  data(c++) = st_n_.e_dev_ref[0][0];
+  data(c++) = st_n_.e_dev_ref[1][1];
+  data(c++) = st_n_.e_dev_ref[2][2];
+  data(c++) = st_n_.e_dev_ref[0][1];
+  data(c++) = st_n_.e_dev_ref[1][2];
+  data(c++) = st_n_.e_dev_ref[0][2];
 
   if (c != kLadrunoHSWireSize) {
     opserr << "LadrunoHS::sendSelf - wire size mismatch (" << c << " vs " << kLadrunoHSWireSize << ")\n";
@@ -1618,18 +1672,25 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   bool stage1CommittedWire = false;
   {
     // Ladruno WP-282 G06: slot 30 bit field (see sendSelf), decoded by mask. A non-integer value
-    // or a bit above 4 is a corrupt (or newer) wire, refused. Bits 1-2 are PR #1233's IMPL-EX
+    // or a bit above 8 is a corrupt (or newer) wire, refused. Bits 1-2 are PR #1233's IMPL-EX
     // options (WP-260c2: bit 1 = -implexGe frozen, only with implex; bit 2 unused). Bit 3: the database was written during
     // a strength reduction. Its factor and reference strengths are not on the wire, so the point
     // comes back with the reduced strengths, the frozen cap / K0nc and the zero-step return, in
     // state -1: Msf is refused from here on (strengthReductionUpdate). Bit 4: stage1Committed_.
+    // Bits 5-8 (WP-285 G14): the -substep exponent k; k > 12, or k > 0 with implex, is refused.
+    // A binary from before WP-285 refuses a database written with -substep on (v > 31): fail
+    // closed, as intended.
     const double v = data(c++);
-    const int f = (std::isfinite(v) && v >= 0.0 && v <= 31.0 && v == std::floor(v))
-                      ? static_cast<int>(v) : -1;
+    int f = (std::isfinite(v) && v >= 0.0 && v <= 511.0 && v == std::floor(v))
+                ? static_cast<int>(v) : -1;
+    const int k_sub = (f >= 0) ? ((f >> 5) & 15) : 0;
+    if (f >= 0 && (k_sub > 12 || (k_sub > 0 && (f & 1) != 0))) f = -1;
     if (f < 0) {
-      opserr << "LadrunoHS::recvSelf - corrupt wire: implex / strength-reduction code = " << v << "\n";
+      opserr << "LadrunoHS::recvSelf - corrupt wire: implex / strength-reduction / substep code = " << v
+             << "\n";
       return -1;
     }
+    params_.substep_exp      = k_sub;   // Ladruno WP-285 (G14), before params_.finalize() below
     implex_                  = (f & 1) != 0;
     implexFreezeGe_          = implex_ && ((f >> 1) & IMPLEX_FREEZE_GE) != 0;   // Ladruno WP-260c2
     srf_state_               = (f & 8) ? -1 : 0;
@@ -1713,6 +1774,14 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
     dsig_p_trial_[i]   = dsig_p_n_[i];
     sig_impl_trial_[i] = st_n_.sig[i];
   }
+  // Ladruno WP-285 (G08): the small-strain origin, read before the size check and before
+  // st_trial_ = st_n_ below, so the trial state carries it too
+  st_n_.e_dev_ref[0][0] = data(c++);
+  st_n_.e_dev_ref[1][1] = data(c++);
+  st_n_.e_dev_ref[2][2] = data(c++);
+  st_n_.e_dev_ref[0][1] = st_n_.e_dev_ref[1][0] = data(c++);
+  st_n_.e_dev_ref[1][2] = st_n_.e_dev_ref[2][1] = data(c++);
+  st_n_.e_dev_ref[0][2] = st_n_.e_dev_ref[2][0] = data(c++);
   if (c != kLadrunoHSWireSize) {
     opserr << "LadrunoHS::recvSelf - wire size mismatch (" << c << " vs " << kLadrunoHSWireSize << ")\n";
     return -1;
@@ -2216,6 +2285,8 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
   if (params_.use_small_strain) {
     s << "  HSsmall: G0_ref=" << params_.G0_ref << " gamma_07=" << params_.gamma_07 << endln;
   }
+  if (params_.substep_exp > 0)   // Ladruno WP-285 (G14)
+    s << "  substep tol 1e-" << params_.substep_exp << " (modified Euler on the stiffness scale)" << endln;
 }
 
 // ===========================================================================
@@ -2271,6 +2342,12 @@ Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
     return new MaterialResponse(this, 16, Vector(2));
   if (std::strcmp(a, "strengthReduction") == 0 || std::strcmp(a, "srf") == 0)
     return new MaterialResponse(this, 17, Vector(7));
+  // Ladruno WP-285 (G14): substepStats = [accepted, rejected, refused at dT_min (0/1; review round 1:
+  // the error test failed at the minimum substep refuses the call, never force-accepted), projected,
+  // tangent_fallback]
+  // of this point's last trial call (all 0 without -substep, and at stage 0).
+  if (std::strcmp(a, "substepStats") == 0)
+    return new MaterialResponse(this, 18, Vector(5));
 
   return NDMaterial::setResponse(argv, argc, s);
 }
@@ -2420,6 +2497,16 @@ int LadrunoHS::getResponse(int responseID, Information& matInfo) {
         v(4) = params_.psi_deg;
         v(5) = params_.sigma_t;
         v(6) = params_.K0nc;
+      }
+      return 0;
+    case 18:   // Ladruno WP-285 (G14)
+      if (matInfo.theVector) {
+        Vector& v = *(matInfo.theVector);
+        v(0) = static_cast<double>(substepInfo_.accepted);
+        v(1) = static_cast<double>(substepInfo_.rejected);
+        v(2) = static_cast<double>(substepInfo_.min_refused);
+        v(3) = static_cast<double>(substepInfo_.projected);
+        v(4) = static_cast<double>(substepInfo_.tangent_fallback);
       }
       return 0;
     default:

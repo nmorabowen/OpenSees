@@ -141,6 +141,10 @@ class LadrunoHS : public NDMaterial {
   // zero_step_return are per instance, written only by updateParameter / recvSelf / getCopy on
   // the main thread; a worker reads only params_.zero_step_return, through the kernel's const
   // HSParams&. No tag-wide state, so the WP-258 registry rule is not involved.
+  // WP-285 (G14): -substep's driver (return_map_3d_comp_substep) is pure like the map it wraps:
+  // locals only (the schedule vector, temporary states, the FD tangent), nothing static, no step
+  // size remembered between calls. substepInfo_ is per instance, written only by this instance's
+  // integrate3D (the thread updating its element) and read by getResponse on the main thread.
   bool ladrunoThreadSafeUpdate(void) const override { return true; }
   bool ladrunoThreadSafeForm(void) const override { return true; }
 
@@ -210,6 +214,10 @@ class LadrunoHS : public NDMaterial {
   // `updateRefusals` response; #1204: the commands discard the refusal). Not on the wire.
   int    nUpdateRefusals_;
   int    lastRefusedParam_;
+  // Ladruno WP-285 (G14): -substep diagnostics of this instance's last trial call (the
+  // `substepStats` response, id 18), reset at each integrate3D call. Trial-only: not committed,
+  // not on the wire, not copied (a copy starts at zero).
+  LadrunoHSKernel::HSSubstepInfo substepInfo_{};
   bool   registered_in_tag_map_;  // tracks ref-counted registration in ladrunoHSTagStageMap()
   unsigned long long stageGenSeen_;  // Ladruno WP-258: registry generation at this instance's last sync
 
