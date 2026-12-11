@@ -2614,7 +2614,7 @@ int ASDConcrete3DMaterial::compute(bool do_implex, bool do_tangent)
 	// beta = beta0 / (1 + <n.eps_commit.n>/eps0). Ps(n) and beta are fixed in the step (committed
 	// n and opening), so the update is linear in the effective stress and the secant below is exact.
 	bool do_sr = shear_retention > 0.0 && dt_bar > 0.0;
-	static Matrix SR(6, 6);
+	static thread_local Matrix SR(6, 6);   // Ladruno WP-293
 	if (do_sr) {
 		double n[3] = { sr_normal_commit(0), sr_normal_commit(1), sr_normal_commit(2) };
 		const Vector& e = strain_commit;
@@ -2629,7 +2629,7 @@ int ASDConcrete3DMaterial::compute(bool do_implex, bool do_tangent)
 		double beta = shear_retention / (1.0 + std::max(0.0, enn) / shear_retention_eps0);
 		shearRetentionProjector(n, SR);
 		SR *= beta;
-		static Vector lost(6);
+		static thread_local Vector lost(6);   // Ladruno WP-293
 		lost = D.ST;
 		lost.addVector(1.0, D.SC, 1.0);
 		lost.addVector(1.0, stress, -1.0);
@@ -2646,7 +2646,7 @@ int ASDConcrete3DMaterial::compute(bool do_implex, bool do_tangent)
 		W.addMatrix(1.0, D.PC, -dc_bar);
 		if (do_sr) {
 			// W + beta Ps (I - W)
-			static Matrix IW(6, 6);
+			static thread_local Matrix IW(6, 6);   // Ladruno WP-293
 			IW.Zero();
 			for (int i = 0; i < 6; ++i)
 				IW(i, i) = 1.0;

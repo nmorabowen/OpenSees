@@ -12,7 +12,9 @@ import math
 
 import pytest
 
-ops = pytest.importorskip("opensees")
+from _testbed import ops
+
+pytestmark = [pytest.mark.zone_a]
 
 E0, NU = 30000.0, 0.2
 TE = [0.0, 1.0e-4, 1.5e-4, 1.0e-3, 5.0e-3, 5.0e-2]
@@ -100,14 +102,15 @@ def test_objective_under_rotation(implex):
         assert max(abs(x - y) for x, y in zip(expected, s_rot)) < 1e-8 * scale
 
 
-def test_shear_is_retained_across_the_open_crack():
+@pytest.mark.parametrize("implex", [False, True])
+def test_shear_is_retained_across_the_open_crack(implex):
     p = path()
     i = 6 + 2   # gamma_xy = 1e-3 at eps_xx = 2e-3 (first shear peak)
-    build()
+    build(implex=implex)
     tau0 = run(p)[i][3]
-    build("-shearRetention", 0.2, 5e-3)
+    build("-shearRetention", 0.2, 5e-3, implex=implex)
     tau_a = run(p)[i][3]
-    build("-shearRetention", 0.2, 5e-2)
+    build("-shearRetention", 0.2, 5e-2, implex=implex)
     tau_b = run(p)[i][3]
     G = E0 / (2 * (1 + NU))
     assert abs(tau0) < 0.02 * G * 1e-3          # original law: about no shear across the crack
