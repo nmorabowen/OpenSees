@@ -43,14 +43,45 @@ def path():
     return p
 
 
+_CUBE = {1: (0, 0, 0), 2: (1, 0, 0), 3: (1, 1, 0), 4: (0, 1, 0),
+         5: (0, 0, 1), 6: (1, 0, 1), 7: (1, 1, 1), 8: (0, 1, 1)}
+
+
 def run(p):
+    """Drive the material through one stdBrick under a homogeneous prescribed strain (every dof by sp, u = eps.x with
+    engineering shears) and return Gauss point 1's stress at each waypoint. The fork runs these material-point paths on
+    an element, not NDTest: NDTest SetStrain segfaulted on the Linux CI runner (#1282, run 48878942580)."""
+    for t, c in _CUBE.items():
+        ops.node(t, *c)
+    ops.element("stdBrick", 1, *range(1, 9), TAG)
+    times = list(range(len(p) + 1))
+    tag = 0
+    for n, (x, y, z) in _CUBE.items():
+        for d in range(3):
+            vals = [0.0]
+            for e in p:
+                exx, eyy, ezz, gxy, gyz, gxz = (float(v) for v in e)
+                if d == 0:
+                    vals.append(exx * x + 0.5 * gxy * y + 0.5 * gxz * z)
+                elif d == 1:
+                    vals.append(0.5 * gxy * x + eyy * y + 0.5 * gyz * z)
+                else:
+                    vals.append(0.5 * gxz * x + 0.5 * gyz * y + ezz * z)
+            tag += 1
+            ops.timeSeries("Path", tag, "-time", *map(float, times), "-values", *vals)
+            ops.pattern("Plain", tag, tag)
+            ops.sp(n, d + 1, 1.0)
+    ops.constraints("Transformation")
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.test("NormDispIncr", 1.0e-12, 10, 0)
+    ops.algorithm("Linear")      # every dof is prescribed: one solve per step imposes the strain exactly
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
     out = []
-    for eps in p:
-        # the fork's NDTest has SetStrain / CommitState (the Try* variants with return codes
-        # are not in upstream or the fork); ASDConcrete3D does not refuse on this path
-        ops.NDTest("SetStrain", TAG, *eps)
-        out.append(list(ops.NDTest("GetStress", TAG)))
-        ops.NDTest("CommitState", TAG)
+    for _ in p:
+        assert ops.analyze(1) == 0
+        out.append(list(ops.eleResponse(1, "material", 1, "stress")))
     return out
 
 
