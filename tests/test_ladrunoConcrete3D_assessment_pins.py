@@ -22,7 +22,8 @@ setting the defect needs, the case FAILS loudly rather than xfailing for the wro
   0.01 step, ``-subIncr refuse``; robustness/implex_element.py) and the checker's (preload to 40 eps_cr at lateral
   -0.2, then one 0.6 step along x, both sub-increment modes; challenge c4_implex_refusal.py). The precondition is
   that Tier-1 refuses the same step (the companion return fails); the pin: the -implex step is not refused and its
-  stress is finite.
+  stress is finite. FIXED by WP-289 (ADR-288: the companion runs at commit and falls back to an explicit commit
+  instead of refusing): now plain regression gates.
 - T-05, the direct tension return refuses at extreme single steps from the virgin state. One LadrunoBrick, lateral
   +0.3, eps_xx 0.14 and 0.17 in one ``algorithm Linear`` step, ``-subIncr refuse``: every trial refuses (10/10 in the
   checker's run; challenge c1_window.py), while 0.10 integrates (the precondition). The pin: the trial integrates.
@@ -260,13 +261,6 @@ def _c4_step(mode, implex):
     return rc, list(ops.eleResponse(1, "material", 1, "stress"))
 
 
-_XFAIL_1231 = pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="#1231/R3/CR-01: -implex refuses the trial whenever the implicit companion return refuses, though the "
-           "stress it reports is the explicit one; flips when fixed")
-
-
-@_XFAIL_1231
 def test_1231_r3_implex_step_is_not_refused_by_its_companion():
     rc_t1, _, _ = _r3_step(["-gcLegacy", "-subIncr", "refuse"])
     _require(rc_t1 != 0, f"Tier-1 refuses R3's 0.01 step (the companion return fails there; rc {rc_t1})")
@@ -276,8 +270,7 @@ def test_1231_r3_implex_step_is_not_refused_by_its_companion():
     assert all(math.isfinite(s) for s in sig), f"-implex stress after the step is not finite: {sig}"
 
 
-@_XFAIL_1231
-@pytest.mark.parametrize("mode", ["refuse", "deterministic"])
+@pytest.mark.parametrize("mode", ["refuse", "deterministic"])          # WP-289 fixed #1231: no longer xfail
 def test_1231_c4_implex_wild_step_is_not_refused_by_its_companion(mode):
     rc_t1, _ = _c4_step(mode, implex=False)
     _require(rc_t1 != 0, f"Tier-1 refuses the 0.6 step from 40 eps_cr ({mode}; rc {rc_t1})")
