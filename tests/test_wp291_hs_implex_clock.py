@@ -568,6 +568,42 @@ def test_option_guards():
     assert _accepts(HSS + ["-implexClock", "pseudo", "-implex"])     # either order
 
 
+_REFUSAL_CHILD = r'''
+import sys
+sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])
+from _testbed import ops
+CASES = {"both": ["-implexGe", "frozen", "-implexClock", "pseudo"], "ge": ["-implexGe", "frozen"],
+         "clock": ["-implexClock", "pseudo"]}
+extra = CASES[sys.argv[3]]
+ops.wipe(); ops.model("basic", "-ndm", 3, "-ndf", 3)
+try:
+    ops.nDMaterial("LadrunoHS", 1, 30000.0, 30000.0, 90000.0, 0.5, 0.0, 35.0, 5.0, "-sig0", 100.0, *extra)
+    print("ACCEPTED")
+except Exception:  # noqa: BLE001 - OpenSeesError: the parser refused
+    print("REFUSED")
+'''
+
+
+def _refusal_line(case):
+    code, out = run_python_script(_REFUSAL_CHILD, argv=[_DIST_BIN, HERE, case])
+    assert code == 0, out[-3000:]
+    assert "REFUSED" in out and "ACCEPTED" not in out, out[-3000:]
+    lines = [ln for ln in out.splitlines() if "LadrunoHS (tag 1)" in ln and "-implex" in ln and " need" in ln]
+    assert len(lines) == 1, out[-3000:]
+    return lines[0]
+
+
+def test_refusal_names_both_options():
+    """Review round 1 (nit): `-implexGe frozen` and `-implexClock pseudo` without -implex are refused with a line that
+    names both; either option alone keeps its line (declared T-MSG)."""
+    both = _refusal_line("both")
+    assert "-implexGe" in both and "-implexClock pseudo" in both and "need -implex" in both, both
+    ge = _refusal_line("ge")
+    assert "-implexGe needs -implex" in ge and "-implexClock" not in ge, ge
+    clock = _refusal_line("clock")
+    assert "-implexClock pseudo needs -implex" in clock and "-implexGe" not in clock, clock
+
+
 # ------------------------------------------------------------------------------------------------ 10. Tcl
 _TCL = r'''
 wipe
@@ -707,6 +743,86 @@ def test_threaded_pseudo_equals_serial():
         pytest.skip("binary built with LADRUNO_OPENMP=OFF")
     assert "element update loop THREADED on 4 threads" in text, text[-3000:]
     assert one == four
+
+
+# ------------------------------------------------------------------------------------------------ 11b. DC latch
+# Review round 1: under LoadControl and Newmark ops_Dt is the same on every trial of a step, so no test above tells a
+# first-trial latch from a clock that re-reads ops_Dt on every trial. Under DisplacementControl it differs: the first
+# trial of a step is the predictor, whose dlambda comes from the paraelastic IMPL-EX tangent with no plastic offset,
+# while the converged dlambda carries -f dsig_p_n. ONE integrator, created once (declared T-DC). Built once without the
+# latch, test_dc_latch_takes_the_first_trial fails.
+N_DC = 300
+
+
+@functools.cache
+def _dc_rows():
+    """The T-DC deck: the probe cube, top z tied to node 5, lambda = q (100 kPa vertical confinement as a constant load,
+    -1 reference load at node 5), DisplacementControl dU = -1e-4 for N_DC steps under -implexClock pseudo.
+    Returns (rc per step, [(k, f, dt, converged dlambda)])."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for i, (x, y, z) in enumerate(CUBE, 1):
+        ops.node(i, float(x), float(y), float(z))
+        ops.fix(i, int(x == 0), int(y == 0), int(z == 0))
+    for n in (6, 7, 8):
+        ops.equalDOF(5, n, 3)
+    ops.nDMaterial(*_mat(HS, "pseudo"))
+    ops.element("stdBrick", 1, *range(1, 9), 1)
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    for i, (x, y, z) in enumerate(CUBE, 1):
+        fx, fy = (-25.0 if x == 1 else 0.0), (-25.0 if y == 1 else 0.0)
+        if fx or fy:
+            ops.load(i, fx, fy, 0.0)
+    ops.load(5, 0.0, 0.0, -100.0)                   # the vertical confinement: lambda = q
+    ops.timeSeries("Linear", 2)
+    ops.pattern("Plain", 2, 2)
+    ops.load(5, 0.0, 0.0, -1.0)
+    ops.system("FullGeneral")
+    ops.numberer("Plain")
+    ops.constraints("Transformation")
+    ops.test("NormDispIncr", 1.0e-12, 50, 0)
+    ops.algorithm("Newton")
+    ops.integrator("DisplacementControl", 5, 3, -1.0e-4)
+    ops.analysis("Static")
+    t0, rcs, rows = ops.getTime(), [], []
+    for k in range(1, N_DC + 1):
+        rcs.append(ops.analyze(1))
+        if rcs[-1] != 0:
+            break
+        t = ops.getTime()
+        c = [float(v) for v in ops.eleResponse(1, "material", 1, "implexClock")]
+        rows.append((k, c[1], c[2], t - t0))
+        t0 = t
+    ops.wipe()
+    return rcs, rows
+
+
+def test_dc_latch_takes_the_first_trial():
+    """Declared T-DC: L0 every step converges; L1 the recorded dt differs from the converged dlambda by more than 10 %
+    at every step after the first (the latch takes the first trial, not the last); L2 f = dt_k / dt_{k-1}, 1 at step 1
+    (no dt committed yet)."""
+    rcs, rows = _dc_rows()
+    assert rcs == [0] * N_DC, rcs[-5:]                                                     # L0
+    assert rows[0][1] == 1.0, rows[0]                                                       # L2, no ratio
+    close = [(k, dt, dlam) for k, _, dt, dlam in rows[1:] if abs(dt - dlam) <= 0.10 * abs(dlam)]
+    assert not close, ("the recorded dt is the converged dlambda", len(close), close[:5])  # L1
+    for (_, _, dt_prev, _), (k, f, dt, _) in itertools.pairwise(rows):
+        assert abs(f - dt / dt_prev) <= 1.0e-9 * abs(dt / dt_prev), (k, f, dt, dt_prev)     # L2
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "declared T-DC L3, failed on the build it was declared on (review round 1): step 1 latches ops_Dt = 1.0, the "
+    "lambda + 1 of DisplacementControl::domainChanged's unit-load probe (Domain::applyLoad writes ops_Dt; the 1.0 does "
+    "not follow dU), so step 2 gets f = 9.0, the predictor's dlambda over 1.0, and q = -23.6 kPa there against 9.7 in "
+    "step mode. Keep `step` under DisplacementControl (210 plan, Known Differences 'IMPL-EX'; quirk "
+    "WP-291-implex-clock-latches-the-dc-probe)"))
+def test_dc_pseudo_ratio_is_about_one():
+    """Declared T-DC L3: under DisplacementControl f stays within 1e-2 of 1 at every step after the first."""
+    rcs, rows = _dc_rows()
+    assert rcs == [0] * N_DC, rcs[-5:]
+    bad = [(k, f) for k, f, _, _ in rows[1:] if abs(f - 1.0) > 1.0e-2]
+    assert not bad, bad[:5]
 
 
 # ------------------------------------------------------------------------------------------------ 12. the cap

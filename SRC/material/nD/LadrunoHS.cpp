@@ -631,9 +631,13 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   }
 
   if (implexOpts != 0 && !implex) {
+    // WP-291 review round 1: name both options when both are given.
+    const bool ge = (implexOpts & LadrunoHS::IMPLEX_FREEZE_GE) != 0;
+    const bool clk = (implexOpts & LadrunoHS::IMPLEX_CLOCK_PSEUDO) != 0;
     opserr << "WARNING LadrunoHS (tag " << tag << "): "
-           << ((implexOpts & LadrunoHS::IMPLEX_FREEZE_GE) ? "-implexGe" : "-implexClock pseudo")
-           << " needs -implex\n";
+           << ((ge && clk) ? "-implexGe and -implexClock pseudo need"
+                           : (ge ? "-implexGe needs" : "-implexClock pseudo needs"))
+           << " -implex\n";
     return nullptr;
   }
   // Ladruno WP-282 (G03): `-ocrPath auto` is resolved here, once, on the stress as given (the
