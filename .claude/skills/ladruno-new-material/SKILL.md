@@ -139,6 +139,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       is a `const static`: vanilla `quad` rewrites its class-static Gauss points with a 15-digit
       literal in the broker's default constructor (one ulp off), `stdBrick` does not (WP-285).
       Quirks: "A database restore of a vanilla `quad` moves its class-static Gauss points by an ulp".
+- [ ] A symmetric tensor sent as its 6 independent entries restores exactly only if the LIVE tensor is
+      exactly symmetric: a rotation `V H V^T` summed per entry is not (LadrunoHSSmall's H, an ulp off), so
+      a restored run drifts at round-off (WP-293 G17). Build it symmetric (fill one triangle, mirror) or
+      send all 9 entries. Quirks: "A restored HSsmall point is not bit for bit the uninterrupted one".
 - [ ] A tangent can be checked exactly with dual numbers (`LadrunoDual.h`, WP-262): template
       the kernel on `T` (double callers unchanged, bit-identical), seed `Dual<6>` on the strain,
       compare with the analytic tangent to round-off (`tests/ladrunoj2_dual_check.cpp`). Through a

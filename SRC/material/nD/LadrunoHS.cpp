@@ -1660,7 +1660,10 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
 // Ladruno WP-291 (G16): +1, the dt recorded at the last commit (83 -> 84), so a restore under
 // -implexClock pseudo forms the same first ratio (the hinges carry dtime_n_commit too); the mode rides
 // slot 30 bit 2. A database written before WP-291 (83 doubles) fails closed, as at 77 -> 83.
-static constexpr int kLadrunoHSWireSize = 84;
+// Ladruno WP-293 (G17): +6, st_n_.eps_p (the plastic strain tensor, kernel order and sign) after implexDtCommit_
+// (84 -> 90), always on (owner question Q1 (a)). A database written before WP-293 (84 doubles; fixture
+// tests/data/wp293_hs_v84_db) fails closed, as at 83 -> 84; slots 0-83 keep their positions.
+static constexpr int kLadrunoHSWireSize = 90;
 // Ladruno WP-293 (G10): the slot-30 bits this build reads (bits 0-8 as above, bit 9 -smallStrainMeasure
 // plaxis). recvSelf refuses a value with any other bit set: a later option takes the next free bit and adds
 // it here, so a database written with it fails closed on this build (before G10 the test was v <= 511).
@@ -1762,6 +1765,7 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = st_n_.e_dev_ref[1][2];
   data(c++) = st_n_.e_dev_ref[0][2];
   data(c++) = implexDtCommit_;   // Ladruno WP-291 (G16): double 84
+  for (int i = 0; i < 6; ++i) data(c++) = st_n_.eps_p[i];   // Ladruno WP-293 (G17): doubles 85-90
 
   if (c != kLadrunoHSWireSize) {
     opserr << "LadrunoHS::sendSelf - wire size mismatch (" << c << " vs " << kLadrunoHSWireSize << ")\n";
@@ -1975,6 +1979,8 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   st_n_.e_dev_ref[1][2] = st_n_.e_dev_ref[2][1] = data(c++);
   st_n_.e_dev_ref[0][2] = st_n_.e_dev_ref[2][0] = data(c++);
   implexDtCommit_ = data(c++);   // Ladruno WP-291 (G16): the committed dt of the clock
+  // Ladruno WP-293 (G17): the plastic strain tensor, before the size check and st_trial_ = st_n_ below
+  for (int i = 0; i < 6; ++i) st_n_.eps_p[i] = data(c++);
   if (c != kLadrunoHSWireSize) {
     opserr << "LadrunoHS::recvSelf - wire size mismatch (" << c << " vs " << kLadrunoHSWireSize << ")\n";
     return -1;
@@ -2573,6 +2579,20 @@ const char* const kHsSubstep[] = {"substepStats_accepted", "substepStats_rejecte
                                   "substepStats_tangentFallback"};
 constexpr int kHsClockW = 3;
 const char* const kHsClock[] = {"implexClock_mode", "implexClock_f", "implexClock_dt"};
+// Ladruno WP-293 (G17), ids 20-25 (26 cohesion is one "c"). epsP: OpenSees 3D order and sign, engineering shear (as
+// `strain`); H: TENSOR components (H12 = e_12), OpenSees sign; always 6 wide, whatever the view.
+constexpr int kHsEpsPW = 6;
+const char* const kHsEpsP[] = {"epsP11", "epsP22", "epsP33", "epsP12", "epsP23", "epsP13"};
+constexpr int kHsHhistW = 6;
+const char* const kHsHhist[] = {"H11", "H22", "H33", "H12", "H23", "H13"};
+constexpr int kHsSsStateW = 3;
+const char* const kHsSsState[] = {"gammaHist", "gammaHistMax", "virgin"};
+constexpr int kHsMobW = 4;
+const char* const kHsMob[] = {"qOverQf", "tauRel", "phiMob", "psiMob"};
+constexpr int kHsCapStateW = 3;
+const char* const kHsCapState[] = {"pEq", "pp", "OCRiso"};
+constexpr int kHsModuliW = 5;
+const char* const kHsModuli[] = {"Eur", "Gur", "G0", "Gsec", "Gtan"};
 static_assert(sizeof(kHsState) / sizeof(kHsState[0]) == kHsStateW, "LadrunoHS state labels");
 static_assert(sizeof(kHsCap) / sizeof(kHsCap[0]) == kHsCapW, "LadrunoHS capParams labels");
 static_assert(sizeof(kHsSmall) / sizeof(kHsSmall[0]) == kHsSmallW, "LadrunoHS smallStrainModulus labels");
@@ -2580,6 +2600,12 @@ static_assert(sizeof(kHsRefusals) / sizeof(kHsRefusals[0]) == kHsRefusalsW, "Lad
 static_assert(sizeof(kHsSrf) / sizeof(kHsSrf[0]) == kHsSrfW, "LadrunoHS strengthReduction labels");
 static_assert(sizeof(kHsSubstep) / sizeof(kHsSubstep[0]) == kHsSubstepW, "LadrunoHS substepStats labels");
 static_assert(sizeof(kHsClock) / sizeof(kHsClock[0]) == kHsClockW, "LadrunoHS implexClock labels");
+static_assert(sizeof(kHsEpsP) / sizeof(kHsEpsP[0]) == kHsEpsPW, "LadrunoHS plasticStrainTensor labels");
+static_assert(sizeof(kHsHhist) / sizeof(kHsHhist[0]) == kHsHhistW, "LadrunoHS smallStrainHistory labels");
+static_assert(sizeof(kHsSsState) / sizeof(kHsSsState[0]) == kHsSsStateW, "LadrunoHS smallStrainState labels");
+static_assert(sizeof(kHsMob) / sizeof(kHsMob[0]) == kHsMobW, "LadrunoHS mobilisation labels");
+static_assert(sizeof(kHsCapState) / sizeof(kHsCapState[0]) == kHsCapStateW, "LadrunoHS capState labels");
+static_assert(sizeof(kHsModuli) / sizeof(kHsModuli[0]) == kHsModuliW, "LadrunoHS currentStiffness labels");
 
 }  // namespace
 
@@ -2668,6 +2694,32 @@ Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
   // (1 in step mode, at stage 0, without -implex), dt recorded at the last commit].
   if (std::strcmp(a, "implexClock") == 0)
     return hsNamedResponse(this, s, named, 19, Vector(kHsClockW), hsLabels(kHsClock));
+  // Ladruno WP-293 (G17): the state responses (210_ladruno_hs_plan.md, "Responses and recorder component names").
+  // plasticStrain / plasticShearStrain / gamma_p / gammap above stay the scalar hardening parameter gamma_p (id 5);
+  // the tensor is plasticStrainTensor. No `OCR` key (a setParameter name), no bare `c`.
+  //   20 plasticStrainTensor  -eps^p (HSState::eps_p), OpenSees sign, engineering shear;
+  //   21 smallStrainHistory   -H (HSsmall history, tensor components; 0 on plain HS);
+  //   22 smallStrainState     [sqrt(2 H:H) (the kernel measure), gamma_hist_max, virgin 1/0];
+  //   23 mobilisation         [q/q_f, tau_rel, phi_m deg, psi_m deg] of the reported stress (mobilisation_measures);
+  //   24 capState             [p_eq, p_p, OCR_iso = p_p / max(p_eq, p_min)] (cap_state_measures);
+  //   25 currentStiffness     [Eur, Gur, G0, G_sec, G_tan] at the committed stress (current_moduli);
+  //   26 cohesion             the c in use (after setParameter c and Msf; G13-Q5 (a)).
+  if (std::strcmp(a, "plasticStrainTensor") == 0 || std::strcmp(a, "plasticStrains") == 0 ||
+      std::strcmp(a, "epsP") == 0)
+    return hsNamedResponse(this, s, named, 20, Vector(kHsEpsPW), hsLabels(kHsEpsP));
+  if (std::strcmp(a, "smallStrainHistory") == 0 || std::strcmp(a, "Hhist") == 0)
+    return hsNamedResponse(this, s, named, 21, Vector(kHsHhistW), hsLabels(kHsHhist));
+  if (std::strcmp(a, "smallStrainState") == 0 || std::strcmp(a, "gammaHist") == 0)
+    return hsNamedResponse(this, s, named, 22, Vector(kHsSsStateW), hsLabels(kHsSsState));
+  if (std::strcmp(a, "mobilisation") == 0 || std::strcmp(a, "mobilization") == 0 ||
+      std::strcmp(a, "relativeShearStress") == 0)
+    return hsNamedResponse(this, s, named, 23, Vector(kHsMobW), hsLabels(kHsMob));
+  if (std::strcmp(a, "capState") == 0 || std::strcmp(a, "p_eq") == 0 || std::strcmp(a, "ocrIso") == 0)
+    return hsNamedResponse(this, s, named, 24, Vector(kHsCapStateW), hsLabels(kHsCapState));
+  if (std::strcmp(a, "currentStiffness") == 0 || std::strcmp(a, "moduli") == 0)
+    return hsNamedResponse(this, s, named, 25, Vector(kHsModuliW), hsLabels(kHsModuli));
+  if (std::strcmp(a, "cohesion") == 0 || std::strcmp(a, "currentCohesion") == 0)
+    return hsNamedResponse(this, s, named, 26, Vector(1), one("c"));
 
   // An unknown key: NDMaterial's own block (no LadrunoHS tag was opened above).
   return NDMaterial::setResponse(argv, argc, s);
@@ -2837,6 +2889,57 @@ int LadrunoHS::getResponse(int responseID, Information& matInfo) {
         v(1) = implexFactor_;
         v(2) = implexDtCommit_;
       }
+      return 0;
+    case 20:   // Ladruno WP-293 (G17): the plastic strain tensor, OpenSees sign (the kernel's is compression positive)
+      if (matInfo.theVector)
+        for (int i = 0; i < 6; ++i) (*(matInfo.theVector))(i) = -st_trial_.eps_p[i];
+      return 0;
+    case 21:   // Ladruno WP-293 (G17): H, tensor components in the 3D order 11 22 33 12 23 13, OpenSees sign
+      if (matInfo.theVector) {
+        Vector& v = *(matInfo.theVector);
+        const double (&H)[3][3] = st_trial_.H_hist;
+        v(0) = -H[0][0];
+        v(1) = -H[1][1];
+        v(2) = -H[2][2];
+        v(3) = -H[0][1];
+        v(4) = -H[1][2];
+        v(5) = -H[0][2];
+      }
+      return 0;
+    case 22:   // Ladruno WP-293 (G17): [sqrt(2 H:H), gamma_hist_max, virgin]
+      if (matInfo.theVector) {
+        Vector& v = *(matInfo.theVector);
+        double sum_H_sq = 0.0;
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j) sum_H_sq += st_trial_.H_hist[i][j] * st_trial_.H_hist[i][j];
+        v(0) = std::sqrt(std::max(0.0, 2.0 * sum_H_sq));
+        v(1) = st_trial_.gamma_hist_max;
+        v(2) = st_trial_.is_virgin ? 1.0 : 0.0;
+      }
+      return 0;
+    case 23:   // Ladruno WP-293 (G17)
+      if (matInfo.theVector) {
+        double out[4];
+        mobilisation_measures(params_, st_trial_.sig, st_trial_.void_ratio, out);
+        for (int i = 0; i < 4; ++i) (*(matInfo.theVector))(i) = out[i];
+      }
+      return 0;
+    case 24:   // Ladruno WP-293 (G17)
+      if (matInfo.theVector) {
+        double out[3];
+        cap_state_measures(params_, st_trial_.sig, st_trial_.p_p, out);
+        for (int i = 0; i < 3; ++i) (*(matInfo.theVector))(i) = out[i];
+      }
+      return 0;
+    case 25:   // Ladruno WP-293 (G17): s from the committed stress, as ids 10-12
+      if (matInfo.theVector) {
+        double out[5];
+        current_moduli(params_, st_n_.sig, st_trial_, out);
+        for (int i = 0; i < 5; ++i) (*(matInfo.theVector))(i) = out[i];
+      }
+      return 0;
+    case 26:   // Ladruno WP-293 (G17, G13-Q5 (a)): the cohesion in use
+      if (matInfo.theVector) (*(matInfo.theVector))(0) = params_.c;
       return 0;
     default:
       return -1;

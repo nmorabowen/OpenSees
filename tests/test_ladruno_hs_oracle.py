@@ -1274,3 +1274,58 @@ def test_g11_oracle_refuses_what_finalize_refuses() -> None:
     for s in np.linspace(0.0, 0.99, 997):
         assert hs.mobilised_sin_psi(a, float(s)) == hs.mobilised_sin_psi(b, float(s))
     assert (a.alpha_cap, a.beta_cap) == (b.alpha_cap, b.beta_cap)
+
+
+# --------------------------------------------------------------------------- #
+#  WP-293 (G17): the plastic strain tensor HSState.eps_p                      #
+# --------------------------------------------------------------------------- #
+def _g17_elastic_strain(p: hs.HSParams, dsig: np.ndarray) -> np.ndarray:
+    """C_e^-1 dsig with the reference moduli (m = 0: K_e = Kur_ref, G_e = Gur_ref), compression positive,
+    engineering shear."""
+    pd = (dsig[0] + dsig[1] + dsig[2]) / 3.0
+    K, G = p.Kur_ref, p.Gur_ref
+    return np.array([pd / (3.0 * K) + (dsig[i] - pd) / (2.0 * G) for i in range(3)]
+                    + [dsig[i] / G for i in range(3, 6)])
+
+
+def test_g17_eps_p_closed_form_with_constant_moduli() -> None:
+    """G17 (wave-c/G17/declarations_after.md, oracle row): with m = 0 the booked tensor equals the closed form
+    eps - C_e^-1 (sig - sig_0) to 1e-12 over a drained TXC from OCR 5 (shear and failure returns) and a
+    strain-driven NC oedometer (cap / shear+cap returns): d eps^p = C_e^-1 (sig_tr - sig_new) with constant moduli
+    sums to it exactly in exact arithmetic, whatever the regime."""
+    sig0 = np.array([100.0, 100.0, 100.0, 0.0, 0.0, 0.0])
+    worst, regs = 0.0, set()
+    p = hs.HSParams(35000.0, 35000.0, 105000.0, 0.0, 0.0, 42.0, 12.0, OCR=5.0)
+    st = hs.initialize_state_from_stress(p, sig0, ocr=5.0)
+    assert np.array_equal(st.eps_p, np.zeros(6))
+    for eps1 in np.linspace(5.0e-4, 0.08, 160):
+        st, reg = _run_drained_triaxial_step(p, st, float(eps1), 100.0)
+        regs.add(reg)
+        worst = max(worst, float(np.max(np.abs(st.eps_p - (st.eps - _g17_elastic_strain(p, st.sig - sig0))))))
+    pn = hs.HSParams(35000.0, 35000.0, 105000.0, 0.0, 0.0, 42.0, 12.0)
+    st = hs.initialize_state_from_stress(pn, sig0)
+    for k in range(1, 41):
+        st, _, reg = hs.return_map_3d(pn, st, np.array([5.0e-4 * k, 0.0, 0.0, 0.0, 0.0, 0.0]))
+        regs.add(reg)
+        worst = max(worst, float(np.max(np.abs(st.eps_p - (st.eps - _g17_elastic_strain(pn, st.sig - sig0))))))
+    assert {"shear", "failure"} <= regs and regs & {"cap", "shear_cap"}, regs
+    assert worst <= 1.0e-12, worst
+
+
+def test_g17_eps_p_increment_principal_measure_txc() -> None:
+    """G17: m = 0.5 (stress-dependent moduli, the incremental definition), drained TXC from OCR 5: every shear /
+    failure step books d gamma_p = d e1 - d e2 - d e3 of the tensor increment (principal values sorted descending,
+    compression positive) to 1e-10 relative; on the TXC meridian the k1 smoothing is exact."""
+    p = hs.HSParams(35000.0, 35000.0, 105000.0, 0.5, 0.0, 42.0, 12.0, OCR=5.0)
+    st = hs.initialize_state_from_stress(p, np.array([100.0, 100.0, 100.0, 0.0, 0.0, 0.0]), ocr=5.0)
+    n = 0
+    for eps1 in np.linspace(5.0e-4, 0.08, 160):
+        prev = st.copy()
+        st, reg = _run_drained_triaxial_step(p, st, float(eps1), 100.0)
+        dg = st.gamma_p - prev.gamma_p
+        if reg not in ("shear", "failure") or not dg > 0.0:
+            continue
+        e = np.sort(np.linalg.eigvalsh(hs.strain_voigt_to_tensor(st.eps_p - prev.eps_p)))[::-1]
+        assert abs(dg - (e[0] - e[1] - e[2])) <= 1.0e-10 * max(dg, 1.0e-12), (eps1, reg, dg, e)
+        n += 1
+    assert n >= 10, n

@@ -606,6 +606,10 @@ class HSState:
     # at the 0 -> 1 flip and at resetSmallStrain); the extended-Masing rejoin measures from it.
     # The LAST field, so a positional construction is unchanged.
     e_dev_ref: np.ndarray = field(default_factory=lambda: np.zeros((3, 3), dtype=float))
+    # WP-293 (G17): the plastic strain tensor (compression positive, Voigt 00 11 22 01 12 02, engineering shear),
+    # accumulated by _plastic_strain_accumulate in return_map_3d's reconstruction. Zero in a fresh state (every
+    # initialisation builds one). The LAST field.
+    eps_p: np.ndarray = field(default_factory=lambda: np.zeros(6, dtype=float))
 
     def copy(self) -> "HSState":
         return HSState(
@@ -619,6 +623,7 @@ class HSState:
             gamma_hist_max=float(self.gamma_hist_max),
             is_virgin=bool(self.is_virgin),
             e_dev_ref=self.e_dev_ref.copy(),
+            eps_p=self.eps_p.copy(),
         )
 
 
@@ -1734,6 +1739,20 @@ def _solve_tension_corner(
     return True, q, dgam, sens, mode, q_lim
 
 
+def _plastic_strain_accumulate(Ke: float, Ge: float, sig_tr: np.ndarray, sig_new: np.ndarray,
+                               eps_p_n: np.ndarray) -> np.ndarray:
+    """WP-293 (G17), mirror of plastic_strain_accumulate (LadrunoHSKernel.h), expression for expression:
+    eps_p_n + C_e(Ke, Ge)^-1 (sig_tr - sig_new), normal pd / (3 Ke) + (d_i - pd) / (2 Ge), shear d_i / Ge."""
+    d = [float(sig_tr[i]) - float(sig_new[i]) for i in range(6)]
+    pd = (d[0] + d[1] + d[2]) / 3.0
+    out = np.zeros(6, dtype=float)
+    for i in range(3):
+        out[i] = float(eps_p_n[i]) + (pd / (3.0 * Ke) + (d[i] - pd) / (2.0 * Ge))
+    for i in range(3, 6):
+        out[i] = float(eps_p_n[i]) + d[i] / Ge
+    return out
+
+
 def return_map_3d(
     p: HSParams, st_n: HSState, eps_new: np.ndarray, tension_floor: bool = True
 ) -> Tuple[HSState, np.ndarray, str]:
@@ -1919,6 +1938,7 @@ def return_map_3d(
     if q_tr > 1.0e-12:
         scale_q = q_new / q_tr
         st_new.sig = p_new * _I6_M + scale_q * s_tr
+        st_new.eps_p = _plastic_strain_accumulate(Ke, Ge, sig_tr, st_new.sig, st_n.eps_p)  # WP-293 (G17)
 
         dp_tr_dsig = _I6_M / 3.0
         grad_p = (
@@ -1947,6 +1967,7 @@ def return_map_3d(
         # Isotropic trial state: radial scale -> dq/dq_tr = sens[1, 1] (keeps shear stiffness).
         scale_q = max(0.0, min(1.0, float(sens[1, 1])))
         st_new.sig = p_new * _I6_M + scale_q * s_tr
+        st_new.eps_p = _plastic_strain_accumulate(Ke, Ge, sig_tr, st_new.sig, st_n.eps_p)  # WP-293 (G17)
         # WP-285 (G15, issue 1201), tangent only: at a gamma_p-virgin state (committed gamma_p
         # <= 1e-12) any q > 0 activates shear (Phi_s(p, q, 0) = q-proportional), so the one-sided
         # limit q_tr -> 0+ is the shear+cap return at s_psim = 0: 1/r_sc = 1/r_cap + A,
@@ -1972,3 +1993,53 @@ def return_map_3d(
 
     return st_new, C_alg, regime
 
+
+# --------------------------------------------------------------------------- #
+#  WP-293 (G17): read-only state measures (LadrunoHS responses 23-25),        #
+#  mirrors of mobilisation_measures / cap_state_measures / current_moduli     #
+#  (principal stresses from numpy eigvalsh: ~1e-16 from the kernel's Jacobi)   #
+# --------------------------------------------------------------------------- #
+def mobilisation_measures(p: HSParams, sig: np.ndarray, void_ratio: float) -> np.ndarray:
+    """[q / q_f, tau_rel, phi_m (deg), psi_m (deg)] of a stress (compression positive)."""
+    if not (p.M_c > 0.0) or not (p.sin_phi > 0.0):
+        return np.full(4, np.nan)
+    pm, q, x, Th, _, _ = invariants_and_lode_grad(p, sig)
+    _, _, k3, _, Ths, _ = lode_factors_and_derivs(p, x)
+    out = np.zeros(4, dtype=float)
+    out[0] = (Th * q) / (p.M_c * max(p.p_min, pm + p.a_apex))
+    ev = np.linalg.eigvalsh(stress_voigt_to_tensor(sig))
+    out[1] = (ev[2] - ev[0]) / (p.sin_phi * max(ev[2] + ev[0] + 2.0 * p.a_apex, 2.0 * p.p_min))
+    out[2] = math.asin(min(1.0, out[1] * p.sin_phi)) * (180.0 / math.pi)
+    sp, _, _ = _rowe_dilatancy(p, pm, q, void_ratio, k3, Ths)
+    out[3] = math.asin(max(-1.0, min(1.0, sp))) * (180.0 / math.pi)
+    return out
+
+
+def cap_state_measures(p: HSParams, sig: np.ndarray, p_p: float) -> np.ndarray:
+    """[p_eq, p_p, OCR_iso]: p_eq as initialize_state_from_stress, OCR_iso = p_p / max(p_eq, p_min)."""
+    if not (p.alpha_cap > 0.0):
+        return np.full(3, np.nan)
+    pm, q, _, _, _, _ = invariants_and_lode_grad(p, sig)
+    p_hat = max(p.p_min, pm + p.a_apex)
+    p_eq = math.sqrt(p_hat * p_hat + (q / p.alpha_cap) * (q / p.alpha_cap)) - p.a_apex
+    return np.array([p_eq, p_p, p_p / max(p_eq, p.p_min)], dtype=float)
+
+
+def current_moduli(p: HSParams, sig_n: np.ndarray, st: HSState) -> np.ndarray:
+    """[Eur, Gur, G0, G_sec, G_tan] at the committed stress sig_n (return_map_3d's s_n) and st's history."""
+    if float(np.dot(sig_n, sig_n)) <= 1.0e-24:
+        s, _, _ = _stiffness_scale_and_derivs(p, 0.0, 0.0)
+    else:
+        pn, qn, xn, _, _, _ = invariants_and_lode_grad(p, sig_n)
+        _, _, k3n, _, _, _ = lode_factors_and_derivs(p, xn)
+        s, _, _ = _stiffness_scale_and_derivs(p, pn, qn, k3n)
+    Gur = p.Gur_ref * s
+    if (not p.use_small_strain) or p.G0_ref <= p.Gur_ref:
+        return np.array([p.Eur_ref * s, Gur, Gur, Gur, Gur], dtype=float)
+    G0 = p.G0_ref * s
+    gam = math.sqrt(max(0.0, 2.0 * float(np.sum(st.H_hist * st.H_hist))))
+    m_fac = 1.0 if st.is_virgin else 2.0
+    c_h = 0.385 / (m_fac * max(1.0e-12, p.gamma07_k))
+    phi_val, gt = _phi_hssmall_integral(G0, Gur, c_h, gam)
+    gsec = max(Gur, min(G0, phi_val / gam)) if gam > 1.0e-15 else G0
+    return np.array([p.Eur_ref * s, Gur, G0, gsec, gt], dtype=float)

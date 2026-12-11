@@ -39,6 +39,9 @@ verifies:
      PLAXIS path's end state (G10PAR) matches the oracle with ss_measure="plaxis" to <= 1e-12 (the harness
      exits 32 if the accessor, the predictor's G0 / 1.385 at gamma_s = gamma_07, the rescale identity
      plaxis(g) == norm(g k) bit for bit, or the FD tangents under PLAXIS fail).
+ 11. WP-293 (G17): the G17 lines (stderr) of the plastic strain tensor HSState::eps_p and the state-measure
+     helpers: the principal-measure identity, elastic bitwise, the m = 0 closed form over regimes 3 / 4 / 6 (also
+     through -substep), doTangent = false bits, the mobilisation and cap-state closed forms (the harness exits 31).
 """
 
 from __future__ import annotations
@@ -596,3 +599,30 @@ def test_cpp17_kernel_g11_contractancy(tmp_path: Path) -> None:
         assert float(r[6]) < -1.0e-3 and float(r[8]) >= 1.0e-3, r
         if r[1].startswith(("psi_shear_ramp", "psi_shear_above")):
             assert 0.0 < float(r[10]) <= 1.0e-7, r
+
+
+def test_cpp17_kernel_g17_plastic_strain(tmp_path: Path) -> None:
+    """WP-293 (G17): HSState::eps_p, the plastic strain tensor booked in return_map_3d_comp's reconstruction from the
+    step's own moduli, and the read-only helpers. The harness exits 31 on a failed gate (the comment block above
+    check_g17_plastic_strain); here its G17 lines (stderr) are read back, so a block that stopped printing fails too.
+    Bars fixed before the first run (wave-c/G17/declarations_after.md): the principal-measure identity d gamma_p ==
+    e1 - e2 - e3 at TXC / TXE (1e-10) and x = 0 (3e-4, the k1 smoothing), mc and mn; an elastic return and the nil
+    step leave eps_p bitwise; the m = 0 closed form over a path through regimes 3, 4 and 6 (1e-12), also through the
+    -substep driver (with the TXC identity, K > 1 reached); doTangent = false books the same bits; q/q_f = tau_rel = 1
+    (1e-12) and psi_m = psi (1e-10 rad) at mc TXC / TXE failure; capState [100, 200, 2] at an isotropic OCR 2 state."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    assert "G17 OK" in stderr, stderr[-3000:]
+    rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("G17 ")]
+    ident = {(r[1], r[2]): (int(r[3]), float(r[4])) for r in rows if r[1].startswith(("identity_", "substep_identity"))}
+    assert sorted(ident) == sorted((n, str(lode)) for n in ("identity_txc", "identity_txe", "identity_x0",
+                                                             "substep_identity") for lode in (0, 1)), sorted(ident)
+    for (name, _), (n, worst) in ident.items():
+        assert n >= 10 and worst <= (3.0e-4 if name == "identity_x0" else 1.0e-10), (name, n, worst)
+    closed = {r[1]: r for r in rows if r[1] in ("closed", "substep_closed")}
+    assert sorted(closed) == ["closed", "substep_closed"], rows
+    for r in closed.values():
+        assert r[2] == "111" and float(r[3]) <= 1.0e-12, r
+    flags = {r[1]: r[2:] for r in rows if r[1] in ("elastic", "skip", "substep_k", "helpers_failure", "capstate")}
+    assert flags["skip"] == ["1"] and int(flags["substep_k"][0]) >= 2, flags
+    assert int(flags["helpers_failure"][0]) >= 4 and float(flags["helpers_failure"][1]) <= 1.0e-12, flags
+    assert [float(v) for v in flags["capstate"]] == pytest.approx([100.0, 200.0, 2.0], abs=1.0e-12), flags

@@ -534,6 +534,11 @@ struct HSState {
   // |e_dev - e_dev_ref| and re-seeds H with it, so strain from before a reset (stage-0 gravity)
   // never re-enters the history. Zero on every path without a reset: those keep their bits.
   double e_dev_ref[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+  // Ladruno WP-293 (G17): the plastic strain tensor (compression positive, Voigt 00 11 22 01 12 02, engineering
+  // shear), d eps^p = C_e(Ke, Ge)^-1 : (sig_tr - sig_new) with each return's own moduli
+  // (plastic_strain_accumulate). Zeroed by initialize_state_from_stress; read by nothing in the kernel (the
+  // material's plasticStrainTensor response and its wire only), so no other bit depends on it. LAST field.
+  double eps_p[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 };
 
 // ---------------------------------------------------------------------------
@@ -974,8 +979,9 @@ inline void initialize_state_from_stress(
     const HSParams& p, const double sig0_comp[6], HSState& st,
     double ocr = -1.0, double pop = -1.0) {
   for (int i = 0; i < 6; ++i) {
-    st.sig[i] = sig0_comp[i];
-    st.eps[i] = 0.0;
+    st.sig[i]   = sig0_comp[i];
+    st.eps[i]   = 0.0;
+    st.eps_p[i] = 0.0;   // Ladruno WP-293 (G17): every (re)initialisation starts the tensor at 0
   }
   st.void_ratio = p.e0;
   for (int i = 0; i < 3; ++i) {
@@ -2439,6 +2445,26 @@ struct HSReturnHooks {
 };
 
 // ---------------------------------------------------------------------------
+//  Ladruno WP-293 (G17): the plastic strain increment of one return
+// ---------------------------------------------------------------------------
+//  Every plastic return writes sig_new = sig_tr - C_e(Ke, Ge) : d eps^p with the predictor's own moduli
+//  (sig_tr = sig_n + Ke deps_v m + 2 Ge dev(deps); HSsmall: Ge = the increment's secant), so
+//    d eps^p = C_e^-1 (sig_tr - sig_new):  normal  pd / (3 Ke) + (d_i - pd) / (2 Ge),  shear  d_i / Ge,
+//  d = sig_tr - sig_new, pd = (d0 + d1 + d2) / 3 (incremental, hypoelastic for m > 0; with constant moduli it sums
+//  to eps - C_e^-1 (sig - sig_0) exactly). Regime independent: it reads the final stress, not a branch's
+//  variables. On shear / failure returns gamma_p's increment equals d e1 - d e2 - d e3 of it, exactly on the
+//  triaxial meridians and within 2.52e-4 relative off them (the smoothed k1 of gamma_factor). Writes eps_p_new
+//  only.
+inline void plastic_strain_accumulate(double Ke, double Ge, const double sig_tr[6], const double sig_new[6],
+                                      const double eps_p_n[6], double eps_p_new[6]) {
+  double d[6];
+  for (int i = 0; i < 6; ++i) d[i] = sig_tr[i] - sig_new[i];
+  const double pd = (d[0] + d[1] + d[2]) / 3.0;
+  for (int i = 0; i < 3; ++i) eps_p_new[i] = eps_p_n[i] + (pd / (3.0 * Ke) + (d[i] - pd) / (2.0 * Ge));
+  for (int i = 3; i < 6; ++i) eps_p_new[i] = eps_p_n[i] + d[i] / Ge;
+}
+
+// ---------------------------------------------------------------------------
 //  Master 3D Constitutive Return Map (Compression-Positive Mechanics Sign)
 // ---------------------------------------------------------------------------
 // Ladruno WP-260c2: doTangent = false skips C_alg (left untouched) and nothing else -- the stress, the state and the
@@ -2706,6 +2732,7 @@ inline ActiveRegime return_map_3d_comp(
       st_new.sig[i] = p_new * I6_M[i] + scale_q * s_tr[i];
       n_s[i]        = s_tr[i] / q_tr;
     }
+    plastic_strain_accumulate(Ke, Ge, sig_tr, st_new.sig, st_n.eps_p, st_new.eps_p);   // WP-293 (G17)
     if (!doTangent) return regime;                 // WP-260c2
 
     double grad_p[6], grad_q[6];
@@ -2743,6 +2770,7 @@ inline ActiveRegime return_map_3d_comp(
     // singular element matrix at the start of every isotropic (CIU/CID) consolidation.
     double scale_q = std::max(0.0, std::min(1.0, sens[1][1]));
     for (int i = 0; i < 6; ++i) st_new.sig[i] = p_new * I6_M[i] + scale_q * s_tr[i];
+    plastic_strain_accumulate(Ke, Ge, sig_tr, st_new.sig, st_n.eps_p, st_new.eps_p);   // WP-293 (G17)
     if (!doTangent) return regime;                 // WP-260c2
     // Ladruno WP-285 (G15, issue 1201): TANGENT-ONLY scale; the stress above keeps scale_q, so
     // stress, history and regime are the same bits. sens[1][1] is the cap-only limit, right
@@ -2835,6 +2863,92 @@ inline double stiffness_scale_at(const HSParams& p, const double sig[6], double 
     stiffness_scale_and_derivs(p, 0.0, 0.0, s, ds_dp, ds_dq);
   }
   return s;
+}
+
+// ---------------------------------------------------------------------------
+//  Ladruno WP-293 (G17): read-only state measures (LadrunoHS responses 23-25)
+// ---------------------------------------------------------------------------
+//  Pure functions of a stress (compression positive) and the parameters in use (after setParameter / Msf); they
+//  write only `out`. tests/ladruno_hs_reference.py mirrors them and kernel_check (exit 31) tests them, so the
+//  material reports the code that is checked. Guarded, not assumed: finalize refuses phi <= 0 (so M_c, sin phi > 0)
+//  and leaves alpha_cap > 0 (calibrated or given), so the NaN arms are unreachable today; G13's phi = 0 adds its
+//  own arms here.
+
+//  out = [q / q_f, tau_rel, phi_m (deg), psi_m (deg)]:
+//    q / q_f = Theta(x) q / (M_c max(p_min, p + a)): 1 on the kernel's failure surface, either -lodeShape;
+//    tau_rel = (s_1 - s_3) / (sin phi max(s_1 + s_3 + 2a, 2 p_min)) from the exact principal stresses (sym_eigen_3x3):
+//              sin phi_m / sin phi with sin phi_m = (s_1 - s_3) / (s_1 + s_3 + 2 c cot phi) (PLAXIS 2015 Eq. 6.13 per
+//              the validation inventory; = PLAXIS Output's relative shear stress as recalled, not verified);
+//    phi_m   = asin(min(1, tau_rel sin phi));
+//    psi_m   = asin(s_psim), s_psim the dilatancy rule in force (rowe_dilatancy at this (p, q, x) and void ratio).
+inline void mobilisation_measures(const HSParams& p, const double sig[6], double void_ratio, double out[4]) {
+  if (!(p.M_c > 0.0) || !(p.sin_phi > 0.0)) {
+    for (int i = 0; i < 4; ++i) out[i] = std::numeric_limits<double>::quiet_NaN();
+    return;
+  }
+  double p_m = 0.0, q = 0.0, x = 1.0, Th = 1.0, dTh_dx = 0.0;
+  double k3 = 1.0 / 3.0, dk3_dx = 0.0, Th_sig = 1.0, dTh_sig_dx = 0.0;
+  double dq[6], dTh[6];
+  invariants_and_lode_grad(p, sig, p_m, q, x, Th, dq, dTh);
+  lode_factors_and_derivs(p, x, Th, dTh_dx, k3, dk3_dx, Th_sig, dTh_sig_dx);
+  out[0] = (Th * q) / (p.M_c * std::max(p.p_min, p_m + p.a_apex));
+  const double A[3][3] = {{sig[0], sig[3], sig[5]}, {sig[3], sig[1], sig[4]}, {sig[5], sig[4], sig[2]}};
+  double l[3], V[3][3];
+  sym_eigen_3x3(A, l, V);   // ascending: l[2] = s_1, l[0] = s_3
+  out[1] = (l[2] - l[0]) / (p.sin_phi * std::max(l[2] + l[0] + 2.0 * p.a_apex, 2.0 * p.p_min));
+  out[2] = std::asin(std::min(1.0, out[1] * p.sin_phi)) * (180.0 / kPi);
+  double s_psim = 0.0, d1 = 0.0, d2 = 0.0;
+  rowe_dilatancy<double>(p, p_m, q, void_ratio, s_psim, d1, d2, k3, Th_sig);
+  out[3] = std::asin(std::max(-1.0, std::min(1.0, s_psim))) * (180.0 / kPi);
+}
+
+//  out = [p_eq, p_p, OCR_iso]: p_eq = sqrt(p_hat^2 + (q / alpha)^2) - a, p_hat = max(p_min, p + a), operation for
+//  operation as initialize_state_from_stress (f_cap = 0 <=> p_eq = p_p); OCR_iso = p_p / max(p_eq, p_min) (owner
+//  question Q3: the PLAXIS-like ratio of unshifted pressures; 1 on the cap). The cap is the kernel's: circular in
+//  the deviatoric plane (von Mises q) and centred at -a (PLAXIS uses q~ and no shift: a Known Difference).
+inline void cap_state_measures(const HSParams& p, const double sig[6], double p_p, double out[3]) {
+  if (!(p.alpha_cap > 0.0)) {
+    for (int i = 0; i < 3; ++i) out[i] = std::numeric_limits<double>::quiet_NaN();
+    return;
+  }
+  double p_m = 0.0, q = 0.0, x = 1.0, Th = 1.0;
+  double dq[6], dTh[6];
+  invariants_and_lode_grad(p, sig, p_m, q, x, Th, dq, dTh);
+  const double p_hat = std::max(p.p_min, p_m + p.a_apex);
+  const double p_eq  = std::sqrt(p_hat * p_hat + (q / p.alpha_cap) * (q / p.alpha_cap)) - p.a_apex;
+  out[0] = p_eq;
+  out[1] = p_p;
+  out[2] = p_p / std::max(p_eq, p.p_min);
+}
+
+//  out = [Eur, Gur, G0, G_sec, G_tan] at the committed stress sig_n (s = stiffness_scale_at: bitwise the s_n of the
+//  next step) and the history of st: Eur = Eur_ref s, Gur = Gur_ref s; HSsmall active (G0_ref > Gur_ref):
+//  G0 = G0_ref s, G_sec = phi(g) / g clamped to [Gur, G0] (G0 at g ~ 0) and G_tan = phi'(g), g = sqrt(2 H:H),
+//  c_h = 0.385 / (m_fac gamma07_k()), m_fac 1 virgin else 2 (Benz 2007; the zero-increment branch of the material's
+//  G_sec / G_tan responses); otherwise G0 = G_sec = G_tan = Gur. Virgin backbone: G0 / (1 + 0.385 g / g07) and
+//  G0 / (1 + 0.385 g / g07)^2.
+inline void current_moduli(const HSParams& p, const double sig_n[6], const HSState& st, double out[5]) {
+  double grad[6];
+  const double s   = stiffness_scale_at(p, sig_n, grad);
+  const double Gur = p.Gur_ref * s;
+  out[0] = p.Eur_ref * s;
+  out[1] = Gur;
+  if (!p.use_small_strain || p.G0_ref <= p.Gur_ref) {
+    out[2] = out[3] = out[4] = Gur;
+    return;
+  }
+  const double G0 = p.G0_ref * s;
+  double sum_H_sq = 0.0;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) sum_H_sq += st.H_hist[i][j] * st.H_hist[i][j];
+  const double gam   = std::sqrt(std::max(0.0, 2.0 * sum_H_sq));
+  const double m_fac = st.is_virgin ? 1.0 : 2.0;
+  const double c_h   = 0.385 / (m_fac * std::max(1.0e-12, p.gamma07_k()));
+  double phi_val = 0.0, gt = 0.0;
+  phi_hssmall_integral<double>(G0, Gur, c_h, gam, phi_val, gt);
+  out[2] = G0;
+  out[3] = (gam > 1.0e-15) ? std::max(Gur, std::min(G0, phi_val / gam)) : G0;
+  out[4] = gt;
 }
 
 // ---------------------------------------------------------------------------

@@ -4,6 +4,7 @@
 //     field, memcmp) as doTangent = true, and leaves C_alg untouched (a sentinel survives), on the bitid sweep (HS and
 //     HSsmall, MC/MN, sigma3/mean-p stiffness, c, tension cutoff; six committed states, nine directions, five scales,
 //     committed multi-step paths), so the -implex trial that passes false (LadrunoHS::integrate3D) reports what it did.
+//     WP-293 (G17): the state compared includes the plastic strain tensor eps_p (booked before the early return).
 //  P  PREDICTOR DEFAULT UNCHANGED. implex_predictor_3d_comp(..., freezeGe = false) equals the 6-argument call bit for bit.
 //  F  FROZEN Ge (-implexGe frozen). With freezeGe the HSsmall predictor is LINEAR in eps_new within the step: C_exact ==
 //     C_iso (bitwise), the same C_iso at every eps_new of the step (it reads the committed state only), and
@@ -47,6 +48,7 @@ static bool sameState(const HSState& a, const HSState& b) {
   ok = ok && std::memcmp(&a.gamma_p, &b.gamma_p, sizeof(double)) == 0 && std::memcmp(&a.p_p, &b.p_p, sizeof(double)) == 0;
   ok = ok && std::memcmp(&a.void_ratio, &b.void_ratio, sizeof(double)) == 0;
   ok = ok && std::memcmp(&a.gamma_hist_max, &b.gamma_hist_max, sizeof(double)) == 0 && a.is_virgin == b.is_virgin;
+  ok = ok && std::memcmp(a.eps_p, b.eps_p, sizeof a.eps_p) == 0;   // WP-293 (G17): booked before the doTangent return
   return ok;
 }
 

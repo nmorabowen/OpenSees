@@ -1758,6 +1758,254 @@ static int check_g11_contractancy() {
   std::fprintf(stderr, "G11 OK\n");
   return 0;
 }
+
+// WP-293 (G17): HSState::eps_p, the plastic strain tensor (compression positive, Voigt 00 11 22 01 12 02, engineering
+// shear), booked by plastic_strain_accumulate in return_map_3d_comp's reconstruction from the step's own moduli,
+// d eps^p = C_e(Ke, Ge)^-1 : (sig_tr - sig_new), and the read-only helpers mobilisation_measures and
+// cap_state_measures. Built only against the current header (the pre-WP-268 one has no eps_p) and printing only to
+// stderr (the WP-268 lane compares stdout). Exit 31 (WP-293's G17 slot). Bars fixed before the first run
+// (wave-c/G17/declarations_after.md):
+//   (i)   d gamma_p == e1 - e2 - e3 of the tensor increment (principal values, sorted descending) on every
+//         regime-1/2 return with d gamma_p > 0 of isochoric strain-driven TXC and TXE paths (relative 1e-10: the k1
+//         smoothing is exact on the meridians) and of the b = 0.5 (x = 0) path (3e-4: k1 differs from the exact
+//         s_1 / q by <= 2.52e-4 off the meridians), mc and mn, m = 0.5, at least 10 returns per path;
+//   (ii)  an elastic return (an unloading step after yielding, and the nil step) leaves eps_p bitwise (memcmp);
+//   (iii) m = 0, c = 10: eps_p == eps - C_e^-1 (sig - sig_0) to 1e-12 absolute over a committed 20-step path that
+//         visits regimes 3, 4 and 6 (asserted: the validity of the check);
+//   (iv)  return_map_3d_comp_substep (substep_exp 6): (iii)'s closed form over the same path, and the TXC identity of
+//         (i) with m = 0.5 (some call with K > 1 asserted);
+//   (v)   doTangent = false books the same eps_p bits (memcmp) and regime as true on every call of (i)-(iii);
+//   (vi)  helpers: on the regime-2 returns of drained mc TXC and TXE paths (200 axial steps of +-5e-4 from OCR 5, the
+//         lateral stress held at 100 by a Newton loop on the lateral strain, as the mirror's drained step) q/q_f and
+//         tau_rel within 1e-12 of 1 and psi_m within 1e-10 rad of psi (Rowe at phi_m = phi), at least 4 states per
+//         path; cap_state_measures of an isotropic -OCR 2 state is [100, 200, 2] within 1e-12. (The isochoric paths of
+//         (i) climb into shear+cap and never fail: checked with the mirror before this block ran.)
+//   G17 <name> <lode> <n> <worst> lines (stderr), then "G17 OK"; test_ladruno_hs_kernel_cpp.py reads them back.
+static double g17_dgam_principal(const double a[6], const double b[6]) {
+  double d[6];
+  for (int i = 0; i < 6; ++i) d[i] = b[i] - a[i];
+  const double A[3][3] = {{d[0], 0.5 * d[3], 0.5 * d[5]}, {0.5 * d[3], d[1], 0.5 * d[4]},
+                          {0.5 * d[5], 0.5 * d[4], d[2]}};
+  double l[3], V[3][3];
+  sym_eigen_3x3(A, l, V);   // ascending
+  return l[2] - l[1] - l[0];
+}
+
+// max_i |eps_p - (eps - C_e^-1 (sig - sig0))| with the reference moduli (m = 0: Ke = Kur_ref, Ge = Gur_ref)
+static double g17_closed_form_gap(const HSParams& p, const HSState& st, const double sig0[6]) {
+  double d[6];
+  for (int i = 0; i < 6; ++i) d[i] = st.sig[i] - sig0[i];
+  const double pd = (d[0] + d[1] + d[2]) / 3.0;
+  double worst = 0.0;
+  for (int i = 0; i < 6; ++i) {
+    const double el = (i < 3) ? pd / (3.0 * p.Kur_ref) + (d[i] - pd) / (2.0 * p.Gur_ref) : d[i] / p.Gur_ref;
+    worst = std::max(worst, std::fabs(st.eps_p[i] - (st.eps[i] - el)));
+  }
+  return worst;
+}
+
+static HSParams g17_params(double m, double c, double phi, double psi, int lode) {
+  HSParams p;
+  p.E50_ref = 35000.0; p.Eoed_ref = 35000.0; p.Eur_ref = 105000.0; p.m = m; p.c = c;
+  p.phi_deg = phi; p.psi_deg = psi; p.lode_shape = lode;
+  return p;
+}
+
+// One committed step from st to e: (v) compares the doTangent = false call; `substep` uses the -substep driver
+// (no doTangent flag there) and reports its accepted count.
+static ActiveRegime g17_step(const HSParams& p, HSState& st, const double e[6], bool& skip_ok, bool substep,
+                             int* accepted = nullptr) {
+  HSState a;
+  double C1[6][6];
+  ActiveRegime r;
+  if (substep) {
+    HSSubstepInfo info;
+    r = return_map_3d_comp_substep(p, st, e, a, C1, &info);
+    if (accepted) *accepted = info.accepted;
+  } else {
+    HSState b;
+    double C0[6][6];
+    r = return_map_3d_comp(p, st, e, a, C1);
+    const ActiveRegime r0 = return_map_3d_comp(p, st, e, b, C0, false);
+    if (r0 != r || std::memcmp(a.eps_p, b.eps_p, sizeof a.eps_p) != 0) skip_ok = false;
+  }
+  if (r != REGIME_REFUSED) st = a;
+  return r;
+}
+
+// One drained axisymmetric step: axial strain e_a on component 0, the lateral strains (1, 2, equal) iterated until
+// sig[1] = sig[2] = sig_lat (Newton on the consistent tangent, |residual| <= 1e-11 sig_lat).
+static ActiveRegime g17_drained_step(const HSParams& p, HSState& st, double e_a, double sig_lat) {
+  double e_l = st.eps[1];
+  for (int it = 0; it < 60; ++it) {
+    const double e[6] = {e_a, e_l, e_l, 0.0, 0.0, 0.0};
+    HSState a;
+    double C[6][6];
+    const ActiveRegime r = return_map_3d_comp(p, st, e, a, C);
+    if (r == REGIME_REFUSED) return r;
+    const double res = a.sig[1] - sig_lat;
+    if (std::fabs(res) <= 1.0e-11 * sig_lat) {
+      st = a;
+      return r;
+    }
+    const double k = C[1][1] + C[1][2];
+    if (!(std::fabs(k) > 0.0)) return REGIME_REFUSED;
+    e_l -= res / k;
+  }
+  return REGIME_REFUSED;
+}
+
+static int check_g17_plastic_strain() {
+  bool skip_ok = true;
+  const double iso100[6] = {100.0, 100.0, 100.0, 0.0, 0.0, 0.0};
+  std::cerr << std::setprecision(6);
+  // ---- (i), (ii), (vi) mobilisation, (iv) identity ------------------------------------------------------------
+  struct Leg { const char* name; double d[6]; double tol; bool sub; };
+  const Leg legs[] = {{"identity_txc", {5.0e-4, -2.5e-4, -2.5e-4, 0.0, 0.0, 0.0}, 1.0e-10, false},
+                      {"identity_txe", {-5.0e-4, 2.5e-4, 2.5e-4, 0.0, 0.0, 0.0}, 1.0e-10, false},
+                      {"identity_x0", {5.0e-4, 0.0, -5.0e-4, 0.0, 0.0, 0.0}, 3.0e-4, false},
+                      {"substep_identity", {5.0e-4, -2.5e-4, -2.5e-4, 0.0, 0.0, 0.0}, 1.0e-10, true}};
+  const double psi_deg = 12.0;
+  int n_fail_helper = 0, k_max = 0;
+  double worst_helper = 0.0, worst_psi = 0.0;
+  for (const Leg& L : legs) {
+    for (int lode : {LODE_MC, LODE_MN}) {
+      HSParams p = g17_params(0.5, 0.0, 42.0, psi_deg, lode);
+      if (L.sub) p.substep_exp = 6;
+      if (!p.finalize()) return 31;
+      HSState st;
+      initialize_state_from_stress(p, iso100, st, 5.0);
+      int n = 0;
+      double worst = 0.0;
+      for (int k = 1; k <= 60; ++k) {
+        double e[6];
+        for (int i = 0; i < 6; ++i) e[i] = st.eps[i] + L.d[i];
+        const HSState prev = st;
+        int acc = 0;
+        const ActiveRegime r = g17_step(p, st, e, skip_ok, L.sub, &acc);
+        if (r == REGIME_REFUSED) {
+          std::fprintf(stderr, "FAIL [g17 %s lode %d]: refused at step %d\n", L.name, lode, k);
+          return 31;
+        }
+        k_max = std::max(k_max, acc);
+        const double dg = st.gamma_p - prev.gamma_p;
+        if ((r == REGIME_SHEAR || r == REGIME_FAILURE) && dg > 0.0) {
+          worst = std::max(worst, std::fabs(dg - g17_dgam_principal(prev.eps_p, st.eps_p)) / std::max(dg, 1.0e-12));
+          ++n;
+        }
+      }
+      std::cerr << "G17 " << L.name << " " << lode << " " << n << " " << worst << "\n";
+      if (n < 10 || !(worst <= L.tol)) {
+        std::fprintf(stderr, "FAIL [g17 %s lode %d]: %d returns, worst %.3e > %.1e\n", L.name, lode, n, worst, L.tol);
+        return 31;
+      }
+      if (std::strcmp(L.name, "identity_txc") == 0 && lode == LODE_MC) {   // (ii) from the yielded end state
+        const HSState yielded = st;
+        double e[6];
+        for (int i = 0; i < 6; ++i) e[i] = st.eps[i] - 0.05 * L.d[i];
+        const ActiveRegime ru = g17_step(p, st, e, skip_ok, false);
+        HSState nil;
+        double Cn[6][6];
+        const ActiveRegime rn = return_map_3d_comp(p, yielded, yielded.eps, nil, Cn);
+        const bool ok = ru == REGIME_ELASTIC && rn == REGIME_ELASTIC &&
+                        std::memcmp(st.eps_p, yielded.eps_p, sizeof st.eps_p) == 0 &&
+                        std::memcmp(nil.eps_p, yielded.eps_p, sizeof nil.eps_p) == 0;
+        std::cerr << "G17 elastic " << lode << " " << static_cast<int>(ru) << " " << (ok ? 1 : 0) << "\n";
+        if (!ok) {
+          std::fprintf(stderr, "FAIL [g17 elastic]: regimes %d / %d or eps_p moved\n", static_cast<int>(ru),
+                       static_cast<int>(rn));
+          return 31;
+        }
+      }
+    }
+  }
+  // ---- (vi) mobilisation at drained mc TXC / TXE failure -------------------------------------------------------
+  int n_fail_min = 1 << 30;
+  for (double sgn : {1.0, -1.0}) {
+    HSParams p = g17_params(0.5, 0.0, 42.0, psi_deg, LODE_MC);
+    if (!p.finalize()) return 31;
+    HSState st;
+    initialize_state_from_stress(p, iso100, st, 5.0);
+    int n = 0;
+    for (int k = 1; k <= 200; ++k) {
+      const ActiveRegime r = g17_drained_step(p, st, st.eps[0] + sgn * 5.0e-4, 100.0);
+      if (r == REGIME_REFUSED) {
+        std::fprintf(stderr, "FAIL [g17 drained %s]: refused at step %d\n", sgn > 0 ? "txc" : "txe", k);
+        return 31;
+      }
+      if (r != REGIME_FAILURE) continue;
+      double mob[4];
+      mobilisation_measures(p, st.sig, st.void_ratio, mob);
+      worst_helper = std::max(worst_helper, std::max(std::fabs(mob[0] - 1.0), std::fabs(mob[1] - 1.0)));
+      worst_psi = std::max(worst_psi, std::fabs(mob[3] * (kPi / 180.0) - psi_deg * (kPi / 180.0)));
+      ++n;
+    }
+    n_fail_helper += n;
+    n_fail_min = std::min(n_fail_min, n);
+  }
+  std::cerr << "G17 substep_k " << k_max << "\n";
+  std::cerr << "G17 helpers_failure " << n_fail_helper << " " << worst_helper << " " << worst_psi << " "
+            << n_fail_min << "\n";
+  if (k_max < 2 || n_fail_min < 4 || !(worst_helper <= 1.0e-12) || !(worst_psi <= 1.0e-10)) {
+    std::fprintf(stderr, "FAIL [g17 helpers / substep]: K max %d, %d failure states, |q/q_f - 1|, |tau - 1| %.3e, "
+                 "|psi_m - psi| %.3e rad\n", k_max, n_fail_helper, worst_helper, worst_psi);
+    return 31;
+  }
+  // ---- (iii), (iv) closed form, m = 0, c = 10 -------------------------------------------------------------------
+  for (int sub = 0; sub < 2; ++sub) {
+    HSParams p = g17_params(0.0, 10.0, 30.0, 0.0, LODE_MC);
+    if (sub) p.substep_exp = 6;
+    if (!p.finalize()) return 31;
+    HSState st;
+    initialize_state_from_stress(p, iso100, st);
+    bool seen[7] = {false, false, false, false, false, false, false};
+    double worst = 0.0;
+    for (int k = 1; k <= 20; ++k) {
+      double d[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      if (k <= 5) { d[0] = d[1] = d[2] = 2.0e-4; }
+      else if (k <= 10) { d[0] = 4.0e-4; d[3] = 2.0e-4; }
+      else { d[0] = d[1] = d[2] = -1.5e-3; }
+      double e[6];
+      for (int i = 0; i < 6; ++i) e[i] = st.eps[i] + d[i];
+      const ActiveRegime r = g17_step(p, st, e, skip_ok, sub != 0);
+      if (r == REGIME_REFUSED) {
+        std::fprintf(stderr, "FAIL [g17 closed sub %d]: refused at step %d\n", sub, k);
+        return 31;
+      }
+      seen[static_cast<int>(r)] = true;
+      worst = std::max(worst, g17_closed_form_gap(p, st, iso100));
+    }
+    std::cerr << "G17 " << (sub ? "substep_closed" : "closed") << " " << seen[3] << seen[4] << seen[6] << " "
+              << worst << "\n";
+    if (!seen[REGIME_CAP] || !seen[REGIME_SHEAR_CAP] || !seen[REGIME_TENSION] || !(worst <= 1.0e-12)) {
+      std::fprintf(stderr, "FAIL [g17 closed sub %d]: regimes 3/4/6 seen %d%d%d, worst %.3e > 1e-12\n", sub,
+                   seen[3], seen[4], seen[6], worst);
+      return 31;
+    }
+  }
+  std::cerr << "G17 skip " << (skip_ok ? 1 : 0) << "\n";
+  if (!skip_ok) {
+    std::fprintf(stderr, "FAIL [g17 skip]: doTangent = false booked other eps_p bits or another regime\n");
+    return 31;
+  }
+  // ---- (vi) cap state -----------------------------------------------------------------------------------------------
+  {
+    HSParams p = g17_params(0.5, 0.0, 42.0, psi_deg, LODE_MC);
+    if (!p.finalize()) return 31;
+    HSState st;
+    initialize_state_from_stress(p, iso100, st, 2.0);
+    double cs[3];
+    cap_state_measures(p, st.sig, st.p_p, cs);
+    const double gap = std::max(std::fabs(cs[0] - 100.0), std::max(std::fabs(cs[1] - 200.0), std::fabs(cs[2] - 2.0)));
+    std::cerr << std::setprecision(17) << "G17 capstate " << cs[0] << " " << cs[1] << " " << cs[2] << "\n";
+    if (!(gap <= 1.0e-12)) {
+      std::fprintf(stderr, "FAIL [g17 capstate]: [%.17g %.17g %.17g]\n", cs[0], cs[1], cs[2]);
+      return 31;
+    }
+  }
+  std::fprintf(stderr, "G17 OK\n");
+  return 0;
+}
 #endif
 
 int main() {
@@ -2036,6 +2284,8 @@ int main() {
     if (rc_g10 != 0) return rc_g10;
     const int rc_g11 = check_g11_contractancy();               // WP-293 (G11), stderr only
     if (rc_g11 != 0) return rc_g11;
+    const int rc_g17 = check_g17_plastic_strain();             // WP-293 (G17), stderr only
+    if (rc_g17 != 0) return rc_g17;
   }
 #endif
   std::cout << "LADRUNO_HS_KERNEL_OK\n";

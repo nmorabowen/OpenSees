@@ -95,9 +95,18 @@ _CUSTOM = {
     "substepStats": ["substepStats_accepted", "substepStats_rejected", "substepStats_refusedAtMin",
                      "substepStats_projected", "substepStats_tangentFallback"],
     "implexClock": ["implexClock_mode", "implexClock_f", "implexClock_dt"],
+    # WP-293 (G17), ids 20-26 (tests/test_wp293_g17_hs_state_responses.py checks the values). H11..H13 are TENSOR
+    # components (H12 = e_12), epsP11..epsP13 engineering shear like `strain`; always 6 wide, whatever the view.
+    "plasticStrainTensor": ["epsP11", "epsP22", "epsP33", "epsP12", "epsP23", "epsP13"],
+    "smallStrainHistory": ["H11", "H22", "H33", "H12", "H23", "H13"],
+    "smallStrainState": ["gammaHist", "gammaHistMax", "virgin"],
+    "mobilisation": ["qOverQf", "tauRel", "phiMob", "psiMob"],
+    "capState": ["pEq", "pp", "OCRiso"],
+    "currentStiffness": ["Eur", "Gur", "G0", "Gsec", "Gtan"],
+    "cohesion": ["c"],
 }
-_VECTOR_KEYS = ["stress", "strain"] + list(_CUSTOM)          # the 18 vector responses
-_ALL_KEYS = _VECTOR_KEYS + ["tangent"]                      # ids 1-19
+_VECTOR_KEYS = ["stress", "strain"] + list(_CUSTOM)          # the 25 vector responses
+_ALL_KEYS = _VECTOR_KEYS + ["tangent"]                      # ids 1-26
 
 # Every alias of a response (setResponse's strcmp list); an alias emits the canonical labels (PR-676 invariant).
 _ALIASES = {
@@ -105,6 +114,10 @@ _ALIASES = {
     "gamma_p": ["plasticShearStrain", "plasticStrain", "gammap"], "p_p": ["preconsolidationPressure", "pp"],
     "e": ["voidRatio", "void_ratio"], "regime": ["activeSurface"], "capParams": ["alphaCap"], "G_sec": ["Gsec"],
     "G_tan": ["Gtan"], "strengthReduction": ["srf"],
+    # WP-293 (G17)
+    "plasticStrainTensor": ["plasticStrains", "epsP"], "smallStrainHistory": ["Hhist"], "smallStrainState": ["gammaHist"],
+    "mobilisation": ["mobilization", "relativeShearStress"], "capState": ["p_eq", "ocrIso"], "currentStiffness": ["moduli"],
+    "cohesion": ["currentCohesion"],
 }
 
 
@@ -378,8 +391,8 @@ def test_platefiber_labels(resp, tmp_path):
 # ------------------------------------------------------------------------------------------------ T3 every response
 @pytest.mark.parametrize("key", _ALL_KEYS)
 def test_every_response_is_named(key):
-    """T3: each of the 19 responses on the quad PlaneStrain view: the XML labels are the contract's, as many as
-    eleResponse returns, and (the 18 vector responses) the Ladruno recorder's COMP_NAMES and MPCO's META/COMPONENTS
+    """T3: each of the 26 responses (19 of G18, 7 of G17) on the quad PlaneStrain view: the XML labels are the
+    contract's, as many as eleResponse returns, and (the 25 vector responses) the Ladruno recorder's COMP_NAMES and MPCO's META/COMPONENTS
     carry the same list at every Gauss point, under the Material level (LEVELS 4, path `0.1.4.`, as ElasticIsotropic).
     Before: XML [], HDF5 C1..Cn (unnamed count = width for every key)."""
     res = _run("quadPE", "hs", key)
