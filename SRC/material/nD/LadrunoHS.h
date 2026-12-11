@@ -43,6 +43,7 @@
 #include <Matrix.h>
 #include <Vector.h>
 #include <LadrunoHSKernel.h>
+#include <LadrunoImplexClock.h>   // Ladruno WP-291 (G16): the WP-217 IMPL-EX step-ratio clock
 
 class LadrunoHS : public NDMaterial {
  public:
@@ -63,8 +64,10 @@ class LadrunoHS : public NDMaterial {
             bool implex = false,
             bool hasSig0 = false,
             const double sig0Comp[6] = nullptr,
-            int implexOpts = 0);   // Ladruno WP-260c2: IMPLEX_FREEZE_GE (needs implex)
-  enum { IMPLEX_FREEZE_GE = 1 };
+            int implexOpts = 0);   // Ladruno WP-260c2 / WP-291: IMPLEX_* bits (need implex)
+  // WP-260c2: -implexGe frozen; WP-291 (G16): -implexClock pseudo (the IMPL-EX correction scaled by the step
+  // ratio f = dt/dt_n of LadrunoImplexClock). On the wire as implexOptsWord() << 1: slot 30 bits 1 and 2.
+  enum { IMPLEX_FREEZE_GE = 1, IMPLEX_CLOCK_PSEUDO = 2 };
   ~LadrunoHS() override;
 
   const char* getClassType(void) const override { return "LadrunoHS"; }
@@ -105,10 +108,12 @@ class LadrunoHS : public NDMaterial {
   }
   // Ladruno WP-260c2 (Contract #1b, on the existing API): the IMPL-EX error of the last commit,
   // |dsig_p_trial - dsig_p_n| / max(|sig_impl|, p_ref * 1e-6): the extrapolated plastic correction the step ran on vs
-  // the implicit one it committed, relative to the implicit stress. 0 without -implex.
+  // the implicit one it committed, relative to the implicit stress. 0 without -implex. WP-291 (G16): under
+  // -implexClock pseudo the correction the step ran on is f dsig_p_n (|sigma reported - sigma implicit| / |sigma implicit|).
   double getImplexError(void) const { return implexError_; }
-  int implexOptsWord(void) const {           // WP-260c2: the IMPLEX_* bits this instance runs with
-    return implexFreezeGe_ ? IMPLEX_FREEZE_GE : 0;
+  int implexOptsWord(void) const {           // WP-260c2 / WP-291: the IMPLEX_* bits this instance runs with
+    return (implexFreezeGe_ ? IMPLEX_FREEZE_GE : 0) |
+           (implexClock_.mode == LadrunoImplexClock::PSEUDO ? IMPLEX_CLOCK_PSEUDO : 0);
   }
   bool hasInitialStress(void) const { return has_sig0_; }
   // Ladruno WP-282 (G04): true for the runtime initial-stress tokens (K0y, K0z, initStress11/22/33/
@@ -145,6 +150,10 @@ class LadrunoHS : public NDMaterial {
   // locals only (the schedule vector, temporary states, the FD tangent), nothing static, no step
   // size remembered between calls. substepInfo_ is per instance, written only by this instance's
   // integrate3D (the thread updating its element) and read by getResponse on the main thread.
+  // WP-291 (G16): -implexClock pseudo reads the global ops_Dt in integrate3D on a worker thread. ops_Dt is
+  // written by Domain::update on the main thread before the threaded element loops and only read inside
+  // them; the latch it feeds (implexClock_, implexDtCommit_, implexFactor_) is per instance, written by the
+  // thread updating / committing this instance's element. The WP-217 hinge pattern; no tag-wide state.
   bool ladrunoThreadSafeUpdate(void) const override { return true; }
   bool ladrunoThreadSafeForm(void) const override { return true; }
 
@@ -200,6 +209,13 @@ class LadrunoHS : public NDMaterial {
   // (implex_predictor_3d_comp freezeGe), so a step is linear and the IMPL-EX tangent symmetric.
   bool   implexFreezeGe_;
   double implexError_;        // getImplexError()
+  // Ladruno WP-291 (G16): -implexClock. The mode (STEP default: the correction as before, bit for bit;
+  // PSEUDO: f = dt/dt_n latched at the first trial with a nonzero ops_Dt, capped at 2, 1 with no ratio),
+  // the dt recorded at the last commit (on the wire, double 84) and f of the last stage-1 IMPL-EX trial
+  // (trial-only, 1 in step mode; implexError uses it). Response `implexClock` (id 19).
+  LadrunoImplexClock implexClock_;
+  double implexDtCommit_;
+  double implexFactor_;
   // WP-282 (G19): this instance committed a step at stage 1 since construction or the last
   // re-initialising revertToStart (initStartState). Gates the stage 1 -> 0 refusal. On the wire
   // (slot 30 bit 4, review finding 2); a pre-WP-282 database restores it as (stage_ == 1).

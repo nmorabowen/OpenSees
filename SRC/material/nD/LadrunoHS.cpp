@@ -345,7 +345,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   double rho = 0.0;
   int stage = 1;
   bool implex = false;
-  int implexOpts = 0;          // Ladruno WP-260c2: LadrunoHS::IMPLEX_FREEZE_GE
+  int implexOpts = 0;          // Ladruno WP-260c2 / WP-291: LadrunoHS::IMPLEX_FREEZE_GE | IMPLEX_CLOCK_PSEUDO
   bool hasSig0 = false;
   double sig0Comp[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
   bool ocrPathAuto = true;   // Ladruno WP-282 (G03): -ocrPath absent or `auto`
@@ -565,6 +565,19 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -implexGe '" << s << "' (want secant or frozen)\n";
         return nullptr;
       }
+    } else if (std::strcmp(flag, "-implexClock") == 0) {
+      // Ladruno WP-291 (G16): the IMPL-EX step ratio, the shared WP-217 clock (LadrunoImplexClock.h). step
+      // (default): the previous step's plastic correction as is, bit for bit as before. pseudo: scaled by
+      // f = dt/dt_n (ops_Dt, latched per step, capped at 2). Needs -implex, as -implexGe.
+      int m = LadrunoImplexClock::STEP;
+      const char* s = (OPS_GetNumRemainingInputArgs() > 0) ? OPS_GetString() : nullptr;
+      if (!LadrunoImplexClock::parse(s, m)) {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -implexClock '" << (s ? s : "")
+               << "' (want step or pseudo)\n";
+        return nullptr;
+      }
+      if (m == LadrunoImplexClock::PSEUDO) implexOpts |= LadrunoHS::IMPLEX_CLOCK_PSEUDO;
+      else implexOpts &= ~LadrunoHS::IMPLEX_CLOCK_PSEUDO;
     } else if (std::strcmp(flag, "-cornerSens") == 0) {
       // WP-268: corner-regime (shear+cap, failure+cap) sensitivity: fd (default) | dual
       if (OPS_GetNumRemainingInputArgs() < 1) {
@@ -618,7 +631,9 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   }
 
   if (implexOpts != 0 && !implex) {
-    opserr << "WARNING LadrunoHS (tag " << tag << "): -implexGe needs -implex\n";
+    opserr << "WARNING LadrunoHS (tag " << tag << "): "
+           << ((implexOpts & LadrunoHS::IMPLEX_FREEZE_GE) ? "-implexGe" : "-implexClock pseudo")
+           << " needs -implex\n";
     return nullptr;
   }
   // Ladruno WP-282 (G03): `-ocrPath auto` is resolved here, once, on the stress as given (the
@@ -713,6 +728,9 @@ LadrunoHS::LadrunoHS()
     refused_(false),
     implexFreezeGe_(false),
     implexError_(0.0),
+    implexClock_(),            // Ladruno WP-291 (G16): STEP
+    implexDtCommit_(0.0),
+    implexFactor_(1.0),
     stage1Committed_(false),   // Ladruno WP-282 (G19)
     srf_state_(0),             // Ladruno WP-282 G06
     srf_factor_(1.0),
@@ -762,6 +780,9 @@ LadrunoHS::LadrunoHS(int tag,
     refused_(false),
     implexFreezeGe_(implex && (implexOpts & IMPLEX_FREEZE_GE) != 0),
     implexError_(0.0),
+    implexClock_(),            // Ladruno WP-291 (G16): the mode is set in the body
+    implexDtCommit_(0.0),
+    implexFactor_(1.0),
     stage1Committed_(false),   // Ladruno WP-282 (G19)
     srf_state_(0),             // Ladruno WP-282 G06
     srf_factor_(1.0),
@@ -774,6 +795,8 @@ LadrunoHS::LadrunoHS(int tag,
     registered_in_tag_map_(true),
     stageGenSeen_(0) {   // Ladruno WP-258: 0 is never a generation -> first call syncs
   params_.finalize();
+  if (implex && (implexOpts & IMPLEX_CLOCK_PSEUDO) != 0)   // Ladruno WP-291 (G16)
+    implexClock_.mode = LadrunoImplexClock::PSEUDO;
   for (int i = 0; i < 6; ++i) {
     sig0_comp_[i]      = (hasSig0 && sig0Comp != nullptr) ? sig0Comp[i] : 0.0;
     dsig_p_n_[i]       = 0.0;
@@ -1076,19 +1099,39 @@ int LadrunoHS::integrate3D(const double epsComp[6]) {
 
   if (implex_) {
     // Oliver et al. (2008) IMPL-EX:
-    //   1. Evaluate SPD paraelastic secant tangent C_e(sig_n, Ge) at the committed state st_n_,
-    //      preserving constant Poisson's ratio nu_ur via Ke = (Kur_ref / Gur_ref) * Ge.
+    //   1. Evaluate the paraelastic secant C_e(sig_n, Ge) at the committed state st_n_, preserving
+    //      the constant Poisson's ratio nu_ur via Ke = (Kur_ref / Gur_ref) * Ge. For HS, Ge = Gur s_n
+    //      and C_e is symmetric. For HSsmall Ge = G_sec depends on the trial strain, so the tangent
+    //      reported below is the exact derivative of the extrapolated map, UNSYMMETRIC (WP-268);
+    //      symmetric again with -implexGe frozen (WP-260c2). (Before WP-291 this said 'SPD'.)
     //   2. Compute elastic predictor stress sig_tr = sig_n + C_e(sig_n, Ge) : deps.
     //   3. Record current step's plastic stress correction dsig_p_trial_ = sig_tr - sig_impl_trial_.
     //   4. Expose extrapolated stress sig_tilde = sig_tr - dsig_p_n_ as st_trial_.sig for global
     //      equilibrium while committing sig_impl_trial_ into st_n_.sig at commitState().
+    //      WP-291 (G16), -implexClock pseudo: sig_tilde = sig_tr - f dsig_p_n_, f = dt/dt_n.
     // The predictor lives in the kernel (moved verbatim, WP-268) so the IMPL-EX identity
     // gate differentiates the code that runs here (tests/ladruno_hs_dual_check.cpp).
     double sig_tr[6], C_exact[6][6];
     implex_predictor_3d_comp(params_, st_n_, epsComp, sig_tr, Dtan_, C_exact, implexFreezeGe_);
-    for (int i = 0; i < 6; ++i) {
-      dsig_p_trial_[i] = sig_tr[i] - sig_impl_trial_[i];
-      st_trial_.sig[i] = sig_tr[i] - dsig_p_n_[i];
+    if (implexClock_.mode == LadrunoImplexClock::PSEUDO) {
+      // Ladruno WP-291 (G16): f latched at the first trial of the step (capped at 2, 1 with no ratio),
+      // so dsig_p_n_ and f are constant in the step and the tangent below is unchanged. A trial with
+      // ops_Dt == 0 does not latch: Domain::revertToLastCommit reverts the materials (reopen) and
+      // THEN re-evaluates the committed state with dT = 0, and a latch there would give the retried
+      // step f = 1 (quirk WP-291-implex-clock-latches-the-revert-update). A hold (dt = 0 all along)
+      // gets f = 1 and records dt = 0, as the clock would.
+      double f = 1.0;
+      if (implexClock_.latched || ops_Dt != 0.0) f = implexClock_.factor(implexDtCommit_);
+      implexFactor_ = f;
+      for (int i = 0; i < 6; ++i) {
+        dsig_p_trial_[i] = sig_tr[i] - sig_impl_trial_[i];
+        st_trial_.sig[i] = sig_tr[i] - f * dsig_p_n_[i];
+      }
+    } else {
+      for (int i = 0; i < 6; ++i) {   // step (default): the expression as before WP-291, bit for bit
+        dsig_p_trial_[i] = sig_tr[i] - sig_impl_trial_[i];
+        st_trial_.sig[i] = sig_tr[i] - dsig_p_n_[i];
+      }
     }
     // Ladruno WP-268: the tangent is the exact derivative of the extrapolated map. For
     // HSsmall, G_sec depends on the trial strain and the old C_e(G_sec) dropped
@@ -1255,9 +1298,12 @@ int LadrunoHS::commitState(void) {
     return LADRUNO_MATERIAL_REFUSED;
   }
   if (implex_ && stage_ == 1) {     // WP-260c2: getImplexError()
+    // Ladruno WP-291 (G16): under pseudo the correction the step ran on is f dsig_p_n_ (D-6: implexError =
+    // |sigma reported - sigma implicit| / |sigma implicit|); step keeps the expression as before.
+    const bool pseudo = (implexClock_.mode == LadrunoImplexClock::PSEUDO);
     double num = 0.0, den = 0.0;
     for (int i = 0; i < 6; ++i) {
-      const double d = dsig_p_trial_[i] - dsig_p_n_[i];
+      const double d = pseudo ? dsig_p_trial_[i] - implexFactor_ * dsig_p_n_[i] : dsig_p_trial_[i] - dsig_p_n_[i];
       num += d * d;
       den += sig_impl_trial_[i] * sig_impl_trial_[i];
     }
@@ -1282,6 +1328,7 @@ int LadrunoHS::commitState(void) {
   }
   regime_n_    = regime_trial_;
   cEps22_comp_ = st_trial_.eps[2];
+  implexDtCommit_ = implexClock_.commitDt();   // Ladruno WP-291 (G16): dt of this step; closes the latch
   // Ladruno WP-282 (G19): a committed stage-1 step (stage_ is current: synced above; a refused
   // commit returned before) arms the stage 1 -> 0 refusal (updateParameter ids 1 / 13).
   if (stage_ == 1) stage1Committed_ = true;
@@ -1303,6 +1350,8 @@ int LadrunoHS::revertToLastCommit(void) {
     }
   }
   refused_ = false;
+  implexClock_.reopen();   // Ladruno WP-291 (G16): the retried step latches its own dt
+  implexFactor_ = 1.0;
   return 0;
 }
 
@@ -1361,6 +1410,9 @@ void LadrunoHS::initStartState(void) {
   cEps22_comp_  = 0.0;
   refused_      = false;
   implexError_   = 0.0;           // WP-260c2
+  implexDtCommit_ = 0.0;          // Ladruno WP-291 (G16): no step yet (the mode is a parse option)
+  implexFactor_   = 1.0;
+  implexClock_.reopen();
   // Ladruno WP-282 (G19): the point is re-initialised, so stage 0 is allowed again (`reset` /
   // `mpm reset` followed by stage 0). Never cleared on revertToStart's ISA branch, which keeps
   // the history.
@@ -1407,6 +1459,9 @@ NDMaterial* LadrunoHS::getCopy(void) {
   copy->cEps22_comp_  = this->cEps22_comp_;
   copy->refused_      = this->refused_;
   copy->implexError_  = this->implexError_;     // WP-260c2
+  copy->implexClock_    = this->implexClock_;    // Ladruno WP-291 (G16): mode, latch and latched dt
+  copy->implexDtCommit_ = this->implexDtCommit_;
+  copy->implexFactor_   = this->implexFactor_;
   copy->sig0_written_ = this->sig0_written_;   // Ladruno WP-282 (G04): the projection mark
   copy->sig0_vaxis_   = this->sig0_vaxis_;
   copy->stage1Committed_ = this->stage1Committed_;   // Ladruno WP-282 (G19): with st_n_
@@ -1484,6 +1539,9 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
   copy->cEps22_comp_  = this->cEps22_comp_;
   copy->refused_      = this->refused_;
   copy->stage1Committed_ = this->stage1Committed_;   // Ladruno WP-282 (G19): with st_n_
+  copy->implexClock_    = this->implexClock_;          // Ladruno WP-291 (G16): with the committed state
+  copy->implexDtCommit_ = this->implexDtCommit_;
+  copy->implexFactor_   = this->implexFactor_;
   for (int i = 0; i < 6; ++i) {
     copy->dsig_p_n_[i]       = this->dsig_p_n_[i];
     copy->dsig_p_trial_[i]   = this->dsig_p_trial_[i];
@@ -1504,7 +1562,10 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
 // Ladruno WP-285 (G08): +6, st_n_.e_dev_ref appended after dsig_p_n_ (77 -> 83). A database
 // written before WP-285 (77 doubles) fails closed: FileDatastore keys vectors by size, as at
 // WP-268's 76 -> 77. Slots 0-76 keep their positions (slots 30 / 31 bit fields untouched).
-static constexpr int kLadrunoHSWireSize = 83;
+// Ladruno WP-291 (G16): +1, the dt recorded at the last commit (83 -> 84), so a restore under
+// -implexClock pseudo forms the same first ratio (the hinges carry dtime_n_commit too); the mode rides
+// slot 30 bit 2. A database written before WP-291 (83 doubles) fails closed, as at 77 -> 83.
+static constexpr int kLadrunoHSWireSize = 84;
 
 int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   this->syncStageFromRegistry();
@@ -1544,8 +1605,8 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = static_cast<double>(dim_);
   data(c++) = static_cast<double>(stage_);
   // Ladruno WP-282 G06: slot 30 is a bit field (an exact integer in a double): bit 0 implex,
-  // bits 1-2 PR #1233's IMPL-EX options (WP-260c2: bit 1 = -implexGe frozen, implexOptsWord() << 1;
-  // bit 2 unused), bit 3 strength reduction active, bit 4 stage1Committed_ (G19; review finding 2),
+  // bits 1-2 PR #1233's IMPL-EX options (implexOptsWord() << 1; WP-260c2: bit 1 = -implexGe frozen;
+  // WP-291: bit 2 = -implexClock pseudo), bit 3 strength reduction active, bit 4 stage1Committed_ (G19; review finding 2),
   // bits 5-8 the -substep exponent k (WP-285 G14, 32 k, k = 0..12; never with bit 0; later options
   // take bit 9 or higher). A deck without these options, strength reduction or -substep that has
   // not committed a stage-1 step sends 0 / 1 as before.
@@ -1595,6 +1656,7 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = st_n_.e_dev_ref[0][1];
   data(c++) = st_n_.e_dev_ref[1][2];
   data(c++) = st_n_.e_dev_ref[0][2];
+  data(c++) = implexDtCommit_;   // Ladruno WP-291 (G16): double 84
 
   if (c != kLadrunoHSWireSize) {
     opserr << "LadrunoHS::sendSelf - wire size mismatch (" << c << " vs " << kLadrunoHSWireSize << ")\n";
@@ -1673,7 +1735,8 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   {
     // Ladruno WP-282 G06: slot 30 bit field (see sendSelf), decoded by mask. A non-integer value
     // or a bit above 8 is a corrupt (or newer) wire, refused. Bits 1-2 are PR #1233's IMPL-EX
-    // options (WP-260c2: bit 1 = -implexGe frozen, only with implex; bit 2 unused). Bit 3: the database was written during
+    // options (WP-260c2: bit 1 = -implexGe frozen; WP-291: bit 2 = -implexClock pseudo; both only with
+    // implex). Bit 3: the database was written during
     // a strength reduction. Its factor and reference strengths are not on the wire, so the point
     // comes back with the reduced strengths, the frozen cap / K0nc and the zero-step return, in
     // state -1: Msf is refused from here on (strengthReductionUpdate). Bit 4: stage1Committed_.
@@ -1693,6 +1756,9 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
     params_.substep_exp      = k_sub;   // Ladruno WP-285 (G14), before params_.finalize() below
     implex_                  = (f & 1) != 0;
     implexFreezeGe_          = implex_ && ((f >> 1) & IMPLEX_FREEZE_GE) != 0;   // Ladruno WP-260c2
+    implexClock_             = LadrunoImplexClock();                          // Ladruno WP-291 (G16)
+    if (implex_ && ((f >> 1) & IMPLEX_CLOCK_PSEUDO) != 0) implexClock_.mode = LadrunoImplexClock::PSEUDO;
+    implexFactor_            = 1.0;
     srf_state_               = (f & 8) ? -1 : 0;
     params_.zero_step_return = (f & 8) != 0;
     stage1CommittedWire      = (f & 16) != 0;   // Ladruno WP-282 (G19, review finding 2)
@@ -1782,6 +1848,7 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   st_n_.e_dev_ref[0][1] = st_n_.e_dev_ref[1][0] = data(c++);
   st_n_.e_dev_ref[1][2] = st_n_.e_dev_ref[2][1] = data(c++);
   st_n_.e_dev_ref[0][2] = st_n_.e_dev_ref[2][0] = data(c++);
+  implexDtCommit_ = data(c++);   // Ladruno WP-291 (G16): the committed dt of the clock
   if (c != kLadrunoHSWireSize) {
     opserr << "LadrunoHS::recvSelf - wire size mismatch (" << c << " vs " << kLadrunoHSWireSize << ")\n";
     return -1;
@@ -2287,6 +2354,8 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
   }
   if (params_.substep_exp > 0)   // Ladruno WP-285 (G14)
     s << "  substep tol 1e-" << params_.substep_exp << " (modified Euler on the stiffness scale)" << endln;
+  if (implexClock_.mode == LadrunoImplexClock::PSEUDO)   // Ladruno WP-291 (G16)
+    s << "  implex clock pseudo (correction scaled by f = dt/dt_n, capped at 2)" << endln;
 }
 
 // ===========================================================================
@@ -2348,6 +2417,10 @@ Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
   // of this point's last trial call (all 0 without -substep, and at stage 0).
   if (std::strcmp(a, "substepStats") == 0)
     return new MaterialResponse(this, 18, Vector(5));
+  // Ladruno WP-291 (G16): implexClock = [mode (0 step, 1 pseudo), f of the last stage-1 IMPL-EX trial
+  // (1 in step mode, at stage 0, without -implex), dt recorded at the last commit].
+  if (std::strcmp(a, "implexClock") == 0)
+    return new MaterialResponse(this, 19, Vector(3));
 
   return NDMaterial::setResponse(argv, argc, s);
 }
@@ -2507,6 +2580,14 @@ int LadrunoHS::getResponse(int responseID, Information& matInfo) {
         v(2) = static_cast<double>(substepInfo_.min_refused);
         v(3) = static_cast<double>(substepInfo_.projected);
         v(4) = static_cast<double>(substepInfo_.tangent_fallback);
+      }
+      return 0;
+    case 19:   // Ladruno WP-291 (G16)
+      if (matInfo.theVector) {
+        Vector& v = *(matInfo.theVector);
+        v(0) = (implexClock_.mode == LadrunoImplexClock::PSEUDO) ? 1.0 : 0.0;
+        v(1) = implexFactor_;
+        v(2) = implexDtCommit_;
       }
       return 0;
     default:

@@ -190,6 +190,11 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       zero-increment step keeps a LadrunoHS initial stress that lies outside the failure surface".
 - [ ] Constants that multiply a stress are dimensional: make them unit-consistent or document
       the units. Quirks: "`D_factor` dilatancy sigmoid is DIMENSIONAL".
+- [ ] An IMPL-EX step clock latched from `ops_Dt` at the first trial and reopened in
+      `revertToLastCommit` must not latch on a trial with `ops_Dt == 0`: `Domain::revertToLastCommit`
+      updates the reverted state with dT = 0 after the reopen, so the retried step gets f = 1 (WP-291,
+      LadrunoHS `-implexClock pseudo`; the WP-217 hinges still do). Quirks: "A cut-back under
+      `-implexDt pseudo` / `-implexClock pseudo` gives the retried step f = 1 instead of the step ratio".
 
 - [ ] A fork block appended to a base `sendSelf` under the same dbTag and commitTag must NOT have the length of any vector the base sends: FE_Datastore keys vectors by size, and a same-size block overwrites the base state. `static_assert` the size. Quirks: "FE_Datastore keys a sent Vector by its SIZE".
 
