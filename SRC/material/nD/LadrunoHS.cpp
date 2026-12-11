@@ -47,6 +47,8 @@
 #include <mutex>
 #include <atomic>   // Ladruno WP-258
 #include <unordered_map>
+#include <string>   // Ladruno WP-293 (G18): recorder component labels
+#include <vector>
 
 using namespace LadrunoHSKernel;
 
@@ -2365,67 +2367,164 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
 // ===========================================================================
 //  Recordable Responses
 // ===========================================================================
+// Ladruno WP-293 (G18): every LadrunoHS response names its columns. hsNamedResponse writes the
+// NdMaterialOutput block with one ResponseType per column (the NDMaterial::setResponse idiom, as WP-86d
+// on LadrunoSANISAND), in getResponse's fill order, so MPCO, the Ladruno recorder and the XML element
+// recorder stop writing C1..Cn (or nothing). It is the only place this file builds a Response
+// (tests/test_wp293_g18_hs_component_names.py lints that): a response added later is named here or not
+// at all. The labels are a reader contract (apeGmsh): unique within a response, never C<digits> or
+// Unknown*, no '.', ',', ';' or whitespace (MPCO's META string splits on them). The text recorders
+// (-file, -binary, -tcp) ignore tag/attr; values, ids, probe widths and getResponse are unchanged.
+namespace {
+
+// Internal component order 0:11 1:22 2:33 3:12 4:23 5:31 (setupDim); the 31 shear is named 13, as
+// NDMaterial names it, so stress and strain headers equal ElasticIsotropic's on its three views.
+const char* const kHsCompName[6] = {"11", "22", "33", "12", "23", "13"};
+
+int hsProbeWidth(const Vector& v) { return v.Size(); }
+int hsProbeWidth(const Matrix& m) { return m.noRows() * m.noCols(); }
+
+template <std::size_t N>
+std::vector<std::string> hsLabels(const char* const (&table)[N]) {
+  return std::vector<std::string>(table, table + N);
+}
+
+template <class Probe>
+Response* hsNamedResponse(NDMaterial* mat, OPS_Stream& s, bool named, int id, const Probe& probe,
+                          const std::vector<std::string>& labels) {
+  if (named) {
+    const int width = hsProbeWidth(probe);
+    s.tag("NdMaterialOutput");
+    s.attr("matType", mat->getClassType());
+    s.attr("matTag", mat->getTag());
+    if (static_cast<int>(labels.size()) == width) {
+      for (const std::string& l : labels) s.tag("ResponseType", l.c_str());
+    } else {   // never by construction (the static_asserts below): a short list would desync the HDF5 headers
+      opserr << "LadrunoHS::setResponse - internal: " << static_cast<int>(labels.size()) << " labels for "
+             << width << " columns (response " << id << "); the columns are left unnamed\n";
+    }
+    s.endTag();   // NdMaterialOutput
+  }
+  return new MaterialResponse(mat, id, probe);
+}
+
+// The custom channels: labels in getResponse's fill order; each width is the probe size, checked
+// against its table here.
+constexpr int kHsStateW = 7;
+const char* const kHsState[] = {"state_p", "state_q", "state_thetaQ", "state_gamma_p", "state_p_p",
+                                "state_e", "state_regime"};
+constexpr int kHsCapW = 2;
+const char* const kHsCap[] = {"capParams_alpha", "capParams_beta"};
+constexpr int kHsSmallW = 2;
+const char* const kHsSmall[] = {"smallStrainModulus_G_sec", "smallStrainModulus_G_tan"};
+constexpr int kHsRefusalsW = 2;
+const char* const kHsRefusals[] = {"updateRefusals_count", "updateRefusals_lastId"};
+constexpr int kHsSrfW = 7;
+const char* const kHsSrf[] = {"srf_state", "srf_F", "srf_phi", "srf_c", "srf_psi", "srf_sigma_t",
+                              "srf_K0nc"};
+constexpr int kHsSubstepW = 5;
+const char* const kHsSubstep[] = {"substepStats_accepted", "substepStats_rejected",
+                                  "substepStats_refusedAtMin", "substepStats_projected",
+                                  "substepStats_tangentFallback"};
+constexpr int kHsClockW = 3;
+const char* const kHsClock[] = {"implexClock_mode", "implexClock_f", "implexClock_dt"};
+static_assert(sizeof(kHsState) / sizeof(kHsState[0]) == kHsStateW, "LadrunoHS state labels");
+static_assert(sizeof(kHsCap) / sizeof(kHsCap[0]) == kHsCapW, "LadrunoHS capParams labels");
+static_assert(sizeof(kHsSmall) / sizeof(kHsSmall[0]) == kHsSmallW, "LadrunoHS smallStrainModulus labels");
+static_assert(sizeof(kHsRefusals) / sizeof(kHsRefusals[0]) == kHsRefusalsW, "LadrunoHS updateRefusals labels");
+static_assert(sizeof(kHsSrf) / sizeof(kHsSrf[0]) == kHsSrfW, "LadrunoHS strengthReduction labels");
+static_assert(sizeof(kHsSubstep) / sizeof(kHsSubstep[0]) == kHsSubstepW, "LadrunoHS substepStats labels");
+static_assert(sizeof(kHsClock) / sizeof(kHsClock[0]) == kHsClockW, "LadrunoHS implexClock labels");
+
+}  // namespace
+
 Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
-  if (argc < 1) return NDMaterial::setResponse(argv, argc, s);
+  // Ladruno WP-293 (G18-Q2): an empty request gets no response. NDMaterial::setResponse reads argv[0]
+  // with argc 0 (a segfault through `eleResponse <e> material <gp>` with no key).
+  if (argc < 1 || argv == nullptr || argv[0] == nullptr) return nullptr;
   const char* a = argv[0];
+  // Ladruno WP-293 (G18-Q1 (a)): the names are unconditional. The gate is this one line: option (b)
+  // would read a -componentNames flag here (wire slot 30 bit 14) and nothing else would change; off,
+  // every response is the bare MaterialResponse it was before WP-293.
+  const bool named = true;
+  // stress / strain / tangent over this view's components (vmap_). strain is eta on PlaneStrain and
+  // PlaneStress and eps elsewhere, as NDMaterial (getStrain's engineering shear; the names are indices).
+  auto viewLabels = [this](const char* stem) {
+    std::vector<std::string> l;
+    for (int i = 0; i < ncomp_; ++i) l.push_back(std::string(stem) + kHsCompName[vmap_[i]]);
+    return l;
+  };
+  auto one = [](const char* label) { return std::vector<std::string>(1, std::string(label)); };
 
   if (std::strcmp(a, "stress") == 0 || std::strcmp(a, "stresses") == 0)
-    return new MaterialResponse(this, 1, this->getStress());
-  if (std::strcmp(a, "strain") == 0 || std::strcmp(a, "strains") == 0)
-    return new MaterialResponse(this, 2, this->getStrain());
-  if (std::strcmp(a, "tangent") == 0 || std::strcmp(a, "Tangent") == 0)
-    return new MaterialResponse(this, 3, this->getTangent());
+    return hsNamedResponse(this, s, named, 1, this->getStress(), viewLabels("sigma"));
+  if (std::strcmp(a, "strain") == 0 || std::strcmp(a, "strains") == 0) {
+    const bool planar = (dim_ == DIM_PSTRAIN || dim_ == DIM_PSTRESS);
+    return hsNamedResponse(this, s, named, 2, this->getStrain(), viewLabels(planar ? "eta" : "eps"));
+  }
+  if (std::strcmp(a, "tangent") == 0 || std::strcmp(a, "Tangent") == 0) {
+    // tangent_ij_kl, row-major: the order Information flattens a Matrix. The HDF5 recorders cannot
+    // record a matrix material response at all (they crash, any NDMaterial); the XML recorder can.
+    std::vector<std::string> l;
+    for (int i = 0; i < ncomp_; ++i)
+      for (int j = 0; j < ncomp_; ++j)
+        l.push_back(std::string("tangent_") + kHsCompName[vmap_[i]] + "_" + kHsCompName[vmap_[j]]);
+    return hsNamedResponse(this, s, named, 3, this->getTangent(), l);
+  }
+  // state = [p, q, Theta(x) q (the Lode-scaled q of the shear/failure surfaces), gamma_p, p_p, e, regime]
   if (std::strcmp(a, "state") == 0 || std::strcmp(a, "internal") == 0)
-    return new MaterialResponse(this, 4, Vector(7));
+    return hsNamedResponse(this, s, named, 4, Vector(kHsStateW), hsLabels(kHsState));
   if (std::strcmp(a, "plasticShearStrain") == 0 ||
       std::strcmp(a, "plasticStrain") == 0 ||
       std::strcmp(a, "gamma_p") == 0 ||
       std::strcmp(a, "gammap") == 0)
-    return new MaterialResponse(this, 5, Vector(1));
+    return hsNamedResponse(this, s, named, 5, Vector(1), one("gamma_p"));
   if (std::strcmp(a, "preconsolidationPressure") == 0 ||
       std::strcmp(a, "p_p") == 0 ||
       std::strcmp(a, "pp") == 0)
-    return new MaterialResponse(this, 6, Vector(1));
+    return hsNamedResponse(this, s, named, 6, Vector(1), one("p_p"));
   if (std::strcmp(a, "voidRatio") == 0 ||
       std::strcmp(a, "void_ratio") == 0 ||
       std::strcmp(a, "e") == 0)
-    return new MaterialResponse(this, 7, Vector(1));
+    return hsNamedResponse(this, s, named, 7, Vector(1), one("e"));
   if (std::strcmp(a, "regime") == 0 || std::strcmp(a, "activeSurface") == 0)
-    return new MaterialResponse(this, 8, Vector(1));
+    return hsNamedResponse(this, s, named, 8, Vector(1), one("regime"));
   if (std::strcmp(a, "capParams") == 0 || std::strcmp(a, "alphaCap") == 0)
-    return new MaterialResponse(this, 9, Vector(2));
+    return hsNamedResponse(this, s, named, 9, Vector(kHsCapW), hsLabels(kHsCap));
   if (std::strcmp(a, "G_sec") == 0 || std::strcmp(a, "Gsec") == 0)
-    return new MaterialResponse(this, 10, Vector(1));
+    return hsNamedResponse(this, s, named, 10, Vector(1), one("G_sec"));
   if (std::strcmp(a, "G_tan") == 0 || std::strcmp(a, "Gtan") == 0)
-    return new MaterialResponse(this, 11, Vector(1));
+    return hsNamedResponse(this, s, named, 11, Vector(1), one("G_tan"));
   if (std::strcmp(a, "smallStrainModulus") == 0)
-    return new MaterialResponse(this, 12, Vector(2));
-  if (std::strcmp(a, "tangentMode") == 0)   // Ladruno WP-274: 1 = -cornerSens dual
-    return new MaterialResponse(this, 13, Vector(1));
+    return hsNamedResponse(this, s, named, 12, Vector(kHsSmallW), hsLabels(kHsSmall));
+  // Ladruno WP-274: 1 = -cornerSens dual. Labelled exactTangent, the first entry of every WP-274 object.
+  if (std::strcmp(a, "tangentMode") == 0)
+    return hsNamedResponse(this, s, named, 13, Vector(1), one("exactTangent"));
   if (std::strcmp(a, "implexError") == 0)   // Ladruno WP-260c2: getImplexError() of the last commit
-    return new MaterialResponse(this, 14, Vector(1));
+    return hsNamedResponse(this, s, named, 14, Vector(1), one("implexError"));
   // Ladruno WP-282 G06 (response 14 is PR #1233's implexError):
   //   K0nc               the resolved K0nc (the cap calibration's and the stage-0 Poisson ratio's);
   //   updateRefusals     [count, last refused setParameter id] of this point's refused updates;
   //   strengthReduction  [state (0 off, 1 Msf active, -1 restored mid-reduction), F (1 unless
   //                      active), phi, c, psi, sigma_t, K0nc]; alias srf.
   if (std::strcmp(a, "K0nc") == 0)
-    return new MaterialResponse(this, 15, Vector(1));
+    return hsNamedResponse(this, s, named, 15, Vector(1), one("K0nc"));
   if (std::strcmp(a, "updateRefusals") == 0)
-    return new MaterialResponse(this, 16, Vector(2));
+    return hsNamedResponse(this, s, named, 16, Vector(kHsRefusalsW), hsLabels(kHsRefusals));
   if (std::strcmp(a, "strengthReduction") == 0 || std::strcmp(a, "srf") == 0)
-    return new MaterialResponse(this, 17, Vector(7));
+    return hsNamedResponse(this, s, named, 17, Vector(kHsSrfW), hsLabels(kHsSrf));
   // Ladruno WP-285 (G14): substepStats = [accepted, rejected, refused at dT_min (0/1; review round 1:
   // the error test failed at the minimum substep refuses the call, never force-accepted), projected,
   // tangent_fallback]
   // of this point's last trial call (all 0 without -substep, and at stage 0).
   if (std::strcmp(a, "substepStats") == 0)
-    return new MaterialResponse(this, 18, Vector(5));
+    return hsNamedResponse(this, s, named, 18, Vector(kHsSubstepW), hsLabels(kHsSubstep));
   // Ladruno WP-291 (G16): implexClock = [mode (0 step, 1 pseudo), f of the last stage-1 IMPL-EX trial
   // (1 in step mode, at stage 0, without -implex), dt recorded at the last commit].
   if (std::strcmp(a, "implexClock") == 0)
-    return new MaterialResponse(this, 19, Vector(3));
+    return hsNamedResponse(this, s, named, 19, Vector(kHsClockW), hsLabels(kHsClock));
 
+  // An unknown key: NDMaterial's own block (no LadrunoHS tag was opened above).
   return NDMaterial::setResponse(argv, argc, s);
 }
 
