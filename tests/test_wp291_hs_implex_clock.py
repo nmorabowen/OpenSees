@@ -812,11 +812,13 @@ def test_dc_latch_takes_the_first_trial():
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "declared T-DC L3, failed on the build it was declared on (review round 1): step 1 latches ops_Dt = 1.0, the "
-    "lambda + 1 of DisplacementControl::domainChanged's unit-load probe (Domain::applyLoad writes ops_Dt; the 1.0 does "
-    "not follow dU), so step 2 gets f = 9.0, the predictor's dlambda over 1.0, and q = -23.6 kPa there against 9.7 in "
-    "step mode. Keep `step` under DisplacementControl (210 plan, Known Differences 'IMPL-EX'; quirk "
-    "WP-291-implex-clock-latches-the-dc-probe)"))
+    "declared T-DC L3, failed on the build it was declared on (review round 1): DisplacementControl::domainChanged "
+    "applies the load at lambda + 1 to find the reference load (Domain::applyLoad sets ops_Dt = 1.0; it does not "
+    "follow dU), and the Transformation handler's applyLoad then updates the element inside that probe, so step 1 "
+    "latches 1.0 and step 2 gets f = 9.0, the predictor's dlambda over 1.0, and q = -23.6 kPa there against 9.7 in "
+    "step mode (review round 2: Penalty and Lagrange do not update elements in the probe, step 1 latches the "
+    "predictor and f = 1 at step 2). Keep `step` under DisplacementControl (210 plan, Known Differences 'IMPL-EX'; "
+    "quirk WP-291-implex-clock-latches-the-dc-probe)"))
 def test_dc_pseudo_ratio_is_about_one():
     """Declared T-DC L3: under DisplacementControl f stays within 1e-2 of 1 at every step after the first."""
     rcs, rows = _dc_rows()
