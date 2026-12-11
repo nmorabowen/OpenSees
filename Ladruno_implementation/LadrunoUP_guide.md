@@ -144,6 +144,20 @@ DOF order is per-node-interleaved `[ux uy (uz) p]`; the pressure DOF is slot
 > Pinned (strict xfail on the loud-failure claim + companion SVD test):
 > `tests/test_ladruno_up_element_analytic.py::test_all_impervious_static_*`.
 
+> [!warning] Transient + prescribed displacements: use Penalty or Lagrange, never Transformation (or Plain)
+> Under `constraints('Transformation')` an `sp`-prescribed displacement DOF moves but keeps
+> **velocity 0**: the handler writes only the trial displacement, and the integrator sets
+> velocities only on DOFs that have an equation (`DOF_Group::setNodeVel`, `loc >= 0`). The
+> storage row integrates $Q^T\dot{\mathbf u}$, so it never sees the prescribed motion.
+> **Measured (WP-294 G12):** a closed-drainage LadrunoHS CIU with the top face prescribed
+> follows a wrong, compressible path until Newton fails (rc -3 after 3103 of 4000 steps);
+> upstream brickUP runs the same deck to the end with rc 0, eps_v = 37 % at eps_a = 40 % and
+> u = -63 940 kPa. Under `constraints('Penalty', 1e12, 1e12)` or `Lagrange` both match the
+> isochoric path to 0.05 %. `Plain` ignores a non-zero `sp` (warning). Fixities (zero `sp`)
+> are fine under Transformation. Pinned:
+> `tests/test_wp294_g12_hs_undrained_routes.py::test_transient_sp_dof_has_no_velocity_under_transformation`;
+> quirk `WP-294-transient-sp-dof-has-no-velocity-under-transformation`.
+
 **Static well-posedness** also needs `k̄ > 0`. When it holds, statics are a genuine
 new capability upstream cannot offer (drained solid + steady-state seepage
 `H·p = f_seep`) — and statically p is *not* a Lagrange multiplier, so **equal-order
@@ -234,6 +248,11 @@ first-step Δp is bounded — a gate in the init battery).
 - **Δt guidance.** For dynamics use ≈ CFL/2 of the fast (undrained P) wave; for
   consolidation resolve `T/100` at the target `Tv`. Under u-p, refining Δt does
   *not* refine the p field beyond the mesh — the boundary layer is spatial.
+- **Upstream comparison elements want a uniform Δt after an instantaneous load.** quadUP
+  (p = the rate DOF) with a 1e-3 s first step and then 0.137 s keeps a p error of 3.1 / 2.7 /
+  1.2 % of p0 at Tv 0.1 / 0.2 / 0.5 on the 10-element HS column (4.3 / 3.3 / 1.4 % with
+  ElasticIsotropic, so not the material); with a uniform Δt, 0.58 / 0.39 / 0.025 %. LadrunoUP
+  (honest p) shows no such effect with the same schedule (0.39 / 0.22 / 0.056 %). WP-294 G12.
 - **Convergence test: NormDispIncr, not NormUnbalance.** Under `Penalty`
   prescribed-head constraints, a `NormUnbalance` floor bites at the `H·p` penalty
   scale (huge residual entries at the constrained DOFs) and the test stalls. Use
@@ -415,6 +434,7 @@ family's 21 (`stressZZ`); anything else returns a null response.
 | **B3** | Boone–Ingraffea poroelastic column (the only α≠1 gate) | `test_ladruno_up_element_analytic.py` | hard numbers u(0⁺)=0.254 mm, u(∞)=0.079 mm, p(0⁺)=0.410 MPa |
 | **B4** | McGann checkerboard footing — stabilization gate | `test_ladruno_up_element_equiv.py` (2D), `_h8.py` (3D) | `CB_lap` off/auto suppression + **α=6.8e-5** twin-run identity (6.686e-5, ±2%) |
 | **B5** | Simon–Zienkiewicz–Paul dynamic column (full-Biot closed form) + step-load p-oscillation under both Newmark sets | `test_ladruno_up_element_b5.py` | σ̂ front + π̂ plateau hard gates at stations ξ > 40 |
+| **LadrunoHS** (WP-294 G12) | Closed-drainage CIU of LadrunoHS (soft clay, 100 kPa, eps_a 40 %, H8, Newmark 0.6/0.3025, `Penalty`) against the validated isochoric row; HS consolidation column (Q4 1x10, K0nc state, a 2 kPa step, `-stab off -dynSeepage off`) against Terzaghi with the drained secant Eoed | `test_wp294_g12_hs_undrained_routes.py` | CIU q at 5 % +0.0285 %, p' at 40 % +0.0485 % (gate 0.5 %), u = 100 + σ'_x to 1e-11 kPa, Q^T u + S p conserved (u = Q̄ε_v to 5e-10); column p 0.39 / 0.22 / 0.056 % of p0 at Tv 0.1 / 0.2 / 0.5 (gates 2 / 1 / 1 %), U within 0.0031, final settlement +0.040 % (gate 0.5 %) |
 
 Plus: two-leg upstream equivalence vs **quadUP** (P1) and **brickUP** (P2) — leg 1
 tight (γ=½/β=¼, `-dynSeepage off`, machine-identical, 3.6e-15/1.1e-15) and leg 2

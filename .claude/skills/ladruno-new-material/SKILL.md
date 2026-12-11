@@ -23,6 +23,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       (see `AGENTS.md` and the `ladruno-new-element` guide).
 - [ ] The Tcl `nDMaterial` command is a hand-written `strcmp` ladder, separate from the Python
       path: register in both. Quirks: "The Tcl `nDMaterial` command is a hand-written strcmp ladder".
+- [ ] A wrapper material forwards what it does not own to the material it wraps: `setParameter`
+      (WP-282, InitialStateAnalysisWrapper) AND `setResponse` (WP-294 G12, FluidSolidPorous), or the
+      wrapped material's state cannot be read or driven through it. Its own keys keep their meaning.
+      Quirks: "FluidSolidPorous over LadrunoHS stays drained" (its D2 bullet).
 
 ## Process-wide state — the recurring one
 

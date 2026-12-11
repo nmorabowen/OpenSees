@@ -171,6 +171,11 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       corner weights", "Lagrange-consistent surface loads on control DOFs".
 - [ ] Break each new gate on purpose once (revert the fix, confirm it fails). Quirks: "A test can
       be GREEN because of the very bug".
+- [ ] A displacement-controlled `Transient` test of an element whose residual reads nodal
+      VELOCITIES (a u-p storage row $Q^T\dot u$) runs under `Penalty` or `Lagrange`: under
+      `Transformation` / `Plain` an `sp`-prescribed DOF keeps velocity 0, and the test drains with
+      rc 0 (WP-294 G12, brickUP eps_v 37 %). Quirks: "Transient u-p under `constraints
+      Transformation`: a DOF moved by `sp` keeps velocity 0".
 
 Found a new trap? Write a quirks fragment (`Ladruno_implementation/ledger/quirks/WP-<nnn>-<slug>.md`;
 never edit the generated `LEDGER_quirks.md`), then add one line here pointing to it. If the
