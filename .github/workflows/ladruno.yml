@@ -272,7 +272,13 @@ jobs:
     # 80, not 60 (WP-258, 2026-12-04): the WP-258 threaded-soil gates
     # (~6 min) and the 3D IS2 recorded-miss xfails (~5.5 min) put pytest at
     # ~56 min; run 47375653013 was cancelled at 98% with nothing failing.
-    timeout-minutes: 80
+    # 100, not 80 (WP-292, 2026-12-11): pytest is now 44-50 min on a normal
+    # runner (6,100+ tests) plus ~9 min of build, and a slow runner (1.4x on
+    # every file, Concrete3D-unrelated ones included) put it at 70 min: run
+    # 48804993814 (#1273) finished its last test one second before the
+    # 80-min cancel, with nothing failing. 100 covers 1.4x of today's suite
+    # with room for growth; a hung test still stops the job.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v4
         with:
