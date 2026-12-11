@@ -174,6 +174,20 @@ void reportK0ncAtLimit(const HSParams& p) {
          << "(Rf (1-K0nc) / (K0nc kf) >= 0.99): raise K0nc or give -alphaCap/-betaCap\n";
 }
 
+// Ladruno WP-293 (G11): HSParams::contractancy_admissible on a finalized set; prints the refusal (`when` as in
+// reportParamGuards) and returns false when the contractant corner flow factor D_min < kappa. true without output
+// under -contractancy off (the check does no arithmetic there).
+bool reportContractancyAdmissible(int tag, const HSParams& p, const char* when) {
+  double D_min = 1.0;
+  if (p.contractancy_admissible(&D_min)) return true;
+  opserr << "WARNING LadrunoHS (tag " << tag << ")" << when << ": -contractancy "
+         << (p.contractancy == CONTRACTANCY_LD ? "liDafalias" : "psi") << " with psi = " << p.psi_deg
+         << ", alpha_cap = " << p.alpha_cap << ", nu = " << p.nu_ur << ": the contractant shear+cap corner (or"
+         << " failure-line) flow factor reaches D_min = " << D_min << " < " << HSParams::kContractKappa
+         << " (near-degenerate return); raise psi toward 0, give a larger -alphaCap, or lower nu (WP-293 G11)\n";
+  return false;
+}
+
 // Ladruno WP-282 (G04): the runtime initial-stress tokens and their setParameter ids (15-22),
 // one table for setParameter and LadrunoHS::isInitialStressToken, so the MPM refusal (WP-232k
 // D6) cannot drift from the names the material answers. Namespace-scope const (no static).
@@ -498,6 +512,24 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
                << "' (want norm or plaxis) (WP-293 G10)\n";
         return nullptr;
       }
+    } else if (std::strcmp(flag, "-contractancy") == 0) {
+      // Ladruno WP-293 (G11): contractant shear dilatancy. off / none (default): never contractant, psi in
+      // [0, phi], bit for bit as before. psi: PLAXIS HS Eq. 6.12, psi in [-89, phi] (sin psi_m = sin psi above the
+      // 3/4 sin phi threshold for psi < 0). liDafalias (li-dafalias, LD): PLAXIS HSsmall Eq. 7.18 below phi_cv,
+      // psi >= 0. The psi range is checked after the loop (options in any order).
+      const char* s = (OPS_GetNumRemainingInputArgs() > 0) ? OPS_GetString() : nullptr;
+      if (s != nullptr && (std::strcmp(s, "off") == 0 || std::strcmp(s, "none") == 0)) {
+        p.contractancy = CONTRACTANCY_OFF;
+      } else if (s != nullptr && std::strcmp(s, "psi") == 0) {
+        p.contractancy = CONTRACTANCY_PSI;
+      } else if (s != nullptr && (std::strcmp(s, "liDafalias") == 0 || std::strcmp(s, "li-dafalias") == 0 ||
+                                  std::strcmp(s, "LD") == 0)) {
+        p.contractancy = CONTRACTANCY_LD;
+      } else {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -contractancy '" << (s ? s : "")
+               << "' (want off, psi or liDafalias) (WP-293 G11)\n";
+        return nullptr;
+      }
     } else if (std::strcmp(flag, "-lodeShape") == 0 || std::strcmp(flag, "-lode") == 0) {
       if (OPS_GetNumRemainingInputArgs() < 1) {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -lodeShape wants mc or mn\n";
@@ -718,12 +750,27 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     return nullptr;
   }
 
+  // Ladruno WP-293 (G11): a negative psi needs the contractant option; liDafalias keeps psi >= 0. Named here, before
+  // finalize refuses the same sets with its generic message.
+  if (p.contractancy == CONTRACTANCY_OFF && p.psi_deg < 0.0) {
+    opserr << "WARNING LadrunoHS (tag " << tag << "): psi = " << p.psi_deg
+           << " < 0 needs -contractancy psi (PLAXIS HS psi < 0; the default is never contractant) (WP-293 G11)\n";
+    return nullptr;
+  }
+  if (p.contractancy == CONTRACTANCY_LD && p.psi_deg < 0.0) {
+    opserr << "WARNING LadrunoHS (tag " << tag << "): -contractancy liDafalias needs psi >= 0 (psi = " << p.psi_deg
+           << "; a negative psi is -contractancy psi) (WP-293 G11)\n";
+    return nullptr;
+  }
+
   if (!p.finalize()) {
     opserr << "WARNING LadrunoHS (tag " << tag
            << "): invalid material parameter combination (check E50ref, Eoedref, Eurref, m, phi, nu, Rf, G0ref, gamma07)\n";
     if (p.calib_flags & HSParams::CALIB_K0_AT_LIMIT) reportK0ncAtLimit(p);
     return nullptr;
   }
+  // Ladruno WP-293 (G11): the contractant corner admissibility (HSParams::contractancy_admissible).
+  if (!reportContractancyAdmissible(tag, p, "")) return nullptr;
   // Ladruno WP-282 (G22): the parser prints the calib guard on calib_flags != 0, as before
   // (byte-identical), plus the inert-overlay warning; the runtime path reports through the
   // same function, de-duplicated per tag (paramGuardVerdict, ladrunoHSTagGuardMap).
@@ -1617,7 +1664,9 @@ static constexpr int kLadrunoHSWireSize = 84;
 // Ladruno WP-293 (G10): the slot-30 bits this build reads (bits 0-8 as above, bit 9 -smallStrainMeasure
 // plaxis). recvSelf refuses a value with any other bit set: a later option takes the next free bit and adds
 // it here, so a database written with it fails closed on this build (before G10 the test was v <= 511).
-static constexpr int kSlot30KnownBits = 0x3FF;
+// Ladruno WP-293 (G11): bits 10-11 the -contractancy mode (0 off, 1 psi, 2 liDafalias; 3 refused). A binary from
+// before G11 (mask 0x3FF) refuses a contractant database.
+static constexpr int kSlot30KnownBits = 0xFFF;
 
 int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   this->syncStageFromRegistry();
@@ -1660,13 +1709,15 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   // bits 1-2 PR #1233's IMPL-EX options (implexOptsWord() << 1; WP-260c2: bit 1 = -implexGe frozen;
   // WP-291: bit 2 = -implexClock pseudo), bit 3 strength reduction active, bit 4 stage1Committed_ (G19; review finding 2),
   // bits 5-8 the -substep exponent k (WP-285 G14, 32 k, k = 0..12; never with bit 0), bit 9
-  // -smallStrainMeasure plaxis (WP-293 G10; only with -smallStrain); later options take bit 10 or
-  // higher and add it to kSlot30KnownBits. A deck without these options, strength reduction or
-  // -substep that has not committed a stage-1 step sends 0 / 1 as before.
+  // -smallStrainMeasure plaxis (WP-293 G10; only with -smallStrain), bits 10-11 the -contractancy
+  // mode (WP-293 G11: 1024 mode, mode 1 psi or 2 liDafalias); later options take bit 12 or higher
+  // and add it to kSlot30KnownBits. A deck without these options, strength reduction or -substep
+  // that has not committed a stage-1 step sends 0 / 1 as before.
   data(c++) = (implex_ ? 1.0 : 0.0) + 2.0 * static_cast<double>(this->implexOptsWord()) +
               (srf_state_ != 0 ? 8.0 : 0.0) + (stage1Committed_ ? 16.0 : 0.0) +
               32.0 * params_.substep_exp +
-              (params_.ss_measure == SS_MEASURE_PLAXIS ? 512.0 : 0.0);
+              (params_.ss_measure == SS_MEASURE_PLAXIS ? 512.0 : 0.0) +
+              (params_.contractancy != CONTRACTANCY_OFF ? 1024.0 * params_.contractancy : 0.0);
   // Ladruno WP-282 (G03): slot 31 is a small bit field (an exact integer in a double): bit 0
   // has_sig0, bits 1-2 the -ocrPath code + 1 (1 k0nc, 2 radial, 3 auto; 0 = written before
   // WP-282), bit 3 sig0_written (G04, only with bit 0), bits 4-5 its vertical axis (G04: 0 none,
@@ -1799,6 +1850,8 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
     // closed, as intended. Bit 9 (WP-293 G10): -smallStrainMeasure plaxis, refused without
     // -smallStrain (slot 17, decoded above). Since G10 any bit outside kSlot30KnownBits is refused
     // (before, the test was v <= 511); a binary from before G10 refuses a plaxis database (v > 511).
+    // Bits 10-11 (WP-293 G11): the -contractancy mode; 3 is refused, and the psi range of the mode is
+    // finalize's (below, whose verdict is honoured since G11).
     const double v = data(c++);
     int f = (std::isfinite(v) && v >= 0.0 && v < 65536.0 && v == std::floor(v))
                 ? static_cast<int>(v) : -1;
@@ -1806,13 +1859,16 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
     const int k_sub = (f >= 0) ? ((f >> 5) & 15) : 0;
     if (f >= 0 && (k_sub > 12 || (k_sub > 0 && (f & 1) != 0))) f = -1;
     if (f >= 0 && (f & 512) != 0 && !params_.use_small_strain) f = -1;
+    const int contract = (f >= 0) ? ((f >> 10) & 3) : 0;   // Ladruno WP-293 (G11)
+    if (contract == 3) f = -1;
     if (f < 0) {
       opserr << "LadrunoHS::recvSelf - corrupt wire: slot-30 code (implex / strength-reduction / substep /"
-             << " small-strain measure) = " << v << "\n";
+             << " small-strain measure / contractancy) = " << v << "\n";
       return -1;
     }
     params_.substep_exp      = k_sub;   // Ladruno WP-285 (G14), before params_.finalize() below
     params_.ss_measure       = (f & 512) ? SS_MEASURE_PLAXIS : SS_MEASURE_NORM;   // Ladruno WP-293 (G10)
+    params_.contractancy     = contract;   // Ladruno WP-293 (G11), before params_.finalize() below
     implex_                  = (f & 1) != 0;
     implexFreezeGe_          = implex_ && ((f >> 1) & IMPLEX_FREEZE_GE) != 0;   // Ladruno WP-260c2
     implexClock_             = LadrunoImplexClock(LadrunoImplexClock::NO_CAP);   // WP-291 (G16): the cap is not on the wire
@@ -1869,7 +1925,18 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
     return -1;
   }
 
-  params_.finalize();
+  // Ladruno WP-293 (G11): finalize's verdict is honoured (before G11 it was ignored, so a database with an
+  // out-of-range parameter restored a half-derived set), and a contractant set passes the parser's admissibility
+  // check. A default-deck database finalizes as it did when it was written: no restore changes.
+  if (!params_.finalize()) {
+    opserr << "LadrunoHS::recvSelf - corrupt wire: the parameters do not finalize (psi = " << params_.psi_deg
+           << ", -contractancy mode " << params_.contractancy << ")\n";
+    return -1;
+  }
+  if (!reportContractancyAdmissible(this->getTag(), params_, " recvSelf")) {
+    opserr << "LadrunoHS::recvSelf - corrupt wire: contractant corner inadmissible\n";
+    return -1;
+  }
   this->setupDim();
 
   for (int i = 0; i < 6; ++i) st_n_.sig[i] = data(c++);
@@ -2043,6 +2110,9 @@ int LadrunoHS::strengthReductionUpdate(double F) {
            << "); update refused (WP-282 G06)\n";
     return this->refuseUpdate(PID_MSF);
   }
+  // Ladruno WP-293 (G11): psi = min(psi_ref, phi) keeps a negative psi under -contractancy psi; the reduced set
+  // (frozen cap, lower phi) passes the parser's corner admissibility check or the factor is refused.
+  if (!reportContractancyAdmissible(this->getTag(), t, " at Msf")) return this->refuseUpdate(PID_MSF);
   if (first) {
     srf_phi_ref_  = phi_ref;
     srf_c_ref_    = c_ref;
@@ -2077,6 +2147,18 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
              << "): updateParameter gives an invalid parameter set; update refused\n";
       // Ladruno WP-282 (G22): the parser's K0nc hint, when the K0nc shear limit is the cause.
       if (!srf && (params_.calib_flags & HSParams::CALIB_K0_AT_LIMIT)) reportK0ncAtLimit(params_);
+      // Ladruno WP-293 (G11): the parser's psi < 0 hints.
+      if (params_.psi_deg < 0.0 && params_.contractancy == CONTRACTANCY_OFF)
+        opserr << "         psi = " << params_.psi_deg << " < 0 needs -contractancy psi at the material"
+               << " definition (WP-293 G11)\n";
+      else if (params_.psi_deg < 0.0 && params_.contractancy == CONTRACTANCY_LD)
+        opserr << "         -contractancy liDafalias needs psi >= 0 (WP-293 G11)\n";
+      params_ = saved;
+      return this->refuseUpdate(parameterID);
+    }
+    // Ladruno WP-293 (G11): a contractant set passes the parser's corner admissibility check (the cap was
+    // recalibrated above with the contractant rule, or is frozen under Msf).
+    if (!reportContractancyAdmissible(this->getTag(), params_, " after a runtime parameter update")) {
       params_ = saved;
       return this->refuseUpdate(parameterID);
     }
@@ -2416,6 +2498,13 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
   }
   if (params_.substep_exp > 0)   // Ladruno WP-285 (G14)
     s << "  substep tol 1e-" << params_.substep_exp << " (modified Euler on the stiffness scale)" << endln;
+  // Ladruno WP-293 (G11): the contractancy mode, only when it is on (the default prints nothing new).
+  if (params_.contractancy == CONTRACTANCY_LD)
+    s << "  contractancy=liDafalias (PLAXIS HSsmall Eq. 7.18 below phi_cv; M = M_cv = " << params_.M_cv << ")"
+      << endln;
+  else if (params_.contractancy == CONTRACTANCY_PSI)
+    s << "  contractancy=psi (PLAXIS HS Eq. 6.12: for psi < 0, sin psi_m = sin psi = " << params_.sin_psi
+      << " above 3/4 sin phi)" << endln;
   if (implexClock_.mode == LadrunoImplexClock::PSEUDO)   // Ladruno WP-291 (G16)
     s << "  implex clock pseudo (correction scaled by f = dt/dt_n, no cap)" << endln;
 }

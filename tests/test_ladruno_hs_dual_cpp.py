@@ -458,6 +458,40 @@ def test_g10_plaxis_measure_rows(oracle):
         assert float(_kv(line)["err"]) <= 1e-7, line
 
 
+def test_g11_contractant_rows(oracle):
+    """WP-293 (G11): the contract_ scenarios (`-contractancy psi` at psi -3 in regimes 1 inside / above the ramp, 2,
+    4 inside / above the ramp, 5; liDafalias on a till-like set in regimes 1 and 4; MC and MN) ran through every leg
+    of probe() and pass its gates (bars unchanged; repeated here so a missing row cannot pass), and the
+    gamma_p-virgin isotropic TXC limit under liDafalias (QTR0VTC, the QTR0VT bars) holds. Bars:
+    wave-c/G11/declarations_after.md T6."""
+    rows = oracle[1]
+    sens = [ln for ln in rows["SENS"] if ln.split()[1].startswith("contract_")]
+    full = [ln for ln in rows["FULL"] if ln.split()[1].startswith("contract_")]
+    assert len(sens) == 16 and len(full) == 16, (sens, full)
+    regimes = set()
+    for line in sens:
+        p, kv = line.split(), _kv(line)
+        regimes.add(p[2])
+        assert float(kv["resid"]) <= TOL_RESID, line
+        if kv["src"] == "hand":
+            assert float(kv["err"]) <= TOL_HAND, line
+        elif float(kv["deps_v_pc"]) > 1e-9:
+            assert float(kv["err"]) <= TOL_FD_OFFBAND, line
+    assert regimes == {"shear", "failure", "shear_cap", "failure_cap"}, regimes
+    for line in full:
+        p, kv = line.split(), _kv(line)
+        assert kv["stress_bitid"] == "1" and kv["recon_bitid"] == "1", line
+        assert float(kv["err_dualopt"]) <= TOL_DUALOPT and float(kv["sig"]) <= 1e-13, line
+        if p[2] not in ("shear_cap", "failure_cap"):
+            assert float(kv["err"]) <= TOL_HAND, line
+    q = rows["QTR0VTC"]
+    assert len(q) == 4, q   # MC/MN x c 5/0
+    for line in q:
+        kv = _kv(line)
+        assert kv["regime_at_qtr"] == "shear_cap", line
+        assert float(kv["err"]) <= 1e-6 and float(kv["err_fd2"]) <= 1e-6, line
+
+
 def _pre_header(td):
     git = shutil.which("git")
     if git is None:

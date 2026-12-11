@@ -281,6 +281,14 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       a bound `v <= 2^n - 1`: bits allocated in parallel by two packages pass each other's bound and are
       read as the default. Each package adds exactly its bits to the mask (WP-293 G10, LadrunoHS slot 30).
       Quirks: "A wire bit field decoded by an upper bound".
+- [ ] `recvSelf` that re-runs the parameter validation (`finalize`, an admissibility check) must FAIL the
+      restore on its verdict, not ignore it: a patched or foreign database then runs with a set the parser
+      would refuse (LadrunoHS before WP-293 G11 called `finalize()` and dropped the result). Gate it with a
+      patched-record test. Quirks: "Contractant psi_m can leave the shear+cap corner without a return".
+- [ ] An FD tangent miss near an asymptote (hyperbolic hardening close to failure) is first checked for
+      truncation: same state on the default path, vary h (h^2 scaling = truncation), Richardson at the
+      same bar; never move the bar or the state after the result (WP-293 G11). Quirks: "Central-difference
+      truncation near the HS failure line looks like a tangent error".
 - [ ] A tangent READ as "algorithmic" is not verified: compare it with a finite difference of the
       return map (the replay facility gives one at a real state). Quirks: "`TanType 2` tangent is
       MINUS the derivative of its own return map" (WP-130).

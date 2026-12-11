@@ -120,6 +120,18 @@ enum SmallStrainMeasure : int {
   SS_MEASURE_PLAXIS = 1   // gamma_07 in PLAXIS's gamma_s = sqrt(3/2 e:e); every read is gamma_07 * 2/sqrt3
 };
 
+// Ladruno WP-293 (G11): contractant shear dilatancy (`-contractancy off|psi|liDafalias`). OFF is the shipped rule
+// (never contractant, psi in [0, phi]); PSI is PLAXIS HS Eq. 6.12's psi <= 0 branch (psi in [-89, phi]; for psi < 0,
+// sin psi_m = sin psi above the 3/4 sin phi threshold, ramped in like the dilatant rule); LD is PLAXIS HSsmall
+// Eq. 7.18 (the simplified Li & Dafalias 2000 contractancy) below phi_cv, psi >= 0. A parse-time constant (slot-30
+// bits 10-11 of the wire); every read is behind `contractancy != CONTRACTANCY_OFF`, so OFF adds no floating-point
+// operation and the default is bit for bit the pre-G11 kernel.
+enum Contractancy : int {
+  CONTRACTANCY_OFF = 0,
+  CONTRACTANCY_PSI = 1,
+  CONTRACTANCY_LD  = 2
+};
+
 enum ActiveRegime : int {
   REGIME_REFUSED     = -1,
   REGIME_ELASTIC     = 0,
@@ -178,6 +190,13 @@ struct HSParams {
     return (ss_measure == SS_MEASURE_PLAXIS) ? gamma_07 * kTwoOverSqrt3 : gamma_07;
   }
 
+  // Ladruno WP-293 (G11): the shear-dilatancy mode (Contractancy). The corner admissibility bound kappa:
+  // contractancy_admissible refuses a set whose shear+cap corner flow factor D = 1 + c_gam k_cap sin psi_m (or
+  // the failure-line factor of regime 2) falls below it anywhere on its grid; the regime-2 and corner solvers
+  // refuse a step below kappa / 2 at runtime (fail closed).
+  int    contractancy = CONTRACTANCY_OFF;
+  static constexpr double kContractKappa = 0.25;
+
   // Formulation switches:
   int    lode_shape   = LODE_MC;
   int    stiff_stress = STIFF_SIGMA3;
@@ -221,6 +240,11 @@ struct HSParams {
   double Ei_ref     = 60000.0;
   double Gur_ref    = 37500.0;
   double Kur_ref    = 50000.0;
+  // Ladruno WP-293 (G11): the -contractancy liDafalias constants, M_cv = 6 sin phi_cv / (3 - sin phi_cv) and
+  // eta_K0 = 3 (1 - K0nc) / (1 + 2 K0nc). Set by finalize (before the cap calibration, which evaluates the rule on
+  // the K0nc line); read only under CONTRACTANCY_LD.
+  double M_cv       = 0.0;
+  double eta_K0     = 0.0;
 
   // Cap auto-calibration diagnostics, rebuilt by every finalize() (not serialized:
   // derived from the parameters). Bit set => the closed form hit a guard and the
@@ -244,9 +268,12 @@ struct HSParams {
   //   sin(phi_m) <  3/4 sin(phi)            -> psi_m = 0
   //   sin(phi_m) >= 3/4 sin(phi), psi > 0   -> sin(psi_m) = max(Rowe, 0)
   //   psi = 0                               -> psi_m = 0
-  // Rowe's contractant branch (sin psi_m < 0) is NOT used: plastic compaction is the
-  // cap's job, and a contractant shear flow parallel to the cap normal makes the
-  // two-surface corner (regime 4) kinematically degenerate (0.5 + k*s_psim -> 0).
+  // By default (contractancy OFF) Rowe's contractant branch (sin psi_m < 0) is NOT used: plastic
+  // compaction is the cap's job, and a contractant shear flow makes the two-surface corner
+  // (regime 4) flow factor 1 + c_gam k_cap s_psim approach 0 (kinematically degenerate).
+  // Ladruno WP-293 (G11) makes contractancy an option: under PSI (psi < 0) contractant_psi, under
+  // LD below phi_cv contractant_ld; HSParams::contractancy_admissible bounds the corner factor at
+  // parse time and the solvers refuse a degenerate step. OFF is the rule below, unchanged.
   // Returns sin(psi_m); dRowe_out (if given) is d sin(psi_m) / d sin(phi_m) (0 where clipped).
   //
   // Made C0 (WP-210 round 4): PLAXIS jumps from 0 to Rowe(3/4 sin phi) at the threshold whenever
@@ -257,6 +284,13 @@ struct HSParams {
   static constexpr double kPsiRampFrac = 0.05;
   template <class T>
   T mobilised_sin_psi(const T& s_phim, T* dRowe_out = nullptr) const {
+    if (contractancy != CONTRACTANCY_OFF) {   // Ladruno WP-293 (G11); OFF never enters
+      if (contractancy == CONTRACTANCY_LD) {
+        if (s_phim < sin_phicv) return contractant_ld(s_phim, dRowe_out);
+      } else if (sin_psi < 0.0) {
+        return contractant_psi(s_phim, dRowe_out);
+      }
+    }
     if (dRowe_out) *dRowe_out = T(0.0);
     double s_t = 0.75 * sin_phi;
     if (sin_psi <= 0.0 || s_phim < s_t) return T(0.0);
@@ -274,13 +308,97 @@ struct HSParams {
     return rowe;
   }
 
+  // Ladruno WP-293 (G11), -contractancy psi with psi < 0 (PLAXIS HS Eq. 6.12, psi_m = psi for psi <= 0):
+  // 0 below the 3/4 sin phi threshold, ramped in linearly over kPsiRampFrac sin phi (the dilatant rule's
+  // C0 ramp), the constant sin psi above. Mirrored by tests/ladruno_hs_reference.py::_contractant_psi.
+  template <class T>
+  T contractant_psi(const T& s, T* d_out) const {
+    double s_t = 0.75 * sin_phi;
+    if (s < s_t) {
+      if (d_out) *d_out = T(0.0);
+      return T(0.0);
+    }
+    double delta = kPsiRampFrac * sin_phi;
+    if (s < s_t + delta) {
+      T r = (s - s_t) / delta;
+      if (d_out) *d_out = T(sin_psi / delta);
+      return sin_psi * r;
+    }
+    if (d_out) *d_out = T(0.0);
+    return T(sin_psi);
+  }
+
+  // Ladruno WP-293 (G11), -contractancy liDafalias below phi_cv: v(s) = min(0, max(Rowe_raw(s), LD(s))),
+  // LD = 0.1 (eta - M_cv (eta r / M_cv)^(1/15)) (PLAXIS HSsmall Eq. 7.18 with M = M_cv), eta = max(6 s /
+  // (3 - s), eta_K0) (q/p in TXC at sin phi_m = s, never below the K0nc ratio), r = Rf (1 - sin phi) / sin phi
+  // * s / (1 - s) (the kernel's q_sig / q_a at sin phi_m = s). The max with Rowe makes the flow never more
+  // contractant than Rowe; the min(0, .) never dilatant below phi_cv. Called only for s >= s_r > 0.
+  // Mirrored by tests/ladruno_hs_reference.py::_ld_core (same operation order).
+  template <class T>
+  T ld_core(const T& s, T* d_out) const {
+    double kr = Rf * (1.0 - sin_phi) / sin_phi;
+    T eta_s = 6.0 * s / (3.0 - s);
+    T eta, deta;
+    if (eta_s < eta_K0) {
+      eta = T(eta_K0);
+      deta = T(0.0);
+    } else {
+      eta = eta_s;
+      deta = 18.0 / ((3.0 - s) * (3.0 - s));
+    }
+    T om = 1.0 - s;
+    T r  = kr * s / om;
+    T dr = kr / (om * om);
+    T A  = (eta / M_cv) * r;
+    T Tq = pow(A, 1.0 / 15.0);
+    T LD  = 0.1 * (eta - M_cv * Tq);
+    T dLD = 0.1 * (deta - M_cv * (Tq / 15.0) * (deta / eta + dr / r));
+    T den   = 1.0 - s * sin_phicv;
+    T rowe  = (s - sin_phicv) / den;
+    T drowe = (1.0 - sin_phicv * sin_phicv) / (den * den);
+    T mv  = (rowe < LD) ? LD : rowe;
+    T dmv = (rowe < LD) ? dLD : drowe;
+    if (mv < 0.0) {
+      if (d_out) *d_out = dmv;
+      return mv;
+    }
+    if (d_out) *d_out = T(0.0);
+    return T(0.0);
+  }
+
+  // Ladruno WP-293 (G11): ld_core above s_r = kPsiRampFrac sin phi; below it the onset ramp v(s_r) s / s_r
+  // (sin psi_m(0) = 0, bounded slope: LD's (s)^(1/15) has an infinite slope at 0). Mirrored by
+  // tests/ladruno_hs_reference.py::_contractant_ld.
+  template <class T>
+  T contractant_ld(const T& s, T* d_out) const {
+    double s_r = kPsiRampFrac * sin_phi;
+    if (s < s_r) {
+      double v_r = ld_core<double>(s_r, nullptr);
+      if (d_out) *d_out = T(v_r / s_r);
+      return v_r * (s / s_r);
+    }
+    return ld_core<T>(s, d_out);
+  }
+
+  // Ladruno WP-293 (G11): the corner admissibility check (defined after k1_and_deriv). Not in finalize:
+  // finalize runs on every Gauss-point copy, at every recvSelf and every runtime update; the material
+  // calls this once per parse, update, Msf and restore. D_min_out (if given) is the grid minimum.
+  bool contractancy_admissible(double* D_min_out = nullptr) const;
+
   bool finalize() {
     calib_flags = 0;
     if (E50_ref <= 0.0 || Eoed_ref <= 0.0 || Eur_ref <= 0.0) return false;
     if (Eur_ref < E50_ref) return false;
     if (m < 0.0 || m > 1.0) return false;
     if (phi_deg <= 0.0 || phi_deg >= 89.0) return false;
-    if (psi_deg < 0.0 || psi_deg > phi_deg + 1.0e-12) return false;
+    if (contractancy != CONTRACTANCY_OFF) {
+      // Ladruno WP-293 (G11): PSI admits psi in [-89, phi]; LD keeps [0, phi]; any other mode is refused.
+      if (contractancy != CONTRACTANCY_PSI && contractancy != CONTRACTANCY_LD) return false;
+      double psi_lo = (contractancy == CONTRACTANCY_PSI) ? -89.0 : 0.0;
+      if (!(psi_deg >= psi_lo) || psi_deg > phi_deg + 1.0e-12) return false;
+    } else if (psi_deg < 0.0 || psi_deg > phi_deg + 1.0e-12) {
+      return false;
+    }
     if (nu_ur <= -0.99 || nu_ur >= 0.499) return false;
     if (p_ref <= 0.0 || Rf <= 0.0 || Rf >= 1.0) return false;
     // Ladruno WP-282 (G22): c < 0 puts the apex a = c cot(phi) on the compressive side; PLAXIS
@@ -335,6 +453,10 @@ struct HSParams {
     Kur_ref = Eur_ref / (3.0 * (1.0 - 2.0 * nu_ur));
 
     if (K0nc >= 1.0) return false;  // eta_K0 = 0: the cap aspect ratio is undefined
+    // Ladruno WP-293 (G11): the liDafalias constants, before the calibration (it evaluates the rule on the
+    // K0nc line). Plain assignments: no other derived value reads them, so OFF is unchanged.
+    M_cv   = 6.0 * sin_phicv / (3.0 - sin_phicv);
+    eta_K0 = 3.0 * (1.0 - K0nc) / (1.0 + 2.0 * K0nc);
     if (r_k0_raw() >= 0.99) calib_flags |= CALIB_K0_AT_LIMIT;
 
     if (user_alpha_cap > 0.0) alpha_cap = user_alpha_cap;
@@ -551,6 +673,43 @@ inline void k1_and_deriv(const HSParams& p, double x_sin3, double& k1, double& d
   double dc_dth  = -std::sin(th_bar) / std::cos(p.th_max_mc);
   k1     = 0.5 * (c_ratio + (1.0 / 3.0) * s_norm);
   dk1_dx = 0.5 * (dc_dth  + (1.0 / 3.0) * ds_dth) * dth_dx;
+}
+
+// Ladruno WP-293 (G11): corner admissibility of a contractant rule. With d(eps_q^p) = dgam / c_gam + k_cap
+// d(eps_v^pc) and d(eps_v^p) = -s_psim dgam + d(eps_v^pc), the shear+cap corner (regimes 4, 5) solves through
+// denom = 1 / c_gam + k_cap s_psim; D4 = c_gam denom = 1 + c_gam k_cap s_psim is 1 at s_psim = 0 and falls with a
+// contractant s_psim (k_cap = q / (alpha^2 p_hat) >= 0). On the cap k_cap = eta_hat / alpha^2 with eta_hat =
+// q / p_hat at sin phi_m = s and Lode x: eta_hat = 2 s / (Theta_sig (1 - s) + 2 s k3). Regime 2 solves through
+// g Ge Theta + M_c Ke sin psi (g = 3 / c_gam): D2 = 1 + M_c (Kur / Gur) sin psi c_gam / (3 Theta). The grid: x in
+// {-1, -0.9, .., 1}, s = sin phi j / 100 (j = 1..100); D4 where sin psi_m < 0, D2 when sin psi < 0. Refused below
+// kContractKappa. OFF returns true (D_min = 1) without arithmetic. Mirrored by
+// tests/ladruno_hs_reference.py::contractancy_admissible.
+inline bool HSParams::contractancy_admissible(double* D_min_out) const {
+  double D_min = 1.0;
+  if (contractancy != CONTRACTANCY_OFF) {
+    const double a2     = alpha_cap * alpha_cap;
+    const double kap_KG = Kur_ref / Gur_ref;
+    for (int ix = 0; ix < 21; ++ix) {
+      const double x = (ix - 10) / 10.0;
+      double Th = 0.0, dTh = 0.0, k3 = 0.0, dk3 = 0.0, Ths = 0.0, dThs = 0.0, k1 = 0.0, dk1 = 0.0;
+      lode_factors_and_derivs(*this, x, Th, dTh, k3, dk3, Ths, dThs);
+      k1_and_deriv(*this, x, k1, dk1);
+      for (int j = 1; j <= 100; ++j) {
+        const double s  = sin_phi * (j / 100.0);
+        const double sm = mobilised_sin_psi(s);
+        if (!(sm < 0.0)) continue;
+        const double eta = 2.0 * s / (Ths * (1.0 - s) + 2.0 * s * k3);
+        const double cg  = 3.0 * k1 / (1.0 - sm / 3.0);
+        D_min = std::min(D_min, 1.0 + cg * (eta / a2) * sm);
+      }
+      if (sin_psi < 0.0) {
+        const double cg = 3.0 * k1 / (1.0 - sin_psi / 3.0);
+        D_min = std::min(D_min, 1.0 + M_c * kap_KG * sin_psi * cg / (3.0 * Th));
+      }
+    }
+  }
+  if (D_min_out) *D_min_out = D_min;
+  return D_min >= kContractKappa;
 }
 
 // PLAXIS plastic shear strain (Schanz, Vermeer & Bonnier 1999, Eq. 12):
@@ -1671,6 +1830,10 @@ inline bool solve_regime2_failure(
   double g     = 3.0 / cg;
   double dg_dx = -3.0 * dcg_dx / (cg * cg);
   double denom = g * Ge * Theta + p.M_c * Ke * s_psi;
+  // Ladruno WP-293 (G11): a contractant constant psi (-contractancy psi) can bring denom near 0 (a high nu_ur,
+  // Ke / Ge large); contractancy_admissible refuses D2 < kappa at parse time, and the step fails closed below
+  // kappa / 2 of the non-contractant value here. Never entered under OFF.
+  if (p.contractancy != CONTRACTANCY_OFF && denom < 0.5 * HSParams::kContractKappa * g * Ge * Theta) return false;
   double dgam  = (Theta * q_tr - p.M_c * (p_tr + p.a_apex)) / denom;
   if (dgam < -1.0e-12) return false;
   dgam  = std::max(0.0, dgam);
@@ -1807,8 +1970,11 @@ inline void eval_regime4_residuals(
 
   T k_cap = q_val / (alpha2 * p_hat);
   // d(eps_q^p) = dgam / c_gam + k_cap d(eps_v^pc), d(eps_v^p) = -s_psim dgam + d(eps_v^pc)
-  // (PLAXIS gamma^p, see gamma_factor). s_psim >= 0 and k_cap >= 0, so the shear and cap
-  // flow directions are never parallel and denom >= 1 / c_gam > 0.
+  // (PLAXIS gamma^p, see gamma_factor). Under contractancy OFF s_psim >= 0 and k_cap >= 0, so the
+  // shear and cap flow directions are never parallel and denom >= 1 / c_gam > 0. Ladruno WP-293
+  // (G11): a contractant s_psim < 0 lowers c_gam denom = 1 + c_gam k_cap s_psim (regime4_flow_D);
+  // HSParams::contractancy_admissible keeps it >= kappa on its grid and finalize_r4_sens refuses a
+  // converged corner below kappa / 2.
   T c_gam = T(0.0), dc_dx_u = T(0.0), dc_ds_u = T(0.0);
   gamma_factor<T>(k1_v, T(0.0), s_psim, c_gam, dc_dx_u, dc_ds_u);
   T denom   = 1.0 / c_gam + k_cap * s_psim;
@@ -1863,6 +2029,25 @@ inline bool regime4_sens_dual(
   return solve_2x4_neg(J_y, J_tr, sens);
 }
 
+// Ladruno WP-293 (G11): the corner flow factor c_gam denom = 1 + c_gam k_cap s_psim of eval_regime4_residuals at
+// (p, q) (1 when s_psim >= 0 and k_cap >= 0). Read only under contractancy != OFF (finalize_r4_sens). Mirrored by
+// tests/ladruno_hs_reference.py::_corner_flow_D.
+inline double regime4_flow_D(const HSParams& p, double p_val, double q_val, double k3, double Th_sig, double k1,
+                             double void_ratio, bool failure_mode) {
+  double s_psim = 0.0;
+  if (failure_mode) {
+    s_psim = (p.emax > 0.0 && void_ratio >= p.emax && p.sin_psi > 0.0) ? 0.0 : p.sin_psi;
+  } else {
+    double d1 = 0.0, d2 = 0.0;
+    rowe_dilatancy<double>(p, p_val, q_val, void_ratio, s_psim, d1, d2, k3, Th_sig);
+  }
+  double p_hat = std::max(p.p_min, p_val + p.a_apex);
+  double k_cap = q_val / (p.alpha_cap * p.alpha_cap * p_hat);
+  double c_gam = 0.0, dc_dx = 0.0, dc_ds = 0.0;
+  gamma_factor<double>(k1, 0.0, s_psim, c_gam, dc_dx, dc_ds);
+  return 1.0 + c_gam * k_cap * s_psim;
+}
+
 inline bool solve_regime4_corner(
     const HSParams& p,
     double p_tr, double q_tr,
@@ -1886,6 +2071,10 @@ inline bool solve_regime4_corner(
   auto finalize_r4_sens = [&](double p_sol, double q_sol, double dgam_p, double deps_v_pc, double pp_new) -> bool {
     if (dgam_p < -1.0e-10 || deps_v_pc < -1.0e-10) return false;
     if (!failure_mode && (Theta * q_sol) > p.M_c * (p_sol + p.a_apex) + 1.0e-10) return false;
+    // Ladruno WP-293 (G11): a (nearly) degenerate contractant corner flow fails closed. Never entered under OFF.
+    if (p.contractancy != CONTRACTANCY_OFF &&
+        regime4_flow_D(p, p_sol, q_sol, k3, Theta_sig, k1, void_ratio, failure_mode) <
+            0.5 * HSParams::kContractKappa) return false;
     if (p.corner_sens == CORNER_SENS_DUAL) {
       // WP-268: exact IFT sens by one Dual<6> pass (tangent only; the stress is unchanged).
       if (!regime4_sens_dual(p, p_sol, q_sol, p_tr, q_tr, Theta, dTheta_dx, k3, dk3_dx,

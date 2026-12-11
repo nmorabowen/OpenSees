@@ -1457,6 +1457,307 @@ static int check_g10_plaxis_measure() {
   std::fprintf(stderr, "G10 OK\n");
   return 0;
 }
+
+// WP-293 (G11): `-contractancy psi | liDafalias`, contractant shear dilatancy. stderr only (the WP-268 lane compares
+// stdout across headers), inside the post-WP-268 block. Bars declared before the runs (scratch
+// wave-c/G11/declarations_after.md).
+//   exit 35: (a) HSParams::mobilised_sin_psi equals the testbed transcription g11_rule of the spec formulas at 2000 s
+//            in [0, 0.995] per mode (off; psi at psi -3; liDafalias on three sets), value <= 1e-14 abs, and its hand
+//            derivative equals the Dual<1> derivative of the value path <= 1e-12 rel (max 1), value bit for bit;
+//            (b) OFF returns exactly 0.0 (and 0 slope) below 3/4 sin phi; PSI with psi >= 0 is OFF bit for bit
+//            (value, slope, alpha_cap, beta_cap); (c) contractancy_admissible's D_min equals the grid
+//            transcription g11_D <= 1e-14, and on the till-like set the psi where g11_D = kappa + 0.02 (bisection)
+//            is accepted, kappa - 0.02 refused; (d) finalize: OFF refuses psi -1, PSI accepts psi -1 and refuses
+//            -89.5, LD refuses psi -1, mode 3 is refused.
+//   exit 36: check_fd_tangent (bar 1e-7) at contractant returns, mc and mn: psi -3 (phi 38 set) in regime 1 inside
+//            and above the ramp, regime 2, regime 4 inside and above the ramp, regime 5; liDafalias on the till-like
+//            set in regimes 1 and 4. Every leg has sin psi_m < -1e-3 at the solution; the regime-1/4 legs sit
+//            >= 1e-3 in s from the rule's knots (s_t, s_t + delta; s_r, s_K0, the min(0, .) switch, sin phi_cv).
+//            The two regime-1 legs near failure (f = 0.72 and 0.85 of q_f at OCR 15) are judged by a Richardson
+//            central difference (g11_fd_richardson) at the same 1e-7: there the plain central difference at
+//            h = 1e-7 carries an O(h^2) truncation of 1.1e-6 (MC) / 7.7e-7 (MN), the same on the shipped default
+//            rule (psi +3 off: 1.12e-6), and 1.1e-8 at h = 1e-8; Richardson gives 1e-10. The exact gate for these
+//            states is ladruno_hs_dual_check.cpp's contract_ rows (full_hand <= 1e-12).
+//   G11RULE / G11ADM / G11FD lines (stderr) report the measured values.
+struct G11Rule { int mode; double sphi, spsi, scv, K0, Rf; };
+
+static double g11_rule(const G11Rule& r, double s) {
+  const double st = 0.75 * r.sphi, d = 0.05 * r.sphi;
+  if (r.mode == CONTRACTANCY_PSI && r.spsi < 0.0) {
+    if (s < st) return 0.0;
+    return (s < st + d) ? r.spsi * (s - st) / d : r.spsi;
+  }
+  if (r.mode == CONTRACTANCY_LD && s < r.scv) {
+    const double M = 6.0 * r.scv / (3.0 - r.scv);
+    const double ek = 3.0 * (1.0 - r.K0) / (1.0 + 2.0 * r.K0);
+    const double kr = r.Rf * (1.0 - r.sphi) / r.sphi;
+    auto v = [&](double x) {
+      const double eta = std::max(6.0 * x / (3.0 - x), ek);
+      const double ld = 0.1 * (eta - M * std::pow(eta * (kr * x / (1.0 - x)) / M, 1.0 / 15.0));
+      const double rowe = (x - r.scv) / (1.0 - x * r.scv);
+      return std::min(0.0, std::max(rowe, ld));
+    };
+    const double sr = 0.05 * r.sphi;
+    return (s < sr) ? v(sr) * s / sr : v(s);
+  }
+  if (r.spsi <= 0.0 || s < st) return 0.0;
+  const double rowe = (s - r.scv) / (1.0 - s * r.scv);
+  if (rowe <= 0.0) return 0.0;
+  return (s < st + d) ? rowe * (s - st) / d : rowe;
+}
+
+static double g11_D(const HSParams& p) {
+  double D = 1.0;
+  const double a2 = p.alpha_cap * p.alpha_cap, kap = p.Kur_ref / p.Gur_ref;
+  for (int ix = 0; ix < 21; ++ix) {
+    const double x = (ix - 10) / 10.0;
+    double Th, dTh, k3, dk3, Ths, dThs, k1, dk1;
+    lode_factors_and_derivs(p, x, Th, dTh, k3, dk3, Ths, dThs);
+    k1_and_deriv(p, x, k1, dk1);
+    for (int j = 1; j <= 100; ++j) {
+      const double s = p.sin_phi * (j / 100.0);
+      const double sm = p.mobilised_sin_psi(s);
+      if (!(sm < 0.0)) continue;
+      const double eta = 2.0 * s / (Ths * (1.0 - s) + 2.0 * s * k3);
+      D = std::min(D, 1.0 + (3.0 * k1 / (1.0 - sm / 3.0)) * (eta / a2) * sm);
+    }
+    if (p.sin_psi < 0.0) D = std::min(D, 1.0 + p.M_c * kap * p.sin_psi * (3.0 * k1 / (1.0 - p.sin_psi / 3.0)) / (3.0 * Th));
+  }
+  return D;
+}
+
+// The tangent against (4 D(h/2) - D(h)) / 3, D the central difference at h = 1e-7 (check_fd_tangent's step):
+// the O(h^2) truncation cancels. Returns the relative Frobenius error (check_fd_tangent's metric) or -1 on a
+// regime mismatch.
+static double g11_fd_richardson(const HSParams& p, const HSState& st0, const double e[6], ActiveRegime want) {
+  HSState st;
+  double C[6][6], F1[6][6], F2[6][6], R[6][6];
+  if (return_map_3d_comp(p, st0, e, st, C) != want) return -1.0;
+  for (int pass = 0; pass < 2; ++pass) {
+    const double h = pass == 0 ? 1.0e-7 : 0.5e-7;
+    for (int j = 0; j < 6; ++j) {
+      double ep[6], em[6];
+      for (int i = 0; i < 6; ++i) ep[i] = em[i] = e[i];
+      ep[j] += h;
+      em[j] -= h;
+      HSState sp, sm;
+      double Cp[6][6], Cm[6][6];
+      return_map_3d_comp(p, st0, ep, sp, Cp);
+      return_map_3d_comp(p, st0, em, sm, Cm);
+      for (int i = 0; i < 6; ++i) (pass == 0 ? F1 : F2)[i][j] = (sp.sig[i] - sm.sig[i]) / (2.0 * h);
+    }
+  }
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) R[i][j] = (4.0 * F2[i][j] - F1[i][j]) / 3.0;
+  return frob_norm_diff(C, R) / std::max(1.0, frob_norm(R));
+}
+
+static HSParams g11_base(int lode, double psi, int mode) {
+  HSParams p;
+  p.E50_ref = 37000.0; p.Eoed_ref = 29600.0; p.Eur_ref = 90000.0; p.m = 0.5; p.c = 5.0;
+  p.phi_deg = 38.0; p.psi_deg = psi; p.K0nc = 0.38; p.lode_shape = lode; p.contractancy = mode;
+  return p;
+}
+
+static HSParams g11_till(int lode, double psi, int mode) {
+  HSParams p;
+  p.E50_ref = 15460.0 * 1.1 / 2.0; p.Eoed_ref = 6150.0; p.Eur_ref = 25750.0; p.m = 0.7; p.c = 6.0;
+  p.phi_deg = 28.0; p.psi_deg = psi; p.nu_ur = 0.29; p.p_ref = 100.0; p.Rf = 0.9; p.K0nc = 0.8;
+  p.lode_shape = lode; p.contractancy = mode;
+  return p;
+}
+
+static HSParams g11_sand(double phi, double psi, int mode) {
+  HSParams p;
+  p.E50_ref = 20000.0; p.Eoed_ref = 20000.0; p.Eur_ref = 90000.0; p.m = 0.5; p.c = 0.0;
+  p.phi_deg = phi; p.psi_deg = psi; p.contractancy = mode;
+  return p;
+}
+
+static int check_g11_contractancy() {
+  typedef ladruno_dual::Dual<1> D1;
+  {   // (a) transcription and the hand derivative
+    struct Set { const char* n; HSParams p; };
+    std::vector<Set> sets = {{"off_base", g11_base(LODE_MC, 10.0, CONTRACTANCY_OFF)},
+                             {"psi_m3", g11_sand(30.0, -3.0, CONTRACTANCY_PSI)},
+                             {"ld_b1", g11_sand(30.0, 0.0, CONTRACTANCY_LD)},
+                             {"ld_t7", g11_base(LODE_MC, 8.0, CONTRACTANCY_LD)},
+                             {"ld_till", g11_till(LODE_MC, 6.0, CONTRACTANCY_LD)}};
+    for (Set& S : sets) {
+      if (!S.p.finalize()) { std::fprintf(stderr, "FAIL [g11 %s]: finalize\n", S.n); return 35; }
+      const G11Rule r = {S.p.contractancy, S.p.sin_phi, S.p.sin_psi, S.p.sin_phicv, S.p.K0nc, S.p.Rf};
+      double ev = 0.0, ed = 0.0;
+      bool bit = true;
+      for (int i = 0; i < 2000; ++i) {
+        const double s = 0.995 * i / 1999.0;
+        double d = 0.0;
+        const double v = S.p.mobilised_sin_psi(s, &d);
+        ev = std::max(ev, std::fabs(v - g11_rule(r, s)));
+        D1 dd;
+        const D1 vd = S.p.mobilised_sin_psi(D1::variable(s, 0), &dd);
+        if (vd.v != v || dd.v != d) bit = false;
+        ed = std::max(ed, std::fabs(d - vd.d[0]) / std::max(1.0, std::fabs(vd.d[0])));
+      }
+      std::cerr << std::setprecision(17) << "G11RULE " << S.n << " value_err " << ev << " deriv_err " << ed
+                << " dual_bitid " << (bit ? 1 : 0) << "\n";
+      if (!(ev <= 1.0e-14) || !(ed <= 1.0e-12) || !bit) {
+        std::fprintf(stderr, "FAIL [g11 %s]: rule value_err %.3e deriv_err %.3e bit %d\n", S.n, ev, ed, bit ? 1 : 0);
+        return 35;
+      }
+    }
+  }
+  {   // (b) OFF below the threshold, PSI with psi >= 0 == OFF
+    for (int lode : {LODE_MC, LODE_MN}) {
+      HSParams po = g11_base(lode, 10.0, CONTRACTANCY_OFF), pp = g11_base(lode, 10.0, CONTRACTANCY_PSI);
+      if (!po.finalize() || !pp.finalize()) return 35;
+      if (std::memcmp(&po.alpha_cap, &pp.alpha_cap, sizeof(double)) != 0 ||
+          std::memcmp(&po.beta_cap, &pp.beta_cap, sizeof(double)) != 0) {
+        std::fprintf(stderr, "FAIL [g11]: PSI with psi >= 0 moved the cap\n");
+        return 35;
+      }
+      for (int i = 0; i < 2000; ++i) {
+        const double s = 0.995 * i / 1999.0;
+        double d0 = 1.0, d1 = 2.0;
+        const double v0 = po.mobilised_sin_psi(s, &d0), v1 = pp.mobilised_sin_psi(s, &d1);
+        if (std::memcmp(&v0, &v1, sizeof(double)) != 0 || std::memcmp(&d0, &d1, sizeof(double)) != 0 ||
+            (s < 0.75 * po.sin_phi && (v0 != 0.0 || d0 != 0.0))) {
+          std::fprintf(stderr, "FAIL [g11]: OFF / PSI(psi >= 0) at s = %.17g\n", s);
+          return 35;
+        }
+      }
+    }
+  }
+  {   // (c) the admissibility grid and its boundary
+    for (int lode : {LODE_MC, LODE_MN}) {
+      double Dk = 0.0;
+      for (double psi : {-2.0, -4.0, -5.0}) {
+        HSParams p = g11_till(lode, psi, CONTRACTANCY_PSI);
+        if (!p.finalize()) return 35;
+        p.contractancy_admissible(&Dk);
+        const double Dt = g11_D(p);
+        std::cerr << std::setprecision(17) << "G11ADM " << (lode == LODE_MC ? "mc" : "mn") << " psi " << psi
+                  << " D_min " << Dk << " D_tb " << Dt << "\n";
+        if (!(std::fabs(Dk - Dt) <= 1.0e-14)) return 35;
+      }
+      HSParams pl = g11_till(lode, 6.0, CONTRACTANCY_LD);
+      if (!pl.finalize()) return 35;
+      pl.contractancy_admissible(&Dk);
+      if (!(std::fabs(Dk - g11_D(pl)) <= 1.0e-14)) return 35;
+      for (double target : {HSParams::kContractKappa + 0.02, HSParams::kContractKappa - 0.02}) {
+        double lo = -6.5, hi = -3.5;   // g11_D falls as psi falls (till set: 0.15 at -6, 0.43 at -4)
+        for (int it = 0; it < 60; ++it) {
+          const double mid = 0.5 * (lo + hi);
+          HSParams q = g11_till(lode, mid, CONTRACTANCY_PSI);
+          if (!q.finalize()) return 35;
+          if (g11_D(q) > target) hi = mid; else lo = mid;
+        }
+        HSParams q = g11_till(lode, 0.5 * (lo + hi), CONTRACTANCY_PSI);
+        if (!q.finalize()) return 35;
+        const bool ok = q.contractancy_admissible(&Dk);
+        std::cerr << std::setprecision(17) << "G11ADM " << (lode == LODE_MC ? "mc" : "mn") << " boundary psi "
+                  << q.psi_deg << " D_min " << Dk << " accepted " << (ok ? 1 : 0) << "\n";
+        if (ok != (target > HSParams::kContractKappa) || !(std::fabs(Dk - target) < 1.0e-9)) return 35;
+      }
+    }
+  }
+  {   // (d) finalize gating
+    HSParams a = g11_sand(30.0, -1.0, CONTRACTANCY_OFF), b = g11_sand(30.0, -1.0, CONTRACTANCY_PSI);
+    HSParams c = g11_sand(30.0, -1.0, CONTRACTANCY_LD), d = g11_sand(30.0, 5.0, 3);
+    HSParams e = g11_sand(30.0, -89.5, CONTRACTANCY_PSI);
+    if (a.finalize() || !b.finalize() || c.finalize() || d.finalize() || e.finalize()) {
+      std::fprintf(stderr, "FAIL [g11]: finalize gating\n");
+      return 35;
+    }
+  }
+  // exit 36: FD tangents at contractant returns
+  const double sig_fail[6] = {415.0, 95.0, 90.0, 12.0, -8.0, 5.0};
+  const double e_fl[6] = {2.5e-2, -1.2e-2, -1.2e-2, 3.0e-3, -1.0e-3, 1.0e-3};
+  const double e_fc[6] = {2.5e-2, -9.0e-3, -9.0e-3, 3.0e-3, -1.0e-3, 1.0e-3};
+  const double e_nf[6] = {2.0e-4, -1.0e-4, -1.1e-4, 5.0e-5, -2.0e-5, 1.0e-5};
+  const double sig_lat30[6] = {100.0, 30.0, 30.0, 0.0, 0.0, 0.0};
+  const double e_sc1[6] = {1.5e-3, 0.0, 0.0, 1.0e-4, -5.0e-5, 3.0e-5};
+  const double e_sc2[6] = {2.0e-3, -2.0e-4, -2.0e-4, 1.0e-4, -5.0e-5, 3.0e-5};
+  const double sig_ld1[6] = {120.0, 90.0, 80.0, 8.0, -5.0, 3.0};
+  const double e_ld1[6] = {1.5e-3, -5.0e-4, -6.0e-4, 3.0e-4, -1.0e-4, 1.0e-4};
+  const double sig_ld4[6] = {100.0, 80.0, 80.0, 0.0, 0.0, 0.0};
+  const double e_ld4[6] = {1.5e-3, 1.0e-4, 0.0, 1.0e-4, -5.0e-5, 3.0e-5};
+  for (int lode : {LODE_MC, LODE_MN}) {
+    const char* L = (lode == LODE_MC) ? "mc" : "mn";
+    HSParams pp = g11_base(lode, -3.0, CONTRACTANCY_PSI), pt = g11_till(lode, 6.0, CONTRACTANCY_LD);
+    if (!pp.finalize() || !pt.finalize()) return 36;
+    auto nf = [&](double f, double sig[6]) {
+      const double q = f * 6.0 * pp.sin_phi / (3.0 - pp.sin_phi) * (100.0 + pp.a_apex);
+      sig[0] = 100.0 + 2.0 * q / 3.0; sig[1] = sig[2] = 100.0 - q / 3.0; sig[3] = sig[4] = sig[5] = 0.0;
+    };
+    double s072[6], s085[6];
+    nf(0.72, s072);
+    nf(0.85, s085);
+    struct Leg {
+      const char* n; const HSParams* p; const double* sig; double ocr; const double* e; ActiveRegime reg; bool rich;
+    };
+    const Leg legs[] = {{"psi_shear_ramp", &pp, s072, 15.0, e_nf, REGIME_SHEAR, true},
+                        {"psi_shear_above", &pp, s085, 15.0, e_nf, REGIME_SHEAR, true},
+                        {"psi_failure", &pp, sig_fail, 15.0, e_fl, REGIME_FAILURE, false},
+                        {"psi_shear_cap_ramp", &pp, sig_lat30, 1.0, e_sc1, REGIME_SHEAR_CAP, false},
+                        {"psi_shear_cap_above", &pp, sig_lat30, 1.0, e_sc2, REGIME_SHEAR_CAP, false},
+                        {"psi_failure_cap", &pp, sig_fail, 1.0, e_fc, REGIME_FAILURE_CAP, false},
+                        {"ld_shear", &pt, sig_ld1, 6.0, e_ld1, REGIME_SHEAR, false},
+                        {"ld_shear_cap", &pt, sig_ld4, 1.0, e_ld4, REGIME_SHEAR_CAP, false}};
+    for (const Leg& g : legs) {
+      const HSParams& p = *g.p;
+      HSState st0, st1;
+      double C[6][6];
+      initialize_state_from_stress(p, g.sig, st0, g.ocr);
+      return_map_3d_comp(p, st0, g.e, st1, C);
+      double pm, q, x, Th, dq[6], dTh[6];
+      invariants_and_lode_grad(p, st1.sig, pm, q, x, Th, dq, dTh);
+      double Thx, dThx, k3, dk3, Ths, dThs;
+      lode_factors_and_derivs(p, x, Thx, dThx, k3, dk3, Ths, dThs);
+      double sp = 0.0, d1 = 0.0, d2 = 0.0;
+      rowe_dilatancy<double>(p, pm, q, st1.void_ratio, sp, d1, d2, k3, Ths);
+      const double p_hat = std::max(p.p_min, pm + p.a_apex);
+      const double s3 = std::max(p.p_min, p_hat - k3 * q), qs = Ths * q;
+      const double s = qs / std::max(p.p_min, 2.0 * s3 + qs);
+      const bool flow_const = (g.reg == REGIME_FAILURE || g.reg == REGIME_FAILURE_CAP);
+      const double spsim = flow_const ? p.sin_psi : sp;
+      double dk = 1.0;
+      if (!flow_const) {
+        std::vector<double> knots;
+        if (p.contractancy == CONTRACTANCY_PSI) {
+          knots = {0.75 * p.sin_phi, 0.8 * p.sin_phi};
+        } else {
+          knots = {0.05 * p.sin_phi, 3.0 * p.eta_K0 / (6.0 + p.eta_K0), p.sin_phicv};
+          for (int i = 1; i <= 20000; ++i) {   // the min(0, .) switch of the LD branch
+            const double a = p.sin_phicv * (i - 1) / 20000.0, b = p.sin_phicv * i / 20000.0;
+            if (a < 0.05 * p.sin_phi) continue;
+            const double va = p.ld_core<double>(a, nullptr), vb = p.ld_core<double>(b, nullptr);
+            if ((va < 0.0) != (vb < 0.0)) knots.push_back(b);
+          }
+        }
+        for (double k : knots) dk = std::min(dk, std::fabs(s - k));
+      }
+      const double rich = g.rich ? g11_fd_richardson(p, st0, g.e, g.reg) : 0.0;
+      std::cerr << std::setprecision(17) << "G11FD " << g.n << "_" << L << " " << static_cast<int>(g.reg) << " s "
+                << s << " spsim " << spsim << " dknot " << dk << " fd_rich " << rich << "\n";
+      if (!(spsim < -1.0e-3) || !(dk >= 1.0e-3)) {
+        std::fprintf(stderr, "FAIL [g11 %s_%s]: not a contractant off-knot state (spsim %.3e dknot %.3e)\n", g.n, L,
+                     spsim, dk);
+        return 36;
+      }
+      if (g.rich) {
+        if (!(rich >= 0.0 && rich <= 1.0e-7)) {
+          std::fprintf(stderr, "FAIL [g11_%s_%s]: Richardson FD rel_err=%.3e > 1e-7\n", g.n, L, rich);
+          return 36;
+        }
+        continue;
+      }
+      std::string lbl = std::string("g11_") + g.n + "_" + L;
+      if (!check_fd_tangent(p, st0, g.e, g.reg, lbl.c_str())) return 36;
+    }
+  }
+  std::fprintf(stderr, "G11 OK\n");
+  return 0;
+}
 #endif
 
 int main() {
@@ -1733,6 +2034,8 @@ int main() {
     if (rc_tf != 0) return rc_tf;
     const int rc_g10 = check_g10_plaxis_measure();             // WP-293 (G10), stderr only
     if (rc_g10 != 0) return rc_g10;
+    const int rc_g11 = check_g11_contractancy();               // WP-293 (G11), stderr only
+    if (rc_g11 != 0) return rc_g11;
   }
 #endif
   std::cout << "LADRUNO_HS_KERNEL_OK\n";

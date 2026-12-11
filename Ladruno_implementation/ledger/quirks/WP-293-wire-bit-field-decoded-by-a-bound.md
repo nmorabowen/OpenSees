@@ -22,7 +22,7 @@ pr: "#1280"
   order; a bit whose meaning needs another slot is refused without it (G10: bit 9, `-smallStrainMeasure
   plaxis`, without slot 17's `-smallStrain`). A build from before G10 refuses a G10 `plaxis` database by its
   bound (v > 511), so the conversion keeps every earlier database readable and fails closed on the new bit.
-  Gate: `tests/test_wp293_g10_hssmall_conventions.py::test_slot30_unknown_bit_is_refused` (bits 10 and 13
-  patched into a FileDatastore record) and `::test_slot30_plaxis_bit_without_small_strain_is_refused`.
+  Gate: `tests/test_wp293_g10_hssmall_conventions.py::test_slot30_unknown_bit_is_refused` (bits 12 and 13
+  patched into a FileDatastore record; bits 10 and 13 until G11 took bits 10-11, mask 0xFFF) and `::test_slot30_plaxis_bit_without_small_strain_is_refused`.
 - **Generalises to:** every bit-field wire slot of a fork material or element (LadrunoHS slot 31,
   LadrunoSANISAND, the hinges): a bound is a mask only while the bits are allocated in one line of history.

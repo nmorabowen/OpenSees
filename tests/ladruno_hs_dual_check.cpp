@@ -1484,6 +1484,57 @@ int main() {
     }
   }
 
+  // WP-293 (G11): `-contractancy psi | liDafalias`, contractant returns through every leg of probe() (hand sens vs the
+  // dual IFT, C_alg vs the dual chain, -cornerSens dual, the reconstruction bit-identity), the existing gates. The
+  // states are ladruno_hs_kernel_check.cpp's exit-36 legs (chosen with the oracle for their regime, sin psi_m < -1e-3
+  // and >= 1e-3 in s from the rule's knots): psi -3 on base_params (regimes 1 inside / above the ramp, 2, 4 inside /
+  // above the ramp, 5) and liDafalias on a till-like set (regimes 1 and 4). Bars of
+  // wave-c/G11/declarations_after.md (T6), the existing ones.
+  {
+    const double e_nf[6] = {2.0e-4, -1.0e-4, -1.1e-4, 5.0e-5, -2.0e-5, 1.0e-5};
+    const double sig_lat30[6] = {100.0, 30.0, 30.0, 0.0, 0.0, 0.0};
+    const double e_sc2[6] = {2.0e-3, -2.0e-4, -2.0e-4, 1.0e-4, -5.0e-5, 3.0e-5};
+    const double sig_ld1[6] = {120.0, 90.0, 80.0, 8.0, -5.0, 3.0};
+    const double e_ld1[6] = {1.5e-3, -5.0e-4, -6.0e-4, 3.0e-4, -1.0e-4, 1.0e-4};
+    const double sig_ld4[6] = {100.0, 80.0, 80.0, 0.0, 0.0, 0.0};
+    const double e_ld4[6] = {1.5e-3, 1.0e-4, 0.0, 1.0e-4, -5.0e-5, 3.0e-5};
+    for (int lode : {LODE_MC, LODE_MN}) {
+      const char* L = (lode == LODE_MC) ? "mc" : "mn";
+      HSParams pp = base_params(lode);
+      pp.psi_deg = -3.0; pp.contractancy = CONTRACTANCY_PSI; pp.alpha_cap = -1.0; pp.beta_cap = -1.0;
+      HSParams pt;
+      pt.E50_ref = 15460.0 * 1.1 / 2.0; pt.Eoed_ref = 6150.0; pt.Eur_ref = 25750.0; pt.m = 0.7; pt.c = 6.0;
+      pt.phi_deg = 28.0; pt.psi_deg = 6.0; pt.nu_ur = 0.29; pt.K0nc = 0.8; pt.lode_shape = lode;
+      pt.contractancy = CONTRACTANCY_LD;
+      if (!pp.finalize() || !pt.finalize()) { std::printf("FAILPARAMS contract_%s\n", L); ++n_fail; continue; }
+      double s072[6], s085[6];
+      for (int k = 0; k < 2; ++k) {
+        const double f = (k == 0) ? 0.72 : 0.85;
+        double* sg = (k == 0) ? s072 : s085;
+        const double q = f * 6.0 * pp.sin_phi / (3.0 - pp.sin_phi) * (100.0 + pp.a_apex);
+        sg[0] = 100.0 + 2.0 * q / 3.0; sg[1] = sg[2] = 100.0 - q / 3.0; sg[3] = sg[4] = sg[5] = 0.0;
+      }
+      struct Leg { const char* n; const HSParams* p; const double* sig; double ocr; const double* e; int reg; };
+      const Leg legs[] = {{"contract_psi_shear_ramp", &pp, s072, 15.0, e_nf, REGIME_SHEAR},
+                          {"contract_psi_shear_above", &pp, s085, 15.0, e_nf, REGIME_SHEAR},
+                          {"contract_psi_failure", &pp, SIG_FAIL, 15.0, E_FL, REGIME_FAILURE},
+                          {"contract_psi_shear_cap_ramp", &pp, sig_lat30, 1.0, E_SC, REGIME_SHEAR_CAP},
+                          {"contract_psi_shear_cap_above", &pp, sig_lat30, 1.0, e_sc2, REGIME_SHEAR_CAP},
+                          {"contract_psi_failure_cap", &pp, SIG_FAIL, 1.0, E_FC, REGIME_FAILURE_CAP},
+                          {"contract_ld_shear", &pt, sig_ld1, 6.0, e_ld1, REGIME_SHEAR},
+                          {"contract_ld_shear_cap", &pt, sig_ld4, 1.0, e_ld4, REGIME_SHEAR_CAP}};
+      for (const Leg& g : legs) {
+        Scenario sc;
+        sc.name = std::string(g.n) + "_" + L;
+        sc.p = *g.p;
+        sc.st = init_state(*g.p, g.sig, g.ocr);
+        std::memcpy(sc.eps, g.e, sizeof(sc.eps));
+        sc.expect = g.reg;
+        S.push_back(sc);
+      }
+    }
+  }
+
   for (const Scenario& sc : S) probe(sc);
 
   // q_tr -> 0 limit (WP-210): kernel isotropic branch vs the dual at q_tr from a 1e-9 shear
@@ -1594,6 +1645,55 @@ int main() {
         gate(err_fd2 <= 1.0e-6, "qtr0v_txc_fd2", nm, err_fd2, 1.0e-6);
         gate(err_old > 1.0e-2, "qtr0v_txc_old_must_miss", nm, err_old, 1.0e-2);
       }
+
+  // WP-293 (G11): the same gamma_p-virgin isotropic limit along TXC under -contractancy liDafalias (base_params,
+  // psi 10). There sin psi_m(0) = 0 with a NON-zero slope (the onset ramp v(s_r) / s_r), but s_psim and dgam both
+  // vanish with q, so the shear+cap limit of the isotropic branch (gamma_factor at s_psim = 0) is unchanged: the
+  // QTR0VT gates err <= 1e-6 and err_fd2 <= 1e-6 (wave-c/G11/declarations_after.md T6). Printed as QTR0VTC (the
+  // QTR0VT row count is pinned at 8 by test_ladruno_hs_dual_cpp.py).
+  for (int lode : {LODE_MC, LODE_MN})
+    for (double c : {5.0, 0.0}) {
+      HSParams p = base_params(lode);
+      p.c = c; p.alpha_cap = -1.0; p.beta_cap = -1.0; p.contractancy = CONTRACTANCY_LD; p.finalize();
+      char nm[64];
+      std::snprintf(nm, sizeof(nm), "contract_ld_%s_c%g", lode == LODE_MC ? "mc" : "mn", c);
+      HSState st = init_state(p, SIG_ISO, 1.0);
+      HSState s0; double C0[6][6];
+      int reg0 = return_map_3d_comp(p, st, E_ISO, s0, C0);
+      if (!(st.gamma_p <= 1.0e-12) || reg0 != REGIME_CAP) {
+        std::printf("FAILSTATE qtr0vtc %s gamma_p=%.3e regime=%s\n", nm, st.gamma_p, reg_name(reg0));
+        ++n_fail;
+        continue;
+      }
+      const double d_txc[6] = {2.0, -1.0, -1.0, 0.0, 0.0, 0.0};
+      double e_q[6];
+      for (int i = 0; i < 6; ++i) e_q[i] = E_ISO[i] + 1.0e-9 * d_txc[i];
+      HSState s1; double C1[6][6];
+      int reg = return_map_3d_comp(p, st, e_q, s1, C1);
+      Trial t; make_trial(p, st, e_q, t);
+      double ps, qs, sens[2][4], Cd[6][6], sd[6];
+      shipped_solve(p, st, t, reg, ps, qs, sens);
+      dual_full(p, st, e_q, t, reg, -1, ps, qs, Cd, sd);
+      const double h = 1.0e-7;
+      double e1[6], e2[6];
+      for (int i = 0; i < 6; ++i) { e1[i] = E_ISO[i] + h * d_txc[i]; e2[i] = E_ISO[i] + 2.0 * h * d_txc[i]; }
+      HSState sa, sb; double Ca[6][6], Cb[6][6];
+      return_map_3d_comp(p, st, e1, sa, Ca);
+      return_map_3d_comp(p, st, e2, sb, Cb);
+      double num = 0.0, den = 0.0;
+      for (int i = 0; i < 6; ++i) {
+        double fd = (-3.0 * s0.sig[i] + 4.0 * sa.sig[i] - sb.sig[i]) / (2.0 * h);
+        double cd = 0.0;
+        for (int j = 0; j < 6; ++j) cd += C0[i][j] * d_txc[j];
+        num = std::max(num, std::fabs(fd - cd));
+        den = std::max(den, std::fabs(fd));
+      }
+      const double err = rel66(C0, Cd), err_fd2 = num / den;
+      std::printf("QTR0VTC %s regime_at_qtr=%s q_tr=%.2e err=%.3e err_fd2=%.3e\n", nm, reg_name(reg), t.q_tr, err,
+                  err_fd2);
+      gate(err <= 1.0e-6, "qtr0vtc", nm, err, 1.0e-6);
+      gate(err_fd2 <= 1.0e-6, "qtr0vtc_fd2", nm, err_fd2, 1.0e-6);
+    }
 
   // WP-285 (G15): off x = +-1 no q_tr = 0 tangent is exact (the limit depends on the Lode angle
   // of the perturbation and carries an O(1) n_s (x) q_tr dk/dx term), so the criterion fixed

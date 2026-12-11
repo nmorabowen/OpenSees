@@ -559,3 +559,40 @@ def test_cpp17_kernel_g10_plaxis_measure(tmp_path: Path) -> None:
             rel = abs(v_cpp - v_py) / max(scale, abs(v_py))
             assert rel < 1.0e-12, f"G10PAR {r[1]} field={i}: cpp={v_cpp} vs py={v_py} (rel={rel:.2e})"
         assert int(r[18]) == (1 if st.is_virgin else 0), (r[1], r[18], st.is_virgin)
+
+
+def test_cpp17_kernel_g11_contractancy(tmp_path: Path) -> None:
+    """WP-293 (G11): `-contractancy psi | liDafalias`. The harness exits 35 (the rule, finalize gating, the corner
+    admissibility grid and its boundary) or 36 (FD tangents at contractant returns) on a failed gate (the comment
+    block above check_g11_contractancy); here its G11 lines (stderr) are read back, so a block that stopped printing
+    fails too, and the admissibility minimum is checked against tests/ladruno_hs_reference.py. Bars fixed before the
+    runs (wave-c/G11/declarations_after.md, with amendment 1: the two near-failure regime-1 legs are judged by a
+    Richardson central difference at the same 1e-7, the plain one carrying an O(h^2) truncation of ~1e-6 there on the
+    shipped default rule too)."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    assert "G11 OK" in stderr, stderr[-3000:]
+    lines = stderr.splitlines()
+    rule = [ln.split() for ln in lines if ln.startswith("G11RULE ")]
+    assert sorted(r[1] for r in rule) == ["ld_b1", "ld_t7", "ld_till", "off_base", "psi_m3"], rule
+    for r in rule:
+        assert float(r[3]) <= 1.0e-14 and float(r[5]) <= 1.0e-12 and r[7] == "1", r
+    adm = [ln.split() for ln in lines if ln.startswith("G11ADM ") and "boundary" not in ln]
+    assert len(adm) == 6, adm
+    for r in adm:
+        psi = float(r[3])
+        assert float(r[5]) == float(r[7]), r
+        po = hs.HSParams(15460.0 * 1.1 / 2.0, 6150.0, 25750.0, 0.7, 6.0, 28.0, psi, 0.29, 100.0, 0.9, 0.8,
+                         lode_shape=r[1], contractancy="psi")
+        assert abs(po.D_min - float(r[5])) <= 1.0e-12, (r, po.D_min)
+    bnd = [ln.split() for ln in lines if ln.startswith("G11ADM ") and "boundary" in ln]
+    assert len(bnd) == 4, bnd
+    for r in bnd:
+        d = float(r[6])
+        assert abs(d - 0.27) < 1e-9 or abs(d - 0.23) < 1e-9, r
+        assert r[8] == ("1" if d > 0.25 else "0"), r
+    fd = [ln.split() for ln in lines if ln.startswith("G11FD ")]
+    assert len(fd) == 16, fd
+    for r in fd:
+        assert float(r[6]) < -1.0e-3 and float(r[8]) >= 1.0e-3, r
+        if r[1].startswith(("psi_shear_ramp", "psi_shear_above")):
+            assert 0.0 < float(r[10]) <= 1.0e-7, r

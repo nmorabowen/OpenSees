@@ -130,6 +130,12 @@ class HSParams:
     # every read is gamma_07 * _TWO_OVER_SQRT3, the property gamma07_k). The LAST field: positional
     # constructions are unchanged.
     ss_measure: str = "norm"
+    # WP-293 (G11): mirror of HSParams::contractancy (`-contractancy`): "off" (default, never
+    # contractant; psi in [0, phi]), "psi" (PLAXIS HS Eq. 6.12: psi in [-89, phi], sin psi_m = sin psi
+    # above the 3/4 sin phi threshold for psi < 0) or "ld" (PLAXIS HSsmall Eq. 7.18, the simplified
+    # Li & Dafalias contractancy below phi_cv; psi >= 0). After ss_measure: positional constructions
+    # are unchanged.
+    contractancy: str = "off"
 
     # Derived constants populated in __post_init__
     phi: float = field(init=False)
@@ -151,6 +157,9 @@ class HSParams:
     Ei_ref: float = field(init=False)
     Gur_ref: float = field(init=False)
     Kur_ref: float = field(init=False)
+    M_cv: float = field(init=False, default=0.0)     # WP-293 (G11): 6 sin phi_cv / (3 - sin phi_cv)
+    eta_K0: float = field(init=False, default=0.0)   # WP-293 (G11): 3 (1 - K0nc) / (1 + 2 K0nc)
+    D_min: float = field(init=False, default=1.0)    # WP-293 (G11): contractancy_admissible's minimum
 
     def __post_init__(self) -> None:
         if self.E50_ref <= 0.0 or self.Eoed_ref <= 0.0 or self.Eur_ref <= 0.0:
@@ -159,8 +168,13 @@ class HSParams:
             raise ValueError("Power exponent m must be in [0, 1].")
         if not (0.0 < self.phi_deg < 89.0):
             raise ValueError("Friction angle phi_deg must be in (0, 89) deg.")
-        if not (0.0 <= self.psi_deg <= self.phi_deg + 1.0e-12):
-            raise ValueError("Dilatancy angle psi_deg must be in [0, phi_deg].")
+        # WP-293 (G11), mirror of HSParams::finalize: the psi range depends on the contractancy mode.
+        if self.contractancy not in ("off", "psi", "ld"):
+            raise ValueError(f"Unknown contractancy '{self.contractancy}' (expected 'off', 'psi' or 'ld').")
+        psi_lo = -89.0 if self.contractancy == "psi" else 0.0
+        if not (psi_lo <= self.psi_deg <= self.phi_deg + 1.0e-12):
+            raise ValueError(f"Dilatancy angle psi_deg must be in [{psi_lo:g}, phi_deg] "
+                             f"(contractancy '{self.contractancy}').")
         if not (-1.0 < self.nu_ur < 0.495):
             raise ValueError("Poisson ratio nu_ur must be in (-1, 0.495).")
         if not (0.0 < self.Rf < 1.0):
@@ -220,6 +234,10 @@ class HSParams:
 
         if self.K0nc >= 1.0:
             raise ValueError("K0nc must be < 1.")
+        # WP-293 (G11): the -contractancy liDafalias constants (read by mobilised_sin_psi, so before the
+        # cap calibration, which evaluates the rule on the K0nc line).
+        self.M_cv = 6.0 * self.sin_phicv / (3.0 - self.sin_phicv)
+        self.eta_K0 = 3.0 * (1.0 - self.K0nc) / (1.0 + 2.0 * self.K0nc)
         self.calib_flags = 0
         if self.alpha_cap <= 0.0 or self.beta_cap <= 0.0:
             alpha_cal, beta_cal = calibrate_cap_parameters(self)
@@ -227,6 +245,13 @@ class HSParams:
                 self.alpha_cap = alpha_cal
             if self.beta_cap <= 0.0:
                 self.beta_cap = beta_cal
+        # WP-293 (G11), mirror of the material's parse-time check (HSParams::contractancy_admissible,
+        # kept out of finalize): refuse a set whose contractant flow makes the corner degenerate.
+        if self.contractancy != "off":
+            ok, self.D_min = contractancy_admissible(self)
+            if not ok:
+                raise ValueError(f"Contractant corner inadmissible: D_min = {self.D_min:.4g} < "
+                                 f"{CONTRACT_KAPPA} (psi, alpha_cap, nu_ur).")
 
     @property
     def gamma07_k(self) -> float:
@@ -242,13 +267,103 @@ _TWO_OVER_SQRT3 = 1.1547005383792515
 PSI_RAMP_FRAC = 0.05  # mirrors HSParams::kPsiRampFrac
 
 
+# WP-293 (G11): HSParams::kContractKappa, the corner admissibility bound (sec. 2.4 of the G11 spec).
+CONTRACT_KAPPA = 0.25
+
+
+def _contractant_psi(p: HSParams, s: float) -> Tuple[float, float]:
+    """-contractancy psi, psi < 0 (PLAXIS HS Eq. 6.12, psi_m = psi for psi <= 0): 0 below the 3/4 sin phi
+    threshold, ramped in linearly over kPsiRampFrac sin phi (the C0 ramp of the dilatant rule), sin psi above.
+    Mirrors HSParams::contractant_psi."""
+    s_t = 0.75 * p.sin_phi
+    if s < s_t:
+        return 0.0, 0.0
+    delta = PSI_RAMP_FRAC * p.sin_phi
+    if s < s_t + delta:
+        r = (s - s_t) / delta
+        return p.sin_psi * r, p.sin_psi / delta
+    return p.sin_psi, 0.0
+
+
+def _ld_core(p: HSParams, s: float) -> Tuple[float, float]:
+    """-contractancy liDafalias below phi_cv: v(s) = min(0, max(Rowe_raw(s), LD(s))) and dv/ds, with
+    LD = 0.1 (eta - M_cv (eta r / M_cv)^(1/15)) (PLAXIS HSsmall Eq. 7.18), eta = max(6 s / (3 - s), eta_K0),
+    r = Rf (1 - sin phi) / sin phi * s / (1 - s) (the kernel's q_sig / q_a). Mirrors HSParams::ld_core."""
+    kr = p.Rf * (1.0 - p.sin_phi) / p.sin_phi
+    eta_s = 6.0 * s / (3.0 - s)
+    if eta_s < p.eta_K0:
+        eta, deta = p.eta_K0, 0.0
+    else:
+        eta, deta = eta_s, 18.0 / ((3.0 - s) * (3.0 - s))
+    om = 1.0 - s
+    r = kr * s / om
+    dr = kr / (om * om)
+    A = (eta / p.M_cv) * r
+    T = A ** (1.0 / 15.0)
+    LD = 0.1 * (eta - p.M_cv * T)
+    dLD = 0.1 * (deta - p.M_cv * (T / 15.0) * (deta / eta + dr / r))
+    den = 1.0 - s * p.sin_phicv
+    rowe = (s - p.sin_phicv) / den
+    drowe = (1.0 - p.sin_phicv * p.sin_phicv) / (den * den)
+    m, dm = (LD, dLD) if rowe < LD else (rowe, drowe)
+    if m < 0.0:
+        return m, dm
+    return 0.0, 0.0
+
+
+def _contractant_ld(p: HSParams, s: float) -> Tuple[float, float]:
+    """-contractancy liDafalias, s < sin phi_cv: _ld_core above s_r = kPsiRampFrac sin phi; below it the onset
+    ramp v(s_r) s / s_r (bounded slope; sin psi_m(0) = 0). Mirrors HSParams::contractant_ld."""
+    s_r = PSI_RAMP_FRAC * p.sin_phi
+    if s < s_r:
+        v_r, _ = _ld_core(p, s_r)
+        return v_r * (s / s_r), v_r / s_r
+    return _ld_core(p, s)
+
+
+def contractancy_admissible(p: HSParams) -> Tuple[bool, float]:
+    """WP-293 (G11), mirror of HSParams::contractancy_admissible: (D_min >= kappa, D_min) over x on 21 points in
+    [-1, 1] and s = sin phi j / 100 (j = 1..100) of D4 = 1 + c_gam(x, s_m) (eta_hat(s, x) / alpha^2) s_m (the
+    shear+cap corner, regimes 4 and 5; eta_hat = q / p_hat at sin phi_m = s and Lode x, s_m the rule) where
+    s_m < 0, and of D2 = 1 + M_c (Kur / Gur) sin psi c_gam(x, sin psi) / (3 Theta(x)) (regime 2) when sin psi < 0.
+    D_min = 1 under "off"."""
+    D_min = 1.0
+    if p.contractancy != "off":
+        a2 = p.alpha_cap * p.alpha_cap
+        kap_KG = p.Kur_ref / p.Gur_ref
+        for ix in range(21):
+            x = (ix - 10) / 10.0
+            Th, _, k3, _, Ths, _ = lode_factors_and_derivs(p, x)
+            k1, _ = k1_and_deriv(p, x)
+            for j in range(1, 101):
+                s = p.sin_phi * (j / 100.0)
+                sm, _ = mobilised_sin_psi(p, s)
+                if not (sm < 0.0):
+                    continue
+                eta = 2.0 * s / (Ths * (1.0 - s) + 2.0 * s * k3)
+                cg = 3.0 * k1 / (1.0 - sm / 3.0)
+                D_min = min(D_min, 1.0 + cg * (eta / a2) * sm)
+            if p.sin_psi < 0.0:
+                cg = 3.0 * k1 / (1.0 - p.sin_psi / 3.0)
+                D_min = min(D_min, 1.0 + p.M_c * kap_KG * p.sin_psi * cg / (3.0 * Th))
+    return D_min >= CONTRACT_KAPPA, D_min
+
+
 def mobilised_sin_psi(p: HSParams, s_phim: float) -> Tuple[float, float]:
     """PLAXIS HS mobilised dilatancy: (sin psi_m, d sin psi_m / d sin phi_m).
 
     psi_m = 0 for sin phi_m < 3/4 sin phi or psi = 0; otherwise max(Rowe, 0), ramped in
     linearly over the first 5 % of sin phi above the threshold (C0). Mirrors
-    HSParams::mobilised_sin_psi in LadrunoHSKernel.h (no contractant branch).
+    HSParams::mobilised_sin_psi in LadrunoHSKernel.h. WP-293 (G11): under contractancy "psi" with
+    psi < 0 the contractant constant branch (_contractant_psi); under "ld" below phi_cv the Li & Dafalias
+    branch (_contractant_ld); otherwise (and always under "off") the rule above, unchanged.
     """
+    if p.contractancy != "off":
+        if p.contractancy == "ld":
+            if s_phim < p.sin_phicv:
+                return _contractant_ld(p, s_phim)
+        elif p.sin_psi < 0.0:
+            return _contractant_psi(p, s_phim)
     s_t = 0.75 * p.sin_phi
     if p.sin_psi <= 0.0 or s_phim < s_t:
         return 0.0, 0.0
@@ -1140,6 +1255,10 @@ def _solve_regime2_failure(
     g = 3.0 / cg
     dg_dx = -3.0 * dcg_dx / (cg * cg)
     denom = g * Ge * Theta + p.M_c * Ke * s_psi
+    # WP-293 (G11): a contractant constant psi can bring denom near 0 (high nu_ur); fail closed below
+    # kappa / 2 of the non-contractant value (mirror of solve_regime2_failure).
+    if p.contractancy != "off" and denom < 0.5 * CONTRACT_KAPPA * g * Ge * Theta:
+        return False, p_tr, q_tr, 0.0, np.zeros((2, 4))
     dgam = (Theta * q_tr - p.M_c * (p_tr + p.a_apex)) / denom
     if dgam < -1.0e-12:
         return False, p_tr, q_tr, 0.0, np.zeros((2, 4))
@@ -1256,6 +1375,20 @@ def _solve_regime3_cap(
     return False, p_cur, q_cur, p_p_n, 0.0, np.zeros((2, 4))
 
 
+def _corner_flow_D(p: HSParams, p_val: float, q_val: float, k3: float, Th_sig: float, k1: float,
+                   void_ratio: float, failure_mode: bool) -> float:
+    """WP-293 (G11), mirror of regime4_flow_D: c_gam * denom = 1 + c_gam k_cap s_psim of the corner flow at
+    (p, q) (1 when s_psim >= 0 and k_cap >= 0)."""
+    if failure_mode:
+        s_psim = 0.0 if (p.emax > 0.0 and void_ratio >= p.emax and p.sin_psi > 0.0) else p.sin_psi
+    else:
+        s_psim, _, _ = _rowe_dilatancy(p, p_val, q_val, void_ratio, k3, Th_sig)
+    p_hat = max(p.p_min, p_val + p.a_apex)
+    k_cap = q_val / (p.alpha_cap * p.alpha_cap * p_hat)
+    c_gam, _, _ = gamma_factor(k1, 0.0, s_psim)
+    return 1.0 + c_gam * k_cap * s_psim
+
+
 def _solve_regime4_corner(
     p: HSParams,
     p_tr: float,
@@ -1308,7 +1441,8 @@ def _solve_regime4_corner(
 
         k_cap = q_val / (alpha2 * p_hat)
         # d(eps_q^p) = dgam / c_gam + k_cap d(eps_v^pc) (PLAXIS gamma^p, see gamma_factor);
-        # s_psim >= 0, k_cap >= 0 -> denom >= 1 / c_gam > 0
+        # s_psim >= 0, k_cap >= 0 -> denom >= 1 / c_gam > 0 (WP-293 G11: s_psim < 0 only under
+        # contractancy != "off"; contractancy_admissible bounds c_gam * denom >= kappa, finalize_r4_sens below)
         c_gam, _, _ = gamma_factor(k1_v, 0.0, s_psim)
         denom = 1.0 / c_gam + k_cap * s_psim
         dgam_p = (deps_q_p - k_cap * deps_v_p) / denom
@@ -1331,6 +1465,10 @@ def _solve_regime4_corner(
         if dgam_p < -1.0e-10 or deps_v_pc < -1.0e-10:
             return False, p_sol, q_sol, 0.0, p_p_n, np.zeros((2, 4))
         if not failure_mode and (Theta_0 * q_sol) > p.M_c * (p_sol + p.a_apex) + 1.0e-10:
+            return False, p_sol, q_sol, 0.0, p_p_n, np.zeros((2, 4))
+        if p.contractancy != "off" and _corner_flow_D(p, p_sol, q_sol, k3_0, Theta_sig_0, k1_0, void_ratio,
+                                                      failure_mode) < 0.5 * CONTRACT_KAPPA:
+            # WP-293 (G11): the contractant corner flow is (nearly) degenerate; fail closed
             return False, p_sol, q_sol, 0.0, p_p_n, np.zeros((2, 4))
         J_y = np.zeros((2, 2), dtype=float)
         J_tr = np.zeros((2, 4), dtype=float)
