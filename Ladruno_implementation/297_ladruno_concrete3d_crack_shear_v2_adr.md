@@ -1,7 +1,7 @@
 ---
 title: "ADR-297 — LadrunoConcrete3D: shear across an open crack, and the tension-dead point (V2)"
 project: Ladruno
-status: proposed (design only; no code in WP-297)
+status: proposed (design only; no code in WP-297); Q1, Q2, Q4 decided 2026-12-12, Q3 open
 date: 2026-12-11
 wp: WP-297
 related: ["ADR-31", "ADR-288", "#1231", "#1282 (WP-293, ASDConcrete3D -shearRetention)", "V2 pins (tests/test_ladrunoConcrete3D_assessment_pins.py)", "#877 dead points"]
@@ -185,20 +185,24 @@ no shear crack of this kind). Threading: no new statics (`static thread_local` i
   he shares it, otherwise a simple cantilever shear wall; report storey shear split (web vs boundary) and the base rotation.
 - **G6.** Static gates, ledger, libmmt and glibc replays as for WP-289.
 
-## 4. Owner questions
+## 4. Owner questions (decided 2026-12-12: Q1, Q2, Q4; Q3 open)
 
 - **Q1 — β law: crack width or strain?** WP-293's ASD law uses total strain, β0/(1 + ⟨ε_nn⟩/ε0), which depends on the
   element size once the crack localizes. Recommended: the width form β0/(1 + w/w0), w = lch·⟨ε_nn⟩, with w0 in length
   units (aggregate-interlock data are in crack width, e.g. Walraven). Keep the ASD form as an alternative only if decks need
   to match ASD numerically.
+  **Decided (owner, 2026-12-12): crack width**, β0/(1 + w/w0), w = lch·⟨ε_nn⟩, w0 in length units. No strain form.
 - **Q2 — Default β0.** Recommended 0 (opt-in, the current law bit for bit) until G5 is measured; revisit a non-zero default
   then.
+  **Decided (owner, 2026-12-12): off, opt-in.** β0 = 0 by default; revisit after G5.
 - **Q3 — Which D1 to prototype first, and is a default change acceptable?** Recommended: D1a first (smallest, keeps the
   law by construction), D1b only if D1a does not reach V2. Accept a default change at dead points (V2 is a convergence
   defect of the default law); gating it behind a flag would leave V2 in the default.
+  **Open:** the owner has not decided Q3 yet. The V2 WP does not start until it is answered.
 - **Q4 — Order.** Recommended: D1 first as its own small WP (a few lines in kernel and oracle, plus the gates), then D2–D4. They touch the
   same functions, so they are not developed in parallel with each other or with the eigensolver swap (WP-295) beyond
   rebasing.
+  **Decided (owner, 2026-12-12): V2 first** as its own small WP, then crack-plane shear (D2–D5).
 
 ## 5. Out of scope
 
