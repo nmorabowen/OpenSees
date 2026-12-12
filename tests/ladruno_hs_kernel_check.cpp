@@ -1952,8 +1952,13 @@ static int check_g17_plastic_strain() {
     return 31;
   }
   // ---- (iii), (iv) closed form, m = 0, c = 10 -------------------------------------------------------------------
-  for (int sub = 0; sub < 2; ++sub) {
+  // WP-293 (G05): rows 2-3 run the same path with -tension rankine (the Rankine returns hand (p, q, sens) to the
+  // shared reconstruction, so eps_p is booked there too): rankine_closed, rankine_substep_closed.
+  for (int leg = 0; leg < 4; ++leg) {
+    const int sub = leg % 2;
+    const bool rk = leg >= 2;
     HSParams p = g17_params(0.0, 10.0, 30.0, 0.0, LODE_MC);
+    if (rk) p.tension_mode = TENSION_RANKINE;
     if (sub) p.substep_exp = 6;
     if (!p.finalize()) return 31;
     HSState st;
@@ -1969,16 +1974,16 @@ static int check_g17_plastic_strain() {
       for (int i = 0; i < 6; ++i) e[i] = st.eps[i] + d[i];
       const ActiveRegime r = g17_step(p, st, e, skip_ok, sub != 0);
       if (r == REGIME_REFUSED) {
-        std::fprintf(stderr, "FAIL [g17 closed sub %d]: refused at step %d\n", sub, k);
+        std::fprintf(stderr, "FAIL [g17 closed leg %d]: refused at step %d\n", leg, k);
         return 31;
       }
       seen[static_cast<int>(r)] = true;
       worst = std::max(worst, g17_closed_form_gap(p, st, iso100));
     }
-    std::cerr << "G17 " << (sub ? "substep_closed" : "closed") << " " << seen[3] << seen[4] << seen[6] << " "
-              << worst << "\n";
+    std::cerr << "G17 " << (rk ? "rankine_" : "") << (sub ? "substep_closed" : "closed") << " " << seen[3] << seen[4]
+              << seen[6] << " " << worst << "\n";
     if (!seen[REGIME_CAP] || !seen[REGIME_SHEAR_CAP] || !seen[REGIME_TENSION] || !(worst <= 1.0e-12)) {
-      std::fprintf(stderr, "FAIL [g17 closed sub %d]: regimes 3/4/6 seen %d%d%d, worst %.3e > 1e-12\n", sub,
+      std::fprintf(stderr, "FAIL [g17 closed leg %d]: regimes 3/4/6 seen %d%d%d, worst %.3e > 1e-12\n", leg,
                    seen[3], seen[4], seen[6], worst);
       return 31;
     }
@@ -2004,6 +2009,502 @@ static int check_g17_plastic_strain() {
     }
   }
   std::fprintf(stderr, "G17 OK\n");
+  return 0;
+}
+
+// WP-293 (G05): `-tension rankine` (HSParams::tension_mode, solve_rankine_corner). Exit 30 (G05's slot of the
+// WP-293 allocation); stderr only (the WP-268 bit-identity lane compares stdout). Gates, fixed before the first run
+// (scratch wave-c/G05/declarations_after.md):
+//   (1) admissibility sweep: a fixed-seed generator (splitmix64, compiler-independent), 5 sets (c, sigma_t, lode, psi)
+//       = (20,0,mc,0) (20,0,mn,0) (5,0,mc,10) (20,3,mc,5) (2,0,mn,15) plus 2 contractant sets (-contractancy psi, psi
+//       -3 on (20,0,mc); liDafalias on the G11 till set), 150 random admissible states (OCR 1 or 2) x 40 increments of
+//       norm 1e-5 .. 5e-3: zero REFUSED, and every return has the kernel's sigma_3 = p - k3 q >= s3c - 1e-12 max(1,
+//       |s3c|, q). Every 10th increment also through the -substep driver (1e-6): no accepted return below the plane,
+//       and no Rankine-only refusal. Declared "zero REFUSED" there; run 1 refused 23 of 4,200, every one the driver's
+//       min-substep refusal (never force-accept, WP-285) and every one refused by the same call in mean mode too (44
+//       of 4,200): a pre-existing property of the driver, reported (wave-c/G05/declarations_after.md addendum).
+//   (2) mode coverage: apex, T0, TS, TF, TSC reached (sweep and rays); TC and TFC by trials back-computed from a point
+//       on Rankine x the hardening cap (TC: the shear surface hardened out of reach; TFC: on the failure line too),
+//       solve_rankine_corner called directly. TC was declared for the sweep and missed it (0 of 42,000; the cone-first
+//       order keeps a cap return that satisfies the plane; prototype 2 of 30,071): the construction was added and
+//       declared after run 1. Their sens against a central FD of the direct call (1e-7 max(1, |fd|)).
+//   (3) the tangent: central FD (1e-7) at the first interior point of each mode reached (all 12 perturbed returns in
+//       the same mode), ||C - C_fd|| / max(1, ||C_fd||) <= 1e-7; detached modes (apex, TF): the consistent tangent
+//       (tension_floor off) against the FD, and C - C_cons == 1e-3 C_e to 1e-12. TF and TFC: d(p, q)/dx of
+//       solve_rankine_corner against a central FD in x (1e-5) at 1e-7.
+//   (4) continuity: 40 rays (K0 / iso starts x ext / shear / plane / cmp x 5 sets), 1500 returns each from the same
+//       committed start: every ||d sigma|| <= 5 ||C_e||_F ||d eps||.
+//   (5) identity: c 0, and c 20 with sigma_t 40 >= a - p_min: rankine == mean bit for bit over the sweep's states.
+//   (6) skip invariant: doTangent false books the same state and regime as true in rankine mode.
+// G05 lines (stderr) are read back by tests/test_ladruno_hs_kernel_cpp.py.
+struct G05Rng {
+  unsigned long long s;
+  explicit G05Rng(unsigned long long seed) : s(seed) {}
+  unsigned long long next() {
+    unsigned long long z = (s += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+  }
+  double u() { return (next() >> 11) * (1.0 / 9007199254740992.0); }
+  double n() {   // Box-Muller
+    const double u1 = std::max(u(), 1.0e-300), u2 = u();
+    return std::sqrt(-2.0 * std::log(u1)) * std::cos(2.0 * kPi * u2);
+  }
+};
+
+static HSParams g05_params(double c, double sigt, int lode, double psi, int mode) {
+  HSParams p;
+  p.E50_ref = 30000.0; p.Eoed_ref = 30000.0; p.Eur_ref = 90000.0; p.m = 0.5; p.c = c; p.phi_deg = 30.0;
+  p.psi_deg = psi; p.nu_ur = 0.2; p.p_ref = 100.0; p.Rf = 0.9; p.sigma_t = sigt; p.lode_shape = lode;
+  p.tension_mode = mode;
+  return p;
+}
+
+static void g05_random_state(const HSParams& p, G05Rng& r, HSState& st) {
+  double s[3] = {0.0, 0.0, 0.0};
+  for (int it = 0; it < 1000; ++it) {
+    for (int i = 0; i < 3; ++i) s[i] = 150.0 * r.u();
+    std::sort(s, s + 3, [](double a, double b) { return a > b; });
+    if ((s[0] - s[2]) <= (s[0] + s[2] + 2.0 * p.a_apex) * p.sin_phi * 0.95) break;
+  }
+  double qw = r.n(), qx = r.n(), qy = r.n(), qz = r.n();   // a random rotation (unit quaternion)
+  const double nq = std::sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+  qw /= nq; qx /= nq; qy /= nq; qz /= nq;
+  const double Q[3][3] = {{1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw), 2 * (qx * qz + qy * qw)},
+                          {2 * (qx * qy + qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw)},
+                          {2 * (qx * qz - qy * qw), 2 * (qy * qz + qx * qw), 1 - 2 * (qx * qx + qy * qy)}};
+  double T[3][3];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      T[i][j] = 0.0;
+      for (int k = 0; k < 3; ++k) T[i][j] += Q[i][k] * s[k] * Q[j][k];
+    }
+  const double sig[6] = {T[0][0], T[1][1], T[2][2], T[0][1], T[1][2], T[0][2]};
+  const double ocr = (r.u() < 2.0 / 3.0) ? 1.0 : 2.0;
+  initialize_state_from_stress(p, sig, st, ocr);
+}
+
+static double g05_q(const HSParams& p, const double sig[6]) {
+  double pm = 0.0, q = 0.0, x = 1.0, Th = 1.0, dq[6], dTh[6];
+  invariants_and_lode_grad(p, sig, pm, q, x, Th, dq, dTh);
+  return q;
+}
+
+static bool g05_plane_ok(const HSParams& p, const double sig[6]) {
+  const double s3c = -p.sigma_t;
+  return rankine_sigma3(p, sig) >= s3c - rankine_tol(s3c, g05_q(p, sig));
+}
+
+struct G05Cand { int set; HSState st; double e[6]; };
+
+// one return with the mode probe
+static ActiveRegime g05_ret(const HSParams& p, const HSState& st, const double e[6], HSState& out, double C[6][6],
+                            int& mode, bool floor = true) {
+  HSReturnHooks h;
+  h.rankine_mode = &mode;
+  h.tension_floor = floor;
+  mode = -2;
+  return return_map_3d_comp(p, st, e, out, C, true, h);
+}
+
+static double g05_fro(const double A[6][6]) {
+  double s = 0.0;
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) s += A[i][j] * A[i][j];
+  return std::sqrt(s);
+}
+
+// (3) FD at a candidate: returns -1 when not interior, else the relative error (consistent tangent for detached
+// modes; *floor_gap gets |C - C_cons - 1e-3 C_e| / ||1e-3 C_e|| there)
+static double g05_fd(const HSParams& p, const G05Cand& c, int mode, bool detached, double* floor_gap) {
+  HSState s0;
+  double C_on[6][6], C_off[6][6];
+  int m0 = -2, m1 = -2;
+  g05_ret(p, c.st, c.e, s0, C_on, m0, true);
+  g05_ret(p, c.st, c.e, s0, C_off, m1, false);
+  if (m0 != mode || m1 != mode) return -1.0;
+  const double delta = 1.0e-7;
+  double C_fd[6][6];
+  for (int j = 0; j < 6; ++j) {
+    double ep[6], em[6];
+    for (int i = 0; i < 6; ++i) ep[i] = em[i] = c.e[i];
+    ep[j] += delta;
+    em[j] -= delta;
+    HSState sp, sm;
+    double Cp[6][6], Cm[6][6];
+    int mp = -2, mm = -2;
+    g05_ret(p, c.st, ep, sp, Cp, mp);
+    g05_ret(p, c.st, em, sm, Cm, mm);
+    if (mp != mode || mm != mode) return -1.0;
+    for (int i = 0; i < 6; ++i) C_fd[i][j] = (sp.sig[i] - sm.sig[i]) / (2.0 * delta);
+  }
+  const double (*C)[6] = detached ? C_off : C_on;
+  double d[6][6];
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) d[i][j] = C[i][j] - C_fd[i][j];
+  if (detached && floor_gap) {
+    TFTrial t;
+    tf_trial(p, c.st, c.e, t);
+    double g[6][6], ce[6][6];
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) {
+        ce[i][j] = 1.0e-3 * t.C_e[i][j];
+        g[i][j] = C_on[i][j] - C_off[i][j] - ce[i][j];
+      }
+    *floor_gap = g05_fro(g) / g05_fro(ce);
+  }
+  return g05_fro(d) / std::max(1.0, g05_fro(C_fd));
+}
+
+// (2)/(3) TC, TF and TFC by direct calls: a trial back-computed from a point (p_c, q_c) on Rankine x the hardening
+// cap (the prototype's construction, impl/tfc_search.py): q_c = qfrac q_F (qfrac 1: on the failure line too),
+// p_c = s3c + k3 q_c, the cap through it from p_p_n = frac (target) - a, multipliers (lambda_t, d gamma, d eps_v^pc)
+// and the flow vectors at Ge = 0.6 Gur_ref, Ke = kappa Ge. Returns the mode; *worst gets max |sens - fd| /
+// max(1, |fd|) over the columns the mode defines (TC: p_tr, q_tr, x, Ge; TF / TFC: x), central FD of the direct call
+// (h = 1e-6 max(1, |v|) for p_tr, q_tr, Ge with Ke = kappa Ge; 1e-5 for x), -1 when a perturbed call changes mode.
+static int g05_direct(const HSParams& p, double x, double qfrac, double frac, double lam, double dg, double gam_n,
+                      double* worst) {
+  const double s3c = -p.sigma_t;
+  const double kap = p.Kur_ref / p.Gur_ref;
+  const double Ge0 = 0.6 * p.Gur_ref, Ke0 = kap * Ge0;
+  const double a = p.a_apex, alpha2 = p.alpha_cap * p.alpha_cap;
+  auto lf = [&](double xx, double* o) {   // Theta, dTheta, k3, dk3, Ths, dThs, k1, dk1
+    lode_factors_and_derivs(p, xx, o[0], o[1], o[2], o[3], o[4], o[5]);
+    k1_and_deriv(p, xx, o[6], o[7]);
+  };
+  double L[8];
+  lf(x, L);
+  const double qF = p.M_c * (a + s3c) / (L[0] - p.M_c * L[2]);
+  const double qc = qfrac * qF;
+  const double pc = s3c + L[2] * qc;
+  const double phat = pc + a;
+  const double target = std::sqrt(qc * qc / alpha2 + phat * phat);
+  const double pp_n = frac * target - a;
+  const double dv = cap_dv_inverse<double>(p, pp_n, target);
+  double cg = 0.0, d1 = 0.0, d2 = 0.0;
+  gamma_factor<double>(L[6], 0.0, p.sin_psi, cg, d1, d2);
+  const double p_tr0 = pc - Ke0 * lam - Ke0 * p.sin_psi * dg + Ke0 * dv;
+  const double q_tr0 = qc + 3.0 * Ge0 * (L[2] * lam + dg / cg + dv * qc / (alpha2 * phat));
+  auto solve = [&](double ptr, double qtr, double xx, double ge, double& po, double& qo, double sens[2][4]) {
+    double M[8];
+    lf(xx, M);
+    double dgo = 0.0, ppo = 0.0;
+    int mode = -1;
+    if (!solve_rankine_corner(p, s3c, ptr, qtr, M[0], M[1], M[2], M[3], M[4], M[5], M[6], M[7], kap * ge, ge, gam_n,
+                              pp_n, 0.5, po, qo, dgo, ppo, sens, &mode))
+      return -1;
+    return mode;
+  };
+  double po = 0.0, qo = 0.0, sens[2][4];
+  const int mode = solve(p_tr0, q_tr0, x, Ge0, po, qo, sens);
+  if (worst) {
+    *worst = 0.0;
+    const double v0[4] = {p_tr0, q_tr0, x, Ge0};
+    for (int c = 0; c < 4; ++c) {
+      if (mode != RK_TC && c != 2) continue;
+      const double h = (c == 2) ? 1.0e-5 : 1.0e-6 * std::max(1.0, std::fabs(v0[c]));
+      double vp[4], vm[4], s2[2][4];
+      for (int i = 0; i < 4; ++i) vp[i] = vm[i] = v0[i];
+      vp[c] += h;
+      vm[c] -= h;
+      double pp_ = 0.0, qp = 0.0, pm_ = 0.0, qm = 0.0;
+      const int mp = solve(vp[0], vp[1], vp[2], vp[3], pp_, qp, s2);
+      const int mm = solve(vm[0], vm[1], vm[2], vm[3], pm_, qm, s2);
+      if (mp != mode || mm != mode) {
+        *worst = -1.0;
+        return mode;
+      }
+      const double fq = (qp - qm) / (2.0 * h), fp = (pp_ - pm_) / (2.0 * h);
+      *worst = std::max(*worst, std::max(std::fabs(sens[1][c] - fq) / std::max(1.0, std::fabs(fq)),
+                                         std::fabs(sens[0][c] - fp) / std::max(1.0, std::fabs(fp))));
+    }
+  }
+  return mode;
+}
+
+static int check_rankine_tension() {
+  std::cerr << std::setprecision(6);
+  std::vector<HSParams> sets;
+  sets.push_back(g05_params(20.0, 0.0, LODE_MC, 0.0, TENSION_RANKINE));
+  sets.push_back(g05_params(20.0, 0.0, LODE_MN, 0.0, TENSION_RANKINE));
+  sets.push_back(g05_params(5.0, 0.0, LODE_MC, 10.0, TENSION_RANKINE));
+  sets.push_back(g05_params(20.0, 3.0, LODE_MC, 5.0, TENSION_RANKINE));
+  sets.push_back(g05_params(2.0, 0.0, LODE_MN, 15.0, TENSION_RANKINE));
+  {
+    HSParams q = g05_params(20.0, 0.0, LODE_MC, -3.0, TENSION_RANKINE);
+    q.contractancy = CONTRACTANCY_PSI;
+    sets.push_back(q);
+    HSParams t = g11_till(LODE_MC, 6.0, CONTRACTANCY_LD);
+    t.tension_mode = TENSION_RANKINE;
+    sets.push_back(t);
+  }
+  const char* set_names[] = {"c20_mc", "c20_mn", "c5_mc_psi10", "c20_st3_psi5", "c2_mn_psi15", "contract_psi-3",
+                             "contract_ld_till"};
+  const int n_sets = static_cast<int>(sets.size());
+  for (HSParams& p : sets) {
+    if (!p.finalize()) {
+      std::fprintf(stderr, "FAIL [g05]: finalize refused a set\n");
+      return 30;
+    }
+    if (p.contractancy != CONTRACTANCY_OFF && !p.contractancy_admissible()) {
+      std::fprintf(stderr, "FAIL [g05]: contractancy_admissible refused a contractant set\n");
+      return 30;
+    }
+    if (!rankine_active(p)) {
+      std::fprintf(stderr, "FAIL [g05]: the plane is not active on a sweep set\n");
+      return 30;
+    }
+  }
+  // ---- (1) admissibility sweep, (6) skip invariant, candidates for (3) ------------------------------------------
+  G05Rng rng(20261211ULL);
+  long n_ret = 0, n_ref = 0, n_viol = 0, n_sub = 0, n_sub_ref = 0, n_sub_viol = 0, n_skip = 0, n_sub_rk_only = 0;
+  long modes[7] = {0, 0, 0, 0, 0, 0, 0}, n_cone = 0;
+  double worst_exact = 0.0;   // max (s3c - exact sigma_3) / q over the returns (reported, ALLOW = 8.5e-5)
+  std::vector<std::vector<G05Cand>> cand(7);
+  std::vector<std::pair<int, HSState>> states;   // for (5)
+  for (int si = 0; si < n_sets; ++si) {
+    const HSParams& p = sets[si];
+    long set_ret = 0, set_ref = 0;
+    for (int k = 0; k < 150; ++k) {
+      HSState st;
+      g05_random_state(p, rng, st);
+      if (si < 2) states.push_back(std::make_pair(si, st));
+      for (int j = 0; j < 40; ++j) {
+        double d[6], nd = 0.0;
+        for (int i = 0; i < 6; ++i) {
+          d[i] = rng.n() * (i >= 3 ? 0.5 : 1.0);
+          nd += d[i] * d[i];
+        }
+        const double mag = std::pow(10.0, -5.0 + 2.7 * rng.u()) / std::sqrt(nd);
+        double e[6];
+        for (int i = 0; i < 6; ++i) e[i] = st.eps[i] + mag * d[i];
+        HSState out, out0;
+        double C[6][6], C0[6][6];
+        int mode = -2;
+        const ActiveRegime r = g05_ret(p, st, e, out, C, mode);
+        ++n_ret; ++set_ret;
+        const ActiveRegime r0 = return_map_3d_comp(p, st, e, out0, C0, false);
+        if (r0 != r || (r != REGIME_REFUSED && !g14_same_state(out, out0))) ++n_skip;
+        if (r == REGIME_REFUSED) {
+          ++n_ref; ++set_ref;
+          continue;
+        }
+        if (!g05_plane_ok(p, out.sig)) ++n_viol;
+        if (mode >= 0) {
+          ++modes[mode];
+          if (cand[mode].size() < 40) {
+            G05Cand c;
+            c.set = si; c.st = st; std::memcpy(c.e, e, sizeof c.e);
+            cand[mode].push_back(c);
+          }
+        } else if (mode == -1) {
+          ++n_cone;
+        }
+        {
+          double T[3][3] = {{out.sig[0], out.sig[3], out.sig[5]}, {out.sig[3], out.sig[1], out.sig[4]},
+                            {out.sig[5], out.sig[4], out.sig[2]}};
+          double l[3], V[3][3];
+          sym_eigen_3x3(T, l, V);
+          const double q = g05_q(p, out.sig);
+          if (q > 1.0e-9) worst_exact = std::max(worst_exact, (-p.sigma_t - l[0]) / q);
+        }
+        if (j % 10 == 9) {   // the -substep driver
+          HSParams ps = p;
+          ps.substep_exp = 6;
+          HSState os;
+          double Cs[6][6];
+          HSSubstepInfo info;
+          const ActiveRegime rs = return_map_3d_comp_substep(ps, st, e, os, Cs, &info);
+          ++n_sub;
+          if (rs == REGIME_REFUSED) {
+            ++n_sub_ref;
+            HSParams pm = ps;
+            pm.tension_mode = TENSION_MEAN;
+            HSState om;
+            if (return_map_3d_comp_substep(pm, st, e, om, Cs) != REGIME_REFUSED) ++n_sub_rk_only;
+          } else if (!g05_plane_ok(ps, os.sig)) {
+            ++n_sub_viol;
+          }
+        }
+        if (rng.u() < 0.5) st = out;
+      }
+    }
+    std::cerr << "G05 sweep " << set_names[si] << " " << set_ret << " " << set_ref << "\n";
+  }
+  std::cerr << "G05 sweep_total " << n_ret << " " << n_ref << " " << n_viol << " " << n_skip << " " << n_sub << " "
+            << n_sub_ref << " " << n_sub_viol << " " << worst_exact << " " << n_sub_rk_only << "\n";
+  // ---- (4) continuity rays ------------------------------------------------------------------------------------------
+  const int ray_sets[5] = {0, 1, 2, 5, 6};
+  const double starts[2][6] = {{40.0, 20.0, 20.0, 0.0, 0.0, 0.0}, {20.0, 20.0, 20.0, 0.0, 0.0, 0.0}};
+  const double dirs[4][6] = {{-1.0, 0.2, 0.0, 0.0, 0.0, 0.0}, {-1.0, 1.0, 0.0, 0.3, 0.0, 0.0},
+                             {-1.0, -0.3, 0.0, 0.0, 0.0, 0.0}, {-1.0, 0.6, 0.6, 0.2, 0.1, 0.0}};
+  double worst_ray = 0.0;
+  int n_ray = 0, n_ray_ref = 0;
+  for (int rs : ray_sets) {
+    const HSParams& p = sets[rs];
+    for (const auto& s0 : starts) {
+      HSState st;
+      initialize_state_from_stress(p, s0, st);
+      for (const auto& E : dirs) {
+        double nE = 0.0;
+        for (int i = 0; i < 6; ++i) nE += E[i] * E[i];
+        nE = std::sqrt(nE);
+        double prev[6];
+        bool have = false;
+        for (int k = 1; k <= 1500; ++k) {
+          const double t = 3.0e-3 * k / 1500.0;
+          double e[6];
+          for (int i = 0; i < 6; ++i) e[i] = t * E[i];
+          HSState out;
+          double C[6][6];
+          int mode = -2;
+          if (g05_ret(p, st, e, out, C, mode) == REGIME_REFUSED) {
+            ++n_ray_ref;
+            have = false;
+            continue;
+          }
+          if (mode >= 0) {
+            ++modes[mode];
+            if (cand[mode].size() < 40) {
+              G05Cand c;
+              c.set = rs; c.st = st; std::memcpy(c.e, e, sizeof c.e);
+              cand[mode].push_back(c);
+            }
+          }
+          if (have) {
+            TFTrial tt;
+            tf_trial(p, st, e, tt);
+            double ds = 0.0;
+            for (int i = 0; i < 6; ++i) ds += (out.sig[i] - prev[i]) * (out.sig[i] - prev[i]);
+            const double bound = 5.0 * g05_fro(tt.C_e) * (3.0e-3 / 1500.0) * nE;
+            worst_ray = std::max(worst_ray, std::sqrt(ds) / bound);
+          }
+          std::memcpy(prev, out.sig, sizeof prev);
+          have = true;
+        }
+        ++n_ray;
+      }
+    }
+  }
+  std::cerr << "G05 rays " << n_ray << " " << n_ray_ref << " " << worst_ray << "\n";
+  // ---- (2) TC and TFC (and TF) by direct calls ---------------------------------------------------------------------
+  int n_tfc = 0, n_tc = 0, n_tf_direct = 0, n_fd_direct = 0, n_fd_tfc = 0;
+  double worst_col = 0.0;
+  for (double x : {-0.5, 0.0, 0.5}) {
+    for (double frac : {0.3, 0.6}) {   // TFC: on the failure line (qfrac 1), committed shear hardening 0
+      for (double lam : {1.0e-6, 1.0e-4}) {
+        for (double dg : {0.0, 1.0e-4}) {   // dg 0: on the TFC / TF boundary (no FD); 1e-4: interior
+          double w = 0.0;
+          const int m = g05_direct(sets[0], x, 1.0, frac, lam, dg, 0.0, &w);
+          if (m == RK_TFC) ++n_tfc;
+          if (m == RK_TF) ++n_tf_direct;
+          if ((m == RK_TFC || m == RK_TF) && w >= 0.0) {
+            worst_col = std::max(worst_col, w);
+            ++n_fd_direct;
+            if (m == RK_TFC) ++n_fd_tfc;
+          }
+        }
+      }
+    }
+    for (double frac : {0.6, 0.9}) {   // TC: q_c = 0.5 q_F, the shear surface hardened out of reach
+      double w = 0.0;
+      const int m = g05_direct(sets[0], x, 0.5, frac, 1.0e-4, 0.0, 10.0, &w);
+      if (m == RK_TC) {
+        ++n_tc;
+        if (w >= 0.0) { worst_col = std::max(worst_col, w); ++n_fd_direct; }
+      }
+    }
+  }
+  modes[RK_TFC] += n_tfc;
+  modes[RK_TC] += n_tc;
+  std::cerr << "G05 modes " << modes[0] << " " << modes[1] << " " << modes[2] << " " << modes[3] << " " << modes[4]
+            << " " << modes[5] << " " << modes[6] << " " << n_cone << "\n";
+  std::cerr << "G05 direct " << n_tfc << " " << n_tc << " " << n_tf_direct << " " << n_fd_direct << " " << n_fd_tfc
+            << " " << worst_col << "\n";
+  // ---- (3) FD tangent per mode ------------------------------------------------------------------------------------
+  double worst_fd = 0.0, worst_floor = 0.0;
+  int fd_done[7] = {0, 0, 0, 0, 0, 0, 0};
+  for (int m = 0; m < 7; ++m) {
+    const bool det = (m == RK_APEX || m == RK_TF || m == RK_TFC);
+    for (const G05Cand& c : cand[m]) {
+      double fg = 0.0;
+      const double err = g05_fd(sets[c.set], c, m, det, &fg);
+      if (err < 0.0) continue;
+      fd_done[m] = 1;
+      worst_fd = std::max(worst_fd, err);
+      if (det) worst_floor = std::max(worst_floor, fg);
+      std::cerr << "G05 fd " << m << " " << set_names[c.set] << " " << err << " " << fg << "\n";
+      break;
+    }
+  }
+  // ---- (5) identity -------------------------------------------------------------------------------------------------
+  long n_id = 0, n_id_bad = 0;
+  {
+    G05Rng r2(77ULL);
+    for (int v = 0; v < 4; ++v) {
+      HSParams pm = g05_params(v < 2 ? 0.0 : 20.0, v < 2 ? 0.0 : 40.0, v % 2 ? LODE_MN : LODE_MC, 5.0, TENSION_MEAN);
+      HSParams pr = pm;
+      pr.tension_mode = TENSION_RANKINE;
+      if (!pm.finalize() || !pr.finalize() || rankine_active(pr)) return 30;
+      for (const auto& ps : states) {
+        HSState st;
+        initialize_state_from_stress(pm, ps.second.sig, st);
+        for (int j = 0; j < 4; ++j) {
+          double e[6];
+          for (int i = 0; i < 6; ++i) e[i] = st.eps[i] + 2.0e-3 * r2.n();
+          HSState a, b;
+          double Ca[6][6], Cb[6][6];
+          const ActiveRegime ra = return_map_3d_comp(pm, st, e, a, Ca);
+          const ActiveRegime rb = return_map_3d_comp(pr, st, e, b, Cb);
+          ++n_id;
+          if (ra != rb || !g14_same_state(a, b) || std::memcmp(Ca, Cb, sizeof Ca) != 0) ++n_id_bad;
+        }
+      }
+    }
+  }
+  std::cerr << "G05 identity " << n_id << " " << n_id_bad << "\n";
+  std::cerr << "G05 fd_worst " << worst_fd << " " << worst_floor << " " << fd_done[0] << fd_done[1] << fd_done[2]
+            << fd_done[3] << fd_done[4] << fd_done[5] << fd_done[6] << "\n";
+  bool ok = true;
+  if (n_ref != 0 || n_viol != 0 || n_sub_rk_only != 0 || n_sub_viol != 0) {
+    std::fprintf(stderr, "FAIL [g05 sweep]: %ld refused, %ld below the plane, substep %ld refused (%ld Rankine-only) "
+                 "%ld below\n", n_ref, n_viol, n_sub_ref, n_sub_rk_only, n_sub_viol);
+    ok = false;
+  }
+  if (n_skip != 0) {
+    std::fprintf(stderr, "FAIL [g05 skip]: %ld returns differ with doTangent false\n", n_skip);
+    ok = false;
+  }
+  for (int m = 0; m < 7; ++m)
+    if (modes[m] < 1) {
+      std::fprintf(stderr, "FAIL [g05 coverage]: mode %d never reached\n", m);
+      ok = false;
+    }
+  if (n_tc < 1 || n_tfc < 1 || n_fd_tfc < 1 || n_fd_direct - n_fd_tfc < 1) {
+    std::fprintf(stderr, "FAIL [g05 direct]: TC %d, TFC %d constructed, %d FD-checked (%d TFC)\n", n_tc, n_tfc,
+                 n_fd_direct, n_fd_tfc);
+    ok = false;
+  }
+  for (int m = 0; m < 6; ++m)
+    if (modes[m] >= 1 && m != RK_TC && m != RK_TFC && !fd_done[m]) {
+      std::fprintf(stderr, "FAIL [g05 fd]: no interior point of mode %d\n", m);
+      ok = false;
+    }
+  if (!(worst_fd <= 1.0e-7) || !(worst_floor <= 1.0e-12) || !(worst_col <= 1.0e-7)) {
+    std::fprintf(stderr, "FAIL [g05 fd]: worst %.3e, floor %.3e, x column %.3e\n", worst_fd, worst_floor, worst_col);
+    ok = false;
+  }
+  if (!(worst_ray <= 1.0) || n_ray_ref != 0) {
+    std::fprintf(stderr, "FAIL [g05 rays]: worst ||dsig|| / bound %.3e, %d refused\n", worst_ray, n_ray_ref);
+    ok = false;
+  }
+  if (n_id_bad != 0) {
+    std::fprintf(stderr, "FAIL [g05 identity]: %ld of %ld returns differ\n", n_id_bad, n_id);
+    ok = false;
+  }
+  if (!ok) return 30;
+  std::fprintf(stderr, "G05 OK\n");
   return 0;
 }
 #endif
@@ -2286,6 +2787,8 @@ int main() {
     if (rc_g11 != 0) return rc_g11;
     const int rc_g17 = check_g17_plastic_strain();             // WP-293 (G17), stderr only
     if (rc_g17 != 0) return rc_g17;
+    const int rc_g05 = check_rankine_tension();                // WP-293 (G05), stderr only
+    if (rc_g05 != 0) return rc_g05;
   }
 #endif
   std::cout << "LADRUNO_HS_KERNEL_OK\n";

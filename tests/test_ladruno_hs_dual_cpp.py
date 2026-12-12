@@ -492,6 +492,32 @@ def test_g11_contractant_rows(oracle):
         assert float(kv["err"]) <= 1e-6 and float(kv["err_fd2"]) <= 1e-6, line
 
 
+def test_g05_rankine_rows(oracle):
+    """WP-293 (G05): `-tension rankine`, every corner mode of solve_rankine_corner. Full-map rows (T0, TS, TSC, apex;
+    MC and MN; default and `-contractancy psi` at psi -3): the shipped sens against an IFT on the templated
+    rankine_residual with the Lode factors from this file's own templated transcription (1e-12), the residual at the
+    shipped root (1e-11), the kernel's C_alg against the dual chain strain -> stress (+ 1e-3 C_e at the detached apex,
+    1e-12), the stress (1e-13), and the shared reconstruction with the shipped sens == the kernel's C_alg bit for bit.
+    Direct rows (TC, TF, TFC; trials back-computed from Rankine x the hardening cap): resid and sens. Bars:
+    wave-c/G05/declarations_after.md (the existing TOL_RESID / TOL_HAND)."""
+    rows = oracle[1]["RANKINE"]
+    assert len(rows) == 22, rows
+    seen_full, seen_direct = set(), set()
+    for line in rows:
+        p, kv = line.split(), _kv(line)
+        assert float(kv["resid"]) <= TOL_RESID and float(kv["sens"]) <= TOL_HAND, line
+        if kv["src"] == "full":
+            seen_full.add(kv["mode"])
+            assert kv["recon_bitid"] == "1", line
+            assert float(kv["full"]) <= TOL_HAND and float(kv["sig"]) <= 1e-13, line
+            assert kv["floor"] == ("1" if kv["mode"] == "apex" else "0"), line
+        else:
+            seen_direct.add(kv["mode"])
+    assert seen_full == {"T0", "TS", "TSC", "apex"} and seen_direct == {"TC", "TF", "TFC"}, (seen_full, seen_direct)
+    (summ,) = oracle[1]["RANKINESUM"]
+    assert _kv(summ)["rows"] == "22", summ
+
+
 def _pre_header(td):
     git = shutil.which("git")
     if git is None:

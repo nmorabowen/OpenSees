@@ -132,6 +132,17 @@ enum Contractancy : int {
   CONTRACTANCY_LD  = 2
 };
 
+// Ladruno WP-293 (G05): the tension cutoff (`-tension mean|rankine`). MEAN is the shipped cut on the mean stress,
+// p >= p_cut = max(p_min - a, -sigma_t). RANKINE is the principal-stress cutoff sigma_3 >= -sigma_t at the kernel's
+// Lode factor (sigma_3 = p - k3(x) q, the minor principal stress of the cone and the stiffness law), with a
+// Lode-frozen radial flow (solve_rankine_corner); it is active only while -sigma_t > p_min - a (rankine_active),
+// otherwise it is the mean mode bit for bit (every c = 0 deck). A parse-time constant (slot-30 bit 12 of the wire);
+// every Rankine statement is behind rankine_active(), so MEAN is bit for bit the pre-G05 kernel.
+enum TensionMode : int {
+  TENSION_MEAN    = 0,
+  TENSION_RANKINE = 1
+};
+
 enum ActiveRegime : int {
   REGIME_REFUSED     = -1,
   REGIME_ELASTIC     = 0,
@@ -160,6 +171,9 @@ struct HSParams {
   // by the material's update path (it resets K0nc to this before finalize), never by finalize().
   double user_K0nc = -1.0;
   double sigma_t  = 0.0;
+  // Ladruno WP-293 (G05): the tension cutoff mode (TensionMode). A parse-time constant: sigma_t (setParameter
+  // sigmat) moves the mean cut or the Rankine plane, never the mode.
+  int    tension_mode = TENSION_MEAN;
   double OCR      = 1.0;
   double pop      = 0.0;
   // WP-282 (G03): how OCR/POP build the initial p_p and gamma_p (OcrPath). A parse-time
@@ -409,6 +423,7 @@ struct HSParams {
     if (ss_measure != SS_MEASURE_NORM && ss_measure != SS_MEASURE_PLAXIS) return false;
     if (ss_measure == SS_MEASURE_PLAXIS && !use_small_strain) return false;
     if (substep_exp < 0 || substep_exp > 12) return false;   // Ladruno WP-285 (G14)
+    if (tension_mode != TENSION_MEAN && tension_mode != TENSION_RANKINE) return false;   // Ladruno WP-293 (G05)
 
     phi     = phi_deg * (kPi / 180.0);
     psi     = psi_deg * (kPi / 180.0);
@@ -2417,6 +2432,337 @@ inline bool solve_tension_corner(
 }
 
 // ---------------------------------------------------------------------------
+//  Ladruno WP-293 (G05): principal-stress (Rankine) tension cutoff, -tension rankine
+// ---------------------------------------------------------------------------
+//  The plane sigma_3 = p - k3(x) q = s3c := -sigma_t at the TRIAL Lode angle (every kernel regime freezes it): k3 is
+//  the endpoint-exact smoothed minor-stress factor of lode_factors_and_derivs, the sigma_3 of the shear cone and of the
+//  stiffness law, so the admissible set is exact at the kernel's sigma_3; the exact minor eigenvalue lies below it by
+//  (k3_exact - k3) q <= 8.494e-5 q (0 at x = +-1, 4.97e-5 at x = 0; owner question Q3 (a)). Flow per unit multiplier
+//  in (d eps_v^p compaction +, d eps_q^p): Rankine (-1, k3) (associated in the Lode-frozen meridian plane; at TXE it
+//  is PLAXIS's n3 (x) n3, as believed: the PLAXIS flow rule is not sourced, Q1 (c)), shear (-sin psi_m, 1 / c_gam),
+//  hardening cap (1, q / (alpha^2 p_hat)); p = p_tr - Ke d eps_v^p, q = q_tr - 3 Ge d eps_q^p. Eliminating the Rankine
+//  multiplier on the plane p(q) = s3c + k3 q leaves one scalar function of q,
+//    D(q) = q_tr - q - (3 k3 / kappa)(p(q) - p_tr) = 3 Ge [dgam (1 / c_gam - k3 sin psi_m) + d_v (k3 + q / (alpha^2 p_hat))],
+//  kappa = Kur_ref / Gur_ref, lambda_t = (p - p_tr) / Ke - sin psi_m dgam + d_v >= 0.
+//  Active only while s3c > p_min - a (rankine_active, Q5 (a)): otherwise the plane cannot cut the admissible set
+//  above the floored apex and Rankine mode is the mean mode bit for bit. Mirrored by tests/ladruno_hs_reference.py
+//  (rankine_active, tension_p_cut, _rankine_residual, _solve_rankine_corner).
+inline bool rankine_active(const HSParams& p) {
+  return p.tension_mode == TENSION_RANKINE && -p.sigma_t > p.p_min - p.a_apex;
+}
+
+// The mean cut of the tension block (return_map_3d_comp, the -substep projection (b), the material's stage-1
+// projection): max(p_min - a, -sigma_t), the pre-G05 expression operation for operation (the default arm); the
+// floored apex p_min - a alone while the Rankine plane is active (the plane implies p >= s3c + k3 q > p_min - a).
+inline double tension_p_cut(const HSParams& p) {
+  const double p_apex = p.p_min - p.a_apex;
+  if (p.tension_mode == TENSION_RANKINE && -p.sigma_t > p_apex) return p_apex;
+  return std::max(p_apex, -p.sigma_t);
+}
+
+// The sigma_3 acceptance slack of a cone return in Rankine mode, 1e-12 max(1, |s3c|, q).
+inline double rankine_tol(double s3c, double q) {
+  return 1.0e-12 * std::max(1.0, std::max(std::abs(s3c), q));
+}
+
+// The kernel's minor principal stress p - k3(x) q of a stress (compression positive).
+inline double rankine_sigma3(const HSParams& p, const double sig[6]) {
+  double pm = 0.0, q = 0.0, x = 1.0, Th = 1.0, dq[6], dTh[6];
+  invariants_and_lode_grad(p, sig, pm, q, x, Th, dq, dTh);
+  double dTh_dx = 0.0, k3 = 1.0 / 3.0, dk3 = 0.0, Ths = 1.0, dThs = 0.0;
+  lode_factors_and_derivs(p, x, Th, dTh_dx, k3, dk3, Ths, dThs);
+  return pm - k3 * q;
+}
+
+// The corner modes, in the order solve_rankine_corner tries them (the design prototype's validated order).
+enum RankineMode : int {
+  RK_APEX = 0,   // q_R <= 0: (p, q) = (s3c, 0)                                  detached
+  RK_T0   = 1,   // Rankine alone (closed form)
+  RK_TS   = 2,   // + shear (root in q)
+  RK_TF   = 3,   // + failure line (q = q_F)                                     detached
+  RK_TC   = 4,   // + hardening cap (root in q)
+  RK_TSC  = 5,   // + shear + hardening cap (root in q)
+  RK_TFC  = 6    // + failure line + hardening cap (q = q_F)                     detached
+};
+static constexpr double kRankineTol = 1.0e-10;   // multiplier / surface tolerance of the corner modes
+
+// Inverse of cap_pp_and_deriv: the d eps_v^pc >= 0 with pp_hat(d) = target (0 at or below the committed cap).
+template <class T>
+inline T cap_dv_inverse(const HSParams& p, double p_p_n, const typename hs_nd<T>::type& pp_hat_target) {
+  const double pp_hat_n = std::max(p.p_min, p_p_n + p.a_apex);
+  if (pp_hat_target <= pp_hat_n) return T(0.0);
+  if (std::abs(1.0 - p.m) > 1.0e-8) {
+    const double om     = 1.0 - p.m;
+    const double base_n = std::pow(pp_hat_n / p.p_hat_ref, om);
+    return (p.beta_cap * p.p_hat_ref / om) * (pow(pp_hat_target / p.p_hat_ref, om) - base_n);
+  }
+  return p.beta_cap * p.p_hat_ref * log(pp_hat_target / pp_hat_n);
+}
+
+// The 1D residual R(q) of the corner modes TS, TC and TSC on the plane p(q) = s3c + k3 q (see above):
+//   TS   Phi_s(p, q) - gamma_p_n - D / (3 Ge (1 / c_gam - k3 sin psi_m));
+//   TSC  the same with D - 3 Ge d_v (k3 + q / (alpha^2 p_hat)), d_v from the cap law's inverse at
+//        p_hat_p = sqrt(q^2 / alpha^2 + p_hat^2);
+//   TC   q^2 / alpha^2 + p_hat^2 - (p_p(d_v) + a)^2, d_v = D / (3 Ge (k3 + q / (alpha^2 p_hat))).
+// Templated (WP-268 idiom) for the Dual<5> sens pass of solve_rankine_corner; cap_active as in
+// eval_regime4_residuals (the sens pass differentiates the active cap branch).
+template <class T>
+inline T rankine_residual(const HSParams& p, int mode, double s3c,
+                          const typename hs_nd<T>::type& q, const typename hs_nd<T>::type& p_tr,
+                          const typename hs_nd<T>::type& q_tr, const typename hs_nd<T>::type& k3,
+                          const typename hs_nd<T>::type& Ths, const typename hs_nd<T>::type& k1,
+                          const typename hs_nd<T>::type& Ge, double gamma_p_n, double p_p_n, double void_ratio,
+                          bool cap_active = false) {
+  const double kap    = p.Kur_ref / p.Gur_ref;
+  const double alpha2 = p.alpha_cap * p.alpha_cap;
+  T pv   = s3c + k3 * q;
+  T D    = q_tr - q - (3.0 * k3 / kap) * (pv - p_tr);
+  T phat = hs_max(p.p_min, pv + p.a_apex);
+  if (mode == RK_TS || mode == RK_TSC) {
+    T Phi = T(0.0), d1 = T(0.0), d2 = T(0.0);
+    phi_shear<T>(p, pv, q, Phi, d1, d2, k3, Ths);
+    T sp = T(0.0), e1 = T(0.0), e2 = T(0.0);
+    rowe_dilatancy<T>(p, pv, q, void_ratio, sp, e1, e2, k3, Ths);
+    T cg = T(0.0), dcx = T(0.0), dcs = T(0.0);
+    gamma_factor<T>(k1, T(0.0), sp, cg, dcx, dcs);
+    T dv = T(0.0);
+    if (mode == RK_TSC) dv = cap_dv_inverse<T>(p, p_p_n, sqrt(q * q / alpha2 + phat * phat));
+    T dg = (D - 3.0 * Ge * dv * (k3 + q / (alpha2 * phat))) / (3.0 * Ge * (1.0 / cg - k3 * sp));
+    return Phi - gamma_p_n - dg;
+  }
+  T dv     = D / (3.0 * Ge * (k3 + q / (alpha2 * phat)));
+  T pp_new = T(0.0), dpp = T(0.0);
+  cap_pp_and_deriv<T>(p, p_p_n, dv, pp_new, dpp, cap_active);
+  T pph = pp_new + p.a_apex;
+  return q * q / alpha2 + phat * phat - pph * pph;
+}
+
+// sens of a root mode (TS, TC, TSC) by the implicit-function theorem on rankine_residual: one Dual<5> pass at the
+// converged q, lanes (q, p_tr, q_tr, x, Ge) (x through k3, Theta_sig and k1, as regime4_sens_dual); dq/dtheta =
+// -R_theta / R_q, dp/dtheta = k3 dq/dtheta (+ q dk3/dx). Returns false (sens untouched) on a non-finite or zero R_q.
+inline bool rankine_sens_dual(const HSParams& p, int mode, double s3c, double q, double p_tr, double q_tr,
+                              double k3, double dk3_dx, double Ths, double dThs_dx, double k1, double dk1_dx,
+                              double Ge, double gamma_p_n, double p_p_n, double void_ratio, double sens[2][4]) {
+  typedef ladruno_dual::Dual<5> D5;
+  D5 qv  = D5::variable(q, 0), ptr = D5::variable(p_tr, 1), qtr = D5::variable(q_tr, 2);
+  D5 k3d(k3), Thsd(Ths), k1d(k1);
+  k3d.d[3] = dk3_dx; Thsd.d[3] = dThs_dx; k1d.d[3] = dk1_dx;
+  D5 Ged = D5::variable(Ge, 4);
+  D5 R = rankine_residual<D5>(p, mode, s3c, qv, ptr, qtr, k3d, Thsd, k1d, Ged, gamma_p_n, p_p_n, void_ratio, true);
+  const double Rq = R.d[0];
+  if (!std::isfinite(Rq) || Rq == 0.0) return false;
+  double s[2][4];
+  for (int c = 0; c < 4; ++c) {
+    s[1][c] = -R.d[c + 1] / Rq;
+    s[0][c] = k3 * s[1][c];
+  }
+  s[0][2] += dk3_dx * q;
+  for (int r = 0; r < 2; ++r)
+    for (int c = 0; c < 4; ++c)
+      if (!std::isfinite(s[r][c])) return false;
+  for (int r = 0; r < 2; ++r)
+    for (int c = 0; c < 4; ++c) sens[r][c] = s[r][c];
+  return true;
+}
+
+// The corner's bracketed bisection (the design prototype's bisect_root plus a finiteness guard): false when the
+// bracket does not change sign.
+template <class F>
+inline bool rankine_bisect(F f, double lo, double hi, double& root) {
+  double flo = f(lo), fhi = f(hi);
+  if (!(std::isfinite(flo) && std::isfinite(fhi))) return false;
+  if (flo == 0.0) { root = lo; return true; }
+  if (fhi == 0.0) { root = hi; return true; }
+  if (flo * fhi > 0.0) return false;
+  for (int it = 0; it < 200; ++it) {
+    const double mid = 0.5 * (lo + hi);
+    const double fm  = f(mid);
+    if (fm == 0.0 || (hi - lo) <= 1.0e-15 * std::max(1.0, std::abs(hi))) { root = mid; return true; }
+    if ((fm > 0.0) == (fhi > 0.0)) { hi = mid; fhi = fm; } else { lo = mid; flo = fm; }
+  }
+  root = 0.5 * (lo + hi);
+  return true;
+}
+
+// The Rankine return from the committed state (never compounded on a cone update): (p, q, d gamma_p, p_p) and sens
+// rows (p, q) wrt (p_tr, q_tr, x, Ge). Modes in RankineMode order; the first that closes with every multiplier
+// >= -kRankineTol and the other surfaces held (committed shear hardening and cap where they are not active) wins.
+// Returns false when none closes (the material refuses the step; 0 of 30,071 prototype returns). mode_out: the mode;
+// detached_out: true at apex, TF and TFC (p and q both pinned in the meridian plane: the WP-285 tension floor
+// applies) and when a root mode's sens pass fails (zero sens, floored instead of a singular tangent).
+inline bool solve_rankine_corner(
+    const HSParams& p, double s3c, double p_tr, double q_tr,
+    double Theta, double dTheta_dx, double k3, double dk3_dx, double Theta_sig, double dTheta_sig_dx,
+    double k1, double dk1_dx, double Ke, double Ge, double gamma_p_n, double p_p_n, double void_ratio,
+    double& p_out, double& q_out, double& dgam_out, double& pp_out, double sens[2][4],
+    int* mode_out = nullptr, bool* detached_out = nullptr) {
+  for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = 0.0;
+  const double kap     = p.Kur_ref / p.Gur_ref;
+  const double a       = p.a_apex;
+  const double alpha2  = p.alpha_cap * p.alpha_cap;
+  const double tol     = kRankineTol;
+  const double s_psi_f = (p.emax > 0.0 && void_ratio >= p.emax && p.sin_psi > 0.0) ? 0.0 : p.sin_psi;
+  const double pp_hat_c = p_p_n + a;
+  const double cap_bar = tol * std::max(1.0, pp_hat_c * pp_hat_c);
+
+  auto p_of = [&](double q) { return s3c + k3 * q; };
+  auto Dq   = [&](double q) { return q_tr - q - (3.0 * k3 / kap) * (p_of(q) - p_tr); };
+  auto phat = [&](double q) { return std::max(p.p_min, p_of(q) + a); };
+  auto fshear = [&](double q) {
+    double Phi = 0.0, d1 = 0.0, d2 = 0.0;
+    phi_shear(p, p_of(q), q, Phi, d1, d2, k3, Theta_sig);
+    return Phi - gamma_p_n;
+  };
+  auto fcap_c = [&](double q) {
+    const double ph = phat(q);
+    return q * q / alpha2 + ph * ph - pp_hat_c * pp_hat_c;
+  };
+  auto sp_at = [&](double q) {
+    double sp = 0.0, d1 = 0.0, d2 = 0.0;
+    rowe_dilatancy(p, p_of(q), q, void_ratio, sp, d1, d2, k3, Theta_sig);
+    return sp;
+  };
+  auto dg_shear = [&](double q, double sp, double dv) {
+    double cg = 0.0, dcx = 0.0, dcs = 0.0;
+    gamma_factor<double>(k1, dk1_dx, sp, cg, dcx, dcs);
+    return (Dq(q) - 3.0 * Ge * dv * (k3 + q / (alpha2 * phat(q)))) / (3.0 * Ge * (1.0 / cg - k3 * sp));
+  };
+  auto dv_cap_at = [&](double q) {
+    const double ph = phat(q);
+    return cap_dv_inverse<double>(p, p_p_n, std::sqrt(q * q / alpha2 + ph * ph));
+  };
+  auto res = [&](int m, double q) {
+    return rankine_residual<double>(p, m, s3c, q, p_tr, q_tr, k3, Theta_sig, k1, Ge, gamma_p_n, p_p_n, void_ratio);
+  };
+
+  const double s3_tr = p_tr - k3 * q_tr;
+  const double lam_R = (s3c - s3_tr) / (Ke + 3.0 * Ge * k3 * k3);
+  const double q_R   = q_tr - 3.0 * Ge * k3 * lam_R;
+  const double den_F = Theta - p.M_c * k3;   // alpha_phi Theta_sig > 0
+  const double q_F   = p.M_c * (a + s3c) / den_F;
+
+  int mode = -1;
+  double q = 0.0, dgam = 0.0, pp = p_p_n;
+  if (q_R <= 0.0) {
+    mode = RK_APEX;
+  }
+  // T0: Rankine alone (lambda_R >= 0: a Rankine-admissible trial, the corner called after a cone return crossed
+  // the plane, has no T0 return)
+  if (mode < 0) {
+    q = q_R;
+    if (lam_R >= -tol && fshear(q) <= tol && q <= q_F * (1.0 + 1.0e-12) && fcap_c(q) <= cap_bar) mode = RK_T0;
+  }
+  // TS: Rankine + shear, root in [0, min(q_R, q_F)]
+  if (mode < 0) {
+    const double qhi = std::min(q_R, q_F);
+    double qr = 0.0;
+    auto RS = [&](double qq) { return res(RK_TS, qq); };
+    if (RS(qhi) > 0.0 && rankine_bisect(RS, 0.0, qhi, qr)) {
+      const double sp  = sp_at(qr);
+      const double dg  = dg_shear(qr, sp, 0.0);
+      const double lam = (p_of(qr) - p_tr) / Ke - sp * dg;
+      if (lam >= -tol && dg >= -tol && fcap_c(qr) <= cap_bar) { mode = RK_TS; q = qr; dgam = dg; }
+    }
+  }
+  // TF: Rankine + failure line
+  if (mode < 0 && q_F <= q_R) {
+    const double dg  = dg_shear(q_F, s_psi_f, 0.0);
+    const double lam = (p_of(q_F) - p_tr) / Ke - s_psi_f * dg;
+    if (lam >= -tol && dg >= -tol && fcap_c(q_F) <= cap_bar) { mode = RK_TF; q = q_F; dgam = dg; }
+  }
+  // TC: Rankine + hardening cap, root in [0, min(q_R, q_F)]
+  if (mode < 0) {
+    const double qhc = std::min(q_R, q_F);
+    double qr = 0.0;
+    auto RC = [&](double qq) { return res(RK_TC, qq); };
+    if (RC(qhc) > 0.0 && rankine_bisect(RC, 0.0, qhc, qr)) {
+      const double dv  = Dq(qr) / (3.0 * Ge * (k3 + qr / (alpha2 * phat(qr))));
+      const double lam = (p_of(qr) - p_tr) / Ke + dv;
+      if (lam >= -tol && dv >= -tol && fshear(qr) <= tol && qr <= q_F * (1.0 + 1.0e-12)) {
+        double dpp = 0.0;
+        cap_pp_and_deriv<double>(p, p_p_n, dv, pp, dpp);
+        mode = RK_TC; q = qr; dgam = 0.0;
+      }
+    }
+  }
+  // TSC: Rankine + shear + hardening cap: scan (0, min(q_F, max(q_R, q_tr))] in 400 steps, bisect the first sign
+  // change (the prototype's bracket)
+  if (mode < 0) {
+    auto RSC = [&](double qq) { return res(RK_TSC, qq); };
+    const double Qs   = std::min(q_F, std::max(q_R, q_tr));
+    const double step = Qs / 400.0;
+    double prev_q = step, prev_v = RSC(prev_q), qr = 0.0;
+    bool found = false;
+    for (int i = 2; i <= 400; ++i) {
+      const double qi = (i == 400) ? Qs : i * step;
+      const double vi = RSC(qi);
+      if ((prev_v <= 0.0 && 0.0 < vi) || (prev_v >= 0.0 && 0.0 > vi)) {
+        found = rankine_bisect(RSC, prev_q, qi, qr);
+        break;
+      }
+      prev_q = qi;
+      prev_v = vi;
+    }
+    if (found) {
+      const double dv  = dv_cap_at(qr);
+      const double sp  = sp_at(qr);
+      const double dg  = dg_shear(qr, sp, dv);
+      const double lam = (p_of(qr) - p_tr) / Ke - sp * dg + dv;
+      if (lam >= -tol && dg >= -tol && dv >= -tol && qr <= q_F * (1.0 + 1.0e-12)) {
+        double dpp = 0.0;
+        cap_pp_and_deriv<double>(p, p_p_n, dv, pp, dpp);
+        mode = RK_TSC; q = qr; dgam = dg;
+      }
+    }
+  }
+  // TFC: Rankine + failure line + hardening cap (a point)
+  if (mode < 0) {
+    const double dv  = dv_cap_at(q_F);
+    const double dg  = dg_shear(q_F, s_psi_f, dv);
+    const double lam = (p_of(q_F) - p_tr) / Ke - s_psi_f * dg + dv;
+    if (lam >= -tol && dg >= -tol && dv >= -tol) {
+      double dpp = 0.0;
+      cap_pp_and_deriv<double>(p, p_p_n, dv, pp, dpp);
+      mode = RK_TFC; q = q_F; dgam = dg;
+    }
+  }
+  if (mode < 0) return false;
+
+  bool detached = (mode == RK_APEX || mode == RK_TF || mode == RK_TFC);
+  if (mode == RK_APEX) {
+    p_out = s3c;
+    q_out = 0.0;
+  } else {
+    p_out = p_of(q);
+    q_out = q;
+  }
+  dgam_out = dgam;
+  pp_out   = pp;
+  if (mode == RK_T0) {
+    const double Np     = kap + 3.0 * k3 * k3;
+    const double u      = s3c - s3_tr;
+    const double dq_dk3 = -3.0 * ((u + k3 * q_tr) * Np - 6.0 * k3 * k3 * u) / (Np * Np);
+    sens[0][0] = 1.0 - kap / Np;
+    sens[0][1] = kap * k3 / Np;
+    sens[1][0] = 3.0 * k3 / Np;
+    sens[1][1] = 1.0 - 3.0 * k3 * k3 / Np;
+    sens[1][2] = dq_dk3 * dk3_dx;
+    sens[0][2] = (q + k3 * dq_dk3) * dk3_dx;
+  } else if (mode == RK_TF || mode == RK_TFC) {
+    const double dqF_dx = -q_F * (dTheta_dx - p.M_c * dk3_dx) / den_F;
+    sens[1][2] = dqF_dx;
+    sens[0][2] = dk3_dx * q + k3 * dqF_dx;
+  } else if (mode == RK_TS || mode == RK_TC || mode == RK_TSC) {
+    if (!rankine_sens_dual(p, mode, s3c, q, p_tr, q_tr, k3, dk3_dx, Theta_sig, dTheta_sig_dx, k1, dk1_dx, Ge,
+                           gamma_p_n, p_p_n, void_ratio, sens))
+      detached = true;
+  }
+  if (mode_out) *mode_out = mode;
+  if (detached_out) *detached_out = detached;
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 //  Ladruno WP-285 (G14): optional hooks of return_map_3d_comp, used only by the -substep driver
 //  (return_map_3d_comp_substep below).
 //    s_override   replaces the stiffness scale s_n of the committed stress;
@@ -2437,11 +2783,15 @@ inline bool solve_tension_corner(
 //                 and the -substep driver use) adds the 1e-3 C_e tangent floor at a fully detached
 //                 tension return; false omits it, the no-floor reference of
 //                 tests/ladruno_hs_kernel_check.cpp checks 33 (iv) and 34. Tangent only either way.
+//    rankine_mode  Ladruno WP-293 (G05): a testbed probe. When not null and the Rankine plane is active, the map
+//                 writes the solve_rankine_corner mode of a Rankine return there (RankineMode), or -1 when a cone
+//                 return was kept; nothing otherwise (an elastic return leaves it untouched). Never read.
 // ---------------------------------------------------------------------------
 struct HSReturnHooks {
   const double* s_override  = nullptr;
   const double* ds_deps_ext = nullptr;
   bool tension_floor        = true;
+  int* rankine_mode         = nullptr;
 };
 
 // ---------------------------------------------------------------------------
@@ -2563,7 +2913,8 @@ inline ActiveRegime return_map_3d_comp(
   k1_and_deriv(p, x_tr, k1, dk1_dx);
 
   // 1. Tension cutoff on the MEAN stress (Surface 4, p >= p_cut = max(p_min - a, -sigma_t)).
-  //    This is NOT a principal-stress Rankine cutoff. One case: every trial with p_tr <= p_cut
+  //    By default this is NOT a principal-stress Rankine cutoff (that is -tension rankine, Ladruno WP-293 G05: the
+  //    Rankine block before 4.). One case: every trial with p_tr <= p_cut
   //    goes through solve_tension_corner, p = p_cut with q continuous with the cone regimes at
   //    p_hat = max(p_min, p_cut + a), and only while the tension multiplier lambda_t >= 0;
   //    otherwise the cone regimes below return it. Collapsing to q = 0 above the apex was a
@@ -2590,8 +2941,14 @@ inline ActiveRegime return_map_3d_comp(
   //    too. Its consistent tangent 2G I_dev has no bulk stiffness; the floor restores the bulk
   //    part 1e-3 K_e of the pre-G07 apex tangent (the first tangent of a stress-free cohesionless
   //    point). Mode 0 with q_lim > 0 (c' > 0, or a hardened cap) keeps its tangent bit for bit.
-  const double p_apex = p.p_min - p.a_apex;
-  double p_cut = std::max(p_apex, -p.sigma_t);
+  //    Ladruno WP-293 (G05): p_cut = tension_p_cut(p), the same max(p_min - a, -sigma_t) by default. With
+  //    -tension rankine and the plane active (rankine_active) p_cut is the floored apex p_min - a alone, this block
+  //    keeps only its trials below the apex, and the plane sigma_3 = p - k3 q >= -sigma_t is enforced after the
+  //    cone regimes (the Rankine block before 4.).
+  const double p_cut = tension_p_cut(p);
+  const bool rk = rankine_active(p);    // Ladruno WP-293 (G05)
+  const double s3c = -p.sigma_t;
+  bool rk_pending = false;              // an elastic trial below the Rankine plane
   ActiveRegime regime = REGIME_ELASTIC;
   double p_new = p_tr, q_new = q_tr;
   double sens[2][4] = {{1.0, 0.0, 0.0, 0.0}, {0.0, 1.0, 0.0, 0.0}};
@@ -2633,14 +2990,21 @@ inline ActiveRegime return_map_3d_comp(
   // strength made inadmissible must be returned at the next step, also at deps = 0.
   if (!solved && ((norm_deps_sq <= 1.0e-30 && !p.zero_step_return) ||
       (f_shear_tr <= 1.0e-12 && f_fail_tr <= 1.0e-12 && f_cap_tr <= 1.0e-10))) {
-    for (int i = 0; i < 6; ++i) {
-      st_new.sig[i] = sig_tr[i];
-      if (doTangent)
-        for (int j = 0; j < 6; ++j) {
-          C_alg[i][j] = C_e_alg[i][j];
-        }
+    // Ladruno WP-293 (G05): in Rankine mode the elastic exit also needs sigma_3 >= -sigma_t. A trial inside the
+    // cone and the cap but below the plane goes straight to the Rankine block (solved = true only skips the cone
+    // regimes, which would return it unchanged).
+    if (!(rk && p_tr - k3 * q_tr < s3c - rankine_tol(s3c, q_tr))) {
+      for (int i = 0; i < 6; ++i) {
+        st_new.sig[i] = sig_tr[i];
+        if (doTangent)
+          for (int j = 0; j < 6; ++j) {
+            C_alg[i][j] = C_e_alg[i][j];
+          }
+      }
+      return REGIME_ELASTIC;
     }
-    return REGIME_ELASTIC;
+    rk_pending = true;
+    solved = true;
   }
 
   // 3. Koiter Active-Set Selection & Return Map in (p, q):
@@ -2714,6 +3078,35 @@ inline ActiveRegime return_map_3d_comp(
       for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens4[r][c];
       regime = REGIME_FAILURE_CAP;
       solved = true;
+    }
+  }
+
+  // Ladruno WP-293 (G05): the Rankine plane sigma_3 = p - k3 q >= s3c, cone first. A cone or cap return (regimes
+  // 1-5) is kept when it satisfies the plane (its Lode angle is the trial's, so k3 is); otherwise -- an elastic trial
+  // below the plane, a floored-apex tension return, a refused cone, or a cone return across the plane --
+  // solve_rankine_corner returns from the committed state, regime TENSION, or the step is refused. Trying the corner
+  // first on trials below the plane gave spurious corner solutions on shear paths (stress jumps of 26-45 kPa in one
+  // 2e-6 strain increment; the return is non-unique): quirk WP-293-hs-rankine-corner-first-is-non-unique.
+  if (rk) {
+    const bool cone_ok = solved && !rk_pending && regime != REGIME_TENSION &&
+                         p_new - k3 * q_new >= s3c - rankine_tol(s3c, q_new);
+    if (cone_ok) {
+      if (hooks.rankine_mode) *hooks.rankine_mode = -1;
+    } else {
+      double p_r = 0.0, q_r = 0.0, dgam_r = 0.0, pp_r = 0.0, sens_r[2][4];
+      int mode_r = -1;
+      bool det_r = false;
+      if (!solve_rankine_corner(p, s3c, p_tr, q_tr, Theta, dTheta_dx, k3, dk3_dx, Theta_sig, dTheta_sig_dx,
+                                k1, dk1_dx, Ke, Ge, st_n.gamma_p, st_n.p_p, st_n.void_ratio,
+                                p_r, q_r, dgam_r, pp_r, sens_r, &mode_r, &det_r)) {
+        return REGIME_REFUSED;
+      }
+      p_new = p_r; q_new = q_r; st_new.gamma_p = st_n.gamma_p + dgam_r; st_new.p_p = pp_r;
+      for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens_r[r][c];
+      regime   = REGIME_TENSION;
+      solved   = true;
+      detached = det_r;
+      if (hooks.rankine_mode) *hooks.rankine_mode = mode_r;
     }
   }
 
@@ -3102,16 +3495,27 @@ inline ActiveRegime return_map_3d_comp_substep_run(
   //     surfaces exclude, and is the nil step when the stress is admissible). Without it the
   //     first substeps absorb a schedule-dependent part of the strain at the apex (quirk
   //     WP-285-hs-substep-apex-absorption).
+  //     Ladruno WP-293 (G05): with the Rankine plane active, a committed stress below it (sigma_3 < -sigma_t: a
+  //     stress-free start, a runtime sigmat or c update) is projected the same way -- the zero step of the map,
+  //     whose Rankine block returns it -- and the projection must reach the plane.
   HSState S = st_n;
   const double p_n   = (st_n.sig[0] + st_n.sig[1] + st_n.sig[2]) / 3.0;
-  const double p_cut = std::max(p.p_min - p.a_apex, -p.sigma_t);
-  if (p_n < p_cut || p.zero_step_return) {
+  const double p_cut = tension_p_cut(p);
+  const bool rk = rankine_active(p);
+  const double s3c = -p.sigma_t;
+  const bool rk_below = rk && rankine_sigma3(p, st_n.sig) < s3c - rankine_tol(s3c, 0.0);
+  if (p_n < p_cut || rk_below || p.zero_step_return) {
     double Cz[6][6];
     if (return_map_3d_comp(p, st_n, st_n.eps, S, Cz) == REGIME_REFUSED) return REGIME_REFUSED;
     const double p_s = (S.sig[0] + S.sig[1] + S.sig[2]) / 3.0;
     // the zero step can come back unprojected (no regime solves and the nil-step shortcut keeps
     // the committed stress): refuse rather than substep from an inadmissible stress
     if (!(p_s >= p_cut - 1.0e-12 * std::max(1.0, std::abs(p_cut)))) return REGIME_REFUSED;
+    if (rk) {
+      double sc = 1.0;
+      for (int i = 0; i < 6; ++i) sc = std::max(sc, std::abs(S.sig[i]));
+      if (!(rankine_sigma3(p, S.sig) >= s3c - 1.0e-12 * sc)) return REGIME_REFUSED;
+    }
     for (int i = 0; i < 6; ++i)
       if (S.sig[i] != st_n.sig[i]) info.projected = 1;
   }

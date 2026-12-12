@@ -1256,6 +1256,190 @@ static void origin_leg(const std::string& name, const HSParams& p, const HSState
   ++n_origin;
 }
 
+// ---- WP-293 (G05): -tension rankine (solve_rankine_corner) -------------------------------------------------------
+// Independent of the kernel's own derivatives: the Lode factors come from lode_T (this file's templated
+// transcription), not from lode_factors_and_derivs' hand derivatives, and the root modes' sens from an IFT on the
+// templated rankine_residual seeded here (q, p_tr, q_tr, x through lode_T, Ge with Ke = kappa Ge). Per row:
+//   resid   the templated residual at the shipped q (root modes TS, TC, TSC; TC scaled by max(1, (p_p + a)^2)): 1e-11;
+//   sens    shipped sens vs the dual (rel_sens): 1e-12 (all modes: T0 closed form, TF / TFC the x column, apex 0);
+//   full    (full-map rows) the kernel's C_alg vs the dual chain strain -> trial -> mode -> stress (+ 1e-3 C_e at
+//           the detached modes): 1e-12; the stress 1e-13; recon_bitid: the transcription of the shared
+//           reconstruction with the shipped sens (+ the floor) == the kernel's C_alg bit for bit (the Rankine block
+//           hands (p, q, sens) to step 4 like every regime).
+// Direct rows (TC, TF, TFC: trials back-computed from a point on Rankine x the hardening cap, as kernel_check 30)
+// check resid and sens only. Bars fixed before the first run (wave-c/G05/declarations_after.md).
+typedef Dual<5> D5;
+static const char* const RK_MODE_NAME[7] = {"apex", "T0", "TS", "TF", "TC", "TSC", "TFC"};
+static double worst_rk_sens = 0.0, worst_rk_full = 0.0, worst_rk_resid = 0.0;
+static int n_rk_rows = 0;
+
+// the dual (p, q) of a Rankine return as a function of the dual trial (p_tr, q_tr, x, Ge); q_sol the shipped value
+// (root modes: one Newton-free IFT step at the converged root: q = q_sol + d, d = -R / R_q in the derivative parts)
+template <class D>
+static void rk_dual_pq(const HSParams& p, int mode, double q_sol, const D& ptr, const D& qtr, const D& x, const D& Ge,
+                       double gamma_p_n, double p_p_n, double void_ratio, D& P, D& Q) {
+  const double s3c = -p.sigma_t, kap = p.Kur_ref / p.Gur_ref;
+  D Th, k3, Ths, k1;
+  lode_T(p, x, Th, k3, Ths, k1);
+  if (mode == RK_APEX) {
+    P = D(s3c);
+    Q = D(0.0);
+    return;
+  }
+  if (mode == RK_T0) {
+    D Ke = kap * Ge;
+    D lam = (s3c - (ptr - k3 * qtr)) / (Ke + 3.0 * Ge * k3 * k3);
+    Q = qtr - 3.0 * Ge * k3 * lam;
+  } else if (mode == RK_TF || mode == RK_TFC) {
+    Q = p.M_c * (p.a_apex + s3c) / (Th - p.M_c * k3);
+  } else {
+    typedef Dual<1> D1;
+    // R(q) with q a dual of its own value plus a seed; IFT: dq = -R_theta / R_q
+    D qv(q_sol);
+    D R = rankine_residual<D>(p, mode, s3c, qv, ptr, qtr, k3, Ths, k1, Ge, gamma_p_n, p_p_n, void_ratio, true);
+    // R_q by a separate one-lane dual at the same point (values only on the other inputs)
+    D1 q1 = D1::variable(q_sol, 0);
+    D1 R1 = rankine_residual<D1>(p, mode, s3c, q1, D1(value(ptr)), D1(value(qtr)), D1(value(k3)), D1(value(Ths)),
+                                 D1(value(k1)), D1(value(Ge)), gamma_p_n, p_p_n, void_ratio, true);
+    const double Rq = R1.d[0];
+    Q = D(q_sol);
+    for (std::size_t i = 0; i < sizeof(Q.d) / sizeof(Q.d[0]); ++i) Q.d[i] = -R.d[i] / Rq;
+  }
+  P = s3c + k3 * Q;
+}
+
+static void rk_dual_sens(const HSParams& p, int mode, double q_sol, const Trial& t, double gamma_p_n, double p_p_n,
+                         double void_ratio, double sens[2][4]) {
+  D5 ptr = D5::variable(t.p_tr, 0), qtr = D5::variable(t.q_tr, 1), x = D5::variable(t.x, 2);
+  D5 Ge = D5::variable(t.Ge, 3), P, Q;
+  rk_dual_pq<D5>(p, mode, q_sol, ptr, qtr, x, Ge, gamma_p_n, p_p_n, void_ratio, P, Q);
+  for (int c = 0; c < 4; ++c) {
+    sens[0][c] = P.d[c];
+    sens[1][c] = Q.d[c];
+  }
+}
+
+static double rk_resid(const HSParams& p, int mode, double q_sol, const Trial& t, double gamma_p_n, double p_p_n,
+                       double void_ratio) {
+  if (mode != RK_TS && mode != RK_TC && mode != RK_TSC) return 0.0;
+  const double R = rankine_residual<double>(p, mode, -p.sigma_t, q_sol, t.p_tr, t.q_tr, t.k3, t.Ths, t.k1, t.Ge,
+                                            gamma_p_n, p_p_n, void_ratio);
+  const double sc = (mode == RK_TC) ? std::max(1.0, (p_p_n + p.a_apex) * (p_p_n + p.a_apex)) : 1.0;
+  return std::fabs(R) / sc;
+}
+
+static void rankine_full_leg(const std::string& name, const HSParams& p, const HSState& st, const double eps[6],
+                             int want_mode) {
+  HSState st_new;
+  double C_k[6][6];
+  int mode = -2;
+  HSReturnHooks hk;
+  hk.rankine_mode = &mode;
+  const int reg = return_map_3d_comp(p, st, eps, st_new, C_k, true, hk);
+  if (reg != REGIME_TENSION || mode != want_mode) {
+    std::printf("FAILRANKINE %s regime=%d mode=%d want=%d\n", name.c_str(), reg, mode, want_mode);
+    ++n_fail;
+    return;
+  }
+  Trial t;
+  make_trial(p, st, eps, t);
+  double p_sol = 0.0, q_sol = 0.0, dg = 0.0, pp = 0.0, sens_h[2][4];
+  int m2 = -1;
+  bool det = false;
+  if (!solve_rankine_corner(p, -p.sigma_t, t.p_tr, t.q_tr, t.Theta, t.dTheta_dx, t.k3, t.dk3_dx, t.Ths, t.dThs_dx,
+                            t.k1, t.dk1_dx, t.Ke, t.Ge, st.gamma_p, st.p_p, st.void_ratio, p_sol, q_sol, dg, pp,
+                            sens_h, &m2, &det) || m2 != mode) {
+    std::printf("FAILRANKINE %s direct solve mode %d\n", name.c_str(), m2);
+    ++n_fail;
+    return;
+  }
+  double C_rec[6][6];
+  reconstruct(p, t, REGIME_TENSION, st.gamma_p, p_sol, q_sol, sens_h, C_rec);
+  if (det)
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) C_rec[i][j] += 1.0e-3 * t.C_e[i][j];
+  const bool rec_bitid = std::memcmp(C_rec, C_k, sizeof C_rec) == 0;
+  const double resid = rk_resid(p, mode, q_sol, t, st.gamma_p, st.p_p, st.void_ratio);
+  double sens_d[2][4];
+  rk_dual_sens(p, mode, q_sol, t, st.gamma_p, st.p_p, st.void_ratio, sens_d);
+  const double err_s = rel_sens(p, t, sens_h, sens_d);
+  // the full chain: Dual<8> lanes 2..7 = strains (0, 1 unused)
+  D8 E[6], dep[6];
+  for (int j = 0; j < 6; ++j) E[j] = D8::variable(eps[j], 2 + j);
+  D8 Ge(t.Ge);
+  for (int j = 0; j < 6; ++j) Ge.d[2 + j] = t.dGe[j];
+  D8 Ke = (p.Kur_ref / p.Gur_ref) * Ge;
+  for (int j = 0; j < 6; ++j) dep[j] = E[j] - st.eps[j];
+  D8 dv = dep[0] + dep[1] + dep[2];
+  D8 dd[6] = {dep[0] - dv / 3.0, dep[1] - dv / 3.0, dep[2] - dv / 3.0, 0.5 * dep[3], 0.5 * dep[4], 0.5 * dep[5]};
+  D8 str[6], ptr, qtr, x, P, Q, sig[6];
+  for (int i = 0; i < 6; ++i) str[i] = st.sig[i] + Ke * dv * I6[i] + 2.0 * Ge * dd[i];
+  invariants_T(str, ptr, qtr, x);
+  rk_dual_pq<D8>(p, mode, q_sol, ptr, qtr, x, Ge, st.gamma_p, st.p_p, st.void_ratio, P, Q);
+  for (int i = 0; i < 6; ++i) sig[i] = P * I6[i] + (Q / qtr) * (str[i] - ptr * I6[i]);
+  double Cd[6][6], sig_err = 0.0, sig_den = 0.0;
+  for (int i = 0; i < 6; ++i) {
+    for (int j = 0; j < 6; ++j) Cd[i][j] = sig[i].d[2 + j] + (det ? 1.0e-3 * t.C_e[i][j] : 0.0);
+    sig_err = std::max(sig_err, std::fabs(value(sig[i]) - st_new.sig[i]));
+    sig_den = std::max(sig_den, std::fabs(st_new.sig[i]));
+  }
+  const double err_f = rel66(C_k, Cd);
+  std::printf("RANKINE %s mode=%s src=full resid=%.3e sens=%.3e full=%.3e sig=%.3e recon_bitid=%d floor=%d\n",
+              name.c_str(), RK_MODE_NAME[mode], resid, err_s, err_f, sig_err / std::max(1.0, sig_den),
+              rec_bitid ? 1 : 0, det ? 1 : 0);
+  ++n_rk_rows;
+  worst_rk_resid = std::max(worst_rk_resid, resid);
+  worst_rk_sens = std::max(worst_rk_sens, err_s);
+  worst_rk_full = std::max(worst_rk_full, err_f);
+  if (!rec_bitid) { std::printf("FAILRECON %s\n", name.c_str()); ++n_fail; }
+  gate(resid <= 1.0e-11, "rk_resid", name, resid, 1.0e-11);
+  gate(err_s <= 1.0e-12, "rk_sens", name, err_s, 1.0e-12);
+  gate(err_f <= 1.0e-12, "rk_full", name, err_f, 1.0e-12);
+  gate(sig_err / std::max(1.0, sig_den) <= 1.0e-13, "rk_sig", name, sig_err / std::max(1.0, sig_den), 1.0e-13);
+}
+
+// a direct row: the trial back-computed from (q_c = qfrac q_F, p_c = s3c + k3 q_c) on Rankine x the cap
+static void rankine_direct_leg(const std::string& name, const HSParams& p, double xv, double qfrac, double frac,
+                               double lam, double dgm, double gam_n, int want_mode) {
+  const double s3c = -p.sigma_t, kap = p.Kur_ref / p.Gur_ref;
+  Trial t;
+  t.Ge = 0.6 * p.Gur_ref;
+  t.Ke = kap * t.Ge;
+  t.x = xv;
+  lode_factors_and_derivs(p, xv, t.Theta, t.dTheta_dx, t.k3, t.dk3_dx, t.Ths, t.dThs_dx);
+  k1_and_deriv(p, xv, t.k1, t.dk1_dx);
+  const double a = p.a_apex, alpha2 = p.alpha_cap * p.alpha_cap;
+  const double qF = p.M_c * (a + s3c) / (t.Theta - p.M_c * t.k3);
+  const double qc = qfrac * qF, pc = s3c + t.k3 * qc, phat = pc + a;
+  const double target = std::sqrt(qc * qc / alpha2 + phat * phat);
+  const double pp_n = frac * target - a;
+  const double dvc = cap_dv_inverse<double>(p, pp_n, target);
+  double cg = 0.0, d1 = 0.0, d2 = 0.0;
+  gamma_factor<double>(t.k1, 0.0, p.sin_psi, cg, d1, d2);
+  t.p_tr = pc - t.Ke * lam - t.Ke * p.sin_psi * dgm + t.Ke * dvc;
+  t.q_tr = qc + 3.0 * t.Ge * (t.k3 * lam + dgm / cg + dvc * qc / (alpha2 * phat));
+  double p_sol = 0.0, q_sol = 0.0, dg = 0.0, pp = 0.0, sens_h[2][4];
+  int mode = -1;
+  if (!solve_rankine_corner(p, s3c, t.p_tr, t.q_tr, t.Theta, t.dTheta_dx, t.k3, t.dk3_dx, t.Ths, t.dThs_dx, t.k1,
+                            t.dk1_dx, t.Ke, t.Ge, gam_n, pp_n, 0.5, p_sol, q_sol, dg, pp, sens_h, &mode) ||
+      mode != want_mode) {
+    std::printf("FAILRANKINE %s direct mode=%d want=%d\n", name.c_str(), mode, want_mode);
+    ++n_fail;
+    return;
+  }
+  const double resid = rk_resid(p, mode, q_sol, t, gam_n, pp_n, 0.5);
+  double sens_d[2][4];
+  rk_dual_sens(p, mode, q_sol, t, gam_n, pp_n, 0.5, sens_d);
+  // rel_sens needs the trial's x scale only through t (dx_dsig unused for the 2x4 comparison)
+  const double err_s = rel_sens(p, t, sens_h, sens_d);
+  std::printf("RANKINE %s mode=%s src=direct resid=%.3e sens=%.3e\n", name.c_str(), RK_MODE_NAME[mode], resid, err_s);
+  ++n_rk_rows;
+  worst_rk_resid = std::max(worst_rk_resid, resid);
+  worst_rk_sens = std::max(worst_rk_sens, err_s);
+  gate(resid <= 1.0e-11, "rk_resid", name, resid, 1.0e-11);
+  gate(err_s <= 1.0e-12, "rk_sens", name, err_s, 1.0e-12);
+}
+
 int main() {
   // ===== LODE: hand derivatives vs dual; value bit-identity of the transcription =====
   {
@@ -2017,6 +2201,49 @@ int main() {
     }
     std::printf("ORIGINSUM rows=%d worst_err=%.3e worst_twin=%.3e least_twin_pre=%.3e\n", n_origin, worst_origin,
                 worst_origin_twin, least_origin_pre);
+  }
+
+  // ===== WP-293 (G05): -tension rankine, every corner mode (full-map rows and direct rows) =====
+  {
+    auto rkp = [](double c, int lode, double psi, int contract) {
+      HSParams p;
+      p.E50_ref = 30000.0; p.Eoed_ref = 30000.0; p.Eur_ref = 90000.0; p.m = 0.5; p.c = c; p.phi_deg = 30.0;
+      p.psi_deg = psi; p.nu_ur = 0.2; p.p_ref = 100.0; p.Rf = 0.9; p.lode_shape = lode;
+      p.tension_mode = TENSION_RANKINE; p.contractancy = contract;
+      return p;
+    };
+    const double s20[6] = {20.0, 20.0, 20.0, 0.0, 0.0, 0.0};
+    const double d1[6] = {-1.0, 0.2, -0.1, 0.15, 0.05, 0.0}, d2[6] = {-1.0, -0.5, -0.2, 0.05, 0.0, 0.0};
+    const double dsh[6] = {-1.0, 1.0, 0.0, 0.3, 0.0, 0.0}, dpl[6] = {-1.0, -0.3, 0.0, 0.0, 0.0, 0.0};
+    for (int lode : {LODE_MC, LODE_MN}) {
+      const std::string L = lode == LODE_MC ? "mc" : "mn";
+      for (int v = 0; v < 2; ++v) {   // v 1: -contractancy psi at psi -3 (G11 x G05)
+        HSParams p = rkp(20.0, lode, v ? -3.0 : 0.0, v ? CONTRACTANCY_PSI : CONTRACTANCY_OFF);
+        if (!p.finalize()) { std::printf("FAILPARAMS rankine_%s\n", L.c_str()); ++n_fail; continue; }
+        const std::string tag = L + (v ? "_contract_psi" : "");
+        const HSState s0 = init_state(p, s20, 1.0);
+        double e1[6], e_t0[6], e_ts[6], e_sh[6], e_pl[6];
+        for (int i = 0; i < 6; ++i) {
+          e1[i] = 5.2e-4 * d1[i];
+          e_t0[i] = e1[i] + 5.0e-5 * d2[i];
+          e_ts[i] = e1[i] + 1.0e-4 * d1[i];
+          e_sh[i] = 2.4e-3 * dsh[i];
+          e_pl[i] = 2.5e-3 * dpl[i];
+        }
+        const HSState s1 = commit(p, s0, e1);
+        rankine_full_leg("rankine_t0_" + tag, p, s1, e_t0, RK_T0);
+        rankine_full_leg("rankine_ts_" + tag, p, s1, e_ts, RK_TS);
+        rankine_full_leg("rankine_tsc_" + tag, p, s0, e_sh, RK_TSC);
+        rankine_full_leg("rankine_apex_" + tag, p, s0, e_pl, RK_APEX);
+      }
+      HSParams p = rkp(20.0, lode, 0.0, CONTRACTANCY_OFF);
+      p.finalize();
+      rankine_direct_leg("rankine_tc_direct_" + L, p, 0.0, 0.5, 0.6, 1.0e-4, 0.0, 10.0, RK_TC);
+      rankine_direct_leg("rankine_tfc_direct_" + L, p, 0.0, 1.0, 0.3, 1.0e-4, 1.0e-4, 0.0, RK_TFC);
+      rankine_direct_leg("rankine_tf_direct_" + L, p, 0.0, 1.0, 1.5, 1.0e-4, 1.0e-4, 0.0, RK_TF);
+    }
+    std::printf("RANKINESUM rows=%d worst_resid=%.3e worst_sens=%.3e worst_full=%.3e\n", n_rk_rows, worst_rk_resid,
+                worst_rk_sens, worst_rk_full);
   }
 
   // timing: return_map_3d_comp at the shear+cap state, -cornerSens fd vs dual, and the sens alone

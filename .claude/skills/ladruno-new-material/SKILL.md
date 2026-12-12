@@ -293,6 +293,11 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       truncation: same state on the default path, vary h (h^2 scaling = truncation), Richardson at the
       same bar; never move the bar or the state after the result (WP-293 G11). Quirks: "Central-difference
       truncation near the HS failure line looks like a tangent error".
+- [ ] A surface added to a NON-ASSOCIATED multi-surface return (a tension plane next to a cone and a cap) is
+      tried AFTER the existing return, and only where that result violates it: the active set is not unique,
+      and the new corner first jumped the stress by 26-45 kPa within one 2e-6 increment (WP-293 G05). Test
+      continuity along rays (the step bounded by the elastic step), not only admissibility. Quirks: "A
+      principal-stress (Rankine) tension corner tried before the cone/cap return".
 - [ ] A tangent READ as "algorithmic" is not verified: compare it with a finite difference of the
       return map (the replay facility gives one at a real state). Quirks: "`TanType 2` tangent is
       MINUS the derivative of its own return map" (WP-130).

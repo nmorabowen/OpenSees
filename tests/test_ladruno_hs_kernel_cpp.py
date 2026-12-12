@@ -41,7 +41,11 @@ verifies:
      plaxis(g) == norm(g k) bit for bit, or the FD tangents under PLAXIS fail).
  11. WP-293 (G17): the G17 lines (stderr) of the plastic strain tensor HSState::eps_p and the state-measure
      helpers: the principal-measure identity, elastic bitwise, the m = 0 closed form over regimes 3 / 4 / 6 (also
-     through -substep), doTangent = false bits, the mobilisation and cap-state closed forms (the harness exits 31).
+     through -substep, and with -tension rankine since G05), doTangent = false bits, the mobilisation and cap-state
+     closed forms (the harness exits 31).
+ 12. WP-293 (G05): `-tension rankine` (solve_rankine_corner): the G05 lines (stderr) of the admissibility sweep, the
+     mode coverage (TC and TFC by constructed trials), the FD tangents, the continuity rays, the inactive identity
+     and the skip invariant (the harness exits 30).
 """
 
 from __future__ import annotations
@@ -622,7 +626,47 @@ def test_cpp17_kernel_g17_plastic_strain(tmp_path: Path) -> None:
     assert sorted(closed) == ["closed", "substep_closed"], rows
     for r in closed.values():
         assert r[2] == "111" and float(r[3]) <= 1.0e-12, r
+    # WP-293 (G05): the same closed form with -tension rankine (the Rankine returns go through the shared
+    # reconstruction, so eps_p is booked there too)
+    rk = {r[1]: r for r in rows if r[1] in ("rankine_closed", "rankine_substep_closed")}
+    assert sorted(rk) == ["rankine_closed", "rankine_substep_closed"], rows
+    for r in rk.values():
+        assert r[2] == "111" and float(r[3]) <= 1.0e-12, r
     flags = {r[1]: r[2:] for r in rows if r[1] in ("elastic", "skip", "substep_k", "helpers_failure", "capstate")}
     assert flags["skip"] == ["1"] and int(flags["substep_k"][0]) >= 2, flags
     assert int(flags["helpers_failure"][0]) >= 4 and float(flags["helpers_failure"][1]) <= 1.0e-12, flags
     assert [float(v) for v in flags["capstate"]] == pytest.approx([100.0, 200.0, 2.0], abs=1.0e-12), flags
+
+
+def test_cpp17_kernel_g05_rankine_tension(tmp_path: Path) -> None:
+    """WP-293 (G05): `-tension rankine`. The harness exits 30 on a failed gate (the comment block above
+    check_rankine_tension); here its G05 lines (stderr) are read back, so a block that stopped printing fails too.
+    Bars fixed before the runs (wave-c/G05/declarations_after.md and its addendum): a fixed-seed sweep of 7 sets
+    (two contractant) x 150 states x 40 increments with zero refusals and every return on or above the plane at the
+    kernel's sigma_3 (1e-12 max(1, |s3c|, q)); -substep: no accepted return below the plane and no Rankine-only
+    refusal (the declared "zero refused" was missed by 23 / 4,200 min-substep refusals that the mean mode shares,
+    reported); every mode reached (TC and TFC by constructed trials); FD tangents <= 1e-7 (detached: the consistent
+    tangent, and the floor exactly 1e-3 C_e to 1e-12); the direct sens <= 1e-7; 40 continuity rays within
+    5 ||C_e|| ||d eps||; the inactive cases bit for bit the mean mode; doTangent false books the same bits. The exact
+    minor eigenvalue stays within ALLOW = 8.5e-5 q (reported, the Lode smoothing, owner question Q3 a)."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    assert "G05 OK" in stderr, stderr[-3000:]
+    rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("G05 ")]
+    sweep = [r for r in rows if r[1] == "sweep"]
+    assert len(sweep) == 7 and all(int(r[3]) == 6000 and int(r[4]) == 0 for r in sweep), sweep   # returns, refused
+    tot = next(r for r in rows if r[1] == "sweep_total")
+    n_ret, n_ref, n_viol, n_skip, n_sub, _n_sub_ref, n_sub_viol, worst_exact, n_rk_only = (float(v) for v in tot[2:11])
+    assert n_ret == 42000 and n_ref == 0 and n_viol == 0 and n_skip == 0, tot
+    assert n_sub == 4200 and n_sub_viol == 0 and n_rk_only == 0, tot
+    assert worst_exact <= 8.5e-5, tot
+    modes = [int(v) for v in next(r for r in rows if r[1] == "modes")[2:9]]
+    assert all(m >= 1 for m in modes), modes
+    direct = next(r for r in rows if r[1] == "direct")
+    assert int(direct[2]) >= 1 and int(direct[3]) >= 1 and int(direct[6]) >= 1 and float(direct[7]) <= 1.0e-7, direct
+    rays = next(r for r in rows if r[1] == "rays")
+    assert int(rays[2]) == 40 and int(rays[3]) == 0 and float(rays[4]) <= 1.0, rays
+    ident = next(r for r in rows if r[1] == "identity")
+    assert int(ident[2]) > 0 and int(ident[3]) == 0, ident
+    fd = next(r for r in rows if r[1] == "fd_worst")
+    assert float(fd[2]) <= 1.0e-7 and float(fd[3]) <= 1.0e-12, fd
+    assert fd[4][:4] == "1111" and fd[4][5] == "1", fd   # apex, T0, TS, TF, TSC through the full map

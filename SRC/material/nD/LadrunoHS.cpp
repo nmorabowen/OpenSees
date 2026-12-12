@@ -302,10 +302,13 @@ SrfRule srfRule(int id) {
 // Theta are kept, and at constant p unless p < p_cut. Returns 0 and leaves sig untouched when it
 // is admissible, else REGIME_TENSION (p raised to p_cut) or REGIME_FAILURE. Pure: no statics, no
 // output, deterministic -- it runs inside the lazy stage flip, i.e. on worker threads (WP-258).
+// Ladruno WP-293 (G05): p_cut = tension_p_cut (the same expression by default). With -tension rankine and the
+// plane active, the kernel's sigma_3 = p - k3(x) q >= -sigma_t too: below it q is cut radially at constant p to
+// (p + sigma_t) / k3 (p >= -sigma_t), else the stress goes to -sigma_t I; code REGIME_TENSION.
 int projectInitialStress(const HSParams& p, double sig[6]) {
   double pm = 0.0, q = 0.0, x = 1.0, Th = 1.0, dq[6], dTh[6];
   invariants_and_lode_grad(p, sig, pm, q, x, Th, dq, dTh);
-  const double p_cut = std::max(p.p_min - p.a_apex, -p.sigma_t);
+  const double p_cut = tension_p_cut(p);
   double p_new = pm;
   int code = 0;
   if (pm < p_cut) {
@@ -317,6 +320,21 @@ int projectInitialStress(const HSParams& p, double sig[6]) {
     const double q_max = std::max(0.0, p.M_c * (p_new + p.a_apex) / Th);
     scale = (q > 1.0e-12) ? q_max / q : 0.0;
     if (code == 0) code = REGIME_FAILURE;
+  }
+  if (rankine_active(p)) {   // Ladruno WP-293 (G05)
+    const double s3c = -p.sigma_t;
+    double dTh_dx = 0.0, k3 = 1.0 / 3.0, dk3_dx = 0.0, Ths = 1.0, dThs_dx = 0.0, Th3 = 1.0;
+    lode_factors_and_derivs(p, x, Th3, dTh_dx, k3, dk3_dx, Ths, dThs_dx);
+    const double q_new = scale * q;
+    if (p_new - k3 * q_new < s3c - rankine_tol(s3c, q_new)) {
+      if (p_new >= s3c && q > 1.0e-12) {
+        scale = ((p_new - s3c) / k3) / q;
+      } else {
+        p_new = s3c;
+        scale = 0.0;
+      }
+      code = REGIME_TENSION;
+    }
   }
   if (code == 0) return 0;
   for (int i = 0; i < 3; ++i) sig[i] = p_new + scale * (sig[i] - pm);
@@ -510,6 +528,24 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
       } else {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -smallStrainMeasure '" << (s ? s : "")
                << "' (want norm or plaxis) (WP-293 G10)\n";
+        return nullptr;
+      }
+    } else if (std::strcmp(flag, "-tension") == 0) {
+      // Ladruno WP-293 (G05): the tension cutoff. mean (default): p >= max(p_min - a, -sigma_t), bit for bit as
+      // before. rankine: the principal-stress cutoff sigma_3 >= -sigma_t at the kernel's Lode factor (Lode-frozen
+      // radial flow; the same as mean whenever sigma_t >= c cot phi - p_min, so every c = 0 deck). Parse time only.
+      if (OPS_GetNumRemainingInputArgs() < 1) {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -tension wants mean or rankine (WP-293 G05)\n";
+        return nullptr;
+      }
+      const char* s = OPS_GetString();
+      if (s != nullptr && std::strcmp(s, "mean") == 0) {
+        p.tension_mode = TENSION_MEAN;
+      } else if (s != nullptr && std::strcmp(s, "rankine") == 0) {
+        p.tension_mode = TENSION_RANKINE;
+      } else {
+        opserr << "WARNING LadrunoHS (tag " << tag << "): unknown -tension '" << (s ? s : "")
+               << "' (want mean or rankine) (WP-293 G05)\n";
         return nullptr;
       }
     } else if (std::strcmp(flag, "-contractancy") == 0) {
@@ -1669,7 +1705,8 @@ static constexpr int kLadrunoHSWireSize = 90;
 // it here, so a database written with it fails closed on this build (before G10 the test was v <= 511).
 // Ladruno WP-293 (G11): bits 10-11 the -contractancy mode (0 off, 1 psi, 2 liDafalias; 3 refused). A binary from
 // before G11 (mask 0x3FF) refuses a contractant database.
-static constexpr int kSlot30KnownBits = 0xFFF;
+// Ladruno WP-293 (G05): bit 12 -tension rankine. A binary from before G05 (mask 0xFFF) refuses a Rankine database.
+static constexpr int kSlot30KnownBits = 0x1FFF;
 
 int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   this->syncStageFromRegistry();
@@ -1713,14 +1750,15 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   // WP-291: bit 2 = -implexClock pseudo), bit 3 strength reduction active, bit 4 stage1Committed_ (G19; review finding 2),
   // bits 5-8 the -substep exponent k (WP-285 G14, 32 k, k = 0..12; never with bit 0), bit 9
   // -smallStrainMeasure plaxis (WP-293 G10; only with -smallStrain), bits 10-11 the -contractancy
-  // mode (WP-293 G11: 1024 mode, mode 1 psi or 2 liDafalias); later options take bit 12 or higher
-  // and add it to kSlot30KnownBits. A deck without these options, strength reduction or -substep
-  // that has not committed a stage-1 step sends 0 / 1 as before.
+  // mode (WP-293 G11: 1024 mode, mode 1 psi or 2 liDafalias), bit 12 -tension rankine (WP-293 G05);
+  // later options take bit 13 or higher and add it to kSlot30KnownBits. A deck without these options,
+  // strength reduction or -substep that has not committed a stage-1 step sends 0 / 1 as before.
   data(c++) = (implex_ ? 1.0 : 0.0) + 2.0 * static_cast<double>(this->implexOptsWord()) +
               (srf_state_ != 0 ? 8.0 : 0.0) + (stage1Committed_ ? 16.0 : 0.0) +
               32.0 * params_.substep_exp +
               (params_.ss_measure == SS_MEASURE_PLAXIS ? 512.0 : 0.0) +
-              (params_.contractancy != CONTRACTANCY_OFF ? 1024.0 * params_.contractancy : 0.0);
+              (params_.contractancy != CONTRACTANCY_OFF ? 1024.0 * params_.contractancy : 0.0) +
+              (params_.tension_mode == TENSION_RANKINE ? 4096.0 : 0.0);
   // Ladruno WP-282 (G03): slot 31 is a small bit field (an exact integer in a double): bit 0
   // has_sig0, bits 1-2 the -ocrPath code + 1 (1 k0nc, 2 radial, 3 auto; 0 = written before
   // WP-282), bit 3 sig0_written (G04, only with bit 0), bits 4-5 its vertical axis (G04: 0 none,
@@ -1855,7 +1893,8 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
     // -smallStrain (slot 17, decoded above). Since G10 any bit outside kSlot30KnownBits is refused
     // (before, the test was v <= 511); a binary from before G10 refuses a plaxis database (v > 511).
     // Bits 10-11 (WP-293 G11): the -contractancy mode; 3 is refused, and the psi range of the mode is
-    // finalize's (below, whose verdict is honoured since G11).
+    // finalize's (below, whose verdict is honoured since G11). Bit 12 (WP-293 G05): -tension rankine; a binary
+    // from before G05 refuses it (outside its mask 0xFFF).
     const double v = data(c++);
     int f = (std::isfinite(v) && v >= 0.0 && v < 65536.0 && v == std::floor(v))
                 ? static_cast<int>(v) : -1;
@@ -1867,12 +1906,13 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
     if (contract == 3) f = -1;
     if (f < 0) {
       opserr << "LadrunoHS::recvSelf - corrupt wire: slot-30 code (implex / strength-reduction / substep /"
-             << " small-strain measure / contractancy) = " << v << "\n";
+             << " small-strain measure / contractancy / tension) = " << v << "\n";
       return -1;
     }
     params_.substep_exp      = k_sub;   // Ladruno WP-285 (G14), before params_.finalize() below
     params_.ss_measure       = (f & 512) ? SS_MEASURE_PLAXIS : SS_MEASURE_NORM;   // Ladruno WP-293 (G10)
     params_.contractancy     = contract;   // Ladruno WP-293 (G11), before params_.finalize() below
+    params_.tension_mode     = ((f >> 12) & 1) ? TENSION_RANKINE : TENSION_MEAN;   // Ladruno WP-293 (G05)
     implex_                  = (f & 1) != 0;
     implexFreezeGe_          = implex_ && ((f >> 1) & IMPLEX_FREEZE_GE) != 0;   // Ladruno WP-260c2
     implexClock_             = LadrunoImplexClock(LadrunoImplexClock::NO_CAP);   // WP-291 (G16): the cap is not on the wire
@@ -2341,8 +2381,10 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
       params_.user_K0nc = (info.theDouble > 0.0) ? info.theDouble : -1.0;
       return recalibrateCapAndFinalize();
     case PID_SIGMAT:
-      // sigma_t enters only p_cut in the return map: no finalize needed. Lowering it at a
-      // committed state inside the old cutoff moves the stress at the next step (as lowering c).
+      // sigma_t enters only p_cut in the return map (mean), or the Rankine plane sigma_3 >= -sigma_t
+      // (Ladruno WP-293 G05, -tension rankine; crossing c cot phi - p_min switches the plane off or on at the
+      // next step): no finalize needed. Lowering it at a committed state inside the old cutoff moves the
+      // stress at the next step (as lowering c).
       if (!(info.theDouble >= 0.0)) {
         opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): sigmat wants sigma_t >= 0, got "
                << info.theDouble << "; refused, sigma_t stays " << params_.sigma_t << " (WP-282)\n";
@@ -2511,6 +2553,10 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
   else if (params_.contractancy == CONTRACTANCY_PSI)
     s << "  contractancy=psi (PLAXIS HS Eq. 6.12: for psi < 0, sin psi_m = sin psi = " << params_.sin_psi
       << " above 3/4 sin phi)" << endln;
+  // Ladruno WP-293 (G05): the tension mode, only when it is rankine (the default prints nothing new).
+  if (params_.tension_mode == TENSION_RANKINE)
+    s << "  tension=rankine (sigma_3 >= -sigma_t at the kernel's Lode factor, Lode-frozen flow; "
+      << (rankine_active(params_) ? "active" : "inactive: sigma_t >= c cot phi - p_min, the mean cut") << ")" << endln;
   if (implexClock_.mode == LadrunoImplexClock::PSEUDO)   // Ladruno WP-291 (G16)
     s << "  implex clock pseudo (correction scaled by f = dt/dt_n, no cap)" << endln;
 }
