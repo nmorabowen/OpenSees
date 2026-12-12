@@ -1597,38 +1597,125 @@ inline double lateralResidual(double sigmaLat, double epsLat, int mode, double p
 }
 
 // ===========================================================================
-// 3x3 symmetric eigensolver (cyclic Jacobi). w[a] paired with eigenvector V[*][a]
-// (columns). Robust + orthonormal V — the pairing (sp_a <-> w_a <-> V[:,a]) is what
-// the radial deviatoric return preserves, so NO sorting is needed (the MW invariants
-// are symmetric in the three principal values).
+// 3x3 symmetric eigensolver. w[a] paired with eigenvector V[*][a] (columns), V orthonormal. The pairing
+// (sp_a <-> w_a <-> V[:,a]) is what the radial deviatoric return preserves, so NO sorting is needed (the MW
+// invariants are symmetric in the three principal values) and NO caller reads the order.
+// WP-295: Scherzinger & Dohrmann (2008, CMAME 197:4007), non-iterative. It replaces a cyclic Jacobi whose absolute
+// stop (off < 1e-300, cap 50 sweeps) ran ~20 sweeps / ~50 rotations of three libm calls each per call: 12x (general
+// 3-D) to 23x (plane) slower, and less accurate near the hydrostatic axis (orthogonality 2.5e-14). Benchmark and
+// accuracy sets: ladruno-concrete-validation benchmarks/00_material_point/eigensolver (solver SD+2x2).
+//   (1) A DECOUPLED axis (A[k][l] == 0 exactly for both l != k: every plane-strain / plane-stress / LadrunoQuad state,
+//       and a diagonal tensor) is an eigenvector; the rest is a 2x2 problem, one exact Rutishauser rotation. Exact zeros
+//       only: a tolerance would put a kink in the map. A diagonal tensor comes back as (diag, I), bit for bit.
+//   (2) Otherwise the MOST DISTINCT eigenvalue of the deviator from the invariants (J2, J3 -> Lode angle): the largest
+//       root when alpha < pi/6 (the other two meet at alpha = 0), else the smallest. It is well conditioned there,
+//       which the other two roots of the trigonometric cubic are NOT: near a meridian (uniaxial, equal-biaxial,
+//       confined) their acos loses half the digits of the close pair (7.9e-9 relative, the scale of the tangent FD
+//       steps). So only eta1 comes from the cubic; its eigenvector is orthogonal to the rows of S - eta1 I, and the
+//       other two pairs are the exact 2x2 problem in the plane orthogonal to it.
+//   Scaled by a power of two (exact) when the entries leave [1e-100, 1e100], so J2^1.5 neither under- nor overflows.
+//   Hydrostatic (J2 <= 1e-32 ||A||^2, i.e. the deviator is round-off): (diag A, I), so the trace is kept exactly.
+// Thread-safe (no statics); libm: one acos and one cos per general call (the plane path uses sqrt only).
 // ===========================================================================
+inline void eig3symDecoupled(const double A[3][3], int k, double w[3], double V[3][3])
+{
+    const int p = (k == 0) ? 1 : 0, q = (k == 2) ? 1 : 2;
+    const double app = A[p][p], aqq = A[q][q], apq = A[p][q];
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) V[i][j] = 0.0;
+    w[k] = A[k][k]; V[k][k] = 1.0;
+    if (apq == 0.0) { w[p] = app; w[q] = aqq; V[p][p] = 1.0; V[q][q] = 1.0; return; }
+    const double theta = (aqq - app) / (2.0 * apq);             // one Rutishauser rotation diagonalizes a 2x2 exactly
+    const double t = (theta >= 0.0 ? 1.0 : -1.0) / (std::fabs(theta) + std::sqrt(theta * theta + 1.0));
+    const double c = 1.0 / std::sqrt(t * t + 1.0), s = t * c;   // |t| <= 1: the smaller rotation
+    w[p] = app - t * apq; w[q] = aqq + t * apq;
+    V[p][p] = c; V[q][p] = -s; V[p][q] = s; V[q][q] = c;
+}
+
 inline void eig3sym(const double A[3][3], double w[3], double V[3][3])
 {
-    double a[3][3];
-    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) { a[i][j] = A[i][j]; V[i][j] = (i == j) ? 1.0 : 0.0; }
-    for (int sweep = 0; sweep < 50; ++sweep) {
-        double off = std::fabs(a[0][1]) + std::fabs(a[0][2]) + std::fabs(a[1][2]);
-        if (off < 1.0e-300) break;
-        for (int p = 0; p < 2; ++p) for (int q = p + 1; q < 3; ++q) {
-            if (std::fabs(a[p][q]) < 1.0e-300) continue;
-            const double app = a[p][p], aqq = a[q][q], apq = a[p][q];
-            const double phi = 0.5 * std::atan2(2.0 * apq, aqq - app);
-            const double c = std::cos(phi), s = std::sin(phi);
-            for (int k = 0; k < 3; ++k) {
-                const double akp = a[k][p], akq = a[k][q];
-                a[k][p] = c * akp - s * akq; a[k][q] = s * akp + c * akq;
-            }
-            for (int k = 0; k < 3; ++k) {
-                const double apk = a[p][k], aqk = a[q][k];
-                a[p][k] = c * apk - s * aqk; a[q][k] = s * apk + c * aqk;
-            }
-            for (int k = 0; k < 3; ++k) {
-                const double vkp = V[k][p], vkq = V[k][q];
-                V[k][p] = c * vkp - s * vkq; V[k][q] = s * vkp + c * vkq;
-            }
-        }
+    // (1) a decoupled axis (upper triangle read: the callers pass voigtToMat's symmetric matrix)
+    if (A[0][2] == 0.0 && A[1][2] == 0.0) { eig3symDecoupled(A, 2, w, V); return; }
+    if (A[0][1] == 0.0 && A[1][2] == 0.0) { eig3symDecoupled(A, 1, w, V); return; }
+    if (A[0][1] == 0.0 && A[0][2] == 0.0) { eig3symDecoupled(A, 0, w, V); return; }
+
+    // (2) Scherzinger-Dohrmann. Exact power-of-two scaling only outside [1e-100, 1e100] (no rounding: same bits)
+    double amax = 0.0;
+    for (int i = 0; i < 3; ++i) for (int j = i; j < 3; ++j) { const double v = std::fabs(A[i][j]); if (v > amax) amax = v; }
+    double sc = 1.0;
+    if (amax < 1.0e-100 || amax > 1.0e100) { int ex = 0; std::frexp(amax, &ex); sc = std::ldexp(1.0, -ex); }
+    double B[3][3];
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) B[i][j] = sc * A[i][j];
+    const double m = (B[0][0] + B[1][1] + B[2][2]) / 3.0;
+    double S[3][3];
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) S[i][j] = B[i][j];
+    for (int i = 0; i < 3; ++i) S[i][i] -= m;
+    const double J2 = 0.5 * (S[0][0] * S[0][0] + S[1][1] * S[1][1] + S[2][2] * S[2][2])
+                    + S[0][1] * S[0][1] + S[0][2] * S[0][2] + S[1][2] * S[1][2];
+    double n2 = 0.0;
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) n2 += B[i][j] * B[i][j];
+    if (J2 <= 1.0e-32 * n2) {                                    // hydrostatic to round-off: any basis
+        for (int i = 0; i < 3; ++i) { w[i] = A[i][i]; for (int j = 0; j < 3; ++j) V[i][j] = (i == j) ? 1.0 : 0.0; }
+        return;
     }
-    for (int i = 0; i < 3; ++i) w[i] = a[i][i];
+    const double J3 = S[0][0] * (S[1][1] * S[2][2] - S[1][2] * S[1][2]) - S[0][1] * (S[0][1] * S[2][2] - S[1][2] * S[0][2])
+                    + S[0][2] * (S[0][1] * S[1][2] - S[1][1] * S[0][2]);
+    static const double PI_ = 3.14159265358979323846;
+    double c3 = 1.5 * std::sqrt(3.0) * J3 / (J2 * std::sqrt(J2));
+    c3 = (c3 > 1.0) ? 1.0 : ((c3 < -1.0) ? -1.0 : c3);
+    const double al = std::acos(c3) / 3.0;                       // alpha in [0, pi/3]
+    const double r = 2.0 * std::sqrt(J2 / 3.0);
+    const double eta1 = (al < PI_ / 6.0) ? r * std::cos(al) : r * std::cos(al + 2.0 * PI_ / 3.0);
+    // eta1's eigenvector: the rows of R = S - eta1 I span the plane orthogonal to it. s1 = the largest row, s2 = the
+    // largest of the other two made orthogonal to s1.
+    double R[3][3];
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) R[i][j] = S[i][j] - (i == j ? eta1 : 0.0);
+    int kr = 0; double best = -1.0;
+    for (int i = 0; i < 3; ++i) {
+        const double nr = R[i][0] * R[i][0] + R[i][1] * R[i][1] + R[i][2] * R[i][2];
+        if (nr > best) { best = nr; kr = i; }
+    }
+    double s1[3], s2[3] = {0.0, 0.0, 0.0};
+    { const double nr = std::sqrt(best); for (int c = 0; c < 3; ++c) s1[c] = R[kr][c] / nr; }
+    best = -1.0;
+    for (int i = 0; i < 3; ++i) {
+        if (i == kr) continue;
+        const double pr = R[i][0] * s1[0] + R[i][1] * s1[1] + R[i][2] * s1[2];
+        double t[3]; for (int c = 0; c < 3; ++c) t[c] = R[i][c] - pr * s1[c];
+        const double nt = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+        if (nt > best) { best = nt; for (int c = 0; c < 3; ++c) s2[c] = t[c]; }
+    }
+    if (best <= 1.0e-60 * n2) {                                  // R of rank 1 (only when J2 ~ round-off): any unit
+        const int j = (std::fabs(s1[0]) < 0.9) ? 0 : 1;          //  vector orthogonal to s1
+        double e[3] = {0.0, 0.0, 0.0}; e[j] = 1.0;
+        for (int c = 0; c < 3; ++c) s2[c] = e[c] - s1[j] * s1[c];
+        best = s2[0] * s2[0] + s2[1] * s2[1] + s2[2] * s2[2];
+    }
+    { const double nt = std::sqrt(best); for (int c = 0; c < 3; ++c) s2[c] /= nt; }
+    const double v1[3] = { s1[1] * s2[2] - s1[2] * s2[1], s1[2] * s2[0] - s1[0] * s2[2], s1[0] * s2[1] - s1[1] * s2[0] };
+    // the 2x2 problem in span{s1, s2}
+    double Ss1[3], Ss2[3];
+    for (int i = 0; i < 3; ++i) {
+        Ss1[i] = S[i][0] * s1[0] + S[i][1] * s1[1] + S[i][2] * s1[2];
+        Ss2[i] = S[i][0] * s2[0] + S[i][1] * s2[1] + S[i][2] * s2[2];
+    }
+    const double a11 = s1[0] * Ss1[0] + s1[1] * Ss1[1] + s1[2] * Ss1[2];
+    const double a22 = s2[0] * Ss2[0] + s2[1] * Ss2[1] + s2[2] * Ss2[2];
+    const double a12 = 0.5 * ((s1[0] * Ss2[0] + s1[1] * Ss2[1] + s1[2] * Ss2[2]) + (s2[0] * Ss1[0] + s2[1] * Ss1[1] + s2[2] * Ss1[2]));
+    const double mid = 0.5 * (a11 + a22), d = std::hypot(0.5 * (a11 - a22), a12);
+    const double eta2 = mid - d, eta3 = mid + d;
+    // eta2's eigenvector in the plane: orthogonal to the larger row of [[a11-eta2, a12], [a12, a22-eta2]]
+    const double r1x = a11 - eta2, r1y = a12, r2x = a12, r2y = a22 - eta2;
+    const double q1 = r1x * r1x + r1y * r1y, q2 = r2x * r2x + r2y * r2y;
+    double y0, y1;
+    if ((q1 > q2 ? q1 : q2) <= 1.0e-60 * n2) { y0 = 1.0; y1 = 0.0; }          // eta2 == eta3: any basis of the plane
+    else if (q1 >= q2) { const double nq = std::sqrt(q1); y0 = -r1y / nq; y1 = r1x / nq; }
+    else               { const double nq = std::sqrt(q2); y0 = -r2y / nq; y1 = r2x / nq; }
+    double v2[3];
+    for (int c = 0; c < 3; ++c) v2[c] = y0 * s1[c] + y1 * s2[c];
+    const double v3[3] = { v1[1] * v2[2] - v1[2] * v2[1], v1[2] * v2[0] - v1[0] * v2[2], v1[0] * v2[1] - v1[1] * v2[0] };
+    const double isc = 1.0 / sc;                                 // a power of two: exact
+    w[0] = (m + eta1) * isc; w[1] = (m + eta2) * isc; w[2] = (m + eta3) * isc;
+    for (int i = 0; i < 3; ++i) { V[i][0] = v1[i]; V[i][1] = v2[i]; V[i][2] = v3[i]; }
 }
 
 inline void voigtToMat(const double v[6], double M[3][3])
@@ -1690,6 +1777,18 @@ struct PieceCapture {
     double w[3] = {0, 0, 0};
     double V[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     PrincipalResult pr;
+};
+
+// Ladruno WP-295: the elastic trial sig_tr = sig_n + C:deps of ONE (sig_n, deps) and its eig3sym, computed once.
+// detPieces (through trialOvershoot) fills it; the deterministic map's direct return on the SAME (sig_n, deps) (n = 1,
+// and the ladder-exhausted fallback) reads it instead of predicting and decomposing again. Same inputs, same
+// deterministic functions, so the same bits: it removes a decomposition, not a value. valid = false when detPieces did
+// not predict (Params::subIncrForceN > 0 pins n without a trial).
+struct TrialEig {
+    bool valid = false;
+    double sig_tr[6] = {0, 0, 0, 0, 0, 0};
+    double w[3] = {0, 0, 0};
+    double V[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
 };
 
 // ---------------------------------------------------------------------------
@@ -2142,7 +2241,8 @@ inline double betaC(const double sig_pr[3], double kp, const Params& mp)
 // ---------------------------------------------------------------------------
 inline void damagedUpdate(const Params& mp, const State& in, const double sig_eff[6], double kp,
                           const double eps_new[6], State& out,
-                          double* wtOut = nullptr, double* wcOut = nullptr)
+                          double* wtOut = nullptr, double* wcOut = nullptr,
+                          double* wEffOut = nullptr, double (*VEffOut)[3] = nullptr)
 {
     const double eps0 = mp.ft / mp.E;
     const double eps_fc = epsFcOf(mp);
@@ -2150,6 +2250,9 @@ inline void damagedUpdate(const Params& mp, const State& in, const double sig_ef
     double A[3][3], w[3], V[3][3];
     voigtToMat(sig_eff, A);
     eig3sym(A, w, V);
+    // WP-295: hand sig_eff's spectral pair to the damaged tangent of the same sig_eff (one decomposition, not two)
+    if (wEffOut) for (int a = 0; a < 3; ++a) wEffOut[a] = w[a];
+    if (VEffOut) for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) VEffOut[i][j] = V[i][j];
 
     double et, ac, xs; damageDrivers(w, mp, et, ac, xs);
 
@@ -2531,7 +2634,7 @@ inline void tensileDamageWeightGrad(const Params& mp, const double depl6[6], con
 // TENSION-DEAD point (returnMap re-bases `in` on the trial: eps = new strain, sigEff = sig_tr) the return map runs on
 // the compressive remainder of the trial with a zero increment. (#877 also used it to pin the piece count of the
 // damaged tangent's micro-FDs through the return map, rmForFD; F2 replaced those by closed forms.)
-inline int detPieces(const Params& mp, const double sig_n[6], const double deps[6], double kp_n);
+inline int detPieces(const Params& mp, const double sig_n[6], const double deps[6], double kp_n, TrialEig* te = nullptr);
 
 inline int rmPiecesFD(const Params& mp, const State& in, const double d[6])
 {
@@ -2555,7 +2658,8 @@ inline int rmPiecesFD(const Params& mp, const State& in, const double d[6])
 // damagedTangent runs no return map at all.
 inline void damagedTangent(const Params& mp, const State& in, const double sig_eff[6],
                            const double eps_new[6], double kp_new, const double Ceff[6][6],
-                           const double dkpDeps[6], double D6[6][6])
+                           const double dkpDeps[6], double D6[6][6],
+                           const double* wEff = nullptr, const double (*VEff)[3] = nullptr)
 {
     static const double W6[6] = {1.0, 1.0, 1.0, 2.0, 2.0, 2.0};
     const double eps0   = mp.ft / mp.E;
@@ -2563,9 +2667,16 @@ inline void damagedTangent(const Params& mp, const State& in, const double sig_e
     const double eps_fc = epsFcOf(mp);
     const bool bilin = (mp.tensionLaw == 1);
 
-    double A[3][3], w[3], V[3][3];
-    voigtToMat(sig_eff, A);
-    eig3sym(A, w, V);
+    // WP-295: wEff/VEff (both or neither) = eig3sym(sig_eff) as damagedUpdate already computed it for this sig_eff
+    double w[3], V[3][3];
+    if (wEff && VEff) {
+        for (int a = 0; a < 3; ++a) w[a] = wEff[a];
+        for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) V[i][j] = VEff[i][j];
+    } else {
+        double A[3][3];
+        voigtToMat(sig_eff, A);
+        eig3sym(A, w, V);
+    }
     double et, ac, xs; damageDrivers(w, mp, et, ac, xs);
 
     // plastic-strain INCREMENT (tensor Voigt) + its Frobenius norm (== ddot6 with W6)
@@ -2902,7 +3013,8 @@ inline void damagedTangent(const Params& mp, const State& in, const double sig_e
 // ---------------------------------------------------------------------------
 inline int returnMapTensor1(const Params& mp, const double sig_n[6], const double deps[6], double kp_n,
                             bool hardening, double sig_new[6], double& kp_new, double Dtan6[6][6],
-                            bool doTangent, PieceSens* ps = nullptr, PieceCapture* cap = nullptr);
+                            bool doTangent, PieceSens* ps = nullptr, PieceCapture* cap = nullptr,
+                            const TrialEig* pre = nullptr);
 
 inline int returnMapTensorAdaptive(const Params& mp, const double sig_n[6], const double deps[6], double kp_n,
                                    bool hardening, double sig_new[6], double& kp_new, double Dtan6[6][6],
@@ -2980,22 +3092,29 @@ inline int returnMapTensorSchedule(const Params& mp, const double sig_n[6], cons
 }
 
 // Dimensionless yield-function value f_tr of the ELASTIC TRIAL (the same f_tr returnMapHardening tests).
-inline double trialOvershoot(const Params& mp, const double sig_n[6], const double deps[6], double kp_n)
+inline double trialOvershoot(const Params& mp, const double sig_n[6], const double deps[6], double kp_n,
+                             TrialEig* te = nullptr)
 {
-    double sig_tr[6]; elasticPredTensor(sig_n, deps, mp, sig_tr);
-    double A[3][3], w[3], V[3][3]; voigtToMat(sig_tr, A); eig3sym(A, w, V);
+    TrialEig loc;
+    TrialEig& t = te ? *te : loc;
+    double* sig_tr = t.sig_tr; double* w = t.w;
+    elasticPredTensor(sig_n, deps, mp, sig_tr);
+    double A[3][3]; voigtToMat(sig_tr, A); eig3sym(A, w, t.V);
+    t.valid = true;
     double sv[6] = {w[0], w[1], w[2], 0.0, 0.0, 0.0}, xi, rho, th;
     invariants(sv, xi, rho, th);
     return yfInvHard(xi, rho, lodeR(th, mp.e), kp_n, mp);
 }
 
 // The deterministic piece count n = clamp(ceil(f_tr/c), 1, nmax) of a (state, increment); Params::subIncrForceN > 0 pins it.
-inline int detPieces(const Params& mp, const double sig_n[6], const double deps[6], double kp_n)
+// te (optional, WP-295): the trial and its decomposition, for the direct return on the same (sig_n, deps).
+inline int detPieces(const Params& mp, const double sig_n[6], const double deps[6], double kp_n, TrialEig* te)
 {
+    if (te) te->valid = false;
     if (mp.subIncrForceN > 0) return mp.subIncrForceN;
     const double c = (mp.subIncrC > 0.0) ? mp.subIncrC : 0.3;
     const int nmaxP = (mp.subIncrMaxPieces > 0) ? mp.subIncrMaxPieces : 64;
-    const double fTr = trialOvershoot(mp, sig_n, deps, kp_n);
+    const double fTr = trialOvershoot(mp, sig_n, deps, kp_n, te);
     int n = 1;
     if (fTr > 0.0) { const double q = std::ceil(fTr / c); n = (q >= (double)nmaxP) ? nmaxP : (q < 1.0 ? 1 : (int)q); }
     return n;
@@ -3029,11 +3148,13 @@ inline int returnMapTensorDet(const Params& mp, const double sig_n[6], const dou
     // WP-260c2: with cap, the top-level DIRECT returns (n == 1, the last-resort fallback) capture their tangent inputs
     // instead of forming it (the lazy tangent forms it from cap later); the chains below still form theirs.
     const bool wantKd = wantK && cap == nullptr;
-    const int n = detPieces(mp, sig_n, deps, kp_n);
+    TrialEig te;                                             // WP-295: the trial, decomposed once for n and the direct return
+    const int n = detPieces(mp, sig_n, deps, kp_n, &te);
+    const TrialEig* pre = te.valid ? &te : nullptr;
     if (n == 1) {
         PieceSens ps1;
         const int st = returnMapTensor1(mp, sig_n, deps, kp_n, true, sig_new, kp_new, Dtan6, doTangent, wantKd ? &ps1 : nullptr,
-                                        cap);
+                                        cap, pre);
         if (st == 0) { if (subInfo) *subInfo = 0; if (wantKd) directKappaRow(ps1, mp, dkpDeps); return 0; }
     }
     const int levels[3] = { n, 2 * n, 4 * n };
@@ -3100,7 +3221,7 @@ inline int returnMapTensorDet(const Params& mp, const double sig_n[6], const dou
                                        wrtStart, cap);
     PieceSens ps0;
     const int st0 = returnMapTensor1(mp, sig_n, deps, kp_n, true, sig_new, kp_new, Dtan6, doTangent, wantKd ? &ps0 : nullptr,
-                                     cap);
+                                     cap, pre);
     if (subInfo) *subInfo = (st0 == 0) ? 0 : -1;
     if (st0 == 0 && wantKd) directKappaRow(ps0, mp, dkpDeps);
     return st0;
@@ -3200,15 +3321,20 @@ inline int returnMapTensorAdaptive(const Params& mp, const double sig_n[6], cons
 
 inline int returnMapTensor1(const Params& mp, const double sig_n[6], const double deps[6], double kp_n,
                             bool hardening, double sig_new[6], double& kp_new, double Dtan6[6][6],
-                            bool doTangent, PieceSens* ps, PieceCapture* cap)
+                            bool doTangent, PieceSens* ps, PieceCapture* cap, const TrialEig* pre)
 {
     ++kernelCallCounters().pieceReturns;
     if (ps) *ps = PieceSens();
-    double sig_tr[6];
-    elasticPredTensor(sig_n, deps, mp, sig_tr);
-    double A[3][3], w[3], V[3][3];
-    voigtToMat(sig_tr, A);
-    eig3sym(A, w, V);
+    double sig_tr[6], w[3], V[3][3];
+    if (pre) {                                               // WP-295: detPieces' trial of this same (sig_n, deps)
+        for (int i = 0; i < 6; ++i) sig_tr[i] = pre->sig_tr[i];
+        for (int a = 0; a < 3; ++a) { w[a] = pre->w[a]; for (int b = 0; b < 3; ++b) V[a][b] = pre->V[a][b]; }
+    } else {
+        elasticPredTensor(sig_n, deps, mp, sig_tr);
+        double A[3][3];
+        voigtToMat(sig_tr, A);
+        eig3sym(A, w, V);
+    }
 
     PrincipalResult pr = hardening ? returnMapHardening(w, mp, kp_n) : returnMapPrincipal(w, mp);
     kp_new = hardening ? pr.kp : kp_n;
@@ -3335,6 +3461,8 @@ struct TangentPlan {
     double sigEff[6] = {0, 0, 0, 0, 0, 0};  // the effective stress,
     double strain[6] = {0, 0, 0, 0, 0, 0};  // the trial strain,
     double kp = 0.0;                        // kappa_p
+    double wEff[3] = {0, 0, 0};             // TIER1 (WP-295): eig3sym(sigEff) from damagedUpdate, read by damagedTangent
+    double VEff[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     double w[3] = {0, 0, 0};                // IMPLEX: the extrapolated effective stress's spectral pair
     double V[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     double wtX = 0.0, wcX = 0.0;            // IMPLEX: the frozen damages
@@ -3373,6 +3501,9 @@ inline int effectiveReturn(const Params& mp, const double strain[6], const State
     double cutW[3] = {0, 0, 0}, cutV[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     double sigPlus[6] = {0, 0, 0, 0, 0, 0}, sigMinus[6] = {0, 0, 0, 0, 0, 0};
     if (cutT) {
+        // WP-295 kept: this decomposes sig_tr; the return map below decomposes sigMinus = V diag(min(w,0)) V^T, a DIFFERENT
+        // tensor (reassembled, so its eig3sym equals (min(w,0), V) only to round-off). Feeding (min(w,0), V) to the return
+        // map would move its values, so it is not a redundant decomposition.
         double sigTr[6]; elasticPredTensor(inRaw.sigEff, deps, mp, sigTr);
         double A[3][3]; voigtToMat(sigTr, A); eig3sym(A, cutW, cutV);
         double sm[3], sq[3];
@@ -3539,7 +3670,8 @@ inline int returnMap(const Params& mp, const double strain[6], const State& inRa
     out.kp = kp_new;
     // (2) IMPLICIT P2 dual-damage NOMINAL stress (writes out.sig + the damage history). Unilateral by re-split.
     double wt_impl = 0.0, wc_impl = 0.0;
-    damagedUpdate(mp, in, sig_eff, kp_new, strain, out, &wt_impl, &wc_impl);
+    double wEff[3], VEff[3][3];                        // WP-295: sig_eff's spectral pair, for damagedTangent
+    damagedUpdate(mp, in, sig_eff, kp_new, strain, out, &wt_impl, &wc_impl, wEff, VEff);
     // carry the committed IMPLICIT damage + the per-variable increments for the next IMPL-EX extrapolation
     out.wt = wt_impl; out.wc = wc_impl;
     out.dwt = wt_impl - in.wt; out.dwc = wc_impl - in.wc;
@@ -3558,10 +3690,11 @@ inline int returnMap(const Params& mp, const double strain[6], const State& inRa
             plan->kind = TangentPlan::TIER1; plan->status = status;
             plan->in = in; plan->kp = kp_new;
             for (int i = 0; i < 6; ++i) { plan->sigEff[i] = sig_eff[i]; plan->strain[i] = strain[i]; }
+            for (int a = 0; a < 3; ++a) { plan->wEff[a] = wEff[a]; for (int b = 0; b < 3; ++b) plan->VEff[a][b] = VEff[a][b]; }
         } else if (doTangent && status == 0) {
             double Ceff[6][6];
             for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) Ceff[i][j] = Dtan6[i][j];
-            damagedTangent(mp, in, sig_eff, strain, kp_new, Ceff, dkp, Dtan6);
+            damagedTangent(mp, in, sig_eff, strain, kp_new, Ceff, dkp, Dtan6, wEff, VEff);
         }
         return status;
     }
@@ -3659,7 +3792,7 @@ inline void planTangent(const Params& mp, const TangentPlan& plan, double Dtan6[
     }
     if (plan.dl) dlBlendTangent(mp, plan.dlBeta, Ceff, dkp);
     if (plan.cutT) cutTangent(mp, plan.cutW, plan.cutV, Ceff, dkp);
-    damagedTangent(mp, plan.in, plan.sigEff, plan.strain, plan.kp, Ceff, dkp, Dtan6);
+    damagedTangent(mp, plan.in, plan.sigEff, plan.strain, plan.kp, Ceff, dkp, Dtan6, plan.wEff, plan.VEff);
 }
 
 // The deterministic piece count that returnMap(mp, strain, inRaw, ...) uses for its (first) return map -- for tests and
@@ -3804,7 +3937,8 @@ inline int driveConfinedFiber(const Params& mp, double strain[6], const State& i
         for (int i = 0; i < 6; ++i) { out.eps[i] = strain[i]; out.sigEff[i] = sig_eff[i]; sigEffImpl[i] = sig_eff[i]; }
         out.kp = kp_new;
         double wt_impl = 0.0, wc_impl = 0.0;
-        damagedUpdate(mp, in, sig_eff, kp_new, strain, out, &wt_impl, &wc_impl);
+        double wEff[3], VEff[3][3];                                  // WP-295: one decomposition of sig_eff, not two
+        damagedUpdate(mp, in, sig_eff, kp_new, strain, out, &wt_impl, &wc_impl, wEff, VEff);
         for (int i = 0; i < 6; ++i) sigma[i] = out.sig[i];
         out.wt = wt_impl; out.wc = wc_impl; out.dwt = wt_impl - in.wt; out.dwc = wc_impl - in.wc;
         { double epl[6], epl_n[6];
@@ -3812,7 +3946,7 @@ inline int driveConfinedFiber(const Params& mp, double strain[6], const State& i
           plasticStrain6(in.sigEff,  in.eps,  mp, epl_n);
           for (int i = 0; i < 6; ++i) out.depl[i] = epl[i] - epl_n[i]; }
         out.dt_n = (dt > 0.0) ? dt : in.dt_n;
-        if (doTangent && status == 0) damagedTangent(mp, in, sig_eff, strain, kp_new, Ceff, dkpF, Cdam);
+        if (doTangent && status == 0) damagedTangent(mp, in, sig_eff, strain, kp_new, Ceff, dkpF, Cdam, wEff, VEff);
     }
 
     if (doTangent) {
