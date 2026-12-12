@@ -154,6 +154,11 @@ class LadrunoBrick : public Element {
   int revertToLastCommit(void);
   int revertToStart(void);
   int update(void);
+  // Ladruno WP-296 (ADR-296 D5): ladrunoActivate switches the upstream flag;
+  // nothing in this element needs refreshing, so the hooks are no-ops (and the
+  // upstream one-time "onActivate not implemented" notice stays quiet).
+  void onActivate(void) {}
+  void onDeactivate(void) {}
 
   void Print(OPS_Stream &s, int flag);
 

@@ -346,6 +346,7 @@ extern int OPS_LadrunoEndAugment(void);             // ADR-41 D1
 //    its integrators in theStaticIntegrator / theTransientIntegrator below.
 #include <LadrunoSolverQuery.h>
 #include <LadrunoSymmetryGuardQuery.h>   // Ladruno WP-221: same shape, takes theSOE
+#include <LadrunoActivation.h>          // Ladruno WP-296: shared ladrunoActivate
 
 extern void OPS_SetReliabilityDomain(ReliabilityDomain *);
 
@@ -7557,6 +7558,19 @@ ladrunoSymmetryGuard(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Ch
 {
     OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);
     if (Ladruno::symmetryGuardCommand(theSOE, theEigenSOE) < 0)
+	    return TCL_ERROR;
+    return TCL_OK;
+}
+
+// Ladruno WP-296 (ADR-296): classic-Tcl twin of OPS_LadrunoActivate. The
+// shared core answers through OPS_SetIntOutput, which APPENDS to the Tcl
+// result here, so the result is reset first.
+int
+ladrunoActivate(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv)
+{
+    OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);
+    Tcl_ResetResult(interp);
+    if (Ladruno::activateCommand(&theDomain) < 0)
 	    return TCL_ERROR;
     return TCL_OK;
 }

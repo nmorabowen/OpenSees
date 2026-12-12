@@ -109,6 +109,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #include <LadrunoDynamicRelaxation.h> // Ladruno: rung-5 DR settling/micro-burst query command
 #include <LadrunoSolverQuery.h>       // Ladruno (#729): shared ladrunoArcLength/ladrunoDR dispatch
 #include <LadrunoSymmetryGuardQuery.h>   // Ladruno WP-221: shared ladrunoSymmetryGuard
+#include <LadrunoActivation.h>          // Ladruno WP-296: shared ladrunoActivate
 #include <LadrunoStaggeredDriver.h>   // Ladruno (ADR-73 P2): iterated fixed-stress overlay driver
 #include <classTags.h>               // Ladruno: INTEGRATOR_TAGS_LadrunoArcLength guard
 #include <PFEMSolver.h>
@@ -3685,6 +3686,14 @@ int OPS_LadrunoSymmetryGuard()
 {
     if (cmds == 0) return 0;
     return Ladruno::symmetryGuardCommand(cmds->getSOE(), cmds->getEigenSOE());
+}
+
+// Ladruno WP-296 (ADR-296): element activation that keeps the sparsity; the
+// command is shared with classic Tcl (SRC/domain/domain/LadrunoActivation.h).
+int OPS_LadrunoActivate()
+{
+    if (cmds == 0) return 0;
+    return Ladruno::activateCommand(cmds->getDomain());
 }
 
 
