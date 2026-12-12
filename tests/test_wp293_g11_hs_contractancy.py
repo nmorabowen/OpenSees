@@ -151,9 +151,12 @@ def _drained(mat, n, eps_end, extension=False):
 
     With -lodeShape mn this rig loses its global tangent at the step that crosses the failure line (the axial Schur
     complement is exactly 0 there: a singular FullGeneral factorization at steps 287-319 of 500; the build before G11
-    fails at the same steps with the default rule: pre-existing, wave-c/G11 declarations_after.md amendment 2). A path
-    ends at the first failed analyze ONLY under mn and if the last committed point is within 1e-3 of the failure line
-    in s; any other failure fails."""
+    fails at the same steps with the default rule: pre-existing, wave-c/G11 declarations_after.md amendment 2). On
+    Ubuntu (gcc) the mc rig meets the same singular Schur complement at the failure line too: Zone-A run 48932048125,
+    test_psi_mode_rate_in_the_binary[mc], step 403, s_end = 0.4999999999999284 (sin 30 = 0.5; analyze -2, singular
+    FullGenLinLapackSolver); on Windows the mc path completes. Owner decision Z2 (2026-12-12): a path ends at the first
+    failed analyze, under mc or mn, only if the last committed point is within 1e-3 of the failure line in s; any
+    other failure fails."""
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     for i, xyz in enumerate(CUBE, 1):
@@ -193,7 +196,7 @@ def _drained(mat, n, eps_end, extension=False):
         if ops.analyze(1) != 0:
             c = -rows[-1][0][:3]
             s_end = (max(c) - min(c)) / (max(c) + min(c))
-            assert "mn" in mat and s_end >= sphi - 1.0e-3, (mat, k, s_end)
+            assert s_end >= sphi - 1.0e-3, (mat, k, s_end)
             break
         rows.append((np.array(_r("stress")), np.array(_r("strain")), _r("gamma_p")[0]))
     ops.wipe()

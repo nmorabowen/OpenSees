@@ -227,12 +227,16 @@ def test_probe_d_cap_case():
 @pytest.mark.parametrize("key,c", [("A", 20.0), ("B", 20.0), ("A", 0.0)])
 def test_default_is_mean_bit_for_bit(key, c):
     """T-ID1: no -tension and -tension mean are the same material, hex for hex (stress, tangent, gamma_p, p_p,
-    regime), and the before-build maxima of probes A and B do not move."""
+    regime) on every platform, and on Windows the before-build maxima of probes A and B do not move."""
     a = _run(_mat(c=c), key)
     b = _run(_mat(c=c, extra=("-tension", "mean")), key)
     for w in ("stress", "tangent", "gamma_p", "p_p", "regime"):
         assert _hex(a, w) == _hex(b, w), w
-    if c > 0.0:
+    # MEAN_A_MAX / MEAN_B_MAX were recorded on Windows (MSVC build). Zone-A run 48932048125 (Ubuntu, gcc) kept the
+    # default == mean identity above hex for hex but ended probe B at 8.262011716349614 = 0x1.086266651c7e5p+3, a
+    # few ulps from the Windows pin (probe A matched): a cross-platform round-off difference, not a default change.
+    # Owner decision Z1 (2026-12-12): the pinned maxima are compared on Windows only.
+    if c > 0.0 and sys.platform == "win32":
         mx = max(_smax(r["stress"]) for r in a)
         assert mx.hex() == (MEAN_A_MAX if key == "A" else MEAN_B_MAX), mx
 
