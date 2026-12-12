@@ -236,6 +236,8 @@ def test_default_is_mean_bit_for_bit(key, c):
     # default == mean identity above hex for hex but ended probe B at 8.262011716349614 = 0x1.086266651c7e5p+3, a
     # few ulps from the Windows pin (probe A matched): a cross-platform round-off difference, not a default change.
     # Owner decision Z1 (2026-12-12): the pinned maxima are compared on Windows only.
+    # ci-coverage: partial -- the default == mean hex identity runs everywhere; the MSVC maxima pin is Windows-only
+    # (local-only until a Windows CI job exists, WP-143).
     if c > 0.0 and sys.platform == "win32":
         mx = max(_smax(r["stress"]) for r in a)
         assert mx.hex() == (MEAN_A_MAX if key == "A" else MEAN_B_MAX), mx
