@@ -28,6 +28,9 @@
 //   ORIGIN (WP-285 G08) Masing splits of a flipped HSsmall point (e_dev_ref = dev(eps0) != 0), no
 //         / full / partial reset: dGe_deps vs FD, the flipped point against its -sig03 twin, and
 //         the pre-WP-268 transcription (which measures from the origin) missing the twin.
+//   PHI0 / PHI0MUT / PHI0ISO (WP-293 G13) phi = 0: the regime sens and C_alg against an independent
+//         dual chain; PHI0ISO the isotropic gamma_p-virgin tension tangent (owner decision Q1(a)) against the
+//         one-sided limit along TXC, as QTR0VT.
 //
 // Every metric is max|A - B| / max|B| (B the dual); sens entries are first scaled to
 // (MPa of p, q) per relative change of (p_tr, q_tr, x, Ge).
@@ -614,6 +617,13 @@ static void reconstruct(const HSParams& p, const Trial& t, int regime, double ga
       double c_hyp0 = std::max(0.0, 2.0 / p.Ei_ref - 2.0 / p.Eur_ref);
       double a_sh = 3.0 * t.Ge * c_hyp0 * t.Ths / (s_v * c_gam);
       scale_t = std::max(0.0, std::min(1.0, sens[1][1] / (1.0 + a_sh * sens[1][1])));
+    } else if (p.phi0 && regime == REGIME_TENSION && gamma_p_n <= 1.0e-12) {
+      // WP-293 (G13, owner decision Q1(a) 2026-12-12): the phi = 0 tension block's one-sided limit, 1/(1 + A)
+      double c_gam = 0.0, dc_dx_v = 0.0, dc_ds_v = 0.0;
+      gamma_factor<double>(t.k1, t.dk1_dx, 0.0, c_gam, dc_dx_v, dc_ds_v);
+      double c_hyp0 = std::max(0.0, 2.0 / p.Ei_ref - 2.0 / p.Eur_ref);
+      double a_sh = 3.0 * t.Ge * c_hyp0 * t.Ths / c_gam;
+      scale_t = 1.0 / (1.0 + a_sh);
     }
     double grad_p[6];
     for (int j = 0; j < 6; ++j) grad_p[j] = sens[0][0] * (I6[j] / 3.0);
@@ -1452,6 +1462,242 @@ static void rankine_direct_leg(const std::string& name, const HSParams& p, doubl
   worst_rk_sens = std::max(worst_rk_sens, err_s);
   gate(resid <= 1.0e-11, "rk_resid", name, resid, 1.0e-11);
   gate(err_s <= 1.0e-12, "rk_sens", name, err_s, 1.0e-12);
+}
+
+// ---- WP-293 (G13): phi = 0 (solve_phi0_q) -------------------------------------------------------------------------
+// Independent of the kernel's phi_shear: the phi = 0 hyperbola is transcribed here from the spec (s = 1, qf0 = 2c,
+// qa = qf0 / Rf): Phi(q) = (2 / (Ei (1 - r)) - 2 / Eur) Ths q, r = Ths q Rf / (2c); c_gam = 3 k1 (psi_m = 0); the Lode
+// factors from lode_T. Modes: 0 q = q_tr, 1 the shear root R(q) = Phi(q) - gamma_p_n - c_gam (q_tr - q) / (3 Ge) = 0
+// (sens by an IFT at the shipped root), 2 the failure line q = qf0 / Theta. p = p_tr, or p_cut = -sigma_t in tension.
+// Per full row: the shipped sens (solve_phi0_q, p row (1,0,0,0) or 0) vs the dual (rel_sens) 1e-12; the kernel's
+// C_alg vs the dual chain strain -> trial -> (p, q) -> stress (+ 1e-3 C_e at the detached tension mode 2) 1e-12; the
+// stress 1e-13; recon_bitid: the transcription of the shared reconstruction with the shipped sens (+ the floor) == the
+// kernel's C_alg bit for bit (the phi = 0 block hands (p, q, sens) to step 4). MUT rows: the x column of the q row
+// dropped at an mc point off the meridians must miss the dual chain by > 1e-6. Bars fixed before the first run
+// (wave-c/G13/declarations_after.md). Owner amendments 2026-12-12: A3, the rows exactly on a meridian (x = +-1:
+// shear TXC, shear TXE) are full-only (sens printed, sens_gated=0): lode_T's clamp hs_min(1, x) cuts the x lane there,
+// while dx/dsig = 0 keeps the full chain exact; the sens rows sit off the meridian (a 2e-6 gamma_xy, x = +-(1 -
+// 6.67e-13)), every gate on. A2(a), the full rows phi0_shear_txc_mc, phi0_shear_txe_{mc,mn} and phi0_tension_q1_mc
+// are the exact gate of the kernel_check FD rows at the same states, whose FD is truncation-bound there.
+static double worst_p0_sens = 0.0, worst_p0_full = 0.0, least_p0_mut = 1.0e300;
+static int n_p0_rows = 0, n_p0_mut = 0;
+
+template <class D>
+static D phi0_Phi(const HSParams& p, const D& q, const D& Ths) {
+  D r = Ths * q * (p.Rf / (2.0 * p.c));
+  return (2.0 / (p.Ei_ref * (1.0 - r)) - 2.0 / p.Eur_ref) * (Ths * q);
+}
+
+template <class D>
+static void phi0_dual_pq(const HSParams& p, int mode, double q_sol, bool tens, const D& ptr, const D& qtr, const D& x,
+                         const D& Ge, double gamma_p_n, D& P, D& Q) {
+  D Th, k3, Ths, k1;
+  lode_T(p, x, Th, k3, Ths, k1);
+  P = tens ? D(-p.sigma_t) : ptr;
+  if (mode == 0) {
+    Q = qtr;
+  } else if (mode == 2) {
+    Q = (2.0 * p.c) / Th;
+  } else {
+    typedef Dual<1> D1;
+    D qv(q_sol);
+    D R = phi0_Phi<D>(p, qv, Ths) - gamma_p_n - 3.0 * k1 * ((qtr - qv) / (3.0 * Ge));
+    D1 q1 = D1::variable(q_sol, 0);
+    D1 R1 = phi0_Phi<D1>(p, q1, D1(value(Ths))) - gamma_p_n -
+            3.0 * value(k1) * ((D1(value(qtr)) - q1) / (3.0 * value(Ge)));
+    const double Rq = R1.d[0];
+    Q = D(q_sol);
+    for (std::size_t i = 0; i < sizeof(Q.d) / sizeof(Q.d[0]); ++i) Q.d[i] = -R.d[i] / Rq;
+  }
+}
+
+// the dual chain strain -> stress of a phi = 0 return; Cd without the floor
+static void phi0_chain(const HSParams& p, const HSState& st, const double eps[6], const Trial& t, int mode, double q_sol,
+                       bool tens, double Cd[6][6], double sig_d[6]) {
+  D8 E[6], dep[6];
+  for (int j = 0; j < 6; ++j) E[j] = D8::variable(eps[j], 2 + j);
+  D8 Ge(t.Ge);
+  for (int j = 0; j < 6; ++j) Ge.d[2 + j] = t.dGe[j];
+  D8 Ke = (p.Kur_ref / p.Gur_ref) * Ge;
+  for (int j = 0; j < 6; ++j) dep[j] = E[j] - st.eps[j];
+  D8 dv = dep[0] + dep[1] + dep[2];
+  D8 dd[6] = {dep[0] - dv / 3.0, dep[1] - dv / 3.0, dep[2] - dv / 3.0, 0.5 * dep[3], 0.5 * dep[4], 0.5 * dep[5]};
+  D8 str[6], ptr, qtr, x, P, Q, sig[6];
+  for (int i = 0; i < 6; ++i) str[i] = st.sig[i] + Ke * dv * I6[i] + 2.0 * Ge * dd[i];
+  invariants_T(str, ptr, qtr, x);
+  phi0_dual_pq<D8>(p, mode, q_sol, tens, ptr, qtr, x, Ge, st.gamma_p, P, Q);
+  for (int i = 0; i < 6; ++i) sig[i] = P * I6[i] + (Q / qtr) * (str[i] - ptr * I6[i]);
+  for (int i = 0; i < 6; ++i) {
+    sig_d[i] = value(sig[i]);
+    for (int j = 0; j < 6; ++j) Cd[i][j] = sig[i].d[2 + j];
+  }
+}
+
+static void phi0_full_leg(const std::string& name, const HSParams& p, const HSState& st, const double eps[6],
+                          int want_reg, int want_mode, bool mut = false, bool sens_gated = true) {
+  HSState st_new;
+  double C_k[6][6];
+  const int reg = return_map_3d_comp(p, st, eps, st_new, C_k);
+  Trial t;
+  make_trial(p, st, eps, t);
+  double q_sol = 0.0, dg = 0.0, sq[4] = {0.0, 0.0, 0.0, 0.0};
+  int mode = -1;
+  const bool ok_solve = solve_phi0_q(p, t.q_tr, t.Theta, t.dTheta_dx, t.k3, t.dk3_dx, t.Ths, t.dThs_dx, t.k1,
+                                     t.dk1_dx, t.Ge, st.gamma_p, q_sol, dg, sq, &mode);
+  if (reg != want_reg || !ok_solve || mode != want_mode) {
+    std::printf("FAILPHI0 %s regime=%d mode=%d want=%d/%d\n", name.c_str(), reg, mode, want_reg, want_mode);
+    ++n_fail;
+    return;
+  }
+  const bool tens = reg == REGIME_TENSION;
+  const bool det = tens && mode == 2;
+  const double p_sol = tens ? -p.sigma_t : t.p_tr;
+  double sens_h[2][4] = {{tens ? 0.0 : 1.0, 0.0, 0.0, 0.0}, {sq[0], sq[1], sq[2], sq[3]}};
+  double Cd[6][6], sig_d[6];
+  phi0_chain(p, st, eps, t, mode, q_sol, tens, Cd, sig_d);
+  if (det)
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) Cd[i][j] += 1.0e-3 * t.C_e[i][j];
+  if (mut) {   // the x column of the q row dropped: must miss
+    sens_h[1][2] = 0.0;
+    double C_m[6][6];
+    reconstruct(p, t, reg, st.gamma_p, p_sol, q_sol, sens_h, C_m);
+    if (det)
+      for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j) C_m[i][j] += 1.0e-3 * t.C_e[i][j];
+    const double miss = rel66(C_m, Cd);
+    std::printf("PHI0MUT %s miss=%.3e\n", name.c_str(), miss);
+    ++n_p0_mut;
+    least_p0_mut = std::min(least_p0_mut, miss);
+    gate(miss > 1.0e-6, "phi0_mut_must_miss", name, miss, 1.0e-6);
+    return;
+  }
+  double C_rec[6][6];
+  reconstruct(p, t, reg, st.gamma_p, p_sol, q_sol, sens_h, C_rec);
+  if (det)
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) C_rec[i][j] += 1.0e-3 * t.C_e[i][j];
+  const bool rec_bitid = std::memcmp(C_rec, C_k, sizeof C_rec) == 0;
+  // sens by a Dual<5> on (p_tr, q_tr, x, Ge)
+  D5 ptr = D5::variable(t.p_tr, 0), qtr = D5::variable(t.q_tr, 1), x = D5::variable(t.x, 2);
+  D5 Ge = D5::variable(t.Ge, 3), P, Q;
+  phi0_dual_pq<D5>(p, mode, q_sol, tens, ptr, qtr, x, Ge, st.gamma_p, P, Q);
+  double sens_d[2][4];
+  for (int c = 0; c < 4; ++c) { sens_d[0][c] = P.d[c]; sens_d[1][c] = Q.d[c]; }
+  const double err_s = rel_sens(p, t, sens_h, sens_d);
+  const double err_f = rel66(C_k, Cd);
+  double sig_err = 0.0, sig_den = 0.0;
+  for (int i = 0; i < 6; ++i) {
+    sig_err = std::max(sig_err, std::fabs(sig_d[i] - st_new.sig[i]));
+    sig_den = std::max(sig_den, std::fabs(st_new.sig[i]));
+  }
+  const double err_sig = sig_err / std::max(1.0, sig_den);
+  std::printf("PHI0 %s regime=%d mode=%d sens=%.3e full=%.3e sig=%.3e recon_bitid=%d floor=%d sens_gated=%d\n",
+              name.c_str(), reg, mode, err_s, err_f, err_sig, rec_bitid ? 1 : 0, det ? 1 : 0, sens_gated ? 1 : 0);
+  ++n_p0_rows;
+  if (sens_gated) worst_p0_sens = std::max(worst_p0_sens, err_s);
+  worst_p0_full = std::max(worst_p0_full, err_f);
+  if (!rec_bitid) { std::printf("FAILRECON %s\n", name.c_str()); ++n_fail; }
+  if (sens_gated) gate(err_s <= 1.0e-12, "phi0_sens", name, err_s, 1.0e-12);
+  gate(err_f <= 1.0e-12, "phi0_full", name, err_f, 1.0e-12);
+  gate(err_sig <= 1.0e-13, "phi0_sig", name, err_sig, 1.0e-13);
+}
+
+// WP-293 (G13, owner decision Q1(a) 2026-12-12): the tangent at an isotropic gamma_p-virgin tension trial against the
+// one-sided limit along TXC, as the QTR0VT rows do for the cap (G15). The committed state sig_n = -110 - fl(Ke dv)
+// (a = 2^-8, dv = -3a) makes the trial of e0 = -a (1, 1, 1) exactly -110 I (q_tr == 0.0, mode 0; the kernel_check
+// G13 ISO construction). Row PHI0ISO phi0_iso_tension_<lode>:
+//   err         the kernel's C at e0 vs the dual chain at e0 + 1e-10 TXC (2, -1, -1), with the q root polished by
+//               Newton on this file's phi = 0 transcription (the shipped root stops at |R| < 1e-14, which alone
+//               would move the scale by ~2.5e-5 at q_tr 4.5e-6); <= 1e-6 (QTR0VT's bar; the gap is O(q_tr), 8.5e-8
+//               by an mpmath root);
+//   err_fd2     the kernel's C d vs the one-sided second-order FD of the kernel stress along d = TXC at h = 1e-7,
+//               <= 1e-6;
+//   err_old     the pre-Q1 tangent (old_isotropic_tangent with the mode-0 sens: scale 1) vs the same dual, > 1e-2;
+//   recon_bitid this file's step-4 transcription (with the mirrored phi = 0 arm) == the kernel's C bit for bit.
+// Not PHI0 rows (PHI0SUM keeps rows=18 mut=2).
+static void phi0_iso_leg(const std::string& L, const HSParams& p) {
+  const std::string name = "phi0_iso_tension_" + L;
+  const double a = 1.0 / 256.0;
+  const double Ge = p.Gur_ref * 1.0, Ke = (p.Kur_ref / p.Gur_ref) * Ge;
+  const double dv = (-a + -a) + -a, sn = -110.0 - Ke * dv;
+  const double sig_n[6] = {sn, sn, sn, 0.0, 0.0, 0.0};
+  const HSState st = init_state(p, sig_n, 1.0);
+  const double e0[6] = {-a, -a, -a, 0.0, 0.0, 0.0};
+  const double d_txc[6] = {2.0, -1.0, -1.0, 0.0, 0.0, 0.0};
+  HSState s0;
+  double C0[6][6];
+  const int reg0 = return_map_3d_comp(p, st, e0, s0, C0);
+  Trial t0;
+  make_trial(p, st, e0, t0);
+  double q0 = 0.0, dg0 = 0.0, sq0[4] = {0.0, 0.0, 0.0, 0.0};
+  int mode0 = -1;
+  solve_phi0_q(p, t0.q_tr, t0.Theta, t0.dTheta_dx, t0.k3, t0.dk3_dx, t0.Ths, t0.dThs_dx, t0.k1, t0.dk1_dx, t0.Ge,
+               st.gamma_p, q0, dg0, sq0, &mode0);
+  if (!(st.gamma_p <= 1.0e-12) || reg0 != REGIME_TENSION || !(t0.q_tr == 0.0) || mode0 != 0) {
+    std::printf("FAILPHI0ISO %s gamma_p=%.3e regime=%d q_tr=%.3e mode=%d\n", name.c_str(), st.gamma_p, reg0, t0.q_tr,
+                mode0);
+    ++n_fail;
+    return;
+  }
+  const double sens0[2][4] = {{0.0, 0.0, 0.0, 0.0}, {sq0[0], sq0[1], sq0[2], sq0[3]}};
+  double C_rec[6][6], C_old[6][6];
+  reconstruct(p, t0, reg0, st.gamma_p, -p.sigma_t, q0, sens0, C_rec);
+  const bool rec_bitid = std::memcmp(C_rec, C0, sizeof C_rec) == 0;
+  old_isotropic_tangent(t0, sens0, C_old);
+  // the dual chain at a 1e-10 TXC strain (mode 1), the root polished
+  double e_q[6];
+  for (int i = 0; i < 6; ++i) e_q[i] = e0[i] + 1.0e-10 * d_txc[i];
+  HSState s1;
+  double C1[6][6];
+  const int reg1 = return_map_3d_comp(p, st, e_q, s1, C1);
+  Trial t;
+  make_trial(p, st, e_q, t);
+  double q = 0.0, dg = 0.0, sq[4] = {0.0, 0.0, 0.0, 0.0};
+  int mode = -1;
+  solve_phi0_q(p, t.q_tr, t.Theta, t.dTheta_dx, t.k3, t.dk3_dx, t.Ths, t.dThs_dx, t.k1, t.dk1_dx, t.Ge, st.gamma_p,
+               q, dg, sq, &mode);
+  if (reg1 != REGIME_TENSION || mode != 1) {
+    std::printf("FAILPHI0ISO %s at_txc regime=%d mode=%d\n", name.c_str(), reg1, mode);
+    ++n_fail;
+    return;
+  }
+  typedef Dual<1> D1;
+  for (int it = 0; it < 30; ++it) {
+    D1 q1 = D1::variable(q, 0);
+    D1 R = phi0_Phi<D1>(p, q1, D1(t.Ths)) - st.gamma_p - 3.0 * t.k1 * ((D1(t.q_tr) - q1) / (3.0 * t.Ge));
+    const double dq = -value(R) / R.d[0];
+    q += dq;
+    if (std::fabs(dq) <= 1.0e-16 * std::fabs(q)) break;
+  }
+  double Cd[6][6], sd[6];
+  phi0_chain(p, st, e_q, t, 1, q, true, Cd, sd);
+  const double err = rel66(C0, Cd), err_old = rel66(C_old, Cd);
+  // one-sided FD2 of the kernel stress along TXC from the q_tr = 0 point
+  const double h = 1.0e-7;
+  double e1[6], e2[6];
+  for (int i = 0; i < 6; ++i) { e1[i] = e0[i] + h * d_txc[i]; e2[i] = e0[i] + 2.0 * h * d_txc[i]; }
+  HSState sa, sb;
+  double Ca[6][6], Cb[6][6];
+  return_map_3d_comp(p, st, e1, sa, Ca);
+  return_map_3d_comp(p, st, e2, sb, Cb);
+  double num = 0.0, den = 0.0;
+  for (int i = 0; i < 6; ++i) {
+    const double fd = (-3.0 * s0.sig[i] + 4.0 * sa.sig[i] - sb.sig[i]) / (2.0 * h);
+    double cd = 0.0;
+    for (int j = 0; j < 6; ++j) cd += C0[i][j] * d_txc[j];
+    num = std::max(num, std::fabs(fd - cd));
+    den = std::max(den, std::fabs(fd));
+  }
+  const double err_fd2 = num / den;
+  std::printf("PHI0ISO %s regime=%d mode=%d q_tr=%.2e q_tr_txc=%.2e mode_txc=%d err=%.3e err_fd2=%.3e err_old=%.3e "
+              "recon_bitid=%d C33_ratio=%.6f C33_ratio_old=%.6f\n",
+              name.c_str(), reg0, mode0, t0.q_tr, t.q_tr, mode, err, err_fd2, err_old, rec_bitid ? 1 : 0,
+              C0[3][3] / Cd[3][3], C_old[3][3] / Cd[3][3]);
+  if (!rec_bitid) { std::printf("FAILRECON %s\n", name.c_str()); ++n_fail; }
+  gate(err <= 1.0e-6, "phi0_iso_txc", name, err, 1.0e-6);
+  gate(err_fd2 <= 1.0e-6, "phi0_iso_txc_fd2", name, err_fd2, 1.0e-6);
+  gate(err_old > 1.0e-2, "phi0_iso_old_must_miss", name, err_old, 1.0e-2);
 }
 
 int main() {
@@ -2354,6 +2600,54 @@ int main() {
                     n_small, n_small_bad, n_cov_bad, worst_small, least_ge);
       }
     }
+  }
+
+  // ===== WP-293 (G13): phi = 0 (deck SU of test_wp293_g13_phi0.py), mc and mn =====
+  {
+    const double s200[6] = {200.0, 200.0, 200.0, 0.0, 0.0, 0.0}, s100[6] = {100.0, 100.0, 100.0, 0.0, 0.0, 0.0};
+    const double e_txc[6] = {1.0e-3, -5.0e-4, -5.0e-4, 0.0, 0.0, 0.0};
+    const double e_txe[6] = {-1.0e-3, 5.0e-4, 5.0e-4, 0.0, 0.0, 0.0};
+    const double e_txc_off[6] = {1.0e-3, -5.0e-4, -5.0e-4, 2.0e-6, 0.0, 0.0};   // A3: x = 1 - 6.67e-13
+    const double e_txe_off[6] = {-1.0e-3, 5.0e-4, 5.0e-4, 2.0e-6, 0.0, 0.0};    // A3: x = -1 + 6.67e-13
+    const double e_sh[6] = {1.2e-3, -3.0e-4, -9.0e-4, 2.0e-4, -1.0e-4, 1.0e-4};
+    const double e_fl[6] = {0.12, -0.03, -0.09, 0.0, 0.0, 0.0};
+    const double e_ld[6] = {2.0e-3, -1.0e-3, -1.0e-3, 0.0, 0.0, 0.0};
+    for (int lode : {LODE_MC, LODE_MN}) {
+      const std::string L = lode == LODE_MC ? "mc" : "mn";
+      HSParams p;
+      p.E50_ref = 6000.0; p.Eoed_ref = 6000.0; p.Eur_ref = 18000.0; p.m = 1.0; p.c = 30.0; p.phi_deg = 0.0;
+      p.psi_deg = 0.0; p.nu_ur = 0.2; p.Rf = 0.9; p.p_ref = 100.0; p.lode_shape = lode;
+      if (!p.finalize()) { std::printf("FAILPARAMS phi0_%s\n", L.c_str()); ++n_fail; continue; }
+      const HSState a0 = init_state(p, s200, 1.0);
+      // exactly on the meridians: full-only (A3); the exact gate of the kernel_check FD rows there (A2(a))
+      phi0_full_leg("phi0_shear_txc_" + L, p, a0, e_txc, REGIME_SHEAR, 1, false, false);
+      phi0_full_leg("phi0_shear_txe_" + L, p, a0, e_txe, REGIME_SHEAR, 1, false, false);
+      // the sens rows, just off the meridians (A3)
+      phi0_full_leg("phi0_shear_txc_off_" + L, p, a0, e_txc_off, REGIME_SHEAR, 1);
+      phi0_full_leg("phi0_shear_txe_off_" + L, p, a0, e_txe_off, REGIME_SHEAR, 1);
+      phi0_full_leg("phi0_shear_mix_" + L, p, a0, e_sh, REGIME_SHEAR, 1);
+      phi0_full_leg("phi0_failure_" + L, p, a0, e_fl, REGIME_FAILURE, 2);
+      const HSState b0 = init_state(p, s100, 1.0);
+      const HSState t0 = commit(p, b0, e_ld);
+      const double ev = -4.0e-3;
+      double tq0[6], tq1[6], tq2[6];
+      for (int i = 0; i < 6; ++i) {
+        const double v = (i < 3) ? ev : 0.0;
+        tq0[i] = t0.eps[i] + v - 5.0e-2 * e_ld[i];
+        tq1[i] = t0.eps[i] + v + 0.3 * e_ld[i] + (i == 3 ? 1.0e-4 : 0.0);
+        tq2[i] = t0.eps[i] + v + 60.0 * e_ld[i] + (i == 3 ? 2.0e-2 : 0.0);
+      }
+      phi0_full_leg("phi0_tension_q0_" + L, p, t0, tq0, REGIME_TENSION, 0);
+      phi0_full_leg("phi0_tension_q1_" + L, p, t0, tq1, REGIME_TENSION, 1);
+      phi0_full_leg("phi0_tension_q2_" + L, p, t0, tq2, REGIME_TENSION, 2);
+      phi0_iso_leg(L, p);   // owner decision Q1(a) 2026-12-12
+      if (lode == LODE_MC) {
+        phi0_full_leg("phi0_mut_failure_mc", p, a0, e_fl, REGIME_FAILURE, 2, true);
+        phi0_full_leg("phi0_mut_shear_mc", p, a0, e_sh, REGIME_SHEAR, 1, true);
+      }
+    }
+    std::printf("PHI0SUM rows=%d mut=%d worst_sens=%.3e worst_full=%.3e least_mut=%.3e\n", n_p0_rows, n_p0_mut,
+                worst_p0_sens, worst_p0_full, least_p0_mut);
   }
 
   // timing: return_map_3d_comp at the shear+cap state, -cornerSens fd vs dual, and the sens alone

@@ -46,6 +46,9 @@ verifies:
  12. WP-293 (G05): `-tension rankine` (solve_rankine_corner): the G05 lines (stderr) of the admissibility sweep, the
      mode coverage (TC and TFC by constructed trials), the FD tangents, the continuity rays, the inactive identity
      and the skip invariant (the harness exits 30).
+ 13. WP-293 (G13): phi = 0 (solve_phi0_q): the G13 lines (stderr) of finalize, the closed forms and the FD tangents
+     (the harness exits 38 / 37), and the G13 ISO / ISOC lines of the isotropic gamma_p-virgin tension tangent, the
+     one-sided limit whatever mode the root takes (owner decision Q1(a) 2026-12-12), against the oracle.
 """
 
 from __future__ import annotations
@@ -641,6 +644,96 @@ def test_cpp17_kernel_g17_plastic_strain(tmp_path: Path) -> None:
     assert flags["skip"] == ["1"] and int(flags["substep_k"][0]) >= 2, flags
     assert int(flags["helpers_failure"][0]) >= 4 and float(flags["helpers_failure"][1]) <= 1.0e-12, flags
     assert [float(v) for v in flags["capstate"]] == pytest.approx([100.0, 200.0, 2.0], abs=1.0e-12), flags
+    # WP-293 (G13): the phi = 0 rows (deck SU): the closed form through regimes 1, 2 and 6 (also -substep), the
+    # helpers at drained mc TXC / TXE failure (300 axial steps to 15 %, owner amendment A1 2026-12-12; q/q_f =
+    # tau_rel = 1 to 1e-12, phi_m = psi_m = 0 exactly), capState [0, 0, 0] (no cap). Bars:
+    # wave-c/G13/declarations_after.md.
+    p0 = {r[1]: r for r in rows if r[1].startswith("phi0_")}
+    assert sorted(p0) == ["phi0_capstate", "phi0_closed", "phi0_helpers", "phi0_substep_closed"], rows
+    for k in ("phi0_closed", "phi0_substep_closed"):
+        assert p0[k][2] == "111" and float(p0[k][3]) <= 1.0e-12, p0[k]
+    h = p0["phi0_helpers"]
+    assert int(h[5]) >= 4 and float(h[3]) <= 1.0e-12 and float(h[4]) == 0.0, h
+    assert [float(v) for v in p0["phi0_capstate"][2:5]] == [0.0, 0.0, 0.0], p0["phi0_capstate"]
+
+
+def test_cpp17_kernel_g13_phi0(tmp_path: Path) -> None:
+    """WP-293 (G13): phi = 0 (Undrained B / su). The harness exits 38 (finalize acceptance and refusals, the isochoric
+    closed form, p / q decoupling, failure off TXC, phi 1e-6 against phi 0) or 37 (FD tangents) on a failed gate (the
+    comment block above check_g13_phi0); here its G13 lines (stderr) are read back, so a block that stopped printing
+    fails too. Bars fixed before the first run (wave-c/G13/declarations_after.md, with the owner amendments of
+    2026-12-12: A2(a) on the four FD rows at or near the meridians)."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    assert "G13 OK" in stderr, stderr[-3000:]
+    rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("G13 ")]
+    acc = [r for r in rows if r[1] == "accept"]
+    assert len(acc) == 4 and all(r[3] == "1" and r[4] == "1" for r in acc), acc
+    ref = {r[2]: r[3] for r in rows if r[1] == "refuse"}
+    assert sorted(ref) == sorted(["c0", "psi2", "alphacap", "betacap", "ocr2", "pop50", "rankine", "contract_psi",
+                                  "contract_ld", "phi_nan", "phi_neg"]), ref
+    assert all(v == "1" for v in ref.values()), ref
+    iso = next(r for r in rows if r[1] == "isochoric")
+    assert int(iso[2]) >= 400 and int(iso[3]) >= 300 and int(iso[4]) == 0, iso
+    assert float(iso[5]) <= 1.0e-10 and max(float(v) for v in iso[6:9]) <= 1.0e-12, iso
+    dec = next(r for r in rows if r[1] == "decouple")
+    assert float(dec[2]) <= 1.0e-12 and float(dec[3]) <= 1.0e-12, dec
+    fl = next(r for r in rows if r[1] == "failure_lode")
+    assert int(fl[2]) == 0 and float(fl[3]) <= 1.0e-12, fl
+    sp = next(r for r in rows if r[1] == "small_phi")
+    assert sp[2] == "1" and float(sp[3]) <= 1.0e-6 and float(sp[4]) <= 1.0e-6, sp
+    fd = [r for r in rows if r[1] == "FD"]
+    names = {"shear_txc", "shear_x0", "shear_txe", "shear_mix", "failure_x0", "failure_mix", "elastic_hs",
+             "elastic_hss", "tension_q0", "tension_q1", "tension_q2_nofloor"}
+    assert len(fd) == 22 and {r[2] for r in fd} == names, fd
+    # owner amendment A2(a) 2026-12-12: the four rows at or near the meridians (lode 0 = mc, 1 = mn) are gated exactly
+    # by the dual chain at 1e-12 (test_ladruno_hs_dual_cpp.py::test_g13_phi0_rows); here only the h^2 signature of the
+    # FD's truncation: err(1e-7) / err(5e-8) >= 3.5 and err(1e-7) <= 1e-3. The other 18 rows keep 1e-7.
+    h2_rows = {("shear_txc", "0"), ("shear_txe", "0"), ("shear_txe", "1"), ("tension_q1", "0")}
+    assert {(r[2], r[3]) for r in fd if len(r) > 6} == h2_rows, fd
+    for r in fd:
+        if (r[2], r[3]) in h2_rows:
+            assert r[6] == "h2" and float(r[5]) <= 1.0e-3 and float(r[8]) >= 3.5, r
+        else:
+            assert len(r) == 6 and float(r[5]) <= 1.0e-7, r
+    floor = [r for r in rows if r[1] == "FLOOR"]
+    assert len(floor) == 2 and all(float(r[3]) <= 1.0e-12 and r[4] == "1" for r in floor), floor
+
+
+def test_cpp17_kernel_g13_iso_tension_tangent(tmp_path: Path) -> None:
+    """WP-293 (G13, owner decision Q1(a) 2026-12-12, "Approve all five"): the phi = 0 tangent at an isotropic
+    gamma_p-virgin tension trial is the same whether the trial strain is exactly isotropic (q_tr == 0.0, mode 0) or one
+    component is 1 ulp off (q_tr ~ 1e-14: round-off picks the mode) or 1e-17 off (mode 1): the one-sided limit
+    (C_e - Ke m m^T) / (1 + A), A = 3 Ge c_hyp0 Theta_sig / c_gam, to 1e-12 (before Q1 the exact trial gave scale 1 and
+    the others 1/(1 + A) = 0.5517 on deck SU; the harness exits 37). The G13 ISO lines (stderr, mc and mn) re-assert
+    the harness's gates; the exact tangent (G13 ISOC) matches tests/ladruno_hs_reference.py, whose isotropic branch
+    mirrors the arm, to 1e-12 of max|C|. Bars: wave-c/G13/declarations_after.md, "Owner decisions 2 2026-12-12"."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    assert "G13 OK" in stderr, stderr[-3000:]
+    rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("G13 ISO ")]
+    assert sorted((r[2], r[3]) for r in rows) == sorted((n, lode) for n in ("iso_exact", "iso_ulp", "iso_dev")
+                                                        for lode in ("0", "1")), rows
+    for r in rows:
+        name, reg, mode, q_tr, rel_ex, rel_lim, gap_sig = r[2], int(r[4]), int(r[5]), *(float(v) for v in r[6:10])
+        assert reg == 6 and rel_ex <= 1.0e-12 and rel_lim <= 1.0e-12 and gap_sig <= 1.0e-12, r
+        if name == "iso_exact":
+            assert q_tr == 0.0 and mode == 0, r
+        elif name == "iso_dev":
+            assert 0.0 < q_tr <= 1.0e-12 and mode == 1, r
+    isoc = [ln.split() for ln in stderr.splitlines() if ln.startswith("G13 ISOC ")]
+    assert sorted(r[2] for r in isoc) == ["0", "1"], isoc
+    a = 1.0 / 256.0
+    for r in isoc:
+        lode_str = "mc" if r[2] == "0" else "mn"
+        sn = float(r[3])
+        C_cpp = np.array([float(v) for v in r[4:]]).reshape(6, 6)
+        p_py = hs.HSParams(6000.0, 6000.0, 18000.0, 1.0, 30.0, 0.0, 0.0, nu_ur=0.2, p_ref=100.0, Rf=0.9,
+                           lode_shape=lode_str)
+        st = hs.initialize_state_from_stress(p_py, np.array([sn, sn, sn, 0.0, 0.0, 0.0]), ocr=1.0)
+        assert st.gamma_p <= 1.0e-12
+        _, C_py, reg = hs.return_map_3d(p_py, st, np.array([-a, -a, -a, 0.0, 0.0, 0.0]))
+        assert reg == "tension", reg
+        rel = float(np.max(np.abs(C_cpp - C_py)) / np.max(np.abs(C_py)))
+        assert rel <= 1.0e-12, (lode_str, rel)
 
 
 def test_cpp17_kernel_g05_rankine_tension(tmp_path: Path) -> None:

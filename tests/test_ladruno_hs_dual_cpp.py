@@ -573,6 +573,61 @@ def test_g05_rankine_hssmall_coverage(oracle, tag):
     assert _kv(summ)["cov_bad"] == "0", summ
 
 
+def test_g13_phi0_rows(oracle):
+    """WP-293 (G13): phi = 0 (solve_phi0_q), deck SU, mc and mn. Full-map rows (shear root at TXC and off it, failure,
+    tension with q elastic / on a shear root / on failure): the shipped sens against an IFT on this file's own
+    transcription of the phi = 0 hyperbola (s = 1, qa = 2c / Rf, c_gam = 3 k1) with the Lode factors of lode_T
+    (1e-12), the kernel's C_alg against the dual chain strain -> stress (+ 1e-3 C_e at the detached tension mode 2,
+    1e-12), the stress (1e-13), and the shared reconstruction with the shipped sens == the kernel's C_alg bit for bit.
+    MUT rows (mc, failure and shear root off the meridians): the x column dropped must miss by > 1e-6. Bars:
+    wave-c/G13/declarations_after.md (the existing TOL_HAND), with the owner amendments of 2026-12-12: A3, the rows
+    exactly on a meridian (shear TXC, shear TXE) are full-only (the dual's clamp hs_min(1, x) cuts the x lane there;
+    sens printed, not gated) and the sens rows sit off it (a 2e-6 gamma_xy); A2(a), phi0_shear_txc_mc,
+    phi0_shear_txe_{mc,mn} and phi0_tension_q1_mc are the exact gate of the kernel_check FD rows at those states.
+    18 rows: 9 per lode (the declaration's "16" was a count slip, erratum in the same file; the named list is 18)."""
+    rows = oracle[1]["PHI0"]
+    assert len(rows) == 18, rows
+    full_only = {f"phi0_shear_{w}_{lode}" for w in ("txc", "txe") for lode in ("mc", "mn")}
+    names = {line.split()[1] for line in rows}
+    assert full_only | {f"phi0_shear_{w}_off_{lode}" for w in ("txc", "txe") for lode in ("mc", "mn")} <= names, names
+    assert {"phi0_tension_q1_mc"} <= names, names
+    seen = set()
+    for line in rows:
+        kv = _kv(line)
+        gated = line.split()[1] not in full_only
+        assert kv["sens_gated"] == ("1" if gated else "0"), line
+        if gated:
+            assert float(kv["sens"]) <= TOL_HAND, line
+        assert float(kv["full"]) <= TOL_HAND and float(kv["sig"]) <= 1e-13, line
+        assert kv["recon_bitid"] == "1", line
+        assert kv["floor"] == ("1" if line.split()[1].startswith("phi0_tension_q2") else "0"), line
+        seen.add((kv["regime"], kv["mode"]))
+    assert seen == {("1", "1"), ("2", "2"), ("6", "0"), ("6", "1"), ("6", "2")}, seen
+    mut = oracle[1]["PHI0MUT"]
+    assert len(mut) == 2 and all(float(_kv(m)["miss"]) > 1e-6 for m in mut), mut
+    (summ,) = oracle[1]["PHI0SUM"]
+    assert _kv(summ)["rows"] == "18" and _kv(summ)["mut"] == "2", summ
+
+
+def test_g13_phi0_iso_tension_one_sided(oracle):
+    """WP-293 (G13, owner decision Q1(a) 2026-12-12, "Approve all five"): at an isotropic gamma_p-virgin tension trial
+    the phi = 0 tangent is the one-sided limit along TXC, 1/(1 + A) on the deviatoric block, whatever mode
+    solve_phi0_q takes (before, q_tr == 0 gave scale 1 and q_tr ~ 1e-15 gave 1/(1 + A) = 0.5517 on deck SU). The rows
+    construct q_tr == 0.0 exactly (mode 0) and gate, as QTR0VT does for the cap: the kernel's tangent against the dual
+    chain at a 1e-10 TXC strain (1e-6), against a one-sided FD2 of the kernel stress (1e-6), the pre-Q1 tangent
+    (scale 1) missing by > 1e-2, and the step-4 transcription with the mirrored arm bit for bit. Bars:
+    wave-c/G13/declarations_after.md, "Owner decisions 2 2026-12-12"."""
+    rows = oracle[1].get("PHI0ISO", [])
+    assert sorted(line.split()[1] for line in rows) == ["phi0_iso_tension_mc", "phi0_iso_tension_mn"], rows
+    for line in rows:
+        kv = _kv(line)
+        assert kv["regime"] == "6" and kv["mode"] == "0" and float(kv["q_tr"]) == 0.0, line
+        assert kv["mode_txc"] == "1", line
+        assert float(kv["err"]) <= 1e-6 and float(kv["err_fd2"]) <= 1e-6, line
+        assert float(kv["err_old"]) > 1e-2, line
+        assert kv["recon_bitid"] == "1", line
+
+
 def _pre_header(td):
     git = shutil.which("git")
     if git is None:

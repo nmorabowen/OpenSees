@@ -485,13 +485,15 @@ def test_measure_rides_the_wire():
     assert _max_stress_gap(full[100:], un[100:]) > 1.0e-2
 
 
-@pytest.mark.parametrize("bit", [13, 14])
+@pytest.mark.parametrize("bit", [14, 15])
 def test_slot30_unknown_bit_is_refused(bit, capfd):
-    """recvSelf decodes slot 30 by a known-bit mask (kSlot30KnownBits): a database with a bit outside it (bit 13, the
-    next WP-293 allocation, and bit 14) is refused, not read as the default. Control: the untouched database restores.
-    A pin (the bound `<= 511` refused both before): the mask must not widen past bit 12 (WP-293 G11 took bits 10-11,
+    """recvSelf decodes slot 30 by a known-bit mask (kSlot30KnownBits): a database with a bit outside it (bit 14, the
+    next WP-293 allocation, and bit 15) is refused, not read as the default. Control: the untouched database restores.
+    A pin (the bound `<= 511` refused both before): the mask must not widen past bit 13 (WP-293 G11 took bits 10-11,
     the -contractancy mode, tests/test_wp293_g11_hs_contractancy.py refuses mode 3; WP-293 G05 bit 12, -tension
-    rankine). Before G05 this test ran on bits [12, 13]: a pre-G05 binary refuses a Rankine database."""
+    rankine; WP-293 G13 bit 13, the phi = 0 marker, cross-checked against phi_deg == 0 by
+    tests/test_wp293_g13_phi0.py). Before G05 this test ran on bits [12, 13], before G13 on [13, 14]: a pre-G13 binary
+    refuses a phi = 0 database."""
     path = _mixed_path()[:10]
     with tempfile.TemporaryDirectory(prefix="ladruno_g10_bit_", ignore_cleanup_errors=True) as td:
         ok = _save_restore(_hss(None, extra=STAGED), _hss(None, extra=STAGED), path, 5, td)

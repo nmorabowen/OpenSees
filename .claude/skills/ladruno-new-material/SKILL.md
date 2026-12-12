@@ -117,6 +117,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       the kernel's x = +1, TXC). Gate that direction with a one-sided FD, and every other one as
       "no worse"; a pure-shear gate cannot pass for any isotropic tangent (WP-285 G15). Quirks:
       "An isotropic-branch tangent cannot match the one-sided limit in every direction".
+      Pick that limit by rule, not by the root finder's mode: an element's "isotropic" strain gives
+      q_tr ~ 1e-15, and a mode switch on q_tr alone sends the tangent down either branch. Test the
+      exact point AND a 1-ulp neighbour and compare their tangents (WP-293 G13). Quirks:
+      "Isotropic tension tangent follows the round-off of q_tr".
 - [ ] A corner return that pins every invariant the strain can move (LadrunoHS: the tension corner
       holding p = p_cut AND q on the failure line or the cap) has a singular consistent tangent: an
       oedometer strain lies in its null space and Newton cannot move (the c' = 1 bare

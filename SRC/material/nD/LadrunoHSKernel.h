@@ -259,6 +259,13 @@ struct HSParams {
   // the K0nc line); read only under CONTRACTANCY_LD.
   double M_cv       = 0.0;
   double eta_K0     = 0.0;
+  // Ladruno WP-293 (G13): the phi = 0 branch (Undrained B / su), selected by the input phi_deg == 0 (c > 0, psi = 0;
+  // finalize refuses the rest). qf0 = 2c, the failure q at Theta = 1: f = Theta(x) q - qf0 (mc Tresca with the
+  // gamma_mc smoothing, mn von Mises); s = 1 (PLAXIS's c cos(phi) form of the stiffness law at phi = 0); q_a = qf0 / Rf;
+  // psi_m = 0; no cap (alpha_cap = beta_cap = 0, p_p = 0); the mean tension cut p >= -sigma_t. Read by every phi0 arm;
+  // false (and qf0 = 0) for every phi > 0 set, whose arithmetic is untouched.
+  bool   phi0       = false;
+  double qf0        = 0.0;
 
   // Cap auto-calibration diagnostics, rebuilt by every finalize() (not serialized:
   // derived from the parameters). Bit set => the closed form hit a guard and the
@@ -407,7 +414,9 @@ struct HSParams {
     if (E50_ref <= 0.0 || Eoed_ref <= 0.0 || Eur_ref <= 0.0) return false;
     if (Eur_ref < E50_ref) return false;
     if (m < 0.0 || m > 1.0) return false;
-    if (phi_deg <= 0.0 || phi_deg >= 89.0) return false;
+    // Ladruno WP-293 (G13): phi = 0 is admitted (the phi0 branch below); written !(phi_deg >= 0) so NaN is refused
+    // (it was accepted: NaN <= 0 is false). Edge-input behaviour change only; every phi > 0 set is as before.
+    if (!(phi_deg >= 0.0) || phi_deg >= 89.0) return false;
     if (contractancy != CONTRACTANCY_OFF) {
       // Ladruno WP-293 (G11): PSI admits psi in [-89, phi]; LD keeps [0, phi]; any other mode is refused.
       if (contractancy != CONTRACTANCY_PSI && contractancy != CONTRACTANCY_LD) return false;
@@ -427,6 +436,14 @@ struct HSParams {
     if (ss_measure == SS_MEASURE_PLAXIS && !use_small_strain) return false;
     if (substep_exp < 0 || substep_exp > 12) return false;   // Ladruno WP-285 (G14)
     if (tension_mode != TENSION_MEAN && tension_mode != TENSION_RANKINE) return false;   // Ladruno WP-293 (G05)
+    // Ladruno WP-293 (G13): phi = 0 needs c > 0 (the only strength) and psi = 0; it has no cap, so a given
+    // alphaCap / betaCap and an overconsolidation (OCR > 1, POP > 0) are refused, and the Rankine plane and the
+    // contractant rules (liDafalias divides by sin phi) are refused too (owner decisions, critic recommendations).
+    phi0 = (phi_deg == 0.0);
+    if (phi0 && (!(c > 0.0) || psi_deg != 0.0 || tension_mode != TENSION_MEAN || contractancy != CONTRACTANCY_OFF ||
+                 overconsolidated() || user_alpha_cap > 0.0 || user_beta_cap > 0.0)) {
+      return false;
+    }
 
     phi     = phi_deg * (kPi / 180.0);
     psi     = psi_deg * (kPi / 180.0);
@@ -469,6 +486,19 @@ struct HSParams {
     if (Eur_ref < 1.001 * Ei_ref) return false;
     Gur_ref = Eur_ref / (2.0 * (1.0 + nu_ur));
     Kur_ref = Eur_ref / (3.0 * (1.0 - 2.0 * nu_ur));
+
+    if (phi0) {
+      // Ladruno WP-293 (G13): no cap to calibrate (alpha = beta = 0: every cap arm is skipped by phi0), no
+      // liDafalias constants, K0nc kept (auto: max(0.15, 1 - 0) = 1, the stage-0 K0 only; the K0nc >= 1 refusal
+      // below is the cap's and does not apply).
+      qf0       = 2.0 * c;
+      alpha_cap = 0.0;
+      beta_cap  = 0.0;
+      M_cv      = 0.0;
+      eta_K0    = 0.0;
+      return true;
+    }
+    qf0 = 0.0;
 
     if (K0nc >= 1.0) return false;  // eta_K0 = 0: the cap aspect ratio is undefined
     // Ladruno WP-293 (G11): the liDafalias constants, before the calibration (it evaluates the rule on the
@@ -831,6 +861,13 @@ inline void stiffness_scale_and_derivs(
     const HSParams& p, const typename hs_nd<T>::type& p_mean, const typename hs_nd<T>::type& q,
     T& s, T& ds_dp, T& ds_dq,
     const typename hs_nd<T>::type& k3 = T(1.0 / 3.0), T* ds_dk3_out = nullptr) {
+  if (p.phi0) {   // Ladruno WP-293 (G13): s = ((c cos phi + sigma_3 sin phi) / (c cos phi + p_ref sin phi))^m = 1
+    s     = T(1.0);
+    ds_dp = T(0.0);
+    ds_dq = T(0.0);
+    if (ds_dk3_out) *ds_dk3_out = T(0.0);
+    return;
+  }
   T p_hat = p_mean + p.a_apex;
   if (p.stiff_stress == STIFF_SIGMA3) {
     T sig3_hat = p_hat - k3 * q;
@@ -882,8 +919,9 @@ inline void phi_shear(
   T dqsig_dThs = q;
 
   double kf      = 2.0 * p.sin_phi / (1.0 - p.sin_phi);
-  T qa           = (kf / p.Rf) * sig3_hat;
-  double dqa_ds3 = kf / p.Rf;
+  // Ladruno WP-293 (G13): at phi = 0 q_a = qf0 / Rf, independent of the stress
+  T qa           = p.phi0 ? T(p.qf0 / p.Rf) : (kf / p.Rf) * sig3_hat;
+  double dqa_ds3 = p.phi0 ? 0.0 : kf / p.Rf;
 
   T r_raw    = q_sig / qa;
   T r        = hs_min(0.9999, hs_max(0.0, r_raw));
@@ -1023,7 +1061,8 @@ inline void initialize_state_from_stress(
   double p_eq    = std::sqrt(p_hat * p_hat + (q / p.alpha_cap) * (q / p.alpha_cap)) - p.a_apex;
   double ocr_use = (ocr <= 0.0) ? p.OCR : ocr;
   double pop_use = (pop <  0.0) ? p.pop : pop;
-  st.p_p         = std::max(p.p_min, std::max(p_eq * ocr_use, p_eq + pop_use));
+  // Ladruno WP-293 (G13): no cap at phi = 0, p_p = 0 (p_eq above is 0/0 there and unused)
+  st.p_p         = p.phi0 ? 0.0 : std::max(p.p_min, std::max(p_eq * ocr_use, p_eq + pop_use));
 
   if (q > 1.0e-12) {
     double Phi_s = 0.0, dPhi_dp = 0.0, dPhi_dq = 0.0;
@@ -2435,6 +2474,75 @@ inline bool solve_tension_corner(
 }
 
 // ---------------------------------------------------------------------------
+//  Ladruno WP-293 (G13): the phi = 0 return of q (p decoupled)
+// ---------------------------------------------------------------------------
+//  At phi = 0 (HSParams::phi0) the shear hardening and the failure line do not depend on p (s = 1, q_a = qf0 / Rf,
+//  q_f = qf0 / Theta(x)) and psi_m = 0, so p and q decouple: p = p_tr (or the mean cut -sigma_t, set by the caller)
+//  and q solves, at the trial Lode angle, the scalar shear return of solve_tension_corner's mode logic
+//    R(q) = Phi_s(q) - gamma_p_n - c_gam (q_tr - q) / (3 Ge),  c_gam = 3 k1 (gamma_factor at s_psim = 0),
+//  R_q = dPhi_s/dq + c_gam / (3 Ge) > 0, R(0) = -gamma_p_n - c_gam q_tr / (3 Ge) < 0:
+//    mode 0  q = q_tr (R(q_tr) <= 0 with q_tr <= q_f: elastic in q; reached only at the tension cut),
+//    mode 1  the root of R on [0, min(q_tr, q_f)] (safeguarded Newton, solve_tension_corner's loop),
+//    mode 2  q = q_f (R(q_f) <= 0 < q_tr - q_f: the failure line).
+//  dgam_out = c_gam (q_tr - q) / (3 Ge) (0 in mode 0). sens_q = dq/d(p_tr, q_tr, x, Ge) (row 1 of the regime sens;
+//  dq/dp_tr = 0). Mirrored by tests/ladruno_hs_reference.py::_solve_phi0_q; the dual check (rows phi0_) differentiates
+//  an independent transcription. Always succeeds (true) for a finalized phi0 set.
+inline bool solve_phi0_q(
+    const HSParams& p, double q_tr, double Theta, double dTheta_dx, double k3, double dk3_dx, double Theta_sig,
+    double dTheta_sig_dx, double k1, double dk1_dx, double Ge, double gamma_p_n,
+    double& q_out, double& dgam_out, double sens_q[4], int* mode_out = nullptr) {
+  for (int c = 0; c < 4; ++c) sens_q[c] = 0.0;
+  const double q_f = p.qf0 / Theta;
+  const double i3G = 1.0 / (3.0 * Ge);
+  double cg = 0.0, dcg_dx = 0.0, dcg_ds = 0.0;
+  gamma_factor(k1, dk1_dx, 0.0, cg, dcg_dx, dcg_ds);
+  auto res = [&](double q, double& R, double& Rq) {
+    double Phi = 0.0, dPp = 0.0, dPq = 0.0;
+    phi_shear(p, 0.0, q, Phi, dPp, dPq, k3, Theta_sig);
+    R  = Phi - gamma_p_n - cg * (q_tr - q) * i3G;
+    Rq = dPq + cg * i3G;
+  };
+  double q = 0.0;
+  int mode = 0;
+  const double q_hi = std::min(q_tr, q_f);
+  double R_hi = 0.0, Rq_hi = 0.0;
+  res(q_hi, R_hi, Rq_hi);
+  if (R_hi <= 0.0) {
+    q    = q_hi;
+    mode = (q_tr > q_f) ? 2 : 0;
+  } else {
+    double lo = 0.0, hi = q_hi;
+    q = q_hi;
+    for (int it = 0; it < 100; ++it) {
+      double R = 0.0, Rq = 0.0;
+      res(q, R, Rq);
+      if (std::abs(R) < 1.0e-14 || (hi - lo) <= 1.0e-15 * std::max(1.0, hi)) break;
+      if (R > 0.0) hi = q; else lo = q;
+      double qn = (Rq > 0.0) ? q - R / Rq : 0.5 * (lo + hi);
+      q = (qn > lo && qn < hi) ? qn : 0.5 * (lo + hi);
+    }
+    mode = 1;
+  }
+  q_out    = q;
+  dgam_out = (mode == 0) ? 0.0 : cg * (q_tr - q) * i3G;
+  if (mode_out) *mode_out = mode;
+  if (mode == 0) {
+    sens_q[1] = 1.0;
+  } else if (mode == 1) {
+    double Phi = 0.0, dPp = 0.0, dPq = 0.0, dPx = 0.0;
+    phi_shear(p, 0.0, q, Phi, dPp, dPq, k3, Theta_sig, dk3_dx, dTheta_sig_dx, &dPx);
+    const double e  = (q_tr - q) * i3G;
+    const double Rq = dPq + cg * i3G;
+    sens_q[1] = (cg * i3G) / Rq;              // -dR/dq_tr / R_q
+    sens_q[2] = -(dPx - dcg_dx * e) / Rq;     // -dR/dx / R_q
+    sens_q[3] = -(cg * e / Ge) / Rq;          // dR/dGe = +c_gam (q_tr - q) / (3 Ge^2)
+  } else {
+    sens_q[2] = -q / Theta * dTheta_dx;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 //  Ladruno WP-293 (G05): principal-stress (Rankine) tension cutoff, -tension rankine
 // ---------------------------------------------------------------------------
 //  The plane sigma_3 = p - k3(x) q = s3c := -sigma_t at the TRIAL Lode angle (every kernel regime freezes it): k3 is
@@ -2457,7 +2565,9 @@ inline bool rankine_active(const HSParams& p) {
 // The mean cut of the tension block (return_map_3d_comp, the -substep projection (b), the material's stage-1
 // projection): max(p_min - a, -sigma_t), the pre-G05 expression operation for operation (the default arm); the
 // floored apex p_min - a alone while the Rankine plane is active (the plane implies p >= s3c + k3 q > p_min - a).
+// Ladruno WP-293 (G13): at phi = 0 the cut is -sigma_t (no apex: the failure line does not meet the p axis).
 inline double tension_p_cut(const HSParams& p) {
+  if (p.phi0) return -p.sigma_t;
   const double p_apex = p.p_min - p.a_apex;
   if (p.tension_mode == TENSION_RANKINE && -p.sigma_t > p_apex) return p_apex;
   return std::max(p_apex, -p.sigma_t);
@@ -2957,7 +3067,19 @@ inline ActiveRegime return_map_3d_comp(
   double sens[2][4] = {{1.0, 0.0, 0.0, 0.0}, {0.0, 1.0, 0.0, 0.0}};
   bool solved = false;
   bool detached = false;   // WP-285 G07 floor: tension corner mode 2 or 3, or 0 at q_lim == 0
-  if (p_tr <= p_cut) {
+  // Ladruno WP-293 (G13): at phi = 0 the tension block is p = p_cut = -sigma_t with q from solve_phi0_q (p row of
+  // sens 0); detached (the G07 floor) in its failure mode 2, where q is pinned too. Handed to step 4 like every regime.
+  if (p.phi0 && p_tr <= p_cut) {
+    double q_t = 0.0, dgam_t = 0.0, sq[4];
+    int mode_t = 0;
+    solve_phi0_q(p, q_tr, Theta, dTheta_dx, k3, dk3_dx, Theta_sig, dTheta_sig_dx, k1, dk1_dx, Ge, st_n.gamma_p,
+                 q_t, dgam_t, sq, &mode_t);
+    p_new = p_cut; q_new = q_t; st_new.gamma_p = st_n.gamma_p + dgam_t;
+    for (int c = 0; c < 4; ++c) { sens[0][c] = 0.0; sens[1][c] = sq[c]; }
+    regime   = REGIME_TENSION;
+    solved   = true;
+    detached = (mode_t == 2);
+  } else if (p_tr <= p_cut) {
     double q_t = 0.0, dgam_t = 0.0, sens_t[2][4];
     int mode_t = -1;
     double q_lim_t = -1.0;
@@ -2973,9 +3095,10 @@ inline ActiveRegime return_map_3d_comp(
   }
 
   // 2. Evaluate trial yield functions at (p_tr, q_tr, x_tr):
+  // Ladruno WP-293 (G13): at phi = 0 the failure function is Theta q - qf0 and there is no cap (f_cap < 0).
   double q_tilde_tr = Theta * q_tr;
   double p_hat_tr   = p_tr + p.a_apex;
-  double f_fail_tr  = q_tilde_tr - p.M_c * p_hat_tr;
+  double f_fail_tr  = p.phi0 ? q_tilde_tr - p.qf0 : q_tilde_tr - p.M_c * p_hat_tr;
   double f_shear_tr = 1.0;
   if (f_fail_tr < 0.0) {
     double Phi_s_tr = 0.0, dPhi_dp = 0.0, dPhi_dq = 0.0;
@@ -2984,8 +3107,8 @@ inline ActiveRegime return_map_3d_comp(
   }
 
   double pp_hat_n = st_n.p_p + p.a_apex;
-  double f_cap_tr = (q_tr * q_tr) / (p.alpha_cap * p.alpha_cap)
-                  + p_hat_tr * p_hat_tr - pp_hat_n * pp_hat_n;
+  double f_cap_tr = p.phi0 ? -1.0
+                           : (q_tr * q_tr) / (p.alpha_cap * p.alpha_cap) + p_hat_tr * p_hat_tr - pp_hat_n * pp_hat_n;
 
   // Nil-step shortcut: a zero strain increment returns the committed stress as elastic, whatever
   // the trial yield functions say (the tension cutoff above runs first). WP-282 G06: off in the
@@ -3007,6 +3130,20 @@ inline ActiveRegime return_map_3d_comp(
       return REGIME_ELASTIC;
     }
     rk_pending = true;
+    solved = true;
+  }
+
+  // Ladruno WP-293 (G13): phi = 0, a plastic trial above the cut: p = p_tr (psi_m = 0, no cap, no p dependence) and q
+  // from solve_phi0_q, regime 1 (shear root) or 2 (failure line); handed to step 4 like every regime. Mode 0 cannot
+  // occur here (the elastic exit above took R(q_tr) <= 0 inside the line); it would return the trial (sens = I).
+  if (!solved && p.phi0) {
+    double q_s = 0.0, dgam_s = 0.0, sq[4];
+    int mode_s = 0;
+    solve_phi0_q(p, q_tr, Theta, dTheta_dx, k3, dk3_dx, Theta_sig, dTheta_sig_dx, k1, dk1_dx, Ge, st_n.gamma_p,
+                 q_s, dgam_s, sq, &mode_s);
+    p_new = p_tr; q_new = q_s; st_new.gamma_p = st_n.gamma_p + dgam_s;
+    for (int c = 0; c < 4; ++c) { sens[0][c] = (c == 0) ? 1.0 : 0.0; sens[1][c] = sq[c]; }
+    regime = (mode_s == 2) ? REGIME_FAILURE : (mode_s == 1 ? REGIME_SHEAR : REGIME_ELASTIC);
     solved = true;
   }
 
@@ -3195,6 +3332,20 @@ inline ActiveRegime return_map_3d_comp(
       double c_hyp0 = std::max(0.0, 2.0 / p.Ei_ref - 2.0 / p.Eur_ref);
       double a_sh = 3.0 * Ge * c_hyp0 * Theta_sig / (s_v * c_gam);
       scale_t = std::max(0.0, std::min(1.0, sens[1][1] / (1.0 + a_sh * sens[1][1])));
+    } else if (p.phi0 && regime == REGIME_TENSION && st_n.gamma_p <= 1.0e-12) {
+      // Ladruno WP-293 (G13, owner decision Q1(a) 2026-12-12): the same one-sided limit for the phi = 0 tension
+      // block, TANGENT ONLY. There p is pinned at the cut and q comes from solve_phi0_q, whose mode at an isotropic
+      // trial followed the round-off of q_tr: q_tr == 0 gave mode 0 (scale 1), q_tr ~ 1e-15 gave mode 1
+      // (scale 1/(1 + A)), so the tangent of an exactly isotropic step and of one whose strain is 1 ulp off
+      // differed by 1 vs 0.5517 (deck SU). At a gamma_p-virgin state any q > 0 activates shear, so the one-sided
+      // limit q_tr -> 0+ along TXC is the shear return at s_psim = 0 from q = 0: dq/dq_tr = 1/(1 + A),
+      // A = 3 Ge c_hyp0 Theta_sig / c_gam (s = 1 at phi = 0), whatever mode the solver took. The phi > 0 tension
+      // corner has the same round-off dependence; it is left as it is (it would move default bits).
+      double c_gam = 0.0, dc_dx_v = 0.0, dc_ds_v = 0.0;
+      gamma_factor<double>(k1, dk1_dx, 0.0, c_gam, dc_dx_v, dc_ds_v);
+      double c_hyp0 = std::max(0.0, 2.0 / p.Ei_ref - 2.0 / p.Eur_ref);
+      double a_sh = 3.0 * Ge * c_hyp0 * Theta_sig / c_gam;
+      scale_t = 1.0 / (1.0 + a_sh);
     }
     double grad_p[6];
     for (int j = 0; j < 6; ++j) grad_p[j] = sens[0][0] * (I6_M[j] / 3.0);
@@ -3266,9 +3417,10 @@ inline double stiffness_scale_at(const HSParams& p, const double sig[6], double 
 // ---------------------------------------------------------------------------
 //  Pure functions of a stress (compression positive) and the parameters in use (after setParameter / Msf); they
 //  write only `out`. tests/ladruno_hs_reference.py mirrors them and kernel_check (exit 31) tests them, so the
-//  material reports the code that is checked. Guarded, not assumed: finalize refuses phi <= 0 (so M_c, sin phi > 0)
-//  and leaves alpha_cap > 0 (calibrated or given), so the NaN arms are unreachable today; G13's phi = 0 adds its
-//  own arms here.
+//  material reports the code that is checked. Guarded, not assumed: finalize refuses phi < 0 and leaves alpha_cap > 0
+//  (calibrated or given) for phi > 0, so the NaN arms are unreachable today. Ladruno WP-293 (G13): phi = 0 has its own
+//  arms (HSParams::phi0): q / q_f = Theta_sig q / qf0, tau_rel = (s_1 - s_3) / (2c), phi_m = psi_m = 0; capState
+//  [0, 0, 0] (no cap).
 
 //  out = [q / q_f, tau_rel, phi_m (deg), psi_m (deg)]:
 //    q / q_f = Theta(x) q / (M_c max(p_min, p + a)): 1 on the kernel's failure surface, either -lodeShape;
@@ -3278,6 +3430,21 @@ inline double stiffness_scale_at(const HSParams& p, const double sig[6], double 
 //    phi_m   = asin(min(1, tau_rel sin phi));
 //    psi_m   = asin(s_psim), s_psim the dilatancy rule in force (rowe_dilatancy at this (p, q, x) and void ratio).
 inline void mobilisation_measures(const HSParams& p, const double sig[6], double void_ratio, double out[4]) {
+  if (p.phi0) {   // Ladruno WP-293 (G13)
+    double p_m = 0.0, q = 0.0, x = 1.0, Th = 1.0, dTh_dx = 0.0;
+    double k3 = 1.0 / 3.0, dk3_dx = 0.0, Th_sig = 1.0, dTh_sig_dx = 0.0;
+    double dq[6], dTh[6];
+    invariants_and_lode_grad(p, sig, p_m, q, x, Th, dq, dTh);
+    lode_factors_and_derivs(p, x, Th, dTh_dx, k3, dk3_dx, Th_sig, dTh_sig_dx);
+    out[0] = (Th_sig * q) / p.qf0;
+    const double A[3][3] = {{sig[0], sig[3], sig[5]}, {sig[3], sig[1], sig[4]}, {sig[5], sig[4], sig[2]}};
+    double l[3], V[3][3];
+    sym_eigen_3x3(A, l, V);
+    out[1] = (l[2] - l[0]) / (2.0 * p.c);
+    out[2] = 0.0;
+    out[3] = 0.0;
+    return;
+  }
   if (!(p.M_c > 0.0) || !(p.sin_phi > 0.0)) {
     for (int i = 0; i < 4; ++i) out[i] = std::numeric_limits<double>::quiet_NaN();
     return;
@@ -3303,6 +3470,10 @@ inline void mobilisation_measures(const HSParams& p, const double sig[6], double
 //  question Q3: the PLAXIS-like ratio of unshifted pressures; 1 on the cap). The cap is the kernel's: circular in
 //  the deviatoric plane (von Mises q) and centred at -a (PLAXIS uses q~ and no shift: a Known Difference).
 inline void cap_state_measures(const HSParams& p, const double sig[6], double p_p, double out[3]) {
+  if (p.phi0) {   // Ladruno WP-293 (G13): no cap
+    for (int i = 0; i < 3; ++i) out[i] = 0.0;
+    return;
+  }
   if (!(p.alpha_cap > 0.0)) {
     for (int i = 0; i < 3; ++i) out[i] = std::numeric_limits<double>::quiet_NaN();
     return;
