@@ -1,6 +1,7 @@
 ---
 wp: WP-300
 title: "A fiber section read straight after revertToLastCommit()/revertToStart() is not the committed state"
+pr: "#1293"
 date: 2026-12-12
 status: "FiberSection2d and FiberSection2dThermal fixed by WP-300 (#1291); the 3d family is open (#1292)"
 ---
