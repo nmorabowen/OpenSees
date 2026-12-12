@@ -1328,8 +1328,10 @@ static double rk_resid(const HSParams& p, int mode, double q_sol, const Trial& t
   return std::fabs(R) / sc;
 }
 
+// full_out / ge_out (WP-293 review round 1, the HSsmall rows): the full-chain error, and the Ge-column term of the
+// reconstruction, max_ij |sens[0][3] m_i dGe_j + sens[1][3] n_i dGe_j| / max_ij |C_alg| (0 where dGe/deps = 0).
 static void rankine_full_leg(const std::string& name, const HSParams& p, const HSState& st, const double eps[6],
-                             int want_mode) {
+                             int want_mode, double* full_out = nullptr, double* ge_out = nullptr) {
   HSState st_new;
   double C_k[6][6];
   int mode = -2;
@@ -1384,6 +1386,18 @@ static void rankine_full_leg(const std::string& name, const HSParams& p, const H
     sig_den = std::max(sig_den, std::fabs(st_new.sig[i]));
   }
   const double err_f = rel66(C_k, Cd);
+  if (full_out) *full_out = err_f;
+  if (ge_out) {
+    double ge = 0.0, cm = 0.0;
+    for (int i = 0; i < 6; ++i) {
+      const double n_i = (t.sig_tr[i] - t.p_tr * I6[i]) / t.q_tr;
+      for (int j = 0; j < 6; ++j) {
+        ge = std::max(ge, std::fabs(sens_h[0][3] * I6[i] * t.dGe[j] + sens_h[1][3] * n_i * t.dGe[j]));
+        cm = std::max(cm, std::fabs(C_k[i][j]));
+      }
+    }
+    *ge_out = ge / std::max(cm, 1.0e-300);
+  }
   std::printf("RANKINE %s mode=%s src=full resid=%.3e sens=%.3e full=%.3e sig=%.3e recon_bitid=%d floor=%d\n",
               name.c_str(), RK_MODE_NAME[mode], resid, err_s, err_f, sig_err / std::max(1.0, sig_den),
               rec_bitid ? 1 : 0, det ? 1 : 0);
@@ -2244,6 +2258,102 @@ int main() {
     }
     std::printf("RANKINESUM rows=%d worst_resid=%.3e worst_sens=%.3e worst_full=%.3e\n", n_rk_rows, worst_rk_resid,
                 worst_rk_sens, worst_rk_full);
+
+    // ===== WP-293 review round 1: -tension rankine on HSsmall (Ge = G_sec(eps_new), dGe/deps != 0) =====
+    // On plain HS dGe/deps = 0, so the Ge column of the corner sens (TS, TSC) never reaches C_alg in the rows above.
+    // Here the same full-map leg on HSsmall (G0 = 3 Gur), MC and MN, one row per mode T0, TS, TSC, apex. Each row is
+    // the middle point of the first run of its mode along fixed rays (scanned in this order; a ray's point is chosen
+    // by the kernel's mode only): from s1 along e1 + t d2 and e1 + t d1 (t <= 2e-4, 4e-4), from s0 along t dsh and
+    // t dpl (t <= 5e-3), 400 points each. Gates (declared before the run): every mode found on both shapes; the
+    // rankine_full_leg gates (resid 1e-11, sens 1e-12, full chain 1e-12, stress 1e-13, recon bit for bit); max
+    // |dGe/deps| > 0 on every row; on TS and TSC the Ge-column term of C_alg >= 1e-8 of max |C_alg| (a dropped or
+    // wrong Ge column moves C_alg by 4 orders above the 1e-12 bar). Two row sets:
+    //   gamma07 1.5e-4 (`rankine_hssmall_`, declared first): the T0 and TS rays start at s1, whose history is beyond
+    //     the cut-off strain (2.85e-4), where the increment's secant is Gur and dGe/deps = 0 at their middle points:
+    //     the two coverage gates MISSED on T0 and TS (reported; printed here, asserted as a strict xfail by
+    //     test_ladruno_hs_dual_cpp.py); the full-chain gates pass and stay self-gated;
+    //   gamma07 1e-3 (`rankine_hssmall_g1e3_`, declared after that run as an addition, cut-off 1.9e-3: dGe/deps != 0
+    //     along every ray): every gate self-gated. Owner question R1-A1 (PR #1280).
+    {
+      for (int set = 0; set < 2; ++set) {
+        const bool cov_gated = set == 1;
+        const char* tag = set == 0 ? "rankine_hssmall_" : "rankine_hssmall_g1e3_";
+        int n_small = 0, n_small_bad = 0, n_cov_bad = 0;
+        double worst_small = 0.0, least_ge = 1.0e300;
+        for (int lode : {LODE_MC, LODE_MN}) {
+          const std::string L = lode == LODE_MC ? "mc" : "mn";
+          HSParams p = rkp(20.0, lode, 0.0, CONTRACTANCY_OFF);
+          p.use_small_strain = true;
+          p.G0_ref = 112500.0;
+          p.gamma_07 = set == 0 ? 1.5e-4 : 1.0e-3;
+          if (!p.finalize()) { std::printf("FAILPARAMS %s%s\n", tag, L.c_str()); ++n_fail; continue; }
+          const HSState s0 = init_state(p, s20, 1.0);
+          double e1[6];
+          for (int i = 0; i < 6; ++i) e1[i] = 5.2e-4 * d1[i];
+          const HSState s1 = commit(p, s0, e1);
+          const double zero6[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+          struct Ray { const HSState* st; const double* base; const double* dir; double tmax; };
+          const Ray rays[4] = {{&s1, e1, d2, 2.0e-4}, {&s1, e1, d1, 4.0e-4}, {&s0, zero6, dsh, 5.0e-3},
+                               {&s0, zero6, dpl, 5.0e-3}};
+          const int want[4] = {RK_T0, RK_TS, RK_TSC, RK_APEX};
+          for (int w : want) {
+            bool found = false;
+            for (const Ray& r : rays) {
+              int first = -1, last = -1;
+              for (int k = 1; k <= 400; ++k) {
+                double e[6];
+                for (int i = 0; i < 6; ++i) e[i] = r.base[i] + r.tmax * k / 400.0 * r.dir[i];
+                HSState sn;
+                double C[6][6];
+                int mode = -2;
+                HSReturnHooks hk;
+                hk.rankine_mode = &mode;
+                const int reg = return_map_3d_comp(p, *r.st, e, sn, C, true, hk);
+                const bool hit = reg == REGIME_TENSION && mode == w;
+                if (hit && first < 0) first = k;
+                if (first >= 0) {
+                  if (hit) last = k;
+                  else break;
+                }
+              }
+              if (first < 0) continue;
+              const int k = (first + last) / 2;
+              double e[6];
+              for (int i = 0; i < 6; ++i) e[i] = r.base[i] + r.tmax * k / 400.0 * r.dir[i];
+              Trial t;
+              make_trial(p, *r.st, e, t);
+              double dge = 0.0;
+              for (int j = 0; j < 6; ++j) dge = std::max(dge, std::fabs(t.dGe[j]));
+              double full = -1.0, ge = -1.0;
+              const int nf0 = n_fail;
+              const std::string nm = std::string(tag) + RK_MODE_NAME[w] + "_" + L;
+              rankine_full_leg(nm, p, *r.st, e, w, &full, &ge);
+              const bool cov_ok = dge > 0.0 && ((w == RK_TS || w == RK_TSC) ? ge >= 1.0e-8 : true);
+              std::printf("RANKINESMALL %s mode=%s dge=%.3e ge_term=%.3e full=%.3e\n", nm.c_str(), RK_MODE_NAME[w],
+                          dge, ge, full);
+              ++n_small;
+              if (n_fail != nf0) ++n_small_bad;
+              if (!cov_ok) ++n_cov_bad;
+              if (cov_gated) {
+                gate(dge > 0.0, "rk_small_dge", nm, dge, 0.0);
+                gate(cov_ok, "rk_small_ge_term", nm, ge, 1.0e-8);
+              }
+              worst_small = std::max(worst_small, full);
+              if (w == RK_TS || w == RK_TSC) least_ge = std::min(least_ge, ge);
+              found = true;
+              break;
+            }
+            if (!found) {
+              std::printf("FAILRANKINE %s%s_%s not found on the rays\n", tag, RK_MODE_NAME[w], L.c_str());
+              ++n_fail;
+              ++n_small_bad;
+            }
+          }
+        }
+        std::printf("RANKINESMALLSUM set=%s rows=%d bad=%d cov_bad=%d worst_full=%.3e least_ge_term=%.3e\n", tag,
+                    n_small, n_small_bad, n_cov_bad, worst_small, least_ge);
+      }
+    }
   }
 
   // timing: return_map_3d_comp at the shear+cap state, -cornerSens fd vs dual, and the sens alone

@@ -500,7 +500,7 @@ def test_g05_rankine_rows(oracle):
     1e-12), the stress (1e-13), and the shared reconstruction with the shipped sens == the kernel's C_alg bit for bit.
     Direct rows (TC, TF, TFC; trials back-computed from Rankine x the hardening cap): resid and sens. Bars:
     wave-c/G05/declarations_after.md (the existing TOL_RESID / TOL_HAND)."""
-    rows = oracle[1]["RANKINE"]
+    rows = [ln for ln in oracle[1]["RANKINE"] if not ln.split()[1].startswith("rankine_hssmall_")]
     assert len(rows) == 22, rows
     seen_full, seen_direct = set(), set()
     for line in rows:
@@ -516,6 +516,61 @@ def test_g05_rankine_rows(oracle):
     assert seen_full == {"T0", "TS", "TSC", "apex"} and seen_direct == {"TC", "TF", "TFC"}, (seen_full, seen_direct)
     (summ,) = oracle[1]["RANKINESUM"]
     assert _kv(summ)["rows"] == "22", summ
+
+
+def _hssmall_rows(oracle, tag):
+    """The RANKINE and RANKINESMALL lines of one HSsmall row set (`tag` = the name prefix) and its summary."""
+    def mine(ln):
+        name = ln.split()[1]
+        return name.startswith(tag) and (tag.endswith("g1e3_") or not name.startswith("rankine_hssmall_g1e3_"))
+    rows = [ln for ln in oracle[1]["RANKINE"] if mine(ln)]
+    small = [ln for ln in oracle[1]["RANKINESMALL"] if mine(ln)]
+    (summ,) = [ln for ln in oracle[1]["RANKINESMALLSUM"] if _kv(ln)["set"] == tag]
+    return rows, small, summ
+
+
+@pytest.mark.parametrize("tag", ["rankine_hssmall_", "rankine_hssmall_g1e3_"])
+def test_g05_rankine_hssmall_rows(oracle, tag):
+    """WP-293 review round 1: `-tension rankine` on HSsmall, where Ge = G_sec(eps_new) and dGe/deps != 0 inside the
+    small-strain range, so the Ge column of the corner sens (TS, TSC) reaches C_alg (on plain HS it is multiplied by
+    0). One full-map row per mode (T0, TS, TSC, apex; MC and MN), found along fixed rays by the kernel's mode only;
+    gamma07 1.5e-4 (declared first) and 1e-3 (declared after that run, owner question R1-A1). Bars (declared before
+    each run): the 22 rows' gates (resid, sens, full chain 1e-12, stress 1e-13, the reconstruction bit for bit). The
+    coverage gates are test_g05_rankine_hssmall_coverage."""
+    rows, small, summ = _hssmall_rows(oracle, tag)
+    assert len(rows) == 8 and len(small) == 8, (rows, small)
+    seen = set()
+    for line in rows:
+        kv = _kv(line)
+        seen.add((kv["mode"], line.split()[1].rsplit("_", 1)[1]))
+        assert kv["src"] == "full" and kv["recon_bitid"] == "1", line
+        assert float(kv["resid"]) <= TOL_RESID and float(kv["sens"]) <= TOL_HAND, line
+        assert float(kv["full"]) <= TOL_HAND and float(kv["sig"]) <= 1e-13, line
+    assert seen == {(m, lo) for m in ("T0", "TS", "TSC", "apex") for lo in ("mc", "mn")}, seen
+    assert _kv(summ)["rows"] == "8" and _kv(summ)["bad"] == "0", summ
+
+
+_COVERAGE_MISS = ("declared miss, reported (WP-293 review round 1): at gamma07 1.5e-4 the T0 and TS rays start "
+                  "from a committed state whose HSsmall history is beyond the cut-off strain (2.85e-4), where the "
+                  "increment's secant is Gur and dGe/deps = 0 at the chosen points, so those rows do not exercise the "
+                  "Ge column; the gamma07 1e-3 rows do. Owner question R1-A1 (PR #1280)")
+
+
+@pytest.mark.parametrize("tag", [
+    pytest.param("rankine_hssmall_", marks=pytest.mark.xfail(strict=True, reason=_COVERAGE_MISS)),
+    "rankine_hssmall_g1e3_"])
+def test_g05_rankine_hssmall_coverage(oracle, tag):
+    """WP-293 review round 1, declared before each run: dGe/deps != 0 on every HSsmall row, and on TS / TSC the
+    Ge-column term of C_alg >= 1e-8 of max |C_alg| (so a dropped or wrong Ge column would miss the 1e-12 full-chain
+    bar by four orders)."""
+    _, small, summ = _hssmall_rows(oracle, tag)
+    assert len(small) == 8, small
+    for line in small:
+        kv = _kv(line)
+        assert float(kv["dge"]) > 0.0, line
+        if kv["mode"] in ("TS", "TSC"):
+            assert float(kv["ge_term"]) >= 1e-8, line
+    assert _kv(summ)["cov_bad"] == "0", summ
 
 
 def _pre_header(td):

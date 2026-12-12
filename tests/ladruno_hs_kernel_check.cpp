@@ -1468,7 +1468,9 @@ static int check_g10_plaxis_measure() {
 //            (value, slope, alpha_cap, beta_cap); (c) contractancy_admissible's D_min equals the grid
 //            transcription g11_D <= 1e-14, and on the till-like set the psi where g11_D = kappa + 0.02 (bisection)
 //            is accepted, kappa - 0.02 refused; (d) finalize: OFF refuses psi -1, PSI accepts psi -1 and refuses
-//            -89.5, LD refuses psi -1, mode 3 is refused.
+//            -89.5, LD refuses psi -1, mode 3 is refused; (e) (WP-293 review round 1, declared before its run) the
+//            runtime guards: on a set the grid refuses, at a constructed point where the guard's factor is 0.06
+//            (0 < D < kappa / 2), solve_regime2_failure and solve_regime4_corner (failure mode) return false.
 //   exit 36: check_fd_tangent (bar 1e-7) at contractant returns, mc and mn: psi -3 (phi 38 set) in regime 1 inside
 //            and above the ramp, regime 2, regime 4 inside and above the ramp, regime 5; liDafalias on the till-like
 //            set in regimes 1 and 4. Every leg has sin psi_m < -1e-3 at the solution; the regime-1/4 legs sit
@@ -1478,7 +1480,7 @@ static int check_g10_plaxis_measure() {
 //            h = 1e-7 carries an O(h^2) truncation of 1.1e-6 (MC) / 7.7e-7 (MN), the same on the shipped default
 //            rule (psi +3 off: 1.12e-6), and 1.1e-8 at h = 1e-8; Richardson gives 1e-10. The exact gate for these
 //            states is ladruno_hs_dual_check.cpp's contract_ rows (full_hand <= 1e-12).
-//   G11RULE / G11ADM / G11FD lines (stderr) report the measured values.
+//   G11RULE / G11ADM / G11GUARD / G11FD lines (stderr) report the measured values.
 struct G11Rule { int mode; double sphi, spsi, scv, K0, Rf; };
 
 static double g11_rule(const G11Rule& r, double s) {
@@ -1667,6 +1669,104 @@ static int check_g11_contractancy() {
     if (a.finalize() || !b.finalize() || c.finalize() || d.finalize() || e.finalize()) {
       std::fprintf(stderr, "FAIL [g11]: finalize gating\n");
       return 35;
+    }
+  }
+  {   // (e) WP-293 review round 1: the runtime guards behind the parse-time grid check. A -contractancy psi set that
+      // contractancy_admissible refuses (D_min < kappa) is built directly (the material never runs one), psi chosen
+      // by bisection on the guard's own factor so that it is 0.06 (< kappa / 2 = 0.125, > 0: a near-singular but
+      // solvable step) at a constructed point, x = 0.5. r2: a trial 2 % outside the failure line, solve_regime2_failure
+      // (D2 = denom / (g Ge Theta), nu 0.35); r4: a trial back-computed from a point on the failure line x the
+      // hardening cap (alpha 0.5, d gamma 1e-4, the committed cap at 0.9 of the target), solve_regime4_corner in failure
+      // mode (D4 = regime4_flow_D). Gate (declared before the run): the set is inadmissible, 0 < D < kappa / 2 at the
+      // point, and the solver returns false (fails closed). Without the guards both solvers return a step (checked by
+      // mutation, WP-293 review round 1).
+    for (int lode : {LODE_MC, LODE_MN}) {
+      const char* L = (lode == LODE_MC) ? "mc" : "mn";
+      const double xg = 0.5;
+      double Th = 0.0, dTh = 0.0, k3 = 0.0, dk3 = 0.0, Ths = 0.0, dThs = 0.0, k1 = 0.0, dk1 = 0.0;
+      auto mk = [&](double psi, double nu, double alpha) {
+        HSParams q = g11_sand(30.0, psi, CONTRACTANCY_PSI);
+        q.c = 5.0; q.nu_ur = nu; q.lode_shape = lode;
+        if (alpha > 0.0) q.user_alpha_cap = alpha;
+        return q;
+      };
+      // r2
+      auto D2_of = [&](const HSParams& q) {
+        lode_factors_and_derivs(q, xg, Th, dTh, k3, dk3, Ths, dThs);
+        k1_and_deriv(q, xg, k1, dk1);
+        double cg = 0.0, dcx = 0.0, dcs = 0.0;
+        gamma_factor(k1, dk1, q.sin_psi, cg, dcx, dcs);
+        const double g = 3.0 / cg;
+        return (g * Th + q.M_c * (q.Kur_ref / q.Gur_ref) * q.sin_psi) / (g * Th);
+      };
+      double lo = -60.0, hi = -1.0;
+      for (int it = 0; it < 60; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        HSParams q = mk(mid, 0.35, -1.0);
+        if (!q.finalize()) return 35;
+        if (D2_of(q) > 0.06) hi = mid; else lo = mid;
+      }
+      HSParams p2 = mk(0.5 * (lo + hi), 0.35, -1.0);
+      if (!p2.finalize()) return 35;
+      const double D2 = D2_of(p2);
+      double Dm2 = 0.0;
+      const bool adm2 = p2.contractancy_admissible(&Dm2);
+      const double Ge = 0.6 * p2.Gur_ref, Ke = (p2.Kur_ref / p2.Gur_ref) * Ge;
+      const double ptr2 = 50.0, qtr2 = 1.02 * p2.M_c * (ptr2 + p2.a_apex) / Th;
+      double po = 0.0, qo = 0.0, dgo = 0.0, sens[2][4];
+      const bool r2 = solve_regime2_failure(p2, ptr2, qtr2, Th, dTh, k1, dk1, Ke, Ge, 0.6, po, qo, dgo, sens);
+      std::cerr << std::setprecision(17) << "G11GUARD r2 " << L << " psi " << p2.psi_deg << " D " << D2 << " D_min "
+                << Dm2 << " admissible " << (adm2 ? 1 : 0) << " solved " << (r2 ? 1 : 0) << "\n";
+      if (adm2 || !(D2 > 0.0 && D2 < 0.5 * HSParams::kContractKappa) || r2) {
+        std::fprintf(stderr, "FAIL [g11 guard r2 %s]: admissible %d D %.3e solved %d\n", L, adm2 ? 1 : 0, D2,
+                     r2 ? 1 : 0);
+        return 35;
+      }
+      // r4 (failure + cap corner)
+      struct R4 { double pc, qc, ppn, ptr, qtr, Ge, Ke; };
+      auto build_r4 = [&](const HSParams& q, R4& c) {
+        lode_factors_and_derivs(q, xg, Th, dTh, k3, dk3, Ths, dThs);
+        k1_and_deriv(q, xg, k1, dk1);
+        const double a = q.a_apex, alpha2 = q.alpha_cap * q.alpha_cap;
+        c.pc = 60.0;
+        c.qc = q.M_c * (c.pc + a) / Th;
+        const double phat = c.pc + a;
+        const double target = std::sqrt(c.qc * c.qc / alpha2 + phat * phat);
+        c.ppn = 0.9 * target - a;
+        const double dv = cap_dv_inverse<double>(q, c.ppn, target);
+        double cg = 0.0, dcx = 0.0, dcs = 0.0;
+        gamma_factor<double>(k1, 0.0, q.sin_psi, cg, dcx, dcs);
+        const double dg = 1.0e-4, kcap = c.qc / (alpha2 * phat);
+        c.Ge = 0.6 * q.Gur_ref;
+        c.Ke = (q.Kur_ref / q.Gur_ref) * c.Ge;
+        c.ptr = c.pc + c.Ke * (dv - q.sin_psi * dg);
+        c.qtr = c.qc + 3.0 * c.Ge * (dg / cg + kcap * dv);
+        return regime4_flow_D(q, c.pc, c.qc, k3, Ths, k1, 0.6, true);
+      };
+      lo = -60.0; hi = -0.5;
+      for (int it = 0; it < 60; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        HSParams q = mk(mid, 0.2, 0.5);
+        if (!q.finalize()) return 35;
+        R4 c;
+        if (build_r4(q, c) > 0.06) hi = mid; else lo = mid;
+      }
+      HSParams p4 = mk(0.5 * (lo + hi), 0.2, 0.5);
+      if (!p4.finalize()) return 35;
+      R4 c4;
+      const double D4 = build_r4(p4, c4);
+      double Dm4 = 0.0;
+      const bool adm4 = p4.contractancy_admissible(&Dm4);
+      double pp4 = 0.0;
+      const bool r4 = solve_regime4_corner(p4, c4.ptr, c4.qtr, Th, dTh, k3, dk3, Ths, dThs, k1, dk1, c4.Ke, c4.Ge, 0.0,
+                                           c4.ppn, 0.6, true, po, qo, dgo, pp4, sens);
+      std::cerr << std::setprecision(17) << "G11GUARD r4 " << L << " psi " << p4.psi_deg << " D " << D4 << " D_min "
+                << Dm4 << " admissible " << (adm4 ? 1 : 0) << " solved " << (r4 ? 1 : 0) << "\n";
+      if (adm4 || !(D4 > 0.0 && D4 < 0.5 * HSParams::kContractKappa) || r4) {
+        std::fprintf(stderr, "FAIL [g11 guard r4 %s]: admissible %d D %.3e solved %d\n", L, adm4 ? 1 : 0, D4,
+                     r4 ? 1 : 0);
+        return 35;
+      }
     }
   }
   // exit 36: FD tangents at contractant returns
@@ -2036,6 +2136,11 @@ static int check_g17_plastic_strain() {
 //       committed start: every ||d sigma|| <= 5 ||C_e||_F ||d eps||.
 //   (5) identity: c 0, and c 20 with sigma_t 40 >= a - p_min: rankine == mean bit for bit over the sweep's states.
 //   (6) skip invariant: doTangent false books the same state and regime as true in rankine mode.
+//   (7) (WP-293 review round 1, declared before its run) the -substep projection of a committed stress below the
+//       plane (rk_below): every call projected; the zero increment equals the default map's zero step; accepted
+//       returns on or above the plane.
+//   (8) (WP-293 review round 1, declared before its run) T0's multiplier test: no T0 return from a trial above the
+//       plane whose T0 point passes every other T0 test (direct calls).
 // G05 lines (stderr) are read back by tests/test_ladruno_hs_kernel_cpp.py.
 struct G05Rng {
   unsigned long long s;
@@ -2464,6 +2569,113 @@ static int check_rankine_tension() {
     }
   }
   std::cerr << "G05 identity " << n_id << " " << n_id_bad << "\n";
+  // ---- (7) WP-293 review round 1: the -substep projection of a committed stress below the plane ----------------------
+  // The sweep's states are all on or above the plane, so return_map_3d_comp_substep_run's rk_below branch was never
+  // taken. Here a committed stress below the plane with p far above p_cut (only the Rankine test sends it to the
+  // zero-step projection): sets c20_mc, c20_mn, c20_st3_psi5 x 3 principal triples (s3c + (35, 15, -5), (25, 5, -2),
+  // (15, 15, -8), under a fixed rotation) x {the zero increment, 4 fixed increments of norm ~1e-4}, substep_exp 6.
+  // Gates (declared before the run): the start is below the plane; every call reports info.projected == 1; the zero
+  // increment is accepted, on or above the plane and equal (==, stress, gamma_p, p_p) to the zero step of the default
+  // map (the projection followed by nil substeps); every accepted increment is on or above the plane. Refused
+  // non-zero increments are counted and reported (the driver's min-substep refusal), not gated.
+  long n_sp = 0, n_sp_bad = 0, n_sp_ref = 0;
+  {
+    const int sp_sets[3] = {0, 1, 3};
+    const double tri[3][3] = {{35.0, 15.0, -5.0}, {25.0, 5.0, -2.0}, {15.0, 15.0, -8.0}};
+    const double incs[4][6] = {{1.0e-4, -2.0e-5, 3.0e-5, 2.0e-5, 0.0, 1.0e-5},
+                               {-1.0e-4, 5.0e-5, 0.0, 0.0, 3.0e-5, 0.0},
+                               {5.0e-5, 5.0e-5, 5.0e-5, 0.0, 0.0, 0.0},
+                               {-2.0e-4, 1.0e-4, 1.0e-4, 5.0e-5, -5.0e-5, 0.0}};
+    double qw = 0.9, qx = 0.3, qy = -0.2, qz = 0.1;
+    const double nq = std::sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+    qw /= nq; qx /= nq; qy /= nq; qz /= nq;
+    const double Q[3][3] = {{1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw), 2 * (qx * qz + qy * qw)},
+                            {2 * (qx * qy + qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw)},
+                            {2 * (qx * qz - qy * qw), 2 * (qy * qz + qx * qw), 1 - 2 * (qx * qx + qy * qy)}};
+    for (int si : sp_sets) {
+      HSParams ps = sets[si];
+      ps.substep_exp = 6;
+      const double s3c = -ps.sigma_t;
+      for (const auto& tr : tri) {
+        const double s[3] = {s3c + tr[0], s3c + tr[1], s3c + tr[2]};
+        double T[3][3];
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j) {
+            T[i][j] = 0.0;
+            for (int k = 0; k < 3; ++k) T[i][j] += Q[i][k] * s[k] * Q[j][k];
+          }
+        const double sig[6] = {T[0][0], T[1][1], T[2][2], T[0][1], T[1][2], T[0][2]};
+        HSState st;
+        initialize_state_from_stress(ps, sig, st);
+        const bool below = rankine_sigma3(ps, st.sig) < s3c - rankine_tol(s3c, 0.0);
+        const double pn = (st.sig[0] + st.sig[1] + st.sig[2]) / 3.0;
+        bool row_ok = below && pn > tension_p_cut(ps);
+        // the zero increment
+        {
+          HSSubstepInfo info;
+          HSState os, oz;
+          double Cs[6][6], Cz[6][6];
+          const ActiveRegime rs = return_map_3d_comp_substep(ps, st, st.eps, os, Cs, &info);
+          const ActiveRegime rz = return_map_3d_comp(ps, st, st.eps, oz, Cz);
+          ++n_sp;
+          bool same = rs != REGIME_REFUSED && rz != REGIME_REFUSED && os.gamma_p == oz.gamma_p && os.p_p == oz.p_p;
+          for (int i = 0; i < 6; ++i) same = same && os.sig[i] == oz.sig[i];
+          const bool ok0 = info.projected == 1 && same && g05_plane_ok(ps, os.sig);
+          if (!ok0) row_ok = false;
+          std::cerr << "G05 subproj " << set_names[si] << " zero " << (below ? 1 : 0) << " " << info.projected << " "
+                    << (rs == REGIME_REFUSED ? 1 : 0) << " " << (same ? 1 : 0) << " "
+                    << (rs != REGIME_REFUSED && g05_plane_ok(ps, os.sig) ? 1 : 0) << "\n";
+        }
+        for (const auto& d : incs) {
+          double e[6];
+          for (int i = 0; i < 6; ++i) e[i] = st.eps[i] + d[i];
+          HSSubstepInfo info;
+          HSState os;
+          double Cs[6][6];
+          const ActiveRegime rs = return_map_3d_comp_substep(ps, st, e, os, Cs, &info);
+          ++n_sp;
+          if (rs == REGIME_REFUSED) ++n_sp_ref;
+          if (info.projected != 1 || (rs != REGIME_REFUSED && !g05_plane_ok(ps, os.sig))) row_ok = false;
+        }
+        if (!row_ok) ++n_sp_bad;
+      }
+    }
+  }
+  std::cerr << "G05 subproj_total " << n_sp << " " << n_sp_bad << " " << n_sp_ref << "\n";
+  // ---- (8) WP-293 review round 1: T0's multiplier test (lambda_R >= -tol) ---------------------------------------------
+  // return_map_3d_comp calls the corner with a trial above the plane only after a cone return crossed it, which no
+  // sweep set produces, so the test was never decisive. Direct calls (sets c20_mc, c20_mn; x = -0.5, 0, 0.5; Ge =
+  // 0.6 Gur_ref, Ke = kappa Ge): a trial (p_tr, q_tr) = (30, 20) above the plane (lambda_R < 0) whose T0 point passes
+  // every other T0 test (the shear surface at committed gamma_p 1, q_R <= q_F, inside the committed cap at p_p 500;
+  // asserted). Gate (declared before the run): solve_rankine_corner never returns T0 there.
+  int n_t0g = 0, n_t0g_bad = 0;
+  for (int si : {0, 1}) {
+    const HSParams& p = sets[si];
+    const double s3c = -p.sigma_t, kap = p.Kur_ref / p.Gur_ref;
+    const double Ge = 0.6 * p.Gur_ref, Ke = kap * Ge, gpn = 1.0, ppn = 500.0;
+    for (double x : {-0.5, 0.0, 0.5}) {
+      double Th, dTh, k3, dk3, Ths, dThs, k1, dk1;
+      lode_factors_and_derivs(p, x, Th, dTh, k3, dk3, Ths, dThs);
+      k1_and_deriv(p, x, k1, dk1);
+      const double ptr = 30.0, qtr = 20.0;
+      const double lamR = (s3c - (ptr - k3 * qtr)) / (Ke + 3.0 * Ge * k3 * k3);
+      const double qR = qtr - 3.0 * Ge * k3 * lamR, pR = s3c + k3 * qR;
+      const double qF = p.M_c * (p.a_apex + s3c) / (Th - p.M_c * k3);
+      double Phi = 0.0, d1 = 0.0, d2 = 0.0;
+      phi_shear(p, pR, qR, Phi, d1, d2, k3, Ths);
+      const double ph = std::max(p.p_min, pR + p.a_apex), pph = ppn + p.a_apex;
+      const bool t0_rest = Phi - gpn <= 0.0 && qR <= qF && qR * qR / (p.alpha_cap * p.alpha_cap) + ph * ph <= pph * pph;
+      double po = 0.0, qo = 0.0, dgo = 0.0, ppo = 0.0, sens[2][4];
+      int mode = -1;
+      const bool ok_s = solve_rankine_corner(p, s3c, ptr, qtr, Th, dTh, k3, dk3, Ths, dThs, k1, dk1, Ke, Ge, gpn, ppn,
+                                             0.5, po, qo, dgo, ppo, sens, &mode);
+      ++n_t0g;
+      const bool good = lamR < 0.0 && t0_rest && !(ok_s && mode == RK_T0);
+      if (!good) ++n_t0g_bad;
+      std::cerr << "G05 t0guard " << set_names[si] << " " << x << " " << lamR << " " << (t0_rest ? 1 : 0) << " "
+                << (ok_s ? mode : -1) << "\n";
+    }
+  }
   std::cerr << "G05 fd_worst " << worst_fd << " " << worst_floor << " " << fd_done[0] << fd_done[1] << fd_done[2]
             << fd_done[3] << fd_done[4] << fd_done[5] << fd_done[6] << "\n";
   bool ok = true;
@@ -2501,6 +2713,14 @@ static int check_rankine_tension() {
   }
   if (n_id_bad != 0) {
     std::fprintf(stderr, "FAIL [g05 identity]: %ld of %ld returns differ\n", n_id_bad, n_id);
+    ok = false;
+  }
+  if (n_sp != 45 || n_sp_bad != 0) {   // WP-293 review round 1, (7)
+    std::fprintf(stderr, "FAIL [g05 subproj]: %ld of 9 starts fail (%ld calls)\n", n_sp_bad, n_sp);
+    ok = false;
+  }
+  if (n_t0g != 6 || n_t0g_bad != 0) {   // WP-293 review round 1, (8)
+    std::fprintf(stderr, "FAIL [g05 t0guard]: %d of %d direct calls\n", n_t0g_bad, n_t0g);
     ok = false;
   }
   if (!ok) return 30;

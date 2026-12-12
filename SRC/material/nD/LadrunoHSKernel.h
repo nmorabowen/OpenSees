@@ -345,8 +345,11 @@ struct HSParams {
   // Ladruno WP-293 (G11), -contractancy liDafalias below phi_cv: v(s) = min(0, max(Rowe_raw(s), LD(s))),
   // LD = 0.1 (eta - M_cv (eta r / M_cv)^(1/15)) (PLAXIS HSsmall Eq. 7.18 with M = M_cv), eta = max(6 s /
   // (3 - s), eta_K0) (q/p in TXC at sin phi_m = s, never below the K0nc ratio), r = Rf (1 - sin phi) / sin phi
-  // * s / (1 - s) (the kernel's q_sig / q_a at sin phi_m = s). The max with Rowe makes the flow never more
-  // contractant than Rowe; the min(0, .) never dilatant below phi_cv. Called only for s >= s_r > 0.
+  // * s / (1 - s) (the kernel's q_sig / q_a at sin phi_m = s). The max with Rowe is inert: it would keep the flow
+  // from being more contractant than Rowe, but where LD < 0 Rowe stays below LD (WP-293 review round 1 scan: phi
+  // 15-50, psi 0-15, K0nc 0.2-0.98, Rf 0.5-0.99, s in [s_r, sin phi_cv): Rowe - LD <= -2.4e-4), so no test reaches
+  // it; kept as a guard (removing it is an owner decision, with the mirror). The min(0, .) keeps the flow never
+  // dilatant below phi_cv. Called only for s >= s_r > 0.
   // Mirrored by tests/ladruno_hs_reference.py::_ld_core (same operation order).
   template <class T>
   T ld_core(const T& s, T* d_out) const {

@@ -597,6 +597,11 @@ def test_cpp17_kernel_g11_contractancy(tmp_path: Path) -> None:
         d = float(r[6])
         assert abs(d - 0.27) < 1e-9 or abs(d - 0.23) < 1e-9, r
         assert r[8] == ("1" if d > 0.25 else "0"), r
+    # WP-293 review round 1 (declared before the run): the runtime guards behind the grid check fail closed
+    guard = [ln.split() for ln in lines if ln.startswith("G11GUARD ")]
+    assert sorted((r[1], r[2]) for r in guard) == [("r2", "mc"), ("r2", "mn"), ("r4", "mc"), ("r4", "mn")], guard
+    for r in guard:
+        assert 0.0 < float(r[6]) < 0.125 and r[10] == "0" and r[12] == "0", r   # D, admissible, solved
     fd = [ln.split() for ln in lines if ln.startswith("G11FD ")]
     assert len(fd) == 16, fd
     for r in fd:
@@ -670,3 +675,13 @@ def test_cpp17_kernel_g05_rankine_tension(tmp_path: Path) -> None:
     fd = next(r for r in rows if r[1] == "fd_worst")
     assert float(fd[2]) <= 1.0e-7 and float(fd[3]) <= 1.0e-12, fd
     assert fd[4][:4] == "1111" and fd[4][5] == "1", fd   # apex, T0, TS, TF, TSC through the full map
+    # WP-293 review round 1 (declared before the run): (7) the -substep projection of a committed stress below the
+    # plane (every call projected; the zero increment == the default zero step, on the plane); (8) no T0 return from a
+    # trial above the plane whose T0 point passes every other T0 test.
+    sp = [r for r in rows if r[1] == "subproj"]
+    assert len(sp) == 9 and all(r[3:] == ["zero", "1", "1", "0", "1", "1"] for r in sp), sp   # below projected
+    # refused same plane
+    tot = next(r for r in rows if r[1] == "subproj_total")
+    assert int(tot[2]) == 45 and int(tot[3]) == 0, tot
+    t0g = [r for r in rows if r[1] == "t0guard"]
+    assert len(t0g) == 6 and all(float(r[4]) < 0.0 and r[5] == "1" and r[6] != "1" for r in t0g), t0g
