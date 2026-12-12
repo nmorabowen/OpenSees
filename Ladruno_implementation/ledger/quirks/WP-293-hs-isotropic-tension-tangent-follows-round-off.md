@@ -23,7 +23,7 @@ pr: "#1280"
   kernel's $q = 0$ Lode convention). WP-293 G13 does it for the phi = 0 tension block: the tangent uses $1/(1 + A)$
   whenever $q_{tr} \le 10^{-12}$ and the committed $\gamma^p \le 10^{-12}$, whatever the mode (kernel_check exit 37
   `G13 ISO` rows: exactly isotropic, one component 1 ulp off and 1e-17 off all equal
-  $(\mathbf C_e - K_e \mathbf m\mathbf m^T)/(1 + A)$ to 1.6e-16; dual_check `PHI0ISO` rows against the one-sided dual
+  $(\mathbf C_e - K_e \mathbf m\mathbf m^T)/(1 + A)$ to 1.65e-16; dual_check `PHI0ISO` rows against the one-sided dual
   chain and FD2). The default tension corner keeps the round-off dependence: a fix there changes the tangent of every
   default deck that starts isotropic and extends, so it waits for an issue and an owner decision.
 - **Generalises to:** any return map that switches branch on a computed invariant at a kink ($q = 0$, an apex, a
