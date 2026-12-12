@@ -34,6 +34,18 @@ verifies:
      tangent at a floored-apex tension return against the no-floor tangent plus the floor form there
      (the harness exits 33; it replaces the pre-WP-285 apex block, exit 7, which pinned
      sigma = p_cut I).
+ 10. WP-293 (G10): `-smallStrainMeasure plaxis` (HSParams::ss_measure, gamma07_k()): the G10 lines
+     (stderr). The constant kTwoOverSqrt3 is the double nearest 2/sqrt(3) (checked exactly here); the
+     PLAXIS path's end state (G10PAR) matches the oracle with ss_measure="plaxis" to <= 1e-12 (the harness
+     exits 32 if the accessor, the predictor's G0 / 1.385 at gamma_s = gamma_07, the rescale identity
+     plaxis(g) == norm(g k) bit for bit, or the FD tangents under PLAXIS fail).
+ 11. WP-293 (G17): the G17 lines (stderr) of the plastic strain tensor HSState::eps_p and the state-measure
+     helpers: the principal-measure identity, elastic bitwise, the m = 0 closed form over regimes 3 / 4 / 6 (also
+     through -substep, and with -tension rankine since G05), doTangent = false bits, the mobilisation and cap-state
+     closed forms (the harness exits 31).
+ 12. WP-293 (G05): `-tension rankine` (solve_rankine_corner): the G05 lines (stderr) of the admissibility sweep, the
+     mode coverage (TC and TFC by constructed trials), the FD tangents, the continuity rays, the inactive identity
+     and the skip invariant (the harness exits 30).
 """
 
 from __future__ import annotations
@@ -472,3 +484,204 @@ def test_cpp17_kernel_g07_floored_apex(tmp_path: Path) -> None:
     for _, _, lode, mode, det, ok in floors:
         assert det == "1" and mode in ("2", "3") and ok == "1", (lode, mode, det, ok)
 
+
+
+def _g10_kernel_constant_is_nearest(k: float) -> bool:
+    """k is the double nearest 2/sqrt(3): the root lies between the midpoints of k and its two neighbours,
+    tested in exact rationals as 3 d^2 < 4 (d > 0), so no square root is evaluated."""
+    from fractions import Fraction
+
+    def below_root(d: Fraction) -> bool:   # d < 2/sqrt(3)  <=>  3 d^2 < 4 (d > 0)
+        return 3 * d * d < 4
+
+    lo, hi = Fraction(math.nextafter(k, 0.0)), Fraction(math.nextafter(k, 2.0))
+    kf = Fraction(k)
+    # 2/sqrt3 lies in [(lo + k)/2, (k + hi)/2]: the lower midpoint is below the root, the upper one not.
+    return below_root((lo + kf) / 2) and not below_root((kf + hi) / 2)
+
+
+def _g10_oracle_path(lode: str):
+    p = hs.HSParams(30000.0, 30000.0, 90000.0, 0.55, 0.0, 38.0, 8.0, K0nc=0.38, lode_shape=lode,
+                    use_small_strain=True, G0_ref=112500.0, gamma_07=2.0e-4, ss_measure="plaxis")
+    st = hs.initialize_state_from_stress(p, np.array([150.0, 95.0, 65.0, 12.0, -8.0, 5.0]), ocr=5.0)
+    path = [[2.0e-4, -1.0e-4, -1.0e-4, 1.5e-4, 0.0, 0.0],
+            [4.0e-4, -2.0e-4, -2.0e-4, 3.0e-4, 0.0, 0.0],
+            [-2.0e-4, 1.0e-4, 1.0e-4, -1.5e-4, 0.0, 0.0],
+            [3.2e-4, -1.4e-4, -1.5e-4, 2.5e-4, -2.0e-5, 1.0e-5],
+            [1.4e-3, -6.0e-4, -5.0e-4, 4.0e-4, -1.0e-4, 1.0e-4],
+            [2.4e-3, -1.0e-3, -9.0e-4, 6.0e-4, -1.0e-4, 1.0e-4]]
+    reg = "elastic"
+    for e in path:
+        st, _, reg = hs.return_map_3d(p, st, np.array(e))
+    return st, reg
+
+
+def test_cpp17_kernel_g10_plaxis_measure(tmp_path: Path) -> None:
+    """WP-293 (G10): `-smallStrainMeasure plaxis` reads gamma_07 as gamma_07 * kTwoOverSqrt3 (PLAXIS's
+    gamma_s = sqrt(3/2 e:e) against the kernel's gamma = sqrt(2 e:e)). The harness exits 32 on a failed
+    gate (the comment block above check_g10_plaxis_measure); here the G10 lines (stderr) are read back, so
+    a block that stopped printing fails too. Bars, fixed before the first run (wave-c/G10/declarations_after.md):
+      K      kTwoOverSqrt3 == 1.1547005383792515 and it is the double nearest 2/sqrt(3) (exact rationals);
+      PATH   per Lode shape the path reaches shear yielding (regime 1) and its virgin flags go 1 -> 0 (the
+             reversal) -> 1 (the rejoin past the maximum): the rescale identity ran through every branch;
+             the unscaled control differs by > 1e-3 kPa;
+      PAR    the PLAXIS path's end state against tests/ladruno_hs_reference.py with ss_measure="plaxis":
+             rel < 1e-12 (this file's bar for state fields; denominator max(1, |v|) for stresses and
+             p_p, max(gamma_07, |v|) for gamma_p, gamma_hist_max and H), regime and virgin exactly."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    assert "G10 OK" in stderr, stderr[-3000:]
+    k_rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("G10 K ")]
+    assert len(k_rows) == 1, stderr[-3000:]
+    k = float(k_rows[0][2])
+    assert k == 1.1547005383792515 == hs._TWO_OVER_SQRT3
+    assert _g10_kernel_constant_is_nearest(k)
+    assert not _g10_kernel_constant_is_nearest(2.0 / math.sqrt(3.0))   # the expression is one ulp off
+
+    paths = [ln for ln in stderr.splitlines() if ln.startswith("G10PATH ")]
+    assert len(paths) == 2, stderr[-3000:]
+    for ln in paths:
+        head, tail = ln.split("|")
+        regs = [int(v) for v in head.split()[2:]]
+        virg, ctrl = tail.split("control")
+        flags = [int(v) for v in virg.split()]
+        assert len(regs) == 6 and len(flags) == 6, ln
+        assert 1 in regs, ln
+        assert flags[1] == 1 and flags[2] == 0 and flags[4] == 1, ln
+        assert float(ctrl) > 1.0e-3, ln
+
+    codes = {"elastic": 0, "shear": 1, "failure": 2, "cap": 3, "shear_cap": 4, "failure_cap": 5,
+             "tension": 6}
+    rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("G10PAR ")]
+    assert sorted(int(r[1]) for r in rows) == [0, 1], stderr[-3000:]
+    for r in rows:
+        assert len(r) == 19, r
+        st, reg = _g10_oracle_path("mc" if int(r[1]) == 0 else "mn")
+        assert codes[reg] == int(r[2]), (r[1], reg, r[2])
+        H = st.H_hist
+        ref = list(st.sig) + [st.gamma_p, st.p_p, st.gamma_hist_max,
+                              H[0, 0], H[1, 1], H[2, 2], H[0, 1], H[1, 2], H[0, 2]]
+        vals = [float(v) for v in r[3:18]]
+        for i, (v_cpp, v_py) in enumerate(zip(vals, ref)):
+            scale = 1.0 if (i < 6 or i == 7) else 2.0e-4
+            rel = abs(v_cpp - v_py) / max(scale, abs(v_py))
+            assert rel < 1.0e-12, f"G10PAR {r[1]} field={i}: cpp={v_cpp} vs py={v_py} (rel={rel:.2e})"
+        assert int(r[18]) == (1 if st.is_virgin else 0), (r[1], r[18], st.is_virgin)
+
+
+def test_cpp17_kernel_g11_contractancy(tmp_path: Path) -> None:
+    """WP-293 (G11): `-contractancy psi | liDafalias`. The harness exits 35 (the rule, finalize gating, the corner
+    admissibility grid and its boundary) or 36 (FD tangents at contractant returns) on a failed gate (the comment
+    block above check_g11_contractancy); here its G11 lines (stderr) are read back, so a block that stopped printing
+    fails too, and the admissibility minimum is checked against tests/ladruno_hs_reference.py. Bars fixed before the
+    runs (wave-c/G11/declarations_after.md, with amendment 1: the two near-failure regime-1 legs are judged by a
+    Richardson central difference at the same 1e-7, the plain one carrying an O(h^2) truncation of ~1e-6 there on the
+    shipped default rule too)."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    assert "G11 OK" in stderr, stderr[-3000:]
+    lines = stderr.splitlines()
+    rule = [ln.split() for ln in lines if ln.startswith("G11RULE ")]
+    assert sorted(r[1] for r in rule) == ["ld_b1", "ld_t7", "ld_till", "off_base", "psi_m3"], rule
+    for r in rule:
+        assert float(r[3]) <= 1.0e-14 and float(r[5]) <= 1.0e-12 and r[7] == "1", r
+    adm = [ln.split() for ln in lines if ln.startswith("G11ADM ") and "boundary" not in ln]
+    assert len(adm) == 6, adm
+    for r in adm:
+        psi = float(r[3])
+        assert float(r[5]) == float(r[7]), r
+        po = hs.HSParams(15460.0 * 1.1 / 2.0, 6150.0, 25750.0, 0.7, 6.0, 28.0, psi, 0.29, 100.0, 0.9, 0.8,
+                         lode_shape=r[1], contractancy="psi")
+        assert abs(po.D_min - float(r[5])) <= 1.0e-12, (r, po.D_min)
+    bnd = [ln.split() for ln in lines if ln.startswith("G11ADM ") and "boundary" in ln]
+    assert len(bnd) == 4, bnd
+    for r in bnd:
+        d = float(r[6])
+        assert abs(d - 0.27) < 1e-9 or abs(d - 0.23) < 1e-9, r
+        assert r[8] == ("1" if d > 0.25 else "0"), r
+    # WP-293 review round 1 (declared before the run): the runtime guards behind the grid check fail closed
+    guard = [ln.split() for ln in lines if ln.startswith("G11GUARD ")]
+    assert sorted((r[1], r[2]) for r in guard) == [("r2", "mc"), ("r2", "mn"), ("r4", "mc"), ("r4", "mn")], guard
+    for r in guard:
+        assert 0.0 < float(r[6]) < 0.125 and r[10] == "0" and r[12] == "0", r   # D, admissible, solved
+    fd = [ln.split() for ln in lines if ln.startswith("G11FD ")]
+    assert len(fd) == 16, fd
+    for r in fd:
+        assert float(r[6]) < -1.0e-3 and float(r[8]) >= 1.0e-3, r
+        if r[1].startswith(("psi_shear_ramp", "psi_shear_above")):
+            assert 0.0 < float(r[10]) <= 1.0e-7, r
+
+
+def test_cpp17_kernel_g17_plastic_strain(tmp_path: Path) -> None:
+    """WP-293 (G17): HSState::eps_p, the plastic strain tensor booked in return_map_3d_comp's reconstruction from the
+    step's own moduli, and the read-only helpers. The harness exits 31 on a failed gate (the comment block above
+    check_g17_plastic_strain); here its G17 lines (stderr) are read back, so a block that stopped printing fails too.
+    Bars fixed before the first run (wave-c/G17/declarations_after.md): the principal-measure identity d gamma_p ==
+    e1 - e2 - e3 at TXC / TXE (1e-10) and x = 0 (3e-4, the k1 smoothing), mc and mn; an elastic return and the nil
+    step leave eps_p bitwise; the m = 0 closed form over a path through regimes 3, 4 and 6 (1e-12), also through the
+    -substep driver (with the TXC identity, K > 1 reached); doTangent = false books the same bits; q/q_f = tau_rel = 1
+    (1e-12) and psi_m = psi (1e-10 rad) at mc TXC / TXE failure; capState [100, 200, 2] at an isotropic OCR 2 state."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    assert "G17 OK" in stderr, stderr[-3000:]
+    rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("G17 ")]
+    ident = {(r[1], r[2]): (int(r[3]), float(r[4])) for r in rows if r[1].startswith(("identity_", "substep_identity"))}
+    assert sorted(ident) == sorted((n, str(lode)) for n in ("identity_txc", "identity_txe", "identity_x0",
+                                                             "substep_identity") for lode in (0, 1)), sorted(ident)
+    for (name, _), (n, worst) in ident.items():
+        assert n >= 10 and worst <= (3.0e-4 if name == "identity_x0" else 1.0e-10), (name, n, worst)
+    closed = {r[1]: r for r in rows if r[1] in ("closed", "substep_closed")}
+    assert sorted(closed) == ["closed", "substep_closed"], rows
+    for r in closed.values():
+        assert r[2] == "111" and float(r[3]) <= 1.0e-12, r
+    # WP-293 (G05): the same closed form with -tension rankine (the Rankine returns go through the shared
+    # reconstruction, so eps_p is booked there too)
+    rk = {r[1]: r for r in rows if r[1] in ("rankine_closed", "rankine_substep_closed")}
+    assert sorted(rk) == ["rankine_closed", "rankine_substep_closed"], rows
+    for r in rk.values():
+        assert r[2] == "111" and float(r[3]) <= 1.0e-12, r
+    flags = {r[1]: r[2:] for r in rows if r[1] in ("elastic", "skip", "substep_k", "helpers_failure", "capstate")}
+    assert flags["skip"] == ["1"] and int(flags["substep_k"][0]) >= 2, flags
+    assert int(flags["helpers_failure"][0]) >= 4 and float(flags["helpers_failure"][1]) <= 1.0e-12, flags
+    assert [float(v) for v in flags["capstate"]] == pytest.approx([100.0, 200.0, 2.0], abs=1.0e-12), flags
+
+
+def test_cpp17_kernel_g05_rankine_tension(tmp_path: Path) -> None:
+    """WP-293 (G05): `-tension rankine`. The harness exits 30 on a failed gate (the comment block above
+    check_rankine_tension); here its G05 lines (stderr) are read back, so a block that stopped printing fails too.
+    Bars fixed before the runs (wave-c/G05/declarations_after.md and its addendum): a fixed-seed sweep of 7 sets
+    (two contractant) x 150 states x 40 increments with zero refusals and every return on or above the plane at the
+    kernel's sigma_3 (1e-12 max(1, |s3c|, q)); -substep: no accepted return below the plane and no Rankine-only
+    refusal (the declared "zero refused" was missed by 23 / 4,200 min-substep refusals that the mean mode shares,
+    reported); every mode reached (TC and TFC by constructed trials); FD tangents <= 1e-7 (detached: the consistent
+    tangent, and the floor exactly 1e-3 C_e to 1e-12); the direct sens <= 1e-7; 40 continuity rays within
+    5 ||C_e|| ||d eps||; the inactive cases bit for bit the mean mode; doTangent false books the same bits. The exact
+    minor eigenvalue stays within ALLOW = 8.5e-5 q (reported, the Lode smoothing, owner question Q3 a)."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    assert "G05 OK" in stderr, stderr[-3000:]
+    rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("G05 ")]
+    sweep = [r for r in rows if r[1] == "sweep"]
+    assert len(sweep) == 7 and all(int(r[3]) == 6000 and int(r[4]) == 0 for r in sweep), sweep   # returns, refused
+    tot = next(r for r in rows if r[1] == "sweep_total")
+    n_ret, n_ref, n_viol, n_skip, n_sub, _n_sub_ref, n_sub_viol, worst_exact, n_rk_only = (float(v) for v in tot[2:11])
+    assert n_ret == 42000 and n_ref == 0 and n_viol == 0 and n_skip == 0, tot
+    assert n_sub == 4200 and n_sub_viol == 0 and n_rk_only == 0, tot
+    assert worst_exact <= 8.5e-5, tot
+    modes = [int(v) for v in next(r for r in rows if r[1] == "modes")[2:9]]
+    assert all(m >= 1 for m in modes), modes
+    direct = next(r for r in rows if r[1] == "direct")
+    assert int(direct[2]) >= 1 and int(direct[3]) >= 1 and int(direct[6]) >= 1 and float(direct[7]) <= 1.0e-7, direct
+    rays = next(r for r in rows if r[1] == "rays")
+    assert int(rays[2]) == 40 and int(rays[3]) == 0 and float(rays[4]) <= 1.0, rays
+    ident = next(r for r in rows if r[1] == "identity")
+    assert int(ident[2]) > 0 and int(ident[3]) == 0, ident
+    fd = next(r for r in rows if r[1] == "fd_worst")
+    assert float(fd[2]) <= 1.0e-7 and float(fd[3]) <= 1.0e-12, fd
+    assert fd[4][:4] == "1111" and fd[4][5] == "1", fd   # apex, T0, TS, TF, TSC through the full map
+    # WP-293 review round 1 (declared before the run): (7) the -substep projection of a committed stress below the
+    # plane (every call projected; the zero increment == the default zero step, on the plane); (8) no T0 return from a
+    # trial above the plane whose T0 point passes every other T0 test.
+    sp = [r for r in rows if r[1] == "subproj"]
+    assert len(sp) == 9 and all(r[3:] == ["zero", "1", "1", "0", "1", "1"] for r in sp), sp   # below projected
+    # refused same plane
+    tot = next(r for r in rows if r[1] == "subproj_total")
+    assert int(tot[2]) == 45 and int(tot[3]) == 0, tot
+    t0g = [r for r in rows if r[1] == "t0guard"]
+    assert len(t0g) == 6 and all(float(r[4]) < 0.0 and r[5] == "1" and r[6] != "1" for r in t0g), t0g

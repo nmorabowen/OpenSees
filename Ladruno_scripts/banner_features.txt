@@ -122,3 +122,8 @@ LadrunoUP — transient guard: p-row rate block in the tangent (WP-275)
 -corotTangent lever — rotational lever, LadrunoUP default (WP-276)
 LadrunoSANISAND — dual tangent by default, safe first step (WP-278)
 LadrunoSANISAND — lazy dual tangent, computed only when read (WP-279/280)
+# WP-293 is a draft: uncomment the three lines below when its fragment flips to shipped
+# (add them as the fragment's banner: values), then run patch_banner.py and rebuild.
+# LadrunoHSSmall -smallStrainMeasure plaxis (WP-293 G10)
+# LadrunoHS -contractancy psi|liDafalias — contractant flow (WP-293 G11)
+# LadrunoHS -tension rankine — principal-stress cutoff (WP-293 G05)

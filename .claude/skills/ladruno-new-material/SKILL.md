@@ -139,6 +139,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       is a `const static`: vanilla `quad` rewrites its class-static Gauss points with a 15-digit
       literal in the broker's default constructor (one ulp off), `stdBrick` does not (WP-285).
       Quirks: "A database restore of a vanilla `quad` moves its class-static Gauss points by an ulp".
+- [ ] A symmetric tensor sent as its 6 independent entries restores exactly only if the LIVE tensor is
+      exactly symmetric: a rotation `V H V^T` summed per entry is not (LadrunoHSSmall's H, an ulp off), so
+      a restored run drifts at round-off (WP-293 G17). Build it symmetric (fill one triangle, mirror) or
+      send all 9 entries. Quirks: "A restored HSsmall point is not bit for bit the uninterrupted one".
 - [ ] A tangent can be checked exactly with dual numbers (`LadrunoDual.h`, WP-262): template
       the kernel on `T` (double callers unchanged, bit-identical), seed `Dual<6>` on the strain,
       compare with the analytic tangent to round-off (`tests/ladrunoj2_dual_check.cpp`). Through a
@@ -277,6 +281,23 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       keeps the wire size); a `recvSelf` default turns every restore and partition transfer into a
       guess (WP-282 review, LadrunoHS stage-1 mark). Quirks: "`updateMaterialStage 0` after stage-1
       steps silently wipes the hardening at the next stage 1".
+- [ ] Decode a wire bit-field slot by a KNOWN-BIT MASK (finite, integer, `(f & ~kKnownBits) == 0`), not by
+      a bound `v <= 2^n - 1`: bits allocated in parallel by two packages pass each other's bound and are
+      read as the default. Each package adds exactly its bits to the mask (WP-293 G10, LadrunoHS slot 30).
+      Quirks: "A wire bit field decoded by an upper bound".
+- [ ] `recvSelf` that re-runs the parameter validation (`finalize`, an admissibility check) must FAIL the
+      restore on its verdict, not ignore it: a patched or foreign database then runs with a set the parser
+      would refuse (LadrunoHS before WP-293 G11 called `finalize()` and dropped the result). Gate it with a
+      patched-record test. Quirks: "Contractant psi_m can leave the shear+cap corner without a return".
+- [ ] An FD tangent miss near an asymptote (hyperbolic hardening close to failure) is first checked for
+      truncation: same state on the default path, vary h (h^2 scaling = truncation), Richardson at the
+      same bar; never move the bar or the state after the result (WP-293 G11). Quirks: "Central-difference
+      truncation near the HS failure line looks like a tangent error".
+- [ ] A surface added to a NON-ASSOCIATED multi-surface return (a tension plane next to a cone and a cap) is
+      tried AFTER the existing return, and only where that result violates it: the active set is not unique,
+      and the new corner first jumped the stress by 26-45 kPa within one 2e-6 increment (WP-293 G05). Test
+      continuity along rays (the step bounded by the elastic step), not only admissibility. Quirks: "A
+      principal-stress (Rankine) tension corner tried before the cone/cap return".
 - [ ] A tangent READ as "algorithmic" is not verified: compare it with a finite difference of the
       return map (the replay facility gives one at a real state). Quirks: "`TanType 2` tangent is
       MINUS the derivative of its own return map" (WP-130).

@@ -1164,3 +1164,168 @@ def test_g08_strain_origin_masing_closed_form(leg) -> None:
             cf = tv(g)
         err = max(err, abs(st.sig[3] - cf))
     assert err <= _G08_TOL_CF, (leg, err)
+
+
+# --------------------------------------------------------------------------- #
+#  WP-293 (G11): contractant shear dilatancy (-contractancy psi | liDafalias)  #
+# --------------------------------------------------------------------------- #
+# The rule (spec sec. 2.2): "psi" (psi < 0) is 0 below s_t = 3/4 sin phi, the C0 ramp sin psi (s - s_t) / delta
+# (delta = 0.05 sin phi), then sin psi; "ld" below sin phi_cv is min(0, max(Rowe_raw, LD)) with an onset ramp
+# below s_r = 0.05 sin phi; above phi_cv (and always under "off") the default rule. Bars declared before the runs
+# (scratch wave-c/G11/declarations_after.md): the flow gate 1e-10 (T1-C's), knot continuity 1e-12, the derivative
+# against a central difference 1e-6 relative away from the knots and the max/min switches.
+def _g11_sets():
+    return {
+        "psi_phi30_m3": hs.HSParams(20000.0, 20000.0, 60000.0, 0.5, 0.0, 30.0, -3.0, OCR=5.0,
+                                    contractancy="psi"),
+        "ld_phi30_psi0": hs.HSParams(20000.0, 20000.0, 60000.0, 0.5, 0.0, 30.0, 0.0, OCR=5.0, contractancy="ld"),
+        "ld_phi32_psi2": hs.HSParams(20000.0, 20000.0, 60000.0, 0.5, 0.0, 32.0, 2.0, OCR=5.0, contractancy="ld"),
+        "ld_till": hs.HSParams(15460.0 * 1.1 / 2.0, 6150.0, 25750.0, 0.7, 6.0, 28.0, 6.0, 0.29, 100.0, 0.9, 0.8,
+                               contractancy="ld"),
+    }
+
+
+def _g11_branch(p, s):
+    """Which piece of the rule is active at s (for excluding the kinks from the FD check)."""
+    if p.contractancy == "psi":
+        st, d = 0.75 * p.sin_phi, hs.PSI_RAMP_FRAC * p.sin_phi
+        return (s < st, s < st + d)
+    if s >= p.sin_phicv:
+        return ("above",)
+    s_r = hs.PSI_RAMP_FRAC * p.sin_phi
+    if s < s_r:
+        return ("ramp",)
+    eta_s = 6.0 * s / (3.0 - s)
+    kr = p.Rf * (1.0 - p.sin_phi) / p.sin_phi
+    eta = max(eta_s, p.eta_K0)
+    ld = 0.1 * (eta - p.M_cv * (eta * kr * s / (1.0 - s) / p.M_cv) ** (1.0 / 15.0))
+    rowe = (s - p.sin_phicv) / (1.0 - s * p.sin_phicv)
+    return ("core", eta_s < p.eta_K0, rowe < ld, max(rowe, ld) < 0.0)
+
+
+@pytest.mark.parametrize("name", ["psi_phi30_m3", "ld_phi30_psi0", "ld_phi32_psi2"])
+def test_g11_contractant_flow_gate_drained_txc(name) -> None:
+    """T3a: drained TXC at sigma3 = p_ref (Ke = Kur_ref) from -sig0 100 -OCR 5: every plastic shear step has
+    d(eps_v^p) / d(gamma^p) = -sin psi_m at the step end to 1e-10 (T1-C's gate), and the path is contractant
+    (some step with sin psi_m < -1e-3)."""
+    p = _g11_sets()[name]
+    st = hs.initialize_state_from_stress(p, np.array([100.0, 100.0, 100.0, 0.0, 0.0, 0.0]), ocr=5.0)
+    most = 0.0
+    n = 0
+    for eps1 in np.linspace(0.0002, 0.04, 200):
+        prev = st.copy()
+        st, reg = _run_drained_triaxial_step(p, st, float(eps1), 100.0)
+        dgam = st.gamma_p - prev.gamma_p
+        if reg != "shear" or dgam <= 1.0e-10:
+            continue
+        dp = float(np.mean(st.sig[:3]) - np.mean(prev.sig[:3]))
+        devp = float(np.sum(st.eps[:3]) - np.sum(prev.eps[:3])) - dp / p.Kur_ref
+        pm = float(np.mean(st.sig[:3]))
+        q = float(st.sig[0] - st.sig[1])
+        sp, _, _ = hs._rowe_dilatancy(p, pm, q, prev.void_ratio)
+        assert abs(devp / dgam + sp) < 1.0e-10, (name, eps1, devp / dgam, sp)
+        most = min(most, sp)
+        n += 1
+    assert n > 20 and most < -1.0e-3, (name, n, most)
+
+
+@pytest.mark.parametrize("name", list(_g11_sets()))
+def test_g11_rule_continuity_and_derivative(name) -> None:
+    """T3b/T3c: the rule is continuous at every knot (s_t, s_t + delta, s_r, s_K0, sin phi_cv) to 1e-12, and
+    mobilised_sin_psi's derivative matches a central difference (h 1e-7) to 1e-6 relative on 400 points away
+    (2e-5) from the knots and from the max / min switches."""
+    p = _g11_sets()[name]
+    sphi = p.sin_phi
+    knots = [0.75 * sphi, 0.8 * sphi, hs.PSI_RAMP_FRAC * sphi, p.sin_phicv]
+    if p.contractancy == "ld":
+        knots.append(3.0 * p.eta_K0 / (6.0 + p.eta_K0))
+    for k in knots:
+        if not (0.0 < k < 0.995):
+            continue
+        lo, _ = hs.mobilised_sin_psi(p, k * (1.0 - 1.0e-15))
+        hi, _ = hs.mobilised_sin_psi(p, k * (1.0 + 1.0e-15))
+        assert abs(hi - lo) <= 1.0e-12, (name, k, lo, hi)
+    h = 1.0e-7
+    checked = 0
+    for s in np.linspace(1.0e-3, 0.99, 400):
+        s = float(s)
+        if _g11_branch(p, s - 2.0e-5) != _g11_branch(p, s + 2.0e-5):
+            continue
+        v, d = hs.mobilised_sin_psi(p, s)
+        fd = (hs.mobilised_sin_psi(p, s + h)[0] - hs.mobilised_sin_psi(p, s - h)[0]) / (2.0 * h)
+        assert abs(d - fd) <= 1.0e-6 * max(1.0, abs(d)), (name, s, d, fd)
+        checked += 1
+    assert checked > 300, checked
+
+
+def test_g11_oracle_refuses_what_finalize_refuses() -> None:
+    """T3d: psi < 0 without "psi", psi < 0 under "ld", an unknown mode, psi below -89 and the till set at psi -6
+    (contractancy_admissible: D_min 0.154 < 0.25) are refused; the till set at psi -4 is accepted."""
+    base = (15460.0 * 1.1 / 2.0, 6150.0, 25750.0, 0.7, 6.0, 28.0)
+    tail = (0.29, 100.0, 0.9, 0.8)
+    for psi, mode in [(-1.0, "off"), (-1.0, "ld"), (5.0, "rowe"), (-89.5, "psi"), (-6.0, "psi")]:
+        with pytest.raises(ValueError):
+            hs.HSParams(*base, psi, *tail, contractancy=mode)
+    ok = hs.HSParams(*base, -4.0, *tail, contractancy="psi")
+    assert 0.25 <= ok.D_min < 0.45
+    # "off" and "psi" with psi >= 0 are the same rule, value and derivative, bit for bit
+    a = hs.HSParams(20000.0, 20000.0, 60000.0, 0.5, 0.0, 30.0, 5.0)
+    b = hs.HSParams(20000.0, 20000.0, 60000.0, 0.5, 0.0, 30.0, 5.0, contractancy="psi")
+    for s in np.linspace(0.0, 0.99, 997):
+        assert hs.mobilised_sin_psi(a, float(s)) == hs.mobilised_sin_psi(b, float(s))
+    assert (a.alpha_cap, a.beta_cap) == (b.alpha_cap, b.beta_cap)
+
+
+# --------------------------------------------------------------------------- #
+#  WP-293 (G17): the plastic strain tensor HSState.eps_p                      #
+# --------------------------------------------------------------------------- #
+def _g17_elastic_strain(p: hs.HSParams, dsig: np.ndarray) -> np.ndarray:
+    """C_e^-1 dsig with the reference moduli (m = 0: K_e = Kur_ref, G_e = Gur_ref), compression positive,
+    engineering shear."""
+    pd = (dsig[0] + dsig[1] + dsig[2]) / 3.0
+    K, G = p.Kur_ref, p.Gur_ref
+    return np.array([pd / (3.0 * K) + (dsig[i] - pd) / (2.0 * G) for i in range(3)]
+                    + [dsig[i] / G for i in range(3, 6)])
+
+
+def test_g17_eps_p_closed_form_with_constant_moduli() -> None:
+    """G17 (wave-c/G17/declarations_after.md, oracle row): with m = 0 the booked tensor equals the closed form
+    eps - C_e^-1 (sig - sig_0) to 1e-12 over a drained TXC from OCR 5 (shear and failure returns) and a
+    strain-driven NC oedometer (cap / shear+cap returns): d eps^p = C_e^-1 (sig_tr - sig_new) with constant moduli
+    sums to it exactly in exact arithmetic, whatever the regime."""
+    sig0 = np.array([100.0, 100.0, 100.0, 0.0, 0.0, 0.0])
+    worst, regs = 0.0, set()
+    p = hs.HSParams(35000.0, 35000.0, 105000.0, 0.0, 0.0, 42.0, 12.0, OCR=5.0)
+    st = hs.initialize_state_from_stress(p, sig0, ocr=5.0)
+    assert np.array_equal(st.eps_p, np.zeros(6))
+    for eps1 in np.linspace(5.0e-4, 0.08, 160):
+        st, reg = _run_drained_triaxial_step(p, st, float(eps1), 100.0)
+        regs.add(reg)
+        worst = max(worst, float(np.max(np.abs(st.eps_p - (st.eps - _g17_elastic_strain(p, st.sig - sig0))))))
+    pn = hs.HSParams(35000.0, 35000.0, 105000.0, 0.0, 0.0, 42.0, 12.0)
+    st = hs.initialize_state_from_stress(pn, sig0)
+    for k in range(1, 41):
+        st, _, reg = hs.return_map_3d(pn, st, np.array([5.0e-4 * k, 0.0, 0.0, 0.0, 0.0, 0.0]))
+        regs.add(reg)
+        worst = max(worst, float(np.max(np.abs(st.eps_p - (st.eps - _g17_elastic_strain(pn, st.sig - sig0))))))
+    assert {"shear", "failure"} <= regs and regs & {"cap", "shear_cap"}, regs
+    assert worst <= 1.0e-12, worst
+
+
+def test_g17_eps_p_increment_principal_measure_txc() -> None:
+    """G17: m = 0.5 (stress-dependent moduli, the incremental definition), drained TXC from OCR 5: every shear /
+    failure step books d gamma_p = d e1 - d e2 - d e3 of the tensor increment (principal values sorted descending,
+    compression positive) to 1e-10 relative; on the TXC meridian the k1 smoothing is exact."""
+    p = hs.HSParams(35000.0, 35000.0, 105000.0, 0.5, 0.0, 42.0, 12.0, OCR=5.0)
+    st = hs.initialize_state_from_stress(p, np.array([100.0, 100.0, 100.0, 0.0, 0.0, 0.0]), ocr=5.0)
+    n = 0
+    for eps1 in np.linspace(5.0e-4, 0.08, 160):
+        prev = st.copy()
+        st, reg = _run_drained_triaxial_step(p, st, float(eps1), 100.0)
+        dg = st.gamma_p - prev.gamma_p
+        if reg not in ("shear", "failure") or not dg > 0.0:
+            continue
+        e = np.sort(np.linalg.eigvalsh(hs.strain_voigt_to_tensor(st.eps_p - prev.eps_p)))[::-1]
+        assert abs(dg - (e[0] - e[1] - e[2])) <= 1.0e-10 * max(dg, 1.0e-12), (eps1, reg, dg, e)
+        n += 1
+    assert n >= 10, n

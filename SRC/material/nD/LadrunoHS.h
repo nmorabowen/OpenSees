@@ -154,6 +154,8 @@ class LadrunoHS : public NDMaterial {
   // written by Domain::update on the main thread before the threaded element loops and only read inside
   // them; the latch it feeds (implexClock_, implexDtCommit_, implexFactor_) is per instance, written by the
   // thread updating / committing this instance's element. The WP-217 hinge pattern; no tag-wide state.
+  // WP-293 (G17): HSState::eps_p is per-instance state like the rest of HSState (written by this instance's return
+  // map on the thread updating its element); the ids 20-26 helpers are pure. No tag-wide state.
   bool ladrunoThreadSafeUpdate(void) const override { return true; }
   bool ladrunoThreadSafeForm(void) const override { return true; }
 

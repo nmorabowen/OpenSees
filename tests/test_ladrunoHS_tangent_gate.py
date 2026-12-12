@@ -26,6 +26,8 @@ Legs (OCR 2 puts the rig in the shear+cap corner, OCR 8 in shear hardening):
                 18.5 % of the tangent at first loading (kernel gate); this leg is the
                 binary twin of the IMPLEX lines of tests/ladruno_hs_dual_check.cpp.
 
+WP-293 (G05): test_hs_rankine_tangent_matches_fd, rows hs_rankine_t0 / hs_rankine_ts of -tension rankine (bar 5e-8).
+
 Asserted per leg: the probe is plastic (the FD departs from 'stiffInitial'), the FD is
 unsymmetric (ASYM_MIN), max|K - K_fd| <= TOL * max|K|. Break-the-gate, in process: the
 initial (elastic) tangent and the symmetrized sym(K) must miss by > MISS_FACTOR x TOL.
@@ -220,6 +222,88 @@ def test_hs_tangent_matches_fd_at_plastic_state(mat):
     assert m["asym_fd"] > ASYM_MIN, f"{mat}: FD symmetric ({m['asym_fd']:.3e}); the gate cannot see sym(K)"
     # break-the-gate
     assert m["sym_err"] > MISS_FACTOR * tol, f"{mat}: sym(K) passes ({m['sym_err']:.3e})"
+
+
+# WP-293 (G05): -tension rankine rows. The Rankine corner's sens are exact (T0 closed form; TS by the Dual<5>
+# implicit-function pass of rankine_sens_dual), as the shear regime's, so the bar is hs_shear's 5e-8, declared before
+# the first run (scratch wave-c/G05/declarations_after.md). The rig is the homogeneous unit cube (LadrunoBrick std,
+# Lagrange): one committed step from an isotropic 20 kPa start along the kernel direction d1 (kernel sign; its first
+# return is TS), then the probe: along d1 again (TS, x = -0.736) or along d2 (T0, x = -0.879: the Lode column of
+# the T0 sens is live). The mode on the homogeneous path is the mirror's (rankine_mode probe).
+_RK_MAT = ("LadrunoHS", 1, 30000.0, 30000.0, 90000.0, 0.5, 20.0, 30.0, 0.0, "-nu", 0.2, "-pref", 100.0, "-Rf", 0.9,
+           "-sig03", 20.0, 20.0, 20.0, "-tension", "rankine")
+_RK_D1 = np.array([-1.0, 0.2, -0.1, 0.15, 0.05, 0.0])     # kernel Voigt (compression +, engineering shear)
+_RK_D2 = np.array([-1.0, -0.5, -0.2, 0.05, 0.0, 0.0])
+_RK_T1 = 5.2e-4
+_RK_LEGS = {"hs_rankine_ts": (_RK_D1, 1.0e-4, 2), "hs_rankine_t0": (_RK_D2, 5.0e-5, 1)}
+_RK_TOL = 5e-8
+
+
+def _rk_F(eps_k):
+    """u = (F - I) X with F - I the OpenSees (tension +) small-strain tensor of a kernel strain."""
+    e = -np.asarray(eps_k)
+    return np.eye(3) + np.array([[e[0], 0.5 * e[3], 0.5 * e[5]],
+                                 [0.5 * e[3], e[1], 0.5 * e[4]],
+                                 [0.5 * e[5], 0.5 * e[4], e[2]]])
+
+
+def _rk_probe(u_probe, want_k=False):
+    nodes = _G15_CUBE
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for tag, X in nodes.items():
+        ops.node(tag, *X)
+    ops.nDMaterial(*_RK_MAT)
+    ops.element("LadrunoBrick", 1, *sorted(nodes), 1, "-formulation", "std")
+    ops.constraints("Lagrange")
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.test("NormDispIncr", 1.0e-12, 50, 0)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    ops.timeSeries("Constant", 1)
+    _step_to(nodes, _affine(nodes, _rk_F(_RK_T1 * _RK_D1)), 0)
+    _step_to(nodes, u_probe, 1)
+    f = np.array(ops.eleForce(1), dtype=float)
+    reg = [int(ops.eleResponse(1, "material", g, "regime")[0]) for g in range(1, 9)]
+    if not want_k:
+        return f, reg
+    n = len(u_probe)
+    K = np.array(ops.eleResponse(1, "stiff"), dtype=float).reshape(n, n)
+    K0 = np.array(ops.eleResponse(1, "stiffInitial"), dtype=float).reshape(n, n)
+    return f, reg, K, K0
+
+
+@pytest.mark.parametrize("leg", sorted(_RK_LEGS))
+def test_hs_rankine_tangent_matches_fd(leg):
+    import ladruno_hs_reference as hsref
+
+    d, dt, mode = _RK_LEGS[leg]
+    eps_probe = _RK_T1 * _RK_D1 + dt * d
+    # the mode on the homogeneous path (mirror)
+    p = hsref.HSParams(30000.0, 30000.0, 90000.0, 0.5, 20.0, 30.0, 0.0, nu_ur=0.2, p_ref=100.0, Rf=0.9,
+                       ocr_path="auto_iso", tension_mode="rankine")
+    st = hsref.initialize_state_from_stress(p, np.array([20.0, 20.0, 20.0, 0.0, 0.0, 0.0]))
+    modes = []
+    st, _, _ = hsref.return_map_3d(p, st, _RK_T1 * _RK_D1, rankine_mode=modes)
+    st, _, reg = hsref.return_map_3d(p, st, eps_probe, rankine_mode=modes)
+    assert modes == [hsref.RK_TS, mode] and reg == "tension", (leg, modes, reg)
+    u = _affine(_G15_CUBE, _rk_F(eps_probe))
+    f0, reg0, K, K0 = _rk_probe(u, want_k=True)
+    assert reg0 == [6] * 8, reg0
+    Kfd = np.zeros((len(u), len(u)))
+    for k in range(len(u)):
+        up = u.copy(); up[k] += FD_H
+        um = u.copy(); um[k] -= FD_H
+        Kfd[:, k] = (_rk_probe(up)[0] - _rk_probe(um)[0]) / (2.0 * FD_H)
+    err = np.abs(K - Kfd).max() / np.abs(K).max()
+    plastic = np.abs(Kfd - K0).max() / np.abs(K0).max()
+    init_err = np.abs(K0 - Kfd).max() / np.abs(Kfd).max()
+    assert np.isfinite(K).all() and np.isfinite(f0).all()
+    assert err <= _RK_TOL, f"{leg}: max|K - K_fd|/max|K| = {err:.3e} > {_RK_TOL:.0e}"
+    assert plastic > PLASTIC_MIN, f"{leg}: probe not plastic ({plastic:.3e})"
+    assert init_err > MISS_FACTOR * _RK_TOL, f"{leg}: stiffInitial passes ({init_err:.3e})"
 
 
 # WP-285 (G15, issue 1201): binary twin of the QTR0VT / QTR0VD rows of tests/ladruno_hs_dual_check.cpp.

@@ -1326,6 +1326,1407 @@ static int check_g07_floored_apex(const HSParams& p_base, const HSState& st_ocr,
   }
   return 0;
 }
+
+// WP-293 (G10): `-smallStrainMeasure plaxis` (HSParams::ss_measure). The kernel reads gamma_07 through
+// gamma07_k(): NORM returns gamma_07 itself, PLAXIS gamma_07 * kTwoOverSqrt3 (PLAXIS's gamma_s =
+// sqrt(3/2 e:e) against the kernel's gamma = sqrt(2 e:e)). Built only against the current header (the
+// pre-WP-268 one has no measure) and printing only to stderr (the WP-268 lane compares stdout). Exit 32
+// (WP-293's G10 slot). Bars fixed before the first run (wave-c/G10/declarations_after.md):
+//   (a) gamma07_k() is gamma_07 under NORM and gamma_07 * kTwoOverSqrt3 under PLAXIS, bit for bit
+//       (memcmp); finalize refuses a measure other than NORM / PLAXIS, and PLAXIS without the overlay;
+//   (b) hssmall_predictor at a virgin, history-free state with s_n = 1: a pure shear of kernel gamma =
+//       gamma07_k() (PLAXIS gamma_s = gamma_07) gives G_sec = G0 / 1.385 within 1e-14 relative;
+//   (c) the measure is a rescale: PLAXIS with gamma_07 = g and NORM with gamma_07 = g * kTwoOverSqrt3 give
+//       the same regime, state and tangent bit for bit at every step of a path through virgin loading, a
+//       reversal, a Masing reload, a rejoin past the historical maximum and shear yielding (mc and mn);
+//       control: NORM with gamma_07 = g differs;
+//   (d) check_fd_tangent (bar 1e-7) at hss_shear and hss_masing_cross (main's HSsmall states) under PLAXIS.
+//   G10 K <kTwoOverSqrt3>, G10PATH <lode> <regimes> <virgin flags> and G10PAR <lode> <regime> <sig x6>
+//   <gamma_p> <p_p> <gamma_hist_max> <H xx yy zz xy yz xz> <virgin> lines (stderr): the end state of (c)'s
+//   PLAXIS path, compared with tests/ladruno_hs_reference.py (ss_measure="plaxis") at 1e-12 by
+//   test_ladruno_hs_kernel_cpp.py.
+static HSParams g10_params(int lode, int measure, double g07) {
+  HSParams p;
+  p.E50_ref = 30000.0; p.Eoed_ref = 30000.0; p.Eur_ref = 90000.0; p.m = 0.55; p.c = 0.0;
+  p.phi_deg = 38.0; p.psi_deg = 8.0; p.K0nc = 0.38; p.lode_shape = lode;
+  p.use_small_strain = true; p.G0_ref = 112500.0; p.gamma_07 = g07; p.ss_measure = measure;
+  return p;
+}
+
+static int check_g10_plaxis_measure() {
+  const double k = HSParams::kTwoOverSqrt3;
+  std::cerr << std::setprecision(17) << "G10 K " << k << "\n";
+  {   // (a)
+    HSParams pn = g10_params(LODE_MC, SS_MEASURE_NORM, 2.0e-4);
+    HSParams pp = g10_params(LODE_MC, SS_MEASURE_PLAXIS, 2.0e-4);
+    if (!pn.finalize() || !pp.finalize()) return 32;
+    const double gn = pn.gamma07_k(), gp = pp.gamma07_k(), want = pp.gamma_07 * k;
+    if (std::memcmp(&gn, &pn.gamma_07, sizeof(double)) != 0 || std::memcmp(&gp, &want, sizeof(double)) != 0) {
+      std::fprintf(stderr, "FAIL [g10 accessor]: norm %.17g (gamma_07 %.17g), plaxis %.17g (want %.17g)\n", gn,
+                   pn.gamma_07, gp, want);
+      return 32;
+    }
+    HSParams bad = pn;
+    bad.ss_measure = 2;
+    HSParams hs = pp;
+    hs.use_small_strain = false;
+    if (bad.finalize() || hs.finalize()) {
+      std::fprintf(stderr, "FAIL [g10 finalize]: accepted measure 2 or plaxis without -smallStrain\n");
+      return 32;
+    }
+  }
+  {   // (b)
+    HSParams p = g10_params(LODE_MC, SS_MEASURE_PLAXIS, 2.0e-4);
+    if (!p.finalize()) return 32;
+    HSState st;
+    const double g = p.gamma07_k();
+    const double eps[6] = {0.0, 0.0, 0.0, g, 0.0, 0.0};
+    double G_sec = 0.0, e_dev_new[3][3], H_new[3][3], C_e[6][6], dGe[6];
+    bool virgin_new = true;
+    hssmall_predictor(p, st, eps, 1.0, G_sec, e_dev_new, H_new, virgin_new, C_e, dGe);
+    const double want = p.G0_ref / 1.385;
+    const double rel = std::fabs(G_sec / want - 1.0);
+    std::fprintf(stderr, "G10 predictor G_sec/G0 %.17g rel %.3e virgin %d\n", G_sec / p.G0_ref, rel,
+                 virgin_new ? 1 : 0);
+    if (!(rel <= 1.0e-14) || !virgin_new) {
+      std::fprintf(stderr, "FAIL [g10 predictor]: G_sec = %.17g, want G0 / 1.385 = %.17g (rel %.3e)\n", G_sec,
+                   want, rel);
+      return 32;
+    }
+  }
+  const double sig_ocr[6] = {150.0, 95.0, 65.0, 12.0, -8.0, 5.0};
+  const double path[6][6] = {
+      {2.0e-4, -1.0e-4, -1.0e-4, 1.5e-4, 0.0, 0.0},          // virgin loading
+      {4.0e-4, -2.0e-4, -2.0e-4, 3.0e-4, 0.0, 0.0},          // virgin, continued
+      {-2.0e-4, 1.0e-4, 1.0e-4, -1.5e-4, 0.0, 0.0},         // full reversal (Masing)
+      {3.2e-4, -1.4e-4, -1.5e-4, 2.5e-4, -2.0e-5, 1.0e-5},  // Masing reload, below the maximum
+      {1.4e-3, -6.0e-4, -5.0e-4, 4.0e-4, -1.0e-4, 1.0e-4},  // past the maximum: split and rejoin
+      {2.4e-3, -1.0e-3, -9.0e-4, 6.0e-4, -1.0e-4, 1.0e-4}}; // virgin again
+  for (int lode : {LODE_MC, LODE_MN}) {   // (c)
+    HSParams pp = g10_params(lode, SS_MEASURE_PLAXIS, 2.0e-4);
+    HSParams pn = g10_params(lode, SS_MEASURE_NORM, 2.0e-4 * k);
+    HSParams pu = g10_params(lode, SS_MEASURE_NORM, 2.0e-4);
+    if (!pp.finalize() || !pn.finalize() || !pu.finalize()) return 32;
+    HSState a, b, u;
+    initialize_state_from_stress(pp, sig_ocr, a, 5.0);
+    initialize_state_from_stress(pn, sig_ocr, b, 5.0);
+    initialize_state_from_stress(pu, sig_ocr, u, 5.0);
+    double dmax = 0.0;
+    int reg_a = 0;
+    std::string regs, virg;
+    for (int s = 0; s < 6; ++s) {
+      HSState an, bn, un;
+      double Ca[6][6], Cb[6][6], Cu[6][6];
+      reg_a = return_map_3d_comp(pp, a, path[s], an, Ca);
+      const int reg_b = return_map_3d_comp(pn, b, path[s], bn, Cb);
+      return_map_3d_comp(pu, u, path[s], un, Cu);
+      if (reg_a != reg_b || !g14_same_state(an, bn) || std::memcmp(Ca, Cb, sizeof(Ca)) != 0) {
+        std::fprintf(stderr, "FAIL [g10 rescale %s step %d]: plaxis(g) != norm(g k)\n", lode == LODE_MC ? "mc" : "mn",
+                     s);
+        return 32;
+      }
+      for (int i = 0; i < 6; ++i) dmax = std::max(dmax, std::fabs(an.sig[i] - un.sig[i]));
+      regs += " " + std::to_string(reg_a);
+      virg += an.is_virgin ? " 1" : " 0";
+      a = an;
+      b = bn;
+      u = un;
+    }
+    std::fprintf(stderr, "G10PATH %d%s |%s control %.3e\n", lode, regs.c_str(), virg.c_str(), dmax);
+    if (!(dmax > 1.0e-3)) {
+      std::fprintf(stderr, "FAIL [g10 control %d]: plaxis equals the unscaled norm run (%.3e)\n", lode, dmax);
+      return 32;
+    }
+    std::cerr << std::setprecision(17) << "G10PAR " << lode << " " << reg_a;
+    for (int i = 0; i < 6; ++i) std::cerr << " " << a.sig[i];
+    std::cerr << " " << a.gamma_p << " " << a.p_p << " " << a.gamma_hist_max << " " << a.H_hist[0][0] << " "
+              << a.H_hist[1][1] << " " << a.H_hist[2][2] << " " << a.H_hist[0][1] << " " << a.H_hist[1][2] << " "
+              << a.H_hist[0][2] << " " << (a.is_virgin ? 1 : 0) << "\n";
+  }
+  for (int lode : {LODE_MC, LODE_MN}) {   // (d): main's hss_shear / hss_masing_cross states, PLAXIS
+    HSParams p = g10_params(lode, SS_MEASURE_PLAXIS, 2.0e-4);
+    if (!p.finalize()) return 32;
+    HSState st0, st1, stu;
+    double C[6][6];
+    initialize_state_from_stress(p, sig_ocr, st0, 5.0);
+    return_map_3d_comp(p, st0, path[0], st1, C);
+    if (!check_fd_tangent(p, st1, path[4], REGIME_SHEAR, "g10_plaxis_hss_shear")) return 32;
+    return_map_3d_comp(p, st1, path[2], stu, C);
+    if (!check_fd_tangent(p, stu, path[3], REGIME_SHEAR, "g10_plaxis_hss_masing_cross")) return 32;
+  }
+  std::fprintf(stderr, "G10 OK\n");
+  return 0;
+}
+
+// WP-293 (G11): `-contractancy psi | liDafalias`, contractant shear dilatancy. stderr only (the WP-268 lane compares
+// stdout across headers), inside the post-WP-268 block. Bars declared before the runs (scratch
+// wave-c/G11/declarations_after.md).
+//   exit 35: (a) HSParams::mobilised_sin_psi equals the testbed transcription g11_rule of the spec formulas at 2000 s
+//            in [0, 0.995] per mode (off; psi at psi -3; liDafalias on three sets), value <= 1e-14 abs, and its hand
+//            derivative equals the Dual<1> derivative of the value path <= 1e-12 rel (max 1), value bit for bit;
+//            (b) OFF returns exactly 0.0 (and 0 slope) below 3/4 sin phi; PSI with psi >= 0 is OFF bit for bit
+//            (value, slope, alpha_cap, beta_cap); (c) contractancy_admissible's D_min equals the grid
+//            transcription g11_D <= 1e-14, and on the till-like set the psi where g11_D = kappa + 0.02 (bisection)
+//            is accepted, kappa - 0.02 refused; (d) finalize: OFF refuses psi -1, PSI accepts psi -1 and refuses
+//            -89.5, LD refuses psi -1, mode 3 is refused; (e) (WP-293 review round 1, declared before its run) the
+//            runtime guards: on a set the grid refuses, at a constructed point where the guard's factor is 0.06
+//            (0 < D < kappa / 2), solve_regime2_failure and solve_regime4_corner (failure mode) return false.
+//   exit 36: check_fd_tangent (bar 1e-7) at contractant returns, mc and mn: psi -3 (phi 38 set) in regime 1 inside
+//            and above the ramp, regime 2, regime 4 inside and above the ramp, regime 5; liDafalias on the till-like
+//            set in regimes 1 and 4. Every leg has sin psi_m < -1e-3 at the solution; the regime-1/4 legs sit
+//            >= 1e-3 in s from the rule's knots (s_t, s_t + delta; s_r, s_K0, the min(0, .) switch, sin phi_cv).
+//            The two regime-1 legs near failure (f = 0.72 and 0.85 of q_f at OCR 15) are judged by a Richardson
+//            central difference (g11_fd_richardson) at the same 1e-7: there the plain central difference at
+//            h = 1e-7 carries an O(h^2) truncation of 1.1e-6 (MC) / 7.7e-7 (MN), the same on the shipped default
+//            rule (psi +3 off: 1.12e-6), and 1.1e-8 at h = 1e-8; Richardson gives 1e-10. The exact gate for these
+//            states is ladruno_hs_dual_check.cpp's contract_ rows (full_hand <= 1e-12).
+//   G11RULE / G11ADM / G11GUARD / G11FD lines (stderr) report the measured values.
+struct G11Rule { int mode; double sphi, spsi, scv, K0, Rf; };
+
+static double g11_rule(const G11Rule& r, double s) {
+  const double st = 0.75 * r.sphi, d = 0.05 * r.sphi;
+  if (r.mode == CONTRACTANCY_PSI && r.spsi < 0.0) {
+    if (s < st) return 0.0;
+    return (s < st + d) ? r.spsi * (s - st) / d : r.spsi;
+  }
+  if (r.mode == CONTRACTANCY_LD && s < r.scv) {
+    const double M = 6.0 * r.scv / (3.0 - r.scv);
+    const double ek = 3.0 * (1.0 - r.K0) / (1.0 + 2.0 * r.K0);
+    const double kr = r.Rf * (1.0 - r.sphi) / r.sphi;
+    auto v = [&](double x) {
+      const double eta = std::max(6.0 * x / (3.0 - x), ek);
+      const double ld = 0.1 * (eta - M * std::pow(eta * (kr * x / (1.0 - x)) / M, 1.0 / 15.0));
+      const double rowe = (x - r.scv) / (1.0 - x * r.scv);
+      return std::min(0.0, std::max(rowe, ld));
+    };
+    const double sr = 0.05 * r.sphi;
+    return (s < sr) ? v(sr) * s / sr : v(s);
+  }
+  if (r.spsi <= 0.0 || s < st) return 0.0;
+  const double rowe = (s - r.scv) / (1.0 - s * r.scv);
+  if (rowe <= 0.0) return 0.0;
+  return (s < st + d) ? rowe * (s - st) / d : rowe;
+}
+
+static double g11_D(const HSParams& p) {
+  double D = 1.0;
+  const double a2 = p.alpha_cap * p.alpha_cap, kap = p.Kur_ref / p.Gur_ref;
+  for (int ix = 0; ix < 21; ++ix) {
+    const double x = (ix - 10) / 10.0;
+    double Th, dTh, k3, dk3, Ths, dThs, k1, dk1;
+    lode_factors_and_derivs(p, x, Th, dTh, k3, dk3, Ths, dThs);
+    k1_and_deriv(p, x, k1, dk1);
+    for (int j = 1; j <= 100; ++j) {
+      const double s = p.sin_phi * (j / 100.0);
+      const double sm = p.mobilised_sin_psi(s);
+      if (!(sm < 0.0)) continue;
+      const double eta = 2.0 * s / (Ths * (1.0 - s) + 2.0 * s * k3);
+      D = std::min(D, 1.0 + (3.0 * k1 / (1.0 - sm / 3.0)) * (eta / a2) * sm);
+    }
+    if (p.sin_psi < 0.0) D = std::min(D, 1.0 + p.M_c * kap * p.sin_psi * (3.0 * k1 / (1.0 - p.sin_psi / 3.0)) / (3.0 * Th));
+  }
+  return D;
+}
+
+// The tangent against (4 D(h/2) - D(h)) / 3, D the central difference at h = 1e-7 (check_fd_tangent's step):
+// the O(h^2) truncation cancels. Returns the relative Frobenius error (check_fd_tangent's metric) or -1 on a
+// regime mismatch.
+static double g11_fd_richardson(const HSParams& p, const HSState& st0, const double e[6], ActiveRegime want) {
+  HSState st;
+  double C[6][6], F1[6][6], F2[6][6], R[6][6];
+  if (return_map_3d_comp(p, st0, e, st, C) != want) return -1.0;
+  for (int pass = 0; pass < 2; ++pass) {
+    const double h = pass == 0 ? 1.0e-7 : 0.5e-7;
+    for (int j = 0; j < 6; ++j) {
+      double ep[6], em[6];
+      for (int i = 0; i < 6; ++i) ep[i] = em[i] = e[i];
+      ep[j] += h;
+      em[j] -= h;
+      HSState sp, sm;
+      double Cp[6][6], Cm[6][6];
+      return_map_3d_comp(p, st0, ep, sp, Cp);
+      return_map_3d_comp(p, st0, em, sm, Cm);
+      for (int i = 0; i < 6; ++i) (pass == 0 ? F1 : F2)[i][j] = (sp.sig[i] - sm.sig[i]) / (2.0 * h);
+    }
+  }
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) R[i][j] = (4.0 * F2[i][j] - F1[i][j]) / 3.0;
+  return frob_norm_diff(C, R) / std::max(1.0, frob_norm(R));
+}
+
+static HSParams g11_base(int lode, double psi, int mode) {
+  HSParams p;
+  p.E50_ref = 37000.0; p.Eoed_ref = 29600.0; p.Eur_ref = 90000.0; p.m = 0.5; p.c = 5.0;
+  p.phi_deg = 38.0; p.psi_deg = psi; p.K0nc = 0.38; p.lode_shape = lode; p.contractancy = mode;
+  return p;
+}
+
+static HSParams g11_till(int lode, double psi, int mode) {
+  HSParams p;
+  p.E50_ref = 15460.0 * 1.1 / 2.0; p.Eoed_ref = 6150.0; p.Eur_ref = 25750.0; p.m = 0.7; p.c = 6.0;
+  p.phi_deg = 28.0; p.psi_deg = psi; p.nu_ur = 0.29; p.p_ref = 100.0; p.Rf = 0.9; p.K0nc = 0.8;
+  p.lode_shape = lode; p.contractancy = mode;
+  return p;
+}
+
+static HSParams g11_sand(double phi, double psi, int mode) {
+  HSParams p;
+  p.E50_ref = 20000.0; p.Eoed_ref = 20000.0; p.Eur_ref = 90000.0; p.m = 0.5; p.c = 0.0;
+  p.phi_deg = phi; p.psi_deg = psi; p.contractancy = mode;
+  return p;
+}
+
+static int check_g11_contractancy() {
+  typedef ladruno_dual::Dual<1> D1;
+  {   // (a) transcription and the hand derivative
+    struct Set { const char* n; HSParams p; };
+    std::vector<Set> sets = {{"off_base", g11_base(LODE_MC, 10.0, CONTRACTANCY_OFF)},
+                             {"psi_m3", g11_sand(30.0, -3.0, CONTRACTANCY_PSI)},
+                             {"ld_b1", g11_sand(30.0, 0.0, CONTRACTANCY_LD)},
+                             {"ld_t7", g11_base(LODE_MC, 8.0, CONTRACTANCY_LD)},
+                             {"ld_till", g11_till(LODE_MC, 6.0, CONTRACTANCY_LD)}};
+    for (Set& S : sets) {
+      if (!S.p.finalize()) { std::fprintf(stderr, "FAIL [g11 %s]: finalize\n", S.n); return 35; }
+      const G11Rule r = {S.p.contractancy, S.p.sin_phi, S.p.sin_psi, S.p.sin_phicv, S.p.K0nc, S.p.Rf};
+      double ev = 0.0, ed = 0.0;
+      bool bit = true;
+      for (int i = 0; i < 2000; ++i) {
+        const double s = 0.995 * i / 1999.0;
+        double d = 0.0;
+        const double v = S.p.mobilised_sin_psi(s, &d);
+        ev = std::max(ev, std::fabs(v - g11_rule(r, s)));
+        D1 dd;
+        const D1 vd = S.p.mobilised_sin_psi(D1::variable(s, 0), &dd);
+        if (vd.v != v || dd.v != d) bit = false;
+        ed = std::max(ed, std::fabs(d - vd.d[0]) / std::max(1.0, std::fabs(vd.d[0])));
+      }
+      std::cerr << std::setprecision(17) << "G11RULE " << S.n << " value_err " << ev << " deriv_err " << ed
+                << " dual_bitid " << (bit ? 1 : 0) << "\n";
+      if (!(ev <= 1.0e-14) || !(ed <= 1.0e-12) || !bit) {
+        std::fprintf(stderr, "FAIL [g11 %s]: rule value_err %.3e deriv_err %.3e bit %d\n", S.n, ev, ed, bit ? 1 : 0);
+        return 35;
+      }
+    }
+  }
+  {   // (b) OFF below the threshold, PSI with psi >= 0 == OFF
+    for (int lode : {LODE_MC, LODE_MN}) {
+      HSParams po = g11_base(lode, 10.0, CONTRACTANCY_OFF), pp = g11_base(lode, 10.0, CONTRACTANCY_PSI);
+      if (!po.finalize() || !pp.finalize()) return 35;
+      if (std::memcmp(&po.alpha_cap, &pp.alpha_cap, sizeof(double)) != 0 ||
+          std::memcmp(&po.beta_cap, &pp.beta_cap, sizeof(double)) != 0) {
+        std::fprintf(stderr, "FAIL [g11]: PSI with psi >= 0 moved the cap\n");
+        return 35;
+      }
+      for (int i = 0; i < 2000; ++i) {
+        const double s = 0.995 * i / 1999.0;
+        double d0 = 1.0, d1 = 2.0;
+        const double v0 = po.mobilised_sin_psi(s, &d0), v1 = pp.mobilised_sin_psi(s, &d1);
+        if (std::memcmp(&v0, &v1, sizeof(double)) != 0 || std::memcmp(&d0, &d1, sizeof(double)) != 0 ||
+            (s < 0.75 * po.sin_phi && (v0 != 0.0 || d0 != 0.0))) {
+          std::fprintf(stderr, "FAIL [g11]: OFF / PSI(psi >= 0) at s = %.17g\n", s);
+          return 35;
+        }
+      }
+    }
+  }
+  {   // (c) the admissibility grid and its boundary
+    for (int lode : {LODE_MC, LODE_MN}) {
+      double Dk = 0.0;
+      for (double psi : {-2.0, -4.0, -5.0}) {
+        HSParams p = g11_till(lode, psi, CONTRACTANCY_PSI);
+        if (!p.finalize()) return 35;
+        p.contractancy_admissible(&Dk);
+        const double Dt = g11_D(p);
+        std::cerr << std::setprecision(17) << "G11ADM " << (lode == LODE_MC ? "mc" : "mn") << " psi " << psi
+                  << " D_min " << Dk << " D_tb " << Dt << "\n";
+        if (!(std::fabs(Dk - Dt) <= 1.0e-14)) return 35;
+      }
+      HSParams pl = g11_till(lode, 6.0, CONTRACTANCY_LD);
+      if (!pl.finalize()) return 35;
+      pl.contractancy_admissible(&Dk);
+      if (!(std::fabs(Dk - g11_D(pl)) <= 1.0e-14)) return 35;
+      for (double target : {HSParams::kContractKappa + 0.02, HSParams::kContractKappa - 0.02}) {
+        double lo = -6.5, hi = -3.5;   // g11_D falls as psi falls (till set: 0.15 at -6, 0.43 at -4)
+        for (int it = 0; it < 60; ++it) {
+          const double mid = 0.5 * (lo + hi);
+          HSParams q = g11_till(lode, mid, CONTRACTANCY_PSI);
+          if (!q.finalize()) return 35;
+          if (g11_D(q) > target) hi = mid; else lo = mid;
+        }
+        HSParams q = g11_till(lode, 0.5 * (lo + hi), CONTRACTANCY_PSI);
+        if (!q.finalize()) return 35;
+        const bool ok = q.contractancy_admissible(&Dk);
+        std::cerr << std::setprecision(17) << "G11ADM " << (lode == LODE_MC ? "mc" : "mn") << " boundary psi "
+                  << q.psi_deg << " D_min " << Dk << " accepted " << (ok ? 1 : 0) << "\n";
+        if (ok != (target > HSParams::kContractKappa) || !(std::fabs(Dk - target) < 1.0e-9)) return 35;
+      }
+    }
+  }
+  {   // (d) finalize gating
+    HSParams a = g11_sand(30.0, -1.0, CONTRACTANCY_OFF), b = g11_sand(30.0, -1.0, CONTRACTANCY_PSI);
+    HSParams c = g11_sand(30.0, -1.0, CONTRACTANCY_LD), d = g11_sand(30.0, 5.0, 3);
+    HSParams e = g11_sand(30.0, -89.5, CONTRACTANCY_PSI);
+    if (a.finalize() || !b.finalize() || c.finalize() || d.finalize() || e.finalize()) {
+      std::fprintf(stderr, "FAIL [g11]: finalize gating\n");
+      return 35;
+    }
+  }
+  {   // (e) WP-293 review round 1: the runtime guards behind the parse-time grid check. A -contractancy psi set that
+      // contractancy_admissible refuses (D_min < kappa) is built directly (the material never runs one), psi chosen
+      // by bisection on the guard's own factor so that it is 0.06 (< kappa / 2 = 0.125, > 0: a near-singular but
+      // solvable step) at a constructed point, x = 0.5. r2: a trial 2 % outside the failure line, solve_regime2_failure
+      // (D2 = denom / (g Ge Theta), nu 0.35); r4: a trial back-computed from a point on the failure line x the
+      // hardening cap (alpha 0.5, d gamma 1e-4, the committed cap at 0.9 of the target), solve_regime4_corner in failure
+      // mode (D4 = regime4_flow_D). Gate (declared before the run): the set is inadmissible, 0 < D < kappa / 2 at the
+      // point, and the solver returns false (fails closed). Without the guards both solvers return a step (checked by
+      // mutation, WP-293 review round 1).
+    for (int lode : {LODE_MC, LODE_MN}) {
+      const char* L = (lode == LODE_MC) ? "mc" : "mn";
+      const double xg = 0.5;
+      double Th = 0.0, dTh = 0.0, k3 = 0.0, dk3 = 0.0, Ths = 0.0, dThs = 0.0, k1 = 0.0, dk1 = 0.0;
+      auto mk = [&](double psi, double nu, double alpha) {
+        HSParams q = g11_sand(30.0, psi, CONTRACTANCY_PSI);
+        q.c = 5.0; q.nu_ur = nu; q.lode_shape = lode;
+        if (alpha > 0.0) q.user_alpha_cap = alpha;
+        return q;
+      };
+      // r2
+      auto D2_of = [&](const HSParams& q) {
+        lode_factors_and_derivs(q, xg, Th, dTh, k3, dk3, Ths, dThs);
+        k1_and_deriv(q, xg, k1, dk1);
+        double cg = 0.0, dcx = 0.0, dcs = 0.0;
+        gamma_factor(k1, dk1, q.sin_psi, cg, dcx, dcs);
+        const double g = 3.0 / cg;
+        return (g * Th + q.M_c * (q.Kur_ref / q.Gur_ref) * q.sin_psi) / (g * Th);
+      };
+      double lo = -60.0, hi = -1.0;
+      for (int it = 0; it < 60; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        HSParams q = mk(mid, 0.35, -1.0);
+        if (!q.finalize()) return 35;
+        if (D2_of(q) > 0.06) hi = mid; else lo = mid;
+      }
+      HSParams p2 = mk(0.5 * (lo + hi), 0.35, -1.0);
+      if (!p2.finalize()) return 35;
+      const double D2 = D2_of(p2);
+      double Dm2 = 0.0;
+      const bool adm2 = p2.contractancy_admissible(&Dm2);
+      const double Ge = 0.6 * p2.Gur_ref, Ke = (p2.Kur_ref / p2.Gur_ref) * Ge;
+      const double ptr2 = 50.0, qtr2 = 1.02 * p2.M_c * (ptr2 + p2.a_apex) / Th;
+      double po = 0.0, qo = 0.0, dgo = 0.0, sens[2][4];
+      const bool r2 = solve_regime2_failure(p2, ptr2, qtr2, Th, dTh, k1, dk1, Ke, Ge, 0.6, po, qo, dgo, sens);
+      std::cerr << std::setprecision(17) << "G11GUARD r2 " << L << " psi " << p2.psi_deg << " D " << D2 << " D_min "
+                << Dm2 << " admissible " << (adm2 ? 1 : 0) << " solved " << (r2 ? 1 : 0) << "\n";
+      if (adm2 || !(D2 > 0.0 && D2 < 0.5 * HSParams::kContractKappa) || r2) {
+        std::fprintf(stderr, "FAIL [g11 guard r2 %s]: admissible %d D %.3e solved %d\n", L, adm2 ? 1 : 0, D2,
+                     r2 ? 1 : 0);
+        return 35;
+      }
+      // r4 (failure + cap corner)
+      struct R4 { double pc, qc, ppn, ptr, qtr, Ge, Ke; };
+      auto build_r4 = [&](const HSParams& q, R4& c) {
+        lode_factors_and_derivs(q, xg, Th, dTh, k3, dk3, Ths, dThs);
+        k1_and_deriv(q, xg, k1, dk1);
+        const double a = q.a_apex, alpha2 = q.alpha_cap * q.alpha_cap;
+        c.pc = 60.0;
+        c.qc = q.M_c * (c.pc + a) / Th;
+        const double phat = c.pc + a;
+        const double target = std::sqrt(c.qc * c.qc / alpha2 + phat * phat);
+        c.ppn = 0.9 * target - a;
+        const double dv = cap_dv_inverse<double>(q, c.ppn, target);
+        double cg = 0.0, dcx = 0.0, dcs = 0.0;
+        gamma_factor<double>(k1, 0.0, q.sin_psi, cg, dcx, dcs);
+        const double dg = 1.0e-4, kcap = c.qc / (alpha2 * phat);
+        c.Ge = 0.6 * q.Gur_ref;
+        c.Ke = (q.Kur_ref / q.Gur_ref) * c.Ge;
+        c.ptr = c.pc + c.Ke * (dv - q.sin_psi * dg);
+        c.qtr = c.qc + 3.0 * c.Ge * (dg / cg + kcap * dv);
+        return regime4_flow_D(q, c.pc, c.qc, k3, Ths, k1, 0.6, true);
+      };
+      lo = -60.0; hi = -0.5;
+      for (int it = 0; it < 60; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        HSParams q = mk(mid, 0.2, 0.5);
+        if (!q.finalize()) return 35;
+        R4 c;
+        if (build_r4(q, c) > 0.06) hi = mid; else lo = mid;
+      }
+      HSParams p4 = mk(0.5 * (lo + hi), 0.2, 0.5);
+      if (!p4.finalize()) return 35;
+      R4 c4;
+      const double D4 = build_r4(p4, c4);
+      double Dm4 = 0.0;
+      const bool adm4 = p4.contractancy_admissible(&Dm4);
+      double pp4 = 0.0;
+      const bool r4 = solve_regime4_corner(p4, c4.ptr, c4.qtr, Th, dTh, k3, dk3, Ths, dThs, k1, dk1, c4.Ke, c4.Ge, 0.0,
+                                           c4.ppn, 0.6, true, po, qo, dgo, pp4, sens);
+      std::cerr << std::setprecision(17) << "G11GUARD r4 " << L << " psi " << p4.psi_deg << " D " << D4 << " D_min "
+                << Dm4 << " admissible " << (adm4 ? 1 : 0) << " solved " << (r4 ? 1 : 0) << "\n";
+      if (adm4 || !(D4 > 0.0 && D4 < 0.5 * HSParams::kContractKappa) || r4) {
+        std::fprintf(stderr, "FAIL [g11 guard r4 %s]: admissible %d D %.3e solved %d\n", L, adm4 ? 1 : 0, D4,
+                     r4 ? 1 : 0);
+        return 35;
+      }
+    }
+  }
+  // exit 36: FD tangents at contractant returns
+  const double sig_fail[6] = {415.0, 95.0, 90.0, 12.0, -8.0, 5.0};
+  const double e_fl[6] = {2.5e-2, -1.2e-2, -1.2e-2, 3.0e-3, -1.0e-3, 1.0e-3};
+  const double e_fc[6] = {2.5e-2, -9.0e-3, -9.0e-3, 3.0e-3, -1.0e-3, 1.0e-3};
+  const double e_nf[6] = {2.0e-4, -1.0e-4, -1.1e-4, 5.0e-5, -2.0e-5, 1.0e-5};
+  const double sig_lat30[6] = {100.0, 30.0, 30.0, 0.0, 0.0, 0.0};
+  const double e_sc1[6] = {1.5e-3, 0.0, 0.0, 1.0e-4, -5.0e-5, 3.0e-5};
+  const double e_sc2[6] = {2.0e-3, -2.0e-4, -2.0e-4, 1.0e-4, -5.0e-5, 3.0e-5};
+  const double sig_ld1[6] = {120.0, 90.0, 80.0, 8.0, -5.0, 3.0};
+  const double e_ld1[6] = {1.5e-3, -5.0e-4, -6.0e-4, 3.0e-4, -1.0e-4, 1.0e-4};
+  const double sig_ld4[6] = {100.0, 80.0, 80.0, 0.0, 0.0, 0.0};
+  const double e_ld4[6] = {1.5e-3, 1.0e-4, 0.0, 1.0e-4, -5.0e-5, 3.0e-5};
+  for (int lode : {LODE_MC, LODE_MN}) {
+    const char* L = (lode == LODE_MC) ? "mc" : "mn";
+    HSParams pp = g11_base(lode, -3.0, CONTRACTANCY_PSI), pt = g11_till(lode, 6.0, CONTRACTANCY_LD);
+    if (!pp.finalize() || !pt.finalize()) return 36;
+    auto nf = [&](double f, double sig[6]) {
+      const double q = f * 6.0 * pp.sin_phi / (3.0 - pp.sin_phi) * (100.0 + pp.a_apex);
+      sig[0] = 100.0 + 2.0 * q / 3.0; sig[1] = sig[2] = 100.0 - q / 3.0; sig[3] = sig[4] = sig[5] = 0.0;
+    };
+    double s072[6], s085[6];
+    nf(0.72, s072);
+    nf(0.85, s085);
+    struct Leg {
+      const char* n; const HSParams* p; const double* sig; double ocr; const double* e; ActiveRegime reg; bool rich;
+    };
+    const Leg legs[] = {{"psi_shear_ramp", &pp, s072, 15.0, e_nf, REGIME_SHEAR, true},
+                        {"psi_shear_above", &pp, s085, 15.0, e_nf, REGIME_SHEAR, true},
+                        {"psi_failure", &pp, sig_fail, 15.0, e_fl, REGIME_FAILURE, false},
+                        {"psi_shear_cap_ramp", &pp, sig_lat30, 1.0, e_sc1, REGIME_SHEAR_CAP, false},
+                        {"psi_shear_cap_above", &pp, sig_lat30, 1.0, e_sc2, REGIME_SHEAR_CAP, false},
+                        {"psi_failure_cap", &pp, sig_fail, 1.0, e_fc, REGIME_FAILURE_CAP, false},
+                        {"ld_shear", &pt, sig_ld1, 6.0, e_ld1, REGIME_SHEAR, false},
+                        {"ld_shear_cap", &pt, sig_ld4, 1.0, e_ld4, REGIME_SHEAR_CAP, false}};
+    for (const Leg& g : legs) {
+      const HSParams& p = *g.p;
+      HSState st0, st1;
+      double C[6][6];
+      initialize_state_from_stress(p, g.sig, st0, g.ocr);
+      return_map_3d_comp(p, st0, g.e, st1, C);
+      double pm, q, x, Th, dq[6], dTh[6];
+      invariants_and_lode_grad(p, st1.sig, pm, q, x, Th, dq, dTh);
+      double Thx, dThx, k3, dk3, Ths, dThs;
+      lode_factors_and_derivs(p, x, Thx, dThx, k3, dk3, Ths, dThs);
+      double sp = 0.0, d1 = 0.0, d2 = 0.0;
+      rowe_dilatancy<double>(p, pm, q, st1.void_ratio, sp, d1, d2, k3, Ths);
+      const double p_hat = std::max(p.p_min, pm + p.a_apex);
+      const double s3 = std::max(p.p_min, p_hat - k3 * q), qs = Ths * q;
+      const double s = qs / std::max(p.p_min, 2.0 * s3 + qs);
+      const bool flow_const = (g.reg == REGIME_FAILURE || g.reg == REGIME_FAILURE_CAP);
+      const double spsim = flow_const ? p.sin_psi : sp;
+      double dk = 1.0;
+      if (!flow_const) {
+        std::vector<double> knots;
+        if (p.contractancy == CONTRACTANCY_PSI) {
+          knots = {0.75 * p.sin_phi, 0.8 * p.sin_phi};
+        } else {
+          knots = {0.05 * p.sin_phi, 3.0 * p.eta_K0 / (6.0 + p.eta_K0), p.sin_phicv};
+          for (int i = 1; i <= 20000; ++i) {   // the min(0, .) switch of the LD branch
+            const double a = p.sin_phicv * (i - 1) / 20000.0, b = p.sin_phicv * i / 20000.0;
+            if (a < 0.05 * p.sin_phi) continue;
+            const double va = p.ld_core<double>(a, nullptr), vb = p.ld_core<double>(b, nullptr);
+            if ((va < 0.0) != (vb < 0.0)) knots.push_back(b);
+          }
+        }
+        for (double k : knots) dk = std::min(dk, std::fabs(s - k));
+      }
+      const double rich = g.rich ? g11_fd_richardson(p, st0, g.e, g.reg) : 0.0;
+      std::cerr << std::setprecision(17) << "G11FD " << g.n << "_" << L << " " << static_cast<int>(g.reg) << " s "
+                << s << " spsim " << spsim << " dknot " << dk << " fd_rich " << rich << "\n";
+      if (!(spsim < -1.0e-3) || !(dk >= 1.0e-3)) {
+        std::fprintf(stderr, "FAIL [g11 %s_%s]: not a contractant off-knot state (spsim %.3e dknot %.3e)\n", g.n, L,
+                     spsim, dk);
+        return 36;
+      }
+      if (g.rich) {
+        if (!(rich >= 0.0 && rich <= 1.0e-7)) {
+          std::fprintf(stderr, "FAIL [g11_%s_%s]: Richardson FD rel_err=%.3e > 1e-7\n", g.n, L, rich);
+          return 36;
+        }
+        continue;
+      }
+      std::string lbl = std::string("g11_") + g.n + "_" + L;
+      if (!check_fd_tangent(p, st0, g.e, g.reg, lbl.c_str())) return 36;
+    }
+  }
+  std::fprintf(stderr, "G11 OK\n");
+  return 0;
+}
+
+// WP-293 (G17): HSState::eps_p, the plastic strain tensor (compression positive, Voigt 00 11 22 01 12 02, engineering
+// shear), booked by plastic_strain_accumulate in return_map_3d_comp's reconstruction from the step's own moduli,
+// d eps^p = C_e(Ke, Ge)^-1 : (sig_tr - sig_new), and the read-only helpers mobilisation_measures and
+// cap_state_measures. Built only against the current header (the pre-WP-268 one has no eps_p) and printing only to
+// stderr (the WP-268 lane compares stdout). Exit 31 (WP-293's G17 slot). Bars fixed before the first run
+// (wave-c/G17/declarations_after.md):
+//   (i)   d gamma_p == e1 - e2 - e3 of the tensor increment (principal values, sorted descending) on every
+//         regime-1/2 return with d gamma_p > 0 of isochoric strain-driven TXC and TXE paths (relative 1e-10: the k1
+//         smoothing is exact on the meridians) and of the b = 0.5 (x = 0) path (3e-4: k1 differs from the exact
+//         s_1 / q by <= 2.52e-4 off the meridians), mc and mn, m = 0.5, at least 10 returns per path;
+//   (ii)  an elastic return (an unloading step after yielding, and the nil step) leaves eps_p bitwise (memcmp);
+//   (iii) m = 0, c = 10: eps_p == eps - C_e^-1 (sig - sig_0) to 1e-12 absolute over a committed 20-step path that
+//         visits regimes 3, 4 and 6 (asserted: the validity of the check);
+//   (iv)  return_map_3d_comp_substep (substep_exp 6): (iii)'s closed form over the same path, and the TXC identity of
+//         (i) with m = 0.5 (some call with K > 1 asserted);
+//   (v)   doTangent = false books the same eps_p bits (memcmp) and regime as true on every call of (i)-(iii);
+//   (vi)  helpers: on the regime-2 returns of drained mc TXC and TXE paths (200 axial steps of +-5e-4 from OCR 5, the
+//         lateral stress held at 100 by a Newton loop on the lateral strain, as the mirror's drained step) q/q_f and
+//         tau_rel within 1e-12 of 1 and psi_m within 1e-10 rad of psi (Rowe at phi_m = phi), at least 4 states per
+//         path; cap_state_measures of an isotropic -OCR 2 state is [100, 200, 2] within 1e-12. (The isochoric paths of
+//         (i) climb into shear+cap and never fail: checked with the mirror before this block ran.)
+//   G17 <name> <lode> <n> <worst> lines (stderr), then "G17 OK"; test_ladruno_hs_kernel_cpp.py reads them back.
+static double g17_dgam_principal(const double a[6], const double b[6]) {
+  double d[6];
+  for (int i = 0; i < 6; ++i) d[i] = b[i] - a[i];
+  const double A[3][3] = {{d[0], 0.5 * d[3], 0.5 * d[5]}, {0.5 * d[3], d[1], 0.5 * d[4]},
+                          {0.5 * d[5], 0.5 * d[4], d[2]}};
+  double l[3], V[3][3];
+  sym_eigen_3x3(A, l, V);   // ascending
+  return l[2] - l[1] - l[0];
+}
+
+// max_i |eps_p - (eps - C_e^-1 (sig - sig0))| with the reference moduli (m = 0: Ke = Kur_ref, Ge = Gur_ref)
+static double g17_closed_form_gap(const HSParams& p, const HSState& st, const double sig0[6]) {
+  double d[6];
+  for (int i = 0; i < 6; ++i) d[i] = st.sig[i] - sig0[i];
+  const double pd = (d[0] + d[1] + d[2]) / 3.0;
+  double worst = 0.0;
+  for (int i = 0; i < 6; ++i) {
+    const double el = (i < 3) ? pd / (3.0 * p.Kur_ref) + (d[i] - pd) / (2.0 * p.Gur_ref) : d[i] / p.Gur_ref;
+    worst = std::max(worst, std::fabs(st.eps_p[i] - (st.eps[i] - el)));
+  }
+  return worst;
+}
+
+static HSParams g17_params(double m, double c, double phi, double psi, int lode) {
+  HSParams p;
+  p.E50_ref = 35000.0; p.Eoed_ref = 35000.0; p.Eur_ref = 105000.0; p.m = m; p.c = c;
+  p.phi_deg = phi; p.psi_deg = psi; p.lode_shape = lode;
+  return p;
+}
+
+// One committed step from st to e: (v) compares the doTangent = false call; `substep` uses the -substep driver
+// (no doTangent flag there) and reports its accepted count.
+static ActiveRegime g17_step(const HSParams& p, HSState& st, const double e[6], bool& skip_ok, bool substep,
+                             int* accepted = nullptr) {
+  HSState a;
+  double C1[6][6];
+  ActiveRegime r;
+  if (substep) {
+    HSSubstepInfo info;
+    r = return_map_3d_comp_substep(p, st, e, a, C1, &info);
+    if (accepted) *accepted = info.accepted;
+  } else {
+    HSState b;
+    double C0[6][6];
+    r = return_map_3d_comp(p, st, e, a, C1);
+    const ActiveRegime r0 = return_map_3d_comp(p, st, e, b, C0, false);
+    if (r0 != r || std::memcmp(a.eps_p, b.eps_p, sizeof a.eps_p) != 0) skip_ok = false;
+  }
+  if (r != REGIME_REFUSED) st = a;
+  return r;
+}
+
+// One drained axisymmetric step: axial strain e_a on component 0, the lateral strains (1, 2, equal) iterated until
+// sig[1] = sig[2] = sig_lat (Newton on the consistent tangent, |residual| <= 1e-11 sig_lat).
+static ActiveRegime g17_drained_step(const HSParams& p, HSState& st, double e_a, double sig_lat) {
+  double e_l = st.eps[1];
+  for (int it = 0; it < 60; ++it) {
+    const double e[6] = {e_a, e_l, e_l, 0.0, 0.0, 0.0};
+    HSState a;
+    double C[6][6];
+    const ActiveRegime r = return_map_3d_comp(p, st, e, a, C);
+    if (r == REGIME_REFUSED) return r;
+    const double res = a.sig[1] - sig_lat;
+    if (std::fabs(res) <= 1.0e-11 * sig_lat) {
+      st = a;
+      return r;
+    }
+    const double k = C[1][1] + C[1][2];
+    if (!(std::fabs(k) > 0.0)) return REGIME_REFUSED;
+    e_l -= res / k;
+  }
+  return REGIME_REFUSED;
+}
+
+static int check_g17_plastic_strain() {
+  bool skip_ok = true;
+  const double iso100[6] = {100.0, 100.0, 100.0, 0.0, 0.0, 0.0};
+  std::cerr << std::setprecision(6);
+  // ---- (i), (ii), (vi) mobilisation, (iv) identity ------------------------------------------------------------
+  struct Leg { const char* name; double d[6]; double tol; bool sub; };
+  const Leg legs[] = {{"identity_txc", {5.0e-4, -2.5e-4, -2.5e-4, 0.0, 0.0, 0.0}, 1.0e-10, false},
+                      {"identity_txe", {-5.0e-4, 2.5e-4, 2.5e-4, 0.0, 0.0, 0.0}, 1.0e-10, false},
+                      {"identity_x0", {5.0e-4, 0.0, -5.0e-4, 0.0, 0.0, 0.0}, 3.0e-4, false},
+                      {"substep_identity", {5.0e-4, -2.5e-4, -2.5e-4, 0.0, 0.0, 0.0}, 1.0e-10, true}};
+  const double psi_deg = 12.0;
+  int n_fail_helper = 0, k_max = 0;
+  double worst_helper = 0.0, worst_psi = 0.0;
+  for (const Leg& L : legs) {
+    for (int lode : {LODE_MC, LODE_MN}) {
+      HSParams p = g17_params(0.5, 0.0, 42.0, psi_deg, lode);
+      if (L.sub) p.substep_exp = 6;
+      if (!p.finalize()) return 31;
+      HSState st;
+      initialize_state_from_stress(p, iso100, st, 5.0);
+      int n = 0;
+      double worst = 0.0;
+      for (int k = 1; k <= 60; ++k) {
+        double e[6];
+        for (int i = 0; i < 6; ++i) e[i] = st.eps[i] + L.d[i];
+        const HSState prev = st;
+        int acc = 0;
+        const ActiveRegime r = g17_step(p, st, e, skip_ok, L.sub, &acc);
+        if (r == REGIME_REFUSED) {
+          std::fprintf(stderr, "FAIL [g17 %s lode %d]: refused at step %d\n", L.name, lode, k);
+          return 31;
+        }
+        k_max = std::max(k_max, acc);
+        const double dg = st.gamma_p - prev.gamma_p;
+        if ((r == REGIME_SHEAR || r == REGIME_FAILURE) && dg > 0.0) {
+          worst = std::max(worst, std::fabs(dg - g17_dgam_principal(prev.eps_p, st.eps_p)) / std::max(dg, 1.0e-12));
+          ++n;
+        }
+      }
+      std::cerr << "G17 " << L.name << " " << lode << " " << n << " " << worst << "\n";
+      if (n < 10 || !(worst <= L.tol)) {
+        std::fprintf(stderr, "FAIL [g17 %s lode %d]: %d returns, worst %.3e > %.1e\n", L.name, lode, n, worst, L.tol);
+        return 31;
+      }
+      if (std::strcmp(L.name, "identity_txc") == 0 && lode == LODE_MC) {   // (ii) from the yielded end state
+        const HSState yielded = st;
+        double e[6];
+        for (int i = 0; i < 6; ++i) e[i] = st.eps[i] - 0.05 * L.d[i];
+        const ActiveRegime ru = g17_step(p, st, e, skip_ok, false);
+        HSState nil;
+        double Cn[6][6];
+        const ActiveRegime rn = return_map_3d_comp(p, yielded, yielded.eps, nil, Cn);
+        const bool ok = ru == REGIME_ELASTIC && rn == REGIME_ELASTIC &&
+                        std::memcmp(st.eps_p, yielded.eps_p, sizeof st.eps_p) == 0 &&
+                        std::memcmp(nil.eps_p, yielded.eps_p, sizeof nil.eps_p) == 0;
+        std::cerr << "G17 elastic " << lode << " " << static_cast<int>(ru) << " " << (ok ? 1 : 0) << "\n";
+        if (!ok) {
+          std::fprintf(stderr, "FAIL [g17 elastic]: regimes %d / %d or eps_p moved\n", static_cast<int>(ru),
+                       static_cast<int>(rn));
+          return 31;
+        }
+      }
+    }
+  }
+  // ---- (vi) mobilisation at drained mc TXC / TXE failure -------------------------------------------------------
+  int n_fail_min = 1 << 30;
+  for (double sgn : {1.0, -1.0}) {
+    HSParams p = g17_params(0.5, 0.0, 42.0, psi_deg, LODE_MC);
+    if (!p.finalize()) return 31;
+    HSState st;
+    initialize_state_from_stress(p, iso100, st, 5.0);
+    int n = 0;
+    for (int k = 1; k <= 200; ++k) {
+      const ActiveRegime r = g17_drained_step(p, st, st.eps[0] + sgn * 5.0e-4, 100.0);
+      if (r == REGIME_REFUSED) {
+        std::fprintf(stderr, "FAIL [g17 drained %s]: refused at step %d\n", sgn > 0 ? "txc" : "txe", k);
+        return 31;
+      }
+      if (r != REGIME_FAILURE) continue;
+      double mob[4];
+      mobilisation_measures(p, st.sig, st.void_ratio, mob);
+      worst_helper = std::max(worst_helper, std::max(std::fabs(mob[0] - 1.0), std::fabs(mob[1] - 1.0)));
+      worst_psi = std::max(worst_psi, std::fabs(mob[3] * (kPi / 180.0) - psi_deg * (kPi / 180.0)));
+      ++n;
+    }
+    n_fail_helper += n;
+    n_fail_min = std::min(n_fail_min, n);
+  }
+  std::cerr << "G17 substep_k " << k_max << "\n";
+  std::cerr << "G17 helpers_failure " << n_fail_helper << " " << worst_helper << " " << worst_psi << " "
+            << n_fail_min << "\n";
+  if (k_max < 2 || n_fail_min < 4 || !(worst_helper <= 1.0e-12) || !(worst_psi <= 1.0e-10)) {
+    std::fprintf(stderr, "FAIL [g17 helpers / substep]: K max %d, %d failure states, |q/q_f - 1|, |tau - 1| %.3e, "
+                 "|psi_m - psi| %.3e rad\n", k_max, n_fail_helper, worst_helper, worst_psi);
+    return 31;
+  }
+  // ---- (iii), (iv) closed form, m = 0, c = 10 -------------------------------------------------------------------
+  // WP-293 (G05): rows 2-3 run the same path with -tension rankine (the Rankine returns hand (p, q, sens) to the
+  // shared reconstruction, so eps_p is booked there too): rankine_closed, rankine_substep_closed.
+  for (int leg = 0; leg < 4; ++leg) {
+    const int sub = leg % 2;
+    const bool rk = leg >= 2;
+    HSParams p = g17_params(0.0, 10.0, 30.0, 0.0, LODE_MC);
+    if (rk) p.tension_mode = TENSION_RANKINE;
+    if (sub) p.substep_exp = 6;
+    if (!p.finalize()) return 31;
+    HSState st;
+    initialize_state_from_stress(p, iso100, st);
+    bool seen[7] = {false, false, false, false, false, false, false};
+    double worst = 0.0;
+    for (int k = 1; k <= 20; ++k) {
+      double d[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      if (k <= 5) { d[0] = d[1] = d[2] = 2.0e-4; }
+      else if (k <= 10) { d[0] = 4.0e-4; d[3] = 2.0e-4; }
+      else { d[0] = d[1] = d[2] = -1.5e-3; }
+      double e[6];
+      for (int i = 0; i < 6; ++i) e[i] = st.eps[i] + d[i];
+      const ActiveRegime r = g17_step(p, st, e, skip_ok, sub != 0);
+      if (r == REGIME_REFUSED) {
+        std::fprintf(stderr, "FAIL [g17 closed leg %d]: refused at step %d\n", leg, k);
+        return 31;
+      }
+      seen[static_cast<int>(r)] = true;
+      worst = std::max(worst, g17_closed_form_gap(p, st, iso100));
+    }
+    std::cerr << "G17 " << (rk ? "rankine_" : "") << (sub ? "substep_closed" : "closed") << " " << seen[3] << seen[4]
+              << seen[6] << " " << worst << "\n";
+    if (!seen[REGIME_CAP] || !seen[REGIME_SHEAR_CAP] || !seen[REGIME_TENSION] || !(worst <= 1.0e-12)) {
+      std::fprintf(stderr, "FAIL [g17 closed leg %d]: regimes 3/4/6 seen %d%d%d, worst %.3e > 1e-12\n", leg,
+                   seen[3], seen[4], seen[6], worst);
+      return 31;
+    }
+  }
+  std::cerr << "G17 skip " << (skip_ok ? 1 : 0) << "\n";
+  if (!skip_ok) {
+    std::fprintf(stderr, "FAIL [g17 skip]: doTangent = false booked other eps_p bits or another regime\n");
+    return 31;
+  }
+  // ---- (vi) cap state -----------------------------------------------------------------------------------------------
+  {
+    HSParams p = g17_params(0.5, 0.0, 42.0, psi_deg, LODE_MC);
+    if (!p.finalize()) return 31;
+    HSState st;
+    initialize_state_from_stress(p, iso100, st, 2.0);
+    double cs[3];
+    cap_state_measures(p, st.sig, st.p_p, cs);
+    const double gap = std::max(std::fabs(cs[0] - 100.0), std::max(std::fabs(cs[1] - 200.0), std::fabs(cs[2] - 2.0)));
+    std::cerr << std::setprecision(17) << "G17 capstate " << cs[0] << " " << cs[1] << " " << cs[2] << "\n";
+    if (!(gap <= 1.0e-12)) {
+      std::fprintf(stderr, "FAIL [g17 capstate]: [%.17g %.17g %.17g]\n", cs[0], cs[1], cs[2]);
+      return 31;
+    }
+  }
+  std::fprintf(stderr, "G17 OK\n");
+  return 0;
+}
+
+// WP-293 (G05): `-tension rankine` (HSParams::tension_mode, solve_rankine_corner). Exit 30 (G05's slot of the
+// WP-293 allocation); stderr only (the WP-268 bit-identity lane compares stdout). Gates, fixed before the first run
+// (scratch wave-c/G05/declarations_after.md):
+//   (1) admissibility sweep: a fixed-seed generator (splitmix64, compiler-independent), 5 sets (c, sigma_t, lode, psi)
+//       = (20,0,mc,0) (20,0,mn,0) (5,0,mc,10) (20,3,mc,5) (2,0,mn,15) plus 2 contractant sets (-contractancy psi, psi
+//       -3 on (20,0,mc); liDafalias on the G11 till set), 150 random admissible states (OCR 1 or 2) x 40 increments of
+//       norm 1e-5 .. 5e-3: zero REFUSED, and every return has the kernel's sigma_3 = p - k3 q >= s3c - 1e-12 max(1,
+//       |s3c|, q). Every 10th increment also through the -substep driver (1e-6): no accepted return below the plane,
+//       and no Rankine-only refusal. Declared "zero REFUSED" there; run 1 refused 23 of 4,200, every one the driver's
+//       min-substep refusal (never force-accept, WP-285) and every one refused by the same call in mean mode too (44
+//       of 4,200): a pre-existing property of the driver, reported (wave-c/G05/declarations_after.md addendum).
+//   (2) mode coverage: apex, T0, TS, TF, TSC reached (sweep and rays); TC and TFC by trials back-computed from a point
+//       on Rankine x the hardening cap (TC: the shear surface hardened out of reach; TFC: on the failure line too),
+//       solve_rankine_corner called directly. TC was declared for the sweep and missed it (0 of 42,000; the cone-first
+//       order keeps a cap return that satisfies the plane; prototype 2 of 30,071): the construction was added and
+//       declared after run 1. Their sens against a central FD of the direct call (1e-7 max(1, |fd|)).
+//   (3) the tangent: central FD (1e-7) at the first interior point of each mode reached (all 12 perturbed returns in
+//       the same mode), ||C - C_fd|| / max(1, ||C_fd||) <= 1e-7; detached modes (apex, TF): the consistent tangent
+//       (tension_floor off) against the FD, and C - C_cons == 1e-3 C_e to 1e-12. TF and TFC: d(p, q)/dx of
+//       solve_rankine_corner against a central FD in x (1e-5) at 1e-7.
+//   (4) continuity: 40 rays (K0 / iso starts x ext / shear / plane / cmp x 5 sets), 1500 returns each from the same
+//       committed start: every ||d sigma|| <= 5 ||C_e||_F ||d eps||.
+//   (5) identity: c 0, and c 20 with sigma_t 40 >= a - p_min: rankine == mean bit for bit over the sweep's states.
+//   (6) skip invariant: doTangent false books the same state and regime as true in rankine mode.
+//   (7) (WP-293 review round 1, declared before its run) the -substep projection of a committed stress below the
+//       plane (rk_below): every call projected; the zero increment equals the default map's zero step; accepted
+//       returns on or above the plane.
+//   (8) (WP-293 review round 1, declared before its run) T0's multiplier test: no T0 return from a trial above the
+//       plane whose T0 point passes every other T0 test (direct calls).
+// G05 lines (stderr) are read back by tests/test_ladruno_hs_kernel_cpp.py.
+struct G05Rng {
+  unsigned long long s;
+  explicit G05Rng(unsigned long long seed) : s(seed) {}
+  unsigned long long next() {
+    unsigned long long z = (s += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+  }
+  double u() { return (next() >> 11) * (1.0 / 9007199254740992.0); }
+  double n() {   // Box-Muller
+    const double u1 = std::max(u(), 1.0e-300), u2 = u();
+    return std::sqrt(-2.0 * std::log(u1)) * std::cos(2.0 * kPi * u2);
+  }
+};
+
+static HSParams g05_params(double c, double sigt, int lode, double psi, int mode) {
+  HSParams p;
+  p.E50_ref = 30000.0; p.Eoed_ref = 30000.0; p.Eur_ref = 90000.0; p.m = 0.5; p.c = c; p.phi_deg = 30.0;
+  p.psi_deg = psi; p.nu_ur = 0.2; p.p_ref = 100.0; p.Rf = 0.9; p.sigma_t = sigt; p.lode_shape = lode;
+  p.tension_mode = mode;
+  return p;
+}
+
+static void g05_random_state(const HSParams& p, G05Rng& r, HSState& st) {
+  double s[3] = {0.0, 0.0, 0.0};
+  for (int it = 0; it < 1000; ++it) {
+    for (int i = 0; i < 3; ++i) s[i] = 150.0 * r.u();
+    std::sort(s, s + 3, [](double a, double b) { return a > b; });
+    if ((s[0] - s[2]) <= (s[0] + s[2] + 2.0 * p.a_apex) * p.sin_phi * 0.95) break;
+  }
+  double qw = r.n(), qx = r.n(), qy = r.n(), qz = r.n();   // a random rotation (unit quaternion)
+  const double nq = std::sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+  qw /= nq; qx /= nq; qy /= nq; qz /= nq;
+  const double Q[3][3] = {{1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw), 2 * (qx * qz + qy * qw)},
+                          {2 * (qx * qy + qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw)},
+                          {2 * (qx * qz - qy * qw), 2 * (qy * qz + qx * qw), 1 - 2 * (qx * qx + qy * qy)}};
+  double T[3][3];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      T[i][j] = 0.0;
+      for (int k = 0; k < 3; ++k) T[i][j] += Q[i][k] * s[k] * Q[j][k];
+    }
+  const double sig[6] = {T[0][0], T[1][1], T[2][2], T[0][1], T[1][2], T[0][2]};
+  const double ocr = (r.u() < 2.0 / 3.0) ? 1.0 : 2.0;
+  initialize_state_from_stress(p, sig, st, ocr);
+}
+
+static double g05_q(const HSParams& p, const double sig[6]) {
+  double pm = 0.0, q = 0.0, x = 1.0, Th = 1.0, dq[6], dTh[6];
+  invariants_and_lode_grad(p, sig, pm, q, x, Th, dq, dTh);
+  return q;
+}
+
+static bool g05_plane_ok(const HSParams& p, const double sig[6]) {
+  const double s3c = -p.sigma_t;
+  return rankine_sigma3(p, sig) >= s3c - rankine_tol(s3c, g05_q(p, sig));
+}
+
+struct G05Cand { int set; HSState st; double e[6]; };
+
+// one return with the mode probe
+static ActiveRegime g05_ret(const HSParams& p, const HSState& st, const double e[6], HSState& out, double C[6][6],
+                            int& mode, bool floor = true) {
+  HSReturnHooks h;
+  h.rankine_mode = &mode;
+  h.tension_floor = floor;
+  mode = -2;
+  return return_map_3d_comp(p, st, e, out, C, true, h);
+}
+
+static double g05_fro(const double A[6][6]) {
+  double s = 0.0;
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) s += A[i][j] * A[i][j];
+  return std::sqrt(s);
+}
+
+// (3) FD at a candidate: returns -1 when not interior, else the relative error (consistent tangent for detached
+// modes; *floor_gap gets |C - C_cons - 1e-3 C_e| / ||1e-3 C_e|| there)
+static double g05_fd(const HSParams& p, const G05Cand& c, int mode, bool detached, double* floor_gap) {
+  HSState s0;
+  double C_on[6][6], C_off[6][6];
+  int m0 = -2, m1 = -2;
+  g05_ret(p, c.st, c.e, s0, C_on, m0, true);
+  g05_ret(p, c.st, c.e, s0, C_off, m1, false);
+  if (m0 != mode || m1 != mode) return -1.0;
+  const double delta = 1.0e-7;
+  double C_fd[6][6];
+  for (int j = 0; j < 6; ++j) {
+    double ep[6], em[6];
+    for (int i = 0; i < 6; ++i) ep[i] = em[i] = c.e[i];
+    ep[j] += delta;
+    em[j] -= delta;
+    HSState sp, sm;
+    double Cp[6][6], Cm[6][6];
+    int mp = -2, mm = -2;
+    g05_ret(p, c.st, ep, sp, Cp, mp);
+    g05_ret(p, c.st, em, sm, Cm, mm);
+    if (mp != mode || mm != mode) return -1.0;
+    for (int i = 0; i < 6; ++i) C_fd[i][j] = (sp.sig[i] - sm.sig[i]) / (2.0 * delta);
+  }
+  const double (*C)[6] = detached ? C_off : C_on;
+  double d[6][6];
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) d[i][j] = C[i][j] - C_fd[i][j];
+  if (detached && floor_gap) {
+    TFTrial t;
+    tf_trial(p, c.st, c.e, t);
+    double g[6][6], ce[6][6];
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) {
+        ce[i][j] = 1.0e-3 * t.C_e[i][j];
+        g[i][j] = C_on[i][j] - C_off[i][j] - ce[i][j];
+      }
+    *floor_gap = g05_fro(g) / g05_fro(ce);
+  }
+  return g05_fro(d) / std::max(1.0, g05_fro(C_fd));
+}
+
+// (2)/(3) TC, TF and TFC by direct calls: a trial back-computed from a point (p_c, q_c) on Rankine x the hardening
+// cap (the prototype's construction, impl/tfc_search.py): q_c = qfrac q_F (qfrac 1: on the failure line too),
+// p_c = s3c + k3 q_c, the cap through it from p_p_n = frac (target) - a, multipliers (lambda_t, d gamma, d eps_v^pc)
+// and the flow vectors at Ge = 0.6 Gur_ref, Ke = kappa Ge. Returns the mode; *worst gets max |sens - fd| /
+// max(1, |fd|) over the columns the mode defines (TC: p_tr, q_tr, x, Ge; TF / TFC: x), central FD of the direct call
+// (h = 1e-6 max(1, |v|) for p_tr, q_tr, Ge with Ke = kappa Ge; 1e-5 for x), -1 when a perturbed call changes mode.
+static int g05_direct(const HSParams& p, double x, double qfrac, double frac, double lam, double dg, double gam_n,
+                      double* worst) {
+  const double s3c = -p.sigma_t;
+  const double kap = p.Kur_ref / p.Gur_ref;
+  const double Ge0 = 0.6 * p.Gur_ref, Ke0 = kap * Ge0;
+  const double a = p.a_apex, alpha2 = p.alpha_cap * p.alpha_cap;
+  auto lf = [&](double xx, double* o) {   // Theta, dTheta, k3, dk3, Ths, dThs, k1, dk1
+    lode_factors_and_derivs(p, xx, o[0], o[1], o[2], o[3], o[4], o[5]);
+    k1_and_deriv(p, xx, o[6], o[7]);
+  };
+  double L[8];
+  lf(x, L);
+  const double qF = p.M_c * (a + s3c) / (L[0] - p.M_c * L[2]);
+  const double qc = qfrac * qF;
+  const double pc = s3c + L[2] * qc;
+  const double phat = pc + a;
+  const double target = std::sqrt(qc * qc / alpha2 + phat * phat);
+  const double pp_n = frac * target - a;
+  const double dv = cap_dv_inverse<double>(p, pp_n, target);
+  double cg = 0.0, d1 = 0.0, d2 = 0.0;
+  gamma_factor<double>(L[6], 0.0, p.sin_psi, cg, d1, d2);
+  const double p_tr0 = pc - Ke0 * lam - Ke0 * p.sin_psi * dg + Ke0 * dv;
+  const double q_tr0 = qc + 3.0 * Ge0 * (L[2] * lam + dg / cg + dv * qc / (alpha2 * phat));
+  auto solve = [&](double ptr, double qtr, double xx, double ge, double& po, double& qo, double sens[2][4]) {
+    double M[8];
+    lf(xx, M);
+    double dgo = 0.0, ppo = 0.0;
+    int mode = -1;
+    if (!solve_rankine_corner(p, s3c, ptr, qtr, M[0], M[1], M[2], M[3], M[4], M[5], M[6], M[7], kap * ge, ge, gam_n,
+                              pp_n, 0.5, po, qo, dgo, ppo, sens, &mode))
+      return -1;
+    return mode;
+  };
+  double po = 0.0, qo = 0.0, sens[2][4];
+  const int mode = solve(p_tr0, q_tr0, x, Ge0, po, qo, sens);
+  if (worst) {
+    *worst = 0.0;
+    const double v0[4] = {p_tr0, q_tr0, x, Ge0};
+    for (int c = 0; c < 4; ++c) {
+      if (mode != RK_TC && c != 2) continue;
+      const double h = (c == 2) ? 1.0e-5 : 1.0e-6 * std::max(1.0, std::fabs(v0[c]));
+      double vp[4], vm[4], s2[2][4];
+      for (int i = 0; i < 4; ++i) vp[i] = vm[i] = v0[i];
+      vp[c] += h;
+      vm[c] -= h;
+      double pp_ = 0.0, qp = 0.0, pm_ = 0.0, qm = 0.0;
+      const int mp = solve(vp[0], vp[1], vp[2], vp[3], pp_, qp, s2);
+      const int mm = solve(vm[0], vm[1], vm[2], vm[3], pm_, qm, s2);
+      if (mp != mode || mm != mode) {
+        *worst = -1.0;
+        return mode;
+      }
+      const double fq = (qp - qm) / (2.0 * h), fp = (pp_ - pm_) / (2.0 * h);
+      *worst = std::max(*worst, std::max(std::fabs(sens[1][c] - fq) / std::max(1.0, std::fabs(fq)),
+                                         std::fabs(sens[0][c] - fp) / std::max(1.0, std::fabs(fp))));
+    }
+  }
+  return mode;
+}
+
+static int check_rankine_tension() {
+  std::cerr << std::setprecision(6);
+  std::vector<HSParams> sets;
+  sets.push_back(g05_params(20.0, 0.0, LODE_MC, 0.0, TENSION_RANKINE));
+  sets.push_back(g05_params(20.0, 0.0, LODE_MN, 0.0, TENSION_RANKINE));
+  sets.push_back(g05_params(5.0, 0.0, LODE_MC, 10.0, TENSION_RANKINE));
+  sets.push_back(g05_params(20.0, 3.0, LODE_MC, 5.0, TENSION_RANKINE));
+  sets.push_back(g05_params(2.0, 0.0, LODE_MN, 15.0, TENSION_RANKINE));
+  {
+    HSParams q = g05_params(20.0, 0.0, LODE_MC, -3.0, TENSION_RANKINE);
+    q.contractancy = CONTRACTANCY_PSI;
+    sets.push_back(q);
+    HSParams t = g11_till(LODE_MC, 6.0, CONTRACTANCY_LD);
+    t.tension_mode = TENSION_RANKINE;
+    sets.push_back(t);
+  }
+  const char* set_names[] = {"c20_mc", "c20_mn", "c5_mc_psi10", "c20_st3_psi5", "c2_mn_psi15", "contract_psi-3",
+                             "contract_ld_till"};
+  const int n_sets = static_cast<int>(sets.size());
+  for (HSParams& p : sets) {
+    if (!p.finalize()) {
+      std::fprintf(stderr, "FAIL [g05]: finalize refused a set\n");
+      return 30;
+    }
+    if (p.contractancy != CONTRACTANCY_OFF && !p.contractancy_admissible()) {
+      std::fprintf(stderr, "FAIL [g05]: contractancy_admissible refused a contractant set\n");
+      return 30;
+    }
+    if (!rankine_active(p)) {
+      std::fprintf(stderr, "FAIL [g05]: the plane is not active on a sweep set\n");
+      return 30;
+    }
+  }
+  // ---- (1) admissibility sweep, (6) skip invariant, candidates for (3) ------------------------------------------
+  G05Rng rng(20261211ULL);
+  long n_ret = 0, n_ref = 0, n_viol = 0, n_sub = 0, n_sub_ref = 0, n_sub_viol = 0, n_skip = 0, n_sub_rk_only = 0;
+  long modes[7] = {0, 0, 0, 0, 0, 0, 0}, n_cone = 0;
+  double worst_exact = 0.0;   // max (s3c - exact sigma_3) / q over the returns (reported, ALLOW = 8.5e-5)
+  std::vector<std::vector<G05Cand>> cand(7);
+  std::vector<std::pair<int, HSState>> states;   // for (5)
+  for (int si = 0; si < n_sets; ++si) {
+    const HSParams& p = sets[si];
+    long set_ret = 0, set_ref = 0;
+    for (int k = 0; k < 150; ++k) {
+      HSState st;
+      g05_random_state(p, rng, st);
+      if (si < 2) states.push_back(std::make_pair(si, st));
+      for (int j = 0; j < 40; ++j) {
+        double d[6], nd = 0.0;
+        for (int i = 0; i < 6; ++i) {
+          d[i] = rng.n() * (i >= 3 ? 0.5 : 1.0);
+          nd += d[i] * d[i];
+        }
+        const double mag = std::pow(10.0, -5.0 + 2.7 * rng.u()) / std::sqrt(nd);
+        double e[6];
+        for (int i = 0; i < 6; ++i) e[i] = st.eps[i] + mag * d[i];
+        HSState out, out0;
+        double C[6][6], C0[6][6];
+        int mode = -2;
+        const ActiveRegime r = g05_ret(p, st, e, out, C, mode);
+        ++n_ret; ++set_ret;
+        const ActiveRegime r0 = return_map_3d_comp(p, st, e, out0, C0, false);
+        if (r0 != r || (r != REGIME_REFUSED && !g14_same_state(out, out0))) ++n_skip;
+        if (r == REGIME_REFUSED) {
+          ++n_ref; ++set_ref;
+          continue;
+        }
+        if (!g05_plane_ok(p, out.sig)) ++n_viol;
+        if (mode >= 0) {
+          ++modes[mode];
+          if (cand[mode].size() < 40) {
+            G05Cand c;
+            c.set = si; c.st = st; std::memcpy(c.e, e, sizeof c.e);
+            cand[mode].push_back(c);
+          }
+        } else if (mode == -1) {
+          ++n_cone;
+        }
+        {
+          double T[3][3] = {{out.sig[0], out.sig[3], out.sig[5]}, {out.sig[3], out.sig[1], out.sig[4]},
+                            {out.sig[5], out.sig[4], out.sig[2]}};
+          double l[3], V[3][3];
+          sym_eigen_3x3(T, l, V);
+          const double q = g05_q(p, out.sig);
+          if (q > 1.0e-9) worst_exact = std::max(worst_exact, (-p.sigma_t - l[0]) / q);
+        }
+        if (j % 10 == 9) {   // the -substep driver
+          HSParams ps = p;
+          ps.substep_exp = 6;
+          HSState os;
+          double Cs[6][6];
+          HSSubstepInfo info;
+          const ActiveRegime rs = return_map_3d_comp_substep(ps, st, e, os, Cs, &info);
+          ++n_sub;
+          if (rs == REGIME_REFUSED) {
+            ++n_sub_ref;
+            HSParams pm = ps;
+            pm.tension_mode = TENSION_MEAN;
+            HSState om;
+            if (return_map_3d_comp_substep(pm, st, e, om, Cs) != REGIME_REFUSED) ++n_sub_rk_only;
+          } else if (!g05_plane_ok(ps, os.sig)) {
+            ++n_sub_viol;
+          }
+        }
+        if (rng.u() < 0.5) st = out;
+      }
+    }
+    std::cerr << "G05 sweep " << set_names[si] << " " << set_ret << " " << set_ref << "\n";
+  }
+  std::cerr << "G05 sweep_total " << n_ret << " " << n_ref << " " << n_viol << " " << n_skip << " " << n_sub << " "
+            << n_sub_ref << " " << n_sub_viol << " " << worst_exact << " " << n_sub_rk_only << "\n";
+  // ---- (4) continuity rays ------------------------------------------------------------------------------------------
+  const int ray_sets[5] = {0, 1, 2, 5, 6};
+  const double starts[2][6] = {{40.0, 20.0, 20.0, 0.0, 0.0, 0.0}, {20.0, 20.0, 20.0, 0.0, 0.0, 0.0}};
+  const double dirs[4][6] = {{-1.0, 0.2, 0.0, 0.0, 0.0, 0.0}, {-1.0, 1.0, 0.0, 0.3, 0.0, 0.0},
+                             {-1.0, -0.3, 0.0, 0.0, 0.0, 0.0}, {-1.0, 0.6, 0.6, 0.2, 0.1, 0.0}};
+  double worst_ray = 0.0;
+  int n_ray = 0, n_ray_ref = 0;
+  for (int rs : ray_sets) {
+    const HSParams& p = sets[rs];
+    for (const auto& s0 : starts) {
+      HSState st;
+      initialize_state_from_stress(p, s0, st);
+      for (const auto& E : dirs) {
+        double nE = 0.0;
+        for (int i = 0; i < 6; ++i) nE += E[i] * E[i];
+        nE = std::sqrt(nE);
+        double prev[6];
+        bool have = false;
+        for (int k = 1; k <= 1500; ++k) {
+          const double t = 3.0e-3 * k / 1500.0;
+          double e[6];
+          for (int i = 0; i < 6; ++i) e[i] = t * E[i];
+          HSState out;
+          double C[6][6];
+          int mode = -2;
+          if (g05_ret(p, st, e, out, C, mode) == REGIME_REFUSED) {
+            ++n_ray_ref;
+            have = false;
+            continue;
+          }
+          if (mode >= 0) {
+            ++modes[mode];
+            if (cand[mode].size() < 40) {
+              G05Cand c;
+              c.set = rs; c.st = st; std::memcpy(c.e, e, sizeof c.e);
+              cand[mode].push_back(c);
+            }
+          }
+          if (have) {
+            TFTrial tt;
+            tf_trial(p, st, e, tt);
+            double ds = 0.0;
+            for (int i = 0; i < 6; ++i) ds += (out.sig[i] - prev[i]) * (out.sig[i] - prev[i]);
+            const double bound = 5.0 * g05_fro(tt.C_e) * (3.0e-3 / 1500.0) * nE;
+            worst_ray = std::max(worst_ray, std::sqrt(ds) / bound);
+          }
+          std::memcpy(prev, out.sig, sizeof prev);
+          have = true;
+        }
+        ++n_ray;
+      }
+    }
+  }
+  std::cerr << "G05 rays " << n_ray << " " << n_ray_ref << " " << worst_ray << "\n";
+  // ---- (2) TC and TFC (and TF) by direct calls ---------------------------------------------------------------------
+  int n_tfc = 0, n_tc = 0, n_tf_direct = 0, n_fd_direct = 0, n_fd_tfc = 0;
+  double worst_col = 0.0;
+  for (double x : {-0.5, 0.0, 0.5}) {
+    for (double frac : {0.3, 0.6}) {   // TFC: on the failure line (qfrac 1), committed shear hardening 0
+      for (double lam : {1.0e-6, 1.0e-4}) {
+        for (double dg : {0.0, 1.0e-4}) {   // dg 0: on the TFC / TF boundary (no FD); 1e-4: interior
+          double w = 0.0;
+          const int m = g05_direct(sets[0], x, 1.0, frac, lam, dg, 0.0, &w);
+          if (m == RK_TFC) ++n_tfc;
+          if (m == RK_TF) ++n_tf_direct;
+          if ((m == RK_TFC || m == RK_TF) && w >= 0.0) {
+            worst_col = std::max(worst_col, w);
+            ++n_fd_direct;
+            if (m == RK_TFC) ++n_fd_tfc;
+          }
+        }
+      }
+    }
+    for (double frac : {0.6, 0.9}) {   // TC: q_c = 0.5 q_F, the shear surface hardened out of reach
+      double w = 0.0;
+      const int m = g05_direct(sets[0], x, 0.5, frac, 1.0e-4, 0.0, 10.0, &w);
+      if (m == RK_TC) {
+        ++n_tc;
+        if (w >= 0.0) { worst_col = std::max(worst_col, w); ++n_fd_direct; }
+      }
+    }
+  }
+  modes[RK_TFC] += n_tfc;
+  modes[RK_TC] += n_tc;
+  std::cerr << "G05 modes " << modes[0] << " " << modes[1] << " " << modes[2] << " " << modes[3] << " " << modes[4]
+            << " " << modes[5] << " " << modes[6] << " " << n_cone << "\n";
+  std::cerr << "G05 direct " << n_tfc << " " << n_tc << " " << n_tf_direct << " " << n_fd_direct << " " << n_fd_tfc
+            << " " << worst_col << "\n";
+  // ---- (3) FD tangent per mode ------------------------------------------------------------------------------------
+  double worst_fd = 0.0, worst_floor = 0.0;
+  int fd_done[7] = {0, 0, 0, 0, 0, 0, 0};
+  for (int m = 0; m < 7; ++m) {
+    const bool det = (m == RK_APEX || m == RK_TF || m == RK_TFC);
+    for (const G05Cand& c : cand[m]) {
+      double fg = 0.0;
+      const double err = g05_fd(sets[c.set], c, m, det, &fg);
+      if (err < 0.0) continue;
+      fd_done[m] = 1;
+      worst_fd = std::max(worst_fd, err);
+      if (det) worst_floor = std::max(worst_floor, fg);
+      std::cerr << "G05 fd " << m << " " << set_names[c.set] << " " << err << " " << fg << "\n";
+      break;
+    }
+  }
+  // ---- (5) identity -------------------------------------------------------------------------------------------------
+  long n_id = 0, n_id_bad = 0;
+  {
+    G05Rng r2(77ULL);
+    for (int v = 0; v < 4; ++v) {
+      HSParams pm = g05_params(v < 2 ? 0.0 : 20.0, v < 2 ? 0.0 : 40.0, v % 2 ? LODE_MN : LODE_MC, 5.0, TENSION_MEAN);
+      HSParams pr = pm;
+      pr.tension_mode = TENSION_RANKINE;
+      if (!pm.finalize() || !pr.finalize() || rankine_active(pr)) return 30;
+      for (const auto& ps : states) {
+        HSState st;
+        initialize_state_from_stress(pm, ps.second.sig, st);
+        for (int j = 0; j < 4; ++j) {
+          double e[6];
+          for (int i = 0; i < 6; ++i) e[i] = st.eps[i] + 2.0e-3 * r2.n();
+          HSState a, b;
+          double Ca[6][6], Cb[6][6];
+          const ActiveRegime ra = return_map_3d_comp(pm, st, e, a, Ca);
+          const ActiveRegime rb = return_map_3d_comp(pr, st, e, b, Cb);
+          ++n_id;
+          if (ra != rb || !g14_same_state(a, b) || std::memcmp(Ca, Cb, sizeof Ca) != 0) ++n_id_bad;
+        }
+      }
+    }
+  }
+  std::cerr << "G05 identity " << n_id << " " << n_id_bad << "\n";
+  // ---- (7) WP-293 review round 1: the -substep projection of a committed stress below the plane ----------------------
+  // The sweep's states are all on or above the plane, so return_map_3d_comp_substep_run's rk_below branch was never
+  // taken. Here a committed stress below the plane with p far above p_cut (only the Rankine test sends it to the
+  // zero-step projection): sets c20_mc, c20_mn, c20_st3_psi5 x 3 principal triples (s3c + (35, 15, -5), (25, 5, -2),
+  // (15, 15, -8), under a fixed rotation) x {the zero increment, 4 fixed increments of norm ~1e-4}, substep_exp 6.
+  // Gates (declared before the run): the start is below the plane; every call reports info.projected == 1; the zero
+  // increment is accepted, on or above the plane and equal (==, stress, gamma_p, p_p) to the zero step of the default
+  // map (the projection followed by nil substeps); every accepted increment is on or above the plane. Refused
+  // non-zero increments are counted and reported (the driver's min-substep refusal), not gated.
+  long n_sp = 0, n_sp_bad = 0, n_sp_ref = 0;
+  {
+    const int sp_sets[3] = {0, 1, 3};
+    const double tri[3][3] = {{35.0, 15.0, -5.0}, {25.0, 5.0, -2.0}, {15.0, 15.0, -8.0}};
+    const double incs[4][6] = {{1.0e-4, -2.0e-5, 3.0e-5, 2.0e-5, 0.0, 1.0e-5},
+                               {-1.0e-4, 5.0e-5, 0.0, 0.0, 3.0e-5, 0.0},
+                               {5.0e-5, 5.0e-5, 5.0e-5, 0.0, 0.0, 0.0},
+                               {-2.0e-4, 1.0e-4, 1.0e-4, 5.0e-5, -5.0e-5, 0.0}};
+    double qw = 0.9, qx = 0.3, qy = -0.2, qz = 0.1;
+    const double nq = std::sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+    qw /= nq; qx /= nq; qy /= nq; qz /= nq;
+    const double Q[3][3] = {{1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw), 2 * (qx * qz + qy * qw)},
+                            {2 * (qx * qy + qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw)},
+                            {2 * (qx * qz - qy * qw), 2 * (qy * qz + qx * qw), 1 - 2 * (qx * qx + qy * qy)}};
+    for (int si : sp_sets) {
+      HSParams ps = sets[si];
+      ps.substep_exp = 6;
+      const double s3c = -ps.sigma_t;
+      for (const auto& tr : tri) {
+        const double s[3] = {s3c + tr[0], s3c + tr[1], s3c + tr[2]};
+        double T[3][3];
+        for (int i = 0; i < 3; ++i)
+          for (int j = 0; j < 3; ++j) {
+            T[i][j] = 0.0;
+            for (int k = 0; k < 3; ++k) T[i][j] += Q[i][k] * s[k] * Q[j][k];
+          }
+        const double sig[6] = {T[0][0], T[1][1], T[2][2], T[0][1], T[1][2], T[0][2]};
+        HSState st;
+        initialize_state_from_stress(ps, sig, st);
+        const bool below = rankine_sigma3(ps, st.sig) < s3c - rankine_tol(s3c, 0.0);
+        const double pn = (st.sig[0] + st.sig[1] + st.sig[2]) / 3.0;
+        bool row_ok = below && pn > tension_p_cut(ps);
+        // the zero increment
+        {
+          HSSubstepInfo info;
+          HSState os, oz;
+          double Cs[6][6], Cz[6][6];
+          const ActiveRegime rs = return_map_3d_comp_substep(ps, st, st.eps, os, Cs, &info);
+          const ActiveRegime rz = return_map_3d_comp(ps, st, st.eps, oz, Cz);
+          ++n_sp;
+          bool same = rs != REGIME_REFUSED && rz != REGIME_REFUSED && os.gamma_p == oz.gamma_p && os.p_p == oz.p_p;
+          for (int i = 0; i < 6; ++i) same = same && os.sig[i] == oz.sig[i];
+          const bool ok0 = info.projected == 1 && same && g05_plane_ok(ps, os.sig);
+          if (!ok0) row_ok = false;
+          std::cerr << "G05 subproj " << set_names[si] << " zero " << (below ? 1 : 0) << " " << info.projected << " "
+                    << (rs == REGIME_REFUSED ? 1 : 0) << " " << (same ? 1 : 0) << " "
+                    << (rs != REGIME_REFUSED && g05_plane_ok(ps, os.sig) ? 1 : 0) << "\n";
+        }
+        for (const auto& d : incs) {
+          double e[6];
+          for (int i = 0; i < 6; ++i) e[i] = st.eps[i] + d[i];
+          HSSubstepInfo info;
+          HSState os;
+          double Cs[6][6];
+          const ActiveRegime rs = return_map_3d_comp_substep(ps, st, e, os, Cs, &info);
+          ++n_sp;
+          if (rs == REGIME_REFUSED) ++n_sp_ref;
+          if (info.projected != 1 || (rs != REGIME_REFUSED && !g05_plane_ok(ps, os.sig))) row_ok = false;
+        }
+        if (!row_ok) ++n_sp_bad;
+      }
+    }
+  }
+  std::cerr << "G05 subproj_total " << n_sp << " " << n_sp_bad << " " << n_sp_ref << "\n";
+  // ---- (8) WP-293 review round 1: T0's multiplier test (lambda_R >= -tol) ---------------------------------------------
+  // return_map_3d_comp calls the corner with a trial above the plane only after a cone return crossed it, which no
+  // sweep set produces, so the test was never decisive. Direct calls (sets c20_mc, c20_mn; x = -0.5, 0, 0.5; Ge =
+  // 0.6 Gur_ref, Ke = kappa Ge): a trial (p_tr, q_tr) = (30, 20) above the plane (lambda_R < 0) whose T0 point passes
+  // every other T0 test (the shear surface at committed gamma_p 1, q_R <= q_F, inside the committed cap at p_p 500;
+  // asserted). Gate (declared before the run): solve_rankine_corner never returns T0 there.
+  int n_t0g = 0, n_t0g_bad = 0;
+  for (int si : {0, 1}) {
+    const HSParams& p = sets[si];
+    const double s3c = -p.sigma_t, kap = p.Kur_ref / p.Gur_ref;
+    const double Ge = 0.6 * p.Gur_ref, Ke = kap * Ge, gpn = 1.0, ppn = 500.0;
+    for (double x : {-0.5, 0.0, 0.5}) {
+      double Th, dTh, k3, dk3, Ths, dThs, k1, dk1;
+      lode_factors_and_derivs(p, x, Th, dTh, k3, dk3, Ths, dThs);
+      k1_and_deriv(p, x, k1, dk1);
+      const double ptr = 30.0, qtr = 20.0;
+      const double lamR = (s3c - (ptr - k3 * qtr)) / (Ke + 3.0 * Ge * k3 * k3);
+      const double qR = qtr - 3.0 * Ge * k3 * lamR, pR = s3c + k3 * qR;
+      const double qF = p.M_c * (p.a_apex + s3c) / (Th - p.M_c * k3);
+      double Phi = 0.0, d1 = 0.0, d2 = 0.0;
+      phi_shear(p, pR, qR, Phi, d1, d2, k3, Ths);
+      const double ph = std::max(p.p_min, pR + p.a_apex), pph = ppn + p.a_apex;
+      const bool t0_rest = Phi - gpn <= 0.0 && qR <= qF && qR * qR / (p.alpha_cap * p.alpha_cap) + ph * ph <= pph * pph;
+      double po = 0.0, qo = 0.0, dgo = 0.0, ppo = 0.0, sens[2][4];
+      int mode = -1;
+      const bool ok_s = solve_rankine_corner(p, s3c, ptr, qtr, Th, dTh, k3, dk3, Ths, dThs, k1, dk1, Ke, Ge, gpn, ppn,
+                                             0.5, po, qo, dgo, ppo, sens, &mode);
+      ++n_t0g;
+      const bool good = lamR < 0.0 && t0_rest && !(ok_s && mode == RK_T0);
+      if (!good) ++n_t0g_bad;
+      std::cerr << "G05 t0guard " << set_names[si] << " " << x << " " << lamR << " " << (t0_rest ? 1 : 0) << " "
+                << (ok_s ? mode : -1) << "\n";
+    }
+  }
+  std::cerr << "G05 fd_worst " << worst_fd << " " << worst_floor << " " << fd_done[0] << fd_done[1] << fd_done[2]
+            << fd_done[3] << fd_done[4] << fd_done[5] << fd_done[6] << "\n";
+  bool ok = true;
+  if (n_ref != 0 || n_viol != 0 || n_sub_rk_only != 0 || n_sub_viol != 0) {
+    std::fprintf(stderr, "FAIL [g05 sweep]: %ld refused, %ld below the plane, substep %ld refused (%ld Rankine-only) "
+                 "%ld below\n", n_ref, n_viol, n_sub_ref, n_sub_rk_only, n_sub_viol);
+    ok = false;
+  }
+  if (n_skip != 0) {
+    std::fprintf(stderr, "FAIL [g05 skip]: %ld returns differ with doTangent false\n", n_skip);
+    ok = false;
+  }
+  for (int m = 0; m < 7; ++m)
+    if (modes[m] < 1) {
+      std::fprintf(stderr, "FAIL [g05 coverage]: mode %d never reached\n", m);
+      ok = false;
+    }
+  if (n_tc < 1 || n_tfc < 1 || n_fd_tfc < 1 || n_fd_direct - n_fd_tfc < 1) {
+    std::fprintf(stderr, "FAIL [g05 direct]: TC %d, TFC %d constructed, %d FD-checked (%d TFC)\n", n_tc, n_tfc,
+                 n_fd_direct, n_fd_tfc);
+    ok = false;
+  }
+  for (int m = 0; m < 6; ++m)
+    if (modes[m] >= 1 && m != RK_TC && m != RK_TFC && !fd_done[m]) {
+      std::fprintf(stderr, "FAIL [g05 fd]: no interior point of mode %d\n", m);
+      ok = false;
+    }
+  if (!(worst_fd <= 1.0e-7) || !(worst_floor <= 1.0e-12) || !(worst_col <= 1.0e-7)) {
+    std::fprintf(stderr, "FAIL [g05 fd]: worst %.3e, floor %.3e, x column %.3e\n", worst_fd, worst_floor, worst_col);
+    ok = false;
+  }
+  if (!(worst_ray <= 1.0) || n_ray_ref != 0) {
+    std::fprintf(stderr, "FAIL [g05 rays]: worst ||dsig|| / bound %.3e, %d refused\n", worst_ray, n_ray_ref);
+    ok = false;
+  }
+  if (n_id_bad != 0) {
+    std::fprintf(stderr, "FAIL [g05 identity]: %ld of %ld returns differ\n", n_id_bad, n_id);
+    ok = false;
+  }
+  if (n_sp != 45 || n_sp_bad != 0) {   // WP-293 review round 1, (7)
+    std::fprintf(stderr, "FAIL [g05 subproj]: %ld of 9 starts fail (%ld calls)\n", n_sp_bad, n_sp);
+    ok = false;
+  }
+  if (n_t0g != 6 || n_t0g_bad != 0) {   // WP-293 review round 1, (8)
+    std::fprintf(stderr, "FAIL [g05 t0guard]: %d of %d direct calls\n", n_t0g_bad, n_t0g);
+    ok = false;
+  }
+  if (!ok) return 30;
+  std::fprintf(stderr, "G05 OK\n");
+  return 0;
+}
 #endif
 
 int main() {
@@ -1600,6 +3001,14 @@ int main() {
     if (rc_g14 != 0) return rc_g14;
     const int rc_tf = check_tension_floor();                   // WP-285 (G07 floor), stderr only
     if (rc_tf != 0) return rc_tf;
+    const int rc_g10 = check_g10_plaxis_measure();             // WP-293 (G10), stderr only
+    if (rc_g10 != 0) return rc_g10;
+    const int rc_g11 = check_g11_contractancy();               // WP-293 (G11), stderr only
+    if (rc_g11 != 0) return rc_g11;
+    const int rc_g17 = check_g17_plastic_strain();             // WP-293 (G17), stderr only
+    if (rc_g17 != 0) return rc_g17;
+    const int rc_g05 = check_rankine_tension();                // WP-293 (G05), stderr only
+    if (rc_g05 != 0) return rc_g05;
   }
 #endif
   std::cout << "LADRUNO_HS_KERNEL_OK\n";

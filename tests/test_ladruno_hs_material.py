@@ -295,6 +295,12 @@ def test_prescribed_cube_matches_python_oracle_mc_and_mn():
             assert abs(state_ops[4] - st.p_p) < 1e-10
             assert abs(state_ops[5] - st.void_ratio) < 1e-12
             assert int(round(state_ops[6])) == _REGIME_NAME_TO_CODE[regime_name]
+            # WP-293 (G17, T12): the plastic strain tensor against the mirror's HSState.eps_p (OpenSees sign),
+            # max-norm relative 1e-12 (wave-c/G17/declarations_after.md)
+            ep_ops = np.array(ops.eleResponse(1, "material", 1, "plasticStrainTensor"))
+            assert ep_ops.size == 6, ep_ops
+            ep_ref = -st.eps_p
+            assert np.max(np.abs(ep_ops - ep_ref)) <= 1e-12 * max(np.max(np.abs(ep_ref)), 1e-300), (ep_ops, ep_ref)
 
 
 def test_wild_strain_increment_refusal_and_commit_latch():
@@ -1380,6 +1386,15 @@ def test_database_roundtrip_two_rounds_mid_plastic_hssmall():
         ops.analysis("Static")
         assert ops.analyze(5) == 0
 
+    def _g17_probe():
+        ep = list(ops.eleResponse(1, "material", 1, "plasticStrainTensor"))
+        assert len(ep) == 6 and max(abs(v) for v in ep) > 0.0, ep
+        out = ep
+        for key in ("smallStrainHistory", "smallStrainState", "mobilisation", "capState", "currentStiffness",
+                    "cohesion"):
+            out += list(ops.eleResponse(1, "material", 1, key))
+        return out
+
     def probe_state():
         return (
             list(ops.eleResponse(1, "material", 1, "stress"))
@@ -1388,6 +1403,9 @@ def test_database_roundtrip_two_rounds_mid_plastic_hssmall():
             # WP-282 (G06): the resolved K0nc; the wire's slot 11 carries its auto/user status in
             # the sign, so the restore must give back the magnitude exactly
             + list(ops.eleResponse(1, "material", 1, "K0nc"))
+            # WP-293 (G17): the plastic strain tensor rides the wire (slots 84-89); the derived
+            # responses read the restored state
+            + _g17_probe()
         )
 
     database_roundtrip(
