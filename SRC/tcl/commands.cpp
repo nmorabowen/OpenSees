@@ -1009,7 +1009,7 @@ int Tcl_InterpOpenSeesObjCmd(ClientData clientData,  Tcl_Interp *interp, int obj
 // HDF5 writer live in OPS_Utilities (interpreter-neutral, always linked); only
 // the command surface was new-interpreter-only, which left the deployed Tcl
 // executables without `profiler`. Subcommands and flags mirror the Python
-// side: start [-deep] [-memory] [-perStep] | stop | reset |
+// side: start [-deep] [-memory] [-perStep] [-cpu] | stop | reset |
 // report <file> [-run <id>] | memory.
 // Run-header identity: like the new interpreter (cmds->get*Name()), the
 // user-typed analysis type strings are stashed at command time by
@@ -1032,14 +1032,16 @@ TclCommand_profiler(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Cha
   const char* sub = argv[1];
 
   if (strcmp(sub, "start") == 0) {
-    bool deep = false, mem = false;
+    bool deep = false, mem = false, cpu = false;
     for (int i = 2; i < argc; i++) {
       if (strcmp(argv[i], "-deep") == 0)         deep = true;
       else if (strcmp(argv[i], "-memory") == 0)  mem = true;
       else if (strcmp(argv[i], "-perStep") == 0) P.config().perStep = true;
+      else if (strcmp(argv[i], "-cpu") == 0)     cpu = true;   // Ladruno WP-260w1 (#1242)
     }
     P.setDeep(deep);
     P.setMem(mem);
+    P.setScopeCpu(cpu);
     P.start();
     return TCL_OK;
   }

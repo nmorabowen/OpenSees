@@ -81,6 +81,10 @@ struct PerfClock {
     // over a whole run (the run-level wall-vs-cpu parallelism signal); it is NOT
     // reliable for a single analysis step. Per-step time series therefore record
     // WALL time only (see 06_profiler.md overhead budget).
+    //
+    // COST: a system call on every platform (250-770 ns on Linux, and
+    // getrusage(RUSAGE_SELF) grows ~5 ns per live thread), against ~20 ns for
+    // wall_ns(). Scopes read it only under `profiler start -cpu` (WP-260w1, #1242).
     static int64_t cpu_ns();
 };
 

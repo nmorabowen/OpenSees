@@ -182,8 +182,10 @@ ScopedTimer::ScopedTimer(const char* name) noexcept
         return;
     }
     ts_.current = node_;
+    cpuOn_  = Profiler::instance().scopeCpu();
     startW_ = static_cast<uint64_t>(PerfClock::wall_ns());
-    startC_ = static_cast<uint64_t>(PerfClock::cpu_ns());
+    if (cpuOn_)
+        startC_ = static_cast<uint64_t>(PerfClock::cpu_ns());
 }
 
 ScopedTimer::~ScopedTimer() noexcept
@@ -191,9 +193,9 @@ ScopedTimer::~ScopedTimer() noexcept
     if (node_ == nullptr)
         return;   // ctor allocation failed; nothing was pushed, nothing to pop
     const uint64_t endW = static_cast<uint64_t>(PerfClock::wall_ns());
-    const uint64_t endC = static_cast<uint64_t>(PerfClock::cpu_ns());
+    const uint64_t endC = cpuOn_ ? static_cast<uint64_t>(PerfClock::cpu_ns()) : 0;
     const uint64_t dW   = (endW >= startW_) ? (endW - startW_) : 0;
-    const uint64_t dC   = (endC >= startC_) ? (endC - startC_) : 0;
+    const uint64_t dC   = (cpuOn_ && endC >= startC_) ? (endC - startC_) : 0;
     node_->accumulate(dW, dC);
     // Pop the cursor back to the parent. node_->parent() is the cursor's value
     // at ctor time (we only ever descend by one), so this restores it exactly.
