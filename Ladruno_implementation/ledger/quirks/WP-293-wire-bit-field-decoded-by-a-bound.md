@@ -18,11 +18,12 @@ pr: "#1280"
   before any further bit is taken. LadrunoHS before G10: `v <= 511.0` (WP-285 G14's bits 5-8 the last).
 - **What is right:** decode by a known-bit mask: finite, integer, `0 <= v < 65536` (so the int cast is
   safe), then `(f & ~kSlot30KnownBits) == 0`, and every package adds exactly its own bits to the mask
-  (`kSlot30KnownBits = 0x3FF` after G10). A bit the build does not know is refused, whatever the merge
+  (`kSlot30KnownBits = 0x3FF` after G10, 0xFFF after G11, 0x1FFF after G05). A bit the build does not know is refused, whatever the merge
   order; a bit whose meaning needs another slot is refused without it (G10: bit 9, `-smallStrainMeasure
   plaxis`, without slot 17's `-smallStrain`). A build from before G10 refuses a G10 `plaxis` database by its
   bound (v > 511), so the conversion keeps every earlier database readable and fails closed on the new bit.
-  Gate: `tests/test_wp293_g10_hssmall_conventions.py::test_slot30_unknown_bit_is_refused` (bits 12 and 13
-  patched into a FileDatastore record; bits 10 and 13 until G11 took bits 10-11, mask 0xFFF) and `::test_slot30_plaxis_bit_without_small_strain_is_refused`.
+  Gate: `tests/test_wp293_g10_hssmall_conventions.py::test_slot30_unknown_bit_is_refused` (the two lowest
+  bits above `kSlot30KnownBits`, patched into a FileDatastore record; the parametrisation moves up with
+  each bit a package takes, the count stays 2) and `::test_slot30_plaxis_bit_without_small_strain_is_refused`.
 - **Generalises to:** every bit-field wire slot of a fork material or element (LadrunoHS slot 31,
   LadrunoSANISAND, the hinges): a bound is a mask only while the bits are allocated in one line of history.

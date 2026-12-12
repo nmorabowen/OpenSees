@@ -12,8 +12,8 @@ pr: "#1280"
   step 8 (stress 5.7e-14). Plain LadrunoHS continues bit for bit. A restart test that compares bits fails; a
   regression pin that crosses a restart moves.
 - **How it showed up:** WP-293 G17's T10 (b) (continue after restore, float.hex) missed on HSsmall; the same drift is
-  measured on the build before G17 with the pre-G17 keys only (wave-c G17 scratch `t10b_before.log`), so it is not
-  caused by G17. A kernel replay of the path (`h_asym.cpp`): after step 6 $|H_{01} - H_{10}|$ = 4.337e-19, the
+  measured on the build before G17 with the pre-G17 keys only (a probe of the G17 work, not kept), so it is not
+  caused by G17. A kernel replay of the path (a probe, not kept): after step 6 $|H_{01} - H_{10}|$ = 4.337e-19, the
   step-7 difference exactly.
 - **What is right:** the cause is two facts together. (1) `hssmall_predictor` forms `H_new[i][j]` and `H_new[j][i]`
   as $\sum_{a,b} V_{ia}\hat H_{ab}V_{jb}$ in different summation orders, so the stored H is asymmetric by about an

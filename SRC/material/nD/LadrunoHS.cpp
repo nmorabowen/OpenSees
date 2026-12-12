@@ -1802,8 +1802,8 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = st_n_.e_dev_ref[0][1];
   data(c++) = st_n_.e_dev_ref[1][2];
   data(c++) = st_n_.e_dev_ref[0][2];
-  data(c++) = implexDtCommit_;   // Ladruno WP-291 (G16): double 84
-  for (int i = 0; i < 6; ++i) data(c++) = st_n_.eps_p[i];   // Ladruno WP-293 (G17): doubles 85-90
+  data(c++) = implexDtCommit_;   // Ladruno WP-291 (G16): slot 83 (0-based, the 84th double)
+  for (int i = 0; i < 6; ++i) data(c++) = st_n_.eps_p[i];   // Ladruno WP-293 (G17): slots 84-89 (0-based)
 
   if (c != kLadrunoHSWireSize) {
     opserr << "LadrunoHS::sendSelf - wire size mismatch (" << c << " vs " << kLadrunoHSWireSize << ")\n";
@@ -2660,9 +2660,9 @@ Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
   // with argc 0 (a segfault through `eleResponse <e> material <gp>` with no key).
   if (argc < 1 || argv == nullptr || argv[0] == nullptr) return nullptr;
   const char* a = argv[0];
-  // Ladruno WP-293 (G18-Q1 (a)): the names are unconditional. The gate is this one line: option (b)
-  // would read a -componentNames flag here (wire slot 30 bit 14) and nothing else would change; off,
-  // every response is the bare MaterialResponse it was before WP-293.
+  // Ladruno WP-293 (G18-Q1 (a), owner decision 2026-12-11): the names are unconditional. A gate would be
+  // this one line (a -componentNames flag read here; no wire bit is reserved for it); off, every response
+  // would be the bare MaterialResponse it was before WP-293.
   const bool named = true;
   // stress / strain / tangent over this view's components (vmap_). strain is eta on PlaneStrain and
   // PlaneStress and eps elsewhere, as NDMaterial (getStrain's engineering shear; the names are indices).
