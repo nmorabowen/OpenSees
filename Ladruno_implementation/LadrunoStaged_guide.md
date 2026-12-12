@@ -82,7 +82,7 @@ increment.
 | **Large-deformation staged construction** — appending finite-strain bricks onto a mesh that has already deformed substantially | `InitDefGrad( LogStrain( realMat ) )` + `-geom finite` | objective birth gradient $\mathbf F_0$; survives large rotation/stretch at birth |
 | **Staged build *with* a prestress** (small strain) | `StagedStrain( InitStrain( realMat, ε_pre ) )` | composes — born carrying exactly $\sigma(\varepsilon_{\text{pre}})$, no inherited geometric stress (§6) |
 | **Multi-lift sequence** (several appends at different stages) | either member | each append is a fresh wrapper instance ⇒ each captures its *own* birth state automatically |
-| **Soil staged construction with `LadrunoHS`** — an embankment lift, a backfill, a fill against a displaced wall, then excavation by element removal | `StagedStrain( LadrunoHS on the fill's own stress-free tag )` | born stress-free and normally consolidated at the deformed geometry, as PLAXIS activates a cluster; plain HS books the birth strain into its first increment (§8.5, WP-294 G20) |
+| **Soil staged construction with `LadrunoHS`** — an embankment lift, a backfill, a fill against a displaced wall, then excavation by element removal | `StagedStrain( LadrunoHS on the fill's own stress-free tag )`, new nodes moved onto the settled surface with `setNodeDisp` | born stress-free and virgin whatever the nodes did, normally consolidated as it is loaded; the new nodes' start sets the fill's thickness (meshed, or up to the mesh elevation; PLAXIS's convention unverified, no manual locally); plain HS books the birth strain into its first increment (§8.5, WP-294 G20) |
 
 > [!tip] Pick the member by **strain regime**, not by element
 > `StagedStrain` is **additive** ($\boldsymbol\varepsilon_{\text{rel}}=\boldsymbol\varepsilon-\boldsymbol\varepsilon_0$) and therefore correct for **small strain
@@ -493,8 +493,10 @@ and staged construction".
 ```tcl
 # the ground (tag 1) went through stage-0 gravity and updateMaterialStage -material 1 -stage 1
 nDMaterial LadrunoHS    2 30000 30000 90000 0.5 0 35 5 -substep 1e-4 ;# the fill: own tag, stress-free, POP 0, OCR 1
-nDMaterial StagedStrain 3 2                                        ;# born stress-free at the deformed geometry
+nDMaterial StagedStrain 3 2                                        ;# captures the birth strain: born stress-free and virgin
 node 23 0 11; node 24 1 11; fix 23 1 0; fix 24 1 0
+setNodeDisp 23 2 [nodeDisp 21 2] -commit                           ;# onto the settled surface: the meshed thickness
+setNodeDisp 24 2 [nodeDisp 22 2] -commit                           ;# (omit both to fill up to the mesh elevation)
 element quad 11 21 22 24 23 1.0 PlaneStrain 3                      ;# bbarQuad and LadrunoQuad tested alike
 # its self-weight in steps whose first vertical stress at the top is >= 2 p_min
 ```
@@ -503,12 +505,19 @@ element quad 11 21 22 24 23 1.0 PlaneStrain 3                      ;# bbarQuad a
   current nodal displacements. Plain HS takes that strain as its first increment: a quad born on
   nodes displaced in simple shear 0.01 books $\gamma^p$ = 0.01 at a stress-free c' = 0 point
   (quirk `WP-294-plain-activation-loads-the-birth-strain`); `StagedStrain` gives $\gamma^p$ = 0.
-- **A layer on a free surface** (an embankment lift on a settled ground) gets the same stresses
-  through plain elements or nodes moved first with `setNodeDisp -commit` (measured to 4e-13 on a
-  1D column), because equilibrium fixes the converged strain there. The displacements differ:
-  plain and `setNodeDisp` are born at the mesh geometry, `StagedStrain` at the deformed one, so
-  the new layer's compression on the test column is 18.1 mm against 11.2 mm (the first new
-  element's birth stretch).
+- **The birth geometry is a separate choice.** `StagedStrain` takes the element's shape at birth
+  as its zero, so where the new nodes start sets the fill's thickness. New nodes moved onto the
+  settled surface with `setNodeDisp -commit` (each takes the displacement of the ground point
+  below it) give a fill of the meshed thickness on the settled ground: the geometry of the column
+  built in one piece. New nodes left at their mesh positions give a fill up to the mesh
+  elevation: the first new element is born spanning the ground's settlement, so the fill is that
+  much thicker. On a free surface (an embankment lift on a settled ground) plain elements reach
+  the first geometry by themselves: their zero strain is the meshed element on the settled
+  surface and nothing holds the new nodes up. On the test column (old top settled 6.88 mm) the
+  stresses are the same on every route (4e-13) and so is the layer's compression, 18.09 mm;
+  u14 - u10 is -18.09 mm with `setNodeDisp`, with plain elements and in the one-piece column,
+  and -11.20 mm under `StagedStrain` with the new nodes at their mesh positions (+6.88 mm, the
+  settlement). The recipe above uses `StagedStrain` with `setNodeDisp`.
 - **Not the tag of the ground with `-sig0` or `-pop`.** Every instance of an HS tag starts from
   the tag's start state: on a `-sig0` tag the new layer is born at sig0 and expands; on a
   stress-free `-pop` tag it is born overconsolidated (the POP pre-state's $p_p$ and
@@ -556,7 +565,7 @@ added and their self-weight ramped in 10 steps) against the same column built in
 
 | Test intent | What it pins |
 |---|---|
-| stress-free activation, `quad` plain / `setNodeDisp` / `StagedStrain`, `bbarQuad` and `LadrunoQuad` with `StagedStrain`, the fill on its own tag | sxx, syy, $p_p$, $\gamma^p$ of the new layer equal the one-piece column within 1e-6 at every step (measured 4e-13); NC at the end ($p_p = p_{eq}$) |
+| stress-free activation, `quad` plain / `setNodeDisp` / `StagedStrain`, `bbarQuad` and `LadrunoQuad` with `StagedStrain`, the fill on its own tag with and without `setNodeDisp` | sxx, syy, $p_p$, $\gamma^p$ of the new layer equal the one-piece column within 1e-6 at every step (measured 4e-13); NC at the end ($p_p = p_{eq}$); the layer's top: u14 - u10 equals the one-piece column's on the settled surface (plain, `setNodeDisp`), and that + the settlement under `StagedStrain` with the new nodes at their mesh positions |
 | activation on a `-sig0` / stress-free `-pop` tag | born at sig0 / with the POP pre-state's $p_p$ (exact formula) and $\gamma^p > 0$: the tag's start state, not PLAXIS's NC rule |
 | the birth strain (quad born on nodes sheared 0.01) | plain HS: $\gamma^p$ = 0.01 (quirk pin); `StagedStrain`: $\gamma^p$ = 0, relative strain 0, stress at the apex $-p_{min}$ |
 | removal, ramped equivalent force / one shot under KrylovNewton and NewtonLineSearch | every step converges; the remaining column unloads elastically: syy back to its own-weight value, $p_p$ and $\gamma^p$ unchanged, regime 0 |
@@ -591,11 +600,12 @@ added and their self-weight ramped in 10 steps) against the same column built in
 >   `Response` objects and calls them at the next `record`: the next `analyze` segfaults
 >   (quirk `WP-294-element-recorder-on-removed-element-segfaults`, a follow-up). Record
 >   elements that will be removed in a separate recorder and `remove recorder` it first.
-> - **Birth geometry against PLAXIS, unverified.** `StagedStrain` is born at the deformed
->   geometry; plain elements and `setNodeDisp` at the mesh geometry. On a layer on a free
->   surface the stresses are the same and the displacements differ by the birth stretch.
->   Which convention PLAXIS uses for an activated cluster is not verified here (no manual
->   available locally).
+> - **Birth geometry against PLAXIS, unverified.** A fill whose new nodes are moved onto the
+>   settled surface (`setNodeDisp`, or plain elements on a free surface) has the meshed
+>   thickness; one whose new nodes stay at their mesh positions under `StagedStrain` reaches the
+>   mesh elevation, thicker by the ground's settlement. The stresses and the compression are the
+>   same; the fill's top differs by the settlement (§8.5). Which convention PLAXIS uses for an
+>   activated cluster is not verified here (no manual available locally).
 
 > [!note] Do not re-add the PK1 push-back
 > The single most likely correctness mistake when touching `InitDefGrad` is to add a

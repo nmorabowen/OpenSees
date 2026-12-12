@@ -24,8 +24,13 @@ What is checked:
   1. a stress-free activation after the flip equals the one-piece column at every step
      (sxx, syy, p_p, gamma_p within 1e-6 over the 16 new Gauss points) and is normally
      consolidated at the end (p_p = p_eq within 1e-6): `quad` plain, `quad` with `setNodeDisp`,
-     `quad`, `bbarQuad` and `LadrunoQuad` with `StagedStrain`, and the documented recipe
-     (`StagedStrain` over the fill's own new stress-free tag) (measured <= 4.1e-13);
+     `quad`, `bbarQuad` and `LadrunoQuad` with `StagedStrain`, `StagedStrain` over the fill's own
+     new stress-free tag, and the documented recipe (that, with the new nodes moved onto the
+     settled surface by `setNodeDisp`) (measured <= 4.1e-13). The layer's compression is the
+     same on every route; its top is not (review round 1): on the settled surface (plain,
+     `setNodeDisp`, the recipe) u14 - u10 equals the one-piece column's, while `StagedStrain` with
+     the new nodes at their mesh positions adds the old top's settlement (a fill to the mesh
+     elevation);
   2. F3 (by design): an element on a `-sig0` tag is born at sig0, not stress-free (not PLAXIS's
      NC activation: the new layer's end sxx is 34 % off the NC column);
   3. F2 (documented): an element on a stress-free `-pop` tag is born with the POP pre-state's
@@ -65,7 +70,7 @@ runs): 1e-6 relative for path-equal quantities (measured 3e-13), 1e-9 relative f
 unloading must not move (measured 0), 1e-12 relative for the formula pins (measured 0).
 
 Every case uses its own LadrunoHS tag (20xx): the LadrunoHS stage registry is process-wide.
-Runtime about 10 s (the thread children about 2 s each).
+Runtime about 1 to 2 s (measured 1.1 s; the two thread children together about 0.3 s).
 """
 import json
 import math
@@ -218,8 +223,9 @@ def _build_and_activate(kind, route, tag, colextra=()):
 
     route: plain (new nodes at zero displacement), setNodeDisp (new nodes moved to the old top's
     settlement first), StagedStrain (new elements on `StagedStrain tag+1 tag`, nodes at zero),
-    fillTag (the recipe: `StagedStrain tag+1` over a new stress-free stage-1 tag tag+2, the same
-    sand) or sig0 (new elements on tag+1 = the same sand with -sig0, nodes as setNodeDisp)."""
+    fillTag (`StagedStrain tag+1` over a new stress-free stage-1 tag tag+2, the same sand, nodes at
+    zero), fillTagSND (the recipe: fillTag with the nodes as setNodeDisp) or sig0 (new elements on
+    tag+1 = the same sand with -sig0, nodes as setNodeDisp)."""
     log = {}
     _model()
     _hs(tag, "-stage", 0, *colextra)
@@ -236,16 +242,17 @@ def _build_and_activate(kind, route, tag, colextra=()):
     log["own"] = _snap(_OLD)
     ops.loadConst("-time", 0.0)
     u10 = _uy(10)
+    log["u10_act"] = u10                      # the old top's settlement when the layer is created
     for j in range(11, 15):
         _row(j)
-        if route in ("setNodeDisp", "sig0"):
+        if route in ("setNodeDisp", "sig0", "fillTagSND"):
             for i in (0, 1):
                 ops.setNodeDisp(_nid(j, i), 2, u10, "-commit")
     newmat = tag
     if route == "StagedStrain":
         ops.nDMaterial("StagedStrain", tag + 1, tag)
         newmat = tag + 1
-    elif route == "fillTag":
+    elif route in ("fillTag", "fillTagSND"):
         _hs(tag + 2)                          # the documented recipe: the fill's own tag
         ops.nDMaterial("StagedStrain", tag + 1, tag + 2)
         newmat = tag + 1
@@ -350,8 +357,11 @@ def _text(capfd):
 # ---------------------------------------------------------------------------------------------
 _ROUTES = [("quad", "plain", 2001), ("quad", "setNodeDisp", 2003), ("quad", "StagedStrain", 2005),
            ("bbarQuad", "StagedStrain", 2007), ("LadrunoQuad", "StagedStrain", 2009),
-           ("quad", "fillTag", 2014)]
+           ("quad", "fillTag", 2014), ("quad", "fillTagSND", 2081)]
 _MONO_TAG = {"quad": 2021, "bbarQuad": 2022, "LadrunoQuad": 2023}
+# routes whose fill is the meshed thickness on the settled surface (the others leave the new
+# nodes at their mesh positions under StagedStrain: the first new element spans the settlement)
+_ON_SETTLED_SURFACE = ("plain", "setNodeDisp", "fillTagSND")
 
 
 @pytest.mark.parametrize("kind,route,tag", _ROUTES, ids=["-".join(r[:2]) for r in _ROUTES])
@@ -360,7 +370,15 @@ def test_stress_free_activation_matches_monolithic(kind, route, tag):
     0; e(sxx), e(syy), e(p_p), e(gamma_p) over the 16 new Gauss points <= 1e-6 at every step
     against the one-piece column built with the same element; at the end every new point is
     normally consolidated (p_p / p_eq within 1e-6 of 1, PLAXIS's activation rule). The new
-    elements adopt the registry stage (stage 1) without an updateMaterialStage of their own."""
+    elements adopt the registry stage (stage 1) without an updateMaterialStage of their own.
+
+    The geometry (review round 1, criteria R4): the layer's compression is the same on every
+    route, but its top is not. With the new nodes on the settled surface (setNodeDisp, or plain,
+    whose stress-free elements take their zero strain at the mesh geometry and fall into place)
+    u14 - u10 equals the one-piece column's within 1e-6: a fill of the meshed thickness on the
+    settled surface. Under StagedStrain with the new nodes at their mesh positions the first new
+    element is born spanning the settlement gap g = -u10 at the activation (0.0069 m here), so
+    u14 - u10 is the one-piece value + g: a fill up to the mesh elevation."""
     m = _monolithic(kind, _MONO_TAG[kind])
     s = _staged(kind, route, tag)
     assert m["rcs"] == [0] * _NSTEPS, m["rcs"]
@@ -375,6 +393,12 @@ def test_stress_free_activation_matches_monolithic(kind, route, tag):
     # the layer is on the cap at the end (regime 4: shear + cap, as the one-piece column)
     assert {s["end"][(e, k)]["regime"] for e in _NEW for k in _GPS} == \
         {m["end"][(e, k)]["regime"] for e in _NEW for k in _GPS}
+    dm = m["u14"] - m["u10"]
+    gap = -s["u10_act"]
+    assert gap > 0.0, s["u10_act"]
+    want = dm if route in _ON_SETTLED_SURFACE else dm + gap
+    got = s["u14"] - s["u10"]
+    assert abs(got - want) <= _TOL_PATH * abs(dm), (kind, route, got, want, dm, gap)
 
 
 # ---------------------------------------------------------------------------------------------
