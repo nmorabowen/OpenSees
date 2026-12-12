@@ -32,8 +32,8 @@ def _nid(ix, iy, iz):
     return 1 + ix + (NX + 1) * (iy + (NY + 1) * iz)
 
 
-def _build():
-    """The d1a deck of the WP-260 table at 1x1x4 elements, 6 steps."""
+def _build(nsteps=NSTEPS):
+    """The d1a deck of the WP-260 table at 1x1x4 elements."""
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     lx, ly, lz = 1.0, 1.0, 4.0
@@ -101,19 +101,19 @@ def _build():
     ops.integrator("Newmark", 0.5, 0.25)
     ops.analysis("Transient")
     dt = 0.01
-    ts_t = [i * dt for i in range(NSTEPS + 4)]
+    ts_t = [i * dt for i in range(nsteps + 4)]
     ts_a = [3.5 * math.sin(2.0 * math.pi * 2.0 * t) for t in ts_t]
     ops.timeSeries("Path", 2, "-time", *ts_t, "-values", *ts_a)
     ops.pattern("UniformExcitation", 2, 1, "-accel", 2)
     return dt
 
 
-def _profiled(tmp_path, run_id, *flags):
+def _profiled(tmp_path, run_id, *flags, nsteps=NSTEPS):
     """Build, profile the shaking stage with `flags`, and return the report path."""
-    dt = _build()
+    dt = _build(nsteps)
     ops.profiler("reset")
     ops.profiler("start", *flags)
-    ok = ops.analyze(NSTEPS, dt)
+    ok = ops.analyze(nsteps, dt)
     ops.profiler("stop")
     h5 = tmp_path / f"{run_id}.h5"
     ops.profiler("report", str(h5), "-run", run_id)
@@ -160,12 +160,14 @@ def _cpu_ns_of_nodes(h5path, run_id):
 # Windows accounts process CPU in ~15.6 ms quanta, so a shorter run can read 0
 # CPU honestly; the positive CPU checks need a run several quanta long.
 MEASURABLE_MS = 100.0
+LONG_NSTEPS = 60   # ~0.2 s on the Windows build: several CPU quanta
 
 
-def test_scope_cpu_is_opt_in(tmp_path):
-    """Without -cpu no scope reads CPU time (every node's cpu_ns is 0) but the
-    run total is measured; with -cpu the scopes carry CPU time again."""
-    nodes, total, wall = _cpu_ns_of_nodes(_profiled(tmp_path, "wall_only"), "wall_only")
+def test_no_scope_reads_cpu_without_the_flag(tmp_path):
+    """Without -cpu no scope reads CPU time: every node's cpu_ns is 0, and the
+    run total is still measured."""
+    nodes, total, wall = _cpu_ns_of_nodes(
+        _profiled(tmp_path, "wall_only", nsteps=LONG_NSTEPS), "wall_only")
     assert nodes, "no rollup nodes in the report"
     assert all(v == 0 for v in nodes.values()), (
         "a scope read CPU time without -cpu: "
@@ -173,7 +175,12 @@ def test_scope_cpu_is_opt_in(tmp_path):
     if wall >= MEASURABLE_MS:
         assert total > 0.0, "the run-level cpu_ms_total must still be measured"
 
-    nodes, total, wall = _cpu_ns_of_nodes(_profiled(tmp_path, "with_cpu", "-cpu"), "with_cpu")
+
+
+def test_cpu_flag_restores_scope_cpu(tmp_path):
+    """With -cpu the scopes carry CPU time again."""
+    nodes, total, wall = _cpu_ns_of_nodes(
+        _profiled(tmp_path, "with_cpu", "-cpu", nsteps=LONG_NSTEPS), "with_cpu")
     if wall < MEASURABLE_MS:
         pytest.skip(f"run too short ({wall:.0f} ms) to measure CPU time on this platform")
     assert total > 0.0
