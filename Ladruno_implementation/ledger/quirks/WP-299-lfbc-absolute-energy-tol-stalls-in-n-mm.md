@@ -1,6 +1,7 @@
 ---
 wp: WP-299
 title: "LadrunoForceBeamColumn element tol is an absolute energy: the default 1e-12 stalls in N-mm"
+pr: "#1290"
 date: 2026-12-12
 ---
 ### LadrunoForceBeamColumn "failed to get compatible element forces & deformations" in N-mm models on the yield plateau, dW ~ 1 with tol 1e-12
