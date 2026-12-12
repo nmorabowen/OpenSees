@@ -823,13 +823,13 @@ LadrunoMPMPoint::getResistingForceIncInertia(void)
 void
 LadrunoMPMPoint::tangent(Matrix &K, bool initial)
 {
-  K.Zero();
   LadrunoMPMPointHost *h = host();
   const int nd = ndm;
+  if (nen <= 0) return;
   double Rm[9], volm, sg[9];
   const double *grad;
   if (initial) {
-    if (h == 0) return;
+    if (h == 0) { K.Zero(); return; }
     ladruno_mpm::Particles &PP = h->mpmParticles();
     for (int k = 0; k < nd * nd; k++) Rm[k] = PP.R[nd * nd * p + k];
     volm = PP.V[p];
@@ -862,53 +862,106 @@ LadrunoMPMPoint::tangent(Matrix &K, bool initial)
     addFbarTangent(K, initial, volm, sg, Dc);      // WP-232j (J10)
     return;
   }
-  // material part: B_a rows {xx,yy,zz,xy,yz,zx} (3D) or {xx,yy,xy} (2D)
-  double Ba[6][3], Bb[6][3], DB[6][3];
-  for (int a = 0; a < nen; a++) {
-    const double *ga = &grad[nd * a];
-    for (int r = 0; r < nv; r++) for (int c = 0; c < 3; c++) Ba[r][c] = 0.0;
-    if (nd == 3) {
-      Ba[0][0] = ga[0]; Ba[1][1] = ga[1]; Ba[2][2] = ga[2];
-      Ba[3][0] = ga[1]; Ba[3][1] = ga[0];
-      Ba[4][1] = ga[2]; Ba[4][2] = ga[1];
-      Ba[5][0] = ga[2]; Ba[5][2] = ga[0];
-    } else {
-      Ba[0][0] = ga[0]; Ba[1][1] = ga[1];
-      Ba[2][0] = ga[1]; Ba[2][1] = ga[0];
+  // Factored O(nen) precomputation of volm*(Dc*B_b) and volm*(sigma*g_b) + column-major
+  // sparse B_a^T*(DB_b) assembly (exact same algebra as naive O(nen^2) B^T D B, 6x fewer
+  // FLOPs and sequential column-major writes into OpenSees::Matrix).
+  const bool addGeo = (!initial && !smallK);
+  const int MAX_NEN = MAX_DOF / 2;
+  const int n = nen * nd;
+  double *Kdata = &K(0, 0);
+  if (nd == 3) {
+    double DB[MAX_NEN][3][6];
+    for (int b = 0; b < nen; b++) {
+      const double gx = grad[3 * b + 0], gy = grad[3 * b + 1], gz = grad[3 * b + 2];
+      for (int r = 0; r < 6; r++) {
+        const double *Dr = &Dc[6 * r];
+        DB[b][0][r] = (Dr[0] * gx + Dr[3] * gy) + Dr[5] * gz;
+        DB[b][1][r] = (Dr[1] * gy + Dr[3] * gx) + Dr[4] * gz;
+        DB[b][2][r] = (Dr[2] * gz + Dr[4] * gy) + Dr[5] * gx;
+      }
     }
     for (int b = 0; b < nen; b++) {
-      const double *gb = &grad[nd * b];
-      for (int r = 0; r < nv; r++) for (int c = 0; c < 3; c++) Bb[r][c] = 0.0;
-      if (nd == 3) {
-        Bb[0][0] = gb[0]; Bb[1][1] = gb[1]; Bb[2][2] = gb[2];
-        Bb[3][0] = gb[1]; Bb[3][1] = gb[0];
-        Bb[4][1] = gb[2]; Bb[4][2] = gb[1];
-        Bb[5][0] = gb[2]; Bb[5][2] = gb[0];
+      double *Kc0 = Kdata + (size_t)(3 * b + 0) * n;
+      double *Kc1 = Kdata + (size_t)(3 * b + 1) * n;
+      double *Kc2 = Kdata + (size_t)(3 * b + 2) * n;
+      const double *d0 = DB[b][0], *d1 = DB[b][1], *d2 = DB[b][2];
+      if (addGeo) {
+        const double *gb = &grad[3 * b];
+        for (int a = 0; a < nen; a++) {
+          const double *ga = &grad[3 * a];
+          const double ax = ga[0], ay = ga[1], az = ga[2];
+          double gs = 0.0;
+          for (int j = 0; j < 3; j++)
+            for (int l = 0; l < 3; l++) gs += ga[j] * sg[3 * j + l] * gb[l];
+          const double geo = gs * volm;
+          Kc0[3 * a + 0] = ((ax * d0[0] + ay * d0[3]) + az * d0[5]) * volm + geo;
+          Kc0[3 * a + 1] = ((ay * d0[1] + ax * d0[3]) + az * d0[4]) * volm;
+          Kc0[3 * a + 2] = ((az * d0[2] + ay * d0[4]) + ax * d0[5]) * volm;
+          Kc1[3 * a + 0] = ((ax * d1[0] + ay * d1[3]) + az * d1[5]) * volm;
+          Kc1[3 * a + 1] = ((ay * d1[1] + ax * d1[3]) + az * d1[4]) * volm + geo;
+          Kc1[3 * a + 2] = ((az * d1[2] + ay * d1[4]) + ax * d1[5]) * volm;
+          Kc2[3 * a + 0] = ((ax * d2[0] + ay * d2[3]) + az * d2[5]) * volm;
+          Kc2[3 * a + 1] = ((ay * d2[1] + ax * d2[3]) + az * d2[4]) * volm;
+          Kc2[3 * a + 2] = ((az * d2[2] + ay * d2[4]) + ax * d2[5]) * volm + geo;
+        }
       } else {
-        Bb[0][0] = gb[0]; Bb[1][1] = gb[1];
-        Bb[2][0] = gb[1]; Bb[2][1] = gb[0];
-      }
-      for (int r = 0; r < nv; r++)
-        for (int c = 0; c < nd; c++) {
-          double s = 0.0;
-          for (int q = 0; q < nv; q++) s += Dc[nv * r + q] * Bb[q][c];
-          DB[r][c] = s;
+        for (int a = 0; a < nen; a++) {
+          const double ax = grad[3 * a + 0], ay = grad[3 * a + 1], az = grad[3 * a + 2];
+          Kc0[3 * a + 0] = ((ax * d0[0] + ay * d0[3]) + az * d0[5]) * volm;
+          Kc0[3 * a + 1] = ((ay * d0[1] + ax * d0[3]) + az * d0[4]) * volm;
+          Kc0[3 * a + 2] = ((az * d0[2] + ay * d0[4]) + ax * d0[5]) * volm;
+          Kc1[3 * a + 0] = ((ax * d1[0] + ay * d1[3]) + az * d1[5]) * volm;
+          Kc1[3 * a + 1] = ((ay * d1[1] + ax * d1[3]) + az * d1[4]) * volm;
+          Kc1[3 * a + 2] = ((az * d1[2] + ay * d1[4]) + ax * d1[5]) * volm;
+          Kc2[3 * a + 0] = ((ax * d2[0] + ay * d2[3]) + az * d2[5]) * volm;
+          Kc2[3 * a + 1] = ((ay * d2[1] + ax * d2[3]) + az * d2[4]) * volm;
+          Kc2[3 * a + 2] = ((az * d2[2] + ay * d2[4]) + ax * d2[5]) * volm;
         }
-      for (int i = 0; i < nd; i++)
-        for (int k = 0; k < nd; k++) {
-          double s = 0.0;
-          for (int r = 0; r < nv; r++) s += Ba[r][i] * DB[r][k];
-          K(nd * a + i, nd * b + k) += s * volm;
-        }
-      // geometric (initial-stress) term: δ_ik g_a·σ·g_b V (none under `small`, WP-232l P6)
-      if (!initial && !smallK) {
-        double s = 0.0;
-        for (int j = 0; j < nd; j++)
-          for (int l = 0; l < nd; l++) s += ga[j] * sg[3 * j + l] * gb[l];
-        for (int i = 0; i < nd; i++) K(nd * a + i, nd * b + i) += s * volm;
       }
     }
-    for (int i = 0; i < nd; i++) K(nd * a + i, nd * a + i) += ghostK[a];   // ghost spring (D2.3)
+  } else {
+    double DB[MAX_NEN][2][3];
+    for (int b = 0; b < nen; b++) {
+      const double gx = grad[2 * b + 0], gy = grad[2 * b + 1];
+      for (int r = 0; r < 3; r++) {
+        const double *Dr = &Dc[3 * r];
+        DB[b][0][r] = Dr[0] * gx + Dr[2] * gy;
+        DB[b][1][r] = Dr[1] * gy + Dr[2] * gx;
+      }
+    }
+    for (int b = 0; b < nen; b++) {
+      double *Kc0 = Kdata + (size_t)(2 * b + 0) * n;
+      double *Kc1 = Kdata + (size_t)(2 * b + 1) * n;
+      const double *d0 = DB[b][0], *d1 = DB[b][1];
+      if (addGeo) {
+        const double *gb = &grad[2 * b];
+        for (int a = 0; a < nen; a++) {
+          const double *ga = &grad[2 * a];
+          const double ax = ga[0], ay = ga[1];
+          double gs = 0.0;
+          for (int j = 0; j < 2; j++)
+            for (int l = 0; l < 2; l++) gs += ga[j] * sg[3 * j + l] * gb[l];
+          const double geo = gs * volm;
+          Kc0[2 * a + 0] = (ax * d0[0] + ay * d0[2]) * volm + geo;
+          Kc0[2 * a + 1] = (ay * d0[1] + ax * d0[2]) * volm;
+          Kc1[2 * a + 0] = (ax * d1[0] + ay * d1[2]) * volm;
+          Kc1[2 * a + 1] = (ay * d1[1] + ax * d1[2]) * volm + geo;
+        }
+      } else {
+        for (int a = 0; a < nen; a++) {
+          const double ax = grad[2 * a + 0], ay = grad[2 * a + 1];
+          Kc0[2 * a + 0] = (ax * d0[0] + ay * d0[2]) * volm;
+          Kc0[2 * a + 1] = (ay * d0[1] + ax * d0[2]) * volm;
+          Kc1[2 * a + 0] = (ax * d1[0] + ay * d1[2]) * volm;
+          Kc1[2 * a + 1] = (ay * d1[1] + ax * d1[2]) * volm;
+        }
+      }
+    }
+  }
+  for (int a = 0; a < nen; a++) {
+    const double gk = ghostK[a];
+    if (gk != 0.0)
+      for (int i = 0; i < nd; i++) K(nd * a + i, nd * a + i) += gk;   // ghost spring (D2.3)
   }
   addFbarTangent(K, initial, volm, sg, Dc);        // WP-232j (J10)
 }
@@ -1003,18 +1056,48 @@ LadrunoMPMPoint::addFbarTangent(Matrix &K, bool initial, double volm, const doub
       row[nd * b + k] = volm * (t + 2.0 / nd * sgb + (s + 2.0 * pbar / nd) * D[nd * b + k]);
     }
   }
-  for (int a = 0; a < nen; a++)
-    for (int i = 0; i < nd; i++) {
-      const int r = nd * a + i;
-      for (int b = 0; b < nen; b++)
-        for (int k = 0; k < nd; k++) {
-          const int c = nd * b + k;
-          double v = h[r] * D[c] + D[r] * row[c];
-          if (pbar != 0.0)
-            v += volm * pbar * (GR(a, i, k) * GR(b, k, i) - gh[nd * a + k] * gh[nd * b + i]);
-          K(r, c) += v;
-        }
+  // Column-major scatter into OpenSees::Matrix
+  double *Kdata = &K(0, 0);
+  if (pbar == 0.0) {
+    for (int c = 0; c < n; c++) {
+      double *Kcol = Kdata + (size_t)c * n;
+      const double dc = D[c], rc = row[c];
+      for (int r = 0; r < n; r++) Kcol[r] += h[r] * dc + D[r] * rc;
     }
+  } else {
+    const double wP = volm * pbar;
+    for (int b = 0; b < nen; b++)
+      for (int k = 0; k < nd; k++) {
+        const int c = nd * b + k;
+        double *Kcol = Kdata + (size_t)c * n;
+        const double dc = D[c], rc = row[c];
+        const double *ghb = &gh[nd * b];
+        if (!pc) {
+          const double *gb = &grad[nd * b];
+          for (int a = 0; a < nen; a++) {
+            const double gak = grad[nd * a + k];
+            const double ghak = gh[nd * a + k];
+            for (int i = 0; i < nd; i++) {
+              const int r = nd * a + i;
+              double v = h[r] * dc + D[r] * rc;
+              v += wP * (gak * gb[i] - ghak * ghb[i]);
+              Kcol[r] += v;
+            }
+          }
+        } else {
+          const double *gbk = &grad[(nd * b + k) * nd];
+          for (int a = 0; a < nen; a++) {
+            const double ghak = gh[nd * a + k];
+            for (int i = 0; i < nd; i++) {
+              const int r = nd * a + i;
+              double v = h[r] * dc + D[r] * rc;
+              v += wP * (grad[(nd * a + i) * nd + k] * gbk[i] - ghak * ghb[i]);
+              Kcol[r] += v;
+            }
+          }
+        }
+      }
+  }
 }
 
 // The Q1 gradients at the cell centre in the host's corner order
@@ -1053,48 +1136,97 @@ LadrunoMPMPoint::tangentPerComponent(Matrix &K, bool initial, const double *, do
                                      const double *sg, const double *Dc)
 {
   const int nd = ndm;
+  if (nen <= 0) return;
   const double *grad = initial ? dSc.data() : gc.data();   // [(nd*a + i)*nd + j]
   auto G = [&](int a, int i) { return &grad[(nd * a + i) * nd]; };
-  auto fillB = [&](int a, double B[6][3]) {
-    for (int r = 0; r < nv; r++) for (int c = 0; c < 3; c++) B[r][c] = 0.0;
-    const double *g0 = G(a, 0), *g1 = G(a, 1), *g2 = (nd == 3) ? G(a, 2) : 0;
-    if (nd == 3) {
-      B[0][0] = g0[0]; B[1][1] = g1[1]; B[2][2] = g2[2];
-      B[3][0] = g0[1]; B[3][1] = g1[0];
-      B[4][1] = g1[2]; B[4][2] = g2[1];
-      B[5][0] = g0[2]; B[5][2] = g2[0];
-    } else {
-      B[0][0] = g0[0]; B[1][1] = g1[1];
-      B[2][0] = g0[1]; B[2][1] = g1[0];
-    }
-  };
-  double Ba[6][3], Bb[6][3], DB[6][3];
-  for (int a = 0; a < nen; a++) {
-    fillB(a, Ba);
+  const bool addGeo = (!initial && !smallK);
+  const int MAX_NEN = MAX_DOF / 2;
+  const int n = nen * nd;
+  double *Kdata = &K(0, 0);
+  if (nd == 3) {
+    double DB[MAX_NEN][3][6];
     for (int b = 0; b < nen; b++) {
-      fillB(b, Bb);
-      for (int r = 0; r < nv; r++)
-        for (int c = 0; c < nd; c++) {
-          double s = 0.0;
-          for (int q = 0; q < nv; q++) s += Dc[nv * r + q] * Bb[q][c];
-          DB[r][c] = s;
-        }
-      for (int i = 0; i < nd; i++)
-        for (int k = 0; k < nd; k++) {
-          double s = 0.0;
-          for (int r = 0; r < nv; r++) s += Ba[r][i] * DB[r][k];
-          K(nd * a + i, nd * b + k) += s * volm;
-        }
-      if (!initial && !smallK)         // geometric term: g'_{a,i} . sigma . g'_{b,i} V
-        for (int i = 0; i < nd; i++) {
-          const double *ga = G(a, i), *gb = G(b, i);
-          double s = 0.0;
-          for (int j = 0; j < nd; j++)
-            for (int l = 0; l < nd; l++) s += ga[j] * sg[3 * j + l] * gb[l];
-          K(nd * a + i, nd * b + i) += s * volm;
-        }
+      const double *g0 = G(b, 0), *g1 = G(b, 1), *g2 = G(b, 2);
+      for (int r = 0; r < 6; r++) {
+        const double *Dr = &Dc[6 * r];
+        DB[b][0][r] = (Dr[0] * g0[0] + Dr[3] * g0[1]) + Dr[5] * g0[2];
+        DB[b][1][r] = (Dr[1] * g1[1] + Dr[3] * g1[0]) + Dr[4] * g1[2];
+        DB[b][2][r] = (Dr[2] * g2[2] + Dr[4] * g2[1]) + Dr[5] * g2[0];
+      }
     }
-    for (int i = 0; i < nd; i++) K(nd * a + i, nd * a + i) += ghostK[a];   // ghost spring (D2.3)
+    for (int b = 0; b < nen; b++) {
+      double *Kc0 = Kdata + (size_t)(3 * b + 0) * n;
+      double *Kc1 = Kdata + (size_t)(3 * b + 1) * n;
+      double *Kc2 = Kdata + (size_t)(3 * b + 2) * n;
+      const double *d0 = DB[b][0], *d1 = DB[b][1], *d2 = DB[b][2];
+      const double *gb0 = G(b, 0), *gb1 = G(b, 1), *gb2 = G(b, 2);
+      for (int a = 0; a < nen; a++) {
+        const double *a0 = G(a, 0), *a1 = G(a, 1), *a2 = G(a, 2);
+        double v00 = ((a0[0] * d0[0] + a0[1] * d0[3]) + a0[2] * d0[5]) * volm;
+        double v10 = ((a1[1] * d0[1] + a1[0] * d0[3]) + a1[2] * d0[4]) * volm;
+        double v20 = ((a2[2] * d0[2] + a2[1] * d0[4]) + a2[0] * d0[5]) * volm;
+        double v01 = ((a0[0] * d1[0] + a0[1] * d1[3]) + a0[2] * d1[5]) * volm;
+        double v11 = ((a1[1] * d1[1] + a1[0] * d1[3]) + a1[2] * d1[4]) * volm;
+        double v21 = ((a2[2] * d1[2] + a2[1] * d1[4]) + a2[0] * d1[5]) * volm;
+        double v02 = ((a0[0] * d2[0] + a0[1] * d2[3]) + a0[2] * d2[5]) * volm;
+        double v12 = ((a1[1] * d2[1] + a1[0] * d2[3]) + a1[2] * d2[4]) * volm;
+        double v22 = ((a2[2] * d2[2] + a2[1] * d2[4]) + a2[0] * d2[5]) * volm;
+        if (addGeo) {
+          double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+          for (int j = 0; j < 3; j++)
+            for (int l = 0; l < 3; l++) {
+              const double sjl = sg[3 * j + l];
+              s0 += a0[j] * sjl * gb0[l];
+              s1 += a1[j] * sjl * gb1[l];
+              s2 += a2[j] * sjl * gb2[l];
+            }
+          v00 += s0 * volm; v11 += s1 * volm; v22 += s2 * volm;
+        }
+        Kc0[3 * a + 0] = v00; Kc0[3 * a + 1] = v10; Kc0[3 * a + 2] = v20;
+        Kc1[3 * a + 0] = v01; Kc1[3 * a + 1] = v11; Kc1[3 * a + 2] = v21;
+        Kc2[3 * a + 0] = v02; Kc2[3 * a + 1] = v12; Kc2[3 * a + 2] = v22;
+      }
+    }
+  } else {
+    double DB[MAX_NEN][2][3];
+    for (int b = 0; b < nen; b++) {
+      const double *g0 = G(b, 0), *g1 = G(b, 1);
+      for (int r = 0; r < 3; r++) {
+        const double *Dr = &Dc[3 * r];
+        DB[b][0][r] = Dr[0] * g0[0] + Dr[2] * g0[1];
+        DB[b][1][r] = Dr[1] * g1[1] + Dr[2] * g1[0];
+      }
+    }
+    for (int b = 0; b < nen; b++) {
+      double *Kc0 = Kdata + (size_t)(2 * b + 0) * n;
+      double *Kc1 = Kdata + (size_t)(2 * b + 1) * n;
+      const double *d0 = DB[b][0], *d1 = DB[b][1];
+      const double *gb0 = G(b, 0), *gb1 = G(b, 1);
+      for (int a = 0; a < nen; a++) {
+        const double *a0 = G(a, 0), *a1 = G(a, 1);
+        double v00 = (a0[0] * d0[0] + a0[1] * d0[2]) * volm;
+        double v10 = (a1[1] * d0[1] + a1[0] * d0[2]) * volm;
+        double v01 = (a0[0] * d1[0] + a0[1] * d1[2]) * volm;
+        double v11 = (a1[1] * d1[1] + a1[0] * d1[2]) * volm;
+        if (addGeo) {
+          double s0 = 0.0, s1 = 0.0;
+          for (int j = 0; j < 2; j++)
+            for (int l = 0; l < 2; l++) {
+              const double sjl = sg[3 * j + l];
+              s0 += a0[j] * sjl * gb0[l];
+              s1 += a1[j] * sjl * gb1[l];
+            }
+          v00 += s0 * volm; v11 += s1 * volm;
+        }
+        Kc0[2 * a + 0] = v00; Kc0[2 * a + 1] = v10;
+        Kc1[2 * a + 0] = v01; Kc1[2 * a + 1] = v11;
+      }
+    }
+  }
+  for (int a = 0; a < nen; a++) {
+    const double gk = ghostK[a];
+    if (gk != 0.0)
+      for (int i = 0; i < nd; i++) K(nd * a + i, nd * a + i) += gk;   // ghost spring (D2.3)
   }
 }
 
@@ -1110,16 +1242,24 @@ LadrunoMPMPoint::getTangentStiff(void)
     if (st == ARMED && (needUpdate || !trialValid)) this->update();
     Matrix &Kc = scratchK(nen * ndm);
     compactTangent(Kc, false);
-    for (int k = 0; k < nen; k++)
-      for (int a = 0; a < ndm; a++)
-        for (int l = 0; l < nen; l++)
-          for (int b = 0; b < ndm; b++) K(dofU(k, a), dofU(l, b)) = Kc(ndm * k + a, ndm * l + b);
+    const int nu = nen * ndm;
+    const double *KcData = &Kc(0, 0);
+    double *Kdata = &K(0, 0);
+    for (int l = 0; l < nen; l++)
+      for (int b = 0; b < ndm; b++) {
+        const double *srcCol = KcData + (size_t)(ndm * l + b) * nu;
+        double *dstCol = Kdata + (size_t)dofU(l, b) * nf;
+        for (int k = 0; k < nen; k++)
+          for (int a = 0; a < ndm; a++) dstCol[dofU(k, a)] = srcCol[ndm * k + a];
+      }
     if (tpOn)
-      for (int k = 0; k < nen; k++)
-        for (int b = 0; b < nen; b++) {
-          for (int i = 0; i < ndm; i++) K(dofU(k, i), dofP(b)) = -Qb[(ndm * k + i) * nen + b];
-          K(dofP(k), dofP(b)) = Hb[k * nen + b];
+      for (int b = 0; b < nen; b++) {
+        double *dstCol = Kdata + (size_t)dofP(b) * nf;
+        for (int k = 0; k < nen; k++) {
+          for (int i = 0; i < ndm; i++) dstCol[dofU(k, i)] = -Qb[(ndm * k + i) * nen + b];
+          dstCol[dofP(k)] = Hb[k * nen + b];
         }
+      }
     return K;
   }
   const int n = nen * ndm;
@@ -1147,16 +1287,24 @@ LadrunoMPMPoint::getInitialStiff(void)
       if (nf > 0 && mat != 0) {
         Matrix Kc(nen * ndm, nen * ndm);
         compactTangent(Kc, true);
-        for (int k = 0; k < nen; k++)
-          for (int a = 0; a < ndm; a++)
-            for (int l = 0; l < nen; l++)
-              for (int b = 0; b < ndm; b++) (*Ki)(dofU(k, a), dofU(l, b)) = Kc(ndm * k + a, ndm * l + b);
+        const int nu = nen * ndm;
+        const double *KcData = &Kc(0, 0);
+        double *KiData = &(*Ki)(0, 0);
+        for (int l = 0; l < nen; l++)
+          for (int b = 0; b < ndm; b++) {
+            const double *srcCol = KcData + (size_t)(ndm * l + b) * nu;
+            double *dstCol = KiData + (size_t)dofU(l, b) * nf;
+            for (int k = 0; k < nen; k++)
+              for (int a = 0; a < ndm; a++) dstCol[dofU(k, a)] = srcCol[ndm * k + a];
+          }
         if (tpOn)
-          for (int k = 0; k < nen; k++)
-            for (int b = 0; b < nen; b++) {
-              for (int i = 0; i < ndm; i++) (*Ki)(dofU(k, i), dofP(b)) = -Qb[(ndm * k + i) * nen + b];
-              (*Ki)(dofP(k), dofP(b)) = Hb[k * nen + b];
+          for (int b = 0; b < nen; b++) {
+            double *dstCol = KiData + (size_t)dofP(b) * nf;
+            for (int k = 0; k < nen; k++) {
+              for (int i = 0; i < ndm; i++) dstCol[dofU(k, i)] = -Qb[(ndm * k + i) * nen + b];
+              dstCol[dofP(k)] = Hb[k * nen + b];
             }
+          }
       }
     }
     return *Ki;
@@ -1208,10 +1356,16 @@ LadrunoMPMPoint::getDamp(void)
     if (st == ARMED && (needUpdate || !trialValid)) this->update();
     Matrix &Kc = scratchK(nen * ndm);
     compactTangent(Kc, false);
-    for (int k = 0; k < nen; k++)
-      for (int a = 0; a < ndm; a++)
-        for (int l = 0; l < nen; l++)
-          for (int b = 0; b < ndm; b++) C(dofU(k, a), dofU(l, b)) += betaK * Kc(ndm * k + a, ndm * l + b);
+    const int nu = nen * ndm;
+    const double *KcData = &Kc(0, 0);
+    double *Cdata = &C(0, 0);
+    for (int l = 0; l < nen; l++)
+      for (int b = 0; b < ndm; b++) {
+        const double *srcCol = KcData + (size_t)(ndm * l + b) * nu;
+        double *dstCol = Cdata + (size_t)dofU(l, b) * nf;
+        for (int k = 0; k < nen; k++)
+          for (int a = 0; a < ndm; a++) dstCol[dofU(k, a)] += betaK * srcCol[ndm * k + a];
+      }
   }
   if (tpOn)
     for (int k = 0; k < nen; k++)
