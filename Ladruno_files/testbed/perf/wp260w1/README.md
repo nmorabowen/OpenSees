@@ -14,7 +14,7 @@ One exclusive Linux node (the node of the #1158 table), 3 reps per mode, median,
 
 - **The fix does not change the solver:** profiler off, d1a is 1.00x at 1 and 8 threads.
 - **d1b is unchanged** (1.00-1.02x in every mode): its profiled runs make well under 0.1 M scopes, so the profiler was never most of its time.
-- **The 8-thread "slowdown" in the #1158 table was the profiler.** Before the fix, profiled d1a[L] took 33.7 s at 8 threads; unprofiled it takes 2.4 s. The clock read walks every live thread, and 260f's threaded element loop runs the SAS-ME scopes on 8 threads at once.
+- **The profiler cost was worst at 8 threads:** profiled d1a[L] took 33.7 s there, against 2.4 s unprofiled. In this build 260f's threaded element loop runs the SAS-ME scopes on 8 threads at once, and each old clock read walked every live thread. (#1242 traced the #1158 table's 0.90x at 8 threads, on an older binary with serial loops, to the same clock read; this run does not re-measure that binary.)
 
 ## Full table
 
