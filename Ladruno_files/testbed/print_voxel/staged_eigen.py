@@ -18,6 +18,13 @@ Usage:
 Prints, per stage: height, active elements, f1..fn (Hz), solve time; the
 profiler's PARDISO symbolic-phase count over the whole run (expect 1).
 
+Floating islands: a partial print cut at height z can hold regions that are
+not yet joined, through shared element faces, to anything on the bed (an arm
+or a hem printed before the part that carries it; in the real print they stand
+on supports). They would add rigid-body (0 Hz) modes, so each stage keeps them
+INACTIVE and reports their element count: that count is itself a support
+demand. They join the model at the first stage where they connect.
+
 Excitation check: --excite f1,f2,...  flags any mode within +-10 % of a given
 frequency (e.g. the nozzle's layer-change / wipe / infill-line repetition).
 """
@@ -65,6 +72,40 @@ def symbolic_calls(h5file):
     return sum(calls)
 
 
+_FACES = ((0, 1, 2, 3), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7))
+
+
+def face_adjacency(conn):
+    """Element-element adjacency through shared hex faces (6-connectivity)."""
+    from scipy import sparse
+    keys = {}
+    rows, cols = [], []
+    for e, c in enumerate(conn):
+        for f in _FACES:
+            k = tuple(sorted(int(c[i]) for i in f))
+            o = keys.pop(k, None)
+            if o is None:
+                keys[k] = e
+            else:
+                rows += [e, o]
+                cols += [o, e]
+    n = len(conn)
+    return sparse.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
+
+
+def grounded(adj, cand, on_bed):
+    """Elements of `cand` (bool mask) connected to an element touching the bed."""
+    from scipy.sparse.csgraph import connected_components
+    idx = np.where(cand)[0]
+    sub = adj[idx][:, idx]
+    ncomp, lab = connected_components(sub, directed=False)
+    good = np.zeros(ncomp, bool)
+    good[np.unique(lab[on_bed[idx]])] = True
+    out = np.zeros(len(cand), bool)
+    out[idx[good[lab]]] = True
+    return out
+
+
 def staged_eigen(nodes, conn, dz, nmodes=3, form="eas", excite=(), verbose=True):
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
@@ -81,6 +122,8 @@ def staged_eigen(nodes, conn, dz, nmodes=3, form="eas", excite=(), verbose=True)
             ops.element("LadrunoBrick", e, *map(int, c + 1), 1, "-formulation", form)
     zc = nodes[conn, 2].mean(1)
     ztop = nodes[:, 2].max()
+    adj = face_adjacency(conn)
+    on_bed = np.isclose(nodes[conn, 2].min(1), zmin)
     ops.constraints("Plain")
     ops.numberer("Plain")
     ops.system("Pardiso", "-matrixType", 2)
@@ -96,7 +139,10 @@ def staged_eigen(nodes, conn, dz, nmodes=3, form="eas", excite=(), verbose=True)
     rows = []
     active = np.zeros(len(conn), bool)
     for zs in np.arange(dz, ztop + dz, dz):
-        new = np.where((zc <= zs) & ~active)[0]
+        printed = zc <= zs
+        keep = grounded(adj, printed, on_bed)
+        new = np.where(keep & ~active)[0]
+        floating = int((printed & ~keep).sum())
         if len(new) == 0:
             continue
         ops.ladrunoActivate("on", *map(int, new + 1))
@@ -106,11 +152,12 @@ def staged_eigen(nodes, conn, dz, nmodes=3, form="eas", excite=(), verbose=True)
         dt = time.time() - t0
         f = np.sqrt(np.clip(lam, 0, None)) / (2 * np.pi)
         hits = [(float(fi), float(fe)) for fi in f for fe in excite if abs(fi - fe) <= 0.1 * fe]
-        row = {"z_mm": float(min(zs, ztop)), "active": int(active.sum()), "f_Hz": f.tolist(),
+        row = {"z_mm": float(min(zs, ztop)), "active": int(active.sum()),
+               "floating": floating, "f_Hz": f.tolist(),
                "secs": round(dt, 3), "near_excitation": hits}
         rows.append(row)
         if verbose:
-            print(f"z {row['z_mm']:7.1f} mm  active {row['active']:7d}  f = "
+            print(f"z {row['z_mm']:7.1f} mm  active {row['active']:7d}  floating {floating:6d}  f = "
                   + ", ".join(f"{x:9.2f}" for x in f) + f" Hz   {dt:6.2f} s"
                   + ("   <-- near " + ", ".join(f"{b:g}" for _, b in hits) + " Hz" if hits else ""),
                   flush=True)

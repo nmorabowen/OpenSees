@@ -7563,15 +7563,19 @@ ladrunoSymmetryGuard(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Ch
 }
 
 // Ladruno WP-296 (ADR-296): classic-Tcl twin of OPS_LadrunoActivate. The
-// shared core answers through OPS_SetIntOutput, which APPENDS to the Tcl
-// result here, so the result is reset first.
+// shared core returns its answer; it is set here AFTER the core ran, because a
+// failed Tcl_GetInt probe (the `-range` keyword) leaves an error string in the
+// interpreter result.
 int
 ladrunoActivate(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv)
 {
     OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);
+    int result = 0;
+    const int rc = Ladruno::activateCommand(&theDomain, result);
     Tcl_ResetResult(interp);
-    if (Ladruno::activateCommand(&theDomain) < 0)
+    if (rc < 0)
 	    return TCL_ERROR;
+    Tcl_SetObjResult(interp, Tcl_NewIntObj(result));
     return TCL_OK;
 }
 

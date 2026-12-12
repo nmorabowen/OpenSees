@@ -3693,7 +3693,11 @@ int OPS_LadrunoSymmetryGuard()
 int OPS_LadrunoActivate()
 {
     if (cmds == 0) return 0;
-    return Ladruno::activateCommand(cmds->getDomain());
+    int result = 0;
+    if (Ladruno::activateCommand(cmds->getDomain(), result) < 0)
+        return -1;
+    int one = 1;
+    return OPS_SetIntOutput(&one, &result, true);
 }
 
 

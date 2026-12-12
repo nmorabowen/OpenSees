@@ -45,9 +45,12 @@ class Matrix;
 namespace Ladruno {
 
 // The command shared by the three engines. Reads its arguments through the
-// elementAPI cursor (OPS_GetString / OPS_GetIntInput) and answers through
-// OPS_SetIntOutput. Returns 0 on success, -1 on a usage error.
-int activateCommand(Domain *theDomain);
+// elementAPI cursor (OPS_GetString / OPS_GetIntInput) and puts its answer in
+// `result`; each engine sets its own interpreter result from it (classic Tcl's
+// Tcl_GetInt leaves an error string in the result when a probe for an integer
+// fails, so the core must not append to it). Returns 0 on success, -1 on a
+// usage error.
+int activateCommand(Domain *theDomain, int &result);
 
 // Assembly hook, called by FE_Element for an INACTIVE element only. Adds
 // fact * k on the element-local diagonal entries of the orphan DOFs this

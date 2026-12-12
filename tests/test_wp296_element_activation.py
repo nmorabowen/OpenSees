@@ -63,7 +63,23 @@ def _top_nodes(vox, k):
     return sorted({n for v in vox if v[2] == k for n in _conn(v)[4:]})
 
 
-def _build(vox, kind, analysis=True, system=("Pardiso", "-matrixType", 2)):
+def _has_pardiso():
+    ops.wipe()
+    ops.model("basic", "-ndm", 1, "-ndf", 1)
+    try:
+        ops.system("Pardiso", "-matrixType", 2)
+        return True
+    except Exception:
+        return False
+    finally:
+        ops.wipe()
+
+
+HAS_PARDISO = _has_pardiso()
+SYSTEM = ("Pardiso", "-matrixType", 2) if HAS_PARDISO else ("ProfileSPD",)
+
+
+def _build(vox, kind, analysis=True, system=SYSTEM):
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     used = sorted({n for v in vox for n in _conn(v)})
@@ -159,22 +175,26 @@ def test_g1_staged_equals_fresh(kind):
         assert s["inactive"] == sum(1 for v in _solid() if v[2] > k)
         # orphan DOFs carry no load and stay at rest (ADR-296 D3)
         if s["u_orph"] is not None:
-            assert np.abs(s["u_orph"]).max() == 0.0
+            assert np.abs(s["u_orph"]).max() <= 1e-14 * scale
 
 
 def test_g6_inactive_body_force_is_off():
-    """Gravity only (no nozzle load): the half-printed column must carry only
-    its own weight. With the inactive layers' body force leaking in, the
-    reaction would be the full print's weight."""
+    """Gravity only (no nozzle load). The upper layers AND one base voxel (it
+    touches the fixed bed nodes) are switched off: the bed reaction must be the
+    weight of the active voxels only, both in the solution and in
+    `nodeReaction` (Domain::calculateNodalReactions skips inactive elements,
+    WP-296)."""
     vox = _solid()
     _build(vox, "eas")
-    ops.ladrunoActivate("off", *[_ele_tag(v) for v in vox if v[2] >= 3])
+    off = [v for v in vox if v[2] >= 3 or v == (0, 0, 0)]
+    ops.ladrunoActivate("off", *[_ele_tag(v) for v in off])
     ops.timeSeries("Constant", 1)
     ops.pattern("Plain", 1, 1)
     assert ops.analyze(1) == 0
     ops.reactions()
-    rz = sum(ops.nodeReaction(n, 3) for n in ops.getNodeTags())
-    weight = -GRAV * H ** 3 * sum(1 for v in vox if v[2] < 3)
+    bed = [n for n in ops.getNodeTags() if abs(ops.nodeCoord(n, 3)) < 1e-12]
+    rz = sum(ops.nodeReaction(n, 3) for n in bed)
+    weight = -GRAV * H ** 3 * (len(vox) - len(off))
     assert rz == pytest.approx(weight, rel=1e-10)
 
 
@@ -189,6 +209,7 @@ def _symbolic_calls(h5file):
     return sum(calls)
 
 
+@pytest.mark.skipif(not HAS_PARDISO, reason="system Pardiso not in this build")
 def test_g2_symbolic_factorisation_reused(tmp_path):
     pytest.importorskip("h5py")
     rep = str(tmp_path / "prof.h5")

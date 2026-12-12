@@ -34,6 +34,7 @@
 #include <elementAPI.h>
 
 #include <string.h>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -67,13 +68,6 @@ setActive(Domain *theDomain, int tag, bool on)
   else
     e->deactivate();
   return 1;
-}
-
-int
-outputInt(int v)
-{
-  int one = 1;
-  return OPS_SetIntOutput(&one, &v, true);
 }
 
 // Read one integer if the next argument is one. On failure rewind the cursor
@@ -200,15 +194,19 @@ activationStamp(const Element *theEle, Matrix &tangent, double fact)
 }
 
 int
-activateCommand(Domain *theDomain)
+activateCommand(Domain *theDomain, int &result)
 {
+  result = 0;
   if (theDomain == 0)
     return -1;
   if (OPS_GetNumRemainingInputArgs() < 1) {
     usage();
     return -1;
   }
-  const char *sub = OPS_GetString();
+  // copied: the DL engines return OPS_GetString's text in a buffer the next
+  // OPS_GetString call reuses
+  const std::string subS = OPS_GetString();
+  const char *sub = subS.c_str();
 
   if (strcmp(sub, "on") == 0 || strcmp(sub, "off") == 0) {
     const bool on = (strcmp(sub, "on") == 0);
@@ -244,7 +242,7 @@ activateCommand(Domain *theDomain)
       return -1;
     }
     activationRebuild(theDomain);
-    return outputInt(changed);
+    { result = changed; return 0; }
   }
 
   if (strcmp(sub, "status") == 0) {
@@ -254,7 +252,7 @@ activateCommand(Domain *theDomain)
       return -1;
     }
     Element *e = theDomain->getElement(tag);
-    return outputInt(e == 0 ? -1 : (e->isActive() ? 1 : 0));
+    { result = e == 0 ? -1 : (e->isActive() ? 1 : 0); return 0; }
   }
 
   if (strcmp(sub, "inactive") == 0) {
@@ -263,11 +261,11 @@ activateCommand(Domain *theDomain)
     Element *e;
     while ((e = it()) != 0)
       if (!e->isActive()) n++;
-    return outputInt(n);
+    { result = n; return 0; }
   }
 
   if (strcmp(sub, "orphans") == 0)
-    return outputInt(stampEnabled ? numOrphanNodes : 0);
+    { result = stampEnabled ? numOrphanNodes : 0; return 0; }
 
   if (strcmp(sub, "stamp") == 0) {
     if (OPS_GetNumRemainingInputArgs() < 1) {
@@ -283,7 +281,7 @@ activateCommand(Domain *theDomain)
       usage();
       return -1;
     }
-    return outputInt(activationRebuild(theDomain));
+    { result = activationRebuild(theDomain); return 0; }
   }
 
   opserr << "WARNING ladrunoActivate: unknown subcommand '" << sub << "'\n";
