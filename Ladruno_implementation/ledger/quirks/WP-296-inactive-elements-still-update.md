@@ -1,6 +1,7 @@
 ---
 wp: WP-296
 title: "Element activation: upstream's elementActivate/elementDeactivate were never registered; an inactive element is still updated and committed, so a newborn element is not strain-free"
+pr: "#1286"
 date: 2026-12-11
 status: "documented (ADR-296 D4; strain-free birth is an open question)"
 ---

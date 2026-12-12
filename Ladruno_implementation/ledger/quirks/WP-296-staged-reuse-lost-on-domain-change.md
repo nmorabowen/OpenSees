@@ -1,6 +1,7 @@
 ---
 wp: WP-296
 title: "A staged run with ladrunoActivate loses the PARDISO symbolic reuse as soon as anything between stages calls Domain::domainChange (eleLoad, fix, sp, a pattern with SPs, wipeAnalysis)"
+pr: "#1286"
 date: 2026-12-11
 status: "documented (by design; ADR-296 D2)"
 ---
