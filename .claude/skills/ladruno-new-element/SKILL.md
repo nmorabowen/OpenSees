@@ -61,6 +61,12 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       `getResistingForceIncInertia` calls `getResistingForce()` (which subtracts it), it must not
       subtract it again. Quirks: "`ElasticBeam2d` subtracts the ground-motion load Q TWICE". Copy the
       rigid-body probe: every node's relative acceleration must be exactly `−a_g`.
+- [ ] An element cannot refuse a ground motion (or an element load) by its return code: the pattern
+      drops it. Carry the refusal in state that `update()` reads, clear it in `zeroLoad()`. Quirks:
+      "A ground-motion pattern drops the element's addInertiaLoadToUnbalance return code".
+- [ ] A material that refuses its copy (`getCopy(type)` returns 0) must not `exit(-1)` the
+      constructor: set a flag, return, and let the parser delete the element and return 0 (the command
+      fails, the interpreter lives). `LadrunoQuad::constructedOK()` (WP-294) is the pattern.
 - [ ] One mass model per element: the `M·a` in `getResistingForceIncInertia` uses the SAME matrix
       `getMass()` returns (lumped flag included) — else Newton's Jacobian is not the residual's
       derivative. Quirks: "A `-lumped` element must use the lumped mass in the inertia RESIDUAL too".
@@ -165,6 +171,16 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       corner weights", "Lagrange-consistent surface loads on control DOFs".
 - [ ] Break each new gate on purpose once (revert the fix, confirm it fails). Quirks: "A test can
       be GREEN because of the very bug".
+- [ ] A displacement-controlled `Transient` test of an element whose residual reads nodal
+      VELOCITIES (a u-p storage row $Q^T\dot u$) runs under `Penalty` or `Lagrange`: under
+      `Transformation` / `Plain` an `sp`-prescribed DOF keeps velocity 0, and the test drains with
+      rc 0 (WP-294 G12, brickUP eps_v 37 %). Quirks: "Transient u-p under `constraints
+      Transformation`: a DOF moved by `sp` keeps velocity 0".
+- [ ] A test or recipe that removes elements (`remove element`, excavation) removes every
+      recorder that names them FIRST: an Element recorder keeps the removed element's `Response`
+      objects and the next `analyze` segfaults (WP-294 G20; run a reproducer in a child process).
+      Ramp the removed action off, or use KrylovNewton / NewtonLineSearch for a one-shot removal.
+      Quirks: "An Element recorder on an element that is then removed segfaults the next analyze".
 
 Found a new trap? Write a quirks fragment (`Ladruno_implementation/ledger/quirks/WP-<nnn>-<slug>.md`;
 never edit the generated `LEDGER_quirks.md`), then add one line here pointing to it. If the
