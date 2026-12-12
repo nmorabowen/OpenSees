@@ -1,7 +1,7 @@
 ---
 title: "ADR-297 — LadrunoConcrete3D: shear across an open crack, and the tension-dead point (V2)"
 project: Ladruno
-status: proposed (design only; no code in WP-297); Q1, Q2, Q4 decided 2026-12-12, Q3 open
+status: proposed (design only; no code in WP-297); Q1-Q4 decided 2026-12-12
 date: 2026-12-11
 wp: WP-297
 related: ["ADR-31", "ADR-288", "#1231", "#1282 (WP-293, ASDConcrete3D -shearRetention)", "V2 pins (tests/test_ladrunoConcrete3D_assessment_pins.py)", "#877 dead points"]
@@ -185,7 +185,7 @@ no shear crack of this kind). Threading: no new statics (`static thread_local` i
   he shares it, otherwise a simple cantilever shear wall; report storey shear split (web vs boundary) and the base rotation.
 - **G6.** Static gates, ledger, libmmt and glibc replays as for WP-289.
 
-## 4. Owner questions (decided 2026-12-12: Q1, Q2, Q4; Q3 open)
+## 4. Owner questions (all decided 2026-12-12)
 
 - **Q1 — β law: crack width or strain?** WP-293's ASD law uses total strain, β0/(1 + ⟨ε_nn⟩/ε0), which depends on the
   element size once the crack localizes. Recommended: the width form β0/(1 + w/w0), w = lch·⟨ε_nn⟩, with w0 in length
@@ -198,7 +198,9 @@ no shear crack of this kind). Threading: no new statics (`static thread_local` i
 - **Q3 — Which D1 to prototype first, and is a default change acceptable?** Recommended: D1a first (smallest, keeps the
   law by construction), D1b only if D1a does not reach V2. Accept a default change at dead points (V2 is a convergence
   defect of the default law); gating it behind a flag would leave V2 in the default.
-  **Open:** the owner has not decided Q3 yet. The V2 WP does not start until it is answered.
+  **Decided (owner, 2026-12-12): prototype both D1a and D1b**, run the same gates on each (V2 pins, the two oracle
+  checks of §1.2, G_f/G_c, FD tangents, replay movement), and choose from the numbers. A default change at dead points is
+  accepted for whichever is chosen.
 - **Q4 — Order.** Recommended: D1 first as its own small WP (a few lines in kernel and oracle, plus the gates), then D2–D4. They touch the
   same functions, so they are not developed in parallel with each other or with the eigensolver swap (WP-295) beyond
   rebasing.
@@ -216,7 +218,7 @@ no shear crack of this kind). Threading: no new statics (`static thread_local` i
 
 ## 6. Implementation sketch
 
-1. WP-A (D1): prototype D1a (then D1b if needed) in `damagedUpdate`/`damagedTangent` and the oracle
+1. WP-A (D1): prototype D1a and D1b, compare them on the gates, keep one, in `damagedUpdate`/`damagedTangent` and the oracle
    (`tests/_testbed/concrete3d_ref.py`), which mirrors the kernel and must change with it. Gates: the V2 pins flip, the two
    oracle gates of §1.2 hold, G_f/G_c and FD tangents hold; re-record replays if dead-point records move.
 2. WP-B (D2–D4): `Params::shearRet{Beta0,W0}`; `State::crackN`, set where ε̃_t,max increases (the eigenvector of the
