@@ -202,14 +202,14 @@ ops.element(
 ```tcl
 # 2D (ndm == 2, ndf == 3):
 element LadrunoForceBeamColumn $eleTag $iNode $jNode $transfTag $beamIntTag \
-    <-mass $rho> <-cMass> <-damp $dampingTag> <-iter $maxIters $tol> \
+    <-mass $rho> <-cMass> <-damp $dampingTag> <-iter $maxIters $tol> <-relTol $relTol <$absFloor>> \
     <-subdivide $numSub <$subFac>> <-lch ip|element|auto|$val> <-totalElementLch> \
     <-hinge $matTag> <-hingeI $matTagI> <-hingeJ $matTagJ> <-hingeIJ $matTagI <$matTagJ>> \
     <-hingeLoc $xiI <$xiJ>> <-implex> <-pm $P0 <$alpha>> <-shear $GAy>
 
 # 3D (ndm == 3, ndf == 6):
 element LadrunoForceBeamColumn $eleTag $iNode $jNode $transfTag $beamIntTag \
-    <-mass $rho> <-cMass> <-damp $dampingTag> <-iter $maxIters $tol> \
+    <-mass $rho> <-cMass> <-damp $dampingTag> <-iter $maxIters $tol> <-relTol $relTol <$absFloor>> \
     <-subdivide $numSub <$subFac>> <-lch ip|element|auto|$val> <-totalElementLch> \
     <-hinge $matTagZ> <-hingeI $matTagZI> <-hingeJ $matTagZJ> <-hingeIJ $matTagZI <$matTagZJ>> \
     <-hingeY $matTagY> <-hingeYI $matTagYI> <-hingeYJ $matTagYJ> <-hingeYIJ $matTagYI <$matTagYJ>> \
@@ -220,6 +220,40 @@ element LadrunoForceBeamColumn $eleTag $iNode $jNode $transfTag $beamIntTag \
     <-monoStall $nIter <$ratio>> <-monoScale $sF $sM $sC> <-monoHalve $n>
 ```
 *(Explicit `LadrunoForceBeamColumn2d` and `LadrunoForceBeamColumn3d` commands, as well as the legacy inline `$numSecs $secTag1 ... $secTagN $transfTag` form, are also supported.)*
+
+#### Element convergence: `-iter` vs `-relTol`, and the failure diagnostic (WP-299)
+
+The nested state determination accepts an iterate when the energy of the last correction,
+`dW = dv . kv . dv`, is small, AND the section deformations integrate to the target `v` (the
+WP-200 compatibility check, `max|e| <= 1e-2` of the deformation scale, always on).
+
+| Option | Test | Default |
+|---|---|---|
+| `-iter $maxIters $tol` | `\|dW\| < tol` — an **absolute energy** (kN·m, N·mm, … whatever the model uses) | `10 1e-12` |
+| `-relTol $relTol <$absFloor>` | `\|dW\| <= relTol · W_ref` or `\|dW\| < absFloor`; `W_ref = Σ_k \|q_k\| (\|v_k\| + \|v_s,k\|)` | off; `absFloor` 0 |
+
+`1e-12` is sensible in kN-m and a million times stricter in N-mm, where it sits below round-off and the
+element stalls on yield plateaus (quirk "element tol is an absolute energy"). `dW / W_ref ≈ (dv/v)²`
+is unit-free, so `-relTol 1e-12` asks for the same relative accuracy (`dv/v ≈ 1e-6`) in any units.
+With `-relTol` on, `-iter` still sets `maxIters`; its `tol` is not used. `-subdivide` sub-steps are
+tested against the `W_ref` of the sub-step. Without `-relTol` the element is bit-identical to before.
+
+When the state determination fails, the warning now names the likely cause from the failed iterate's
+section tangents, using the scaled smallest eigenvalue `λ_min(S·sym(K_s)·S)`, `S = diag(K_s0)^-1/2`
+(1 = elastic, ~0 = flat, < 0 = softening):
+
+```
+WARNING - LadrunoForceBeamColumn3d::update - failed to get compatible element forces & deformations for element: 12 (dW: 3.1e+33, dW0: 4.2e+28, tol: 1e-12, compatibility error: 0)
+  likely cause: section softening at IP 1 (negative tangent, EIz < 0): flexibility indefinite, ...; IP 1 lambda_min(K_s)/K_s0 = -0.0213
+```
+
+Causes: `section softening at IP k`, `section tangent ~singular at IP k (flat plateau): flexibility not
+invertible`, `energy test met but section deformations incompatible with the element (plateau)`,
+`section at IP k refused the trial deformation`, `element flexibility not invertible`, `section tangent
+at IP k is not finite`, `tolerance not reached (stall)` (with a `-relTol` hint under the absolute test).
+Each element prints failures 1, 2, 3, then 10, 100, 1000, … . `eleResponse $tag convDiag` returns
+`[failures, cause code (1 stall, 2 incompatible, 3 flat, 4 softening, 5 setTrial, 6 element flexibility,
+7 non-finite), IP (1-based), λ_min, |dW|/W_ref]` for the last failure.
 
 #### Monolithic state determination (`-monolithic`, 3D only, WP-255)
 
