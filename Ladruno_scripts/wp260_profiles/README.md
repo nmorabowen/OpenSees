@@ -58,3 +58,18 @@ actually loaded.
 - **Raw `.h5` files (local only, never committed):** `%TEMP%\wp260w0_prof\*.h5`
 - **Committed reproducible snapshot:** `Ladruno_scripts/wp260_profiles/results/<sha9>/{manifest.json,trees.json,dump_trees.txt}` (post-#1153/#1154 ranking run)
 - **Generated ranking report:** `Ladruno_scripts/wp260_profiles/RESULTS.md` (`summarize.py --from-json` rebuilds it cleanly without `.h5` files or a binary build)
+
+## Measured outcomes after the table (2026-12-11/12)
+
+`RESULTS.md` is the baseline of record and stays as generated. Two of the packages it ranked were later timed before/after with this harness, on the same node and CPU (3 reps, median, `--max-load 10.0`). The measurements, against the table's gate (`p >= 10 %`, `G >= 1.10x`):
+
+| Package | Table (projected) | Measured | Record |
+|---|---|---|---|
+| `260c2` | pass, `G = 1.16x` on `d1b[L]` | **1.08x** on `d1b[L]`, 1.10x on `d1b[S]` | [#1233](https://github.com/nmorabowen/OpenSees/pull/1233#issuecomment-7612614008) |
+| `260f` | unranked; largest shares: 1.58x `d1b[L]`, 2.16x `d1a[L]`, 2.13x `d5[S]` | 8T: **2.66x** `d1b[L]`, 2.28x `d1a[L]`, **1.00x** `d5[S]` | [#1232](https://github.com/nmorabowen/OpenSees/pull/1232#issuecomment-7612613585) |
+
+What this means for reading the table:
+
+- **Projections are estimates, not gains.** `G = 1/(1-p+p/s)` is built from coarse-profiler shares. It over-predicted `260c2`, which would fail the gate at L, and under-predicted `260f` on d1b. Once a package has a measured before/after, quote the measurement.
+- **The element count bounds a threading projection.** `d5` has 4 elements, so threading the element loop cannot help, whatever the element-phase share. The projection did not check the count.
+- **The coarse profiler is most of d1a's time.** Same build and deck at 1 thread, profiler on vs off: 69.76 s vs 15.41 s (`d1a[L]`), 19.44 s vs 4.00 s (`d1a[S]`), about 78 %. d1a's rows (its shares, its 0.90x at 8 threads) describe a profiled run more than the solver ([#1242](https://github.com/nmorabowen/OpenSees/issues/1242#issuecomment-7612614401)). Only d1a was timed with the profiler off; the other decks' profiler share is not known.
