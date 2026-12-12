@@ -1,9 +1,9 @@
 ---
-title: "ADR-294 — LadrunoConcrete3D: shear across an open crack, and the tension-dead point (V2)"
+title: "ADR-297 — LadrunoConcrete3D: shear across an open crack, and the tension-dead point (V2)"
 project: Ladruno
-status: proposed (design only; no code in WP-294)
+status: proposed (design only; no code in WP-297)
 date: 2026-12-11
-wp: WP-294
+wp: WP-297
 related: ["ADR-31", "ADR-288", "#1231", "#1282 (WP-293, ASDConcrete3D -shearRetention)", "V2 pins (tests/test_ladrunoConcrete3D_assessment_pins.py)", "#877 dead points"]
 tags:
   - adr
@@ -12,7 +12,10 @@ tags:
   - robustness
 ---
 
-# ADR-294 — LadrunoConcrete3D: shear across an open crack, and the tension-dead point (V2)
+# ADR-297 — LadrunoConcrete3D: shear across an open crack, and the tension-dead point (V2)
+
+> Renumbered from WP-294 / ADR-294 on 2026-12-12: the HS session's #1281 also used WP-294. The PR (#1284) and its
+> branch keep the old name, because renaming a head branch closes the PR.
 
 ## 1. Context
 
