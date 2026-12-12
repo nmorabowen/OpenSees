@@ -14,8 +14,8 @@ tags:
 
 # ADR-297 — LadrunoConcrete3D: shear across an open crack, and the tension-dead point (V2)
 
-> Renumbered from WP-294 / ADR-294 on 2026-12-12: the HS session's #1281 also used WP-294. The PR (#1284) and its
-> branch keep the old name, because renaming a head branch closes the PR.
+> Renumbered from WP-294 / ADR-294 on 2026-12-12: the HS session's #1281 also used WP-294. The PR stays #1284 and its
+> branch keeps the name wp/294-…, because renaming a head branch closes the PR.
 
 ## 1. Context
 
