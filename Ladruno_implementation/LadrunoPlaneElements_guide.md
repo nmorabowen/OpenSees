@@ -323,7 +323,11 @@ axisymmetric analysis); B-bar after Hughes (1980).
   axisymmetric force.)
 - **Axis:** fix u_r = 0 on nodes at r = 0 (nothing does it for you). Nodes must have
   r ≥ 0: a node at r < 0 prints a warning when the element is created and every
-  analysis step fails; a Gauss point at r ≤ 0 fails the step.
+  analysis step fails. So do a Gauss point at r ≤ 0 (every node on the axis) and,
+  under `bbar`, a non-positive r-weighted volume (clockwise nodes: the mean dilatation
+  is undefined; its stiffness is zero and never cached as the initial one). The warning
+  comes from `setDomain` only: the update may run on worker threads and prints nothing.
+  `std` on clockwise nodes runs with a negative stiffness, as the planar element does.
 - **Dynamics:** lumped mass with the r-weighted dV (total ρθ∫r dA). A
   `UniformExcitation` along the axis (dof 2) runs; along r (dof 1) it is the Fourier
   n = 1 mode, not axisymmetric, and is refused: a warning, and the step fails (the
@@ -504,7 +508,11 @@ an independent numpy element; numbers on the WP-294 build):
   1.7e-16 / 6.1e-16 (std / bbar), Gauss-point stress = D[c₁, c₄, c₁, 0] to 1.8e-15,
   hoop strain = c₁ to 3e-18; the force-driven twin gives the uniform stress.
 - **Measures:** total mass ρθ∫r dA, body force, the closed-form `-pressure` vector,
-  `-thick 2π` = 2π × per radian.
+  `-thick 2π` = 2π × per radian; an axial `UniformExcitation` on a fixed element:
+  Σ R_z = ρθ∫r dA a_g to 1e-12 (θ = 1 and 2π).
+- **Degenerate geometry:** a clockwise `bbar` element warns at creation, fails every
+  update without printing, and its zero initial stiffness is not cached (after
+  `setNodeCoord` to a counter-clockwise order it equals a fresh element's).
 - **Lamé cylinder** (a = 1, b = 2, n = 16 / 32): u_r(a) error std 6.46e-4 → 1.62e-4,
   bbar 2.46e-4 → 6.16e-5 (order 2.0); ν = 0.4999 bbar 2.71e-4, std 0.504 (locks).
 - **Circular footing** (Boussinesq, exact data on the far boundary, n = 16/32/64):

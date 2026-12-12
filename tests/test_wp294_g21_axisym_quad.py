@@ -261,6 +261,73 @@ def test_t1_negative_radius_fails_the_analysis(capfd):
     ops.wipe()
 
 
+_CW_QUAD = [(0.5, 0.0), (0.5, 1.0), (1.5, 1.0), (1.5, 0.0)]    # clockwise: negative r-weighted volume
+
+
+def _cw_element(form):
+    _model()
+    _nodes(_CW_QUAD)
+    ops.nDMaterial("ElasticIsotropic", 1, E, NU)
+    ops.element("LadrunoQuad", 1, 1, 2, 3, 4, 1, "-type", "AxiSymmetric", "-formulation", form)
+
+
+def _k(key):
+    return np.array(ops.eleResponse(1, key)).reshape(8, 8)
+
+
+def test_t1_degenerate_bbar_warns_at_creation_and_never_caches_ki(capfd):
+    """Review round 1 (findings 1 and 2; criteria R1 in the round-1 scratch, written before the
+    runs). Under bbar a clockwise element has a negative r-weighted volume, so its mean dilatation
+    is undefined. setDomain warns when the element is created; update() returns -1 without
+    printing (it may run on worker threads); the zero initial stiffness is not cached, so once
+    setNodeCoord puts the nodes in counter-clockwise order 'stiffInitial' equals that of an element
+    built there. std on the same clockwise element keeps the planar behaviour (no warning, a
+    negative stiffness). Before the fix (dc7722919): no warning at creation, the message came from
+    update(), and the zero Ki stayed cached."""
+    _text(capfd)
+    _cw_element("bbar")
+    text = _text(capfd)
+    assert "element 1" in text and "r-weighted volume" in text, text            # R1a
+    assert not np.any(_k("stiffInitial")), "R1b"                                 # R1b
+    ops.fix(1, 1, 1)
+    ops.fix(4, 1, 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(3, 0.0, -1.0)
+    ops.system("FullGeneral")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.test("NormDispIncr", 1.0e-10, 3, 0)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    _text(capfd)
+    assert ops.analyze(1) < 0                                                    # R1c
+    text = _text(capfd)
+    assert "LadrunoQuad::update" not in text, text
+    ops.setNodeCoord(2, 1, 1.5)                                                  # R1d: now CCW
+    ops.setNodeCoord(2, 2, 0.0)
+    ops.setNodeCoord(4, 1, 0.5)
+    ops.setNodeCoord(4, 2, 1.0)
+    ki = _k("stiffInitial")
+    _model()
+    _nodes([(0.5, 0.0), (1.5, 0.0), (1.5, 1.0), (0.5, 1.0)])
+    ops.nDMaterial("ElasticIsotropic", 1, E, NU)
+    ops.element("LadrunoQuad", 1, 1, 2, 3, 4, 1, "-type", "AxiSymmetric", "-formulation", "bbar")
+    ki_fresh = _k("stiffInitial")
+    assert np.max(np.abs(ki_fresh)) > 0.0
+    assert np.max(np.abs(ki - ki_fresh)) <= 1e-12 * np.max(np.abs(ki_fresh)), \
+        (np.max(np.abs(ki)), np.max(np.abs(ki - ki_fresh)))
+    _text(capfd)
+    _cw_element("std")                                                           # R1e
+    text = _text(capfd)
+    assert "WARNING" not in text, text
+    K = _k("stiff")
+    assert np.trace(K) < 0.0, np.trace(K)
+    assert np.array_equal(_k("stiffInitial"), K)
+    ops.wipe()
+
+
 # =============================================================================================
 #  T2. affine patch (exact) and its force-driven twin
 # =============================================================================================
@@ -1052,6 +1119,45 @@ def test_t11_uniform_excitation_axis_only(dof, ok, capfd):
     else:
         assert rc < 0, text
         assert "is not axisymmetric under -type AxiSymmetric" in text, text
+
+
+_GROUND_QUAD = [(0.0, 0.0), (1.3, 0.1), (1.1, 0.9), (0.0, 1.2)]   # two nodes on the axis, distorted
+
+
+@pytest.mark.parametrize("theta", [1.0, TWO_PI])
+def test_t11_ground_inertia_along_the_axis_is_r_weighted(theta):
+    """Review round 1 (finding 3; criteria R2). The axial ground motion goes through
+    addInertiaLoadToUnbalance -> addGroundInertia with the r-weighted lumped mass: every node fixed,
+    a constant a_g = 3 along dof 2, one Newmark step; the reactions (-dynamic) sum to
+    rho theta int r dA a_g (<= 1e-12 rel; the reviewer's probe gave it to the last digit)."""
+    rho, a_g = 2.0, 3.0
+    _model()
+    for k, (r, z) in enumerate(_GROUND_QUAD, 1):
+        ops.node(k, r, z)
+        ops.fix(k, 1, 1)
+    ops.nDMaterial("ElasticIsotropic", 1, E, NU)
+    ops.element("LadrunoQuad", 1, 1, 2, 3, 4, 1, "-type", "AxiSymmetric", "-rho", rho, "-thick", theta)
+    ops.timeSeries("Constant", 1, "-factor", a_g)
+    ops.pattern("UniformExcitation", 1, 2, "-accel", 1)
+    ops.constraints("Plain")
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.test("NormDispIncr", 1.0e-12, 5, 0)
+    ops.algorithm("Linear")
+    ops.integrator("Newmark", 0.5, 0.25)
+    ops.analysis("Transient")
+    assert ops.analyze(1, 0.01) == 0
+    ops.reactions("-dynamic")
+    rz = sum(ops.nodeReaction(k, 2) for k in range(1, 5))
+    rr = sum(ops.nodeReaction(k, 1) for k in range(1, 5))
+    ops.wipe()
+    rda = 0.0                                    # int r dA = (1/6) sum (x_i y_j - x_j y_i)(x_i + x_j)
+    for i in range(4):
+        (x1, y1), (x2, y2) = _GROUND_QUAD[i], _GROUND_QUAD[(i + 1) % 4]
+        rda += (x1 * y2 - x2 * y1) * (x1 + x2)
+    want = rho * theta * rda / 6.0 * a_g
+    assert abs(rz - want) <= 1e-12 * abs(want), (rz, want)
+    assert abs(rr) <= 1e-12 * abs(want), rr
 
 
 # =============================================================================================

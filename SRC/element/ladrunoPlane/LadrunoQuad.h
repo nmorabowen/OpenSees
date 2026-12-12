@@ -142,7 +142,8 @@ class LadrunoQuad : public Element
     // Matrix::matrixWork scratch) and for -geom finite (updateFinite's
     // `static Matrix Fm`). -type AxiSymmetric (std / bbar, WP-294 G21) runs the
     // same re-entrant pattern (updateAxi: stack-backed B/eps/u, thread_local
-    // shp/shpBar), so the verdict does not depend on the type.
+    // shp/shpBar, no opserr: setDomain reports a degenerate geometry), so the
+    // verdict does not depend on the type.
     virtual bool ladrunoThreadSafeUpdate(void) const;
 
     // stiffness / mass / residual
@@ -205,7 +206,9 @@ class LadrunoQuad : public Element
     int planeType;                     // 1 = PlaneStrain, 2 = PlaneStress, 3 = AxiSymmetric (WP-294 G21)
 
     // Ladruno WP-294 (G21). Not on the wire: constructOK_ is a construction verdict;
-    // axiBadGeom_ is recomputed by setDomain (a node at r < 0 under AxiSymmetric);
+    // axiBadGeom_ is recomputed by setDomain (a node at r < 0 under AxiSymmetric;
+    // a Gauss point at r <= 0 or a non-positive bbar volume only warns there, and
+    // updateAxi / formAxiK / formAxiP re-check it from the live coordinates);
     // axiRadialAccel_ is set by addInertiaLoadToUnbalance for the current load and
     // cleared by zeroLoad; axiRadialWarned_ keeps that message to one per element.
     bool constructOK_;
@@ -276,9 +279,10 @@ class LadrunoQuad : public Element
     // (formB, computeShapeBar, the 3x8 loops) run the same instructions as before.
     double gaussRadius(void) const;            // r_g = sum_a N_a r_a from shp[2]
     int    computeShapeBarAxi(void);           // shpBar = r-weighted mean of [dN/dr + N/r, dN/dz]; -1 if r_g <= 0
+    int    axiGeomCheck(void);                 // setDomain's verdict: 0 ok, 1 r_g <= 0, 2 bbar volume <= 0
     void   formBaxi(Matrix &B, double r);      // 4x8 [e_rr, e_zz, e_tt, g_rz] from shp/shpBar at radius r
-    int    updateAxi(void);
-    void   formAxiK(bool initial);             // fills static K (tangent or initial)
+    int    updateAxi(void);                    // prints nothing (threads); -1 on a refused geometry
+    int    formAxiK(bool initial);             // fills static K (tangent or initial); -1 (K = 0) if degenerate
     void   formAxiP(void);                     // fills static P (f_int - body), no loads
     void   formAxiMass(void);                  // fills static K with the lumped mass
     void   setPressureLoadAtNodesAxi(void);    // r-weighted edge pressure

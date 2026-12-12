@@ -308,6 +308,18 @@ void LadrunoQuad::setDomain(Domain *theDomain)
         break;
       }
     }
+    // A Gauss point at r <= 0 (every node on the axis) or, under bbar, a non-positive
+    // r-weighted volume (clockwise nodes) fails every update. Warn here, serially:
+    // updateAxi may run on worker threads (ladrunoThreadSafeUpdate) and prints nothing.
+    if (!axiBadGeom_) {
+      const int why = this->axiGeomCheck();
+      if (why != 0)
+        opserr << "WARNING LadrunoQuad::setDomain -- element " << this->getTag()
+               << (why == 1 ? ": a Gauss point at r <= 0 under -type AxiSymmetric (every node on the axis)"
+                            : ": the r-weighted volume is not positive under -type AxiSymmetric -formulation bbar "
+                              "(clockwise node order?)")
+               << "; the element will refuse every update and the analysis will fail\n";
+    }
   }
 
   // -geom finite (ADR 70): the material must speak the setTrialF(F) seam. Warn
@@ -997,8 +1009,7 @@ const Matrix &LadrunoQuad::getInitialStiff(void)
     return *Ki;
 
   if (planeType == 3) {            // Ladruno WP-294 (G21)
-    this->formAxiK(true);
-    if (axiBadGeom_)               // never cache the zeros of a refused geometry
+    if (this->formAxiK(true) != 0) // never cache the zeros of a refused or degenerate geometry
       return K;
     return LadrunoShell::cacheKi(Ki, K);
   }
@@ -2196,9 +2207,31 @@ void LadrunoQuad::formBaxi(Matrix &B, double r)
   }
 }
 
+// The geometry verdict setDomain warns about: 0 = fine, 1 = a Gauss point at
+// r <= 0 (r_g = sum N_a r_a with every r_a >= 0 is 0 only when every node is on the
+// axis), 2 = bbar with a non-positive r-weighted volume (clockwise nodes; the mean
+// dilatation is undefined). std on clockwise nodes is 0: it runs with a negative
+// stiffness, as the planar element does. Writes the thread_local shp only.
+int LadrunoQuad::axiGeomCheck(void)
+{
+  double V = 0.0;
+  for (int i = 0; i < 4; i++) {
+    const double detJ = this->shapeFunction(pts[i][0], pts[i][1]);
+    const double r = this->gaussRadius();
+    if (!(r > 0.0))
+      return 1;
+    V += r * detJ * wts[i];
+  }
+  if (formulation == Formulation::BBAR && !(V > 0.0))
+    return 2;
+  return 0;
+}
+
 // update: strain each Gauss point to B_axi u. Re-entrant like the planar path
 // (stack-backed u / B / eps, thread_local shp / shpBar, node coordinates read
-// only), so ladrunoThreadSafeUpdate() needs no change.
+// only), so ladrunoThreadSafeUpdate() needs no change. It prints nothing (it may
+// run on worker threads): the geometry it refuses (a node at r < 0, a Gauss point
+// at r <= 0, a non-positive bbar volume) is reported once by setDomain.
 int LadrunoQuad::updateAxi(void)
 {
   if (axiBadGeom_ || axiRadialAccel_)
@@ -2212,12 +2245,8 @@ int LadrunoQuad::updateAxi(void)
     u(2 * a + 1) = d(1);
   }
 
-  if (formulation == Formulation::BBAR && this->computeShapeBarAxi() != 0) {
-    opserr << "WARNING LadrunoQuad::update -- element " << this->getTag()
-           << ": AxiSymmetric B-bar on a degenerate element (a Gauss-point radius or the "
-              "volume is not positive)\n";
+  if (formulation == Formulation::BBAR && this->computeShapeBarAxi() != 0)
     return -1;
-  }
 
   double BData[32];
   Matrix B(BData, 4, 8);
@@ -2227,11 +2256,8 @@ int LadrunoQuad::updateAxi(void)
   for (int i = 0; i < 4; i++) {
     this->shapeFunction(pts[i][0], pts[i][1]);
     const double r = this->gaussRadius();
-    if (!(r > 0.0)) {
-      opserr << "WARNING LadrunoQuad::update -- element " << this->getTag()
-             << ": AxiSymmetric Gauss point " << i + 1 << " at r = " << r << " <= 0\n";
+    if (!(r > 0.0))
       return -1;
-    }
     this->formBaxi(B, r);
     eps.addMatrixVector(0.0, B, u, 1.0);
     // apeGmsh #2619: keep the MOST NEGATIVE code, never a sum (see update()).
@@ -2243,13 +2269,15 @@ int LadrunoQuad::updateAxi(void)
 }
 
 // K = sum_g B_axi^T D B_axi theta r_g detJ_g w_g (D = tangent, or initial tangent).
-void LadrunoQuad::formAxiK(bool initial)
+// Returns -1 with K = 0 on a refused or degenerate geometry (getInitialStiff must
+// not cache that zero), 0 otherwise.
+int LadrunoQuad::formAxiK(bool initial)
 {
   K.Zero();
   if (axiBadGeom_)
-    return;
+    return -1;
   if (formulation == Formulation::BBAR && this->computeShapeBarAxi() != 0)
-    return;
+    return -1;
 
   double BData[32];
   Matrix B(BData, 4, 8);
@@ -2258,7 +2286,7 @@ void LadrunoQuad::formAxiK(bool initial)
     const double r = this->gaussRadius();
     if (!(r > 0.0)) {
       K.Zero();
-      return;
+      return -1;
     }
     const double dvol = r * detJ * thickness * wts[i];
     const Matrix &D = initial ? theMaterial[i]->getInitialTangent()
@@ -2266,6 +2294,7 @@ void LadrunoQuad::formAxiK(bool initial)
     this->formBaxi(B, r);
     K.addMatrixTripleProduct(1.0, B, D, dvol);
   }
+  return 0;
 }
 
 // P = sum_g B_axi^T sigma dV_g - sum_g N b dV_g (pressure and Q are applied by the caller).

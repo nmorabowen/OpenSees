@@ -32,7 +32,8 @@ What is checked (soft Bangkok clay of the validation suite, `-lodeShape mn -sig0
   4. FSP forwards every response key it does not own to its soil (owner question 1 (a), the only
      source change of G12): HS state (`gamma_p`, `state`, `regime`, `preconsolidationPressure`,
      `K0nc`, `G_sec`) through FSP equals a bare-HS twin bit for bit, and FSP's own `stress`,
-     `strain`, `pressure`, `tangent` keep their meaning.
+     `strain`, `pressure`, `tangent` keep their meaning (also `Tangent`, NDMaterial's alias of
+     `tangent`; review round 1).
 
 Two quirk pins (they assert a PRESENT defect, so a later fix flips them on purpose; the assertion
 message names the quirk file):
@@ -55,8 +56,8 @@ Tolerances (spec sec. 3.3 and scratch criteria_impl.md, both written before the 
     which moves sigma' by at most K_ur eps_v = 0.18 kPa = 0.25 % of p'40 (elastic bound), doubled.
     Measured +0.0285 % (q5) and +0.0485 % (p'40) on every route.
   * identities: equilibrium to the Newton tolerance, 0.1 kPa (0.1 % of the cell pressure; measured
-    <= 1.4e-11 kPa); storage exact by construction, 1e-6 relative (measured 2e-13 FSP, 5e-10
-    LadrunoUP).
+    3.2e-10 kPa FSP 3D, 2.1e-10 FSP plane strain, <= 1.2e-11 kPa u-p); storage exact by
+    construction, 1e-6 relative (measured 2e-13 FSP, 5e-10 LadrunoUP).
   * Terzaghi: max |p - p0 series| / p0 <= 2 / 1 / 1 % at Tv 0.1 / 0.2 / 0.5 (the elastic LadrunoUP
     gate of test_terzaghi_1d_consolidation_vs_series is 2 / 1 / 0.5 %; HS varies its modulus by
     r = dq / sigma'_v0 = 2 % over the step, which moves p by at most 0.4 % of p0, so 0.5 + 0.4 ->
@@ -452,7 +453,7 @@ def test_up_closed_drainage_ciu_matches_isochoric_row(iso3d, elem, hs_tag):
     """Transient Newmark 0.6/0.3025, dt 2.5e-4 over a pseudo time of 1 (no inertia: material and
     fluid mass terms are zero or negligible; no flow: closed p DOFs, a homogeneous element).
     `constraints Penalty 1e12 1e12`, NOT Transformation: see the D1 pin below. Measured on all four:
-    q5 +0.0285 %, p'40 +0.0485 %, identity <= 1.4e-11 kPa; LadrunoUP storage 5e-10."""
+    q5 +0.0285 %, p'40 +0.0485 %, identity <= 1.2e-11 kPa; LadrunoUP storage 5e-10."""
     _build_up(elem, hs_tag, _PENALTY)
     prefix = () if elem == "SSPbrickUP" else ("material", 1)
     dt = 1.0 / _N
@@ -636,7 +637,9 @@ def test_fsp_forwards_hs_responses():
     LadrunoHS 1252, the same arguments. The soil copy inside FSP sees exactly the twin's strain, so
     every forwarded HS key equals the twin bit for bit; FSP's own keys keep their meaning: 'stress'
     and 'strain' are the committed soil state, 'pressure'[0] = Qbar eps_v, 'tangent' = the soil
-    tangent + Qbar on the normal block. Before WP-294 G12 every forwarded key returned []."""
+    tangent + Qbar on the normal block, and 'Tangent' (NDMaterial's alias) the same. Before WP-294
+    G12 every forwarded key returned []; on G12's first build (b3a3e8fb5 .. dc7722919) 'Tangent'
+    was forwarded and gave the drained soil tangent (review round 1)."""
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     for i, (x, y, z) in enumerate(_CUBE, 1):
@@ -674,6 +677,9 @@ def test_fsp_forwards_hs_responses():
             pr = _mat(1, "pressure")
             assert len(pr) == 2, pr
             assert abs(pr[0] - _QBAR * eps_v) <= 1e-9 * abs(pr[0]) + 1e-9, (pr, _QBAR * eps_v)
+            # NDMaterial::setResponse treats "Tangent" as an alias of "tangent"; FSP owns both
+            # spellings (review round 1: forwarded, "Tangent" gave the drained soil tangent)
+            assert _mat(1, "Tangent") == _mat(1, "tangent"), step
             dK = np.array(_mat(1, "tangent")).reshape(6, 6) - np.array(_mat(2, "tangent")).reshape(6, 6)
             kc = np.zeros((6, 6))
             kc[:3, :3] = _QBAR
