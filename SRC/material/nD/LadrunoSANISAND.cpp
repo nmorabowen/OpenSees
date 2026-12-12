@@ -3310,6 +3310,15 @@ LadrunoSANISAND::ladrunoThreadSafeUpdate(void) const   // Ladruno WP-107
     return this->ManzariDafalias::ladrunoThreadSafeUpdate();
 }
 
+// Ladruno WP-260f: see the declaration in LadrunoSANISAND.h. Equal to the
+// update answer (what ManzariDafalias::ladrunoThreadSafeForm() returned through
+// the virtual call before this override existed: no answer changes).
+bool
+LadrunoSANISAND::ladrunoThreadSafeForm(void) const   // Ladruno WP-260f
+{
+    return this->ladrunoThreadSafeUpdate();
+}
+
 
 // Process-wide IMPL-EX error accounting, on the
 // `ASDConcrete3DMaterial::GlobalParameters` template (:307-342). Anonymous
