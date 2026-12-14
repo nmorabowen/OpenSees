@@ -683,6 +683,26 @@ def worker(case, mesh, formulation, solver, data, time_limit, overrides=None, ta
         save()
 
 
+def row_result_path(data, row):
+    """The stored result document of a row: the rechecked one, else the one beside its certificate or refusal.
+
+    A fresh ``queue`` row carries no ``recheck``; its worker keeps the result beside the certificate (``certs/<label>/``).
+    None when neither exists.
+    """
+    stored = row.get("recheck", {}).get("result_file")
+    if stored is not None:
+        path = Path(data) / stored
+        return path if path.exists() else None
+    file = row.get("certificate_file")
+    if not file:
+        return None
+    for suffix in (".certificate.json", ".refusal.json"):
+        if file.endswith(suffix):
+            path = Path(data) / (file[: -len(suffix)] + ".result.json")
+            return path if path.exists() else None
+    return None
+
+
 def read_gate(path, result_path=None):
     """``read_gate_certificate`` with the bound result and its arrays (amendment 2, m1).
 
@@ -973,7 +993,7 @@ def gate_records(data, rows, case):
     import limit_certificate as lc
     chosen, others = {}, {}
     for row in rows:
-        if row["case"] != case or not row.get("certificate_file") or not row.get("recheck", {}).get("result_file"):
+        if row["case"] != case or not row.get("certificate_file") or row_result_path(data, row) is None:
             continue
         key = (row["mesh"], row["formulation"])
         if row.get("gate_value") is not None:
@@ -984,10 +1004,13 @@ def gate_records(data, rows, case):
         else:
             others.setdefault(key, []).append(row)
     offered = list(chosen.values()) + [row for key, items in others.items() if key not in chosen for row in items]
-    certificates, results, methods, refusals = [], [], [], []
+    certificates, results, methods, refusals, arrays_of = [], [], [], [], {}
     for row in offered:
         path = data / row["certificate_file"]
-        results.append(json.loads((Path(data) / row["recheck"]["result_file"]).read_text(encoding="utf-8")))
+        result, arrays = lc.load_document(row_result_path(data, row))
+        results.append(result)
+        if arrays is not None:
+            arrays_of[result["result_sha256"]] = arrays
         if path.name.endswith(".refusal.json"):
             refusals.append(lc.load_document(path)[0])
             continue
@@ -995,7 +1018,7 @@ def gate_records(data, rows, case):
         certificates.append(certificate)
         if method is not None:
             methods.append(method)
-    return certificates, results, methods, refusals, chosen
+    return certificates, results, methods, refusals, chosen, arrays_of
 
 
 def gate_verdicts(data, rows):
@@ -1008,8 +1031,9 @@ def gate_verdicts(data, rows):
         if not gap_gates:
             continue
         limit_name, gate_mesh = gap_gates[0][1], int(gap_gates[0][3])
-        certificates, results, methods, refusals, chosen = gate_records(data, rows, name)
-        verdict = contract.evaluate_case(case, certificates, results, (), methods, refusals=refusals)
+        certificates, results, methods, refusals, chosen, arrays_of = gate_records(data, rows, name)
+        verdict = contract.evaluate_case(case, certificates, results, (), methods, refusals=refusals,
+                                         result_arrays=arrays_of)
         lowers = [f for f in case["formulation"] if f.startswith("lower")]
         uppers = [f for f in case["formulation"] if f.startswith("upper")] + list(case.get("control") or [])
         mine = [row for row in rows if row["case"] == name]
@@ -1065,15 +1089,21 @@ def table(data, out, md=None, base=""):
     import limit_certificate as lc
     data = Path(data)
     rows = [normalise_outcome(json.loads(p.read_text(encoding="utf-8"))) for p in sorted(data.glob("*.row.json"))]
-    gate = {}
+    gate, result_paths = {}, {}
+
+    def loaded(path):
+        """(result document, result arrays) for ``bracket``, read only when a pair is formed."""
+        return None if path is None else lc.load_document(path)
+
     for index, row in enumerate(rows):
         row["label"] = row["solver"] + (f".{row['tag']}" if row.get("tag") else "")
         file = row.get("certificate_file")
         row["gate_value"] = None
         if file and file.endswith(".certificate.json") and not row.get("method_failures_with_arrays"):
             try:
-                stored = row.get("recheck", {}).get("result_file")
-                certificate, method = read_gate(data / file, None if stored is None else Path(data) / stored)
+                result_path = row_result_path(data, row)
+                certificate, method = read_gate(data / file, result_path)
+                result_paths[index] = result_path
                 row["gate_value"], row["gate_floor"] = certificate["value_certified"], certificate["floor"]
                 row["kappa_eq"] = certificate["checks"]["kappa_eq"]
                 gate[index] = (certificate, method)
@@ -1087,7 +1117,7 @@ def table(data, out, md=None, base=""):
         entry = best.setdefault(key, {})
         value = certificate["value_certified"]
         if kind not in entry or (kind == "lower" and value > entry[kind][0]) or (kind != "lower" and value < entry[kind][0]):
-            entry[kind] = (value, certificate, method, row["label"])
+            entry[kind] = (value, certificate, method, row["label"], result_paths.get(index))
     brackets = []
     for (case, mesh), entry in sorted(best.items()):
         for kind in ("jump", "control"):
@@ -1096,7 +1126,8 @@ def table(data, out, md=None, base=""):
                 item = {"case": case, "mesh": mesh, "upper_formulation": up[1]["formulation"], "lower": low[0],
                         "upper": up[0], "lower_run": low[3], "upper_run": up[3]}
                 try:
-                    record = lc.bracket(low[1], up[1], low[2], up[2])
+                    record = lc.bracket(low[1], up[1], low[2], up[2], lower_result=loaded(low[4]),
+                                        upper_result=loaded(up[4]))
                     item.update(status=record["status"], gap=record["gap"], domain_claim=record["domain_claim"])
                 except lc.Refusal as error:
                     item["status"] = f"refused: {error}"[:120]
