@@ -66,7 +66,7 @@ print("RESULT" + json.dumps({"save": save()}))
 ''')
     assert r["save"][0] == "error", r
     assert "refused" in err
-    assert "element 42 (stdBrick)" in err and "has not opted in" in err
+    assert "element 42 (Brick)" in err and "has not opted in" in err
 
 
 def test_refuses_a_material_point_below_an_opted_in_element():
@@ -77,7 +77,7 @@ print("RESULT" + json.dumps({"save": save()}))
 ''')
     assert r["save"][0] == "error", r
     assert "element 5 (LadrunoBrick)" in err
-    assert "nDMaterial 7 (ElasticIsotropic)" in err
+    assert "nDMaterial 7 (ElasticIsotropic" in err
 
 
 def test_refuses_a_forwarder_whose_material_has_not_opted_in():
@@ -125,7 +125,7 @@ print("RESULT" + json.dumps(res))
     assert r["restore"] == 1
     assert r["flagOnRestore"] == "rejected"
     assert "-skipUnsupported: 1 object(s) left out of the copy" in err
-    assert "element 42 (stdBrick)" in err
+    assert "element 42 (Brick)" in err
 
 
 ASDP = r'''

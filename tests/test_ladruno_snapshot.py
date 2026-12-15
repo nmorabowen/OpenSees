@@ -258,7 +258,10 @@ def test_restore_continuation_load_factor_and_shear_retention_bitwise():
     proc = subprocess.run([sys.executable, "-c", CONT_SCRIPT, "asd"], capture_output=True, text=True, timeout=600)
     assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-3000:]
     r = json.loads([l for l in proc.stdout.splitlines() if l.startswith("RESULT")][-1][len("RESULT"):])
-    assert r["maxV"] > 1.0e4, "the column should carry a lateral force"
+    # WP-302: 5 kN, not the source's 10 kN: without -implexReport explicit (absent in the
+    # fork) the peak lateral force of this path is 9.2 kN; the check only guards that the
+    # column carries a real lateral force
+    assert r["maxV"] > 5.0e3, "the column should carry a lateral force"
     assert r["save"] > 0 and r["restore"] == r["save"]
     assert r["lamRestored"], "the continuation load factor is restored"
     assert r["A"] == r["B"]
