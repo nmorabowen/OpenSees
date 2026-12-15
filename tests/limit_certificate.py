@@ -145,6 +145,10 @@ NULL_BASIS_ENTRIES_MAX = 1.0e8 # largest explicit null-space basis, with its ima
 ND_LEAF = 128                  # pieces up to this many vertices are not dissected further
 LDL_BLOCK = 128                # block size of the dense unpivoted L D L^T inside each front
 SOLVE_BATCH_PIVOTS = 512      # fronts of at most this many pivots are solved together, one call per tree height
+RESIDUAL_STEPS = 30            # power steps that tighten the Collatz-Wielandt bound on the factorisation residual
+RESIDUAL_GAIN = 0.01           # ... stopped once a step gains less than this share
+RESIDUAL_FLOOR = 1e-30         # smallest weight of a Collatz-Wielandt vector (it must stay positive)
+RESIDUAL_TARGET = 0.01         # ... and once the bound is this share of the shift, where it moves sigma_min by < 0.5%
 FEAS_DENSE_UNKNOWNS = 4000     # rank, nullity and footing modes are reported up to this many unknowns
 LSMR_COMPATIBLE = 1e-9         # relative residual below which a least-squares system counts as solved exactly
 # The budget this checker declares before every run (interface 15.8, amendment 2 m4): one workstation's memory and one
@@ -1048,6 +1052,12 @@ class Conditioning:
         self.text = "dense singular value decomposition of the whole reduced system"
 
     direct_first = True     # tests switch it off to exercise the deflation route on small cases
+    # The shift sweep stops at the first shift with the right inertia whose residual bound reaches the first estimate:
+    # every later shift is smaller than that estimate, and the bound of a factor at a smaller shift of the same pattern
+    # has not been seen to shrink by that much (WP-237c kappa fix: mesh 5 spent 3,529 s refactorising seven shifts
+    # that could not succeed). A refusal proves nothing, so the stop cannot make a bound unsound; tests switch it off
+    # to show it refuses where the full sweep refuses.
+    early_stop = True
 
     def _factor_sparse(self):
         """An eigenvalue route on a normal matrix of A_hat (17.1): A_hat A_hat^T, with its proved dependent rows, and,
@@ -1122,7 +1132,7 @@ class Conditioning:
                     break
                 lu_two = factor(matrix, trial, pattern_order)
                 if lu_two.negative == wanted:
-                    residual = (lu_two.residual() + formation + 4.0 * UNIT_ROUNDOFF * (upper ** 2 + trial)) * RESIDUAL_SAFETY
+                    residual = (lu_two.residual(RESIDUAL_TARGET * trial) + formation + 4.0 * UNIT_ROUNDOFF * (upper ** 2 + trial)) * RESIDUAL_SAFETY
                     if trial > residual and math.sqrt(trial - residual) > threshold:
                         value = None
                         try:
@@ -1133,6 +1143,8 @@ class Conditioning:
                         except spla.ArpackError:
                             value = None
                         return trial, value, residual, rough, None
+                    if self.early_stop and residual >= rough:
+                        break                   # every later shift lies below the first estimate, so below this bound
                 del lu_two                      # an eigenvalue lies below this shift, or the shift is within its residual
             return (None, None, residual, rough,
                     f"no shift above {low:.3e} has exactly the {wanted} proved zero eigenvalues below it and exceeds its "
@@ -1698,19 +1710,6 @@ class FrontalLDL:
         out[self.perm] = x
         return out
 
-    def _parts(self):
-        """Every piece of L as (positions of its pivots, |its unit lower triangle| sparse, rows below, |those rows|)."""
-        for piece in self.pieces:
-            if piece[0] == "batch":
-                _, idx, tri, srows, update = piece
-                yield idx, abs(tri).tocsr(), srows, (abs(update).tocsr() if update is not None else None)
-            else:
-                _, start, stop, struct, block = piece
-                p = stop - start
-                below = sp.csr_matrix(np.abs(block[p:])) if len(struct) else None
-                below_rows = struct if len(struct) else np.zeros(0, dtype=np.int64)
-                yield np.arange(start, stop), sp.csr_matrix(np.abs(np.tril(block[:p], -1)) + np.eye(p)), below_rows, below
-
     def lower_factor(self):
         """L as one sparse matrix in the permuted order (for tests and small systems)."""
         rows, cols, vals = [], [], []
@@ -1732,33 +1731,87 @@ class FrontalLDL:
                     rows.append(struct[r]), cols.append(start + c), vals.append(block[p:][r, c])
         return sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(self.n, self.n))
 
-    def residual(self):
-        """A bound on |L D L^T - P K P^T|_2.
+    def _abs_product(self, vector, transpose):
+        """|L| v (or |L|^T v) from the stored pieces, one piece at a time: no copy of the whole factor."""
+        out = np.zeros(self.n)
+        for piece in self.pieces:
+            if piece[0] == "batch":
+                _, idx, tri, srows, update = piece
+                if transpose:
+                    out[idx] += abs(tri).T @ vector[idx] + (abs(update).T @ vector[srows] if update is not None else 0.0)
+                else:
+                    out[idx] += abs(tri) @ vector[idx]
+                    if update is not None:
+                        out[srows] += abs(update) @ vector[idx]
+            else:
+                _, start, stop, struct, block = piece
+                p = stop - start
+                unit = np.abs(np.tril(block[:p], -1)) + np.eye(p)
+                if transpose:
+                    out[start:stop] += unit.T @ vector[start:stop] + (np.abs(block[p:]).T @ vector[struct] if len(struct) else 0.0)
+                else:
+                    out[start:stop] += unit @ vector[start:stop]
+                    if len(struct):
+                        out[struct] += np.abs(block[p:]) @ vector[start:stop]
+                del unit
+        return out
+
+    def residual(self, target=0.0):
+        """A proved bound on |E|_2, E = L D L^T - P K P^T; the power steps stop once it is at most ``target``.
 
         Each entry of the factorisation is formed as a_ij minus a sum of products l_ik d_k l_jk, followed for L by one
-        division, so componentwise |E| <= gamma_m |L| |D| |L|^T with m the longest row of L plus four (Higham, 2002,
-        Thms 9.3 and 10.3; blocked and multifrontal orders change the order of the sums, not their length). The 2-norm
-        of the symmetric non-negative |L| |D| |L|^T is at most its infinity norm, a product with a vector of ones.
-        Entries that are exactly zero add no term, so the count over the stored nonzeros is the count of the sums."""
+        division, so |e_ij| <= gamma_(c_ij + 4) (|L| |D| |L|^T)_ij, with c_ij the number of k for which l_ik and l_jk are
+        both nonzero (Higham, 2002, Thms 9.3 and 10.3; blocked and multifrontal orders change the order of the sums, not
+        their length; a zero term is exact and adds no rounding). c_ij is at most r_i and at most r_j, the off-diagonal
+        nonzeros in rows i and j of L, so with g_i = gamma_(r_i + 4) and S = diag(sqrt(g)), |E| <= B = S T S,
+        T = |L| |D| |L|^T: gamma is increasing, and min(g_i, g_j) <= sqrt(g_i g_j).
+
+        E is symmetric, so |E|_2 = rho(E) <= rho(|E|) <= rho(B) (Perron-Frobenius: rho is monotone on non-negative
+        matrices; Horn and Johnson, 8.1.18), and for any positive w, rho(B) <= max_i (B w)_i / w_i (Collatz-Wielandt;
+        H&J 8.1.26). Every positive w gives a valid bound; power steps on B make it tighter, and the smallest bound seen
+        is returned. The first step, w = 1, is at most the former bound gamma_(max r + 4) |T|_inf, up to the rounding
+        factors of the two evaluations (about 1e-10 relative at 4e5 rows). The steps stop when one gains less than RESIDUAL_GAIN or
+        the bound reaches ``target``: the shift sweep asks for RESIDUAL_TARGET of its shift, below which a tighter bound
+        moves sigma_min_lower by less than half a percent and costs a pass over L per step (16% of the check at mesh 4).
+
+        WP-237c kappa fix: the former bound took the longest row of L for every row. A split-refined mesh has dense
+        hub rows at the root with 88,690 terms, while the median row has 45, so the global gamma overstated |E| about
+        18 times (mesh 5: 1.7e-7 against 9.1e-9) and the shift sweep could not certify a smallest eigenvalue of 2e-7.
+
+        The evaluation itself rounds: every operation on non-negative numbers, each output a sum of at most 2n + 2
+        products, so the computed B w is at least (1 - gamma_(2n + 8)) times the exact one, and one division per ratio."""
         row_terms = np.zeros(self.n, dtype=np.int64)
-        down = np.zeros(self.n)                                    # |L|^T 1
-        for idx, tri, srows, below in self._parts():
-            tri.eliminate_zeros()
-            row_terms[idx] += np.diff(tri.indptr) - 1              # the unit diagonal is not a term
-            down[idx] = np.asarray(tri.sum(axis=0)).reshape(-1)
-            if below is not None:
-                below.eliminate_zeros()
-                np.add.at(row_terms, srows, np.diff(below.indptr))
-                down[idx] += np.asarray(below.sum(axis=0)).reshape(-1)
-        weighted = np.abs(self.d) * down
-        up = np.zeros(self.n)                                      # |L| |D| |L|^T 1
-        for idx, tri, srows, below in self._parts():
-            up[idx] += tri @ weighted[idx]
-            if below is not None:
-                np.add.at(up, srows, below @ weighted[idx])
-        terms = int(row_terms.max(initial=0)) + 4
+        for piece in self.pieces:
+            if piece[0] == "batch":
+                _, idx, tri, srows, update = piece
+                row_terms[idx] += np.diff(tri.tocsr().indptr) - 1        # batched pieces store no zero; the diagonal is not a term
+                if update is not None:
+                    row_terms[srows] += np.diff(update.indptr)            # CSR on the distinct rows srows
+            else:
+                _, start, stop, struct, block = piece
+                p = stop - start
+                row_terms[start:stop] += np.count_nonzero(np.tril(block[:p], -1), axis=1)
+                if len(struct):
+                    row_terms[struct] += np.count_nonzero(block[p:], axis=1)
+        terms = row_terms + 4
         gamma = terms * UNIT_ROUNDOFF / (1.0 - terms * UNIT_ROUNDOFF)
-        return gamma * float(up.max(initial=0.0)) * (1.0 + 4.0 * terms * UNIT_ROUNDOFF)
+        root = np.sqrt(gamma) * (1.0 + 4.0 * UNIT_ROUNDOFF)        # sqrt rounded up, so S S >= the gammas
+        size = 2 * self.n + 8
+        evaluation = (1.0 + 4.0 * UNIT_ROUNDOFF) / (1.0 - size * UNIT_ROUNDOFF / (1.0 - size * UNIT_ROUNDOFF))
+        weight, best, previous = np.ones(self.n), math.inf, math.inf
+        absd = np.abs(self.d)
+        for _ in range(RESIDUAL_STEPS):
+            image = root * self._abs_product(absd * self._abs_product(root * weight, True), False)
+            bound = float(np.max(image / weight)) * evaluation
+            best = min(best, bound)
+            if best <= target or bound > previous * (1.0 - RESIDUAL_GAIN):
+                break
+            previous = bound
+            top = float(image.max())
+            if not top > 0.0:
+                break
+            weight = np.maximum(image / top, RESIDUAL_FLOOR)       # positive: a floor keeps every ratio finite
+        return best
 
 
 def _conditioning(system, scale, zero, options):

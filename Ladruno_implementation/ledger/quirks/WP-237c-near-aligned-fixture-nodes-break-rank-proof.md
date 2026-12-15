@@ -29,9 +29,7 @@ date: 2026-12-14
 - The refusal now reads `conditioning`: when block singular values in the grey band account for every row the
   blocks did not prove, no basis of any size proves those rows, so the checker no longer blames the basis room.
   Its detail names the count and the largest grey value.
-- The 33 GiB estimate is gone, since the estimate now takes one eigenvalue (implementations fragment
-  `WP-237c-kappa-stage-capacity.md`). Mesh 5 still stops at `kappa_bound`, at 10.1 GB peak after 4,003 s. The
-  stop is now an honest `conditioning` refusal: on the deflated `A_K A_K^T`, the LDL^T backward-error bound
-  (3.47e-7) is larger than the smallest-eigenvalue estimate (2.02e-7), so no shift can be certified. The shift
-  sweep spends 3,529 s refactorising. Certifying it needs a factorisation with a smaller backward error on
-  `A_K A_K^T`. A tolerance change would not do.
+- The 33 GiB estimate is gone, since the estimate now takes one eigenvalue. The next stop, an LDL^T residual bound
+  (3.47e-7) above the smallest eigenvalue (2.02e-7), came from the bound and not the factor: one global gamma, set
+  by the 88,690-term hub rows, was applied to every row. With a per-row gamma and a Collatz-Wielandt bound, mesh 5
+  certifies at kappa_eq = 135,921 (816 s, 9.57 GB). See `WP-237c-kappa-stage-capacity.md`.

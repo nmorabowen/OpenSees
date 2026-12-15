@@ -2351,3 +2351,55 @@ def test_grey_band_rows_are_refused_as_conditioning_whatever_the_basis_room(monk
     matrix, rhs, scale, zero = near_dependent_block(0.0)
     none = lc.Conditioning(matrix, rhs, scale, zero, dense_entries_max=0, block_entries_max=100)
     assert none.kappa is None and none.refusal["kind"] == "capacity" and "grey" not in none.refusal["detail"]
+
+
+def test_factor_residual_bound_counts_each_row_and_covers_the_residual():
+    """WP-237c kappa fix 2, the bound: |E|_2 <= rho(S T S), S = diag(sqrt(gamma_(r_i + 4))), T = |L| |D| |L|^T, bounded by
+    Collatz-Wielandt. On a mesh-like matrix with a few dense hub rows (the root of a split-refined mesh) the hub rows'
+    long sums no longer set gamma for every row: the bound still covers the residual formed in exact terms, and it is
+    at least twice below the former gamma_(max r + 4) |T|_inf (18 times on the refined mesh 5)."""
+    import scipy.sparse as sp
+    laplacian = grid_laplacian(7)
+    n = laplacian.shape[0]
+    rng = np.random.default_rng(5)
+    hub = sp.lil_matrix((n, n))
+    for h in range(3):                                   # three hub unknowns coupled to every node, weakly
+        hub[h, :] = 0.05 * rng.random(n)
+    hub = hub.tocsr()
+    matrix = (laplacian + hub + hub.T + sp.diags(np.full(n, 3.0))).tocsc()
+    for shift in (0.0, 2.0):
+        shifted = (matrix - shift * sp.identity(n)).tocsc()
+        factor = lc.FrontalLDL(shifted, lc.nested_dissection(shifted, leaf=8))
+        lower = factor.lower_factor().toarray()
+        error = lower @ np.diag(factor.d) @ lower.T - shifted[factor.perm][:, factor.perm].toarray()
+        bound = factor.residual()
+        assert np.linalg.norm(error, 2) <= bound
+        terms = np.count_nonzero(lower, axis=1) - 1 + 4
+        gamma = terms.max() * lc.UNIT_ROUNDOFF / (1.0 - terms.max() * lc.UNIT_ROUNDOFF)
+        former = gamma * float((np.abs(lower) @ np.diag(np.abs(factor.d)) @ np.abs(lower).T).sum(axis=1).max())
+        assert bound <= former / 2.0, (bound, former)
+
+
+def test_shift_sweep_stops_where_the_full_sweep_refuses(monkeypatch):
+    """WP-237c kappa fix 2, the early stop: once a shift with the right inertia has a residual bound at or above the
+    first estimate, the sweep refuses without refactorising the smaller shifts, with the same refusal as the full sweep.
+    A residual bound that never shrinks (a constant here) is the case: two factorisations per search, not eight."""
+    matrix, rhs, scale, zero = near_dependent_block(0.0)
+    plain = lc.Conditioning(matrix, rhs, scale, zero, dense_entries_max=0)
+    assert plain.refusal is None and plain.kappa is not None
+    monkeypatch.setattr(lc.FrontalLDL, "residual", lambda self, target=0.0: 1.0)
+    real, made = lc.FrontalLDL.__init__, []
+
+    def counted(self, *args, **kwargs):
+        made.append(1)
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(lc.FrontalLDL, "__init__", counted)
+    outcomes = {}
+    for stop in (False, True):
+        monkeypatch.setattr(lc.Conditioning, "early_stop", stop)
+        made.clear()
+        item = lc.Conditioning(matrix, rhs, scale, zero, dense_entries_max=0)
+        outcomes[stop] = (item.refusal, len(made))
+    assert outcomes[True][0] == outcomes[False][0] and outcomes[True][0]["stage"] == "kappa_bound"
+    assert "no shift above" in outcomes[True][0]["detail"]
+    assert outcomes[True][1] < outcomes[False][1] - 6, outcomes
