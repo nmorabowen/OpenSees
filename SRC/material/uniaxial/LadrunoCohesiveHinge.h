@@ -70,6 +70,7 @@
 #include <UniaxialMaterial.h>
 #include <LadrunoImplexClock.h>
 #include <LadrunoCohesiveHingeKernel.h>
+#include <LadrunoStateSlots.h>   // Ladruno WP-302b: ladrunoSnapshot
 #include <vector>
 
 class LadrunoCohesiveHinge : public UniaxialMaterial
@@ -207,6 +208,19 @@ class LadrunoCohesiveHinge : public UniaxialMaterial
   // stored history sensitivities of gradIndex and strainGradient on the jump.
   void sensitivityPass(int gradIndex, double strainGradient,
                        double& dStress, double& dTangent, double* dTrialState);
+
+  // Ladruno WP-302b: ladrunoSnapshot copies of the committed state, with the
+  // trial outputs a commit leaves (the next step's predictor reads Ttangent)
+  // and the WP-267 history sensitivities. The IMPL-EX clock's latch is trial
+  // state (reopened); its mode and cap are parameters.
+  struct SnapSaved {
+    double kappaMax, kappaMaxOld, strain, stress, work, dtimeCommit;
+    int    implexSteps;
+    double P_axial;
+    double Tstrain, Tstress, Ttangent, TkappaMax, Twork;
+    std::vector<double> SHV;
+  };
+  LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken; never copied
 };
 
 #endif

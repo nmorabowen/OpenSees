@@ -190,7 +190,7 @@ LadrunoCohesiveHinge::LadrunoCohesiveHinge(int tag, double mc, double gf,
     CkappaMax(0.0), CkappaMax_old(0.0), Cstrain(0.0), Cstress(0.0), Cwork(0.0),
     dtime_n_commit(0.0), implexCommittedSteps(0),
     Tstrain(0.0), Tstress(0.0), Ttangent(0.0), TkappaMax(0.0), Twork(0.0),
-    parameterID(0)
+    parameterID(0), snap(0)   // Ladruno WP-302b
 {
   computeDerived();
   Ttangent = Kpen;
@@ -204,13 +204,14 @@ LadrunoCohesiveHinge::LadrunoCohesiveHinge()
     CkappaMax(0.0), CkappaMax_old(0.0), Cstrain(0.0), Cstress(0.0), Cwork(0.0),
     dtime_n_commit(0.0), implexCommittedSteps(0),
     Tstrain(0.0), Tstress(0.0), Ttangent(0.0), TkappaMax(0.0), Twork(0.0),
-    parameterID(0)
+    parameterID(0), snap(0)   // Ladruno WP-302b
 {
   // parameters arrive via recvSelf -> computeDerived
 }
 
 LadrunoCohesiveHinge::~LadrunoCohesiveHinge()
 {
+  if (snap != 0) delete snap;   // Ladruno WP-302b
 }
 
 double LadrunoCohesiveHinge::getPMMultiplier(void) const
@@ -591,6 +592,12 @@ int LadrunoCohesiveHinge::getResponse(int responseID, Information& matInfo)
 int LadrunoCohesiveHinge::setParameter(const char** argv, int argc, Parameter& param)
 {
   if (argc < 1) return -1;
+  // Ladruno WP-302b: ladrunoSnapshot (ids ID0+1..3 = 91001..91003, clear of 1..8)
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE)
+    return LadrunoSnapshotProbe::vouch(param, static_cast<UniaxialMaterial*>(this));
+  if (snapOp != 0)
+    return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
   if (strcmp(argv[0], "Mc") == 0)      { param.setValue(Mc);      return param.addObject(1, this); }
   if (strcmp(argv[0], "Gf") == 0)      { param.setValue(Gf);      return param.addObject(2, this); }
   if (strcmp(argv[0], "Kpen") == 0)    { param.setValue(Kpen);    return param.addObject(3, this); }
@@ -604,6 +611,42 @@ int LadrunoCohesiveHinge::setParameter(const char** argv, int argc, Parameter& p
 
 int LadrunoCohesiveHinge::updateParameter(int paramID, Information& info)
 {
+  // Ladruno WP-302b: ladrunoSnapshot save / restore / clear
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap != 0 && paramID > id0 && paramID <= id0 + 3) {
+    if (paramID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved& s = snap->saveSlot();
+      s.kappaMax = CkappaMax; s.kappaMaxOld = CkappaMax_old;
+      s.strain = Cstrain; s.stress = Cstress; s.work = Cwork;
+      s.dtimeCommit = dtime_n_commit; s.implexSteps = implexCommittedSteps;
+      s.P_axial = P_axial;
+      s.Tstrain = Tstrain; s.Tstress = Tstress; s.Ttangent = Ttangent;
+      s.TkappaMax = TkappaMax; s.Twork = Twork;
+      s.SHV = SHV;
+      return 0;
+    }
+    if (paramID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved* s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoCohesiveHinge (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      CkappaMax = s->kappaMax; CkappaMax_old = s->kappaMaxOld;
+      Cstrain = s->strain; Cstress = s->stress; Cwork = s->work;
+      dtime_n_commit = s->dtimeCommit; implexCommittedSteps = s->implexSteps;
+      P_axial = s->P_axial;
+      // the trial state as the commit left it (not recomputed: under IMPL-EX a
+      // re-trial at Cstrain extrapolates, and the predictor reads Ttangent)
+      Tstrain = s->Tstrain; Tstress = s->Tstress; Ttangent = s->Ttangent;
+      TkappaMax = s->TkappaMax; Twork = s->Twork;
+      SHV = s->SHV;
+      implexClock.reopen();
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
   switch (paramID) {
     case 1: Mc = info.theDouble; computeDerived(); return 0;
     case 2: Gf = info.theDouble; computeDerived(); return 0;

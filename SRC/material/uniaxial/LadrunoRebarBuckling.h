@@ -59,6 +59,7 @@
 #define LadrunoRebarBuckling_h
 
 #include <UniaxialMaterial.h>
+#include <LadrunoStateSlots.h>   // Ladruno WP-302b: ladrunoSnapshot
 
 class LadrunoRebarBuckling : public UniaxialMaterial
 {
@@ -184,6 +185,24 @@ class LadrunoRebarBuckling : public UniaxialMaterial
   void   restraightenBranch(double eps, double sBare, double kBare);
 
   int parameterID;
+
+  // Ladruno WP-302b: ladrunoSnapshot copies of the wrapper's OWN state (the
+  // committed variables and their trial twins / outputs as the commit left
+  // them); save / restore / clear are also forwarded to theBar, which keeps its own.
+  struct SnapSaved {
+    double CmaxTenStrain, CmaxTenStress, CfStarL, CfStarLcross;
+    int    Cbranch;
+    double Cstrain, Cstress, Ctangent, Cr, Cenergy, Cg, Cg_law;
+    double Ce_rev, Cs_rev, Ce_cross_rs, Cf_bare_cross, CL_rs;
+    double Ce_reentry, Cg_law_reentry, Cg_reentry, Ce_bow, Cg_bow;
+    double TmaxTenStrain, TmaxTenStress, TfStarL, TfStarLcross;
+    int    Tbranch;
+    double Tg, Tg_law;
+    double Te_rev, Ts_rev, Te_cross_rs, Tf_bare_cross, TL_rs;
+    double Te_reentry, Tg_law_reentry, Tg_reentry, Te_bow, Tg_bow;
+    double Tstrain, Tstress, Ttangent, Tr;
+  };
+  LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken; never copied
 };
 
 #endif

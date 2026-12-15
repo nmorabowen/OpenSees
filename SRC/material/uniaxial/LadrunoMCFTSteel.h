@@ -44,6 +44,7 @@
 
 #include <UniaxialMaterial.h>
 #include "../nD/LadrunoMCFTKernel.h"
+#include <LadrunoStateSlots.h>   // Ladruno WP-302b: ladrunoSnapshot
 
 class LadrunoMCFTSteel : public UniaxialMaterial
 {
@@ -75,10 +76,18 @@ class LadrunoMCFTSteel : public UniaxialMaterial
     int recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker);
     void Print(OPS_Stream &s, int flag = 0);
 
+    // Ladruno WP-302b: ladrunoSnapshot (named copies of the committed state)
+    int setParameter(const char **argv, int argc, Parameter &param);
+    int updateParameter(int parameterID, Information &info);
+
   private:
     ladruno_mcft::Steel steel;
     double epC, epsC;        // committed plastic strain, committed strain
     double epsT, sigT, EtT;  // trial
+
+    // Ladruno WP-302b: ladrunoSnapshot copies of the committed state
+    struct SnapSaved { double epC, epsC, epsT, sigT, EtT; };
+    LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken; never copied
 };
 
 #endif

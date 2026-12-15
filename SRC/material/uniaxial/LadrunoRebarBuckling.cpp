@@ -240,7 +240,7 @@ LadrunoRebarBuckling::LadrunoRebarBuckling(int tag, UniaxialMaterial& bar,
     theBar(0), model(model_), lsr(lsr_), alpha(alpha_),
     gaReduction(gaReduction_), gaFsuFrac(gaFsuFrac_), fy(fy_), E(E_),
     restraightenMode(restraightenMode_), restraightenC(restraightenC_),
-    parameterID(0)
+    parameterID(0), snap(0)   // Ladruno WP-302b
 {
   theBar = bar.getCopy();
   if (theBar == 0) {
@@ -267,7 +267,7 @@ LadrunoRebarBuckling::LadrunoRebarBuckling()
     theBar(0), model(MODEL_DM), lsr(0.0), alpha(1.0),
     gaReduction(0.0), gaFsuFrac(0.5), fy(0.0), E(0.0),
     restraightenMode(RS_C), restraightenC(1.0),
-    parameterID(0)
+    parameterID(0), snap(0)   // Ladruno WP-302b
 {
   // theBar is built by recvSelf via the broker.
   LRB_INIT_STATE();
@@ -279,6 +279,8 @@ LadrunoRebarBuckling::~LadrunoRebarBuckling()
 {
   if (theBar)
     delete theBar;
+  if (snap != 0)
+    delete snap;   // Ladruno WP-302b
 }
 
 // ===========================================================================
@@ -961,6 +963,26 @@ int LadrunoRebarBuckling::setParameter(const char** argv, int argc, Parameter& p
   if (argc < 1)
     return -1;
 
+  // Ladruno WP-302b: ladrunoSnapshot, claimed before the catch-all forward
+  // below. The wrapper vouches for itself and probes the bar (a bar that has not
+  // opted in is refused, naming its class); save / restore / clear add the
+  // wrapper (ids 91001..91003, clear of 1..3) and go on to the bar.
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouch(param, static_cast<UniaxialMaterial*>(this));
+    if (theBar == 0)
+      LadrunoSnapshotProbe::refuse(param, "LadrunoRebarBuckling has no wrapped bar");
+    else
+      LadrunoSnapshotProbe::probe(param, theBar, "uniaxialMaterial", "wrapped bar", argv, argc);
+    return 0;
+  }
+  if (snapOp != 0) {
+    param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    if (theBar != 0)
+      theBar->setParameter(argv, argc, param);
+    return 0;
+  }
+
   if (strcmp(argv[0], "lsr") == 0) {
     param.setValue(lsr);
     return param.addObject(1, this);
@@ -980,6 +1002,44 @@ int LadrunoRebarBuckling::setParameter(const char** argv, int argc, Parameter& p
 
 int LadrunoRebarBuckling::updateParameter(int parameterID, Information& info)
 {
+  // Ladruno WP-302b: ladrunoSnapshot save / restore / clear of the wrapper's
+  // own state (theBar answers its own ids)
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap != 0 && parameterID > id0 && parameterID <= id0 + 3) {
+#define LRB_SNAP_FIELDS(X)                                                      \
+    X(CmaxTenStrain) X(CmaxTenStress) X(CfStarL) X(CfStarLcross) X(Cbranch)     \
+    X(Cstrain) X(Cstress) X(Ctangent) X(Cr) X(Cenergy) X(Cg) X(Cg_law)          \
+    X(Ce_rev) X(Cs_rev) X(Ce_cross_rs) X(Cf_bare_cross) X(CL_rs)                \
+    X(Ce_reentry) X(Cg_law_reentry) X(Cg_reentry) X(Ce_bow) X(Cg_bow)           \
+    X(TmaxTenStrain) X(TmaxTenStress) X(TfStarL) X(TfStarLcross) X(Tbranch)     \
+    X(Tg) X(Tg_law) X(Te_rev) X(Ts_rev) X(Te_cross_rs) X(Tf_bare_cross) X(TL_rs) \
+    X(Te_reentry) X(Tg_law_reentry) X(Tg_reentry) X(Te_bow) X(Tg_bow)           \
+    X(Tstrain) X(Tstress) X(Ttangent) X(Tr)
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved& s = snap->saveSlot();
+#define LRB_SNAP_SAVE(f) s.f = f;
+      LRB_SNAP_FIELDS(LRB_SNAP_SAVE)
+#undef LRB_SNAP_SAVE
+      return 0;
+    }
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved* s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoRebarBuckling (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      // committed AND trial exactly as saved (setTrialStrain short-circuits on
+      // an unchanged strain, so the trial outputs must be the commit's)
+#define LRB_SNAP_RESTORE(f) f = s->f;
+      LRB_SNAP_FIELDS(LRB_SNAP_RESTORE)
+#undef LRB_SNAP_RESTORE
+      return 0;
+    }
+#undef LRB_SNAP_FIELDS
+    snap->clear();
+    return 0;
+  }
   switch (parameterID) {
   case 1: lsr           = info.theDouble; return 0;
   case 2: alpha         = info.theDouble; return 0;
