@@ -142,12 +142,8 @@ physically the same input.
   (A != B from the first step). LadrunoSolidShell, LadrunoQuad and LadrunoBrick now save the
   trial `alpha`; LadrunoBrick showed no difference on its EAS test, so for it the change is a
   guard.
-- **DisplacementControl is not bitwise across a restore unless re-issued.** Restore marks the
-  domain changed, and the fork's DisplacementControl (WP-220, `ladrunoRemoveUnbalance`) then
-  recomputes its reference load `phat = R(lambda+1) - R(lambda)` at the restored lambda instead
-  of at lambda = 0. The first step after the restore differs by about 1 ulp. A plain
-  `domainChange()` without a snapshot does the same. LoadControl, or re-issuing the integrator
-  every step (as the NE storey driver does), is bitwise. The tests re-issue it.
+- **DisplacementControl** across a restore: see "One known non-bitwise case" above. The
+  WP-302b membrane test re-issues the integrator every step.
 - **Tests.** One bitwise save -> run -> restore -> rerun case per family is in
   `tests/test_ladruno_snapshot.py`:
   - 2D: LadrunoQuad eas/ssp with LadrunoCST in LadrunoJ2 plane strain;
