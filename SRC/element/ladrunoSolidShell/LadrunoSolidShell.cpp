@@ -88,6 +88,7 @@ LadrunoSolidShell::LadrunoSolidShell()
     j0det(0.0), easBuilt(false), trialRefused(false), trialRc(0),
     load(0), Ki(0)
 {
+  snap = 0;   // ladrunoSnapshot copies (allocated on first use; WP-302b)
   alpha.Zero();
   alphaCommit.Zero();
   for (int i = 0; i < 8; i++) {
@@ -112,6 +113,7 @@ LadrunoSolidShell::LadrunoSolidShell(int tag,
     j0det(0.0), easBuilt(false), trialRefused(false), trialRc(0),
     load(0), Ki(0)
 {
+  snap = 0;   // ladrunoSnapshot copies (allocated on first use; WP-302b)
   alpha.Zero();
   alphaCommit.Zero();
 
@@ -160,6 +162,7 @@ LadrunoSolidShell::~LadrunoSolidShell()
   }
   if (load != 0) delete load;
   if (Ki != 0) delete Ki;
+  if (snap != 0) delete snap;   // ladrunoSnapshot copies (WP-302b)
 }
 
 //----------------------------------------------------------------------
@@ -1353,7 +1356,8 @@ int LadrunoSolidShell::getResponse(int responseID, Information &eleInfo)
 // mesh made only of this element a staged material (LadrunoHS, PDMY, ...) never
 // left stage 0, with one console warning. 'material k <args>' addresses GP k
 // (1-based); every other name, materialState included, is a broadcast
-// (LadrunoElementShell.h). No element updateParameter: Parameter::update calls
+// (LadrunoElementShell.h). The element's updateParameter answers only the
+// ladrunoSnapshot ids (WP-302b); for every other name Parameter::update calls
 // the materials that registered themselves. Ki is not dropped (quad, stdBrick
 // and LadrunoQuad keep theirs too).
 // The broker ctor leaves materialPointers 0 until recvSelf, hence the guard.
@@ -1364,7 +1368,57 @@ LadrunoSolidShell::setParameter(const char **argv, int argc, Parameter &param)
 {
   if (argc < 1 || materialPointers == 0)
     return -1;
+
+  // ladrunoSnapshot (WP-302b): the element keeps alphaCommit; every Gauss-point
+  // material must keep its own. Claimed before the broadcast below.
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouchElement(param, static_cast<Element *>(this));
+    LadrunoSnapshotProbe::probeAll(param, materialPointers, numGP, "nDMaterial", "material point", argv, argc);
+    return 0;
+  }
+  if (snapOp != 0) {
+    int res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    LadrunoShell::forwardToMaterials(materialPointers, numGP, argv, argc, param);
+    return res;
+  }
+
   if (LadrunoShell::isMaterialPointToken(argv[0]))
     return LadrunoShell::forwardToMaterialPoint(materialPointers, numGP, false, argv, argc, param);
   return LadrunoShell::forwardToMaterials(materialPointers, numGP, argv, argc, param);
+}
+
+// ladrunoSnapshot (WP-302b): save / restore / clear the EAS alphaCommit and the
+// trial alpha at the save. Restore makes them the committed and the trial
+// enhanced parameter (the inner Newton of the next formANS starts from alpha,
+// which any formANS pass after the commit has already moved). Every other id is the
+// materials' (they register themselves), so the element declines it.
+int
+LadrunoSolidShell::updateParameter(int parameterID, Information &info)
+{
+  const int snapId0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap == 0 || parameterID <= snapId0 || parameterID > snapId0 + 3)
+    return -1;
+  if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+    snap->saveSlot().alphaCommit = alphaCommit;
+    snap->saveSlot().alpha = alpha;   // the inner Newton's starting guess (see SnapSaved)
+    return 0;
+  }
+  if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+    const SnapSaved *s = snap->find();
+    if (s == 0) {
+      opserr << "LadrunoSolidShell " << this->getTag() << " ladrunoRestoreState: no saved state '"
+             << snap->slot().c_str() << "'\n";
+      return -1;
+    }
+    if (s->alphaCommit.Size() == alphaCommit.Size()) {
+      alphaCommit = s->alphaCommit;
+      // the trial alpha the saved run would have started its next step from;
+      // the second RESTORE (after dom->update() moved it) puts it back
+      alpha = (s->alpha.Size() == alpha.Size()) ? s->alpha : alphaCommit;
+    }
+    return 0;
+  }
+  snap->clear();
+  return 0;
 }
