@@ -68,6 +68,13 @@ load-pattern and constraint state (incl. the LadrunoContactHandler's contact his
 multipliers, and the LadrunoMPM LoadPattern's particles), recorders. In a parallel run each process keeps its own
 subdomain.
 
+**One known non-bitwise case.** Restore ends with `domainChange()`, and the fork's
+`DisplacementControl` (WP-220, `ladrunoRemoveUnbalance`) then recomputes its reference
+unbalance `R(lambda+1) - R(lambda)` at the restored lambda instead of at lambda = 0. The first
+step after a restore then differs by about 1 ulp. A plain `domainChange` reproduces it without
+any snapshot. `LoadControl`, or re-issuing the integrator before the next step (as the
+continuation test does), avoids it.
+
 **Tests.** `tests/test_ladruno_snapshot.py` (Abell's: a 3-brick column with LadrunoUniaxialJ2
 bars, LadrunoConcrete3D implicit and `-implex`, ASDConcrete3D `-implex`, default and named slots,
 bitwise; the DisplacementControl/shear-retention case) and `tests/test_ladruno_snapshot_refusal.py`
