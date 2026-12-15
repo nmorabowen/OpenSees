@@ -130,6 +130,7 @@ LadrunoQuad::LadrunoQuad(int tag, int nd1, int nd2, int nd3, int nd4,
   for (int i = 0; i < 4; i++)
     theNodes[i] = 0;
   for (int i = 0; i < 4; i++) { hgShadow[i] = 0; hgShadowDmg[i] = 0; bvCdCache[i] = 0.0; bvRhoCache[i] = 0.0; bvCdValid[i] = false; }   // Ladruno (C1, WP-260b)
+  snap = 0;   // ladrunoSnapshot copies (allocated on first use; WP-302b)
 }
 
 LadrunoQuad::LadrunoQuad()
@@ -151,10 +152,12 @@ LadrunoQuad::LadrunoQuad()
   for (int i = 0; i < 4; i++)
     theNodes[i] = 0;
   for (int i = 0; i < 4; i++) { hgShadow[i] = 0; hgShadowDmg[i] = 0; bvCdCache[i] = 0.0; bvRhoCache[i] = 0.0; bvCdValid[i] = false; }   // Ladruno (C1, WP-260b)
+  snap = 0;   // ladrunoSnapshot copies (allocated on first use; WP-302b)
 }
 
 LadrunoQuad::~LadrunoQuad()
 {
+  if (snap != 0) delete snap;   // ladrunoSnapshot copies (WP-302b)
   if (theMaterial) {
     for (int i = 0; i < 4; i++)
       if (theMaterial[i]) delete theMaterial[i];
@@ -1813,6 +1816,26 @@ int LadrunoQuad::setParameter(const char **argv, int argc, Parameter &param)
   if (argc < 1)
     return -1;
 
+  // ladrunoSnapshot (WP-302b; LadrunoBrick's pattern): the element's own committed
+  // state (EAS alphaCommit, the committed shadow omega), every material point and
+  // the hourglass shadow copies. Claimed before the forall broadcast below (which
+  // would also disable the bulk-viscosity c_d cache).
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouchElement(param, static_cast<Element *>(this));
+    LadrunoSnapshotProbe::probeAll(param, theMaterial, 4, "nDMaterial", "material point", argv, argc);
+    LadrunoSnapshotProbe::probeAll(param, hgShadow, 4, "nDMaterial", "hourglass shadow", argv, argc);
+    return 0;
+  }
+  if (snapOp != 0) {
+    int res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    LadrunoShell::forwardToMaterials(theMaterial, 4, argv, argc, param);
+    for (int i = 0; i < 4; i++)
+      if (hgShadow[i] != 0)
+        hgShadow[i]->setParameter(argv, argc, param);
+    return res;
+  }
+
   if (strcmp(argv[0], "pressure") == 0)
     return param.addObject(2, this);
 
@@ -1831,6 +1854,35 @@ int LadrunoQuad::setParameter(const char **argv, int argc, Parameter &param)
 
 int LadrunoQuad::updateParameter(int parameterID, Information &info)
 {
+  const int snapId0 = LadrunoStateSlots<SnapSaved>::ID0;   // ladrunoSnapshot (WP-302b)
+  if (snap != 0 && parameterID > snapId0 && parameterID <= snapId0 + 3) {
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved &s = snap->saveSlot();
+      s.hgOmegaShadow = hgOmegaShadow;
+      s.alphaCommit = alphaCommit;
+      s.alpha = alpha;
+      return 0;
+    }
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved *s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoQuad " << this->getTag() << " ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      hgOmegaShadow = s->hgOmegaShadow;
+      if (s->alphaCommit.Size() == alphaCommit.Size()) {
+        alphaCommit = s->alphaCommit;
+        // the trial guess the next EAS solve starts from, as it stood at the save
+        // (a reactions/eleResponse after the commit moves it; WP-302b)
+        alpha = (s->alpha.Size() == alphaCommit.Size()) ? s->alpha : alphaCommit;
+      }
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
+
   switch (parameterID) {
     case -1:
       return -1;

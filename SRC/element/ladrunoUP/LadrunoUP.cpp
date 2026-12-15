@@ -275,6 +275,7 @@ LadrunoUP::LadrunoUP()
 
 LadrunoUP::~LadrunoUP()
 {
+  if (snap != 0) delete snap;   // ladrunoSnapshot copies (WP-302b)
   if (theMaterials_) {
     for (int i = 0; i < nGP_; i++)
       if (theMaterials_[i])
@@ -1944,6 +1945,22 @@ int LadrunoUP::setParameter(const char **argv, int argc, Parameter &param)
   if (argc < 1)
     return -1;
 
+  // ladrunoSnapshot (WP-302b): the element's own committed state (uDn_,
+  // hypoFeedCommit_, KcSolid_) and every GP material. Claimed before the
+  // material catch-all below.
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouchElement(param, static_cast<Element *>(this));
+    LadrunoSnapshotProbe::probeAll(param, theMaterials_, nGP_, "nDMaterial", "material point", argv, argc);
+    return 0;
+  }
+  if (snapOp != 0) {
+    int res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    for (int i = 0; i < nGP_; i++)
+      theMaterials_[i]->setParameter(argv, argc, param);
+    return res;
+  }
+
   // element permeabilities (live k̄ updates — upstream keep, bug-fixed wiring:
   // brickUP's zPerm→y-id defect is one of the §3.5 fix items)
   if (strcmp(argv[0], "xPerm") == 0) {
@@ -2097,6 +2114,46 @@ void LadrunoUP::dirtyStageCaches(void)
 
 int LadrunoUP::updateParameter(int parameterID, Information &info)
 {
+  const int snapId0 = LadrunoStateSlots<SnapSaved>::ID0;   // ladrunoSnapshot (WP-302b)
+  if (snap != 0 && parameterID > snapId0 && parameterID <= snapId0 + 3) {
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved &s = snap->saveSlot();
+      s.uDn = uDn_;
+      s.hypoFeedCommit = hypoFeedCommit_;
+      s.KcSolid = KcSolid_;
+      s.kcSolidValid = kcSolidValid_;
+      return 0;
+    }
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved *s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoUP " << this->getTag() << " ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      // committed AND trial (as revertToLastCommit leaves them)
+      if (s->uDn.Size() == uDn_.Size()) {
+        uDn_ = s->uDn;
+        if (corotActive_)
+          uDcur_ = uDn_;
+      }
+      if (s->hypoFeedCommit.size() == hypoFeedCommit_.size()) {
+        hypoFeedCommit_ = s->hypoFeedCommit;
+        if (hypoActive_)
+          hypoFeed_ = hypoFeedCommit_;
+      }
+      if (s->KcSolid.noRows() == KcSolid_.noRows() && s->KcSolid.noCols() == KcSolid_.noCols()) {
+        KcSolid_ = s->KcSolid;
+        kcSolidValid_ = s->kcSolidValid;
+      }
+      incPRowLatched_ = false;   // no residual of the restored step has run yet
+      incDtLatched_ = 0.0;
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
+
   switch (parameterID) {
     case -1:
       return -1;

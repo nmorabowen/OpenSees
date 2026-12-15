@@ -67,6 +67,7 @@
 
 #include <Element.h>
 #include <LadrunoMassCache.h>   // Ladruno (ADR-77 G2 ext)
+#include <LadrunoStateSlots.h>  // Ladruno WP-302b: ladrunoSnapshot named copies
 #include <Matrix.h>
 #include <Vector.h>
 #include <ID.h>
@@ -224,6 +225,14 @@ class LadrunoQuad : public Element
     // --- EAS (Q1/E4 Simo-Rifai) state (formulation == EAS) ---
     Vector alpha;                      // 4 enhanced parameters (trial)
     Vector alphaCommit;                // committed enhanced parameters (serialized)
+    // ladrunoSnapshot (WP-302b): the element's own committed state (the material
+    // points and the hourglass shadow copies keep theirs)
+    struct SnapSaved {
+      double hgOmegaShadow;
+      Vector alphaCommit;
+      Vector alpha;   // the TRIAL guess at the save: a query after a commit moves it (WP-302b)
+    };
+    LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken
     Matrix easJ0inv;                   // 2x2 centroid Jacobian inverse (mode map; cached)
     double easJ0det;                   // centroid Jacobian determinant j0 (cached)
     bool easDegenerate;                // scale-invariant degeneracy flag (set in buildEAStrue)

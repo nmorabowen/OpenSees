@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "LadrunoCPMLKernel.h"
+#include <LadrunoStateSlots.h>   // Ladruno WP-302b: ladrunoSnapshot named copies
 
 #ifndef ELE_TAG_LadrunoCPML
 #define ELE_TAG_LadrunoCPML 33023
@@ -210,6 +211,19 @@ private:
   Vector Qload_;
   Vector raScratch_;
   Vector rayForce_;
+
+  // ladrunoSnapshot (WP-302b): the kernel's convolution state (packState: every
+  // GP's committed and trial filter cascades, R_int/R_disp/R_vel, K_eff/C_eff,
+  // P_ext, last_dt -- what sendSelf ships) and the element's stage latch.
+  // Not in sendSelf.
+  struct SnapSaved {
+    std::vector<double> kernel;
+    std::vector<double> u0, f0;
+    bool u0Latched;
+    int stage;
+    double lastDt;
+  };
+  LadrunoStateSlots<SnapSaved>* snap = nullptr;   // null until a snapshot is taken
 };
 
 #endif // LadrunoCPML_h

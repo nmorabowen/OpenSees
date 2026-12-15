@@ -39,6 +39,7 @@
 #include <NDMaterial.h>
 #include <Matrix.h>
 #include <LadrunoElementShell.h>   // Ladruno (WP-124): shared Element-contract helpers
+#include <LadrunoStateSlots.h>   // Ladruno WP-302b: ladrunoSnapshot opt-in
 #include <Vector.h>
 #include <ID.h>
 #include <Renderer.h>
@@ -954,6 +955,19 @@ int LadrunoLST::setParameter(const char **argv, int argc, Parameter &param)
 {
   if (argc < 1)
     return -1;
+
+  // ladrunoSnapshot (WP-302b): the element keeps no committed state of its own
+  // (its material points keep theirs), so it vouches, probes every point and
+  // passes save/restore/clear on to them without adding itself. Claimed before
+  // the forall broadcast below.
+  if (strcmp(argv[0], "ladrunoSnapshotProbe") == 0) {
+    LadrunoSnapshotProbe::vouchElement(param, static_cast<Element *>(this));
+    LadrunoSnapshotProbe::probeAll(param, theMaterial, numgp, "nDMaterial", "material point", argv, argc);
+    return 0;
+  }
+  if (strcmp(argv[0], "ladrunoSaveState") == 0 || strcmp(argv[0], "ladrunoRestoreState") == 0 ||
+      strcmp(argv[0], "ladrunoClearState") == 0)
+    return LadrunoShell::forwardToMaterials(theMaterial, numgp, argv, argc, param);
 
   if (strcmp(argv[0], "pressure") == 0)
     return param.addObject(2, this);
