@@ -111,6 +111,8 @@
 // error, but on this class the comments have been wrong more often than the code.)
 #include "UWmaterials/ManzariDafalias.h"
 #include "LadrunoSANISANDKernelTypes.h"   // Ladruno WP-279: DualRecord (plain data, no templates)
+#include <LadrunoStateSlots.h>             // ladrunoSnapshot (WP-302b)
+#include <memory>                          // ladrunoSnapshot (WP-302b): the saved copies
 
 // ===========================================================================
 //  Ladruno (ADR-92 P1): the IMPL-EX option block.
@@ -1145,6 +1147,24 @@ class LadrunoSANISAND : public ManzariDafalias
     // and wired -- and inert, which is the defect class this ADR exists to fix, so
     // the echo says so. See the dispatch table at the definition.
     bool schemeReachesModifiedEuler(void) const;   // Ladruno
+
+    // ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState /
+    // ladrunoClearState [slot]. The committed state of this class is the
+    // vanilla integrator's Vectors plus about a hundred Ladruno members (IMPL-EX
+    // history, SAS-ME and CPPM bookkeeping, the dual-tangent record, the flip
+    // latches), and the class is memberwise-copyable by design (the wrappers'
+    // getCopy(void) is `*clone = *this`; the one pointer, the WP-127 trace slot,
+    // detaches on copy). So a save keeps a whole copy of the point and a restore
+    // assigns it back (keeping mLadrunoSnap): the committed AND the trial state of
+    // the save, with the runtime options as they were then. Not in the copy, both
+    // process-wide: the vanilla stage flag mElastFlag (a user setting,
+    // updateMaterialStage; the analysis never changes it) and the IMPL-EX
+    // diagnostic ledger LadrunoImplexGlobals (counters and error statistics that,
+    // by its contract, never feed the answer).
+    struct SnapSaved {
+        std::shared_ptr<NDMaterial> copy;
+    };
+    LadrunoStateSlots<SnapSaved> *mLadrunoSnap;   // null until a snapshot is taken; never copied (getCopy nulls it)
 };
 
 // Ladruno WP-104: zero the process-wide IMPL-EX diagnostic ledger

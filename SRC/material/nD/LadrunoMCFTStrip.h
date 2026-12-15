@@ -64,6 +64,7 @@
 #include <Vector.h>
 #include <Matrix.h>
 #include "LadrunoMCFTKernel.h"
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b)
 
 class LadrunoMCFTStrip : public NDMaterial
 {
@@ -106,6 +107,10 @@ class LadrunoMCFTStrip : public NDMaterial
     int recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& theBroker);
     void Print(OPS_Stream& s, int flag = 0);
 
+    // ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState / ladrunoClearState [slot]
+    int setParameter(const char** argv, int argc, Parameter& param);
+    int updateParameter(int parameterID, Information& info);
+
   private:
     void evaluateTrial(void);
 
@@ -122,6 +127,14 @@ class LadrunoMCFTStrip : public NDMaterial
 
     Vector eps, epsC, sig;
     Matrix D, Dinit;
+
+    // ladrunoSnapshot (WP-302b): the committed memory and strain; the trial
+    // state is a pure function of them (evaluateTrial), re-formed on restore
+    struct SnapSaved {
+      ladruno_mcft::Hist hC;
+      double epsC[3];
+    };
+    LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken (WP-302b)
 };
 
 #endif

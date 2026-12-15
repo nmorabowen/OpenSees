@@ -1466,7 +1466,8 @@ LadrunoSANISAND::LadrunoSANISAND(int tag, int classTag, double G0, double nu, do
     mPrimed(false),                                                                   // Ladruno ADR-92 P2-7
     mImplexCommitRefusedLatch(false),                                                 // Ladruno WP-99 (F7)
     mLadrunoCommits(0.0), mLadrunoCommitReseats(0.0), mLadrunoCommitDAlphaIn(0.0),   // Ladruno WP-153
-    mRoundoffAlphaInWarned(false)                                                     // Ladruno WP-112 (F14)
+    mRoundoffAlphaInWarned(false),                                                    // Ladruno WP-112 (F14)
+    mLadrunoSnap(0)                                                                   // ladrunoSnapshot (WP-302b)
 {
     // Defensive input sanitising -- the parser already rejects these, but the
     // wrappers and getCopy() also reach this constructor.
@@ -1501,7 +1502,8 @@ LadrunoSANISAND::LadrunoSANISAND(int tag, double G0, double nu, double e_init, d
     mPrimed(false),                                                                   // Ladruno ADR-92 P2-7
     mImplexCommitRefusedLatch(false),                                                 // Ladruno WP-99 (F7)
     mLadrunoCommits(0.0), mLadrunoCommitReseats(0.0), mLadrunoCommitDAlphaIn(0.0),   // Ladruno WP-153
-    mRoundoffAlphaInWarned(false)                                                     // Ladruno WP-112 (F14)
+    mRoundoffAlphaInWarned(false),                                                    // Ladruno WP-112 (F14)
+    mLadrunoSnap(0)                                                                   // ladrunoSnapshot (WP-302b)
 {
     this->sanitiseLadrunoInputs(tag);   // Ladruno (ADR-86 PR-3)
 
@@ -1530,7 +1532,8 @@ LadrunoSANISAND::LadrunoSANISAND(int classTag)
     mPrimed(false),                                                                   // Ladruno ADR-92 P2-7
     mImplexCommitRefusedLatch(false),                                                 // Ladruno WP-99 (F7)
     mLadrunoCommits(0.0), mLadrunoCommitReseats(0.0), mLadrunoCommitDAlphaIn(0.0),   // Ladruno WP-153
-    mRoundoffAlphaInWarned(false)                                                     // Ladruno WP-112 (F14)
+    mRoundoffAlphaInWarned(false),                                                    // Ladruno WP-112 (F14)
+    mLadrunoSnap(0)                                                                   // ladrunoSnapshot (WP-302b)
 {
     this->ladrunoDualInit();            // Ladruno WP-272
     this->ladrunoImplexInitState();     // Ladruno (ADR-92 P1)
@@ -1554,7 +1557,8 @@ LadrunoSANISAND::LadrunoSANISAND()
     mPrimed(false),                                                                   // Ladruno ADR-92 P2-7
     mImplexCommitRefusedLatch(false),                                                 // Ladruno WP-99 (F7)
     mLadrunoCommits(0.0), mLadrunoCommitReseats(0.0), mLadrunoCommitDAlphaIn(0.0),   // Ladruno WP-153
-    mRoundoffAlphaInWarned(false)                                                     // Ladruno WP-112 (F14)
+    mRoundoffAlphaInWarned(false),                                                    // Ladruno WP-112 (F14)
+    mLadrunoSnap(0)                                                                   // ladrunoSnapshot (WP-302b)
 {
     this->ladrunoDualInit();            // Ladruno WP-272
     this->ladrunoImplexInitState();     // Ladruno (ADR-92 P1)
@@ -1563,6 +1567,7 @@ LadrunoSANISAND::LadrunoSANISAND()
 
 LadrunoSANISAND::~LadrunoSANISAND()
 {
+    if (mLadrunoSnap != 0) delete mLadrunoSnap;   // ladrunoSnapshot (WP-302b)
 }
 
 // Ladruno (ADR-86 PR-3): input sanitising, in ONE place.
@@ -5878,6 +5883,24 @@ LadrunoSANISAND::ladrunoDualUnqualified(void) const
 int
 LadrunoSANISAND::setParameter(const char **argv, int argc, Parameter &param)
 {
+    // ladrunoSnapshot (WP-302b): claimed before every other name (the base's
+    // tag-guarded names read argv[1], which here is the slot). Only the two
+    // dimensional wrappers, the objects material points hold, can copy
+    // themselves (the base's getCopy(void) exits), so only they vouch.
+    {
+        const int snapOp = LadrunoStateSlots<SnapSaved>::claim(mLadrunoSnap, argv, argc);
+        if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+            if (this->getClassTag() == ND_TAG_LadrunoSANISAND3D ||
+                this->getClassTag() == ND_TAG_LadrunoSANISANDPlaneStrain)
+                return LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial *>(this));
+            LadrunoSnapshotProbe::refuse(param, "LadrunoSANISAND: only the ThreeDimensional / PlaneStrain "
+                                                "material points (LadrunoSANISAND3D, LadrunoSANISANDPlaneStrain) "
+                                                "keep a snapshot");
+            return 0;
+        }
+        if (snapOp != 0)
+            return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    }
     if (argc > 0) {
         // Deliberately NOT guarded by argv[1] == this->getTag(), matching the ASD
         // template: these two are PROCESS-wide accumulators, not per-material
@@ -5940,6 +5963,42 @@ LadrunoSANISAND::setParameter(const char **argv, int argc, Parameter &param)
 int
 LadrunoSANISAND::updateParameter(int parameterID, Information &info)
 {
+    // ladrunoSnapshot (WP-302b): a save keeps a whole copy of this point (header
+    // note at SnapSaved); a restore assigns it back over this object, keeping
+    // this object's own slots, so the committed and the trial state (and every
+    // Ladruno latch, clock and record) are those of the save, bit for bit.
+    {
+        const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+        if (mLadrunoSnap != 0 && parameterID > id0 && parameterID <= id0 + 3) {
+            if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+                NDMaterial *c = this->getCopy();   // the wrapper's `*clone = *this`, slots nulled
+                if (c == 0 || dynamic_cast<LadrunoSANISAND *>(c) == 0) {
+                    opserr << "LadrunoSANISAND tag " << this->getTag()
+                           << " ladrunoSaveState: could not copy the material point\n";
+                    delete c;
+                    return -1;
+                }
+                mLadrunoSnap->saveSlot().copy.reset(c);
+                return 0;
+            }
+            if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+                const SnapSaved *s = mLadrunoSnap->find();
+                const LadrunoSANISAND *src =
+                    (s == 0) ? 0 : dynamic_cast<const LadrunoSANISAND *>(s->copy.get());
+                if (src == 0) {
+                    opserr << "LadrunoSANISAND tag " << this->getTag()
+                           << " ladrunoRestoreState: no saved state '" << mLadrunoSnap->slot().c_str() << "'\n";
+                    return -1;
+                }
+                LadrunoStateSlots<SnapSaved> *keep = mLadrunoSnap;
+                this->LadrunoSANISAND::operator=(*src);
+                mLadrunoSnap = keep;
+                return 0;
+            }
+            mLadrunoSnap->clear();
+            return 0;
+        }
+    }
     // Ladruno WP-129 (review #871, items 6/9): the base's id 2 is
     // `IntegrationScheme`, written straight into an unsigned char. Refuse a value
     // outside [0, 255] (385 would silently become 129) and SAS-ME under -implex

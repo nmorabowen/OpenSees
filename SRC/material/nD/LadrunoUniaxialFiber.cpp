@@ -109,7 +109,7 @@ void* OPS_LadrunoUniaxialFiber()
 
 LadrunoUniaxialFiber::LadrunoUniaxialFiber(int tag, UniaxialMaterial& u, int ord, double r)
   : NDMaterial(tag, ND_TAG_LadrunoUniaxialFiber), theUni(0), order(ord), rho(r),
-    eps3(3), sig3(3), eps2(2), sig2(2), D3(3, 3), D2(2, 2), dowel(false), dp()
+    eps3(3), sig3(3), eps2(2), sig2(2), D3(3, 3), D2(2, 2), dowel(false), dp(), snap(0)   // snap: WP-302b
 {
   smaxC[0] = smaxC[1] = scC[0] = scC[1] = DC[0] = DC[1] = 0.0;
   theUni = u.getCopy();
@@ -120,7 +120,7 @@ LadrunoUniaxialFiber::LadrunoUniaxialFiber(int tag, UniaxialMaterial& u, int ord
 
 LadrunoUniaxialFiber::LadrunoUniaxialFiber()
   : NDMaterial(0, ND_TAG_LadrunoUniaxialFiber), theUni(0), order(3), rho(-1.0),
-    eps3(3), sig3(3), eps2(2), sig2(2), D3(3, 3), D2(2, 2), dowel(false), dp()
+    eps3(3), sig3(3), eps2(2), sig2(2), D3(3, 3), D2(2, 2), dowel(false), dp(), snap(0)   // snap: WP-302b
 {
   smaxC[0] = smaxC[1] = scC[0] = scC[1] = DC[0] = DC[1] = 0.0;
 }
@@ -143,6 +143,60 @@ LadrunoUniaxialFiber::dowelOut(int k)
 LadrunoUniaxialFiber::~LadrunoUniaxialFiber()
 {
   if (theUni != 0) delete theUni;
+  if (snap != 0) delete snap;   // ladrunoSnapshot (WP-302b)
+}
+
+// ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState /
+// ladrunoClearState [slot]. The wrapper rule: it vouches for itself, keeps its
+// own state (the strain it holds and the WP-257 dowel memory), forwards the
+// same names to the uniaxial material, and on the probe checks that the
+// uniaxial material vouches for ITSELF (a refusal below it is passed up).
+int
+LadrunoUniaxialFiber::setParameter(const char** argv, int argc, Parameter& param)
+{
+  const int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial *>(this));
+    LadrunoSnapshotProbe::probe(param, theUni, "uniaxialMaterial", "bar material", argv, argc);
+    return 0;
+  }
+  if (snapOp != 0) {
+    const int res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    if (theUni != 0) theUni->setParameter(argv, argc, param);
+    return res;
+  }
+  return NDMaterial::setParameter(argv, argc, param);
+}
+
+int
+LadrunoUniaxialFiber::updateParameter(int parameterID, Information& info)
+{
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap == 0 || parameterID <= id0 || parameterID > id0 + 3)
+    return NDMaterial::updateParameter(parameterID, info);
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+    SnapSaved& s = snap->saveSlot();
+    for (int i = 0; i < 3; i++) s.eps3[i] = eps3(i);
+    for (int i = 0; i < 2; i++) {
+      s.eps2[i] = eps2(i); s.smaxC[i] = smaxC[i]; s.scC[i] = scC[i]; s.DC[i] = DC[i];
+    }
+    return 0;
+  }
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+    const SnapSaved* s = snap->find();
+    if (s == 0) {
+      opserr << "LadrunoUniaxialFiber (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+             << snap->slot().c_str() << "'\n";
+      return -1;
+    }
+    for (int i = 0; i < 3; i++) eps3(i) = s->eps3[i];
+    for (int i = 0; i < 2; i++) {
+      eps2(i) = s->eps2[i]; smaxC[i] = s->smaxC[i]; scC[i] = s->scC[i]; DC[i] = s->DC[i];
+    }
+    return 0;
+  }
+  snap->clear();
+  return 0;
 }
 
 int

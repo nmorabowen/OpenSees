@@ -52,6 +52,7 @@
 #include <Vector.h>
 #include <Matrix.h>
 #include "LadrunoDowelKernel.h"
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b)
 
 class UniaxialMaterial;
 
@@ -99,6 +100,11 @@ class LadrunoUniaxialFiber : public NDMaterial
     int recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& theBroker);
     void Print(OPS_Stream& s, int flag = 0);
 
+    // ladrunoSnapshot (WP-302b): a wrapper. It keeps its own dowel memory and
+    // strain, forwards the names to the uniaxial material it holds, and probes it.
+    int setParameter(const char** argv, int argc, Parameter& param);
+    int updateParameter(int parameterID, Information& info);
+
   private:
     UniaxialMaterial* theUni;
     int order;          // 3 = BeamFiber, 2 = BeamFiber2d
@@ -112,6 +118,13 @@ class LadrunoUniaxialFiber : public NDMaterial
     double scC[2];      // committed slip (decay)
     double DC[2];       // committed cumulative re-slip / su (decay)
     ladruno_dowel::Out dowelOut(int k);   // component k of the trial strain
+
+    // ladrunoSnapshot (WP-302b): the wrapper's own state (the inner keeps its own)
+    struct SnapSaved {
+      double eps3[3], eps2[2];
+      double smaxC[2], scC[2], DC[2];
+    };
+    LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken (WP-302b)
 };
 
 #endif

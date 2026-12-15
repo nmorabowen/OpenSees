@@ -98,6 +98,7 @@ LadrunoSANISANDPlaneStrain::getCopy()
     LadrunoSANISANDPlaneStrain  *clone;
     clone = new LadrunoSANISANDPlaneStrain();
     *clone = *this;
+    clone->mLadrunoSnap = 0;   // ladrunoSnapshot (WP-302b): the copy keeps no slots of this point's
     return clone;
 }
 
