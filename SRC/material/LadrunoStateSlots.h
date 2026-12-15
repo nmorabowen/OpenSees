@@ -61,6 +61,7 @@
 #include <string>
 #include <vector>
 #include <string.h>
+#include <stdio.h>
 #include <Parameter.h>
 
 // Ladruno WP-302: the opt-in check (see above). Never registered with the
@@ -109,6 +110,43 @@ class LadrunoSnapshotProbe : public Parameter
         LadrunoSnapshotProbe *p = dynamic_cast<LadrunoSnapshotProbe *>(&param);
         if (p != 0)
             p->refusals.push_back(what);
+    }
+
+    // Ladruno WP-302b: probe one object an element (or a wrapper) holds -- a
+    // material point, a section, a hinge material, an inner material -- on a
+    // probe of its own; refuse it unless it vouches for ITSELF, and pass up what
+    // it refused below it (a wrapper's inner, a section's fibers). `mat` must be
+    // the base pointer the holder keeps (the one the object vouches with);
+    // `kind` is "nDMaterial" / "uniaxialMaterial" / "section", `where` names the
+    // slot ("material point 3", "hinge I"). Returns true when it passed.
+    template <class M>
+    static bool probe(Parameter &param, M *mat, const char *kind, const char *where,
+                      const char **argv, int argc)
+    {
+        if (mat == 0)
+            return true;
+        LadrunoSnapshotProbe sub;
+        mat->setParameter(argv, argc, sub);
+        char head[240];
+        snprintf(head, sizeof(head), "%s: %s %d (%s)", where, kind, mat->getTag(), mat->getClassType());
+        for (size_t i = 0; i < sub.refusals.size(); i++)
+            refuse(param, std::string(head) + " > " + sub.refusals[i]);
+        if (!sub.vouchedBy(static_cast<const void *>(mat))) {
+            refuse(param, std::string(head) + " has not opted in to ladrunoSnapshot");
+            return false;
+        }
+        return sub.refusals.empty();
+    }
+    // probe n points held in an array (where = "<prefix> <i+1>")
+    template <class M>
+    static void probeAll(Parameter &param, M **mats, int n, const char *kind, const char *prefix,
+                         const char **argv, int argc)
+    {
+        for (int i = 0; i < n; i++) {
+            char where[80];
+            snprintf(where, sizeof(where), "%s %d", prefix, i + 1);
+            probe(param, mats[i], kind, where, argv, argc);
+        }
     }
 
     int vouchers;

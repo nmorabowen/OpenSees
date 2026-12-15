@@ -183,15 +183,14 @@ inline std::vector<std::string> snapshotUnsupported(Domain *dom)
                 mat = static_cast<Truss *>(ele)->getMaterial();
             else if (ele->getClassTag() == ELE_TAG_CorotTruss)
                 mat = static_cast<CorotTruss *>(ele)->getMaterial();
+            // WP-302b: the helper also passes up what a wrapper refuses below it
             LadrunoSnapshotProbe q;
-            if (mat != 0)
-                mat->setParameter(argv, 1, q);
-            if (mat == 0 || !q.vouchedBy(mat)) {
-                char what[200];
-                snprintf(what, sizeof(what), ": uniaxialMaterial %d (%s) has not opted in to ladrunoSnapshot",
-                         mat ? mat->getTag() : -1, mat ? mat->getClassType() : "?");
-                out.push_back(std::string(head) + what);
-            }
+            if (mat == 0)
+                out.push_back(std::string(head) + ": no material");
+            else
+                LadrunoSnapshotProbe::probe(q, mat, "uniaxialMaterial", "material", argv, 1);
+            for (size_t i = 0; i < q.refusals.size(); i++)
+                out.push_back(std::string(head) + ": " + q.refusals[i]);
             continue;
         }
         out.push_back(std::string(head) + ": the element class has not opted in to ladrunoSnapshot");
