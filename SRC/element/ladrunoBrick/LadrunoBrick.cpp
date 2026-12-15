@@ -4677,6 +4677,7 @@ LadrunoBrick::updateParameter(int parameterID, Information &info)
         for (int c = 0; c < 6; c++)
           s.hypoFeedCommit[g][c] = hypoFeedCommit[g][c];
       s.alphaCommit = alphaCommit;
+      s.alpha = alpha;   // WP-302b: the trial EAS guess as it stood at the save
       return 0;
     }
     if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
@@ -4696,7 +4697,9 @@ LadrunoBrick::updateParameter(int parameterID, Information &info)
           hypoFeedCommit[g][c] = hypoFeed[g][c] = s->hypoFeedCommit[g][c];
       if (s->alphaCommit.Size() == alphaCommit.Size()) {
         alphaCommit = s->alphaCommit;
-        alpha = alphaCommit;
+        // WP-302b: the trial guess as it stood at the save (a query after the
+        // commit moves it), so the next EAS solve starts where the run did
+        alpha = (s->alpha.Size() == alphaCommit.Size()) ? s->alpha : alphaCommit;
       }
       return 0;
     }
