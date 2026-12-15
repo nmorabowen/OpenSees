@@ -2152,20 +2152,20 @@
    "completeness": {
     "count_below": 5622,
     "route": "inertia",
-    "shift": 2.982164595489521e-05
+    "shift": 2.982164595483889e-05
    },
    "elements": 2608,
    "formulation": "lower.p1d-vertex.v0",
-   "kappa_eq": 5478.562848216471,
-   "kappa_estimate": 2678.120194607423,
+   "kappa_eq": 5479.1421669999645,
+   "kappa_estimate": 2678.1201561284197,
    "literal_zeros": 4860,
    "mesh": 3,
    "method": "eigen_normal_rows",
    "n_rows": 55314,
    "n_unknowns": 57733,
-   "nnz": 326221,
-   "perturbation_bound": 7.771603603062753e-09,
-   "problem_sha256": "56cbf4e2346d1ea65bfabffc4843d94eeb79e64c19dc3788377ec50f2be09ae4",
+   "nnz": 326149,
+   "perturbation_bound": 1.4078479147847509e-08,
+   "problem_sha256": "ebf01e708080040ae051773c6d8c0b7019d4685a5a987d1579e515058c34d922",
    "proofs": [
     {
      "count": 5622,
@@ -2175,13 +2175,13 @@
    ],
    "rank": 49692,
    "refusal": null,
-   "residual": 7.771603603062753e-09,
+   "residual": 1.4078479147847509e-08,
    "route": "inertia of the factorised A_hat A_hat^T at shift 2.982e-05; sigma_max from a norm bound",
    "rows_skipped": 5622,
    "rows_with_entries": 49692,
-   "seconds": 25.3,
-   "sigma_max_upper": 29.91409417130339,
-   "sigma_min_lower": 0.005460208269955656,
+   "seconds": 36.7,
+   "sigma_max_upper": 29.914092832442115,
+   "sigma_min_lower": 0.00545963070872848,
    "unknowns": 62593
   },
   {
@@ -2189,8 +2189,8 @@
    "completeness": null,
    "elements": 2608,
    "formulation": "upper.p2d-jump-bernstein.v0",
-   "kappa_eq": 35.17101614779313,
-   "kappa_estimate": 35.17101613940013,
+   "kappa_eq": 35.171016147793594,
+   "kappa_estimate": 35.171016139400585,
    "literal_zeros": 2637,
    "mesh": 3,
    "method": "dense_svd",
@@ -2198,7 +2198,7 @@
    "n_unknowns": 75609,
    "nnz": 12360,
    "perturbation_bound": 2.320368856021039e-10,
-   "problem_sha256": "56cbf4e2346d1ea65bfabffc4843d94eeb79e64c19dc3788377ec50f2be09ae4",
+   "problem_sha256": "ebf01e708080040ae051773c6d8c0b7019d4685a5a987d1579e515058c34d922",
    "proofs": [
     {
      "count": 2637,
@@ -2212,9 +2212,9 @@
    "route": "dense singular value decomposition of the whole reduced system",
    "rows_skipped": 2637,
    "rows_with_entries": 3708,
-   "seconds": 16.1,
+   "seconds": 45.2,
    "sigma_max_upper": 35.17101613963179,
-   "sigma_min_lower": 0.9999999997679525,
+   "sigma_min_lower": 0.9999999997679395,
    "unknowns": 78246
   },
   {
@@ -2304,9 +2304,9 @@
    "method": null,
    "n_rows": 440310,
    "n_unknowns": 481269,
-   "nnz": 2756311,
+   "nnz": 2755687,
    "perturbation_bound": null,
-   "problem_sha256": "1d841b5fcf354205bc82b0338a086c613525f7bab664e56bc9c5a1c04b91cb5d",
+   "problem_sha256": "2d33352320116a7e0fbd6487704929886a666208e14843a4ebb7e2ed6a736b87",
    "proofs": null,
    "rank": null,
    "refusal": {
@@ -2318,7 +2318,7 @@
    "route": null,
    "rows_skipped": null,
    "rows_with_entries": 418346,
-   "seconds": 1.6,
+   "seconds": 0.6,
    "sigma_max_upper": null,
    "sigma_min_lower": null,
    "unknowns": 500737
@@ -2328,11 +2328,11 @@
    "completeness": {
     "count_below": 600060,
     "route": "inertia",
-    "shift": 0.8999995254174585
+    "shift": 0.8999999753050693
    },
    "elements": 20864,
    "formulation": "upper.p2d-jump-bernstein.v0",
-   "kappa_eq": 104.83633098205414,
+   "kappa_eq": 104.83630478077843,
    "kappa_estimate": 70.32070466829609,
    "literal_zeros": 11034,
    "mesh": 5,
@@ -2340,8 +2340,8 @@
    "n_rows": 25866,
    "n_unknowns": 614892,
    "nnz": 49440,
-   "perturbation_bound": 2.536875474823949e-07,
-   "problem_sha256": "1d841b5fcf354205bc82b0338a086c613525f7bab664e56bc9c5a1c04b91cb5d",
+   "perturbation_bound": 2.5370939735370597e-07,
+   "problem_sha256": "2d33352320116a7e0fbd6487704929886a666208e14843a4ebb7e2ed6a736b87",
    "proofs": [
     {
      "count": 11034,
@@ -2351,13 +2351,13 @@
    ],
    "rank": 14832,
    "refusal": null,
-   "residual": 2.536875474823949e-07,
+   "residual": 2.5370939735370597e-07,
    "route": "inertia of the factorised A_hat^T A_hat at shift 9.000e-01; sigma_max from a norm bound",
    "rows_skipped": 11034,
    "rows_with_entries": 14832,
-   "seconds": 1.1,
+   "seconds": 1.0,
    "sigma_max_upper": 99.45643599201958,
-   "sigma_min_lower": 0.9486829142183973,
+   "sigma_min_lower": 0.9486831513185379,
    "unknowns": 625926
   },
   {
@@ -3862,20 +3862,20 @@
    "completeness": {
     "count_below": 6589,
     "route": "inertia",
-    "shift": 2.9651167696194694e-05
+    "shift": 2.9651167695741504e-05
    },
    "elements": 2608,
    "formulation": "lower.p1d-vertex.v0",
-   "kappa_eq": 5494.300935992015,
-   "kappa_estimate": 2685.8080352001466,
+   "kappa_eq": 5494.880489182121,
+   "kappa_estimate": 2685.8079966162254,
    "literal_zeros": 5737,
    "mesh": 3,
    "method": "eigen_normal_rows",
    "n_rows": 56274,
    "n_unknowns": 56856,
-   "nnz": 321614,
-   "perturbation_bound": 7.848747847409493e-09,
-   "problem_sha256": "4f2c9da5c17f525826af050fb5181b1a6263482f0b7cc487bc7d648c7fad512f",
+   "nnz": 321542,
+   "perturbation_bound": 1.410412013763014e-08,
+   "problem_sha256": "c0495ec06ec5d54e1e49a2473ef3762d6415efdaa5f932ec1b7737cc6cc5684a",
    "proofs": [
     {
      "count": 6589,
@@ -3885,13 +3885,13 @@
    ],
    "rank": 49685,
    "refusal": null,
-   "residual": 7.848747847409493e-09,
+   "residual": 1.410412013763014e-08,
    "route": "inertia of the factorised A_hat A_hat^T at shift 2.965e-05; sigma_max from a norm bound",
    "rows_skipped": 6589,
    "rows_with_entries": 49685,
-   "seconds": 47.7,
-   "sigma_max_upper": 29.91409417130339,
-   "sigma_min_lower": 0.0054445678385292694,
+   "seconds": 35.6,
+   "sigma_max_upper": 29.914092832442115,
+   "sigma_min_lower": 0.005443993348232883,
    "unknowns": 62593
   },
   {
@@ -3899,8 +3899,8 @@
    "completeness": null,
    "elements": 2608,
    "formulation": "upper.p2d-jump-bernstein.v0",
-   "kappa_eq": 35.17101614779313,
-   "kappa_estimate": 35.17101613940013,
+   "kappa_eq": 35.171016147793594,
+   "kappa_estimate": 35.171016139400585,
    "literal_zeros": 960,
    "mesh": 3,
    "method": "dense_svd",
@@ -3908,7 +3908,7 @@
    "n_unknowns": 77286,
    "nnz": 12360,
    "perturbation_bound": 2.320368856021039e-10,
-   "problem_sha256": "4f2c9da5c17f525826af050fb5181b1a6263482f0b7cc487bc7d648c7fad512f",
+   "problem_sha256": "c0495ec06ec5d54e1e49a2473ef3762d6415efdaa5f932ec1b7737cc6cc5684a",
    "proofs": [
     {
      "count": 960,
@@ -3922,9 +3922,9 @@
    "route": "dense singular value decomposition of the whole reduced system",
    "rows_skipped": 960,
    "rows_with_entries": 3708,
-   "seconds": 70.8,
+   "seconds": 42.3,
    "sigma_max_upper": 35.17101613963179,
-   "sigma_min_lower": 0.9999999997679525,
+   "sigma_min_lower": 0.9999999997679395,
    "unknowns": 78246
   },
   {
@@ -4014,9 +4014,9 @@
    "method": null,
    "n_rows": 444150,
    "n_unknowns": 477497,
-   "nnz": 2735992,
+   "nnz": 2735368,
    "perturbation_bound": null,
-   "problem_sha256": "14b4cf7043cbeba96634d8c7a0c7f42b4b9756ceb1065d64b51d96594505c144",
+   "problem_sha256": "a5b7b29b5fb2068f629c95e8f94a1af5b96c6e8a64e2b3af280755b2b5e3b8fb",
    "proofs": null,
    "rank": null,
    "refusal": {
@@ -4028,7 +4028,7 @@
    "route": null,
    "rows_skipped": null,
    "rows_with_entries": 418182,
-   "seconds": 2.0,
+   "seconds": 0.9,
    "sigma_max_upper": null,
    "sigma_min_lower": null,
    "unknowns": 500737
@@ -4038,20 +4038,20 @@
    "completeness": {
     "count_below": 607254,
     "route": "inertia",
-    "shift": 0.8999999999699323
+    "shift": 0.8999999603763414
    },
    "elements": 20864,
    "formulation": "upper.p2d-jump-bernstein.v0",
-   "kappa_eq": 104.83630334294114,
-   "kappa_estimate": 70.3207046682961,
+   "kappa_eq": 104.83630565026152,
+   "kappa_estimate": 70.32070466829612,
    "literal_zeros": 3840,
    "mesh": 5,
    "method": "eigen_normal_columns",
    "n_rows": 18672,
    "n_unknowns": 622086,
    "nnz": 49440,
-   "perturbation_bound": 2.536871410861985e-07,
-   "problem_sha256": "14b4cf7043cbeba96634d8c7a0c7f42b4b9756ceb1065d64b51d96594505c144",
+   "perturbation_bound": 2.537093630465251e-07,
+   "problem_sha256": "a5b7b29b5fb2068f629c95e8f94a1af5b96c6e8a64e2b3af280755b2b5e3b8fb",
    "proofs": [
     {
      "count": 3840,
@@ -4061,13 +4061,13 @@
    ],
    "rank": 14832,
    "refusal": null,
-   "residual": 2.536871410861985e-07,
+   "residual": 2.537093630465251e-07,
    "route": "inertia of the factorised A_hat^T A_hat at shift 9.000e-01; sigma_max from a norm bound",
    "rows_skipped": 3840,
    "rows_with_entries": 14832,
-   "seconds": 4.0,
+   "seconds": 2.2,
    "sigma_max_upper": 99.45643599201958,
-   "sigma_min_lower": 0.9486831643297942,
+   "sigma_min_lower": 0.9486831434504243,
    "unknowns": 625926
   },
   {

@@ -769,7 +769,7 @@ implementation depends on gmsh. Each NPZ holds only `nodes` and `tets`.
 | `upper3d_phi10_a.mesh.npz` | `567cf6a3cb7200555b2232dbb9228d69d26c65ea2de4a112c87885779358dad6` | 276 |
 | `upper3d_phi10_b.mesh.npz` | `123bc0d36dbd9c8a01f4641359eeaab6feff40c22df1133a090bf18542fe6eb8` | 390 |
 | `upper3d_phi10_c.mesh.npz` | `868be0dec382f44b9c60edb94893a171e472521b24801c77f396ff7b71086cbf` | 976 |
-| `upper3d_phi10_d.mesh.npz` | `d526b7ee0951d424084028fcf3ec5c0cfd13c61fa5e9835cddc2bd0d44186345` | 2608 |
+| `upper3d_phi10_d.mesh.npz` | `9717e2bce5910d45743f76a1efb9ea00d06ada6a354f2f7d2d4d91a28f2fbee4` | 2608 |
 | `upper3d_phi20_a.mesh.npz` | `f1519598133e4b959a14172b11dd679e1ca4bb61b1aef4913357743e5a59bb4b` | 291 |
 | `upper3d_phi20_b.mesh.npz` | `abd4a662b434123a061a630fbec8132f373facb0f4e6e1456fc13215d9c7db94` | 429 |
 | `upper3d_phi20_c.mesh.npz` | `ee941c6cb422999ef6be683479f5217b1bcea356f4fc4ed02b6887e3acd81297` | 951 |
