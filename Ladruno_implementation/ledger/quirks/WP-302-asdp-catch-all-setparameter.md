@@ -1,7 +1,7 @@
 ---
 wp: WP-302
 title: "ASDPlasticMaterial3D::setParameter claims every unknown parameter name, so 'some object answered' proves nothing about an opt-in"
-pr: "#TBD"
+pr: "#1303"
 date: 2026-12-14
 status: "documented (WP-302 counts vouchers, not Parameter objects)"
 ---
