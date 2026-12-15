@@ -1156,7 +1156,7 @@ public:
         // which would otherwise claim these names as generic parameters.
         if (argc >= 1) {
             if (strcmp(argv[0], "ladrunoSnapshotProbe") == 0)
-                return LadrunoSnapshotProbe::vouch(param);
+                return LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial *>(this));
             if (strcmp(argv[0], "ladrunoSaveState") == 0 ||
                 strcmp(argv[0], "ladrunoRestoreState") == 0 ||
                 strcmp(argv[0], "ladrunoClearState") == 0) {

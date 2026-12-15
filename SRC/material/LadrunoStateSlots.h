@@ -44,12 +44,14 @@
 // ladrunoSnapshot passes the name `ladrunoSnapshotProbe` to every element on a
 // LadrunoSnapshotProbe (a Parameter). claim() returns PROBE for it without
 // allocating anything; an object that keeps a snapshot answers with
-//   if (op == PROBE) return LadrunoSnapshotProbe::vouch(param);
+//   if (op == PROBE) return LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial *>(this));  // the base pointer the caller holds
 // An element that keeps its own state and passes the names to its material
 // points answers with vouchElement() and then probes each point on a probe of
-// its own, refusing (refuse()) every point that does not vouch. Counting
-// vouchers, not Parameter objects, means a class that claims every parameter
-// name (a catch-all setParameter) cannot pass for one that keeps a snapshot.
+// its own, refusing (refuse()) every point that does not vouch for ITSELF
+// (vouchedBy). Counting vouchers, not Parameter objects, means a class that
+// claims every parameter name (a catch-all setParameter) cannot pass for one
+// that keeps a snapshot; checking who vouched means a wrapper that forwards
+// the name cannot pass on the vouch of the material it wraps.
 // The save is refused, naming each class and tag, unless every element passes.
 
 #ifndef LadrunoStateSlots_h
@@ -68,23 +70,38 @@ class LadrunoSnapshotProbe : public Parameter
   public:
     LadrunoSnapshotProbe() : Parameter(0), vouchers(0), elementVouched(false) {}
 
-    // an object that keeps its state in the snapshot answers the probe
-    static int vouch(Parameter &param)
-    {
-        LadrunoSnapshotProbe *p = dynamic_cast<LadrunoSnapshotProbe *>(&param);
-        if (p != 0)
-            p->vouchers++;
-        return 0;
-    }
-    // an element that keeps its own state and checks its material points
-    static int vouchElement(Parameter &param)
+    // an object that keeps its state in the snapshot answers the probe with
+    // itself; a caller that probed object X checks vouchedBy(X), because a
+    // wrapper that forwards every name (LogStrain, InitDefGrad, StagedStrain,
+    // LadrunoRebarBuckling, vanilla wrappers) would otherwise pass on the
+    // vouch of the material it wraps while its own state is left out
+    static int vouch(Parameter &param, const void *self)
     {
         LadrunoSnapshotProbe *p = dynamic_cast<LadrunoSnapshotProbe *>(&param);
         if (p != 0) {
             p->vouchers++;
+            p->who.push_back(self);
+        }
+        return 0;
+    }
+    // an element that keeps its own state and checks its material points
+    static int vouchElement(Parameter &param, const void *self)
+    {
+        LadrunoSnapshotProbe *p = dynamic_cast<LadrunoSnapshotProbe *>(&param);
+        if (p != 0) {
+            p->vouchers++;
+            p->who.push_back(self);
             p->elementVouched = true;
         }
         return 0;
+    }
+    // did `obj` itself vouch (not only something it forwarded the probe to)?
+    bool vouchedBy(const void *obj) const
+    {
+        for (size_t i = 0; i < who.size(); i++)
+            if (who[i] == obj)
+                return true;
+        return false;
     }
     // something below the element does not keep its state
     static void refuse(Parameter &param, const std::string &what)
@@ -95,6 +112,7 @@ class LadrunoSnapshotProbe : public Parameter
     }
 
     int vouchers;
+    std::vector<const void *> who;   // the objects that vouched
     bool elementVouched;
     std::vector<std::string> refusals;
 };

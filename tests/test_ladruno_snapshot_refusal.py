@@ -8,6 +8,9 @@ names each element (class and tag) and, below an opted-in element, each
 material point (class and tag) that has not opted in. `-skipUnsupported` is the
 explicit opt-out, which saves the rest with a warning.
 
+A wrapper that forwards every name to an opted-in material is refused too:
+the inner material vouches only for itself.
+
 Also here: ASDPlasticMaterial3D, whose fork version claims every unknown
 parameter name, keeps its snapshot (bitwise continuation) and passes the probe
 on its own vouch, not through that catch-all.
@@ -84,7 +87,21 @@ ops.element("CorotTruss", 9, 1, 5, 1.0, 3)
 print("RESULT" + json.dumps({"save": save()}))
 ''')
     assert r["save"][0] == "error", r
-    assert "element 9 (CorotTruss)" in err and "its material has not opted in" in err
+    assert "element 9 (CorotTruss)" in err and "uniaxialMaterial 3 (" in err
+
+
+def test_refuses_a_wrapper_that_forwards_to_an_opted_in_material():
+    # InitStrainMaterial passes every unknown name to the LadrunoUniaxialJ2 it
+    # wraps; the J2 vouches, but for itself, not for the wrapper, whose own
+    # state the copy would leave out
+    r, err = run(r'''
+ops.uniaxialMaterial("LadrunoUniaxialJ2", 2, 200000.0, "-iso", "voce", 25.0, 15.0, 15.0, 500.0)
+ops.uniaxialMaterial("InitStrainMaterial", 4, 2, 0.0)
+ops.element("CorotTruss", 9, 1, 5, 1.0, 4)
+print("RESULT" + json.dumps({"save": save()}))
+''')
+    assert r["save"][0] == "error", r
+    assert "element 9 (CorotTruss)" in err and "uniaxialMaterial 4" in err
 
 
 def test_skip_unsupported_saves_the_rest_with_a_warning_and_restore_works():

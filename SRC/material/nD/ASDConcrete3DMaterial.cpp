@@ -2188,7 +2188,7 @@ int ASDConcrete3DMaterial::setParameter(const char** argv, int argc, Parameter& 
 	{
 		int op = LadrunoStateSlots<SnapSaved>::claim(snap.p, argv, argc);
 		if (op == LadrunoStateSlots<SnapSaved>::PROBE)   // Ladruno WP-302: the opt-in check
-			return LadrunoSnapshotProbe::vouch(param);
+			return LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial *>(this));
 		if (op != 0)
 			return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + op, this);
 	}

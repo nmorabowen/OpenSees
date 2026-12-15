@@ -478,7 +478,7 @@ int LadrunoUniaxialJ2::setParameter(const char** argv, int argc, Parameter& para
   // ladrunoSnapshot: ladrunoSaveState / ladrunoRestoreState / ladrunoClearState [slot]
   int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
   if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE)   // Ladruno WP-302: the opt-in check
-    return LadrunoSnapshotProbe::vouch(param);
+    return LadrunoSnapshotProbe::vouch(param, static_cast<UniaxialMaterial *>(this));
   if (snapOp != 0)
     return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
   // Scalar elastic / isotropic parameters (FE sensitivity + updateMaterialStage).

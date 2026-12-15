@@ -95,6 +95,10 @@ class CorotTruss : public Element
     int setParameter(const char **argv, int argc, Parameter &param);
     int updateParameter(int parameterID, Information &info);
 
+    // Ladruno WP-302: ladrunoSnapshot checks that THIS material (not one a
+    // wrapper forwards to) keeps a snapshot
+    UniaxialMaterial *getMaterial(void) { return theMaterial; }
+
   protected:
     
   private:

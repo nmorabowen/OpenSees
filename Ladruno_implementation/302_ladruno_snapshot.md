@@ -46,9 +46,13 @@ names, and warned only when no material point at all took part. Here `save` firs
 `ladrunoSnapshotProbe` to every element on a `LadrunoSnapshotProbe` (a `Parameter`) and refuses,
 before writing anything, with one line per object: an element class that has not opted in; below
 an opted-in element, each material point that has not, and Damping objects; a forwarder whose
-material has not. Opted-in objects vouch; the check counts vouchers, not Parameter objects,
-because the fork's ASDPlasticMaterial3D claims every unknown name (quirk "A Parameter-name probe
-passes on a material that never implemented the name"). `-skipUnsupported` is the explicit
+material has not. Opted-in objects vouch, with their own address; the check counts vouchers,
+not Parameter objects, because the fork's ASDPlasticMaterial3D claims every unknown name (quirk
+"A Parameter-name probe passes on a material that never implemented the name"), and it asks
+whether the object probed vouched for ITSELF, because a wrapper that forwards every name
+(LogStrain, InitDefGrad, StagedStrain, LadrunoRebarBuckling, vanilla InitStrainMaterial) would
+otherwise pass on the vouch of the material it wraps while its own state is left out. For that,
+`Truss` and `CorotTruss` gain a public `getMaterial()`. `-skipUnsupported` is the explicit
 opt-out: it lists what is left out and saves the rest, as the source did.
 
 **Not ported, and why.** The continuation channels of 3636b583c (`OPS_ContinuationLambda`,
@@ -60,7 +64,8 @@ LadrunoBondSlip and LadrunoEmbeddedRebar also carry snapshot hooks in Abell's li
 classes diverged there (a55c3f729, 80aaa587c); they are refused until a follow-up ports them.
 
 **Not covered, and no refusal can see it.** Rayleigh damping's committed stiffness (`betaKc`),
-load-pattern and constraint state, recorders. In a parallel run each process keeps its own
+load-pattern and constraint state (incl. the LadrunoContactHandler's contact history and
+multipliers, and the LadrunoMPM LoadPattern's particles), recorders. In a parallel run each process keeps its own
 subdomain.
 
 **Tests.** `tests/test_ladruno_snapshot.py` (Abell's: a 3-brick column with LadrunoUniaxialJ2

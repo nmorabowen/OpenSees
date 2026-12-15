@@ -4588,12 +4588,12 @@ LadrunoBrick::setParameter(const char **argv, int argc, Parameter &param)
   if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
     // WP-302: the opt-in check. The element keeps its own state; every material
     // point must keep its own, and the Damping objects keep state the copy lacks.
-    LadrunoSnapshotProbe::vouchElement(param);
+    LadrunoSnapshotProbe::vouchElement(param, static_cast<Element *>(this));
     for (int i = 0; i < 8; i++) {
       if (materialPointers[i] == 0) continue;
       LadrunoSnapshotProbe sub;
       materialPointers[i]->setParameter(argv, argc, sub);
-      if (sub.vouchers == 0) {
+      if (!sub.vouchedBy(materialPointers[i])) {   // the point itself, not what it wraps
         char what[200];
         snprintf(what, sizeof(what), "material point %d: nDMaterial %d (%s) has not opted in to ladrunoSnapshot",
                  i + 1, materialPointers[i]->getTag(), materialPointers[i]->getClassType());

@@ -64,7 +64,9 @@
 // when it keeps a snapshot itself and every one of its material points does
 // (LadrunoBrick), or when it is a forwarder whose own committed state is its
 // nodes and its one material (Truss, CorotTruss) and that material keeps one
-// (LadrunoSnapshotProbe in LadrunoStateSlots.h). `-skipUnsupported` is the
+// (LadrunoSnapshotProbe in LadrunoStateSlots.h). An object passes only on its
+// OWN vouch: a wrapper material that forwards the probe to an opted-in inner
+// material is refused (its own state would be left out). `-skipUnsupported` is the
 // explicit opt-out: the save goes ahead, the unsupported objects are listed as
 // a warning and left out of the copy (the pre-WP-302 behaviour). Not covered
 // (no refusal can see them): Rayleigh damping's committed stiffness (betaKc),
@@ -96,6 +98,9 @@
 #include <vector>
 #include <stdio.h>
 #include <classTags.h>
+#include <UniaxialMaterial.h>
+#include <truss/Truss.h>          // getMaterial (WP-302)
+#include <truss/CorotTruss.h>     // getMaterial (WP-302)
 
 namespace Ladruno {
 
@@ -168,11 +173,25 @@ inline std::vector<std::string> snapshotUnsupported(Domain *dom)
                 out.push_back(std::string(head) + ": " + p.refusals[i]);
             continue;
         }
-        if (p.elementVouched)
+        if (p.elementVouched && p.vouchedBy(ele))
             continue;
         if (snapshotForwarder(ele->getClassTag())) {
-            if (p.vouchers == 0)
-                out.push_back(std::string(head) + ": its material has not opted in to ladrunoSnapshot");
+            // probe the element's own material directly: it must vouch for itself
+            // (a wrapper material would otherwise pass on what it wraps)
+            UniaxialMaterial *mat = 0;
+            if (ele->getClassTag() == ELE_TAG_Truss)
+                mat = static_cast<Truss *>(ele)->getMaterial();
+            else if (ele->getClassTag() == ELE_TAG_CorotTruss)
+                mat = static_cast<CorotTruss *>(ele)->getMaterial();
+            LadrunoSnapshotProbe q;
+            if (mat != 0)
+                mat->setParameter(argv, 1, q);
+            if (mat == 0 || !q.vouchedBy(mat)) {
+                char what[200];
+                snprintf(what, sizeof(what), ": uniaxialMaterial %d (%s) has not opted in to ladrunoSnapshot",
+                         mat ? mat->getTag() : -1, mat ? mat->getClassType() : "?");
+                out.push_back(std::string(head) + what);
+            }
             continue;
         }
         out.push_back(std::string(head) + ": the element class has not opted in to ladrunoSnapshot");
