@@ -107,7 +107,8 @@ void *OPS_LogStrain2D(void)
 LogStrain2D::LogStrain2D(int tag, NDMaterial &inner3D, int ptype)
   : FiniteStrainND2DMaterial(tag, ND_TAG_LogStrain2D),
     the3D(0), planeType(ptype), lam_n(1.0), lamTrial(1.0),
-    sigma3(3), hencky3(3), tangent3(3, 3), Jarea(1.0)
+    sigma3(3), hencky3(3), tangent3(3, 3), Jarea(1.0),
+    snap(0)   // ladrunoSnapshot (WP-302b)
 {
   the3D = new LogStrainNDMaterial(tag, inner3D);   // deep-copies the inner
   sigma3.Zero();
@@ -120,7 +121,8 @@ LogStrain2D::LogStrain2D(int tag, NDMaterial &inner3D, int ptype)
 LogStrain2D::LogStrain2D()
   : FiniteStrainND2DMaterial(0, ND_TAG_LogStrain2D),
     the3D(0), planeType(PlaneStrain), lam_n(1.0), lamTrial(1.0),
-    sigma3(3), hencky3(3), tangent3(3, 3), Jarea(1.0)
+    sigma3(3), hencky3(3), tangent3(3, 3), Jarea(1.0),
+    snap(0)   // ladrunoSnapshot (WP-302b)
 {
   sigma3.Zero();
   hencky3.Zero();
@@ -132,6 +134,7 @@ LogStrain2D::LogStrain2D()
 LogStrain2D::~LogStrain2D()
 {
   if (the3D) delete the3D;
+  if (snap != 0) delete snap;   // ladrunoSnapshot copies (WP-302b)
 }
 
 // =========================================================================== //
@@ -454,7 +457,62 @@ void LogStrain2D::Print(OPS_Stream &s, int flag)
 
 int LogStrain2D::setParameter(const char **argv, int argc, Parameter &param)
 {
+  // ladrunoSnapshot (WP-302b): keep the own state, forward the names to the
+  // composed 3D adaptor (which forwards them to its inner); the probe checks the
+  // 3D adaptor vouches for itself (claimed before the catch-all forward below)
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial *>(this));
+    if (the3D == 0)
+      LadrunoSnapshotProbe::refuse(param, "LogStrain2D has no 3D adaptor");
+    else
+      LadrunoSnapshotProbe::probe(param, static_cast<NDMaterial *>(the3D), "nDMaterial",
+                                  "3D adaptor", argv, argc);
+    return 0;
+  }
+  if (snapOp != 0) {
+    int res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    if (the3D != 0)
+      the3D->setParameter(argv, argc, param);
+    return res;
+  }
   return the3D->setParameter(argv, argc, param);
+}
+
+int LogStrain2D::updateParameter(int parameterID, Information &info)
+{
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;   // ladrunoSnapshot (WP-302b)
+  if (snap == 0 || parameterID <= id0 || parameterID > id0 + 3)
+    return this->NDMaterial::updateParameter(parameterID, info);
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+    SnapSaved &s = snap->saveSlot();
+    s.lam_n = lam_n; s.lamTrial = lamTrial; s.Jarea = Jarea;
+    for (int i = 0; i < 3; i++) {
+      s.sigma3[i] = sigma3(i); s.hencky3[i] = hencky3(i);
+      for (int j = 0; j < 3; j++) s.tangent3[i][j] = tangent3(i, j);
+    }
+    for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++)
+      for (int k = 0; k < 2; k++) for (int l = 0; l < 2; l++) s.c2[i][j][k][l] = c2[i][j][k][l];
+    return 0;
+  }
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+    const SnapSaved *s = snap->find();
+    if (s == 0) {
+      opserr << "LogStrain2D (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+             << snap->slot().c_str() << "'\n";
+      return -1;
+    }
+    lam_n = s->lam_n; lamTrial = s->lamTrial; Jarea = s->Jarea;
+    for (int i = 0; i < 3; i++) {
+      sigma3(i) = s->sigma3[i]; hencky3(i) = s->hencky3[i];
+      for (int j = 0; j < 3; j++) tangent3(i, j) = s->tangent3[i][j];
+    }
+    for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++)
+      for (int k = 0; k < 2; k++) for (int l = 0; l < 2; l++) c2[i][j][k][l] = s->c2[i][j][k][l];
+    return 0;
+  }
+  snap->clear();
+  return 0;
 }
 
 Response *LogStrain2D::setResponse(const char **argv, int argc, OPS_Stream &output)

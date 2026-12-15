@@ -100,6 +100,7 @@
 
 #include <NDMaterial.h>
 #include <Vector.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): named copies of the committed state
 
 class StagedStrainNDMaterial : public NDMaterial
 {
@@ -173,6 +174,14 @@ class StagedStrainNDMaterial : public NDMaterial
   // shared copy path: adopt an already-typed inner, carry capture state when orders
   // match (preserve a live birth reference), re-arm otherwise.
   NDMaterial *adoptCopy(NDMaterial *innerCopy);
+
+  // ladrunoSnapshot (WP-302b): the wrapper's own latched state (the birth
+  // capture) and the last total strain; the inner keeps its own (names forwarded).
+  struct SnapSaved {
+    bool captured;
+    Vector eps0, totalStrain;
+  };
+  LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken (never copied)
 };
 
 #endif

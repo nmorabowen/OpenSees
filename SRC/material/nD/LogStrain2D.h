@@ -59,6 +59,7 @@
 #include <FiniteStrainND2DMaterial.h>
 #include <Matrix.h>
 #include <Vector.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): named copies of the committed state
 
 class LogStrainNDMaterial;
 
@@ -101,6 +102,7 @@ class LogStrain2D : public FiniteStrainND2DMaterial
   void Print(OPS_Stream &s, int flag = 0);
 
   int setParameter(const char **argv, int argc, Parameter &param);
+  int updateParameter(int parameterID, Information &info);   // ladrunoSnapshot (WP-302b)
   Response *setResponse(const char **argv, int argc, OPS_Stream &output);
   int getResponse(int responseID, Information &matInfo);
 
@@ -125,6 +127,15 @@ class LogStrain2D : public FiniteStrainND2DMaterial
   int  driveLifted(const Matrix &F2, double F33);   // build F3D, call the3D->setTrialF
   int  buildOutputs(const Matrix &F2, bool condense); // fill sigma3/tangent3/c2; <0 = refuse
   static void voigt3FromTensor(const double c[2][2][2][2], Matrix &D);
+
+  // ladrunoSnapshot (WP-302b): the plane adaptor's own state (λ_n, the trial λ
+  // and the cached in-plane outputs a commit leaves in place); the composed 3D
+  // adaptor and its inner keep their own (the names are forwarded to them).
+  struct SnapSaved {
+    double lam_n, lamTrial;
+    double sigma3[3], hencky3[3], tangent3[3][3], c2[2][2][2][2], Jarea;
+  };
+  LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken (never copied)
 };
 
 #endif

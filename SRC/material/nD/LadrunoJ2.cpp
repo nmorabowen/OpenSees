@@ -193,7 +193,7 @@ LadrunoJ2::LadrunoJ2()
     dmgRegOn(false), dmgLchRef(1.0), dmgImplex(false),
     dim(DIM_3D), ncomp(6), condense(false), cEps22(0.0),
     dGamma_n(0.0), D_n(0.0), dD_n(0.0), ebarP_n(0.0), ebarP(0.0),
-    dGammaTrial(0.0), Dtrial(0.0), parameterID(0)
+    dGammaTrial(0.0), Dtrial(0.0), parameterID(0), snap(0)   // snap: ladrunoSnapshot (WP-302b)
 {
   for (int k = 0; k < MAXBACK; k++) { Ckin[k] = 0.0; gKin[k] = 0.0; }
   this->setupDim();
@@ -211,7 +211,7 @@ LadrunoJ2::LadrunoJ2(int tag, double K, double G,
     dmgRegOn(dRegOn), dmgLchRef(dLchRef), dmgImplex(dImplex),
     dim(dimMode), ncomp(6), condense(false), cEps22(0.0),
     dGamma_n(0.0), D_n(0.0), dD_n(0.0), ebarP_n(0.0), ebarP(0.0),
-    dGammaTrial(0.0), Dtrial(0.0), parameterID(0)
+    dGammaTrial(0.0), Dtrial(0.0), parameterID(0), snap(0)   // snap: ladrunoSnapshot (WP-302b)
 {
   for (int k = 0; k < MAXBACK; k++) {
     Ckin[k] = (k < nb) ? C[k]   : 0.0;
@@ -253,7 +253,10 @@ void LadrunoJ2::condenseTangent(void)
       Dtan[I][J] -= col[I]*row[J]/d22;
 }
 
-LadrunoJ2::~LadrunoJ2() {}
+LadrunoJ2::~LadrunoJ2()
+{
+  if (snap != 0) delete snap;   // ladrunoSnapshot copies (WP-302b)
+}
 
 // ===========================================================================
 //  kernel parameter pack (copy the instance's material constants)
@@ -617,6 +620,13 @@ int LadrunoJ2::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& th
 int LadrunoJ2::setParameter(const char** argv, int argc, Parameter& param)
 {
   if (argc < 1) return -1;
+  // ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState /
+  // ladrunoClearState [slot] and the opt-in probe, claimed before the names below
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE)
+    return LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial*>(this));
+  if (snapOp != 0)
+    return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
   if (strcmp(argv[0], "K") == 0)   return param.addObject(1, this);
   if (strcmp(argv[0], "G") == 0 || strcmp(argv[0], "mu") == 0) return param.addObject(2, this);
   if (strcmp(argv[0], "rho") == 0) return param.addObject(3, this);
@@ -629,6 +639,45 @@ int LadrunoJ2::setParameter(const char** argv, int argc, Parameter& param)
 
 int LadrunoJ2::updateParameter(int parameterID, Information& info)
 {
+  // ladrunoSnapshot (WP-302b): ids ID0+1..ID0+3 (clear of the 1..7 above)
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap != 0 && parameterID > id0 && parameterID <= id0 + 3) {
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved& s = snap->saveSlot();
+      for (int i = 0; i < 6; i++) {
+        s.epsP_n[i] = epsP_n[i]; s.strain6[i] = strain6[i]; s.epsP[i] = epsP[i];
+        s.stress6[i] = stress6[i];
+        for (int j = 0; j < 6; j++) s.Dtan[i][j] = Dtan[i][j];
+      }
+      for (int k = 0; k < MAXBACK; k++)
+        for (int i = 0; i < 6; i++) { s.alpha_n[k][i] = alpha_n[k][i]; s.alpha[k][i] = alpha[k][i]; }
+      s.ebarP_n = ebarP_n; s.dGamma_n = dGamma_n; s.D_n = D_n; s.dD_n = dD_n; s.cEps22 = cEps22;
+      s.ebarP = ebarP; s.dGammaTrial = dGammaTrial; s.Dtrial = Dtrial;
+      return 0;
+    }
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved* s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoJ2 (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      // committed AND trial: the trial block is what the commit the copy was
+      // taken at left in place (strain, stress, consistent tangent)
+      for (int i = 0; i < 6; i++) {
+        epsP_n[i] = s->epsP_n[i]; strain6[i] = s->strain6[i]; epsP[i] = s->epsP[i];
+        stress6[i] = s->stress6[i];
+        for (int j = 0; j < 6; j++) Dtan[i][j] = s->Dtan[i][j];
+      }
+      for (int k = 0; k < MAXBACK; k++)
+        for (int i = 0; i < 6; i++) { alpha_n[k][i] = s->alpha_n[k][i]; alpha[k][i] = s->alpha[k][i]; }
+      ebarP_n = s->ebarP_n; dGamma_n = s->dGamma_n; D_n = s->D_n; dD_n = s->dD_n; cEps22 = s->cEps22;
+      ebarP = s->ebarP; dGammaTrial = s->dGammaTrial; Dtrial = s->Dtrial;
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
   switch (parameterID) {
     case 1: bulk  = info.theDouble; return 0;
     case 2: shear = info.theDouble; return 0;

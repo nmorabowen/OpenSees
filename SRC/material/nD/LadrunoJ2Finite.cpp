@@ -359,7 +359,8 @@ LadrunoJ2Finite::LadrunoJ2Finite(int tag, double K, double G,
     bulk(K), shear(G), sig0(s0), Qinf(Qi), bIso(b), Hiso(Hi), rho(r),
     nBack(nb), useImplex(implex), ebarP_n(0.0), dGamma_n(0.0),
     ebarP_trial(0.0), dGammaTrial(0.0),
-    sigmaCauchy(6), henckyStrain(6), aTangent(6, 6), K0init(6, 6), Jdet(1.0)
+    sigmaCauchy(6), henckyStrain(6), aTangent(6, 6), K0init(6, 6), Jdet(1.0),
+    snap(0)   // ladrunoSnapshot (WP-302b)
 {
   for (int k = 0; k < MAXBACK; k++) {
     Ckin[k] = (k < nb) ? C[k]   : 0.0;
@@ -373,13 +374,17 @@ LadrunoJ2Finite::LadrunoJ2Finite()
     bulk(0.0), shear(0.0), sig0(0.0), Qinf(0.0), bIso(0.0), Hiso(0.0), rho(0.0),
     nBack(0), useImplex(false), ebarP_n(0.0), dGamma_n(0.0),
     ebarP_trial(0.0), dGammaTrial(0.0),
-    sigmaCauchy(6), henckyStrain(6), aTangent(6, 6), K0init(6, 6), Jdet(1.0)
+    sigmaCauchy(6), henckyStrain(6), aTangent(6, 6), K0init(6, 6), Jdet(1.0),
+    snap(0)   // ladrunoSnapshot (WP-302b)
 {
   for (int k = 0; k < MAXBACK; k++) { Ckin[k] = 0.0; gKin[k] = 0.0; }
   this->revertToStart();
 }
 
-LadrunoJ2Finite::~LadrunoJ2Finite() {}
+LadrunoJ2Finite::~LadrunoJ2Finite()
+{
+  if (snap != 0) delete snap;   // ladrunoSnapshot copies (WP-302b)
+}
 
 // =========================================================================== //
 //  The finite-strain seam: setTrialF (Box 14.3 + §14.11 backstress push)      //
@@ -727,6 +732,12 @@ void LadrunoJ2Finite::Print(OPS_Stream &s, int flag)
 int LadrunoJ2Finite::setParameter(const char **argv, int argc, Parameter &param)
 {
   if (argc < 1) return -1;
+  // ladrunoSnapshot (WP-302b): claimed before the parameter names below
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE)
+    return LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial *>(this));
+  if (snapOp != 0)
+    return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
   if (strcmp(argv[0], "K") == 0)    return param.addObject(1, this);
   if (strcmp(argv[0], "G") == 0 || strcmp(argv[0], "mu") == 0) return param.addObject(2, this);
   if (strcmp(argv[0], "rho") == 0)  return param.addObject(3, this);
@@ -739,6 +750,51 @@ int LadrunoJ2Finite::setParameter(const char **argv, int argc, Parameter &param)
 
 int LadrunoJ2Finite::updateParameter(int parameterID, Information &info)
 {
+  // ladrunoSnapshot (WP-302b): ids ID0+1..ID0+3 (clear of the 1..7 below)
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap != 0 && parameterID > id0 && parameterID <= id0 + 3) {
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved &s = snap->saveSlot();
+      for (int i = 0; i < 9; i++) {
+        s.Fn[i] = Fn[i]; s.Be_n[i] = Be_n[i];
+        s.Ftrial9[i] = Ftrial9[i]; s.BeTrial9[i] = BeTrial9[i]; s.Be_trialUpd[i] = Be_trialUpd[i];
+      }
+      for (int k = 0; k < MAXBACK; k++)
+        for (int i = 0; i < 6; i++) { s.alpha_n[k][i] = alpha_n[k][i]; s.alpha_trial[k][i] = alpha_trial[k][i]; }
+      for (int i = 0; i < 6; i++) {
+        s.Nflow_n[i] = Nflow_n[i]; s.Nflow_trial[i] = Nflow_trial[i];
+        s.sigmaCauchy[i] = sigmaCauchy(i); s.henckyStrain[i] = henckyStrain(i);
+        for (int j = 0; j < 6; j++) { s.aTangent[i][j] = aTangent(i, j); s.DtanTrial[i][j] = DtanTrial[i][j]; }
+      }
+      s.ebarP_n = ebarP_n; s.dGamma_n = dGamma_n;
+      s.ebarP_trial = ebarP_trial; s.dGammaTrial = dGammaTrial; s.Jdet = Jdet;
+      return 0;
+    }
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved *s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoJ2Finite (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      for (int i = 0; i < 9; i++) {
+        Fn[i] = s->Fn[i]; Be_n[i] = s->Be_n[i];
+        Ftrial9[i] = s->Ftrial9[i]; BeTrial9[i] = s->BeTrial9[i]; Be_trialUpd[i] = s->Be_trialUpd[i];
+      }
+      for (int k = 0; k < MAXBACK; k++)
+        for (int i = 0; i < 6; i++) { alpha_n[k][i] = s->alpha_n[k][i]; alpha_trial[k][i] = s->alpha_trial[k][i]; }
+      for (int i = 0; i < 6; i++) {
+        Nflow_n[i] = s->Nflow_n[i]; Nflow_trial[i] = s->Nflow_trial[i];
+        sigmaCauchy(i) = s->sigmaCauchy[i]; henckyStrain(i) = s->henckyStrain[i];
+        for (int j = 0; j < 6; j++) { aTangent(i, j) = s->aTangent[i][j]; DtanTrial[i][j] = s->DtanTrial[i][j]; }
+      }
+      ebarP_n = s->ebarP_n; dGamma_n = s->dGamma_n;
+      ebarP_trial = s->ebarP_trial; dGammaTrial = s->dGammaTrial; Jdet = s->Jdet;
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
   switch (parameterID) {
     case 1: bulk  = info.theDouble; return 0;
     case 2: shear = info.theDouble; return 0;

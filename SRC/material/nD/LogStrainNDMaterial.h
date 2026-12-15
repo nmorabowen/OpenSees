@@ -74,6 +74,7 @@
 #include <FiniteStrainNDMaterial.h>
 #include <Matrix.h>
 #include <Vector.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): named copies of the committed state
 
 class LogStrainNDMaterial : public FiniteStrainNDMaterial
 {
@@ -110,6 +111,7 @@ class LogStrainNDMaterial : public FiniteStrainNDMaterial
   void Print(OPS_Stream &s, int flag = 0);
 
   int setParameter(const char **argv, int argc, Parameter &param);
+  int updateParameter(int parameterID, Information &info);   // ladrunoSnapshot (WP-302b)
   // Recorder seam: 'stress'/'strain'/'tangent' return the WRAPPER's finite-strain
   // measures (Cauchy σ, Hencky ε, spatial c) — NOT the inner's Kirchhoff τ / fed
   // strain / small-strain D, which differ by det F. Inner-specific channels
@@ -139,6 +141,17 @@ class LogStrainNDMaterial : public FiniteStrainNDMaterial
   double Jdet;                 // det F
 
   void setIdentity(double M[9]);
+
+  // ladrunoSnapshot (WP-302b): the adaptor's OWN committed state (F_n, bᵉ_n,
+  // ε_feed_n) and the trial block / cached outputs a commit leaves in place
+  // (the element's next tangent reads BeTrial9 and J); the inner material keeps
+  // its own copy (the names are forwarded to it).
+  struct SnapSaved {
+    double Fn[9], Be_n[9], epsFeed_n[6];
+    double Ftrial9[9], BeTrial9[9], Be_trialUpd[9], epsFeedTrial[6];
+    double sigmaCauchy[6], henckyStrain[6], aTangent[6][6], Jdet;
+  };
+  LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken (never copied)
 };
 
 #endif

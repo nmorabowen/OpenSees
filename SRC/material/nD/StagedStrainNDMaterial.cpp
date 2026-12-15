@@ -147,7 +147,7 @@ StagedStrainNDMaterial::StagedStrainNDMaterial(int tag, NDMaterial *innerOwned,
                                                bool active_, const Vector *eps0Given)
   : NDMaterial(tag, ND_TAG_StagedStrainNDMaterial),
     theMaterial(innerOwned), active(active_), captured(false), eps0Explicit(false),
-    eps0(), totalStrain(), maxStrain(0.0)
+    eps0(), totalStrain(), maxStrain(0.0), snap(0)   // snap: ladrunoSnapshot (WP-302b)
 {
   // ADOPT innerOwned (already a concrete typed copy — NO second getCopy). A null
   // innerOwned leaves the object invalid (isValid()==false) so callers fail
@@ -163,13 +163,14 @@ StagedStrainNDMaterial::StagedStrainNDMaterial(int tag, NDMaterial *innerOwned,
 StagedStrainNDMaterial::StagedStrainNDMaterial()
   : NDMaterial(0, ND_TAG_StagedStrainNDMaterial),
     theMaterial(0), active(true), captured(false), eps0Explicit(false),
-    eps0(), totalStrain(), maxStrain(0.0)
+    eps0(), totalStrain(), maxStrain(0.0), snap(0)   // snap: ladrunoSnapshot (WP-302b)
 {
 }
 
 StagedStrainNDMaterial::~StagedStrainNDMaterial()
 {
   if (theMaterial) delete theMaterial;
+  if (snap != 0) delete snap;   // ladrunoSnapshot copies (WP-302b)
 }
 
 // size ε0/totalStrain to a given order (preserve explicit ε0 if it fits)
@@ -429,11 +430,54 @@ void StagedStrainNDMaterial::Print(OPS_Stream &s, int flag)
 
 int StagedStrainNDMaterial::setParameter(const char **argv, int argc, Parameter &param)
 {
+  // ladrunoSnapshot (WP-302b): keep the latched birth capture, forward the names
+  // to the inner; the probe checks the inner vouches for itself (claimed before
+  // the catch-all forward below)
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial *>(this));
+    if (theMaterial == 0)
+      LadrunoSnapshotProbe::refuse(param, "StagedStrainNDMaterial has no inner material");
+    else
+      LadrunoSnapshotProbe::probe(param, theMaterial, "nDMaterial", "inner material", argv, argc);
+    return 0;
+  }
+  if (snapOp != 0) {
+    int res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    if (theMaterial != 0)
+      theMaterial->setParameter(argv, argc, param);
+    return res;
+  }
   return theMaterial->setParameter(argv, argc, param);
 }
 
-int StagedStrainNDMaterial::updateParameter(int /*parameterID*/, Information &/*info*/)
+int StagedStrainNDMaterial::updateParameter(int parameterID, Information &/*info*/)
 {
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;   // ladrunoSnapshot (WP-302b)
+  if (snap != 0 && parameterID > id0 && parameterID <= id0 + 3) {
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved &s = snap->saveSlot();
+      s.captured = captured;
+      s.eps0 = eps0;
+      s.totalStrain = totalStrain;
+      return 0;
+    }
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved *s = snap->find();
+      if (s == 0) {
+        opserr << "StagedStrainNDMaterial (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      // also undoes a capture made by the restore's own update (second pass)
+      captured = s->captured;
+      eps0 = s->eps0;
+      totalStrain = s->totalStrain;
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
   return 0;   // ε0 is not a runtime parameter here (set via -eps0 or auto-capture)
 }
 

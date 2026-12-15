@@ -169,7 +169,7 @@ InitDefGradNDMaterial::InitDefGradNDMaterial(int tag, NDMaterial &inner,
                                              bool active_, const double *F0given)
   : FiniteStrainNDMaterial(tag, ND_TAG_InitDefGradNDMaterial),
     theMaterial(0), active(active_), captured(false), f0Explicit(false),
-    Frel(3, 3), birthF0(9)
+    Frel(3, 3), birthF0(9), snap(0)   // snap: ladrunoSnapshot (WP-302b)
 {
   NDMaterial *cp = (strncmp(inner.getType(), "ThreeDimensional", 80) == 0)
                      ? inner.getCopy() : inner.getCopy("ThreeDimensional");
@@ -200,7 +200,7 @@ InitDefGradNDMaterial::InitDefGradNDMaterial(int tag, NDMaterial &inner,
 InitDefGradNDMaterial::InitDefGradNDMaterial()
   : FiniteStrainNDMaterial(0, ND_TAG_InitDefGradNDMaterial),
     theMaterial(0), active(true), captured(false), f0Explicit(false),
-    Frel(3, 3), birthF0(9)
+    Frel(3, 3), birthF0(9), snap(0)   // snap: ladrunoSnapshot (WP-302b)
 {
   setIdentity9(F0);
   setIdentity9(invF0);
@@ -211,6 +211,7 @@ InitDefGradNDMaterial::InitDefGradNDMaterial()
 InitDefGradNDMaterial::~InitDefGradNDMaterial()
 {
   if (theMaterial) delete theMaterial;
+  if (snap != 0) delete snap;   // ladrunoSnapshot copies (WP-302b)
 }
 
 // =========================================================================== //
@@ -400,7 +401,53 @@ void InitDefGradNDMaterial::Print(OPS_Stream &s, int flag)
 
 int InitDefGradNDMaterial::setParameter(const char **argv, int argc, Parameter &param)
 {
+  // ladrunoSnapshot (WP-302b): keep the latched birth capture, forward the names
+  // to the inner; the probe checks the inner vouches for itself (claimed before
+  // the catch-all forward below)
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial *>(this));
+    if (theMaterial == 0)
+      LadrunoSnapshotProbe::refuse(param, "InitDefGradNDMaterial has no inner material");
+    else
+      LadrunoSnapshotProbe::probe(param, static_cast<NDMaterial *>(theMaterial), "nDMaterial",
+                                  "inner material", argv, argc);
+    return 0;
+  }
+  if (snapOp != 0) {
+    int res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    if (theMaterial != 0)
+      theMaterial->setParameter(argv, argc, param);
+    return res;
+  }
   return theMaterial->setParameter(argv, argc, param);
+}
+
+int InitDefGradNDMaterial::updateParameter(int parameterID, Information &info)
+{
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;   // ladrunoSnapshot (WP-302b)
+  if (snap == 0 || parameterID <= id0 || parameterID > id0 + 3)
+    return this->NDMaterial::updateParameter(parameterID, info);
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+    SnapSaved &s = snap->saveSlot();
+    s.captured = captured;
+    for (int i = 0; i < 9; i++) { s.F0[i] = F0[i]; s.invF0[i] = invF0[i]; }
+    return 0;
+  }
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+    const SnapSaved *s = snap->find();
+    if (s == 0) {
+      opserr << "InitDefGradNDMaterial (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+             << snap->slot().c_str() << "'\n";
+      return -1;
+    }
+    // also undoes a capture made by the restore's own update (second pass)
+    captured = s->captured;
+    for (int i = 0; i < 9; i++) { F0[i] = s->F0[i]; invF0[i] = s->invF0[i]; }
+    return 0;
+  }
+  snap->clear();
+  return 0;
 }
 
 // Recorder seam: 'F0' / 'birthF' returns the captured birth deformation gradient

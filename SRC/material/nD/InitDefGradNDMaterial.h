@@ -94,6 +94,7 @@
 #include <FiniteStrainNDMaterial.h>
 #include <Matrix.h>
 #include <Vector.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): named copies of the committed state
 
 class InitDefGradNDMaterial : public FiniteStrainNDMaterial
 {
@@ -135,6 +136,7 @@ class InitDefGradNDMaterial : public FiniteStrainNDMaterial
   void Print(OPS_Stream &s, int flag = 0);
 
   int setParameter(const char **argv, int argc, Parameter &param);
+  int updateParameter(int parameterID, Information &info);   // ladrunoSnapshot (WP-302b)
   Response *setResponse(const char **argv, int argc, OPS_Stream &output);
   int getResponse(int responseID, Information &matInfo);
 
@@ -156,6 +158,14 @@ class InitDefGradNDMaterial : public FiniteStrainNDMaterial
   static double det9(const double M[9]);
   static int    inv9(const double M[9], double Mi[9]);  // returns -1 if singular
   static void   mul9(const double A[9], const double B[9], double C[9]); // C = A·B
+
+  // ladrunoSnapshot (WP-302b): the wrapper's own latched state (the birth
+  // capture); the inner finite-strain material keeps its own (names forwarded).
+  struct SnapSaved {
+    bool captured;
+    double F0[9], invF0[9];
+  };
+  LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken (never copied)
 };
 
 #endif
