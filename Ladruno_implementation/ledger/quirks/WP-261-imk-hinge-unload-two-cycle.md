@@ -72,3 +72,26 @@ status: "fixed-by WP-261"
   Steel01 region enumeration, and returns false on a no-root law with its last evaluation at x).
   `tests/test_ladrunoIMKBeam_unload.py` (2D and 3D element vs an exact series oracle through a
   cyclic protocol).
+
+#### Follow-up (2026-12-15): softening hinges have two step roots, and a 1e-8 input picks one
+
+- **Bites:** `test_ladruno_imk_beam_3d_simultaneous_biaxial_and_shear_hinge_softening`
+  (`tests/test_ladruno_force_beam_column.py`) failed on every build since WP-261 by 3.5e6 in the My
+  columns of `basicStiffness`, and the FD column for the tip rotation θy read exactly 0. The
+  analytic tangent was exact the whole time: an FD of the last step alone matches it to 0.19 on
+  entries up to 2.7e9.
+- **Why:** with node 2 fully prescribed the global Newton has no free DOF, so the local hinge
+  solve decides each step on its own. Cohesive softening hinges (`LadrunoCohesiveHingeBiaxial`
+  + `LadrunoCohesiveHinge` shear hinges) give that solve two valid roots in step 1: gradual
+  softening, and full fracture (q = 0, every hinge past 2Gf/Mc). On the base tip the plain loop
+  fails and the safeguarded fallback (1 solve, 13 calls) finds the softening root. With θy ± 1e-8
+  the plain loop *converges*, to the fractured root (`hingeSolveStats` = [0, 0, 0]). Both FD runs
+  then return q = 0. Before WP-261 the base run itself landed on the fractured root, so the old
+  check compared two zero bending blocks and passed vacuously. The test rescaled the whole
+  perturbed tip over all four steps, so step 1 sat on that root-selection boundary.
+- **Fix (test only, no result moves):** the FD perturbs only the last step from the shared
+  committed history (per-DOF `Path` series), plus branch guards: the base end moments must be
+  nonzero, and each perturbed q must stay within 1e-3·|q0| of the base. On a pre-WP-261 binary the
+  guard now fails instead of passing. Tolerances are unchanged.
+- **Open:** the plain local Newton can still converge onto the fracture root under a large
+  softening step, and which root it picks is discontinuous in v. Tracked in #1314.

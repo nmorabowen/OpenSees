@@ -990,11 +990,28 @@ def test_ladruno_imk_beam_3d_simultaneous_biaxial_and_shear_hinge_softening():
     and softening `-shearHingeY` / `-shearHingeZ` (`LadrunoCohesiveHinge`) pushed
     simultaneously into the post-peak softening regime converges and its condensed
     `basicStiffness` matches central finite differences.
+
+    The FD perturbs only the LAST load step: steps 1-3 follow `base` exactly, so every
+    run shares one committed history and the FD differentiates the step map that
+    `basicStiffness` is the Jacobian of. The earlier version scaled the whole
+    perturbed tip over all four steps. Node 2 is fully prescribed, so each step is
+    decided by the element's local hinge solve alone, and in step 1 that solve sits
+    on a root-selection boundary: the base run reaches the gradual-softening root
+    through the WP-261 safeguarded fallback, while a +/-1e-8 change of the tip
+    rotation about y lets the plain local Newton converge to the fully fractured
+    root (q = 0; all hinges past 2*Gf/Mc). Both FD runs of that column then return
+    q = 0, the column reads 0, and the check fails by 3.5e6 although the analytic
+    tangent is exact. Before WP-261 the base run itself landed on the fractured
+    root, so the old check compared two zero bending blocks and passed vacuously.
+    The branch guards below keep either regression from hiding again.
     """
     L = 3.0
     A, E, G, Jx, Iy, Iz = 0.04, 2.0e11, 8.0e10, 2.0e-4, 1.2e-4, 1.6e-4
+    base = [0.0001, -0.015, 0.012, 0.0005, 0.002, 0.002]
+    nSteps = 4
 
     def eval_softening_imk3d(tip):
+        # Steps 1..nSteps-1 reach k/nSteps * base; the last step goes to `tip`.
         ops.wipe()
         ops.model("basic", "-ndm", 3, "-ndf", 6)
         ops.node(1, 0.0, 0.0, 0.0)
@@ -1008,18 +1025,19 @@ def test_ladruno_imk_beam_3d_simultaneous_biaxial_and_shear_hinge_softening():
             "LadrunoIMKBeam", 1, 1, 2, A, E, G, Jx, Iy, Iz, 1,
             "-hingeBiaxial", 50, "-shearHingeY", 60, "-shearHingeZ", 61
         )
-        ops.timeSeries("Linear", 1)
-        ops.pattern("Plain", 1, 1)
-        for dof, val in enumerate(tip, start=1):
-            ops.sp(2, dof, val)
+        for dof in range(6):
+            path = [0.0] + [base[dof] * k / nSteps for k in range(1, nSteps)] + [tip[dof]]
+            ops.timeSeries("Path", 10 + dof, "-time", list(range(nSteps + 1)), "-values", path)
+            ops.pattern("Plain", 10 + dof, 10 + dof)
+            ops.sp(2, dof + 1, 1.0)
         ops.system("BandGeneral")
         ops.numberer("Plain")
         ops.constraints("Transformation")
-        ops.integrator("LoadControl", 0.25)
+        ops.integrator("LoadControl", 1.0)
         ops.test("NormDispIncr", 1.0e-12, 30)
         ops.algorithm("Newton")
         ops.analysis("Static")
-        for _ in range(4):
+        for _ in range(nSteps):
             assert ops.analyze(1) == 0
         return (
             np.array(ops.eleResponse(1, "basicDeformation")),
@@ -1027,8 +1045,10 @@ def test_ladruno_imk_beam_3d_simultaneous_biaxial_and_shear_hinge_softening():
             np.array(ops.eleResponse(1, "basicStiffness")).reshape(6, 6),
         )
 
-    base = [0.0001, -0.015, 0.012, 0.0005, 0.002, 0.002]
     v0, q0, kb3 = eval_softening_imk3d(base)
+    # Branch guard: the base state is post-peak but not fractured (all four end
+    # moments carry load), so the FD below tests a non-zero bending block.
+    assert np.all(np.abs(q0[1:5]) > 1.0e4), q0
     eps = 1.0e-8
     DV = np.zeros((6, 6))
     DQ = np.zeros((6, 6))
@@ -1039,6 +1059,10 @@ def test_ladruno_imk_beam_3d_simultaneous_biaxial_and_shear_hinge_softening():
         tm[j] -= eps
         vp, qp, _ = eval_softening_imk3d(tp)
         vm, qm, _ = eval_softening_imk3d(tm)
+        # Branch guard: a perturbed run must stay on the base root (a jump to the
+        # fractured root moves q by ~5e4, against ~30 for a 1e-8 step on this tangent).
+        for qx in (qp, qm):
+            assert np.abs(qx - q0).max() < 1.0e-3 * np.abs(q0).max(), (j, qx, q0)
         DV[:, j] = (vp - vm) / (2.0 * eps)
         DQ[:, j] = (qp - qm) / (2.0 * eps)
     kb3_fd = DQ @ np.linalg.inv(DV)
