@@ -168,14 +168,9 @@ inline std::vector<std::string> snapshotUnsupported(Domain *dom)
         ele->setParameter(argv, 1, p);
         char head[160];
         snprintf(head, sizeof(head), "element %d (%s)", ele->getTag(), ele->getClassType());
-        if (!p.refusals.empty()) {
-            for (size_t i = 0; i < p.refusals.size(); i++)
-                out.push_back(std::string(head) + ": " + p.refusals[i]);
-            continue;
-        }
-        if (p.elementVouched && p.vouchedBy(ele))
-            continue;
         if (snapshotForwarder(ele->getClassTag())) {
+            // WP-302b: first, and ignoring p: a Truss forwards the probe to its
+            // material, whose own refusals would land on p without its name
             // probe the element's own material directly: it must vouch for itself
             // (a wrapper material would otherwise pass on what it wraps)
             UniaxialMaterial *mat = 0;
@@ -193,6 +188,13 @@ inline std::vector<std::string> snapshotUnsupported(Domain *dom)
                 out.push_back(std::string(head) + ": " + q.refusals[i]);
             continue;
         }
+        if (!p.refusals.empty()) {
+            for (size_t i = 0; i < p.refusals.size(); i++)
+                out.push_back(std::string(head) + ": " + p.refusals[i]);
+            continue;
+        }
+        if (p.elementVouched && p.vouchedBy(ele))
+            continue;
         out.push_back(std::string(head) + ": the element class has not opted in to ladrunoSnapshot");
     }
     return out;
