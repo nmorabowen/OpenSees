@@ -463,6 +463,8 @@ LadrunoConcrete3D::~LadrunoConcrete3D()
 int LadrunoConcrete3D::setParameter(const char** argv, int argc, Parameter& param)
 {
   int op = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (op == LadrunoStateSlots<SnapSaved>::PROBE)   // WP-302: the opt-in check
+    return LadrunoSnapshotProbe::vouch(param);
   if (op != 0)
     return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + op, this);
   return this->NDMaterial::setParameter(argv, argc, param);

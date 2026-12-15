@@ -43,7 +43,7 @@
 // Ported onto the Ladruno fork by WP-302 (from jaabell/OpenSees
 // fix/ladruno-snapshot-exact, c18a311e0 .. 3636b583c).
 //
-// Description: `ladrunoSnapshot save|restore|clear ?name?`,
+// Description: `ladrunoSnapshot save|restore|clear ?name? ?-skipUnsupported?`,
 // in-memory copies of the committed state of the domain, so that a script can
 // return to an earlier equilibrium (e.g. the last converged strength reduction
 // factor after a runaway, the state after gravity, or a branch point of a load
@@ -58,8 +58,18 @@
 //     their material points: ASDPlasticMaterial3D, LadrunoConcrete3D,
 //     ASDConcrete3D, LadrunoUniaxialJ2, and LadrunoBrick (its own committed
 //     state and its hourglass shadow copies).
-// Elements whose committed state is more than their nodes and materials, and
-// materials that do not implement the names, are not restored.
+//
+// Ladruno WP-302: save REFUSES, naming the class and tag, when the domain holds
+// an element whose committed state the copy would not carry. An element passes
+// when it keeps a snapshot itself and every one of its material points does
+// (LadrunoBrick), or when it is a forwarder whose own committed state is its
+// nodes and its one material (Truss, CorotTruss) and that material keeps one
+// (LadrunoSnapshotProbe in LadrunoStateSlots.h). `-skipUnsupported` is the
+// explicit opt-out: the save goes ahead, the unsupported objects are listed as
+// a warning and left out of the copy (the pre-WP-302 behaviour). Not covered
+// (no refusal can see them): Rayleigh damping's committed stiffness (betaKc),
+// load-pattern and constraint state, recorders. In a parallel run each process
+// keeps its own subdomain.
 //
 // The command returns how many objects took part (an element that passes the
 // names to all its material slots counts each slot). restore leaves the domain
@@ -78,10 +88,14 @@
 #include <Parameter.h>
 #include <Vector.h>
 #include <elementAPI.h>
+#include <LadrunoStateSlots.h>
 #include <OPS_Globals.h>
 #include <map>
 #include <string.h>
 #include <string>
+#include <vector>
+#include <stdio.h>
+#include <classTags.h>
 
 namespace Ladruno {
 
@@ -128,6 +142,44 @@ inline int snapshotMaterials(Domain *dom, const char *name, const std::string &s
     return p.count();
 }
 
+// Ladruno WP-302: the classes whose committed state is their nodes and their one
+// material (no internal state of their own), so they pass when the material
+// vouches. Read from the source before adding one.
+inline bool snapshotForwarder(int classTag)
+{
+    return classTag == ELE_TAG_Truss || classTag == ELE_TAG_CorotTruss;
+}
+
+// Ladruno WP-302: what a save would leave out, one line per object (empty: all
+// of the domain's elements keep their state in the copy).
+inline std::vector<std::string> snapshotUnsupported(Domain *dom)
+{
+    std::vector<std::string> out;
+    const char *argv[1] = {"ladrunoSnapshotProbe"};
+    ElementIter &theEles = dom->getElements();
+    Element *ele;
+    while ((ele = theEles()) != 0) {
+        LadrunoSnapshotProbe p;
+        ele->setParameter(argv, 1, p);
+        char head[160];
+        snprintf(head, sizeof(head), "element %d (%s)", ele->getTag(), ele->getClassType());
+        if (!p.refusals.empty()) {
+            for (size_t i = 0; i < p.refusals.size(); i++)
+                out.push_back(std::string(head) + ": " + p.refusals[i]);
+            continue;
+        }
+        if (p.elementVouched)
+            continue;
+        if (snapshotForwarder(ele->getClassTag())) {
+            if (p.vouchers == 0)
+                out.push_back(std::string(head) + ": its material has not opted in to ladrunoSnapshot");
+            continue;
+        }
+        out.push_back(std::string(head) + ": the element class has not opted in to ladrunoSnapshot");
+    }
+    return out;
+}
+
 inline int snapshotCommand(Domain *dom)
 {
     if (dom == 0)
@@ -138,10 +190,23 @@ inline int snapshotCommand(Domain *dom)
     }
     std::string sub = OPS_GetString();
     std::string name;
-    if (OPS_GetNumRemainingInputArgs() > 0)
-        name = OPS_GetString();
-    if (OPS_GetNumRemainingInputArgs() > 0) {
-        opserr << "WARNING ladrunoSnapshot " << sub.c_str() << " - too many arguments (expects ?name?)\n";
+    bool skipUnsupported = false;   // Ladruno WP-302: the named opt-out
+    bool haveName = false;
+    while (OPS_GetNumRemainingInputArgs() > 0) {
+        std::string a = OPS_GetString();
+        if (a == "-skipUnsupported") {
+            skipUnsupported = true;
+        } else if (!haveName) {
+            name = a;
+            haveName = true;
+        } else {
+            opserr << "WARNING ladrunoSnapshot " << sub.c_str()
+                   << " - too many arguments (expects ?name? ?-skipUnsupported?)\n";
+            return -1;
+        }
+    }
+    if (skipUnsupported && sub != "save") {
+        opserr << "WARNING ladrunoSnapshot " << sub.c_str() << " - -skipUnsupported applies to save only\n";
         return -1;
     }
     std::map<std::string, SnapshotSlot> &slots = snapshotSlots();
@@ -158,6 +223,26 @@ inline int snapshotCommand(Domain *dom)
     }
 
     if (sub == "save") {
+        // Ladruno WP-302: refuse, before anything is written, a copy that would
+        // leave out committed state
+        std::vector<std::string> unsupported = snapshotUnsupported(dom);
+        if (!unsupported.empty()) {
+            const size_t shown = unsupported.size() < 20 ? unsupported.size() : 20;
+            if (!skipUnsupported)
+                opserr << "WARNING ladrunoSnapshot save " << label << " - refused: "
+                       << (int)unsupported.size() << " object(s) would not keep their state in the copy:\n";
+            else
+                opserr << "WARNING ladrunoSnapshot save " << label << " -skipUnsupported: "
+                       << (int)unsupported.size() << " object(s) left out of the copy (their state is NOT restored):\n";
+            for (size_t i = 0; i < shown; i++)
+                opserr << "    " << unsupported[i].c_str() << "\n";
+            if (shown < unsupported.size())
+                opserr << "    ... and " << (int)(unsupported.size() - shown) << " more\n";
+            if (!skipUnsupported) {
+                opserr << "  (pass -skipUnsupported to save the rest anyway)\n";
+                return -1;
+            }
+        }
         SnapshotSlot &slot = slots[name];
         slot.nodes.clear();
         slot.time = dom->getCurrentTime();

@@ -4585,6 +4585,31 @@ LadrunoBrick::setParameter(const char **argv, int argc, Parameter &param)
   // element's own committed state, every material point and the hourglass
   // shadow copies (whose damage drives the stabilization stiffness).
   int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    // WP-302: the opt-in check. The element keeps its own state; every material
+    // point must keep its own, and the Damping objects keep state the copy lacks.
+    LadrunoSnapshotProbe::vouchElement(param);
+    for (int i = 0; i < 8; i++) {
+      if (materialPointers[i] == 0) continue;
+      LadrunoSnapshotProbe sub;
+      materialPointers[i]->setParameter(argv, argc, sub);
+      if (sub.vouchers == 0) {
+        char what[200];
+        snprintf(what, sizeof(what), "material point %d: nDMaterial %d (%s) has not opted in to ladrunoSnapshot",
+                 i + 1, materialPointers[i]->getTag(), materialPointers[i]->getClassType());
+        LadrunoSnapshotProbe::refuse(param, what);
+      }
+    }
+    for (int i = 0; i < 8; i++)
+      if (theDamping[i] != 0) {
+        char what[160];
+        snprintf(what, sizeof(what), "damping %d (%s) keeps state ladrunoSnapshot does not copy",
+                 theDamping[i]->getTag(), theDamping[i]->getClassType());
+        LadrunoSnapshotProbe::refuse(param, what);
+        break;
+      }
+    return 0;
+  }
   if (snapOp != 0) {
     res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
     LadrunoShell::forwardToMaterials(materialPointers, 8, argv, argc, param);

@@ -39,21 +39,74 @@
 //                    ID0+2 restore -> const Saved *s = snap->find(); (null: no copy)
 //                    ID0+3 clear -> snap->clear();
 // Copies are not part of getCopy, sendSelf or recvSelf.
+//
+// Ladruno WP-302 (port onto `ladruno`): the opt-in is checked. Before a save,
+// ladrunoSnapshot passes the name `ladrunoSnapshotProbe` to every element on a
+// LadrunoSnapshotProbe (a Parameter). claim() returns PROBE for it without
+// allocating anything; an object that keeps a snapshot answers with
+//   if (op == PROBE) return LadrunoSnapshotProbe::vouch(param);
+// An element that keeps its own state and passes the names to its material
+// points answers with vouchElement() and then probes each point on a probe of
+// its own, refusing (refuse()) every point that does not vouch. Counting
+// vouchers, not Parameter objects, means a class that claims every parameter
+// name (a catch-all setParameter) cannot pass for one that keeps a snapshot.
+// The save is refused, naming each class and tag, unless every element passes.
 
 #ifndef LadrunoStateSlots_h
 #define LadrunoStateSlots_h
 
 #include <map>
 #include <string>
+#include <vector>
 #include <string.h>
+#include <Parameter.h>
+
+// Ladruno WP-302: the opt-in check (see above). Never registered with the
+// domain and never updated: setParameter is the whole conversation.
+class LadrunoSnapshotProbe : public Parameter
+{
+  public:
+    LadrunoSnapshotProbe() : Parameter(0), vouchers(0), elementVouched(false) {}
+
+    // an object that keeps its state in the snapshot answers the probe
+    static int vouch(Parameter &param)
+    {
+        LadrunoSnapshotProbe *p = dynamic_cast<LadrunoSnapshotProbe *>(&param);
+        if (p != 0)
+            p->vouchers++;
+        return 0;
+    }
+    // an element that keeps its own state and checks its material points
+    static int vouchElement(Parameter &param)
+    {
+        LadrunoSnapshotProbe *p = dynamic_cast<LadrunoSnapshotProbe *>(&param);
+        if (p != 0) {
+            p->vouchers++;
+            p->elementVouched = true;
+        }
+        return 0;
+    }
+    // something below the element does not keep its state
+    static void refuse(Parameter &param, const std::string &what)
+    {
+        LadrunoSnapshotProbe *p = dynamic_cast<LadrunoSnapshotProbe *>(&param);
+        if (p != 0)
+            p->refusals.push_back(what);
+    }
+
+    int vouchers;
+    bool elementVouched;
+    std::vector<std::string> refusals;
+};
 
 template <class Saved>
 class LadrunoStateSlots
 {
   public:
-    enum { SAVE = 1, RESTORE = 2, CLEAR = 3 };
+    enum { SAVE = 1, RESTORE = 2, CLEAR = 3, PROBE = 4 };
     // parameter ids used by the hooks: ID0+1 .. ID0+3 (pick ID0 clear of the
-    // object's own parameter ids)
+    // object's own parameter ids); PROBE is answered in setParameter and never
+    // reaches updateParameter
     static const int ID0 = 91000;
 
     // the operation named by argv[0] (0 if none); remembers the slot
@@ -61,6 +114,8 @@ class LadrunoStateSlots
     {
         if (argc < 1)
             return 0;
+        if (strcmp(argv[0], "ladrunoSnapshotProbe") == 0)
+            return PROBE;   // Ladruno WP-302: nothing to allocate
         int op = 0;
         if (strcmp(argv[0], "ladrunoSaveState") == 0) op = SAVE;
         else if (strcmp(argv[0], "ladrunoRestoreState") == 0) op = RESTORE;

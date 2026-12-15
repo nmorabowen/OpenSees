@@ -61,6 +61,7 @@
 #include <map> // For std::pair
 #include <memory>
 #include <string>
+#include <LadrunoStateSlots.h> // Ladruno WP-302: ladrunoSnapshot opt-in probe
 #include <cstdio> // Ladruno: snprintf for internal-variable ResponseType names
 #include <limits>
 #include <type_traits>
@@ -1154,6 +1155,8 @@ public:
         // forget it (no slot: the default one). Answered before the catch-all below,
         // which would otherwise claim these names as generic parameters.
         if (argc >= 1) {
+            if (strcmp(argv[0], "ladrunoSnapshotProbe") == 0)
+                return LadrunoSnapshotProbe::vouch(param);
             if (strcmp(argv[0], "ladrunoSaveState") == 0 ||
                 strcmp(argv[0], "ladrunoRestoreState") == 0 ||
                 strcmp(argv[0], "ladrunoClearState") == 0) {
