@@ -275,7 +275,7 @@ LadrunoRCFiniteStrain::LadrunoRCFiniteStrain()
     rho(0.0), Jdet(1.0), status(STATUS_OK),
     implexError(0.0), dtime_n(0.0), dtime_n_commit(0.0), dtime_0(0.0), commitDone(false),
     regularizationDone(false), regLch(0.0), regWarned(false),
-    sigmaCauchy(6), henckyStrain(6), aTangent(6, 6), tangentOut(6, 6)
+    sigmaCauchy(6), henckyStrain(6), aTangent(6, 6), tangentOut(6, 6), snap(0)   // snap: ladrunoSnapshot (WP-302b)
 {
   P.E = 1.0; P.nu = 0.0; P.Kc = 2.0/3.0; P.fcft_ratio = 5.0; P.betaFloor = 0.1;
   P.cdf = 0.0; P.eta = 0.0; P.betaOn = false; P.lublinerTCReduced = false; P.tangentMode = 0;
@@ -295,12 +295,75 @@ LadrunoRCFiniteStrain::LadrunoRCFiniteStrain(int tag, const Params& P_, double r
     P(P_), rho(rho_), Jdet(1.0), status(STATUS_OK),
     implexError(0.0), dtime_n(0.0), dtime_n_commit(0.0), dtime_0(0.0), commitDone(false),
     regularizationDone(false), regLch(0.0), regWarned(false),
-    sigmaCauchy(6), henckyStrain(6), aTangent(6, 6), tangentOut(6, 6)
+    sigmaCauchy(6), henckyStrain(6), aTangent(6, 6), tangentOut(6, 6), snap(0)   // snap: ladrunoSnapshot (WP-302b)
 {
   this->revertToStart();
 }
 
-LadrunoRCFiniteStrain::~LadrunoRCFiniteStrain() {}
+LadrunoRCFiniteStrain::~LadrunoRCFiniteStrain()
+{
+  if (snap != 0) delete snap;   // ladrunoSnapshot (WP-302b)
+}
+
+// ===========================================================================
+//  ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState /
+//  ladrunoClearState [slot]. The copy is the committed history and the trial
+//  outputs a commit keeps; restore makes both current. Nothing else is
+//  claimed: the class has no runtime parameters of its own.
+// ===========================================================================
+int LadrunoRCFiniteStrain::setParameter(const char** argv, int argc, Parameter& param)
+{
+  const int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE)
+    return LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial *>(this));
+  if (snapOp != 0)
+    return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+  return NDMaterial::setParameter(argv, argc, param);
+}
+
+int LadrunoRCFiniteStrain::updateParameter(int parameterID, Information& info)
+{
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap == 0 || parameterID <= id0 || parameterID > id0 + 3)
+    return NDMaterial::updateParameter(parameterID, info);
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+    SnapSaved& s = snap->saveSlot();
+    s.histN = histN; s.histTr = histTr;
+    for (int i = 0; i < 9; i++) { s.Ftrial9[i] = Ftrial9[i]; s.Btotal9[i] = Btotal9[i]; }
+    s.Jdet = Jdet;
+    for (int i = 0; i < 6; i++) {
+      s.strain6[i] = strain6[i]; s.stress6[i] = stress6[i];
+      s.sigmaCauchy[i] = sigmaCauchy(i); s.henckyStrain[i] = henckyStrain(i);
+      for (int j = 0; j < 6; j++) { s.Dtan[i][j] = Dtan[i][j]; s.aTangent[i][j] = aTangent(i, j); }
+    }
+    s.status = status;
+    s.implexError = implexError; s.dtime_n = dtime_n; s.dtime_n_commit = dtime_n_commit; s.dtime_0 = dtime_0;
+    s.commitDone = commitDone;
+    return 0;
+  }
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+    const SnapSaved* s = snap->find();
+    if (s == 0) {
+      opserr << "LadrunoRCFiniteStrain (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+             << snap->slot().c_str() << "'\n";
+      return -1;
+    }
+    histN = s->histN; histTr = s->histTr;
+    for (int i = 0; i < 9; i++) { Ftrial9[i] = s->Ftrial9[i]; Btotal9[i] = s->Btotal9[i]; }
+    Jdet = s->Jdet;
+    for (int i = 0; i < 6; i++) {
+      strain6[i] = s->strain6[i]; stress6[i] = s->stress6[i];
+      sigmaCauchy(i) = s->sigmaCauchy[i]; henckyStrain(i) = s->henckyStrain[i];
+      for (int j = 0; j < 6; j++) { Dtan[i][j] = s->Dtan[i][j]; aTangent(i, j) = s->aTangent[i][j]; }
+    }
+    status = s->status;
+    implexError = s->implexError; dtime_n = s->dtime_n; dtime_n_commit = s->dtime_n_commit; dtime_0 = s->dtime_0;
+    commitDone = s->commitDone;
+    return 0;
+  }
+  snap->clear();
+  return 0;
+}
 
 // ===========================================================================
 //  IMPL-EX time factor + crack-band regularization latch (mirror LadrunoRCConcrete)

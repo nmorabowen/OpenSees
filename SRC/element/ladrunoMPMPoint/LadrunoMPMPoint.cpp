@@ -36,6 +36,7 @@
 #include <FEM_ObjectBroker.h>
 #include <Information.h>
 #include <Parameter.h>
+#include <LadrunoStateSlots.h>   // Ladruno WP-302b: LadrunoSnapshotProbe::refuse
 #include <ElementalLoad.h>
 #include <classTags.h>
 #include <OPS_Globals.h>
@@ -1636,7 +1637,25 @@ LadrunoMPMPoint::getResponse(int responseID, Information &eleInfo)
 int
 LadrunoMPMPoint::setParameter(const char **argv, int argc, Parameter &param)
 {
-  if (argc < 1 || mat == 0) return -1;
+  if (argc < 1) return -1;
+  // Ladruno WP-302b: ladrunoSnapshot is refused here, ahead of the catch-all forward
+  // below (which would let the particle's material vouch and save alone). Not opted in:
+  // the particle's state (position, velocity, volume, F, host cell, the P2G/G2P
+  // bookkeeping) lives in the LadrunoMPM LoadPattern's particle set, outside this
+  // element, so a copy of the element and its material cannot restore it. The save /
+  // restore / clear names are declined too, so `-skipUnsupported` leaves the particle
+  // out whole instead of restoring its material alone.
+  if (strcmp(argv[0], "ladrunoSnapshotProbe") == 0) {
+    LadrunoSnapshotProbe::refuse(param, "LadrunoMPMPoint keeps its particle state outside the object: "
+                                        "position, velocity, volume, F and host cell live in the LadrunoMPM "
+                                        "LoadPattern's particle set (LadrunoMPMPattern, ladruno_mpm::Particles), "
+                                        "which ladrunoSnapshot does not copy");
+    return 0;
+  }
+  if (strcmp(argv[0], "ladrunoSaveState") == 0 || strcmp(argv[0], "ladrunoRestoreState") == 0 ||
+      strcmp(argv[0], "ladrunoClearState") == 0)
+    return -1;
+  if (mat == 0) return -1;
   // WP-232k (tests/mpm_soil_interface.md D9 (c)): MaterialStageParameter stops at the first
   // element that answers (MaterialStageParameter.cpp:79), so a particle that answered alone
   // would leave every sibling to SANISAND's lazy flip, which skips Elastic2Plastic. A soil

@@ -85,7 +85,8 @@ LadrunoEmbeddedNode::LadrunoEmbeddedNode(int tag, int ndm_, int cNode,
     pflag(pressure_ ? 1 : 0),
     theNodes(0), K(0), P(0), M0(0),
     initGapCapture(initGapCapture_), g0Computed(false),
-    g0(ndm_), gp0(0.0), gr0((ndm_ == 3) ? 3 : 1)
+    g0(ndm_), gp0(0.0), gr0((ndm_ == 3) ? 3 : 1),
+    snap(0)   // Ladruno WP-302b: ladrunoSnapshot copies
 {
   connectedNodes(0) = cNode;
   for (int i = 0; i < nHost; i++)
@@ -128,7 +129,8 @@ LadrunoEmbeddedNode::LadrunoEmbeddedNode()
     mPenalty(0.0), iPenalty(0.0), bpResolved(false), bpHostWarned(false),
     nDOF(0), nodeNdf(), dofOffset(), pflag(0),
     theNodes(0), K(0), P(0), M0(0),
-    initGapCapture(true), g0Computed(false), g0(), gp0(0.0), gr0()
+    initGapCapture(true), g0Computed(false), g0(), gp0(0.0), gr0(),
+    snap(0)   // Ladruno WP-302b: ladrunoSnapshot copies
 {
   for (int d = 0; d < 3; d++) { matDir[d] = 0; hasMat[d] = false; }
 }
@@ -140,6 +142,7 @@ LadrunoEmbeddedNode::~LadrunoEmbeddedNode()
   if (P != 0) delete P;
   if (M0 != 0) delete M0;
   for (int d = 0; d < 3; d++) if (matDir[d] != 0) delete matDir[d];   // D9 — owned copies
+  if (snap != 0) delete snap;   // Ladruno WP-302b
 }
 
 // ===========================================================================
@@ -1314,4 +1317,59 @@ int LadrunoEmbeddedNode::getResponse(int responseID, Information& eleInfo)
   }
   default: return this->Element::getResponse(responseID, eleInfo);
   }
+}
+
+// ===========================================================================
+//  ladrunoSnapshot (WP-302b). Own committed state: the AL multipliers under
+//  -enforce al (penalty: nothing of its own, so it does not add itself). The D9
+//  interface materials (-matN/-matT1/-matT2) are probed and get the same names.
+//  No other parameter names are claimed (the element had no setParameter).
+// ===========================================================================
+int LadrunoEmbeddedNode::setParameter(const char** argv, int argc, Parameter& param)
+{
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == 0)
+    return -1;
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouchElement(param, static_cast<Element*>(this));
+    LadrunoSnapshotProbe::probeAll(param, matDir, 3, "uniaxialMaterial", "interface material", argv, argc);
+    return 0;
+  }
+  int res = -1;
+  if (enforce == 1)
+    res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+  for (int d = 0; d < 3; d++) {
+    if (matDir[d] == 0) continue;
+    int r = matDir[d]->setParameter(argv, argc, param);
+    if (r != -1) res = r;
+  }
+  return res;
+}
+
+int LadrunoEmbeddedNode::updateParameter(int parameterID, Information& info)
+{
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap == 0 || parameterID <= id0 || parameterID > id0 + 3)
+    return -1;
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+    SnapSaved& v = snap->saveSlot();
+    v.lambda = lambda;
+    v.lambda_r = lambda_r;
+    v.lambda_p = lambda_p;
+    return 0;
+  }
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+    const SnapSaved* v = snap->find();
+    if (v == 0) {
+      opserr << "LadrunoEmbeddedNode " << this->getTag() << " ladrunoRestoreState: no saved state '"
+             << snap->slot().c_str() << "'\n";
+      return -1;
+    }
+    lambda = v->lambda;
+    lambda_r = v->lambda_r;
+    lambda_p = v->lambda_p;
+    return 0;
+  }
+  snap->clear();
+  return 0;
 }

@@ -44,6 +44,7 @@
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
 #include <Information.h>
+#include <Parameter.h>   // ladrunoSnapshot (WP-302b)
 #include <ElementResponse.h>
 #include <LadrunoResponseTokens.h>   // Ladruno — shared recorder-token aliases
 #include <classTags.h>
@@ -83,6 +84,7 @@ LadrunoRigidBody::LadrunoRigidBody(int tag, int ndmIn, const ID& slaveNodes,
     slaveOffset0(0), nIncident(0), incidentTag(0), incidentOff(0), incidentSlaveIdx(0),
     haveOmega0(false), IbodyInv(3, 3),
     lastTimeCommit(0.0), lastTimeTrial(0.0), started(false),
+    snap(0),   // ladrunoSnapshot (WP-302b)
     valid(false), K0(0), M0(0), P0(0), C0(0), dampF(0)
 {
   xc.Zero();
@@ -103,6 +105,7 @@ LadrunoRigidBody::LadrunoRigidBody()
     slaveOffset0(0), nIncident(0), incidentTag(0), incidentOff(0), incidentSlaveIdx(0),
     haveOmega0(false), IbodyInv(3, 3),
     lastTimeCommit(0.0), lastTimeTrial(0.0), started(false),
+    snap(0),   // ladrunoSnapshot (WP-302b)
     valid(false), K0(0), M0(0), P0(0), C0(0), dampF(0)
 {
   xc.Zero();
@@ -136,6 +139,7 @@ LadrunoRigidBody::~LadrunoRigidBody()
   if (P0 != 0)    delete P0;
   if (C0 != 0)    delete C0;
   if (dampF != 0) delete dampF;
+  if (snap != 0)  delete snap;   // ladrunoSnapshot (WP-302b)
 }
 
 // ---- domain ---------------------------------------------------------------
@@ -780,4 +784,50 @@ void LadrunoRigidBody::Print(OPS_Stream& s, int flag)
   s << "  internal CoM node: " << intNodeTag
     << "  CoM: " << xc(0) << " " << xc(1) << " " << xc(2)
     << "  m_body: " << mBody << "\n";
+}
+
+// ---- ladrunoSnapshot (WP-302b) ---------------------------------------------
+// The body keeps its orientation, angular momentum and integration clock off the
+// global solve, so it saves them itself; the internal CoM node and the slaves are
+// Domain nodes (saved by the command). It holds no material. The incident-element
+// cache is rebuilt by setDomain and is not state.
+int LadrunoRigidBody::setParameter(const char** argv, int argc, Parameter& param)
+{
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE)
+    return LadrunoSnapshotProbe::vouchElement(param, static_cast<Element*>(this));
+  if (snapOp != 0)
+    return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+  return -1;
+}
+
+int LadrunoRigidBody::updateParameter(int parameterID, Information& info)
+{
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap != 0 && parameterID > id0 && parameterID <= id0 + 3) {
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved& s = snap->saveSlot();
+      s.q = qCommit;
+      s.L = Lcommit;
+      s.lastTime = lastTimeCommit;
+      s.started = started;
+      return 0;
+    }
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved* s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoRigidBody " << this->getTag() << " ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      qCommit = qTrial = s->q;
+      Lcommit = Ltrial = s->L;
+      lastTimeCommit = lastTimeTrial = s->lastTime;
+      started = s->started;
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
+  return -1;
 }

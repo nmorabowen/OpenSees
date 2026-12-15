@@ -87,6 +87,7 @@
 #include <Matrix.h>
 #include <Vector.h>
 #include "LadrunoRCKernel.h"
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b)
 
 class LadrunoRCFiniteStrain : public FiniteStrainNDMaterial {
  public:
@@ -123,6 +124,10 @@ class LadrunoRCFiniteStrain : public FiniteStrainNDMaterial {
   Response* setResponse(const char** argv, int argc, OPS_Stream& s) override;
   int getResponse(int responseID, Information& matInfo) override;
 
+  // ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState / ladrunoClearState [slot]
+  int setParameter(const char** argv, int argc, Parameter& param) override;
+  int updateParameter(int parameterID, Information& info) override;
+
  private:
   ladruno_rc_kernel::Params P;       // material constants + backbones (kernel-side)
   ladruno_rc_kernel::RCHist histN;   // committed history
@@ -158,6 +163,20 @@ class LadrunoRCFiniteStrain : public FiniteStrainNDMaterial {
   Vector henckyStrain;               // εᵉ (6, engineering shear)
   Matrix aTangent;                   // spatial constitutive 6×6 (lossy)
   Matrix tangentOut;                 // initial-tangent buffer
+
+  // ladrunoSnapshot (WP-302b): the committed history and every trial output a
+  // commit keeps (F, B, J, the Hencky strain, the kernel and spatial tangents,
+  // the IMPL-EX step clock), so a restore is the committed AND the trial state
+  struct SnapSaved {
+    ladruno_rc_kernel::RCHist histN, histTr;
+    double Ftrial9[9], Btotal9[9], Jdet;
+    double strain6[6], stress6[6], Dtan[6][6];
+    int status;
+    double implexError, dtime_n, dtime_n_commit, dtime_0;
+    bool commitDone;
+    double sigmaCauchy[6], henckyStrain[6], aTangent[6][6];
+  };
+  LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken (WP-302b)
 };
 
 #endif

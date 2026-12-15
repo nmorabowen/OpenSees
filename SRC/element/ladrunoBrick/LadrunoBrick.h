@@ -430,6 +430,7 @@ class LadrunoBrick : public Element {
     bool hgPrevValid;
     double hypoFeedCommit[8][6];
     Vector alphaCommit;
+    Vector alpha;   // the TRIAL guess at the save: a query after a commit moves it (WP-302b)
   };
   LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken
   Matrix easJ0inv;     // 3x3 centroid Jacobian inverse (mode map; cached)

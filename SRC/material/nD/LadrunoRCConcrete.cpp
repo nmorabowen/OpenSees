@@ -349,7 +349,7 @@ LadrunoRCConcrete::LadrunoRCConcrete()
     rho(0.0), dim(DIM_3D), ncomp(6), condense(false), cEps33(0.0), confined(false), bfIters(0), bfWarned(0), ccBinds(0), lateralRoot(0), status(STATUS_OK),
     implexError(0.0), dtime_n(0.0), dtime_n_commit(0.0), dtime_0(0.0), commitDone(false),
     regularizationDone(false), regLch(0.0), regWarned(false),
-    stressOut(6), strainOut(6), tangentOut(6, 6)
+    stressOut(6), strainOut(6), tangentOut(6, 6), snap(0)   // snap: ladrunoSnapshot (WP-302b)
 {
   // safe defaults until recvSelf populates P
   P.E = 1.0; P.nu = 0.0; P.Kc = 2.0/3.0; P.fcft_ratio = 5.0; P.betaFloor = 0.1;
@@ -372,14 +372,17 @@ LadrunoRCConcrete::LadrunoRCConcrete(int tag, const Params& P_, double rho_, int
     P(P_), rho(rho_), dim(dimMode), ncomp(6), condense(false), cEps33(0.0), confined(false), bfIters(0), bfWarned(0), ccBinds(0), lateralRoot(0), status(STATUS_OK),
     implexError(0.0), dtime_n(0.0), dtime_n_commit(0.0), dtime_0(0.0), commitDone(false),
     regularizationDone(false), regLch(0.0), regWarned(false),
-    stressOut(6), strainOut(6), tangentOut(6, 6)
+    stressOut(6), strainOut(6), tangentOut(6, 6), snap(0)   // snap: ladrunoSnapshot (WP-302b)
 {
   tanModeRobust = (P.tangentMode == 3) ? 0 : P.tangentMode;   // Ladruno WP-274
   this->setupDim();
   this->revertToStart();
 }
 
-LadrunoRCConcrete::~LadrunoRCConcrete() {}
+LadrunoRCConcrete::~LadrunoRCConcrete()
+{
+  if (snap != 0) delete snap;   // ladrunoSnapshot (WP-302b)
+}
 
 // ===========================================================================
 //  dimensional view setup
@@ -995,6 +998,12 @@ Response* LadrunoRCConcrete::setResponse(const char** argv, int argc, OPS_Stream
 int LadrunoRCConcrete::setParameter(const char** argv, int argc, Parameter& param)
 {
   if (argc < 1) return -1;
+  // ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState / ladrunoClearState [slot]
+  const int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE)
+    return LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial *>(this));
+  if (snapOp != 0)
+    return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
   if (strcmp(argv[0], "dualTangent") == 0 || strcmp(argv[0], "exactTangent") == 0) {
     param.setValue(P.tangentMode == 3 ? 1.0 : 0.0);
     return param.addObject(1, this);
@@ -1004,6 +1013,47 @@ int LadrunoRCConcrete::setParameter(const char** argv, int argc, Parameter& para
 
 int LadrunoRCConcrete::updateParameter(int parameterID, Information& info)
 {
+  // ladrunoSnapshot (WP-302b): the copy is the committed state and the trial
+  // state a commit leaves (Dtan, stress6, strain6 are what the next step's first
+  // tangent and the condensed Newton start from); restore sets both
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap != 0 && parameterID > id0 && parameterID <= id0 + 3) {
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved& s = snap->saveSlot();
+      s.histN = histN; s.histTr = histTr;
+      s.cEps33 = cEps33;
+      for (int d = 0; d < 2; d++) { s.tieEpN[d] = tieEpN[d]; s.tieEpTr[d] = tieEpTr[d]; s.tieSig[d] = tieSig[d]; }
+      s.bfIters = bfIters; s.ccBinds = ccBinds; s.lateralRoot = lateralRoot; s.status = status;
+      for (int i = 0; i < 6; i++) {
+        s.strain6[i] = strain6[i]; s.stress6[i] = stress6[i];
+        for (int j = 0; j < 6; j++) s.Dtan[i][j] = Dtan[i][j];
+      }
+      s.implexError = implexError; s.dtime_n = dtime_n; s.dtime_n_commit = dtime_n_commit; s.dtime_0 = dtime_0;
+      s.commitDone = commitDone;
+      return 0;
+    }
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved* s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoRCConcrete (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      histN = s->histN; histTr = s->histTr;
+      cEps33 = s->cEps33;
+      for (int d = 0; d < 2; d++) { tieEpN[d] = s->tieEpN[d]; tieEpTr[d] = s->tieEpTr[d]; tieSig[d] = s->tieSig[d]; }
+      bfIters = s->bfIters; ccBinds = s->ccBinds; lateralRoot = s->lateralRoot; status = s->status;
+      for (int i = 0; i < 6; i++) {
+        strain6[i] = s->strain6[i]; stress6[i] = s->stress6[i];
+        for (int j = 0; j < 6; j++) Dtan[i][j] = s->Dtan[i][j];
+      }
+      implexError = s->implexError; dtime_n = s->dtime_n; dtime_n_commit = s->dtime_n_commit; dtime_0 = s->dtime_0;
+      commitDone = s->commitDone;
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
   if (parameterID != 1) return NDMaterial::updateParameter(parameterID, info);
   const double v = info.theDouble;
   if (v != 0.0 && v != 1.0) {

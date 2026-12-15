@@ -51,6 +51,7 @@
 #include <classTags.h>
 #include <elementAPI.h>
 #include <Parameter.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b)
 #include <ID.h>
 #include <Ladruno_mutation.h>   // Ladruno: ADR-87 D2 mutation gate (ADR 91 family SHELLMOD)
 
@@ -475,6 +476,17 @@ LadrunoShellModifierSection::Print(OPS_Stream &s, int flag)
 int
 LadrunoShellModifierSection::setParameter(const char **argv, int argc, Parameter &param)
 {
+    // ladrunoSnapshot (WP-302b): the wrapper keeps no committed state of its
+    // own (the nine modifiers are constants; e is the trial deformation the
+    // element sets again on every update), so it vouches for itself and its
+    // inner section must vouch for ITSELF. ladrunoSaveState / ladrunoRestoreState /
+    // ladrunoClearState fall through to the inner section below.
+    if (argc > 0 && strcmp(argv[0], "ladrunoSnapshotProbe") == 0) {
+        LadrunoSnapshotProbe::vouch(param, static_cast<SectionForceDeformation *>(this));
+        LadrunoSnapshotProbe::probe(param, theSection, "section", "inner section", argv, argc);
+        return 0;
+    }
+
     if (theSection != 0)
         return theSection->setParameter(argv, argc, param);
 

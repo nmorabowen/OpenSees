@@ -59,6 +59,7 @@
 #include <CrdTransf.h>
 #include <vector>
 #include <Damping.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): named copies of the committed state
 
 class Response;
 class ElementalLoad;
@@ -304,7 +305,31 @@ class LadrunoForceBeamColumn3d : public Element
   bool solvedCommitValid;
   std::vector<ElementalLoad *> solvedLoadsCommit;
   std::vector<double> solvedLoadDataCommit;
+  // ladrunoSnapshot (WP-302b): the element's own state right after a commit,
+  // trial and committed (the sections and hinge materials keep theirs). The
+  // solved-load record holds ElementalLoad pointers: they are only compared with
+  // the element's current loads (never dereferenced), so a copy restored on the
+  // same domain is safe even if a load pattern was removed in between.
+  struct SnapSaved {
+    Matrix kv, kvcommit, kvbulk, kvbulkCommit;
+    Vector Se, Secommit, vCommitBulk, vTrialBulk, vTrialBulkCommit, vSolved, vSolvedCommit;
+    std::vector<Matrix> fs, fscommit;
+    std::vector<Vector> vs, Ssr, vscommit, Ssrcommit;
+    int initialFlag;
+    bool eleLoadDirty, trialFailed, solvedValid, solvedCommitValid, postRestoreSync, vRestoreValid;
+    double hingeJumpZ, hingeJumpCommitZ, hingeMscaleZ, hingeMscaleCommitZ, hingeJumpY, hingeJumpCommitY, hingeMscaleY, hingeMscaleCommitY, hingeJumpZJ, hingeJumpCommitZJ, hingeMscaleZJ, hingeMscaleCommitZJ, hingeJumpYJ, hingeJumpCommitYJ, hingeMscaleYJ, hingeMscaleCommitYJ, eleImplexErr, eleImplexErrCommit;
+    double hingeDualKv[6][4], hingeDualKvCommit[6][4], hingeDualKav[4][6], hingeDualKavCommit[4][6], hingeDualKaaInv[4][4], hingeDualKaaInvCommit[4][4], vRestore[6];
+    std::vector<ElementalLoad *> solvedLoads, solvedLoadsCommit;
+    // WP-302b: the identity (pattern tag, load tag) of each saved load pointer, read through
+    // the element's LIVE loads at save ({-1,-1}: not a live load then); restore drops the
+    // solved-load record if a saved address is now held by a load of another identity
+    std::vector<int> solvedLoadIds, solvedLoadIdsCommit;
+    std::vector<double> solvedLoadData, solvedLoadDataCommit;
+  };
+  LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken
   bool solvedStateMatches(const Vector &v);
+  void snapLoadIds(const std::vector<ElementalLoad *> &ptrs, std::vector<int> &ids) const;   // WP-302b
+  bool snapLoadIdsMatch(const std::vector<ElementalLoad *> &ptrs, const std::vector<int> &ids) const;   // WP-302b
   void recordSolvedState(const Vector &v);
 
   static thread_local Matrix theMatrix;

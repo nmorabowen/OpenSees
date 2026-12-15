@@ -91,6 +91,7 @@
 #include <FiniteStrainNDMaterial.h>
 #include <Matrix.h>
 #include <Vector.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): named copies of the committed state
 
 class LadrunoJ2Finite : public FiniteStrainNDMaterial
 {
@@ -178,6 +179,19 @@ class LadrunoJ2Finite : public FiniteStrainNDMaterial
   double DtanTrial[6][6];            // kernel algorithmic tangent at the converged dG
 
   void setIdentity(double M[9]);
+
+  // ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState /
+  // ladrunoClearState [slot]. revertToLastCommit is a no-op here (the trial is
+  // recomputed by the next setTrialF), so the copy also holds the trial block
+  // and the cached trial outputs a commit leaves in place (the next step's first
+  // tangent, getSpatialTangentTensor, reads them); restore sets both.
+  struct SnapSaved {
+    double Fn[9], Be_n[9], ebarP_n, alpha_n[MAXBACK][6], dGamma_n, Nflow_n[6];
+    double Ftrial9[9], BeTrial9[9], Be_trialUpd[9], ebarP_trial, alpha_trial[MAXBACK][6];
+    double dGammaTrial, Nflow_trial[6];
+    double sigmaCauchy[6], henckyStrain[6], aTangent[6][6], Jdet, DtanTrial[6][6];
+  };
+  LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken (never copied)
 };
 
 #endif

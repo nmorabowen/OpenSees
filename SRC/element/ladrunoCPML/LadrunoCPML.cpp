@@ -571,6 +571,7 @@ LadrunoCPML::LadrunoCPML()
 
 LadrunoCPML::~LadrunoCPML()
 {
+  if (snap != nullptr) delete snap;   // ladrunoSnapshot copies (WP-302b)
   LadrunoShell::dropKi(Ki_);
 }
 
@@ -1557,6 +1558,17 @@ LadrunoCPML::setParameter(const char** argv, int argc, Parameter& param)
     return -1;
   }
 
+  // ladrunoSnapshot (WP-302b): claimed before the element-tag check below (argv[1]
+  // is the slot name here). The element holds no material objects; its state is
+  // the kernel's and its own.
+  const int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    return LadrunoSnapshotProbe::vouchElement(param, static_cast<Element*>(this));
+  }
+  if (snapOp != 0) {
+    return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+  }
+
   if (argc >= 2) {
     if (argv[1] == nullptr || std::atoi(argv[1]) != this->getTag()) {
       return -1;
@@ -1606,6 +1618,47 @@ LadrunoCPML::setParameter(const char** argv, int argc, Parameter& param)
 int
 LadrunoCPML::updateParameter(int parameterID, Information& info)
 {
+  const int snapId0 = LadrunoStateSlots<SnapSaved>::ID0;   // ladrunoSnapshot (WP-302b)
+  if (snap != nullptr && parameterID > snapId0 && parameterID <= snapId0 + 3) {
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved& s = snap->saveSlot();
+      s.kernel.assign(kernel_.isValid() ? kernel_.numStateDoubles() : 0, 0.0);
+      if (!s.kernel.empty()) {
+        kernel_.packState(s.kernel.data());
+      }
+      s.u0 = u0_;
+      s.f0 = f0_;
+      s.u0Latched = u0Latched_;
+      s.stage = stage_;
+      s.lastDt = lastDt_;
+      return 0;
+    }
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved* s = snap->find();
+      if (s == nullptr) {
+        opserr << "LadrunoCPML " << this->getTag() << " ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      stage_ = s->stage;
+      kernel_.setStaticMode(stage_ == 0);
+      if (!s->kernel.empty() && kernel_.isValid() &&
+          static_cast<int>(s->kernel.size()) == kernel_.numStateDoubles()) {
+        kernel_.unpackState(s->kernel.data());   // committed AND trial (packed at a commit)
+      }
+      if (s->u0.size() == u0_.size()) u0_ = s->u0;
+      if (s->f0.size() == f0_.size()) f0_ = s->f0;
+      u0Latched_ = s->u0Latched;
+      lastDt_ = s->lastDt;
+      skipNextUpdate_ = false;   // the next step's update() forms the trial state
+      MmatValid_ = false;
+      LadrunoShell::dropKi(Ki_);
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
+
   switch (parameterID) {
     case PARAM_STAGE: {
       const int newStage = (static_cast<int>(std::lround(info.theDouble)) == 0) ? 0 : 1;

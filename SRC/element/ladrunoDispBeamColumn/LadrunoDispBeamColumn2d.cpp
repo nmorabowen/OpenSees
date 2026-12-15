@@ -608,6 +608,7 @@ LadrunoDispBeamColumn2d::LadrunoDispBeamColumn2d(int tag, int nd1, int nd2,
   spanBetaZ(0.0), spanBetaZCommit(0.0),
   axialRelease(axRel)
 {
+  snap = 0;   // ladrunoSnapshot (WP-302b)
   vRestore[0] = vRestore[1] = vRestore[2] = 0.0;
   hingeKv[0] = hingeKv[1] = hingeKv[2] = 0.0;
   hingeKvCommit[0] = hingeKvCommit[1] = hingeKvCommit[2] = 0.0;
@@ -738,6 +739,7 @@ LadrunoDispBeamColumn2d::LadrunoDispBeamColumn2d()
   spanBetaZ(0.0), spanBetaZCommit(0.0),
   axialRelease(0)
 {
+    snap = 0;   // ladrunoSnapshot (WP-302b)
     vRestore[0] = vRestore[1] = vRestore[2] = 0.0;
     hingeKv[0] = hingeKv[1] = hingeKv[2] = 0.0;
     hingeKvCommit[0] = hingeKvCommit[1] = hingeKvCommit[2] = 0.0;
@@ -799,6 +801,8 @@ LadrunoDispBeamColumn2d::~LadrunoDispBeamColumn2d()
     delete theHinge;
   if (theHingeJ != 0)
     delete theHingeJ;
+  if (snap != 0)
+    delete snap;   // ladrunoSnapshot (WP-302b)
 }
 
 int
@@ -4061,11 +4065,61 @@ LadrunoDispBeamColumn2d::getResponseSensitivity(int responseID, int gradNumber,
 }
 
 // AddingSensitivity:BEGIN ///////////////////////////////////
+
+// ladrunoSnapshot (WP-302b): copy a fixed-size array (1-D or 2-D) member to / from the copy
+template <class T, size_t N>
+static void ldbc2dSnapCopy(T (&dst)[N], const T (&src)[N])
+{
+  memcpy(dst, src, sizeof(dst));
+}
+
+// ladrunoSnapshot (WP-302b): only the linear and P-Delta transformations keep no
+// committed state of their own (their commitState is a no-op)
+static bool ldbc2dSnapTransfStateless(CrdTransf *t)
+{
+  const int c = (t != 0) ? t->getClassTag() : -1;
+  return c == CRDTR_TAG_LinearCrdTransf2d || c == CRDTR_TAG_PDeltaCrdTransf2d;
+}
+
 int
 LadrunoDispBeamColumn2d::setParameter(const char **argv, int argc, Parameter &param)
 {
   if (argc < 1)
     return -1;
+
+  // ladrunoSnapshot (WP-302b): claimed before the default branch, which forwards
+  // every name to the sections, the integration and the hinges
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouchElement(param, static_cast<Element *>(this));
+    LadrunoSnapshotProbe::probeAll(param, theSections, numSections, "section", "section", argv, argc);
+    LadrunoSnapshotProbe::probe(param, theHinge, "uniaxialMaterial", "hinge I", argv, argc);
+    LadrunoSnapshotProbe::probe(param, theHingeJ, "uniaxialMaterial", "hinge J", argv, argc);
+    if (!ldbc2dSnapTransfStateless(crdTransf)) {
+      char what[200];
+      snprintf(what, sizeof(what), "crdTransf %d (%s) keeps committed state ladrunoSnapshot does not copy "
+               "(only Linear / PDelta are stateless)",
+               crdTransf ? crdTransf->getTag() : -1, crdTransf ? crdTransf->getClassType() : "none");
+      LadrunoSnapshotProbe::refuse(param, what);
+    }
+    if (theDamping != 0) {
+      char what[160];
+      snprintf(what, sizeof(what), "damping %d (%s) keeps state ladrunoSnapshot does not copy",
+               theDamping->getTag(), theDamping->getClassType());
+      LadrunoSnapshotProbe::refuse(param, what);
+    }
+    return 0;
+  }
+  if (snapOp != 0) {
+    int res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    for (int i = 0; i < numSections; i++)
+      theSections[i]->setParameter(argv, argc, param);
+    if (theHinge != 0)
+      theHinge->setParameter(argv, argc, param);
+    if (theHingeJ != 0)
+      theHingeJ->setParameter(argv, argc, param);
+    return res;
+  }
 
   // If the parameter belongs to the element itself
   if (strcmp(argv[0],"rho") == 0) {
@@ -4206,6 +4260,55 @@ LadrunoDispBeamColumn2d::setParameter(const char **argv, int argc, Parameter &pa
 int
 LadrunoDispBeamColumn2d::updateParameter (int parameterID, Information &info)
 {
+  const int snapId0 = LadrunoStateSlots<SnapSaved>::ID0;   // ladrunoSnapshot (WP-302b)
+  if (snap != 0 && parameterID > snapId0 && parameterID <= snapId0 + 3) {
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved &s = snap->saveSlot();
+      ldbc2dSnapCopy(s.eps0Axial, eps0Axial); ldbc2dSnapCopy(s.eps0AxialCommit, eps0AxialCommit);
+      s.hingeJump = hingeJump; s.hingeJumpCommit = hingeJumpCommit;
+      s.hingeJumpJ = hingeJumpJ; s.hingeJumpJCommit = hingeJumpJCommit;
+      s.hingeKaa = hingeKaa; s.hingeKaaCommit = hingeKaaCommit;
+      ldbc2dSnapCopy(s.hingeKv, hingeKv); ldbc2dSnapCopy(s.hingeKvCommit, hingeKvCommit);
+      ldbc2dSnapCopy(s.hingeHinv, hingeHinv); ldbc2dSnapCopy(s.hingeHinvCommit, hingeHinvCommit);
+      ldbc2dSnapCopy(s.hingeKva, hingeKva); ldbc2dSnapCopy(s.hingeKvaCommit, hingeKvaCommit);
+      ldbc2dSnapCopy(s.hingeKav, hingeKav); ldbc2dSnapCopy(s.hingeKavCommit, hingeKavCommit);
+      s.hingeMscale = hingeMscale; s.hingeMscaleCommit = hingeMscaleCommit;
+      s.spanBetaP = spanBetaP; s.spanBetaPCommit = spanBetaPCommit;
+      s.spanBetaZ = spanBetaZ; s.spanBetaZCommit = spanBetaZCommit;
+      ldbc2dSnapCopy(s.spanKbbInv, spanKbbInv); ldbc2dSnapCopy(s.spanKbbInvCommit, spanKbbInvCommit);
+      ldbc2dSnapCopy(s.spanKvb, spanKvb); ldbc2dSnapCopy(s.spanKvbCommit, spanKvbCommit);
+      s.postRestoreSync = postRestoreSync; s.vRestoreValid = vRestoreValid;
+      ldbc2dSnapCopy(s.vRestore, vRestore);
+      return 0;
+    }
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved *s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoDispBeamColumn2d " << this->getTag() << " ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      ldbc2dSnapCopy(eps0Axial, s->eps0Axial); ldbc2dSnapCopy(eps0AxialCommit, s->eps0AxialCommit);
+      hingeJump = s->hingeJump; hingeJumpCommit = s->hingeJumpCommit;
+      hingeJumpJ = s->hingeJumpJ; hingeJumpJCommit = s->hingeJumpJCommit;
+      hingeKaa = s->hingeKaa; hingeKaaCommit = s->hingeKaaCommit;
+      ldbc2dSnapCopy(hingeKv, s->hingeKv); ldbc2dSnapCopy(hingeKvCommit, s->hingeKvCommit);
+      ldbc2dSnapCopy(hingeHinv, s->hingeHinv); ldbc2dSnapCopy(hingeHinvCommit, s->hingeHinvCommit);
+      ldbc2dSnapCopy(hingeKva, s->hingeKva); ldbc2dSnapCopy(hingeKvaCommit, s->hingeKvaCommit);
+      ldbc2dSnapCopy(hingeKav, s->hingeKav); ldbc2dSnapCopy(hingeKavCommit, s->hingeKavCommit);
+      hingeMscale = s->hingeMscale; hingeMscaleCommit = s->hingeMscaleCommit;
+      spanBetaP = s->spanBetaP; spanBetaPCommit = s->spanBetaPCommit;
+      spanBetaZ = s->spanBetaZ; spanBetaZCommit = s->spanBetaZCommit;
+      ldbc2dSnapCopy(spanKbbInv, s->spanKbbInv); ldbc2dSnapCopy(spanKbbInvCommit, s->spanKbbInvCommit);
+      ldbc2dSnapCopy(spanKvb, s->spanKvb); ldbc2dSnapCopy(spanKvbCommit, s->spanKvbCommit);
+      postRestoreSync = s->postRestoreSync; vRestoreValid = s->vRestoreValid;
+      ldbc2dSnapCopy(vRestore, s->vRestore);
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
+
   if (parameterID == 1) {
     rho = info.theDouble;
     return 0;

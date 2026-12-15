@@ -116,7 +116,7 @@ LadrunoBondSlip::LadrunoBondSlip(int tag, double tau_max_, double s1_, double s2
     Gf_u(Gf_), s0_u(s0_), derivedTwice(false), ddmBranchWarned(false),
     Cslip(0.0), Cstress(0.0), CslipMaxAbs(0.0), Cwork(0.0),
     Tslip(0.0), Tstress(0.0), Ttangent(0.0), TslipMaxAbs(0.0), Twork(0.0),
-    parameterID(0)
+    parameterID(0), snap(0)   // Ladruno WP-302b: ladrunoSnapshot copies
 {
   setDerived();
   Ttangent = k0;
@@ -130,11 +130,14 @@ LadrunoBondSlip::LadrunoBondSlip()
     Gf_u(0.0), s0_u(0.0), derivedTwice(false), ddmBranchWarned(false),
     Cslip(0.0), Cstress(0.0), CslipMaxAbs(0.0), Cwork(0.0),
     Tslip(0.0), Tstress(0.0), Ttangent(0.0), TslipMaxAbs(0.0), Twork(0.0),
-    parameterID(0)
+    parameterID(0), snap(0)   // Ladruno WP-302b: ladrunoSnapshot copies
 {
 }
 
-LadrunoBondSlip::~LadrunoBondSlip() {}
+LadrunoBondSlip::~LadrunoBondSlip()
+{
+  if (snap != 0) delete snap;   // Ladruno WP-302b
+}
 
 // fill s0 default, k0, and apply the Gf override of s3
 // WP-267: LadrunoBondSlipKernel.h::setDerived (double instantiation)
@@ -369,6 +372,13 @@ int LadrunoBondSlip::getResponse(int responseID, Information& matInfo)
 int LadrunoBondSlip::setParameter(const char** argv, int argc, Parameter& param)
 {
   if (argc < 1) return -1;
+  // ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState /
+  // ladrunoClearState [slot], and the opt-in probe
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE)
+    return LadrunoSnapshotProbe::vouch(param, static_cast<UniaxialMaterial*>(this));
+  if (snapOp != 0)
+    return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
   // the value is the RAW input (what updateParameter sets); a defaulted s0 reports
   // its effective 0.1*s1
   if (strcmp(argv[0], "tau_max") == 0 || strcmp(argv[0], "tauMax") == 0) { param.setValue(tau_max_u); return param.addObject(1, this); }
@@ -384,6 +394,32 @@ int LadrunoBondSlip::setParameter(const char** argv, int argc, Parameter& param)
 
 int LadrunoBondSlip::updateParameter(int paramID, Information& info)
 {
+  // ladrunoSnapshot (WP-302b): ids ID0+1..ID0+3 (the parameters use 1..8)
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap != 0 && paramID > id0 && paramID <= id0 + 3) {
+    if (paramID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved& v = snap->saveSlot();
+      v.slip = Cslip; v.stress = Cstress; v.slipMaxAbs = CslipMaxAbs; v.work = Cwork;
+      v.tangent = Ttangent;   // the converged tangent a commit leaves in place
+      v.SHV = SHV;
+      return 0;
+    }
+    if (paramID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved* v = snap->find();
+      if (v == 0) {
+        opserr << "LadrunoBondSlip (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      Cslip = v->slip; Cstress = v->stress; CslipMaxAbs = v->slipMaxAbs; Cwork = v->work;
+      SHV = v->SHV;
+      this->revertToLastCommit();   // trial = committed
+      Ttangent = v->tangent;        // revertToLastCommit would leave k0
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
   switch (paramID) {
     case 1: tau_max_u = info.theDouble; break;
     case 2: s1_u      = info.theDouble; break;

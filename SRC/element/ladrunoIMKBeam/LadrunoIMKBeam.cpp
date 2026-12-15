@@ -66,7 +66,8 @@ LadrunoIMKBeam::LadrunoIMKBeam()
     dI(0.0), dJ(0.0), useImplex(false), implexErr(0.0),
     dtime_n_commit(0.0), stepDtLatched(false), dtStep(0.0), dtScaleStep(1.0),
     q(6), kb(6, 6), Q(12), q0Dirty(false), committedAtCurrentV(false),
-    connectedExternalNodes(2), theCoordTransf(0)
+    connectedExternalNodes(2), theCoordTransf(0),
+    snap(0)   // ladrunoSnapshot (WP-302b)
 {
   for (int i = 0; i < 4; i++) {
     theMat[i] = 0;
@@ -118,7 +119,8 @@ LadrunoIMKBeam::LadrunoIMKBeam(int tag, int Nd1, int Nd2,
     dI(di), dJ(dj), useImplex(implex), implexErr(0.0),
     dtime_n_commit(0.0), stepDtLatched(false), dtStep(0.0), dtScaleStep(1.0),
     q(6), kb(6, 6), Q(12), q0Dirty(false), committedAtCurrentV(false),
-    connectedExternalNodes(2), theCoordTransf(0)
+    connectedExternalNodes(2), theCoordTransf(0),
+    snap(0)   // ladrunoSnapshot (WP-302b)
 {
   connectedExternalNodes(0) = Nd1;
   connectedExternalNodes(1) = Nd2;
@@ -219,6 +221,8 @@ LadrunoIMKBeam::~LadrunoIMKBeam()
   }
   if (theCoordTransf != 0)
     delete theCoordTransf;
+  if (snap != 0)
+    delete snap;   // ladrunoSnapshot (WP-302b)
 }
 
 // ---------------------------------------------------------------------------
@@ -1929,10 +1933,50 @@ int LadrunoIMKBeam::getResponse(int responseID, Information &info)
   }
 }
 
+// ladrunoSnapshot (WP-302b): only the linear and P-Delta transformations keep no
+// committed state of their own (their commitState is a no-op)
+static bool ladrunoIMK3dTransfStateless(CrdTransf *t)
+{
+  const int c = (t != 0) ? t->getClassTag() : -1;
+  return c == CRDTR_TAG_LinearCrdTransf3d || c == CRDTR_TAG_PDeltaCrdTransf3d;
+}
+
 int LadrunoIMKBeam::setParameter(const char **argv, int argc, Parameter &param)
 {
   if (argc < 1)
     return -1;
+
+  // ladrunoSnapshot (WP-302b): claimed before the `material` / `hinge` branches,
+  // which forward to the hinges and drop the slot name
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouchElement(param, static_cast<Element *>(this));
+    LadrunoSnapshotProbe::probeAll(param, theMat, 4, "uniaxialMaterial", "hinge", argv, argc);
+    LadrunoSnapshotProbe::probeAll(param, theBiaxialMat, 2, "nDMaterial", "biaxial hinge", argv, argc);
+    LadrunoSnapshotProbe::probeAll(param, theShearMat, 2, "uniaxialMaterial", "shear hinge", argv, argc);
+    if (!ladrunoIMK3dTransfStateless(theCoordTransf)) {
+      char what[200];
+      snprintf(what, sizeof(what), "crdTransf %d (%s) keeps committed state ladrunoSnapshot does not copy "
+               "(only Linear / PDelta are stateless)",
+               theCoordTransf ? theCoordTransf->getTag() : -1,
+               theCoordTransf ? theCoordTransf->getClassType() : "none");
+      LadrunoSnapshotProbe::refuse(param, what);
+    }
+    return 0;
+  }
+  if (snapOp != 0) {
+    int res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    for (int i = 0; i < 4; i++)
+      if (theMat[i] != 0)
+        theMat[i]->setParameter(argv, argc, param);
+    for (int i = 0; i < 2; i++) {
+      if (theBiaxialMat[i] != 0)
+        theBiaxialMat[i]->setParameter(argv, argc, param);
+      if (theShearMat[i] != 0)
+        theShearMat[i]->setParameter(argv, argc, param);
+    }
+    return res;
+  }
 
   if (strcmp(argv[0], "E") == 0) {
     param.setValue(E);
@@ -2108,6 +2152,53 @@ int LadrunoIMKBeam::setParameter(const char **argv, int argc, Parameter &param)
 
 int LadrunoIMKBeam::updateParameter(int parameterID, Information &info)
 {
+  const int snapId0 = LadrunoStateSlots<SnapSaved>::ID0;   // ladrunoSnapshot (WP-302b)
+  if (snap != 0 && parameterID > snapId0 && parameterID <= snapId0 + 3) {
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved &s = snap->saveSlot();
+      for (int i = 0; i < 4; i++) {
+        s.thetaH[i] = thetaH[i];   s.thetaHcommit[i] = thetaHcommit[i];   s.dThetaHprev[i] = dThetaHprev[i];
+        s.thetaHp[i] = thetaHp[i]; s.thetaHpCommit[i] = thetaHpCommit[i]; s.dThetaHpPrev[i] = dThetaHpPrev[i];
+      }
+      for (int i = 0; i < 2; i++) {
+        s.gammaS[i] = gammaS[i];   s.gammaScommit[i] = gammaScommit[i];   s.dGammaSprev[i] = dGammaSprev[i];
+        s.gammaSp[i] = gammaSp[i]; s.gammaSpCommit[i] = gammaSpCommit[i]; s.dGammaSpPrev[i] = dGammaSpPrev[i];
+      }
+      s.dtime_n_commit = dtime_n_commit; s.dtStep = dtStep; s.dtScaleStep = dtScaleStep;
+      s.implexErr = implexErr;
+      s.stepDtLatched = stepDtLatched; s.committedAtCurrentV = committedAtCurrentV;
+      for (int i = 0; i < 6; i++) s.vCommit[i] = vCommit[i];
+      s.q = q;
+      s.kb = kb;
+      return 0;
+    }
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved *s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoIMKBeam " << this->getTag() << " ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      for (int i = 0; i < 4; i++) {
+        thetaH[i] = s->thetaH[i];   thetaHcommit[i] = s->thetaHcommit[i];   dThetaHprev[i] = s->dThetaHprev[i];
+        thetaHp[i] = s->thetaHp[i]; thetaHpCommit[i] = s->thetaHpCommit[i]; dThetaHpPrev[i] = s->dThetaHpPrev[i];
+      }
+      for (int i = 0; i < 2; i++) {
+        gammaS[i] = s->gammaS[i];   gammaScommit[i] = s->gammaScommit[i];   dGammaSprev[i] = s->dGammaSprev[i];
+        gammaSp[i] = s->gammaSp[i]; gammaSpCommit[i] = s->gammaSpCommit[i]; dGammaSpPrev[i] = s->dGammaSpPrev[i];
+      }
+      dtime_n_commit = s->dtime_n_commit; dtStep = s->dtStep; dtScaleStep = s->dtScaleStep;
+      implexErr = s->implexErr;
+      stepDtLatched = s->stepDtLatched; committedAtCurrentV = s->committedAtCurrentV;
+      for (int i = 0; i < 6; i++) vCommit[i] = s->vCommit[i];
+      q = s->q;
+      kb = s->kb;
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
+
   switch (parameterID) {
   case 1:
     E = info.theDouble;

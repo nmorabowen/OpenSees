@@ -79,6 +79,7 @@
 #include <SolidTransformationLinear.h>   // Ladruno — default/fallback (identity)
 #include <SolidTransformationCorot.h>    // Ladruno (WP-274): the runtime corot tangent switch
 #include <FiniteStrainNDMaterial.h>      // Ladruno — -geom finite: setTrialF(F) seam
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): the opt-in probe
 
 #include <math.h>
 #include <string.h>
@@ -2096,6 +2097,20 @@ BezierTet10::setParameter(const char **argv, int argc, Parameter &param)
 {
     if (argc < 1)
         return -1;
+
+    // ladrunoSnapshot (WP-302b): the element keeps no committed state of its own
+    // (the geometry layer is stateless: linear/corot/finite; Ki is the initial
+    // stiffness), so it vouches, probes every Gauss-point material, and passes
+    // save/restore/clear to them without adding itself. Claimed before the
+    // broadcast below.
+    if (strcmp(argv[0], "ladrunoSnapshotProbe") == 0) {
+        LadrunoSnapshotProbe::vouchElement(param, static_cast<Element *>(this));
+        LadrunoSnapshotProbe::probeAll(param, theMaterial, NGAUSS, "nDMaterial", "material point", argv, argc);
+        return 0;
+    }
+    if (strcmp(argv[0], "ladrunoSaveState") == 0 || strcmp(argv[0], "ladrunoRestoreState") == 0 ||
+        strcmp(argv[0], "ladrunoClearState") == 0)
+        return LadrunoShell::forwardToMaterials(theMaterial, NGAUSS, argv, argc, param);
 
     // Ladruno (WP-274): `corotTangent` is element-only and always claimed (a
     // non-corot element refuses by name); `exactTangent` is claimed here only

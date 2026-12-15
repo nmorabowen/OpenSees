@@ -44,6 +44,7 @@
 #include <Vector.h>
 #include <LadrunoHSKernel.h>
 #include <LadrunoImplexClock.h>   // Ladruno WP-291 (G16): the WP-217 IMPL-EX step-ratio clock
+#include <LadrunoStateSlots.h>    // ladrunoSnapshot (WP-302b)
 
 class LadrunoHS : public NDMaterial {
  public:
@@ -243,6 +244,30 @@ class LadrunoHS : public NDMaterial {
   Vector strainOut_;
   Matrix tangentOut_;
   Matrix initTangentOut_;
+
+  // ladrunoSnapshot (WP-302b): this point's committed state and the trial state a
+  // commit leaves (the IMPL-EX buffers, the last converged tangent, the clock),
+  // its stage and the runtime initial-stress record. NOT in the copy: the tag-stage
+  // registry (process-wide, but a user setting -- updateMaterialStage -- that the
+  // analysis never changes; a restore re-syncs the point to it, see RESTORE) and the
+  // strength-reduction settings in params_ (a user setting, `Msf`).
+  struct SnapSaved {
+    LadrunoHSKernel::HSState st_n, st_trial;
+    LadrunoHSKernel::ActiveRegime regime_n, regime_trial;
+    double dsig_p_n[6], dsig_p_trial[6], sig_impl_trial[6];
+    double cEps22_comp;
+    double Dtan[6][6], Dtan_n[6][6], d22Slope;
+    bool   refused;
+    double implexError;
+    LadrunoImplexClock implexClock;
+    double implexDtCommit, implexFactor;
+    int    stage;
+    bool   stage1Committed;
+    bool   has_sig0, sig0_written;
+    double sig0_comp[6];
+    int    sig0_vaxis;
+  };
+  LadrunoStateSlots<SnapSaved>* snap_;   // null until a snapshot is taken (WP-302b)
 };
 
 void* OPS_LadrunoHS(void);

@@ -164,7 +164,7 @@ LadrunoNDFiberSection3d::parseOptions(int tag, Spec& S, bool& compCentroid, int&
 
 LadrunoNDFiberSection3d::LadrunoNDFiberSection3d()
   : NDFiberSection3d(0, SEC_TAG_LadrunoNDFiberSection3d, 0, 1.0, true), spec(), geomState(0),
-    tanMode(0), tanStep(1.0e-7)
+    tanMode(0), tanStep(1.0e-7), snap(0)   // ladrunoSnapshot (WP-302b)
 {
 }
 
@@ -172,7 +172,7 @@ LadrunoNDFiberSection3d::LadrunoNDFiberSection3d(int tag, int sizeHint, const Sp
                                                  int tm, double ts)
   : NDFiberSection3d(tag, SEC_TAG_LadrunoNDFiberSection3d, sizeHint > 0 ? sizeHint : 30,
                      S.profile == ladruno_shear::UNIFORM ? S.alpha : 1.0, compCentroid),
-    spec(S), geomState(0), tanMode(tm), tanStep(ts)
+    spec(S), geomState(0), tanMode(tm), tanStep(ts), snap(0)   // ladrunoSnapshot (WP-302b)
 {
 }
 
@@ -460,12 +460,58 @@ LadrunoNDFiberSection3d::Print(OPS_Stream &s, int flag)
 int
 LadrunoNDFiberSection3d::setParameter(const char **argv, int argc, Parameter &param)
 {
+  // ladrunoSnapshot (WP-302b): claimed before the stock forall-fibre broadcast.
+  // The section vouches for itself and every fibre must vouch for ITSELF; the
+  // save/restore/clear names go to the section (its trial outputs) and to every fibre.
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouch(param, static_cast<SectionForceDeformation *>(this));
+    LadrunoSnapshotProbe::probeAll(param, theMaterials, numFibers, "nDMaterial", "fibre", argv, argc);
+    return 0;
+  }
+  if (snapOp != 0) {
+    int res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    for (int i = 0; i < numFibers; i++)
+      theMaterials[i]->setParameter(argv, argc, param);
+    return res;
+  }
   if (argc >= 1 && strstr(argv[0], "alpha") != 0) {
     opserr << "ERROR section LadrunoNDFiber " << this->getTag()
            << ": 'alpha' is not a parameter of this section (refused)\n";
     return -1;
   }
   return NDFiberSection3d::setParameter(argv, argc, param);
+}
+
+// ladrunoSnapshot (WP-302b): the section's part of a save / restore / clear. The
+// fibres act on the same names themselves (they were added to the same Parameter).
+// Restore puts back the trial outputs as they stood at the save, so the next step
+// starts from the same e, s and ks (bitwise; the fibres restore their own state).
+int
+LadrunoNDFiberSection3d::updateParameter(int parameterID, Information &info)
+{
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap == 0 || parameterID <= id0 || parameterID > id0 + 3)
+    return NDFiberSection3d::updateParameter(parameterID, info);
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+    SnapSaved &c = snap->saveSlot();
+    for (int i = 0; i < 6; i++) { c.e[i] = (i < e.Size()) ? e(i) : 0.0; c.s[i] = sData[i]; }
+    for (int i = 0; i < 36; i++) c.k[i] = kData[i];
+    return 0;
+  }
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+    const SnapSaved *c = snap->find();
+    if (c == 0) {
+      opserr << "LadrunoNDFiberSection3d (tag " << this->getTag()
+             << ") ladrunoRestoreState: no saved state '" << snap->slot().c_str() << "'\n";
+      return -1;
+    }
+    for (int i = 0; i < 6; i++) { if (i < e.Size()) e(i) = c->e[i]; sData[i] = c->s[i]; }
+    for (int i = 0; i < 36; i++) kData[i] = c->k[i];
+    return 0;
+  }
+  snap->clear();
+  return 0;
 }
 
 const Vector&

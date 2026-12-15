@@ -745,7 +745,8 @@ LadrunoHS::LadrunoHS()
     nUpdateRefusals_(0),
     lastRefusedParam_(0),
     registered_in_tag_map_(false),
-    stageGenSeen_(0) {   // Ladruno WP-258: 0 is never a generation -> first call syncs
+    stageGenSeen_(0),     // Ladruno WP-258: 0 is never a generation -> first call syncs
+    snap_(0) {            // ladrunoSnapshot (WP-302b)
   params_.finalize();
   for (int i = 0; i < 6; ++i) {
     sig0_comp_[i]      = 0.0;
@@ -797,7 +798,8 @@ LadrunoHS::LadrunoHS(int tag,
     nUpdateRefusals_(0),
     lastRefusedParam_(0),
     registered_in_tag_map_(true),
-    stageGenSeen_(0) {   // Ladruno WP-258: 0 is never a generation -> first call syncs
+    stageGenSeen_(0),     // Ladruno WP-258: 0 is never a generation -> first call syncs
+    snap_(0) {            // ladrunoSnapshot (WP-302b)
   params_.finalize();
   if (implex && (implexOpts & IMPLEX_CLOCK_PSEUDO) != 0)   // Ladruno WP-291 (G16)
     implexClock_.mode = LadrunoImplexClock::PSEUDO;
@@ -821,6 +823,7 @@ LadrunoHS::LadrunoHS(int tag,
 }
 
 LadrunoHS::~LadrunoHS() {
+  if (snap_ != 0) delete snap_;   // ladrunoSnapshot (WP-302b)
   if (registered_in_tag_map_) {
     int t = this->getTag();
     std::lock_guard<std::mutex> lock(ladrunoHSTagMutex());
@@ -1881,6 +1884,15 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
 // ===========================================================================
 int LadrunoHS::setParameter(const char** argv, int argc, Parameter& param) {
   if (argc < 1) return -1;
+  // ladrunoSnapshot (WP-302b): claimed first, before the material-tag test below
+  // reads a numeric slot name as a tag
+  {
+    const int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap_, argv, argc);
+    if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE)
+      return LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial*>(this));
+    if (snapOp != 0)
+      return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+  }
   const char* a = argv[0];
   if (argc >= 3 && (std::strcmp(argv[0], "material") == 0 || std::strcmp(argv[0], "-material") == 0)) {
     int matTag = std::atoi(argv[1]);
@@ -2001,6 +2013,56 @@ int LadrunoHS::strengthReductionUpdate(double F) {
 }
 
 int LadrunoHS::updateParameter(int parameterID, Information& info) {
+  // ladrunoSnapshot (WP-302b): save / restore / clear. Restore sets the committed AND
+  // the trial state of the save. It then forgets the registry generation it saw
+  // (stageGenSeen_ = 0, "never a generation"), so the next call re-syncs the point to
+  // the tag's stage: a stage flip issued after the save runs again on the restored
+  // state, as it ran on the saved one.
+  {
+    const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+    if (snap_ != 0 && parameterID > id0 && parameterID <= id0 + 3) {
+      if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+        SnapSaved& s = snap_->saveSlot();
+        s.st_n = st_n_; s.st_trial = st_trial_;
+        s.regime_n = regime_n_; s.regime_trial = regime_trial_;
+        for (int i = 0; i < 6; ++i) {
+          s.dsig_p_n[i] = dsig_p_n_[i]; s.dsig_p_trial[i] = dsig_p_trial_[i];
+          s.sig_impl_trial[i] = sig_impl_trial_[i]; s.sig0_comp[i] = sig0_comp_[i];
+          for (int j = 0; j < 6; ++j) { s.Dtan[i][j] = Dtan_[i][j]; s.Dtan_n[i][j] = Dtan_n_[i][j]; }
+        }
+        s.cEps22_comp = cEps22_comp_; s.d22Slope = d22Slope_; s.refused = refused_;
+        s.implexError = implexError_; s.implexClock = implexClock_;
+        s.implexDtCommit = implexDtCommit_; s.implexFactor = implexFactor_;
+        s.stage = stage_; s.stage1Committed = stage1Committed_;
+        s.has_sig0 = has_sig0_; s.sig0_written = sig0_written_; s.sig0_vaxis = sig0_vaxis_;
+        return 0;
+      }
+      if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+        const SnapSaved* s = snap_->find();
+        if (s == nullptr) {
+          opserr << "LadrunoHS (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+                 << snap_->slot().c_str() << "'\n";
+          return -1;
+        }
+        st_n_ = s->st_n; st_trial_ = s->st_trial;
+        regime_n_ = s->regime_n; regime_trial_ = s->regime_trial;
+        for (int i = 0; i < 6; ++i) {
+          dsig_p_n_[i] = s->dsig_p_n[i]; dsig_p_trial_[i] = s->dsig_p_trial[i];
+          sig_impl_trial_[i] = s->sig_impl_trial[i]; sig0_comp_[i] = s->sig0_comp[i];
+          for (int j = 0; j < 6; ++j) { Dtan_[i][j] = s->Dtan[i][j]; Dtan_n_[i][j] = s->Dtan_n[i][j]; }
+        }
+        cEps22_comp_ = s->cEps22_comp; d22Slope_ = s->d22Slope; refused_ = s->refused;
+        implexError_ = s->implexError; implexClock_ = s->implexClock;
+        implexDtCommit_ = s->implexDtCommit; implexFactor_ = s->implexFactor;
+        stage_ = s->stage; stage1Committed_ = s->stage1Committed;
+        has_sig0_ = s->has_sig0; sig0_written_ = s->sig0_written; sig0_vaxis_ = s->sig0_vaxis;
+        stageGenSeen_ = 0;   // re-sync to the tag's stage at the next call
+        return 0;
+      }
+      snap_->clear();
+      return 0;
+    }
+  }
   // A parameter update that makes the set invalid is refused (returns -1) and the old
   // parameters are kept; before, finalize()'s verdict was ignored and the material ran on
   // a half-finalized parameter set.

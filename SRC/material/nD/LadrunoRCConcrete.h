@@ -48,6 +48,7 @@
 #include <Matrix.h>
 #include <Vector.h>
 #include "LadrunoRCKernel.h"
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b)
 
 class LadrunoRCConcrete : public NDMaterial {
  public:
@@ -158,6 +159,19 @@ class LadrunoRCConcrete : public NDMaterial {
   Vector stressOut;
   Vector strainOut;
   Matrix tangentOut;
+
+  // ladrunoSnapshot (WP-302b): the committed history and the trial outputs a
+  // commit keeps (the last converged tangent, the condensed eps_33, the IMPL-EX
+  // step clock), so a restore is the committed AND the trial state of the save
+  struct SnapSaved {
+    ladruno_rc_kernel::RCHist histN, histTr;
+    double cEps33, tieEpN[2], tieEpTr[2], tieSig[2];
+    int bfIters, ccBinds, lateralRoot, status;
+    double strain6[6], stress6[6], Dtan[6][6];
+    double implexError, dtime_n, dtime_n_commit, dtime_0;
+    bool commitDone;
+  };
+  LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken (WP-302b)
 };
 
 #endif

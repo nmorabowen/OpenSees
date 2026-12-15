@@ -157,7 +157,7 @@ void* OPS_LadrunoMCFTStrip()
 LadrunoMCFTStrip::LadrunoMCFTStrip(int tag, const Strip& s, double G, double h, int ord)
   : NDMaterial(tag, ND_TAG_LadrunoMCFTStrip), strip(s), Gxz(G), hTan(h), order(ord),
     hC(), eyT(0.0), oT(), foundT(0), tanValid(false),
-    eps(ord), epsC(ord), sig(ord), D(ord, ord), Dinit(ord, ord)
+    eps(ord), epsC(ord), sig(ord), D(ord, ord), Dinit(ord, ord), snap(0)   // snap: WP-302b
 {
   evaluateTrial();
 }
@@ -165,12 +165,58 @@ LadrunoMCFTStrip::LadrunoMCFTStrip(int tag, const Strip& s, double G, double h, 
 LadrunoMCFTStrip::LadrunoMCFTStrip()
   : NDMaterial(0, ND_TAG_LadrunoMCFTStrip), strip(), Gxz(0.0), hTan(1e-7), order(3),
     hC(), eyT(0.0), oT(), foundT(0), tanValid(false),
-    eps(3), epsC(3), sig(3), D(3, 3), Dinit(3, 3)
+    eps(3), epsC(3), sig(3), D(3, 3), Dinit(3, 3), snap(0)   // snap: WP-302b
 {
 }
 
 LadrunoMCFTStrip::~LadrunoMCFTStrip()
 {
+  if (snap != 0) delete snap;   // ladrunoSnapshot (WP-302b)
+}
+
+// ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState /
+// ladrunoClearState [slot]. The committed state is hC and epsC; a restore sets
+// them, puts the trial strain on the committed one and re-evaluates, exactly as
+// commitState leaves the strip (the tangent is formed lazily from the same
+// memory and strain, so it is the same bits).
+int
+LadrunoMCFTStrip::setParameter(const char** argv, int argc, Parameter& param)
+{
+  const int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE)
+    return LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial *>(this));
+  if (snapOp != 0)
+    return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+  return NDMaterial::setParameter(argv, argc, param);
+}
+
+int
+LadrunoMCFTStrip::updateParameter(int parameterID, Information& info)
+{
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap == 0 || parameterID <= id0 || parameterID > id0 + 3)
+    return NDMaterial::updateParameter(parameterID, info);
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+    SnapSaved& s = snap->saveSlot();
+    s.hC = hC;
+    for (int i = 0; i < 3; i++) s.epsC[i] = (i < order) ? epsC(i) : 0.0;
+    return 0;
+  }
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+    const SnapSaved* s = snap->find();
+    if (s == 0) {
+      opserr << "LadrunoMCFTStrip (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+             << snap->slot().c_str() << "'\n";
+      return -1;
+    }
+    hC = s->hC;
+    for (int i = 0; i < order; i++) epsC(i) = s->epsC[i];
+    eps = epsC;
+    evaluateTrial();
+    return 0;
+  }
+  snap->clear();
+  return 0;
 }
 
 void

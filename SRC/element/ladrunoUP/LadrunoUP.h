@@ -121,6 +121,7 @@
 #include <Vector.h>
 #include <ID.h>
 #include <vector>
+#include <LadrunoStateSlots.h>   // Ladruno WP-302b: ladrunoSnapshot named copies
 
 class Node;
 class NDMaterial;
@@ -445,6 +446,17 @@ class LadrunoUP : public Element
     // the committed nodal displacements on the receiver.
     Vector uDcur_;                   // nU  trial deformational disp (update())
     Vector uDn_;                     // nU  committed deformational disp
+
+    // ladrunoSnapshot (WP-302b): the element's own committed state -- the corot
+    // committed deformational disp, the hypo committed feed strain and the betaKc
+    // committed solid K (the GP materials keep theirs). Not in sendSelf/getCopy.
+    struct SnapSaved {
+      Vector uDn;
+      std::vector<double> hypoFeedCommit;
+      Matrix KcSolid;
+      bool kcSolidValid;
+    };
+    LadrunoStateSlots<SnapSaved> *snap = nullptr;   // null until a snapshot is taken
 
     // ---- DDM state (WP-271) -------------------------------------------------
     // active element parameter ids as a mask (bit = id, LadrunoUPSensKernel.h

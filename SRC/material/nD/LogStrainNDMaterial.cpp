@@ -97,7 +97,8 @@ void LogStrainNDMaterial::setIdentity(double M[9]) {
 
 LogStrainNDMaterial::LogStrainNDMaterial(int tag, NDMaterial &inner)
   : FiniteStrainNDMaterial(tag, ND_TAG_LogStrainNDMaterial),
-    theMaterial(0), sigmaCauchy(6), henckyStrain(6), aTangent(6, 6), Jdet(1.0)
+    theMaterial(0), sigmaCauchy(6), henckyStrain(6), aTangent(6, 6), Jdet(1.0),
+    snap(0)   // ladrunoSnapshot (WP-302b)
 {
   if (strncmp(inner.getType(), "ThreeDimensional", 80) == 0)
     theMaterial = inner.getCopy();
@@ -121,7 +122,8 @@ LogStrainNDMaterial::LogStrainNDMaterial(int tag, NDMaterial &inner)
 
 LogStrainNDMaterial::LogStrainNDMaterial()
   : FiniteStrainNDMaterial(0, ND_TAG_LogStrainNDMaterial),
-    theMaterial(0), sigmaCauchy(6), henckyStrain(6), aTangent(6, 6), Jdet(1.0)
+    theMaterial(0), sigmaCauchy(6), henckyStrain(6), aTangent(6, 6), Jdet(1.0),
+    snap(0)   // ladrunoSnapshot (WP-302b)
 {
   setIdentity(Fn);
   setIdentity(Be_n);
@@ -134,6 +136,7 @@ LogStrainNDMaterial::LogStrainNDMaterial()
 LogStrainNDMaterial::~LogStrainNDMaterial()
 {
   if (theMaterial) delete theMaterial;
+  if (snap != 0) delete snap;   // ladrunoSnapshot copies (WP-302b)
 }
 
 // =========================================================================== //
@@ -391,7 +394,70 @@ void LogStrainNDMaterial::Print(OPS_Stream &s, int flag)
 
 int LogStrainNDMaterial::setParameter(const char **argv, int argc, Parameter &param)
 {
+  // ladrunoSnapshot (WP-302b): the wrapper keeps its own state and forwards the
+  // names to the inner, which keeps its own; the probe checks the inner vouches
+  // for ITSELF (claimed before the catch-all forward below)
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial *>(this));
+    if (theMaterial == 0)
+      LadrunoSnapshotProbe::refuse(param, "LogStrainNDMaterial has no inner material");
+    else
+      LadrunoSnapshotProbe::probe(param, theMaterial, "nDMaterial", "inner material", argv, argc);
+    return 0;
+  }
+  if (snapOp != 0) {
+    int res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    if (theMaterial != 0)
+      theMaterial->setParameter(argv, argc, param);
+    return res;
+  }
   return theMaterial->setParameter(argv, argc, param);
+}
+
+int LogStrainNDMaterial::updateParameter(int parameterID, Information &info)
+{
+  // ladrunoSnapshot (WP-302b): other parameters reach the inner directly (the
+  // forward above adds the inner, not this wrapper)
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap == 0 || parameterID <= id0 || parameterID > id0 + 3)
+    return this->NDMaterial::updateParameter(parameterID, info);
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+    SnapSaved &s = snap->saveSlot();
+    for (int i = 0; i < 9; i++) {
+      s.Fn[i] = Fn[i]; s.Be_n[i] = Be_n[i];
+      s.Ftrial9[i] = Ftrial9[i]; s.BeTrial9[i] = BeTrial9[i]; s.Be_trialUpd[i] = Be_trialUpd[i];
+    }
+    for (int k = 0; k < 6; k++) {
+      s.epsFeed_n[k] = epsFeed_n[k]; s.epsFeedTrial[k] = epsFeedTrial[k];
+      s.sigmaCauchy[k] = sigmaCauchy(k); s.henckyStrain[k] = henckyStrain(k);
+      for (int j = 0; j < 6; j++) s.aTangent[k][j] = aTangent(k, j);
+    }
+    s.Jdet = Jdet;
+    return 0;
+  }
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+    const SnapSaved *s = snap->find();
+    if (s == 0) {
+      opserr << "LogStrainNDMaterial (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+             << snap->slot().c_str() << "'\n";
+      return -1;
+    }
+    // committed AND trial (the inner restores its own, via the forwarded name)
+    for (int i = 0; i < 9; i++) {
+      Fn[i] = s->Fn[i]; Be_n[i] = s->Be_n[i];
+      Ftrial9[i] = s->Ftrial9[i]; BeTrial9[i] = s->BeTrial9[i]; Be_trialUpd[i] = s->Be_trialUpd[i];
+    }
+    for (int k = 0; k < 6; k++) {
+      epsFeed_n[k] = s->epsFeed_n[k]; epsFeedTrial[k] = s->epsFeedTrial[k];
+      sigmaCauchy(k) = s->sigmaCauchy[k]; henckyStrain(k) = s->henckyStrain[k];
+      for (int j = 0; j < 6; j++) aTangent(k, j) = s->aTangent[k][j];
+    }
+    Jdet = s->Jdet;
+    return 0;
+  }
+  snap->clear();
+  return 0;
 }
 
 // Recorder seam (SEAM-1): the wrapper's getStress()/getStrain()/getTangent() carry

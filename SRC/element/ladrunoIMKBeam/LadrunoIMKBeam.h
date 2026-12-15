@@ -44,6 +44,7 @@
 #include <Matrix.h>
 #include <Vector.h>
 #include <ID.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): named copies of the committed state
 
 class Node;
 class Channel;
@@ -177,6 +178,23 @@ class LadrunoIMKBeam : public Element
   Node *theNodes[2];
   ID connectedExternalNodes;
   CrdTransf *theCoordTransf;
+
+  // ladrunoSnapshot (WP-302b): the element's own state right after a commit,
+  // trial and committed (the hinge materials keep theirs). q and kb are kept
+  // because update() caches them and the next step's first tangent and
+  // residual read them before any update.
+  struct SnapSaved {
+    double thetaH[4], thetaHcommit[4], dThetaHprev[4];
+    double thetaHp[4], thetaHpCommit[4], dThetaHpPrev[4];
+    double gammaS[2], gammaScommit[2], dGammaSprev[2];
+    double gammaSp[2], gammaSpCommit[2], dGammaSpPrev[2];
+    double dtime_n_commit, dtStep, dtScaleStep, implexErr;
+    bool stepDtLatched, committedAtCurrentV;
+    double vCommit[6];
+    Vector q;
+    Matrix kb;
+  };
+  LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken
 
   // per-axis state determination is delegated to the shared, dimension-agnostic
   // kernel in LadrunoIMKHinge.h (ladrunoIMKSolveAxis / ladrunoIMKInitBlock),

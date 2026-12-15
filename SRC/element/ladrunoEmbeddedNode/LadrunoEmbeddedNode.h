@@ -60,6 +60,7 @@
 #ifndef LadrunoEmbeddedNode_h
 #define LadrunoEmbeddedNode_h
 
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b)
 #include <LadrunoUndampedElement.h>   // WP-123: refuses Rayleigh, zero getDamp
 #include <ID.h>
 #include <Vector.h>
@@ -129,6 +130,11 @@ class LadrunoEmbeddedNode : public LadrunoUndampedElement
 
   Response* setResponse(const char** argv, int argc, OPS_Stream& s);
   int getResponse(int responseID, Information& eleInfo);
+
+  // ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState /
+  // ladrunoClearState [slot] and the opt-in probe ladrunoSnapshotProbe
+  int setParameter(const char** argv, int argc, Parameter& param);
+  int updateParameter(int parameterID, Information& info);
 
  private:
   int ndm;                  // 2 or 3
@@ -286,6 +292,13 @@ class LadrunoEmbeddedNode : public LadrunoUndampedElement
   void captureInitialGap(void);  // capture g0/gp0/gr0 once at setDomain (active classes only)
 
   void computeGap(Vector& g);  // g = u_c − Σ N_i u_host,i − g0 (translational, size ndm)
+
+  // ladrunoSnapshot (WP-302b): the element's own committed state is the AL multiplier
+  // set (-enforce al): lambda, lambda_p, lambda_r. g0/gp0/gr0 are captured once in
+  // setDomain and never change after; the D9 interface materials keep their own.
+  // Not part of sendSelf / recvSelf.
+  struct SnapSaved { Vector lambda, lambda_r; double lambda_p; };
+  LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken
 };
 
 #endif

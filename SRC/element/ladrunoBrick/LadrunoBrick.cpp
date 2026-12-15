@@ -4589,17 +4589,9 @@ LadrunoBrick::setParameter(const char **argv, int argc, Parameter &param)
     // WP-302: the opt-in check. The element keeps its own state; every material
     // point must keep its own, and the Damping objects keep state the copy lacks.
     LadrunoSnapshotProbe::vouchElement(param, static_cast<Element *>(this));
-    for (int i = 0; i < 8; i++) {
-      if (materialPointers[i] == 0) continue;
-      LadrunoSnapshotProbe sub;
-      materialPointers[i]->setParameter(argv, argc, sub);
-      if (!sub.vouchedBy(materialPointers[i])) {   // the point itself, not what it wraps
-        char what[200];
-        snprintf(what, sizeof(what), "material point %d: nDMaterial %d (%s) has not opted in to ladrunoSnapshot",
-                 i + 1, materialPointers[i]->getTag(), materialPointers[i]->getClassType());
-        LadrunoSnapshotProbe::refuse(param, what);
-      }
-    }
+    // every point must vouch for itself; what a wrapper point refuses below it
+    // (its inner material) is passed up (WP-302b)
+    LadrunoSnapshotProbe::probeAll(param, materialPointers, 8, "nDMaterial", "material point", argv, argc);
     for (int i = 0; i < 8; i++)
       if (theDamping[i] != 0) {
         char what[160];
@@ -4685,6 +4677,7 @@ LadrunoBrick::updateParameter(int parameterID, Information &info)
         for (int c = 0; c < 6; c++)
           s.hypoFeedCommit[g][c] = hypoFeedCommit[g][c];
       s.alphaCommit = alphaCommit;
+      s.alpha = alpha;   // WP-302b: the trial EAS guess as it stood at the save
       return 0;
     }
     if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
@@ -4704,7 +4697,9 @@ LadrunoBrick::updateParameter(int parameterID, Information &info)
           hypoFeedCommit[g][c] = hypoFeed[g][c] = s->hypoFeedCommit[g][c];
       if (s->alphaCommit.Size() == alphaCommit.Size()) {
         alphaCommit = s->alphaCommit;
-        alpha = alphaCommit;
+        // WP-302b: the trial guess as it stood at the save (a query after the
+        // commit moves it), so the next EAS solve starts where the run did
+        alpha = (s->alpha.Size() == alphaCommit.Size()) ? s->alpha : alphaCommit;
       }
       return 0;
     }

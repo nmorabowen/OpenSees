@@ -63,6 +63,7 @@
 #include <ID.h>
 #include <BeamIntegration.h>
 #include <Damping.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): named copies of the committed state
 
 class Node;
 class SectionForceDeformation;
@@ -256,6 +257,26 @@ class LadrunoDispBeamColumn2d : public Element
     bool   axialRelease;                    // -axialRelease / -decoupleAxial for fiber RC beams
     double eps0Axial[maxNumSections];       // trial zero-axial-force centroidal strain per IP
     double eps0AxialCommit[maxNumSections]; // committed zero-axial-force centroidal strain per IP
+
+    // ladrunoSnapshot (WP-302b): the element's own state right after a commit,
+    // trial and committed (the sections and hinge materials keep theirs): the
+    // -axialRelease strains, the condensed hinge and span-bubble blocks, and the
+    // restore-sync record.
+    struct SnapSaved {
+      double eps0Axial[maxNumSections], eps0AxialCommit[maxNumSections];
+      double hingeJump, hingeJumpCommit, hingeJumpJ, hingeJumpJCommit;
+      double hingeKaa, hingeKaaCommit, hingeKv[3], hingeKvCommit[3];
+      double hingeHinv[2][2], hingeHinvCommit[2][2];
+      double hingeKva[3][2], hingeKvaCommit[3][2];
+      double hingeKav[2][3], hingeKavCommit[2][3];
+      double hingeMscale, hingeMscaleCommit;
+      double spanBetaP, spanBetaPCommit, spanBetaZ, spanBetaZCommit;
+      double spanKbbInv[2][2], spanKbbInvCommit[2][2];
+      double spanKvb[3][2], spanKvbCommit[3][2];
+      bool postRestoreSync, vRestoreValid;
+      double vRestore[3];
+    };
+    LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken
 
     // AddingSensitivity:BEGIN //////////////////////////////////////////
     int parameterID;

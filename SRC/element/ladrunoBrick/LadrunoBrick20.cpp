@@ -67,6 +67,7 @@
 #include <Response.h>        // Ladruno — material "damage" probe (U1 advisory)
 #include <Information.h>
 #include <DummyStream.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): the opt-in probe
 
 // static data (sized 60)
 Matrix  LadrunoBrick20::stiff(60, 60);
@@ -1284,6 +1285,29 @@ LadrunoBrick20::setParameter(const char **argv, int argc, Parameter &param)
 {
   int res = -1;
   if (argc < 1) return -1;
+
+  // ladrunoSnapshot (WP-302b): the element keeps no committed state of its own
+  // (commitState only commits the material points and the Damping objects; Ki /
+  // M0 / the geometry cache are reference-constant), so it vouches, probes the
+  // nGP() material points, refuses Damping (like LadrunoBrick), and passes
+  // save/restore/clear to the points without adding itself. Claimed before the
+  // "damp" / material-point / broadcast routes below.
+  if (strcmp(argv[0], "ladrunoSnapshotProbe") == 0) {
+    LadrunoSnapshotProbe::vouchElement(param, static_cast<Element *>(this));
+    LadrunoSnapshotProbe::probeAll(param, materialPointers, this->nGP(), "nDMaterial", "material point", argv, argc);
+    for (int i = 0; i < this->nGP(); i++)
+      if (theDamping[i] != 0) {
+        char what[160];
+        snprintf(what, sizeof(what), "damping %d (%s) keeps state ladrunoSnapshot does not copy",
+                 theDamping[i]->getTag(), theDamping[i]->getClassType());
+        LadrunoSnapshotProbe::refuse(param, what);
+        break;
+      }
+    return 0;
+  }
+  if (strcmp(argv[0], "ladrunoSaveState") == 0 || strcmp(argv[0], "ladrunoRestoreState") == 0 ||
+      strcmp(argv[0], "ladrunoClearState") == 0)
+    return LadrunoShell::forwardToMaterials(materialPointers, this->nGP(), argv, argc, param);
 
   // damping (loop bounds from nGP() — no upstream i<4 bug class)
   if (strstr(argv[0], "damp") != 0) {

@@ -91,6 +91,7 @@
 #include <LadrunoMassCache.h>   // Ladruno (ADR-77 G2 ext)
 #include <Node.h>
 #include <NDMaterial.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): named copies
 
 class Response;
 
@@ -177,6 +178,7 @@ class LadrunoSolidShell : public Element {
   Response *setResponse(const char **argv, int argc, OPS_Stream &s);
   int getResponse(int responseID, Information &eleInformation);
   int setParameter(const char **argv, int argc, Parameter &param);   // Ladruno (WP-281)
+  int updateParameter(int parameterID, Information &info);   // ladrunoSnapshot (WP-302b)
 
  private:
 
@@ -198,6 +200,18 @@ class LadrunoSolidShell : public Element {
 
   Vector alpha;                     // NEAS enhanced parameters (trial)
   Vector alphaCommit;               // committed enhanced parameters (serialized)
+
+  // ladrunoSnapshot (WP-302b): the element's own committed state is the EAS
+  // alphaCommit (the material points keep theirs), plus the trial alpha at the
+  // save: every formANS pass (update, tangent, resisting force -- so also a
+  // `reactions` or `eleResponse` after the commit) takes at least one inner
+  // Newton step FROM alpha, so the next step's enhanced solve starts from the
+  // trial alpha, not from alphaCommit. Not part of getCopy/sendSelf.
+  struct SnapSaved {
+    Vector alphaCommit;
+    Vector alpha;
+  };
+  LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken
 
   // center enhanced-mode map (Simo-Rifai): 3rd column of the center covariant->
   // Cartesian transform T0, and the center Jacobian determinant j0. Geometry-only

@@ -196,7 +196,8 @@ LadrunoCohesiveHingeBiaxial::LadrunoCohesiveHingeBiaxial(int tag, double mcz, do
     Kpenz(0.0), Kpeny(0.0), a0z(0.0), a0y(0.0), Kinit(2,2),
     CrMax(0.0), CrMax_old(0.0), Cstrain(2), Cstress(2), Cwork(0.0),
     dtime_n_commit(0.0), implexCommittedSteps(0), Cwz(1.0), Cwy(0.0),
-    Tstrain(2), Tstress(2), Ttangent(2,2), TrMax(0.0), Twork(0.0), Twz(1.0), Twy(0.0), TD(0.0)
+    Tstrain(2), Tstress(2), Ttangent(2,2), TrMax(0.0), Twork(0.0), Twz(1.0), Twy(0.0), TD(0.0),
+    snap(0)   // ladrunoSnapshot (WP-302b)
 {
   computeDerived();
 }
@@ -208,13 +209,15 @@ LadrunoCohesiveHingeBiaxial::LadrunoCohesiveHingeBiaxial()
     Kpenz(0.0), Kpeny(0.0), a0z(0.0), a0y(0.0), Kinit(2,2),
     CrMax(0.0), CrMax_old(0.0), Cstrain(2), Cstress(2), Cwork(0.0),
     dtime_n_commit(0.0), implexCommittedSteps(0), Cwz(1.0), Cwy(0.0),
-    Tstrain(2), Tstress(2), Ttangent(2,2), TrMax(0.0), Twork(0.0), Twz(1.0), Twy(0.0), TD(0.0)
+    Tstrain(2), Tstress(2), Ttangent(2,2), TrMax(0.0), Twork(0.0), Twz(1.0), Twy(0.0), TD(0.0),
+    snap(0)   // ladrunoSnapshot (WP-302b)
 {
   // parameters arrive via recvSelf -> computeDerived
 }
 
 LadrunoCohesiveHingeBiaxial::~LadrunoCohesiveHingeBiaxial()
 {
+  if (snap != 0) delete snap;   // ladrunoSnapshot (WP-302b)
 }
 
 double LadrunoCohesiveHingeBiaxial::getPMMultiplier(void) const
@@ -794,6 +797,12 @@ int LadrunoCohesiveHingeBiaxial::getResponse(int responseID, Information& matInf
 int LadrunoCohesiveHingeBiaxial::setParameter(const char** argv, int argc, Parameter& param)
 {
   if (argc < 1) return -1;
+  // ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState / ladrunoClearState [slot]
+  const int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE)
+    return LadrunoSnapshotProbe::vouch(param, static_cast<NDMaterial *>(this));
+  if (snapOp != 0)
+    return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
   if (strcmp(argv[0], "Mcz") == 0 || strcmp(argv[0], "Mc") == 0) return param.addObject(1, this);
   if (strcmp(argv[0], "Gfz") == 0 || strcmp(argv[0], "Gf") == 0) return param.addObject(2, this);
   if (strcmp(argv[0], "Mcy") == 0)                               return param.addObject(3, this);
@@ -810,6 +819,43 @@ int LadrunoCohesiveHingeBiaxial::setParameter(const char** argv, int argc, Param
 
 int LadrunoCohesiveHingeBiaxial::updateParameter(int parameterID, Information& info)
 {
+  // ladrunoSnapshot (WP-302b): restore sets the committed AND the trial state of
+  // the save directly (revertToLastCommit would re-run setTrialStrain and reopen
+  // the clock); the IMPL-EX clock is copied whole (mode, latch, latched dt)
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap != 0 && parameterID > id0 && parameterID <= id0 + 3) {
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved& s = snap->saveSlot();
+      s.P_axial = P_axial;
+      s.CrMax = CrMax; s.CrMax_old = CrMax_old; s.Cwork = Cwork; s.dtime_n_commit = dtime_n_commit;
+      s.Cwz = Cwz; s.Cwy = Cwy; s.implexCommittedSteps = implexCommittedSteps; s.implexClock = implexClock;
+      s.TrMax = TrMax; s.Twork = Twork; s.Twz = Twz; s.Twy = Twy; s.TD = TD;
+      for (int i = 0; i < 2; i++) {
+        s.Cstrain[i] = Cstrain(i); s.Cstress[i] = Cstress(i); s.Tstrain[i] = Tstrain(i); s.Tstress[i] = Tstress(i);
+        for (int j = 0; j < 2; j++) s.Ttangent[i][j] = Ttangent(i, j);
+      }
+      return 0;
+    }
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved* s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoCohesiveHingeBiaxial (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      P_axial = s->P_axial;
+      CrMax = s->CrMax; CrMax_old = s->CrMax_old; Cwork = s->Cwork; dtime_n_commit = s->dtime_n_commit;
+      Cwz = s->Cwz; Cwy = s->Cwy; implexCommittedSteps = s->implexCommittedSteps; implexClock = s->implexClock;
+      TrMax = s->TrMax; Twork = s->Twork; Twz = s->Twz; Twy = s->Twy; TD = s->TD;
+      for (int i = 0; i < 2; i++) {
+        Cstrain(i) = s->Cstrain[i]; Cstress(i) = s->Cstress[i]; Tstrain(i) = s->Tstrain[i]; Tstress(i) = s->Tstress[i];
+        for (int j = 0; j < 2; j++) Ttangent(i, j) = s->Ttangent[i][j];
+      }
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
   switch (parameterID) {
     case 1: Mcz = info.theDouble; computeDerived(); return 0;
     case 2: Gfz = info.theDouble; computeDerived(); return 0;

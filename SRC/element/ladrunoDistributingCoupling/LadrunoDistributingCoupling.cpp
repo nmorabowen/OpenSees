@@ -109,7 +109,8 @@ LadrunoDistributingCoupling::LadrunoDistributingCoupling(int tag, int ndm_, int 
     nDOF(0), nodeNdf(1 + indepNodes.Size()), dofOffset(1 + indepNodes.Size()),
     B(0), initGapCapture(initGapCapture_), g0Computed(false),
     g0(ndm_), gr0((ndm_ == 3) ? 3 : 1),
-    theNodes(0), K(0), P(0), M0(0)
+    theNodes(0), K(0), P(0), M0(0),
+    snap(0)   // Ladruno WP-302b: ladrunoSnapshot copies
 {
   connectedNodes(0) = refNode;
   for (int i = 0; i < nIndep; i++) connectedNodes(1 + i) = indepNodes(i);
@@ -133,7 +134,8 @@ LadrunoDistributingCoupling::LadrunoDistributingCoupling()
     Icplus(), Pproj(), nKept(0),
     nDOF(0), nodeNdf(), dofOffset(),
     B(0), initGapCapture(true), g0Computed(false), g0(), gr0(),
-    theNodes(0), K(0), P(0), M0(0)
+    theNodes(0), K(0), P(0), M0(0),
+    snap(0)   // Ladruno WP-302b: ladrunoSnapshot copies
 {
 }
 
@@ -144,6 +146,7 @@ LadrunoDistributingCoupling::~LadrunoDistributingCoupling()
   if (K != 0) delete K;
   if (P != 0) delete P;
   if (M0 != 0) delete M0;
+  if (snap != 0) delete snap;   // Ladruno WP-302b
 }
 
 // ===========================================================================
@@ -831,4 +834,47 @@ int LadrunoDistributingCoupling::getResponse(int responseID, Information& eleInf
   }
   default: return this->Element::getResponse(responseID, eleInfo);
   }
+}
+
+// ===========================================================================
+//  ladrunoSnapshot (WP-302b). The element holds no material; its own committed
+//  state is the AL multiplier pair under -enforce al (penalty: nothing to keep,
+//  so it vouches but does not add itself). No other parameter names are claimed.
+// ===========================================================================
+int LadrunoDistributingCoupling::setParameter(const char** argv, int argc, Parameter& param)
+{
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == 0)
+    return -1;
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE)
+    return LadrunoSnapshotProbe::vouchElement(param, static_cast<Element*>(this));
+  if (enforce != 1)
+    return -1;
+  return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+}
+
+int LadrunoDistributingCoupling::updateParameter(int parameterID, Information& info)
+{
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap == 0 || parameterID <= id0 || parameterID > id0 + 3)
+    return -1;
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+    SnapSaved& v = snap->saveSlot();
+    v.lambda = lambda;
+    v.lambda_r = lambda_r;
+    return 0;
+  }
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+    const SnapSaved* v = snap->find();
+    if (v == 0) {
+      opserr << "LadrunoDistributingCoupling " << this->getTag() << " ladrunoRestoreState: no saved state '"
+             << snap->slot().c_str() << "'\n";
+      return -1;
+    }
+    lambda = v->lambda;
+    lambda_r = v->lambda_r;
+    return 0;
+  }
+  snap->clear();
+  return 0;
 }

@@ -62,6 +62,7 @@
 #include <Vector.h>
 #include <Matrix.h>
 #include <LadrunoImplexClock.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b)
 
 class LadrunoCohesiveHingeBiaxial : public NDMaterial
 {
@@ -173,6 +174,17 @@ class LadrunoCohesiveHingeBiaxial : public NDMaterial
   double Twork;
   double Twz, Twy;         // trial mix of the damage state
   double TD;               // trial (implicit) damage
+
+  // ladrunoSnapshot (WP-302b): the committed history, the trial state a commit
+  // leaves (the moment, the tangent, the trial damage) and the IMPL-EX clock
+  struct SnapSaved {
+    double P_axial;
+    double CrMax, CrMax_old, Cstrain[2], Cstress[2], Cwork, dtime_n_commit, Cwz, Cwy;
+    int    implexCommittedSteps;
+    LadrunoImplexClock implexClock;
+    double Tstrain[2], Tstress[2], Ttangent[2][2], TrMax, Twork, Twz, Twy, TD;
+  };
+  LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken (WP-302b)
 };
 
 #endif

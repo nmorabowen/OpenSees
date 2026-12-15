@@ -48,6 +48,7 @@
 #include <NDMaterial.h>
 #include <Matrix.h>
 #include <Vector.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): named copies of the committed state
 
 class LadrunoJ2 : public NDMaterial {
  public:
@@ -173,6 +174,18 @@ class LadrunoJ2 : public NDMaterial {
   Vector stressOut;
   Vector strainOut;
   Matrix tangentOut;
+
+  // ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState /
+  // ladrunoClearState [slot]. The copy holds the committed history (what
+  // sendSelf ships) AND the trial block a commit leaves in place (strain,
+  // stress, consistent tangent, trial history), which the next step's first
+  // tangent uses; restore puts both back, so the continued run is bitwise.
+  struct SnapSaved {
+    double epsP_n[6], ebarP_n, alpha_n[MAXBACK][6], dGamma_n, D_n, dD_n, cEps22;
+    double strain6[6], epsP[6], ebarP, alpha[MAXBACK][6], dGammaTrial, Dtrial;
+    double stress6[6], Dtan[6][6];
+  };
+  LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken (never copied)
 };
 
 #endif

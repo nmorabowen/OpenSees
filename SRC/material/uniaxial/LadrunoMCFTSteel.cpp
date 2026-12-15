@@ -29,6 +29,8 @@
 #include <elementAPI.h>
 #include <OPS_Globals.h>
 #include <LadrunoOptSpec.h>
+#include <Parameter.h>      // Ladruno WP-302b
+#include <Information.h>    // Ladruno WP-302b
 
 #include <string.h>
 #include <cmath>
@@ -80,18 +82,19 @@ void* OPS_LadrunoMCFTSteel()
 
 LadrunoMCFTSteel::LadrunoMCFTSteel(int tag, const Steel& s)
   : UniaxialMaterial(tag, MAT_TAG_LadrunoMCFTSteel), steel(s),
-    epC(0.0), epsC(0.0), epsT(0.0), sigT(0.0), EtT(s.Es)
+    epC(0.0), epsC(0.0), epsT(0.0), sigT(0.0), EtT(s.Es), snap(0)
 {
 }
 
 LadrunoMCFTSteel::LadrunoMCFTSteel()
   : UniaxialMaterial(0, MAT_TAG_LadrunoMCFTSteel), steel(),
-    epC(0.0), epsC(0.0), epsT(0.0), sigT(0.0), EtT(0.0)
+    epC(0.0), epsC(0.0), epsT(0.0), sigT(0.0), EtT(0.0), snap(0)
 {
 }
 
 LadrunoMCFTSteel::~LadrunoMCFTSteel()
 {
+  if (snap != 0) delete snap;   // Ladruno WP-302b
 }
 
 int
@@ -159,6 +162,47 @@ LadrunoMCFTSteel::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&
   steel.fy = d(1); steel.fu = d(2); steel.Es = d(3); steel.esh = d(4); steel.esu = d(5);
   epC = d(6); epsC = d(7);
   return this->setTrialStrain(d(8));
+}
+
+// Ladruno WP-302b: ladrunoSnapshot. The committed state is (epC, epsC); the
+// trial outputs are kept as the commit left them, not recomputed: a re-trial
+// at epsC with the committed epC can land on the other side of the backbone
+// clip and change EtT, which the next step's predictor reads.
+int
+LadrunoMCFTSteel::setParameter(const char** argv, int argc, Parameter& param)
+{
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE)
+    return LadrunoSnapshotProbe::vouch(param, static_cast<UniaxialMaterial*>(this));
+  if (snapOp != 0)
+    return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+  return -1;
+}
+
+int
+LadrunoMCFTSteel::updateParameter(int parameterID, Information&)
+{
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap == 0 || parameterID <= id0 || parameterID > id0 + 3) return -1;
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+    SnapSaved& s = snap->saveSlot();
+    s.epC = epC; s.epsC = epsC;
+    s.epsT = epsT; s.sigT = sigT; s.EtT = EtT;
+    return 0;
+  }
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+    const SnapSaved* s = snap->find();
+    if (s == 0) {
+      opserr << "LadrunoMCFTSteel (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+             << snap->slot().c_str() << "'\n";
+      return -1;
+    }
+    epC = s->epC; epsC = s->epsC;
+    epsT = s->epsT; sigT = s->sigT; EtT = s->EtT;
+    return 0;
+  }
+  snap->clear();
+  return 0;
 }
 
 void

@@ -168,14 +168,9 @@ inline std::vector<std::string> snapshotUnsupported(Domain *dom)
         ele->setParameter(argv, 1, p);
         char head[160];
         snprintf(head, sizeof(head), "element %d (%s)", ele->getTag(), ele->getClassType());
-        if (!p.refusals.empty()) {
-            for (size_t i = 0; i < p.refusals.size(); i++)
-                out.push_back(std::string(head) + ": " + p.refusals[i]);
-            continue;
-        }
-        if (p.elementVouched && p.vouchedBy(ele))
-            continue;
         if (snapshotForwarder(ele->getClassTag())) {
+            // WP-302b: first, and ignoring p: a Truss forwards the probe to its
+            // material, whose own refusals would land on p without its name
             // probe the element's own material directly: it must vouch for itself
             // (a wrapper material would otherwise pass on what it wraps)
             UniaxialMaterial *mat = 0;
@@ -183,17 +178,23 @@ inline std::vector<std::string> snapshotUnsupported(Domain *dom)
                 mat = static_cast<Truss *>(ele)->getMaterial();
             else if (ele->getClassTag() == ELE_TAG_CorotTruss)
                 mat = static_cast<CorotTruss *>(ele)->getMaterial();
+            // WP-302b: the helper also passes up what a wrapper refuses below it
             LadrunoSnapshotProbe q;
-            if (mat != 0)
-                mat->setParameter(argv, 1, q);
-            if (mat == 0 || !q.vouchedBy(mat)) {
-                char what[200];
-                snprintf(what, sizeof(what), ": uniaxialMaterial %d (%s) has not opted in to ladrunoSnapshot",
-                         mat ? mat->getTag() : -1, mat ? mat->getClassType() : "?");
-                out.push_back(std::string(head) + what);
-            }
+            if (mat == 0)
+                out.push_back(std::string(head) + ": no material");
+            else
+                LadrunoSnapshotProbe::probe(q, mat, "uniaxialMaterial", "material", argv, 1);
+            for (size_t i = 0; i < q.refusals.size(); i++)
+                out.push_back(std::string(head) + ": " + q.refusals[i]);
             continue;
         }
+        if (!p.refusals.empty()) {
+            for (size_t i = 0; i < p.refusals.size(); i++)
+                out.push_back(std::string(head) + ": " + p.refusals[i]);
+            continue;
+        }
+        if (p.elementVouched && p.vouchedBy(ele))
+            continue;
         out.push_back(std::string(head) + ": the element class has not opted in to ladrunoSnapshot");
     }
     return out;
