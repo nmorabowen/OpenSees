@@ -523,11 +523,7 @@ def test_frontal_ldl_counts_inertia_and_bounds_its_residual():
         assert factor.negative == int(np.sum(eigen < shift))
         right = rng.standard_normal((matrix.shape[0], 2))
         assert np.abs(matrix @ factor.solve(right) - right).max() < 1e-10
-        lower = np.zeros(matrix.shape)
-        for start, stop, struct, block in factor.fronts:
-            p = stop - start
-            lower[start:stop, start:stop] = np.tril(block[:p], -1) + np.eye(p)
-            lower[struct, start:stop] = block[p:]
+        lower = factor.lower_factor().toarray()
         error = lower @ np.diag(factor.d) @ lower.T - matrix[factor.perm][:, factor.perm].toarray()
         assert np.linalg.norm(error, 2) <= factor.residual()
     # The symbolic pass refuses a factorisation that would not fit, before any front is formed.
@@ -2273,3 +2269,85 @@ def test_deflation_route_proves_a_looser_bound_on_the_kept_rows(monkeypatch):
     assert deflated.certificate["checks"]["kappa_eq"] >= direct.certificate["checks"]["kappa_eq"]
     assert deflated.report["kappa_estimate"] == pytest.approx(direct.report["kappa_estimate"], rel=1e-6)
     assert deflated.certificate["value_certified"] == pytest.approx(direct.certificate["value_certified"], rel=1e-12)
+
+
+def test_rank_estimate_takes_one_eigenvalue_and_never_refuses(monkeypatch):
+    """WP-237c kappa fix, change 1: the report's sigma_r estimate is one eigenvalue (k = 1) off the proved null basis,
+    never the seen + 1 lowest (a Lanczos basis of n (2 seen + 1) numbers: 36 GB at the refined mesh 5). It matches the
+    direct route's estimate, and when it fails, even with MemoryError, the proof stands and the kept rows' value is
+    reported instead: an unproved estimate never becomes a refusal."""
+    problem, arrays = case_problem("vm_plate_shear", 1)
+    real, calls = lc.spla.eigsh, []
+
+    def counted(*args, **kwargs):
+        calls.append(kwargs.get("k", 6))
+        return real(*args, **kwargs)
+    monkeypatch.setattr(lc.spla, "eigsh", counted)
+    direct = lc.conditioning_report(problem, arrays, "q", ct.LOWER_ID, dense_entries_max=0)
+    assert direct["refusal"] is None and direct["proofs"][-1]["route"] == "null_space_basis" and calls and set(calls) == {1}
+    monkeypatch.setattr(lc.Conditioning, "direct_first", False)
+    calls.clear()
+    deflated = lc.conditioning_report(problem, arrays, "q", ct.LOWER_ID, dense_entries_max=0)
+    assert "interlacing" in deflated["route"] and set(calls) == {1}
+    assert deflated["kappa_estimate"] == pytest.approx(direct["kappa_estimate"], rel=1e-6)
+
+    def starved(*args, **kwargs):
+        if "sigma" not in kwargs and kwargs.get("which") == "LA" and kwargs.get("v0") is not None:
+            raise MemoryError("the estimate's basis does not fit")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(lc.spla, "eigsh", starved)
+    fallback = lc.conditioning_report(problem, arrays, "q", ct.LOWER_ID, dense_entries_max=0)
+    assert fallback["refusal"] is None and fallback["kappa_eq"] == pytest.approx(deflated["kappa_eq"], rel=1e-12)
+    assert fallback["rank"] == deflated["rank"] and fallback["proofs"] == deflated["proofs"]
+    # The kept rows' sigma_min(A_K) <= sigma_r(A_hat): the fallback estimate is no smaller, and still below the bound.
+    assert deflated["kappa_estimate"] <= fallback["kappa_estimate"] <= fallback["kappa_eq"]
+
+
+def test_batched_solve_is_the_front_by_front_solve(monkeypatch):
+    """WP-237c kappa fix, change 2: fronts of one tree height solve in one sparse call. The schedule gives the same
+    solution, factor and residual bound as one dense triangular solve per front, with one Python-level call per height
+    instead of one per front."""
+    import scipy.sparse as sp
+    laplacian = grid_laplacian(8)
+    matrix = (laplacian - 0.7 * sp.identity(laplacian.shape[0])).tocsc()      # indefinite: negative pivots too
+    order = lc.nested_dissection(matrix, leaf=8)
+    right = np.random.default_rng(5).standard_normal((matrix.shape[0], 3))
+    monkeypatch.setattr(lc, "SOLVE_BATCH_PIVOTS", 0)                        # every front dense: the A2 solve
+    dense = lc.FrontalLDL(matrix, order)
+    assert all(piece[0] == "front" for piece in dense.pieces)
+    monkeypatch.setattr(lc, "SOLVE_BATCH_PIVOTS", 16)                       # small fronts batched, separators dense
+    mixed = lc.FrontalLDL(matrix, order)
+    kinds = [piece[0] for piece in mixed.pieces]
+    assert "batch" in kinds and "front" in kinds and len(mixed.pieces) < len(dense.pieces) / 2
+    real, count = lc.scipy.linalg.solve_triangular, [0]
+
+    def counted(*args, **kwargs):
+        count[0] += 1
+        return real(*args, **kwargs)
+    monkeypatch.setattr(lc.scipy.linalg, "solve_triangular", counted)
+    solution = mixed.solve(right)
+    assert count[0] == 2 * kinds.count("front"), "batched fronts make no per-front call"
+    reference = dense.solve(right)
+    assert np.abs(solution - reference).max() <= 1e-12 * np.abs(reference).max()
+    assert np.abs(matrix @ solution - right).max() < 1e-10
+    assert np.abs(mixed.solve(right[:, 0]) - reference[:, 0]).max() <= 1e-12 * np.abs(reference).max(), "a vector too"
+    assert mixed.negative == dense.negative and np.array_equal(mixed.d, dense.d)
+    assert (mixed.lower_factor() != dense.lower_factor()).nnz == 0, "the same factor, entry for entry"
+    assert mixed.residual() == pytest.approx(dense.residual(), rel=1e-12)
+    # The symbolic pass counts the batched copy of one height: never less than the dense factor alone.
+    assert mixed.bytes_peak >= dense.bytes_peak
+
+
+def test_grey_band_rows_are_refused_as_conditioning_whatever_the_basis_room(monkeypatch):
+    """WP-237c kappa fix, change 3: a block singular value between TOL_RANK sigma_max and sqrt(SHIFT_REL) sigma_max is
+    counted with the zeros and cannot be proved dependent by any basis. With no room for a basis the refusal used to
+    read as capacity; it is one of conditioning, and says so. Without such values the capacity label stays."""
+    matrix, rhs, scale, zero = near_dependent_block(1e-7)                  # sigma_min / sigma_max = 4.9e-9
+    monkeypatch.setattr(lc, "NULL_BASIS_ENTRIES_MAX", 10.0)
+    grey = lc.Conditioning(matrix, rhs, scale, zero, dense_entries_max=0)
+    assert grey.kappa is None and grey.refusal["kind"] == "conditioning" and grey.refusal["stage"] == "dependent_rows"
+    assert "1 block singular values lie in the grey band" in grey.refusal["detail"]
+    # The same room with an exactly dependent row too large for a dense block: no grey value, so capacity.
+    matrix, rhs, scale, zero = near_dependent_block(0.0)
+    none = lc.Conditioning(matrix, rhs, scale, zero, dense_entries_max=0, block_entries_max=100)
+    assert none.kappa is None and none.refusal["kind"] == "capacity" and "grey" not in none.refusal["detail"]

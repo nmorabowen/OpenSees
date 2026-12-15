@@ -1,0 +1,9 @@
+---
+wp: WP-237c
+title: "kappa stage capacity: one-eigenvalue estimate, batched frontal solve, grey-band refusal reads conditioning"
+pr: "#1123"
+date: 2026-12-15
+status: "draft"
+section: "table"
+---
+| **WP-237c — kappa-stage capacity of the limit-certificate checker.** Three changes to the 17.1 conditioning stage of `tests/limit_certificate.py`, none of which touches a proof. (1) The report's unproved sigma_min estimate no longer calls ARPACK with k = seen + 1, whose Lanczos basis takes n(2k+1)8 bytes (33 GiB at mesh 5). Instead it takes one eigenvalue (k = 1) of the deflated inverse, with the proved null basis Z projected out. ArpackError, MemoryError and similar errors are caught, and the stage falls back to the direct estimate, so an estimate never becomes a refusal. (2) `FrontalLDL.solve` batches fronts with at most `SOLVE_BATCH_PIVOTS` (512) pivots, level by level in the elimination tree, into one sparse unit-lower block per level, solved with SciPy's compiled `spsolve_triangular`. This replaces about 1.6 M per-front Python `solve_triangular` calls. `bytes_peak` counts the sparse copies before any numeric work. (3) When block singular values in the grey band (between TOL_RANK·sigma_max and sqrt(SHIFT_REL)·sigma_max) account for the rows the blocks did not prove, the refusal reads `conditioning`, not `capacity`. Measured on `upper3d_fixed_phi10`, Lower, on a 64 GB desktop: mesh 4 went from 121 s to 21 s, mesh b+1 from 251 s to 43 s, and mesh c+1 from 2,587 s and 12.9 GB to 146 s and 3.5 GB. kappa_eq moved by about 1e-12 relative, from summation order. Mesh 5 now runs within the 24 GB guard (10.1 GB peak). It still stops with a `conditioning` refusal at `kappa_bound`, because the LDL^T backward-error bound on `A_K A_K^T` exceeds its smallest eigenvalue (open). | test tooling (checker) | — | `tests/limit_certificate.py`, `tests/test_limit_certificate.py` | draft | #1123 |

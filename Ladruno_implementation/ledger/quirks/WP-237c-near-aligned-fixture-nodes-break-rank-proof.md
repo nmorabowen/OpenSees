@@ -23,3 +23,15 @@ date: 2026-12-14
 - **Still open:** after the fix the mesh-5 Lower stops at `kappa_bound`. Its unproved k = seen + 1 ARPACK
   estimate takes a 33 GiB Lanczos basis, the job ran past 3 h, and peak RSS was 41.3 GB, above the 24 GB
   guard (`Plan/checker-rank-mesh5.md` in the limit/meshAdapt workbench).
+
+#### Follow-up (WP-237c kappa fix)
+
+- The refusal now reads `conditioning`: when block singular values in the grey band account for every row the
+  blocks did not prove, no basis of any size proves those rows, so the checker no longer blames the basis room.
+  Its detail names the count and the largest grey value.
+- The 33 GiB estimate is gone, since the estimate now takes one eigenvalue (implementations fragment
+  `WP-237c-kappa-stage-capacity.md`). Mesh 5 still stops at `kappa_bound`, at 10.1 GB peak after 4,003 s. The
+  stop is now an honest `conditioning` refusal: on the deflated `A_K A_K^T`, the LDL^T backward-error bound
+  (3.47e-7) is larger than the smallest-eigenvalue estimate (2.02e-7), so no shift can be certified. The shift
+  sweep spends 3,529 s refactorising. Certifying it needs a factorisation with a smaller backward error on
+  `A_K A_K^T`. A tolerance change would not do.
