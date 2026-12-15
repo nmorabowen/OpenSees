@@ -193,6 +193,8 @@ def _scenario(ops, name):
         return {"n1": out[1]["n"], "n2": out[2]["n"], "cuts": cuts}
     if name == "pdmy01_full":
         return {"n": run_one(ops, "PressureDependMultiYield")["n"]}
+    if name == "byteid":  # the B1 cases, lossless
+        return {k: to_hex(fn(ops)) for k, fn in CASES.items()}
     if name.startswith("absurd:"):
         _, mat, ele = name.split(":")
         return {"n": absurd_step(ops, mat, ele)}

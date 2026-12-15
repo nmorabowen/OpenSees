@@ -153,11 +153,16 @@ def to_hex(res):
                 strain=[[float(v).hex() for v in row] for row in res["strain"]])
 
 
-def main(dist, out):
+def _bind(dist):
     os.add_dll_directory(dist)
     sys.path.insert(0, dist)
     import opensees as ops
     assert os.path.normcase(os.path.dirname(ops.__file__)) == os.path.normcase(dist), ops.__file__
+    return ops
+
+
+def main(dist, out):
+    ops = _bind(dist)
     data = {name: to_hex(fn(ops)) for name, fn in CASES.items()}
     with open(out, "w") as f:
         json.dump(data, f, indent=0)
@@ -165,5 +170,26 @@ def main(dist, out):
         print(k, v["n"], v["stress"][-1] if v["n"] else None)
 
 
+def run_extras(ops, extras):
+    """One drained quad per flag list (the battery's ``_run``), as hex."""
+    out = []
+    for extra in extras:
+        set_ele_mat(1, 1)
+        out.append(to_hex(run_quad(ops, 1, materials=lambda o, e=extra: build_material(
+            o, 1, tail=TAIL, extra=e))))
+    return out
+
+
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    # Child modes for the battery (run under tests/_mkl_cnr.pinned_env):
+    #   <dist> cases            -> RESULT {name: hex} for CASES
+    #   <dist> runs <json>      -> RESULT [hex, ...], one per flag list
+    if sys.argv[2] == "cases":
+        ops = _bind(sys.argv[1])
+        print("RESULT " + json.dumps({k: to_hex(fn(ops)) for k, fn in CASES.items()}),
+              flush=True)
+    elif sys.argv[2] == "runs":
+        ops = _bind(sys.argv[1])
+        print("RESULT " + json.dumps(run_extras(ops, json.loads(sys.argv[3]))), flush=True)
+    else:
+        main(sys.argv[1], sys.argv[2])
