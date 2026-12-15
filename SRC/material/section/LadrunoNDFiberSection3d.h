@@ -58,6 +58,7 @@
 
 #include <NDFiberSection3d.h>
 #include "LadrunoFiberShearKernel.h"
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b)
 
 class LadrunoNDFiberSection3d : public NDFiberSection3d
 {
@@ -65,7 +66,7 @@ class LadrunoNDFiberSection3d : public NDFiberSection3d
     LadrunoNDFiberSection3d();
     LadrunoNDFiberSection3d(int tag, int sizeHint, const ladruno_shear::Spec& spec, bool compCentroid,
                             int tanMode = 0, double tanStep = 1.0e-7);
-    ~LadrunoNDFiberSection3d() {}
+    ~LadrunoNDFiberSection3d() { if (snap != 0) delete snap; }   // ladrunoSnapshot (WP-302b)
 
     const char *getClassType(void) const {return "LadrunoNDFiberSection3d";};
 
@@ -86,6 +87,8 @@ class LadrunoNDFiberSection3d : public NDFiberSection3d
     void Print(OPS_Stream &s, int flag = 0);
 
     int setParameter(const char **argv, int argc, Parameter &param);
+    // ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState / ladrunoClearState [slot]
+    int updateParameter(int parameterID, Information &info);
     const Vector& getStressResultantSensitivity(int gradIndex, bool conditional);
     const Matrix& getInitialTangentSensitivity(int gradIndex);
     int commitSensitivity(const Vector& sectionDeformationGradient, int gradIndex, int numGrads);
@@ -116,6 +119,15 @@ class LadrunoNDFiberSection3d : public NDFiberSection3d
     int geomState;   // 0 unchecked, 1 ok, -1 refused
     int    tanMode;  // WP-252: 0 analytic (default) | 1 numerical
     double tanStep;  // WP-252: fibre-strain perturbation of the numerical tangent
+
+    // ladrunoSnapshot (WP-302b): the section's committed state is its fibres' (each
+    // keeps its own copy); the section keeps the trial outputs a commit leaves in
+    // place and the next step starts from: e, s and ks (ks is the numerical tangent
+    // under -tangent numerical, which a re-assembly from the fibres would not give).
+    struct SnapSaved {
+        double e[6], s[6], k[36];
+    };
+    LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken; not copied
 };
 
 #endif

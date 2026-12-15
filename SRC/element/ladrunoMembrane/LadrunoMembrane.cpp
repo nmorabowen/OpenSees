@@ -41,6 +41,7 @@
 #include <FEM_ObjectBroker.h>
 #include <Information.h>
 #include <LadrunoElementShell.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b)
 #include <NDMaterial.h>
 #include <Node.h>
 #include <OPS_Globals.h>
@@ -2486,6 +2487,20 @@ LadrunoMembrane::setParameter(const char **argv, int argc, Parameter &param)
 {
   if (argc < 1) {
     return -1;
+  }
+  // ladrunoSnapshot (WP-302b): the element keeps no committed state of its own
+  // (its transfer operators are geometry, rebuilt from the nodes); its one
+  // plane-stress material is the whole of it. Vouch, probe the material, and
+  // pass save/restore/clear on to the material only. Claimed before the
+  // forall-material broadcast below.
+  if (strcmp(argv[0], "ladrunoSnapshotProbe") == 0) {
+    LadrunoSnapshotProbe::vouchElement(param, static_cast<Element *>(this));
+    LadrunoSnapshotProbe::probe(param, m_theMaterial, "nDMaterial", "membrane material", argv, argc);
+    return 0;
+  }
+  if (strcmp(argv[0], "ladrunoSaveState") == 0 || strcmp(argv[0], "ladrunoRestoreState") == 0 ||
+      strcmp(argv[0], "ladrunoClearState") == 0) {
+    return (m_theMaterial != nullptr) ? m_theMaterial->setParameter(argv, argc, param) : 0;
   }
   if (strcmp(argv[0], "rho") == 0) {
     param.setValue(m_rho);
