@@ -1,0 +1,10 @@
+---
+wp: WP-302
+title: "WP-302 — ladrunoSnapshot: in-memory named copies of the committed state (port of J.A. Abell's), refusing what it cannot copy"
+pr: "#TBD"
+date: 2026-12-14
+status: "draft"
+section: "table"
+banner: "ladrunoSnapshot — in-memory save/restore of the committed state, bitwise (J.A. Abell; WP-302)"
+---
+| **WP-302 — `ladrunoSnapshot save\|restore\|clear ?name? ?-skipUnsupported?`** — port of J.A. Abell's in-memory snapshot from `jaabell/OpenSees` `fix/ladruno-snapshot-exact` (c18a311e0, 197874e71, c3ef1dffc, 77625e62f, e1386636d, 3636b583c; authorship kept). Named copies of the committed domain state: node disp/vel/accel, the domain time (restore re-applies the loads there) and the full state of every object that opts in through `ladrunoSaveState / ladrunoRestoreState / ladrunoClearState [slot]` (`SRC/material/LadrunoStateSlots.h`): `ASDPlasticMaterial3D`, `LadrunoConcrete3D`, `ASDConcrete3D`, `LadrunoUniaxialJ2`, `LadrunoBrick` (own state + hourglass shadow copies). restore re-updates the elements and restores the materials again, so the continued run repeats bit for bit. **Behaviour change vs the source:** `save` refuses, naming class and tag, any element (or, below `LadrunoBrick`, any material point / Damping) that has not opted in; `Truss` / `CorotTruss` pass as state-free forwarders when their material opts in; `-skipUnsupported` is the explicit opt-out. Not ported: the continuation channels (the fork has no `OPS_ContinuationLambda`), the `unl_*` fields (no `getUnloadingTangent`). Note: `Ladruno_implementation/302_ladruno_snapshot.md`. | command + per-class hooks (no new class) | — | `SRC/analysis/integrator/LadrunoSnapshot.h`, `SRC/material/LadrunoStateSlots.h`, `SRC/interpreter/LadrunoCommandTable.h`, `SRC/interpreter/OpenSeesCommands.{h,cpp}`, `SRC/tcl/commands.{h,cpp}`, `SRC/element/ladrunoBrick/LadrunoBrick.{h,cpp}`, `SRC/material/nD/LadrunoConcrete3D.{h,cpp}`, `SRC/material/uniaxial/LadrunoUniaxialJ2.{h,cpp}`, `SRC/material/nD/ASDConcrete3DMaterial.{h,cpp}`, `SRC/material/nD/ASDPlasticMaterial3D/ASDPlasticMaterial3D.h`, `tests/test_ladruno_snapshot.py`, `tests/test_ladruno_snapshot_refusal.py` | draft | #TBD |

@@ -130,6 +130,12 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
 
 ## State and re-entrancy
 
+- [ ] `ladrunoSnapshot` (WP-302) refuses an element class that has not opted in. An element
+      with committed state of its own copies it (`LadrunoStateSlots.h`), passes the names to its
+      material points, and on `ladrunoSnapshotProbe` calls `vouchElement` and refuses each point
+      that does not vouch (recipe: `LadrunoBrick::setParameter`). A forwarder with no state of its
+      own goes in `snapshotForwarder()` (`LadrunoSnapshot.h`) after reading its source.
+      Quirks: "A Parameter-name probe passes on a material that never implemented the name".
 - [ ] `static Matrix`/`static Vector` scratch returned by reference is non-re-entrant (matters
       under the OpenMP element loop). Quirks: "Returning `const Matrix &` from `getTangentStiff()`".
 - [ ] Materials read `ops_TheActiveElement` (e.g. crack-band `lch`); it is a global written per
