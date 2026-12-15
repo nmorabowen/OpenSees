@@ -65,6 +65,7 @@
 #include <UniaxialMaterial.h>
 #include <LadrunoBondSlipKernel.h>
 #include <vector>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): named copies of the committed state
 
 class LadrunoBondSlip : public UniaxialMaterial
 {
@@ -154,6 +155,15 @@ class LadrunoBondSlip : public UniaxialMaterial
   // stored history sensitivities of gradIndex and strainGradient on the slip.
   void sensitivityPass(int gradIndex, double strainGradient,
                        double& dStress, double& dTangent, double* dTrialState);
+
+  // ladrunoSnapshot (WP-302b; after J.A. Abell's hooks, jaabell/OpenSees a55c3f729):
+  // committed state kept by ladrunoSaveState / ladrunoRestoreState [slot]. Not part
+  // of getCopy / sendSelf / recvSelf (getCopy goes through the constructor: snap = 0).
+  struct SnapSaved {
+    double slip, stress, slipMaxAbs, work, tangent;
+    std::vector<double> SHV;   // WP-267 committed history sensitivities
+  };
+  LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken
 };
 
 #endif

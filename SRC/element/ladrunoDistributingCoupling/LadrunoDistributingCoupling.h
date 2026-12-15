@@ -61,6 +61,7 @@
 #ifndef LadrunoDistributingCoupling_h
 #define LadrunoDistributingCoupling_h
 
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b)
 #include <LadrunoUndampedElement.h>   // WP-123: refuses Rayleigh, zero getDamp
 #include <ID.h>
 #include <Vector.h>
@@ -120,6 +121,11 @@ class LadrunoDistributingCoupling : public LadrunoUndampedElement
 
   Response* setResponse(const char** argv, int argc, OPS_Stream& s);
   int getResponse(int responseID, Information& eleInfo);
+
+  // ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState /
+  // ladrunoClearState [slot] and the opt-in probe ladrunoSnapshotProbe
+  int setParameter(const char** argv, int argc, Parameter& param);
+  int updateParameter(int parameterID, Information& info);
 
  private:
   int ndm;                  // 2 or 3
@@ -191,6 +197,12 @@ class LadrunoDistributingCoupling : public LadrunoUndampedElement
   double crossOp(int i, int r, int j) const;
   // transport operator T (ndm × nrot): (T θ)_k = (θ × (x_c−x_R))_k.
   double transOp(int k, int r) const;
+
+  // ladrunoSnapshot (WP-302b): the element's own committed state is the AL multiplier
+  // pair (-enforce al). g0/gr0 are captured once in setDomain and never change after.
+  // Not part of sendSelf / recvSelf.
+  struct SnapSaved { Vector lambda, lambda_r; };
+  LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken
 };
 
 #endif

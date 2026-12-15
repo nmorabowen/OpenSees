@@ -67,7 +67,8 @@ LadrunoKinematicCoupling::LadrunoKinematicCoupling(int tag, int ndm_, int refNod
     valid(false), dvec(), nGap(0), gapNode(), gapDof(), gapIsRot(),
     nDOF(0), nodeNdf(1 + slaveNodes.Size()), dofOffset(1 + slaveNodes.Size()),
     B(0), initGapCapture(initGapCapture_), g0Computed(false), g0(),
-    theNodes(0), K(0), P(0), M0(0)
+    theNodes(0), K(0), P(0), M0(0),
+    snap(0)   // Ladruno WP-302b: ladrunoSnapshot copies
 {
   connectedNodes(0) = refNode;
   for (int i = 0; i < nSlave; i++) connectedNodes(1 + i) = slaveNodes(i);
@@ -87,7 +88,8 @@ LadrunoKinematicCoupling::LadrunoKinematicCoupling()
     valid(false), dvec(), nGap(0), gapNode(), gapDof(), gapIsRot(),
     nDOF(0), nodeNdf(), dofOffset(),
     B(0), initGapCapture(true), g0Computed(false), g0(),
-    theNodes(0), K(0), P(0), M0(0)
+    theNodes(0), K(0), P(0), M0(0),
+    snap(0)   // Ladruno WP-302b: ladrunoSnapshot copies
 {
 }
 
@@ -98,6 +100,7 @@ LadrunoKinematicCoupling::~LadrunoKinematicCoupling()
   if (K != 0) delete K;
   if (P != 0) delete P;
   if (M0 != 0) delete M0;
+  if (snap != 0) delete snap;   // Ladruno WP-302b
 }
 
 // ===========================================================================
@@ -1039,4 +1042,52 @@ int LadrunoKinematicCoupling::getResponse(int responseID, Information& eleInfo)
   }
   default: return this->Element::getResponse(responseID, eleInfo);
   }
+}
+
+// ===========================================================================
+//  ladrunoSnapshot (WP-302b). The element holds no material; its own committed
+//  state is the AL multiplier under -enforce al (penalty: nothing to keep, so it
+//  vouches but does not add itself). No other parameter names are claimed.
+//  RESTORE sets lambdaAL AND lambdaCommitted (committed + trial) and the latch as
+//  saved: under -alUpdate iter the dom->update() between the two RESTORE calls of
+//  ladrunoSnapshot advances lambdaAL, and the second RESTORE undoes that.
+// ===========================================================================
+int LadrunoKinematicCoupling::setParameter(const char** argv, int argc, Parameter& param)
+{
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == 0)
+    return -1;
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE)
+    return LadrunoSnapshotProbe::vouchElement(param, static_cast<Element*>(this));
+  if (enforce != 1)
+    return -1;
+  return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+}
+
+int LadrunoKinematicCoupling::updateParameter(int parameterID, Information& info)
+{
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap == 0 || parameterID <= id0 || parameterID > id0 + 3)
+    return -1;
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+    SnapSaved& v = snap->saveSlot();
+    v.lambdaAL = lambdaAL;               // == lambdaCommitted right after a commit
+    v.lambdaCommitted = lambdaCommitted;
+    v.alSkipUpdate = alSkipUpdate;
+    return 0;
+  }
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+    const SnapSaved* v = snap->find();
+    if (v == 0) {
+      opserr << "LadrunoKinematicCoupling " << this->getTag() << " ladrunoRestoreState: no saved state '"
+             << snap->slot().c_str() << "'\n";
+      return -1;
+    }
+    lambdaAL = v->lambdaAL;
+    lambdaCommitted = v->lambdaCommitted;
+    alSkipUpdate = v->alSkipUpdate;
+    return 0;
+  }
+  snap->clear();
+  return 0;
 }

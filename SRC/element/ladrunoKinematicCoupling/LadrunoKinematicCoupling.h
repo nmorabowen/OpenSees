@@ -63,6 +63,7 @@
 #ifndef LadrunoKinematicCoupling_h
 #define LadrunoKinematicCoupling_h
 
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b)
 #include <LadrunoUndampedElement.h>   // WP-123: refuses Rayleigh, zero getDamp
 #include <ID.h>
 #include <Vector.h>
@@ -119,6 +120,11 @@ class LadrunoKinematicCoupling : public LadrunoUndampedElement
 
   Response* setResponse(const char** argv, int argc, OPS_Stream& s);
   int getResponse(int responseID, Information& eleInfo);
+
+  // ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState /
+  // ladrunoClearState [slot] and the opt-in probe ladrunoSnapshotProbe
+  int setParameter(const char** argv, int argc, Parameter& param);
+  int updateParameter(int parameterID, Information& info);
 
  private:
   int ndm;                  // 2 or 3
@@ -241,6 +247,13 @@ class LadrunoKinematicCoupling : public LadrunoUndampedElement
   // transport operator: (T_i θ)_k = (θ × d_i)_k ; returns ∂(θ×d_i)_k/∂θ_r. The g_i^t
   // B-block is the NEGATIVE of this (sign flip vs RBE3 — ADR 29 §2.4 M1).
   double transOp(int i, int k, int r) const;
+
+  // ladrunoSnapshot (WP-302b): the element's own committed state is the AL multiplier
+  // (-enforce al): lambdaAL, its revert target lambdaCommitted, and the one-shot
+  // alSkipUpdate latch. g0 is captured once in setDomain and never changes after.
+  // Not part of sendSelf / recvSelf.
+  struct SnapSaved { Vector lambdaAL, lambdaCommitted; bool alSkipUpdate; };
+  LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken
 };
 
 #endif
