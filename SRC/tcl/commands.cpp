@@ -346,6 +346,7 @@ extern int OPS_LadrunoEndAugment(void);             // ADR-41 D1
 //    its integrators in theStaticIntegrator / theTransientIntegrator below.
 #include <LadrunoSolverQuery.h>
 #include <LadrunoSymmetryGuardQuery.h>   // Ladruno WP-221: same shape, takes theSOE
+#include <LadrunoSnapshot.h>             // Ladruno WP-302: ladrunoSnapshot (J.A. Abell)
 #include <LadrunoActivation.h>          // Ladruno WP-296: shared ladrunoActivate
 
 extern void OPS_SetReliabilityDomain(ReliabilityDomain *);
@@ -7547,6 +7548,17 @@ ladrunoDR(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv)
 {
     OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);
     if (Ladruno::drCommand(theTransientIntegrator) < 0)
+	    return TCL_ERROR;
+    return TCL_OK;
+}
+
+// Ladruno WP-302: ladrunoSnapshot save|restore|clear (J.A. Abell, c18a311e0),
+// in-memory copy of the committed state (LadrunoSnapshot.h).
+int
+ladrunoSnapshot(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv)
+{
+    OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);
+    if (Ladruno::snapshotCommand(&theDomain) < 0)
 	    return TCL_ERROR;
     return TCL_OK;
 }

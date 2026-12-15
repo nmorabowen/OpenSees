@@ -109,6 +109,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #include <LadrunoDynamicRelaxation.h> // Ladruno: rung-5 DR settling/micro-burst query command
 #include <LadrunoSolverQuery.h>       // Ladruno (#729): shared ladrunoArcLength/ladrunoDR dispatch
 #include <LadrunoSymmetryGuardQuery.h>   // Ladruno WP-221: shared ladrunoSymmetryGuard
+#include <LadrunoSnapshot.h>             // Ladruno WP-302: shared ladrunoSnapshot (J.A. Abell)
 #include <LadrunoActivation.h>          // Ladruno WP-296: shared ladrunoActivate
 #include <LadrunoStaggeredDriver.h>   // Ladruno (ADR-73 P2): iterated fixed-stress overlay driver
 #include <classTags.h>               // Ladruno: INTEGRATOR_TAGS_LadrunoArcLength guard
@@ -3682,6 +3683,14 @@ int OPS_LadrunoDRCmd()
 
 // Ladruno WP-221: the half-storage asymmetry guard of the active system; the
 // dispatch is shared with classic Tcl (LadrunoSymmetryGuardQuery.h).
+// Ladruno WP-302: ladrunoSnapshot save|restore|clear (J.A. Abell, c18a311e0); the
+// dispatch is in LadrunoSnapshot.h, shared with classic Tcl.
+int OPS_LadrunoSnapshotCmd()
+{
+    if (cmds == 0) return -1;
+    return Ladruno::snapshotCommand(cmds->getDomain());
+}
+
 int OPS_LadrunoSymmetryGuard()
 {
     if (cmds == 0) return 0;

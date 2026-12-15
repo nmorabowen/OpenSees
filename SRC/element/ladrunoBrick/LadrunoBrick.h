@@ -68,6 +68,7 @@
 #include <NDMaterial.h>
 #include <Damping.h>
 #include <LadrunoMassCache.h>   // Ladruno (WP-124 stage 4)
+#include <LadrunoStateSlots.h>  // Ladruno WP-302: ladrunoSnapshot named copies
 
 class SolidTransformation;   // seam 2/3: geometry-method layer (linear/corot/finite)
 class Response;              // Ladruno — cached material "damage" query (Tier-A Kstab)
@@ -422,6 +423,15 @@ class LadrunoBrick : public Element {
   void computeMenh(const double gp[3], double jdet, Matrix &M);  // 6x9 enhanced operator
   Vector alpha;        // 9 enhanced parameters (trial; solved each form pass)
   Vector alphaCommit;  // committed enhanced parameters (serialized)
+  // ladrunoSnapshot (J.A. Abell 77625e62f; ported by WP-302): the element's own
+  // committed state (the material points, and the hourglass shadow copies, keep theirs)
+  struct SnapSaved {
+    double hgOmegaShadow, hgOmegaTrial, hgDissipated, uPrevCommit[24];
+    bool hgPrevValid;
+    double hypoFeedCommit[8][6];
+    Vector alphaCommit;
+  };
+  LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken
   Matrix easJ0inv;     // 3x3 centroid Jacobian inverse (mode map; cached)
   double easJ0det;     // centroid Jacobian determinant j0 (cached)
   bool easDegenerate;  // scale-invariant degeneracy flag (set in buildEAStrue)

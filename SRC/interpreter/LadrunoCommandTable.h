@@ -99,6 +99,7 @@ LADRUNO_COMMAND("ladrunoDR",                 OPS_LadrunoDRCmd,                 l
 LADRUNO_COMMAND("ladrunoLoadControl",        OPS_LadrunoLoadControlCmd,        LADRUNO_NONE)                  // ADR-80 S1
 LADRUNO_COMMAND("ladrunoSymmetryGuard",      OPS_LadrunoSymmetryGuard,         ladrunoSymmetryGuard)          // WP-221
 LADRUNO_COMMAND("ladrunoActivate",           OPS_LadrunoActivate,              ladrunoActivate)               // WP-296
+LADRUNO_COMMAND("ladrunoSnapshot",           OPS_LadrunoSnapshotCmd,           ladrunoSnapshot)               // WP-302 (J.A. Abell)
 
 // ---- analysis drivers --------------------------------------------------------
 LADRUNO_COMMAND("LadrunoStaggeredAnalyze",   OPS_LadrunoStaggeredAnalyze,      TclCommand_ladrunoStaggeredAnalyze)   // ADR-73 P2

@@ -154,6 +154,8 @@ GLOBS = [
     "SRC/analysis/handler/LadrunoAutoPenaltyReduce.*",
     "SRC/analysis/handler/LadrunoContactAbort.*",
     "SRC/analysis/integrator/LadrunoSolverQuery.h",
+    "SRC/analysis/integrator/LadrunoSnapshot.h",      # WP-302 (J.A. Abell)
+    "SRC/material/LadrunoStateSlots.h",               # WP-302 (J.A. Abell)
     "SRC/material/nD/LadrunoCohesiveHingeBiaxial.*",
     "SRC/material/uniaxial/LadrunoCohesiveHinge.*",
     "SRC/material/uniaxial/LadrunoImplexClock.h",   # WP-217 shared IMPL-EX clock

@@ -59,6 +59,8 @@
 #include <tuple>
 #include <utility> // For std::pair
 #include <map> // For std::pair
+#include <memory>
+#include <string>
 #include <cstdio> // Ladruno: snprintf for internal-variable ResponseType names
 #include <limits>
 #include <type_traits>
@@ -1146,6 +1148,23 @@ public:
 
     int setParameter(const char **argv, int argc, Parameter &param)
     {
+        // Ladruno: ladrunoSaveState / ladrunoRestoreState / ladrunoClearState [slot]
+        // (ladrunoSnapshot; J.A. Abell 197874e71 + c3ef1dffc, ported by WP-302): keep
+        // named in-memory copies of the committed state, return to one later, or
+        // forget it (no slot: the default one). Answered before the catch-all below,
+        // which would otherwise claim these names as generic parameters.
+        if (argc >= 1) {
+            if (strcmp(argv[0], "ladrunoSaveState") == 0 ||
+                strcmp(argv[0], "ladrunoRestoreState") == 0 ||
+                strcmp(argv[0], "ladrunoClearState") == 0) {
+                saved_slot = (argc > 1 && argv[1] != 0) ? argv[1] : "";
+                if (strcmp(argv[0], "ladrunoSaveState") == 0)
+                    return param.addObject(25, this);
+                if (strcmp(argv[0], "ladrunoRestoreState") == 0)
+                    return param.addObject(26, this);
+                return param.addObject(27, this);
+            }
+        }
 
         cout << "ASDPlasticMaterial3D::setParameter  argv = " << *argv << endl;
 
@@ -1239,6 +1258,44 @@ public:
 
     int updateParameter(int responseID, Information &info)
     {
+        // Ladruno (WP-302): ladrunoSnapshot, see setParameter
+        if (responseID == 25) { // ladrunoSaveState [slot]: copy of the committed state
+            if (!saved_states)
+                saved_states.reset(new std::map<std::string, SavedState>);
+            SavedState &saved = (*saved_states)[saved_slot];
+            saved.stress = CommitStress;
+            saved.strain = CommitStrain;
+            saved.plastic_strain = CommitPlastic_Strain;
+            saved.stiffness = Stiffness;
+            saved.iv = iv_storage;
+            saved.first_step = first_step;
+            saved.stress_set_externally = stress_set_externally;
+            return 0;
+        }
+        if (responseID == 26) { // ladrunoRestoreState [slot]: back to the copy
+            typename std::map<std::string, SavedState>::const_iterator it;
+            if (!saved_states || (it = saved_states->find(saved_slot)) == saved_states->end()) {
+                opserr << "ASDPlasticMaterial3D (tag " << ASDP_TAG << ") ladrunoRestoreState: no saved state '"
+                       << saved_slot.c_str() << "'\n";
+                return -1;
+            }
+            const SavedState &saved = it->second;
+            CommitStress = TrialStress = saved.stress;
+            CommitStrain = TrialStrain = saved.strain;
+            CommitPlastic_Strain = TrialPlastic_Strain = saved.plastic_strain;
+            Stiffness = saved.stiffness;
+            iv_storage = saved.iv;
+            iv_storage.revert_all();
+            first_step = saved.first_step;
+            stress_set_externally = saved.stress_set_externally;
+            return 0;
+        }
+        if (responseID == 27) { // ladrunoClearState [slot]: forget the copy
+            if (saved_states)
+                saved_states->erase(saved_slot);
+            return 0;
+        }
+
 
         cout << "ASDPlasticMaterial3D::updateParameter  responseID = " << responseID << endl;
 
@@ -6943,6 +7000,18 @@ protected:
     bool initial_iv_captured;
 
     std::string current_parameter_name; // Stores the most recent parameter name from setParameter
+
+    // Ladruno (ladrunoSnapshot, WP-302): committed states kept by ladrunoSaveState,
+    // by slot name (allocated on first use); saved_slot is the slot named in the
+    // last setParameter. Not part of getCopy, sendSelf or recvSelf.
+    struct SavedState {
+        VoigtVector stress, strain, plastic_strain;
+        VoigtMatrix stiffness;
+        iv_storage_t iv;
+        bool first_step, stress_set_externally;
+    };
+    std::unique_ptr<std::map<std::string, SavedState>> saved_states;
+    std::string saved_slot;
 
 protected:
 

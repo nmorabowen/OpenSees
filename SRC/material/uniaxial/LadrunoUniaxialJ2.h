@@ -56,6 +56,7 @@
 
 #include <UniaxialMaterial.h>
 #include <vector>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot: named copies of the committed state
 
 class LadrunoUniaxialJ2 : public UniaxialMaterial
 {
@@ -162,11 +163,20 @@ class LadrunoUniaxialJ2 : public UniaxialMaterial
 
   int parameterID;
 
+
   // WP-262: committed history sensitivities, one block of SHV_N per gradient:
   // [d eps^p, d pbar, d D, d dD, d X_0 .. d X_{MAXBACK-1}] w.r.t. that gradient's
   // parameter. Empty until the first commitSensitivity (=> zero history).
   static const int SHV_N = 4 + MAXBACK;
   std::vector<double> SHV;
+
+  // ladrunoSnapshot (J.A. Abell; ported by WP-302): committed state kept by
+  // ladrunoSaveState / ladrunoRestoreState [slot]
+  struct SnapSaved {
+    double plasticStrain, ebarp, X[MAXBACK], dGamma, D, dD, wp, strain, stress, tangent;
+    std::vector<double> SHV;   // WP-262 history sensitivities (fork only)
+  };
+  LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken
   // lch/lch_ref used by the last setTrialStrain (1 when not regularized). The DDM
   // pass reuses it: ops_TheActiveElement is stale outside Domain::update.
   double lchScaleTrial = 1.0;

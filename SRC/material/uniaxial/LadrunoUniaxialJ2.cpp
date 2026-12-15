@@ -185,7 +185,7 @@ LadrunoUniaxialJ2::LadrunoUniaxialJ2(int tag, double e,
     E(e), sig0(s0), Qinf(Qi), bIso(b), Hiso(Hi), nBack(nb),
     dmgOn(dOn), dmgR(dR), dmgS(dS), dmgPD(dPD), dmgDc(dDc), dmgImplex(dImplex),
     dmgLchRef(dLchRef),
-    parameterID(0)
+    parameterID(0), snap(0)
 {
   for (int k = 0; k < MAXBACK; k++) {
     Ckin[k] = (k < nb) ? C[k]   : 0.0;
@@ -199,13 +199,16 @@ LadrunoUniaxialJ2::LadrunoUniaxialJ2()
     E(0.0), sig0(0.0), Qinf(0.0), bIso(0.0), Hiso(0.0), nBack(0),
     dmgOn(false), dmgR(0.0), dmgS(1.0), dmgPD(0.0), dmgDc(1.0), dmgImplex(false),
     dmgLchRef(0.0),
-    parameterID(0)
+    parameterID(0), snap(0)
 {
   for (int k = 0; k < MAXBACK; k++) { Ckin[k] = 0.0; gKin[k] = 0.0; }
   this->revertToStart();
 }
 
-LadrunoUniaxialJ2::~LadrunoUniaxialJ2() {}
+LadrunoUniaxialJ2::~LadrunoUniaxialJ2()
+{
+  if (snap != 0) delete snap;
+}
 
 // ===========================================================================
 //  hardening (shared Ladruno law -- byte-identical with 3D LadrunoJ2)
@@ -472,6 +475,10 @@ int LadrunoUniaxialJ2::recvSelf(int cTag, Channel& theChannel, FEM_ObjectBroker&
 int LadrunoUniaxialJ2::setParameter(const char** argv, int argc, Parameter& param)
 {
   if (argc < 1) return -1;
+  // ladrunoSnapshot: ladrunoSaveState / ladrunoRestoreState / ladrunoClearState [slot]
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp != 0)
+    return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
   // Scalar elastic / isotropic parameters (FE sensitivity + updateMaterialStage).
   // NOTE: the dispatch is intentionally a flat strcmp ladder so future layers
   // (e.g. a local-buckling slenderness key, ADR 13 sec 6.2) can be added here
@@ -488,6 +495,34 @@ int LadrunoUniaxialJ2::setParameter(const char** argv, int argc, Parameter& para
 
 int LadrunoUniaxialJ2::updateParameter(int parameterID, Information& info)
 {
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap != 0 && parameterID > id0 && parameterID <= id0 + 3) {
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved& s = snap->saveSlot();
+      s.plasticStrain = CplasticStrain; s.ebarp = Cebarp; s.dGamma = CdGamma;
+      s.D = CD; s.dD = CdD; s.wp = Cwp;
+      for (int k = 0; k < MAXBACK; k++) s.X[k] = CX[k];
+      s.strain = Cstrain; s.stress = Cstress; s.tangent = Ctangent;
+      s.SHV = SHV;   // Ladruno WP-302: the WP-262 committed history sensitivities
+      return 0;
+    }
+    if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved* s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoUniaxialJ2 (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      CplasticStrain = s->plasticStrain; Cebarp = s->ebarp; CdGamma = s->dGamma;
+      CD = s->D; CdD = s->dD; Cwp = s->wp;
+      for (int k = 0; k < MAXBACK; k++) CX[k] = s->X[k];
+      Cstrain = s->strain; Cstress = s->stress; Ctangent = s->tangent;
+      SHV = s->SHV;
+      return this->revertToLastCommit();
+    }
+    snap->clear();
+    return 0;
+  }
   switch (parameterID) {
     case 1: E         = info.theDouble; return 0;
     case 2: sig0      = info.theDouble; return 0;

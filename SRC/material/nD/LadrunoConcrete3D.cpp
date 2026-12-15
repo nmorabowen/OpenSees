@@ -405,7 +405,7 @@ LadrunoConcrete3D::LadrunoConcrete3D()
     implexControl(false), implexTol(0.05), implexTmin(0.0), implexTestFallback(0), implexDt0(0.0),
     implexCommitted(false), cmpPending(false), cmpDt(0.0), nImplexFallback(0.0), nImplexCommit(0.0),
     nImplexErrRefusal(0.0), implexErr(0.0), implexErr_t(0.0),
-    stressOut(6), strainOut(6), tangentOut(6, 6)
+    stressOut(6), strainOut(6), tangentOut(6, 6), snap(0)
 {
   this->setupDim();
   this->revertToStart();
@@ -441,13 +441,86 @@ LadrunoConcrete3D::LadrunoConcrete3D(int tag, double E_, double nu_, double fc_,
     implexControl(false), implexTol(0.05), implexTmin(0.0), implexTestFallback(0), implexDt0(0.0),
     implexCommitted(false), cmpPending(false), cmpDt(0.0), nImplexFallback(0.0), nImplexCommit(0.0),
     nImplexErrRefusal(0.0), implexErr(0.0), implexErr_t(0.0),
-    stressOut(6), strainOut(6), tangentOut(6, 6)
+    stressOut(6), strainOut(6), tangentOut(6, 6), snap(0)
 {
   this->setupDim();
   this->revertToStart();
 }
 
-LadrunoConcrete3D::~LadrunoConcrete3D() { delete tanPlan; }
+LadrunoConcrete3D::~LadrunoConcrete3D()
+{
+  delete tanPlan;
+  if (snap != 0) delete snap;
+}
+
+// ===========================================================================
+//  ladrunoSnapshot hooks (J.A. Abell, jaabell/OpenSees 77625e62f; ported by
+//  WP-302): ladrunoSaveState / ladrunoRestoreState / ladrunoClearState [slot].
+//  The copy holds the whole committed state (the variables sendSelf ships, the
+//  IMPL-EX history and dt, and the WP-289 companion's dt0 / error); restore
+//  makes it the committed state and reverts the trial state to it.
+// ===========================================================================
+int LadrunoConcrete3D::setParameter(const char** argv, int argc, Parameter& param)
+{
+  int op = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (op != 0)
+    return param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + op, this);
+  return this->NDMaterial::setParameter(argv, argc, param);
+}
+
+int LadrunoConcrete3D::updateParameter(int parameterID, Information& info)
+{
+  const int id0 = LadrunoStateSlots<SnapSaved>::ID0;
+  if (snap == 0 || parameterID <= id0 || parameterID > id0 + 3)
+    return this->NDMaterial::updateParameter(parameterID, info);
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+    // WP-302: the fork forms the tangent lazily (WP-260c2); form the committed
+    // trial's tangent now, a pure function of what that trial recorded, so the
+    // copy holds the tangent the continued run would use
+    if (!tanValid) this->getTangent();
+    SnapSaved& s = snap->saveSlot();
+    s.cEps22 = cEps22;
+    for (int i = 0; i < 6; i++) {
+      s.eps_n[i] = eps_n[i]; s.sig_n[i] = sig_n[i]; s.sigEff_n[i] = sigEff_n[i]; s.depl_n[i] = depl_n[i];
+    }
+    s.kp_n = kp_n; s.etmax_n = etmax_n; s.kdt1_n = kdt1_n; s.kdt2_n = kdt2_n;
+    s.kdc_n = kdc_n; s.kdc1_n = kdc1_n; s.kdc2_n = kdc2_n;
+    s.sigtmax_n = sigtmax_n; s.sigcmax_n = sigcmax_n; s.eqc_n = eqc_n; s.etp_n = etp_n;
+    s.wt_n = wt_n; s.wc_n = wc_n; s.dwt_n = dwt_n; s.dwc_n = dwc_n; s.dtn_n = dtn_n;
+    for (int i = 0; i < 6; i++)
+      for (int j = 0; j < 6; j++)
+        s.Dtan6[i][j] = Dtan6[i][j];
+    s.omegaT = omegaT; s.omegaC = omegaC;
+    s.implexDt0 = implexDt0; s.implexErr = implexErr; s.implexCommitted = implexCommitted;
+    return 0;
+  }
+  if (parameterID == id0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+    const SnapSaved* s = snap->find();
+    if (s == 0) {
+      opserr << "LadrunoConcrete3D (tag " << this->getTag() << ") ladrunoRestoreState: no saved state '"
+             << snap->slot().c_str() << "'\n";
+      return -1;
+    }
+    cEps22 = s->cEps22;
+    for (int i = 0; i < 6; i++) {
+      eps_n[i] = s->eps_n[i]; sig_n[i] = s->sig_n[i]; sigEff_n[i] = s->sigEff_n[i]; depl_n[i] = s->depl_n[i];
+    }
+    kp_n = s->kp_n; etmax_n = s->etmax_n; kdt1_n = s->kdt1_n; kdt2_n = s->kdt2_n;
+    kdc_n = s->kdc_n; kdc1_n = s->kdc1_n; kdc2_n = s->kdc2_n;
+    sigtmax_n = s->sigtmax_n; sigcmax_n = s->sigcmax_n; eqc_n = s->eqc_n; etp_n = s->etp_n;
+    wt_n = s->wt_n; wc_n = s->wc_n; dwt_n = s->dwt_n; dwc_n = s->dwc_n; dtn_n = s->dtn_n;
+    implexDt0 = s->implexDt0; implexErr = s->implexErr; implexCommitted = s->implexCommitted;
+    this->revertToLastCommit();
+    for (int i = 0; i < 6; i++)
+      for (int j = 0; j < 6; j++)
+        Dtan6[i][j] = s->Dtan6[i][j];
+    tanValid = true;   // WP-302: Dtan6 is the saved (formed) tangent
+    omegaT = s->omegaT; omegaC = s->omegaC;
+    return 0;
+  }
+  snap->clear();
+  return 0;
+}
 
 void LadrunoConcrete3D::setImplexOptions(bool control, double tol, double tmin, int testFallbackEvery)
 {
