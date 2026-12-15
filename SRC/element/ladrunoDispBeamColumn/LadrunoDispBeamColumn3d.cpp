@@ -913,6 +913,7 @@ spanLoadMode(spanMode), hasSpanLoad(0), spanLoadDirty(false),
 spanBetaP(0.0), spanBetaPCommit(0.0),
 spanBetaZ(0.0), spanBetaZCommit(0.0), spanBetaY(0.0), spanBetaYCommit(0.0)
 {
+  snap = 0;   // ladrunoSnapshot (WP-302b)
   for (int k = 0; k < 6; k++) vRestore[k] = 0.0;
   for (int m = 0; m < 5; m++) q0Enh[m] = 0.0;
   for (int m = 0; m < 3; m++) {
@@ -1088,6 +1089,7 @@ spanLoadMode(1), hasSpanLoad(0), spanLoadDirty(false),
 spanBetaP(0.0), spanBetaPCommit(0.0),
 spanBetaZ(0.0), spanBetaZCommit(0.0), spanBetaY(0.0), spanBetaYCommit(0.0)
 {
+  snap = 0;   // ladrunoSnapshot (WP-302b)
   for (int k = 0; k < 6; k++) vRestore[k] = 0.0;
   for (int m = 0; m < 5; m++) q0Enh[m] = 0.0;
   for (int m = 0; m < 3; m++) {
@@ -1164,6 +1166,8 @@ LadrunoDispBeamColumn3d::~LadrunoDispBeamColumn3d()
 
   if (theHingeCJ != 0)
     delete theHingeCJ;
+  if (snap != 0)
+    delete snap;   // ladrunoSnapshot (WP-302b)
 }
 
 int
@@ -5771,11 +5775,68 @@ LadrunoDispBeamColumn3d::getResponse(int responseID, Information &eleInfo)
 }
 
 // AddingSensitivity:BEGIN ///////////////////////////////////
+// ladrunoSnapshot (WP-302b): copy a fixed-size array (1-D or 2-D) member to / from the copy
+template <class T, size_t N>
+static void ldbc3dSnapCopy(T (&dst)[N], const T (&src)[N])
+{
+  memcpy(dst, src, sizeof(dst));
+}
+
+// ladrunoSnapshot (WP-302b): only the linear and P-Delta transformations keep no
+// committed state of their own (their commitState is a no-op)
+static bool ldbc3dSnapTransfStateless(CrdTransf *t)
+{
+  const int c = (t != 0) ? t->getClassTag() : -1;
+  return c == CRDTR_TAG_LinearCrdTransf3d || c == CRDTR_TAG_PDeltaCrdTransf3d;
+}
+
 int
 LadrunoDispBeamColumn3d::setParameter(const char **argv, int argc, Parameter &param)
 {
   if (argc < 1)
     return -1;
+
+  // ladrunoSnapshot (WP-302b): claimed before the default branch, which forwards
+  // every name to the sections, the integration and the hinges
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouchElement(param, static_cast<Element *>(this));
+    LadrunoSnapshotProbe::probeAll(param, theSections, numSections, "section", "section", argv, argc);
+    LadrunoSnapshotProbe::probe(param, theHingeZ, "uniaxialMaterial", "hinge Z (I)", argv, argc);
+    LadrunoSnapshotProbe::probe(param, theHingeY, "uniaxialMaterial", "hinge Y (I)", argv, argc);
+    LadrunoSnapshotProbe::probe(param, theHingeC, "nDMaterial", "biaxial hinge (I)", argv, argc);
+    LadrunoSnapshotProbe::probe(param, theHingeZJ, "uniaxialMaterial", "hinge Z (J)", argv, argc);
+    LadrunoSnapshotProbe::probe(param, theHingeYJ, "uniaxialMaterial", "hinge Y (J)", argv, argc);
+    LadrunoSnapshotProbe::probe(param, theHingeCJ, "nDMaterial", "biaxial hinge (J)", argv, argc);
+    if (!ldbc3dSnapTransfStateless(crdTransf)) {
+      char what[200];
+      snprintf(what, sizeof(what), "crdTransf %d (%s) keeps committed state ladrunoSnapshot does not copy "
+               "(only Linear / PDelta are stateless)",
+               crdTransf ? crdTransf->getTag() : -1, crdTransf ? crdTransf->getClassType() : "none");
+      LadrunoSnapshotProbe::refuse(param, what);
+    }
+    if (theDamping != 0) {
+      char what[160];
+      snprintf(what, sizeof(what), "damping %d (%s) keeps state ladrunoSnapshot does not copy",
+               theDamping->getTag(), theDamping->getClassType());
+      LadrunoSnapshotProbe::refuse(param, what);
+    }
+    return 0;
+  }
+  if (snapOp != 0) {
+    int res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    for (int i = 0; i < numSections; i++)
+      theSections[i]->setParameter(argv, argc, param);
+    UniaxialMaterial *uh[4] = { theHingeZ, theHingeY, theHingeZJ, theHingeYJ };
+    for (int i = 0; i < 4; i++)
+      if (uh[i] != 0)
+        uh[i]->setParameter(argv, argc, param);
+    if (theHingeC != 0)
+      theHingeC->setParameter(argv, argc, param);
+    if (theHingeCJ != 0)
+      theHingeCJ->setParameter(argv, argc, param);
+    return res;
+  }
 
   // don't do anything if MaterialStageParameter calls this element
   if (strcmp(argv[0],"updateMaterialStage") == 0) {
@@ -6004,6 +6065,75 @@ LadrunoDispBeamColumn3d::setParameter(const char **argv, int argc, Parameter &pa
 int
 LadrunoDispBeamColumn3d::updateParameter (int parameterID, Information &info)
 {
+  const int snapId0 = LadrunoStateSlots<SnapSaved>::ID0;   // ladrunoSnapshot (WP-302b)
+  if (snap != 0 && parameterID > snapId0 && parameterID <= snapId0 + 3) {
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved &s = snap->saveSlot();
+      s.hingeJumpZ = hingeJumpZ; s.hingeJumpCommitZ = hingeJumpCommitZ;
+      s.hingeKaaZ = hingeKaaZ; s.hingeKaaCommitZ = hingeKaaCommitZ;
+      s.hingeMscaleZ = hingeMscaleZ; s.hingeMscaleCommitZ = hingeMscaleCommitZ;
+      s.hingeJumpY = hingeJumpY; s.hingeJumpCommitY = hingeJumpCommitY;
+      s.hingeMscaleY = hingeMscaleY; s.hingeMscaleCommitY = hingeMscaleCommitY;
+      s.hingeKaaInvZZ = hingeKaaInvZZ; s.hingeKaaInvZY = hingeKaaInvZY;
+      s.hingeKaaInvYY = hingeKaaInvYY; s.hingeKaaInvCommitZZ = hingeKaaInvCommitZZ;
+      s.hingeKaaInvCommitZY = hingeKaaInvCommitZY; s.hingeKaaInvCommitYY = hingeKaaInvCommitYY;
+      s.hingeJumpZJ = hingeJumpZJ; s.hingeJumpCommitZJ = hingeJumpCommitZJ;
+      s.hingeJumpYJ = hingeJumpYJ; s.hingeJumpCommitYJ = hingeJumpCommitYJ;
+      s.hingeMscaleZJ = hingeMscaleZJ; s.hingeMscaleCommitZJ = hingeMscaleCommitZJ;
+      s.hingeMscaleYJ = hingeMscaleYJ; s.hingeMscaleCommitYJ = hingeMscaleCommitYJ;
+      s.spanBetaP = spanBetaP; s.spanBetaPCommit = spanBetaPCommit;
+      s.spanBetaZ = spanBetaZ; s.spanBetaZCommit = spanBetaZCommit;
+      s.spanBetaY = spanBetaY; s.spanBetaYCommit = spanBetaYCommit;
+      s.postRestoreSync = postRestoreSync; s.vRestoreValid = vRestoreValid;
+      ldbc3dSnapCopy(s.eps0Axial, eps0Axial); ldbc3dSnapCopy(s.eps0AxialCommit, eps0AxialCommit);
+      ldbc3dSnapCopy(s.hingeKvZ, hingeKvZ); ldbc3dSnapCopy(s.hingeKvCommitZ, hingeKvCommitZ);
+      ldbc3dSnapCopy(s.hingeKvY, hingeKvY); ldbc3dSnapCopy(s.hingeKvCommitY, hingeKvCommitY);
+      ldbc3dSnapCopy(s.hingeDualKv, hingeDualKv); ldbc3dSnapCopy(s.hingeDualKvCommit, hingeDualKvCommit);
+      ldbc3dSnapCopy(s.hingeDualKav, hingeDualKav); ldbc3dSnapCopy(s.hingeDualKavCommit, hingeDualKavCommit);
+      ldbc3dSnapCopy(s.hingeDualKaaInv, hingeDualKaaInv); ldbc3dSnapCopy(s.hingeDualKaaInvCommit, hingeDualKaaInvCommit);
+      ldbc3dSnapCopy(s.spanKbbInv, spanKbbInv); ldbc3dSnapCopy(s.spanKbbInvCommit, spanKbbInvCommit);
+      ldbc3dSnapCopy(s.spanKvb, spanKvb); ldbc3dSnapCopy(s.spanKvbCommit, spanKvbCommit);
+      ldbc3dSnapCopy(s.vRestore, vRestore);
+      return 0;
+    }
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved *s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoDispBeamColumn3d " << this->getTag() << " ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      hingeJumpZ = s->hingeJumpZ; hingeJumpCommitZ = s->hingeJumpCommitZ;
+      hingeKaaZ = s->hingeKaaZ; hingeKaaCommitZ = s->hingeKaaCommitZ;
+      hingeMscaleZ = s->hingeMscaleZ; hingeMscaleCommitZ = s->hingeMscaleCommitZ;
+      hingeJumpY = s->hingeJumpY; hingeJumpCommitY = s->hingeJumpCommitY;
+      hingeMscaleY = s->hingeMscaleY; hingeMscaleCommitY = s->hingeMscaleCommitY;
+      hingeKaaInvZZ = s->hingeKaaInvZZ; hingeKaaInvZY = s->hingeKaaInvZY;
+      hingeKaaInvYY = s->hingeKaaInvYY; hingeKaaInvCommitZZ = s->hingeKaaInvCommitZZ;
+      hingeKaaInvCommitZY = s->hingeKaaInvCommitZY; hingeKaaInvCommitYY = s->hingeKaaInvCommitYY;
+      hingeJumpZJ = s->hingeJumpZJ; hingeJumpCommitZJ = s->hingeJumpCommitZJ;
+      hingeJumpYJ = s->hingeJumpYJ; hingeJumpCommitYJ = s->hingeJumpCommitYJ;
+      hingeMscaleZJ = s->hingeMscaleZJ; hingeMscaleCommitZJ = s->hingeMscaleCommitZJ;
+      hingeMscaleYJ = s->hingeMscaleYJ; hingeMscaleCommitYJ = s->hingeMscaleCommitYJ;
+      spanBetaP = s->spanBetaP; spanBetaPCommit = s->spanBetaPCommit;
+      spanBetaZ = s->spanBetaZ; spanBetaZCommit = s->spanBetaZCommit;
+      spanBetaY = s->spanBetaY; spanBetaYCommit = s->spanBetaYCommit;
+      postRestoreSync = s->postRestoreSync; vRestoreValid = s->vRestoreValid;
+      ldbc3dSnapCopy(eps0Axial, s->eps0Axial); ldbc3dSnapCopy(eps0AxialCommit, s->eps0AxialCommit);
+      ldbc3dSnapCopy(hingeKvZ, s->hingeKvZ); ldbc3dSnapCopy(hingeKvCommitZ, s->hingeKvCommitZ);
+      ldbc3dSnapCopy(hingeKvY, s->hingeKvY); ldbc3dSnapCopy(hingeKvCommitY, s->hingeKvCommitY);
+      ldbc3dSnapCopy(hingeDualKv, s->hingeDualKv); ldbc3dSnapCopy(hingeDualKvCommit, s->hingeDualKvCommit);
+      ldbc3dSnapCopy(hingeDualKav, s->hingeDualKav); ldbc3dSnapCopy(hingeDualKavCommit, s->hingeDualKavCommit);
+      ldbc3dSnapCopy(hingeDualKaaInv, s->hingeDualKaaInv); ldbc3dSnapCopy(hingeDualKaaInvCommit, s->hingeDualKaaInvCommit);
+      ldbc3dSnapCopy(spanKbbInv, s->spanKbbInv); ldbc3dSnapCopy(spanKbbInvCommit, s->spanKbbInvCommit);
+      ldbc3dSnapCopy(spanKvb, s->spanKvb); ldbc3dSnapCopy(spanKvbCommit, s->spanKvbCommit);
+      ldbc3dSnapCopy(vRestore, s->vRestore);
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
+
   if (parameterID == 1) {
     rho = info.theDouble;
     return 0;

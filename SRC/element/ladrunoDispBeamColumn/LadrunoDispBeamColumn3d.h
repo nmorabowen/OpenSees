@@ -62,6 +62,7 @@
 #include <Vector.h>
 #include <ID.h>
 #include <Damping.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): named copies of the committed state
 
 class Node;
 class SectionForceDeformation;
@@ -283,6 +284,31 @@ class LadrunoDispBeamColumn3d : public Element
     double spanKvbCommit[6][3];
     double eps0Axial[maxNumSections];       // trial neutral-axis strain for -axialRelease
     double eps0AxialCommit[maxNumSections]; // committed neutral-axis strain for -axialRelease
+
+    // ladrunoSnapshot (WP-302b): the element's own state right after a commit,
+    // trial and committed (the sections and hinge materials keep theirs): the
+    // -axialRelease strains, the condensed hinge and span-bubble blocks, and the
+    // restore-sync record.
+    struct SnapSaved {
+      double eps0Axial[maxNumSections], eps0AxialCommit[maxNumSections];
+      double hingeJumpZ, hingeJumpCommitZ, hingeKaaZ, hingeKaaCommitZ;
+      double hingeKvZ[6], hingeKvCommitZ[6], hingeMscaleZ, hingeMscaleCommitZ;
+      double hingeJumpY, hingeJumpCommitY, hingeKvY[6], hingeKvCommitY[6];
+      double hingeMscaleY, hingeMscaleCommitY;
+      double hingeKaaInvZZ, hingeKaaInvZY, hingeKaaInvYY;
+      double hingeKaaInvCommitZZ, hingeKaaInvCommitZY, hingeKaaInvCommitYY;
+      double hingeJumpZJ, hingeJumpCommitZJ, hingeJumpYJ, hingeJumpCommitYJ;
+      double hingeMscaleZJ, hingeMscaleCommitZJ, hingeMscaleYJ, hingeMscaleCommitYJ;
+      double hingeDualKv[6][4], hingeDualKvCommit[6][4];
+      double hingeDualKav[4][6], hingeDualKavCommit[4][6];
+      double hingeDualKaaInv[4][4], hingeDualKaaInvCommit[4][4];
+      double spanBetaP, spanBetaPCommit, spanBetaZ, spanBetaZCommit, spanBetaY, spanBetaYCommit;
+      double spanKbbInv[3][3], spanKbbInvCommit[3][3];
+      double spanKvb[6][3], spanKvbCommit[6][3];
+      bool postRestoreSync, vRestoreValid;
+      double vRestore[6];
+    };
+    LadrunoStateSlots<SnapSaved> *snap;   // null until a snapshot is taken
 };
 
 #endif

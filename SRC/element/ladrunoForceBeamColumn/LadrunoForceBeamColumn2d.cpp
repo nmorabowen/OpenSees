@@ -867,6 +867,7 @@ LadrunoForceBeamColumn2d::LadrunoForceBeamColumn2d(
     vSolved(NEBD), solvedValid(false), trialFailed(false),
     vSolvedCommit(NEBD), solvedCommitValid(false)
 {
+  snap = 0;   // ladrunoSnapshot (WP-302b)
   load.Zero();
   vRestore[0] = vRestore[1] = vRestore[2] = 0.0;
   for (int m = 0; m < 2; m++) {
@@ -961,6 +962,7 @@ LadrunoForceBeamColumn2d::LadrunoForceBeamColumn2d()
     vSolved(NEBD), solvedValid(false), trialFailed(false),
     vSolvedCommit(NEBD), solvedCommitValid(false)
 {
+  snap = 0;   // ladrunoSnapshot (WP-302b)
   load.Zero();
   vRestore[0] = vRestore[1] = vRestore[2] = 0.0;
   for (int m = 0; m < 2; m++) {
@@ -1003,6 +1005,8 @@ LadrunoForceBeamColumn2d::~LadrunoForceBeamColumn2d()
   if (theDamping) delete theDamping;
   if (theHinge) delete theHinge;
   if (theHingeJ) delete theHingeJ;
+  if (snap != 0)
+    delete snap;   // ladrunoSnapshot (WP-302b)
 }
 
 int
@@ -4164,11 +4168,60 @@ LadrunoForceBeamColumn2d::getResponseSensitivity(int responseID, int gradNumber,
   return -1;
 }
 
+// ladrunoSnapshot (WP-302b): copy a fixed-size array (1-D or 2-D) member to / from the copy
+template <class T, size_t N>
+static void lfbc2dSnapCopy(T (&dst)[N], const T (&src)[N])
+{
+  memcpy(dst, src, sizeof(dst));
+}
+
+// ladrunoSnapshot (WP-302b): only the linear and P-Delta transformations keep no
+// committed state of their own (their commitState is a no-op)
+static bool lfbc2dSnapTransfStateless(CrdTransf *t)
+{
+  const int c = (t != 0) ? t->getClassTag() : -1;
+  return c == CRDTR_TAG_LinearCrdTransf2d || c == CRDTR_TAG_PDeltaCrdTransf2d;
+}
+
 int
 LadrunoForceBeamColumn2d::setParameter(const char **argv, int argc, Parameter &param)
 {
   if (argc < 1)
     return -1;
+
+  // ladrunoSnapshot (WP-302b): claimed before the hinge / section branches and
+  // the default forwarding
+  int snapOp = LadrunoStateSlots<SnapSaved>::claim(snap, argv, argc);
+  if (snapOp == LadrunoStateSlots<SnapSaved>::PROBE) {
+    LadrunoSnapshotProbe::vouchElement(param, static_cast<Element *>(this));
+    LadrunoSnapshotProbe::probeAll(param, sections, numSections, "section", "section", argv, argc);
+    LadrunoSnapshotProbe::probe(param, theHinge, "uniaxialMaterial", "hinge I", argv, argc);
+    LadrunoSnapshotProbe::probe(param, theHingeJ, "uniaxialMaterial", "hinge J", argv, argc);
+    if (!lfbc2dSnapTransfStateless(crdTransf)) {
+      char what[200];
+      snprintf(what, sizeof(what), "crdTransf %d (%s) keeps committed state ladrunoSnapshot does not copy "
+               "(only Linear / PDelta are stateless)",
+               crdTransf ? crdTransf->getTag() : -1, crdTransf ? crdTransf->getClassType() : "none");
+      LadrunoSnapshotProbe::refuse(param, what);
+    }
+    if (theDamping != 0) {
+      char what[160];
+      snprintf(what, sizeof(what), "damping %d (%s) keeps state ladrunoSnapshot does not copy",
+               theDamping->getTag(), theDamping->getClassType());
+      LadrunoSnapshotProbe::refuse(param, what);
+    }
+    return 0;
+  }
+  if (snapOp != 0) {
+    int res = param.addObject(LadrunoStateSlots<SnapSaved>::ID0 + snapOp, this);
+    for (int i = 0; i < numSections; i++)
+      sections[i]->setParameter(argv, argc, param);
+    if (theHinge != 0)
+      theHinge->setParameter(argv, argc, param);
+    if (theHingeJ != 0)
+      theHingeJ->setParameter(argv, argc, param);
+    return res;
+  }
 
   int result = -1;
 
@@ -4296,6 +4349,122 @@ LadrunoForceBeamColumn2d::setParameter(const char **argv, int argc, Parameter &p
 int
 LadrunoForceBeamColumn2d::updateParameter(int parameterID, Information &info)
 {
+  const int snapId0 = LadrunoStateSlots<SnapSaved>::ID0;   // ladrunoSnapshot (WP-302b)
+  if (snap != 0 && parameterID > snapId0 && parameterID <= snapId0 + 3) {
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::SAVE) {
+      SnapSaved &s = snap->saveSlot();
+      s.kv = kv;
+      s.kvcommit = kvcommit;
+      s.kvbulk = kvbulk;
+      s.kvbulkCommit = kvbulkCommit;
+      s.Se = Se;
+      s.Secommit = Secommit;
+      s.vCommitBulk = vCommitBulk;
+      s.vTrialBulk = vTrialBulk;
+      s.vTrialBulkCommit = vTrialBulkCommit;
+      s.vSolved = vSolved;
+      s.vSolvedCommit = vSolvedCommit;
+      s.initialFlag = initialFlag;
+      s.eleLoadDirty = eleLoadDirty;
+      s.trialFailed = trialFailed;
+      s.solvedValid = solvedValid;
+      s.solvedCommitValid = solvedCommitValid;
+      s.postRestoreSync = postRestoreSync;
+      s.vRestoreValid = vRestoreValid;
+      s.hingeJump = hingeJump;
+      s.hingeJumpCommit = hingeJumpCommit;
+      s.hingeJumpJ = hingeJumpJ;
+      s.hingeJumpJCommit = hingeJumpJCommit;
+      s.hingeMscale = hingeMscale;
+      s.hingeMscaleCommit = hingeMscaleCommit;
+      s.eleImplexErr = eleImplexErr;
+      s.eleImplexErrCommit = eleImplexErrCommit;
+      s.solvedLoads = solvedLoads;
+      s.solvedLoadsCommit = solvedLoadsCommit;
+      s.solvedLoadData = solvedLoadData;
+      s.solvedLoadDataCommit = solvedLoadDataCommit;
+      snapLoadIds(solvedLoads, s.solvedLoadIds);   // WP-302b
+      snapLoadIds(solvedLoadsCommit, s.solvedLoadIdsCommit);
+      lfbc2dSnapCopy(s.hingeHinv, hingeHinv);
+      lfbc2dSnapCopy(s.hingeHinvCommit, hingeHinvCommit);
+      lfbc2dSnapCopy(s.hingeKva, hingeKva);
+      lfbc2dSnapCopy(s.hingeKvaCommit, hingeKvaCommit);
+      lfbc2dSnapCopy(s.hingeKav, hingeKav);
+      lfbc2dSnapCopy(s.hingeKavCommit, hingeKavCommit);
+      lfbc2dSnapCopy(s.vRestore, vRestore);
+      s.fs.assign(fs, fs + numSections);
+      s.fscommit.assign(fscommit, fscommit + numSections);
+      s.vs.assign(vs, vs + numSections);
+      s.Ssr.assign(Ssr, Ssr + numSections);
+      s.vscommit.assign(vscommit, vscommit + numSections);
+      s.Ssrcommit.assign(Ssrcommit, Ssrcommit + numSections);
+      return 0;
+    }
+    if (parameterID == snapId0 + LadrunoStateSlots<SnapSaved>::RESTORE) {
+      const SnapSaved *s = snap->find();
+      if (s == 0) {
+        opserr << "LadrunoForceBeamColumn2d " << this->getTag() << " ladrunoRestoreState: no saved state '"
+               << snap->slot().c_str() << "'\n";
+        return -1;
+      }
+      kv = s->kv;
+      kvcommit = s->kvcommit;
+      kvbulk = s->kvbulk;
+      kvbulkCommit = s->kvbulkCommit;
+      Se = s->Se;
+      Secommit = s->Secommit;
+      vCommitBulk = s->vCommitBulk;
+      vTrialBulk = s->vTrialBulk;
+      vTrialBulkCommit = s->vTrialBulkCommit;
+      vSolved = s->vSolved;
+      vSolvedCommit = s->vSolvedCommit;
+      initialFlag = s->initialFlag;
+      eleLoadDirty = s->eleLoadDirty;
+      trialFailed = s->trialFailed;
+      solvedValid = s->solvedValid;
+      solvedCommitValid = s->solvedCommitValid;
+      postRestoreSync = s->postRestoreSync;
+      vRestoreValid = s->vRestoreValid;
+      hingeJump = s->hingeJump;
+      hingeJumpCommit = s->hingeJumpCommit;
+      hingeJumpJ = s->hingeJumpJ;
+      hingeJumpJCommit = s->hingeJumpJCommit;
+      hingeMscale = s->hingeMscale;
+      hingeMscaleCommit = s->hingeMscaleCommit;
+      eleImplexErr = s->eleImplexErr;
+      eleImplexErrCommit = s->eleImplexErrCommit;
+      solvedLoads = s->solvedLoads;
+      solvedLoadsCommit = s->solvedLoadsCommit;
+      solvedLoadData = s->solvedLoadData;
+      solvedLoadDataCommit = s->solvedLoadDataCommit;
+      // WP-302b: the saved pointers are compared, never dereferenced, by solvedStateMatches;
+      // a load removed after the save could leave its address to a new load with the same
+      // data. Check identity through the live loads; on a mismatch drop the solved-load
+      // record, so the next state determination solves afresh (correct, not bitwise).
+      if (!snapLoadIdsMatch(solvedLoads, s->solvedLoadIds) ||
+          !snapLoadIdsMatch(solvedLoadsCommit, s->solvedLoadIdsCommit)) {
+        solvedLoads.clear(); solvedLoadData.clear(); solvedValid = false;
+        solvedLoadsCommit.clear(); solvedLoadDataCommit.clear(); solvedCommitValid = false;
+      }
+      lfbc2dSnapCopy(hingeHinv, s->hingeHinv);
+      lfbc2dSnapCopy(hingeHinvCommit, s->hingeHinvCommit);
+      lfbc2dSnapCopy(hingeKva, s->hingeKva);
+      lfbc2dSnapCopy(hingeKvaCommit, s->hingeKvaCommit);
+      lfbc2dSnapCopy(hingeKav, s->hingeKav);
+      lfbc2dSnapCopy(hingeKavCommit, s->hingeKavCommit);
+      lfbc2dSnapCopy(vRestore, s->vRestore);
+      for (int i = 0; i < numSections && i < (int)s->fs.size(); i++) fs[i] = s->fs[i];
+      for (int i = 0; i < numSections && i < (int)s->fscommit.size(); i++) fscommit[i] = s->fscommit[i];
+      for (int i = 0; i < numSections && i < (int)s->vs.size(); i++) vs[i] = s->vs[i];
+      for (int i = 0; i < numSections && i < (int)s->Ssr.size(); i++) Ssr[i] = s->Ssr[i];
+      for (int i = 0; i < numSections && i < (int)s->vscommit.size(); i++) vscommit[i] = s->vscommit[i];
+      for (int i = 0; i < numSections && i < (int)s->Ssrcommit.size(); i++) Ssrcommit[i] = s->Ssrcommit[i];
+      return 0;
+    }
+    snap->clear();
+    return 0;
+  }
+
   if (parameterID == 1) {
     rho = info.theDouble;
     return 0;
@@ -4707,5 +4876,37 @@ LadrunoForceBeamColumn2d::ladrunoThreadSafeForm(void) const
     return false;
   if (theHingeJ != 0 && !theHingeJ->ladrunoThreadSafeForm())
     return false;
+  return true;
+}
+
+// ladrunoSnapshot (WP-302b): identities of the solved-load pointers, read only
+// through the element's live loads (a saved pointer may dangle).
+void
+LadrunoForceBeamColumn2d::snapLoadIds(const std::vector<ElementalLoad *> &ptrs, std::vector<int> &ids) const
+{
+  ids.assign(2 * ptrs.size(), -1);
+  for (size_t k = 0; k < ptrs.size(); k++)
+    for (int i = 0; i < numEleLoads; i++)
+      if (eleLoads[i] == ptrs[k] && eleLoads[i] != 0) {
+        ids[2 * k] = eleLoads[i]->getLoadPatternTag();
+        ids[2 * k + 1] = eleLoads[i]->getTag();
+        break;
+      }
+}
+
+bool
+LadrunoForceBeamColumn2d::snapLoadIdsMatch(const std::vector<ElementalLoad *> &ptrs, const std::vector<int> &ids) const
+{
+  if (ids.size() != 2 * ptrs.size())
+    return false;
+  for (size_t k = 0; k < ptrs.size(); k++)
+    for (int i = 0; i < numEleLoads; i++)
+      if (eleLoads[i] == ptrs[k] && eleLoads[i] != 0) {
+        // a live load now holds the saved address: it must be the saved load
+        if (ids[2 * k] == -1 || ids[2 * k] != eleLoads[i]->getLoadPatternTag() ||
+            ids[2 * k + 1] != eleLoads[i]->getTag())
+          return false;
+        break;
+      }
   return true;
 }

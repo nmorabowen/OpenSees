@@ -85,6 +85,7 @@
 #include <Matrix.h>
 #include <Versor.h>     // OpenSees::Versor — unit-quaternion orientation (P2 SO(3))
 #include <Vector3D.h>   // body-frame angular velocity / momentum (P2)
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302b): named copies of the committed state
 
 class Node;
 class Domain;
@@ -148,6 +149,11 @@ class LadrunoRigidBody : public Element
   // angular velocity/momentum. Most ride the internal CoM node directly.
   Response* setResponse(const char** argv, int argc, OPS_Stream& s);
   int getResponse(int responseID, Information& eleInfo);
+
+  // ladrunoSnapshot (WP-302b): ladrunoSaveState / ladrunoRestoreState /
+  // ladrunoClearState [slot] and the ladrunoSnapshotProbe opt-in check
+  int setParameter(const char** argv, int argc, Parameter& param);
+  int updateParameter(int parameterID, Information& info);
 
  private:
   int ndm;                 // spatial dimension (3 in v1)
@@ -219,6 +225,16 @@ class LadrunoRigidBody : public Element
   Matrix IbodyInv;                    // 3×3 constant body-frame inertia inverse
   double lastTimeCommit, lastTimeTrial; // domain time of the last advance (commit/trial, for dt)
   bool started;                       // first commit seeds lastTime (no giant first-dt on a time jump)
+
+  // ladrunoSnapshot (WP-302b): the body's own committed SO(3) state (the internal
+  // CoM node and the slaves are Domain nodes, kept by the command itself)
+  struct SnapSaved {
+    OpenSees::Versor q;
+    Vector3D L;
+    double lastTime;
+    bool started;
+  };
+  LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken
 
   bool valid;              // setDomain succeeded (well-posed body)
 
