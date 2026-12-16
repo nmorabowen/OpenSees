@@ -545,26 +545,6 @@ int particleField(const ladruno_mpm::Particles &P, const std::string &f, std::ve
   return 0;
 }
 
-// [total mass, momentum (ndm), max |v|, kinetic energy] of the committed state
-void summary(const ladruno_mpm::Particles &P, int nd, std::vector<double> &out)
-{
-  double mt = 0.0, mom[3] = {0, 0, 0}, vmax = 0.0, ke = 0.0;
-  for (int p = 0; p < P.size(); p++) {
-    double v2 = 0.0;
-    for (int d = 0; d < nd; d++) {
-      mom[d] += P.m[p] * P.v[nd * p + d];
-      v2 += P.v[nd * p + d] * P.v[nd * p + d];
-    }
-    mt += P.m[p];
-    ke += 0.5 * P.m[p] * v2;
-    vmax = std::max(vmax, std::sqrt(v2));
-  }
-  out.assign(1, mt);
-  for (int d = 0; d < nd; d++) out.push_back(mom[d]);
-  out.push_back(vmax);
-  out.push_back(ke);
-}
-
 // gridvel <name> box <lo..> <hi..> v <value|free ..> [start <t0>] [track <axis>]
 int cmdGridVel(LadrunoMPMPattern *h)
 {
@@ -620,6 +600,12 @@ int cmdGridVel(LadrunoMPMPattern *h)
     const std::string opt = OPS_GetString();
     if (opt == "start") {
       if (!readDoubles(1, &start)) return fail(usage);
+      // WP-306 (#1128): an explicit start must be a time, not the absent-start sentinel
+      // (mutant GVSTARTLESS silences it, as it does GridVel::startless())
+      if (LADRUNO_MUTATE_MPM != ladruno_mpm::MUT_GV_STARTLESS &&
+          (!std::isfinite(start) || start <= -1e299))
+        return fail("gridvel start must be a finite time (> -1e299; -1e300 is the absent-start"
+                    " sentinel)");
     } else if (opt == "track") {
       const std::string ax = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
       track = ax.empty() ? -1 : ax[0] - 'x';
@@ -961,7 +947,7 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
   if (a[1] == "dtHistory") { out = h->dtHistory(); return 1; }
   if (a[1] == "gridNodeTags") { h->gridNodeTags(out); return 1; }
   if (a[1] == "materials") { h->materialsInfo(out); return 1; }       // WP-232k (D16)
-  summary(E.P, E.ndm(), out);
+  ladruno_mpm::summary(E.P, E.ndm(), out);   // WP-309: shared with the ON_DOMAIN series
   return 1;
 }
 
@@ -1375,6 +1361,13 @@ int OPS_LadrunoMPM(void)
     if (h->restoreRefused())                   // WP-301 round 5
       return fail("analyze -- a restore of this host failed after it began to overwrite it; the"
                   " state is not consistent: refused until a restore succeeds");
+    {                                          // WP-306 (#1128): one refusal for all three paths
+      const std::string gv = h->startlessGridVel();
+      if (!gv.empty()) {
+        opserr << "ERROR mpm analyze -- " << gv.c_str() << "\n";
+        return -1;
+      }
+    }
     if (h->mode() != LadrunoMPMPattern::MODE_EXPLICIT) {
       LadrunoMPMAnalysisRefs none;
       if (h->matrixFreeSolver()) {

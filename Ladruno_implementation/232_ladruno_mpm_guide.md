@@ -50,8 +50,8 @@ Python is the same with `ops.mpm('grid', 1, '-origin', 0.0, 0.0, ...)`.
 | `mpm analyze <n> <Δt>` | n explicit steps; recorders run at each `Domain::commit`, then flush |
 | `mpm reset` | particles and materials back to the state before the first ACCEPTED step; counts an epoch (`mpm info epoch`); clears an abort |
 | `mpm particles -file <path>` | load a Contract-1 particle set (232a), all or nothing; the path is opened as given (apeGmsh's emitters anchor it to the deck's folder) |
-| `mpm units <L> <F> <T> [-system <id>]` | the units the `.ladruno` group carries when no particle set declared them (default `unspecified`) |
-| `mpm output <path> [-every N \| -dt Δt] [-fields F..] [-compress k] [-flush s]` / `mpm output -close` | the `.ladruno` particle group (Contract 2); fields `POSITION` (always) `VELOCITY STRESS STRAIN VOLUME GIMP_HALF_LENGTH DEFORMATION_GRADIENT`, default `POSITION VELOCITY STRESS VOLUME`; no `STATE_*` token is admitted in v1 |
+| `mpm units <L> <F> <T> [-system <id>]` | the units the `.ladruno` group carries when no particle set declared them (default `unspecified`, which `mpm output` warns about once per stage, WP-309); e.g. `mpm units m kN s -system kN_m_s` |
+| `mpm output <path> [-every N \| -dt Δt] [-fields F..] [-compress k] [-flush s]` / `mpm output -close` | the `.ladruno` particle group (Contract 2); fields `POSITION` (always) `VELOCITY STRESS STRAIN VOLUME GIMP_HALF_LENGTH DEFORMATION_GRADIENT`, default `POSITION VELOCITY STRESS VOLUME`; no `STATE_*` token is admitted in v1. WP-309: every output also writes the stage's global series in `RESULTS/ON_DOMAIN` (`kineticEnergy`, `momentum`, `maxSpeed`; `gridvelForce` in mode A; the contact tallies in mode F), `FORMAT_MINOR_VERSION` 5 (232a §2.5a) |
 | `mpm info numParticles\|epoch\|time\|summary` | `summary` = [mass, momentum.., max \|v\|, kinetic energy] |
 | `mpm particleData <field>` | flat list in storage order: `id body mat m V0 V x v lp F R sig sigHat epsHat sig0` |
 | `mpm debug shape <x..> -lp <lp..>` / `shape1d <h> <lp> <r>` / `activeNodes` | unit-level hooks (interface Q4) |
@@ -234,7 +234,7 @@ acceleration take FLIP increments (`mpm flip`, default 1); quasi-static leaves v
 | Command | What it does |
 |---|---|
 | `mpm mode explicit\|implicit\|quasiStatic` | the engine mode |
-| `mpm gridvel <name> box <lo..> <hi..> v <value\|free ..> [start <t0>] [track x\|y\|z]` | prescribed grid velocity on every grid node in the closed box: Δu = v·dt per step; absent before `start`; `track` moves the box's lower bound with v. For a rigid footing pushed into soil, start the lower bound half a cell below the footing base (`lo = −h/2`): a bound at the base loses the soil before each node row joins (WP-244, #1112). A non-zero value needs `constraints Transformation`, `Penalty` or `Lagrange` (Plain assumes homogeneous: refused) |
+| `mpm gridvel <name> box <lo..> <hi..> v <value\|free ..> [start <t0>] [track x\|y\|z]` | prescribed grid velocity on every grid node in the closed box: Δu = v·dt per step; absent before `start`; `track` moves the box's lower bound with v. A moving `track` (or `translate`) component, neither `free` nor 0, needs `start <t0>` or `profile <t0> <Tr> <t1>` (an explicit start is finite, > −1e299): without them the box would move by v × 1e300, so `mpm gridvel` refuses it (WP-306, #1128), and `mpm analyze` refuses one restored from an older pack. For a rigid footing pushed into soil, start the lower bound half a cell below the footing base (`lo = −h/2`): a bound at the base loses the soil before each node row joins (WP-244, #1112). A non-zero value needs `constraints Transformation`, `Penalty` or `Lagrange` (Plain assumes homogeneous: refused) |
 | `mpm condForce <name>` | the grid internal force Σ V σ·∇S over the gridvel's nodes at the last accepted step (resisting-force sign) — e.g. a footing load |
 | `mpm pforce <body> box <lo..> <hi..> <f..>` | a constant force per particle (initial centre in the box), scaled by the time series |
 | `mpm rayleigh <alphaM> <betaK>` | Rayleigh damping on the particle elements (applied at once to live ones; `0 0` clears it) |
@@ -281,7 +281,9 @@ restore succeeds. When a restore without `wipe` reaches the live host (Domain un
 the save, same datastore) the Parameters stay usable (a stage Parameter points at the host; material Parameters are registered again with the restored materials; one no restored
 material answers is named in a WARNING: `remove parameter <t>` and issue it again). Otherwise
 (a mode-A step since the save, a host-only Domain) OpenSees rebuilds the whole Domain: the run
-equals `wipe` + restore, and recorders and Parameters must be re-issued as after `wipe`. `mpm reset` after a restore goes back to the state at
+equals `wipe` + restore, and recorders and Parameters must be re-issued as after `wipe`; that
+rebuild prints one `WARNING Domain::recvSelf` naming the Parameter tags and the recorder count it
+deletes (WP-306, #1301). `mpm reset` after a restore goes back to the state at
 the first `mpm analyze`; the Domain clock is yours (`setTime 0` to rerun the same epoch). Spec:
 `tests/mpm_interface.md` §6.9.
 
