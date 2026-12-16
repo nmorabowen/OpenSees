@@ -63,6 +63,7 @@
 #include <TransientIntegrator.h>
 #include <StaticIntegrator.h>
 #include <LoadControl.h>
+#include <DisplacementControl.h>   // WP-232n: the followed node (§4.2)
 #include <ConstraintHandler.h>
 #include <LinearSOE.h>
 #include <profiler/ProfilerMacros.h>
@@ -441,18 +442,33 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
     }
     const int tag = (A.si != 0) ? A.si->getClassTag() : -1;
     if (tag == INTEGRATOR_TAGS_DisplacementControl) {
-      err = "DisplacementControl is refused in mode A: never on a grid node (ADR 232 §5.3), and phase 1"
-            " has no FE node to drive (amendment 232f); use `mpm gridvel`";
-      return -1;
-    }
-    if (tag == INTEGRATOR_TAGS_ArcLength || tag == INTEGRATOR_TAGS_ArcLength1 ||
+      // WP-232n (tests/mpm_seam_interface.md §4.2, N-K5): an FE node may be driven; never a grid
+      // node, and never with a gridvel that moves (the Domain time is the solved load factor)
+      const int dcNode = static_cast<DisplacementControl *>(A.si)->ladrunoGetNode();
+      if (this->isGridNode(dcNode)) {
+        err = "DisplacementControl on grid node " + std::to_string(dcNode) + " is refused: never on a"
+              " grid node (ADR 232 §5.3); drive an FE node";
+        return -1;
+      }
+      for (const GridVel &g : gridVels) {
+        bool moves = g.start > -1e299 || g.track >= 0 || g.translate >= 0 || g.profiled || g.affine;
+        for (int d = 0; d < eng.ndm(); d++)
+          if (!(g.freeMask & (1u << d)) && g.v[d] != 0.0) moves = true;
+        if (moves) {
+          err = "DisplacementControl with gridvel '" + g.name + "' is refused: under DisplacementControl"
+                " the Domain time is the solved load factor, so a velocity-prescribed grid condition has"
+                " no Δt";
+          return -1;
+        }
+      }
+    } else if (tag == INTEGRATOR_TAGS_ArcLength || tag == INTEGRATOR_TAGS_ArcLength1 ||
         tag == INTEGRATOR_TAGS_LadrunoArcLength) {
       err = "arc-length is out of scope in mode A (ADR 232 §5.3)";
       return -1;
     }
-    if (tag != INTEGRATOR_TAGS_LoadControl) {
-      err = "static integrator class tag " + std::to_string(tag) + " is refused in mode A: phase 1"
-            " admits LoadControl only (ADR 232 §5.3 amendment 232f)";
+    if (tag != INTEGRATOR_TAGS_LoadControl && tag != INTEGRATOR_TAGS_DisplacementControl) {
+      err = "static integrator class tag " + std::to_string(tag) + " is refused in mode A: it admits"
+            " LoadControl and, on an FE node, DisplacementControl (ADR 232 §5.3, 232n N-K5)";
       return -1;
     }
   }
@@ -485,6 +501,12 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
   if (eng.par.damping != 0.0) {
     err = "`mpm damping local` is mode F only";
     return -1;
+  }
+  // WP-232n (tests/mpm_seam_interface.md §4.2): a tie row with a two-phase body, a non-default
+  // empty-node treatment, a plate or a traction
+  {
+    const std::string why = seamAdmission(A);
+    if (!why.empty()) { err = why; return -1; }
   }
   // WP-232k (D10): no particle may take SANISAND's lazy flip without Elastic2Plastic
   {
@@ -534,9 +556,14 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
       err = "ground-motion patterns are refused in mode A in phase 1";
       return -1;
     }
+  // WP-232n (§4.2, N-K5): free FE DOFs are admitted in mode A, checked per step (N-K4, §4.3),
+  // on the single-phase step path. The general path (a two-phase body, a plate, a traction)
+  // has no seam and keeps the phase-1 refusal.
   std::string which;
-  if (this->domainHasFreeDOF(which)) {
-    err = "the Domain has a free FE DOF (" + which + "); phase 1 has no FE-MPM seam";
+  if ((anyTwoPhase() || anyPlate() || !tractions.empty()) && this->domainHasFreeDOF(which)) {
+    err = "the Domain has a free FE DOF (" + which + "); the FE-MPM seam (232n) runs on the"
+          " single-phase path only: a two-phase body, a plate or a traction with free FE DOFs is"
+          " refused";
     return -1;
   }
   return 0;
@@ -599,7 +626,9 @@ LadrunoMPMPattern::teardownModeA(void)
   // state (`mpm reset`, `remove loadPattern`, `wipe` all come here); analyzeImplicit re-asserts
   // it from this host's own setting
   LadrunoMPMPoint::diagnose = false;
+  seamTeardown(true);                     // WP-232n: the tie elements, rows un-born (§1.2)
   if (nOld > 0) eleBase += nOld;          // a removed element's tag is not reused either
+  if (seamEleNext > eleBase) eleBase = seamEleNext;   // WP-232n: nor a seam tag (§2.10, W5)
   if (dom != 0) dom->domainChange();
 }
 
@@ -654,6 +683,7 @@ LadrunoMPMPattern::relinkElements(std::string &err)
     mats[p] = e->material();
     matOwnedByEle[p] = 1;
   }
+  if (seamRelink(err) < 0) return -1;     // WP-232n (§5.2)
   // review item 3: a version 2 / 3 pack carries no stage record; with soil particles the run
   // would continue on a wrong class-wide SANISAND flag and lose AMEND A1's HS stages. Refused
   // every time (elementsRestored stays set, so the next call checks again).
@@ -859,6 +889,11 @@ LadrunoMPMPattern::prepareStep(double hStep, std::string &err)
           }
     }
   }
+
+  // WP-232n (tests/mpm_seam_interface.md §3 steps 2-3): the seam supports and the N-K4
+  // checks, before any grid node is retired, so a refusal changes nothing
+  MPM_PHASE_NEXT(ph, "mpm.a.seam");
+  if (seamSupports(mass, mmax, err) < 0) return -1;
 
   MPM_PHASE_NEXT(ph, "mpm.a.sp");            // WP-232g: the grid conditions' spec
   {
@@ -1112,6 +1147,11 @@ LadrunoMPMPattern::prepareStep(double hStep, std::string &err)
     }
     connChanged = true;
   }
+  // WP-232n (§3 step 7): the seam elements re-pointed, a row born this step created (auto K
+  // read after the particle elements were re-pointed) and added; a seam connectivity change
+  // counts in connChanged
+  MPM_PHASE_NEXT(ph, "mpm.a.seam");
+  if (seamRepoint(connChanged, err) < 0) return -2;
   if (connChanged) nConnChanges++;
 
   MPM_PHASE_NEXT(ph, "mpm.a.sp");            // WP-232g: SP_Constraints rebuilt
@@ -1406,7 +1446,11 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
 
   LoadControl *lc = 0;
   double ud = 0.0, umin = 0.0, umax = 0.0, ulast = 0.0;
-  if (theMode == MODE_QUASISTATIC) {
+  // WP-232n (§4.2, §10 item 2): under DisplacementControl the driver runs nSteps of the user's
+  // own increment, never sets it, and never cuts a failed step
+  const bool dispCtrl = theMode == MODE_QUASISTATIC && A.si != 0 &&
+                        A.si->getClassTag() == INTEGRATOR_TAGS_DisplacementControl;
+  if (theMode == MODE_QUASISTATIC && !dispCtrl) {
     lc = static_cast<LoadControl *>(A.si);           // class tag checked by admitAnalysis
     lc->ladrunoGetIncrement(ud, umin, umax, ulast);
     if (ud != dt || umin != dt || umax != dt)
@@ -1451,6 +1495,7 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
       armedWindow = true;
       const int prc = prepareStep(h, err);
       if (prc < 0) {
+        if (prc == -1 && seamRefusedFlag) nSeamRefusals++;   // WP-232n (§4.3, §6.1 idx 5)
         if (prc == -2) {
           aborted = true;
           opserr << "ERROR mpm analyze -- " << err.c_str() << ". The grid state was already being"
@@ -1479,7 +1524,7 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
       if (theMode == MODE_IMPLICIT) {
         res = A.ta->analyzeStep(h);
       } else {
-        lc->ladrunoSetIncrement(h, h, h, -1.0);
+        if (lc != 0) lc->ladrunoSetIncrement(h, h, h, -1.0);
         res = A.sa->analyze(1, false);
       }
       inStep = false;
@@ -1502,6 +1547,13 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
         opserr << "mpm analyze -- a particle material refused the trial strain at t = " << stepT0
                << " (first: " << refuserText(firstTrialRefuserA).c_str() << ")\n";
       if (!failDumpPath.empty()) writeFailDump(stepT0, attempt);   // WP-232j diagnosis
+      if (dispCtrl) {                                               // WP-232n: no cut
+        opserr << "ERROR mpm analyze -- the step at t = " << stepT0 << " failed under"
+                  " DisplacementControl, which is never cut (232n N-K5): the particles keep the last"
+                  " accepted step; re-issue the integrator with a smaller increment\n";
+        rc = -1;
+        break;
+      }
       nRetries++;
       if (++cuts > maxCutCount) {
         opserr << "ERROR mpm analyze -- the step at t = " << stepT0 << " failed after " << maxCutCount
@@ -1524,6 +1576,7 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
     epochSteps++;
     dtLog.push_back(h);
     updateCondForces();
+    seamRecord();                             // WP-232n (§3 step 12)
     twoPhaseAfterStep();                      // WP-232l: p = q + pi at the new positions
     if (writeAfterStep(err) < 0) {
       opserr << "ERROR mpm analyze -- particle output: " << err.c_str() << "\n";
@@ -1615,8 +1668,11 @@ void getParticles(Unpacker &u, ladruno_mpm::Particles &P)
 // sends its particle materials after the payload, as mode F does (LadrunoMPMPattern::sendSelf). A
 // pack below 7 restores on the assembled (direct) solver with the default MFConfig, and a mode-A
 // one says so with a WARNING (no build before WP-303 could save a matrix-free run: it has no
-// particle elements, and sendSelf refused a mode-A save without them).
-const int MPM_PACK_VERSION = 7;
+// particle elements, and sendSelf refused a mode-A save without them). WP-232n
+// (tests/mpm_seam_interface.md §5): 8, + the seam rows (definitions, and per born tie its
+// element tag, K, s, lambda, t_conv, g_conv), the seam tag counter and the N-K4 refusal count. A
+// pack below 8 restores with no rows; rows need 8.
+const int MPM_PACK_VERSION = 8;
 
 int
 LadrunoMPMPattern::setPackVersion(int v)
@@ -1632,6 +1688,11 @@ LadrunoMPMPattern::setPackVersion(int v)
   if (v < 4 && anySoil()) {
     opserr << "WARNING mpm debug packVersion " << v << " -- refused with soil particles: the"
               " restart pack needs version 4 (the stage record)\n";
+    return -1;
+  }
+  if (v < 8 && !seamRows.empty()) {                 // WP-232n (§5.3)
+    opserr << "WARNING mpm debug packVersion " << v << " -- refused with seam rows: the restart pack"
+              " needs version 8 (the seam rows)\n";
     return -1;
   }
   packVersionOut = (v == MPM_PACK_VERSION) ? 0 : v;
@@ -1675,6 +1736,12 @@ LadrunoMPMPattern::packState(Vector &out)
               " solver needs version 7 (its flag and configuration): writing version "
            << MPM_PACK_VERSION << "\n";
     ver = MPM_PACK_VERSION;
+  }
+  // WP-232n (§5.3): seam rows exist only from version 8 on
+  if (ver < 8 && !seamRows.empty()) {
+    opserr << "WARNING mpm restart pack -- version " << ver << " was requested, but seam rows need"
+              " version 8: writing version 8\n";
+    ver = 8;
   }
   k.put(ver);
   k.put(G.ndm);
@@ -1786,6 +1853,28 @@ LadrunoMPMPattern::packState(Vector &out)
     k.put((double)mfMatVecsTotal); k.put((double)mfFdFallbackTotal); k.put((double)mfNonMonotoneTotal);
     k.put((double)mfWallP2GUs); k.put((double)mfWallResUs); k.put((double)mfWallMatVecUs);
     k.put((double)mfLastActiveNodes);
+  }
+  if (ver >= 8) {                                   // WP-232n (§5.2): the seam rows
+    k.put((double)seamRows.size());
+    for (const auto &r : seamRows) {
+      k.puts(r->name);
+      k.put(r->kind);
+      k.put((double)r->ties.size());
+      for (const SeamTie &t : r->ties) k.put(t.fe);
+      k.put((double)r->tiedMask);
+      k.put(r->kAuto ? 1 : 0); k.put(r->alpha); k.put(r->kUser); k.put(r->enforce);
+      k.put(r->born ? 1 : 0);
+      if (r->kind == 0 && r->born)
+        for (const SeamTie &t : r->ties) {
+          const LadrunoMPMSeamTieState &st = t.st;
+          k.put(t.eleTag); k.put(st.K); k.put(st.kResolved ? 1 : 0);
+          for (int d = 0; d < 3; d++) k.put(st.s[d]);
+          for (int d = 0; d < 3; d++) k.put(st.lam[d]);
+          for (int d = 0; d < 3; d++) k.put(st.tConv[d]);
+          for (int d = 0; d < 3; d++) k.put(st.gConv[d]);
+        }
+    }
+    k.put(seamEleNext); k.put((double)nSeamRefusals);
   }
   out.resize((int)k.d.size());
   for (int i = 0; i < (int)k.d.size(); i++) out(i) = k.d[i];
@@ -2025,6 +2114,57 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     opserr << "WARNING mpm restart pack -- version " << ver << " carries no solver record (pack"
               " version 7, WP-303): mode A restores on the assembled (direct) solver with the"
               " default matrix-free configuration\n";
+  }
+  // WP-232n (§5.3): a pack below 8 restores with no seam rows; cleared for every version, so a
+  // restore without `wipe` never keeps the live host's rows. Read into locals, moved in only
+  // when every row is valid.
+  seamClearRows();
+  if (ver >= 8) {
+    const int nRows = (int)u.get();
+    if (nRows < 0) return -1;
+    std::vector<std::unique_ptr<SeamRow>> rows;
+    std::set<std::string> names;
+    std::set<int> fes;
+    for (int i = 0; i < nRows && !u.bad; i++) {
+      std::unique_ptr<SeamRow> r(new SeamRow());
+      r->name = u.gets();
+      r->kind = (int)u.get();
+      const int nn = (int)u.get();
+      if (nn < 1 || r->name.empty() || (r->kind != 0 && r->kind != 1) || names.count(r->name) != 0) {
+        opserr << "ERROR mpm restart pack -- seam row " << i << " is not a valid row: refused as corrupt\n";
+        return -1;
+      }
+      names.insert(r->name);
+      r->ties.resize(nn);
+      for (int j = 0; j < nn && !u.bad; j++) {
+        r->ties[j].fe = (int)u.get();
+        if (!fes.insert(r->ties[j].fe).second) {
+          opserr << "ERROR mpm restart pack -- seam row '" << r->name.c_str() << "' repeats FE node "
+                 << r->ties[j].fe << ": refused as corrupt\n";
+          return -1;
+        }
+      }
+      r->tiedMask = (unsigned)u.get();
+      r->kAuto = u.get() != 0.0; r->alpha = u.get(); r->kUser = u.get(); r->enforce = (int)u.get();
+      r->born = u.get() != 0.0;
+      for (SeamTie &t : r->ties) t.st.enforce = r->enforce;
+      if (r->kind == 0 && r->born)
+        for (SeamTie &t : r->ties) {
+          LadrunoMPMSeamTieState &st = t.st;
+          t.eleTag = (int)u.get(); st.K = u.get(); st.kResolved = u.get() != 0.0;
+          for (int d = 0; d < 3; d++) st.s[d] = u.get();
+          for (int d = 0; d < 3; d++) st.lam[d] = u.get();
+          for (int d = 0; d < 3; d++) st.tConv[d] = u.get();
+          for (int d = 0; d < 3; d++) st.gConv[d] = u.get();
+        }
+      rows.push_back(std::move(r));
+    }
+    const int nextTag = (int)u.get();
+    const long nRef = (long)u.get();
+    if (u.bad) return -1;
+    seamRows.swap(rows);
+    seamEleNext = nextTag;
+    nSeamRefusals = nRef;
   }
   if (u.bad) return -1;
   for (int f = 0; f < 6; f++) if (plateTag[f] != 0) liveTags.insert(plateTag[f]);

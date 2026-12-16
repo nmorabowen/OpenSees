@@ -68,6 +68,7 @@
 #include "LadrunoMPMCore.h"
 #include "LadrunoMPMIO.h"
 #include "../../../element/ladrunoMPMPoint/LadrunoMPMPoint.h"
+#include "../../../element/ladrunoMPMSeamTie/LadrunoMPMSeamTie.h"   // WP-232n: the FE-MPM seam
 
 #include <map>
 #include <memory>
@@ -326,6 +327,23 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   bool   anyPlate(void) const;
   bool   isTwoPhaseParticle(int p) const;
 
+  // ---- WP-232n: the FE-MPM seam, mode A (tests/mpm_seam_interface.md) -------------------
+  // `mpm seam <name> -nodes <tag..> [-dofs <d..>] [-k auto [-alpha <a>] | -k <K>]
+  //  [-enforce penalty|al]` (kind 0, a tie row) or `... -free` (kind 1). The command's
+  // checks (§1.3) are the caller's except the Domain ones done here. Returns the node count,
+  // or -1 with err (the text after `WARNING mpm `).
+  int    addSeamRow(const std::string &name, int kind, const std::vector<int> &nodes,
+                    unsigned tiedMask, bool kAuto, double alpha, double kUser, int enforce,
+                    std::string &err);
+  // `mpm seam <name> -remove` (§1.1, §10 item 5): 0, or -1 with err
+  int    removeSeamRow(const std::string &name, std::string &err);
+  bool   hasSeamRows(void) const { return !seamRows.empty(); }
+  // `mpm debug seam` (19 doubles, §6.1), `mpm debug seam ties` (§6.2)
+  void   seamTally(std::vector<double> &out) const;
+  void   seamTies(std::vector<double> &out) const;
+  // `mpm debug seamCheck <scale>` (§6.3, the N0 hook): 0, or -1 with err
+  int    debugSeamCheck(double scale, std::vector<double> &out, std::string &err);
+
   // ---- LadrunoMPMPointHost --------------------------------------------------------
   bool   mpmSmallKinematics(void) { return eng.par.smallKin != 0; }
   double mpmPressureBlend(void) { return eng.par.pBlend; }
@@ -339,6 +357,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   bool   mpmInStep(void) { return armedWindow; }
   void   mpmParticleCommitted(int p);
   void   mpmElementGone(int p);
+  void   mpmSeamElementGone(int eleTag);                   // WP-232n (§2.10)
   double mpmGhostSpring(int p);
   // Particles back to the state at the first `mpm analyze` (materials
   // revertToStart). The Domain time is the user's (`reset` / `setTime`).
@@ -499,6 +518,53 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::string twoPhaseAdmission(const LadrunoMPMAnalysisRefs &A) const;
 
   double modeAMassCutoff(void) const;
+
+  // ---- WP-232n state (tests/mpm_seam_interface.md) ----------------------------------------
+  struct SeamTie {
+    int    fe = 0;                          // the FE node tag
+    int    eleTag = 0;                      // its element's tag (0: not born)
+    LadrunoMPMSeamTie *ele = 0;             // the element (0 under `wipe`, or not born)
+    LadrunoMPMSeamTieState st;              // the carried state (§2.4), K, s, lambda
+    // this step's support (prepareStep §3 step 2): kept lattice ids, N (M x ndm), g0, ndf
+    std::vector<long>   ext;
+    std::vector<double> N;
+    double g0[3] = {0.0, 0.0, 0.0};
+    int    ndf = 0;
+    // the support seamSupports computed for the step being prepared; moved into the four
+    // fields above by seamRepoint, so a refused step leaves them as they were
+    std::vector<long>   pExt;
+    std::vector<double> pN;
+    double pG0[3] = {0.0, 0.0, 0.0};
+    int    pNdf = 0;
+  };
+  struct SeamRow {
+    std::string name;
+    int      kind = 0;                      // 0 tie, 1 free
+    unsigned tiedMask = 0u;                 // bit d: component d tied
+    bool     kAuto = true;
+    double   alpha = 1.0e3, kUser = 0.0;
+    int      enforce = 0;                   // 0 penalty, 1 al
+    bool     born = false;
+    std::vector<SeamTie> ties;              // fixed at creation: the elements hold &st
+  };
+  // unique_ptr: a row never moves, so the state pointers the elements hold stay valid
+  std::vector<std::unique_ptr<SeamRow>> seamRows;
+  int    seamEleNext = 0;                   // the monotone seam element tag counter (W5)
+  long   nSeamRefusals = 0;                 // N-K4 refusals in this epoch (§6.1 idx 5)
+  std::vector<double> seamTallyRec = std::vector<double>(19, 0.0);   // §6.1, the last accepted step
+  int    seamFreeInside = 0;                // this step: free-row FE nodes inside the particles
+  int    seamSupportChanged = 0;            // this step: ties whose kept node set changed
+  bool   seamRefusedFlag = false;           // the last prepareStep refused at an N-K4 check
+  // §3 steps 2-3 (before any grid node is retired): 0, or -1 with err (nothing changed)
+  int    seamSupports(const std::map<long, double> &mass, double mmax, std::string &err);
+  // §3 step 7 (after the particle elements are re-pointed): 0, -2 with err
+  int    seamRepoint(bool &connChanged, std::string &err);
+  void   seamTeardown(bool unbirth);        // elements out of the Domain and deleted
+  int    seamRelink(std::string &err);      // after a restore
+  void   seamRecord(void);                  // §3 step 12
+  void   seamClearRows(void);               // every restore, before its version branch
+  std::string seamAdmission(const LadrunoMPMAnalysisRefs &A) const;
+  int    seamNextTag(void);
   int    prepareStep(double h, std::string &err);
   int    createElements(std::string &err);
   int    relinkElements(std::string &err);
