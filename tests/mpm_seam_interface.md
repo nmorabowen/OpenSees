@@ -1,8 +1,7 @@
 # The FE–MPM seam, mode A, tied coupling — the interface (WP-232n)
 
 **Status: FROZEN 2026-12-16** (Round-1 rulings by the MPM orchestrator; §12 lists them). Written
-by 232n-C on 2026-12-16. One item stays open: N8's point list, held for the owner, so nothing
-that depends on N8's points is built until it is ruled. After the freeze a change is an amendment logged at
+by 232n-C on 2026-12-16. N8's points were re-registered by the owner the same day (§12 item 10). After the freeze a change is an amendment logged at
 the end of this file, never a silent edit.
 
 **Authority:** `Ladruno_implementation/232_ladruno_mpm_general_driver_adr.md` §5.3, its 232f
@@ -790,5 +789,5 @@ mode-A refusal expectations that name "phase 1 has no FE-MPM seam" or "no FE nod
    exclusion is visible and never grows silently.
 9. **N2** uses the nested reading (an FE mesh of spacing h/6 that contains the h/3 offsets) and runs
    AL. Penalty's ~5e-4 error is never graded at 1e-6.
-10. **N8's point list is held for the owner.** Nothing that depends on N8's points is built until it
-    is ruled.
+10. **N8's points were re-registered by the owner (Q7 = 2, 2026-12-16)** at s = 0.05, 0.10 and 0.15 m
+    (s/B = 0.025, 0.05, 0.075), with the bands unchanged; the brief gives the rationale.

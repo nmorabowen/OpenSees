@@ -2545,7 +2545,7 @@ the Habitat `gitAPE\ladruno_mpm\Plan\decisions\2026-12-16-phase8.md`):
 - **N6:** the per-step identity on unfolded seam nodes, with the folded count recorded;
 - **N12:** pivot counts added.
 
-**N8's point list is held for the owner.** Before that, the C++ waited for WP-306 (#1322) to merge (it changes `OPS_LadrunoMPM.cpp`,
+**N8's points re-registered by the owner (Q7 = 2), before any N8 number** (see the note below the gate table). Before that, the C++ waited for WP-306 (#1322) to merge (it changes `OPS_LadrunoMPM.cpp`,
 `LadrunoMPMImplicit.cpp` and the pattern) and for the fork release the owner sequenced after it.
 The owner ruled the same day that phase 8 and the benchmark validation campaign run in parallel.
 Branch `wp/232n-mpm-fe-seam`, one draft PR. ADR §9 phase 8; §1's non-goal "An explicit FE–MPM
@@ -2768,12 +2768,34 @@ and columns are exactly zero; (Round-1 ruling: each basis's natural support, 2×
 | **N5c′ fixed-head pile, 3D, beam nodes, matched resolution** (Q6) | As N5b′, with the head rotations fixed: head displacement within 10 % and head moment within 15 % at each rung. |
 | **N6 equilibrium** | Every step, Σ tie force on the FE side + Σ on the grid side = 0 to rel 1e-10, on unfolded seam nodes (Round-1 ruling; each deck records its folded count). N4 under gravity, quasi-static end state: the support reactions balance the FE and particle weight to rel 1e-6. |
 | **N7 cell crossing** | A combined elastic FE + MPM model translated rigidly by prescribed motion through several cells: every stress stays below 1e-8 E, and every gap below 1e-10 h, while FE nodes change cells. |
-| **N8 large deformation** | The WP-244 rough footing deck (DruckerPrager, `track y`), the `gridvel` footing replaced by a stiff FE footing driven by `DisplacementControl` on an FE node: footing load within 10 % of the `gridvel` run at s/B = 0.05, 0.1 and 0.2, at r2. Reported: r3. |
+| **N8 large deformation** | The WP-244 rough footing deck (DruckerPrager, `track y`), the `gridvel` footing replaced by a stiff FE footing driven by `DisplacementControl` on an FE node: footing load within 10 % of the `gridvel` run at **s/B = 0.025, 0.05 and 0.075** (s = 0.05, 0.10, 0.15 m, B = 2), at r2 (re-registered on the owner's Q7 ruling, 2026-12-16; first registered at 0.05, 0.1, 0.2: see the note below the table). Reported: r3. |
 | **N9 refusals** | Each wall above, and N-K4's three cases (empty kept support, untied FE node in a massive cell, a non-MPM element on a grid node); `DisplacementControl` on a grid node; a seam row asking for a rotation tie (Q5): each loud, with its own message. `-free` accepted and counted. A v7 matrix-free pack restored into a host that has seam rows or a free FE DOF (WP-303 lets a restore switch solver): refused at the restore or at the next step, never run (NeDo). |
 | **N10 restart** | Database round trip mid-run in N4 (transient) and N8: the continued run equals the uninterrupted one bit for bit, both shipped engines. An older pack restores with no seam rows. |
 | **N11 mutation** | Four mutants, by slug: `SEAMNOG0` (the gap is not re-captured at step start; N7 red), `SEAMONESIDE` (the grid-side tie force dropped; N6 red), `SEAMRAWS` (no renormalisation over the kept nodes; N0 red), `SEAMBORNREF` (a row added mid-analysis is born at the reference state, so its first gap is measured from the FE node's undeformed position instead of the current one; N13 red on the tie forces). The MPM family's ZERO and SCALE scores stay at or above their recorded values. |
 | **N13 born after a stage** (N-K9) | Gravity K0 stage on elastic MPM soil with a 3D pile present and untied (marked `-free`), then the seam row added: the tie forces at its first step are below 1e-10 of the soil weight, and the K0 stress state is unchanged to rel 1e-10. The same model with the row present from the start is reported (the R3F squeeze), not gated. |
 | R reported, not gated | N12: the per-step rebuild share f and its cost in Newton iterations R for N5b, as M0b measured them, with f split into `domainChanged`, the numberer, `setSize` + symbolic analysis and `fastScatter.build` (the coarse profiler scopes of WP-260f3 Step 0), the thread count and the solver named on the row (to NeDo if f > 0.25). Newton iterations per step for N4 and N5b at PARDISO `-refine 2`, plus one `-refine 0` row; PARDISO iparm[13] (perturbed pivots) and iparm[6] (refinement steps), and MUMPS's counts, on one seam deck (NeDo). N4 and N5b once under `constraints Penalty` with nodal mass on tied FE nodes (the WP-305 graph slots). The AL against penalty gap history in N4. `regress.py` at ready-flip: no un-explained regression on the no-seam rows. |
+
+**N8's points, re-registered (owner's Q7 ruling, 2026-12-16, before any N8 number).** As first
+registered, the point at s/B = 0.2 (s = 0.4 m) had no reference. The `gridvel` r2 run of the WP-244 deck
+has never passed s ≈ 0.25 m: it stops at step 136 on the box (`tests/data/mpm/wp244/f3_l4_r2_ext_lead0.5.json`,
+s = 0.252) and 134 on esmeralda (`esm_l4_r2_ext_lead0.5.json`, s = 0.248). The cause is the
+non-associated DP Newton stagnation of #1107. A gate point with no reference was ill-posed at
+registration, as N5b was (Q6). The new points lie inside the reference's verified range with margin:
+- **s = 0.05, 0.10 and 0.15 m**, at steps 35, 60 and 85 of at least 134;
+- the last is about 0.1 m, or 49 steps, short of the stop;
+- the two recorded builds agree on q within 0.74 % at each point (119.66 against 118.78,
+  105.15 against 104.87, 115.79 against 115.24).
+s = 0.125 m was avoided: the builds differ there by 4.8 %, and the first row of soil nodes joins the
+`gridvel` footing at s = h/2 = 0.125 m.
+
+The bands are unchanged (10 %), and only the points moved. The reference run is re-run on the same build
+as the seam run (232n-V's plan). If that re-run stops before s = 0.15 m, the missing point is reported
+as having no reference: it is never moved again and never read from another build.
+
+**Stated limit (model form).** The `gridvel` footing prescribes whole node rows, which makes it a deep,
+sticky footing. The FE footing is tied at its base only. Past s = h/2 the two differ in model form,
+so N8 compares a seam footing against a different idealisation. A miss is read with that in mind,
+and the band is not widened for it.
 
 ### Registered, deferred: PB-R2, the physical pile benchmark (validation campaign, not 232n)
 
