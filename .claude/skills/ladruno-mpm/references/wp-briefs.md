@@ -2465,8 +2465,23 @@ one batch, then one five-target build.
 
 ## 232p — concrete at particles: plain first, then reinforced (brief only; not yet a §9 phase)
 
-**Status (2026-12-16): brief written; Q1 ruled (option 1, the grid band length); Q2 ruled (option 1, the existing concretes only); Q3 ruled (option 1, zoned lengths); Q4 ruled (option 1, RC in mode A only); Q5 open;
-no C++.** The owner asked
+**Status (2026-12-16): brief complete; every owner decision ruled; no C++ yet.** The owner ruled all
+five questions on 2026-12-16, each the recommended option (rulings on #1333, log on #1075 and in the
+Habitat `gitAPE\ladruno_mpm\Plan\decisions\2026-12-16-concrete.md`):
+- **Q1 = 1**, the grid band length L = κ_b·h, κ_b the energy-weighted width measured per basis in
+  C0, constant through the run; the owner's band measurement is the gate meter and the fallback
+  ("1, grid band length");
+- **Q2 = 1**, the existing concretes only (ASDConcrete3D, LadrunoConcrete3D); penetration blocked;
+  an equation-of-state rate-dependent concrete is its own later material WP; `-eta` is not a rate
+  stand-in ("1, admit the existing concretes");
+- **Q3 = 1**, zoned RC lengths: s_rm in the bars' tension zone, the grid length elsewhere; apeGmsh
+  computes both and emits `mpm length` (through T) ("1, zoned lengths");
+- **Q4 = 1**, RC in mode A only; the drop weight is an implicit transient gated on peak deflection;
+  an explicit seam is its own later WP ("ok");
+- **Q5 = 1**, the existing channel in both modes: the particle element reports L in mode A, a
+  per-thread stand-in in mode F, no vanilla or material change ("1, existing channel in both modes").
+
+The C++ waits only for 232n (#1325) to merge and the fork release after it. The owner asked
 on 2026-12-16 that MPM also cover concrete, for impact, penetration, blast, fragmentation and
 spalling, and proposed regularizing the softening with a crack length measured from the
 displacement or stress field. The owner set the order: no code until phase 8 (232n, #1325) is in.
@@ -2560,7 +2575,7 @@ narrows. Every option below must make a band dissipate G_f per unit crack area, 
 
 | # | Option | Mode F cost | Mode A cost | Against |
 |---|---|---|---|---|
-| 1 | **Grid band length.** L = κ_b · h, with κ_b per basis (and ppc) **measured** in C0, not assumed; the engine supplies it to every particle of a softening material through one channel (Q5); constant for the whole run because the grid is fixed | none per step (one pointer set per particle) | none; the material's tangent stays local and consistent | orientation: a band inclined to the grid is wider than κ_b h by up to √2 (2D) or √3 (3D) for linear shapes (C3 measures it); compression is energy- but not width-objective (ADR 31 R5) |
+| 1 | **Grid band length.** L = κ_b · h, with κ_b per basis (and ppc) **measured** in C0, not assumed; the engine supplies it to every particle of a softening material through one channel (Q5, ruled 1); constant for the whole run because the grid is fixed | none per step (one pointer set per particle) | none; the material's tangent stays local and consistent | orientation: a band inclined to the grid is wider than κ_b h by up to √2 (2D) or √3 (3D) for linear shapes (C3 measures it); compression is energy- but not width-objective (ADR 31 R5) |
 | 2 | **The owner's measured band.** Detect the band from the strain or damage field (particles whose κ_d increment exceeds a fraction of the maximum), measure its width across the band normal (particle count × spacing, smoothed over the band), floor it at one cell, freeze each particle's L at its own softening onset | one band pass per step: a grid-binned neighbour search and a width reduction, O(N), ordered for thread determinism; small against a concrete return map | the length must be frozen over the Newton step (from the committed state), else the tangent couples particles; lagged one step | circular: the band width depends on the length that scales the softening; the band only exists after onset, when L must already be fixed; at the floor it reduces to option 1; freezing at onset needs a change in each material (ASDConcrete3D latches at its first call, LadrunoConcrete3D re-reads every call), so each material's history gains a field |
 | 3 | Nonlocal averaging of κ_d over particles (Pijaudier-Cabot & Bažant 1987) | neighbour averaging every step, O(N · n_nb) with n_nb ≈ 20–60; comparable to the material cost | the tangent couples every particle with its neighbours beyond the particle stencil: either assembled (the graph grows past the particle-as-element pattern) or dropped (Newton loses quadratic convergence) | ADR 59 B1/B3: two channels, a new κ_d seam inside each kernel; ℓ is a second calibrated length; a constant ℓ broadens the band as damage grows |
 | 4 | Implicit gradient on the grid (Peerlings et al. 1996): a screened-Poisson field ē on the grid nodes | a linear solve per explicit step, which breaks the explicit engine's matrix-free character | one or two extra DOF per grid node, as 232l's route E added pressure; mixed-ndf rules (ADR 59 M5) | ADR 59 B1–B3 in full; the heaviest option, for band-width objectivity that no target problem needs |
@@ -2603,7 +2618,7 @@ number; R1 gates it.
 
 | Material | Stage | Forms at particles | Length | Notes |
 |---|---|---|---|---|
-| `LadrunoConcrete3D` (33017) | P, R | ThreeDimensional, PlaneStrain | the channel (Q5), with `-autoRegularization`; `-lch` admitted and overridden loudly when the channel is on | primary model; unsymmetric tangent → mode A refuses symmetric SOEs (232k K7 list); commit refusal aborts (W17), so a gated case with a refusal is a miss; IMPL-EX and `-eta` read `ops_Dt`, which Round 1 verifies in mode F; threads: allowlist candidate (bit-identical 1 vs N threads, C8) |
+| `LadrunoConcrete3D` (33017) | P, R | ThreeDimensional, PlaneStrain | the channel (Q5 ruled 1), with `-autoRegularization`; `-lch` admitted and overridden loudly when the channel is on | primary model; unsymmetric tangent → mode A refuses symmetric SOEs (232k K7 list); commit refusal aborts (W17), so a gated case with a refusal is a miss; IMPL-EX and `-eta` read `ops_Dt`, which Round 1 verifies in mode F; threads: allowlist candidate (bit-identical 1 vs N threads, C8) |
 | `ASDConcrete3D` | P, R | ThreeDimensional only (plane strain refused by the existing form check) | the channel, through its first-call latch | independent second leg on the 3D gates; per-tag static `HardeningLawStorage` goes in the "process statics" column, checked against restart and `mpm reset` |
 | Rebar: `truss` / `corotTruss` and `dispBeamColumn` / `elasticBeamColumn` with `Steel02` or `LadrunoUniaxialJ2` | R | FE elements, tied by `mpm seam` (232n) | — | bonded, translations only, mode A only (232n's rulings) |
 
@@ -2629,9 +2644,14 @@ a stand-in for rate effects.
 - **C-K1 — admission.** The two concretes join `admitMaterial` for the forms in the table, both
   modes, with `-autoRegularization` admitted only when the channel is on. Every option is admitted
   with a test or refused with a message, decided in Round 1.
-- **C-K2 — the length channel (Q5).** One mechanism serves both modes, so that a mode-A and a mode-F
-  particle with the same history get the same L (C1 parity). The mode-A default length
-  (min support-node distance) is never what a material sees.
+- **C-K2 — the length channel (Q5 ruled 1).** The existing `ops_TheActiveElement` channel in both
+  modes: in mode A, `LadrunoMPMPoint` overrides `getCharacteristicLength()` to return the engine's L;
+  in mode F, the engine points the thread-local global, on each worker thread, at a per-thread
+  stand-in that reports the current particle's L, and restores it afterwards (the W9 guard). No
+  vanilla file and no material changes. The stand-in is never added to a Domain (W15); Round 1
+  quotes the `Element` constructor's side effects and every consumer's calls on the global (the
+  Explore read). The same particle reports the same L in both modes (C1 parity); the mode-A default
+  length (min support-node distance) is never what a material sees.
 - **C-K3 — the meter.** `mpm debug band` reports, per body: band particles (κ_d increment above
   0.5 of the body maximum, or ω_t > 0.5); the **energy-weighted width** w_E = W_band /
   (A_band · g_f), g_f = G_f / L being the energy density a fully separated particle dissipates, in
@@ -2744,7 +2764,7 @@ blocked.
 
 ### Order
 
-1. **Gate 0, the rulings:** Q1–Q4 ruled (option 1 each, 2026-12-16); Q5 open (posted on this PR and #1075).
+1. **Gate 0, the rulings:** met. Q1–Q5 ruled (option 1 each, 2026-12-16; on this PR and #1075).
 2. **Gate 0b, the base:** 232n merged and the fork release after it (the owner's order: no code until
    phase 8 is in).
 3. **Round 1, in parallel.** 232p-C writes `tests/mpm_concrete_interface.md`: admission rows, the
