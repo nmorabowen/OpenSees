@@ -2466,7 +2466,7 @@ one batch, then one five-target build.
 ## 232n — phase 8: the FE–MPM seam, implicit first (mode A, tied coupling)
 
 **Status (2026-12-16): brief complete; every owner decision ruled; no C++ yet.** The owner ruled
-all five questions on 2026-12-16, each the recommended option (rulings on #1325, log on #1075 and in
+all six questions on 2026-12-16, each the recommended option (rulings on #1325, log on #1075 and in
 the Habitat `gitAPE\ladruno_mpm\Plan\decisions\2026-12-16-phase8.md`):
 - **Q1 = 1**, the re-pointed tie on `LadrunoEmbeddedNode`'s kernel ("yes LadrunoEmbedded"), on the
   condition that beam nodes (6 DOF in 3D, 3 in 2D, rotations included) are accepted and gated;
@@ -2476,7 +2476,11 @@ the Habitat `gitAPE\ladruno_mpm\Plan\decisions\2026-12-16-phase8.md`):
   owner's generality principle below;
 - **Q4 = 1**, restart with seam rows ships in 232n ("Estoy de acuerdo … la que tú recomendaste");
 - **Q5 = 1**, translations only, rotations free, and a rotation option on a seam row refused
-  ("Estoy de acuerdo").
+  ("Estoy de acuerdo");
+- **Q6 = 1**, the pile gates (chat, "1, register the physical pile benchmark"): N5b′ / N5c′ compare at
+  matched resolution, the pile is `ElasticTimoshenkoBeam`, its twist is restrained, seam rows can be
+  added after a geostatic stage (N-K9), and the physical pile benchmark PB-R2 is registered now and
+  deferred to the validation campaign.
 
 The C++ waits only for WP-306 (#1322) to merge (it changes `OPS_LadrunoMPM.cpp`,
 `LadrunoMPMImplicit.cpp` and the pattern) and for the fork release the owner sequenced after it.
@@ -2518,6 +2522,17 @@ validated core). Its kernel is shared as `SRC/element/ladrunoEmbeddedRebar/Ladru
 Its host list and weights are fixed at construction, so it cannot follow a moving grid as it is.
 Its D9 interface mode (unilateral, friction) and its UR and UP ties are **experimental** by its own
 ADR (§14.3).
+
+*An embedded line pile has no mesh-converged FE reference* (found 2026-12-16, before any seam
+number). A beam tied along a line into a 3D solid gives the log-singular displacement of a line load.
+Pure FE (`LadrunoEmbeddedNode`, `stdBrick`, build `49778ba5d`): the head displacement grows by a
+constant amount per unit of −ln h (1.92 / 2.66 / 3.07 mm at h = 1 / ½ / ⅓, free head), and so do the
+moments (MPM Habitat `Plan/phase8/models/n5_pile_fe/`). The office piles repo
+(`nmorabowen/piles-validation` @ `70fbb6de1`, `ladder/R2_elastic/VERDICT.md`) found the same,
+independently: its candidate E, the embedded node, has no mesh-independent limit. A straight pile tied
+by translations only also has a zero-energy **twist mode** about its axis (PARDISO perturbs a pivot).
+In 2D (N5a) the line gives no singularity. The same repo's R3F found a **staging trap**: rigid
+rings tied through a K0 stage hold the soil's radial squeeze as spurious circumferential shear.
 
 *The matrix-free driver cannot see FE.* WP-298's core has "ZERO OpenSees Domain / LinearSOE
 dependency" (`LadrunoMPMMatrixFree.h` header), so an FE element is never in its system.
@@ -2586,7 +2601,7 @@ weighed against this principle.
 
 ### Decisions fixed at kickoff (a worker may object in its Round-1 report; the orchestrator rules before any seam number)
 
-They rest on the owner's rulings Q1–Q5 (all option 1, 2026-12-16).
+They rest on the owner's rulings Q1–Q6 (all option 1, 2026-12-16).
 
 - **N-K1 — command.** `mpm seam <name> -nodes <tag…> [-dofs <d…>] [-k auto [-alpha a] | -k <K>]
   [-enforce penalty|al]`, one row per named set of FE nodes. The default is `-k auto -alpha 1e3
@@ -2624,6 +2639,14 @@ They rest on the owner's rulings Q1–Q5 (all option 1, 2026-12-16).
   may also touch the pack); an older pack restores with no seam rows.
 - **N-K8 — threads.** The seam element does not opt into the WP-192 threaded commit path, as
   `LadrunoMPMPoint` does not (ADR §5.3).
+- **N-K9 — a seam row born mid-analysis (Q6).** `mpm seam` is accepted between `mpm analyze` calls,
+  for example after a geostatic K0 stage. The row is born at the current state, force-free at its
+  first step (its g0 is captured then, as every step's is). The guide says to add pile and footing
+  ties after the K0 stage, citing piles-validation R3F.
+- **N-K10 — piles (Q6).** Gate decks model piles as `ElasticTimoshenkoBeam` (Av = 0.9 A), the office
+  production recommendation (piles-validation R2, F4). Each 3D pile deck restrains the head's twist,
+  and the guide documents the twist mode. 232n neither refuses nor patches it: it is a property of
+  the model (the owner's generality principle).
 
 ### Solver-stack read (NeDo, 2026-12-16): no blocker; obligations on the Round-1 interface
 
@@ -2645,6 +2668,8 @@ They rest on the owner's rulings Q1–Q5 (all option 1, 2026-12-16).
 6. The FE → MPM handoff (phase 9; ADR §1, D7).
 7. Ground-motion patterns, arc-length, `LadrunoHHT`, `LadrunoGeneralizedAlpha`, OpenSeesSP / MP:
    unchanged.
+8. **No physical-pile claim.** 232n verifies the seam on beam nodes (N5b′ / N5c′). A pile's physics
+   is PB-R2, registered below and deferred to the validation campaign.
 
 ### Model and effort
 
@@ -2676,15 +2701,46 @@ and columns are exactly zero; (ii) three Newton steps of a 1D bar, half FE (trus
 | **N3 bar dynamics** | 1D bar, half FE, half MPM, Newmark average acceleration, small Δt: first frequency within 1 % of the closed form (232f's band). A pulse crossing the seam: reflected energy ≤ 5 % of incident at h = L/64, and decreasing from L/16 to L/64. |
 | **N4 rigid footing, plane strain** | FE quad footing (E_f = 1e3 E_s), width B, rough tie, on an elastic MPM layer 4B deep and 10B wide, uniform load: settlement within 5 % of a fine pure-FE model of the same geometry (soil and footing in FE, h/4) at the finest of B/h = 4, 8, 16; the error does not increase across them. Reported: the 3D circular footing against Boussinesq's rigid punch, s = P(1 − ν²)/(2aE), as context (a truncated half-space). |
 | **N5a embedded wall, plane strain** | An elastic beam (per unit width) embedded along a vertical line in elastic MPM soil, horizontal load H at a free head: head displacement within 5 % and maximum moment within 10 % of the pure-FE reference (the same beam tied by `LadrunoEmbeddedNode` into an FE quad soil, fine mesh), at the finest of three resolutions. |
-| **N5b laterally loaded pile, 3D, beam nodes** | A 3D elastic pile of `elasticBeamColumn` elements (6-DOF nodes; translations tied, rotations free) in elastic MPM soil, free head, lateral head load: head displacement within 10 % and maximum moment within 15 % of the pure-FE reference (the same pile tied by `LadrunoEmbeddedNode` into brick soil, fine mesh), at the finest of three resolutions. Reported: Randolph (1981) as context, not a gate. |
-| **N5c fixed-head pile, 3D, beam nodes** | As N5b, with the head rotation fixed (`fix` on the 6-DOF head node's rotations): head displacement within 10 % and the head moment within 15 % of the pure-FE reference. This shows rotational DOFs taking part in the coupled solve while untied. |
+| **N5b′ laterally loaded pile, 3D, beam nodes, matched resolution** (Q6) | A 3D elastic `ElasticTimoshenkoBeam` pile (6-DOF nodes; translations tied, rotations free, the head's twist restrained) on a vertical line in elastic MPM soil, `linear` basis, free head, lateral head load. The reference at each rung is pure FE at the **same h**: the same pile tied by `LadrunoEmbeddedNode` into `stdBrick` soil whose mesh is the MPM grid (aligned), so both sides use the same trilinear tie weights. At **each** of three rungs (h = D, D/2, D/3, pile on a cell-centre line), head displacement within 10 % and maximum moment within 15 %. No fine-mesh reference: none exists for a line pile. |
+| **N5c′ fixed-head pile, 3D, beam nodes, matched resolution** (Q6) | As N5b′, with the head rotations fixed: head displacement within 10 % and head moment within 15 % at each rung. |
 | **N6 equilibrium** | Every step, Σ tie force on the FE side + Σ on the grid side = 0 to rel 1e-10. N4 under gravity, quasi-static end state: the support reactions balance the FE and particle weight to rel 1e-6. |
 | **N7 cell crossing** | A combined elastic FE + MPM model translated rigidly by prescribed motion through several cells: every stress stays below 1e-8 E, and every gap below 1e-10 h, while FE nodes change cells. |
 | **N8 large deformation** | The WP-244 rough footing deck (DruckerPrager, `track y`), the `gridvel` footing replaced by a stiff FE footing driven by `DisplacementControl` on an FE node: footing load within 10 % of the `gridvel` run at s/B = 0.05, 0.1 and 0.2, at r2. Reported: r3. |
 | **N9 refusals** | Each wall above, and N-K4's three cases (empty kept support, untied FE node in a massive cell, a non-MPM element on a grid node); `DisplacementControl` on a grid node; a seam row asking for a rotation tie (Q5): each loud, with its own message. `-free` accepted and counted. A v7 matrix-free pack restored into a host that has seam rows or a free FE DOF (WP-303 lets a restore switch solver): refused at the restore or at the next step, never run (NeDo). |
 | **N10 restart** | Database round trip mid-run in N4 (transient) and N8: the continued run equals the uninterrupted one bit for bit, both shipped engines. An older pack restores with no seam rows. |
 | **N11 mutation** | Three mutants, by slug: `SEAMNOG0` (the gap is not re-captured at step start; N7 red), `SEAMONESIDE` (the grid-side tie force dropped; N6 red), `SEAMRAWS` (no renormalisation over the kept nodes; N0 red). The MPM family's ZERO and SCALE scores stay at or above their recorded values. |
+| **N13 born after a stage** (N-K9) | Gravity K0 stage on elastic MPM soil with a 3D pile present and untied (marked `-free`), then the seam row added: the tie forces at its first step are below 1e-10 of the soil weight, and the K0 stress state is unchanged to rel 1e-10. The same model with the row present from the start is reported (the R3F squeeze), not gated. |
 | R reported, not gated | N12: the per-step rebuild share f and its cost in Newton iterations R for N5b, as M0b measured them, with f split into `domainChanged`, the numberer, `setSize` + symbolic analysis and `fastScatter.build` (the coarse profiler scopes of WP-260f3 Step 0), the thread count and the solver named on the row (to NeDo if f > 0.25). Newton iterations per step for N4 and N5b at PARDISO `-refine 2`, plus one `-refine 0` row. N4 and N5b once under `constraints Penalty` with nodal mass on tied FE nodes (the WP-305 graph slots). The AL against penalty gap history in N4. `regress.py` at ready-flip: no un-explained regression on the no-seam rows. |
+
+### Registered, deferred: PB-R2, the physical pile benchmark (validation campaign, not 232n)
+
+Registered 2026-12-16 on the owner's ruling (Q6), before any MPM pile number. **Trigger:** scale. The
+pile radius must be resolved, which on a uniform grid at R2-M1's near-pile size (D/4) takes about
+1.5 × 10⁶ particle elements for P5 on a half model, against the 10⁵ mode A was measured at (M0b), and
+the matrix-free driver refuses FE (wall 2). It runs when MPI, or a matrix-free driver with FE, lands.
+- **Problem:** piles-validation R2's SPEC exactly (`ladder/R2_elastic/SPEC.md` @ `70fbb6de1`): soil
+  E = 50 000 kPa, ν = 0.3, weightless; a solid pile D = 1.0 m, E_p = 30 × 10⁶ kPa, ν_p = 0.2; head at
+  the surface, free head; cases P5 (L = 5 m, box 20 × 20 × 15 m) and P20 (L = 20 m, box 30 × 30 × 30 m);
+  base fixed, sides on rollers; the pile bonded on the shaft and the tip; load cases H (100 kN),
+  M (100 kN·m) and V (−1000 kN), linear, one step each.
+- **MPM model:** an `ElasticTimoshenkoBeam` pile (Av = 0.9 A) whose nodes carry stiff arms to ring
+  nodes at R; the ring nodes, and a tip disk, are seam nodes (candidate A's kinematics, as a seam);
+  no particles inside the pile; three resolutions.
+- **Reference:** R2's D_ext (solid pile, Richardson, `ladder/R2_elastic/ref/summary_snapshot.md` @
+  `70fbb6de1`), kN and m:
+
+  | | K_HH | K_HM | K_MM | K_free | K_V |
+  |---|---|---|---|---|---|
+  | P5 | 2.1282e5 | −2.9953e5 | 9.7021e5 | 1.2034e5 | 2.6980e5 |
+  | P20 | 2.1117e5 | −2.8814e5 | 9.7122e5 | 1.2568e5 | 6.0263e5 |
+
+- **Compared:** K_HH, K_HM, K_MM, K_free (= K_HH − K_HM²/K_MM) and K_V, from the 2 × 2 head
+  flexibility under H and M and from w under V (R2's schema). **Gate:** each within 5 % of D_ext at the
+  finest of three resolutions, the error not increasing across them: the ladder's own gate for its
+  candidates. **Context, not a gate:** candidate A reached +0.6…+4.0 % of D_ext. Reported: M(z) and
+  V(z) under H against D's section cuts at M2.
+- D_ext belongs to the SPEC box (the box sweep moves K_HH by −4 % at twice the plan): the MPM box must
+  be the SPEC box.
 
 **#1330 (mode-F contact on a slope not aligned with the grid).** The validation campaign found that
 the staircase normals read a slide as approach and arrest the block. 232n is bonded and uses no
@@ -2694,7 +2750,7 @@ cites #1330. It belongs in 232o's scoping.
 
 ### Order
 
-1. **Gate 0, the rulings:** met (Q1–Q5 ruled 2026-12-16). **Gate 0b, the base:** #1322 merged and the
+1. **Gate 0, the rulings:** met (Q1–Q6 ruled 2026-12-16). **Gate 0b, the base:** #1322 merged and the
    fork release cut (the owner's sequence); the C++ branch is rebased on that `ladruno` and N-K7's
    pack version is read there.
 2. **Round 1, both workers in parallel.** 232n-C writes `tests/mpm_seam_interface.md`: the command,
@@ -2706,6 +2762,7 @@ cites #1330. It belongs in 232o's scoping.
 5. N2–N11, then the warrant run on one build, then the R rows.
 
 **Done when:** the gate table is green, or each miss is reported with its diagnosis; the warrant
-package is in the PR (manifest, mutation gate, the guide `232_ladruno_mpm_guide.md` with the seam,
+package is in the PR (manifest, mutation gate, the guide `232_ladruno_mpm_guide.md` with the seam, the
+twist mode, and ties added after K0 (N-K9, N-K10),
 ledger fragments `WP-232n-mpm-fe-seam.md` in `implementations/` and any `vanilla/` row); the ADR
 carries "Amendment (232n, <date>)" with the seam as built, D2 and §1 amended, and its known limits.
