@@ -1,7 +1,8 @@
 # The FE–MPM seam, mode A, tied coupling — the interface (WP-232n)
 
-**Status:** round 1 — the freeze candidate, written by 232n-C on 2026-12-16. Binding once the
-orchestrator says "frozen" on the WP's draft PR. After the freeze a change is an amendment logged at
+**Status: FROZEN 2026-12-16** (Round-1 rulings by the MPM orchestrator; §12 lists them). Written
+by 232n-C on 2026-12-16. One item stays open: N8's point list, held for the owner, so nothing
+that depends on N8's points is built until it is ruled. After the freeze a change is an amendment logged at
 the end of this file, never a silent edit.
 
 **Authority:** `Ladruno_implementation/232_ladruno_mpm_general_driver_adr.md` §5.3, its 232f
@@ -298,8 +299,12 @@ States as the particle element's (interface D1.2): **ARMED** (re-pointed this st
   the existing "a step not prepared by `mpm analyze`" message, so a plain `analyze` fails loudly
   once). No output from `update()` (§7).
 - `commitState()`: §2.7, then COMMITTED.
-- Elements are added to the Domain after every particle element, in row order then node order, at
-  the row's birth step. Tags come from a host counter that only increases, starting at
+- Elements are added to the Domain at the row's birth step, in row order then node order. The
+  Domain stores elements by tag (`MapOfTaggedObjects`, `Domain.cpp:146`), so the handler visits them,
+  and the threaded scatter adds their entries, in **tag order**, not add order. In the birth epoch the
+  seam tags lie above every particle tag. After a `teardownModeA` moves `eleBase` past them, the
+  order is: old ties, then particles, then new ties. That order is deterministic, and N10's bit-for-bit claim
+  rests on the restored tags (`seamEleNext` and `eleBase` are packed, §5). Tags come from a host counter that only increases, starting at
   max(eleBase + N, largest element tag + 1) at the first seam element; `teardownModeA` moves
   `eleBase` past it, so no tag is reused (W5).
 
@@ -343,7 +348,7 @@ items are **bold**; the rest is the shipped order.
     `domainChanged()` builds an `FE_Element` per seam element and renumbers persistent FE DOFs
     beside this step's grid DOFs; Newton calls §2.5 and §2.6.
 11. `Domain::commit`: particle commits (G2P batched at the N-th, interface D1.9) and **seam commits
-    (§2.7)**, in Domain element order. The two are independent: G2P moves particles, not nodal
+    (§2.7)**, in Domain element order, which is tag order (§2.10). The two are independent: G2P moves particles, not nodal
     trial displacements, and §2.7 reads g0 stored at re-point, never a committed nodal value, so
     the node-versus-element commit order inside `Domain::commit` does not matter.
 12. **The seam record for `mpm debug seam`** (§6), after the step is accepted, beside
@@ -566,6 +571,17 @@ committed. The oracle recomputes P and Kmat from the same inputs (§2) to rel 1e
 - **Base.** The branch's base `4adddfa3d` contains WP-305 (`eb972efdf` is an ancestor of
   `76236b922`, checked), so a tied FE node with nodal mass under `Penalty` / `Lagrange` transient
   has its graph slots. Every gate binary is built from this branch.
+- **Structural zeros cost fill (NeDo).** The zero rotational and untied rows and columns still create
+  graph slots. A 3D beam node under `bspline3` has about 3 × 192 × 2 ≈ 1,150 zero-valued off-diagonal
+  slots per tie, coupling beam rotations to soil DOFs in the PARDISO / MUMPS pattern. This is
+  correct, because OpenSees cannot omit a node's DOFs from an element ID. Extra nnz in N12's timing
+  is expected and is not a bug. If a large pile deck ever shows ordering or factor growth, the fix
+  is for the solver to drop all-zero element blocks, not a change to the ID.
+- **The `-k auto` read has no side effect (NeDo).** §2.9's `getInitialStiff()` call on the birth
+  step reads only the particle elements whose connectivity contains a kept support node of the new
+  row, and it leaves no cached state that the solve's own `getInitialStiff` / `getTangentStiff`
+  would then reuse stale (`Point.cpp:1140` against the initial branch at `:831-838`). 232n-C
+  shows both in Round 2.
 - The scatter plan and the PARDISO pattern are rebuilt every step in mode A; persistent FE DOFs
   are numbered beside fresh grid DOFs by the same `domainChanged()` (§3 step 10). Nothing new.
 
@@ -745,3 +761,34 @@ mode-A refusal expectations that name "phase 1 has no FE-MPM seam" or "no FE nod
 **Upstream, each with a `// Ladruno` marker and a vanilla row:** `SRC/classTags.h`;
 `FEM_ObjectBrokerAllClasses.cpp`; `SRC/analysis/integrator/DisplacementControl.h` (the inline
 `ladrunoGetNode()`).
+
+---
+
+## 12. Freeze rulings (MPM orchestrator, 2026-12-16)
+
+1. **The carried slip s (S4) is accepted.** It amends the brief's N-K3 and N-K7: s goes in the v8
+   pack under penalty as well as AL. `SEAMNOG0` stays a mutant.
+2. **AL λ is carried and never reset at a support change (S5).** Accepted.
+3. **Class tag `ELE_TAG_LadrunoMPMSeamTie` = 33029** (ELE registry; ND and PATTERN reuse the number
+   in their own registries). The files go beside `LadrunoMPMPoint`
+   (`SRC/element/ladrunoMPMSeamTie/`), and the implementations fragment carries the tag.
+4. **Additions accepted:**
+   - `mpm seam <name> -remove`;
+   - tie rows only under `emptyNodes renormalize`;
+   - user SPs, MPs and loads on grid nodes are refused;
+   - fully fixed FE nodes are exempt from N-K4, so N1 stays bit-identical;
+   - DisplacementControl runs without step cutting.
+5. **s and λ are not co-rotated with the soil's spin.** This is a known limit. It is stated here
+   and in the guide's limits section.
+6. **NeDo's read is folded in:** tag order (§2.10, §3 step 11), structural-zero fill (§7), and the
+   `-k auto` read with no side effect (§7). N12 adds PARDISO iparm[13] and iparm[6], and MUMPS's
+   counts, on one seam deck.
+7. **N0** uses each basis's natural support (a point under `linear` or `gimp` has 2×2 in 2D and 2×2×2
+   in 3D; `bspline2` has 3×3), each also with one node dropped.
+8. **N6's per-step identity** is gated on unfolded seam nodes. Folded nodes are covered by the
+   global-equilibrium clause at 1e-6. Each N6 deck records its count of folded seam nodes, so the
+   exclusion is visible and never grows silently.
+9. **N2** uses the nested reading (an FE mesh of spacing h/6 that contains the h/3 offsets) and runs
+   AL. Penalty's ~5e-4 error is never graded at 1e-6.
+10. **N8's point list is held for the owner.** Nothing that depends on N8's points is built until it
+    is ruled.
