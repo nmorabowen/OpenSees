@@ -2465,7 +2465,7 @@ one batch, then one five-target build.
 
 ## 232p — concrete at particles: plain first, then reinforced (brief only; not yet a §9 phase)
 
-**Status (2026-12-16): brief written; five owner decisions open (Q1–Q5); no C++.** The owner asked
+**Status (2026-12-16): brief written; Q1 ruled (option 1, the grid band length); Q2–Q5 open; no C++.** The owner asked
 on 2026-12-16 that MPM also cover concrete, for impact, penetration, blast, fragmentation and
 spalling, and proposed regularizing the softening with a crack length measured from the
 displacement or stress field. The owner set the order: no code until phase 8 (232n, #1325) is in.
@@ -2577,7 +2577,9 @@ C2 tests the energy, never the width (ADR 90). The owner's measured band is also
 it fails only if read as a physical width. **Pre-registered fallback:** if C2's energy or peak-load
 objectivity misses, or C3 misses on inclined bands, option 2 (the measured energy-weighted width as
 the runtime length) becomes a follow-up WP, using the meter already built, with each material's
-freeze-at-onset change scoped there. The owner rules as **Q1**.
+freeze-at-onset change scoped there. **Ruled 1 by the owner, 2026-12-16** ("1, grid band length"):
+L = κ_b·h, κ_b measured per basis in C0 as the energy-weighted width and held constant through the
+run; the owner's band measurement is the gate meter and the pre-registered fallback.
 
 **Reinforced concrete: the crack spacing as a physical length.** With bars present, cracks form at a
 spacing s_rm set by bond, cover, bar diameter and spacing (Eurocode 2 §7.3.4, eq. 7.11:
@@ -2730,7 +2732,7 @@ blocked.
 
 ### Order
 
-1. **Gate 0, the rulings:** Q1–Q5 (posted on this PR and #1075).
+1. **Gate 0, the rulings:** Q1 ruled (option 1, 2026-12-16); Q2–Q5 open (posted on this PR and #1075).
 2. **Gate 0b, the base:** 232n merged and the fork release after it (the owner's order: no code until
    phase 8 is in).
 3. **Round 1, in parallel.** 232p-C writes `tests/mpm_concrete_interface.md`: admission rows, the
