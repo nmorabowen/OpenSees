@@ -2465,16 +2465,22 @@ one batch, then one five-target build.
 
 ## 232n — phase 8: the FE–MPM seam, implicit first (mode A, tied coupling)
 
-**Status: proposed (2026-12-16). Brief only, no C++.** **Q1 ruled 2026-12-16: option 1** ("yes
-LadrunoEmbedded"), with the owner's condition that beam nodes (6 DOF in 3D, 3 in 2D, rotations
-included) are accepted and gated. **Q2 ruled 2026-12-16: option 1** ("De acuerdo", by voice):
-bonded only in 232n, and implicit seam contact is its own WP, 232o. **Q3 ruled 2026-12-16: option 1**
-("Sí, la opción uno, la que tú recomendaste", by voice). **Q4 ruled 2026-12-16: option 1**
-("Estoy de acuerdo … la que tú recomendaste", by voice): restart with seam rows ships in 232n.
-The owner's ruling on Q5 below comes
-first, and no C++ starts until they are made and WP-306 (#1322) has merged, because #1322 changes
-`OPS_LadrunoMPM.cpp`, `LadrunoMPMImplicit.cpp` and the pattern. The owner ruled on 2026-12-16 that
-phase 8 and the benchmark validation campaign run in parallel, after #1322 and a fork release.
+**Status (2026-12-16): brief complete; every owner decision ruled; no C++ yet.** The owner ruled
+all five questions on 2026-12-16, each the recommended option (rulings on #1325, log on #1075 and in
+the Habitat `gitAPE\ladruno_mpm\Plan\decisions\2026-12-16-phase8.md`):
+- **Q1 = 1**, the re-pointed tie on `LadrunoEmbeddedNode`'s kernel ("yes LadrunoEmbedded"), on the
+  condition that beam nodes (6 DOF in 3D, 3 in 2D, rotations included) are accepted and gated;
+- **Q2 = 1**, bonded only, with implicit seam contact as its own WP, 232o ("De acuerdo");
+- **Q3 = 1**, the free-FE-DOF refusal lifted in mode A, an untied FE node inside the particles
+  refused unless `-free`, and mode F unchanged ("Sí, la opción uno, la que tú recomendaste"), with the
+  owner's generality principle below;
+- **Q4 = 1**, restart with seam rows ships in 232n ("Estoy de acuerdo … la que tú recomendaste");
+- **Q5 = 1**, translations only, rotations free, and a rotation option on a seam row refused
+  ("Estoy de acuerdo").
+
+The C++ waits only for WP-306 (#1322) to merge (it changes `OPS_LadrunoMPM.cpp`,
+`LadrunoMPMImplicit.cpp` and the pattern) and for the fork release the owner sequenced after it.
+The owner ruled the same day that phase 8 and the benchmark validation campaign run in parallel.
 Branch `wp/232n-mpm-fe-seam`, one draft PR. ADR §9 phase 8; §1's non-goal "An explicit FE–MPM
 seam"; §5.3 and the 232f amendment "quasi-static admits `LoadControl` only in phase 1"; D2.
 
@@ -2556,13 +2562,13 @@ against it in 232n:
 - Abaqus and LS-DYNA leave embedded beam rotations free.
 Recommendation: **translations only in 232n, gated with beam nodes; no `-rot` on the grid. A seam
 row given a rotation option is refused.** A spin tie, if ever wanted, is a later WP with its own
-gate.
+gate. **Ruled 1 by the owner, 2026-12-16** ("Estoy de acuerdo").
 
 **Modes.** Mode A only, transient and quasi-static, 2D plane strain and 3D, every basis the engine
 ships. Mode F keeps its refusal; an explicit seam needs FE time integration inside the engine's own
 loop and is a later WP.
 
-**The refusal after 232n.** The owner rules on this as Q3. Lifting it outright allows a silent
+**The refusal after 232n (Q3).** Lifting it outright allows a silent
 wrong answer: an FE node inside the particles that is not tied passes through the soil. This is the
 mode-A analogue of 232m's K6a. **Ruled 1 by the owner, 2026-12-16:** lifted in mode A; an untied FE
 node inside the particles is refused unless it is marked `mpm seam … -free`; mode F keeps today's
@@ -2580,7 +2586,7 @@ weighed against this principle.
 
 ### Decisions fixed at kickoff (a worker may object in its Round-1 report; the orchestrator rules before any seam number)
 
-These assume Q1 = 1 (ruled), Q2 = tied only (ruled), Q3 = 1 (ruled), Q4 = 1 (ruled) and Q5 = translations only. Another ruling re-opens them before Round 1.
+They rest on the owner's rulings Q1–Q5 (all option 1, 2026-12-16).
 
 - **N-K1 — command.** `mpm seam <name> -nodes <tag…> [-dofs <d…>] [-k auto [-alpha a] | -k <K>]
   [-enforce penalty|al]`, one row per named set of FE nodes. The default is `-k auto -alpha 1e3
@@ -2592,8 +2598,8 @@ These assume Q1 = 1 (ruled), Q2 = tied only (ruled), Q3 = 1 (ruled), Q4 = 1 (rul
   `LadrunoEmbeddedNode` scatters them today (`LadrunoEmbeddedNode.cpp:173-191`, which refuses only
   ndf < ndm). Beam rotations stay free, as in Abaqus's `*EMBEDDED REGION` (ADR 23 §14.1), and moment
   reaches the soil as force couples through the translational ties along the pile's length
-  (`LadrunoEmbeddedNode_guide.md` §10.5: a single tied point is a pin). Q5 decides whether a
-  rotation tie is offered at all. Abell's 6-DOF bar-node extension of `LadrunoEmbeddedRebar`
+  (`LadrunoEmbeddedNode_guide.md` §10.5: a single tied point is a pin). Q5 (ruled): no rotation tie
+  is offered, and a seam row asking for one is refused. Abell's 6-DOF bar-node extension of `LadrunoEmbeddedRebar`
   (`jaabell/ladruño` `f36cd0d82`, tests `b2e042011`) takes the same zero-row approach. It is not in
   this fork; 232n-C may read it as a precedent, but nothing is ported in 232n.
 - **N-K2 — weights.** The engine's own basis evaluated at the FE node's position at step start
@@ -2634,7 +2640,7 @@ These assume Q1 = 1 (ruled), Q2 = tied only (ruled), Q3 = 1 (ruled), Q4 = 1 (rul
 3. Contact, separation or slip at the seam; `mpm wall` and `mpm contact` stay refused in mode A
    (232m K1).
 4. A two-phase body (route E) with a seam row: no pore-pressure tie (ADR 23's UP is experimental).
-5. Rotational ties: no `-rot` on the grid in 232n (Q5; ADR 23's UR is experimental). Beam
+5. Rotational ties: no `-rot` on the grid in 232n (Q5 ruled; ADR 23's UR is experimental). A rotation option on a seam row is refused (N9). Beam
    rotations are accepted and left free (N-K1b).
 6. The FE → MPM handoff (phase 9; ADR §1, D7).
 7. Ground-motion patterns, arc-length, `LadrunoHHT`, `LadrunoGeneralizedAlpha`, OpenSeesSP / MP:
@@ -2675,7 +2681,7 @@ and columns are exactly zero; (ii) three Newton steps of a 1D bar, half FE (trus
 | **N6 equilibrium** | Every step, Σ tie force on the FE side + Σ on the grid side = 0 to rel 1e-10. N4 under gravity, quasi-static end state: the support reactions balance the FE and particle weight to rel 1e-6. |
 | **N7 cell crossing** | A combined elastic FE + MPM model translated rigidly by prescribed motion through several cells: every stress stays below 1e-8 E, and every gap below 1e-10 h, while FE nodes change cells. |
 | **N8 large deformation** | The WP-244 rough footing deck (DruckerPrager, `track y`), the `gridvel` footing replaced by a stiff FE footing driven by `DisplacementControl` on an FE node: footing load within 10 % of the `gridvel` run at s/B = 0.05, 0.1 and 0.2, at r2. Reported: r3. |
-| **N9 refusals** | Each wall above, and N-K4's three cases (empty kept support, untied FE node in a massive cell, a non-MPM element on a grid node); `DisplacementControl` on a grid node: each loud, with its own message. `-free` accepted and counted. A v7 matrix-free pack restored into a host that has seam rows or a free FE DOF (WP-303 lets a restore switch solver): refused at the restore or at the next step, never run (NeDo). |
+| **N9 refusals** | Each wall above, and N-K4's three cases (empty kept support, untied FE node in a massive cell, a non-MPM element on a grid node); `DisplacementControl` on a grid node; a seam row asking for a rotation tie (Q5): each loud, with its own message. `-free` accepted and counted. A v7 matrix-free pack restored into a host that has seam rows or a free FE DOF (WP-303 lets a restore switch solver): refused at the restore or at the next step, never run (NeDo). |
 | **N10 restart** | Database round trip mid-run in N4 (transient) and N8: the continued run equals the uninterrupted one bit for bit, both shipped engines. An older pack restores with no seam rows. |
 | **N11 mutation** | Three mutants, by slug: `SEAMNOG0` (the gap is not re-captured at step start; N7 red), `SEAMONESIDE` (the grid-side tie force dropped; N6 red), `SEAMRAWS` (no renormalisation over the kept nodes; N0 red). The MPM family's ZERO and SCALE scores stay at or above their recorded values. |
 | R reported, not gated | N12: the per-step rebuild share f and its cost in Newton iterations R for N5b, as M0b measured them, with f split into `domainChanged`, the numberer, `setSize` + symbolic analysis and `fastScatter.build` (the coarse profiler scopes of WP-260f3 Step 0), the thread count and the solver named on the row (to NeDo if f > 0.25). Newton iterations per step for N4 and N5b at PARDISO `-refine 2`, plus one `-refine 0` row. N4 and N5b once under `constraints Penalty` with nodal mass on tied FE nodes (the WP-305 graph slots). The AL against penalty gap history in N4. `regress.py` at ready-flip: no un-explained regression on the no-seam rows. |
@@ -2688,7 +2694,9 @@ cites #1330. It belongs in 232o's scoping.
 
 ### Order
 
-1. **Gate 0:** Q5 ruled (Q1–Q4 are ruled); #1322 merged; a fork release cut (the owner's sequence).
+1. **Gate 0, the rulings:** met (Q1–Q5 ruled 2026-12-16). **Gate 0b, the base:** #1322 merged and the
+   fork release cut (the owner's sequence); the C++ branch is rebased on that `ladruno` and N-K7's
+   pack version is read there.
 2. **Round 1, both workers in parallel.** 232n-C writes `tests/mpm_seam_interface.md`: the command,
    the element (nodes, weights, gap, force and tangent, re-pointing, AL), the refusal change, the
    pack, the refusals and the step order. 232n-V proposes N2–N8's parameters, the FE reference
