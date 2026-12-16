@@ -233,7 +233,7 @@ PlateFromPlaneStressMaterial::getStress( )
 const Matrix&  
 PlateFromPlaneStressMaterial::getTangent( )
 {
-  const Matrix PSTangent = theMat->getTangent( ) ;
+  const Matrix &PSTangent = theMat->getTangent( ) ;   // Ladruno WP-308: no per-call Matrix copy (heap)
 
   tangent.Zero();
   
@@ -258,7 +258,7 @@ const Matrix&
 PlateFromPlaneStressMaterial::getInitialTangent
 ( )
 {
-  const Matrix PSTangent = theMat->getInitialTangent( ) ;
+  const Matrix &PSTangent = theMat->getInitialTangent( ) ;   // Ladruno WP-308: no per-call Matrix copy (heap)
 
   tangent.Zero();
   
