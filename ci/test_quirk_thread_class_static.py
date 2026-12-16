@@ -132,3 +132,16 @@ def test_a_qualified_call_does_not_pull_in_another_class_file(tmp_path):
                                       "  opserr << \"SoilBase::f\";\n  SoilBase::g();\n  return k;\n}\n"),
     })
     assert out == [], out
+
+
+def test_flags_an_element_load_buffer_wp283(tmp_path):
+    """The pre-WP-283 Beam3dPartialUniformLoad: getData() filled a class static,
+    read by forceBeamColumn frames on the threaded update loop."""
+    hdr = ("class Beam3dPartialUniformLoad : public ElementalLoad {\npublic:\n"
+           "  const Vector &getData(int &type, double loadFactor);\n"
+           "private:\n  static Vector data;\n};\n")
+    where = "SRC/domain/load/Beam3dPartialUniformLoad"
+    out = _run(tmp_path, hdr, where=where)
+    assert len(out) == 1 and "'data'" in out[0], out
+    fixed = hdr.replace("static Vector data;", "static thread_local Vector data;")
+    assert _run(tmp_path, fixed, where=where) == []

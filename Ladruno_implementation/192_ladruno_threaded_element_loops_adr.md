@@ -255,3 +255,104 @@ once the factorization shrinks.
   use `profiler start -perStep` to time a threaded run.
 * Hyper-Threading: the 8-thread row shares 4 physical cores per rank; most of its gain over
   4 threads is in the tangent/residual loops.
+
+## 9. Addendum — WP-283: LadrunoMembrane on the threaded loops
+
+**Context.** The YOO Guayaquil RevB nonlinear deck (16 threads) threaded only its
+ASDShellQ4 walls (44 993 of 113 303 FE_Elements). The slab `LadrunoMembrane`s ran
+serial in place because the class had no opt-in. The flagged hazard: a membrane
+holds a raw `Element*` to each supporting frame (`CachedFrameInfo::framePtr`) and
+calls `frame->addLoad()` on it. In a threaded loop that would be one element
+writing into another while the other is computed on another thread. And the
+pointer is resolved once, so a frame removed and re-added under the same tag (the
+RevB beam-hinge replay) leaves it dangling; it worked only because the allocator
+returned the freed block.
+
+**Decision: the cross-element write stays where it already is, on the serial
+`Domain::applyLoad` path, and the opt-in is state-dependent.** Choices weighed:
+(a) defer the write to a serial pre-pass before the parallel loop, (b) the frame
+pulls its slab load, (c) prove the existing write never meets a parallel loop.
+(c) holds by reading the code, with one fence added:
+
+1. *Where the membrane writes into a frame.* Only in `LadrunoMembrane::addLoad`,
+   called by `LoadPattern::applyLoad` from `Domain::applyLoad`, which zeroes every
+   element's load and then applies every pattern, serially, before
+   `Domain::update` and before any integrator forms a tangent or residual. No
+   threaded loop (update, tangent, residual, commit) calls `addLoad`, `zeroLoad` or
+   `addInertiaLoadToUnbalance`. The membrane's update / form / commit paths touch
+   only its own state, its own nodes' trial state (read) and its own material.
+2. *What the frame keeps.* `ForceBeamColumn3d/2d` keep the `ElementalLoad*` they
+   are given (`eleLoads[]`) and read it (`getData`, which writes the load's own
+   member `data`) during their own state determination, possibly on a worker. Each
+   `Beam*PartialUniformLoad` the membrane creates goes to exactly one frame, and
+   the membrane never reads it again; so it has one reader. The loads are freed in
+   the membrane's `zeroLoad`, which `Domain::applyLoad` runs before any `addLoad`,
+   so no frame reads a freed load. The deck order (membrane before or after its
+   frames) changes none of this.
+3. *The fence.* The lazy `resolveAndBuildTransfer()` reads OTHER elements
+   (`Domain::getElement`, the frame's node pointers, `setResponse("localAxes")`,
+   which allocates a Response) and prints (`opserr`). It runs from `update`,
+   `getTangentStiff`, `getInitialStiff`, `getMass` and `getResistingForce` while
+   `m_framesResolved` is false. So `ladrunoThreadSafeUpdate()` / `Form()` answer
+   **true only once the transfer is resolved** (and the geometry is valid, and the
+   NDMaterial, if any, answers true). An unresolved membrane runs serially in its
+   place, resolves there, and is threaded from the next loop on. In practice the
+   first `applyLoad` resolves every loaded membrane before the first threaded
+   loop. The WP-222 memo stores are already mutex-guarded.
+
+(a) and (b) would add a pass or a frame-side protocol to guard a write that no
+threaded loop can reach.
+
+**A real race on the frame side, found by the test: the load classes' shared
+`data` buffer.** Every element-load class under `SRC/domain/load`
+(`Beam3dPartialUniformLoad`, `Beam3dUniformLoad`, `Beam2d*`, `SelfWeight`,
+`SurfaceLoader`, 15 classes) returned `getData()` through a CLASS-wide
+`static Vector data`. A `forceBeamColumn` re-reads its `eleLoads[]` through
+`getData()` in its own `update()` (`computeSectionForces`, `computeReactions`), so
+two loaded frames updating on two threads filled ONE buffer, and a frame could
+read another frame's load intensities. The bug predates WP-283: WP-192 opted
+`ForceBeamColumn3d` in without auditing its loads. It shows as soon as two
+loaded frames share a threaded run, and every membrane-loaded floor has that.
+Measured: with partial trapezoidal `eleLoad`s on 17 forceBeamColumn beams and
+no membrane, the update loop alone (`LADRUNO_THREADS_LOOPS=1`) at 4 threads
+disagrees with 1 thread; with the fix it is bit-identical. **Fix:** `data` is
+`static thread_local` in all 15 classes (`// Ladruno WP-283`). The caller reads
+the returned reference on the same thread immediately, so the change is
+invisible serially. The quirk lint's `thread-class-static` rule now scans every
+header under `SRC/domain/load` (15 findings on the pre-WP-283 tree, 0 after).
+This is not the WP-260f MKL `dgesv` quirk: pinning `MKL_NUM_THREADS=1` did not
+remove the difference.
+
+**The stale pointer is gone.** `CachedFrameInfo` keeps the frame TAG and its two
+end-node tags at resolve time, never an `Element*`. `addLoad` resolves every frame
+by tag (`lookupFrames`: one `Domain::getElement` per frame per call). A frame
+missing from the Domain is an error (`addLoad` returns -1 with a message, instead
+of writing into freed memory). A frame whose end nodes differ from those the
+transfer was built on triggers one re-resolution, serially, inside `addLoad`.
+Caveat: a frame re-added on the SAME nodes with a different `geomTransf` keeps the
+cached local axes. The replay re-adds with the same transformation; re-reading
+the axes at every `addLoad` (one Response allocation per frame per step) was not
+judged worth it.
+
+**Verification.** `tests/test_wp283_membrane_threads.py`: a 3 × 2-bay floor
+(forceBeamColumn columns and beams, a `-stiff` membrane per bay with mass).
+Stages: gravity through the slabs (static), ground motion (transient, Rayleigh),
+then a loaded interior beam removed and re-added under its tag as
+`elasticBeamColumn` (another class, so the freed block is not reused), more
+shaking, and a static stage. The full-field digest is identical at 1 / 2 / 4
+threads. Before the replay every element is threaded (no "run serially in place"
+and no "PARTLY threaded"). After the replay the vertical reactions sum to the
+full slab load (the re-added beam received its share). On the pre-WP-283 engine
+the same test fails (see the PR).
+
+**Still serial in the RevB deck** (from the code; the deck itself was not run
+here):
+
+| Class | What blocks the opt-in |
+|---|---|
+| `ElasticTimoshenkoBeam3d` | No opt-in. Class-wide `static Matrix theMatrix` / `static Vector theVector` returned by every getter, and function-local statics on the state paths (`klTot`, `ug` in the geometric-nonlinear tangent, `Raccel`, `accel`, `v1`/`v2`). Needs the WP-195 treatment (`static thread_local` pools or per-instance buffers) plus a check that nothing prints on update. |
+| `ElasticBeam3d` (`elasticBeamColumn`, if present) | No opt-in. Class-wide `static Matrix K`, `static Vector P`, `static Matrix kb`. Same fix. |
+| `LadrunoIMKBeam` (33003) | Not the element: it opts in when every hinge law does (`theMat[4]`, `theBiaxialMat[2]`, `theShearMat[2]`). Uniaxials that opt in: Elastic, Bilin, ModIMKPeakOriented, Hysteretic, Parallel, Viscous, ASDSteel1D, ASDConcrete1D, LadrunoUniaxialJ2, LadrunoCohesiveHinge, LadrunoRebarBuckling. IMKBilin, IMKPeakOriented, IMKPinching and ModIMKPinching do not. A RevB hinge law outside that list keeps every IMK beam serial: audit that material. |
+| `zeroLength` hinges | Opts in unless a `-damp` Damping object is set, the ADR-96 `ladrunoDisabled` flag is set, or any material (including the Rayleigh twin materials under `-doRayleigh 2`) does not opt in. Same material question as the IMK beam. |
+| `forceBeamColumn` frames | Refused unless the transformation is `Linear` (PDelta and Corotational refuse), the integration is Lobatto or Legendre (HingeRadau and the like refuse), there is no Damping object, and every section opts in. |
+| `LadrunoMembrane` with `-mat` | Threaded only when the NDMaterial opts in (PlaneStress wrapping an opted-in 3D material does; `-stiff E nu t` needs nothing). |

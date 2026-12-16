@@ -76,7 +76,7 @@ class ShellThermalAction : public ElementalLoad
   double Temp[9]; //Initial Temperature 
   double TempApp[9]; // Temperature applied
   double Loc[9]; // Location through the depth of section
-  static Vector data; // data for temperature and locations
+  static thread_local Vector data;  // Ladruno WP-283: getData() runs on threaded element loops // data for temperature and locations
   int ThermalActionType;
 
   //--Adding a factor vector for FireLoadPattern [-BEGIN-]: by L.J&P.K(university of Edinburgh)-07-MAY-2012-///

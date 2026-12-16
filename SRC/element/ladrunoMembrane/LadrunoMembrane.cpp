@@ -699,7 +699,8 @@ LadrunoMembrane::resolveAndBuildTransfer(void)
 
     CachedFrameInfo info{};
     info.frameTag = fTag;
-    info.framePtr = fEle;
+    info.frameNodeTagI = ndI->getTag();   // Ladruno WP-283: tags, never an Element*
+    info.frameNodeTagJ = ndJ->getTag();
     info.length = L_k;
     info.vx = {dx / L_k, dy / L_k, dz / L_k};
 
@@ -1166,8 +1167,9 @@ LadrunoMembrane::resolveAndBuildTransfer(void)
       // a frame node lying on the panel that is not an external node gets no
       // in-plane stiffness: say so (the bridge adds it with -diaphragmNodes)
       for (const auto &fi : m_frameInfos) {
-        if (fi.framePtr == nullptr) continue;
-        Node **fN = fi.framePtr->getNodePtrs();
+        Element *fE = theDomain->getElement(fi.frameTag);   // Ladruno WP-283
+        if (fE == nullptr) continue;
+        Node **fN = fE->getNodePtrs();
         for (int e = 0; e < 2; ++e) {
           int ext = (e == 0) ? fi.extNodeI : fi.extNodeJ;
           if (ext >= 0 || fN == nullptr || fN[e] == nullptr) continue;
@@ -1472,6 +1474,71 @@ LadrunoMembrane::zeroLoad(void)
   m_appliedGlobalTraction = {0.0, 0.0, 0.0};
 }
 
+// Ladruno WP-283. Resolve every supporting frame by tag, in m_frameInfos
+// order. A frame whose end nodes are no longer the ones the transfer was built
+// on (removed and re-added on other nodes) triggers one re-resolution; a frame
+// missing from the Domain is an error. Serial callers only (addLoad).
+int
+LadrunoMembrane::lookupFrames(std::vector<Element *> &frames)
+{
+  Domain *theDomain = this->getDomain();
+  if (theDomain == nullptr) {
+    return -1;
+  }
+  for (int pass = 0; pass < 2; ++pass) {
+    bool stale = false;
+    frames.assign(m_frameInfos.size(), nullptr);
+    for (std::size_t k = 0; k < m_frameInfos.size(); ++k) {
+      const CachedFrameInfo &fi = m_frameInfos[k];
+      Element *f = theDomain->getElement(fi.frameTag);
+      if (f == nullptr) {
+        opserr << "LadrunoMembrane::addLoad - supporting frame element " << fi.frameTag
+               << " is no longer in the Domain (membrane " << this->getTag() << ")\n";
+        return -1;
+      }
+      const ID &ext = f->getExternalNodes();
+      if (ext.Size() < 2 || ext(0) != fi.frameNodeTagI || ext(1) != fi.frameNodeTagJ) {
+        stale = true;
+      }
+      frames[k] = f;
+    }
+    if (!stale) {
+      return 0;
+    }
+    if (pass == 1) {
+      break;
+    }
+    m_framesResolved = false;
+    if (this->resolveAndBuildTransfer() < 0) {
+      return -1;
+    }
+  }
+  opserr << "LadrunoMembrane::addLoad - supporting frames of membrane " << this->getTag()
+         << " changed end nodes and could not be re-resolved\n";
+  return -1;
+}
+
+bool
+LadrunoMembrane::ladrunoThreadSafeUpdate(void) const
+{
+  // Unresolved: update()/getTangentStiff()/getResistingForce() would run
+  // resolveAndBuildTransfer() -- Domain lookups, frame setResponse(), opserr --
+  // so it must run serially in its place (WP-192 per-element opt-in).
+  if (!m_geometryValid || !m_framesResolved) {
+    return false;
+  }
+  return m_theMaterial == nullptr || m_theMaterial->ladrunoThreadSafeUpdate();
+}
+
+bool
+LadrunoMembrane::ladrunoThreadSafeForm(void) const
+{
+  if (!this->ladrunoThreadSafeUpdate()) {
+    return false;
+  }
+  return m_theMaterial == nullptr || m_theMaterial->ladrunoThreadSafeForm();
+}
+
 int
 LadrunoMembrane::addLoad(ElementalLoad *theLoad, double loadFactor)
 {
@@ -1479,6 +1546,14 @@ LadrunoMembrane::addLoad(ElementalLoad *theLoad, double loadFactor)
     if (this->resolveAndBuildTransfer() < 0) {
       return -1;
     }
+  }
+  // Ladruno WP-283: the frames are looked up by tag on every call (never a
+  // cached Element*, which a remove + re-add of the frame leaves dangling).
+  // addLoad() runs on the serial Domain::applyLoad path, so these writes into
+  // other elements never overlap a threaded element loop.
+  std::vector<Element *> frames;
+  if (this->lookupFrames(frames) < 0) {
+    return -1;
   }
 
   int type = 0;
@@ -1541,7 +1616,8 @@ LadrunoMembrane::addLoad(ElementalLoad *theLoad, double loadFactor)
       continue;
     }
     const auto &fInfo = m_frameInfos[seg.frameIdx];
-    if (fInfo.framePtr == nullptr) {
+    Element *frame = frames[seg.frameIdx];
+    if (frame == nullptr) {
       continue;
     }
 
@@ -1565,13 +1641,13 @@ LadrunoMembrane::addLoad(ElementalLoad *theLoad, double loadFactor)
           0, wya, wza, wxa, seg.aOverL, seg.bOverL, wyb, wzb, wxb, fInfo.frameTag);
       ElementalLoad *rawPtr = ptr.get();
       m_activeBeamLoads.push_back(std::move(ptr));
-      fInfo.framePtr->addLoad(rawPtr, 1.0);
+      frame->addLoad(rawPtr, 1.0);
     } else {
       auto ptr = std::make_unique<Beam2dPartialUniformLoad>(
           0, wya, wyb, wxa, wxb, seg.aOverL, seg.bOverL, fInfo.frameTag);
       ElementalLoad *rawPtr = ptr.get();
       m_activeBeamLoads.push_back(std::move(ptr));
-      fInfo.framePtr->addLoad(rawPtr, 1.0);
+      frame->addLoad(rawPtr, 1.0);
     }
 
     double areaSeg = 0.5 * (seg.waUnit + seg.wbUnit) * seg.length;
