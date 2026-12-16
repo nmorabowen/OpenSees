@@ -1,11 +1,115 @@
-# WP-232n — verification plan for the FE–MPM seam (232n-V, Round 1)
+# WP-232n — verification plan for the FE–MPM seam (232n-V, Rounds 1 and 2)
 
-Status: **proposed** by 232n-V, 2026-12-16, on `wp/232n-mpm-fe-seam` @ `76236b922`. Nothing here has
-run. The gate table N0–N13 and its bands are the brief's (`.claude/skills/ladruno-mpm/references/wp-briefs.md`,
+Status: Round 1 **proposed** by 232n-V, 2026-12-16, on `wp/232n-mpm-fe-seam` @ `76236b922`; Round 2
+(this revision, on the frozen interface @ `b70b9f9b1`) adds the oracle, the R5 measurement and the
+decks, and folds in the freeze rulings (§0). No seam number has run: the seam C++ is not built.
+The gate table N0–N13 and its bands are the brief's (`.claude/skills/ladruno-mpm/references/wp-briefs.md`,
 "## 232n"), quoted, never widened; this plan only fixes the parameters the brief leaves open, and
-says why for each. 232n-V never reads the seam's C++; the oracle (N0) is written in Round 2 from
+says why for each. 232n-V never reads the seam's C++; the oracle (N0) is written from
 `tests/mpm_seam_interface.md` alone, and the FE decks use only stock or fork elements through
 their documented commands.
+
+## 0. Round 2: the rulings, what the frozen interface settles, and what was measured
+
+### 0.1 The freeze rulings (interface §12) and where this plan follows them
+
+| Ruling | Effect on this plan |
+|---|---|
+| 1. The carried slip s, both enforcements | Risk R8 is retired by design: a penalty tie keeps K·s across steps. N4's hold steps stay in the deck as the check that it does (the settlement change over 5 holds ≈ 0). |
+| 2. AL λ carried, never reset at a support change | N2 runs AL with 3 holds as planned (R1). The oracle's case D/E and N0 (ii)'s AL leg check the carry. |
+| 3. `ELE_TAG_LadrunoMPMSeamTie` = 33029, files in `SRC/element/ladrunoMPMSeamTie/` | Nothing to do here. (Interface §2.1 still says `ladrunoMPMPoint/`; the ruling wins.) |
+| 4. Additions: `-remove`; tie rows only under `renormalize`; user SPs/MPs/loads on grid nodes refused; fully fixed FE nodes exempt from N-K4; DisplacementControl without cutting | N13 uses `-remove` (§N13). No deck sets `mpm emptyNodes`. N13's fixed pile base node is in no row (exempt). |
+| 5. s and λ not co-rotated | N7's 3D deck has rigid translation only, no spin, so the limit is not exercised by a gate. Noted, not tested. |
+| 6. NeDo's reads folded in (tag order, zero-slot fill, side-effect-free `-k auto`) | N12 (reported) adds PARDISO iparm[13], iparm[6] and MUMPS's counts on one seam deck: N5b′ r1 is the natural one. |
+| 7. N0 on each basis's natural support, each with one node dropped | §2 below: 2×2 / 2×2×2 for `linear` and `gimp` (a point), 3×3 / 3×3×3 for `bspline2`, plus `bspline3` 4×4×4 for nr = 198. |
+| 8. N6's per-step identity on unfolded seam nodes; folded count recorded | Folded seam nodes in these decks: N2 `bspline2` (the interface corners at x = 0 and 4, within reach of the `xmin` / `xmax` roller faces); N3's `bspline2` pulse leg (the seam nodes at y = 0 and 2h sit on the `ymin` / `ymax` faces). Every other deck is `linear` or `gimp` and folds nothing. The harness records the count per deck. |
+| 9. N2 nested h/6 mesh, AL | As planned (`n2_seam … mesh offset`). The non-nested 2h/3 run is kept as a reported row. |
+| 10. N8's points held for the owner | No N8 deck is written. N8's section below is unchanged and nothing depends on it. |
+
+### 0.2 What the frozen interface settles of S1–S13
+
+| Q | Settled by | Answer, as this plan uses it |
+|---|---|---|
+| S1 | §1.1, §1.2, ruling 4 | `-free` is a row of its own; a row is deleted by `mpm seam <name> -remove` between `mpm analyze` calls, so N13 removes `pile0` and adds `pile`. `-free` on a node outside the particles is accepted (tally index 3 counts it, index 4 counts the ones that mattered). |
+| S2 | §2.1, §2.2, ruling 3 | One element per FE node, tag 33029; nodes [c, a_1 … a_M] in tensor order; ID = every DOF of c, then ndm per kept grid node; nr = ndf_c + ndm·M. |
+| S3 | §2.3 | Weights at x = X + u_n (committed); zero weights dropped; kept = mode-A cutoff on the nodal mass (image mass on a `fix` face); renormalised N = S/Σ_kept. B-spline folding applies to seam supports in the engine (N2 checks it); the oracle covers unfolded supports only. |
+| S4 | §2.4–§2.8, rulings 1–2 | t = K(s + g) + λ with g the step increment of slip; s carried in both enforcements; AL: λ ← λ + K s at commit, never reset at a support change; P = Bᵀt, OpenSees sign. |
+| S5 | §2.9, §6.2 | `-k auto`: α × the max assembled particle K0 diagonal over the kept support nodes and tied components, read once at birth, frozen. Per tie: `mpm debug seam ties`. |
+| S6 | §6.1, §6.3 | `mpm debug seam` (19 doubles) and `mpm debug seamCheck <scale>` (the N0 hook). |
+| S7 | §4.2, ruling 4 | Under DisplacementControl the Domain time is the solved λ; no step cutting. N8 only; held. |
+| S8 | §4.1 | "Inside the particles": the FE node's cell holds particle **centres** whose mass exceeds c_m·max m_p. By that rule no deck here needs a `-free` row except N13: every untied FE node of N2–N5 lies in an empty cell row or outside the grid. |
+| S9 | §2.3 item 1, §4.3 (b) | A seam node outside the closed grid box refuses the step; on the outer face it is admitted. An untied FE node outside the grid is not "inside" and is admitted. |
+| S10 | §3 step 5, §7 "Base" | FE committed disp/vel/accel persist through every step, so `setNodeVel … -commit` is honoured in transient mode A; FE nodal mass has its graph slots (WP-305). Rayleigh on FE elements is not addressed; N3 uses none. |
+| S11 | §9 (N6 row) | Reactions ← `reactions` + `nodeReaction` on grid tags from `mpm info gridNodeTags` and on FE nodes. |
+| S12 | §3 | Seam supports and g0 captured after the particle supports and before P2G; a failed attempt re-runs 1–12 from the unchanged state. |
+| S13 | §5 | Pack 8 carries rows and, per tie, K, s, λ, t_conv, g_conv. |
+
+### 0.3 Round-2 deliverables
+
+| File | What | Status |
+|---|---|---|
+| `tests/mpm_seam_reference.py` | N0 oracle: weights, gap, s, force, tangent, commit (penalty and AL), `-k auto`; `n0_cases()` (i)/(i-b); `bar_newton()` (ii); `expected_from_seamcheck(record, ndm, scale, dofs)` for the harness; `--selftest` | **227/227 checks pass**, every §8 worked example A–G to rel 1e-12 |
+| `tests/mpm_seam_r5_softness.py` | R5: particle (ppc 2) against 2×2×2 Gauss on N5b′'s geometry | run, §0.4 |
+| `tests/mpm_seam_decks.py` | every deck of §1 except N8 (seam decks and FE references), a Python runner, a Tcl emitter, the gate evaluators; `list` prints the run-time estimates | written; only the small FE references smoke-run (§0.5) |
+
+### 0.4 R5, measured: the particle soil is 1–2 % softer, not 25 %
+
+At its first step from rest, `linear` ppc-2 MPM is the trilinear hex integrated at the cells'
+quarter points (ξ = ±½, weight h³/8), where `stdBrick` uses ±1/√3. One element's pure-bending
+energy is 25 % lower under the quarter-point rule (checked in the script), which is where Round 1's
+"up to 25 % softer" came from. The pile does not see that number, however: the soil around a
+laterally loaded pile deforms mostly in low-order modes that both rules integrate nearly alike, so
+the global softness is an order of magnitude smaller. `tests/mpm_seam_r5_softness.py` solves N5b′ /
+N5c′'s geometry (same lattice, BCs, ties, K and Timoshenko pile; only the soil quadrature differs):
+
+| head | h | u_head Gauss (m) | u_head particle (m) | Δu | M Gauss | M particle | ΔM |
+|---|---|---|---|---|---|---|---|
+| free (N5b′, M = max) | D | 6.7243e-4 | 6.8567e-4 | **+1.97 %** | 59.44 | 60.27 | +1.38 % |
+| free | D/2 | 9.5320e-4 | 9.6443e-4 | +1.18 % | 66.35 | 66.61 | +0.39 % |
+| free | D/3 | R5_R3_FREE |
+| fixed (N5c′, M = head) | D | 3.8362e-4 | 3.8820e-4 | +1.19 % | 130.73 | 131.76 | +0.79 % |
+| fixed | D/2 | 4.8910e-4 | 4.9271e-4 | +0.74 % | 150.23 | 150.86 | +0.42 % |
+| fixed | D/3 | R5_R3_FIXED |
+
+**Finding.** The quadrature softness alone takes at most 2.0 percentage points of N5b′'s 10 %
+head-displacement band (one fifth of it, at h = D) and at most 1.4 points of the 15 % moment
+band; N5c′'s share is smaller still (1.2 and 0.8 points). It shrinks with h. It is not a
+material share of either band by itself, but it is one-sided (the MPM side is always softer), so
+an N5b′ miss at r1 that is positive and near the band edge has this much of its explanation
+already. No re-band is proposed.
+
+Cross-check of the measurement itself: the script's Gauss model at h = D reproduces OpenSees's
+own `stdBrick` + `LadrunoEmbeddedNode` + `ElasticTimoshenkoBeam` deck (`n5b_fe`, build
+`f37e2ff19`): u_head 6.7243e-4 (free) and 3.8362e-4 (fixed), M_max 59.44, to all printed digits.
+
+### 0.5 What was run in Round 2 (nothing heavy)
+
+- The oracle's self-test, and `bar_newton` (N0 (ii): 4–5 Newton iterations per step, residual
+  ≤ 1e-10 absolute on forces of 100).
+- R5 at all three rungs (numpy + SciPy sparse; r3 is ~95 k DOF).
+- Smoke runs of the light FE references through `dist\bin\OpenSees.exe` (build `f37e2ff19`, the
+  main checkout's, not this branch's): `n5b_fe` r1 free/fixed, `n5a_fe` h = 1 and 0.25, `n4_fe`
+  h = B/16 (settlement 2.513 mm), `n3_fe_freq` (period 6.400664 against the closed-form lumped
+  Newmark period 6.400664, rel 3e-10, so `n3_discrete_period` is right). No seam deck ran.
+
+### 0.6 Where the interface was ambiguous for the oracle (questions for the orchestrator)
+
+- **Q-O1.** The `seamCheck` record (§6.3) carries neither the tied components (`-dofs`) nor ndm
+  nor the scale. The oracle takes all three from the harness (`expected_from_seamcheck(record,
+  ndm, scale, dofs)`). Should the record carry the tied mask, so a `-dofs` row is checked from the
+  record alone?
+- **Q-O2.** §2.9 pushes c₀ by the committed rotation and uses the committed V_p. Every oracle birth
+  is from rest (R = I, V = V₀), so that branch is not covered. Is a mid-analysis birth with
+  `-k auto` (N13 uses a numeric K) meant to be inside N0, or is it left to N13 and the code review?
+- **Q-O3.** §2.3 item 4's `imageCutoffMass(m_a)` is read as m_a away from any `fix` face (N0's
+  stated scope). Confirm that it is the identity there.
+- **Q-O4 (R11, not ruled in §12).** N0 (ii) "three Newton steps" is read as three load steps, each
+  converged, compared state by state at rel 1e-12; the per-iterate comparison would need the
+  oracle to reproduce D1.6's non-consistent tangent (it uses a finite-difference element tangent,
+  which changes the iterates, not the converged state). Rule on the reading.
+- **Q-O5.** N0 (ii)'s truss node is SP-fixed in y and tied in y (default `-dofs`): a tie on an
+  SP-fixed FE DOF. Nothing in §1.3 refuses it and the oracle admits it. Confirm it is admitted (or
+  the deck switches to `-dofs 1`).
 
 Conventions used below:
 - Units: kN, m, s, kPa, t/m³; plane strain thickness 1.
@@ -350,7 +454,49 @@ reported (the R3F squeeze), not gated."
   shear and moment after stage 1.
 - **Runtime.** 9.7 k particles, ~40 steps, ~5 min, box.
 
-## 2. N0 — the oracle plan (`tests/mpm_seam_reference.py`)
+## 2. N0 — the oracle (`tests/mpm_seam_reference.py`)
+
+**Round 2, as built** (this replaces the Round-1 proposal below where they differ):
+
+- **(i) / (i-b), `n0_cases()`.** Grid origin 0, h = 1; one `mpm particle` at every non-emptied
+  cell centre (V₀ = h^ndm, ρ = 1, l_p = h/2, ElasticIsotropic E = 1000, ν = 0.25); one FE node, no
+  load, no SP; `mpm seam s -nodes <it> [-dofs …] -k 1e6 | auto`; then `mpm debug seamCheck 1e-3`
+  before any step (birth at rest: g0 = 0, s = λ = 0). Each case lists its inputs and the expected
+  lattice ids, raw S, N, K, P and Kmat.
+  - 2D, FE node at (2.37, 2.39) in a 4 × 4 grid: `linear`, `gimp` (a point) and `bspline2`, each
+    full and with node (3, 3) dropped (its four cells emptied; raw weight 0.144 / 0.150, so
+    `SEAMRAWS` moves P and K by more than 10 %); `linear` also under `-k auto`.
+  - 3D, FE node at (2.37, 2.39, 2.22) in a 4 × 4 × 4 grid: the same three bases, full and with
+    node (2, 2, 2) dropped (its eight cells emptied; raw weight 0.30 / 0.26); `linear` under
+    `-k auto`.
+  - (i-b): a 2D beam node (ndf 3) under `linear`, under `bspline2` with the drop, and under
+    `linear -dofs 2`; a 3D beam node (ndf 6) under `linear`, `gimp` with the drop, `bspline2`,
+    and `bspline3` in a 6 × 6 × 6 grid at (3.37, 3.39, 3.22): M = 64, nr = 198, §7's maximum.
+  - Each support is the basis's natural one (ruling 7), and each `*_drop` case drops exactly one
+    support node (asserted).
+- **(ii), `bar_newton()`.** Changed from Round 1, which had the tie weights wrong (½ on (4, 0) and
+  (4, 2) is not what a node at (4, 1) gets with h = 1). Grid origin (0, 0), h = 1, cells (5, 2),
+  `linear`; body box [0, 4] × [0, 2], ppc 2 (32 particles), E = 1000, ν = 0, ρ = 1; `mpm fix xmin
+  x`, `ymin y`, `ymax y`. FE: 5 nodes at x = 4 … 8, y = 1, each `fix … 0 1`; 4 `truss` A = 2 on
+  `uniaxialMaterial Elastic 1000`. `pattern Plain` on `timeSeries Path -time {0 1 2 3} -values
+  {0 1 1.5 3}`, `load 5 -33.333… 0`. `mpm seam bar -nodes 1` (default `-k auto`, penalty; and
+  `-enforce al`). `integrator LoadControl 1`, `mpm analyze 1 1.0` three times. The tie is born on
+  node (4, 1) alone (M = 1, x on the node), and from step 2 on the node sits in cell 3 with M = 2,
+  so the support changes and g0's re-capture matters. K resolves to 9.375e5. The unequal load
+  increments matter under AL: with a linear series the Uzawa kick λ + K s equals the next load
+  increment exactly, g = 0 from step 2, and a wrong λ carry could hide. Compared after each step at
+  rel 1e-12: particle x, F, σ, V; FE displacements; the tie's support, g, t, s, λ.
+- **The harness hook.** `expected_from_seamcheck(record, ndm, scale, dofs=None)` parses the flat
+  §6.3 record, recomputes P and Kmat from its own N, g0, K, s, λ, and returns the relative errors
+  and whether every untied / rotational row and column is exactly 0.0.
+- **Self-test.** `python3.12 tests/mpm_seam_reference.py --selftest`: §8 A (both `linear` and
+  `gimp`), B, C (with ndf 6 and `-dofs 2`), D (AL and penalty, commit), E (the crossing, the Uzawa
+  kick and SEAMNOG0's +1000), F (`-k auto` 1.6e6 and 1.2e6), G (B-spline products, the drop); for
+  every N0 case the partition of unity, exact zero rows, square nr, the record round trip, dP/du =
+  K by central differences, SEAMRAWS's visibility; nr = 198; and the bar's equilibrium (tie force
+  = applied load, grid side = −FE side) under both enforcements. 227 checks, all pass.
+
+**Round 1's proposal** (kept for the record):
 
 The brief fixes: "(i) the tie's force and tangent for one FE node in a 3×3 support under `linear`, `gimp`
 (as a point) and `bspline2`, with one support node dropped and the weights renormalised; (i-b) the same
@@ -497,6 +643,9 @@ at or above their recorded values.
   - At h = D, with the steep near-pile field, this alone may eat most of the 10 % band.
   - In Round 2, before any seam number, a numpy diagnostic (`tests/mpm_seam_quadrature_gap.py`)
     solves the r1 / r2 models with both rules and reports the predicted gap.
+  - **Measured in Round 2 (§0.4): the risk was overstated.** The 25 % is one element's bending
+    energy; on N5b′'s pile the particle soil is softer by +2.0 % (u) / +1.4 % (M) at h = D and less
+    at finer h. Low, not high.
 - **R6 — N5a's fine reference (medium).** A tied line ending in the soil has an end singularity, so
   the FE head displacement may converge slowly. The FE ladder (h_FE = 1 … 0.0625) is run first,
   and the gate is reported ill-posed if FE itself at h = 0.25 misses FE at 0.0625 by more than
@@ -511,7 +660,8 @@ at or above their recorded values.
     (s = h/2 = 0.125 m, s/B = 0.0625), the two differ in model form, so s/B = 0.1 may also sit
     near the band.
   - The record depends on BLAS, so both legs must run on one build.
-- **R8 — a penalty tie force that is not carried between steps (medium).** If g0's re-capture
+- **R8 — a penalty tie force that is not carried between steps (retired by ruling 1: the tie
+  carries s; N4's holds still show it).** If g0's re-capture
   zeroes the penalty force at each step start, every step re-opens a gap F/K: the FE side creeps
   by ~n·F/K over n steps. Under AL, a λ reset at each support change gives a force jump at every
   cell crossing (N8). At α = 1e3 this is ~1e-4 per step in N4 and negligible in N8, but it is
@@ -526,7 +676,31 @@ at or above their recorded values.
   push, bit for bit. I gate on converged per-step states and report the iterates. The
   orchestrator should rule.
 
-## 5. FE reference decks and files (Round 2)
+## 5. FE reference decks and files
+
+**Round 2, as built.** Every deck is a function in `tests/mpm_seam_decks.py` (`list` prints them
+with their estimates; `run <deck> …` executes one through `opensees` and writes a JSON record;
+`tcl <deck> …` prints it for OpenSees.exe). The orchestrator runs them, one at a time:
+
+| Deck | Gate | Rungs | Estimate |
+|---|---|---|---|
+| `n2_seam` | N2 | `linear` / `bspline2` × matching / offset (AL); non-nested and penalty reported | < 10 s each, box |
+| `n3_freq_seam`, `n3_fe_freq` | N3 | `gimp`, h = 0.5, 3000 steps (3 periods: the Round-1 2500 steps gave only two downward crossings) | < 1 min / seconds, box |
+| `n3_pulse_seam` | N3 | h = 1, 0.5, 0.25 × `bspline2` (gate), `linear`, `gimp` | seconds each, box |
+| `n4_seam` | N4 (Q), N6 (G), N10 (T) | h = 0.5, 0.25, 0.125 | 10 s / 40 s / 2–4 min, box |
+| `n4_fe` | N4 | h_FE = B/16, B/32, B/64, B/128 | 2 s / 5 s / 30 s / 2–4 min (~6 GB), box |
+| `n5a_seam`, `n5a_fe` | N5a | h = 1, 0.5, 0.25; FE ladder 1 … 0.0625 | ≤ 2 min, box |
+| `n5b_seam` (`--head free|fixed`) | N5b′, N5c′ | h = 1 (box, ~1 min), 0.5 (~10 min), 1/3 (15–40 min, 3–6 GB) | r2, r3 esmeralda |
+| `n5b_fe` | N5b′, N5c′ | h = 1, 0.5, 1/3 | seconds to < 2 min, box |
+| `n13_seam` (`--born after|control|start`) | N13 | h = 1 | ~5 min, box |
+
+The FE wall reference (`n5a_fe`) ties each wall node to its coincident soil node through
+`LadrunoEmbeddedNode <t> <c> 4 <quad nodes> -shape 0 0 0 1 -k K` (the explicit-host form), which
+is the Round-1 "-host <quad> -shape" tie without the parser's host lookup. The Round-1 file names
+`tests/mpm_seam_fe_reference.py`, `tests/mpm_seam_quadrature_gap.py`, `tests/test_mpm_seam_reference.py`
+and `tests/mpm_seam_cases.txt` were folded into the three files of §0.3.
+
+**Round 1's table** (kept for the record):
 
 | File | What |
 |---|---|
