@@ -45,33 +45,9 @@
 #include <profiler/Profiler.h>
 #include <profiler/ProfilerMacros.h>   // Ladruno WP-260a: coarse compute/scatter split
 #include <vector>
-#include <cstdlib>
 #include <string.h>
 
 namespace {
-
-// Temporary R18-2 sweep helper: reads LADRUNO_TANGENT_CHUNK (clamped to
-// [16, 8192]) if set, else uses default formula. Will be locked after the
-// in-fork {768, 512, 256} sweep at 4T and 12T on esmeralda.
-int
-ladrunoResolveChunkSize(int nThreads, int kind)
-{
-  if (kind == LADRUNO_FE_TANGENT) {
-    static int envChunk = -1;
-    if (envChunk < 0) {
-      envChunk = 0;
-      const char *e = std::getenv("LADRUNO_TANGENT_CHUNK");
-      if (e != nullptr && e[0] != '\0') {
-        long v = std::strtol(e, nullptr, 10);
-        if (v >= 16 && v <= 8192)
-          envChunk = static_cast<int>(v);
-      }
-    }
-    if (envChunk > 0)
-      return envChunk;
-  }
-  return (nThreads * 64 < 512) ? 512 : nThreads * 64;
-}
 
 // One parallel compute pass over a segment fes[0, n).
 struct LadrunoFECtx {
@@ -211,9 +187,12 @@ ladrunoThreadedFELoop(AnalysisModel *theModel, LinearSOE *theSOE,
     opserr << "\n";
   }
 
-  // Chunk: large enough to amortise the fork/join, small enough to bound the
-  // buffer (C x idSize^2 doubles: 512 x 24^2 x 8 B = 2.4 MB for shells).
-  const int C = ladrunoResolveChunkSize(nThreads, kind);
+  // Chunk: large enough to amortise the fork/join, small enough to keep the
+  // slot buffer L3-resident. R18-2 in-fork sweep {768, 512, 256} at 4T and 12T
+  // showed C = 256 wins across DP 20x20x10, DP 16x16x8, and HS 8x8x5 under
+  // parallel scatter while cutting slot RAM 3x (10.5 MiB vs 31.5 MiB on DP20).
+  const int C = parallelScatter ? 256
+                                : ((nThreads * 64 < 512) ? 512 : nThreads * 64);
   static std::vector<std::vector<double> > slots;   // master-owned; reused
   static std::vector<const double *> slotPtrs;      // master-owned; reused
   static std::vector<int> dims;

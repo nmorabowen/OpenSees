@@ -159,38 +159,13 @@ fillBucketStencilBody(int uIdx, void *c)
     cur[ow] = ranges[ow].begin;
 
   bool hasMissing = false;
-  if (isUnique) {
-    // R17-1: all in-range DOF IDs are distinct, so every active CSR slot k >= 0
-    // is distinct within this stencil. Emit in V1 storage order (j-outer, i-inner)
-    // so the scatter walks mColMajor sequentially with zero stride jumps.
-    for (int j = 0; j < nr; ++j) {
-      const int col = ids[j];
-      if (col < 0 || col >= soeSize)
-        continue;
-      const uint16_t jBase = static_cast<uint16_t>(j * nr);
-      for (int i = 0; i < nr; ++i) {
-        const int row = ids[i];
-        if (row < 0 || row >= soeSize)
-          continue;
-        if (halfStore && col < row)
-          continue;
-        const int32_t k = soe->locateEntry(row, col);
-        if (k >= 0) {
-          const int ow = (nOwners == 1) ? 0 : ownerOfRow[row];
-          const uint32_t pos = cur[ow]++;
-          bk[pos] = k;
-          bp[pos] = static_cast<uint16_t>(jBase + static_cast<uint16_t>(i));
-        } else if (k == -2) {
-          hasMissing = true;
-        }
-      }
-    }
-  } else {
-    // R17-1 fallback: duplicate in-range DOF IDs exist in this stencil, so two
-    // (i, j) pairs may target the same CSR slot k. Because CSR slots are row-
-    // partitioned, any colliding pairs share the same row and therefore the same
-    // owner bucket. Emit in exact stock V0 (i-outer, j-inner) order so within
-    // that owner bucket the adds happen in bit-identical stock order.
+  if (nOwners == 1 || !isUnique) {
+    // At nOwners == 1 (1T serial integrators / kill switch), getTangent() leaves
+    // K hot in L1d while A[] is L3-sized, so walking i-outer / j-inner keeps BOTH
+    // colA (during locateEntry) and A[] (during scatter) row-contiguous in L1/L2
+    // (R19-2) and is trivially bit-identical regardless of duplicate DOF IDs.
+    // At nOwners > 1 with duplicate DOF IDs (!isUnique, R17-1), i-outer / j-inner
+    // preserves exact stock V0 add order within each row-owner bucket.
     for (int i = 0; i < nr; ++i) {
       const int row = ids[i];
       if (row < 0 || row >= soeSize)
@@ -209,6 +184,68 @@ fillBucketStencilBody(int uIdx, void *c)
           bp[pos] = static_cast<uint16_t>(j * nr + i);
         } else if (k == -2) {
           hasMissing = true;
+        }
+      }
+    }
+  } else {
+    // R17-1 parallel V1 layout (nOwners > 1, all in-range DOF IDs distinct):
+    // Step 1: call locateEntry in i-outer / j-inner order into a tiny thread-local
+    // L1d-resident buffer so colA[rowStart..rowEnd] stays hot in L1 cache.
+    thread_local std::vector<int32_t> tlLocalK;
+    const size_t n2 = static_cast<size_t>(nr) * static_cast<size_t>(nr);
+    if (tlLocalK.size() < n2)
+      tlLocalK.resize(n2);
+    int32_t *lk = tlLocalK.data();
+
+    uint8_t rowValid[256];
+    int     rowOwner[256];
+    for (int i = 0; i < nr; ++i) {
+      const int r = ids[i];
+      if (r >= 0 && r < soeSize) {
+        rowValid[i] = 1;
+        rowOwner[i] = ownerOfRow[r];
+      } else {
+        rowValid[i] = 0;
+        rowOwner[i] = 0;
+      }
+    }
+
+    for (int i = 0; i < nr; ++i) {
+      if (!rowValid[i])
+        continue;
+      const int row = ids[i];
+      int32_t *lkr = lk + static_cast<size_t>(i) * static_cast<size_t>(nr);
+      for (int j = 0; j < nr; ++j) {
+        if (!rowValid[j]) {
+          lkr[j] = -1;
+          continue;
+        }
+        const int col = ids[j];
+        if (halfStore && col < row) {
+          lkr[j] = -1;
+          continue;
+        }
+        const int32_t k = soe->locateEntry(row, col);
+        lkr[j] = k;
+        if (k == -2)
+          hasMissing = true;
+      }
+    }
+
+    // Step 2: pack L1d-hot localK into owner buckets in V1 storage order (j-outer, i-inner)
+    // so the parallel scatter reads each chunk slot sequentially with zero stride jumps.
+    for (int j = 0; j < nr; ++j) {
+      if (!rowValid[j])
+        continue;
+      const uint16_t jBase = static_cast<uint16_t>(j * nr);
+      for (int i = 0; i < nr; ++i) {
+        if (!rowValid[i])
+          continue;
+        const int32_t k = lk[static_cast<size_t>(i) * static_cast<size_t>(nr) + static_cast<size_t>(j)];
+        if (k >= 0) {
+          const uint32_t pos = cur[rowOwner[i]]++;
+          bk[pos] = k;
+          bp[pos] = static_cast<uint16_t>(jBase + static_cast<uint16_t>(i));
         }
       }
     }
@@ -335,10 +372,12 @@ ladrunoGetFastScatterPlan(AnalysisModel *theModel, LinearSOE *theSOE, int nOwner
   std::vector<size_t>   uniqueIdOff;
   std::vector<int>      uniqueIds;
   std::vector<uint32_t> uniqueFeCount;
+  std::vector<uint16_t> uniqueInRange;
   std::unordered_map<uint64_t, std::vector<int> > hashBuckets;
   hashBuckets.reserve(nFE / 2 + 16);
   uniqueIdOff.reserve(nFE / 2 + 16);
   uniqueFeCount.reserve(nFE / 2 + 16);
+  uniqueInRange.reserve(nFE / 2 + 16);
   plan.uniqueNr.reserve(nFE / 2 + 16);
 
   size_t runningMinActive = 0;
@@ -390,6 +429,7 @@ ladrunoGetFastScatterPlan(AnalysisModel *theModel, LinearSOE *theSOE, int nOwner
         if (v >= 0 && v < soeSize)
           ++inRange;
       }
+      uniqueInRange.push_back(static_cast<uint16_t>(inRange));
       hb.push_back(u);
       plan.feStencilIdx[idx] = u;
 
@@ -423,100 +463,123 @@ ladrunoGetFastScatterPlan(AnalysisModel *theModel, LinearSOE *theSOE, int nOwner
 
   plan.stencilFlags.assign(static_cast<size_t>(nUnique), 0);
 
-  // Pass 1 (O(m log m) per unique stencil): check IS_UNIQUE and build exact
-  // per-row contribution histogram weighted by FE multiplicity (for nOwners > 1).
-  std::vector<uint64_t> rowContribs;
-  if (effectiveOwners > 1)
-    rowContribs.assign(static_cast<size_t>(soeSize), 0);
-
-  std::vector<int> ownerOfRow;
-  int tmp[256];
-
-  for (int u = 0; u < nUnique; ++u) {
-    const size_t us = static_cast<size_t>(u);
-    const int nr = plan.uniqueNr[us];
-    const int *ids = &uniqueIds[uniqueIdOff[us]];
-    int m = 0;
-    for (int i = 0; i < nr; ++i) {
-      const int v = ids[i];
-      if (v >= 0 && v < soeSize)
-        tmp[m++] = v;
-    }
-    if (m > 1)
-      std::sort(tmp, tmp + m);
-    bool isUnique = true;
-    for (int q = 1; q < m; ++q) {
-      if (tmp[q] == tmp[q - 1]) {
-        isUnique = false;
-        break;
-      }
-    }
-    if (isUnique)
-      plan.stencilFlags[us] = LADRUNO_STENCIL_IS_UNIQUE;
-
-    if (effectiveOwners > 1 && m > 0) {
-      const uint64_t w = static_cast<uint64_t>(uniqueFeCount[us]);
-      int firstEq = 0;
-      for (int q = 0; q < m; ++q) {
-        if (q > 0 && tmp[q] != tmp[q - 1])
-          firstEq = q;
-        const uint64_t c = halfStore ? static_cast<uint64_t>(m - firstEq)
-                                     : static_cast<uint64_t>(m);
-        rowContribs[static_cast<size_t>(tmp[q])] += w * c;
-      }
-    }
-  }
-
-  // Partition rows [0, soeSize) into effectiveOwners contiguous balanced ranges.
-  if (effectiveOwners > 1) {
-    uint64_t totalContribs = 0;
-    for (int r = 0; r < soeSize; ++r)
-      totalContribs += rowContribs[static_cast<size_t>(r)];
-    ownerOfRow.assign(static_cast<size_t>(soeSize), 0);
-    if (totalContribs > 0) {
-      uint64_t acc = 0;
-      int ow = 0;
-      for (int r = 0; r < soeSize; ++r) {
-        while (ow + 1 < effectiveOwners &&
-               acc * static_cast<uint64_t>(effectiveOwners) >=
-               totalContribs * static_cast<uint64_t>(ow + 1)) {
-          ++ow;
-        }
-        ownerOfRow[static_cast<size_t>(r)] = ow;
-        acc += rowContribs[static_cast<size_t>(r)];
-      }
-    }
-  }
-
-  // Pass 2: exact per-(u, owner) bucket capacities -> prefix-sum bucketRanges.
+  // Fast path for nOwners == 1 && !halfStore: no IS_UNIQUE sort, no row histogram,
+  // and exact bucket capacity is inRange * inRange (R19-2: zero 1T build overhead).
   const size_t nBuckets = static_cast<size_t>(nUnique) * static_cast<size_t>(effectiveOwners);
   std::vector<uint32_t> bucketCap(nBuckets, 0);
+  std::vector<int> ownerOfRow;
   uint64_t totalActiveCap = 0;
+  int tmp[256];
 
-  for (int u = 0; u < nUnique; ++u) {
-    const size_t us = static_cast<size_t>(u);
-    const int nr = plan.uniqueNr[us];
-    const int *ids = &uniqueIds[uniqueIdOff[us]];
-    int m = 0;
-    for (int i = 0; i < nr; ++i) {
-      const int v = ids[i];
-      if (v >= 0 && v < soeSize)
-        tmp[m++] = v;
-    }
-    if (m == 0)
-      continue;
-    if (halfStore && m > 1)
-      std::sort(tmp, tmp + m);
-    uint32_t *uCap = &bucketCap[us * static_cast<size_t>(effectiveOwners)];
-    int firstEq = 0;
-    for (int q = 0; q < m; ++q) {
-      if (halfStore && q > 0 && tmp[q] != tmp[q - 1])
-        firstEq = q;
-      const uint32_t c = halfStore ? static_cast<uint32_t>(m - firstEq)
-                                   : static_cast<uint32_t>(m);
-      const int ow = (effectiveOwners == 1) ? 0 : ownerOfRow[static_cast<size_t>(tmp[q])];
-      uCap[ow] += c;
+  if (effectiveOwners == 1 && !halfStore) {
+    for (int u = 0; u < nUnique; ++u) {
+      const uint32_t m = static_cast<uint32_t>(uniqueInRange[static_cast<size_t>(u)]);
+      const uint32_t c = m * m;
+      bucketCap[static_cast<size_t>(u)] = c;
       totalActiveCap += c;
+    }
+  } else {
+    // Pass 1 (O(m log m) per unique stencil): check IS_UNIQUE and build exact
+    // per-row contribution histogram weighted by FE multiplicity (for nOwners > 1).
+    std::vector<uint64_t> rowContribs;
+    if (effectiveOwners > 1)
+      rowContribs.assign(static_cast<size_t>(soeSize), 0);
+
+    for (int u = 0; u < nUnique; ++u) {
+      const size_t us = static_cast<size_t>(u);
+      const int nr = plan.uniqueNr[us];
+      const int *ids = &uniqueIds[uniqueIdOff[us]];
+      int m = 0;
+      for (int i = 0; i < nr; ++i) {
+        const int v = ids[i];
+        if (v >= 0 && v < soeSize)
+          tmp[m++] = v;
+      }
+      if (m > 1)
+        std::sort(tmp, tmp + m);
+      if (effectiveOwners > 1) {
+        bool isUnique = true;
+        for (int q = 1; q < m; ++q) {
+          if (tmp[q] == tmp[q - 1]) {
+            isUnique = false;
+            break;
+          }
+        }
+        if (isUnique)
+          plan.stencilFlags[us] = LADRUNO_STENCIL_IS_UNIQUE;
+
+        if (m > 0) {
+          const uint64_t w = static_cast<uint64_t>(uniqueFeCount[us]);
+          int firstEq = 0;
+          for (int q = 0; q < m; ++q) {
+            if (q > 0 && tmp[q] != tmp[q - 1])
+              firstEq = q;
+            const uint64_t c = halfStore ? static_cast<uint64_t>(m - firstEq)
+                                         : static_cast<uint64_t>(m);
+            rowContribs[static_cast<size_t>(tmp[q])] += w * c;
+          }
+        }
+      } else if (m > 0) {
+        // effectiveOwners == 1 && halfStore: compute exact bucketCap directly in Pass 1.
+        uint32_t cSum = 0;
+        int firstEq = 0;
+        for (int q = 0; q < m; ++q) {
+          if (q > 0 && tmp[q] != tmp[q - 1])
+            firstEq = q;
+          cSum += static_cast<uint32_t>(m - firstEq);
+        }
+        bucketCap[us] = cSum;
+        totalActiveCap += cSum;
+      }
+    }
+
+    // Partition rows [0, soeSize) into effectiveOwners contiguous balanced ranges.
+    if (effectiveOwners > 1) {
+      uint64_t totalContribs = 0;
+      for (int r = 0; r < soeSize; ++r)
+        totalContribs += rowContribs[static_cast<size_t>(r)];
+      ownerOfRow.assign(static_cast<size_t>(soeSize), 0);
+      if (totalContribs > 0) {
+        uint64_t acc = 0;
+        int ow = 0;
+        for (int r = 0; r < soeSize; ++r) {
+          while (ow + 1 < effectiveOwners &&
+                 acc * static_cast<uint64_t>(effectiveOwners) >=
+                 totalContribs * static_cast<uint64_t>(ow + 1)) {
+            ++ow;
+          }
+          ownerOfRow[static_cast<size_t>(r)] = ow;
+          acc += rowContribs[static_cast<size_t>(r)];
+        }
+      }
+
+      // Pass 2: exact per-(u, owner) bucket capacities -> prefix-sum bucketRanges.
+      for (int u = 0; u < nUnique; ++u) {
+        const size_t us = static_cast<size_t>(u);
+        const int nr = plan.uniqueNr[us];
+        const int *ids = &uniqueIds[uniqueIdOff[us]];
+        int m = 0;
+        for (int i = 0; i < nr; ++i) {
+          const int v = ids[i];
+          if (v >= 0 && v < soeSize)
+            tmp[m++] = v;
+        }
+        if (m == 0)
+          continue;
+        if (halfStore && m > 1)
+          std::sort(tmp, tmp + m);
+        uint32_t *uCap = &bucketCap[us * static_cast<size_t>(effectiveOwners)];
+        int firstEq = 0;
+        for (int q = 0; q < m; ++q) {
+          if (halfStore && q > 0 && tmp[q] != tmp[q - 1])
+            firstEq = q;
+          const uint32_t c = halfStore ? static_cast<uint32_t>(m - firstEq)
+                                       : static_cast<uint32_t>(m);
+          const int ow = ownerOfRow[static_cast<size_t>(tmp[q])];
+          uCap[ow] += c;
+          totalActiveCap += c;
+        }
+      }
     }
   }
 

@@ -142,9 +142,9 @@ for idx, (ix, iy, iz) in enumerate(cells):
     ]
     mid = ((ix * 7 + iy * 3 + iz * 5) % 8) + 1
     etag = idx + 1
-    # Interleave unsafe stdBrick elements between safe LadrunoBrick chunks (R18-4).
+    # Interleave unsafe bbarBrick elements between safe LadrunoBrick chunks (R18-4).
     if mixed_unsafe and (idx % 11 == 5):
-        ops.element("stdBrick", etag, *n, mid)
+        ops.element("bbarBrick", etag, *n, mid)
     else:
         ops.element("LadrunoBrick", etag, *n, mid)
 
@@ -229,7 +229,10 @@ ops.analysis("Transient")
 
 rcs = []
 for _ in range(2):
-    rc = ops.mpm("analyze", 1, 0.02)
+    try:
+        rc = ops.mpm("analyze", 1, 0.02)
+    except Exception:
+        rc = -1
     rcs.append(int(rc))
     if rc != 0:
         break
@@ -439,7 +442,7 @@ def test_r18_4_mpm_symguard_and_strict_symmetry():
     assert r2_4["state_hash"] == r2_s["state_hash"]
     assert r2_4["csr_hash"] == r2_s["csr_hash"]
     assert r2_4["sym_guard"] == r2_s["sym_guard"]
-    assert r2_4["sym_guard"]["latched"] == 1
+    assert r2_4["sym_guard"][0] == 1, f"Expected symGuard latched=1, got {r2_4['sym_guard']}"
 
     # Half-stored + -strictSymmetry: refused on exact same step with same symGuard
     rs_s = _run_child(
@@ -486,16 +489,18 @@ def test_r19_1_memory_cap_and_wipe_release_at_4t():
     assert cleared and all("capBytes=0" in ln for ln in cleared), r_norm["_stderr"]
 
 
-@pytest.mark.skipif(not HAS_MUMPS, reason="MUMPS not compiled in")
-def test_mumps_stays_serial_no_fast_scatter_plan():
-    """Opt-in per SOE: MUMPS does not build a fastScatter plan and stays bit-identical."""
+@pytest.mark.parametrize("sys_name", ["UmfPack", "Mumps"])
+def test_non_opt_in_soe_stays_serial_no_fast_scatter_plan(sys_name):
+    """Opt-in per SOE: UmfPack and MUMPS do not build a fastScatter plan and stay bit-identical."""
+    if sys_name == "Mumps" and not HAS_MUMPS:
+        pytest.skip("MUMPS not compiled in")
     r_1t = _run_child(
         _BRICK_SCRIPT,
-        {"TEST_NT": "1", "TEST_SYSTEM": "Mumps", "LADRUNO_FAST_SCATTER_STATS": "1"},
+        {"TEST_NT": "1", "TEST_SYSTEM": sys_name, "LADRUNO_FAST_SCATTER_STATS": "1"},
     )
     r_4t = _run_child(
         _BRICK_SCRIPT,
-        {"TEST_NT": "4", "TEST_SYSTEM": "Mumps", "LADRUNO_FAST_SCATTER_STATS": "1"},
+        {"TEST_NT": "4", "TEST_SYSTEM": sys_name, "LADRUNO_FAST_SCATTER_STATS": "1"},
     )
     assert r_4t["u_hash"] == r_1t["u_hash"]
     assert "fastScatter: nFE=" not in r_1t["_stderr"]
