@@ -145,7 +145,7 @@ static void check(bool ok, const char *what)
 }
 
 enum { S_ON = 0, S_WANTED = 1, S_VALID = 6, S_EAGER = 11, S_REPLAY = 12, S_NEVER = 13,
-       S_MISMATCH = 14, S_UNREAD = 15, S_OWED = 16, S_STRATEGY = 17, NSTATS = 18 };
+       S_MISMATCH = 14, S_UNREAD = 15, S_OWED = 16, S_STRATEGY = 17, NSTATS = 20 };   // WP-286: + validHandedOut [18], sasElasticPredictor [19]
 enum { EAGER = 0, LAZY = 1, ADAPTIVE = 2 };
 static const double STRATEGY_CODE[3] = { 1.0, 2.0, 0.0 };
 static const int STRATEGY_PARAM = 27901;     // LadrunoSanisandDualStrategyParamID
@@ -281,7 +281,7 @@ static void run(const Case &c)
                               1e-7, 1e-7);
         NDMaterial *d = proto.getCopy(c.ps ? "PlaneStrain" : "ThreeDimensional");
         check(stat(d, S_STRATEGY) == 2.0 && resp(d, "dualTangentStats").size() == NSTATS,
-              "18 census slots; lazy is the default (WP-280)");
+              "20 census slots (WP-286); lazy is the default (WP-280)");
         delete d;
         NDMaterial *m = make(c, 1, 0.0);
         check(stat(m, S_STRATEGY) == 0.0, "strategy 0 (adaptive) is accepted");

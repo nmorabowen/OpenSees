@@ -502,9 +502,10 @@ def test_g3_tcl_j2_one_exe():
     _check(ref, got)
 
 
-# The LadrunoSANISAND WP-301 extension Vector: LWX_SIZE = 69 doubles (LadrunoSANISAND.h), so
-# FileDatastore files it as `<db>.VECs.69.<commitTag>` (FileDatastore.cpp: `.VECs.<size>.<tag>`).
-SAN_EXT_SIZE = 69
+# The LadrunoSANISAND WP-301 extension Vector: LWX_SIZE = 71 doubles (LadrunoSANISAND.h; 69 before
+# WP-286 grew the dual census LDUAL_STATS_N 12 -> 14, which the extension carries), so
+# FileDatastore files it as `<db>.VECs.71.<commitTag>` (FileDatastore.cpp: `.VECs.<size>.<tag>`).
+SAN_EXT_SIZE = 71
 
 _EXT_CHILD = r"""
 import glob, json, os, shutil, sys
