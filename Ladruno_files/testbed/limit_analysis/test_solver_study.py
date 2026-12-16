@@ -123,3 +123,40 @@ def test_table_brackets_a_fresh_jump_upper_with_its_arrays(tmp_path, mini_pad_ca
     if upper["gate_admissible"] and lower.get("gate_admissible"):
         assert pairs and pairs[0]["status"] in ("bracket", "order_within_floor"), pairs
     assert not any(str(b.get("status", "")).startswith("refused: result_arrays_missing") for b in summary["brackets"])
+
+
+def test_interior_patch_delegates_and_follows_the_reference_signature(monkeypatch):
+    """The interior-solve patch merges the study's options under the reference's per-call extras and hands
+    everything, ``quadratic`` included, to the reference's own solve; patching twice does not wrap the wrapper.
+
+    It used to copy the reference's solve with a fixed signature, which raised TypeError on every frictional-Upper
+    interior solve once the reference added ``quadratic`` (237b A2b).
+    """
+    calls = []
+
+    def fake(matrix, b, c, cones, time_limit, overrides=None, quadratic=None):
+        calls.append((overrides, quadratic))
+        return "solved", np.zeros(1), 0.0, {}
+
+    monkeypatch.setattr(lr, "_clarabel_solve", fake)
+    monkeypatch.delattr(lr, "_clarabel_solve_unpatched", raising=False)
+    study.patch_interior_solves({"static_regularization_enable": False, "max_iter": 50})
+    study.patch_interior_solves({"static_regularization_enable": False, "max_iter": 50})
+    assert lr._clarabel_solve_unpatched is fake
+    lr._clarabel_solve(None, None, None, None, 1.0)
+    lr._clarabel_solve(None, None, None, None, 1.0, {"max_iter": 80}, "Q")
+    assert calls == [({"static_regularization_enable": False, "max_iter": 50}, None),
+                     ({"static_regularization_enable": False, "max_iter": 80}, "Q")]
+
+
+def test_interior_patch_solves_a_real_program(monkeypatch):
+    """Through the patch, a tiny LP still solves with the reference's own Clarabel call and the study's options."""
+    import scipy.sparse as sp
+    monkeypatch.setattr(lr, "_clarabel_solve", lr._clarabel_solve)
+    monkeypatch.delattr(lr, "_clarabel_solve_unpatched", raising=False)
+    study.patch_interior_solves({"max_iter": 100})
+    # min x  s.t.  x >= 1  (as  -x + s = -1, s >= 0)
+    status, x, _, record = lr._clarabel_solve(sp.csc_matrix([[-1.0]]), np.array([-1.0]), np.array([1.0]),
+                                             [clarabel.NonnegativeConeT(1)], 10.0)
+    assert status == "solved" and abs(x[0] - 1.0) < 1e-6
+    assert record["settings"]["max_iter"] == 100

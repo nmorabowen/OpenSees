@@ -510,26 +510,24 @@ def patch_interior_solves(overrides):
     The reference calls ``_clarabel_solve`` with library defaults. This replaces that one function in the worker
     process only; no file of the reference changes. It is what the study's ``nodyn`` variant needs: the interior
     program of a frictional Upper is itself a conic program that stalls under dynamic regularisation.
+
+    The replacement delegates to the reference's own ``_clarabel_solve`` with the merged options, so it follows that
+    function's signature instead of copying it. A copy broke when 237b A2b added a ``quadratic`` argument (the
+    proximal apex-clearance program): every frictional-Upper interior solve then raised TypeError, the interior
+    field was lost, and the certificate fell back to an estimate. ``quadratic`` is passed on only when the reference
+    gives one, so a reference without that argument still works.
     """
-    import clarabel
-    import numpy as np
-    import scipy.sparse as sp
     import limit_reference as ref
 
-    def patched(matrix, b, c, cones, time_limit, extra=None):
+    original = getattr(ref, "_clarabel_solve_unpatched", None) or ref._clarabel_solve
+    ref._clarabel_solve_unpatched = original      # patching twice must not wrap the wrapper
+
+    def patched(matrix, b, c, cones, time_limit, extra=None, quadratic=None):
         # ``extra`` is the reference's own per-call retry overrides (CLEARANCE_RETRIES); they apply on top.
-        n = matrix.shape[1]
-        settings = clarabel.DefaultSettings()
-        settings.verbose = False
-        settings.time_limit = float(time_limit)
-        for key, value in {**overrides, **(extra or {})}.items():
-            setattr(settings, key, value)
-        start = time.perf_counter()
-        solution = clarabel.DefaultSolver(sp.csc_matrix((n, n)), np.asarray(c, float), sp.csc_matrix(matrix),
-                                          np.asarray(b, float), cones, settings).solve()
-        raw = str(solution.status).split(".")[-1]
-        return (ref.CLARABEL_STATUS.get(raw, "numerical_error"), np.asarray(solution.x, dtype=float),
-                time.perf_counter() - start, {"status_raw": raw})
+        merged = {**overrides, **(extra or {})}
+        if quadratic is None:
+            return original(matrix, b, c, cones, time_limit, merged)
+        return original(matrix, b, c, cones, time_limit, merged, quadratic)
     ref._clarabel_solve = patched
 
 
