@@ -100,6 +100,7 @@ class LadrunoAEMInterface2D : public Element
   const Matrix& getTangentStiff(void);
   const Matrix& getInitialStiff(void);
   const Matrix& getMass(void);
+  double getExplicitCriticalTimeStep(void) override;
 
   void zeroLoad(void);
   int addLoad(ElementalLoad* theLoad, double loadFactor);

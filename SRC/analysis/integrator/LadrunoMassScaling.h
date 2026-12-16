@@ -230,9 +230,20 @@ buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
     collectPorousOverlaysSMS(theDomain, overlays);
     int nAugmented = 0;
 
-    Element *ele;
-    ElementIter &elements = theDomain->getElements();
-    while ((ele = elements()) != 0) {
+    // Snapshot element pointers before iterating so self-reporting elements
+    // that query theDomain->getElements() (ADR 310 D1) cannot clobber the
+    // shared Domain SingleDomEleIter mid-loop.
+    std::vector<Element*> elemList;
+    elemList.reserve(static_cast<size_t>(theDomain->getNumElements()));
+    {
+        Element *e;
+        ElementIter &elements = theDomain->getElements();
+        while ((e = elements()) != 0)
+            elemList.push_back(e);
+    }
+
+    for (size_t ei = 0; ei < elemList.size(); ++ei) {
+        Element *ele = elemList[ei];
         rep.nElems++;
 
         // mass first (D8), lumped via the SAME shared kernel the dt_cr query uses

@@ -384,10 +384,21 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
     static bool augSizeMismatchWarned = false;  // one-time advisory latches
     static bool augSelfReportWarned   = false;
 
-    Element *ele;
-    ElementIter &elements = theDomain->getElements();
+    // Snapshot element pointers before iterating so elements whose
+    // getExplicitCriticalTimeStep() queries theDomain->getElements() (e.g.
+    // LadrunoAEMInterface2D/3D degree count, ADR 310 D1) cannot reset
+    // Domain's shared SingleDomEleIter mid-loop.
+    std::vector<Element*> elemList;
+    elemList.reserve(static_cast<size_t>(theDomain->getNumElements()));
+    {
+        Element *e;
+        ElementIter &elements = theDomain->getElements();
+        while ((e = elements()) != 0)
+            elemList.push_back(e);
+    }
 
-    while ((ele = elements()) != 0) {
+    for (size_t ei = 0; ei < elemList.size(); ++ei) {
+        Element *ele = elemList[ei];
         // --- Ladruno (ADR 20 §10.6.1): element self-reported critical step --------
         // An element may carry an explicit stability bound that its per-element
         // K v = λ M v pencil cannot express — e.g. a bipenalty coupling whose host
