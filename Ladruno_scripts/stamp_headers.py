@@ -54,6 +54,7 @@ GLOBS = [
     "SRC/element/ladrunoKinematicCoupling/*.cpp", "SRC/element/ladrunoKinematicCoupling/*.h",
     "SRC/element/ladrunoRigidBody/*.cpp", "SRC/element/ladrunoRigidBody/*.h",
     "SRC/element/ladrunoMPMPoint/*.cpp", "SRC/element/ladrunoMPMPoint/*.h",   # WP-232f: mode-A MPM particle
+    "SRC/element/ladrunoMPMSeamTie/*.cpp", "SRC/element/ladrunoMPMSeamTie/*.h",   # WP-232n: the FE-MPM seam tie
     "SRC/element/ladrunoAEM/*.cpp", "SRC/element/ladrunoAEM/*.h",             # Ladruno AEM Mode-A element + 2D kernel
     "SRC/element/ladrunoDispBeamColumn/*.cpp", "SRC/element/ladrunoDispBeamColumn/*.h",   # WP-116: was unstamped, so the quirk lint skipped it
     "SRC/element/ladrunoForceBeamColumn/*.cpp", "SRC/element/ladrunoForceBeamColumn/*.h", # WP-200: regularized force beam + cohesive hinges

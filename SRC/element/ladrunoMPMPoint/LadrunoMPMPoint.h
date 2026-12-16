@@ -115,6 +115,9 @@ class LadrunoMPMPointHost
   virtual bool   mpmSmallKinematics(void) { return false; }
   virtual double mpmPressureBlend(void) { return 1.0; }
   virtual const double *mpmFluidDrive(int) { return 0; }
+  // WP-232n (tests/mpm_seam_interface.md §2.10): a seam tie element (33029) is being
+  // destroyed; under `wipe` the Domain deletes elements before load patterns
+  virtual void   mpmSeamElementGone(int) {}
 };
 
 namespace ladruno_mpm { struct TwoPhaseProps; }
@@ -183,6 +186,9 @@ class LadrunoMPMPoint : public Element
   // `mpm debug tangentCheck`: ||K - K_FD||_F / ||K||_F at the trial displacement
   // scale * sin(1.7 j + 0.3) (central differences of step eps); state restored.
   int  tangentCheck(double scale, double eps, double &rel, double &normK);
+  // WP-232n (`mpm seam -k auto`, interface §2.9): the initial stiffness of this support
+  // (nen ndm, single phase) WITHOUT caching Ki, so reading the scale changes nothing.
+  void initialStiffNoCache(Matrix &K);
   // Internal force V σ·g_a at node slot k (ndm entries) of the last trial /
   // converged state — the cases' cond_force (interface §5).
   const double *internalForceAt(int k) const { return &fInt[ndm * k]; }

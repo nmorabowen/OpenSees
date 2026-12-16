@@ -507,6 +507,7 @@
 #include "ladrunoForceBeamColumn/LadrunoForceBeamColumn2d.h"	// N. Mora-Bowen (Ladruno)
 #include "ladrunoForceBeamColumn/LadrunoForceBeamColumn3d.h"	// N. Mora-Bowen (Ladruno)
 #include "ladrunoMPMPoint/LadrunoMPMPoint.h"	// Ladruno WP-232f: mode-A MPM particle element (restart)
+#include "ladrunoMPMSeamTie/LadrunoMPMSeamTie.h"	// Ladruno WP-232n: the FE-MPM seam tie (restart)
 #include "ladrunoMembrane/LadrunoMembrane.h"	// N. Mora-Bowen (Ladruno) ADR 98
 #include "ladrunoAEM/LadrunoAEMInterface2D.h"	// N. Mora-Bowen (Ladruno) AEM Mode-A 2D interface
 #include "ladrunoAEM/LadrunoAEMInterface3D.h"	// N. Mora-Bowen (Ladruno) AEM Mode-A 3D SE(3) interface
@@ -1126,6 +1127,9 @@ FEM_ObjectBrokerAllClasses::getNewElement(int classTag)
 
     case ELE_TAG_LadrunoMPMPoint:	// Ladruno WP-232f: database restart of mode-A MPM particles
       return new LadrunoMPMPoint();
+
+    case ELE_TAG_LadrunoMPMSeamTie:	// Ladruno WP-232n: database restart of the FE-MPM seam ties
+      return new LadrunoMPMSeamTie();
 
     case ELE_TAG_LadrunoIMKBeam:	// N. Mora-Bowen (Ladruno)
       return new LadrunoIMKBeam();
