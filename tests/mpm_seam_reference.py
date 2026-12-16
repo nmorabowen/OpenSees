@@ -524,7 +524,9 @@ _N0_SPECS = {
     "n0i_gimp_3d_drop": ("gimp", 3, 3, (4, 4, 4), (2.37, 2.39, 2.22), _block((1, 1, 1), (2, 2, 2)), 1.0e6, None),
     "n0i_bspline2_3d": ("bspline2", 3, 3, (4, 4, 4), (2.37, 2.39, 2.22), (), 1.0e6, None),
     "n0i_bspline2_3d_drop": ("bspline2", 3, 3, (4, 4, 4), (2.37, 2.39, 2.22), _block((1, 1, 1), (2, 2, 2)), 1.0e6, None),
-    "n0i_linear_3d_kauto": ("linear", 3, 3, (4, 4, 4), (2.37, 2.39, 2.22), (), "auto", None),
+    # (full 3D layout gives K = 1e3 * 8 (1200 + 800) / 16 = 1e6 exactly, the numeric cases' K,
+    # so the 3D -k auto case uses the drop layout: max D = 875 -> K = 8.75e5)
+    "n0i_linear_3d_drop_kauto": ("linear", 3, 3, (4, 4, 4), (2.37, 2.39, 2.22), _block((1, 1, 1), (2, 2, 2)), "auto", None),
     # (i-b) beam nodes: rotational rows and columns exactly 0.0
     "n0ib_beam2d_linear": ("linear", 2, 3, (4, 4), (2.37, 2.39), (), 1.0e6, None),
     "n0ib_beam2d_bspline2_drop": ("bspline2", 2, 3, (4, 4), (2.37, 2.39), _block((2, 2), (3, 3)), 1.0e6, None),

@@ -48,7 +48,7 @@ their documented commands.
 
 | File | What | Status |
 |---|---|---|
-| `tests/mpm_seam_reference.py` | N0 oracle: weights, gap, s, force, tangent, commit (penalty and AL), `-k auto`; `n0_cases()` (i)/(i-b); `bar_newton()` (ii); `expected_from_seamcheck(record, ndm, scale, dofs)` for the harness; `--selftest` | **227/227 checks pass**, every §8 worked example A–G to rel 1e-12 |
+| `tests/mpm_seam_reference.py` | N0 oracle: weights, gap, s, force, tangent, commit (penalty and AL), `-k auto`; `n0_cases()` (i)/(i-b); `bar_newton()` (ii); `expected_from_seamcheck(record, ndm, scale, dofs)` for the harness; `--selftest` | **229/229 checks pass**, every §8 worked example A–G to rel 1e-12 |
 | `tests/mpm_seam_r5_softness.py` | R5: particle (ppc 2) against 2×2×2 Gauss on N5b′'s geometry | run, §0.4 |
 | `tests/mpm_seam_decks.py` | every deck of §1 except N8 (seam decks and FE references), a Python runner, a Tcl emitter, the gate evaluators; `list` prints the run-time estimates | written; only the small FE references smoke-run (§0.5) |
 
@@ -66,10 +66,10 @@ N5c′'s geometry (same lattice, BCs, ties, K and Timoshenko pile; only the soil
 |---|---|---|---|---|---|---|---|
 | free (N5b′, M = max) | D | 6.7243e-4 | 6.8567e-4 | **+1.97 %** | 59.44 | 60.27 | +1.38 % |
 | free | D/2 | 9.5320e-4 | 9.6443e-4 | +1.18 % | 66.35 | 66.61 | +0.39 % |
-| free | D/3 | R5_R3_FREE |
+| free | D/3 | 1.1228e-3 | 1.1334e-3 | +0.94 % | 69.05 | 69.16 | +0.16 % |
 | fixed (N5c′, M = head) | D | 3.8362e-4 | 3.8820e-4 | +1.19 % | 130.73 | 131.76 | +0.79 % |
 | fixed | D/2 | 4.8910e-4 | 4.9271e-4 | +0.74 % | 150.23 | 150.86 | +0.42 % |
-| fixed | D/3 | R5_R3_FIXED |
+| fixed | D/3 | 5.4881e-4 | 5.5209e-4 | +0.60 % | 159.18 | 159.68 | +0.31 % |
 
 **Finding.** The quadrature softness alone takes at most 2.0 percentage points of N5b′'s 10 %
 head-displacement band (one fifth of it, at h = D) and at most 1.4 points of the 15 % moment
@@ -86,7 +86,7 @@ own `stdBrick` + `LadrunoEmbeddedNode` + `ElasticTimoshenkoBeam` deck (`n5b_fe`,
 
 - The oracle's self-test, and `bar_newton` (N0 (ii): 4–5 Newton iterations per step, residual
   ≤ 1e-10 absolute on forces of 100).
-- R5 at all three rungs (numpy + SciPy sparse; r3 is ~95 k DOF).
+- R5 at all three rungs (numpy + SciPy sparse; r3 is 88 k DOF, ~10 min and ~3.5 GB per rule).
 - Smoke runs of the light FE references through `dist\bin\OpenSees.exe` (build `f37e2ff19`, the
   main checkout's, not this branch's): `n5b_fe` r1 free/fixed, `n5a_fe` h = 1 and 0.25, `n4_fe`
   h = B/16 (settlement 2.513 mm), `n3_fe_freq` (period 6.400664 against the closed-form lumped
@@ -467,8 +467,9 @@ reported (the R3F squeeze), not gated."
     full and with node (3, 3) dropped (its four cells emptied; raw weight 0.144 / 0.150, so
     `SEAMRAWS` moves P and K by more than 10 %); `linear` also under `-k auto`.
   - 3D, FE node at (2.37, 2.39, 2.22) in a 4 × 4 × 4 grid: the same three bases, full and with
-    node (2, 2, 2) dropped (its eight cells emptied; raw weight 0.30 / 0.26); `linear` under
-    `-k auto`.
+    node (2, 2, 2) dropped (its eight cells emptied; raw weight 0.30 / 0.26); `linear` with the
+    drop under `-k auto` (K = 8.75e5; the full 3D layout would resolve to exactly 1e6, the numeric
+    cases' K, and prove nothing).
   - (i-b): a 2D beam node (ndf 3) under `linear`, under `bspline2` with the drop, and under
     `linear -dofs 2`; a 3D beam node (ndf 6) under `linear`, `gimp` with the drop, `bspline2`,
     and `bspline3` in a 6 × 6 × 6 grid at (3.37, 3.39, 3.22): M = 64, nr = 198, §7's maximum.
@@ -494,7 +495,7 @@ reported (the R3F squeeze), not gated."
   kick and SEAMNOG0's +1000), F (`-k auto` 1.6e6 and 1.2e6), G (B-spline products, the drop); for
   every N0 case the partition of unity, exact zero rows, square nr, the record round trip, dP/du =
   K by central differences, SEAMRAWS's visibility; nr = 198; and the bar's equilibrium (tie force
-  = applied load, grid side = −FE side) under both enforcements. 227 checks, all pass.
+  = applied load, grid side = −FE side) under both enforcements. 229 checks, all pass.
 
 **Round 1's proposal** (kept for the record):
 
