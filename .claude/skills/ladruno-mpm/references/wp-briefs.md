@@ -2538,7 +2538,7 @@ the Habitat `gitAPE\ladruno_mpm\Plan\decisions\2026-12-16-phase8.md`):
   added after a geostatic stage (N-K9), and the physical pile benchmark PB-R2 is registered now and
   deferred to the validation campaign.
 
-The C++ waits only for WP-306 (#1322) to merge (it changes `OPS_LadrunoMPM.cpp`,
+**Gate 0b met 2026-12-16:** #1322 merged, `ladruno-v20261216` released at `3775e2685`, the branch merged up to `ladruno` @ `4adddfa3d`; `MPM_PACK_VERSION` there is 7, so 232n writes 8 (N-K7). Round 1 started. Before that, the C++ waited for WP-306 (#1322) to merge (it changes `OPS_LadrunoMPM.cpp`,
 `LadrunoMPMImplicit.cpp` and the pattern) and for the fork release the owner sequenced after it.
 The owner ruled the same day that phase 8 and the benchmark validation campaign run in parallel.
 Branch `wp/232n-mpm-fe-seam`, one draft PR. ADR §9 phase 8; §1's non-goal "An explicit FE–MPM
