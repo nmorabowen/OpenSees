@@ -1464,10 +1464,16 @@ void ASDConcrete3DMaterial::CrackPlanes::updateCurrentEquivalentStrain(double x,
 			for (std::size_t i = 0; i < normals.size(); ++i) {
 				double adot = std::abs(m_current_normal.dot(normals[i]));
 				double angle = std::acos(adot);
+				// Ladruno WP-308: adot >= 0, so angle is in [0, pi/2] (or NaN if
+				// adot > 1 by round-off). Then |angle - pi| >= angle (Sterbenz:
+				// angle - M_PI is exact) and angle + pi > angle, so the two
+				// periodic images X2 = exp(-(angle+pi)^2/sden) and
+				// X3 = exp(-(angle-pi)^2/sden) never exceed X1 (they tie only at
+				// angle == pi/2, with the same value). The max was always X1:
+				// 2 of the 3 exp/pow per normal are dropped, same bits. A NaN
+				// angle gives a NaN X1, ignored by the max below as before.
 				double X1 = std::exp(-std::pow(angle, 2) / sden);
-				double X2 = std::exp(-std::pow(angle + M_PI, 2) / sden);
-				double X3 = std::exp(-std::pow(angle - M_PI, 2) / sden);
-				double XX = std::max(X1, std::max(X2, X3));
+				double XX = X1;
 				double EEQ = m_equivalent_strain[i];
 				EEQ = std::max(EEQ, x * XX);
 				m_equivalent_strain[i] = EEQ;

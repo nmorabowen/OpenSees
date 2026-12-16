@@ -162,18 +162,47 @@ public:
         }
     }
 
+    // Ladruno WP-308: T = W*R is formed entry by entry instead of as a dense
+    // 24^3 product of two 24x24 matrices. R is block diagonal (the 3x3
+    // orientation O repeated 8 times) and W is the identity plus the 8 warpage
+    // terms of LCS.ComputeTotalWarpageMatrix, so every entry of W*R has at
+    // most ONE nonzero product W(i,k)*R(k,j); the dense routine adds it, and
+    // +-0 terms, to a sum that starts at +0, i.e. the entry is 0.0 + that
+    // product. That is what is stored here: bit-identical. The unwarped T is
+    // R itself, filled as ComputeTotalRotationMatrix does.
+    // T is node-block diagonal (nonzeros only in the 6x6 block of each node),
+    // which the transformations below use to skip the exact zeros.
     virtual const MatrixType& computeTransformationMatrix(const ASDShellQ4LocalCoordinateSystem& LCS) const
     {
-        static thread_local MatrixType R(24, 24);   // Ladruno WP-192
         static thread_local MatrixType T(24, 24);   // Ladruno WP-192
-        static thread_local MatrixType W(24, 24);   // Ladruno WP-192
+        const MatrixType& O = LCS.Orientation();
+        T.Zero();
         if (LCS.IsWarped()) {
-            LCS.ComputeTotalRotationMatrix(R);
-            LCS.ComputeTotalWarpageMatrix(W);
-            T.addMatrixProduct(0.0, W, R, 1.0);
+            const double wf = LCS.WarpageFactor();
+            // W(6n, 6n+4) and W(6n+1, 6n+3), as in ComputeTotalWarpageMatrix
+            const double a[4] = { -wf, wf, -wf, wf };
+            const double b[4] = { wf, -wf, wf, -wf };
+            for (int n = 0; n < 4; n++) {
+                const int o = 6 * n;
+                for (int r = 0; r < 3; r++) {
+                    for (int c = 0; c < 3; c++) {
+                        T(o + r, o + c) = 0.0 + 1.0 * O(r, c);
+                        T(o + 3 + r, o + 3 + c) = 0.0 + 1.0 * O(r, c);
+                    }
+                }
+                for (int c = 0; c < 3; c++) {
+                    T(o, o + 3 + c) = 0.0 + a[n] * O(1, c);
+                    T(o + 1, o + 3 + c) = 0.0 + b[n] * O(0, c);
+                }
+            }
         }
         else {
-            LCS.ComputeTotalRotationMatrix(T);
+            for (int k = 0; k < 8; k++) {
+                const int i = 3 * k;
+                for (int r = 0; r < 3; r++)
+                    for (int c = 0; c < 3; c++)
+                        T(i + r, i + c) = O(r, c);
+            }
         }
         return T;
     }
@@ -184,7 +213,17 @@ public:
         VectorType& localDisplacements)
     {
         const MatrixType& R = computeTransformationMatrix(LCS);
-        localDisplacements.addMatrixVector(0.0, R, globalDisplacements, 1.0);
+        // Ladruno WP-308: = addMatrixVector(0.0, R, U, 1.0) on the node blocks
+        // only (same order, the skipped terms are exact zeros)
+        for (int n = 0; n < 4; n++) {
+            const int o = 6 * n;
+            for (int j = o; j < o + 6; j++) {
+                double s = 0.0;
+                for (int i = o; i < o + 6; i++)
+                    s += R(j, i) * globalDisplacements(i);
+                localDisplacements(j) = s;
+            }
+        }
     }
 
     virtual void transformToGlobal(
@@ -199,10 +238,40 @@ public:
         static thread_local VectorType RHScopy(24);   // Ladruno WP-192
         const MatrixType& R = computeTransformationMatrix(LCS);
         RHScopy = RHS;
-        RHS.addMatrixTransposeVector(0.0, R, RHScopy, 1.0);
+        // Ladruno WP-308: R is node-block diagonal (see computeTransformationMatrix):
+        // the dense R'*F, R'*K and (R'*K)*R summed ~3/4 exact zeros. Each sum
+        // below keeps the ascending order of the dense Matrix/Vector routine
+        // and starts from +0, so dropping the +-0 terms gives the same bits.
+        for (int n = 0; n < 4; n++) {
+            const int o = 6 * n;
+            for (int i = o; i < o + 6; i++) {
+                double sum = 0.0;
+                for (int j = o; j < o + 6; j++)
+                    sum += R(j, i) * RHScopy(j);
+                RHS(i) = sum;
+            }
+        }
         if (LHSrequired) {
-            RT_LHS.addMatrixTransposeProduct(0.0, R, LHS, 1.0);
-            LHS.addMatrixProduct(0.0, RT_LHS, R, 1.0);
+            // RT_LHS = R' * LHS   (addMatrixTransposeProduct(0.0, R, LHS, 1.0))
+            for (int j = 0; j < 24; j++) {
+                for (int i = 0; i < 24; i++) {
+                    const int o = (i / 6) * 6;
+                    double sum = 0.0;
+                    for (int k = o; k < o + 6; k++)
+                        sum += R(k, i) * LHS(k, j);
+                    RT_LHS(i, j) = sum;
+                }
+            }
+            // LHS = RT_LHS * R    (addMatrixProduct(0.0, RT_LHS, R, 1.0))
+            for (int j = 0; j < 24; j++) {
+                const int o = (j / 6) * 6;
+                for (int i = 0; i < 24; i++) {
+                    double a = 0.0;
+                    for (int k = o; k < o + 6; k++)
+                        a += RT_LHS(i, k) * R(k, j);
+                    LHS(i, j) = a;
+                }
+            }
         }
     }
 

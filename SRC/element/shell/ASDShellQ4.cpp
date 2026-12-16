@@ -676,6 +676,75 @@ namespace
         }
     }
 
+    // Ladruno WP-308: the strain-displacement matrices are mostly exact zeros
+    // (a column of B has 0..4 nonzeros out of 8, Bd 12 nonzeros out of 24).
+    // These two kernels replace the dense Matrix products of the LHS
+    // integration and skip the zero terms. Each sum keeps the ascending-k order
+    // of the dense Matrix routine and starts from +0, and a dropped term is +-0,
+    // which never changes such a sum: the result is bit-identical.
+
+    // C = (A^T * D) * f, as C.addMatrixTransposeProduct(0.0, A, D, f)
+    inline void ladrunoATDf(const Matrix& A, const Matrix& D, double f, Matrix& C)
+    {
+        const int n = A.noCols();
+        const int m = A.noRows();
+        const int p = D.noCols();
+        int nzk[32];
+        for (int i = 0; i < n; i++) {
+            int nn = 0;
+            for (int k = 0; k < m; k++)
+                if (A(k, i) != 0.0) nzk[nn++] = k;
+            for (int j = 0; j < p; j++) {
+                double sum = 0.0;
+                for (int q = 0; q < nn; q++) {
+                    int k = nzk[q];
+                    sum += A(k, i) * D(k, j);
+                }
+                C(i, j) = sum * f;
+            }
+        }
+    }
+
+    // C = A * B, as C.addMatrixProduct(0.0, A, B, 1.0) (C zeroed, then the
+    // terms added in ascending k), skipping the exact zeros of A and of B
+    inline void ladrunoAB(const Matrix& A, const Matrix& B, Matrix& C)
+    {
+        const int n = A.noRows();
+        const int m = B.noRows();
+        const int p = B.noCols();
+        C.Zero();
+        for (int j = 0; j < p; j++) {
+            for (int k = 0; k < m; k++) {
+                double bkj = B(k, j);
+                if (bkj == 0.0)
+                    continue;
+                for (int i = 0; i < n; i++) {
+                    double aik = A(i, k);
+                    if (aik != 0.0)
+                        C(i, j) += aik * bkj;
+                }
+            }
+        }
+    }
+
+    // C += A * B, as C.addMatrixProduct(1.0, A, B, 1.0): for each (j, k) the
+    // term A(i,k)*B(k,j) is added to C(i,j) in ascending k
+    inline void ladrunoAddAB(const Matrix& A, const Matrix& B, Matrix& C)
+    {
+        const int n = A.noRows();
+        const int m = B.noRows();
+        const int p = B.noCols();
+        for (int j = 0; j < p; j++) {
+            for (int k = 0; k < m; k++) {
+                double bkj = B(k, j);
+                if (bkj == 0.0)
+                    continue;
+                for (int i = 0; i < n; i++)
+                    C(i, j) += A(i, k) * bkj;
+            }
+        }
+    }
+
     // computes the transformation matrix for generalized strains
     inline void getRotationMatrixForGeneralizedStrains(double radians, Matrix& T)
     {
@@ -825,6 +894,7 @@ ASDShellQ4::~ASDShellQ4( )
 
 void  ASDShellQ4::setDomain(Domain* theDomain)
 {
+    m_lumped_mass_valid = false;   // Ladruno WP-308: nodes (geometry) may change
     // if domain is null
     if (theDomain == nullptr) {
         for (int i = 0; i < 4; i++)
@@ -1159,6 +1229,39 @@ const Matrix& ASDShellQ4::getMass()
     auto& LHS = ASDShellQ4Globals::instance().LHS_mass;
     LHS.Zero();
 
+    // Ladruno WP-308: reuse the lumped masses while their inputs (section
+    // densities, nodal coordinates) are unchanged. Each LHS(i,i) below is the
+    // sum of the 4 Gauss terms added to +0 in Gauss order, which is exactly
+    // the value stored in m_lumped_mass[j]: bit-identical.
+    double guard[16];
+    bool guard_ok = true;
+    for (int i = 0; i < 4; i++)
+        guard[i] = m_sections[i]->getRho();
+    for (int a = 0; a < 4 && guard_ok; a++) {
+        Node* node = m_transformation->getNodes()[a];
+        if (node == nullptr) {
+            guard_ok = false;
+            break;
+        }
+        const Vector& crd = node->getCrds();
+        for (int j = 0; j < 3; j++)
+            guard[4 + a * 3 + j] = crd(j);
+    }
+    if (guard_ok && m_lumped_mass_valid) {
+        bool hit = true;
+        for (int k = 0; k < 16 && hit; k++)
+            hit = (guard[k] == m_lumped_mass_guard[k]);
+        if (hit) {
+            for (int j = 0; j < 4; j++) {
+                int index = j * 6;
+                for (int q = 0; q < 3; q++)
+                    LHS(index + q, index + q) = m_lumped_mass[j];
+            }
+            return LHS;
+        }
+    }
+    m_lumped_mass_valid = false;
+
     // Compute the reference coordinate system
     ASDShellQ4LocalCoordinateSystem reference_cs =
         m_transformation->createReferenceCoordinateSystem();
@@ -1197,6 +1300,15 @@ const Matrix& ASDShellQ4::getMass()
 
             // Rotational mass neglected for the moment ...
         }
+    }
+
+    // Ladruno WP-308: keep the lumped masses (and their guards) for the next call
+    if (guard_ok) {
+        for (int j = 0; j < 4; j++)
+            m_lumped_mass[j] = LHS(j * 6, j * 6);
+        for (int k = 0; k < 16; k++)
+            m_lumped_mass_guard[k] = guard[k];
+        m_lumped_mass_valid = true;
     }
 
     // Done
@@ -1459,6 +1571,8 @@ int  ASDShellQ4::sendSelf(int commitTag, Channel& theChannel)
 int  ASDShellQ4::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& theBroker)
 {
     int res = 0;
+
+    m_lumped_mass_valid = false;   // Ladruno WP-308: new sections
 
     int dataTag = this->getDbTag();
 
@@ -2194,8 +2308,10 @@ int ASDShellQ4::calculateAll(Matrix& LHS, Vector& RHS, int options)
                 auto& RsT = ASDShellQ4Globals::instance().RsT;
                 RsT.addMatrixTranspose(0.0, Rs, 1.0);
                 auto& DRsT = ASDShellQ4Globals::instance().DRsT;
-                DRsT.addMatrixProduct(0.0, Dsection, RsT, 1.0);
-                D.addMatrixProduct(0.0, Rs, DRsT, 1.0);
+                // Ladruno WP-308: Rs is block sparse (3x3, 3x3, 2x2): zero-skipping
+                // products, bit-identical to addMatrixProduct(0.0, ., ., 1.0)
+                ladrunoAB(Dsection, RsT, DRsT);
+                ladrunoAB(Rs, DRsT, D);
             }
             else {
                 D = (options & OPT_LHS_IS_INITIAL) ?
@@ -2257,16 +2373,24 @@ int ASDShellQ4::calculateAll(Matrix& LHS, Vector& RHS, int options)
         if (options & OPT_LHS)
         {
             // Add current integration point contribution (LHS)
-            B1TD.addMatrixTransposeProduct(0.0, B1, D, dA);
-            LHS.addMatrixProduct(1.0, B1TD, B, 1.0);
+            // Ladruno WP-308: zero-skipping kernels, bit-identical to
+            // B1TD.addMatrixTransposeProduct(0.0, B1, D, dA);
+            // LHS.addMatrixProduct(1.0, B1TD, B, 1.0);
+            ladrunoATDf(B1, D, dA, B1TD);
+            ladrunoAddAB(B1TD, B, LHS);
 
             // Add drilling stiffness = Bd'*Kd*Bd * dA (LHS)
             double drill_tang = m_drill_stiffness;
             if (m_drill_mode == DrillingDOF_NonLinear) 
                 drill_tang *= (1.0 - m_nldrill->damage_comm[igauss]);
-            for (int i = 0; i < 24; i++)
+            // Ladruno WP-308: a zero Bd(i) or Bd(j) adds +-0: skip it (exact)
+            for (int i = 0; i < 24; i++) {
+                if (Bd(i) == 0.0)
+                    continue;
                 for (int j = 0; j < 24; j++)
-                    LHS(i, j) += Bd(i) * drill_tang * Bd(j) * dA;
+                    if (Bd(j) != 0.0)
+                        LHS(i, j) += Bd(i) * drill_tang * Bd(j) * dA;
+            }
         }
 
     } // End of Gauss Loop

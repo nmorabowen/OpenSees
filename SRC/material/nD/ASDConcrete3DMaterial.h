@@ -240,6 +240,25 @@ public:
 	public:
 		CrackPlanes() = default;
 		CrackPlanes(int n90);
+		CrackPlanes(const CrackPlanes&) = default;
+		// Ladruno WP-308: compute() and commitState() copy these 2-6 times per
+		// call, and every material point shares ONE list of normals (one
+		// shared_ptr control block per n90). The default assignment did an
+		// atomic increment + decrement on that block even when the pointer
+		// was already the same; with threaded element loops all threads hit
+		// the same cache line. Assign the pointer only when it differs.
+		CrackPlanes& operator = (const CrackPlanes& other)
+		{
+			if (this != &other) {
+				m_n90 = other.m_n90;
+				if (m_normals != other.m_normals)
+					m_normals = other.m_normals;
+				m_equivalent_strain = other.m_equivalent_strain;
+				m_current_normal = other.m_current_normal;
+				m_closest_normal_loc = other.m_closest_normal_loc;
+			}
+			return *this;
+		}
 	public:
 		// Sets the current normal. Finds the closest normal location in m_normals
 		void setCurrentNormal(const Vector3& ni);
