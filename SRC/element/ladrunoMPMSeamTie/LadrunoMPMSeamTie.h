@@ -100,6 +100,7 @@ class LadrunoMPMSeamTie : public LadrunoUndampedElement
   void setLink(const std::shared_ptr<LadrunoMPMHostLink> &l) { link = l; }
   int  hostTag(void) const { return hostPatternTag; }
   int  tieIndex(void) const { return q; }
+  void setTieIndex(int qq) { q = qq; }   // a row before it was removed (`-remove`)
   unsigned tiedMask(void) const { return tied; }
   int  numSupport(void) const { return M; }
   int  feNodeDOF(void) const { return ndfc; }

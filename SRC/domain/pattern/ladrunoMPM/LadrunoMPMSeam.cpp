@@ -164,6 +164,21 @@ LadrunoMPMPattern::removeSeamRow(const std::string &name, std::string &err)
     removed = true;
   }
   seamRows.erase(seamRows.begin() + i);     // s and lambda are discarded; tags never reused
+  // the born ties after it move up: their elements' index q follows, so a save before the next
+  // step relinks (§5.2 checks q)
+  int q = 0;
+  for (auto &r : seamRows) {
+    if (r->kind != 0 || !r->born) continue;
+    for (SeamTie &t : r->ties) {
+      LadrunoMPMSeamTie *e = t.ele;
+      if (e == 0 && t.eleTag > 0 && dom != 0) {
+        e = dynamic_cast<LadrunoMPMSeamTie *>(dom->getElement(t.eleTag));
+        if (e != 0 && e->hostTag() != this->getTag()) e = 0;
+      }
+      if (e != 0) e->setTieIndex(q);
+      q++;
+    }
+  }
   if (removed && dom != 0) dom->domainChange();
   return 0;
 }
@@ -193,7 +208,8 @@ LadrunoMPMPattern::seamSupports(const std::map<long, double> &mass, double mmax,
   auto position = [&](Node *n, double *x) {
     const Vector &X = n->getCrds();
     const Vector &u = n->getDisp();       // committed (§2.3)
-    for (int d = 0; d < nd; d++) x[d] = X(d) + u(d);
+    for (int d = 0; d < nd; d++)
+      x[d] = (d < X.Size() ? X(d) : 0.0) + (d < u.Size() ? u(d) : 0.0);
   };
   auto inBox = [&](const double *x) {
     for (int d = 0; d < nd; d++)
@@ -291,6 +307,7 @@ LadrunoMPMPattern::seamSupports(const std::map<long, double> &mass, double mmax,
       while ((n = ni()) != 0) {
         const int tag = n->getTag();
         if (this->isGridNode(tag) || inRow.count(tag) != 0) continue;
+        if (n->getCrds().Size() != nd) continue;   // not a node of the grid's space
         for (int k = 0; k < n->getNumberDOF(); k++)
           if (fixed.count(std::make_pair(tag, k)) == 0) {
             freeNodes.push_back(std::make_pair(tag, k + 1));
@@ -394,11 +411,11 @@ LadrunoMPMPattern::seamSupports(const std::map<long, double> &mass, double mmax,
 // ---------------------------------------------------------------------------
 //  §3 step 7: births (auto K, elements), re-pointing, adding to the Domain
 // ---------------------------------------------------------------------------
+// The first tag of a birth step: the counter only increases (W5), and starts above every
+// particle element and every element in the Domain. -1 on int overflow.
 int
 LadrunoMPMPattern::seamNextTag(void)
 {
-  // a counter that only increases (W5), above every particle element and every element in
-  // the Domain at the first seam element of a birth
   long base = std::max<long>((long)seamEleNext, (long)eleBase + (long)eng.P.size());
   Domain *dom = this->getDomain();
   if (dom != 0) {
@@ -406,9 +423,7 @@ LadrunoMPMPattern::seamNextTag(void)
     Element *e;
     while ((e = ei()) != 0) base = std::max<long>(base, (long)e->getTag() + 1);
   }
-  if (base >= INT_MAX) return -1;
-  seamEleNext = (int)base + 1;
-  return (int)base;
+  return (base >= INT_MAX) ? -1 : (int)base;
 }
 
 int
@@ -445,6 +460,7 @@ LadrunoMPMPattern::seamRepoint(bool &connChanged, std::string &err)
     }
   }
   // (2) births: K resolved, elements created (s = lambda = 0)
+  long nextTag = -1;
   for (auto &r : seamRows) {
     if (r->kind != 0 || r->born) continue;
     for (SeamTie &t : r->ties) {
@@ -471,8 +487,13 @@ LadrunoMPMPattern::seamRepoint(bool &connChanged, std::string &err)
       t.st.enforce = r->enforce;
       t.ext.clear();
       t.N.clear();
-      const int tag = seamNextTag();
-      if (tag < 0) { err = "seam element tags would overflow int (W5: never reused)"; return -2; }
+      if (nextTag < 0) nextTag = seamNextTag();
+      if (nextTag < 0 || nextTag >= INT_MAX) {
+        err = "seam element tags would overflow int (W5: never reused)";
+        return -2;
+      }
+      const int tag = (int)nextTag++;
+      seamEleNext = (int)nextTag;
       LadrunoMPMSeamTie *e = new LadrunoMPMSeamTie(tag, this->getTag(), 0, nd, r->tiedMask);
       e->setLink(link);
       t.ele = e;
