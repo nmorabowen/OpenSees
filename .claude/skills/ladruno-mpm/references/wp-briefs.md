@@ -2518,3 +2518,321 @@ warning. Each must turn its own gates red.
 | H4c controls | `wipe` + restore of the same save: no such WARNING. The continuation equals the uninterrupted run bit for bit (the G4 row's identity, rerun here with the Parameter present). |
 | **H5 mutants** | GVSTARTLESS turns H2 and H3 red; RSTSILENT turns H4 red. Floors recorded in the PR. |
 | **H6 no regression** | The MPM suites (`tests/test_ladruno_mpm*.py`) pass as on `ladruno`, the known #1310 capture flake excepted (rerun with `-s`); the WP-253 timing check reported (the step is untouched). |
+
+## 232p — concrete at particles: plain first, then reinforced (brief only; not yet a §9 phase)
+
+**Status (2026-12-16): brief complete; every owner decision ruled; no C++ yet.** The owner ruled all
+five questions on 2026-12-16, each the recommended option (rulings on #1333, log on #1075 and in the
+Habitat `gitAPE\ladruno_mpm\Plan\decisions\2026-12-16-concrete.md`):
+- **Q1 = 1**, the grid band length L = κ_b·h, κ_b the energy-weighted width measured per basis in
+  C0, constant through the run; the owner's band measurement is the gate meter and the fallback
+  ("1, grid band length");
+- **Q2 = 1**, the existing concretes only (ASDConcrete3D, LadrunoConcrete3D); penetration blocked;
+  an equation-of-state rate-dependent concrete is its own later material WP; `-eta` is not a rate
+  stand-in ("1, admit the existing concretes");
+- **Q3 = 1**, zoned RC lengths: s_rm in the bars' tension zone, the grid length elsewhere; apeGmsh
+  computes both and emits `mpm length` (through T) ("1, zoned lengths");
+- **Q4 = 1**, RC in mode A only; the drop weight is an implicit transient gated on peak deflection;
+  an explicit seam is its own later WP ("ok");
+- **Q5 = 1**, the existing channel in both modes: the particle element reports L in mode A, a
+  per-thread stand-in in mode F, no vanilla or material change ("1, existing channel in both modes").
+
+The C++ waits only for 232n (#1325) to merge and the fork release after it. The owner asked
+on 2026-12-16 that MPM also cover concrete, for impact, penetration, blast, fragmentation and
+spalling, and proposed regularizing the softening with a crack length measured from the
+displacement or stress field. The owner set the order: no code until phase 8 (232n, #1325) is in.
+Standing condition: nothing adds debt. Branch `wp/232p-mpm-concrete`, one draft PR. Letter: `232o`
+is taken by the 232n Q2 ruling (implicit seam contact), so concrete is `232p`. The ADR's §9 list
+gains it by amendment when the owner rules; until then it is a program item on #1075, not a phase.
+
+**Two stages.** **P (plain concrete)** starts after 232n merges and the release that follows it.
+**R (reinforced concrete)** starts after P's C2 gate is green, and builds on 232n's seam: bars are
+FE trusses or beams tied to the concrete particles.
+
+### Facts checked at kickoff (source-verified on `origin/ladruno` @ `eb972efdf`; workers re-quote, never recall)
+
+*Admission today.* `LadrunoMPMPattern::admitMaterial` (`LadrunoMPMPattern.cpp:844-937`) admits
+ElasticIsotropic, LadrunoJ2 (refusing `-autoRegularization`, `:876-884`), DruckerPrager,
+LadrunoSANISAND and LadrunoHS. Every concrete is refused by the class-tag test (`:860-874`). A
+material without the particle's form (`getCopy("ThreeDimensional" | "PlaneStrain")` returning 0)
+is refused at `:854-857`.
+
+*How the three fork concretes get a length today.* Each one reads it only through
+`ops_TheActiveElement->getCharacteristicLength()` (W9):
+- `ASDConcrete3D` reads lch **once**, on its first `setTrialStrain`, then latches
+  (`regularization_done`, `ASDConcrete3DMaterial.cpp:1704-1713`); `-autoRegularization $lch_ref`
+  scales the tension and compression fracture energies by lch_ref/lch (`:1005-1025`). Its only form
+  is `ThreeDimensional` (`getCopy`, `:1984-1989`; the base class has no PlaneStrain fallback,
+  `NDMaterial.cpp:158-196`). Threads: `ladrunoThreadSafeUpdate` true (`.h:333`, WP-192). It keeps a
+  per-tag static `HardeningLawStorage` (`:1372-1380`): a process static. IMPL-EX and `-eta` read
+  `ops_Dt` (`:1715-1721`).
+- `LadrunoConcrete3D` (33017, CDPM2-grade) **re-reads** lch on every `integrate()` when
+  `-autoRegularization` is on, else uses its fixed `-lch` (`LadrunoConcrete3D.cpp:585-596`). Forms:
+  ThreeDimensional and PlaneStrain among others; threads true for both (`.h:122-123`, WP-259).
+  Tangent unsymmetric (non-associated flow). It declares a commit refusal (W17;
+  `LadrunoMaterialStatus.h`, ADR §4 row WP-99).
+- `LadrunoRCConcrete` (33015, the RC-shell material) latches lch and **refuses loudly** when
+  `-autoRegularization` has no length (`LadrunoRCConcrete.cpp:444-470`). Forms: 3D, PlaneStress,
+  PlateFiber, BeamFiber; **no PlaneStrain**. Its `-crackSpacing` and `-agg` feed MCFT interlock
+  (`:153-155`), not the regularization.
+- None of the three has a calibrated strain-rate law (dynamic increase factor) or a pressure–volume
+  equation of state. `-eta` is a Duvaut–Lions viscous regularization (ADR 90), not a DIF.
+
+*The two modes disagree on the length today.* Mode F zeroes `ops_TheActiveElement` around particle
+updates (`LadrunoMPMPattern.cpp:144-173`, `:1309-1314`, `:1361`, `:1483`). Mode A does not: its
+particles are `LadrunoMPMPoint` elements updated by the Domain loops, which set the global to the
+particle, and `LadrunoMPMPoint` does not override `getCharacteristicLength`, so a consumer would get
+`Element::getCharacteristicLength()` (`Element.cpp:768-790`), the minimum distance between the
+particle's support grid nodes. Nothing exposes this today only because every length consumer is
+refused at admission. **Admitting a concrete without settling the channel would make mode A and
+mode F answer differently.**
+
+*The grid is fixed.* MPM's grid spacing h does not change during a run; the particles move through
+it. The kinematic resolution, and so the narrowest band a softening law can form, is set by the
+grid and the basis, not by the particle size. ppc changes the quadrature, not the band. The
+particle's effective size (GIMP half-lengths, volume) changes as the body deforms; the band does
+not follow it. ADR §6 already requires the band to be **measured** as a function of basis and ppc
+before any length is declared; cell size is not assumed.
+
+*ADR 90 already measured what a band width can and cannot be* (report
+`90_ladruno_regularization_tims_report.md`, "The Band You Cannot Declare", §2–§3). In quasi-statics
+the localization width does not converge under refinement (w(h/2)/w(h) = 0.675–0.824), and with a
+rate regularizer at fixed Deborah number the converged width moves ×4.3 with the imperfection
+amplitude and ×3.5 with the imperfection zone length: it is set by the imperfection field, not by any
+material length. Viscosity only stops the collapse onto one element, and biases the load +10 to
++17 %. The load and the yielded volume converged far better than the width. The fork ships
+energy-objectivity (`lch`) gates and **no width-objectivity gate anywhere**. So a measured band
+width has two uses, and 232p keeps them apart:
+- **Scaling the softening so the band dissipates G_f.** This needs only that L equals the width over
+  which the energy is actually spent (the energy-weighted width), so energy objectivity can hold
+  even when the geometric width is set by the imperfection. 232p gates this use.
+- **Claiming a physical band width for plain concrete.** ADR 90 shows quasi-statics cannot deliver
+  it. 232p makes no such claim: every plain-concrete width it measures is a disclosure, never a
+  gate. In RC the crack spacing set by the bars is a genuine material length, and that is the one
+  place a length claim stands (stage R).
+
+*Particle output cannot carry damage.* `mpm output -fields` refuses every `STATE_` token
+(`OPS_LadrunoMPM.cpp:1057-1067`), although Contract 2 (ADR §7.3) reserves "named state variables".
+Without them a crack, a spall plane or fragmentation is invisible in apeGmshViewer.
+
+*Reusable pieces.* ADR 59 (gradient concrete, descoped to a probe) found three blockers that apply to
+any nonlocal or gradient scheme on these kernels: there is no single ε̃ → ω seam (two damage
+channels, B1); the averaged variable must be a loading-gated driver κ_d, not ε̃(σ̄) (B3); and c = 0
+is not a byte-identical off switch (B2). ADR 32 chose crack band plus an embedded discontinuity over
+gradient for frames. The MCFT program #1131 supplies crack-spacing logic (`LadrunoRCConcrete
+-crackSpacing`, the MCFT strip reference s_mθ: 1/s_mθ = sin θ/s_mx + cos θ/s_my) and the Tier-3
+explicit recipe for LadrunoConcrete3D (#333). 232n supplies the bonded seam, translations only, mode
+A only. 232m's multi-body contact is mode F only.
+
+### The central question: a softening length at a particle
+
+Softening without a length is mesh-dependent: the dissipated energy goes to zero as the band
+narrows. Every option below must make a band dissipate G_f per unit crack area, independent of h.
+
+| # | Option | Mode F cost | Mode A cost | Against |
+|---|---|---|---|---|
+| 1 | **Grid band length.** L = κ_b · h, with κ_b per basis (and ppc) **measured** in C0, not assumed; the engine supplies it to every particle of a softening material through one channel (Q5, ruled 1); constant for the whole run because the grid is fixed | none per step (one pointer set per particle) | none; the material's tangent stays local and consistent | orientation: a band inclined to the grid is wider than κ_b h by up to √2 (2D) or √3 (3D) for linear shapes (C3 measures it); compression is energy- but not width-objective (ADR 31 R5) |
+| 2 | **The owner's measured band.** Detect the band from the strain or damage field (particles whose κ_d increment exceeds a fraction of the maximum), measure its width across the band normal (particle count × spacing, smoothed over the band), floor it at one cell, freeze each particle's L at its own softening onset | one band pass per step: a grid-binned neighbour search and a width reduction, O(N), ordered for thread determinism; small against a concrete return map | the length must be frozen over the Newton step (from the committed state), else the tangent couples particles; lagged one step | circular: the band width depends on the length that scales the softening; the band only exists after onset, when L must already be fixed; at the floor it reduces to option 1; freezing at onset needs a change in each material (ASDConcrete3D latches at its first call, LadrunoConcrete3D re-reads every call), so each material's history gains a field |
+| 3 | Nonlocal averaging of κ_d over particles (Pijaudier-Cabot & Bažant 1987) | neighbour averaging every step, O(N · n_nb) with n_nb ≈ 20–60; comparable to the material cost | the tangent couples every particle with its neighbours beyond the particle stencil: either assembled (the graph grows past the particle-as-element pattern) or dropped (Newton loses quadratic convergence) | ADR 59 B1/B3: two channels, a new κ_d seam inside each kernel; ℓ is a second calibrated length; a constant ℓ broadens the band as damage grows |
+| 4 | Implicit gradient on the grid (Peerlings et al. 1996): a screened-Poisson field ē on the grid nodes | a linear solve per explicit step, which breaks the explicit engine's matrix-free character | one or two extra DOF per grid node, as 232l's route E added pressure; mixed-ndf rules (ADR 59 M5) | ADR 59 B1–B3 in full; the heaviest option, for band-width objectivity that no target problem needs |
+| 5 | User-supplied fixed `-lch` per material, no channel | none | none | the user must know κ_b h; an `-autoRegularization` deck still differs between modes |
+
+**Recommendation: option 1**, with the owner's band measurement built as the **meter** that every
+gate reads (`mpm debug band`: band particles, the energy-weighted width, the geometric width as a
+disclosure, the normal, dissipated energy). Option 1
+is the only one under which the three concretes' different length semantics (latch, re-read, latch
+with refusal) give the same answer, because L never changes. It costs nothing per step in either
+mode and adds no state. The owner's concern, that the effective size changes as the body deforms,
+holds for the particle but not for the band, which is set by the fixed grid. What κ_b must be is
+the energy-weighted width in cells, the one that makes the band dissipate G_f; C0 measures it and
+C2 tests the energy, never the width (ADR 90). The owner's measured band is also sound for this use:
+it fails only if read as a physical width. **Pre-registered fallback:** if C2's energy or peak-load
+objectivity misses, or C3 misses on inclined bands, option 2 (the measured energy-weighted width as
+the runtime length) becomes a follow-up WP, using the meter already built, with each material's
+freeze-at-onset change scoped there. **Ruled 1 by the owner, 2026-12-16** ("1, grid band length"):
+L = κ_b·h, κ_b measured per basis in C0 as the energy-weighted width and held constant through the
+run; the owner's band measurement is the gate meter and the pre-registered fallback.
+
+**Reinforced concrete: the crack spacing as a physical length.** With bars present, cracks form at a
+spacing s_rm set by bond, cover, bar diameter and spacing (Eurocode 2 §7.3.4, eq. 7.11:
+s_r,max = k3 c + k1 k2 k4 φ/ρ_p,eff; MCFT's s_mθ). This length is right where the band cannot
+resolve individual cracks: inside the bars' effective tension zone (EC2 §7.3.2, h_c,eff around the
+bars), the energy per unit volume is G_f / s_rm. Outside it, in cover far from bars or in plain zones,
+a single crack still forms and the band length stays κ_b h. With 232n's bonded (no slip) bars, the
+transfer length is zero, so a discrete-bar model left on the band length cracks at about every band
+and over-dissipates; that is the case the owner's RC length corrects. Unlike a plain-concrete band width (ADR 90),
+s_rm is a material length, set by bars, cover and bond, so this is the one place 232p makes a length
+claim; R1 tests it against the Tension Chord Model. s_rm and the zone need bar
+spacing, cover, diameter and layout: **model-building knowledge, so apeGmsh computes them** (the
+owner's principle); OpenSees takes one number per particle or per particle set (`mpm length
+<set> <L>`, overriding the grid length). **Ruled 1 by the owner, 2026-12-16** ("1, zoned lengths"):
+s_rm inside the bars' tension zone, the grid length everywhere else; apeGmsh computes s_rm and the
+zone and emits `mpm length <set> <L>`, routed through the T coordinator; OpenSees only takes the
+number; R1 gates it.
+
+### Models to admit
+
+| Material | Stage | Forms at particles | Length | Notes |
+|---|---|---|---|---|
+| `LadrunoConcrete3D` (33017) | P, R | ThreeDimensional, PlaneStrain | the channel (Q5 ruled 1), with `-autoRegularization`; `-lch` admitted and overridden loudly when the channel is on | primary model; unsymmetric tangent → mode A refuses symmetric SOEs (232k K7 list); commit refusal aborts (W17), so a gated case with a refusal is a miss; IMPL-EX and `-eta` read `ops_Dt`, which Round 1 verifies in mode F; threads: allowlist candidate (bit-identical 1 vs N threads, C8) |
+| `ASDConcrete3D` | P, R | ThreeDimensional only (plane strain refused by the existing form check) | the channel, through its first-call latch | independent second leg on the 3D gates; per-tag static `HardeningLawStorage` goes in the "process statics" column, checked against restart and `mpm reset` |
+| Rebar: `truss` / `corotTruss` and `dispBeamColumn` / `elasticBeamColumn` with `Steel02` or `LadrunoUniaxialJ2` | R | FE elements, tied by `mpm seam` (232n) | — | bonded, translations only, mode A only (232n's rulings) |
+
+Not admitted: `LadrunoRCConcrete` (no PlaneStrain form; its MCFT β and interlock assume a smeared-RC
+shell layer); `LadrunoRCFiniteStrain`; `LadrunoJ2 -autoRegularization` (stays refused; out of
+scope); any vanilla concrete.
+
+### The physics the target problems need, and what the fork has (Q2)
+
+Drop-weight impact at a few m/s, notched-beam fracture, and spalling by a reflected stress wave are
+within reach of a rate-independent plastic-damage model with a correct length. **Projectile
+penetration and contact or near-field blast are not.** Their response is governed by pressure–volume
+compaction (an equation of state with pore crushing) and by strain-rate strengthening, at pressures
+of several f′c and rates of 10–10³ s⁻¹. Neither admitted concrete has either. Admitting them for a
+penetration run would give a number with no physical warrant. **Ruled 1 by the owner, 2026-12-16**
+("1, admit the existing concretes"): 232p admits ASDConcrete3D and LadrunoConcrete3D only; the
+penetration benchmark (B3) is registered blocked, with its band fixed now; an equation-of-state,
+rate-dependent concrete (e.g. HJC) becomes its own material WP when the owner opens it; `-eta` is not
+a stand-in for rate effects.
+
+### Decisions fixed at kickoff (a worker may object in its Round-1 report; the orchestrator rules before any concrete number)
+
+- **C-K1 — admission.** The two concretes join `admitMaterial` for the forms in the table, both
+  modes, with `-autoRegularization` admitted only when the channel is on. Every option is admitted
+  with a test or refused with a message, decided in Round 1.
+- **C-K2 — the length channel (Q5 ruled 1).** The existing `ops_TheActiveElement` channel in both
+  modes: in mode A, `LadrunoMPMPoint` overrides `getCharacteristicLength()` to return the engine's L;
+  in mode F, the engine points the thread-local global, on each worker thread, at a per-thread
+  stand-in that reports the current particle's L, and restores it afterwards (the W9 guard). No
+  vanilla file and no material changes. The stand-in is never added to a Domain (W15); Round 1
+  quotes the `Element` constructor's side effects and every consumer's calls on the global (the
+  Explore read). The same particle reports the same L in both modes (C1 parity); the mode-A default
+  length (min support-node distance) is never what a material sees.
+- **C-K3 — the meter.** `mpm debug band` reports, per body: band particles (κ_d increment above
+  0.5 of the body maximum, or ω_t > 0.5); the **energy-weighted width** w_E = W_band /
+  (A_band · g_f), g_f = G_f / L being the energy density a fully separated particle dissipates, in
+  cells; the geometric width in cells along the band normal, **reported as a disclosure only**; the
+  normal; and the energy dissipated in the band (Σ V_p × the material's dissipated energy density, or W_ext − Ψ −
+  K − damping work where the material does not expose it). 232p-V implements the same meter in numpy
+  from the interface alone.
+- **C-K4 — snap-back cap.** L ≤ 2 E G_f / f_t² (Bažant–Oh) is checked at `mpm analyze`; above it
+  the run is refused loudly, naming the material and the cap. No silent clamp.
+- **C-K5 — refusals.** A material refusal in a gated case is a miss, reported with its count and
+  first particle. Fully damaged particles in mode A quasi-static: Round 1 states how the grid stays
+  non-singular (the material's residual stiffness, or a slow transient), before C2 runs.
+- **C-K6 — output.** `STATE_` fields for the admitted concretes (ω_t, ω_c, κ_d, crack strain, the
+  particle's L) in `mpm output`. The fork writer and format document change here; apeGmsh's readers
+  and the viewer's points layer are asked of the T coordinator (Contract 2 amendment, minor bump
+  only if the layout changes).
+- **C-K7 — restart.** The pack carries the concrete particles' state; `MPM_PACK_VERSION` goes up by
+  one from whatever is current when the C++ starts, if the pack layout changes at all.
+- **C-K8 — RC lengths (Q3 ruled 1).** `mpm length <set> <L>` overrides the grid length for a particle
+  set; apeGmsh emits it for the zone it computes (through T).
+  OpenSees never computes s_rm.
+
+### Walls (refused in 232p, each loudly, none a wrong answer)
+
+1. Penetration and near-field blast with the admitted concretes (Q2 ruled 1): the benchmark is
+   registered "blocked", with this reason, until an equation-of-state rate-dependent concrete exists;
+   `-eta` is never used as a stand-in for rate.
+2. A blast pressure history on a particle surface in mode F: `pforce` is refused in mode F (232k
+   D18) and mode F has no traction boundary. Blast enters through a body (a driver plate, a gas
+   body) or waits for a traction WP.
+3. RC in mode F: the seam is mode A only (232n wall 1). **Q4 ruled 1 by the owner, 2026-12-16**
+   ("ok", to option 1 as stated): RC runs in mode A only in 232p; the drop weight (B2) is an implicit
+   transient gated on peak deflection; an explicit seam is its own later WP.
+4. Bond-slip between bar and concrete (232n is bonded; 232o is seam contact).
+5. Fragment-against-fragment contact inside one body: one velocity field, so separation is
+   resolved to about a cell; multi-body contact (232m) acts between bodies only.
+6. `LadrunoRCConcrete`, `LadrunoRCFiniteStrain`, `LadrunoJ2 -autoRegularization`, vanilla concretes.
+7. Nonlocal and gradient regularization (options 3 and 4) and the projected or measured length
+   (option 2) are not built in 232p.
+8. A physical band width for plain concrete is not claimed: every plain-concrete width is a
+   disclosure (ADR 90). A length claim stands only for the RC crack spacing.
+9. The WP-298 matrix-free driver with a concrete particle, unless Round 1 shows its core takes the
+   material and the channel unchanged.
+10. OpenSeesSP / MP, ground-motion patterns, arc-length: unchanged.
+
+### Model and effort
+
+| Role | `model` · `effort` | Scope |
+|---|---|---|
+| Orchestrator | the MPM session (Opus 5.5) · high; **max** when ruling Round 1, C0's verdict and any miss | dispatch, freeze, rulings, every build and long run |
+| **232p-C, C++** | **opus · high** | admission, the channel, the meter, `mpm length`, `STATE_` output, restart, the harness |
+| **232p-V, verification** | **opus · high**, a different agent; never reads the concrete MPM C++ | the numpy band meter and one-point drivers, the fork-FE crack-band references (LadrunoQuad / stdBrick with the same L), the closed forms (spall position, tension chord), the benchmark digitization |
+| Benchmark decks and viewer files | **sonnet · medium** | the three benchmark decks and scripts in the Habitat, `.ladruno` files in the companion, the plots |
+| Material read (Round 1) | the `Explore` agent, "very thorough" | every `ops_TheActiveElement` consumer under `SRC/material/`, what each calls on it, and `ops_Dt` at particles in mode F |
+| apeGmsh: readers for `STATE_`, the points-layer damage colouring, s_rm and the tension zone, `mpm length` emission | through the **T coordinator**: opus · high for readers, sonnet · medium for plumbing | never from here |
+| Ready-flip critic | **fable · high**, plus `/code-review high` | review of record; the owner is asked about the out-of-family verdict (ADR-87 D4) |
+
+Runs over 10 minutes go to esmeralda with `--exclude=node1,node2,node12,node13`; mode-A rows use
+UmfPack there. On the nmb box, builds and heavy tests run one at a time, launched by the orchestrator.
+
+### Pre-registered gates — stage P (plain)
+
+Fixed here, before any concrete MPM number exists. A band is never widened after a run; a miss is
+reported as a miss, with its diagnosis. References are closed forms, 232p-V's numpy, or the fork's
+own FE crack band on the same geometry, never MPM on the same code path. Material for C0–C6:
+LadrunoConcrete3D with E = 30 GPa, ν = 0.2, f_t = 3 MPa, G_f = 100 N/m, f_c = 30 MPa (232p-V
+quotes the full deck); ASDConcrete3D with the same E, ν, f_t, G_f on the 3D rows.
+
+| Row | Gate |
+|---|---|
+| **C0 band meter — runs first** | 2D plane-strain bar, length 1 m, width 0.1 m, pulled along x by end `gridvel` boxes, a 5 % weaker particle row at mid-length; h = 1/20, 1/40, 1/80 m; bases `linear`, `gimp`, `bspline2`; ppc 2 and 3 per direction; mode A quasi-static. Measured: κ_b = w_E / h, the energy-weighted width in cells at full separation, per basis and ppc; this fixes the κ_b that C2 uses, before any C2 number. **No width gate** (ADR 90: a quasi-static width is set by the imperfection, not declarable). Disclosed beside it: the geometric width at each h, and its change with the imperfection (amplitude 5 % and 2 %; a weak zone one row and three rows long). **Stop rule (not a band):** if no single band forms (diffuse damage at full separation), stage P stops and the orchestrator takes it to the owner with option 2. |
+| C1 one-point identity and parity | A homogeneous block under a prescribed affine grid motion, uniaxial tension to full softening, uniaxial compression past peak, and an equibiaxial tension path; 3D and plane strain. Particle σ, ω_t, ω_c against the one-point material driver with the same L: rel 1e-8 where the same kernel entry drives both, else rel 2e-3 at ‖ε‖ ≤ 5e-4. Mode A and mode F on the same state: bit for bit equal, including the L each material received. |
+| **C2 G_f independent of particle size** (the owner's gate) | C0's bar with L = κ_b h. At each of the **three refinements** h = 1/20, 1/40, 1/80 m, `gimp` and `bspline2`, ppc 2: W_diss / (G_f · A_ligament) in [0.95, 1.05], and max/min over the three ≤ 1.05; **peak load** max/min over the three ≤ 1.03. **Imperfection robustness:** at h = 1/40 and 1/80, the four C0 imperfection variants each give W_diss / (G_f A) in [0.95, 1.05] (the width may move with the imperfection; the energy may not). Mode A quasi-static to F < 1 % of peak. Mode F, slow pull, no local damping, kinetic energy ≤ 1 % of W_ext at the end: W_diss = W_ext − Ψ − K in [0.93, 1.07]. **Negative control** (the meter must see mesh dependence): the same runs with the channel off and L fixed at 0.05 m (the coarsest h; below C-K4's cap of 2 E G_f / f_t² ≈ 0.67 m) give W(h = 1/80) / W(h = 1/20) ≤ 0.35 (the energy must collapse with h when it is not regularized; if it does not, the meter is blind and C2 is void). 3D: the bar extruded one cell, h = 1/20 and 1/40, both materials, the same band. |
+| C3 inclined band | C2's bar rotated 30° and 45° to the grid, h = 1/40 and 1/80, `gimp` and `bspline2`: W_diss / (G_f A) in [0.90, 1.10]. A miss opens option 2 (pre-registered), reported to the owner. |
+| C4 cell crossing | A block pre-damaged to ω_t = 0.5 in one band and unloaded, translated rigidly through at least 4 cells (232k D19a carrier and D21a frame): no damage growth (Δω_t ≤ 1e-8 at every particle), stress RMS ≤ 0.01 f_t, for `gimp` and `bspline2`. `linear` reported. |
+| C5 notched beam against FE | Three-point bending of a notched plain beam (B1's geometry, 2D plane strain), mode A quasi-static, at three h: peak load within 5 % of the fork's FE crack-band beam (LadrunoQuad + LadrunoConcrete3D, the same L rule, h_FE = h), and W_diss / ligament area within 5 % of G_f. Each run reaches 1 % of peak on the tail (a stop is a miss). |
+| C6 spall bar, mode F | 1D-like bar, 1 m, a sharp-fronted, linearly decaying compressive pulse of amplitude σ0 = 2 f_t and length λ = 0.4 m entering one end, a free far end. Closed form: the reflected tension first reaches f_t at x = λ f_t / (2 σ0) = 0.1 m from the free end. Gate: the spall band's centre within 2 h of the closed form at h = 1/100 and 1/200 m; energy dissipated in the spall band within [0.90, 1.10] G_f A at both h. |
+| C7 refusals | Loud refusal, each with its own message: a concrete with `-autoRegularization` and the channel off; L above C-K4's cap; ASDConcrete3D in plane strain; symmetric-storage SOEs in mode A; each wall above; a concrete with an initial-stress offset (Q2 of the interface). |
+| C8 threads | Mode F, both concretes, 1 thread against 4 and 8: every particle's σ and history bit for bit equal (WP-259's determinism standard). |
+| C9 restart | Database round trip mid-softening in C2 (both modes): the continued run equals the uninterrupted one bit for bit, including each particle's L. |
+| C10 unchanged answers | The whole MPM suite passes with unchanged counts; no non-concrete record changes. |
+| C11 mutation | Mutants by slug: `CONCLENZERO` (the channel delivers 0; C2 red), `CONCLENMODEA` (mode A uses the element default length; C1 parity red), `CONCLENKAPPA1` (κ_b forced to 1; C2 red unless C0 measured κ_b = 1, in which case it is recorded as equivalent), `CONCSTATEDROP` (`STATE_` fields not written; C12 red). The MPM family's ZERO and SCALE scores stay at or above their recorded values. |
+| C12 output | `mpm output -fields STATE_DAMAGE_T STATE_DAMAGE_C STATE_LENGTH` written for C5 and C6; apeGmsh's reader returns them (through T); the viewer stills of the cracked beam and the spalled bar are an **owner gate**. |
+| R reported, not gated | Compression: C2's bar in uniaxial compression, W_diss / (G_c A) per h (ADR 31 R5: energy- not width-objective). `linear` basis rows. The cost per particle-step of each concrete against DruckerPrager, both modes. Refusal counts. |
+
+### Pre-registered gates — stage R (after 232n merges and P's C2 is green)
+
+| Row | Gate |
+|---|---|
+| R0 bonded bar | An elastic bar (truss) tied by `mpm seam` along the axis of an elastic concrete prism, pulled at the bar ends: bar force distribution and end displacement within 2 % of the fork's FE reference (the same bar in `LadrunoEmbeddedRebar` inside a brick mesh), at three h. |
+| R1 tension chord | A concrete prism with one central bar (ρ = 1.5 %), the concrete as in stage P with `mpm length` = s_rm (EC2 eq. 7.11) inside h_c,eff: mean stress in the bar against the Tension Chord Model (Marti et al. 1998) within 10 % at bar strains 1, 2 and 4 × ε_cr; crack count and mean spacing reported. The same run with the grid length everywhere is reported beside it (the over-dissipation the RC length corrects). |
+| R2 RC beam, quasi-static | A simply supported RC beam in four-point bending, mode A, three h: load at 0.5, 1 and 2 × the yield deflection within 10 % of the fork's FE reference (LadrunoBrick + LadrunoConcrete3D + `LadrunoEmbeddedRebar`, the same length rule). |
+| R3 mutation | `RCSRMIGNORED` (`mpm length` ignored; R1 red). |
+
+### Validation benchmarks (published; results kept as `.ladruno` files that open in apeGmshViewer)
+
+Each benchmark has a deck in the Habitat (`gitAPE\ladruno_mpm\Plan\concrete\B<n>-<name>\`), its
+pre-registered band, small figures, and notes; its `.ladruno` outputs with `STATE_` damage go to the
+companion (`ladruno-mpm-companion\validation\concrete\`). The source PDFs go to the companion's
+`references\`. 232p-V digitizes each experimental curve into the Habitat **before any MPM run**, and
+the bands below apply to those digitized values. Grading as in WP-308: hit, miss (with diagnosis) or
+blocked.
+
+| # | Benchmark | Source | Compared | Band | Stage, mode |
+|---|---|---|---|---|---|
+| B1 | Notched plain beam in three-point bending (span 2.0 m, depth 0.2 m, width 0.05 m, notch half the depth) | Petersson, P.-E. (1981), *Crack growth and development of fracture zones in plain concrete and similar materials*, Report TVBM-1006, Lund Institute of Technology | load–deflection curve; peak load; work of fracture / ligament area | peak within ±10 % of the test mean; work of fracture within ±10 % of the reported G_f; at the three C5 grids | P, mode A (gated); mode F slow (reported) |
+| B2 | Drop-weight impact on RC beams (400 kg hammer, drop heights 0.15–1.2 m) | Fujikake, K., Li, B. & Soeun, S. (2009), "Impact response of reinforced concrete beam and its analytical evaluation", *J. Struct. Eng.* 135(8), 938–950 | maximum midspan deflection (gated); impact-force and deflection histories (reported) | max deflection within ±15 % at each drop height tested | R, mode A transient (Q4 ruled 1); the hammer is a second particle body, so in one velocity field it cannot rebound: only the deflection peak is gated |
+| B3 | Projectile perforation of concrete slabs (ogive-nose steel projectile, 0.5 kg, 25.4 mm; slabs 610 × 610 × 178 mm, 48 MPa; 300–1060 m/s) | Hanchak, S. J., Forrestal, M. J., Young, E. R. & Ehrgott, J. Q. (1992), "Perforation of concrete slabs with 48 MPa (7 ksi) and 140 MPa (20 ksi) unconfined compressive strengths", *Int. J. Impact Eng.* 12(1), 1–7 | residual velocity against striking velocity | \|V_r − V_r,exp\| ≤ 0.10 V_s at each striking velocity above the ballistic limit | **blocked** with the admitted concretes (Q2 ruled 1); the band is registered now for the equation-of-state material WP the owner opens later. The slabs carried light reinforcement, usually omitted in simulations; 232p states which it does. |
+| (B4) | Spall tests on concrete by Hopkinson bar | Schuler, H., Mayrhofer, C. & Thoma, K. (2006), "Spall experiments for the measurement of the tensile strength and fracture energy of concrete at high strain rates", *Int. J. Impact Eng.* 32(10), 1635–1650 | spall strength and fracture energy | reported only: it needs rate dependence (Q2) | P, mode F |
+
+### Order
+
+1. **Gate 0, the rulings:** met. Q1–Q5 ruled (option 1 each, 2026-12-16; on this PR and #1075).
+2. **Gate 0b, the base:** 232n merged and the fork release after it (the owner's order: no code until
+   phase 8 is in).
+3. **Round 1, in parallel.** 232p-C writes `tests/mpm_concrete_interface.md`: admission rows, the
+   channel, the meter, `mpm length`, `STATE_` fields, refusals, restart. 232p-V proposes the decks,
+   the FE references and the numpy meter plan, and digitizes B1–B3. The Explore read reports the
+   length consumers and `ops_Dt` at particles.
+4. The orchestrator's freeze.
+5. **C0 first.** Its verdict (a miss goes to the owner) before any other concrete MPM number.
+6. C1–C12, then the warrant run on one build, then B1.
+7. Stage R after 232n merges and C2 is green: R0–R3, then B2.
+
+**Done when:** each gate is green, or each miss is reported with its diagnosis; the warrant package
+is in the PR (manifest, mutation gate, the guide `232_ladruno_mpm_guide.md` with the concrete rows,
+ledger fragments `WP-232p-mpm-concrete.md`); the ADR carries "Amendment (232p, <date>)" with §6's
+table filled for both concretes, the length channel, and the walls.
