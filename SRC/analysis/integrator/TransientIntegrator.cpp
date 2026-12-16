@@ -129,8 +129,8 @@ TransientIntegrator::formTangent(int statFlag)
         return (ladrunoRes != 0) ? ladrunoRes : result;
     }
 
-    // Ladruno WP-260f2 (Contract #4): mapped serial scatter when supported and enabled.
-    if (const LadrunoFastScatterPlan *scatterPlan = ladrunoGetFastScatterPlan(theModel, theLinSOE)) {
+    // Ladruno WP-260f2 / WP-260f3 (Contract #4): bucket serial scatter when supported and enabled.
+    if (const LadrunoFastScatterPlan *scatterPlan = ladrunoGetFastScatterPlan(theModel, theLinSOE, 1)) {
       const std::size_t nFE = scatterPlan->fes.size();
       for (std::size_t idx = 0; idx < nFE; ++idx) {
 	FE_Element *elePtr = scatterPlan->fes[idx];
@@ -139,13 +139,12 @@ TransientIntegrator::formTangent(int statFlag)
 	    OPS_PROFILE_FE_ELEM_SCOPE(_ops_elemTan, elePtr);   // Ladruno P3
 	    eleTangent = &(elePtr->getTangent(this));
 	}
-	int mapNr = 0;
-	const int32_t *map = scatterPlan->mapFor(idx, mapNr);
+	const int mapNr = scatterPlan->stencilNr(idx);
 	int addRes = 0;
-	if (map != 0 && mapNr > 0 &&
+	if (mapNr > 0 &&
 	    eleTangent->noRows() == mapNr && eleTangent->noCols() == mapNr) {
 	    const double *mPtr = &const_cast<Matrix *>(eleTangent)->operator()(0, 0);
-	    addRes = theLinSOE->addAMapped(mPtr, mapNr, map, 1.0);
+	    addRes = ladrunoScatterElementSerial(*scatterPlan, idx, mPtr, mapNr, theLinSOE, 1.0);
 	} else {
 	    addRes = theLinSOE->addA(*eleTangent, elePtr->getID());
 	}

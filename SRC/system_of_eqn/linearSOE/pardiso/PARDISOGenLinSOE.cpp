@@ -467,61 +467,16 @@ PARDISOGenLinSOE::locateEntry(int row, int col) const
 	return (k >= 0) ? static_cast<int32_t>(k) : -2;
 }
 
-// Ladruno WP-260f2 (Contract #4, R7-5): mapped scatter matching addA() in exact
-// (i, j) loop order, exact floating-point arithmetic for every fact, and exact
-// symGuard sampling and missWarned semantics.
-// `map` is indexed row-major in element coordinates: map[i * nr + j] holds the
-// return value of locateEntry(id(i), id(j)). `mColMajor` is column-major
-// (matching OpenSees Matrix::data), so entry (i, j) is mColMajor[j * nr + i].
-int
-PARDISOGenLinSOE::addAMapped(const double *mColMajor, int nr,
-                             const int32_t *map, double fact)
+// Ladruno WP-260f3 (Contract #4, R18-4 / R19-5): element-order symmetry check
+// hook called by LadrunoFastScatter on the master thread before parallel adds.
+void
+PARDISOGenLinSOE::scatterCheckSymmetry(const double *mColMajor, int nr)
 {
-	if (fact == 0.0 || nr <= 0)
-		return 0;
-	if (mColMajor == 0 || map == 0)
-		return -1;
-
-	OPS_PROFILE_SCOPE_DEEP("soe.addA");
-
-	if (matType != 0 && symGuard.latched == 0 &&
+	if (mColMajor != 0 && nr > 0 && matType != 0 && symGuard.latched == 0 &&
 	    (asymBudget > 0 || symGuard.strict)) {
 		Matrix mWrap(const_cast<double *>(mColMajor), nr, nr);
 		this->checkHalfStoreSymmetry(mWrap, nr);
 	}
-
-	int missing = 0;
-	if (fact == 1.0) {
-		for (int i = 0; i < nr; i++) {
-			const int32_t *mpr = map + static_cast<size_t>(i) * nr;
-			const double  *mc  = mColMajor + i;
-			for (int j = 0; j < nr; j++) {
-				const int32_t k = mpr[j];
-				if (k >= 0)
-					A[k] += mc[static_cast<size_t>(j) * nr];
-				else if (k == -2)
-					missing = 1;
-			}
-		}
-	}
-	else {
-		for (int i = 0; i < nr; i++) {
-			const int32_t *mpr = map + static_cast<size_t>(i) * nr;
-			const double  *mc  = mColMajor + i;
-			for (int j = 0; j < nr; j++) {
-				const int32_t k = mpr[j];
-				if (k >= 0)
-					A[k] += fact * mc[static_cast<size_t>(j) * nr];
-				else if (k == -2)
-					missing = 1;
-			}
-		}
-	}
-
-	if (missing == 1)
-		this->reportMissingEntry();
-
-	return 0;
 }
 
 // Ladruno WP-260f2 (R7-B3b): expose exact CSR structure + values via printA -sparse -ret.

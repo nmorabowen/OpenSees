@@ -77,13 +77,24 @@ class PARDISOGenLinSOE : public LinearSOE
     void setStrictSymmetry(int flag) { symGuard.strict = flag ? 1 : 0; }
     int getStrictSymmetry(void) const { return symGuard.strict; }
     int solve(void);
-    // Ladruno WP-260f2 (Contract #4, R7-B1): final prevents any subclass from
-    // bypassing LinearSOE's patternGeneration_ bump while inheriting mapped scatter.
+    // Ladruno WP-260f2 / WP-260f3 (Contract #4, R7-B1 / R19-5): final prevents
+    // any subclass from bypassing LinearSOE's patternGeneration_ bump while
+    // inheriting bucket scatter. Disjoint row ranges map to disjoint CSR slices.
     int setSize(Graph &theGraph) final { return LinearSOE::setSize(theGraph); }
     bool supportsMappedScatter(void) const override { return true; }
+    bool supportsParallelScatter(void) const override { return true; }
     int32_t locateEntry(int row, int col) const override;
-    int addAMapped(const double *mColMajor, int nr,
-                   const int32_t *map, double fact = 1.0) override;
+    double *getScatterValuesPtr(int &nnzOut, bool &halfStoreOut) override {
+      nnzOut = nnz;
+      halfStoreOut = (matType != 0);
+      return A;
+    }
+    bool needsSymmetryCheck(void) const override {
+      return (matType != 0 && symGuard.latched == 0 &&
+              (asymBudget > 0 || symGuard.strict));
+    }
+    void scatterCheckSymmetry(const double *mColMajor, int nr) override;
+    void scatterReportMissing(void) override { this->reportMissingEntry(); }
     int getSparseA(std::vector<int> &rowIndices, std::vector<int> &colIndices,
                    std::vector<double> &values, int baseIndex = 0) override;
     int addA(const Matrix &, const ID &, double fact = 1.0);
