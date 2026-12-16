@@ -469,6 +469,40 @@ def expected_from_seamcheck(record, ndm: int, scale: float, dofs=None):
     return out
 
 
+def seam_check(case: dict) -> dict:
+    """The N0 hook `tests/test_ladruno_mpm_seam.py::test_n0_against_the_oracle` calls.
+
+    `case`: name, basis, ndm, origin, h, cells, boxes (each `mpm body .. box lo hi -ppc 1 -rho 1`:
+    one particle per cell centre, V0 = h^ndm, l_p = h/2), x_fe, ndf, K, tied (0-based), scale,
+    and `engine` (the harness's parse of one seamCheck tie: g0, s, lam are read from it, as the
+    tie's carried state; N, ids, P, Kmat are NOT, they are what is checked).
+
+    Returns {"ids", "N" (M x ndm flattened node-major, as section 6.3), "P", "Kmat" (rows)}, all
+    computed here from the deck: P2G masses, the mode-A cutoff, the seam weights (section 2.3),
+    the tie at delta_j = scale sin(1.7 j + 0.3) with the FE node at committed (= g0) + delta.
+    """
+    ndm, h = int(case["ndm"]), float(case["h"])
+    grid = Grid(case["origin"], h, case["cells"])
+    cells = []
+    for b in case["boxes"]:
+        lo = [int(round((b[d] - grid.x0[d]) / h)) for d in range(ndm)]
+        hi = [int(round((b[ndm + d] - grid.x0[d]) / h)) - 1 for d in range(ndm)]
+        cells += _block(lo, hi)
+    P = cell_centre_particles(grid, cells, rho=1.0)
+    kept = kept_nodes(nodal_masses(case["basis"], grid, P), P)
+    rows, _ = seam_weights(case["basis"], grid, case["x_fe"], kept)
+    eng = case.get("engine") or {}
+    zero = [0.0] * ndm
+    N = np.array([[r[3]] * ndm for r in rows])
+    tie = SeamTie(ndm, int(case["ndf"]), N, float(case["K"]),
+                  s=eng.get("s", zero), lam=eng.get("lam", zero), g0=eng.get("g0", zero),
+                  dofs=case.get("tied"), enforce="al" if np.any(eng.get("lam", zero)) else "penalty")
+    delta = seamcheck_delta(float(case["scale"]), tie.nr)
+    u_c = np.array([tie.g0[j] + delta[j] for j in range(ndm)])
+    return {"ids": [r[1] for r in rows], "N": N.ravel().tolist(),
+            "P": tie.force(u_c, delta[tie.ndf_c:]).tolist(), "Kmat": tie.tangent().tolist()}
+
+
 def _untied_dofs(tie: SeamTie):
     z = [j for j in range(tie.ndf_c) if j not in tie.T]
     for k in range(tie.M):
@@ -620,7 +654,8 @@ class Bar:
     `load 5 <P/3> 0`, P = -100: unequal increments, so the AL's Uzawa kick (lambda + K s) never
     equals the next load increment by accident (with a linear series it does, and g = 0 exactly
     from step 2 on, which would hide a wrong lambda carry).
-    Seam: `mpm seam bar -nodes 1 [-k auto | -k K] [-enforce penalty|al]` (FE node 1 at (4, 1)).
+    Seam: `mpm seam bar -nodes 1 -dofs 1 [-k auto | -k K] [-enforce penalty|al]` (FE node 1 at
+    (4, 1)); x only, so no tie lands on the SP-fixed y component (orchestrator, Q5).
     Analysis: `integrator LoadControl 1`, `mpm mode quasiStatic`, `mpm analyze 1 1.0` x 3.
     Each step converged to machine precision; the state after each step is the comparison.
     """
@@ -692,13 +727,13 @@ class Bar:
         if born:
             if self.kspec == "auto":
                 # V committed = V (= V0 at the birth step), R = I at birth
-                K, _ = k_auto(self.alpha, set(tnodes), (0, 1), self.kind, g, self.Pp,
+                K, _ = k_auto(self.alpha, set(tnodes), (0,), self.kind, g, self.Pp,
                               self.C, kept, sups)
             else:
                 K = float(self.kspec)
-            self.tie = SeamTie(2, 2, N, K, enforce=self.enforce)
+            self.tie = SeamTie(2, 2, N, K, dofs=(0,), enforce=self.enforce)
         else:
-            self.tie = SeamTie(2, 2, N, self.tie.K, s=self.tie.s, lam=self.tie.lam,
+            self.tie = SeamTie(2, 2, N, self.tie.K, s=self.tie.s, lam=self.tie.lam, dofs=(0,),
                                enforce=self.enforce)
         self.tie.g0 = self.ufe[0].copy()                       # [2.4] step-start capture
         # unknowns
@@ -819,6 +854,7 @@ class Bar:
             "s": self.tie.s.tolist(), "lam": self.tie.lam.tolist(),
             "sum_fe": t_conv.tolist(),
             "sum_grid": [float(-np.sum(N) * t_conv[d]) for d in range(2)],
+            "dofs": [1],
             "fe_disp": self.ufe.tolist(),
             "x": self.Pp.x.tolist(), "F": self.F.reshape(-1, 4).tolist(),
             "sig": self.sig.tolist(), "V": self.Pp.V.tolist(),
@@ -1056,6 +1092,36 @@ def selftest(verbose=True) -> int:
     for basis in ("linear", "gimp"):     # gimp as a point = linear (N-K2)
         a, b = n0_case(f"n0i_{basis}_2d_drop"), n0_case("n0i_linear_2d_drop")
         c.true(f"{basis} point weights = linear", a["expect"]["N"] == b["expect"]["N"])
+
+    # ---------- seam_check (the harness adapter) on the harness's own section-8 decks ----------
+    decks = {"A_linear": ("linear", (3, 3), ((0, 0, 3, 3),), (1.25, 1.5), 2),
+             "A_gimp": ("gimp", (3, 3), ((0, 0, 3, 3),), (1.25, 1.5), 2),
+             "B_linear_dropped": ("linear", (3, 3), ((0, 0, 2, 1), (0, 1, 1, 2)), (1.25, 1.5), 2),
+             "C_beam": ("linear", (3, 3), ((0, 0, 3, 3),), (1.25, 1.5), 3),
+             "G_bspline2": ("bspline2", (4, 4), ((0, 0, 4, 4),), (2.25, 2.0), 2)}
+    for nm, (basis, cells_, boxes, fe, ndf) in decks.items():
+        r = seam_check({"name": nm, "basis": basis, "ndm": 2, "origin": [0.0, 0.0], "h": 1.0,
+                        "cells": list(cells_), "boxes": [list(b) for b in boxes], "x_fe": list(fe),
+                        "ndf": ndf, "K": 1000.0, "tied": [0, 1], "scale": 1e-3,
+                        "engine": {"g0": [0.0, 0.0], "s": [0.0, 0.0], "lam": [0.0, 0.0]}})
+        nr = ndf + 2 * len(r["ids"])
+        c.true(f"seam_check {nm}: shapes", len(r["N"]) == 2 * len(r["ids"]) and len(r["P"]) == nr
+               and len(r["Kmat"]) == nr and all(len(row) == nr for row in r["Kmat"]))
+        Km = np.array(r["Kmat"])
+        c.close(f"seam_check {nm}: P = K delta (the tie is linear, g0 = s = lambda = 0)", r["P"],
+                Km @ seamcheck_delta(1e-3, nr))
+        if nm.startswith("A") or nm == "C_beam":
+            c.true(f"seam_check {nm}: ids", r["ids"] == [14, 15, 20, 21])
+            c.close(f"seam_check {nm}: N", r["N"], [w for w in (0.375, 0.125, 0.375, 0.125) for _ in range(2)])
+        if nm == "B_linear_dropped":
+            c.true("seam_check B: ids", r["ids"] == [14, 15, 20])
+            c.close("seam_check B: N", r["N"], [3 / 7, 3 / 7, 1 / 7, 1 / 7, 3 / 7, 3 / 7])
+        if nm == "C_beam":
+            c.true("seam_check C: row/col 2 exactly 0.0", np.all(Km[2] == 0.0) and np.all(Km[:, 2] == 0.0)
+                   and r["P"][2] == 0.0)
+        if nm == "G_bspline2":
+            c.close("seam_check G: N", r["N"][::2], [0.00390625, 0.0859375, 0.03515625, 0.0234375, 0.515625,
+                                                      0.2109375, 0.00390625, 0.0859375, 0.03515625])
 
     # ---------- N0 (ii): the bar --------------------------------------------------------
     for enforce in ("penalty", "al"):
