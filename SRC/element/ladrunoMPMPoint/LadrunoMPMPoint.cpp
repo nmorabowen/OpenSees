@@ -1169,6 +1169,15 @@ LadrunoMPMPoint::getInitialStiff(void)
   return *Ki;
 }
 
+void
+LadrunoMPMPoint::initialStiffNoCache(Matrix &K)
+{
+  const int n = nen * ndm;
+  if (K.noRows() != n || K.noCols() != n) K.resize(n > 0 ? n : 1, n > 0 ? n : 1);
+  K.Zero();
+  if (n > 0 && mat != 0) tangent(K, true);
+}
+
 const Matrix &
 LadrunoMPMPoint::getMass(void)
 {

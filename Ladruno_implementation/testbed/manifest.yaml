@@ -2396,6 +2396,35 @@ features:
       batched at the last particle commit (ADR 232 §5.3 amendment). Database
       restart through the broker in mode A.
 
+  - feature: LadrunoMPMSeamTie
+    classtag: 33029          # ELE_TAG (element) family; next free ELE slot after LadrunoAEMInterface3D=33028 (numerically equals ND_TAG_LadrunoHS / PATTERN_TAG_LadrunoAEM3D 33029 -- different registries, not a collision)
+    tag_symbol: ELE_TAG_LadrunoMPMSeamTie
+    pr: null
+    feature_class: element
+    required_tiers: [T0, T1]
+    pytest: tests/test_ladruno_mpm_seam.py   # N0 (seamCheck against tests/mpm_seam_reference.py), N1 off-path, N9 refusals
+    tests:
+      - tests/test_ladruno_mpm_seam.py
+    tcl: WAIVED(the seam is the shared `mpm seam` table row; the classic-Tcl double-query path for `mpm debug seam | seamCheck` is exercised by the 232n gate decks, not yet in Round 2)
+    zone_b: []
+    core_files:
+      - SRC/classTags.h
+      - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
+      - SRC/element/CMakeLists.txt
+      - SRC/analysis/integrator/DisplacementControl.h
+    dispatch: {tcl: true, functionMap: true}
+    status: active
+    notes: >
+      WP-232n, ADR 232 §9 phase 8: the FE-MPM seam tie of mode A (frozen
+      interface tests/mpm_seam_interface.md). One element per tied FE node,
+      created by the MPM host at the row's birth step and re-pointed in place
+      every step; not user-creatable, `mpm seam <name> -nodes ...` is the
+      surface. Nodes [c, a_1..a_M]: the FE node (every DOF; rotations and
+      untied components exactly zero) then its kept support grid nodes; a
+      penalty or augmented-Lagrangian tie through LadrunoEmbeddedKernel per
+      component, carrying the accumulated slip s and lambda in the host
+      (packed, version 8). Database restart through the broker in mode A.
+
   - feature: LadrunoNDFiberSection3d
     classtag: 33001          # SEC_TAG family; per-registry band (33001 is independently MAT_TAG_LadrunoRebarBuckling, ELE_TAG_BezierTet10, ... — no collision)
     tag_symbol: SEC_TAG_LadrunoNDFiberSection3d

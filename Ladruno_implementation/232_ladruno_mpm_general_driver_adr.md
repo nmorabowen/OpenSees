@@ -1143,6 +1143,35 @@ which the driver refuses); its test arrives with the first admitted length consu
 >   - The early-contact distance (R row, 3.03 h at R/4) was measured before K5′ and is superseded;
 >     it was not re-measured with the gap check.
 
+> **Amendment (232n kickoff, 2026-12-16): phase 8's scope, its tie and its gates, fixed before any
+> seam number.** The brief is `wp-briefs.md` "232n" (owner rulings Q1–Q6, decisions N-K1…N-K10,
+> gates N0–N13, PB-R2 deferred). Base: `ladruno` @ `4adddfa3d` (WP-306 and the
+> `ladruno-v20261216` release included).
+>
+> - **Scope.** FE elements (beams or solids) share one implicit mode-A analysis with MPM particles,
+>   2D plane strain and 3D, transient and quasi-static, every shipped basis. Mode F keeps its
+>   free-FE-DOF refusal, and so does the WP-298 matrix-free driver, which sees no Domain.
+> - **The tie** (Q1). Each tied FE node gets a seam tie element, re-pointed every step, on
+>   `LadrunoEmbeddedNode`'s kernel (penalty with `-k auto`, or AL). Its weights are the engine's own
+>   basis at the node's step-start position, renormalised over the kept support by the 232f rule.
+>   Its gap is incremental, because a grid node's committed displacement is zero at each step start:
+>   g0 is re-captured every step.
+> - **Bonded only** (Q2). Separation and slip are 232o's.
+> - **The refusal** (Q3). It is lifted in mode A. An untied FE node inside the particles is refused
+>   unless the user marks it `-free`.
+> - **Beam nodes** (Q1's condition, Q5). Seam nodes may carry 3 or 6 DOF. The tie's matrix covers
+>   every DOF of the node, and its rotational rows and columns are zero. Rotations stay free, and a
+>   rotation option on a seam row is refused.
+> - **Restart** (Q4). It ships: `MPM_PACK_VERSION` 7 → 8, and an older pack restores with no seam
+>   rows.
+> - **Seam rows born after a stage** (Q6, N-K9). A row added between `mpm analyze` calls is born
+>   force-free at the current state. Gate N13 holds this; the mutant `SEAMBORNREF` turns it red.
+> - **References** are closed forms, the numpy oracle written from `tests/mpm_seam_interface.md`
+>   alone, and pure-FE decks of the same geometry, never MPM. The line-pile gates (N5b′ / N5c′)
+>   compare at matched resolution, because an embedded line pile has no mesh-converged FE limit. A
+>   physical pile claim is PB-R2, registered against piles-validation R2's D_ext and deferred until
+>   scale allows it.
+
 ## 9. The first slice and the phase order
 
 **Slice 1 — the fork and apeGmsh together, contract first.**

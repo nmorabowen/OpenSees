@@ -245,11 +245,13 @@ acceleration take FLIP increments (`mpm flip`, default 1); quasi-static leaves v
 
 **Refused in mode A (loudly):** any transient integrator but Newmark, HHT, GeneralizedAlpha
 (`LadrunoHHT`, `LadrunoGeneralizedAlpha` included, until a test admits them);
-`VariableTransient`; any static integrator but `LoadControl` (every `DisplacementControl` — never
-on a grid node, and phase 1 has no FE node to drive — and every arc-length); a prescribed velocity
-under the Plain handler; `betaK0` / `betaKc` Rayleigh on particles (they name the stiffness of an
-earlier support); ground-motion patterns; `mpm wall` and `mpm damping local` (mode F only); free FE
-DOFs (no FE–MPM seam yet); element loads on particles.
+`VariableTransient`; any static integrator but `LoadControl` and, on an FE node,
+`DisplacementControl` (WP-232n: never on a grid node, never with a moving gridvel) — every
+arc-length; a prescribed velocity under the Plain handler; `betaK0` / `betaKc` Rayleigh on particles
+(they name the stiffness of an earlier support); ground-motion patterns; `mpm wall` and `mpm damping
+local` (mode F only); free FE DOFs with a two-phase body, a plate or a traction; element loads on
+particles. Free FE DOFs on the single-phase path are admitted since WP-232n and checked at each
+step (the FE–MPM seam section below).
 
 **Recorders.** No stock recorder and no `recorder ladruno` may watch grid nodes or particle
 elements: their tags start above yours and churn every step (ADR W4, amendment 232f), and
@@ -654,6 +656,45 @@ mpm contact 1 2 -mu 0.3
   precision.
 - **Mutation gate (C10).** Family MPM has three contact mutants: NOAPPROACH (no approach test),
   NORMALFLIP (the normal flipped) and NOFRICTION (no friction).
+
+## The FE–MPM seam in mode A (WP-232n)
+
+`mpm seam <name> -nodes <tag..>` ties FE nodes to the soil in mode A: each node becomes one
+`LadrunoMPMSeamTie` element (33029) between the FE node and the grid nodes around it, re-pointed
+every step as the particle elements are. The full spec is `tests/mpm_seam_interface.md`.
+
+```tcl
+mpm seam pile -nodes 101 102 103 104        ;# -k auto -alpha 1e3 -enforce penalty
+mpm seam head -nodes 105 -k 1.0e8 -enforce al
+mpm seam column -nodes 201 202 -free        ;# opted out: above the soil, never inside it
+mpm seam pile -remove
+```
+
+- **What it ties.** The first ndm DOFs of the FE node (`-dofs` picks a subset); beam rotations
+  stay free, and moment reaches the soil as force couples along a pile. The weights are the
+  grid's basis at the node's step-start position (the hat under `linear` and `gimp`, the
+  B-spline otherwise, folded at a `fix` face), with the mode-A mass cutoff and the 232f
+  renormalisation, so a node near the soil surface ties only to grid nodes that carry mass.
+- **What it carries.** The grid is reset every step, so the tie keeps the accumulated slip s
+  (and, under `-enforce al`, the multiplier λ, updated once per step) as the particle keeps its
+  stress. Neither is reset when the node changes cells. `-k auto` reads α times the largest
+  assembled grid-node stiffness diagonal around the node once, at the row's first step, then
+  keeps it. `mpm reset` keeps the rows and re-births them at the next step.
+- **Free FE nodes.** Mode A admits free FE DOFs. At every step, before any grid node changes, it
+  refuses a free FE node inside the particles that is in no row, a seam node outside the grid or
+  with no massive grid node around it, and anything you added to a grid node (an element, a
+  `fix`, an MP or a nodal load). The step changes nothing; `mpm debug seam` counts the refusal.
+  Fully fixed FE nodes are never refused.
+- **Refused at `mpm analyze`:** a seam row in mode F or with the matrix-free solver; a tie row
+  with a two-phase body, a plate, a traction or `mpm emptyNodes exclude|ghost`.
+  `DisplacementControl` on an FE node runs exactly `nSteps` steps of your increment and never
+  cuts a failed step: re-issue it with a smaller increment.
+- **Known limit.** s and λ are global vectors, not co-rotated with the soil's spin: under a large
+  rigid rotation of a loaded seam the carried force keeps its direction (ruling 5).
+- **Reading it.** `mpm debug seam` returns 19 numbers about the last accepted step (rows, ties,
+  free-row nodes inside the soil, the epoch's refusals, the FE-side and grid-side forces, slip
+  and multiplier norms, the tie energy, support changes); `mpm debug seam ties` lists every tie;
+  `mpm debug seamCheck <scale>` is the N0 hook. A restart keeps the rows (pack v8).
 
 ## Verification
 
