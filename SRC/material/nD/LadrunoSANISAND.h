@@ -430,6 +430,16 @@ class LadrunoSANISAND : public ManzariDafalias
     // (a diagnostic; the ASDConcrete WP-192 precedent). Nothing that feeds the
     // answer reads the ledger. 258_thread_safe_soil_materials.md section 2.2.
     virtual bool ladrunoThreadSafeUpdate(void) const;   // Ladruno WP-107
+    // Ladruno WP-260f: the form answer (getStress / getTangent /
+    // getInitialTangent / commitState / revertToLastCommit), spelled here rather
+    // than inherited from ManzariDafalias::ladrunoThreadSafeForm() so that a
+    // change to the vanilla base's answer cannot widen or narrow this class's
+    // silently. Same schemes as the update answer: the getters return
+    // per-instance state (mCep, mCep_Consistent, the wrappers' thread_local
+    // buffers), and commitState's ledger is per-thread since WP-258. The SAS-ME
+    // path (129) was re-audited for WP-260f: no mutable static, every print under
+    // LadrunoOutputGuard (260f_ladruno_element_threading.md section 3).
+    virtual bool ladrunoThreadSafeForm(void) const;     // Ladruno WP-260f
 
     // Ladruno WP-127 (TIMs F21): load a state into THIS instance and apply one
     // strain increment through the ordinary setTrialStrain path (so the
@@ -549,7 +559,9 @@ class LadrunoSANISAND : public ManzariDafalias
     bool   mLadrunoDualReadThisStep;      // Ladruno WP-279
     bool   mLadrunoDualEagerUnread;       // Ladruno WP-279
     ladruno_sanisand_kernel::DualRecord mLadrunoDualRec;   // Ladruno WP-279 (~1.1 kB per point)
-    // Ladruno WP-272 census (per instance, since revertToStart; NOT on the wire).
+    // Ladruno WP-272 census (per instance, since revertToStart; on the wire since
+    // WP-301 in the extension Vector, LWX_DSTATS -- the counters only: Valid/Capped/
+    // Pending stay transient).
     // The `dualTangentStats` response's slots are given at its definition
     // (LadrunoSANISAND::getResponse); the internal indices:
     //   [0] plastic-stage updates for which the dual tangent was WANTED (the dual is
@@ -690,6 +702,32 @@ class LadrunoSANISAND : public ManzariDafalias
     // commitTag (LEDGER_quirks, WP-151).
     static_assert(LWIRE_SIZE != 97, "LadrunoSANISAND wire block must not be the size of "
                   "ManzariDafalias::sendSelf's Vector(97): the datastore keys vectors by size");
+
+    // Ladruno WP-301: the EXTENSION Vector, sent after the LWIRE block under the same
+    // dbTag and commitTag. The LWIRE block keeps its pre-WP-301 layout, size and tag
+    // (272.1), so a database written before WP-301 still restores; recvSelf then
+    // finds no extension and keeps the pre-WP-301 behaviour (mCe rebuilt from mK, mG;
+    // the two censuses as before). Its size must differ from every other Vector this
+    // class sends under the dbTag (the datastore keys by size): 97 and LWIRE_SIZE.
+    enum {
+        LWX_TAG    = 0,                          // layout tag, kLadrunoSanWireExtTag
+        LWX_CE     = 1,                          // mCe, 36 entries row by row
+        LWX_COMMIT = LWX_CE + 36,                // commitStats (WP-153): 3
+        LWX_DSTATS = LWX_COMMIT + 3,             // mLadrunoDualStats: LDUAL_STATS_N
+        LWX_DFLAGS = LWX_DSTATS + LDUAL_STATS_N, // dual record flags: Pending, EagerUnread,
+                                                 // ReadSinceUpdate, ReadThisStep (4)
+        LWX_FP     = LWX_DFLAGS + 4,             // fingerprint of the main record (round 4):
+                                                 // mEpsilon (6), mSigma (6), FNV-1a of the LWIRE block
+        LWX_SIZE   = LWX_FP + 13
+    };
+    // WP-301 round 4: the extension's fingerprint of the record it belongs to (the base's
+    // committed strain and stress, as the base recvSelf restored them, and a hash of the
+    // LWIRE block). A stale extension -- an older build re-saved the same tag into the same
+    // directory and left this build's extension file behind -- does not match and is ignored.
+    void ladrunoWireFingerprint(const Vector &lwire, double fp[13]) const;
+    static_assert(LWX_SIZE != 97 && LWX_SIZE != LWIRE_SIZE,
+                  "LadrunoSANISAND WP-301 extension Vector must differ in size from "
+                  "ManzariDafalias's Vector(97) and the LWIRE block: the datastore keys vectors by size");
 
     // Ladruno ADR-92 P2-5: absolute strain-increment threshold below which
     // ManzariDafalias::integrate()'s unconditional loading-reversal reset
@@ -985,7 +1023,9 @@ class LadrunoSANISAND : public ManzariDafalias
     // alpha_in, and the summed ||alpha_in - alpha_in_n|| over them. Updated in
     // ladrunoNoteCommitAlphaIn() just before ManzariDafalias::commitState(), on
     // both commit paths. Per instance; copied by getCopy; reset by revertToStart
-    // (the sasStats rule); a diagnostic, deliberately NOT on the wire.
+    // (the sasStats rule). On the wire since WP-301, in the extension Vector
+    // (LWX_COMMIT): cumulative, so a restored point that restarted it from zero
+    // would misreport the history. A pre-WP-301 record restores it as before.
     double mLadrunoCommits;          // Ladruno WP-153
     double mLadrunoCommitReseats;    // Ladruno WP-153
     double mLadrunoCommitDAlphaIn;   // Ladruno WP-153

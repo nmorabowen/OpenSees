@@ -43,6 +43,7 @@
 #include <Matrix.h>
 #include <Vector.h>
 #include <LadrunoHSKernel.h>
+#include <LadrunoImplexClock.h>   // Ladruno WP-291 (G16): the WP-217 IMPL-EX step-ratio clock
 
 class LadrunoHS : public NDMaterial {
  public:
@@ -62,7 +63,11 @@ class LadrunoHS : public NDMaterial {
             int stage = 1,
             bool implex = false,
             bool hasSig0 = false,
-            const double sig0Comp[6] = nullptr);
+            const double sig0Comp[6] = nullptr,
+            int implexOpts = 0);   // Ladruno WP-260c2 / WP-291: IMPLEX_* bits (need implex)
+  // WP-260c2: -implexGe frozen; WP-291 (G16): -implexClock pseudo (the IMPL-EX correction scaled by the step
+  // ratio f = dt/dt_n of LadrunoImplexClock). On the wire as implexOptsWord() << 1: slot 30 bits 1 and 2.
+  enum { IMPLEX_FREEZE_GE = 1, IMPLEX_CLOCK_PSEUDO = 2 };
   ~LadrunoHS() override;
 
   const char* getClassType(void) const override { return "LadrunoHS"; }
@@ -97,8 +102,18 @@ class LadrunoHS : public NDMaterial {
   // HS it is C_e(Gur s_n), symmetric; for HSsmall (G0_ref > Gur_ref) it is C_e(G_sec) +
   // (kappa deps_v m + 2 deps_dev) (x) dG_sec/deps, UNSYMMETRIC (the MPM host reads this,
   // LadrunoMPMSoil.cpp unsymmetricSoil, D15).
+  // WP-260c2: -implexGe frozen makes the HSsmall IMPL-EX tangent C_e(Ge frozen), symmetric.
   bool implexTangentIsSymmetric(void) const {
-    return implex_ && !(params_.use_small_strain && params_.G0_ref > params_.Gur_ref);
+    return implex_ && (implexFreezeGe_ || !(params_.use_small_strain && params_.G0_ref > params_.Gur_ref));
+  }
+  // Ladruno WP-260c2 (Contract #1b, on the existing API): the IMPL-EX error of the last commit,
+  // |dsig_p_trial - dsig_p_n| / max(|sig_impl|, p_ref * 1e-6): the extrapolated plastic correction the step ran on vs
+  // the implicit one it committed, relative to the implicit stress. 0 without -implex. WP-291 (G16): under
+  // -implexClock pseudo the correction the step ran on is f dsig_p_n (|sigma reported - sigma implicit| / |sigma implicit|).
+  double getImplexError(void) const { return implexError_; }
+  int implexOptsWord(void) const {           // WP-260c2 / WP-291: the IMPLEX_* bits this instance runs with
+    return (implexFreezeGe_ ? IMPLEX_FREEZE_GE : 0) |
+           (implexClock_.mode == LadrunoImplexClock::PSEUDO ? IMPLEX_CLOCK_PSEUDO : 0);
   }
   bool hasInitialStress(void) const { return has_sig0_; }
   // Ladruno WP-282 (G04): true for the runtime initial-stress tokens (K0y, K0z, initStress11/22/33/
@@ -131,6 +146,14 @@ class LadrunoHS : public NDMaterial {
   // zero_step_return are per instance, written only by updateParameter / recvSelf / getCopy on
   // the main thread; a worker reads only params_.zero_step_return, through the kernel's const
   // HSParams&. No tag-wide state, so the WP-258 registry rule is not involved.
+  // WP-285 (G14): -substep's driver (return_map_3d_comp_substep) is pure like the map it wraps:
+  // locals only (the schedule vector, temporary states, the FD tangent), nothing static, no step
+  // size remembered between calls. substepInfo_ is per instance, written only by this instance's
+  // integrate3D (the thread updating its element) and read by getResponse on the main thread.
+  // WP-291 (G16): -implexClock pseudo reads the global ops_Dt in integrate3D on a worker thread. ops_Dt is
+  // written by Domain::update on the main thread before the threaded element loops and only read inside
+  // them; the latch it feeds (implexClock_, implexDtCommit_, implexFactor_) is per instance, written by the
+  // thread updating / committing this instance's element. The WP-217 hinge pattern; no tag-wide state.
   bool ladrunoThreadSafeUpdate(void) const override { return true; }
   bool ladrunoThreadSafeForm(void) const override { return true; }
 
@@ -182,6 +205,18 @@ class LadrunoHS : public NDMaterial {
   double Dtan_n_[6][6];       // 6x6 committed algorithmic tangent
   double d22Slope_;           // sigma_33 condensation Newton slope (WP-268: pre-IMPL-EX-fix Dtan_[2][2])
   bool   refused_;            // WP-99 commit-refusal latch when setTrialStrain fails
+  // Ladruno WP-260c2. -implexGe frozen (G-OPT, HSsmall): the IMPL-EX predictor's Ge is the committed one
+  // (implex_predictor_3d_comp freezeGe), so a step is linear and the IMPL-EX tangent symmetric.
+  bool   implexFreezeGe_;
+  double implexError_;        // getImplexError()
+  // Ladruno WP-291 (G16): -implexClock. The mode (STEP default: the correction as before, bit for bit;
+  // PSEUDO: f = dt/dt_n latched at the first trial with a nonzero ops_Dt, no cap (NO_CAP: owner decision 2026-12-11,
+  // the WP-217 users keep their cap of 2), 1 with no ratio),
+  // the dt recorded at the last commit (on the wire, double 84) and f of the last stage-1 IMPL-EX trial
+  // (trial-only, 1 in step mode; implexError uses it). Response `implexClock` (id 19).
+  LadrunoImplexClock implexClock_;
+  double implexDtCommit_;
+  double implexFactor_;
   // WP-282 (G19): this instance committed a step at stage 1 since construction or the last
   // re-initialising revertToStart (initStartState). Gates the stage 1 -> 0 refusal. On the wire
   // (slot 30 bit 4, review finding 2); a pre-WP-282 database restores it as (stage_ == 1).
@@ -196,6 +231,10 @@ class LadrunoHS : public NDMaterial {
   // `updateRefusals` response; #1204: the commands discard the refusal). Not on the wire.
   int    nUpdateRefusals_;
   int    lastRefusedParam_;
+  // Ladruno WP-285 (G14): -substep diagnostics of this instance's last trial call (the
+  // `substepStats` response, id 18), reset at each integrate3D call. Trial-only: not committed,
+  // not on the wire, not copied (a copy starts at zero).
+  LadrunoHSKernel::HSSubstepInfo substepInfo_{};
   bool   registered_in_tag_map_;  // tracks ref-counted registration in ladrunoHSTagStageMap()
   unsigned long long stageGenSeen_;  // Ladruno WP-258: registry generation at this instance's last sync
 
