@@ -56,6 +56,8 @@ class ElasticIsotropicThreeDimensional : public ElasticIsotropicMaterial
     
     const Vector &getStress (void);
     const Vector &getStrain (void);
+    // Ladruno WP-307: getStrain returns epsilon, a member.
+    bool ladrunoThreadSafeStrain(void) const { return true; }
     
     int commitState (void);
     int revertToLastCommit (void);

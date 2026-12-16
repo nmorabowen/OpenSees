@@ -167,6 +167,18 @@ class Element : public DomainComponent
     // ci/check_quirk_patterns.py), or its override would be skipped.
     virtual bool ladrunoThreadSafeReaction(void) const { return this->ladrunoThreadSafeForm(); }
 
+    // Ladruno WP-307. May `recorder ladruno` call getResponse(responseID, ...)
+    // on this element on a worker thread, concurrently with other elements'?
+    // Asked per response id, for ids this element hands out as an
+    // ElementResponse (responses it forwards to a material or section are
+    // never threaded). Same contract as ladrunoThreadSafeUpdate, items 1-5,
+    // over THAT id's getResponse call graph -- which reaches code the form
+    // audit never covered (material getStrain, damping, energies), so the
+    // default is false and NOT the form answer. Existing allowlist notes that
+    // say "reached only from getResponse (main thread)" are exactly what an
+    // override must not contradict.
+    virtual bool ladrunoThreadSafeResponse(int responseID) const { (void)responseID; return false; }
+
     // Ladruno WP-192. Called SERIALLY before a threaded tangent/residual loop:
     // allocates this element's slot in Element's class-wide Rayleigh pool (the
     // lazy `index == -1` path mutates the shared pool array, so it must not

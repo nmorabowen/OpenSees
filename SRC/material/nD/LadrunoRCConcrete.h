@@ -72,6 +72,8 @@ class LadrunoRCConcrete : public NDMaterial {
   const Matrix& getInitialTangent(void);
   const Vector& getStress(void);
   const Vector& getStrain(void);
+  // Ladruno WP-307: getStrain returns strainOut, a member.
+  bool ladrunoThreadSafeStrain(void) const { return true; }
 
   int commitState(void);
   int revertToLastCommit(void);

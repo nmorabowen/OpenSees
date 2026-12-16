@@ -63,6 +63,8 @@ class DruckerPrager3D : public DruckerPrager {
     
   //send back the strain
   const Vector& getStrain( ) ;
+  // Ladruno WP-307: getStrain returns mEpsilon, a member.
+  bool ladrunoThreadSafeStrain(void) const { return true; }
 
   //send back the stress 
   const Vector& getStress( ) ;

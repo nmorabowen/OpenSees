@@ -101,6 +101,8 @@ class LadrunoConcrete3D : public NDMaterial {
   const Matrix& getInitialTangent(void);
   const Vector& getStress(void);
   const Vector& getStrain(void);
+  // Ladruno WP-307: getStrain returns strainOut, a member.
+  bool ladrunoThreadSafeStrain(void) const { return true; }
   double getStressZZ(void);      // plane-strain sigma_zz (NaN in other dims)
   int getElasticStrainStress(Vector& s);   // WP-289 (#1257): the committed EFFECTIVE stress (reduced view)
 
