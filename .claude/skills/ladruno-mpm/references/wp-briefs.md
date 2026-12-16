@@ -2468,7 +2468,8 @@ one batch, then one five-target build.
 **Status: proposed (2026-12-16). Brief only, no C++.** **Q1 ruled 2026-12-16: option 1** ("yes
 LadrunoEmbedded"), with the owner's condition that beam nodes (6 DOF in 3D, 3 in 2D, rotations
 included) are accepted and gated. **Q2 ruled 2026-12-16: option 1** ("De acuerdo", by voice):
-bonded only in 232n, and implicit seam contact is its own WP, 232o. The owner's rulings on Q3–Q5 below come
+bonded only in 232n, and implicit seam contact is its own WP, 232o. **Q3 ruled 2026-12-16: option 1**
+("Sí, la opción uno, la que tú recomendaste", by voice). The owner's rulings on Q4–Q5 below come
 first, and no C++ starts until they are made and WP-306 (#1322) has merged, because #1322 changes
 `OPS_LadrunoMPM.cpp`, `LadrunoMPMImplicit.cpp` and the pattern. The owner ruled on 2026-12-16 that
 phase 8 and the benchmark validation campaign run in parallel, after #1322 and a fork release.
@@ -2561,13 +2562,23 @@ loop and is a later WP.
 
 **The refusal after 232n.** The owner rules on this as Q3. Lifting it outright allows a silent
 wrong answer: an FE node inside the particles that is not tied passes through the soil. This is the
-mode-A analogue of 232m's K6a.
+mode-A analogue of 232m's K6a. **Ruled 1 by the owner, 2026-12-16:** lifted in mode A; an untied FE
+node inside the particles is refused unless it is marked `mpm seam … -free`; mode F keeps today's
+refusal (N-K4).
+
+**The owner's principle (with Q3, 2026-12-16).** OpenSees should be as general an FE engine as it can
+be. Guardrails that need to know how the model was built belong in apeGmsh. N-K4's refusal fits that
+principle: `-free` opts out, so it costs OpenSees no generality, and it protects hand-written decks
+too. Any check that needs geometry or build knowledge is apeGmsh's side, for example apeGmsh tagging
+seam nodes, or rejecting a pile not named in a seam, at emit time. **Follow-up for the apeGmsh
+bridge (the 232e line), routed through the T coordinator, not this WP.** Every later 232n ruling is
+weighed against this principle.
 
 **Restart.** The owner rules on this as Q4.
 
 ### Decisions fixed at kickoff (a worker may object in its Round-1 report; the orchestrator rules before any seam number)
 
-These assume Q1 = 1 (ruled), Q2 = tied only (ruled), Q3 = 1, Q4 = 1 and Q5 = translations only. Another ruling re-opens them before Round 1.
+These assume Q1 = 1 (ruled), Q2 = tied only (ruled), Q3 = 1 (ruled), Q4 = 1 and Q5 = translations only. Another ruling re-opens them before Round 1.
 
 - **N-K1 — command.** `mpm seam <name> -nodes <tag…> [-dofs <d…>] [-k auto [-alpha a] | -k <K>]
   [-enforce penalty|al]`, one row per named set of FE nodes. The default is `-k auto -alpha 1e3
@@ -2668,7 +2679,7 @@ and columns are exactly zero; (ii) three Newton steps of a 1D bar, half FE (trus
 
 ### Order
 
-1. **Gate 0:** Q3–Q5 ruled (Q1 and Q2 are ruled); #1322 merged; a fork release cut (the owner's sequence).
+1. **Gate 0:** Q4–Q5 ruled (Q1–Q3 are ruled); #1322 merged; a fork release cut (the owner's sequence).
 2. **Round 1, both workers in parallel.** 232n-C writes `tests/mpm_seam_interface.md`: the command,
    the element (nodes, weights, gap, force and tangent, re-pointing, AL), the refusal change, the
    pack, the refusals and the step order. 232n-V proposes N2–N8's parameters, the FE reference
