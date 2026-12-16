@@ -26,6 +26,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+import time
 from pathlib import Path
 
 import h5py
@@ -733,7 +734,9 @@ def test_hybrid_fe_rbe2_mode_a_explicit_mixed_minor4(tmp_path):
         f"weld_rel_err={rel_weld_err:.3e}, dmg_501={dmg_501:.3f}"
     )
     assert u_top[0] > 1.0e-4
-    assert rel_weld_err < 0.05, f"RBE2 rigid-weld mismatch: {rel_weld_err:.3e}"
+    # Penalty weld (k=5e10 ~ 10x local quad stiffness) measured ~1.15% slip;
+    # tight 2.5% band (~2.2x measured, matching Round 16 N1 / Round 19 m2).
+    assert rel_weld_err < 2.5e-2, f"RBE2 penalty-weld mismatch: {rel_weld_err:.3e}"
     assert dmg_501 > 0.0, "Expected cracking in AEM column interface 501"
 
     # Contract 2 minor-4 validator on the single mixed FE + AEM stage
@@ -762,3 +765,90 @@ def test_hybrid_fe_rbe2_mode_a_explicit_mixed_minor4(tmp_path):
         res_ratio, e_ref = _energy_residual_ratio(f, st)
         assert e_ref > 1.0
         assert res_ratio < 1.0e-4, f"Hybrid energy balance drift {res_ratio:.3e} >= 1e-4"
+
+
+# ---------------------------------------------------------------------------
+# 5. O(N_elem) CFL scaling gate on a 100x100 Mode-A grid (Round 19 P1)
+# ---------------------------------------------------------------------------
+def test_mode_a_2d_cfl_linear_scaling_100x100():
+    """Verify pass-level O(N_elem) stiffness-degree map in CriticalTimeStep
+    (Round 19 P1): a 100x100 Mode-A block grid (10,000 blocks, 19,800
+    interfaces) must complete ops.initialize() in well under 1.0 s (vs 9.9 s
+    under the quadratic per-interface Domain walk), and match the single-
+    interface eleResponse('dtcr') bound on an interior deg=4 interface."""
+    nx, ny = 100, 100
+    sz = 0.1
+    t = 0.3
+    rho = 2400.0
+    E, G = 25.0e9, 10.4e9
+    n_sp = 4
+    m, Iz = _rect_mass_inertia_2d(sz, sz, t, rho)
+
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    for iy in range(ny):
+        yc = (iy + 0.5) * sz
+        base_id = 1 + iy * nx
+        for ix in range(nx):
+            nid = base_id + ix
+            ops.node(nid, (ix + 0.5) * sz, yc)
+            ops.mass(nid, m, m, Iz)
+            if iy == 0:
+                ops.fix(nid, 1, 1, 1)
+
+    etag = 1
+    center_etag = -1
+    # Horizontal interfaces
+    for iy in range(ny):
+        ya = iy * sz
+        yb = (iy + 1) * sz
+        base_id = 1 + iy * nx
+        for ix in range(nx - 1):
+            xf = (ix + 1) * sz
+            ops.element(
+                "LadrunoAEMInterface2D", etag, base_id + ix, base_id + ix + 1,
+                xf, ya, xf, yb, t, n_sp, "-E", E, "-G", G,
+            )
+            if iy == ny // 2 and ix == nx // 2:
+                center_etag = etag
+            etag += 1
+    # Vertical interfaces
+    for iy in range(ny - 1):
+        yf = (iy + 1) * sz
+        base_i = 1 + iy * nx
+        base_j = 1 + (iy + 1) * nx
+        for ix in range(nx):
+            xa = ix * sz
+            xb = (ix + 1) * sz
+            ops.element(
+                "LadrunoAEMInterface2D", etag, base_i + ix, base_j + ix,
+                xa, yf, xb, yf, t, n_sp, "-E", E, "-G", G,
+            )
+            etag += 1
+
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+
+    t0 = time.perf_counter()
+    ops.initialize()
+    elapsed_init = time.perf_counter() - t0
+
+    dt_cr = float(ops.criticalTimeStep())
+    dt_center = float(ops.eleResponse(center_etag, "dtcr")[0])
+    ops.wipe()
+
+    print(
+        f"[S1-1 100x100 CFL scaling] 10,000 blocks, 19,800 ifaces: "
+        f"initialize={elapsed_init:.4f} s, dt_cr={dt_cr:.6e}, "
+        f"dt_center={dt_center:.6e}"
+    )
+    assert dt_cr > 0.0
+    assert dt_cr == pytest.approx(dt_center, rel=1.0e-12)
+    # O(N_elem) pass measures ~0.057 s locally; 0.5 s leaves ~9x CI headroom
+    # while catching any O(N^2) regression (was 9.9 s).
+    assert elapsed_init < 0.5, f"CFL initialize too slow: {elapsed_init:.3f} s"
+

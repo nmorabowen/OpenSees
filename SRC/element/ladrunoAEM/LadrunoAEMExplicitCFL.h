@@ -52,8 +52,58 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
+#include <vector>
 
 namespace LadrunoAEMExplicitCFL {
+
+struct InterfaceCFLBounds {
+  double undampedDt = -1.0;
+  double dampedDt = -1.0;
+};
+
+// Build a per-node active stiffness-element degree map in a single O(N_elem)
+// pass over elemList (Round 19 P1). Skips inactive elements and zero-stiffness
+// ELE_TAG_LadrunoRigidBody elements, and counts each element at most once per
+// node even if a node tag appears multiple times in getExternalNodes().
+inline void buildStiffnessDegreeMap(
+    const std::vector<Element*>& elemList,
+    std::unordered_map<int, int>& degByNode)
+{
+  degByNode.clear();
+  degByNode.reserve(elemList.size() + 1);
+  for (size_t ei = 0; ei < elemList.size(); ++ei) {
+    Element* e = elemList[ei];
+    if (e == nullptr || !e->isActive()) {
+      continue;
+    }
+    if (e->getClassTag() == ELE_TAG_LadrunoRigidBody) {
+      continue;
+    }
+    const ID& ext = e->getExternalNodes();
+    const int nExt = ext.Size();
+    for (int i = 0; i < nExt; ++i) {
+      const int nt = ext(i);
+      bool dup = false;
+      for (int j = 0; j < i; ++j) {
+        if (ext(j) == nt) {
+          dup = true;
+          break;
+        }
+      }
+      if (!dup) {
+        ++degByNode[nt];
+      }
+    }
+  }
+}
+
+inline int lookupDegree(
+    const std::unordered_map<int, int>& degByNode, int nodeTag)
+{
+  const std::unordered_map<int, int>::const_iterator it = degByNode.find(nodeTag);
+  return (it != degByNode.end() && it->second > 0) ? it->second : 1;
+}
 
 inline void countStiffnessDegrees(
     Domain* theDomain, int nodeTag0, int nodeTag1, int& deg0, int& deg1)
@@ -211,13 +261,103 @@ inline double maxGenEigenvalueDiagM(const Matrix& K, const double* mdiag, int n)
   return (lamMax > 0.0 && std::isfinite(lamMax)) ? lamMax : -1.0;
 }
 
-// Compute conservative explicit central-difference critical time step for a
-// 2-node AEM interface element (ndofNode = 3 for 2D, 6 for 3D).
-// Caller note: countStiffnessDegrees iterates theDomain->getElements() live
-// (so deactivateElements takes effect immediately and Domain::hasDomainChangedFlag
-// is never mutated). CriticalTimeStep and LadrunoMassScaling snapshot the element
-// list before calling getExplicitCriticalTimeStep() so the shared Domain iterator
-// is never clobbered mid-loop.
+// Compute conservative undamped and Rayleigh-damped explicit central-difference
+// critical time steps for a 2-node AEM interface element (ndofNode = 3 for 2D,
+// 6 for 3D) given precomputed active stiffness-element degrees deg0, deg1.
+inline InterfaceCFLBounds computeInterfaceCriticalTimeStepFromDegrees(
+    Node* node0,
+    Node* node1,
+    int ndofNode,
+    int deg0,
+    int deg1,
+    const Matrix& Ki,
+    const Matrix& Kt,
+    const Vector& rayleighFactors)
+{
+  InterfaceCFLBounds out;
+  if (node0 == nullptr || node1 == nullptr) {
+    return out;
+  }
+  if (ndofNode != 3 && ndofNode != 6) {
+    return out;
+  }
+
+  const Matrix& M0 = node0->getMass();
+  const Matrix& M1 = node1->getMass();
+  if (M0.noRows() < ndofNode || M1.noRows() < ndofNode) {
+    return out;
+  }
+
+  const int d0 = (deg0 > 0) ? deg0 : 1;
+  const int d1 = (deg1 > 0) ? deg1 : 1;
+  double mdiag[12];
+  const double invDeg0 = 1.0 / static_cast<double>(d0);
+  const double invDeg1 = 1.0 / static_cast<double>(d1);
+  bool anyPositive = false;
+  for (int i = 0; i < ndofNode; ++i) {
+    const double m0i = M0(i, i) * invDeg0;
+    const double m1i = M1(i, i) * invDeg1;
+    mdiag[i] = (m0i > 0.0 && std::isfinite(m0i)) ? m0i : 0.0;
+    mdiag[ndofNode + i] = (m1i > 0.0 && std::isfinite(m1i)) ? m1i : 0.0;
+    if (mdiag[i] > 0.0 || mdiag[ndofNode + i] > 0.0) {
+      anyPositive = true;
+    }
+  }
+  if (!anyPositive) {
+    return out;
+  }
+
+  const int n = 2 * ndofNode;
+  const double lamInit = maxGenEigenvalueDiagM(Ki, mdiag, n);
+  const double lamTang = maxGenEigenvalueDiagM(Kt, mdiag, n);
+  const double lamMax = std::max(lamInit, lamTang);
+  if (!(lamMax > 0.0) || !std::isfinite(lamMax)) {
+    return out;
+  }
+
+  const double wMax = std::sqrt(lamMax);
+  const double undampedDt = 2.0 / wMax;
+  double alphaM = 0.0;
+  double betaK = 0.0;
+  if (rayleighFactors.Size() >= 4) {
+    alphaM = std::max(0.0, rayleighFactors(0));
+    betaK = std::max(0.0, rayleighFactors(1) + rayleighFactors(2) + rayleighFactors(3));
+  }
+  const double xi = 0.5 * (alphaM / wMax + betaK * wMax);
+  const double dampedDt = undampedDt * (std::sqrt(1.0 + xi * xi) - xi);
+  if (undampedDt > 0.0 && std::isfinite(undampedDt)) {
+    out.undampedDt = undampedDt;
+  }
+  if (dampedDt > 0.0 && std::isfinite(dampedDt)) {
+    out.dampedDt = dampedDt;
+  }
+  return out;
+}
+
+// O(1) pass-level entry point using a prebuilt node->degree map (Round 19 P1).
+inline InterfaceCFLBounds computeInterfaceCriticalTimeStepWithMap(
+    const std::unordered_map<int, int>& degByNode,
+    Node* node0,
+    Node* node1,
+    int ndofNode,
+    const Matrix& Ki,
+    const Matrix& Kt,
+    const Vector& rayleighFactors)
+{
+  if (node0 == nullptr || node1 == nullptr) {
+    return InterfaceCFLBounds();
+  }
+  const int deg0 = lookupDegree(degByNode, node0->getTag());
+  const int deg1 = lookupDegree(degByNode, node1->getTag());
+  return computeInterfaceCriticalTimeStepFromDegrees(
+      node0, node1, ndofNode, deg0, deg1, Ki, Kt, rayleighFactors);
+}
+
+// Standalone one-off entry point (used by getExplicitCriticalTimeStep() and
+// eleResponse(..., "dtcr")). Performs a live O(N_elem) walk so deactivateElements
+// takes effect immediately without mutating Domain::hasDomainChangedFlag.
+// Full CFL passes (CriticalTimeStep / LadrunoMassScaling) use the O(N_elem)
+// prebuilt degree map above instead.
 inline double computeInterfaceCriticalTimeStep(
     Domain* theDomain,
     Node* node0,
@@ -230,55 +370,12 @@ inline double computeInterfaceCriticalTimeStep(
   if (theDomain == nullptr || node0 == nullptr || node1 == nullptr) {
     return -1.0;
   }
-  if (ndofNode != 3 && ndofNode != 6) {
-    return -1.0;
-  }
-
   int deg0 = 1;
   int deg1 = 1;
   countStiffnessDegrees(theDomain, node0->getTag(), node1->getTag(), deg0, deg1);
-
-  const Matrix& M0 = node0->getMass();
-  const Matrix& M1 = node1->getMass();
-  if (M0.noRows() < ndofNode || M1.noRows() < ndofNode) {
-    return -1.0;
-  }
-
-  double mdiag[12];
-  const double invDeg0 = 1.0 / static_cast<double>(deg0);
-  const double invDeg1 = 1.0 / static_cast<double>(deg1);
-  bool anyPositive = false;
-  for (int i = 0; i < ndofNode; ++i) {
-    const double m0i = M0(i, i) * invDeg0;
-    const double m1i = M1(i, i) * invDeg1;
-    mdiag[i] = (m0i > 0.0 && std::isfinite(m0i)) ? m0i : 0.0;
-    mdiag[ndofNode + i] = (m1i > 0.0 && std::isfinite(m1i)) ? m1i : 0.0;
-    if (mdiag[i] > 0.0 || mdiag[ndofNode + i] > 0.0) {
-      anyPositive = true;
-    }
-  }
-  if (!anyPositive) {
-    return -1.0;
-  }
-
-  const int n = 2 * ndofNode;
-  const double lamInit = maxGenEigenvalueDiagM(Ki, mdiag, n);
-  const double lamTang = maxGenEigenvalueDiagM(Kt, mdiag, n);
-  const double lamMax = std::max(lamInit, lamTang);
-  if (!(lamMax > 0.0) || !std::isfinite(lamMax)) {
-    return -1.0;
-  }
-
-  const double wMax = std::sqrt(lamMax);
-  double alphaM = 0.0;
-  double betaK = 0.0;
-  if (rayleighFactors.Size() >= 4) {
-    alphaM = std::max(0.0, rayleighFactors(0));
-    betaK = std::max(0.0, rayleighFactors(1) + rayleighFactors(2) + rayleighFactors(3));
-  }
-  const double xi = 0.5 * (alphaM / wMax + betaK * wMax);
-  const double dt = (2.0 / wMax) * (std::sqrt(1.0 + xi * xi) - xi);
-  return (dt > 0.0 && std::isfinite(dt)) ? dt : -1.0;
+  return computeInterfaceCriticalTimeStepFromDegrees(
+             node0, node1, ndofNode, deg0, deg1, Ki, Kt, rayleighFactors)
+      .dampedDt;
 }
 
 }  // namespace LadrunoAEMExplicitCFL

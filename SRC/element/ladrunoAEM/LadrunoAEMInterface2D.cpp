@@ -411,6 +411,23 @@ LadrunoAEMInterface2D::getExplicitCriticalTimeStep(void)
       this->getRayleighDampingFactors());
 }
 
+LadrunoAEMExplicitCFL::InterfaceCFLBounds
+LadrunoAEMInterface2D::computeExplicitCriticalTimeStepWithDegreeMap(
+    const std::unordered_map<int, int>& degByNode)
+{
+  if (!valid_ || !this->isActive() || iface_.separated) {
+    return LadrunoAEMExplicitCFL::InterfaceCFLBounds();
+  }
+  return LadrunoAEMExplicitCFL::computeInterfaceCriticalTimeStepWithMap(
+      degByNode,
+      theNodes_[0],
+      theNodes_[1],
+      3,
+      Ki_,
+      K_,
+      this->getRayleighDampingFactors());
+}
+
 void
 LadrunoAEMInterface2D::zeroLoad(void)
 {
