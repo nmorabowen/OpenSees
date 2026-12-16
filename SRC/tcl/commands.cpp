@@ -4376,6 +4376,15 @@ ladrunoSpecifySOEImpl(ClientData clientData, Tcl_Interp *interp, int argc, TCL_C
     int mumpsRefine = 0;
     bool mumpsSawRefine = false;
     bool mumpsRefuse = false;
+    // Ladruno WP-260g: -refine gmres = one FP32 solve (k=0) per Newton
+    // iteration, a componentwise backward-error guard, GMRES-IR when it trips
+    // and FP64 when that fails. -ruiz/-noRuiz, -omegaGuard and -gmresRestart
+    // tune it and are refused without it.
+    int mumpsGmres = 0;
+    int mumpsRuiz = 1;
+    double mumpsOmegaGuard = -1.0;   // < 0: MumpsParallelSolver::defaultOmegaGuard()
+    int mumpsRestart = 15;
+    bool mumpsSawGmresOpt = false;
 
     int currentArg = 2;
     while (currentArg < argc) {
@@ -4391,11 +4400,16 @@ ladrunoSpecifySOEImpl(ClientData clientData, Tcl_Interp *interp, int argc, TCL_C
 			 strcmp(opt, "-CNTL7") == 0 ||
 			 strcmp(opt, "-BLR") == 0 ||
 			 strcmp(opt, "-precision") == 0 ||   // Ladruno WP-194
-			 strcmp(opt, "-refine") == 0);
+			 strcmp(opt, "-refine") == 0 ||
+			 strcmp(opt, "-omegaGuard") == 0 ||  // Ladruno WP-260g
+			 strcmp(opt, "-gmresRestart") == 0 ||
+			 strcmp(opt, "-maxGmres") == 0);
       if (needsValue && currentArg + 1 >= argc) {
 	opserr << "Mumps Warning: " << opt << " needs a value -- ignored\n";
-	if (strcmp(opt, "-precision") == 0 || strcmp(opt, "-refine") == 0)
-	  mumpsRefuse = true;   // Ladruno WP-194: fail closed
+	if (strcmp(opt, "-precision") == 0 || strcmp(opt, "-refine") == 0 ||
+	    strcmp(opt, "-omegaGuard") == 0 || strcmp(opt, "-gmresRestart") == 0 ||
+	    strcmp(opt, "-maxGmres") == 0)
+	  mumpsRefuse = true;   // Ladruno WP-194/260g: fail closed
 	currentArg++;
 	continue;
       }
@@ -4460,11 +4474,36 @@ ladrunoSpecifySOEImpl(ClientData clientData, Tcl_Interp *interp, int argc, TCL_C
 	currentArg++;
       } else if (strcmp(opt, "-refine") == 0) {
 	// Ladruno WP-194: inner mixed-precision refinement steps (default 0)
-	if (Tcl_GetInt(interp, argv[currentArg+1], &mumpsRefine) != TCL_OK || mumpsRefine < 0) {
-	  opserr << "Mumps ERROR: -refine needs an integer >= 0\n";
+	// Ladruno WP-260g: or `gmres' (k=0 + omega guard + GMRES-IR + FP64)
+	if (strcmp(argv[currentArg+1], "gmres") == 0) {
+	  mumpsGmres = 1;
+	  mumpsRefine = 0;
+	} else if (Tcl_GetInt(interp, argv[currentArg+1], &mumpsRefine) != TCL_OK || mumpsRefine < 0) {
+	  opserr << "Mumps ERROR: -refine needs an integer >= 0 or gmres\n";
 	  mumpsRefuse = true;
 	}
 	mumpsSawRefine = true;
+	currentArg += 2;
+      } else if (strcmp(opt, "-ruiz") == 0 || strcmp(opt, "-noRuiz") == 0) {
+	mumpsRuiz = (strcmp(opt, "-ruiz") == 0) ? 1 : 0;   // Ladruno WP-260g
+	mumpsSawGmresOpt = true;
+	currentArg++;
+      } else if (strcmp(opt, "-omegaGuard") == 0) {
+	// Ladruno WP-260g: the one acceptance bound on omega (default 2^-12)
+	if (Tcl_GetDouble(interp, argv[currentArg+1], &mumpsOmegaGuard) != TCL_OK ||
+	    !(mumpsOmegaGuard > 0.0) || mumpsOmegaGuard > 1.0e300) {
+	  opserr << "Mumps ERROR: -omegaGuard needs a positive finite value\n";
+	  mumpsRefuse = true;
+	}
+	mumpsSawGmresOpt = true;
+	currentArg += 2;
+      } else if (strcmp(opt, "-gmresRestart") == 0 || strcmp(opt, "-maxGmres") == 0) {
+	// Ladruno WP-260g: Krylov dimension per GMRES restart (default 15)
+	if (Tcl_GetInt(interp, argv[currentArg+1], &mumpsRestart) != TCL_OK || mumpsRestart < 1) {
+	  opserr << "Mumps ERROR: " << opt << " needs an integer >= 1\n";
+	  mumpsRefuse = true;
+	}
+	mumpsSawGmresOpt = true;
 	currentArg += 2;
       } else {
 	// Ladruno ADR-75 P2h: this arm used to skip SILENTLY, so a mistyped or
@@ -4503,6 +4542,11 @@ ladrunoSpecifySOEImpl(ClientData clientData, Tcl_Interp *interp, int argc, TCL_C
       opserr << "Mumps ERROR: -refine applies to -precision single only\n";
       mumpsRefuse = true;
     }
+    if (mumpsSawGmresOpt && mumpsGmres == 0) {   // Ladruno WP-260g
+      opserr << "Mumps ERROR: -ruiz/-noRuiz/-omegaGuard/-gmresRestart apply to "
+	     << "-precision single -refine gmres only\n";
+      mumpsRefuse = true;
+    }
 #if defined(_PARALLEL_PROCESSING) || defined(_PARALLEL_INTERPRETERS)
     if (mumpsPrecision != 0 && !MumpsParallelSolver::singlePrecisionAvailable()) {
       opserr << "Mumps ERROR: -precision single needs single-precision MUMPS (libsmumps); "
@@ -4518,6 +4562,10 @@ ladrunoSpecifySOEImpl(ClientData clientData, Tcl_Interp *interp, int argc, TCL_C
 #endif
     if (mumpsRefuse)
       return TCL_ERROR;
+#if defined(_PARALLEL_PROCESSING) || defined(_PARALLEL_INTERPRETERS)
+    if (mumpsOmegaGuard < 0.0)
+      mumpsOmegaGuard = MumpsParallelSolver::defaultOmegaGuard();   // Ladruno WP-260g
+#endif
 
 #ifdef _PARALLEL_PROCESSING
     // Ladruno ADR-75 P2h: the SP SOE ctor takes no matType (vanilla asymmetry,
@@ -4528,12 +4576,22 @@ ladrunoSpecifySOEImpl(ClientData clientData, Tcl_Interp *interp, int argc, TCL_C
 							     icntl35, cntl7,
 							     mumpsStats);
     theSolver->setPrecision(mumpsPrecision, mumpsRefine);   // Ladruno WP-194
+    if (mumpsGmres != 0 &&
+	theSolver->setMixedOptions(mumpsGmres, mumpsRuiz, mumpsOmegaGuard, mumpsRestart) < 0) {
+      delete theSolver;   // Ladruno WP-260g: fail closed
+      return TCL_ERROR;
+    }
     theSOE = new MumpsParallelSOE(*theSolver);
 #elif _PARALLEL_INTERPRETERS
     MumpsParallelSolver *theSolver = new MumpsParallelSolver(icntl7, icntl14,
 							     icntl35, cntl7,
 							     mumpsStats);
     theSolver->setPrecision(mumpsPrecision, mumpsRefine);   // Ladruno WP-194
+    if (mumpsGmres != 0 &&
+	theSolver->setMixedOptions(mumpsGmres, mumpsRuiz, mumpsOmegaGuard, mumpsRestart) < 0) {
+      delete theSolver;   // Ladruno WP-260g: fail closed
+      return TCL_ERROR;
+    }
     MumpsParallelSOE *theParallelSOE = new MumpsParallelSOE(*theSolver, matType);
     theParallelSOE->setProcessID(OPS_rank);
     theParallelSOE->setChannels(numChannels, theChannels);
