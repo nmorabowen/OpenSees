@@ -66,19 +66,55 @@ The census only covers the element bodies. The audit item per class is the
 materials they call on the response path (`getStrain`, `getStress` outside the
 form path, `getResponse` of forwarded ids).
 
+## Default and robustness (owner, 2026-12-16)
+
+"If it is better it should be the default; if it is fragile, do not pursue it."
+The threaded collect IS the default: there is no recorder flag. Whenever
+`ladrunoThreads > 1`, every row whose class has been audited runs on the
+threads; `LADRUNO_THREADS_LOOPS` bit 32 is in the default mask. What is opt-in
+is the per-class audit, the same rule as every WP-107/192/196 loop, so the
+recorder threads exactly the classes the rest of the fork already trusts. An
+un-audited row runs serially in place: the failure mode is the old speed,
+never a wrong number. The fragility lives in the audit, and it is guarded by a
+bit-identical test per class and the S3 lint rule.
+
+## Scope: Ladruno elements, measured first (owner, 2026-12-16)
+
+Not every OpenSees class: the fork's own elements. stdBrick's collect is
+~7 ms/step, but a 27-point H20 or a Tet10 may spend far more. Census of the
+Ladruno element classes:
+
+- **Form-safe already** (collect can opt in on a `getResponse` audit alone):
+  LadrunoBrick (four plain statics in `getResponse` to make `thread_local`),
+  LadrunoDisp/ForceBeamColumn2d/3d, LadrunoIMKBeam(2d), LadrunoCPML,
+  LadrunoMPMPoint.
+- **Not thread-safe in ANY loop yet**: LadrunoBrick20, BezierTet10,
+  BezierTri6, LadrunoSolidShell, LadrunoUP, LadrunoQuad, LadrunoCST/LST/
+  CSTPair, LadrunoMembrane (#1239 open), the couplings and AEM interfaces.
+  An H20 model assembles serially even under `ladrunoThreads 8`; for these the
+  collect is the small part and the form audit is the prize. Once a class is
+  form-safe, its collect opt-in is a short addition to the same audit.
+
 ## Slices
 
-- **S1** — gate + `ladrunoThreadSafeResponse` + threaded `evaluate`, stdBrick
-  opted in; test: threaded vs serial byte-equal datasets for every stdBrick
-  response the recorder offers; `ladrunoThreads 1` path unchanged. Bench on the
-  WP-251 deck.
-- **S2** — the remaining form-safe classes, one audit each; LadrunoBrick's
-  statics to `thread_local`.
+- **S1** (done on the branch) — gate + `ladrunoThreadSafeResponse` + threaded
+  `evaluate`, stdBrick opted in; bit-identical at 4 and 8 threads for force,
+  stresses, strains, stress3D6, strain3D6; material-level responses and
+  non-thread-safe materials stay serial. Bench pending: same binary with
+  `LADRUNO_THREADS_LOOPS=31` (collect bit off) vs default.
+- **M (measure, before S2)** — profile an H20 and a Tet10 deck at one thread:
+  assembly vs collect vs write. Decides which heavy classes go thread-safe
+  first, and whether that is its own WP (expected: yes, it is the larger win).
+- **S2** — the Ladruno classes that are form-safe already, one `getResponse`
+  audit and one bit-identical test each.
 - **S3** — a quirk rule (slug `response-static`): a class answering
   `ladrunoThreadSafeResponse` true must have no plain function-scope `static`
   in `getResponse`.
 - Later, measured first: node results (`Ladruno_NodeResults`) are already
   cheap; forwarded material responses need a Material-side opt-in.
+
+**Parked 2026-12-16** after S1, while the owner checks the state of the
+Ladruno-elements thread-safety work, which may come first (see M).
 
 ## Verification
 
