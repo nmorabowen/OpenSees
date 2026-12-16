@@ -23,7 +23,7 @@ SEPARATE extension Vector (`LWX_*`, its own tag 301.1, a size unlike 97 and `LWI
 datastore keys vectors by size). `recvSelf` tries it last; a record without it restores the
 pre-WP-301 way, with no refusal. **A pre-WP-301 restore prints**
 `FileDatastore::recvVector() - failed` once per SANISAND point (and FileDatastore creates an
-empty `<db>.VECs.69.<commitTag>` file): that line is the expected miss, not an error. Both are
+empty `<db>.VECs.<LWX_SIZE>.<commitTag>` file, `.VECs.71.` since WP-286): that line is the expected miss, not an error. Both are
 vanilla FileDatastore behaviour (a read opens the file for writing, `FileDatastore.cpp` `.VECs.`
 naming) and are left unpatched. Growing the LWIRE block instead (WP-151, WP-272) refuses every
 older database.
@@ -32,6 +32,11 @@ older database.
 that re-saves the same tag into the same directory overwrites the LWIRE block but leaves this
 build's extension file behind, and a naive restore would read it silently. The extension
 therefore ends with a fingerprint of its record (`LWX_FP`: the base record's committed strain
-and stress and a 32-bit FNV-1a of the LWIRE block; size 56 → 69); `recvSelf` ignores an
+and stress and a 32-bit FNV-1a of the LWIRE block; size 56 → 69; 71 since WP-286); `recvSelf` ignores an
 extension that does not match and restores the pre-WP-301 way. To make an old-form database in
-a test, delete `<db>.VECs.69.<tag>` after the save (there is no switch in `sendSelf`).
+a test, delete `<db>.VECs.<LWX_SIZE>.<tag>` after the save (there is no switch in `sendSelf`).
+
+**The size moves with the dual census.** The extension carries `LDUAL_STATS_N` counters, so
+growing that census grows `LWX_SIZE` and renames the file (WP-286: 12 → 14 slots, 69 → 71).
+A database saved before the change then restores the pre-WP-301 way, with no refusal; a pin of
+the size in a test (`SAN_EXT_SIZE`, `tests/test_ladruno_mpm_modef_restart.py`) must move with it.
