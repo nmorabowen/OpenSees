@@ -2469,7 +2469,9 @@ one batch, then one five-target build.
 LadrunoEmbedded"), with the owner's condition that beam nodes (6 DOF in 3D, 3 in 2D, rotations
 included) are accepted and gated. **Q2 ruled 2026-12-16: option 1** ("De acuerdo", by voice):
 bonded only in 232n, and implicit seam contact is its own WP, 232o. **Q3 ruled 2026-12-16: option 1**
-("Sí, la opción uno, la que tú recomendaste", by voice). The owner's rulings on Q4–Q5 below come
+("Sí, la opción uno, la que tú recomendaste", by voice). **Q4 ruled 2026-12-16: option 1**
+("Estoy de acuerdo … la que tú recomendaste", by voice): restart with seam rows ships in 232n.
+The owner's ruling on Q5 below comes
 first, and no C++ starts until they are made and WP-306 (#1322) has merged, because #1322 changes
 `OPS_LadrunoMPM.cpp`, `LadrunoMPMImplicit.cpp` and the pattern. The owner ruled on 2026-12-16 that
 phase 8 and the benchmark validation campaign run in parallel, after #1322 and a fork release.
@@ -2574,11 +2576,11 @@ seam nodes, or rejecting a pile not named in a seam, at emit time. **Follow-up f
 bridge (the 232e line), routed through the T coordinator, not this WP.** Every later 232n ruling is
 weighed against this principle.
 
-**Restart.** The owner rules on this as Q4.
+**Restart.** **Ruled 1 by the owner, 2026-12-16** (Q4): it ships in 232n (N-K7, gate N10).
 
 ### Decisions fixed at kickoff (a worker may object in its Round-1 report; the orchestrator rules before any seam number)
 
-These assume Q1 = 1 (ruled), Q2 = tied only (ruled), Q3 = 1 (ruled), Q4 = 1 and Q5 = translations only. Another ruling re-opens them before Round 1.
+These assume Q1 = 1 (ruled), Q2 = tied only (ruled), Q3 = 1 (ruled), Q4 = 1 (ruled) and Q5 = translations only. Another ruling re-opens them before Round 1.
 
 - **N-K1 — command.** `mpm seam <name> -nodes <tag…> [-dofs <d…>] [-k auto [-alpha a] | -k <K>]
   [-enforce penalty|al]`, one row per named set of FE nodes. The default is `-k auto -alpha 1e3
@@ -2611,8 +2613,9 @@ These assume Q1 = 1 (ruled), Q2 = tied only (ruled), Q3 = 1 (ruled), Q4 = 1 and 
 - **N-K6 — observables.** `mpm debug seam` per step: active ties, refused and free counts, Σ tie
   force on the FE side and on the grid side, the gap norms max|g| and RMS g, and the tie energy.
   FE nodes and elements are persistent, so stock recorders work on them (W4 does not apply).
-- **N-K7 — restart.** The pack carries the seam rows and, under AL, λ. `MPM_PACK_VERSION` goes up by
-  one; an older pack restores with no seam rows.
+- **N-K7 — restart (Q4 ruled).** The pack carries the seam rows and, under AL, λ. `MPM_PACK_VERSION`
+  goes up by one from **whatever version is current on `ladruno` when the C++ starts** (WP-306, #1322,
+  may also touch the pack); an older pack restores with no seam rows.
 - **N-K8 — threads.** The seam element does not opt into the WP-192 threaded commit path, as
   `LadrunoMPMPoint` does not (ADR §5.3).
 
@@ -2677,9 +2680,15 @@ and columns are exactly zero; (ii) three Newton steps of a 1D bar, half FE (trus
 | **N11 mutation** | Three mutants, by slug: `SEAMNOG0` (the gap is not re-captured at step start; N7 red), `SEAMONESIDE` (the grid-side tie force dropped; N6 red), `SEAMRAWS` (no renormalisation over the kept nodes; N0 red). The MPM family's ZERO and SCALE scores stay at or above their recorded values. |
 | R reported, not gated | N12: the per-step rebuild share f and its cost in Newton iterations R for N5b, as M0b measured them, with f split into `domainChanged`, the numberer, `setSize` + symbolic analysis and `fastScatter.build` (the coarse profiler scopes of WP-260f3 Step 0), the thread count and the solver named on the row (to NeDo if f > 0.25). Newton iterations per step for N4 and N5b at PARDISO `-refine 2`, plus one `-refine 0` row. N4 and N5b once under `constraints Penalty` with nodal mass on tied FE nodes (the WP-305 graph slots). The AL against penalty gap history in N4. `regress.py` at ready-flip: no un-explained regression on the no-seam rows. |
 
+**#1330 (mode-F contact on a slope not aligned with the grid).** The validation campaign found that
+the staircase normals read a slide as approach and arrest the block. 232n is bonded and uses no
+contact normal, and no gate above puts a tie surface on an inclined, non-grid-aligned boundary: the
+footing bases are horizontal, and the wall and pile lines are vertical. Any gate that later does so
+cites #1330. It belongs in 232o's scoping.
+
 ### Order
 
-1. **Gate 0:** Q4–Q5 ruled (Q1–Q3 are ruled); #1322 merged; a fork release cut (the owner's sequence).
+1. **Gate 0:** Q5 ruled (Q1–Q4 are ruled); #1322 merged; a fork release cut (the owner's sequence).
 2. **Round 1, both workers in parallel.** 232n-C writes `tests/mpm_seam_interface.md`: the command,
    the element (nodes, weights, gap, force and tangent, re-pointing, AL), the refusal change, the
    pack, the refusals and the step order. 232n-V proposes N2–N8's parameters, the FE reference
