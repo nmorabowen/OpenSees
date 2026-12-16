@@ -48,7 +48,7 @@ their documented commands.
 
 | File | What | Status |
 |---|---|---|
-| `tests/mpm_seam_reference.py` | N0 oracle: weights, gap, s, force, tangent, commit (penalty and AL), `-k auto`; `n0_cases()` (i)/(i-b); `bar_newton()` (ii); `expected_from_seamcheck(record, ndm, scale, dofs)` for the harness; `--selftest` | **229/229 checks pass**, every §8 worked example A–G to rel 1e-12 |
+| `tests/mpm_seam_reference.py` | N0 oracle: weights, gap, s, force, tangent, commit (penalty and AL), `-k auto`; `n0_cases()` (i)/(i-b); `bar_newton()` (ii); `expected_from_seamcheck(record, ndm, scale, dofs)` for the harness; `--selftest` | **249/249 checks pass**, every §8 worked example A–G to rel 1e-12 |
 | `tests/mpm_seam_r5_softness.py` | R5: particle (ppc 2) against 2×2×2 Gauss on N5b′'s geometry | run, §0.4 |
 | `tests/mpm_seam_decks.py` | every deck of §1 except N8 (seam decks and FE references), a Python runner, a Tcl emitter, the gate evaluators; `list` prints the run-time estimates | written; only the small FE references smoke-run (§0.5) |
 
@@ -92,7 +92,18 @@ own `stdBrick` + `LadrunoEmbeddedNode` + `ElasticTimoshenkoBeam` deck (`n5b_fe`,
   h = B/16 (settlement 2.513 mm), `n3_fe_freq` (period 6.400664 against the closed-form lumped
   Newmark period 6.400664, rel 3e-10, so `n3_discrete_period` is right). No seam deck ran.
 
-### 0.6 Where the interface was ambiguous for the oracle (questions for the orchestrator)
+### 0.6 Where the interface was ambiguous for the oracle (questions, and the orchestrator's answers)
+
+Answered 2026-12-16: **Q-O1** the harness supplies the tied mask, ndm and scale; the record stays
+as specified. **Q-O2** a mid-analysis birth with a pushed tangent is covered by N13 and the
+critic, not N0. **Q-O3** settled by `tests/mpm_bspline_interface.md` amendment 3: "the active-node
+cutoff tests its mass × 2^k (k = the `fix` faces through it)"; away from every `fix` face k = 0,
+so the image mass is m_a, as the oracle reads it. (The seam interface names only
+`imageCutoffMass`; tying it to that B-spline rule rests on its §2.3 citing the same mode-A mass
+map, so it is an inference, not a quote.) **Q-O4** three converged load steps, as read.
+**Q-O5** the N0 (ii) deck uses `-dofs 1`.
+
+The questions as asked:
 
 - **Q-O1.** The `seamCheck` record (§6.3) carries neither the tied components (`-dofs`) nor ndm
   nor the scale. The oracle takes all three from the harness (`expected_from_seamcheck(record,
@@ -480,14 +491,19 @@ reported (the R3F squeeze), not gated."
   `linear`; body box [0, 4] × [0, 2], ppc 2 (32 particles), E = 1000, ν = 0, ρ = 1; `mpm fix xmin
   x`, `ymin y`, `ymax y`. FE: 5 nodes at x = 4 … 8, y = 1, each `fix … 0 1`; 4 `truss` A = 2 on
   `uniaxialMaterial Elastic 1000`. `pattern Plain` on `timeSeries Path -time {0 1 2 3} -values
-  {0 1 1.5 3}`, `load 5 -33.333… 0`. `mpm seam bar -nodes 1` (default `-k auto`, penalty; and
+  {0 1 1.5 3}`, `load 5 -33.333… 0`. `mpm seam bar -nodes 1 -dofs 1` (x only, so no tie lands on the SP-fixed y component:
+  the answer to Q-O5; default `-k auto`, penalty; and
   `-enforce al`). `integrator LoadControl 1`, `mpm analyze 1 1.0` three times. The tie is born on
   node (4, 1) alone (M = 1, x on the node), and from step 2 on the node sits in cell 3 with M = 2,
   so the support changes and g0's re-capture matters. K resolves to 9.375e5. The unequal load
   increments matter under AL: with a linear series the Uzawa kick λ + K s equals the next load
   increment exactly, g = 0 from step 2, and a wrong λ carry could hide. Compared after each step at
   rel 1e-12: particle x, F, σ, V; FE displacements; the tie's support, g, t, s, λ.
-- **The harness hook.** `expected_from_seamcheck(record, ndm, scale, dofs=None)` parses the flat
+- **The harness hook `seam_check(case)`** (the name and contract `tests/test_ladruno_mpm_seam.py`
+  calls): from the case's deck (basis, grid, `-ppc 1` boxes, FE node, ndf, K, tied, scale) it
+  computes its own ids, N (M × ndm, node-major), P and Kmat; only g0, s and λ, the tie's carried
+  state, are read from the engine's record. A thin adapter over the functions below.
+- **The record hook.** `expected_from_seamcheck(record, ndm, scale, dofs=None)` parses the flat
   §6.3 record, recomputes P and Kmat from its own N, g0, K, s, λ, and returns the relative errors
   and whether every untied / rotational row and column is exactly 0.0.
 - **Self-test.** `python3.12 tests/mpm_seam_reference.py --selftest`: §8 A (both `linear` and
@@ -495,7 +511,7 @@ reported (the R3F squeeze), not gated."
   kick and SEAMNOG0's +1000), F (`-k auto` 1.6e6 and 1.2e6), G (B-spline products, the drop); for
   every N0 case the partition of unity, exact zero rows, square nr, the record round trip, dP/du =
   K by central differences, SEAMRAWS's visibility; nr = 198; and the bar's equilibrium (tie force
-  = applied load, grid side = −FE side) under both enforcements. 229 checks, all pass.
+  = applied load, grid side = −FE side) under both enforcements. 249 checks, all pass (229 + the `seam_check` adapter on the harness's five §8 decks).
 
 **Round 1's proposal** (kept for the record):
 
