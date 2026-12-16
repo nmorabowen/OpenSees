@@ -45,7 +45,9 @@
 #include <Matrix.h>
 #include <Vector.h>
 #include <vector>
+#include <unordered_map>
 
+#include "LadrunoAEMExplicitCFL.h"
 #include "LadrunoAEMKernel3D.h"
 
 class Node;
@@ -107,6 +109,10 @@ class LadrunoAEMInterface3D : public Element
   const Matrix& getTangentStiff(void);
   const Matrix& getInitialStiff(void);
   const Matrix& getMass(void);
+  double getExplicitCriticalTimeStep(void) override;
+  LadrunoAEMExplicitCFL::InterfaceCFLBounds
+  computeExplicitCriticalTimeStepWithDegreeMap(
+      const std::unordered_map<int, int>& degByNode);
 
   void zeroLoad(void);
   int addLoad(ElementalLoad* theLoad, double loadFactor);

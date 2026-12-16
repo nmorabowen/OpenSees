@@ -27,6 +27,7 @@
 // Ladruno: Mode-A 3D SE(3) Applied Element Method (AEM) interface element.
 
 #include "LadrunoAEMInterface3D.h"
+#include "LadrunoAEMExplicitCFL.h"
 
 #include <Channel.h>
 #include <Domain.h>
@@ -525,6 +526,39 @@ const Matrix&
 LadrunoAEMInterface3D::getMass(void)
 {
   return M0_;
+}
+
+double
+LadrunoAEMInterface3D::getExplicitCriticalTimeStep(void)
+{
+  if (!valid_ || !this->isActive() || iface_.separated) {
+    return -1.0;
+  }
+  return LadrunoAEMExplicitCFL::computeInterfaceCriticalTimeStep(
+      this->getDomain(),
+      theNodes_[0],
+      theNodes_[1],
+      6,
+      Ki_,
+      K_,
+      this->getRayleighDampingFactors());
+}
+
+LadrunoAEMExplicitCFL::InterfaceCFLBounds
+LadrunoAEMInterface3D::computeExplicitCriticalTimeStepWithDegreeMap(
+    const std::unordered_map<int, int>& degByNode)
+{
+  if (!valid_ || !this->isActive() || iface_.separated) {
+    return LadrunoAEMExplicitCFL::InterfaceCFLBounds();
+  }
+  return LadrunoAEMExplicitCFL::computeInterfaceCriticalTimeStepWithMap(
+      degByNode,
+      theNodes_[0],
+      theNodes_[1],
+      6,
+      Ki_,
+      K_,
+      this->getRayleighDampingFactors());
 }
 
 void
@@ -1054,6 +1088,10 @@ LadrunoAEMInterface3D::setResponse(const char** argv, int argc, OPS_Stream& outp
     output.tag("ResponseType", "thy_j");
     output.tag("ResponseType", "thz_j");
     theResponse = new ElementResponse(this, 5, Vector(6));
+  } else if (std::strcmp(argv[0], "dtcr") == 0 ||
+             std::strcmp(argv[0], "dtCritical") == 0) {
+    output.tag("ResponseType", "dtCritical");
+    theResponse = new ElementResponse(this, 6, Vector(1));
   }
 
   output.endTag();
@@ -1095,6 +1133,12 @@ LadrunoAEMInterface3D::getResponse(int responseID, Information& eleInformation)
     v(3) = thJ[0];
     v(4) = thJ[1];
     v(5) = thJ[2];
+    return eleInformation.setVector(v);
+  }
+  if (responseID == 6) {
+    Vector v(1);
+    const double dt = this->getExplicitCriticalTimeStep();
+    v(0) = (dt > 0.0) ? dt : 0.0;
     return eleInformation.setVector(v);
   }
   return this->Element::getResponse(responseID, eleInformation);

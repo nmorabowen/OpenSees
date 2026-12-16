@@ -58,7 +58,11 @@
 #include <LoadPattern.h>
 #include <LoadPatternIter.h>
 #include <LadrunoPorousOverlay.h>
+#include <LadrunoAEMExplicitCFL.h>
+#include <LadrunoAEMInterface2D.h>
+#include <LadrunoAEMInterface3D.h>
 #include <classTags.h>
+#include <unordered_map>
 #include <vector>
 
 #include <cmath>
@@ -384,10 +388,62 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
     static bool augSizeMismatchWarned = false;  // one-time advisory latches
     static bool augSelfReportWarned   = false;
 
-    Element *ele;
-    ElementIter &elements = theDomain->getElements();
+    // Snapshot element pointers before iterating so elements whose
+    // getExplicitCriticalTimeStep() queries theDomain->getElements() cannot
+    // reset Domain's shared SingleDomEleIter mid-loop. If any Mode-A AEM
+    // interfaces are present, build the per-node active stiffness-element degree
+    // map ONCE in O(N_elem) (ADR 310 D1 / Round 19 P1) and fold both true
+    // undamped_dt and Rayleigh-damped damped_dt (Round 19 m1).
+    std::vector<Element*> elemList;
+    elemList.reserve(static_cast<size_t>(theDomain->getNumElements()));
+    bool hasAemIfaces = false;
+    {
+        Element *e;
+        ElementIter &elements = theDomain->getElements();
+        while ((e = elements()) != 0) {
+            elemList.push_back(e);
+            const int ct = e->getClassTag();
+            if (ct == ELE_TAG_LadrunoAEMInterface2D ||
+                ct == ELE_TAG_LadrunoAEMInterface3D) {
+                hasAemIfaces = true;
+            }
+        }
+    }
+    std::unordered_map<int, int> aemDegByNode;
+    if (hasAemIfaces) {
+        LadrunoAEMExplicitCFL::buildStiffnessDegreeMap(elemList, aemDegByNode);
+    }
 
-    while ((ele = elements()) != 0) {
+    for (size_t ei = 0; ei < elemList.size(); ++ei) {
+        Element *ele = elemList[ei];
+        const int eleCt = ele->getClassTag();
+        if (hasAemIfaces &&
+            (eleCt == ELE_TAG_LadrunoAEMInterface2D ||
+             eleCt == ELE_TAG_LadrunoAEMInterface3D)) {
+            LadrunoAEMExplicitCFL::InterfaceCFLBounds bounds;
+            if (eleCt == ELE_TAG_LadrunoAEMInterface2D) {
+                bounds = static_cast<LadrunoAEMInterface2D*>(ele)
+                             ->computeExplicitCriticalTimeStepWithDegreeMap(aemDegByNode);
+            } else {
+                bounds = static_cast<LadrunoAEMInterface3D*>(ele)
+                             ->computeExplicitCriticalTimeStepWithDegreeMap(aemDegByNode);
+            }
+            r.n_scanned++;
+            if (bounds.dampedDt > 0.0) {
+                r.n_contributing++;
+                const double uDt = (bounds.undampedDt > 0.0) ? bounds.undampedDt : bounds.dampedDt;
+                if (uDt < r.undamped_dt) {
+                    r.undamped_dt = uDt;
+                    r.undamped_tag = ele->getTag();
+                    r.governing_drained_dt = uDt;
+                }
+                if (bounds.dampedDt < r.damped_dt) {
+                    r.damped_dt = bounds.dampedDt;
+                    r.damped_tag = ele->getTag();
+                }
+            }
+            continue;
+        }
         // --- Ladruno (ADR 20 §10.6.1): element self-reported critical step --------
         // An element may carry an explicit stability bound that its per-element
         // K v = λ M v pencil cannot express — e.g. a bipenalty coupling whose host

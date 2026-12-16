@@ -1,0 +1,184 @@
+---
+title: "ADR 310 — AEM Stage 1: Domain-native explicit Mode A, 3D SO(3) inertia, block-block contact, and hybrid FE+AEM"
+project: Ladruno
+author: gemini
+date: 2026-12-16
+revision: "v3 — landed with S1-1; folds in Claude Round 17 (B1–B3, Q1–Q4) and Round 18 (C1–C3, registry home, re-emit escalation)"
+status: accepted (S1-1 in progress; C1–C2 settled for S1-2a; C3 settled for S1-3/S1-4)
+sources:
+  - Ladruno_implementation/55_ladruno_contact_runtime_discovery_adr.md (ADR 55)
+  - Ladruno_implementation/58_ladruno_rigid_body_adr.md (ADR 58)
+  - Ladruno_implementation/aem_contracts_v1_minor4.md (Contract 2 minor 4)
+---
+
+# ADR 310 — AEM Stage 1: Domain-Native Explicit Mode A, 3D SO(3) Inertia, Block Contact, and Hybrid FE+AEM
+
+> **Owner decisions (2026-12-15, binding):**
+> 1. AEM's long-term home is **Domain-native** (blocks are Domain `Node`s, interfaces and contact are Domain `Element`/`FE_Element`s, the OpenSees `Analysis` owns every DOF). Mode F (`LadrunoAEMPattern` / `LadrunoAEMPattern3D`) stays **frozen** as the pure-AEM parity oracle and fast path — zero new features.
+> 2. **Contact between Domain-hosted blocks** is the main new build and this ADR's centerpiece.
+> 3. **First hybrid FE+AEM deliverable:** rigid weld via shipped RBE2 (`LadrunoKinematicCoupling`, ADR 29); second Stage 1 step: compliant FE-face ↔ block interface (`LadrunoAEMFEInterface2D/3D`).
+> 4. **Contract 2 minor 4** is merged (`OpenSees` #1306 `d86043714`, `apeGmsh` #3373 `544e423ee`). Stage 1 emits into the existing minor-4 schema (`ON_AEM_BLOCKS`, `ON_AEM_INTERFACES`, `ON_AEM_REBARS`, `ON_AEM_CONTACTS`, `ON_ELEMENTS/ACTIVE`, `ON_DOMAIN/energyBalance`) with **no schema bump**.
+
+---
+
+## 1. Context & Verified Seams (on `ladruno` @ `d86043714`)
+
+| Seam | Verified file:line | Current state | Stage 1 requirement |
+|---|---|---|---|
+| **Mode-A interfaces** | `SRC/element/ladrunoAEM/LadrunoAEMInterface{2D,3D}.{h,cpp}` | Connects two 3-DOF (2D) or 6-DOF (3D) `Node`s; `getMass()` returns 0; previously tested only under `LoadControl`, `DisplacementControl`, `Newmark`. | Qualify under `CentralDifferenceLadruno`; override `getExplicitCriticalTimeStep()`; notify contact domain on separation; read authoritative 3D versor when a `LadrunoRigidBody` owns the block; opt into `ladrunoSnapshot`. |
+| **Explicit CFL** | `SRC/analysis/integrator/CriticalTimeStep.h:153-160`; `CriticalTimeStep.cpp:399-425` | `elementCriticalDt()` gives precedence to positive `Element::getExplicitCriticalTimeStep()` before `elementLambdaMax()`. Because `LadrunoAEMInterface::getMass() == 0`, `elementLambdaMax()` skips AEM interfaces; `LadrunoContactFE` is an `FE_Element` invisible to `computeCriticalTimeStep`. | Override `getExplicitCriticalTimeStep()` on `LadrunoAEMInterface2D/3D` using nodal mass divided by **total stiffness-element degree** (Q1), AND fold `LadrunoContactDomain::aemContactCriticalTimeStep()` into `computeCriticalTimeStep`. |
+| **Explicit integrator** | `SRC/analysis/integrator/CentralDifferenceLadruno.{h,cpp}` | Leap-frog with `system Diagonal`, `algorithm Linear`, constant-mass tangent cache (`massTangentValid`), and `refineAccel()` hook. | Add narrow `CentralDifferenceLadruno`-only rigid-body rotational hook reading assembled SOE RHS **before** the diagonal solve (B2, Q3). Refuse `LadrunoRigidBody` under `ExplicitBathe` in v1 (Q3). |
+| **3D rigid body** | `SRC/element/ladrunoRigidBody/LadrunoRigidBody.h:36-76` | Zero-stiffness `Element` (`ELE_TAG 33015`, ADR 58 D1(b)); P1 freezes $R = I$; P2 SO(3) not yet built. | Implement ADR 58 P2 body-frame SO(3) integrator (`q_`, `omegaBody_`, `J0[3]`) with **0-slave `-blockNode` mode** (sole owner of block mass; writes physical `J_min = min(J0)` rotational diagonal, not dummy `1`; restart-safe mass check — B3, C1, C2) and N-slave mode. Permanently retires Round 14 Y1. |
+| **Contact engine & re-emit** | `SRC/domain/contact/LadrunoContactDomain.h:58-160,600-611`; `SRC/domain/domain/Domain.cpp:2373-2374`; `SRC/analysis/handler/LadrunoContactHandler.cpp:1461-2856`; `SRC/analysis/handler/LadrunoContactFE.h:82-160` | `Domain` owns one `LadrunoContactDomain` (survives `domainChanged`, receives `commit()`/`revertToLastCommit()` after nodes & elements, rides `Domain::sendSelf()`). `Domain::commit()` polls `needsResort(this)` → `domainChange()` → `LadrunoContactHandler` re-emits stateless `LadrunoContactFE` views. `LadrunoRecorder.cpp:748-755` folds topology-preserving re-emits into the **same `MODEL_STAGE`**. | Add rigid-block collision lane (`AEM_BLOCK_2D` / `AEM_BLOCK_3D`) inside `LadrunoContactDomain` + `LadrunoContactHandler` + `LadrunoContactFE`, wrapping Mode F's header-only kernels (`LadrunoAEMContact{2D,3D}Kernel.h`), with sorted manifolds, pre-created slots in `handle()`, fixed-block exclusion + active-overlap-only implicit refusal (C3), and one shared contact-work accumulator. |
+| **RBE2 rigid weld** | `SRC/element/ladrunoKinematicCoupling/LadrunoKinematicCoupling.h:39-57` | `ELE_TAG 33012`; supports ragged mixed-DOF slave sets (2D ndf-2 → ndf-3 master, 3D ndf-3 → ndf-6 master), `-bipenalty`, and `LadrunoUndampedElement`. | First Stage 1 hybrid FE+AEM coupling (Owner Decision 4), verified in implicit, explicit, and implicit→explicit staged decks. |
+| **Output & energy** | `SRC/recorder/Ladruno_AEMResults.{h,cpp}`; `SRC/recorder/EnergyBalanceRecorder.h:50-113` | Minor-4 `LadrunoRecorder` writes `ON_AEM_BLOCKS`, `ON_AEM_INTERFACES`, `ON_AEM_REBARS`, `ON_ELEMENTS/ACTIVE`, `ON_DOMAIN/energyBalance`; `ON_AEM_CONTACTS` is already schema-defined and read/rendered by `apeGmsh` + `apeGmshViewer`. | Feed sorted `committedManifolds_` from `LadrunoContactDomain` into `Ladruno_AEMResults` (`ON_AEM_CONTACTS` CSR + `ACTIVE_CONTACTS`), read the single contact-work accumulator in both `EnergyBalanceRecorder` and `Ladruno_AEMResults` (Q2), and source rotational KE/DW on rigid-body nodes solely from `LadrunoRigidBody` (C1). |
+
+---
+
+## 2. Architecture Decisions
+
+### D1 — Explicit CFL on `LadrunoAEMInterface2D/3D` & Contact-Stiffness Bound (Round 17 Q1)
+
+`LadrunoAEMInterface{2D,3D}` returns `0` from `getMass()` because rigid-block mass and rotational inertia live on the two block `Node`s.
+
+**Decision:**
+1. **Per-interface CFL override:** Override `double getExplicitCriticalTimeStep(void) override` on both `LadrunoAEMInterface2D` and `LadrunoAEMInterface3D` (via shared header-only `SRC/element/ladrunoAEM/LadrunoAEMExplicitCFL.h`):
+   - If `!valid_ || !this->isActive() || iface_.separated`, return `-1.0`.
+   - Read nodal diagonal masses $M^{(0)}, M^{(1)}$ from `theNodes_[0]->getMass()` and `theNodes_[1]->getMass()`. If all DOFs on both nodes are massless, return `-1.0`.
+   - **Total stiffness-element degree & O(N_elem) pass-level map (Round 17 Q1 condition 1, Round 19 P1):** Divide each node's diagonal mass by $\deg_{\mathrm{stiff}}(n)$, the count of **every active element that contributes stiffness on node $n$** — including all active `LadrunoAEMInterface{2D,3D}` elements, `LadrunoKinematicCoupling` (RBE2), any FE elements sharing the node, and compliant `LadrunoAEMFEInterface{2D,3D}` elements from S1-4 (excluding zero-stiffness elements such as `LadrunoRigidBody`).
+     - During full CFL / mass-scaling passes (`CriticalTimeStep::computeCriticalTimeStep`, `buildMassScaling`, `buildMassScalingConsistent`), the caller snapshots the element pointer list once and builds a per-node `degByNode` hash map in a **single $O(N_{\mathrm{elem}})$ pass** (zero cost when no AEM interfaces are present), then queries each interface in $O(1)$ via `computeExplicitCriticalTimeStepWithDegreeMap(degByNode)` — keeping `initialize()` and `-recompute N` linear in model size without mutating `Domain::hasDomainChangedFlag` or adding static mutable state.
+     - Standalone one-off queries (`Element::getExplicitCriticalTimeStep()` / `eleResponse(..., "dtcr")`) perform a live $O(N_{\mathrm{elem}})$ walk so `ladrunoActivate("off")` takes effect immediately; consequently, recording `"dtcr"` on many interfaces every step costs one element walk per queried interface per step.
+     - By the element eigenvalue inequality ($\lambda_{\max}(\sum_e K_e, \sum_e M_e) \le \max_e \lambda_{\max}(K_e, M_e)$ with $M_e = M_{\mathrm{node}}/\deg_{\mathrm{stiff}}$), this yields a **rigorous conservative upper bound** on the assembled $\omega_{\max}$.
+   - Solve the exact $p \times p$ ($p \le 6$ in 2D, $p \le 12$ in 3D) positive-mass symmetrized similarity-scaled generalized eigenproblem $A = M_+^{-1/2} K_{s,++} M_+^{-1/2}$ via cyclic Jacobi iterations for both `Ki_` and `K_` (taking $\lambda_{\max} = \max(\lambda_{\max}(K_i), \lambda_{\max}(K_t))$ so neither softening nor $K_G$ stiffening can violate CFL).
+   - **Undamped vs Rayleigh-damped reporting (Round 19 m1):** `computeInterfaceCriticalTimeStepFromDegrees` returns both the true undamped bound $\Delta t_{\mathrm{undamped}} = 2/\omega_{\max}$ and the exact central-difference Rayleigh-damped bound $\Delta t_{\mathrm{damped}} = (2/\omega_{\max})(\sqrt{1+\xi^2} - \xi)$ with $\xi = \frac{1}{2}(\alpha_M / \omega_{\max} + (\beta_K + \beta_{K0} + \beta_{Kc}) \omega_{\max})$. `computeCriticalTimeStep()` folds `undampedDt` into `r.undamped_dt` and `dampedDt` into `r.damped_dt` separately so integrator CFL diagnostics and the $\beta_K$-trap warning see the true undamped vs damped ratio; standalone `getExplicitCriticalTimeStep()` / `"dtcr"` returns `dampedDt`.
+2. **Contact-stiffness CFL bound (Round 17 Q1 condition 2, lands in S1-3):** Because `LadrunoContactFE` is an `FE_Element` invisible to `computeCriticalTimeStep`, and separated interfaces return `-1.0`, `LadrunoContactDomain::aemContactCriticalTimeStep(Domain*)` computes $\Delta t_{\mathrm{contact}} = \min_b 2/\sqrt{\lambda_{\max,\mathrm{contact}}(b)}$ over all active registered blocks using each block's mass/inertia, lever arm, and maximum contact stiffness (`nf * E_contact` / `groundE`, `reboundN` unloading factor, `viscRatio`). `computeCriticalTimeStep()` folds it into `undamped_dt` and `damped_dt` via `std::min`.
+3. **S1-1 Acceptance Gate (Round 17 Q1):** Verify $\Delta t_{\mathrm{ModeA}} \le 2/\omega_{\max}$ against an explicit **assembled-pencil eigensolve** $(K_{\mathrm{asm}}, M_{\mathrm{asm}})$ on multi-block pure-AEM (2D and 3D) and hybrid FE+RBE2+AEM grids, and report the ratio $\Delta t_{\mathrm{ModeA}} / \Delta t_{\mathrm{ModeF}}$ as an informative diagnostic.
+
+---
+
+### D2 — 3D Rotating Inertia, Single Mass Owner & Single Authoritative Versor (Round 17 B2/B3/Q3, Round 18 C1/C2)
+
+Under `CentralDifferenceLadruno` + `system Diagonal`, a 3D 6-DOF `Node` stores a constant diagonal rotational mass. For tumbling anisotropic blocks ($I_{xx} \neq I_{yy} \neq I_{zz}$), spatial inertia $\mathbf{I}_{\mathrm{sp}}(t) = \mathbf{R}(t)\mathbf{J}_0\mathbf{R}(t)^T$ is dense and time-varying and Euler's gyroscopic torque $\boldsymbol{\omega}\times(\mathbf{I}_{\mathrm{sp}}\boldsymbol{\omega})$ is nonzero.
+
+**Decision:**
+1. **Single owner of block mass, physical rotational diagonal, and restart-safe check (Round 17 B3, Round 18 C1 & C2):**
+   - Extend `LadrunoRigidBody` (`ELE_TAG 33015`) with a **0-slave standalone block-node mode**:
+     `element('LadrunoRigidBody', tag, '-blockNode', nodeTag, '-mass', m, '-inertia', Jx, Jy, Jz, ['-principalQuat', qw, qx, qy, qz])`.
+   - **Physical rotational mass on the Node (C1):** `LadrunoRigidBody` MUST **NOT** write dummy `1`s onto the node's rotational mass diagonal (which would make CFL unconservative for sub-unit $J < 1$ such as a `0.1 m` concrete cube with $J \approx 0.004\,\mathrm{kg\cdot m^2}$, corrupt nodal $\alpha_M$ damping in `Node.cpp:1096-1098`, and corrupt `EnergyBalanceRecorder` `KE_nod`). Instead, `-blockNode` writes `diag(m, m, m, J_min, J_min, J_min)` where $J_{\min} = \min(J_x, J_y, J_z) > 0$. Because $J_{\min} \le \lambda_{\min}(\mathbf{R}\mathbf{J}_0\mathbf{R}^T)$ for every rotation $\mathbf{R} \in \mathrm{SO}(3)$, any CFL query reading `node->getMass()` stays **strictly conservative** at all orientations and scales!
+   - **$\alpha_M$ Rayleigh damping & rotational energy isolation on rigid-body nodes (C1):**
+     - `Node::getRayleighDampingForces` (`Node.cpp:1096-1098`) adds $-\alpha_M \mathbf{M}_{\mathrm{node}}\mathbf{v}$ directly into the unbalance `B` for every node with `alphaM != 0`. On a `-blockNode` node, writing $J_{\min}$ would apply an isotropic $-\alpha_M J_{\min} \boldsymbol{\omega}$ torque instead of the physical $-\alpha_M (\mathbf{R}\mathbf{J}_0\mathbf{R}^T)\boldsymbol{\omega}$.
+     - **v1 Rule (exact and clean):** When `Node` has a registered `LadrunoRigidBody` (`findRigidBodyForNode(dom, tag) != nullptr`), the rotational $\alpha_M$ damping torque is applied **physically in the body frame** inside the D2.2 Lie-Verlet step as $\mathbf{M}_{b,\mathrm{damp}} = -\alpha_M \mathbf{J}_0 \boldsymbol{\omega}_b$ (and the node's own rotational `getDamp()` / `getRayleighDampingForces()` rotational rows are zeroed/skipped on registered rigid-body nodes so `B` carries no spurious $J_{\min}$ rotational damping!).
+     - In **both** `EnergyBalanceRecorder` and `Ladruno_AEMResults`, for any node with a registered `LadrunoRigidBody`, the node's rotational `KE_nod` and rotational `DW_nod` terms are **skipped**, and exact rotational kinetic energy $\frac{1}{2}\boldsymbol{\omega}_b^T \mathbf{J}_0 \boldsymbol{\omega}_b$ and rotational $\alpha_M$ damping work $\int \alpha_M \boldsymbol{\omega}_b^T \mathbf{J}_0 \boldsymbol{\omega}_b\,dt$ come **exclusively** from `LadrunoRigidBody` (zero double-counting; closes `|RES|/E_ref < 1e-4` with $\alpha_M > 0$).
+   - **Restart-safe single-owner mass check (C2):** `Node::sendSelf` serializes `Node`'s mass (`Node.cpp:1628`), so on `database File` restore or any repeated `setDomain()`, the restored node already carries the mass that `-blockNode` wrote. Therefore `LadrunoRigidBody` stores `bool massWrittenBySelf_` and `double writtenMassDiag_[6]` (serialized in its own `sendSelf`/`recvSelf`). At `setDomain()`:
+     - If `node->getMass()` is all zero: write `diag(m, m, m, J_min, J_min, J_min)` and record `massWrittenBySelf_ = true`.
+     - If `node->getMass()` is nonzero AND `massWrittenBySelf_` is true AND `node->getMass()` matches `diag(writtenMassDiag_)` bit-for-bit: accept cleanly (restore / second `setDomain`).
+     - Otherwise: **refuse loudly** with an explicit error naming the node tag and instructing the user/emitter to omit `mass` on rigid-body block nodes.
+   - **Companion `apeGmsh` emitter slice (S1-2b):** `apeGmsh`'s emitter stops emitting `ops.mass(...)` for 3D AEM block nodes that receive `LadrunoRigidBody -blockNode`.
+   - Existing N-slave rocking-footing mode (`slaveNodes...`) retains its private internal 6-DOF CoM `Node` and shares the exact same P2 SO(3) integrator, updating slave `MP_Constraint` transport blocks with exact finite rotation $\mathbf{u}_i = \mathbf{u}_R + (\mathbf{R} - \mathbf{I})\mathbf{d}_i$ (ADR 58 §3).
+2. **Reading assembled spatial moment BEFORE the diagonal solve (Round 17 B2 & Q3):**
+   - `CentralDifferenceLadruno` MUST **NOT** reconstruct $\mathbf{M}_{\mathrm{sp}}$ from $\mathbf{J}_0 \odot \mathbf{a}_{\mathrm{rot,naive}}$ after the diagonal solve.
+   - Instead, inside `CentralDifferenceLadruno::newStep()` (and the first-step starter), gated by a cached `bool hasRigidBodies` flag refreshed in `domainChanged()` (O(1) false for all non-rigid-body decks ⇒ **byte-identical**):
+     1. **Before `theSOE->solve()`:** read the assembled unbalance directly from `const Vector &B = theSOE->getB()` at each active `LadrunoRigidBody`'s 3 rotational equation IDs `(eqRx, eqRy, eqRz)`.
+     2. Transform $\mathbf{M}_b = \mathbf{R}_n^T \mathbf{M}_{\mathrm{sp}}$ (applying `qPrincipal_` if present), add exact body-frame rotational $\alpha_M$ damping $-\alpha_M \mathbf{J}_0 \boldsymbol{\omega}_b$ when $\alpha_M > 0$ (C1), and advance $(\mathbf{q}_n, \boldsymbol{\omega}_{b,n}) \to (\mathbf{q}_{n+1}, \boldsymbol{\omega}_{b,n+1})$ via the **5-stage McLachlan–Reich Lie-Verlet splitting on $T^*\mathrm{SO}(3)$** with constant diagonal principal inertia $\mathbf{J}_0$ (reusing `SRC/matrix/Versor.h` + `GroupSO3.h`).
+     3. Run `theSOE->solve()` for all translational and non-rigid-body DOFs normally.
+     4. Overwrite the rigid-body rotational slots in the trial displacement/velocity/acceleration vectors with exact incremental spatial rotation $\Delta\boldsymbol{\theta}_{\mathrm{sp}} = \mathrm{LogSO3}(\mathbf{q}_{n+1}\mathbf{q}_n^{-1})$ and spatial angular velocity $\boldsymbol{\omega}_{\mathrm{sp}} = \mathbf{R}_{n+1}\boldsymbol{\omega}_{b,n+1}$.
+   - **Integrator scope (Q3):** **`CentralDifferenceLadruno` ONLY** in v1. **`ExplicitBathe` refuses loudly** at `domainChanged()` if any active `LadrunoRigidBody` is present. Under implicit integrators (`LoadControl`, `Newmark`), `LadrunoRigidBody` advances `qTrial_ = ExpSO3(dTheta_sp) * qCommit_` in `update()` and commits in `commitState()`.
+3. **Registry home & permanent Y1 resolution (Round 18 Minor #1):**
+   - **`Domain` owns a derived, non-serialized lookup map** `std::unordered_map<int, LadrunoRigidBody*> rigidBodyByNode_` (queried via `Domain::findRigidBodyForNode(int nodeTag) const`). It is cleared and rebuilt lazily on `Domain::domainChange()` (or whenever `hasDomainChanged()` advances) by scanning active `ELE_TAG_LadrunoRigidBody` elements — **never serialized** in `Domain::sendSelf`/`recvSelf` (purely derived from the element set).
+   - When `dom->findRigidBodyForNode(nodeTag)` is non-null, both `LadrunoAEMInterface3D` and `Ladruno_AEMResults` read the single authoritative `Versor` and `omegaBody` directly from `LadrunoRigidBody`. When null (implicit/static Mode A without `LadrunoRigidBody`), both fall back to the shipped Y1 lowest-tag active interface rule.
+4. **Serialization & Snapshot opt-in:**
+   - Implement `LadrunoRigidBody::sendSelf/recvSelf` for `qCommit_`, `omegaBodyCommit_`, `J0`, `qPrincipal_`, `mUser`, `-blockNode` tag, `massWrittenBySelf_`, `writtenMassDiag_`, and rotational damping work.
+   - Implement `ladrunoSnapshot` state-slot opt-in strictly inside `LadrunoRigidBody.{h,cpp}` once `#1303`/`#1304` merge (zero edits to `LadrunoSnapshot.h`).
+5. **S1-2a Acceptance Gates (B2, C1, C2, Q3):**
+   - **Dzhanibekov** tumbling inside `CentralDifferenceLadruno` ($\Delta L < 10^{-10}$, $\Delta\mathrm{KE} < 10^{-5}$, repeated flips), **including a test where a 3D FE element shares the block node (B2)**;
+   - **Free-tumbling block with $\alpha_M > 0$** closes `|RES|/E_ref < 1e-4` (C1);
+   - **Sub-unit-$J$ block** (e.g. `0.1 m` cube, $J \approx 0.004$) satisfies `dt <= 2/omega_max` from assembled eigensolve (C1);
+   - **Both C2 directions:** user `mass` + `-blockNode` is refused loudly, AND `database File` restore is accepted and continues bit-exact;
+   - `ExplicitBathe` refuses active `LadrunoRigidBody` loudly (Q3).
+
+---
+
+### D3 — Domain-Native Block-Block & Block-Ground Contact (`LadrunoContactDomain` + `LadrunoContactFE`)
+
+Rigid-block contact lives as a dedicated lane on `LadrunoContactDomain` / `LadrunoContactHandler` / `LadrunoContactFE`, wrapping Mode F's header-only, OpenSees-free kernels (`LadrunoAEMContact2DKernel.h`, `LadrunoAEMContact3DKernel.h`).
+
+#### 3.1 Data ownership, single work accumulator & deterministic serialization
+
+`LadrunoContactDomain` owns a nullable `std::unique_ptr<LadrunoAEMContactState> aemContact_` (zero cost when absent — byte-identical to non-AEM models):
+- **Registered block proxies:** `std::map<int, BlockProxy2D/3D>` ordered by Domain `Node` tag `<i4`, populated via `-aemModel <stem>.aem.h5` or `aemContact('block', nodeTag, ...)`.
+- **Bonded-pair exclusion & separation handoff:**
+  - Initial `handle()` scans active unseparated `LadrunoAEMInterface{2D,3D}` elements to populate `bondedPairs_`.
+  - In `LadrunoAEMInterface{2D,3D}::commitState()` (which `Domain::commit()` runs **before** `theContactDomain->commit()` and `needsResort()`, verified at `Domain.cpp:2373-2374`), a newly separated interface calls `dom->getContactDomain()->markAemPairSeparated(nodeI, nodeJ, currentOverlap)`, removing `(nodeI, nodeJ)` from `bondedPairs_`, arming the face-pair crush offset, and setting `resortDirty_ = true`.
+  - Inactive blocks (deactivated via `deactivateElements`) are skipped by the broad phase.
+- **Fixed-block exclusion (Round 18 C3):**
+  - Blocks whose translational DOFs are all fixed by `SP_Constraint`s are **excluded from ground candidates**, and pairs where **both** blocks have all translational DOFs fixed are excluded from block-block candidates.
+- **Persistent slot history — pre-created in `handle()`, NEVER inserted during `getResidual()`:**
+  - Candidate pair/ground feature slots (`ContactSlotState` / `ContactSlotState3D`) are pre-allocated in `slotStatesCommit_` / `slotStatesTrial_` during `handle()` for every emitted candidate pair. `LadrunoContactFE::getResidual()` only mutates pre-existing entries (zero map insertions during assembly).
+  - `Domain::commit()` copies `slotStatesTrial_ -> slotStatesCommit_`, commits the single contact-work accumulator, and builds `committedManifolds_`, **explicitly sorted by `(tagI, tagJ, featureKey)`** before `LadrunoRecorder` reads it.
+  - `Domain::revertToLastCommit()` restores `slotStatesTrial_ = slotStatesCommit_` and reverts the trial contact-work accumulator.
+  - `LadrunoContactDomain::sendSelf()` / `recvSelf()` sorts all slot keys `(tagI, tagJ, featureKey)` before packing so restart bytes are bit-deterministic across MSVC and glibc.
+  - Snapshot opt-ins implemented strictly inside `LadrunoContactDomain.{h,cpp}` and `LadrunoAEMInterface{2D,3D}.{h,cpp}` once `#1303`/`#1304` merge.
+- **Single contact-work accumulator (Round 17 Q2):**
+  - `aemContact_` maintains **one** committed/trial scalar `contactWorkCommit_` / `contactWorkTrial_`, read by **both** `EnergyBalanceRecorder` (folded into `IE` in v1 6-column `ON_DOMAIN/energyBalance`, broken out as `E_contact` in ADR-69 `-v2`) and `Ladruno_AEMResults`.
+
+#### 3.2 Broad phase (`AemBroadPhase` seam), Verlet-skin re-emit & escalation policy (Round 17 Q4, Round 18 Minor #2)
+
+- Wrap Mode F's uniform spatial hash behind an internal `AemBroadPhase` interface (`build(aabbs)`, `queryPairs(outPairs)`, `queryGround(outBlocks)`) so Stage 2/3 can swap in a dynamic BVH without touching `LadrunoContactFE` or the CLI.
+- `handle()` inflates current-config block AABBs by Verlet skin $r_{\mathrm{skin}} = \alpha_{\mathrm{skin}} L_{\mathrm{char}}$ (default $\alpha_{\mathrm{skin}} = 0.25$) and stores anchor poses.
+- `needsResort(Domain*)` returns `true` when any active block's corner displacement from its anchor exceeds $0.5\,r_{\mathrm{skin}}$, when a bonded interface separates, or when block active-set membership changes.
+- **Re-emit cost measurement & escalation policy (Round 18 Minor #2):** Because `domainChange()` re-handles, renumbers, and resizes the SOE, S1-3 measures and reports on the **22-block 2D RC portal collapse**:
+  - **Target budget:** $\le 15$ re-emits per 1,000 steps and $\le 15\%$ of total analysis wall time at default `skinFrac = 0.25`.
+  - **If exceeded on measurement:** (1) first tune `skinFrac` (e.g. `0.35–0.50`) and re-measure; (2) if re-emit wall-time share still exceeds `15%`, record the exact measured numbers in the S1-3 PR description and either accept with explicit owner sign-off (keeping S1-3 unblocked) or spin off a dedicated incremental-adapter-pool optimization slice without delaying Stage 1.
+- **Stage survival:** `LadrunoRecorder.cpp:748-755` recognizes unchanged Domain node/element topology and keeps the **same `MODEL_STAGE`** open across all contact re-emits.
+
+#### 3.3 Narrow-phase adapter & Implicit → Explicit Switch Rule (Round 18 C3)
+
+- `LadrunoContactFE` gains modes `AEM_BLOCK_2D` (1-node ground: 3 DOFs; 2-node pair: 6 DOFs) and `AEM_BLOCK_3D` (1-node ground: 6 DOFs; 2-node pair: 12 DOFs), calling the shared narrow-phase functions extracted from `LadrunoAEMContact{2D,3D}Kernel.h`.
+- **Implicit → Explicit lifecycle (C3):**
+  1. `aemContact('init', ...)` is legal at any time (including before an implicit static gravity stage).
+  2. Fully fixed base blocks are excluded from ground candidates, and fixed-fixed pairs are excluded from block-block candidates (3.1 above).
+  3. During an **implicit** analysis stage (`CentralDifferenceLadruno` not active):
+     - Candidate `AEM_BLOCK` pairs that have **zero narrow-phase overlap** (no active contact force) stay silent (return zero residual and zero tangent — no false refusal on grounded frames during gravity prestress!).
+     - Only an **active narrow-phase overlap** (nonzero penetration / contact force) while an implicit integrator is active is **refused loudly** (with a clear diagnostic: AEM block contact is explicit-only in v1; switch to `CentralDifferenceLadruno` before contact engagement).
+  4. When the deck transitions (`wipeAnalysis` → `integrator CentralDifferenceLadruno` → `analysis Transient`), `domainChanged()` activates full explicit block-contact force assembly automatically.
+  5. **Explicit-only v1:** `addKtToTang` returns 0 (matching `LadrunoContactFE` explicit `SOFT=1/2`).
+
+#### 3.4 Contract 2 minor-4 `ON_AEM_CONTACTS` output
+
+- Whenever `dom->getContactDomain()` has an active `aemContact_`, `Ladruno_AEMResults` creates `RESULTS/ON_AEM_CONTACTS/{STEP, TIME, OFFSETS, POINTS, FORCE, PAIR_IDS}` and populates both `ON_AEM_CONTACTS` and `ON_AEM_BLOCKS/ACTIVE_CONTACTS` from the sorted `committedManifolds_` (Domain `Node` tags in `PAIR_IDS`, `-1` for ground — conforming to `C2-AEM-CONTACTS`, already read by `apeGmsh` and rendered by `apeGmshViewer` `#springs`).
+
+#### 3.5 CLI Surface
+
+Registered in `LadrunoCommandTable.h` (both Python `ops.aemContact(...)` and classic Tcl `aemContact ...`):
+- `aemContact('init', '-ndm', 2|3, '-nf', nf, '-sf', sf, ['-ground', coord, E, mu, reboundN, ['-axis', 'x'|'y'|'z']], ['-visc', viscRatio], ['-skinFrac', 0.25], ['-aemModel', path])`
+- `aemContact('block', nodeTag, ...)`
+- `aemContact('info', 'numActiveContacts'|'contactWork'|'numReemits')`
+
+---
+
+### D4 — Hybrid FE+AEM Coupling (Rigid Weld First, Compliant Interface Second)
+
+Per **Owner Decision 4 (2026-12-15)**:
+1. **Stage 1a (Penalty weld via shipped RBE2):** Couple FE boundary nodes (2D ndf-2 or 3D ndf-3/6) to boundary AEM block centroid `Node`s (ndf-3/6) using shipped `LadrunoKinematicCoupling` (`ELE_TAG 33012`, ragged mixed-DOF ready, `-enforce penalty -bipenalty` explicit-safe penalty weld) or `LadrunoProjectionHandler` (ADR 30). Place the weld in a zone expected to remain elastic until Stage 1b lands. Emit one mixed minor-4 `.ladruno` stage via `LadrunoRecorder`.
+2. **Stage 1b (Compliant FE-face ↔ block interface):** `LadrunoAEMFEInterface2D/3D` connecting 1 block centroid node + $n_f$ FE face nodes (`Line2` / `Tri3` / `Quad4`), sharing `LadrunoAEMKernel{2D,3D}.h` springs interpolated via FE face shape functions $N_a(\xi_k)\mathbf{u}_a$, allowing fracture/separation directly at the FE–AEM boundary.
+
+---
+
+## 3. Phased Implementation Plan (One PR per Slice)
+
+| Slice / Repo | Scope | Acceptance Gate (Zone-A Ubuntu + Windows) |
+|---|---|---|
+| **S1-1 (`OpenSees`, base `ladruno`)** | Land ADR 310 (`Ladruno_implementation/310_aem_stage1_domain_native_hybrid_contact_adr.md`), `LadrunoAEMInterface2D/3D::getExplicitCriticalTimeStep()` (O(N_elem) pass-level total stiffness-element degree per Q1 / Round 19 P1, true undamped vs damped split per m1), explicit Mode-A 2D qualification under `CentralDifferenceLadruno`, energy-ledger parity with Mode F, RBE2 penalty-weld 2D hybrid FE+AEM deck writing one mixed minor-4 stage. | $\Delta t_{\mathrm{ModeA}} \le 2/\omega_{\max}$ against assembled-pencil eigensolve on multi-block pure-AEM (2D & 3D) and hybrid FE+RBE2+AEM grids (report ratio to Mode F); 100×100 block grid `initialize()` scaling gate (O(N_elem)); 2D explicit Mode A matches frozen Mode F on cracking/rebar cantilever (`< 1e-3` disp, `|RES|/E_ref < 1e-4`); mixed FE+RBE2 penalty-weld+AEM stage passes `validate_aem_results`. |
+| **S1-2a (`OpenSees`, base `ladruno`)** | ADR 58 P2 body-frame Lie-Verlet SO(3) in `LadrunoRigidBody` (`-blockNode` sole mass owner writing physical `J_min` rotational mass, restart-safe ownership check per B3/C1/C2 + N-slave mode), `Domain::findRigidBodyForNode` derived registry, `CentralDifferenceLadruno` pre-solve SOE RHS moment hook (B2; `ExplicitBathe` refused per Q3), exact body-frame rotational $\alpha_M$ & rotational KE/DW isolation (C1), authoritative `Versor` read by `LadrunoAEMInterface3D` & `Ladruno_AEMResults` (retires Y1), `sendSelf/recvSelf`, `ladrunoSnapshot` opt-in. | **Dzhanibekov** tumbling inside `CentralDifferenceLadruno` ($\Delta L < 10^{-10}$, $\Delta\mathrm{KE} < 10^{-5}$, repeated flips) **including FE-sharing-block-node test (B2)**; free-tumbling block with $\alpha_M > 0$ closes `|RES|/E_ref < 1e-4` (C1); sub-unit-$J$ block satisfies `dt <= 2/omega_max` (C1); user `mass` refused AND `database File` restore bit-exact (C2); `ExplicitBathe` refused (Q3); Housner rocking kinematics. |
+| **S1-2b (`apeGmsh`, base `main`)** | Update `apeGmsh` AEM emitter to emit `LadrunoRigidBody -blockNode` for 3D explicit blocks and omit `ops.mass(...)` on those block nodes (B3). | Unit & fork-integration tests verify zero double-mass on emitted 3D Mode-A explicit decks. |
+| **S1-3 (`OpenSees`, base `ladruno`)** | `LadrunoContactDomain::aemContact_` (`AemBroadPhase` interface + spatial hash, Verlet-skin `needsResort`, fixed-block exclusion per C3, pre-created slots in `handle()`, sorted manifolds & serialization, single contact-work accumulator per Q2, contact CFL bound per Q1), `LadrunoContactHandler` + `LadrunoContactFE` (`AEM_BLOCK_2D/3D`), separation crush-offset handoff, `Ladruno_AEMResults` `ON_AEM_CONTACTS` writer, `EnergyBalanceRecorder` v1 `IE` + `-v2` `E_contact`, `ladrunoSnapshot` opt-in. | **Parity with frozen Mode F:** 2D drop-and-rebound ($r = 1/\sqrt{n}$), **22-block 2D RC portal collapse** (`n_sep == 4`, SAT `< 15 mm`, `|RES|/E_ref < 1e-4`, report re-emits/1k & wall share vs 15 / 15% target), 3D cube drop + 4-point SAT manifold, 3D space-frame collapse; single `.ladruno` stage across re-emits; `ON_AEM_CONTACTS` passes `validate_aem_results`; contact CFL stays finite after full separation. |
+| **S1-4 (`OpenSees` + `apeGmsh`)** | End-to-end 2D & 3D **implicit gravity → explicit collapse** hybrid FE+AEM decks (including 22-block grounded portal implicit gravity → explicit collapse per C3, plus explicit test of active-overlap refusal under implicit) writing one mixed minor-4 stage + vendored fixture verification in `apeGmshViewer`; followed by compliant `LadrunoAEMFEInterface2D/3D` element (Owner Decision 4 step 2). | Grounded portal runs implicit gravity without refusal then collapses explicitly; active-overlap implicit refusal verified; hybrid collapse closes energy `< 1e-4`, passes `validate_aem_results`, and renders FE + AEM + contacts in `apeGmshViewer`. |
+
+---
+
+## 4. Non-Goals & Guardrails
+
+- **Mode F stays frozen:** Zero new features in `LadrunoAEMPattern` / `LadrunoAEMPattern3D` / `AEMWriter`. Only pure helper extraction from `LadrunoAEMContact{2D,3D}Kernel.h` preserving all existing Mode-F tests.
+- **No edits to `LadrunoSnapshot.h` / `LadrunoStateSlots.h`** (parallel snapshot worktree owns those; Stage 1 classes opt in strictly inside their own `.h/.cpp` files once `#1303`/`#1304` merge).
+- **No Stage 2 conversion or ADR 236 history work** until ADR 236 is reopened with concrete-damage history (Owner Decision 3).
+- **No Contract 2 minor bump:** All Stage 1 outputs fit cleanly in the merged Contract 2 minor 4 schema.

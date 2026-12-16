@@ -2526,10 +2526,12 @@ features:
     tests:
       - tests/test_ladrunoAEM_2d.py
       - tests/test_ladruno_aem_minor4.py
+      - tests/test_ladruno_aem_stage1_s1.py
     tcl: WAIVED(Python-first Domain-native AEM interface; Tcl dispatch wired via OpenSeesElementCommands)
     zone_b: []
     core_files:
       - SRC/classTags.h
+      - SRC/element/ladrunoAEM/LadrunoAEMExplicitCFL.h
       - SRC/element/ladrunoAEM/LadrunoAEMInterface2D.h
       - SRC/element/ladrunoAEM/LadrunoAEMInterface2D.cpp
       - SRC/element/ladrunoAEM/LadrunoAEMKernel2D.h
@@ -2557,10 +2559,12 @@ features:
     tests:
       - tests/test_ladrunoAEM_3d.py
       - tests/test_ladruno_aem_minor4.py
+      - tests/test_ladruno_aem_stage1_s1.py
     tcl: WAIVED(Python-first Domain-native AEM interface; Tcl dispatch wired via OpenSeesElementCommands)
     zone_b: []
     core_files:
       - SRC/classTags.h
+      - SRC/element/ladrunoAEM/LadrunoAEMExplicitCFL.h
       - SRC/element/ladrunoAEM/LadrunoAEMInterface3D.h
       - SRC/element/ladrunoAEM/LadrunoAEMInterface3D.cpp
       - SRC/element/ladrunoAEM/LadrunoAEMKernel3D.h

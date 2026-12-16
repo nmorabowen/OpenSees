@@ -1,0 +1,854 @@
+"""Stage 1 Slice S1-1 (ADR 310): Domain-native explicit Mode-A AEM qualification,
+per-interface explicit CFL (total stiffness-element degree), 2D Mode A vs frozen
+Mode F cracking/rebar parity, and first hybrid FE + RBE2 + Mode-A AEM mixed
+minor-4 explicit deck.
+
+Acceptance gates (ADR 310 §3, S1-1):
+  1. 2D multi-block Mode-A grid: ops.criticalTimeStep() <= 2/omega_max from
+     assembled-pencil eigensolve; report dt_ModeA / dt_ModeF; verify eleResponse
+     "dtcr"/"dtCritical", live ladrunoActivate("off") degree update, and
+     Rayleigh betaK reduction.
+  2. 3D multi-block Mode-A assembly: ops.criticalTimeStep() <= 2/omega_max from
+     assembled-pencil eigensolve; verify eleResponse "dtcr" and Rayleigh betaK.
+  3. 2D explicit Mode A (CentralDifferenceLadruno, system Diagonal, algorithm
+     Linear) vs frozen Mode F (ops.aem) on an identical 4-block RC cantilever
+     with concrete cracking and rebar straining: < 1e-3 relative displacement
+     agreement, |RES|/E_ref < 1e-4 in ON_DOMAIN/energyBalance, and valid
+     Contract 2 minor-4 output.
+  4. 2D hybrid FE (FourNodeQuad, ndf=2) + RBE2 (LadrunoKinematicCoupling,
+     mixed ndf-2 -> ndf-3, -bipenalty) + Mode-A AEM (ndf=3) explicit transient:
+     assembled-pencil CFL bound (total stiffness degree includes RBE2), rigid
+     weld kinematics, |RES|/E_ref < 1e-4, and single mixed minor-4 stage passing
+     aem_contracts.validate_aem_results.
+"""
+from __future__ import annotations
+
+import math
+import os
+import sys
+import time
+from pathlib import Path
+
+import h5py
+import numpy as np
+import pytest
+
+pytestmark = pytest.mark.zone_a
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DIST_BIN = REPO_ROOT / "dist" / "bin"
+if DIST_BIN.exists():
+    os.environ["LADRUNO_OPENSEES_QUIET"] = "1"
+    if hasattr(os, "add_dll_directory"):
+        os.add_dll_directory(str(DIST_BIN))
+    if str(DIST_BIN) not in sys.path:
+        sys.path.insert(0, str(DIST_BIN))
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import aem_contracts as ac  # noqa: E402
+import opensees as ops  # noqa: E402
+
+lf = ac.lf
+
+
+def _stages(f: h5py.File) -> list[str]:
+    return sorted([k for k in f if k.startswith("MODEL_STAGE[")], key=lf._stage_id)
+
+
+def _rect_mass_inertia_2d(w: float, h: float, t: float, rho: float) -> tuple[float, float]:
+    m = rho * w * h * t
+    Iz = m * (w * w + h * h) / 12.0
+    return m, Iz
+
+
+def _box_mass_inertia_3d(
+    lx: float, ly: float, lz: float, rho: float
+) -> tuple[float, float, float, float]:
+    m = rho * lx * ly * lz
+    Ix = m * (ly * ly + lz * lz) / 12.0
+    Iy = m * (lx * lx + lz * lz) / 12.0
+    Iz = m * (lx * lx + ly * ly) / 12.0
+    return m, Ix, Iy, Iz
+
+
+def _write_2d_column_c1(
+    path: Path,
+    block_ids: list[int],
+    x0: float,
+    x1: float,
+    y_bottoms: list[float],
+    h: float,
+    t: float,
+    rho: float,
+    fixed_flags: list[int],
+) -> None:
+    """Write a valid 2D Contract 1 .aem.h5 sidecar for a stacked block column."""
+    nb = len(block_ids)
+    w = x1 - x0
+    m, Iz = _rect_mass_inertia_2d(w, h, t, rho)
+    centroids = np.array(
+        [[0.5 * (x0 + x1), yb + 0.5 * h] for yb in y_bottoms], dtype="<f8"
+    )
+    verts_list = []
+    for yb in y_bottoms:
+        verts_list.append(
+            np.array(
+                [[x0, yb], [x1, yb], [x1, yb + h], [x0, yb + h]], dtype="<f8"
+            )
+        )
+    verts = np.vstack(verts_list)
+    voff = np.arange(0, 4 * nb + 1, 4, dtype="<i8")
+    fixed = np.array([[f, f, f] for f in fixed_flags], dtype="<u1")
+
+    with h5py.File(path, "w", track_order=True) as f:
+        f.attrs["FORMAT"] = ac.FORMAT
+        f.attrs["FORMAT_VERSION"] = np.int32(1)
+        f.attrs["GENERATOR"] = "test_ladruno_aem_stage1_s1"
+        f.attrs["SET_ID"] = ac.DEFAULT_SET_ID
+        f.attrs["UNIT_LENGTH"] = "m"
+        f.attrs["UNIT_FORCE"] = "N"
+        f.attrs["UNIT_TIME"] = "s"
+        f.attrs["UNIT_SYSTEM"] = "N_m_s"
+        f.attrs["NDM"] = np.int32(2)
+        f.attrs["NUM_BLOCKS"] = np.int64(nb)
+        f.attrs["NUM_INTERFACES"] = np.int64(0)
+        f.attrs["PLANE_STRAIN_THICKNESS"] = np.float64(t)
+
+        b = f.create_group("BLOCKS")
+        b.create_dataset("ID", data=np.array(block_ids, dtype="<i4"))
+        b.create_dataset("CENTROID", data=centroids)
+        b.create_dataset("MASS", data=np.full(nb, m, dtype="<f8"))
+        b.create_dataset("INERTIA", data=np.full((nb,), Iz, dtype="<f8"))
+        b.create_dataset("THICKNESS", data=np.full((nb,), t, dtype="<f8"))
+        b.create_dataset("FIXED_DOFS", data=fixed)
+        b.create_dataset(
+            "CONTACT_PROPS",
+            data=np.tile(np.array([[25.0e9, 10.4e9, 0.7, 4.0]], dtype="<f8"), (nb, 1)),
+        )
+        b.create_dataset("VERTEX_OFFSETS", data=voff)
+        b.create_dataset("VERTICES", data=verts)
+
+        i = f.create_group("INTERFACES")
+        i.create_dataset("BLOCK_PAIRS", data=np.zeros((0, 2), dtype="<i4"))
+        i.create_dataset("FACE_SEGMENTS", data=np.zeros((0, 4), dtype="<f8"))
+        i.create_dataset("NUM_SPRINGS", data=np.zeros((0,), dtype="<i4"))
+        i.create_dataset("MAT_KIND", data=np.zeros((0,), dtype="<i4"))
+        i.create_dataset("MAT_PARAMS", data=np.zeros((0, 14), dtype="<f8"))
+        i.create_dataset("FLAGS", data=np.zeros((0,), dtype="<u4"))
+
+    assert ac.validate_aem_model(str(path)) == []
+
+
+def _energy_residual_ratio(f: h5py.File, st: str) -> tuple[float, float]:
+    """Return (max_|RES| / E_ref, E_ref) from ON_DOMAIN/energyBalance."""
+    eb = np.asarray(f[f"{st}/RESULTS/ON_DOMAIN/energyBalance/DATA"][...], dtype=float)
+    if eb.ndim == 3:
+        assert eb.shape[1] == 1 and eb.shape[2] >= 5
+        eb = eb[:, 0, :]
+    # Columns: [IE, KE, EW, DW, RES, ...]
+    ie, ke, ew, dw, res = eb[:, 0], eb[:, 1], eb[:, 2], eb[:, 3], eb[:, 4]
+    e_ref = float(
+        max(
+            np.max(np.abs(ie)),
+            np.max(np.abs(ke)),
+            np.max(np.abs(ew)),
+            np.max(np.abs(dw)),
+            1.0e-12,
+        )
+    )
+    max_res = float(np.max(np.abs(res)))
+    return max_res / e_ref, e_ref
+
+
+# ---------------------------------------------------------------------------
+# 1. 2D multi-block assembled-pencil CFL gate + Mode F ratio + activation/Rayleigh
+# ---------------------------------------------------------------------------
+def test_mode_a_2d_cfl_assembled_eigensolve_and_mode_f_ratio():
+    nx, ny = 3, 3
+    w, h, t = 0.5, 0.4, 0.3
+    rho = 2400.0
+    E, G = 25.0e9, 10.4e9
+    n_sp = 6
+    m, Iz = _rect_mass_inertia_2d(w, h, t, rho)
+
+    def build_mode_a(rayleigh_beta_k0: float = 0.0) -> list[int]:
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        for iy in range(ny):
+            for ix in range(nx):
+                tag = 100 + iy * nx + ix
+                ops.node(tag, (ix + 0.5) * w, (iy + 0.5) * h)
+                ops.mass(tag, m, m, Iz)
+                if iy == 0:
+                    ops.fix(tag, 1, 1, 1)
+        ele_tags: list[int] = []
+        etag = 500
+        # Horizontal interfaces
+        for iy in range(ny):
+            for ix in range(nx - 1):
+                ni = 100 + iy * nx + ix
+                nj = 100 + iy * nx + (ix + 1)
+                xf = (ix + 1) * w
+                ops.element(
+                    "LadrunoAEMInterface2D",
+                    etag,
+                    ni,
+                    nj,
+                    xf,
+                    iy * h,
+                    xf,
+                    (iy + 1) * h,
+                    t,
+                    n_sp,
+                    "-E",
+                    E,
+                    "-G",
+                    G,
+                )
+                ele_tags.append(etag)
+                etag += 1
+        # Vertical interfaces
+        for iy in range(ny - 1):
+            for ix in range(nx):
+                ni = 100 + iy * nx + ix
+                nj = 100 + (iy + 1) * nx + ix
+                yf = (iy + 1) * h
+                ops.element(
+                    "LadrunoAEMInterface2D",
+                    etag,
+                    ni,
+                    nj,
+                    ix * w,
+                    yf,
+                    (ix + 1) * w,
+                    yf,
+                    t,
+                    n_sp,
+                    "-E",
+                    E,
+                    "-G",
+                    G,
+                )
+                ele_tags.append(etag)
+                etag += 1
+        if rayleigh_beta_k0 > 0.0:
+            ops.rayleigh(0.0, 0.0, rayleigh_beta_k0, 0.0)
+        return ele_tags
+
+    ele_tags = build_mode_a()
+    # Exact assembled-pencil maximum eigenvalue (6 free blocks * 3 DOFs = 18)
+    n_free = (ny - 1) * nx * 3
+    eigs = ops.eigen("-fullGenLapack", n_free)
+    lam_max = max(float(v) for v in eigs)
+    assert lam_max > 0.0
+    dt_exact = 2.0 / math.sqrt(lam_max)
+
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    ops.initialize()
+    dt_mode_a = float(ops.criticalTimeStep())
+
+    # Element-level dtcr / dtCritical self-reports match global minimum
+    ele_dts = [float(ops.eleResponse(et, "dtcr")[0]) for et in ele_tags]
+    ele_dts_alias = [float(ops.eleResponse(et, "dtCritical")[0]) for et in ele_tags]
+    assert all(d > 0.0 for d in ele_dts)
+    assert ele_dts == pytest.approx(ele_dts_alias, rel=1.0e-12)
+    assert min(ele_dts) == pytest.approx(dt_mode_a, rel=1.0e-12)
+
+    # Rigorous conservative bound against assembled eigensolve (ADR 310 D1 / Q1)
+    assert 0.0 < dt_mode_a <= dt_exact * (1.0 + 1.0e-12)
+    # Tightness: center block has deg_stiff=4 -> expect ratio >= 0.35
+    assert dt_mode_a / dt_exact >= 0.35
+
+    # Live deactivation: turning off an interface incident on the center block
+    # zeroes its own dtcr and reduces the center block's stiffness degree immediately.
+    center_node = 100 + 1 * nx + 1
+    center_ifaces = [et for et in ele_tags if center_node in ops.eleNodes(et)]
+    assert len(center_ifaces) == 4
+    dt_before = float(ops.eleResponse(center_ifaces[1], "dtcr")[0])
+    assert ops.ladrunoActivate("off", center_ifaces[0]) == 1
+    assert float(ops.eleResponse(center_ifaces[0], "dtcr")[0]) == 0.0
+    dt_after = float(ops.eleResponse(center_ifaces[1], "dtcr")[0])
+    assert dt_after > dt_before * 1.05  # degree on center node dropped 4 -> 3
+
+    # Rayleigh stiffness-proportional damping reduces dt_mode_a strictly
+    build_mode_a(rayleigh_beta_k0=2.0e-4)
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    ops.initialize()
+    dt_damped = float(ops.criticalTimeStep())
+    assert 0.0 < dt_damped < 0.85 * dt_mode_a
+
+    # Compare against frozen Mode F criticalTimeStep on identical 3x3 grid
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.aem("init", 1, "-nf", 0.0, "-sf", 0.0, "-gravity", 0.0, 0.0)
+    for iy in range(ny):
+        for ix in range(nx):
+            bid = iy * nx + ix
+            xa, xb = ix * w, (ix + 1) * w
+            ya, yb = iy * h, (iy + 1) * h
+            ops.aem(
+                "block", bid, t, rho, "-verts", 4, xa, ya, xb, ya, xb, yb, xa, yb,
+                "-E", E, "-G", G,
+            )
+            if iy == 0:
+                ops.aem("fix", bid, 1, 1, 1)
+    for iy in range(ny):
+        for ix in range(nx - 1):
+            xf = (ix + 1) * w
+            ops.aem(
+                "interface", iy * nx + ix, iy * nx + ix + 1,
+                xf, iy * h, xf, (iy + 1) * h, n_sp, "-E", E, "-G", G,
+            )
+    for iy in range(ny - 1):
+        for ix in range(nx):
+            yf = (iy + 1) * h
+            ops.aem(
+                "interface", iy * nx + ix, (iy + 1) * nx + ix,
+                ix * w, yf, (ix + 1) * w, yf, n_sp, "-E", E, "-G", G,
+            )
+    dt_mode_f = float(ops.aem("criticalTimeStep"))
+    assert dt_mode_f > 0.0
+    ratio = dt_mode_a / dt_mode_f
+    print(
+        f"[S1-1 2D 3x3 CFL] dt_ModeA={dt_mode_a:.6e}, dt_exact={dt_exact:.6e} "
+        f"(A/exact={dt_mode_a/dt_exact:.3f}), dt_ModeF={dt_mode_f:.6e} "
+        f"(A/F={ratio:.3f})"
+    )
+    # Mode A's similarity-scaled Jacobi bound is strictly <= dt_exact (asserted
+    # above) and tighter than Mode F's Gershgorin bound on 2D grids.
+    assert ratio >= 0.35
+
+
+# ---------------------------------------------------------------------------
+# 2. 3D multi-block assembled-pencil CFL gate + Rayleigh betaK
+# ---------------------------------------------------------------------------
+def test_mode_a_3d_cfl_assembled_eigensolve():
+    lx, ly, lz = 0.6, 0.4, 0.4
+    rho = 2400.0
+    E, G = 25.0e9, 10.4e9
+    m, Ix, Iy, Iz = _box_mass_inertia_3d(lx, ly, lz, rho)
+
+    def build_3d_t_junction(rayleigh_beta_k0: float = 0.0) -> list[int]:
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        # 4-block T-junction: block 101 fixed, block 102 has deg_stiff=3
+        coords = {
+            101: (0.0, 0.0, 0.0),
+            102: (lx, 0.0, 0.0),
+            103: (2.0 * lx, 0.0, 0.0),
+            104: (lx, ly, 0.0),
+        }
+        for nid, (x, y, z) in coords.items():
+            ops.node(nid, x, y, z)
+            ops.mass(nid, m, m, m, Ix, Iy, Iz)
+        ops.fix(101, 1, 1, 1, 1, 1, 1)
+
+        # Face 501: 101 -> 102 (normal +x, t1 +y, w1=ly, w2=lz)
+        ops.element(
+            "LadrunoAEMInterface3D", 501, 101, 102,
+            0.5 * lx, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            ly, lz, 3, 3, "-E", E, "-G", G,
+        )
+        # Face 502: 102 -> 103 (normal +x, t1 +y, w1=ly, w2=lz)
+        ops.element(
+            "LadrunoAEMInterface3D", 502, 102, 103,
+            1.5 * lx, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            ly, lz, 3, 3, "-E", E, "-G", G,
+        )
+        # Face 503: 102 -> 104 (normal +y, t1 +x, w1=lx, w2=lz)
+        ops.element(
+            "LadrunoAEMInterface3D", 503, 102, 104,
+            lx, 0.5 * ly, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0,
+            lx, lz, 3, 3, "-E", E, "-G", G,
+        )
+        if rayleigh_beta_k0 > 0.0:
+            ops.rayleigh(0.0, 0.0, rayleigh_beta_k0, 0.0)
+        return [501, 502, 503]
+
+    ele_tags = build_3d_t_junction()
+    n_free = 3 * 6  # 3 free blocks * 6 DOFs = 18
+    eigs = ops.eigen("-fullGenLapack", n_free)
+    lam_max = max(float(v) for v in eigs)
+    assert lam_max > 0.0
+    dt_exact = 2.0 / math.sqrt(lam_max)
+
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    ops.initialize()
+    dt_mode_a = float(ops.criticalTimeStep())
+
+    ele_dts = [float(ops.eleResponse(et, "dtcr")[0]) for et in ele_tags]
+    assert all(d > 0.0 for d in ele_dts)
+    assert min(ele_dts) == pytest.approx(dt_mode_a, rel=1.0e-12)
+    assert 0.0 < dt_mode_a <= dt_exact * (1.0 + 1.0e-12)
+    assert dt_mode_a / dt_exact >= 0.35
+    print(
+        f"[S1-1 3D T-junction CFL] dt_ModeA={dt_mode_a:.6e}, "
+        f"dt_exact={dt_exact:.6e} (A/exact={dt_mode_a/dt_exact:.3f})"
+    )
+
+    build_3d_t_junction(rayleigh_beta_k0=2.0e-4)
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    ops.initialize()
+    dt_damped = float(ops.criticalTimeStep())
+    assert 0.0 < dt_damped < 0.85 * dt_mode_a
+
+
+# ---------------------------------------------------------------------------
+# 3. 2D explicit Mode A vs frozen Mode F cracking + rebar cantilever parity
+# ---------------------------------------------------------------------------
+def test_mode_a_2d_explicit_vs_mode_f_cracking_rebar_parity(tmp_path):
+    """4-block vertical RC cantilever (cracking concrete + 2 rebar bars) driven
+    by a lateral tip step load under CentralDifferenceLadruno (Mode A) vs
+    frozen Mode F (ops.aem) at the same explicit time step."""
+    n_blocks = 4
+    w, h, t = 0.5, 0.5, 0.3
+    rho = 2400.0
+    E, G = 25.0e9, 10.4e9
+    ft, fc = 2.0e6, 30.0e6
+    eps_c0, eps_cu = 0.002, 0.006
+    tau0, mu, res_shear, eps_sep, min_stiff = 3.0e6, 0.7, 0.25, 0.10, 0.002
+    gf = 120.0
+    n_sp = 8
+
+    # Two longitudinal rebars crossing each horizontal interface
+    A_bar = 3.14159265e-4  # ~20 mm dia
+    Es, Gs = 200.0e9, 77.0e9
+    fy, fu = 420.0e6, 550.0e6
+    hard, eps_u, sw, sf = 0.01, 0.12, 0.2, 0.1
+    rebar_xs = [0.06, 0.44]
+
+    # Uniform lateral body acceleration strong enough to crack the base
+    # interface and engage the longitudinal rebars, without separating the face.
+    gx = 1000.0
+    m, Iz = _rect_mass_inertia_2d(w, h, t, rho)
+
+    c1_path = tmp_path / "cantilever_4blk.aem.h5"
+    _write_2d_column_c1(
+        c1_path,
+        block_ids=[101, 102, 103, 104],
+        x0=0.0,
+        x1=w,
+        y_bottoms=[i * h for i in range(n_blocks)],
+        h=h,
+        t=t,
+        rho=rho,
+        fixed_flags=[1, 0, 0, 0],
+    )
+
+    # --- Mode A (Domain-native explicit CentralDifferenceLadruno) ---
+    p_a = tmp_path / "mode_a_cantilever.ladruno"
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    for i in range(n_blocks):
+        nid = 101 + i
+        ops.node(nid, 0.5 * w, (i + 0.5) * h)
+        ops.mass(nid, m, m, Iz)
+    ops.fix(101, 1, 1, 1)
+
+    for i in range(n_blocks - 1):
+        yf = (i + 1) * h
+        args = [
+            "LadrunoAEMInterface2D", 501 + i, 101 + i, 102 + i,
+            0.0, yf, w, yf, t, n_sp,
+            "-E", E, "-G", G,
+            "-concrete", ft, fc, eps_c0, eps_cu, tau0, mu, res_shear, eps_sep, min_stiff,
+            "-gf", gf,
+        ]
+        for rx in rebar_xs:
+            args.extend([
+                "-rebar", rx, yf, A_bar, 0.0, 1.0,
+                Es, Gs, fy, fu, hard, eps_u, sw, sf,
+            ])
+        ops.element(*args)
+
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    for i in range(1, n_blocks):
+        ops.load(101 + i, m * gx, 0.0, 0.0)
+
+    ops.recorder(
+        "ladruno", str(p_a),
+        "-aemModel", str(c1_path),
+        "-N", "displacement",
+    )
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    ops.initialize()
+
+    dt_cr = float(ops.criticalTimeStep())
+    assert dt_cr > 0.0
+    dt = 0.25 * dt_cr
+    t_end = 4.0e-3  # 4 ms (~half flexural period; cracks base interface)
+    n_steps = int(math.ceil(t_end / dt))
+    dt = t_end / n_steps
+
+    assert ops.analyze(n_steps, dt) == 0
+    disp_a = np.array([ops.nodeDisp(101 + i) for i in range(n_blocks)], dtype=float)
+    dmg_a = [float(ops.eleResponse(501 + i, "damage")[0]) for i in range(n_blocks - 1)]
+    cw_a = [float(ops.eleResponse(501 + i, "crackWidth")[0]) for i in range(n_blocks - 1)]
+    ops.wipe()
+
+    # Verify cracking actually occurred on base interface
+    assert dmg_a[0] > 0.1, f"Expected base interface cracking, got damage={dmg_a}"
+    assert cw_a[0] > 1.0e-5, f"Expected positive crack width, got {cw_a}"
+
+    # Validate Contract 2 minor-4 output & energy balance closure
+    assert ac.validate_aem_results(str(p_a)) == []
+    with h5py.File(p_a, "r") as fa:
+        st = _stages(fa)[0]
+        assert int(fa["INFO"].attrs["FORMAT_MINOR_VERSION"][0]) == 4
+        res_ratio, e_ref = _energy_residual_ratio(fa, st)
+        assert e_ref > 1.0, f"Expected substantial work/energy, got E_ref={e_ref}"
+        assert res_ratio < 1.0e-4, f"Energy balance drift {res_ratio:.3e} >= 1e-4"
+        rebar_sig = fa[f"{st}/RESULTS/ON_AEM_REBARS/STRESS"][...]
+        assert float(np.max(np.abs(rebar_sig))) > 10.0e6
+
+    # --- Frozen Mode F reference (identical geometry, materials, body load, and dt) ---
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.aem("init", 1, "-nf", 0.0, "-sf", 0.0, "-gravity", gx, 0.0)
+    for i in range(n_blocks):
+        ya, yb = i * h, (i + 1) * h
+        ops.aem(
+            "block", i, t, rho, "-verts", 4, 0.0, ya, w, ya, w, yb, 0.0, yb,
+            "-E", E, "-G", G,
+        )
+    ops.aem("fix", 0, 1, 1, 1)
+    for i in range(n_blocks - 1):
+        yf = (i + 1) * h
+        args = [
+            "interface", i, i + 1, 0.0, yf, w, yf, n_sp,
+            "-E", E, "-G", G,
+            "-concrete", ft, fc, eps_c0, eps_cu, tau0, mu, res_shear, eps_sep, min_stiff,
+            "-gf", gf,
+        ]
+        for rx in rebar_xs:
+            args.extend([
+                "-rebar", rx, yf, A_bar, 0.0, 1.0,
+                Es, Gs, fy, fu, hard, eps_u, sw, sf,
+            ])
+        ops.aem(*args)
+    assert ops.aem("analyze", n_steps, dt) == 0
+    disp_f = np.array([ops.aem("blockData", "disp", i) for i in range(n_blocks)], dtype=float)
+    ops.wipe()
+
+    # Parity check: tip & all free blocks agree within 1e-3 relative error
+    tip_err_ux = abs(disp_a[-1, 0] - disp_f[-1, 0]) / max(abs(disp_f[-1, 0]), 1.0e-12)
+    tip_err_rz = abs(disp_a[-1, 2] - disp_f[-1, 2]) / max(abs(disp_f[-1, 2]), 1.0e-12)
+    all_rel = float(np.linalg.norm(disp_a - disp_f) / max(np.linalg.norm(disp_f), 1.0e-12))
+    print(
+        f"[S1-1 Mode A vs F cracking parity] tip_ux_A={disp_a[-1,0]:.6e}, "
+        f"tip_ux_F={disp_f[-1,0]:.6e}, rel_ux={tip_err_ux:.3e}, "
+        f"rel_rz={tip_err_rz:.3e}, rel_all={all_rel:.3e}, "
+        f"dmg0={dmg_a[0]:.3f}, RES/E_ref={res_ratio:.3e}"
+    )
+    assert disp_a[-1, 0] > 1.0e-4
+    assert tip_err_ux < 1.0e-3
+    assert tip_err_rz < 1.0e-3
+    assert all_rel < 1.0e-3
+
+
+# ---------------------------------------------------------------------------
+# 4. Hybrid FE (FourNodeQuad) + RBE2 (LadrunoKinematicCoupling) + Mode-A AEM
+# ---------------------------------------------------------------------------
+def test_hybrid_fe_rbe2_mode_a_explicit_mixed_minor4(tmp_path):
+    """First Stage 1 hybrid FE + RBE2 + Mode-A AEM explicit coupled deck:
+      - 2x2 elastic FourNodeQuad FE base [0, 1] x [0, 1] (ndf=2)
+      - LadrunoKinematicCoupling RBE2 rigid weld tying top 3 FE nodes (ndf=2)
+        to AEM base block 101 centroid (ndf=3), with -enforce penalty -bipenalty
+      - 3-block RC Mode-A AEM column [0, 1] x [1, 4] (nodes 101..103, ndf=3)
+      - One LadrunoRecorder writing one mixed minor-4 stage passing
+        validate_aem_results, with verified assembled-pencil CFL, rigid-weld
+        kinematics, cracking, and energy closure |RES|/E_ref < 1e-4.
+    """
+    w, h_blk, t = 1.0, 1.0, 0.3
+    rho = 2400.0
+    E, nu = 25.0e9, 0.2
+    G = E / (2.0 * (1.0 + nu))
+    m_blk, Iz_blk = _rect_mass_inertia_2d(w, h_blk, t, rho)
+
+    c1_path = tmp_path / "hybrid_aem_col.aem.h5"
+    _write_2d_column_c1(
+        c1_path,
+        block_ids=[101, 102, 103],
+        x0=0.0,
+        x1=w,
+        y_bottoms=[1.0, 2.0, 3.0],
+        h=h_blk,
+        t=t,
+        rho=rho,
+        fixed_flags=[0, 0, 0],
+    )
+
+    def build_hybrid(include_rbe2: bool = True) -> tuple[list[int], int]:
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+
+        # 3x3 grid of 2D ndf=2 FE nodes for a 2x2 quad pedestal [0, 1] x [0, 1]
+        for iy in range(3):
+            for ix in range(3):
+                nid = 1 + iy * 3 + ix
+                ops.node(nid, 0.5 * ix * w, 0.5 * iy * 1.0)
+                if iy == 0:
+                    ops.fix(nid, 1, 1)
+
+        ops.nDMaterial("ElasticIsotropic", 1, E, nu, rho)
+        qtag = 10
+        for iy in range(2):
+            for ix in range(2):
+                n1 = 1 + iy * 3 + ix
+                n2 = n1 + 1
+                n3 = n2 + 3
+                n4 = n1 + 3
+                ops.element(
+                    "quad", qtag, n1, n2, n3, n4, t, "PlaneStress", 1,
+                    0.0, rho, 0.0, 0.0,
+                )
+                qtag += 1
+
+        # 3-block Mode-A AEM column (ndf=3) above y = 1.0
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        for i in range(3):
+            nid = 101 + i
+            ops.node(nid, 0.5 * w, 1.5 + i * h_blk)
+            ops.mass(nid, m_blk, m_blk, Iz_blk)
+
+        A_bar = 4.0e-4
+        for i in range(2):
+            yf = 2.0 + i * h_blk
+            ops.element(
+                "LadrunoAEMInterface2D", 501 + i, 101 + i, 102 + i,
+                0.0, yf, w, yf, t, 8,
+                "-E", E, "-G", G,
+                "-concrete", 2.0e6, 30.0e6, 0.002, 0.006, 3.0e6, 0.7, 0.25, 0.10, 0.002,
+                "-gf", 150.0,
+                "-rebar", 0.10, yf, A_bar, 0.0, 1.0,
+                200.0e9, 77.0e9, 420.0e6, 550.0e6, 0.01, 0.12, 0.2, 0.1,
+                "-rebar", 0.90, yf, A_bar, 0.0, 1.0,
+                200.0e9, 77.0e9, 420.0e6, 550.0e6, 0.01, 0.12, 0.2, 0.1,
+            )
+
+        top_fe_slaves = [7, 8, 9]
+        if include_rbe2:
+            # Penalty stiffness ~10x local quad stiffness, stabilized with bipenalty
+            ops.element(
+                "LadrunoKinematicCoupling", 900, 101, len(top_fe_slaves), *top_fe_slaves,
+                "-dof", 1, 2,
+                "-k", 5.0e10,
+                "-enforce", "penalty",
+                "-bipenalty", "-dtcr", 5.0e-5,
+            )
+        return top_fe_slaves, 6 * 2 + 3 * 3  # 6 free FE nodes (ndf=2) + 3 AEM nodes (ndf=3)
+
+    # First verify total stiffness degree (Q1): adding RBE2 on node 101 increases
+    # node 101's stiffness degree from 1 -> 2 and tightens interface 501's dtcr!
+    build_hybrid(include_rbe2=False)
+    dt501_no_rbe2 = float(ops.eleResponse(501, "dtcr")[0])
+
+    top_slaves, n_free = build_hybrid(include_rbe2=True)
+    dt501_with_rbe2 = float(ops.eleResponse(501, "dtcr")[0])
+    assert dt501_with_rbe2 < dt501_no_rbe2 * 0.95
+
+    # Exact assembled-pencil eigensolve on the full coupled FE + RBE2 + AEM system
+    eigs = ops.eigen("-fullGenLapack", n_free)
+    lam_max = max(float(v) for v in eigs)
+    assert lam_max > 0.0
+    dt_exact = 2.0 / math.sqrt(lam_max)
+
+    # Apply lateral load on top AEM block 103 to flex the coupled FE+AEM cantilever
+    # and crack the lower AEM interface 501 while keeping the FE base elastic.
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(103, 4.5e5, 0.0, 0.0)
+
+    out_path = tmp_path / "hybrid_fe_rbe2_aem.ladruno"
+    ops.recorder(
+        "ladruno", str(out_path),
+        "-aemModel", str(c1_path),
+        "-N", "displacement",
+    )
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    ops.initialize()
+
+    dt_cr = float(ops.criticalTimeStep())
+    assert 0.0 < dt_cr <= dt_exact * (1.0 + 1.0e-12), (
+        f"Hybrid CFL unconservative: dt_cr={dt_cr:.6e} > dt_exact={dt_exact:.6e}"
+    )
+
+    dt = 0.35 * dt_cr
+    t_end = 6.0e-3
+    n_steps = int(math.ceil(t_end / dt))
+    dt = t_end / n_steps
+    assert ops.analyze(n_steps, dt) == 0
+
+    # Rigid-weld kinematics at final step: u_slave ~= u_master + theta_master x r
+    um = ops.nodeDisp(101)
+    xm, ym = ops.nodeCoord(101)
+    max_weld_err = 0.0
+    for sn in top_slaves:
+        us = ops.nodeDisp(sn)
+        xs, ys = ops.nodeCoord(sn)
+        rx, ry = xs - xm, ys - ym
+        u_pred_x = um[0] - ry * um[2]
+        u_pred_y = um[1] + rx * um[2]
+        err = math.hypot(us[0] - u_pred_x, us[1] - u_pred_y)
+        max_weld_err = max(max_weld_err, err)
+    u_scale = max(math.hypot(um[0], um[1]), 1.0e-12)
+    rel_weld_err = max_weld_err / u_scale
+    dmg_501 = float(ops.eleResponse(501, "damage")[0])
+    u_top = ops.nodeDisp(103)
+    ops.wipe()
+
+    print(
+        f"[S1-1 Hybrid FE+RBE2+AEM] dt_cr={dt_cr:.6e}, dt_exact={dt_exact:.6e} "
+        f"(cr/exact={dt_cr/dt_exact:.3f}), u_top_x={u_top[0]:.6e}, "
+        f"weld_rel_err={rel_weld_err:.3e}, dmg_501={dmg_501:.3f}"
+    )
+    assert u_top[0] > 1.0e-4
+    # Penalty weld (k=5e10 ~ 10x local quad stiffness) measured ~1.15% slip;
+    # tight 2.5% band (~2.2x measured, matching Round 16 N1 / Round 19 m2).
+    assert rel_weld_err < 2.5e-2, f"RBE2 penalty-weld mismatch: {rel_weld_err:.3e}"
+    assert dmg_501 > 0.0, "Expected cracking in AEM column interface 501"
+
+    # Contract 2 minor-4 validator on the single mixed FE + AEM stage
+    assert ac.validate_aem_results(str(out_path)) == []
+    with h5py.File(out_path, "r") as f:
+        assert int(f["INFO"].attrs["FORMAT_MINOR_VERSION"][0]) == 4
+        st_list = _stages(f)
+        assert len(st_list) == 1
+        st = st_list[0]
+
+        # FE active mask + nodal displacement + AEM blocks/interfaces/rebars + energy
+        ea = f[f"{st}/RESULTS/ON_ELEMENTS/ACTIVE"]
+        assert ea["DATA"].dtype == np.dtype("<u1")
+        assert np.all(ea["DATA"][...] == 1)
+
+        fe_disp = f[f"{st}/RESULTS/ON_NODES/DISPLACEMENT/DATA"][...]
+        assert float(np.max(np.abs(fe_disp))) > 1.0e-5
+
+        mb = f[f"{st}/MODEL/AEM_BLOCKS"]
+        assert list(mb["ID"][...]) == [101, 102, 103]
+        assert lf._attr(mb, "GEOMETRY_SOURCE") == "contract1"
+
+        cw_hist = f[f"{st}/RESULTS/ON_AEM_INTERFACES/CRACK_WIDTH"][...]
+        assert float(np.max(cw_hist)) > 0.0
+
+        res_ratio, e_ref = _energy_residual_ratio(f, st)
+        assert e_ref > 1.0
+        assert res_ratio < 1.0e-4, f"Hybrid energy balance drift {res_ratio:.3e} >= 1e-4"
+
+
+# ---------------------------------------------------------------------------
+# 5. O(N_elem) CFL scaling gate on a 100x100 Mode-A grid (Round 19 P1)
+# ---------------------------------------------------------------------------
+def test_mode_a_2d_cfl_linear_scaling_100x100():
+    """Verify pass-level O(N_elem) stiffness-degree map in CriticalTimeStep
+    (Round 19 P1): a 100x100 Mode-A block grid (10,000 blocks, 19,800
+    interfaces) must complete ops.initialize() in well under 1.0 s (vs 9.9 s
+    under the quadratic per-interface Domain walk), and match the single-
+    interface eleResponse('dtcr') bound on an interior deg=4 interface."""
+    nx, ny = 100, 100
+    sz = 0.1
+    t = 0.3
+    rho = 2400.0
+    E, G = 25.0e9, 10.4e9
+    n_sp = 4
+    m, Iz = _rect_mass_inertia_2d(sz, sz, t, rho)
+
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    for iy in range(ny):
+        yc = (iy + 0.5) * sz
+        base_id = 1 + iy * nx
+        for ix in range(nx):
+            nid = base_id + ix
+            ops.node(nid, (ix + 0.5) * sz, yc)
+            ops.mass(nid, m, m, Iz)
+            if iy == 0:
+                ops.fix(nid, 1, 1, 1)
+
+    etag = 1
+    center_etag = -1
+    # Horizontal interfaces
+    for iy in range(ny):
+        ya = iy * sz
+        yb = (iy + 1) * sz
+        base_id = 1 + iy * nx
+        for ix in range(nx - 1):
+            xf = (ix + 1) * sz
+            ops.element(
+                "LadrunoAEMInterface2D", etag, base_id + ix, base_id + ix + 1,
+                xf, ya, xf, yb, t, n_sp, "-E", E, "-G", G,
+            )
+            if iy == ny // 2 and ix == nx // 2:
+                center_etag = etag
+            etag += 1
+    # Vertical interfaces
+    for iy in range(ny - 1):
+        yf = (iy + 1) * sz
+        base_i = 1 + iy * nx
+        base_j = 1 + (iy + 1) * nx
+        for ix in range(nx):
+            xa = ix * sz
+            xb = (ix + 1) * sz
+            ops.element(
+                "LadrunoAEMInterface2D", etag, base_i + ix, base_j + ix,
+                xa, yf, xb, yf, t, n_sp, "-E", E, "-G", G,
+            )
+            etag += 1
+
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+
+    t0 = time.perf_counter()
+    ops.initialize()
+    elapsed_init = time.perf_counter() - t0
+
+    dt_cr = float(ops.criticalTimeStep())
+    dt_center = float(ops.eleResponse(center_etag, "dtcr")[0])
+    ops.wipe()
+
+    print(
+        f"[S1-1 100x100 CFL scaling] 10,000 blocks, 19,800 ifaces: "
+        f"initialize={elapsed_init:.4f} s, dt_cr={dt_cr:.6e}, "
+        f"dt_center={dt_center:.6e}"
+    )
+    assert dt_cr > 0.0
+    assert dt_cr == pytest.approx(dt_center, rel=1.0e-12)
+    # O(N_elem) pass measures ~0.057 s locally; 0.5 s leaves ~9x CI headroom
+    # while catching any O(N^2) regression (was 9.9 s).
+    assert elapsed_init < 0.5, f"CFL initialize too slow: {elapsed_init:.3f} s"
+

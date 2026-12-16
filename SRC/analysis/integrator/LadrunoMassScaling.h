@@ -53,6 +53,10 @@
 #include <Node.h>
 #include <NodeIter.h>
 #include <MP_Constraint.h>      // Ladruno: constraint-exclusion guard (slave-node hazard)
+#include <LadrunoAEMExplicitCFL.h>
+#include <LadrunoAEMInterface2D.h>
+#include <LadrunoAEMInterface3D.h>
+#include <unordered_map>
 #include <MP_ConstraintIter.h>
 #include <LoadPattern.h>        // Ladruno (ADR-73 P3b): overlay collection (Kadd seam)
 #include <LoadPatternIter.h>
@@ -230,9 +234,33 @@ buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
     collectPorousOverlaysSMS(theDomain, overlays);
     int nAugmented = 0;
 
-    Element *ele;
-    ElementIter &elements = theDomain->getElements();
-    while ((ele = elements()) != 0) {
+    // Snapshot element pointers before iterating so self-reporting elements
+    // that query theDomain->getElements() (ADR 310 D1) cannot clobber the
+    // shared Domain SingleDomEleIter mid-loop. If Mode-A AEM interfaces are
+    // present, build the per-node stiffness-degree map once in O(N_elem)
+    // (Round 19 P1).
+    std::vector<Element*> elemList;
+    elemList.reserve(static_cast<size_t>(theDomain->getNumElements()));
+    bool hasAemIfaces = false;
+    {
+        Element *e;
+        ElementIter &elements = theDomain->getElements();
+        while ((e = elements()) != 0) {
+            elemList.push_back(e);
+            const int ct = e->getClassTag();
+            if (ct == ELE_TAG_LadrunoAEMInterface2D ||
+                ct == ELE_TAG_LadrunoAEMInterface3D) {
+                hasAemIfaces = true;
+            }
+        }
+    }
+    std::unordered_map<int, int> aemDegByNode;
+    if (hasAemIfaces) {
+        LadrunoAEMExplicitCFL::buildStiffnessDegreeMap(elemList, aemDegByNode);
+    }
+
+    for (size_t ei = 0; ei < elemList.size(); ++ei) {
+        Element *ele = elemList[ei];
         rep.nElems++;
 
         // mass first (D8), lumped via the SAME shared kernel the dt_cr query uses
@@ -264,8 +292,20 @@ buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
         //     MASS-INDEPENDENT stability limit (e.g. a bipenalty/kinematic coupling:
         //     2*sqrt(m_internal/k)). Adding nodal mass cannot move it, so do NOT
         //     pretend to scale it — skip and count it (the integrator warns).
-        if (ele->getExplicitCriticalTimeStep() > 0.0) {
-            double selfDt = ele->getExplicitCriticalTimeStep();
+        double selfDt = -1.0;
+        const int eleCt = ele->getClassTag();
+        if (hasAemIfaces && eleCt == ELE_TAG_LadrunoAEMInterface2D) {
+            selfDt = static_cast<LadrunoAEMInterface2D*>(ele)
+                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemDegByNode)
+                         .dampedDt;
+        } else if (hasAemIfaces && eleCt == ELE_TAG_LadrunoAEMInterface3D) {
+            selfDt = static_cast<LadrunoAEMInterface3D*>(ele)
+                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemDegByNode)
+                         .dampedDt;
+        } else {
+            selfDt = ele->getExplicitCriticalTimeStep();
+        }
+        if (selfDt > 0.0) {
             if (selfDt < dtTarget) {
                 rep.nSelfReport++;
                 if (rep.minDtSelfReport < 0.0 || selfDt < rep.minDtSelfReport)
@@ -560,6 +600,26 @@ buildMassScalingConsistent(AnalysisModel *theModel, double dtTarget, CTSLumping 
         }
     }
 
+    std::vector<Element*> domainElemList;
+    bool hasAemIfaces = false;
+    {
+        domainElemList.reserve(static_cast<size_t>(theDomain->getNumElements()));
+        Element *e;
+        ElementIter &elements = theDomain->getElements();
+        while ((e = elements()) != 0) {
+            domainElemList.push_back(e);
+            const int ct = e->getClassTag();
+            if (ct == ELE_TAG_LadrunoAEMInterface2D ||
+                ct == ELE_TAG_LadrunoAEMInterface3D) {
+                hasAemIfaces = true;
+            }
+        }
+    }
+    std::unordered_map<int, int> aemDegByNode;
+    if (hasAemIfaces) {
+        LadrunoAEMExplicitCFL::buildStiffnessDegreeMap(domainElemList, aemDegByNode);
+    }
+
     FE_Element *fePtr;
     FE_EleIter &fes = theModel->getFEs();
     while ((fePtr = fes()) != 0) {
@@ -589,8 +649,20 @@ buildMassScalingConsistent(AnalysisModel *theModel, double dtTarget, CTSLumping 
         }
 
         // self-report: mass-independent bound -> scaling can't help; skip + count.
-        if (ele->getExplicitCriticalTimeStep() > 0.0) {
-            double selfDt = ele->getExplicitCriticalTimeStep();
+        double selfDt = -1.0;
+        const int eleCt = ele->getClassTag();
+        if (hasAemIfaces && eleCt == ELE_TAG_LadrunoAEMInterface2D) {
+            selfDt = static_cast<LadrunoAEMInterface2D*>(ele)
+                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemDegByNode)
+                         .dampedDt;
+        } else if (hasAemIfaces && eleCt == ELE_TAG_LadrunoAEMInterface3D) {
+            selfDt = static_cast<LadrunoAEMInterface3D*>(ele)
+                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemDegByNode)
+                         .dampedDt;
+        } else {
+            selfDt = ele->getExplicitCriticalTimeStep();
+        }
+        if (selfDt > 0.0) {
             if (selfDt < dtTarget) {
                 rep.nSelfReport++;
                 if (rep.minDtSelfReport < 0.0 || selfDt < rep.minDtSelfReport)
