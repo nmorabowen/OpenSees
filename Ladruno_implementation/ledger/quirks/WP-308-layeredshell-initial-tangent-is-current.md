@@ -2,7 +2,7 @@
 wp: WP-308
 title: "LayeredShellFiberSection::getInitialTangent() returns the CURRENT tangent: betaK0 and -drillingNL on layered shells follow the damaged state"
 date: 2026-12-16
-pr: "TBD"
+pr: "#1334"
 ---
 ### `LayeredShellFiberSection::getInitialTangent()` returns the CURRENT section tangent
 

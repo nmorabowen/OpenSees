@@ -2,7 +2,7 @@
 title: "WP-308 — ASDShellQ4 on LayeredShell sections: state determination made faster, bit-identical"
 project: Ladruno
 type: performance work package (element state determination)
-status: "implemented, draft PR — not merged; results bit-identical on the production model"
+status: "implemented, draft PR #1334 — not merged; results bit-identical on the production model"
 priority: high
 owner: nmora
 related:
