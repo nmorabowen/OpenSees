@@ -2462,3 +2462,184 @@ Each was checked in the source by the orchestrator; they supersede the text abov
 
 The observable list of note §7 is frozen with Q2 and Q4 applied. Round 3 next: code and tests in
 one batch, then one five-target build.
+
+## 232n — phase 8: the FE–MPM seam, implicit first (mode A, tied coupling)
+
+**Status: proposed (2026-12-16). Brief only, no C++.** The owner's rulings on Q1–Q4 below come
+first, and no C++ starts until they are made and WP-306 (#1322) has merged, because #1322 changes
+`OPS_LadrunoMPM.cpp`, `LadrunoMPMImplicit.cpp` and the pattern. The owner ruled on 2026-12-16 that
+phase 8 and the benchmark validation campaign run in parallel, after #1322 and a fork release.
+Branch `wp/232n-mpm-fe-seam`, one draft PR. ADR §9 phase 8; §1's non-goal "An explicit FE–MPM
+seam"; §5.3 and the 232f amendment "quasi-static admits `LoadControl` only in phase 1"; D2.
+
+**What phase 8 adds.** FE elements (a pile, a wall or a footing, as beams or solids) share one
+implicit mode-A analysis with MPM particles and carry load into them. Today every free FE DOF is
+refused in both modes.
+
+**Facts checked at kickoff** (source-verified on `origin/ladruno` @ `eb972efdf`; workers re-quote,
+never recall):
+
+*The refusal.* `LadrunoMPMPattern::domainHasFreeDOF` (`LadrunoMPMPattern.cpp:1114-1139`) treats
+every non-grid Domain DOF without an SP as free. Mode A refuses at `admitAnalysis`, "the Domain has
+a free FE DOF (…); phase 1 has no FE-MPM seam" (`LadrunoMPMImplicit.cpp:528-532`); mode F refuses
+at `mpm analyze` (`LadrunoMPMPattern.cpp:1205-1210`).
+
+*Mode A already assembles the whole Domain.* Grid nodes are ordinary Domain nodes created from the
+`want` set each step, never reusing a tag (W5), and retired when they leave it
+(`LadrunoMPMImplicit.cpp:880-928`). Particles are `LadrunoMPMPoint` elements re-pointed in place
+(`relinkElements`, `:629`). The user's own `Transient` or `Static` analysis forms and solves
+everything in the Domain, so an FE element present there is assembled already. What is missing is
+anything that ties an FE node to the grid. The empty-support rule drops nodes with m_a ≤ 5e-2 max
+m_p and renormalises the kept shape functions (ADR §5.3, amendment 232f).
+
+*The integrators re-seed from committed node state.* Newmark, HHT and GeneralizedAlpha re-read
+committed disp, vel and accel in `domainChanged()` (ADR §5.3), FE nodes included, so persistent FE
+nodes need no new integrator hook. A grid node's committed displacement is zero at each step start
+(P2G of committed disp, interface `tests/mpm_implicit_interface.md`), so **any tie to the grid has
+to be incremental over the step**.
+
+*The tie kernel exists.* `LadrunoEmbeddedNode` (33006, ADR 23) ties one node's translations to host
+nodes through "precomputed shape-function weights N_i", g = u_c − Σ N_i u_host,i, with penalty or
+augmented Lagrangian, `-kt auto` (K_u = α·max|K_host,ii|) and a g0 capture at birth
+(`LadrunoEmbeddedNode.h` header; ADR 23 §14.2 lists U + g0 + penalty/AL + `-kt auto` as its only
+validated core). Its kernel is shared as `SRC/element/ladrunoEmbeddedRebar/LadrunoEmbeddedKernel.{h,cpp}`.
+Its host list and weights are fixed at construction, so it cannot follow a moving grid as it is.
+Its D9 interface mode (unilateral, friction) and its UR and UP ties are **experimental** by its own
+ADR (§14.3).
+
+*The matrix-free driver cannot see FE.* WP-298's core has "ZERO OpenSees Domain / LinearSOE
+dependency" (`LadrunoMPMMatrixFree.h` header), so an FE element is never in its system.
+
+*FE contact.* The fork's `LadrunoContact` family (ADRs 39/41/48/57/85) works on FE surfaces and
+never mentions MPM (232m kickoff facts). 232m's multi-velocity contact is a mode-F velocity
+correction after the grid update. It has no Newton tangent, so it does not carry over to mode A.
+
+*W2.* One ConstraintHandler per model. A penalty or AL tie is an element and needs no handler; an
+MP_Constraint tie would. A vanilla `MP_Constraint` has one retained node, so Σ S_a u_a over a
+support cannot be written as one.
+
+### Design options
+
+**How FE nodes and the grid exchange load.** The owner rules on this as Q1.
+
+| # | Option | For | Against |
+|---|---|---|---|
+| 1 | **A seam tie element, re-pointed every step** (provisional `LadrunoMPMSeamTie`). One per tied FE node. Its nodes are [FE node, the kept support grid nodes]; its weights are the engine's own S_a(x) at the FE node's step-start position, renormalised as particles are; its gap is incremental, g = Δu_FE − Σ S_a Δu_a, by re-capturing g0 at each step start. Penalty with `-kt auto`, or AL. It reuses `LadrunoEmbeddedKernel` (no refactor of 33006) and is re-pointed in place as `LadrunoMPMPoint` is | No handler or SOE change, any solver; the kernel is validated (ADR 23 §14.2); mode A's rebuild already re-forms every element each step; the tie force is an element response, so equilibrium is observable | The penalty error is O(1/K) (AL removes it over steps); one more element kind to re-point |
+| 2 | Lagrange-multiplier tie (an element with a multiplier node) | Exact | Indefinite system, so symmetric SOEs are out; multiplier nodes churn every step (W5); no precedent in the fork's MPM |
+| 3 | FE nodes treated as particles on the shared grid (FEMP, Lian et al. 2011) | No new element | The first review rejected a "shared grid" FE–MPM coupling as incoherent for deformable bodies (ADR §14.1); the FE body's response is then set by the grid's resolution, not its own mesh |
+| 4 | Partitioned co-simulation (Dirichlet–Neumann, Kratos's CoSim route) | Each side keeps its solver | Sub-iterations in an implicit step; ADR-86 D2 and §5.5 row E chose an in-tree lane |
+
+Recommendation: **1**.
+
+**Tied versus contact.** The owner rules on this as Q2. A tie is bonded: no separation, no slip.
+That is correct for a rough footing under compression, an embedded pile and an embedded wall, and
+wrong for a footing that lifts off, a pile that gaps, or a smooth wall. Implicit contact cannot
+reuse 232m's velocity correction (no tangent). It needs its own law in Newton form: ADR 23's D9
+interface mode, experimental, or `LadrunoContact` against a mass-gradient surface. Recommendation:
+**tied only in 232n; implicit seam contact is a later WP (232o), scoped from what the tied gates
+show.**
+
+**Modes.** Mode A only, transient and quasi-static, 2D plane strain and 3D, every basis the engine
+ships. Mode F keeps its refusal; an explicit seam needs FE time integration inside the engine's own
+loop and is a later WP.
+
+**The refusal after 232n.** The owner rules on this as Q3. Lifting it outright allows a silent
+wrong answer: an FE node inside the particles that is not tied passes through the soil. This is the
+mode-A analogue of 232m's K6a.
+
+**Restart.** The owner rules on this as Q4.
+
+### Decisions fixed at kickoff (a worker may object in its Round-1 report; the orchestrator rules before any seam number)
+
+These assume Q1 = 1, Q2 = tied only, Q3 = 1 and Q4 = 1. Another ruling re-opens them before Round 1.
+
+- **N-K1 — command.** `mpm seam <name> -nodes <tag…> [-dofs <d…>] [-k auto [-alpha a] | -k <K>]
+  [-enforce penalty|al]`, one row per named set of FE nodes. Translations only (the first ndm
+  DOFs); a beam's rotations stay free, as in Abaqus's embedded region (ADR 23 §14.1). The default
+  is `-k auto -alpha 1e3 -enforce penalty`, as `LadrunoEmbeddedNode`'s.
+- **N-K2 — weights.** The engine's own basis evaluated at the FE node's position at step start
+  (x_FE + u_FE,n). An FE node is a point: under `gimp` it takes l_p = 0, the linear hat. Weights
+  are renormalised over the kept nodes by the 232f rule; dropped nodes take no tie force.
+- **N-K3 — incremental gap.** g0 is re-captured at each step start, so g = Δu_FE − Σ S_a Δu_a over
+  the step. Under AL, λ is a tie force carried over the step and reset when the support changes;
+  Round 1 states which and why.
+- **N-K4 — refusals at a step** (loud, naming node, seam and step; the step fails as under 232m K6):
+  a seam node whose kept support is empty; an FE node not in any seam whose position lies in a
+  cell with particle mass above the cutoff (no silent pass-through), unless the user names it in
+  `mpm seam … -free` (an explicit opt-out, counted in `mpm debug seam`); any non-MPM element
+  connected to a grid node.
+- **N-K5 — what is now admitted in mode A.** Free FE DOFs (with N-K4); `DisplacementControl` on an
+  FE node (never on a grid node: ADR §5.3); user `Plain` load patterns on FE nodes, read on the
+  driver's Δλ = Δt.
+- **N-K6 — observables.** `mpm debug seam` per step: active ties, refused and free counts, Σ tie
+  force on the FE side and on the grid side, the gap norms max|g| and RMS g, and the tie energy.
+  FE nodes and elements are persistent, so stock recorders work on them (W4 does not apply).
+- **N-K7 — restart.** The pack carries the seam rows and, under AL, λ. `MPM_PACK_VERSION` goes up by
+  one; an older pack restores with no seam rows.
+- **N-K8 — threads.** The seam element does not opt into the WP-192 threaded commit path, as
+  `LadrunoMPMPoint` does not (ADR §5.3).
+
+### Walls (refused in 232n, each loudly, none a wrong answer)
+
+1. Mode F with a free FE DOF or a seam row (the current refusal, message unchanged).
+2. The WP-298 matrix-free driver with a seam row or a free FE DOF (its core sees no Domain).
+3. Contact, separation or slip at the seam; `mpm wall` and `mpm contact` stay refused in mode A
+   (232m K1).
+4. A two-phase body (route E) with a seam row: no pore-pressure tie (ADR 23's UP is experimental).
+5. Rotational ties (ADR 23's UR is experimental).
+6. The FE → MPM handoff (phase 9; ADR §1, D7).
+7. Ground-motion patterns, arc-length, `LadrunoHHT`, `LadrunoGeneralizedAlpha`, OpenSeesSP / MP:
+   unchanged.
+
+### Model and effort
+
+| Role | `model` · `effort` | Scope |
+|---|---|---|
+| Orchestrator | the MPM session (Opus 5.5) · high; max when ruling on Round 1 and on a miss | dispatch, freeze, rulings, every build and long run |
+| **232n-C, C++** | **opus · high** | the seam element, the command, the refusal change, restart, the harness |
+| **232n-V, verification** | **opus · high**, a different agent; never reads the seam C++ | numpy oracle of the tie (from `tests/mpm_seam_interface.md` alone), every FE reference deck, the closed forms |
+| Ready-flip critic | **fable · high**, plus `/code-review high` | review of record; ask the owner at ready-flip about the out-of-family verdict (ADR-87 D4) |
+| Solver-stack read | the **NeDo** session | Round-1 interface and the N12 cost row: the per-step rebuild now numbers persistent FE DOFs beside fresh grid DOFs, and wall 2 |
+
+Runs over 10 minutes go to esmeralda with `--exclude=node1,node2,node12,node13`; no PARDISO there,
+so mode-A rows use UmfPack (`LADRUNO_MPM_BENCH_SOLVER_A`). On the nmb box, builds and heavy tests
+run one at a time, launched by the orchestrator.
+
+### Pre-registered gates
+
+Fixed here, before any seam number exists. A band is never widened after a run; a miss is reported
+as a miss, with its diagnosis. References are closed forms, the oracle, or pure-FE models of the
+same geometry, never MPM on the same code path.
+
+| Row | Gate |
+|---|---|
+| **N0 oracle — runs first** | 232n-V's numpy tie, from the interface alone: (i) the tie's force and tangent for one FE node in a 3×3 support under `linear`, `gimp` (as a point) and `bspline2`, with one support node dropped and the weights renormalised; (ii) three Newton steps of a 1D bar, half FE (trusses), half MPM, tied at one node. The C++ matches each to rel 1e-12. No other seam number runs before N0 passes. |
+| **N1 off is bit-identical** | No seam row and no free FE DOF: the whole MPM suite passes with unchanged counts; T10's cases match their baseline bit for bit; the mode-F refusal message is unchanged. |
+| **N2 patch** | 2D plane strain, lower half MPM (`linear`, then `bspline2` interior), upper half FE quads, tied at the interface, uniform pressure p on top, rollers on the sides, quasi-static: σ_yy in every particle and every FE Gauss point within rel 1e-6 of p. Run twice: FE nodes on grid nodes, and FE nodes offset by h/3 (non-matching). |
+| **N3 bar dynamics** | 1D bar, half FE, half MPM, Newmark average acceleration, small Δt: first frequency within 1 % of the closed form (232f's band). A pulse crossing the seam: reflected energy ≤ 5 % of incident at h = L/64, and decreasing from L/16 to L/64. |
+| **N4 rigid footing, plane strain** | FE quad footing (E_f = 1e3 E_s), width B, rough tie, on an elastic MPM layer 4B deep and 10B wide, uniform load: settlement within 5 % of a fine pure-FE model of the same geometry (soil and footing in FE, h/4) at the finest of B/h = 4, 8, 16; the error does not increase across them. Reported: the 3D circular footing against Boussinesq's rigid punch, s = P(1 − ν²)/(2aE), as context (a truncated half-space). |
+| **N5a embedded wall, plane strain** | An elastic beam (per unit width) embedded along a vertical line in elastic MPM soil, horizontal load H at a free head: head displacement within 5 % and maximum moment within 10 % of the pure-FE reference (the same beam tied by `LadrunoEmbeddedNode` into an FE quad soil, fine mesh), at the finest of three resolutions. |
+| **N5b laterally loaded pile, 3D** | A 3D elastic pile (beam elements, translations tied, rotations free) in elastic MPM soil, lateral head load: head displacement within 10 % of the pure-FE reference (same pile tied by `LadrunoEmbeddedNode` into brick soil, fine mesh). Reported: Randolph (1981) as context, not a gate. |
+| **N6 equilibrium** | Every step, Σ tie force on the FE side + Σ on the grid side = 0 to rel 1e-10. N4 under gravity, quasi-static end state: the support reactions balance the FE and particle weight to rel 1e-6. |
+| **N7 cell crossing** | A combined elastic FE + MPM model translated rigidly by prescribed motion through several cells: every stress stays below 1e-8 E, and every gap below 1e-10 h, while FE nodes change cells. |
+| **N8 large deformation** | The WP-244 rough footing deck (DruckerPrager, `track y`), the `gridvel` footing replaced by a stiff FE footing driven by `DisplacementControl` on an FE node: footing load within 10 % of the `gridvel` run at s/B = 0.05, 0.1 and 0.2, at r2. Reported: r3. |
+| **N9 refusals** | Each wall above, and N-K4's three cases (empty kept support, untied FE node in a massive cell, a non-MPM element on a grid node); `DisplacementControl` on a grid node: each loud, with its own message. `-free` accepted and counted. |
+| **N10 restart** | Database round trip mid-run in N4 (transient) and N8: the continued run equals the uninterrupted one bit for bit, both shipped engines. An older pack restores with no seam rows. |
+| **N11 mutation** | Three mutants, by slug: `SEAMNOG0` (the gap is not re-captured at step start; N7 red), `SEAMONESIDE` (the grid-side tie force dropped; N6 red), `SEAMRAWS` (no renormalisation over the kept nodes; N0 red). The MPM family's ZERO and SCALE scores stay at or above their recorded values. |
+| R reported, not gated | N12: the per-step rebuild share f and its cost in Newton iterations R for N5b, as M0b measured them (to NeDo if f > 0.25). The AL against penalty gap history in N4. `regress.py` at ready-flip: no un-explained regression on the no-seam rows. |
+
+### Order
+
+1. **Gate 0:** Q1–Q4 ruled; #1322 merged; a fork release cut (the owner's sequence).
+2. **Round 1, both workers in parallel.** 232n-C writes `tests/mpm_seam_interface.md`: the command,
+   the element (nodes, weights, gap, force and tangent, re-pointing, AL), the refusal change, the
+   pack, the refusals and the step order. 232n-V proposes N2–N8's parameters, the FE reference
+   decks and the oracle plan. The NeDo session reads the interface.
+3. The orchestrator's freeze.
+4. 232n-V's oracle and 232n-C's code. **N0 and N1 are the first seam numbers.**
+5. N2–N11, then the warrant run on one build, then the R rows.
+
+**Done when:** the gate table is green, or each miss is reported with its diagnosis; the warrant
+package is in the PR (manifest, mutation gate, the guide `232_ladruno_mpm_guide.md` with the seam,
+ledger fragments `WP-232n-mpm-fe-seam.md` in `implementations/` and any `vanilla/` row); the ADR
+carries "Amendment (232n, <date>)" with the seam as built, D2 and §1 amended, and its known limits.
