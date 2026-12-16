@@ -2579,6 +2579,14 @@ These assume Q1 = 1, Q2 = tied only, Q3 = 1 and Q4 = 1. Another ruling re-opens 
 - **N-K8 — threads.** The seam element does not opt into the WP-192 threaded commit path, as
   `LadrunoMPMPoint` does not (ADR §5.3).
 
+### Solver-stack read (NeDo, 2026-12-16): no blocker; obligations on the Round-1 interface
+
+- **Maximum seam stencil `nr`.** State it. WP-260f3's bucket plan stores a uint16 slot offset and falls back to plain `addA` above nr = 255. The worst case NeDo sees is a 6-DOF beam node plus 64 `bspline3` support nodes × 3 = 198.
+- **The tie's ID.** State whether it covers every DOF of a beam node, rotations included, or only the translations. Either is legal, but the element matrix must be square over exactly the ID it returns.
+- **Threading.** State whether the seam element is safe for WP-192's threaded tangent loop, not only the commit path (N-K8). An unsafe element is scattered serially: correct, only slower.
+- **Base.** Gate on a binary that contains WP-305 (`eb972efdf` or later): a tied FE node with nodal mass under `Penalty` / `Lagrange` transient needs its graph slots.
+- The scatter plan and the PARDISO pattern are rebuilt every step in mode A, so persistent FE DOFs renumbered beside fresh grid DOFs need nothing new.
+
 ### Walls (refused in 232n, each loudly, none a wrong answer)
 
 1. Mode F with a free FE DOF or a seam row (the current refusal, message unchanged).
@@ -2623,10 +2631,10 @@ same geometry, never MPM on the same code path.
 | **N6 equilibrium** | Every step, Σ tie force on the FE side + Σ on the grid side = 0 to rel 1e-10. N4 under gravity, quasi-static end state: the support reactions balance the FE and particle weight to rel 1e-6. |
 | **N7 cell crossing** | A combined elastic FE + MPM model translated rigidly by prescribed motion through several cells: every stress stays below 1e-8 E, and every gap below 1e-10 h, while FE nodes change cells. |
 | **N8 large deformation** | The WP-244 rough footing deck (DruckerPrager, `track y`), the `gridvel` footing replaced by a stiff FE footing driven by `DisplacementControl` on an FE node: footing load within 10 % of the `gridvel` run at s/B = 0.05, 0.1 and 0.2, at r2. Reported: r3. |
-| **N9 refusals** | Each wall above, and N-K4's three cases (empty kept support, untied FE node in a massive cell, a non-MPM element on a grid node); `DisplacementControl` on a grid node: each loud, with its own message. `-free` accepted and counted. |
+| **N9 refusals** | Each wall above, and N-K4's three cases (empty kept support, untied FE node in a massive cell, a non-MPM element on a grid node); `DisplacementControl` on a grid node: each loud, with its own message. `-free` accepted and counted. A v7 matrix-free pack restored into a host that has seam rows or a free FE DOF (WP-303 lets a restore switch solver): refused at the restore or at the next step, never run (NeDo). |
 | **N10 restart** | Database round trip mid-run in N4 (transient) and N8: the continued run equals the uninterrupted one bit for bit, both shipped engines. An older pack restores with no seam rows. |
 | **N11 mutation** | Three mutants, by slug: `SEAMNOG0` (the gap is not re-captured at step start; N7 red), `SEAMONESIDE` (the grid-side tie force dropped; N6 red), `SEAMRAWS` (no renormalisation over the kept nodes; N0 red). The MPM family's ZERO and SCALE scores stay at or above their recorded values. |
-| R reported, not gated | N12: the per-step rebuild share f and its cost in Newton iterations R for N5b, as M0b measured them (to NeDo if f > 0.25). The AL against penalty gap history in N4. `regress.py` at ready-flip: no un-explained regression on the no-seam rows. |
+| R reported, not gated | N12: the per-step rebuild share f and its cost in Newton iterations R for N5b, as M0b measured them, with f split into `domainChanged`, the numberer, `setSize` + symbolic analysis and `fastScatter.build` (the coarse profiler scopes of WP-260f3 Step 0), the thread count and the solver named on the row (to NeDo if f > 0.25). Newton iterations per step for N4 and N5b at PARDISO `-refine 2`, plus one `-refine 0` row. N4 and N5b once under `constraints Penalty` with nodal mass on tied FE nodes (the WP-305 graph slots). The AL against penalty gap history in N4. `regress.py` at ready-flip: no un-explained regression on the no-seam rows. |
 
 ### Order
 
