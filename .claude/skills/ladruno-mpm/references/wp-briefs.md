@@ -2465,7 +2465,8 @@ one batch, then one five-target build.
 
 ## 232p — concrete at particles: plain first, then reinforced (brief only; not yet a §9 phase)
 
-**Status (2026-12-16): brief written; Q1 ruled (option 1, the grid band length); Q2 ruled (option 1, the existing concretes only); Q3–Q5 open; no C++.** The owner asked
+**Status (2026-12-16): brief written; Q1 ruled (option 1, the grid band length); Q2 ruled (option 1, the existing concretes only); Q3 ruled (option 1, zoned lengths); Q4–Q5 open;
+no C++.** The owner asked
 on 2026-12-16 that MPM also cover concrete, for impact, penetration, blast, fragmentation and
 spalling, and proposed regularizing the softening with a crack length measured from the
 displacement or stress field. The owner set the order: no code until phase 8 (232n, #1325) is in.
@@ -2593,7 +2594,10 @@ s_rm is a material length, set by bars, cover and bond, so this is the one place
 claim; R1 tests it against the Tension Chord Model. s_rm and the zone need bar
 spacing, cover, diameter and layout: **model-building knowledge, so apeGmsh computes them** (the
 owner's principle); OpenSees takes one number per particle or per particle set (`mpm length
-<set> <L>`, overriding the grid length). The owner rules as **Q3**.
+<set> <L>`, overriding the grid length). **Ruled 1 by the owner, 2026-12-16** ("1, zoned lengths"):
+s_rm inside the bars' tension zone, the grid length everywhere else; apeGmsh computes s_rm and the
+zone and emits `mpm length <set> <L>`, routed through the T coordinator; OpenSees only takes the
+number; R1 gates it.
 
 ### Models to admit
 
@@ -2646,7 +2650,8 @@ a stand-in for rate effects.
   only if the layout changes).
 - **C-K7 — restart.** The pack carries the concrete particles' state; `MPM_PACK_VERSION` goes up by
   one from whatever is current when the C++ starts, if the pack layout changes at all.
-- **C-K8 — RC lengths.** `mpm length <set> <L>` overrides the grid length for a particle set (Q3).
+- **C-K8 — RC lengths (Q3 ruled 1).** `mpm length <set> <L>` overrides the grid length for a particle
+  set; apeGmsh emits it for the zone it computes (through T).
   OpenSees never computes s_rm.
 
 ### Walls (refused in 232p, each loudly, none a wrong answer)
@@ -2737,7 +2742,7 @@ blocked.
 
 ### Order
 
-1. **Gate 0, the rulings:** Q1 and Q2 ruled (option 1 each, 2026-12-16); Q3–Q5 open (posted on this PR and #1075).
+1. **Gate 0, the rulings:** Q1, Q2 and Q3 ruled (option 1 each, 2026-12-16); Q4–Q5 open (posted on this PR and #1075).
 2. **Gate 0b, the base:** 232n merged and the fork release after it (the owner's order: no code until
    phase 8 is in).
 3. **Round 1, in parallel.** 232p-C writes `tests/mpm_concrete_interface.md`: admission rows, the
