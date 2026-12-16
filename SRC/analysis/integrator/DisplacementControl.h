@@ -71,9 +71,8 @@ class DisplacementControl : public StaticIntegrator
       void Print(OPS_Stream &s, int flag);   
 
       // Ladruno WP-232n: the MPM quasi-static driver (`mpm analyze` in mode A) reads the
-      // followed node and dof to refuse a grid node (tests/mpm_seam_interface.md §4.2)
+      // followed node to refuse a grid node (tests/mpm_seam_interface.md §4.2)
       int ladrunoGetNode(void) const { return theNode; }   // Ladruno WP-232n
-      int ladrunoGetDof(void) const { return theDof; }     // Ladruno WP-232n
 
       //////////////////Sensitivity Begin//////////////////////////////////
       int formEleResidual(FE_Element *theEle);
