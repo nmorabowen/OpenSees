@@ -2518,9 +2518,26 @@ mode F answer differently.**
 *The grid is fixed.* MPM's grid spacing h does not change during a run; the particles move through
 it. The kinematic resolution, and so the narrowest band a softening law can form, is set by the
 grid and the basis, not by the particle size. ppc changes the quadrature, not the band. The
-particle's effective size (GIMP half-lengths, volume) changes as the body deforms; the band width
-does not follow it. ADR §6 already requires the band width to be **measured** as a function of basis
-and ppc before any length is declared; cell size is not assumed.
+particle's effective size (GIMP half-lengths, volume) changes as the body deforms; the band does
+not follow it. ADR §6 already requires the band to be **measured** as a function of basis and ppc
+before any length is declared; cell size is not assumed.
+
+*ADR 90 already measured what a band width can and cannot be* (report
+`90_ladruno_regularization_tims_report.md`, "The Band You Cannot Declare", §2–§3). In quasi-statics
+the localization width does not converge under refinement (w(h/2)/w(h) = 0.675–0.824), and with a
+rate regularizer at fixed Deborah number the converged width moves ×4.3 with the imperfection
+amplitude and ×3.5 with the imperfection zone length: it is set by the imperfection field, not by any
+material length. Viscosity only stops the collapse onto one element, and biases the load +10 to
++17 %. The load and the yielded volume converged far better than the width. The fork ships
+energy-objectivity (`lch`) gates and **no width-objectivity gate anywhere**. So a measured band
+width has two uses, and 232p keeps them apart:
+- **Scaling the softening so the band dissipates G_f.** This needs only that L equals the width over
+  which the energy is actually spent (the energy-weighted width), so energy objectivity can hold
+  even when the geometric width is set by the imperfection. 232p gates this use.
+- **Claiming a physical band width for plain concrete.** ADR 90 shows quasi-statics cannot deliver
+  it. 232p makes no such claim: every plain-concrete width it measures is a disclosure, never a
+  gate. In RC the crack spacing set by the bars is a genuine material length, and that is the one
+  place a length claim stands (stage R).
 
 *Particle output cannot carry damage.* `mpm output -fields` refuses every `STATE_` token
 (`OPS_LadrunoMPM.cpp:1057-1067`), although Contract 2 (ADR §7.3) reserves "named state variables".
@@ -2549,14 +2566,18 @@ narrows. Every option below must make a band dissipate G_f per unit crack area, 
 | 5 | User-supplied fixed `-lch` per material, no channel | none | none | the user must know κ_b h; an `-autoRegularization` deck still differs between modes |
 
 **Recommendation: option 1**, with the owner's band measurement built as the **meter** that every
-gate reads (`mpm debug band`: band particles, width in cells, its normal, dissipated energy). Option 1
+gate reads (`mpm debug band`: band particles, the energy-weighted width, the geometric width as a
+disclosure, the normal, dissipated energy). Option 1
 is the only one under which the three concretes' different length semantics (latch, re-read, latch
 with refusal) give the same answer, because L never changes. It costs nothing per step in either
 mode and adds no state. The owner's concern, that the effective size changes as the body deforms,
-holds for the particle but not for the band, which is set by the fixed grid; C0 tests that claim
-before anything rests on it. **Pre-registered fallback:** if C0 shows κ_b drifting with h, or C3
-misses on inclined bands, option 2 becomes a follow-up WP, using the meter already built, with each
-material's freeze-at-onset change scoped there. The owner rules as **Q1**.
+holds for the particle but not for the band, which is set by the fixed grid. What κ_b must be is
+the energy-weighted width in cells, the one that makes the band dissipate G_f; C0 measures it and
+C2 tests the energy, never the width (ADR 90). The owner's measured band is also sound for this use:
+it fails only if read as a physical width. **Pre-registered fallback:** if C2's energy or peak-load
+objectivity misses, or C3 misses on inclined bands, option 2 (the measured energy-weighted width as
+the runtime length) becomes a follow-up WP, using the meter already built, with each material's
+freeze-at-onset change scoped there. The owner rules as **Q1**.
 
 **Reinforced concrete: the crack spacing as a physical length.** With bars present, cracks form at a
 spacing s_rm set by bond, cover, bar diameter and spacing (Eurocode 2 §7.3.4, eq. 7.11:
@@ -2565,7 +2586,9 @@ resolve individual cracks: inside the bars' effective tension zone (EC2 §7.3.2,
 bars), the energy per unit volume is G_f / s_rm. Outside it, in cover far from bars or in plain zones,
 a single crack still forms and the band length stays κ_b h. With 232n's bonded (no slip) bars, the
 transfer length is zero, so a discrete-bar model left on the band length cracks at about every band
-and over-dissipates; that is the case the owner's RC length corrects. s_rm and the zone need bar
+and over-dissipates; that is the case the owner's RC length corrects. Unlike a plain-concrete band width (ADR 90),
+s_rm is a material length, set by bars, cover and bond, so this is the one place 232p makes a length
+claim; R1 tests it against the Tension Chord Model. s_rm and the zone need bar
 spacing, cover, diameter and layout: **model-building knowledge, so apeGmsh computes them** (the
 owner's principle); OpenSees takes one number per particle or per particle set (`mpm length
 <set> <L>`, overriding the grid length). The owner rules as **Q3**.
@@ -2600,8 +2623,10 @@ penetration run would give a number with no physical warrant. The owner rules as
   particle with the same history get the same L (C1 parity). The mode-A default length
   (min support-node distance) is never what a material sees.
 - **C-K3 — the meter.** `mpm debug band` reports, per body: band particles (κ_d increment above
-  0.5 of the body maximum, or ω_t > 0.5), band width in cells along the band normal, the normal, and
-  the energy dissipated in the band (Σ V_p × the material's dissipated energy density, or W_ext − Ψ −
+  0.5 of the body maximum, or ω_t > 0.5); the **energy-weighted width** w_E = W_band /
+  (A_band · g_f), g_f = G_f / L being the energy density a fully separated particle dissipates, in
+  cells; the geometric width in cells along the band normal, **reported as a disclosure only**; the
+  normal; and the energy dissipated in the band (Σ V_p × the material's dissipated energy density, or W_ext − Ψ −
   K − damping work where the material does not expose it). 232p-V implements the same meter in numpy
   from the interface alone.
 - **C-K4 — snap-back cap.** L ≤ 2 E G_f / f_t² (Bažant–Oh) is checked at `mpm analyze`; above it
@@ -2632,9 +2657,11 @@ penetration run would give a number with no physical warrant. The owner rules as
 6. `LadrunoRCConcrete`, `LadrunoRCFiniteStrain`, `LadrunoJ2 -autoRegularization`, vanilla concretes.
 7. Nonlocal and gradient regularization (options 3 and 4) and the projected or measured length
    (option 2) are not built in 232p.
-8. The WP-298 matrix-free driver with a concrete particle, unless Round 1 shows its core takes the
+8. A physical band width for plain concrete is not claimed: every plain-concrete width is a
+   disclosure (ADR 90). A length claim stands only for the RC crack spacing.
+9. The WP-298 matrix-free driver with a concrete particle, unless Round 1 shows its core takes the
    material and the channel unchanged.
-9. OpenSeesSP / MP, ground-motion patterns, arc-length: unchanged.
+10. OpenSeesSP / MP, ground-motion patterns, arc-length: unchanged.
 
 ### Model and effort
 
@@ -2661,9 +2688,9 @@ quotes the full deck); ASDConcrete3D with the same E, ν, f_t, G_f on the 3D row
 
 | Row | Gate |
 |---|---|
-| **C0 band meter — runs first** | 2D plane-strain bar, length 1 m, width 0.1 m, pulled along x by end `gridvel` boxes, a 5 % weaker particle row at mid-length; h = 1/20, 1/40, 1/80 m; bases `linear`, `gimp`, `bspline2`; ppc 2 and 3 per direction; mode A quasi-static. Measured: κ_b = band width / h at full separation. **Gate:** for `gimp` and `bspline2`, κ_b at the three h within ±10 % of their mean, and within ±10 % when L is doubled (the band is set by the grid, not by L). `linear` and ppc 3 reported. **A miss stops stage P**: the orchestrator takes it to the owner with option 2 as the pre-registered fallback. |
+| **C0 band meter — runs first** | 2D plane-strain bar, length 1 m, width 0.1 m, pulled along x by end `gridvel` boxes, a 5 % weaker particle row at mid-length; h = 1/20, 1/40, 1/80 m; bases `linear`, `gimp`, `bspline2`; ppc 2 and 3 per direction; mode A quasi-static. Measured: κ_b = w_E / h, the energy-weighted width in cells at full separation, per basis and ppc; this fixes the κ_b that C2 uses, before any C2 number. **No width gate** (ADR 90: a quasi-static width is set by the imperfection, not declarable). Disclosed beside it: the geometric width at each h, and its change with the imperfection (amplitude 5 % and 2 %; a weak zone one row and three rows long). **Stop rule (not a band):** if no single band forms (diffuse damage at full separation), stage P stops and the orchestrator takes it to the owner with option 2. |
 | C1 one-point identity and parity | A homogeneous block under a prescribed affine grid motion, uniaxial tension to full softening, uniaxial compression past peak, and an equibiaxial tension path; 3D and plane strain. Particle σ, ω_t, ω_c against the one-point material driver with the same L: rel 1e-8 where the same kernel entry drives both, else rel 2e-3 at ‖ε‖ ≤ 5e-4. Mode A and mode F on the same state: bit for bit equal, including the L each material received. |
-| **C2 G_f independent of particle size** (the owner's gate) | C0's bar with L = κ_b h. At each of the **three refinements** h = 1/20, 1/40, 1/80 m, `gimp` and `bspline2`, ppc 2: W_diss / (G_f · A_ligament) in [0.95, 1.05], and max/min over the three ≤ 1.05. Mode A quasi-static to F < 1 % of peak. Mode F, slow pull, no local damping, kinetic energy ≤ 1 % of W_ext at the end: W_diss = W_ext − Ψ − K in [0.93, 1.07]. **Negative control** (the meter must see mesh dependence): the same runs with the channel off and L fixed at 0.05 m (the coarsest h; below C-K4's cap of 2 E G_f / f_t² ≈ 0.67 m) give W(h = 1/80) / W(h = 1/20) ≤ 0.35. 3D: the bar extruded one cell, h = 1/20 and 1/40, both materials, the same band. |
+| **C2 G_f independent of particle size** (the owner's gate) | C0's bar with L = κ_b h. At each of the **three refinements** h = 1/20, 1/40, 1/80 m, `gimp` and `bspline2`, ppc 2: W_diss / (G_f · A_ligament) in [0.95, 1.05], and max/min over the three ≤ 1.05; **peak load** max/min over the three ≤ 1.03. **Imperfection robustness:** at h = 1/40 and 1/80, the four C0 imperfection variants each give W_diss / (G_f A) in [0.95, 1.05] (the width may move with the imperfection; the energy may not). Mode A quasi-static to F < 1 % of peak. Mode F, slow pull, no local damping, kinetic energy ≤ 1 % of W_ext at the end: W_diss = W_ext − Ψ − K in [0.93, 1.07]. **Negative control** (the meter must see mesh dependence): the same runs with the channel off and L fixed at 0.05 m (the coarsest h; below C-K4's cap of 2 E G_f / f_t² ≈ 0.67 m) give W(h = 1/80) / W(h = 1/20) ≤ 0.35 (the energy must collapse with h when it is not regularized; if it does not, the meter is blind and C2 is void). 3D: the bar extruded one cell, h = 1/20 and 1/40, both materials, the same band. |
 | C3 inclined band | C2's bar rotated 30° and 45° to the grid, h = 1/40 and 1/80, `gimp` and `bspline2`: W_diss / (G_f A) in [0.90, 1.10]. A miss opens option 2 (pre-registered), reported to the owner. |
 | C4 cell crossing | A block pre-damaged to ω_t = 0.5 in one band and unloaded, translated rigidly through at least 4 cells (232k D19a carrier and D21a frame): no damage growth (Δω_t ≤ 1e-8 at every particle), stress RMS ≤ 0.01 f_t, for `gimp` and `bspline2`. `linear` reported. |
 | C5 notched beam against FE | Three-point bending of a notched plain beam (B1's geometry, 2D plane strain), mode A quasi-static, at three h: peak load within 5 % of the fork's FE crack-band beam (LadrunoQuad + LadrunoConcrete3D, the same L rule, h_FE = h), and W_diss / ligament area within 5 % of G_f. Each run reaches 1 % of peak on the tail (a stop is a miss). |
