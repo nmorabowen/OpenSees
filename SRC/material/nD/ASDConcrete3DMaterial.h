@@ -314,6 +314,8 @@ public:
 
 	// get state
 	const Vector& getStrain(void);
+	// Ladruno WP-307: getStrain returns strain, a member.
+	bool ladrunoThreadSafeStrain(void) const { return true; }
 	const Vector& getStress(void);
 	const Matrix& getTangent(void);
 	const Matrix& getInitialTangent(void);

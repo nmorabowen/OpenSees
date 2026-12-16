@@ -37,6 +37,9 @@
 
 #include <limits>
 #include <sstream>
+#include <ElementResponse.h>             // Ladruno WP-307: per-row opt-in
+#include <LadrunoThreads.h>             // Ladruno WP-307: the WP-192 parallel-for
+#include <profiler/Profiler.h>          // Ladruno WP-307: deep() gate
 
 namespace ladruno {
 
@@ -85,7 +88,94 @@ namespace ladruno {
 		m_schema.data_type = detail::ResultDataType::Scalar;
 	}
 
-	void ElementResultSource::evaluate(const detail::ProcessInfo& /*info*/, std::vector<double>& buffer)
+	namespace {
+		// Ladruno WP-307: one row of the collect. Returns the width the response
+		// produced; a mismatched row is NaN-filled here and reported by the caller
+		// (never from a worker: Element.h contract item 4).
+		int collectRow(Response* response, int num_columns, double* row)
+		{
+			response->getResponse();
+			const Vector& data = response->getInformation().getData();
+			const int got = data.Size();
+			if (got != num_columns) {
+				for (int j = 0; j < num_columns; ++j)
+					row[j] = std::numeric_limits<double>::quiet_NaN();
+				return got;
+			}
+			for (int j = 0; j < num_columns; ++j)
+				row[j] = data[j];
+			return got;
+		}
+
+		struct CollectCtx {
+			detail::element::OutputResponse* items;
+			double* buffer;
+			int* row_size;
+			int num_columns;
+			int first;
+		};
+		int collectBody(int k, void* c)
+		{
+			CollectCtx* x = (CollectCtx*)c;
+			const int i = x->first + k;
+			x->row_size[i] = collectRow(x->items[i].response, x->num_columns,
+				x->buffer + (size_t)i * (size_t)x->num_columns);
+			return 0;
+		}
+	}
+
+	// Ladruno WP-307: how many threads the collect may use (1 = serial). The
+	// WP-192 gates as WP-196 applies them (requested count, OpenMP, the MPI
+	// hybrid acknowledgement, the LADRUNO_THREADS_LOOPS bit 32, a plain Domain,
+	// no deep profiler), plus at least two opted-in rows.
+	int ElementResultSource::collectThreads(const detail::ProcessInfo& info)
+	{
+		const char* why = 0;
+		const int n = ladruno_loopThreads(&why);
+		if (n <= 1)
+			return 1;
+		if (!ladruno_loopEnabled(LADRUNO_LOOP_RECORD))
+			return 1;
+		if (info.domain == 0 || info.domain->ladrunoThreadedUpdateAllowed() == false)
+			return 1;
+		if (ops_profiler::theProfiler().deep())
+			return 1;
+
+		const size_t num_rows = m_bucket.items.size();
+		bool same = m_safe_for.size() == num_rows;
+		for (size_t i = 0; same && i < num_rows; ++i)
+			same = m_safe_for[i] == m_bucket.items[i].response;
+		if (!same) {
+			m_safe_for.resize(num_rows);
+			m_safe.assign(num_rows, 0);
+			m_num_safe = 0;
+			for (size_t i = 0; i < num_rows; ++i) {
+				const detail::element::OutputResponse& r = m_bucket.items[i];
+				m_safe_for[i] = r.response;
+				ElementResponse* er = dynamic_cast<ElementResponse*>(r.response);
+				if (er == 0 || er->ladrunoElement() == 0 || er->ladrunoElement() != r.element)
+					continue;
+				Element* e = er->ladrunoElement();
+				if (e->isSubdomain())
+					continue;
+				if (e->ladrunoThreadSafeResponse(er->ladrunoResponseID())) {
+					m_safe[i] = 1;
+					m_num_safe++;
+				}
+			}
+		}
+		if (m_num_safe < 2)
+			return 1;
+		if (m_announced != n) {
+			opserr << "LadrunoRecorder: collect of " << m_schema.name.c_str() << " threaded on " << n
+			       << " threads: " << m_num_safe << " of " << (int)num_rows
+			       << " rows in parallel (WP-307)\n";
+			m_announced = n;
+		}
+		return n;
+	}
+
+	void ElementResultSource::evaluate(const detail::ProcessInfo& info, std::vector<double>& buffer)
 	{
 		// Byte-faithful port of the frozen recordResultsOnElements inner packing:
 		//   for each element response in the bucket: getResponse(); copy its
@@ -93,6 +183,47 @@ namespace ladruno {
 		const int num_columns = m_header.num_columns;
 		const size_t num_rows = m_bucket.items.size();
 		buffer.assign(num_rows * (size_t)num_columns, 0.0);
+
+		// Ladruno WP-307: rows are disjoint, so the threaded walk writes the same
+		// bytes as the serial one. Maximal runs of opted-in rows go to the
+		// threads; every other row runs alone on this thread in its place.
+		const int nThreads = (num_rows > 1) ? this->collectThreads(info) : 1;
+		if (nThreads > 1) {
+			m_row_size.assign(num_rows, num_columns);
+			size_t i = 0;
+			while (i < num_rows) {
+				if (!m_safe[i]) {
+					m_row_size[i] = collectRow(m_bucket.items[i].response, num_columns,
+						buffer.data() + i * (size_t)num_columns);
+					i++;
+					continue;
+				}
+				size_t j = i;
+				while (j < num_rows && m_safe[j])
+					j++;
+				CollectCtx ctx = { m_bucket.items.data(), buffer.data(), m_row_size.data(),
+					num_columns, (int)i };
+				ladruno_parallelFor((int)(j - i), nThreads, 64, &collectBody, &ctx, 0);
+				i = j;
+			}
+			if (!m_size_warned) {
+				for (size_t r = 0; r < num_rows; ++r) {
+					if (m_row_size[r] == num_columns)
+						continue;
+					m_size_warned = true;
+					opserr << "LadrunoRecorder warning: element "
+					       << m_bucket.items[r].element->getTag()
+					       << " in bucket " << m_bucket.dir_name.c_str()
+					       << " returned " << m_row_size[r]
+					       << " values but the bucket declares " << num_columns
+					       << " columns; that row is NaN-filled"
+					          " (further size mismatches in this bucket are not reported)\n";
+					break;
+				}
+			}
+			return;
+		}
+
 		for (size_t i = 0; i < num_rows; ++i) {
 			detail::element::OutputResponse& current_response = m_bucket.items[i];
 			current_response.response->getResponse();

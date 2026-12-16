@@ -640,6 +640,7 @@ initopensees(void)
 "        • Ladruno recorder — topology-keyed stages, persistent energy, RUN_ID (WP-165)\n"
 "        • Ladruno recorder — SWMR writes, survives a hard kill (WP-233)\n"
 "        • Ladruno recorder — off-thread chunk compression, threaded reactions (WP-251)\n"
+"        • Ladruno recorder — threaded element collect (WP-307)\n"
 "        • LadrunoMonitor — live SWMR-HDF5 analysis monitor\n"
 "        • LadrunoRigidBody — 6-DOF rigid body (finite-rotation slaving)\n"
 "        • LadrunoSolidShell — 8-node ANS/EAS solid-shell\n"

@@ -81,6 +81,8 @@ class LadrunoHS : public NDMaterial {
   const Matrix& getInitialTangent(void) override;
   const Vector& getStress(void) override;
   const Vector& getStrain(void) override;
+  // Ladruno WP-307: getStrain returns strainOut_, a member (after the stage sync the form path also runs).
+  bool ladrunoThreadSafeStrain(void) const override { return true; }
   double getStressZZ(void) override;
 
   int commitState(void) override;

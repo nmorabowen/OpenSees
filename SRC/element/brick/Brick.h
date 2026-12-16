@@ -80,6 +80,8 @@ class Brick : public Element {
     // Damping object, which is not audited).
     bool ladrunoThreadSafeUpdate(void) const;
     bool ladrunoThreadSafeForm(void) const;
+    // Ladruno WP-307: recorder collect on worker threads, per response id.
+    bool ladrunoThreadSafeResponse(int responseID) const;
 
     //get the number of external nodes
     int getNumExternalNodes( ) const ;
