@@ -2467,7 +2467,8 @@ one batch, then one five-target build.
 
 **Status: proposed (2026-12-16). Brief only, no C++.** **Q1 ruled 2026-12-16: option 1** ("yes
 LadrunoEmbedded"), with the owner's condition that beam nodes (6 DOF in 3D, 3 in 2D, rotations
-included) are accepted and gated. The owner's rulings on Q2–Q5 below come
+included) are accepted and gated. **Q2 ruled 2026-12-16: option 1** ("De acuerdo", by voice):
+bonded only in 232n, and implicit seam contact is its own WP, 232o. The owner's rulings on Q3–Q5 below come
 first, and no C++ starts until they are made and WP-306 (#1322) has merged, because #1322 changes
 `OPS_LadrunoMPM.cpp`, `LadrunoMPMImplicit.cpp` and the pattern. The owner ruled on 2026-12-16 that
 phase 8 and the benchmark validation campaign run in parallel, after #1322 and a fork release.
@@ -2539,7 +2540,7 @@ wrong for a footing that lifts off, a pile that gaps, or a smooth wall. Implicit
 reuse 232m's velocity correction (no tangent). It needs its own law in Newton form: ADR 23's D9
 interface mode, experimental, or `LadrunoContact` against a mass-gradient surface. Recommendation:
 **tied only in 232n; implicit seam contact is a later WP (232o), scoped from what the tied gates
-show.**
+show.** **Ruled 1 by the owner, 2026-12-16** ("De acuerdo").
 
 **The rotation tie on a moving grid (Q5).** `LadrunoEmbeddedNode`'s `-rot` (ADR 23 Phase 2) ties the
 node's rotations to the host's continuum spin, ½ curl(u) = skew(∇u), from ∂N/∂x supplied at
@@ -2566,7 +2567,7 @@ mode-A analogue of 232m's K6a.
 
 ### Decisions fixed at kickoff (a worker may object in its Round-1 report; the orchestrator rules before any seam number)
 
-These assume Q1 = 1 (ruled), Q2 = tied only, Q3 = 1, Q4 = 1 and Q5 = translations only. Another ruling re-opens them before Round 1.
+These assume Q1 = 1 (ruled), Q2 = tied only (ruled), Q3 = 1, Q4 = 1 and Q5 = translations only. Another ruling re-opens them before Round 1.
 
 - **N-K1 — command.** `mpm seam <name> -nodes <tag…> [-dofs <d…>] [-k auto [-alpha a] | -k <K>]
   [-enforce penalty|al]`, one row per named set of FE nodes. The default is `-k auto -alpha 1e3
@@ -2667,7 +2668,7 @@ and columns are exactly zero; (ii) three Newton steps of a 1D bar, half FE (trus
 
 ### Order
 
-1. **Gate 0:** Q2–Q5 ruled (Q1 is ruled); #1322 merged; a fork release cut (the owner's sequence).
+1. **Gate 0:** Q3–Q5 ruled (Q1 and Q2 are ruled); #1322 merged; a fork release cut (the owner's sequence).
 2. **Round 1, both workers in parallel.** 232n-C writes `tests/mpm_seam_interface.md`: the command,
    the element (nodes, weights, gap, force and tangent, re-pointing, AL), the refusal change, the
    pack, the refusals and the step order. 232n-V proposes N2–N8's parameters, the FE reference
