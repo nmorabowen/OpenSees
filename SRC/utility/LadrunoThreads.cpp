@@ -315,6 +315,44 @@ ladruno_parallelFor(int n, int nThreads, int chunk,
     return sum;
 }
 
+int
+ladruno_parallelStatic(int nThreads, LadrunoIndexBody body, void *ctx)
+{
+    int sum = 0;
+    if (nThreads <= 0)
+        return 0;
+    const long long loopId = ladruno_nextLoopId();
+
+#ifdef _LADRUNO_OPENMP
+    if (nThreads >= 2) {
+        #pragma omp parallel num_threads(nThreads) reduction(+:sum)
+        {
+            ladruno_tlInRegion = 1;
+            ladruno_tlLoopId = loopId;
+            const int tid = omp_get_thread_num();
+            const int nt  = omp_get_num_threads();
+            for (int ow = tid; ow < nThreads; ow += nt) {
+                sum += body(ow, ctx);
+            }
+            ladruno_tlInRegion = 0;
+            ladruno_tlLoopId = 0;
+        }
+        return sum;
+    }
+#endif
+
+    const int saved = ladruno_tlInRegion;
+    const long long savedLoop = ladruno_tlLoopId;
+    ladruno_tlInRegion = 1;
+    ladruno_tlLoopId = loopId;
+    for (int ow = 0; ow < nThreads; ow++) {
+        sum += body(ow, ctx);
+    }
+    ladruno_tlInRegion = saved;
+    ladruno_tlLoopId = savedLoop;
+    return sum;
+}
+
 // ---------------------------------------------------------------------------
 // Ladruno WP-253 -- the OpenMP quiet span (see LadrunoThreads.h). Relies on the LLVM / Intel
 // OpenMP runtime (libiomp5 / libomp), read in its source (kmp_ftn_entry.h, kmp_runtime.cpp,
