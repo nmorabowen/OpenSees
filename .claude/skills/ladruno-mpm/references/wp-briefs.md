@@ -2465,7 +2465,7 @@ one batch, then one five-target build.
 
 ## 232p — concrete at particles: plain first, then reinforced (brief only; not yet a §9 phase)
 
-**Status (2026-12-16): brief written; Q1 ruled (option 1, the grid band length); Q2 ruled (option 1, the existing concretes only); Q3 ruled (option 1, zoned lengths); Q4–Q5 open;
+**Status (2026-12-16): brief written; Q1 ruled (option 1, the grid band length); Q2 ruled (option 1, the existing concretes only); Q3 ruled (option 1, zoned lengths); Q4 ruled (option 1, RC in mode A only); Q5 open;
 no C++.** The owner asked
 on 2026-12-16 that MPM also cover concrete, for impact, penetration, blast, fragmentation and
 spalling, and proposed regularizing the softening with a crack length measured from the
@@ -2662,7 +2662,9 @@ a stand-in for rate effects.
 2. A blast pressure history on a particle surface in mode F: `pforce` is refused in mode F (232k
    D18) and mode F has no traction boundary. Blast enters through a body (a driver plate, a gas
    body) or waits for a traction WP.
-3. RC in mode F: the seam is mode A only (232n wall 1) (Q4).
+3. RC in mode F: the seam is mode A only (232n wall 1). **Q4 ruled 1 by the owner, 2026-12-16**
+   ("ok", to option 1 as stated): RC runs in mode A only in 232p; the drop weight (B2) is an implicit
+   transient gated on peak deflection; an explicit seam is its own later WP.
 4. Bond-slip between bar and concrete (232n is bonded; 232o is seam contact).
 5. Fragment-against-fragment contact inside one body: one velocity field, so separation is
    resolved to about a cell; multi-body contact (232m) acts between bodies only.
@@ -2736,13 +2738,13 @@ blocked.
 | # | Benchmark | Source | Compared | Band | Stage, mode |
 |---|---|---|---|---|---|
 | B1 | Notched plain beam in three-point bending (span 2.0 m, depth 0.2 m, width 0.05 m, notch half the depth) | Petersson, P.-E. (1981), *Crack growth and development of fracture zones in plain concrete and similar materials*, Report TVBM-1006, Lund Institute of Technology | load–deflection curve; peak load; work of fracture / ligament area | peak within ±10 % of the test mean; work of fracture within ±10 % of the reported G_f; at the three C5 grids | P, mode A (gated); mode F slow (reported) |
-| B2 | Drop-weight impact on RC beams (400 kg hammer, drop heights 0.15–1.2 m) | Fujikake, K., Li, B. & Soeun, S. (2009), "Impact response of reinforced concrete beam and its analytical evaluation", *J. Struct. Eng.* 135(8), 938–950 | maximum midspan deflection (gated); impact-force and deflection histories (reported) | max deflection within ±15 % at each drop height tested | R, mode A transient (Q4); the hammer is a second particle body, so in one velocity field it cannot rebound: only the deflection peak is gated |
+| B2 | Drop-weight impact on RC beams (400 kg hammer, drop heights 0.15–1.2 m) | Fujikake, K., Li, B. & Soeun, S. (2009), "Impact response of reinforced concrete beam and its analytical evaluation", *J. Struct. Eng.* 135(8), 938–950 | maximum midspan deflection (gated); impact-force and deflection histories (reported) | max deflection within ±15 % at each drop height tested | R, mode A transient (Q4 ruled 1); the hammer is a second particle body, so in one velocity field it cannot rebound: only the deflection peak is gated |
 | B3 | Projectile perforation of concrete slabs (ogive-nose steel projectile, 0.5 kg, 25.4 mm; slabs 610 × 610 × 178 mm, 48 MPa; 300–1060 m/s) | Hanchak, S. J., Forrestal, M. J., Young, E. R. & Ehrgott, J. Q. (1992), "Perforation of concrete slabs with 48 MPa (7 ksi) and 140 MPa (20 ksi) unconfined compressive strengths", *Int. J. Impact Eng.* 12(1), 1–7 | residual velocity against striking velocity | \|V_r − V_r,exp\| ≤ 0.10 V_s at each striking velocity above the ballistic limit | **blocked** with the admitted concretes (Q2 ruled 1); the band is registered now for the equation-of-state material WP the owner opens later. The slabs carried light reinforcement, usually omitted in simulations; 232p states which it does. |
 | (B4) | Spall tests on concrete by Hopkinson bar | Schuler, H., Mayrhofer, C. & Thoma, K. (2006), "Spall experiments for the measurement of the tensile strength and fracture energy of concrete at high strain rates", *Int. J. Impact Eng.* 32(10), 1635–1650 | spall strength and fracture energy | reported only: it needs rate dependence (Q2) | P, mode F |
 
 ### Order
 
-1. **Gate 0, the rulings:** Q1, Q2 and Q3 ruled (option 1 each, 2026-12-16); Q4–Q5 open (posted on this PR and #1075).
+1. **Gate 0, the rulings:** Q1–Q4 ruled (option 1 each, 2026-12-16); Q5 open (posted on this PR and #1075).
 2. **Gate 0b, the base:** 232n merged and the fork release after it (the owner's order: no code until
    phase 8 is in).
 3. **Round 1, in parallel.** 232p-C writes `tests/mpm_concrete_interface.md`: admission rows, the
