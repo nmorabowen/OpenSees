@@ -5182,6 +5182,12 @@ void* OPS_MumpsSolver() {
     int mumpsPrecision = 0;    // Ladruno WP-194: -precision single|double (-mixed)
     int mumpsRefine = 0;       // Ladruno WP-194: -refine k
     bool mumpsSawRefine = false;
+    // Ladruno WP-260g: -refine gmres and its options; mirrors SRC/tcl/commands.cpp
+    int mumpsGmres = 0;
+    int mumpsRuiz = 1;
+    double mumpsOmegaGuard = -1.0;   // < 0: MumpsParallelSolver::defaultOmegaGuard()
+    int mumpsRestart = 15;
+    bool mumpsSawGmresOpt = false;
     // Ladruno ADR43 P3a: loop guard was "> 2", which silently skipped parsing
     // when exactly one "-opt value" pair remained (the common openseespy
     // system('Mumps','-ICNTL14',n) spelling) — every option needed opt+value,
@@ -5254,11 +5260,46 @@ void* OPS_MumpsSolver() {
             mumpsPrecision = 1;    // Ladruno WP-194: alias of -precision single
             continue;
         } else if (strcmp(opt, "-refine") == 0) {
-            if (OPS_GetIntInput(&num, &mumpsRefine) < 0 || mumpsRefine < 0) {
-                opserr << "WARNING: -refine needs an integer >= 0\n";
+            // Ladruno WP-260g: an integer k (WP-194) or `gmres'. Read as text
+            // from any token type, so openseespy's int and str both parse.
+            if (OPS_GetNumRemainingInputArgs() < 1) {
+                opserr << "WARNING: -refine needs an integer >= 0 or gmres\n";
                 return 0;
             }
+            char refBuf[64];
+            const char* ref = OPS_GetStringFromAll(refBuf, (int)sizeof(refBuf));
+            if (ref != 0 && strcmp(ref, "gmres") == 0) {
+                mumpsGmres = 1;
+                mumpsRefine = 0;
+            } else {
+                char* end = 0;
+                long k = (ref != 0) ? strtol(ref, &end, 10) : -1;
+                if (ref == 0 || end == ref || *end != '\0' || k < 0 || k > 1000000) {
+                    opserr << "WARNING: -refine needs an integer >= 0 or gmres\n";
+                    return 0;
+                }
+                mumpsRefine = (int)k;
+            }
             mumpsSawRefine = true;
+        } else if (strcmp(opt, "-ruiz") == 0 || strcmp(opt, "-noRuiz") == 0) {
+            mumpsRuiz = (strcmp(opt, "-ruiz") == 0) ? 1 : 0;   // Ladruno WP-260g
+            mumpsSawGmresOpt = true;
+            continue;
+        } else if (strcmp(opt, "-omegaGuard") == 0) {
+            // Ladruno WP-260g: the one acceptance bound on omega (default 2^-12)
+            if (OPS_GetDoubleInput(&num, &mumpsOmegaGuard) < 0 ||
+                !(mumpsOmegaGuard > 0.0) || mumpsOmegaGuard > 1.0e300) {
+                opserr << "WARNING: -omegaGuard needs a positive finite value\n";
+                return 0;
+            }
+            mumpsSawGmresOpt = true;
+        } else if (strcmp(opt, "-gmresRestart") == 0 || strcmp(opt, "-maxGmres") == 0) {
+            // Ladruno WP-260g: Krylov dimension per GMRES restart (default 15)
+            if (OPS_GetIntInput(&num, &mumpsRestart) < 0 || mumpsRestart < 1) {
+                opserr << "WARNING: " << opt << " needs an integer >= 1\n";
+                return 0;
+            }
+            mumpsSawGmresOpt = true;
         } else if (strcmp(opt, "-ICNTL35") == 0) {
             if (OPS_GetIntInput(&num, &icntl35) < 0) {
                 opserr << "WARNING: failed to get icntl35\n";
@@ -5292,6 +5333,11 @@ void* OPS_MumpsSolver() {
         opserr << "WARNING: -refine applies to -precision single only\n";
         return 0;
     }
+    if (mumpsSawGmresOpt && mumpsGmres == 0) {   // Ladruno WP-260g
+        opserr << "WARNING: -ruiz/-noRuiz/-omegaGuard/-gmresRestart apply to "
+                  "-precision single -refine gmres only\n";
+        return 0;
+    }
 
 #ifdef _PARALLEL_INTERPRETERS
 #ifdef _MUMPS
@@ -5306,6 +5352,14 @@ void* OPS_MumpsSolver() {
 							 icntl35, cntl7,
 							 mumpsStats);
     solver->setPrecision(mumpsPrecision, mumpsRefine);   // Ladruno WP-194
+    if (mumpsGmres != 0) {                                // Ladruno WP-260g
+        if (mumpsOmegaGuard < 0.0)
+            mumpsOmegaGuard = MumpsParallelSolver::defaultOmegaGuard();
+        if (solver->setMixedOptions(mumpsGmres, mumpsRuiz, mumpsOmegaGuard, mumpsRestart) < 0) {
+            delete solver;
+            return 0;
+        }
+    }
     soe = new MumpsParallelSOE(*solver, matType);
 
     if (commColor >= 0) {

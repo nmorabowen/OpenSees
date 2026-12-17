@@ -570,6 +570,19 @@ if(MPI_FOUND)
      else()
        set (MUMPS_LIBRARIES "${MUMPS_DIR}/libdmumps.a;${MUMPS_DIR}/libmumps_common.a;${MUMPS_DIR}/libpord.a")
      endif()
+     # Ladruno WP-260g: a MUMPS prefix built with METIS ships the (renamed,
+     # mumps5_*) METIS library next to dmumps. Link it from there instead of the
+     # hand-added CMAKE_CXX_STANDARD_LIBRARIES the WP-194/P1 builds used. Absent
+     # (the default in-tree 5.5.1 PORD-only build) => nothing changes.
+     if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+       set(_ladruno_mumps_metis "${MUMPS_DIR}/metis.lib")
+     else()
+       set(_ladruno_mumps_metis "${MUMPS_DIR}/libmetis.a")
+     endif()
+     if(EXISTS "${_ladruno_mumps_metis}")
+       list(APPEND MUMPS_LIBRARIES "${_ladruno_mumps_metis}")
+       message(STATUS "Ladruno WP-260g: MUMPS METIS library = ${_ladruno_mumps_metis}")
+     endif()
 
      # Ladruno WP-194: mixed-precision MUMPS (`system Mumps -precision single`)
      # needs the single-precision arithmetic (libsmumps + smumps_c.h), which a
@@ -602,6 +615,25 @@ if(MPI_FOUND)
        list(PREPEND MUMPS_LIBRARIES "${_ladruno_smumps_lib}")
        list(APPEND MUMPS_FLAG _LADRUNO_SMUMPS)
        message(STATUS "Ladruno WP-194: single-precision MUMPS found -- system Mumps -precision single compiled in")
+       # Ladruno WP-260g: name what is linked. P1's binary could not be traced to
+       # an SMUMPS build (its script and its log disagreed on the library), so the
+       # configure log now records the exact files and the SMUMPS checksum.
+       file(MD5 "${_ladruno_smumps_lib}" _ladruno_smumps_md5)
+       message(STATUS "Ladruno WP-260g: SMUMPS library = ${_ladruno_smumps_lib} (md5 ${_ladruno_smumps_md5})")
+       message(STATUS "Ladruno WP-260g: MUMPS headers  = ${_ladruno_smumps_inc}")
+       # The in-tree OTHER/MUMPS/include (5.5.1) precedes MUMPS_INCLUDE_DIR on
+       # every include path, so an external MUMPS's dmumps_c.h is force-included:
+       # it pins the external mumps_c_types.h before smumps_c.h asks for it
+       # (ADR-194 section 5, "Header trap"; what the WP-194 and P1 builds did by hand).
+       if(EXISTS "${_ladruno_smumps_inc}/dmumps_c.h"
+          AND NOT "${_ladruno_smumps_inc}" STREQUAL "${PROJECT_SOURCE_DIR}/OTHER/MUMPS/include")
+         if(MSVC)
+           add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/FI${_ladruno_smumps_inc}/dmumps_c.h>")
+         else()
+           add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${_ladruno_smumps_inc}/dmumps_c.h>")
+         endif()
+         message(STATUS "Ladruno WP-260g: force-including ${_ladruno_smumps_inc}/dmumps_c.h")
+       endif()
      else()
        message(STATUS "Ladruno WP-194: no single-precision MUMPS -- system Mumps -precision single will be refused")
      endif()
