@@ -51,7 +51,9 @@ status: "fixed-by WP-1349"
   while Bilin reports the hardening slope, so Newton converges only linearly there (#1353; in
   the apeSees IMK portal frame, three steps take 18 to 22 iterations, ratio ~0.32). The
   committed stress may keep its sign, so such a row need not look like a crossing from
-  outside. (2) In the `deltaD >= 0` block, branch
+  outside. At step 0.0025 every zero crossing of the four test laws overshoots onto this
+  flat stretch (10 to 14 rows per law, one of them a kink, flat on one side), so the
+  misreport fixed above shows only at finer steps. (2) In the `deltaD >= 0` block, branch
   `cpPos <= dyPos`, the two `min(f1, f2)` cases lack the `ek = ekunload` reset that their
   `deltaD < 0` mirror has, so they misreport the tangent and can call `envHitsZero` on an
   unloading-line zero crossing. Fixing that changes stresses (#1352).
