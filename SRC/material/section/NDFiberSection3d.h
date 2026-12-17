@@ -93,6 +93,8 @@ class NDFiberSection3d : public SectionForceDeformation
     // AddingSensitivity:END ///////////////////////////////////////////
 
   protected:
+    // Ladruno WP-245: empty section with a caller-chosen classTag (for subclasses).
+    NDFiberSection3d(int tag, int classTag, int numFibers, double a, bool compCentroid);
     
     //  private:
     int numFibers, sizeFibers;                   // number of fibers in the section
@@ -109,7 +111,7 @@ class NDFiberSection3d : public SectionForceDeformation
 
     SectionIntegration *sectionIntegr;
 
-    static ID code;
+    static ID code; // ladruno-lint: thread-class-ok constant section codes, written only by constructors (WP-260f)
 
     Vector e;          // trial section deformations 
     Vector *s;         // section resisting forces  (axial force, bending moment)

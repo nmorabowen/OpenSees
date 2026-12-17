@@ -15,6 +15,8 @@ that explains it; the guides point into the ledgers, they do not replace them.
 | Adding or changing a material (`SRC/material/`) | [`.claude/skills/ladruno-new-material/SKILL.md`](.claude/skills/ladruno-new-material/SKILL.md) |
 | Changing the profiler or monitor viewers (`Ladruno_tools/`) | [`.claude/skills/ladruno-viewer-tools/SKILL.md`](.claude/skills/ladruno-viewer-tools/SKILL.md) |
 | Running or implementing the MPM program (WP-232, `/ladruno-mpm <wp>`) | [`.claude/skills/ladruno-mpm/SKILL.md`](.claude/skills/ladruno-mpm/SKILL.md) |
+| Running or implementing Solver & Wave Acceleration (WP-260, `/ladruno-solver-accel <wp>`) | [`.claude/skills/ladruno-solver-accel/SKILL.md`](.claude/skills/ladruno-solver-accel/SKILL.md) |
+| Dual numbers: templating a kernel, a dual tangent oracle, DDM by duals (WP-262…, `/ladruno-dual <wp>`) | [`.claude/skills/ladruno-dual/SKILL.md`](.claude/skills/ladruno-dual/SKILL.md) |
 
 The mechanical items are enforced by `python ci/check_quirk_patterns.py` (a
 static gate in `ladruno.yml`). When a quirk names a greppable pattern, add it
@@ -104,6 +106,31 @@ job ids or "resume here" notes. Something learned that must not be
 rediscovered graduates from an issue into a ledger quirk or a lint rule.
 Protocol, labels and templates: [Ladruno_internal/ISSUES.md](Ladruno_internal/ISSUES.md).
 
+## Waiting for CI — once, never poll
+
+Every wake-up re-reads the whole conversation, so in a long session each poll
+costs as much as a full turn. A 2026-12-13 usage audit found that CI waiting
+took about 7–10% of session usage, mostly through polling loops.
+
+- Read CI with the app's `ccd_pr` tools (`get_status`; `bind_pr` if the PR is
+  not listed). Turn on the PR's Auto-fix monitor where the app offers it: it
+  wakes the session only on a failure, a conflict or a review comment.
+- No `sleep`, no `for`/`until`/`while` loops over `gh pr checks`,
+  `gh pr view` or `gh run view`, and no repeated foreground checks.
+- When the next step needs green, start **one** background watch on the
+  actual Zone-A run, never `gh pr checks --watch`, which can exit before
+  Zone-A registers:
+  `RID=$(gh run list --commit <head-sha> --workflow ladruno.yml --limit 1 --json databaseId -q '.[0].databaseId'); gh run watch $RID --exit-status >/dev/null 2>&1; gh run view $RID --json conclusion`
+  (`run_in_background`). `--commit` pins the run to the head you pushed; an
+  empty `RID` means the run has not registered yet, so read `get_status`
+  later rather than looping. Start no second watch while one runs. A long local
+  build or test is the same: one background command, never `sleep N; cat <log>`.
+- A turn may end while every open PR has its monitor on or one watch running.
+  Never end a turn with a PR that nothing is watching. Check once at the start
+  of the next turn.
+- Past about 300k tokens of context, if only CI and landing remain, post the
+  handoff and leave the landing to a fresh session.
+
 ## Splash-banner feature list — keep it in sync
 
 The splash banner prints an active-feature list under the LADRUNO ASCII art.
@@ -113,7 +140,9 @@ The splash banner prints an active-feature list under the LADRUNO ASCII art.
 1. Add/edit a line in `Ladruno_scripts/banner_features.txt`.
 2. `python Ladruno_scripts/patch_banner.py` — regenerates the `FEATURES-START/END`
    blocks in `SRC/tcl/tclMain.cpp` and `SRC/interpreter/PythonModule.cpp`.
-3. Rebuild: `Ladruno_scripts\build.bat OpenSees OpenSeesSP OpenSeesMP`.
+3. Rebuild everything: `Ladruno_scripts\build.bat`. The feature list also lives in
+   `PythonModule.cpp`, so naming only the Tcl targets leaves `opensees.pyd` and
+   `openseesmp.pyd` printing the old list (rule 2 under Building).
 
 Every `shipped` implementations fragment should have a matching banner line
 (name it in the fragment's `banner:` and the gate checks it exists). (Banner art itself comes from `banner_ASCII.txt` → `BANNER-START/END`.)
@@ -124,12 +153,16 @@ Every `shipped` implementations fragment should have a matching banner line
 - `Ladruno_internal/` — build history / compilation journal; deep build and
   toolchain detail. See `BUILD_GOTCHAS.md` (env/runtime workarounds: Python 3.12
   ABI, batch traps, CMake-4.3 shadow, MUMPS, test bootstrap, installer DLL-lock)
-  and `WORKFLOW_GOTCHAS.md` (PR/CI/git traps on this fast-auto-merging fork:
+  and `WORKFLOW_GOTCHAS.md` (PR/CI/git traps on this fork:
   stranded commits, stale-PR "no checks", header stamp, vanilla footprint)
   and `ISSUES.md` (issues as shared memory: board, handoffs, labels).
 - `Ladruno_scripts/` — build, installer, banner, and test tooling.
 - `.claude/skills/` — the task guides above (tracked; the rest of `.claude/` is
   session scratch and stays ignored).
+- `.agents/skills/` — task guides for Gemini/Antigravity (the WP-260 critic,
+  `ladruno-solver-accel-critic`; tracked; the rest of `.agents/`, incl.
+  `.agents/worktrees/`, is ignored). The quirk lint's
+  `pointers` rule checks them like `.claude/skills/`.
 
 ## PRs and branches (ADR-87 D9/D10 — in force)
 

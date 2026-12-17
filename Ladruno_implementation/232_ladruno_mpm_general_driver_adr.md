@@ -103,6 +103,11 @@ first-class front and back end in apeGmsh. FE and MPM in one model is a later ph
 - **Database restart of particle state.** Refused while particles exist; it arrives with the restart
   test in phase 1.
 
+  > **Amendment (WP-301, 2026-12-14) to this non-goal.** No longer a non-goal in either mode. Mode A
+  > restarts since 232f (interface `tests/mpm_implicit_interface.md` §6); mode F restarts since
+  > WP-301 (#1221, PR #1298), with the `mpm contact` rows and tallies in the pack: see §5.2's
+  > amendment and `tests/mpm_interface.md` §6.9.
+
 ---
 
 ## 2. The field — twelve codes, and the licence map
@@ -195,7 +200,7 @@ limit that bounds its reuse, in its own words where it has them.
 | W11 | Recorders run inside `Domain::commit`, last; element `commitState()` return codes are dropped | G2P must precede recorders, and a G2P inside `commitState()` cannot fail the step | `Domain.cpp:2294-2423` |
 | W12 | `updateMaterialStage` and `parameter … material` reach materials only via `Domain::getElements()`; `MaterialStageParameter` stops at the first element that answers | mode-A particles are elements and are reached; mode-F particles only through the host's `parameter … pattern` target; `updateMaterialStage` stays blind to mode F — and none of the v1 materials answers it (`DruckerPrager.cpp:1063-1064` returns −1; its switch is `materialState`, `:1045`) | `MaterialStageParameter.cpp:60-81`; `MatParameter.cpp` (element walk) |
 | W13 | LadrunoRecorder's `GLOBAL_GP_COORDS` is a mesh-bound layout | a particle dataset is a new output, on both sides | `LadrunoRecorder.cpp` (review §14.2 F13) |
-| W14 | The WP-107 thread allowlist contains no soil model | `ManzariDafalias` refuses unconditionally (`:1235`); `LadrunoSANISAND` delegates (`:2758`); the allowlisted nD materials are `ElasticIsotropic` (3D, PlaneStrain2D) and `ASDConcrete3D` | allowlist on `origin/ladruno` |
+| W14 | The WP-107 thread allowlist contains no soil model. **Lifted by WP-258 (#1153, 2026-11-25)**: `DruckerPrager` (3D, PlaneStrain), `ManzariDafalias` / `LadrunoSANISAND` (IntScheme 1, 2, 129; with or without `-implex`) and `LadrunoHS` / HSSmall answer `ladrunoThreadSafeUpdate` and `ladrunoThreadSafeForm`, so mode F threads their particle material calls. Still serial: ManzariDafalias IntScheme 45 and 0/3–9, the RO family, NorSand, PDMY, PM4Sand | before WP-258, `ManzariDafalias` refused unconditionally (`:1235`) and `LadrunoSANISAND` delegated (`:2758`); the refusal's cause was `opserr` from a worker under openseespy (`258_thread_safe_soil_materials.md` §2.4) | allowlist on `origin/ladruno` |
 | W15 | `FE_Element` exits the process on an element with no DOFs, and `PlainHandler` builds an `FE_Element` for every Domain element, active or not | no zero-node element may sit in a Domain: the first analysis set up there kills the process. The explicit host is a `LoadPattern`, never an element | `FE_Element.cpp:126-129`; `PlainHandler.cpp:291-327` (other handlers unverified) |
 | W16 | `StaticAnalysis` exposes only `analyze(numSteps, flush)` — no `analyzeStep`, `getModel` or `checkDomainChange` — and has no sub-levels | quasi-static mode calls `analyze(1, false)` and flushes recorders itself | `StaticAnalysis.h:66`; `StaticAnalysis.cpp:128-236` |
 | W17 | A material's commit refusal cannot be undone: `Domain::commit` sees it after sibling points committed and aborts the analysis ("INCONSISTENT … aborted") | a refusal at particles aborts the run in both modes — no retry; no v1 material declares one (only `LadrunoConcrete3D`, `LadrunoHS`, `LadrunoSANISAND` do) | `Domain.cpp:2343-2355`; `LadrunoMaterialStatus.h:162-165` |
@@ -286,6 +291,29 @@ At the end of `mpm analyze`: `Domain::flushRecorders()` (it lives in `analyze()`
 
 **v1 refuses:** a Domain with free FE DOFs, a non-admitted material, database save or restore
 while particles exist, and `mpm` in OpenSeesSP / OpenSeesMP.
+
+> **Amendment (WP-301, 2026-12-14) — mode F saves and restores.** The database refusal is lifted in
+> mode F (#1221, PR #1298; design `301_mpm_modef_restart_design.md`, rulings in the WP-301 brief).
+> Mode F's particle materials live in the host (`mats`), not in Domain elements, so the host's
+> `sendSelf` sends them itself after its payload: `hdr(7)` = N, an `ID(2N)` of (classTag, dbTag)
+> under the payload's dbTag, then each material on its own kept dbTag (D1). The pack is version 6
+> in both modes: + the contact rows, the 15 tallies of `mpm debug contact` and the anti-locking
+> flags and counts (D2, Round-1 Q3). A pack below 6 restores with no rows and zero tallies; a pack
+> below 6 naming mode F is refused as corrupt, and a request for an older version from a mode-F
+> host or one with a row writes 6 with a WARNING (D3). The particle writer is not restored in
+> either mode: re-issue `mpm output` (D4). Mode F saves before its first step too; mode A still
+> refuses that, its materials being in the elements made at the first step (D5). SANISAND's
+> class-wide stage flag is re-asserted after the materials are received, because
+> `ManzariDafalias::recvSelf` overwrites it. Not packed: the last step's contact dumps and route
+> S's grid pressure (outputs of one step), and Parameters (`parameter … loadPattern <tag> …` is
+> re-issued after a restore, as for any OpenSees object). OpenSeesSP / MP stay refused.
+
+> **Amendment (WP-303, 2026-12-15) — the matrix-free solver restarts.** WP-298's matrix-free
+> mode-A driver never creates particle elements, so its materials live in the host and a save was
+> refused; once allowed, a restore would have resumed on the assembled solver (#1299). The pack is
+> version 7 in both modes: + `useMatrixFree`, every `MFConfig` field and the matrix-free counters,
+> and a matrix-free host sends its materials after the payload as mode F does (D1). A pack below 7
+> restores on the assembled solver with a WARNING (the owner's ruling on #1299: never silently).
 
 ### 5.3 Implicit and quasi-static mode — particle-as-element (A)
 
@@ -456,11 +484,11 @@ The plane-strain embedding is new work (the shipped lane is 3D-only).
 |---|---|---|---|---|---|---|---|
 | `ElasticIsotropic` | ThreeDimensional, PlaneStrain | yes | none | 232c | allowlisted (3D, PlaneStrain2D) | no | **admitted** |
 | `LadrunoJ2` | 232c | yes | none | 232c | not allowlisted → serial | only under `-autoRegularization` (`LadrunoJ2.cpp:352-356`), which the driver refuses at particles; with the global at 0 it falls back to its reference length | **admitted** |
-| `DruckerPrager` (UW, post-`31322a47a`) | ThreeDimensional, PlaneStrain (`DruckerPrager3D`, `DruckerPragerPlaneStrain`) | gated in the `-geom hypo` lane (ADR-79 §8–9) | `materialState` (`DruckerPrager.cpp:1045`, response 5); `updateMaterialStage` returns −1 (`:1063-1064`) | 232c | not allowlisted → serial | no | **admitted** |
+| `DruckerPrager` (UW, post-`31322a47a`) | ThreeDimensional, PlaneStrain (`DruckerPrager3D`, `DruckerPragerPlaneStrain`) | gated in the `-geom hypo` lane (ADR-79 §8–9) | `materialState` (`DruckerPrager.cpp:1045`, response 5); `updateMaterialStage` returns −1 (`:1063-1064`) | 232c | allowlisted (WP-258) | no | **admitted** |
 | `J2Plasticity` | — | — | none | yes (`J2Plasticity.h:137-139`) | not allowlisted | no | not in v1 (`LadrunoJ2` covers J2) |
 | concrete and steel length consumers | — | — | — | — | — | yes, through the global | not in v1 |
-| `LadrunoSANISAND` (IntScheme 1/2/129, `-implex`) | ThreeDimensional, PlaneStrain | gated in 232k (S1) | `mpm stage` walk, ids 1 and 5, `Elastic2Plastic` reset at every particle | class-wide `mElastFlag` (`ManzariDafalias.h:557`), guarded at `mpm analyze`, re-asserted on restart | not allowlisted → serial (W14) | no | **admitted (232k)**; mode F only on B-spline bases (K0) |
-| `LadrunoHS` / `HSSmall` | ThreeDimensional, PlaneStrain | gated in 232k (S1) | `mpm stage` walk, ids 1 and 13 | per-tag stage registry (`LadrunoHS.cpp:54-73`), shared by FE and MPM instances of a tag | not allowlisted → serial (W14) | no | **admitted (232k)**; `-sig0`/`-sig03` refused |
+| `LadrunoSANISAND` (IntScheme 1/2/129, `-implex`) | ThreeDimensional, PlaneStrain | gated in 232k (S1) | `mpm stage` walk, ids 1 and 5, `Elastic2Plastic` reset at every particle | class-wide `mElastFlag` (`ManzariDafalias.h:557`), guarded at `mpm analyze`, re-asserted on restart | allowlisted for IntScheme 1/2/129 and `-implex` (WP-258) | no | **admitted (232k)**; mode F only on B-spline bases (K0) |
+| `LadrunoHS` / `HSSmall` | ThreeDimensional, PlaneStrain | gated in 232k (S1) | `mpm stage` walk, ids 1 and 13 | per-tag stage registry (`LadrunoHS.cpp:54-73`), shared by FE and MPM instances of a tag | allowlisted (WP-258) | no | **admitted (232k)**; `-sig0`/`-sig03` refused |
 | NorSand, PDMY, PM4Sand | — | — | — | — | not allowlisted | no | later phase; NorSand after #896 |
 
 **Parameters and stages.** Mode A: particles are elements, so the stock element walks
@@ -480,6 +508,18 @@ right length.
 > **Amendment (232f, 2026-11-14) — Rayleigh at particle elements.** `alphaM` and `betaK` (current
 > tangent) are admitted. `betaK0` and `betaKc` are refused at `mpm analyze`: the initial and the
 > committed stiffness belong to an earlier support, which re-pointing replaces every step.
+
+> **Amendment (232l, 2026-11-19) — the table's two-phase column.**
+> - **Skeleton materials:** every admitted material in the table may be the skeleton of a
+>   two-phase body (`mpm twoPhase <body> …`, LadrunoUP's flags). The gates use ElasticIsotropic
+>   and DruckerPrager. SANISAND and HS are admitted but unrun as two-phase skeletons (R row 5;
+>   #1125).
+> - **Refused:** porous materials (PDMY, PIMY, FluidSolidPorous) are refused at particles.
+> - **Kinematics and statics:** hypo use as in the table (`mpm kinematics small` is optional).
+>   There are no new process statics.
+> - **Threads:** serial; no threaded two-phase path.
+> - **Stage walks:** these reach two-phase particles unchanged (232k). Route S also refreshes its
+>   cached drained pencil after each one.
 
 ---
 
@@ -869,7 +909,9 @@ Slice column: **S1** = slice 1; **P*n*** = phase *n* of §9.
 >     - the 3D mode-A legs (mode A's 1.3e-12 strain round-off, amplified by ModifiedEuler
 >       substepping);
 >     - the IntScheme-2 shear legs (outside the FE Gauss-point envelope; the Gauss points
->       themselves split onto different return-map branches).
+>       themselves split onto different return-map branches). The plane-strain mode-A leg
+>       holds on Windows (0.94) and misses on Linux only (Zone-A, from step 22): accepted under
+>       the same ruling, a strict xfail on Linux.
 >   - **S1 option legs pass**, including the `-implex` boundary-value leg (σ RMS 0.0186 ρgl0
 >     against 0.02). Under `-implex`, particle stress output shows the trial (equilibrated)
 >     stress, not the committed one (quirk).
@@ -901,6 +943,108 @@ Slice column: **S1** = slice 1; **P*n*** = phase *n* of §9.
 > - **Review of record (ADR-87 D4):** the Fable critic (AMEND; every finding fixed or ruled)
 >   and `/code-review high`.
 
+> **Amendment (232l kickoff, 2026-11-18) — phase 6's scope, its two routes and its gates, fixed
+> before any two-phase MPM number.** The brief is `wp-briefs.md` "232l" (decisions U1–U12, gates
+> T0–T12).
+>
+> - **Scope.** Saturated Biot u-p at single-point particles: ADR-71's zones I and II, one set of
+>   particles carrying the skeleton and the pore fluid. Unsaturated (ADR-86 D1, Track U),
+>   double-point particles and full Biot u-U (zone III) are out. Anura3D's double-point work stays
+>   papers-only (§2).
+> - **The two routes the §9 item names are both built and compared, one per mode.**
+>   - **Route E, mode A: stabilized equal-order, monolithic.** Grid nodes under a two-phase body
+>     carry a pressure DOF. Each particle adds Q, H, S and H̃ through the pure helpers of
+>     `LadrunoUPKernel.h` at its own (N, ∇N, V_p), with LadrunoUP's block placement and sign
+>     convention. With linear shapes and particles at the Gauss points, it must reproduce
+>     LadrunoUP Q4 / H8 exactly (gate T1). This is why route E reuses the kernel rather than
+>     writing a new one.
+>   - **Route S, mode F: semi-implicit.** Explicit MUSL for the skeleton, an implicit pressure
+>     solve on the active grid every step. Round 1 picks the scheme, with a written argument:
+>     either ADR-73's fixed-stress rate form, which the fork ships and has measured, moved onto the
+>     grid, or the fractional step of Berkeley geomechanics/mpm (MIT, source may be read). The
+>     chosen scheme gets a numpy oracle before any C++, as every new numeric has (§11).
+>   - Each route is gated on its own. The "versus" is reported: the TIMs first-settlement
+>     diagnostic, the checkerboard index, the cost per step and the time-step limit of each, so
+>     that the owner can choose the default afterwards.
+> - **The pressure lives on the particles.** Mode A resets the grid every step (W1), and so does
+>   mode F. Each particle therefore carries its pore pressure p (and ṗ for Newmark), projected to
+>   the grid and read back each step. Round 1 picks the projection and the update (incremental or
+>   total) against the oracle. The projection's own diffusion is measured and reported.
+> - **Consolidation is transient.** Mode A's quasi-static path admits `LoadControl` only, and a
+>   static solve sees no S or Qᵀ rate terms, so it cannot consolidate. Two-phase mode A therefore
+>   runs Newmark, as LadrunoUP does (`LadrunoUP.cpp:1450-1503`). A two-phase body under a static
+>   analysis is refused loudly.
+> - **References** are the closed forms (Terzaghi, Mandel, hydrostatics) and the fork's own
+>   LadrunoUP on the same grid, time step and integrator. They are never MPM. Mandel has no test
+>   in the tree today (ADR-86 O1), so 232l writes its closed form and its FE reference.
+> - **Serial.** Two-phase particles run on one thread in phase 6.
+> - **No contract change** beyond the additive pore-pressure field that `232a_mpm_contracts.md:636`
+>   reserves. The gates read p through `mpm` queries, and any apeGmsh reader work goes to T.
+
+> **Amendment (232l, 2026-11-19) — phase 6: two-phase particles.** The decisions, rulings and
+> gates are in `wp-briefs.md` "232l"; the design is `tests/mpm_twophase_interface.md` (P1–P13,
+> §7a–§7c); the results are in `232l_mpm_two_phase.md`; the final build is `cd503bdbb`.
+>
+> - **Shipped.** Saturated Biot u-p at single-point particles, in both modes.
+>   - **Route E (mode A).** Grid nodes carry ndf = ndm + 1 in a two-phase epoch. Each particle
+>     assembles LadrunoUP's blocks through `LadrunoUPKernel.h`, under Newmark only. T1 shows
+>     identity with LadrunoUP Q4/H8 when particles sit at the Gauss points (≤ 1.1e-15).
+>   - **Route S (mode F).** IMEX: an explicit skeleton, with the strain from the grid velocity v₁
+>     for two-phase particles (USL; the owner's consistency fix), and an implicit pressure
+>     [S* + Δt H + Δt² QᵀM⁻¹Q] p by Jacobi-PCG.
+>     - u weights are renormalised over the u-active nodes; light nodes below
+>       max(massCutoff, pressureCutoff) are dropped.
+>     - The run-time limit is s·Δt_d (the drained pencil), with s ≤ 0.5 by default and ≤ 0.7 warned.
+>     - Δt_d is cached per epoch and refreshed on a cell change, a stage walk, a parameter update,
+>       or after 100 steps.
+>   - **Shared.**
+>     - The particle pressure carrier P5a: FLIP on a consistent L2 projection, with a probe-guarded
+>       singularity refusal.
+>     - p-activity by the two-phase mass against `pressureCutoff`.
+>     - Per-component B-spline images.
+>     - `mpm pfix`, the rigid `mpm plate`, and `mpm traction`.
+>     - The q + π invariant, for fix 2's affine image on impervious B-spline faces under gravity.
+>     - The additive `PORE_PRESSURE` output field, and restart pack v5 (mode A).
+> - **Gates (final, `cd503bdbb`).**
+>   - T0 (oracle) ≤ 8.1e-12.
+>   - T2p Terzaghi on the particle-carried p, ≤ 0.0057 against 0.02.
+>   - T3 Mandel, peaks 1.081–1.086 against ≥ 1.039.
+>   - T4p hydrostatics ≤ 1.0e-4 against 0.01.
+>   - T5 CB_lap 0.134 (E) and 0.137 (S) against ≤ 0.3.
+>   - T6 route S Terzaghi and Mandel, 8/8.
+>   - T13 translation patch 8/8 (≤ 1.0e-13).
+>   - T8–T10 and T12 pass. T10: 24/24 single-phase legs bit for bit.
+>   - T11: IDENT turns the two-phase oracle 14/14 red; ZERO/SCALE 0.500/0.398.
+>   - The MPM suite: 526 passed, 0 failed.
+> - **Owner decisions** (all dated in `wp-briefs.md`):
+>   - Fix the particle-pressure carrier under new gates T2p/T4p after route E's first miss.
+>   - The fix-2 patch check gates the field, not the particle-carried value; the motion residual
+>     (6.0e-6) is recorded.
+>   - Route S's consistency fix, after the Mandel instability (ρ 1.00093 → 0.999999998).
+>   - **T7 is a recorded miss:** USL's stable step is 0.7× (gimp) / 0.8× (bspline2) the drained
+>     pencil, not 0.9×. Hence the 0.5 cap.
+> - **The route comparison** (reported; the default route is the owner's choice).
+>   - Both routes track LadrunoUP's first settlement within 5 %.
+>   - On a stiff fluid, the default `-stab auto 0.25` inflates it to about 2× the closed form in
+>     every route, LadrunoUP included. That is the TIMs effect, and it is an FE property, not an
+>     MPM one.
+>   - Cost per simulated second on T2's column: route S 29 / 83 ms and route E 30 / 103 ms
+>     (gimp / bspline2), against LadrunoUP's 3.2.
+>   - At the default cap, route S admits 0.707× the undrained pencil on the gated soil, so the
+>     semi-implicit route buys little step size on compressible-fluid decks.
+> - **Review of record (ADR-87 D4).**
+>   - A mid-WP Fable audit of the carrier found four contradictions.
+>   - The ready-flip Fable critic and `/code-review high` BLOCKED `d77caf8fd`: route S could not
+>     translate a two-phase body, because the orchestrator's §7c rule dropped light nodes without
+>     renormalising. The B-spline plate image was also not translation-consistent. Both were fixed
+>     and are gated by T13.
+> - **Limits and follow-ups.**
+>   - #1124: no fix-2 term in route S, refused (A7).
+>   - #1125: no drainage switch at particles; R row 5 not run.
+>   - #1126: a pressure-shape transient at the start of a mode-A translation.
+>   - #1127: the USL limit as a bound.
+>   - Porosity is constant; serial only.
+
 **Mutation gate (ADR-87 D2)**, through the fork's existing mechanism: a new family `MPM` in the
 `LADRUNO_MUTATE_FAMILY` list (`CMakeLists.txt`, a vanilla-ledgered line), in the options of
 `.github/workflows/ladruno_mutation.yml` and in `Ladruno_scripts/mutation_gate.py`; the mutant is
@@ -918,6 +1062,86 @@ admitted material observes it (`LadrunoJ2` reads the global only under `-autoReg
 which the driver refuses); its test arrives with the first admitted length consumer.
 
 ---
+
+> **Amendment (232m kickoff, 2026-12-04): phase 7's scope, its algorithm and its gates, fixed
+> before any contact MPM number.** The brief is `wp-briefs.md` "232m" (decisions K1–K10, gates
+> C0–C11).
+>
+> - **Scope.** Body-to-body frictional contact (§3 S7) in mode F only, 2D plane strain and 3D, with
+>   every shape function the engine ships. Mode A keeps its refusal; implicit contact is decided
+>   with phase 8's seam. Route S (two-phase) refuses contact, as it refuses walls. Rigid bodies stay
+>   grid conditions (`wall`, `gridvel`).
+> - **Opt-in, bit-identical when off.** `mpm contact <bodyA> <bodyB> -mu <μ>`, one row per pair. A
+>   body named in a row gets its own nodal field. Every other body shares the common field, as
+>   today. With no row the existing single-field path runs unchanged, serial and threaded.
+> - **The algorithm** is the multi-velocity grid of Bardenhagen, Brackbill & Sulsky (2000) and
+>   Huang et al. (2011), as revised by the Round-1 rulings (`wp-briefs.md` "232m"):
+>   - Each field runs its own P2G, image folds, grid update and conditions.
+>   - At a node shared by two contacting fields: the centre-of-mass velocity, the approach test
+>     (v_b − v_cm)·n_b > 0, then the normal relative velocity is removed and the tangential part is
+>     reduced in the impulse form that `mpm wall` already uses: red = min(μ|Δv_n|, |Δv_t|).
+>   - The correction is an equal and opposite momentum exchange, applied after the conditions on
+>     the grid update and again (no-penetration only) on the second projection.
+>   - The normal is the larger of the two bodies' mass gradients, G = Σ m_p ∇S_ip, signed, with
+>     their difference only on an exact tie (K4′). It is symmetric under a swap of labels. The
+>     difference normal first proposed tilted 18° at a sliding block's corners and cut the incline
+>     slide by 43 % in the prototype, so it was replaced before any engine number.
+>   - The node's conditions are re-applied after the correction (K3a), and local damping acts on
+>     the net, post-contact force (K3′).
+> - **Known limits in v1, stated now.**
+>   - Contact uses the velocity criterion only, with no gap check, so it switches on about one
+>     cell early. The early-contact distance is reported, and a displacement criterion is a
+>     follow-up.
+>   - A node where three or more contacting fields carry mass is refused loudly, and the step fails.
+>     So is a node where a contact field meets a field it has no `mpm contact` row with (K6a), since
+>     those bodies would otherwise pass through each other silently.
+> - **Threads.** Per-field arrays are field-major. The WP-253 gather is filtered by field and keeps
+>   ascending particle order, so 1/2/4/8 threads stay bit-identical to 1 thread by construction.
+> - **References** are closed forms (the incline slide 0.97678 m, Hertz), the numpy oracle written
+>   from `tests/mpm_contact_interface.md` alone, and the fork's FE contact on the same geometry,
+>   never MPM. The oracle match (C0) and off-path bit-identity (C1) are the first contact numbers.
+> - **No contract change.** Body ids already exist in Contracts 1 and 2. Contact impulses and
+>   dissipated work are read through `mpm debug contact`. There is no restart with contact in v1:
+>   mode F refuses `database` save (§5.2) and mode A refuses contact, so the restart pack is
+>   unchanged. Mode-F restart with contact is a follow-up.
+
+> **Amendment (232m, 2026-12-14): the contact step as built, and its known limits.** PR #1220.
+> The spec is `tests/mpm_contact_interface.md`, frozen at `9534c9769` and amended twice before
+> the code that uses each amendment. The engine is `LadrunoMPMContact.h`.
+>
+> - **As built, beyond the kickoff text.**
+>   - *The gap check is in v1* (spec Amendment 1, K5′, `44f6b5933`). The velocity criterion alone
+>     engaged pair nodes 0.6–1.5 h early in C5 and 2.3–3.0 h along C3's 45° line, so a pair node
+>     is corrected only if it approaches **and** the particle extents meet: with
+>     l_p = Σ|n_a|·lp_pa, d = min_B(x·n − l_p) − max_A(x·n + l_p) ≤ 0 at t_n, over the node's
+>     entries and its slaved ghosts' (reflected about the face). The second projection reuses the
+>     gap verdict and tests approach afresh. The kickoff limit "no gap check, about one cell
+>     early" no longer holds.
+>   - *Fixed components leave the normal* (Amendment 2, K4″, `60b8a0ef7`). On a `fix` symmetry
+>     plane the K4′ normal lay almost in the plane and v_rn ≈ 0, so the plane's nodes were never
+>     corrected (0.14 h overlap); the held components are now zeroed in both gradients first.
+>   - Mode A, route S and the WP-298 matrix-free driver all refuse a row at `mpm analyze`.
+> - **Gates.** C0, C1 (T10 bit for bit on Windows), C2, C4, C5, C6–C11 pass on their registered
+>   bands. Two rulings were made after a miss, before the reruns that used them:
+>   - *C3:* the registered clause "contact's restitution exceeds single-field's" **missed**
+>     (contact e 0.886 / 0.899 against single-field 0.944 / 0.929 at R/8, R/16). The diagnosis is
+>     that its premise was wrong. Frictionless elastic discs rebound with e < 1 because vibration
+>     stays trapped, and single-field MPM's shared field cushions the impact over about 2 h, so it
+>     is no reference for e. Replacement gates: separation without bonding, e converging
+>     (|e16 − e8| ≤ 0.5 |e8 − e4|), and an energy guard of ±0.05 set after the +2.7 % at R/16 was
+>     seen. They pass, and the miss stands as reported.
+>   - *C5, K-C5s:* the a/16 equilibrium (band 0.02, unchanged) is read once the run is
+>     quasi-static (|ΔP/Pt| < 0.002 over a 1000-step block and |v_cm,y| < 1e-3 m/s, cap
+>     3 × steps). The earlier P 0.938 was read while the cylinder still sank at 0.0136 m/s; settled,
+>     P is 0.989.
+> - **Known limits in v1.**
+>   - Restitution and the end energy grow with refinement under contact
+>     (E_end/E0 0.949 / 1.009 / 1.027 at R/4, R/8, R/16): #1224.
+>   - K6 / K6a stand: three contacting fields at a node, or two unjoined ones, refuse the step.
+>   - Explicit only; implicit contact is phase 8's seam. No restart with contact.
+>   - Cost: ×1.06–×1.22 per particle-step against the single-field path (C11, esmeralda).
+>   - The early-contact distance (R row, 3.03 h at R/4) was measured before K5′ and is superseded;
+>     it was not re-measured with the gap check.
 
 ## 9. The first slice and the phase order
 
@@ -1090,6 +1314,68 @@ ADR-88).
   SANISAND and HS admitted at particles; SANISAND mode F only on B-spline bases (the K0 gimp
   miss, owner's decision); the K0p plastic meter passes on every admitted leg; S1 (3D mode A,
   IntScheme-2 shear) and S2 are owner-accepted misses; S3 SANISAND reported only. Found #1109–#1112.
+- **2026-11-18** — #1108 merged as cfe478254 (head 65708be90). Zone-A at ffec57a09 was red on two
+  tests: a scheme-3 admission test spent ManzariDafalias' once-per-process warning latch (now in a
+  child process), and the IntScheme-2 plane-strain mode-A shear leg missed on Linux only (owner-
+  accepted under the IntScheme-2 ruling).
+  - **Release note** (shipped: 232i + 232j in `ladruno-v20261118` at 3e738308c, 232k in
+    `ladruno-v20261118b` at cfe478254):
+    - `mpm grid … -basis bspline2 | bspline3`: quadratic and cubic B-spline bases, with images
+      behind `fix` faces; `mpm particleBodyForce`, `mpm particleVelocity` (232i, #1099).
+    - `mpm antiLocking off | fbar`: the cell-centre F-bar on the step increment, modes F and A;
+      symmetric systems refused with `fbar`; mode-A restart pack 3 (232j, #1105).
+    - Soil particles: `LadrunoSANISAND` (IntScheme 1, 2, 129; `-implex`) and `LadrunoHS` /
+      `-smallStrain`, serial; `mpm stage <matTag> <s>`; `mpm gridvel … affine | translate |
+      profile`; SANISAND in mode F only on B-spline bases; mode-A restart pack 4 (232k, #1108).
+    - Behaviour changes: mode F now applies `gridvel` in both projections and refuses `pforce`,
+      both of which it used to accept and ignore (#1109); restart packs older than 4 are refused
+      when the model has soil particles.
+- **2026-11-18** — 232l (phase 6, two-phase particles) kicked off: saturated Biot u-p at
+  single-point particles; route E (stabilized equal-order, monolithic, mode A) and route S
+  (semi-implicit, mode F), each gated on its own, compared in a reported row (amendment
+  "232l kickoff", after the 232k amendment).
+- **2026-11-19** — 232l closed (amendment "232l, 2026-11-19", after the kickoff amendment): routes
+  E and S shipped; T2p/T4p after the owner's carrier decision; T7 a recorded miss with the 0.5 cap;
+  the review of record blocked `d77caf8fd` (route-S translation), fixed and gated by T13 on
+  `cd503bdbb`. Follow-ups #1124–#1127. #1116 merged as ae3e57ad6 (head 45bffc7d0) after test-only
+  Linux fixes (T0 record tolerance rel 1e-10; T10 bit for bit on the Windows baseline, rel 1e-8 on GCC).
+- **2026-11-22** — WP-244 (#1136, the fix for #1112; not a §9 phase). The rough rigid footing of
+  232f, 232j L3/L4 and 232k S3 lost the soil before each node row joined (q collapsed from s/h ≈ 0.75
+  to 1). `translate` is not the fix: these boxes are unbounded above, so it selects the same rows as
+  `track`. The fix starts the footing box's lower bound at −h/2, still `track y`. There is no C++
+  change and no command changes meaning. Runs that end before s = h/2 are bit-identical.
+  - HS S3 now runs to s = 2h at r2 and r3 with no step drop above 4 % (55 % and 92 % before).
+  - Records changed: S3 HS r3, L3 r3, L4 r2 and L4 r3, accepted by the owner on 2026-11-22. Every
+    band is unchanged.
+  - #1107's MPM half: on 232j's own build configuration (apt MKL, which reproduces its record bit for
+    bit), the L4 r3 stop moves from s/h 0.75 to 1.02, then the DP stagnation stops it. L4 r3 stays
+    a miss; its record and `L4_R3_MISS` now describe the stop at t = 74.
+  - Review of record: the Fable critic (AMEND, applied). Results: `244_mpm_footing_track.md`.
+- **2026-11-23** — WP-249 (#1143, MPM hardening before phase 7; not a §9 phase). #1095 not
+  reproduced (6 runs at N = 1e5, 8 threads, on `c45af1407`, the crashing `9db5803f6`, and a
+  debug-symbols build under a crash catcher on r2's cut path; one of these hit its 2 h timeout); no defect found on the cut path.
+  #1095 stays open with a deterministic guard test that has no mutation evidence (owner,
+  2026-11-23). #1110 narrowed: `mpm traction` is a grid-face, GIMP-only load; on S2 it gives
+  0.108 (HS) and 0.033 (SANISAND) against 0.03, with no gated number changed. Done: #1103 item 2
+  (restart pack v1) and #1106 items 2, 4, 5. Results: `249_mpm_hardening.md`.
+- **2026-11-24** — WP-253 (#1147, MPM performance and #1097; not a §9 phase). Mode F's transfer
+  loops thread on `ladrunoThreads`, bit-identical to 1 thread (node-centric gather); materials
+  that are not Form-safe keep their serial calls. 3D `gimp` elastic 10⁵: S(8) = 5.00 (target 4.0).
+  Miss for the owner: 2D DruckerPrager S(8) 1.27–1.31 against 1.4 (serial material, 61–65 % of
+  the step). #1096/#1098 do not dominate; no #1095 crash. Regression check `mpm_bench/regress.py`.
+  Results: `253_mpm_performance.md`.
+- **2026-11-25** — WP-258 (#1153, thread-safe soil materials; not a §9 phase). W14 lifted:
+  DruckerPrager, ManzariDafalias / LadrunoSANISAND (IntScheme 1, 2, 129, `-implex`) and
+  LadrunoHS / HSSmall join the WP-107 allowlist (Update and Form), so mode F threads their
+  particle material calls. Every threaded result is bit-identical to 1 thread, FE and mode F,
+  at 2/4/8 threads, including shuffled orders. The WP-107 ManzariDafalias worker segfault was
+  `opserr` → `PythonStream` → CPython from a thread with no Python thread state (fixed in
+  `PythonStream.h`). Absorbs WP-239 (#1129). Results: `258_thread_safe_soil_materials.md`.
+- **2026-12-14** — WP-301 (#1221, PR #1298; not a §9 phase). Mode F's database restart, with the
+  contact rows and tallies: pack v6, the host sends its particle materials, D3's refusal and
+  upgrade, a save before the first step. Amendments at §1 and §5.2; spec `tests/mpm_interface.md`
+  §6.9; gates `tests/test_ladruno_mpm_modef_restart.py`; mutants `RSTFRESH`, `RSTNOTALLY`,
+  `RSTNOROWS` (MPM codes 7-9).
 
 ---
 

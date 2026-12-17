@@ -2339,6 +2339,7 @@ features:
       - tests/test_ladruno_mpm_soil_refusal.py         # WP-232k: W17 refusal abort (classic Tcl deck)
       - tests/test_ladruno_mpm_soil_restart.py         # WP-232k: restart pack 4, stage flag re-asserted
       - tests/test_mpm_soil_reference.py               # WP-232k: the FE reference records' own checks
+      - tests/test_ladruno_mpm_wp253_threads.py        # WP-253: mode F at 2/4 threads == 1 thread bit for bit; loop guard; failures; classic Tcl
     tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside the pytest files -- tests/ladruno_mpm_harness.py writes one deck per case, and test_ladruno_mpm_lifecycle.py carries the refusal / loadPattern-stage deck)
     zone_b: []
     core_files:
@@ -2394,3 +2395,247 @@ features:
       point with the geometric term, lumped mass, alphaM / betaK Rayleigh; G2P
       batched at the last particle commit (ADR 232 §5.3 amendment). Database
       restart through the broker in mode A.
+
+  - feature: LadrunoNDFiberSection3d
+    classtag: 33001          # SEC_TAG family; per-registry band (33001 is independently MAT_TAG_LadrunoRebarBuckling, ELE_TAG_BezierTet10, ... — no collision)
+    tag_symbol: SEC_TAG_LadrunoNDFiberSection3d
+    pr: 1137
+    feature_class: material
+    required_tiers: [T0, T1]
+    pytest: tests/test_ladrunoNDFiberSection3d.py
+    tests:
+      - tests/test_ladrunoNDFiberSection3d.py
+      - tests/test_ladrunoNDFiberSection3d_cpp.py
+    tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside tests/test_ladrunoNDFiberSection3d.py::test_classic_tcl_engine_gives_the_same_section)
+    zone_b: []
+    core_files:
+      - SRC/classTags.h
+      - SRC/material/section/NDFiberSection3d.h
+      - SRC/material/section/NDFiberSection3d.cpp
+      - SRC/material/section/CMakeLists.txt
+      - SRC/material/section/Makefile
+      - SRC/Makefile
+      - SRC/interpreter/OpenSeesSectionCommands.cpp
+      - SRC/material/section/TclModelBuilderSectionCommand.cpp
+      - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
+    dispatch: {tcl: true, functionMap: true}
+    status: active
+    notes: >
+      WP-245 (program #1131, rcbf-3). NDFiber 3D section with a chosen shear-strain
+      profile: `-shearProfile uniform [-alpha a]` (the stock sqrt(alpha) rule) or
+      `-shearProfile parabolic -shearDepth hy hz [-shearResultant modelC|conjugate]`
+      (Model C's 1.5(1-(2y/h)^2); modelC V = sum tau A, unsymmetric, k = 1;
+      conjugate V = sum tau phi A, symmetric, k -> 6/5). Thin subclass of the stock
+      NDFiberSection3d through a protected classTag constructor. Shear map in the
+      header-only LadrunoFiberShearKernel.h, gated in g++ (rc_section_gpp.cpp).
+      Not wired into SRC/runtime (OpenSeesRT), which this fork does not build.
+
+  - feature: LadrunoUniaxialFiber
+    classtag: 33030          # ND_TAG family
+    tag_symbol: ND_TAG_LadrunoUniaxialFiber
+    pr: 1137
+    feature_class: material
+    required_tiers: [T0, T1]
+    pytest: tests/test_ladrunoNDFiberSection3d.py
+    tests:
+      - tests/test_ladrunoNDFiberSection3d.py
+      - tests/test_ladrunoUniaxialFiber_dowel.py   # WP-257
+      - tests/test_ladrunoDowel_cpp.py             # WP-257
+    tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside tests/test_ladrunoNDFiberSection3d.py::test_classic_tcl_engine_gives_the_same_section)
+    zone_b: []
+    core_files:
+      - SRC/classTags.h
+      - SRC/material/nD/CMakeLists.txt
+      - SRC/interpreter/OpenSeesNDMaterialCommands.cpp
+      - SRC/material/nD/TclModelBuilderNDMaterialCommand.cpp
+      - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
+    dispatch: {tcl: true, functionMap: true}
+    status: active
+    notes: >
+      WP-245 (program #1131, rcbf-3). A UniaxialMaterial as an NDFiber beam fibre
+      (BeamFiber order 3, BeamFiber2d order 2; other views refused): axial strain
+      drives the uniaxial law, zero shear stress and stiffness (no dowel, as Model
+      C), so reinforcing bars sit in the same NDFiber / LadrunoNDFiber section as
+      the concrete. `nDMaterial LadrunoUniaxialFiber $tag $uniTag [-rho rho]`.
+      WP-257: opt-in `-dowel $fc $fy $db $ls [-dowelK kd] [-dowelSlip su] [-dowelDecay Cd]`, dowel
+      shear of the bar (Dulacska / Vintzeleou-Tassios capacity cut by the axial
+      stress, origin-oriented secant, optional cyclic decay on the re-slip), law in LadrunoDowelKernel.h (g++ gate
+      tests/_testbed/dowel_gpp.cpp).
+
+  - feature: LadrunoMCFTStrip
+    classtag: 33031          # ND_TAG family
+    tag_symbol: ND_TAG_LadrunoMCFTStrip
+    pr: 1149
+    feature_class: material
+    required_tiers: [T0, T1]
+    pytest: tests/test_ladrunoMCFTStrip.py
+    tests:
+      - tests/test_ladrunoMCFTStrip.py
+      - tests/test_ladrunoMCFTStrip_cpp.py
+      - tests/test_ladrunoMCFTStrip_cyclic.py
+      - tests/test_ladrunoMCFTStrip_cyclic_cpp.py
+    tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside tests/test_ladrunoMCFTStrip.py::test_classic_tcl_engine_gives_the_same_section)
+    zone_b: []
+    core_files:
+      - SRC/classTags.h
+      - SRC/material/nD/CMakeLists.txt
+      - SRC/interpreter/OpenSeesNDMaterialCommands.cpp
+      - SRC/material/nD/TclModelBuilderNDMaterialCommand.cpp
+      - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
+    dispatch: {tcl: true, functionMap: true}
+    status: active
+    notes: >
+      WP-254 (program #1131). The Model C MCFT strip as an NDFiber beam fibre
+      (BeamFiber order 3, BeamFiber2d order 2; other views refused): rotating 2D
+      MCFT membrane with ONE condensed transverse strain eps_y balanced against
+      smeared ties, Model C's root rule (81-point scan nearest the committed root,
+      60 halvings), elastic uncoupled gamma_xz, forward-difference condensed
+      tangent. Law header-only in LadrunoMCFTKernel.h, gated in g++
+      (mcft_strip_gpp.cpp) bit-identical to the numpy reference.
+
+  - feature: LadrunoMCFTSteel
+    classtag: 33004          # MAT_TAG family (uniaxial); 33004 is independently ND_TAG_LadrunoCohesiveHingeBiaxial — per-registry
+    tag_symbol: MAT_TAG_LadrunoMCFTSteel
+    pr: 1149
+    feature_class: material
+    required_tiers: [T0, T1]
+    pytest: tests/test_ladrunoMCFTStrip.py
+    tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside tests/test_ladrunoMCFTStrip.py::test_classic_tcl_engine_gives_the_same_section)
+    zone_b: []
+    core_files:
+      - SRC/classTags.h
+      - SRC/material/uniaxial/CMakeLists.txt
+      - SRC/interpreter/OpenSeesUniaxialMaterialCommands.cpp
+      - SRC/material/uniaxial/TclModelBuilderUniaxialMaterialCommand.cpp
+      - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
+    dispatch: {tcl: true, functionMap: true}
+    status: active
+    notes: >
+      WP-254 (program #1131). Model C's bar law: elastic, plateau, quadratic
+      hardening, fracture at total strain esu; elastic unloading from a committed
+      plastic strain clipped to the backbone of each sign, no Bauschinger. For the
+      bars of a LadrunoMCFTStrip section through LadrunoUniaxialFiber.
+
+  - feature: LadrunoAEMInterface2D
+    classtag: 33027          # ELE_TAG family (Domain-native 2D AEM rigid-block interface)
+    tag_symbol: ELE_TAG_LadrunoAEMInterface2D
+    pr: 1306
+    feature_class: element
+    required_tiers: [T0, T1]
+    pytest: tests/test_ladrunoAEM_2d.py
+    tests:
+      - tests/test_ladrunoAEM_2d.py
+      - tests/test_ladruno_aem_minor4.py
+    tcl: WAIVED(Python-first Domain-native AEM interface; Tcl dispatch wired via OpenSeesElementCommands)
+    zone_b: []
+    core_files:
+      - SRC/classTags.h
+      - SRC/element/ladrunoAEM/LadrunoAEMInterface2D.h
+      - SRC/element/ladrunoAEM/LadrunoAEMInterface2D.cpp
+      - SRC/element/ladrunoAEM/LadrunoAEMKernel2D.h
+      - SRC/element/ladrunoAEM/OPS_LadrunoAEMInterface2D.cpp
+      - SRC/element/CMakeLists.txt
+      - SRC/recorder/Ladruno_AEMResults.h
+      - SRC/recorder/Ladruno_AEMResults.cpp
+      - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
+    dispatch: {tcl: true, functionMap: true}
+    status: active
+    notes: >
+      Applied Element Method (AEM) 2D Domain-native block-pair interface element
+      (Mode A): concrete normal/shear spring bank with Maekawa cracking/crushing
+      and optional rebar springs (Menegotto-Pinto / Bilin), rigid-body kinematics
+      between two 3-DOF Domain block nodes, Contract 2 minor-4 diagnostics
+      (CRACK_WIDTH, FORCE, STATE_CODE, rebar strain/stress/state) via LadrunoRecorder.
+
+  - feature: LadrunoAEMInterface3D
+    classtag: 33028          # ELE_TAG family (Domain-native 3D AEM rigid-block interface)
+    tag_symbol: ELE_TAG_LadrunoAEMInterface3D
+    pr: 1306
+    feature_class: element
+    required_tiers: [T0, T1]
+    pytest: tests/test_ladrunoAEM_3d.py
+    tests:
+      - tests/test_ladrunoAEM_3d.py
+      - tests/test_ladruno_aem_minor4.py
+    tcl: WAIVED(Python-first Domain-native AEM interface; Tcl dispatch wired via OpenSeesElementCommands)
+    zone_b: []
+    core_files:
+      - SRC/classTags.h
+      - SRC/element/ladrunoAEM/LadrunoAEMInterface3D.h
+      - SRC/element/ladrunoAEM/LadrunoAEMInterface3D.cpp
+      - SRC/element/ladrunoAEM/LadrunoAEMKernel3D.h
+      - SRC/element/ladrunoAEM/OPS_LadrunoAEMInterface3D.cpp
+      - SRC/element/CMakeLists.txt
+      - SRC/recorder/Ladruno_AEMResults.h
+      - SRC/recorder/Ladruno_AEMResults.cpp
+      - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
+    dispatch: {tcl: true, functionMap: true}
+    status: active
+    notes: >
+      Applied Element Method (AEM) 3D Domain-native block-pair interface element
+      (Mode A): 2D face-quad grid of 3D concrete springs + optional 3D rebar
+      springs between two 6-DOF Domain block nodes, exact SO(3) quaternion
+      orientation tracking (qCommit_), Contract 2 minor-4 diagnostics via
+      LadrunoRecorder.
+
+  - feature: LadrunoAEMPattern
+    classtag: 33028          # PATTERN_TAG family (per-registry; 33028 is independently ELE_TAG_LadrunoAEMInterface3D)
+    tag_symbol: PATTERN_TAG_LadrunoAEM
+    pr: 1306
+    feature_class: pattern
+    required_tiers: [T0, T1]
+    pytest: tests/test_ladrunoAEM_2d.py
+    tests:
+      - tests/test_ladrunoAEM_2d.py
+      - tests/test_ladruno_aem_minor4.py
+      - tests/test_aem_contracts.py
+    tcl: WAIVED(Python-first fast-path Mode-F 2D AEM driver; Tcl dispatch wired via OpenSeesCommands)
+    zone_b: []
+    core_files:
+      - SRC/classTags.h
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMPattern.h
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMPattern.cpp
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMIO.h
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMIO.cpp
+      - SRC/domain/pattern/ladrunoAEM/OPS_LadrunoAEM.cpp
+      - SRC/domain/aem/LadrunoAEMContact2DKernel.h
+      - SRC/domain/pattern/CMakeLists.txt
+      - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
+    dispatch: {tcl: true, functionMap: true}
+    status: active
+    notes: >
+      Frozen Mode-F 2D explicit AEM oracle and fast-path driver: self-contained
+      velocity-Verlet rigid-block integration, concrete/rebar interfaces, 2D
+      polygon-polygon contact kernel, and Contract 2 minor-3 .ladruno output
+      (with removedEnergy_ tracking for RES continuity).
+
+  - feature: LadrunoAEMPattern3D
+    classtag: 33029          # PATTERN_TAG family (frozen Mode-F 3D AEM oracle & fast path)
+    tag_symbol: PATTERN_TAG_LadrunoAEM3D
+    pr: 1306
+    feature_class: pattern
+    required_tiers: [T0, T1]
+    pytest: tests/test_ladrunoAEM_3d_mode_f.py
+    tests:
+      - tests/test_ladrunoAEM_3d_mode_f.py
+      - tests/test_ladruno_aem_minor4.py
+      - tests/test_aem_contracts.py
+    tcl: WAIVED(Python-first fast-path Mode-F 3D AEM driver; Tcl dispatch wired via OpenSeesCommands)
+    zone_b: []
+    core_files:
+      - SRC/classTags.h
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMPattern3D.h
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMPattern3D.cpp
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMIO.h
+      - SRC/domain/pattern/ladrunoAEM/LadrunoAEMIO.cpp
+      - SRC/domain/pattern/ladrunoAEM/OPS_LadrunoAEM.cpp
+      - SRC/domain/aem/LadrunoAEMContact3DKernel.h
+      - SRC/domain/pattern/CMakeLists.txt
+      - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
+    dispatch: {tcl: true, functionMap: true}
+    status: active
+    notes: >
+      Frozen Mode-F 3D explicit AEM oracle and fast-path driver: SO(3) quaternion
+      Verlet rigid-block integration, 3D face-quad interfaces, 3D SAT/clipping
+      polyhedral contact kernel, and Contract 2 minor-3 .ladruno output (with
+      removedEnergy_ tracking for RES continuity).
