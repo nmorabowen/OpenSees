@@ -75,6 +75,75 @@ different command name plus the flags. Class tags 33019 / 33020 / 33021 (base / 
 > (`tests/test_ladruno_sanisand_integrator.py::test_tantype_does_not_change_the_converged_answer`).
 > The second measurement is the one that warrants moving a default.
 
+> [!warning] The tangent default moved again, as of WP-278 (owner, 2026-12-01 and 2026-12-03): **the dual tangent, with a safe first step**
+> A deck that does not name `-dualTangent` now runs mode 2, "default", wherever the dual can act --
+> `IntScheme` 1 or 2, `TanType 2`, no `-implex`, and not `IntScheme 2` under `-cppmTangent vanilla`.
+> Mode 2 is the dual tangent (the exact derivative of the executed ModifiedEuler substep chain on
+> IntScheme 1, the implicit-function tangent at the CPPM root on IntScheme 2, capped at 3 ||Ce||,
+> above which it is the continuum `mCep`), except in the safe step, where it hands out what
+> `-dualTangent off` hands out: the safe step covers each point's first real plastic step after the
+> flip, and the retry after any failed analysis step (Static, DirectIntegration, VariableTimeStep,
+> `mpm analyze`). A point with no stage-0 commit never takes it -- that includes elements added
+> after the flip (staged construction), whose first plastic step runs on the dual. Elsewhere the default is
+> quietly off (no refusal). The construction echo names the mode
+> (`-dualTangent default (dual with a safe first step) (WP-278 ...)`). It is unsymmetric, as
+> TanType 2 was: the unsymmetric-system rule above is unchanged.
+>
+> Why: on the SFIM model (9,248 SANISAND elements) a run on `mCep_Consistent` reached a DIFFERENT
+> load path, -29 % settlement at step 20 against a 1e-8 reference (#1215, cause not proven); the
+> dual and TanType 1 agreed with it. On the three standard decks of
+> `tests/_testbed/sanisand_newton_count.py` (old default vs dual, total Newton iterations, failed
+> steps in brackets): cube_mono 4040 (4) vs 334 (0); cube_cyc 2183 (2) vs 346 (0); footing 325 (1)
+> vs 109 (0). The safe step exists because an explicit `-dualTangent on` failed the first push after
+> the flip on a staged footing, where `off` ran (Windows build; on that knife-edge deck which tangent
+> passes which step differs by platform). The safe step guarantees step 1 only: later steps may
+> still fail on some platforms, and a retry of a failed step runs on `off`'s tangent (a failed step
+> re-opens the safe step), so a script that retries a failed step once gets that.
+>
+> **Cost.** One dual pass costs about 6x a plain ModifiedEuler call: 2-4x the wall time on small
+> decks, where the linear solver does not dominate, and pure cost wherever nobody reads the tangent
+> (explicit analyses, MPM mode F, `ModifiedNewton -initial`, `algorithm Linear`,
+> `ladrunoSANISANDReplay`). Emit `-dualTangent off` for those.
+>
+> **Emit nothing to get the default.** An explicit `-dualTangent on` is WP-272's full dual, with no
+> safe step: on the staged strip footing it can fail the first push step after the flip (it did on
+> the Windows build).
+>
+> **Emit `-dualTangent off` to reproduce a pre-WP-278 run bit for bit.** It is accepted on every
+> deck since `4d13ee2d6` (owner, 2026-12-01): where the dual cannot act (IntScheme other than 1 or
+> 2, TanType 0 or 1, `-implex`) it is a reported no-op, never a WARNING, so an emitter may write
+> it unconditionally. An explicit `-dualTangent on` on such a deck is refused, except on IntScheme 129 (below).
+
+> [!note] SAS-ME (IntScheme 129) takes `-dualTangent on` -- opt-in, as of WP-286
+> On `IntScheme 129` with `TanType 2`, `-dualTangent on` hands Newton the exact derivative of the
+> executed SAS-ME update: the accepted AND rejected substeps, the step-size controller, every
+> decision frozen as it ran (alpha_in re-seats, H floor, re-seat hysteresis, soft cap, drift
+> correction, predictor path), capped at `3·||Ce||` as on IntScheme 1. It is **opt-in**: a SAS-ME
+> deck that does not name the flag runs `off` (no WP-278 default, no safe step), and `off` or no
+> flag is bit for bit the pre-WP-286 run, tangent included. Any other `TanType` with `on` is
+> refused. The update itself is untouched: `on` changes the tangent only.
+>
+> Where the dual cannot be formed the point hands out the continuum tangent it always did, and
+> the census counts it (`eleResponse … dualTangentStats`, 20 slots): a refused update, the
+> `-maxSubsteps` cap, the tension-cutoff (separated) branch [3]; a replay that does not
+> reproduce the production update bit for bit [14] (must stay 0) and [10]; the conditioning cap
+> [8]. Slot [18] counts the duals actually handed out, [19] the updates that ended on the elastic
+> predictor (their dual is `Ce` at the end state, the derivative of what ran).
+>
+> Emit `system FullGeneral`/`UmfPack`/`Pardiso -matrixType 0` (unsymmetric), as for TanType 2.
+> At the adopted `TolR 1e-4` the SAS-ME map has a near-singular direction at axisymmetric states
+> (quirk WP-286): the dual reproduces it faithfully, the cap then hands out the continuum
+> tangent there. `TolR 1e-6` removes it; prefer it when Newton plateaus.
+>
+> **Caveats for apeGmsh today.** apeGmsh cannot emit `-dualTangent` yet: decks it writes get the
+> default. Engines older than `4d13ee2d6` refuse `-dualTangent off` on decks outside the dual's
+> envelope (IntScheme 129 and the others above), and engines older than WP-272 refuse the flag on
+> every deck, so an emitter that writes it must know the engine it targets.
+>
+> The default is decided when the `nDMaterial` command is parsed: a later runtime IntScheme or
+> TanType change keeps the mode (use `setParameter ... dualTangent`). A database restore applies
+> the saved mode, and prints it once when it differs from the deck's echo.
+
 Registered in **both** interpreters, so both emitters work with no further wiring.
 
 ### Argument-ordering rule the parser enforces
@@ -332,6 +401,30 @@ looser setting buys reach, not error.
 **There is no runtime warning for this, deliberately.** It is a deck rule, and a material cannot see
 what convergence test the deck installed.
 
+### 6.1 With the dual tangent (the TanType 2 default since WP-278): keep TolE within 10× the tolerance
+
+The dual tangent (`-dualTangent`, WP-272) is the exact derivative of the substep chain that ran. It
+does not see how that chain changes with the strain, so near the substep floor it can send Newton
+across a seam and straight back. **Rule: once the global displacement tolerance goes below about
+1e-5, emit `-honorTolR 1` with an explicit TolR no larger than 10× that tolerance** (TolR 1e-5 for
+`NormDispIncr 1e-6`). Leave TolE at 1e-4 otherwise: a tighter TolE costs the dual on every
+material-dominated deck, because it replays every substep.
+
+Measured on SFIM (9,248 SSPbrickUP points, `NormDispIncr 1e-6`, 200 push steps):
+
+| Tangent, TolE | Push iterations | Stalled steps |
+|---|---|---|
+| dual, 1e-4 (default) | 630 | 15 |
+| dual, 1e-5 | 582 | 0 |
+| TanType 1, 1e-4 or 1e-5 | 582 | 0 |
+
+The settlement moved by less than 1e-3 of its peak, and the material update cost was unchanged.
+On the small decks (`tests/_testbed/sanisand_newton_count.py`), the dual's iteration count barely
+moves with TolE, but its cost does: the footing costs +30 % at TolE 1e-5 and 3.6× at 1e-6, at
+110 iterations each time. Do not tighten TolE for TanType 1 on cyclic decks: at TolE 1e-5 it
+stops at cube_cyc's first reversal, which it survives at 1e-4. Source: research note 09 §9.6–9.7
+(dual-numbers-opensees), issue #1174.
+
 ---
 
 ## 7. `-Presidual` on a deep push — the decision the consumer owes (ADR-86 D5a tripwire)
@@ -481,3 +574,5 @@ the TanType 0-vs-2 answer gap quoted in §1 shrinks from 4.5e-3 to 1.6e-3 (displ
   row and the "WP-112" subsection (the new default, and when to pass `vanilla`).
 - 2026-09-18 — Section 9: WP-110 (F15) elastoplastic-tangent fix, PR #847 — which decks used a
   wrong tangent, and why converged answers under `NormUnbalance` are unaffected.
+- 2026-12-10 — Section 6.1: with the dual tangent, TolE stays within 10× a tolerance tighter than
+  about 1e-5 (SFIM and small-deck measurement, issue #1174).

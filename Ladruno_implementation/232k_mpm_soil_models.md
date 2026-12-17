@@ -164,7 +164,7 @@ S1 SANISAND 3D mode A ×2, IntScheme 2 shear ×3).
 
 | Row | Result | Verdict |
 |---|---|---|
-| S1 one-point identity (`s1_mpm.json`) | HS: 12 legs × 2 modes, max rel 1.2e-11. SANISAND: 22 of 24 pass (mode F on bspline2). SANISAND 3D mode A misses at step 12, the second plastic step, one step before the FE's own Gauss-point spread passes 1e-8: triax 3.2e-6, oedo 1.06e-8, with the FE's substep counts (5, 4). Option legs (`s1_onepoint_options.json`, rulings at f6ae63d79; build `f235a001f`): see "S1 option legs" below. | 22 pass; **2 recorded misses, owner-accepted 2026-11-18** (strict xfail, ruling at 926d27153); option legs: pass, except **IntScheme 2 shear, a recorded miss, owner-accepted 2026-11-18** (strict xfail, ruling d683e0db8) |
+| S1 one-point identity (`s1_mpm.json`) | HS: 12 legs × 2 modes, max rel 1.2e-11. SANISAND: 22 of 24 pass (mode F on bspline2). SANISAND 3D mode A misses at step 12, the second plastic step, one step before the FE's own Gauss-point spread passes 1e-8: triax 3.2e-6, oedo 1.06e-8, with the FE's substep counts (5, 4). Option legs (`s1_onepoint_options.json`, rulings at f6ae63d79; build `f235a001f`): see "S1 option legs" below. | 22 pass; **2 recorded misses, owner-accepted 2026-11-18** (strict xfail, ruling at 926d27153); option legs: pass, except **IntScheme 2 shear, a recorded miss, owner-accepted 2026-11-18** (strict xfail, ruling d683e0db8; ps mode A on Linux only, owner-accepted the same day) |
 | S2 column + surcharge (`s2_mpm_hs_diagnosis.json`, `s2_mpm_sanisand.json`) | End of stage 0 and after the flip pass: HS 0.0128 / 0.0069, SANISAND 0.0127 / 0.0069. After the surcharge (registered top-row body force), max syy is HS 0.274 / 0.576 and SANISAND 0.265 / 0.776, at the top cell. | **recorded miss** (#1110; strict xfail) |
 | S3 footing, HS (`s3_mpm_hs_r<r>_<fbar\|off>.json`) | q / q_FE at s/B 0.01 / 0.02 / 0.05. Gated: r1 fbar 0.977 / 0.973 / 0.960 (0 failed attempts, 3 s); r2 fbar 0.969 / 0.968 / 0.907 (11 failed, 36 s, esmeralda), thin at s/B 0.05. Reported: r1 off 1.005 / 1.013 / 1.020; r2 off 0.987 / 0.992 / 0.982 (80 failed, 7 relaxed, 18 halvings); **r3 fbar 0.961 / 0.931 / 0.162** (56 failed, 10 relaxed, 5 halvings, 744 s), an artifact of the deck's footing condition (#1112), see below. | r1, r2 pass; r3 and off reported |
 | S3 footing, SANISAND | No FE variant reached s = 0.1 m: v1–v4 (a15fdeb60) and v0 `tims_r1sep` (n4 stopped at the 2 h wall cap at s = 0.0215, q_max 636 kPa, 1341 relaxed steps; n8 at s = 0.0037). Per the freeze, reported only. Owner (2026-11-18): ONE MPM r1 leg with the v0 deck, fbar, gimp, mode A, K9 ladder, 2 h wall cap, reported beside the stalled FE (`s3_mpm_sanisand_r1_fbar_v0_tims_r1sep.json`, esmeralda, `f235a001f`): stopped at the halving floor at s = 0.0220 m (FE v0 n4: 0.0215 m); q(0.01 B) 586.3 kPa (FE 594.8, 0.986); 220 failed attempts, 41 relaxed, 46 halvings, 399 s; 31 SAS-ME refusals, all at the 2000-substep cap. See "S3 SANISAND" below. | reported, no reference |
@@ -198,7 +198,8 @@ mode F on bspline2):
   1e-3 relative. The record carries GP 1's stress and the GP spread, not per-GP min/max, so the
   envelope used is GP 1 ± spread, which contains [min, max]. ps mode A stays inside on Windows (worst 0.94 of
   the band); on Linux (Zone-A at ffec57a09) it falls outside from step 22, particle 11, the same
-  branch mechanism on another libm/MKL round-off, so it is a strict xfail on Linux only. ps mode F has 26 of 110 post-switch steps outside (worst 1.46×, step 41); 3D mode A
+  branch mechanism on another libm/MKL round-off, so it is a strict xfail on Linux only:
+  **owner-accepted 2026-11-18** under this ruling (merge on green; recorded on #1108). ps mode F has 26 of 110 post-switch steps outside (worst 1.46×, step 41); 3D mode A
   26 of 70 (1.71×, step 102); 3D mode F 9 of 70 (1.33×, step 102). Diagnosis: from the switch step
   the FE's 8 Gauss points take different CPPM branches (their substep counts part there). At step
   21 the ps particle sits at the far edge of the spread (distance to GP 1 = the spread to 1e-6).
@@ -245,6 +246,15 @@ So s/B = 0.05 at r3 (s = 0.8h) is past the range in which this footing condition
 0.75h); r1 (0.2h) and r2 (0.4h) are inside it. A footing that follows the soil (a node row inside
 the tracked box before the top row leaves, or s_end/h ≤ 0.5 at every rung) is filed as #1112;
 r3 stays a reported row.
+
+**Follow-up (WP-244, #1136, 2026-11-22).** The footing box now starts half a cell below the base
+(`lo_y = −h/2`, `FOOTING_LEAD` in the S3 harness), so the lowest prescribed row stays within ±h/2
+of the soil. Effects:
+- S3 HS r3 now reaches s/B 0.05 at 928.6 kPa, 0.969 × FE n16 (reported row).
+- HS runs to s = 2h at r2 and r3 with no step drop above 4 %.
+- The r1 and r2 gate records end before s = h/2, so they are unchanged.
+
+See `244_mpm_footing_track.md`.
 
 **S3 SANISAND, the v0 deck (reported).** MPM r1 (fbar, gimp, mode A, K9 ladder) against the FE
 v0 n4 record (`s3_fe_sanisand_v0_tims_r1sep_n4.json`, linearly interpolated at the MPM's s) over

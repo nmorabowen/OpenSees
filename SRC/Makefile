@@ -173,6 +173,7 @@ TCL_COMMAND_LIBS = $(FE)/domain/pattern/TclPatternCommand.o \
 	$(FE)/material/section/TclModelBuilderSectionCommand.o \
 	$(FE)/modelbuilder/tcl/TclUniaxialMaterialTester.o \
 	$(FE)/modelbuilder/tcl/TclPlaneStressMaterialTester.o \
+	$(FE)/modelbuilder/tcl/TclNDMaterialTester.o \
 	$(FE)/modelbuilder/tcl/TclSectionTester.o \
 	$(FE)/modelbuilder/tcl/TclModelBuilder.o \
 	$(FE)/domain/component/TclUpdateMaterialCommand.o \
@@ -1145,6 +1146,7 @@ SECTION_LIBS = $(FE)/material/section/SectionForceDeformation.o \
 	$(FE)/material/section/SectionAggregator.o \
 	$(FE)/material/section/ParallelSection.o \
 	$(FE)/material/section/LadrunoShellModifierSection.o \
+	$(FE)/material/section/LadrunoNDFiberSection3d.o \
 	$(FE)/material/section/PipeSection.o \
 	$(FE)/material/section/GenericSection1d.o \
 	$(FE)/material/section/ElasticPlateSection.o \

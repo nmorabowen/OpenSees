@@ -144,6 +144,7 @@ LadrunoMPMPattern::mpmStageParameter(const char **argv, int argc, Parameter &par
 int
 LadrunoMPMPattern::stageWalk(int matTag, int stage, std::string &err)
 {
+  pencilDt = -1.0;                 // WP-232l review of record: route S's cached pencil is stale
   // The value goes through unchanged, as update(double(stage)): each material reads its
   // own states (SANISAND 0/1, HS 0/1, UW DruckerPrager 0/1/2 -- its 1 is still elastic,
   // DruckerPrager.cpp:158-160, :446). No mapping here (orchestrator ruling at the freeze).
@@ -293,11 +294,19 @@ LadrunoMPMPattern::unsymmetricSoil(void) const
     if (m == 0) continue;
     const int ct = m->getClassTag();
     if (isSanisandTag(ct)) {
+      // WP-278: without -implex every TanType is treated as unsymmetric; the default dual
+      // tangent (on wherever it can act, never with -implex) is, as TanType 2 was, so the
+      // rule needs no change. -implex keeps the dual off, and Ce(p_n) symmetric.
       if (!static_cast<LadrunoSANISAND *>(m)->getLadrunoImplexOptions().enabled)
         return "LadrunoSANISAND " + std::to_string(m->getTag()) + " (without -implex)";
     } else if (isHSTag(ct)) {
-      if (!static_cast<LadrunoHS *>(m)->usesImplex())
+      const LadrunoHS *hs = static_cast<LadrunoHS *>(m);
+      if (!hs->usesImplex())
         return "LadrunoHS " + std::to_string(m->getTag()) + " (without -implex)";
+      // WP-268: HSsmall's IMPL-EX tangent carries dG_sec/deps and is unsymmetric
+      if (!hs->implexTangentIsSymmetric())
+        return "LadrunoHS " + std::to_string(m->getTag()) +
+               " (small-strain -implex: the tangent carries dG_sec/deps)";
     }
   }
   return "";
