@@ -691,9 +691,12 @@ inline int ladrunoIMKSolveAxis(UniaxialMaterial *mi, UniaxialMaterial *mj,
                         + (hs ? Lc * fabs(Vs) : 0.0) + fabs(q0ic) + fabs(q0jc);
         // round-off scale of the terms G is the difference of: with a plastic
         // rotation and M ~ 0 (an unloaded hinge) |q| + |M| alone is below the
-        // round-off of q = a (v - th), and the plain test above can never pass
+        // round-off of q = a (v - th), and the plain test above can never pass.
+        // The reported tangents enter capped at kRes (WP-1349, #1350).
+        const double ksr0 = kts * Lc * Lc;
         const double sc = (fabs(a) + fabs(b)) * (fabs(vic) + fabs(vjc) + fabs(ti) + fabs(tj) + 2.0 * fabs(gr))
-                        + fabs(kti * ti) + fabs(ktj * tj) + (hs ? Lc * Lc * fabs(kts * gs / Lc) : 0.0);
+                        + ladrunoIMKRoundoffTerm(kti, ti, kRes) + ladrunoIMKRoundoffTerm(ktj, tj, kRes)
+                        + (hs ? ((fabs(ksr0) <= kRes) ? Lc * Lc * fabs(kts * gs / Lc) : kRes * fabs(gs / Lc)) : 0.0);
         lastGn = gn;
         lastScale = rf + sc;
         return gn <= 1.0e-10 * rf + 1.0e-12 + 1.0e-12 * sc + kRes * 1.0e-14;
@@ -1328,12 +1331,16 @@ inline int ladrunoIMKSolveBiaxial(NDMaterial *biI, NDMaterial *biJ,
                         + fabs(M[0]) + fabs(M[1]) + fabs(M[2]) + fabs(M[3])
                         + (hsY ? Lc * fabs(VsY) : 0.0) + (hsZ ? Lc * fabs(VsZ) : 0.0)
                         + fabs(q0c[0]) + fabs(q0c[1]) + fabs(q0c[2]) + fabs(q0c[3]);
-        // round-off scale of the terms G is the difference of (see SolveAxis)
+        // round-off scale of the terms G is the difference of (see SolveAxis);
+        // the reported tangents enter capped at kRes (WP-1349, #1350)
         const double sc = (fabs(az) + fabs(bz)) * (fabs(vc[0]) + fabs(vc[1]) + fabs(t[0]) + fabs(t[1]) + 2.0 * fabs(grY))
                         + (fabs(ay) + fabs(by)) * (fabs(vc[2]) + fabs(vc[3]) + fabs(t[2]) + fabs(t[3]) + 2.0 * fabs(grZ))
-                        + fabs(KI[0][0] * t[0]) + fabs(KI[0][1] * t[2]) + fabs(KI[1][0] * t[0]) + fabs(KI[1][1] * t[2])
-                        + fabs(KJ[0][0] * t[1]) + fabs(KJ[0][1] * t[3]) + fabs(KJ[1][0] * t[1]) + fabs(KJ[1][1] * t[3])
-                        + (hsY ? Lc * fabs(ktsY * gY) : 0.0) + (hsZ ? Lc * fabs(ktsZ * gZ) : 0.0);
+                        + ladrunoIMKRoundoffTerm(KI[0][0], t[0], kRes) + ladrunoIMKRoundoffTerm(KI[0][1], t[2], kRes)
+                        + ladrunoIMKRoundoffTerm(KI[1][0], t[0], kRes) + ladrunoIMKRoundoffTerm(KI[1][1], t[2], kRes)
+                        + ladrunoIMKRoundoffTerm(KJ[0][0], t[1], kRes) + ladrunoIMKRoundoffTerm(KJ[0][1], t[3], kRes)
+                        + ladrunoIMKRoundoffTerm(KJ[1][0], t[1], kRes) + ladrunoIMKRoundoffTerm(KJ[1][1], t[3], kRes)
+                        + (hsY ? ((fabs(ktsY) * Lc * Lc <= kRes) ? Lc * fabs(ktsY * gY) : kRes * fabs(gY / Lc)) : 0.0)
+                        + (hsZ ? ((fabs(ktsZ) * Lc * Lc <= kRes) ? Lc * fabs(ktsZ * gZ) : kRes * fabs(gZ / Lc)) : 0.0);
         lastGn = gn;
         lastScale = rf + sc;
         return gn <= 1.0e-10 * rf + 1.0e-12 + 1.0e-12 * sc + kRes * 1.0e-14;

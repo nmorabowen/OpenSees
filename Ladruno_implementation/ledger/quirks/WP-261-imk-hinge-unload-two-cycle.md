@@ -79,10 +79,12 @@ status: "fixed-by WP-261"
   where the tangent, not the S-shape, is wrong: on the step on which the moment crosses zero,
   Bilin reports as·K0 while its moment moves with slope K0, and the root repels the Newton
   (multiplier −8 to −14). Quirk "`Bilin` reports the hardening slope as its tangent on the step
-  whose moment crosses zero" (#1349). The fallback solves it. The apeSees S4 generator's six
-  Bilin paths are now gates (`tests/test_ladrunoIMKBeam2d_bilin_coarse_steps.py`). The
-  pre-WP-261 `f37e2ff19` build kept up to 1.12 My of hinge residual (or NaN) at steps 0.0025 and
-  0.00125 there, with `analyze` = 0.
+  whose moment crosses zero" (#1349). The fallback solved it. Since WP-1349 Bilin reports the
+  branch slope, and the fallback is entered 2 times instead of 7 on the six paths below; both
+  are reversal steps of one path (asym, 0.00125), where the S-shape above is the cause. The
+  apeSees S4 generator's six Bilin paths are gates (`tests/test_ladrunoIMKBeam2d_bilin_coarse_steps.py`, rerun fallback-only by
+  `test_ladrunoIMK_fallback_only.py`). The pre-WP-261 `f37e2ff19` build kept up to 1.12 My of
+  hinge residual (or NaN) at steps 0.0025 and 0.00125 there, with `analyze` = 0.
 - **The failure reaches `analyze` with every DOF prescribed** (no free equation; `sp` on all
   DOFs, Transformation, Newton, LoadControl). A law with no representable root makes `update()`
   return −1, and the chain Domain::update → LoadControl::update → NewtonRaphson ends in
@@ -91,5 +93,11 @@ status: "fixed-by WP-261"
   `|k_t θ|` from the material's REPORTED tangent, so a law that reports a huge tangent passes a
   large residual as round-off and counts it as converged. Found with a one-ulp jump in
   `ElasticMultiLinear` (k_t = 1.8e22 at the jump): |q − M| = 1.1e3 to 2.3e3 was committed with
-  `update()` = 0 on five steps. The shipped hinge laws do not report such tangents. Not fixed
-  here.
+  `update()` = 0 on five steps. The shipped hinge laws do not report such tangents. **Fixed
+  (WP-1349):** each reported tangent enters the floor capped at `kRes`, the element's
+  rotation-resolution stiffness from initial tangents (`ladrunoIMKRoundoffTerm` in
+  `LadrunoIMKSafeSolve.h`; uniaxial, shear and biaxial terms). Below the cap the term is the
+  same product as before, so a law whose tangent stays within the beam's plus the hinges'
+  initial stiffness (Steel01 and Bilin, for instance) sees no change. That path now
+  fails its first root-free step (`analyze` −3) and commits nothing off the law
+  (`tests/test_ladrunoIMK_fallback_acceptance.py`).
