@@ -1,6 +1,7 @@
 ---
 wp: WP-1349
 title: "Bilin reports the hardening slope as its tangent on the step whose moment crosses zero"
+pr: "#1351"
 date: 2026-12-17
 status: "open (#1349)"
 ---
