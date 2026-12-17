@@ -44,6 +44,7 @@
 #include <Parameter.h>
 #include <ElementResponse.h>
 #include <LadrunoResponseTokens.h>   // Ladruno — shared recorder-token aliases
+#include <LadrunoHingeStatus.h>      // Ladruno (WP-235) — hingeStatus response
 #include <ElementalLoad.h>
 #include <Renderer.h>
 #include <classTags.h>
@@ -307,6 +308,7 @@ int LadrunoIMKBeam2d::revertToStart(void)
   dGammaSpPrev = 0.0;
   dtime_n_commit = 0.0;
   implexErr = 0.0;
+  hingeSolveStats[0] = hingeSolveStats[1] = hingeSolveStats[2] = 0.0;   // WP-261
   ok += theCoordTransf->revertToStart();
   if (this->getDomain() != 0 && theNodes[0] != 0 && theNodes[1] != 0)
     ok += this->update();
@@ -367,6 +369,8 @@ int LadrunoIMKBeam2d::update(void)
   // strong-axis bending: basic dofs 1,2 ; materials 0,1 ; EI = E*Iz
   double qi, qj;
   double dq_dN[2] = { 0.0, 0.0 };
+  int nFbZ = 0;
+  const int rcZ =
   ladrunoIMKSolveAxis(theMat[0], theMat[1], v(1), v(2), L, E * Iz,
                       thetaH[0], thetaH[1], qi, qj, k2, q0[1], q0[2],
                       GAvy, fPM, dI, dJ, useImplex,
@@ -374,7 +378,14 @@ int LadrunoIMKBeam2d::update(void)
                       dThetaHpPrev[0], dThetaHpPrev[1], &implexErr,
                       dtScale, &thetaHp[0], &thetaHp[1],
                       theShearMat, &gammaS, gammaSpCommit, dGammaSpPrev, &gammaSp,
-                      dLogPM, dq_dN);
+                      dLogPM, dq_dN, &nFbZ);
+  countHingeSolve(rcZ, nFbZ);
+  // Ladruno (WP-261): an unconverged local hinge solve fails the update so the
+  // global step is rejected instead of committing an unequilibrated hinge.
+  if (rcZ < 0) {
+    ladrunoIMKWarnLocalFailure("LadrunoIMKBeam2d", this->getTag());
+    ok = -1;
+  }
   q(1) = qi;  q(2) = qj;
   kb(1, 0) = EAoverL * dq_dN[0];
   kb(2, 0) = EAoverL * dq_dN[1];
@@ -1167,6 +1178,18 @@ Response *LadrunoIMKBeam2d::setResponse(const char **argv, int argc, OPS_Stream 
     s.tag("ResponseType", "M_2");
     theResponse = new ElementResponse(this, 5, Vector(2));
 
+  } else if (LadrunoResp::is(argv[0], "hingeStatus")) {
+    LadrunoHingeStatus::tagColumns(s);
+    theResponse = new ElementResponse(this, LadrunoHingeStatus::responseID,
+                                      Vector(LadrunoHingeStatus::numColumns));
+
+  } else if (LadrunoResp::is(argv[0], "hingeSolveStats")) {
+    // WP-261: [fallback solves, fallback material calls, unconverged solves]
+    s.tag("ResponseType", "nFallback");
+    s.tag("ResponseType", "nFallbackEvals");
+    s.tag("ResponseType", "nUnconverged");
+    theResponse = new ElementResponse(this, 40, Vector(3));
+
   } else if (LadrunoResp::is(argv[0], "hingeSummary")) {
     s.tag("ResponseType", "theta_i");
     s.tag("ResponseType", "M_i");
@@ -1274,6 +1297,13 @@ int LadrunoIMKBeam2d::getResponse(int responseID, Information &info)
     Pl(3) =  qe(0);          Pl(4) = -V + pe(2);  Pl(5) = qe(2);
     return info.setVector(Pl);
   }
+  case LadrunoHingeStatus::responseID: {
+    static thread_local Vector status(LadrunoHingeStatus::numColumns);
+    LadrunoHingeStatus::reset(status);
+    LadrunoHingeStatus::fillEnd(status, LadrunoHingeStatus::endI, theMat[0], 0, 0);
+    LadrunoHingeStatus::fillEnd(status, LadrunoHingeStatus::endJ, theMat[1], 0, 0);
+    return info.setVector(status);
+  }
   case 8: {
     static thread_local Vector hs(4);
     double fm[2];
@@ -1365,6 +1395,11 @@ int LadrunoIMKBeam2d::getResponse(int responseID, Information &info)
   }
   case 32:
     return info.setDouble(implexErr);
+  case 40: {   // WP-261 hingeSolveStats
+    static thread_local Vector st(3);
+    for (int i = 0; i < 3; i++) st(i) = hingeSolveStats[i];
+    return info.setVector(st);
+  }
   case 33: {
     int cnt = (theMat[0] != 0 ? 1 : 0) + (theMat[1] != 0 ? 1 : 0) + (theShearMat != 0 ? 1 : 0);
     return info.setDouble(cnt > 0 ? implexErr / cnt : 0.0);

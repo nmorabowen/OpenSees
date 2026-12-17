@@ -7,7 +7,7 @@ synchrony").
   (tests/data/mpm/particle_set_v1.h5) all or nothing, opening the path as given,
   and refuses every malformed variant loudly, naming the rule;
 * `mpm output` writes the .ladruno particle group (FORMAT_VERSION 1,
-  FORMAT_MINOR_VERSION 2): every file passes ladruno_format.validate() and
+  FORMAT_MINOR_VERSION 5 since WP-309): every file passes ladruno_format.validate() and
   tests/mpm_contracts.py::validate_particle_results;
 * the round trip Contract 1 -> run -> Contract 2 keeps SET_ID, bodies, units,
   the registry and output 0 (232a §3);
@@ -35,6 +35,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Ladruno_scripts" / "ladruno_recorder_tests"))
 import ladruno_format as lf  # noqa: E402
 import mpm_contracts as mc  # noqa: E402
+import _killrun  # noqa: E402
 
 pytestmark = pytest.mark.zone_a
 
@@ -209,7 +210,7 @@ def test_round_trip_contract1_run_contract2(tmp_path):
     with h5py.File(out, "r") as f:
         info = f["INFO"].attrs
         assert int(np.atleast_1d(info["FORMAT_VERSION"])[0]) == 1
-        assert int(np.atleast_1d(info["FORMAT_MINOR_VERSION"])[0]) == 2
+        assert int(np.atleast_1d(info["FORMAT_MINOR_VERSION"])[0]) == lf.FORMAT_MINOR_VERSION_MPM_GLOBALS  # WP-309
         st = f["MODEL_STAGE[0]"]
         assert lf._attr(st, "KIND") == "transient"
         assert int(lf._attr(st, "EMPTY_PARTITION")) == 1
@@ -446,23 +447,36 @@ ops.mpm("analyze", 50000000, 1e-6)
 
 
 def _killed_run(tmp_path, wait):
-    """Run the kill child, kill it `wait` s after its analyze starts, return the file."""
+    """Run the kill child, kill it `wait` s after its analyze starts, return the file.
+
+    Every wait is bounded (WP-1302): the handshake, the reap, and a probe that opens the
+    killed file in a subprocess under a deadline before the test reads it in-process."""
     import time
     _ops()
     out = tmp_path / "killed.ladruno"
+    err = tmp_path / "killed.err"
     env = dict(os.environ, LADRUNO_OPENSEES_QUIET="1",
                LADRUNO_MPM_TESTS=os.path.dirname(os.path.abspath(__file__)))
     env.pop("HDF5_USE_FILE_LOCKING", None)          # the reader rule needs no lock override
-    p = subprocess.Popen([sys.executable, "-c", _KILL_CHILD, str(out), str(FIXTURE)],
-                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-                         stdin=subprocess.DEVNULL, env=env)
-    try:
-        assert "CHILD START" in p.stdout.readline()
-        time.sleep(wait)
-    finally:
-        p.kill()
-        p.wait()
+    with open(err, "w") as fe:
+        p = subprocess.Popen([sys.executable, "-c", _KILL_CHILD, str(out), str(FIXTURE)],
+                             stdout=subprocess.PIPE, stderr=fe, text=True,
+                             stdin=subprocess.DEVNULL, env=env)
+        try:
+            _killrun.wait_for_line(p, "CHILD START", err)
+            time.sleep(wait)
+        finally:
+            _killrun.kill_and_reap(p, stderr_path=err)
+    _killrun.probe_read(_PROBE_OPEN, out, paths=[HERE_RT])
     return out
+
+
+HERE_RT = REPO / "Ladruno_scripts" / "ladruno_recorder_tests"
+_PROBE_OPEN = """
+import sys, mpm_contracts as mc
+with mc.open_particle_file(sys.argv[1]) as f:
+    mc.committed_outputs(f["MODEL_STAGE[0]"])
+"""
 
 
 @pytest.mark.parametrize("wait", [0.3, 0.5, 0.8, 1.0, 1.5, 2.0, 3.0, 4.0])
@@ -491,6 +505,14 @@ def test_a_killed_run_leaves_a_readable_file(tmp_path, wait):
             assert np.array_equal(ids[offs[k]:offs[k + 1]], S["ID"]), (k, T)
             assert np.all(vol[offs[k]:offs[k + 1]] > 0.0), (k, T)   # fill would be 0
         assert np.all(np.diff(steps) > 0)
+        # WP-309 (232a §2.5a): every global series holds the counted outputs, rows on disk
+        od = f["MODEL_STAGE[0]/RESULTS/ON_DOMAIN"]
+        assert {"kineticEnergy", "momentum", "maxSpeed"} <= set(od), list(od)
+        for name in od:
+            g = od[name]
+            assert g["DATA"].shape[0] >= T and g["STEP"].shape[0] >= T, (name, T)
+            assert np.array_equal(g["STEP"][:T], steps), name
+            assert np.all(np.isfinite(g["DATA"][:T])), name
 
 
 def test_a_killed_file_needs_the_swmr_read_open(tmp_path):
@@ -612,7 +634,7 @@ def test_a_live_reader_does_not_disturb_the_writer(tmp_path, locking):
     err = tmp_path / "live.err"
     with open(err, "w") as fe:
         p = _reset_child(out, 15, 200, stderr=fe)
-        assert "STAGE 1" in p.stdout.readline()
+        _killrun.wait_for_line(p, "STAGE 1", err)
         outcomes = {"open": 0, "busy": 0, "other": 0}
         deadline = time.monotonic() + 600.0
         while p.poll() is None:
