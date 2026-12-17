@@ -72,3 +72,24 @@ status: "fixed-by WP-261"
   Steel01 region enumeration, and returns false on a no-root law with its last evaluation at x).
   `tests/test_ladrunoIMKBeam_unload.py` (2D and 3D element vs an exact series oracle through a
   cyclic protocol).
+
+#### Follow-up (WP-1349)
+
+- **A second cause: Bilin's tangent at the root.** With Bilin hinges the plain loop also fails
+  where the tangent, not the S-shape, is wrong: on the step on which the moment crosses zero,
+  Bilin reports as·K0 while its moment moves with slope K0, and the root repels the Newton
+  (multiplier −8 to −14). Quirk "`Bilin` reports the hardening slope as its tangent on the step
+  whose moment crosses zero" (#1349). The fallback solves it. The apeSees S4 generator's six
+  Bilin paths are now gates (`tests/test_ladrunoIMKBeam2d_bilin_coarse_steps.py`). The
+  pre-WP-261 `f37e2ff19` build kept up to 1.12 My of hinge residual (or NaN) at steps 0.0025 and
+  0.00125 there, with `analyze` = 0.
+- **The failure reaches `analyze` with every DOF prescribed** (no free equation; `sp` on all
+  DOFs, Transformation, Newton, LoadControl). A law with no representable root makes `update()`
+  return −1, and the chain Domain::update → LoadControl::update → NewtonRaphson ends in
+  `analyze` = −3 (checked on `e265f90c6`).
+- **Gap in the acceptance floor (#1350):** the round-off floor `1e-12 × Σ|terms|` takes
+  `|k_t θ|` from the material's REPORTED tangent, so a law that reports a huge tangent passes a
+  large residual as round-off and counts it as converged. Found with a one-ulp jump in
+  `ElasticMultiLinear` (k_t = 1.8e22 at the jump): |q − M| = 1.1e3 to 2.3e3 was committed with
+  `update()` = 0 on five steps. The shipped hinge laws do not report such tangents. Not fixed
+  here.
