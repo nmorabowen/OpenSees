@@ -23,6 +23,12 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       (see `AGENTS.md` and the `ladruno-new-element` guide).
 - [ ] The Tcl `nDMaterial` command is a hand-written `strcmp` ladder, separate from the Python
       path: register in both. Quirks: "The Tcl `nDMaterial` command is a hand-written strcmp ladder".
+- [ ] A material with history should opt in to `ladrunoSnapshot` (WP-302): answer
+      `ladrunoSaveState / ladrunoRestoreState / ladrunoClearState [slot]` with
+      `LadrunoStateSlots.h` (copy EVERY committed variable sendSelf ships, plus the trial outputs a
+      commit keeps), and vouch on `ladrunoSnapshotProbe`; otherwise `save` refuses the model. Answer
+      the names before any catch-all branch of `setParameter`. Quirks: "A Parameter-name probe
+      passes on a material that never implemented the name".
 
 ## Process-wide state — the recurring one
 

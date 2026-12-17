@@ -218,6 +218,9 @@ ladrunoSymmetryGuard(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Ch
 int   // Ladruno WP-296: element activation that keeps the sparsity
 ladrunoActivate(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
 
+int   // Ladruno WP-302: ladrunoSnapshot save|restore|clear (J.A. Abell)
+ladrunoSnapshot(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv);
+
 int
 videoPlayer(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv);
 

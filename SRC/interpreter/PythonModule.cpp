@@ -703,6 +703,7 @@ initopensees(void)
 "        • LadrunoSANISAND — lazy dual tangent, computed only when read (WP-279/280)\n"
 "        • LadrunoSANISAND — SAS-ME (IntScheme 129) -dualTangent on, exact substep-chain tangent (WP-286)\n"
 "        • ladrunoActivate — element birth/death, sparsity kept, Pardiso reuse (WP-296)\n"
+"        • ladrunoSnapshot — in-memory save/restore of the committed state, bitwise (J.A. Abell; WP-302)\n"
 "\n";
         // FEATURES-END
         PySys_FormatStdout("%s\n", kFeatures);
