@@ -54,14 +54,60 @@ TESTS = REPO / "tests"
 # so they look like "tests that ignore the physics" when they are nothing of
 # the kind. (Caught during WP-2: the first CONTINUUM glob pulled in
 # LadrunoBrick20 tests before that element had its gates.)
+# --- IDENT (WP-265) -----------------------------------------------------------
+# Until WP-265 every family's IDENT floor was 0.0 because IDENT was never MEASURED:
+# ladruno_mutation.yml builds only ZERO and SCALE, and the floor was declared from the
+# header's guess that "Newton usually still converges". Measured, the suites DO see an
+# identity tangent, but mostly for reasons unrelated to whether a tangent is RIGHT. The
+# review classification of the IDENT kills (2026-11-29):
+#                 non-convergence   wrong response of a   K read at an    K-vs-FD at a
+#                                   K = I solve (mostly   ELASTIC state   NONLINEAR state
+#                                   algorithm Linear)                     (the WP-265 gates)
+#   CONTINUUM          35 %               36 %                25 %              5 %
+#   CPML                2 %               79 %                19 %              0 %
+#   SHELLMOD            0 %               43 %                50 %              7 %
+# Divergence is not the main mechanism. A SUBTLY wrong tangent at a nonlinear state (a
+# symmetrized one, a dropped history or damage term) is caught only by the K-vs-FD
+# gates: the rest of each suite would stay green. Each gated family's IDENT suite is
+# therefore its ordinary suite PLUS such a gate (`paths_by_mode`), and `score` requires
+# every baseline-passing `*tangent_gate*` test to be KILLED (MUST_KILL below), so the
+# floor cannot be met by the indirect kills alone (CONTINUUM scored 0.436 >= 0.40
+# without its gate legs). The gate files stay OUT of ZERO/SCALE on purpose: under
+# SCALE K and the FD of the force scale together (1.5K = d(1.5f)) and the gate passes;
+# under ZERO both are 0 and the relative error is 0/0 = NaN. Either way they add
+# nothing there.
+# IDENT RUNS ARE MANUAL, dispatch-only: no workflow builds an IDENT mutant, so these
+# floors are enforced only when someone runs mutation_build.bat <F> IDENT and
+# `run`/`score` (the commands are in the WP-265 handoff on PR #1179). A run takes hours
+# (CONTINUUM: about 4 h 47 min of build + suite on the dev box, 2026-11-29). Re-run
+# after a change to a family's tangent path or to its gate file.
+# The IDENT floors below are MEASURED (orchestrator, 2026-11-29), each ~0.05-0.1 under
+# its score like the ZERO/SCALE floors: MSVC build of 9487ef843 (dist\bin) vs
+# dist\mut_<F>_IDENT built by Ladruno_scripts\mutation_build.bat <F> IDENT from the
+# same tree; `mutation_gate.py run/score`, artifacts\wp265\<F>_score.json.
+#   CONTINUUM 118/263 = 0.449 -> floor 0.40   (the 6 test_continuum_tangent_gate legs: 6/6 killed;
+#             the review round grew the file to 17 legs + 4 strict xfails, all 17 red
+#             on dist\mut_CONTINUUM_IDENT, so the next measurement should read ~129/274)
+#   SHELLMOD   14/22  = 0.636 -> floor 0.55   (test_shellmod_tangent_gate: 1/1 killed)
+#   CPML      108/144 = 0.750 -> floor 0.65
+#   MPM        14/14  = 1.000 -> floor 0.90   (re-measured on the current tree)
+# The provisional floors (0.30 / 0.40 / 0.55) were set under the predictions so this
+# first measurement could only raise them, as the ratchet rule demands.
+# Families with no LADRUNO_MUTATE_* call sites (UP, CONTACT, EXPLICIT, SANISAND) keep
+# IDENT 0.0: no mutant can change their results (cmd_run refuses them). EXPLICIT has
+# no tangent at all, so IDENT is inapplicable to it even once gated.
 FAMILIES = {
     # 3D hex continuum lane: LadrunoBrick (std/bbar/URI/physical/SSP/EAS,
     # -geom finite + hypo) and LadrunoBrick20. Both are gated.
     "CONTINUUM": {
         "paths": ["test_ladrunoBrick*.py", "test_brick_inertia_skip.py"],
+        # WP-265: + the small-strain formulations' K-vs-FD gate at a plastic state.
+        "paths_by_mode": {"IDENT": ["test_ladrunoBrick*.py", "test_brick_inertia_skip.py",
+                                    "test_continuum_tangent_gate.py"]},
+        "must_kill": {"IDENT": ["test_continuum_tangent_gate::"]},
         # ZERO deletes the internal force outright: a suite that checks
         # equilibrium, reactions or displacements must overwhelmingly notice.
-        "min_score": {"ZERO": 0.60, "SCALE": 0.40, "IDENT": 0.0},
+        "min_score": {"ZERO": 0.60, "SCALE": 0.40, "IDENT": 0.40},   # IDENT measured 0.449 (WP-265)
     },
     # ADR 91 shell stiffness-modifier decorator. Gated at the SECTION accessors
     # (getStressResultant / getSectionTangent / getInitialTangent), not at an
@@ -76,7 +122,11 @@ FAMILIES = {
     # does assemble a patch, IS killed. Gated.
     "SHELLMOD": {
         "paths": ["test_ladrunoShellModifier*.py"],
-        "min_score": {"ZERO": 0.60, "SCALE": 0.30, "IDENT": 0.0},
+        # WP-265: + ShellMITC4-on-LadrunoShellModifier K-vs-FD gate at a plastic state.
+        "paths_by_mode": {"IDENT": ["test_ladrunoShellModifier*.py",
+                                    "test_shellmod_tangent_gate.py"]},
+        "must_kill": {"IDENT": ["test_shellmod_tangent_gate::"]},
+        "min_score": {"ZERO": 0.60, "SCALE": 0.30, "IDENT": 0.55},   # IDENT measured 0.636 (WP-265)
     },
     "CPML": {
         "paths": [
@@ -85,7 +135,14 @@ FAMILIES = {
             "test_ladruno_cpml_ecosystem.py",
             "test_ladruno_cpml_up.py",
         ],
-        "min_score": {"ZERO": 0.60, "SCALE": 0.40, "IDENT": 0.0},
+        # WP-265: no new file. The suite already carries K-vs-FD gates
+        # (waveguide test_group1_opensees_finite_difference_tangent x18, cpml_up
+        # test_up_gate0_oracle_14_cases_and_fd_tangent) and printA / 'stiff' /
+        # 'damping' oracle reads, so its own paths are the IDENT suite.
+        "must_kill": {"IDENT": [
+            "test_ladruno_cpml_waveguide_mms::test_group1_opensees_finite_difference_tangent",
+            "test_ladruno_cpml_up::test_up_gate0_oracle_14_cases_and_fd_tangent"]},
+        "min_score": {"ZERO": 0.60, "SCALE": 0.40, "IDENT": 0.65},   # IDENT measured 0.750 (WP-265)
     },
     # WP-232 explicit MPM engine. It has no Element accessor, so the gates sit
     # in the engine step (LadrunoMPMCore.h): ZERO drops the P2G internal force,
@@ -149,8 +206,86 @@ FAMILIES = {
         "paths": ["test_ladruno_mpm_engine.py",       # the cases suite; lifecycle/refusal tests are physics-free
                   "test_ladruno_mpm_implicit_engine.py",
                   "test_ladruno_mpm_bspline_mms.py",
-                  "test_ladruno_mpm_antilocking_switch.py"],
-        "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.0},
+                  "test_ladruno_mpm_antilocking_switch.py",
+                  # WP-232l: route S's gates file (T0 iii, T13 translation, T5 route S and the
+                  # short forms run its P2G internal force and its G2P positions).
+                  "test_ladruno_mpm_twophase_gates.py"],
+        # WP-232l, orchestrator's ruling after CI run 44551994541 on 439fee82b (decided before any
+        # re-score, not tuned to it). The review of record had added the two-phase oracle and FE
+        # identity files to "paths". ZERO and SCALE cannot reach them by construction: T1's common
+        # state has sigma' = 0 and checks no position, and T0 (i) is a block dump. They added only
+        # survivors (ZERO 0.453 against its 0.46 floor, SCALE 0.316), the same reason 232i / 232j
+        # left their kinematics and tangent files out. Those two files are IDENT's suite instead:
+        # IDENT cuts the u-p coupling (Q and the P5a projection), which is exactly what they check.
+        # CI builds no IDENT mutant; IDENT stays the recorded manual 14/14 red on d77caf8fd.
+        # "paths_by_mode" replaces "paths" for the named mode. The ZERO/SCALE floors were
+        # left as they were by that ruling; WP-265 set the IDENT floor below.
+        # WP-232m (C10): three contact mutants, each scored on C0 alone (232m-V's oracle match,
+        # tests/mpm_contact_interface.md): NOAPPROACH corrects every pair node, approaching or
+        # not; NORMALFLIP negates n_A; NOFRICTION drops the tangential reduction (mu -> 0).
+        # The gate row is "each mutant turns C0 red". The floors were provisional at one kill
+        # (0.01) until measured, then ratcheted to just under the scores; never lower them.
+        # Measured 2026-12-05, esmeralda job 12516, engine 2b845a566 with the mutants built from
+        # that tree, C0 56 tests (baseline 56/56): NOAPPROACH 16/56 = 0.286, NORMALFLIP 28/56 =
+        # 0.500, NOFRICTION 24/56 = 0.429; the survivors are C0's oracle-only self-checks.
+        # ZERO and SCALE do not select the contact files, so their recorded scores are untouched.
+        # WP-301 (G1m): three restart mutants, scored on the mode-F restart file's Python shapes
+        # (a mutant build has no OpenSees.exe): RSTFRESH restores every particle material with
+        # no history, RSTNOTALLY drops the restored contact tallies, RSTNOROWS the restored rows.
+        # The gate row is "each mutant turns G1 red" (must_kill below). The floors were provisional
+        # at one kill (0.01) until measured, then ratcheted; never lower them. Measured
+        # 2026-12-14 on mutants built from 851e8a386: each of RSTFRESH, RSTNOTALLY and RSTNOROWS
+        # turns 12/12 of test_g1_python red (pytest run by hand: `mutation_gate.py run
+        # --module-dir` finds no tests on Windows, issue #1300, so no whole-file score exists
+        # yet). The floor is the lower bound those 12 kills guarantee over the file's 70
+        # collected tests (12/70 = 0.171, every other test counted a survivor): 0.17. Re-measure
+        # the whole-file score once #1300 is fixed and ratchet to just under it.
+        "paths_by_mode": {"IDENT": ["test_ladruno_mpm_twophase_oracle.py",
+                                    "test_ladruno_mpm_twophase_fe_identity.py"],
+                          "NOAPPROACH": ["test_ladruno_mpm_contact_c0.py"],
+                          "NORMALFLIP": ["test_ladruno_mpm_contact_c0.py"],
+                          "NOFRICTION": ["test_ladruno_mpm_contact_c0.py"],
+                          "RSTFRESH": ["test_ladruno_mpm_modef_restart.py"],
+                          "RSTNOTALLY": ["test_ladruno_mpm_modef_restart.py"],
+                          "RSTNOROWS": ["test_ladruno_mpm_modef_restart.py"],
+                          # WP-303 (G-MUT): drops the restored matrix-free solver record (#1299).
+                          # Measured 2026-12-15 by hand (#1300) on the mutant built from 8a47bf65f:
+                          # 14/18 of the file red (G-SCATTER deselected), every G-MF restore test
+                          # among them, on assertions; the 4 survivors are G-MF's reference check
+                          # at 1 and 4 threads, G-X (b) and G-OLD (a), which restore no
+                          # matrix-free pack. Below 4 cores the t4 arms skip (8/11 = 0.727), so
+                          # the floor sits just under that: 0.72.
+                          "RSTNOMF": ["test_ladruno_mpm_modea_mf_restart.py"],
+                          # WP-306 (H5): GVSTARTLESS makes GridVel::startless() false (#1128: a
+                          # `track` / `translate` gridvel with no `start` or `profile` is accepted,
+                          # a restored one runs, and an explicit sentinel / non-finite `start` is
+                          # accepted), RSTSILENT skips Domain::recvSelf's rebuild
+                          # warning (#1301). Gate rows: GVSTARTLESS turns H2 and H3 red, RSTSILENT
+                          # turns H4 red. Measured 2026-12-16 by hand (#1300) on the mutants built
+                          # from 6b8bcfef4: GVSTARTLESS 6/10 of the file red (H2 x4, the explicit-
+                          # start row, H3; survivors H2c x2, H4, H4c), RSTSILENT 1/10 (H4). With
+                          # an OpenSees.exe the Tcl H2 arm runs the UNMUTATED exe and survives
+                          # (6/11 = 0.545, 1/11 = 0.091), so the floors sit just under that.
+                          "GVSTARTLESS": ["test_ladruno_mpm_hardening.py"],
+                          "RSTSILENT": ["test_ladruno_mpm_hardening.py"]},
+        # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
+        # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
+        # 2026-11-29); the floor stays under it like the others. Every one of them must die.
+        "must_kill": {"IDENT": ["test_ladruno_mpm_twophase_oracle::",
+                                "test_ladruno_mpm_twophase_fe_identity::"],
+                      "RSTFRESH": ["test_ladruno_mpm_modef_restart::test_g1_python"],
+                      "RSTNOTALLY": ["test_ladruno_mpm_modef_restart::test_g1_python"],
+                      "RSTNOROWS": ["test_ladruno_mpm_modef_restart::test_g1_python"],
+                      "RSTNOMF": ["test_ladruno_mpm_modea_mf_restart::test_gmf_restore_"],
+                      "GVSTARTLESS": ["test_ladruno_mpm_hardening::test_h2_startless_gridvel_refused",
+                                      "test_ladruno_mpm_hardening::test_h2_explicit_sentinel_start_refused",
+                                      "test_ladruno_mpm_hardening::test_h3_"],
+                      "RSTSILENT": ["test_ladruno_mpm_hardening::test_h4_restore_without_wipe_warns"]},
+        "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
+                      "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
+                      "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
+                      "RSTNOMF": 0.72,   # WP-303: measured, see paths_by_mode
+                      "GVSTARTLESS": 0.54, "RSTSILENT": 0.09},   # WP-306: measured, see paths_by_mode
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended
@@ -205,14 +340,16 @@ def probe_binary(python: str, cwd: Path) -> dict:
     )
 
 
-def resolve_paths(family: str) -> list[str]:
-    """Test files as names RELATIVE to tests/ (pytest is run from there)."""
+def resolve_paths(family: str, mode: str | None = None) -> list[str]:
+    """Test files as names RELATIVE to tests/ (pytest is run from there). A family may carry
+    "paths_by_mode": {MODE: [...]}, which replaces "paths" for that mode (WP-232l ruling)."""
     spec = FAMILIES[family]
+    pats = spec.get("paths_by_mode", {}).get(mode or "", spec["paths"])
     found: list[str] = []
-    for pat in spec["paths"]:
+    for pat in pats:
         found.extend(sorted(p.name for p in TESTS.glob(pat)))
     if not found:
-        raise SystemExit(f"FATAL: family {family} selected no test files ({spec['paths']}).")
+        raise SystemExit(f"FATAL: family {family} selected no test files ({pats}).")
     return found
 
 
@@ -252,7 +389,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             "installed-.pth hijack note in Ladruno_internal/BUILD_GOTCHAS.md)."
         )
 
-    paths = resolve_paths(family)
+    # the mode: from --expect FAMILY=MODE (the mutant run) or --mode (its baseline run)
+    mode = args.mode.upper() if args.mode else None
+    if args.expect and "=" in args.expect:
+        mode = args.expect.split("=", 1)[1].upper()
+    paths = resolve_paths(family, mode)
     with tempfile.TemporaryDirectory() as td:
         xml_path = Path(td) / "results.xml"
         cmd = [python, "-m", "pytest", "-p", "no:randomly", "--tb=no", "-q",
@@ -332,6 +473,24 @@ def cmd_score(args: argparse.Namespace) -> int:
         else:
             survived.append(t)
 
+    # Tests the mutant run collected that the baseline did not: they can never count
+    # (only baseline-passing tests are detectors), so a suite that differs between the
+    # two runs silently loses them. Say so instead of scoring quietly.
+    mutant_only = sorted(set(mut["results"]) - set(base["results"]))
+
+    # WP-265 MUST_KILL: a family may name tests (substrings of the test id) that the
+    # mutation must kill, every one. For IDENT they are the K-vs-FD gates -- the only
+    # tests that see a subtly wrong tangent -- so the floor cannot be met by indirect
+    # kills alone. A must-kill pattern that matches no baseline-passing test is itself
+    # a failure: the gate file was renamed, skipped or broken.
+    must = FAMILIES.get(mut["family"], {}).get("must_kill", {}).get(mode, [])
+    must_survivors, must_unmatched = [], []
+    for pat in must:
+        hits = [t for t in detectors if pat in t]
+        if not hits:
+            must_unmatched.append(pat)
+        must_survivors.extend(t for t in hits if t not in killed)
+
     score = len(killed) / len(detectors)
     floor = args.min_score
     if floor is None:
@@ -343,7 +502,15 @@ def cmd_score(args: argparse.Namespace) -> int:
     print(f"  SURVIVED (do not test the physics): {len(survived)}")
     if vanished:
         print(f"  not collected in mutant run: {len(vanished)}")
+    if mutant_only:
+        print(f"  WARNING: {len(mutant_only)} test(s) ran in the mutant but not in the baseline "
+              f"and cannot count (re-run the baseline with the same suite / --mode):")
+        for t in mutant_only[: args.list_limit]:
+            print(f"    {t}")
     print(f"  mutation score : {score:.3f}   (floor {floor:.3f})")
+    if must:
+        print(f"  must-kill      : {len(must)} pattern(s), {len(must_survivors)} survivor(s), "
+              f"{len(must_unmatched)} unmatched")
 
     if survived:
         print("\n  survivors - each is a test that passes with the physics deleted:")
@@ -359,8 +526,17 @@ def cmd_score(args: argparse.Namespace) -> int:
             "family": mut["family"], "mode": mode, "score": score, "floor": floor,
             "n_detectors": len(detectors), "killed": sorted(killed),
             "survived": sorted(survived), "not_collected": sorted(vanished),
+            "mutant_only": mutant_only, "must_kill": must,
+            "must_kill_survivors": sorted(must_survivors), "must_kill_unmatched": must_unmatched,
         }, indent=2), encoding="utf-8")
 
+    if must_survivors or must_unmatched:
+        print("\nGATE FAILED: must-kill tests did not die under the mutation.")
+        for t in sorted(must_survivors):
+            print(f"    survived: {t}")
+        for p in must_unmatched:
+            print(f"    no baseline-passing test matches: {p}")
+        return 1
     if score < floor:
         print(f"\nGATE FAILED: score {score:.3f} < floor {floor:.3f}.")
         print("The suite does not adequately detect deleted physics. Fix the TESTS,")
@@ -381,6 +557,8 @@ def main() -> int:
     r.add_argument("--out", required=True)
     r.add_argument("--python", help="interpreter to use (default: this one)")
     r.add_argument("--marker", help="extra pytest -m expression, e.g. zone_a")
+    r.add_argument("--mode", help="the mutation mode whose suite to run (a baseline run for a family "
+                                  "with paths_by_mode; a mutant run takes it from --expect)")
     r.add_argument("--module-dir",
                    help="directory holding the built opensees module and the test files "
                         "(default: tests/). Both the probe and pytest run here.")

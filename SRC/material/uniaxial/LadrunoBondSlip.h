@@ -28,8 +28,9 @@
 //
 //   Relates local bond stress tau to bar-concrete slip s for the bar-axial slot
 //   of the embedded-reinforcement element (LadrunoEmbeddedRebar, ADR 20 / D4).
-//   v1 = MONOTONIC backbone + elastic unload/reload (cyclic degradation deferred
-//   to v2). Sign-symmetric: tau(-s) = -tau(s).
+//   v1 = MONOTONIC backbone + friction-slider unload/reload (cyclic degradation
+//   deferred to v2). Sign-symmetric: tau(-s) = -tau(s) on the backbone and under
+//   a mirrored slip history.
 //
 //   Backbone (MC2010), with the ADR-D4 must-fix regularizations baked in:
 //     0    <= |s| < s0 : LINEAR  tau = k0*|s|         (D4.1 initial-slip reg.:
@@ -48,9 +49,10 @@
 //   (The element scales tau by perimeter*L_trib for nodal force; feeding Gf here
 //   fixes the per-area dissipation so the embedded response is mesh-objective.)
 //
-//   Unload/reload: elastic with the initial stiffness k0, clamped to the
-//   envelope at the committed peak |slip|. Tangent is finite everywhere (k0 off
-//   the envelope; the branch slope on it). getInitialTangent = k0.
+//   Unload/reload (|s| < committed peak |slip|): friction slider. Stress moves
+//   at k0 from the committed point and |tau| is capped at the envelope stress of
+//   the peak, in both directions. Tangent is finite everywhere (k0 off the
+//   envelope, sliding included; the branch slope on it). getInitialTangent = k0.
 //
 //   classTag MAT_TAG_LadrunoBondSlip = 33002 (Ladruno private uniaxial band,
 //   after LadrunoUniaxialJ2=33000, LadrunoRebarBuckling=33001).
@@ -61,6 +63,8 @@
 #define LadrunoBondSlip_h
 
 #include <UniaxialMaterial.h>
+#include <LadrunoBondSlipKernel.h>
+#include <vector>
 
 class LadrunoBondSlip : public UniaxialMaterial
 {
@@ -92,10 +96,33 @@ class LadrunoBondSlip : public UniaxialMaterial
   Response* setResponse(const char** argv, int argc, OPS_Stream& s);
   int getResponse(int responseID, Information& matInfo);
 
+  // WP-267: parameters (tau_max s1 s2 s3 tau_f alpha Gf s0) and DDM
+  // sensitivities by dual numbers: the backbone and the slider are templated
+  // (LadrunoBondSlipKernel.h); one Dual<1> pass seeded on the active parameter
+  // and on the stored history sensitivities gives d(tau)/d(theta).
+  int setParameter(const char** argv, int argc, Parameter& param);
+  int updateParameter(int parameterID, Information& info);
+  int activateParameter(int parameterID);
+  double getStressSensitivity(int gradIndex, bool conditional);
+  double getTangentSensitivity(int gradIndex);
+  double getInitialTangentSensitivity(int gradIndex);
+  int    commitSensitivity(double strainGradient, int gradIndex, int numGrads);
+
  private:
   // --- backbone parameters (s3 may be overridden by Gf) ---
   double tau_max, s1, s2, s3, tau_f, alpha, Gf, s0;
   double k0;                 // initial (linear-segment) stiffness = envelope'(0+)
+
+  // WP-267: the RAW user inputs, as given (s0 = 0 => default 0.1*s1). setDerived
+  // derives the effective values above from these, never from themselves, so
+  // updateParameter cannot ratchet a clamp (s1 1.0 -> 1.3 -> 1.0 used to leave
+  // s2 = 1.3). derivedTwice: this instance was made by getCopy, whose constructor
+  // derives from the ORIGINAL's effective values, i.e. derive(derive(raw)); it is
+  // kept so the copy's values stay bit-identical (issue #1178: derive is not
+  // idempotent; derive^3 == derive^2, checked in tests/ladruno_bondslip_dual_check.cpp).
+  double tau_max_u, s1_u, s2_u, s3_u, tau_f_u, alpha_u, Gf_u, s0_u;
+  bool   derivedTwice;
+  bool   ddmBranchWarned;    // WP-267: one-time warning, DDM on the plateau / slider
 
   void setDerived(void);     // compute s0 default, k0, and Gf-override of s3
   double envelope(double a) const;      // backbone for a = |slip| >= 0
@@ -113,6 +140,20 @@ class LadrunoBondSlip : public UniaxialMaterial
   double Ttangent;
   double TslipMaxAbs;
   double Twork;              // trial cumulative bond work (trapezoidal increment)
+
+  // WP-267: DDM. parameterID is set by activateParameter (0 = not this material's).
+  // SHV holds, per gradient, [d Cslip, d Cstress, d CslipMaxAbs]; empty until
+  // the first commitSensitivity (=> zero history).
+  int parameterID;
+  static const int SHV_N = 3;
+  std::vector<double> SHV;
+  void fillKernelParams(ladruno_bond_slip::ParamsT<double>& p) const;
+  // the same block in Dual<1>, the active parameter seeded and setDerived re-run
+  void seededParams(ladruno_bond_slip::ParamsT<ladruno_dual::Dual<1> >& p) const;
+  // one Dual<1> pass at the CURRENT trial slip: seeds the active parameter, the
+  // stored history sensitivities of gradIndex and strainGradient on the slip.
+  void sensitivityPass(int gradIndex, double strainGradient,
+                       double& dStress, double& dTangent, double* dTrialState);
 };
 
 #endif

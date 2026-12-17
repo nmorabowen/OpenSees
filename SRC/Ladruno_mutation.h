@@ -66,11 +66,32 @@
 //          it separates suites that check values from suites that only check
 //          "it ran without throwing" — precisely the failure mode ADR-87 was
 //          written about. A suite green under SCALE is a smoke test.
-//   IDENT  tangent -> identity, residual untouched. Newton usually still
-//          converges to the RIGHT answer (slowly), so most tests correctly
-//          stay green; this mode exists to ask whether anything at all pins
-//          the tangent (iteration counts, eigenvalues, convergence rate).
-//          Read a low IDENT score as "no tangent coverage", not as a bug.
+//   IDENT  tangent -> identity, residual untouched. It asks whether anything
+//          pins the tangent. WP-265 corrected the old reading here ("Newton
+//          usually still converges, so most tests stay green"): with K = I a
+//          static Newton step is dU = R, which DIVERGES on any model whose
+//          stiffness eigenvalues leave (0, 2) -- every structural model -- and
+//          a `Linear` step lands at u = F. Implicit dynamics survives only where
+//          a0*M dominates the effective tangent; explicit integrators never
+//          read K. Measured (WP-265 review, 2026-11-29), the IDENT kills are
+//          mostly the wrong response of a K = I solve (CONTINUUM 36 %, CPML
+//          79 %, SHELLMOD 43 %, mostly `Linear`), K read at an ELASTIC state
+//          (25 / 19 / 50 %) and non-convergence (35 / 2 / 0 %). All of that is
+//          coverage of "a tangent exists", not of "the tangent is right": a
+//          subtly wrong tangent at a nonlinear state (symmetrized, a dropped
+//          history or damage term) is caught only by the K-vs-FD gates at a
+//          nonlinear state (tests/test_*tangent_gate*.py, 5 / 0 / 7 % of the
+//          kills), which mutation_gate.py adds to each IDENT suite and
+//          requires to die (must_kill).
+//          IDENT is NOT a pure tangent mutation wherever something else is
+//          built from a tangent: Rayleigh damping (betaK, betaK0 and betaKc
+//          terms of the damping matrix and forces), CPML's damping matrix Cmat_
+//          (replaced too), shell drilling stiffness taken from the section's
+//          initial tangent (ShellMITC4, ASDShellQ4) and ASDShellQ4's EAS
+//          residual. CriticalTimeStep reads getTangentStiff or getInitialStiff
+//          (by useTangent) and so changes the TIME STEP, not a residual. Read a
+//          kill on such a path as a residual or step change, not as tangent
+//          coverage.
 //
 // USAGE (one line per accessor; FAMILY is a bare token, e.g. CONTINUUM)
 //   const Vector &Foo::getResistingForce(void) {
@@ -109,6 +130,28 @@
 #define LADRUNO_MUT_ZERO  1
 #define LADRUNO_MUT_SCALE 2
 #define LADRUNO_MUT_IDENT 3
+// WP-232m (C10): family MPM only (the root CMakeLists refuses them elsewhere) -- the
+// contact mutants of the multi-velocity step (LadrunoMPMContact.h): NOAPPROACH drops the
+// approach test, NORMALFLIP flips the contact normal, NOFRICTION drops the friction.
+#define LADRUNO_MUT_NOAPPROACH 4
+#define LADRUNO_MUT_NORMALFLIP 5
+#define LADRUNO_MUT_NOFRICTION 6
+// WP-301 (G1m): family MPM only -- the mode-F restart mutants. RSTFRESH gives every restored
+// particle material a fresh history (recvSelf, then revertToStart), RSTNOTALLY drops the restored
+// contact tallies, RSTNOROWS the restored contact rows (LadrunoMPMPattern.cpp, LadrunoMPMImplicit.cpp).
+#define LADRUNO_MUT_RSTFRESH   7
+#define LADRUNO_MUT_RSTNOTALLY 8
+#define LADRUNO_MUT_RSTNOROWS  9
+// WP-303 (G-MUT): family MPM only -- RSTNOMF drops the restored matrix-free solver record (the
+// flag and MFConfig) after a clean restore, so the run resumes on the assembled solver (#1299).
+#define LADRUNO_MUT_RSTNOMF    10
+// WP-306 (H5): family MPM only -- GVSTARTLESS makes GridVel::startless() false, so `mpm gridvel`
+// accepts a `track` / `translate` box with no `start` or `profile` and `mpm analyze` runs a
+// restored one, and drops cmdGridVel's refusal of a non-finite or sentinel (<= -1e299)
+// explicit `start` (#1128); RSTSILENT skips Domain::recvSelf's warning that a rebuilding restore
+// deletes the Domain's Parameters and recorders (#1301, SRC/domain/domain/Domain.cpp).
+#define LADRUNO_MUT_GVSTARTLESS 11
+#define LADRUNO_MUT_RSTSILENT   12
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not
@@ -141,7 +184,15 @@
 // Element accessor, so its gates sit in the engine step itself
 // (LadrunoMPMCore.h, which repeats this default to stay OpenSees-free): ZERO
 // drops the P2G internal force, SCALE multiplies the G2P position increment by
-// SCALE_FACTOR (ADR 232 §8).
+// SCALE_FACTOR (ADR 232 §8). WP-232l (T11): IDENT cuts the two-phase u-p coupling (Q
+// never assembled, the P5a pressure projection skipped), so the two-phase oracles go red.
+// WP-232m (C10): NOAPPROACH / NORMALFLIP / NOFRICTION (4-6) sabotage the contact step.
+// WP-301 (G1m): RSTFRESH / RSTNOTALLY / RSTNOROWS (7-9) sabotage the mode-F database restore.
+// WP-303 (G-MUT): RSTNOMF (10) drops the restored matrix-free solver record.
+// WP-306 (H5): GVSTARTLESS (11) lets a startless `track` / `translate` gridvel and a sentinel
+// explicit `start` through (#1128);
+// RSTSILENT (12) silences Domain::recvSelf's rebuild warning (#1301) -- the one MPM-family gate
+// outside the MPM sources (Domain.cpp includes this header for it).
 #ifndef LADRUNO_MUTATE_MPM
 #  define LADRUNO_MUTATE_MPM LADRUNO_MUT_NONE
 #endif
@@ -182,9 +233,9 @@ inline void force(int mode, Vector &v)
 }
 
 // Sabotage a stiffness matrix. IDENT replaces K with the identity, which keeps
-// the matrix non-singular (the analysis proceeds and Newton can still find the
-// right root) so the gate measures whether anything CHECKS the tangent rather
-// than merely whether the solve survives.
+// the matrix non-singular (the solve proceeds; whether Newton then reaches the
+// root depends on the model -- see IDENT above) so the gate measures whether
+// anything CHECKS the tangent rather than merely whether the solve survives.
 inline void tangent(int mode, Matrix &m)
 {
   if (mode == LADRUNO_MUT_ZERO)

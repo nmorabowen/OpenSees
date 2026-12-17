@@ -154,7 +154,7 @@ Spellings follow `tests/mpm_implicit_cases.txt` (232f-V's grammar); its keys map
 |---|---|
 | `mpm mode explicit\|implicit\|quasiStatic` | §4 (cases `mode transient\|quasistatic`) |
 | `mpm analyze <n> <dt>` | §3, both modes; quasi-static dt is the pseudo-time increment |
-| `mpm gridvel <name> box <lo..> <hi..> v <value\|free ..> [start <t0>] [track <axis>]` | the cases' `gridvel`, its semantics verbatim (node set = every real or ghost grid node in the closed box, tolerance 1e-9 h; absent before t0; `track` moves the box's lower bound by v·max(t_n − t0, 0) at the START of step n). Each non-`free` component becomes a host-pattern `SP_Constraint(node, d, v_d, false)` per step, its value set by the host's `applyLoad` through `applyConstraint(t − t₀)` (`valueC = loadFactor*valueR;`, `SP_Constraint.cpp:335`): Δu = v·dt in both modes |
+| `mpm gridvel <name> box <lo..> <hi..> v <value\|free ..> [start <t0>] [track <axis>]` | the cases' `gridvel`, its semantics verbatim (node set = every real or ghost grid node in the closed box, tolerance 1e-9 h; absent before t0; `track` moves the box's lower bound by v·max(t_n − t0, 0) at the START of step n; WP-306, #1128: `track` / `translate` without `start` or `profile` is refused, naming both, and registers nothing). Each non-`free` component becomes a host-pattern `SP_Constraint(node, d, v_d, false)` per step, its value set by the host's `applyLoad` through `applyConstraint(t − t₀)` (`valueC = loadFactor*valueR;`, `SP_Constraint.cpp:335`): Δu = v·dt in both modes |
 | `mpm condForce <name>` | ndm doubles: Σ over the gridvel's node set of the grid internal force Σ_p V_p σ_p·∇S_i (resisting sign) at the last accepted step, from the elements' converged caches — the cases' `cond_force`. Full precision in classic Tcl through the slice-1 double-query path |
 | `mpm pforce <body> box <lo..> <hi..> <f..>` | the cases' `pforce`: a constant force per particle (initial centre in the box), scaled by the host series λ, entering f_a as −S_a λ f_p |
 | `mpm fix <face> <comps>` (mode A) | homogeneous host SPs on the face nodes and their ghost layer — mode F's face set (`LadrunoMPMCore.h:794`) |
@@ -164,6 +164,16 @@ Spellings follow `tests/mpm_implicit_cases.txt` (232f-V's grammar); its keys map
 | `mpm debug reseed default\|always\|skip` | `default`: shipped (unconditional `domainChange()`, nodes kept while active). `always` (`force_domainchange_every_step`): also retire and recreate every grid node each step with fresh tags, so node continuity is shown not to matter. `skip` (`skip_domainchange_without_crossing`): no `domainChange()` on a step whose node set and every connectivity are unchanged (with GIMP stricter than "no cell change": the support edge is at h + l_p); P2G still writes the nodes, so the integrator keeps the last step's U, U̇, Ü — W1, made visible |
 
 ## 6. Restart (database)
+
+> **WP-301 (2026-12-14):** mode F restarts too, and the pack is version 6 in both modes (+ the
+> contact rows and tallies, the anti-locking flags and counts): `tests/mpm_interface.md` §6.9. The
+> writer is not restored in either mode (D4: re-issue `mpm output`); mode A still saves only after
+> its first step.
+>
+> **WP-303 (2026-12-15, #1299):** pack version 7 carries the matrix-free solver (`useMatrixFree`,
+> `MFConfig`, the matrix-free counters); a matrix-free host sends its particle materials itself and
+> saves before its first step too, and a pack below 7 restores on the assembled solver with a
+> WARNING: `tests/mpm_interface.md` §6.9.
 
 - The slice-1 refusal (`LadrunoMPMPattern.cpp:185-197`) stays in mode F and is lifted in mode A.
 - **Host `sendSelf`:** grid, parameters, faces, `gridvel` and `pforce` definitions, mode and options,
