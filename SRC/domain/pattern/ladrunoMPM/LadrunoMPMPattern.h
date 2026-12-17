@@ -179,7 +179,28 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // the WP-99 counter before it (which must NOT abort).
   void injectCommitRefusal(void);
   void injectStaleRefusal(void);
+  // WP-253 test hooks (`mpm debug failTrial | failCommit <id ..> | off`): the listed particles'
+  // material trial fails (after the real call) or their commit declares a WP-99 refusal, at
+  // every step until `off`; both material paths, serial and threaded. Returns -1 on an unknown id.
+  int setDebugFailIds(bool commit, const std::vector<long long> &ids, std::string &err);
+  // WP-253: 1 when the OpenMP quiet span can act (libiomp's kmp_set_blocktime resolved)
+  int quietSpanAvailable(void) const;
   bool isAborted(void) const { return aborted; }
+  // WP-301 (round 4): `mpm debug restoreProbe` -> [recvSelf calls on THIS object, the own
+  // materials the last one released]. A restore without `wipe` reaches the live host and
+  // releases its N materials; a rebuilt host reports 0.
+  int restoreCalls(void) const { return restoreCount; }
+  int restoreReleasedLast(void) const { return restoreReleased; }
+  // WP-301 (round 4): false when mode F's per-particle materials are incomplete (a failed
+  // restore releases them): the material-reading queries refuse instead of dereferencing.
+  bool materialsComplete(void) const;
+  // WP-301 round 5: a restore that failed after it began to overwrite this host leaves a state
+  // no step may read: `mpm analyze`, `mpm reset` and `criticalTimeStep` refuse until a restore
+  // succeeds (or the host is removed / the model wiped).
+  bool restoreRefused(void) const { return restoreRefusedFlag; }
+  // WP-306 (#1128): empty, or a message naming the first gridvel that is startless() -- only a
+  // restored record can hold one (a pack written before WP-306); `mpm analyze` refuses it.
+  std::string startlessGridVel(void) const;
 
   double criticalTimeStep(void);
   // Run nSteps explicit steps of dt. 0 on success; -1 on a refusal or failure
@@ -190,6 +211,16 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   enum Mode { MODE_EXPLICIT = 0, MODE_IMPLICIT = 1, MODE_QUASISTATIC = 2 };
   int    setMode(Mode m, std::string &err);
   Mode   mode(void) const { return theMode; }
+  // Ladruno WP-298: matrix-free Newton-Krylov implicit MPM solver
+  int    setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg, std::string &err);
+  bool   matrixFreeSolver(void) const { return useMatrixFree; }
+  const ladruno_mpm::MFConfig &matrixFreeConfig(void) const { return mfCfg; }
+  // Ladruno WP-303 (#1299): who holds the particle materials across a save. Mode F and a
+  // matrix-free mode-A host (which never creates particle elements) keep them in `mats`, so the
+  // host's sendSelf sends them after its payload (WP-301 D1); an assembled mode-A host's
+  // materials travel in its particle elements.
+  bool   hostSendsMaterials(void) const { return theMode == MODE_EXPLICIT || useMatrixFree; }
+  int    analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnalysisRefs &A);
   // `mpm analyze` in mode A (interface §3): nSteps of dt through the user's analysis
   int    analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalysisRefs &A);
   // `mpm gridvel <name> box <lo> <hi> v <value|free ..> [start t0] [track axis]
@@ -223,6 +254,8 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // alOverride: -1 the deck's setting, 0 anti-locking suppressed for the check (WP-232j L2)
   int    debugTangentCheck(double scale, double eps, std::vector<double> &out, std::string &err,
                            int alOverride = -1);
+  // Ladruno WP-298: statelessness audit — setTrialStrain(e1)->(e2)->(e1) without revert
+  int    debugTrialStateless(int p, double scale, std::vector<double> &out, std::string &err);
   // WP-232j (L1): `mpm debug affineCheck <A> <b>`, both modes
   int    debugAffineCheck(const double *A, const double *b, std::vector<double> &out, std::string &err);
   // WP-232j (K3): `mpm antiLocking off|fbar`, fixed for an epoch like the mode
@@ -268,7 +301,35 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // D13: "particle id <id>, nDMaterial <class> tag <t>" of the first refusing particle
   std::string refuserText(int p) const;
 
+  // ---- WP-232l: two-phase particles (tests/mpm_twophase_interface.md) ---------------
+  // P1: `mpm twoPhase <body> ...` -- the body's fluid constants; before the first step
+  int    setTwoPhaseBody(int body, const ladruno_mpm::TwoPhaseProps &tp, std::string &err);
+  // P8 `mpm pfix <face> <p0>`; P10 `mpm plate <face> <F>`; P10b `mpm traction ...`
+  int    setPfix(int face, double p0, std::string &err);
+  int    setPlate(int face, double F, std::string &err);
+  int    addTraction(const std::string &name, int face, const double *lo, const double *hi,
+                     const double *t, std::string &err);
+  // P6 `mpm kinematics small|hypo`; P5 `mpm pressureBlend <alpha_p>`
+  int    setKinematics(int small, std::string &err);
+  int    setPressureBlend(double a, std::string &err);
+  // §7a Q5: initial particle state (flat, storage order); `mpm porePressure <body> uniform <p>`
+  int    setParticlePressure(const std::vector<double> &v, std::string &err);
+  int    setParticleAcceleration(const std::vector<double> &a, std::string &err);
+  int    setBodyPorePressure(int body, double p, std::string &err);
+  // P12: `mpm info twoPhase <body>`
+  int    twoPhaseInfo(int body, std::vector<double> &out, std::string &err);
+  // §7a: `mpm debug particleBlocks <p> <path> <6 scales>`; `mpm debug assemble <path> <dt>`
+  int    debugParticleBlocks(int p, const std::string &path, const double *scales, std::string &err);
+  int    debugAssemble(const std::string &path, double dt, const LadrunoMPMAnalysisRefs &A,
+                       std::string &err);
+  bool   anyTwoPhase(void) const;
+  bool   anyPlate(void) const;
+  bool   isTwoPhaseParticle(int p) const;
+
   // ---- LadrunoMPMPointHost --------------------------------------------------------
+  bool   mpmSmallKinematics(void) { return eng.par.smallKin != 0; }
+  double mpmPressureBlend(void) { return eng.par.pBlend; }
+  const double *mpmFluidDrive(int p);
   int    mpmStageParameter(const char **argv, int argc, Parameter &param);   // D9 (c)
   void   mpmTrialRefused(int p);                                             // D14
   ladruno_mpm::Particles &mpmParticles(void) { return eng.P; }
@@ -310,6 +371,10 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int                     stepsSinceOutput;
   double                  nextOutputTime;
   std::vector<int>        idOrder;         // storage index of each particle, by id
+  // WP-309: the ON_DOMAIN series the open output stage carries, fixed when it opened
+  std::vector<std::string> outGridVels;    // gridvelForce: these gridvels, in this order
+  bool                    outContact = false;   // contactCounts / Impulse / Work
+  bool                    outLateWarned = false;   // a row / gridvel added after the stage opened
 
   bool                    aborted;         // a commit refusal aborted the run (W17); `mpm reset` clears it
 
@@ -329,6 +394,10 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     // the prescribed component a at a node with coordinates c, at step factor fac
     double valueAt(int a, const double *c, int nd, double fac) const;
     bool   presentAt(double t) const;
+    // WP-306 (#1128): a moving box (`track` / `translate`) with neither `start` nor `profile`.
+    // Its start is the absent sentinel -1e300, so displacementFactor is ~1e300 and the box
+    // prescribes nothing: addGridVel refuses it, and `mpm analyze` refuses a restored one.
+    bool   startless() const;
     double displacementFactor(double t) const;      // Phi(t) (profile) or max(t - start, 0)
     double stepFactor(double t, double h) const;    // (Phi(t+h) - Phi(t)) / h, or 1
     void   boxAt(double t, double lo_[3], double hi_[3]) const;
@@ -336,6 +405,12 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     std::vector<double> force;  // cond_force at the last accepted step
   };
   Mode                    theMode;
+  bool                    useMatrixFree = false;   // Ladruno WP-298
+  ladruno_mpm::MFConfig   mfCfg;
+  long                    mfNewtonTotal = 0, mfKrylovTotal = 0, mfResEvalsTotal = 0;
+  long                    mfMatVecsTotal = 0, mfFdFallbackTotal = 0, mfNonMonotoneTotal = 0;
+  long                    mfWallP2GUs = 0, mfWallResUs = 0, mfWallMatVecUs = 0;
+  int                     mfLastActiveNodes = 0;
   bool                    masscutUser;     // `mpm massCutoff` given: wins in both modes
   double                  ghostGamma;      // < 0 exclude (phase 1), else ghost spring factor γ
   double                  cutFactor;
@@ -376,6 +451,53 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // mode F's affine check with the particles' materials (defined where Mats is complete)
   void                    engineAffineCheck(const double *A, const double *b, std::vector<double> &o);
 
+  // ---- WP-232l state ------------------------------------------------------------
+  std::map<int, ladruno_mpm::TwoPhaseProps> twoPhase;   // body id -> fluid constants
+  int                     plateTag[6] = {0, 0, 0, 0, 0, 0};   // the plate unknowns' nodes (0 none)
+  struct Traction { std::string name; int face; double lo[3], hi[3], t[3]; };
+  std::vector<Traction>   tractions;
+  std::vector<std::pair<int, std::vector<double>>> tractionLoads;   // this step: node tag, force
+  std::vector<double>     fdBuf;                   // mpmFluidDrive scratch
+  bool                    piInitApplied = false;   // A' (interface 7b): pi_perp added (once per epoch)
+  double                  piPerpMax = 0.0;         // A': max |pi_perp| applied
+  // the q + pi invariant (ruling on 89718fdad): pi_c = the pi each two-phase particle's p holds,
+  // so q = p - pi_c is the FLIP-carried coefficient-space part
+  std::vector<double>     piC;
+  // Fable audit finding 2: what this step's projection computed, committed only when the step is
+  // accepted (twoPhaseAfterStep); a refused step and the debug hooks leave the state unchanged
+  bool                    pendValid = false, pendFirst = false;
+  std::vector<double>     pendPiPerp, pendPiC;    // A''s pi_perp (first projection); the pi_c used
+  // WP-232l route S (mode F, interface §1 "Route S", §5 P11, §7a Q4)
+  std::vector<double>     lastGridP;               // the last route-S step: [id, p, p^] per p-active node
+  bool                    routeSWarned = false;    // 7c (3): the run-time limit's warning, once per epoch
+  bool                    threadsSerialWarned = false;   // WP-253: a threaded request ran serial (once)
+  bool                    routeSCapWarned = false; // 7c amendment: s in (0.5, 0.7], warned once per epoch
+  double                  pencilDt = -1.0;         // 7c amendment: the epoch's drained pencil (< 0: none)
+  int                     pencilAge = 0;           // steps since the pencil was computed (refresh at 100)
+  bool                    routeSLimitOff = false;  // `mpm debug routeSLimit off` (T7's scan; debug only)
+  bool                    routeSLimitOffWarned = false;
+ public:
+  void   setRouteSLimit(bool on) { routeSLimitOff = !on; routeSLimitOffWarned = false; }
+ private:
+  std::vector<long>       pencilCell;              // ... and the particle-to-cell map it was computed on
+  bool        routeSOn(void) const;                // a two-phase body, a plate, pfix or a traction
+  std::string routeSAdmission(void) const;
+  int         routeSConstants(ladruno_mpm::UPStep &u, std::string &err);
+  void        routeSLoads(ladruno_mpm::UPStep &u);
+ public:
+  double      pencilTimeStep(bool undrained, std::string &err);   // `criticalTimeStep drainedPencil`
+  const std::vector<double> &gridPressure(void) const { return lastGridP; }
+ private:
+  struct PSup;
+  int    buildPSup(PSup &s, std::string &err);
+  double driveFactorAt(double t) const;            // finding 3: the series value a step at t uses
+  void   clearPiState(void);                       // A' re-arms (reset, p set by command)
+  void   twoPhaseAfterStep(void);                  // commit: p <- q + pi(current x, drive)
+  int    prepareStepUP(double h, std::string &err);   // a two-phase epoch or a plate (§2, §3)
+  int    tagOfExt(long ext) const;                     // a lattice id or plateId(f) -> live tag
+  void   retirePlates(void);
+  std::string twoPhaseAdmission(const LadrunoMPMAnalysisRefs &A) const;
+
   double modeAMassCutoff(void) const;
   int    prepareStep(double h, std::string &err);
   int    createElements(std::string &err);
@@ -388,10 +510,22 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    writeAfterStep(std::string &err);
   int    packState(Vector &v);
   int    unpackState(const Vector &v);
-  struct ParamRef { Domain *domain; int tag; Parameter *param; };
+  int    peekPack(const Vector &v) const;   // WP-301 round 5: version and mode, before any write
+  // WP-301 round 5: `host` marks a soil-stage registration (the Parameter points at this host,
+  // which a restore without `wipe` keeps); the others point into the particle materials and
+  // keep their argv, so a restore can register the restored materials again.
+  struct ParamRef { Domain *domain; int tag; Parameter *param; bool host; std::vector<std::string> args; };
   std::vector<ParamRef>   paramRefs;       // Parameters that hold our materials (F2)
+  std::vector<ParamRef>   paramsToRebind;  // WP-301 round 5: material-bound, cleaned by a restore
 
   void detachParameters(void);
+  void detachMaterialParameters(void);  // WP-301 round 5: material-bound only -> paramsToRebind
+  void rebindParameters(void);          // WP-301 round 5: after a restore read cleanly
+  int  releaseOwnMaterials(void);       // WP-301 (Q1): before a restore re-assigns `mats`; returns the count deleted
+  int  restoreCount = 0;                // WP-301 (round 4): restoreProbe
+  int  restoreReleased = -1;            // WP-301 (round 4): restoreProbe
+  bool restoreRefusedFlag = false;      // WP-301 round 5: a restore failed after it began to write
+  int  recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBroker &theBroker, bool &began);
   // WP-232k (D9, D10, D13)
   struct StageReg { int matTag; bool intPath; };
   std::vector<StageReg>   stageRegs;       // Parameter ids STAGE_PARAM_BASE + index

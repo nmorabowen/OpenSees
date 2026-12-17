@@ -42,6 +42,7 @@
 #include "Ladruno_ElementResults.h"
 #include "Ladruno_DomainResults.h"
 #include "Ladruno_OverlayResults.h"   // Ladruno (ADR-73 P4): -overlay channels
+#include "Ladruno_AEMResults.h"       // Contract 2 minor 4: Domain-native AEM & -active
 #include "Ladruno_Sinks.h"
 #include "Ladruno_LaunchEnv.h"   // WP-163 M4/MP-3: shared launcher rank probe
 
@@ -252,6 +253,24 @@ static int ladrunoRewriteStageKind(hid_t h_file, int stage_id, const std::string
 	return st < 0 ? -1 : 0;
 }
 
+// Contract 2 minor 4: upgrade INFO/FORMAT_MINOR_VERSION in place during a layout
+// step when a later MODEL_STAGE introduces AEM elements or FE ACTIVE masks on a
+// file that opened at minor 1.
+static int ladrunoUpgradeFormatMinorVersion(hid_t h_file, int new_minor)
+{
+	hid_t h_info = H5Gopen2(h_file, "INFO", H5P_DEFAULT);
+	if (h_info < 0)
+		return -1;
+	herr_t st = -1;
+	hid_t h_attr = H5Aopen(h_info, "FORMAT_MINOR_VERSION", H5P_DEFAULT);
+	if (h_attr >= 0) {
+		st = H5Awrite(h_attr, H5T_NATIVE_INT, &new_minor);
+		H5Aclose(h_attr);
+	}
+	H5Gclose(h_info);
+	return st < 0 ? -1 : 0;
+}
+
 // max number of iterations to guess the number of fibers (frozen MPCO_MAX_TRIAL_NFIB)
 #ifndef LADRUNO_MAX_TRIAL_NFIB
 #define LADRUNO_MAX_TRIAL_NFIB 100000
@@ -304,6 +323,12 @@ public:
 		, overlay_ptrs()
 		, stage_kind()
 		, envelope_mode(false)
+		, active_requested(false)
+		, aem_model_path()
+		, format_minor_version(1)
+		, current_stage_kind()
+		, elem_active_writer()
+		, aem_writer()
 		, nodal_results_requests()
 		, sens_grad_indices()
 		, elemental_results_requests()
@@ -424,6 +449,15 @@ public:
 	// EnvelopeSink (MIN/MAX/ABSMAX + ARG_STEP under RESULTS/ENVELOPES) rather than a
 	// StreamingSink. Off by default (time-series output unchanged).
 	bool envelope_mode;
+
+	// Contract 2 minor 4: -active (FE element active mask opt-in) and
+	// -aemModel <path> (Contract 1 block geometry sidecar for Mode A).
+	bool active_requested;
+	std::string aem_model_path;
+	int format_minor_version;
+	std::string current_stage_kind;
+	ladrunons::ElementActiveWriter elem_active_writer;
+	ladrunons::AEMStageWriter aem_writer;
 
 	// parsed requests
 	std::vector<ladrunons::detail::NodalResultType::Enum> nodal_results_requests;
@@ -570,6 +604,8 @@ int LadrunoRecorder::clearSources()
 	}
 	m_data->elemental_responses.clear();
 	m_data->elemental_recorders.clear();
+	m_data->elem_active_writer.clear();
+	m_data->aem_writer.clear();
 	return 0;
 }
 
@@ -863,6 +899,10 @@ int LadrunoRecorder::record(int commitTag, double timeStamp)
 		rc = -1;
 	if (rc == 0 && recordResultsOnOverlays() != 0)
 		rc = -1;
+	if (rc == 0 && m_data->elem_active_writer.recordStep(info) != 0)
+		rc = -1;
+	if (rc == 0 && m_data->aem_writer.recordStep(info) != 0)
+		rc = -1;
 
 	// WP-164 (P1/P2): on the -flush cadence (default 10 s of wall clock; 0 =
 	// every recorded step, the old behaviour) rewrite the envelopes in place and
@@ -954,11 +994,27 @@ unsigned long long LadrunoRecorder::topologyFingerprint() const
 	return h;
 }
 
+#define LADRUNO_FOR_EACH_SINK(BODY) \
+	do { \
+		for (size_t i_ = 0; i_ < m_data->node_channels.size(); ++i_) \
+			{ ladrunons::ResultSink* s_ = m_data->node_channels[i_].sink; if (s_) { BODY; } } \
+		for (size_t i_ = 0; i_ < m_data->elem_channels.size(); ++i_) \
+			{ ladrunons::ResultSink* s_ = m_data->elem_channels[i_].sink; if (s_) { BODY; } } \
+		for (size_t i_ = 0; i_ < m_data->domain_channels.size(); ++i_) \
+			{ ladrunons::ResultSink* s_ = m_data->domain_channels[i_].sink; if (s_) { BODY; } } \
+		for (size_t i_ = 0; i_ < m_data->overlay_channels.size(); ++i_) \
+			{ ladrunons::ResultSink* s_ = m_data->overlay_channels[i_].sink; if (s_) { BODY; } } \
+	} while (0)
+
 void LadrunoRecorder::flushFile()
 {
 	// WP-164: the one place the recorder flushes (cadence, stage end, close).
-	if (m_data->initialized && m_data->info.h_file_id != ladrunons::HID_INVALID)
+	if (m_data->initialized && m_data->info.h_file_id != ladrunons::HID_INVALID) {
+		// Off-thread compression: rows still in flight reach HDF5 first, so a
+		// flush covers every step recorded so far (the -flush crash bound holds).
+		LADRUNO_FOR_EACH_SINK(s_->drain());
 		ladrunons::h5::file::flush(m_data->info.h_file_id);
+	}
 	m_data->last_flush = std::chrono::steady_clock::now();
 }
 
@@ -977,18 +1033,6 @@ void LadrunoRecorder::flushFile()
 /* schema §7b.2).                                                          */
 /* ===================================================================== */
 
-#define LADRUNO_FOR_EACH_SINK(BODY) \
-	do { \
-		for (size_t i_ = 0; i_ < m_data->node_channels.size(); ++i_) \
-			{ ladrunons::ResultSink* s_ = m_data->node_channels[i_].sink; if (s_) { BODY; } } \
-		for (size_t i_ = 0; i_ < m_data->elem_channels.size(); ++i_) \
-			{ ladrunons::ResultSink* s_ = m_data->elem_channels[i_].sink; if (s_) { BODY; } } \
-		for (size_t i_ = 0; i_ < m_data->domain_channels.size(); ++i_) \
-			{ ladrunons::ResultSink* s_ = m_data->domain_channels[i_].sink; if (s_) { BODY; } } \
-		for (size_t i_ = 0; i_ < m_data->overlay_channels.size(); ++i_) \
-			{ ladrunons::ResultSink* s_ = m_data->overlay_channels[i_].sink; if (s_) { BODY; } } \
-	} while (0)
-
 bool LadrunoRecorder::anySinkNeedsLayout() const
 {
 	bool need = false;
@@ -999,6 +1043,8 @@ bool LadrunoRecorder::anySinkNeedsLayout() const
 void LadrunoRecorder::releaseAllHandles()
 {
 	LADRUNO_FOR_EACH_SINK(s_->releaseHandles());
+	m_data->elem_active_writer.releaseHandles();
+	m_data->aem_writer.releaseHandles();
 }
 
 bool LadrunoRecorder::reacquireAllHandles()
@@ -1006,6 +1052,8 @@ bool LadrunoRecorder::reacquireAllHandles()
 	bool ok = true;
 	ladrunons::detail::ProcessInfo& info = m_data->info;
 	LADRUNO_FOR_EACH_SINK(if (!s_->reacquireHandles(info)) ok = false);
+	if (!m_data->elem_active_writer.reacquireHandles(info)) ok = false;
+	if (!m_data->aem_writer.reacquireHandles(info)) ok = false;
 	return ok;   // a sink that failed stopped itself; the others record on
 }
 
@@ -1035,6 +1083,7 @@ bool LadrunoRecorder::openLayout()
 	// Close (which clears the SWMR flags) and reopen read-write. Every sink
 	// releases its datasets first; a handle left open would keep the file open
 	// in SWMR mode across the "close", so refuse instead of laying out into it.
+	LADRUNO_FOR_EACH_SINK(s_->drain());   // off-thread rows land while still in SWMR
 	ladrunons::h5::file::flush(info.h_file_id);
 	releaseAllHandles();
 	if (ladrunons::h5::file::openObjects(info.h_file_id) != 0) {
@@ -1110,6 +1159,8 @@ bool LadrunoRecorder::closeLayout()
 	info.layout_open = false;
 	reacquireAllHandles();
 	LADRUNO_FOR_EACH_SINK(s_->commitPending(info));
+	m_data->elem_active_writer.commitPending(info);
+	m_data->aem_writer.commitPending(info);
 	flushFile();
 	return true;
 }
@@ -1312,9 +1363,15 @@ int LadrunoRecorder::initialize()
 	ladrunons::h5::attribute::write(h_info, "FORMAT_VERSION", (int)1);
 	// apeGmsh #2034: minor 1 = per-stage KIND from the running analysis, and a
 	// MODEL_STAGE also opens on a user `domainChange` or a static<->transient
-	// flip. Absent (minor 0): KIND is the recorder-wide -kind (default
-	// "static") and a stage opens only on a topology change.
-	ladrunons::h5::attribute::write(h_info, "FORMAT_MINOR_VERSION", (int)1);
+	// flip. Contract 2 minor 4 bumps to 4 when -active, -aemModel, or Mode-A AEM
+	// interface elements are present (leaving FE-only runs byte-identical at 1).
+	const bool start_v4 =
+		m_data->active_requested ||
+		!m_data->aem_model_path.empty() ||
+		ladrunons::AEMStageWriter::domainHasAEM(
+			info.domain, m_data->has_region, m_data->elem_set);
+	m_data->format_minor_version = start_v4 ? 4 : 1;
+	ladrunons::h5::attribute::write(h_info, "FORMAT_MINOR_VERSION", m_data->format_minor_version);
 	ladrunons::h5::attribute::write(h_info, "SOLVER_NAME", std::string("OpenSees"));
 	std::vector<int> solver_version;
 	solver_version.push_back(3);
@@ -1421,6 +1478,7 @@ int LadrunoRecorder::writeModel()
 		ladrunoWriteProvisionalKind(h_stage, stage_kind);   // WP-233: rewritten in place
 	else
 		ladrunons::h5::attribute::write(h_stage, "KIND", stage_kind);
+	m_data->current_stage_kind = stage_kind;
 
 	hid_t h_model = ladrunons::h5::group::create(
 		h_stage, "MODEL", H5P_DEFAULT, info.h_group_proplist, H5P_DEFAULT);
@@ -1456,6 +1514,40 @@ int LadrunoRecorder::writeModel()
 	if (writeModelLocalAxes() != 0)
 		return -1;
 	if (writeSections() != 0)
+		return -1;
+
+	// Contract 2 minor 4: Domain-native AEM groups (MODEL/AEM_*, RESULTS/ON_AEM_*)
+	// and FE element ACTIVE mask (RESULTS/ON_ELEMENTS/ACTIVE).
+	if (m_data->aem_writer.beginStage(
+			info, m_data->has_region, m_data->elem_set,
+			m_data->nodes, m_data->aem_model_path) != 0)
+		return -1;
+
+	std::vector<Element*> feElems;
+	{
+		namespace me = ladrunons::detail::element;
+		for (me::ElementCollection::submap_type::iterator it1 = m_data->elements.items.begin();
+			it1 != m_data->elements.items.end(); ++it1) {
+			for (me::ElementWithSameClassTagCollection::submap_type::iterator it2 = it1->second.items.begin();
+				it2 != it1->second.items.end(); ++it2) {
+				for (me::ElementWithSameIntRuleCollection::submap_type::iterator it3 = it2->second.items.begin();
+					it3 != it2->second.items.end(); ++it3) {
+					const me::ElementWithSameCustomIntRuleCollection::collection_type& items = it3->second.items;
+					feElems.insert(feElems.end(), items.begin(), items.end());
+				}
+			}
+		}
+	}
+	const bool wantElemActive =
+		!feElems.empty() && (m_data->active_requested || m_data->aem_writer.hasAEM());
+	if ((m_data->aem_writer.hasAEM() || wantElemActive) && m_data->format_minor_version < 4) {
+		if (ladrunoUpgradeFormatMinorVersion(info.h_file_id, 4) != 0) {
+			opserr << "LadrunoRecorder error: could not upgrade INFO/FORMAT_MINOR_VERSION to 4\n";
+			return -1;
+		}
+		m_data->format_minor_version = 4;
+	}
+	if (m_data->elem_active_writer.beginStage(info, feElems, wantElemActive) != 0)
 		return -1;
 
 	// (Re)build the source/sink channels for this stage. The prior stage's
@@ -2884,6 +2976,7 @@ int LadrunoRecorder::recordResultsOnNodes()
 		// reactionMoment` swept every element's resisting force twice per step.
 		int curr_reac_type = ch.reaction_flag;
 		if (curr_reac_type > -1 && curr_reac_type < 3 && curr_reac_type != previous_reac_type) {
+			OPS_PROFILE_SCOPE("lr.reactions");   // Ladruno: collect/write split
 			info.domain->calculateNodalReactions(curr_reac_type);
 			previous_reac_type = curr_reac_type;
 		}
@@ -2896,8 +2989,10 @@ int LadrunoRecorder::recordResultsOnNodes()
 			recordModeChannel((int)i);
 		}
 		else {
-			ch.source->evaluate(info, buffer);
-			ch.sink->accept(info, *ch.source, buffer);
+			{ OPS_PROFILE_SCOPE("lr.collect");   // Ladruno: collect/write split
+			ch.source->evaluate(info, buffer); }
+			{ OPS_PROFILE_SCOPE("lr.write");
+			ch.sink->accept(info, *ch.source, buffer); }
 		}
 	}
 
@@ -3022,8 +3117,10 @@ int LadrunoRecorder::recordResultsOnElements()
 	std::vector<double> buffer;
 	for (size_t i = 0; i < m_data->elem_channels.size(); ++i) {
 		private_data::ElemChannel& ech = m_data->elem_channels[i];
-		ech.source->evaluate(info, buffer);
-		ech.sink->accept(info, *ech.source, buffer);
+		{ OPS_PROFILE_SCOPE("lr.collect");   // Ladruno: collect/write split
+		ech.source->evaluate(info, buffer); }
+		{ OPS_PROFILE_SCOPE("lr.write");
+		ech.sink->accept(info, *ech.source, buffer); }
 		// Time-series mode: write the COLUMN_MAP metadata once, after the
 		// StreamingSink created the ON_ELEMENTS result group on first accept().
 		// In envelope mode the EnvelopeSink defers all output to finalize() and
@@ -3056,7 +3153,12 @@ int LadrunoRecorder::initDomainSources()
 		          "the per-step reduction is not implemented (ADR D6, v3b).\n";
 
 	// whole-model energy -> ON_DOMAIN/energyBalance
-	if (m_data->energy_requested) {
+	// Contract 2 minor 4 (C2-AEM-ENERGY): automatically emit ON_DOMAIN/energyBalance
+	// on transient AEM stages (and provisional-kind AEM stages that may resolve to transient).
+	const bool auto_aem_energy =
+		m_data->aem_writer.hasAEM() &&
+		(m_data->current_stage_kind == "transient" || m_data->kind_pending);
+	if (m_data->energy_requested || auto_aem_energy) {
 		// WP-165 (R3): the recorder-owned state outlives this stage's source.
 		ladrunons::ResultSource* src =
 			new ladrunons::EnergyBalanceSource(info, &m_data->energy_model_state);
@@ -3318,6 +3420,9 @@ int LadrunoRecorder::sendSelf(int commitTag, Channel& theChannel)
 	ser.put_d(m_data->flush_seconds);            // WP-164
 	ser.put_s(m_data->run_id);                   // WP-165 (MP-9)
 	ser.put_s(m_data->run_id_scope);
+	ser.put_i(m_data->active_requested ? 1 : 0); // Contract 2 minor 4
+	ser.put_s(m_data->aem_model_path);
+	ser.put_i(m_data->info.compress_threads);    // -compressThreads (lockstep with recvSelf)
 	int msg_data_size = (int)ser.b.size();
 	ID idata(1);
 	idata(0) = msg_data_size;
@@ -3407,6 +3512,9 @@ int LadrunoRecorder::recvSelf(int commitTag, Channel& theChannel,
 	m_data->flush_seconds = de.get_d();          // WP-164
 	m_data->run_id = de.get_s();                 // WP-165 (MP-9)
 	m_data->run_id_scope = de.get_s();
+	m_data->active_requested = de.get_i() != 0;  // Contract 2 minor 4
+	m_data->aem_model_path = de.get_s();
+	m_data->info.compress_threads = de.get_i();  // -compressThreads (lockstep with sendSelf)
 	if (!de.ok) {
 		opserr << "LadrunoRecorder::recvSelf() - failed to de-serialize config\n";
 		return -1;
@@ -3426,7 +3534,8 @@ void* OPS_LadrunoRecorder()
 		opserr << "LadrunoRecorder error: insufficient args; expected a filename\n"
 		       << "  usage: recorder ladruno <file> [-N <res...>] [-NS <res...> <grad>] "
 		          "[-E <res...>] [-R <regionTag> [-RN <nodeRegionTag>]] [-G energy <regionTag...>] "
-		          "[-overlay <tag...>] [-T dt|nsteps <v>]\n";
+		          "[-overlay <tag...>] [-T dt|nsteps <v>] [-compress <0..9>] "
+		          "[-compressThreads <n>] [-flush <s>]\n";
 		return 0;
 	}
 
@@ -3460,8 +3569,11 @@ void* OPS_LadrunoRecorder()
 	std::vector<int> overlay_tags_opt;   // explicit -overlay tags
 	std::string stage_kind_opt;            // -kind <transient|static|eigen>; "" = automatic
 	bool envelope_opt = false;             // -envelope flag
+	bool active_opt = false;               // Contract 2 minor 4: -active (FE element mask)
+	std::string aem_model_opt;             // Contract 2 minor 4: -aemModel <path>
 	int compress_opt = 1;                  // WP-164: -compress <0..9> (default 1)
 	double flush_opt = 10.0;               // WP-164: -flush <seconds>
+	int compress_threads_opt = -1;         // -compressThreads <n> (-1 auto, 0 off)
 	bool store_data_f32 = false;           // -precision f32 (lossy) | f64 (default)
 	int one_item = 1;
 
@@ -3676,6 +3788,26 @@ void* OPS_LadrunoRecorder()
 			// per-step time series. Does not change the active request mode.
 			envelope_opt = true;
 		}
+		else if (strcmp(data, "-active") == 0) {
+			// Contract 2 minor 4: opt-in FE element active mask (RESULTS/ON_ELEMENTS/ACTIVE).
+			active_opt = true;
+		}
+		else if (strcmp(data, "-aemModel") == 0) {
+			// Contract 2 minor 4: Contract 1 <stem>.aem.h5 sidecar for Mode-A block geometry.
+			if (numdata > 0) {
+				const char* p = OPS_GetString();
+				numdata--;
+				if (!p || !*p) {
+					opserr << "LadrunoRecorder error: -aemModel requires a non-empty file path\n";
+					return 0;
+				}
+				aem_model_opt = p;
+			}
+			else {
+				opserr << "LadrunoRecorder error: -aemModel requires a file path\n";
+				return 0;
+			}
+		}
 		else if (strcmp(data, "-precision") == 0) {
 			// -precision f32|f64 : on-disk element type for the per-step result
 			// DATA. f64 (default) is the lossless parity path; f32 is the opt-in
@@ -3718,6 +3850,21 @@ void* OPS_LadrunoRecorder()
 			}
 			else {
 				opserr << "LadrunoRecorder error: -compress requires a level 0..9\n";
+				return 0;
+			}
+		}
+		else if (strcmp(data, "-compressThreads") == 0) {
+			// -compressThreads <n> : worker threads that deflate the time-series
+			// chunks off the solver thread (the solver thread only hands the
+			// finished bytes to H5Dwrite_chunk). -1 = automatic (default), 0 = the
+			// old in-line HDF5 filter path. Same file bytes either way.
+			int nthr = -1;
+			if (numdata > 0 && OPS_GetInt(&one_item, &nthr) == 0) {
+				numdata--;
+				compress_threads_opt = (nthr < -1) ? -1 : nthr;
+			}
+			else {
+				opserr << "LadrunoRecorder error: -compressThreads requires an int (-1 = auto, 0 = off)\n";
 				return 0;
 			}
 		}
@@ -3976,7 +4123,10 @@ void* OPS_LadrunoRecorder()
 	recorder->m_data->overlay_tags.swap(overlay_tags_opt);
 	recorder->m_data->stage_kind = stage_kind_opt;
 	recorder->m_data->envelope_mode = envelope_opt;
+	recorder->m_data->active_requested = active_opt;
+	recorder->m_data->aem_model_path = aem_model_opt;
 	recorder->m_data->info.deflate_level = compress_opt;   // WP-164
+	recorder->m_data->info.compress_threads = compress_threads_opt;
 	recorder->m_data->flush_seconds = flush_opt;           // WP-164
 	// -precision: carried on ProcessInfo (read by StreamingSink::begin and stamped
 	// into INFO/STORED_PRECISION at initialize()). setDomain() does not overwrite it.
