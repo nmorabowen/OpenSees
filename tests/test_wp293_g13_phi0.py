@@ -5,7 +5,8 @@ phi = 0 at parse (finalize: phi <= 0) and had no c_inc / y_ref. Measured on the 
 wave-c/G13, criteria declared before the runs): phi 0 with c 30 raised for LadrunoHS and LadrunoHSSmall; the small-phi
 workaround keeps the normally consolidated cap as a vertical hardening cap (E50 -4.35 % at phi 0.01, 1e-3 and 1e-4 deg,
 quirk WP-310-hs-small-phi-keeps-a-vertical-cap); a per-element c through setParameter (id 5) is bit-identical to a
-parse-time c.
+parse-time c on the deck measured (phi 25, an isotropic -sig0 100 at stage 1; at phi > 0 the stage-0 route is the
+rule, T14b / T14c).
 
 What changed (owner kept G13, "Keep it"; every other question by the critic's recommendation):
   * phi = 0 with c > 0 and psi = 0 selects the phi0 branch (no option: the input is the gate). PLAXIS's c cos(phi)
@@ -19,7 +20,9 @@ What changed (owner kept G13, "Keep it"; every other question by the critic's re
     is refused by finalize. All counted in updateRefusals.
   * Wire: slot 30 bit 13 = phi0 marker (kSlot30KnownBits 0x1FFF -> 0x3FFF); recvSelf refuses a database whose bit 13
     differs from (phi == 0). 90 doubles (unchanged).
-  * c_inc: no material option. The recipe is setParameter c per element at its centroid (route A).
+  * c_inc: no material option. The recipe is setParameter c per element at its centroid (route A), at stage 0
+    before the flip (T14b); at phi 0 also at stage 1 before the first step from an isotropic or stress-free start
+    (T14, T14c).
 
 Bars (scratch wave-c/G13/declarations_after.md, fixed before the first after-run). Deck SU: E50ref 6000, Eoedref 6000,
 Eurref 18000, m 1, c 30, phi 0, psi 0, nu 0.2, Rf 0.9, pref 100; Ei = 2 E50 / (2 - Rf) = 10909.09, Gur = 7500,
@@ -799,36 +802,59 @@ def test_cinc_recipe_column():
     ops.wipe()
 
 
-def _recipe_stage0_route(phi, sig03, c_parse, c_set):
-    """A stdBrick parsed at -stage 0 with -sig03; setParameter c (when c_set) at stage 0; the 0 -> 1 flip; then 20
-    simple-shear steps (gamma_xz 5e-4 each). Returns the hex bits after the flip and after the steps."""
-    _cube(_mat(c=c_parse, phi=phi, sig0=None, extra=("-sig03", *sig03, "-stage", 0)))
+def _recipe_route(phi, start, c_parse, c_set, stage):
+    """A stdBrick parsed with the start options `start` (stage 0: with -stage 0); setParameter c (when c_set) before
+    the first step (stage 0: then the 0 -> 1 flip); then 20 simple-shear steps (gamma_xz 5e-4 each). Returns the hex
+    bits before the first step (after the flip at stage 0) and after the steps."""
+    _cube(_mat(c=c_parse, phi=phi, sig0=None, extra=(*start, "-stage", 0) if stage == 0 else start))
     if c_set is not None:
         ops.setParameter("-val", c_set, "-ele", 1, "c")
-    ops.updateMaterialStage("-material", 1, "-stage", 1)
+    if stage == 0:
+        ops.updateMaterialStage("-material", 1, "-stage", 1)
     out = {k: [v.hex() for v in _resp(k)] for k in ("gamma_p", "pp", "stress")}
     out["rc"] = [_impose((0.0, 0.0, 0.0, 0.0, 0.0, 5.0e-4 * k)) for k in range(1, 21)]
     out["stress_end"] = [v.hex() for v in _resp("stress")]
     out["gamma_p_end"] = [v.hex() for v in _resp("gamma_p")]
+    out["regime_end"] = _resp("regime")
     out["cohesion"] = _resp("cohesion")
     ops.wipe()
     return out
 
 
-@pytest.mark.parametrize("phi, sig03", [(0.0, (100.0, 80.0, 80.0)), (25.0, (100.0, 50.0, 50.0))])
-def test_cinc_recipe_stage0_route_with_sig03(phi, sig03):
-    """T14b (review round 1 of G13): with an anisotropic -sig03 the recipe runs at stage 0, before
-    updateMaterialStage 1 (the flip seeds gamma_p, and p_p at phi > 0, from the c in use); parse c 10 + setParameter
-    c 40 at stage 0 is then bit for bit a parse-time c 40 on the same route: gamma_p, pp and the stress after the flip,
-    and the stress and gamma_p after 20 simple-shear steps (every step rc 0). At stage 1 a -sig03 point keeps the
-    gamma_p (and p_p) its constructor seeded from the parse-time c (the 210 plan, "Cohesion increasing with depth").
-    Bars: wave-c/part5/r1fix/declarations.md, F4."""
-    a = _recipe_stage0_route(phi, sig03, 40.0, None)
-    b = _recipe_stage0_route(phi, sig03, 10.0, 40.0)
+@pytest.mark.parametrize("phi, start", [(0.0, ("-sig03", 100.0, 80.0, 80.0)), (25.0, ("-sig03", 100.0, 50.0, 50.0)),
+                                        (25.0, ("-pop", 50.0)),
+                                        (25.0, ("-sig0", 100.0, "-OCR", 2.0, "-ocrPath", "k0nc"))])
+def test_cinc_recipe_stage0_route(phi, start):
+    """T14b (review rounds 1 and 2 of G13): the recipe at stage 0, before updateMaterialStage 1 (the flip seeds
+    gamma_p, and p_p at phi > 0, from the c in use); parse c 10 + setParameter c 40 at stage 0 is then bit for bit a
+    parse-time c 40 on the same route: gamma_p, pp and the stress after the flip, and the stress and gamma_p after 20
+    simple-shear steps (every step rc 0). The starts are the ones whose seed depends on c: an anisotropic -sig03, a
+    stress-free -pop (its pre-state is on the K0nc line) and -OCR on -ocrPath k0nc. At stage 1 such a point keeps the
+    gamma_p and p_p its constructor seeded from the parse-time c (the 210 plan, "Cohesion increasing with depth").
+    Bars: wave-c/part5/r1fix/declarations.md, F4; the last two rows wave-c/part5/r2fix/declarations.md."""
+    a = _recipe_route(phi, start, 40.0, None, stage=0)
+    b = _recipe_route(phi, start, 10.0, 40.0, stage=0)
     assert a["rc"] == [0] * 20 and b["rc"] == [0] * 20, (a["rc"], b["rc"])
     assert a == b, (phi, a, b)
     assert b["cohesion"] == [40.0]
-    assert float.fromhex(a["gamma_p"][0]) > 0.0   # an anisotropic start: the seeded gamma_p depends on c
+    assert float.fromhex(a["gamma_p"][0]) > 0.0   # an anisotropic pre-state: the seeded gamma_p depends on c
+
+
+@pytest.mark.parametrize("start", [("-sig0", 100.0), ("-sig03", 100.0, 100.0, 100.0), ()],
+                         ids=["sig0", "sig03_iso", "stress_free"])
+def test_cinc_recipe_stage1_at_phi0(start):
+    """T14c (review round 2 of G13): at phi = 0 a material that starts at stage 1 may take c before its first step from
+    an isotropic -sig0 / -sig03 or a stress-free start: p_p = 0 (no cap) and gamma_p = 0 at q = 0 do not depend on c
+    (-OCR / -pop are refused at phi 0), so parse c 10 + setParameter c 40 is bit for bit a parse-time c 40: gamma_p,
+    pp and the stress before the first step, and the stress and gamma_p after 20 simple-shear steps (every step rc 0,
+    the last one plastic). At phi > 0 the stage-0 route is the rule (T14b). Bars: wave-c/part5/r2fix/declarations.md."""
+    a = _recipe_route(0.0, start, 40.0, None, stage=1)
+    b = _recipe_route(0.0, start, 10.0, 40.0, stage=1)
+    assert a["rc"] == [0] * 20 and b["rc"] == [0] * 20, (a["rc"], b["rc"])
+    assert a == b, (start, a, b)
+    assert b["cohesion"] == [40.0]
+    assert float.fromhex(a["gamma_p"][0]) == 0.0 and float.fromhex(a["pp"][0]) == 0.0, a
+    assert a["regime_end"][0] in (REG_SHEAR, REG_FAILURE), a["regime_end"]
 
 
 # ------------------------------------------------------------------------------------------------ 15 Undrained B
