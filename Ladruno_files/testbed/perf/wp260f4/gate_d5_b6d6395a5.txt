@@ -1,0 +1,4 @@
+ci_run_pytest: engine C:\Users\nmora\Documents\Github\OpenSees_ladruno\.claude\worktrees\hinge-state-response-d1ec0c\dist\bin\opensees.pyd  ladrunoBuild b6d6395a5702041487928a55854bdb35ea35bbc8
+test_wp260f_element_threads.py::test_threaded_equal_serial[d5] PASSED    [ 50%]
+test_wp260f_element_threads.py::test_threaded_equal_serial[d5_4] PASSED  [100%]
+====================== 2 passed, 17 deselected in 6.91s =======================
