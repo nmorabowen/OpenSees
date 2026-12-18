@@ -1983,7 +1983,10 @@ int OPS_LadrunoMutation()   // Ladruno
         {"CPML",      LADRUNO_MUTATE_CPML},       // Ladruno: C-PML wave absorbing element
         {"MPM",       LADRUNO_MUTATE_MPM},        // Ladruno WP-232: explicit MPM engine
     };
-    const char *modeName[] = {"NONE", "ZERO", "SCALE", "IDENT"};
+    // Ladruno WP-232m (C10): modes 4-6 are the MPM contact mutants; Ladruno WP-301 (G1m): 7-9 the restart mutants
+    const char *modeName[] = {"NONE", "ZERO", "SCALE", "IDENT", "NOAPPROACH", "NORMALFLIP", "NOFRICTION",
+                              "RSTFRESH", "RSTNOTALLY", "RSTNOROWS", "RSTNOMF",   // Ladruno WP-303: + RSTNOMF
+                              "GVSTARTLESS", "RSTSILENT"};   // Ladruno WP-306 (H5): + 11, 12
 
     // Ladruno: derive the count from the table. This loop was a hardcoded
     // `i < 5`, so adding a family to the table above without also bumping the
@@ -2000,7 +2003,7 @@ int OPS_LadrunoMutation()   // Ladruno
         strncat(buf, fams[i].name, sizeof(buf) - strlen(buf) - 1);
         strncat(buf, "=", sizeof(buf) - strlen(buf) - 1);
         const int m = fams[i].mode;
-        strncat(buf, (m >= 0 && m <= 3) ? modeName[m] : "?",
+        strncat(buf, (m >= 0 && m < (int)(sizeof(modeName) / sizeof(modeName[0]))) ? modeName[m] : "?",
                 sizeof(buf) - strlen(buf) - 1);
     }
 

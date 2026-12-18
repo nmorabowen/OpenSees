@@ -54,6 +54,7 @@ GLOBS = [
     "SRC/element/ladrunoKinematicCoupling/*.cpp", "SRC/element/ladrunoKinematicCoupling/*.h",
     "SRC/element/ladrunoRigidBody/*.cpp", "SRC/element/ladrunoRigidBody/*.h",
     "SRC/element/ladrunoMPMPoint/*.cpp", "SRC/element/ladrunoMPMPoint/*.h",   # WP-232f: mode-A MPM particle
+    "SRC/element/ladrunoAEM/*.cpp", "SRC/element/ladrunoAEM/*.h",             # Ladruno AEM Mode-A element + 2D kernel
     "SRC/element/ladrunoDispBeamColumn/*.cpp", "SRC/element/ladrunoDispBeamColumn/*.h",   # WP-116: was unstamped, so the quirk lint skipped it
     "SRC/element/ladrunoForceBeamColumn/*.cpp", "SRC/element/ladrunoForceBeamColumn/*.h", # WP-200: regularized force beam + cohesive hinges
     "SRC/element/ladrunoMembrane/*.cpp", "SRC/element/ladrunoMembrane/*.h",
@@ -76,6 +77,7 @@ GLOBS = [
     "SRC/system_of_eqn/eigenSOE/LadrunoFeastInnerSolve.*",
     "SRC/system_of_eqn/eigenSOE/LadrunoDistBlockZKernel.*",
     "SRC/system_of_eqn/ladrunoCMS/*.cpp", "SRC/system_of_eqn/ladrunoCMS/*.h",
+    "SRC/system_of_eqn/linearSOE/LadrunoFastScatter.*",  # WP-260f2: Contract #4 mapped scatter
     "SRC/material/nD/LadrunoJ2.*", "SRC/material/nD/LadrunoJ2Kernel.h",
     "SRC/material/nD/LadrunoJ2Finite.*",
     "SRC/material/nD/LadrunoRCConcrete.*", "SRC/material/nD/LadrunoRCKernel.h",
@@ -87,6 +89,7 @@ GLOBS = [
     "SRC/material/nD/LadrunoSANISANDSasME.cpp",
     "SRC/material/nD/LadrunoSANISANDKernel.h", "SRC/material/nD/LadrunoSANISANDKernelGlue.h",   # WP-272
     "SRC/material/nD/LadrunoSANISANDKernelTypes.h",   # WP-279
+    "SRC/material/nD/LadrunoSANISANDSasMEKernel.h",   # WP-286
     "SRC/material/nD/LadrunoSANISANDPlaneStrain.*",
     "SRC/material/nD/LadrunoConcrete3D.*", "SRC/material/nD/LadrunoConcrete3DKernel.h",
     "SRC/material/nD/LadrunoHS.*", "SRC/material/nD/LadrunoHSKernel.h",
@@ -142,6 +145,8 @@ GLOBS = [
     "SRC/domain/contact/LadrunoEdgeKernel.h",
     "SRC/domain/pattern/ladrunoPorousOverlay/*.cpp", "SRC/domain/pattern/ladrunoPorousOverlay/*.h",
     "SRC/domain/pattern/ladrunoMPM/*.cpp", "SRC/domain/pattern/ladrunoMPM/*.h",   # WP-232
+    "SRC/domain/pattern/ladrunoAEM/*.cpp", "SRC/domain/pattern/ladrunoAEM/*.h",   # Ladruno AEM Mode-F host
+    "SRC/domain/aem/*.h",                                                         # Ladruno AEM 2D contact kernel
     "SRC/material/section/LadrunoShellModifierSection.*",
     "SRC/material/section/LadrunoNDFiberSection3d.*", "SRC/material/section/LadrunoFiberShearKernel.h",
     "SRC/material/nD/LadrunoUniaxialFiber.*",

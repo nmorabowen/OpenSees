@@ -193,6 +193,7 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • Ladruno recorder — -flush / -compress, 1 MiB chunks, in-place envelopes (WP-164)\n"
 "        • Ladruno recorder — topology-keyed stages, persistent energy, RUN_ID (WP-165)\n"
 "        • Ladruno recorder — SWMR writes, survives a hard kill (WP-233)\n"
+"        • Ladruno recorder — off-thread chunk compression, threaded reactions (WP-251)\n"
 "        • LadrunoMonitor — live SWMR-HDF5 analysis monitor\n"
 "        • LadrunoRigidBody — 6-DOF rigid body (finite-rotation slaving)\n"
 "        • LadrunoSolidShell — 8-node ANS/EAS solid-shell\n"
@@ -238,6 +239,8 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • mpm — soil particles: LadrunoSANISAND and LadrunoHS, one stage walk in both modes (WP-232k)\n"
 "        • mpm — two-phase saturated u-p particles: route E (mode A) and route S (mode F) (WP-232l)\n"
 "        • mpm — mode F on ladrunoThreads, bit-identical to 1 thread; soil models thread the transfer loops (WP-253)\n"
+"        • mpm — multi-body frictional contact, multi-velocity grid, mode F (mpm contact, WP-232m)\n"
+"        • mpm — mode-F database restart: particle materials, contact rows and tallies in the pack (WP-301)\n"
 "        • testNDMaterial — nD material tester: views, mixed strain/stress control, explicit commit (WP-248)\n"
 "        • LadrunoDual — dual tangents & DDM: J2, C3D, UP, hinges (WP-262..267)\n"
 "        • LadrunoRCConcrete -dualTangent — exact crack-model tangent (WP-263)\n"
@@ -252,6 +255,7 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • -corotTangent lever — rotational lever, LadrunoUP default (WP-276)\n"
 "        • LadrunoSANISAND — dual tangent by default, safe first step (WP-278)\n"
 "        • LadrunoSANISAND — lazy dual tangent, computed only when read (WP-279/280)\n"
+"        • LadrunoSANISAND — SAS-ME (IntScheme 129) -dualTangent on, exact substep-chain tangent (WP-286)\n"
 "        • ladrunoActivate — element birth/death, sparsity kept, Pardiso reuse (WP-296)\n"
 "\n";
     // FEATURES-END
