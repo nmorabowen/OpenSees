@@ -3818,9 +3818,11 @@ int OPS_stopTimer()
 // Ladruno stack profiler (P5). Drives the process-global Profiler that the engine
 // hot-path OPS_PROFILE_SCOPE seams (P2) accumulate into, and emits the HDF5 the
 // Python backend reads. Subcommands:
-//   profiler start [-deep] [-memory] [-perStep]   begin a run (coarse always; -deep
-//                                                  adds per-element, -memory the
-//                                                  alloc counters, -perStep the series)
+//   profiler start [-deep] [-memory] [-perStep] [-cpu]  begin a run (coarse always;
+//                                                  -deep adds per-element, -memory the
+//                                                  alloc counters, -perStep the series,
+//                                                  -cpu per-scope CPU time: Ladruno
+//                                                  WP-260w1, a syscall per scope, #1242)
 //   profiler stop                                  end the run
 //   profiler reset                                 clear trees/series (config kept)
 //   profiler report <filename> [-run <id>]         append run <id> to the HDF5 dataset
@@ -3836,15 +3838,17 @@ int OPS_profiler()
     ops_profiler::Profiler& P = ops_profiler::theProfiler();
 
     if (strcmp(sub, "start") == 0) {
-        bool deep = false, mem = false;
+        bool deep = false, mem = false, cpu = false;
         while (OPS_GetNumRemainingInputArgs() > 0) {
             const char* opt = OPS_GetString();
             if (strcmp(opt, "-deep") == 0)         deep = true;
             else if (strcmp(opt, "-memory") == 0)  mem = true;
             else if (strcmp(opt, "-perStep") == 0) P.config().perStep = true;
+            else if (strcmp(opt, "-cpu") == 0)     cpu = true;   // Ladruno WP-260w1 (#1242)
         }
         P.setDeep(deep);
         P.setMem(mem);
+        P.setScopeCpu(cpu);
         P.start();
         return 0;
     }
