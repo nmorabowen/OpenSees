@@ -5,6 +5,8 @@ without needing `.h5` files or `opensees.pyd`. Always writes `RESULTS.md` (never
 
 Accounting & sanity rules (`wp-briefs.md` §2, §3, §6):
   - `elem.tangent` = `elem_by_type` + `soe.addA` + wrapper (`tan_other`, incl. `dof.tangent`).
+  - `fastScatter.build` (260f's scatter-map build, inside `formTangent`) is assembly: it is counted
+    in the `soe.addA` column and taken out of `tan_other` (WP-260w1).
   - `mpm.a.prepare` and `soe.cgs` get their own columns.
   - `upd_constrained` accounts for `TransformationConstraintHandler::enforceSPs()` unbucketed
     element updates inside `newStep` and `update` on `constraints Transformation` decks.
@@ -273,7 +275,9 @@ def analyze_tree(tree: Dict[str, Any], *, constraints: str = "Transformation") -
     soe_fac = _sum_name(root_scope, "soe.factor")
     soe_tri = _sum_name(root_scope, "soe.trisolve")
     soe_cgs = _sum_name(root_scope, "soe.cgs")
-    soe_adda = _sum_name(root_scope, "soe.addA")
+    # 260f's fast-scatter map build is assembly cost (inside formTangent): count it with soe.addA.
+    fs_build = _sum_name(root_scope, "fastScatter.build")
+    soe_adda = _sum_name(root_scope, "soe.addA") + fs_build
 
     mpm_prep = _sum_name(root_scope, "mpm.a.prepare")
 
@@ -282,7 +286,8 @@ def analyze_tree(tree: Dict[str, Any], *, constraints: str = "Transformation") -
 
     def sub_soe(n: Dict[str, Any]) -> int:
         return (_sum_name(n, "soe.symbolic") + _sum_name(n, "soe.factor")
-                + _sum_name(n, "soe.trisolve") + _sum_name(n, "soe.cgs") + _sum_name(n, "soe.addA"))
+                + _sum_name(n, "soe.trisolve") + _sum_name(n, "soe.cgs") + _sum_name(n, "soe.addA")
+                + _sum_name(n, "fastScatter.build"))
 
     dc_setsize = _sum_name(root_scope, "dc.setSize")
     dc_named_sub = (
@@ -375,6 +380,7 @@ def analyze_tree(tree: Dict[str, Any], *, constraints: str = "Transformation") -
     shares = {k: (v / step_wall if step_wall > 0 else 0.0) for k, v in disjoint_ns.items()}
     shares["residual"] = residual_ns / step_wall if step_wall > 0 else 0.0
     shares["formTangent_all"] = _sum_name(root_scope, "formTangent") / step_wall if step_wall > 0 else 0.0
+    shares["fs_build"] = fs_build / step_wall if step_wall > 0 else 0.0
     shares["sanisand_sub_ns"] = _sum_name(root_scope, "sanisand.sasME.substeps") / step_wall if step_wall > 0 else 0.0
     tag_shares = {t: (w / step_wall if step_wall > 0 else 0.0) for t, w in tag_ns.items()}
     return {
@@ -580,7 +586,7 @@ def main() -> int:
         "dc.setSize", "dc.named", "dof.tangent", "ls_other", "convTest",
         "tan_other", "newStep_other", "unbal_other", "upd_other", "dc_other",
         "commit.elements", "commit.record", "commit_other",
-        "residual", "formTangent_all", "sanisand_sub_ns",
+        "residual", "formTangent_all", "sanisand_sub_ns", "fs_build",
     ]
     unexplained_keys = ("upd_other", "newStep_other", "unbal_other", "dc_other", "tan_other", "ls_other", "commit_other")
     rows: List[Dict[str, Any]] = []
@@ -839,6 +845,12 @@ def main() -> int:
         limits.append(
             "Already in this binary, so not ranked: " + ", ".join(f"`{m}`" for m in merged)
             + ". The shares are what is left after them."
+        )
+    fsb = [r for r in rows if r["shares"].get("fs_build", 0.0) > 0.0005]
+    if fsb:
+        limits.append(
+            "`soe.addA` includes `fastScatter.build`, 260f's per-step scatter-map build: "
+            + ", ".join(f"`{r['label']}` {100 * r['shares']['fs_build']:.1f}%" for r in fsb) + "."
         )
     if CFG["loop_chunk"] > 0:
         capped = [(r, max_loop_threads(r["nelm"], CFG["threads"], CFG["loop_chunk"])) for r in rows]

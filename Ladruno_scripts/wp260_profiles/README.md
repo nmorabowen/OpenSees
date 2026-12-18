@@ -73,6 +73,7 @@ clock, so the table describes the solver and not the profiler (d1a: +346 % → +
 - **Raw `.h5` files (local only, never committed):** `%TEMP%\wp260w0_prof\*.h5`
 - **Committed reproducible snapshot:** `Ladruno_scripts/wp260_profiles/results/<sha9>/{manifest.json,trees.json,dump_trees.txt}` (post-#1153/#1154 ranking run)
 - **Generated ranking report:** `Ladruno_scripts/wp260_profiles/RESULTS.md` (`summarize.py --from-json` rebuilds it cleanly without `.h5` files or a binary build)
+- **Re-baseline (WP-260w1, 2026-12-18):** `RESULTS_325bac210.md` from `results/full_325bac210_linux/` (job 17488, same node, binary `325bac210`: 260b + 260c2 + 260f + the cheap coarse profiler). The command is in that folder's `provenance.json`; a test pins the table byte for byte.
 
 ## Measured outcomes after the table (2026-12-11/12)
 
@@ -88,3 +89,23 @@ What this means for reading the table:
 - **Projections are estimates, not gains.** `G = 1/(1-p+p/s)` is built from coarse-profiler shares. It over-predicted `260c2`, which would fail the gate at L, and under-predicted `260f` on d1b. Once a package has a measured before/after, quote the measurement.
 - **The element count bounds a threading projection.** `d5` has 4 elements, so threading the element loop cannot help, whatever the element-phase share. The projection did not check the count.
 - **The coarse profiler is most of d1a's time.** Same build and deck at 1 thread, profiler on vs off: 69.76 s vs 15.41 s (`d1a[L]`), 19.44 s vs 4.00 s (`d1a[S]`), about 78 %. d1a's rows (its shares, its 0.90x at 8 threads) describe a profiled run more than the solver ([#1242](https://github.com/nmorabowen/OpenSees/issues/1242#issuecomment-7612614401)). Only d1a was timed with the profiler off; the other decks' profiler share is not known.
+
+## Re-baseline on `325bac210` (2026-12-18)
+
+`RESULTS_325bac210.md` is the full table again (all 13 deck/size pairs rankable), timed on the same
+node with the cheap profiler, so its shares describe the solver. **No eligible package clears the
+gate**: the best is `260a` at 1.02x. What is left, by deck:
+
+- **d1a:** 98 % element kernel (SANISAND SAS-ME), already threaded by 260f (6.4x at 8 threads).
+  `260h` (analytic return maps) covers 86 % but is unranked until a micro-bench gives it a `G`.
+- **`enforceSPs` (`upd_constrained`):** 26–33 % of d1b, 14–22 % of d2, 18–30 % of d3a/d3b. No WP-260
+  package targets it; it is the redundant constrained-element update of #1162.
+- **d2:** `soe.trisolve` 22 % at [L] (`260g`, unranked).
+- **d5:** 98 % `ForceBeamColumn3d`, still one thread (4 elements in chunks of 4; #1356 changes that).
+- **d4:** `fastScatter.build` (260f's per-step scatter-map build) is now counted in `soe.addA`
+  (5.2 %); before, it read as a 6.9 % unexplained remainder and made the table partial.
+
+Against the #1158 table (both profiled, so the d1a gain is mostly the cheaper profiler, not the
+solver): d1a 4.4x at 1 thread and 31–37x at 8; d1b 1.9–2.1x and 4.3–4.5x; d3c 3.4x at 8 threads;
+d2/d3a/d3b 0.95–1.00x at 1 thread (a 0–5 % slowdown not yet explained).
+
