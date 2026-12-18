@@ -54,6 +54,21 @@ actually loaded.
    ```
    Before the table, check that a D2 smoke run carries `cpu_load_during_ext_pct` on every record.
 
+### 4. Re-ranking after packages have merged (WP-260w1)
+
+Three `summarize.py` options, all off by default, so the committed snapshots still regenerate byte for
+byte:
+
+- `--in-baseline 260c2,260f`: these packages are already in the timed binary. Their rows read "merged",
+  and the coverage they used to claim (d1b's 33002 brick) counts as uncovered again.
+- `--measured gains.json`: a JSON list of `{"pkg", "deck", "size", "G", "source"}`. A measured whole-run
+  gain replaces that cell's projection and is what the gate judges.
+- `--loop-chunk 4`: the chunk `ladruno_parallelFor` hands out. A deck with `n` elements can use at most
+  `ceil(n / chunk)` threads in its element loop, so a 4-element deck reads "threading cannot help it".
+
+Profile with plain `profiler start` (no `-cpu`): since WP-260w1 a coarse scope reads only the wall
+clock, so the table describes the solver and not the profiler (d1a: +346 % → +2.6 % at 1 thread).
+
 ## Outputs
 - **Raw `.h5` files (local only, never committed):** `%TEMP%\wp260w0_prof\*.h5`
 - **Committed reproducible snapshot:** `Ladruno_scripts/wp260_profiles/results/<sha9>/{manifest.json,trees.json,dump_trees.txt}` (post-#1153/#1154 ranking run)
