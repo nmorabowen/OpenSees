@@ -53,10 +53,18 @@ status: "fixed-by WP-1349"
   committed stress may keep its sign, so such a row need not look like a crossing from
   outside. At step 0.0025 every zero crossing of the four test laws overshoots onto this
   flat stretch (10 to 14 rows per law, one of them a kink, flat on one side), so the
-  misreport fixed above shows only at finer steps. (2) In the `deltaD >= 0` block, branch
+  misreport fixed above shows only at finer steps. **Decided 2026-12-18 (owner): left as
+  upstream has it, #1353 closed as not planned.** Reporting the true slope (0, or Bilin's own
+  `1.0e-7`) would restore quadratic convergence on those steps, but a hinge with no stiffness
+  can make the global stiffness singular where it is the only load path (a cantilever, a frame
+  near a mechanism), so an analysis that converges slowly today could fail outright. The stress
+  path is right; the price is iterations, on coarse steps only. Do not "fix" it without
+  revisiting that. (2) In the `deltaD >= 0` block, branch
   `cpPos <= dyPos`, the two `min(f1, f2)` cases lack the `ek = ekunload` reset that their
   `deltaD < 0` mirror has, so they misreport the tangent and can call `envHitsZero` on an
-  unloading-line zero crossing. Fixing that changes stresses (#1352).
+  unloading-line zero crossing. Fixing that changes stresses (#1352). Reproduced 2026-12-18 by
+  a mirror test (a 49-step history zeroes the positive side of a symmetric law); it is fixed
+  apart from this WP, in WP-1352.
 - **Gates:** `tests/test_ladrunoIMKBeam2d_bilin_coarse_steps.py`: the tangent is a one-sided
   slope of the moment on every step of a cyclic path for three laws (crossings included, the
   flat rows of (1) exempt); the six S4 paths hold the hinge law with the fallback counts
