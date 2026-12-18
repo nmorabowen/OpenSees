@@ -17,11 +17,13 @@ Pinned here:
    a database without it restores 0.
 """
 import os
+import subprocess
 import tempfile
 
 import pytest
 
 from _testbed import ops
+from _testbed import subprocess_run
 import test_ladruno_sanisand as sani
 import test_wp278_sanisand_dual_default as d278
 import wp127_sanisand_byteid as b127
@@ -29,6 +31,7 @@ import wp127_sanisand_byteid as b127
 pytestmark = [pytest.mark.zone_a]
 
 FREEZE = ("-dualFreezeStep", 1)
+_HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 @pytest.fixture(autouse=True)
@@ -55,12 +58,29 @@ def test_flag_reads_back(opts, want):
     assert _g("dualFreezeStep") == [want]
 
 
-def test_env_sets_the_construction_default(monkeypatch):
-    monkeypatch.setenv("LADRUNO_SANISAND_DUAL_FREEZE_STEP", "1")
-    sani._build("LadrunoSANISAND", 1, ())
-    assert _g("dualFreezeStep") == [1.0]
-    sani._build("LadrunoSANISAND", 1, ("-dualFreezeStep", 0))
-    assert _g("dualFreezeStep") == [0.0], "the deck's flag must win over the environment"
+_ENV_CHILD = r'''
+from _testbed import ops
+import test_ladruno_sanisand as sani
+sani._build("LadrunoSANISAND", 1, ())
+a = list(ops.eleResponse(1, "material", 1, "dualFreezeStep"))
+sani._build("LadrunoSANISAND", 1, ("-dualFreezeStep", 0))
+b = list(ops.eleResponse(1, "material", 1, "dualFreezeStep"))
+print("FREEZE", a[0], b[0])
+'''
+
+
+def test_env_sets_the_construction_default():
+    """In a CHILD process: on Windows the engine's CRT getenv does not see an os.environ
+    change made after it loaded, so the variable must be in the environment at start-up,
+    which is also how a measurement sets it."""
+    argv, env = subprocess_run.pinned_child(["-u", "-c", _ENV_CHILD])
+    env["LADRUNO_SANISAND_DUAL_FREEZE_STEP"] = "1"
+    r = subprocess.run(argv, env=env, cwd=_HERE, stdin=subprocess.DEVNULL, capture_output=True,
+                       text=True, timeout=300, encoding="utf-8", errors="replace")
+    line = [x for x in r.stdout.splitlines() if x.startswith("FREEZE")]
+    assert r.returncode == 0 and line, r.stdout + r.stderr
+    assert line[0].split()[1:] == ["1.0", "0.0"], \
+        f"want the env default 1 and the deck's explicit 0 to win: {line[0]}"
 
 
 def test_bad_value_is_refused():
