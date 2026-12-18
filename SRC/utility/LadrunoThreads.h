@@ -146,6 +146,13 @@ typedef int (*LadrunoIndexBody)(int i, void *ctx);
 int ladruno_parallelFor(int n, int nThreads, int chunk,
                         LadrunoIndexBody body, void *ctx, int *firstFail);
 
+// Ladruno WP-260f4 -- the chunk ladruno_parallelFor really uses: the caller's
+// chunk taken as a ceiling and shrunk to max(1, n / (4 * nThreads)) when that
+// is smaller, so a loop of a few heavy bodies still splits across the threads
+// (a fixed chunk of 4 put a 4-element deck on one thread at 8). It changes
+// only which thread runs a body, never a result.
+int ladruno_loopChunk(int n, int nThreads, int chunk);
+
 // Hybrid MPI + threads (ADR-75b section 11 q6), WP-192. WP-107 refuses every
 // MPI binary because an `mpiexec`-inherited LADRUNO_THREADS would oversubscribe
 // the job silently. WP-192 keeps that refusal as the DEFAULT and adds an
