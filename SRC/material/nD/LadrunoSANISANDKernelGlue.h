@@ -87,6 +87,7 @@ struct Glue {
         P.stressCorrectionInUse = h.mStressCorrectionInUse;
         P.elastFlag = (int)H::mElastFlag;
         P.maxSubstepsInME = h.mMaxSubstepsInME;
+        P.freezeStepSize = h.mLadrunoDualFreezeStep;     // Ladruno WP-311 (dual-only)
         return P;
     }
 
