@@ -48,3 +48,7 @@ status: "fixed-by WP-1352"
   mirror for another reason (#1362), and does not compare tangents on a step whose
   moment changes sign, where the deterioration block overwrites the tangent (#1349,
   fixed by #1351).
+  Two other mirror asymmetries survive the fix, identical before and after it, and are
+  filed as #1363: a step landing exactly on ε = 0.0, and a step leaving a flat (1e-7)
+  state. On the #1352 survey's coarse grid with `LamdaK = 0` the fix takes the divergent
+  runs from 159 to those 16.

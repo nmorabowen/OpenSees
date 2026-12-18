@@ -35,6 +35,10 @@ Two exclusions keep these tests on #1352 alone:
 * tangents are not compared on a step whose moment changes sign: there the
   deterioration block overwrites the reported tangent (#1349, fixed by #1351).
 
+The sweep's histories do not trigger the two mirror asymmetries this fix leaves
+(#1363: a step landing exactly on zero strain, and a step leaving a flat 1e-7
+state), which diverge identically before and after it.
+
 `setStrain` commits, so each step below is one state determination from the
 committed state, as in an element whose Newton converged in one iteration.
 """
