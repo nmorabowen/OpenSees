@@ -182,13 +182,23 @@ def test_g1_c4_wild_step_commits_explicitly_and_continues(mode):
     codes, sig, fb = _c4(("-subIncr", mode, "-implex"), extra_steps=5)
     assert all(c == 0 for c in codes), f"-implex ({mode}): {codes}"
     assert all(math.isfinite(s) for s in sig), sig
-    assert fb >= 1, f"the companion fails on the wild step, so explicit commits are counted ({fb})"
+    if mode == "deterministic":
+        # WP-312: the hardening return's round-off floor made the deterministic companion INTEGRATE the 0.8 step (see the
+        # #1231 C4 pin), so -implex commits it implicitly: no explicit-commit fallback is counted
+        assert fb == 0, f"the deterministic companion integrates the wild step, so no explicit commit is counted ({fb})"
+    else:
+        assert fb >= 1, f"the companion fails on the wild step, so explicit commits are counted ({fb})"
 
 
 @pytest.mark.parametrize("mode", ["refuse", "deterministic"])
 def test_g1_implex_control_still_refuses_the_wild_step_at_the_trial(mode):
     codes, _, _ = _c4(("-subIncr", mode, "-implexControl", 1.0e300, 0.0))
-    assert codes[0] < 0, f"-implexControl keeps the trial-time companion, which refuses the 0.8 step ({codes})"
+    if mode == "deterministic":
+        # WP-312: the deterministic companion now integrates the 0.8 step (the round-off floor; see the #1231 C4 pin), so the
+        # trial-time companion -implexControl keeps has nothing to refuse
+        assert codes[0] == 0, f"-implexControl's deterministic companion integrates the 0.8 step ({codes})"
+    else:
+        assert codes[0] < 0, f"-implexControl keeps the trial-time companion, which refuses the 0.8 step ({codes})"
 
 
 def test_g5_discarding_host_does_not_abort_on_a_commit_refusal():
