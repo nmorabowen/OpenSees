@@ -1,4 +1,4 @@
-"""WP-293 G10 -- LadrunoHSSmall primary-loading conventions against PLAXIS HSsmall.
+"""WP-310 G10 -- LadrunoHSSmall primary-loading conventions against PLAXIS HSsmall.
 
 Gap G10 of the LadrunoHS gap assessment (validation repo `validation/gap-assessment/GAPS.md`) has four items.
 Measured on b3119501c (scratch wave-c/G10, criteria declared before the runs):
@@ -21,7 +21,7 @@ What changed (owner questions decided by the spec's recommendations, Q1 (a), Q2 
     (once per tag and verdict, the WP-282 G22 path); the G22 inert line is byte-identical.
   * (1) and (2): Known Differences rows only, pinned here by characterisation tests (they pass before and after).
   * recvSelf decodes slot 30 by a known-bit mask (kSlot30KnownBits), not by a bound: any bit outside the mask is
-    refused (fail closed in any landing order of the later WP-293 bits).
+    refused (fail closed in any landing order of the later WP-310 bits).
 
 Tolerances, fixed before the first run (scratch wave-c/G10/declarations_after.md): single-step closed forms 1e-12
 relative (round-off only; the before probe measured 2e-16); every identity (rescale, copies, database, runtime
@@ -488,10 +488,10 @@ def test_measure_rides_the_wire():
 @pytest.mark.parametrize("bit", [14, 15])
 def test_slot30_unknown_bit_is_refused(bit, capfd):
     """recvSelf decodes slot 30 by a known-bit mask (kSlot30KnownBits): a database with a bit outside it (bit 14, the
-    next WP-293 allocation, and bit 15) is refused, not read as the default. Control: the untouched database restores.
-    A pin (the bound `<= 511` refused both before): the mask must not widen past bit 13 (WP-293 G11 took bits 10-11,
-    the -contractancy mode, tests/test_wp293_g11_hs_contractancy.py refuses mode 3; WP-293 G05 bit 12, -tension
-    rankine; WP-293 G13 bit 13, the phi = 0 marker, cross-checked against phi_deg == 0 by
+    next WP-310 allocation, and bit 15) is refused, not read as the default. Control: the untouched database restores.
+    A pin (the bound `<= 511` refused both before): the mask must not widen past bit 13 (WP-310 G11 took bits 10-11,
+    the -contractancy mode, tests/test_wp293_g11_hs_contractancy.py refuses mode 3; WP-310 G05 bit 12, -tension
+    rankine; WP-310 G13 bit 13, the phi = 0 marker, cross-checked against phi_deg == 0 by
     tests/test_wp293_g13_phi0.py). Before G05 this test ran on bits [12, 13], before G13 on [13, 14]: a pre-G13 binary
     refuses a phi = 0 database."""
     path = _mixed_path()[:10]
@@ -533,7 +533,7 @@ def test_g0_gur_ratio_warning_at_parse(capfd):
     and the material is created; exactly 10 is silent (inclusive bound); the WP-282 G22 inert line (ratio 0.8) is
     byte-identical to the build before; ratio 3 prints nothing."""
     err15 = _parse_err(_hss(None, g0=15.0 * GUR), capfd)
-    assert err15.count(RATIO_WARNING) == 1 and "> 10" in err15 and "WP-293 G10" in err15, err15
+    assert err15.count(RATIO_WARNING) == 1 and "> 10" in err15 and "WP-310 G10" in err15, err15
     assert "WARNING" not in _parse_err(_hss(None, g0=10.0 * GUR), capfd)
     assert "WARNING" not in _parse_err(_hss(None), capfd)
     err08 = _parse_err(_hss(None, g0=0.8 * GUR), capfd)

@@ -28,7 +28,7 @@
 //   ORIGIN (WP-285 G08) Masing splits of a flipped HSsmall point (e_dev_ref = dev(eps0) != 0), no
 //         / full / partial reset: dGe_deps vs FD, the flipped point against its -sig03 twin, and
 //         the pre-WP-268 transcription (which measures from the origin) missing the twin.
-//   PHI0 / PHI0MUT / PHI0ISO (WP-293 G13) phi = 0: the regime sens and C_alg against an independent
+//   PHI0 / PHI0MUT / PHI0ISO (WP-310 G13) phi = 0: the regime sens and C_alg against an independent
 //         dual chain; PHI0ISO the isotropic gamma_p-virgin tension tangent (owner decision Q1(a)) against the
 //         one-sided limit along TXC, as QTR0VT.
 //
@@ -618,7 +618,7 @@ static void reconstruct(const HSParams& p, const Trial& t, int regime, double ga
       double a_sh = 3.0 * t.Ge * c_hyp0 * t.Ths / (s_v * c_gam);
       scale_t = std::max(0.0, std::min(1.0, sens[1][1] / (1.0 + a_sh * sens[1][1])));
     } else if (p.phi0 && regime == REGIME_TENSION && gamma_p_n <= 1.0e-12) {
-      // WP-293 (G13, owner decision Q1(a) 2026-12-12): the phi = 0 tension block's one-sided limit, 1/(1 + A)
+      // WP-310 (G13, owner decision Q1(a) 2026-12-12): the phi = 0 tension block's one-sided limit, 1/(1 + A)
       double c_gam = 0.0, dc_dx_v = 0.0, dc_ds_v = 0.0;
       gamma_factor<double>(t.k1, t.dk1_dx, 0.0, c_gam, dc_dx_v, dc_ds_v);
       double c_hyp0 = std::max(0.0, 2.0 / p.Ei_ref - 2.0 / p.Eur_ref);
@@ -1266,7 +1266,7 @@ static void origin_leg(const std::string& name, const HSParams& p, const HSState
   ++n_origin;
 }
 
-// ---- WP-293 (G05): -tension rankine (solve_rankine_corner) -------------------------------------------------------
+// ---- WP-310 (G05): -tension rankine (solve_rankine_corner) -------------------------------------------------------
 // Independent of the kernel's own derivatives: the Lode factors come from lode_T (this file's templated
 // transcription), not from lode_factors_and_derivs' hand derivatives, and the root modes' sens from an IFT on the
 // templated rankine_residual seeded here (q, p_tr, q_tr, x through lode_T, Ge with Ke = kappa Ge). Per row:
@@ -1338,7 +1338,7 @@ static double rk_resid(const HSParams& p, int mode, double q_sol, const Trial& t
   return std::fabs(R) / sc;
 }
 
-// full_out / ge_out (WP-293 review round 1, the HSsmall rows): the full-chain error, and the Ge-column term of the
+// full_out / ge_out (WP-310 review round 1, the HSsmall rows): the full-chain error, and the Ge-column term of the
 // reconstruction, max_ij |sens[0][3] m_i dGe_j + sens[1][3] n_i dGe_j| / max_ij |C_alg| (0 where dGe/deps = 0).
 static void rankine_full_leg(const std::string& name, const HSParams& p, const HSState& st, const double eps[6],
                              int want_mode, double* full_out = nullptr, double* ge_out = nullptr) {
@@ -1464,7 +1464,7 @@ static void rankine_direct_leg(const std::string& name, const HSParams& p, doubl
   gate(err_s <= 1.0e-12, "rk_sens", name, err_s, 1.0e-12);
 }
 
-// ---- WP-293 (G13): phi = 0 (solve_phi0_q) -------------------------------------------------------------------------
+// ---- WP-310 (G13): phi = 0 (solve_phi0_q) -------------------------------------------------------------------------
 // Independent of the kernel's phi_shear: the phi = 0 hyperbola is transcribed here from the spec (s = 1, qf0 = 2c,
 // qa = qf0 / Rf): Phi(q) = (2 / (Ei (1 - r)) - 2 / Eur) Ths q, r = Ths q Rf / (2c); c_gam = 3 k1 (psi_m = 0); the Lode
 // factors from lode_T. Modes: 0 q = q_tr, 1 the shear root R(q) = Phi(q) - gamma_p_n - c_gam (q_tr - q) / (3 Ge) = 0
@@ -1603,7 +1603,7 @@ static void phi0_full_leg(const std::string& name, const HSParams& p, const HSSt
   gate(err_sig <= 1.0e-13, "phi0_sig", name, err_sig, 1.0e-13);
 }
 
-// WP-293 (G13, owner decision Q1(a) 2026-12-12): the tangent at an isotropic gamma_p-virgin tension trial against the
+// WP-310 (G13, owner decision Q1(a) 2026-12-12): the tangent at an isotropic gamma_p-virgin tension trial against the
 // one-sided limit along TXC, as the QTR0VT rows do for the cap (G15). The committed state sig_n = -110 - fl(Ke dv)
 // (a = 2^-8, dv = -3a) makes the trial of e0 = -a (1, 1, 1) exactly -110 I (q_tr == 0.0, mode 0; the kernel_check
 // G13 ISO construction). Row PHI0ISO phi0_iso_tension_<lode>:
@@ -1928,7 +1928,7 @@ int main() {
     }
   }
 
-  // WP-293 (G11): `-contractancy psi | liDafalias`, contractant returns through every leg of probe() (hand sens vs the
+  // WP-310 (G11): `-contractancy psi | liDafalias`, contractant returns through every leg of probe() (hand sens vs the
   // dual IFT, C_alg vs the dual chain, -cornerSens dual, the reconstruction bit-identity), the existing gates. The
   // states are ladruno_hs_kernel_check.cpp's exit-36 legs (chosen with the oracle for their regime, sin psi_m < -1e-3
   // and >= 1e-3 in s from the rule's knots): psi -3 on base_params (regimes 1 inside / above the ramp, 2, 4 inside /
@@ -2090,7 +2090,7 @@ int main() {
         gate(err_old > 1.0e-2, "qtr0v_txc_old_must_miss", nm, err_old, 1.0e-2);
       }
 
-  // WP-293 (G11): the same gamma_p-virgin isotropic limit along TXC under -contractancy liDafalias (base_params,
+  // WP-310 (G11): the same gamma_p-virgin isotropic limit along TXC under -contractancy liDafalias (base_params,
   // psi 10). There sin psi_m(0) = 0 with a NON-zero slope (the onset ramp v(s_r) / s_r), but s_psim and dgam both
   // vanish with q, so the shear+cap limit of the isotropic branch (gamma_factor at s_psim = 0) is unchanged: the
   // QTR0VT gates err <= 1e-6 and err_fd2 <= 1e-6 (wave-c/G11/declarations_after.md T6). Printed as QTR0VTC (the
@@ -2422,7 +2422,7 @@ int main() {
     fdc_leg("hss_partial_reversal_" + s, pr, r2, PR_E2);
     fdc_leg("hss_partial_synthetic_" + s, ph, h1, e_ps);
     fdc_leg("hs_shear_" + s, p, init_state(p, SIG_OCR, 15.0), E_SH);
-    // WP-293 (G10): -smallStrainMeasure plaxis, every gamma_07 read through HSParams::gamma07_k()
+    // WP-310 (G10): -smallStrainMeasure plaxis, every gamma_07 read through HSParams::gamma07_k()
     // (gamma_07 * 2/sqrt3; the transcriptions above read it too, so under NORM they are verbatim). The
     // same states and increments on the rescaled gamma: dG_sec/deps against the dual (virgin) and the
     // Richardson FD (Masing cross), the IMPL-EX tangent, and C_alg against the FD of the return map. The
@@ -2463,7 +2463,7 @@ int main() {
                 worst_origin_twin, least_origin_pre);
   }
 
-  // ===== WP-293 (G05): -tension rankine, every corner mode (full-map rows and direct rows) =====
+  // ===== WP-310 (G05): -tension rankine, every corner mode (full-map rows and direct rows) =====
   {
     auto rkp = [](double c, int lode, double psi, int contract) {
       HSParams p;
@@ -2505,7 +2505,7 @@ int main() {
     std::printf("RANKINESUM rows=%d worst_resid=%.3e worst_sens=%.3e worst_full=%.3e\n", n_rk_rows, worst_rk_resid,
                 worst_rk_sens, worst_rk_full);
 
-    // ===== WP-293 review round 1: -tension rankine on HSsmall (Ge = G_sec(eps_new), dGe/deps != 0) =====
+    // ===== WP-310 review round 1: -tension rankine on HSsmall (Ge = G_sec(eps_new), dGe/deps != 0) =====
     // On plain HS dGe/deps = 0, so the Ge column of the corner sens (TS, TSC) never reaches C_alg in the rows above.
     // Here the same full-map leg on HSsmall (G0 = 3 Gur), MC and MN, one row per mode T0, TS, TSC, apex. Each row is
     // the middle point of the first run of its mode along fixed rays (scanned in this order; a ray's point is chosen
@@ -2602,7 +2602,7 @@ int main() {
     }
   }
 
-  // ===== WP-293 (G13): phi = 0 (deck SU of test_wp293_g13_phi0.py), mc and mn =====
+  // ===== WP-310 (G13): phi = 0 (deck SU of test_wp293_g13_phi0.py), mc and mn =====
   {
     const double s200[6] = {200.0, 200.0, 200.0, 0.0, 0.0, 0.0}, s100[6] = {100.0, 100.0, 100.0, 0.0, 0.0, 0.0};
     const double e_txc[6] = {1.0e-3, -5.0e-4, -5.0e-4, 0.0, 0.0, 0.0};

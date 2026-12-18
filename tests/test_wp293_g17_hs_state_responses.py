@@ -1,4 +1,4 @@
-"""WP-293 (G17): LadrunoHS / LadrunoHSSmall state responses -- the plastic strain tensor and the derived state
+"""WP-310 (G17): LadrunoHS / LadrunoHSSmall state responses -- the plastic strain tensor and the derived state
 measures.
 
 GAPS.md G17 (verifier correction): the plastic strain tensor was not stored at all; the HSsmall history (H,

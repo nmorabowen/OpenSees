@@ -47,7 +47,7 @@
 #include <mutex>
 #include <atomic>   // Ladruno WP-258
 #include <unordered_map>
-#include <string>   // Ladruno WP-293 (G18): recorder component labels
+#include <string>   // Ladruno WP-310 (G18): recorder component labels
 #include <vector>
 
 using namespace LadrunoHSKernel;
@@ -117,7 +117,7 @@ int inertSmallStrainBit(const HSParams& p) {
   return (p.use_small_strain && p.G0_ref <= p.Gur_ref) ? kGuardInertSmallStrain : 0;
 }
 
-// Ladruno WP-293 (G10): verdict bit for G0ref / Gurref > 10. PLAXIS HSsmall bounds the ratio by 10
+// Ladruno WP-310 (G10): verdict bit for G0ref / Gurref > 10. PLAXIS HSsmall bounds the ratio by 10
 // (per the validation inventory; the MMM is not at hand). A diagnostic only (owner question Q3 (a)):
 // a larger ratio raises the cut-off strain and the hysteretic damping, and the material runs as given.
 // Exclusive with kGuardInertSmallStrain (G0ref <= Gurref).
@@ -163,7 +163,7 @@ void reportParamGuards(int tag, const HSParams& p, int flags, const char* when) 
     opserr << "WARNING LadrunoHS (tag " << tag << ")" << when << ": G0ref / Gurref = " << p.G0_ref / p.Gur_ref
            << " > 10 (Gurref = Eurref / (2 (1 + nu_ur)) = " << p.Gur_ref << "): PLAXIS HSsmall bounds this ratio"
            << " by 10; a larger ratio raises the cut-off strain and the hysteretic damping. Results are not"
-           << " changed (WP-293 G10)\n";
+           << " changed (WP-310 G10)\n";
   }
 }
 
@@ -174,7 +174,7 @@ void reportK0ncAtLimit(const HSParams& p) {
          << "(Rf (1-K0nc) / (K0nc kf) >= 0.99): raise K0nc or give -alphaCap/-betaCap\n";
 }
 
-// Ladruno WP-293 (G11): HSParams::contractancy_admissible on a finalized set; prints the refusal (`when` as in
+// Ladruno WP-310 (G11): HSParams::contractancy_admissible on a finalized set; prints the refusal (`when` as in
 // reportParamGuards) and returns false when the contractant corner flow factor D_min < kappa. true without output
 // under -contractancy off (the check does no arithmetic there).
 bool reportContractancyAdmissible(int tag, const HSParams& p, const char* when) {
@@ -184,7 +184,7 @@ bool reportContractancyAdmissible(int tag, const HSParams& p, const char* when) 
          << (p.contractancy == CONTRACTANCY_LD ? "liDafalias" : "psi") << " with psi = " << p.psi_deg
          << ", alpha_cap = " << p.alpha_cap << ", nu = " << p.nu_ur << ": the contractant shear+cap corner (or"
          << " failure-line) flow factor reaches D_min = " << D_min << " < " << HSParams::kContractKappa
-         << " (near-degenerate return); raise psi toward 0, give a larger -alphaCap, or lower nu (WP-293 G11)\n";
+         << " (near-degenerate return); raise psi toward 0, give a larger -alphaCap, or lower nu (WP-310 G11)\n";
   return false;
 }
 
@@ -302,7 +302,7 @@ SrfRule srfRule(int id) {
 // Theta are kept, and at constant p unless p < p_cut. Returns 0 and leaves sig untouched when it
 // is admissible, else REGIME_TENSION (p raised to p_cut) or REGIME_FAILURE. Pure: no statics, no
 // output, deterministic -- it runs inside the lazy stage flip, i.e. on worker threads (WP-258).
-// Ladruno WP-293 (G05): p_cut = tension_p_cut (the same expression by default). With -tension rankine and the
+// Ladruno WP-310 (G05): p_cut = tension_p_cut (the same expression by default). With -tension rankine and the
 // plane active, the kernel's sigma_3 = p - k3(x) q >= -sigma_t too: below it q is cut radially at constant p to
 // (p + sigma_t) / k3 (p >= -sigma_t), else the stress goes to -sigma_t I; code REGIME_TENSION.
 int projectInitialStress(const HSParams& p, double sig[6]) {
@@ -316,14 +316,14 @@ int projectInitialStress(const HSParams& p, double sig[6]) {
     code  = REGIME_TENSION;
   }
   double scale = 1.0;
-  // Ladruno WP-293 (G13): at phi = 0 the failure surface is Theta q = qf0 (independent of p): q_max = qf0 / Theta.
+  // Ladruno WP-310 (G13): at phi = 0 the failure surface is Theta q = qf0 (independent of p): q_max = qf0 / Theta.
   const double f_fail = p.phi0 ? Th * q - p.qf0 : Th * q - p.M_c * (p_new + p.a_apex);
   if (f_fail > 1.0e-12) {
     const double q_max = p.phi0 ? p.qf0 / Th : std::max(0.0, p.M_c * (p_new + p.a_apex) / Th);
     scale = (q > 1.0e-12) ? q_max / q : 0.0;
     if (code == 0) code = REGIME_FAILURE;
   }
-  if (rankine_active(p)) {   // Ladruno WP-293 (G05)
+  if (rankine_active(p)) {   // Ladruno WP-310 (G05)
     const double s3c = -p.sigma_t;
     double dTh_dx = 0.0, k3 = 1.0 / 3.0, dk3_dx = 0.0, Ths = 1.0, dThs_dx = 0.0, Th3 = 1.0;
     lode_factors_and_derivs(p, x, Th3, dTh_dx, k3, dk3_dx, Ths, dThs_dx);
@@ -518,7 +518,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
       p.G0_ref           = ss[0];
       p.gamma_07         = ss[1];
     } else if (std::strcmp(flag, "-smallStrainMeasure") == 0) {
-      // Ladruno WP-293 (G10): the measure gamma07 is given in. norm (default): the kernel's gamma =
+      // Ladruno WP-310 (G10): the measure gamma07 is given in. norm (default): the kernel's gamma =
       // sqrt(2 e:e), bit for bit as before. plaxis: PLAXIS HSsmall's gamma_s = sqrt(3/2 e:e) (eps_a -
       // eps_lat in a triaxial test); the kernel reads gamma07 * 2/sqrt3 (HSParams::gamma07_k). Needs
       // -smallStrain (checked after the loop, so the two options come in either order).
@@ -529,15 +529,15 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
         p.ss_measure = SS_MEASURE_PLAXIS;
       } else {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -smallStrainMeasure '" << (s ? s : "")
-               << "' (want norm or plaxis) (WP-293 G10)\n";
+               << "' (want norm or plaxis) (WP-310 G10)\n";
         return nullptr;
       }
     } else if (std::strcmp(flag, "-tension") == 0) {
-      // Ladruno WP-293 (G05): the tension cutoff. mean (default): p >= max(p_min - a, -sigma_t), bit for bit as
+      // Ladruno WP-310 (G05): the tension cutoff. mean (default): p >= max(p_min - a, -sigma_t), bit for bit as
       // before. rankine: the principal-stress cutoff sigma_3 >= -sigma_t at the kernel's Lode factor (Lode-frozen
       // radial flow; the same as mean whenever sigma_t >= c cot phi - p_min, so every c = 0 deck). Parse time only.
       if (OPS_GetNumRemainingInputArgs() < 1) {
-        opserr << "WARNING LadrunoHS (tag " << tag << "): -tension wants mean or rankine (WP-293 G05)\n";
+        opserr << "WARNING LadrunoHS (tag " << tag << "): -tension wants mean or rankine (WP-310 G05)\n";
         return nullptr;
       }
       const char* s = OPS_GetString();
@@ -547,11 +547,11 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
         p.tension_mode = TENSION_RANKINE;
       } else {
         opserr << "WARNING LadrunoHS (tag " << tag << "): unknown -tension '" << (s ? s : "")
-               << "' (want mean or rankine) (WP-293 G05)\n";
+               << "' (want mean or rankine) (WP-310 G05)\n";
         return nullptr;
       }
     } else if (std::strcmp(flag, "-contractancy") == 0) {
-      // Ladruno WP-293 (G11): contractant shear dilatancy. off / none (default): never contractant, psi in
+      // Ladruno WP-310 (G11): contractant shear dilatancy. off / none (default): never contractant, psi in
       // [0, phi], bit for bit as before. psi: PLAXIS HS Eq. 6.12, psi in [-89, phi] (sin psi_m = sin psi above the
       // 3/4 sin phi threshold for psi < 0). liDafalias (li-dafalias, LD): PLAXIS HSsmall Eq. 7.18 below phi_cv,
       // psi >= 0. The psi range is checked after the loop (options in any order).
@@ -565,7 +565,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
         p.contractancy = CONTRACTANCY_LD;
       } else {
         opserr << "WARNING LadrunoHS (tag " << tag << "): -contractancy '" << (s ? s : "")
-               << "' (want off, psi or liDafalias) (WP-293 G11)\n";
+               << "' (want off, psi or liDafalias) (WP-310 G11)\n";
         return nullptr;
       }
     } else if (std::strcmp(flag, "-lodeShape") == 0 || std::strcmp(flag, "-lode") == 0) {
@@ -729,11 +729,11 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     }
   }
 
-  // Ladruno WP-293 (G10): the measure rescales gamma07, which only the small-strain overlay reads.
+  // Ladruno WP-310 (G10): the measure rescales gamma07, which only the small-strain overlay reads.
   // Refused in either option order (recvSelf refuses bit 9 without -smallStrain as well).
   if (p.ss_measure == SS_MEASURE_PLAXIS && !p.use_small_strain) {
     opserr << "WARNING LadrunoHS (tag " << tag << "): -smallStrainMeasure plaxis needs -smallStrain"
-           << " (or LadrunoHSSmall) (WP-293 G10)\n";
+           << " (or LadrunoHSSmall) (WP-310 G10)\n";
     return nullptr;
   }
 
@@ -788,20 +788,20 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     return nullptr;
   }
 
-  // Ladruno WP-293 (G11): a negative psi needs the contractant option; liDafalias keeps psi >= 0. Named here, before
+  // Ladruno WP-310 (G11): a negative psi needs the contractant option; liDafalias keeps psi >= 0. Named here, before
   // finalize refuses the same sets with its generic message.
   if (p.contractancy == CONTRACTANCY_OFF && p.psi_deg < 0.0) {
     opserr << "WARNING LadrunoHS (tag " << tag << "): psi = " << p.psi_deg
-           << " < 0 needs -contractancy psi (PLAXIS HS psi < 0; the default is never contractant) (WP-293 G11)\n";
+           << " < 0 needs -contractancy psi (PLAXIS HS psi < 0; the default is never contractant) (WP-310 G11)\n";
     return nullptr;
   }
   if (p.contractancy == CONTRACTANCY_LD && p.psi_deg < 0.0) {
     opserr << "WARNING LadrunoHS (tag " << tag << "): -contractancy liDafalias needs psi >= 0 (psi = " << p.psi_deg
-           << "; a negative psi is -contractancy psi) (WP-293 G11)\n";
+           << "; a negative psi is -contractancy psi) (WP-310 G11)\n";
     return nullptr;
   }
 
-  // Ladruno WP-293 (G13): phi = 0 (Undrained B / su) is the phi0 branch; what it cannot take is named here, before
+  // Ladruno WP-310 (G13): phi = 0 (Undrained B / su) is the phi0 branch; what it cannot take is named here, before
   // finalize refuses the same sets with its generic message (HSParams::finalize is the gate, this is the wording).
   if (p.phi_deg == 0.0) {
     const char* why = nullptr;
@@ -818,7 +818,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     else if (p.contractancy != CONTRACTANCY_OFF)
       why = "has psi_m = 0: -contractancy psi / liDafalias are refused";
     if (why) {
-      opserr << "WARNING LadrunoHS (tag " << tag << "): phi 0 " << why << " (WP-293 G13)\n";
+      opserr << "WARNING LadrunoHS (tag " << tag << "): phi 0 " << why << " (WP-310 G13)\n";
       return nullptr;
     }
   }
@@ -829,15 +829,15 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     if (p.calib_flags & HSParams::CALIB_K0_AT_LIMIT) reportK0ncAtLimit(p);
     return nullptr;
   }
-  // Ladruno WP-293 (G11): the contractant corner admissibility (HSParams::contractancy_admissible).
+  // Ladruno WP-310 (G11): the contractant corner admissibility (HSParams::contractancy_admissible).
   if (!reportContractancyAdmissible(tag, p, "")) return nullptr;
-  // Ladruno WP-293 (G13): a tiny phi is not the phi0 branch: it keeps the stress-dependent stiffness and the
-  // normally consolidated cap (a near-vertical hardening cap at small phi, quirk WP-293-hs-small-phi-keeps-a-
+  // Ladruno WP-310 (G13): a tiny phi is not the phi0 branch: it keeps the stress-dependent stiffness and the
+  // normally consolidated cap (a near-vertical hardening cap at small phi, quirk WP-310-hs-small-phi-keeps-a-
   // vertical-cap). Warned, results unchanged; the band is open at 0.01 deg.
   if (p.phi_deg > 0.0 && p.phi_deg < 0.01 && p.c > 0.0)
     opserr << "WARNING LadrunoHS (tag " << tag << "): phi = " << p.phi_deg << " deg (0 < phi < 0.01) runs the"
            << " phi > 0 model (stress-dependent stiffness, a near-vertical cap); for an undrained su analysis"
-           << " (Undrained B) give phi 0 (WP-293 G13)\n";
+           << " (Undrained B) give phi 0 (WP-310 G13)\n";
   // Ladruno WP-282 (G22): the parser prints the calib guard on calib_flags != 0, as before
   // (byte-identical), plus the inert-overlay warning; the runtime path reports through the
   // same function, de-duplicated per tag (paramGuardVerdict, ladrunoHSTagGuardMap).
@@ -1154,7 +1154,7 @@ void LadrunoHS::applyStageTransition(int newStage) {
     double s_n = 1.0, ds1 = 0.0, ds2 = 0.0;
     if (!params_.overconsolidated() && q_n > 1.0e-12) {
       double p_hat_n = std::max(params_.p_min, p_n + params_.a_apex);
-      // Ladruno WP-293 (G13): at phi = 0 the failure line is q = qf0 / Theta (M_c = 0 would zero gamma_p)
+      // Ladruno WP-310 (G13): at phi = 0 the failure line is q = qf0 / Theta (M_c = 0 would zero gamma_p)
       double q_cap   = std::min(q_n, params_.phi0 ? params_.qf0 / Th_n : params_.M_c * p_hat_n / Th_n);
       double Phi_cap = 0.0;
       phi_shear(params_, p_n, q_cap, Phi_cap, ds1, ds2, k3_n, Th_sig_n);
@@ -1728,17 +1728,17 @@ NDMaterial* LadrunoHS::getCopy(const char* type) {
 // Ladruno WP-291 (G16): +1, the dt recorded at the last commit (83 -> 84), so a restore under
 // -implexClock pseudo forms the same first ratio (the hinges carry dtime_n_commit too); the mode rides
 // slot 30 bit 2. A database written before WP-291 (83 doubles) fails closed, as at 77 -> 83.
-// Ladruno WP-293 (G17): +6, st_n_.eps_p (the plastic strain tensor, kernel order and sign) after implexDtCommit_
-// (84 -> 90), always on (owner question Q1 (a)). A database written before WP-293 (84 doubles; fixture
+// Ladruno WP-310 (G17): +6, st_n_.eps_p (the plastic strain tensor, kernel order and sign) after implexDtCommit_
+// (84 -> 90), always on (owner question Q1 (a)). A database written before WP-310 (84 doubles; fixture
 // tests/data/wp293_hs_v84_db) fails closed, as at 83 -> 84; slots 0-83 keep their positions.
 static constexpr int kLadrunoHSWireSize = 90;
-// Ladruno WP-293 (G10): the slot-30 bits this build reads (bits 0-8 as above, bit 9 -smallStrainMeasure
+// Ladruno WP-310 (G10): the slot-30 bits this build reads (bits 0-8 as above, bit 9 -smallStrainMeasure
 // plaxis). recvSelf refuses a value with any other bit set: a later option takes the next free bit and adds
 // it here, so a database written with it fails closed on this build (before G10 the test was v <= 511).
-// Ladruno WP-293 (G11): bits 10-11 the -contractancy mode (0 off, 1 psi, 2 liDafalias; 3 refused). A binary from
+// Ladruno WP-310 (G11): bits 10-11 the -contractancy mode (0 off, 1 psi, 2 liDafalias; 3 refused). A binary from
 // before G11 (mask 0x3FF) refuses a contractant database.
-// Ladruno WP-293 (G05): bit 12 -tension rankine. A binary from before G05 (mask 0xFFF) refuses a Rankine database.
-// Ladruno WP-293 (G13): bit 13 the phi = 0 marker (set iff phi_deg == 0; recvSelf cross-checks it against slot 6). A
+// Ladruno WP-310 (G05): bit 12 -tension rankine. A binary from before G05 (mask 0xFFF) refuses a Rankine database.
+// Ladruno WP-310 (G13): bit 13 the phi = 0 marker (set iff phi_deg == 0; recvSelf cross-checks it against slot 6). A
 // binary from before G13 (mask 0x1FFF) refuses a phi = 0 database (its finalize would refuse phi 0 anyway).
 static constexpr int kSlot30KnownBits = 0x3FFF;
 
@@ -1783,9 +1783,9 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   // bits 1-2 PR #1233's IMPL-EX options (implexOptsWord() << 1; WP-260c2: bit 1 = -implexGe frozen;
   // WP-291: bit 2 = -implexClock pseudo), bit 3 strength reduction active, bit 4 stage1Committed_ (G19; review finding 2),
   // bits 5-8 the -substep exponent k (WP-285 G14, 32 k, k = 0..12; never with bit 0), bit 9
-  // -smallStrainMeasure plaxis (WP-293 G10; only with -smallStrain), bits 10-11 the -contractancy
-  // mode (WP-293 G11: 1024 mode, mode 1 psi or 2 liDafalias), bit 12 -tension rankine (WP-293 G05),
-  // bit 13 the phi = 0 marker (WP-293 G13); later options take bit 14 or higher and add it to kSlot30KnownBits.
+  // -smallStrainMeasure plaxis (WP-310 G10; only with -smallStrain), bits 10-11 the -contractancy
+  // mode (WP-310 G11: 1024 mode, mode 1 psi or 2 liDafalias), bit 12 -tension rankine (WP-310 G05),
+  // bit 13 the phi = 0 marker (WP-310 G13); later options take bit 14 or higher and add it to kSlot30KnownBits.
   // A deck without these options, strength reduction or -substep that has not committed a stage-1 step sends
   // 0 / 1 as before.
   data(c++) = (implex_ ? 1.0 : 0.0) + 2.0 * static_cast<double>(this->implexOptsWord()) +
@@ -1839,7 +1839,7 @@ int LadrunoHS::sendSelf(int commitTag, Channel& theChannel) {
   data(c++) = st_n_.e_dev_ref[1][2];
   data(c++) = st_n_.e_dev_ref[0][2];
   data(c++) = implexDtCommit_;   // Ladruno WP-291 (G16): slot 83 (0-based, the 84th double)
-  for (int i = 0; i < 6; ++i) data(c++) = st_n_.eps_p[i];   // Ladruno WP-293 (G17): slots 84-89 (0-based)
+  for (int i = 0; i < 6; ++i) data(c++) = st_n_.eps_p[i];   // Ladruno WP-310 (G17): slots 84-89 (0-based)
 
   if (c != kLadrunoHSWireSize) {
     opserr << "LadrunoHS::sendSelf - wire size mismatch (" << c << " vs " << kLadrunoHSWireSize << ")\n";
@@ -1925,12 +1925,12 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
     // state -1: Msf is refused from here on (strengthReductionUpdate). Bit 4: stage1Committed_.
     // Bits 5-8 (WP-285 G14): the -substep exponent k; k > 12, or k > 0 with implex, is refused.
     // A binary from before WP-285 refuses a database written with -substep on (v > 31): fail
-    // closed, as intended. Bit 9 (WP-293 G10): -smallStrainMeasure plaxis, refused without
+    // closed, as intended. Bit 9 (WP-310 G10): -smallStrainMeasure plaxis, refused without
     // -smallStrain (slot 17, decoded above). Since G10 any bit outside kSlot30KnownBits is refused
     // (before, the test was v <= 511); a binary from before G10 refuses a plaxis database (v > 511).
-    // Bits 10-11 (WP-293 G11): the -contractancy mode; 3 is refused, and the psi range of the mode is
-    // finalize's (below, whose verdict is honoured since G11). Bit 12 (WP-293 G05): -tension rankine; a binary
-    // from before G05 refuses it (outside its mask 0xFFF). Bit 13 (WP-293 G13): the phi = 0 marker, refused unless
+    // Bits 10-11 (WP-310 G11): the -contractancy mode; 3 is refused, and the psi range of the mode is
+    // finalize's (below, whose verdict is honoured since G11). Bit 12 (WP-310 G05): -tension rankine; a binary
+    // from before G05 refuses it (outside its mask 0xFFF). Bit 13 (WP-310 G13): the phi = 0 marker, refused unless
     // it agrees with slot 6 (phi_deg == 0, decoded above); a binary from before G13 refuses it (mask 0x1FFF).
     const double v = data(c++);
     int f = (std::isfinite(v) && v >= 0.0 && v < 65536.0 && v == std::floor(v))
@@ -1939,18 +1939,18 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
     const int k_sub = (f >= 0) ? ((f >> 5) & 15) : 0;
     if (f >= 0 && (k_sub > 12 || (k_sub > 0 && (f & 1) != 0))) f = -1;
     if (f >= 0 && (f & 512) != 0 && !params_.use_small_strain) f = -1;
-    const int contract = (f >= 0) ? ((f >> 10) & 3) : 0;   // Ladruno WP-293 (G11)
+    const int contract = (f >= 0) ? ((f >> 10) & 3) : 0;   // Ladruno WP-310 (G11)
     if (contract == 3) f = -1;
-    if (f >= 0 && (((f >> 13) & 1) != 0) != (params_.phi_deg == 0.0)) f = -1;   // Ladruno WP-293 (G13)
+    if (f >= 0 && (((f >> 13) & 1) != 0) != (params_.phi_deg == 0.0)) f = -1;   // Ladruno WP-310 (G13)
     if (f < 0) {
       opserr << "LadrunoHS::recvSelf - corrupt wire: slot-30 code (implex / strength-reduction / substep /"
              << " small-strain measure / contractancy / tension / phi 0 marker) = " << v << "\n";
       return -1;
     }
     params_.substep_exp      = k_sub;   // Ladruno WP-285 (G14), before params_.finalize() below
-    params_.ss_measure       = (f & 512) ? SS_MEASURE_PLAXIS : SS_MEASURE_NORM;   // Ladruno WP-293 (G10)
-    params_.contractancy     = contract;   // Ladruno WP-293 (G11), before params_.finalize() below
-    params_.tension_mode     = ((f >> 12) & 1) ? TENSION_RANKINE : TENSION_MEAN;   // Ladruno WP-293 (G05)
+    params_.ss_measure       = (f & 512) ? SS_MEASURE_PLAXIS : SS_MEASURE_NORM;   // Ladruno WP-310 (G10)
+    params_.contractancy     = contract;   // Ladruno WP-310 (G11), before params_.finalize() below
+    params_.tension_mode     = ((f >> 12) & 1) ? TENSION_RANKINE : TENSION_MEAN;   // Ladruno WP-310 (G05)
     implex_                  = (f & 1) != 0;
     implexFreezeGe_          = implex_ && ((f >> 1) & IMPLEX_FREEZE_GE) != 0;   // Ladruno WP-260c2
     implexClock_             = LadrunoImplexClock(LadrunoImplexClock::NO_CAP);   // WP-291 (G16): the cap is not on the wire
@@ -2007,7 +2007,7 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
     return -1;
   }
 
-  // Ladruno WP-293 (G11): finalize's verdict is honoured (before G11 it was ignored, so a database with an
+  // Ladruno WP-310 (G11): finalize's verdict is honoured (before G11 it was ignored, so a database with an
   // out-of-range parameter restored a half-derived set), and a contractant set passes the parser's admissibility
   // check. A default-deck database finalizes as it did when it was written: no restore changes.
   if (!params_.finalize()) {
@@ -2057,7 +2057,7 @@ int LadrunoHS::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker&) {
   st_n_.e_dev_ref[1][2] = st_n_.e_dev_ref[2][1] = data(c++);
   st_n_.e_dev_ref[0][2] = st_n_.e_dev_ref[2][0] = data(c++);
   implexDtCommit_ = data(c++);   // Ladruno WP-291 (G16): the committed dt of the clock
-  // Ladruno WP-293 (G17): the plastic strain tensor, before the size check and st_trial_ = st_n_ below
+  // Ladruno WP-310 (G17): the plastic strain tensor, before the size check and st_trial_ = st_n_ below
   for (int i = 0; i < 6; ++i) st_n_.eps_p[i] = data(c++);
   if (c != kLadrunoHSWireSize) {
     opserr << "LadrunoHS::recvSelf - wire size mismatch (" << c << " vs " << kLadrunoHSWireSize << ")\n";
@@ -2194,7 +2194,7 @@ int LadrunoHS::strengthReductionUpdate(double F) {
            << "); update refused (WP-282 G06)\n";
     return this->refuseUpdate(PID_MSF);
   }
-  // Ladruno WP-293 (G11): psi = min(psi_ref, phi) keeps a negative psi under -contractancy psi; the reduced set
+  // Ladruno WP-310 (G11): psi = min(psi_ref, phi) keeps a negative psi under -contractancy psi; the reduced set
   // (frozen cap, lower phi) passes the parser's corner admissibility check or the factor is refused.
   if (!reportContractancyAdmissible(this->getTag(), t, " at Msf")) return this->refuseUpdate(PID_MSF);
   if (first) {
@@ -2231,28 +2231,28 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
              << "): updateParameter gives an invalid parameter set; update refused\n";
       // Ladruno WP-282 (G22): the parser's K0nc hint, when the K0nc shear limit is the cause.
       if (!srf && (params_.calib_flags & HSParams::CALIB_K0_AT_LIMIT)) reportK0ncAtLimit(params_);
-      // Ladruno WP-293 (G11): the parser's psi < 0 hints.
+      // Ladruno WP-310 (G11): the parser's psi < 0 hints.
       if (params_.psi_deg < 0.0 && params_.contractancy == CONTRACTANCY_OFF)
         opserr << "         psi = " << params_.psi_deg << " < 0 needs -contractancy psi at the material"
-               << " definition (WP-293 G11)\n";
+               << " definition (WP-310 G11)\n";
       else if (params_.psi_deg < 0.0 && params_.contractancy == CONTRACTANCY_LD)
-        opserr << "         -contractancy liDafalias needs psi >= 0 (WP-293 G11)\n";
-      // Ladruno WP-293 (G13): the phi = 0 branch's own conditions.
+        opserr << "         -contractancy liDafalias needs psi >= 0 (WP-310 G11)\n";
+      // Ladruno WP-310 (G13): the phi = 0 branch's own conditions.
       if (params_.phi_deg == 0.0)
-        opserr << "         phi 0 needs c > 0 and psi = 0 (WP-293 G13)\n";
+        opserr << "         phi 0 needs c > 0 and psi = 0 (WP-310 G13)\n";
       params_ = saved;
       return this->refuseUpdate(parameterID);
     }
-    // Ladruno WP-293 (G13): phi crossing 0, either way, switches the formulation (the phi = 0 branch has no cap and
+    // Ladruno WP-310 (G13): phi crossing 0, either way, switches the formulation (the phi = 0 branch has no cap and
     // p_p = 0, constant moduli; a phi > 0 point carries a cap state the switch would drop or invent): refused.
     if (params_.phi0 != saved.phi0) {
       opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): phi " << saved.phi_deg << " -> "
              << params_.phi_deg << " crosses phi 0, a switch of formulation (the phi = 0 branch has no cap);"
-             << " update refused (WP-293 G13)\n";
+             << " update refused (WP-310 G13)\n";
       params_ = saved;
       return this->refuseUpdate(parameterID);
     }
-    // Ladruno WP-293 (G11): a contractant set passes the parser's corner admissibility check (the cap was
+    // Ladruno WP-310 (G11): a contractant set passes the parser's corner admissibility check (the cap was
     // recalibrated above with the contractant rule, or is frozen under Msf).
     if (!reportContractancyAdmissible(this->getTag(), params_, " after a runtime parameter update")) {
       params_ = saved;
@@ -2376,9 +2376,9 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
                << info.theDouble << "; refused, OCR stays " << params_.OCR << " (WP-282)\n";
         return this->refuseUpdate(parameterID);
       }
-      if (params_.phi0 && info.theDouble > 1.0 + 1.0e-12) {   // Ladruno WP-293 (G13): the parser's refusal
+      if (params_.phi0 && info.theDouble > 1.0 + 1.0e-12) {   // Ladruno WP-310 (G13): the parser's refusal
         opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): OCR " << info.theDouble
-               << " at phi 0: no cap to preconsolidate; refused, OCR stays " << params_.OCR << " (WP-293 G13)\n";
+               << " at phi 0: no cap to preconsolidate; refused, OCR stays " << params_.OCR << " (WP-310 G13)\n";
         return this->refuseUpdate(parameterID);
       }
       params_.OCR = info.theDouble;
@@ -2389,9 +2389,9 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
                << info.theDouble << "; refused, pop stays " << params_.pop << " (WP-282)\n";
         return this->refuseUpdate(parameterID);
       }
-      if (params_.phi0 && info.theDouble > 1.0e-12) {   // Ladruno WP-293 (G13): the parser's refusal
+      if (params_.phi0 && info.theDouble > 1.0e-12) {   // Ladruno WP-310 (G13): the parser's refusal
         opserr << "WARNING LadrunoHS (tag " << this->getTag() << "): pop " << info.theDouble
-               << " at phi 0: no cap to preconsolidate; refused, pop stays " << params_.pop << " (WP-293 G13)\n";
+               << " at phi 0: no cap to preconsolidate; refused, pop stays " << params_.pop << " (WP-310 G13)\n";
         return this->refuseUpdate(parameterID);
       }
       params_.pop = info.theDouble;
@@ -2442,7 +2442,7 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
       return recalibrateCapAndFinalize();
     case PID_SIGMAT:
       // sigma_t enters only p_cut in the return map (mean), or the Rankine plane sigma_3 >= -sigma_t
-      // (Ladruno WP-293 G05, -tension rankine; crossing c cot phi - p_min switches the plane off or on at the
+      // (Ladruno WP-310 G05, -tension rankine; crossing c cot phi - p_min switches the plane off or on at the
       // next step): no finalize needed. Lowering it at a committed state inside the old cutoff moves the
       // stress at the next step (as lowering c).
       if (!(info.theDouble >= 0.0)) {
@@ -2587,9 +2587,9 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
   s << "  lodeShape=" << (params_.lode_shape == LODE_MN ? "mn" : "mc")
     << " stiffStress=" << (params_.stiff_stress == STIFF_MEAN_P ? "p" : "sigma3")
     << " alpha_cap=" << params_.alpha_cap << " beta_cap=" << params_.beta_cap << endln;
-  // Ladruno WP-293 (G13): the phi = 0 branch, only when it is on (the default prints nothing new).
+  // Ladruno WP-310 (G13): the phi = 0 branch, only when it is on (the default prints nothing new).
   if (params_.phi0)
-    s << "  phi = 0 (Undrained B / su, WP-293 G13): qf0=" << params_.qf0 << " (2c), failure Theta(x) q = qf0 ("
+    s << "  phi = 0 (Undrained B / su, WP-310 G13): qf0=" << params_.qf0 << " (2c), failure Theta(x) q = qf0 ("
       << (params_.lode_shape == LODE_MN ? "von Mises" : "Tresca, smoothed") << "), constant moduli (s = 1),"
       << " q_a = qf0/Rf, psi_m = 0, no cap, tension p >= -sigma_t" << endln;
   // Ladruno WP-282 (G03)
@@ -2605,20 +2605,20 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
     << endln;
   if (params_.use_small_strain) {
     s << "  HSsmall: G0_ref=" << params_.G0_ref << " gamma_07=" << params_.gamma_07;
-    if (params_.ss_measure == SS_MEASURE_PLAXIS)   // Ladruno WP-293 (G10); the default line is unchanged
+    if (params_.ss_measure == SS_MEASURE_PLAXIS)   // Ladruno WP-310 (G10); the default line is unchanged
       s << " measure=plaxis (gamma_s = sqrt(3/2 e:e); kernel gamma_07 = " << params_.gamma07_k() << ")";
     s << endln;
   }
   if (params_.substep_exp > 0)   // Ladruno WP-285 (G14)
     s << "  substep tol 1e-" << params_.substep_exp << " (modified Euler on the stiffness scale)" << endln;
-  // Ladruno WP-293 (G11): the contractancy mode, only when it is on (the default prints nothing new).
+  // Ladruno WP-310 (G11): the contractancy mode, only when it is on (the default prints nothing new).
   if (params_.contractancy == CONTRACTANCY_LD)
     s << "  contractancy=liDafalias (PLAXIS HSsmall Eq. 7.18 below phi_cv; M = M_cv = " << params_.M_cv << ")"
       << endln;
   else if (params_.contractancy == CONTRACTANCY_PSI)
     s << "  contractancy=psi (PLAXIS HS Eq. 6.12: for psi < 0, sin psi_m = sin psi = " << params_.sin_psi
       << " above 3/4 sin phi)" << endln;
-  // Ladruno WP-293 (G05): the tension mode, only when it is rankine (the default prints nothing new).
+  // Ladruno WP-310 (G05): the tension mode, only when it is rankine (the default prints nothing new).
   if (params_.tension_mode == TENSION_RANKINE)
     s << "  tension=rankine (sigma_3 >= -sigma_t at the kernel's Lode factor, Lode-frozen flow; "
       << (rankine_active(params_) ? "active" : "inactive: sigma_t >= c cot phi - p_min, the mean cut") << ")" << endln;
@@ -2629,7 +2629,7 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
 // ===========================================================================
 //  Recordable Responses
 // ===========================================================================
-// Ladruno WP-293 (G18): every LadrunoHS response names its columns. hsNamedResponse writes the
+// Ladruno WP-310 (G18): every LadrunoHS response names its columns. hsNamedResponse writes the
 // NdMaterialOutput block with one ResponseType per column (the NDMaterial::setResponse idiom, as WP-86d
 // on LadrunoSANISAND), in getResponse's fill order, so MPCO, the Ladruno recorder and the XML element
 // recorder stop writing C1..Cn (or nothing). It is the only place this file builds a Response
@@ -2690,7 +2690,7 @@ const char* const kHsSubstep[] = {"substepStats_accepted", "substepStats_rejecte
                                   "substepStats_tangentFallback"};
 constexpr int kHsClockW = 3;
 const char* const kHsClock[] = {"implexClock_mode", "implexClock_f", "implexClock_dt"};
-// Ladruno WP-293 (G17), ids 20-25 (26 cohesion is one "c"). epsP: OpenSees 3D order and sign, engineering shear (as
+// Ladruno WP-310 (G17), ids 20-25 (26 cohesion is one "c"). epsP: OpenSees 3D order and sign, engineering shear (as
 // `strain`); H: TENSOR components (H12 = e_12), OpenSees sign; always 6 wide, whatever the view.
 constexpr int kHsEpsPW = 6;
 const char* const kHsEpsP[] = {"epsP11", "epsP22", "epsP33", "epsP12", "epsP23", "epsP13"};
@@ -2721,13 +2721,13 @@ static_assert(sizeof(kHsModuli) / sizeof(kHsModuli[0]) == kHsModuliW, "LadrunoHS
 }  // namespace
 
 Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
-  // Ladruno WP-293 (G18-Q2): an empty request gets no response. NDMaterial::setResponse reads argv[0]
+  // Ladruno WP-310 (G18-Q2): an empty request gets no response. NDMaterial::setResponse reads argv[0]
   // with argc 0 (a segfault through `eleResponse <e> material <gp>` with no key).
   if (argc < 1 || argv == nullptr || argv[0] == nullptr) return nullptr;
   const char* a = argv[0];
-  // Ladruno WP-293 (G18-Q1 (a), owner decision 2026-12-11): the names are unconditional. A gate would be
+  // Ladruno WP-310 (G18-Q1 (a), owner decision 2026-12-11): the names are unconditional. A gate would be
   // this one line (a -componentNames flag read here; no wire bit is reserved for it); off, every response
-  // would be the bare MaterialResponse it was before WP-293.
+  // would be the bare MaterialResponse it was before WP-310.
   const bool named = true;
   // stress / strain / tangent over this view's components (vmap_). strain is eta on PlaneStrain and
   // PlaneStress and eps elsewhere, as NDMaterial (getStrain's engineering shear; the names are indices).
@@ -2805,7 +2805,7 @@ Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
   // (1 in step mode, at stage 0, without -implex), dt recorded at the last commit].
   if (std::strcmp(a, "implexClock") == 0)
     return hsNamedResponse(this, s, named, 19, Vector(kHsClockW), hsLabels(kHsClock));
-  // Ladruno WP-293 (G17): the state responses (210_ladruno_hs_plan.md, "Responses and recorder component names").
+  // Ladruno WP-310 (G17): the state responses (210_ladruno_hs_plan.md, "Responses and recorder component names").
   // plasticStrain / plasticShearStrain / gamma_p / gammap above stay the scalar hardening parameter gamma_p (id 5);
   // the tensor is plasticStrainTensor. No `OCR` key (a setParameter name), no bare `c`.
   //   20 plasticStrainTensor  -eps^p (HSState::eps_p), OpenSees sign, engineering shear;
@@ -2870,7 +2870,7 @@ int LadrunoHS::getResponse(int responseID, Information& matInfo) {
         sum_H_sq += st_trial_.H_hist[i][j] * st_trial_.H_hist[i][j];
     double gam_cur = std::sqrt(std::max(0.0, 2.0 * sum_H_sq));
     double m_fac   = st_trial_.is_virgin ? 1.0 : 2.0;
-    double c_h     = 0.385 / (m_fac * std::max(1.0e-12, params_.gamma07_k()));   // WP-293 G10
+    double c_h     = 0.385 / (m_fac * std::max(1.0e-12, params_.gamma07_k()));   // WP-310 G10
     double phi_val = 0.0;
     phi_hssmall_integral(G0, Gur, c_h, gam_cur, phi_val, G_tan_out);
 
@@ -3001,11 +3001,11 @@ int LadrunoHS::getResponse(int responseID, Information& matInfo) {
         v(2) = implexDtCommit_;
       }
       return 0;
-    case 20:   // Ladruno WP-293 (G17): the plastic strain tensor, OpenSees sign (the kernel's is compression positive)
+    case 20:   // Ladruno WP-310 (G17): the plastic strain tensor, OpenSees sign (the kernel's is compression positive)
       if (matInfo.theVector)
         for (int i = 0; i < 6; ++i) (*(matInfo.theVector))(i) = -st_trial_.eps_p[i];
       return 0;
-    case 21:   // Ladruno WP-293 (G17): H, tensor components in the 3D order 11 22 33 12 23 13, OpenSees sign
+    case 21:   // Ladruno WP-310 (G17): H, tensor components in the 3D order 11 22 33 12 23 13, OpenSees sign
       if (matInfo.theVector) {
         Vector& v = *(matInfo.theVector);
         const double (&H)[3][3] = st_trial_.H_hist;
@@ -3017,7 +3017,7 @@ int LadrunoHS::getResponse(int responseID, Information& matInfo) {
         v(5) = -H[0][2];
       }
       return 0;
-    case 22:   // Ladruno WP-293 (G17): [sqrt(2 H:H), gamma_hist_max, virgin]
+    case 22:   // Ladruno WP-310 (G17): [sqrt(2 H:H), gamma_hist_max, virgin]
       if (matInfo.theVector) {
         Vector& v = *(matInfo.theVector);
         double sum_H_sq = 0.0;
@@ -3028,28 +3028,28 @@ int LadrunoHS::getResponse(int responseID, Information& matInfo) {
         v(2) = st_trial_.is_virgin ? 1.0 : 0.0;
       }
       return 0;
-    case 23:   // Ladruno WP-293 (G17)
+    case 23:   // Ladruno WP-310 (G17)
       if (matInfo.theVector) {
         double out[4];
         mobilisation_measures(params_, st_trial_.sig, st_trial_.void_ratio, out);
         for (int i = 0; i < 4; ++i) (*(matInfo.theVector))(i) = out[i];
       }
       return 0;
-    case 24:   // Ladruno WP-293 (G17)
+    case 24:   // Ladruno WP-310 (G17)
       if (matInfo.theVector) {
         double out[3];
         cap_state_measures(params_, st_trial_.sig, st_trial_.p_p, out);
         for (int i = 0; i < 3; ++i) (*(matInfo.theVector))(i) = out[i];
       }
       return 0;
-    case 25:   // Ladruno WP-293 (G17): s from the committed stress, as ids 10-12
+    case 25:   // Ladruno WP-310 (G17): s from the committed stress, as ids 10-12
       if (matInfo.theVector) {
         double out[5];
         current_moduli(params_, st_n_.sig, st_trial_, out);
         for (int i = 0; i < 5; ++i) (*(matInfo.theVector))(i) = out[i];
       }
       return 0;
-    case 26:   // Ladruno WP-293 (G17, G13-Q5 (a)): the cohesion in use
+    case 26:   // Ladruno WP-310 (G17, G13-Q5 (a)): the cohesion in use
       if (matInfo.theVector) (*(matInfo.theVector))(0) = params_.c;
       return 0;
     default:

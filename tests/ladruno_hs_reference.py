@@ -9,7 +9,7 @@ Pure-numpy reference implementation of SRC/material/nD/LadrunoHSKernel.h:
         flow in (p', q) space and exact constructor auto-calibration of (alpha, beta)
         from (E_oed^ref, K_0^nc).
       - Surface 4 (f^t): mean-stress tension cutoff p >= p_cut = max(p_min - a, -sigma_t) by default;
-        with tension_mode = "rankine" (WP-293 G05) the principal-stress cutoff sigma_3 >= -sigma_t at the
+        with tension_mode = "rankine" (WP-310 G05) the principal-stress cutoff sigma_3 >= -sigma_t at the
         kernel's Lode factor, sigma_3 = p - k3(x) q, Lode-frozen radial flow (_solve_rankine_corner).
   * Dual Lode-angle formulations (-lodeShape mc | mn):
       - 'mc': Mohr-Coulomb hexagon (Schanz et al. 1999 / PLAXIS HS / FLAC PH)
@@ -128,18 +128,18 @@ class HSParams:
     # a zero strain increment still returns a stress outside the surfaces. False = the nil-step
     # shortcut. HSParams::user_K0nc has no mirror: the oracle has no runtime-update path.
     zero_step_return: bool = False
-    # WP-293 (G10): mirror of HSParams::ss_measure (`-smallStrainMeasure`): "norm" (default, the
+    # WP-310 (G10): mirror of HSParams::ss_measure (`-smallStrainMeasure`): "norm" (default, the
     # kernel's gamma = sqrt(2 e:e)) or "plaxis" (gamma_07 given in PLAXIS's gamma_s = sqrt(3/2 e:e);
     # every read is gamma_07 * _TWO_OVER_SQRT3, the property gamma07_k). The LAST field: positional
     # constructions are unchanged.
     ss_measure: str = "norm"
-    # WP-293 (G11): mirror of HSParams::contractancy (`-contractancy`): "off" (default, never
+    # WP-310 (G11): mirror of HSParams::contractancy (`-contractancy`): "off" (default, never
     # contractant; psi in [0, phi]), "psi" (PLAXIS HS Eq. 6.12: psi in [-89, phi], sin psi_m = sin psi
     # above the 3/4 sin phi threshold for psi < 0) or "ld" (PLAXIS HSsmall Eq. 7.18, the simplified
     # Li & Dafalias contractancy below phi_cv; psi >= 0). After ss_measure: positional constructions
     # are unchanged.
     contractancy: str = "off"
-    # WP-293 (G05): mirror of HSParams::tension_mode (`-tension`): "mean" (default, the cut on the mean stress
+    # WP-310 (G05): mirror of HSParams::tension_mode (`-tension`): "mean" (default, the cut on the mean stress
     # p >= p_cut = max(p_min - a, -sigma_t)) or "rankine" (the principal-stress cutoff sigma_3 >= -sigma_t at the
     # kernel's Lode factor, active only while -sigma_t > p_min - a; return_map_3d's Rankine block). After
     # contractancy: positional constructions are unchanged.
@@ -165,10 +165,10 @@ class HSParams:
     Ei_ref: float = field(init=False)
     Gur_ref: float = field(init=False)
     Kur_ref: float = field(init=False)
-    M_cv: float = field(init=False, default=0.0)     # WP-293 (G11): 6 sin phi_cv / (3 - sin phi_cv)
-    eta_K0: float = field(init=False, default=0.0)   # WP-293 (G11): 3 (1 - K0nc) / (1 + 2 K0nc)
-    D_min: float = field(init=False, default=1.0)    # WP-293 (G11): contractancy_admissible's minimum
-    # WP-293 (G13), mirror of HSParams::phi0 / qf0: the phi = 0 branch (Undrained B / su), selected by phi_deg == 0;
+    M_cv: float = field(init=False, default=0.0)     # WP-310 (G11): 6 sin phi_cv / (3 - sin phi_cv)
+    eta_K0: float = field(init=False, default=0.0)   # WP-310 (G11): 3 (1 - K0nc) / (1 + 2 K0nc)
+    D_min: float = field(init=False, default=1.0)    # WP-310 (G11): contractancy_admissible's minimum
+    # WP-310 (G13), mirror of HSParams::phi0 / qf0: the phi = 0 branch (Undrained B / su), selected by phi_deg == 0;
     # qf0 = 2c (the failure q at Theta = 1), s = 1, q_a = qf0 / Rf, psi_m = 0, no cap (alpha = beta = 0, p_p = 0),
     # the mean tension cut p >= -sigma_t. False / 0 for every phi > 0 set.
     phi0: bool = field(init=False, default=False)
@@ -179,11 +179,11 @@ class HSParams:
             raise ValueError("Reference moduli E50_ref, Eoed_ref, Eur_ref must be > 0.")
         if not (0.0 <= self.m <= 1.0):
             raise ValueError("Power exponent m must be in [0, 1].")
-        # WP-293 (G13), mirror of HSParams::finalize: phi = 0 is admitted (the phi0 branch); NaN is refused.
+        # WP-310 (G13), mirror of HSParams::finalize: phi = 0 is admitted (the phi0 branch); NaN is refused.
         if not (0.0 <= self.phi_deg < 89.0):
             raise ValueError("Friction angle phi_deg must be in [0, 89) deg.")
-        # WP-293 (G11), mirror of HSParams::finalize: the psi range depends on the contractancy mode.
-        if self.tension_mode not in ("mean", "rankine"):   # WP-293 (G05), mirror of HSParams::finalize
+        # WP-310 (G11), mirror of HSParams::finalize: the psi range depends on the contractancy mode.
+        if self.tension_mode not in ("mean", "rankine"):   # WP-310 (G05), mirror of HSParams::finalize
             raise ValueError(f"Unknown tension_mode '{self.tension_mode}' (expected 'mean' or 'rankine').")
         if self.contractancy not in ("off", "psi", "ld"):
             raise ValueError(f"Unknown contractancy '{self.contractancy}' (expected 'off', 'psi' or 'ld').")
@@ -199,18 +199,18 @@ class HSParams:
         # side; `not (c >= 0)` refuses NaN too.
         if not (self.c >= 0.0):
             raise ValueError("Cohesion c must be >= 0.")
-        # WP-293 (G10), mirror of HSParams::finalize.
+        # WP-310 (G10), mirror of HSParams::finalize.
         if self.ss_measure not in ("norm", "plaxis"):
             raise ValueError(f"Unknown ss_measure '{self.ss_measure}' (expected 'norm' or 'plaxis').")
         if self.ss_measure == "plaxis" and not self.use_small_strain:
             raise ValueError("ss_measure 'plaxis' needs use_small_strain.")
-        # WP-293 (G13), mirror of HSParams::finalize: phi = 0 needs c > 0 and psi = 0; no cap, so a given alpha_cap /
+        # WP-310 (G13), mirror of HSParams::finalize: phi = 0 needs c > 0 and psi = 0; no cap, so a given alpha_cap /
         # beta_cap and an overconsolidation are refused; the Rankine plane and the contractant rules are refused.
         self.phi0 = (self.phi_deg == 0.0)
         if self.phi0 and (not (self.c > 0.0) or self.psi_deg != 0.0 or self.tension_mode != "mean"
                           or self.contractancy != "off" or self.OCR > 1.0 + 1.0e-12 or self.pop > 1.0e-12
                           or self.alpha_cap > 0.0 or self.beta_cap > 0.0):
-            raise ValueError("phi = 0 (WP-293 G13) needs c > 0, psi = 0, tension 'mean', contractancy 'off', "
+            raise ValueError("phi = 0 (WP-310 G13) needs c > 0, psi = 0, tension 'mean', contractancy 'off', "
                              "OCR 1, pop 0 and no alpha_cap / beta_cap.")
 
         self.phi = math.radians(self.phi_deg)
@@ -257,7 +257,7 @@ class HSParams:
             raise ValueError(f"Unknown ocr_path '{self.ocr_path}' (expected 'k0nc', 'radial' or 'auto_iso').")
 
         if self.phi0:
-            # WP-293 (G13): no cap to calibrate, no liDafalias constants, K0nc kept (auto 1, the stage-0 K0 only;
+            # WP-310 (G13): no cap to calibrate, no liDafalias constants, K0nc kept (auto 1, the stage-0 K0 only;
             # the K0nc < 1 refusal below is the cap's).
             self.qf0 = 2.0 * self.c
             self.alpha_cap = 0.0
@@ -269,7 +269,7 @@ class HSParams:
 
         if self.K0nc >= 1.0:
             raise ValueError("K0nc must be < 1.")
-        # WP-293 (G11): the -contractancy liDafalias constants (read by mobilised_sin_psi, so before the
+        # WP-310 (G11): the -contractancy liDafalias constants (read by mobilised_sin_psi, so before the
         # cap calibration, which evaluates the rule on the K0nc line).
         self.M_cv = 6.0 * self.sin_phicv / (3.0 - self.sin_phicv)
         self.eta_K0 = 3.0 * (1.0 - self.K0nc) / (1.0 + 2.0 * self.K0nc)
@@ -280,7 +280,7 @@ class HSParams:
                 self.alpha_cap = alpha_cal
             if self.beta_cap <= 0.0:
                 self.beta_cap = beta_cal
-        # WP-293 (G11), mirror of the material's parse-time check (HSParams::contractancy_admissible,
+        # WP-310 (G11), mirror of the material's parse-time check (HSParams::contractancy_admissible,
         # kept out of finalize): refuse a set whose contractant flow makes the corner degenerate.
         if self.contractancy != "off":
             ok, self.D_min = contractancy_admissible(self)
@@ -290,19 +290,19 @@ class HSParams:
 
     @property
     def gamma07_k(self) -> float:
-        """WP-293 (G10), mirror of HSParams::gamma07_k(): gamma_07 in the kernel's measure. "norm":
+        """WP-310 (G10), mirror of HSParams::gamma07_k(): gamma_07 in the kernel's measure. "norm":
         gamma_07 itself (no arithmetic); "plaxis": gamma_07 * _TWO_OVER_SQRT3."""
         return self.gamma_07 * _TWO_OVER_SQRT3 if self.ss_measure == "plaxis" else self.gamma_07
 
 
-# WP-293 (G10): HSParams::kTwoOverSqrt3, the double nearest 2/sqrt(3) (2.0 / math.sqrt(3.0) is one ulp
+# WP-310 (G10): HSParams::kTwoOverSqrt3, the double nearest 2/sqrt(3) (2.0 / math.sqrt(3.0) is one ulp
 # above it): the literal, not the expression.
 _TWO_OVER_SQRT3 = 1.1547005383792515
 
 PSI_RAMP_FRAC = 0.05  # mirrors HSParams::kPsiRampFrac
 
 
-# WP-293 (G11): HSParams::kContractKappa, the corner admissibility bound (sec. 2.4 of the G11 spec).
+# WP-310 (G11): HSParams::kContractKappa, the corner admissibility bound (sec. 2.4 of the G11 spec).
 CONTRACT_KAPPA = 0.25
 
 
@@ -357,7 +357,7 @@ def _contractant_ld(p: HSParams, s: float) -> Tuple[float, float]:
 
 
 def contractancy_admissible(p: HSParams) -> Tuple[bool, float]:
-    """WP-293 (G11), mirror of HSParams::contractancy_admissible: (D_min >= kappa, D_min) over x on 21 points in
+    """WP-310 (G11), mirror of HSParams::contractancy_admissible: (D_min >= kappa, D_min) over x on 21 points in
     [-1, 1] and s = sin phi j / 100 (j = 1..100) of D4 = 1 + c_gam(x, s_m) (eta_hat(s, x) / alpha^2) s_m (the
     shear+cap corner, regimes 4 and 5; eta_hat = q / p_hat at sin phi_m = s and Lode x, s_m the rule) where
     s_m < 0, and of D2 = 1 + M_c (Kur / Gur) sin psi c_gam(x, sin psi) / (3 Theta(x)) (regime 2) when sin psi < 0.
@@ -389,7 +389,7 @@ def mobilised_sin_psi(p: HSParams, s_phim: float) -> Tuple[float, float]:
 
     psi_m = 0 for sin phi_m < 3/4 sin phi or psi = 0; otherwise max(Rowe, 0), ramped in
     linearly over the first 5 % of sin phi above the threshold (C0). Mirrors
-    HSParams::mobilised_sin_psi in LadrunoHSKernel.h. WP-293 (G11): under contractancy "psi" with
+    HSParams::mobilised_sin_psi in LadrunoHSKernel.h. WP-310 (G11): under contractancy "psi" with
     psi < 0 the contractant constant branch (_contractant_psi); under "ld" below phi_cv the Li & Dafalias
     branch (_contractant_ld); otherwise (and always under "off") the rule above, unchanged.
     """
@@ -641,7 +641,7 @@ class HSState:
     # at the 0 -> 1 flip and at resetSmallStrain); the extended-Masing rejoin measures from it.
     # The LAST field, so a positional construction is unchanged.
     e_dev_ref: np.ndarray = field(default_factory=lambda: np.zeros((3, 3), dtype=float))
-    # WP-293 (G17): the plastic strain tensor (compression positive, Voigt 00 11 22 01 12 02, engineering shear),
+    # WP-310 (G17): the plastic strain tensor (compression positive, Voigt 00 11 22 01 12 02, engineering shear),
     # accumulated by _plastic_strain_accumulate in return_map_3d's reconstruction. Zero in a fresh state (every
     # initialisation builds one). The LAST field.
     eps_p: np.ndarray = field(default_factory=lambda: np.zeros(6, dtype=float))
@@ -678,7 +678,7 @@ def initialize_state_from_stress(
 
     # Equivalent preconsolidation pressure on the circular-in-pi-plane cap passing through (p_mean, q):
     if p.phi0:
-        st.p_p = 0.0   # WP-293 (G13): no cap at phi = 0, p_p = 0
+        st.p_p = 0.0   # WP-310 (G13): no cap at phi = 0, p_p = 0
     else:
         p_eq = math.sqrt(p_hat * p_hat + (q / p.alpha_cap) ** 2) - p.a_apex
         ocr_use = p.OCR if ocr <= 0.0 else ocr
@@ -786,7 +786,7 @@ def stage_transition_state(p: HSParams, sig: np.ndarray, eps0: np.ndarray = None
         _, _, k3_n, _, Ths_n, _ = lode_factors_and_derivs(p, x_n)
         if q_n > 1.0e-12:
             p_hat_n = max(p.p_min, p_n + p.a_apex)
-            # WP-293 (G13): at phi = 0 the failure line is q = qf0 / Theta
+            # WP-310 (G13): at phi = 0 the failure line is q = qf0 / Theta
             q_cap = min(q_n, (p.qf0 / Th_n) if p.phi0 else (p.M_c * p_hat_n / Th_n))
             st.gamma_p = min(st.gamma_p, max(0.0, _phi_shear(p, p_n, q_cap, k3_n, Ths_n)[0]))
     return st
@@ -809,7 +809,7 @@ def _stiffness_scale_and_derivs(
     p: HSParams, p_mean: float, q: float, k3: float = 1.0 / 3.0
 ) -> Tuple[float, float, float]:
     """Return (s, ds/dp, ds/dq) for stress-dependent stiffness scaling."""
-    if p.phi0:   # WP-293 (G13): s = ((c cos phi + sigma_3 sin phi) / (c cos phi + p_ref sin phi))^m = 1
+    if p.phi0:   # WP-310 (G13): s = ((c cos phi + sigma_3 sin phi) / (c cos phi + p_ref sin phi))^m = 1
         return 1.0, 0.0, 0.0
     p_hat = p_mean + p.a_apex
     if p.stiff_stress == "sigma3":
@@ -854,7 +854,7 @@ def _phi_shear(
     dqsig_dx = dTheta_sig_dx * q if (Theta_sig * q >= 0.0) else 0.0
 
     kf = 2.0 * p.sin_phi / (1.0 - p.sin_phi)
-    if p.phi0:   # WP-293 (G13): q_a = qf0 / Rf, independent of the stress
+    if p.phi0:   # WP-310 (G13): q_a = qf0 / Rf, independent of the stress
         qa, dqa_dp, dqa_dq, dqa_dx = p.qf0 / p.Rf, 0.0, 0.0, 0.0
     else:
         qa = (kf / p.Rf) * sig3_hat
@@ -1304,7 +1304,7 @@ def _solve_regime2_failure(
     g = 3.0 / cg
     dg_dx = -3.0 * dcg_dx / (cg * cg)
     denom = g * Ge * Theta + p.M_c * Ke * s_psi
-    # WP-293 (G11): a contractant constant psi can bring denom near 0 (high nu_ur); fail closed below
+    # WP-310 (G11): a contractant constant psi can bring denom near 0 (high nu_ur); fail closed below
     # kappa / 2 of the non-contractant value (mirror of solve_regime2_failure).
     if p.contractancy != "off" and denom < 0.5 * CONTRACT_KAPPA * g * Ge * Theta:
         return False, p_tr, q_tr, 0.0, np.zeros((2, 4))
@@ -1426,7 +1426,7 @@ def _solve_regime3_cap(
 
 def _corner_flow_D(p: HSParams, p_val: float, q_val: float, k3: float, Th_sig: float, k1: float,
                    void_ratio: float, failure_mode: bool) -> float:
-    """WP-293 (G11), mirror of regime4_flow_D: c_gam * denom = 1 + c_gam k_cap s_psim of the corner flow at
+    """WP-310 (G11), mirror of regime4_flow_D: c_gam * denom = 1 + c_gam k_cap s_psim of the corner flow at
     (p, q) (1 when s_psim >= 0 and k_cap >= 0)."""
     if failure_mode:
         s_psim = 0.0 if (p.emax > 0.0 and void_ratio >= p.emax and p.sin_psi > 0.0) else p.sin_psi
@@ -1490,7 +1490,7 @@ def _solve_regime4_corner(
 
         k_cap = q_val / (alpha2 * p_hat)
         # d(eps_q^p) = dgam / c_gam + k_cap d(eps_v^pc) (PLAXIS gamma^p, see gamma_factor);
-        # s_psim >= 0, k_cap >= 0 -> denom >= 1 / c_gam > 0 (WP-293 G11: s_psim < 0 only under
+        # s_psim >= 0, k_cap >= 0 -> denom >= 1 / c_gam > 0 (WP-310 G11: s_psim < 0 only under
         # contractancy != "off"; contractancy_admissible bounds c_gam * denom >= kappa, finalize_r4_sens below)
         c_gam, _, _ = gamma_factor(k1_v, 0.0, s_psim)
         denom = 1.0 / c_gam + k_cap * s_psim
@@ -1517,7 +1517,7 @@ def _solve_regime4_corner(
             return False, p_sol, q_sol, 0.0, p_p_n, np.zeros((2, 4))
         if p.contractancy != "off" and _corner_flow_D(p, p_sol, q_sol, k3_0, Theta_sig_0, k1_0, void_ratio,
                                                       failure_mode) < 0.5 * CONTRACT_KAPPA:
-            # WP-293 (G11): the contractant corner flow is (nearly) degenerate; fail closed
+            # WP-310 (G11): the contractant corner flow is (nearly) degenerate; fail closed
             return False, p_sol, q_sol, 0.0, p_p_n, np.zeros((2, 4))
         J_y = np.zeros((2, 2), dtype=float)
         J_tr = np.zeros((2, 4), dtype=float)
@@ -1784,7 +1784,7 @@ def _solve_tension_corner(
 
 
 def _solve_phi0_q(p: HSParams, q_tr: float, x: float, Ge: float, gamma_p_n: float):
-    """WP-293 (G13): mirror of solve_phi0_q, the phi = 0 return of q (p decoupled: s = 1, q_a = qf0 / Rf,
+    """WP-310 (G13): mirror of solve_phi0_q, the phi = 0 return of q (p decoupled: s = 1, q_a = qf0 / Rf,
     q_f = qf0 / Theta(x), psi_m = 0). R(q) = Phi_s(q) - gamma_p_n - c_gam (q_tr - q) / (3 Ge), c_gam = 3 k1 at
     s_psim = 0; mode 0 q = q_tr, 1 the root of R on [0, min(q_tr, q_f)] (the loop of _solve_tension_corner), 2 the
     failure line q = q_f. Returns (q, dgam, sens_q[4] = dq/d(p_tr, q_tr, x, Ge), mode)."""
@@ -1833,7 +1833,7 @@ def _solve_phi0_q(p: HSParams, q_tr: float, x: float, Ge: float, gamma_p_n: floa
 
 
 # --------------------------------------------------------------------------- #
-#  WP-293 (G05): principal-stress (Rankine) tension cutoff, -tension rankine   #
+#  WP-310 (G05): principal-stress (Rankine) tension cutoff, -tension rankine   #
 #  (mirror of rankine_active / tension_p_cut / solve_rankine_corner in         #
 #  LadrunoHSKernel.h; the mode order and the brackets of the design            #
 #  prototype return_rankine_v3, scratch wave-c/G05/rankine_proto.py)           #
@@ -1851,7 +1851,7 @@ def rankine_active(p: HSParams) -> bool:
 
 def tension_p_cut(p: HSParams) -> float:
     """Mirror of tension_p_cut: the mean cut of the tension block, max(p_min - a, -sigma_t); p_min - a (the floored
-    apex alone) when the Rankine plane is active. WP-293 (G13): -sigma_t at phi = 0 (no apex)."""
+    apex alone) when the Rankine plane is active. WP-310 (G13): -sigma_t at phi = 0 (no apex)."""
     if p.phi0:
         return -p.sigma_t
     p_apex = p.p_min - p.a_apex
@@ -2106,7 +2106,7 @@ def _solve_rankine_corner(
 
 def _plastic_strain_accumulate(Ke: float, Ge: float, sig_tr: np.ndarray, sig_new: np.ndarray,
                                eps_p_n: np.ndarray) -> np.ndarray:
-    """WP-293 (G17), mirror of plastic_strain_accumulate (LadrunoHSKernel.h), expression for expression:
+    """WP-310 (G17), mirror of plastic_strain_accumulate (LadrunoHSKernel.h), expression for expression:
     eps_p_n + C_e(Ke, Ge)^-1 (sig_tr - sig_new), normal pd / (3 Ke) + (d_i - pd) / (2 Ge), shear d_i / Ge."""
     d = [float(sig_tr[i]) - float(sig_new[i]) for i in range(6)]
     pd = (d[0] + d[1] + d[2]) / 3.0
@@ -2129,7 +2129,7 @@ def return_map_3d(
     2 or 3, and since WP-285 part 3 mode 0 with q_lim == 0.0, the stress-free c' = 0 apex point);
     False gives the consistent tangent there (the FD reference). Tangent only.
 
-    rankine_mode (WP-293 G05, mirrors HSReturnHooks::rankine_mode): a list; with the Rankine plane
+    rankine_mode (WP-310 G05, mirrors HSReturnHooks::rankine_mode): a list; with the Rankine plane
     active, a Rankine return appends its mode (RK_*) and a kept cone return appends -1. A probe only.
 
     Returns:
@@ -2190,7 +2190,7 @@ def return_map_3d(
     #    does mode 0 when the solver's q_lim is exactly 0.0 (the cap collapsed to the apex at p_cut).
     #    NOTE: this mirror's invariants return q = 0 below 1e-12 (the kernel does not), so here that
     #    mode-0 case covers q_tr < 1e-12, where the kernel is mode 3 (also floored).
-    #    WP-293 (G05): with the Rankine plane active (rankine_active) the mean cut is the floored apex alone
+    #    WP-310 (G05): with the Rankine plane active (rankine_active) the mean cut is the floored apex alone
     #    (tension_p_cut); the plane is enforced after the cone regimes (the Rankine block below).
     p_apex = p.p_min - p.a_apex
     p_cut = tension_p_cut(p)
@@ -2203,7 +2203,7 @@ def return_map_3d(
     solved = False
     detached = False
     if p.phi0 and p_tr <= p_cut:
-        # WP-293 (G13): p = p_cut = -sigma_t, q from _solve_phi0_q (p row of sens 0); detached in its mode 2.
+        # WP-310 (G13): p = p_cut = -sigma_t, q from _solve_phi0_q (p row of sens 0); detached in its mode 2.
         q_t, dgam_t, sq, mode_t = _solve_phi0_q(p, q_tr, x_tr, Ge, st_n.gamma_p)
         p_new, q_new = p_cut, q_t
         st_new.gamma_p = st_n.gamma_p + dgam_t
@@ -2224,7 +2224,7 @@ def return_map_3d(
             detached = mode_t in (2, 3) or (mode_t == 0 and q_lim_t == 0.0)
 
     # 2. Evaluate trial yield functions at (p_tr, q_tr, x_tr):
-    # WP-293 (G13): at phi = 0 the failure function is Theta q - qf0 and there is no cap (f_cap < 0).
+    # WP-310 (G13): at phi = 0 the failure function is Theta q - qf0 and there is no cap (f_cap < 0).
     q_tilde_tr = Theta * q_tr
     p_hat_tr = p_tr + p.a_apex
     f_fail_tr = (q_tilde_tr - p.qf0) if p.phi0 else (q_tilde_tr - p.M_c * p_hat_tr)
@@ -2245,7 +2245,7 @@ def return_map_3d(
     if (not solved) and ((float(np.dot(deps, deps)) <= 1.0e-30 and not p.zero_step_return) or (
         f_shear_tr <= 1.0e-12 and f_fail_tr <= 1.0e-12 and f_cap_tr <= 1.0e-10
     )):
-        # WP-293 (G05): in Rankine mode the elastic exit also needs sigma_3 >= -sigma_t; a trial inside the cone
+        # WP-310 (G05): in Rankine mode the elastic exit also needs sigma_3 >= -sigma_t; a trial inside the cone
         # and cap but below the plane goes straight to the Rankine corner (solved only skips the cone regimes).
         if not (rk and p_tr - k3_tr * q_tr < s3c - rankine_tol(s3c, q_tr)):
             st_new.sig = sig_tr
@@ -2253,7 +2253,7 @@ def return_map_3d(
         rk_pending = True
         solved = True
 
-    # WP-293 (G13): phi = 0, a plastic trial above the cut: p = p_tr, q from _solve_phi0_q, regime shear (mode 1) or
+    # WP-310 (G13): phi = 0, a plastic trial above the cut: p = p_tr, q from _solve_phi0_q, regime shear (mode 1) or
     # failure (mode 2); mode 0 cannot occur here (the elastic exit above took it).
     if (not solved) and p.phi0:
         q_s, dgam_s, sq, mode_s = _solve_phi0_q(p, q_tr, x_tr, Ge, st_n.gamma_p)
@@ -2332,7 +2332,7 @@ def return_map_3d(
                 regime = "failure_cap"
                 solved = True
 
-    # WP-293 (G05): the Rankine plane sigma_3 = p - k3 q >= s3c (cone first: the cone / cap return is kept when it
+    # WP-310 (G05): the Rankine plane sigma_3 = p - k3 q >= s3c (cone first: the cone / cap return is kept when it
     # satisfies the plane; otherwise _solve_rankine_corner from st_n, regime "tension"; refused if no mode closes).
     if rk:
         cone_ok = (solved and not rk_pending and regime != "tension"
@@ -2363,7 +2363,7 @@ def return_map_3d(
     if q_tr > 1.0e-12:
         scale_q = q_new / q_tr
         st_new.sig = p_new * _I6_M + scale_q * s_tr
-        st_new.eps_p = _plastic_strain_accumulate(Ke, Ge, sig_tr, st_new.sig, st_n.eps_p)  # WP-293 (G17)
+        st_new.eps_p = _plastic_strain_accumulate(Ke, Ge, sig_tr, st_new.sig, st_n.eps_p)  # WP-310 (G17)
 
         dp_tr_dsig = _I6_M / 3.0
         grad_p = (
@@ -2392,7 +2392,7 @@ def return_map_3d(
         # Isotropic trial state: radial scale -> dq/dq_tr = sens[1, 1] (keeps shear stiffness).
         scale_q = max(0.0, min(1.0, float(sens[1, 1])))
         st_new.sig = p_new * _I6_M + scale_q * s_tr
-        st_new.eps_p = _plastic_strain_accumulate(Ke, Ge, sig_tr, st_new.sig, st_n.eps_p)  # WP-293 (G17)
+        st_new.eps_p = _plastic_strain_accumulate(Ke, Ge, sig_tr, st_new.sig, st_n.eps_p)  # WP-310 (G17)
         # WP-285 (G15, issue 1201), tangent only: at a gamma_p-virgin state (committed gamma_p
         # <= 1e-12) any q > 0 activates shear (Phi_s(p, q, 0) = q-proportional), so the one-sided
         # limit q_tr -> 0+ is the shear+cap return at s_psim = 0: 1/r_sc = 1/r_cap + A,
@@ -2408,7 +2408,7 @@ def return_map_3d(
             r_cap = float(sens[1, 1])
             scale_t = max(0.0, min(1.0, r_cap / (1.0 + a_sh * r_cap)))
         elif p.phi0 and regime == "tension" and st_n.gamma_p <= 1.0e-12:
-            # WP-293 (G13, owner decision Q1(a) 2026-12-12), mirror of the kernel's phi = 0 arm, tangent only: the
+            # WP-310 (G13, owner decision Q1(a) 2026-12-12), mirror of the kernel's phi = 0 arm, tangent only: the
             # one-sided limit along TXC of the phi = 0 tension block at a gamma_p-virgin state, dq/dq_tr = 1/(1 + A),
             # A = 3 Ge c_hyp0 Theta_sig / c_gam (s = 1), whatever mode _solve_phi0_q took (this mirror zeroes q below
             # 1e-12, mode 0; the kernel's q_tr ~ 1e-15 gave mode 1).
@@ -2430,12 +2430,12 @@ def return_map_3d(
 
 
 # --------------------------------------------------------------------------- #
-#  WP-293 (G17): read-only state measures (LadrunoHS responses 23-25),        #
+#  WP-310 (G17): read-only state measures (LadrunoHS responses 23-25),        #
 #  mirrors of mobilisation_measures / cap_state_measures / current_moduli     #
 #  (principal stresses from numpy eigvalsh: ~1e-16 from the kernel's Jacobi)   #
 # --------------------------------------------------------------------------- #
 def mobilisation_measures(p: HSParams, sig: np.ndarray, void_ratio: float) -> np.ndarray:
-    """[q / q_f, tau_rel, phi_m (deg), psi_m (deg)] of a stress (compression positive). WP-293 (G13): at phi = 0
+    """[q / q_f, tau_rel, phi_m (deg), psi_m (deg)] of a stress (compression positive). WP-310 (G13): at phi = 0
     [Theta_sig q / qf0, (s_1 - s_3) / (2c), 0, 0]."""
     if p.phi0:
         _, q, x, _, _, _ = invariants_and_lode_grad(p, sig)
@@ -2457,7 +2457,7 @@ def mobilisation_measures(p: HSParams, sig: np.ndarray, void_ratio: float) -> np
 
 
 def cap_state_measures(p: HSParams, sig: np.ndarray, p_p: float) -> np.ndarray:
-    """[p_eq, p_p, OCR_iso]: p_eq as initialize_state_from_stress, OCR_iso = p_p / max(p_eq, p_min). WP-293 (G13):
+    """[p_eq, p_p, OCR_iso]: p_eq as initialize_state_from_stress, OCR_iso = p_p / max(p_eq, p_min). WP-310 (G13):
     [0, 0, 0] at phi = 0 (no cap)."""
     if p.phi0:
         return np.zeros(3, dtype=float)

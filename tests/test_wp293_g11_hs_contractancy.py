@@ -1,4 +1,4 @@
-"""WP-293 G11 -- contractant shear dilatancy as an option: `-contractancy off|psi|liDafalias`.
+"""WP-310 G11 -- contractant shear dilatancy as an option: `-contractancy off|psi|liDafalias`.
 
 Gap G11 of the LadrunoHS gap assessment (validation repo `validation/gap-assessment/GAPS.md`): neither LadrunoHS nor
 LadrunoHSSmall contracts under shear. mobilised_sin_psi returned 0 wherever Rowe is <= 0 and finalize refused psi < 0.

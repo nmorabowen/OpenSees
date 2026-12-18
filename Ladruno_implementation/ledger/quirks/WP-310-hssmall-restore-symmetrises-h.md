@@ -1,8 +1,8 @@
 ---
-wp: WP-293
+wp: WP-310
 title: "A LadrunoHSSmall run restored from a database drifts from the uninterrupted run at round-off: the live HSsmall history H is asymmetric at round-off and the wire carries its upper triangle, symmetrised in recvSelf"
 date: 2026-12-11
-status: "pre-existing since WP-210; traced in WP-293 G17 (strict xfail), fix is an owner decision (it moves default bits)"
+status: "pre-existing since WP-210; traced in WP-310 G17 (strict xfail), fix is an owner decision (it moves default bits)"
 pr: "#1280"
 ---
 ### A restored HSsmall point is not bit for bit the uninterrupted one
@@ -11,7 +11,7 @@ pr: "#1280"
   at step 6, `smallStrainHistory` differs at step 7 by 4.3e-19 and `stress`, `state`, $\gamma^p$, `G_sec` from
   step 8 (stress 5.7e-14). Plain LadrunoHS continues bit for bit. A restart test that compares bits fails; a
   regression pin that crosses a restart moves.
-- **How it showed up:** WP-293 G17's T10 (b) (continue after restore, float.hex) missed on HSsmall; the same drift is
+- **How it showed up:** WP-310 G17's T10 (b) (continue after restore, float.hex) missed on HSsmall; the same drift is
   measured on the build before G17 with the pre-G17 keys only (a probe of the G17 work, not kept), so it is not
   caused by G17. A kernel replay of the path (a probe, not kept): after step 6 $|H_{01} - H_{10}|$ = 4.337e-19, the
   step-7 difference exactly.

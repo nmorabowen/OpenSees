@@ -4,8 +4,8 @@
 //     field, memcmp) as doTangent = true, and leaves C_alg untouched (a sentinel survives), on the bitid sweep (HS and
 //     HSsmall, MC/MN, sigma3/mean-p stiffness, c, tension cutoff; six committed states, nine directions, five scales,
 //     committed multi-step paths), so the -implex trial that passes false (LadrunoHS::integrate3D) reports what it did.
-//     WP-293 (G17): the state compared includes the plastic strain tensor eps_p (booked before the early return).
-//     WP-293 (G05): a third tension leg, -tension rankine (sigma_t 0; active with c 5, inactive with c 0): the Rankine
+//     WP-310 (G17): the state compared includes the plastic strain tensor eps_p (booked before the early return).
+//     WP-310 (G05): a third tension leg, -tension rankine (sigma_t 0; active with c 5, inactive with c 0): the Rankine
 //     block runs before the doTangent return too (the corner's sens are computed either way; only the tangent
 //     assembly is skipped). The sweep must reach Rankine returns (regime 6 with the plane active).
 //  P  PREDICTOR DEFAULT UNCHANGED. implex_predictor_3d_comp(..., freezeGe = false) equals the 6-argument call bit for bit.
@@ -35,7 +35,7 @@ static void check(bool ok, const char* what, int a = 0, int b = 0) {
 static HSParams make(int lode, int stiff, bool small, double c, double sigma_t, double psi,
                      int tension = TENSION_MEAN) {
   HSParams p;
-  p.tension_mode = tension;   // Ladruno WP-293 (G05)
+  p.tension_mode = tension;   // Ladruno WP-310 (G05)
   p.E50_ref = 37000.0; p.Eoed_ref = 29600.0; p.Eur_ref = 90000.0; p.m = 0.50; p.c = c;
   p.phi_deg = 38.0; p.psi_deg = psi; p.K0nc = 0.38; p.lode_shape = lode; p.stiff_stress = stiff;
   p.sigma_t = sigma_t;
@@ -53,7 +53,7 @@ static bool sameState(const HSState& a, const HSState& b) {
   ok = ok && std::memcmp(&a.gamma_p, &b.gamma_p, sizeof(double)) == 0 && std::memcmp(&a.p_p, &b.p_p, sizeof(double)) == 0;
   ok = ok && std::memcmp(&a.void_ratio, &b.void_ratio, sizeof(double)) == 0;
   ok = ok && std::memcmp(&a.gamma_hist_max, &b.gamma_hist_max, sizeof(double)) == 0 && a.is_virgin == b.is_virgin;
-  ok = ok && std::memcmp(a.eps_p, b.eps_p, sizeof a.eps_p) == 0;   // WP-293 (G17): booked before the doTangent return
+  ok = ok && std::memcmp(a.eps_p, b.eps_p, sizeof a.eps_p) == 0;   // WP-310 (G17): booked before the doTangent return
   return ok;
 }
 
@@ -165,7 +165,7 @@ int main() {
   for (int r = 0; r < 16; ++r)
     if (r != REGIME_ELASTIC && r != REGIME_REFUSED && g_regimes[r] > 0) ++nPlastic;
   check(nPlastic >= 4, "coverage: >= 4 plastic regimes", nPlastic);
-  check(g_rankine > 0, "coverage: Rankine returns (WP-293 G05)");
+  check(g_rankine > 0, "coverage: Rankine returns (WP-310 G05)");
   if (g_fail == 0) {
     std::printf("HS IMPLEX SKIP CHECK: ALL PASS (%ld checks)\n", g_checks);
     return 0;

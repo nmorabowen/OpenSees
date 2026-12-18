@@ -1,10 +1,10 @@
-"""WP-293 G13 -- phi = 0 (the Undrained B / su branch) and cohesion increasing with depth (the setParameter c recipe).
+"""WP-310 G13 -- phi = 0 (the Undrained B / su branch) and cohesion increasing with depth (the setParameter c recipe).
 
 Gap G13 of the LadrunoHS gap assessment (validation repo `validation/gap-assessment/GAPS.md`): the material refused
 phi = 0 at parse (finalize: phi <= 0) and had no c_inc / y_ref. Measured on the before build b3119501c (scratch
 wave-c/G13, criteria declared before the runs): phi 0 with c 30 raised for LadrunoHS and LadrunoHSSmall; the small-phi
 workaround keeps the normally consolidated cap as a vertical hardening cap (E50 -4.35 % at phi 0.01, 1e-3 and 1e-4 deg,
-quirk WP-293-hs-small-phi-keeps-a-vertical-cap); a per-element c through setParameter (id 5) is bit-identical to a
+quirk WP-310-hs-small-phi-keeps-a-vertical-cap); a per-element c through setParameter (id 5) is bit-identical to a
 parse-time c.
 
 What changed (owner kept G13, "Keep it"; every other question by the critic's recommendation):
@@ -12,7 +12,7 @@ What changed (owner kept G13, "Keep it"; every other question by the critic's re
     stiffness form gives s = 1 (constant moduli); q_f = qf0 / Theta(x), qf0 = 2c (mc: Tresca with the gamma_mc smoothing,
     mn: von Mises); q_a = qf0 / Rf; psi_m = 0; no cap (p_p = 0, alpha = beta = 0); the mean tension cut p >= -sigma_t.
     p and q decouple: p = max(p_tr, -sigma_t) and a scalar return of q at the trial Lode angle.
-  * Refused at phi 0 (parse, named "WP-293 G13"): c <= 0, psi != 0, -alphaCap / -betaCap, -OCR > 1 / -pop > 0,
+  * Refused at phi 0 (parse, named "WP-310 G13"): c <= 0, psi != 0, -alphaCap / -betaCap, -OCR > 1 / -pop > 0,
     -tension rankine, -contractancy other than off. NaN phi is refused (it was accepted). 0 < phi < 0.01 deg with c > 0
     warns (results unchanged).
   * Runtime: a phi update crossing 0 (either way) is refused; OCR > 1 and pop > 0 are refused at phi 0; c -> 0 at phi 0
@@ -156,7 +156,7 @@ def _accepts(mat):
 # ------------------------------------------------------------------------------------------------ 1 parse
 def test_parse_phi0_and_refusals(capfd):
     """T1: phi 0 / c 30 is created for LadrunoHS and LadrunoHSSmall (before: refused). Refused at phi 0, each with its
-    WP-293 G13 line: c 0, psi 2, -alphaCap, -betaCap, -OCR 2, -pop 50, -tension rankine, -contractancy psi /
+    WP-310 G13 line: c 0, psi 2, -alphaCap, -betaCap, -OCR 2, -pop 50, -tension rankine, -contractancy psi /
     liDafalias. NaN and negative phi are refused. 0 < phi < 0.01 deg with c > 0 warns and is created."""
     assert _accepts(_mat())
     assert _accepts(_mat(cls="LadrunoHSSmall"))
@@ -167,16 +167,16 @@ def test_parse_phi0_and_refusals(capfd):
     for m in refused:
         capfd.readouterr()
         assert not _accepts(m), m
-        assert "WP-293 G13" in capfd.readouterr().err, m
+        assert "WP-310 G13" in capfd.readouterr().err, m
     assert not _accepts(_mat(phi=float("nan")))
     assert not _accepts(_mat(phi=-1.0))
     capfd.readouterr()
     assert _accepts(_mat(phi=0.005))
     err = capfd.readouterr().err
-    assert "WP-293 G13" in err and "phi 0" in err, err
+    assert "WP-310 G13" in err and "phi 0" in err, err
     capfd.readouterr()
     assert _accepts(_mat(phi=0.01))                 # the warning band is open at 0.01
-    assert "WP-293 G13" not in capfd.readouterr().err
+    assert "WP-310 G13" not in capfd.readouterr().err
 
 
 # ------------------------------------------------------------------------------------------------ 2 drained TXC
@@ -498,7 +498,7 @@ def test_runtime_refusals(capfd):
     for k, (tok, v, pid) in enumerate((("phi", 10.0, 6), ("c", 0.0, 5), ("OCR", 2.0, 10), ("pop", 50.0, 11)), 1):
         ops.setParameter("-val", v, "-ele", 1, tok)
         assert _refusals() == [k, pid], (tok, _refusals())
-    assert "WP-293 G13" in capfd.readouterr().err
+    assert "WP-310 G13" in capfd.readouterr().err
     for tok, v in (("phi", 0.0), ("OCR", 1.0), ("pop", 0.0)):
         ops.setParameter("-val", v, "-ele", 1, tok)
     assert _refusals()[0] == 4

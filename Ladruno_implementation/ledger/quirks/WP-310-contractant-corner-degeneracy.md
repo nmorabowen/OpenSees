@@ -1,8 +1,8 @@
 ---
-wp: WP-293
+wp: WP-310
 title: "A contractant flow rule (sin psi_m < 0) can make the HS shear+cap corner and the failure return singular: the flow determinant 1 + c_gam (eta / alpha^2) sin psi_m and the regime-2 denominator reach 0 for a large negative psi with a small alpha, and no return exists"
 date: 2026-12-11
-status: "guarded in WP-293 G11 (admissibility check at parse, runtime update and Msf; runtime guards behind -contractancy)"
+status: "guarded in WP-310 G11 (admissibility check at parse, runtime update and Msf; runtime guards behind -contractancy)"
 pr: "#1280"
 ---
 ### Contractant psi_m can leave the shear+cap corner without a return
@@ -13,7 +13,7 @@ pr: "#1280"
   $1 + M_c (K_{ur}/G_{ur}) \sin\psi\, c_\gamma/(3\Theta)$ fall toward 0 as $\psi$ goes negative, faster for a
   small cap $\alpha$ (soft, high-K0nc sets) and a high nu. At D = 0 the Newton on the corner has no root, and
   near it the tangent blows up. The default never reaches this: the shipped rule is never contractant.
-- **How it showed up:** WP-293 G11 (`-contractancy psi | liDafalias`). On the glacial-till-like set (phi 28,
+- **How it showed up:** WP-310 G11 (`-contractancy psi | liDafalias`). On the glacial-till-like set (phi 28,
   K0nc 0.8, alpha 0.5156, nu 0.29) the grid gives $D_{min}$ 0.711 at psi -2, 0.429 at -4, 0.291 at -5 and
   0.154 at -6; at phi 30, nu 0.45 the regime-2 quantity binds first (psi -6 refused, -5 accepted, while nu 0.2
   takes psi -6). The PLAXIS manual (not at hand) gives no bound.

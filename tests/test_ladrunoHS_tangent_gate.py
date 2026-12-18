@@ -26,7 +26,7 @@ Legs (OCR 2 puts the rig in the shear+cap corner, OCR 8 in shear hardening):
                 18.5 % of the tangent at first loading (kernel gate); this leg is the
                 binary twin of the IMPLEX lines of tests/ladruno_hs_dual_check.cpp.
 
-WP-293 (G05): test_hs_rankine_tangent_matches_fd, rows hs_rankine_t0 / hs_rankine_ts of -tension rankine (bar 5e-8).
+WP-310 (G05): test_hs_rankine_tangent_matches_fd, rows hs_rankine_t0 / hs_rankine_ts of -tension rankine (bar 5e-8).
 
 Asserted per leg: the probe is plastic (the FD departs from 'stiffInitial'), the FD is
 unsymmetric (ASYM_MIN), max|K - K_fd| <= TOL * max|K|. Break-the-gate, in process: the
@@ -224,7 +224,7 @@ def test_hs_tangent_matches_fd_at_plastic_state(mat):
     assert m["sym_err"] > MISS_FACTOR * tol, f"{mat}: sym(K) passes ({m['sym_err']:.3e})"
 
 
-# WP-293 (G05): -tension rankine rows. The Rankine corner's sens are exact (T0 closed form; TS by the Dual<5>
+# WP-310 (G05): -tension rankine rows. The Rankine corner's sens are exact (T0 closed form; TS by the Dual<5>
 # implicit-function pass of rankine_sens_dual), as the shear regime's, so the bar is hs_shear's 5e-8, declared before
 # the first run (scratch wave-c/G05/declarations_after.md). The rig is the homogeneous unit cube (LadrunoBrick std,
 # Lagrange): one committed step from an isotropic 20 kPa start along the kernel direction d1 (kernel sign; its first

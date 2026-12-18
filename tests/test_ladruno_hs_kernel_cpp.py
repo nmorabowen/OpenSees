@@ -34,19 +34,19 @@ verifies:
      tangent at a floored-apex tension return against the no-floor tangent plus the floor form there
      (the harness exits 33; it replaces the pre-WP-285 apex block, exit 7, which pinned
      sigma = p_cut I).
- 10. WP-293 (G10): `-smallStrainMeasure plaxis` (HSParams::ss_measure, gamma07_k()): the G10 lines
+ 10. WP-310 (G10): `-smallStrainMeasure plaxis` (HSParams::ss_measure, gamma07_k()): the G10 lines
      (stderr). The constant kTwoOverSqrt3 is the double nearest 2/sqrt(3) (checked exactly here); the
      PLAXIS path's end state (G10PAR) matches the oracle with ss_measure="plaxis" to <= 1e-12 (the harness
      exits 32 if the accessor, the predictor's G0 / 1.385 at gamma_s = gamma_07, the rescale identity
      plaxis(g) == norm(g k) bit for bit, or the FD tangents under PLAXIS fail).
- 11. WP-293 (G17): the G17 lines (stderr) of the plastic strain tensor HSState::eps_p and the state-measure
+ 11. WP-310 (G17): the G17 lines (stderr) of the plastic strain tensor HSState::eps_p and the state-measure
      helpers: the principal-measure identity, elastic bitwise, the m = 0 closed form over regimes 3 / 4 / 6 (also
      through -substep, and with -tension rankine since G05), doTangent = false bits, the mobilisation and cap-state
      closed forms (the harness exits 31).
- 12. WP-293 (G05): `-tension rankine` (solve_rankine_corner): the G05 lines (stderr) of the admissibility sweep, the
+ 12. WP-310 (G05): `-tension rankine` (solve_rankine_corner): the G05 lines (stderr) of the admissibility sweep, the
      mode coverage (TC and TFC by constructed trials), the FD tangents, the continuity rays, the inactive identity
      and the skip invariant (the harness exits 30).
- 13. WP-293 (G13): phi = 0 (solve_phi0_q): the G13 lines (stderr) of finalize, the closed forms and the FD tangents
+ 13. WP-310 (G13): phi = 0 (solve_phi0_q): the G13 lines (stderr) of finalize, the closed forms and the FD tangents
      (the harness exits 38 / 37), and the G13 ISO / ISOC lines of the isotropic gamma_p-virgin tension tangent, the
      one-sided limit whatever mode the root takes (owner decision Q1(a) 2026-12-12), against the oracle.
 """
@@ -520,7 +520,7 @@ def _g10_oracle_path(lode: str):
 
 
 def test_cpp17_kernel_g10_plaxis_measure(tmp_path: Path) -> None:
-    """WP-293 (G10): `-smallStrainMeasure plaxis` reads gamma_07 as gamma_07 * kTwoOverSqrt3 (PLAXIS's
+    """WP-310 (G10): `-smallStrainMeasure plaxis` reads gamma_07 as gamma_07 * kTwoOverSqrt3 (PLAXIS's
     gamma_s = sqrt(3/2 e:e) against the kernel's gamma = sqrt(2 e:e)). The harness exits 32 on a failed
     gate (the comment block above check_g10_plaxis_measure); here the G10 lines (stderr) are read back, so
     a block that stopped printing fails too. Bars, fixed before the first run (wave-c/G10/declarations_after.md):
@@ -572,7 +572,7 @@ def test_cpp17_kernel_g10_plaxis_measure(tmp_path: Path) -> None:
 
 
 def test_cpp17_kernel_g11_contractancy(tmp_path: Path) -> None:
-    """WP-293 (G11): `-contractancy psi | liDafalias`. The harness exits 35 (the rule, finalize gating, the corner
+    """WP-310 (G11): `-contractancy psi | liDafalias`. The harness exits 35 (the rule, finalize gating, the corner
     admissibility grid and its boundary) or 36 (FD tangents at contractant returns) on a failed gate (the comment
     block above check_g11_contractancy); here its G11 lines (stderr) are read back, so a block that stopped printing
     fails too, and the admissibility minimum is checked against tests/ladruno_hs_reference.py. Bars fixed before the
@@ -600,7 +600,7 @@ def test_cpp17_kernel_g11_contractancy(tmp_path: Path) -> None:
         d = float(r[6])
         assert abs(d - 0.27) < 1e-9 or abs(d - 0.23) < 1e-9, r
         assert r[8] == ("1" if d > 0.25 else "0"), r
-    # WP-293 review round 1 (declared before the run): the runtime guards behind the grid check fail closed
+    # WP-310 review round 1 (declared before the run): the runtime guards behind the grid check fail closed
     guard = [ln.split() for ln in lines if ln.startswith("G11GUARD ")]
     assert sorted((r[1], r[2]) for r in guard) == [("r2", "mc"), ("r2", "mn"), ("r4", "mc"), ("r4", "mn")], guard
     for r in guard:
@@ -614,7 +614,7 @@ def test_cpp17_kernel_g11_contractancy(tmp_path: Path) -> None:
 
 
 def test_cpp17_kernel_g17_plastic_strain(tmp_path: Path) -> None:
-    """WP-293 (G17): HSState::eps_p, the plastic strain tensor booked in return_map_3d_comp's reconstruction from the
+    """WP-310 (G17): HSState::eps_p, the plastic strain tensor booked in return_map_3d_comp's reconstruction from the
     step's own moduli, and the read-only helpers. The harness exits 31 on a failed gate (the comment block above
     check_g17_plastic_strain); here its G17 lines (stderr) are read back, so a block that stopped printing fails too.
     Bars fixed before the first run (wave-c/G17/declarations_after.md): the principal-measure identity d gamma_p ==
@@ -634,7 +634,7 @@ def test_cpp17_kernel_g17_plastic_strain(tmp_path: Path) -> None:
     assert sorted(closed) == ["closed", "substep_closed"], rows
     for r in closed.values():
         assert r[2] == "111" and float(r[3]) <= 1.0e-12, r
-    # WP-293 (G05): the same closed form with -tension rankine (the Rankine returns go through the shared
+    # WP-310 (G05): the same closed form with -tension rankine (the Rankine returns go through the shared
     # reconstruction, so eps_p is booked there too)
     rk = {r[1]: r for r in rows if r[1] in ("rankine_closed", "rankine_substep_closed")}
     assert sorted(rk) == ["rankine_closed", "rankine_substep_closed"], rows
@@ -644,7 +644,7 @@ def test_cpp17_kernel_g17_plastic_strain(tmp_path: Path) -> None:
     assert flags["skip"] == ["1"] and int(flags["substep_k"][0]) >= 2, flags
     assert int(flags["helpers_failure"][0]) >= 4 and float(flags["helpers_failure"][1]) <= 1.0e-12, flags
     assert [float(v) for v in flags["capstate"]] == pytest.approx([100.0, 200.0, 2.0], abs=1.0e-12), flags
-    # WP-293 (G13): the phi = 0 rows (deck SU): the closed form through regimes 1, 2 and 6 (also -substep), the
+    # WP-310 (G13): the phi = 0 rows (deck SU): the closed form through regimes 1, 2 and 6 (also -substep), the
     # helpers at drained mc TXC / TXE failure (300 axial steps to 15 %, owner amendment A1 2026-12-12; q/q_f =
     # tau_rel = 1 to 1e-12, phi_m = psi_m = 0 exactly), capState [0, 0, 0] (no cap). Bars:
     # wave-c/G13/declarations_after.md.
@@ -658,7 +658,7 @@ def test_cpp17_kernel_g17_plastic_strain(tmp_path: Path) -> None:
 
 
 def test_cpp17_kernel_g13_phi0(tmp_path: Path) -> None:
-    """WP-293 (G13): phi = 0 (Undrained B / su). The harness exits 38 (finalize acceptance and refusals, the isochoric
+    """WP-310 (G13): phi = 0 (Undrained B / su). The harness exits 38 (finalize acceptance and refusals, the isochoric
     closed form, p / q decoupling, failure off TXC, phi 1e-6 against phi 0) or 37 (FD tangents) on a failed gate (the
     comment block above check_g13_phi0); here its G13 lines (stderr) are read back, so a block that stopped printing
     fails too. Bars fixed before the first run (wave-c/G13/declarations_after.md, with the owner amendments of
@@ -700,7 +700,7 @@ def test_cpp17_kernel_g13_phi0(tmp_path: Path) -> None:
 
 
 def test_cpp17_kernel_g13_iso_tension_tangent(tmp_path: Path) -> None:
-    """WP-293 (G13, owner decision Q1(a) 2026-12-12, "Approve all five"): the phi = 0 tangent at an isotropic
+    """WP-310 (G13, owner decision Q1(a) 2026-12-12, "Approve all five"): the phi = 0 tangent at an isotropic
     gamma_p-virgin tension trial is the same whether the trial strain is exactly isotropic (q_tr == 0.0, mode 0) or one
     component is 1 ulp off (q_tr ~ 1e-14: round-off picks the mode) or 1e-17 off (mode 1): the one-sided limit
     (C_e - Ke m m^T) / (1 + A), A = 3 Ge c_hyp0 Theta_sig / c_gam, to 1e-12 (before Q1 the exact trial gave scale 1 and
@@ -737,7 +737,7 @@ def test_cpp17_kernel_g13_iso_tension_tangent(tmp_path: Path) -> None:
 
 
 def test_cpp17_kernel_g05_rankine_tension(tmp_path: Path) -> None:
-    """WP-293 (G05): `-tension rankine`. The harness exits 30 on a failed gate (the comment block above
+    """WP-310 (G05): `-tension rankine`. The harness exits 30 on a failed gate (the comment block above
     check_rankine_tension); here its G05 lines (stderr) are read back, so a block that stopped printing fails too.
     Bars fixed before the runs (wave-c/G05/declarations_after.md and its addendum): a fixed-seed sweep of 7 sets
     (two contractant) x 150 states x 40 increments with zero refusals and every return on or above the plane at the
@@ -768,7 +768,7 @@ def test_cpp17_kernel_g05_rankine_tension(tmp_path: Path) -> None:
     fd = next(r for r in rows if r[1] == "fd_worst")
     assert float(fd[2]) <= 1.0e-7 and float(fd[3]) <= 1.0e-12, fd
     assert fd[4][:4] == "1111" and fd[4][5] == "1", fd   # apex, T0, TS, TF, TSC through the full map
-    # WP-293 review round 1 (declared before the run): (7) the -substep projection of a committed stress below the
+    # WP-310 review round 1 (declared before the run): (7) the -substep projection of a committed stress below the
     # plane (every call projected; the zero increment == the default zero step, on the plane); (8) no T0 return from a
     # trial above the plane whose T0 point passes every other T0 test.
     sp = [r for r in rows if r[1] == "subproj"]

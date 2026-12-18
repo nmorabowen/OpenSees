@@ -1,5 +1,5 @@
 ---
-wp: WP-293
+wp: WP-310
 title: "A cohesionless LadrunoHS (c = 0) in a PlaneStress view has no admissible stress but the apex: the condensed sigma_zz = 0 is a zero principal stress, and the Mohr-Coulomb cone with c = 0 allows no deviator on it, so the first step fails"
 date: 2026-12-11
 status: "open (rule for decks and tests; no defect: the material does what the cone allows)"
@@ -11,10 +11,10 @@ pr: "#1280"
   at p = 0 and, through a zero principal stress, allows no in-plane compression: the condensed state is
   outside the cone and `analyze` returns -3 at step 0 ("Domain::update - domain failed in update"). Neither
   an isotropic 3D `-sig0` nor `-sigmat` helps (the tension cutoff acts on p; the cone apex stays at 0).
-  Measured on WP-293 G10's build, one quad, eps_xx = -5e-5 k, eps_yy = 1.25e-5 k: LadrunoHS and
+  Measured on WP-310 G10's build, one quad, eps_xx = -5e-5 k, eps_yy = 1.25e-5 k: LadrunoHS and
   LadrunoHSSmall with c 0 fail at step 0 in PlaneStress from a stress-free start, from `-sig0 100` and with
   `-sigmat 20 -sig0 50`, and pass in PlaneStrain; with c 25 both views pass, stress-free or from `-sig0 50`.
-- **How it showed up:** WP-293 G10's `getCopy(type)` test, built first on the probe's set A (c 0, phi 35):
+- **How it showed up:** WP-310 G10's `getCopy(type)` test, built first on the probe's set A (c 0, phi 35):
   PlaneStrain passed, PlaneStress failed at step 0 under `-smallStrainMeasure plaxis` AND under the
   default, from `-sig0 100` and from a stress-free start. The existing PlaneStress test of
   `tests/test_ladruno_hs_material.py` uses c 25, `-sigmat 20`, `-sig0 50`, `-OCR 1.2` and runs.

@@ -1,6 +1,6 @@
-"""WP-293 G18 -- LadrunoHS / LadrunoHSSmall material responses name their recorder columns.
+"""WP-310 G18 -- LadrunoHS / LadrunoHSSmall material responses name their recorder columns.
 
-Before WP-293 `LadrunoHS::setResponse` built all 19 responses as bare `new MaterialResponse(...)`: no
+Before WP-310 `LadrunoHS::setResponse` built all 19 responses as bare `new MaterialResponse(...)`: no
 `NdMaterialOutput` block and no `ResponseType` tags. MPCO and the Ladruno recorder then labelled every column
 `C1..Cn` (their size-inconsistency fallback) and the XML element recorder wrote a bare `<GaussPoint/>`, so a reader
 could not tell sigma11 from sigma12, or p from q in `state` (validation repo `validation/gap-assessment/GAPS.md`,
@@ -76,7 +76,7 @@ def _tangent_labels(view):
     return ["tangent_%s_%s" % (a, b) for a in comps for b in comps]      # row-major, as Information flattens a Matrix
 
 
-# The custom channels: width = len(labels), in getResponse's fill order (WP-293 G18, table in 210_ladruno_hs_plan.md).
+# The custom channels: width = len(labels), in getResponse's fill order (WP-310 G18, table in 210_ladruno_hs_plan.md).
 _CUSTOM = {
     "state": ["state_p", "state_q", "state_thetaQ", "state_gamma_p", "state_p_p", "state_e", "state_regime"],
     "gamma_p": ["gamma_p"],
@@ -95,7 +95,7 @@ _CUSTOM = {
     "substepStats": ["substepStats_accepted", "substepStats_rejected", "substepStats_refusedAtMin",
                      "substepStats_projected", "substepStats_tangentFallback"],
     "implexClock": ["implexClock_mode", "implexClock_f", "implexClock_dt"],
-    # WP-293 (G17), ids 20-26 (tests/test_wp293_g17_hs_state_responses.py checks the values). H11..H13 are TENSOR
+    # WP-310 (G17), ids 20-26 (tests/test_wp293_g17_hs_state_responses.py checks the values). H11..H13 are TENSOR
     # components (H12 = e_12), epsP11..epsP13 engineering shear like `strain`; always 6 wide, whatever the view.
     "plasticStrainTensor": ["epsP11", "epsP22", "epsP33", "epsP12", "epsP23", "epsP13"],
     "smallStrainHistory": ["H11", "H22", "H33", "H12", "H23", "H13"],
@@ -114,7 +114,7 @@ _ALIASES = {
     "gamma_p": ["plasticShearStrain", "plasticStrain", "gammap"], "p_p": ["preconsolidationPressure", "pp"],
     "e": ["voidRatio", "void_ratio"], "regime": ["activeSurface"], "capParams": ["alphaCap"], "G_sec": ["Gsec"],
     "G_tan": ["Gtan"], "strengthReduction": ["srf"],
-    # WP-293 (G17)
+    # WP-310 (G17)
     "plasticStrainTensor": ["plasticStrains", "epsP"], "smallStrainHistory": ["Hhist"], "smallStrainState": ["gammaHist"],
     "mobilisation": ["mobilization", "relativeShearStress"], "capState": ["p_eq", "ocrIso"], "currentStiffness": ["moduli"],
     "cohesion": ["currentCohesion"],
@@ -345,7 +345,7 @@ def test_stress_strain_labels_equal_elastic_isotropic(case, resp):
 def test_axisymmetric_labels(resp):
     """T2a: bbarQuad (the AxiSymmetric2D copy, 4 components): sigma11 sigma22 sigma33 sigma12 / eps11 eps22 eps33 eps12
     in the XML, MPCO and the Ladruno recorder. NDMaterial names nothing here (ElasticIsotropic: UnknownStress x4,
-    follow-up draft G18-F3); before WP-293 LadrunoHS wrote C1..C4 and no XML labels."""
+    follow-up draft G18-F3); before WP-310 LadrunoHS wrote C1..C4 and no XML labels."""
     res = _run("bbarQuad", "hs", resp)
     assert res["rc"] == 0
     want = _expected(resp, "AxiSymmetric")
@@ -444,7 +444,7 @@ def test_aliases_emit_the_same_labels(canon, alias):
 
 # ------------------------------------------------------------------------------------------------ T5 values unchanged
 # sha256 of the recorded DATA (float64, the Ladruno recorder's DATA dataset; MPCO's STEP_* datasets concatenated in
-# step order: the same bytes) on the build BEFORE WP-293 (b3119501c, win32 / MSVC), the decks above.
+# step order: the same bytes) on the build BEFORE WP-310 (b3119501c, win32 / MSVC), the decks above.
 _DATA_PIN = {
     ("bbarQuad", "state"): "72eece61623a0d462e18359fc599ececbf1f63d3cbfc99317f9424b81f1f38a3",
     ("bbarQuad", "strain"): "295a7b8effbaeb5125c80ccb986cb402adb980831e02c314ba64aec1b83e8f05",
@@ -509,7 +509,7 @@ def test_recorded_values_unchanged(case, key):
     assert len(lad) == 1 and len(mp) == 1
     s_lad, s_mp = _sha([lad[0]["data"]]), _sha(mp[0]["steps"])
     assert s_lad == s_mp, (case, key)
-    # ci-coverage: partial -- the sha256 pin is the win32 / MSVC build's bits; every platform runs the recorder identity and T5b (WP-293 G18)
+    # ci-coverage: partial -- the sha256 pin is the win32 / MSVC build's bits; every platform runs the recorder identity and T5b (WP-310 G18)
     if sys.platform == "win32":
         assert s_lad == _DATA_PIN[(case, key)], (case, key, s_lad)
 
@@ -569,14 +569,14 @@ def test_file_recorder_bytes_unchanged(key, tmp_path):
     ops.wipe()
     with open(fn, "rb") as f:
         data = f.read()
-    # ci-coverage: partial -- win32 / MSVC text; the numbers themselves are pinned through T5a / T5b (WP-293 G18)
+    # ci-coverage: partial -- win32 / MSVC text; the numbers themselves are pinned through T5a / T5b (WP-310 G18)
     assert hashlib.sha256(data).hexdigest() == _FILE_PIN[key], key
 
 
 # ------------------------------------------------------------------------------------------------ T6 mixed mesh
 def test_mixed_mesh_shares_one_bucket(tmp_path):
     """T6: an ElasticIsotropic quad and a LadrunoHS quad now write the same header, so both HDF5 recorders put them in
-    ONE bucket (ids [1, 2]); before WP-293 they were two buckets ([201:0:0] ids [1], [201:0:1] ids [2]). This is a
+    ONE bucket (ids [1, 2]); before WP-310 they were two buckets ([201:0:0] ids [1], [201:0:1] ids [2]). This is a
     file-layout effect of the fix (G18-Q1). The rows of each element are the before build's (win32 pins)."""
     if not _have_hdf5():
         pytest.skip("h5py not available")
@@ -610,7 +610,7 @@ def test_mixed_mesh_shares_one_bucket(tmp_path):
     assert lad[0]["rows"] == [_stress_labels("PlaneStrain")] * len(lad[0]["rows"])
     for k, ele in enumerate(lad[0]["ids"]):
         rows = np.ascontiguousarray(lad[0]["data"][:, k:k + 1, :])
-        # ci-coverage: partial -- win32 / MSVC bits (WP-293 G18)
+        # ci-coverage: partial -- win32 / MSVC bits (WP-310 G18)
         if sys.platform == "win32":
             assert _sha([rows]) == pins[ele], ("ladruno", ele)
     if os.path.exists(mp_f):
@@ -636,7 +636,7 @@ def test_every_response_goes_through_the_naming_helper():
     """T7 -- a SOURCE LINT, not a behaviour test: LadrunoHS.cpp constructs a Response object at exactly one place
     (`new MaterialResponse(` inside `hsNamedResponse`), so a response added later (G17's ids 20-26) cannot be added
     unnamed by accident. It reads the source text only: it cannot see a response built through another helper, a
-    macro or a function in another file, so the review still checks that. Before WP-293: 19 occurrences."""
+    macro or a function in another file, so the review still checks that. Before WP-310: 19 occurrences."""
     with open(_SRC, "r", encoding="utf-8", errors="replace") as f:
         code = _strip_comments(f.read())
     hits = _RESPONSE_NEW.findall(code)
@@ -688,7 +688,7 @@ print("DONE", flush=True)
 
 def test_empty_request_returns_no_response():
     """T9b (owner question G18-Q2, include): `eleResponse(e, 'material', gp)` with no key returns empty for LadrunoHS.
-    Before WP-293 it went to NDMaterial::setResponse, which reads argv[0] with argc 0: a segfault (exit 139 / 0xC0000005),
+    Before WP-310 it went to NDMaterial::setResponse, which reads argv[0] with argc 0: a segfault (exit 139 / 0xC0000005),
     hence a child process. ElasticIsotropic still crashes there (NDMaterial.cpp, follow-up draft G18-F2)."""
     code, out = run_python_script(_ARGC0_CHILD, argv=[_DIST_BIN, HERE])
     assert code == 0, (code, out[-3000:])

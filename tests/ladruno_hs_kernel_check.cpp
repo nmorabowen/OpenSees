@@ -1327,11 +1327,11 @@ static int check_g07_floored_apex(const HSParams& p_base, const HSState& st_ocr,
   return 0;
 }
 
-// WP-293 (G10): `-smallStrainMeasure plaxis` (HSParams::ss_measure). The kernel reads gamma_07 through
+// WP-310 (G10): `-smallStrainMeasure plaxis` (HSParams::ss_measure). The kernel reads gamma_07 through
 // gamma07_k(): NORM returns gamma_07 itself, PLAXIS gamma_07 * kTwoOverSqrt3 (PLAXIS's gamma_s =
 // sqrt(3/2 e:e) against the kernel's gamma = sqrt(2 e:e)). Built only against the current header (the
 // pre-WP-268 one has no measure) and printing only to stderr (the WP-268 lane compares stdout). Exit 32
-// (WP-293's G10 slot). Bars fixed before the first run (wave-c/G10/declarations_after.md):
+// (WP-310's G10 slot). Bars fixed before the first run (wave-c/G10/declarations_after.md):
 //   (a) gamma07_k() is gamma_07 under NORM and gamma_07 * kTwoOverSqrt3 under PLAXIS, bit for bit
 //       (memcmp); finalize refuses a measure other than NORM / PLAXIS, and PLAXIS without the overlay;
 //   (b) hssmall_predictor at a virgin, history-free state with s_n = 1: a pure shear of kernel gamma =
@@ -1458,7 +1458,7 @@ static int check_g10_plaxis_measure() {
   return 0;
 }
 
-// WP-293 (G11): `-contractancy psi | liDafalias`, contractant shear dilatancy. stderr only (the WP-268 lane compares
+// WP-310 (G11): `-contractancy psi | liDafalias`, contractant shear dilatancy. stderr only (the WP-268 lane compares
 // stdout across headers), inside the post-WP-268 block. Bars declared before the runs (scratch
 // wave-c/G11/declarations_after.md).
 //   exit 35: (a) HSParams::mobilised_sin_psi equals the testbed transcription g11_rule of the spec formulas at 2000 s
@@ -1468,7 +1468,7 @@ static int check_g10_plaxis_measure() {
 //            (value, slope, alpha_cap, beta_cap); (c) contractancy_admissible's D_min equals the grid
 //            transcription g11_D <= 1e-14, and on the till-like set the psi where g11_D = kappa + 0.02 (bisection)
 //            is accepted, kappa - 0.02 refused; (d) finalize: OFF refuses psi -1, PSI accepts psi -1 and refuses
-//            -89.5, LD refuses psi -1, mode 3 is refused; (e) (WP-293 review round 1, declared before its run) the
+//            -89.5, LD refuses psi -1, mode 3 is refused; (e) (WP-310 review round 1, declared before its run) the
 //            runtime guards: on a set the grid refuses, at a constructed point where the guard's factor is 0.06
 //            (0 < D < kappa / 2), solve_regime2_failure and solve_regime4_corner (failure mode) return false.
 //   exit 36: check_fd_tangent (bar 1e-7) at contractant returns, mc and mn: psi -3 (phi 38 set) in regime 1 inside
@@ -1671,7 +1671,7 @@ static int check_g11_contractancy() {
       return 35;
     }
   }
-  {   // (e) WP-293 review round 1: the runtime guards behind the parse-time grid check. A -contractancy psi set that
+  {   // (e) WP-310 review round 1: the runtime guards behind the parse-time grid check. A -contractancy psi set that
       // contractancy_admissible refuses (D_min < kappa) is built directly (the material never runs one), psi chosen
       // by bisection on the guard's own factor so that it is 0.06 (< kappa / 2 = 0.125, > 0: a near-singular but
       // solvable step) at a constructed point, x = 0.5. r2: a trial 2 % outside the failure line, solve_regime2_failure
@@ -1679,7 +1679,7 @@ static int check_g11_contractancy() {
       // hardening cap (alpha 0.5, d gamma 1e-4, the committed cap at 0.9 of the target), solve_regime4_corner in failure
       // mode (D4 = regime4_flow_D). Gate (declared before the run): the set is inadmissible, 0 < D < kappa / 2 at the
       // point, and the solver returns false (fails closed). Without the guards both solvers return a step (checked by
-      // mutation, WP-293 review round 1).
+      // mutation, WP-310 review round 1).
     for (int lode : {LODE_MC, LODE_MN}) {
       const char* L = (lode == LODE_MC) ? "mc" : "mn";
       const double xg = 0.5;
@@ -1859,11 +1859,11 @@ static int check_g11_contractancy() {
   return 0;
 }
 
-// WP-293 (G17): HSState::eps_p, the plastic strain tensor (compression positive, Voigt 00 11 22 01 12 02, engineering
+// WP-310 (G17): HSState::eps_p, the plastic strain tensor (compression positive, Voigt 00 11 22 01 12 02, engineering
 // shear), booked by plastic_strain_accumulate in return_map_3d_comp's reconstruction from the step's own moduli,
 // d eps^p = C_e(Ke, Ge)^-1 : (sig_tr - sig_new), and the read-only helpers mobilisation_measures and
 // cap_state_measures. Built only against the current header (the pre-WP-268 one has no eps_p) and printing only to
-// stderr (the WP-268 lane compares stdout). Exit 31 (WP-293's G17 slot). Bars fixed before the first run
+// stderr (the WP-268 lane compares stdout). Exit 31 (WP-310's G17 slot). Bars fixed before the first run
 // (wave-c/G17/declarations_after.md):
 //   (i)   d gamma_p == e1 - e2 - e3 of the tensor increment (principal values, sorted descending) on every
 //         regime-1/2 return with d gamma_p > 0 of isochoric strain-driven TXC and TXE paths (relative 1e-10: the k1
@@ -1911,7 +1911,7 @@ static HSParams g17_params(double m, double c, double phi, double psi, int lode)
   return p;
 }
 
-// WP-293 (G13): deck SU of test_wp293_g13_phi0.py, phi = 0 (Ei = 2 E50 / (2 - Rf) = 10909.09, qf0 = 2c = 60,
+// WP-310 (G13): deck SU of test_wp293_g13_phi0.py, phi = 0 (Ei = 2 E50 / (2 - Rf) = 10909.09, qf0 = 2c = 60,
 // qa = qf0 / Rf, Gur = 7500, Kur = 10000). Not finalized here. HSsmall: G0ref 30000, gamma07 2e-4.
 static HSParams g13_su_params(int lode, bool small = false) {
   HSParams p;
@@ -2062,7 +2062,7 @@ static int check_g17_plastic_strain() {
     return 31;
   }
   // ---- (iii), (iv) closed form, m = 0, c = 10 -------------------------------------------------------------------
-  // WP-293 (G05): rows 2-3 run the same path with -tension rankine (the Rankine returns hand (p, q, sens) to the
+  // WP-310 (G05): rows 2-3 run the same path with -tension rankine (the Rankine returns hand (p, q, sens) to the
   // shared reconstruction, so eps_p is booked there too): rankine_closed, rankine_substep_closed.
   for (int leg = 0; leg < 4; ++leg) {
     const int sub = leg % 2;
@@ -2118,7 +2118,7 @@ static int check_g17_plastic_strain() {
       return 31;
     }
   }
-  // ---- WP-293 (G13): phi = 0 rows (deck SU, g13_su_params) --------------------------------------------------------
+  // ---- WP-310 (G13): phi = 0 rows (deck SU, g13_su_params) --------------------------------------------------------
   //   phi0_closed / phi0_substep_closed: (iii)'s closed form (s = 1 at phi = 0: constant moduli whatever m) from an
   //   isotropic 100 over 12 isochoric TXC steps (e_q 6e-3 each) then 4 isotropic extensions of 4.5e-2, a path through
   //   regimes 1, 2 and 6 (asserted), worst <= 1e-12; the -substep twin through return_map_3d_comp_substep.
@@ -2209,8 +2209,8 @@ static int check_g17_plastic_strain() {
   return 0;
 }
 
-// WP-293 (G05): `-tension rankine` (HSParams::tension_mode, solve_rankine_corner). Exit 30 (G05's slot of the
-// WP-293 allocation); stderr only (the WP-268 bit-identity lane compares stdout). Gates, fixed before the first run
+// WP-310 (G05): `-tension rankine` (HSParams::tension_mode, solve_rankine_corner). Exit 30 (G05's slot of the
+// WP-310 allocation); stderr only (the WP-268 bit-identity lane compares stdout). Gates, fixed before the first run
 // (scratch wave-c/G05/declarations_after.md):
 //   (1) admissibility sweep: a fixed-seed generator (splitmix64, compiler-independent), 5 sets (c, sigma_t, lode, psi)
 //       = (20,0,mc,0) (20,0,mn,0) (5,0,mc,10) (20,3,mc,5) (2,0,mn,15) plus 2 contractant sets (-contractancy psi, psi
@@ -2233,10 +2233,10 @@ static int check_g17_plastic_strain() {
 //       committed start: every ||d sigma|| <= 5 ||C_e||_F ||d eps||.
 //   (5) identity: c 0, and c 20 with sigma_t 40 >= a - p_min: rankine == mean bit for bit over the sweep's states.
 //   (6) skip invariant: doTangent false books the same state and regime as true in rankine mode.
-//   (7) (WP-293 review round 1, declared before its run) the -substep projection of a committed stress below the
+//   (7) (WP-310 review round 1, declared before its run) the -substep projection of a committed stress below the
 //       plane (rk_below): every call projected; the zero increment equals the default map's zero step; accepted
 //       returns on or above the plane.
-//   (8) (WP-293 review round 1, declared before its run) T0's multiplier test: no T0 return from a trial above the
+//   (8) (WP-310 review round 1, declared before its run) T0's multiplier test: no T0 return from a trial above the
 //       plane whose T0 point passes every other T0 test (direct calls).
 // G05 lines (stderr) are read back by tests/test_ladruno_hs_kernel_cpp.py.
 struct G05Rng {
@@ -2666,7 +2666,7 @@ static int check_rankine_tension() {
     }
   }
   std::cerr << "G05 identity " << n_id << " " << n_id_bad << "\n";
-  // ---- (7) WP-293 review round 1: the -substep projection of a committed stress below the plane ----------------------
+  // ---- (7) WP-310 review round 1: the -substep projection of a committed stress below the plane ----------------------
   // The sweep's states are all on or above the plane, so return_map_3d_comp_substep_run's rk_below branch was never
   // taken. Here a committed stress below the plane with p far above p_cut (only the Rankine test sends it to the
   // zero-step projection): sets c20_mc, c20_mn, c20_st3_psi5 x 3 principal triples (s3c + (35, 15, -5), (25, 5, -2),
@@ -2739,7 +2739,7 @@ static int check_rankine_tension() {
     }
   }
   std::cerr << "G05 subproj_total " << n_sp << " " << n_sp_bad << " " << n_sp_ref << "\n";
-  // ---- (8) WP-293 review round 1: T0's multiplier test (lambda_R >= -tol) ---------------------------------------------
+  // ---- (8) WP-310 review round 1: T0's multiplier test (lambda_R >= -tol) ---------------------------------------------
   // return_map_3d_comp calls the corner with a trial above the plane only after a cone return crossed it, which no
   // sweep set produces, so the test was never decisive. Direct calls (sets c20_mc, c20_mn; x = -0.5, 0, 0.5; Ge =
   // 0.6 Gur_ref, Ke = kappa Ge): a trial (p_tr, q_tr) = (30, 20) above the plane (lambda_R < 0) whose T0 point passes
@@ -2812,11 +2812,11 @@ static int check_rankine_tension() {
     std::fprintf(stderr, "FAIL [g05 identity]: %ld of %ld returns differ\n", n_id_bad, n_id);
     ok = false;
   }
-  if (n_sp != 45 || n_sp_bad != 0) {   // WP-293 review round 1, (7)
+  if (n_sp != 45 || n_sp_bad != 0) {   // WP-310 review round 1, (7)
     std::fprintf(stderr, "FAIL [g05 subproj]: %ld of 9 starts fail (%ld calls)\n", n_sp_bad, n_sp);
     ok = false;
   }
-  if (n_t0g != 6 || n_t0g_bad != 0) {   // WP-293 review round 1, (8)
+  if (n_t0g != 6 || n_t0g_bad != 0) {   // WP-310 review round 1, (8)
     std::fprintf(stderr, "FAIL [g05 t0guard]: %d of %d direct calls\n", n_t0g_bad, n_t0g);
     ok = false;
   }
@@ -2825,8 +2825,8 @@ static int check_rankine_tension() {
   return 0;
 }
 
-// WP-293 (G13): phi = 0 (Undrained B / su). Exits 38 (finalize, refusals, closed forms) and 37 (FD tangents), G13's
-// slots of the WP-293 allocation; stderr only (the WP-268 bit-identity lane compares stdout). Written against the
+// WP-310 (G13): phi = 0 (Undrained B / su). Exits 38 (finalize, refusals, closed forms) and 37 (FD tangents), G13's
+// slots of the WP-310 allocation; stderr only (the WP-268 bit-identity lane compares stdout). Written against the
 // existing API (phi = 0 detected by finalize, qf0 = 2c computed here), so it compiles on the pre-G13 header and
 // fails there at (38a). Gates fixed before the first run (scratch wave-c/G13/declarations_after.md). Deck SU
 // (g13_su_params): Ei = 10909.09, qf0 = 60, qa = qf0 / Rf, 3 Gur = 22500, Eur = 18000.
@@ -3550,15 +3550,15 @@ int main() {
     if (rc_g14 != 0) return rc_g14;
     const int rc_tf = check_tension_floor();                   // WP-285 (G07 floor), stderr only
     if (rc_tf != 0) return rc_tf;
-    const int rc_g10 = check_g10_plaxis_measure();             // WP-293 (G10), stderr only
+    const int rc_g10 = check_g10_plaxis_measure();             // WP-310 (G10), stderr only
     if (rc_g10 != 0) return rc_g10;
-    const int rc_g11 = check_g11_contractancy();               // WP-293 (G11), stderr only
+    const int rc_g11 = check_g11_contractancy();               // WP-310 (G11), stderr only
     if (rc_g11 != 0) return rc_g11;
-    const int rc_g17 = check_g17_plastic_strain();             // WP-293 (G17), stderr only
+    const int rc_g17 = check_g17_plastic_strain();             // WP-310 (G17), stderr only
     if (rc_g17 != 0) return rc_g17;
-    const int rc_g05 = check_rankine_tension();                // WP-293 (G05), stderr only
+    const int rc_g05 = check_rankine_tension();                // WP-310 (G05), stderr only
     if (rc_g05 != 0) return rc_g05;
-    const int rc_g13 = check_g13_phi0();                       // WP-293 (G13), stderr only
+    const int rc_g13 = check_g13_phi0();                       // WP-310 (G13), stderr only
     if (rc_g13 != 0) return rc_g13;
   }
 #endif

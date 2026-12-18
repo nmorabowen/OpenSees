@@ -1,4 +1,4 @@
-"""WP-293 G05 -- a principal-stress (Rankine) tension cutoff as an option: `-tension mean|rankine`.
+"""WP-310 G05 -- a principal-stress (Rankine) tension cutoff as an option: `-tension mean|rankine`.
 
 Gap G05 of the LadrunoHS gap assessment (validation repo `validation/gap-assessment/GAPS.md`): the shipped tension cut
 acts on the MEAN stress, p >= max(p_min - a, -sigma_t), so with c' > 0 a tensile principal stress survives. Measured on
@@ -11,7 +11,7 @@ What changed (owner questions decided by the spec's recommendations: Q1 (c) Lode
 smoothed sigma_3 = p - k3(x) q; Q4 (a) the mean-mode cap hole is a follow-up; Q5 (a) active only while
 -sigma_t > p_min - a):
   * `-tension rankine`: sigma_3 >= -sigma_t enforced after the cone regimes (cone first: the corner-first order is
-    non-unique and jumps, quirk WP-293-hs-rankine-corner-first-is-non-unique); solve_rankine_corner returns from the
+    non-unique and jumps, quirk WP-310-hs-rankine-corner-first-is-non-unique); solve_rankine_corner returns from the
     committed state in the first mode that closes: apex, T0, TS, TF, TC, TSC, TFC; regime 6 (TENSION).
   * The same plane at the -substep projection and at the stage-1 projection (projectInitialStress).
   * `-tension mean` (default): bit for bit the shipped cut (tension_p_cut's default arm is the old expression).

@@ -62,7 +62,7 @@ mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):
     (<= 1e-5, measured 7.6e-11), the flipped point against its -sig03 twin (<= 1e-12, 1.2e-15),
     and the pre-WP-268 transcription, which measures the rejoin from the strain origin, missing
     the twin (> 1e-3, measured >= 1.04); the same states join FDC (<= 1.6e-11).
-  * plaxis_ rows (WP-293 G10): `-smallStrainMeasure plaxis` reads gamma_07 as gamma_07 * 2/sqrt3
+  * plaxis_ rows (WP-310 G10): `-smallStrainMeasure plaxis` reads gamma_07 as gamma_07 * 2/sqrt3
     (HSParams::gamma07_k(); the transcriptions read it through the accessor too). The HSsmall states
     and increments again on the rescaled gamma, MC and MN: GSEC virgin (dual) and Masing cross (FD),
     IMPLEX virgin (with the pre-WP-268 must-miss), FDC shear and Masing cross, under the gates above.
@@ -438,7 +438,7 @@ def test_implex_identity_gate(oracle):
 
 
 def test_g10_plaxis_measure_rows(oracle):
-    """WP-293 (G10): the plaxis_ legs ran (per Lode shape 2 GSEC, 1 IMPLEX, 2 FDC) and are judged by the
+    """WP-310 (G10): the plaxis_ legs ran (per Lode shape 2 GSEC, 1 IMPLEX, 2 FDC) and are judged by the
     gates of test_hssmall_dgsec, test_implex_identity_gate and test_return_map_tangent_vs_fd (bars unchanged;
     repeated here so a missing row cannot pass)."""
     rows = oracle[1]
@@ -459,7 +459,7 @@ def test_g10_plaxis_measure_rows(oracle):
 
 
 def test_g11_contractant_rows(oracle):
-    """WP-293 (G11): the contract_ scenarios (`-contractancy psi` at psi -3 in regimes 1 inside / above the ramp, 2,
+    """WP-310 (G11): the contract_ scenarios (`-contractancy psi` at psi -3 in regimes 1 inside / above the ramp, 2,
     4 inside / above the ramp, 5; liDafalias on a till-like set in regimes 1 and 4; MC and MN) ran through every leg
     of probe() and pass its gates (bars unchanged; repeated here so a missing row cannot pass), and the
     gamma_p-virgin isotropic TXC limit under liDafalias (QTR0VTC, the QTR0VT bars) holds. Bars:
@@ -493,7 +493,7 @@ def test_g11_contractant_rows(oracle):
 
 
 def test_g05_rankine_rows(oracle):
-    """WP-293 (G05): `-tension rankine`, every corner mode of solve_rankine_corner. Full-map rows (T0, TS, TSC, apex;
+    """WP-310 (G05): `-tension rankine`, every corner mode of solve_rankine_corner. Full-map rows (T0, TS, TSC, apex;
     MC and MN; default and `-contractancy psi` at psi -3): the shipped sens against an IFT on the templated
     rankine_residual with the Lode factors from this file's own templated transcription (1e-12), the residual at the
     shipped root (1e-11), the kernel's C_alg against the dual chain strain -> stress (+ 1e-3 C_e at the detached apex,
@@ -531,7 +531,7 @@ def _hssmall_rows(oracle, tag):
 
 @pytest.mark.parametrize("tag", ["rankine_hssmall_", "rankine_hssmall_g1e3_"])
 def test_g05_rankine_hssmall_rows(oracle, tag):
-    """WP-293 review round 1: `-tension rankine` on HSsmall, where Ge = G_sec(eps_new) and dGe/deps != 0 inside the
+    """WP-310 review round 1: `-tension rankine` on HSsmall, where Ge = G_sec(eps_new) and dGe/deps != 0 inside the
     small-strain range, so the Ge column of the corner sens (TS, TSC) reaches C_alg (on plain HS it is multiplied by
     0). One full-map row per mode (T0, TS, TSC, apex; MC and MN), found along fixed rays by the kernel's mode only;
     gamma07 1.5e-4 (declared first) and 1e-3 (declared after that run, owner question R1-A1). Bars (declared before
@@ -550,7 +550,7 @@ def test_g05_rankine_hssmall_rows(oracle, tag):
     assert _kv(summ)["rows"] == "8" and _kv(summ)["bad"] == "0", summ
 
 
-_COVERAGE_MISS = ("declared miss, reported (WP-293 review round 1): at gamma07 1.5e-4 the T0 and TS rays start "
+_COVERAGE_MISS = ("declared miss, reported (WP-310 review round 1): at gamma07 1.5e-4 the T0 and TS rays start "
                   "from a committed state whose HSsmall history is beyond the cut-off strain (2.85e-4), where the "
                   "increment's secant is Gur and dGe/deps = 0 at the chosen points, so those rows do not exercise the "
                   "Ge column; the gamma07 1e-3 rows do. Owner question R1-A1 (PR #1280)")
@@ -560,7 +560,7 @@ _COVERAGE_MISS = ("declared miss, reported (WP-293 review round 1): at gamma07 1
     pytest.param("rankine_hssmall_", marks=pytest.mark.xfail(strict=True, reason=_COVERAGE_MISS)),
     "rankine_hssmall_g1e3_"])
 def test_g05_rankine_hssmall_coverage(oracle, tag):
-    """WP-293 review round 1, declared before each run: dGe/deps != 0 on every HSsmall row, and on TS / TSC the
+    """WP-310 review round 1, declared before each run: dGe/deps != 0 on every HSsmall row, and on TS / TSC the
     Ge-column term of C_alg >= 1e-8 of max |C_alg| (so a dropped or wrong Ge column would miss the 1e-12 full-chain
     bar by four orders)."""
     _, small, summ = _hssmall_rows(oracle, tag)
@@ -574,7 +574,7 @@ def test_g05_rankine_hssmall_coverage(oracle, tag):
 
 
 def test_g13_phi0_rows(oracle):
-    """WP-293 (G13): phi = 0 (solve_phi0_q), deck SU, mc and mn. Full-map rows (shear root at TXC and off it, failure,
+    """WP-310 (G13): phi = 0 (solve_phi0_q), deck SU, mc and mn. Full-map rows (shear root at TXC and off it, failure,
     tension with q elastic / on a shear root / on failure): the shipped sens against an IFT on this file's own
     transcription of the phi = 0 hyperbola (s = 1, qa = 2c / Rf, c_gam = 3 k1) with the Lode factors of lode_T
     (1e-12), the kernel's C_alg against the dual chain strain -> stress (+ 1e-3 C_e at the detached tension mode 2,
@@ -610,7 +610,7 @@ def test_g13_phi0_rows(oracle):
 
 
 def test_g13_phi0_iso_tension_one_sided(oracle):
-    """WP-293 (G13, owner decision Q1(a) 2026-12-12, "Approve all five"): at an isotropic gamma_p-virgin tension trial
+    """WP-310 (G13, owner decision Q1(a) 2026-12-12, "Approve all five"): at an isotropic gamma_p-virgin tension trial
     the phi = 0 tangent is the one-sided limit along TXC, 1/(1 + A) on the deviatoric block, whatever mode
     solve_phi0_q takes (before, q_tr == 0 gave scale 1 and q_tr ~ 1e-15 gave 1/(1 + A) = 0.5517 on deck SU). The rows
     construct q_tr == 0.0 exactly (mode 0) and gate, as QTR0VT does for the cap: the kernel's tangent against the dual

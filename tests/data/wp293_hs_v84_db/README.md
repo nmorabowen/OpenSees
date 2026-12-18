@@ -1,12 +1,12 @@
-# WP-293 G17 LadrunoHS 84-double fixture
+# WP-310 G17 LadrunoHS 84-double fixture
 
 A `database File` written by a pre-G17 binary (`ladrunoBuild` =
-`b3119501ceee98396f8773437339e4ee55d100f6`, the WP-293 ledger stub on ladruno
+`b3119501ceee98396f8773437339e4ee55d100f6`, the WP-310 ledger stub on ladruno
 0d9991371, 2026-12-11), whose LadrunoHS wire is 84 doubles (`db.VECs.84.1`).
-WP-293 G17 appended the plastic strain tensor `st_n_.eps_p` (doubles 84-89, wire
+WP-310 G17 appended the plastic strain tensor `st_n_.eps_p` (doubles 84-89, wire
 90), so a current binary must refuse this database: FileDatastore keys vectors
 by size, `LadrunoHS::recvSelf - failed to recv vector`, and `restore` raises.
-G10, G11 and G05 keep 84 doubles, so this is the "before WP-293" database for
+G10, G11 and G05 keep 84 doubles, so this is the "before WP-310" database for
 every gap of the WP.
 
 The model (`_v84_deck()` in `tests/test_wp293_g17_hs_state_responses.py`): one

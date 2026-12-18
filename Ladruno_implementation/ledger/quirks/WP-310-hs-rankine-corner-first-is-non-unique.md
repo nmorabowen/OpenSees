@@ -1,8 +1,8 @@
 ---
-wp: WP-293
+wp: WP-310
 title: "A principal-stress (Rankine) tension corner tried before the cone/cap return finds spurious corner solutions on shear and compression paths: the non-associated multi-surface return is not unique, and corner first jumps the stress by 26-45 kPa within one 2e-6 strain increment"
 date: 2026-12-11
-status: "avoided in WP-293 G05 (cone first, the Rankine corner only when the kept return violates the plane)"
+status: "avoided in WP-310 G05 (cone first, the Rankine corner only when the kept return violates the plane)"
 pr: "#1280"
 ---
 ### Rankine corner first is not unique: try the cone/cap return first
@@ -12,7 +12,7 @@ pr: "#1280"
   admissible (its $\sigma_3$ above the plane) while a Rankine x failure x cap point ALSO closes with every
   multiplier $\ge 0$. Corner first picks the corner: the stress and $p_p$ jump between neighbouring increments
   and the Newton iteration of a BVP chatters between the two branches.
-- **How it showed up:** WP-293 G05, prototype v1 (the design prototype, not kept; its numbers below). On
+- **How it showed up:** WP-310 G05, prototype v1 (the design prototype, not kept; its numbers below). On
   c' 20, sigma_t 0, 1500-increment rays of 2e-6: max stress step 26.3 kPa (K0 start, shear), 33.4 (K0, compression),
   39.0 (isotropic, shear), 44.7 (isotropic, compression), 46.6 (MN, isotropic, compression), against a median
   0.009-0.017 kPa; at one jump $p_p$ went 31 -> 50 kPa with the cone return admissible. A variant that skipped the

@@ -1167,7 +1167,7 @@ def test_g08_strain_origin_masing_closed_form(leg) -> None:
 
 
 # --------------------------------------------------------------------------- #
-#  WP-293 (G11): contractant shear dilatancy (-contractancy psi | liDafalias)  #
+#  WP-310 (G11): contractant shear dilatancy (-contractancy psi | liDafalias)  #
 # --------------------------------------------------------------------------- #
 # The rule (spec sec. 2.2): "psi" (psi < 0) is 0 below s_t = 3/4 sin phi, the C0 ramp sin psi (s - s_t) / delta
 # (delta = 0.05 sin phi), then sin psi; "ld" below sin phi_cv is min(0, max(Rowe_raw, LD)) with an onset ramp
@@ -1277,7 +1277,7 @@ def test_g11_oracle_refuses_what_finalize_refuses() -> None:
 
 
 # --------------------------------------------------------------------------- #
-#  WP-293 (G17): the plastic strain tensor HSState.eps_p                      #
+#  WP-310 (G17): the plastic strain tensor HSState.eps_p                      #
 # --------------------------------------------------------------------------- #
 def _g17_elastic_strain(p: hs.HSParams, dsig: np.ndarray) -> np.ndarray:
     """C_e^-1 dsig with the reference moduli (m = 0: K_e = Kur_ref, G_e = Gur_ref), compression positive,

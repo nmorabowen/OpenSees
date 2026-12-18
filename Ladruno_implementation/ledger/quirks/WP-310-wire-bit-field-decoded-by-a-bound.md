@@ -1,8 +1,8 @@
 ---
-wp: WP-293
+wp: WP-310
 title: "A wire bit field decoded by an upper bound (v <= 2^n - 1) admits a bit allocated on another branch: when two packages each add a bit and raise the bound, the one that lands first reads the other's bit as unknown-but-accepted"
 date: 2026-12-11
-status: "designed out of LadrunoHS slot 30 in WP-293 G10 (known-bit mask); the rule stands for every bit-field slot"
+status: "designed out of LadrunoHS slot 30 in WP-310 G10 (known-bit mask); the rule stands for every bit-field slot"
 pr: "#1280"
 ---
 ### A bit field decoded by a bound reads a bit it does not know as the default
@@ -13,7 +13,7 @@ pr: "#1280"
   a merge with one bound; the build with only B's code accepts a database written with A's bit 9 (it is
   below B's bound) and reads it as the default, silently. The same happens to a database from a newer build
   read by an older one whose bound was raised for an unrelated reason.
-- **How it showed up:** WP-293 wave C allocates LadrunoHS slot-30 bits across gaps (G10 bit 9, later gaps
+- **How it showed up:** WP-310 wave C allocates LadrunoHS slot-30 bits across gaps (G10 bit 9, later gaps
   bits 10+), in commits that can land in any order. The critic of the wave asked G10 to convert the decode
   before any further bit is taken. LadrunoHS before G10: `v <= 511.0` (WP-285 G14's bits 5-8 the last).
 - **What is right:** decode by a known-bit mask: finite, integer, `0 <= v < 65536` (so the int cast is
