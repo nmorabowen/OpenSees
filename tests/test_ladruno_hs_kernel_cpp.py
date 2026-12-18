@@ -48,7 +48,8 @@ verifies:
      and the skip invariant (the harness exits 30).
  13. WP-310 (G13): phi = 0 (solve_phi0_q): the G13 lines (stderr) of finalize, the closed forms and the FD tangents
      (the harness exits 38 / 37), and the G13 ISO / ISOC lines of the isotropic gamma_p-virgin tension tangent, the
-     one-sided limit whatever mode the root takes (owner decision Q1(a) 2026-12-12), against the oracle.
+     one-sided limit whatever mode the root takes (owner decision Q1(a) 2026-12-12), against the oracle; the G13
+     ISONV / ISOCNV lines of the same trials from a committed gamma_p > 0 (deviatoric scale 1, review round 1).
 """
 
 from __future__ import annotations
@@ -706,7 +707,13 @@ def test_cpp17_kernel_g13_iso_tension_tangent(tmp_path: Path) -> None:
     (C_e - Ke m m^T) / (1 + A), A = 3 Ge c_hyp0 Theta_sig / c_gam, to 1e-12 (before Q1 the exact trial gave scale 1 and
     the others 1/(1 + A) = 0.5517 on deck SU; the harness exits 37). The G13 ISO lines (stderr, mc and mn) re-assert
     the harness's gates; the exact tangent (G13 ISOC) matches tests/ladruno_hs_reference.py, whose isotropic branch
-    mirrors the arm, to 1e-12 of max|C|. Bars: wave-c/G13/declarations_after.md, "Owner decisions 2 2026-12-12"."""
+    mirrors the arm, to 1e-12 of max|C|. Bars: wave-c/G13/declarations_after.md, "Owner decisions 2 2026-12-12".
+
+    Review round 1 of G13 (bars in wave-c/part5/r1fix/declarations.md, before the run): the arm's gamma_p gate. The
+    same three trials from a committed gamma_p of 1e-3 (G13 ISONV) stay elastic in q (mode 0) and keep the deviatoric
+    scale 1, C = C_e - Ke m m^T to 1e-12, more than 1e-2 off the virgin limit (a kernel without the arm's gamma_p
+    test exits 37 there; the rows before review round 1 passed it); the exact row (G13 ISOCNV) matches the oracle at
+    the same state to 1e-12."""
     _, stderr = _compile_and_run_cpp_check(tmp_path)
     assert "G13 OK" in stderr, stderr[-3000:]
     rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("G13 ISO ")]
@@ -730,6 +737,32 @@ def test_cpp17_kernel_g13_iso_tension_tangent(tmp_path: Path) -> None:
                            lode_shape=lode_str)
         st = hs.initialize_state_from_stress(p_py, np.array([sn, sn, sn, 0.0, 0.0, 0.0]), ocr=1.0)
         assert st.gamma_p <= 1.0e-12
+        _, C_py, reg = hs.return_map_3d(p_py, st, np.array([-a, -a, -a, 0.0, 0.0, 0.0]))
+        assert reg == "tension", reg
+        rel = float(np.max(np.abs(C_cpp - C_py)) / np.max(np.abs(C_py)))
+        assert rel <= 1.0e-12, (lode_str, rel)
+    # review round 1 of G13: the gamma_p gate (G13 ISONV, G13 ISOCNV)
+    nv = [ln.split() for ln in stderr.splitlines() if ln.startswith("G13 ISONV ")]
+    assert sorted((r[2], r[3]) for r in nv) == sorted((n, lode) for n in ("iso_exact", "iso_ulp", "iso_dev")
+                                                      for lode in ("0", "1")), nv
+    for r in nv:
+        name, reg, mode, q_tr, rel_1, rel_lim, gap_sig = r[2], int(r[4]), int(r[5]), *(float(v) for v in r[6:10])
+        assert reg == 6 and mode == 0 and rel_1 <= 1.0e-12 and rel_lim > 1.0e-2 and gap_sig <= 1.0e-12, r
+        if name == "iso_exact":
+            assert q_tr == 0.0, r
+        elif name == "iso_dev":
+            assert 0.0 < q_tr <= 1.0e-12, r
+    isocnv = [ln.split() for ln in stderr.splitlines() if ln.startswith("G13 ISOCNV ")]
+    assert sorted(r[2] for r in isocnv) == ["0", "1"], isocnv
+    for r in isocnv:
+        lode_str = "mc" if r[2] == "0" else "mn"
+        sn, g_p = float(r[3]), float(r[4])
+        C_cpp = np.array([float(v) for v in r[5:]]).reshape(6, 6)
+        p_py = hs.HSParams(6000.0, 6000.0, 18000.0, 1.0, 30.0, 0.0, 0.0, nu_ur=0.2, p_ref=100.0, Rf=0.9,
+                           lode_shape=lode_str)
+        st = hs.initialize_state_from_stress(p_py, np.array([sn, sn, sn, 0.0, 0.0, 0.0]), ocr=1.0)
+        st.gamma_p = g_p
+        assert g_p > 1.0e-12
         _, C_py, reg = hs.return_map_3d(p_py, st, np.array([-a, -a, -a, 0.0, 0.0, 0.0]))
         assert reg == "tension", reg
         rel = float(np.max(np.abs(C_cpp - C_py)) / np.max(np.abs(C_py)))

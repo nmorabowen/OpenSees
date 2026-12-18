@@ -507,6 +507,35 @@ def test_runtime_refusals(capfd):
     ops.wipe()
 
 
+PHI0_HINTS = {   # phi 25 material -> the parser's phi 0 reason a runtime phi 0 must print (HSParams::finalize refuses)
+    "c0": ({"c": 0.0}, "needs c > 0 (the undrained strength su = c is the only strength at phi 0)"),
+    "psi": ({"psi": 5.0}, "needs psi = 0 (no dilatancy without friction)"),
+    "alphaCap": ({"extra": ("-alphaCap", 1.0)}, "has no cap: -alphaCap / -betaCap are refused"),
+    "OCR": ({"extra": ("-OCR", 2.0)}, "has no cap: -OCR > 1 / -pop > 0 are refused"),
+    "pop": ({"extra": ("-pop", 50.0)}, "has no cap: -OCR > 1 / -pop > 0 are refused"),
+    "rankine": ({"extra": ("-tension", "rankine")}, "takes the mean tension cut only (p >= -sigma_t)"),
+    "contractancy": ({"extra": ("-contractancy", "psi")}, "has psi_m = 0: -contractancy psi / liDafalias"),
+}
+
+
+@pytest.mark.parametrize("cause", sorted(PHI0_HINTS))
+def test_runtime_phi0_refusal_names_the_cause(cause, capfd):
+    """T10b (review round 1 of G13): a runtime phi 0 on a phi 25 material that the phi = 0 branch cannot take is
+    refused (updateRefusals [1, 6]) and the hint names the cause in the parser's words, "phi 0 <reason> (WP-310 G13)";
+    before, every cause printed "phi 0 needs c > 0 and psi = 0" (wrong for -OCR, -pop, -alphaCap, -tension rankine
+    and -contractancy). Bars: wave-c/part5/r1fix/declarations.md, F5."""
+    kw, why = PHI0_HINTS[cause]
+    _cube(_mat(phi=25.0, **kw))
+    capfd.readouterr()
+    ops.setParameter("-val", 0.0, "-ele", 1, "phi")
+    err = capfd.readouterr().err
+    assert _refusals() == [1, 6], (cause, _refusals())
+    assert _resp("strengthReduction")[2] == 25.0
+    assert f"phi 0 {why}" in err and "(WP-310 G13)" in err, (cause, err)
+    assert "phi 0 needs c > 0 and psi = 0" not in err, (cause, err)
+    ops.wipe()
+
+
 # ------------------------------------------------------------------------------------------------ 11 wire
 def _db_records(td, base):
     for fn in sorted(os.listdir(td)):
@@ -768,6 +797,38 @@ def test_cinc_recipe_column():
         assert abs(tau[e] / c - 1.0) <= 1.0e-4
         assert _resp("strengthReduction", e)[3] == c and _resp("cohesion", e) == [c], e
     ops.wipe()
+
+
+def _recipe_stage0_route(phi, sig03, c_parse, c_set):
+    """A stdBrick parsed at -stage 0 with -sig03; setParameter c (when c_set) at stage 0; the 0 -> 1 flip; then 20
+    simple-shear steps (gamma_xz 5e-4 each). Returns the hex bits after the flip and after the steps."""
+    _cube(_mat(c=c_parse, phi=phi, sig0=None, extra=("-sig03", *sig03, "-stage", 0)))
+    if c_set is not None:
+        ops.setParameter("-val", c_set, "-ele", 1, "c")
+    ops.updateMaterialStage("-material", 1, "-stage", 1)
+    out = {k: [v.hex() for v in _resp(k)] for k in ("gamma_p", "pp", "stress")}
+    out["rc"] = [_impose((0.0, 0.0, 0.0, 0.0, 0.0, 5.0e-4 * k)) for k in range(1, 21)]
+    out["stress_end"] = [v.hex() for v in _resp("stress")]
+    out["gamma_p_end"] = [v.hex() for v in _resp("gamma_p")]
+    out["cohesion"] = _resp("cohesion")
+    ops.wipe()
+    return out
+
+
+@pytest.mark.parametrize("phi, sig03", [(0.0, (100.0, 80.0, 80.0)), (25.0, (100.0, 50.0, 50.0))])
+def test_cinc_recipe_stage0_route_with_sig03(phi, sig03):
+    """T14b (review round 1 of G13): with an anisotropic -sig03 the recipe runs at stage 0, before
+    updateMaterialStage 1 (the flip seeds gamma_p, and p_p at phi > 0, from the c in use); parse c 10 + setParameter
+    c 40 at stage 0 is then bit for bit a parse-time c 40 on the same route: gamma_p, pp and the stress after the flip,
+    and the stress and gamma_p after 20 simple-shear steps (every step rc 0). At stage 1 a -sig03 point keeps the
+    gamma_p (and p_p) its constructor seeded from the parse-time c (the 210 plan, "Cohesion increasing with depth").
+    Bars: wave-c/part5/r1fix/declarations.md, F4."""
+    a = _recipe_stage0_route(phi, sig03, 40.0, None)
+    b = _recipe_stage0_route(phi, sig03, 10.0, 40.0)
+    assert a["rc"] == [0] * 20 and b["rc"] == [0] * 20, (a["rc"], b["rc"])
+    assert a == b, (phi, a, b)
+    assert b["cohesion"] == [40.0]
+    assert float.fromhex(a["gamma_p"][0]) > 0.0   # an anisotropic start: the seeded gamma_p depends on c
 
 
 # ------------------------------------------------------------------------------------------------ 15 Undrained B

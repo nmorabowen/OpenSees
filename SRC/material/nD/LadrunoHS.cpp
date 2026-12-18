@@ -188,6 +188,22 @@ bool reportContractancyAdmissible(int tag, const HSParams& p, const char* when) 
   return false;
 }
 
+// Ladruno WP-310 (G13): the first condition of the phi = 0 branch a set violates (HSParams::finalize refuses the same
+// sets; this is the wording), or nullptr when the set meets them all. The parser and a refused runtime update print
+// "phi 0 <reason> (WP-310 G13)" with it, so both name the cause (review round 1: the runtime said "c > 0 and
+// psi = 0" whatever the cause).
+const char* phi0RefusalReason(const HSParams& p) {
+  if (!(p.c > 0.0)) return "needs c > 0 (the undrained strength su = c is the only strength at phi 0)";
+  if (p.psi_deg != 0.0) return "needs psi = 0 (no dilatancy without friction)";
+  if (p.user_alpha_cap > 0.0 || p.user_beta_cap > 0.0) return "has no cap: -alphaCap / -betaCap are refused";
+  if (p.overconsolidated())
+    return "has no cap: -OCR > 1 / -pop > 0 are refused (the preconsolidation has nothing to act on)";
+  if (p.tension_mode != TENSION_MEAN)
+    return "takes the mean tension cut only (p >= -sigma_t): -tension rankine is refused";
+  if (p.contractancy != CONTRACTANCY_OFF) return "has psi_m = 0: -contractancy psi / liDafalias are refused";
+  return nullptr;
+}
+
 // Ladruno WP-282 (G04): the runtime initial-stress tokens and their setParameter ids (15-22),
 // one table for setParameter and LadrunoHS::isInitialStressToken, so the MPM refusal (WP-232k
 // D6) cannot drift from the names the material answers. Namespace-scope const (no static).
@@ -804,19 +820,7 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
   // Ladruno WP-310 (G13): phi = 0 (Undrained B / su) is the phi0 branch; what it cannot take is named here, before
   // finalize refuses the same sets with its generic message (HSParams::finalize is the gate, this is the wording).
   if (p.phi_deg == 0.0) {
-    const char* why = nullptr;
-    if (!(p.c > 0.0))
-      why = "needs c > 0 (the undrained strength su = c is the only strength at phi 0)";
-    else if (p.psi_deg != 0.0)
-      why = "needs psi = 0 (no dilatancy without friction)";
-    else if (p.user_alpha_cap > 0.0 || p.user_beta_cap > 0.0)
-      why = "has no cap: -alphaCap / -betaCap are refused";
-    else if (p.overconsolidated())
-      why = "has no cap: -OCR > 1 / -pop > 0 are refused (the preconsolidation has nothing to act on)";
-    else if (p.tension_mode != TENSION_MEAN)
-      why = "takes the mean tension cut only (p >= -sigma_t): -tension rankine is refused";
-    else if (p.contractancy != CONTRACTANCY_OFF)
-      why = "has psi_m = 0: -contractancy psi / liDafalias are refused";
+    const char* why = phi0RefusalReason(p);
     if (why) {
       opserr << "WARNING LadrunoHS (tag " << tag << "): phi 0 " << why << " (WP-310 G13)\n";
       return nullptr;
@@ -2237,9 +2241,11 @@ int LadrunoHS::updateParameter(int parameterID, Information& info) {
                << " definition (WP-310 G11)\n";
       else if (params_.psi_deg < 0.0 && params_.contractancy == CONTRACTANCY_LD)
         opserr << "         -contractancy liDafalias needs psi >= 0 (WP-310 G11)\n";
-      // Ladruno WP-310 (G13): the phi = 0 branch's own conditions.
-      if (params_.phi_deg == 0.0)
-        opserr << "         phi 0 needs c > 0 and psi = 0 (WP-310 G13)\n";
+      // Ladruno WP-310 (G13): the parser's reason for the phi = 0 branch's conditions, the first one violated.
+      if (params_.phi_deg == 0.0) {
+        if (const char* why = phi0RefusalReason(params_))
+          opserr << "         phi 0 " << why << " (WP-310 G13)\n";
+      }
       params_ = saved;
       return this->refuseUpdate(parameterID);
     }

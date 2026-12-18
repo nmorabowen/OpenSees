@@ -2856,7 +2856,8 @@ static int check_rankine_tension() {
 //         keep err(1e-7) <= 1e-7.
 //         Owner decision Q1(a) 2026-12-12: the G13 ISO rows, the tangent at an isotropic gamma_p-virgin tension trial
 //         (exactly isotropic, one component 1 ulp off, 1e-17 off) is the one-sided limit (C_e - Ke m m^T) / (1 + A)
-//         in every case (1e-12), whatever mode solve_phi0_q takes (the comment at the rows).
+//         in every case (1e-12), whatever mode solve_phi0_q takes (the comment at the rows). Review round 1: the
+//         G13 ISONV rows, the same trials from a committed gamma_p of 1e-3, keep scale 1 (the arm's gamma_p gate).
 //   G13 <row> ... lines (stderr), then "G13 OK"; test_ladruno_hs_kernel_cpp.py reads them back.
 static double g13_q_closed(double e, double G3, double Ei, double Eur, double qa, double qf0) {
   double lo = 0.0, hi = qf0;
@@ -3210,6 +3211,26 @@ static int check_g13_phi0() {
                                    {-b, -a, -a, 0.0, 0.0, 0.0},
                                    {-a + 1.0e-17, -a - 0.5e-17, -a - 0.5e-17, 0.0, 0.0, 0.0}};
       const char* rows_n[3] = {"iso_exact", "iso_ulp", "iso_dev"};
+      // the trial as the kernel forms it from the committed state sc, and the mode solve_phi0_q takes there
+      auto trial_mode = [&](const HSState& sc, const double* e, double& q_tr) -> int {
+        double de[6];
+        for (int i = 0; i < 6; ++i) de[i] = e[i] - sc.eps[i];
+        const double dvv = de[0] + de[1] + de[2];
+        const double dd[6] = {de[0] - dvv / 3.0, de[1] - dvv / 3.0, de[2] - dvv / 3.0,
+                              0.5 * de[3], 0.5 * de[4], 0.5 * de[5]};
+        double st[6];
+        for (int i = 0; i < 6; ++i) st[i] = sc.sig[i] + Ke * dvv * I6_M[i] + 2.0 * Ge * dd[i];
+        double p_tr = 0.0, x = 1.0, Th = 1.0, dq[6], dTh[6], dx[6];
+        q_tr = 0.0;
+        invariants_and_lode_grad(p, st, p_tr, q_tr, x, Th, dq, dTh, dx);
+        double dThdx = 0.0, k3 = 0.0, dk3 = 0.0, Ths = 0.0, dThs = 0.0, k1 = 0.0, dk1 = 0.0;
+        lode_factors_and_derivs(p, x, Th, dThdx, k3, dk3, Ths, dThs);
+        k1_and_deriv(p, x, k1, dk1);
+        double q = 0.0, dg = 0.0, sq[4];
+        int mode = -1;
+        solve_phi0_q(p, q_tr, Th, dThdx, k3, dk3, Ths, dThs, k1, dk1, Ge, sc.gamma_p, q, dg, sq, &mode);
+        return mode;
+      };
       double C_ex[6][6], emax = 0.0;
       bool row_ok = s0.gamma_p <= 1.0e-12;
       for (int r = 0; r < 3; ++r) {
@@ -3217,22 +3238,8 @@ static int check_g13_phi0() {
         HSState sa;
         double C[6][6];
         const int reg = static_cast<int>(return_map_3d_comp(p, s0, e, sa, C));
-        // the trial as the kernel forms it, and the mode solve_phi0_q takes there
-        double de[6];
-        for (int i = 0; i < 6; ++i) de[i] = e[i] - s0.eps[i];
-        const double dvv = de[0] + de[1] + de[2];
-        const double dd[6] = {de[0] - dvv / 3.0, de[1] - dvv / 3.0, de[2] - dvv / 3.0,
-                              0.5 * de[3], 0.5 * de[4], 0.5 * de[5]};
-        double st[6];
-        for (int i = 0; i < 6; ++i) st[i] = s0.sig[i] + Ke * dvv * I6_M[i] + 2.0 * Ge * dd[i];
-        double p_tr = 0.0, q_tr = 0.0, x = 1.0, Th = 1.0, dq[6], dTh[6], dx[6];
-        invariants_and_lode_grad(p, st, p_tr, q_tr, x, Th, dq, dTh, dx);
-        double dThdx = 0.0, k3 = 0.0, dk3 = 0.0, Ths = 0.0, dThs = 0.0, k1 = 0.0, dk1 = 0.0;
-        lode_factors_and_derivs(p, x, Th, dThdx, k3, dk3, Ths, dThs);
-        k1_and_deriv(p, x, k1, dk1);
-        double q = 0.0, dg = 0.0, sq[4];
-        int mode = -1;
-        solve_phi0_q(p, q_tr, Th, dThdx, k3, dk3, Ths, dThs, k1, dk1, Ge, s0.gamma_p, q, dg, sq, &mode);
+        double q_tr = 0.0;
+        const int mode = trial_mode(s0, e, q_tr);
         if (r == 0) {
           std::memcpy(C_ex, C, sizeof C_ex);
           for (int i = 0; i < 6; ++i)
@@ -3269,6 +3276,59 @@ static int check_g13_phi0() {
         std::fprintf(stderr, "FAIL [g13 iso lode %d]: virgin gamma_p %.3e or a gate above\n", lode, s0.gamma_p);
         ok = false;
       }
+      // (37, review round 1 of G13) the gamma_p gate of the Q1(a) arm: the same three trials from a committed state
+      // with gamma_p = 1e-3 (a point that sheared and unloaded to isotropic). Every q_tr <= 1e-12 leaves Phi_s far
+      // below gamma_p, so q is elastic (mode 0) and the deviatoric scale is exactly 1: C_1 = C_e - Ke m m^T (p row 0
+      // at the cut). Gates: regime 6, mode 0 on all three; the construction (exact q_tr == 0, dev 0 < q_tr <= 1e-12);
+      // C within 1e-12 max|C_1| of C_1; C off the virgin limit C_lim by more than 1e-2 max|C_lim| (deleting the
+      // arm's gamma_p test gives C_lim here); the stress within 1e-12 of p_cut I.
+      //   G13 ISONV <row> <lode> <regime> <mode> <q_tr> <rel_vs_scale1> <rel_vs_virgin_limit> <stress_gap>
+      //   G13 ISOCNV <lode> <sig_n> <gamma_p> <36 entries of the exact row's tangent>   (the oracle comparison)
+      HSState s1 = s0;
+      s1.gamma_p = 1.0e-3;
+      double C1[6][6], c1max = 0.0, C_nv[6][6];
+      for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j) {
+          C1[i][j] = Ce[i][j] - ((i < 3 && j < 3) ? Ke : 0.0);
+          c1max = std::max(c1max, std::fabs(C1[i][j]));
+        }
+      bool nv_ok = true;
+      for (int r = 0; r < 3; ++r) {
+        const double* e = rows_e[r];
+        HSState sa;
+        double C[6][6];
+        const int reg = static_cast<int>(return_map_3d_comp(p, s1, e, sa, C));
+        double q_tr = 0.0;
+        const int mode = trial_mode(s1, e, q_tr);
+        if (r == 0) std::memcpy(C_nv, C, sizeof C_nv);
+        double gap_1 = 0.0, gap_lim = 0.0, gap_sig = 0.0;
+        for (int i = 0; i < 6; ++i) {
+          gap_sig = std::max(gap_sig, std::fabs(sa.sig[i] - p_cut * I6_M[i]));
+          for (int j = 0; j < 6; ++j) {
+            gap_1 = std::max(gap_1, std::fabs(C[i][j] - C1[i][j]));
+            gap_lim = std::max(gap_lim, std::fabs(C[i][j] - Clim[i][j]));
+          }
+        }
+        const double rel_1 = gap_1 / c1max, rel_lim = gap_lim / lmax;
+        std::cerr << std::setprecision(6) << "G13 ISONV " << rows_n[r] << " " << lode << " " << reg << " " << mode
+                  << " " << q_tr << " " << rel_1 << " " << rel_lim << " " << gap_sig << "\n";
+        bool built = true;
+        if (r == 0) built = (q_tr == 0.0);
+        if (r == 2) built = (q_tr > 0.0 && q_tr <= 1.0e-12);
+        const bool good = built && reg == REGIME_TENSION && mode == 0 && rel_1 <= 1.0e-12 && rel_lim > 1.0e-2 &&
+                          gap_sig <= 1.0e-12;
+        if (!good) {
+          std::fprintf(stderr, "FAIL [g13 isonv %s lode %d]: regime %d mode %d q_tr %.3e built %d rel_scale1 %.3e "
+                       "rel_virgin_limit %.3e stress %.3e\n", rows_n[r], lode, reg, mode, q_tr, built ? 1 : 0, rel_1,
+                       rel_lim, gap_sig);
+          nv_ok = false;
+        }
+      }
+      std::cerr << std::setprecision(17) << "G13 ISOCNV " << lode << " " << sn << " " << s1.gamma_p;
+      for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j) std::cerr << " " << C_nv[i][j];
+      std::cerr << std::setprecision(6) << "\n";
+      if (!nv_ok) ok = false;
     }
     std::cerr << "G13 fd_worst " << worst << "\n";
     if (!ok) return 37;
