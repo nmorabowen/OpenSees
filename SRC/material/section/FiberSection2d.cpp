@@ -586,9 +586,10 @@ FiberSection2d::revertToLastCommit(void)
     kData[1] += ks1;
     kData[3] += ks1 * -y;
 
+    // Ladruno WP-300: sum the fibres, as setTrialSectionDeformation does (was `=`: last fibre only)
     double fs0 = stress * A;
-    sData[0] = fs0;
-    sData[1] = fs0 * -y;
+    sData[0] += fs0;
+    sData[1] += fs0 * -y;
   }
 
   kData[2] = kData[1];
@@ -636,9 +637,10 @@ FiberSection2d::revertToStart(void)
     kData[1] += ks1;
     kData[3] += ks1 * -y;
 
+    // Ladruno WP-300: sum the fibres, as setTrialSectionDeformation does (was `=`: last fibre only)
     double fs0 = stress * A;
-    sData[0] = fs0;
-    sData[1] = fs0 * -y;
+    sData[0] += fs0;
+    sData[1] += fs0 * -y;
   }
 
   kData[2] = kData[1];
