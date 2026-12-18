@@ -24,15 +24,23 @@
 // ==========================================================================
 // LADRUNO-HEADER-END
 
-// LadrunoQuad — unified 4-node bilinear plane (plane-stress/strain) continuum
-// element for the Ladruno fork. The 2D sibling of LadrunoBrick: the formulation
-// is a parameter, not a class.
+// LadrunoQuad — unified 4-node bilinear plane (plane-stress/strain) and
+// axisymmetric continuum element for the Ladruno fork. The 2D sibling of
+// LadrunoBrick: the formulation is a parameter, not a class.
 //
 //   element('LadrunoQuad', tag, n1,n2,n3,n4, matTag,
 //           '-formulation', <std|bbar|ssp|eas>,   (default std)
-//           '-type', <PlaneStrain|PlaneStress>,    (default PlaneStrain)
+//           '-type', <PlaneStrain|PlaneStress|AxiSymmetric>,  (default PlaneStrain)
 //           '-geom', <linear|finite>,              (default linear)
 //           '-thick', t, '-rho', r, '-body', b1, b2, '-pressure', p)
+//
+// -type AxiSymmetric (alias AxiSymmetric2D; WP-294 gap G21): x = r (radius,
+//   r >= 0), y = z (axial), axis at r = 0. Strain [e_rr, e_zz, e_tt, g_rz] with
+//   the hoop strain e_tt = u_r / r, fed to the material's 4-component
+//   AxiSymmetric view; dV = theta r detJ w with theta = -thick, the subtended
+//   angle in radians (default 1: forces, masses and loads per radian).
+//   std and bbar (mean dilatation over rr, zz, tt, factor 1/3) only, -geom
+//   linear only; ssp, eas, -geom finite and -bulkViscosity are refused at parse.
 //
 // small-strain (geometrically linear) kinematics, three formulations:
 //   std  — full 2x2 Gauss displacement      (reduces to upstream FourNodeQuad)
@@ -105,6 +113,12 @@ class LadrunoQuad : public Element
     LadrunoQuad();
     ~LadrunoQuad();
 
+    // Ladruno WP-294 (G21): false when the constructor could not build the element
+    // (a material refused its copy, an AxiSymmetric copy is not 4-component, or an
+    // unknown type). OPS_LadrunoQuad deletes the element and refuses the command;
+    // before WP-294 the constructor called exit(-1).
+    bool constructedOK(void) const { return constructOK_; }
+
     const char *getClassType(void) const { return "LadrunoQuad"; }
 
     int getNumExternalNodes(void) const;
@@ -126,7 +140,10 @@ class LadrunoQuad : public Element
     // False for EAS (formEAStrue runs on ~12 shared function-scope statics AND
     // condenses through Matrix inversion, which uses the process-wide
     // Matrix::matrixWork scratch) and for -geom finite (updateFinite's
-    // `static Matrix Fm`).
+    // `static Matrix Fm`). -type AxiSymmetric (std / bbar, WP-294 G21) runs the
+    // same re-entrant pattern (updateAxi: stack-backed B/eps/u, thread_local
+    // shp/shpBar, no opserr: setDomain reports a degenerate geometry), so the
+    // verdict does not depend on the type.
     virtual bool ladrunoThreadSafeUpdate(void) const;
 
     // stiffness / mass / residual
@@ -186,7 +203,18 @@ class LadrunoQuad : public Element
     double bvRhoCache[4];
     bool   bvCdValid[4];
     bool   bvCdCacheDisabled;
-    int planeType;                     // 1 = PlaneStrain, 2 = PlaneStress
+    int planeType;                     // 1 = PlaneStrain, 2 = PlaneStress, 3 = AxiSymmetric (WP-294 G21)
+
+    // Ladruno WP-294 (G21). Not on the wire: constructOK_ is a construction verdict;
+    // axiBadGeom_ is recomputed by setDomain (a node at r < 0 under AxiSymmetric;
+    // a Gauss point at r <= 0 or a non-positive bbar volume only warns there, and
+    // updateAxi / formAxiK / formAxiP re-check it from the live coordinates);
+    // axiRadialAccel_ is set by addInertiaLoadToUnbalance for the current load and
+    // cleared by zeroLoad; axiRadialWarned_ keeps that message to one per element.
+    bool constructOK_;
+    bool axiBadGeom_;
+    bool axiRadialAccel_;
+    bool axiRadialWarned_;
 
     // Ladruno WP-107 (ADR-75b L3-1, hazard H2): thread_local. These two are
     // class-wide scratch written by shapeFunction()/computeShapeBar() and read
@@ -244,6 +272,20 @@ class LadrunoQuad : public Element
     void formFinite(int tang_flag);       // fills static P (resid) + K (tangent) via kernel
     void setPressureLoadAtNodes(void);
     const char *typeString(void) const;
+
+    // --- -type AxiSymmetric (WP-294 G21) ----------------------------------- //
+    // All AxiSymmetric arithmetic lives in these helpers, reached through an
+    // `if (planeType == 3)` at the top of each public method, so the planar paths
+    // (formB, computeShapeBar, the 3x8 loops) run the same instructions as before.
+    double gaussRadius(void) const;            // r_g = sum_a N_a r_a from shp[2]
+    int    computeShapeBarAxi(void);           // shpBar = r-weighted mean of [dN/dr + N/r, dN/dz]; -1 if r_g <= 0
+    int    axiGeomCheck(void);                 // setDomain's verdict: 0 ok, 1 r_g <= 0, 2 bbar volume <= 0
+    void   formBaxi(Matrix &B, double r);      // 4x8 [e_rr, e_zz, e_tt, g_rz] from shp/shpBar at radius r
+    int    updateAxi(void);                    // prints nothing (threads); -1 on a refused geometry
+    int    formAxiK(bool initial);             // fills static K (tangent or initial); -1 (K = 0) if degenerate
+    void   formAxiP(void);                     // fills static P (f_int - body), no loads
+    void   formAxiMass(void);                  // fills static K with the lumped mass
+    void   setPressureLoadAtNodesAxi(void);    // r-weighted edge pressure
 
     Matrix *Ki;
 };
