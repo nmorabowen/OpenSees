@@ -140,6 +140,7 @@ class MDRef {
     bool   mUseElasticTan;
     bool   mStressCorrectionInUse;
     bool   mHonorTolRInME;
+    bool   mLadrunoDualFreezeStep = false;   // WP-311: read by Glue::params (this check sets P directly)
     bool   mUseCurrentVoidRatioInG;
     int    mMaxSubstepsInME;
     int    mSubstepsTakenInME;
