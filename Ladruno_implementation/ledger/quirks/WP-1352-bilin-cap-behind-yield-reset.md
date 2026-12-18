@@ -1,7 +1,7 @@
 ---
 wp: WP-1352
 title: "Bilin's positive cap-behind-yield branch reports the envelope slope on the elastic line, and can zero the member"
-pr: "#TBD"
+pr: "#1364"
 date: 2026-12-18
 status: "fixed-by WP-1352"
 ---
