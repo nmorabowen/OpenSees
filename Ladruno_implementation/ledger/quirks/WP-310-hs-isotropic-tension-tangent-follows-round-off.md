@@ -2,7 +2,7 @@
 wp: WP-310
 title: "At an isotropic tension trial from a gamma_p-virgin state the LadrunoHS tangent follows the round-off of q_tr: an exactly isotropic strain and one 1 ulp off give different tangents (C[3][3] 3619 vs 1638 kPa on a phi 30 deck)"
 date: 2026-12-12
-status: "fixed at phi = 0 by WP-310 G13 (owner decision Q1(a), 2026-12-12); pre-existing on the default branch (phi > 0), issue to be filed (a fix there moves default bits)"
+status: "fixed at phi = 0 by WP-310 G13 for q_tr <= 1e-12 (owner decision Q1(a), 2026-12-12; the threshold is absolute, so a Pa deck's round-off q_tr misses it: owner question, review round 1 of G13); pre-existing on the default branch (phi > 0), issue to be filed (a fix there moves default bits)"
 pr: "#1280"
 ---
 ### Isotropic tension tangent follows the round-off of q_tr
@@ -26,7 +26,16 @@ pr: "#1280"
   $(\mathbf C_e - K_e \mathbf m\mathbf m^T)/(1 + A)$ to 1.65e-16; dual_check `PHI0ISO` rows against the one-sided dual
   chain and FD2). The default tension corner keeps the round-off dependence: a fix there changes the tangent of every
   default deck that starts isotropic and extends, so it waits for an issue and an owner decision.
+  The 1e-12 on $q_{tr}$ is absolute (owner-approved as such). Review round 1 of G13 (deck SU with every
+  modulus and c times 1000, a Pa deck): the round-off $q_{tr}$ of an isotropic extension is 1.8e-11 to 4.4e-11,
+  above the switch, so the general reconstruction runs with a noise direction $n_s$: deviatoric scale 1 at one
+  perturbation, $C_{00}/1000$ = -4.8e6 to -5.8e6 at others (elastic 1.0e4), through the
+  $\partial x/\partial\sigma \sim 1/q_{tr}$ column; only $q_{tr} = 0$ gives the one-sided limit. The stress is
+  right. A threshold relative to the trial (or dropping the x column at round-off $q_{tr}$) is the owner's call;
+  until then give phi = 0 decks in kPa. The default tension corner shows the same pattern in Pa.
 - **Generalises to:** any return map that switches branch on a computed invariant at a kink ($q = 0$, an apex, a
   corner). A strain path that is symmetric on paper is not symmetric in floating point once an element interpolates
   it, and a threshold on $q_{tr}$ alone sends the tangent down either branch. Test the exact point AND a 1-ulp
-  neighbour, and compare their tangents, not only their stresses.
+  neighbour, and compare their tangents, not only their stresses. And a threshold on $q_{tr}$ is a round-off
+  test only in the stress unit it was tuned in: scale it to the trial ($\lvert p_{tr}\rvert$, $q_f$) or count
+  ulps of $\max\lvert\sigma_{tr}\rvert$, and test the same point in Pa as well as kPa.

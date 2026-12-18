@@ -18,7 +18,8 @@ pr: "#1280"
   before any further bit is taken. LadrunoHS before G10: `v <= 511.0` (WP-285 G14's bits 5-8 the last).
 - **What is right:** decode by a known-bit mask: finite, integer, `0 <= v < 65536` (so the int cast is
   safe), then `(f & ~kSlot30KnownBits) == 0`, and every package adds exactly its own bits to the mask
-  (`kSlot30KnownBits = 0x3FF` after G10, 0xFFF after G11, 0x1FFF after G05). A bit the build does not know is refused, whatever the merge
+  (`kSlot30KnownBits = 0x3FF` after G10, 0xFFF after G11, 0x1FFF after G05, 0x3FFF after G13: bit 13, the
+  phi = 0 marker, cross-checked against slot 6). A bit the build does not know is refused, whatever the merge
   order; a bit whose meaning needs another slot is refused without it (G10: bit 9, `-smallStrainMeasure
   plaxis`, without slot 17's `-smallStrain`). A build from before G10 refuses a G10 `plaxis` database by its
   bound (v > 511), so the conversion keeps every earlier database readable and fails closed on the new bit.
