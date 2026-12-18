@@ -616,14 +616,20 @@ def test_g13_phi0_iso_tension_one_sided(oracle):
     construct q_tr == 0.0 exactly (mode 0) and gate, as QTR0VT does for the cap: the kernel's tangent against the dual
     chain at a 1e-10 TXC strain (1e-6), against a one-sided FD2 of the kernel stress (1e-6), the pre-Q1 tangent
     (scale 1) missing by > 1e-2, and the step-4 transcription with the mirrored arm bit for bit. Bars:
-    wave-c/G13/declarations_after.md, "Owner decisions 2 2026-12-12"."""
+    wave-c/G13/declarations_after.md, "Owner decisions 2 2026-12-12". Owner 2026-12-18 (G13R1-2, "Yes, print it
+    only"): the dual-chain err is gated on mn only; on mc it is printed (err_gated=0), because the exact-TXC dual
+    point's round-off Lode x, amplified by the mc smoothing, dominates it (7.3e-7 at 1e-10, 1.0e-6 at 0.7e-10), and
+    the FD2 gate (4.0e-9) carries the mc tangent. Criteria: wave-c/part6/g13r12/declarations.md."""
     rows = oracle[1].get("PHI0ISO", [])
     assert sorted(line.split()[1] for line in rows) == ["phi0_iso_tension_mc", "phi0_iso_tension_mn"], rows
     for line in rows:
         kv = _kv(line)
         assert kv["regime"] == "6" and kv["mode"] == "0" and float(kv["q_tr"]) == 0.0, line
         assert kv["mode_txc"] == "1", line
-        assert float(kv["err"]) <= 1e-6 and float(kv["err_fd2"]) <= 1e-6, line
+        assert kv["err_gated"] == ("0" if line.split()[1].endswith("_mc") else "1"), line
+        if kv["err_gated"] == "1":
+            assert float(kv["err"]) <= 1e-6, line
+        assert float(kv["err_fd2"]) <= 1e-6, line
         assert float(kv["err_old"]) > 1e-2, line
         assert kv["recon_bitid"] == "1", line
 

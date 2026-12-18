@@ -1610,7 +1610,11 @@ static void phi0_full_leg(const std::string& name, const HSParams& p, const HSSt
 //   err         the kernel's C at e0 vs the dual chain at e0 + 1e-10 TXC (2, -1, -1), with the q root polished by
 //               Newton on this file's phi = 0 transcription (the shipped root stops at |R| < 1e-14, which alone
 //               would move the scale by ~2.5e-5 at q_tr 4.5e-6); <= 1e-6 (QTR0VT's bar; the gap is O(q_tr), 8.5e-8
-//               by an mpmath root);
+//               by an mpmath root); gated on mn only (err_gated=1). On mc it is printed, not gated (err_gated=0;
+//               owner 2026-12-18, G13R1-2, as A3 did for the exact-meridian sens): the dual point sits on the exact
+//               TXC meridian with a deviator 4.5e-6 against p = 110, so the computed Lode x carries round-off that
+//               the mc smoothing amplifies (7.3e-7 at 1e-10, 1.0e-6 at 0.7e-10); moving the point off the meridian
+//               adds a genuine Lode term (1.4e-4), so no dual point measures the truncation alone. err_fd2 gates mc;
 //   err_fd2     the kernel's C d vs the one-sided second-order FD of the kernel stress along d = TXC at h = 1e-7,
 //               <= 1e-6;
 //   err_old     the pre-Q1 tangent (old_isotropic_tangent with the mode-0 sens: scale 1) vs the same dual, > 1e-2;
@@ -1690,12 +1694,13 @@ static void phi0_iso_leg(const std::string& L, const HSParams& p) {
     den = std::max(den, std::fabs(fd));
   }
   const double err_fd2 = num / den;
-  std::printf("PHI0ISO %s regime=%d mode=%d q_tr=%.2e q_tr_txc=%.2e mode_txc=%d err=%.3e err_fd2=%.3e err_old=%.3e "
-              "recon_bitid=%d C33_ratio=%.6f C33_ratio_old=%.6f\n",
-              name.c_str(), reg0, mode0, t0.q_tr, t.q_tr, mode, err, err_fd2, err_old, rec_bitid ? 1 : 0,
-              C0[3][3] / Cd[3][3], C_old[3][3] / Cd[3][3]);
+  const bool err_gated = L != "mc";   // owner 2026-12-18, G13R1-2: the mc dual err is printed, not gated
+  std::printf("PHI0ISO %s regime=%d mode=%d q_tr=%.2e q_tr_txc=%.2e mode_txc=%d err=%.3e err_gated=%d err_fd2=%.3e "
+              "err_old=%.3e recon_bitid=%d C33_ratio=%.6f C33_ratio_old=%.6f\n",
+              name.c_str(), reg0, mode0, t0.q_tr, t.q_tr, mode, err, err_gated ? 1 : 0, err_fd2, err_old,
+              rec_bitid ? 1 : 0, C0[3][3] / Cd[3][3], C_old[3][3] / Cd[3][3]);
   if (!rec_bitid) { std::printf("FAILRECON %s\n", name.c_str()); ++n_fail; }
-  gate(err <= 1.0e-6, "phi0_iso_txc", name, err, 1.0e-6);
+  if (err_gated) gate(err <= 1.0e-6, "phi0_iso_txc", name, err, 1.0e-6);
   gate(err_fd2 <= 1.0e-6, "phi0_iso_txc_fd2", name, err_fd2, 1.0e-6);
   gate(err_old > 1.0e-2, "phi0_iso_old_must_miss", name, err_old, 1.0e-2);
 }
