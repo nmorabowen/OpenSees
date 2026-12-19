@@ -48,7 +48,7 @@ import hashlib, sys
 sys.path.insert(0, {decks!r})
 import opensees as ops
 import decks
-cfg = decks.DECKS[{deck!r}](ops, size="smoke")
+cfg = decks.DECKS[{deck!r}](ops, size="smoke", h5drm_path={h5drm!r})
 assert cfg["constraints"] == "Transformation", cfg
 for _ in range(cfg["nsteps"] + 1):
     rc = ops.analyze(1, cfg["dt"]) if cfg["kind"] == "Transient" else ops.analyze(1)
@@ -65,7 +65,7 @@ print("DIGEST", h.hexdigest())
 """
 
 
-def _digest(deck: str, twice: bool) -> str:
+def _digest(deck: str, twice: bool, h5drm) -> str:
     env = dict(os.environ)
     env["LADRUNO_OPENSEES_QUIET"] = "1"
     env["LADRUNO_BIN"] = str(BIN_DIR)
@@ -77,7 +77,7 @@ def _digest(deck: str, twice: bool) -> str:
     prefix = (f"import os, sys\ngetattr(os, 'add_dll_directory', lambda _d: None)({str(BIN_DIR)!r})\n"
               f"sys.path.insert(0, {str(BIN_DIR)!r})\n")
     proc = subprocess.run(
-        [sys.executable, "-c", prefix + CHILD.format(decks=str(DECKS_DIR), deck=deck)],
+        [sys.executable, "-c", prefix + CHILD.format(decks=str(DECKS_DIR), deck=deck, h5drm=None if h5drm is None else str(h5drm))],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
         errors="replace", env=env, timeout=900,
     )
@@ -87,10 +87,20 @@ def _digest(deck: str, twice: bool) -> str:
     return lines[0].split()[1]
 
 
+@pytest.fixture(scope="module")
+def d2_h5drm(tmp_path_factory):
+    """d2 reads a parent-generated DRM input; build the smoke one the way the harness does."""
+    pytest.importorskip("h5py")
+    sys.path.insert(0, str(DECKS_DIR))
+    import run_profiles  # noqa: E402
+    return run_profiles._ensure_h5drm(tmp_path_factory.mktemp("d2drm"), "smoke")
+
+
 @pytest.mark.parametrize("deck", sorted(CASES))
-def test_single_update_is_byte_identical_to_the_double_update(deck):
-    once = _digest(deck, twice=False)
-    twice = _digest(deck, twice=True)
+def test_single_update_is_byte_identical_to_the_double_update(deck, request):
+    h5drm = request.getfixturevalue("d2_h5drm") if deck == "d2_cpml_wave" else None
+    once = _digest(deck, twice=False, h5drm=h5drm)
+    twice = _digest(deck, twice=True, h5drm=h5drm)
     assert once == twice, f"{deck} ({CASES[deck]}): skipping the handler's element update changed the answer"
 
 
@@ -108,7 +118,7 @@ ops.profiler("stop"); ops.profiler("report", h5, "-run", "r")
 tree = summarize._load_h5_tree(summarize.Path(h5), "r")
 def walk(node, name, out):
     for k, ch in node["children"].items():
-        if k == "brick.geo" and name not in ("elem.update", "brick.inertia"):
+        if k == "brick.geo" and not name.startswith(("elem.", "brick.")):
             out.append(ch["calls"])
         walk(ch, k, out)
     return out
@@ -117,8 +127,9 @@ print("OUTSIDE", sum(walk(tree, "root", [])))
 
 
 def _outside_domain_update_brick_updates(twice: bool) -> int:
-    """LadrunoBrick geometry passes (`brick.geo`, deep scope) that ran outside
-    Domain::update's `elem.update` scope: the handler's own element updates."""
+    """LadrunoBrick geometry passes (`brick.geo`, deep scope) whose parent is not an element
+    scope (`elem.update`/`elem.tangent`/`elem.residual`, `brick.*`): the handler's own element
+    updates, which sit straight under `newStep` or `update`."""
     pytest.importorskip("h5py")
     env = dict(os.environ)
     env["LADRUNO_OPENSEES_QUIET"] = "1"
