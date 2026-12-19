@@ -125,6 +125,25 @@ def test_g6_plane_stress_deferred_equals_trial_time_companion():
     assert not diff, f"plane stress: deferred differs at steps {diff[:5]}"
 
 
+@pytest.mark.parametrize("dead", [(), ("-deadThreshold", 0.9995)], ids=["default", "dead0.9995"])
+@pytest.mark.parametrize("mode", [(), ("-implex",)], ids=["tier1", "implex"])
+@pytest.mark.parametrize("lch", [40.0, 45.0, 47.5, 50.0, 52.5, 55.0, 60.0, 70.0])
+def test_g6_plane_stress_dead_point_condensation_converges(lch, mode, dead, monkeypatch):
+    """WP-312: the sigma_22 = 0 condensation pins eps_22 on a tension-dead point's flat branch.
+
+    At a dead point sigma_22 = (1 - omega_t) sigma_bar_22 with 1 - omega_t ~ 1e-6, so the old stress-only test
+    held across a band of eps_22 and the warm start chose where in it the loop stopped. Through the Poisson coupling
+    the in-plane stress then differed between global iterates at the same strain, and Newton cycled across the dead
+    point's kink. Base failed 2 of these 16 decks by default (lch 52.5 and 70, IMPL-EX) and 7 with
+    -deadThreshold 0.9995; the step test on eps_22 converges all 32.
+    """
+    mat = _mat
+    monkeypatch.setitem(globals(), "_mat", lambda tag, *o: mat(tag, *o, lch=lch))
+    _, codes = _quad_cycle(mode + dead)
+    bad = [k for k, c in enumerate(codes) if c != 0]
+    assert not bad, f"lch {lch} {mode} {dead}: step {bad[0]} did not converge"
+
+
 def test_deferred_trial_runs_no_return_map():
     """The deferred trial runs no return map: the per-instance return-map counters move only at commit, once per step."""
     _brick_cycle(("-implex",))
