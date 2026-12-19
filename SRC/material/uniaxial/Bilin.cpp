@@ -941,7 +941,16 @@ Bilin::setTrialStrain(double strain, double strainRate)
    
   }
   // BIG LOOP Ends ****************************************************
- 
+
+  // Ladruno WP-1349: ekStep is the slope of the branch that set f, for
+  // getTangent() and the IMPL-EX extrapolation. On a step whose force crosses
+  // zero after a yield, the deterioration block below passes ek to
+  // envelPosCap2/envelNegCap2 as their tangent output at dLim, so ek leaves it
+  // holding the envelope slope there (the hardening slope, say), not this
+  // step's (the unloading slope). ek keeps that value for ekP, interup and
+  // LP/LN exactly as upstream, so the stress path is unchanged.
+  double ekStep = ek;
+
   double Enrgi = 0.0;
  
   Enrgi = 0.5 * (f+fP) * deltaD;
@@ -1061,10 +1070,11 @@ Bilin::setTrialStrain(double strain, double strainRate)
       envelNegCap2(fyNeg,alphaNeg,capSlopeNeg,cpNeg,dLimNeg,fLimNeg,ek,Ke,My_neg,KNeg);
       spCalc();
       // c                    In case the degradation point moves from the negative to pos. side
-      if(resSp>f) {        
+      if(resSp>f) {
         d = sp;
         f = resSp;
-        ek = ekhardNeg;  
+        ek = ekhardNeg;
+        ekStep = ek; // Ladruno WP-1349: f moved onto the hardening line
       }
     } else {
       if(flagstopdeg == 0){
@@ -1133,8 +1143,8 @@ Bilin::setTrialStrain(double strain, double strainRate)
         d = sn;
         f = resSn;
         ek = ekhardPos;
-       
-      }  
+        ekStep = ek; // Ladruno WP-1349: f moved onto the hardening line
+      }
     }
   }
  
@@ -1156,9 +1166,9 @@ Bilin::setTrialStrain(double strain, double strainRate)
   ekP = ek;
   fP = f;
   dP = d;
-  Tangent=ek;
+  Tangent=ekStep;        // Ladruno WP-1349 (upstream: ek)
   fP_imp_ = f;
-  Tangent_imp_ = ek;
+  Tangent_imp_ = ekStep; // Ladruno WP-1349 (was ek)
  
   //priority of logical operators
   if ((interup==1&&(ek==Ke*alphaPos)) ||(ek==Ke*alphaNeg)||(ek==capSlope*Ke) ||(ek==capSlopeNeg*Ke)) { //fmk

@@ -33,6 +33,7 @@ _FILES = [
     "test_ladrunoIMKBeam2d_element.py",
     "test_ladrunoIMKBeam_element.py",
     "test_ladrunoIMKBeam_unload.py",
+    "test_ladrunoIMKBeam2d_bilin_coarse_steps.py",
     "test_ladruno_imk_endzone_loads.py",
     "test_imk_betakc.py",
     "test_rayleigh_inertia_bezier_imk.py",
