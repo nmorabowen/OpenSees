@@ -53,8 +53,11 @@ class TransformationConstraintHandler : public ConstraintHandler
 
     int handle(const ID *nodesNumberedLast =0);
     int applyLoad();
+    // Ladruno WP-260p (#1162): set the SP values without updating the constrained elements;
+    // the caller's Domain::update() updates every element next (see ConstraintHandler.h).
+    int ladrunoApplyLoadBeforeDomainUpdate(void);
     void clearAll(void);    
-    int enforceSPs(void);    
+    int enforceSPs(bool updateElements = true);   // Ladruno WP-260p: was enforceSPs(void)
     int doneNumberingDOF(void);        
 
     int sendSelf(int commitTag, Channel &theChannel);
@@ -73,6 +76,9 @@ class TransformationConstraintHandler : public ConstraintHandler
     int numConstrainedNodes;
 
     int numTransformationFEs;
+    // Ladruno WP-260p (#1162): LADRUNO_ENFORCESPS_TWICE=1 at construction restores the upstream
+    // double update (the A/B oracle of tests/test_wp260p_enforcesps_once.py).
+    bool ladrunoUpdateTwice;
 };
 
 #endif
