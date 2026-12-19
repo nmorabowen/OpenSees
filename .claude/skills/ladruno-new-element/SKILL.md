@@ -128,6 +128,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       tangent $\mathbf{K}_{c,0}$. Do not combine `LadrunoDispBeamColumn -nl` with `Corotational` on
       multi-element members (double-counts bowing).
 
+- [ ] **Element-level convergence tolerances must be unit-free.** An absolute energy (`|dW| < tol`)
+      is a million times stricter in N-mm than in kN-m; normalize by a characteristic element work
+      (`LadrunoFBCConvergence.h`, `-relTol`), not by `dW0`. Quirks: "element tol is an absolute energy".
+
 ## State and re-entrancy
 
 - [ ] `static Matrix`/`static Vector` scratch returned by reference is non-re-entrant (matters
