@@ -389,6 +389,7 @@ class LadrunoSANISAND : public ManzariDafalias
     // mLadrunoDualArmed). `byDefault` says the deck gave no -dualTangent (the line
     // then names the default and, when off, why); it changes nothing stored.
     void setLadrunoDualTangent(int mode, bool verbose, bool byDefault = false);   // Ladruno WP-272, WP-278
+    void setLadrunoDualFreezeStep(bool on) { mLadrunoDualFreezeStep = on; }   // Ladruno WP-311
     static const char *ladrunoDualModeWords(int mode);                // Ladruno WP-278
     const char *ladrunoDualUnqualified(void) const;                   // Ladruno WP-274: 0 = -dualTangent can act
     // Ladruno WP-278: the PARSER's default for a deck without -dualTangent: mode 2
@@ -506,6 +507,7 @@ class LadrunoSANISAND : public ManzariDafalias
     void ladrunoSasDualUpdate(bool eager);                             // Ladruno WP-286
     void ladrunoSasDualCompute(void);                                  // Ladruno WP-286
     static int ladrunoDualStrategyFromEnv(void);                       // Ladruno WP-279: diagnostic
+    static bool ladrunoDualFreezeFromEnv(void);                        // Ladruno WP-311
     // Ladruno WP-278: the PARSER defaults it to 2 where it can act
     // (ladrunoDualDefaultOff); the MEMBER's construction value stays 0, so every
     // non-parser path (getCopy, recvSelf, the wire) carries the value it is handed
@@ -558,6 +560,16 @@ class LadrunoSANISAND : public ManzariDafalias
     bool   mLadrunoDualReadSinceUpdate;   // Ladruno WP-279
     bool   mLadrunoDualReadThisStep;      // Ladruno WP-279
     bool   mLadrunoDualEagerUnread;       // Ladruno WP-279
+    // Ladruno WP-311: the dual of IntScheme 1 with the substep sizes FROZEN
+    // (kernel Params::freezeStepSize). false (the DEFAULT): the step-size controller
+    // q = 0.8 sqrt(TolE/err) is differentiated with the rest of the executed chain;
+    // true: dT is a constant of the replay, so the tangent is the exact derivative
+    // of the same substep partition held fixed. Dual-only (the double update, and so
+    // every stress and state, is bit-identical either way); inert on IntScheme 2 and
+    // 129. Set by -dualFreezeStep 0|1, setParameter `dualFreezeStep`, or
+    // LADRUNO_SANISAND_DUAL_FREEZE_STEP=1 at construction; rides the wire in
+    // LWIRE_DUAL (+4). Latched into the lazy record at the update (Params).
+    bool   mLadrunoDualFreezeStep;        // Ladruno WP-311
     ladruno_sanisand_kernel::DualRecord mLadrunoDualRec;   // Ladruno WP-279 (~1.1 kB per point)
     // Ladruno WP-272 census (per instance, since revertToStart; on the wire since
     // WP-301 in the extension Vector, LWX_DSTATS -- the counters only: Valid/Capped/
