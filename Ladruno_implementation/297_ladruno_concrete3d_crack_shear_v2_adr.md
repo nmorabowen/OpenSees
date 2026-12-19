@@ -206,14 +206,86 @@ no shear crack of this kind). Threading: no new statics (`static thread_local` i
   rebasing.
   **Decided (owner, 2026-12-12): V2 first** as its own small WP, then crack-plane shear (D2–D5).
 
+## 4b. Outcome of Q3 (WP-299, 2026-12-12 to 12-18): D1a′ chosen, with zero dead tension and two return fixes
+
+D1a and D1b were prototyped as decided and run through the gates. D1a as written did not reach V2. The measurement
+explained why and led to D1a′. D1a′ then exposed three older defects, all fixed in WP-299: a Newton limit cycle on unloading
+dead points, a convergence test below machine precision at large κ_p, and a leak at the ω_t cap.
+
+**Why D1a alone misses V2.** Along the V2 path ω_t is driven by compression: plastic strain feeds the tension
+history, and E·ε̃_t = 7.24 MPa = 2.4 f_t. At the last converged step (927), ω_t = 0.99847 while the law still carries
+(1 − ω_t)·E·ε̃_t = 11 kPa (0.37 % of f_t). The cut on the plastic flow had switched on at ω_t ≥ 0.998 (step 925),
+two steps before the failure, with the law far from exhausted. The elastic tension under the cut and the law's 11 kPa
+gave the lateral stress two roots, and Newton cycled between them.
+
+**D1a′: one test for "tension-dead".** A point is tension-dead (`tensionExhausted`) when ω_t ≥ omegaDead AND either
+the committed law residual (1 − ω_t)·σ_t,max ≤ (1 − omegaDead)·f_t (at the root of (1 − ω)D = σ_law that residual is
+σ_law itself, so the test is exact and cheap) or ω_t sits at the cap OMEGA_MAX (see the cap clause below). Until then
+the ordinary return runs, as under `-noDead`, which completes V2. Once it holds:
+- the cut on the plastic flow switches on;
+- the point carries **no nominal tension**;
+- its tension-side tangent is the OMEGA_TAN_FLOOR alone, with dω_t not linearized;
+- ω_t keeps following the law (no floor: a floor at OMEGA_MAX left 1e-6·σ̄ of tension that grows with strain);
+- IMPL-EX does the same: the explicit stress has zero tension and the secant uses the floor.
+
+**Zero dead tension fixes an older stall (G6).** Before it, a dead point carried (1 − ω_t)·σ̄⁺ ≈ 1e-6·σ̄ of tension
+against a 1e-6·E tangent. The all-tensile side of the residual was nonzero but flat, the root sat within about 1e-9 of
+the kink, and Newton jumped across it (a 6-iteration limit cycle on the G6 plane-stress quad cycle). Base reproduces the
+stall with nothing but `-deadThreshold 0.9993 / 0.9995 / 0.9999`; it is not caused by the new test, which only made dead
+points die later and the stall more common (G6 lch sweep: base 14/16, D1a′ without the fix 9/16, with it **16/16**).
+
+**D1b, built properly and rejected.** The first D1b prototype (`hardening = false` at dead points) returned to the
+ultimate surface: backbone 0.006 vs 1.224. The second one froze κ_p on the CURRENT surface in the window between ω_t ≥
+omegaDead and exhaustion (a zero scale on the R4 increment, so the regular, vertex and nested returns and the consistent
+tangent all froze together). It completed V2 and stopped the κ_p growth, but **tension damage stalled**: CDPM2 advances
+ω_t only while the equivalent strain of σ̄ grows, and a perfectly plastic return on a frozen surface holds σ̄ fixed.
+Uniaxial tension stopped at ω_t = 0.99813 carrying 0.121 MPa (4 % f_t) out to 10× the strain; the SolidShell softening
+band ended at 0.498 of a 1.497 peak (the gate is < 25 %). Base kept σ̄ growing through its elastic cut, D1a′ through
+hardening; any window treatment must let σ̄ grow.
+
+**The return at large κ_p: a round-off floor.** Under D1a′ the SolidShell softening band (`test_softening_band_sms_completes`)
+failed at step 1330: κ_p grows until exhaustion (2.7e4 there; q_h2 = 1 + H_p(κ_p − 1) ≈ 275) and the hardening return's
+absolute 1e-11 tests on R3 (the yield function, terms of size q_h2² ≈ 7.5e4) and R4 (terms of size 1 + κ_p) asked for
+better than machine precision. Eight captured failing calls: four were trials sitting ON the surface (f_tr = 2.9e-11 =
+2 ULP of q_h2²) read as plastic; four were plastic Newtons stalled at that noise. The fix is a floor, max(tol, 16 ε × scale),
+on R3 (scale q_h2²) and R4 (scale 1 + κ_p), and on the two absolute gates further down the chain (the honesty gate on
+f_after, F_TOL_HONEST, and the nested fallback's R3 acceptance, NESTED_RES_TOL). It takes over only above κ_p ≈ 5e3 (R3)
+and 2.8e3 (R4): the oracle fixture regenerates byte-identical and every replay record at ordinary κ_p replays unchanged.
+The same floor resolves the C4 knife-edge recorded in WP-295 (`deterministic` Tier-1 refused scattered step sizes in
+0.30–1.00): Tier-1 now integrates the whole scan, to a fully open crack (σ_xx 0.021 MPa, ω_t 0.999999 at 0.8).
+
+**The cap clause.** With the large-κ_p returns converging, the formerly failing replay records returned κ_p 1.5e6–2.3e7
+and σ̄ up to 4.9e5 MPa with ω_t at the cap 1 − 1e-6, so (1 − ω_t)·σ̄ left up to 0.49 MPa (23 % f_t) of nominal tension.
+The residual test can never fire there: at the cap (1 − ω_t)·σ_t,max = 1e-6·σ_t,max, which exceeds (1 − omegaDead)·f_t
+whenever σ̄ > ~2e3 f_t. A capped ω_t means the law wants more damage than the cap represents, so it now counts as
+exhausted.
+
+| Gate | P1 (ω_t floor at 0.998) | D1a | D1b (κ_p frozen, current surface) | **D1a′ (final)** |
+|---|---|---|---|---|
+| V2, Newton (both bricks) | completes | fails at 928 | completes | **completes** |
+| V2, NewtonLineSearch (both bricks) | fails 926 | fails 927 | completes | **completes** |
+| G6 plane-stress lch sweep (8 lch × Tier-1/`-implex`) | — | — | — | **16/16** (base 14/16) |
+| `test_explicit_backbone_matches_oracle` (law at lch = 1) | 0.0009 vs 1.224 | pass | pass | **pass** |
+| SolidShell softening band (SMS) | — | — | runs, band does not soften (0.498 / 1.497) | **pass** |
+| kernel self-check (incl. D6c: dead steps carry no tension, tangent = FD + floor) | nominal off 0.11 | pass | — | **ALL PASS** |
+| oracle fixture | — | — | — | **byte-identical** |
+| libmmt replay records | — | — | — | 16 of 28 move, all at ω_t = OMEGA_MAX; the 7 recorded failures now converge |
+
+The `dead` material response ([tension-dead, crushed] by the kernel's own tests) lets tests stop on the material's
+definition instead of re-deriving it; `p3_eta_gate`'s PV4 probe moved to a live point (its old point is now dead).
+
 ## 5. Out of scope
 
 - **Directional (per-crack) tension damage.** The scalar ω_t removes tension in directions that never cracked (§1.1). A
   fixed or multi-crack tension law is a larger change to the damage model and its energy calibration.
 - **Compression softening by lateral cracking.** PV27 does not crush (7.93 MPa = the steel plateau, test 6.35): the
   compressive strut is not weakened by the transverse tension (MCFT / Vecchio β). Related, not addressed here.
-- **NewtonLineSearch on the V2 deck** fails at step 927 without P1 and 926 with it: a line-search interaction with the dead-point
-  switch, to be reported separately if it matters for production decks.
+- **NewtonLineSearch on the V2 deck**: fixed by WP-299 (it failed at 927 under base and every earlier variant).
+- **The deterministic piece count at large κ_p** (follow-up): n = ceil(f_tr / subIncrC) reads f in q_h2²-sized units, so at
+  κ_p ~ 3e4 every plastic step splits into the cap of 64 pieces. It converges, but costs (the SMS band runs 18 s vs 7 s on
+  base). A scale-aware count changes the map for every hardened point, so it is its own change.
+- **`-implex` with `-deadThreshold 0.9993`** fails G6 at lch 70 (step 21) on a LIVE point (ω_t 0.999299) at IMPL-EX
+  saturation; base fails the same deck one step later. Separate issue.
 - T-05 / #1234 (extreme single-step tension trials) and #1191 / #1058 (tangent accuracy) stay with their own issues.
 
 ## 6. Implementation sketch
