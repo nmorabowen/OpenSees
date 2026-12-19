@@ -61,6 +61,11 @@ class ConstraintHandler : public MovableObject
     virtual int handle(const ID *nodesNumberedLast =0) =0;
     virtual int update(void);
     virtual int applyLoad(void);
+    // Ladruno WP-260p (#1162): applyLoad() for a caller that runs Domain::update() on EVERY
+    // element straight afterwards (AnalysisModel::updateDomain(t,dT) and
+    // AnalysisModel::ladrunoApplyLoadUpdateDomain). A handler may then skip its own element
+    // updates, which that domain update repeats. Default: plain applyLoad().
+    virtual int ladrunoApplyLoadBeforeDomainUpdate(void);
     virtual int doneNumberingDOF(void);
     virtual void clearAll(void) =0;    
 
