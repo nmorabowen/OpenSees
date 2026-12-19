@@ -295,6 +295,7 @@ int OPS_LadrunoThreads();              // Ladruno WP-107: element-loop thread co
 int OPS_LadrunoSANISANDReplay();      // Ladruno WP-127: LadrunoSANISAND material-point state replay (defined in LadrunoSANISAND.cpp)
 int OPS_LadrunoMPM();                 // Ladruno WP-232: the `mpm` command (defined in ladrunoMPM/OPS_LadrunoMPM.cpp)
 int OPS_LadrunoMPMDL();               // Ladruno WP-232f: `mpm` with this engine's analysis (mode A; OpenSeesCommands.cpp)
+int OPS_LadrunoAEM();                 // Ladruno AEM Mode-F: the `aem` command (defined in ladrunoAEM/OPS_LadrunoAEM.cpp)
 int OPS_LadrunoMutation();             // Ladruno: ADR-87 D2 mutation-gate query ("none" or e.g. "CONTINUUM=ZERO")
 int OPS_nodeEigenvector();
 int OPS_getTime();
@@ -307,6 +308,7 @@ int OPS_LadrunoArcLengthCmd();   // Ladruno: Layer-B reduceStep/revert runtime c
 int OPS_LadrunoLoadControlCmd();   // Ladruno (ADR-80 S1): setDeltaLambda without reconstructing
 int OPS_LadrunoDRCmd();          // Ladruno: rung-5 DR settling/micro-burst query command
 int OPS_LadrunoSymmetryGuard();  // Ladruno WP-221: half-storage asymmetry guard query
+int OPS_LadrunoActivate();       // Ladruno WP-296: element activation keeping the sparsity
 int OPS_Recorder();
 int OPS_eleForce();
 int OPS_eleDynamicalForce();
@@ -391,6 +393,8 @@ int OPS_setElementRayleighDampingFactors();
 int OPS_MeshRegion();
 int OPS_peerNGA();
 int OPS_domainChange();
+int OPS_LadrunoActivateElements();
+int OPS_LadrunoDeactivateElements();
 int OPS_record();
 int OPS_stripOpenSeesXML();
 int OPS_convertBinaryToText();

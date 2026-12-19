@@ -102,6 +102,7 @@ class LadrunoConcrete3D : public NDMaterial {
   const Vector& getStress(void);
   const Vector& getStrain(void);
   double getStressZZ(void);      // plane-strain sigma_zz (NaN in other dims)
+  int getElasticStrainStress(Vector& s);   // WP-289 (#1257): the committed EFFECTIVE stress (reduced view)
 
   int commitState(void);
   int revertToLastCommit(void);
@@ -129,6 +130,11 @@ class LadrunoConcrete3D : public NDMaterial {
 
   Response* setResponse(const char** argv, int argc, OPS_Stream& s);
   int getResponse(int responseID, Information& matInfo);
+
+  // Ladruno WP-289 (ADR-288): IMPL-EX options set after construction (the parser, getCopy). control = -implexControl
+  // tol tmin (the trial-time companion plus the error rule, refusing at the trial); testFallbackEvery = a TEST hook
+  // (-implexTestFallback k, not serialized): every k-th deferred commit of this instance treats its companion as failed.
+  void setImplexOptions(bool control, double tol, double tmin, int testFallbackEvery);
 
  private:
   // ---- material parameters (POSITIVE strengths; compression negative) ----
@@ -226,6 +232,25 @@ class LadrunoConcrete3D : public NDMaterial {
   double trialLch, trialEpsFc;            // the last kernel trial's Params inputs (lch, eps_fc)
   double nKernelTrial, nTanForm;          // diagnostics "tangentForms": kernel trials, tangents formed (cumulative)
   Ladruno::Concrete3D::TangentPlan* tanPlan;   // owned (one per instance; getCopy builds a fresh one)
+
+  // ---- Ladruno WP-289 (ADR-288): IMPL-EX companion at commit ----
+  // Under -implex (without -implexControl, and not in the confined view) a trial reports the explicit stress and secant
+  // only (no return map) and records the strain and dt it used; commitState runs the implicit companion there once and
+  // commits its result, or, when the companion fails, the explicit commit (never a refusal: ADR-288 D2). -implexControl
+  // keeps the companion in every trial and refuses the trial when the IMPL-EX error exceeds tol while dt >= tmin dt0.
+  bool   implexControl;        // -implexControl: the trial-time companion + the error rule (ADR-288 D4)
+  double implexTol, implexTmin;
+  int    implexTestFallback;   // test hook: every k-th deferred commit falls back (0 = off; not serialized)
+  double implexDt0;            // the first dt seen before any commit (-implexControl's tmin reference)
+  bool   implexCommitted;      // a commit has happened (implexDt0 is fixed from then on)
+  bool   cmpPending;           // a deferred trial recorded the companion's inputs
+  double cmpStrain[6], cmpDt;  // the strain and dt of the last kernel trial (the companion's inputs)
+  double nImplexFallback;      // explicit commits (cumulative; getResponse "implexFallbacks")
+  double nImplexCommit;        // deferred commits (cumulative; drives the test hook)
+  double nImplexErrRefusal;    // -implexControl trial refusals on the error rule (cumulative)
+  double implexErr, implexErr_t;   // the IMPL-EX damage error of the last commit (+inf on an explicit commit) / trial
+  bool   implexDeferred(void) const { return implex && !implexControl && !confined; }
+  int    commitImplexCompanion(void);   // the deferred commit's companion + fallback (ADR-288 D1-D3)
   void   fillParams(Ladruno::Concrete3D::Params& p, double lch, double epsFc) const;
   void   fillCommitted(Ladruno::Concrete3D::State& in) const;
   void   absorbKernelOut(const Ladruno::Concrete3D::State& out);   // trial (_t) state <- the kernel's out

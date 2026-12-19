@@ -346,6 +346,7 @@ extern int OPS_LadrunoEndAugment(void);             // ADR-41 D1
 //    its integrators in theStaticIntegrator / theTransientIntegrator below.
 #include <LadrunoSolverQuery.h>
 #include <LadrunoSymmetryGuardQuery.h>   // Ladruno WP-221: same shape, takes theSOE
+#include <LadrunoActivation.h>          // Ladruno WP-296: shared ladrunoActivate
 
 extern void OPS_SetReliabilityDomain(ReliabilityDomain *);
 
@@ -812,6 +813,14 @@ ladrunoMPM(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)
                                      pardisoMatType) < 0) ? TCL_ERROR : TCL_OK;   // Ladruno WP-232f / 232j
 }
 
+int OPS_LadrunoAEM(void);   // Ladruno AEM Mode-F (defined in ladrunoAEM/OPS_LadrunoAEM.cpp)
+static int
+ladrunoAEM(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv)   // Ladruno AEM Mode-F
+{
+  OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);   // Ladruno AEM Mode-F
+  return (OPS_LadrunoAEM() < 0) ? TCL_ERROR : TCL_OK;   // Ladruno AEM Mode-F
+}
+
 int
 getPID(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **argv);
 
@@ -1008,7 +1017,7 @@ int Tcl_InterpOpenSeesObjCmd(ClientData clientData,  Tcl_Interp *interp, int obj
 // HDF5 writer live in OPS_Utilities (interpreter-neutral, always linked); only
 // the command surface was new-interpreter-only, which left the deployed Tcl
 // executables without `profiler`. Subcommands and flags mirror the Python
-// side: start [-deep] [-memory] [-perStep] | stop | reset |
+// side: start [-deep] [-memory] [-perStep] [-cpu] | stop | reset |
 // report <file> [-run <id>] | memory.
 // Run-header identity: like the new interpreter (cmds->get*Name()), the
 // user-typed analysis type strings are stashed at command time by
@@ -1031,14 +1040,16 @@ TclCommand_profiler(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Cha
   const char* sub = argv[1];
 
   if (strcmp(sub, "start") == 0) {
-    bool deep = false, mem = false;
+    bool deep = false, mem = false, cpu = false;
     for (int i = 2; i < argc; i++) {
       if (strcmp(argv[i], "-deep") == 0)         deep = true;
       else if (strcmp(argv[i], "-memory") == 0)  mem = true;
       else if (strcmp(argv[i], "-perStep") == 0) P.config().perStep = true;
+      else if (strcmp(argv[i], "-cpu") == 0)     cpu = true;   // Ladruno WP-260w1 (#1242)
     }
     P.setDeep(deep);
     P.setMem(mem);
+    P.setScopeCpu(cpu);
     P.start();
     return TCL_OK;
   }
@@ -4099,6 +4110,7 @@ ladrunoSpecifySOEImpl(ClientData clientData, Tcl_Interp *interp, int argc, TCL_C
                        // PARDISO's fill/memory/flop counters after every
                        // numeric factorization
     int krylovDigits = 0; // Ladruno ADR-75 P1e: -krylov <L>, 0 = direct only
+    int refineSteps = 2;  // Ladruno WP-260a: -refine <k> (iparm[7], default 2)
     int cnrBranch = -1;   // Ladruno WP-132: -deterministic / -cbwr <BRANCH>
     int cnrKeepEnv = 0;   // Ladruno WP-132: bare -deterministic keeps MKL_CBWR
     int strictSym = 0;    // Ladruno WP-221: -strictSymmetry
@@ -4154,6 +4166,22 @@ ladrunoSpecifySOEImpl(ClientData clientData, Tcl_Interp *interp, int argc, TCL_C
 	if (Tcl_GetInt(interp, argv[count+1], &krylovDigits) != TCL_OK)
 	  return TCL_ERROR;
 	count++;
+      } else if (strcmp(argv[count],"-refine") == 0) {
+	// Ladruno WP-260a: max iterative-refinement steps (iparm[7], default 2).
+	// Fail closed on missing, non-integer, or negative values. Note: -refine 0
+	// keeps a 2-step guard on perturbed pivots (iparm[13] > 0) but does NOT
+	// cover ill-conditioned matrices without perturbed pivots (trades solve
+	// accuracy for triangular-solve time).
+	if (count+1 >= argc) {
+	  opserr << "Pardiso Error: -refine requires an integer >= 0\n";
+	  return TCL_ERROR;
+	}
+	if (Tcl_GetInt(interp, argv[count+1], &refineSteps) != TCL_OK ||
+	    refineSteps < 0) {
+	  opserr << "Pardiso Error: -refine requires an integer >= 0\n";
+	  return TCL_ERROR;
+	}
+	count++;
       } else if (strcmp(argv[count],"-deterministic") == 0) {
 	// Ladruno WP-132 (TIMs F22): MKL CNR on the default AUTO branch; a
 	// branch the MKL_CBWR environment variable already fixed is kept. A
@@ -4191,6 +4219,7 @@ ladrunoSpecifySOEImpl(ClientData clientData, Tcl_Interp *interp, int argc, TCL_C
     PARDISOGenLinSolver *theSolver = new PARDISOGenLinSolver();
     theSolver->setStats(statsFlag);
     theSolver->setKrylov(krylovDigits);   // Ladruno ADR-75 P1e
+    theSolver->setRefine(refineSteps);    // Ladruno WP-260a
     // Ladruno WP-132: the user asked for reproducibility; if MKL refuses the
     // mode (already in use in this process) running on would silently hand
     // back non-reproducible results, so stop — the warning names the fix.
@@ -5916,14 +5945,17 @@ ladrunoSpecifyIntegratorImpl(ClientData clientData, Tcl_Interp *interp, int argc
 
   else if ((strcmp(argv[1],"TRBDF2") == 0) || (strcmp(argv[1],"Bathe") == 0)) {
     theTransientIntegrator = new TRBDF2();           
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
   }
 
   else if ((strcmp(argv[1],"TRBDF3") == 0) || (strcmp(argv[1],"Bathe3") == 0)) {
       theTransientIntegrator = new TRBDF3();     
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
   }
 
   else if (strcmp(argv[1],"Houbolt") == 0) {
       theTransientIntegrator = new Houbolt();     
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
   }
   
   /*else if (strcmp(argv[1],"ParkLMS3") == 0) {
@@ -5939,6 +5971,7 @@ ladrunoSpecifyIntegratorImpl(ClientData clientData, Tcl_Interp *interp, int argc
           }
       }
       theTransientIntegrator = new BackwardEuler(optn);     
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
   }
 
   
@@ -5952,6 +5985,7 @@ ladrunoSpecifyIntegratorImpl(ClientData clientData, Tcl_Interp *interp, int argc
   
   else if (strcmp(argv[1],"GimmeMCK") == 0 || strcmp(argv[1],"ZZTop") == 0) {
     theTransientIntegrator = (TransientIntegrator*)OPS_GimmeMCK();
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
    }
   else if (strcmp(argv[1],"StagedNewmark") == 0) {
     theTransientIntegrator = (TransientIntegrator*)OPS_StagedNewmark();
@@ -7558,6 +7592,23 @@ ladrunoSymmetryGuard(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Ch
     OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);
     if (Ladruno::symmetryGuardCommand(theSOE, theEigenSOE) < 0)
 	    return TCL_ERROR;
+    return TCL_OK;
+}
+
+// Ladruno WP-296 (ADR-296): classic-Tcl twin of OPS_LadrunoActivate. The
+// shared core returns its answer; it is set here AFTER the core ran, because a
+// failed Tcl_GetInt probe (the `-range` keyword) leaves an error string in the
+// interpreter result.
+int
+ladrunoActivate(ClientData clientData, Tcl_Interp* interp, int argc, TCL_Char** argv)
+{
+    OPS_ResetInputNoBuilder(clientData, interp, 1, argc, argv, &theDomain);
+    int result = 0;
+    const int rc = Ladruno::activateCommand(&theDomain, result);
+    Tcl_ResetResult(interp);
+    if (rc < 0)
+	    return TCL_ERROR;
+    Tcl_SetObjResult(interp, Tcl_NewIntObj(result));
     return TCL_OK;
 }
 
@@ -11981,7 +12032,10 @@ ladrunoMutation(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **
     {"CPML",      LADRUNO_MUTATE_CPML},       // Ladruno: C-PML wave absorbing element
     {"MPM",       LADRUNO_MUTATE_MPM},        // Ladruno WP-232: explicit MPM engine
   };
-  const char *modeName[] = {"NONE", "ZERO", "SCALE", "IDENT"};
+  // Ladruno WP-232m (C10): modes 4-6 are the MPM contact mutants; Ladruno WP-301 (G1m): 7-9 the restart mutants
+  const char *modeName[] = {"NONE", "ZERO", "SCALE", "IDENT", "NOAPPROACH", "NORMALFLIP", "NOFRICTION",
+                              "RSTFRESH", "RSTNOTALLY", "RSTNOROWS", "RSTNOMF",   // Ladruno WP-303: + RSTNOMF
+                              "GVSTARTLESS", "RSTSILENT"};   // Ladruno WP-306 (H5): + 11, 12
 
   // Ladruno: count derived from the table -- see the twin in
   // OpenSeesOutputCommands.cpp for why the hardcoded bound was a live hazard.
@@ -11994,7 +12048,7 @@ ladrunoMutation(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **
     strncat(buffer, fams[i].name, sizeof(buffer) - strlen(buffer) - 1);
     strncat(buffer, "=", sizeof(buffer) - strlen(buffer) - 1);
     const int m = fams[i].mode;
-    strncat(buffer, (m >= 0 && m <= 3) ? modeName[m] : "?",
+    strncat(buffer, (m >= 0 && m < (int)(sizeof(modeName) / sizeof(modeName[0]))) ? modeName[m] : "?",
             sizeof(buffer) - strlen(buffer) - 1);
   }
 

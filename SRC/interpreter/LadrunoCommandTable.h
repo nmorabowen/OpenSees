@@ -98,6 +98,7 @@ LADRUNO_COMMAND("ladrunoArcLength",          OPS_LadrunoArcLengthCmd,          l
 LADRUNO_COMMAND("ladrunoDR",                 OPS_LadrunoDRCmd,                 ladrunoDR)                     // #729
 LADRUNO_COMMAND("ladrunoLoadControl",        OPS_LadrunoLoadControlCmd,        LADRUNO_NONE)                  // ADR-80 S1
 LADRUNO_COMMAND("ladrunoSymmetryGuard",      OPS_LadrunoSymmetryGuard,         ladrunoSymmetryGuard)          // WP-221
+LADRUNO_COMMAND("ladrunoActivate",           OPS_LadrunoActivate,              ladrunoActivate)               // WP-296
 
 // ---- analysis drivers --------------------------------------------------------
 LADRUNO_COMMAND("LadrunoStaggeredAnalyze",   OPS_LadrunoStaggeredAnalyze,      TclCommand_ladrunoStaggeredAnalyze)   // ADR-73 P2
@@ -113,3 +114,10 @@ LADRUNO_COMMAND("responseSpectrumPerMode",   OPS_LadrunoResponseSpectrumPerMode,
 
 // ---- WP-232: the explicit MPM engine (mode F; a LoadPattern host, no analysis) --
 LADRUNO_COMMAND("mpm",                       OPS_LadrunoMPMDL,                 ladrunoMPM)                    // WP-232; DL bridge WP-232f
+
+// ---- Mode-F explicit AEM engine (LoadPattern host, no analysis) -----------------
+LADRUNO_COMMAND("aem",                       OPS_LadrunoAEM,                   ladrunoAEM)                    // Ladruno AEM Mode-F
+
+// ---- Contract 2 minor 4: element activation/deactivation (topology superset + ACTIVE masks) --
+LADRUNO_COMMAND("activateElements",          OPS_LadrunoActivateElements,      elementActivate)
+LADRUNO_COMMAND("deactivateElements",        OPS_LadrunoDeactivateElements,    elementDeactivate)
