@@ -2262,7 +2262,7 @@ inline double betaC(const double sig_pr[3], double kp, const Params& mp)
 // => automatic, tier-independent unilateral crack-closure (ADR §4.3 BLOCKING). `kp` = the current
 // (post-return) hardening variable, for beta_c (Eq.50).
 // ---------------------------------------------------------------------------
-// WP-299 (ADR-297 D1a′, prototype): the CUT on the plastic flow switches on when the point's softening law is EXHAUSTED --
+// WP-299 (ADR-297 D1, variant P-A): the CUT on the plastic flow switches on when the point's softening law is EXHAUSTED --
 // committed omega_t >= omegaDead AND (the law residual (1 - omega_t) sigtMax <= (1 - omegaDead) ft, or omega_t at the cap
 // OMEGA_MAX, where that residual is the cap's 1e-6 sigtMax, not the law's). Before, the cut came at omega_t >= omegaDead
 // alone while the law still carried stress (V2: 11 kPa), which gave the lateral stress two roots.
@@ -3530,7 +3530,7 @@ inline int effectiveReturn(const Params& mp, const double strain[6], const State
     for (int i = 0; i < 6; ++i) dkp[i] = 0.0;
     double deps[6];
     for (int i = 0; i < 6; ++i) deps[i] = strain[i] - inRaw.eps[i];
-    cutT = tensionExhausted(mp, inRaw);                   // WP-299 (D1a′): cut once the law is exhausted
+    cutT = tensionExhausted(mp, inRaw);                   // WP-299 (P-A): cut once the law is exhausted
     double cutW[3] = {0, 0, 0}, cutV[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     double sigPlus[6] = {0, 0, 0, 0, 0, 0}, sigMinus[6] = {0, 0, 0, 0, 0, 0};
     if (cutT) {
@@ -3835,7 +3835,7 @@ inline int returnMapPieces(const Params& mp, const State& inRaw, const double st
     double deps[6];
     for (int i = 0; i < 6; ++i) deps[i] = strain[i] - inRaw.eps[i];
     if (inRaw.wc >= mp.omegaDead) return 1;
-    if (tensionExhausted(mp, inRaw)) {                    // WP-299 (D1a′): the cut's test
+    if (tensionExhausted(mp, inRaw)) {                    // WP-299 (P-A): the cut's test
         State rebased = inRaw;                       // rmPiecesFD reads the re-based trial state like damagedTangent does
         double sigTr[6]; elasticPredTensor(inRaw.sigEff, deps, mp, sigTr);
         for (int i = 0; i < 6; ++i) { rebased.sigEff[i] = sigTr[i]; rebased.eps[i] = strain[i]; }

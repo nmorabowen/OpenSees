@@ -711,14 +711,14 @@ static std::string qProbe() {   // the dump's Q line: 21 transcendental probes o
 }
 
 // K cls= (note 1), DERIVED from this tree's kernel: the returned status and State::subInfo, the committed damage against
-// Params::omegaDead, the deterministic piece count K::returnMapPieces, and -- for a converged sub-incremented return in
+// Params::omegaDead (the cut: K::tensionExhausted, WP-299), the deterministic piece count K::returnMapPieces, and -- for a converged sub-incremented return in
 // the deterministic mode -- the same return re-run with Params::subIncrRescue = 0, which converges with the same piece
 // count iff the ladder itself converged (the rescue is reached only after the ladder failed, and a ladder level that
 // failed fails again with the rescue off). The kernel has no class API; these are its whole report. -1: no class
 // fits the kernel's report (compared, so it fails the record).
 static int deriveCls(const K::Params& mp, const K::State& in, const double s6[6], double dt, const Ev& e) {
     if (in.wc >= mp.omegaDead) return 8;                  // crushed: the strict freeze (status 0, subInfo 0), no return map
-    const int cut = (in.wt >= mp.omegaDead) ? 10 : 0;     // cracked: the return map ran on the compressive remainder
+    const int cut = K::tensionExhausted(mp, in) ? 10 : 0; // cracked (WP-299: the law exhausted): the return map ran on the compressive remainder
     int base = -1;
     if (mp.subIncrMode == 2 || mp.maxSubIncr <= 0) base = (e.status == 0) ? 0 : 7;   // the direct return only
     else if (mp.subIncrMode == 1) base = (e.status != 0) ? 6 : (e.sub == 0 ? 0 : 5);  // the adaptive path from the start

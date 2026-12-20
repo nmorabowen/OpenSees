@@ -2425,7 +2425,7 @@ def confined_step(st, e11, mp, Gf, Gc, lch, As=2.0, hoop_K=0.0, hoop_fy=1.0e30):
     om_dead = _omega_dead(mp)
     wt_c, wc_c = st.get("wt", 0.0), st.get("wc", 0.0)
     crushed = wc_c >= om_dead
-    cut = (not crushed) and _tension_exhausted(mp, st)   # WP-299 (D1a′)
+    cut = (not crushed) and _tension_exhausted(mp, st)   # WP-299 (P-A)
     sig_eff_n, kp_n = sig_eff.copy(), kp
 
     def _eff(deps):
@@ -2806,7 +2806,7 @@ OMEGA_DEAD = 0.998     # default dead-point threshold on the committed damage (m
 
 
 def _tension_exhausted(mp, state):
-    """WP-299 (D1a′ prototype, mirror of the kernel tensionExhausted): the cut on the plastic flow switches on once the
+    """WP-299 (ADR-297 D1, variant P-A; mirror of the kernel tensionExhausted): the cut on the plastic flow switches on once the
     softening law is exhausted -- omega_t >= omega_dead AND ((1 - omega_t) sigt_max <= (1 - omega_dead) ft or omega_t at
     the cap OMEGA_MAX)."""
     om = _omega_dead(mp)
@@ -2876,7 +2876,7 @@ def damaged_step_tensor(state, deps6, mp, Gf, Gc, lch, As=2.0, dt=0.0):
         new_state = dict(state)
         new_state.update(sig_bar=sig_bar_d, eps=state["eps"] + deps6, wt=OMEGA_MAX, wc=OMEGA_MAX)
         return (1.0 - OMEGA_MAX) * sig_bar_d, new_state, dict(wt=OMEGA_MAX, wc=OMEGA_MAX, plastic=False, conv=True, dead=True)
-    if _tension_exhausted(mp, state):                    # WP-299 (D1a′)
+    if _tension_exhausted(mp, state):                    # WP-299 (P-A)
         sig_plus, sig_minus, state = _tension_split_trial(state, deps6, mp)
         deps6 = np.zeros(6)
         sig_bar_m, kp_new, plastic, conv = return_map_tensor(sig_minus, deps6, mp, state["kp"])
@@ -3282,7 +3282,7 @@ def damaged_tangent_analytic(state, deps6, mp, Gf, Gc, lch, As=2.0, dt=0.0, ceff
     if wc_c >= om_dead:
         # crushed (see damaged_step_tensor): tangent = the floored (1-OMEGA_MAX) * elastic operator
         return _OMEGA_TAN_FLOOR * elastic_C(mp)
-    if _tension_exhausted(mp, state):                    # WP-299 (D1a′)
+    if _tension_exhausted(mp, state):                    # WP-299 (P-A)
         # tension cutoff on the plastic flow: the tangent of the split step is taken by central difference of the update
         return damaged_consistent_tangent(state, deps6, mp, Gf, Gc, lch, As, dt=dt)
     sig_bar, kp_new, plastic, conv = return_map_tensor(state["sig_bar"], deps6, mp, state["kp"])
@@ -4327,7 +4327,12 @@ def run_p3_eta_gate(E=30000.0, nu=0.2, fc=30.0, ft=3.0, Gf=0.1, Gc=5.0, As=2.0, 
                      (stT, np.array([2.0e-4, 0, 0, 0, 0, 0])),
                      (stC, np.array([-3.0e-4, 0, 0, 0, 0, 0])),
                      (stC, np.array([1.0e-4, 1.0e-4, 0, 0.5e-4, 0, 0]))):   # mixed/shear increment
-        sig_bar_inv, _, _, _ = return_map_tensor(st["sig_bar"], deps, m4, st["kp"])
+        # the inviscid reference is the material's own eta = 0 step, not the bare return_map_tensor: at a tension-dead point
+        # (stT) the inviscid return is the cut one (elastic tension part + return of the compressive remainder), and the
+        # bare return only matched it because base's stT happened to return elastically (WP-299: under the exhaustion
+        # clock stT reaches the cut with a plastic history and the bare return differed by 1.2e-3)
+        _, st_inv, _ = damaged_step_tensor(st, deps, mp_eta(0.0), Gf, Gc, lch, As, dt=dt4)
+        sig_bar_inv = st_inv["sig_bar"]
         sig_tr = elastic_pred_tensor(st["sig_bar"], deps, m4)
         blend = (1.0 - beta4) * sig_tr + beta4 * sig_bar_inv
         _, new_st, _ = damaged_step_tensor(st, deps, m4, Gf, Gc, lch, As, dt=dt4)
