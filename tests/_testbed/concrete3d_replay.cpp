@@ -675,7 +675,9 @@ static Loop sigma22Loop(const K::Params& mp, const K::State& in, const double st
         double smag = 0.0; for (int i = 0; i < 6; ++i) smag += m.sig[i] * m.sig[i]; smag = std::sqrt(smag);
         L.z.push_back(Pass{it, m.status, m.sub, s6[2], m.sig[2], d22});
         const double tol22 = 1.0e-9 * (smag > 1.0 ? smag : 1.0);
-        if (std::fabs(m.sig[2]) <= tol22) { conv = true; break; }
+        // WP-312: the wrapper's eps_22 step test, mirrored (pins eps_22 on a tension-dead point's near-flat branch)
+        if (std::fabs(m.sig[2]) <= tol22 &&
+            (std::fabs(d22) < 1.0e-300 || std::fabs(m.sig[2]) * (1.0e-3 * mp.E) <= tol22 * std::fabs(d22))) { conv = true; break; }
         if (std::fabs(d22) < 1.0e-300) { pivot = true; break; }
         s6[2] -= m.sig[2] / d22;
     }
