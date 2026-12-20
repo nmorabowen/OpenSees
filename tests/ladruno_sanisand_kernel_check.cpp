@@ -278,6 +278,13 @@ typedef ladruno_dual::Dual<6> D6;
 
 // ------------------------------------------------------------- comparisons
 static bool sameBits(double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; }
+// WP-313: FNV-1a over the bits of every dual tangent of a case (DSUM line), so two
+// builds of the kernel (SSE2 lanes / fused accumulate on and off) can be compared bit for bit
+static unsigned long long dsumAdd(unsigned long long h, const double* D)
+{
+    for (int k = 0; k < 36; k++) { unsigned long long u; std::memcpy(&u, &D[k], 8); h = (h ^ u) * 1099511628211ULL; }
+    return h;
+}
 static bool sameV(const Vector& a, const Vector& b) { for (int i = 0; i < a.Size(); i++) if (!sameBits(a(i), b(i))) return false; return true; }
 static bool sameM(const Matrix& a, const Matrix& b) { for (int i = 0; i < 6; i++) for (int j = 0; j < 6; j++) if (!sameBits(a(i,j), b(i,j))) return false; return true; }
 static bool sameT(const LadrunoMESubstepTrace& a, const LadrunoMESubstepTrace& b)
@@ -617,6 +624,7 @@ int main()
         long paths[6] = {0,0,0,0,0,0};
         int printed = 0, fdId = 0;
         double tD = 0, tK = 0; long nTimed = 0;
+        unsigned long long dsum = 1469598103934665603ULL;   // WP-313
         for (size_t s = 0; s < path.size(); s++) {
             Vector target(6);
             for (int i = 0; i < 6; i++) target(i) = path[s][i];
@@ -644,6 +652,7 @@ int main()
                 double D[36];
                 auto t2 = std::chrono::steady_clock::now();
                 K::Glue<MDRef>::integrateME<D6>(cc, D);
+                dsum = dsumAdd(dsum, D);
                 auto t3 = std::chrono::steady_clock::now();
                 cc.mLadrunoTrace.p = 0;
                 tK += std::chrono::duration<double, std::micro>(t1 - t0).count();
@@ -755,6 +764,7 @@ int main()
                paths[0], paths[1], paths[2], paths[3], paths[4], paths[5], capHits, forced, lowp,
                (long)st.mLadrunoMEStats[MDRef::LMS_SUBSTEPS], (long)st.mLadrunoMEStats[MDRef::LMS_ME_FALLBACKS]);
         printf("COST %s %.3f %.3f\n", c.name, tK / nTimed, tD / nTimed);
+        printf("DSUM %s %016llx\n", c.name, dsum);
     }
     runCPPM();
     return 0;
