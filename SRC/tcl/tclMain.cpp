@@ -255,6 +255,10 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • -corotTangent lever — rotational lever, LadrunoUP default (WP-276)\n"
 "        • LadrunoSANISAND — dual tangent by default, safe first step (WP-278)\n"
 "        • LadrunoSANISAND — lazy dual tangent, computed only when read (WP-279/280)\n"
+"        • LadrunoHSSmall -smallStrainMeasure plaxis (WP-310 G10)\n"
+"        • LadrunoHS -contractancy psi|liDafalias — contractant flow (WP-310 G11)\n"
+"        • LadrunoHS -tension rankine — principal-stress cutoff (WP-310 G05)\n"
+"        • LadrunoHS phi 0 — Undrained B / su branch, no cap (WP-310 G13)\n"
 "        • LadrunoSANISAND — SAS-ME (IntScheme 129) -dualTangent on, exact substep-chain tangent (WP-286)\n"
 "        • ladrunoActivate — element birth/death, sparsity kept, Pardiso reuse (WP-296)\n"
 "\n";

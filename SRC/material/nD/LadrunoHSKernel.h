@@ -355,7 +355,7 @@ struct HSParams {
   // * s / (1 - s) (the kernel's q_sig / q_a at sin phi_m = s). The max with Rowe is inert: it would keep the flow
   // from being more contractant than Rowe, but where LD < 0 Rowe stays below LD (WP-310 review round 1 scan: phi
   // 15-50, psi 0-15, K0nc 0.2-0.98, Rf 0.5-0.99, s in [s_r, sin phi_cv): Rowe - LD <= -2.4e-4), so no test reaches
-  // it; kept as a guard (removing it is an owner decision, with the mirror). The min(0, .) keeps the flow never
+  // it; kept as a guard (owner decision 2026-12-20: keep it, with the mirror). The min(0, .) keeps the flow never
   // dilatant below phi_cv. Called only for s >= s_r > 0.
   // Mirrored by tests/ladruno_hs_reference.py::_ld_core (same operation order).
   template <class T>
