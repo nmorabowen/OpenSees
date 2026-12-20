@@ -23,8 +23,8 @@ was at most 0.22 %.
   0.5 % / 0.3 % (was 26.4 % / 32.6 % on `RESULTS_325bac210.md`), d3a 3.7 % / 1.8 %
   (18.2 / 19.7), d3b 4.6 % / 2.0 % (26.3 / 30.1), d2 8.2 % / 10.5 % (14.1 / 22.1). The
   column counts all time between `newStep`/`update` and `Domain::update`, not only element
-  updates; what is left on d2 is not handler element updates (the deep probe in the test
-  counts those as 0).
+  updates. On d1b the test's deep probe counts 0 handler element updates on the fix; what
+  is left on d2 (and d3a/d3b) is not broken down here.
 - **Nodes:** job 17850 ran on a 16-core Zen 3 node, job 18552 on the 16-core Zen 5 node of
   the WP-260 tables. Each gain compares arms within one job; absolute times are not
   comparable across the two nodes or with `RESULTS_325bac210.md`.
