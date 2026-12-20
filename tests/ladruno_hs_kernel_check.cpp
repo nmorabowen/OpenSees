@@ -2238,6 +2238,10 @@ static int check_g17_plastic_strain() {
 //       returns on or above the plane.
 //   (8) (WP-310 review round 1, declared before its run) T0's multiplier test: no T0 return from a trial above the
 //       plane whose T0 point passes every other T0 test (direct calls).
+//   (3') (R1-4, owner 2026-12-20, declared before its run) the tangent at every interior candidate of every mode (up
+//       to 40 per mode; interior = all 24 returns at +-h and +-h/2, h = 1e-7, in the mode): Richardson
+//       (4 C_fd(h/2) - C_fd(h)) / 3 within 1e-7 max(1, ||C_R||) and the floor gap 1e-12 at every detached one; >= 1
+//       interior candidate in apex, T0, TS, TF and TSC.
 // G05 lines (stderr) are read back by tests/test_ladruno_hs_kernel_cpp.py.
 struct G05Rng {
   unsigned long long s;
@@ -2357,6 +2361,64 @@ static double g05_fd(const HSParams& p, const G05Cand& c, int mode, bool detache
     *floor_gap = g05_fro(g) / g05_fro(ce);
   }
   return g05_fro(d) / std::max(1.0, g05_fro(C_fd));
+}
+
+// (3') R1-4 (owner 2026-12-20, declared before its run): FD at a candidate by Richardson. Interior when the base
+// return (doTangent on and off) and all 24 perturbed returns (+-h, +-h/2 per strain component, h = 1e-7) stay in
+// the mode, else returns false. C_R = (4 C_fd(h/2) - C_fd(h)) / 3; *err_R and *err_h relative to max(1, ||C_fd||)
+// against the consistent tangent for detached modes; *err_h2 the plain error at h/2; *floor_gap as in g05_fd.
+static bool g05_fd_rich(const HSParams& p, const G05Cand& c, int mode, bool detached, double* err_R, double* err_h,
+                        double* err_h2, double* floor_gap) {
+  HSState s0;
+  double C_on[6][6], C_off[6][6];
+  int m0 = -2, m1 = -2;
+  g05_ret(p, c.st, c.e, s0, C_on, m0, true);
+  g05_ret(p, c.st, c.e, s0, C_off, m1, false);
+  if (m0 != mode || m1 != mode) return false;
+  const double h = 1.0e-7;
+  double F1[6][6], F2[6][6];
+  for (int k = 0; k < 2; ++k) {
+    const double delta = k == 0 ? h : 0.5 * h;
+    double (*F)[6] = k == 0 ? F1 : F2;
+    for (int j = 0; j < 6; ++j) {
+      double ep[6], em[6];
+      for (int i = 0; i < 6; ++i) ep[i] = em[i] = c.e[i];
+      ep[j] += delta;
+      em[j] -= delta;
+      HSState sp, sm;
+      double Cp[6][6], Cm[6][6];
+      int mp = -2, mm = -2;
+      g05_ret(p, c.st, ep, sp, Cp, mp);
+      g05_ret(p, c.st, em, sm, Cm, mm);
+      if (mp != mode || mm != mode) return false;
+      for (int i = 0; i < 6; ++i) F[i][j] = (sp.sig[i] - sm.sig[i]) / (2.0 * delta);
+    }
+  }
+  const double (*C)[6] = detached ? C_off : C_on;
+  double R[6][6], dR[6][6], d1[6][6], d2[6][6];
+  for (int i = 0; i < 6; ++i)
+    for (int j = 0; j < 6; ++j) {
+      R[i][j] = (4.0 * F2[i][j] - F1[i][j]) / 3.0;
+      dR[i][j] = C[i][j] - R[i][j];
+      d1[i][j] = C[i][j] - F1[i][j];
+      d2[i][j] = C[i][j] - F2[i][j];
+    }
+  *err_R = g05_fro(dR) / std::max(1.0, g05_fro(R));
+  *err_h = g05_fro(d1) / std::max(1.0, g05_fro(F1));
+  *err_h2 = g05_fro(d2) / std::max(1.0, g05_fro(F2));
+  *floor_gap = 0.0;
+  if (detached) {
+    TFTrial t;
+    tf_trial(p, c.st, c.e, t);
+    double g[6][6], ce[6][6];
+    for (int i = 0; i < 6; ++i)
+      for (int j = 0; j < 6; ++j) {
+        ce[i][j] = 1.0e-3 * t.C_e[i][j];
+        g[i][j] = C_on[i][j] - C_off[i][j] - ce[i][j];
+      }
+    *floor_gap = g05_fro(g) / g05_fro(ce);
+  }
+  return true;
 }
 
 // (2)/(3) TC, TF and TFC by direct calls: a trial back-computed from a point (p_c, q_c) on Rankine x the hardening
@@ -2640,6 +2702,28 @@ static int check_rankine_tension() {
       break;
     }
   }
+  // ---- (3') R1-4: Richardson FD at every interior candidate of every mode (declared before its run) -------------
+  double worst_R = 0.0, worst_floor_R = 0.0;
+  int n_int_R[7] = {0, 0, 0, 0, 0, 0, 0}, n_int_total = 0;
+  for (int m = 0; m < 7; ++m) {
+    const bool det = (m == RK_APEX || m == RK_TF || m == RK_TFC);
+    double max_h = 0.0, max_R = 0.0, ratio = 0.0;
+    for (const G05Cand& c : cand[m]) {
+      double eR = 0.0, eh = 0.0, eh2 = 0.0, fg = 0.0;
+      if (!g05_fd_rich(sets[c.set], c, m, det, &eR, &eh, &eh2, &fg)) continue;
+      ++n_int_R[m]; ++n_int_total;
+      max_R = std::max(max_R, eR);
+      if (eh > max_h) {
+        max_h = eh;
+        ratio = eh >= 1.0e-12 ? eh / std::max(eh2, 1.0e-300) : 0.0;
+      }
+      if (det) worst_floor_R = std::max(worst_floor_R, fg);
+    }
+    worst_R = std::max(worst_R, max_R);
+    std::cerr << "G05 fdR " << m << " " << cand[m].size() << " " << n_int_R[m] << " " << max_h << " " << max_R << " "
+              << ratio << "\n";
+  }
+  std::cerr << "G05 fdR_worst " << worst_R << " " << worst_floor_R << " " << n_int_total << "\n";
   // ---- (5) identity -------------------------------------------------------------------------------------------------
   long n_id = 0, n_id_bad = 0;
   {
@@ -2802,6 +2886,13 @@ static int check_rankine_tension() {
     }
   if (!(worst_fd <= 1.0e-7) || !(worst_floor <= 1.0e-12) || !(worst_col <= 1.0e-7)) {
     std::fprintf(stderr, "FAIL [g05 fd]: worst %.3e, floor %.3e, x column %.3e\n", worst_fd, worst_floor, worst_col);
+    ok = false;
+  }
+  if (!(worst_R <= 1.0e-7) || !(worst_floor_R <= 1.0e-12) || n_int_R[RK_APEX] < 1 || n_int_R[RK_T0] < 1 ||
+      n_int_R[RK_TS] < 1 || n_int_R[RK_TF] < 1 || n_int_R[RK_TSC] < 1) {
+    std::fprintf(stderr, "FAIL [g05 fdR]: worst Richardson %.3e, floor %.3e, interior apex %d T0 %d TS %d TF %d TSC %d\n",
+                 worst_R, worst_floor_R, n_int_R[RK_APEX], n_int_R[RK_T0], n_int_R[RK_TS], n_int_R[RK_TF],
+                 n_int_R[RK_TSC]);
     ok = false;
   }
   if (!(worst_ray <= 1.0) || n_ray_ref != 0) {

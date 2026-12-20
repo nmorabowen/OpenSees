@@ -801,6 +801,13 @@ def test_cpp17_kernel_g05_rankine_tension(tmp_path: Path) -> None:
     fd = next(r for r in rows if r[1] == "fd_worst")
     assert float(fd[2]) <= 1.0e-7 and float(fd[3]) <= 1.0e-12, fd
     assert fd[4][:4] == "1111" and fd[4][5] == "1", fd   # apex, T0, TS, TF, TSC through the full map
+    # R1-4 (owner 2026-12-20, declared before the run): Richardson FD at every interior candidate of every mode.
+    fdr = {int(r[2]): r for r in rows if r[1] == "fdR"}
+    assert sorted(fdr) == list(range(7)), fdr
+    assert all(int(fdr[m][4]) >= 1 for m in (0, 1, 2, 3, 5)), fdr   # apex, T0, TS, TF, TSC interior
+    assert all(float(fdr[m][6]) <= 1.0e-7 for m in fdr), fdr
+    fdrw = next(r for r in rows if r[1] == "fdR_worst")
+    assert float(fdrw[2]) <= 1.0e-7 and float(fdrw[3]) <= 1.0e-12 and int(fdrw[4]) >= 5, fdrw
     # WP-310 review round 1 (declared before the run): (7) the -substep projection of a committed stress below the
     # plane (every call projected; the zero increment == the default zero step, on the plane); (8) no T0 return from a
     # trial above the plane whose T0 point passes every other T0 test.

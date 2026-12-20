@@ -19,7 +19,7 @@ pr: "#1280"
   vary h: an error that scales as h^2 and is there on the default is truncation. Judge such legs by a
   Richardson difference at the SAME bar, print the plain value, and keep the exact gate (dual_check) as the
   reference. Do not widen the bar and do not move the state after seeing the result (here an amendment made after
-  the miss: owner question R1-3 of PR #1280). Reproduced by kernel_check exit 36: its `G11FD` lines print
+  the miss: owner question R1-3 of PR #1280, approved, owner 2026-12-20, "Approve all"). Reproduced by kernel_check exit 36: its `G11FD` lines print
   the Richardson value (`fd_rich`) of each leg.
 - **Generalises to:** every FD tangent check of a hyperbolic or exponential hardening law near its asymptote
   (HS, HSsmall, bounding-surface sand models): pick h from the curvature, or use Richardson / complex-step.

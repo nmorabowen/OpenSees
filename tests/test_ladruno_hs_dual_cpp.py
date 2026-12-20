@@ -534,7 +534,7 @@ def test_g05_rankine_hssmall_rows(oracle, tag):
     """WP-310 review round 1: `-tension rankine` on HSsmall, where Ge = G_sec(eps_new) and dGe/deps != 0 inside the
     small-strain range, so the Ge column of the corner sens (TS, TSC) reaches C_alg (on plain HS it is multiplied by
     0). One full-map row per mode (T0, TS, TSC, apex; MC and MN), found along fixed rays by the kernel's mode only;
-    gamma07 1.5e-4 (declared first) and 1e-3 (declared after that run, owner question R1-A1). Bars (declared before
+    gamma07 1.5e-4 (declared first) and 1e-3 (declared after that run, owner question R1-A1, approved 2026-12-20). Bars (declared before
     each run): the 22 rows' gates (resid, sens, full chain 1e-12, stress 1e-13, the reconstruction bit for bit). The
     coverage gates are test_g05_rankine_hssmall_coverage."""
     rows, small, summ = _hssmall_rows(oracle, tag)
