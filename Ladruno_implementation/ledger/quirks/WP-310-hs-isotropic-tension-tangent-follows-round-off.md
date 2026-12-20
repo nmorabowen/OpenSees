@@ -2,7 +2,7 @@
 wp: WP-310
 title: "At an isotropic tension trial from a gamma_p-virgin state the LadrunoHS tangent follows the round-off of q_tr: an exactly isotropic strain and one 1 ulp off give different tangents (C[3][3] 3619 vs 1638 kPa on a phi 30 deck)"
 date: 2026-12-12
-status: "fixed at phi = 0 by WP-310 G13 for q_tr <= 1e-12 (owner decision Q1(a), 2026-12-12; the threshold is absolute, so a Pa deck's round-off q_tr misses it: review round 1 of G13, kept by the owner 2026-12-18 with a follow-up issue); pre-existing on the default branch (phi > 0), issue to be filed (a fix there moves default bits)"
+status: "fixed at phi = 0 by WP-310 G13 for q_tr <= 1e-12 (owner decision Q1(a), 2026-12-12; the threshold is absolute, so a Pa deck's round-off q_tr misses it: review round 1 of G13, kept by the owner 2026-12-18 with follow-up issue #1375); pre-existing on the default branch (phi > 0), issue to be filed (a fix there moves default bits)"
 pr: "#1280"
 ---
 ### Isotropic tension tangent follows the round-off of q_tr
@@ -32,7 +32,7 @@ pr: "#1280"
   perturbation, $C_{00}/1000$ = -4.8e6 to -5.8e6 at others (elastic 1.0e4), through the
   $\partial x/\partial\sigma \sim 1/q_{tr}$ column; only $q_{tr} = 0$ gives the one-sided limit. The stress is
   right. A threshold relative to the trial (or dropping the x column at round-off $q_{tr}$) was G13R1-1; the owner
-  kept the absolute value in WP-310 (2026-12-18, "Approve all four"), with one follow-up issue for both branches;
+  kept the absolute value in WP-310 (2026-12-18, "Approve all four"), with one follow-up issue for both branches (#1375);
   give phi = 0 decks in kPa. The default tension corner shows the same pattern in Pa.
 - **Generalises to:** any return map that switches branch on a computed invariant at a kink ($q = 0$, an apex, a
   corner). A strain path that is symmetric on paper is not symmetric in floating point once an element interpolates

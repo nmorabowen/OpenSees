@@ -2,7 +2,7 @@
 wp: WP-310
 title: "A cohesionless LadrunoHS (c = 0) in a PlaneStress view has no admissible stress but the apex: the condensed sigma_zz = 0 is a zero principal stress, and the Mohr-Coulomb cone with c = 0 allows no deviator on it, so the first step fails"
 date: 2026-12-11
-status: "open (rule for decks and tests; no defect: the material does what the cone allows)"
+status: "open (rule for decks and tests; no defect: the material does what the cone allows; issue #1373 asks for a message)"
 pr: "#1280"
 ---
 ### A PlaneStress view of a cohesionless LadrunoHS fails its first step, with or without -sig0

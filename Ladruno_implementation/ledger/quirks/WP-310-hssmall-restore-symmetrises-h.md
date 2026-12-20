@@ -2,7 +2,7 @@
 wp: WP-310
 title: "A LadrunoHSSmall run restored from a database drifts from the uninterrupted run at round-off: the live HSsmall history H is asymmetric at round-off and the wire carries its upper triangle, symmetrised in recvSelf"
 date: 2026-12-11
-status: "pre-existing since WP-210; traced in WP-310 G17 (strict xfail), fix is an owner decision (it moves default bits)"
+status: "pre-existing since WP-210; traced in WP-310 G17 (strict xfail), fix is an owner decision (it moves default bits); issue #1369"
 pr: "#1280"
 ---
 ### A restored HSsmall point is not bit for bit the uninterrupted one
