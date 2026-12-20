@@ -47,6 +47,20 @@ CHILD = r"""
 import hashlib, sys
 sys.path.insert(0, {decks!r})
 import opensees as ops
+# The decks ask for Pardiso, which needs MKL; the Zone-A Ubuntu runner has none
+# (BUILD_GOTCHAS 4c). There, run them on UmfPack: the A/B compares the two update paths
+# under one solver, so any direct solver serves.
+_ops_system = ops.system
+def _has_pardiso():
+    ops.wipe(); ops.model("basic", "-ndm", 1, "-ndf", 1)
+    try:
+        _ops_system("Pardiso"); return True
+    except Exception:
+        return False
+    finally:
+        ops.wipe()
+if not _has_pardiso():
+    ops.system = lambda name, *a: _ops_system("UmfPack") if name == "Pardiso" else _ops_system(name, *a)
 import decks
 cfg = decks.DECKS[{deck!r}](ops, size="smoke", h5drm_path={h5drm!r})
 assert cfg["constraints"] == "Transformation", cfg
@@ -108,6 +122,20 @@ PROBE = r"""
 import sys, tempfile, os
 sys.path.insert(0, {decks!r})
 import opensees as ops
+# The decks ask for Pardiso, which needs MKL; the Zone-A Ubuntu runner has none
+# (BUILD_GOTCHAS 4c). There, run them on UmfPack: the A/B compares the two update paths
+# under one solver, so any direct solver serves.
+_ops_system = ops.system
+def _has_pardiso():
+    ops.wipe(); ops.model("basic", "-ndm", 1, "-ndf", 1)
+    try:
+        _ops_system("Pardiso"); return True
+    except Exception:
+        return False
+    finally:
+        ops.wipe()
+if not _has_pardiso():
+    ops.system = lambda name, *a: _ops_system("UmfPack") if name == "Pardiso" else _ops_system(name, *a)
 import decks, summarize
 cfg = decks.DECKS["d1b_brick_concrete3d"](ops, size="smoke")
 assert ops.analyze(1) == 0
