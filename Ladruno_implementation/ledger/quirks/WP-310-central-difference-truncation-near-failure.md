@@ -2,7 +2,7 @@
 wp: WP-310
 title: "A central-difference tangent check at h = 1e-7 misses a 1e-7 bar by truncation, not by a tangent defect, at HS shear states close to the failure line (OCR 15, 0.72-0.85 of q_f): the error scales as h^2 and a Richardson difference passes by three orders"
 date: 2026-12-11
-status: "worked around in WP-310 G11 (kernel_check exit 36: Richardson on the two near-failure legs, same bar)"
+status: "worked around in WP-310 G11 (kernel_check exit 36: Richardson on the two near-failure legs, same bar); the default-rule ramp and meridian FD gaps: #1382"
 pr: "#1280"
 ---
 ### Central-difference truncation near the HS failure line looks like a tangent error
