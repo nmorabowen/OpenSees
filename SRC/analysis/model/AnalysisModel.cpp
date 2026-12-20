@@ -957,7 +957,7 @@ AnalysisModel::updateDomain(double newTime, double dT)
     int res = 0;
     myDomain->applyLoad(newTime);
     if (res == 0)
-      res = myHandler->ladrunoApplyLoadBeforeDomainUpdate();   // Ladruno WP-260p: was applyLoad()
+      res = myHandler->ladrunoApplyLoadBeforeDomainUpdate();   // Ladruno WP-260q: was applyLoad()
     if (res == 0)
       res = myDomain->update();
     if (res == 0)
@@ -967,7 +967,7 @@ AnalysisModel::updateDomain(double newTime, double dT)
 }
 
 
-// Ladruno WP-260p (#1162): the applyLoadDomain(pseudoTime); updateDomain(); pair of the
+// Ladruno WP-260q (#1162): the applyLoadDomain(pseudoTime); updateDomain(); pair of the
 // static path-following integrators, with one difference: the handler's applyLoad does not
 // update the constrained elements, because Domain::update() updates every element next.
 // applyLoadDomain() ignores the handler's return code; that code only ever reported an

@@ -83,7 +83,7 @@ ConstraintHandler::applyLoad(void)
   return 0;
 }
 
-// Ladruno WP-260p (#1162): see ConstraintHandler.h.
+// Ladruno WP-260q (#1162): see ConstraintHandler.h.
 int
 ConstraintHandler::ladrunoApplyLoadBeforeDomainUpdate(void)
 {

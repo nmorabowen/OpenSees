@@ -1,4 +1,4 @@
-"""WP-260p (#1162): constrained elements are updated once per domain update, not twice.
+"""WP-260q (#1162): constrained elements are updated once per domain update, not twice.
 
 `TransformationConstraintHandler::enforceSPs()` used to call `updateElement()` on every
 element touching a constrained node, and its callers then ran `Domain::update()`, which

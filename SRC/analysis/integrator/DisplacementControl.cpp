@@ -286,7 +286,7 @@ DisplacementControl::newStep(void)
 
    // update model with delta lambda and delta U
    theModel->incrDisp(*deltaU); 
-   // Ladruno WP-260p (#1162): was applyLoadDomain(currentLambda) + updateDomain(); the
+   // Ladruno WP-260q (#1162): was applyLoadDomain(currentLambda) + updateDomain(); the
    // constrained elements are now updated once, by the domain update, instead of twice.
    if (theModel->ladrunoApplyLoadUpdateDomain(currentLambda) < 0) {
       opserr << "DisplacementControl::newStep - model failed to update for new dU\n";
@@ -345,7 +345,7 @@ int DisplacementControl::update(const Vector &dU)
 
    // update the model
    theModel->incrDisp(*deltaU);    
-   // Ladruno WP-260p (#1162): see newStep().
+   // Ladruno WP-260q (#1162): see newStep().
    if (theModel->ladrunoApplyLoadUpdateDomain(currentLambda) < 0) {
       opserr << "DisplacementControl::update - model failed to update for new dU\n";
       return -1;

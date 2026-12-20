@@ -107,7 +107,7 @@ class AnalysisModel: public MovableObject
     virtual void   applyLoadDomain(double newTime);
     virtual int    updateDomain(void);
     virtual int    updateDomain(double newTime, double dT);
-    // Ladruno WP-260p (#1162): applyLoadDomain(pseudoTime) followed by updateDomain(), with the
+    // Ladruno WP-260q (#1162): applyLoadDomain(pseudoTime) followed by updateDomain(), with the
     // constraint handler's own element updates skipped (Domain::update() repeats them).
     int            ladrunoApplyLoadUpdateDomain(double pseudoTime);
     virtual int    analysisStep(double dT =0.0);

@@ -74,7 +74,7 @@ TransformationConstraintHandler::TransformationConstraintHandler()
  theFEs(0), theDOFs(0),numFE(0),numDOF(0),numConstrainedNodes(0),
  ladrunoUpdateTwice(false)
 {
-  // Ladruno WP-260p (#1162): read once per handler, never per step.
+  // Ladruno WP-260q (#1162): read once per handler, never per step.
   const char *twice = getenv("LADRUNO_ENFORCESPS_TWICE");
   ladrunoUpdateTwice = (twice != 0 && twice[0] == '1');
 }
@@ -502,7 +502,7 @@ TransformationConstraintHandler::applyLoad(void)
     return this->enforceSPs();
 }
 
-// Ladruno WP-260p (#1162): the caller runs Domain::update() on every element straight after
+// Ladruno WP-260q (#1162): the caller runs Domain::update() on every element straight after
 // this, so updating the constrained elements here only did the same update twice -- 14-33 %
 // of the wall time on the WP-260 Transformation decks (RESULTS_325bac210.md, upd_constrained).
 int
@@ -530,7 +530,7 @@ TransformationConstraintHandler::enforceSPs(bool updateElements)
     // Ladruno (WP-220): report an element that failed to update. Upstream dropped the code,
     // so the step went on from, and could commit, a state with no valid element force.
     int res = 0;
-    if (!updateElements)   // Ladruno WP-260p (#1162): the caller's Domain::update() does it
+    if (!updateElements)   // Ladruno WP-260q (#1162): the caller's Domain::update() does it
       return res;
     for (int j=0; j<numFE; j++) {
       FE_Element *theEle = theFEs[j];
