@@ -3,7 +3,7 @@ wp: WP-294
 title: "Transient u-p under constraints Transformation (or Plain): a DOF moved by sp keeps velocity 0, so the storage row never sees the prescribed motion and a displacement-controlled undrained test drains"
 pr: "#1281"
 date: 2026-12-11
-status: "open (documented and pinned by WP-294 G12; the framework is unchanged; follow-up draft: a LadrunoUP warning or an option-gated incremental storage row)"
+status: "open (documented and pinned by WP-294 G12; the framework is unchanged; follow-up #1392: a LadrunoUP warning or an option-gated incremental storage row)"
 ---
 ### Transient u-p under `constraints Transformation`: a DOF moved by `sp` keeps velocity 0, so a displacement-controlled "undrained" test drains with rc 0
 - **Bites:** any element whose residual reads nodal VELOCITIES, run in a `Transient` analysis with
@@ -35,6 +35,6 @@ status: "open (documented and pinned by WP-294 G12; the framework is unchanged; 
   flips it on purpose: update this entry and the pin together. The CIU gates of the same file run
   under Penalty.
 - **Open:** not fixed in WP-294 (owner question 3: pin and document now). Candidates for the
-  follow-up: a LadrunoUP warning at analysis start when a Transient analysis under Transformation
+  follow-up (#1392): a LadrunoUP warning at analysis start when a Transient analysis under Transformation
   or Plain drives one of its u-DOFs by a non-zero `sp`; or an option-gated incremental storage row
   ($Q^T\Delta\mathbf u/\Delta t$) on the linear lanes, as the corot lane already has.

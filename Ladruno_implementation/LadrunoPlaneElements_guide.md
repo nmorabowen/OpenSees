@@ -318,7 +318,7 @@ axisymmetric analysis); B-bar after Hughes (1980).
   `-body` and `eleLoad -selfWeight` are integrated with the r-weighted dV.
   `-pressure p` is the r-weighted edge integral, **times θ**:
   $F_i \mathrel{+}= p\theta(\Delta z, -\Delta r)(2r_i + r_j)/6$, $F_j \mathrel{+}= p\theta(\Delta z, -\Delta r)(r_i + 2r_j)/6$
-  per CCW edge. (The planar `-pressure` carries no thickness factor, the upstream
+  per CCW edge. (The planar `-pressure` carries no thickness factor, #1400; the upstream
   FourNodeQuad convention; the axisymmetric one does, like every other
   axisymmetric force.)
 - **Axis:** fix u_r = 0 on nodes at r = 0 (nothing does it for you). Nodes must have
@@ -345,7 +345,7 @@ axisymmetric analysis); B-bar after Hughes (1980).
   restore keeps the mode; `recvSelf` refuses a plane type outside 1..3.
 - Not available: axisymmetric triangles (`LadrunoCST` / `LadrunoLST` refuse the
   type), and a fallback through the material's 3D view for materials without a
-  4-component view (both follow-ups).
+  4-component view (follow-ups #1398 and #1399).
 
 ---
 
@@ -459,9 +459,9 @@ per-point `material`/`integrPoint` response (§7).
 | `LogStrain2D` finite-strain material adaptor (`33016`) | **SHIPPED** (#536) — the `setTrialF` seam `-geom finite` drives |
 | Gradient-damage / phase-field localization (T1/T2) | research frontier — [[26_ladruno_plane_frontier_adr]] |
 | Element-level `-initStrain` | not planned — use `InitStrainNDMaterial` / `StagedStrain` (§5.4) |
-| Axisymmetric triangles (`LadrunoCST` / `LadrunoLST` `-type AxiSymmetric`) | follow-up (WP-294 G21 shipped the quad only; LST first) |
+| Axisymmetric triangles (`LadrunoCST` / `LadrunoLST` `-type AxiSymmetric`) | follow-up, #1398 (WP-294 G21 shipped the quad only; LST first) |
 | Axisymmetric `ssp` / `eas` / `-geom finite` / `-bulkViscosity` | refused at parse; each needs its own hoop-term derivation |
-| Axisymmetric through the material's 3D view (materials without a 4-component view, e.g. PM4Sand) | follow-up; today refused |
+| Axisymmetric through the material's 3D view (materials without a 4-component view, e.g. PM4Sand) | follow-up, #1399; today refused |
 
 ---
 

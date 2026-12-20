@@ -3,7 +3,7 @@ wp: WP-294
 title: "updateMaterialStage on a tag with no element in the domain prints 'no effect', raises nothing, and is lost: elements built later on the tag run stage 0"
 pr: "#1281"
 date: 2026-12-11
-status: "open (documented and pinned by WP-294 G20, owner question 2 (a); a repository fallback in MaterialStageParameter is a follow-up decision, it would change every staged material)"
+status: "open (documented and pinned by WP-294 G20, owner question 2 (a); a repository fallback in MaterialStageParameter is a follow-up decision (#1390), it would change every staged material)"
 ---
 ### updateMaterialStage on a tag with no element in the domain prints 'no effect', raises nothing, and is lost
 - **Bites:** a staged script that flips a soil tag before any element of it exists: a fill material declared at the top of the script and flipped with the ground, a tag whose elements were all built in a later phase, a loop that flips every tag. Measured (WP-294 G20, LadrunoHS `-stage 0`, no element of the tag in the domain): `updateMaterialStage -material $tag -stage 1` prints "WARNING: MaterialStageParameter::setDomain() - no effect with material tag $tag", returns normally (no OpenSeesPy exception, unlike a refused stage value), and a quad built afterwards on the tag runs stage 0: after a 50 kPa oedometric load it has $\gamma^p$ = 0 and $p_p = p_{min}$ (elastic).

@@ -3,7 +3,7 @@ wp: WP-294
 title: "FluidSolidPorous stays drained until its OWN tag is flipped (a flip of the wrapped soil's tag reaches the soil only), and its cavitation clamp keeps the fluid tangent, so Newton stalls in dilatant undrained shear"
 pr: "#1281"
 date: 2026-12-11
-status: "open (stage trap documented and pinned by WP-294 G12; the clamp, pAtm and the per-matN state are a follow-up draft; response forwarding fixed by WP-294 G12)"
+status: "open (stage trap documented and pinned by WP-294 G12; the clamp, pAtm and the per-matN state are a follow-up, #1393; response forwarding fixed by WP-294 G12)"
 ---
 ### FluidSolidPorous over LadrunoHS stays drained (u = 0) after `updateMaterialStage -material $hsTag`; and with psi > 0 its suction clamp stalls Newton
 - **Bites (stage):** FluidSolidPorous (FSP) switches to undrained on ITS OWN stage
@@ -39,5 +39,5 @@ status: "open (stage trap documented and pinned by WP-294 G12; the clamp, pAtm a
   is the effective (soil) stress, the element `stresses` are total; read p' in 2D from `state`.
 - **Pinned:** `tests/test_wp294_g12_hs_undrained_routes.py::test_fsp_is_drained_until_its_own_stage_flip`
   (the stage trap; it asserts the present behaviour, so a change flips it on purpose). The clamp is
-  not pinned (scratch probe P7 of WP-294 G12); the follow-up draft covers an option-gated fix (zero
+  not pinned (scratch probe P7 of WP-294 G12); the follow-up (#1393) covers an option-gated fix (zero
   the bulk tangent while clamped, the clamp level from the committed stress at the flip) and tests.
