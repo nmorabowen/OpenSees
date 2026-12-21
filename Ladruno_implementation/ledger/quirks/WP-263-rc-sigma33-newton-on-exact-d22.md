@@ -30,7 +30,16 @@ pr: "#1181"
     1.4e-8).
   - Gate: `tests/test_ladrunoRCConcrete_dual_cpp.py::test_plane_stress_condensation_random_sweep`.
     Its break-the-gate leg runs the legacy loop, which fails on the review's state.
-- **Rule:** iterate a LOCAL solve on a robust (SPD, secant) slope. Use the exact tangent only for
-  the condensation or IFT at the converged point. The answer is the root, not the path.
+- **Rule (restricted by WP-314, see below):** use the exact tangent only for the condensation or IFT
+  at the converged point. The answer is the root, not the path. A robust (SPD, secant) slope is
+  enough to iterate on only where it converges fast; give any local solve a bracket to fall back on.
 - **Not changed:** `driveBeamFiber` still starts its Broyden-corrected lateral Newton from the
   reported tangent, with a backtracking line search. No failure is known there.
+
+#### Follow-up (WP-314): the secant loop fails too, under transverse shear
+
+The 64000 trials of the gate above have no transverse shear. There eps_33 is a principal strain and
+one secant step is exact, so they could not show a slow loop. With transverse shear the secant leaves
+out the projector rotation and is the WORSE of the two slopes: at a transverse/in-plane ratio of 0.3
+it gives up on 2,897 of 32,000 trials, the exact slope on 28. Neither is safe alone. WP-314 keeps the
+secant loop and adds a bracketed rescue; see `WP-314-sigma33-secant-loop-is-linear-under-transverse-shear`.

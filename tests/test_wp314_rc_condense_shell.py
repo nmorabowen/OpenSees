@@ -26,8 +26,9 @@ def _run(dual, eas, n=20, exx=1.0e-3, gxz=1.0e-3):
     ops.nDMaterial("LadrunoRCConcrete", 1, E, NU, *BACKBONE, *(["-dualTangent"] if dual else []))
     ops.section("LayeredShell", 1, 4, 1, 0.025, 1, 0.025, 1, 0.025, 1, 0.025)
     ops.element("ASDShellQ4", 1, 1, 2, 3, 4, 1, *([] if eas else ["-noeas"]))
-    ops.timeSeries("Path", 1, "-time", 0.0, 1.0, 2.0, "-values", 0.0, 1.0, 1.0)
-    ops.timeSeries("Path", 2, "-time", 0.0, 1.0, 2.0, "-values", 0.0, 0.0, 1.0)
+    # -useLast: 40 steps of 0.05 end a hair past t = 2, where a Path series returns 0 and unloads the shell
+    ops.timeSeries("Path", 1, "-time", 0.0, 1.0, 2.0, "-values", 0.0, 1.0, 1.0, "-useLast")
+    ops.timeSeries("Path", 2, "-time", 0.0, 1.0, 2.0, "-values", 0.0, 0.0, 1.0, "-useLast")
     ops.pattern("Plain", 1, 1)
     for t, (x, _) in QUAD.items():
         ops.sp(t, 1, exx * x)

@@ -527,6 +527,14 @@ the softening branch `dd22 → (1−d)E → 0`, so the bare `1/dd22` step explod
 **silently returns 0 when unconverged**. The RC view guards the step and **propagates a
 non-convergence code** instead.
 
+**Under transverse shear** (`PlateFiber`, so every layered shell) the secant step is no longer exact:
+it leaves out the rotation of the principal frame, and the loop converges only linearly. It stops
+after 25 steps. Since WP-314 a trial the loop gives up on goes to a bracketed solve (about 13 more
+evaluations), so a solvable trial is not refused; one the loop converges is unchanged, bit for bit.
+A trial is still refused when `σ33` jumps across zero with no root, which is seen with
+`-addonPlane spatial` at the onset of the tension-stiffening floor. The behaviour is the same in every
+tangent mode.
+
 > [!important] State purity under the σ33 Newton (Quirk §22.15)
 > The condensation re-calls the in-plane update ~25× per converged point. All crack/slip state
 > therefore depends **only** on the membrane strains and is written only to the *output* history —
@@ -1045,6 +1053,7 @@ tonne/mm³, N (the apeGmsh/STKO convention).
 | **3b** | `-autoRegularization` | `g_reg·lch` mesh-objective; no-op at `lch=lch_ref`; steep-damage monotone (g++) | numpy R1 + g++ + `…_reg.py` | #277 |
 | **3b-struct** | structural objectivity | Bažant `ASDShellQ4` bar: energy mesh-objective with reg, halves without (negative control) | `…_meshobj.py` | #281 |
 | **WP-263** | `-dualTangent` (recommended by D2, not the default) | dual = FD of the exact map at <= 2.8e-10 over 11 state classes; on an equal tensile principal pair (a kink) the FD converges to it at first order (3.35e-7 at h = 1e-10); stress and history bit-identical to the default, the sigma_33 condensation included (64000 random plane-stress trials); element `K` = FD with it, not without; IMPL-EX explicit-pass tangent = FD (ndTest); like-for-like Newton totals 144/1166, 166/586, 174/655 | `…_dual_cpp.py` (g++) + `…_dual.py` + `tests/_testbed/rc_newton_count.py` | #1181 |
+| **WP-314** | σ33 condensation under transverse shear | random `PlateFiber` sweep: 0 refusals on the default options where the loop alone gave up; loop-converged trials bit-identical; spatial refusals are jumps with no root; condensed dual tangent = FD at the rescued roots; mutants (no rescue, greedy bracket) flagged; cracked shell sheared through the thickness completes in both tangent modes | `test_wp314_rc_condense_cpp.py` (g++) + `test_wp314_rc_condense_shell.py` | #1411 |
 | **4b** | finite-strain view | `σ==(small-strain RC at ½lnB)/J`; elastic `K==FD`; isotropic objectivity ×2; det F guard | `test_ladrunoRCFiniteStrain.py` | #282 |
 
 > [!note] The load-bearing gate is β-on-the-strength-axis
