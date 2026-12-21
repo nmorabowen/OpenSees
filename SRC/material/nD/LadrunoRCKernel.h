@@ -1549,9 +1549,9 @@ inline int returnMap3D(const Params& P, const double eps6[6], const RCHist& in,
 // dt = 0.905, the iterate then left for eps33 = 5.9e2 and stalled), the secant W_B C0 never is.
 // A dual material then takes ONE Dual pass at the converged eps33 for the tangent it reports: the
 // root is sigma_33 = 0, the same one, so eps33, the stress and the history are mode 0's bit for bit.
-inline bool condenseSigma33(const Params& P, double eps6[6], const RCHist& in, double sig6[6],
-                            double Dtan6[6][6], RCHist& out, bool do_implex, double time_factor,
-                            double tol = 1.0e-10, int maxIt = 25, int* iters = 0)
+inline bool condenseSigma33Secant(const Params& P, double eps6[6], const RCHist& in, double sig6[6],
+                                  double Dtan6[6][6], RCHist& out, bool do_implex, double time_factor,
+                                  double tol, int maxIt, int* iters)
 {
     const int itMode = (P.tangentMode == 3) ? 0 : P.tangentMode;
     double prevAbs = 1.0e300;
@@ -1575,6 +1575,105 @@ inline bool condenseSigma33(const Params& P, double eps6[6], const RCHist& in, d
     if (iters) *iters = converged ? it + 1 : it;
     if (converged && P.tangentMode == 3)
         returnMap3DMode(P, 3, eps6, in, sig6, Dtan6, out, true, 0, do_implex, time_factor);
+    return converged;
+}
+
+// Ladruno WP-314 (#1410): the bracketed rescue of a condensation the secant loop gave up on.
+//
+// Without transverse shear eps_33 is a principal strain, the secant step is exact and the loop above
+// ends in two evaluations. With transverse shear (PlateFiber) the secant leaves out the projector
+// rotation: the loop is then only LINEARLY convergent, and it can spend its maxIt iterations a hair
+// above the tolerance on a trial that has a root.
+//
+// The bracket opens from the COMMITTED eps_33 (in.strain[2], not the last trial's, so the root does not
+// depend on the global Newton's path) against the residual. Each step is the secant step times a factor
+// that starts at 1 and grows by 1.25: the secant falls SHORT of the first root, so the steps shrink on
+// the way to it and rarely jump over a pair of roots. sigma_33(eps_33) can have three (a damaged point);
+// steps that simply double land on the third one in 0.3 % of the rescues, these in 3 of 65,000. Where
+// the secant slope is not positive (-addonPlane spatial) the step is the elastic one.
+//
+// Then Illinois regula falsi, with a bisection forced after two steps that did not halve the bracket.
+// The tangent is one pass at the root, in the material's mode; the stress is the same in every mode.
+//
+// Returns false when sigma_33 has no sign change within RC_RESCUE_SPAN of the committed eps_33, or when
+// the bracket closes on a JUMP of sigma_33 (the -addonPlane spatial tension-stiffening onset): there is
+// no root there and the trial must be refused. On false the arguments are untouched.
+static const double RC_RESCUE_SPAN = 0.1;
+
+inline bool condenseSigma33Rescue(const Params& P, double eps6[6], const RCHist& in, double sig6[6],
+                                  double Dtan6[6][6], RCHist& out, bool do_implex, double time_factor,
+                                  double tol, int* evals)
+{
+    double e[6], s[6], D[6][6];
+    RCHist h;
+    int n = 0;
+    bool atRoot = false;
+    for (int i = 0; i < 6; i++) e[i] = eps6[i];
+    auto s33 = [&](double x, bool slope) -> double {
+        e[2] = x; ++n;
+        returnMap3DMode(P, 0, e, in, s, D, h, slope, 0, do_implex, time_factor);
+        double smag = 0.0; for (int i = 0; i < 6; i++) smag += s[i]*s[i];
+        smag = sqrt(smag);
+        atRoot = fabs(s[2]) <= tol * (smag > 1.0 ? smag : 1.0);
+        return s[2];
+    };
+
+    const double x0 = in.strain[2];
+    double a = x0, fa = s33(a, true), b = a, fb = fa;
+    if (!atRoot) {
+        const double M = P.E * (1.0 - P.nu) / ((1.0 + P.nu) * (1.0 - 2.0 * P.nu));
+        double grow = 1.0;
+        bool bracketed = false;
+        while (!bracketed) {
+            double step = grow * fabs(fa) / (D[2][2] > 0.0 ? D[2][2] : M);
+            if (!(step > 1.0e-12)) step = 1.0e-12;
+            if (step > RC_RESCUE_SPAN / 16.0) step = RC_RESCUE_SPAN / 16.0;
+            b = (fa > 0.0) ? a - step : a + step;
+            if (!(fabs(b - x0) <= RC_RESCUE_SPAN)) { if (evals) *evals = n; return false; }
+            fb = s33(b, true);
+            if (atRoot) break;
+            if ((fb > 0.0) != (fa > 0.0)) bracketed = true;
+            else { a = b; fa = fb; grow *= 1.25; }
+        }
+    }
+    if (!atRoot) {
+        double width = fabs(b - a);
+        int slow = 0;
+        for (int k = 0; k < 200 && !atRoot; k++) {
+            const double lo = (a < b) ? a : b, hi = (a < b) ? b : a;
+            if (!(hi - lo > 4.0e-16 * (fabs(lo) > fabs(hi) ? fabs(lo) : fabs(hi)))) break;   // a jump
+            double m = (slow >= 2) ? 0.5 * (a + b) : (a * fb - b * fa) / (fb - fa);
+            if (!(m > lo && m < hi)) m = 0.5 * (a + b);
+            if (!(m > lo && m < hi)) break;                                                 // adjacent doubles
+            const double fm = s33(m, false);
+            if (atRoot) break;
+            if ((fm > 0.0) == (fb > 0.0)) fa *= 0.5;       // b moves again on the same side (Illinois)
+            else { a = b; fa = fb; }
+            b = m; fb = fm;
+            const double w = fabs(b - a);
+            slow = (w > 0.5 * width) ? slow + 1 : 0;
+            width = w;
+        }
+    }
+    if (evals) *evals = n;
+    if (!atRoot) return false;
+    eps6[2] = e[2];
+    returnMap3DMode(P, P.tangentMode, eps6, in, sig6, Dtan6, out, true, 0, do_implex, time_factor);
+    return true;
+}
+
+// The condensation the material calls: the secant loop, then the rescue only where the loop fails. A
+// trial the loop converges is untouched, bit for bit, and so is what a refused trial leaves behind.
+// *iters: the loop's evaluations plus the rescue's.
+inline bool condenseSigma33(const Params& P, double eps6[6], const RCHist& in, double sig6[6],
+                            double Dtan6[6][6], RCHist& out, bool do_implex, double time_factor,
+                            double tol = 1.0e-10, int maxIt = 25, int* iters = 0)
+{
+    int n = 0, m = 0;
+    bool converged = condenseSigma33Secant(P, eps6, in, sig6, Dtan6, out, do_implex, time_factor, tol, maxIt, &n);
+    if (!converged)
+        converged = condenseSigma33Rescue(P, eps6, in, sig6, Dtan6, out, do_implex, time_factor, tol, &m);
+    if (iters) *iters = n + m;
     return converged;
 }
 

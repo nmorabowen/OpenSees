@@ -517,6 +517,8 @@ int LadrunoRCConcrete::setTrialStrain(const Vector& e)
   // the loop lives in the kernel (condenseSigma33, arithmetic unchanged) so the g++ oracle runs the
   // production algorithm; under -dualTangent it steps on the secant d22 and takes the dual tangent
   // at the converged eps_33 (stress path = mode 0's bit for bit).
+  // Ladruno WP-314: a trial the 25-step loop gives up on (transverse shear) goes to a bracketed rescue;
+  // what still fails has no sigma_33 = 0 state next to the committed one.
   status = STATUS_OK;
   const bool converged = condenseSigma33(P, strain6, histN, stress6, Dtan, histTr, dox, tf);
   if (!converged) {
