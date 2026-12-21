@@ -31,6 +31,7 @@
 #define ASDConcrete3DMaterial_h
 
 #include <NDMaterial.h>
+#include <LadrunoImplexClock.h>   // Ladruno WP-260r
 #include <Vector.h>
 #include <Matrix.h>
 #include <cmath>
@@ -300,6 +301,9 @@ public:
 	ASDConcrete3DMaterial();
 	~ASDConcrete3DMaterial();
 
+	// Ladruno WP-260r: -implexClock (LadrunoImplexClockOption::OFF | STEP | PSEUDO)
+	void setImplexClock(int mode) { implex_clock.setMode(mode); }
+
 	// info
 	const char* getClassType(void) const { return "ASDConcrete3DMaterial"; };
 
@@ -368,6 +372,7 @@ private:
 	const Vector& getCrushPattern() const;
 	const Vector& getImplexError() const;
 	const Vector& getTimeIncrements() const;
+	const Vector& getImplexClock() const;   // Ladruno WP-260r
 
 private:
 	// Young's modulus
@@ -422,6 +427,7 @@ private:
 	double dtime_n_commit = 0.0;
 	double dtime_0 = 0.0;
 	bool dtime_is_user_defined = false;
+	LadrunoImplexClockOption implex_clock;   // Ladruno WP-260r: -implexClock, off by default
 	bool commit_done = false;
 	double implex_error = 0.0;
 	Matrix PT_commit = Matrix(6, 6);

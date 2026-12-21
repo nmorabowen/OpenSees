@@ -1859,7 +1859,7 @@ void* OPS_ASDSteel1DMaterial()
 		opserr << "Using ASDSteel1D - Developed by: Alessia Casalucci, Massimo Petracca, Guido Camata, ASDEA Software Technology\n";
 		first_done = true;
 	} 
-	static const char* msg = "uniaxialMaterial ASDSteel1D $tag $E $sy $su $eu  <-implex> <-implexControl $implexErrorTolerance $implexTimeReductionLimit> <-auto_regularization> <-buckling  $lch < $r>> <-fracture  <$r>> <-slip $matTag <$r>> <-K_alpha $K_alpha> <-max_iter $max_iter> <-tolU $tolU> <-tolR $tolR>";
+	static const char* msg = "uniaxialMaterial ASDSteel1D $tag $E $sy $su $eu  <-implex> <-implexControl $implexErrorTolerance $implexTimeReductionLimit> <-implexClock step|pseudo> <-auto_regularization> <-buckling  $lch < $r>> <-fracture  <$r>> <-slip $matTag <$r>> <-K_alpha $K_alpha> <-max_iter $max_iter> <-tolU $tolU> <-tolR $tolR>";
 
 	// check arguments
 	int numArgs = OPS_GetNumRemainingInputArgs();
@@ -1884,6 +1884,7 @@ void* OPS_ASDSteel1DMaterial()
 	bool implex_control = false;
 	double implex_error_tolerance = 0.05;
 	double implex_time_redution_limit = 0.01;
+	int implex_clock = LadrunoImplexClockOption::OFF;   // Ladruno WP-260r
 	bool auto_regularization = false;
 	bool buckling = false;
 	bool fracture = false;
@@ -1952,6 +1953,14 @@ void* OPS_ASDSteel1DMaterial()
 				return nullptr;
 			if (!lam_optional_double("implexTimeReductionLimit", implex_time_redution_limit))
 				return nullptr;
+		}
+		if (strcmp(value, "-implexClock") == 0) {
+			// Ladruno WP-260r: the clock of the IMPL-EX extrapolation ratio (LadrunoImplexClock.h)
+			const char* clock_name = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
+			if (!LadrunoImplexClockOption::parse(clock_name, implex_clock)) {
+				opserr << "uniaxialMaterial ASDSteel1D Error: '-implexClock' needs 'step' or 'pseudo'.\n";
+				return nullptr;
+			}
 		}
 		if (strcmp(value, "-auto_regularization") == 0) {
 			auto_regularization = true;
@@ -2135,6 +2144,12 @@ void* OPS_ASDSteel1DMaterial()
 	params.tolU = tolU;
 	params.tolR = tolR;
 	params.lch_element = params.length;
+	// Ladruno WP-260r: without -implex there is nothing to extrapolate
+	if (implex_clock != LadrunoImplexClockOption::OFF && !implex) {
+		opserr << "uniaxialMaterial ASDSteel1D Error: '-implexClock' needs '-implex'.\n";
+		return nullptr;
+	}
+
 	// create the material
 	UniaxialMaterial* instance = new ASDSteel1DMaterial(
 		// tag
@@ -2147,6 +2162,7 @@ void* OPS_ASDSteel1DMaterial()
 		opserr << "UniaxialMaterial ASDSteel1D Error: failed to allocate a new material.\n";
 		return nullptr;
 	}
+	static_cast<ASDSteel1DMaterial*>(instance)->setImplexClock(implex_clock);   // Ladruno WP-260r
 	
 	return instance;
 }
@@ -2178,6 +2194,7 @@ ASDSteel1DMaterial::ASDSteel1DMaterial(const ASDSteel1DMaterial& other)
 	, params(other.params)
 	, dtime_n(other.dtime_n)
 	, dtime_n_commit(other.dtime_n_commit)
+	, implex_clock(other.implex_clock)   // Ladruno WP-260r
 	, commit_done(other.commit_done)
 	, strain(other.strain)
 	, strain_commit(other.strain_commit)
@@ -2210,7 +2227,9 @@ int ASDSteel1DMaterial::setTrialStrain(double v, double r)
 	}
 	// time factor for explicit extrapolation
 	double time_factor = 1.0;
-	if (params.implex && (dtime_n_commit > 0.0))
+	if (params.implex && implex_clock.on())   // Ladruno WP-260r: -implexClock
+		time_factor = implex_clock.ratio(dtime_n, dtime_n_commit, dtime_is_user_defined);
+	else if (params.implex && (dtime_n_commit > 0.0))
 		time_factor = dtime_n / dtime_n_commit;
 	
 	// save macro strain
@@ -2410,6 +2429,7 @@ int ASDSteel1DMaterial::commitState(void)
 
 	// implex
 	dtime_n_commit = dtime_n;
+	implex_clock.reopen();   // Ladruno WP-260r
 	commit_done = true;
 
 	// done
@@ -2429,6 +2449,7 @@ int ASDSteel1DMaterial::revertToLastCommit(void)
 
 	// implex
 	dtime_n = dtime_n_commit;
+	implex_clock.reopen();   // Ladruno WP-260r: the retried step latches its own dt
 
 	// done
 	return 0;
@@ -2455,6 +2476,7 @@ int ASDSteel1DMaterial::revertToStart(void)
 	dtime_n_commit = 0.0;
 	dtime_0 = 0.0;
 	dtime_is_user_defined = false;
+	implex_clock.reopen();   // Ladruno WP-260r
 	// IMPL-EX error
 	implex_error = 0.0;
 	// Commit flag
@@ -2524,7 +2546,7 @@ int ASDSteel1DMaterial::sendSelf(int commitTag, Channel &theChannel)
 	ddata(counter++) = params.H2;
 	ddata(counter++) = params.gamma1;
 	ddata(counter++) = params.gamma2;
-	ddata(counter++) = static_cast<double>(params.implex);
+	ddata(counter++) = LadrunoImplexClockOption::pack(params.implex, implex_clock.mode);   // Ladruno WP-260r: was the implex flag alone
 	ddata(counter++) = static_cast<int>(params.implex_control);
 	ddata(counter++) = params.implex_error_tolerance;
 	ddata(counter++) = params.implex_time_redution_limit;
@@ -2611,7 +2633,8 @@ int ASDSteel1DMaterial::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectB
 	params.H2 = ddata(counter++);
 	params.gamma1 = ddata(counter++);
 	params.gamma2 = ddata(counter++);
-	params.implex = static_cast<bool>(ddata(counter++));
+	params.implex = LadrunoImplexClockOption::unpackImplex(static_cast<int>(ddata(counter)));   // Ladruno WP-260r
+	implex_clock.setMode(LadrunoImplexClockOption::unpackMode(static_cast<int>(ddata(counter++))));   // Ladruno WP-260r
 	params.implex_control = static_cast<bool>(ddata(counter++));
 	params.implex_error_tolerance = ddata(counter++);
 	params.implex_time_redution_limit = ddata(counter++);
@@ -2707,6 +2730,7 @@ Response* ASDSteel1DMaterial::setResponse(const char** argv, int argc, OPS_Strea
 	static std::vector<std::string> lb_slip_resp = { "Slip", "Tau" };
 	static std::vector<std::string> lb_time = { "dTime", "dTimeCommit", "dTimeInitial" };
 	static std::vector<std::string> lb_implex_error = { "Error" };
+	static std::vector<std::string> lb_implex_clock = { "mode", "ratio" };   // Ladruno WP-260r
 
 
 
@@ -2729,6 +2753,10 @@ Response* ASDSteel1DMaterial::setResponse(const char** argv, int argc, OPS_Strea
 		}
 		if (strcmp(argv[0], "implexError") == 0 || strcmp(argv[0], "ImplexError") == 0) {
 			return make_resp(1006, getImplexError(), &lb_implex_error);
+		}
+		// Ladruno WP-260r: -implexClock mode (0 off, 1 step, 2 pseudo) and the last ratio
+		if (strcmp(argv[0], "implexClock") == 0) {
+			return make_resp(1007, getImplexClock(), &lb_implex_clock);
 		}
 	}
 
@@ -2755,6 +2783,7 @@ int ASDSteel1DMaterial::getResponse(int responseID, Information& matInformation)
 		// 1005 - internal time
 	case 1005: return matInformation.setVector(getTimeIncrements());
 	case 1006: return matInformation.setVector(getImplexError());
+	case 1007: return matInformation.setVector(getImplexClock());   // Ladruno WP-260r
 	default:
 		break;
 	}
@@ -2822,6 +2851,15 @@ const Vector& ASDSteel1DMaterial::getSlipResponse() const
 	return d;
 }
 
+// Ladruno WP-260r
+const Vector& ASDSteel1DMaterial::getImplexClock() const
+{
+	static thread_local Vector d(2);
+	d(0) = implex_clock.mode;
+	d(1) = implex_clock.last;
+	return d;
+}
+
 const Vector& ASDSteel1DMaterial::getTimeIncrements() const
 {
 	static thread_local Vector d(3); // Ladruno
@@ -2856,7 +2894,9 @@ int ASDSteel1DMaterial::homogenize(bool do_implex)
 
 	// time factor for explicit extrapolation
 	double time_factor = 1.0;
-	if (params.implex && do_implex && (dtime_n_commit > 0.0))
+	if (params.implex && do_implex && implex_clock.on())   // Ladruno WP-260r: -implexClock
+		time_factor = implex_clock.ratio(dtime_n, dtime_n_commit, dtime_is_user_defined);
+	else if (params.implex && do_implex && (dtime_n_commit > 0.0))
 		time_factor = dtime_n / dtime_n_commit;
 
 	// from macro strain to micro strain

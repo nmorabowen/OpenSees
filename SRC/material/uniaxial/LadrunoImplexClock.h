@@ -123,4 +123,81 @@ class LadrunoImplexClock
   double cap;      // Ladruno (WP-291): f <= cap; 2 by default, NO_CAP for LadrunoHS
 };
 
+// Ladruno (WP-260r): the clock as an OPT-IN of a material that already carries its own
+// dtime_n / dtime_n_commit pair and must stay byte-identical without the flag
+// (ASDConcrete3D, ASDConcrete1D, ASDSteel1D: -implexClock step|pseudo).
+//
+//   OFF     no flag: the material keeps its own live ratio and never calls ratio().
+//   STEP    f = 1.
+//   PSEUDO  f = dt/dt_n: dt is ops_Dt latched at the first trial of the step, dt_n is the
+//           material's dtime_n_commit. No cap: these materials never had one, and the restore
+//           after a 1/10 cut-back needs f = 10. So wherever ops_Dt is fixed inside a step
+//           (LoadControl, transient) and positive, PSEUDO is the OFF rule bit for bit.
+//           A trial with ops_Dt == 0 gives f = 0, as the OFF rule, and does not latch:
+//           Domain::revertToLastCommit updates with dT = 0 before the retried step (quirk
+//           WP-291-implex-clock-latches-the-revert-update). A ratio that is not positive
+//           (a falling load factor) or has no dt_n gives f = 1.
+//
+// `userDt`: the material's dTime / dTimeCommit parameters were set. They replace ops_Dt in
+// the material, so PSEUDO forms its ratio from them; STEP does not read them.
+class LadrunoImplexClockOption
+{
+ public:
+  enum Mode { OFF = 0, STEP = 1, PSEUDO = 2 };
+
+  LadrunoImplexClockOption() : mode(OFF), last(1.0), clock(LadrunoImplexClock::NO_CAP) {}
+
+  // Parser helper: "step" or "pseudo". Returns false on anything else.
+  static bool parse(const char* s, int& m)
+  {
+    int k = LadrunoImplexClock::STEP;
+    if (!LadrunoImplexClock::parse(s, k)) return false;
+    m = (k == LadrunoImplexClock::PSEUDO) ? PSEUDO : STEP;
+    return true;
+  }
+
+  void setMode(int m)
+  {
+    mode = m;
+    last = 1.0;
+    clock = LadrunoImplexClock(LadrunoImplexClock::NO_CAP);
+    clock.mode = (m == PSEUDO) ? LadrunoImplexClock::PSEUDO : LadrunoImplexClock::STEP;
+  }
+
+  bool on(void) const { return mode != OFF; }
+
+  // The extrapolation ratio of the open step, before any -implexAlpha.
+  double ratio(double dt, double dtCommit, bool userDt)
+  {
+    if (mode != PSEUDO)
+      last = 1.0;
+    else if (!clock.latched && (userDt ? dt : ops_Dt) == 0.0)
+      last = (dtCommit > 0.0) ? 0.0 : 1.0;
+    else if (userDt)
+      last = (dt > 0.0 && dtCommit > 0.0) ? dt / dtCommit : 1.0;
+    else
+      last = clock.factor(dtCommit);
+    return last;
+  }
+
+  // Commit, revertToLastCommit, revertToStart: the next trial opens a new step.
+  void reopen(void) { clock.reopen(); }
+
+  // Wire: the mode rides in the slot of the implex flag. OFF packs to the old 0 / 1, so a run
+  // without the flag sends the same bytes and an old database reads back as OFF. The latch is
+  // not sent: it is closed at every commit.
+  static int  pack(bool implex, int m) { return (implex ? 1 : 0) + 2 * m; }
+  static bool unpackImplex(int v)      { return (v & 1) != 0; }
+  static int  unpackMode(int v)
+  {
+    const int m = v >> 1;
+    return (m == STEP || m == PSEUDO) ? m : OFF;
+  }
+
+  int    mode;
+  double last;     // the ratio of the last IMPL-EX trial (response "implexClock")
+ private:
+  LadrunoImplexClock clock;
+};
+
 #endif
