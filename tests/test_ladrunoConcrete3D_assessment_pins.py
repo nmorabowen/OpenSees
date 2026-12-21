@@ -275,8 +275,17 @@ def test_1231_r3_implex_step_is_not_refused_by_its_companion():
 
 @pytest.mark.parametrize("mode", ["refuse", "deterministic"])          # WP-289 fixed #1231: no longer xfail
 def test_1231_c4_implex_wild_step_is_not_refused_by_its_companion(mode):
-    rc_t1, _ = _c4_step(mode, implex=False)
-    _require(rc_t1 != 0, f"Tier-1 refuses the 0.8 step from 40 eps_cr ({mode}; rc {rc_t1})")
+    rc_t1, sig_t1 = _c4_step(mode, implex=False)
+    if mode == "deterministic":
+        # WP-312: the hardening return's round-off floor (kernel hardTolF/hardTolK) made Tier-1 itself integrate this step
+        # (and the whole 0.30..1.00 scan the WP-295 note above records as scattered refusals): the sub-incremented return
+        # reaches kappa_p ~7e5, where the absolute 1e-11 yield test was below the rounding noise of qh2^2 ~5e7. So the
+        # companion no longer fails here; pin the fix (Tier-1 integrates to a fully open crack) and still require -implex.
+        assert rc_t1 == 0, f"Tier-1 (deterministic) refused the 0.8 step from 40 eps_cr again (rc {rc_t1})"
+        assert all(math.isfinite(x) for x in sig_t1) and 0.0 <= sig_t1[0] < 0.05 * _FT, \
+            f"Tier-1 stress after the 0.8 step is not a fully open crack: {sig_t1}"
+    else:
+        _require(rc_t1 != 0, f"Tier-1 refuses the 0.8 step from 40 eps_cr ({mode}; rc {rc_t1})")
     rc, sig = _c4_step(mode, implex=True)
     assert rc == 0, f"-implex ({mode}) refused the 0.8 step from 40 eps_cr (rc {rc})"
     assert all(math.isfinite(s) for s in sig), f"-implex stress after the step is not finite: {sig}"

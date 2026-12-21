@@ -799,7 +799,17 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
     for (int i = 0; i < 6; i++) smag += stress6[i]*stress6[i];
     smag = sqrt(smag);
     double tol22 = 1.0e-9 * (smag > 1.0 ? smag : 1.0);
-    if (fabs(stress6[2]) <= tol22) { s22Converged = true; break; }
+    // WP-312: the stress test alone does not fix eps_22 on a near-flat branch. At a tension-dead point
+    // sigma_22 = (1 - omega_t) sigma_bar_22 with 1 - omega_t ~ 1e-6, so |sigma_22| <= tol22 holds across
+    // a band of eps_22 ~ tol22 / (1e-6 E) wide, and the warm start picks where in that band the loop
+    // stops. Through the Poisson coupling that band moves the in-plane stress, so the same in-plane
+    // strain returned a different stress on each global iterate (G6, lch 50: a Newton limit cycle across
+    // the dead point's kink). Also asking that the Newton step on eps_22 be negligible makes the
+    // converged eps_22 unique: the step must also be below tol22 / (1e-3 E), so a branch of stiffness
+    // 1e-6 E pins eps_22 to ~1e3 tol22 / E. Wherever d22 >= 1e-3 E (every live point, and damaged ones up
+    // to omega ~ 0.999) the stress test already implies it, so those calls run exactly the old passes.
+    if (fabs(stress6[2]) <= tol22 &&
+        (fabs(d22) < 1.0e-300 || fabs(stress6[2]) * (1.0e-3 * E) <= tol22 * fabs(d22))) { s22Converged = true; break; }
     if (fabs(d22) < 1.0e-300) {        // a near-zero pivot with sigma_22 != 0: unconverged, refuse
       LadrunoOutputGuard ladrunoOut;   // WP-259: opserr is shared under threads
       opserr << "WARNING LadrunoConcrete3D: sigma_22 condensation pivot vanished (tag "

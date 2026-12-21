@@ -126,6 +126,20 @@ def qh2(kp, Hp):
     return 1.0 if kp < 1.0 else 1.0 + Hp * (kp - 1.0)
 
 
+# WP-312 (mirror of the kernel hardTolF/hardTolK): the round-off floor of the hardening return's dimensionless tests --
+# R3 is a difference of terms of size qh2^2, R4 of size 1 + kp, so neither resolves below a few ULP of that size.
+_HARD_ROUNDOFF = 16.0 * 2.220446049250313e-16
+
+
+def _hard_tol_f(tol, kp, Hp):
+    q = qh2(kp, Hp)
+    return max(tol, _HARD_ROUNDOFF * q * q)
+
+
+def _hard_tol_k(tol, kp):
+    return max(tol, _HARD_ROUNDOFF * (1.0 + abs(kp)))
+
+
 def ductility_xh(sigV, fc, Ah, Bh, Ch, Dh):
     Rh = -sigV / fc - 1.0 / 3.0                       # Eq. (34)
     if Rh >= 0.0:
@@ -797,7 +811,7 @@ def return_map_hardening(sig_tr, mp, kp_n, tol=1.0e-11, u0=None, out=None):
     xi_tr, rho_tr, th_tr, *_ = invariants(sv)
     r = lode_r(th_tr, mp["e"])
     f_tr = _yf_inv_hard(xi_tr, rho_tr, r, kp_n, mp)
-    if f_tr <= tol * fc:
+    if f_tr <= max(tol * fc, _hard_tol_f(tol, kp_n, mp["Hp"])):    # WP-312: round-off floor
         return np.array(sig_tr, float), kp_n, False, f_tr, True
     p_tr = xi_tr / SQRT3
     s_tr = np.array(sig_tr, float) - p_tr
@@ -830,8 +844,8 @@ def return_map_hardening(sig_tr, mp, kp_n, tol=1.0e-11, u0=None, out=None):
         u = np.array([xi_tr, rho_tr, 0.0, kp_n]) if start is None else np.array(start, float)
         for _ in range(100):
             R = resid(u)
-            if (abs(R[0]) < tol * fc and abs(R[1]) < tol * fc
-                    and abs(R[2]) < tol and abs(R[3]) < tol):
+            if (abs(R[0]) < tol * fc and abs(R[1]) < tol * fc                     # WP-312: R3/R4 round-off floors
+                    and abs(R[2]) < _hard_tol_f(tol, u[3], mp["Hp"]) and abs(R[3]) < _hard_tol_k(tol, u[3])):
                 return u, True, False
             J = np.zeros((4, 4))
             for j in range(4):
@@ -883,7 +897,8 @@ def return_map_hardening(sig_tr, mp, kp_n, tol=1.0e-11, u0=None, out=None):
         Rr = resid(u)
         stuck = 0
         for _ in range(100):
-            if (abs(Rr[0]) < tol * fc and abs(Rr[1]) < tol * fc and abs(Rr[2]) < tol and abs(Rr[3]) < tol):
+            if (abs(Rr[0]) < tol * fc and abs(Rr[1]) < tol * fc                    # WP-312: R3/R4 round-off floors
+                    and abs(Rr[2]) < _hard_tol_f(tol, u[3], mp["Hp"]) and abs(Rr[3]) < _hard_tol_k(tol, u[3])):
                 break
             J = np.zeros((4, 4))
             for j in range(4):
@@ -929,7 +944,7 @@ def return_map_hardening(sig_tr, mp, kp_n, tol=1.0e-11, u0=None, out=None):
             sig_new = s_tr * (rho / rho_tr if rho_tr > 0.0 else 0.0) + p_new
             f_indep = yield_f(np.array([sig_new[0], sig_new[1], sig_new[2], 0.0, 0.0, 0.0]),
                               fc, mp["ft"], mp["e"], qh1(kp, mp["qh0"], mp["Hp"]), qh2(kp, mp["Hp"]))
-            if np.isfinite(f_indep) and abs(f_indep) < F_TOL_HONEST and dlam >= -1.0e-12 and kp >= kp_n - 1.0e-12:
+            if np.isfinite(f_indep) and abs(f_indep) < _hard_tol_f(F_TOL_HONEST, kp, mp["Hp"]) and dlam >= -1.0e-12 and kp >= kp_n - 1.0e-12:
                 if out is not None:
                     out["u"], out["vertex"] = np.array(u, float), False
                 return sig_new, kp, True, f_indep, True
@@ -976,7 +991,7 @@ def return_map_hardening(sig_tr, mp, kp_n, tol=1.0e-11, u0=None, out=None):
         # ADMISSIBILITY (PR #249 adversarial-review fix, mirrored in the C++ kernel): a valid plastic
         # return needs dlam>=0 AND a non-decreasing hardening variable kp>=kp_n.
         admissible = bool(np.isfinite(f_indep) and dlam >= -1.0e-12 and kp >= kp_n - 1.0e-12)
-        if converged and abs(f_indep) < F_TOL_HONEST and admissible:
+        if converged and abs(f_indep) < _hard_tol_f(F_TOL_HONEST, kp, mp["Hp"]) and admissible:
             if out is not None:
                 out["u"], out["vertex"] = np.array(u, float), False
             return sig_new, kp, True, f_indep, True
@@ -998,7 +1013,7 @@ def return_map_hardening(sig_tr, mp, kp_n, tol=1.0e-11, u0=None, out=None):
         sig_new = np.array([sV, sV, sV])
         f_indep = yield_f(np.array([sV, sV, sV, 0.0, 0.0, 0.0]),
                           fc, mp["ft"], mp["e"], qh1(kpv, mp["qh0"], mp["Hp"]), qh2(kpv, mp["Hp"]))
-        if np.isfinite(f_indep) and abs(f_indep) < F_TOL_HONEST and kpv >= kp_n - 1.0e-12:
+        if np.isfinite(f_indep) and abs(f_indep) < _hard_tol_f(F_TOL_HONEST, kpv, mp["Hp"]) and kpv >= kp_n - 1.0e-12:
             if out is not None:
                 out["vertex"] = True
             return sig_new, kpv, True, f_indep, True
@@ -1012,7 +1027,7 @@ def return_map_hardening(sig_tr, mp, kp_n, tol=1.0e-11, u0=None, out=None):
             f_indep = yield_f(np.array([sig_new[0], sig_new[1], sig_new[2], 0.0, 0.0, 0.0]),
                               fc, mp["ft"], mp["e"], qh1(kp, mp["qh0"], mp["Hp"]), qh2(kp, mp["Hp"]))
             admissible = bool(np.isfinite(f_indep) and dlam >= -1.0e-12 and kp >= kp_n - 1.0e-12)
-            if abs(f_indep) < F_TOL_HONEST and admissible:
+            if abs(f_indep) < _hard_tol_f(F_TOL_HONEST, kp, mp["Hp"]) and admissible:
                 if out is not None:
                     out["u"], out["vertex"] = np.array(u, float), False
                 return sig_new, kp, True, f_indep, True
