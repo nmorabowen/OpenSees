@@ -85,7 +85,7 @@ the ratio of the last IMPL-EX trial before alpha (1 while the flag is off; the o
 ## Measured
 
 The d6a wall (layered `ASDShellQ4`, `ASDConcrete3D` cover and core with `Hysteretic` bars, `KrylovNewton`,
-`DisplacementControl`, 17 steps of 0.5 mm). Every wall time is the range of two runs on a laptop that was also
+`DisplacementControl`, 17 steps of 0.25 mm). Every wall time is the range of two runs on a laptop that was also
 running other analyses, so read it as a ratio, not as a benchmark. "Before" is the unmodified build; the new
 build without the flag repeats its iterations and shears.
 
@@ -101,14 +101,18 @@ build without the flag repeats its iterations and shears.
 | before | 164 (up to 30) | 41.1–42.9 s | 969.7 / 1228.4 / 1641.3 |
 | `step` | 50 (up to 6) | 21.9–22.0 s | 963.8 / 1236.1 / 1612.9 |
 
+At 3,360 shells `step` takes 4 to 6 iterations in some steps from step 10 on. The clock is not the cause: with
+elastic bars in place of the `Hysteretic` ones the same wall takes 2 iterations at all 17 steps, and turning the
+factor reuse off changes nothing. The bars are nonlinear and have no IMPL-EX.
+
 **Which base shear is right?** `step` moves the coarse 400-shell curve by up to 2.8 % and `pseudo` by up to 9.4 %.
 Smaller steps show that the step size matters more than the clock (base shear at the last displacement):
 
 | Step size | default (kN) | `step` (kN) | largest gap between the two curves | largest iteration count, default / `step` |
 |---|---|---|---|---|
-| 0.5 mm | 1517.8 | 1479.9 | 2.8 % | 25 / 2 |
-| 0.125 mm | 1350.8 | 1348.9 | 1.4 % | 48 / 2 |
-| 0.03125 mm | stopped converging at step 156 of 272 | 1308.0 | 3.3 % up to there | 78 / 2 |
+| 0.25 mm | 1517.8 | 1479.9 | 2.8 % | 25 / 2 |
+| 0.0625 mm | 1350.8 | 1348.9 | 1.4 % | 48 / 2 |
+| 0.015625 mm | stopped converging at step 156 of 272 | 1308.0 | 3.3 % up to there | 78 / 2 |
 
-At 0.5 mm both laws are 13–16 % above the finest run that finished. The gap between them does not shrink steadily:
+At 0.25 mm both laws are 13–16 % above the finest run that finished. The gap between them does not shrink steadily:
 the crack pattern of this wall is sensitive to round-off (issue #1415), so do not read a few tenths of a per cent.
