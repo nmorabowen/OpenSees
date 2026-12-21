@@ -182,7 +182,8 @@
 //   4. H: in.etPrev reaches N.eqc and the outputs through the CDPM2 compressive history (compDrive = 1 on every record);
 //      the kernel sets N.etPrev from this step's drive. I: wt wc reach N.dwt N.dwc. P eta and implex are mode
 //      switches, 0 on every record, so the Duvaut-Lions and IMPL-EX paths are a coverage limit of this fixture; so is
-//      the crushed freeze (no record has wc >= omegaDead; the cracked tension cutoff is covered by one record, cls 10).
+//      the crushed freeze (no record has wc >= omegaDead; the cracked tension cutoff is covered by one record, cls 10:
+//      since WP-299 the synthetic record pick=synthetic-cracked-exhausted, seq 18653 with its committed wt at the cap).
 //      P subIncrMode is IN (0 on every pick: adaptive and refuse move the sub-incremented records; 1 on the synthetic
 //      record WP-312 appended, F seq 7754 under -subIncr adaptive, the fixture's only failure, cls 6); the Params
 //      fields integrate() never sets are PINned to the kernel defaults (K::Params{}), maxSubIncr to its constant 10.
