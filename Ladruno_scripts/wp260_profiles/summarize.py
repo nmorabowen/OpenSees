@@ -841,6 +841,11 @@ def main() -> int:
             + "."
         )
     merged = [s[0] for s in _specs() if s[2] == "merged"]
+    # WP-260w2: --in-baseline names with no PACKAGE_SPECS row (260f2, 260q, ...) are merged too;
+    # list them, in the order given. Only names outside the table add text, so the older tables
+    # (whose --in-baseline named table rows only) regenerate byte-identically.
+    spec_pkgs = {sp[0] for sp in PACKAGE_SPECS}
+    merged += sorted(p for p in CFG["in_baseline"] if p not in spec_pkgs)
     if merged:
         limits.append(
             "Already in this binary, so not ranked: " + ", ".join(f"`{m}`" for m in merged)
@@ -849,7 +854,9 @@ def main() -> int:
     fsb = [r for r in rows if r["shares"].get("fs_build", 0.0) > 0.0005]
     if fsb:
         limits.append(
-            "`soe.addA` includes `fastScatter.build`, 260f's per-step scatter-map build: "
+            "`soe.addA` includes `fastScatter.build`, "
+            + ("260f2's (Contract #4 `LadrunoFastScatter`)" if "260f2" in CFG["in_baseline"] else "260f's")
+            + " per-step scatter-map build: "
             + ", ".join(f"`{r['label']}` {100 * r['shares']['fs_build']:.1f}%" for r in fsb) + "."
         )
     if CFG["loop_chunk"] > 0:

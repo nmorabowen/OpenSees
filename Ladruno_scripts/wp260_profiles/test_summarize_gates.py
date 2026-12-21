@@ -586,3 +586,16 @@ def test_w1_fast_scatter_build_is_assembly_not_remainder(tmp_path):
     assert row.rstrip().endswith("| YES |"), row
     assert "`soe.addA` includes `fastScatter.build`" in txt
     assert "tan_other=" not in txt
+
+
+def test_w2_in_baseline_names_without_a_row_are_listed(tmp_path):
+    """WP-260w2: packages merged outside the table's rows (260f2, 260q) are named in the
+    "Already in this binary" line, and `fastScatter.build` is credited to 260f2 when 260f2 is
+    named. Without the extra names the line is unchanged (the w1 test above pins that)."""
+    args = ["--max-load", "10.0", "--in-baseline", "260a,260c2,260f,260f2,260q", "--loop-chunk", "4"]
+    txt = _run_summarize(REBASE_SNAP, tmp_path / "r.md", args)
+    line = [ln for ln in txt.splitlines() if "Already in this binary" in ln][0]
+    for pkg in ("260a", "260b", "260c2", "260f", "260f2", "260q"):
+        assert f"`{pkg}`" in line, (pkg, line)
+    assert "260f2's (Contract #4 `LadrunoFastScatter`) per-step scatter-map build" in txt
+    assert "260f's per-step scatter-map build" not in txt
