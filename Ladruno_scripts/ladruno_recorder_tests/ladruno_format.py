@@ -356,7 +356,8 @@ def _iter_envelope_leaves(grp, prefix: str = ""):
 # The reader rule:
 #   1. open plainly;
 #   2. on "already open for write" / "truncated file": open with swmr=True (never
-#      h5clear first: the stored end-of-allocation lags the data);
+#      h5clear first: the stored end-of-allocation lags the data), with the metadata
+#      read attempts capped (SWMR_READ_ATTEMPTS: a torn block is retried for ever else);
 #   3. if that refuses and the flags are 0x01: recover a COPY (repair_copy) and open
 #      the copy plainly. Only the stage being laid out may be torn.
 # A reader that cannot open in SWMR-read mode (e.g. h5wasm) may apply step 3's repair
@@ -452,6 +453,35 @@ def superblock_flags(path) -> int | None:
     return sb[11] if len(sb) == 12 and sb[:8] == _SB_SIG and sb[8] in (2, 3) else None
 
 
+#: Metadata read attempts of the SWMR-read open (WP-1342, #1342). HDF5's default is 100,
+#: sleeping 1 ns, 2 ns, 4 ns... in between: 72 minutes by attempt 42, for ever in practice.
+#: 30 attempts wait 1.1 s, plenty for a live writer to finish the block it is writing.
+SWMR_READ_ATTEMPTS = 30
+
+
+def _open_swmr_read(path) -> h5py.File:
+    """``h5py.File(path, "r", swmr=True)`` that gives up on a torn metadata block.
+
+    A SIGKILL can land inside a ``write`` that crosses a page boundary (Linux), leaving a
+    block whose checksum never matches. HDF5 retries it, because a live writer would
+    complete it; after a kill nobody will. Capped, the read raises "incorrect metadata
+    checksum after all read attempts". h5py has no setter, hence ctypes."""
+    import ctypes
+    import os
+    from pathlib import Path
+    if os.name == "nt":
+        dll = Path(h5py.__file__).with_name("hdf5.dll")      # the wheel's; else the loaded one
+        lib, name = ctypes.CDLL(str(dll) if dll.exists() else "hdf5.dll"), str(path).encode("utf-8")
+    else:
+        lib, name = ctypes.CDLL(h5py.h5.__file__), os.fsencode(path)
+    lib.H5Pset_metadata_read_attempts.argtypes = (ctypes.c_int64, ctypes.c_uint)
+    fapl = h5py.h5p.create(h5py.h5p.FILE_ACCESS)
+    fapl.set_fclose_degree(h5py.h5f.CLOSE_STRONG)            # as h5py.File sets it
+    if lib.H5Pset_metadata_read_attempts(fapl.id, SWMR_READ_ATTEMPTS) < 0:
+        raise RuntimeError("H5Pset_metadata_read_attempts failed")
+    return h5py.File(h5py.h5f.open(name, h5py.h5f.ACC_RDONLY | h5py.h5f.ACC_SWMR_READ, fapl=fapl))
+
+
 def open_ladruno(path) -> h5py.File:
     """Open a .ladruno read-only by the reader rule (schema §7b.2), steps 1-2.
 
@@ -460,7 +490,8 @@ def open_ladruno(path) -> h5py.File:
     ``StageLayoutKilledError``; recover a copy with ``repair_copy`` /
     ``recover_ladruno``. The file itself is never repaired here. Any other refusal
     re-raises the plain open's error. No ``HDF5_USE_FILE_LOCKING=FALSE`` is needed after
-    a kill (measured, Windows)."""
+    a kill (measured, Windows). A metadata block torn by the kill makes a later read raise
+    "incorrect metadata checksum" within about a second (``SWMR_READ_ATTEMPTS``)."""
     try:
         return h5py.File(path, "r")
     except OSError as e:
@@ -471,7 +502,7 @@ def open_ladruno(path) -> h5py.File:
             raise
         plain = e
     try:
-        return h5py.File(path, "r", swmr=True)
+        return _open_swmr_read(path)
     except OSError as e:
         if _busy(e):
             raise WriterBusyError(f"{path}: a live writer holds the file (a layout step); "

@@ -797,6 +797,10 @@ seconds", did not hold (quirk `WP-233-recorder-killed-without-swmr`).
    kill while SWMR was armed (flags 0x05), which is almost every kill. Never `h5clear` first:
    the stored end-of-allocation lags the data, and only an SWMR-read open skips that check.
    No `HDF5_USE_FILE_LOCKING=FALSE` is needed after a kill (measured, Windows).
+   Cap the metadata read attempts (`H5Pset_metadata_read_attempts`, 30; WP-1342). On Linux a
+   SIGKILL can tear one metadata block where a write crosses a page, in about 1 kill in 100
+   (#1406, open). HDF5's default of 100 attempts, each sleep twice the last, then never
+   returns; capped, the read raises "incorrect metadata checksum" in about a second.
 3. If that also refuses ("not already open for SWMR writing") and the flags are 0x01, the
    run was killed during a layout step. Recover a **copy**, never the original:
    - set the flags to 0x00;
@@ -1103,6 +1107,8 @@ in STKO). Fiber section as today.
   contents of a closed file are unchanged: same groups, datasets, attributes and dtypes.
   Readers need HDF5 ≥ 1.10. No version bump (owner, #1082): a killed file must be opened
   before `INFO` can be read, so the rule cannot be gated on an attribute.
+- 2026-12-21 — **WP-1342 (#1342): the reader rule caps the metadata read attempts (§7b.2).**
+  Reader only: no recorder change, no version bump. The torn block itself is #1406.
 - 2026-10-19 — **apeGmsh #2214: every `ON_NODES` group's name and labels (§7.1.2).**
   Adds velocity, acceleration, reaction, Rayleigh, unbalanced and tie-force groups, the
   angular groups, `PRESSURE`, `overlayPressure_<tag>` and the `-NS` sensitivity groups,

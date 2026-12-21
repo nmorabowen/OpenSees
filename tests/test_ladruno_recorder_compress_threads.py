@@ -32,6 +32,7 @@ pytestmark = [pytest.mark.zone_a]
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "Ladruno_scripts" / "ladruno_recorder_tests"))
 import ladruno_format as lf  # noqa: E402
+import _killrun  # noqa: E402
 
 os.environ.setdefault("HDF5_USE_FILE_LOCKING", "FALSE")
 
@@ -156,11 +157,11 @@ print("DONE", flush=True)
 """
 
 
-def _child(out, mode, steps=0):
+def _child(out, mode, steps=0, stderr=subprocess.PIPE):
     env = dict(os.environ, LADRUNO_TESTS=str(ROOT / "tests"), LADRUNO_OPENSEES_QUIET="1")
     env.pop("HDF5_USE_FILE_LOCKING", None)
     return subprocess.Popen([sys.executable, "-c", _CHILD, out, mode, str(steps)],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=stderr,
                             stdin=subprocess.DEVNULL, text=True, env=env)
 
 
@@ -180,14 +181,14 @@ def test_exit_without_wipe_writes_every_step(tmp_path):
 
 def test_a_killed_async_run_reads_by_the_rule(tmp_path):
     out = str(tmp_path / "killed.ladruno")
-    p = _child(out, "kill")
-    try:
-        line = p.stdout.readline()
-        assert "STEP 50" in line, line + p.stderr.read()[-2000:]
-        time.sleep(0.3)
-    finally:
-        p.kill()
-        p.wait()
+    err = tmp_path / "killed.err"
+    with open(err, "w") as fe:
+        p = _child(out, "kill", stderr=fe)
+        try:
+            _killrun.wait_for_line(p, "STEP 50", err)
+            time.sleep(0.3)
+        finally:
+            _killrun.kill_and_reap(p, stderr_path=err)
     try:
         f = lf.open_ladruno(out)
     except lf.StageLayoutKilledError:

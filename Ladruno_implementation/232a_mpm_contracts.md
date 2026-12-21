@@ -508,6 +508,9 @@ by presizing the root's links (WP-232h, #1085; below).
    open skips that check. After a kill no writer is live, and the SWMR-read open needs no
    `HDF5_USE_FILE_LOCKING=FALSE` (measured on Windows, h5py 3.16 / HDF5 2.0.0); a reader tailing a
    *live* run is a different case (the monitor's note, `08_analysis_monitor.md`).
+   Cap the metadata read attempts (schema §7b.2 step 2, WP-1342). On Linux a SIGKILL can tear
+   one metadata block in about 1 kill in 100, so "every stage must read" does not hold there
+   yet (#1406): the capped read raises "incorrect metadata checksum" instead of hanging.
 3. **Both refuse: recover a copy.** If the SWMR-read open also refuses ("file is not already open
    for SWMR writing") and the flags are WRITE_ACCESS only (0x01), the run was killed while a stage
    was being laid out (between a reset's read-write reopen and `H5Fstart_swmr_write`, or before

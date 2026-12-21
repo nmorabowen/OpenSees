@@ -353,7 +353,11 @@ jobs:
           export TCL_LIBRARY="$(dirname "$(find ~/.conan2 -name init.tcl -path '*/tcl8.6/*' | head -1)")"
           cp build/Release/opensees.so tests/
           cd tests
-          pytest -v -m "zone_a"
+          # WP-1342: a test that runs 900 s has stalled: print every thread's stack and exit
+          # (pytest's own faulthandler plugin; a watchdog thread, so it also ends a native wait
+          # that no Python signal interrupts). The slowest passing test in 40 runs took 244 s,
+          # and the kill tests' own bounds go up to 600 s, so those fail first, by name.
+          pytest -v -m "zone_a" -o faulthandler_timeout=900 -o faulthandler_exit_on_timeout=true
       # ADR-76 spin-off: a singular matrix must not report SUCCESS (LAPACK
       # `return -info+1`). Gate on the deck's terminal marker, NOT the exit code
       # — OpenSees exits 0 after a Tcl parse error (recorded quirk), so an exit-
