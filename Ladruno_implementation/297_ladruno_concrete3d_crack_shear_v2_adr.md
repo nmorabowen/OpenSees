@@ -276,7 +276,7 @@ Test changes that come with P-A:
   fixed or multi-crack tension law is a larger change to the damage model and its energy calibration.
 - **Compression softening by lateral cracking.** PV27 does not crush (7.93 MPa = the steel plateau, test 6.35): the
   compressive strut is not weakened by the transverse tension (MCFT / Vecchio β). Related, not addressed here.
-- **NewtonLineSearch on the V2 deck**: fixed by WP-299 (it failed at 927 under base and every earlier variant).
+- **NewtonLineSearch on the V2 deck** (follow-up): still fails under P-A, at step 930 on both bricks (§4b). Newton completes.
 - **The deterministic piece count at large κ_p** (follow-up): n = ceil(f_tr / subIncrC) reads f in q_h2²-sized units, so at
   κ_p ~ 3e4 every plastic step splits into the cap of 64 pieces. It converges, but costs (the SMS band runs 18 s vs 7 s on
   base). A scale-aware count changes the map for every hardened point, so it is its own change.
