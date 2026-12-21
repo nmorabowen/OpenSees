@@ -291,8 +291,8 @@ at reusing factors across steps.
 ## 8. Open decisions for the owner
 
 1. How are the production pushovers driven? Item 1 only helps where lambda moves inside the step.
-2. Should the clock stay opt-in in the ASD materials, or become the default under
-   `DisplacementControl`? Recommendation: opt-in, because it changes existing results.
+2. ~~Clock default.~~ **Decided by the owner, 2026-12-21: opt-in.** Without the flag, results stay
+   byte-identical.
 3. Is `ShellNLDKGQ` used in production? If not, drop item 5.
 4. Is "equal within tolerance" acceptable for the plane-stress kernel, and on which quantity and
    limit?
