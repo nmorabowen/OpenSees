@@ -170,12 +170,16 @@ on #1174.
    a chain of substeps (SANISAND: 3–12x fewer Newton iterations on the small decks; SFIM 13 %
    faster to 200 kN). **Where a closed-form tangent exists, the dual is its oracle**, not a
    replacement (NorSand: the hand tangent agrees with the dual on every branch exercised).
-2. **Exact does not mean better-converging (downside D1).** Two RC cases (note 06): the exact
-   D₃₃ as the slope of the σ₃₃ = 0 condensation Newton diverged on 1 of 64,000 random states
-   (iterate on the secant slope; take only the condensed tangent from the dual), and a capped
-   interlock crack has an exact shear stiffness of 0 that ASDShellQ4's EAS inverts (keep the
-   secant's 0.01·G floor in the dual derivative). Keep the secant's conditioning floors; every
-   production dual tangent ships with WP-274's fallback.
+2. **Exact does not mean better-converging (downside D1).** Two RC cases (note 06). The exact
+   d22 as the slope of the σ₃₃ = 0 condensation Newton diverged on 1 of 64,000 random
+   plane-stress states, so the loop steps on the secant and takes only the reported tangent from
+   the dual. A capped interlock crack has an exact shear stiffness of 0, which ASDShellQ4's EAS
+   inverts, so the dual derivative keeps the secant's 0.01·G floor. Every production dual tangent
+   ships with WP-274's fallback.
+   **Do not generalize "iterate on the secant":** with transverse shear (PlateFiber) that secant
+   converges only linearly and runs out of its 25 iterations, in both tangent modes
+   (issue #1410). A local solve needs a safeguard (a bracket), and its gate must cover every
+   strain component the view carries: the 64,000 states had no transverse shear.
 3. **The exact tangent exposes the integrator's noise floor.** SANISAND at TolE 1e-4 stalls
    under a global tolerance tighter than ~1e-5. Rule: guide 86 §6.1 and
    `LEGACY-newton-cannot-reach-a-tight-normdispincr-on.md` (`-honorTolR 1` with
