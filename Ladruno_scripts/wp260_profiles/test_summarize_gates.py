@@ -281,7 +281,8 @@ def _make_sized_snap(
     new_records = []
     new_trees = {}
     for deck, sz in pairs:
-        base_recs = by_deck[deck]
+        # The smoke snapshot predates the D6 shell decks (WP-260w2): clone d1b's records for them.
+        base_recs = by_deck[deck if deck in by_deck else "d1b_brick_concrete3d"]
         # Ensure 1t_deep >= 1t_coarse so deep_ovh >= 1.0 on synthetic clones
         c_walls = [r.get("steady_wall_s", r["wall_s"]) for r in base_recs if r["mode"] == "1t_coarse"]
         min_deep = max(c_walls) * 1.02 if c_walls else 1.0
@@ -289,6 +290,8 @@ def _make_sized_snap(
             rc = copy.deepcopy(r)
             old_id = rc["run_id"]
             new_id = f"{deck}_{sz}_{rc['mode']}_r{rc['rep']}"
+            if deck not in by_deck:
+                rc["deck"], rc["family"] = deck, f"synthetic-{deck}"
             rc["size"] = sz
             rc["run_id"] = new_id
             rc["cpu_load_before_pct"] = 2.0
@@ -599,3 +602,31 @@ def test_w2_in_baseline_names_without_a_row_are_listed(tmp_path):
         assert f"`{pkg}`" in line, (pkg, line)
     assert "260f2's (Contract #4 `LadrunoFastScatter`) per-step scatter-map build" in txt
     assert "260f's per-step scatter-map build" not in txt
+
+
+def test_w2_shell_decks_rank_but_are_not_required(tmp_path):
+    """WP-260w2: the D6 shell decks add rows and a limits line, do not change the D9 completeness
+    rule (13 D1 pairs), and a complete D1 table without them says nothing about them."""
+    sys.path.insert(0, str(HERE))
+    import summarize as smod
+
+    d1 = list(smod.EXPECTED_D1_DECK_SIZES)
+    base = _run_summarize(_make_sized_snap(tmp_path / "d1", d1), tmp_path / "d1.md")
+    assert base.splitlines()[0].endswith("FULL BASELINE")
+    assert "d6a_shell" not in base and "Outside the 13 D1 pairs" not in base
+
+    some = d1 + [p for p in smod.EXTRA_DECK_SIZES if p != ("d6b_shell_nldkgq", "L")]
+    txt = _run_summarize(_make_sized_snap(tmp_path / "d6", some), tmp_path / "d6.md")
+    assert txt.splitlines()[0].endswith("FULL BASELINE")
+    line = [ln for ln in txt.splitlines() if "Outside the 13 D1 pairs" in ln][0]
+    assert "`d6a_shell_asdq4[L]`" in line and "`d6b_shell_nldkgq[S]`" in line
+    assert "Shell decks that did not run: `d6b_shell_nldkgq[L]`." in txt
+
+
+def test_w2_shell_decks_differ_in_the_element_only():
+    """`d6a` and `d6b` must stay one wall: same mesh and step counts at every size."""
+    sys.path.insert(0, str(HERE))
+    import decks
+
+    assert decks.SIZE_SPECS["d6a_shell_asdq4"] == decks.SIZE_SPECS["d6b_shell_nldkgq"]
+    assert {"d6a_shell_asdq4", "d6b_shell_nldkgq"} <= set(decks.DECKS)

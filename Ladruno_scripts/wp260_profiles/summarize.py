@@ -38,6 +38,8 @@ OUT_RESULTS = HERE / "RESULTS.md"
 
 TAG_NAMES = {
     56: "stdBrick",
+    157: "ShellNLDKGQ",
+    203: "ASDShellQ4",
     33002: "LadrunoBrick",
     33023: "LadrunoCPML",
     33025: "LadrunoForceBeamColumn3d",
@@ -63,6 +65,17 @@ EXPECTED_D1_DECK_SIZES: Tuple[Tuple[str, str], ...] = (
     ("d4_mpm_modeA", "S"),
     ("d5_mcft_2cld12", "S"),
 )
+
+# Decks outside D1 (WP-260w2). They are ranked like any deck when they ran, but the D9 completeness
+# rule above does not require them, so the tables timed before they existed stay complete.
+EXTRA_DECK_SIZES: Tuple[Tuple[str, str], ...] = (
+    ("d6a_shell_asdq4", "S"),
+    ("d6a_shell_asdq4", "L"),
+    ("d6b_shell_nldkgq", "S"),
+    ("d6b_shell_nldkgq", "L"),
+)
+# Shell classes and the threaded element loops (ADR-192): which one opted in.
+SHELL_THREADING = {203: "already threaded since WP-192", 157: "not opted in to the threaded element loops"}
 
 
 # --------------------------------------------------------------------------- #
@@ -469,6 +482,8 @@ def _compute_coverage_gaps(rows: List[Dict[str, Any]]) -> List[str]:
             owner = (
                 "; its threading is `260f`'s (unranked)" if dom_tag in TAGS_260F_THREADING else ""
             )
+            if dom_tag in SHELL_THREADING:
+                owner = f"; {SHELL_THREADING[dom_tag]}"
             if CFG["loop_chunk"] > 0:
                 k = max_loop_threads(r["nelm"], CFG["threads"], CFG["loop_chunk"])
                 if k <= 1:
@@ -840,6 +855,18 @@ def main() -> int:
             )
             + "."
         )
+    extra = [r for r in rows if (r["deck"], r["size"]) in EXTRA_DECK_SIZES]
+    if extra:
+        limits.append(
+            "Outside the 13 D1 pairs, ranked but not required for completeness: "
+            + ", ".join(f"`{r['label']}`" for r in extra)
+            + ". `d6a`/`d6b` are one layered RC-shell wall (IMPL-EX `ASDConcrete3D` + `PlateRebar`), "
+            "monotonic push past cracking, with `ASDShellQ4` and `ShellNLDKGQ`."
+        )
+        lost = [f"`{d}[{sz}]`" for d, sz in EXTRA_DECK_SIZES
+                if (d, sz) not in {(r["deck"], r["size"]) for r in extra}]
+        if lost:
+            limits.append("Shell decks that did not run: " + ", ".join(lost) + ".")
     merged = [s[0] for s in _specs() if s[2] == "merged"]
     # WP-260w2: --in-baseline names with no PACKAGE_SPECS row (260f2, 260q, ...) are merged too;
     # list them, in the order given. Only names outside the table add text, so the older tables
