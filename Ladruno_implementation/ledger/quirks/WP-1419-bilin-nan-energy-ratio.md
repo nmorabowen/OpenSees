@@ -1,6 +1,7 @@
 ---
 wp: WP-1419
 title: "Bilin returns NaN stress and tangent with a success code after small random cycles"
+pr: "#1421"
 date: 2026-12-21
 status: "fixed-by WP-1419"
 ---
@@ -19,8 +20,9 @@ status: "fixed-by WP-1419"
   of exactly 1 with an odd integer `Cs`, and zero hardening met at zero force.
 - **The refusal is not seen everywhere:** `setTrialStrain` now returns -1 for a non-finite trial, but
   `LadrunoIMKHinge.h` and the `setStrain` tester command ignore the code. `zeroLength` honours it.
-- **Same `pow`, not fixed:** `Bilin02`, `ModIMKPeakOriented`, `ModIMKPeakOriented02`,
+- **Same `pow`, not fixed (#1420):** `Bilin02`, `ModIMKPeakOriented`, `ModIMKPeakOriented02`,
   `ModIMKPinching`, `ModIMKPinching02`; and betaK of `IMKBilin`, `IMKPeakOriented`, `IMKPinching`,
-  whose `betaK < 0 ? 0` test does not catch a NaN. Read, not run (#1419).
+  whose `betaK < 0 ? 0` test does not catch a NaN. With `Ck` = 1.7 those last three reach NaN on 35
+  to 40 of 40 such walks, so moving a law from `Bilin` to `IMKBilin` does not avoid it.
 - **Workaround/status:** **fixed** in `Bilin` by WP-1419. Elsewhere, use integer exponents. Gate:
   `tests/test_bilin_nan_energy_ratio.py`.
