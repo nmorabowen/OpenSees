@@ -28,9 +28,10 @@ updated: 2026-12-21
 > 4. SIMD batching, matrix-free, GPU and a cache-layout change alone do not lead. Each has a low ceiling once 1 and 2 are done.
 
 Every number below is marked **[M]** measured, **[E]** estimated from measurements, or **[C]** read
-from the code. All timings come from one busy laptop (Ryzen AI 7 PRO 350): the same run repeated on
-the same day moved by 12 % (2,841 and 2,509 ms/step). Treat them as provisional until the cluster
-table of PR #1407 is in.
+from the code. Timings come from one busy Windows laptop (Ryzen AI 7 PRO 350), where the same run
+repeated on the same day moved by 12 % (2,841 and 2,509 ms/step), unless they say **cluster**: one
+quiet, exclusive Linux node, median of 3 runs (PR #1407, `results/full_ae0ecd659_linux/`). The cluster
+ran the decks as they are, so every cluster number with the ratio held is an estimate.
 
 ## 1. What was measured
 
@@ -109,6 +110,30 @@ L, `ASDShellQ4`, ms per step **[M]**:
 
 At 8 threads the step goes from 1,353 to 692 ms. Iterations over the 8 steps: 54 to 16.
 
+**Cluster, L, ratio not held [M]** (10 steps, 8.3 update passes per step):
+
+| Phase, `ASDShellQ4` | ms per step, 1 thread | Share | us per element and call | Laptop, us per element and call |
+|---|---:|---:|---:|---:|
+| element update | 947 | 44 % | 34 | 65-72 |
+| element residual | 623 | 29 % | 22 | 32 |
+| element tangent | 173 | 8 % | 26 | 67-70 |
+| element commit | 150 | 7 % | **45** | **209-218** |
+| triangular solves | 162 | 7 % | | |
+| factorization | 103 | 5 % | | |
+| **step** | **2,168** | | | |
+
+At 8 threads the step is 472 ms (4.6x) and commit is 5.3x faster, so commit is threaded. Holding the
+ratio should give about 1,050 ms at 1 thread and 220 ms at 8, 2.1x in both cases, with update 33 %,
+residual 22 %, tangent 17 %, **commit 14 %** and the solver 15 % at 1 thread **[E]**.
+
+**Why commit is so slow on Windows.** Commit is about 5 times slower on the laptop, the other phases
+1.5 to 3 times. The crack-plane smoothing loop calls `std::pow(x, 2)` three times per plane. Timed
+alone on the laptop with the fork's compiler, one pass over 57 planes takes 5.8 us as written, 2.3 us
+with `x*x`, and 1.0 us with only the one exponential that PR #1334 keeps **[M]**. The whole commit costs
+11 us per concrete point there and 2.2 us on the cluster. So `pow` accounts for a good part of the gap, not
+all of it; how many points run the loop per step was not counted. With MSVC `pow(x, 2)` differs from
+`x*x` in 0.04 % of the values tried, so the replacement is not strictly byte-identical on Windows.
+
 **Passes per held step [M].** Update 3, residual 3, tangent 2, factorization 2, commit 1.
 `DisplacementControl::newStep` forms and factors a tangent, and the algorithm then forms and factors
 another. The first one is built with the *previous* step's damage, because the commit does not refresh
@@ -180,7 +205,8 @@ Two scratch checks, neither of them OpenSees code:
 
 ## 5. Ranked ideas
 
-Ceiling = the speed-up if the targeted work cost nothing, with the clock already fixed, on L.
+Ceiling = the speed-up if the targeted work cost nothing, with the clock already fixed, on L, from
+the laptop profiles.
 Gains of items 1 to 4 multiply in the order listed, so a gain can exceed the ceiling in its own row:
 after item 3 the passes that item 4 removes are a larger share of the step.
 
@@ -203,9 +229,16 @@ about 980 after 3, about 560 after 4: about 8x. At 8 threads: 1,353 as is, 692 a
 after 4: about 6x. The estimate applies PR #1334's per-phase gains from its own building to this
 wall, takes 1 us per point for the kernel, and 4.5x for 8 threads on the element loops.
 
+**What the cluster changes [E].** The order stays. The clock gains the same or slightly more (2.1x). Items 2
+and 3 gain less on Linux, because commit is cheap there: with 80 % of update taken as concrete (the
+laptop split), the concrete law is about 40 % of the held step instead of 49 %, and item 3 gives about
+1.5x if applied straight after the clock. The complete sequence gives about 7x at 1 thread there. Item 6
+is worth less on Linux.
+
 ### Notes per idea
 
-**1. Clock.** Give the five materials of section 2 `-implexClock step|pseudo` through
+**1. Clock.** *Implemented for the three ASD materials in draft PR #1413 (WP-260r), opt-in; the two RC
+materials remain.* Give the five materials of section 2 `-implexClock step|pseudo` through
 `LadrunoImplexClock`. Without the flag the result must stay byte-identical. A model reaches
 2 iterations only when *every* IMPL-EX material in it uses the clock. *Risk:* `step` is exact only
 for uniform steps of the control variable; `pseudo` under `DisplacementControl` latches the
@@ -229,7 +262,9 @@ cyclic plane-stress histories, including the uniaxial case.
 factorization, one solve pair and one residual check are enough. This is `LadrunoImplexAlgo` (260i),
 which needs materials to publish the new step's secant before the first solve. The layered section can
 then fold all concrete layers into a constant part plus an 8x8 matrix per step; that is the
-form of batching that pays. Rebar that yields still needs a second pass.
+form of batching that pays. Rebar that yields still needs more passes: over 17 steps the
+3,360-shell wall takes up to 6 iterations with the clock, and 2 at every step with elastic bars
+(measured in PR #1413).
 *Cheapest test:* the residual test above: 1 iteration per step, 5.1 to 4.4 s at S.
 
 **5. `ShellNLDKGQ`.** `static` appears on 150 lines of its `.cpp` and 11 of its header; each must be
@@ -268,7 +303,12 @@ Same mesh, section, loading and held ratio; only the element changes **[M]**:
 | `ShellDKGQ` | 6.2 s | 2.4 s/step | no |
 | `ShellNLDKGQ` | 6.9 s | 2.7 s/step | no |
 
-At 1 thread `ASDShellQ4` and `ShellMITC4` are level. At 8 threads `ASDShellQ4` is 3-4x faster, because
+Cluster, L, ratio **not** held **[M]**: `ASDShellQ4` 21.7 s at 1 thread and 4.7 s at 8; `ShellNLDKGQ`
+18.3 s and 16.6 s. So at 1 thread `ShellNLDKGQ` is 16 % faster there, and at 8 threads `ASDShellQ4` is
+3.5 times faster. With the ratio held `ShellNLDKGQ` needs 3 iterations where `ASDShellQ4` needs 2, and
+the 1-thread order should reverse, to about 1,050 against 1,200 ms per step **[E]**.
+
+On the laptop at 1 thread `ASDShellQ4` and `ShellMITC4` are level. At 8 threads `ASDShellQ4` is 3-4x faster, because
 it is the only shell in `SRC/element/shell` that opts in to the threaded loops **[C]**. The elements
 also differ in formulation and in base shear by several per cent, so this compares cost, not accuracy.
 
@@ -302,7 +342,9 @@ at reusing factors across steps.
 
 ## 9. Limits of this study
 
-- One wall, monotonic push, one mesh family, one laptop. No cyclic run and no building.
+- One wall, monotonic push, one mesh family. Held-ratio runs exist on the laptop only. No cyclic run and no building.
+- Round-off alone moves the base shear of this wall by up to 0.5 % (issue #1415), so no comparison of two
+  builds can be tighter than that.
 - The gains of items 3 and 4 are projections. PR #1334 was not re-timed here.
 - The evaluation counts in section 3 are read from the code, not counted at run time.
 - Scripts used (run driver, profile reader, both scratch kernels) are kept outside the repository, in
