@@ -118,5 +118,6 @@ date: 2026-11-14
 
 - "SWMR recovers every completed output" holds between HDF5's writes, which is where the replay
   model kills, and on Windows, where `kill_stress.py` ran. On Linux a SIGKILL inside a write that
-  crosses a page tears that block: about 1 kill in 100 (#1406). See quirk
+  crosses a page tears that block: about 1 kill in 100 (#1406). The reader rule mends it on a
+  copy since WP-1406 (232a §2.5 step 4). See quirk
   `WP-1342-hdf5-swmr-read-of-a-torn-block-never-returns`.
