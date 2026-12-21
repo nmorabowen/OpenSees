@@ -79,7 +79,9 @@ CHILD = r"""
 import os, sys
 pyd, out, mode, every, flush, compress, nsteps = sys.argv[1:8]
 every, nsteps = int(every), int(nsteps)
-os.add_dll_directory(pyd); sys.path.insert(0, pyd)
+if os.name == "nt":
+    os.add_dll_directory(pyd)
+sys.path.insert(0, pyd)
 import opensees as ops
 ops.wipe()
 ops.model("basic", "-ndm", 2, "-ndf", 3)
@@ -297,7 +299,7 @@ def main():
     ap.add_argument("--seed", type=int, default=233)
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
-    if not (DISTBIN / "opensees.pyd").exists():
+    if not (DISTBIN / ("opensees.pyd" if os.name == "nt" else "opensees.so")).exists():
         sys.exit(f"no binary in {DISTBIN}: run Ladruno_scripts\\build.bat first")
     os.makedirs(a.out, exist_ok=True)
     ref = os.path.join(a.out, "reference.ladruno")
