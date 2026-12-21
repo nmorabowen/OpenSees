@@ -74,8 +74,8 @@ The clock changes the extrapolation ratio only. `dtime_n` keeps its present mean
   `DisplacementControl` that time is still the load-factor increment, so the regularization depends on the
   slope of the load curve and switches off where the load factor falls. Set `dTime` if the viscosity matters.
 - **`-implexControl`** still compares `dtime_n` with `dtime_0` to decide whether a step may be cut further.
-- The IMPL-EX error itself: `step` still lags the implicit solution by one step. Base shear moves by a few per
-  cent at coarse steps, and the difference to the default vanishes as the step shrinks.
+- The IMPL-EX error itself: `step` still lags the implicit solution by one step, so a coarse step still
+  overshoots the base shear (see Measured).
 
 ## Output
 
@@ -84,4 +84,31 @@ the ratio of the last IMPL-EX trial before alpha (1 while the flag is off; the o
 
 ## Measured
 
-MEASURED_TABLE
+The d6a wall (layered `ASDShellQ4`, `ASDConcrete3D` cover and core with `Hysteretic` bars, `KrylovNewton`,
+`DisplacementControl`, 17 steps of 0.5 mm). Every wall time is the range of two runs on a laptop that was also
+running other analyses, so read it as a ratio, not as a benchmark. "Before" is the unmodified build; the new
+build without the flag repeats its iterations and shears.
+
+| 400 shells, 1 thread | iterations (17 steps) | wall time | base shear at steps 5 / 10 / 17 (kN) |
+|---|---|---|---|
+| before | 147 (up to 25 in one step) | 7.9–10.1 s | 933.8 / 1136.8 / 1517.8 |
+| no flag | 147 (up to 25) | 8.4–9.7 s | 933.8 / 1136.8 / 1517.8 |
+| `step` | 34 (2 in every step) | 3.8–4.0 s | 918.1 / 1160.9 / 1479.9 |
+| `pseudo` | 36 (up to 4) | 3.9–4.2 s | 911.1 / 1176.8 / 1375.0 |
+
+| 3,360 shells, 8 threads | iterations (17 steps) | wall time | base shear at steps 5 / 10 / 17 (kN) |
+|---|---|---|---|
+| before | 164 (up to 30) | 41.1–42.9 s | 969.7 / 1228.4 / 1641.3 |
+| `step` | 50 (up to 6) | 21.9–22.0 s | 963.8 / 1236.1 / 1612.9 |
+
+**Which base shear is right?** `step` moves the coarse 400-shell curve by up to 2.8 % and `pseudo` by up to 9.4 %.
+Smaller steps show that the step size matters more than the clock (base shear at the last displacement):
+
+| Step size | default (kN) | `step` (kN) | largest gap between the two curves | largest iteration count, default / `step` |
+|---|---|---|---|---|
+| 0.5 mm | 1517.8 | 1479.9 | 2.8 % | 25 / 2 |
+| 0.125 mm | 1350.8 | 1348.9 | 1.4 % | 48 / 2 |
+| 0.03125 mm | stopped converging at step 156 of 272 | 1308.0 | 3.3 % up to there | 78 / 2 |
+
+At 0.5 mm both laws are 13–16 % above the finest run that finished. The gap between them does not shrink steadily:
+the crack pattern of this wall is sensitive to round-off (issue #1415), so do not read a few tenths of a per cent.

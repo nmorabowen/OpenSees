@@ -258,6 +258,7 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • LadrunoSANISAND — SAS-ME (IntScheme 129) -dualTangent on, exact substep-chain tangent (WP-286)\n"
 "        • LadrunoSANISAND — -dualFreezeStep diagnostic, frozen substep size (WP-311)\n"
 "        • ladrunoActivate — element birth/death, sparsity kept, Pardiso reuse (WP-296)\n"
+"        • ASDConcrete3D/1D, ASDSteel1D — -implexClock step|pseudo, fixed IMPL-EX ratio (WP-260r)\n"
 "\n";
     // FEATURES-END
 
