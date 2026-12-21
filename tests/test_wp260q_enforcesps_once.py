@@ -44,7 +44,7 @@ CASES = {
 }
 
 CHILD = r"""
-import hashlib, sys
+import hashlib, os, sys
 sys.path.insert(0, {decks!r})
 import opensees as ops
 # The decks ask for Pardiso, which needs MKL; the Zone-A Ubuntu runner has none
@@ -76,6 +76,10 @@ for nd in sorted(ops.getNodeTags()):
         for v in ops.nodeVel(nd):
             h.update(float(v).hex().encode())
 print("DIGEST", h.hexdigest())
+# Leave without interpreter teardown: on the Zone-A Ubuntu runner (UmfPack, see above) the
+# d1b deck segfaults at exit in BOTH modes, after the digest is printed (run 50660372602).
+# The digest is the result; the exit-time crash is tracked separately.
+sys.stdout.flush(); os._exit(0)
 """
 
 
@@ -151,6 +155,7 @@ def walk(node, name, out):
         walk(ch, k, out)
     return out
 print("OUTSIDE", sum(walk(tree, "root", [])))
+sys.stdout.flush(); os._exit(0)   # no teardown: see CHILD
 """
 
 
