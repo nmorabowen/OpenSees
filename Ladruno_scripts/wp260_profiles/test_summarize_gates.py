@@ -630,3 +630,13 @@ def test_w2_shell_decks_differ_in_the_element_only():
 
     assert decks.SIZE_SPECS["d6a_shell_asdq4"] == decks.SIZE_SPECS["d6b_shell_nldkgq"]
     assert {"d6a_shell_asdq4", "d6b_shell_nldkgq"} <= set(decks.DECKS)
+
+
+def test_w2_rebaseline_reproduces_its_committed_table(tmp_path):
+    """The WP-260w2 re-baseline (job 19300, binary ae0ecd659, with the D6 shell decks) regenerates
+    RESULTS_ae0ecd659.md byte for byte from its committed snapshot; all 17 pairs are rankable."""
+    args = ["--max-load", "10.0", "--in-baseline", "260a,260b,260c2,260f,260f2,260q", "--loop-chunk", "4"]
+    txt = _run_summarize(HERE / "results" / "full_ae0ecd659_linux", tmp_path / "r.md", args)
+    assert txt == (HERE / "RESULTS_ae0ecd659.md").read_text(encoding="utf-8")
+    rows = [ln for ln in txt.splitlines() if ln.startswith("| `d") and ln.rstrip().endswith("| YES |")]
+    assert len(rows) == 17
