@@ -7,7 +7,7 @@ repo's ``dist/bin/opensees.pyd``, kills it after a wait (half the trials at the 
 test's fixed waits, half at random waits), then checks the file:
 
 - it opens by the reader rule (``tests/mpm_contracts.py::open_particle_file``: a plain
-  read-only open, else SWMR-read);
+  read-only open, else SWMR-read; on Linux a torn block may need the recovered copy);
 - ``committed_outputs()`` (the crash rule) does not raise;
 - the committed rows read, and match the strict kill test's assertions: ids exact,
   volumes > 0, data finite, OFFSETS non-decreasing, STEP increasing, at least 1 output.
@@ -71,7 +71,12 @@ FIELDS = ("POSITION", "VELOCITY", "STRESS", "VOLUME")
 
 def check(path, set_ids):
     """Returns (status, committed, T, detail) for one killed file."""
-    with mc.open_particle_file(path) as f:
+    try:
+        f = mc.open_particle_file(path)
+    except mc.TornBlockError:                      # Linux (WP-1406): a copy, the same checks
+        mc.recover_particle_file(path, path + ".recovered")
+        f = h5py.File(path + ".recovered", "r")
+    with f:
         stage = f["MODEL_STAGE[0]"]
         n = mc.committed_outputs(stage)
         op = stage["RESULTS/ON_PARTICLES"]

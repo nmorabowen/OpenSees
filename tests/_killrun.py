@@ -85,7 +85,7 @@ def probe_read(code, *args, paths=(), timeout=PROBE_S, what="post-kill read"):
         pytest.fail(f"{what}: blocked for more than {timeout:.0f} s\n"
                     f"--- probe stderr tail ---\n{err[-3000:]}", pytrace=False)
     if r.returncode != 0:
-        torn = (": the kill tore a metadata block, the known writer defect #1406"
+        torn = (": a torn metadata block that reader rule step 4 (schema §7b.2) did not mend"
                 if "incorrect metadata checksum" in r.stderr else "")
         pytest.fail(f"{what}: the reader failed (exit {r.returncode}){torn}\n"
                     f"--- probe stderr tail ---\n{r.stderr[-3000:]}", pytrace=False)

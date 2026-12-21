@@ -27,7 +27,8 @@ SWMR to create objects), so a random kill lands in them often:
 The check (``check``):
 
 1. the reader rule: ``ladruno_format.open_ladruno`` (a plain open, else SWMR-read); when it
-   raises ``StageLayoutKilledError`` (flags 0x01: killed inside a layout step) the file is
+   raises ``StageLayoutKilledError`` (flags 0x01: killed inside a layout step; or its
+   subclass ``TornBlockError``: the kill tore a metadata block, Linux, WP-1406) the file is
    recovered on a COPY with ``ladruno_format.repair_copy``;
 2. every stage of the killed file is a stage of the reference, in order;
 3. per stage, the crash rule's ``committed_steps`` T': every streaming result's DATA, TIME and
@@ -221,7 +222,7 @@ def check(path, ref, a, work):
             except Exception as e:  # noqa: BLE001
                 # schema 7b.2: the stage being laid out, after step 1 or 3 only; a file
                 # killed with SWMR armed (step 2) must read whole
-                if last and how != "swmr":
+                if last and flags != 0x05:
                     return "TORN_LAST", str(e).splitlines()[0][:160], how, len(names), -1
                 return "UNREADABLE", f"{name}: " + str(e).splitlines()[0][:160], how, len(names), -1
             if status != "OK":

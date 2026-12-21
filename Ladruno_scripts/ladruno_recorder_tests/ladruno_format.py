@@ -359,7 +359,9 @@ def _iter_envelope_leaves(grp, prefix: str = ""):
 #      h5clear first: the stored end-of-allocation lags the data), with the metadata
 #      read attempts capped (SWMR_READ_ATTEMPTS: a torn block is retried for ever else);
 #   3. if that refuses and the flags are 0x01: recover a COPY (repair_copy) and open
-#      the copy plainly. Only the stage being laid out may be torn.
+#      the copy plainly. Only the stage being laid out may be torn;
+#   4. if a metadata block fails its checksum (Linux: a SIGKILL inside a write that crosses
+#      a page), recover a COPY too: repair_copy also mends that block (mend_torn_block).
 # A reader that cannot open in SWMR-read mode (e.g. h5wasm) may apply step 3's repair
 # to a copy of ANY file step 1 refuses (flags 0x05 included).
 
@@ -385,6 +387,11 @@ class StageLayoutKilledError(OSError):
     """A .ladruno killed while a layout was being written (schema §7b.2, reader rule
     step 3): both the plain and the SWMR-read open refuse it. Recover a copy with
     ``repair_copy`` (or ``recover_ladruno``)."""
+
+
+class TornBlockError(StageLayoutKilledError):
+    """A .ladruno whose kill tore one metadata block at a page boundary (schema §7b.2,
+    reader rule step 4; Linux, #1406). The recovery is step 3's: ``repair_copy``."""
 
 
 def lookup3(data: bytes, initval: int = 0) -> int:
@@ -490,8 +497,8 @@ def open_ladruno(path) -> h5py.File:
     ``StageLayoutKilledError``; recover a copy with ``repair_copy`` /
     ``recover_ladruno``. The file itself is never repaired here. Any other refusal
     re-raises the plain open's error. No ``HDF5_USE_FILE_LOCKING=FALSE`` is needed after
-    a kill (measured, Windows). A metadata block torn by the kill makes a later read raise
-    "incorrect metadata checksum" within about a second (``SWMR_READ_ATTEMPTS``)."""
+    a kill (measured, Windows). A metadata block torn by the kill (step 4, #1406) raises
+    ``TornBlockError`` here, not at some later read; recover a copy the same way."""
     try:
         return h5py.File(path, "r")
     except OSError as e:
@@ -502,7 +509,7 @@ def open_ladruno(path) -> h5py.File:
             raise
         plain = e
     try:
-        return _open_swmr_read(path)
+        f = _open_swmr_read(path)
     except OSError as e:
         if _busy(e):
             raise WriterBusyError(f"{path}: a live writer holds the file (a layout step); "
@@ -520,16 +527,26 @@ def open_ladruno(path) -> h5py.File:
             "accepts); recover a copy with repair_copy(src, dst), or for a particle file "
             "recover_particle_file(src, dst) (schema section 7b.2 / 232a section 2.5, "
             "reader rule step 3)") from e
+    torn = _torn_object(f)
+    if torn is not None:
+        f.close()
+        raise TornBlockError(
+            f"{path}: the kill tore a metadata block of {torn} (incorrect metadata checksum); "
+            "recover a copy with repair_copy(src, dst), or for a particle file "
+            "recover_particle_file(src, dst) (schema section 7b.2 / 232a section 2.5, "
+            "reader rule step 4)")
+    return f
 
 
-def repair_copy(src, dst) -> None:
-    """Reader rule step 3 (schema §7b.2) on a COPY; ``src`` is never modified.
+def repair_copy(src, dst) -> str | None:
+    """Reader rule steps 3 and 4 (schema §7b.2) on a COPY; ``src`` is never modified.
 
     Copy ``src`` to ``dst``; set the superblock consistency flags to 0x00; set the
     stored end-of-allocation to max(stored EOA, file size); pad the copy with zeros up
     to the stored EOA when the file is shorter; re-checksum the superblock. The copy
-    then opens plainly. Works for every killed file (flags 0x05 too), so a reader
-    without SWMR-read support can read any killed file through it."""
+    then opens plainly. Then mend the metadata block the kill tore, if any
+    (``mend_torn_block``; returns what it says). Works for every killed file (flags 0x05
+    too), so a reader without SWMR-read support can read any killed file through it."""
     import shutil
     from pathlib import Path
     if Path(src).resolve() == Path(dst).resolve():
@@ -543,6 +560,276 @@ def repair_copy(src, dst) -> None:
     if size < eoa:
         with open(dst, "ab") as fh:
             fh.write(b"\0" * (eoa - size))
+    return mend_torn_block(dst)
+
+
+# ---- step 4: the metadata block a SIGKILL tore (WP-1406, #1406) --------------------------
+#
+# Linux copies a buffered write page by page and checks for a fatal signal in between, so a
+# SIGKILL leaves the block being written NEW up to a page boundary (the cut) and OLD after it.
+# One thread writes, so at most one block is torn; HDF5 writes a dataset's index before its
+# header, so what the torn block points to is on disk. Every field is then its old or its new
+# value, and either is right for committed outputs (the argument per block: schema §7b.2).
+# What needs more than a new checksum is a field that is REWRITTEN and that the cut splits:
+# a length going 255 -> 256 cut after its low byte reads 0.
+
+_UNDEF = b"\xff" * 8                                      # HDF5's undefined address
+_CHECKSUM_ERROR = "incorrect metadata checksum"
+
+
+def _uint(b, at: int, n: int = 8) -> int:
+    return int.from_bytes(b[at:at + n], "little")
+
+
+def _cuts(lo: int, hi: int) -> range:
+    """Where a write of bytes [lo, hi) can have stopped: the page boundaries inside it."""
+    return range((lo // 4096 + 1) * 4096, hi, 4096)
+
+
+def _torn_object(f) -> str | None:
+    """The name of an object that fails HDF5's metadata checksum, or None. A kill can only
+    tear what was being written: the root, or the last stage. Any other failure is left to
+    the caller (a stage killed in its layout does not open)."""
+    try:
+        names = list(f)
+    except Exception as e:  # noqa: BLE001
+        return "/" if _CHECKSUM_ERROR in str(e) else None
+    stages = sorted((k for k in names if k.startswith("MODEL_STAGE[")), key=_stage_id)
+    todo = [(f, k) for k in (stages[-1:] or names)]
+    while todo:
+        grp, name = todo.pop()
+        try:
+            obj = grp[name]
+            if isinstance(obj, h5py.Group):
+                todo += [(obj, k) for k in obj]
+            elif obj.chunks:
+                obj.id.get_num_chunks()                  # reads the whole chunk index
+        except Exception as e:  # noqa: BLE001
+            if _CHECKSUM_ERROR in str(e):
+                return f"{grp.name.rstrip('/')}/{name}"
+    return None
+
+
+def _header_blocks(b, at: int):
+    """The blocks of a version-2 object header (its first chunk, then its continuations):
+    [(start, end = its checksum, message prefix size, [(id, body, size, message start)])]."""
+    flags = b[at + 5]
+    q = at + 6 + (16 if flags & 0x20 else 0) + (4 if flags & 0x10 else 0)
+    width, prefix = 1 << (flags & 3), 6 if flags & 0x04 else 4
+    todo = [(at, q + width, q + width + _uint(b, q, width))]
+    out = []
+    while todo:
+        lo, pos, end = todo.pop(0)
+        messages = []
+        while pos + prefix <= end:
+            size = _uint(b, pos + 1, 2)
+            if pos + prefix + size > end:
+                break
+            body = pos + prefix
+            messages.append((b[pos], body, size, pos))
+            if b[pos] == 0x10:                              # continuation: address, length
+                c = _uint(b, body)
+                if b[c:c + 4] == b"OCHK":
+                    todo.append((c, c + 4, c + _uint(b, body + 8) - 4))
+            pos = body + size
+        out.append((lo, end, prefix, messages))
+    return out
+
+
+def _chunked(b, messages):
+    """(where dims[0] is stored, dims, chunk dims, where the index address is stored) of a
+    dataset with an extensible-array chunk index (one unlimited axis), else None."""
+    dims = layout = None
+    for kind, at, _, _ in messages:
+        if kind == 0x01:                                    # dataspace
+            dims = at + 4, [_uint(b, at + 4 + 8 * i) for i in range(b[at + 1])]
+        elif kind == 0x08 and b[at + 1] == 2:               # layout, class chunked
+            nd, w = b[at + 3], b[at + 4]
+            if b[at + 5 + nd * w] == 4:                     # index type: extensible array
+                layout = [_uint(b, at + 5 + i * w, w) for i in range(nd - 1)], at + 11 + nd * w
+    return (*dims, *layout) if dims and layout else None
+
+
+def _index_blocks(b, hdr: int):
+    """Every block of an extensible-array chunk index: (kind, start, end = its checksum, its
+    first chunk entry, how many). An entry is an address, then with a filter size and mask."""
+    es, bits, n_inline, n_min, ptrs, page_bits = b[hdr + 6:hdr + 12]
+    yield "index header", hdr, hdr + 68, 0, 0
+    iblk = _uint(b, hdr + 60)
+    if b[iblk:iblk + 4] != b"EAIB":
+        return
+    n_direct = 2 * (ptrs - 1)                               # data blocks it points to itself
+    first_sblk = 2 * (ptrs.bit_length() - 1)
+    n_sblk = 1 + bits - (n_min.bit_length() - 1) - first_sblk
+    at = iblk + 14 + n_inline * es
+    yield "index block", iblk, at + 8 * (n_direct + n_sblk), iblk + 14, n_inline
+    off, page = (bits + 7) // 8, 1 << page_bits
+    blocks = []                                             # (address, entries, pages in use)
+    for s in range(first_sblk):
+        for _ in range(1 << (s // 2)):
+            blocks.append((_uint(b, at), n_min << ((s + 1) // 2), ()))
+            at += 8
+    for s in range(first_sblk, first_sblk + n_sblk):
+        sblk = _uint(b, at)
+        at += 8
+        if b[sblk:sblk + 4] != b"EASB":
+            continue
+        nd, ne = 1 << (s // 2), n_min << ((s + 1) // 2)
+        npg = ne // page if ne > page else 0
+        bitmap = sblk + 14 + off
+        addrs = bitmap + nd * ((npg + 7) // 8)
+        yield "index super block", sblk, addrs + 8 * nd, 0, 0
+        for d in range(nd):
+            used = [k for k in range(npg)
+                    if b[bitmap + (d * npg + k) // 8] & (0x80 >> (d * npg + k) % 8)]
+            blocks.append((_uint(b, addrs + 8 * d), ne, used))
+    for a, ne, used in blocks:
+        if b[a:a + 4] != b"EADB":
+            continue
+        e0 = a + 14 + off
+        if ne <= page:
+            yield "index data block", a, e0 + ne * es, e0, ne
+            continue
+        yield "index data block", a, e0, 0, 0
+        for k in used:
+            lo = e0 + 4 + k * (page * es + 4)
+            yield "index data block page", lo, lo + page * es, lo, page
+
+
+def _rows_at_least(f, name: str) -> int | None:
+    """A length that dataset ``name`` had reached when its header was being written, from its
+    neighbours on disk; None when it has none to tell. A particle OFFSETS entry is written
+    once its output's rows are flushed, so it vouches for all of them. A recorder result
+    grows one row per step, DATA first: only TIME or STEP can be a row behind the others."""
+    where, leaf = name.rsplit("/", 1)
+    stage = name.partition("/RESULTS/")[0]
+    try:
+        g, op = f[where], f.get(f"{stage}/RESULTS/ON_PARTICLES")
+        axes = [g[k].shape[0] for k in ("DATA", "TIME", "STEP")
+                if k != leaf and g.get(k, getclass=True) is h5py.Dataset]
+        rows = [min(axes) - (leaf in ("TIME", "STEP"))] if axes else []
+        if op is not None and "OFFSETS" in op and name != f"{op.name}/OFFSETS":
+            offsets = op["OFFSETS"]
+            if g.name.startswith(op.name) and leaf in ("ID", "DATA"):
+                return int(max(offsets[...], default=0))    # one row per particle, not output
+            rows.append(offsets.shape[0] - 1)
+        return max(rows, default=None)
+    except Exception:  # noqa: BLE001
+        return None                                         # a stage killed in its layout
+
+
+def mend_torn_block(path) -> str | None:
+    """Reader rule step 4 (schema §7b.2), IN PLACE: give the one metadata block a SIGKILL tore
+    values that are right for every committed output, and its checksum. Only for the copy
+    ``repair_copy`` makes. Returns what it mended, or None: nothing is torn, or not in a way
+    it can prove safe (the block then stays unreadable, never guessed)."""
+    import mmap
+    with h5py.File(path, "r") as f:
+        name = _torn_object(f)
+        if name is None:
+            return None
+        rows = _rows_at_least(f, name)
+        grp, leaf = name.rsplit("/", 1)
+        at = None
+        if leaf:                                            # its address, without opening it
+            parent = f[grp or "/"]
+            at = parent.id.links.get_info(leaf.encode()).u
+    with open(path, "r+b") as fh, mmap.mmap(fh.fileno(), 0) as b:
+        if at is None:
+            at = _uint(b, 36)                               # the root: from the superblock
+        if b[at:at + 5] != b"OHDR\x02":
+            return None
+        header = _header_blocks(b, at)
+        messages = [m for x in header for m in x[3]]
+        ds = _chunked(b, messages)
+        index = _uint(b, ds[3]) if ds else 0
+        blocks = [("object header", x[0], x[1], 0, 0) for x in header]
+        if ds and b[index:index + 4] == b"EAHD":
+            blocks += _index_blocks(b, index)
+        for kind, lo, end, first, n in blocks:
+            if lookup3(b[lo:end]) != _uint(b, end, 4):
+                break
+        else:
+            return None
+        cuts = _cuts(lo, end + 4)
+        # no page boundary inside: no kill did this. No old checksum: the whole block was
+        # new, an object of the stage being laid out, with nothing committed in it
+        if not cuts or _uint(b, end, 4) == 0:
+            return None
+        if kind == "index header":
+            _mend_index_header(b, lo, ds)
+        elif n and _entry_rewritten(b, cuts, first, n, b[index + 6]):
+            return None
+        elif kind == "object header" and ds:
+            k = next((c - ds[0] for c in cuts if 0 < c - ds[0] < 8), 0)
+            if b[index:index + 4] != b"EAHD" and all(ds[1][1:]):    # the first append: undo it
+                b[ds[0]:ds[0] + 8] = bytes(8)
+                b[ds[3]:ds[3] + 8] = _UNDEF
+            elif k and rows is None:
+                return None
+            elif k:
+                # the cut split the length: its k low bytes are new, so the new length is one
+                # of those that end in them. The first at or past ``rows`` is not beyond it
+                rows += (_uint(b, ds[0], k) - rows) % (1 << 8 * k)
+                b[ds[0]:ds[0] + 8] = rows.to_bytes(8, "little")
+        elif kind == "object header" and not any(m[0] == 0x01 for m in messages):
+            _, _, prefix, messages = next(x for x in header if x[0] == lo)
+            if not _mend_group_header(b, messages, end, prefix, cuts):
+                return None
+        b[end:end + 4] = lookup3(b[lo:end]).to_bytes(4, "little")
+    return f"{kind} of {name}"
+
+
+def _mend_index_header(b, lo: int, ds) -> None:
+    """Of its fields a reader uses two: the index block's address, set once, and max_idx_set,
+    rewritten: HDF5 reads any chunk past it as fill. Make it cover the rows of the dataset's
+    header, which is written after the index (so its rows are all in the index)."""
+    chunks = 1
+    for dim, chunk in zip(ds[1], ds[2]):
+        chunks *= -(-dim // chunk)
+    if chunks:
+        b[lo + 44:lo + 52] = max(_uint(b, lo + 44), chunks).to_bytes(8, "little")
+    else:                                                   # no row yet, the first chunk: undo it
+        b[lo + 44:lo + 52] = bytes(8)
+        b[lo + 60:lo + 68] = _UNDEF
+
+
+def _entry_rewritten(b, cuts, first: int, n: int, es: int) -> bool:
+    """Did the cut split a chunk entry that was already set? Entries are set once, so the one
+    being set had an unset old half and no committed row. The exception is a deflated chunk
+    rewritten while it fills (it moves): its entry holds committed rows, and is then lost."""
+    unset = _UNDEF + bytes(es - 8)
+    for cut in cuts:
+        i, k = divmod(cut - first, es)
+        nxt = first + (i + 1) * es
+        if (es > 8 and 0 <= i < n and k and b[cut:nxt] != unset[k:]
+                and (i == n - 1 or b[nxt:nxt + 8] == _UNDEF)):
+            return True
+    return False
+
+
+def _mend_group_header(b, messages, end: int, prefix: int, cuts) -> bool:
+    """A group's header is rewritten in layout steps only: a link is added in front of the NIL
+    message that fills the header, or a stage's KIND is restated. Drop a link the cut split
+    (it names what was being laid out) and restore the NIL; complete a split KIND."""
+    for kind, at, size, pos in messages:
+        if kind == 0x0C and b"KIND\0" in b[at + 8:at + 14]:
+            data = at + size - 9
+            for cut in (c for c in cuts if data < c < data + 9):
+                for v in (b"static", b"transient", b"eigen"):
+                    if v.ljust(9, b"\0").startswith(b[data:cut]):
+                        b[data:data + 9] = v.ljust(9, b"\0")
+        if kind not in (0x00, 0x06):
+            continue
+        cut = next((c for c in cuts if (pos < c < at + size if kind else pos <= c < at)), None)
+        # past the cut is the body of the old NIL, zeros (its own size when the cut is in the prefix)
+        if cut and not any(b[max(cut, pos + prefix):end]) and end - pos >= prefix:
+            b[pos:end] = b"\0" + (end - pos - prefix).to_bytes(2, "little") + bytes(end - pos - 3)
+            return True
+        target = _uint(b, at + size - 8) if cut and kind else None
+        if target is not None and b[target:target + 4] != b"OHDR":
+            return False
+    return bool(messages) and end - messages[-1][1] - messages[-1][2] < prefix
 
 
 def _streaming_results(stage_grp):
@@ -747,13 +1034,18 @@ def validate(path: str) -> list[str]:
     def err(msg: str) -> None:
         problems.append(msg)
 
-    with LadrunoReader(path) as r:
-        # WP-233: the validator checks CLOSED files. A killed run's file opens (the
-        # reader rule) and reads by the crash rule, but it is not conformant.
+    # WP-233: the validator checks CLOSED files. A killed run's file opens (the
+    # reader rule) and reads by the crash rule, but it is not conformant.
+    killed = ("FILE-KILLED: the superblock consistency flags are set (the writer was "
+              "killed, not closed); read it by the crash rule (schema §7b.2), do not "
+              "validate it")
+    try:
+        reader = LadrunoReader(path)
+    except StageLayoutKilledError:            # steps 3 and 4: only a repaired copy reads
+        return [killed]
+    with reader as r:
         if r.killed:
-            err("FILE-KILLED: the superblock consistency flags are set (the writer was "
-                "killed, not closed); read it by the crash rule (schema §7b.2), do not "
-                "validate it")
+            err(killed)
         info = r.info()
         if info.get("GENERATOR") != GENERATOR:
             err(f"INFO/GENERATOR must be {GENERATOR!r}, got {info.get('GENERATOR')!r}")
