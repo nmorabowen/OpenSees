@@ -25,7 +25,7 @@ updated: 2026-12-21
 >    stress can reach 9.
 > 3. The whole sequence is estimated at about **8x at 1 thread and 6x at 8 threads** on the
 >    3,360-shell wall.
-> 4. SIMD batching, matrix-free and GPU do not lead. Each has a low ceiling once 1 and 2 are done.
+> 4. SIMD batching, matrix-free, GPU and a cache-layout change alone do not lead. Each has a low ceiling once 1 and 2 are done.
 
 Every number below is marked **[M]** measured, **[E]** estimated from measurements, or **[C]** read
 from the code. All timings come from one busy laptop (Ryzen AI 7 PRO 350): the same run repeated on
@@ -145,6 +145,24 @@ to it, which leaves 8 + 1 reachable planes. The IMPL-EX pass also copies and ext
 **Solver share [M], ratio held.** 7 % at S (1 thread), 13 % at L (1 thread), 17 % at L (8 threads),
 21 % at XL (8 threads).
 
+**CPU cache [M].** Microseconds per element and call, ratio held, one pinned core, median of 5 runs. The
+9-shell wall needs about 1.5 MB; the machine has 1 MB of L2 per core and 16 MB of shared L3:
+
+| Call | 9 shells | 1,600 shells | Saved in cache |
+|---|---:|---:|---:|
+| update | 48 | 66 | 27 % |
+| residual | 20 | 32 | 39 % |
+| tangent | 59 | 73 | 19 % |
+| commit | 198 | 218 | 9 % |
+
+Weighted by the shares above, cache misses are about 18 % of the step at 1 thread **[E]**. The small walls
+are noisy (update at 9 shells ranged from 36 to 55 us). The cost is flat from 100 shells up. The effect at
+8 threads, where the cores share L3 and memory bandwidth, was not measured.
+
+The data is large and scattered: the process grows by 171 KB per shell, of which about 5.8 KB per concrete
+point **[M]**. Each point owns six 57-entry crack-plane vectors (2.7 KB), its own copy of both hardening
+laws, and a separate heap block for every `Vector` and `Matrix` member **[C]**.
+
 ## 4. How fast the concrete law could be
 
 Two scratch checks, neither of them OpenSees code:
@@ -156,7 +174,9 @@ Two scratch checks, neither of them OpenSees code:
 - **A plane-stress kernel** with the same steps (2x2 split, both laws, 9 planes with smoothing, next
   secant) took 0.31 us per point per step, plus 0.012 us per evaluation inside the step, on
   67,200 points of which 64 % were cracked **[M]**. It leaves out diagnostics, recorder outputs and
-  guards. This note plans on **1 us [E]**, against 18 us today.
+  guards. This note plans on **1 us [E]**, against 18 us today. Its state is 0.5 KB per point in one
+  contiguous block, about 11 times smaller than today, and the 67,200 points (34 MB) did not fit in
+  cache, so the timing already includes misses.
 
 ## 5. Ranked ideas
 
@@ -176,6 +196,7 @@ after item 3 the passes that item 4 removes are a larger share of the step.
 | 8 | SIMD batching of layers (260k) | concrete law after 3 | 1.07x (1.13x after 4) | not worth it | large | tolerance |
 | 9 | Matrix-free operator (260p, PR #1288) | factorization, solves, tangent | 1.6x at XL, 8T, if Krylov were free | likely a loss | large | tolerance |
 | 10 | GPU | as 8 and 9 | same limits | not before 4 | very large | tolerance |
+| 11 | Cache layout alone (same law, compact state) | cache misses, about 18 % at 1T | 1.2x / not measured | below 1.2x [E] | medium | byte-identical possible |
 
 **Projection for L [E].** ms per step at 1 thread: 4,431 as is, 2,509 after 1, about 1,660 after 2,
 about 980 after 3, about 560 after 4: about 8x. At 8 threads: 1,353 as is, 692 after 1, about 220
@@ -225,6 +246,11 @@ conditioned, and `260p` itself excludes quasi-static heterogeneous RC without a 
 Dropping one of the two factorizations (idea 4) takes half of that share with no Krylov solver.
 *Test that would reopen it:* a 3D-frame-and-wall building where factorization exceeds half the step
 after 4.
+
+**11. Cache layout.** Not worth a package of its own: item 3 brings most of it, by cutting the
+crack planes from 57 to 9 and keeping the point in one block. The hardening laws should be shared
+between points of equal characteristic length instead of copied. If item 3 is rejected, this is the
+fallback. *Cheapest test:* repeat the table above at 8 threads on the cluster node.
 
 **Tangent reuse does not pay here [M].** Driving S with an imposed displacement under `LoadControl`
 (a uniform step, no clock problem), KrylovNewton with the deck's reuse settings needed 145 iterations
