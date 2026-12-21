@@ -183,7 +183,8 @@
 //      the kernel sets N.etPrev from this step's drive. I: wt wc reach N.dwt N.dwc. P eta and implex are mode
 //      switches, 0 on every record, so the Duvaut-Lions and IMPL-EX paths are a coverage limit of this fixture; so is
 //      the crushed freeze (no record has wc >= omegaDead; the cracked tension cutoff is covered by one record, cls 10).
-//      P subIncrMode is IN (0 on every record: adaptive and refuse move the sub-incremented records); the Params
+//      P subIncrMode is IN (0 on every pick: adaptive and refuse move the sub-incremented records; 1 on the synthetic
+//      record WP-312 appended, F seq 7754 under -subIncr adaptive, the fixture's only failure, cls 6); the Params
 //      fields integrate() never sets are PINned to the kernel defaults (K::Params{}), maxSubIncr to its constant 10.
 //   5. K kind= is IN, but every changed kind is refused at load by its line shape (R -> F: its Z lines; C/F -> R: no
 //      Z trace): the R rows (C[1]@R, T[i]@R) prove the R replay reads the loop start and strain the C/F replay does not.
