@@ -1,6 +1,7 @@
 ---
 wp: WP-1342
 title: "An SWMR read of a killed HDF5 file can sleep for ever on one torn metadata block"
+pr: "#1408"
 date: 2026-12-21
 ---
 ### h5py hangs on a killed SWMR file: HDF5 retries a torn metadata block with a doubling sleep
