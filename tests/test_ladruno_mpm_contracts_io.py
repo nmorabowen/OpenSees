@@ -472,10 +472,20 @@ def _killed_run(tmp_path, wait):
 
 
 HERE_RT = REPO / "Ladruno_scripts" / "ladruno_recorder_tests"
+# every read the kill tests make in-process (WP-1342: the stalls of #1342 were in the DATA
+# and header reads, which a probe of `committed_outputs` alone did not cover)
 _PROBE_OPEN = """
-import sys, mpm_contracts as mc
+import sys, h5py, mpm_contracts as mc
 with mc.open_particle_file(sys.argv[1]) as f:
-    mc.committed_outputs(f["MODEL_STAGE[0]"])
+    T = mc.committed_outputs(f["MODEL_STAGE[0]"])
+    op = f["MODEL_STAGE[0]/RESULTS/ON_PARTICLES"]
+    rows = op["OFFSETS"][:T + 1][-1]
+    op["STEP"][:T], op["ID"][:rows]
+    for g in op.values():
+        if isinstance(g, h5py.Group):
+            g["DATA"][:rows]
+    for g in f["MODEL_STAGE[0]/RESULTS/ON_DOMAIN"].values():
+        g["DATA"][:T], g["STEP"][:T]
 """
 
 
@@ -653,7 +663,7 @@ def test_a_live_reader_does_not_disturb_the_writer(tmp_path, locking):
             with f:
                 outcomes["open"] += 1
                 time.sleep(0.002)             # hold it a moment, as a viewer would
-        o, _ = p.communicate()
+        o, _ = p.communicate(timeout=_killrun.REAP_S)   # it has exited: bounded all the same
     e = err.read_text()
     assert "DONE" in o, e[-3000:]
     assert "ERROR" not in e and "Permission denied" not in e, e[-3000:]

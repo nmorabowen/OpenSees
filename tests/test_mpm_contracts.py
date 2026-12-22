@@ -21,6 +21,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mpm_contract_fixtures as fx  # noqa: E402
 import mpm_contracts as mc  # noqa: E402
+import _killrun  # noqa: E402
 
 lf = mc.lf
 DOC = Path(__file__).resolve().parents[1] / "Ladruno_implementation" / "232a_mpm_contracts.md"
@@ -776,14 +777,15 @@ def test_the_reader_rule_opens_a_killed_swmr_file(tmp_path):
     p = tmp_path / "killed.h5"
     env = dict(os.environ)
     env.pop("HDF5_USE_FILE_LOCKING", None)
-    w = subprocess.Popen([sys.executable, "-c", _SWMR_CHILD, str(p)], stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True, env=env)
-    try:
-        assert "GO" in w.stdout.readline()
-        time.sleep(0.5)
-    finally:
-        w.kill()
-        w.wait()
+    err = tmp_path / "killed.err"
+    with open(err, "w") as fe:
+        w = subprocess.Popen([sys.executable, "-c", _SWMR_CHILD, str(p)], stdout=subprocess.PIPE,
+                             stderr=fe, stdin=subprocess.DEVNULL, text=True, env=env)
+        try:
+            _killrun.wait_for_line(w, "GO", err)
+            time.sleep(0.5)
+        finally:
+            _killrun.kill_and_reap(w, stderr_path=err)
     with pytest.raises(OSError, match="already open for write"):
         h5py.File(p, "r")
     with mc.open_particle_file(p) as f:
@@ -795,6 +797,44 @@ def test_the_reader_rule_opens_a_killed_swmr_file(tmp_path):
         f.swmr_mode = True
     with mc.open_particle_file(q) as f:
         assert not f.swmr_mode
+
+
+_READ_TORN = """
+import sys, mpm_contracts as mc
+with mc.open_particle_file(sys.argv[1]) as f:
+    assert f.swmr_mode
+    try:
+        f["D"][...]
+    except (KeyError, OSError) as e:
+        print(e)
+"""
+
+
+def test_a_torn_metadata_block_is_refused_not_retried_for_ever(tmp_path):
+    """WP-1342 (#1342): a SIGKILL inside a write that crosses a page leaves a metadata block
+    whose checksum never matches. With HDF5's default 100 attempts (each sleep twice the
+    last) the SWMR read never returns; the reader rule's open caps them, so it raises.
+    Read in a subprocess: without the cap this fails at the probe's deadline."""
+    import shutil
+    p, q = tmp_path / "live.h5", tmp_path / "torn.h5"
+    with h5py.File(p, "w", libver="latest", locking=False) as f:
+        d = f.create_dataset("D", data=np.arange(16), maxshape=(None,), chunks=(16,))
+        at = h5py.h5o.get_info(d.id).addr
+        f.swmr_mode = True
+        f.flush()
+        shutil.copyfile(p, q)                       # what a kill leaves: flags 0x05
+    raw = bytearray(q.read_bytes())
+    assert raw[at:at + 4] == b"OHDR" and lf.superblock_flags(q) == 0x05
+    flags = raw[at + 5]                             # v2 object header: find its checksum
+    size_at = at + 6 + (16 if flags & 0x20 else 0) + (4 if flags & 0x10 else 0)
+    width = 1 << (flags & 3)
+    end = size_at + width + int.from_bytes(raw[size_at:size_at + width], "little")
+    assert lf.lookup3(bytes(raw[at:end])) == int.from_bytes(raw[end:end + 4], "little")
+    raw[end] ^= 0xFF
+    q.write_bytes(raw)
+    out = _killrun.probe_read(_READ_TORN, q, paths=[Path(__file__).resolve().parent],
+                              what="read of a torn metadata block")
+    assert "incorrect metadata checksum" in out, out
 
 
 def _layout_killed(path, extra_eoa=0, last_stage_partial=False, first_stage_broken=False):

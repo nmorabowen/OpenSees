@@ -169,7 +169,10 @@ except lf.StageLayoutKilledError:
     lf.repair_copy(sys.argv[1], sys.argv[1] + ".probe")
     f = h5py.File(sys.argv[1] + ".probe", "r")
 with f:
-    lf.stage_report(f)
+    for r in lf.stage_report(f):              # every read the test makes (WP-1342)
+        if r.get("committed"):
+            for g in lf._streaming_results(f[r["stage"]]):
+                [g[ds][:r["committed"]] for ds in ("DATA", "TIME", "STEP")]
 """
 
 
