@@ -31,14 +31,17 @@
 // ReinforcingSteel::Buckled_stress_Dhakal(ess, fss) but works in engineering
 // strain on a generic wrapped bar (ReinforcingSteel works in log strain on its
 // own monolithic backbone), and re-implements the cyclic bookkeeping with its
-// own minimal state (an ε_max anchor) instead of the ReinforcingSteel
+// own minimal state (an ε_max anchor and one ratio) instead of the ReinforcingSteel
 // branch-state machine. The consistent tangent is analytic (product rule)
 // rather than finite-differenced.
+//
+// Cyclic rule (WP-1423, ADR 14 section 10): sigma = r*sigma_bare with r in [0,1] on
+// every branch, so the wrapper never returns more tension than the bare bar.
 //
 // Written: N. Mora-Bowen (Ladruno), 2026.
 
 #include <LadrunoRebarBuckling.h>
-#include <LadrunoRebarBucklingKernel.h>   // WP-264: the GA factor, templated (dfactor/deps by Dual<1>)
+#include <LadrunoRebarBucklingKernel.h>   // the GA factor (WP-264) and the cyclic interpolations (WP-1423), templated
 #include <UniaxialMaterial.h>
 #include <Vector.h>
 #include <ID.h>
@@ -220,14 +223,13 @@ void* OPS_LadrunoRebarBuckling(void)
     CmaxTenStrain = CmaxTenStress = CfStarL = 0.0; CfStarLcross = LRB_INVALID;  \
     TmaxTenStrain = TmaxTenStress = TfStarL = 0.0; TfStarLcross = LRB_INVALID;  \
     Cbranch = Tbranch = BR_PASS;                                                \
-    Cstrain = Cstress = Cg = Cg_law = Cenergy = 0.0; Cr = 1.0;                  \
-    Ce_rev = Cs_rev = Ce_cross_rs = Cf_bare_cross = CL_rs = 0.0;                \
-    Ce_reentry = LRB_INVALID; Cg_law_reentry = Cg_reentry = 0.0;               \
-    Ce_bow = LRB_INVALID; Cg_bow = 0.0;                                         \
-    Tg = Tg_law = 0.0;                                                          \
-    Te_rev = Ts_rev = Te_cross_rs = Tf_bare_cross = TL_rs = 0.0;                \
-    Te_reentry = LRB_INVALID; Tg_law_reentry = Tg_reentry = 0.0;               \
-    Te_bow = LRB_INVALID; Tg_bow = 0.0;                                         \
+    Cstrain = Cstress = Cenergy = 0.0; Cr = 1.0;                                \
+    Ce_rev = Ce_cross_rs = Ce_start = 0.0; Cr_rev = 1.0;                        \
+    Ce_reentry = LRB_INVALID; Cr_reentry = 1.0;                                 \
+    Ce_bow = LRB_INVALID; Cr_bow = 1.0;                                         \
+    Te_rev = Te_cross_rs = Te_start = 0.0; Tr_rev = 1.0;                        \
+    Te_reentry = LRB_INVALID; Tr_reentry = 1.0;                                 \
+    Te_bow = LRB_INVALID; Tr_bow = 1.0;                                         \
     Tstrain = Tstress = 0.0; Tr = 1.0;                                          \
   } while (0)
 
@@ -252,14 +254,6 @@ LadrunoRebarBuckling::LadrunoRebarBuckling(int tag, UniaxialMaterial& bar,
   LRB_INIT_STATE();
   Ttangent = (theBar != 0) ? theBar->getInitialTangent() : E;
   Ctangent = Ttangent;
-}
-
-// The "reduction" readout sigma/sigma_bare. It has no meaning while sigma_bare passes
-// through zero with a raise held (the ratio is arbitrarily large and changes sign), so
-// below 1 % of fy it reports 1. Readout only: nothing in the response uses it.
-static inline double lrbReduction(double sigma, double sBare, double fy)
-{
-  return (fabs(sBare) > 1.0e-2 * fabs(fy) && sBare != 0.0) ? sigma / sBare : 1.0;
 }
 
 LadrunoRebarBuckling::LadrunoRebarBuckling()
@@ -405,8 +399,8 @@ void LadrunoRebarBuckling::applyBucklingGA(double eps, double sBare, double kBar
 
 // ===========================================================================
 //  lawV1 -- the v1 monotonic buckling-law value (dispatch DM/GA), into (sig,tan).
-//  This is the "g_law" source: g_law = sBare - sig. For the identity/pre-onset
-//  region it returns (sBare,kBare) so g_law = 0. Mutates the fStarL cache only.
+//  For the identity/pre-onset region it returns (sBare,kBare). Mutates the fStarL
+//  cache only.
 // ===========================================================================
 void LadrunoRebarBuckling::lawV1(double eps, double sBare, double kBare,
                                  double& sig, double& tan)
@@ -418,7 +412,7 @@ void LadrunoRebarBuckling::lawV1(double eps, double sBare, double kBare,
 }
 
 // ===========================================================================
-//  computeLrs -- the re-straightening span (DECISION 3, §9.4), mode-selected.
+//  computeLrs -- the re-straightening span (DECISION 3, section 9.4), mode-selected.
 // ===========================================================================
 double LadrunoRebarBuckling::computeLrs(double e_rev, double e_cross_rs) const
 {
@@ -433,6 +427,17 @@ double LadrunoRebarBuckling::computeLrs(double e_rev, double e_cross_rs) const
   // RS_C: fraction of the compressive excursion, floored at eY
   double span = restraightenC * fabs(e_rev - e_cross_rs);
   return (span > eY) ? span : eY;
+}
+
+// ===========================================================================
+//  straightenStart -- the window [e_start, e_cross_rs] ends at the anchor crossing
+//  and cannot start before the reversal. With no usable span (GA without -fy has
+//  eY = 0) it is the whole way back.
+// ===========================================================================
+double LadrunoRebarBuckling::straightenStart(double e_rev, double e_cross_rs) const
+{
+  const double start = e_cross_rs - this->computeLrs(e_rev, e_cross_rs);
+  return (start > e_rev && start < e_cross_rs) ? start : e_rev;
 }
 
 // ===========================================================================
@@ -456,104 +461,86 @@ bool LadrunoRebarBuckling::onsetReached(double eps, double e_cross_live) const
 void LadrunoRebarBuckling::copyCommittedToTrial(void)
 {
   Tbranch        = Cbranch;
-  Te_rev         = Ce_rev;        Ts_rev         = Cs_rev;
-  Te_cross_rs    = Ce_cross_rs;   Tf_bare_cross  = Cf_bare_cross;
-  TL_rs          = CL_rs;
-  Te_reentry     = Ce_reentry;    Tg_law_reentry = Cg_law_reentry;
-  Tg_reentry     = Cg_reentry;
-  Te_bow         = Ce_bow;        Tg_bow         = Cg_bow;
+  Te_rev         = Ce_rev;        Tr_rev         = Cr_rev;
+  Te_cross_rs    = Ce_cross_rs;   Te_start       = Ce_start;
+  Te_reentry     = Ce_reentry;    Tr_reentry     = Cr_reentry;
+  Te_bow         = Ce_bow;        Tr_bow         = Cr_bow;
   TmaxTenStrain  = CmaxTenStrain; TmaxTenStress  = CmaxTenStress;
   TfStarL        = CfStarL;       TfStarLcross   = CfStarLcross;
 }
 
 // ---------------------------------------------------------------------------
-//  BUCKLING branch:  sigma = sBare - g,  g in [0, g_law].
-//   no carry  : g = g_law  (=> sigma = sigma_v1, BIT-IDENTICAL v1, tangent k_v1)
-//   carry     : g = g_law - Delta*(1 - S(phi)),  Delta = Cg_law_reentry - Cg_reentry,
-//               phi = (g_law - Cg_law_reentry)/(Cg_bow - Cg_law_reentry), S = smoothstep,
-//               re-merging onto g_law at the deepest committed buckle e_bow (phi=1).
+//  PASS branch: the bare bar. The bar is straight, so the episode is forgotten.
+// ---------------------------------------------------------------------------
+void LadrunoRebarBuckling::passBranch(double sBare, double kBare)
+{
+  Tbranch = BR_PASS;
+  Tstress = sBare; Ttangent = kBare; Tr = 1.0;
+  Te_reentry = LRB_INVALID;
+  Te_bow = LRB_INVALID; Tr_bow = 1.0;
+}
+
+// ---------------------------------------------------------------------------
+//  BUCKLING branch.
+//   law       : in compression the monotonic law, sBare + raise, capped at zero: a
+//               bar whose straight twin is still in compression pulls on nothing.
+//               With the straight twin in tension (a Bauschinger curve crosses zero
+//               beyond e_cross) the bow limits the bar there too, at the law's ratio
+//               at the deepest bow (1 when it never bowed).
+//   no carry  : sigma = law (bits and tangent of the monotonic law).
+//   carry     : after a partial straightening, sigma = w*r_reentry*sBare + (1-w)*law,
+//               w from 1 at the re-entry to 0 at the deepest bow (kernel), from where
+//               the law is followed again.
+//  Every term lies between 0 and sBare in tension, so sigma does.
 // ---------------------------------------------------------------------------
 void LadrunoRebarBuckling::bucklingBranch(double eps, double sBare, double kBare,
-                                          double sigV1, double kV1)
+                                          double raise, double kLaw1)
 {
-  double g, tang;
-  const bool carry = (Te_reentry != LRB_INVALID);
+  Tbranch = BR_BUCKLING;
 
-  if (!carry) {
-    g    = Tg_law;                                 // exact v1 (g == g_law)
-    tang = kV1;
-  } else if (Te_bow == LRB_INVALID || eps <= Te_bow) {
-    // re-compressed to / beyond the deepest prior bow: re-merged onto the v1
-    // envelope (and the envelope extends below). Clear the carry.
-    g = Tg_law; tang = kV1; Te_reentry = LRB_INVALID;
+  double sLaw, kLaw, rLaw;
+  if (sBare >= 0.0) {
+    sLaw = Tr_bow * sBare; kLaw = Tr_bow * kBare; rLaw = Tr_bow;
+  } else if (sBare + raise > 0.0) {
+    sLaw = 0.0; kLaw = 0.0; rLaw = 0.0;
   } else {
-    // Carry: smoothstep the deficit in STRAIN from the carried value Tg_reentry
-    // (at Te_reentry) to the deepest-bow gap Tg_bow (at Te_bow), then follow v1
-    // beyond e_bow. Strain-based (NOT g_law-based) so it is C0 even when
-    // re-entry happens on the tension side where g_law == 0 but the bow deficit
-    // Tg_reentry > 0.  xi = 0 at re-entry, 1 at e_bow.
-    const double span = Te_reentry - Te_bow;       // > 0 (e_bow is more compressive)
-    if (span <= 1.0e-12) {
-      g = Tg_law; tang = kV1; Te_reentry = LRB_INVALID;
-    } else {
-      double xi = (Te_reentry - eps) / span;
-      if (xi < 0.0) xi = 0.0;
-      if (xi > 1.0) xi = 1.0;
-      const double S  = xi * xi * (3.0 - 2.0 * xi);    // smoothstep 3xi^2 - 2xi^3
-      const double Sp = 6.0 * xi * (1.0 - xi);         // dS/dxi
-      g = Tg_reentry + (Tg_bow - Tg_reentry) * S;
-      const double dg_deps = (Tg_bow - Tg_reentry) * Sp * (-1.0 / span);
-      tang = kBare - dg_deps;
-    }
+    sLaw = sBare + raise; kLaw = kLaw1; rLaw = sLaw / sBare;
   }
 
-  if (g < 0.0) g = 0.0;                             // raise above bare is non-negative
-  Tg       = g;
-  Tstress  = sBare + g;                             // sigma = sigma_bare + raise
-  Ttangent = tang;
-  Tr       = lrbReduction(Tstress, sBare, fy);
+  if (Te_reentry != LRB_INVALID && eps <= Te_bow)
+    Te_reentry = LRB_INVALID;                      // at / beyond the deepest bow: carry spent
+
+  if (Te_reentry == LRB_INVALID) {
+    Tstress = sLaw; Ttangent = kLaw; Tr = rLaw;
+  } else {
+    double w;
+    const double dw = ladruno_rebar_buckling::carryWeightDeriv(eps, Te_reentry, Te_bow, Te_cross_rs, &w);
+    const double sHeld = Tr_reentry * sBare;       // the ratio reached before the re-compression, held
+    Tstress  = w * sHeld + (1.0 - w) * sLaw;
+    Ttangent = w * (Tr_reentry * kBare) + (1.0 - w) * kLaw + dw * (sHeld - sLaw);
+    Tr       = w * Tr_reentry + (1.0 - w) * rLaw;
+  }
 
   // deepen the monotone bow envelope (the carry re-merge target)
   if (Te_bow == LRB_INVALID || eps < Te_bow) {
     Te_bow = eps;
-    Tg_bow = Tg_law;
+    if (sBare < 0.0) Tr_bow = rLaw;
   }
 }
 
 // ---------------------------------------------------------------------------
-//  RESTRAIGHTEN branch:  Phase 1 (elastic unload at k_rev) then Phase 2
-//  (smoothstep gap-close).  Uses the TRIAL episode latches (Te_rev/Ts_rev/
-//  Te_cross_rs/Tf_bare_cross/TL_rs), which are committed-derived.
+//  RESTRAIGHTEN branch: the bowed bar is pulled straight. r is held at r_rev up to
+//  e_start and climbs to 1 at e_cross_rs, where the bar is straight and follows the
+//  bare one. Uses the TRIAL episode latches, which are committed-derived.
 // ---------------------------------------------------------------------------
 void LadrunoRebarBuckling::restraightenBranch(double eps, double sBare, double kBare)
 {
-  // Track the LIVE bare curve plus a buckling raise g that is HELD on the
-  // compression side (no straightening yet) and DECAYED to 0 over TL_rs on the
-  // tension side (eps >= Te_cross_rs). g_rev = Ts_rev is the raise at reversal.
-  //   sigma = sigma_bare(eps) + g,   g in [0, g_rev].
-  const double g_rev = Ts_rev;
-  double g, tang;
-
-  if (eps < Te_cross_rs) {
-    // Phase 1 -- hold the raise, recover parallel to bare (yields with the bar)
-    g    = g_rev;
-    tang = kBare;
-  } else {
-    // Phase 2 -- tension-side straightening (smoothstep decay of the raise)
-    double q = (TL_rs > 0.0) ? (eps - Te_cross_rs) / TL_rs : 1.0;
-    if (q < 0.0) q = 0.0;
-    if (q > 1.0) q = 1.0;
-    const double B  = 1.0 - q * q * (3.0 - 2.0 * q);   // 1 - smoothstep, B(0)=1, B(1)=0
-    const double Bp = -6.0 * q * (1.0 - q);            // dB/dq
-    g    = g_rev * B;
-    tang = kBare + g_rev * Bp / ((TL_rs > 0.0) ? TL_rs : 1.0);
-  }
-
-  if (g < 0.0) g = 0.0;
-  Tg       = g;
-  Tstress  = sBare + g;
-  Ttangent = tang;
-  Tr = lrbReduction(Tstress, sBare, fy);
+  Tbranch = BR_RESTRAIGHTEN;
+  double r;
+  const double dr = ladruno_rebar_buckling::straightenRatioDeriv(eps, Te_rev, Tr_rev, Te_start, Te_cross_rs, &r);
+  Tstress  = r * sBare;
+  Ttangent = r * kBare + dr * sBare;
+  Tr       = r;
 }
 
 // ===========================================================================
@@ -588,8 +575,7 @@ int LadrunoRebarBuckling::setTrialStrain(double strain, double strainRate)
 
   // identity gate (B0): exact pass-through. DM also needs fy>0; GA does not.
   if (lsr <= 0.0 || E <= 0.0 || (model == MODEL_DM && fy <= 0.0)) {
-    Tstress = sBare; Ttangent = kBare; Tr = 1.0;
-    Tg = 0.0; Tg_law = 0.0; Tbranch = BR_PASS;
+    this->passBranch(sBare, kBare);
     return res;
   }
 
@@ -598,66 +584,53 @@ int LadrunoRebarBuckling::setTrialStrain(double strain, double strainRate)
   const double dEps = strain - Cstrain;
   const double e_cross_live = TmaxTenStrain - TmaxTenStress / E;
 
-  // v1 law value (g_law source), always evaluated. g is the RAISE of the
-  // buckled stress ABOVE bare: g = sigma - sigma_bare >= 0 (buckling reduces the
-  // compressive magnitude, i.e. raises sigma toward 0). So g_law = sigma_v1 - sBare.
+  // the monotonic law, always evaluated, as a RAISE of the stress above bare (buckling
+  // reduces the compressive magnitude, i.e. raises sigma toward 0).
   double sigV1, kV1;
   this->lawV1(strain, sBare, kBare, sigV1, kV1);
-  Tg_law = sigV1 - sBare;
-  if (Tg_law < 0.0) {
+  double raise = sigV1 - sBare;
+  if (raise < 0.0) {
     // the law sits below bare and the raise is clamped, so sigma = sBare: its
     // tangent must be the bare one too, not the law's.
-    Tg_law = 0.0;
-    sigV1  = sBare;
-    kV1    = kBare;
+    raise = 0.0;
+    kV1   = kBare;
   }
 
   if (Cbranch == BR_PASS) {
-    if (this->onsetReached(strain, e_cross_live)) {
-      Tbranch = BR_BUCKLING;
-      Te_reentry = LRB_INVALID;                    // virgin buckle: no carry
-      this->bucklingBranch(strain, sBare, kBare, sigV1, kV1);
-    } else {
-      Tbranch = BR_PASS;
-      Tstress = sBare; Ttangent = kBare; Tr = 1.0; Tg = 0.0;
-    }
+    if (this->onsetReached(strain, e_cross_live))
+      this->bucklingBranch(strain, sBare, kBare, raise, kV1);     // virgin buckle: no bow, no carry
+    else
+      this->passBranch(sBare, kBare);
   }
   else if (Cbranch == BR_BUCKLING) {
     if (dEps > tol) {
-      // reversal -> RESTRAIGHTEN: latch the episode from committed state.
-      // Ts_rev holds h_rev = the RAISE (sigma - sigma_bare) at the reversal,
-      // which is exactly the committed g (Cg). The straighten-start Te_cross_rs
-      // is the frozen tensile anchor crossing; the raise is held until then,
-      // then decayed to 0 over TL_rs. (No elastic-line probe is needed.)
-      Tbranch        = BR_RESTRAIGHTEN;
-      Te_rev         = Cstrain;
-      Ts_rev         = Cg;                         // h_rev = committed raise at reversal
-      Te_cross_rs    = CmaxTenStrain - CmaxTenStress / E;
-      TL_rs          = this->computeLrs(Te_rev, Te_cross_rs);
-      Tf_bare_cross  = 0.0;                        // reserved (elastic-line probe removed)
-      Te_reentry     = LRB_INVALID;                // leaving any carry
-      this->restraightenBranch(strain, sBare, kBare);
+      // reversal -> RESTRAIGHTEN, from the committed state.
+      if (Ce_reentry == LRB_INVALID) {
+        // from the deepest bow: place the straightening window. A reversal inside a carry
+        // keeps the window of its episode, so strain jitter cannot move it.
+        Te_cross_rs = CmaxTenStrain - CmaxTenStress / E;
+        Te_start    = this->straightenStart(Cstrain, Te_cross_rs);
+      }
+      Te_rev     = Cstrain;
+      Tr_rev     = Cr;
+      Te_reentry = LRB_INVALID;                    // leaving any carry
+      if (strain >= Te_cross_rs)
+        this->passBranch(sBare, kBare);
+      else
+        this->restraightenBranch(strain, sBare, kBare);
     } else {
-      Tbranch = BR_BUCKLING;
-      this->bucklingBranch(strain, sBare, kBare, sigV1, kV1);
+      this->bucklingBranch(strain, sBare, kBare, raise, kV1);
     }
   }
   else { // Cbranch == BR_RESTRAIGHTEN
-    const double q = (CL_rs > 0.0) ? (strain - Ce_cross_rs) / CL_rs : 1.0;
-    if (q >= 1.0) {
-      // fully straightened -> PASS (bow gone: reset the episode + envelope)
-      Tbranch = BR_PASS;
-      Tstress = sBare; Ttangent = kBare; Tr = 1.0; Tg = 0.0;
-      Te_reentry = LRB_INVALID; Te_bow = LRB_INVALID; Tg_bow = 0.0;
+    if (strain >= Ce_cross_rs) {
+      this->passBranch(sBare, kBare);              // straight again
     } else if (dEps < -tol) {
-      // re-compress before completion -> BUCKLING with residual-gap carry
-      Tbranch        = BR_BUCKLING;
-      Te_reentry     = Cstrain;
-      Tg_law_reentry = Cg_law;
-      Tg_reentry     = Cg;
-      this->bucklingBranch(strain, sBare, kBare, sigV1, kV1);
+      // re-compressed before it was straight -> BUCKLING, carrying the ratio reached
+      Te_reentry = Cstrain;
+      Tr_reentry = Cr;
+      this->bucklingBranch(strain, sBare, kBare, raise, kV1);
     } else {
-      Tbranch = BR_RESTRAIGHTEN;
       this->restraightenBranch(strain, sBare, kBare);
     }
   }
@@ -698,14 +671,10 @@ int LadrunoRebarBuckling::commitState(void)
   Cstress       = Tstress;
   Ctangent      = Ttangent;
   Cr            = Tr;
-  Cg            = Tg;
-  Cg_law        = Tg_law;
-  Ce_rev        = Te_rev;        Cs_rev         = Ts_rev;
-  Ce_cross_rs   = Te_cross_rs;   Cf_bare_cross  = Tf_bare_cross;
-  CL_rs         = TL_rs;
-  Ce_reentry    = Te_reentry;    Cg_law_reentry = Tg_law_reentry;
-  Cg_reentry    = Tg_reentry;
-  Ce_bow        = Te_bow;        Cg_bow         = Tg_bow;
+  Ce_rev        = Te_rev;        Cr_rev         = Tr_rev;
+  Ce_cross_rs   = Te_cross_rs;   Ce_start       = Te_start;
+  Ce_reentry    = Te_reentry;    Cr_reentry     = Tr_reentry;
+  Ce_bow        = Te_bow;        Cr_bow         = Tr_bow;
   return (theBar != 0) ? theBar->commitState() : 0;
 }
 
@@ -720,14 +689,10 @@ int LadrunoRebarBuckling::revertToLastCommit(void)
   Tstress       = Cstress;
   Ttangent      = Ctangent;
   Tr            = Cr;
-  Tg            = Cg;
-  Tg_law        = Cg_law;
-  Te_rev        = Ce_rev;        Ts_rev         = Cs_rev;
-  Te_cross_rs   = Ce_cross_rs;   Tf_bare_cross  = Cf_bare_cross;
-  TL_rs         = CL_rs;
-  Te_reentry    = Ce_reentry;    Tg_law_reentry = Cg_law_reentry;
-  Tg_reentry    = Cg_reentry;
-  Te_bow        = Ce_bow;        Tg_bow         = Cg_bow;
+  Te_rev        = Ce_rev;        Tr_rev         = Cr_rev;
+  Te_cross_rs   = Ce_cross_rs;   Te_start       = Ce_start;
+  Te_reentry    = Ce_reentry;    Tr_reentry     = Cr_reentry;
+  Te_bow        = Ce_bow;        Tr_bow         = Cr_bow;
   return (theBar != 0) ? theBar->revertToLastCommit() : 0;
 }
 
@@ -756,24 +721,18 @@ UniaxialMaterial* LadrunoRebarBuckling::getCopy(void)
   theCopy->Cstrain       = Cstrain;        theCopy->Cstress       = Cstress;
   theCopy->Ctangent      = Ctangent;       theCopy->Cr            = Cr;
   theCopy->Cenergy       = Cenergy;
-  theCopy->Cg            = Cg;             theCopy->Cg_law        = Cg_law;
-  theCopy->Ce_rev        = Ce_rev;         theCopy->Cs_rev        = Cs_rev;
-  theCopy->Ce_cross_rs   = Ce_cross_rs;    theCopy->Cf_bare_cross = Cf_bare_cross;
-  theCopy->CL_rs         = CL_rs;
-  theCopy->Ce_reentry    = Ce_reentry;     theCopy->Cg_law_reentry= Cg_law_reentry;
-  theCopy->Cg_reentry    = Cg_reentry;
-  theCopy->Ce_bow        = Ce_bow;         theCopy->Cg_bow        = Cg_bow;
+  theCopy->Ce_rev        = Ce_rev;         theCopy->Cr_rev        = Cr_rev;
+  theCopy->Ce_cross_rs   = Ce_cross_rs;    theCopy->Ce_start      = Ce_start;
+  theCopy->Ce_reentry    = Ce_reentry;     theCopy->Cr_reentry    = Cr_reentry;
+  theCopy->Ce_bow        = Ce_bow;         theCopy->Cr_bow        = Cr_bow;
   // trial twins
   theCopy->TmaxTenStrain = TmaxTenStrain;  theCopy->TmaxTenStress = TmaxTenStress;
   theCopy->TfStarL       = TfStarL;        theCopy->TfStarLcross  = TfStarLcross;
   theCopy->Tbranch       = Tbranch;
-  theCopy->Tg            = Tg;             theCopy->Tg_law        = Tg_law;
-  theCopy->Te_rev        = Te_rev;         theCopy->Ts_rev        = Ts_rev;
-  theCopy->Te_cross_rs   = Te_cross_rs;    theCopy->Tf_bare_cross = Tf_bare_cross;
-  theCopy->TL_rs         = TL_rs;
-  theCopy->Te_reentry    = Te_reentry;     theCopy->Tg_law_reentry= Tg_law_reentry;
-  theCopy->Tg_reentry    = Tg_reentry;
-  theCopy->Te_bow        = Te_bow;         theCopy->Tg_bow        = Tg_bow;
+  theCopy->Te_rev        = Te_rev;         theCopy->Tr_rev        = Tr_rev;
+  theCopy->Te_cross_rs   = Te_cross_rs;    theCopy->Te_start      = Te_start;
+  theCopy->Te_reentry    = Te_reentry;     theCopy->Tr_reentry    = Tr_reentry;
+  theCopy->Te_bow        = Te_bow;         theCopy->Tr_bow        = Tr_bow;
   theCopy->Tstrain       = Tstrain;        theCopy->Tstress       = Tstress;
   theCopy->Ttangent      = Ttangent;       theCopy->Tr            = Tr;
 
@@ -783,10 +742,11 @@ UniaxialMaterial* LadrunoRebarBuckling::getCopy(void)
 // ===========================================================================
 //  parallel
 // ===========================================================================
-// Serialization schema version (v1 was implicitly 1, 11-wide Vector + 3-wide ID;
-// v2 writes 2, with the version in dataID(3) -- NOT data(0), which holds model).
-static const int LRB_SCHEMA_VERSION = 2;
-static const int LRB_DATA_LEN       = 31;   // v2 Vector width
+// Serialization schema version, in dataID(3), read before the Vector (v1: 11-wide Vector + 3-wide ID;
+// v2: 31-wide, the additive raise; v3, WP-1423: the ratio state). A state written by an older build has no
+// meaning under the new cyclic rule, so recvSelf refuses it.
+static const int LRB_SCHEMA_VERSION = 3;
+static const int LRB_DATA_LEN       = 27;   // v3 Vector width
 
 int LadrunoRebarBuckling::sendSelf(int cTag, Channel& theChannel)
 {
@@ -814,15 +774,14 @@ int LadrunoRebarBuckling::sendSelf(int cTag, Channel& theChannel)
   data(5)  = CmaxTenStrain; data(6) = CmaxTenStress;
   data(7)  = CfStarL;      data(8)  = CfStarLcross;
   data(9)  = gaReduction;  data(10) = gaFsuFrac;
-  // 11.. : v2 additions
+  // 11.. : cyclic (v3)
   data(11) = restraightenMode;  data(12) = restraightenC;
   data(13) = Cbranch;      data(14) = Cstrain;      data(15) = Cstress;
-  data(16) = Cg;           data(17) = Cg_law;
-  data(18) = Ce_rev;       data(19) = Cs_rev;       data(20) = Ce_cross_rs;
-  data(21) = Cf_bare_cross; data(22) = CL_rs;
-  data(23) = Ce_reentry;   data(24) = Cg_law_reentry; data(25) = Cg_reentry;
-  data(26) = Ce_bow;       data(27) = Cg_bow;
-  data(28) = Ctangent;     data(29) = Cr;           data(30) = Cenergy;
+  data(16) = Ctangent;     data(17) = Cr;           data(18) = Cenergy;
+  data(19) = Ce_rev;       data(20) = Cr_rev;
+  data(21) = Ce_cross_rs;  data(22) = Ce_start;
+  data(23) = Ce_reentry;   data(24) = Cr_reentry;
+  data(25) = Ce_bow;       data(26) = Cr_bow;
   if (theChannel.sendVector(dbTag, cTag, data) < 0) {
     opserr << "LadrunoRebarBuckling::sendSelf - failed to send Vector\n";
     return -2;
@@ -843,7 +802,7 @@ int LadrunoRebarBuckling::recvSelf(int cTag, Channel& theChannel,
   static thread_local ID dataID(4);
   if (theChannel.recvID(dbTag, cTag, dataID) < 0) {
     opserr << "LadrunoRebarBuckling::recvSelf - failed to recv ID "
-           << "(a v1 3-wide stream is not readable by this v2 build)\n";
+           << "(a v1 3-wide stream is not readable by this build)\n";
     return -1;
   }
   this->setTag(int(dataID(0)));
@@ -851,7 +810,8 @@ int LadrunoRebarBuckling::recvSelf(int cTag, Channel& theChannel,
   const int version = int(dataID(3));
   if (version != LRB_SCHEMA_VERSION) {
     opserr << "LadrunoRebarBuckling::recvSelf - unsupported serialization version "
-           << version << " (need " << LRB_SCHEMA_VERSION << ")\n";
+           << version << " (need " << LRB_SCHEMA_VERSION
+           << "; a state written before WP-1423 cannot be continued)\n";
     return -3;
   }
 
@@ -879,23 +839,21 @@ int LadrunoRebarBuckling::recvSelf(int cTag, Channel& theChannel,
   CfStarL       = data(7); CfStarLcross  = data(8);
   gaReduction   = data(9); gaFsuFrac     = data(10);
   restraightenMode = int(data(11)); restraightenC = data(12);
-  Cbranch = int(data(13)); Cstrain = data(14);       Cstress = data(15);
-  Cg      = data(16);      Cg_law  = data(17);
-  Ce_rev  = data(18);      Cs_rev  = data(19);        Ce_cross_rs = data(20);
-  Cf_bare_cross = data(21); CL_rs  = data(22);
-  Ce_reentry = data(23);   Cg_law_reentry = data(24); Cg_reentry = data(25);
-  Ce_bow  = data(26);      Cg_bow  = data(27);
-  Ctangent = data(28);     Cr      = data(29);       Cenergy = data(30);
+  Cbranch    = int(data(13)); Cstrain    = data(14);  Cstress = data(15);
+  Ctangent   = data(16);      Cr         = data(17);  Cenergy = data(18);
+  Ce_rev     = data(19);      Cr_rev     = data(20);
+  Ce_cross_rs = data(21);     Ce_start   = data(22);
+  Ce_reentry = data(23);      Cr_reentry = data(24);
+  Ce_bow     = data(25);      Cr_bow     = data(26);
 
   // trial = committed
   TmaxTenStrain = CmaxTenStrain; TmaxTenStress = CmaxTenStress;
   TfStarL = CfStarL;             TfStarLcross  = CfStarLcross;
   Tbranch = Cbranch;
-  Tg = Cg;                       Tg_law = Cg_law;
-  Te_rev = Ce_rev;               Ts_rev = Cs_rev;
-  Te_cross_rs = Ce_cross_rs;     Tf_bare_cross = Cf_bare_cross;  TL_rs = CL_rs;
-  Te_reentry = Ce_reentry;       Tg_law_reentry = Cg_law_reentry; Tg_reentry = Cg_reentry;
-  Te_bow = Ce_bow;               Tg_bow = Cg_bow;
+  Te_rev = Ce_rev;               Tr_rev = Cr_rev;
+  Te_cross_rs = Ce_cross_rs;     Te_start = Ce_start;
+  Te_reentry = Ce_reentry;       Tr_reentry = Cr_reentry;
+  Te_bow = Ce_bow;               Tr_bow = Cr_bow;
   Tstrain = Cstrain; Tstress = Cstress; Ttangent = Ctangent; Tr = Cr;
 
   if (theBar->recvSelf(cTag, theChannel, theBroker) < 0) {
@@ -945,10 +903,9 @@ void LadrunoRebarBuckling::Print(OPS_Stream& s, int flag)
   if (restraightenMode == RS_C) s << " (c=" << restraightenC << ")";
   s << "  branch: " << brName << endln;
   if (Cbranch != BR_PASS)
-    s << "    g=" << Cg << "  g_law=" << Cg_law
-      << "  e_rev=" << Ce_rev << "  s_rev=" << Cs_rev
-      << "  e_cross_rs=" << Ce_cross_rs << "  L_rs=" << CL_rs
-      << "  e_bow=" << Ce_bow << endln;
+    s << "    r=" << Cr << "  e_rev=" << Ce_rev << "  r_rev=" << Cr_rev
+      << "  e_start=" << Ce_start << "  e_cross_rs=" << Ce_cross_rs
+      << "  e_bow=" << Ce_bow << "  r_bow=" << Cr_bow << endln;
   s << "  wrapped material:" << endln;
   theBar->Print(s, flag);
 }
