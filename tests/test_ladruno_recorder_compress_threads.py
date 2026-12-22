@@ -196,7 +196,7 @@ def test_a_killed_async_run_reads_by_the_rule(tmp_path):
         lf.repair_copy(out, rep)
         f = h5py.File(rep, "r")
     with f:
-        report = lf.stage_report(f)
+        report = lf.stage_report(f, swmr_armed=(lf.superblock_flags(out) == 0x05))
         n = report[0]["committed"]
         assert n >= 50 - 8, report           # at most the in-flight rows behind the kill
         ref = str(tmp_path / "ref.ladruno")

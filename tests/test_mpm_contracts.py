@@ -801,20 +801,20 @@ def test_the_reader_rule_opens_a_killed_swmr_file(tmp_path):
 
 _READ_TORN = """
 import sys, mpm_contracts as mc
-with mc.open_particle_file(sys.argv[1]) as f:
-    assert f.swmr_mode
-    try:
-        f["D"][...]
-    except (KeyError, OSError) as e:
-        print(e)
+try:
+    mc.open_particle_file(sys.argv[1])
+except mc.TornBlockError as e:
+    print(e)
 """
 
 
 def test_a_torn_metadata_block_is_refused_not_retried_for_ever(tmp_path):
     """WP-1342 (#1342): a SIGKILL inside a write that crosses a page leaves a metadata block
     whose checksum never matches. With HDF5's default 100 attempts (each sleep twice the
-    last) the SWMR read never returns; the reader rule's open caps them, so it raises.
-    Read in a subprocess: without the cap this fails at the probe's deadline."""
+    last) the SWMR read never returns; the reader rule's open caps them, so it raises
+    (since WP-1406 the open itself, which names the torn object and the recovery:
+    test_ladruno_torn_block.py). In a subprocess: without the cap this fails at the
+    probe's deadline."""
     import shutil
     p, q = tmp_path / "live.h5", tmp_path / "torn.h5"
     with h5py.File(p, "w", libver="latest", locking=False) as f:
@@ -834,7 +834,7 @@ def test_a_torn_metadata_block_is_refused_not_retried_for_ever(tmp_path):
     q.write_bytes(raw)
     out = _killrun.probe_read(_READ_TORN, q, paths=[Path(__file__).resolve().parent],
                               what="read of a torn metadata block")
-    assert "incorrect metadata checksum" in out, out
+    assert "metadata block of /D (incorrect metadata checksum)" in out, out
 
 
 def _layout_killed(path, extra_eoa=0, last_stage_partial=False, first_stage_broken=False):

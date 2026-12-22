@@ -476,7 +476,13 @@ HERE_RT = REPO / "Ladruno_scripts" / "ladruno_recorder_tests"
 # and header reads, which a probe of `committed_outputs` alone did not cover)
 _PROBE_OPEN = """
 import sys, h5py, mpm_contracts as mc
-with mc.open_particle_file(sys.argv[1]) as f:
+src, dst = sys.argv[1], sys.argv[1] + ".probe"
+try:
+    f = mc.open_particle_file(src)
+except mc.TornBlockError:                                  # step 4 (WP-1406): a copy
+    mc.recover_particle_file(src, dst)
+    f = h5py.File(dst, "r")
+with f:
     T = mc.committed_outputs(f["MODEL_STAGE[0]"])
     op = f["MODEL_STAGE[0]/RESULTS/ON_PARTICLES"]
     rows = op["OFFSETS"][:T + 1][-1]
@@ -487,6 +493,19 @@ with mc.open_particle_file(sys.argv[1]) as f:
     for g in f["MODEL_STAGE[0]/RESULTS/ON_DOMAIN"].values():
         g["DATA"][:T], g["STEP"][:T]
 """
+
+
+def _open_killed(out):
+    """The killed file by the reader rule: itself, or its repaired copy when the kill tore a
+    metadata block (step 4, #1406; about 1 kill in 100 on Linux). The same strict checks run
+    on both; the original stays as the kill left it."""
+    try:
+        return mc.open_particle_file(out)
+    except mc.TornBlockError:
+        before, copy = Path(out).read_bytes(), str(out) + ".recovered"
+        mc.recover_particle_file(out, copy)
+        assert Path(out).read_bytes() == before
+        return h5py.File(copy, "r")
 
 
 @pytest.mark.parametrize("wait", [0.3, 0.5, 0.8, 1.0, 1.5, 2.0, 3.0, 4.0])
@@ -500,7 +519,7 @@ def test_a_killed_run_leaves_a_readable_file(tmp_path, wait):
     makes the chunk-index updates crash-safe (an index split no longer tears)."""
     out = _killed_run(tmp_path, wait)
     S = _set()
-    with mc.open_particle_file(out) as f:                # must open
+    with _open_killed(out) as f:                          # must open
         T = mc.committed_outputs(f["MODEL_STAGE[0]"])     # the crash rule
         op = f["MODEL_STAGE[0]/RESULTS/ON_PARTICLES"]
         steps, offs = op["STEP"][:T], op["OFFSETS"][:T + 1]
@@ -528,12 +547,13 @@ def test_a_killed_run_leaves_a_readable_file(tmp_path, wait):
 def test_a_killed_file_needs_the_swmr_read_open(tmp_path):
     """The reader rule (232a §2.5): a killed run leaves the SWMR consistency flags set,
     so a plain read-only open is refused ("already open for write"); the rule's
-    SWMR-read open reads it, with no HDF5_USE_FILE_LOCKING override."""
+    SWMR-read open reads it (or finds a torn block, step 4), with no
+    HDF5_USE_FILE_LOCKING override."""
     out = _killed_run(tmp_path, 1.0)
     with pytest.raises(OSError, match="already open for write"):
         h5py.File(out, "r")
-    with mc.open_particle_file(out) as f:
-        assert f.swmr_mode
+    with _open_killed(out) as f:
+        assert f.swmr_mode or f.filename.endswith(".recovered")
         assert f["MODEL_STAGE[0]/RESULTS/ON_PARTICLES/OFFSETS"].shape[0] >= 2
     assert mc.committed_outputs(out) >= 1
 

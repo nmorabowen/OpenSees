@@ -78,7 +78,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "Ladruno_scripts" / "mpm_crash_tests"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ladruno_format as lf  # noqa: E402
-from hdf5_crash_replay import LogFile  # noqa: E402
+from hdf5_crash_replay import LogFile, Tearer, _by_kind, tear_args, write_kind  # noqa: E402
 
 STAGE = "MODEL_STAGE[1]"
 NMODES = 2
@@ -575,7 +575,8 @@ def _check_envelope(st, a, results, k0, n_written):
     return "OK", n_written, ""
 
 
-def check_swmr(path, a, results, phase, stages, committed, inflight=None, flags=None):
+def check_swmr(path, a, results, phase, stages, committed, inflight=None, flags=None,
+               mended=None):
     """stages: [(name, k0, n_written)]; committed: {name: steps a completed flush holds}.
     ``flags``: the superblock flags to set (default: what sec2 writes in ``phase``)."""
     if flags is None:
@@ -588,7 +589,9 @@ def check_swmr(path, a, results, phase, stages, committed, inflight=None, flags=
     try:
         f = lf.open_ladruno(path)
     except lf.StageLayoutKilledError:
-        lf.repair_copy(path, path + ".rep")
+        what = lf.repair_copy(path, path + ".rep")
+        if mended is not None:
+            mended[what] += 1
         repaired = True
         try:
             f = h5py.File(path + ".rep", "r")
@@ -607,7 +610,7 @@ def check_swmr(path, a, results, phase, stages, committed, inflight=None, flags=
                                                  committed.get(name, 0), inflight)
             except Exception as e:  # noqa: BLE001
                 status, n, detail = "READ_FAIL", -1, f"{name}: " + str(e).splitlines()[0][:120]
-            if status in ("READ_FAIL",) and last and repaired:
+            if status in ("READ_FAIL",) and last and repaired and flags != 0x05:
                 return "TORN_LAYOUT", -1, f"{name}: {detail}", committed.get(name, 0)
             if status == "READ_FAIL" and last and phase == "layout":
                 return "TORN_LAYOUT", -1, f"{name}: {detail}", committed.get(name, 0)
@@ -679,9 +682,10 @@ def main():
     ap.add_argument("--check-to", type=int, default=0, help="stop the run after this step (0 = --steps)")
     ap.add_argument("--show", type=int, default=15)
     ap.add_argument("--verbose", action="store_true")
+    tear_args(ap)
     a = ap.parse_args()
     if a.writer == "wp164":
-        for opt in ("stage_every", "kind_rewrite", "modes_every", "envelope"):
+        for opt in ("stage_every", "kind_rewrite", "modes_every", "envelope", "tear"):
             if getattr(a, opt):
                 ap.error(f"--{opt.replace('_', '-')} needs --writer swmr")
     results = parse_results(a.results)
@@ -721,8 +725,31 @@ def main():
     torn = collections.Counter()
     torn_detail = []
     fails = []
+    tear = Tearer(a, log, start)
+
+    def record(status, n, detail, lost, i):
+        if status == "OPEN_FAIL" and not committed:
+            status = "NO_FILE"       # before the first flush ends: nothing committed yet
+        stats[status] += 1
+        by_region[(region, phase, status)] += 1
+        if status == "TORN_LAYOUT":
+            torn[lost] += 1
+            if lost:
+                torn_detail.append((i, cur_step, region, phase, status, n, detail))
+        if not status.startswith("OK") and status not in ("NO_FILE", "TORN_LAYOUT"):
+            fail_steps[status].add(cur_step)
+            fails.append((i, cur_step, region, phase, status, n, detail))
+
     for i in range(start, len(log)):
         e = log[i]
+        if cur_step >= a.check_from:
+            for cut, img in tear.images(i, e, image):
+                with open(path, "wb") as fh:
+                    fh.write(img)
+                status, n, detail, lost = check_swmr(
+                    path, a, results, phase, [tuple(s) for s in stages], committed, cur_step,
+                    mended=tear.mended)
+                record(status, n, f"write {write_kind(e[2])}@{e[1]} cut at {cut}: {detail}", lost, i)
         if e[0] == "m":
             phase, region, cur_step = _apply_mark(e[1], phase, region, cur_step, stages, committed)
             continue
@@ -738,7 +765,7 @@ def main():
                 del image[size:]
             else:
                 image.extend(b"\0" * (size - len(image)))
-        if cur_step < a.check_from:
+        if cur_step < a.check_from or a.tear:
             continue
         with open(path, "wb") as fh:
             fh.write(image)
@@ -760,19 +787,13 @@ def main():
                                 committed, cur_step, flags=0x00)
                 if not s2[0].startswith("OK") and (status.startswith("OK") or s2[0] != "TORN_LAYOUT"):
                     status, n, detail, lost = s2
-        if status == "OPEN_FAIL" and not committed:
-            status = "NO_FILE"       # before the first flush ends: nothing committed yet
-        stats[status] += 1
-        by_region[(region, phase, status)] += 1
-        if status == "TORN_LAYOUT":
-            torn[lost] += 1
-            if lost:
-                torn_detail.append((i, cur_step, region, phase, status, n, detail))
-        if not status.startswith("OK") and status not in ("NO_FILE", "TORN_LAYOUT"):
-            fail_steps[status].add(cur_step)
-            fails.append((i, cur_step, region, phase, status, n, detail))
+        record(status, n, detail, lost, i)
     print(f"  replayed in {time.time() - t0:.1f} s")
     print("kill points checked:", sum(stats.values()), dict(stats))
+    if tear.mended:
+        print("recovered copies, by what the repair mended:")
+        for kind, c in sorted(_by_kind(tear.mended).items()):
+            print(f"  {kind:24s} {c}")
     if torn:
         print("TORN_LAYOUT (last stage does not open after the step-3 repair): committed steps "
               "lost -> kill points:", dict(sorted(torn.items())))
