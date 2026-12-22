@@ -68,9 +68,12 @@ struct FastScatterConfig {
     forceCollision = (fc != nullptr && fc[0] == '1' && fc[1] == '\0');
     const char *st = std::getenv("LADRUNO_FAST_SCATTER_STATS");
     stats = (st != nullptr && st[0] == '1' && st[1] == '\0');
-    // Default 400 MB cap (R19-1: scaled 1.56x from WP-260f2's 256 MB so every
-    // deck that fit under the 4 B/entry mapPool mathematically fits under the
-    // 6 B/active-entry single-map bucket plan); 0 = unlimited.
+    // Default 400 MB cap (R19-1 / R20-3: scaled 1.5625x from WP-260f2's 256 MB).
+    // Worst-case new/old plan ratio is (6*nr^2 + 8*nOwners) / (4*nr^2), so 400 MB
+    // covers every deck that fit under 256 MB for nr >= 24 up to 12T (<= 1.542x),
+    // while smaller-nr decks (e.g. nr=12 frames 1.667x, nr=6 trusses 2.167x at 12T)
+    // or higher thread counts (nr=24 at 32T 1.611x) near the old 256 MB ceiling
+    // can exceed 400 MB and fall back to addA; 0 = unlimited.
     size_t mb = 400;
     const char *cap = std::getenv("LADRUNO_FAST_SCATTER_MAX_MB");
     if (cap != nullptr && cap[0] != '\0') {
