@@ -1,7 +1,7 @@
 ---
 wp: WP-1423
 title: "LadrunoRebarBuckling carries one ratio, never above the bare bar in tension"
-pr: "@@PR@@"
+pr: "#1426"
 date: 2026-12-21
 status: "in review"
 section: "history"

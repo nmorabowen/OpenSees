@@ -1,7 +1,7 @@
 ---
 wp: WP-1423
 title: "LadrunoRebarBuckling returned more tension than the bare bar after buckling"
-pr: "@@PR@@"
+pr: "#1426"
 date: 2026-12-21
 status: "fixed-by WP-1423"
 ---

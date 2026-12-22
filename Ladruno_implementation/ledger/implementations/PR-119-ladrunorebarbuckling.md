@@ -1,7 +1,7 @@
 ---
 wp: PR-119
 title: "LadrunoRebarBuckling"
-pr: "#119, #121, #124, #135, @@PR@@"
+pr: "#119, #121, #124, #135, #1426"
 status: "shipped — Zone-A battery: DM B0/B1/B2/B2b/B3/B5 + GA GA0/GA1/GA2/GA3/GA5 + B6 c…"
 section: "table"
 legacy_seq: 77
