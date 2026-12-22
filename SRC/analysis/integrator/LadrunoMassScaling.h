@@ -79,6 +79,10 @@
 #include <cmath>
 #include <functional>   // Ladruno: parallel consistent PCG (ConsistentParOps callbacks)
 
+#if defined(_PARALLEL_PROCESSING) || defined(_PARALLEL_INTERPRETERS)
+#include <mpi.h>
+#endif
+
 namespace Ladruno {
 
 struct MassScalingReport {
@@ -271,10 +275,23 @@ buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
                    << badNode << " with slave-mode LadrunoRigidBody #" << badBody
                    << ". Slave-mode LadrunoRigidBody is unsupported with Mode-A AEM interfaces.\n";
             rep.aemRigidBodyConflict = true;
-            return rep;
+        } else {
+            LadrunoAEMExplicitCFL::buildFixedDofMaskMap(theDomain, fixedMaskByNode);
         }
-        LadrunoAEMExplicitCFL::buildFixedDofMaskMap(theDomain, fixedMaskByNode);
     }
+    // Ladruno (Round 22 m1): share rigid-body conflict refusal across all MPI
+    // ranks (even ranks with hasAemIfaces == false) so every rank returns
+    // together without deadlocking downstream collectives.
+#if defined(_PARALLEL_PROCESSING) || defined(_PARALLEL_INTERPRETERS)
+    {
+        int rbLocal = rep.aemRigidBodyConflict ? 1 : 0;
+        int rbGlobal = rbLocal;
+        MPI_Allreduce(&rbLocal, &rbGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+        rep.aemRigidBodyConflict = (rbGlobal != 0);
+    }
+#endif
+    if (rep.aemRigidBodyConflict)
+        return rep;
 
     for (size_t ei = 0; ei < elemList.size(); ++ei) {
         Element *ele = elemList[ei];
@@ -670,10 +687,23 @@ buildMassScalingConsistent(AnalysisModel *theModel, double dtTarget, CTSLumping 
                    << badBody << ". Slave-mode LadrunoRigidBody is unsupported with Mode-A "
                       "AEM interfaces.\n";
             rep.aemRigidBodyConflict = true;
-            return rep;
+        } else {
+            LadrunoAEMExplicitCFL::buildFixedDofMaskMap(theDomain, fixedMaskByNode);
         }
-        LadrunoAEMExplicitCFL::buildFixedDofMaskMap(theDomain, fixedMaskByNode);
     }
+    // Ladruno (Round 22 m1): share rigid-body conflict refusal across all MPI
+    // ranks (even ranks with hasAemIfaces == false) so every rank returns
+    // together without deadlocking downstream collectives.
+#if defined(_PARALLEL_PROCESSING) || defined(_PARALLEL_INTERPRETERS)
+    {
+        int rbLocal = rep.aemRigidBodyConflict ? 1 : 0;
+        int rbGlobal = rbLocal;
+        MPI_Allreduce(&rbLocal, &rbGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+        rep.aemRigidBodyConflict = (rbGlobal != 0);
+    }
+#endif
+    if (rep.aemRigidBodyConflict)
+        return rep;
 
     FE_Element *fePtr;
     FE_EleIter &fes = theModel->getFEs();
