@@ -27,8 +27,8 @@ hinge solve sent through the fallback.
 
 At every committed step of each path, analyze(1) returns 0 and each end moment
 q_k equals its hinge's moment M_k(theta_k) to 1e-9 My (and is finite), with no
-unconverged hinge solve. At 0.000625 the per-end extremes equal the apeSees
-reference data's (ladruno_el_imk_{laneE,asym}.txt there, rel 1e-9). The same
+unconverged hinge solve. At 0.000625 the per-end extremes equal apeSees's
+on the same path (ladruno_el_imk_{laneE,asym}.txt there, rel 1e-9). The same
 file gates the apeSees IMK portal frame, whose full cyclic protocol failed on
 the reload from -2 % before the fix, and checks Bilin's tangent against the
 slopes of its own moment on every step of a bare cyclic path.
@@ -70,13 +70,16 @@ _FALLBACK_ONLY = os.environ.get("LADRUNO_IMK_HINGE_FALLBACK_ONLY") == "1"
 # 61, where both hinges reverse from the hardening branch onto the unloading
 # line: WP-261's own S-shape overshoot (as = 0.003-0.006), with a right tangent.
 _FALLBACK_SOLVES = {("asym", 0.00125): 2}
-# apeSees reference (f37e2ff19 at drho 0.000625), per end (i, j): max M / My+,
-# min M / My-, max theta / (My+ / K0), min theta / (My- / K0)
+# apeSees reference at drho 0.000625, per end (i, j): max M / My+, min M / My-,
+# max theta / (My+ / K0), min theta / (My- / K0). laneE: recorded from f37e2ff19.
+# asym: re-recorded for WP-1419 from apeSees's own element, whose Bilin has the same
+# fix. The f37e2ff19 values came from hinge histories that were NaN (non-integer c
+# with a negative energy ratio, #1419) and differ by up to 9e-4.
 _REF_EXTREMES = {
     "laneE": ((1.6043154632270296, 1.6043154735705492, 13.086309952014926, 13.0863097999014),
               (1.2806547557740924, 1.28065476124978, 6.613095252176674, 6.613095246098116)),
-    "asym": ((1.0576617551481569, 1.088668267550331, 20.99837604953715, 32.92842772144947),
-             (1.0370823416944517, 1.002105604532498, 7.1803927959288725, 2.052802266249033)),
+    "asym": ((1.0576539782884244, 1.088668267550331, 20.978995532788893, 32.903653852525657),
+             (1.0368679611540776, 1.0021056045324981, 7.1837596677785891, 2.0528022662490328)),
 }
 
 
