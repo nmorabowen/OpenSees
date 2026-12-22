@@ -53,9 +53,18 @@ int OPS_SetIntOutput(int *, int *, bool) { return 0; }
 int OPS_SetDoubleOutput(int *, double *, bool) { return 0; }
 int OPS_SetString(const char *) { return 0; }
 int OPS_SetStringList(std::vector<const char *> &) { return 0; }
-void DGESV(int *, int *, double *, int *, int *, double *, int *, int *info) { *info = -99; }
-void DGETRF(int *, int *, double *, int *, int *, int *info) { *info = -99; }
-void DGETRI(int *, double *, int *, int *, double *, int *, int *info) { *info = -99; }
+// LAPACK, under the names and return type Matrix.cpp declares on each platform (`#ifdef _WIN32`
+// there): upper case on Windows, lower case with a trailing underscore elsewhere (Zone-A is
+// Ubuntu). Matrix::Solve / Invert are never reached by this check.
+#ifdef _WIN32
+int DGESV(int *, int *, double *, int *, int *, double *, int *, int *info) { *info = -99; return 0; }
+int DGETRF(int *, int *, double *, int *, int *, int *info) { *info = -99; return 0; }
+int DGETRI(int *, double *, int *, int *, double *, int *, int *info) { *info = -99; return 0; }
+#else
+int dgesv_(int *, int *, double *, int *, int *, double *, int *, int *info) { *info = -99; return 0; }
+int dgetrf_(int *, int *, double *, int *, int *, int *info) { *info = -99; return 0; }
+int dgetri_(int *, double *, int *, int *, double *, int *, int *info) { *info = -99; return 0; }
+#endif
 }
 
 // ---------------------------------------------------------------------------------------------

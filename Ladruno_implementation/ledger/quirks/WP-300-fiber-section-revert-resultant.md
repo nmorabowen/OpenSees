@@ -30,3 +30,7 @@ status: "FiberSection2d and FiberSection2dThermal fixed by WP-300 (#1291); the 3
   reverts, like `LadrunoNDFiberSection3d::assembleFromMaterials()`.
 - Learned 2026-12-12, in the apeSees benchmark lane-A source audit (`forceBeamColumn2d` +
   `FiberSection2d` + `Concrete02`/`Steel02`, fork commit `a437a1399`).
+- **Also (2026-12-22):** the harness first stubbed LAPACK under the Windows names only, so it
+  passed on MinGW and failed to link on Zone-A (Ubuntu, run 51011155814, `undefined reference to
+  dgesv_`). A g++ gate that links `Matrix.cpp` needs both spellings: quirk WP-272, second
+  occurrence.
