@@ -45,6 +45,8 @@
 #include <Element.h>
 #include <ElementIter.h>
 #include <ID.h>
+#include <MP_Constraint.h>
+#include <MP_ConstraintIter.h>
 #include <Matrix.h>
 #include <Node.h>
 #include <OPS_Globals.h>
@@ -297,15 +299,78 @@ inline void buildFixedDofMaskMap(
   }
 }
 
+// Round 23 R23-1: detect an active stiffness element in an AEM model that
+// touches a zero-mass DOF constrained as an MP slave (equalDOF, rigidLink,
+// rigidDiaphragm, etc.). Dropping a zero-mass DOF holds it still, whereas an
+// MP slave moves with its retained master and loads the master's unbudgeted
+// inertia. Refuse loudly until master-DOF mass/degree transfer is implemented.
+inline bool findZeroMassMpSlaveConflict(
+    Domain* theDomain,
+    const std::unordered_map<int, NodeMassDegreeInfo>& infoByNode,
+    int& outNodeTag,
+    int& outDof,
+    int& outMasterTag)
+{
+  outNodeTag = -1;
+  outDof = -1;
+  outMasterTag = -1;
+  if (theDomain == nullptr) {
+    return false;
+  }
+  MP_ConstraintIter& mps = theDomain->getMPs();
+  MP_Constraint* mp = nullptr;
+  while ((mp = mps()) != nullptr) {
+    const int slaveTag = mp->getNodeConstrained();
+    const auto it = infoByNode.find(slaveTag);
+    if (it == infoByNode.end() || it->second.degStiff <= 0) {
+      continue;
+    }
+    Node* nd = theDomain->getNode(slaveTag);
+    if (nd == nullptr) {
+      continue;
+    }
+    const int ndf = nd->getNumberDOF();
+    const Matrix& Mnode = nd->getMass();
+    const bool haveMnode = (Mnode.noRows() >= ndf && Mnode.noCols() >= ndf);
+    const ID& cdofs = mp->getConstrainedDOFs();
+    for (int k = 0; k < cdofs.Size(); ++k) {
+      const int d = cdofs(k);
+      if (d < 0 || d >= ndf) {
+        continue;
+      }
+      const double mn =
+          (haveMnode && Mnode(d, d) > 0.0 && std::isfinite(Mnode(d, d)))
+              ? Mnode(d, d)
+              : 0.0;
+      const double me =
+          (d < 6 && it->second.elemMass[d] > 0.0 && std::isfinite(it->second.elemMass[d]))
+              ? it->second.elemMass[d]
+              : 0.0;
+      if (!(mn + me > 0.0)) {
+        if (outNodeTag < 0 || slaveTag < outNodeTag ||
+            (slaveTag == outNodeTag && d < outDof)) {
+          outNodeTag = slaveTag;
+          outDof = d;
+          outMasterTag = mp->getNodeRetained();
+        }
+      }
+    }
+  }
+  return outNodeTag >= 0;
+}
+
 // Fill local DOF drop mask (length n, 1 = drop, 0 = keep) for a non-AEM
 // element in a domain containing Mode-A AEM interfaces (Round 21 R21-1 +
-// Round 22 R22-1):
+// Round 22 R22-1 + Round 23 R23-1):
 //   1. Any DOF whose budgeted diagonal mass is zero / non-positive / non-finite
 //      is dropped instead of statically condensed. For any PSD element
 //      stiffness K, the kept principal subblock never under-estimates the
 //      condensed stiffness (K_mm >= K_mm - K_m0 K_00^+ K_0m), so dropping
-//      zero-mass DOFs safely covers fix, load-pattern sp, equalDOF, rigidLink,
-//      and any similar constraint without enumerating constraint types.
+//      zero-mass DOFs is safe for free DOFs and fixed/prescribed DOFs (fix,
+//      load-pattern sp). It is NOT safe for MP-constrained slave DOFs
+//      (equalDOF, rigidLink, rigidDiaphragm), which move with their master
+//      rather than staying still; those are refused up front by
+//      findZeroMassMpSlaveConflict (R23-1).
 //   2. Any SP-fixed DOF in fixedMaskByNode is also dropped (handling fixed
 //      DOFs that do carry mass).
 // Returns true iff at least one local DOF is marked for dropping.

@@ -245,7 +245,7 @@ int CentralDifferenceSMSConsistent::domainChanged(void)
     Ladruno::MassScalingReport rep =
         Ladruno::buildMassScalingConsistent(theModel, dtTarget, lumpingSMS,
                                             useTangentSMS, *blocks);
-    if (rep.aemRigidBodyConflict)
+    if (rep.aemCflConflict)
         return -1;
 
     // Push the POST-SCALING effective stable step to the base (see the lumped

@@ -427,7 +427,7 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
     r.governing_drained_dt = std::numeric_limits<double>::infinity();
     r.explicitFluid        = false;
     r.fluid_diffusion_dt   = std::numeric_limits<double>::infinity();
-    r.aemRigidBodyConflict = false;
+    r.aemCflConflict       = false;
 
     if (theModel == 0) return r;
     Domain *theDomain = theModel->getDomainPtr();
@@ -476,7 +476,7 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
             [lumping](Element *e, const Matrix &M, double *mdiag) {
                 lumpElementMass(e, M, lumping, mdiag);
             });
-        int badNode = -1, badBody = -1;
+        int badNode = -1, badBody = -1, badDof = -1, badMaster = -1;
         if (LadrunoAEMExplicitCFL::findRigidBodySlaveAemConflict(
                 aemNodeInfo, badNode, badBody)) {
             opserr << "ERROR CriticalTimeStep: active Mode-A AEM interface shares node "
@@ -484,13 +484,22 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
                    << ". Slave-mode LadrunoRigidBody moves block mass to a private internal "
                       "CoM node and is unsupported with Mode-A AEM interfaces; put mass "
                       "directly on the block node (or use S1-2a -blockNode mode once available).\n";
-            r.aemRigidBodyConflict = true;
+            r.aemCflConflict = true;
+        } else if (LadrunoAEMExplicitCFL::findZeroMassMpSlaveConflict(
+                       theDomain, aemNodeInfo, badNode, badDof, badMaster)) {
+            opserr << "ERROR CriticalTimeStep: active stiffness element in AEM model touches "
+                      "zero-mass MP-constrained slave node " << badNode
+                   << " (DOF " << (badDof + 1) << ", retained master node " << badMaster
+                   << "). Dropping a zero-mass MP slave holds it still, whereas a tied node "
+                      "moves with its master and loads the master's unbudgeted inertia (R23-1); "
+                      "assign mass to the slave node/element or attach directly to the master.\n";
+            r.aemCflConflict = true;
         } else {
             LadrunoAEMExplicitCFL::buildFixedDofMaskMap(theDomain, fixedMaskByNode);
         }
     }
 
-    for (size_t ei = 0; !r.aemRigidBodyConflict && ei < elemList.size(); ++ei) {
+    for (size_t ei = 0; !r.aemCflConflict && ei < elemList.size(); ++ei) {
         Element *ele = elemList[ei];
         const int eleCt = ele->getClassTag();
         if (hasAemIfaces &&
@@ -716,10 +725,10 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
         int efLocal = r.explicitFluid ? 1 : 0, efGlobal = efLocal;
         MPI_Allreduce(&efLocal, &efGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
         r.explicitFluid = (efGlobal != 0);
-        int rbLocal = r.aemRigidBodyConflict ? 1 : 0, rbGlobal = rbLocal;
-        MPI_Allreduce(&rbLocal, &rbGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
-        r.aemRigidBodyConflict = (rbGlobal != 0);
-        if (r.aemRigidBodyConflict) {
+        int cflLocal = r.aemCflConflict ? 1 : 0, cflGlobal = cflLocal;
+        MPI_Allreduce(&cflLocal, &cflGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+        r.aemCflConflict = (cflGlobal != 0);
+        if (r.aemCflConflict) {
             r.damped_dt   = std::numeric_limits<double>::infinity();
             r.undamped_dt = std::numeric_limits<double>::infinity();
             r.damped_tag  = -1;

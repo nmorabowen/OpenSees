@@ -1152,25 +1152,23 @@ def test_r21_5_slave_rigid_body_refused_loudly(carrier, capfd):
 
 
 # ---------------------------------------------------------------------------
-# 8. Round 22 (R22-1): massless far node fixed, pattern-sp driven, or equalDOF
-#    tied, for both CentralDifferenceLadruno and CentralDifferenceSMS
+# 8. Round 22 (R22-1) & Round 23 (R23-1): massless far node fixed, pattern-sp
+#    driven, or MP-constrained slave (equalDOF / rigidLink) across CFL and SMS
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("integrator_name", ["CentralDifferenceLadruno", "CentralDifferenceSMS"])
 @pytest.mark.parametrize("far_bc", ["fixed", "pattern_sp", "equalDOF"])
 def test_r22_1_massless_far_node_cfl_and_sms(integrator_name, far_bc, capfd):
-    """Round 22 R22-1: massless stiff bar (E = 5e13, A = 1e-3, kb = 5e10)
-    joining a massless far node (fixed with fix, driven by a load-pattern sp,
-    or tied as an equalDOF slave of a 600 kg node) to a 10 kg AEM block node
-    with interface stiffness ki = 7.5e9.
+    """Round 22 R22-1 + Round 23 R23-1: massless stiff bar (E = 5e13, A = 1e-3,
+    kb = 5e10) joining a massless far node (fixed with fix, driven by a
+    load-pattern sp, or tied as an equalDOF slave of a 600 kg node) to a 10 kg
+    AEM block node with interface stiffness ki = 7.5e9.
 
-    - CentralDifferenceLadruno: dt_cr / exact <= 1 (~0.758) for all three far
-      BCs, and 400 steps at 0.9 * dt_cr stay stable.
-    - CentralDifferenceSMS (dtTarget = 1.2 * exact, between exact and the
-      interface limit 1.95 * exact): pre-scaling dt_cr / exact <= 1 for all
-      three far BCs; 'fixed' and 'pattern_sp' scale the bar and march 400 steps
-      stably at dtTarget; 'equalDOF' detects the MP-constrained sub-target bar,
-      warns that it is excluded and still governs, and marches 400 steps stably
-      at 0.9 * dt_cr.
+    - 'fixed' and 'pattern_sp': dropping zero-mass fixed/prescribed DOFs is
+      safe; dt_cr / exact <= 1 (~0.758), CentralDifferenceLadruno marches 400
+      steps at 0.9 * dt_cr, and CentralDifferenceSMS scales the bar and marches
+      400 steps at dtTarget = 1.2 * exact.
+    - 'equalDOF': zero-mass MP slave is refused loudly (R23-1: error diagnostic,
+      dt_cr <= 0, analyze() < 0) in both CriticalTimeStep and SMS.
     """
     kb = 5.0e10
     ki = 25.0e9 * 0.5 * 0.3 / 0.5
@@ -1216,25 +1214,24 @@ def test_r22_1_massless_far_node_cfl_and_sms(integrator_name, far_bc, capfd):
     ops.analysis("Transient")
     capfd.readouterr()
     ops.initialize()
-    captured = capfd.readouterr()
     dt_cr = float(ops.criticalTimeStep())
+
+    if far_bc == "equalDOF":
+        rc = ops.analyze(1, 0.5 * exact)
+        captured = capfd.readouterr()
+        ops.wipe()
+        assert dt_cr <= 0.0, f"{integrator_name}/equalDOF expected refusal, got {dt_cr:.3e}"
+        assert rc < 0, f"{integrator_name}/equalDOF expected analyze() < 0, got {rc}"
+        msg = captured.err + captured.out
+        assert "zero-mass MP-constrained slave" in msg, f"Expected R23-1 diagnostic, got: {msg!r}"
+        return
 
     ratio = dt_cr / exact
     assert 0.3 < ratio <= 1.0 + 1.0e-9, (
         f"{integrator_name} / {far_bc}: dt_cr/exact={ratio:.4f}"
     )
 
-    if integrator_name == "CentralDifferenceSMS" and far_bc != "equalDOF":
-        # Mass-scaled bar must be stable at dtTarget > exact.
-        dt_run = dt_target
-    else:
-        if integrator_name == "CentralDifferenceSMS" and far_bc == "equalDOF":
-            msg = captured.err + captured.out
-            assert "EXCLUDED" in msg and "MP-constrained" in msg, (
-                f"Expected SMS MP-constraint exclusion warning for equalDOF, got: {msg!r}"
-            )
-        dt_run = 0.9 * dt_cr
-
+    dt_run = dt_target if integrator_name == "CentralDifferenceSMS" else 0.9 * dt_cr
     for step in range(400):
         rc = ops.analyze(1, dt_run)
         assert rc == 0, f"{integrator_name}/{far_bc} failed at step {step + 1}"
@@ -1243,6 +1240,160 @@ def test_r22_1_massless_far_node_cfl_and_sms(integrator_name, far_bc, capfd):
             f"{integrator_name}/{far_bc} diverged at step {step + 1}: |u2|={u2:.3e}"
         )
     ops.wipe()
+
+
+def _build_r23_tied_bar_between_blocks(ratio: float) -> float:
+    """Three 600 kg blocks in a row; massless bar joins blocks 2 and 3 via
+    massless equalDOF slave nodes 6 and 7. Returns exact assembled dt_cr."""
+    k_if = 25.0e9 * 0.5 * 0.3 / 0.5
+    kb = ratio * k_if
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    for tag, x, mass in ((2, 0.0, 600.0), (3, 0.5, 600.0), (8, 1.0, 600.0), (6, 0.0, 0.0), (7, 0.5, 0.0)):
+        ops.node(tag, x, 0.0)
+        ops.fix(tag, 0, 1, 1)
+        if mass:
+            ops.mass(tag, mass, mass, mass)
+    ops.equalDOF(2, 6, 1)
+    ops.equalDOF(3, 7, 1)
+    for itag, ni, nj in ((1, 2, 3), (2, 3, 8)):
+        ops.element(
+            "LadrunoAEMInterface2D", itag, ni, nj,
+            0.25, -0.25, 0.25, 0.25, 0.3, 4,
+            "-E", 25.0e9, "-G", 10.0e9,
+        )
+    ops.uniaxialMaterial("Elastic", 1, kb * 0.5 / 1.0e-3)
+    ops.element("Truss", 10, 6, 7, 1.0e-3, 1)
+    k = kb + k_if
+    K = np.array([[k, -k, 0.0], [-k, k + k_if, -k_if], [0.0, -k_if, k_if]])
+    return 2.0 / math.sqrt(float(np.linalg.eigvals(K / 600.0).real.max()))
+
+
+@pytest.mark.parametrize("ratio", [0.4, 1.0, 6.67])
+def test_r23_1_bar_between_equaldof_tied_blocks_refused(ratio, capfd):
+    """Round 23 R23-1 acceptance: bar between massless equalDOF slave nodes
+    tied to two 600 kg AEM blocks must refuse loudly (dt_cr <= 0, analyze < 0)."""
+    exact = _build_r23_tied_bar_between_blocks(ratio)
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Transformation")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    capfd.readouterr()
+    ops.initialize()
+    dt = float(ops.criticalTimeStep())
+    rc = ops.analyze(1, 0.5 * exact)
+    captured = capfd.readouterr()
+    ops.wipe()
+    assert dt <= 0.0, f"ratio={ratio}: expected refusal (dt <= 0), got {dt:.3e}"
+    assert rc < 0, f"ratio={ratio}: expected analyze() < 0, got {rc}"
+    assert "zero-mass MP-constrained slave" in (captured.err + captured.out)
+
+
+@pytest.mark.parametrize("master_mass", [600.0, 1.0])
+def test_r23_1_far_node_equaldof_heavy_or_light_refused(master_mass, capfd):
+    """Round 23 R23-1 acceptance: massless far node tied via equalDOF to a
+    heavy (600 kg) or light (1 kg) master must refuse loudly."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    for tag, x, mass in ((1, -1.0, 0.0), (2, 0.0, 10.0), (3, 0.5, 600.0), (4, -1.0, master_mass)):
+        ops.node(tag, x, 0.0)
+        ops.fix(tag, 0, 1, 1)
+        if mass:
+            ops.mass(tag, mass, mass, mass)
+    ops.equalDOF(4, 1, 1)
+    ops.uniaxialMaterial("Elastic", 1, 5.0e13)
+    ops.element("Truss", 10, 1, 2, 1.0e-3, 1)
+    ops.element(
+        "LadrunoAEMInterface2D", 1, 2, 3,
+        0.25, -0.25, 0.25, 0.25, 0.3, 4,
+        "-E", 25.0e9, "-G", 10.0e9,
+    )
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Transformation")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    capfd.readouterr()
+    ops.initialize()
+    dt = float(ops.criticalTimeStep())
+    rc = ops.analyze(1, 1.0e-6)
+    captured = capfd.readouterr()
+    ops.wipe()
+    assert dt <= 0.0, f"master={master_mass}: expected refusal (dt <= 0), got {dt:.3e}"
+    assert rc < 0, f"master={master_mass}: expected analyze() < 0, got {rc}"
+    assert "zero-mass MP-constrained slave" in (captured.err + captured.out)
+
+
+def test_r23_1_rigidlink_massless_slave_refused(capfd):
+    """Round 23 R23-1: massless node tied via rigidLink('bar', ...) to a 3D AEM
+    block node must refuse loudly."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.node(1, 0.0, 0.0, 0.0)
+    ops.node(2, 0.5, 0.0, 0.0)
+    ops.node(3, 0.0, 0.1, 0.0)
+    ops.node(4, 0.5, 0.1, 0.0)
+    ops.mass(1, 600.0, 600.0, 600.0, 25.0, 25.0, 25.0)
+    ops.mass(2, 600.0, 600.0, 600.0, 25.0, 25.0, 25.0)
+    ops.rigidLink("bar", 1, 3)
+    ops.rigidLink("bar", 2, 4)
+    ops.element(
+        "LadrunoAEMInterface3D", 1, 1, 2,
+        0.25, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        0.5, 0.3, 4, 4, "-E", 25.0e9, "-G", 10.0e9,
+    )
+    ops.uniaxialMaterial("Elastic", 1, 5.0e13)
+    ops.element("Truss", 10, 3, 4, 1.0e-3, 1)
+
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Transformation")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    capfd.readouterr()
+    ops.initialize()
+    dt = float(ops.criticalTimeStep())
+    rc = ops.analyze(1, 1.0e-6)
+    captured = capfd.readouterr()
+    ops.wipe()
+    assert dt <= 0.0, f"rigidLink: expected refusal (dt <= 0), got {dt:.3e}"
+    assert rc < 0, f"rigidLink: expected analyze() < 0, got {rc}"
+    assert "zero-mass MP-constrained slave" in (captured.err + captured.out)
+
+
+@pytest.mark.parametrize(
+    "integrator_args",
+    [
+        ("CentralDifferenceSMS", 1.0e-4),
+        ("CentralDifferenceSMSConsistent", 1.0e-4),
+        ("ExplicitBathe", 0.54, "-sms", 1.0e-4),
+        ("ExplicitBathe", 0.54, "-sms", 1.0e-4, "-consistent"),
+    ],
+)
+def test_r23_1_sms_builders_refuse_zero_mass_mp_slave(integrator_args, capfd):
+    """Round 23 R23-1: both lumped and consistent mass-scaling builders
+    (CentralDifferenceSMS / CentralDifferenceSMSConsistent and
+    ExplicitBathe -sms / -sms -consistent) must refuse a zero-mass MP slave
+    in an AEM model loudly."""
+    exact = _build_r23_tied_bar_between_blocks(6.67)
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Transformation")
+    ops.integrator(*integrator_args)
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    capfd.readouterr()
+    ops.initialize()
+    rc = ops.analyze(1, 0.5 * exact)
+    captured = capfd.readouterr()
+    ops.wipe()
+    assert rc < 0, f"{integrator_args}: expected analyze() refusal (< 0), got {rc}"
+    assert "zero-mass MP-constrained slave" in (captured.err + captured.out)
+
 
 
 

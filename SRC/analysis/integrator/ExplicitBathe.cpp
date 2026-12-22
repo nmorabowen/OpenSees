@@ -770,8 +770,10 @@ int ExplicitBathe::applyMassScalingSMS(void)
         }
         Ladruno::MassScalingReport rep =
             Ladruno::buildMassScaling(theModel, dtTarget, lumpingSMS, useTangentSMS, injected);
-        if (rep.aemRigidBodyConflict)
+        if (rep.aemCflConflict) {
+            aemCflRefused = true;
             return -1;
+        }
         Ladruno::applyMassScaling(theDomain, injected, +1.0);
         scaled = true;
         appliedDomain = theDomain;
@@ -835,8 +837,10 @@ int ExplicitBathe::applyMassScalingSMS(void)
     Ladruno::MassScalingReport rep =
         Ladruno::buildMassScalingConsistent(theModel, dtTarget, lumpingSMS,
                                             useTangentSMS, *blocks);
-    if (rep.aemRigidBodyConflict)
+    if (rep.aemCflConflict) {
+        aemCflRefused = true;
         return -1;
+    }
 
     // POST-SCALING effective stable step (see the lumped branch above).
     smsEffectiveLimit = dtTarget;
@@ -1129,9 +1133,10 @@ int ExplicitBathe::domainChanged() {
     prevKE = 0.0;
     committedPrevKE = 0.0;
 
-    // Ladruno (Round 21 R21-5): refuse active Mode-A AEM interface on a
-    // slave-mode LadrunoRigidBody node up front at domainChanged().
-    aemRigidBodyRefused = false;
+    // Ladruno (Round 21 R21-5 / Round 23 R23-1): refuse unsupported AEM
+    // explicit CFL conflicts (slave-mode LadrunoRigidBody or zero-mass MP
+    // slave) up front at domainChanged().
+    aemCflRefused = false;
     {
         Domain *theDomain = theModel->getDomainPtr();
         int badNode = -1, badBody = -1;
@@ -1141,7 +1146,7 @@ int ExplicitBathe::domainChanged() {
                       "shares node " << badNode << " with slave-mode LadrunoRigidBody #"
                    << badBody << ". Slave-mode LadrunoRigidBody is unsupported with Mode-A "
                       "AEM interfaces; put mass directly on the block node.\n";
-            aemRigidBodyRefused = true;
+            aemCflRefused = true;
             return -1;
         }
     }
@@ -1168,9 +1173,9 @@ int ExplicitBathe::newStep(double _deltaT) {
     lnvdStepEnergy = 0.0;
     lnvdInSubStep2 = false;
 
-    if (aemRigidBodyRefused) {
-        opserr << "ERROR ExplicitBathe::newStep() - refused because an active "
-                  "Mode-A AEM interface shares a node with a slave-mode LadrunoRigidBody.\n";
+    if (aemCflRefused) {
+        opserr << "ERROR ExplicitBathe::newStep() - refused due to an unsupported "
+                  "AEM explicit CFL conflict (see ERROR above).\n";
         return -1;
     }
 
@@ -1245,8 +1250,8 @@ int ExplicitBathe::newStep(double _deltaT) {
         undamped_minimum_critical_timestep = r.undamped_dt;
         damped_critical_element_tag        = r.damped_tag;
         undamped_critical_element_tag      = r.undamped_tag;
-        if (r.aemRigidBodyConflict) {
-            aemRigidBodyRefused = true;
+        if (r.aemCflConflict) {
+            aemCflRefused = true;
             return -1;
         }
         compute_critical_timestep = 2;  // mark as computed

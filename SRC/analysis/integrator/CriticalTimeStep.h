@@ -99,10 +99,11 @@ struct CTSResult {
     // advises rather than governs. Bounds the -subcycle window: N·Δt ≤ Δt_diff.
     bool   explicitFluid;         // any FU_EXPLICIT overlay contributed
     double fluid_diffusion_dt;    // min Δt_diff over overlays; +inf if none
-    // Ladruno (Round 21 R21-5): true when an active Mode-A AEM interface node
-    // is a slave of an active slave-mode LadrunoRigidBody (mass moved to
-    // private internal node; refused loudly by explicit integrators).
-    bool   aemRigidBodyConflict;
+    // Ladruno (Round 21 R21-5 / Round 23 R23-1): true when an AEM model hits
+    // an unsupported explicit CFL conflict (active Mode-A AEM interface on a
+    // slave-mode LadrunoRigidBody node, or an active stiffness element with a
+    // zero-mass MP-constrained slave DOF); refused loudly by explicit integrators.
+    bool   aemCflConflict;
 };
 
 // Scan all elements of theModel's domain and return the governing critical step.

@@ -252,7 +252,7 @@ int CentralDifferenceSMS::domainChanged(void)
 
     Ladruno::MassScalingReport rep =
         Ladruno::buildMassScaling(theModel, dtTarget, lumpingSMS, useTangentSMS, injected);
-    if (rep.aemRigidBodyConflict)
+    if (rep.aemCflConflict)
         return -1;
     Ladruno::applyMassScaling(theDomain, injected, +1.0);
     scaled = true;

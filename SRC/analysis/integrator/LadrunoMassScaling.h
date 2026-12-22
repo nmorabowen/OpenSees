@@ -107,7 +107,7 @@ struct MassScalingReport {
                           //   elements that actually received scaling. The CONSISTENT
                           //   integrator qualifies its "stable after scaling" report line
                           //   when > 0 (Olovsson under-delivery, ADR-73 SS12 P3b item 5).
-    bool   aemRigidBodyConflict; // Ladruno (Round 21 R21-5): AEM interface on RigidBody slave
+    bool   aemCflConflict; // Ladruno (Round 21 R21-5 / Round 23 R23-1): unsupported AEM CFL conflict (RigidBody slave or zero-mass MP slave)
 };
 
 // --- Ladruno (ADR-73 P3b §3b.4): SMS + porous-overlay composability.
@@ -214,7 +214,7 @@ buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
     rep.nScaled = 0; rep.nElems = 0; rep.minDtScaled = dtTarget;
     rep.nSelfReport = 0; rep.minDtSelfReport = -1.0; rep.nMismatch = 0;
     rep.nConstrained = 0; rep.minDtConstrained = -1.0; rep.nOverlayAugScaled = 0;
-    rep.aemRigidBodyConflict = false;
+    rep.aemCflConflict = false;
     if (theModel == 0 || dtTarget <= 0.0) return rep;
     Domain *theDomain = theModel->getDomainPtr();
     if (theDomain == 0) return rep;
@@ -268,29 +268,38 @@ buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
             [lumping](Element *e, const Matrix &M, double *mdiag) {
                 lumpElementMass(e, M, lumping, mdiag);
             });
-        int badNode = -1, badBody = -1;
+        int badNode = -1, badBody = -1, badDof = -1, badMaster = -1;
         if (LadrunoAEMExplicitCFL::findRigidBodySlaveAemConflict(
                 aemNodeInfo, badNode, badBody)) {
             opserr << "ERROR LadrunoMassScaling: active Mode-A AEM interface shares node "
                    << badNode << " with slave-mode LadrunoRigidBody #" << badBody
                    << ". Slave-mode LadrunoRigidBody is unsupported with Mode-A AEM interfaces.\n";
-            rep.aemRigidBodyConflict = true;
+            rep.aemCflConflict = true;
+        } else if (LadrunoAEMExplicitCFL::findZeroMassMpSlaveConflict(
+                       theDomain, aemNodeInfo, badNode, badDof, badMaster)) {
+            opserr << "ERROR LadrunoMassScaling: active stiffness element in AEM model touches "
+                      "zero-mass MP-constrained slave node " << badNode
+                   << " (DOF " << (badDof + 1) << ", retained master node " << badMaster
+                   << "). Zero-mass MP slaves move with their master and load the master's "
+                      "unbudgeted inertia (R23-1); assign mass to the slave or attach directly "
+                      "to the master.\n";
+            rep.aemCflConflict = true;
         } else {
             LadrunoAEMExplicitCFL::buildFixedDofMaskMap(theDomain, fixedMaskByNode);
         }
     }
-    // Ladruno (Round 22 m1): share rigid-body conflict refusal across all MPI
-    // ranks (even ranks with hasAemIfaces == false) so every rank returns
-    // together without deadlocking downstream collectives.
+    // Ladruno (Round 22 m1 / Round 23 R23-1): share AEM CFL conflict refusal
+    // across all MPI ranks (even ranks with hasAemIfaces == false) so every
+    // rank returns together without deadlocking downstream collectives.
 #if defined(_PARALLEL_PROCESSING) || defined(_PARALLEL_INTERPRETERS)
     {
-        int rbLocal = rep.aemRigidBodyConflict ? 1 : 0;
-        int rbGlobal = rbLocal;
-        MPI_Allreduce(&rbLocal, &rbGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
-        rep.aemRigidBodyConflict = (rbGlobal != 0);
+        int cflLocal = rep.aemCflConflict ? 1 : 0;
+        int cflGlobal = cflLocal;
+        MPI_Allreduce(&cflLocal, &cflGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+        rep.aemCflConflict = (cflGlobal != 0);
     }
 #endif
-    if (rep.aemRigidBodyConflict)
+    if (rep.aemCflConflict)
         return rep;
 
     for (size_t ei = 0; ei < elemList.size(); ++ei) {
@@ -618,7 +627,7 @@ buildMassScalingConsistent(AnalysisModel *theModel, double dtTarget, CTSLumping 
     rep.nScaled = 0; rep.nElems = 0; rep.minDtScaled = dtTarget;
     rep.nSelfReport = 0; rep.minDtSelfReport = -1.0; rep.nMismatch = 0;
     rep.nConstrained = 0; rep.minDtConstrained = -1.0; rep.nOverlayAugScaled = 0;
-    rep.aemRigidBodyConflict = false;
+    rep.aemCflConflict = false;
     if (theModel == 0 || dtTarget <= 0.0) return rep;
     Domain *theDomain = theModel->getDomainPtr();
     if (theDomain == 0) return rep;
@@ -679,30 +688,39 @@ buildMassScalingConsistent(AnalysisModel *theModel, double dtTarget, CTSLumping 
             [lumping](Element *e, const Matrix &M, double *mdiag) {
                 lumpElementMass(e, M, lumping, mdiag);
             });
-        int badNode = -1, badBody = -1;
+        int badNode = -1, badBody = -1, badDof = -1, badMaster = -1;
         if (LadrunoAEMExplicitCFL::findRigidBodySlaveAemConflict(
                 aemNodeInfo, badNode, badBody)) {
             opserr << "ERROR LadrunoMassScaling (consistent): active Mode-A AEM interface "
                       "shares node " << badNode << " with slave-mode LadrunoRigidBody #"
                    << badBody << ". Slave-mode LadrunoRigidBody is unsupported with Mode-A "
                       "AEM interfaces.\n";
-            rep.aemRigidBodyConflict = true;
+            rep.aemCflConflict = true;
+        } else if (LadrunoAEMExplicitCFL::findZeroMassMpSlaveConflict(
+                       theDomain, aemNodeInfo, badNode, badDof, badMaster)) {
+            opserr << "ERROR LadrunoMassScaling (consistent): active stiffness element in AEM "
+                      "model touches zero-mass MP-constrained slave node " << badNode
+                   << " (DOF " << (badDof + 1) << ", retained master node " << badMaster
+                   << "). Zero-mass MP slaves move with their master and load the master's "
+                      "unbudgeted inertia (R23-1); assign mass to the slave or attach directly "
+                      "to the master.\n";
+            rep.aemCflConflict = true;
         } else {
             LadrunoAEMExplicitCFL::buildFixedDofMaskMap(theDomain, fixedMaskByNode);
         }
     }
-    // Ladruno (Round 22 m1): share rigid-body conflict refusal across all MPI
-    // ranks (even ranks with hasAemIfaces == false) so every rank returns
-    // together without deadlocking downstream collectives.
+    // Ladruno (Round 22 m1 / Round 23 R23-1): share AEM CFL conflict refusal
+    // across all MPI ranks (even ranks with hasAemIfaces == false) so every
+    // rank returns together without deadlocking downstream collectives.
 #if defined(_PARALLEL_PROCESSING) || defined(_PARALLEL_INTERPRETERS)
     {
-        int rbLocal = rep.aemRigidBodyConflict ? 1 : 0;
-        int rbGlobal = rbLocal;
-        MPI_Allreduce(&rbLocal, &rbGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
-        rep.aemRigidBodyConflict = (rbGlobal != 0);
+        int cflLocal = rep.aemCflConflict ? 1 : 0;
+        int cflGlobal = cflLocal;
+        MPI_Allreduce(&cflLocal, &cflGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+        rep.aemCflConflict = (cflGlobal != 0);
     }
 #endif
-    if (rep.aemRigidBodyConflict)
+    if (rep.aemCflConflict)
         return rep;
 
     FE_Element *fePtr;
