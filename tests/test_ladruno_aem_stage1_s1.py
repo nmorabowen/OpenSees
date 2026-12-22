@@ -1151,3 +1151,98 @@ def test_r21_5_slave_rigid_body_refused_loudly(carrier, capfd):
         assert 0.0 < dt <= axial * (1.0 + 1.0e-9)
 
 
+# ---------------------------------------------------------------------------
+# 8. Round 22 (R22-1): massless far node fixed, pattern-sp driven, or equalDOF
+#    tied, for both CentralDifferenceLadruno and CentralDifferenceSMS
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("integrator_name", ["CentralDifferenceLadruno", "CentralDifferenceSMS"])
+@pytest.mark.parametrize("far_bc", ["fixed", "pattern_sp", "equalDOF"])
+def test_r22_1_massless_far_node_cfl_and_sms(integrator_name, far_bc, capfd):
+    """Round 22 R22-1: massless stiff bar (E = 5e13, A = 1e-3, kb = 5e10)
+    joining a massless far node (fixed with fix, driven by a load-pattern sp,
+    or tied as an equalDOF slave of a 600 kg node) to a 10 kg AEM block node
+    with interface stiffness ki = 7.5e9.
+
+    - CentralDifferenceLadruno: dt_cr / exact <= 1 (~0.758) for all three far
+      BCs, and 400 steps at 0.9 * dt_cr stay stable.
+    - CentralDifferenceSMS (dtTarget = 1.2 * exact, between exact and the
+      interface limit 1.95 * exact): pre-scaling dt_cr / exact <= 1 for all
+      three far BCs; 'fixed' and 'pattern_sp' scale the bar and march 400 steps
+      stably at dtTarget; 'equalDOF' detects the MP-constrained sub-target bar,
+      warns that it is excluded and still governs, and marches 400 steps stably
+      at 0.9 * dt_cr.
+    """
+    kb = 5.0e10
+    ki = 25.0e9 * 0.5 * 0.3 / 0.5
+    exact = 2.0 / math.sqrt((kb + ki) / 10.0)
+    dt_target = 1.2 * exact
+
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.uniaxialMaterial("Elastic", 1, 5.0e13)
+    ops.node(1, -1.0, 0.0)
+    ops.node(2, 0.0, 0.0)
+    ops.node(3, 0.5, 0.0)
+    ops.fix(2, 0, 1, 1)
+    ops.fix(3, 0, 1, 1)
+    ops.mass(2, 10.0, 0.0, 0.0)
+    ops.mass(3, 600.0, 600.0, 600.0)
+    ops.fix(1, 1 if far_bc == "fixed" else 0, 1, 1)
+    if far_bc == "equalDOF":
+        ops.node(4, -1.0, 0.0)
+        ops.fix(4, 0, 1, 1)
+        ops.mass(4, 600.0, 600.0, 600.0)
+        ops.equalDOF(4, 1, 1)
+    ops.element("Truss", 10, 1, 2, 1.0e-3, 1)
+    ops.element(
+        "LadrunoAEMInterface2D", 1, 2, 3,
+        0.25, -0.25, 0.25, 0.25, 0.3, 4,
+        "-E", 25.0e9, "-G", 10.0e9,
+    )
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(3, 1.0e3, 0.0, 0.0)
+    if far_bc == "pattern_sp":
+        ops.sp(1, 1, 0.0)
+
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Plain" if far_bc == "fixed" else "Transformation")
+    if integrator_name == "CentralDifferenceSMS":
+        ops.integrator("CentralDifferenceSMS", dt_target)
+    else:
+        ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    capfd.readouterr()
+    ops.initialize()
+    captured = capfd.readouterr()
+    dt_cr = float(ops.criticalTimeStep())
+
+    ratio = dt_cr / exact
+    assert 0.3 < ratio <= 1.0 + 1.0e-9, (
+        f"{integrator_name} / {far_bc}: dt_cr/exact={ratio:.4f}"
+    )
+
+    if integrator_name == "CentralDifferenceSMS" and far_bc != "equalDOF":
+        # Mass-scaled bar must be stable at dtTarget > exact.
+        dt_run = dt_target
+    else:
+        if integrator_name == "CentralDifferenceSMS" and far_bc == "equalDOF":
+            msg = captured.err + captured.out
+            assert "EXCLUDED" in msg and "MP-constrained" in msg, (
+                f"Expected SMS MP-constraint exclusion warning for equalDOF, got: {msg!r}"
+            )
+        dt_run = 0.9 * dt_cr
+
+    for step in range(400):
+        rc = ops.analyze(1, dt_run)
+        assert rc == 0, f"{integrator_name}/{far_bc} failed at step {step + 1}"
+        u2 = abs(ops.nodeDisp(2, 1))
+        assert math.isfinite(u2) and u2 < 1.0, (
+            f"{integrator_name}/{far_bc} diverged at step {step + 1}: |u2|={u2:.3e}"
+        )
+    ops.wipe()
+
+
+

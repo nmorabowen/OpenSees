@@ -335,17 +335,19 @@ buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
             delete[] mdiag; continue;
         }
 
-        // Ladruno (Round 21 R21-1 & R21-2): when Mode-A AEM interfaces exist,
-        // apply the exact conservation-of-mass-budget allocation BEFORE both
-        // pricing dt_e and sizing the added mass (s - 1) * m_tilde so shared
-        // mass is never spent twice and massless stiff neighbours are scaled.
+        // Ladruno (Round 21 R21-1 & R21-2 / Round 22 R22-1): when Mode-A AEM
+        // interfaces exist, apply the exact conservation-of-mass-budget
+        // allocation BEFORE both pricing dt_e and sizing the added mass
+        // (s - 1) * m_tilde, and drop every zero-mass or SP-fixed DOF so
+        // massless far nodes (fix, pattern sp, equalDOF, rigidLink) do not
+        // condense out stiffness.
         std::vector<unsigned char> fixedDofsBuf;
         const unsigned char *fixedDofsPtr = 0;
         if (hasAemIfaces) {
             LadrunoAEMExplicitCFL::budgetNonAemElementMass(
                 ele, mdiag, n, aemNodeInfo);
-            if (LadrunoAEMExplicitCFL::fillElementFixedDofMask(
-                    ele, n, fixedMaskByNode, fixedDofsBuf)) {
+            if (LadrunoAEMExplicitCFL::fillElementDropDofMask(
+                    ele, mdiag, n, fixedMaskByNode, fixedDofsBuf)) {
                 fixedDofsPtr = fixedDofsBuf.data();
             }
         }
@@ -728,17 +730,18 @@ buildMassScalingConsistent(AnalysisModel *theModel, double dtTarget, CTSLumping 
             delete[] mdiag; continue;
         }
 
-        // Ladruno (Round 21 R21-1 & R21-2): apply the exact mass-budget share
-        // BEFORE both pricing dt_e and forming the centroidal Olovsson block
-        // M_bar(m_tilde) so shared mass is never spent twice and the assembled
-        // scaled pencil satisfies dt_exact(M + sum M_bar) >= dtTarget.
+        // Ladruno (Round 21 R21-1 & R21-2 / Round 22 R22-1): apply the exact
+        // mass-budget share BEFORE both pricing dt_e and forming the centroidal
+        // Olovsson block M_bar(m_tilde), and drop every zero-mass or SP-fixed
+        // DOF so massless far nodes (fix, pattern sp, equalDOF, rigidLink) do
+        // not condense out stiffness.
         std::vector<unsigned char> fixedDofsBuf;
         const unsigned char *fixedDofsPtr = 0;
         if (hasAemIfaces) {
             LadrunoAEMExplicitCFL::budgetNonAemElementMass(
                 ele, mdiag, n, aemNodeInfo);
-            if (LadrunoAEMExplicitCFL::fillElementFixedDofMask(
-                    ele, n, fixedMaskByNode, fixedDofsBuf)) {
+            if (LadrunoAEMExplicitCFL::fillElementDropDofMask(
+                    ele, mdiag, n, fixedMaskByNode, fixedDofsBuf)) {
                 fixedDofsPtr = fixedDofsBuf.data();
             }
         }

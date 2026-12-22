@@ -297,52 +297,70 @@ inline void buildFixedDofMaskMap(
   }
 }
 
-// Fill local DOF fixed mask (length n, 1 = SP-fixed, 0 = free) for element e.
-// Returns true iff at least one local DOF is SP-fixed and the element has a
-// standard node-major DOF layout matching n.
-inline bool fillElementFixedDofMask(
+// Fill local DOF drop mask (length n, 1 = drop, 0 = keep) for a non-AEM
+// element in a domain containing Mode-A AEM interfaces (Round 21 R21-1 +
+// Round 22 R22-1):
+//   1. Any DOF whose budgeted diagonal mass is zero / non-positive / non-finite
+//      is dropped instead of statically condensed. For any PSD element
+//      stiffness K, the kept principal subblock never under-estimates the
+//      condensed stiffness (K_mm >= K_mm - K_m0 K_00^+ K_0m), so dropping
+//      zero-mass DOFs safely covers fix, load-pattern sp, equalDOF, rigidLink,
+//      and any similar constraint without enumerating constraint types.
+//   2. Any SP-fixed DOF in fixedMaskByNode is also dropped (handling fixed
+//      DOFs that do carry mass).
+// Returns true iff at least one local DOF is marked for dropping.
+inline bool fillElementDropDofMask(
     Element* e,
+    const double* mdiag,
     int n,
     const std::unordered_map<int, unsigned int>& fixedMaskByNode,
     std::vector<unsigned char>& outMask)
 {
-  if (e == nullptr || n <= 0 || fixedMaskByNode.empty()) {
-    return false;
-  }
-  Node** nds = e->getNodePtrs();
-  const int numNodes = e->getNumExternalNodes();
-  if (nds == nullptr || numNodes <= 0) {
-    return false;
-  }
-  int totalNdf = 0;
-  for (int a = 0; a < numNodes; ++a) {
-    if (nds[a] == nullptr) {
-      return false;
-    }
-    totalNdf += nds[a]->getNumberDOF();
-  }
-  if (totalNdf != n) {
+  if (e == nullptr || mdiag == nullptr || n <= 0) {
     return false;
   }
   outMask.assign(static_cast<size_t>(n), 0);
-  bool anyFixed = false;
-  int pos = 0;
-  for (int a = 0; a < numNodes; ++a) {
-    Node* nd = nds[a];
-    const int ndf = nd->getNumberDOF();
-    const auto it = fixedMaskByNode.find(nd->getTag());
-    if (it != fixedMaskByNode.end()) {
-      const unsigned int mask = it->second;
-      for (int d = 0; d < ndf; ++d) {
-        if (d < 32 && ((mask & (1u << static_cast<unsigned int>(d))) != 0u)) {
-          outMask[static_cast<size_t>(pos + d)] = 1;
-          anyFixed = true;
+  bool anyDropped = false;
+  for (int i = 0; i < n; ++i) {
+    if (!(mdiag[i] > 0.0) || !std::isfinite(mdiag[i])) {
+      outMask[static_cast<size_t>(i)] = 1;
+      anyDropped = true;
+    }
+  }
+  if (!fixedMaskByNode.empty()) {
+    Node** nds = e->getNodePtrs();
+    const int numNodes = e->getNumExternalNodes();
+    if (nds != nullptr && numNodes > 0) {
+      int totalNdf = 0;
+      bool validLayout = true;
+      for (int a = 0; a < numNodes; ++a) {
+        if (nds[a] == nullptr) {
+          validLayout = false;
+          break;
+        }
+        totalNdf += nds[a]->getNumberDOF();
+      }
+      if (validLayout && totalNdf == n) {
+        int pos = 0;
+        for (int a = 0; a < numNodes; ++a) {
+          Node* nd = nds[a];
+          const int ndf = nd->getNumberDOF();
+          const auto it = fixedMaskByNode.find(nd->getTag());
+          if (it != fixedMaskByNode.end()) {
+            const unsigned int mask = it->second;
+            for (int d = 0; d < ndf; ++d) {
+              if (d < 32 && ((mask & (1u << static_cast<unsigned int>(d))) != 0u)) {
+                outMask[static_cast<size_t>(pos + d)] = 1;
+                anyDropped = true;
+              }
+            }
+          }
+          pos += ndf;
         }
       }
     }
-    pos += ndf;
   }
-  return anyFixed;
+  return anyDropped;
 }
 
 // Exact conservation-of-mass-budget allocation for a non-AEM element's lumped

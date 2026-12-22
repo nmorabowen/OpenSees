@@ -574,19 +574,19 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
 
         double *mdiag = new double[n];
         lumpElementMass(ele, M, lumping, mdiag);
-        // Ladruno (ADR 310 D1 / Round 20 P1 / Round 21 R21-1): when Mode-A AEM
-        // interfaces are present, allocate exact total mass M_node + M_elem
-        // across all incident active stiffness elements (no double-spending,
-        // and massless stiff neighbours receive their share of nodal/total mass
-        // with SP-fixed DOFs eliminated so zero-mass fixed far nodes do not
-        // condense out their stiffness).
+        // Ladruno (ADR 310 D1 / Round 20 P1 / Round 21 R21-1 / Round 22 R22-1):
+        // when Mode-A AEM interfaces are present, allocate exact total mass
+        // M_node + M_elem across all incident active stiffness elements (no
+        // double-spending), and drop every DOF whose budgeted mass is zero as
+        // well as SP-fixed DOFs so massless far nodes (fix, load-pattern sp,
+        // equalDOF, rigidLink) do not condense out stiffness.
         std::vector<unsigned char> fixedDofsBuf;
         const unsigned char *fixedDofsPtr = 0;
         if (hasAemIfaces) {
             LadrunoAEMExplicitCFL::budgetNonAemElementMass(
                 ele, mdiag, n, aemNodeInfo);
-            if (LadrunoAEMExplicitCFL::fillElementFixedDofMask(
-                    ele, n, fixedMaskByNode, fixedDofsBuf)) {
+            if (LadrunoAEMExplicitCFL::fillElementDropDofMask(
+                    ele, mdiag, n, fixedMaskByNode, fixedDofsBuf)) {
                 fixedDofsPtr = fixedDofsBuf.data();
             }
         }
