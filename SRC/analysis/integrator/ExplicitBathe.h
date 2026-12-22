@@ -397,6 +397,7 @@ private:
     bool massCacheNoted;
     bool commitSolveState;
     bool commitSolveStateNoted;
+    bool aemRigidBodyRefused = false; // Round 21 R21-5 refusal latch
 };
 
 #endif

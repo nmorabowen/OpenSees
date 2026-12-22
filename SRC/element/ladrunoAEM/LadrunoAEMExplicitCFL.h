@@ -47,6 +47,9 @@
 #include <ID.h>
 #include <Matrix.h>
 #include <Node.h>
+#include <OPS_Globals.h>
+#include <SP_Constraint.h>
+#include <SP_ConstraintIter.h>
 #include <Vector.h>
 #include <classTags.h>
 
@@ -62,12 +65,16 @@ struct InterfaceCFLBounds {
   double dampedDt = -1.0;
 };
 
-// Per-node active stiffness-element counts and lumped element-carried mass
-// gathered once per CFL pass (ADR 310 D1 / Round 19 P1 / Round 20 P1).
+// Per-node active stiffness-element counts, lumped element-carried mass, and
+// rigid-body slave ownership gathered once per CFL / SMS pass (ADR 310 D1 /
+// Round 19 P1 / Round 20 P1 / Round 21 R21-1, R21-2, R21-5).
 struct NodeMassDegreeInfo {
   int degStiff = 0;  // all active non-RigidBody elements touching node
   int degAem = 0;    // active LadrunoAEMInterface2D/3D touching node
+  int degWithMass[6] = {0, 0, 0, 0, 0, 0};  // non-RigidBody elems with m_elem(d) > 0
   double elemMass[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  bool isRigidBodySlave = false;  // external slave of an active LadrunoRigidBody
+  int rigidBodyTag = -1;
 };
 
 inline bool isAemInterfaceClassTag(int classTag)
@@ -76,10 +83,11 @@ inline bool isAemInterfaceClassTag(int classTag)
          classTag == ELE_TAG_LadrunoAEMInterface3D;
 }
 
-// Scatter an element's lumped diagonal mass onto nodes that also host an
-// active Mode-A AEM interface. Returns true if any positive mass was scattered
-// onto a shared AEM node.
-inline bool scatterElementMassToAemNodes(
+// Scatter a non-AEM element's lumped diagonal mass onto all of its external
+// nodes (both shared AEM nodes and far nodes, Round 21 R21-1) so every node
+// knows its total element-carried mass and how many active stiffness elements
+// carry positive mass on each DOF.
+inline bool scatterElementMassToNodeMap(
     Element* e,
     const double* mdiag,
     int n,
@@ -104,29 +112,31 @@ inline bool scatterElementMassToAemNodes(
     return false;
   }
 
-  bool touchedAem = false;
+  bool anyPositive = false;
   int pos = 0;
   for (int a = 0; a < numNodes; ++a) {
     Node* nd = nds[a];
     const int ndf = nd->getNumberDOF();
     const auto it = infoByNode.find(nd->getTag());
-    if (it != infoByNode.end() && it->second.degAem > 0) {
+    if (it != infoByNode.end()) {
       const int dMax = (ndf < 6) ? ndf : 6;
       for (int d = 0; d < dMax; ++d) {
         const double md = mdiag[pos + d];
         if (md > 0.0 && std::isfinite(md)) {
           it->second.elemMass[d] += md;
-          touchedAem = true;
+          ++it->second.degWithMass[d];
+          anyPositive = true;
         }
       }
     }
     pos += ndf;
   }
-  return touchedAem;
+  return anyPositive;
 }
 
-// Build per-node active stiffness-element degree and element-carried mass map
-// in O(N_elem) (Round 19 P1 + Round 20 P1).
+// Build per-node active stiffness-element degree, element-carried mass, and
+// LadrunoRigidBody slave-ownership map in O(N_elem) (Round 19-21).
+// Pure-AEM models execute zero getMass() calls here.
 // LumpFn signature: void(Element* e, const Matrix& M, double* mdiag)
 template <typename LumpFn>
 inline void buildNodeMassDegreeMap(
@@ -142,12 +152,19 @@ inline void buildNodeMassDegreeMap(
       continue;
     }
     const int ct = e->getClassTag();
+    const ID& ext = e->getExternalNodes();
+    const int nExt = ext.Size();
     if (ct == ELE_TAG_LadrunoRigidBody) {
+      for (int i = 0; i < nExt; ++i) {
+        NodeMassDegreeInfo& info = infoByNode[ext(i)];
+        info.isRigidBodySlave = true;
+        if (info.rigidBodyTag < 0) {
+          info.rigidBodyTag = e->getTag();
+        }
+      }
       continue;
     }
     const bool isAem = isAemInterfaceClassTag(ct);
-    const ID& ext = e->getExternalNodes();
-    const int nExt = ext.Size();
     for (int i = 0; i < nExt; ++i) {
       const int nt = ext(i);
       bool dup = false;
@@ -167,9 +184,8 @@ inline void buildNodeMassDegreeMap(
     }
   }
 
-  // Second pass (sparse): gather lumped element mass ONLY for active non-AEM
-  // elements that share at least one node with an active AEM interface.
-  // Pure-AEM models execute zero getMass() calls here.
+  // Second pass: gather lumped element mass for every active non-AEM,
+  // non-RigidBody element (zero getMass() calls on pure-AEM models).
   std::vector<double> mdiagBuf;
   for (size_t ei = 0; ei < elemList.size(); ++ei) {
     Element* e = elemList[ei];
@@ -180,19 +196,6 @@ inline void buildNodeMassDegreeMap(
     if (ct == ELE_TAG_LadrunoRigidBody || isAemInterfaceClassTag(ct)) {
       continue;
     }
-    const ID& ext = e->getExternalNodes();
-    const int nExt = ext.Size();
-    bool sharesAemNode = false;
-    for (int i = 0; i < nExt; ++i) {
-      const auto it = infoByNode.find(ext(i));
-      if (it != infoByNode.end() && it->second.degAem > 0) {
-        sharesAemNode = true;
-        break;
-      }
-    }
-    if (!sharesAemNode) {
-      continue;
-    }
     const Matrix& M = e->getMass();
     const int n = M.noRows();
     if (n <= 0 || M.noCols() != n) {
@@ -200,18 +203,163 @@ inline void buildNodeMassDegreeMap(
     }
     mdiagBuf.resize(static_cast<size_t>(n));
     lumpFn(e, M, mdiagBuf.data());
-    scatterElementMassToAemNodes(e, mdiagBuf.data(), n, infoByNode);
+    scatterElementMassToNodeMap(e, mdiagBuf.data(), n, infoByNode);
   }
 }
 
-// Conservation-of-mass-budget scaling for a non-AEM element's lumped diagonal
-// mass on any node shared with active AEM interfaces (Round 20 P1):
-//   non-AEM share = (degStiff - degAem) / degStiff
-//   each AEM interface share = 1 / degStiff of (M_node + M_elem)
-// Summing across all elements touching the node gives:
-//   ((degStiff - degAem)/degStiff)*M_elem + (degAem/degStiff)*(M_node + M_elem)
-//   = M_elem + (degAem/degStiff)*M_node <= M_tot (never double-spent).
-inline void scaleNonAemElementMassOnSharedNodes(
+// Round 21 R21-5: detect an active Mode-A AEM interface whose node is a slave
+// of an active slave-mode LadrunoRigidBody (which moves mass onto a private
+// internal CoM node and zeros the slave's nodal mass).
+inline bool findRigidBodySlaveAemConflict(
+    const std::unordered_map<int, NodeMassDegreeInfo>& infoByNode,
+    int& outNodeTag,
+    int& outBodyTag)
+{
+  outNodeTag = -1;
+  outBodyTag = -1;
+  for (const auto& kv : infoByNode) {
+    if (kv.second.degAem > 0 && kv.second.isRigidBodySlave) {
+      if (outNodeTag < 0 || kv.first < outNodeTag) {
+        outNodeTag = kv.first;
+        outBodyTag = kv.second.rigidBodyTag;
+      }
+    }
+  }
+  return outNodeTag >= 0;
+}
+
+inline bool findDomainRigidBodySlaveAemConflict(
+    Domain* theDomain,
+    int& outNodeTag,
+    int& outBodyTag)
+{
+  outNodeTag = -1;
+  outBodyTag = -1;
+  if (theDomain == nullptr) {
+    return false;
+  }
+  std::unordered_map<int, int> rbSlaveToBody;
+  std::vector<Element*> aemElems;
+  ElementIter& eles = theDomain->getElements();
+  Element* e = nullptr;
+  while ((e = eles()) != nullptr) {
+    if (!e->isActive()) {
+      continue;
+    }
+    const int ct = e->getClassTag();
+    if (ct == ELE_TAG_LadrunoRigidBody) {
+      const ID& ext = e->getExternalNodes();
+      for (int i = 0; i < ext.Size(); ++i) {
+        rbSlaveToBody.emplace(ext(i), e->getTag());
+      }
+    } else if (isAemInterfaceClassTag(ct)) {
+      aemElems.push_back(e);
+    }
+  }
+  if (rbSlaveToBody.empty() || aemElems.empty()) {
+    return false;
+  }
+  for (Element* ae : aemElems) {
+    const ID& ext = ae->getExternalNodes();
+    for (int i = 0; i < ext.Size(); ++i) {
+      const int nt = ext(i);
+      const auto it = rbSlaveToBody.find(nt);
+      if (it != rbSlaveToBody.end()) {
+        if (outNodeTag < 0 || nt < outNodeTag) {
+          outNodeTag = nt;
+          outBodyTag = it->second;
+        }
+      }
+    }
+  }
+  return outNodeTag >= 0;
+}
+
+// Build O(N_SP) per-node bitmask of SP-constrained (fixed/prescribed) DOFs so
+// zero-mass fixed far nodes (e.g. ground end of a massless truss tied to an
+// AEM block node, Round 21 R21-1) do not condense out the element stiffness in
+// the per-element generalized eigensolve.
+inline void buildFixedDofMaskMap(
+    Domain* theDomain,
+    std::unordered_map<int, unsigned int>& fixedMaskByNode)
+{
+  fixedMaskByNode.clear();
+  if (theDomain == nullptr) {
+    return;
+  }
+  SP_ConstraintIter& sps = theDomain->getSPs();
+  SP_Constraint* sp = nullptr;
+  while ((sp = sps()) != nullptr) {
+    const int dof = sp->getDOF_Number();
+    if (dof >= 0 && dof < 32) {
+      fixedMaskByNode[sp->getNodeTag()] |= (1u << static_cast<unsigned int>(dof));
+    }
+  }
+}
+
+// Fill local DOF fixed mask (length n, 1 = SP-fixed, 0 = free) for element e.
+// Returns true iff at least one local DOF is SP-fixed and the element has a
+// standard node-major DOF layout matching n.
+inline bool fillElementFixedDofMask(
+    Element* e,
+    int n,
+    const std::unordered_map<int, unsigned int>& fixedMaskByNode,
+    std::vector<unsigned char>& outMask)
+{
+  if (e == nullptr || n <= 0 || fixedMaskByNode.empty()) {
+    return false;
+  }
+  Node** nds = e->getNodePtrs();
+  const int numNodes = e->getNumExternalNodes();
+  if (nds == nullptr || numNodes <= 0) {
+    return false;
+  }
+  int totalNdf = 0;
+  for (int a = 0; a < numNodes; ++a) {
+    if (nds[a] == nullptr) {
+      return false;
+    }
+    totalNdf += nds[a]->getNumberDOF();
+  }
+  if (totalNdf != n) {
+    return false;
+  }
+  outMask.assign(static_cast<size_t>(n), 0);
+  bool anyFixed = false;
+  int pos = 0;
+  for (int a = 0; a < numNodes; ++a) {
+    Node* nd = nds[a];
+    const int ndf = nd->getNumberDOF();
+    const auto it = fixedMaskByNode.find(nd->getTag());
+    if (it != fixedMaskByNode.end()) {
+      const unsigned int mask = it->second;
+      for (int d = 0; d < ndf; ++d) {
+        if (d < 32 && ((mask & (1u << static_cast<unsigned int>(d))) != 0u)) {
+          outMask[static_cast<size_t>(pos + d)] = 1;
+          anyFixed = true;
+        }
+      }
+    }
+    pos += ndf;
+  }
+  return anyFixed;
+}
+
+// Exact conservation-of-mass-budget allocation for a non-AEM element's lumped
+// diagonal mass in a domain containing Mode-A AEM interfaces (Round 20 P1 +
+// Round 21 R21-1 & R21-2):
+//   - On any (node, dof) touched by an AEM interface OR by any massless
+//     stiffness element (degAem > 0 || degWithMass[d] < degStiff):
+//       m_tilde(e, n, d) = (M_node(n, d) + M_elem(n, d)) / degStiff(n)
+//     (exact same share every AEM interface receives; sums to M_node + M_elem
+//      identically and gives every stiffness element positive mass whenever
+//      total mass > 0, invariant to node_share in [0, 1]).
+//   - On any FE-only (node, dof) where every incident stiffness element carries
+//     positive own mass (degAem == 0 && degWithMass[d] >= degStiff):
+//       m_tilde(e, n, d) = m_elem(e, n, d) + M_node(n, d) / degStiff(n)
+//     (sums to M_node + M_elem identically and leaves graded FE meshes with
+//      zero nodal mass bit-identical to pure-FE CFL / SMS).
+inline void budgetNonAemElementMass(
     Element* e,
     double* mdiag,
     int n,
@@ -241,13 +389,24 @@ inline void scaleNonAemElementMassOnSharedNodes(
     Node* nd = nds[a];
     const int ndf = nd->getNumberDOF();
     const auto it = infoByNode.find(nd->getTag());
-    if (it != infoByNode.end() && it->second.degAem > 0 &&
-        it->second.degStiff > it->second.degAem) {
-      const double scale =
-          static_cast<double>(it->second.degStiff - it->second.degAem) /
-          static_cast<double>(it->second.degStiff);
+    if (it != infoByNode.end() && it->second.degStiff > 0) {
+      const NodeMassDegreeInfo& info = it->second;
+      const double invDeg = 1.0 / static_cast<double>(info.degStiff);
+      const Matrix& Mnode = nd->getMass();
+      const bool haveMnode = (Mnode.noRows() >= ndf && Mnode.noCols() >= ndf);
       for (int d = 0; d < ndf; ++d) {
-        mdiag[pos + d] *= scale;
+        const double mn =
+            (haveMnode && Mnode(d, d) > 0.0 && std::isfinite(Mnode(d, d)))
+                ? Mnode(d, d)
+                : 0.0;
+        if (d < 6 && (info.degAem > 0 || info.degWithMass[d] < info.degStiff)) {
+          mdiag[pos + d] = (mn + info.elemMass[d]) * invDeg;
+        } else {
+          const double me = (mdiag[pos + d] > 0.0 && std::isfinite(mdiag[pos + d]))
+                                ? mdiag[pos + d]
+                                : 0.0;
+          mdiag[pos + d] = me + mn * invDeg;
+        }
       }
     }
     pos += ndf;
@@ -255,9 +414,10 @@ inline void scaleNonAemElementMassOnSharedNodes(
 }
 
 // Conservative scaling factor for a self-reporting non-AEM element (e.g. a
-// bipenalty coupling) that itself contributes positive mass onto a node shared
-// with active AEM interfaces. Returns 1.0 when the element contributes no
-// mass to any shared AEM node.
+// bipenalty coupling) that itself contributes positive mass onto a node where
+// mass is shared with active AEM interfaces or massless elements (Round 21
+// R21-1: uniform share gives each element 1/degStiff of total mass >= m_e/degStiff,
+// so scaling selfDt by sqrt(1/degStiff) is unconditionally conservative).
 inline double selfReportMassScaleOnSharedNodes(
     Element* e,
     const std::unordered_map<int, NodeMassDegreeInfo>& infoByNode)
@@ -267,16 +427,15 @@ inline double selfReportMassScaleOnSharedNodes(
   }
   const ID& ext = e->getExternalNodes();
   const int nExt = ext.Size();
-  bool sharesAem = false;
+  bool sharesPooledNode = false;
   for (int i = 0; i < nExt; ++i) {
     const auto it = infoByNode.find(ext(i));
-    if (it != infoByNode.end() && it->second.degAem > 0 &&
-        it->second.degStiff > it->second.degAem) {
-      sharesAem = true;
+    if (it != infoByNode.end() && it->second.degStiff > 1 && it->second.degAem > 0) {
+      sharesPooledNode = true;
       break;
     }
   }
-  if (!sharesAem) {
+  if (!sharesPooledNode) {
     return 1.0;
   }
   const Matrix& M = e->getMass();
@@ -306,8 +465,7 @@ inline double selfReportMassScaleOnSharedNodes(
     Node* nd = nds[a];
     const int ndf = nd->getNumberDOF();
     const auto it = infoByNode.find(nd->getTag());
-    if (it != infoByNode.end() && it->second.degAem > 0 &&
-        it->second.degStiff > it->second.degAem) {
+    if (it != infoByNode.end() && it->second.degStiff > 1 && it->second.degAem > 0) {
       bool hasMassHere = false;
       for (int d = 0; d < ndf; ++d) {
         if (M(pos + d, pos + d) > 0.0) {
@@ -316,9 +474,7 @@ inline double selfReportMassScaleOnSharedNodes(
         }
       }
       if (hasMassHere) {
-        const double s =
-            static_cast<double>(it->second.degStiff - it->second.degAem) /
-            static_cast<double>(it->second.degStiff);
+        const double s = 1.0 / static_cast<double>(it->second.degStiff);
         if (s < minScale) {
           minScale = s;
         }
@@ -329,7 +485,7 @@ inline double selfReportMassScaleOnSharedNodes(
   return std::sqrt(minScale);
 }
 
-inline void countStiffnessDegreesAndElemMass(
+inline bool countStiffnessDegreesAndElemMass(
     Domain* theDomain,
     int nodeTag0,
     int nodeTag1,
@@ -337,10 +493,14 @@ inline void countStiffnessDegreesAndElemMass(
     int& deg0,
     int& deg1,
     double elemMass0[6],
-    double elemMass1[6])
+    double elemMass1[6],
+    int& conflictNodeTag,
+    int& conflictBodyTag)
 {
   deg0 = 0;
   deg1 = 0;
+  conflictNodeTag = -1;
+  conflictBodyTag = -1;
   for (int d = 0; d < 6; ++d) {
     elemMass0[d] = 0.0;
     elemMass1[d] = 0.0;
@@ -348,7 +508,7 @@ inline void countStiffnessDegreesAndElemMass(
   if (theDomain == nullptr) {
     deg0 = 1;
     deg1 = 1;
-    return;
+    return true;
   }
   ElementIter& eles = theDomain->getElements();
   Element* e = nullptr;
@@ -357,11 +517,19 @@ inline void countStiffnessDegreesAndElemMass(
       continue;
     }
     const int ct = e->getClassTag();
-    if (ct == ELE_TAG_LadrunoRigidBody) {
-      continue;
-    }
     const ID& ext = e->getExternalNodes();
     const int nExt = ext.Size();
+    if (ct == ELE_TAG_LadrunoRigidBody) {
+      for (int i = 0; i < nExt; ++i) {
+        const int nt = ext(i);
+        if (nt == nodeTag0 || nt == nodeTag1) {
+          conflictNodeTag = nt;
+          conflictBodyTag = e->getTag();
+          return false;
+        }
+      }
+      continue;
+    }
     bool hit0 = false;
     bool hit1 = false;
     for (int i = 0; i < nExt; ++i) {
@@ -432,6 +600,7 @@ inline void countStiffnessDegreesAndElemMass(
   if (deg1 <= 0) {
     deg1 = 1;
   }
+  return true;
 }
 
 // Maximum eigenvalue of the positive-mass subblock of symmetrized K with
@@ -671,9 +840,18 @@ inline double computeInterfaceCriticalTimeStep(
   int deg1 = 1;
   double elemMass0[6];
   double elemMass1[6];
-  countStiffnessDegreesAndElemMass(
-      theDomain, node0->getTag(), node1->getTag(), ndofNode,
-      deg0, deg1, elemMass0, elemMass1);
+  int conflictNode = -1;
+  int conflictBody = -1;
+  if (!countStiffnessDegreesAndElemMass(
+          theDomain, node0->getTag(), node1->getTag(), ndofNode,
+          deg0, deg1, elemMass0, elemMass1, conflictNode, conflictBody)) {
+    opserr << "ERROR LadrunoAEMExplicitCFL: active Mode-A AEM interface node "
+           << conflictNode << " is a slave of LadrunoRigidBody #" << conflictBody
+           << ". Slave-mode LadrunoRigidBody moves block mass to an internal CoM node "
+              "and is unsupported with Mode-A AEM interfaces; put mass directly on the "
+              "block node (or wait for S1-2a -blockNode mode).\n";
+    return -1.0;
+  }
   return computeInterfaceCriticalTimeStepFromDegrees(
              node0, node1, ndofNode, deg0, deg1, elemMass0, elemMass1,
              Ki, Kt, rayleighFactors)

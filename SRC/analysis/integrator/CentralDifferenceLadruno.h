@@ -319,6 +319,7 @@ private:
     // Transient config — not serialized (per-rank decks re-issue the command).
     bool   commitSolveState;      // default false
     bool   commitSolveStateNoted; // one-time semantic note emitted?
+    bool   aemRigidBodyRefused = false; // Round 21 R21-5 refusal latch
 };
 
 #endif

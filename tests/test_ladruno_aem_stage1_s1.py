@@ -976,3 +976,178 @@ def test_p1_cfl_3d_element_carried_mass():
     assert 0.3 * exact < dt_ele <= exact * (1.0 + 1.0e-9)
 
 
+# ---------------------------------------------------------------------------
+# 7. Round 21 (R21-1, R21-2, R21-3, R21-5): massless stiff neighbours,
+#    lumped & consistent SMS on shared AEM nodes, and RigidBody refusal
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("E_bar", [2.0e11, 7.5e12, 5.0e13])
+@pytest.mark.parametrize("node_share", [0.0, 0.5, 0.9, 1.0])
+def test_r21_1_mass_split_stiffness_grid_2d(E_bar, node_share):
+    """Round 21 R21-1 & R21-3: 12-cell grid (3 bar stiffnesses x 4 mass splits
+    including all-on-node massless bar). Every cell satisfies 0.3*exact < dt_cr
+    <= exact and marches stably for 300 steps at 0.9*dt_cr."""
+    dt_cr, _dt_ele, exact = _p1_bar_block_2d(node_share, E_bar=E_bar)
+    ratio = dt_cr / exact
+    assert 0.3 < ratio <= 1.0 + 1.0e-9, (
+        f"E_bar={E_bar:.2e}, node_share={node_share:.2f}: dt_cr/exact={ratio:.4f}"
+    )
+
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(3, 1.0e3, 0.0, 0.0)
+    for _ in range(300):
+        assert ops.analyze(1, 0.9 * dt_cr) == 0
+        assert abs(ops.nodeDisp(3, 1)) < 1.0
+    ops.wipe()
+
+
+def test_r21_1_massless_stiff_bar_3d():
+    """Round 21 R21-1 & R21-3 in 3D: all-on-node stiff massless 3D Truss
+    sharing a block node with LadrunoAEMInterface3D."""
+    k_if = 25.0e9 * 0.5 * 0.3 / 0.5
+    E_bar = 6.67 * k_if / 1.0e-3
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.node(1, -1.0, 0.0, 0.0)
+    ops.node(2, 0.0, 0.0, 0.0)
+    ops.node(3, 0.5, 0.0, 0.0)
+    ops.fix(1, 1, 1, 1, 1, 1, 1)
+    ops.fix(2, 0, 1, 1, 1, 1, 1)
+    ops.fix(3, 0, 1, 1, 1, 1, 1)
+    ops.mass(2, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    ops.mass(3, 600.0, 600.0, 600.0, 100.0, 100.0, 100.0)
+    ops.uniaxialMaterial("Elastic", 1, E_bar)
+    ops.element("Truss", 10, 1, 2, 1.0e-3, 1)
+    ops.element(
+        "LadrunoAEMInterface3D", 1, 2, 3,
+        0.25, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        0.5, 0.3, 4, 4, "-E", 25.0e9, "-G", 10.0e9,
+    )
+    eigs = ops.eigen("-fullGenLapack", 2)
+    exact = 2.0 / math.sqrt(max(float(v) for v in eigs))
+
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    ops.initialize()
+    dt_cr = float(ops.criticalTimeStep())
+    assert 0.3 * exact < dt_cr <= exact * (1.0 + 1.0e-9), f"3D ratio={dt_cr / exact:.4f}"
+
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(3, 1.0e3, 0.0, 0.0, 0.0, 0.0, 0.0)
+    assert ops.analyze(200, 0.9 * dt_cr) == 0
+    assert abs(ops.nodeDisp(3, 1)) < 1.0
+    ops.wipe()
+
+
+@pytest.mark.parametrize(
+    "integrator_name",
+    ["CentralDifferenceSMS", "CentralDifferenceSMSConsistent"],
+)
+def test_r21_2_sms_and_consistent_on_shared_aem_node(integrator_name):
+    """Round 21 R21-2 & R21-3: free-end bar (-rho) sharing a node with
+    LadrunoAEMInterface2D at dtTarget between exact assembled limit and
+    full-mass bar limit (0.95 * full = 1.058 * exact). Both lumped SMS and
+    consistent (Olovsson) SMS must scale the bar and march stably for 2000 steps."""
+    E_bar = 9.375e12
+    kb = E_bar * 1.0e-3
+    ki = 25.0e9 * 0.5 * 0.3 / 0.5
+    K = np.array([[kb, -kb, 0.0], [-kb, kb + ki, -ki], [0.0, -ki, ki]])
+    m = np.array([10.0, 10.0, 600.0])
+    A = K / np.sqrt(np.outer(m, m))
+    exact = 2.0 / math.sqrt(float(np.linalg.eigvalsh(A)[-1]))
+    dt_full = 2.0 / math.sqrt(2.0 * kb / 10.0)
+    dt_target = 0.95 * dt_full
+    assert dt_target > exact * 1.04
+
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    for tag, x in ((1, -1.0), (2, 0.0), (3, 0.5)):
+        ops.node(tag, x, 0.0)
+        ops.fix(tag, 0, 1, 1)
+    ops.uniaxialMaterial("Elastic", 1, E_bar)
+    ops.element("Truss", 10, 1, 2, 1.0e-3, 1, "-rho", 20.0)
+    ops.mass(3, 600.0, 600.0, 600.0)
+    ops.element(
+        "LadrunoAEMInterface2D", 1, 2, 3,
+        0.25, -0.25, 0.25, 0.25, 0.3, 4,
+        "-E", 25.0e9, "-G", 10.0e9,
+    )
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(1, 1.0e3, 0.0, 0.0)
+    ops.load(3, -1.0e3, 0.0, 0.0)
+
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator(integrator_name, dt_target)
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    ops.initialize()
+
+    dt_pre = float(ops.criticalTimeStep())
+    assert 0.0 < dt_pre <= exact * (1.0 + 1.0e-9)
+
+    for step in range(2000):
+        rc = ops.analyze(1, dt_target)
+        assert rc == 0, f"{integrator_name} failed at step {step + 1}"
+        u = abs(ops.nodeDisp(1, 1) - ops.nodeDisp(3, 1))
+        assert math.isfinite(u) and u < 1.0, (
+            f"{integrator_name} diverged at step {step + 1}: |u|={u:.3e}"
+        )
+    ops.wipe()
+
+
+@pytest.mark.parametrize("carrier", ["node/node", "node/rigid", "rigid/rigid"])
+def test_r21_5_slave_rigid_body_refused_loudly(carrier, capfd):
+    """Round 21 R21-5: two free 600 kg blocks with one 3D AEM interface.
+    node/node reports a conservative dt_cr <= axial limit; slave-mode
+    LadrunoRigidBody cases refuse loudly (stderr diagnostic naming
+    LadrunoRigidBody, dt_cr <= 0, analyze() < 0, and eleResponse('dtcr') <= 0)."""
+    k_if = 25.0e9 * 0.5 * 0.3 / 0.5
+    axial = 2.0 / math.sqrt(2.0 * k_if / 600.0)
+
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    for n, how in enumerate(carrier.split("/"), start=1):
+        ops.node(n, 0.5 * (n - 1), 0.0, 0.0)
+        if how == "node":
+            ops.mass(n, 600.0, 600.0, 600.0, 25.0, 25.0, 25.0)
+        else:
+            ops.element("LadrunoRigidBody", 100 + n, 1, n, "-mass", 600.0)
+    ops.element(
+        "LadrunoAEMInterface3D", 1, 1, 2,
+        0.25, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        0.5, 0.3, 4, 4, "-E", 25.0e9, "-G", 10.0e9,
+    )
+
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    if "rigid" in carrier:
+        capfd.readouterr()
+        ops.initialize()
+        dt = float(ops.criticalTimeStep())
+        dt_ele = float(ops.eleResponse(1, "dtcr")[0])
+        rc = ops.analyze(1, 0.5 * axial)
+        captured = capfd.readouterr()
+        ops.wipe()
+        assert dt <= 0.0, f"expected refusal (dt <= 0), got {dt:.3e}"
+        assert dt_ele <= 0.0, f"expected eleResponse refusal (<= 0), got {dt_ele:.3e}"
+        assert rc < 0, f"expected analyze() refusal (< 0), got {rc}"
+        assert "LadrunoRigidBody" in (captured.err + captured.out)
+    else:
+        ops.initialize()
+        dt = float(ops.criticalTimeStep())
+        ops.wipe()
+        assert 0.0 < dt <= axial * (1.0 + 1.0e-9)
+
+

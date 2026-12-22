@@ -343,7 +343,8 @@ void lumpElementMass(Element *ele, const Matrix &M, CTSLumping lumping,
 
 double elementLambdaMax(Element *ele, bool useTangent,
                         const double *mdiag, int n,
-                        const Matrix *Kadd)
+                        const Matrix *Kadd,
+                        const unsigned char *fixedDofs)
 {
     // Ladruno (WP-260b / ADR-67 P1.2'): non-positive-mass short-circuit BEFORE
     // fetching K or allocating LAPACK buffers (G-BYTE -1.0 for exact zero mass;
@@ -351,6 +352,7 @@ double elementLambdaMax(Element *ele, bool useTangent,
     // could previously produce a spurious positive DGGEV eigenpair).
     bool anyPositive = false;
     for (int i = 0; i < n; ++i) {
+        if (fixedDofs != 0 && fixedDofs[i] != 0) continue;
         if (mdiag[i] > 0.0) { anyPositive = true; break; }
     }
     if (!anyPositive)
@@ -363,13 +365,22 @@ double elementLambdaMax(Element *ele, bool useTangent,
     if (Kadd != 0 && (Kadd->noRows() != n || Kadd->noCols() != n))
         Kadd = 0;
 
-    // pack column-major for LAPACK
+    // pack column-major for LAPACK (zeroing any SP-fixed rows/columns when
+    // fixedDofs is provided so zero-mass fixed far nodes do not condense out
+    // the free-DOF stiffness, Round 21 R21-1).
     double *K_data = new double[n * n];
     double *M_data = new double[n * n];
     for (int j = 0; j < n; ++j) {
+        const bool jFixed = (fixedDofs != 0 && fixedDofs[j] != 0);
         for (int i = 0; i < n; ++i) {
-            K_data[j * n + i] = K(i, j) + (Kadd ? (*Kadd)(i, j) : 0.0);
-            M_data[j * n + i] = (i == j) ? mdiag[i] : 0.0;
+            const bool iFixed = (fixedDofs != 0 && fixedDofs[i] != 0);
+            if (iFixed || jFixed) {
+                K_data[j * n + i] = 0.0;
+                M_data[j * n + i] = 0.0;
+            } else {
+                K_data[j * n + i] = K(i, j) + (Kadd ? (*Kadd)(i, j) : 0.0);
+                M_data[j * n + i] = (i == j) ? mdiag[i] : 0.0;
+            }
         }
     }
 
@@ -382,7 +393,8 @@ double elementLambdaMax(Element *ele, bool useTangent,
 
 double elementCriticalDt(Element *ele, bool useTangent,
                          const double *mdiag, int n,
-                         const Matrix *Kadd)
+                         const Matrix *Kadd,
+                         const unsigned char *fixedDofs)
 {
     // self-reported bound takes precedence over the eigensolve (mirrors the
     // self-report stage in computeCriticalTimeStep: an element may carry a
@@ -394,7 +406,7 @@ double elementCriticalDt(Element *ele, bool useTangent,
     double selfDt = ele->getExplicitCriticalTimeStep();
     if (selfDt > 0.0)
         return selfDt;
-    double lambdaMax = elementLambdaMax(ele, useTangent, mdiag, n, Kadd);
+    double lambdaMax = elementLambdaMax(ele, useTangent, mdiag, n, Kadd, fixedDofs);
     if (lambdaMax > 0.0)
         return 2.0 / std::sqrt(lambdaMax);
     return -1.0;
@@ -415,6 +427,7 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
     r.governing_drained_dt = std::numeric_limits<double>::infinity();
     r.explicitFluid        = false;
     r.fluid_diffusion_dt   = std::numeric_limits<double>::infinity();
+    r.aemRigidBodyConflict = false;
 
     if (theModel == 0) return r;
     Domain *theDomain = theModel->getDomainPtr();
@@ -456,15 +469,28 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
         }
     }
     std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo> aemNodeInfo;
+    std::unordered_map<int, unsigned int> fixedMaskByNode;
     if (hasAemIfaces) {
         LadrunoAEMExplicitCFL::buildNodeMassDegreeMap(
             elemList, aemNodeInfo,
             [lumping](Element *e, const Matrix &M, double *mdiag) {
                 lumpElementMass(e, M, lumping, mdiag);
             });
+        int badNode = -1, badBody = -1;
+        if (LadrunoAEMExplicitCFL::findRigidBodySlaveAemConflict(
+                aemNodeInfo, badNode, badBody)) {
+            opserr << "ERROR CriticalTimeStep: active Mode-A AEM interface shares node "
+                   << badNode << " with slave-mode LadrunoRigidBody #" << badBody
+                   << ". Slave-mode LadrunoRigidBody moves block mass to a private internal "
+                      "CoM node and is unsupported with Mode-A AEM interfaces; put mass "
+                      "directly on the block node (or use S1-2a -blockNode mode once available).\n";
+            r.aemRigidBodyConflict = true;
+        } else {
+            LadrunoAEMExplicitCFL::buildFixedDofMaskMap(theDomain, fixedMaskByNode);
+        }
     }
 
-    for (size_t ei = 0; ei < elemList.size(); ++ei) {
+    for (size_t ei = 0; !r.aemRigidBodyConflict && ei < elemList.size(); ++ei) {
         Element *ele = elemList[ei];
         const int eleCt = ele->getClassTag();
         if (hasAemIfaces &&
@@ -548,13 +574,21 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
 
         double *mdiag = new double[n];
         lumpElementMass(ele, M, lumping, mdiag);
-        // Ladruno (ADR 310 D1 / Round 20 P1): when a node is shared between
-        // active AEM interfaces and mass-carrying non-AEM elements, budget the
-        // element-carried mass as (degOther/degStiff) to non-AEM elements and
-        // (1/degStiff) to each AEM interface so no mass is spent twice.
+        // Ladruno (ADR 310 D1 / Round 20 P1 / Round 21 R21-1): when Mode-A AEM
+        // interfaces are present, allocate exact total mass M_node + M_elem
+        // across all incident active stiffness elements (no double-spending,
+        // and massless stiff neighbours receive their share of nodal/total mass
+        // with SP-fixed DOFs eliminated so zero-mass fixed far nodes do not
+        // condense out their stiffness).
+        std::vector<unsigned char> fixedDofsBuf;
+        const unsigned char *fixedDofsPtr = 0;
         if (hasAemIfaces) {
-            LadrunoAEMExplicitCFL::scaleNonAemElementMassOnSharedNodes(
+            LadrunoAEMExplicitCFL::budgetNonAemElementMass(
                 ele, mdiag, n, aemNodeInfo);
+            if (LadrunoAEMExplicitCFL::fillElementFixedDofMask(
+                    ele, n, fixedMaskByNode, fixedDofsBuf)) {
+                fixedDofsPtr = fixedDofsBuf.data();
+            }
         }
 
         // --- Ladruno (ADR-73 P3): fold in the overlay undrained augmentation.
@@ -588,12 +622,13 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
         }
 
         double lambdaMax = elementLambdaMax(ele, useTangent, mdiag, n,
-                                            augmented ? &Kaug : 0);
+                                            augmented ? &Kaug : 0,
+                                            fixedDofsPtr);
         // drained (skeleton-only) pencil of the SAME element, for the report's
         // undrained-vs-drained line (only when this element was augmented —
         // otherwise its drained value IS lambdaMax).
         double lambdaDrained = augmented
-            ? elementLambdaMax(ele, useTangent, mdiag, n)
+            ? elementLambdaMax(ele, useTangent, mdiag, n, 0, fixedDofsPtr)
             : lambdaMax;
 
         delete[] mdiag;
@@ -681,8 +716,18 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
         int efLocal = r.explicitFluid ? 1 : 0, efGlobal = efLocal;
         MPI_Allreduce(&efLocal, &efGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
         r.explicitFluid = (efGlobal != 0);
-        r.damped_dt   = global[0];
-        r.undamped_dt = global[1];
+        int rbLocal = r.aemRigidBodyConflict ? 1 : 0, rbGlobal = rbLocal;
+        MPI_Allreduce(&rbLocal, &rbGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+        r.aemRigidBodyConflict = (rbGlobal != 0);
+        if (r.aemRigidBodyConflict) {
+            r.damped_dt   = std::numeric_limits<double>::infinity();
+            r.undamped_dt = std::numeric_limits<double>::infinity();
+            r.damped_tag  = -1;
+            r.undamped_tag = -1;
+        } else {
+            r.damped_dt   = global[0];
+            r.undamped_dt = global[1];
+        }
     }
 #endif
 

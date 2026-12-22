@@ -99,6 +99,10 @@ struct CTSResult {
     // advises rather than governs. Bounds the -subcycle window: N·Δt ≤ Δt_diff.
     bool   explicitFluid;         // any FU_EXPLICIT overlay contributed
     double fluid_diffusion_dt;    // min Δt_diff over overlays; +inf if none
+    // Ladruno (Round 21 R21-5): true when an active Mode-A AEM interface node
+    // is a slave of an active slave-mode LadrunoRigidBody (mass moved to
+    // private internal node; refused loudly by explicit integrators).
+    bool   aemRigidBodyConflict;
 };
 
 // Scan all elements of theModel's domain and return the governing critical step.
@@ -148,7 +152,8 @@ void lumpElementMass(Element *ele, const Matrix &M, CTSLumping lumping,
 //   drained pencil bit-exactly for every pre-P3 call site.
 double elementLambdaMax(Element *ele, bool useTangent,
                         const double *mdiag, int n,
-                        const Matrix *Kadd = 0);
+                        const Matrix *Kadd = 0,
+                        const unsigned char *fixedDofs = 0);
 
 // Authoritative UNDAMPED per-element critical step, with the same precedence
 // computeCriticalTimeStep applies: a positive self-reported bound
@@ -171,7 +176,8 @@ double elementLambdaMax(Element *ele, bool useTangent,
 //   ADR-73 §12 P3/P3b entries + LEDGER_quirks row.
 double elementCriticalDt(Element *ele, bool useTangent,
                          const double *mdiag, int n,
-                         const Matrix *Kadd = 0);
+                         const Matrix *Kadd = 0,
+                         const unsigned char *fixedDofs = 0);
 
 // Total STIFFNESS-proportional Rayleigh coefficient of an element, for the
 // damped stable-step estimate and the SMS damped sizing. The element damping is
