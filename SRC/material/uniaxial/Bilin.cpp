@@ -541,6 +541,9 @@ Bilin::setTrialStrain(double strain, double strainRate)
              {
                f=f2;
              }
+           if (fabs(f-f1)<1.0e-10) { // Ladruno WP-1352 (#1352): on the elastic line report ekunload, as the mirror
+             ek=ekunload;
+           }
            
          } else if (d>xDevPos) {
            ek = capSlope*Ke;
@@ -555,6 +558,9 @@ Bilin::setTrialStrain(double strain, double strainRate)
              {
                f=f2;
              }
+           if (fabs(f-f1)<1.0e-10) { // Ladruno WP-1352 (#1352): as the mirror; else envHitsZero can zero the member
+             ek=ekunload;
+           }
            if (ek!=ekunload) {
              //                         call envHitsZero(f,fP,ek)
              envHitsZero(f);
