@@ -852,3 +852,127 @@ def test_mode_a_2d_cfl_linear_scaling_100x100():
     # while catching any O(N^2) regression (was 9.9 s).
     assert elapsed_init < 0.5, f"CFL initialize too slow: {elapsed_init:.3f} s"
 
+
+# ---------------------------------------------------------------------------
+# 6. Round 20 P1: element-carried mass on shared AEM nodes (2D & 3D)
+# ---------------------------------------------------------------------------
+def _p1_bar_block_2d(node_share: float, E_bar: float = 200.0e9, c_mass: bool = False):
+    """Ground - 20 kg Truss bar - AEM interface - 600 kg block (Round 20 P1)."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.node(1, -1.0, 0.0)
+    ops.node(2, 0.0, 0.0)
+    ops.node(3, 0.5, 0.0)
+    ops.fix(1, 1, 1, 1)
+    ops.fix(2, 0, 1, 1)
+    ops.fix(3, 0, 1, 1)
+    ops.uniaxialMaterial("Elastic", 1, E_bar)
+    if node_share > 0.0:
+        ops.mass(2, 10.0 * node_share, 0.0, 0.0)
+    rho = 20.0 * (1.0 - node_share)
+    truss_args = ["Truss", 10, 1, 2, 1.0e-3, 1]
+    if rho > 0.0:
+        truss_args.extend(["-rho", rho])
+        if c_mass:
+            truss_args.extend(["-cMass", 1])
+    ops.element(*truss_args)
+    ops.mass(3, 600.0, 600.0, 600.0)
+    ops.element(
+        "LadrunoAEMInterface2D", 1, 2, 3,
+        0.25, -0.25, 0.25, 0.25, 0.3, 4,
+        "-E", 25.0e9, "-G", 10.0e9,
+    )
+
+    # Exact assembled 2-DOF eigenvalue (with lumped/consistent truss mass)
+    eigs = ops.eigen("-fullGenLapack", 2)
+    lam_max = max(float(v) for v in eigs)
+    exact = 2.0 / math.sqrt(lam_max)
+
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    ops.initialize()
+    dt_cr = float(ops.criticalTimeStep())
+    dt_ele = float(ops.eleResponse(1, "dtcr")[0])
+    return dt_cr, dt_ele, exact
+
+
+@pytest.mark.parametrize("node_share", [0.0, 0.01, 0.5, 1.0])
+def test_p1_cfl_safe_when_element_carries_mass(node_share):
+    """Round 20 P1 acceptance gate (2D): dt_cr <= exact across all nodal/element
+    mass splits, eleResponse('dtcr') agrees, and running 200 steps at 0.9*dt_cr
+    remains stable."""
+    dt_cr, dt_ele, exact = _p1_bar_block_2d(node_share)
+    print(
+        f"[Round 20 P1 2D] node_share={node_share:.2f}: "
+        f"dt_cr={dt_cr:.6e}, dt_ele={dt_ele:.6e}, exact={exact:.6e}, "
+        f"ratio={dt_cr / exact:.3f}"
+    )
+    assert 0.3 * exact < dt_cr <= exact * (1.0 + 1.0e-9)
+    assert 0.3 * exact < dt_ele <= exact * (1.0 + 1.0e-9)
+
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(3, 1.0e3, 0.0, 0.0)
+    assert ops.analyze(200, 0.9 * dt_cr) == 0
+    assert abs(ops.nodeDisp(3, 1)) < 1.0e-2
+    ops.wipe()
+
+
+@pytest.mark.parametrize("E_bar", [7.5e12, 5.0e13])
+def test_p1_cfl_no_mass_double_spending_when_bar_stiff(E_bar):
+    """Verify conservation of mass budget (zero double-spending): even when
+    the mass-carrying bar is as stiff as or stiffer than the AEM interface
+    (kb >= ki) with 100% element-carried mass, dt_cr <= exact."""
+    dt_cr, _dt_ele, exact = _p1_bar_block_2d(0.0, E_bar=E_bar)
+    print(
+        f"[Round 20 P1 stiff bar] E_bar={E_bar:.2e}: "
+        f"dt_cr={dt_cr:.6e}, exact={exact:.6e}, ratio={dt_cr / exact:.3f}"
+    )
+    assert 0.0 < dt_cr <= exact * (1.0 + 1.0e-9)
+    ops.wipe()
+
+
+def test_p1_cfl_3d_element_carried_mass():
+    """Round 20 P1 in 3D: ground - 20 kg 3D Truss (-rho) - LadrunoAEMInterface3D - block."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.node(1, -1.0, 0.0, 0.0)
+    ops.node(2, 0.0, 0.0, 0.0)
+    ops.node(3, 0.5, 0.0, 0.0)
+    ops.fix(1, 1, 1, 1, 1, 1, 1)
+    ops.fix(2, 0, 1, 1, 1, 1, 1)
+    ops.fix(3, 0, 1, 1, 1, 1, 1)
+    ops.uniaxialMaterial("Elastic", 1, 200.0e9)
+    ops.element("Truss", 10, 1, 2, 1.0e-3, 1, "-rho", 20.0)
+    ops.mass(3, 600.0, 600.0, 600.0, 100.0, 100.0, 100.0)
+    ops.element(
+        "LadrunoAEMInterface3D", 1, 2, 3,
+        0.25, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        0.5, 0.3, 4, 4, "-E", 25.0e9, "-G", 10.0e9,
+    )
+    eigs = ops.eigen("-fullGenLapack", 2)
+    exact = 2.0 / math.sqrt(max(float(v) for v in eigs))
+
+    ops.system("Diagonal")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("CentralDifferenceLadruno")
+    ops.algorithm("Linear")
+    ops.analysis("Transient")
+    ops.initialize()
+    dt_cr = float(ops.criticalTimeStep())
+    dt_ele = float(ops.eleResponse(1, "dtcr")[0])
+    ops.wipe()
+
+    print(
+        f"[Round 20 P1 3D] dt_cr={dt_cr:.6e}, dt_ele={dt_ele:.6e}, "
+        f"exact={exact:.6e}, ratio={dt_cr / exact:.3f}"
+    )
+    assert 0.3 * exact < dt_cr <= exact * (1.0 + 1.0e-9)
+    assert 0.3 * exact < dt_ele <= exact * (1.0 + 1.0e-9)
+
+

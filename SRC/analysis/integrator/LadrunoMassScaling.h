@@ -254,9 +254,13 @@ buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
             }
         }
     }
-    std::unordered_map<int, int> aemDegByNode;
+    std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo> aemNodeInfo;
     if (hasAemIfaces) {
-        LadrunoAEMExplicitCFL::buildStiffnessDegreeMap(elemList, aemDegByNode);
+        LadrunoAEMExplicitCFL::buildNodeMassDegreeMap(
+            elemList, aemNodeInfo,
+            [lumping](Element *e, const Matrix &M, double *mdiag) {
+                lumpElementMass(e, M, lumping, mdiag);
+            });
     }
 
     for (size_t ei = 0; ei < elemList.size(); ++ei) {
@@ -296,11 +300,11 @@ buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
         const int eleCt = ele->getClassTag();
         if (hasAemIfaces && eleCt == ELE_TAG_LadrunoAEMInterface2D) {
             selfDt = static_cast<LadrunoAEMInterface2D*>(ele)
-                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemDegByNode)
+                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemNodeInfo)
                          .dampedDt;
         } else if (hasAemIfaces && eleCt == ELE_TAG_LadrunoAEMInterface3D) {
             selfDt = static_cast<LadrunoAEMInterface3D*>(ele)
-                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemDegByNode)
+                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemNodeInfo)
                          .dampedDt;
         } else {
             selfDt = ele->getExplicitCriticalTimeStep();
@@ -615,9 +619,13 @@ buildMassScalingConsistent(AnalysisModel *theModel, double dtTarget, CTSLumping 
             }
         }
     }
-    std::unordered_map<int, int> aemDegByNode;
+    std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo> aemNodeInfo;
     if (hasAemIfaces) {
-        LadrunoAEMExplicitCFL::buildStiffnessDegreeMap(domainElemList, aemDegByNode);
+        LadrunoAEMExplicitCFL::buildNodeMassDegreeMap(
+            domainElemList, aemNodeInfo,
+            [lumping](Element *e, const Matrix &M, double *mdiag) {
+                lumpElementMass(e, M, lumping, mdiag);
+            });
     }
 
     FE_Element *fePtr;
@@ -653,11 +661,11 @@ buildMassScalingConsistent(AnalysisModel *theModel, double dtTarget, CTSLumping 
         const int eleCt = ele->getClassTag();
         if (hasAemIfaces && eleCt == ELE_TAG_LadrunoAEMInterface2D) {
             selfDt = static_cast<LadrunoAEMInterface2D*>(ele)
-                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemDegByNode)
+                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemNodeInfo)
                          .dampedDt;
         } else if (hasAemIfaces && eleCt == ELE_TAG_LadrunoAEMInterface3D) {
             selfDt = static_cast<LadrunoAEMInterface3D*>(ele)
-                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemDegByNode)
+                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemNodeInfo)
                          .dampedDt;
         } else {
             selfDt = ele->getExplicitCriticalTimeStep();

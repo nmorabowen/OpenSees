@@ -546,13 +546,13 @@ LadrunoAEMInterface3D::getExplicitCriticalTimeStep(void)
 
 LadrunoAEMExplicitCFL::InterfaceCFLBounds
 LadrunoAEMInterface3D::computeExplicitCriticalTimeStepWithDegreeMap(
-    const std::unordered_map<int, int>& degByNode)
+    const std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo>& infoByNode)
 {
   if (!valid_ || !this->isActive() || iface_.separated) {
     return LadrunoAEMExplicitCFL::InterfaceCFLBounds();
   }
   return LadrunoAEMExplicitCFL::computeInterfaceCriticalTimeStepWithMap(
-      degByNode,
+      infoByNode,
       theNodes_[0],
       theNodes_[1],
       6,

@@ -112,7 +112,7 @@ class LadrunoAEMInterface3D : public Element
   double getExplicitCriticalTimeStep(void) override;
   LadrunoAEMExplicitCFL::InterfaceCFLBounds
   computeExplicitCriticalTimeStepWithDegreeMap(
-      const std::unordered_map<int, int>& degByNode);
+      const std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo>& infoByNode);
 
   void zeroLoad(void);
   int addLoad(ElementalLoad* theLoad, double loadFactor);
