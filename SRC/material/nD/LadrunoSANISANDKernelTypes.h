@@ -100,8 +100,18 @@ struct Params {
 // Ce (row-major) is the elastic operator the update left in mCe: the conditioning cap's
 // reference (IntScheme 2 reads it from here; IntScheme 1's replay recomputes it and must
 // reproduce it bit for bit, part of the mismatch check).
+// Ladruno WP-286: the SAS-ME (IntScheme 129) switches its update reads
+// (LadrunoSasOptions, ManzariDafalias.h), by value, for the SAS-ME dual replay.
+struct SasParams {
+    double errFloor, alphaBoundTol, alphaEntryTol, hFloor, reseatHyst, softCap;
+    int    alphaProject, alphaInMode, errorVars;
+    SasParams() : errFloor(-1.0), alphaBoundTol(0.1), alphaEntryTol(2.0), hFloor(0.0),
+                  reseatHyst(0.0), softCap(0.0), alphaProject(0), alphaInMode(0), errorVars(0) {}
+};
+
 struct DualRecord {
     Params P;
+    SasParams sas;                                         // Ladruno WP-286: IntScheme 129 only
     double curS[6], curE[6], curEe[6], curA[6], curZ[6];   // mSigma_n, mEpsilon_n, mEpsilonE_n, mAlpha_n, mFabric_n
     double ain[6];                                         // mAlpha_in as the update used it
     double eps[6];                                         // mEpsilon, the trial strain
@@ -109,11 +119,12 @@ struct DualRecord {
     double preZ[6], preDG;                                 // IntScheme 1: mFabric, mDGamma before the update
     double S[6], A[6], Z[6], Ee[6], DG;                    // the result (IntScheme 2: S, A, Z, DG = the root)
     double Ce[36];                                         // mCe after the update, row-major (the cap)
-    DualRecord() : G(0.0), K(0.0), preDG(0.0), DG(0.0)
+    double ainEnd[6], vr;                                  // Ladruno WP-286: IntScheme 129: mAlpha_in, mVoidRatio after
+    DualRecord() : G(0.0), K(0.0), preDG(0.0), DG(0.0), vr(0.0)
     {
         for (int i = 0; i < 6; i++)
             curS[i] = curE[i] = curEe[i] = curA[i] = curZ[i] = ain[i] = eps[i] = preZ[i]
-                    = S[i] = A[i] = Z[i] = Ee[i] = 0.0;
+                    = S[i] = A[i] = Z[i] = Ee[i] = ainEnd[i] = 0.0;
         for (int i = 0; i < 36; i++)
             Ce[i] = 0.0;
     }

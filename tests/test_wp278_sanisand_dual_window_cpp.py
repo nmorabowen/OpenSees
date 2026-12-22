@@ -77,7 +77,7 @@ MUTANTS = {
           "    if (mElastFlag == 0 ||")],
         ["a stage-0 TRIAL does not arm"]),
     "flag_not_on_the_wire": (
-        [("((mLadrunoDualTangent == 2 && mLadrunoDualArmed) ? 1.0 : 0.0);", "0.0;")],
+        [("((mLadrunoDualTangent == 2 && mLadrunoDualArmed) ? 1.0 : 0.0)", "0.0")],   # WP-311: + 4 follows
         ["a restore mid-window keeps the mode and the armed flag"]),
     "flag_not_in_getCopy": (
         [("        clone->mLadrunoDualArmed = mLadrunoDualArmed;", "        // sabotaged")],

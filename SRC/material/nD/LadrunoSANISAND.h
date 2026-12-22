@@ -389,6 +389,7 @@ class LadrunoSANISAND : public ManzariDafalias
     // mLadrunoDualArmed). `byDefault` says the deck gave no -dualTangent (the line
     // then names the default and, when off, why); it changes nothing stored.
     void setLadrunoDualTangent(int mode, bool verbose, bool byDefault = false);   // Ladruno WP-272, WP-278
+    void setLadrunoDualFreezeStep(bool on) { mLadrunoDualFreezeStep = on; }   // Ladruno WP-311
     static const char *ladrunoDualModeWords(int mode);                // Ladruno WP-278
     const char *ladrunoDualUnqualified(void) const;                   // Ladruno WP-274: 0 = -dualTangent can act
     // Ladruno WP-278: the PARSER's default for a deck without -dualTangent: mode 2
@@ -500,7 +501,13 @@ class LadrunoSANISAND : public ManzariDafalias
     bool ladrunoDualBeginUpdate(void);                                // Ladruno WP-279
     void ladrunoDualDrop(void);                                        // Ladruno WP-279: forget a pending record
     void ladrunoCPPMDualCompute(void);                                 // Ladruno WP-279: IntScheme 2 from the record
+    // Ladruno WP-286: IntScheme 129 (SAS-ME) under -dualTangent on: the double
+    // update, unchanged, then (eager) or at the first read (lazy, pending kind 3) a
+    // Dual<6> replay of it from mLadrunoDualRec (LadrunoSANISANDSasMEKernel.h).
+    void ladrunoSasDualUpdate(bool eager);                             // Ladruno WP-286
+    void ladrunoSasDualCompute(void);                                  // Ladruno WP-286
     static int ladrunoDualStrategyFromEnv(void);                       // Ladruno WP-279: diagnostic
+    static bool ladrunoDualFreezeFromEnv(void);                        // Ladruno WP-311
     // Ladruno WP-278: the PARSER defaults it to 2 where it can act
     // (ladrunoDualDefaultOff); the MEMBER's construction value stays 0, so every
     // non-parser path (getCopy, recvSelf, the wire) carries the value it is handed
@@ -526,7 +533,7 @@ class LadrunoSANISAND : public ManzariDafalias
     // clear the record; getCopy() copies it memberwise, as it copies mCepDual).
     //   mLadrunoDualPending   0 none; 1 the current update's IntScheme-1 dual is owed
     //                         (a Dual<6> replay of mLadrunoDualRec); 2 its IntScheme-2
-    //                         IFT is owed. Valid/Capped are false while it is owed.
+    //                         IFT is owed; 3 its IntScheme-129 (SAS-ME) replay is owed (WP-286). Valid/Capped are false while it is owed.
     //                         It SURVIVES commitState and revertToLastCommit, exactly
     //                         as mLadrunoDualValid does: the first tangent of a
     //                         LoadControl step is read after the commit and before
@@ -553,6 +560,16 @@ class LadrunoSANISAND : public ManzariDafalias
     bool   mLadrunoDualReadSinceUpdate;   // Ladruno WP-279
     bool   mLadrunoDualReadThisStep;      // Ladruno WP-279
     bool   mLadrunoDualEagerUnread;       // Ladruno WP-279
+    // Ladruno WP-311: the dual of IntScheme 1 with the substep sizes FROZEN
+    // (kernel Params::freezeStepSize). false (the DEFAULT): the step-size controller
+    // q = 0.8 sqrt(TolE/err) is differentiated with the rest of the executed chain;
+    // true: dT is a constant of the replay, so the tangent is the exact derivative
+    // of the same substep partition held fixed. Dual-only (the double update, and so
+    // every stress and state, is bit-identical either way); inert on IntScheme 2 and
+    // 129. Set by -dualFreezeStep 0|1, setParameter `dualFreezeStep`, or
+    // LADRUNO_SANISAND_DUAL_FREEZE_STEP=1 at construction; rides the wire in
+    // LWIRE_DUAL (+4). Latched into the lazy record at the update (Params).
+    bool   mLadrunoDualFreezeStep;        // Ladruno WP-311
     ladruno_sanisand_kernel::DualRecord mLadrunoDualRec;   // Ladruno WP-279 (~1.1 kB per point)
     // Ladruno WP-272 census (per instance, since revertToStart; on the wire since
     // WP-301 in the extension Vector, LWX_DSTATS -- the counters only: Valid/Capped/
@@ -580,9 +597,15 @@ class LadrunoSANISAND : public ManzariDafalias
     //   [9] WP-279: wanted updates whose dual tangent was never read, so never
     //       computed (the record retired by the next update or a reset)
     //   [10] WP-279: replays whose value lanes did NOT reproduce the double pass bit for
-    //       bit (must be 0; the D is accepted anyway, counted so a gate sees it)
+    //       bit (must be 0; the D is accepted anyway, counted so a gate sees it).
+    //       WP-286: on IntScheme 129 such a D is NOT accepted (TanType 2 keeps the
+    //       continuum tangent): the SAS-ME replay is a transcription, not the update itself
     //   [11] WP-279: eager passes whose tangent nobody read (the adaptive guess wasted)
-    enum { LDUAL_STATS_N = 12 };
+    //   [12] WP-286: IntScheme 129 duals of elastic-predictor updates (the exact
+    //       elastic path's derivative, in place of Ce at the end state)
+    //   [13] WP-286: dual tangents accepted (finite, below the cap): what TanType 2
+    //       handed out, every scheme
+    enum { LDUAL_STATS_N = 14 };                                       // Ladruno WP-286: 12 -> 14
     double mLadrunoDualStats[LDUAL_STATS_N];
 
     // Ladruno (ADR-86b): the status the wrappers' setTrialStrain returns.
