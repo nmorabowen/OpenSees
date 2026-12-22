@@ -210,6 +210,11 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       internally as `My_pos / Ke`, so `alfaPos = (Mc/My - 1) * (My_pos / Ke) / thetaPpos` scales by
       the **hinge** yield rotation `My_pos / Ke`, not $\theta_{y,\text{member}}$. In `apeGmsh`,
       always use `Bilin.from_lignos_ratios(...)` and `ModIMKPeakOriented.from_haselton_gamma(...)`.
+- [ ] `getTangent()` is the slope of the branch that SET the stress. Where a law picks its stress with a
+      min/max between the unloading line and a branch line, reset the tangent to the winner's slope, or an
+      element's local Newton on the hinge is thrown off the root (WP-1349, #1349). Check it against a
+      one-sided finite difference at a real state. Quirks: "`Bilin` reports the hardening slope as its
+      tangent on the step whose moment crosses zero".
 - [ ] **Series $n$-factor core flexibility correction (`G7-F03-4`):** When a concentrated hinge sits
       in series with an elastic core of stiffness $K_{\text{core}} = \frac{n+1}{n}\frac{6EI}{L}$
       ($n=10$, $K_e = 66 EI/L$, `nFactor = 0.0`), convert member-level plastic rotations to isolated

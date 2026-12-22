@@ -193,6 +193,7 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • Ladruno recorder — -flush / -compress, 1 MiB chunks, in-place envelopes (WP-164)\n"
 "        • Ladruno recorder — topology-keyed stages, persistent energy, RUN_ID (WP-165)\n"
 "        • Ladruno recorder — SWMR writes, survives a hard kill (WP-233)\n"
+"        • Ladruno recorder — off-thread chunk compression, threaded reactions (WP-251)\n"
 "        • LadrunoMonitor — live SWMR-HDF5 analysis monitor\n"
 "        • LadrunoRigidBody — 6-DOF rigid body (finite-rotation slaving)\n"
 "        • LadrunoSolidShell — 8-node ANS/EAS solid-shell\n"
@@ -254,6 +255,8 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • -corotTangent lever — rotational lever, LadrunoUP default (WP-276)\n"
 "        • LadrunoSANISAND — dual tangent by default, safe first step (WP-278)\n"
 "        • LadrunoSANISAND — lazy dual tangent, computed only when read (WP-279/280)\n"
+"        • LadrunoSANISAND — SAS-ME (IntScheme 129) -dualTangent on, exact substep-chain tangent (WP-286)\n"
+"        • LadrunoSANISAND — -dualFreezeStep diagnostic, frozen substep size (WP-311)\n"
 "        • ladrunoActivate — element birth/death, sparsity kept, Pardiso reuse (WP-296)\n"
 "\n";
     // FEATURES-END

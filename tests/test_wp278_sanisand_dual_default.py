@@ -386,7 +386,7 @@ def test_pre_wp278_engine_database_restores_off():
 #  4. where the dual cannot act, the default is quietly off
 # =============================================================================
 @pytest.mark.parametrize("opts,why", [
-    ((129, 2, 1, 1e-7, 1e-7), "needs IntScheme 1"),                                 # SAS-ME
+    ((129, 2, 1, 1e-7, 1e-7), "opt-in on IntScheme 129"),                           # SAS-ME (WP-286)
     ((1, 1, 1, 1e-7, 1e-7), "TanType"),
     ((1, 0, 1, 1e-7, 1e-7), "TanType"),
     ((1, 2, 1, 1e-7, 1e-7, "-implex", "-maxSubsteps", 500), "-implex"),
@@ -409,10 +409,11 @@ def test_quiet_off_where_the_dual_cannot_act(opts, why, capfd):
 
 
 @pytest.mark.parametrize("opts,why", [
-    ((129, 2, 1, 1e-7, 1e-7), "needs IntScheme 1"),
+    # SAS-ME left this list in WP-286: on IntScheme 129 `off` is a real setting (the dual is
+    # opt-in there), so it is reported as `(user)`, not as a no-op
     ((1, 1, 1, 1e-7, 1e-7), "TanType"),
     ((1, 2, 1, 1e-7, 1e-7, "-implex", "-maxSubsteps", 500), "-implex"),
-], ids=["sasme", "tantype1", "implex"])
+], ids=["tantype1", "implex"])
 def test_explicit_off_is_accepted_as_a_no_op_there(opts, why, capfd):
     """Owner's WP-278 ruling: `-dualTangent off` may be written on EVERY deck (to reproduce
     pre-WP-278 behaviour); where the dual cannot act it is a no-op, reported, never warned."""
@@ -429,7 +430,8 @@ def test_explicit_off_is_accepted_as_a_no_op_there(opts, why, capfd):
 
 
 @pytest.mark.parametrize("opts", [
-    (129, 2, 1, 1e-7, 1e-7, "-dualTangent", "on"),
+    # WP-286: IntScheme 129 (SAS-ME) accepts `on` (test_wp286_sasme_dual_tangent.py)
+    (129, 1, 1, 1e-7, 1e-7, "-dualTangent", "on"),
     (1, 1, 1, 1e-7, 1e-7, "-dualTangent", "on"),
     (1, 2, 1, 1e-7, 1e-7, "-implex", "-maxSubsteps", 500, "-dualTangent", "on"),
 ])
@@ -515,8 +517,9 @@ def test_mpm_soil_column_runs_with_the_default():
         ops.mpm("particleBodyForce", *bf)
         assert int(ops.mpm("analyze", 1, 0.1)) == 0
     st = S._l(ops.mpm("particleResponse", "dualTangentStats"))
-    assert len(st) % 18 == 0 and st, st      # WP-279: 18 slots (11 before)
-    per = [st[18 * p:18 * p + 18] for p in range(len(st) // 18)]
+    ns = 20                                  # WP-279: 18 slots (11 before); WP-286: 20
+    assert len(st) % ns == 0 and st, st
+    per = [st[ns * p:ns * p + ns] for p in range(len(st) // ns)]
     assert all(r[0] == 1.0 for r in per), "a particle lost the default"
     assert sum(r[1] for r in per) > 0, "no particle ran a dual tangent"
     sig = S._l(ops.mpm("particleData", "sig"))

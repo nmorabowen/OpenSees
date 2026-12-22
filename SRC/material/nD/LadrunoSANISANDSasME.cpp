@@ -123,6 +123,10 @@
 #include <LadrunoThreads.h>   // Ladruno WP-258: LadrunoOutputGuard
 #include "UWmaterials/ManzariDafalias.h"
 #include <profiler/ProfilerMacros.h>
+// Ladruno WP-260w1 (#1242): the per-substep scopes (stateDependent,
+// stageArithmetic, stages, alphaCheck, drift) are OPS_PROFILE_SCOPE_DEEP. As coarse
+// scopes they were 200 M of the 204 M scopes in the WP-260 d1a[L] run, so the
+// coarse profiler measured itself; update/predictor/substeps/tangent stay coarse.
 #include <OPS_Globals.h>
 
 #include <cfloat>
@@ -683,11 +687,11 @@ ManzariDafalias::ladrunoSasStage(const double* s, const double* a, const double*
     double n[6], d[6], b[6], R[6];
     double cos3Theta, h, psi, aB, aD, b0, A, D, B, C, K, G;
     {
-        OPS_PROFILE_SCOPE("sanisand.sasME.stateDependent");
+        OPS_PROFILE_SCOPE_DEEP("sanisand.sasME.stateDependent");
         ladrunoSasStateDep(s, a, z, e, ain, n, d, b, cos3Theta, h, psi, aB, aD, b0, A, D, B, C, R);
         ladrunoSasModuli(s, e, K, G);                      // U9: the stage's own moduli
     }
-    OPS_PROFILE_SCOPE("sanisand.sasME.stageArithmetic");
+    OPS_PROFILE_SCOPE_DEEP("sanisand.sasME.stageArithmetic");
     {
         const double hIn = h;
         h = ladrunoSasBracketH(a, ain, n, h, b0);
@@ -774,7 +778,7 @@ bool
 ManzariDafalias::ladrunoSasDrift(double* S, double* A, double* Z, double* Ee, double e,
     const double* ain, bool bothSides)
 {
-    OPS_PROFILE_SCOPE("sanisand.sasME.drift");
+    OPS_PROFILE_SCOPE_DEEP("sanisand.sasME.drift");
     bool corrected = false;
     for (int it = 0; it <= kSasDriftIter; it++) {
         const double f = ladrunoSasF(S, A);
@@ -968,7 +972,7 @@ ManzariDafalias::ladrunoSasSubsteps(double* S, double* Ee, double* A, double* Z,
             else if (x1 < 0.0) st[LSAS_RESEAT_HELD] += 1.0;   // Ladruno WP-151: a sub-threshold reversal
         }
         {
-            OPS_PROFILE_SCOPE("sanisand.sasME.stages");
+            OPS_PROFILE_SCOPE_DEEP("sanisand.sasME.stages");
             k1 = ladrunoSasStage(S, A, Z, e0, ain1, dv, ddev, ds1, da1, dz1, dep1, lam1);
         }
         if (k1 == ST_NONPOS_H) {
@@ -1001,7 +1005,7 @@ ManzariDafalias::ladrunoSasSubsteps(double* S, double* Ee, double* A, double* Z,
                     }
                 }
                 if (rej == 0) {
-                    OPS_PROFILE_SCOPE("sanisand.sasME.stages");
+                    OPS_PROFILE_SCOPE_DEEP("sanisand.sasME.stages");
                     k2 = ladrunoSasStage(S1, A1, Z1, e1, ain2, dv, ddev, ds2, da2, dz2, dep2, lam2);
                 }
                 if (k2 == ST_TENSION)
@@ -1053,7 +1057,7 @@ ManzariDafalias::ladrunoSasSubsteps(double* S, double* Ee, double* A, double* Z,
             if (!ladrunoSasDrift(nS, nA, nZ, nEe, e1, ainEnd, bothSides)) {
                 rej = TR_REJ_DRIFT;
             } else {
-                OPS_PROFILE_SCOPE("sanisand.sasME.alphaCheck");
+                OPS_PROFILE_SCOPE_DEEP("sanisand.sasME.alphaCheck");
                 // Rejected only when PLASTIC FLOW carried alpha outward beyond
                 // 1 + kappa -- measured against the END surface with the start
                 // alpha, so psi moving the surface is never the reason (review

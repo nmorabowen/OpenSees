@@ -171,12 +171,15 @@ set +e; blob_tie "$out/blob_tie_mut.txt" > "$out/blob_tie_mut.log" 2>&1; rc=$?; 
 echo "blob-tie mutant: exit $rc: $(head -1 "$out/blob_tie_mut.log")"
 [ "$rc" -eq 1 ] && grep -q "^ERROR: the libmmt fixture is recorded on kernel-blob=$other, this tree's kernel is $blob" "$out/blob_tie_mut.log" \
   || { echo "ERROR: the blob tie did not fire on a fixture recorded on another kernel blob (exit $rc)"; exit 1; }
-mutants "$glibc_fix" "$exe" inputs-match MUT "$fix" <<'MUTANTS'
-rec_drop|/^K /{n++} n!=2|1|INPUTS DIFFER: 27 records vs 28
+# The record count comes from the libmmt fixture (@NREC@, @NREC1@ = one fewer), so appending a record needs no edit here.
+nrec="$(grep -c '^K ' "$fix")"
+mutants "$glibc_fix" "$exe" inputs-match MUT "$fix" < <(sed "s/@NREC1@/$((nrec - 1))/g; s/@NREC@/$nrec/g" <<'MUTANTS'
+rec_drop|/^K /{n++} n!=2|1|INPUTS DIFFER: @NREC1@ records vs @NREC@
 S_edit|!d && /^S /{$2=sprintf("%.17g", $2*1.25); d=1} 1|1|INPUTS DIFFER at record 0 (seq=380): S line
 K_ele_edit|!d && /^K /{sub(/ ele=[0-9]+/, "&0"); d=1} 1|1|INPUTS DIFFER at record 0 (seq=380): K ele=
-T2_R_exempt|!d && /^T /{$4="0.5"; d=1} 1|0|INPUTS MATCH: 28 records
+T2_R_exempt|!d && /^T /{$4="0.5"; d=1} 1|0|INPUTS MATCH: @NREC@ records
 MUTANTS
+)
 
 echo "== compare guard: an output corrupted in the glibc fixture must be caught (on this libm's own records, after the gate)"
 mutants "$glibc_fix" "$exe" check MUT --kernel-blob "$blob" <<'MUTANTS'
