@@ -193,8 +193,12 @@ ladrunoThreadedFELoop(AnalysisModel *theModel, LinearSOE *theSOE,
   // slot buffer L3-resident. R18-2 in-fork sweep {768, 512, 256} at 4T and 12T
   // showed C = 256 wins across DP 20x20x10, DP 16x16x8, and HS 8x8x5 under
   // parallel scatter while cutting slot RAM 3x (10.5 MiB vs 31.5 MiB on DP20).
-  const int C = parallelScatter ? 256
-                                : ((nThreads * 64 < 512) ? 512 : nThreads * 64);
+  // R20-B: scale above 12T as max(256, 20 * nThreads) so ladruno_parallelFor's
+  // dynamic(4) schedule keeps at least 5 blocks/thread for load balancing at
+  // 32T/64T (measured through 12T, where 20 * nThreads <= 240 keeps C = 256).
+  const int C = parallelScatter
+      ? ((nThreads * 20 > 256) ? nThreads * 20 : 256)
+      : ((nThreads * 64 < 512) ? 512 : nThreads * 64);
   static std::vector<std::vector<double> > slots;   // master-owned; reused
   static std::vector<const double *> slotPtrs;      // master-owned; reused
   static std::vector<int> dims;
