@@ -506,3 +506,74 @@ def test_non_opt_in_soe_stays_serial_no_fast_scatter_plan(sys_name):
     assert "fastScatter: nFE=" not in r_1t["_stderr"]
     assert "fastScatter: nFE=" not in r_4t["_stderr"]
     assert "scattered in serial order" in r_4t["_stderr"]
+
+
+@pytest.mark.skipif(not HAS_PARDISO, reason="PARDISO not compiled in")
+def test_r20_1_all_unsafe_4t_builds_plan_once():
+    """R20-1: when all elements are unsafe (bbarBrick) under ladrunoThreads(4)
+    over multiple steps, ladrunoThreadedFELoop declines BEFORE requesting an
+    nOwners=4 plan so the serial fallback's nOwners=1 plan is built ONCE total
+    (not evicted and rebuilt twice per assembly)."""
+    script = r"""
+import hashlib, json, os
+import numpy as np
+import opensees as ops
+
+nt = int(os.environ.get("TEST_NT", "1"))
+ops.wipe()
+ops.ladrunoThreads(nt)
+ops.model("basic", "-ndm", 3, "-ndf", 3)
+ops.nDMaterial("ElasticIsotropic", 1, 1.0e5, 0.25)
+
+nx, ny, nz = 3, 3, 2
+def nid(ix, iy, iz):
+    return (iz * (ny + 1) + iy) * (nx + 1) + ix + 1
+for iz in range(nz + 1):
+    for iy in range(ny + 1):
+        for ix in range(nx + 1):
+            ops.node(nid(ix, iy, iz), float(ix), float(iy), float(iz))
+            if iz == 0:
+                ops.fix(nid(ix, iy, iz), 1, 1, 1)
+
+etag = 1
+for iz in range(nz):
+    for iy in range(ny):
+        for ix in range(nx):
+            n = [
+                nid(ix, iy, iz), nid(ix + 1, iy, iz), nid(ix + 1, iy + 1, iz), nid(ix, iy + 1, iz),
+                nid(ix, iy, iz + 1), nid(ix + 1, iy, iz + 1), nid(ix + 1, iy + 1, iz + 1), nid(ix, iy + 1, iz + 1),
+            ]
+            # bbarBrick does not opt into ladrunoThreadSafeForm() -> all FEs unsafe.
+            ops.element("bbarBrick", etag, *n, 1)
+            etag += 1
+
+ops.timeSeries("Linear", 1)
+ops.pattern("Plain", 1, 1)
+ops.load(nid(nx, ny, nz), 4.0, -3.0, -9.0)
+ops.constraints("Plain")
+ops.numberer("RCM")
+ops.system("Pardiso", "-deterministic")
+ops.test("NormUnbalance", 1e-10, 10)
+ops.algorithm("Newton")
+ops.integrator("LoadControl", 0.2)
+ops.analysis("Static")
+assert ops.analyze(5) == 0
+
+u = np.array([ops.nodeDisp(t) for t in sorted(ops.getNodeTags())], dtype=np.float64)
+sp = ops.printA("-sparse", "-ret")
+ops.wipe()
+print("JSON " + json.dumps({
+    "u_hash": hashlib.sha256(u.tobytes()).hexdigest(),
+    "csr_hash": hashlib.sha256(repr(sp).encode()).hexdigest(),
+}))
+"""
+    r_stock = _run_child(script, {"TEST_NT": "1", "LADRUNO_FAST_SCATTER": "0"})
+    r_4t = _run_child(script, {"TEST_NT": "4", "LADRUNO_FAST_SCATTER_STATS": "1"})
+    assert r_4t["u_hash"] == r_stock["u_hash"]
+    assert r_4t["csr_hash"] == r_stock["csr_hash"]
+    builds = [ln for ln in r_4t["_stderr"].splitlines() if "fastScatter: nFE=" in ln]
+    assert len(builds) == 1, (
+        f"R20-1 regression: expected exactly 1 fastScatter build across 5 steps, "
+        f"got {len(builds)}:\n{r_4t['_stderr']}"
+    )
+    assert "nOwners=1 " in builds[0], f"Expected nOwners=1 serial plan, got: {builds[0]}"

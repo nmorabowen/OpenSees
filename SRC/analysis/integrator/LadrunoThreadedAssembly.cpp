@@ -115,25 +115,18 @@ ladrunoThreadedFELoop(AnalysisModel *theModel, LinearSOE *theSOE,
   if (ops_profiler::theProfiler().deep())
     return false;                  // H6, announced by Domain::update
 
-  // Ladruno WP-260f2 / WP-260f3 (Contract #4): reuse cached FE snapshot & bucket scatter plan.
-  const LadrunoFastScatterPlan *scatterPlan =
-      (kind == LADRUNO_FE_TANGENT) ? ladrunoGetFastScatterPlan(theModel, theSOE, nThreads) : nullptr;
-  const bool parallelScatter =
-      (kind == LADRUNO_FE_TANGENT && scatterPlan != nullptr && scatterPlan->nOwners >= 2);
-
-  // H3: snapshot the shared mutable FE cursor (or reuse scatterPlan's exact snapshot).
-  std::vector<FE_Element *> localFes;
-  const std::vector<FE_Element *> *fesPtr = nullptr;
-  if (scatterPlan != nullptr) {
-    fesPtr = &scatterPlan->fes;
-  } else {
+  // H3 / R20-1: snapshot the shared mutable FE cursor and decide thread safety
+  // BEFORE requesting the threaded scatter plan. If nFE < 2 or nSafe < 2, we
+  // decline without touching the single-entry LadrunoFastScatterPlan cache so
+  // the serial fallback's nOwners=1 plan is never evicted and rebuilt twice per
+  // assembly.
+  std::vector<FE_Element *> fes;
+  {
     FE_EleIter &it = theModel->getFEs();
     FE_Element *fe;
     while ((fe = it()) != 0)
-      localFes.push_back(fe);
-    fesPtr = &localFes;
+      fes.push_back(fe);
   }
-  const std::vector<FE_Element *> &fes = *fesPtr;
   const int nFE = (int)fes.size();
   if (nFE < 2)
     return false;
@@ -152,6 +145,15 @@ ladrunoThreadedFELoop(AnalysisModel *theModel, LinearSOE *theSOE,
   }
   if (nSafe < 2)
     return false;
+
+  // Ladruno WP-260f2 / WP-260f3 (Contract #4, R20-1): request the threaded
+  // bucket scatter plan only once committed to running the threaded loop.
+  const LadrunoFastScatterPlan *scatterPlan =
+      (kind == LADRUNO_FE_TANGENT) ? ladrunoGetFastScatterPlan(theModel, theSOE, nThreads) : nullptr;
+  if (scatterPlan != nullptr && scatterPlan->fes != fes)
+    scatterPlan = nullptr;
+  const bool parallelScatter =
+      (kind == LADRUNO_FE_TANGENT && scatterPlan != nullptr && scatterPlan->nOwners >= 2);
 
   // H4: Node's trial-state getters allocate lazily on first touch.
   Domain *theDomain = theModel->getDomainPtr();
