@@ -643,8 +643,9 @@ Let `lambda_B` and `lambda_H` be their collapse multipliers.
 3. **If `lambda_ref = lambda_H` is exact**, then `lambda_B = lambda_H`. The box bracket must contain the reference value.
 
 The contract states the lemma with two premises: (a) a statically admissible field for the half-plane at `lambda_H`, used by the
-Upper assertion; (b) a mechanism with support in the box, used by the Lower assertion. For Tresca, premise (a) is classical. **For the
-`phi = 20` degree strips premise (a) is unverified**: no source with a complete admissible stress field has been read.
+Upper assertion; (b) a mechanism with support in the box, used by the Lower assertion. For Tresca, premise (a) is classical. For the
+`phi = 20` degree strips it is proved in the contract (§16.4, amendment 5 of 2026-12-23), from the field of [Shi53] for a weightless soil with
+cohesion, extended there to the surcharge case.
 
 Result 3 is a comparison for that box. It does not change the Lower bound's claim, which stays `box_stated`.
 
@@ -1088,7 +1089,7 @@ a provisional K1 table for the four angles.
 - Applicability of [Zha11]: title and metadata only.
 - The jump formulation's accuracy and cost: certified values exist for some P0 meshes (§19.2; contract §18.3 and §19.4), from checker
   versions that have not been admitted for gate certification. There is no complete study.
-- Premise (a) of the strip lemma at `phi = 20` degrees: unverified (§12.1).
+- Premise (b) of the strip lemma, the mechanism inside the box, at `phi = 20` degrees: recalled, not proved (§12.1).
 - Solver reach at scale and `AlmostSolved` behaviour: only the runs quoted in §19.2 are given. This repository holds no reproducible record
   at scale.
 - The rough circular reference value is not stated here. It is entered in P5 after checking [ES60].
@@ -1128,6 +1129,7 @@ a provisional K1 table for the four angles.
 | BH21 | Bleyer, Hassen (2021). Automated formulation and resolution of limit analysis problems. *Comput. Struct.* 243, 106341. doi:10.1016/j.compstruc.2020.106341; arXiv:2005.04779 |
 | GC24 | Goulart, Chen (2024). Clarabel: an interior-point solver for conic programs with quadratic objectives. arXiv:2405.12762 (m) |
 | CA25 | Chari, Açıkmeşe (2025). QOCO: a quadratic objective conic optimizer with custom solver generation. arXiv:2503.12658 (m) |
+| Shi53 | Shield (1953). The bearing capacity of a footing on a soil (plane-strain). Brown University Technical Report 93, DTIC AD0016275 |
 
 ---
 
@@ -1166,6 +1168,7 @@ This records the method of the table in §10.1. It is not a reference implementa
 - **2026-12-23, accepted by the owner.** Status and the meaning of the [proposed] mark; the MKL ruling of 2026-12-15 with its after-results
   disclosure (§14.1, §14.3, K1, O18, §19.2); OD6 and OD7 of contract amendment 4 with theirs (§18.2 item 4, §19.2); 237f waits for P0 exit
   and a provisional K1 table (§19.2); O7, O8 and O14 brought up to date; §19.3 no longer says that no certified jump record exists.
+- **2026-12-23, contract amendment 5.** Premise (a) of the strip lemma at `phi = 20` degrees is proved in the contract (§12.1, §19.3); [Shi53] added. Text only.
 
 ## Implementation log
 
