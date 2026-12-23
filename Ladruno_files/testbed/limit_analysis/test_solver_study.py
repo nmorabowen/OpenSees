@@ -1,5 +1,5 @@
-"""WP-237d: the study driver: the apex face Z of contract amendment 2 (interface 19.2.1), and the PARDISO solver and
-its ladder. MKL is never needed: its Clarabel calls are faked.
+"""WP-237d: the study driver: the apex face Z of contract amendment 2 (interface 19.2.1), the PARDISO solver and its
+ladder, and the true-3D verdict of the table (amendment 3). MKL is never needed: its Clarabel calls are faked.
 
 The worker runs in process on the 54-tet ``mini_pad`` miniature of ``upper3d_fixed_phi30`` from the reference tests
 (an Upper whose cones and rows force conditions onto the apex at the wall corners and the footing rim), substituted for
@@ -289,3 +289,71 @@ def test_ladder_attempts_exactly_these_rungs(tmp_path, monkeypatch, formulation,
     jobs.write_text(f"c 3 {formulation} ladder   # through the queue file\n")
     study.main(["queue", "--file", str(jobs), "--data", str(tmp_path)])
     assert seen == rungs and not left
+
+
+# ---------------------------------------------------------------------------------------------------
+# The true-3D verdict of the table (contract amendment 3)
+# ---------------------------------------------------------------------------------------------------
+
+FIXED10 = "upper3d_fixed_phi10"
+
+
+def table_3d(tmp_path, monkeypatch, name, kinematic=True, **records):
+    """(gate entry of one 3D case, the Markdown table) when the checker's records are the contract's synthetic ones."""
+    certificates, results, feasibility, methods = contract.synthetic_records(contract.ALL_CASES[name], 8.0, 12.0, **records)
+    if kinematic:
+        for index, record in enumerate(feasibility):
+            (tmp_path / f"{name}.m{index}.feasibility.json").write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(study, "gate_records", lambda data, rows, case:
+                        (certificates, results, methods, [], {}, {}) if case == name else ([], [], [], [], {}, {}))
+    summary = study.table(tmp_path, tmp_path / "s.json", tmp_path / "s.md")
+    assert [g["case"] for g in summary["gates_3d"]] == contract.GATE_3D
+    assert not {g["case"] for g in summary["gates"]} & set(contract.GATE_3D)
+    return next(g for g in summary["gates_3d"] if g["case"] == name), (tmp_path / "s.md").read_text(encoding="utf-8")
+
+
+def line_of(md, name, section):
+    return next(line for line in md.split(section)[1].splitlines() if line.startswith(f"| {name} |"))
+
+
+def test_3d_gate_is_meshes_0_to_4_and_the_gaps_are_p4_targets(tmp_path, monkeypatch):
+    entry, md = table_3d(tmp_path, monkeypatch, FIXED10, meshes=range(5))      # mesh 5 has no record at all
+    assert entry["case_passed"] and not entry["p0_blocking"] and not entry["failed_items"]
+    assert {(i["kind"], i["mesh"]) for i in entry["gate_items"]} == {
+        *((kind, mesh) for kind in ("kinematic_status", "certified_upper", "certified_bracket") for mesh in range(5)),
+        ("upper_nonincrease", 4), ("lower_nondecrease", 4)}
+    assert entry["p4_target"] == {"name": "MAX_GAP_3D_DP", "value": 0.5}
+    assert [(r["mesh"], r["gap"]) for r in entry["gap_records"]] == [(m, 0.4) for m in range(5)] + [(5, None)]
+    assert "| pass | pass | pass | pass | pass | - | True | False | False | False |" in line_of(md, FIXED10, "## P0 gate of")
+    assert line_of(md, FIXED10, "## P4 targets").endswith("| MAX_GAP_3D_DP | 0.5 | 0.4 | 0.4 | 0.4 | 0.4 | 0.4 | missing |")
+    assert "| MAX_GAP_3D_VM | 0.3 |" in line_of(md, "upper3d_roller_phi00", "## P4 targets")
+
+
+@pytest.mark.parametrize("records, failures", [
+    ({"values": {(5, "upper"): 90.0, (5, "lower"): 1.0}}, set()),           # mesh 5 is evidence only
+    ({"values": {(4, "lower"): 7.0}}, {("lower_nondecrease", 4, "violated")}),
+    ({"values": {(4, "upper"): 13.0}}, {("upper_nonincrease", 4, "violated")}),
+    ({"meshes": (0, 1, 3, 4)}, {(kind, 2, "missing") for kind in ("kinematic_status", "certified_upper", "certified_bracket")}),
+    ({"kinematic": False}, {("kinematic_status", mesh, "missing") for mesh in range(5)}),
+])
+def test_3d_gate_names_what_keeps_p0_open(tmp_path, monkeypatch, records, failures):
+    entry, md = table_3d(tmp_path, monkeypatch, FIXED10, **records)
+    assert {(kind, mesh, cause) for kind, mesh, _, cause in entry["failed_items"]} == failures
+    assert entry["case_passed"] is (not failures) and entry["p0_blocking"] is bool(failures)
+    if records.get("kinematic") is False:
+        assert "| missing m0,1,2,3,4 | pass |" in line_of(md, FIXED10, "## P0 gate of")
+
+
+def test_rows_of_a_superseded_mesh_count_for_nothing(tmp_path, mini_pad_case, monkeypatch):
+    """Amendment 4 (OD6) moved two nodes of upper3d_phi10_d: a certificate of the old mesh 3 is no bound on the new one."""
+    run_row(tmp_path, mini_pad_case, lr.JUMP_ID)
+    summary = study.table(tmp_path, tmp_path / "summary.json")
+    assert summary["rows"][0]["gate_value"] is not None and summary["superseded_rows"] == []
+    assert summary["brackets"][0]["single"] == "jump"
+    real = contract.load_problem_hashes()
+    monkeypatch.setattr(contract, "load_problem_hashes", lambda: {**real, mini_pad_case: {"m0": "0" * 64}})
+    summary = study.table(tmp_path, tmp_path / "summary.json", tmp_path / "summary.md")
+    assert summary["rows"][0]["gate_value"] is None and summary["brackets"] == []
+    assert summary["rows"][0]["gate_refusal"].startswith("superseded_problem")
+    assert len(summary["superseded_rows"]) == 1 == summary["counts"]["superseded_rows"]
+    assert summary["superseded_rows"][0] in (tmp_path / "summary.md").read_text(encoding="utf-8")

@@ -1065,6 +1065,19 @@ def _midpoint_gap(low, high):
     return (high - low) / (0.5 * (high + low)) if low is not None and high is not None and 0.0 < low <= high else None
 
 
+def superseded(data, row, hashes):
+    """True when a row's certificate or refusal names a problem the contract no longer lists for that case and mesh.
+
+    A re-meshed fixture (amendment 4, OD6: upper3d_phi10_d) leaves records that stay true of the old mesh and count
+    for nothing on the new one; a value of theirs must not stand for the mesh, nor hide a current record.
+    """
+    import limit_certificate as lc
+    current = hashes.get(row["case"], {}).get(f"m{row['mesh']}")
+    if current is None or not row.get("certificate_file"):
+        return False
+    return lc.load_document(data / row["certificate_file"])[0]["problem_sha256"] != current
+
+
 def gate_records(data, rows, case):
     """The checker records of one case for the frozen contract evaluator (interface 17.9).
 
@@ -1075,7 +1088,8 @@ def gate_records(data, rows, case):
     import limit_certificate as lc
     chosen, others = {}, {}
     for row in rows:
-        if row["case"] != case or not row.get("certificate_file") or row_result_path(data, row) is None:
+        if row["case"] != case or not row.get("certificate_file") or row.get("superseded") \
+                or row_result_path(data, row) is None:
             continue
         key = (row["mesh"], row["formulation"])
         if row.get("gate_value") is not None:
@@ -1104,21 +1118,27 @@ def gate_records(data, rows, case):
 
 
 def gate_verdicts(data, rows):
-    """Every active case with a frozen gap gate, judged by the contract's own evaluator on the rechecked records."""
+    """Every active case with a frozen gap gate and every true-3D case, judged by the contract's own evaluator.
+
+    The true-3D cases have no gap gate since amendment 3 (OD5): their P0 items are whatever gate lines the contract
+    lists, the recorded gaps gate nothing, and the 3D gap limits are P4 targets, named here and not judged. Kinematic
+    records are the checker's ``*.feasibility.json`` (``write_feasibility``) anywhere under ``data``.
+    """
+    import limit_certificate as lc
     import test_limit_contract as contract
     out = []
     for name in contract.ACTIVE:
         case = contract.ALL_CASES[name]
         gap_gates = [tokens for tokens in case["gate"] if tokens[0] == "gap_le"]
-        if not gap_gates:
+        if not gap_gates and name not in contract.GATE_3D:
             continue
-        limit_name, gate_mesh = gap_gates[0][1], int(gap_gates[0][3])
         certificates, results, methods, refusals, chosen, arrays_of = gate_records(data, rows, name)
-        verdict = contract.evaluate_case(case, certificates, results, (), methods, refusals=refusals,
+        feasibility = [lc.load_document(path)[0] for path in sorted(data.rglob(f"{name}.m*.feasibility.json"))]
+        verdict = contract.evaluate_case(case, certificates, results, feasibility, methods, refusals=refusals,
                                          result_arrays=arrays_of)
         lowers = [f for f in case["formulation"] if f.startswith("lower")]
         uppers = [f for f in case["formulation"] if f.startswith("upper")] + list(case.get("control") or [])
-        mine = [row for row in rows if row["case"] == name]
+        mine = [row for row in rows if row["case"] == name and not row.get("superseded")]
         meshes_run = sorted({row["mesh"] for row in mine})
         per_mesh = []
         for mesh in range(len(case["mesh"])):
@@ -1142,12 +1162,18 @@ def gate_verdicts(data, rows):
                     if estimates:
                         entry[f"upper_{kind}_estimate"] = min(estimates)
             per_mesh.append(entry)
-        gap_items = [item for item in verdict["items"] if item["kind"] == "gap_le"]
+        if gap_gates:
+            limit_name, gate_mesh = gap_gates[0][1], int(gap_gates[0][3])
+            gap_items = [item for item in verdict["items"] if item["kind"] == "gap_le"]
+            gate = {"gap_limit": limit_name, "gap_limit_value": contract.TOLERANCES[limit_name], "gate_mesh": gate_mesh,
+                    "gate_mesh_run": gate_mesh in meshes_run, "gap_gate_items": gap_items,
+                    "gap_gate_passed": bool(gap_items) and all(item["status"] == "pass" for item in gap_items)}
+        else:
+            target = "MAX_GAP_3D_VM" if case["phi_deg"] == 0.0 else "MAX_GAP_3D_DP"     # interface 11.2, 17.8
+            gate = {"gate_items": verdict["items"], "gap_records": verdict["records"],
+                    "p4_target": {"name": target, "value": contract.TOLERANCES[target]}}
         out.append({
-            "case": name, "class": case["class"], "gap_limit": limit_name,
-            "gap_limit_value": contract.TOLERANCES[limit_name], "gate_mesh": gate_mesh,
-            "gate_mesh_run": gate_mesh in meshes_run, "meshes_run": meshes_run, "gap_gate_items": gap_items,
-            "gap_gate_passed": bool(gap_items) and all(item["status"] == "pass" for item in gap_items),
+            **gate, "case": name, "class": case["class"], "meshes_run": meshes_run,
             "case_passed": verdict["passed"], "claim_withheld": verdict["claim_withheld"],
             "p0_blocking": verdict["p0_blocking"], "stop_program": verdict["stop_program"],
             "invalid_records": verdict["invalid_records"],
@@ -1156,6 +1182,15 @@ def gate_verdicts(data, rows):
             "per_mesh": per_mesh,
         })
     return out
+
+
+def gate_cell(items, kind):
+    """One kind of gate item of an evaluated case: ``pass``, or every cause with the meshes it failed on."""
+    causes = {}
+    for item in items:
+        if item["kind"] == kind and item["status"] == "fail":
+            causes.setdefault(item["cause"], []).append(str(item["mesh"]))
+    return "; ".join(f"{cause} m{','.join(meshes)}" for cause, meshes in causes.items()) or "pass"
 
 
 def table(data, out, md=None, base=""):
@@ -1169,7 +1204,9 @@ def table(data, out, md=None, base=""):
     """
     import datetime
     import limit_certificate as lc
+    import test_limit_contract as contract
     data = Path(data)
+    hashes = contract.load_problem_hashes()
     rows = [normalise_outcome(json.loads(p.read_text(encoding="utf-8"))) for p in sorted(data.glob("*.row.json"))]
     gate, result_paths = {}, {}
 
@@ -1181,6 +1218,10 @@ def table(data, out, md=None, base=""):
         row["label"] = row["solver"] + (f".{row['tag']}" if row.get("tag") else "")
         file = row.get("certificate_file")
         row["gate_value"] = None
+        if superseded(data, row, hashes):
+            row["superseded"] = True
+            row["gate_refusal"] = "superseded_problem: the contract lists another problem for this case and mesh"
+            continue
         if file and file.endswith(".certificate.json") and not row.get("method_failures_with_arrays"):
             try:
                 result_path = row_result_path(data, row)
@@ -1234,15 +1275,17 @@ def table(data, out, md=None, base=""):
     recheck_failures = [stem_of(r["case"], r["mesh"], r["formulation"], r["solver"], r.get("tag", ""))
                         + f": recheck {r['recheck'].get('outcome')}" for r in rows
                         if r.get("recheck") and r["recheck"].get("outcome") not in (None, "completed")]
-    gates = gate_verdicts(data, rows)
+    old_mesh = [stem_of(r["case"], r["mesh"], r["formulation"], r["solver"], r.get("tag", "")) for r in rows if r.get("superseded")]
+    verdicts = gate_verdicts(data, rows)
+    gates, gates_3d = [g for g in verdicts if "gap_limit" in g], [g for g in verdicts if "p4_target" in g]
     summary = {"format": "ladruno-limit-solver-study-summary", "format_version": 1,
                "date": datetime.date.today().isoformat(), "reference_checker_base": base, "data": Path(data).name,
                "driver": "Ladruno_files/testbed/limit_analysis/solver_study.py",
                "counts": {"rows": len(rows), "failed_jobs": len(failures), "failed_rechecks": len(recheck_failures),
                           "certified_gate_admissible": sum(r["gate_value"] is not None for r in rows),
-                          "classification_changes": len(changes)},
+                          "classification_changes": len(changes), "superseded_rows": len(old_mesh)},
                "failed_jobs": failures, "failed_rechecks": recheck_failures, "classification_changes": changes,
-               "gates": gates, "rows": rows, "brackets": brackets}
+               "superseded_rows": old_mesh, "gates": gates, "gates_3d": gates_3d, "rows": rows, "brackets": brackets}
     Path(out).write_text(json.dumps(summary, indent=1, sort_keys=True) + chr(10), encoding="utf-8")
     if md:
         def fmt(value):
@@ -1263,10 +1306,28 @@ def table(data, out, md=None, base=""):
                          f"{g['gate_mesh_run']} | {g['meshes_run']} | "
                          f"{'pass' if g['gap_gate_passed'] else 'fail: ' + ', '.join(causes)} | {g['case_passed']} | "
                          f"{g['claim_withheld']} | {g['p0_blocking']} |")
+        kinds = list(dict.fromkeys(item["kind"] for g in gates_3d for item in g["gate_items"]))
+        lines += ["", "## P0 gate of the true-3D cases (contract `evaluate_case`, amendment 3)", "",
+                  "Every gate line of the contract: meshes 0 to 4 and the nested pair (0, 4). Mesh 5 gates nothing. A cell is "
+                  "`pass` or the evaluator's cause with its meshes; `missing` means that no record was offered.", "",
+                  "| case | meshes run | " + " | ".join(kinds) + " | invalid records | case passed | withheld | P0 blocking | stop |",
+                  "|---" * (len(kinds) + 7) + "|"]
+        for g in gates_3d:
+            invalid = ", ".join(sorted({f"{r['kind']} {r['code']}" for r in g["invalid_records"]})) or "-"
+            lines.append(f"| {g['case']} | {g['meshes_run']} | " + " | ".join(gate_cell(g["gate_items"], k) for k in kinds)
+                         + f" | {invalid} | {g['case_passed']} | {g['claim_withheld']} | {g['p0_blocking']} | {g['stop_program']} |")
+        lines += ["", "## P4 targets of the true-3D cases (targets, not gates)", "",
+                  "The certified gap that adaptive meshing must reach at P4 at a fixed budget. The gaps are the contract's "
+                  "`record gap` lines on the uniform meshes, mesh 5 included: evidence, judged by nothing here.", "",
+                  "| case | P4 target | value | " + " | ".join(f"gap m{m}" for m in range(6)) + " |", "|---" * 9 + "|"]
+        for g in gates_3d:
+            gaps = {r["mesh"]: r for r in g["gap_records"]}
+            lines.append(f"| {g['case']} | {g['p4_target']['name']} | {g['p4_target']['value']} | " + " | ".join(
+                fmt(gaps[m]["gap"]) if gaps[m]["gap"] is not None else gaps[m]["detail"] for m in sorted(gaps)) + " |")
         lines += ["", "## Best certified bounds per mesh", "",
                   "| case | m | Lower | Upper jump | gap jump | Upper P2c | gap P2c | estimates (no certificate) |",
                   "|---|---|---|---|---|---|---|---|"]
-        for g in gates:
+        for g in gates + gates_3d:
             for e in g["per_mesh"]:
                 if not e["run"]:
                     continue
@@ -1281,6 +1342,8 @@ def table(data, out, md=None, base=""):
                   f"{c['reasons']} {c['refusal'] or ''} {c['note'] or ''}".rstrip() for c in changes] or ["- none"]
         lines += ["", "## Failed jobs (error, crash, incomplete, memory guard, timeout)", ""]
         lines += [f"- `{f}`" for f in failures + recheck_failures] or ["- none"]
+        lines += ["", "## Rows on a superseded mesh (true of the old problem, counted nowhere above)", ""]
+        lines += [f"- `{name}`" for name in old_mesh] or ["- none"]
         lines += ["", "## Rows", "",
                   "| case | m | formulation | solver | outcome | status | it | solve s | peak GB | old cert | cert | value | kappa_eq |",
                   "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
