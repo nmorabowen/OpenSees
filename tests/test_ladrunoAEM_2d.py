@@ -1870,3 +1870,219 @@ def test_p3_2d_model_file_concrete_modulus_consistency(tmp_path, capfd):
         assert ops.aem("analyze", 5, 1.0e-5) == 0
     finally:
         ops.wipe()
+
+
+def test_issue1429_shear_locking_closed_crack_slides_at_mu_N():
+    """Issue #1429: -shearLocking must scale G inside the shear law rather than
+    multiplying the shear force after the Coulomb friction limit. For L/b = 2
+    (cf = 1/(0.4*4 + 0.5) = 0.47619), stick stiffness is cf*G*A/L while a
+    closed crack still slides at exact mu*N (not 0.476*mu*N) with consistent
+    tangent and cyclic dissipation."""
+    b, t, L = 0.4, 0.25, 0.8
+    area = b * t
+    E, G = 30.0e9, 12.0e9
+    mu = 0.7
+    N_comp = 600.0e3
+    mu_N = mu * N_comp
+    cf = 1.0 / ((G * L * L) / (E * b * b) + 0.5)
+    assert cf == pytest.approx(1.0 / 2.1, rel=1e-12)
+    k_stick = cf * G * area / L
+    amp = 3.0e-3
+
+    try:
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 0, 0, 1)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L, -0.5 * b, 0.5 * L, 0.5 * b, t, 4,
+            "-E", E, "-G", G,
+            "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 2.0e6, mu, 0.0, 0.10, 0.002,
+            "-gf", 100.0,
+            "-shearLocking",
+        )
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, -N_comp, 0.0, 0.0)
+
+        n = 200
+        up = np.linspace(0.0, amp, n + 1)[1:]
+        down = np.linspace(amp, -amp, 2 * n + 1)[1:]
+        path = np.concatenate([up, down, down[::-1][1:], [amp]])
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, *map(float, path), float(path[-1]))
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 2, 1.0)
+
+        ops.system("FullGeneral")
+        ops.numberer("RCM")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 60)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+
+        v = []
+        for _ in path:
+            assert ops.analyze(1) == 0
+            v.append(float(ops.eleResponse(1, "forces")[4]))
+        v = np.array(v)
+        u, f = path[n - 1:], v[n - 1:]
+        k_mid = int(np.argmin(np.abs(path[n:3 * n] - 1.0e-3))) + n
+
+        # Sliding force must stay at full mu*N (not cf*mu*N)
+        assert v[n - 1] == pytest.approx(mu_N, rel=1e-3)
+        assert v[k_mid] == pytest.approx(-mu_N, rel=1e-3)
+        # Elastic stick stiffness on reversal uses cf*G
+        assert (f[0] - f[1]) / (u[0] - u[1]) == pytest.approx(k_stick, rel=1e-2)
+        work = float(np.sum(0.5 * (f[1:] + f[:-1]) * np.diff(u)))
+        assert work == pytest.approx(4.0 * mu_N * (amp - mu_N / k_stick), rel=2e-2)
+    finally:
+        ops.wipe()
+
+
+def test_issue1429_shear_locking_cohesive_strength_preserved():
+    """Issue #1429: scaling G inside the shear law preserves the full cohesive
+    shear strength tau0*A under -shearLocking (previously reduced to cf*tau0*A),
+    reached at shear displacement tau0*L/(cf*G) with elastic slope cf*G*A/L."""
+    b, t, L = 0.4, 0.25, 0.8
+    area = b * t
+    E, G = 30.0e9, 12.0e9
+    tau0 = 2.0e6
+    cf = 1.0 / ((G * L * L) / (E * b * b) + 0.5)
+    k_s = cf * G * area / L
+    du_crack = tau0 * L / (cf * G)
+
+    try:
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 1, 0, 1)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L, -0.5 * b, 0.5 * L, 0.5 * b, t, 4,
+            "-E", E, "-G", G,
+            "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, tau0, 0.7, 0.0, 0.10, 0.002,
+            "-gf", 100.0,
+            "-shearLocking",
+            "-noCorot",
+        )
+        # Step 1: 95% of true cracking displacement (well past old tau0*L/G crack point)
+        # Step 2: 105% of true cracking displacement -> cracks cleanly
+        path = [0.95 * du_crack, 1.05 * du_crack]
+        ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, *path, path[-1])
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 2, 1.0)
+        ops.system("FullGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 40)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+
+        assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "damage")[0]) == pytest.approx(0.0)
+        f_pre = float(ops.eleResponse(1, "forces")[4])
+        assert f_pre == pytest.approx(0.95 * tau0 * area, rel=1e-6)
+        assert f_pre / (0.95 * du_crack) == pytest.approx(k_s, rel=1e-6)
+
+        assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "damage")[0]) == pytest.approx(1.0)
+        assert abs(float(ops.eleResponse(1, "forces")[4])) < 1e-6
+    finally:
+        ops.wipe()
+
+
+def test_issue1429_shear_locking_energy_and_cfl_use_scaled_G():
+    """Issue #1429: recoverable shear energy (interfaceElasticEnergy) and
+    explicit dt_cr both use the same scaled shear modulus gEff = cf*G."""
+    b, t, L = 0.4, 0.25, 0.8
+    area = b * t
+    E, G = 30.0e9, 12.0e9
+    cf = 1.0 / ((G * L * L) / (E * b * b) + 0.5)
+    k_s = cf * G * area / L
+
+    try:
+        # 1. Mode-A explicit dt_cr with -shearLocking (shear-governed: G_eff*A/L)
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 1, 0, 1)
+        m_y = 200.0
+        ops.mass(2, 0.0, m_y, 0.0)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L, -0.5 * b, 0.5 * L, 0.5 * b, t, 4,
+            "-E", E, "-G", G, "-shearLocking", "-noCorot",
+        )
+        ops.system("Diagonal")
+        ops.numberer("Plain")
+        ops.constraints("Plain")
+        ops.integrator("CentralDifferenceLadruno")
+        ops.algorithm("Linear")
+        ops.analysis("Transient")
+        ops.initialize()
+        dt_cr = float(ops.criticalTimeStep())
+        dt_exact = 2.0 / math.sqrt(k_s / m_y)
+        assert dt_cr == pytest.approx(dt_exact, rel=1e-6)
+
+        # 2. Mode-F removedEnergy on an elastic -shearLocking interface matches
+        #    trapezoidal internalEnergy (uses 1/gEff), AND on a cracked-closed
+        #    sliding concrete interface equals exact 0.5*(sig^2/E + tau^2/gEff)*vol.
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.aem("init", 1, "-nf", 0.0, "-sf", 0.0, "-gravity", -2000.0, 2500.0, "-noCorot")
+        ops.aem("block", 0, t, 2400.0, "-verts", 4, -0.4, -0.2, 0.4, -0.2, 0.4, 0.2, -0.4, 0.2)
+        ops.aem("block", 1, t, 2400.0, "-verts", 4, 0.4, -0.2, 1.2, -0.2, 1.2, 0.2, 0.4, 0.2)
+        ops.aem("fix", 0, 1, 1, 1)
+        ops.aem("fix", 1, 0, 0, 1)
+        ops.aem("interface", 0, 1, 0.4, -0.2, 0.4, 0.2, 4, "-E", E, "-G", G, "-shearLocking")
+        dt_f = 0.25 * float(ops.aem("criticalTimeStep"))
+        assert ops.aem("analyze", 200, dt_f) == 0
+        ie_before = float(ops.aem("info", "internalEnergy"))
+        assert ie_before > 0.0
+        ops.aem("removeInterface", 0)
+        u_rem = float(ops.aem("info", "removedEnergy"))
+        assert u_rem == pytest.approx(ie_before, rel=5e-3)
+        assert abs(float(ops.aem("info", "internalEnergy"))) < 5e-3 * ie_before
+
+        # 3. Mode-F concrete sliding with -shearLocking: critically damp the normal
+        #    mode (-massDamp 8000) so normal compression settles cleanly to N = m*|gx|
+        #    while block 1 slides steadily at mu*N. Recoverable elastic energy via
+        #    removeInterface must equal 0.5*(N^2/k_n + (mu*N)^2/k_s) with k_s = cf*G*A/L
+        #    (proves interfaceElasticEnergy uses 1/gEff, not cf/G).
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        gx_c, gy_c = -3000.0, 3500.0
+        mu_c = 0.7
+        ops.aem("init", 1, "-nf", 0.0, "-sf", 0.0, "-massDamp", 8000.0, "-gravity", gx_c, gy_c, "-noCorot")
+        ops.aem("block", 0, t, 2400.0, "-verts", 4, -0.4, -0.2, 0.4, -0.2, 0.4, 0.2, -0.4, 0.2)
+        ops.aem("block", 1, t, 2400.0, "-verts", 4, 0.4, -0.2, 1.2, -0.2, 1.2, 0.2, 0.4, 0.2)
+        ops.aem("fix", 0, 1, 1, 1)
+        ops.aem("fix", 1, 0, 0, 1)
+        ops.aem(
+            "interface", 0, 1, 0.4, -0.2, 0.4, 0.2, 4,
+            "-E", E, "-G", G,
+            "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 0.5e6, mu_c, 0.0, 10.0, 0.002,
+            "-gf", 100.0,
+            "-shearLocking",
+        )
+        m1 = float(ops.aem("blockData", "mass", 1)[0])
+        dt_fc = 0.2 * float(ops.aem("criticalTimeStep"))
+        assert ops.aem("analyze", 2000, dt_fc) == 0
+        assert int(ops.aem("info", "numSeparated")) == 0
+        n_eq = m1 * abs(gx_c)
+        u_expected = 0.5 * (n_eq * n_eq / (E * area / L) + (mu_c * n_eq) ** 2 / k_s)
+        ops.aem("removeInterface", 0)
+        u_rem_c = float(ops.aem("info", "removedEnergy"))
+        # Old bug multiplied shear energy by cf/G instead of 1/(cf*G) (~70 J vs ~158 J)
+        assert u_rem_c == pytest.approx(u_expected, rel=0.05)
+    finally:
+        ops.wipe()

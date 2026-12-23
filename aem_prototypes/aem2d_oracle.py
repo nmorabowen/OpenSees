@@ -235,6 +235,7 @@ def eval_matrix_spring(
     gam: float,
     mat: MatrixMaterial2D,
     comm: MatrixSpringState,
+    shear_factor: float = 1.0,
 ) -> Tuple[float, float, float, float, MatrixSpringState]:
     """
     Evaluate 2D matrix spring constitutive law.
@@ -249,13 +250,14 @@ def eval_matrix_spring(
         eps_p_c=comm.eps_p_c,
         gam_p=comm.gam_p,
     )
+    g_eff = mat.G * shear_factor
 
     if mat.kind == "elastic":
         sig = mat.E * eps
-        tau = mat.G * gam
+        tau = g_eff * gam
         tr.sig_c = sig
         tr.tau_c = tau
-        return sig, tau, mat.E, mat.G, tr
+        return sig, tau, mat.E, g_eff, tr
 
     if comm.cut:
         tr.sig_c = 0.0
@@ -272,7 +274,7 @@ def eval_matrix_spring(
         return 0.0, 0.0, 0.0, 0.0, tr
 
     E_min = mat.min_stiff_factor * mat.E
-    G_min = mat.min_stiff_factor * mat.G
+    G_min = mat.min_stiff_factor * g_eff
     eps_cr = mat.ft / mat.E
 
     # --- Normal stress ---
@@ -356,8 +358,8 @@ def eval_matrix_spring(
                     sig = -s_un
                     Et = max(k_un, E_min)
 
-    # --- Shear stress + Mohr-Coulomb failure envelope with slip memory (Round 20 P2) ---
-    tau_trial = mat.G * (gam - comm.gam_p)
+    # --- Shear stress + Mohr-Coulomb failure envelope with slip memory (Round 20 P2, #1429) ---
+    tau_trial = g_eff * (gam - comm.gam_p)
     if not tr.cracked:
         if sig <= 0.0:
             tau_lim = mat.tau0 + mat.mu * (-sig)
@@ -368,7 +370,7 @@ def eval_matrix_spring(
 
     if not tr.cracked:
         tau = tau_trial
-        Gt = mat.G
+        Gt = g_eff
         tr.gam_p = comm.gam_p
     else:
         if sig >= 0.0:
@@ -384,13 +386,13 @@ def eval_matrix_spring(
                 tr.gam_p = gam
             elif abs(tau_trial) <= tau_res:
                 tau = tau_trial
-                Gt = mat.G
+                Gt = g_eff
                 tr.gam_p = comm.gam_p
             else:
                 sgn = 1.0 if tau_trial >= 0.0 else -1.0
                 tau = sgn * tau_res
                 Gt = G_min
-                tr.gam_p = (comm.gam_p + sgn * ((abs(tau_trial) - tau_res) / mat.G)) if mat.G > 0.0 else gam
+                tr.gam_p = (comm.gam_p + sgn * ((abs(tau_trial) - tau_res) / g_eff)) if g_eff > 0.0 else gam
 
     tr.sig_c = sig
     tr.tau_c = tau
@@ -522,16 +524,12 @@ def interface_residual_and_tangent(
         eps = du_loc[0] / spg.L
         gam = du_loc[1] / spg.L
 
-        sig, tau, Et, Gt, tr = eval_matrix_spring(eps, gam, spg.mat, spg.state)
+        sig, tau, Et, Gt, tr = eval_matrix_spring(eps, gam, spg.mat, spg.state, spg.shear_cf)
         spg.trial = tr
 
-        # Apply thin-element shear-locking correction factor (ELS §2.6.1)
-        tau_eff = tau * spg.shear_cf
-        Gt_eff = Gt * spg.shear_cf
-
         # Local spring force acting on block j (and -f on block i)
-        f_loc = np.array([sig * spg.area, tau_eff * spg.area], dtype=float)
-        D_loc = np.diag([Et * spg.area / spg.L, Gt_eff * spg.area / spg.L])
+        f_loc = np.array([sig * spg.area, tau * spg.area], dtype=float)
+        D_loc = np.diag([Et * spg.area / spg.L, Gt * spg.area / spg.L])
 
         # Exact B matrix: delta(du_loc) = B * delta(q)
         Jr1 = J @ r1_cur
@@ -686,11 +684,11 @@ def interface_forces_only_fast(
         dun = ncx * dpx + ncy * dpy
         dus = tcx * dpx + tcy * dpy
         inv_L = 1.0 / spg.L
-        sig, tau, _, _, tr = eval_matrix_spring(dun * inv_L, dus * inv_L, spg.mat, spg.state)
+        sig, tau, _, _, tr = eval_matrix_spring(dun * inv_L, dus * inv_L, spg.mat, spg.state, spg.shear_cf)
         spg.trial = tr
 
         fn = sig * spg.area
-        fs = tau * spg.shear_cf * spg.area
+        fs = tau * spg.area
         fgx = ncx * fn + tcx * fs
         fgy = ncy * fn + tcy * fs
 
