@@ -1106,8 +1106,14 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
   LadrunoMPMPattern *h = host(dom, sub.c_str());
   if (h == 0) return -1;
   ladruno_mpm::Engine &E = h->engine();
-  // WP-1435 (R1): these take one name; the material responses are one word each too (no admitted
-  // material reads a second one)
+  // WP-1435 (R1): the names are texts. Classic Tcl hands over its own arguments, without readText
+  const char *slot = sub == "particleData" ? "particleData <field>" : sub == "condForce" ? "condForce <name>"
+                   : sub == "particleResponse" ? "particleResponse <response>"
+                   : sub == "criticalTimeStep" ? "criticalTimeStep <drainedPencil | undrainedPencil>" : 0;
+  const size_t at = sub == "particleResponse" && a.size() > 1 && a[1] == "-size" ? 2 : 1;
+  if (slot != 0 && a.size() > at && refuseText(slot, a[at]) < 0) return -1;
+  // they take one name; the material responses are one word each too (no admitted material reads a
+  // second one)
   if (sub == "particleData" || sub == "condForce" || sub == "info") {
     if (refuseLeftover(a, 2) < 0) return -1;
   } else if (sub == "particleResponse") {
@@ -1115,10 +1121,6 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
                        "particleResponse [-size] <response>: one response name") < 0)
       return -1;
   }
-  // ... and it is a text: classic Tcl hands over its own arguments, without readText
-  const char *slot = sub == "particleData" ? "particleData <field>" : sub == "condForce" ? "condForce <name>"
-                   : sub == "particleResponse" ? "particleResponse <response>" : 0;
-  if (slot != 0 && a.size() > 1 && refuseText(slot, a.back()) < 0) return -1;
   if (sub == "debug") {                  // WP-232m: `mpm debug contact [rows | nodes | grid]`
     contactDebugQuery(E, a.size() > 2 ? a[2] : std::string(), out);
     return 1;

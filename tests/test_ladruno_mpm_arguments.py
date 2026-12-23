@@ -531,6 +531,7 @@ EMPTY = {
     "particleData <field>": (("particleData", _SLOT), "contact"),
     "particleResponse <response>": (("particleResponse", _SLOT), "contact"),
     "info <name>": (("info", _SLOT), "contact"),
+    "criticalTimeStep <drainedPencil | undrainedPencil>": (("criticalTimeStep", _SLOT), "contact"),
     "debug <query>": (("debug", _SLOT), "contact"),
     "debug contact <query>": (("debug", "contact", _SLOT), "contact"),
 }
