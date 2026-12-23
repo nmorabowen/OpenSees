@@ -267,7 +267,14 @@ FAMILIES = {
                           # an OpenSees.exe the Tcl H2 arm runs the UNMUTATED exe and survives
                           # (6/11 = 0.545, 1/11 = 0.091), so the floors sit just under that.
                           "GVSTARTLESS": ["test_ladruno_mpm_hardening.py"],
-                          "RSTSILENT": ["test_ladruno_mpm_hardening.py"]},
+                          "RSTSILENT": ["test_ladruno_mpm_hardening.py"],
+                          # WP-317 (A6): ADMSKIP makes the settings admission shared by the
+                          # seven `mpm analyze` drivers answer "ok" (gate A1 red), ARGDROP the
+                          # leftover-argument check answer "none" (gate A3 red). Floors are
+                          # provisional at one kill (0.01) until measured on the mutant
+                          # builds, then ratcheted; never lower them.
+                          "ADMSKIP": ["test_ladruno_mpm_admission.py"],
+                          "ARGDROP": ["test_ladruno_mpm_admission.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
         # 2026-11-29); the floor stays under it like the others. Every one of them must die.
@@ -285,7 +292,8 @@ FAMILIES = {
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
                       "RSTNOMF": 0.72,   # WP-303: measured, see paths_by_mode
-                      "GVSTARTLESS": 0.54, "RSTSILENT": 0.09},   # WP-306: measured, see paths_by_mode
+                      "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
+                      "ADMSKIP": 0.01, "ARGDROP": 0.01},   # WP-317: provisional, see paths_by_mode
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

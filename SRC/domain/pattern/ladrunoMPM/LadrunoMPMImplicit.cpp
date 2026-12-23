@@ -46,7 +46,6 @@
 #include <ElementIter.h>
 #include <SP_Constraint.h>
 #include <SP_ConstraintIter.h>
-#include <LoadPatternIter.h>
 #include <NDMaterial.h>
 #include <Vector.h>
 #include <Matrix.h>
@@ -234,6 +233,7 @@ LadrunoMPMPattern::setTagBases(int nb, int eb, std::string &err)
   nodeBase = nextNodeTag = nb;
   eleBase = eb;
   basesSet = true;
+  tagBaseUser = true;                    // WP-317: a setting; mode F and matrix-free refuse it
   return 0;
 }
 
@@ -322,6 +322,10 @@ LadrunoMPMPattern::addGridVel(const std::string &name, const double *lo, const d
           " moves by v x 1e300 and prescribes nothing (#1128)";
     return -1;
   }
+  if (LADRUNO_MUTATE_MPM != ladruno_mpm::MUT_A_SKIP) {
+    err = emptyGridVel(g);               // WP-317 (R4)
+    if (!err.empty()) return -1;
+  }
   g.force.assign(nd, 0.0);
   gridVels.push_back(g);
   return 0;
@@ -379,6 +383,8 @@ LadrunoMPMPattern::addPointForce(int body, const double *lo, const double *hi, c
                                  std::string &err)
 {
   if (stepped) { err = "pforce is an initial condition: before the first step (`mpm reset` first)"; return -1; }
+  err = noSuchBody(body);                // WP-317 (R5)
+  if (!err.empty()) return -1;
   const int nd = eng.ndm(), N = eng.P.size();
   if ((int)pforce.size() != nd * N) pforce.resize(nd * N, 0.0);
   int count = 0;
@@ -396,15 +402,26 @@ LadrunoMPMPattern::addPointForce(int body, const double *lo, const double *hi, c
 // ---------------------------------------------------------------------------
 //  Admission (interface §4)
 // ---------------------------------------------------------------------------
+// WP-317 (R2): both mode-A drivers come here. The matrix-free one had its own shorter list and
+// ignored what the list lacked. It integrates by itself, so it reads less of the user's analysis:
+// of the objects, only a Newmark's (gamma, beta).
 int
-LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &err)
+LadrunoMPMPattern::admitAnalysis(unsigned drv, const LadrunoMPMAnalysisRefs &A, std::string &err)
 {
-  Domain *dom = this->getDomain();
-  if (!A.bridged) {
+  const bool assembled = (drv & (DRV_A | DRV_AQ)) != 0u;
+  if (!assembled) {
+    TransientIntegrator *ti = (A.ta != 0 && A.ta->getIntegrator() != 0) ? A.ta->getIntegrator() : A.ti;
+    if (theMode == MODE_IMPLICIT && ti != 0 && ti->getClassTag() != INTEGRATOR_TAGS_Newmark) {
+      err = "transient integrator class tag " + std::to_string(ti->getClassTag()) +
+            " is not supported in matrix-free mode (only Newmark is; use the assembled mode A for HHT"
+            " / GeneralizedAlpha)";
+      return -1;
+    }
+  } else if (!A.bridged) {
     err = "this engine has no analysis bridge for mode A";
     return -1;
   }
-  if (theMode == MODE_IMPLICIT) {
+  if (assembled && theMode == MODE_IMPLICIT) {
     if (A.ta == 0) {
       err = "mode implicit needs a transient analysis: build `analysis Transient` (Newmark, HHT or"
             " GeneralizedAlpha) first";
@@ -433,7 +450,7 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
             " domainChanged() (ADR 232 §5.3, W1)";
       return -1;
     }
-  } else {
+  } else if (assembled) {
     if (A.sa == 0) {
       err = "mode quasiStatic needs a static analysis: build `analysis Static` with `integrator"
             " LoadControl` first";
@@ -461,7 +478,7 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
   for (const GridVel &g : gridVels)
     for (int d = 0; d < eng.ndm(); d++)
       if (!(g.freeMask & (1u << d)) && (g.v[d] != 0.0 || g.affine)) nonHomog = true;   // WP-232k: affine
-  if (nonHomog && A.handler != 0 && A.handler->getClassTag() == HANDLER_TAG_PlainHandler) {
+  if (assembled && nonHomog && A.handler != 0 && A.handler->getClassTag() == HANDLER_TAG_PlainHandler) {
     err = "a prescribed-velocity gridvel needs `constraints Transformation`, `Penalty` or `Lagrange`:"
           " the Plain handler assumes every constraint homogeneous (PlainHandler.cpp:92)";
     return -1;
@@ -472,20 +489,8 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
             " of an earlier support (ADR 232 §6 amendment 232f); use `mpm rayleigh <alphaM> <betaK>`";
       return -1;
     }
-  for (int f = 0; f < 6; f++)
-    if (eng.fc.wallMu[f] >= 0.0) {
-      err = "`mpm wall` is mode F only: implicit contact is decided with phase 8's seam (ADR 232 §9)";
-      return -1;
-    }
-  if (!eng.contact.empty()) {           // WP-232m (tests/mpm_contact_interface.md §2.3, C9')
-    err = "`mpm contact` is mode F only: implicit contact is decided with phase 8's seam (ADR 232 §9;"
-          " 232m K1)";
-    return -1;
-  }
-  if (eng.par.damping != 0.0) {
-    err = "`mpm damping local` is mode F only";
-    return -1;
-  }
+  err = settingsAdmission(drv);          // WP-317 (LadrunoMPMAdmission.cpp): honoured or refused
+  if (!err.empty()) return -1;
   // WP-232k (D10): no particle may take SANISAND's lazy flip without Elastic2Plastic
   {
     const std::string why = stageGuard();
@@ -504,7 +509,7 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
   const std::string unsymSoil = unsymmetricSoil();
   // WP-232l (P7 (1)): a two-phase body's [K, -Q; 0, H] with Q^T in the damping is unsymmetric
   const bool twoPh = anyTwoPhase();
-  if ((eng.par.antiLocking || !unsymSoil.empty() || twoPh) && A.soe != 0) {
+  if (assembled && (eng.par.antiLocking || !unsymSoil.empty() || twoPh) && A.soe != 0) {
     const int t = A.soe->getClassTag();
     // C3: every symmetric-storage SOE class (classTags.h), and the two whose symmetry is a
     // matType option (PARDISO -matType / -sym, MUMPS -matrixType 1|2), read by the bridges
@@ -526,14 +531,6 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
       return -1;
     }
   }
-  LoadPatternIter &pats = dom->getLoadPatterns();
-  LoadPattern *pat;
-  while ((pat = pats()) != 0)
-    if (pat->getClassTag() == PATTERN_TAG_UniformExcitation ||
-        pat->getClassTag() == PATTERN_TAG_MultiSupportPattern) {
-      err = "ground-motion patterns are refused in mode A in phase 1";
-      return -1;
-    }
   std::string which;
   if (this->domainHasFreeDOF(which)) {
     err = "the Domain has a free FE DOF (" + which + "); phase 1 has no FE-MPM seam";
@@ -715,6 +712,14 @@ LadrunoMPMPattern::GridVel::startless() const
   const int axis = (track >= 0) ? track : translate;
   if (axis < 0 || axis > 2 || profiled || affine || start > -1e299) return false;
   return !(freeMask & (1u << axis)) && v[axis] != 0.0;
+}
+
+// WP-317 (R4)
+bool
+LadrunoMPMPattern::GridVel::moves() const
+{
+  const int axis = (track >= 0) ? track : translate;
+  return axis >= 0 && axis <= 2 && !affine && v[axis] != 0.0;
 }
 
 // WP-306 (#1128): only a restored record can hold a startless gridvel (addGridVel refuses one),
@@ -1380,7 +1385,8 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
            << N << " particles; refused\n";
     return -1;
   }
-  if (admitAnalysis(A, err) < 0) {
+  const unsigned drv = driverNow();
+  if (admitAnalysis(drv, A, err) < 0) {
     opserr << "ERROR mpm analyze -- " << err.c_str() << "\n";
     return -1;
   }
@@ -1449,7 +1455,8 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
     for (;;) {
       attempt++;
       armedWindow = true;
-      const int prc = prepareStep(h, err);
+      // WP-317 (R4, R7, R8): stepAdmission changes nothing; prepareStep may (-2)
+      const int prc = (stepAdmission(dom->getCurrentTime(), h, drv, err) < 0) ? -1 : prepareStep(h, err);
       if (prc < 0) {
         if (prc == -2) {
           aborted = true;

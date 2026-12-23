@@ -40,6 +40,7 @@
 //    the explicit engine accepted a gridvel and ignored it).
 
 #include "LadrunoMPMPattern.h"
+#include "LadrunoMPMFaceLoad.h"      // WP-317: gridBoxNodes
 
 #include <Domain.h>
 #include <NDMaterial.h>
@@ -427,22 +428,13 @@ LadrunoMPMPattern::buildPrescribed(double t, double h, std::string &err)
   }
   const ladruno_mpm::Grid &G = eng.grid;
   const int nd = G.ndm;
-  const double eps = 1e-9;
   for (const GridVel &gv : gridVels) {
     if (!gv.presentAt(t)) continue;
     double lo[3], hi[3];
     gv.boxAt(t, lo, hi);
     const double fac = gv.stepFactor(t, h);
-    int i0[3] = {0, 0, 0}, i1[3] = {0, 0, 0};
-    bool empty = false;
-    for (int d = 0; d < nd; d++) {
-      const double a = std::max((double)-G.ghost, std::ceil((lo[d] - G.x0[d]) / G.h - eps));
-      const double b = std::min((double)(G.n[d] + G.ghost), std::floor((hi[d] - G.x0[d]) / G.h + eps));
-      if (a > b) { empty = true; break; }
-      i0[d] = (int)a;
-      i1[d] = (int)b;
-    }
-    if (empty) continue;
+    int i0[3], i1[3];
+    if (!ladruno_mpm::gridBoxNodes(G, lo, hi, i0, i1)) continue;   // WP-317: the one rule, R4 reads it too
     int ijk[3] = {0, 0, 0};
     for (ijk[2] = i0[2]; ijk[2] <= i1[2]; ijk[2]++)
       for (ijk[1] = i0[1]; ijk[1] <= i1[1]; ijk[1]++)

@@ -1,0 +1,396 @@
+// LADRUNO-HEADER-START
+// ==========================================================================
+//
+//   ▄█          ▄████████ ████████▄     ▄████████ ███    █▄  ███▄▄▄▄    ▄██████▄
+//  ███         ███    ███ ███   ▀███   ███    ███ ███    ███ ███▀▀▀██▄ ███    ███
+//  ███         ███    ███ ███    ███   ███    ███ ███    ███ ███   ███ ███    ███
+//  ███         ███    ███ ███    ███  ▄███▄▄▄▄██▀ ███    ███ ███   ███ ███    ███
+//  ███       ▀███████████ ███    ███ ▀▀███▀▀▀▀▀   ███    ███ ███   ███ ███    ███
+//  ███         ███    ███ ███    ███ ▀███████████ ███    ███ ███   ███ ███    ███
+//  ███▌    ▄   ███    ███ ███   ▄███   ███    ███ ███    ███ ███   ███ ███    ███
+//  █████▄▄██   ███    █▀  ████████▀    ███    ███ ████████▀   ▀█   █▀   ▀██████▀
+//  ▀                                   ███    ███
+//
+//  Ladruno — a research fork of OpenSees
+//  Created by:  Nicolas Mora Bowen  ·  Patricio Palacios  ·  José Abell  ·  Guppi
+//
+// Header auto-stamped by Ladruno_scripts/stamp_headers.py (art: banner_ASCII.txt).
+// Do not hand-edit between the markers; edit the script/art and re-run instead.
+// ==========================================================================
+// LADRUNO-HEADER-END
+
+// Authors: Nicolas Mora Bowen, Guppi (Ladruno)
+// Created: 12/2026
+//
+// LadrunoMPMAdmission -- every `mpm` setting is honoured or refused (WP-317;
+// Ladruno_implementation/317_mpm_refuse_or_honour.md). This file holds:
+//
+//  - settingsAdmission: THE table of settings against the seven step drivers. `mpm analyze` reads
+//    it in all of them before anything moves (R2, R3, R5). A driver that cannot honour a setting
+//    given by the user refuses. The guide's "Settings by mode" renders the same table: change both.
+//  - stepAdmission: what depends on where the material is, before each step: a gridvel box, a
+//    traction, a plate or a pfix away from the particles (R4, R7, R8). Warnings once per epoch;
+//    one refusal, a load that does not reach the material.
+//  - the seeding report of `mpm body` (R6) and the contact warning (R9).
+//
+// No numerics here: nothing in this file writes the particle or the grid state.
+
+#include "LadrunoMPMPattern.h"
+#include "LadrunoMPMFaceLoad.h"
+
+#include <Domain.h>
+#include <LoadPattern.h>
+#include <LoadPatternIter.h>
+#include <OPS_Globals.h>
+#include <OPS_Stream.h>
+#include <classTags.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <set>
+#include <string>
+
+namespace {
+
+const char *faceName(int f)
+{
+  static const char *names[6] = {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"};
+  return (f >= 0 && f < 6) ? names[f] : "?";
+}
+
+std::string num(double x)
+{
+  char b[40];
+  snprintf(b, sizeof(b), "%.4g", x);
+  return b;
+}
+
+std::string boxText(const double *lo, const double *hi, int nd)
+{
+  std::string s = "box (";
+  for (int d = 0; d < nd; d++) s += (d ? ", " : "") + num(lo[d]);
+  s += ") to (";
+  for (int d = 0; d < nd; d++) s += (d ? ", " : "") + num(hi[d]);
+  return s + ")";
+}
+
+// The surface may sit a little off the face (settlement, a coarse lattice) before it matters
+const double FAR_GAP = 0.25;              // in h (R7, R8)
+const double GAP_TOL = 1.0 + 1e-6;
+const double LOST_MAX = 0.01;             // R7: at least 99 % of the load must land
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+//  The settings table
+// ---------------------------------------------------------------------------
+unsigned
+LadrunoMPMPattern::driverNow(void) const
+{
+  if (theMode == MODE_EXPLICIT) {
+    if (routeSOn()) return DRV_S;
+    return eng.contact.empty() ? DRV_F : DRV_FC;
+  }
+  const bool qs = theMode == MODE_QUASISTATIC;
+  if (useMatrixFree) return qs ? DRV_MFQ : DRV_MF;
+  return qs ? DRV_AQ : DRV_A;
+}
+
+std::string
+LadrunoMPMPattern::driverNames(unsigned mask)
+{
+  static const char *names[7] = {"explicit", "explicit with contact", "route S", "assembled implicit",
+                                 "assembled quasiStatic", "matrix-free implicit", "matrix-free quasiStatic"};
+  std::string s;
+  for (int k = 0; k < 7; k++)
+    if (mask & (1u << k)) s += (s.empty() ? "" : ", ") + std::string(names[k]);
+  return s;
+}
+
+std::string
+LadrunoMPMPattern::noSuchBody(int body) const
+{
+  const std::set<int> have(eng.P.body.begin(), eng.P.body.end());
+  if (have.count(body)) return "";
+  std::string s = "body " + std::to_string(body) + " has no particle (seed, add or load the body first)";
+  if (have.empty()) return s + "; no body has any yet";
+  s += "; bodies with particles:";
+  int k = 0;
+  for (int b : have) {
+    if (++k > 12) { s += " ..."; break; }
+    s += " " + std::to_string(b);
+  }
+  return s;
+}
+
+std::string
+LadrunoMPMPattern::emptyGridVel(const GridVel &g) const
+{
+  int i0[3], i1[3];
+  if (g.moves() || ladruno_mpm::gridBoxNodes(eng.grid, g.lo, g.hi, i0, i1)) return "";
+  return "`mpm gridvel` '" + g.name + "' prescribes nothing: its " + boxText(g.lo, g.hi, eng.ndm()) +
+         " holds no grid node (h = " + num(eng.grid.h) + ") and never moves; widen the box so that it"
+         " crosses a grid line on every axis";
+}
+
+// "" or the first setting that driver `drv` (one bit) does not honour. Values equal to the default
+// are not a setting. Mutant ADMSKIP answers "".
+std::string
+LadrunoMPMPattern::settingsAdmission(unsigned drv)
+{
+  if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_A_SKIP) return "";
+  const unsigned EXPLICIT = DRV_F | DRV_FC | DRV_S, ASSEMBLED = DRV_A | DRV_AQ, FREE = DRV_MF | DRV_MFQ;
+  const unsigned QS = DRV_AQ | DRV_MFQ, ALL = EXPLICIT | ASSEMBLED | FREE;
+  const bool tp = anyTwoPhase(), plate = anyPlate(), S = drv == DRV_S;
+  const ladruno_mpm::Params def;
+  std::string out;
+  // One row: the setting, is it given, who honours it, why not here, and (nobody honours it as
+  // given) what it needs.
+  auto row = [&](const char *setting, bool given, unsigned honoured, const std::string &why,
+                 const char *needs = "no MPM driver honours it") {
+    if (!out.empty() || !given || (honoured & drv) != 0u) return;
+    out = std::string(setting) + why + ". This run is " + driverNames(drv) + "; " +
+          (honoured != 0u ? "honoured by: " + driverNames(honoured) : std::string(needs));
+  };
+  const std::string none = " has no effect in this run";
+
+  for (const auto &kv : twoPhase) {                        // R5: a typo here used to run dry
+    const std::string why = noSuchBody(kv.first);
+    if (!why.empty()) return "`mpm twoPhase`: " + why;
+  }
+  for (const GridVel &g : gridVels) {                      // R4: a pack written before WP-317
+    const std::string why = emptyGridVel(g);
+    if (!why.empty()) return why;
+  }
+  row("`mpm contact`", !eng.contact.empty(), DRV_FC,
+      S ? " is refused with a two-phase body, a plate, pfix or a traction in route S"
+          " (the u-p step carries one velocity field)"
+        : " is mode F only: implicit contact is decided with phase 8's seam (ADR 232 §9; 232m K1)");
+  bool wall = false;
+  for (int f = 0; f < 6; f++) wall = wall || eng.fc.wallMu[f] >= 0.0;
+  row("`mpm wall`", wall, DRV_F | DRV_FC,
+      S ? " is refused with a two-phase body, a plate or a traction in route S (interface §7a Q4: a"
+          " conditional wall has no fixed M^-1)"
+        : " is mode F only: implicit contact is decided with phase 8's seam (ADR 232 §9)");
+  row("`mpm damping local`", eng.par.damping != 0.0, EXPLICIT, " is mode F only");
+  row("`mpm antiLocking fbar`", eng.par.antiLocking != 0 && (S || tp || plate), 0u,
+      " is refused with a two-phase body, a plate or a traction (no tested composition with the u-p"
+      " coupling; interface P7 (5))",
+      "every driver but route S honours it on single-phase bodies with no plate");
+  std::string quake;
+  if (Domain *dom = this->getDomain()) {
+    LoadPatternIter &pats = dom->getLoadPatterns();
+    while (LoadPattern *pat = pats()) {
+      const int ct = pat->getClassTag();
+      if (quake.empty() && (ct == PATTERN_TAG_UniformExcitation || ct == PATTERN_TAG_MultiSupportPattern))
+        quake = std::string(ct == PATTERN_TAG_UniformExcitation ? "`pattern UniformExcitation " :
+                                                                  "`pattern MultipleSupport ") +
+                std::to_string(pat->getTag()) + "`";
+    }
+  }
+  row(quake.c_str(), !quake.empty(), 0u, " does not act on the particles",
+      "no MPM driver honours a ground-motion pattern; shake the base with `mpm gridvel`");
+  bool anyForce = false;
+  for (double f : pforce) anyForce = anyForce || f != 0.0;
+  row("`mpm pforce`", anyForce, ASSEMBLED | FREE,
+      " is mode A only: the explicit engine has no particle point force (#1109)");
+  row("`mpm rayleigh` alphaM", rayAlphaM != 0.0, DRV_A | DRV_MF, none);
+  row("`mpm rayleigh` betaK", rayBetaK != 0.0, DRV_A, none);
+  row("`mpm emptyNodes`", ghostGamma != EMPTY_RENORMALIZE, ASSEMBLED | FREE, none);
+  row("`mpm cut`", cutFactor != 2.0 || maxCutCount != 4, ASSEMBLED | FREE,
+      none + " (the explicit step is refused, never cut)");
+  row("`mpm solver matrixFree`", useMatrixFree, FREE,
+      none + ": it belongs to `mpm mode implicit | quasiStatic` (`mpm solver direct` clears it)");
+  const ladruno_mpm::MFConfig mfDef;
+  row("`mpm solver matrixFree -newmark`",
+      mfCfg.newmarkExplicit && (mfCfg.newmarkGamma != mfDef.newmarkGamma || mfCfg.newmarkBeta != mfDef.newmarkBeta),
+      ALL & ~DRV_MFQ, none + " (a quasi-static step has no Newmark rates)");
+  row("`mpm flip`", eng.par.flip != def.flip, ALL & ~QS, none + " (a quasi-static step has no velocity)");
+  row("`mpm safety`", eng.par.safety != def.safety, EXPLICIT, none + " (it scales the explicit step limit)");
+  row("`mpm tagBase`", tagBaseUser, ASSEMBLED, none + " (only the assembled drivers make nodes and elements)");
+  if (!stepped) {                                          // the initial conditions of this epoch
+    bool vel = false, acc = false, pore = false;
+    for (double v : eng.P.v) vel = vel || v != 0.0;
+    for (double a : eng.P.a) acc = acc || a != 0.0;
+    for (int p = 0; p < eng.P.size() && !pore; p++)
+      pore = !isTwoPhaseParticle(p) && (eng.P.pw[p] != 0.0 || eng.P.pwd[p] != 0.0 || eng.P.pwdd[p] != 0.0);
+    row("an initial velocity (`mpm velocity`, `particleVelocity`, `particle -v`)", vel, ALL & ~QS,
+        none + " (a quasi-static step has no velocity)");
+    row("`mpm particleAcceleration`", acc, DRV_A | DRV_MF, none);
+    row("an initial pore pressure (`mpm porePressure`, `particlePressure`)", pore, 0u,
+        none + ": a particle of a single-phase body carries it", "it needs `mpm twoPhase` on that body");
+  }
+  row("`mpm twoPhase`", tp, DRV_S | DRV_A,
+      (drv & QS) ? ": mode quasiStatic is refused with a two-phase body: a static step has no S or Q^T"
+                   " rate terms, so it cannot consolidate (interface P7 (2)); use mode implicit with Newmark"
+                 : ": the matrix-free step is single-phase");
+  row("`mpm plate`", plate, DRV_S | ASSEMBLED, ": the matrix-free step has no plate unknown");
+  row("`mpm traction`", !tractions.empty(), DRV_S | ASSEMBLED, ": the matrix-free step has no traction");
+  bool pf = false;
+  for (int f = 0; f < 6; f++) pf = pf || eng.fc.pfixOn[f];
+  const char *needsTp = "it needs a two-phase body (`mpm twoPhase`)";
+  row("`mpm pfix`", pf && !tp, 0u, none + ": no body has a pore pressure", needsTp);
+  row("`mpm pressureCutoff`", eng.par.pCut != def.pCut && !tp, 0u, none, needsTp);
+  row("`mpm pressureBlend`", eng.par.pBlend != def.pBlend && !tp, 0u, none, needsTp);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+//  Warnings, once per epoch (`mpm reset` clears the set)
+// ---------------------------------------------------------------------------
+void
+LadrunoMPMPattern::warnOnce(const std::string &key, const std::string &text)
+{
+  if (!warnedOnce.insert(key).second) return;
+  opserr << "WARNING mpm analyze -- " << text.c_str() << "\n";
+}
+
+// R9, at every `mpm analyze` with a contact row. WP-319 replaces the contact normal and removes this.
+void
+LadrunoMPMPattern::warnContact(void)
+{
+  if (!eng.contact.empty())
+    warnOnce("contact",
+             "`mpm contact` gives wrong slides in ordinary cases (#1330): a body can stop at its own"
+             " leading corner. The only sliding configuration verified today: a contact surface parallel"
+             " to the grid and exactly ON a grid line, the gimp basis, and a slider no denser than what"
+             " it slides on. Check any other case against a closed form");
+}
+
+// ---------------------------------------------------------------------------
+//  Where the material is: before every step
+// ---------------------------------------------------------------------------
+// The node cutoff of this driver, relative to the largest particle mass. With ghost springs mode A
+// keeps every node a particle reaches.
+double
+LadrunoMPMPattern::stepMassCutoff(unsigned drv) const
+{
+  if (drv & (DRV_F | DRV_FC)) return eng.par.masscut;
+  if (drv & DRV_S) return anyTwoPhase() ? std::max(eng.par.masscut, eng.par.pCut) : eng.par.masscut;
+  return ghostGamma >= 0.0 ? 0.0 : modeAMassCutoff();
+}
+
+// The step [t, t + h] that starts now. 0, or -1 with the refusal in err; nothing is changed.
+int
+LadrunoMPMPattern::stepAdmission(double t, double h, unsigned drv, std::string &err)
+{
+  const ladruno_mpm::Grid &G = eng.grid;
+  const int nd = eng.ndm();
+  const double hg = G.h, farGap = FAR_GAP * hg * GAP_TOL;
+
+  // R4: a gridvel box, at its first step
+  for (GridVel &g : gridVels) {
+    if (g.boxChecked || !g.presentAt(t)) continue;
+    g.boxChecked = true;
+    double lo[3], hi[3];
+    g.boxAt(t, lo, hi);
+    int i0[3], i1[3];
+    const bool holds = ladruno_mpm::gridBoxNodes(G, lo, hi, i0, i1);
+    if (holds && ladruno_mpm::boxHasActiveNode(G, eng.par.basis, eng.fc, eng.P, i0, i1, stepMassCutoff(drv)))
+      continue;
+    long count = holds ? 1 : 0;
+    for (int d = 0; d < nd; d++) count *= i1[d] - i0[d] + 1;
+    warnOnce("gridvel " + g.name,
+             "`mpm gridvel` '" + g.name + "', " + boxText(lo, hi, nd) + ": " +
+                 (holds ? "none of its " + std::to_string(count) + " grid nodes carries mass"
+                        : std::string("it holds no grid node")) +
+                 " at its first step (t = " + num(t) + "), so it prescribes nothing until the material"
+                 " or the box gets there (h = " + num(hg) + ")");
+  }
+
+  // R7: the loads on the grid's faces
+  const double lam = driveFactorAt(t + h);
+  for (const Traction &tr : tractions) {
+    if (ladruno_mpm::isBSpline(eng.par.basis)) break;        // refused by the step itself (P10b)
+    if (lam * tr.t[0] == 0.0 && lam * tr.t[1] == 0.0 && lam * tr.t[2] == 0.0) continue;
+    const ladruno_mpm::FaceLoad R =
+        ladruno_mpm::faceLoad(G, eng.par.basis, eng.P, tr.face, tr.lo, tr.hi, stepMassCutoff(drv), farGap);
+    const std::string who = "`mpm traction` '" + tr.name + "' on " + faceName(tr.face) + ", " +
+                            boxText(tr.lo, tr.hi, nd);
+    if (R.lost > LOST_MAX) {
+      err = who + ": only " + num(100.0 * (1.0 - R.lost)) + " % of the load reaches grid"
+            " nodes with mass (99 % is required). The load acts on the grid's face: " +
+            num(100.0 * R.empty) + " % of the box has no particle in the cells next to it, and " +
+            (R.material ? "the material surface is up to " + num(R.gap / hg) + " h (" + num(R.gap) + ") from it"
+                        : std::string("there is no material under the box")) +
+            ". End the grid at the loaded surface and give the box the extent of the material";
+      return -1;
+    }
+    if (R.empty > 1e-6 || R.lost > 1e-6)
+      warnOnce("traction share " + tr.name,
+               who + ": " + num(100.0 * R.empty) + " % of its load has no particle in the grid cells next"
+               " to the face, and " + num(100.0 * R.lost) + " % reaches no node with mass and is lost"
+               " (the nodes at the edge of the material take the rest). Give the box the extent of the"
+               " material");
+    if (R.gap > farGap)
+      warnOnce("traction gap " + tr.name,
+               who + ": the material surface is up to " + num(R.gap / hg) + " h (" + num(R.gap) +
+               ") from the grid's face, more than 0.25 h over " + num(100.0 * R.gapShare) + " % of the box."
+               " The load still acts on the face and strains the particles nearest to it (#1110)");
+  }
+  for (int f = 0; f < 2 * nd; f++) {
+    if (!eng.fc.plateOn[f] || lam * eng.fc.plateF[f] == 0.0) continue;
+    double gap = std::numeric_limits<double>::infinity();   // a rigid plate rests on the highest point
+    for (int p = 0; p < eng.P.size(); p++)
+      gap = std::min(gap, std::max(0.0, ladruno_mpm::faceDistance(G, f, &eng.P.x[nd * p]) -
+                                            eng.P.lp[nd * p + f / 2]));
+    const std::string who = std::string("`mpm plate` on ") + faceName(f);
+    if (!ladruno_mpm::faceReached(G, eng.par.basis, eng.P, f)) {
+      err = who + ": 0 % of its load reaches the material (99 % is required). The plate sits on the grid's"
+            " face; the material surface is " + num(gap / hg) + " h (" + num(gap) + ") from it. End the"
+            " grid at the loaded surface";
+      return -1;
+    }
+    if (gap > farGap)
+      warnOnce(who, who + ": the material surface is " + num(gap / hg) + " h (" + num(gap) + ") from the"
+                    " grid's face, more than 0.25 h. The plate still acts on the face and strains the"
+                    " particles nearest to it (#1110)");
+  }
+
+  // R8: pfix drains at the grid's face
+  if (anyTwoPhase())
+    for (int f = 0; f < 2 * nd; f++) {
+      const std::string who = std::string("`mpm pfix` on ") + faceName(f);
+      if (!eng.fc.pfixOn[f] || warnedOnce.count(who)) continue;
+      const ladruno_mpm::FaceColumns C =
+          ladruno_mpm::faceColumns(G, eng.P, f, 0, 0, [this](int p) { return isTwoPhaseParticle(p); });
+      double gap = 0.0;
+      long columns = 0, deep = 0;
+      for (double g : C.gap) {
+        if (!std::isfinite(g)) continue;
+        columns++;
+        gap = std::max(gap, g);
+        if (g > farGap) deep++;
+      }
+      if (deep > 0)
+        warnOnce(who, who + ": the pressure is held on the grid's face, but the surface of the two-phase"
+                      " body is up to " + num(gap / hg) + " h (" + num(gap) + ") from it, more than 0.25 h"
+                      " in " + std::to_string(deep) + " of " + std::to_string(columns) + " grid columns:"
+                      " the body does not drain there as the face condition says");
+    }
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+//  R6: what `mpm body` seeded against what it was asked for
+// ---------------------------------------------------------------------------
+void
+LadrunoMPMPattern::reportSeeding(int before, int shape, const double *geom, int ppc, int body) const
+{
+  const int nd = eng.ndm(), n = eng.P.size() - before;
+  const ladruno_mpm::SeedCheck R = ladruno_mpm::seedCheck(eng.grid, eng.P, before, shape, geom, ppc);
+  double seeded = 0.0;
+  for (int p = before; p < eng.P.size(); p++) seeded += eng.P.V0[p];
+  const char *what = (nd == 2) ? "area " : "volume ";
+  const std::string who = "WARNING mpm body " + std::to_string(body) + " -- ";
+  if (R.clipped || n == 0)
+    opserr << who.c_str() << (R.clipped ? "the shape is clipped at the grid's edge: " : "no particle seeded: ")
+           << what << num(seeded).c_str() << " seeded (" << n << " particles) of "
+           << num(R.requested).c_str() << " requested\n";
+  if (R.onOlder > 0)
+    opserr << who.c_str() << R.onOlder << " of its " << n << " particles lie closer than half a lattice"
+           << " step (" << num(0.5 * eng.grid.h / ppc).c_str() << ") to an older particle: the mass there"
+              " is counted twice\n";
+}

@@ -18,9 +18,11 @@ target_sources(OPS_Domain
     LadrunoMPMImplicit.cpp          # Ladruno (WP-232f): mode A, particles as LadrunoMPMPoint elements
     LadrunoMPMSoil.cpp              # Ladruno (WP-232k): soil particles -- stage walk, guard, queries, mode-F gridvel
     LadrunoMPMTwoPhase.cpp          # Ladruno (WP-232l): two-phase particles -- route E, pfix, plate, traction, debug hooks
+    LadrunoMPMAdmission.cpp         # Ladruno (WP-317): settings by driver, warnings on where the material is
     PUBLIC
     LadrunoMPMPattern.h
     LadrunoMPMCore.h
+    LadrunoMPMFaceLoad.h
     LadrunoMPMContact.h
     LadrunoMPMMatrixFree.h
     LadrunoMPMIO.h
@@ -38,7 +40,7 @@ target_include_directories(OPS_Domain PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   set(_ladruno_mpm_sources
       LadrunoMPMPattern.cpp OPS_LadrunoMPM.cpp LadrunoMPMIO.cpp LadrunoMPMImplicit.cpp
-      LadrunoMPMSoil.cpp LadrunoMPMTwoPhase.cpp)
+      LadrunoMPMSoil.cpp LadrunoMPMTwoPhase.cpp LadrunoMPMAdmission.cpp)
   if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.18)
     set_property(SOURCE ${_ladruno_mpm_sources} TARGET_DIRECTORY OPS_Domain
                  APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
