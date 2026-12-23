@@ -22,6 +22,7 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[1]
 CMD_SRC = REPO / "SRC" / "domain" / "pattern" / "ladrunoMPM" / "OPS_LadrunoMPM.cpp"
 HOST = 320
+PS = [0, 1, 3]                                          # 11, 22, 12 of the 3D order: plane strain
 
 
 def lst(v):
@@ -132,8 +133,9 @@ def onepoint(ops, m, form, path, mode="F", law="off", **kw):
         if law == "closed":
             r["g"] = arr(ops, "particleData", "opening")
             r["open"] = arr(ops, "particleResponse", "opening").reshape(-1, 3)      # gap, kind, fraction
-            n = 6 if nd == 3 else 3
-            r["C"] = arr(ops, "particleResponse", "ladrunoTangent").reshape(-1, n, n)
+            # 36 values per particle in plane strain too: the material answers with its 3D matrix
+            C = arr(ops, "particleResponse", "ladrunoTangent").reshape(len(s6), 6, 6)
+            r["C"] = C if nd == 3 else C[:, PS][:, :, PS]
         out.append(r)
     return out
 
