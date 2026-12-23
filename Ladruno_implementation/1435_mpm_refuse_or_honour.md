@@ -194,3 +194,14 @@ and 7 that now ask for the warning of P6 (`start` in the seven drivers). The new
 `test_a3_two_phase_names_a_stray_number` (2). The A3 cases now also refuse the text `Invalid String Input!`, which is what Python
 gave for a number that a command read as text. On `747f83bae` the file then counts **314 fail / 270 pass**: the 296, the five, and
 13 A3 cases that were refused there with that text.
+
+**A number where a text belongs (2026-12-23).** For a number, `units`, `output`, `debug failDump`, `debug particleBlocks` and
+`debug assemble` kept that same text as the unit or the file name and reported success. For `None` or a path object the names of
+`gridvel` and `traction` did it too. Rule R1 now covers this. One reader gives every sub-command the text as it was typed. A file
+name or a unit that reads as a number is refused in Python and in classic Tcl alike, and the message names the slot; `7a.ladruno`
+stays a name. The names of `gridvel`, `traction` and `condForce` are labels, so a number stays valid there in both. An argument
+that is neither a text nor a number is refused before any sub-command reads it. 28 tests were added: one per slot (16), names that start with a
+digit (9), a sweep that replaces every text of every form (1), classic Tcl (1) and one that finds a second reader in the source
+(1). The file has **612 tests. On `747f83bae`, 332 fail and 280 pass**: the 314, the 16 slots, the sweep and classic Tcl.
+
+**Gate A6, measured on the 612 tests** (mutants built from `71dc9daf2`): `ADMSKIP` 167/612 = 0.273, `ARGDROP` 141/612 = 0.230.
