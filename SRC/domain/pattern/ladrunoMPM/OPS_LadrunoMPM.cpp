@@ -94,7 +94,8 @@
 // WP-320 (Ladruno_implementation/320_mpm_opening_memory.md):
 //   mpm opening off|closed                closed: a DruckerPrager particle that opens at its tension
 //                                         cut-off keeps the opening as a gap and closes it before it
-//                                         builds pressure. Fixed at the first step of an epoch
+//                                         builds pressure. Fixed at the first step of an epoch. While such
+//                                         a particle is open, `mpm stage` refuses its elastic stages (0, 1)
 //   mpm info opening                      -> 0 off, 1 closed
 //   mpm info volume                       -> [sum V, sum V e^-g (the solid volume), particles with a
 //                                         gap, largest gap]

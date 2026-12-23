@@ -56,6 +56,7 @@
 #include <OPS_Stream.h>
 #include <LadrunoMaterialStatus.h>
 #include <LadrunoSANISAND.h>         // WP-232k (S6): the class-wide stage flag at restore
+#include <DruckerPrager.h>           // WP-320: the stage flag of a particle with a gap
 #include <StaticAnalysis.h>
 #include <DirectIntegrationAnalysis.h>
 #include <VariableTimeStepDirectIntegrationAnalysis.h>
@@ -266,7 +267,37 @@ LadrunoMPMPattern::openingGuard(void) const
       const std::string why = openingRefusal(m);
       if (!why.empty()) return why;
     }
+  // `mpm stage` never gets here (openingStageRefusal); a `materialState` parameter goes straight to the materials
+  int tag = 0, stage = 0, nOpen = 0;
+  for (int p = 0; p < (int)mats.size(); p++) {
+    NDMaterial *m = mats[p];
+    if (m == 0 || !isDruckerPragerTag(m->getClassTag()) || (nOpen > 0 && m->getTag() != tag)) continue;
+    const int s = static_cast<const DruckerPrager *>(m)->ladrunoStage();
+    if (s >= 2 || !(particleOpening(p) > 0.0)) continue;
+    if (nOpen++ == 0) { tag = m->getTag(); stage = s; }
+  }
+  if (nOpen > 0)
+    return "DruckerPrager " + std::to_string(tag) + " is in the elastic stage " + std::to_string(stage) +
+           " with " + std::to_string(nOpen) + (nOpen == 1 ? " open particle" : " open particles") +
+           " (`mpm opening closed`): it would build pressure while the gap is open. Put the stage back (`mpm stage " +
+           std::to_string(tag) + " 2`) or `mpm reset`";
   return "";
+}
+
+std::string
+LadrunoMPMPattern::openingStageRefusal(int matTag, int stage) const
+{
+  if (!eng.par.opening || stage >= 2) return "";
+  int nOpen = 0;
+  for (int p = 0; p < (int)mats.size(); p++)
+    if (mats[p] != 0 && mats[p]->getTag() == matTag && isDruckerPragerTag(mats[p]->getClassTag()) &&
+        particleOpening(p) > 0.0)
+      nOpen++;
+  if (nOpen == 0) return "";
+  return "stage " + std::to_string(stage) + " is refused for DruckerPrager " + std::to_string(matTag) + ": it has " +
+         std::to_string(nOpen) + (nOpen == 1 ? " open particle" : " open particles") +
+         " (`mpm opening closed`), and an elastic stage would build pressure while the gap is open. Keep stage 2"
+         " until the gaps are closed, or `mpm reset`; nothing was changed";
 }
 
 double

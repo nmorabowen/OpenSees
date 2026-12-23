@@ -264,8 +264,12 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // antiLocking. closed: every DruckerPrager particle keeps its opening as a gap and closes it before it
   // builds pressure. -1 with err, and nothing changed, when a particle material is refused.
   int    setOpening(int on, std::string &err);
-  // "" or why `mpm analyze` is refused under `closed`: setParameter can move a material out of section 4
+  // "" or why `mpm analyze` is refused under `closed`: setParameter can move a material out of section 4, or put a
+  // DruckerPrager particle with a gap in an elastic stage
   std::string openingGuard(void) const;
+  // "" or why `mpm stage matTag stage` is refused under `closed`: a stage below 2 has no cut-off, so a particle with
+  // a gap would build pressure there and lose it in one step when the stage goes back to 2
+  std::string openingStageRefusal(int matTag, int stage) const;
   // the committed gap of particle p, 0 with the switch off or without a cut-off
   double particleOpening(int p) const;
   // `mpm info volume`: [sum V, sum V e^-g, particles with a gap, largest gap]

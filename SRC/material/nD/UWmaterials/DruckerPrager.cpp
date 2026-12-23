@@ -888,6 +888,7 @@ void DruckerPrager:: ladrunoConeUpdate( ) 	// Ladruno WP-320: was plastic_integr
 // With eps* = eps - eps^p_n - (g_n/3) 1, tau = tr(eps*), e = dev(eps*), To = mTo, t0 = To/(3K), c = 3 rho_bar:
 //
 //   stage < 2             elastic stress of eps*; the gap does not change                              kind 0
+//                         (the MPM host refuses this stage while g_n > 0: pressure on an open gap)
 //   g_n = 0, phi <= 0     closed: today's update                       phi = tau - t0 - c ||e||        kind 0 / 1
 //   g_n = 0, phi > 0      entry: the cone flows up to the fraction alpha, the rest of the volume opens kind 2
 //   g_n > 0, g* >= 0      open: sigma = (To/3) 1, no flow, no dilation     v = tau - t0, g* = g_n + v  kind 3

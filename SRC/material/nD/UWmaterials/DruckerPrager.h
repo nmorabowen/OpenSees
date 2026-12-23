@@ -102,6 +102,9 @@ class DruckerPrager : public NDMaterial
   int setLadrunoOpening(int on);
   int getLadrunoOpening(double out[3]);
   int restoreLadrunoOpening(double gap, const Vector &committedStrain);
+  // Ladruno WP-320: the stage flag as `materialState` left it, below 2 the update is elastic. Read only: the MPM host
+  // keeps a point with a gap out of the elastic stages.
+  int ladrunoStage(void) const { return mElastFlag; }
 
  protected:
   
