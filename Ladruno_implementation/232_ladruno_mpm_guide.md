@@ -37,7 +37,7 @@ Python is the same with `ops.mpm('grid', 1, '-origin', 0.0, 0.0, ...)`.
 | `mpm body <id> box <lo..> <hi..> -ppc <n> -mat <tag> -rho <ρ>` | lattice seeding (interface §5): `n` particles per cell per axis at `x0 + (a+½)h/n`, `V0 = (h/n)^ndm`, `lp = h/(2n)`; also `disc cx cy R` (2D) and `ball cx cy cz R` (3D). Ids run 0, 1, 2, … in seeding order. Returns the count |
 | `mpm shift <body> <dx..>` | translate a seeded body, before the first step |
 | `mpm particle <id> <body> <mat> <ρ> <V0> -x .. -lp .. [-v ..] [-s ..]` | one explicit particle (`-s`: initial stress, Voigt, tensor shear) |
-| `mpm velocity <body> uniform <v..>` / `sine <comp> <axis> <v0> <β> <x_ref>` | initial velocity of a body |
+| `mpm velocity <body> uniform <v..>` / `sine <comp> <axis> <v0> <β> <x_ref>` | initial velocity of a body; `<comp>` and `<axis>` are each one letter, `x`, `y` or `z` |
 | `mpm stress <body> uniform <s..>` / `geostatic <y_top> <ρ> <g> <K0>` | initial stress of a body (2D geostatic: σyy = −ρg(y_top − y), σxx = K0 σyy) |
 | `mpm fix <face> <comps>` | zero the listed grid-velocity components on a face (`xmin … zmax`; `comps` ⊂ `xyz`, one string: `xy`, not `x y`). A roller is the face's normal component |
 | `mpm wall <face> <μ>` | stationary rigid wall with Coulomb friction μ (no penetration, friction once per step) |
@@ -50,8 +50,8 @@ Python is the same with `ops.mpm('grid', 1, '-origin', 0.0, 0.0, ...)`.
 | `mpm analyze <n> <Δt>` | n explicit steps; recorders run at each `Domain::commit`, then flush |
 | `mpm reset` | particles and materials back to the state before the first ACCEPTED step; counts an epoch (`mpm info epoch`); clears an abort |
 | `mpm particles -file <path>` | load a Contract-1 particle set (232a), all or nothing; the path is opened as given (apeGmsh's emitters anchor it to the deck's folder) |
-| `mpm units <L> <F> <T> [-system <id>]` | the units the `.ladruno` group carries when no particle set declared them (default `unspecified`, which `mpm output` warns about once per stage, WP-309); e.g. `mpm units m kN s -system kN_m_s` |
-| `mpm output <path> [-every N \| -dt Δt] [-fields F..] [-compress k] [-flush s]` / `mpm output -close` | the `.ladruno` particle group (Contract 2); every step unless `-every` or `-dt` says otherwise; fields `POSITION` (always) `VELOCITY STRESS STRAIN VOLUME GIMP_HALF_LENGTH DEFORMATION_GRADIENT`, default `POSITION VELOCITY STRESS VOLUME`; no `STATE_*` token is admitted in v1. WP-309: every output also writes the stage's global series in `RESULTS/ON_DOMAIN` (`kineticEnergy`, `momentum`, `maxSpeed`; `gridvelForce` in mode A; the contact tallies in mode F), `FORMAT_MINOR_VERSION` 5 (232a §2.5a) |
+| `mpm units <L> <F> <T> [-system <id>]` | the units the `.ladruno` group carries when no particle set declared them (default `unspecified`, which `mpm output` warns about once per stage, WP-309); e.g. `mpm units m kN s -system kN_m_s`. Give it before the first step: an output stage that is already open keeps the units it was written with, and the command warns |
+| `mpm output <path> [-every N \| -dt Δt] [-fields F..] [-compress k] [-flush s]` / `mpm output -close` | the `.ladruno` particle group (Contract 2); every step unless `-every` or `-dt` says otherwise (one of them: both together are refused); fields `POSITION` (always) `VELOCITY STRESS STRAIN VOLUME GIMP_HALF_LENGTH DEFORMATION_GRADIENT`, default `POSITION VELOCITY STRESS VOLUME`; no `STATE_*` token is admitted in v1. WP-309: every output also writes the stage's global series in `RESULTS/ON_DOMAIN` (`kineticEnergy`, `momentum`, `maxSpeed`; `gridvelForce` in mode A; the contact tallies in mode F), `FORMAT_MINOR_VERSION` 5 (232a §2.5a) |
 | `mpm info numParticles\|epoch\|time\|summary` | `summary` = [mass, momentum.., max \|v\|, kinetic energy] |
 | `mpm particleData <field>` | flat list in storage order: `id body mat m V0 V x v lp F R sig sigHat epsHat sig0` |
 | `mpm debug shape <x..> -lp <lp..>` / `shape1d <h> <lp> <r>` / `activeNodes` | unit-level hooks (interface Q4) |
@@ -66,6 +66,11 @@ A file name (`particles -file`, `output`, the `debug` hooks that write a file) a
 must be a text: a number there is refused, in Tcl as in Python. Only a whole number counts, so
 `7a.ladruno` is a file name; for a file named `7`, give `./7`. The name of a `gridvel` or of a
 `traction` is a label, and may be a number. In Python, a path object needs `str(path)`.
+
+An empty text is refused everywhere, and the message names the slot. It is usually a variable that was
+never set: `mpm fix ymin ""` used to fix nothing and answer success. To leave an option out, leave out
+its keyword too (`units m kN s`, not `units m kN s -system ""`). A word is read whole: an axis is
+exactly `x`, `y` or `z`.
 
 **No setting is ignored in silence.** A step runs in one of seven drivers. `mpm mode` picks
 explicit, implicit or quasiStatic; `-matrixFree` picks the matrix-free solver. In explicit mode a
@@ -145,8 +150,9 @@ and the options belong to `solver matrixFree`.
     it is refused unless it is about 150 h long.
 - `mpm pfix`: the pressure is held on the grid's face. It warns when the surface of the two-phase body
   is more than 0.25 h away.
-- `mpm velocity`, `stress`, `shift`, `pforce` and `porePressure` refuse a body with no particle.
-  `mpm twoPhase` may come before `mpm body`, so `mpm analyze` checks it.
+- `mpm velocity`, `stress`, `shift`, `pforce` and `porePressure` refuse a body with no particle, and
+  `pforce` a box that holds none of the body's particles. `mpm twoPhase` may come before `mpm body`,
+  so `mpm analyze` checks it.
 - `mpm body` warns when the shape is clipped at the grid's edge, with the seeded and the requested area
   (2D) or volume (3D). It also warns when new particles lie closer than half a lattice step to older
   ones: the mass there is counted twice.
@@ -353,7 +359,7 @@ Its threads come from `ladrunoThreads`, as in mode F; `-openmp 1` never had an e
 | `mpm particleAcceleration <ndm·N values>` | the initial acceleration of every particle, before the first step (Newmark's start; mode implicit only) |
 | `mpm gridvel <name> box <lo..> <hi..> v <value\|free ..> [start <t0>] [track x\|y\|z]` | prescribed grid velocity on every grid node in the closed box: Δu = v·dt per step; absent before `start`; `track` moves the box's lower bound with v. A moving `track` (or `translate`) component, neither `free` nor 0, needs `start <t0>` or `profile <t0> <Tr> <t1>` (an explicit start is finite, > −1e299): without them the box would move by v × 1e300, so `mpm gridvel` refuses it (WP-306, #1128), and `mpm analyze` refuses one restored from an older pack. For a rigid footing pushed into soil, start the lower bound half a cell below the footing base (`lo = −h/2`): a bound at the base loses the soil before each node row joins (WP-244, #1112). A non-zero value needs `constraints Transformation`, `Penalty` or `Lagrange` (Plain assumes homogeneous: refused) |
 | `mpm condForce <name>` | the grid internal force Σ V σ·∇S over the gridvel's nodes at the last accepted step (resisting-force sign). Mode A only. It is **not** the full reaction: the weight and the inertia of the material those nodes carry are missing. With gravity it is off by about ρgh/2 per unit width: a held floor under a column of weight 20000 reads 18750 at h = 1/4 and 19375 at h = 1/8, and a footing pressed into heavy soil reads high by the same amount |
-| `mpm pforce <body> box <lo..> <hi..> <f..>` | a constant force per particle (initial centre in the box), scaled by the time series |
+| `mpm pforce <body> box <lo..> <hi..> <f..>` | a constant force per particle (centre in the box when the command is given), scaled by the time series; returns the number of particles loaded, and refuses a box that holds none |
 | `mpm rayleigh <alphaM> <betaK>` | Rayleigh damping on the particle elements (applied at once to live ones; `0 0` clears it) |
 | `mpm emptyNodes`, `mpm cut`, `mpm tagBase` | above |
 | `mpm info g2p\|acceptedSteps\|retries\|domainChanges\|connectivityChanges\|gridNodes\|mode` | counters (`g2p` counts G2P passes, one per accepted step) |
@@ -597,7 +603,9 @@ Interface `tests/mpm_soil_interface.md` (D1–D23); results [[232k_mpm_soil_mode
   aborts the run with the particles unmoved (W17) until `mpm reset`. HS has no commit refusal at
   particles.
 - **Queries:** `mpm particleData sigZZ`, `mpm particleResponse [-size] <response>` (e.g. `state`:
-  SANISAND alpha at 6–11, e at 24), `mpm info materials`.
+  SANISAND alpha at 6–11, e at 24), `mpm info materials`. A particle whose material does not know the
+  response adds nothing to the list. When no particle answers, the list is empty and a warning names
+  the request; `-size` gives −1 for each such particle and does not warn.
 - **Particle stress under `-implex` is the trial stress.** `particleData sig` / `sigHat` keep the
   extrapolated stress the step was equilibrated with, not the material's committed (corrected)
   stress. In the S1 one-point legs the gap is 0.035–0.233 relative from the first plastic step.

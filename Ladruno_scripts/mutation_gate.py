@@ -270,34 +270,35 @@ FAMILIES = {
                           "RSTSILENT": ["test_ladruno_mpm_hardening.py"],
                           # WP-1435 (A6): ADMSKIP makes the settings admission shared by the
                           # seven `mpm analyze` drivers answer "ok" (gate A1 red), ARGDROP the
-                          # leftover-argument check answer "none" (gate A3 red). Measured
-                          # 2026-12-23 with `run` / `score` (the mutant's folder on PYTHONPATH,
-                          # no --module-dir: #1300) on the mutants built from 71dc9daf2, baseline
-                          # 612/612. The floors sit just under the scores; never lower them.
-                          #   ADMSKIP 167/612 = 0.273: 87 of the 98 `refuses` cells of A1, 39 of
+                          # leftover-argument check answer "none" (gate A3 red). Each is scored
+                          # on the file of its own gate: a test of the argument reader cannot see
+                          # ADMSKIP, so on one common file each new one lowered its score. Measured
+                          # 2026-12-23 with `run` / `score` (the mutant's folder on PYTHONPATH, no
+                          # --module-dir: #1300), sound build and mutants from 8bc349c49, baselines
+                          # 434/434 and 243/243. The floors sit a few tests under the scores (161
+                          # and 132 kills); never lower them.
+                          #   ADMSKIP 167/434 = 0.385: 87 of the 98 `refuses` cells of A1, 39 of
                           #     the 48 `warns` cells, the 34 other A1 tests of a refusal or an
                           #     ignored control, and R5's twoPhase at analyze (7/7). Other code
                           #     refuses the 11 cells that survive: `solver direct` with options (7,
-                          #     the leftover check), condForce in mode F (3, at the command), stress
-                          #     in route S (its own rule). The 9 `warns` cells are not rows of the
-                          #     table: contact (2, its own warning, #1330) and gridvel:massless (7,
-                          #     stepAdmission).
-                          #   ARGDROP 141/612 = 0.230: 126 of the 140 extra-token cases of A3, the
+                          #     the leftover check; no mutant kills these in its own file),
+                          #     condForce in mode F (3, at the command), stress in route S (its own
+                          #     rule). The 9 `warns` cells are not rows of the table: contact (2,
+                          #     its own warning, #1330) and gridvel:massless (7, stepAdmission).
+                          #     The rest survives by design: `honours` cells, default values, A2 (it
+                          #     reads files), A4 (stepAdmission), R4's accepted boxes, R5 at the
+                          #     command (noSuchBody), R6 (`mpm body`).
+                          #   ARGDROP 135/243 = 0.556: 126 of the 140 extra-token cases of A3, the
                           #     joined form of `fix`, the 4 slips, the stray number after twoPhase
-                          #     (2), the sweep of every text argument (1) and the 7 solver:direct
-                          #     cells. The 14 that survive are the 7 forms whose own count or
-                          #     keyword check refuses the token: particleVelocity,
-                          #     particleAcceleration, particleBodyForce (and -clear),
-                          #     particlePressure, gridvel affine, debug shape1d.
-                          # The first measurement of ADMSKIP, before this file merged, was 163/579
-                          # = 0.282. No kill was lost: of the 33 tests added since, 28 ask what a
-                          # text argument may be, which no settings table can change. So its floor
-                          # is 0.27, not 0.28, and must_kill took the four new kills.
-                          # The rest survives both by design: `honours` cells, default values, A2 (it
-                          # reads files), A4 (stepAdmission), R4's accepted boxes, R5 at the command
-                          # (noSuchBody), R6 (`mpm body`), and a number in the place of a text.
-                          # The two classic-Tcl tests run the UNMUTATED OpenSees.exe and survive;
-                          # with none they are skipped, and the scores are 167/610 and 141/610.
+                          #     (2), and the two sweeps of every form (a number, an empty text). The
+                          #     14 cases that survive are the 7 forms whose own count or keyword
+                          #     check refuses the token: particleVelocity, particleAcceleration,
+                          #     particleBodyForce (and -clear), particlePressure, gridvel affine,
+                          #     debug shape1d. The rest survives by design: what a text may be
+                          #     (readText, readAxis), values out of range, particleResponse.
+                          # The three classic-Tcl tests of the arguments file run the UNMUTATED
+                          # OpenSees.exe and survive; with none they are skipped, and ARGDROP is
+                          # 135/240 = 0.562.
                           "ADMSKIP": ["test_ladruno_mpm_admission.py"],
                           "ARGDROP": ["test_ladruno_mpm_arguments.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
@@ -337,13 +338,15 @@ FAMILIES = {
                                   "test_ladruno_mpm_arguments::test_a3_an_extra_token_is_refused[traction-",
                                   "test_ladruno_mpm_arguments::test_a3_an_extra_token_is_refused[analyze-",
                                   "test_ladruno_mpm_arguments::test_a3_an_extra_token_is_refused[twoPhase-",
-                                  "test_ladruno_mpm_arguments::test_a3_two_phase_names_a_stray_number"]},
+                                  "test_ladruno_mpm_arguments::test_a3_two_phase_names_a_stray_number",
+                                  "test_ladruno_mpm_arguments::test_a3_no_argument_is_read_as_the_bridges_placeholder",
+                                  "test_ladruno_mpm_arguments::test_a3_an_empty_text_is_refused_in_every_form"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
                       "RSTNOMF": 0.72,   # WP-303: measured, see paths_by_mode
                       "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
-                      "ADMSKIP": 0.28, "ARGDROP": 0.23},   # WP-1435: measured, see paths_by_mode
+                      "ADMSKIP": 0.37, "ARGDROP": 0.54},   # WP-1435: measured, see paths_by_mode
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

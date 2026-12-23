@@ -205,3 +205,51 @@ digit (9), a sweep that replaces every text of every form (1), classic Tcl (1) a
 (1). The file has **612 tests. On `747f83bae`, 332 fail and 280 pass**: the 314, the 16 slots, the sweep and classic Tcl.
 
 **Gate A6, measured on the 612 tests** (mutants built from `71dc9daf2`): `ADMSKIP` 167/612 = 0.273, `ARGDROP` 141/612 = 0.230.
+
+## Amendment 2 (2026-12-23): empty texts, words read by a letter, two test files
+
+**Three more slips that answered success.** `velocity 1 sine xy xfoo ..` read the first letter of each word. `fix ymin ""`,
+`units m N s -system ""` stored nothing, `gridvel` and `traction` took an empty name, `debug contact ""` answered as without it.
+`particleResponse nonsense` returned an empty list without a message. The rulings:
+
+- **An empty or blank text is refused in every slot**, in Python and classic Tcl, and the message names the slot. The one reader
+  (`readText`) does it, together with the rule for a number in the place of a file name or a unit. No slot has a documented
+  meaning for an empty text.
+- **A word is read whole.** An axis is exactly `x`, `y` or `z`, and the refusal quotes what was given (`readAxis`).
+- **`particleResponse` warns** once per call when no particle answers, names the request and the materials, and still returns the
+  empty list, because callers may rely on it. `-size` stays silent: it answers -1 for each such particle.
+
+**Every sub-command was then read for the same two kinds of slip.** Four more kinds of value reached nothing, and are fixed:
+
+| Command | Before | Now |
+|---|---|---|
+| `pforce <body> box ..` with no particle in the box | success, 0 | refused: the box is read once, at the command |
+| `output .. -every N -dt D` | the last one won | refused: they exclude each other |
+| `wall`, `damping local`, `flip`, `massCutoff` with a NaN | accepted (`wall ymin nan` was no wall) | refused |
+| `units` after the output stage has opened | accepted, not in the file | warns: they go to the next stage |
+
+**Seen and left as they are:** an option given twice (the last one wins, as in the rest of OpenSees); `gridvel` with every component
+`free` (it is a probe for `condForce`); `track` or `translate` on a free or zero component (documented in the guide, and
+`test_ladruno_mpm_hardening.py` holds it); `twoPhase -Ks` <= 0 (documented: incompressible grains); `stage` values beyond 0, 1, 2 of
+DruckerPrager (passed on as given, by an earlier ruling); the `debug` hooks in a driver that does not read them; `analyze 0 <dt>`.
+
+**Two test files.** Gate A3 moved to `tests/test_ladruno_mpm_arguments.py`, and what both files use to
+`tests/ladruno_mpm_admission_harness.py`. The 612 tests are the same list before and after the move (434 + 178). With this round's:
+
+| File | Tests | fail on `747f83bae` | pass |
+|---|---|---|---|
+| `test_ladruno_mpm_admission.py` (A1, A2, A4, R4 to R6) | 434 | 194 | 240 |
+| `test_ladruno_mpm_arguments.py` (A3) | 243 | 201 | 42 |
+
+**Gate A6 is scored per file.** `ADMSKIP` cannot fail a test of the argument reader, so each new one lowered its score, and its floor
+had been lowered from 0.28 to 0.27 to follow. A floor is not lowered to pass. `mutation_gate.py` now scores `ADMSKIP` on the
+admission file and `ARGDROP` on the arguments file (`paths_by_mode`). Measured 2026-12-23, sound build
+and mutants from `8bc349c49`:
+
+| Mutant | Scored on | Killed | Score | Floor | `must_kill` |
+|---|---|---|---|---|---|
+| `ADMSKIP` | admission, 434 tests | 167 | 0.385 | 0.37 | 14 patterns, all dead |
+| `ARGDROP` | arguments, 243 tests | 135 | 0.556 | 0.54 | 11 patterns, all dead |
+
+The 7 `solver:direct` cells of A1 survive `ADMSKIP`, because the leftover check refuses them, and `ARGDROP` no longer runs their
+file. No mutant kills them any more. The extra-token cases of the arguments file still hold that check.
