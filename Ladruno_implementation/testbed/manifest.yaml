@@ -2409,6 +2409,7 @@ features:
     pytest: tests/test_ladruno_mpm_seam.py   # N0 (seamCheck against tests/mpm_seam_reference.py), N1 off-path, N9 refusals
     tests:
       - tests/test_ladruno_mpm_seam.py
+      - tests/test_ladruno_mpm_seam_tangent.py       # with WP-318: pack 10 and 8, the cut-off on weights, -k auto, refusals, reset
     tcl: WAIVED(the seam is the shared `mpm seam` table row; the classic-Tcl double-query path for `mpm debug seam | seamCheck` is exercised by the 232n gate decks, not yet in Round 2)
     zone_b: []
     core_files:
