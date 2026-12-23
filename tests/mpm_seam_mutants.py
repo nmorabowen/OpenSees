@@ -26,7 +26,8 @@ MUTANTS = {
     "SEAMNOG0": {"gate": "N7", "red": ["test_n7_rigid_translation"],
                  "green": ["test_n0_oracle_cases", "test_n0_closed_form_example_a", "test_n9_command_refusals"]},
     # No grid row of P: clause 1 reads -(0) against the FE side; clause 2 misses the footing's
-    # weight, 0.7 % of the total, without reading the seam's own report.
+    # weight, 0.7 % of the total, without reading the seam's own report. K still has the grid rows, so
+    # Newton stops at the first step; with a fixed iteration count the two clauses judge the run.
     "SEAMONESIDE": {"gate": "N6", "red": ["test_n6_support_reactions_carry_the_weight"],
                     "green": ["test_k_auto_example_f", "test_n9_command_refusals"]},
     # N = S' unnormalised: only a tie that dropped a node can see it (its sum is 0.70 to 0.88).
@@ -37,9 +38,9 @@ MUTANTS = {
                                        "test_n0_oracle_cases[n0ib_beam3d_gimp_drop]"],
                  "green": ["test_n0_closed_form_example_a", "test_n0_oracle_cases[n0i_linear_2d]",
                            "test_n0_oracle_cases[n0ib_beam3d_bspline3]", "test_n9_command_refusals"]},
-    # s starts at the FE node's displacement at birth: K u is 1e10 bands. A row present from the
-    # start is born at u = 0, so N0 and the coupled steps cannot see it.
-    "SEAMBORNREF": {"gate": "N13", "red": ["test_n13_born_after_a_stage"],
+    # s starts at the FE node's displacement at birth: the first tie force is 1e8 bands. A row present
+    # from the start is born at u = 0, so only a test that births one later can see it.
+    "SEAMBORNREF": {"gate": "N13", "red": ["test_n13_born_after_a_stage", "test_n0_row_born_on_a_displaced_node"],
                     "green": ["test_n0_oracle_cases", "test_n0_coupled_steps_against_the_oracle",
                               "test_n9_command_refusals"]},
 }

@@ -136,7 +136,7 @@ points (one the reference did not reach is not judged), and N6's first clause on
 (none: "incomplete"). A record is run again when its deck has changed, not only when the build has.
 
 **The automatic suite now holds a must-kill test for each N11 mutant** (`must_kill` in
-`Ladruno_scripts/mutation_gate.py`): N7's, N6's, N0's and N13's. No mutant build has run them yet.
+`Ladruno_scripts/mutation_gate.py`): N7's, N6's, N0's and N13's. (Built and scored: §0d.)
 
 ## 0c. Amendment: N10's finite elements and its one solver thread (2026-12-23)
 
@@ -185,6 +185,52 @@ the N8 gate's own record. `gate N10` therefore ends "incomplete" (exit 2) until 
 
 **The decks take a solver the build has.** Pardiso where the build knows it, else UmfPack;
 `LADRUNO_SEAM_SYSTEM` decides when set. The hosted Linux build has no Pardiso. Every record names its solver.
+
+## 0d. N11 measured: the four mutants (2026-12-23)
+
+Each mutant was built on Windows from the seam's sources of `8dc594444` and scored with
+`Ladruno_scripts/mutation_gate.py` on `tests/test_ladruno_mpm_seam.py` against the sound build (101 tests
+pass there). **All four are killed as registered** (`tests/mpm_seam_mutants.py`, exit 0), and Pardiso and
+UmfPack kill the same tests.
+
+| Mutant | Killed | Floor | The registered row, in numbers |
+|---|---|---|---|
+| `SEAMNOG0` | 20 of 101 = 0.198 | 0.19 | N7: the block is pulled back until its tied nodes leave the particles (0.65, 0.91 and 0.66 h), and the step is refused at step 7, 9 and 18 of 25 |
+| `SEAMONESIDE` | 51 of 101 = 0.505 | 0.50 | N6: clause 1 reads 1.0 against 1e-10, clause 2 misses 0.744 % of the weight against 1e-6 |
+| `SEAMRAWS` | 15 of 101 = 0.149 | 0.14 | N0: every case with a dropped node, 12 of 12, on its weights (0.125 in §8 B, band 1e-15) |
+| `SEAMBORNREF` | 3 of 101 = 0.030 | 0.02 | N13: the first tie force is 1.2 % of the soil weight against 1e-10 |
+
+Two things the mutants showed, and what was added for them:
+
+- **N6 fell for another reason than the one registered.** The mutant drops the grid rows of the force but
+  not of the tangent, so Newton does not converge and N4-G stops at its first step, before either clause has
+  a number. The test now runs N4-G a second time with ten iterations a step and no convergence test. There
+  the run ends and both clauses turn red with the numbers above. On the sound build the clauses read
+  3.7e-16 and 8.6e-16 in that form.
+- **Only one test could see `SEAMBORNREF`,** because only one deck births a row late.
+  `test_n0_row_born_on_a_displaced_node` is the second: `seamCheck` on a tie declared after its node has
+  moved must report s = λ = 0 exactly, g0 = the displacement, and P by hand to 1e-12.
+
+**What survives, and why.** 45 tests survive all four mutants:
+
+| Tests | Why no seam mutant can reach them |
+|---|---|
+| 36 of N9: refusals and warnings | the step or the command is refused, or the message is what is checked |
+| N1 (2), the solver choice, the mesh without MPM | no tie in the model |
+| `-k auto`, the ties record, `mpm reset`'s warning, the node that hangs free | a tie at rest or without force; the tests read K, the layout or the message |
+| N10 with a carried state, penalty | it compares the binary with itself |
+
+The rest survive one mutant and are killed by another. `SEAMNOG0` needs a second step (N0 (i) starts from
+rest, where g0 is zero anyway) and a motion that strains something: in N2 on a matching mesh the FE block
+goes back to u = 0 as a rigid body and the stress stays right, and N6's force balance holds wherever the
+block sits.
+`SEAMONESIDE` needs a force: N7 and N13 have none by design. `SEAMRAWS` needs a dropped node: with a full
+support the weights already sum to one. `SEAMBORNREF` needs a late birth. None of these is a gap: each of
+the four defects has at least two tests that see it in different ways.
+
+The scores are shares of the whole file, so a new refusal test lowers all four. The floors must then be
+met by tests that see the seam, not by lowering them; `must_kill` holds whatever the file grows to. The
+family's ZERO and SCALE scores (§3) were not run again: the seam file is not in their suite.
 
 ## 0. Round 2: the rulings, what the frozen interface settles, and what was measured
 

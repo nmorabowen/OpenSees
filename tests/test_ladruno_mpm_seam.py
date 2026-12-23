@@ -269,6 +269,29 @@ def test_n0_seamcheck_with_carried_state(nsteps, enforce):
 
 
 @pytest.mark.parametrize("enforce", ["penalty", "al"])
+def test_n0_row_born_on_a_displaced_node(enforce):
+    """N0 (i) at a birth after the FE node has moved (§2.4, §2.7): the slip and the multiplier start at
+    exactly zero, g0 is the node's displacement, the weights are those of its present position, and P
+    holds only what moves from there on. A slip that starts at the displacement would add K u, 86 times
+    the largest entry of P."""
+    ops = _ops()
+    _deck(ops, mode="quasiStatic")
+    u, K = [0.1, -0.05], 1.0e6
+    for d in (1, 2):
+        ops.setNodeDisp(FE, d, u[d - 1], "-commit")
+    ops.mpm("seam", "s", "-nodes", FE, "-k", K, "-enforce", enforce)
+    t, = _parse_check(_as_list(ops.mpm("debug", "seamCheck", SCALE)))
+    assert t["ids"] == [14, 15, 20, 21] and t["K"] == K
+    assert t["s"] == [0.0, 0.0] and t["lam"] == [0.0, 0.0] and t["g0"] == u
+    S = [0.65 * 0.55, 0.35 * 0.55, 0.65 * 0.45, 0.35 * 0.45]        # at (1.35, 1.45)
+    assert _rel(t["N"], [w for w in S for _ in range(2)]) <= 1e-12
+    dl = _delta(SCALE, 10)
+    g = [dl[d] - sum(S[a] * dl[2 + 2 * a + d] for a in range(4)) for d in range(2)]
+    want = [K * g[d] for d in range(2)] + [-S[a] * K * g[d] for a in range(4) for d in range(2)]
+    assert _rel(t["P"], want) <= 1e-12
+
+
+@pytest.mark.parametrize("enforce", ["penalty", "al"])
 def test_n0_3d_beam_with_carried_state(enforce):
     """N0 (i-b) from a carried state: three ties of a 6-DOF beam in 3D over four steps and a cell
     crossing. Per step the gap from both sides' nodal displacements, s and lambda as sums,
@@ -401,11 +424,17 @@ def test_n2_patch(basis, mesh):
     _n6_every_step(rec)
 
 
-def test_n6_support_reactions_carry_the_weight():
+@pytest.mark.parametrize("test", [None, ["FixedNumIter", 10]], ids=["registered", "ten_iterations"])
+def test_n6_support_reactions_carry_the_weight(test):
     """N6 on N4-G's coarsest rung: every step the two sides of the seam cancel to rel 1e-10; at the
     end the supports carry the soil and the footing to rel 1e-6. The footing is 0.7 % of the
-    weight, so a seam that never loads the grid misses by 1e4 bands, whatever it reports."""
-    rec = _run(_ops(), "n4_seam", h=0.5, variant="G")
+    weight, so a seam that never loads the grid misses by 1e4 bands, whatever it reports. Such a
+    seam also stops Newton at the first step, so the second run takes ten iterations a step as they
+    are: there the two clauses judge it, not the convergence test."""
+    d = D.build("n4_seam", h=0.5, variant="G")
+    d["analysis"] = [(n, test if test and n == "test" else a) for n, a in d["analysis"]]
+    rec = D.run_python(d, _ops())
+    assert "stopped" not in rec, rec["stopped"]
     _n6_every_step(rec)
     e = D.n6_clause2(rec)
     assert e["W_fe_over_W"] > 1e-3 and e["gate"], e
