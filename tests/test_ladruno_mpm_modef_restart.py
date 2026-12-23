@@ -671,7 +671,10 @@ def _state(ops):
             for v in [_lst(ops.mpm("particleData", f))]}
 
 
-RESET_TALLY = [0.0, -1.0] + [0.0] * 14
+def _reset_tally(q):
+    """The reset tallies, as long as the engine's: 16 values, 21 with Amendment 3 (WP-319)."""
+    assert len(q) in (16, 21), q
+    return [0.0, -1.0] + [0.0] * (len(q) - 2)
 
 
 _MODEA_NOWIPE_CHILD = r"""
@@ -763,7 +766,8 @@ def test_g4_v6_and_v5_restore_alike(tmp_path):
     got = {}
     for tag in (1, 2):
         _restore(ops, db, tag)
-        assert _lst(ops.mpm("debug", "contact")) == RESET_TALLY, tag
+        q = _lst(ops.mpm("debug", "contact"))
+        assert q == _reset_tally(q), tag
         assert _lst(ops.mpm("debug", "contact", "rows")) == [], tag
         _analysis(ops)
         s0 = _state(ops)
@@ -834,7 +838,8 @@ def test_g4_mode_f_v5_request_upgrades(tmp_path):
     assert "WARNING mpm restart pack -- version 5" in cap.text and "mode F" in cap.text, cap.text
     _restore(ops, db, 1)
     assert _lst(ops.mpm("debug", "contact", "rows")) == [1.0, 2.0, 0.3]
-    assert struct.pack("<16d", *_lst(ops.mpm("debug", "contact"))) == struct.pack("<16d", *tally)
+    n = len(tally)
+    assert struct.pack(f"<{n}d", *_lst(ops.mpm("debug", "contact"))) == struct.pack(f"<{n}d", *tally)
     ops.wipe()
 
 

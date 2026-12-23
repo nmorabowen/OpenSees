@@ -37,6 +37,7 @@ FIXTURES = REPO / "tests" / "data" / "mpm"
 STAGE = "MODEL_STAGE[0]"
 ALWAYS = ("kineticEnergy", "momentum", "maxSpeed")
 CONTACT = ("contactCounts", "contactImpulse", "contactWork")
+CONTACT_WP319 = ("contactDissipation", "contactFallback")     # with the 21 tallies of Amendment 3
 UNITS_WARNING = "no units declared"
 
 
@@ -117,6 +118,10 @@ def _queries(ops, deck):
         q["contactCounts"] = [t[i] for i in (0, 1, 2, 3, 4, 5, 6, 10, 14, 15)]
         q["contactImpulse"] = [t[i] for i in (7, 8, 11, 12)]
         q["contactWork"] = [t[i] for i in (9, 13)]
+        assert len(t) in (16, 21), t
+        if len(t) == 21:                       # WP-319 (A3.9); a build without it must not have the series
+            q["contactDissipation"] = [t[i] for i in (16, 17)]
+            q["contactFallback"] = [t[i] for i in (18, 19, 20)]
     return q
 
 
@@ -195,6 +200,8 @@ def test_g1_round_trip(runs, deck):
         assert int(np.atleast_1d(f["INFO"].attrs["FORMAT_MINOR_VERSION"])[0]) == 5
         od = f[f"{STAGE}/RESULTS/ON_DOMAIN"]
         want = set(ALWAYS) | ({"gridvelForce"} if deck == "gridvel" else set(CONTACT))
+        if "contactDissipation" in queries[0]:
+            want |= set(CONTACT_WP319)
         assert set(od) == want
         if deck == "gridvel":
             assert lf._attr(od["gridvelForce"], "COMPONENTS") == "footing.Fx,footing.Fy"
@@ -349,6 +356,16 @@ def _unknown(f):
     f.copy(f[f"{STAGE}/RESULTS/ON_DOMAIN/maxSpeed"], f[f"{STAGE}/RESULTS/ON_DOMAIN"], "strainEnergy")
 
 
+def _partial_319(f):
+    """One of WP-319's two series without the other, whatever the build writes."""
+    od = f[f"{STAGE}/RESULTS/ON_DOMAIN"]
+    if "contactFallback" in od:
+        del od["contactFallback"]
+    else:
+        f.copy(od["contactWork"], od, "contactDissipation")
+        od["contactDissipation"].attrs["COMPONENTS"] = "Ed,EdCum"
+
+
 C2_GLOB_MUTANTS = {
     "missing attr": _set_attr("momentum", "DISPLAY_NAME", None),
     "wrong dimension": _set_attr("momentum", "DIMENSION", "F"),
@@ -360,6 +377,7 @@ C2_GLOB_MUTANTS = {
     "non-finite": _nonfinite,
     "unknown series": _unknown,
     "partial contact set": lambda f: f[f"{STAGE}/RESULTS/ON_DOMAIN"].__delitem__("contactWork"),
+    "partial WP-319 set": lambda f: _partial_319(f),
     "reduction not NONE": _set_attr("momentum", "PARTITION_REDUCTION", "SUM"),
     "TYPE not 0": _set_int_attr("momentum", "TYPE", 1),
     "DATA_TYPE wrong": _set_int_attr("momentum", "DATA_TYPE", 0),

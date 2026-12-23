@@ -1,4 +1,4 @@
-"""WP-232m gate C0: the contact engine against the numpy oracle, rel 1e-12.
+"""WP-232m gate C0 (rule: WP-319's Amendment 3): the contact engine against the numpy oracle, rel 1e-12.
 
 The oracle (tests/mpm_contact_reference.py) is written from tests/mpm_contact_interface.md alone;
 its numbers are stored in tests/mpm_contact_cases.txt (the c0_* cases: (i) one grid update on a
@@ -7,12 +7,16 @@ steps, mu 0 and 0.3, gimp and linear; (iii) clarification A8: a fix face at the 
 local damping (K3'), the zero-normal branch, explicit ids out of storage order (A5)). Amendment 1
 (K5', the extent gap test) is in: the pair record carries d last (13 + 9 nd), the tallies are 16
 (nGapOpen), flag 4 is a gap-open node; the blocks of (ii) show flag 4, those of (iii) start with
-their extents touching (d = 0 is closed) so its face-node K3a and damping paths stay exercised. The engine runs the same decks through the documented
+their extents touching (d = 0 is closed) so its face-node K3a and damping paths stay exercised.
+Amendment 3 (WP-319, the closest-point normal) added (iv): 3D nodes whose closest points lie inside an
+edge of each hull and inside a face, unequal and anisotropic half-lengths, and the two fallbacks for
+overlapping hulls; the tallies are 21, and the stored numbers were regenerated. The engine runs the same decks through the documented
 commands (232c's harness translation, then `mpm contact`, `mpm debug contact record on`,
 `mpm analyze`) and is compared through `mpm debug contact`, its `nodes` and `grid` dumps
 (interface §7) and `mpm particleData`.
 
-The engine half skips cleanly while the build has no `mpm contact`. The oracle half (self-checks:
+The engine half skips while neither the build nor the source has Amendment 3, and fails once the source
+has it and the build does not (mpm_contact_normal_decks.require_amendment3). The oracle half (self-checks:
 the case file is the oracle's, momentum to round-off, label-swap symmetry, the dumps' own algebra,
 a contact step with no pair node is 232b's step, the C5 helpers) is numpy only and always runs.
 No contact number runs before C0 passes (232m brief).
@@ -43,6 +47,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import mpm_contact_reference as C  # noqa: E402
+from mpm_contact_normal_decks import require_amendment3  # noqa: E402
 import mpm_reference as R  # noqa: E402
 
 pytestmark = pytest.mark.zone_a
@@ -52,6 +57,10 @@ C0 = [n for n in CASES if n.startswith("c0_")]
 REL = 1e-12
 INT_NODE_COLS = (0, 1, 2, 3, 4, 5)       # id, fA, fB, bodyA, bodyB, flag
 INT_GRID_COLS = (0, 1)                   # f, id
+
+
+def _ndm(name):
+    return int(next(t[1] for t in CASES[name] if t[0] == "ndm"))
 
 
 def _expected(name, obs):
@@ -181,8 +190,8 @@ def test_oracle_label_swap_is_bit_identical(name):
     b = oracle(None, _swap_labels(CASES[name]))
     for pid in a["fields"]:
         assert np.array_equal(a["fields"][pid], b["fields"][pid]), pid
+    nd = _ndm(name)
     for ra, rb in zip(a["nodes"], b["nodes"]):
-        nd = 2
         n_a = ra[8 + 2 * nd:8 + 3 * nd]
         n_b = rb[8 + 2 * nd:8 + 3 * nd]
         assert np.array_equal(n_a, -n_b) or int(ra[5]) == 0
@@ -195,7 +204,7 @@ def test_oracle_dumps_obey_the_impulse_algebra(name):
     pair's momentum unchanged, the normal relative velocity removed, |red| ≤ μ v_rn, and the
     tallies are the sums of the records."""
     res = oracle(name)
-    nd = 2
+    nd = _ndm(name)
     mu = float([t for t in CASES[name] if t[0] == "contact"][0][3])
     eng = res["engine"]
     fixed = {}                     # node -> axes a `fix` face holds (K3a acts there)
@@ -216,7 +225,7 @@ def test_oracle_dumps_obey_the_impulse_algebra(name):
             assert np.array_equal(vA1, vA0) and np.array_equal(vB1, vB0)
             assert flag != 4 or (vrn > 0.0 and r[12 + 9 * nd] > 0.0 and t == red == 0.0)
             continue
-        assert r[12 + 9 * nd] <= 0.0                      # corrected only with the gap closed
+        assert r[12 + 9 * nd] <= C.EPS_CLOSED * eng.grid.h   # corrected only with the gap closed (A3.6)
         fx = fixed.get(int(r[0]), set())
         free = [a for a in range(nd) if a not in fx]
         for a in fx:               # K3a: the conditions win over the correction
@@ -295,7 +304,7 @@ def test_oracle_contact_without_pair_nodes_is_the_232b_step():
             t = ["body", "2", "box", "4.5", "2.5", "6.0", "4.5"] + t[7:]
         if t[0] == "velocity":
             t = t[:3] + ["0.0", "0.3"] if t[1] == "1" else t[:3] + ["0.0", "-0.3"]
-        if t[0] in ("expect", "cnode", "cgrid", "field"):
+        if t[0] in ("expect", "cnode", "cgrid", "field", "shift"):
             continue
         lines.append(t)
     a = C.run_case(lines)
@@ -303,6 +312,34 @@ def test_oracle_contact_without_pair_nodes_is_the_232b_step():
     b = R.run_case([t for t in lines if t[0] != "contact"])
     for pid in a["fields"]:
         assert np.allclose(a["fields"][pid], b["fields"][pid], rtol=1e-14, atol=1e-14), pid
+
+
+def test_oracle_fixture_iv_reaches_its_branches():
+    """Amendment 3's cases reach what they were built for: a normal that no pair of particles gives, in 3D
+    (closest points inside an edge of each hull; inside a face), extents that differ between the bodies and
+    the axes, and each of the two fallbacks."""
+    for name, need in (("c0_edges_3d_gimp", (2, 2)), ("c0_face_3d_gimp", (3, 1))):
+        res = oracle(name)                             # one step: the entries are the deck's own particles
+        eng = C.build_engine(CASES[name])
+        nid, S, _ = eng.grid.shape(eng.x, eng.lp, eng.basis)
+        kinds = set()
+        for r in res["nodes"]:
+            xi = eng.grid.x0 + eng.grid.ijk[int(r[0])] * eng.grid.h
+            sets = [eng.x[(eng.body == int(b)) & ((nid == int(r[0])) & (S > 0.0)).any(1)] - xi for b in r[3:5]]
+            y, _ = C.closest_vector(*sets, eng.grid.h)
+            n = r[8 + 6:8 + 9]
+            assert np.abs(np.array(y) / np.linalg.norm(y) - n).max() <= 1e-15
+            # the particles of each body that lie on the supporting plane of the closest points
+            tol = 1e-12
+            kinds.add(tuple(int((np.abs(q @ n - e) <= tol).sum())
+                            for q, e in zip(sets, ((sets[0] @ n).max(), (sets[1] @ n).min()))))
+        assert need in kinds, (name, kinds)
+        assert res["contact_last"][20] == 0.0
+    lp = oracle("c0_aniso_2d_gimp")["engine"].lp
+    assert len({tuple(v) for v in lp.tolist()}) == 2 and np.all(lp[:, 0] != lp[:, 1])
+    grad, cent = (oracle(n)["contact_last"] for n in ("c0_overlap_2d_gimp", "c0_centroid_2d_gimp"))
+    assert grad[18] > 0 and grad[3] > 0
+    assert cent[19] > 0 and cent[3] > 0
 
 
 def test_c5_helpers():
@@ -392,6 +429,7 @@ def engine(name):
     # WP-232m ready-flip: no try/skip here -- a broken `mpm contact` must fail the gate, not skip it
     for t in rows:
         ops.mpm("contact", int(t[1]), int(t[2]), "-mu", float(t[3]))
+    require_amendment3(ops)
     ops.mpm("debug", "contact", "record", "on")
     for _ in range(c["steps"]):
         ops.mpm("analyze", 1, c["dt"])
