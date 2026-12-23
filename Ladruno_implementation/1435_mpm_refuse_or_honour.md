@@ -140,3 +140,52 @@ do not name the setting: `wall` in mfQuasiStatic (the block slides free of the f
 - `test_r6_seeding_twice_on_the_same_place_warns`: `all`, `part`
 
 **Found in the cross-check (1).** `test_a_number_is_a_gridvel_name_too`: in Python every number read as the same name.
+
+## Amendment 1 (2026-12-23, after the first code, before any run of it)
+
+The first code refused every setting that its driver does not read. That stops decks that set their numerical controls
+once and then change stage or driver, although the problem they solve is the same. The orchestrator therefore ruled as
+follows. The rows registered above keep their text; where they differ, this section holds.
+
+**The principle (P).** *Refuse* a setting that the driver cannot honour when ignoring it changes the physics that was asked
+for: loads, motions, boundary conditions, damping in a dynamic run, initial state. *Warn* once per epoch, and go on, when it
+is a numerical control that only another driver reads. This replaces the first rule of §1 and narrows R2 and R3.
+
+| # | Ruling |
+|---|---|
+| P1 | These cells go from `refuses` to `warns`: `flip`, `safety`, `emptyNodes`, `cut`, `tagBase`; `solver matrixFree` in the explicit family; `solver matrixFree -newmark`; `pressureBlend` and `pressureCutoff` without a two-phase body; `rayleigh` (alphaM and betaK) in quasiStatic and mfQuasiStatic only, because a static step has no rates. |
+| P2 | These stay `refuses`: `velocity`, `particleVelocity`, `particleAcceleration`; `rayleigh` in the explicit family, and betaK in mfImplicit; `damping`, `wall`, `contact`, `pforce`, `traction`, `plate`, ground-motion patterns, `condForce`, `pfix`, `porePressure`, `particlePressure`; `stress` and `antiLocking` in route S; a `gridvel` box with no grid node. |
+| P3 | A command that contradicts itself still fails at the command. A control that a warning covers is accepted there, and `mpm analyze` warns. `solver matrixFree -openmp` and `solver direct` with options stay refused, at the command and in every driver: no driver reads them, so a warning could name none. |
+| P4 | The warning names the setting, says that this driver does not read it, and lists the drivers that do. All the controls that apply are named, each once per epoch. |
+| P5 | The 99 % rule of R7 stands. **A4 is read so:** an overhang that loses more than 1 % of the load is refused; below that it warns with its share. An overhang of 2 h over empty cells loses 1.5 h of the load, so it warns only on a body of about 150 h or more. For 2 h the gate uses 240 cells for the warning and 4 cells for the refusal. |
+| P6 | R4: a static `gridvel` box with `start` that holds no grid node is accepted and keeps its warning. The cost per step of the face checks (R7, R8) is accepted. |
+| P7 | Mutants: `ADMSKIP` is 17 and `ARGDROP` is 18. The seam (#1325) uses 13 to 16, and the two tables that report the mode by its number hold a placeholder there. |
+| P8 | The package is WP-1435. It was WP-317, a number that another pull request already used. |
+
+**What a `warns` cell checks (gate A1).** The command is accepted without a message. The run ends bit for bit where the run
+without the setting does. `mpm analyze` prints one WARNING that names the setting and lists the drivers that read it. A second
+`mpm analyze` of the same epoch prints none, and a new epoch prints one again. `contact` (R9) and a `gridvel` with no mass on
+its nodes (R4) warn for another reason, so they have no such list, and `contact` still acts.
+
+**Gate A2 also covers the guide.** `test_a2_the_guide_shows_the_matrix` compares the guide's table with the matrix cell by
+cell. It finds 43 differences in the guide of `f4d08beb7`, which predates these rulings.
+
+**What changes in gate A5.** The new count is on `747f83bae` itself: Windows, Python 3.12, classic Tcl included.
+
+| | registered | with the rulings |
+|---|---|---|
+| Tests that fail / pass | 263 / 290 | **296 / 283** |
+| `honours` cells, fail / all | 0 / 169 | 0 / 169 |
+| `refuses` cells, fail / all | 102 / 137 | 64 / 98 |
+| `warns` cells, fail / all | 9 / 9 | 48 / 48 |
+
+39 cells changed from `refuses` to `warns`. On `747f83bae`, 38 of them run and end bit for bit where the run without the
+setting does; what is missing is the warning. The other is betaK in mfQuasiStatic, which that build refuses and the ruling
+lets run. It is the one cell that passed before and fails now.
+
+The rest of the difference is 26 new tests, of which 25 fail (the guide's passes, because it does not depend on the build),
+and 7 that now ask for the warning of P6 (`start` in the seven drivers). The new ones are
+`test_a1_a_control_given_between_steps_warns_then` (4), `test_a1_every_ignored_control_is_named` (7),
+`test_a1_a_control_set_once_outlives_a_change_of_driver` (4) and `test_a1_a_pressure_setting_with_no_two_phase_body` (10). In
+`test_a1_a_setting_given_between_steps_is_refused`, `rayleigh:betaK-contact` and `MultipleSupport-routeS` take the place of
+`cut-contact` and `emptyNodes-routeS`, which warn now. A3, A4, R5 and R6 fail as listed above.
