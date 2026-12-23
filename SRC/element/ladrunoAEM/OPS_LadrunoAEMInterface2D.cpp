@@ -252,7 +252,8 @@ void* OPS_LadrunoAEMInterface2D(void)
            << ": G must be >= 0 (got " << mat.G << ")\n";
     return nullptr;
   }
-  if (hasConcrete && mat.E * mat.eps_c0 < mat.fc * (1.0 - 1.0e-9)) {
+  if (hasConcrete &&
+      !LadrunoAEM::checkConcreteCompressionModulus(mat.E, mat.fc, mat.eps_c0)) {
     opserr << "WARNING LadrunoAEMInterface2D " << tag
            << ": inconsistent concrete parameters (E * eps_c0 = "
            << (mat.E * mat.eps_c0) << " < fc = " << mat.fc

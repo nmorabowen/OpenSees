@@ -1799,3 +1799,74 @@ def test_p3_2d_compression_initial_slope_zero_jump_and_inconsistent_refusal():
             )
     finally:
         ops.wipe()
+
+
+def test_p3_2d_model_file_concrete_modulus_consistency(tmp_path, capfd):
+    """R25-3: `aem model -file` enforces the same E * eps_c0 >= fc rule as the
+    command parsers for concrete interfaces (not elastic), emitting a C1- error
+    on refusal while accepting consistent files and the exact limit E*eps_c0=fc."""
+    import h5py
+    import aem_contracts as ac
+
+    def _write_case(name: str, E: float, fc: float, eps_c0: float, mat_kind: int = 1) -> Path:
+        p = tmp_path / name
+        ac.write_valid_aem_model(p, ndm=2, include_rebars=False, gf=300.0)
+        with h5py.File(p, "r+") as f:
+            f["INTERFACES/MAT_KIND"][...] = np.array([mat_kind], dtype="<i4")
+            mp = f["INTERFACES/MAT_PARAMS"][...].copy()
+            mp[0, 0] = E
+            mp[0, 1] = 0.4 * E
+            mp[0, 3] = fc
+            mp[0, 4] = eps_c0
+            f["INTERFACES/MAT_PARAMS"][...] = mp
+        return p
+
+    try:
+        # 1. Inconsistent concrete (E=10 GPa, fc=30 MPa, eps_c0=0.002 -> E*eps_c0=20 MPa < 30 MPa)
+        #    must be refused with a C1- error.
+        bad_path = _write_case("bad_conc.aem.h5", 10.0e9, 30.0e6, 0.002, mat_kind=1)
+        problems = ac.validate_aem_model(str(bad_path))
+        assert any(msg.startswith("C1-") for msg in problems), problems
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.aem("init", 1, "-nf", 0.0, "-sf", 0.0, "-gravity", 0.0, -9.81)
+        capfd.readouterr()
+        with pytest.raises(ops.OpenSeesError):
+            ops.aem("model", "-file", str(bad_path))
+        captured = capfd.readouterr()
+        assert "C1-" in (captured.err + captured.out), (
+            f"Expected C1- diagnostic from aem model -file, got err={captured.err!r}, out={captured.out!r}"
+        )
+
+        # 2. Consistent concrete (E=25 GPa, fc=30 MPa, eps_c0=0.002) is accepted.
+        ok_path = _write_case("ok_conc.aem.h5", 25.0e9, 30.0e6, 0.002, mat_kind=1)
+        assert ac.validate_aem_model(str(ok_path)) == []
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.aem("init", 1, "-nf", 0.0, "-sf", 0.0, "-gravity", 0.0, -9.81)
+        ops.aem("model", "-file", str(ok_path))
+        assert int(ops.aem("info", "numInterfaces")) == 1
+        assert ops.aem("analyze", 5, 1.0e-5) == 0
+
+        # 3. Exact limit (E=15 GPa, fc=30 MPa, eps_c0=0.002 -> E*eps_c0 == fc) is accepted.
+        lim_path = _write_case("exact_limit_conc.aem.h5", 15.0e9, 30.0e6, 0.002, mat_kind=1)
+        assert ac.validate_aem_model(str(lim_path)) == []
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.aem("init", 1, "-nf", 0.0, "-sf", 0.0, "-gravity", 0.0, -9.81)
+        ops.aem("model", "-file", str(lim_path))
+        assert int(ops.aem("info", "numInterfaces")) == 1
+        assert ops.aem("analyze", 5, 1.0e-5) == 0
+
+        # 4. Elastic interface (MAT_KIND=0) with the same E=10 GPa, fc=30 MPa, eps_c0=0.002
+        #    is unaffected and accepted.
+        el_path = _write_case("elastic_exempt.aem.h5", 10.0e9, 30.0e6, 0.002, mat_kind=0)
+        assert ac.validate_aem_model(str(el_path)) == []
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.aem("init", 1, "-nf", 0.0, "-sf", 0.0, "-gravity", 0.0, -9.81)
+        ops.aem("model", "-file", str(el_path))
+        assert int(ops.aem("info", "numInterfaces")) == 1
+        assert ops.aem("analyze", 5, 1.0e-5) == 0
+    finally:
+        ops.wipe()

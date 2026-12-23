@@ -41,6 +41,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "LadrunoAEMConcreteValidation.h"
+
 namespace LadrunoAEMKernel2D {
 
 // ---------------------------------------------------------------------------

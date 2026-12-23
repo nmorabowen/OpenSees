@@ -446,7 +446,8 @@ int cmdInterface(LadrunoAEMPattern* h)
     if (!haveE || !haveG) {
         return fail("interface requires -E <E> and -G <G>");
     }
-    if (haveConcrete && mat.E * mat.eps_c0 < mat.fc * (1.0 - 1.0e-9)) {
+    if (haveConcrete &&
+        !LadrunoAEM::checkConcreteCompressionModulus(mat.E, mat.fc, mat.eps_c0)) {
         return fail("interface -concrete inconsistent: E * eps_c0 < fc");
     }
 
@@ -696,7 +697,8 @@ int cmdInterface3D(LadrunoAEMPattern3D* h)
         }
     }
     if (!haveE || !haveG) return fail("interface(3D) requires -E <E> and -G <G>");
-    if (haveConcrete && mat.E * mat.eps_c0 < mat.fc * (1.0 - 1.0e-9)) {
+    if (haveConcrete &&
+        !LadrunoAEM::checkConcreteCompressionModulus(mat.E, mat.fc, mat.eps_c0)) {
         return fail("interface(3D) -concrete inconsistent: E * eps_c0 < fc");
     }
     return h->addRectInterface(pair[0], pair[1], &geom[0], &geom[3], &geom[6],
