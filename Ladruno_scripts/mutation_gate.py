@@ -285,12 +285,12 @@ FAMILIES = {
                           #     right under a block at rest); N6 x3 (momentum and finite answers hold
                           #     for any normal).
                           #   NOFALLBACK  5/32 = 0.156 (N12 x2, and the 3 restart tests, whose
-                          #     overlapping blocks then never touch). Survivors: the 6 oracle tests, the
+                          #     overlapping blocks get no correction). Survivors: the 6 oracle tests, the
                           #     tallies test, the thread checks, and the 18 decks whose hulls never meet
                           #     (their fallback count is 0 on the normal build).
                           # With LADRUNO_MPM_GATES=1 the older rule passes 10 of N1's 48 cases and N5
-                          # "aligned" on gimp (the slab top on a grid line, or a light block), so must_kill
-                          # below names the cases of the default half.
+                          # "aligned" on gimp (8 of the 10 have a block of half the slab's density), so
+                          # must_kill below names the cases of the default half.
                           "OLDNORMAL": ["test_ladruno_mpm_contact_normal.py"],
                           "NOFALLBACK": ["test_ladruno_mpm_contact_normal.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
