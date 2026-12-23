@@ -482,8 +482,9 @@ an open particle is the material's floor, 1e-3 of the elastic one, and not a der
 an open point is constant.
 
 **The time step.** An open particle has a large volume and no stiffness, and it is closed again before
-it carries load. Under `closed` the critical step uses the volume without the gap (never less than V₀),
-so it does not fall while a body flies apart. `drainedPencil` and `undrainedPencil` do the same, and they
+it carries load. Under `closed` the critical step uses the volume without the gap (not less than V₀, unless the particle
+is compressed below it), so it does not fall while a body flies apart. `drainedPencil` and `undrainedPencil`
+do the same (the water part of `undrainedPencil` keeps the whole volume), and they
 take the initial (elastic) tangent of a particle that opened, was open or closed its gap in its last step:
 neither the floor of an open point nor the closing tangent is a stiffness to read a time step from.
 
@@ -520,7 +521,8 @@ Interface `tests/mpm_soil_interface.md` (D1–D23); results [[232k_mpm_soil_mode
   no stage is refused, and so is stage 0 or 1 for a DruckerPrager tag with an open particle under
   `mpm opening closed` (above). `parameter <p> loadPattern <mpm> materialState|updateMaterialStage <tag>` +
   `updateParameter <p> <s>` and, in mode A, `updateMaterialStage -material <tag> -stage <s>` route
-  into the same walk.
+  into the same walk for SANISAND and HS. DruckerPrager particles answer only `mpm stage` and the
+  parameter name `materialState`; the name and the command `updateMaterialStage` do not reach them.
 - **SANISAND's stage is class-wide** (one static for every SANISAND tag in the process, FE and MPM).
   If it moves by a route that missed the particles (an FE element answering `updateMaterialStage`
   first, another tag's flip), `mpm analyze` is refused until `mpm stage` walks them. HS keeps its
