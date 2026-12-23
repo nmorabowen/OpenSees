@@ -238,8 +238,9 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       pairing with a softening fiber section (`DR-2`).
 - [ ] **Rebar buckling & uniaxial J2 (`FB-6`, `FB-7`, `FB-9`):** In `LadrunoRebarBuckling::copyCommittedToTrial()`,
       always reset `TmaxTenStrain = CmaxTenStrain` (`FB-7`) so non-convergent Newton steps do not
-      pollute `e_cross_live` (note `BR_RESTRAIGHTEN` retains $+g_{\text{rev}}$ tensile overshoot at
-      $L_{\text{eff}}/d_b \ge 10$ by design per ADR 14 §9, `FB-9`). In `LadrunoUniaxialJ2`, read
+      pollute `e_cross_live`. `FB-9` (a re-straightening bar above the bare bar in tension) was a
+      defect, not a design choice, and is fixed: every branch returns `r * sigma_bare`, r in [0, 1]
+      (WP-1423, ADR 14 §10). In `LadrunoUniaxialJ2`, read
       `ops_TheActiveElement->getCharacteristicLength()` when `lch` is auto-regularized (`FB-6`).
 
 ## NaN and silent success

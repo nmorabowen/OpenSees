@@ -1,7 +1,7 @@
 ---
 title: ADR — Rebar-buckling wrapper (LadrunoRebarBuckling)
 project: Ladruno
-status: v1 implemented; v2 cyclic design hardened
+status: implemented; cyclic rule replaced in v3 (section 10, WP-1423)
 priority: medium
 owner: nmora
 tags:
@@ -23,6 +23,9 @@ any tension-compression `UniaxialMaterial` (designed for
 §6 — a *tight-tolerance*, not literally bit-for-bit, match because
 `ReinforcingSteel` works in **log** strain on its own monolithic backbone while
 this wrapper works in **engineering** strain on a generic bar).
+
+> [!important] The cyclic rule in force is **§10** (WP-1423). The additive raise of §9.2 returned more
+> tension than the bare bar and is no longer in the code.
 
 > [!note] As-built scope (v1 + GA)
 > Implements the **monotonic** degradation for **both** laws — the clean
@@ -376,7 +379,11 @@ cyclic** remains for a follow-up.)
 
 ---
 
-## 9. v2 — Cyclic re-straightening — DESIGN (hardened; decisions locked, no code yet)
+## 9. v2 — Cyclic re-straightening — superseded by §10
+
+> [!warning] Kept as the record of the v2 design. Its stress law (`σ = σ_bare + g`, §9.2), the energy claim
+> built on it, the window position (`L_rs` starting at the crossing, §9.4) and rows B4c, B4d, B4e and B4i of
+> §9.5 are **not** what the code does since WP-1423.
 
 > [!note] v2 status (2026-06-02)
 > This section was hardened by a multi-agent adversarial review (45 agents, 39
@@ -765,6 +772,168 @@ Only B4d' (informational RS overlay) remains deferred.
   uncalibrated — same shape-debt class. Deep multi-interrupt histories are
   individually C0/bounded (proven) but the cumulative loop shape is validated only
   by B4f/B4g — an acknowledged validation gap.
+
+---
+
+## 10. v3 — One ratio, never above the bare bar (WP-1423)
+
+> [!important] Supersedes §9.2 (the additive raise), the RESTRAIGHTEN and carry rows of §9.3, and tests
+> B4c/B4d/B4i of §9.5. What stays from §9: the three branches, the committed-latch rule, the frozen
+> anchor crossing, both span formulas of §9.4, and the smoothstep.
+
+### 10.1 What was wrong
+
+§9.2 bounded the wrapper with "`g ≥ 0` ⇒ `|σ| ≤ |σ_bare|` in compression", and never looked at the
+other sign. The raise `g` was held until the anchor crossing, and at that strain the bare bar has long
+been in tension and yielded. So `σ = σ_bare + g` added the lost compression on top of `f_y`. For Steel02
+(`f_y` 420, `E` 200000, `b` 0.01) through +2, −2, +3, −3, +3 %, the largest stress on the last tension
+excursion was:
+
+| law, s/d | bare bar | before, `c 1` | before, `lambda` | now, both |
+|---|---|---|---|---|
+| dm, 6 | 468.7 | 519.4 | 514.5 | 468.7 |
+| dm, 10 | 468.7 | 746.4 | 742.6 | 468.7 |
+| ga, 6 | 468.7 | 740.9 | 737.1 | 468.7 |
+| ga, 10 | 468.7 | 818.7 | 815.2 | 468.7 |
+
+The frame validation found the same thing as FB-9 (Lehman 415, cyclic peak shear 324.8 kN against 280.4 kN
+in monotonic push) and left it, because B4d and B4i asserted it. A test that encodes the formula is not
+evidence for the formula.
+
+The re-compression carry had a second fault. §9.2 gives its tangent as `kBare + dg/dε`, and the code
+returned `kBare − dg/dε`, so Newton got the wrong slope on every interrupted straightening. The new carry
+replaces it.
+
+### 10.2 The physics
+
+A buckled bar is a bowed bar with plastic hinges. Its average stress is limited by the bending the bow
+puts on those hinges, and that bending does not know the sign of the axial force: a bow that costs the bar
+60 % of its strength in compression costs it a similar share in tension, until the pull has straightened
+it. A bowed bar is therefore **weaker** than a straight one in tension, never stronger, and it regains the
+bare curve from below as the average strain comes back to where the bar was last straight.
+
+- **Tests and refined analyses.** Bosco, Floridia, Panarelli and Rossi, *Engineering Structures* 323 (2025)
+  119293, show the reload branch of buckled bars (s/d 5 to 20) climbing below the bare curve and rejoining
+  it near the previous maximum strain, and report that the unloading tangent from compression drops
+  strongly with the amplitude. They also find that the transition curves of upstream `ReinforcingSteel`
+  overestimate stress and tangent there for moderate to high slenderness.
+- **Our own refined bar** (`adr14_refined_bar/refined_bar.py`: 20 corotational fiber elements, L/1000 bow,
+  the modelling of that paper) says the same for the exact Steel02 of the table. On that history it never
+  passes the bare bar by more than 0.1 MPa, and at s/d 15 repeated 2 % cycles leave its peak 50 MPa below.
+  Over all 15 runs its largest lead is 16 MPa (4 % of `f_y`), where the bare bar carries about 10; above
+  50 MPa of bare stress it is 11 MPa. So "never above the bare bar" is not exact for a real bar, but it is
+  right to a few per cent, where the old rule was off by up to 75 % in the table above.
+- **Upstream's own reload blend** (`TBranchNum%4 ≤ 1`, §9.1) reduces to `σ = ρ_rev·σ_bare` when its
+  `BackStress` is small. A ratio is the generic form of what it does; an additive raise is not.
+
+Not read: the cyclic companion of Dhakal–Maekawa 2002, and Gomes–Appleton 1997. Neither was available, so
+nothing here is claimed from them.
+
+### 10.3 The rule
+
+The wrapper carries one number through the whole cycle, the ratio
+
+```
+r = σ / σ_bare ∈ [0, 1] ,        σ = r · σ_bare   on every branch.
+```
+
+With `B(x) = 1 − 3x² + 2x³`, clamped to `[0,1]` (the smoothstep of §9.2):
+
+| Branch | r |
+|---|---|
+| PASS | 1 |
+| BUCKLING, no carry | the monotonic law, unchanged: `σ = σ_bare + g_law`, bits and tangent. Two caps: 0 where the law would pull while the straight bar is still in compression, and `r_bow·σ_bare` where the straight bar is already in tension (`r_bow` = the law's ratio at the deepest bow, 1 if it never bowed) |
+| RESTRAIGHTEN | `1 − r = (1 − r_rev)·B(x(ε))/B(x(ε_rev))`, `x = (ε − ε_start)/(ε_cross − ε_start)` |
+| BUCKLING, carry | `σ = w·r_re·σ_bare + (1 − w)·σ_law`, `w = B(y(ε))/B(y(ε_re))`, `y = (ε_cross − ε)/(ε_cross − ε_bow)` |
+
+- `ε_cross = ε_max − σ_max/E` is the anchor crossing: the strain where the straight bar would unload to
+  zero from its largest tension, i.e. the average strain at which the bar was last straight. **The window
+  ends there** and the bar is bare again. It used to *start* there.
+- `ε_start = max(ε_rev, ε_cross − L_rs)`, with `L_rs` from `-restraighten` exactly as in §9.4. Before
+  `ε_start` the ratio is held. A span with no size (GA without `-fy` has `ε_y = 0`) means the whole way back.
+- The window is placed once, at the reversal from the deepest bow. A reversal inside a carry keeps it, so a
+  strain that jitters by 1e-5 cannot walk the recovery.
+- Everything is continuous: `r = r_rev` at the reversal, 1 with zero slope at `ε_cross`, `r_re` at a
+  re-entry, the law with zero slope of `w` at the deepest bow.
+
+**The bound is by construction.** In tension each output is `σ_bare` times a number in `[0,1]`, or a
+weighted mean of two such numbers. Random histories confirm it to round-off
+(`tests/test_ladrunoRebarBuckling_tension_bound.py`).
+
+**Tangent.** `dσ/dε = r·k_bare + σ_bare·dr/dε`, and for the carry the product rule on `w`. `dr/dε` and
+`dw/dε` come from one `Dual<1>` pass through the two closed forms of `LadrunoRebarBucklingKernel.h`, like
+the GA factor (WP-264).
+
+**State.** `r` (also the `reduction` readout, which no longer needs its 1 %-of-`f_y` guard), the reversal and
+re-entry pairs `(ε, r)`, the window start, the crossing and the deepest-bow pair. 27 doubles, schema 3. A
+state saved by an older build is refused: its raise has no meaning under this rule.
+
+### 10.4 Alternatives weighed
+
+Scored against the refined bar. Each cell is the mean and the rms of (wrapper − refined)/`f_y` on the
+branches that reload into tension, and the loop energy over the refined bar's; five histories:
+
+| law, option | s/d 6 | s/d 10 | s/d 15 |
+|---|---|---|---|
+| dm, before (`c 1`) | +0.14 / 0.16 / 1.07 | +0.73 / 0.78 / 1.44 | +1.09 / 1.14 / 2.03 |
+| dm, now, `c 1` | +0.05 / 0.06 / 1.02 | +0.15 / 0.17 / 1.10 | +0.27 / 0.29 / 1.33 |
+| dm, now, `c 0.5` | +0.03 / 0.05 / 1.02 | +0.05 / 0.08 / 1.03 | +0.13 / 0.16 / 1.19 |
+| dm, now, `lambda` | +0.02 / 0.05 / 1.01 | -0.03 / 0.14 / 0.96 | +0.01 / 0.15 / 1.07 |
+| ga, before (`c 1`) | +0.57 / 0.60 / 1.14 | +1.00 / 1.03 / 1.47 | +1.28 / 1.31 / 2.02 |
+| ga, now, `c 1` | -0.07 / 0.10 / 0.84 | +0.08 / 0.11 / 0.87 | +0.22 / 0.25 / 1.03 |
+| ga, now, `c 0.5` | -0.17 / 0.22 / 0.78 | -0.07 / 0.14 / 0.75 | +0.04 / 0.13 / 0.84 |
+| ga, now, `lambda` | -0.27 / 0.32 / 0.73 | -0.21 / 0.29 / 0.65 | -0.11 / 0.21 / 0.69 |
+
+- **Cap the raise at `max(0, −σ_bare)`** (hold `g`, but never pass zero). It is the smallest change and it does
+  respect the bound. It fails the physics: the stress stays at **zero** for as long as the raise exceeds
+  `−σ_bare`, and then follows the bare bar, so a bar that was bowed a moment ago yields at full strength.
+  On the prototype (dm, 14 histories) it left a mean excess of 0.25 `f_y` at s/d 10 and 0.43 at 15, where the
+  old law left 0.63 and 0.99 and the ratio leaves 0.13 and 0.26. It also has a flat stretch with zero tangent
+  in every reload, and a kink at its end.
+- **Upstream's blend, ported.** Not possible on a generic bar (§9.1), and the 2025 comparison finds it too
+  strong.
+- **The ratio** removes most of the error and needs no new parameter. For `-model dm`, `c 0.5` and `lambda`
+  are closer to the refined bar than the default `c 1`; for `-model ga`, `c 1` is, up to s/d 10. The default
+  is not changed here: the option is the user's contract, and one refined-bar model is thin evidence for
+  moving it.
+
+### 10.5 What does not change, and one exception
+
+`-lsr 0` is the bare bar bit for bit. A monotonic push, and every state before the first reversal out of
+buckling, keep their bits, with one exception. `-model ga` with s/d of about 12 or more, after a large tensile
+strain, returned more tension than the bare bar *before* any reversal: up to 6 MPa at s/d 12, 35 at 15, 84 at
+25. That is the same fault in the monotonic law's mapping, so the bound wins there and those states drop to
+the bare bar. In the same region (bare stress still positive, factor still 1) the GA expression carried a
+round-off unit above the bare stress, and that goes too.
+
+### 10.6 Effect on an RC section
+
+500 × 500 mm, 8 bars of 491 mm², axial load `0.1 f'c·A_g`, curvature cycles to 12 times yield. Peak moment
+over the peak with bare bars:
+
+| law, s/d | before, `c 1` / `lambda` | before, worst half cycle | now, both | now, last half cycle |
+|---|---|---|---|---|
+| dm, 6 | 1.000 / 1.000 | 1.020 | 1.000 | 0.995 |
+| dm, 10 | 1.075 / 1.063 | 1.131 | 1.000 | 0.959 |
+| dm, 15 | 1.108 / 1.101 | 1.166 | 1.000 | 0.937 |
+| ga, 6 | 1.091 / 1.080 | 1.148 | 1.000 | 0.949 |
+| ga, 10 | 1.129 / 1.130 | 1.189 | 1.000 | 0.921 |
+| ga, 15 | 1.150 / 1.151 | 1.211 | 0.996 | 0.906 |
+
+The peak now falls in the first half cycle, before any bar has buckled, so it equals the bare one; the later
+half cycles lose strength, as they should.
+
+A buckling option that raises the strength of a section is the wrong sign for its purpose, so any result
+obtained with `-lsr > 0`, past the first return of a buckled bar into tension, should be run again.
+
+### 10.7 Tests
+
+- `tests/test_ladrunoRebarBuckling_tension_bound.py`: the bound on symmetric cycles and random histories,
+  continuity and finite-difference tangent on all three branches, the values before the first reversal,
+  `-lsr 0`, purity of the trial (a section fiber replayed alone), and the RC section. On the build before the
+  change 31 of its 83 cases fail.
+- `tests/ladruno_rebarbuckling_dual_check.cpp`: the two interpolations, value of the dual pass and derivative.
+- B4c, B4d, B4e, B4f and B4i now assert the ratio; B4h also covers a carried state.
 
 ---
 

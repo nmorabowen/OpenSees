@@ -1,8 +1,8 @@
 """Bounded waits for tests that kill a child process (WP-1302, #1302).
 
-Zone-A has no per-test timeout and ``pytest-timeout`` is not installed, so a test
-that waits on a child with no deadline can hold the job for its whole 100 minutes
-and end it cancelled instead of failed (run 49415147368, one parameter, 77 min).
+A test that waits on a child with no deadline can hold Zone-A for its whole 100 minutes
+and end it cancelled instead of failed (run 49415147368, one parameter, 77 min). Zone-A
+kills pytest when one test runs 15 minutes (WP-1342), but that ends the whole run.
 Every wait on a child goes through here: the wait is bounded, the child's stderr
 (a file, never DEVNULL) is quoted in the failure, and a timeout FAILS the test.
 """
@@ -72,7 +72,7 @@ def probe_read(code, *args, paths=(), timeout=PROBE_S, what="post-kill read"):
     subprocess under a deadline. Use it before the in-process read of a file a killed
     run left behind: a read that blocks forever then fails here, after `timeout` s,
     instead of hanging pytest (a thread cannot be killed, and h5py holds a global lock).
-    The code should do the same open the test does; its assertions stay in the test."""
+    The code should do every read the test does; its assertions stay in the test."""
     env = dict(os.environ)
     env.pop("HDF5_USE_FILE_LOCKING", None)
     env["PYTHONPATH"] = os.pathsep.join([str(x) for x in paths] + [env.get("PYTHONPATH", "")])
@@ -85,6 +85,8 @@ def probe_read(code, *args, paths=(), timeout=PROBE_S, what="post-kill read"):
         pytest.fail(f"{what}: blocked for more than {timeout:.0f} s\n"
                     f"--- probe stderr tail ---\n{err[-3000:]}", pytrace=False)
     if r.returncode != 0:
-        pytest.fail(f"{what}: the reader failed (exit {r.returncode})\n"
+        torn = (": a torn metadata block that reader rule step 4 (schema §7b.2) did not mend"
+                if "incorrect metadata checksum" in r.stderr else "")
+        pytest.fail(f"{what}: the reader failed (exit {r.returncode}){torn}\n"
                     f"--- probe stderr tail ---\n{r.stderr[-3000:]}", pytrace=False)
     return r.stdout

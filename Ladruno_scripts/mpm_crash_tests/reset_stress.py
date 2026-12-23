@@ -53,7 +53,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 TESTS = ROOT / "tests"
-PYD = ROOT / "dist" / "bin" / "opensees.pyd"
+PYD = ROOT / "dist" / "bin" / ("opensees.pyd" if os.name == "nt" else "opensees.so")
 FIXTURE = TESTS / "data" / "mpm" / "particle_set_v1.h5"
 sys.path.insert(0, str(TESTS))
 sys.path.insert(0, str(ROOT / "Ladruno_scripts" / "ladruno_recorder_tests"))

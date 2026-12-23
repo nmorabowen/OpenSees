@@ -276,6 +276,11 @@ MultiLinear::commitState(void)
                            + (data(i, 1) - data(i - 1, 1)) * data(i, 4);
             }
         }
+
+        // Ladruno WP-1424: the committed point now lies on its elastic bound, so it is no longer yielding.
+        // setTrialStrain returns early on a repeated strain; a tSlope left here made the next commit move
+        // the bounds again, and after a positive yield that ran the negative branch above.
+        tSlope = 0;
     }
     
     cStress = tStress;
@@ -291,6 +296,7 @@ MultiLinear::revertToLastCommit(void)
     tStrain = cStrain;
     tTangent = cTangent;
     tStress = cStress;
+    tSlope = 0;    // Ladruno WP-1424: drop the abandoned trial's segment, or a repeated strain commits it
     
     return 0;
 }

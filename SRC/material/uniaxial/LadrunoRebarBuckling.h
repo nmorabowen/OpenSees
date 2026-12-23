@@ -36,8 +36,13 @@
 //   preserved) and the geometric buckling is a clean opt-in overlay. Tension
 //   and pre-onset compression pass through unchanged; lsr <= 0 is the exact
 //   identity gate (pure pass-through). The buckled average is referenced to the
-//   tensile-excursion anchor (max tensile strain ε_max), so a re-loaded bar
-//   straightens back toward the bare curve.
+//   tensile-excursion anchor (max tensile strain ε_max).
+//
+//   Cyclic (WP-1423, ADR 14 section 10): a bowed bar carries less than a straight
+//   one in tension too, so the wrapper carries one ratio r = sigma/sigma_bare in
+//   [0,1] through the whole cycle. Pulled back, the bar straightens: r climbs from
+//   its value at the reversal to 1 at the anchor crossing, and it never returns
+//   more tension than the bare bar.
 //
 //   This is the "core = bare bar (a pure oracle), wrapper = the geometric
 //   buckling average on top" decomposition. It is designed for the Ladruno
@@ -66,7 +71,8 @@ class LadrunoRebarBuckling : public UniaxialMaterial
   // buckling-law selector
   enum { MODEL_DM = 1, MODEL_GA = 2 };
   // re-straightening span mode (DECISION 3): L_rs = c*|e_rev-e_cross_rs| (floor eY)
-  //                                     vs   L_rs = f(lambda)*eY
+  //                                     vs   L_rs = f(lambda)*eY.
+  // WP-1423: the span ENDS at the anchor crossing e_cross_rs (it used to start there).
   enum { RS_C = 0, RS_LAMBDA = 1 };
   // cyclic branch (v2): the regime of the converged step
   enum { BR_PASS = 0, BR_BUCKLING = 1, BR_RESTRAIGHTEN = 2 };
@@ -130,42 +136,37 @@ class LadrunoRebarBuckling : public UniaxialMaterial
   double CfStarL;               // cached backbone stress at the onset strain
   double CfStarLcross;          // the e_cross for which CfStarL was computed
 
-  // ---- committed cyclic state (v2: σ = σ_bare - g, g in [0, g_law]) ----
+  // ---- committed cyclic state (WP-1423: sigma = r*sigma_bare, r in [0,1]) ----
   int    Cbranch;               // BR_PASS | BR_BUCKLING | BR_RESTRAIGHTEN
   double Cstrain;               // committed engineering strain (direction detection)
-  double Cstress;               // committed wrapper output stress (s_rev source)
+  double Cstress;               // committed wrapper output stress
   double Ctangent;              // committed wrapper tangent
-  double Cr;                    // committed effective reduction factor
+  double Cr;                    // committed ratio r = sigma/sigma_bare (state AND "reduction" readout)
   double Cenergy;               // committed path work integral
-  double Cg;                    // committed residual deficit g >= 0 below bare
-  double Cg_law;                // committed v1 buckling-law gap g_law = sBare - sigma_v1
-  // RESTRAIGHTEN episode latches (set at the BUCKLING->RESTRAIGHTEN reversal):
+  // RESTRAIGHTEN latches (set at the BUCKLING->RESTRAIGHTEN reversal):
   double Ce_rev;                // reversal strain
-  double Cs_rev;                // reversal (buckled) stress = continuity anchor
-  double Ce_cross_rs;           // frozen anchor crossing = CmaxTenStrain - CmaxTenStress/E
-  double Cf_bare_cross;         // σ_bare(Ce_cross_rs) via backboneStressAt, latched at reversal
-  double CL_rs;                 // re-straightening span (§9.4)
+  double Cr_rev;                // ratio at the reversal
+  double Ce_cross_rs;           // frozen anchor crossing = CmaxTenStrain - CmaxTenStress/E: straight again here
+  double Ce_start;              // strain where straightening starts = max(e_rev, e_cross_rs - L_rs)
   // re-buckle carry latches (set at RESTRAIGHTEN->BUCKLING; Ce_reentry=LRB_INVALID => no carry):
   double Ce_reentry;            // strain at re-compression
-  double Cg_law_reentry;        // g_law at re-entry (the offset reference)
-  double Cg_reentry;            // deficit g at re-entry (the carried value)
-  // deepest-buckle envelope (monotone; bounds the carry re-merge):
+  double Cr_reentry;            // ratio at re-compression
+  // deepest-buckle envelope (monotone; the carry re-merges onto the law here):
   double Ce_bow;                // deepest committed buckle strain (LRB_INVALID => none)
-  double Cg_bow;               // g_law at Ce_bow (the value g re-merges to)
+  double Cr_bow;                // the law's ratio at Ce_bow (1 => never bowed)
 
   // ---- trial twins of all of the above ----
   double TmaxTenStrain, TmaxTenStress, TfStarL, TfStarLcross;
   int    Tbranch;
-  double Tg, Tg_law;
-  double Te_rev, Ts_rev, Te_cross_rs, Tf_bare_cross, TL_rs;
-  double Te_reentry, Tg_law_reentry, Tg_reentry;
-  double Te_bow, Tg_bow;
+  double Te_rev, Tr_rev, Te_cross_rs, Te_start;
+  double Te_reentry, Tr_reentry;
+  double Te_bow, Tr_bow;
 
   // ---- trial output ----
   double Tstrain;
   double Tstress;
   double Ttangent;
-  double Tr;                    // effective reduction factor σ/σ_bare (for the "reduction" response)
+  double Tr;                    // ratio r = σ/σ_bare in [0,1]
 
   // ---- helpers ----
   // v1 monotonic buckling-law value (DM or GA) -> (sig, tan); updates the fStarL cache.
@@ -174,13 +175,16 @@ class LadrunoRebarBuckling : public UniaxialMaterial
   void   applyBucklingGA(double eps, double sBare, double kBare, double& sig, double& tan);
   double gaFactor(double eps, double e_cross) const;              // closed-form GA factor(eps)
   double backboneStressAt(double engStrain);                     // committed-clone probe
-  double computeLrs(double e_rev, double e_cross_rs) const;       // §9.4 span (mode-selected)
+  double computeLrs(double e_rev, double e_cross_rs) const;       // span of the straightening window (mode-selected)
+  double straightenStart(double e_rev, double e_cross_rs) const;  // where that window starts (>= e_rev)
   bool   onsetReached(double eps, double e_cross_live) const;     // law-specific PASS->BUCKLING gate
   void   copyCommittedToTrial(void);                             // C->T for the cyclic latches
-  // BUCKLING output: sigma = sBare - g (residual-gap reconciliation, with re-buckle carry);
-  // updates Tstress/Ttangent/Tr/Tg and deepens the Te_bow/Tg_bow envelope.
-  void   bucklingBranch(double eps, double sBare, double kBare, double sigV1, double kV1);
-  // RESTRAIGHTEN output: Phase-1 elastic unload then Phase-2 smoothstep gap-close.
+  // PASS output: the bare bar, and the episode forgotten (no bow, no carry).
+  void   passBranch(double sBare, double kBare);
+  // BUCKLING output: the law, or on a re-compression the blend from the ratio carried to it;
+  // deepens the Te_bow/Tr_bow envelope. raise = sigma_law - sigma_bare >= 0, kLaw1 = the law's tangent.
+  void   bucklingBranch(double eps, double sBare, double kBare, double raise, double kLaw1);
+  // RESTRAIGHTEN output: r climbs from Tr_rev to 1 at Te_cross_rs.
   void   restraightenBranch(double eps, double sBare, double kBare);
 
   int parameterID;
