@@ -695,7 +695,11 @@ void DruckerPrager:: plastic_integrator( )
 		//mSigma        = s + Invariant_1/3.0 * mI1;
 
 		//update beta_n1
-		mBeta_n1 = mBeta_n - (two3*mHprime*gamma(0))*n;
+		// Ladruno: plus, where upstream has a minus. R(0) above takes
+		// ||eta|| = ||eta_tr|| - (2G + (2/3)H')*gamma(0), so beta must move by
+		// +(2/3)H'*gamma(0)*n; the minus left the point (4/3)H'*gamma(0) off the
+		// yield surface. H' = 0 (theta = 1 or H = 0) is not affected.
+		mBeta_n1 = mBeta_n + (two3*mHprime*gamma(0))*n;
 
 		//eta_n+1 = s_n+1 - beta_n+1;
 		eta = s - mBeta_n1;
