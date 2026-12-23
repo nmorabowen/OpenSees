@@ -929,6 +929,8 @@ struct RCHist {
     // the damage-gated floor first opens; the floor is then s * sigma_ts(e1). Unused (stays -1)
     // under crackGate = strain.
     double tsScale;
+    // --- Ladruno WP-321: largest eps1 at which that floor acted (membrane plane; the closing branch starts there) ---
+    double tsEmax;
 };
 
 inline void histZero(RCHist& h)
@@ -941,6 +943,7 @@ inline void histZero(RCHist& h)
     h.xt_old = h.xc_old = 0.0; h.eps1_old = 0.0;
     h.nuCracked = 0.0;
     h.tsScale = -1.0;
+    h.tsEmax = 0.0;
 }
 
 template <class T>
@@ -1225,12 +1228,15 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     // frozen from the extrapolated committed eps1 (like beta), and the tangent cross-term is
     // omitted below (constant secant).
     // SCOPE / LIMITATIONS (v1, documented boundaries -- see LadrunoRCConcrete_guide + LEDGER_quirks):
-    //  (1) MONOTONIC backbone floor: sigma_ts is a pure function of the LIVE e1 (no eps1max
-    //      memory). sigma_ts DECREASES with e1, so on UNLOADING (e1 decreasing) the floor
-    //      RE-INFLATES (tracks sigma_ts(live e1) back up). This is correct on the monotone
-    //      loading branch (the slab / distributed-reinforcement pushover use case TS is scoped
-    //      for) but is NOT a hysteretic cyclic-tension model -- use -tensStiff for MONOTONIC /
-    //      pushover analyses. (A future eps1max-envelope + secant-unload is the cyclic upgrade.)
+    //  (1) crackGate = strain and the spatial plane: MONOTONIC backbone floor. sigma_ts is a pure
+    //      function of the LIVE e1 (no eps1max memory), so on UNLOADING it RE-INFLATES, and it pins
+    //      a closing crack to tension until e1 < eps_cr, where the stress drops to the contact
+    //      pressure in one step (5-10 MPa, at any step size). Use those for MONOTONIC analyses.
+    //      Ladruno WP-321, crackGate = damage on the membrane plane (the -tensStiff default): below
+    //      the largest e1 reached (tsEmax) the floor follows the line from s sigma_ts(tsEmax) to zero
+    //      at eps_cr, and it is ADDED to a compressive q (the crack faces are in contact) instead of
+    //      replacing it. The average stress is then contact pressure + bond tension, continuous
+    //      through closure and reopening. One scalar for all directions, like the tensile damage.
     //  (2) TS uses the LIVE principal axis p1 (rotating-crack MCFT view). When combined with the
     //      FIXED-crack -interlock block (which uses the frozen crack normal), TS's normal-stress
     //      injection adds a small shear on the FROZEN crack plane once principal axes rotate
@@ -1274,7 +1280,9 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     // use it: its threshold and e1 are extrapolated, not reached by the live strain. There the bare
     // end-of-step q gives delta = 0, and the implicit commit freezes s. With s unset (q <= 0) nothing is
     // injected; the spatial plane keeps the end-of-step q and, there, the pinning of q < 0 to zero.
-    T tsScale = in.tsScale;
+    T tsScale = in.tsScale, tsEmax = in.tsEmax;
+    const bool tsCloses = (P.crackGate == 1 && !spatial);        // WP-321: the floor has a closing branch
+    bool ts_pins = true;                                         // the floor replaces q (false: it is added to q < 0)
     if (P.tensStiffMode != 0 && e1_ts >= P.crackStrain && ts_gate) {
         if (spatial) {
             for (int k = 0; k < 6; ++k) { ts_inj[k] = sp_inj[k]; ts_meas[k] = sp_meas[k]; ts_P1eps[k] = sp_P1[k]; }
@@ -1299,10 +1307,19 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
                     tsScale = (q_on < sts_on) ? T(q_on / sts_on) : T(1.0);
             }
             const T s = (tsScale < 0.0) ? T(0.0) : tsScale;      // q <= 0: still shut
+            if (tsCloses && !(tsScale < 0.0)) {                  // WP-321
+                if (e1_ts < in.tsEmax) {                         // e1_ts >= crackStrain here: the span is > 0
+                    T unused = 0.0;
+                    const double span = in.tsEmax - P.crackStrain;
+                    ts_dsig = value(tensStiff(T(in.tsEmax), P.tensStiffMode, P.ftPeak, P.tensStiffC, P.tensStiffAlpha, &unused)) / span;
+                    sig_ts  = ts_dsig * (e1_ts - P.crackStrain);
+                } else tsEmax = e1_ts;
+            }
             sig_ts *= s; ts_dsig *= s;
         }
         const bool shut = (P.crackGate == 1 && !spatial && tsScale < 0.0);   // WP-316
-        T delta  = sig_ts - q;
+        ts_pins = !(tsCloses && q < 0.0);
+        T delta  = ts_pins ? T(sig_ts - q) : sig_ts;
         if (delta > 0.0 && !shut) {
             for (int k = 0; k < ts_n; ++k) sig6[ts_idx[k]] += delta * ts_inj[ts_idx[k]];
             ts_active = true;
@@ -1460,6 +1477,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     out.xt_old = in.xt_old; out.xc_old = in.xc_old; out.eps1_old = in.eps1_old;
     out.nuCracked = nuCr;   // Ladruno (C2)
     out.tsScale = value(tsScale);  // Ladruno WP-241 (damage-gated TS onset scale)
+    out.tsEmax = value(tsEmax);    // Ladruno WP-321 (start of the closing branch)
 
     // tangent. WP-263: built on the double path only. A Dual run (tangentMode 3, via
     // returnMap3DDual) reads the tangent off the derivative part of sig6 instead.
@@ -1530,7 +1548,8 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
                 double row[6];                                              // d(q)/deps, all cols
                 for (int c = 0; c < 6; ++c) {
                     double acc = 0.0;
-                    for (int k = 0; k < ts_n; ++k) acc += ts_meas[ts_idx[k]] * Dtan6[ts_idx[k]][c];
+                    if (ts_pins)                                                // WP-321: q < 0 is kept, not pinned away
+                        for (int k = 0; k < ts_n; ++k) acc += ts_meas[ts_idx[k]] * Dtan6[ts_idx[k]][c];
                     row[c] = acc;
                 }
                 for (int a = 0; a < ts_n; ++a)
