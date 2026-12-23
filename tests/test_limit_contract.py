@@ -3068,8 +3068,9 @@ def test_case_inventory_covers_the_required_set():
 def test_reference_case_values_and_assertions(name):
     case = ALL_CASES[name]
     assert case["source"] and case["checked"] and case["units"]
-    if name in ("tresca_strip_vm_thin_slab", "tresca_strip_weighted_insensitive"):
-        # Amendment 2, item B (OD3): continuous P2 is a control on the Tresca strips; the jump pair binds.
+    if name in ("tresca_strip_vm_thin_slab", "tresca_strip_weighted_insensitive", "dp_prandtl_cohesion_thin_slab"):
+        # Continuous P2 is a control on the Tresca strips (amendment 2, OD3) and on the cohesion strip
+        # (amendment 4, OD7); the jump pair binds.
         assert set(case["formulation"]) == {LOWER_ID, JUMP_ID} and case["control"] == [CONTROL_ID]
     else:
         assert set(case["formulation"]) == {LOWER_ID, CONTROL_ID, JUMP_ID}
@@ -3256,6 +3257,18 @@ def test_committed_problem_hashes_match_the_cases():
             assert build_case_problem(case, i)[0]["problem_sha256"] == table[name][f"m{i}"], (name, i)
             checked += 1
     assert checked >= len(table)
+
+
+def test_snapped_fixture_and_its_four_problem_hashes():
+    """Amendment 4, item A (OD6): the two snapped nodes, and the hashes of meshes 3 and 5 that changed with them. The
+    test above skips these meshes for their size."""
+    with np.load(DATA / "upper3d_phi10_d.mesh.npz", allow_pickle=False) as npz:
+        y = npz["nodes"][:, 1]
+    assert y[94] == y[126] and y[92] == y[123]
+    table = load_problem_hashes()
+    for name in ("upper3d_fixed_phi10", "upper3d_roller_phi10"):
+        for i in (3, 5):
+            assert build_case_problem(ALL_CASES[name], i)[0]["problem_sha256"] == table[name][f"m{i}"], (name, i)
 
 
 @pytest.mark.parametrize("name", TODO)
@@ -5302,6 +5315,20 @@ def test_interface_records_amendment_3():
     assert "cannot pass until WP-237d" not in mesh5 and "no longer exist" in mesh5
 
 
+def test_interface_records_amendment_4():
+    """Owner decisions OD6 (fixture snap) and OD7 (cohesion control), both after results and disclosed as such."""
+    text = interface_text()
+    assert "**amendment 4** (section 19.4)" in text[:900]
+    log = text[text.index("### 19.4 Amendment 4, 2026-12-23"):]
+    assert "\n| A | OD6." in log and "\n| B | OD7." in log
+    assert log.count("**Disclosure: decided after results.**") == 2 and "not presented as pre-registered" in log
+    owner = text[text.index("### 18.1"):text.index("### 18.2")]
+    assert "| OD6 | 2026-12-15" in owner and "| OD7 | 2026-12-23" in owner
+    assert "**One gate mesh has moved since.**" in text[text.index("### 11.2 Quality test"):text.index("### 11.3")]
+    for number in ("13.959858", "15.125582", "15.687313", "0.080", "0.117", "10.094744", "10.092860"):
+        assert number in log, number
+
+
 def free_apex_jump():
     problem, problem_arrays = load_document(DATA / f"{case_stem('dp_free_hydrostatic')}.problem.json")
     result, arrays = load_document(DATA / f"{record_stem('dp_free_hydrostatic', JUMP_ID)}.result.json")
@@ -5590,11 +5617,11 @@ PRANDTL_SLABS = ("dp_prandtl_cohesion_thin_slab", "dp_prandtl_surcharge_thin_sla
 
 
 @pytest.mark.parametrize("name", TRESCA_STRIPS + PRANDTL_SLABS)
-def test_only_the_tresca_strips_make_continuous_p2_a_control(name):
-    """Amendment 2, item B (owner decision OD3): continuous P2 is a control on the two Tresca strips; the Prandtl
-    thin slabs still bind it until the owner decides them case by case."""
+def test_only_the_surcharge_strip_still_binds_continuous_p2(name):
+    """Continuous P2 is a control on the two Tresca strips (amendment 2, OD3) and on the Prandtl cohesion strip
+    (amendment 4, OD7). The surcharge strip still binds it until the owner decides that case."""
     case = ALL_CASES[name]
-    if name in TRESCA_STRIPS:
+    if name in TRESCA_STRIPS + ("dp_prandtl_cohesion_thin_slab",):
         assert case["formulation"] == [LOWER_ID, JUMP_ID] and case["control"] == [CONTROL_ID]
     else:
         assert case["formulation"] == [LOWER_ID, CONTROL_ID, JUMP_ID] and not case["control"]
@@ -5616,6 +5643,42 @@ def test_strip_control_miss_does_not_fail_the_gate_and_a_jump_miss_does():
     assert verdict["passed"], failed(verdict)
     assert not any(CONTROL_ID in item["formulation"] for item in verdict["items"]), "the control binds nothing"
     miss = evaluate_case(case, *synthetic_records(case, lower, 5.3))
+    assert not miss["passed"] and ("gap_le", "violated") in failed(miss) and miss["p0_blocking"]
+
+
+def prandtl_verdict(name, lower, jump_upper, control_upper):
+    """The case verdict from a certified Lower, jump Upper and P2c Upper on every mesh, one certificate each."""
+    case = ALL_CASES[name]
+    certificates, results, feasibility, methods = synthetic_records(case, lower, jump_upper, uppers=[JUMP_ID])
+    for mesh in range(len(case["mesh"])):
+        result, certificate, method = synthetic_pair(case, mesh, "upper", CONTROL_ID, control_upper)
+        results.append(result)
+        certificates.append(certificate)
+        methods.append(method)
+    return evaluate_case(case, certificates, results, feasibility, methods)
+
+
+def test_cohesion_control_miss_does_not_fail_the_gate_and_a_jump_miss_does():
+    """OD7: on the cohesion strip the P2c pair may miss MAX_GAP_PRANDTL (gap 0.117, the certified values of 19.4.2)
+    without failing the gate; a jump-pair miss still fails it."""
+    name, lower, jump_upper, control_upper = "dp_prandtl_cohesion_thin_slab", 13.959858, 15.125582, 15.687313
+    limit = TOLERANCES["MAX_GAP_PRANDTL"]
+    assert (jump_upper - lower) / (0.5 * (jump_upper + lower)) < limit
+    assert (control_upper - lower) / (0.5 * (control_upper + lower)) > limit
+    verdict = prandtl_verdict(name, lower, jump_upper, control_upper)
+    assert verdict["passed"], failed(verdict)
+    assert not any(CONTROL_ID in item["formulation"] for item in verdict["items"]), "the control binds nothing"
+    miss = prandtl_verdict(name, lower, 15.5, control_upper)
+    assert not miss["passed"] and ("gap_le", "violated") in failed(miss) and miss["p0_blocking"]
+
+
+def test_surcharge_still_binds_continuous_p2():
+    """Amendment 4 covers cohesion only: a P2c miss still fails dp_prandtl_surcharge_thin_slab."""
+    name = "dp_prandtl_surcharge_thin_slab"
+    assert set(ALL_CASES[name]["formulation"]) == {LOWER_ID, CONTROL_ID, JUMP_ID} and not ALL_CASES[name]["control"]
+    met = prandtl_verdict(name, 6.2, 6.5, 6.7)
+    assert met["passed"], failed(met)
+    miss = prandtl_verdict(name, 6.2, 6.5, 7.0)
     assert not miss["passed"] and ("gap_le", "violated") in failed(miss) and miss["p0_blocking"]
 
 

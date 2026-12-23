@@ -8,13 +8,17 @@
 #         Amendment 2 (interface 19.2.2, owner decision OD3 of 2026-11-19) turns 'formulation upper.p2c-vertex.v0'
 #         into a 'control' line in the two Tresca strip cases, so the jump pair alone decides their gates.
 #         The decision came after strip results were seen; the disclosure is in interface 19.2.2.
-#         The two Drucker-Prager Prandtl thin slabs still bind P2c until the owner decides them case by case.
+#         The two Drucker-Prager Prandtl thin slabs were left to a separate owner decision each (see amendment 4).
 #         Amendment 3 (interface 19.3, owner decision OD5 of 2026-11-19) takes mesh 5 out of the P0 gate of every
 #         upper_gate_3d case. Each now gates the kinematic test, a certified Upper and a certified bracket on
 #         meshes 0 to 4 and the nested pair (0, 4) only. Mesh 5, 'nested 3 5' and every 'record gap' line
 #         stay: mesh 5 is evidence for P4 and for kill criterion K1. MAX_GAP_3D_VM and MAX_GAP_3D_DP keep
 #         their values as P4 exit targets.
 #         The decision came after mesh-4 and mesh-5 results were seen; the disclosure is in interface 19.3.
+#         Amendment 4 (interface 19.4) records two owner decisions, both taken after results and disclosed there.
+#         OD7 of 2026-12-23 turns 'formulation upper.p2c-vertex.v0' into a 'control' line in
+#         dp_prandtl_cohesion_thin_slab; dp_prandtl_surcharge_thin_slab still binds P2c. OD6 of 2026-12-15 moves two
+#         nodes of upper3d_phi10_d.mesh.npz by 9.3e-7, which changes the hashes of meshes 3 and 5 of the phi = 10 cases.
 #
 # FORMAT (line based, ASCII)
 #   '#' starts a comment line; blank lines are ignored. Tokens are separated by whitespace.
@@ -502,6 +506,7 @@ source      Drucker and Prager (1952), Q. Appl. Math. 10, 157-165 (plane-strain 
 checked     2026-11-18 Nq from the slip-line invariant and the matching from the projection, derived in interface sections 4.4 and 16.4; citations recalled; primary texts not read
 checked     2026-11-18 uncommitted estimates contained the target; no certified value exists
 checked     2026-11-19 upper_ge_target rests on premise (a) of the interface 16.4 lemma, a complete admissible stress field for phi = 20 deg. Candidate source: Shield (1955), J. Mech. Phys. Solids 4, 10-16, recalled and NOT READ. The premise is therefore unverified
+checked     2026-12-23 certified values on mesh 3 contain the target: interface 19.4.2. Evidence, not yet a gate result
 units       length m; force kN per slab; stress kPa; lambda is mean footing pressure
 box         0 0 -4 8 0.5 0
 mesh        16 1 8
@@ -510,8 +515,8 @@ mesh        32 1 16
 mesh        64 1 32
 nested      0 1
 formulation lower.p1d-vertex.v0
-formulation upper.p2c-vertex.v0
 formulation upper.p2d-jump-bernstein.v0
+control     upper.p2c-vertex.v0
 phi_deg     20
 region      soil drucker_prager k 0.9218910330437573 alpha 0.11184696508828254
 footing     strip xref 0 0.25 0 law bonded
