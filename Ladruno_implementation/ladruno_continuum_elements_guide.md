@@ -145,7 +145,7 @@ the physics:
   - `BezierTri6 -bbar` (plane strain only — plane stress has no volumetric
     constraint, so `-bbar` is rejected there).
   - `BezierTet10 -bbar`.
-  - `LadrunoBrick -formulation bbar` (or `ssp` across all ν, well-conditioned).
+  - `LadrunoBrick -formulation bbar` (or `ssp` across all ν, well-conditioned, for stiffness only: for a strength use `bbar`).
 - **Bending-dominated, coarse mesh** → quadratic Bézier elements handle it
   naturally; for the linear brick use `ssp` or `eas` (true Simo–Rifai enhanced
   assumed strain), **not** `bbar` (which cures volumetric locking only).
@@ -299,7 +299,7 @@ element('LadrunoBrick', tag, n1..n8, matTag
 | `std` | nothing (full 2×2×2) | low-ν, no bending; 8 clean damage points; correctness anchor (== `Brick`) |
 | `bbar` | volumetric locking | **default implicit**; near-incompressible (== `bbarBrick`) |
 | `uri` | shear + volumetric (1-pt) | **explicit** hex (`+physical` for 8 damage pts, `+stiffness`/`viscous`) |
-| `ssp` | shear + volumetric, all ν | coarse bending, `ν→0.5`, cheapest stable choice (== `SSPbrick`) |
+| `ssp` | shear + volumetric, all ν | coarse bending, cheapest stable choice (== `SSPbrick`); **not for a collapse load** (undrained strip, 2 elements per half width: 11.5 su against 5.9 with `bbar`, exact 5.14). The 2D `LadrunoQuad -formulation ssp` is a different stabilisation and is too flexible in coarse bending ([[LadrunoPlaneElements_guide]] §3) |
 | `eas` | parasitic-bending locking | bending-dominated implicit (true Simo–Rifai, ADR 19; small strain) |
 
 - `corot`/`finite` support **`std`/`bbar` only** (uri/ssp/eas under large
@@ -308,13 +308,12 @@ element('LadrunoBrick', tag, n1..n8, matTag
   tangent under an implicit/eigen solver).
 - **Material refusals: `LadrunoBrick` acts only on the sentinel**
   `LADRUNO_MATERIAL_REFUSED` returned by `setTrialStrain` (ADR-33/34 — ASDConcrete3D's
-  negative "best-state" codes must *not* fail a step). It is the **only** element in the
-  tree that filters; every other forwarder propagates **any** nonzero code (e.g.
+  negative "best-state" codes must *not* fail a step). `LadrunoSolidShell` does the
+  same; the other forwarders propagate **any** nonzero code (e.g.
   `LadrunoBrick20`, `LadrunoQuad`/`CST`/`LST`, `LadrunoUP`, `BezierTet10`/`Tri6`,
   `FourNodeQuad`, `TenNodeTetrahedron`, and the vanilla u-p elements that have their own
   `update()`), and about half discard it outright (e.g. `Brick` = `stdBrick`, `BbarBrick`,
-  `BrickUP`, `BBarBrickUP`, `SSPbrick`/`SSPquad`, `FourNodeTetrahedron`, `EnhancedQuad`,
-  `LadrunoSolidShell`). Those are examples — the full audited table (52 elements) is **Element refusal roster** in `LEDGER_quirks.md`.
+  `BrickUP`, `BBarBrickUP`, `SSPbrick`/`SSPquad`, `FourNodeTetrahedron`, `EnhancedQuad`). Those are examples — the full audited table (52 elements) is **Element refusal roster** in `LEDGER_quirks.md`.
   At **commit** time nothing propagates at all — `Domain::commit()` drops every element's
   `commitState()` return — which is why `LadrunoSANISAND` declares a commit-time refusal
   out of band and `Domain::commit()` aborts the commit (WP-99; see the `-implex` guide §9).
@@ -337,7 +336,7 @@ element('LadrunoBrick', tag, n1..n8, matTag
 |---|---|---|
 | `BezierTri6` | `-bbar` | plane strain only |
 | `BezierTet10` | `-bbar` (+ `-fbar` for finite) | |
-| `LadrunoBrick` | `-formulation bbar` or `ssp` | `ssp` is well-conditioned across all ν |
+| `LadrunoBrick` | `-formulation bbar` or `ssp` | `ssp` is well-conditioned across all ν, but not for a collapse load |
 
 Full integration of a near-incompressible material **without** a cure locks —
 displacements come out far below the analytic answer. This is the single most

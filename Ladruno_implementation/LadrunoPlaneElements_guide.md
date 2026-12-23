@@ -129,9 +129,13 @@ statically-condensed **hourglass stabilization** `K_stab` — built from the
 `setDomain` — suppresses the spurious mode. `ssp` does not lock, in shear or in
 volume, and is the cheapest quad for nonlinear / explicit work (one material point
 instead of four). It is not exact on coarse meshes: too flexible in bending with one or
-two elements through the depth, and too strong at an undrained collapse load (probably
-because `K_stab` stays elastic, not tested; numbers in §3). It is the 2D analogue of
-`LadrunoBrick -formulation ssp`.
+two elements through the depth, and too strong at an undrained collapse load, largely
+because `K_stab` stays elastic and takes more load as the ground deforms (numbers in §3).
+It is not the 2D twin of `LadrunoBrick -formulation ssp`: the brick condenses its bending
+modes and is exact in pure bending with one element, while this one assumes a
+volume-preserving hourglass strain, so one element bends with the modulus G instead of
+E/(1 − ν²). That is how upstream `SSPquad` is formulated, not a porting error (it gives the
+same numbers).
 
 **`eas` — enhanced assumed strain.** Simo–Rifai Q1/E4, the 2D analogue of the brick's
 EAS (ADR 25 Phase 3, #542). Available for `PlaneStrain` and `PlaneStress` with small
@@ -258,26 +262,33 @@ flag silently building a default element. Build nodes CCW so `detJ > 0` (see §6
 
 | Situation | Use | Why |
 |---|---|---|
-| General-purpose, well-shaped mesh | **`std`** | the honest baseline; reduces to FourNodeQuad |
+| Compressible material, fine mesh, no collapse load | **`std`** | the honest baseline; reduces to FourNodeQuad; locks as `ν → 0.5` and is stiff in coarse bending |
 | Near-incompressible plane strain (`ν → 0.5`, J2 plasticity, undrained soil) | **`bbar`** | `std` locks; `ssp` does not, but overestimates collapse loads on coarse meshes |
-| Coarse bending-dominated mesh | **`eas`** | exact in pure bending with one element through the depth; `ssp` needs four |
-| Nonlinear / explicit (expensive material) | **`ssp`** | **one** material eval/element instead of four |
+| Coarse bending-dominated mesh | **`eas`** | exact in pure bending with one element through the depth; `ssp` needs four (4 % too flexible with four, 19 % with two, ν = 0.3) |
+| Explicit run or expensive material, when no strength or collapse load is read from it | **`ssp`** | **one** material eval/element instead of four; for a strength use `bbar` |
 | Softening / crack-band concrete | **`ssp`** (+ a crack-band material) | single-point + Tier-A damage-scaled `lch` handshake |
 | You need a triangle | `LadrunoCST` or `BezierTri6` | CST locks/biases — prefer `BezierTri6` if you can |
 
 `bbar` and `ssp` both relieve volumetric locking, and `ssp` is cheaper. For a **collapse
 load or any strength result use `bbar`** and refine the mesh. Measured (WP-317):
 
-- **Undrained strip footing** (smooth, rigid; `LadrunoHS` soft clay through
-  `FluidSolidPorous`, exact factor 5.14, settlement 0.3 of the half width), at 2 / 4 / 8
-  elements per half width: `bbar` 5.49 / 5.14 / 4.96, `ssp` 6.85 / 5.96 / 5.47 and still
-  rising. `std` carries 64 / 31 / 15 % more than `bbar` at a settlement of 0.1 and
-  stopped before 0.3. `ssp` errs on the unsafe side.
-- **Elastic cantilever under pure bending** (length 8, depth 1, plane strain, ν = 0.3), tip
-  deflection over the exact value at 1 / 2 / 4 elements through the depth: `eas` 1.00 /
-  1.00 / 1.00, `bbar` 1.43 / 1.08 / 1.02, `ssp` 2.86 / 1.19 / 1.04, `std` 0.64 / 0.87 /
-  0.97. With `ssp` a wall or slab one element thick is nearly three times too flexible,
-  and nothing says so (at ν = 0.49, 3.9 times).
+- **Undrained strip footing** (smooth, rigid, half width 1 m, domain 5 x 4 m; `LadrunoHS`
+  soft clay through `FluidSolidPorous`; su 35.8 kPa from one sealed element of the same
+  material; exact factor 5.14), load over su at 2 / 4 / 8 elements per half width. At a
+  settlement of 1 m: `bbar` 5.86 / 5.50 / 5.32 and flat, that is 14 / 7 / 3.5 % too high;
+  `ssp` 9.10 / 7.36 / 6.46 and still rising. At 0.3 m, before su is fully mobilised: `bbar`
+  5.49 / 5.14 / 4.96, `ssp` 6.85 / 5.96 / 5.47. `std` carries 64 / 31 / 15 % more than
+  `bbar` at 0.1 m and stopped before 0.3 m. Both `bbar` and `ssp` err on the unsafe side;
+  only `bbar` reaches a collapse load.
+- **Elastic cantilever under pure bending** (length 8, depth 1, plane strain, ν = 0.3,
+  square elements), tip deflection over the exact value at 1 / 2 / 4 elements through the
+  depth: `eas` 1.00 / 1.00 / 1.00, `bbar` 1.43 / 1.08 / 1.02, `ssp` 2.86 / 1.19 / 1.04,
+  `std` 0.64 / 0.87 / 0.97. For `ssp` the ratio is 1/(1 − (1 + ν)/(2n²)) with n elements,
+  whatever their length: 2.0 at ν = 0 and 3.9 at ν = 0.49 with one element. A wall or slab
+  one `ssp` element thick is two to four times too flexible, and nothing says so. `bbar`
+  depends on the element shape: with one element, 2.29 when it is half as long as high and
+  0.57 when it is twice as long. `eas` is 1.00 at every shape tested (rectangles).
+  `LadrunoBrick -formulation ssp` and `SSPbrick` are also exact in this test.
 
 ---
 

@@ -34,7 +34,8 @@ element LadrunoUP $tag $n1 … $nk $matTag \
     <-alpha $biotAlpha> <-Ks $Ks>           ;# defaults 1.0 / <=0 (infinite grains)
     <-body $b1 $b2 <$b3>>       ;# accelerations, default 0
     <-fluidBody $f1 $f2 <$f3>>  ;# defaults to -body; drives the seepage source
-    <-formulation std|bbar> <-pOrder equal|linear> <-lumped> \
+    <-formulation std|bbar>     ;# default std; use bbar for undrained loading (section 5)
+    <-pOrder equal|linear> <-lumped> \
     <-stab auto <$alpha0> | off | $alpha>   ;# equal-order default: auto (alpha0=0.25)
     <-dynSeepage on|off>        ;# default OFF (P4 B5 adjudication); on = research opt-in
     <-geom linear|corot>        ;# corot = 3D-only large-rotation u-p (ADR 78); finite reserved
@@ -131,22 +132,25 @@ DOF order is per-node-interleaved `[ux uy (uz) p]`; the pressure DOF is slot
   `sp` a prescribed head under a load pattern).
 - **Impervious boundary** = leave the p slot free (the natural, no-flux BC).
 
-> [!warning] Statics need ≥1 drained node per hydraulically-connected region — but an all-impervious static does NOT fail loudly
-> With no p fixed anywhere, H is a pure-Neumann Laplacian (`H·1 = 0`) and the
-> block-triangular static tangent `det(K)·det(H)` is structurally singular — the
-> first thing a user building a sealed model hits. **The ADR's original "loud
-> singularity" expectation is REFUTED (P1 finding):** every serial general solver
-> (UmfPack / FullGeneral / BandGeneral / SparseGeneral) factorizes the singular
-> system through round-off and returns **rc = 0 with an arbitrary,
-> solver-dependent pressure level** — the p-RHS is consistent, so no solver reports
-> the rank deficiency. The singularity is real (σ_min/σ_max < 1e-12), but the
-> symptom is a *silently arbitrary p level*, not a crash. Provide a drained node.
-> **The soil response is the DRAINED one** (WP-317): a Static step has no storage row, so a
-> sealed model is not undrained. A LadrunoHS CIU sheared to 5 % gives q = 84.74 kPa and p = 0
-> with rc 0 (UmfPack), the drained answer to every digit, against 62.70 kPa in a transient
-> analysis. Use `Transient` for undrained loading and for consolidation.
-> Pinned (strict xfail on the loud-failure claim + companion SVD test):
-> `tests/test_ladruno_up_element_analytic.py::test_all_impervious_static_*`.
+> [!warning] A static step needs at least one drained node per hydraulically-connected region, and it is never undrained
+> With no p fixed anywhere, H is a pure-Neumann Laplacian (`H·1 = 0`), the static tangent is
+> singular (σ_min/σ_max < 1e-12) and the pressure level is undetermined. What you see depends
+> on the solver, the algorithm and the test (WP-317, serial builds):
+> - Newton with `NormDispIncr`: FullGeneral, BandGeneral, SparseGeneral / SuperLU and Pardiso
+>   stop at the first step, rc -3. UmfPack can go on with rc 0.
+> - `algorithm Linear`, or Newton with `NormUnbalance`, on an elastic column: **rc 0 with an
+>   arbitrary pressure**. Ten Q4 under 10 kPa with `NormUnbalance`: p = 7.2 / 5.8 / 6.8 /
+>   10.0 kPa and settlement 2.6 / 3.8 / 2.9 / 0.0 mm with FullGeneral / BandGeneral /
+>   SparseGeneral / Pardiso; the drained settlement is 9.0 mm.
+>
+> Fix p at one node at least. The answer is then the DRAINED one: a Static step has no storage
+> row, so a sealed model is not undrained. A sealed LadrunoHS CIU sheared to 5 % gives
+> q = 84.74 kPa and p = 0 (UmfPack, or any general solver with one p fixed), against 62.70 kPa
+> in a transient analysis. Use `Transient` for undrained loading and for consolidation.
+> Pinned on a 4-element elastic column with `algorithm Linear` only: the singular tangent, rc 0
+> with UmfPack, and a pressure level that differs between UmfPack and FullGeneral
+> (`tests/test_ladruno_up_element_analytic.py::test_all_impervious_static_*`). The Newton
+> results and the LadrunoHS numbers are measured, not pinned.
 
 > [!warning] Transient + prescribed displacements: use Penalty or Lagrange, never Transformation (or Plain)
 > Under `constraints('Transformation')` an `sp`-prescribed displacement DOF moves but keeps
@@ -244,12 +248,23 @@ first-step Δp is bounded — a gate in the init battery).
   residual term stays FD-gated). Pinned: `tests/test_ladruno_up_element_analytic.py`
   sweep, `tests/test_ladruno_up_element_b5.py` documentation gate; LEDGER_quirks
   row; ADR §12 log 2026-07-13.
+- **Undrained loading with Q4 or H8: give `-formulation bbar`, keep `-stab auto`** (WP-317).
+  The default is `-formulation std`, which is too strong when the soil cannot drain, with
+  rc 0. Smooth rigid strip on soft LadrunoHS clay (half width 1 m, half domain 5 x 5 m,
+  sealed, transient), load in kPa at 0.3 m settlement for 2 / 4 / 8 elements per half width:
+  `std` 225.5 / 205.4 / 197.0, `bbar` 194.5 / 182.4 / 176.0; `FluidSolidPorous` in a B-bar
+  `LadrunoQuad` gives 194.5 / 182.5 / 176.2. At 0.6 m `std` is 25 to 31 % above `bbar`.
+  `-stab auto` changes the `bbar` load at 0.3 m by less than 0.1 %. On T3 `-formulation bbar`
+  has no effect: 236.1 / 209.8 at 2 / 4 elements. The same holds in 3D. Smooth rigid square
+  footing on the same clay (half side 1 m, quarter domain 3 x 3 x 3 m, 0.3 m), 2 / 3 elements
+  per half side: `std` 359.6 / 318.7 kPa, `bbar` 261.7 / 236.1. `-geom hypo` accepts only
+  `-formulation std`, so expect too high an undrained capacity there.
 - **`-stab off` for wave propagation.** The auto-α Laplacian (h² on ṗ) targets the
   undrained/checkerboard limit; on the B5 fast-wave column it injects ~10%
   spurious deep-station p ringing (measured p = 1.08 at ξ=40 vs β = 0.973).
   Consolidation/footing runs keep `-stab auto`; **wave-propagation runs opt out
   explicitly** with `-stab off`. Measured (WP-317, strip load of 10 kPa on an elastic
-  layer, Q4, 4 elements per half width, p at the first four nodes below the axis just after
+  layer, E 3000 kPa, ν 0.3, 5 x 4 m, drained surface, Q4, 4 elements per half width, p at the first four nodes below the axis just after
   loading): `off` 16.1 / -0.6 / 12.1 / -0.6 kPa, `auto` 8.4 / 7.1 / 6.1 / 5.3. Upstream
   `quadUP` has no stabilisation and gives the `off` values. A 1D column does not show it.
 - **Δt guidance.** For dynamics use ≈ CFL/2 of the fast (undrained P) wave; for
@@ -358,10 +373,10 @@ frame-on-soil / dry-cover-on-saturated-core models.
 
 ## 7. Stabilization (equal-order lanes)
 
-Equal-order pairs must satisfy inf-sup or pressure **checkerboards** and volumetric
-locking appear at the undrained/incompressible limit. The cure is the pressure-
-Laplacian stabilization `S* = S + H̃`, `H̃ = ∫(∇N_p)ᵀ α ∇N_p dV`, in the damp p-p
-slot. **On by default** for equal-order shapes (McGann lineage); a one-line notice
+Equal-order pairs must satisfy inf-sup or the pressure **checkerboards** at the
+undrained/incompressible limit. The cure is the pressure-Laplacian stabilization
+`S* = S + H̃`, `H̃ = ∫(∇N_p)ᵀ α ∇N_p dV`, in the damp p-p slot. It does not cure volumetric
+locking of the solid part: that needs `-formulation bbar` (section 5). **On by default** for equal-order shapes (McGann lineage); a one-line notice
 prints when `-stab` is omitted so `-stab off` is always an explicit opt-out.
 
 **Auto formula (papers-verified, `-stab auto <α0>`):**

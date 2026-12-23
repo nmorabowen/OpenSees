@@ -82,7 +82,7 @@ increment.
 | **Large-deformation staged construction** — appending finite-strain bricks onto a mesh that has already deformed substantially | `InitDefGrad( LogStrain( realMat ) )` + `-geom finite` | objective birth gradient $\mathbf F_0$; survives large rotation/stretch at birth |
 | **Staged build *with* a prestress** (small strain) | `StagedStrain( InitStrain( realMat, ε_pre ) )` | composes — born carrying exactly $\sigma(\varepsilon_{\text{pre}})$, no inherited geometric stress (§6) |
 | **Multi-lift sequence** (several appends at different stages) | either member | each append is a fresh wrapper instance ⇒ each captures its *own* birth state automatically |
-| **Soil staged construction with `LadrunoHS`** — an embankment lift, a backfill, a fill against a displaced wall, then excavation by element removal | `StagedStrain( LadrunoHS on the fill's own stress-free tag )`, new nodes moved onto the settled surface with `setNodeDisp` | born stress-free and virgin whatever the nodes did, normally consolidated as it is loaded; the new nodes' start sets the fill's thickness (meshed, or up to the mesh elevation; PLAXIS's convention unverified, no manual locally); plain HS books the birth strain into its first increment (§8.5, WP-294 G20) |
+| **Soil staged construction with `LadrunoHS`** — an embankment lift, a backfill, a fill against a displaced wall, then excavation by element removal | `StagedStrain( LadrunoHS on the fill's own stress-free tag )`, new nodes moved onto the settled surface with `setNodeDisp` | born stress-free and virgin whatever the nodes did, normally consolidated as it is loaded; the new nodes' start sets the fill's thickness (meshed, or up to the mesh elevation; PLAXIS's convention not verified); plain HS books the birth strain into its first increment (§8.5, WP-294 G20) |
 
 > [!tip] Pick the member by **strain regime**, not by element
 > `StagedStrain` is **additive** ($\boldsymbol\varepsilon_{\text{rel}}=\boldsymbol\varepsilon-\boldsymbol\varepsilon_0$) and therefore correct for **small strain
@@ -613,8 +613,9 @@ added and their self-weight ramped in 10 steps) against the same column built in
 >   settled surface (`setNodeDisp`, or plain elements on a free surface) has the meshed
 >   thickness; one whose new nodes stay at their mesh positions under `StagedStrain` reaches the
 >   mesh elevation, thicker by the ground's settlement. The stresses and the compression are the
->   same; the fill's top differs by the settlement (§8.5). Which convention PLAXIS uses for an
->   activated cluster is not verified here (no manual available locally).
+>   same; the fill's top differs by the settlement (§8.5). PLAXIS starts an activated
+>   cluster as normally consolidated (Material Models 2026.1, p. 30); where it places the new
+>   nodes is not in that manual and is not verified here.
 
 > [!note] Do not re-add the PK1 push-back
 > The single most likely correctness mistake when touching `InitDefGrad` is to add a
