@@ -41,7 +41,6 @@
 #include <OPS_Globals.h>
 #include <string.h>
 #include <math.h>
-#include <cmath>                     // std::isfinite
 #include <elementAPI.h>
 #include <LadrunoThreads.h>   // Ladruno WP-259: LadrunoOutputGuard (opserr from a threaded loop)
 #include <atomic>             // Ladruno WP-259: the return-map warning budget
@@ -71,7 +70,7 @@ static std::atomic<long> s_implexFallbackWarnPrinted(0);
 
 // WP-315: warnings printed ONCE PER MATERIAL TAG. Every Gauss point is a copy with the prototype's tag, so a flag on the
 // instance prints once per point. claimTagWarning returns true to exactly one caller per (tag, kind) until `wipe`.
-enum TagWarning { WARN_LCH_TENSION, WARN_GC_BELOW, WARN_GC_ABOVE, WARN_FIBER_TIER1 };
+enum TagWarning { WARN_LCH_TENSION, WARN_GC_BELOW, WARN_GC_ABOVE, WARN_FIBER_TIER1, WARN_TRIAL_RANGE };
 static std::mutex s_tagWarnMutex;
 static std::set<std::pair<int, int> > s_tagWarned;
 static bool claimTagWarning(int tag, TagWarning kind)
@@ -564,17 +563,38 @@ void LadrunoConcrete3D::absorbKernelOut(const State& out)
   for (int i = 0; i < 6; i++) depl_t[i] = out.depl[i];
 }
 
-// WP-315 (#1285): false when the elastic predictor of the trial strain overflowed. The kernel's own finite check sees the
-// returned stress only: its unilateral split (w > 0 ? w : 0) turns a NaN eigenvalue into 0, so an overflowed IMPL-EX trial
-// or a tension-dead point can come out as a finite zero stress, and a crushed point runs no return map at all.
-bool LadrunoConcrete3D::predictorFinite(void) const
+// WP-315 (#1285): false when a component of the trial's elastic predictor is above TRIAL_RANGE fc, or is NaN. The kernel
+// is not asked: it checks the returned stress only, and a dead point can return a finite stress from an input whose cubic
+// invariants overflowed (the damage histories turn NaN and omega_t falls from 1 to 0). The bound is a stress of the material,
+// so the same strain is refused in every unit system, view and tier. It is far above any trial a global iteration sends (a
+// strain of 1e20 gives ~1e23 fc), and in Pa its cube is ~1e113, far from the overflow.
+static const double TRIAL_RANGE = 1.0e30;
+bool LadrunoConcrete3D::predictorInRange(void) const
 {
   Params p; p.E = E; p.nu = nu;
   double deps[6], sigTr[6];
   for (int i = 0; i < 6; i++) deps[i] = strain6[i] - eps_n[i];
   Ladruno::Concrete3D::elasticPredTensor(sigEff_n, deps, p, sigTr);
-  for (int i = 0; i < 6; i++) if (!std::isfinite(sigTr[i])) return false;
+  for (int i = 0; i < 6; i++) if (!(fabs(sigTr[i]) <= TRIAL_RANGE * fc)) return false;   // NaN: false
   return true;
+}
+
+// WP-315: refuse a trial out of range before the kernel sees it. An element that ignores the return code still reads this
+// point until the commit fails the step, so it gets finite numbers: the committed stress and the elastic tangent. Not a
+// return-map failure (no return map ran), so noteReturnStatus does not count it.
+int LadrunoConcrete3D::refuseOutOfRange(void)
+{
+  if (claimTagWarning(this->getTag(), WARN_TRIAL_RANGE)) {
+    LadrunoOutputGuard ladrunoOut;   // reached from integrate() on a worker
+    opserr << "WARNING LadrunoConcrete3D (tag " << this->getTag() << "): trial strain refused, its elastic stress is not a "
+           << "number or is above " << TRIAL_RANGE << " fc. Printed once per tag.\n";
+  }
+  for (int i = 0; i < 6; i++) stress6[i] = sig_n[i];
+  Params p; p.E = E; p.nu = nu;
+  Ladruno::Concrete3D::elasticC(p, Dtan6);
+  tanValid = true; cmpPending = false;
+  lastStatus = STATUS_OUT_OF_RANGE;
+  return lastStatus;
 }
 
 void LadrunoConcrete3D::noteReturnStatus(int subInfo)
@@ -636,9 +656,10 @@ static double tensionDissipationRatio(const Params& p0)
   return area * p.lch / p.Gf;
 }
 
-// WP-315: past lch = E Gf / ft^2 the elastic energy the element stores at ft already exceeds what the crack may dissipate
-// (the softening branch would have to snap back), so the element dissipates more than Gf whatever the law does. The Gc
-// counterpart is the lower end of the Gc-energy table (compressiveEpsFc).
+// WP-315: past lch = E Gf / ft^2 the stress-strain curve would have to snap back (the exponential law leaves the peak at
+// slope -lch ft^2 / Gf, steeper than -E), which a strain-driven point cannot follow, so the element dissipates more than Gf.
+// The default bilinear law leaves the peak 5 % steeper, so it snaps back from E Gf / (1.05 ft^2); the excess in that 5 % band
+// is below 2 % and is not reported. The Gc counterpart is the lower end of the Gc-energy table (compressiveEpsFc).
 void LadrunoConcrete3D::checkCrackBand(const Params& p)
 {
   lchChecked = p.lch;
@@ -673,6 +694,8 @@ int LadrunoConcrete3D::integrate(bool doTangent)
   double dt = ops_Dt;
   if (implex && !implexCommitted) implexDt0 = dt;   // WP-289: -implexControl's tmin reference (ASD's dtime_0)
 
+  if (!this->predictorInRange()) return this->refuseOutOfRange();   // WP-315 (#1285): every view and tier, before the kernel
+
   // WP-260c2: remember the trial's Params inputs (the lazy tangent rebuilds Params from them, so it never reads
   // ops_TheActiveElement again), and decide whether this trial defers its tangent.
   trialLch = lch; trialEpsFc = epsFc;
@@ -687,7 +710,6 @@ int LadrunoConcrete3D::integrate(bool doTangent)
   if (this->implexDeferred() && in.wc < p.omegaDead) {
     lastStatus = Ladruno::Concrete3D::implexDeferredTrial(p, strain6, in, dt, stress6, Dtan6, doTangent,
                                                           lazy ? tanPlan : nullptr, &omegaT, &omegaC);
-    if (!this->predictorFinite()) lastStatus = 2;   // WP-315 (#1285)
     for (int i = 0; i < 6; i++) cmpStrain[i] = strain6[i];
     cmpDt = dt; cmpPending = true;
     if (lazy) tanValid = false;
@@ -714,8 +736,6 @@ int LadrunoConcrete3D::integrate(bool doTangent)
   if (lazy) tanValid = false;
   else if (doTangent) { tanValid = true; nTanForm += 1.0; }
 
-  if (!this->predictorFinite()) lastStatus = 2;   // WP-315 (#1285)
-
   this->absorbKernelOut(out);
   this->noteReturnStatus(out.subInfo);
   // WP-289 (ADR-288 D3/D4): the trial-time companion's IMPL-EX error (max |omega_impl - omega~|; 0 on a crushed point),
@@ -730,7 +750,7 @@ int LadrunoConcrete3D::integrate(bool doTangent)
       implexErr_t = et > ec ? et : ec;
     }
     // WP-315: the step sizes compare in magnitude. ops_Dt is d(lambda) in a static analysis, negative on a falling load
-    // factor, where the signed test was false for every tmin and the rule never refused.
+    // factor. The signed test was then false after a rise, and for every tmin < 1 when all steps fall: it never refused.
     if (implexControl && lastStatus == 0 && implexErr_t > implexTol && fabs(dt) >= implexTmin * fabs(implexDt0)) {
       lastStatus = 3;
       nImplexErrRefusal += 1.0;
@@ -840,7 +860,9 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
     return concrete3DTrialCode(trialRefused);
   }
 
-  double eps22 = strain6[2];
+  // warm start from the last iterate; after a refused trial, from the commit (WP-315): a refused or absurd trial can leave
+  // eps_22 anywhere, and a host that retries without a revert would start every retry there
+  double eps22 = trialRefused ? cEps22 : strain6[2];
   for (int i = 0; i < 6; i++) strain6[i] = 0.0;
   if (condense) strain6[2] = eps22;
 
@@ -869,13 +891,11 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
   const int maxIt = 30;
   for (int it = 0; it < maxIt; it++) {
     lastFailed = (this->integrate(true) != 0);
+    if (lastStatus == STATUS_OUT_OF_RANGE) break;   // WP-315: eps_22 cannot bring the trial back into range
     double d22 = Dtan6[2][2];
     double smag = 0.0;
     for (int i = 0; i < 6; i++) smag += stress6[i]*stress6[i];
     smag = sqrt(smag);
-    // WP-315 (#1285): an overflowed pass cannot converge. NaN gives no next iterate, and |sigma| = inf (from 1e154 in the
-    // user's unit) makes tol22 infinite, which accepted any sigma_22.
-    if (!std::isfinite(smag)) { lastFailed = true; break; }
     // WP-315: the floor is ft, a stress of the material. It was the number 1, i.e. 1 MPa in N-mm but 1 Pa in N-m. At
     // a tension-dead point |sigma| is ~1e-6 ft, so in Pa tol22 fell to ~3e-15 ft, below the round-off of sigma_22,
     // and the step test below refused a converged state (the loop cycled across the kink at sigma_22 = 0).

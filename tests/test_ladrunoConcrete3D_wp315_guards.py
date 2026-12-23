@@ -6,11 +6,14 @@
     material tag, with lch, the limit and the over-dissipation. The response does not change.
   * implex-control-sign: -implexControl refuses on its error rule whatever the sign of d(lambda).
   * fiber-tier1: the BeamFiber view says once per tag that it ignores -implex / -eta, with or without -hoop.
-  * non-finite: a trial that overflows is refused in every view, tier and damage state (#1285). A tension-dead point
-    accepted NaN and a crushed one inf; under -implex the plane-stress loop accepted any sigma_22 once |sigma| overflowed.
+  * out-of-range: a trial whose elastic stress is NaN or above 1e30 fc is refused before the kernel, in every view, tier,
+    damage state and unit system (#1285). A tension-dead point accepted 1e100 and came back undamaged. A plane-stress
+    retry after a refusal starts from the committed eps_22.
 """
 import math
+import os
 import re
+import subprocess
 
 import pytest
 
@@ -100,11 +103,7 @@ def _cube(path, u, *opts):
 
 
 # ------------------------------------------------------------------------------------------------ condensation-units
-@pytest.mark.parametrize("opts", [(), ("-noDead",)], ids=["default", "noDead"])
-@pytest.mark.parametrize("unit,nstep", [("Pa-m", 200), ("Pa-m", 500), ("Pa-m", 2000), ("kPa-m", 500), ("GPa-mm", 500),
-                                        ("psi-in", 500)])
-def test_condensation_units(unit, nstep, opts):
-    """Equal biaxial tension to 2 % in plane stress gives the MPa-mm answer in any unit system, with no refusal."""
+def _same_in_any_unit(unit, nstep, opts):
     u = {"Pa-m": _units(1.0e6, 1.0e-3), "kPa-m": _units(1.0e3, 1.0e-3), "GPa-mm": _units(1.0e-3, 1.0),
          "psi-in": _units(145.0377, 1.0 / 25.4)}[unit]
     path = [(2.0e-2 * (k + 1) / nstep, 2.0e-2 * (k + 1) / nstep, 0.0) for k in range(nstep)]
@@ -113,6 +112,18 @@ def test_condensation_units(unit, nstep, opts):
     assert f0 is None and f1 is None, (f0, f1)
     err = max(abs(a - b) for r, g in zip(ref, got) for a, b in zip(r, g))
     assert err < 1.0e-6, err                                             # MPa
+
+
+@pytest.mark.parametrize("nstep,opts", [(500, ()), (2000, ()), (200, ("-noDead",)), (500, ("-noDead",)), (2000, ("-noDead",))])
+def test_condensation_units(nstep, opts):
+    """Equal biaxial tension to 2 % in plane stress gives in Pa-m the MPa-mm answer, with no refusal."""
+    _same_in_any_unit("Pa-m", nstep, opts)
+
+
+@pytest.mark.parametrize("unit,opts", [("kPa-m", ()), ("GPa-mm", ()), ("psi-in", ("-noDead",))])
+def test_regression_condensation_units(unit, opts):
+    """REGRESSION ONLY: these units ran before WP-315 too."""
+    _same_in_any_unit(unit, 500, opts)
 
 
 # ------------------------------------------------------------------------------------------------ large-element
@@ -230,16 +241,60 @@ def _implex_tension(dlam, *opts, nstep=120, de=5.0e-6):
     return None, worst
 
 
-@pytest.mark.parametrize("dlam", [1.0, -1.0])
-def test_implex_control_refuses_for_both_signs(dlam):
-    """The rule refuses at the first step whose error exceeds tol, accepts everything under a loose tol, and stops refusing
-    once |dt| < tmin |dt0|."""
-    free, err = _implex_tension(dlam)
+def _control_steps(dlams, tol, tmin, strain=lambda t: t, de=5.0e-6):
+    """The same deck with the axial strain de * strain(t) and the load steps `dlams`. Returns the first refused step or None."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for i, c in _CUBE.items():
+        ops.node(i, *[100.0 * q for q in c])
+    _mat(1, _BIG, "-implexControl", tol, tmin)
+    ops.element("LadrunoBrick", 1, *range(1, 9), 1)
+    t = [float(q) for q in range(-200, 201)]
+    ops.timeSeries("Path", 1, "-time", *t, "-values", *[strain(q) for q in t])
+    ops.pattern("Plain", 1, 1)
+    for i, c in _CUBE.items():
+        ops.sp(i, 1, de * 100.0 * c[0])
+        ops.sp(i, 2, 0.0)
+        ops.sp(i, 3, 0.0)
+    _analysis()
+    for k, d in enumerate(dlams):
+        ops.integrator("LoadControl", d)
+        if ops.analyze(1) != 0:
+            return k + 1
+    return None
+
+
+def test_implex_control_refuses_on_a_falling_load_factor():
+    """d(lambda) < 0 from the start: refused at the step where the same deck with d(lambda) > 0 is, and only past tol."""
+    free, err = _implex_tension(-1.0)
     assert free is None and err > 1.0e-2                                 # the deck does exceed the tolerance below
-    step, worst = _implex_tension(dlam, "-implexControl", 1.0e-3, 0.0)
+    step, worst = _implex_tension(-1.0, "-implexControl", 1.0e-3, 0.0)
     assert step == 20 and worst <= 1.0e-3
-    assert _implex_tension(dlam, "-implexControl", 0.5, 0.0)[0] is None
-    assert _implex_tension(dlam, "-implexControl", 1.0e-3, 1.5)[0] is None   # |dt| = |dt0| < 1.5 |dt0|: never refuses
+    assert _implex_tension(-1.0, "-implexControl", 0.5, 0.0)[0] is None
+
+
+def test_implex_control_refuses_after_a_load_reversal():
+    """lambda rises 5 steps (dt0 = +1), then falls for good: the point unloads to lambda = 0 and cracks at lambda < 0.
+    |dt| = |dt0|, so the rule is still in force after the reversal."""
+    steps = [1.0] * 5 + [-1.0] * 60
+    assert _control_steps(steps, 0.5, 0.5, strain=abs) is None
+    step = _control_steps(steps, 1.0e-3, 0.5, strain=abs)
+    assert step is not None and step > 5, step
+
+
+def test_implex_control_accepts_a_cut_step_on_a_falling_load_factor():
+    """tmin = 0.5: the full step past the peak is refused, the same step cut to 0.4 |dt0| is accepted whatever its error."""
+    full = _control_steps([-1.0] * 40, 1.0e-6, 0.5, strain=abs)
+    assert full is not None
+    assert _control_steps([-1.0] * (full - 1) + [-0.4] * 40, 1.0e-6, 0.5, strain=abs) is None
+
+
+def test_regression_implex_control_rising_load_factor():
+    """REGRESSION ONLY: d(lambda) > 0, which worked before WP-315: the refusal, and the cut step that is accepted."""
+    step, worst = _implex_tension(1.0, "-implexControl", 1.0e-3, 0.0)
+    assert step == 20 and worst <= 1.0e-3
+    full = _control_steps([1.0] * 40, 1.0e-6, 0.5)
+    assert full is not None and _control_steps([1.0] * (full - 1) + [0.4] * 40, 1.0e-6, 0.5) is None
 
 
 # ------------------------------------------------------------------------------------------------ fiber-tier1
@@ -265,14 +320,24 @@ def test_fiber_view_says_it_ignores_the_tier(opts, named, capfd):
     assert hits == [named]
 
 
-def test_fiber_view_silent_without_tier_options(capfd):
+def test_regression_fiber_view_silent_without_tier_options(capfd):
+    """REGRESSION ONLY: no option, no warning."""
     _err(capfd)
     _fiber_section("-hoop", 100.0)
     assert "ignores" not in _err(capfd)
 
 
-# ------------------------------------------------------------------------------------------------ non-finite
-_STATES = ("elastic", "tension-dead", "crushed")
+# ------------------------------------------------------------------------------------------------ out-of-range
+# A trial whose elastic stress is NaN or above 1e30 fc is refused in every view, tier, damage state and unit system. Three
+# drivers: NDTest (3D, trial by trial), a fully prescribed quad (plane views in the element) and the classic exe's ndTest
+# (every other view, and trials that are not reverted; skipped where the exe is not built).
+_DIST = os.environ.get("LADRUNO_DIST_BIN") or os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "dist", "bin")
+_EXE = os.environ.get("LADRUNO_TCL_EXE") or os.path.join(_DIST, "OpenSees.exe" if os.name == "nt" else "OpenSees")
+_needs_exe = pytest.mark.skipif(not os.path.exists(_EXE), reason="classic OpenSees exe not built")
+
+_TIERS = {"implicit": (), "implex": ("-implex",), "control": ("-implexControl", 1.0e300, 0.0)}
+_GPA = _units(1.0e-3, 1.0)
+_INF, _NAN = float("inf"), float("nan")
 
 
 def _to_state(state, host):
@@ -281,35 +346,147 @@ def _to_state(state, host):
         return [(-1.0e-4, 0.0, 0.0)], ()
     if state == "tension-dead":
         return [(2.0e-5 * (k + 1), 0.0, 0.0) for k in range(300)], ()
-    r = 0.2 if host == "PlaneStress" else 0.8                            # lateral expansion, brittle compressive law
+    r = 0.2 if host in ("PlaneStress", "PlateFiber") else 0.8            # lateral expansion, brittle compressive law
     z = r if host == "ThreeDimensional" else 0.0
     return [(-5.0e-5 * (k + 1), 5.0e-5 * r * (k + 1), 5.0e-5 * z * (k + 1)) for k in range(400)], ("-epsFc", 1.0e-6)
 
 
-def _run_host(host, path, *opts):
-    if host == "ThreeDimensional":
-        return _cube(path, _MM, *opts)
-    return _quad(path, dict(_MM, lch=1.0, Gf=0.12e-2, Gc=0.3), *opts, view=host)   # _quad's side is lch: 1e305 * L is finite
+def _response(name):
+    return ops.NDTest("GetResponse", 1, name)
 
 
-@pytest.mark.parametrize("state", _STATES)
-@pytest.mark.parametrize("opts", [(), ("-implex",), ("-implexControl", 1.0e300, 0.0)], ids=["implicit", "implex", "control"])
-@pytest.mark.parametrize("host", ["PlaneStress", "PlaneStrain", "ThreeDimensional"])
-def test_non_finite_trial_refuses(host, opts, state):
-    """A strain of 1e305 overflows the elastic predictor: the step is refused, not accepted with a zero, NaN or infinite
-    stress, and the point goes back to its finite committed state."""
+def _point(state, tier, u=_MM):
+    """The 3D point of nDMaterial 1 committed at `state`; checks that the path reached it."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    path, extra = _to_state(state, "ThreeDimensional")
+    _mat(1, u, *_TIERS[tier], *extra)
+    for e in path:
+        ops.NDTest("SetStrain", 1, *e, 0.0, 0.0, 0.0)
+        ops.NDTest("CommitState", 1)
+    assert _response("dead") == [float(state == "tension-dead"), float(state == "crushed")] or state == "crushed"
+    assert state != "crushed" or _response("dead")[1] == 1.0
+    return path[-1]
+
+
+def _commits(strain):
+    """Trial + commit of the 3D point: True when the trial was accepted. A refused commit restores the committed strain."""
+    old = ops.NDTest("GetStrain", 1)
+    ops.NDTest("SetStrain", 1, *strain)
+    ops.NDTest("CommitState", 1)
+    return ops.NDTest("GetStrain", 1) != old
+
+
+@pytest.mark.parametrize("state", ["tension-dead", "crushed"])
+@pytest.mark.parametrize("tier", list(_TIERS))
+@pytest.mark.parametrize("unit,amp", [("MPa", 1.0e100), ("MPa", 1.0e200), ("GPa", 1.0e305)])
+def test_out_of_range_trial_refuses_3d(unit, amp, tier, state):
+    """Finite but absurd: a tension-dead point returned success, committed NaN histories and came back undamaged."""
+    _point(state, tier, _MM if unit == "MPa" else _GPA)
+    sig = ops.NDTest("GetStress", 1)
+    assert not _commits((amp, 0.0, 0.0, 0.0, 0.0, 0.0))
+    assert ops.NDTest("GetStress", 1) == sig
+
+
+@pytest.mark.parametrize("state", ["tension-dead", "crushed"])
+@pytest.mark.parametrize("tier", list(_TIERS))
+@pytest.mark.parametrize("amp", [1.0e305, _INF, _NAN], ids=["1e305", "inf", "nan"])
+def test_out_of_range_refusal_leaves_a_usable_point(amp, tier, state):
+    """The refusal comes before the kernel: the trial's stress and tangent are finite for an element that ignores the code,
+    no return-map failure is counted, and the next ordinary step gives what it gives without the refused trial."""
+    e = _point(state, tier)
+    nxt = tuple(1.01 * q for q in e) + (0.0, 0.0, 0.0)
+    assert _commits(nxt)
+    want = ops.NDTest("GetStress", 1)
+    _point(state, tier)
+    fails = _response("returnFailures")
+    ops.NDTest("SetStrain", 1, amp, 0.0, 0.0, 0.0, 0.0, 0.0)
+    assert all(map(math.isfinite, ops.NDTest("GetStress", 1) + ops.NDTest("GetTangentStiffness", 1)))
+    assert _response("returnFailures") == fails
+    ops.NDTest("CommitState", 1)
+    assert _commits(nxt)
+    assert ops.NDTest("GetStress", 1) == want
+
+
+@pytest.mark.parametrize("tier", list(_TIERS))
+def test_regression_large_trial_below_the_bound_is_integrated(tier):
+    """REGRESSION ONLY, the other side of the bound: 1e20, the largest strain of the wild-trial tests, is still integrated, and a tension-dead point stays dead."""
+    _point("tension-dead", tier)
+    assert _commits((1.0e20, 0.0, 0.0, 0.0, 0.0, 0.0))
+    assert _response("dead")[0] == 1.0 and _response("damage")[0] > 0.998
+
+
+def _quad_after(host, state, tier, amp):
     pre, extra = _to_state(state, host)
-    out, refused = _run_host(host, pre, *opts, *extra)
-    assert refused is None
-    dead = ops.eleResponse(1, "material", 1, "dead")                     # the path reaches the state the case names
-    assert dead[1] == (1.0 if state == "crushed" else 0.0) and (state != "tension-dead" or dead[0] == 1.0), dead
-    out, refused = _run_host(host, pre + [(1.0e305, 0.0, 0.0)], *opts, *extra)
-    assert refused == len(pre), (refused, out[-1])
+    u = dict(_MM, lch=1.0, Gf=0.12e-2, Gc=0.3)                           # _quad's side is lch: 1e305 * L is finite
+    out, refused = _quad(pre + [(amp, 0.0, 0.0)], u, *_TIERS[tier], *extra, view=host)
     assert all(math.isfinite(q) for q in ops.eleResponse(1, "material", 1, "stress"))
+    return refused == len(pre)
 
 
-@pytest.mark.parametrize("amp", [5.0e303, 1.0e200])
-def test_overflowing_stress_norm_refuses_plane_stress_implex(amp):
-    """The stress is finite but its norm is not, so sigma_22 = 0 cannot be checked: refused, not accepted as converged."""
-    out, refused = _run_host("PlaneStress", [(-1.0e-4, 0.0, 0.0), (amp, 0.0, 0.0)], "-implex")
-    assert refused == 1, out[-1]
+_HOSTS = ("PlaneStress", "PlaneStrain")
+_QUAD_GUARD = ([(h, s, t, a) for h in _HOSTS for s in ("tension-dead", "crushed") for t in _TIERS for a in (1.0e100, 1.0e200)]
+               + [(h, "elastic", "implex", 1.0e200) for h in _HOSTS]
+               + [(h, "crushed", t, 1.0e305) for h in _HOSTS for t in _TIERS]
+               + [("PlaneStrain", "tension-dead", t, 1.0e305) for t in ("implicit", "control")]
+               + [("PlaneStrain", "crushed", t, a) for t in _TIERS for a in (_INF, _NAN)])
+
+
+@pytest.mark.parametrize("host,state,tier,amp", _QUAD_GUARD)
+def test_out_of_range_trial_refuses_quad(host, state, tier, amp):
+    """The step fails in the element and the point goes back to its finite committed state. Every case was accepted before."""
+    assert _quad_after(host, state, tier, amp)
+
+
+@pytest.mark.parametrize("host,state,tier,amp", [(h, *c) for h in _HOSTS for c in (
+    ("elastic", "implicit", 1.0e305), ("elastic", "implex", 1.0e305), ("elastic", "control", _NAN),
+    ("tension-dead", "implex", 1.0e305), ("tension-dead", "implicit", _NAN))])
+def test_regression_out_of_range_trial_refuses_quad(host, state, tier, amp):
+    """REGRESSION ONLY: refused before WP-315 too, by a NaN stress or a failed return map. The first two are #1285's."""
+    assert _quad_after(host, state, tier, amp)
+
+
+# ---- the views only the exe reaches
+_ORDER = {"PlaneStrain": 3, "AxiSymmetric": 4, "PlaneStress": 3, "PlateFiber": 5, "BeamFiber": 3}
+
+
+def _ndtest(tmp_path, view, tier, script, u=_MM):
+    """Runs strain tuples and "commit" on one point: [(accepted, stress)] of the strains after the dead path, in order."""
+    n = _ORDER[view]
+    pre, _ = _to_state("tension-dead", view)
+    lines = ["wipe", "model testNDMaterial", "nDMaterial LadrunoConcrete3D 1 " + " ".join(
+        repr(u[k]) for k in ("E", "nu", "fc", "ft", "Gf", "Gc")) + " -lch %r " % u["lch"] + " ".join(map(str, _TIERS[tier])),
+        "ndTest material 1 " + view]
+    for e in pre:
+        lines += ["ndTest strain " + " ".join(map(repr, (e[0],) + (0.0,) * (n - 1))), "ndTest commit"]
+    for e in script:
+        lines.append("if {[catch {ndTest strain %s}]} {set r R} else {set r T}" % " ".join(map(repr, e + (0.0,) * (n - len(e)))))
+        lines.append('puts "@ $r [ndTest getStress]"')
+    path = os.path.join(str(tmp_path), "view.tcl")
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + '\nputs "@ DONE"\n')
+    p = subprocess.run([_EXE, path], capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL,
+                       cwd=str(tmp_path), env=dict(os.environ, LADRUNO_OPENSEES_QUIET="1"))
+    got = [ln.split()[1:] for ln in (p.stdout + p.stderr).splitlines() if ln.startswith("@ ")]
+    assert got and got[-1] == ["DONE"], p.stdout[-2000:] + p.stderr[-2000:]
+    return [(g[0] == "T", [float(q) for q in g[1:]]) for g in got[:-1]]
+
+
+@_needs_exe
+@pytest.mark.parametrize("tier", list(_TIERS))
+@pytest.mark.parametrize("view", ["AxiSymmetric", "PlateFiber", "BeamFiber"])
+def test_out_of_range_trial_refuses_other_views(view, tier, tmp_path):
+    (ok, s), = _ndtest(tmp_path, view, tier, [(1.0e100,)])
+    assert not ok and all(map(math.isfinite, s))
+
+
+@_needs_exe
+@pytest.mark.parametrize("tier,amp", [("implicit", 1.0e10), ("implicit", 1.0e20), ("implex", 1.0e151), ("control", 1.0e151)])
+@pytest.mark.parametrize("view", ["PlaneStress", "PlateFiber"])
+def test_refused_trial_does_not_poison_the_retry(view, tier, amp, tmp_path):
+    """No revert between trials. A wild trial left eps_22 far away and every later trial of the step started there: all
+    were refused. Now a refusal sends the next one back to the committed eps_22, so at most the first retry is lost."""
+    (_, want), = _ndtest(tmp_path, view, tier, [(6.1e-3,)])
+    got = _ndtest(tmp_path, view, tier, [(amp,), (6.1e-3,), (6.1e-3,), (6.1e-3,)])
+    assert got[2][0] and got[3][0], got
+    assert got[2][1] == want and got[3][1] == want

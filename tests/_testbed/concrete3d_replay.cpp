@@ -671,6 +671,11 @@ static Loop sigma22Loop(const K::Params& mp, const K::State& in, const double st
     double s6[6]; for (int i = 0; i < 6; ++i) s6[i] = strain[i]; s6[2] = eps22;
     Loop L; bool lastFailed = false, conv = false, pivot = false; const int maxIt = 30;
     for (int it = 0; it < maxIt; ++it) {
+        double deps[6], sTr[6]; bool inRange = true;   // WP-315: the wrapper's bound on the predictor, before the kernel
+        for (int i = 0; i < 6; ++i) deps[i] = s6[i] - in.eps[i];
+        K::elasticPredTensor(in.sigEff, deps, mp, sTr);
+        for (int i = 0; i < 6; ++i) if (!(std::fabs(sTr[i]) <= 1.0e30 * mp.fc)) inRange = false;
+        if (!inRange) { lastFailed = true; break; }
         Ev m = integrate(mp, in, s6, dt); L.last = m; lastFailed = (m.status != 0);
         for (int i = 0; i < 6; ++i) L.lastS6[i] = s6[i];
         const double d22 = m.D[2][2];
