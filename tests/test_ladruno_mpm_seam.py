@@ -398,6 +398,20 @@ def test_n10_restart_with_carried_state(enforce, tmp_path):
     assert e["gate"] and e["steps_compared"] == 3, e
 
 
+def test_n10_restart_right_before_a_support_change(tmp_path):
+    """N10 on CROSSING, saved after step 2 and after step 5: the tied node's grid support changes at
+    the first step after the restart, and tally entry 18 counts it as the uninterrupted run does."""
+    ops = _ops()
+    full = _run(ops, "carry", layout="CROSSING", enforce="penalty")
+    changed = [k for k, row in enumerate(full["steps"], start=1) if row["seam"][18]]
+    assert changed == [3, 6]
+    for k in changed:
+        (tmp_path / str(k)).mkdir()
+        cut = _run(ops, "carry", tmp_path / str(k), layout="CROSSING", enforce="penalty", restart_at=k - 1)
+        e = D.same_after(full, cut)
+        assert e["gate"] and e["steps_compared"] == 7 - k, e
+
+
 def test_n13_born_after_a_stage():
     """N13 on a small 2D copy: a displaced pile tied after the gravity stage takes no force
     (< 1e-10 of the soil weight, tie by tie) and moves no stress (rel 1e-10)."""

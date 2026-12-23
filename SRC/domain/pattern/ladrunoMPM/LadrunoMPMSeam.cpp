@@ -581,6 +581,7 @@ LadrunoMPMPattern::seamRepoint(bool &connChanged, std::string &err)
         for (int d = 0; d < nd; d++)
           if (r->tiedMask & (1u << d)) t.st.s[d] = t.pG0[d];
       t.ext.clear();
+      t.extSaved.clear();
       t.N.clear();
       if (nextTag < 0) nextTag = seamNextTag();
       if (nextTag < 0 || nextTag >= INT_MAX) {
@@ -617,7 +618,9 @@ LadrunoMPMPattern::seamRepoint(bool &connChanged, std::string &err)
         grid(k) = it->second;
       }
       if (!e->connectivityEquals(t.fe, grid)) connChanged = true;
-      if (!t.ext.empty() && t.ext != t.pExt) seamSupportChanged++;
+      const std::vector<long> &was = t.ext.empty() ? t.extSaved : t.ext;
+      if (!was.empty() && was != t.pExt) seamSupportChanged++;
+      t.extSaved.clear();
       t.ext = t.pExt;
       t.N = t.pN;
       for (int d = 0; d < 3; d++)                               // N11: SEAMNOG0 never captures it
@@ -672,6 +675,7 @@ LadrunoMPMPattern::seamTeardown(bool unbirth)
         t.st.K = 0.0;
         t.st.kResolved = false;
         t.ext.clear();
+        t.extSaved.clear();
         t.N.clear();
         t.ndf = 0;
         t.rawSum = 0.0;
@@ -687,11 +691,15 @@ LadrunoMPMPattern::seamTeardown(bool unbirth)
 }
 
 // After a database restore (§5.2): each born tie's element found by its tag, class, host tag
-// and index q.
+// and index q. The support it was saved with is read back from its grid node tags, so tally
+// entry 18 of the first step after a restart is the uninterrupted run's (gate N10).
 int
 LadrunoMPMPattern::seamRelink(std::string &err)
 {
   Domain *dom = this->getDomain();
+  std::unordered_map<int, long> latticeOf;      // grid node tag -> lattice id, as saved
+  if (!seamRows.empty())
+    for (const auto &kv : liveTag) latticeOf[kv.second] = kv.first;
   int q = 0;
   for (auto &r : seamRows) {
     if (r->kind != 0 || !r->born) continue;
@@ -705,6 +713,12 @@ LadrunoMPMPattern::seamRelink(std::string &err)
       }
       e->setLink(link);
       t.ele = e;
+      t.extSaved.clear();
+      const ID &ex = e->getExternalNodes();       // [c, a_1 .. a_M], in the support's order
+      for (int k = 1; k < ex.Size(); k++) {
+        auto it = latticeOf.find(ex(k));
+        t.extSaved.push_back(it != latticeOf.end() ? it->second : -1L);
+      }
       q++;
     }
   }

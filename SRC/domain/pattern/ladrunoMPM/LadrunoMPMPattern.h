@@ -532,6 +532,9 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     double g0[3] = {0.0, 0.0, 0.0};
     int    ndf = 0;
     double rawSum = 0.0;                    // Σ of §2.3 item 5: 1 = no weight on a dropped node
+    // a restored tie only, until its first re-point: the support its element came back with. Not
+    // `ext`, which the ties record reads together with N, and N is not restored
+    std::vector<long>   extSaved;
     // the support seamSupports computed for the step being prepared; moved into the
     // fields above by seamRepoint, so a refused step leaves them as they were
     std::vector<long>   pExt;
