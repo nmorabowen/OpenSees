@@ -246,22 +246,46 @@ Bilin::setTrialStrain(double strain, double strainRate)
   }
 
 
+  // Ladruno WP-317: where upstream keeps the flag, past the start of the residual, the force is zero from the first step back
+  bool noForcePos = iNoFpos==1, noForceNeg = iNoFneg==1;
   if (d>0.0) {
    
     interPoint(temp_1,temp,0.0,fCapRefPos,capSlope*Ke,0.0,KPos*My_pos,0.0);
+    noForcePos = noForcePos && d>=temp_1;
+    // Ladruno WP-317: unloading at zero force, iNoFpos stands until the hardening line of the other side
+    if (iNoFpos==1 && deltaD<0.0 && zeroNeg()<temp_1) temp_1 = zeroNeg();
     if (d<temp_1){
       iNoFpos = 0;
       LP=0;
+    }
+    // Ladruno WP-317: a step across zero passed all of the range below that clears iNoFneg
+    if ((iNoFneg==1||LN==1) && deltaD>0.0) {
+      interPoint(temp_1,temp,0.0,fCapRefNeg,capSlopeNeg*Ke,0.0,KNeg*My_neg,0.0);
+      if (temp_1<0.0) {
+        iNoFneg = 0;
+        LN=0;
+      }
     }
    
   } else {
    
     interPoint(temp_1,temp,0.0,fCapRefNeg,capSlopeNeg*Ke,0.0,KNeg*My_neg,0.0);
+    noForceNeg = noForceNeg && d<=temp_1;
    
+    // Ladruno WP-317: as the mirror
+    if (iNoFneg==1 && deltaD>0.0 && zeroPos()>temp_1) temp_1 = zeroPos();
     if (d>temp_1) {
      
       iNoFneg = 0;
       LN=0;
+    }
+    // Ladruno WP-317: as the mirror
+    if ((iNoFpos==1||LP==1) && deltaD<0.0) {
+      interPoint(temp_1,temp,0.0,fCapRefPos,capSlope*Ke,0.0,KPos*My_pos,0.0);
+      if (temp_1>0.0) {
+        iNoFpos = 0;
+        LP=0;
+      }
     }
   }
  
@@ -445,7 +469,8 @@ Bilin::setTrialStrain(double strain, double strainRate)
       //// sn CALCULATION-------------------------------------------------
      
       if((dmin<(My_neg/Ke))||(dmax>(My_pos/Ke))) {
-        if((dP<sp)||(((dP>sp)&&(ekP==ekunload)))) {
+        // Ladruno WP-317: also from zero force, and from a step that reported the envelope's slope as the force changed sign
+        if((dP<sp)||(((dP>sp)&&(ekP==ekunload||CTangent==ekunload||fP==0.0)))) {
          
           snCalc();
          
@@ -459,6 +484,11 @@ Bilin::setTrialStrain(double strain, double strainRate)
         dmax = sn;
       }
      
+      // Ladruno WP-317: dNewLoadNeg is found where a step down starts with iNoFneg set, so not yet if the
+      // last step set it: the test read 0 or an older leg's value, sn went to -1e-6 and the force climbed
+      // the elastic line far above the strength. A point with no reload point ahead needs the flag, set or not.
+      if (noReloadPos() && d<zeroPos()) iNoFneg = 1;
+      if (iNoFneg==1) dNewLoadNeg = zeroPos();
       if ((iNoFneg==1)&&(dP<=dNewLoadNeg)) {
         sn = dNewLoadNeg - 1.0e-6;
         resSn = 0;
@@ -493,6 +523,11 @@ Bilin::setTrialStrain(double strain, double strainRate)
     } else if ((iNoFneg==1)&&(d<dNewLoadNeg)){
       f = 0;
       ek = 1.0e-7;
+      // Ladruno WP-317: turned back on the cap line, the force unloads elastically and then stays at zero
+      if (!noForceNeg && fP+ekunload*deltaD<0.0) {
+        f = fP+ekunload*deltaD;
+        ek = ekunload;
+      }
     } else if (d>dmax) {
       f=0.0;
       envelPosCap2(fyPos,alphaPos,capSlope,cpPos,d,f,ek,Ke,My_pos,KPos);
@@ -570,7 +605,13 @@ Bilin::setTrialStrain(double strain, double strainRate)
          
        } else if (cpPos > dyPos) {
          interPoint(xDevPos1,yDevPos1,sn,resSn,ekhardPos,cpPos,fCapPos,capSlope*Ke);
-         if(d<=sn && d<=xDevPos1) { // Unloading in positive loading direction
+         // Ladruno WP-317: beyond the residual's start the elastic line still holds until it is that strong
+         const double fElasPos = fP+ekunload*deltaD;
+         const bool residPos = d < Thetau_pos && d > cpPos+(KPos*My_pos-fCapPos)/(capSlope*Ke);
+         if (residPos && fElasPos<KPos*My_pos) {
+           ek = ekunload;
+           f  = fElasPos;
+         } else if(d<=sn && d<=xDevPos1) { // Unloading in positive loading direction
            ek = ekunload;
            f  = fP+ek*deltaD;
            
@@ -591,9 +632,10 @@ Bilin::setTrialStrain(double strain, double strainRate)
              ek=ekunload;
            }
 
-         } else if((d>cpPos)&&(d<Thetau_pos)) {
+         // Ladruno WP-317: the hardening line may meet the cap line before cpPos: no branch held there, and f was 0
+         } else if((d>cpPos || d>xDevPos1)&&(d<Thetau_pos)) {
            ek = capSlope*Ke;
-           f2 = fCapPos+ek*(d-cpPos);
+           f2 = d>cpPos ? fCapPos+ek*(d-cpPos) : fCapPos; // Ladruno WP-317
            f1 = fP+ekunload*deltaD;  
            //f = min(f1,f2);
            if (f1<f2)
@@ -618,7 +660,7 @@ Bilin::setTrialStrain(double strain, double strainRate)
            flagstopdeg = 1;
          }
          // Added by Dimitrios to stay on the residual path when  dresidual <d< dfracture              
-         if(d < Thetau_pos && d > cpPos+(KPos*My_pos-fCapPos)/(capSlope*Ke)) {
+         if(residPos && fElasPos>=KPos*My_pos) { // Ladruno WP-317
            f = KPos*My_pos;
            ek = -1.0e-7;
          }
@@ -743,7 +785,8 @@ Bilin::setTrialStrain(double strain, double strainRate)
      ////     sp CALCULATION----------------------------------------------------
      
      if((dmin<(My_neg/Ke))||(dmax>(My_pos/Ke))) {
-       if((dP>sn)||(((dP<sn)&&(ekP==ekunload)))) {
+       // Ladruno WP-317: as the mirror
+       if((dP>sn)||(((dP<sn)&&(ekP==ekunload||CTangent==ekunload||fP==0.0)))) {
          
          spCalc();
          if((fabs(dmin-(My_neg/Ke))>=1.0e-10)&&(fabs(sp-(My_neg/Ke))<=1.0e-10)) {
@@ -756,6 +799,9 @@ Bilin::setTrialStrain(double strain, double strainRate)
        dmin = sp;
      }
      
+     // Ladruno WP-317: as the mirror
+     if (noReloadNeg() && d>zeroNeg()) iNoFpos = 1;
+     if (iNoFpos==1) dNewLoadPos = zeroNeg();
      if ((iNoFpos==1)&&(dP>=dNewLoadPos)) {
        sp = dNewLoadPos + 1.0e-6;
        resSp = 0;
@@ -790,6 +836,11 @@ Bilin::setTrialStrain(double strain, double strainRate)
    } else if ((iNoFpos==1)&&(d>dNewLoadPos)) {
      f = 0;
      ek = 1.0e-7;
+     // Ladruno WP-317: as the mirror
+     if (!noForcePos && fP+ekunload*deltaD>0.0) {
+       f = fP+ekunload*deltaD;
+       ek = ekunload;
+     }
    } else if (d<dmin) {
      //                 call envelNegCap2(fyNeg,alphaNeg,capSlope,cpNeg,d,f,ek,Ke,My_neg,Resfac)
      f=0.0;
@@ -867,7 +918,13 @@ Bilin::setTrialStrain(double strain, double strainRate)
          
        } else if (cpNeg<dyNeg) {
          interPoint(xDevNeg1,yDevNeg1,sp,resSp,Ke*alphaNeg,cpNeg,fCapNeg,capSlopeNeg*Ke);
-         if ( d>=sp && d>=xDevNeg1) {
+         // Ladruno WP-317: as the mirror
+         const double fElasNeg = fP+ekunload*deltaD;
+         const bool residNeg = d > (-Thetau_neg) && d < cpNeg+(KNeg*My_neg-fCapNeg)/(capSlopeNeg*Ke);
+         if (residNeg && fElasNeg>KNeg*My_neg) {
+           ek = ekunload;
+           f = fElasNeg;
+         } else if ( d>=sp && d>=xDevNeg1) {
            ek = ekunload;
            f = fP+ek*deltaD;
          } else if((d<sp)&&(d>=cpNeg)&& (d>=xDevNeg1)) {
@@ -886,9 +943,10 @@ Bilin::setTrialStrain(double strain, double strainRate)
            if (fabs(f-f1)<1.0e-10) {
              ek=ekunload;
            }
-         } else if((d<cpNeg)&&(d>(-Thetau_neg))) {
+         // Ladruno WP-317: as the mirror
+         } else if((d<cpNeg || d<xDevNeg1)&&(d>(-Thetau_neg))) {
            ek = capSlopeNeg*Ke;
-           f2 = fCapNeg+ek*(d-cpNeg);
+           f2 = d<cpNeg ? fCapNeg+ek*(d-cpNeg) : fCapNeg; // Ladruno WP-317
            f1 = fP+ekunload*deltaD;  
            //f = max(f1,f2);
            if (f1>f2)
@@ -914,7 +972,7 @@ Bilin::setTrialStrain(double strain, double strainRate)
            flagControlResponse = 1;               // To dictate the response after passing fracture            
          }
          // Added by Dimitrios to stay on the residual path when  dresidual <d- < dfracture              
-         if(d > (-Thetau_neg) && d < cpNeg+(KNeg*My_neg-fCapNeg)/(capSlopeNeg*Ke)) {
+         if(residNeg && fElasNeg<=KNeg*My_neg) { // Ladruno WP-317
            f = KNeg*My_neg;
            ek = -1.0e-7;
          }
@@ -2175,6 +2233,32 @@ Bilin::interPoint(double &xInt, double &yInt, double x1, double y1, double m1, d
         xInt = (-m2*x2+y2+m1*x1-y1) / (m1-m2);
         yInt = m1*xInt-m1*x1+y1;
 }
+// Ladruno WP-317: where the hardening line of a side meets zero force, on the other side of the origin
+double
+Bilin::zeroPos(void)
+{
+  double x, y;
+  interPoint(x,y,dyPos,fyPos,ekhardPos,0.0,0.0,0.0);
+  return x;
+}
+double
+Bilin::zeroNeg(void)
+{
+  double x, y;
+  interPoint(x,y,dyNeg,fyNeg,ekhardNeg,0.0,0.0,0.0);
+  return x;
+}
+// Ladruno WP-317: has the committed point no reload point ahead? It is before that crossing and past the line there
+bool
+Bilin::noReloadPos(void)
+{
+  return dP<zeroPos() && fP>fyPos+ekhardPos*(dP-dyPos)+1.0e-9*My_pos;
+}
+bool
+Bilin::noReloadNeg(void)
+{
+  return dP>zeroNeg() && fP<fyNeg+ekhardNeg*(dP-dyNeg)+1.0e-9*My_neg;
+}
 void Bilin::snCalc(void)
 {
 // c    Each time that the hysteretic loop changes from negative to positive
@@ -2242,6 +2326,14 @@ void Bilin::snCalc(void)
                 sn = snResid;
                 resSn = resSnResid;
         }
+        // Ladruno WP-317: the two lines meet behind this point: the step enters the hardening line at zero force
+        if (U>=zeroPos() && noReloadPos()) {
+                sn = zeroPos() - 1.0e-6;
+                resSn = 0;
+        }
+        // Ladruno WP-317: 0 means that no reload point was found yet. One that falls there, as after a pulse back to
+        // zero, sent the law to the virgin envelope
+        if (fabs(sn)<=1.0e-10) sn = 1.0e-9;
 }
 
 
@@ -2482,6 +2574,13 @@ Bilin::spCalc(void)
                 sp = spResid;
                 resSp = resSpResid;
         }
+        // Ladruno WP-317: as snCalc
+        if (U<=zeroNeg() && noReloadNeg()) {
+                sp = zeroNeg() + 1.0e-6;
+                resSp = 0;
+        }
+        // Ladruno WP-317: as snCalc
+        if (fabs(sp)<=1.0e-10) sp = -1.0e-9;
 }
 double
 Bilin::boundNeg(void)
