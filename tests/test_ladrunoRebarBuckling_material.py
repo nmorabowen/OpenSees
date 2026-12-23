@@ -401,14 +401,16 @@ def test_B7_database_roundtrip_ga():
 
 
 # ==========================================================================
-#  v2 CYCLIC re-straightening (B4 battery) -- residual-gap memory.
+#  CYCLIC re-straightening (B4 battery) -- one ratio, WP-1423.
 #
-#  Model (h-convention): sigma = sigma_bare + g, with the RAISE g >= 0 (buckling
-#  reduces the compressive magnitude => raises sigma toward 0). v1 monotonic is
-#  exactly g == g_law = sigma_v1 - sigma_bare. On a tension reload the raise is
-#  HELD on the compression side then decayed to 0 over L_rs (smoothstep) on the
-#  tension side, rejoining bare. The RESTRAIGHTEN->BUCKLING re-entry is
-#  C0-continuous (residual-gap carry).  See ADR 14 §9.
+#  Model: sigma = r * sigma_bare on every branch, r in [0, 1]. Monotonic buckling
+#  is the law (r = r_law). On a reload the ratio is HELD at its value at the
+#  reversal up to e_cross - L_rs, then climbs to 1 at the anchor crossing e_cross
+#  (smoothstep), where the bar is bare again: never more tension than the bare
+#  bar. The RESTRAIGHTEN->BUCKLING re-entry carries the ratio reached and is
+#  C0-continuous. See ADR 14 section 10; the bound itself is gated in
+#  test_ladrunoRebarBuckling_tension_bound.py. B4c, B4d, B4e and B4i asserted the
+#  additive raise held past zero stress until WP-1423.
 # ==========================================================================
 def _wrap_rs(lsr, mode="lambda", c=1.0, alpha=1.0, Fy=_FY, E=_E):
     """DM wrapper with an explicit -restraighten span mode."""
@@ -480,80 +482,79 @@ def test_B4b_full_reload_rejoins_bare():
     # buckled at the reversal (raise above bare)
     sw_rev, sb_rev = wrap[len(down) - 1][0], bare[len(down) - 1][0]
     assert sw_rev > sb_rev + 1.0, f"not buckled at reversal: {sw_rev} vs {sb_rev}"
-    # past e_cross_rs(=0) + L_rs the wrapper has rejoined bare
+    # past the anchor crossing (0) the wrapper has rejoined bare
     assert wrap[-1][0] == pytest.approx(bare[-1][0], rel=1e-6, abs=1e-2)
     assert wrap[-1][1] == pytest.approx(bare[-1][1], rel=1e-4, abs=1e-1)
 
 
-# B4c -- Phase 1 (compression-side reload) holds the raise parallel to bare:
-#        the raise g = sigma_wrap - sigma_bare stays ~constant; tangent ~ bare.
+# B4c -- before the straightening window the ratio is held at its value at the reversal.
 @pytest.mark.t1
-def test_B4c_phase1_holds_raise():
+def test_B4c_ratio_held_before_the_window():
     eY = _FY / _E
     lsr = 8.0
+    L = _Lrs_lambda(lsr)                                    # 0.8 eY: window (-0.8 eY, 0), e_cross_rs = 0
     down = [(-0.5 * i) * eY for i in range(0, 51)]          # -25 eY
-    up = [(-25.0 + 0.5 * i) * eY for i in range(1, 46)]     # -25 -> -2.5 eY (Phase 1, e_cross_rs=0)
+    up = [(-25.0 + 0.5 * i) * eY for i in range(1, 49)]     # -25 -> -1 eY
     strains = down + up
     wrap = _drive(_wrap_rs(lsr, "lambda"), strains)
     bare = _drive(_bar_fn, strains)
     n = len(down)
-    g_rev = wrap[n - 1][0] - bare[n - 1][0]
-    assert g_rev > 1.0
+    r_rev = wrap[n - 1][0] / bare[n - 1][0]
+    assert 0.1 < r_rev < 0.9
     for i in range(n, len(strains)):
-        g = wrap[i][0] - bare[i][0]
-        assert g == pytest.approx(g_rev, rel=0.05, abs=1.0), (
-            f"Phase-1 raise drifted at eps={strains[i]}: {g} vs {g_rev}")
+        assert strains[i] < -L
+        assert wrap[i][0] == pytest.approx(r_rev * bare[i][0], rel=1e-12), strains[i]
+        assert wrap[i][1] == pytest.approx(r_rev * bare[i][1], rel=1e-12), strains[i]
 
 
-# B4d -- Phase 2 bracket: strictly between bare and the held-raise line.
+# B4d -- inside the window the ratio climbs from r_rev to 1: above the held ratio, below bare.
 @pytest.mark.t1
-def test_B4d_phase2_bracket():
+def test_B4d_window_bracket():
     eY = _FY / _E
     lsr = 8.0
     L = _Lrs_lambda(lsr)
     down = [(-0.5 * i) * eY for i in range(0, 51)]          # -25 eY
     up = []
     e = -25.0
-    while e < 1.5:                                          # fine reload through Phase 2
+    while e < 1.5:                                          # fine reload through the window
         e += 0.05
         up.append(e * eY)
     strains = down + up
     wrap = _drive(_wrap_rs(lsr, "lambda"), strains)
     bare = _drive(_bar_fn, strains)
-    g_rev = wrap[len(down) - 1][0] - bare[len(down) - 1][0]
-    found = 0
-    for (sw, _), (sb, _b), eps in zip(wrap, bare, strains):
-        if 1e-9 < eps < L - 1e-9:                          # strictly inside Phase 2 (e_cross_rs=0)
-            assert sw > sb + 1e-6, f"not above bare at {eps}: {sw} vs {sb}"
-            assert sw < sb + g_rev + 1e-3, f"not below held-raise at {eps}"
+    r_rev = wrap[len(down) - 1][0] / bare[len(down) - 1][0]
+    last, found = r_rev, 0
+    for (sw, _), (sb, _b), eps in list(zip(wrap, bare, strains))[len(down):]:
+        if -L + 1e-9 < eps < -1e-9:                         # strictly inside the window (e_cross_rs=0)
+            assert sb > 0.0
+            assert last < sw / sb < 1.0, f"ratio not climbing below 1 at {eps}: {sw} vs {sb}"
+            last = sw / sb
             found += 1
-    assert found > 0, "no Phase-2 samples found"
+        elif eps >= 1e-9:
+            assert sw == sb, f"not bare past the crossing at {eps}"
+    assert found > 10, "no samples inside the window"
 
 
-# B4f -- partial reload then re-compress: the raise g is C0-continuous across
-#        the RESTRAIGHTEN->BUCKLING re-entry (no stress jump), then re-buckles.
+# B4f -- partial reload into the window, then re-compress: no stress jump at the
+#        RESTRAIGHTEN->BUCKLING re-entry, then the bar buckles again onto the law.
 @pytest.mark.t1
 def test_B4f_recompress_c0_continuous():
     eY = _FY / _E
     lsr = 8.0
     L = _Lrs_lambda(lsr)
     down = [(-0.5 * i) * eY for i in range(0, 51)]          # -25 eY
-    # reload partway INTO Phase 2 (to ~0.5*L past the crossing), then re-compress
-    mid = 0.5 * L / eY
-    up = [(-25.0 + 0.5 * i) * eY for i in range(1, int((25.0 + mid) / 0.5) + 1)]
-    redown = [up[-1] + (-0.1 * i) * eY for i in range(1, 121)]   # re-compress to deep
+    up = [(-25.0 + 0.5 * i) * eY for i in range(1, 50)]     # to -0.5 eY, inside the window
+    assert -L < up[-1] < 0.0
+    redown = [up[-1] + (-0.1 * i) * eY for i in range(1, 261)]   # re-compress past -25 eY
     strains = down + up + redown
     wrap = _drive(_wrap_rs(lsr, "lambda"), strains)
     bare = _drive(_bar_fn, strains)
-    g = [w[0] - b[0] for w, b in zip(wrap, bare)]
     k_re = len(down) + len(up)                              # first re-compress step index
-    g_rev = g[len(down) - 1]
-    # C0 of the raise across the re-entry: no jump
-    for i in range(k_re, k_re + 3):
-        assert abs(g[i] - g[i - 1]) < 0.10 * g_rev + 1.0, (
-            f"raise jumped at re-entry step {i}: {g[i-1]} -> {g[i]}")
-    # genuinely re-buckles deeper (raise grows back above bare)
-    assert g[-1] > 1.0, f"did not re-buckle on re-compression: g={g[-1]}"
+    assert wrap[k_re - 1][0] < bare[k_re - 1][0] - 10.0     # the re-entry starts from a bowed bar
+    for i in range(k_re, len(strains)):                     # no jump: at most about E * step
+        assert abs(wrap[i][0] - wrap[i - 1][0]) < 1.5 * _E * 0.1 * eY, strains[i]
+    # buckled again (sheds compression), and past the deepest bow the law holds again
+    assert wrap[-1][0] > bare[-1][0] + 1.0
     # nothing pathological
     for sw, _ in wrap:
         assert abs(sw) < 1e4 and sw == sw, "NaN / blow-up in re-compress cycle"
@@ -574,14 +575,13 @@ def test_B4_ga_cyclic_rejoins_bare():
 
 
 # B4i -- L_rs floor: a tiny c clamps the span to eY (NOT c*|e_rev-e_cross_rs|),
-#        so the recovery is finite/bounded and rejoins ~one yield strain past the
-#        crossing, not instantly. Guards against D0/L_rs blow-up.
+#        so the bar recovers over the last yield strain before the crossing, not in a jump.
 @pytest.mark.t1
 def test_B4i_lrs_floor():
     eY = _FY / _E
     lsr = 8.0
     # buckle, then reload with fine steps; c=0.01 -> raw span 0.25eY would be tiny,
-    # but the eY floor makes L_rs = eY (rejoin ~+1 eY past e_cross_rs = 0).
+    # but the eY floor makes the window (-1 eY, 0).
     down = [(-0.5 * i) * eY for i in range(0, 51)]          # 0 -> -25 eY
     up = [(-25.0 + 0.25 * i) * eY for i in range(1, 117)]   # -> +4 eY (0.25 eY steps)
     strains = down + up
@@ -589,23 +589,24 @@ def test_B4i_lrs_floor():
     bare = _drive(_bar_fn, strains)
     for (sw, kt), eps in zip(wrap, strains):
         assert sw == sw and abs(sw) < 1e4, f"blow-up at {eps}: {sw}"
-        assert abs(kt) < 1e3 * _E, f"tangent blow-up at {eps}: {kt}"
+        assert abs(kt) < 10.0 * _E, f"tangent blow-up at {eps}: {kt}"
 
-    def at(target):
-        j = min(range(len(strains)), key=lambda k: abs(strains[k] - target * eY))
-        return wrap[j][0], bare[j][0]
+    def ratio(target):
+        j = min(range(len(up)), key=lambda k: abs(up[k] - target * eY)) + len(down)
+        return wrap[j][0] / bare[j][0]
 
-    # floor binds at eY: still raised at +0.5 eY (q<1), rejoined by +2 eY (q>1).
-    sw_half, sb_half = at(0.5)
-    assert sw_half > sb_half + 1e-3, "floor too small: already rejoined at +0.5 eY"
-    sw_two, sb_two = at(2.0)
-    assert sw_two == pytest.approx(sb_two, rel=1e-6, abs=1e-1), "did not rejoin by +2 eY"
+    r_rev = wrap[len(down) - 1][0] / bare[len(down) - 1][0]
+    assert ratio(-1.25) == pytest.approx(r_rev, rel=1e-12)  # still held
+    assert r_rev < ratio(-0.5) < 1.0 - 1e-2                 # half way: smoothstep, 1 - (1 - r_rev)/2
+    assert ratio(-0.5) == pytest.approx(0.5 * (1.0 + r_rev), rel=1e-9)
+    assert ratio(0.0) == ratio(2.0) == 1.0                  # bare from the crossing on
 
 
 # B4h -- v2 serialization round-trip from a committed RESTRAIGHTEN state.
-def _b7_build_cyclic(mat_fn, n_into_restraighten=8):
+def _b7_build_cyclic(mat_fn, n_into_restraighten=8, n_recompress=0):
     """Compress into buckling then partial-reload so the committed branch is
-    RESTRAIGHTEN, then hand off to the datastore round-trip."""
+    RESTRAIGHTEN (or, with n_recompress, BUCKLING with a carried ratio), then hand
+    off to the datastore round-trip."""
     def f():
         ops.wipe()
         ops.model("basic", "-ndm", 2, "-ndf", 2)
@@ -628,6 +629,9 @@ def _b7_build_cyclic(mat_fn, n_into_restraighten=8):
         ops.analyze(30)
         ops.integrator("DisplacementControl", 2, 1, +0.001)   # partial reload -> RESTRAIGHTEN
         ops.analyze(n_into_restraighten)
+        if n_recompress:
+            ops.integrator("DisplacementControl", 2, 1, -0.001)
+            ops.analyze(n_recompress)
     return f
 
 
@@ -637,7 +641,13 @@ def test_B4h_serialization_roundtrip_restraighten():
                        probe_nodes=[2], ndf=2)
 
 
-# B4e -- consistent-tangent FD on the RESTRAIGHTEN Phase-2 smoothstep branch.
+@pytest.mark.t1
+def test_B4h_serialization_roundtrip_carry():
+    database_roundtrip(_b7_build_cyclic(_wrap_rs(8.0, "c"), n_into_restraighten=20, n_recompress=5),
+                       probe_nodes=[2], ndf=2)
+
+
+# B4e -- consistent-tangent FD in the middle of the straightening window.
 #        The direct harness commits every setStrain, so the FD is done by
 #        PATH-REPLAY: drive the identical committed path, then take the final
 #        single step to e0, e0+d, e0-d from the SAME committed state (the
@@ -648,7 +658,7 @@ def test_B4e_restraighten_tangent_fd():
     lsr = 8.0
     d = 1.0e-7
     L = _Lrs_lambda(lsr)
-    e0 = 0.5 * L                                            # mid Phase-2 (q=0.5), e_cross_rs=0
+    e0 = -0.5 * L                                           # mid window, e_cross_rs=0
     down = [(-0.5 * i) * eY for i in range(0, 51)]          # 0 -> -25 eY (buckled)
     reload_pts = []
     e = -25.0 * eY
@@ -663,13 +673,13 @@ def test_B4e_restraighten_tangent_fd():
     k = s0[1]
     kfd = (sp - sm) / (2.0 * d)
     assert k == pytest.approx(kfd, rel=1e-4, abs=1e-2), (
-        f"RESTRAIGHTEN Phase-2 tangent {k} != FD {kfd} at e0={e0}")
-    # sanity: this point is genuinely inside Phase 2 (raised above bare, q in (0,1))
+        f"RESTRAIGHTEN tangent {k} != FD {kfd} at e0={e0}")
+    # sanity: this point is genuinely inside the window (weaker than bare, in tension)
     sb0 = _drive(_bar_fn, base)[-1][0]
-    assert s0[0] > sb0 + 1e-6
+    assert 0.0 < s0[0] < sb0 - 1.0
 
 
-# B4g -- structural Newton across the reversal + the q=0/q=1 seams: a real Truss
+# B4g -- structural Newton across the reversal + both ends of the window: a real Truss
 #        under DisplacementControl must converge through buckle -> reload.
 def _b4g_run(mat_fn, comp_steps, comp_dU, reload_steps, reload_dU):
     ops.wipe()
@@ -704,13 +714,13 @@ def _b4g_run(mat_fn, comp_steps, comp_dU, reload_steps, reload_dU):
 @pytest.mark.t1
 def test_B4g_structural_newton_seams():
     eY = _FY / _E
-    # compress past onset into buckling, then reload through the crossing (0) and
-    # past e_cross_rs + L_rs (~0.8 eY) so both Phase-2 seams are crossed.
+    # compress past onset into buckling, then reload through the window (-0.8 eY, 0)
+    # and past the crossing.
     f_dm = _b4g_run(_wrap_rs(8.0, "lambda"),
                     comp_steps=60, comp_dU=-0.001,      # -> ~ -28.6 eY
-                    reload_steps=80, reload_dU=+0.0005)  # -> ~ +0.4 eY ... +
+                    reload_steps=130, reload_dU=+0.0005)  # -> ~ +2.4 eY
     assert f_dm == 0, f"DM: Newton failed to converge on {f_dm} step(s)"
     f_ga = _b4g_run(_wrap_ga_rs(8.0, "lambda"),
                     comp_steps=60, comp_dU=-0.001,
-                    reload_steps=80, reload_dU=+0.0005)
+                    reload_steps=130, reload_dU=+0.0005)
     assert f_ga == 0, f"GA: Newton failed to converge on {f_ga} step(s)"

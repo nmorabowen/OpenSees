@@ -41,6 +41,7 @@
 
 #include <MovableObject.h>
 #include <OPS_Stream.h>
+#include <cstdint>
 #include <vector>
 
 class LinearSOESolver;
@@ -63,9 +64,40 @@ class LinearSOE : public MovableObject
     virtual int getStrictSymmetry(void) const { return 0; }
     virtual int setLinks(AnalysisModel &theModel);    
 
-    // pure virtual functions
-    virtual int setSize(Graph &theGraph) =0;    
+    // Ladruno WP-260f2 (Contract #4, ADR-260 §4.5 amendment): incremental NVI
+    // wrapper. Migrated subclasses override doSetSize(Graph&), declare setSize
+    // final, and return supportsMappedScatter() == true. Un-migrated subclasses
+    // keep overriding setSize(Graph&) directly and inherit
+    // supportsMappedScatter() == false.
+    virtual int setSize(Graph &theGraph);
     virtual int getNumEqn(void) const =0;
+
+    // Ladruno WP-260f2 / WP-260f3 (Contract #4, R7-1 / R19-5): process-wide
+    // monotonic generation assigned on every LinearSOE::setSize() (0 before first
+    // setSize), plus opt-in bucket-scatter hooks. Migrated SOEs override
+    // supportsMappedScatter() + locateEntry() + getScatterValuesPtr(); SOEs whose
+    // CSR rows can be scattered concurrently by disjoint row owners also override
+    // supportsParallelScatter() (PARDISOGenLinSOE only; MUMPS stays serial).
+    uint64_t patternGeneration(void) const { return patternGeneration_; }
+    virtual bool supportsMappedScatter(void) const { return false; }
+    virtual bool supportsParallelScatter(void) const { return false; }
+    // Returns 0-based CSR/storage offset into A, -1 if skipped (constrained or
+    // half-stored lower triangle), or -2 if an in-bounds entry has no slot.
+    virtual int32_t locateEntry(int row, int col) const { return -1; }
+    virtual double *getScatterValuesPtr(int &nnzOut, bool &halfStoreOut) {
+      nnzOut = 0;
+      halfStoreOut = false;
+      return nullptr;
+    }
+    virtual bool needsSymmetryCheck(void) const { return false; }
+    virtual void scatterCheckSymmetry(const double *mColMajor, int nr) {
+      (void)mColMajor;
+      (void)nr;
+    }
+    virtual void scatterReportMissing(void) {}
+    // Destroy-notification hook so LadrunoFastScatter drops cached plans in
+    // ~LinearSOE() in addition to the global monotonic generation (R7-1).
+    static void registerDestroyHook(void (*hook)(const LinearSOE *));
     
     virtual int addA(const Matrix &, const ID &, double fact = 1.0) =0;
     virtual int addB(const Vector &, const ID &, double fact = 1.0) =0;    
@@ -112,11 +144,15 @@ class LinearSOE : public MovableObject
     LinearSOESolver *getSolver(void);
     
   protected:
+    // Ladruno WP-260f2 (Contract #4): subclasses opting into mapped scatter
+    // implement doSetSize(Graph&) and keep setSize(Graph&) final.
+    virtual int doSetSize(Graph &theGraph);
     int setSolver(LinearSOESolver &newSolver);	        
     AnalysisModel* theModel;
     
   private:
-    LinearSOESolver *theSolver;    
+    LinearSOESolver *theSolver;
+    uint64_t patternGeneration_;   // Ladruno WP-260f2 (Contract #4 / R7-1)
 };
 
 

@@ -14,3 +14,8 @@ date: 2026-11-01
   25251 on a fine step. It enters no response. Below 1 % of fy it now reports 1.
 - **Fix (WP-219):** a clamped law passes the bare stress and tangent to the branch.
 - **Gate:** `tests/test_ladrunoRebarBuckling_clamp_tangent.py`.
+
+#### Follow-up (WP-1423)
+
+The readout guard is gone. `reduction` is now the state itself, `sigma = r*sigma_bare` with r in [0, 1], not
+a quotient of two stresses, so it has no spike where the bare stress crosses zero.

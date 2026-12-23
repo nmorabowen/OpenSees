@@ -20,9 +20,10 @@ setting the defect needs, the case FAILS loudly rather than xfailing for the wro
 - #1231 / R3 / CR-01, -implex refuses whenever the implicit companion return refuses, although the stress it reports
   is the explicit one. One LadrunoBrick under homogeneous strain: R3's deck (tension ray to omega_t 0.9976, then one
   0.01 step, ``-subIncr refuse``; robustness/implex_element.py) and the checker's (preload to 40 eps_cr at lateral
-  -0.2, then one 0.6 step along x, both sub-increment modes; challenge c4_implex_refusal.py). The precondition is
+  -0.2, then one 0.8 step along x, both sub-increment modes; challenge c4_implex_refusal.py used 0.6, see below). The precondition is
   that Tier-1 refuses the same step (the companion return fails); the pin: the -implex step is not refused and its
-  stress is finite.
+  stress is finite. FIXED by WP-289 (ADR-288: the companion runs at commit and falls back to an explicit commit
+  instead of refusing): now plain regression gates.
 - T-05, the direct tension return refuses at extreme single steps from the virgin state. One LadrunoBrick, lateral
   +0.3, eps_xx 0.14 and 0.17 in one ``algorithm Linear`` step, ``-subIncr refuse``: every trial refuses (10/10 in the
   checker's run; challenge c1_window.py), while 0.10 integrates (the precondition). The pin: the trial integrates.
@@ -149,10 +150,7 @@ def _v2_reversal(ele, extra=()):
     return True, t, t, last
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="V2: Tier-1 Newton fails once omega_t crosses omegaDead 0.998 in compression after "
-                          "tension cracking (-noDead completes); flips when fixed")
-@pytest.mark.parametrize("ele", ["stdBrick", "LadrunoBrick"])
+@pytest.mark.parametrize("ele", ["stdBrick", "LadrunoBrick"])   # WP-299 fixed V2 (ADR-297 D1): no longer xfail
 def test_v2_reversal_through_the_dead_threshold_completes(ele):
     ok, done, steps, last = _v2_reversal(ele, ("-noDead",))
     _require(ok, f"{ele} -noDead completes the reversal path (stopped at step {done} of {steps}, last {last})")
@@ -228,7 +226,10 @@ def _r3_step(mat_args):
 
 def _c4_step(mode, implex):
     """The checker's deck (challenge/c4_implex_refusal.py): 40 Path steps to 40 eps_cr along (1, -0.2, -0.2), then one
-    step of 0.6 along x. Returns (rc of the wild step, GP1 stress after it)."""
+    step of 0.8 along x. Returns (rc of the wild step, GP1 stress after it).
+    WP-295: the checker's 0.6 is a knife-edge in `deterministic` mode: scanning 0.30..1.00 by 0.02, Tier-1 refuses at
+    scattered step sizes (ladruno ....R.RRRR.....RRRRR.RRRRRRRRRRRRRRR, the SD eigensolver .....RRR.R......R.RR.RRRRRRRRRRRRR..)
+    and 0.6 integrates under SD. Both kernels refuse throughout 0.72..0.96 (`refuse` mode everywhere), so 0.8."""
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     for t, c in _CUBE.items():
@@ -238,7 +239,7 @@ def _c4_step(mode, implex):
     ops.element("LadrunoBrick", 1, *range(1, 9), 1)
     npre = 40
     e0 = (40.0 * _ECR, -0.2 * 40.0 * _ECR, -0.2 * 40.0 * _ECR)
-    e1 = (e0[0] + 0.6, e0[1], e0[2])
+    e1 = (e0[0] + 0.8, e0[1], e0[2])
     tag = 0
     for i, c in _CUBE.items():
         for d in range(3):
@@ -260,13 +261,6 @@ def _c4_step(mode, implex):
     return rc, list(ops.eleResponse(1, "material", 1, "stress"))
 
 
-_XFAIL_1231 = pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="#1231/R3/CR-01: -implex refuses the trial whenever the implicit companion return refuses, though the "
-           "stress it reports is the explicit one; flips when fixed")
-
-
-@_XFAIL_1231
 def test_1231_r3_implex_step_is_not_refused_by_its_companion():
     rc_t1, _, _ = _r3_step(["-gcLegacy", "-subIncr", "refuse"])
     _require(rc_t1 != 0, f"Tier-1 refuses R3's 0.01 step (the companion return fails there; rc {rc_t1})")
@@ -276,13 +270,21 @@ def test_1231_r3_implex_step_is_not_refused_by_its_companion():
     assert all(math.isfinite(s) for s in sig), f"-implex stress after the step is not finite: {sig}"
 
 
-@_XFAIL_1231
-@pytest.mark.parametrize("mode", ["refuse", "deterministic"])
+@pytest.mark.parametrize("mode", ["refuse", "deterministic"])          # WP-289 fixed #1231: no longer xfail
 def test_1231_c4_implex_wild_step_is_not_refused_by_its_companion(mode):
-    rc_t1, _ = _c4_step(mode, implex=False)
-    _require(rc_t1 != 0, f"Tier-1 refuses the 0.6 step from 40 eps_cr ({mode}; rc {rc_t1})")
+    rc_t1, sig_t1 = _c4_step(mode, implex=False)
+    if mode == "deterministic":
+        # WP-312: the hardening return's round-off floor (kernel hardTolF/hardTolK) made Tier-1 itself integrate this step
+        # (and the whole 0.30..1.00 scan the WP-295 note above records as scattered refusals): the sub-incremented return
+        # reaches kappa_p ~7e5, where the absolute 1e-11 yield test was below the rounding noise of qh2^2 ~5e7. So the
+        # companion no longer fails here; pin the fix (Tier-1 integrates to a fully open crack) and still require -implex.
+        assert rc_t1 == 0, f"Tier-1 (deterministic) refused the 0.8 step from 40 eps_cr again (rc {rc_t1})"
+        assert all(math.isfinite(x) for x in sig_t1) and 0.0 <= sig_t1[0] < 0.05 * _FT, \
+            f"Tier-1 stress after the 0.8 step is not a fully open crack: {sig_t1}"
+    else:
+        _require(rc_t1 != 0, f"Tier-1 refuses the 0.8 step from 40 eps_cr ({mode}; rc {rc_t1})")
     rc, sig = _c4_step(mode, implex=True)
-    assert rc == 0, f"-implex ({mode}) refused the 0.6 step from 40 eps_cr (rc {rc})"
+    assert rc == 0, f"-implex ({mode}) refused the 0.8 step from 40 eps_cr (rc {rc})"
     assert all(math.isfinite(s) for s in sig), f"-implex stress after the step is not finite: {sig}"
 
 

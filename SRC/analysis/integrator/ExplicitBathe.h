@@ -397,6 +397,7 @@ private:
     bool massCacheNoted;
     bool commitSolveState;
     bool commitSolveStateNoted;
+    bool aemCflRefused = false; // Round 21 R21-5 / Round 23 R23-1 refusal latch
 };
 
 #endif

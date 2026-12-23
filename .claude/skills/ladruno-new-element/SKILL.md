@@ -89,6 +89,12 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
 
 ## Frame & beam-column elements (`LadrunoDispBeamColumn`, `LadrunoForceBeamColumn`, `LadrunoIMKBeam`)
 
+- [ ] **A local Newton inside the element (hinge, section) must not trust a material tangent alone.**
+      Judge each step by stress calls (line search), and fail `update()` (return < 0) when it does
+      not converge; never return the last iterate. Test the element with coarse steps and with
+      every DOF prescribed, where no global iteration can hide the local state. Quirks:
+      "`LadrunoIMKBeam` frame needs KrylovNewton / line-search recovery at hinge unloading",
+      "`Bilin` reports the hardening slope as its tangent on the step whose moment crosses zero".
 - [ ] **Crack-band `-lch` regularization (`FB-8`):** `getCharacteristicLength(int ip)` must return
       the explicit `-lch $lch` value when `lchOverride > 0`, falling back to `w_ip * L` only when
       unset — and the parser must try `OPS_GetDoubleInput` before `OPS_GetString` so numeric `float`

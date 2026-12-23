@@ -113,3 +113,11 @@ date: 2026-11-14
   recovered, 1 with the last stage torn) and 0 in 400 with a reset every 10 (up to 380 stages;
   50 refused, 50 recovered, 2 torn). Same on the first build (1d64d529e).
 - Learned 2026-11-15 (WP-232h).
+
+#### Follow-up (WP-1342, #1342): on Linux a kill can still tear a block under SWMR
+
+- "SWMR recovers every completed output" holds between HDF5's writes, which is where the replay
+  model kills, and on Windows, where `kill_stress.py` ran. On Linux a SIGKILL inside a write that
+  crosses a page tears that block: about 1 kill in 100 (#1406). The reader rule mends it on a
+  copy since WP-1406 (232a §2.5 step 4). See quirk
+  `WP-1342-hdf5-swmr-read-of-a-torn-block-never-returns`.

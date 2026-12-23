@@ -294,6 +294,82 @@ def check(path):
 ROOT_LINKS = 1024
 
 
+# ---------------------------------------------------------------- a write cut short (WP-1406)
+# On Linux a SIGKILL can stop a write at a page boundary (#1406): the bytes before the cut are
+# new, the rest is what the file held. ``--tear page`` checks that image for every page
+# boundary inside every write. ``--tear any`` cuts N sampled writes at a random byte, mostly
+# between bytes the write changes, so that no field's alignment to a page is left to chance;
+# ``--tear every`` cuts at every changed byte of every metadata block rewritten in place (for
+# short windows). There the reader is told the cut, as the page boundary tells it in a file.
+
+def write_kind(data):
+    """What a write holds: a metadata signature (its first block's), else 'raw'."""
+    sig = bytes(data[:4])
+    return sig.decode() if sig in (b"OHDR", b"OCHK", b"EAHD", b"EAIB", b"EASB", b"EADB") else "raw"
+
+
+class Tearer:
+    """The cuts to check for each write of ``log``, by --tear / --tear-n / --tear-seed."""
+
+    def __init__(self, a, log, start=0):
+        import random
+        self.how, self.rng = a.tear, random.Random(a.tear_seed)
+        self.mended = collections.Counter()
+        self.chosen = None
+        self.shard, self.of = (int(x) for x in a.tear_shard.split("/"))
+        self.n = 0
+        if self.how:
+            mc.lf.SWMR_READ_ATTEMPTS = 1                # no writer will complete the block
+        if self.how == "any":
+            by_kind = collections.defaultdict(list)
+            for i, e in enumerate(log):
+                if i >= start and e[0] == "w" and e[1] > 0:     # never the 48-byte superblock
+                    by_kind[write_kind(e[2])].append(i)
+            share = a.tear_n // max(1, len(by_kind))
+            self.chosen = {i for ops in by_kind.values()
+                           for i in self.rng.sample(ops, min(share, len(ops)))}
+
+    def images(self, i, e, image):
+        """(cut, the file) for write ``e`` = log[i] stopped at each cut; ``image``: before it."""
+        if not self.how or e[0] != "w":
+            return
+        _, off, data = e
+        end = off + len(data)
+        if self.how == "page":
+            cuts = range((off // 4096 + 1) * 4096, end, 4096)
+        elif len(data) > 1 and (self.how == "every" or i in self.chosen):
+            old = bytes(image[off:end]).ljust(len(data), b"\0")
+            changed = [j for j in range(len(data) - 1) if old[j] != data[j]]
+            if self.how == "every":
+                cuts = [off + j + 1 for j in changed
+                        if off and write_kind(data) != "raw" and old[:4] == data[:4]]
+            else:
+                cuts = [off + 1 + (self.rng.choice(changed) if changed
+                                   else self.rng.randrange(len(data) - 1))]
+        else:
+            return
+        for cut in cuts:
+            self.n += 1
+            if self.n % self.of != self.shard:
+                continue
+            if self.how != "page":
+                mc.lf._cuts = lambda lo, hi, c=cut: [c] if lo < c < hi else []
+            img = image + bytes(max(0, cut - len(image)))
+            img[off:cut] = data[:cut - off]
+            yield cut, img
+
+
+def tear_args(ap):
+    ap.add_argument("--tear", choices=("page", "any", "every"), default=None,
+                    help="check the writes cut short instead of the kill points between them "
+                         "(WP-1406): at every page boundary, at sampled random bytes, or at "
+                         "every changed byte of the metadata blocks rewritten in place")
+    ap.add_argument("--tear-n", type=int, default=1500, help="with --tear any: writes to cut")
+    ap.add_argument("--tear-seed", type=int, default=0)
+    ap.add_argument("--tear-shard", default="0/1",
+                    help="k/n: check every n-th cut only, so that n runs in parallel check them all")
+
+
 def _stage_rows(k):
     """Output k's position etc. (global output index: every stage's rows differ)."""
     return {name: rows(k, nc) for name, nc in FIELDS}
@@ -439,7 +515,7 @@ def _check_one_stage(st, k0, n_must, n_max):
     return "OK", n, ""
 
 
-def check_resets(path, phase, stages, flags=None):
+def check_resets(path, phase, stages, flags=None, mended=None):
     """stages: [[name, k0, n_written, n_committed]] in order. Returns (status, detail).
 
     OK / OK+REPAIRED: every stage reads, every earlier stage keeps all its outputs, the
@@ -448,6 +524,7 @@ def check_resets(path, phase, stages, flags=None):
     EARLIER_LOST: the root or an EARLIER stage does not read (the #1085 failure).
     OPEN_FAIL / READ_FAIL / LOST / MISMATCH: other bad outcomes. NO_FILE: nothing
     committed yet and nothing opens."""
+    mended = collections.Counter() if mended is None else mended
     if flags is None:
         flags = {"layout": 0x01, "armed": 0x05, "closing": 0x05, "closed": 0x00}[phase]
     try:
@@ -458,7 +535,7 @@ def check_resets(path, phase, stages, flags=None):
     try:
         f = mc.open_particle_file(path)
     except mc.StageLayoutKilledError:
-        mc.lf.repair_copy(path, path + ".rep")
+        mended[mc.lf.repair_copy(path, path + ".rep")] += 1
         repaired = True
         try:
             f = h5py.File(path + ".rep", "r")
@@ -476,7 +553,9 @@ def check_resets(path, phase, stages, flags=None):
             return "EARLIER_LOST", "root: " + str(e).splitlines()[0][:140]
         for i, (name, k0, n_written, n_committed) in enumerate(stages):
             last = i == len(stages) - 1
-            layout_of_last = last and (phase == "layout" or repaired) and n_committed == 0
+            # (a 0x05 file repaired for a torn block: every stage must read)
+            layout_of_last = (last and (phase == "layout" or repaired) and flags != 0x05
+                              and n_committed == 0)
             if name not in names:
                 if layout_of_last:
                     return "TORN_LAYOUT", f"{name} not linked yet"
@@ -493,6 +572,16 @@ def check_resets(path, phase, stages, flags=None):
             if status != "OK":
                 return status + suffix, f"{name}: {detail}"
     return "OK" + suffix, ""
+
+
+def _by_kind(mended):
+    """'index header of /MODEL_STAGE[0]/...' counted per kind and dataset / group name."""
+    out = collections.Counter()
+    for what, c in mended.items():
+        kind, _, name = (what or "nothing").partition(" of ")
+        leaf = name.rsplit("/", 1)[-1].split("[")[0].rstrip("0123456789")
+        out[f"{kind} ({leaf or 'root'})" if what else kind] += c
+    return out
 
 
 def replay_resets(a):
@@ -512,7 +601,33 @@ def replay_resets(a):
     stats = collections.Counter()
     by_region = collections.Counter()
     fails = []
+    tear = Tearer(a, log)
+
+    def check_one(img, i, cut=None):
+        snap = [list(s) for s in stages]
+        with open(path, "wb") as fh:
+            fh.write(img)
+        status, detail = check_resets(path, phase, snap, mended=tear.mended)
+        if phase == "layout" and cut is None:
+            # sec2 writes WRITE_ACCESS lazily: the image may still carry 0x00 (a plain open)
+            with open(path, "wb") as fh:
+                fh.write(img)
+            s2, d2 = check_resets(path, phase, snap, flags=0x00)
+            if not s2.startswith("OK") and (status.startswith("OK") or s2 != "TORN_LAYOUT"):
+                status, detail = s2 + "(0x00)", d2
+        stats[status] += 1
+        by_region[(region, phase, status)] += 1
+        # TORN_LAYOUT(0x00): the last stage torn after a PLAIN open (lazy WRITE_ACCESS);
+        # as acceptable as after the step-3 repair: it holds no committed output
+        good = status.startswith("OK") or status.split("(")[0] in ("NO_FILE", "TORN_LAYOUT")
+        if not good:
+            at = "" if cut is None else f"write {write_kind(log[i][2])}@{log[i][1]} cut at {cut}: "
+            fails.append((i, len(stages) - 1, region, phase, status, at + detail))
+
     for i, e in enumerate(log):
+        if started:
+            for cut, img in tear.images(i, e, image):
+                check_one(img, i, cut)
         if e[0] == "m":
             lab = e[1]
             if lab.startswith("phase:"):
@@ -546,27 +661,13 @@ def replay_resets(a):
                 del image[size:]
             else:
                 image.extend(b"\0" * (size - len(image)))
-        if not started:
-            continue
-        snap = [list(s) for s in stages]
-        with open(path, "wb") as fh:
-            fh.write(image)
-        status, detail = check_resets(path, phase, snap)
-        if phase == "layout":
-            # sec2 writes WRITE_ACCESS lazily: the image may still carry 0x00 (a plain open)
-            with open(path, "wb") as fh:
-                fh.write(image)
-            s2, d2 = check_resets(path, phase, snap, flags=0x00)
-            if not s2.startswith("OK") and (status.startswith("OK") or s2 != "TORN_LAYOUT"):
-                status, detail = s2 + "(0x00)", d2
-        stats[status] += 1
-        by_region[(region, phase, status)] += 1
-        # TORN_LAYOUT(0x00): the last stage torn after a PLAIN open (lazy WRITE_ACCESS);
-        # as acceptable as after the step-3 repair: it holds no committed output
-        good = status.startswith("OK") or status.split("(")[0] in ("NO_FILE", "TORN_LAYOUT")
-        if not good:
-            fails.append((i, len(stages) - 1, region, phase, status, detail))
+        if started and not a.tear:
+            check_one(image, i)
     print("kill points checked:", sum(stats.values()), dict(stats))
+    if tear.mended:
+        print("recovered copies, by what the repair mended:")
+        for kind, c in sorted(_by_kind(tear.mended).items()):
+            print(f"  {kind:24s} {c}")
     print("by region (the mark before the kill point) / sec2 phase / status:")
     for (reg, ph, status), c in sorted(by_region.items()):
         print(f"  {reg:9s} {ph:8s} {status:22s} {c}")
@@ -595,7 +696,10 @@ def main():
     ap.add_argument("--no-presize", dest="presize", action="store_false",
                     help="with --resets: the writer before WP-232h (root header not presized, "
                          "no flush after the reset's reopen)")
+    tear_args(ap)
     a = ap.parse_args()
+    if a.tear and not a.resets:
+        ap.error("--tear needs --resets N (N >= --outputs: one stage)")
     if a.resets:
         return replay_resets(a)
 

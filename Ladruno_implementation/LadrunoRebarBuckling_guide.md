@@ -36,7 +36,7 @@ test matrix.
 2. The wrapper idea
 3. Theory — Dhakal–Maekawa (`-model dm`)
 4. Theory — Gomes–Appleton (`-model ga`)
-5. Cyclic re-straightening (v2)
+5. Cyclic re-straightening
 6. Consistent tangent
 7. Command syntax and examples
 8. Recording and parameters
@@ -129,39 +129,42 @@ reduction` (`-reduction`). `r = 1 ⇒ no buckling`; `r = 0 ⇒ full GA`. GA need
 **no `-fy`**. (Faithful quirk: upstream shadows its `beta`/`gama` with hardcoded
 locals, so the GABuck `beta` argument is dead — reproduced.)
 
-## 5. Cyclic re-straightening (v2)
+## 5. Cyclic re-straightening
 
-When a buckled bar is unloaded and reloaded in tension it **straightens** before
-it can carry full load — the buckling reduction recovers back to the bare curve
-over a finite tension-side strain span. The wrapper models this with a
-`{PASS, BUCKLING, RESTRAIGHTEN}` committed-latch state machine over the buckling
-**raise** `g = σ − σ_bare ≥ 0` (buckling reduces the compressive magnitude, i.e.
-raises σ toward 0):
+A buckled bar is a bowed bar. When it is pulled back it has to straighten first, and until it has, the bow
+limits its tension as it limited its compression. So the average stress climbs to the bare curve **from
+below**, and is bare again when the average strain is back where the bar was last straight. The wrapper
+carries one number through the cycle, the ratio to the bare bar:
 
 ```
-σ = σ_bare + g ,        g ∈ [0, g_law] ,    g_law = σ_v1 − σ_bare
+σ = r · σ_bare ,        r ∈ [0, 1]   on every branch
 ```
 
-- **BUCKLING** = exactly the monotonic law above (`g = g_law`), so a monotonic
-  history is bit-identical to the no-cyclic behaviour.
-- On reversal the raise `g` is **held** on the compression side, then **decayed
-  to 0** over the span `L_rs` with a smoothstep `B(q) = 1 − (3q²−2q³)`
-  (C1-clean), tracking the live `σ_bare`, and rejoins the bare curve.
-- A partial reload followed by re-compression re-enters BUCKLING
-  **C0-continuously** (a strain-based smoothstep carry of the residual raise back
-  onto the deepest-bow envelope) — no stress jump.
+**In tension the wrapper never returns more than the bare bar.** (Until WP-1423 it did: up to 1.75 times
+the bare stress at s/d 10. See ADR 14 §10; rerun anything made with an older build, `-lsr > 0`, and a
+buckled bar that went back into tension.)
+
+- **BUCKLING** is exactly the monotonic law above, so a monotonic history has the same bits as before.
+- **RESTRAIGHTEN**, on a reload: `r` is held at its value at the reversal, `r_rev`, and then climbs to 1 over
+  the span `L_rs` that **ends** at the crossing strain `e_cross = ε_max − σ_max/E`:
+  `1 − r = (1 − r_rev)·B(x)`, `x = (ε − e_start)/(e_cross − e_start)`, `e_start = max(e_rev, e_cross − L_rs)`,
+  `B(x) = 1 − 3x² + 2x³` (rescaled so that `r = r_rev` at the reversal).
+- **Re-compression** before the bar is straight blends from the ratio reached back to the law, which holds
+  again at the deepest bow. There is no stress jump at any of these changes.
 
 **The span `L_rs`** is set by `-restraighten`:
-- `-restraighten c <value>` (default, `c=1.0`): `L_rs = max(c·|e_rev − e_cross_rs|, ε_y)`.
+- `-restraighten c <value>` (default, `c=1.0`): `L_rs = max(c·|e_rev − e_cross|, ε_y)`. With `c = 1` the
+  bar recovers over the whole way back; with `c = 0.5` it stays weak over the first half.
 - `-restraighten lambda`: `L_rs = f(λ)·ε_y`, `f(λ) = 0.5 + 0.10·max(0, λ−5)`,
-  clamped to `[0.5, 6]·ε_y`.
+  clamped to `[0.5, 6]·ε_y`: the bar stays weak until just before the crossing.
 
-> Practical note: with the default `c=1` and a virgin bar (`e_cross_rs≈0`) a deep
-> buckle gives a very long `L_rs` (≈ the whole compressive excursion). For most
-> cyclic work `-restraighten lambda` is the better-scaled default. The exact
-> shape/`f(λ)` are physically motivated but not yet fit to the Dhakal–Maekawa
-> 2002 cyclic companion — both forms are exposed precisely so they can be
-> calibrated.
+> Practical note: against a refined model of the bar (20 corotational fiber elements), `-model dm` is
+> closest with `c 0.5` or `lambda`, and the default `c 1` recovers a little early. For `-model ga`, `c 1` is
+> closest up to s/d 10 and `c 0.5` at 15. The numbers are in ADR 14 §10.4 and
+> `adr14_refined_bar/refined_bar.py` reproduces them. Neither form is fitted to tests.
+
+> One exception to "same bits as before": `-model ga` at s/d of about 12 or more, after a large tensile
+> strain, used to exceed the bare bar in tension even before the first reversal. It is now held to it.
 
 ## 6. Consistent tangent
 
@@ -169,10 +172,10 @@ The tangent is **analytic** (improving on `ReinforcingSteel`, which
 finite-differences it):
 - **DM monotonic:** `dσ/dε = r·k_bare + σ_bare·(∂r/∂ε)` (closed-form `∂r/∂ε` per
   branch; the deep-branch floor gives a flat residual ⇒ near-zero tangent).
-- **GA monotonic:** hybrid `ρ·k_bare + (∂σ/∂factor)·factor'`, with `factor'` from
-  a cheap closed-form central FD of the scalar `factor` (no material probe).
-- **RESTRAIGHTEN Phase 2:** `dσ/dε = k_bare + h_rev·B'(q)/L_rs` (C1-clean at both
-  seams).
+- **GA monotonic:** `ρ·k_bare + (∂σ/∂factor)·factor'`, with `factor'` from one dual-number pass
+  (`LadrunoRebarBucklingKernel.h`).
+- **RESTRAIGHTEN and the carry:** the product rule on `σ = r·σ_bare`, with `dr/dε` from the same dual pass.
+  There is a kink in the tangent at a reversal, as in any hysteretic steel.
 
 ## 7. Command syntax and examples
 
@@ -212,7 +215,7 @@ ops.fiber(y, z, A_bar, 2)        # inside a fiber section
 
 **Recordable responses** (`-G`/`eleResponse … material … <resp>`):
 `stress`, `strain`, `tangent`, `stressStrain`, and `reduction` (alias
-`buckling`) — the effective reduction `σ/σ_bare`. Unrecognised responses are
+`buckling`) — the ratio `r = σ/σ_bare`, always in `[0, 1]`. Unrecognised responses are
 forwarded to the wrapped bar, so core quantities (`plasticStrain`, `backStress`,
 …) remain reachable through the wrapper.
 
@@ -225,15 +228,22 @@ Because it is a wrapper, it composes: `Fatigue ∘ RebarBuckling ∘ {J2|Steel02
 The buckling reduction propagates through an outer `Fatigue` layer, and Fatigue's
 `-min`/`-max` rupture triggers on the *buckled* response (verified, test B6).
 Serialization (`sendSelf`/`recvSelf`) carries the wrapper state **and** the
-nested wrapped material via the broker (test B7 / B4h).
+nested wrapped material via the broker (test B7 / B4h). The state changed meaning in WP-1423, so a
+database saved by an older build is refused with a message.
 
 ## 10. Verification & validation
 
-- **Material battery** (`tests/test_ladrunoRebarBuckling_material.py`, 29):
+- **Tension bound** (`tests/test_ladrunoRebarBuckling_tension_bound.py`): never above the bare bar in
+  tension, on symmetric cycles and random histories, for both laws and both span options; continuity and
+  finite-difference tangent on every branch; the values before the first reversal; an RC section whose peak
+  moment may not exceed the one with bare bars.
+- **Refined bar** (`Ladruno_implementation/adr14_refined_bar/refined_bar.py`): the wrapper against
+  20 corotational fiber elements with an L/1000 bow. Informational, not a gate.
+- **Material battery** (`tests/test_ladrunoRebarBuckling_material.py`):
   identity gate (B0), pre-onset pass-through (B1), DM/GA formula-port oracles
   (B2/B2b/GA2), slenderness & reduction trends (B3/GA3), consistent-tangent FD
-  (B5/GA5/B4e), composition (B6), serialization round-trip (B7/B4h), and the v2
-  cyclic battery (B4a reduce-to-v1, B4b rejoin, B4c hold-raise, B4d Phase-2
+  (B5/GA5/B4e), composition (B6), serialization round-trip (B7/B4h), and the
+  cyclic battery (B4a reduce-to-v1, B4b rejoin, B4c held ratio, B4d window
   bracket, B4f C0 re-entry, B4-GA law-agnostic, B4g structural Newton, B4i `L_rs`
   floor).
 - **Fiber-section integration** (`tests/test_ladrunoRebarBuckling_section.py`, 3):
@@ -247,9 +257,8 @@ nested wrapped material via the broker (test B7 / B4h).
   fiber-section elements this is usually acceptable (it is the section average),
   but the same regularization caveat as other softening materials applies; use
   adaptive step-cutting (and IMPL-EX where available) for robustness.
-- **Calibration deferred.** The cyclic span/shape (`L_rs`, smoothstep) are
-  physically scaled but not yet fit to the DM 2002 cyclic companion;
-  `-restraighten` exposes both span forms for calibration.
+- **Not calibrated on tests.** The span and the smoothstep are checked against a refined bar model, not
+  fitted to the DM 2002 cyclic companion or to bar tests; `-restraighten` exposes both span forms for that.
 - **`-E` must match the wrapped bar's modulus** and **DM requires `-fy`.**
 - **Not** plate buckling, **not** global member buckling (see §1).
 
@@ -259,6 +268,8 @@ nested wrapped material via the broker (test B7 / B4h).
   including buckling.* J. Struct. Eng. 128(9), 1139–1147 (+ the cyclic companion).
 - Gomes, A. & Appleton, J. (1997). *Nonlinear cyclic stress–strain relationship
   of reinforcing bars including buckling.* Eng. Struct. 19(10).
+- Bosco, M., Floridia, A., Panarelli, D. & Rossi, P.P. (2025). *Engineering Structures* 323, 119293 —
+  the refined bar model and the reload behaviour behind §5.
 - OpenSees `ReinforcingSteel` (`Buckled_stress_Dhakal` / `_Gomes`) — the ported
   formulae.
 - ADR: [[14_ladruno_rebar_buckling_adr]].
