@@ -706,6 +706,7 @@ initopensees(void)
 "        • LadrunoHS -tension rankine — principal-stress cutoff (WP-310 G05)\n"
 "        • LadrunoHS phi 0 — Undrained B / su branch, no cap (WP-310 G13)\n"
 "        • LadrunoSANISAND — SAS-ME (IntScheme 129) -dualTangent on, exact substep-chain tangent (WP-286)\n"
+"        • LadrunoSANISAND — -dualFreezeStep diagnostic, frozen substep size (WP-311)\n"
 "        • ladrunoActivate — element birth/death, sparsity kept, Pardiso reuse (WP-296)\n"
 "\n";
         // FEATURES-END
