@@ -50,11 +50,93 @@ of 0.002 m. A point the reference does not reach is reported as "no reference", 
 1e6, so s and g (2e-5 to 5e-5) are differences of displacements of 0.1 to 0.2: round-off alone is 1e-12
 to 2.3e-12 of them. The band stays 1e-12 for every field; for s, g, t and λ `state_check` also admits
 4 eps max|u| (times K for t and λ), which decides only there. In `CROSSING` (K = 1e4) that floor lies
-below the band.
+below the band. (Accepted and measured: §0b.)
 
 **N6, clause 1, where Σ_FE is round-off (R10).** Such a step is listed and not judged only if the
 residual is round-off of the individual tie forces too. A missing side is far above that and is a
 miss.
+
+## 0b. Amendment after the first build: two round-off floors (2026-12-23)
+
+No band changed. Every number here was measured on the Windows build of `6ed69182f` (Pardiso; N8
+with UmfPack).
+
+**N2's solver tolerance is 1e-10 (absolute); the registered 1e-14 lies below round-off.** With 1e-14 no
+step is accepted: the residual stops at 4.2e-11 (`linear`, matching) and 3.1e-11 (`bspline2`, offset).
+The seam is not the cause. The soil alone, with no FE and no tie, stops at 1.8e-11 to 2.6e-11 in both
+bases and both kinematics. Its particles are strained by about 1e-8, and F = 1 + 1e-8 is stored to
+2.2e-16, so a stress carries M·2.2e-16 = 3e-11 kPa of round-off (M = 1.35e5 kPa, the constrained
+modulus). The new tolerance decides nothing else: the four gated runs give the same errors, to three
+digits, with 3e-11, 1e-10, 1e-9 and 1e-8, and 1e-10 is 2e-7 of a nodal load p·h. UmfPack on one thread
+and Pardiso on twelve give them too.
+
+| N2 run, max \|σ_yy + p\| / p after step | 1 | 2 | 3 | 4 (gate) | Band | |
+|---|---|---|---|---|---|---|
+| `linear`, matching | 1.8e-8 | 2.7e-8 | 3.3e-8 | **3.3e-8** | 1e-6 | pass |
+| `linear`, offset | 1.8e-8 | 2.7e-8 | 3.3e-8 | **3.3e-8** | 1e-6 | pass |
+| `bspline2`, matching | 2.7e-4 | 1.1e-7 | 7.8e-8 | **7.8e-8** | 1e-6 | pass |
+| `bspline2`, offset | 3.7e-4 | 7.4e-7 | 5.7e-8 | **5.7e-8** | 1e-6 | pass |
+| `linear`, non-nested (reported, R2) | 0.135 | 0.135 | 0.135 | 0.135 | none | |
+| `linear`, matching, penalty (reported, R1) | 1.8e-8 | 2.7e-8 | 3.3e-8 | 3.3e-8 | none | |
+
+Two statements of the N2 section do not hold. The error cannot fall below 1e-12: its floor is
+3e-11 / p = 3e-8. And the penalty row is not a miss. Under `linear`, `-k auto` gives the end ties half the
+K of the others (5.4e7 against 1.08e8), as they carry half the force, so the penalty gap is uniform and
+strains nothing. R1 needs one K for every tie: with `-k 1.08e8` penalty misses (1.8e-4 at every step)
+and `al` brings it to 5.7e-8. So the two `linear` rows do not test the carry of λ in N2; the two
+`bspline2` rows do (matching under penalty: 2.7e-4 at every step).
+
+**No other deck asks for less than its own floor.** Each was run with a tolerance it cannot meet, at its
+first two steps and its last one, and the norm at which it stalls was read (the largest over the second
+half of the iterations). N2 stays the tightest: forced through 25 iterations its norm wanders up to
+1.2e-10, but the first iterate is at 1.3e-11 to 3.0e-11 (5.9e-11 in the non-nested run), so every step is
+accepted at once.
+
+| Decks | Test and tolerance | Stalls at | Tolerance / stall |
+|---|---|---|---|
+| N2, six runs | `NormUnbalance` 1e-10 | 1.2e-10; first iterate 5.9e-11 | 0.8; 1.7 |
+| N13, small copy | `NormUnbalance` 3.9e-10 | 9.8e-11 | 4 |
+| N0 (ii), `carry` | `NormDispIncr` 1e-14 | 1.2e-15 | 8 |
+| N5b′ / N5c′ seam, h = 1 and 0.5 | `NormUnbalance` 1e-8 | 6.3e-10 | 16 |
+| N4-Q, three rungs; N4-T | `NormUnbalance` 1e-8 | 4.2e-10 | 24 |
+| N5a FE, five rungs | `NormUnbalance` 1e-8 | 4.2e-10 | 24 |
+| N13, born after | `NormUnbalance` 2.4e-8 | 1.0e-9 | 24 |
+| N7, six runs | `NormUnbalance` 1e-6 | 3.5e-8 | 29 |
+| N5a seam, three rungs | `NormUnbalance` 1e-8 | 3.3e-10 | 31 |
+| N0 (i-b), `carry_3d` | `NormDispIncr` 1e-13 | 2.0e-15 | 50 |
+| N4 FE, four rungs | `NormUnbalance` 1e-6 | 2.1e-9 | 470 |
+| N5b′ / N5c′ FE, h = 1, 0.5 (free head also 1/3) | `NormUnbalance` 1e-8 | 1.0e-11 | 990 |
+| N8 r2, stage 1, steps 1 and 2 | `NormUnbalance` 1e-6 | 4.4e-10 | 2 300 |
+| N4-G, three rungs | `NormUnbalance` 1.6e-6 | 6.9e-10 | 2 300 |
+| N3, frequency; pulse under `bspline2`, and the first step at h = 0.25 of the others | `NormDispIncr` 1e-14 | 1.9e-19 | 5e4 |
+
+Not measured: N5b′ / N5c′ seam at h = 1/3, N5c′ FE at h = 1/3, N8's stage 2 and r3.
+
+**N0 (ii) with `-k auto`: the round-off floor is accepted, and this much of it is used.** The floor is
+4 eps·max|u| for s and g, and K times that for t and λ. Of all fields of all steps, one needs it: g at step
+2 of `BAR`, under both enforcements. The table gives each field at its worst step, relative to its size.
+
+| `BAR`, K = 9.375e5, both enforcements | Error | Relative | 1e-12 of the field | Floor | Floor used |
+|---|---|---|---|---|---|
+| g, step 2 (the one that needs it) | 2.8e-17 m | 1.56e-12 | 1.8e-17 m | 2.0e-16 m | 14 % |
+| g, other steps | 2.8e-17 m | 5.2e-13 | 5.3e-17 m | 4.0e-16 m | 7 % |
+| s | 1.4e-17 m | 7.8e-13 | 1.8e-17 m | 2.0e-16 m | 7 % |
+| t | 1.3e-11 kN | 3.9e-13 | 3.3e-11 kN | 1.3e-10 kN | 10 % |
+| λ (`al`) | 1.3e-11 kN | 3.9e-13 | 3.3e-11 kN | 1.3e-10 kN | 10 % |
+
+In every other N0 case 1e-12 decides alone. `state_check` now admits the floor only for a `-k auto` layout
+(before, it offered it to `CROSSING` too, where it was never needed: the worst field there is at
+1.2e-13). The 3D carried-state check had 1e-10 for the gap and 1e-9 for the load balance; both are 1e-12
+now, and the build gives 2.9e-15 and 2.8e-16.
+
+**A run that stops is a miss with the engine's reason**, in every gate, on the reference side too, whatever
+it recorded before it stopped. Before, N2 ended in an IndexError, and N2 and N3's pulse could judge the
+state of another step as if it were the last one. Two rows keep their own rule: N8 is judged at its
+points (one the reference did not reach is not judged), and N6's first clause on the steps that ran
+(none: "incomplete"). A record is run again when its deck has changed, not only when the build has.
+
+**The automatic suite now holds a must-kill test for each N11 mutant** (`must_kill` in
+`Ladruno_scripts/mutation_gate.py`): N7's, N6's, N0's and N13's. No mutant build has run them yet.
 
 ## 0. Round 2: the rulings, what the frozen interface settles, and what was measured
 
@@ -211,8 +293,10 @@ h/3 (non-matching)."
   Penalty alone cannot reach 1e-6 (risk R1). The other FE nodes are named in a `-free` row if
   N-K4 counts them as inside the particles (spec question S8).
 - **Staging.** 1 load step + 3 hold steps, dt = 1. Each Uzawa update shrinks the gap by about
-  E/K ≈ 1e-3, so the error falls from ~5e-4 to below 1e-12 by the last hold step.
+  E/K ≈ 1e-3, so the error falls from ~5e-4 to below 1e-12 by the last hold step. (Its floor is
+  3e-8: §0b.)
 - **Analysis.** `constraints Plain`, `test NormUnbalance 1e-14 25` (absolute, ~1e-10 p·h), Newton.
+  **Amended 2026-12-23: the tolerance is 1e-10 (§0b).**
   Particles 128. Runs: 2 bases × 2 meshes = 4, under 10 s each, box.
 - **Reference.** The closed form: σ_yy = −p in every particle and FE Gauss point.
 - **Measured.** σ_yy from `mpm particleData sig` (every particle) and from `eleResponse <quad>
@@ -220,7 +304,8 @@ h/3 (non-matching)."
   max |σ_yy + p| / p ≤ 1e-6. Reported: the same after the load step alone, and σ_xx against
   ν/(1−ν)·σ_yy on each side.
 - **Reported, not gated:** the non-nested offset run (FE spacing 2h/3, `linear`) and the matching
-  run under default penalty (`-enforce penalty`), the two expected misses of R1 and R2.
+  run under default penalty (`-enforce penalty`), the two expected misses of R1 and R2. (Under
+  `-k auto` the penalty run does not miss: §0b.)
 
 ### N3 — bar dynamics
 

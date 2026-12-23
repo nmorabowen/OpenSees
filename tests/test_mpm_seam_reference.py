@@ -149,6 +149,76 @@ def test_n3_pulse_needs_a_decreasing_ratio():
     assert D.n3_pulse_eval({h: rec(h, r) for h, r in ((1.0, 0.2), (0.5, 0.1), (0.25, 0.06))})["gate"] is False
 
 
+def test_a_stopped_run_is_a_miss_with_its_reason(tmp_path):
+    """Whatever it recorded: its last state belongs to another time. The reference side too."""
+    stop = {**_n7(), "name": "a run", "end": {}, "stopped": "the solver gave up"}
+    fe = {0.03125: {"end": {"u00": [-1.0]}}}
+    for f, recs in ((D.n2_eval, [stop]), (D.n3_period, [stop]), (D.n3_pulse_eval, [{1.0: stop}]),
+                    (D.n4_eval, [{0.5: stop}, fe]), (D.n4_eval, [{0.5: _n4(0.5, 1.0)}, {0.03125: stop}]),
+                    (D.n5_eval, [{}, stop, 0.05, 0.10]), (D.n6_clause2, [stop]), (D.n7_eval, [stop]),
+                    (D.n13_eval, [{}, stop]), (D.n13_squeeze, [stop]), (D.same_after, [_n7(), stop])):
+        for steps in (stop["steps"], []):
+            stop["steps"] = steps
+            e = f(*recs)
+            assert e == {"stopped": f"a run after {len(steps)} step(s): the solver gave up", "gate": False}, f
+        stop["steps"] = _n7()["steps"]
+    # N8 has points: one the run did not reach is a miss, and the reason is on the row
+    ref = {"curve": D.n8_curve(_n8())}
+    for n, gate in ((77, True), (74, False)):
+        e = D.n8_eval({**_n8(1.0, n), "stopped": "the ladder"}, ref)
+        assert e["gate"] is gate and e["stopped"] == "the ladder"
+    e = D.n8_eval({"steps": _n8()["steps"][:4], "meta": {"half_B": 1.0}, "stopped": "the ladder"}, ref)
+    assert e["gate"] is False and D.n8_eval(_n8(), {"curve": []})["gate"] is None
+    # N6's identity holds step by step, so it is judged on what ran, and on nothing it says nothing
+    assert D.n6_clause1({"steps": [], "meta": {"ndm": 2}, "stopped": "x"})["gate"] is None
+
+
+def test_the_reason_is_the_engine_s_own(capsys):
+    def step():
+        print("after: 25 iterations  current Norm: 4e-11 (max: 1e-14, ...)", file=sys.stderr)
+        print("ERROR mpm analyze -- the step at t = 0 failed after 4 cut(s)", file=sys.stderr)
+        raise ValueError("See stderr output")
+    with pytest.raises(RuntimeError) as exc:
+        D._heard(step)
+    assert str(exc.value) == ("after: 25 iterations  current Norm: 4e-11 (max: 1e-14, ...); "
+                              "ERROR mpm analyze -- the step at t = 0 failed after 4 cut(s)")
+    assert "4 cut(s)" in capsys.readouterr().err              # and the log still has it all
+
+
+def test_records_of_another_build_or_deck_are_not_reused(tmp_path):
+    class Ops:
+        head = "abc"
+        ladrunoBuild = staticmethod(lambda: Ops.head)
+        ladrunoMutation = staticmethod(lambda: "none")
+    runs = D.Runs(str(tmp_path), Ops)
+    ran = []
+
+    def get(digest, **more):
+        return runs.cached("r", lambda: ran.append(1) or {"build": D.build_id(Ops), **more}, digest)
+    get("d1"), get("d1")
+    assert len(ran) == 1
+    get("d2")                                                  # the deck was amended
+    assert len(ran) == 2
+    old = tmp_path / "r.json"                                  # a record from before the digest
+    old.write_text('{"build": "abc none"}')
+    assert "deck" not in get("d2") and len(ran) == 2
+    old.write_text('{"build": "abc none", "stopped": "x"}')
+    get("d2")
+    assert len(ran) == 3
+    Ops.head, runs = "def", D.Runs(str(tmp_path), Ops)
+    get("d2")
+    assert len(ran) == 4
+
+
+def test_n0_admits_the_round_off_floor_only_with_k_auto():
+    exp = R.bar_newton(nsteps=2)[1]                            # -k auto, max|u| 0.23, g 1.8e-5
+    eps_u = 2.220446049250313e-16 * max(abs(v) for u in exp["fe_disp"] for v in u)
+    for size, auto, good in ((3.0, True, True), (3.0, False, False), (5.0, True, False)):
+        got = copy.deepcopy(exp)
+        got["g_conv"][0] += size * eps_u
+        assert (R.state_check(got, exp, exp["K"], auto=auto) == []) is good, (size, auto)
+
+
 def test_n10_ignores_labels_only():
     a = {"steps": [{"ties": _tie(1, [1.0, 0.0, 0.0]), "u": [0.1]}] * 2, "end": {}, "meta": {"ndm": 2}}
     b = copy.deepcopy(a)

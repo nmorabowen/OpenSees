@@ -952,17 +952,18 @@ def state_error(got: dict, exp: dict):
     return max((_rel(np.ravel(got[f]), np.ravel(exp[f])), f) for f in STATE_FIELDS)
 
 
-def state_check(got: dict, exp: dict, K: float, band=REL_GATE):
+def state_check(got: dict, exp: dict, K: float, auto=False, band=REL_GATE):
     """The fields of one step's state that miss N0's band, as [(field, max error, allowed)].
 
     Every field is held to `band` times its own max norm. s and g are differences of
     displacements, so in double precision they carry an absolute error of a few eps max|u|, and t
     and lambda K times that. With `-k auto` the slip is 1e-4 of the displacement and that floor
-    lies above 1e-12 of the slip: there, and only there, the floor (4 eps max|u|) decides. With
-    CROSSING's soft K it lies below the band and the band decides."""
-    u = float(np.max(np.abs(exp["fe_disp"])))
-    floor = {"s": 4 * np.finfo(float).eps * u, "g_conv": 4 * np.finfo(float).eps * u}
-    floor["t_conv"] = floor["lam"] = K * floor["s"]
+    lies above 1e-12 of the slip: there (`auto`), and only there, 4 eps max|u| is admitted too
+    (the verification plan, 0b). For any other K the band decides alone."""
+    floor = {}
+    if auto:
+        floor = dict.fromkeys(("s", "g_conv"), 4 * np.finfo(float).eps * float(np.max(np.abs(exp["fe_disp"]))))
+        floor["t_conv"] = floor["lam"] = K * floor["s"]
     bad = []
     for f in STATE_FIELDS:
         a, b = np.ravel(np.asarray(got[f], float)), np.ravel(np.asarray(exp[f], float))

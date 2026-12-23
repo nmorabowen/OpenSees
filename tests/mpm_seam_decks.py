@@ -37,6 +37,8 @@ Units kN, m, s, kPa, t/m^3; plane strain thickness 1.
 from __future__ import annotations
 
 import argparse
+import functools
+import hashlib
 import json
 import math
 import os
@@ -141,6 +143,26 @@ def folded(basis, h, nodes, faces):
     return {"nodes": n, "comps": sorted(comps)}
 
 
+def stopped_runs(a):
+    """Every record in `a` (a record, or {rung: record}) whose run stopped before its end."""
+    if isinstance(a, dict):
+        if "stopped" in a:
+            yield a
+        for v in a.values():
+            yield from stopped_runs(v)
+
+
+def needs_every_run(evaluate):
+    """A run that stopped is a miss with its reason. Its end state is that of another time, or is
+    not there at all, so `evaluate` never sees it."""
+    @functools.wraps(evaluate)
+    def row(*recs, **kw):
+        for r in stopped_runs(dict(enumerate(recs))):
+            return {"stopped": f"{r['name']} after {len(r['steps'])} step(s): {r['stopped']}", "gate": False}
+        return evaluate(*recs, **kw)
+    return row
+
+
 def linspace(a, b, n):
     return [a + (b - a) * k / n for k in range(n + 1)]
 
@@ -190,7 +212,7 @@ def n2_seam(basis="linear", mesh="matching", enforce="al"):
     c.append(("mpm", ["seam", "iface", "-nodes", *iface, "-enforce", enforce]))
     st = [{"kind": "mpm", "steps": 4, "dt": 1.0}]
     return deck(f"n2_seam_{basis}_{mesh}_{enforce}", "N2", c,
-                _analysis(test=("NormUnbalance", 1e-14, 25)), st,
+                _analysis(test=("NormUnbalance", 1e-10, 25)), st,     # less is round-off: plan 0b
                 probes_step=[SEAM_TALLY, ("sig", "mpm", ["particleData", "sig"])] +
                 [(f"q{e}", "eleResponse", [e, "stresses"]) for e in eles],
                 meta={"est": "< 10 s, box", "p": N2["p"], "fe_eles": eles, "ndm": 2,
@@ -198,6 +220,7 @@ def n2_seam(basis="linear", mesh="matching", enforce="al"):
                       "reference": "closed form sigma_yy = -p"})
 
 
+@needs_every_run
 def n2_eval(rec):
     """max |sigma_yy + p| / p over every particle and FE Gauss point, per step."""
     p = rec["meta"]["p"]
@@ -295,6 +318,7 @@ def n3_fe_freq(h=0.5):
                       "T_discrete": n3_discrete_period(h, T / 1000)})
 
 
+@needs_every_run
 def n3_period(rec):
     """Mean period from the downward zero crossings of the tip's u_x (linear interpolation)."""
     t = [r["time"][0] for r in rec["steps"]]
@@ -359,6 +383,7 @@ def n3_pulse_energy(rec0, rec_end, c_, E):
     return split(rec_end, +1, L / 4, L / 2) / split(rec0, -1)
 
 
+@needs_every_run
 def n3_pulse_eval(recs):
     """recs {h: record}: E_ref / E_inc <= 0.05 at h = L/64 and strictly decreasing from L/16."""
     r = {h: n3_pulse_energy(q["start"], q["end"], q["meta"]["c"], q["meta"]["E"])
@@ -438,6 +463,7 @@ def n4_seam(h, variant="Q"):
                       "W_fe": W_fe, "g": 9.81})
 
 
+@needs_every_run
 def n4_eval(seam, fe):
     """N4: seam {h: record of variant Q}, fe {h_fe: record}. Settlement at the end of the load
     (step 5) within 5 % of the bonded FE reference at B/64 at the finest rung, and the error not
@@ -485,7 +511,8 @@ def n6_clause1(rec):
     face fixes (ruling 8). Where the individual forces cancel, |sum_FE| is itself round-off and
     the ratio measures nothing (risk R10, N7): such a step is listed with both sums and not
     judged, but only if the residual is round-off of the tie forces too (64 eps sum|t_i|). A side
-    that is missing is far above that, so it is never excused."""
+    that is missing is far above that, so it is never excused. A run that stopped is judged on the
+    steps it accepted; with none it gives no verdict."""
     skip = rec["meta"].get("folded", {}).get("comps", [])
     comp = [d for d in range(3) if d not in skip]
     worst, degenerate = 0.0, []
@@ -505,9 +532,11 @@ def n6_clause1(rec):
     n = len(rec["steps"]) - len(degenerate)
     return {"worst": worst, "steps": n, "degenerate": degenerate,
             "folded_nodes": rec["meta"].get("folded", {}).get("nodes", 0),
+            **({"stopped": rec["stopped"]} if "stopped" in rec else {}),
             "gate": (worst <= 1e-10) if n else None}
 
 
+@needs_every_run
 def n6_clause2(rec):
     """N6 (ii), N4-G at the last hold step: the support reactions against the weight, rel 1e-6.
     Reactions of the grid nodes on ymin plus every FE SP; the seam's own debug output is not read."""
@@ -757,6 +786,7 @@ def beam_moments(rec, dim):
     return max(Ms), head
 
 
+@needs_every_run
 def n5_eval(rec_seam, rec_fe, band_u, band_m, head_moment=False):
     d = rec_seam["meta"]["dim"]
     us, uf = rec_seam["end"]["u_head"], rec_fe["end"]["u_head"]
@@ -842,6 +872,7 @@ def n7_3d(basis="linear"):
                       "beams": pe, "A": A, "Av": 0.9 * A, "Wb": I / (D / 2), "Wt": J / (D / 2)})
 
 
+@needs_every_run
 def n7_eval(rec):
     """Every step: max |stress| (particles, FE Gauss points, beam forces over the section) below
     1e-8 E; both gaps below 1e-10 h, the seam's own report (step increment and carried slip) and
@@ -866,7 +897,7 @@ def n7_eval(rec):
                 moves[t["fe"]] = moves.get(t["fe"], 0) + 1
             ids[t["fe"]] = t["ids"]
     crossed = min((moves.get(f, 0) for f in ids), default=0)
-    done = len(rec["steps"]) == N7["steps"] and "stopped" not in rec
+    done = len(rec["steps"]) == N7["steps"]
     return {"steps": len(rec["steps"]), "sig_over_E": sig / m["E"], "gap_seam_over_h": gap_seam / m["h"],
             "gap_u_over_h": gap_u / m["h"], "min_support_changes": crossed,
             "gate": done and crossed >= 2 and sig < 1e-8 * m["E"]
@@ -948,8 +979,11 @@ def curve_from_t(t, q):
 
 
 def n8_curve(rec):
-    """[(s, q)] from the seam run: s from the end of stage 1, q = lambda - 10 (kPa)."""
+    """[(s, q)] from the seam run: s from the end of stage 1, q = lambda - 10 (kPa); empty if it
+    stopped in stage 1."""
     st = rec["steps"][9:]
+    if not st:
+        return []
     u0 = st[0]["u"][0]
     return [[-(x["u"][0] - u0), x["time"][0] - 10.0] for x in st]
 
@@ -978,6 +1012,7 @@ def n8_eval(rec, ref):
     tie = max((abs(-x["seam"][7] / rec["meta"]["half_B"] - (x["time"][0] - 10.0))
                / max(abs(x["time"][0] - 10.0), 1.0) for x in rec["steps"][10:]), default=None)
     return {"points": rows, "q_tie_vs_lambda": tie, "failed_attempts": rec.get("failed_attempts"),
+            **({"stopped": rec["stopped"]} if "stopped" in rec else {}),
             "gate": (all(ok) and len(ok) == 3) if len(ok) == 3 or not all(ok) else None}
 
 
@@ -1057,6 +1092,7 @@ def n13_small(born="after"):
                 meta={"est": "seconds, box", "W_soil": W_soil, "ndm": 2, "head": pn[0], "K": K})
 
 
+@needs_every_run
 def n13_eval(rec, control=None):
     """(a) max over ties of |t| at the row's first step / W_soil < 1e-10, tie by tie (a sum would
     let opposite forces cancel); (b) max_p |sigma_after - sigma_before| / max_p |sigma_before|
@@ -1128,11 +1164,13 @@ def carry_state(row):
 
 def carry_eval(rec):
     """N0 (ii): after every step the particles, the FE displacements and the tie's support, slip,
-    traction and multiplier against the oracle at rel 1e-12 (see `state_check` for the two
-    fields whose round-off floor can exceed that)."""
+    traction and multiplier against the oracle at rel 1e-12; with `-k auto` (BAR) `state_check`
+    also admits the round-off floor of the last four."""
     R = _oracle()
-    exp = R.bar_newton(enforce=rec["meta"]["enforce"], layout=getattr(R, rec["meta"]["layout"]))
-    bad = [] if len(rec["steps"]) == len(exp) else [f"{len(rec['steps'])} of {len(exp)} steps"]
+    L = getattr(R, rec["meta"]["layout"])
+    exp = R.bar_newton(enforce=rec["meta"]["enforce"], layout=L)
+    bad = [] if len(rec["steps"]) == len(exp) else \
+        [f"{len(rec['steps'])} of {len(exp)} steps: {rec.get('stopped')}"]
     worst = 0.0
     for k, (row, e) in enumerate(zip(rec["steps"], exp), start=1):
         g = carry_state(row)
@@ -1143,7 +1181,7 @@ def carry_eval(rec):
             if max(abs(x - y) for x, y in zip(a, b)) > 1e-12 * max(abs(y) for y in b):
                 bad.append(f"step {k}: {f} {a} against {b}")
         bad += [f"step {k}: {f} off by {err:.3e} (allowed {ok:.3e})"
-                for f, err, ok in R.state_check(g, e, e["K"])]
+                for f, err, ok in R.state_check(g, e, e["K"], auto=L["k"] == "auto")]
         worst = max(worst, R.state_error(g, e)[0])
     return {"worst_rel": worst, "bad": bad, "gate": not bad and "stopped" not in rec}
 
@@ -1190,9 +1228,9 @@ def carry_3d_eval(rec):
         return {"bad": [rec.get("stopped", "steps missing")], "gate": False}
     s, lam, u0, ids, moves = {}, {}, [0.0] * 9, {}, 0
 
-    def near(what, a, b, rel, floor=0.0):
+    def near(what, a, b):
         e = max(abs(x - y) for x, y in zip(a, b))
-        if not e <= max(rel * max(abs(y) for y in b), floor):
+        if not e <= 1e-12 * max(abs(y) for y in b):
             bad.append(f"step {k}: {what} off by {e:.3e}")
 
     for k, (row, f) in enumerate(zip(rec["steps"], CARRY3D["series"]), start=1):
@@ -1202,15 +1240,15 @@ def carry_3d_eval(rec):
             moves += n in ids and ids[n] != t["ids"]
             ids[n] = t["ids"]
             g = [u[3 * i + d] - u0[3 * i + d] - row["gap"][3 * i + d] for d in range(3)]
-            near(f"node {n} gap", t["g_conv"], g, 1e-10, 1e-15)
+            near(f"node {n} gap", t["g_conv"], g)
             s[n] = [a + b for a, b in zip(s.get(n, [0.0] * 3), t["g_conv"])]
-            near(f"node {n} s", t["s"], s[n], 1e-12)
+            near(f"node {n} s", t["s"], s[n])
             old = lam.get(n, [0.0] * 3)
-            near(f"node {n} t", t["t_conv"], [K * a + b for a, b in zip(s[n], old)], 1e-12)
+            near(f"node {n} t", t["t_conv"], [K * a + b for a, b in zip(s[n], old)])
             lam[n] = [K * a + b for a, b in zip(s[n], old)] if al else [0.0] * 3
-            near(f"node {n} lambda", t["lam"], lam[n], 1e-12)
+            near(f"node {n} lambda", t["lam"], lam[n])
             tot = [a + b for a, b in zip(tot, t["t_conv"])]
-        near("sum of tie forces against the load", tot, [f * p for p in CARRY3D["load"]], 1e-9)
+        near("sum of tie forces against the load", tot, [f * p for p in CARRY3D["load"]])
         u0 = u
     if moves < 1:
         bad.append("no tied node changed its support")
@@ -1310,6 +1348,23 @@ def _roundtrip(ops, d, path, tag):
         _call(ops, name, args)
 
 
+def _heard(do, *args):
+    """do(*args) with the engine's messages passed on; a failure raises with the engine's reason,
+    because its Python exception says no more than "See stderr output"."""
+    import ladruno_mpm_harness as H1
+    exc = None
+    with H1._StderrCapture() as cap:
+        try:
+            do(*args)
+        except Exception as e:                  # raised again below, with the reason
+            exc = e
+    sys.stderr.write(cap.text)
+    if exc is not None:
+        last = {k: ln.strip() for ln in cap.text.splitlines() for k in ("ERROR", "current Norm") if k in ln}
+        why = [w for w in (str(exc), *last.values()) if w and w != "See stderr output"]
+        raise RuntimeError("; ".join(why) or repr(exc)) from exc
+
+
 def _advance(ops, st, transient, frac=1.0):
     """One step of a stage, or the fraction `frac` of it. Raises on a refused or failed step."""
     if st.get("dc"):              # DisplacementControl is never cut by the driver: re-issue it
@@ -1374,16 +1429,16 @@ def run_python(d, ops=None, restart_at=None, workdir=None, wall_cap=None, log=No
     try:
         for st in d["stages"]:
             for name, args in st.get("pre", []):
-                _call(ops, name, args)
+                _heard(_call, ops, name, args)
             if st.get("snapshot_before"):
                 rec["snapshot_before"] = {"sig": _as_list(ops.mpm("particleData", "sig"))}
             prev, state = None, {"f": 1.0}
             for _ in range(st["steps"]):
                 if st.get("ladder"):
-                    _ladder_step(ops, st, transient, count, state)
+                    _heard(_ladder_step, ops, st, transient, count, state)
                     rec.update(count)
                 else:
-                    _advance(ops, st, transient)
+                    _heard(_advance, ops, st, transient)
                 row = {lab: _as_list(_call(ops, cmd, args)) for lab, cmd, args in d["probes_step"]}
                 rec["steps"].append(row)
                 n = len(rec["steps"])
@@ -1402,9 +1457,13 @@ def run_python(d, ops=None, restart_at=None, workdir=None, wall_cap=None, log=No
                             break
                     prev = row["sig"]
     except Exception as exc:                        # a refusal or a failed step is a record
-        rec["stopped"] = repr(exc)
+        rec["stopped"] = str(exc) or repr(exc)
     for lab, cmd, args in d["probes_end"]:
-        rec["end"][lab] = _as_list(_call(ops, cmd, args))
+        try:
+            rec["end"][lab] = _as_list(_call(ops, cmd, args))
+        except Exception:                           # a run that stopped may have no end state
+            if "stopped" not in rec:
+                raise
     rec["wall_s"] = time.time() - t0
     return rec
 
@@ -1568,8 +1627,9 @@ def build_id(ops):
 
 
 class Runs:
-    """Records in `outdir`, one JSON per run, keyed by the deck name. A record of another build is
-    never reused, so a gate cannot mix two binaries."""
+    """Records in `outdir`, one JSON per run, keyed by the deck name. A record of another build, or of
+    the deck before an amendment, is never reused. One that carries no deck digest (written before
+    the digest was) is reused unless its run stopped."""
 
     def __init__(self, outdir, ops=None, rerun=False, wall_cap=None):
         self.dir, self.ops, self.rerun, self.cap = outdir, ops, rerun, wall_cap
@@ -1584,33 +1644,37 @@ class Runs:
             self._build = build_id(self.ops)
         return self._build
 
-    def cached(self, key, make):
+    def cached(self, key, make, digest=None):
         path = os.path.join(self.dir, key + ".json")
         if not self.rerun and os.path.exists(path):
             with open(path, encoding="utf-8") as fh:
                 rec = json.load(fh)
-            if rec.get("build") == self.build():
+            same = rec["deck"] == digest if "deck" in rec else "stopped" not in rec
+            if same and rec.get("build") == self.build():
                 return rec
         self.build()
         print(f"  running {key} ...", file=sys.stderr, flush=True)
-        rec = make()
+        rec = {**make(), "deck": digest}
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(rec, fh)
         return rec
 
     def run(self, name, restart_at=None, **kw):
         d = build(name, **kw)
+        text = json.dumps({k: v for k, v in d.items() if k != "meta"})
         key = d["name"] + (f"_restart{restart_at}" if restart_at else "")
         return self.cached(key, lambda: run_python(
             d, self.ops, restart_at=restart_at, workdir=self.dir, wall_cap=self.cap,
-            log=lambda m: print("  " + m, file=sys.stderr, flush=True)))
+            log=lambda m: print("  " + m, file=sys.stderr, flush=True)),
+            hashlib.sha256(text.encode()).hexdigest())
 
     def every_seam_record(self):
+        """A run with no accepted step is listed too: N6 has nothing on it, and must say so."""
         for f in sorted(os.listdir(self.dir)):
             if f.endswith(".json") and not f.startswith("verdict_"):
                 with open(os.path.join(self.dir, f), encoding="utf-8") as fh:
                     rec = json.load(fh)
-                if rec.get("build") == self.build() and rec.get("steps") and "seam" in rec["steps"][0]:
+                if rec.get("build") == self.build() and "ndm" in rec["meta"]:     # no FE reference has one
                     yield f[:-5], rec
 
 
@@ -1676,7 +1740,7 @@ def gate_n6(R, a):
         e = n6_clause1(rec)
         n = len(e["degenerate"])
         e["degenerate"] = e["degenerate"][:2] + [f"... {n} in all"] if n > 2 else e["degenerate"]
-        if e["gate"] is None and rec["gate"] in ("N7", "N13"):
+        if e["gate"] is None and rec["steps"] and rec["gate"] in ("N7", "N13"):
             e["gate"] = "reported"                # no net force by design: listed, not judged
         out[f"clause 1, {name}"] = e
     return out
@@ -1697,6 +1761,7 @@ def gate_n8(R, a):
     return out
 
 
+@needs_every_run
 def same_after(full, cut):
     """N10: every number recorded after the round trip, and the end state, bit for bit. The ties
     are compared without their element and grid-node tags, which are labels, not state."""
@@ -1711,7 +1776,7 @@ def same_after(full, cut):
            for lab in full["steps"][i] if i >= len(cut["steps"])
            or cut["steps"][i].get(lab) != full["steps"][i][lab]]
     bad += [("end", lab) for lab in full["end"] if cut["end"].get(lab) != full["end"][lab]]
-    ok = "stopped" not in full and "stopped" not in cut and len(full["steps"]) > k
+    ok = len(full["steps"]) > k
     return {"steps_compared": len(full["steps"]) - k, "different": bad[:6], "gate": ok and not bad}
 
 
@@ -1726,14 +1791,18 @@ def gate_n10(R, a):
     return out
 
 
+@needs_every_run
+def n13_squeeze(rec):
+    """The row present from the start: the largest tie force of the R3F squeeze over W_soil."""
+    ties = parse_ties(rec["end"]["ties"], rec["meta"]["ndm"])
+    return {"max_tie_over_W": max(_norm(t["t_conv"]) for t in ties) / rec["meta"]["W_soil"]}
+
+
 def gate_n13(R, a):
     ctl = R.run("n13_seam", born="control")
-    start = R.run("n13_seam", born="start")
-    ties = parse_ties(start["end"]["ties"], 3)
     return {"born after": n13_eval(R.run("n13_seam", born="after"), ctl),
-            "present from the start (reported)": {
-                "max_tie_over_W": max(_norm(t["t_conv"]) for t in ties) / start["meta"]["W_soil"],
-                "gate": "reported"}}
+            "present from the start (reported)": {**n13_squeeze(R.run("n13_seam", born="start")),
+                                                  "gate": "reported"}}
 
 
 GATES = {"N2": gate_n2, "N3": gate_n3, "N4": gate_n4, "N5a": gate_n5a,
