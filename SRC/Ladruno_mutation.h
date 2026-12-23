@@ -155,8 +155,9 @@
 // WP-1435 (A6): family MPM only -- ADMSKIP makes the settings table shared by every `mpm analyze`
 // driver (LadrunoMPMPattern::settingsAdmission) answer "ok", so a setting the driver cannot honour
 // is ignored again; ARGDROP makes the leftover-argument check (OPS_LadrunoMPM.cpp) answer "none".
-#define LADRUNO_MUT_ADMSKIP     13
-#define LADRUNO_MUT_ARGDROP     14
+// Codes 13 to 16 are reserved for #1325 (the FE-MPM seam).
+#define LADRUNO_MUT_ADMSKIP     17
+#define LADRUNO_MUT_ARGDROP     18
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not
@@ -198,7 +199,7 @@
 // explicit `start` through (#1128);
 // RSTSILENT (12) silences Domain::recvSelf's rebuild warning (#1301) -- the one MPM-family gate
 // outside the MPM sources (Domain.cpp includes this header for it).
-// WP-1435 (A6): ADMSKIP (13) skips the settings admission, ARGDROP (14) the leftover-argument check.
+// WP-1435 (A6): ADMSKIP (17) skips the settings admission, ARGDROP (18) the leftover-argument check.
 #ifndef LADRUNO_MUTATE_MPM
 #  define LADRUNO_MUTATE_MPM LADRUNO_MUT_NONE
 #endif

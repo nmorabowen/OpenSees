@@ -511,19 +511,20 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   void   retireNode(long ext);
   void   teardownModeA(void);
   void   updateCondForces(void);
-  // WP-1435 (LadrunoMPMAdmission.cpp): every setting is honoured or refused. One bit per step driver:
+  // WP-1435 (LadrunoMPMAdmission.cpp): no setting is ignored in silence. One bit per step driver:
   // explicit, explicit with contact rows, route S, assembled implicit / quasiStatic, matrix-free
   // implicit / quasiStatic (the columns of the guide's "Settings by mode").
   enum Driver : unsigned { DRV_F = 1u, DRV_FC = 2u, DRV_S = 4u, DRV_A = 8u, DRV_AQ = 16u,
                            DRV_MF = 32u, DRV_MFQ = 64u };
   unsigned driverNow(void) const;                  // the driver `mpm analyze` runs as the host stands
   static std::string driverNames(unsigned mask);
-  std::string settingsAdmission(unsigned drv);     // "" or the first setting drv does not honour
+  // "" or the first setting drv refuses; `ignored` takes the controls it only warns about
+  std::string settingsAdmission(unsigned drv, std::vector<std::pair<std::string, std::string>> *ignored = 0);
   std::string emptyGridVel(const GridVel &g) const;   // R4: "" or why the box is void
   int    stepAdmission(double t, double h, unsigned drv, std::string &err);   // R4, R7, R8, per step
   double stepMassCutoff(unsigned drv) const;       // the node cutoff the driver's step uses
   void   reportSeeding(int before, int shape, const double *geom, int ppc, int body) const;   // R6
-  void   warnContact(void);                        // R9
+  void   warnSettings(unsigned drv);               // the controls drv ignores; R9, contact
   void   warnOnce(const std::string &key, const std::string &text);
   std::set<std::string> warnedOnce;                // the warnings given in this epoch
  public:

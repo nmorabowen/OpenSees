@@ -12036,7 +12036,9 @@ ladrunoMutation(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **
   const char *modeName[] = {"NONE", "ZERO", "SCALE", "IDENT", "NOAPPROACH", "NORMALFLIP", "NOFRICTION",
                               "RSTFRESH", "RSTNOTALLY", "RSTNOROWS", "RSTNOMF",   // Ladruno WP-303: + RSTNOMF
                               "GVSTARTLESS", "RSTSILENT",   // Ladruno WP-306 (H5): + 11, 12
-                              "ADMSKIP", "ARGDROP"};   // Ladruno WP-1435 (A6): + 13, 14
+                              // Ladruno WP-1435: the table is indexed by code; #1325 (the seam) owns 13 to 16
+                              "reserved-13 (#1325)", "reserved-14 (#1325)", "reserved-15 (#1325)", "reserved-16 (#1325)",
+                              "ADMSKIP", "ARGDROP"};   // Ladruno WP-1435 (A6): + 17, 18
 
   // Ladruno: count derived from the table -- see the twin in
   // OpenSeesOutputCommands.cpp for why the hardcoded bound was a live hazard.

@@ -283,9 +283,9 @@ if(NOT LADRUNO_MUTATE_FAMILY STREQUAL "")
   elseif(LADRUNO_MUTATE_MODE STREQUAL "RSTSILENT")     # Ladruno WP-306 (H5): Domain::recvSelf rebuild warning skipped (#1301)
     set(_ladruno_mut_code 12)
   elseif(LADRUNO_MUTATE_MODE STREQUAL "ADMSKIP")       # Ladruno WP-1435 (A6): the MPM settings admission answers "ok"
-    set(_ladruno_mut_code 13)
+    set(_ladruno_mut_code 17)                          # Ladruno WP-1435: 13 to 16 are reserved for #1325 (the seam)
   elseif(LADRUNO_MUTATE_MODE STREQUAL "ARGDROP")       # Ladruno WP-1435 (A6): the MPM leftover-argument check answers "none"
-    set(_ladruno_mut_code 14)
+    set(_ladruno_mut_code 18)
   else()
     message(FATAL_ERROR "LADRUNO_MUTATE_MODE='${LADRUNO_MUTATE_MODE}' unknown; use ZERO, SCALE or IDENT (MPM also NOAPPROACH, NORMALFLIP, NOFRICTION, RSTFRESH, RSTNOTALLY, RSTNOROWS, RSTNOMF, GVSTARTLESS, RSTSILENT, ADMSKIP, ARGDROP).")  # Ladruno WP-301 / WP-303 / WP-306 / WP-1435
   endif()

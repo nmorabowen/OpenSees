@@ -22,16 +22,21 @@
 // Authors: Nicolas Mora Bowen, Guppi (Ladruno)
 // Created: 12/2026
 //
-// LadrunoMPMAdmission -- every `mpm` setting is honoured or refused (WP-1435;
+// LadrunoMPMAdmission -- no `mpm` setting is ignored without a word (WP-1435;
 // Ladruno_implementation/1435_mpm_refuse_or_honour.md). This file holds:
 //
 //  - settingsAdmission: THE table of settings against the seven step drivers. `mpm analyze` reads
 //    it in all of them before anything moves (R2, R3, R5). A driver that cannot honour a setting
-//    given by the user refuses. The guide's "Settings by mode" renders the same table: change both.
+//    REFUSES when ignoring it changes the problem the user asked for: loads, motions, boundary
+//    conditions, damping in a dynamic run, initial state. It WARNS, once per epoch, and goes on when
+//    the setting is a numerical control that only other drivers read: decks set those once and then
+//    change stage or driver (ruling P, 2026-12-23). The guide's "Settings by mode" renders the same
+//    table: change both.
 //  - stepAdmission: what depends on where the material is, before each step: a gridvel box, a
 //    traction, a plate or a pfix away from the particles (R4, R7, R8). Warnings once per epoch;
 //    one refusal, a load that does not reach the material.
-//  - the seeding report of `mpm body` (R6) and the contact warning (R9).
+//  - warnSettings: the table's warnings and the contact one (R9), after every refusal has passed.
+//  - the seeding report of `mpm body` (R6).
 //
 // No numerics here: nothing in this file writes the particle or the grid state.
 
@@ -51,6 +56,8 @@
 #include <limits>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -135,10 +142,12 @@ LadrunoMPMPattern::emptyGridVel(const GridVel &g) const
          " grid line on every axis";
 }
 
-// "" or the first setting that driver `drv` (one bit) does not honour. Values equal to the default
-// are not a setting. Mutant ADMSKIP answers "".
+// "" or the first setting that driver `drv` (one bit) refuses. `ignored`, when given, takes the
+// controls that drv does not read and goes on without: (setting, text). Values equal to the default
+// are not a setting. Mutant ADMSKIP answers "" and lists nothing.
 std::string
-LadrunoMPMPattern::settingsAdmission(unsigned drv)
+LadrunoMPMPattern::settingsAdmission(unsigned drv,
+                                     std::vector<std::pair<std::string, std::string>> *ignored)
 {
   if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_A_SKIP) return "";
   const unsigned EXPLICIT = DRV_F | DRV_FC | DRV_S, ASSEMBLED = DRV_A | DRV_AQ, FREE = DRV_MF | DRV_MFQ;
@@ -146,13 +155,17 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv)
   const bool tp = anyTwoPhase(), plate = anyPlate(), S = drv == DRV_S;
   const ladruno_mpm::Params def;
   std::string out;
-  // One row: the setting, is it given, who honours it, why not here, and (nobody honours it as
-  // given) what it needs.
-  auto row = [&](const char *setting, bool given, unsigned honoured, const std::string &why,
-                 const char *needs = "no MPM driver honours it") {
+  // One row: the setting, is it given, the drivers that honour it, the drivers that ignore it with a
+  // warning (every other one refuses), why not here, and what it needs when nobody honours it as given.
+  auto row = [&](const char *setting, bool given, unsigned honoured, unsigned warned,
+                 const std::string &why, const std::string &needs = "no MPM driver honours it") {
     if (!out.empty() || !given || (honoured & drv) != 0u) return;
-    out = std::string(setting) + why + ". This run is " + driverNames(drv) + "; " +
-          (honoured != 0u ? "honoured by: " + driverNames(honoured) : std::string(needs));
+    const std::string who = honoured != 0u ? "honoured by: " + driverNames(honoured) : needs;
+    if ((warned & drv) == 0u)
+      out = setting + why + ". This run is " + driverNames(drv) + "; " + who;
+    else if (ignored != 0)
+      ignored->emplace_back(setting, setting + why + ". This driver (" + driverNames(drv) +
+                                         ") does not read it and goes on without it; " + who);
   };
   const std::string none = " has no effect in this run";
 
@@ -164,18 +177,18 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv)
     const std::string why = emptyGridVel(g);
     if (!why.empty()) return why;
   }
-  row("`mpm contact`", !eng.contact.empty(), DRV_FC,
+  row("`mpm contact`", !eng.contact.empty(), DRV_FC, 0u,
       S ? " is refused with a two-phase body, a plate, pfix or a traction in route S"
           " (the u-p step carries one velocity field)"
         : " is mode F only: implicit contact is decided with phase 8's seam (ADR 232 §9; 232m K1)");
   bool wall = false;
   for (int f = 0; f < 6; f++) wall = wall || eng.fc.wallMu[f] >= 0.0;
-  row("`mpm wall`", wall, DRV_F | DRV_FC,
+  row("`mpm wall`", wall, DRV_F | DRV_FC, 0u,
       S ? " is refused with a two-phase body, a plate or a traction in route S (interface §7a Q4: a"
           " conditional wall has no fixed M^-1)"
         : " is mode F only: implicit contact is decided with phase 8's seam (ADR 232 §9)");
-  row("`mpm damping local`", eng.par.damping != 0.0, EXPLICIT, " is mode F only");
-  row("`mpm antiLocking fbar`", eng.par.antiLocking != 0 && (S || tp || plate), 0u,
+  row("`mpm damping local`", eng.par.damping != 0.0, EXPLICIT, 0u, " is mode F only");
+  row("`mpm antiLocking fbar`", eng.par.antiLocking != 0 && (S || tp || plate), 0u, 0u,
       " is refused with a two-phase body, a plate or a traction (no tested composition with the u-p"
       " coupling; interface P7 (5))",
       "every driver but route S honours it on single-phase bodies with no plate");
@@ -190,51 +203,57 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv)
                 std::to_string(pat->getTag()) + "`";
     }
   }
-  row(quake.c_str(), !quake.empty(), 0u, " does not act on the particles",
+  row(quake.c_str(), !quake.empty(), 0u, 0u, " does not act on the particles",
       "no MPM driver honours a ground-motion pattern; shake the base with `mpm gridvel`");
   bool anyForce = false;
   for (double f : pforce) anyForce = anyForce || f != 0.0;
-  row("`mpm pforce`", anyForce, ASSEMBLED | FREE,
+  row("`mpm pforce`", anyForce, ASSEMBLED | FREE, 0u,
       " is mode A only: the explicit engine has no particle point force (#1109)");
-  row("`mpm rayleigh` alphaM", rayAlphaM != 0.0, DRV_A | DRV_MF, none);
-  row("`mpm rayleigh` betaK", rayBetaK != 0.0, DRV_A, none);
-  row("`mpm emptyNodes`", ghostGamma != EMPTY_RENORMALIZE, ASSEMBLED | FREE, none);
-  row("`mpm cut`", cutFactor != 2.0 || maxCutCount != 4, ASSEMBLED | FREE,
+  // Rayleigh damping is physics in a dynamic run; in a static step it has nothing to act on
+  const std::string noRates = (drv & QS) ? none + " (a quasi-static step has no rates)" : none;
+  row("`mpm rayleigh` alphaM", rayAlphaM != 0.0, DRV_A | DRV_MF, QS, noRates);
+  row("`mpm rayleigh` betaK", rayBetaK != 0.0, DRV_A, QS, noRates);
+  row("`mpm emptyNodes`", ghostGamma != EMPTY_RENORMALIZE, ASSEMBLED | FREE, EXPLICIT,
+      none + " (it treats the light nodes of an implicit system)");
+  row("`mpm cut`", cutFactor != 2.0 || maxCutCount != 4, ASSEMBLED | FREE, EXPLICIT,
       none + " (the explicit step is refused, never cut)");
-  const ladruno_mpm::MFConfig mfDef;                       // before `solver`: the more precise answer
+  row("`mpm solver matrixFree`", useMatrixFree, FREE, EXPLICIT,
+      none + " (it belongs to `mpm mode implicit | quasiStatic`; `mpm solver direct` clears it)");
+  const ladruno_mpm::MFConfig mfDef;
   row("`mpm solver matrixFree -newmark`",
       useMatrixFree && mfCfg.newmarkExplicit &&
           (mfCfg.newmarkGamma != mfDef.newmarkGamma || mfCfg.newmarkBeta != mfDef.newmarkBeta),
-      DRV_MF, none + ((drv & QS) ? " (a quasi-static step has no Newmark rates)" : ""));
-  row("`mpm solver matrixFree`", useMatrixFree, FREE,
-      none + ": it belongs to `mpm mode implicit | quasiStatic` (`mpm solver direct` clears it)");
-  row("`mpm flip`", eng.par.flip != def.flip, ALL & ~QS, none + " (a quasi-static step has no velocity)");
-  row("`mpm safety`", eng.par.safety != def.safety, EXPLICIT, none + " (it scales the explicit step limit)");
-  row("`mpm tagBase`", tagBaseUser, ASSEMBLED, none + " (only the assembled drivers make nodes and elements)");
+      DRV_MF, EXPLICIT | QS, noRates);
+  row("`mpm flip`", eng.par.flip != def.flip, ALL & ~QS, QS, none + " (a quasi-static step has no velocity)");
+  row("`mpm safety`", eng.par.safety != def.safety, EXPLICIT, ASSEMBLED | FREE,
+      none + " (it scales the explicit step limit)");
+  row("`mpm tagBase`", tagBaseUser, ASSEMBLED, EXPLICIT | FREE,
+      none + " (only the assembled drivers make nodes and elements)");
   if (!stepped) {                                          // the initial conditions of this epoch
     bool vel = false, acc = false, pore = false;
     for (double v : eng.P.v) vel = vel || v != 0.0;
     for (double a : eng.P.a) acc = acc || a != 0.0;
     for (int p = 0; p < eng.P.size() && !pore; p++)
       pore = !isTwoPhaseParticle(p) && (eng.P.pw[p] != 0.0 || eng.P.pwd[p] != 0.0 || eng.P.pwdd[p] != 0.0);
-    row("an initial velocity (`mpm velocity`, `particleVelocity`, `particle -v`, a loaded set)", vel, ALL & ~QS,
+    row("an initial velocity (`mpm velocity`, `particleVelocity`, `particle -v`, a loaded set)", vel, ALL & ~QS, 0u,
         none + " (a quasi-static step has no velocity; `mpm velocity <body> uniform 0 ..` clears it)");
-    row("`mpm particleAcceleration`", acc, DRV_A | DRV_MF, none);
-    row("an initial pore pressure (`mpm porePressure`, `particlePressure`)", pore, 0u,
+    row("`mpm particleAcceleration`", acc, DRV_A | DRV_MF, 0u, none);
+    row("an initial pore pressure (`mpm porePressure`, `particlePressure`)", pore, 0u, 0u,
         none + ": a particle of a single-phase body carries it", "it needs `mpm twoPhase` on that body");
   }
-  row("`mpm twoPhase`", tp, DRV_S | DRV_A,
+  row("`mpm twoPhase`", tp, DRV_S | DRV_A, 0u,
       (drv & QS) ? ": mode quasiStatic is refused with a two-phase body: a static step has no S or Q^T"
                    " rate terms, so it cannot consolidate (interface P7 (2)); use mode implicit with Newmark"
                  : ": the matrix-free step is single-phase");
-  row("`mpm plate`", plate, DRV_S | ASSEMBLED, ": the matrix-free step has no plate unknown");
-  row("`mpm traction`", !tractions.empty(), DRV_S | ASSEMBLED, ": the matrix-free step has no traction");
+  row("`mpm plate`", plate, DRV_S | ASSEMBLED, 0u, ": the matrix-free step has no plate unknown");
+  row("`mpm traction`", !tractions.empty(), DRV_S | ASSEMBLED, 0u, ": the matrix-free step has no traction");
   bool pf = false;
   for (int f = 0; f < 6; f++) pf = pf || eng.fc.pfixOn[f];
-  const char *needsTp = "it needs a two-phase body (`mpm twoPhase`)";
-  row("`mpm pfix`", pf && !tp, 0u, none + ": no body has a pore pressure", needsTp);
-  row("`mpm pressureCutoff`", eng.par.pCut != def.pCut && !tp, 0u, none, needsTp);
-  row("`mpm pressureBlend`", eng.par.pBlend != def.pBlend && !tp, 0u, none, needsTp);
+  const std::string dry = none + " (no body has a pore pressure)";
+  row("`mpm pfix`", pf && !tp, 0u, 0u, dry, "it needs a two-phase body (`mpm twoPhase`)");
+  const std::string withTp = "honoured by: " + driverNames(DRV_S | DRV_A) + ", on a two-phase body (`mpm twoPhase`)";
+  row("`mpm pressureCutoff`", eng.par.pCut != def.pCut && !tp, 0u, ALL, dry, withTp);
+  row("`mpm pressureBlend`", eng.par.pBlend != def.pBlend && !tp, 0u, ALL, dry, withTp);
   return out;
 }
 
@@ -248,10 +267,14 @@ LadrunoMPMPattern::warnOnce(const std::string &key, const std::string &text)
   opserr << "WARNING mpm analyze -- " << text.c_str() << "\n";
 }
 
-// R9, at every `mpm analyze` with a contact row. WP-319 replaces the contact normal and removes this.
+// At every `mpm analyze` that no admission refused: the controls this driver goes on without, and
+// (R9) a contact row. WP-319 replaces the contact normal and removes the second.
 void
-LadrunoMPMPattern::warnContact(void)
+LadrunoMPMPattern::warnSettings(unsigned drv)
 {
+  std::vector<std::pair<std::string, std::string>> ignored;
+  settingsAdmission(drv, &ignored);
+  for (const auto &w : ignored) warnOnce(w.first, w.second);
   if (!eng.contact.empty())
     warnOnce("contact",
              "`mpm contact` gives wrong slides in ordinary cases (#1330): a body can stop at its own"

@@ -96,10 +96,10 @@ const int    MUT_R_NOMF = 10;
 // Domain::recvSelf's rebuild warning about the Parameters and recorders it deletes (#1301).
 const int    MUT_GV_STARTLESS = 11;
 const int    MUT_R_SILENT = 12;
-// WP-1435 (A6): host and command only, the step ignores them. 13 makes the settings admission
-// answer "ok", 14 the leftover-argument check answer "none".
-const int    MUT_A_SKIP = 13;
-const int    MUT_A_ARGDROP = 14;
+// WP-1435 (A6): host and command only, the step ignores them. 17 makes the settings admission
+// answer "ok", 18 the leftover-argument check answer "none". 13 to 16 belong to #1325 (the seam).
+const int    MUT_A_SKIP = 17;
+const int    MUT_A_ARGDROP = 18;
 const double MUT_SCALE_FACTOR = 1.5;
 
 // WP-232i (tests/mpm_bspline_interface.md B4): node-centred uniform B-splines,

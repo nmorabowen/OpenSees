@@ -1239,7 +1239,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
   }
   const unsigned drv = driverNow();
   {
-    const std::string why = settingsAdmission(drv);  // WP-1435 (R3): honoured or refused
+    const std::string why = settingsAdmission(drv);  // WP-1435 (R3)
     if (!why.empty()) {
       opserr << "ERROR mpm analyze -- " << why.c_str() << "\n";
       return -1;
@@ -1299,7 +1299,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
         return -1;
       }
     }
-  warnContact();                                     // WP-1435 (R9)
+  warnSettings(drv);                                 // WP-1435: every refusal above has passed
   // The `mpm reset` snapshot is the state before the first ACCEPTED step: it is
   // retaken by every analyze until a step is accepted, so a refused or
   // zero-step analyze followed by more bodies is covered (review F1).
@@ -1616,7 +1616,8 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
 int
 LadrunoMPMPattern::setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg, std::string &err)
 {
-  if (stepped && on != useMatrixFree) {
+  // WP-1435: the explicit drivers do not read it; `mpm analyze` names it there and goes on
+  if (stepped && theMode != MODE_EXPLICIT && on != useMatrixFree) {
     err = "the solver (direct vs matrixFree) is fixed at the first step of an epoch; `mpm reset` first";
     return -1;
   }
@@ -1722,6 +1723,7 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
     const std::string why = bsplineFaceConflict();
     if (!why.empty()) { opserr << "ERROR mpm analyze -- " << why.c_str() << "\n"; return -1; }
   }
+  warnSettings(drv);                     // WP-1435: every refusal above has passed
   if (!stepped) {
     snapshot = eng.P;
     haveSnapshot = true;
@@ -1974,7 +1976,7 @@ LadrunoMPMPattern::reset(void)
   eng.alFlag.clear();               // WP-232j (F1): the counts are per epoch
   eng.alAveraged = eng.alFallback = 0;
   for (GridVel &g : gridVels) { g.nodes.clear(); g.force.assign(eng.ndm(), 0.0); g.boxChecked = false; }
-  warnedOnce.clear();               // WP-1435: the placement and contact warnings are per epoch
+  warnedOnce.clear();               // WP-1435: its warnings are per epoch
   eng.presc.clear();                // WP-232k (D18)
   eng.contactResetTallies();        // WP-232m (§7): the rows stay, the tallies are per epoch
   sanisandStage = 0;                // WP-232k (D10): the particles go back to stage 0

@@ -233,7 +233,7 @@ LadrunoMPMPattern::setTagBases(int nb, int eb, std::string &err)
   nodeBase = nextNodeTag = nb;
   eleBase = eb;
   basesSet = true;
-  tagBaseUser = true;                    // WP-1435: a setting; mode F and matrix-free refuse it
+  tagBaseUser = true;                    // WP-1435: a setting; mode F and matrix-free do not read it
   return 0;
 }
 
@@ -489,7 +489,7 @@ LadrunoMPMPattern::admitAnalysis(unsigned drv, const LadrunoMPMAnalysisRefs &A, 
             " of an earlier support (ADR 232 §6 amendment 232f); use `mpm rayleigh <alphaM> <betaK>`";
       return -1;
     }
-  err = settingsAdmission(drv);          // WP-1435 (LadrunoMPMAdmission.cpp): honoured or refused
+  err = settingsAdmission(drv);          // WP-1435 (LadrunoMPMAdmission.cpp)
   if (!err.empty()) return -1;
   // WP-232k (D10): no particle may take SANISAND's lazy flip without Elastic2Plastic
   {
@@ -1401,6 +1401,7 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
            << " values for " << N << " particles (ndm per particle): set it again\n";
     return -1;
   }
+  warnSettings(drv);                                   // WP-1435: every refusal above has passed
   if ((int)pforce.size() != nd * N) pforce.resize(nd * N, 0.0);
   LadrunoMPMPoint::diagnose = !failDumpPath.empty();   // WP-249 (#1106 item 2): this host's switch
   if (!stepped) {

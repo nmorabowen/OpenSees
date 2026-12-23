@@ -62,11 +62,19 @@ Python is the same with `ops.mpm('grid', 1, '-origin', 0.0, 0.0, ...)`.
 what it read: `mpm fix ymin x y` is refused with the form that fixes both, `mpm fix ymin xy`. A
 refused command changes nothing.
 
-**Every setting is honoured or refused.** A step runs in one of seven drivers. `mpm mode` picks
+**No setting is ignored in silence.** A step runs in one of seven drivers. `mpm mode` picks
 explicit, implicit or quasiStatic; `-matrixFree` picks the matrix-free solver. In explicit mode a
 `contact` row picks the multi-field step, and a two-phase body, a plate, `pfix` or a traction picks
-route S. `mpm analyze` refuses a setting the driver would ignore, before anything moves, and names the
-drivers that honour it. A value equal to the default is not a setting.
+route S. `mpm analyze` checks every setting against the driver before anything moves. For one that the
+driver does not honour, it does one of two things, and both messages name the drivers that do:
+
+- **refuses**, when ignoring it would change the problem you asked for: loads, motions, boundary
+  conditions, damping in a dynamic run, initial state;
+- **warns** once per epoch and goes on, when it is a numerical control that only other drivers read.
+  The problem solved is the same without it, so a deck can set its controls once and then change stage
+  or driver: `rayleigh`, `flip` or `safety` may stand while a quasi-static stage runs.
+
+A value equal to the default is not a setting.
 
 | Setting | explicit | explicit with contact | route S | implicit | quasiStatic | matrix-free implicit | matrix-free quasiStatic |
 |---|---|---|---|---|---|---|---|
@@ -81,25 +89,26 @@ drivers that honour it. A value equal to the default is not a setting.
 | `condForce` | refuses | refuses | refuses | honours | honours | honours | honours |
 | `velocity`, `particleVelocity`, `particle -v` | honours | honours | honours | honours | refuses | honours | refuses |
 | `particleAcceleration` | refuses | refuses | refuses | honours | refuses | honours | refuses |
-| `flip` ≠ 1 | honours | honours | honours | honours | refuses | honours | refuses |
-| `safety` ≠ 0.5 | honours | honours | honours | refuses | refuses | refuses | refuses |
+| `flip` ≠ 1 | honours | honours | honours | honours | warns | honours | warns |
+| `safety` ≠ 0.5 | honours | honours | honours | warns | warns | warns | warns |
 | `damping local` | honours | honours | honours | refuses | refuses | refuses | refuses |
-| `rayleigh` alphaM | refuses | refuses | refuses | honours | refuses | honours | refuses |
-| `rayleigh` betaK | refuses | refuses | refuses | honours | refuses | refuses | refuses |
+| `rayleigh` alphaM ⁶ | refuses | refuses | refuses | honours | warns | honours | warns |
+| `rayleigh` betaK ⁶ | refuses | refuses | refuses | honours | warns | refuses | warns |
 | `wall` | honours | honours | refuses | refuses | refuses | refuses | refuses |
 | `contact` ² | warns | warns | refuses | refuses | refuses | refuses | refuses |
 | `antiLocking fbar` | honours | honours | refuses | honours ³ | honours ³ | honours | honours |
 | `pforce` | refuses | refuses | refuses | honours | honours | honours | honours |
-| `emptyNodes` ≠ renormalize, `cut` ≠ 2 4 | refuses | refuses | refuses | honours | honours | honours | honours |
-| `tagBase` | refuses | refuses | refuses | honours | honours | refuses | refuses |
-| `solver matrixFree` | refuses | refuses | refuses | → matrix-free | → matrix-free | honours | honours |
-| `solver matrixFree -newmark` ≠ 0.5 0.25 | refuses | refuses | refuses | → matrix-free | refuses | honours | refuses |
-| `solver matrixFree -openmp 1` | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
-| `solver direct` with any option | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
+| `emptyNodes` ≠ renormalize, `cut` ≠ 2 4 | warns | warns | warns | honours | honours | honours | honours |
+| `tagBase` | warns | warns | warns | honours | honours | warns | warns |
+| `solver matrixFree` | warns | warns | warns | → matrix-free | → matrix-free | honours | honours |
+| `solver matrixFree -newmark` ≠ 0.5 0.25 | warns | warns | warns | → matrix-free | warns ⁷ | honours | warns |
+| `solver matrixFree -openmp 1` ⁸ | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
+| `solver direct` with any option ⁸ | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
 | `traction` ¹, `plate` ¹ | → route S | refuses | honours | honours | honours | refuses | refuses |
 | `twoPhase` | → route S | refuses | honours | honours | refuses | refuses | refuses |
 | `pfix` ¹, `porePressure`, `particlePressure`, `pressureBlend` ≠ 1, `pressureCutoff` ≠ 0.05, on a two-phase body | → route S | refuses | honours | honours | refuses | refuses | refuses |
-| the same five with no two-phase body | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
+| `pfix`, `porePressure`, `particlePressure` with no two-phase body | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
+| `pressureBlend` ≠ 1, `pressureCutoff` ≠ 0.05 with no two-phase body | warns | warns | warns | warns | warns | warns | warns |
 | `pattern UniformExcitation`, `MultipleSupport` | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
 
 ¹ These also depend on where the material is: next list.
@@ -107,6 +116,11 @@ drivers that honour it. A value equal to the default is not a setting.
 ³ On single-phase bodies with no plate.
 ⁴ On single-phase bodies: a two-phase particle takes no initial stress, in route S or implicit.
 ⁵ With `start`, `track`, `translate` or `profile` the box is accepted, and warned about once.
+⁶ Damping changes a dynamic run, so a dynamic driver that lacks it refuses. A static step has no rates
+for it to act on.
+⁷ The command itself makes the run matrix-free quasiStatic, where it warns.
+⁸ Refused at the command, in every mode: no driver reads `-openmp` (threads come from `ladrunoThreads`),
+and the options belong to `solver matrixFree`.
 
 **Checks on where the material is.** They warn once per epoch, except where the list says refused:
 
@@ -121,9 +135,9 @@ drivers that honour it. A value equal to the default is not a setting.
     the edge.
   - A warning says how far the material surface is from the face, once it is more than 0.25 h. The
     surface moves away as the soil settles, and the stress in the top row is then wrong (#1110).
-  - The step is **refused** when less than 99 % of the load reaches nodes that carry mass. A box
-    that overhangs the material by 2 h on one side loses 1.5 h of its load, so it is refused unless
-    it is about 150 h long.
+  - The step is **refused** when less than 99 % of the load reaches nodes that carry mass. A smaller
+    loss only warns. A box that overhangs the material by 2 h on one side loses 1.5 h of its load, so
+    it is refused unless it is about 150 h long.
 - `mpm pfix`: the pressure is held on the grid's face. It warns when the surface of the two-phase body
   is more than 0.25 h away.
 - `mpm velocity`, `stress`, `shift`, `pforce` and `porePressure` refuse a body with no particle.
@@ -325,7 +339,7 @@ single-phase: no two-phase body, plate or traction. `mpm solver direct` goes bac
 | `-precond block\|diag` | `block` | nodal block or scalar Jacobi |
 
 Its threads come from `ladrunoThreads`, as in mode F; `-openmp 1` never had an effect and is refused.
-`mpm info matrixFree` answers 1 when it is active.
+`mpm info matrixFree` answers 1 when it is set; mode explicit does not read it, and warns.
 
 | Command | What it does |
 |---|---|
@@ -342,7 +356,7 @@ Its threads come from `ladrunoThreads`, as in mode F; `-openmp 1` never had an e
 | `mpm debug failAttempt <k> [<m>] [afterTrial]` / `mpm debug reseed default\|always\|skip` / `mpm debug tangentCheck <scale> <eps>` | test hooks: fail the first m attempts of step k (`afterTrial`: after the material update, so the retry starts from a reverted trial state); the element tangent against central differences; recreate every node each step, or skip `domainChange()` on a step with no support change (wrong on purpose: W1) |
 
 **Refused in mode A (loudly).** Both solvers refuse every setting that the table "Settings by mode"
-marks, and a free FE DOF. The matrix-free solver also refuses any transient integrator but Newmark. The
+marks `refuses`, and a free FE DOF. The matrix-free solver also refuses any transient integrator but Newmark. The
 assembled one refuses: any transient integrator but Newmark, HHT, GeneralizedAlpha
 (`LadrunoHHT`, `LadrunoGeneralizedAlpha` included, until a test admits them);
 `VariableTransient`; any static integrator but `LoadControl` (every `DisplacementControl` — never
