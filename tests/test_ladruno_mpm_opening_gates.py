@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -73,6 +74,33 @@ def test_o1_pressure_comes_back(ops):
             continue                    # a cohesive dilative cone keeps real volume on the PS path
         s = H.onepoint(ops, MATS[c["mat"]], c["form"], [q["eps"] for q in c["steps"]], "F", "closed")[-1]["sig"]
         assert np.allclose(-s[:, :3].sum(axis=1) / 3.0, P0, rtol=0.01), name
+
+
+def test_reported_tension_from_an_elastic_stage_stays(ops, record_property):
+    """A limit of the law, reported and not gated (the brief, Amendment 2). An elastic stage may stretch a
+    point past the cut-off. When the stage goes to 2 the volume strain it already has beyond the apex
+    becomes plastic, because only the strain of the entry step itself can open the gap. So the point
+    comes back to the volume of 19 kPa with more pressure. The control, stretched to less than the
+    cut-off in the elastic stage, comes back to 19 kPa."""
+    m = R.MATS["SAND0"][:2] + (0.2, R.RHO30, 0.0)              # K 1e4; the apex is at a volume strain of 2.4e-5
+    p = {}
+    for pre in (1.0e-5, 1.0e-3):
+        H.block(ops, m, 3, "F", "closed", stage=0)
+        e0 = np.zeros(6)
+        for i, v in enumerate((pre, pre + 1.0e-3, -P0 / m[0])):
+            if i == 1:
+                ops.mpm("stage", 1, 2)
+            dF = H.dF_of(R.vol(v) - e0, 3)
+            e0 = R.vol(v)
+            ops.mpm("gridvel", "all", "setAffine", *[float(x) for x in ((dF - np.eye(3)) / 1.0e-4).ravel()])
+            ops.mpm("analyze", 1, 1.0e-4)
+            if i == 1:
+                assert (H.arr(ops, "particleResponse", "opening").reshape(-1, 3)[:, 1] == R.ENTRY).all()
+        p[pre] = float(-H.arr(ops, "particleData", "sigHat").reshape(-1, 6)[:, :3].sum(axis=1).mean() / 3.0)
+    print(f"stretched by 1e-3 in stage 0, then opened in stage 2: back at {p[1.0e-3]:.3f} kPa instead of {P0:.0f};"
+          f" stretched by 1e-5: {p[1.0e-5]:.3f} kPa")
+    record_property("pressure_after_an_elastic_stretch_kPa", p[1.0e-3])
+    assert p[1.0e-5] == pytest.approx(P0, rel=0.01)            # the control only
 
 
 def constant_pressure_path(m, n=25):
@@ -242,6 +270,36 @@ def test_o8_an_old_layout_is_not_written_under_closed(ops, tmp_path, capfd):
     ops.database("File", str(tmp_path / "db"))
     ops.restore(1)
     assert int(ops.mpm("info", "opening")) == 1 and bits(ops) == saved
+
+
+@pytest.mark.parametrize("law", ["off", "closed"])
+def test_o8_pack_version_8_is_refused(ops, tmp_path, capfd, law):
+    """8 is reserved by the MPM-FE seam (#1325) and has no layout here: it cannot be asked for, and a pack
+    that carries it is refused. The control is the same pack with its own number, 9: it restores. If #1325
+    merges first the numbers move, and so must this test."""
+    dt = H.bounce_build(ops, "F", law)
+    ops.mpm("analyze", 200, dt)
+    refused(ops, capfd, "refused: this number is reserved for the MPM-FE seam (#1325)", "debug", "packVersion", 8)
+    ops.database("File", str(tmp_path / "db"))
+    ops.save(1)
+    saved = bits(ops)
+    # the File database writes a tag before each vector; the pack is the one that starts with (version, ndm)
+    pack = [f for f in tmp_path.glob("db.VECs.*") if struct.unpack("<3d", f.read_bytes()[:24].ljust(24, b"\0"))[1:] == (9, 2)]
+    assert len(pack) == 1, pack
+    for number in (8.0, 9.0):
+        b = pack[0].read_bytes()
+        pack[0].write_bytes(b[:8] + struct.pack("<d", number) + b[16:])
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.database("File", str(tmp_path / "db"))
+        capfd.readouterr()
+        if number == 8.0:
+            with pytest.raises(Exception):
+                ops.restore(1)
+            assert "version 8 belongs to the MPM-FE seam (#1325)" in capfd.readouterr().err
+        else:
+            ops.restore(1)
+            assert int(ops.mpm("info", "opening")) == (law == "closed") and bits(ops) == saved
 
 
 @pytest.mark.parametrize("kw", [{}, {"split": True}], ids=["plain", "contact"])
