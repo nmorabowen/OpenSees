@@ -343,7 +343,11 @@ RECIPES = {
     "particleBodyForce": Recipe(
         lambda ops, drv: ops.mpm("particleBodyForce", *([1.0, 0.0] * _n(ops)))),
     "pforce": Recipe(_mpm("pforce", 1, "box", 0.0, 0.0, 1.0, 1.0, 10.0, 0.0)),
-    "traction": Recipe(_mpm("traction", "q", "ymax", 0.0, 0.9, 1.0, 1.1, 0.0, -500.0)),
+    # `contact`: over the upper block only. A wider box loses load past its edges, and the 99 % rule of
+    # R7 would refuse it when the settings table does not (the mutant ADMSKIP).
+    "traction": Recipe(lambda ops, drv: ops.mpm(
+        "traction", "q", "ymax", *((0.25, 0.9, 0.75, 1.1) if drv == "contact" else (0.0, 0.9, 1.0, 1.1)),
+        0.0, -500.0)),
     "plate": Recipe(_mpm("plate", "ymax", 500.0)),
     "UniformExcitation": Recipe(
         lambda ops, drv: ops.pattern("UniformExcitation", 9, 1, "-accel", 8)),
