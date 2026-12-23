@@ -3,7 +3,7 @@ wp: WP-316
 title: "A history value frozen at an event (crack onset) must be evaluated at the event, not at the end of the step that contains it"
 date: 2026-12-23
 status: "fixed-by WP-316 (membrane plane)"
-pr: "TBD"
+pr: "#1431"
 ---
 ### A history value frozen at an event (crack onset) must be evaluated at the event, not at the end of the step that contains it
 
