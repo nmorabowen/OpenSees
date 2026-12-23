@@ -643,6 +643,8 @@ NaN where a particle is absent, is a reader convenience, not the stored layout.
   | `contactCounts` | `nRows,accepted,nPair,nApproach,nStick,nZeroNormal,nRefused,nSteps,nApproach2,nGapOpen` | absent | 0 | mode F with contact rows when the stage opens | `mpm debug contact` [0–6, 10, 14, 15] |
   | `contactImpulse` | `Jn,Jt,JnCum,JtCum` | `F*t` | 0 | with `contactCounts` | `mpm debug contact` [7, 8, 11, 12] |
   | `contactWork` | `W,WCum` | `F*L` | 0 | with `contactCounts` | `mpm debug contact` [9, 13] |
+  | `contactDissipation` | `Ed,EdCum` | `F*L` | 0 | with `contactCounts`, builds with WP-319 | `mpm debug contact` [16, 17] |
+  | `contactFallback` | `nFbGradient,nFbCentroid,nFallbackCum` | absent | 0 | with `contactDissipation` | `mpm debug contact` [18–20] |
 
   A gridvel name that is empty, repeated, or holds a comma or a space is labelled
   `gridvel<i>` (in `mpm gridvel` order).
@@ -655,7 +657,8 @@ NaN where a particle is absent, is a reader convenience, not the stored layout.
 - **Fixed per stage.** The series are chosen when the stage opens. A contact row or gridvel
   added later is not recorded until the next stage, and `mpm output` warns once.
 - **C2-GLOB** (`ladruno_format._validate_particle_globals`): the three summary series are
-  required; the contact series come together; in a particle-only stage every `ON_DOMAIN` member
+  required; the contact series come together, and WP-319's two come together and only with them (a
+  minor-5 file written before WP-319 lacks both; no version bump); in a particle-only stage every `ON_DOMAIN` member
   is in the catalogue; attrs, dtypes, shapes, `ID = [[0]]`, finite `DATA`, and `STEP` / `TIME`
   equal to `ON_PARTICLES`'s.
 - **Older readers** key on minor `>= 2`, read `ON_PARTICLES`, and skip `ON_DOMAIN` (the stage is

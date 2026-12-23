@@ -233,6 +233,10 @@ computed for A; B receives `−Δp`.
 
 ### 4.6 The normal (K4′)
 
+> **Replaced (Amendment 3, WP-319):** the normal is the line between the closest points of the two
+> fields' particle centres (A3.2 to A3.5), not the larger gradient. The text below is the older rule;
+> it survives only as the mutant `OLDNORMAL`.
+
 > **Amended (Amendment 2, K4″):** at a pair node, the components of `G_A` and `G_B` that a
 > `fix` holds at the node are zeroed before the normal below is formed (A2.1).
 
@@ -261,7 +265,8 @@ n_A = n,  n_B = −n
 ### 4.7 The contact correction on the grid update (K3, in impulse form)
 
 > **Amended (Amendment 1, K5′):** the gap `d` of A1.1 is computed after §4.6, and a node that
-> approaches is corrected only if `d ≤ 0` (A1.2); otherwise it is flag 4, gap open.
+> approaches is corrected only if `d ≤ 0` (A1.2); otherwise it is flag 4, gap open. Amendment 3
+> redefines `d` (A3.6) and closes the gap at `d ≤ 1e-12·h`.
 
 At a pair node with a non-zero normal, with `v_A = v1_{A,i}`, `v_B = v1_{B,i}` after §4.4 (undamped,
 conditioned) and `m_A = m_{A,i}`, `m_B = m_{B,i}`:
@@ -426,7 +431,8 @@ mpm debug contact nodes           -> the pair-node dump of the last attempt (emp
 mpm debug contact grid            -> the field-node dump of the last attempt (empty when off)
 ```
 
-**The 15 values** (the last mode-F step attempt of the epoch, then cumulative; Amendment 1 adds
+**The 15 values** (Amendment 3 makes them 21, A3.9)
+(the last mode-F step attempt of the epoch, then cumulative; Amendment 1 adds
 index 15, `nGapOpen`, A1.6):
 
 | # | Name | Definition |
@@ -505,7 +511,7 @@ With these two dumps the oracle can diff one grid update per node and per field.
 ## 9. Restart (K10 as ruled on Q5; C9′)
 
 > **Superseded for mode F by WP-301 (2026-12-14).** Mode F saves and restores, and pack version 6
-> carries the rows and the 16 values of `mpm debug contact` (index 0 is the row count; the dumps
+> carries the rows and the values of `mpm debug contact` (16; 21 since Amendment 3) (index 0 is the row count; the dumps
 > are not packed): `tests/mpm_interface.md` §6.9. The first two bullets below are history; C9′
 > (mode A refuses a row at its first `mpm analyze`) and K10 stand.
 
@@ -527,7 +533,7 @@ The `tests/mpm_cases.txt` format (its header, `:1-56`), plus:
 | Key / observable | Meaning |
 |---|---|
 | `contact <A> <B> <μ>` | a row (§2.1) |
-| `expect contact_last eq <16 values>` (Amendment 1) | `mpm debug contact` after the last step |
+| `expect contact_last eq <21 values>` (Amendments 1 and 3) | `mpm debug contact` after the last step |
 | `expect contact_nodes eq nodes tol …`, then `cnode <record>` lines | the pair-node dump of the last step (§7) |
 | `expect contact_grid eq grid tol …`, then `cgrid <record>` lines | the field-node dump of the last step (§7) |
 | `expect contact_refused_node eq <id>` with `refused_step` | the K6 / K6a refusal (§6) |
@@ -568,6 +574,9 @@ restitution below single-field, `W_cum` growing with refinement). 232m-V's numpy
 extent test, rerun by the orchestrator at a/8: a/a_H 1.185, p0/p0_H 0.777, P/P_t 1.032; C4 holds
 (slide ratio 1.0012, stick 3.57e-4 m). K5′ replaces K5: a pair node is corrected only when it
 approaches **and** the two bodies' particle extents along `n` meet or overlap.
+
+> **Amended (Amendment 3):** the entries, the half-extent and the direction of `d` below are replaced
+> by A3.2 and A3.6. A1.2's flags, A1.3 and A1.4 stand.
 
 **A1.1 The gap at a pair node** (new §4.6a, after §4.6's `n`, before §4.7's approach test). At every
 pair node `i` with a non-zero normal:
@@ -646,6 +655,10 @@ has no mirror mass to cancel its x part, so K4′ gives an almost horizontal nor
 `n = (−0.999, −0.041)`. Both fields have `ux` fixed there, so `v_rn ≈ 0`: the node is never
 corrected, and the bodies overlap at the plane by 0.14 h.
 
+> **Amended (Amendment 3):** the test for a held component and `G'` stand. The normal formed from `G'`
+> below is replaced: A3.5 drops the held components from the closest-point vector, and `G'` enters
+> only the fallback (A3.4).
+
 **A2.1 The rule** (new first step of §4.6, after §4.5 and §4.3's folds). At every pair node `i`, for
 every component `a` that the `fix` conditions hold at `i`, set
 
@@ -677,3 +690,189 @@ and form §4.6's normal (`NA`, `NB`, the tie, the zero test) from `G'_A`, `G'_B`
 `n` is the normal formed from `G'`. The record length is unchanged (`13 + 9·nd`).
 
 **A2.3 Floating-point order.** The zeroing assigns `0.0`; nothing else changes in §5.
+
+### Amendment 3 — the closest-point normal (WP-319, 2026-12-23, #1330)
+
+**Why.** K4″ takes the normal from the body with the larger mass gradient. At the leading corner of a
+sliding block that gradient points along the slide, so the node reads as an approaching wall and the
+block stops: 0.007 of the free slide on a flat slab whose top lies half a cell above a grid line. The
+new normal is the line between the closest points of the two bodies' particle centres at the node.
+Measured numbers, and the choices they decided, are in `Ladruno_implementation/319_mpm_contact_normal.md`.
+
+**A3.1 What it replaces.** Everything not listed here keeps its text.
+
+| Kept | Replaced |
+|---|---|
+| §4.1 to §4.5, §4.7's arithmetic, §4.8 to §4.12 | §4.6 (K4′) and A2.1's normal → A3.2 to A3.5 |
+| A1.2's flags, A1.3's reuse of the verdict, A1.4's order | A1.1's extents, entries and `d` → A3.2, A3.6 |
+| Amendment 2's test for "held by `fix` at `i`" and `G'` | the comparison `d ≤ 0` → `d ≤ 1e-12 h` (A3.6), in both projections |
+
+`h` is the cell size. `n` points out of A into B, as before.
+
+**A3.2 The entries.** For field `f` at pair node `i`, `E_f(i)` is every support entry of a particle
+of field `f` **at node `i` itself** with `S_ip > 0`. The entries of ghosts slaved to `i` are **not**
+used, neither for the normal nor for the gap; this replaces the reflected entries of A1.1. `E_f(i)`
+is not empty at a pair node: a particle that reaches a ghost with `S > 0` also reaches its image with
+`S > 0`. There is no other weight threshold. The point of an entry is
+
+```
+z_{e,a} = x_{p,a}^n − X_{i,a},      X_{i,a} = x0_a + ijk_{i,a} · h
+```
+
+**A3.3 The closest points of the two hulls.** Let `D = conv(B) − conv(A)`, the differences of the
+points of the two convex hulls. `y*` is the point of `D` nearest the origin: the shortest vector from
+A's closest point to B's. The search is Gilbert, Johnson and Keerthi's (1988):
+
+```
+lexmin(P)       the smallest point of P comparing component 0, then 1, then 2
+sup(P, y, s)    the point z of P with the largest s·(Σ_a y_a z_a); points with equal products
+                (equal doubles) are tied, and lexmin of the tied points is taken, for A and for B
+
+y ← lexmin(B) − lexmin(A);   W ← [ y ]
+repeat at most 64 times:
+    q ← y·y
+    if not ( q > (1e-12 h)·(1e-12 h) ):  return OVERLAP
+    w ← sup(B, y, −1) − sup(A, y, +1)
+    if w equals a point of W in every component:  return y
+    if q − y·w ≤ 1e-14 · q:              return y
+    (y₁, W₁) ← nearest(W followed by w)
+    if the origin is strictly inside W ∪ w:  return OVERLAP
+    if not ( y₁·y₁ < q ):                return y          no progress left in double precision
+    y ← y₁;   W ← W₁
+return OVERLAP                                             the limit of 64 was reached
+```
+
+`OVERLAP` stands for "touching, overlapping or not decided" and sends the node to A3.4. Do not end
+the loop on an absolute tolerance other than the ones above. The tests are written with `not (… > …)`
+so that a NaN leaves the loop.
+
+`nearest(P)`, `P` a list of `k ≤ nd + 1` points `P_0 … P_{k−1}` in the order they were added, gives
+the point of `conv(P)` nearest the origin and the points that carry it. Try the candidates in this
+order and keep the first one with the strictly smallest `|y|²`:
+
+1. **Vertices** `P_i`, `i` ascending; carried by `[P_i]`.
+2. **Edges** `i < j`, `i` outer, `j` inner: `e = P_j − P_i`, `ee = e·e`; skip unless `ee > 0`;
+   `t = −(P_i·e)/ee`; only if `0 < t < 1`: `y = P_i + t e`, carried by `[P_i, P_j]`.
+3. **Triangles**, 3D only, `i < j < l`: `e1 = P_j − P_i`, `e2 = P_l − P_i`, `m = e1 × e2`; skip unless
+   `m·m > (1e-12·1e-12)·(e1·e1)·(e2·e2)`; `o = −P_i`; `λ1 = ((o × e2)·m)/(m·m)`,
+   `λ2 = ((e1 × o)·m)/(m·m)`; only if `λ1 > 0`, `λ2 > 0` and `1 − λ1 − λ2 > 0`:
+   `y = ((m·P_i)/(m·m)) m`, carried by `[P_i, P_j, P_l]`.
+
+Then, only if `k = nd + 1`, test the full simplex: `E_j = P_j − P_0`, `o = −P_0`,
+`size = sqrt(Π_j E_j·E_j)`.
+
+- 2D, `det(a, b) = a_0 b_1 − a_1 b_0`, `Δ = det(E_1, E_2)`: if `|Δ| > 1e-12·size`,
+  `λ1 = det(o, E_2)/Δ`, `λ2 = det(E_1, o)/Δ`.
+- 3D, `Δ = E_1·(E_2 × E_3)`: if `|Δ| > 1e-12·size`, `λ1 = (o·(E_2 × E_3))/Δ`,
+  `λ2 = (E_1·(o × E_3))/Δ`, `λ3 = (E_1·(E_2 × o))/Δ`.
+
+If every `λ` and `1 − λ1 − λ2 (− λ3)` are `> 0` the origin is strictly inside and the answer is
+`OVERLAP`, whatever the candidates gave. A flat simplex is not tested.
+
+- **Swap and order.** The start and the ties use the points alone, so the answer does not depend on
+  the order of the entries, and swapping A and B gives `−y*`. Both hold bit for bit.
+- **No heap allocation** in the pair loop: `W` has at most 4 points, and `sup` reads the entries
+  through the node-to-entry transpose the gather already built.
+
+**A3.4 The fallback**, when A3.3 returns `OVERLAP` or A3.5 refuses its answer. In this order:
+
+```
+(i)   g_a = G'_{A,i,a}/m_{A,i} − G'_{B,i,a}/m_{B,i}          G': held components zero (A2.1)
+      if h·|g| > 1e-2:       n_a = g_a / |g|                  counted in nFbGradient
+(ii)  x̄_f = Σ_e S_e V_e z_e / Σ_e S_e V_e  over E_f(i)        V_e: p's volume at t_n (not V0)
+      c_a = x̄_{B,a} − x̄_{A,a};  held components set to zero
+      if |c| > 1e-2 · h:     n_a = c_a / |c|                  counted in nFbCentroid
+(iii) otherwise no normal: flag 0, d = 0, no correction in either projection, counted in nZeroNormal
+```
+
+Divide each gradient by the field's **mass**, not by its own length. A body that covers the whole
+support of the node has a gradient of round-off size; scaling that to length one makes it a random
+direction with the same weight as the other body's real one. There is no penetration-depth search.
+
+**A3.5 Components held by `fix`** (replaces A2.1's use of `G'` for the normal). With `y*` from A3.3:
+
+```
+y′_a = 0 where component a is held at i (A2.1's test), y*_a elsewhere
+accept y′ if   |y′| > 1e-6·|y*|   and   not ( some component is held at i  and  y′·g < 0 )
+        n_a = y′_a / |y′|
+otherwise the node goes to A3.4
+```
+
+`g` is A3.4 (i)'s vector. The second test is for a projection that points from B to A: the part that
+survives the projection is then not the direction that parts the bodies. With nothing held, `y′ = y*`.
+
+**A3.6 The gap** (replaces A1.1's `l_p`, `s_A`, `s_B`, `d`). It is measured along `u`, the
+**unprojected** direction:
+
+```
+u_a = y*_a / |y*|   when A3.5 accepted;     u = n   in a fallback
+r_e = lp_{p,0}                               if all half-lengths of p are equal and > 0
+    = sqrt( Σ_a (u_a lp_{p,a})² )            if all are > 0 and they differ
+    = 0.5·sqrt(V0_p) in 2D, 0.5·cbrt(V0_p) in 3D       if any lp_{p,a} ≤ 0
+d   = min over E_B(i) of ( z_e·u − r_e )  −  max over E_A(i) of ( z_e·u + r_e )
+closed  ⟺  d ≤ 1e-12·h
+```
+
+`r` is the half-extent of an ellipse or ellipsoid with semi-axes `lp`. A1.2's decision uses "closed"
+in place of `d ≤ 0`, and the second projection reuses that verdict. `d` is not clipped in the dump.
+
+**A3.7 The dissipated energy.** `W` (index 9) is computed from the trial velocity and stays as it is.
+At a corrected node (flag 2 or 3)
+
+```
+v̄_a = ½ [ (vⁿ_{A,a} − vⁿ_{B,a}) + (v_{A,a} − v_{B,a}) ]
+dE  = − Σ_a Δp_a v̄_a
+```
+
+`vⁿ_f = p_{f,i}/m_{f,i}` is the field velocity at the start of the step, before gravity, internal
+force and conditions. `v_A, v_B` are the velocities right after §4.7, **before** §4.8's second
+application of the conditions and before §4.9's damping. `Ed = Σ dE` over the corrected nodes. The
+second projection adds nothing.
+
+**A3.8 Floating-point order** (§5, new rows). Dot products and `|·|²` sum over the component ascending
+from 0.0, and `|v| = sqrt(v·v)`. `y = P_i + t·e` per component. `g_a = (G'_A/m_A) − (G'_B/m_B)`. The
+sums of A3.4 (ii) run over the entries in ascending particle index, then support order, `S·V` first,
+and are divided last. `z·u + r` and `z·u − r` as written. In A3.7 each difference first, then their
+sum, then `0.5·`. `Ed` is summed in ascending public node id from 0.0. Cross product
+`(a × b)_0 = a_1 b_2 − a_2 b_1`, cyclic.
+
+**A3.9 Tallies, series, restart.** `mpm debug contact` returns **21 values**; 0 to 15 keep their place
+and meaning, and `nZeroNormal` (5) counts A3.4 (iii).
+
+| # | Name | Definition |
+|---|---|---|
+| 16 | `Ed` | A3.7's sum of the last attempt (J) |
+| 17 | `EdCum` | `Ed` summed over the accepted contact steps of this epoch, in step order |
+| 18 | `nFbGradient` | pair nodes of the last attempt whose normal came from A3.4 (i) |
+| 19 | `nFbCentroid` | the same from A3.4 (ii) |
+| 20 | `nFallbackCum` | `nZeroNormal + nFbGradient + nFbCentroid` summed over the accepted contact steps of this epoch |
+
+A refused step has 16, 18 and 19 at 0 and leaves 17 and 20 unchanged. `mpm reset` zeroes 16 to 20;
+`mpm contact -clear` does not. §10's `expect contact_last eq` takes 21 values.
+
+- **Dumps.** The pair record keeps its length `13 + 9·nd` and its columns. `n` is A3.5's or A3.4's
+  normal, `d` A3.6's gap.
+- **Global series** (`232a_mpm_contracts.md` §2.5a): `contactDissipation` (`Ed,EdCum`, `F*L`) and
+  `contactFallback` (`nFbGradient,nFbCentroid,nFallbackCum`, no dimension), after `contactWork`.
+- **Restart pack.** The five values are appended, in index order, at the **end** of the pack, under
+  the next free version at merge time. An older pack restores them as zeros, without a message.
+- **Commands and messages.** `mpm contact` keeps its syntax. There is no new message: K6's and K6a's
+  texts are unchanged, and a fallback or the limit of 64 is counted, not printed.
+
+**A3.10 Known limits.**
+
+- **Concave grooves.** Hulls fill a notch. A body inside the notch of another one touches the hull, not
+  the surface; those nodes take the fallback.
+- **The node's window.** Only the particles in the node's support are seen. When the closest points lie
+  outside it, the normal is that of the visible parts.
+- **Constant `lp`.** The half-lengths do not follow the deformation. A row of particles compressed by
+  4 % closes the gap for directions up to `acos(0.96)` = 16.3° off the normal.
+- **Deep overlap.** The fallback is good to about two cells of overlap; beyond that both gradients and
+  centroids lose the direction and the nodes become flag 0.
+- **Nearly touching hulls.** For `|y*|` near `1e-12 h` the coordinates' round-off limits the direction
+  to about 1e-4 rad. The decision there is still deterministic.
+
+**A3.11 A worked node** (2D, `h = 0.1`, every `lp = 0.025`, nothing held). Node (1.6, 0.4). A has one
+entry, `x = (1.476, 0.425)`. B has (1.525, 0.375), (1.575, 0.375), (1.625, 0.375), (1.525, 0.325).
+Then `y* = (0.049, −0.050)`, `|y*| = 0.0700071`, `n = (0.699929, −0.714213)`, 44.42° off the slab's
+normal, and `d = +0.0200071`: open. A1.1's extents gave `d = −0.0007` at this node: closed.

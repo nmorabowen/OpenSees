@@ -1,7 +1,7 @@
 ---
 title: "WP-319 — MPM contact: the separating-direction normal"
 program: "#1075 (MPM); fixes #1330, informs #1224"
-status: "brief and gates registered 2026-12-23, before any code"
+status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code"
 ---
 
 # WP-319 — the contact normal
@@ -16,48 +16,215 @@ Tried and rejected, at 1 s on the V5 staircase (30°, μ 0): `G_A − G_B` 0.015
 the two gradients 0.794. The direction that best separates the two bodies gave 0.907 there, and 0.97 to 1.00 on slopes
 whose particles follow the surface.
 
-## 1. The rule to specify (Amendment 3 to `tests/mpm_contact_interface.md`)
+**What to read.** The normative text is **Amendment 3 of `tests/mpm_contact_interface.md`** (A3.1 to A3.11). This brief
+holds the reasons, the measurements, the gates and the list of files. Where the two differ, Amendment 3 wins.
 
-- At a pair node take the particle entries `E_A(i)` and `E_B(i)` that A1.1 already defines, with their mirror images.
-- `n` is the unit vector that maximises the gap `min_B(x̂·n − r) − max_A(x̂·n + r)` with **round** extents. When the
-  half-lengths are equal inside each body this is the line between the closest points of the two convex hulls of
-  particle centres, in 2D and 3D, with no angle search. Specify that form, and what is done when the half-lengths differ.
-- The hulls can overlap (deep penetration, or a concave surface). Specify the fallback and count the nodes that take it.
-- Amendment 2 stands: components held by `fix` leave the normal. Say whether they leave the point sets or the result.
-- Swapping the body labels gives `−n`. State whether that is exact or to a tolerance, and gate it.
-- The gap test of A1.1 keeps its definition unless the oracle shows it must use the same round extents. If it changes,
-  C5 (Hertz) decides.
-- The rule must be deterministic and independent of thread count and entry order.
+## 1. The rule in short (rewritten by Amendment 1)
+
+- At a pair node take the particles of each body that have weight there. The normal is the line between the closest
+  points of the two convex hulls of their **centres**, in 2D and 3D (A3.2, A3.3).
+- For equal round particles this is also the direction of the largest gap. For particles of different size or shape it
+  is not, and nothing here claims that it is.
+- Components held by `fix` are dropped from the **result**, which is then made a unit vector (A3.5).
+- When the hulls touch or overlap, the normal comes from the difference of the two gradients, each divided by its
+  mass; failing that, from the two centroids; failing that, there is no normal and no correction (A3.4). Every use is
+  counted.
+- The gap uses the half-extent of an ellipse (ellipsoid) with the particle's half-lengths, measured along the closest-
+  point line **before** the held components are dropped (A3.6).
+- The result is the same, bit for bit, for any order of the entries and any thread count. Swapping the two body labels
+  gives exactly `−n`.
 
 ## 2. Contact work
 
 `contactWork` is computed from the trial relative velocity, so it grows with the time step: a block at rest reports
-103, 47 and 23 J at dt, dt/2 and dt/4. Keep the value under its present index and definition. Add the dissipated energy
-`ΔE_c = Σ (KE before − KE after − impulse·v̄)` in a form that is zero for a block at rest, append it to the tallies, and
-let the global series report it. Specify it in the amendment.
+103, 47 and 23 J at dt, dt/2 and dt/4. It keeps its index, its definition and its value. The dissipated energy
+`Ed = −Σ Δp·v̄` is new, with `v̄` the mean of the relative velocity at the start of the step and after the correction
+(A3.7). It is appended to the tallies (16, 17) and to the global series.
 
-## 3. Gates, registered now
+## 3. Gates
 
-Slide over the closed form of a rigid block. Band 3 %, as V5 registered; it is not widened. The 2D measurements already
-made predict a miss of a few tenths of a percent at 30° and 45° with μ 0.3 at h = 0.1. If it misses, it is reported as a miss.
+Registered 2026-12-23. Amendment 1 rewrote the table in place: no band that existed is wider. "New" marks a row or a
+part of a row that Amendment 1 added. Slide is measured over the closed form of a rigid block.
 
 | Row | Gate |
 |---|---|
 | **N1 flat matrix** | Tilted gravity 30°, 0.5 s: slab offset {0, 0.25, 0.5, 0.75} h × density ratio {0.5, 1, 2} × μ {0, 0.3} × {gimp, bspline2}. Every case within 3 %. |
-| **N2 slopes** | Particles that follow the surface, 1 s: 5°, 20°, 25°, 30°, 45°, μ {0, 0.3} where it slides. Within 3 %. h and h/2 at 30°. |
-| **N3 stick** | μ 0.7 at 30°: slide ≤ 0.01 m. **And** the same deck with μ 0.3 slides, so the gate can fail. |
-| **N4 curved** | A disc sliding without friction on a flat slab off the grid line, and a disc rolling at μ 0.5 down 20° (closed form 2/3 g sinθ). Within 5 %, new band. |
-| **N5 3D** | Block on slab, aligned, raised h/2, and twice as dense. Within 3 %. |
-| **N6 corner** | Two blocks meeting corner to corner, and a block sliding off an edge: finite answers, momentum conserved to 1e-12, no refusal. |
-| **N7 registered rows** | C1 to C11 on their registered bands with the new rule. C0's vectors are regenerated by the oracle, because the rule changes; the C++ matches them to C0's tolerance. |
+| **N2 slopes** | Particles that follow the surface, 1 s: 5°, 20°, 25°, 30°, 45°, μ {0, 0.3} where it slides. Within 3 %. h and h/2 at 30° (h/2 on gimp). |
+| **N3 stick** | μ 0.7 at 30°, 1 s: slide ≤ 0.01 m. **And** the same deck with μ 0.3 slides, so the gate can fail. |
+| **N4 curved** | A disc sliding without friction on a flat slab off the grid line, R/h = 4, and a disc rolling at μ 0.5 down 20° (closed form 2/3 g sinθ). Within 5 %. *New:* the rolling disc is gated at R/h = 16; the row named no resolution. At R/h 4 and 8 it misses, see section 5. |
+| **N5 3D** | Block on slab, 0.4 s: aligned, raised h/2, twice as dense. *New:* a slab tilted about two axes (normal (1, 1, 2)), and bspline2 beside gimp for all four. Within 3 %. |
+| **N6 corner** | Two blocks meeting corner to corner, and a block sliding off an edge: finite answers, momentum conserved to 1e-12 of Σ\|m v\|, no refusal. |
+| **N7 registered rows** | C1 to C11 on their registered bands with the new rule. C0's vectors are regenerated by the oracle, because the rule changes; the C++ matches them to C0's 1e-12. *New C0 decks:* closest points on two crossing edges and inside a face (3D), unequal and anisotropic half-lengths, a deep overlap, and one that reaches the centroid fallback. |
 | **N8 staircase** | The V5 deck as registered: reported. The remaining error is the deck's roughness, and the V5 follow-up deck uses surface-following particles. |
-| **N9 work** | ΔE_c for a block at rest ≤ 1 % of the KE scale m g h; for the μ 0.3 slide within 3 % of `μ N s`. |
-| **N10 mutants** | `C_OLDNORMAL` (K4″) turns N1, N2 and N5 red; the existing `C_NORMALFLIP` still turns its gates red. |
+| **N9 work** | `EdCum` for a block at rest ≤ 1 % of the KE scale m g h; for the μ 0.3 slide within 3 % of the friction work. *Made precise:* the friction work is `∫ μ N ds` with N following the gravity ramp, over the measured slide of 1 s. |
+| **N10 mutants** | `OLDNORMAL` (K4″ with A1.1's extents) turns N1, N2 and N5 red; the existing `NORMALFLIP` still turns its gates red. *New:* `NOFALLBACK` (every node that needs the fallback gets no normal) turns N12 red. |
 | **N11 cost** | Time per step of the contact core against today's on the WP-253 contact deck; reported, and explained above 10 %. |
+| **N12 deep overlap** *(new)* | Two blocks whose faces start 1 h inside each other, closing at 1 m/s: at 0.25 s they part with a relative speed in (0, 1] m/s and their faces overlap by at most 0.1 h; `nFallbackCum > 0`, momentum to 1e-12. 2D gimp and bspline2, 3D gimp. |
+| **N13 particle shape** *(new)* | N1's deck with particles 0.05 × 0.1, 0.1 × 0.05, 0.025 × 0.05 on 0.1 × 0.05, and a block at 3 particles per cell on a slab at 2: within 3 %. |
+| **N14 normal quality** *(new)* | Over the corrected nodes of N1, N2 and N5: largest angle to the true normal ≤ 10°, largest turn between two consecutive steps at a node ≤ 5°. |
+| **N15 fixed face** *(new)* | Two blocks with sides leaning 30° on a roller floor: the first corrected step is the one in which the sides meet, to two steps; every corrected normal at the floor is horizontal. |
+| **N16 frictionless disc** *(new)* | Thrown at 1 m/s along a level slab for 0.8 s: horizontal speed, total energy and `EdCum` within 2 % of their start values (for `EdCum`, of the starting kinetic energy). |
 
-## 4. Work split
+N12, N14, N15 and N16 got their bands **after** the numbers of section 5 existed, from the test author's own model and
+not from the engine. They guard against regressions; they are not predictions.
 
-The amendment, the oracle, the case vectors and the gate decks come first and never read the C++. The C++ is written
-from the amendment and the cases by another agent, which never reads the oracle. The experimental patch of the review
-(Habitat, `Plan/review/evidence/lead/contact_normal_experiment.diff`) is evidence, not a starting point: it searches
-angles, and only in 2D.
+Tests: `tests/test_ladruno_mpm_contact_normal.py` (decks in `tests/mpm_contact_normal_decks.py`),
+`tests/test_ladruno_mpm_contact_c0.py`. One short deck per row runs in Zone A; the full matrices need
+`LADRUNO_MPM_GATES=1`. On a binary without the rule the engine rows skip with the reason, and only while
+`SRC/Ladruno_mutation.h` does not yet define `LADRUNO_MUT_OLDNORMAL`. Once it does, a binary with 16 tallies fails.
+
+## 4. Amendment 1 (2026-12-23, before any code)
+
+An outside review and the orchestrator's rulings asked for a complete algorithm, a round extent, a fallback without a
+penetration-depth search, one treatment of fixed faces, an energy sum and more gates. The oracle was extended first,
+and a separate C++ model of the contact step (scratch, not in the repository, not to be used for the engine) ran the
+long decks. The two agree on all 12 C0 decks to 1e-12. What changed, and the number that decided it:
+
+1. **Closest points only.** The first version offered the direction of the largest gap for unequal particles. That
+   needs a search and is not needed: N13 passes with the line between centres.
+2. **The entries are the node's own.** The first version added the mirror images of ghost entries. On B-spline grids a
+   particle and its image straddle the fixed face, and the hulls then reach across it: beside a roller floor, blocks
+   with leaning sides started contact at 0.022 s (bspline2) and 0.0002 s (bspline3) instead of 0.0423 s. Without the
+   images both start at 0.0426 s, the step after the sides meet.
+3. **The gap test had to change.** At the node one cell ahead of the leading edge the closest points lie 44.4° off the
+   slab's normal. The box extent of A1.1 is 41 % longer in that direction, so it closes the gap by 0.0007 while the
+   particles are 0.0200 apart (h = 0.1). On the flat slab the wrong normals (up to 44.8°) hardly brake the block
+   (0.997 to 1.003), so this does not fail N1. It does fail elsewhere: 0.968 on the 30° slope with μ 0.3, and 0.504 on
+   the 3D tilted slab.
+4. **An ellipsoid, not a sphere of equal volume.** The ruling proposed `r = (Π lp)^(1/d)`. For equal half-lengths the two are
+   the same. For particles twice as tall as wide the sphere lets the block sink 0.03 m and slides 1.125 (gimp) and
+   1.106 (bspline2) times the closed form, a miss; the ellipsoid gives 1.003 on both.
+5. **No weight threshold on the entries.** Thresholds made the angles larger and left thousands of empty hulls.
+6. **The fallback divides by mass, not by length.** The ruling proposed the difference of the gradients scaled to length one.
+   When a body covers the whole support of the node, its gradient is round-off; scaled to length one it is a random
+   direction. Mean error of the direction on two overlapping blocks:
+
+   | Overlap | length-one gradients | gradients over mass |
+   |---|---|---|
+   | 1 h, gimp | 5.5° to 7.7° | 0.02° to 0.03° |
+   | 2 h, gimp | 35° to 63° | 0.07° |
+   | 2 h, bspline2 | 40.5° | 6.4° |
+   | density ratio 4 | 16.8° | 0.12° |
+
+   With the threshold `h|g| > 1e-2` the nodes that carry no information become flag 0 (3 h: error 78° → 0.08°).
+7. **Fixed faces: project the result.** Mirroring the entries, projecting the points and projecting the result give the
+   same answer on C5 and for a block beside a side wall. They differ for sides that lean 30° on a roller floor: with
+   mirrored entries or projected points contact starts at 0.0214 s, half the true time, because both shorten the
+   distance. Projecting the result does too if the gap is measured along the projected direction. Measured along the
+   unprojected line it starts at 0.0426 s. At 60° the first two also report 843 (gimp) and 2039 (bspline2) overlaps
+   that do not exist; projecting the result reports none. If the projected vector points against the gradient
+   difference, the node takes the fallback.
+8. **The energy sum.** On the model the sum is 314.2 J where the energy balance of the run loses 314.3 J.
+9. **Withdrawn:** the predicted miss of a few tenths of a percent below 0.97 at 30° and 45° with μ 0.3. It came from
+   the angle-search patch of the review with the box extent. With A3 those rows are 0.998 and 0.999.
+
+## 5. What the rule gives, before any engine code
+
+"Model" is the scratch C++ model, "oracle" the numpy one. Engine numbers replace these when they exist.
+
+| Row | Result |
+|---|---|
+| N1, all 48 | model 1.0010 to 1.0034, angle ≤ 5.8°, turn ≤ 0.9°, no fallback. Oracle: 1.0021, 1.0013, 1.0010 (bspline2); linear basis 1.0018; K4″ 0.0073 with an angle of 74° |
+| N2 | model 0.9973 to 1.0001, angle ≤ 5.1°, turn ≤ 1.7°; h/2 at 30°: 0.9975 and 0.9986, angle ≤ 7.0°. Oracle, 30° μ 0.3, 0.6 s: 0.9999 |
+| N3 | model: at most 0.0025 m. Oracle, 0.5 s: 0.0004 m |
+| N4 sliding | model 1.005 to 1.006 (gimp), 1.001 to 1.002 (bspline2). Oracle 1.0061 |
+| N4 rolling | model, gimp / bspline2: **R/h = 4: 0.59 to 0.62 / 0.52 to 0.59; R/h = 8: 0.77 / 0.87 — misses**; R/h = 16: 0.989 / 0.994. K4″ 0.01 |
+| N5 | model 1.002 (aligned, raised, dense), tilted 1.0015, angle ≤ 3.1°; K4″ 0.007. Oracle, unfinished: raised 1.005 at 0.24 s, tilted 1.013 at 0.15 s |
+| N6 | model: momentum 2e-15, no refusal |
+| N7 | model: C2 momentum 1.7e-15 and swap exact; C3 restitution 0.800, 0.891, 0.901 at R/4, R/8, R/16; C6 momentum 2.5e-15. **C5 is at risk: two misses predicted**, see below. C4 and C7 to C11 not run |
+| N9 | at rest 0.013 J (dt) and 0.007 J (dt/2) against a limit of 4 J; slide 0.983 to 0.993 at 1 s. **At 0.5 s it is 0.947 to 0.971, a miss**: the start of sliding weighs more there |
+| N12 | model: 1 h of overlap leaves at +0.61 to +0.67 m/s. Without the fallback the blocks pass through (−1.0 m/s) |
+| N13 | model 0.9995 to 1.0033. Oracle 1.0026 (0.05 × 0.1) |
+| N15 | 0.0426 s against 0.0423 s, both bases |
+| N16 | speed +0.5 % / +0.3 %, energy +1.0 % / +0.02 %, `EdCum` 0.2 %, gimp / bspline2 |
+
+**C5 (Hertz).** The gate reads P, a and p0 at the first block end that K-C5s calls settled, wants P within 2 % and a
+and p0 within 10 % at a/16, and wants both errors at a/16 to be below those at a/8. The model gives:
+
+| Deck, reading | P/P_target | a/a_H | p0/p0_H |
+|---|---|---|---|
+| a/8, settled at 0.99 s; four time steps from 7.7e-5 to 8.1e-5 s | 1.009 to 1.015 | 1.004 to 1.006 | 0.995 to 0.996 |
+| a/16, 0.88 to 0.92 s: K-C5s holds here | **0.964** | 0.982 | 1.009 |
+| a/16, 1.32 to 1.44 s: K-C5s holds here too | 0.985 | 0.980 | 1.011 |
+| older rule on the engine, as recorded in #1220: a/8; a/16 | 0.992; 0.989 | 1.030; 1.010 | 0.957; 0.990 |
+
+- **P, predicted miss as the gate is written.** The cylinder settles in stages. Between 0.88 and 0.92 s it stands
+  almost still, so K-C5s holds and the gate reads 0.964. It then sinks again, up to 0.004 m/s, and stops at 0.985. The
+  only forces on the cylinder are its weight, the contact and the local damping, so at rest the damping carries what is
+  missing from P.
+- **Convergence, predicted miss at either reading.** The errors at a/16 (0.020 and 0.011) are larger than at a/8 (at
+  most 0.006 and 0.005). All of them are far inside the 10 % band; the clause fails because a/8 is already close to exact.
+- The gate is not changed here. Whether K-C5s needs a second condition, and whether the convergence clause still makes
+  sense, is the owner's decision, to be taken before the engine's C5 numbers are read.
+- **A record that did not reproduce.** #1220 reports the older rule at a/8 as settled at step 9375 with P 0.992 (another
+  machine and compiler). The present engine binary on Windows, same deck and rule, gives P 1.028, a 1.021, p0 0.959 at
+  that step with the cylinder still at 0.006 m/s; the model gives 1.033, 1.021, 0.959. The cause was not looked for. Run
+  the older rule and the new one on the same machine before comparing them.
+
+The closest-point search was checked on 52 749 pairs of point sets, 2D and 3D: swap and order exact, at most 15
+iterations, the limit of 64 never reached; against a brute-force search on 1500 of them, 7e-14.
+
+N8 and N11 need the engine and were not measured.
+
+## 6. Known limits
+
+A3.10 lists them: concave grooves, the node's window of particles, constant half-lengths, overlaps beyond two cells,
+and hulls within 1e-12 h of touching. One more belongs to the grid and not to the rule: **a rolling body loses speed in
+proportion to h/R**, because the contact force acts on nodes up to a cell away from the contact point. A smaller time
+step or another stiffness does not remove it.
+
+## 7. Files and functions for the C++ author
+
+Line numbers are those of the branch base. Do not read `tests/mpm_contact_reference.py`.
+
+| File | Change |
+|---|---|
+| `SRC/domain/pattern/ladrunoMPM/LadrunoMPMContact.h` | the normal (531–575) → A3.2 to A3.5; the extent and gap (506–530, 603–628) → A3.6; `d ≤ 1e-12 h` in the correction and in the second projection (791–813); A3.7 after the correction (630–650); the tallies (662–680) |
+| `…/LadrunoMPMCore.h` | `ContactTally` (1024): `Ed`, `nFbGradient`, `nFbCentroid`; `EdCum` and `nFallbackCum` beside `ctWCum`; `contactResetTallies` (1036); `contactQuery` (1046): 21 values; `MUT_C_OLDNORMAL = 13`, `MUT_C_NOFALLBACK = 14` (82) |
+| `…/LadrunoMPMPattern.cpp` | two `static_assert`s (65–85); the series (2223–2232) and their rows (2313–2319) |
+| `…/LadrunoMPMImplicit.cpp` | `MPM_PACK_VERSION` (1627) and its comment, `packState`, `unpackState`: append the five values last. #1325 reserves version 8, so take the next free version at merge time |
+| `…/OPS_LadrunoMPM.cpp` | the comments that say "16 contact tallies" (68, 431) |
+| `SRC/Ladruno_mutation.h` | `LADRUNO_MUT_OLDNORMAL 13`, `LADRUNO_MUT_NOFALLBACK 14`. The gate file looks for the first name |
+| `CMakeLists.txt` | the mode list, `STRINGS`, the `elseif` chain and the error text (246–290) |
+| `Ladruno_scripts/mutation_gate.py` | both modes in `paths_by_mode`, `must_kill` (OLDNORMAL: `test_ladruno_mpm_contact_normal::test_n1_`, `::test_n2_`, `::test_n5_`; NOFALLBACK: `::test_n12_`) and `min_score`, measured on the mutant builds |
+| `Ladruno_implementation/232_ladruno_mpm_guide.md` | the paragraphs of section 8 |
+
+The oracle half of the gate file (`test_oracle_*`) and C0's self-checks do not depend on the binary and survive every
+mutant; leave them out of the scores or set `min_score` with them counted.
+
+`OLDNORMAL` restores the whole older rule: §4.6 with A2.1, A1.1's entries and box extent, and `d ≤ 0`. The new tallies
+stay in place, with 18 and 19 at zero. Under `NOFALLBACK` a node that reaches A3.4 goes straight to (iii).
+
+## 8. Guide text to paste
+
+In "Multi-body contact in mode F", replace "the normal comes from the larger mass gradient, without the components … not
+the half model's edge)" by:
+
+> the normal is the line between the closest points of the two bodies' particles around the node, without the components
+> a `fix` holds there. It does not depend on where the surface sits in the cell or on the density ratio.
+
+Replace "returns 16 numbers" by "returns 21 numbers" and append to that sentence:
+
+> then the energy friction and impact dissipated (last attempt and cumulative, `Ed`, `EdCum`), the nodes whose normal
+> came from a fallback (by gradients, by centroids) and the cumulative count of all fallbacks. Use `EdCum`, not
+> `WCum`, for an energy balance: `WCum` is computed from the trial velocity and grows with the time step even for a
+> block at rest.
+
+Add after the "What it does" item:
+
+> **Limits.** The fallback counts tell you when the bodies overlap: `nFallbackCum` should stay near zero. If it grows, the
+> contact is too soft or the step too long, and an overlap of more than about two cells is no longer pushed apart. The
+> normal sees only the particles within the node's support and treats each body as convex there, so a groove narrower
+> than about two cells is filled. Particle half-lengths do not follow the deformation, so a strongly compressed surface
+> closes its gap a little early. A rolling body loses speed in proportion to h/R: use at least 16 cells per radius for
+> 5 %.
+
+In "Mutation gate (C10)", three contact mutants become five: add OLDNORMAL (the older normal and gap) and NOFALLBACK (no
+normal for overlapping hulls).
+
+## 9. Work split
+
+The amendment, the oracle, the case vectors and the gate decks come first and never read the C++ of the change. The C++
+is written from Amendment 3, this brief and the cases by another agent, which never reads the oracle. The experimental
+patch of the review (Habitat, `Plan/review/evidence/lead/contact_normal_experiment.diff`) is evidence, not a starting
+point: it searches angles, and only in 2D.
