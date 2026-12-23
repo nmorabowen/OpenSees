@@ -67,11 +67,13 @@ def _largest_step(out):
 PATH = (3.0e-3, -3.0e-3, 5.0e-3, -5.0e-3, 0.0)
 
 
-def test_reversed_shear_with_tension_stiffening_converges_at_every_step():
-    """Two cycles in fixed steps with plain Newton, and the stress steps shrink with the strain steps."""
+@pytest.mark.parametrize("rho", [(0.015, 0.006), (0.01, 0.01)])
+def test_reversed_shear_with_tension_stiffening_converges_at_every_step(rho):
+    """Two cycles in fixed steps with plain Newton, and the stress steps shrink with the strain steps. With equal
+    bars the principal strains meet at every reversal and the principal direction turns by 90 degrees there."""
     big = []
     for dg in (4.0e-5, 1.0e-5):
-        _panel()
+        _panel(rho=rho)
         out, ok = _shear(PATH, dg)
         assert ok, f"stopped at gamma = {out[-1][0]:.2e} with steps of {dg}"
         big.append(_largest_step(out))

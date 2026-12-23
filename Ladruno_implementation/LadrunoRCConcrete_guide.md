@@ -333,13 +333,22 @@ line from `s·σ_ts(tsEmax)` to zero at `ε_cr`, closing and reopening alike. Wh
 (bare stress along `p1` compressive) that line is **added** to the contact pressure; before WP-321 the floor
 replaced the pressure by tension until `ε1 < ε_cr` and then let go of it, a stress jump of 5 to 10 MPa in
 ordinary panels (32 MPa at a point after a 0.3 % opening) that no step size removed, so an implicit run
-stopped at the first reversal. Opening that never turns back is unchanged to the last bit. Limits:
+stopped at the first reversal. Once the second in-plane principal strain passes `ε_cr` as well, that direction carries
+its own floor on the same line. With one direction only, the floor turned by 90° where the two strains cross, and the
+shear of a panel with equal bars stepped by about 0.6 MPa at every reversal. Nothing changes, to the last bit, while `ε1`
+never turns back, the bare stress along `p1` is not compressive and `ε2` stays below `ε_cr`. That covers a crack that
+opens under proportional tension or shear, not one that is first opened and then sheared. Limits:
 
-- A tension held as a *load* in a direction without bars stops the run once the point cracks (0.2 to 0.5 % of bars was
-  enough for 0.5 to 1.2 MPa). Before, the rising floor kept such a crack at its first width, so the run went on.
-- One scalar serves every direction, like the tensile damage: a second crack that opens after the first
-  starts on the first one's line, so it has less tension stiffening than a fresh crack.
-- Unloading and reloading share the line, so tension stiffening itself dissipates nothing in a cycle.
+- A tension held as a *load* in a direction without bars stops the run once the point cracks. With 0.5 % of bars the
+  tensions tried (0.1, 0.5 and 1.2 MPa) all ran to the end; with 0.2 % the 1.2 MPa one still stopped. Before, the rising
+  floor kept such a crack at its first width, so the run went on.
+- One scalar serves every direction, like the tensile damage. A first crack at 90° to an earlier, wider one starts on that
+  crack's line and has almost no tension stiffening until it is as wide: after an opening of 0.3 % in x, 0.02 MPa instead
+  of 1.8 at `ε_y` = 7e-5 and 0.36 instead of 1.39 at 1e-3. Panels in reversed shear feel this little, because `ε1` is
+  already large when the axes turn.
+- The line is a simplification, in the manner of Vecchio's linear unloading. It dissipates nothing in a cycle. It also
+  leaves out the reversal of bond on unloading, which can put the concrete between cracks in compression, so it can
+  overestimate the concrete tension while a crack closes.
 - With `-interlock`, tension stiffening uses the *live* `p1` and the interlock the *frozen* crack normal;
   their combination is validated for proportional (non-rotating) loading only.
 - `-crackGate strain` and the `spatial` plane (so the BeamFiber view) keep the old floor: it rises again on

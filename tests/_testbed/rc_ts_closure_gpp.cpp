@@ -2,10 +2,13 @@
 // membrane plane) of LadrunoRCKernel.h.
 //   C1  cyclic strain paths that open, close and reverse cracks: the largest stress change in one step falls in
 //       proportion to the step. The strain gate keeps the old floor and must still show its jump (control).
-//   C2  opening never turned back: sigma along p1 is s sigma_ts(e1), as before WP-321, and tsEmax follows e1.
+//   C2  opening never turned back, no contact pressure along p1: sigma along p1 is s sigma_ts(e1), as before WP-321,
+//       and tsEmax follows e1.
 //   C3  a closing crack in contact: sigma along p1 = bare stress + s sigma_ts(tsEmax) (e1 - eps_cr)/(tsEmax - eps_cr).
 //   C4  dual tangent against central differences on the closing branch, in contact and not.
 //   C5  opening-closing cycles of a uniaxial strain do work >= 0.
+//   C6  shear reversed at equal normal strains, where the principal direction turns by 90 deg: the stress is the same on
+//       both sides and at the crossing itself, because both principal directions carry their floor.
 #include "LadrunoRCKernel.h"
 #include <cstdio>
 #include <random>
@@ -62,9 +65,9 @@ int main()
     // C1
     const double open[][3] = { {0,0,0}, {3e-3,-2e-4,0}, {-2e-4,-2e-4,0}, {4e-3,-2e-4,0}, {-1e-4,0,0} };
     const double shear[][3] = { {0,0,0}, {1.5e-3,-2e-4,3e-3}, {0,-2e-4,0}, {1.5e-3,-2e-4,-3e-3}, {0,-2e-4,0}, {2e-3,-2e-4,4e-3}, {0,-2e-4,0} };
-    const double ratchet[][3] = { {0,0,0}, {1e-3,5e-4,2e-3}, {5e-4,2e-4,-2e-3}, {1.5e-3,8e-4,3e-3}, {-1e-4,-1e-4,-1e-4}, {1e-3,0.9e-3,1e-4} };   // not to equal
-        // principal strains: there the floor loses its single direction and the stress steps by 0.4 MPa, with or without WP-321
-    const struct { const char* name; const double (*p)[3]; int n; } paths[] = { {"normal", open, 5}, {"shear", shear, 7}, {"ratchet", ratchet, 6} };
+    const double ratchet[][3] = { {0,0,0}, {1e-3,5e-4,2e-3}, {5e-4,2e-4,-2e-3}, {1.5e-3,8e-4,3e-3}, {-1e-4,-1e-4,-1e-4}, {1e-3,1e-3,0} };   // ends at equal strains
+    const double equal[][3] = { {0,0,0}, {1e-3,1e-3,3e-3}, {8e-4,8e-4,-3e-3}, {1.2e-3,1.2e-3,4e-3}, {1e-4,1e-4,-1e-3} };         // crosses them
+    const struct { const char* name; const double (*p)[3]; int n; } paths[] = { {"normal", open, 5}, {"shear", shear, 7}, {"ratchet", ratchet, 6}, {"equal", equal, 5} };
     for (const auto& q : paths) {
         const double a = largestStep(P, q.p, q.n, 2000), b = largestStep(P, q.p, q.n, 16000), c = largestStep(Old, q.p, q.n, 16000);
         printf("C1 %-8s largest step %.4f MPa at 2000 steps per leg, %.4f at 16000 | strain gate %.3f\n", q.name, a, b, c);
@@ -74,7 +77,7 @@ int main()
 
     // C2, C3, C4 on random cracked states
     std::mt19937 g(321); std::uniform_real_distribution<double> u(-1.0, 1.0);
-    int n2 = 0, n3 = 0, n4 = 0, n4c = 0; double w2 = 0.0, w3 = 0.0, w4 = 0.0;
+    int n2 = 0, n3 = 0, n4 = 0, n4c = 0, n4b = 0; double w2 = 0.0, w3 = 0.0, w4 = 0.0;
     for (int trial = 0; trial < 4000; ++trial) {
         const double dir[3] = { 0.6 + 0.4*u(g), 0.4*u(g), 0.8*u(g) }, top = 1.0e-3 * (2.0 + 1.8*u(g));
         RCHist h, o; histZero(h); double e[6] = {0}, s[6], D[6][6], b[6], e1 = 0.0;
@@ -112,11 +115,11 @@ int main()
                 }
                 num = fmax(num, fmin(err[0], err[1])); for (int a = 0; a < 6; ++a) den = fmax(den, fabs(Dd[a][c]));
             }
-            if (!kink) { w4 = fmax(w4, num / den); ++n4; if (q < 0.0) ++n4c; }
+            if (!kink) { w4 = fmax(w4, num / den); ++n4; if (q < 0.0) ++n4c; if (e[0] + e[1] - e1 > P.crackStrain) ++n4b; }
         }
     }
-    printf("C2 %d opening states, worst %.1e MPa | C3 %d closing states in contact, worst %.1e MPa | C4 %d tangents (%d in contact), worst relative error %.1e\n", n2, w2, n3, w3, n4, n4c, w4);
-    check(n2 > 100000 && w2 < 1.0e-9, "C2"); check(n3 > 100 && w3 < 1.0e-9, "C3"); check(n4 > 500 && n4c > 50 && w4 < 1.0e-4, "C4");
+    printf("C2 %d opening states, worst %.1e MPa | C3 %d closing states in contact, worst %.1e MPa | C4 %d tangents (%d in contact, %d with both floors), worst relative error %.1e\n", n2, w2, n3, w3, n4, n4c, n4b, w4);
+    check(n2 > 100000 && w2 < 1.0e-9, "C2"); check(n3 > 100 && w3 < 1.0e-9, "C3"); check(n4 > 500 && n4c > 50 && n4b > 50 && w4 < 1.0e-4, "C4");
 
     // C5: work of ten opening-closing cycles of growing amplitude, per cycle
     { RCHist h, o; histZero(h); double e[6] = {0}, s[6], D[6][6], so = 0.0, xo = 0.0, wmin = 1.0e9;
@@ -124,6 +127,16 @@ int main()
         for (int i = 1; i <= 4000; ++i) { const double t = double(i) / 4000, x = top * (t < 0.5 ? 2*t : 2 - 2*t); e[0] = x; returnMap3D(P, e, h, s, D, o, false); h = o; w += 0.5*(s[0]+so)*(x-xo); so = s[0]; xo = x; }
         wmin = fmin(wmin, w); }
       printf("C5 least work of a cycle %.3e MPa\n", wmin); check(wmin > -1.0e-9, "C5"); }
+
+    { double w = 0.0, old = 0.0; int n = 0;
+      for (int trial = 0; trial < 500; ++trial) { const double a = 1.0e-3 * (0.9 + 0.7*u(g)), b = a * (0.75 + 0.2*u(g)), c = 4.0e-3 * (0.6 + 0.4*u(g));
+        for (int gate = 1; gate >= 0; --gate) { const Params& Q = gate ? P : Old; RCHist h, o; histZero(h); double e[6] = {0}, s[3][6], D[6][6];
+          for (int i = 1; i <= 100; ++i) { e[0] = e[1] = a*i/100; e[3] = c*i/100; returnMap3D(Q, e, h, s[0], D, o, false); h = o; }
+          for (int i = 1; i <= 100; ++i) { e[0] = e[1] = a + (b-a)*i/100; e[3] = c*(1 - i/100.0) + 1.0e-7; returnMap3D(Q, e, h, s[0], D, o, false); h = o; }
+          for (int k = 0; k < 3; ++k) { e[3] = 1.0e-10 * (1 - k); returnMap3D(Q, e, h, s[k], D, o, false); }
+          double d = 0.0; for (int k = 1; k < 3; ++k) for (int j = 0; j < 6; ++j) d = fmax(d, fabs(s[k][j] - s[0][j]));
+          if (gate) { if (h.tsScale > 0.0) { w = fmax(w, d); ++n; } } else old = fmax(old, d); } }
+      printf("C6 %d reversals at equal normal strains, largest step %.1e MPa | strain gate %.2f\n", n, w, old); check(n > 400 && w < 1.0e-3 && old > 2.0, "C6"); }
 
     printf("GPP TS CLOSURE GATE: %s\n", fails ? "FAIL" : "PASS"); return fails != 0;
 }
