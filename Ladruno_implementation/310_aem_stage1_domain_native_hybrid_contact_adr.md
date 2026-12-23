@@ -3,7 +3,7 @@ title: "ADR 310 — AEM Stage 1: Domain-native explicit Mode A, 3D SO(3) inertia
 project: Ladruno
 author: gemini
 date: 2026-12-16
-revision: "v3 — landed with S1-1; folds in Claude Round 17 (B1–B3, Q1–Q4) and Round 18 (C1–C3, registry home, re-emit escalation)"
+revision: "v4 — adds D5 (Round 20 P2+P3 concrete spring law & R25-3 file-route validation); folds in Claude Round 17–18 & Round 25"
 status: accepted (S1-1 in progress; C1–C2 settled for S1-2a; C3 settled for S1-3/S1-4)
 sources:
   - Ladruno_implementation/55_ladruno_contact_runtime_discovery_adr.md (ADR 55)
@@ -167,6 +167,28 @@ Per **Owner Decision 4 (2026-12-15)**:
 
 ---
 
+### D5 — Shared 2D/3D Concrete Matrix Spring Law (Round 20 P2 + P3, R25-3; PR #1428)
+
+Both Domain-native Mode A (`LadrunoAEMInterface{2D,3D}`) and frozen Mode F (`LadrunoAEMPattern{,3D}`) share the header-only concrete matrix spring law in `LadrunoAEMKernel{2D,3D}.h`:
+
+1. **Compression curve starts at $E$ with continuous zero-jump unloading (P3):**
+   - On the ascending branch ($0 \le e \le \varepsilon_{c0}$), the old fixed-slope ($2 f_c / \varepsilon_{c0}$) Hognestad parabola is replaced by the **Sargin / EN 1992-1-1 §3.1.5** rational curve with $k = E\,\varepsilon_{c0}/f_c$:
+     $$\sigma(r) = f_c\,\frac{k r - r^2}{1 + (k - 2) r}, \qquad r = \frac{e}{\varepsilon_{c0}},$$
+     giving exact initial tangent $E_t(0) = E$, exact peak $( \varepsilon_{c0}, f_c )$ with $E_t(\varepsilon_{c0}) = 0$, strict concavity ($0 \le E_t \le E$, so explicit CFL bounds computed from $E$ are never exceeded), and exact reduction to Hognestad when $k = 2$. At the linear limit $k = 1$, $\sigma = \min(E e, f_c)$.
+   - Compressive plastic strain is capped at $\varepsilon_{p,c} \le \varepsilon_{\max,c} - \sigma_{\mathrm{peak}} / E$, and unloading is anchored at $(\varepsilon_{\max,c}, \sigma_{\mathrm{peak}})$ with slope $\le E$, eliminating unloading-reversal stress jumps on both ascending and softening branches.
+2. **Closed cracks remember slip (P2):**
+   - Cracked-closed concrete springs track committed plastic shear slip $\gamma_p$ in 2D (`MatrixSpringState::gam_p`) and $(\gamma_{p1}, \gamma_{p2})$ in 3D (`Spring3DState::gam_p1`, `gam_p2`), serialized in `LadrunoAEMInterface{2D,3D}::sendSelf/recvSelf`.
+   - Total-strain shear capping is replaced by an **incremental elastic-plastic Coulomb return map** (1D in 2D; 2D isotropic radial return `evalRadialFrictionReturn3D` in 3D) evaluated solely from committed slip (idempotent across Newton iterations).
+   - While a crack is open ($\sigma \ge 0$) or sliding at zero normal cap, trial slip tracks the current shear strain freely so subsequent crack closure resumes from zero elastic shear without snapping.
+3. **Parameter-consistency refusal across `-concrete` and Contract 1 files (P3 + R25-3):**
+   - Concrete interfaces with $E\,\varepsilon_{c0} < f_c$ cannot reach peak $f_c$ at $\varepsilon_{c0}$ without exceeding initial slope $E$ or jumping at the peak.
+   - One shared helper (`LadrunoAEM::checkConcreteCompressionModulus(E, fc, eps_c0)` in `SRC/element/ladrunoAEM/LadrunoAEMConcreteValidation.h`) is called by every concrete entry route: `LadrunoAEMInterface2D`, `LadrunoAEMInterface3D`, Mode-F `aem interface` (2D and 3D), and Contract 1 `aem model -file` (`LadrunoAEMIO.cpp`, emitting a `C1-IFACE` error; mirrored in `tests/aem_contracts.py::validate_aem_model` for 2D and 3D files).
+   - Concrete interfaces at the exact limit $E\,\varepsilon_{c0} = f_c$ (within $10^{-9}$ relative tolerance) and elastic interfaces (`MAT_KIND == 0`, no `-concrete`) remain accepted.
+4. **Collapse results change:**
+   - Because closed cracks now dissipate physical Coulomb slip work and compression unloading no longer jumps, nonlinear collapse trajectories change relative to pre-P2/P3 runs. On the 22-block 2D RC portal golden run (`tests/golden/aem2d_portal_collapse.{npz,json}`), separated interfaces move from `4` to `3`, peak SAT block overlap drops from `11.23 mm` to `3.40 mm`, and stiffness-proportional `dampingWork` drops from `> 1,000 J` to `~171 J` (spurious unloading-jump $\dot{f}_{\mathrm{int}}$ spikes eliminated); on the 3D space-frame collapse (`test_ladrunoAEM_3d_mode_f.py`), peak secondary roll damps from `~0.05 rad` to `~0.032 rad` while full pitch (`> 0.5 rad`) and energy closure (`< 1e-4`) are preserved.
+
+---
+
 ## 3. Phased Implementation Plan (One PR per Slice)
 
 | Slice / Repo | Scope | Acceptance Gate (Zone-A Ubuntu + Windows) |
@@ -174,7 +196,7 @@ Per **Owner Decision 4 (2026-12-15)**:
 | **S1-1 (`OpenSees`, base `ladruno`)** | Land ADR 310 (`Ladruno_implementation/310_aem_stage1_domain_native_hybrid_contact_adr.md`), `LadrunoAEMInterface2D/3D::getExplicitCriticalTimeStep()` (O(N_elem) pass-level total stiffness-element degree per Q1 / Round 19 P1, true undamped vs damped split per m1), explicit Mode-A 2D qualification under `CentralDifferenceLadruno`, energy-ledger parity with Mode F, RBE2 penalty-weld 2D hybrid FE+AEM deck writing one mixed minor-4 stage. | $\Delta t_{\mathrm{ModeA}} \le 2/\omega_{\max}$ against assembled-pencil eigensolve on multi-block pure-AEM (2D & 3D) and hybrid FE+RBE2+AEM grids (report ratio to Mode F); 100×100 block grid `initialize()` scaling gate (O(N_elem)); 2D explicit Mode A matches frozen Mode F on cracking/rebar cantilever (`< 1e-3` disp, `|RES|/E_ref < 1e-4`); mixed FE+RBE2 penalty-weld+AEM stage passes `validate_aem_results`. |
 | **S1-2a (`OpenSees`, base `ladruno`)** | ADR 58 P2 body-frame Lie-Verlet SO(3) in `LadrunoRigidBody` (`-blockNode` sole mass owner writing physical `J_min` rotational mass, restart-safe ownership check per B3/C1/C2 + N-slave mode), `Domain::findRigidBodyForNode` derived registry, `CentralDifferenceLadruno` pre-solve SOE RHS moment hook (B2; `ExplicitBathe` refused per Q3), exact body-frame rotational $\alpha_M$ & rotational KE/DW isolation (C1), authoritative `Versor` read by `LadrunoAEMInterface3D` & `Ladruno_AEMResults` (retires Y1), `sendSelf/recvSelf`, `ladrunoSnapshot` opt-in. | **Dzhanibekov** tumbling inside `CentralDifferenceLadruno` ($\Delta L < 10^{-10}$, $\Delta\mathrm{KE} < 10^{-5}$, repeated flips) **including FE-sharing-block-node test (B2)**; free-tumbling block with $\alpha_M > 0$ closes `|RES|/E_ref < 1e-4` (C1); sub-unit-$J$ block satisfies `dt <= 2/omega_max` (C1); user `mass` refused AND `database File` restore bit-exact (C2); `ExplicitBathe` refused (Q3); Housner rocking kinematics. |
 | **S1-2b (`apeGmsh`, base `main`)** | Update `apeGmsh` AEM emitter to emit `LadrunoRigidBody -blockNode` for 3D explicit blocks and omit `ops.mass(...)` on those block nodes (B3). | Unit & fork-integration tests verify zero double-mass on emitted 3D Mode-A explicit decks. |
-| **S1-3 (`OpenSees`, base `ladruno`)** | `LadrunoContactDomain::aemContact_` (`AemBroadPhase` interface + spatial hash, Verlet-skin `needsResort`, fixed-block exclusion per C3, pre-created slots in `handle()`, sorted manifolds & serialization, single contact-work accumulator per Q2, contact CFL bound per Q1), `LadrunoContactHandler` + `LadrunoContactFE` (`AEM_BLOCK_2D/3D`), separation crush-offset handoff, `Ladruno_AEMResults` `ON_AEM_CONTACTS` writer, `EnergyBalanceRecorder` v1 `IE` + `-v2` `E_contact`, `ladrunoSnapshot` opt-in. | **Parity with frozen Mode F:** 2D drop-and-rebound ($r = 1/\sqrt{n}$), **22-block 2D RC portal collapse** (`n_sep == 4`, SAT `< 15 mm`, `|RES|/E_ref < 1e-4`, report re-emits/1k & wall share vs 15 / 15% target), 3D cube drop + 4-point SAT manifold, 3D space-frame collapse; single `.ladruno` stage across re-emits; `ON_AEM_CONTACTS` passes `validate_aem_results`; contact CFL stays finite after full separation. |
+| **S1-3 (`OpenSees`, base `ladruno`)** | `LadrunoContactDomain::aemContact_` (`AemBroadPhase` interface + spatial hash, Verlet-skin `needsResort`, fixed-block exclusion per C3, pre-created slots in `handle()`, sorted manifolds & serialization, single contact-work accumulator per Q2, contact CFL bound per Q1), `LadrunoContactHandler` + `LadrunoContactFE` (`AEM_BLOCK_2D/3D`), separation crush-offset handoff, `Ladruno_AEMResults` `ON_AEM_CONTACTS` writer, `EnergyBalanceRecorder` v1 `IE` + `-v2` `E_contact`, `ladrunoSnapshot` opt-in. | **Parity with frozen Mode F:** 2D drop-and-rebound ($r = 1/\sqrt{n}$), **22-block 2D RC portal collapse** (`n_sep == 3` post-P2+P3 golden, SAT `< 15 mm`, `|RES|/E_ref < 1e-4`, report re-emits/1k & wall share vs 15 / 15% target), 3D cube drop + 4-point SAT manifold, 3D space-frame collapse; single `.ladruno` stage across re-emits; `ON_AEM_CONTACTS` passes `validate_aem_results`; contact CFL stays finite after full separation. |
 | **S1-4 (`OpenSees` + `apeGmsh`)** | End-to-end 2D & 3D **implicit gravity → explicit collapse** hybrid FE+AEM decks (including 22-block grounded portal implicit gravity → explicit collapse per C3, plus explicit test of active-overlap refusal under implicit) writing one mixed minor-4 stage + vendored fixture verification in `apeGmshViewer`; followed by compliant `LadrunoAEMFEInterface2D/3D` element (Owner Decision 4 step 2). | Grounded portal runs implicit gravity without refusal then collapses explicitly; active-overlap implicit refusal verified; hybrid collapse closes energy `< 1e-4`, passes `validate_aem_results`, and renders FE + AEM + contacts in `apeGmshViewer`. |
 
 ---
