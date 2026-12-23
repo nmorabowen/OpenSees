@@ -12,3 +12,7 @@ Interpreter: CPython 3.12. The tests ran through `ci_run_pytest.py -S --expect-s
 | `tests_b6d6395a5.log` | Every `tests/test_*.py` that names `ladrunoThreads` (26 files): 523 passed, 1 xfailed, 3 failed. All 3 failures reproduce on `db34119fe` (WP-311 on the same base, without this change). `test_ladruno_imk_beam_3d_simultaneous_biaxial_and_shear_hinge_softening` is #1169 / #1214. The two `test_ladruno_mpm_contact_engine` refusal tests are #1357 (MSVC encodes the `§` in the message as 0xA7). |
 
 **Not yet run:** the d5 timing at 1T and 8T on the WP-260 cluster node. It needs an owner-opened window: one exclusive node, `run_profiles.py --full`, `--max-load 10.0`.
+
+## After merging ladruno (WP-260f3 row-owned scatter), build dc9c413dc
+
+`bitcheck_threads_dc9c413dc.txt`: 16/16 IDENTICAL at 1/2/4/8T, with the same four hashes as b6d6395a5. The merge brought two new `ladruno_parallelFor` callers that the adaptive chunk now reaches, the per-chunk FE compute and the fast-scatter stencil fill. Neither moves a result. `test_threaded_equal_serial[d5]` and `[d5_4]` pass on this build.

@@ -1,0 +1,17 @@
+d1a_brick_sanisand        1T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "a49afbf59acc8359", "nodes": 225, "eles": 128, "threaded": false}
+d1a_brick_sanisand        2T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "a49afbf59acc8359", "nodes": 225, "eles": 128, "threaded": true}
+d1a_brick_sanisand        4T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "a49afbf59acc8359", "nodes": 225, "eles": 128, "threaded": true}
+d1a_brick_sanisand        8T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "a49afbf59acc8359", "nodes": 225, "eles": 128, "threaded": true}
+d1b_brick_concrete3d      1T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "bc07e6723cc829d7", "nodes": 225, "eles": 128, "threaded": false}
+d1b_brick_concrete3d      2T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "bc07e6723cc829d7", "nodes": 225, "eles": 128, "threaded": true}
+d1b_brick_concrete3d      4T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "bc07e6723cc829d7", "nodes": 225, "eles": 128, "threaded": true}
+d1b_brick_concrete3d      8T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "bc07e6723cc829d7", "nodes": 225, "eles": 128, "threaded": true}
+d3c_explicit_sms_cons     1T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "f112ddca55d54833", "nodes": 200, "eles": 112, "threaded": false}
+d3c_explicit_sms_cons     2T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "f112ddca55d54833", "nodes": 200, "eles": 112, "threaded": true}
+d3c_explicit_sms_cons     4T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "f112ddca55d54833", "nodes": 200, "eles": 112, "threaded": true}
+d3c_explicit_sms_cons     8T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "f112ddca55d54833", "nodes": 200, "eles": 112, "threaded": true}
+d5_mcft_2cld12            1T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "48e37db4fda56935", "nodes": 5, "eles": 4, "threaded": false}
+d5_mcft_2cld12            2T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "48e37db4fda56935", "nodes": 5, "eles": 4, "threaded": true}
+d5_mcft_2cld12            4T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "48e37db4fda56935", "nodes": 5, "eles": 4, "threaded": true}
+d5_mcft_2cld12            8T  IDENTICAL  {"build": "dc9c413dc", "rc": 0, "hash": "48e37db4fda56935", "nodes": 5, "eles": 4, "threaded": true}
+ALL_IDENTICAL
