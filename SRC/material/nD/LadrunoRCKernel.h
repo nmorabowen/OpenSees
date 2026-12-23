@@ -61,6 +61,7 @@
 // ============================================================================
 
 #include <math.h>
+#include <cmath>     // std::isfinite (WP-316)
 #include <type_traits>
 #include "LadrunoDual.h"   // Ladruno WP-263: dual numbers (forward-mode AD)
 
@@ -1652,6 +1653,58 @@ inline int returnMap3D(const Params& P, const double eps6[6], const RCHist& in,
 // dt = 0.905, the iterate then left for eps33 = 5.9e2 and stalled), the secant W_B C0 never is.
 // A dual material then takes ONE Dual pass at the converged eps33 for the tangent it reports: the
 // root is sigma_33 = 0, the same one, so eps33, the stress and the history are mode 0's bit for bit.
+// WP-316 (#1410): the fallback of condenseSigma33. With transverse shear (PlateFiber) the secant d22
+// leaves out the rotation of the projectors, so the loop there converges only linearly and could spend
+// its 25 iterations on a trial that has a root. Bracket the root from the loop's last iterate along the
+// secant direction: it is next to the root the loop was approaching, while a start from the committed
+// eps33 could step over that root and land on a farther, cracked one. Then run guarded regula falsi
+// (Illinois) on sigma_33 itself, bisecting whenever a step does not halve the bracket: on a flat cracked
+// branch Illinois alone moves one end by next to nothing. The first step has a floor in strain, because
+// a residual just above tol would otherwise give a step below round-off. The stress floor of the
+// tolerance follows E, so that a refusal does not depend on the stress unit (in Pa, 1 unit is below
+// round-off on a fully cracked point). A refusal hands eps33 back at the committed value. Bounded work;
+// it is reached only by trials the loop gave up on, so a trial the loop converges is untouched. When
+// the bracket closes on a stress jump there is no root: false, and the caller refuses the trial.
+inline bool condenseSigma33Bracket(const Params& P, double eps6[6], const RCHist& in, double sig6[6],
+                                   double Dtan6[6][6], RCHist& out, bool do_implex, double time_factor,
+                                   double tol, int itMode, int* iters)
+{
+    int n = 0;
+    bool ok = false;
+    auto f = [&](double e33) {
+        eps6[2] = e33; ++n;
+        returnMap3DMode(P, itMode, eps6, in, sig6, Dtan6, out, true, 0, do_implex, time_factor);
+        double smag = 0.0; for (int i = 0; i < 6; i++) smag += sig6[i]*sig6[i];
+        smag = sqrt(smag);
+        ok = std::isfinite(smag) && fabs(sig6[2]) <= tol * fmax(smag, fmax(1.0, 1.0e-4 * P.E));
+        return sig6[2];
+    };
+    double a = std::isfinite(eps6[2]) ? eps6[2] : in.strain[2], fa = f(a), b = a, fb = fa;
+    double h = (Dtan6[2][2] > 1.0e-14 * P.E) ? fabs(fa) / Dtan6[2][2] : fabs(fa) / P.E;
+    if (h < 1.0e-9) h = 1.0e-9;
+    for (int k = 0; !ok && k < 30 && fa * fb > 0.0; ++k, h *= 2.0) {
+        if (k) { a = b; fa = fb; }
+        b = a - (fa > 0.0 ? h : -h); fb = f(b);
+    }
+    if (!ok && fa * fb < 0.0) {
+        int side = 0;
+        double w = 2.0 * fabs(b - a);
+        for (int k = 0; !ok && k < 130; ++k) {
+            const double wn = fabs(b - a);
+            double c = (fa * b - fb * a) / (fa - fb);
+            if (wn > 0.5 * w || !(c > fmin(a, b) && c < fmax(a, b))) { c = 0.5 * (a + b); side = 0; }
+            w = wn;
+            if (c == a || c == b) break;                                             // closed on a jump
+            const double fc = f(c);
+            if (fc * fb < 0.0) { a = b; fa = fb; b = c; fb = fc; side = 0; }
+            else { b = c; fb = fc; if (side) fa *= 0.5; side = 1; }
+        }
+    }
+    if (!ok) eps6[2] = in.strain[2];
+    if (iters) *iters += n;
+    return ok;
+}
+
 inline bool condenseSigma33(const Params& P, double eps6[6], const RCHist& in, double sig6[6],
                             double Dtan6[6][6], RCHist& out, bool do_implex, double time_factor,
                             double tol = 1.0e-10, int maxIt = 25, int* iters = 0)
@@ -1666,7 +1719,7 @@ inline bool condenseSigma33(const Params& P, double eps6[6], const RCHist& in, d
         smag = sqrt(smag);
         double tol22 = tol * (smag > 1.0 ? smag : 1.0);
         double abs33 = fabs(sig6[2]);
-        if (abs33 <= tol22) { converged = true; break; }
+        if (abs33 <= tol22 && std::isfinite(smag)) { converged = true; break; }   // WP-316: not on an overflow
         double d22 = Dtan6[2][2];
         double step;
         if (fabs(d22) < 1.0e-14 * P.E) step = (sig6[2] > 0.0 ? 1.0 : -1.0) * 1.0e-6;  // bisection nudge
@@ -1676,6 +1729,8 @@ inline bool condenseSigma33(const Params& P, double eps6[6], const RCHist& in, d
         prevAbs = abs33;
     }
     if (iters) *iters = converged ? it + 1 : it;
+    if (!converged)
+        converged = condenseSigma33Bracket(P, eps6, in, sig6, Dtan6, out, do_implex, time_factor, tol, itMode, iters);
     if (converged && P.tangentMode == 3)
         returnMap3DMode(P, 3, eps6, in, sig6, Dtan6, out, true, 0, do_implex, time_factor);
     return converged;
