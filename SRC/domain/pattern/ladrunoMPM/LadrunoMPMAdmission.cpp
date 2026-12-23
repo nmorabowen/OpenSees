@@ -74,15 +74,6 @@ std::string num(double x)
   return b;
 }
 
-std::string boxText(const double *lo, const double *hi, int nd)
-{
-  std::string s = "box (";
-  for (int d = 0; d < nd; d++) s += (d ? ", " : "") + num(lo[d]);
-  s += ") to (";
-  for (int d = 0; d < nd; d++) s += (d ? ", " : "") + num(hi[d]);
-  return s + ")";
-}
-
 // The surface may sit a little off the face (settlement, a coarse lattice) before it matters
 const double FAR_GAP = 0.25;              // in h (R7, R8)
 const double GAP_TOL = 1.0 + 1e-6;
@@ -130,6 +121,16 @@ LadrunoMPMPattern::noSuchBody(int body) const
     s += " " + std::to_string(b);
   }
   return s;
+}
+
+std::string
+LadrunoMPMPattern::boxText(const double *lo, const double *hi, int nd)
+{
+  std::string s = "box (";
+  for (int d = 0; d < nd; d++) s += (d ? ", " : "") + num(lo[d]);
+  s += ") to (";
+  for (int d = 0; d < nd; d++) s += (d ? ", " : "") + num(hi[d]);
+  return s + ")";
 }
 
 std::string

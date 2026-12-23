@@ -2139,6 +2139,12 @@ LadrunoMPMPattern::setUnits(const std::string &L, const std::string &F, const st
     err = "a loaded particle set declared " + unitL + ", " + unitF + ", " + unitT;
     return -1;
   }
+  // WP-1435 (R1): the open stage of the file carries its units already (openOutputStage)
+  if (writer != 0 && writer->stageOpen() && writer->stageEpoch() == epoch &&
+      (L != unitL || F != unitF || T != unitT || (!system.empty() && system != unitSystem)))
+    opserr << "WARNING mpm units -- the output stage that is open keeps the units it was written with ("
+           << unitL.c_str() << ", " << unitF.c_str() << ", " << unitT.c_str()
+           << "); the new ones go to the next stage (`mpm reset` or a new `mpm output`)\n";
   unitL = L; unitF = F; unitT = T;
   if (!system.empty()) unitSystem = system;
   return 0;

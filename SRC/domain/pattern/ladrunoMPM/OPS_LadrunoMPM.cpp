@@ -29,8 +29,9 @@
 // OPS_ResetInputNoBuilder, the pattern of the WP-127 replay command). It needs
 // no engine state: mode F has no Analysis object.
 //
-// WP-1435: every argument is read or refused. After its last read, and before it applies anything,
-// each sub-command calls `leftover` (one check for all). Whether the running mode honours a setting
+// WP-1435: every argument is read or refused. A text comes through `readText`, which refuses an empty
+// one; after its last read, and before it applies anything, each sub-command calls `leftover` (one
+// check for all). Whether the running mode honours a setting
 // is LadrunoMPMAdmission.cpp's table, read by `mpm analyze`.
 //
 //   mpm grid <tag> -origin <x0..> -h <h> -cells <n..> [-basis gimp|linear|bspline2|bspline3]
@@ -145,15 +146,16 @@ bool readDoubles(int n, double *out)
 int g_nArgs = 0;
 
 // The next argument when it is a text, 0 when it is not: OPS_GetString answers a placeholder for a
-// Python argument that is no str. The only call of it in the `mpm` sources; commands use nextText.
+// Python argument that is no str. The only call of it in the `mpm` sources; commands use readText.
 const char *textOrNull()
 {
   const char *s = OPS_GetString();
   return (s != 0 && strcmp(s, "Invalid String Input!") != 0) ? s : 0;
 }
 
-// The next argument as text, "" when none is left. THE one reader of a text: a Python number comes
-// back as it was typed, never as the placeholder (firstUnreadable has refused every other object).
+// The next argument as text, "" when none is left: a Python number comes back as it was typed, never
+// as the placeholder (firstUnreadable has refused every other object). For readText, and for the two
+// functions that quote the command; a sub-command reads its texts with readText.
 std::string nextText()
 {
   if (OPS_GetNumRemainingInputArgs() < 1) return std::string();
@@ -200,12 +202,14 @@ std::vector<std::string> peekRest()
   return v;
 }
 
+bool blank(const std::string &t) { return t.find_first_not_of(" \t\r\n") == std::string::npos; }
+
 std::string joinArgs(const std::vector<std::string> &a, size_t from, size_t to)
 {
   std::string s;
   for (size_t i = from; i < to && i < a.size(); i++) {
     if (i - from == 24) { s += " ..."; break; }       // a particle list can be long
-    s += (i > from ? " " : "") + a[i];
+    s += (i > from ? " " : "") + (blank(a[i]) ? "\"" + a[i] + "\"" : a[i]);     // an empty text is seen
   }
   return s;
 }
@@ -234,18 +238,47 @@ int leftover(const std::string &hint = std::string())
   return refuseLeftover(a, (size_t)std::max(used, 1), hint);
 }
 
-// WP-1435 (R1): a slot whose text is kept as given, a file name or a unit. A number there is a
-// slipped argument. Tcl has nothing but texts, so the rule is on the text, the same in every
-// interpreter: the whole of it reads as a number (`7a.ladruno` does not).
+// WP-1435 (R1): what a text slot takes. A file name and a unit are kept as given.
+enum TextKind { TEXT_WORD, TEXT_FILE, TEXT_UNIT };
+
+// WP-1435 (R1): may `t` fill the slot? An empty text (an unset variable) never does: `fix ymin ""` fixed
+// nothing and answered success. A number is a slipped argument where a file name or a unit belongs. Tcl
+// has nothing but texts, so both rules are on the text, the same in every interpreter: the whole of it
+// reads as a number (`7a.ladruno` does not). `slot` is the command up to the slot, with the slot's name.
 // Returns 0, or -1 with the message printed.
-int refuseNumber(const std::string &slot, const std::string &t, bool file)
+int refuseText(const std::string &slot, const std::string &t, TextKind kind = TEXT_WORD)
 {
+  if (blank(t)) return fail(slot + " -- the text is empty. Refused, nothing changed");
+  if (kind == TEXT_WORD) return 0;
   char *end = 0;
   std::strtod(t.c_str(), &end);
-  if (t.empty() || *end != '\0') return 0;
+  if (*end != '\0') return 0;
+  const bool file = kind == TEXT_FILE;
   return fail(slot + " -- " + (file ? "a file name" : "a unit") + " is expected, and " + t +
               " is a number" + (file ? " (a file of that name: ./" + t + ")" : std::string()) +
               ". Refused, nothing changed");
+}
+
+// THE reader of a text, for every sub-command: false when refuseText has refused it. With no argument
+// left it gives "", for the caller's usage message.
+bool readText(const std::string &slot, std::string &out, TextKind kind = TEXT_WORD)
+{
+  out.clear();
+  if (OPS_GetNumRemainingInputArgs() < 1) return true;
+  out = nextText();
+  return refuseText(slot, out, kind) == 0;
+}
+
+// WP-1435 (R1): one axis of the model, by its letter: the whole word, not its first letter (`velocity 1
+// sine xy xfoo` read x and x). Returns 0, 1 or 2, or -1 with the message printed.
+int readAxis(const std::string &slot, int nd)
+{
+  std::string t;
+  if (!readText(slot, t)) return -1;
+  const int a = t.size() == 1 ? t[0] - 'x' : -1;
+  if (a >= 0 && a < nd) return a;
+  return fail(slot + " -- " + (t.empty() ? "an axis is missing" : "`" + t + "` is no axis of the model") +
+              (nd == 3 ? ": x, y or z" : ": x or y") + ". Refused, nothing changed");
 }
 
 bool readInt(int &out)
@@ -301,7 +334,8 @@ int cmdGrid(Domain *dom)
   bool haveO = false, haveH = false, haveN = false;
   ladruno_mpm::Basis basis = ladruno_mpm::BASIS_GIMP;
   while (OPS_GetNumRemainingInputArgs() > 0) {
-    const std::string opt = nextText();
+    std::string opt, name;
+    if (!readText("grid <option>", opt)) return -1;
     if (opt == "-origin") {
       if (!readDoubles(ndm, x0)) return fail("grid -origin needs " + std::to_string(ndm) + " values");
       haveO = true;
@@ -314,7 +348,8 @@ int cmdGrid(Domain *dom)
         return fail("grid -cells needs " + std::to_string(ndm) + " integers");
       haveN = true;
     } else if (opt == "-basis") {
-      if (!ladruno_mpm::basisFromName(nextText(), basis))
+      if (!readText("grid -basis <basis>", name)) return -1;
+      if (!ladruno_mpm::basisFromName(name, basis))
         return fail("grid -basis must be gimp, linear, bspline2 or bspline3");
     } else {
       OPS_ResetCurrentInputArg(-1);      // WP-1435 (R1): the leftover check names it
@@ -348,7 +383,8 @@ int cmdBody(LadrunoMPMPattern *h)
   int body;
   if (!readInt(body) || OPS_GetNumRemainingInputArgs() < 1)
     return fail("body <bodyId> box|disc|ball <geometry> -ppc <n> -mat <matTag> -rho <rho>");
-  const std::string shp = nextText();
+  std::string shp;
+  if (!readText("body <shape>", shp)) return -1;
   int shape, ng;
   if (shp == "box") { shape = 0; ng = 2 * nd; }
   else if (shp == "disc") { shape = 1; ng = 3; }
@@ -360,7 +396,8 @@ int cmdBody(LadrunoMPMPattern *h)
   double rho = 0.0;
   bool havePpc = false, haveMat = false, haveRho = false;
   while (OPS_GetNumRemainingInputArgs() > 0) {
-    const std::string opt = nextText();
+    std::string opt;
+    if (!readText("body <option>", opt)) return -1;
     if (opt == "-ppc") havePpc = readInt(ppc);
     else if (opt == "-mat") haveMat = readInt(mat);
     else if (opt == "-rho") haveRho = readDoubles(1, &rho);
@@ -388,7 +425,8 @@ int cmdParticle(LadrunoMPMPattern *h)
   double x[3], lp[3], v[3] = {0, 0, 0}, s[6] = {0, 0, 0, 0, 0, 0};
   bool hx = false, hl = false;
   while (OPS_GetNumRemainingInputArgs() > 0) {
-    const std::string opt = nextText();
+    std::string opt;
+    if (!readText("particle <option>", opt)) return -1;
     if (opt == "-x") hx = readDoubles(nd, x);
     else if (opt == "-lp") hl = readDoubles(nd, lp);
     else if (opt == "-v") { if (!readDoubles(nd, v)) return fail("particle -v needs ndm values"); }
@@ -411,8 +449,8 @@ int cmdVelocity(LadrunoMPMPattern *h)
   int body;
   if (!readInt(body) || OPS_GetNumRemainingInputArgs() < 1)
     return fail("velocity <body> uniform <v..> | sine <comp> <axis> <v0> <beta> <xref>");
-  const std::string kind = nextText();
-  std::string err;
+  std::string kind, err;
+  if (!readText("velocity <kind>", kind)) return -1;
   int n;
   if (kind == "uniform") {
     double v[3];
@@ -422,10 +460,12 @@ int cmdVelocity(LadrunoMPMPattern *h)
     n = h->setBodyVelocity(body, v, err);
   } else if (kind == "sine") {
     if (OPS_GetNumRemainingInputArgs() < 5) return fail("velocity sine <comp> <axis> <v0> <beta> <xref>");
-    const std::string comp = nextText(), axis = nextText();
+    const int c = readAxis("velocity sine <comp>", nd);
+    if (c < 0) return -1;
+    const int ax = readAxis("velocity sine <axis>", nd);
+    if (ax < 0) return -1;
     double a[3];
     if (!readDoubles(3, a)) return fail("velocity sine <comp> <axis> <v0> <beta> <xref>");
-    const int c = comp.empty() ? -1 : comp[0] - 'x', ax = axis.empty() ? -1 : axis[0] - 'x';
     if (leftover("velocity <body> sine <comp> <axis> <v0> <beta> <xref>") < 0) return -1;
     n = h->setBodyVelocitySine(body, c, ax, a[0], a[1], a[2], err);
   } else {
@@ -441,8 +481,8 @@ int cmdStress(LadrunoMPMPattern *h)
   int body;
   if (!readInt(body) || OPS_GetNumRemainingInputArgs() < 1)
     return fail("stress <body> uniform <nv values> | geostatic <yTop> <rho> <g> <K0>");
-  const std::string kind = nextText();
-  std::string err;
+  std::string kind, err;
+  if (!readText("stress <kind>", kind)) return -1;
   int n;
   if (kind == "uniform") {
     std::vector<double> s(nv);
@@ -468,17 +508,18 @@ int cmdFix(LadrunoMPMPattern *h, bool wall)
   const int nd = h->engine().ndm();
   if (OPS_GetNumRemainingInputArgs() < 2)
     return fail(wall ? "wall <face> <mu>" : "fix <face> <components>");
-  const std::string face = nextText();
+  std::string face, comps;
+  if (!readText(wall ? "wall <face>" : "fix <face>", face)) return -1;
   const int f = ladruno_mpm::faceIndex(face);
   if (f < 0 || f >= 2 * nd) return fail("-- the face must be xmin, xmax, ymin, ymax[, zmin, zmax]");
   if (wall) {
     double mu;
-    if (!readDoubles(1, &mu) || mu < 0.0) return fail("wall -- mu must be >= 0");
+    if (!readDoubles(1, &mu) || !(mu >= 0.0)) return fail("wall -- mu must be >= 0");   // a NaN was no wall
     if (leftover("One face per command: mpm wall <face> <mu>") < 0) return -1;
     h->engine().fc.wallMu[f] = mu;
     return 0;
   }
-  const std::string comps = nextText();
+  if (!readText("fix <components>", comps)) return -1;
   unsigned mask = 0;
   for (char c : comps) {
     const int a = c - 'x';
@@ -510,7 +551,8 @@ int cmdContact(LadrunoMPMPattern *h)
   const char *usage = "contact <bodyA> <bodyB> -mu <mu> | -clear";
   ladruno_mpm::Engine &E = h->engine();
   if (OPS_GetNumRemainingInputArgs() < 1) return fail(usage);
-  const std::string first = nextText();
+  std::string first;
+  if (!readText("contact <bodyA | -clear>", first)) return -1;
   if (first == "-clear") {
     if (leftover("contact -clear takes nothing else") < 0) return -1;
     E.contact.clear();
@@ -526,7 +568,8 @@ int cmdContact(LadrunoMPMPattern *h)
   bool haveMu = false;
   double mu = 0.0;
   while (OPS_GetNumRemainingInputArgs() > 0) {
-    const std::string opt = nextText();
+    std::string opt;
+    if (!readText("contact <option>", opt)) return -1;
     if (opt == "-mu") {
       if (!readDoubles(1, &mu)) return fail(usage);
       haveMu = true;
@@ -591,7 +634,8 @@ int cmdTwoPhase(LadrunoMPMPattern *h)
   bool kf = false, po = false, rf = false, pe = false, ph = false, gw = false;
   double permH[3] = {0, 0, 0}, gammaW = 0.0;
   while (OPS_GetNumRemainingInputArgs() > 0) {
-    const std::string opt = nextText();
+    std::string opt, v;
+    if (!readText("twoPhase <option>", opt)) return -1;
     if (opt == "-Kf") { if (!readDoubles(1, &tp.Kf)) return fail(usage); kf = true; }
     else if (opt == "-poro") { if (!readDoubles(1, &tp.n)) return fail(usage); po = true; }
     else if (opt == "-rhoF") { if (!readDoubles(1, &tp.rhoF)) return fail(usage); rf = true; }
@@ -604,20 +648,21 @@ int cmdTwoPhase(LadrunoMPMPattern *h)
       if (!readDoubles(nd, tp.fluidBody)) return fail("twoPhase -- -fluidBody wants ndm values");
       tp.fluidBodyGiven = true;
     } else if (opt == "-dynSeepage") {
-      const std::string v = nextText();
+      if (!readText("twoPhase -dynSeepage <off>", v)) return -1;
       if (v == "on")
         return fail("twoPhase -- -dynSeepage on is refused at particles (U3; LadrunoUP's own default is"
                     " off: trial-acceleration noise feeds f_seep, ADR-71 §12)");
       if (v != "off") return fail("twoPhase -- -dynSeepage off");
     } else if (opt == "-stab") {
-      const std::string v = nextText();
+      if (!readText("twoPhase -stab <auto | off | alpha>", v)) return -1;
       if (v == "off") { tp.stabMode = 0; tp.stabValue = 0.0; }
       else if (v == "auto") {
         tp.stabMode = 1;
         tp.stabValue = 0.25;
         // an optional alpha0: peek as a text; a flag starts with '-' and a letter
         if (OPS_GetNumRemainingInputArgs() > 0) {
-          const std::string a = nextText();
+          std::string a;
+          if (!readText("twoPhase -stab auto <alpha0>", a)) return -1;
           OPS_ResetCurrentInputArg(-1);
           const bool flag = a.size() > 1 && a[0] == '-' && std::isalpha((unsigned char)a[1]);
           if (!flag) {
@@ -685,8 +730,8 @@ int cmdGridVel(LadrunoMPMPattern *h)
   const char *usage = "gridvel <name> box <lo..> <hi..> v <value|free ..> [start <t0>] [track x|y|z]"
                       " [translate x|y|z] [profile <t0> <Tr> <t1>]";
   if (OPS_GetNumRemainingInputArgs() < 2) return fail(usage);
-  const std::string name = nextText();                     // a number is a name too, as in condForce
-  const std::string kw = nextText();
+  std::string name, kw;                                    // a number is a name too, as in condForce
+  if (!readText("gridvel <name>", name) || !readText("gridvel <name> <box | setAffine>", kw)) return -1;
   if (kw == "setAffine") {                                             // WP-232k (S1)
     double L[9];
     if (!readDoubles(nd * nd, L)) return fail("gridvel <name> setAffine <L: ndm*ndm, row-major>");
@@ -699,13 +744,15 @@ int cmdGridVel(LadrunoMPMPattern *h)
   double lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0}, v[3] = {0, 0, 0};
   if (!readDoubles(nd, lo) || !readDoubles(nd, hi)) return fail(usage);
   if (OPS_GetNumRemainingInputArgs() > 0) {                            // WP-232k (S1): affine
-    const std::string k2 = nextText();
+    std::string k2;
+    if (!readText("gridvel <name> box <v | affine>", k2)) return -1;
     if (k2 == "affine") {
       double L[9], ref[3] = {0, 0, 0};
       if (!readDoubles(nd * nd, L))
         return fail("gridvel <name> box <lo> <hi> affine <L: ndm*ndm, row-major> [ref <x: ndm>]");
       if (OPS_GetNumRemainingInputArgs() > 0) {
-        if (nextText() != "ref" || !readDoubles(nd, ref))
+        if (!readText("gridvel affine <ref>", k2)) return -1;
+        if (k2 != "ref" || !readDoubles(nd, ref))
           return fail("gridvel ... affine <L> [ref <x: ndm>]");
       }
       if (leftover("gridvel <name> box <lo..> <hi..> affine <L: ndm*ndm> [ref <x: ndm>]: an affine box"
@@ -717,11 +764,13 @@ int cmdGridVel(LadrunoMPMPattern *h)
     }
     OPS_ResetCurrentInputArg(-1);
   }
-  if (OPS_GetNumRemainingInputArgs() < nd + 1 || nextText() != "v") return fail(usage);
+  if (!readText("gridvel <name> box <v | affine>", kw)) return -1;
+  if (kw != "v" || OPS_GetNumRemainingInputArgs() < nd) return fail(usage);
   unsigned freeMask = 0;
   for (int d = 0; d < nd; d++) {
     // A value is 'free' or a number: peek as a text, then step back and read a double
-    const std::string tok = nextText();
+    std::string tok;
+    if (!readText("gridvel v <value | free>", tok)) return -1;
     if (tok == "free") { freeMask |= 1u << d; continue; }
     OPS_ResetCurrentInputArg(-1);
     if (!readDoubles(1, &v[d]))
@@ -732,7 +781,8 @@ int cmdGridVel(LadrunoMPMPattern *h)
   double prof[3];
   bool hasProfile = false;
   while (OPS_GetNumRemainingInputArgs() > 0) {
-    const std::string opt = nextText();
+    std::string opt;
+    if (!readText("gridvel <option>", opt)) return -1;
     if (opt == "start") {
       if (!readDoubles(1, &start)) return fail(usage);
       // WP-306 (#1128): an explicit start must be a time, not the absent-start sentinel
@@ -742,13 +792,11 @@ int cmdGridVel(LadrunoMPMPattern *h)
         return fail("gridvel start must be a finite time (> -1e299; -1e300 is the absent-start"
                     " sentinel)");
     } else if (opt == "track") {
-      const std::string ax = nextText();
-      track = ax.empty() ? -1 : ax[0] - 'x';
-      if (ax.size() != 1 || track < 0 || track >= nd) return fail("gridvel track x|y[|z]");
+      track = readAxis("gridvel track <axis>", nd);
+      if (track < 0) return -1;
     } else if (opt == "translate") {                                   // WP-232k (D17)
-      const std::string ax = nextText();
-      translate = ax.empty() ? -1 : ax[0] - 'x';
-      if (ax.size() != 1 || translate < 0 || translate >= nd) return fail("gridvel translate x|y[|z]");
+      translate = readAxis("gridvel translate <axis>", nd);
+      if (translate < 0) return -1;
     } else if (opt == "profile") {                                     // WP-232k (D17)
       if (!readDoubles(3, prof)) return fail("gridvel profile <t0> <Tr> <t1>");
       hasProfile = true;
@@ -768,7 +816,8 @@ int cmdGridVel(LadrunoMPMPattern *h)
 int cmdDebug(LadrunoMPMPattern *h)
 {
   if (OPS_GetNumRemainingInputArgs() < 1) return fail("debug shape|shape1d|activeNodes");
-  const std::string what = nextText();
+  std::string what;
+  if (!readText("debug <query>", what)) return -1;
   ladruno_mpm::Engine &E = h->engine();
   const int nd = E.ndm();
   if (what == "shape1d") {
@@ -776,8 +825,8 @@ int cmdDebug(LadrunoMPMPattern *h)
     if (!readDoubles(3, a)) return fail("debug shape1d <h> <lp> <r> [-basis gimp|bspline2|bspline3]");
     ladruno_mpm::Basis b = ladruno_mpm::BASIS_GIMP;
     if (OPS_GetNumRemainingInputArgs() > 0) {
-      const std::string opt = nextText();
-      const std::string bn = nextText();
+      std::string opt, bn;
+      if (!readText("debug shape1d <-basis>", opt) || !readText("debug shape1d -basis <basis>", bn)) return -1;
       if (opt != "-basis" || !ladruno_mpm::basisFromName(bn, b) || b == ladruno_mpm::BASIS_LINEAR)
         return fail("debug shape1d <h> <lp> <r> [-basis gimp|bspline2|bspline3]");
     }
@@ -795,7 +844,8 @@ int cmdDebug(LadrunoMPMPattern *h)
     if (!readDoubles(nd, x)) return fail("debug shape <x..> -lp <lp..> [-folded]");
     bool folded = false;
     while (OPS_GetNumRemainingInputArgs() > 0) {
-      const std::string opt = nextText();
+      std::string opt;
+      if (!readText("debug shape <option>", opt)) return -1;
       if (opt == "-folded") {
         folded = true;
       } else if (opt == "-lp") {
@@ -839,7 +889,8 @@ int cmdDebug(LadrunoMPMPattern *h)
     const char *usage = "debug failTrial|failCommit <particle id ..> | off";
     std::vector<long long> ids;
     if (OPS_GetNumRemainingInputArgs() < 1) return fail(usage);
-    const std::string first = nextText();
+    std::string first;
+    if (!readText("debug " + what + " <id | off>", first)) return -1;
     if (first != "off") {
       OPS_ResetCurrentInputArg(-1);
       while (OPS_GetNumRemainingInputArgs() > 0) {
@@ -884,13 +935,15 @@ int cmdDebug(LadrunoMPMPattern *h)
     int k, m = 1;
     bool after = false;
     if (!readInt(k)) return fail("debug failAttempt <step> [<attempts>] [afterTrial]");
+    std::string t;
     if (OPS_GetNumRemainingInputArgs() > 0) {
-      const std::string t = nextText();
+      if (!readText("debug failAttempt <attempts | afterTrial>", t)) return -1;
       if (t == "afterTrial") after = true;
       else { OPS_ResetCurrentInputArg(-1); if (!readInt(m)) return fail("debug failAttempt <step> [<attempts>] [afterTrial]"); }
     }
     if (OPS_GetNumRemainingInputArgs() > 0) {
-      if (nextText() != "afterTrial") return fail("debug failAttempt <step> [<attempts>] [afterTrial]");
+      if (!readText("debug failAttempt <afterTrial>", t)) return -1;
+      if (t != "afterTrial") return fail("debug failAttempt <step> [<attempts>] [afterTrial]");
       after = true;
     }
     if (leftover("debug failAttempt <step> [<attempts>] [afterTrial]") < 0) return -1;
@@ -903,8 +956,10 @@ int cmdDebug(LadrunoMPMPattern *h)
     if (!readDoubles(2, a)) return fail(usage);
     int al = -1;                                                       // WP-232j (L2)
     if (OPS_GetNumRemainingInputArgs() > 0) {
-      const std::string opt = nextText();
-      const std::string v = nextText();
+      std::string opt, v;
+      if (!readText("debug tangentCheck <-antiLocking>", opt) ||
+          !readText("debug tangentCheck -antiLocking <off | fbar>", v))
+        return -1;
       if (opt != "-antiLocking" || (v != "off" && v != "fbar")) return fail(usage);
       al = (v == "fbar") ? 1 : 0;
     }
@@ -915,8 +970,8 @@ int cmdDebug(LadrunoMPMPattern *h)
     return outDoubles(out);
   }
   if (what == "failDump") {                                            // WP-232j (L4 diagnosis)
-    const std::string path = nextText();
-    if (refuseNumber("debug failDump <path>", path, true) < 0) return -1;
+    std::string path;
+    if (!readText("debug failDump <path>", path, TEXT_FILE)) return -1;
     int k = 20;
     if (path != "off" && OPS_GetNumRemainingInputArgs() > 0 && !readInt(k))
       return fail("debug failDump <path> [<k>] | off");
@@ -942,7 +997,8 @@ int cmdDebug(LadrunoMPMPattern *h)
     return outDoubles(out);
   }
   if (what == "reseed") {                                              // WP-232f re-seed test hook
-    const std::string m = nextText();
+    std::string m;
+    if (!readText("debug reseed <when>", m)) return -1;
     if (leftover("debug reseed default|always|skip") < 0) return -1;
     if (m == "default") h->setDebugReseed(0);
     else if (m == "always") h->setDebugReseed(1);
@@ -951,7 +1007,8 @@ int cmdDebug(LadrunoMPMPattern *h)
     return 0;
   }
   if (what == "routeSLimit") {                                         // WP-232l (T7's scan; debug only)
-    const std::string m = nextText();
+    std::string m;
+    if (!readText("debug routeSLimit <on | off>", m)) return -1;
     if (leftover("debug routeSLimit on|off") < 0) return -1;
     if (m == "on") h->setRouteSLimit(true);
     else if (m == "off") h->setRouteSLimit(false);
@@ -962,8 +1019,8 @@ int cmdDebug(LadrunoMPMPattern *h)
     const char *usage = "debug particleBlocks <p> <path> <s_u> <s_p> <s_v> <s_pd> <s_a> <s_pdd>";
     int p;
     if (!readInt(p) || OPS_GetNumRemainingInputArgs() < 7) return fail(usage);
-    const std::string path = nextText();
-    if (refuseNumber("debug particleBlocks <p> <path>", path, true) < 0) return -1;
+    std::string path;
+    if (!readText("debug particleBlocks <p> <path>", path, TEXT_FILE)) return -1;
     double s[6];
     if (!readDoubles(6, s)) return fail(usage);
     if (leftover(usage) < 0) return -1;
@@ -973,8 +1030,8 @@ int cmdDebug(LadrunoMPMPattern *h)
   }
   if (what == "assemble") {                                            // WP-232l (§7a, T1)
     if (OPS_GetNumRemainingInputArgs() < 2) return fail("debug assemble <path> <dt>");
-    const std::string path = nextText();
-    if (refuseNumber("debug assemble <path>", path, true) < 0) return -1;
+    std::string path;
+    if (!readText("debug assemble <path>", path, TEXT_FILE)) return -1;
     double dt;
     if (!readDoubles(1, &dt)) return fail("debug assemble <path> <dt>");
     if (leftover("debug assemble <path> <dt>") < 0) return -1;
@@ -991,9 +1048,10 @@ int cmdDebug(LadrunoMPMPattern *h)
     return outDoubles(out);
   }
   if (what == "contact") {                                             // WP-232m (§7)
-    const std::string which = nextText();
+    std::string which, onoff;
+    if (!readText("debug contact <query>", which)) return -1;
     if (which == "record") {
-      const std::string onoff = nextText();
+      if (!readText("debug contact record <on | off>", onoff)) return -1;
       if (onoff != "on" && onoff != "off") return fail("debug contact record on|off");
       if (leftover("debug contact record on|off") < 0) return -1;
       E.contactRecord = onoff == "on";
@@ -1057,6 +1115,10 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
                        "particleResponse [-size] <response>: one response name") < 0)
       return -1;
   }
+  // ... and it is a text: classic Tcl hands over its own arguments, without readText
+  const char *slot = sub == "particleData" ? "particleData <field>" : sub == "condForce" ? "condForce <name>"
+                   : sub == "particleResponse" ? "particleResponse <response>" : 0;
+  if (slot != 0 && a.size() > 1 && refuseText(slot, a.back()) < 0) return -1;
   if (sub == "debug") {                  // WP-232m: `mpm debug contact [rows | nodes | grid]`
     contactDebugQuery(E, a.size() > 2 ? a[2] : std::string(), out);
     return 1;
@@ -1163,7 +1225,8 @@ int OPS_LadrunoMPM(void)
                 "particleAcceleration|kinematics|plate|traction|twoPhase|particlePressure|porePressure|"
                 "pfix|pressureBlend|pressureCutoff> ...");
   const int odd = firstUnreadable();
-  const std::string sub = nextText();
+  std::string sub;
+  if (odd != 1 && !readText("<sub-command>", sub)) return -1;
   if (odd > 0)
     return fail((odd > 1 ? sub + " " : std::string()) + "-- argument " + std::to_string(odd) +
                 " of `mpm` is neither a text nor a number (in Python, give str(..) of a path object and"
@@ -1179,10 +1242,10 @@ int OPS_LadrunoMPM(void)
   if (sub == "particle") return cmdParticle(h);
   if (sub == "particles") {
     // mpm particles -file <path>: a Contract-1 set (232a §1), opened as given
-    if (OPS_GetNumRemainingInputArgs() < 2 || nextText() != "-file")
-      return fail("particles -file <path>");
-    const std::string path = nextText();
-    if (refuseNumber("particles -file <path>", path, true) < 0) return -1;
+    std::string opt, path;
+    if (!readText("particles <-file>", opt)) return -1;
+    if (opt != "-file" || OPS_GetNumRemainingInputArgs() < 1) return fail("particles -file <path>");
+    if (!readText("particles -file <path>", path, TEXT_FILE)) return -1;
     if (leftover("particles -file <path>: one file per command") < 0) return -1;
     const int n = h->loadParticleSet(path);
     if (n < 0) return -1;
@@ -1191,15 +1254,15 @@ int OPS_LadrunoMPM(void)
   if (sub == "units") {
     // mpm units <L> <F> <T> [-system <id>]
     if (OPS_GetNumRemainingInputArgs() < 3) return fail("units <L> <F> <T> [-system <id>]");
-    const std::string L = nextText(), F = nextText(), T = nextText();
-    std::string system;
-    if (OPS_GetNumRemainingInputArgs() >= 2) {
-      if (nextText() == "-system") system = nextText();
-      else OPS_ResetCurrentInputArg(-1);
-    }
-    if (refuseNumber("units <L>", L, false) < 0 || refuseNumber("units <F>", F, false) < 0 ||
-        refuseNumber("units <T>", T, false) < 0 || refuseNumber("units -system <id>", system, false) < 0)
+    std::string L, F, T, opt, system;
+    if (!readText("units <L>", L, TEXT_UNIT) || !readText("units <F>", F, TEXT_UNIT) ||
+        !readText("units <T>", T, TEXT_UNIT))
       return -1;
+    if (OPS_GetNumRemainingInputArgs() >= 2) {
+      if (!readText("units <-system>", opt)) return -1;
+      if (opt != "-system") OPS_ResetCurrentInputArg(-1);
+      else if (!readText("units -system <id>", system, TEXT_UNIT)) return -1;
+    }
     if (leftover("units <L> <F> <T> [-system <id>]") < 0) return -1;
     std::string err;
     if (h->setUnits(L, F, T, system, err) < 0) return fail("units -- " + err);
@@ -1209,24 +1272,26 @@ int OPS_LadrunoMPM(void)
     // mpm output <path> [-every <N> | -dt <dt>] [-fields <F>...] [-compress <k>]
     // mpm output -close
     if (OPS_GetNumRemainingInputArgs() < 1) return fail("output <path> [-every N | -dt dt] [-fields ...] [-compress k] | -close");
-    const std::string first = nextText();
+    std::string first;
+    if (!readText("output <path>", first, TEXT_FILE)) return -1;
     if (first == "-close") {
       if (leftover("output -close takes nothing else") < 0) return -1;
       h->closeOutput();
       return 0;
     }
-    if (refuseNumber("output <path>", first, true) < 0) return -1;
     ladruno_mpm_io::WriterConfig cfg;
     cfg.path = first;
     std::vector<std::string> fields;
-    bool explicitFields = false;
+    bool explicitFields = false, haveEvery = false, haveDt = false;
     while (OPS_GetNumRemainingInputArgs() > 0) {
-      const std::string opt = nextText();
+      std::string opt;
+      if (!readText("output <option>", opt)) return -1;
       if (opt == "-every") {
         if (!readInt(cfg.every) || cfg.every < 1) return fail("output -every needs N >= 1");
-        cfg.dtOut = -1.0;
+        haveEvery = true;
       } else if (opt == "-dt") {
         if (!readDoubles(1, &cfg.dtOut) || !(cfg.dtOut > 0.0)) return fail("output -dt needs dt > 0");
+        haveDt = true;
       } else if (opt == "-flush") {
         if (!readDoubles(1, &cfg.flushSeconds)) return fail("output -flush needs seconds (<= 0, the default: after every output)");
       } else if (opt == "-compress") {
@@ -1234,7 +1299,8 @@ int OPS_LadrunoMPM(void)
       } else if (opt == "-fields") {
         explicitFields = true;
         while (OPS_GetNumRemainingInputArgs() > 0) {
-          const std::string f = nextText();
+          std::string f;
+          if (!readText("output -fields <field>", f)) return -1;
           if (!f.empty() && f[0] == '-') { OPS_ResetCurrentInputArg(-1); break; }
           if (f.compare(0, 6, "STATE_") == 0)
             return fail("output -fields " + f + " -- v1 admits no STATE_ token (the guide lists the admitted ones)");
@@ -1250,6 +1316,8 @@ int OPS_LadrunoMPM(void)
     }
     if (leftover("output <path> [-every <N> | -dt <dt>] [-fields <F>..] [-compress <k>] [-flush <s>]") < 0)
       return -1;
+    if (haveEvery && haveDt)
+      return fail("output -- -every and -dt exclude each other, and both are given. Refused, nothing changed");
     if (!explicitFields) fields = {"VELOCITY", "STRESS", "VOLUME"};
     cfg.fields.push_back("POSITION");          // always written, always first
     for (const std::string &f : fields)
@@ -1277,7 +1345,9 @@ int OPS_LadrunoMPM(void)
     std::vector<double> v;
     std::string err;
     if (sub == "particleBodyForce" && OPS_GetNumRemainingInputArgs() == 1) {
-      if (nextText() == "-clear") { E.bodyForce.clear(); return 0; }
+      std::string only;
+      if (!readText("particleBodyForce <values | -clear>", only)) return -1;
+      if (only == "-clear") { E.bodyForce.clear(); return 0; }
       OPS_ResetCurrentInputArg(-1);
     }
     const int n = OPS_GetNumRemainingInputArgs();
@@ -1310,30 +1380,32 @@ int OPS_LadrunoMPM(void)
     return 0;
   }
   if (sub == "damping") {
-    if (OPS_GetNumRemainingInputArgs() < 2 || nextText() != "local")
-      return fail("damping local <alpha>");
+    std::string kind;
+    if (!readText("damping <local>", kind)) return -1;
+    if (kind != "local") return fail("damping local <alpha>");
     double a;
-    if (!readDoubles(1, &a) || a < 0.0 || a >= 1.0) return fail("damping local -- alpha in [0, 1)");
+    if (!readDoubles(1, &a) || !(a >= 0.0 && a < 1.0)) return fail("damping local -- alpha in [0, 1)");
     if (leftover() < 0) return -1;
     E.par.damping = a;
     return 0;
   }
   if (sub == "flip") {
     double a;
-    if (!readDoubles(1, &a) || a < 0.0 || a > 1.0) return fail("flip -- the FLIP fraction is in [0, 1]");
+    if (!readDoubles(1, &a) || !(a >= 0.0 && a <= 1.0)) return fail("flip -- the FLIP fraction is in [0, 1]");
     if (leftover() < 0) return -1;
     E.par.flip = a;
     return 0;
   }
   if (sub == "massCutoff") {
     double a;
-    if (!readDoubles(1, &a) || a < 0.0) return fail("massCutoff -- c_m >= 0");
+    if (!readDoubles(1, &a) || !(a >= 0.0)) return fail("massCutoff -- c_m >= 0");
     if (leftover() < 0) return -1;
     h->setMassCutoffUser(a);      // wins in both modes (mode-A default 5e-2 with renormalize, mode F 1e-10)
     return 0;
   }
   if (sub == "mode") {
-    const std::string m = nextText();
+    std::string m, opt;
+    if (!readText("mode <mode>", m)) return -1;
     LadrunoMPMPattern::Mode md;
     if (m == "explicit") md = LadrunoMPMPattern::MODE_EXPLICIT;
     else if (m == "implicit") md = LadrunoMPMPattern::MODE_IMPLICIT;
@@ -1341,7 +1413,8 @@ int OPS_LadrunoMPM(void)
     else return fail("mode explicit|implicit|quasiStatic [-matrixFree]");
     bool reqMF = false;
     if (OPS_GetNumRemainingInputArgs() > 0) {
-      if (nextText() == "-matrixFree") {
+      if (!readText("mode <option>", opt)) return -1;
+      if (opt == "-matrixFree") {
         if (md == LadrunoMPMPattern::MODE_EXPLICIT)
           return fail("mode explicit cannot take -matrixFree");
         reqMF = true;
@@ -1359,12 +1432,14 @@ int OPS_LadrunoMPM(void)
     return 0;
   }
   if (sub == "solver") {
-    const std::string s = nextText();
+    std::string s;
+    if (!readText("solver <solver>", s)) return -1;
     if (s != "direct" && s != "matrixFree")
       return fail("solver direct|matrixFree [-tol t] [-maxIter n] [-krylov m] [-restarts r] [-newmark g b] [-jvp tangent|fd] [-precond block|diag]");
     ladruno_mpm::MFConfig cfg = h->matrixFreeConfig();
     while (s == "matrixFree" && OPS_GetNumRemainingInputArgs() > 0) {
-      const std::string opt = nextText();
+      std::string opt, m;
+      if (!readText("solver <option>", opt)) return -1;
       if (opt == "-tol") {
         if (!readDoubles(1, &cfg.tol) || !(cfg.tol > 0.0)) return fail("solver -tol needs > 0");
       } else if (opt == "-maxIter") {
@@ -1381,13 +1456,13 @@ int OPS_LadrunoMPM(void)
         cfg.newmarkExplicit = true;
       } else if (opt == "-jvp") {
         if (OPS_GetNumRemainingInputArgs() < 1) return fail("solver -jvp tangent|fd");
-        const std::string m = nextText();
+        if (!readText("solver -jvp <kind>", m)) return -1;
         if (m == "tangent") cfg.useExactTangent = true;
         else if (m == "fd") cfg.useExactTangent = false;
         else return fail("solver -jvp expects tangent or fd");
       } else if (opt == "-precond") {
         if (OPS_GetNumRemainingInputArgs() < 1) return fail("solver -precond block|diag");
-        const std::string m = nextText();
+        if (!readText("solver -precond <kind>", m)) return -1;
         if (m == "block") cfg.useBlockJacobi = true;
         else if (m == "diag") cfg.useBlockJacobi = false;
         else return fail("solver -precond expects block or diag");
@@ -1426,9 +1501,11 @@ int OPS_LadrunoMPM(void)
   if (sub == "pforce") {
     int body;
     double lo[3], hi[3], f[3];
-    if (!readInt(body) || OPS_GetNumRemainingInputArgs() < 1 || nextText() != "box" ||
-        !readDoubles(nd, lo) || !readDoubles(nd, hi) || !readDoubles(nd, f))
-      return fail("pforce <body> box <lo..> <hi..> <f..>");
+    std::string shape;
+    const char *usage = "pforce <body> box <lo..> <hi..> <f..>";
+    if (!readInt(body)) return fail(usage);
+    if (!readText("pforce <body> <box>", shape)) return -1;
+    if (shape != "box" || !readDoubles(nd, lo) || !readDoubles(nd, hi) || !readDoubles(nd, f)) return fail(usage);
     if (leftover("pforce <body> box <lo..> <hi..> <f..>, each of ndm values") < 0) return -1;
     std::string err;
     const int n = h->addPointForce(body, lo, hi, f, err);
@@ -1436,7 +1513,8 @@ int OPS_LadrunoMPM(void)
     return outInt(n);
   }
   if (sub == "antiLocking") {                                          // WP-232j (K3)
-    const std::string m = nextText();
+    std::string m;
+    if (!readText("antiLocking <method>", m)) return -1;
     if (m != "off" && m != "fbar") return fail("antiLocking off|fbar");
     if (leftover("antiLocking off|fbar") < 0) return -1;
     std::string err;
@@ -1444,7 +1522,8 @@ int OPS_LadrunoMPM(void)
     return 0;
   }
   if (sub == "emptyNodes") {
-    const std::string m = nextText();
+    std::string m;
+    if (!readText("emptyNodes <treatment>", m)) return -1;
     const char *usage = "emptyNodes exclude | renormalize | ghost <gamma >= 0>";
     double g;
     if (m == "exclude") g = LadrunoMPMPattern::EMPTY_EXCLUDE;
@@ -1489,7 +1568,9 @@ int OPS_LadrunoMPM(void)
   if (sub == "twoPhase") return cmdTwoPhase(h);
   if (sub == "pfix") {
     double p0;
-    const int f = ladruno_mpm::faceIndex(nextText());
+    std::string face;
+    if (!readText("pfix <face>", face)) return -1;
+    const int f = ladruno_mpm::faceIndex(face);
     if (f < 0 || !readDoubles(1, &p0)) return fail("pfix <face> <p0> (p0 = 0: drained)");
     if (leftover("One face per command: mpm pfix <face> <p0>") < 0) return -1;
     std::string err;
@@ -1498,7 +1579,9 @@ int OPS_LadrunoMPM(void)
   }
   if (sub == "plate") {
     double F;
-    const int f = ladruno_mpm::faceIndex(nextText());
+    std::string face;
+    if (!readText("plate <face>", face)) return -1;
+    const int f = ladruno_mpm::faceIndex(face);
     if (f < 0 || !readDoubles(1, &F)) return fail("plate <face> <F> (total normal force into the body, x lambda)");
     if (leftover("plate <face> <F>: one total normal force, no box") < 0) return -1;
     std::string err;
@@ -1508,8 +1591,9 @@ int OPS_LadrunoMPM(void)
   if (sub == "traction") {
     const char *usage = "traction <name> <face> <lo..> <hi..> <t..>";
     if (OPS_GetNumRemainingInputArgs() < 2) return fail(usage);
-    const std::string name = nextText();                   // a number is a name too
-    const int f = ladruno_mpm::faceIndex(nextText());
+    std::string name, face;                                // a number is a name too
+    if (!readText("traction <name>", name) || !readText("traction <name> <face>", face)) return -1;
+    const int f = ladruno_mpm::faceIndex(face);
     double lo[3], hi[3], t[3];
     if (f < 0 || !readDoubles(nd, lo) || !readDoubles(nd, hi) || !readDoubles(nd, t)) return fail(usage);
     if (leftover("traction <name> <face> <lo..> <hi..> <t..>, each of ndm values") < 0) return -1;
@@ -1518,7 +1602,8 @@ int OPS_LadrunoMPM(void)
     return 0;
   }
   if (sub == "kinematics") {
-    const std::string m = nextText();
+    std::string m;
+    if (!readText("kinematics <kind>", m)) return -1;
     if (m != "small" && m != "hypo") return fail("kinematics small|hypo");
     if (leftover("kinematics small|hypo") < 0) return -1;
     std::string err;
@@ -1553,9 +1638,10 @@ int OPS_LadrunoMPM(void)
   if (sub == "porePressure") {
     int body;
     double pv;
-    if (!readInt(body) || OPS_GetNumRemainingInputArgs() < 2 || nextText() != "uniform" ||
-        !readDoubles(1, &pv))
-      return fail("porePressure <body> uniform <p>");
+    std::string kind;
+    if (!readInt(body)) return fail("porePressure <body> uniform <p>");
+    if (!readText("porePressure <body> <uniform>", kind)) return -1;
+    if (kind != "uniform" || !readDoubles(1, &pv)) return fail("porePressure <body> uniform <p>");
     if (leftover("porePressure <body> uniform <p>") < 0) return -1;
     std::string err;
     const int n = h->setBodyPorePressure(body, pv, err);
@@ -1611,7 +1697,9 @@ int OPS_LadrunoMPM(void)
     return h->reset();
   }
   if (sub == "info") {
-    const std::string what = OPS_GetNumRemainingInputArgs() > 0 ? nextText() : "numParticles";
+    std::string what;
+    if (!readText("info <name>", what)) return -1;
+    if (what.empty()) what = "numParticles";
     if (what != "twoPhase" && leftover() < 0) return -1;
     if (what == "numParticles") return outInt(E.P.size());
     if (what == "epoch") return outInt(h->particleEpoch());

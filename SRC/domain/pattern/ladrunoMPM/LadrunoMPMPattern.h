@@ -520,6 +520,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   static std::string driverNames(unsigned mask);
   // "" or the first setting drv refuses; `ignored` takes the controls it only warns about
   std::string settingsAdmission(unsigned drv, std::vector<std::pair<std::string, std::string>> *ignored = 0);
+  static std::string boxText(const double *lo, const double *hi, int nd);   // "box (..) to (..)"
   std::string emptyGridVel(const GridVel &g) const;   // R4: "" or why the box is void
   int    stepAdmission(double t, double h, unsigned drv, std::string &err);   // R4, R7, R8, per step
   double stepMassCutoff(unsigned drv) const;       // the node cutoff the driver's step uses

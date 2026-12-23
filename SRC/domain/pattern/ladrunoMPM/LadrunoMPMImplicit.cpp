@@ -386,17 +386,22 @@ LadrunoMPMPattern::addPointForce(int body, const double *lo, const double *hi, c
   err = noSuchBody(body);                // WP-1435 (R5)
   if (!err.empty()) return -1;
   const int nd = eng.ndm(), N = eng.P.size();
-  if ((int)pforce.size() != nd * N) pforce.resize(nd * N, 0.0);
-  int count = 0;
+  std::vector<int> held;
   for (int p = 0; p < N; p++) {
     if (eng.P.body[p] != body) continue;
     bool in = true;
     for (int d = 0; d < nd; d++) in = in && eng.P.x[nd * p + d] >= lo[d] && eng.P.x[nd * p + d] <= hi[d];
-    if (!in) continue;
-    for (int d = 0; d < nd; d++) pforce[nd * p + d] += f[d];
-    count++;
+    if (in) held.push_back(p);
   }
-  return count;
+  if (held.empty()) {                    // WP-1435 (R1): the box is read here, once, so nothing moves into it
+    err = "the " + boxText(lo, hi, nd) + " holds the centre of no particle of body " + std::to_string(body) +
+          ", so the force would load nothing";
+    return -1;
+  }
+  if ((int)pforce.size() != nd * N) pforce.resize(nd * N, 0.0);
+  for (int p : held)
+    for (int d = 0; d < nd; d++) pforce[nd * p + d] += f[d];
+  return (int)held.size();
 }
 
 // ---------------------------------------------------------------------------

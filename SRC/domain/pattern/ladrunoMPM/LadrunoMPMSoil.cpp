@@ -61,6 +61,8 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <set>
+#include <string>
 
 // WP-232k (review item 7): the one definition of the soil class tags
 bool
@@ -335,7 +337,7 @@ LadrunoMPMPattern::particleSigZZ(std::vector<double> &out, std::string &err)
 
 // D16: a material response per particle, flat in storage order (sizeOnly: the length
 // of each particle's response). A particle whose material does not answer gives -1 in
-// sizeOnly and contributes nothing.
+// sizeOnly and contributes nothing. When none answers, the empty list comes with a warning (WP-1435).
 int
 LadrunoMPMPattern::particleResponse(const std::vector<std::string> &args, bool sizeOnly,
                                     std::vector<double> &out, std::string &err)
@@ -348,17 +350,29 @@ LadrunoMPMPattern::particleResponse(const std::vector<std::string> &args, bool s
   std::vector<const char *> argv;
   for (const std::string &a : args) argv.push_back(a.c_str());
   DummyStream ds;
+  bool answered = false;
   for (NDMaterial *m : mats) {
     Response *r = (m != 0) ? m->setResponse(argv.data(), (int)argv.size(), ds) : 0;
     if (r == 0) {
       if (sizeOnly) out.push_back(-1.0);
       continue;
     }
+    answered = true;
     r->getResponse();
     const Vector &d = r->getInformation().getData();
     if (sizeOnly) out.push_back(d.Size());
     else for (int k = 0; k < d.Size(); k++) out.push_back(d(k));
     delete r;
+  }
+  if (!answered && !sizeOnly) {          // WP-1435 (R1): an empty list looked like an answer
+    std::string ask, types;
+    for (const std::string &a : args) ask += (ask.empty() ? "" : " ") + a;
+    std::set<std::string> kinds;
+    for (NDMaterial *m : mats) if (m != 0) kinds.insert(m->getClassType());
+    for (const std::string &k : kinds) types += (types.empty() ? "" : ", ") + k;
+    opserr << "WARNING mpm particleResponse -- no particle answers `" << ask.c_str() << "` ("
+           << (types.empty() ? "there is none yet" : ("their materials: " + types).c_str())
+           << "); the list is empty\n";
   }
   return 0;
 }
