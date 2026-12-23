@@ -276,8 +276,9 @@ FAMILIES = {
                           # build has no OpenSees.exe); mutants built from 54ab50de7 and 639bac5f4
                           # (same SRC), baseline 47 passing, 1 skip (the Tcl deck):
                           #   GAPFORGET  22/47 = 0.468. Survivors: the refusals and the switch
-                          #     (12), rows that never open (O3 x2, O4 x2, O6b x2), rows that
-                          #     compare the binary with itself or run `off` (7).
+                          #     (12), rows that never open (O3 x2, O4 x2), O6b x2 (it opens a
+                          #     little and stays inside its bands), rows that compare the
+                          #     binary with itself or run `off` (7).
                           #   OPENDILATE  6/47 = 0.128: the one-point cases x2, O1, O7 and the two
                           #     dilative bounces. It acts only where rhoBar > 0 and a point is open
                           #     with shear; the other bounces and O6a have rhoBar = 0, the restart
