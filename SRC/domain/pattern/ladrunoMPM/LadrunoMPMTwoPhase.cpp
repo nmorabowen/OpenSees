@@ -1252,6 +1252,9 @@ LadrunoMPMPattern::routeSLoads(ladruno_mpm::UPStep &u)
 // pencil M_L^-1 K at the committed state (lumped W grid mass; K = sum_p V B^T D B from the particles'
 // tangents on the per-component folded supports; fixed, stray and inactive components removed),
 // by 200 power iterations. undrained: D + alpha^2 Qbar m m^T at every two-phase particle.
+// WP-320: under `mpm opening closed` the soil part of a particle with a gap is its INITIAL tangent on the volume
+// without the gap (its current tangent is the floor of an open point, which would give too long a step); the water
+// part keeps V.
 double
 LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err)
 {
@@ -1336,10 +1339,15 @@ LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err)
   for (int p = 0; p < N; p++) {
     NDMaterial *m = (p < (int)mats.size()) ? mats[p] : 0;
     if (m == 0) { err = "particle " + std::to_string(p) + " has no material"; return -1.0; }
-    const Matrix &T = m->getTangent();
+    const double gap = eng.par.opening ? this->particleOpening(p) : 0.0;
+    const Matrix &T = (gap > 0.0) ? m->getInitialTangent() : m->getTangent();
     if (T.noRows() != nvv || T.noCols() != nvv) { err = "a particle tangent is not " + std::to_string(nvv) + " x " +
                                                        std::to_string(nvv); return -1.0; }
     for (int a = 0; a < nvv; a++) for (int b = 0; b < nvv; b++) D[((size_t)p * nvv + a) * nvv + b] = T(a, b);
+    if (gap > 0.0) {
+      const double s = ladruno_mpm::closedVolume(P.V[p], P.V0[p], gap, eng.par.smallKin) / P.V[p];
+      for (int k = 0; k < nvv * nvv; k++) D[(size_t)p * nvv * nvv + k] *= s;
+    }
     const auto it = twoPhase.find(P.body[p]);
     if (undrained && it != twoPhase.end()) {
       const double q = it->second.alpha * it->second.alpha / it->second.oneOverQbar();

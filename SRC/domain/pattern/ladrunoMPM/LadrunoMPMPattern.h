@@ -260,6 +260,16 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    debugAffineCheck(const double *A, const double *b, std::vector<double> &out, std::string &err);
   // WP-232j (K3): `mpm antiLocking off|fbar`, fixed for an epoch like the mode
   int    setAntiLocking(int on, std::string &err);
+  // WP-320 (320_mpm_opening_memory.md section 2): `mpm opening off|closed`, fixed for an epoch like
+  // antiLocking. closed: every DruckerPrager particle keeps its opening as a gap and closes it before it
+  // builds pressure. -1 with err, and nothing changed, when a particle material is refused.
+  int    setOpening(int on, std::string &err);
+  // "" or why `mpm analyze` is refused under `closed`: setParameter can move a material out of section 4
+  std::string openingGuard(void) const;
+  // the committed gap of particle p, 0 with the switch off or without a cut-off
+  double particleOpening(int p) const;
+  // `mpm info volume`: [sum V, sum V e^-g, particles with a gap, largest gap]
+  void   volumeInfo(double out[4]) const;
   // WP-232j (J13, L8): `mpm debug packVersion 2|3` -- the restart pack's layout for the next
   // database save (2 = the 232i layout, no anti-locking field: the v2-restores-as-off test)
   int    setPackVersion(int v);
@@ -548,6 +558,13 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // WP-232k (D14): the first particle whose material refused the trial strain in this attempt
   int  firstTrialRefuserA = -1;
   int  admitMaterial(int matTag, NDMaterial *&copy, bool &isElastic, std::string &err);
+  // WP-320: "" or why `mpm opening closed` does not take this material; a DruckerPrager particle material
+  // exists; the restored materials get the switch, their gaps and their committed strains
+  static bool  isDruckerPragerTag(int classTag);
+  static std::string openingRefusal(NDMaterial *m);
+  bool         anyDruckerPrager(void) const;
+  int          restoreOpenings(std::string &err);
+  std::vector<double> restoredGap;     // the pack's gaps until restoreOpenings() hands them over (else empty)
   bool domainHasFreeDOF(std::string &which);
   bool isGridNode(int tag) const;
   void nameBody(int body);

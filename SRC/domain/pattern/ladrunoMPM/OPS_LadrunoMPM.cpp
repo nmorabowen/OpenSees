@@ -91,6 +91,17 @@
 //   mpm particleBodyForce <ndm*N doubles> | -clear   body force per unit mass, storage order,
 //                                         not scaled by the load factor (B11)
 //   mpm particleVelocity <ndm*N doubles>  initial velocity, storage order (B12)
+// WP-320 (Ladruno_implementation/320_mpm_opening_memory.md):
+//   mpm opening off|closed                closed: a DruckerPrager particle that opens at its tension
+//                                         cut-off keeps the opening as a gap and closes it before it
+//                                         builds pressure. Fixed at the first step of an epoch
+//   mpm info opening                      -> 0 off, 1 closed
+//   mpm info volume                       -> [sum V, sum V e^-g (the solid volume), particles with a
+//                                         gap, largest gap]
+//   mpm particleData opening              the committed gap g per particle, 0 where there is none
+//   mpm particleResponse opening          [g, kind, fraction] per DruckerPrager particle: 0 elastic,
+//                                         1 cone, 2 entry, 3 open, 4 closing elastic, 5 closing on
+//                                         the cone; [0, -1, 0] with the switch off
 // `mpm analyze` in mode A needs the user's analysis: the engine bridges hand it
 // in through OPS_LadrunoMPMWithAnalysis (classic Tcl: commands.cpp; Python /
 // DL Tcl: OPS_LadrunoMPMDL in OpenSeesCommands.cpp).
@@ -776,7 +787,7 @@ int cmdDebug(LadrunoMPMPattern *h)
   }
   if (what == "packVersion") {                                         // WP-232j (L8)
     int v;
-    if (!readInt(v) || h->setPackVersion(v) < 0) return fail("debug packVersion 1|2|3|4|5|6|7");   // WP-301: + 6; WP-303: + 7
+    if (!readInt(v) || h->setPackVersion(v) < 0) return fail("debug packVersion 1|2|3|4|5|6|7|9");   // WP-301: + 6; WP-303: + 7; WP-320: + 9 (8 is #1325's)
     return 0;
   }
   if (what == "affineCheck") {                                         // WP-232j (L1)
@@ -876,6 +887,7 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
                  (sub == "info" && a.size() > 1 && (a[1] == "time" || a[1] == "summary" ||
                                                      a[1] == "dtHistory" || a[1] == "gridNodeTags" ||
                                                      a[1] == "materials" ||
+                                                     a[1] == "volume" ||       // WP-320
                                                      a[1] == "gridPressure")) ||  // WP-232l route S
                  (sub == "debug" && a.size() > 1 && a[1] == "contact" &&       // WP-232m (§7)
                   (a.size() == 2 || (a.size() == 3 && (a[2] == "rows" || a[2] == "nodes" ||
@@ -927,6 +939,10 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
         for (int p = 0; p < E.P.size(); p++) out[p] = E.alFlag[p];
       return 1;
     }
+    if (a[1] == "opening") {             // WP-320: the committed gaps
+      for (int p = 0; p < E.P.size(); p++) out.push_back(h->particleOpening(p));
+      return 1;
+    }
     return particleField(E.P, a[1], out) < 0 ? -1 : 1;
   }
   if (sub == "particleResponse") {       // WP-232k (D16)
@@ -947,6 +963,12 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
   if (a[1] == "dtHistory") { out = h->dtHistory(); return 1; }
   if (a[1] == "gridNodeTags") { h->gridNodeTags(out); return 1; }
   if (a[1] == "materials") { h->materialsInfo(out); return 1; }       // WP-232k (D16)
+  if (a[1] == "volume") {                                              // WP-320
+    double v[4];
+    h->volumeInfo(v);
+    out.assign(v, v + 4);
+    return 1;
+  }
   ladruno_mpm::summary(E.P, E.ndm(), out);   // WP-309: shared with the ON_DOMAIN series
   return 1;
 }
@@ -986,7 +1008,7 @@ int OPS_LadrunoMPM(void)
     return fail("<grid|body|particles|units|output|shift|particle|velocity|particleVelocity|particleBodyForce|"
                 "stress|fix|wall|contact|gravity|timeSeries|damping|flip|"
                 "massCutoff|safety|criticalTimeStep|analyze|reset|info|particleData|debug|mode|solver|gridvel|"
-                "condForce|pforce|emptyNodes|cut|tagBase|rayleigh|antiLocking|stage|particleResponse|"
+                "condForce|pforce|emptyNodes|cut|tagBase|rayleigh|antiLocking|opening|stage|particleResponse|"
                 "particleAcceleration|kinematics|plate|traction|twoPhase|particlePressure|porePressure|"
                 "pfix|pressureBlend|pressureCutoff> ...");
   const std::string sub = OPS_GetString();
@@ -1229,6 +1251,13 @@ int OPS_LadrunoMPM(void)
     if (h->setAntiLocking(m == "fbar" ? 1 : 0, err) < 0) return fail("antiLocking -- " + err);
     return 0;
   }
+  if (sub == "opening") {                                              // WP-320
+    const std::string m = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
+    if (m != "off" && m != "closed") return fail("opening off | closed");
+    std::string err;
+    if (h->setOpening(m == "closed" ? 1 : 0, err) < 0) return fail("opening -- " + err);
+    return 0;
+  }
   if (sub == "emptyNodes") {
     const std::string m = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
     if (m == "exclude") { h->setEmptyNodes(LadrunoMPMPattern::EMPTY_EXCLUDE); return 0; }
@@ -1407,7 +1436,7 @@ int OPS_LadrunoMPM(void)
     bool ok = false;
     const long c = h->infoCounter(what, ok);
     if (ok) return outInt((int)c);
-    return fail("info -- numParticles, epoch, basis, antiLocking, antiLockingCounts, time, summary, materials,"
+    return fail("info -- numParticles, epoch, basis, antiLocking, antiLockingCounts, opening, volume, time, summary, materials,"
                 " g2p, acceptedSteps, retries, dtHistory, domainChanges, connectivityChanges,"
                 " gridNodes, gridNodeTags, mode or failDump");
   }

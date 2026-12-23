@@ -170,7 +170,8 @@ inline double Engine::criticalTimeStepThreaded(MaterialPoints &mats) const
   forBlocks(N, nb, [&](long lo, long hi, int b) {
     double wmax = 0.0;
     for (int p = (int)lo; p < (int)hi; p++) {
-      const double rho = P.m[p] / P.V[p];
+      double rho = P.m[p] / P.V[p];
+      if (par.opening) rho = P.m[p] / closedVolume(P.V[p], P.V0[p], mats.opening(p), par.smallKin);   // WP-320
       const double M = mats.normalModulus(p);
       const double c = (M > 0.0) ? std::sqrt(M / rho) : 0.0;
       double v2 = 0.0;
