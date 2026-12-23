@@ -152,6 +152,12 @@
 // deletes the Domain's Parameters and recorders (#1301, SRC/domain/domain/Domain.cpp).
 #define LADRUNO_MUT_GVSTARTLESS 11
 #define LADRUNO_MUT_RSTSILENT   12
+// 13 to 25 are allocated to #1325, WP-1435, WP-320 and WP-318.
+// WP-319: family MPM only -- OLDNORMAL restores the contact normal and gap before Amendment 3 of
+// tests/mpm_contact_interface.md (the larger mass gradient with box extents, #1330), NOFALLBACK
+// gives no normal to a pair node whose bodies' hulls touch or overlap (LadrunoMPMContact.h).
+#define LADRUNO_MUT_OLDNORMAL   26
+#define LADRUNO_MUT_NOFALLBACK  27
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not
@@ -186,7 +192,8 @@
 // drops the P2G internal force, SCALE multiplies the G2P position increment by
 // SCALE_FACTOR (ADR 232 §8). WP-232l (T11): IDENT cuts the two-phase u-p coupling (Q
 // never assembled, the P5a pressure projection skipped), so the two-phase oracles go red.
-// WP-232m (C10): NOAPPROACH / NORMALFLIP / NOFRICTION (4-6) sabotage the contact step.
+// WP-232m (C10): NOAPPROACH / NORMALFLIP / NOFRICTION (4-6) sabotage the contact step; WP-319:
+// OLDNORMAL (26) and NOFALLBACK (27) its normal.
 // WP-301 (G1m): RSTFRESH / RSTNOTALLY / RSTNOROWS (7-9) sabotage the mode-F database restore.
 // WP-303 (G-MUT): RSTNOMF (10) drops the restored matrix-free solver record.
 // WP-306 (H5): GVSTARTLESS (11) lets a startless `track` / `translate` gridvel and a sentinel
