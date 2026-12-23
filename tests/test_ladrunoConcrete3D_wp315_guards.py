@@ -240,3 +240,32 @@ def test_implex_control_refuses_for_both_signs(dlam):
     assert step == 20 and worst <= 1.0e-3
     assert _implex_tension(dlam, "-implexControl", 0.5, 0.0)[0] is None
     assert _implex_tension(dlam, "-implexControl", 1.0e-3, 1.5)[0] is None   # |dt| = |dt0| < 1.5 |dt0|: never refuses
+
+
+# ------------------------------------------------------------------------------------------------ fiber-tier1
+def _fiber_section(*opts, tag=1):
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    _mat(tag, _BIG, *opts)
+    ops.section("NDFiber", 1)
+    for y in (-10.0, 0.0, 10.0):
+        ops.fiber(y, 0.0, 1.0, tag)
+
+
+@pytest.mark.parametrize("opts,named", [(("-implex",), "-implex"), (("-eta", 0.1), "-eta"),
+                                        (("-implexControl", 0.05, 0.0), "-implexControl"),
+                                        (("-implex", "-hoop", 100.0), "-implex"),
+                                        (("-implex", "-eta", 0.1), "-implex and -eta")],
+                         ids=["implex", "eta", "implexControl", "implex-hoop", "implex-eta"])
+def test_fiber_view_says_it_ignores_the_tier(opts, named, capfd):
+    """Three fibres, one line, naming the ignored option."""
+    _err(capfd)
+    _fiber_section(*opts)
+    hits = re.findall(r"WARNING LadrunoConcrete3D \(tag 1\): the BeamFiber \(confined-fiber\) view ignores (.*?):", _err(capfd))
+    assert hits == [named]
+
+
+def test_fiber_view_silent_without_tier_options(capfd):
+    _err(capfd)
+    _fiber_section("-hoop", 100.0)
+    assert "ignores" not in _err(capfd)

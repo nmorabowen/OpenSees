@@ -362,9 +362,6 @@ void* OPS_LadrunoConcrete3D(void)
   if (hoopK > 0.0) {
     opserr << "LadrunoConcrete3D (tag " << tag << "): -hoop K=" << hoopK << (hoopFy < 1.0e29 ? "" : " (no yield)")
            << " — confined-fiber view (§4.6); active only through getCopy(\"BeamFiber\") (e.g. NDFiberSection3d).\n";
-    if (implex || eta > 0.0)
-      opserr << "LadrunoConcrete3D (tag " << tag << "): the confined-fiber (BeamFiber) view runs Tier-1 implicit "
-             << "ONLY — -implex / -eta are INERT in this view (the 3D / plane views still use them).\n";
   }
 
   if (tcTemper == 0)
@@ -1194,6 +1191,13 @@ NDMaterial* LadrunoConcrete3D::getCopy(const char* type)
 
   if (d < 0)
     return NDMaterial::getCopy(type);   // let the base report the unsupported type
+
+  // WP-315: said where the view is requested, so it does not depend on -hoop and reaches whoever builds the fibre
+  if (d == DIM_BEAMFIBER && (implex || eta > 0.0) && claimTagWarning(this->getTag(), WARN_FIBER_TIER1))
+    opserr << "WARNING LadrunoConcrete3D (tag " << this->getTag() << "): the BeamFiber (confined-fiber) view ignores "
+           << (implex ? (implexControl ? "-implexControl" : "-implex") : "") << (implex && eta > 0.0 ? " and " : "")
+           << (eta > 0.0 ? "-eta" : "") << ": it always runs the inviscid implicit return (Tier-1). "
+           << "The 3D and plane views of this material still use the option.\n";
 
   this->ensureGcTable();
   LadrunoConcrete3D* c = new LadrunoConcrete3D(this->getTag(), E, nu, fc, ft, Gf, Gc, ecc, Df, As,
