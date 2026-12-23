@@ -791,3 +791,94 @@ mode-A refusal expectations that name "phase 1 has no FE-MPM seam" or "no FE nod
    AL. Penalty's ~5e-4 error is never graded at 1e-6.
 10. **N8's points were re-registered by the owner (Q7 = 2, 2026-12-16)** at s = 0.05, 0.10 and 0.15 m
     (s/B = 0.025, 0.05, 0.075), with the bands unchanged; the brief gives the rationale.
+
+---
+
+## 13. Amendment, Round 3 (2026-12-23)
+
+This section overrides §2.5, §2.7, §4.2, §4.3 and §6.1 where they differ. The owner's rulings and the
+state the tie carries do not change; the pack stays version 8.
+
+### 13.1 `-enforce al` is refused in `mpm mode implicit`
+
+At `mpm analyze`, before any step: `seam row '<name>' with `-enforce al` is refused in `mpm mode
+implicit`: …; declare the row with `-enforce penalty` (the default). `al` stays for quasiStatic`.
+`mpm debug seamCheck` runs no analysis and still accepts it.
+
+**Reason.** The update λ ← λ + K s once per step (§2.7) is an integral spring. For one mass m on one
+tie with a damping c, under average acceleration (β = 1/4, γ = 1/2), it is stable only if c Δt > 2 m, so
+an undamped mass grows at every step size: the spectral radius is 1.108 per step at ω Δt = 0.1, 1.395 at
+1 and 1.067 at 10 (ω² = K/m). A dissipative Newmark (β = 0.3025, γ = 0.6) still grows at 0.1 and 1
+(1.107, 1.352) and decays only at 10. Iterating the update within a step is another algorithm and is
+not in this round.
+
+### 13.2 A tie that keeps little of its weight
+
+For each tie, Σ is the sum of §2.3 item 5 before the division (the *raw weight sum*), and `off` is the
+max-norm distance from the FE node to the nearest particle box x_p ± l_p, in h, 0 when a box covers the
+node. `off` is computed only for ties with Σ < 0.95.
+
+| Condition | Effect |
+|---|---|
+| no kept node | refused, as in §4.3 |
+| Σ < 0.5 and off > 0.25 | the step is refused (an N-K4 refusal, counted in entry 5); names seam, node, step, x, Σ, off |
+| Σ < 0.5, or Σ < 0.95 and off > 0.05 | one warning per seam and epoch, on the node with the smallest Σ |
+
+**Reason.** The renormalisation holds a node at full strength however little of its weight reaches a
+massive node, so a node above the ground is glued to it. Σ alone cannot be the test, because it also
+drops for a node exactly on a surface that falls between two grid rows. The smallest Σ of such a node
+over all grid offsets, from this loop on the real `LadrunoMPMCore.h` (off = 0 in every case; particles
+per cell and axis, ppc):
+
+| basis | ppc | flat face | 2D corner | 3D corner |
+|---|---|---|---|---|
+| `gimp` | 1 / 2 / 3 / 4 | 0.690 / 0.850 / 0.900 / 0.930 | 0.423 / 0.656 / 0.757 / 0.810 | 0.252 / 0.614 / – / – |
+| `linear` | 1 / 2 / 3 / 4 | 0.460 / 0.730 / 0.820 / 0.870 | 0.212 / 0.518 / 0.656 / 0.740 | 0.111 / 0.422 / – / – |
+| `bspline2` | 1 / 2 / 3 / 4 | 0.672 / 0.890 / 0.942 / 0.961 | 0.416 / 0.751 / 0.854 / 0.895 | 0.253 / 0.706 / – / – |
+
+With Σ alone, 0.5 would refuse a legitimate surface node (`linear` at ppc 1 on a face, at ppc 2 on a 3D
+corner), and 0.95 would warn in N7 under every basis (Σ from 0.639 to 0.834 at its corner nodes) and in
+N3 under `bspline2` (0.899). The distance separates the two cases, so the limits 0.5 and 0.95 stay. The
+0.25 h and 0.05 h leave room for the gaps that strain opens between particle boxes. No registered deck
+is refused or warned: the lowest Σ among them is 0.639, with off = 0.
+
+**What it does not see.** Under a B-spline the support is wider than the hat. A node above a flat,
+grid-aligned surface at ppc 2 keeps Σ = 1.00 up to 0.55 h under `bspline2`, warns from about 0.9 h and is
+refused from about 1.5 h. Under `gimp` and `linear` it warns above 0.05 h and is refused above 0.5 h.
+
+### 13.3 The force tally, and the force after a commit
+
+`commitState` first forms P at the converged state and keeps it; `getResistingForce` then answers that
+P until the next re-point. Entries 6–8 are Σ P(c, d) and entries 9–11 are Σ_k P(a_k, d), both read from
+the element. `ties` still reports t_conv.
+
+**Reason.** Entries 9–11 were computed from t_conv, so they were minus entries 6–8 by construction and
+N6 could not fail. Reading the element also exposed an error of Round 2: `s` advances at the commit, so
+the same call made after it gave K (s_new + g) + λ_new, which counts the step's slip twice. `reactions`,
+`nodeReaction` and a reaction recorder read that value at a tied, fixed node. They now give the force of
+the converged step. After a `restore`, P is zero until the next step.
+
+### 13.4 `mpm debug seam`: entries 19 on
+
+Entries 0–18 keep their meaning. Then one value per tie row, in creation order (19 … 18 + entry 1): the
+smallest raw weight sum of the row's ties at the last accepted step, 0 for a row not born yet. The
+length is 19 + the number of tie rows at that step, and 19 before the first step or with no tie row.
+
+### 13.5 Mutant codes (N11)
+
+Family MPM only, `LADRUNO_MUTATE_MODE` = name, codes in `SRC/Ladruno_mutation.h`:
+
+| code | name | hook |
+|---|---|---|
+| 13 | `SEAMNOG0` | `seamRepoint`: g0 = 0 at every re-point |
+| 14 | `SEAMONESIDE` | `LadrunoMPMSeamTie::getResistingForce`: the grid rows of P stay 0; K is unchanged |
+| 15 | `SEAMRAWS` | `seamSupports`: N = S', not divided by Σ |
+| 16 | `SEAMBORNREF` | `seamRepoint`, at a birth: s_d = u_c,d for the tied d |
+
+### 13.6 `mpm reset` with a seam
+
+With at least one seam row and an FE node left with a non-zero committed displacement, `mpm reset`
+prints one warning: the FE nodes and elements are not reset; run `reset` after `mpm reset`.
+
+**Reason.** The rows are born again at the next step with s = 0 at the FE node's present position, so
+the tie takes the displaced state as force-free, and nothing said so.

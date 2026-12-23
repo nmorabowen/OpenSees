@@ -102,6 +102,9 @@ updateParameter 1 0           ;# DruckerPrager elastic
 
 `reset` (the Domain's `revertToStart`) reaches a load pattern only as a re-`applyLoad`, so the
 particles **stay where they are**. `mpm reset` puts them back. For a clean restart use both.
+With FE nodes in the model (WP-232n) run `mpm reset` first, then `reset`: `mpm reset` does not touch
+the FE nodes and elements. With a seam row and a displaced FE node it warns, because the next step
+would tie that node, free of force, wherever it was left.
 `wipe` and `remove loadPattern <tag>` delete the host and its particles.
 
 - **The snapshot** `mpm reset` restores is the state before the first ACCEPTED step: every
@@ -668,7 +671,7 @@ every step as the particle elements are. The full spec is `tests/mpm_seam_interf
 
 ```tcl
 mpm seam pile -nodes 101 102 103 104        ;# -k auto -alpha 1e3 -enforce penalty
-mpm seam head -nodes 105 -k 1.0e8 -enforce al
+mpm seam head -nodes 105 -k 1.0e8           ;# a stiffness of your own
 mpm seam column -nodes 201 202 -free        ;# opted out: above the soil, never inside it
 mpm seam pile -remove
 ```
@@ -683,6 +686,20 @@ mpm seam pile -remove
   stress. Neither is reset when the node changes cells. `-k auto` reads α times the largest
   assembled grid-node stiffness diagonal around the node once, at the row's first step, then
   keeps it. `mpm reset` keeps the rows and re-births them at the next step.
+- **`-enforce al` is for `quasiStatic` only.** `mpm analyze` refuses it in `mpm mode implicit`: the
+  once-per-step update λ += K s acts as an integral spring. Under average acceleration it makes an
+  undamped mass grow at every step size (with a damping c it is stable only if c·Δt > 2m), and a
+  dissipative Newmark removes that only at large steps. Use `penalty`, the default. A model that
+  goes from a static stage to a transient one needs penalty from the start, because `-remove`
+  drops the force the row carries.
+- **Tie nodes that touch the body.** The renormalisation gives a tie its full strength however few
+  of its grid nodes carry mass, so a node above the ground would be glued to it. Each step checks
+  the *raw weight sum*, the part of the node's weight that falls on grid nodes with mass, and the
+  node's distance to the nearest particle (its box, x_p ± l_p). Below 0.5 and more than 0.25 h away
+  the step is refused. Below 0.5, or below 0.95 and more than 0.05 h away, one warning per seam
+  and epoch names the node. A node on the body's surface passes at any grid offset with 2 or more
+  particles per cell and axis. Under `bspline2` the support is wider: a node up to 0.55 h above a
+  flat surface still has a raw sum of 1.00, and nothing warns.
 - **Free FE nodes.** Mode A admits free FE DOFs. At every step, before any grid node changes, it
   refuses a free FE node inside the particles that is in no row, a seam node outside the grid or
   with no massive grid node around it, and anything you added to a grid node (an element, a
@@ -696,7 +713,10 @@ mpm seam pile -remove
   rigid rotation of a loaded seam the carried force keeps its direction (ruling 5).
 - **Reading it.** `mpm debug seam` returns 19 numbers about the last accepted step (rows, ties,
   free-row nodes inside the soil, the epoch's refusals, the FE-side and grid-side forces, slip
-  and multiplier norms, the tie energy, support changes); `mpm debug seam ties` lists every tie;
+  and multiplier norms, the tie energy, support changes), then one more per tie row, in creation
+  order: the row's smallest raw weight sum. The two forces are summed from the rows the ties
+  assembled at the converged state. `reactions` after a step reads the same rows, so a tied and
+  fixed FE node reports the force the soil put on it. `mpm debug seam ties` lists every tie;
   `mpm debug seamCheck <scale>` is the N0 hook. A restart keeps the rows (pack v8).
 
 ## Verification
