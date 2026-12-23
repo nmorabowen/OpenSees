@@ -138,6 +138,8 @@ def test_o7_element_tangent(ops):
         e0 = e
         ops.mpm("gridvel", "all", "setAffine", *[float(v) for v in (dF - np.eye(2)).ravel()])
         ops.mpm("analyze", 1, 1.0)
+    # from an open state an element can only stay open or close: without this the mutant GAPFORGET passes
+    assert (H.arr(ops, "particleData", "opening") >= 5.0e-4).all()
     r = H.lst(ops.mpm("debug", "tangentCheck", 1.0e-3, 1.0e-8))
     assert len(r) == 8, r
     worst, mean, idx, normK, count, n_open, open_fd, min_k = r
