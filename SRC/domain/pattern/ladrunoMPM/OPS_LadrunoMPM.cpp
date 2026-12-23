@@ -134,8 +134,8 @@ int fail(const std::string &msg)
   return -1;
 }
 
-// The next argument as text; "" when it is not a string (the Python interpreter's
-// OPS_GetString returns null for a number) or when none is left.
+// The next argument as text; "" when none is left. In Python a number reads as the literal
+// "Invalid String Input!": argText reads one.
 std::string nextText()
 {
   if (OPS_GetNumRemainingInputArgs() < 1) return std::string();
@@ -149,10 +149,9 @@ int g_nArgs = 0;
 // The next argument as text for a message, a number too (OPS_GetString cannot read one in Python).
 std::string argText()
 {
-  char buf[256];
-  buf[0] = '\0';
+  char buf[256] = {0};           // the Python bridge writes no '\0' after a text that fills the length
   const int before = OPS_GetNumRemainingInputArgs();
-  const char *s = OPS_GetStringFromAll(buf, (int)sizeof(buf));
+  const char *s = OPS_GetStringFromAll(buf, (int)sizeof(buf) - 1);
   // the DL Tcl interpreter has no getStringFromAll: it leaves the cursor where it was
   std::string t = (OPS_GetNumRemainingInputArgs() < before && s != 0) ? std::string(s) : nextText();
   // the Python bridge writes a float with 20 decimals
@@ -651,7 +650,7 @@ int cmdGridVel(LadrunoMPMPattern *h)
   const char *usage = "gridvel <name> box <lo..> <hi..> v <value|free ..> [start <t0>] [track x|y|z]"
                       " [translate x|y|z] [profile <t0> <Tr> <t1>]";
   if (OPS_GetNumRemainingInputArgs() < 2) return fail(usage);
-  const std::string name = OPS_GetString();
+  const std::string name = argText();                      // a number is a name too, as in condForce
   const std::string kw = OPS_GetString();
   if (kw == "setAffine") {                                             // WP-232k (S1)
     double L[9];
@@ -1464,7 +1463,7 @@ int OPS_LadrunoMPM(void)
   if (sub == "traction") {
     const char *usage = "traction <name> <face> <lo..> <hi..> <t..>";
     if (OPS_GetNumRemainingInputArgs() < 2) return fail(usage);
-    const std::string name = OPS_GetString();
+    const std::string name = argText();
     const int f = ladruno_mpm::faceIndex(OPS_GetString());
     double lo[3], hi[3], t[3];
     if (f < 0 || !readDoubles(nd, lo) || !readDoubles(nd, hi) || !readDoubles(nd, t)) return fail(usage);
