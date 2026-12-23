@@ -113,3 +113,92 @@ def test_condensation_units(unit, nstep, opts):
     assert f0 is None and f1 is None, (f0, f1)
     err = max(abs(a - b) for r, g in zip(ref, got) for a, b in zip(r, g))
     assert err < 1.0e-6, err                                             # MPa
+
+
+# ------------------------------------------------------------------------------------------------ large-element
+def _err(capfd):
+    c = capfd.readouterr()
+    return c.err + c.out
+
+
+_BIG = dict(E=30000.0, nu=0.2, fc=30.0, ft=3.0, Gf=0.1, Gc=15.0, lch=100.0, s=1.0)   # E Gf / ft^2 = 333.3 mm
+
+
+def _uniaxial_energy(u, sign, emax, n):
+    """Energy per unit area of one brick in uniaxial stress, lch * area under the stress-strain curve: (total, post-peak
+    inelastic). The brick is 100 mm whatever lch is, so the response is the material's."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    L = 100.0
+    for i, (x, y, z) in _CUBE.items():
+        ops.node(i, L * x, L * y, L * z)
+        ops.fix(i, int(x == 0), int(y == 0), int(z == 0))
+    _mat(1, u)
+    ops.element("LadrunoBrick", 1, *range(1, 9), 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for i in (5, 6, 7, 8):
+        ops.sp(i, 3, sign * emax * L / n)
+    _analysis("Newton")
+    e, s = [0.0], [0.0]
+    for k in range(n):
+        assert ops.analyze(1) == 0, k
+        e.append(emax * (k + 1) / n)
+        s.append(sign * ops.eleResponse(1, "material", 1, "stress")[2])
+    ip = max(range(n + 1), key=lambda i: s[i])
+    ei = [a - b / u["E"] for a, b in zip(e, s)]
+    tot = sum(0.5 * (s[i] + s[i - 1]) * (e[i] - e[i - 1]) for i in range(1, n + 1))
+    post = sum(0.5 * (s[i] + s[i - 1]) * (ei[i] - ei[i - 1]) for i in range(ip + 1, n + 1))
+    return u["lch"] * tot, u["lch"] * post
+
+
+_LCH_RE = re.compile(r"\(tag (\d+)\): lch = (\S+) is above the crack-band limit E\*Gf/ft\^2 = ([\d.e+-]+): "
+                     r"the element dissipates about ([\d.e+-]+) times Gf")
+
+
+@pytest.mark.parametrize("lch", [500.0, 1000.0, 4000.0])
+def test_large_element_tension_warns_once_per_tag(lch, capfd):
+    """Eight Gauss points, one line, whose over-dissipation is the one the element shows."""
+    u = dict(_BIG, lch=lch)
+    _err(capfd)
+    tot, _ = _uniaxial_energy(u, 1.0, max(4.444 * 0.1 / 3.0 / lch * 1.2, 4.0e-4), 800)
+    hits = _LCH_RE.findall(_err(capfd))
+    assert len(hits) == 1, hits
+    tag, l, lim, ratio = hits[0]
+    assert tag == "1" and float(l) == lch and float(lim) == pytest.approx(1000.0 / 3.0, rel=1.0e-3)
+    assert float(ratio) == pytest.approx(tot / u["Gf"], rel=0.03)
+
+
+def test_large_element_warning_scope(capfd):
+    """Silent below the limit; one line per TAG, not per element or point; a wiped model warns again."""
+    _err(capfd)
+    _uniaxial_energy(dict(_BIG, lch=300.0), 1.0, 1.0e-4, 2)
+    assert "crack-band limit" not in _err(capfd)
+    for _ in range(2):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        for i in range(4):
+            ops.node(2 * i + 1, 100.0 * i, 0.0)
+            ops.node(2 * i + 2, 100.0 * i, 100.0)
+        _mat(7, _BIG, lch=1000.0)
+        _mat(8, _BIG, lch=1000.0)
+        for i, m in enumerate((7, 7, 8)):
+            ops.element("quad", i + 1, 2 * i + 1, 2 * i + 3, 2 * i + 4, 2 * i + 2, 1.0, "PlaneStrain", m)
+        for i in range(1, 9):
+            ops.fix(i, 1, 1)
+        _analysis()
+        assert ops.analyze(2) == 0
+        assert sorted(h[0] for h in _LCH_RE.findall(_err(capfd))) == ["7", "8"]
+
+
+def test_large_element_compression_warns_once_per_tag(capfd):
+    """Gc / lch below the table: one line per tag with the limit and the post-peak over-dissipation the element shows."""
+    u = dict(_BIG, lch=100.0, Gc=0.5)
+    _err(capfd)
+    _, post = _uniaxial_energy(u, -1.0, 8.0e-3, 800)
+    hits = re.findall(r"\(tag 1\): Gc/lch = .* is BELOW .*lch = (\S+) is above the compressive crack-band limit "
+                      r"([\d.e+-]+): the element dissipates about ([\d.e+-]+) times Gc", _err(capfd))
+    assert len(hits) == 1, hits
+    l, lim, ratio = map(float, hits[0])
+    assert l == 100.0 and lim < 100.0 and ratio == pytest.approx(l / lim, rel=1.0e-3)
+    assert ratio == pytest.approx(post / u["Gc"], rel=0.1)

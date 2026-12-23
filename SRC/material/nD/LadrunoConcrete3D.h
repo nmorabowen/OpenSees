@@ -180,7 +180,7 @@ class LadrunoConcrete3D : public NDMaterial {
   double gcEfc[8], gcG[8];     // Ladruno::Concrete3D::GC_TABLE_N = 8
   bool   gcTabReady;
   double gcLch, gcEpsFc;       // cache of the last inversion (lch -> eps_fc)
-  bool   gcWarned;
+  double lchChecked;           // WP-315: the last lch checkCrackBand saw
 
   // ---- dimensional view (element-facing ordering; the kernel is always 3D) ----
   int    dim;                  // DIM_*
@@ -262,6 +262,7 @@ class LadrunoConcrete3D : public NDMaterial {
   int  integrate(bool doTangent);
   double compressiveEpsFc(double lch);   // -epsFc, or the Gc-energy table inversion at this lch
   void   ensureGcTable(void);
+  void   checkCrackBand(const Ladruno::Concrete3D::Params& p);   // WP-315: warns once per tag past lch = E Gf / ft^2
   void setupDim(void);             // fill ncomp/vmap/condense + size the return buffers
   void condenseTangent(void);      // static condensation of the 33 dof (sigma_22 = 0)
 

@@ -44,6 +44,9 @@
 #include <elementAPI.h>
 #include <LadrunoThreads.h>   // Ladruno WP-259: LadrunoOutputGuard (opserr from a threaded loop)
 #include <atomic>             // Ladruno WP-259: the return-map warning budget
+#include <mutex>              // Ladruno WP-315: the once-per-tag warnings
+#include <set>
+#include <utility>
 #include <limits>             // Ladruno WP-289: the explicit commit's +inf error estimate
 
 using Ladruno::Concrete3D::Params;
@@ -65,7 +68,23 @@ static std::atomic<long> s_returnMapWarnPrinted(0);
 // WP-289 (ADR-288 D2): the explicit-commit warning, same budget design (20 lines, then one suppression line).
 static std::atomic<long> s_implexFallbackWarnPrinted(0);
 
-void ladrunoConcrete3dResetWarningBudget(void) { s_returnMapWarnPrinted.store(0); s_implexFallbackWarnPrinted.store(0); }
+// WP-315: warnings printed ONCE PER MATERIAL TAG. Every Gauss point is a copy with the prototype's tag, so a flag on the
+// instance prints once per point. claimTagWarning returns true to exactly one caller per (tag, kind) until `wipe`.
+enum TagWarning { WARN_LCH_TENSION, WARN_GC_BELOW, WARN_GC_ABOVE, WARN_FIBER_TIER1 };
+static std::mutex s_tagWarnMutex;
+static std::set<std::pair<int, int> > s_tagWarned;
+static bool claimTagWarning(int tag, TagWarning kind)
+{
+  std::lock_guard<std::mutex> lock(s_tagWarnMutex);
+  return s_tagWarned.insert(std::make_pair(tag, (int)kind)).second;
+}
+
+void ladrunoConcrete3dResetWarningBudget(void)
+{
+  s_returnMapWarnPrinted.store(0); s_implexFallbackWarnPrinted.store(0);
+  std::lock_guard<std::mutex> lock(s_tagWarnMutex);
+  s_tagWarned.clear();
+}
 
 // ===========================================================================
 //  OPS parser
@@ -391,7 +410,7 @@ LadrunoConcrete3D::LadrunoConcrete3D()
     hoopK(0.0), hoopFy(1.0e30),
     tensionLaw(1), epsFcUser(0.0), flowPotential(1), compDrive(1), verbose(false), tcTemper(2), subIncrMode(0), omegaDead(0.998),
     nSub(0.0), nFail(0.0), nSubStep(0.0), nFailStep(0.0),
-    gcTabReady(false), gcLch(-1.0), gcEpsFc(0.0), gcWarned(false),
+    gcTabReady(false), gcLch(-1.0), gcEpsFc(0.0), lchChecked(-1.0),
     dim(DIM_3D), ncomp(6), condense(false), confined(false), cEps22(0.0),
     kp_n(0.0), etmax_n(0.0), kdt1_n(0.0), kdt2_n(0.0), kdc_n(0.0), kdc1_n(0.0), kdc2_n(0.0),
     sigtmax_n(0.0), sigcmax_n(0.0),
@@ -427,7 +446,7 @@ LadrunoConcrete3D::LadrunoConcrete3D(int tag, double E_, double nu_, double fc_,
     hoopK(hoopK_), hoopFy(hoopFy_),
     tensionLaw(tensionLaw_), epsFcUser(epsFcUser_), flowPotential(flowPotential_), compDrive(compDrive_),
     verbose(verbose_), tcTemper(tcTemper_), subIncrMode(subIncrMode_), omegaDead(omegaDead_), nSub(0.0), nFail(0.0), nSubStep(0.0), nFailStep(0.0), gcTabReady(false), gcLch(-1.0),
-    gcEpsFc(0.0), gcWarned(false),
+    gcEpsFc(0.0), lchChecked(-1.0),
     dim(dimMode), ncomp(6), condense(false), confined(false), cEps22(0.0),
     kp_n(0.0), etmax_n(0.0), kdt1_n(0.0), kdt2_n(0.0), kdc_n(0.0), kdc1_n(0.0), kdc2_n(0.0),
     sigtmax_n(0.0), sigcmax_n(0.0),
@@ -582,6 +601,45 @@ void LadrunoConcrete3D::noteReturnStatus(int subInfo)
   }
 }
 
+// WP-315: total energy per unit crack area over Gf in uniaxial tension at p.lch, measured on the kernel itself (free
+// lateral strains, step ft/(20 E), to 1 % of the peak; ~1 ms). It takes in the tension law and the pre-peak plasticity.
+static double tensionDissipationRatio(const Params& p0)
+{
+  Params p = p0; p.implex = false; p.eta = 0.0;
+  const double de = p.ft / (20.0 * p.E);
+  double e = 0.0, sPrev = 0.0, peak = 0.0, area = 0.0;
+  State in;
+  for (int n = 0; n < 2000; n++) {
+    e += de;
+    double strain[6], sig[6], sigEff[6], Dt[6][6];
+    for (int i = 0; i < 6; i++) strain[i] = in.eps[i];
+    strain[0] = e; strain[3] = strain[5] = 0.0;
+    State out;
+    if (Ladruno::Concrete3D::driveConfinedFiber(p, strain, in, out, sig, sigEff, Dt, false, 0.0, 1.0e30, 0.0) != 0) break;
+    in = out;
+    area += 0.5 * (sig[0] + sPrev) * de;
+    sPrev = sig[0];
+    if (sPrev > peak) peak = sPrev;
+    else if (sPrev < 0.01 * peak) break;
+  }
+  return area * p.lch / p.Gf;
+}
+
+// WP-315: past lch = E Gf / ft^2 the elastic energy the element stores at ft already exceeds what the crack may dissipate
+// (the softening branch would have to snap back), so the element dissipates more than Gf whatever the law does. The Gc
+// counterpart is the lower end of the Gc-energy table (compressiveEpsFc).
+void LadrunoConcrete3D::checkCrackBand(const Params& p)
+{
+  lchChecked = p.lch;
+  const double limit = E * Gf / (ft * ft);
+  if (!(p.lch > limit) || !claimTagWarning(this->getTag(), WARN_LCH_TENSION)) return;
+  const double ratio = tensionDissipationRatio(p);
+  LadrunoOutputGuard ladrunoOut;   // reached from integrate() on a worker
+  opserr << "WARNING LadrunoConcrete3D (tag " << this->getTag() << "): lch = " << p.lch
+         << " is above the crack-band limit E*Gf/ft^2 = " << limit << ": the element dissipates about " << ratio
+         << " times Gf in tension. Use smaller elements. Printed once per tag, for the first such element.\n";
+}
+
 int LadrunoConcrete3D::integrate(bool doTangent)
 {
   // crack-band: lch from the active element (mesh-objective) when -autoRegularization is on,
@@ -594,6 +652,7 @@ int LadrunoConcrete3D::integrate(bool doTangent)
   const double epsFc = this->compressiveEpsFc(lch);   // -epsFc, or Gc (physical energy) -> eps_fc at this lch
   Params p;
   this->fillParams(p, lch, epsFc);
+  if (lch != lchChecked) this->checkCrackBand(p);   // WP-315: one warning per tag; the response does not change
   State in;
   this->fillCommitted(in);
 
@@ -1094,13 +1153,15 @@ double LadrunoConcrete3D::compressiveEpsFc(double lch)
     int st = 0;
     gcEpsFc = Ladruno::Concrete3D::epsFcFromGc(gcEfc, gcG, Gc, lch, &st);
     gcLch = lch;
-    if (st != 0 && !gcWarned) {
+    if (st != 0 && claimTagWarning(this->getTag(), st < 0 ? WARN_GC_BELOW : WARN_GC_ABOVE)) {   // WP-315: per tag
       LadrunoOutputGuard ladrunoOut;   // WP-259: reached from integrate() on a worker
       opserr << "WARNING LadrunoConcrete3D (tag " << this->getTag() << "): Gc/lch = " << Gc / lch
              << " is " << (st < 0 ? "BELOW" : "ABOVE") << " the calibrated range [" << gcG[0] << ", "
-             << gcG[7] << "] (energy per unit volume); eps_fc clamped to " << gcEpsFc
-             << (st < 0 ? " — the element is too large for this Gc (compressive snap-back limit)" : "") << "\n";
-      gcWarned = true;
+             << gcG[7] << "] (energy per unit volume); eps_fc clamped to " << gcEpsFc;
+      if (st < 0)
+        opserr << ". lch = " << lch << " is above the compressive crack-band limit " << Gc / gcG[0]
+               << ": the element dissipates about " << gcG[0] * lch / Gc << " times Gc after the peak. Use smaller elements";
+      opserr << ". Printed once per tag, for the first such element.\n";
     }
   }
   return gcEpsFc;
@@ -1234,7 +1295,7 @@ int LadrunoConcrete3D::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBr
   omegaDead = data(c++);                            // dead-point threshold
   implexControl = (data(c++) != 0.0); implexTol = data(c++); implexTmin = data(c++);   // WP-289 (ADR-288 D4)
   implexDt0 = data(c++); implexCommitted = (data(c++) != 0.0); implexErr = data(c++);
-  gcLch = -1.0; gcWarned = false;
+  gcLch = -1.0; lchChecked = -1.0;
 
   this->setupDim();             // rebuild vmap/ncomp/condense + resize the return buffers
   this->revertToLastCommit();   // sync trial buffers + tangent to the received committed state
