@@ -559,7 +559,7 @@ int cmdTwoPhase(LadrunoMPMPattern *h)
   bool kf = false, po = false, rf = false, pe = false, ph = false, gw = false;
   double permH[3] = {0, 0, 0}, gammaW = 0.0;
   while (OPS_GetNumRemainingInputArgs() > 0) {
-    const std::string opt = OPS_GetString();
+    const std::string opt = nextText();
     if (opt == "-Kf") { if (!readDoubles(1, &tp.Kf)) return fail(usage); kf = true; }
     else if (opt == "-poro") { if (!readDoubles(1, &tp.n)) return fail(usage); po = true; }
     else if (opt == "-rhoF") { if (!readDoubles(1, &tp.rhoF)) return fail(usage); rf = true; }
@@ -604,10 +604,14 @@ int cmdTwoPhase(LadrunoMPMPattern *h)
         tp.stabMode = 2;
         tp.stabValue = a;
       }
-    } else {
+    } else if (opt.size() > 1 && opt[0] == '-' && std::isalpha((unsigned char)opt[1])) {
       return fail("twoPhase -- unknown option '" + opt + "' (unknown flags are fatal, as LadrunoUP's)");
+    } else {                                 // a stray value: the leftover check names it, a number too
+      OPS_ResetCurrentInputArg(-1);
+      break;
     }
   }
+  if (leftover(usage) < 0) return -1;
   if (!kf || !po || !rf || !(pe || ph))
     return fail("twoPhase -- missing required argument(s): -Kf, -poro, -rhoF and -perm (or -permH/-gammaW)");
   if (ph != gw) return fail("twoPhase -- -permH and -gammaW come together");

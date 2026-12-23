@@ -155,6 +155,9 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
   const bool tp = anyTwoPhase(), plate = anyPlate(), S = drv == DRV_S;
   const ladruno_mpm::Params def;
   std::string out;
+  // A plate, pfix or a traction selects route S on a dry model too: name what the user has, not the driver
+  const std::string run = (S && !tp) ? "explicit and no body is two-phase (a plate, pfix or a traction puts it"
+                                       " in route S)" : driverNames(drv);
   // One row: the setting, is it given, the drivers that honour it, the drivers that ignore it with a
   // warning (every other one refuses), why not here, and what it needs when nobody honours it as given.
   auto row = [&](const char *setting, bool given, unsigned honoured, unsigned warned,
@@ -162,7 +165,7 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
     if (!out.empty() || !given || (honoured & drv) != 0u) return;
     const std::string who = honoured != 0u ? "honoured by: " + driverNames(honoured) : needs;
     if ((warned & drv) == 0u)
-      out = setting + why + ". This run is " + driverNames(drv) + "; " + who;
+      out = setting + why + ". This run is " + run + "; " + who;
     else if (ignored != 0)
       ignored->emplace_back(setting, setting + why + ". This driver (" + driverNames(drv) +
                                          ") does not read it and goes on without it; " + who);

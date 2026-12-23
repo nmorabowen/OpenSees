@@ -661,6 +661,24 @@ def test_a1_a_pressure_setting_with_no_two_phase_body(row, drv):
     ops.wipe()
 
 
+@pytest.mark.parametrize("drv,plate", [("explicit", False), ("contact", False), ("explicit", True)],
+                         ids=["alone", "with-contact", "with-plate"])
+def test_a1_a_dry_pfix_names_the_run_the_user_has(drv, plate):
+    """`mpm pfix` selects route S by itself, so the refusal called a dry explicit run "route S". It
+    must say what the user has: an explicit run in which no body is two-phase."""
+    ops = _ops()
+    _build(ops, drv)
+    if plate:
+        ops.mpm("plate", "ymax", 500.0)
+
+    def give_and_run():
+        RECIPES["pfix"].give(ops, drv)
+        ops.mpm("analyze", *STEP[drv])
+    text = _refused(ops, give_and_run, _word("pfix"))
+    assert re.search(r"\bexplicit\b.{0,40}\bno body is two-phase\b", text, re.S), text
+    ops.wipe()
+
+
 # --------------------------------------------------------------------------- #
 #  A2: the matrix is complete                                                 #
 # --------------------------------------------------------------------------- #
@@ -903,7 +921,9 @@ def test_a3_an_extra_token_is_refused(form, extra, tmp_path):
         err, text = _try(lambda: call(extra))
         assert err is not None and _named(text, r"\bgrid\b"), text
     else:
-        _refused(ops, lambda: call(extra), r"\b%s\b" % args[0])
+        text = _refused(ops, lambda: call(extra), r"\b%s\b" % args[0])
+    assert "Invalid String" not in text, text            # what the Python bridge reads a number as
+    if drv is not None:
         if drv != "set":                                 # that deck has no body yet
             after = _three_steps(ops, drv)
             if drv not in _UNTOUCHED:
@@ -913,6 +933,17 @@ def test_a3_an_extra_token_is_refused(form, extra, tmp_path):
         _form_deck(ops, drv)
     err, text = _try(call)
     assert err is None, "the documented form is refused after it:\n" + text
+    ops.wipe()
+
+
+@pytest.mark.parametrize("stray", [7.0, 7], ids=["float", "int"])
+def test_a3_two_phase_names_a_stray_number(stray):
+    """In Python it was `unknown option 'Invalid String Input!'`. An unknown flag keeps its message
+    (test_ladruno_mpm_twophase_refusals.py)."""
+    ops = _ops()
+    _build(ops, "implicit")
+    text = _refused(ops, lambda: ops.mpm("twoPhase", 1, *TWO_PHASE, stray), r"\btwoPhase\b")
+    assert 7.0 in _numbers(text), text
     ops.wipe()
 
 
