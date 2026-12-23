@@ -101,6 +101,10 @@ class Truss : public Element
     int		   addInertiaLoadSensitivityToUnbalance(const Vector &accel, bool tag);
     int setParameter(const char **argv, int argc, Parameter &param);
     int updateParameter(int parameterID, Information &info);
+
+    // Ladruno WP-302: ladrunoSnapshot checks that THIS material (not one a
+    // wrapper forwards to) keeps a snapshot
+    UniaxialMaterial *getMaterial(void) { return theMaterial; }
     int activateParameter(int parameterID);
     const Vector & getResistingForceSensitivity(int gradNumber);
     const Matrix & getKiSensitivity(int gradNumber);

@@ -63,6 +63,7 @@
 #include <NDMaterial.h>
 #include <Matrix.h>
 #include <Vector.h>
+#include <LadrunoStateSlots.h>   // ladrunoSnapshot (WP-302): named copies of the committed state
 
 namespace Ladruno { namespace Concrete3D { struct TangentPlan; struct Params; struct State; } }   // WP-260c2
 
@@ -123,6 +124,11 @@ class LadrunoConcrete3D : public NDMaterial {
   bool ladrunoThreadSafeForm(void) const { return this->ladrunoThreadSafeUpdate(); }
 
   double getRho(void) { return rho; }
+
+  // ladrunoSnapshot hooks (J.A. Abell; ported by WP-302): ladrunoSaveState /
+  // ladrunoRestoreState / ladrunoClearState [slot]
+  int setParameter(const char** argv, int argc, Parameter& param);
+  int updateParameter(int parameterID, Information& info);
 
   int sendSelf(int commitTag, Channel& theChannel);
   int recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBroker& theBroker);
@@ -269,6 +275,21 @@ class LadrunoConcrete3D : public NDMaterial {
   Vector stressOut;
   Vector strainOut;
   Matrix tangentOut;
+  // committed state kept by ladrunoSaveState (every variable sendSelf ships as state)
+  struct SnapSaved {
+    double cEps22;
+    double eps_n[6], sig_n[6], sigEff_n[6], depl_n[6];
+    double kp_n, etmax_n, kdt1_n, kdt2_n, kdc_n, kdc1_n, kdc2_n;
+    double sigtmax_n, sigcmax_n, eqc_n, etp_n;
+    double wt_n, wc_n, dwt_n, dwc_n, dtn_n;
+    // trial outputs of the last converged integration, which a commit keeps
+    // and the next step's first tangent uses (revertToLastCommit would reset them)
+    double Dtan6[6][6], omegaT, omegaC;
+    // WP-302: fork state the source predates (WP-289 IMPL-EX companion)
+    double implexDt0, implexErr;
+    bool implexCommitted;
+  };
+  LadrunoStateSlots<SnapSaved>* snap;   // null until a snapshot is taken
 };
 
 #endif // LadrunoConcrete3D_h
