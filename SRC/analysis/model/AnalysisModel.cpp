@@ -957,11 +957,34 @@ AnalysisModel::updateDomain(double newTime, double dT)
     int res = 0;
     myDomain->applyLoad(newTime);
     if (res == 0)
-      res = myHandler->applyLoad();
+      res = myHandler->ladrunoApplyLoadBeforeDomainUpdate();   // Ladruno WP-260q: was applyLoad()
     if (res == 0)
       res = myDomain->update();
     if (res == 0)
       res = myHandler->update();
+
+    return res;
+}
+
+
+// Ladruno WP-260q (#1162): the applyLoadDomain(pseudoTime); updateDomain(); pair of the
+// static path-following integrators, with one difference: the handler's applyLoad does not
+// update the constrained elements, because Domain::update() updates every element next.
+// applyLoadDomain() ignores the handler's return code; that code only ever reported an
+// element update failing, which Domain::update() now reports, so nothing is lost.
+int
+AnalysisModel::ladrunoApplyLoadUpdateDomain(double pseudoTime)
+{
+    if (myDomain == 0) {
+	opserr << "WARNING: AnalysisModel::ladrunoApplyLoadUpdateDomain. No Domain linked.\n";
+	return -1;
+    }
+
+    myDomain->applyLoad(pseudoTime);
+    myHandler->ladrunoApplyLoadBeforeDomainUpdate();
+    int res = myDomain->update();
+    if (res == 0)
+      return myHandler->update();
 
     return res;
 }

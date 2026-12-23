@@ -26,3 +26,12 @@ date: 2026-12-14
   - Give the child `stderr=<file in tmp_path>`, never `DEVNULL`, and quote its tail in the
     failure; give `communicate()` a `timeout=`.
   Do not reach for `pytest-timeout` or `@pytest.mark.timeout`: CI does not install it.
+
+#### Follow-up (WP-1342, #1342): the probe must make every read the test makes
+
+- The stall came back three times after this fix. The probe read only the index datasets; the
+  test then read `DATA` in-process, with no bound, and hung there. The cause is quirk
+  `WP-1342-hdf5-swmr-read-of-a-torn-block-never-returns`.
+- Zone-A now has a per-test deadline from pytest's own faulthandler plugin (900 s, stack
+  printed, process ended). It is the last resort, because it ends the whole run: still bound
+  every wait here.

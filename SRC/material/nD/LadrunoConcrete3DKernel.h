@@ -181,7 +181,9 @@ struct Params {
     //     Gc-calibration gate, 62 % off, because the residual then grows with the elastic sig_eff).
     // Without it kappa_p and sig_eff run away on a point that has already lost its strength (K&R coarse: kappa_p 3.4e4,
     // sig_eff 813 MPa at fc = 24; G5 band: kappa_p 3.2e4, sig_eff 779 MPa at omega_t = 0.9993) until the return map cannot
-    // integrate them; the nominal residual (1-omega)*sig_eff is then a spurious fraction of ft. omegaDead >= 1 disables
+    // integrate them; the nominal residual (1-omega)*sig_eff is then a spurious fraction of ft. (The return-map failures at
+    // large kappa_p were partly the hardening return's absolute 1e-11 tests sitting below the rounding noise of qh2^2 and
+    // 1 + kappa_p: WP-312's round-off floor, hardTolF/hardTolK.) omegaDead >= 1 disables
     // (parser: -deadThreshold takes [0.99, 1); -noDead sets 2.0, the A/B knob that reproduces the pre-treatment behaviour).
     // The default is the smallest threshold that clears the measured runaway states (ExplicitBathe tension softening on
     // the legacy exp law only reaches omega_t = 0.99856 when its return map refuses). Parser flag -deadThreshold.
@@ -400,6 +402,24 @@ inline double qh1Of(double kp, double qh0, double Hp)
     return 1.0;
 }
 inline double qh2Of(double kp, double Hp) { return kp < 1.0 ? 1.0 : 1.0 + Hp * (kp - 1.0); }
+
+// WP-312: the ROUND-OFF FLOOR of the hardening return's dimensionless tests. R3 (the yield function) is a difference of terms
+// of size qh1^2 qh2^2 <= qh2^2, and R4 (the hardening law) of terms of size 1 + kappa_p, so neither can be resolved below a
+// few ULP of that size. The absolute 1e-11 asked for better than machine precision once kappa_p grew large (CDPM2's qh2 =
+// 1 + Hp (kappa_p - 1) keeps growing in tension softening): the SolidShell softening band at kappa_p ~2.7e4, qh2 ~275, read
+// f = 2.9e-11 (2 ULP of qh2^2) on a trial sitting ON the surface as "plastic", and its Newton then stalled at that noise, so
+// the return failed and the element refused the step (8 of 8 captured failing calls). The floor is 16 eps x the scale (8x
+// the noise measured there), so it takes over only above qh2^2 ~2.8e3 (kappa_p ~5e3 at Hp = 0.01) for R3 and kappa_p ~2.8e3
+// for R4: below that the tests are the plain tol, bit-identical. The same floor guards the two absolute gates further down
+// the chain, the honesty gate on f_after (F_TOL_HONEST) and the nested fallback's R3 acceptance (NESTED_RES_TOL): a wild
+// single step (the #1231 C4 pin, 0.8 from 40 eps_cr) reaches kappa_p ~7e5, qh2^2 ~5e7, where 1e-8 is below the noise.
+static const double HARD_ROUNDOFF = 16.0 * 2.220446049250313e-16;
+inline double hardTolF(double tol, double kp, double Hp)
+{
+    const double q2 = qh2Of(kp, Hp);
+    return std::fmax(tol, HARD_ROUNDOFF * q2 * q2);
+}
+inline double hardTolK(double tol, double kp) { return std::fmax(tol, HARD_ROUNDOFF * (1.0 + std::fabs(kp))); }
 inline double ductilityXh(double sigV, double fc, double Ah, double Bh, double Ch, double Dh)
 {
     const double Rh = -sigV / fc - 1.0 / 3.0;                    // Eq.(34)
@@ -1289,7 +1309,8 @@ inline bool polishHardeningRoot(double x[4], double xi_tr, double rho_tr, double
     }
     // HONESTY: the full residual of the 4-equation system, not f alone.
     const bool resOk = std::fabs(Rn[0]) < NESTED_RES_TOL * fc && std::fabs(Rn[1]) < NESTED_RES_TOL * fc
-                    && std::fabs(Rn[2]) < NESTED_RES_TOL && std::fabs(Rn[3]) < NESTED_RES_TOL * (1.0 + x[3]);
+                    && std::fabs(Rn[2]) < hardTolF(NESTED_RES_TOL, x[3], mp.Hp)   // WP-312: R3 round-off floor
+                    && std::fabs(Rn[3]) < NESTED_RES_TOL * (1.0 + x[3]);
     const bool admissibleRoot = x[1] >= 0.0 && x[2] >= -1.0e-12 && x[3] >= kp_n - 1.0e-12;
     return resOk && admissibleRoot;
 }
@@ -1308,7 +1329,7 @@ inline PrincipalResult returnMapHardening(const double sigTr[3], const Params& m
     for (int a = 0; a < 3; ++a) R.s_tr[a] = sigTr[a] - p_tr;
 
     const double f_tr = yfInvHard(xi_tr, rho_tr, r, kp_n, mp);
-    if (f_tr <= tol) {                                                  // WP-287 (V1): dimensionless f, see returnMapPrincipal
+    if (f_tr <= hardTolF(tol, kp_n, mp.Hp)) {                           // WP-287 (V1): dimensionless f; WP-312: round-off floor
         for (int a = 0; a < 3; ++a) R.sp[a] = sigTr[a];
         R.kp = kp_n; R.plastic = false; R.converged = true; R.f_after = f_tr;
         R.xi = xi_tr; R.rho = rho_tr; R.dlam = 0.0;
@@ -1327,7 +1348,7 @@ inline PrincipalResult returnMapHardening(const double sigTr[3], const Params& m
         if (returnMapVertex(xi_tr / SQRT3, rho_tr, mp, kp_n, sV, kpv, dlv, c_th_v)) {
             double svv[6] = {sV, sV, sV, 0, 0, 0};
             const double fv = yieldF(svv, mp, qh1Of(kpv, mp.qh0, mp.Hp), qh2Of(kpv, mp.Hp));
-            if (std::isfinite(fv) && std::fabs(fv) < F_TOL_HONEST && kpv >= kp_n - 1.0e-12) {
+            if (std::isfinite(fv) && std::fabs(fv) < hardTolF(F_TOL_HONEST, kpv, mp.Hp) && kpv >= kp_n - 1.0e-12) {   // WP-312 floor
                 for (int a = 0; a < 3; ++a) R.sp[a] = sV;
                 R.xi = SQRT3 * sV; R.rho = 0.0; R.dlam = dlv; R.kp = kpv;
                 R.apex = true; R.converged = true; R.plastic = true; R.f_after = fv;
@@ -1372,8 +1393,8 @@ inline PrincipalResult returnMapHardening(const double sigTr[3], const Params& m
         const double R2 = rho - rho_tr + 2.0 * G * dlam * m_s;
         const double R3 = yfInvHard(xi, rho, r, kp, mp);
         const double R4 = kp - kp_n - dlam * mnorm / xh * cos2;
-        if (std::fabs(R1) < tol * fc && std::fabs(R2) < tol * fc
-            && std::fabs(R3) < tol && std::fabs(R4) < tol) { converged = true; break; }
+        if (std::fabs(R1) < tol * fc && std::fabs(R2) < tol * fc                     // WP-312: R3/R4 round-off floors
+            && std::fabs(R3) < hardTolF(tol, kp, mp.Hp) && std::fabs(R4) < hardTolK(tol, kp)) { converged = true; break; }
 
         // analytic 4x4 Jacobian
         const double q1 = qh1Of(kp, mp.qh0, mp.Hp), q2 = qh2Of(kp, mp.Hp);
@@ -1465,8 +1486,8 @@ inline PrincipalResult returnMapHardening(const double sigTr[3], const Params& m
             if (kp < kp_n) kp = kp_n;
         };
         for (int it = 0; it < 100; ++it) {
-            if (std::fabs(Rr[0]) < tol * fc && std::fabs(Rr[1]) < tol * fc
-                && std::fabs(Rr[2]) < tol && std::fabs(Rr[3]) < tol) {
+            if (std::fabs(Rr[0]) < tol * fc && std::fabs(Rr[1]) < tol * fc                 // WP-312: R3/R4 round-off floors
+                && std::fabs(Rr[2]) < hardTolF(tol, kp, mp.Hp) && std::fabs(Rr[3]) < hardTolK(tol, kp)) {
                 // ADMISSIBILITY on the UNPROJECTED root (review #877 minor 1; mirror of the oracle _newton_glob): the caller's
                 // gate sees the projected dlam / kp (admissible by construction), so a root with dlam < 0 or kp < kp_n used to
                 // be accepted as its clamp. Outside the cone it is a non-convergence and falls through to the plain scheme /
@@ -1563,7 +1584,9 @@ inline PrincipalResult returnMapHardening(const double sigTr[3], const Params& m
         double svn[6] = {R.sp[0], R.sp[1], R.sp[2], 0, 0, 0};
         R.f_after = yieldF(svn, mp, qh1Of(kp, mp.qh0, mp.Hp), qh2Of(kp, mp.Hp));
         const bool admissible = std::isfinite(R.f_after) && dlam >= -1.0e-12 && kp >= kp_n - 1.0e-12;
-        if (converged && std::fabs(R.f_after) < F_TOL_HONEST && admissible) { R.apex = false; R.converged = true; return true; }
+        if (converged && std::fabs(R.f_after) < hardTolF(F_TOL_HONEST, kp, mp.Hp) && admissible) {   // WP-312: round-off floor
+            R.apex = false; R.converged = true; return true;
+        }
         return false;
     };
     R.xi = xi; R.rho = rho; R.dlam = dlam; R.kp = kp; R.plastic = true;
@@ -2239,6 +2262,16 @@ inline double betaC(const double sig_pr[3], double kp, const Params& mp)
 // => automatic, tier-independent unilateral crack-closure (ADR §4.3 BLOCKING). `kp` = the current
 // (post-return) hardening variable, for beta_c (Eq.50).
 // ---------------------------------------------------------------------------
+// WP-299 (ADR-297 D1, variant P-A): the CUT on the plastic flow switches on when the point's softening law is EXHAUSTED --
+// committed omega_t >= omegaDead AND (the law residual (1 - omega_t) sigtMax <= (1 - omegaDead) ft, or omega_t at the cap
+// OMEGA_MAX, where that residual is the cap's 1e-6 sigtMax, not the law's). Before, the cut came at omega_t >= omegaDead
+// alone while the law still carried stress (V2: 11 kPa), which gave the lateral stress two roots.
+inline bool tensionExhausted(const Params& mp, const State& in)
+{
+    return in.wt >= mp.omegaDead
+        && (in.wt >= OMEGA_MAX || (1.0 - in.wt) * in.sigtMax <= (1.0 - mp.omegaDead) * mp.ft);
+}
+
 inline void damagedUpdate(const Params& mp, const State& in, const double sig_eff[6], double kp,
                           const double eps_new[6], State& out,
                           double* wtOut = nullptr, double* wcOut = nullptr,
@@ -2638,7 +2671,7 @@ inline int detPieces(const Params& mp, const double sig_n[6], const double deps[
 
 inline int rmPiecesFD(const Params& mp, const State& in, const double d[6])
 {
-    if (!(in.wt >= mp.omegaDead)) return detPieces(mp, in.sigEff, d, in.kp);
+    if (!tensionExhausted(mp, in)) return detPieces(mp, in.sigEff, d, in.kp);   // WP-299: the cut's test
     double sigTr[6]; elasticPredTensor(in.sigEff, d, mp, sigTr);
     double A[3][3], w[3], V[3][3]; voigtToMat(sigTr, A); eig3sym(A, w, V);
     double sm[3]; for (int a = 0; a < 3; ++a) sm[a] = w[a] < 0.0 ? w[a] : 0.0;
@@ -3497,7 +3530,7 @@ inline int effectiveReturn(const Params& mp, const double strain[6], const State
     for (int i = 0; i < 6; ++i) dkp[i] = 0.0;
     double deps[6];
     for (int i = 0; i < 6; ++i) deps[i] = strain[i] - inRaw.eps[i];
-    cutT = (inRaw.wt >= mp.omegaDead);
+    cutT = tensionExhausted(mp, inRaw);                   // WP-299 (P-A): cut once the law is exhausted
     double cutW[3] = {0, 0, 0}, cutV[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     double sigPlus[6] = {0, 0, 0, 0, 0, 0}, sigMinus[6] = {0, 0, 0, 0, 0, 0};
     if (cutT) {
@@ -3802,7 +3835,7 @@ inline int returnMapPieces(const Params& mp, const State& inRaw, const double st
     double deps[6];
     for (int i = 0; i < 6; ++i) deps[i] = strain[i] - inRaw.eps[i];
     if (inRaw.wc >= mp.omegaDead) return 1;
-    if (inRaw.wt >= mp.omegaDead) {
+    if (tensionExhausted(mp, inRaw)) {                    // WP-299 (P-A): the cut's test
         State rebased = inRaw;                       // rmPiecesFD reads the re-based trial state like damagedTangent does
         double sigTr[6]; elasticPredTensor(inRaw.sigEff, deps, mp, sigTr);
         for (int i = 0; i < 6; ++i) { rebased.sigEff[i] = sigTr[i]; rebased.eps[i] = strain[i]; }

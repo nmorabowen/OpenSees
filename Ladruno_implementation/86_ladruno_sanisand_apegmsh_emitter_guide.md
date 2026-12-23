@@ -425,6 +425,12 @@ moves with TolE, but its cost does: the footing costs +30 % at TolE 1e-5 and 3.6
 stops at cube_cyc's first reversal, which it survives at 1e-4. Source: research note 09 §9.6–9.7
 (dual-numbers-opensees), issue #1174.
 
+Freezing the substep size in the dual (`-dualFreezeStep 1`, WP-311) is not a substitute. It
+removes the dual's 3|Ce| caps, which come from the derivative of the step-size controller, but it
+converges worse (SFIM: 637 against 630 iterations, 34 against 21 slow steps; small decks equal or
+1-5 % more iterations under Newton). The stalls come from the jumps where the substep partition
+changes, which no derivative carries. Leave it off; it is a diagnostic. Source: note 09 §9.10.
+
 ---
 
 ## 7. `-Presidual` on a deep push — the decision the consumer owes (ADR-86 D5a tripwire)
@@ -576,3 +582,5 @@ the TanType 0-vs-2 answer gap quoted in §1 shrinks from 4.5e-3 to 1.6e-3 (displ
   wrong tangent, and why converged answers under `NormUnbalance` are unaffected.
 - 2026-12-10 — Section 6.1: with the dual tangent, TolE stays within 10× a tolerance tighter than
   about 1e-5 (SFIM and small-deck measurement, issue #1174).
+- 2026-12-18 — Section 6.1: `-dualFreezeStep` (WP-311) measured; it is a diagnostic, not a
+  better tangent (#1355).

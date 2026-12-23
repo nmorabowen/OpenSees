@@ -59,7 +59,11 @@ def _concrete(tag):
     ops.nDMaterial("LadrunoConcrete3D", tag, 30000.0, 0.2, 30.0, 3.0, 0.1, 30.0,
                    "-Df", 0.85, "-hardening", 0.3, 0.01,
                    "-tensionLaw", "bilinear", "-epsFc", 1.0e-3,
-                   "-flowPotential", "cdpm2", "-compressionDrive", "cdpm2", "-tcTemper", "proj")
+                   "-flowPotential", "cdpm2", "-compressionDrive", "cdpm2", "-tcTemper", "proj", "-subIncr", "refuse")
+    # WP-312: -subIncr refuse (the direct return only; a failed return is a refusal). Under the default deterministic mode the
+    # sub-incremented return with the hardening return's round-off floor now INTEGRATES this magnitude-1 trial (its refusals
+    # were partly the absolute 1e-11 yield test sitting below the rounding noise of qh2^2), so the refusal path this file
+    # exercises needs the mode that still refuses it.
 
 
 def _build(kind):

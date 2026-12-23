@@ -5,6 +5,8 @@ without needing `.h5` files or `opensees.pyd`. Always writes `RESULTS.md` (never
 
 Accounting & sanity rules (`wp-briefs.md` §2, §3, §6):
   - `elem.tangent` = `elem_by_type` + `soe.addA` + wrapper (`tan_other`, incl. `dof.tangent`).
+  - `fastScatter.build` (260f's scatter-map build, inside `formTangent`) is assembly: it is counted
+    in the `soe.addA` column and taken out of `tan_other` (WP-260w1).
   - `mpm.a.prepare` and `soe.cgs` get their own columns.
   - `upd_constrained` accounts for `TransformationConstraintHandler::enforceSPs()` unbucketed
     element updates inside `newStep` and `update` on `constraints Transformation` decks.
@@ -98,6 +100,35 @@ def _p_260c2(sh: Dict[str, float], tags: Dict[int, float], meta: Dict[str, Any])
 # implicit MPM, Model C fiber/MCFT sections) and that the ADR-192 allowlist refuses on this binary, so
 # their element loops run serial in `nt_coarse`.
 TAGS_260F_THREADING = (33002, 33026, 33025)
+
+# WP-260w1 options (all off by default, so the #1158 snapshot regenerates byte-identically):
+#   in_baseline: packages merged into the timed binary beyond the built-in `merged` statuses;
+#   measured:    {(pkg, deck, size): (G, source)} whole-run gains measured before/after, quoted in
+#                place of a projection and used for the gate when present;
+#   loop_chunk:  the element-loop chunk (LadrunoThreads `ladruno_parallelFor`, 4 for assembly);
+#                at most ceil(nElem / chunk) threads can share an element loop.
+CFG: Dict[str, Any] = {"in_baseline": set(), "measured": {}, "loop_chunk": 0, "threads": 8}
+
+
+def max_loop_threads(nelm: int, threads: int, chunk: int) -> int:
+    """Threads an element loop of `nelm` elements can use when it is handed out in chunks of
+    `chunk` (dynamic schedule): min(threads, ceil(nelm / chunk)), at least 1."""
+    if chunk < 1 or nelm < 1:
+        return max(1, threads)
+    return max(1, min(threads, -(-nelm // chunk)))
+
+
+def _specs() -> List[Tuple]:
+    """PACKAGE_SPECS with --in-baseline packages marked merged (status, blocker, no projection)."""
+    out = []
+    for spec in PACKAGE_SPECS:
+        pkg = spec[0]
+        if pkg in CFG["in_baseline"] and spec[2] != "merged":
+            spec = (pkg, spec[1], "merged", "Merged (in baseline)", spec[4], None,
+                    "merged into the timed binary (--in-baseline): its shares are what is left after it",
+                    spec[7], spec[8])
+        out.append(spec)
+    return out
 
 
 def _p_260f_narrow(sh: Dict[str, float], tags: Dict[int, float], meta: Dict[str, Any]) -> Optional[float]:
@@ -244,7 +275,9 @@ def analyze_tree(tree: Dict[str, Any], *, constraints: str = "Transformation") -
     soe_fac = _sum_name(root_scope, "soe.factor")
     soe_tri = _sum_name(root_scope, "soe.trisolve")
     soe_cgs = _sum_name(root_scope, "soe.cgs")
-    soe_adda = _sum_name(root_scope, "soe.addA")
+    # 260f's fast-scatter map build is assembly cost (inside formTangent): count it with soe.addA.
+    fs_build = _sum_name(root_scope, "fastScatter.build")
+    soe_adda = _sum_name(root_scope, "soe.addA") + fs_build
 
     mpm_prep = _sum_name(root_scope, "mpm.a.prepare")
 
@@ -253,7 +286,8 @@ def analyze_tree(tree: Dict[str, Any], *, constraints: str = "Transformation") -
 
     def sub_soe(n: Dict[str, Any]) -> int:
         return (_sum_name(n, "soe.symbolic") + _sum_name(n, "soe.factor")
-                + _sum_name(n, "soe.trisolve") + _sum_name(n, "soe.cgs") + _sum_name(n, "soe.addA"))
+                + _sum_name(n, "soe.trisolve") + _sum_name(n, "soe.cgs") + _sum_name(n, "soe.addA")
+                + _sum_name(n, "fastScatter.build"))
 
     dc_setsize = _sum_name(root_scope, "dc.setSize")
     dc_named_sub = (
@@ -346,6 +380,7 @@ def analyze_tree(tree: Dict[str, Any], *, constraints: str = "Transformation") -
     shares = {k: (v / step_wall if step_wall > 0 else 0.0) for k, v in disjoint_ns.items()}
     shares["residual"] = residual_ns / step_wall if step_wall > 0 else 0.0
     shares["formTangent_all"] = _sum_name(root_scope, "formTangent") / step_wall if step_wall > 0 else 0.0
+    shares["fs_build"] = fs_build / step_wall if step_wall > 0 else 0.0
     shares["sanisand_sub_ns"] = _sum_name(root_scope, "sanisand.sasME.substeps") / step_wall if step_wall > 0 else 0.0
     tag_shares = {t: (w / step_wall if step_wall > 0 else 0.0) for t, w in tag_ns.items()}
     return {
@@ -383,7 +418,7 @@ def _eligible_elem_kernel_covered(tags: Dict[int, float], fam: str) -> float:
     covered = 0.0
     if fam in ("D3-CentralDifferenceLadruno", "D3-ExplicitBathe"):
         covered += tags.get(33023, 0.0)  # 260b: LadrunoCPML
-    if fam == "D1b-Brick-Concrete3D":
+    if fam == "D1b-Brick-Concrete3D" and "260c2" not in CFG["in_baseline"]:
         covered += tags.get(33002, 0.0)  # 260c2: LadrunoBrick (Concrete3D)
     return covered
 
@@ -423,7 +458,7 @@ def _compute_coverage_gaps(rows: List[Dict[str, Any]]) -> List[str]:
             covered_tags = set()
             if fam in ("D3-CentralDifferenceLadruno", "D3-ExplicitBathe"):
                 covered_tags.add(33023)
-            if fam == "D1b-Brick-Concrete3D":
+            if fam == "D1b-Brick-Concrete3D" and "260c2" not in CFG["in_baseline"]:
                 covered_tags.add(33002)
             uncov_tags = {t: v for t, v in tags.items() if t not in covered_tags}
             dom_tag = (
@@ -434,6 +469,13 @@ def _compute_coverage_gaps(rows: List[Dict[str, Any]]) -> List[str]:
             owner = (
                 "; its threading is `260f`'s (unranked)" if dom_tag in TAGS_260F_THREADING else ""
             )
+            if CFG["loop_chunk"] > 0:
+                k = max_loop_threads(r["nelm"], CFG["threads"], CFG["loop_chunk"])
+                if k <= 1:
+                    owner = (f"; threading cannot help it: {r['nelm']} elements in chunks of "
+                             f"{CFG['loop_chunk']} make one chunk")
+                elif dom_tag in TAGS_260F_THREADING and "260f" in CFG["in_baseline"]:
+                    owner = f"; already threaded by `260f` (at most {k} threads)"
             gaps.append(
                 f"`{lbl}` uncovered `elem_kernel` ≈ {100 * uncovered_elem:.1f}% "
                 f"(dominant `{tname}`; no eligible Wave-1 package covers it{owner})"
@@ -459,7 +501,18 @@ def main() -> int:
     ap.add_argument("--max-load", type=float, default=10.0,
                     help="max host CPU load %% allowed for a deck to be rankable (default: 10.0)")
     ap.add_argument("--dump-trees", action="store_true")
+    ap.add_argument("--in-baseline", default="",
+                    help="comma-separated packages merged into the timed binary (WP-260w1)")
+    ap.add_argument("--measured", type=Path, default=None,
+                    help="JSON list of {pkg, deck, size, G, source}: measured whole-run gains (WP-260w1)")
+    ap.add_argument("--loop-chunk", type=int, default=0,
+                    help="element-loop chunk; caps threading by ceil(nElem/chunk) (WP-260w1; 0 = off)")
     args = ap.parse_args()
+    CFG["in_baseline"] = {x.strip() for x in args.in_baseline.split(",") if x.strip()}
+    CFG["loop_chunk"] = max(0, args.loop_chunk)
+    if args.measured is not None:
+        for m in json.loads(args.measured.read_text(encoding="utf-8")):
+            CFG["measured"][(m["pkg"], m["deck"], m["size"])] = (float(m["G"]), str(m["source"]))
 
     if args.from_json:
         src_dir = args.from_json.resolve()
@@ -495,6 +548,7 @@ def main() -> int:
         return 0
 
     # Assert SHA consistency between OpenSees.exe and every opensees.pyd record
+    CFG["threads"] = int(manifest.get("production_threads", 8) or 8)
     exe_build = manifest.get("exe_build", "")
     ok_recs = [r for r in manifest["records"] if r.get("ok")]
     if not ok_recs:
@@ -532,7 +586,7 @@ def main() -> int:
         "dc.setSize", "dc.named", "dof.tangent", "ls_other", "convTest",
         "tan_other", "newStep_other", "unbal_other", "upd_other", "dc_other",
         "commit.elements", "commit.record", "commit_other",
-        "residual", "formTangent_all", "sanisand_sub_ns",
+        "residual", "formTangent_all", "sanisand_sub_ns", "fs_build",
     ]
     unexplained_keys = ("upd_other", "newStep_other", "unbal_other", "dc_other", "tan_other", "ls_other", "commit_other")
     rows: List[Dict[str, Any]] = []
@@ -655,7 +709,7 @@ def main() -> int:
     rankable_rows = [r for r in rows if r["rankable"]]
     has_L = {r["deck"] for r in rankable_rows if r["size"] == "L"}
     matrix_rows = []
-    for pkg, tier, rstatus, blocker, hyp, s_r2, src, p_desc, pfn in PACKAGE_SPECS:
+    for pkg, tier, rstatus, blocker, hyp, s_r2, src, p_desc, pfn in _specs():
         deck_cells = {}
         best_G = 1.0
         best_p = 0.0
@@ -668,8 +722,18 @@ def main() -> int:
                 deck_cells[r["label"]] = "-"
                 continue
             p = max(0.0, min(1.0, float(pfn(r["shares"], r["tag_shares"], {"family": r["family"]}))))
+            meas = CFG["measured"].get((pkg, r["deck"], r["size"]))
+            if meas is not None and rstatus != "merged":
+                g, msrc = meas
+                deck_cells[r["label"]] = f"{100 * p:.1f}% / measured {g:.2f}x ({msrc})"
+                is_rank_size = (r["size"] == "L") or (r["deck"] not in has_L)
+                if is_rank_size and g > best_G:
+                    best_G, best_p, best_lbl = g, p, r["label"]
+                continue
             if rstatus == "merged":
                 deck_cells[r["label"]] = f"{100 * p:.1f}% / in baseline" if p > 0.0 else "0.0%"
+                if meas is not None:
+                    deck_cells[r["label"]] += f"; measured {meas[0]:.2f}x ({meas[1]})"
             elif s_r2 is not None and p > 0.0:
                 g = 1.0 / ((1.0 - p) + (p / s_r2))
                 deck_cells[r["label"]] = f"{100 * p:.1f}% / {g:.2f}x"
@@ -776,11 +840,33 @@ def main() -> int:
             )
             + "."
         )
-    merged = [s[0] for s in PACKAGE_SPECS if s[2] == "merged"]
+    merged = [s[0] for s in _specs() if s[2] == "merged"]
     if merged:
         limits.append(
             "Already in this binary, so not ranked: " + ", ".join(f"`{m}`" for m in merged)
             + ". The shares are what is left after them."
+        )
+    fsb = [r for r in rows if r["shares"].get("fs_build", 0.0) > 0.0005]
+    if fsb:
+        limits.append(
+            "`soe.addA` includes `fastScatter.build`, 260f's per-step scatter-map build: "
+            + ", ".join(f"`{r['label']}` {100 * r['shares']['fs_build']:.1f}%" for r in fsb) + "."
+        )
+    if CFG["loop_chunk"] > 0:
+        capped = [(r, max_loop_threads(r["nelm"], CFG["threads"], CFG["loop_chunk"])) for r in rows]
+        capped = [(r, k) for r, k in capped if k < CFG["threads"]]
+        if capped:
+            limits.append(
+                f"Element loops are handed out in chunks of {CFG['loop_chunk']}, so a deck with few "
+                "elements cannot use every thread: "
+                + ", ".join(f"`{r['label']}` ({r['nelm']} elements: at most {k} thread{'s' if k > 1 else ''})"
+                            for r, k in capped)
+                + ": threading its element loop cannot speed it up past that."
+            )
+    if CFG["measured"]:
+        limits.append(
+            "Measured whole-run gains replace projections where they exist "
+            "(`measured G (source)` in section 4); a projection is an estimate from profiled shares."
         )
     if plat and str(plat.get("system", "")).lower() != "windows":
         limits.append(

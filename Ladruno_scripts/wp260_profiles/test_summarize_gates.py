@@ -511,3 +511,78 @@ def test_full_linux_baseline_snapshot_headline(tmp_path):
     assert "`d1a_brick_sanisand[L]` (0.90x)" in limits
     assert "Already in this binary, so not ranked: `260b`" in limits
     assert "not visible here" in limits
+
+
+# --------------------------------------------------------------------------- #
+#  WP-260w1: measured gains, packages in the baseline, the element-loop cap   #
+# --------------------------------------------------------------------------- #
+def test_w1_options_off_leave_the_snapshot_byte_identical(tmp_path):
+    """The three WP-260w1 options default off, so the #1158 record still regenerates exactly."""
+    txt = _run_summarize(FULL_LINUX_SNAP, tmp_path / "d.md", ["--max-load", "10.0"])
+    assert txt == (HERE / "RESULTS.md").read_text(encoding="utf-8")
+
+
+def test_w1_measured_gain_replaces_the_projection(tmp_path):
+    """260c2 passed the table on a projected 1.16x at d1b[L]; it measured 1.08x (#1233). Given the
+    measurement, the gate uses it: 260c2 drops below 1.10x and the table proposes no pick."""
+    meas = tmp_path / "meas.json"
+    meas.write_text(json.dumps([
+        {"pkg": "260c2", "deck": "d1b_brick_concrete3d", "size": "L", "G": 1.08, "source": "#1233"},
+        {"pkg": "260c2", "deck": "d1b_brick_concrete3d", "size": "S", "G": 1.10, "source": "#1233"},
+    ]), encoding="utf-8")
+    base = _run_summarize(FULL_LINUX_SNAP, tmp_path / "b.md", ["--max-load", "10.0"])
+    txt = _run_summarize(FULL_LINUX_SNAP, tmp_path / "m.md", ["--max-load", "10.0", "--measured", str(meas)])
+    assert "**`260c2`**" in base  # the projection picks it
+    row = next(ln for ln in txt.splitlines() if ln.startswith("| `260c2` "))
+    assert "measured 1.08x (#1233)" in row and row.rstrip().endswith("| BELOW |")
+    assert "No eligible package cleared both" in txt
+    assert "Measured whole-run gains replace projections" in txt
+
+
+def test_w1_in_baseline_marks_merged_and_uncovers_d1b(tmp_path):
+    txt = _run_summarize(FULL_LINUX_SNAP, tmp_path / "i.md",
+                         ["--max-load", "10.0", "--in-baseline", "260c2,260f"])
+    assert "Already in this binary, so not ranked: `260b`, `260c2`, `260f`." in txt
+    for pkg in ("260c2", "260f"):
+        row = next(ln for ln in txt.splitlines() if ln.startswith(f"| `{pkg}` "))
+        assert "Merged (in baseline)" in row and row.rstrip().endswith("| merged |")
+    # with 260c2 merged, D1b's brick share is no longer covered by an eligible package
+    assert "`d1b_brick_concrete3d[L]` uncovered `elem_kernel`" in txt
+
+
+def test_w1_loop_chunk_caps_threading_by_element_count(tmp_path):
+    """d5 has 4 elements; handed out in chunks of 4 they are one chunk, so one thread (the 1.00x
+    measured on #1232). The table must not attribute d5's element share to threading."""
+    sys.path.insert(0, str(HERE))
+    from summarize import max_loop_threads
+    assert max_loop_threads(4, 8, 4) == 1
+    assert max_loop_threads(5, 8, 4) == 2
+    assert max_loop_threads(10_000, 8, 4) == 8
+    assert max_loop_threads(4, 8, 0) == 8   # chunk 0 = off
+    txt = _run_summarize(FULL_LINUX_SNAP, tmp_path / "c.md", ["--max-load", "10.0", "--loop-chunk", "4"])
+    assert "`d5_mcft_2cld12[S]` (4 elements: at most 1 thread)" in txt
+    assert "threading cannot help it: 4 elements in chunks of 4 make one chunk" in txt
+    assert "`d1a_brick_sanisand[L]` (" not in txt.split("chunks of 4, so")[1].split("\n")[0]
+
+
+REBASE_SNAP = HERE / "results" / "full_325bac210_linux"
+REBASE_ARGS = ["--max-load", "10.0", "--in-baseline", "260c2,260f", "--loop-chunk", "4"]
+
+
+def test_w1_rebaseline_reproduces_its_committed_table(tmp_path):
+    """The WP-260w1 re-baseline (job 17488, binary 325bac210) regenerates RESULTS_325bac210.md
+    byte for byte from its committed snapshot."""
+    txt = _run_summarize(REBASE_SNAP, tmp_path / "r.md", REBASE_ARGS)
+    assert txt == (HERE / "RESULTS_325bac210.md").read_text(encoding="utf-8")
+
+
+def test_w1_fast_scatter_build_is_assembly_not_remainder(tmp_path):
+    """260f's `fastScatter.build` (inside formTangent) counts in `soe.addA`, not in `tan_other`:
+    otherwise d4 MPM's per-step map build reads as a 6.9 % unexplained remainder, d4 is refused,
+    and D9 blocks the whole table."""
+    txt = _run_summarize(REBASE_SNAP, tmp_path / "r.md", REBASE_ARGS)
+    assert "FULL BASELINE" in txt and "PARTIAL" not in txt.split("\n")[0]
+    row = [ln for ln in txt.splitlines() if ln.startswith("| `d4_mpm_modeA[S]`")][0]
+    assert row.rstrip().endswith("| YES |"), row
+    assert "`soe.addA` includes `fastScatter.build`" in txt
+    assert "tan_other=" not in txt

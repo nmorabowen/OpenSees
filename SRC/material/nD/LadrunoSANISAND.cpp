@@ -277,6 +277,7 @@ OPS_LadrunoSANISAND(void)
     int    dualTangent   = 0;       // Ladruno WP-272: -dualTangent [on|off] as GIVEN; WP-278: when not
                                     // given, on where it can act (decided after construction)
     bool   sawDualTangent = false;  // Ladruno WP-272
+    int    dualFreezeStep = -1;     // Ladruno WP-311: -dualFreezeStep 0|1 (-1 = not given: env/default)
     // Review round 1 (#868): EVERY WP-130 flag is validated on having been
     // GIVEN, not on its value -- an explicitly given default ("-cppmOnFail
     // explicit" on IntScheme 1) is still a flag that cannot act, and is refused.
@@ -593,6 +594,18 @@ OPS_LadrunoSANISAND(void)
         }
         // Ladruno WP-272: -dualTangent [on|off] (a bare flag means on). Validated
         // after the loop: IntScheme 1, TanType 2, not with -implex.
+        // Ladruno WP-311: the frozen-step-size dual (see the header). Dual-only, so
+        // it is accepted on any deck; it acts where the IntScheme-1 dual runs.
+        else if (strcmp(argTok, "-dualFreezeStep") == 0 || strcmp(argTok, "-dualfreezestep") == 0) {
+            seenFlag = true;
+            numData  = 1;
+            if (OPS_GetIntInput(&numData, &dualFreezeStep) != 0 ||
+                (dualFreezeStep != 0 && dualFreezeStep != 1)) {
+                opserr << "WARNING nDMaterial LadrunoSANISAND tag " << tag
+                       << ": -dualFreezeStep wants 0 or 1 (WP-311)" << endln;
+                return 0;
+            }
+        }
         else if (strcmp(argTok, "-dualTangent") == 0 || strcmp(argTok, "-dualtangent") == 0) {
             seenFlag = true;
             if (sawDualTangent) {
@@ -1428,6 +1441,12 @@ OPS_LadrunoSANISAND(void)
     // #1215's cause is NOT proven. Why the safe step: a staged footing fails on
     // its first push after the flip under explicit `on`, and runs under `off`.
     // `-dualTangent off` restores the pre-WP-278 tangent bit for bit.
+    if (dualFreezeStep >= 0) {                                                  // Ladruno WP-311
+        ((LadrunoSANISAND *)theMaterial)->setLadrunoDualFreezeStep(dualFreezeStep == 1);
+        if (dualFreezeStep == 1)
+            opserr << "LadrunoSANISAND tag " << tag << ": -dualFreezeStep 1 (WP-311: the IntScheme-1"
+                      " dual tangent holds the substep sizes fixed; stresses unchanged)" << endln;
+    }
     if (sawDualTangent)                                                         // Ladruno WP-272
         ((LadrunoSANISAND *)theMaterial)->setLadrunoDualTangent(dualTangent, true);
     else {                                                                      // Ladruno WP-278
@@ -1739,6 +1758,7 @@ LadrunoSANISAND::ladrunoDualInit(void)   // Ladruno WP-272
         mLadrunoDualStats[i] = 0.0;
     mLadrunoDualPending = 0;                                                   // Ladruno WP-279
     mLadrunoDualStrategy = ladrunoDualStrategyFromEnv();                       // Ladruno WP-279
+    mLadrunoDualFreezeStep = ladrunoDualFreezeFromEnv();                       // Ladruno WP-311
     mLadrunoDualReadSinceUpdate = false;                                       // Ladruno WP-279
     mLadrunoDualReadThisStep = false;                                          // Ladruno WP-279
     mLadrunoDualEagerUnread = false;                                           // Ladruno WP-279
@@ -1760,6 +1780,15 @@ LadrunoSANISAND::ladrunoDualStrategyFromEnv(void)
     if (strcmp(s, "eager") == 0 || strcmp(s, "1") == 0)
         return 1;
     return 2;                                                                  // Ladruno WP-280
+}
+
+// Ladruno WP-311: the frozen-step-size switch's construction default: false unless
+// LADRUNO_SANISAND_DUAL_FREEZE_STEP is 1 (read per construction, like the strategy).
+bool
+LadrunoSANISAND::ladrunoDualFreezeFromEnv(void)
+{
+    const char *s = std::getenv("LADRUNO_SANISAND_DUAL_FREEZE_STEP");
+    return s != 0 && strcmp(s, "1") == 0;
 }
 
 // Ladruno WP-279: retire a pending record nobody read (census [9]).
@@ -2771,6 +2800,7 @@ LadrunoSANISAND::getCopy(const char *type)
         clone->setLadrunoDualTangent(mLadrunoDualTangent, false);                   // Ladruno WP-272
         clone->mLadrunoDualArmed = mLadrunoDualArmed;                               // Ladruno WP-278
         clone->mLadrunoDualStrategy = mLadrunoDualStrategy;                         // Ladruno WP-279
+        clone->mLadrunoDualFreezeStep = mLadrunoDualFreezeStep;                     // Ladruno WP-311
         clone->applyLadrunoConstants();                                             // Ladruno (ADR-93 II.1)
         clone->refreshInitialElasticOperator();                                     // Ladruno (ADR-93 II.1)
         for (int i = 0; i < LMS_COUNT; i++)                                         // Ladruno WP-127
@@ -2813,6 +2843,7 @@ LadrunoSANISAND::getCopy(const char *type)
         clone->setLadrunoDualTangent(mLadrunoDualTangent, false);                   // Ladruno WP-272
         clone->mLadrunoDualArmed = mLadrunoDualArmed;                               // Ladruno WP-278
         clone->mLadrunoDualStrategy = mLadrunoDualStrategy;                         // Ladruno WP-279
+        clone->mLadrunoDualFreezeStep = mLadrunoDualFreezeStep;                     // Ladruno WP-311
         clone->applyLadrunoConstants();                                             // Ladruno (ADR-93 II.1)
         clone->refreshInitialElasticOperator();                                     // Ladruno (ADR-93 II.1)
         for (int i = 0; i < LMS_COUNT; i++)                                         // Ladruno WP-127
@@ -3154,8 +3185,10 @@ LadrunoSANISAND::sendSelf(int commitTag, Channel &theChannel)
     // Ladruno WP-278: the armed flag rides in the SAME slot (FE_Datastore keys a
     // vector by its size, so a new slot would break older databases): 0 off, 1 on
     // (both as WP-272 wrote them), 2 default, 3 default and armed.
+    // Ladruno WP-311: the frozen-step-size flag adds 4 (same slot, same reason).
     ladrunoData(LWIRE_DUAL) = (double)mLadrunoDualTangent                  // Ladruno WP-272
-                            + ((mLadrunoDualTangent == 2 && mLadrunoDualArmed) ? 1.0 : 0.0);
+                            + ((mLadrunoDualTangent == 2 && mLadrunoDualArmed) ? 1.0 : 0.0)
+                            + (mLadrunoDualFreezeStep ? 4.0 : 0.0);        // Ladruno WP-311
     ladrunoData(LWIRE_TAG) = kLadrunoSanWireTag;                           // Ladruno WP-151
 
     res = theChannel.sendVector(this->getDbTag(), commitTag, ladrunoData);
@@ -3293,7 +3326,9 @@ LadrunoSANISAND::recvSelf(int commitTag, Channel &theChannel, FEM_ObjectBroker &
     mCPPMTangentFix = (int)ladrunoData(LWIRE_CPPM + 5);   // Ladruno WP-130
     mLadrunoLatchCause = (int)ladrunoData(LWIRE_CPPM + 6); // Ladruno WP-130 (review r1)
     {   // Ladruno WP-272; WP-278: see sendSelf's encoding
-        const double v = ladrunoData(LWIRE_DUAL);
+        double v = ladrunoData(LWIRE_DUAL);
+        mLadrunoDualFreezeStep = (v >= 4.0);                              // Ladruno WP-311
+        if (v >= 4.0) v -= 4.0;                                           // Ladruno WP-311
         this->setLadrunoDualTangent((v == 0.0) ? 0 : ((v == 2.0 || v == 3.0) ? 2 : 1), false);
         mLadrunoDualArmed = (v == 3.0);
         // A RESTORE (a datastore, not an MP transfer) that changes the mode the
@@ -6072,6 +6107,7 @@ static const int LadrunoSanisandAvgImplexErrorParamID = 33088;   // Ladruno (ADR
 static const int LadrunoSanisandImplexDtParamID       = 33089;   // Ladruno (ADR-92 P1)
 static const int LadrunoSanisandDualTangentParamID    = 27401;   // Ladruno WP-274: dualTangent / exactTangent
 static const int LadrunoSanisandDualStrategyParamID   = 27901;   // Ladruno WP-279: dualTangentStrategy
+static const int LadrunoSanisandDualFreezeParamID     = 31101;   // Ladruno WP-311: dualFreezeStep
 
 // Ladruno WP-274: where -dualTangent can act -- the parser's three refusals
 // (IntScheme 1 or 2, TanType 2, no -implex), read off the live members so a
@@ -6146,6 +6182,11 @@ LadrunoSANISAND::setParameter(const char **argv, int argc, Parameter &param)
         if (strcmp(argv[0], "dualTangentStrategy") == 0) {
             param.setValue((double)mLadrunoDualStrategy);
             return param.addObject(LadrunoSanisandDualStrategyParamID, this);
+        }
+        // Ladruno WP-311: the frozen-step-size dual (0 off, the default; 1 on).
+        if (strcmp(argv[0], "dualFreezeStep") == 0) {
+            param.setValue(mLadrunoDualFreezeStep ? 1.0 : 0.0);
+            return param.addObject(LadrunoSanisandDualFreezeParamID, this);
         }
     }
     return ManzariDafalias::setParameter(argv, argc, param);
@@ -6223,6 +6264,18 @@ LadrunoSANISAND::updateParameter(int parameterID, Information &info)
             return -1;
         }
         mLadrunoDualStrategy = (int)v;
+        return 0;
+    }
+    // Ladruno WP-311: takes effect at the next update (the lazy record latches the
+    // Params of its own update, so an owed tangent keeps the setting it was made under).
+    if (parameterID == LadrunoSanisandDualFreezeParamID) {
+        const double v = info.theDouble;
+        if (v != 0.0 && v != 1.0) {
+            opserr << "WARNING LadrunoSANISAND tag " << this->getTag()
+                   << ": dualFreezeStep wants 0 or 1, got " << v << "; refused (WP-311)" << endln;
+            return -1;
+        }
+        mLadrunoDualFreezeStep = (v == 1.0);
         return 0;
     }
 
@@ -6430,6 +6483,7 @@ constexpr int LadrunoSanisandDualStatsResponseID       = 33105;   // Ladruno WP-
 constexpr int LadrunoSanisandContinuumTanResponseID    = 33106;   // Ladruno WP-272
 constexpr int LadrunoSanisandElasticTanResponseID      = 33107;   // Ladruno WP-272
 constexpr int LadrunoSanisandTangentModeResponseID     = 33108;   // Ladruno WP-274
+constexpr int LadrunoSanisandDualFreezeResponseID      = 31102;   // Ladruno WP-311
 constexpr int LadrunoSanisandImplexGuardsResponseID    = 33096;   // Ladruno ADR-92 P2 (33094/33095 taken by TIMs F4 psi/yieldDistance)
 
 Response *
@@ -6686,6 +6740,15 @@ LadrunoSANISAND::setResponse(const char **argv, int argc, OPS_Stream &output)
         output.endTag();
         return new MaterialResponse(this, LadrunoSanisandTangentModeResponseID, Vector(2));
     }
+    // Ladruno WP-311: the frozen-step-size switch's readback (1 frozen, 0 the default).
+    if (argc > 0 && strcmp(argv[0], "dualFreezeStep") == 0) {
+        output.tag("NdMaterialOutput");
+        output.attr("matType", getClassType());
+        output.attr("matTag", getTag());
+        output.tag("ResponseType", "dualFreezeStep");
+        output.endTag();
+        return new MaterialResponse(this, LadrunoSanisandDualFreezeResponseID, Vector(1));
+    }
     if (argc > 0 && strcmp(argv[0], "dualTangentStats") == 0) {
         output.tag("NdMaterialOutput");
         output.attr("matType", getClassType());
@@ -6899,6 +6962,11 @@ LadrunoSANISAND::getResponse(int responseID, Information &matInformation)
         return matInformation.setMatrix(mCep);
     if (responseID == LadrunoSanisandElasticTanResponseID)              // Ladruno WP-272
         return matInformation.setMatrix(mCe);
+    if (responseID == LadrunoSanisandDualFreezeResponseID) {            // Ladruno WP-311
+        Vector m(1);
+        m(0) = mLadrunoDualFreezeStep ? 1.0 : 0.0;
+        return matInformation.setVector(m);
+    }
     if (responseID == LadrunoSanisandTangentModeResponseID) {           // Ladruno WP-274
         Vector m(2);
         m(0) = (mLadrunoDualTangent != 0) ? 1.0 : 0.0;
@@ -7001,7 +7069,8 @@ LadrunoSANISAND::Print(OPS_Stream &s, int flag)
     s << "  P_atm      = " << m_P_atm << ",  IntScheme = " << (int)mScheme
       << ",  TanType = " << (int)mTangType << ",  JacoType = " << (int)mJacoType << endln;
     s << "  -dualTangent " << ladrunoDualModeWords(mLadrunoDualTangent)               // Ladruno WP-278
-      << ((mLadrunoDualTangent == 2 && mLadrunoDualArmed) ? " (in its safe first step)" : "") << endln;
+      << ((mLadrunoDualTangent == 2 && mLadrunoDualArmed) ? " (in its safe first step)" : "")
+      << (mLadrunoDualFreezeStep ? ", -dualFreezeStep 1 (WP-311)" : "") << endln;
     s << "  TolF       = " << mTolF << ",  TolR = " << mTolR
       << ",  honorTolR = " << mHonorTolR << endln;
     // Ladruno ADR-92 P2-5: reported unconditionally, like reversalTol's echo --

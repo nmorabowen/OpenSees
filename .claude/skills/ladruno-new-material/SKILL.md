@@ -210,6 +210,11 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       internally as `My_pos / Ke`, so `alfaPos = (Mc/My - 1) * (My_pos / Ke) / thetaPpos` scales by
       the **hinge** yield rotation `My_pos / Ke`, not $\theta_{y,\text{member}}$. In `apeGmsh`,
       always use `Bilin.from_lignos_ratios(...)` and `ModIMKPeakOriented.from_haselton_gamma(...)`.
+- [ ] `getTangent()` is the slope of the branch that SET the stress. Where a law picks its stress with a
+      min/max between the unloading line and a branch line, reset the tangent to the winner's slope, or an
+      element's local Newton on the hinge is thrown off the root (WP-1349, #1349). Check it against a
+      one-sided finite difference at a real state. Quirks: "`Bilin` reports the hardening slope as its
+      tangent on the step whose moment crosses zero".
 - [ ] **Series $n$-factor core flexibility correction (`G7-F03-4`):** When a concentrated hinge sits
       in series with an elastic core of stiffness $K_{\text{core}} = \frac{n+1}{n}\frac{6EI}{L}$
       ($n=10$, $K_e = 66 EI/L$, `nFactor = 0.0`), convert member-level plastic rotations to isolated
@@ -233,8 +238,9 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       pairing with a softening fiber section (`DR-2`).
 - [ ] **Rebar buckling & uniaxial J2 (`FB-6`, `FB-7`, `FB-9`):** In `LadrunoRebarBuckling::copyCommittedToTrial()`,
       always reset `TmaxTenStrain = CmaxTenStrain` (`FB-7`) so non-convergent Newton steps do not
-      pollute `e_cross_live` (note `BR_RESTRAIGHTEN` retains $+g_{\text{rev}}$ tensile overshoot at
-      $L_{\text{eff}}/d_b \ge 10$ by design per ADR 14 §9, `FB-9`). In `LadrunoUniaxialJ2`, read
+      pollute `e_cross_live`. `FB-9` (a re-straightening bar above the bare bar in tension) was a
+      defect, not a design choice, and is fixed: every branch returns `r * sigma_bare`, r in [0, 1]
+      (WP-1423, ADR 14 §10). In `LadrunoUniaxialJ2`, read
       `ops_TheActiveElement->getCharacteristicLength()` when `lch` is auto-regularized (`FB-6`).
 
 ## NaN and silent success
