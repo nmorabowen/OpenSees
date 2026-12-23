@@ -414,3 +414,96 @@ def test_interlock_with_a_length_is_accepted():
         _rc(tag, *flags, "-crackSpacing", 200.0)
     _rc(10, "-interlock", "-lch", 150.0)                     # the documented second source
     _rc(11, "-shearRetention", "rots")                       # no interlock shear: no spacing needed
+
+
+# ----------------------------------------------------------------- elements too large to regularize
+# Linear softening to ~0 with Gf = 0.12 N/mm at lch_ref = 100: no residual plateau to add energy.
+_U = 2.0 * 0.12 / 100.0 / 3.0
+SOFT = dict(te=[0.0, 1.0e-4, _U, 2.0 * _U], ts=[0.0, 3.0, 3.0e-3, 3.0e-3], td=[0.0, 0.0, 0.95, 0.95])
+_PAT = re.compile(r"length ([0-9.eE+-]+) is too large for -autoRegularization to keep the fracture energy in (tension|compression): "
+                  r"the largest length is ([0-9.eE+-]+), so about ([0-9.eE+-]+) times")
+
+
+def _energy(size, capfd):
+    """Dissipated energy per crack area of one element of side `size`, and what it printed."""
+    capfd.readouterr()
+    out, ok = _uniaxial(["-autoRegularization", 100.0], max(1.02e-4, 1.05 * _U * 100.0 / size), 600, size=size, **SOFT)
+    err = capfd.readouterr().err
+    assert ok
+    pts = [(0.0, 0.0)] + out
+    return size * sum(0.5 * (a[1] + b[1]) * (b[0] - a[0]) for a, b in zip(pts, pts[1:])), err
+
+
+def test_oversized_element_warns_with_the_measured_factor(capfd):
+    """Below the limit: silent, and Gf is kept. Above it: one message whose factor is the measured
+    excess of dissipated energy."""
+    g_ref, quiet = _energy(100.0, capfd)
+    g_ok, quiet2 = _energy(500.0, capfd)
+    assert g_ref == pytest.approx(0.12, rel=0.01)
+    assert g_ok == pytest.approx(g_ref, rel=0.02)
+    assert "too large" not in quiet + quiet2, quiet2
+    g_big, err = _energy(1500.0, capfd)
+    m = _PAT.search(err)
+    assert m, err
+    assert m.group(2) == "tension"
+    size, limit, factor = (float(m.group(k)) for k in (1, 3, 4))
+    assert (size, factor) == pytest.approx((1500.0, 1500.0 / limit), rel=1.0e-3)
+    assert 700.0 < limit < 800.0                             # 2 E Gf / ft^2 = 800, floored 1 % below
+    # the factor is an estimate; the rescaling loop stops short of its floor, so allow 10 %
+    assert g_big / g_ref == pytest.approx(factor, rel=0.10), (g_big / g_ref, factor)
+
+
+def test_oversized_element_warns_once_per_branch_and_again_after_wipe(capfd):
+    """4 Gauss points of one element give one message for each branch over its limit (here both); the
+    same tag in a new model warns again."""
+    for _ in range(2):
+        _, err = _energy(1500.0, capfd)
+        assert sorted(m[1] for m in _PAT.findall(err)) == ["compression", "tension"], err
+
+
+def _touch(sizes, lch_ref=100.0, comp=None, capfd=None):
+    """One element of each size, all of material tag 1, one small step. The parsed warnings."""
+    ops.wipe()
+    capfd.readouterr()                                       # the first update may come before analyze
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ce, cs, cd = comp or (CE, CS, CD)
+    ops.nDMaterial("LadrunoRCConcrete", 1, E, NU, "-Ce", *ce, "-Cs", *cs, "-Cd", *cd, "-Te", *SOFT["te"],
+                   "-Ts", *SOFT["ts"], "-Td", *SOFT["td"], "-Kc", KC, "-autoRegularization", lch_ref)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for k, size in enumerate(sizes):
+        for n, (x, y) in QUAD.items():
+            ops.node(4 * k + n, size * x, size * y)
+            ops.fix(4 * k + n, int(x == 0), int(y == 0))
+        ops.element("quad", k + 1, *(4 * k + n for n in QUAD), 1.0, "PlaneStress", 1)
+        for n in (3, 4):
+            ops.sp(4 * k + n, 2, 1.0e-6 * size)
+    ops.constraints("Transformation")
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.test("NormDispIncr", 1.0e-8, 20, 0)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    assert ops.analyze(1) == 0
+    return [(m[1], float(m[0]), float(m[2])) for m in _PAT.findall(capfd.readouterr().err)]
+
+
+def test_oversized_warning_is_separate_for_tension_and_compression(capfd):
+    """Graded mesh, one tag: the first element passes only the tension limit, the second both. The
+    tension message used to use up the only warning."""
+    # crushing energy large enough for the compression limit to sit above the tension one
+    comp = ([0.0, 0.0007, 0.0020, 0.0400], CS, [0.0, 0.0, 0.25, 1.0 - 5.0 / 45.0])
+    both = _touch([5000.0], comp=comp, capfd=capfd)
+    limit = {branch: lim for branch, _, lim in both}
+    assert set(limit) == {"tension", "compression"} and limit["tension"] < limit["compression"], both
+    mid = 0.5 * (limit["tension"] + limit["compression"])
+    got = _touch([mid, 5000.0], comp=comp, capfd=capfd)
+    assert [(b, round(s)) for b, s, _ in got] == [("tension", round(mid)), ("compression", 5000)], got
+
+
+def test_no_warning_at_the_reference_length(capfd):
+    """At lch = lch_ref the backbone is used as written, even one steeper than the rescaling floor."""
+    steep = ([0.0, 0.0005, 0.0020, 0.0021], [0.0, 15.0, 30.0, 0.1], [0.0, 0.0, 0.25, 0.99])
+    assert _touch([100.0], comp=steep, capfd=capfd) == []
+    assert [b for b, _, _ in _touch([101.0], comp=steep, capfd=capfd)] == ["compression"]

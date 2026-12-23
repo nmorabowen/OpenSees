@@ -48,6 +48,8 @@
 #include <Matrix.h>
 #include <Vector.h>
 #include "LadrunoRCKernel.h"
+#include <atomic>   // Ladruno WP-316: regSizeWarned
+#include <memory>
 
 class LadrunoRCConcrete : public NDMaterial {
  public:
@@ -145,6 +147,7 @@ class LadrunoRCConcrete : public NDMaterial {
   bool   regularizationDone;       // latched once at first setTrialStrain (mirror ASDConcrete3D)
   double regLch;                   // characteristic length used for regularization (diagnostic)
   bool   regWarned;                // loud-fail message emitted once (transient, not serialized)
+  std::shared_ptr<std::atomic<unsigned> > regSizeWarned;   // WP-316: element-too-large warning, one mask per material tag (1 tension, 2 compression)
   int    regularizeIfNeeded(void); // resolve lch (element or -lch) + regularize ht/hc once; -1 loud-fail
 
   // helpers

@@ -314,6 +314,19 @@ inline void regularize(Backbone& b, double lch, double lch_ref, double E)
     adjustBackbone(b, E, 0.0, 0.0);                        // final re-adjust (ASDConcrete3D:1000)
 }
 
+// WP-316: what regularize() can deliver. It scales the softening energy to g0*lch_ref/lch but floors
+// it at gmin (its own definition above), so past
+//     lch_max = lch_ref * g0 / gmin
+// the element dissipates about lch/lch_max times the energy the backbone was written for. Returns
+// lch_max from the backbone as AUTHORED (call before regularize), 0 without a softening branch.
+inline double regularizationMaxLength(const Backbone& b, double lch_ref, double E)
+{
+    int bounded, pos1, pos2;
+    const double g0 = fractureEnergy(b, E, &bounded, &pos1, &pos2);
+    const double gmin = (b.y[pos1] * b.x[pos1] / 2.0) * 1.01;
+    return (bounded && gmin > 0.0) ? lch_ref * g0 / gmin : 0.0;
+}
+
 template <class T>
 inline T macauley(const T& x) { return x > 0.0 ? x : T(0.0); }
 

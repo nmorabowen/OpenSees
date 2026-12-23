@@ -41,9 +41,27 @@
 #include <cmath>              // std::isfinite (Ladruno WP-316)
 #include <vector>
 #include <atomic>             // Ladruno WP-259: the BeamFiber interlock warn-once
+#include <map>                // Ladruno WP-316: regSizeWarnFlag
+#include <memory>
+#include <mutex>
 #include <LadrunoThreads.h>   // Ladruno WP-259: LadrunoOutputGuard (opserr from a threaded loop)
 
 using namespace ladruno_rc_kernel;
+
+// Ladruno WP-316: the "element too large to regularize" warning is printed once per material tag,
+// not once per Gauss point, and once for each branch (bit 0 tension, bit 1 compression). Every instance
+// of a tag (the prototype, its getCopy children, the points received from another process) shares one
+// mask. The registry holds weak references, so a mask dies with its last material and a wiped model
+// that reuses the tag warns again.
+static std::shared_ptr<std::atomic<unsigned> > regSizeWarnFlag(int tag)
+{
+  static std::mutex mtx;   // constructor / recvSelf only
+  static std::map<int, std::weak_ptr<std::atomic<unsigned> > > flags;   // ladruno-lint: thread-ok weak entries expire with the materials; guarded by mtx
+  std::lock_guard<std::mutex> lock(mtx);
+  std::shared_ptr<std::atomic<unsigned> > f = flags[tag].lock();
+  if (!f) { f = std::make_shared<std::atomic<unsigned> >(0u); flags[tag] = f; }
+  return f;
+}
 
 // ===========================================================================
 //  parser:  nDMaterial LadrunoRCConcrete $tag $E $nu
@@ -403,6 +421,7 @@ LadrunoRCConcrete::LadrunoRCConcrete(int tag, const Params& P_, double rho_, int
     stressOut(6), strainOut(6), tangentOut(6, 6)
 {
   tanModeRobust = (P.tangentMode == 3) ? 0 : P.tangentMode;   // Ladruno WP-274
+  if (P.autoReg) regSizeWarned = regSizeWarnFlag(tag);        // Ladruno WP-316
   this->setupDim();
   this->revertToStart();
 }
@@ -494,8 +513,27 @@ int LadrunoRCConcrete::regularizeIfNeeded(void)
     return -1;
   }
   regLch = lch;
+  // Ladruno WP-316: the element sizes the two branches can still be regularized to (read before scaling)
+  const double maxT = regularizationMaxLength(P.ht, P.lchRef, P.E);
+  const double maxC = regularizationMaxLength(P.hc, P.lchRef, P.E);
   ladruno_rc_kernel::regularize(P.ht, lch, P.lchRef, P.E);
   ladruno_rc_kernel::regularize(P.hc, lch, P.lchRef, P.E);
+  // regularize() is a no-op at lch == lchRef: the backbone is used as written, whatever its shape
+  const bool bigT = (maxT > 0.0 && lch > maxT && lch != P.lchRef), bigC = (maxC > 0.0 && lch > maxC && lch != P.lchRef);
+  const unsigned big = (bigT ? 1u : 0u) | (bigC ? 2u : 0u);
+  const unsigned fresh = (big && regSizeWarned) ? (big & ~regSizeWarned->fetch_or(big)) : 0u;
+  if (fresh) {
+    LadrunoOutputGuard ladrunoOut;   // reached from setTrialStrain on a worker
+    for (int k = 0; k < 2; k++) {
+      if (!(fresh & (1u << k))) continue;
+      const double mx = k ? maxC : maxT;
+      opserr << "WARNING LadrunoRCConcrete (tag " << this->getTag() << "): an element of characteristic length " << lch
+             << " is too large for -autoRegularization to keep the fracture energy in " << (k ? "compression" : "tension")
+             << ": the largest length is " << mx << ", so about " << lch / mx << " times the intended energy is dissipated."
+                " Refine the mesh or raise the fracture energy. The response is not changed. Printed once per material"
+                " and branch; other elements may exceed the limit too.\n";
+    }
+  }
   regularizationDone = true;                  // latch only on SUCCESS
   return 0;
 }
@@ -898,6 +936,8 @@ int LadrunoRCConcrete::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBr
   cEps33 = data(c++);
   tieEpN[0] = data(c++); tieEpN[1] = data(c++);   // v8 (WP-243)
 
+  regSizeWarned.reset();
+  if (P.autoReg) regSizeWarned = regSizeWarnFlag(this->getTag());   // Ladruno WP-316
   this->setupDim();
   histTr = histN;
   tieEpTr[0] = tieEpN[0]; tieEpTr[1] = tieEpN[1]; tieSig[0] = tieSig[1] = 0.0;
