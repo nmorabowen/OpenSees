@@ -23,6 +23,9 @@ Commands::
                                                                        (same limits, for each rung)
     python solver_study.py table  --data DIR --out SUMMARY.json [--md SUMMARY.md] [--base TEXT] [--diag DIR --diag-out FILE]
     python solver_study.py recheck --old DIR --new DIR [--only TEXT]  stored results through the current checker, no solve
+    python solver_study.py feasibility --data DIR [--only TEXT] [--wall-limit s]   the kinematic records of stored jump Uppers
+                                                                       of the true-3D cases, no solve (job, ladder and queue
+                                                                       write them as they go; run it after a recheck)
     python solver_study.py sizes  --out FILE                           program sizes without solving (assemble only)
     python solver_study.py rankstudy --cases C:M ... --out FILE        dependent Lower equality rows, before and after presolve
 
@@ -34,6 +37,9 @@ Apex face (contract amendment 2, interface 19.2.1): a frictional Upper declares 
 ``find_apex_zero`` finds forced onto the apex as ``apex_zero`` (inside the result hash) and builds its interior
 field on that face. On by default; ``--no-apex-zero`` or the preset ``noz`` (key ``driver_apex_zero: false``)
 reproduces the behaviour before the amendment. A Lower never declares a face.
+Kinematic record: the contract gates each upper3d case on ``kinematic_status`` for meshes 0 to 4 (interface 11.1, 11.2).
+For the jump Upper there the checker's ``*.feasibility.json`` is written beside the certificate, with the checked result
+as its witness. A record that is missing, failed or made from another result keeps the gate open.
 Large data (problems, results, certificates) goes in ``--data``, outside git; the small row files are the
 record.
 """
@@ -607,6 +613,44 @@ def _plain(value):
     return json.loads(json.dumps(value, default=lambda item: item.item() if hasattr(item, "item") else str(item)))
 
 
+def kinematic_gate(case, mesh, formulation):
+    """True when a ``kinematic_status`` gate line of a true-3D case reads this mesh and formulation (interface 11.2): the
+    jump Upper on meshes 0 to 4. Mesh 5 gates nothing in P0 (amendment 3) and gets no record."""
+    import test_limit_contract as contract
+    if case not in contract.GATE_3D or formulation != contract.JUMP_ID:
+        return False
+    return ["kinematic_status", "formulation_feasible", "mesh", str(mesh)] in [list(t) for t in contract.ALL_CASES[case]["gate"]]
+
+
+def feasibility_path(directory, result_path):
+    return Path(directory) / (Path(result_path).name[: -len(".result.json")] + ".feasibility.json")
+
+
+def record_feasibility(row, problem_path, result_path, directory, save):
+    """The checker's kinematic record (interface 11.1, 15.5) in ``directory``, with the stored result as its witness.
+
+    The checker runs its certificate procedure on the witness again, so this costs about one more check.
+    ``row["feasibility"]`` says what came of it, and is saved as failed before the checker starts. An earlier record is
+    removed first and a refusal or an error writes none: a failure leaves the gate item open and never reads as a pass.
+    """
+    import limit_certificate as lc
+    feasibility_path(directory, result_path).unlink(missing_ok=True)
+    row["feasibility"] = {"status": "failed", "note": "the checker did not finish"}
+    save()
+    if row["certificate"]["classification"] == "capacity_refusal":      # it would refuse this witness again
+        row["feasibility"]["note"] = "the checker refused the witness: {kind} at {stage}".format(**row["certificate"])
+        return
+    try:
+        problem, arrays = lc.load_document(problem_path)
+        witness, fields = lc.load_document(result_path)
+        record, _ = lc.feasibility(problem, arrays, witness, fields)
+        lc.write_feasibility(directory, witness, record)
+        row["feasibility"] = {key: record[key] for key in ("status", "rho_feas", "witness_projection_move",
+                                                           "witness_work_reference", "rank", "nullity", "footing_modes")}
+    except Exception as error:
+        row["feasibility"]["note"] = f"{type(error).__name__}: {error}"[:400]
+
+
 def declare_apex_zero(row, program, time_limit, enabled):
     """The apex face ``Z`` of interface 19.2.1 for one solved Upper program, or ``None``; records it in ``row``.
 
@@ -735,9 +779,14 @@ def worker(case, mesh, formulation, solver, data, time_limit, overrides=None, ta
         (data / f"{stem_ref}.result.json").replace(directory / f"{stem_ref}.result.json")
         (data / f"{stem_ref}.result.npz").replace(directory / f"{stem_ref}.result.npz")
         # The checker reads the files the reference wrote, as an independent consumer would.
-        certify(row, data / f"{ref.problem_stem(problem)}.problem.json", directory / f"{stem_ref}.result.json",
-                directory, data)
+        stored = data / f"{ref.problem_stem(problem)}.problem.json", directory / f"{stem_ref}.result.json"
+        certify(row, *stored, directory, data)
         phase("check", t)
+        if kinematic_gate(case, mesh, formulation):
+            save()      # the certificate is on record before the checker runs again
+            t = time.perf_counter()
+            record_feasibility(row, *stored, directory, save)
+            phase("feasibility", t)
     except MemoryError as error:
         row["error"] = {"type": "MemoryError", "message": str(error)[:300], "trace": traceback.format_exc()[-1500:]}
     except Exception as error:
@@ -808,14 +857,16 @@ def certify(row, problem_path, result_path, directory, data):
     ``write_outcome`` writes ``<stem>.certificate.json`` with its ``.certificate.method.json`` beside it, or a
     ``<stem>.refusal.json`` instead (interface 15.6, 15.8, 15.9). Gate admissibility is decided only by
     ``read_gate_certificate`` on the written file; the method report is also checked once more against the result
-    arrays, so that its interior-field hash is bound to the field actually stored.
+    arrays, so that its interior-field hash is bound to the field actually stored. The kinematic record of an earlier
+    check goes: it has to be made again (``record_feasibility``).
     """
     import limit_certificate as lc
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     for stale in ("certificate_file", "gate_admissible", "gate_refusal", "interior_field", "kappa_method",
-                  "kappa_eq", "repair_mu", "rho_apex", "method_apex_zero", "method_failures_with_arrays"):
+                  "kappa_eq", "repair_mu", "rho_apex", "method_apex_zero", "method_failures_with_arrays", "feasibility"):
         row.pop(stale, None)
+    feasibility_path(directory, result_path).unlink(missing_ok=True)
     cproblem, carrays = lc.load_document(problem_path)
     cresult, cfields = lc.load_document(result_path)
     try:
@@ -948,7 +999,8 @@ def supervise(case, mesh, formulation, solver, data, time_limit=TIME_LIMIT_S, me
     cert = row.get("certificate", {})
     print(f"{case} m{mesh} {formulation} {solver} {tag}: {row['outcome']} status={row.get('solver_status')} "
           f"it={row.get('solver_info', {}).get('iterations')} wall={wall:.1f}s peak={peak:.2f}GB "
-          f"cert={cert.get('classification')} kappa={row.get('kappa_eq')} n_Z={row.get('n_apex_zero')}", flush=True)
+          f"cert={cert.get('classification')} kappa={row.get('kappa_eq')} n_Z={row.get('n_apex_zero')} "
+          f"kinematic={row.get('feasibility', {}).get('status')}", flush=True)
     return row
 
 
@@ -1078,6 +1130,7 @@ def recheck(old, new, mem_gb=MEMORY_GUARD_GB, only=None):
             row = json.loads(target.read_text(encoding="utf-8"))
         else:   # the guard stopped the checker: the old row, with no certificate
             row = normalise_outcome(json.loads((old / name).read_text(encoding="utf-8")))
+            row.pop("feasibility", None)
             previous = row.get("certificate", {})
             result = stored_result(old, row)
             row["old_certificate"] = {"classification": previous.get("classification"),
@@ -1091,6 +1144,50 @@ def recheck(old, new, mem_gb=MEMORY_GUARD_GB, only=None):
         old_c, new_c = row["old_certificate"]["classification"], row["certificate"].get("classification")
         print(f"{name}: {row['recheck']['outcome']} {old_c} -> {new_c} wall={wall:.1f}s peak={peak:.2f}GB "
               f"{row.get('gate_refusal', '')}", flush=True)
+
+
+def problem_of(result_path, row):
+    """The problem file of a stored result: the worker keeps it in the data directory, and the result beside it or in
+    ``certs/<label>/`` below it. A rechecked row's result is still in the directory it was solved in."""
+    name = f"{row['case']}.m{row['mesh']}.problem.json"
+    folder = Path(result_path).parent
+    return folder / name if (folder / name).exists() else folder.parent.parent / name
+
+
+def feasibility_one(data, row_name):
+    """Worker of ``feasibility``: one stored row. Writes the record beside its certificate, and the row."""
+    data = Path(data)
+    row = json.loads((data / row_name).read_text(encoding="utf-8"))
+
+    def save():
+        (data / row_name).write_text(json.dumps(row, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+    result = row_result_path(data, row)
+    record_feasibility(row, problem_of(result, row), result, (data / row["certificate_file"]).parent, save)
+    save()
+
+
+def feasibility(data, mem_gb=MEMORY_GUARD_GB, only=None, wall_limit=RECHECK_TIME_LIMIT_S):
+    """The kinematic record of every stored result that a gate line of a true-3D case reads, without solving again."""
+    data = Path(data)
+    for path in sorted(data.glob("*.row.json")):
+        row = json.loads(path.read_text(encoding="utf-8"))
+        if (only and only not in path.name) or not kinematic_gate(row["case"], row["mesh"], row["formulation"]):
+            continue
+        result = row_result_path(data, row)
+        if not row.get("certificate_file") or result is None:
+            print(f"{path.name}: no record, the row has no certificate with a stored result", flush=True)
+            continue
+        # Removed here too: a worker that dies on its first line must not leave the record it was asked to replace.
+        feasibility_path((data / row["certificate_file"]).parent, result).unlink(missing_ok=True)
+        command = [sys.executable, str(Path(__file__).resolve()), "feasibility-one", "--data", str(data), "--row", path.name]
+        outcome, wall, peak, code, tail = run_guarded(command, wall_limit, mem_gb)
+        row = json.loads(path.read_text(encoding="utf-8"))
+        if outcome != "completed" or code != 0:
+            row["feasibility"] = {"status": "failed", "note": f"{outcome}, exit code {code}: {tail}"[:400]}
+            path.write_text(json.dumps(row, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"{path.name}: {row['feasibility']['status']} rho_feas={row['feasibility'].get('rho_feas')} wall={wall:.1f}s "
+              f"peak={peak:.2f}GB {row['feasibility'].get('note', '')}", flush=True)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -1167,14 +1264,42 @@ def gate_records(data, rows, case):
     return certificates, results, methods, refusals, chosen, arrays_of
 
 
+def kinematic_records(data, rows, case):
+    """(the checker's ``*.feasibility.json`` records of one case under ``data``, one line per record that is no pass).
+
+    A record speaks for the result it was made from. One that names another result than the result or certificate stored
+    beside it was left by an earlier run, and is not offered; nor is one of a problem the contract no longer lists.
+    """
+    import limit_certificate as lc
+    import test_limit_contract as contract
+    current = contract.load_problem_hashes()[case].values()
+    records, notes = [], []
+    for path in sorted(data.rglob(f"{case}.m*.feasibility.json")):
+        record = lc.load_document(path)[0]
+        if record["problem_sha256"] not in current:
+            continue
+        stem, witness = path.name[: -len(".feasibility.json")], record["witness_result_sha256"]
+        beside = [path.with_name(stem + end) for end in (".result.json", ".certificate.json")]
+        if witness is not None and any(json.loads(other.read_text(encoding="utf-8"))["result_sha256"] != witness
+                                       for other in beside if other.exists()):
+            notes.append(f"{path.relative_to(data).as_posix()}: not offered, its witness is not the result stored beside it")
+            continue
+        records.append(record)
+        if record["status"] != "formulation_feasible":
+            notes.append(f"{path.relative_to(data).as_posix()}: {record['status']}, rho_feas {record['rho_feas']:.3g}")
+    for row in rows:
+        if row["case"] == case and not row.get("superseded") and row.get("feasibility", {}).get("status") == "failed":
+            notes.append(stem_of(case, row["mesh"], row["formulation"], row["solver"], row.get("tag", ""))
+                         + f": failed, {row['feasibility']['note']}")
+    return records, notes
+
+
 def gate_verdicts(data, rows):
     """Every active case with a frozen gap gate and every true-3D case, judged by the contract's own evaluator.
 
     The true-3D cases have no gap gate since amendment 3 (OD5): their P0 items are whatever gate lines the contract
-    lists, the recorded gaps gate nothing, and the 3D gap limits are P4 targets, named here and not judged. Kinematic
-    records are the checker's ``*.feasibility.json`` (``write_feasibility``) anywhere under ``data``.
+    lists, the recorded gaps gate nothing, and the 3D gap limits are P4 targets, named here and not judged.
     """
-    import limit_certificate as lc
     import test_limit_contract as contract
     out = []
     for name in contract.ACTIVE:
@@ -1183,8 +1308,8 @@ def gate_verdicts(data, rows):
         if not gap_gates and name not in contract.GATE_3D:
             continue
         certificates, results, methods, refusals, chosen, arrays_of = gate_records(data, rows, name)
-        feasibility = [lc.load_document(path)[0] for path in sorted(data.rglob(f"{name}.m*.feasibility.json"))]
-        verdict = contract.evaluate_case(case, certificates, results, feasibility, methods, refusals=refusals,
+        kinematic, kinematic_notes = kinematic_records(data, rows, name)
+        verdict = contract.evaluate_case(case, certificates, results, kinematic, methods, refusals=refusals,
                                          result_arrays=arrays_of)
         lowers = [f for f in case["formulation"] if f.startswith("lower")]
         uppers = [f for f in case["formulation"] if f.startswith("upper")] + list(case.get("control") or [])
@@ -1220,7 +1345,7 @@ def gate_verdicts(data, rows):
                     "gap_gate_passed": bool(gap_items) and all(item["status"] == "pass" for item in gap_items)}
         else:
             target = "MAX_GAP_3D_VM" if case["phi_deg"] == 0.0 else "MAX_GAP_3D_DP"     # interface 11.2, 17.8
-            gate = {"gate_items": verdict["items"], "gap_records": verdict["records"],
+            gate = {"gate_items": verdict["items"], "gap_records": verdict["records"], "kinematic_notes": kinematic_notes,
                     "p4_target": {"name": target, "value": contract.TOLERANCES[target]}}
         out.append({
             **gate, "case": name, "class": case["class"], "meshes_run": meshes_run,
@@ -1360,13 +1485,16 @@ def table(data, out, md=None, base=""):
         lines += ["", "## P0 gate of the true-3D cases (contract `evaluate_case`, amendment 3)", "",
                   "Every gate line of the contract: meshes 0 to 4 and the nested pair (0, 4). Mesh 5 gates nothing. A cell is "
                   "`pass` or the evaluator's cause with its meshes; `missing` means that no record was offered, `unchecked` that a "
-                  "stored result has neither a certificate nor a refusal.", "",
+                  "stored result has neither a certificate nor a refusal. For kinematic_status the evaluator says `missing` "
+                  "also of a record that is no pass; those are listed below the table.", "",
                   "| case | meshes run | " + " | ".join(kinds) + " | invalid records | case passed | withheld | P0 blocking | stop |",
                   "|---" * (len(kinds) + 7) + "|"]
         for g in gates_3d:
             invalid = ", ".join(sorted({f"{r['kind']} {r['code']}" for r in g["invalid_records"]})) or "-"
             lines.append(f"| {g['case']} | {g['meshes_run']} | " + " | ".join(gate_cell(g["gate_items"], k) for k in kinds)
                          + f" | {invalid} | {g['case_passed']} | {g['claim_withheld']} | {g['p0_blocking']} | {g['stop_program']} |")
+        lines += ["", "Kinematic records that are no pass:", ""]
+        lines += [f"- `{note}`" for g in gates_3d for note in g["kinematic_notes"]] or ["- none"]
         lines += ["", "## P4 targets of the true-3D cases (targets, not gates)", "",
                   "The certified gap that adaptive meshing must reach at P4 at a fixed budget. The gaps are the contract's "
                   "`record gap` lines on the uniform meshes, mesh 5 included: evidence, judged by nothing here.", "",
@@ -1485,6 +1613,14 @@ def main(argv=None):
     p.add_argument("--new", required=True, help="new data directory for rows, certificates and method reports")
     p.add_argument("--mem-gb", type=float, default=MEMORY_GUARD_GB)
     p.add_argument("--only", help="substring of the row names to recheck")
+    p = sub.add_parser("feasibility")
+    p.add_argument("--data", required=True, help="data directory of job, ladder, queue or recheck")
+    p.add_argument("--mem-gb", type=float, default=MEMORY_GUARD_GB)
+    p.add_argument("--wall-limit", type=float, default=RECHECK_TIME_LIMIT_S, help="seconds for one record")
+    p.add_argument("--only", help="substring of the row names")
+    p = sub.add_parser("feasibility-one")
+    p.add_argument("--data", required=True)
+    p.add_argument("--row", required=True)
     p = sub.add_parser("rankstudy")
     p.add_argument("--cases", nargs="+", required=True, help="case:mesh items")
     p.add_argument("--out", required=True)
@@ -1512,6 +1648,10 @@ def main(argv=None):
             diagnostics(args.diag, args.diag_out, args.base)
     elif args.command == "recheck":
         recheck(args.old, args.new, args.mem_gb, args.only)
+    elif args.command == "feasibility":
+        feasibility(args.data, args.mem_gb, args.only, args.wall_limit)
+    elif args.command == "feasibility-one":
+        feasibility_one(args.data, args.row)
     elif args.command == "rankstudy":
         rank_study(args.cases, args.out)
     elif args.command == "recheck-one":

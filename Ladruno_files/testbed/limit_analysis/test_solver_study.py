@@ -528,6 +528,116 @@ def test_recheck_finds_the_result_of_a_killed_checker_and_of_a_refusal(tmp_path,
     assert study.stored_result(old, {**row, "certificate_file": None, "result_sha256": "1" * 64}) is None
 
 
+# ---------------------------------------------------------------------------------------------------
+# The checker's kinematic record of the jump Upper (interface 11.1, 15.5)
+# ---------------------------------------------------------------------------------------------------
+
+def test_the_kinematic_record_is_for_the_gated_uppers_only():
+    gated = {(case, mesh, formulation) for case in contract.ACTIVE for mesh in range(6)
+             for formulation in (lr.LOWER_ID, lr.JUMP_ID, lr.CONTROL_ID) if study.kinematic_gate(case, mesh, formulation)}
+    assert gated == {(case, mesh, lr.JUMP_ID) for case in contract.GATE_3D for mesh in range(5)}
+
+
+@pytest.fixture
+def gated_pad(mini_pad_case, monkeypatch):
+    """``mini_pad`` as a true-3D gate case, with the supervisor's child processes run in this process."""
+    monkeypatch.setattr(study, "kinematic_gate", lambda case, mesh, form: case == mini_pad_case and form == lr.JUMP_ID)
+
+    def run_guarded(command, wall_limit, mem_gb):
+        study.main(command[2:])
+        return "completed", 0.1, 0.1, 0, ""
+
+    monkeypatch.setattr(study, "run_guarded", run_guarded)
+    return mini_pad_case
+
+
+def test_the_jump_upper_gets_its_kinematic_record_and_so_does_a_stored_result(tmp_path, gated_pad, monkeypatch):
+    old, new, on_disk = tmp_path / "old", tmp_path / "new", []
+    row_name = study.stem_of(gated_pad, 0, lr.JUMP_ID, "clarabel-qdldl") + ".row.json"
+    real = lc.feasibility
+
+    def spy(*args):
+        on_disk.append(json.loads((old / row_name).read_text(encoding="utf-8")))
+        return real(*args)
+
+    monkeypatch.setattr(lc, "feasibility", spy)
+    row = run_row(old, gated_pad, lr.JUMP_ID)
+    # The certificate was on record, and the kinematic item open, before the checker started again.
+    assert on_disk[0]["certificate"]["classification"] == "certified_bound" and on_disk[0]["gate_admissible"] is True
+    assert on_disk[0]["feasibility"] == {"status": "failed", "note": "the checker did not finish"}
+    assert row["feasibility"]["status"] == "formulation_feasible" and "feasibility" in row["phases"]
+    certificate_path = old / Path(row["certificate_file"].replace("\\", "/"))
+    path = certificate_path.with_name(certificate_path.name.replace(".certificate.json", ".feasibility.json"))
+    record, certificate = (json.loads(p.read_text(encoding="utf-8")) for p in (path, certificate_path))
+    assert record["witness_result_sha256"] == certificate["result_sha256"] == row["result_sha256"]
+    assert record["problem_sha256"] == certificate["problem_sha256"]
+    contract.validate_feasibility(record, contract.load_document(old / f"{gated_pad}.m0.problem.json")[0])
+    assert contract.gate_admissible(record)
+
+    # A stored result gets the same record from the command, with no solve; also in a recheck directory.
+    monkeypatch.setattr(study, "solve_program", lambda *args: pytest.fail("the command solved again"))
+    path.unlink()
+    study.main(["feasibility", "--data", str(old)])
+    assert json.loads(path.read_text(encoding="utf-8")) == record
+    for _ in range(2):      # a recheck makes the certificate again, so an earlier record goes and has to be made again too
+        study.recheck(old, new)
+        assert not list(new.rglob("*.feasibility.json"))
+        assert "feasibility" not in json.loads((new / row_name).read_text(encoding="utf-8"))
+        study.main(["feasibility", "--data", str(new)])
+        assert json.loads((new / path.relative_to(old)).read_text(encoding="utf-8")) == record
+
+    # A checker that refuses, and one that never answers, leave no record: neither the new one nor the old one.
+    def refuse(*args):
+        raise lc.CapacityRefusal("forced in a test")
+
+    monkeypatch.setattr(lc, "feasibility", refuse)
+    study.main(["feasibility", "--data", str(old)])
+    after = json.loads((old / row_name).read_text(encoding="utf-8"))
+    assert not path.exists() and after["feasibility"]["status"] == "failed" and "forced in a test" in after["feasibility"]["note"]
+    assert after["certificate"] == row["certificate"] and after["gate_admissible"] is True
+    path = new / path.relative_to(old)
+    monkeypatch.setattr(study, "run_guarded", lambda command, wall, mem: ("timeout", wall, 0.0, 1, ""))
+    study.main(["feasibility", "--data", str(new)])
+    after = json.loads((new / row_name).read_text(encoding="utf-8"))
+    assert not path.exists() and after["feasibility"] == {"status": "failed", "note": "timeout, exit code 1: "}
+
+
+@pytest.mark.parametrize("defect, note", [
+    ("missing", None),
+    ("failed", "failed, the checker did not finish"),
+    ("inconclusive", "inconclusive, rho_feas 0.01"),
+    ("another result", "not offered, its witness is not the result stored beside it"),
+    ("another mesh", None),
+])
+def test_a_missing_or_failed_kinematic_record_never_reads_as_a_pass(tmp_path, no_arrays, defect, note):
+    directory = store(tmp_path, FIXED30)
+    entry, failed, _ = judged(tmp_path, FIXED30)
+    assert entry["case_passed"] is True and entry["kinematic_notes"] == []
+    path = directory / f"{UPPER3}.feasibility.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if defect == "inconclusive":
+        record.update(status="inconclusive", rho_feas=0.01, witness_residual=0.01, numerator=0.01 * record["denominator"])
+    elif defect == "another result":        # of an earlier run: the solve was repeated and the checker stopped after it
+        record["witness_result_sha256"] = "1" * 64
+    elif defect == "another mesh":          # superseded by a contract amendment
+        record["problem_sha256"] = "0" * 64
+    path.write_text(json.dumps(record), encoding="utf-8")
+    if defect in ("missing", "failed"):
+        path.unlink()
+    if defect == "failed":
+        row_path = tmp_path / f"{UPPER3}.clarabel-pardiso.row.json"
+        row = json.loads(row_path.read_text(encoding="utf-8"))
+        row["feasibility"] = {"status": "failed", "note": "the checker did not finish"}
+        row_path.write_text(json.dumps(row), encoding="utf-8")
+    entry, failed, _ = judged(tmp_path, FIXED30)
+    assert failed == {("kinematic_status", 3, "missing")} and not entry["invalid_records"]
+    assert entry["case_passed"] is False and entry["claim_withheld"] is False and entry["p0_blocking"] is True
+    assert len(entry["kinematic_notes"]) == (note is not None)
+    if note is not None:
+        assert entry["kinematic_notes"][0].endswith(note)
+        assert f"- `{entry['kinematic_notes'][0]}`" in (tmp_path / "s.md").read_text(encoding="utf-8")
+
+
 def test_rows_of_a_superseded_mesh_count_for_nothing(tmp_path, mini_pad_case, monkeypatch):
     """Amendment 4 (OD6) moved two nodes of upper3d_phi10_d: a certificate of the old mesh 3 is no bound on the new one."""
     run_row(tmp_path, mini_pad_case, lr.JUMP_ID)
