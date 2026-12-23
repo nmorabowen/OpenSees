@@ -109,6 +109,10 @@ class Bilin : public UniaxialMaterial
   double boundPos(void);
   double boundNeg(void);
   void envHitsZero(double& f);
+  double zeroPos(void);   // Ladruno WP-317: the reload point after a reversal, see Bilin.cpp
+  double zeroNeg(void);
+  bool noReloadPos(void);
+  bool noReloadNeg(void);
 
 
   //Fixed input material parameters
