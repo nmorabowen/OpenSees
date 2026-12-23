@@ -112,8 +112,8 @@ LadrunoMPMPattern::driverNames(unsigned mask)
 std::string
 LadrunoMPMPattern::noSuchBody(int body) const
 {
+  if (std::find(eng.P.body.begin(), eng.P.body.end(), body) != eng.P.body.end()) return "";
   const std::set<int> have(eng.P.body.begin(), eng.P.body.end());
-  if (have.count(body)) return "";
   std::string s = "body " + std::to_string(body) + " has no particle (seed, add or load the body first)";
   if (have.empty()) return s + "; no body has any yet";
   s += "; bodies with particles:";
@@ -216,8 +216,8 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv)
     for (double a : eng.P.a) acc = acc || a != 0.0;
     for (int p = 0; p < eng.P.size() && !pore; p++)
       pore = !isTwoPhaseParticle(p) && (eng.P.pw[p] != 0.0 || eng.P.pwd[p] != 0.0 || eng.P.pwdd[p] != 0.0);
-    row("an initial velocity (`mpm velocity`, `particleVelocity`, `particle -v`)", vel, ALL & ~QS,
-        none + " (a quasi-static step has no velocity)");
+    row("an initial velocity (`mpm velocity`, `particleVelocity`, `particle -v`, a loaded set)", vel, ALL & ~QS,
+        none + " (a quasi-static step has no velocity; `mpm velocity <body> uniform 0 ..` clears it)");
     row("`mpm particleAcceleration`", acc, DRV_A | DRV_MF, none);
     row("an initial pore pressure (`mpm porePressure`, `particlePressure`)", pore, 0u,
         none + ": a particle of a single-phase body carries it", "it needs `mpm twoPhase` on that body");

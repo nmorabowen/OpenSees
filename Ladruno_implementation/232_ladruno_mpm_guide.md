@@ -568,7 +568,7 @@ Interface `tests/mpm_soil_interface.md` (D1–D23); results [[232k_mpm_soil_mode
   material and tag. A commit refusal (SANISAND `-implex` companion at its `-maxSubsteps` cap)
   aborts the run with the particles unmoved (W17) until `mpm reset`. HS has no commit refusal at
   particles.
-- **Queries:** `mpm particleData sigZZ`, `mpm particleResponse [-size] <args>` (e.g. `state`:
+- **Queries:** `mpm particleData sigZZ`, `mpm particleResponse [-size] <response>` (e.g. `state`:
   SANISAND alpha at 6–11, e at 24), `mpm info materials`.
 - **Particle stress under `-implex` is the trial stress.** `particleData sig` / `sigHat` keep the
   extrapolated stress the step was equilibrated with, not the material's committed (corrected)

@@ -29,6 +29,10 @@
 // OPS_ResetInputNoBuilder, the pattern of the WP-127 replay command). It needs
 // no engine state: mode F has no Analysis object.
 //
+// WP-317: every argument is read or refused. After its last read, and before it applies anything,
+// each sub-command calls `leftover` (one check for all). Whether the running mode honours a setting
+// is LadrunoMPMAdmission.cpp's table, read by `mpm analyze`.
+//
 //   mpm grid <tag> -origin <x0..> -h <h> -cells <n..> [-basis gimp|linear|bspline2|bspline3]
 //   mpm body <bodyId> box <lo..> <hi..> -ppc <n> -mat <matTag> -rho <rho>
 //   mpm body <bodyId> disc <cx> <cy> <R> -ppc ... (2D) | ball <cx> <cy> <cz> <R> ... (3D)
@@ -69,7 +73,9 @@
 //                                         the rows, the last attempt's C0 dumps (§7)
 //
 // Mode A (WP-232f, tests/mpm_implicit_interface.md §5):
-//   mpm mode explicit|implicit|quasiStatic
+//   mpm mode explicit|implicit|quasiStatic [-matrixFree]
+//   mpm solver direct | matrixFree [-tol t] [-maxIter n] [-krylov m] [-restarts r] [-newmark g b]
+//                                         [-jvp tangent|fd] [-precond block|diag]   (WP-298)
 //   mpm gridvel <name> box <lo..> <hi..> v <value|free ..> [start <t0>] [track <axis>]
 //   mpm condForce <name>                  -> ndm doubles at the last accepted step
 //   mpm pforce <body> box <lo..> <hi..> <f..>   -> count
@@ -84,7 +90,7 @@
 //                                         s goes through unchanged (D7-D9)
 //   mpm gridvel ... [translate <axis>] [profile <t0> <Tr> <t1>]   (D17; mode F too, D18)
 //   mpm particleData sigZZ                sigma_zz per particle (D16)
-//   mpm particleResponse [-size] <args..> a material response per particle, flat (D16)
+//   mpm particleResponse [-size] <response>   a material response per particle, flat (D16)
 //   mpm info materials                    [tag classTag scheme implex stage count] per tag
 // WP-232i (tests/mpm_bspline_interface.md):
 //   mpm info basis                        -> 0 gimp, 1 linear, 2 bspline2, 3 bspline3
@@ -1311,7 +1317,7 @@ int OPS_LadrunoMPM(void)
   if (sub == "solver") {
     const std::string s = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
     if (s != "direct" && s != "matrixFree")
-      return fail("solver direct|matrixFree [-tol t] [-maxIter n] [-krylov m] [-restarts r] [-newmark g b] [-jvp tangent|fd] [-precond block|diag] [-openmp 0|1]");
+      return fail("solver direct|matrixFree [-tol t] [-maxIter n] [-krylov m] [-restarts r] [-newmark g b] [-jvp tangent|fd] [-precond block|diag]");
     ladruno_mpm::MFConfig cfg = h->matrixFreeConfig();
     while (s == "matrixFree" && OPS_GetNumRemainingInputArgs() > 0) {
       const std::string opt = nextText();
