@@ -81,6 +81,9 @@ static_assert(ladruno_mpm::MUT_R_NOMF == LADRUNO_MUT_RSTNOMF, "MPM mutation code
 // WP-306 (H5): the gridvel and restore-warning mutants
 static_assert(ladruno_mpm::MUT_GV_STARTLESS == LADRUNO_MUT_GVSTARTLESS, "MPM mutation code GVSTARTLESS drifted");
 static_assert(ladruno_mpm::MUT_R_SILENT == LADRUNO_MUT_RSTSILENT, "MPM mutation code RSTSILENT drifted");
+// WP-319: the contact normal's mutants
+static_assert(ladruno_mpm::MUT_C_OLDNORMAL == LADRUNO_MUT_OLDNORMAL, "MPM mutation code OLDNORMAL drifted");
+static_assert(ladruno_mpm::MUT_C_NOFALLBACK == LADRUNO_MUT_NOFALLBACK, "MPM mutation code NOFALLBACK drifted");
 
 // ---------------------------------------------------------------------------
 //  The material seam: one owned NDMaterial copy per particle
@@ -2229,6 +2232,12 @@ LadrunoMPMPattern::openOutputStage(std::string &err)
                            "mpm debug contact [7, 8, 11, 12]", 0});
       m.globals.push_back({"contactWork", "Contact work", "W,WCum", "F*L",
                            "mpm debug contact [9, 13]: kinetic energy the contact correction removes", 0});
+      // WP-319 (Amendment 3, A3.9)
+      m.globals.push_back({"contactDissipation", "Contact dissipation", "Ed,EdCum", "F*L",
+                           "mpm debug contact [16, 17]: energy dissipated by friction and impact", 0});
+      m.globals.push_back({"contactFallback", "Contact normal fallbacks",
+                           "nFbGradient,nFbCentroid,nFallbackCum", "",
+                           "mpm debug contact [18, 19, 20]: pair nodes whose bodies' hulls touch or overlap", 0});
     }
   }
   outLateWarned = false;
@@ -2312,10 +2321,12 @@ LadrunoMPMPattern::writeOutputNow(std::string &err)
     }
     if (outContact) {
       std::vector<double> t;
-      eng.contactQuery(t);                         // the 16 values of `mpm debug contact`
+      eng.contactQuery(t);                         // the 21 values of `mpm debug contact`
       grows.push_back({t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[10], t[14], t[15]});
       grows.push_back({t[7], t[8], t[11], t[12]});
       grows.push_back({t[9], t[13]});
+      grows.push_back({t[16], t[17]});             // WP-319: contactDissipation, contactFallback
+      grows.push_back({t[18], t[19], t[20]});
     }
   }
   if (writer->writeOutput(dom->getCommitTag(), dom->getCurrentTime(), ids, rows, grows, err) < 0) return -1;

@@ -1616,12 +1616,19 @@ void getParticles(Unpacker &u, ladruno_mpm::Particles &P)
 // pack below 7 restores on the assembled (direct) solver with the default MFConfig, and a mode-A
 // one says so with a WARNING (no build before WP-303 could save a matrix-free run: it has no
 // particle elements, and sendSelf refused a mode-A save without them).
-const int MPM_PACK_VERSION = 7;
+// WP-319 (Amendment 3, A3.9): 11, + the contact tallies 16 to 20 at the END of the pack, in index
+// order. A pack below 11 restores them as zeros, without a message. 8 to 10 are allocated to #1325,
+// WP-320 and WP-318, which are not in this tree: this build does not know their fields, so it
+// refuses those versions as it refuses any version it does not know. The number is settled at merge.
+const int MPM_PACK_VERSION = 11;
+namespace {
+bool packVersionKnown(int v) { return (v >= 1 && v <= 7) || v == MPM_PACK_VERSION; }
+}  // namespace
 
 int
 LadrunoMPMPattern::setPackVersion(int v)
 {
-  if (v < 1 || v > MPM_PACK_VERSION) return -1;   // WP-249: + 1; WP-301: + 5; WP-303: + 6
+  if (!packVersionKnown(v)) return -1;            // WP-249: + 1; WP-301: + 5; WP-303: + 6
   if (v < 5 && anyTwoPhase()) {                     // WP-232l (P13)
     opserr << "WARNING mpm debug packVersion " << v << " -- refused with two-phase particles: the"
               " restart pack needs version 5 (the pore pressures)\n";
@@ -1755,7 +1762,7 @@ LadrunoMPMPattern::packState(Vector &out)
     for (const auto &row : eng.contact) {
       k.put(row.first.first); k.put(row.first.second); k.put(row.second);
     }
-    // indices 1-15, in contactQuery's order (LadrunoMPMCore.h)
+    // indices 1-15, in contactQuery's order (LadrunoMPMCore.h); 16-20 end the pack (version 11)
     const ladruno_mpm::Engine::ContactTally &c = eng.ctLast;
     k.put(c.accepted);
     k.put((double)c.nPair); k.put((double)c.nApproach); k.put((double)c.nStick);
@@ -1787,6 +1794,11 @@ LadrunoMPMPattern::packState(Vector &out)
     k.put((double)mfWallP2GUs); k.put((double)mfWallResUs); k.put((double)mfWallMatVecUs);
     k.put((double)mfLastActiveNodes);
   }
+  if (ver >= 11) {                                  // WP-319 (A3.9): indices 16-20 of `mpm debug contact`
+    const ladruno_mpm::Engine::ContactTally &c = eng.ctLast;
+    k.put(c.Ed); k.put(eng.ctEdCum);
+    k.put((double)c.nFbGradient); k.put((double)c.nFbCentroid); k.put((double)eng.ctFallbackCum);
+  }
   out.resize((int)k.d.size());
   for (int i = 0; i < (int)k.d.size(); i++) out(i) = k.d[i];
   return 0;
@@ -1801,7 +1813,7 @@ LadrunoMPMPattern::peekPack(const Vector &in) const
 {
   if (in.Size() < 30) return -1;
   const int ver = (int)in(0);
-  if (ver < 1 || ver > MPM_PACK_VERSION) return -1;                  // WP-303: + 6
+  if (!packVersionKnown(ver)) return -1;                             // WP-303: + 6; WP-319: + 7
   if (ver < 6 && (int)in(29) == (int)MODE_EXPLICIT) {        // WP-301 (D3)
     opserr << "ERROR mpm restart pack -- version " << ver << " names mode F (explicit), but no build"
               " before version 6 could write a mode-F pack: refused as corrupt\n";
@@ -1817,7 +1829,7 @@ LadrunoMPMPattern::unpackState(const Vector &in)
   const int ver = (int)u.get();
   // WP-232j (J13): 2 restores as off. WP-249 (#1103 item 2): 1 (ladruno-v20261116) restores with
   // no body force -- its layout is version 2's without it (elements: hdr(8) 0 reads as ndm)
-  if (ver < 1 || ver > MPM_PACK_VERSION) return -1;                  // WP-303: + 6
+  if (!packVersionKnown(ver)) return -1;                             // WP-303: + 6; WP-319: + 7
   int ndm = (int)u.get();
   double x0[3], h;
   int n[3];
@@ -2025,6 +2037,14 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     opserr << "WARNING mpm restart pack -- version " << ver << " carries no solver record (pack"
               " version 7, WP-303): mode A restores on the assembled (direct) solver with the"
               " default matrix-free configuration\n";
+  }
+  // WP-319 (A3.9): a pack below 11 leaves the zeros of contactResetTallies above
+  if (ver >= 11) {
+    ladruno_mpm::Engine::ContactTally &c = eng.ctLast;
+    c.Ed = u.get(); eng.ctEdCum = u.get();
+    c.nFbGradient = (long)u.get(); c.nFbCentroid = (long)u.get();
+    eng.ctFallbackCum = (long long)u.get();
+    if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_R_NOTALLY) eng.contactResetTallies();   // G1m (ii)
   }
   if (u.bad) return -1;
   for (int f = 0; f < 6; f++) if (plateTag[f] != 0) liveTags.insert(plateTag[f]);

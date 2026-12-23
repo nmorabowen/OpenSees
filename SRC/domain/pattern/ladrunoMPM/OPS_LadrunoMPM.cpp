@@ -65,7 +65,7 @@
 //   mpm debug failTrial|failCommit <id ..> | off   WP-253: those particles' trial fails / commit
 //                                         refuses at every step, until off
 //   mpm debug quietSpan                   -> 1 when the OpenMP quiet span can act (libiomp)
-//   mpm debug contact [rows | nodes | grid | record on|off]   WP-232m: the 16 contact tallies,
+//   mpm debug contact [rows | nodes | grid | record on|off]   WP-232m: the 21 contact tallies,
 //                                         the rows, the last attempt's C0 dumps (§7)
 //
 // Mode A (WP-232f, tests/mpm_implicit_interface.md §5):
@@ -428,7 +428,8 @@ int cmdContact(LadrunoMPMPattern *h)
 }
 
 // WP-232m (§7): the double-valued `mpm debug contact [rows | nodes | grid]`. which = "" for the
-// 16 tallies (index 15 nGapOpen, Amendment 1). Returns false for an unknown sub-query.
+// 21 tallies (15 nGapOpen, Amendment 1; 16 to 20, Amendment 3). Returns false for an unknown
+// sub-query.
 bool contactDebugQuery(const ladruno_mpm::Engine &E, const std::string &which, std::vector<double> &out)
 {
   out.clear();
@@ -776,7 +777,7 @@ int cmdDebug(LadrunoMPMPattern *h)
   }
   if (what == "packVersion") {                                         // WP-232j (L8)
     int v;
-    if (!readInt(v) || h->setPackVersion(v) < 0) return fail("debug packVersion 1|2|3|4|5|6|7");   // WP-301: + 6; WP-303: + 7
+    if (!readInt(v) || h->setPackVersion(v) < 0) return fail("debug packVersion 1|2|3|4|5|6|7|11");   // WP-301: + 6; WP-303: + 7; WP-319: + 11
     return 0;
   }
   if (what == "affineCheck") {                                         // WP-232j (L1)

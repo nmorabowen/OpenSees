@@ -96,6 +96,11 @@ const int    MUT_R_NOMF = 10;
 // Domain::recvSelf's rebuild warning about the Parameters and recorders it deletes (#1301).
 const int    MUT_GV_STARTLESS = 11;
 const int    MUT_R_SILENT = 12;
+// WP-319: 26 restores the contact normal and gap before Amendment 3 (K4'' with A1.1's extents);
+// 27 gives no normal to a pair node whose closest-point answer is not usable (A3.4 skipped).
+// 13 to 25 are allocated to other work packages.
+const int    MUT_C_OLDNORMAL = 26;
+const int    MUT_C_NOFALLBACK = 27;
 const double MUT_SCALE_FACTOR = 1.5;
 
 // WP-232i (tests/mpm_bspline_interface.md B4): node-centred uniform B-splines,
@@ -1024,12 +1029,16 @@ class Engine {
   struct ContactTally {
     int    accepted = -1;               // 1 accepted, 0 failed, -1 no contact step this epoch
     long   nPair = 0, nApproach = 0, nStick = 0, nZeroNormal = 0, nRefused = 0, nApproach2 = 0;
-    long   nGapOpen = 0;                // Amendment 1 (K5'): approached, d > 0, not corrected
+    long   nGapOpen = 0;                // Amendment 1 (K5'): approached, gap open, not corrected
+    long   nFbGradient = 0, nFbCentroid = 0;   // Amendment 3 (A3.4): normals from a fallback
     double Jn = 0.0, Jt = 0.0, W = 0.0;
+    double Ed = 0.0;                    // Amendment 3 (A3.7): the energy the correction dissipated
   };
   ContactTally ctLast;
   long   ctSteps = 0;
   double ctJnCum = 0.0, ctJtCum = 0.0, ctWCum = 0.0;
+  double ctEdCum = 0.0;                 // Amendment 3 (A3.9)
+  long long ctFallbackCum = 0;          // nZeroNormal + nFbGradient + nFbCentroid, accepted steps
   bool   ctRefused = false;             // the last attempt was refused at K6 / K6a (the host's step suffix)
   bool   contactRecord = false;         // `mpm debug contact record on`: keep the C0 dumps
   std::vector<double> contactNodesDump, contactGridDump;
@@ -1037,18 +1046,21 @@ class Engine {
   {
     ctLast = ContactTally();
     ctSteps = 0;
-    ctJnCum = ctJtCum = ctWCum = 0.0;
+    ctJnCum = ctJtCum = ctWCum = ctEdCum = 0.0;
+    ctFallbackCum = 0;
     ctRefused = false;
     contactNodesDump.clear();
     contactGridDump.clear();
   }
-  // the 16 values of `mpm debug contact` (interface §7; index 15 by Amendment 1, A1.6)
+  // the 21 values of `mpm debug contact` (interface §7; 15 by Amendment 1, 16 to 20 by Amendment 3)
   void contactQuery(std::vector<double> &o) const
   {
     o = {(double)contact.size(), (double)ctLast.accepted, (double)ctLast.nPair,
          (double)ctLast.nApproach, (double)ctLast.nStick, (double)ctLast.nZeroNormal,
          (double)ctLast.nRefused, ctLast.Jn, ctLast.Jt, ctLast.W, (double)ctSteps, ctJnCum, ctJtCum,
-         ctWCum, (double)ctLast.nApproach2, (double)ctLast.nGapOpen};
+         ctWCum, (double)ctLast.nApproach2, (double)ctLast.nGapOpen,
+         ctLast.Ed, ctEdCum, (double)ctLast.nFbGradient, (double)ctLast.nFbCentroid,
+         (double)ctFallbackCum};
   }
   void countAntiLocking(const std::vector<unsigned char> &f)
   {
@@ -1682,6 +1694,8 @@ class Engine {
   std::vector<double> cm, cp, cfi, cfe, cG, cv1, ca, cvs;
   std::vector<char>   cact;
   std::vector<int>    cField;             // per particle: its field
+  std::vector<double> pairZ;              // WP-319: per thread block, one pair node's points (A3.2)
+  std::vector<int>    pairE;              //         and their support entries
   // node -> entry transpose: tEntry[tPtr[t] .. tPtr[t+1]) are the support entries k of touched
   // node t (= touched[t], t < nTouchedP2G) in ascending k, i.e. the serial scatter's order
   std::vector<int>    supCnt, pOf, tPtr, tEntry, tSlot, tHist;
