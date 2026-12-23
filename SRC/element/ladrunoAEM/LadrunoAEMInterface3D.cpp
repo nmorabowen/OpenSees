@@ -756,7 +756,7 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
   // so FileDatastore (which keys by (dbTag, commitTag, size)) can never clobber
   // same-sized sub-vectors (e.g., when nSprings == nRebars or == 3).
   const int payloadSize =
-      27 + nRebars * 15 + ((stateFlag > 0) ? (14 + nSprings * 10 + nRebars * 9) : 0);
+      27 + nRebars * 15 + ((stateFlag > 0) ? (14 + nSprings * 12 + nRebars * 9) : 0);
   Vector payload(payloadSize);
   int idx = 0;
 
@@ -831,6 +831,8 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
       payload(idx++) = st.eps_max_c;
       payload(idx++) = st.eps_p_c;
       payload(idx++) = st.eps_cut_c;
+      payload(idx++) = st.gam_p1;
+      payload(idx++) = st.gam_p2;
       payload(idx++) = st.sig_c;
       payload(idx++) = st.tau1_c;
       payload(idx++) = st.tau2_c;
@@ -893,7 +895,7 @@ LadrunoAEMInterface3D::recvSelf(
   const int nSprings = n1_ * n2_;
   const bool hasState = (stateFlag > 0 && nSprings > 0);
   const int payloadSize =
-      27 + nRebars * 15 + (hasState ? (14 + nSprings * 10 + nRebars * 9) : 0);
+      27 + nRebars * 15 + (hasState ? (14 + nSprings * 12 + nRebars * 9) : 0);
   Vector payload(payloadSize);
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
     opserr << "LadrunoAEMInterface3D::recvSelf - failed to receive payload\n";
@@ -986,6 +988,8 @@ LadrunoAEMInterface3D::recvSelf(
       st.eps_max_c = payload(idx++);
       st.eps_p_c = payload(idx++);
       st.eps_cut_c = payload(idx++);
+      st.gam_p1 = payload(idx++);
+      st.gam_p2 = payload(idx++);
       st.sig_c = payload(idx++);
       st.tau1_c = payload(idx++);
       st.tau2_c = payload(idx++);

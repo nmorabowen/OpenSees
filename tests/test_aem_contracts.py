@@ -161,6 +161,31 @@ def test_valid_3d_contract1(tmp_path):
     assert ac.validate_aem_model(str(p)) == []
 
 
+def test_valid_contract1_concrete_exact_modulus_limit_and_elastic_exempt(tmp_path):
+    """R25-3: Exact limit E * eps_c0 == fc is accepted for concrete, and elastic
+    interfaces (MAT_KIND == 0) are exempt from the concrete modulus check."""
+    p_lim = tmp_path / "model_exact_limit.aem.h5"
+    ac.write_valid_aem_model(p_lim, ndm=2, include_rebars=False)
+    with h5py.File(p_lim, "r+") as f:
+        mp = f["INTERFACES/MAT_PARAMS"][...].copy()
+        mp[0, 0] = 15.0e9   # E = 15 GPa
+        mp[0, 3] = 30.0e6   # fc = 30 MPa
+        mp[0, 4] = 0.002    # eps_c0 = 0.002 -> E * eps_c0 == fc exactly
+        f["INTERFACES/MAT_PARAMS"][...] = mp
+    assert ac.validate_aem_model(str(p_lim)) == []
+
+    p_el = tmp_path / "model_elastic.aem.h5"
+    ac.write_valid_aem_model(p_el, ndm=2, include_rebars=False)
+    with h5py.File(p_el, "r+") as f:
+        f["INTERFACES/MAT_KIND"][...] = np.array([0], dtype="<i4")
+        mp = f["INTERFACES/MAT_PARAMS"][...].copy()
+        mp[0, 0] = 10.0e9
+        mp[0, 3] = 30.0e6
+        mp[0, 4] = 0.002
+        f["INTERFACES/MAT_PARAMS"][...] = mp
+    assert ac.validate_aem_model(str(p_el)) == []
+
+
 def test_contract1_accepts_cpp_attribute_encodings(tmp_path):
     p = tmp_path / "model_cpp.aem.h5"
     ac.write_valid_aem_model(p)
@@ -364,6 +389,12 @@ C1_CASES = {
     ),
     "MAT_PARAMS E <= 0": (_mut_first("INTERFACES/MAT_PARAMS", 0.0, col=0), {}, "C1-IFACE"),
     "MAT_PARAMS G < 0": (_mut_first("INTERFACES/MAT_PARAMS", -1.0, col=1), {}, "C1-IFACE"),
+    "MAT_PARAMS concrete E*eps_c0 < fc (2D)": (
+        _mut_first("INTERFACES/MAT_PARAMS", 10.0e9, col=0), {}, "C1-IFACE"
+    ),
+    "MAT_PARAMS concrete E*eps_c0 < fc (3D)": (
+        _mut_first("INTERFACES/MAT_PARAMS", 10.0e9, col=0), {"ndm": 3}, "C1-IFACE"
+    ),
     "FLAGS bit 2 set": (
         _replace("INTERFACES/FLAGS", np.array([4], dtype="<u4")), {}, "C1-IFACE"
     ),
