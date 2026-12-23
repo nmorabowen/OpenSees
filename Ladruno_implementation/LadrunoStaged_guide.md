@@ -491,8 +491,9 @@ first increment, removal, the stage flip) is in [[210_ladruno_hs_plan]] "Activat
 and staged construction".
 
 ```tcl
-# the ground (tag 1) went through stage-0 gravity and updateMaterialStage -material 1 -stage 1
-nDMaterial LadrunoHS    2 30000 30000 90000 0.5 0 35 5 -substep 1e-4 ;# the fill: own tag, stress-free, POP 0, OCR 1
+# the ground (tag 1) went through stage-0 gravity, loadConst -time 0.0 (hold the ramp BEFORE the flip:
+# a live ramp adds one more increment in the nil step) and updateMaterialStage -material 1 -stage 1
+nDMaterial LadrunoHS    2 30000 30000 90000 0.5 0 35 5 -substep 1e-4 ;# the fill: own tag, stress-free, POP 0, OCR 1 (kPa)
 nDMaterial StagedStrain 3 2                                        ;# captures the birth strain: born stress-free and virgin
 node 23 0 11; node 24 1 11; fix 23 1 0; fix 24 1 0
 setNodeDisp 23 2 [nodeDisp 21 2] -commit                           ;# onto the settled surface: the meshed thickness
@@ -593,9 +594,15 @@ added and their self-weight ramped in 10 steps) against the same column built in
 >   from $X_{\text{ref}}$, on top of the default *relative* Hencky channel).
 > - **Removal is deletion, not deactivation.** `remove element` takes the element out at
 >   once, so what remains sees the full load reversal in one step (plain Newton 2-cycles there
->   with `LadrunoHS`). Ramp the removed action off as equivalent nodal forces (removed loads
->   minus the removed elements' resisting force at the kept nodes, Path series 1 → 0), or use
->   KrylovNewton / NewtonLineSearch for that step ([[210_ladruno_hs_plan]], WP-294 G20).
+>   with `LadrunoHS`). Ramp the removed action off as equivalent nodal forces (the NODAL loads
+>   of the removed pattern minus the removed elements' `forces` at the kept nodes, Path series
+>   1 → 0), or use KrylovNewton / NewtonLineSearch for that step ([[210_ladruno_hs_plan]],
+>   WP-294 G20). A self-weight given as a body force is already inside `forces`: do not add it
+>   again, or the ground is loaded before it is unloaded and keeps the higher $p_p$ (WP-317).
+> - **`remove loadPattern` the ramp once it reaches 0, before the next lift.** A load pattern
+>   that still names a removed node or element segfaults the next `analyze`, also when its
+>   series is at 0 (quirk `WP-317-load-pattern-on-a-removed-node-segfaults`). The same holds
+>   for the ground's own gravity: use one gravity pattern per lift, or element body forces.
 > - **An Element recorder on a removed element crashes the run.** It keeps the element's
 >   `Response` objects and calls them at the next `record`: the next `analyze` segfaults
 >   (quirk `WP-294-element-recorder-on-removed-element-segfaults`, a follow-up). Record

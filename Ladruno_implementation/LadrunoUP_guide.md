@@ -141,6 +141,10 @@ DOF order is per-node-interleaved `[ux uy (uz) p]`; the pressure DOF is slot
 > solver-dependent pressure level** — the p-RHS is consistent, so no solver reports
 > the rank deficiency. The singularity is real (σ_min/σ_max < 1e-12), but the
 > symptom is a *silently arbitrary p level*, not a crash. Provide a drained node.
+> **The soil response is the DRAINED one** (WP-317): a Static step has no storage row, so a
+> sealed model is not undrained. A LadrunoHS CIU sheared to 5 % gives q = 84.74 kPa and p = 0
+> with rc 0 (UmfPack), the drained answer to every digit, against 62.70 kPa in a transient
+> analysis. Use `Transient` for undrained loading and for consolidation.
 > Pinned (strict xfail on the loud-failure claim + companion SVD test):
 > `tests/test_ladruno_up_element_analytic.py::test_all_impervious_static_*`.
 
@@ -244,7 +248,10 @@ first-step Δp is bounded — a gate in the init battery).
   undrained/checkerboard limit; on the B5 fast-wave column it injects ~10%
   spurious deep-station p ringing (measured p = 1.08 at ξ=40 vs β = 0.973).
   Consolidation/footing runs keep `-stab auto`; **wave-propagation runs opt out
-  explicitly** with `-stab off`.
+  explicitly** with `-stab off`. Measured (WP-317, strip load of 10 kPa on an elastic
+  layer, Q4, 4 elements per half width, p at the first four nodes below the axis just after
+  loading): `off` 16.1 / -0.6 / 12.1 / -0.6 kPa, `auto` 8.4 / 7.1 / 6.1 / 5.3. Upstream
+  `quadUP` has no stabilisation and gives the `off` values. A 1D column does not show it.
 - **Δt guidance.** For dynamics use ≈ CFL/2 of the fast (undrained P) wave; for
   consolidation resolve `T/100` at the target `Tv`. Under u-p, refining Δt does
   *not* refine the p field beyond the mesh — the boundary layer is spatial.
@@ -253,7 +260,9 @@ first-step Δp is bounded — a gate in the init battery).
   1.2 % of p0 at Tv 0.1 / 0.2 / 0.5 on the 10-element HS column (4.3 / 3.3 / 1.4 % with
   ElasticIsotropic, so not the material); with a uniform Δt, 0.58 / 0.39 / 0.025 %. LadrunoUP
   (honest p) shows no such effect with the same schedule (0.39 / 0.22 / 0.056 %). WP-294 G12.
-- **Convergence test: NormDispIncr, not NormUnbalance.** Under `Penalty`
+- **Convergence test: NormDispIncr, not NormUnbalance** (except after a runtime parameter
+  update such as `Msf`, where a displacement test accepts a false step: run `analyze` twice,
+  quirk `WP-317-displacement-test-accepts-a-parameter-update-step`). Under `Penalty`
   prescribed-head constraints, a `NormUnbalance` floor bites at the `H·p` penalty
   scale (huge residual entries at the constrained DOFs) and the test stalls. Use
   `ops.test("NormDispIncr", tol, maxIter)`. The two-leg upstream equivalence gates

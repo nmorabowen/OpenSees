@@ -36,3 +36,9 @@ status: "open (by design: documented limits of the WP-282 G06 strength-reduction
   safety is set by the reduced failure surface, but with non-associated flow the collapse path (and
   the F at which it is reached) can differ. There is no way to leave the mode: `Msf 1` restores the
   reference strengths with the cap still frozen. IMPL-EX sees the reduced strength one step late.
+
+#### Follow-up (WP-317)
+- **Trap 1 is narrower and has one more case.** `bbarQuad`, `20NodeBrick`, `NineNodeMixedQuad` and `LadrunoSolidShell` forward since WP-281. `TenNodeTetrahedron` passes `Msf` to its first Gauss point only (read F 1.5 / 1 / 1 / 1): use `BezierTet10`.
+- **Trap 4, the convergence test:** `NormDispIncr` accepts false steps; use `NormUnbalance` (quirk `WP-317-displacement-test-accepts-a-parameter-update-step`).
+- **Trap 5, the element past failure:** `stdBrick`, `bbarBrick`, `SSPbrick`, `SSPquad` and `enhancedQuad` drop the material's refusal, so the step past failure passes the force test with displacements of 1e10 m and is refused at commit (rc -4). The state is then lost and every later factor fails. `quad`, `LadrunoQuad`, `LadrunoCST`, `bbarQuad`, `tri31` and `LadrunoBrick` return -3 and can go on. Triaxial point with closed form 1.739: `LadrunoBrick` 1.7375, `bbarBrick` 1.70.
+- **Trap 6, `-implex`:** it gives no failure signal; the same point reaches factor 5 with rc 0.
