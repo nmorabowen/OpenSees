@@ -129,10 +129,10 @@ std::string
 LadrunoMPMPattern::emptyGridVel(const GridVel &g) const
 {
   int i0[3], i1[3];
-  if (g.moves() || ladruno_mpm::gridBoxNodes(eng.grid, g.lo, g.hi, i0, i1)) return "";
+  if (g.timed() || ladruno_mpm::gridBoxNodes(eng.grid, g.lo, g.hi, i0, i1)) return "";
   return "`mpm gridvel` '" + g.name + "' prescribes nothing: its " + boxText(g.lo, g.hi, eng.ndm()) +
-         " holds no grid node (h = " + num(eng.grid.h) + ") and never moves; widen the box so that it"
-         " crosses a grid line on every axis";
+         " holds no grid node (h = " + num(eng.grid.h) + "); widen the box so that it crosses a"
+         " grid line on every axis";
 }
 
 // "" or the first setting that driver `drv` (one bit) does not honour. Values equal to the default
@@ -201,12 +201,13 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv)
   row("`mpm emptyNodes`", ghostGamma != EMPTY_RENORMALIZE, ASSEMBLED | FREE, none);
   row("`mpm cut`", cutFactor != 2.0 || maxCutCount != 4, ASSEMBLED | FREE,
       none + " (the explicit step is refused, never cut)");
+  const ladruno_mpm::MFConfig mfDef;                       // before `solver`: the more precise answer
+  row("`mpm solver matrixFree -newmark`",
+      useMatrixFree && mfCfg.newmarkExplicit &&
+          (mfCfg.newmarkGamma != mfDef.newmarkGamma || mfCfg.newmarkBeta != mfDef.newmarkBeta),
+      DRV_MF, none + ((drv & QS) ? " (a quasi-static step has no Newmark rates)" : ""));
   row("`mpm solver matrixFree`", useMatrixFree, FREE,
       none + ": it belongs to `mpm mode implicit | quasiStatic` (`mpm solver direct` clears it)");
-  const ladruno_mpm::MFConfig mfDef;
-  row("`mpm solver matrixFree -newmark`",
-      mfCfg.newmarkExplicit && (mfCfg.newmarkGamma != mfDef.newmarkGamma || mfCfg.newmarkBeta != mfDef.newmarkBeta),
-      ALL & ~DRV_MFQ, none + " (a quasi-static step has no Newmark rates)");
   row("`mpm flip`", eng.par.flip != def.flip, ALL & ~QS, none + " (a quasi-static step has no velocity)");
   row("`mpm safety`", eng.par.safety != def.safety, EXPLICIT, none + " (it scales the explicit step limit)");
   row("`mpm tagBase`", tagBaseUser, ASSEMBLED, none + " (only the assembled drivers make nodes and elements)");
@@ -290,14 +291,17 @@ LadrunoMPMPattern::stepAdmission(double t, double h, unsigned drv, std::string &
     const bool holds = ladruno_mpm::gridBoxNodes(G, lo, hi, i0, i1);
     if (holds && ladruno_mpm::boxHasActiveNode(G, eng.par.basis, eng.fc, eng.P, i0, i1, stepMassCutoff(drv)))
       continue;
+    const bool moving = g.track >= 0 || g.translate >= 0;
     long count = holds ? 1 : 0;
     for (int d = 0; d < nd; d++) count *= i1[d] - i0[d] + 1;
     warnOnce("gridvel " + g.name,
              "`mpm gridvel` '" + g.name + "', " + boxText(lo, hi, nd) + ": " +
                  (holds ? "none of its " + std::to_string(count) + " grid nodes carries mass"
                         : std::string("it holds no grid node")) +
-                 " at its first step (t = " + num(t) + "), so it prescribes nothing until the material"
-                 " or the box gets there (h = " + num(hg) + ")");
+                 " at its first step (t = " + num(t) + ", h = " + num(hg) + "), so it prescribes nothing" +
+                 (moving ? " until the box or the material gets there"
+                         : holds ? " until the material gets there"
+                                 : "; widen the box so that it crosses a grid line on every axis"));
   }
 
   // R7: the loads on the grid's faces

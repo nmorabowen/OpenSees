@@ -716,10 +716,9 @@ LadrunoMPMPattern::GridVel::startless() const
 
 // WP-317 (R4)
 bool
-LadrunoMPMPattern::GridVel::moves() const
+LadrunoMPMPattern::GridVel::timed() const
 {
-  const int axis = (track >= 0) ? track : translate;
-  return axis >= 0 && axis <= 2 && !affine && v[axis] != 0.0;
+  return start > -1e299 || track >= 0 || translate >= 0 || profiled;
 }
 
 // WP-306 (#1128): only a restored record can hold a startless gridvel (addGridVel refuses one),

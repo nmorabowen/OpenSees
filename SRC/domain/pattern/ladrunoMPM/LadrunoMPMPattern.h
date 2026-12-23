@@ -399,8 +399,8 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     // Its start is the absent sentinel -1e300, so displacementFactor is ~1e300 and the box
     // prescribes nothing: addGridVel refuses it, and `mpm analyze` refuses a restored one.
     bool   startless() const;
-    // WP-317 (R4): does the box move (`track` / `translate` along a component it prescribes, not 0)?
-    bool   moves() const;
+    // WP-317 (R4): was it given `start`, `track`, `translate` or `profile`? It may act later.
+    bool   timed() const;
     bool   boxChecked = false;   // stepAdmission looked at it in this epoch (not packed)
     double displacementFactor(double t) const;      // Phi(t) (profile) or max(t - start, 0)
     double stepFactor(double t, double h) const;    // (Phi(t+h) - Phi(t)) / h, or 1
@@ -519,7 +519,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   unsigned driverNow(void) const;                  // the driver `mpm analyze` runs as the host stands
   static std::string driverNames(unsigned mask);
   std::string settingsAdmission(unsigned drv);     // "" or the first setting drv does not honour
-  std::string emptyGridVel(const GridVel &g) const;   // R4: "" or why a box that never moves is void
+  std::string emptyGridVel(const GridVel &g) const;   // R4: "" or why the box is void
   int    stepAdmission(double t, double h, unsigned drv, std::string &err);   // R4, R7, R8, per step
   double stepMassCutoff(unsigned drv) const;       // the node cutoff the driver's step uses
   void   reportSeeding(int before, int shape, const double *geom, int ppc, int body) const;   // R6
