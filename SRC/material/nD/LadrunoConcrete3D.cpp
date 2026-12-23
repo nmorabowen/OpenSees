@@ -798,7 +798,10 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
     double smag = 0.0;
     for (int i = 0; i < 6; i++) smag += stress6[i]*stress6[i];
     smag = sqrt(smag);
-    double tol22 = 1.0e-9 * (smag > 1.0 ? smag : 1.0);
+    // WP-315: the floor is ft, a stress of the material. It was the number 1, i.e. 1 MPa in N-mm but 1 Pa in N-m. At
+    // a tension-dead point |sigma| is ~1e-6 ft, so in Pa tol22 fell to ~3e-15 ft, below the round-off of sigma_22,
+    // and the step test below refused a converged state (the loop cycled across the kink at sigma_22 = 0).
+    double tol22 = 1.0e-9 * (smag > ft ? smag : ft);
     // WP-312: the stress test alone does not fix eps_22 on a near-flat branch. At a tension-dead point
     // sigma_22 = (1 - omega_t) sigma_bar_22 with 1 - omega_t ~ 1e-6, so |sigma_22| <= tol22 holds across
     // a band of eps_22 ~ tol22 / (1e-6 E) wide, and the warm start picks where in that band the loop
