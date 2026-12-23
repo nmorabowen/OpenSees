@@ -19,6 +19,8 @@
 #         OD7 of 2026-12-23 turns 'formulation upper.p2c-vertex.v0' into a 'control' line in
 #         dp_prandtl_cohesion_thin_slab; dp_prandtl_surcharge_thin_slab still binds P2c. OD6 of 2026-12-15 moves two
 #         nodes of upper3d_phi10_d.mesh.npz by 9.3e-7, which changes the hashes of meshes 3 and 5 of the phi = 10 cases.
+#         Amendment 5 (interface 19.5) proves premise (a) of the box lemma at phi = 20 deg (16.4) and corrects the source lines of the
+#         two Drucker-Prager strips. It changes no value, mesh, hash or gate.
 #
 # FORMAT (line based, ASCII)
 #   '#' starts a comment line; blank lines are ignored. Tokens are separated by whitespace.
@@ -503,9 +505,11 @@ desc        Weightless strip, Drucker-Prager matched to c=1, phi=20 deg in plane
 source      Prandtl (1921), Z. angew. Math. Mech. 1, 15-20 (Nc)
 source      Reissner (1924), Proc. 1st Int. Congr. Appl. Mech., Delft, 295-311 (Nq)
 source      Drucker and Prager (1952), Q. Appl. Math. 10, 157-165 (plane-strain matching)
+source      Shield (1953), Brown University Technical Report 93, DTIC AD0016275 (complete admissible stress field, weightless soil with cohesion, phi < 75 deg)
+source      Shield (1954), J. Appl. Mech. 21(2), 193-194, doi:10.1115/1.4010864 (published note; not read, same result according to Lehigh report 355.12)
 checked     2026-11-18 Nq from the slip-line invariant and the matching from the projection, derived in interface sections 4.4 and 16.4; citations recalled; primary texts not read
 checked     2026-11-18 uncommitted estimates contained the target; no certified value exists
-checked     2026-11-19 upper_ge_target rests on premise (a) of the interface 16.4 lemma, a complete admissible stress field for phi = 20 deg. Candidate source: Shield (1955), J. Mech. Phys. Solids 4, 10-16, recalled and NOT READ. The premise is therefore unverified
+checked     2026-12-23 upper_ge_target rests on premise (a) of the interface 16.4 lemma, a complete admissible stress field for phi = 20 deg. Premise proved in 16.4 (amendment 5); Shield (1953) read. The field's footing pressure equals the target to 3e-15. The candidate cited on 2026-11-19, Shield (1955), is a different paper
 checked     2026-12-23 certified values on mesh 3 contain the target: interface 19.4.2. Evidence, not yet a gate result
 units       length m; force kN per slab; stress kPa; lambda is mean footing pressure
 box         0 0 -4 8 0.5 0
@@ -545,9 +549,10 @@ class       one_sided_reference
 desc        Weightless cohesionless strip, surcharge q0=1 as a dead traction, phi=20 deg. q = q0 Nq.
 source      Reissner (1924), Proc. 1st Int. Congr. Appl. Mech., Delft, 295-311 (Nq)
 source      Drucker and Prager (1952), Q. Appl. Math. 10, 157-165 (plane-strain matching)
+source      Shield (1953), Brown University Technical Report 93, DTIC AD0016275 (complete admissible stress field, weightless soil with cohesion, no surcharge, phi < 75 deg)
 checked     2026-11-18 Nq derived from the slip-line invariant in interface section 16.4; citations recalled; primary texts not read
 checked     2026-11-18 uncommitted estimates contained the target; no certified value exists
-checked     2026-11-19 upper_ge_target rests on premise (a) of the interface 16.4 lemma, a complete admissible stress field for phi = 20 deg. Candidate source: Shield (1955), J. Mech. Phys. Solids 4, 10-16, recalled and NOT READ. The premise is therefore unverified
+checked     2026-12-23 upper_ge_target rests on premise (a) of the interface 16.4 lemma, a complete admissible stress field for phi = 20 deg. Premise proved in 16.4 (amendment 5), where Shield's (1953, read) cohesive field is carried to c = 0 with surcharge q0; the report does not treat surcharge. The field's footing pressure equals the target to 2e-15. The candidate cited on 2026-11-19, Shield (1955), is a different paper
 units       length m; force kN per slab; stress kPa; lambda is mean footing pressure
 box         0 0 -4 8 0.5 0
 mesh        16 1 8
