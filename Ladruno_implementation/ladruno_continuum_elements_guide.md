@@ -149,7 +149,8 @@ the physics:
 - **Bending-dominated, coarse mesh** → quadratic Bézier elements handle it
   naturally; for the linear brick use `ssp` or `eas` (true Simo–Rifai enhanced
   assumed strain), **not** `bbar` (which cures volumetric locking only).
-- **Both** (thin near-incompressible bending) → `LadrunoBrick -formulation ssp`,
+- **Both** (thin near-incompressible bending), for stiffness only (for a strength or a
+  collapse load refine a `bbar` mesh) → `LadrunoBrick -formulation ssp`,
   or refine a quadratic Bézier mesh.
 
 ### Axis F — Kinematic regime

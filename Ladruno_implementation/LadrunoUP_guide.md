@@ -38,7 +38,8 @@ element LadrunoUP $tag $n1 … $nk $matTag \
     <-pOrder equal|linear> <-lumped> \
     <-stab auto <$alpha0> | off | $alpha>   ;# equal-order default: auto (alpha0=0.25)
     <-dynSeepage on|off>        ;# default OFF (P4 B5 adjudication); on = research opt-in
-    <-geom linear|corot>        ;# corot = 3D-only large-rotation u-p (ADR 78); finite reserved
+    <-geom linear|corot|hypo>   ;# default linear. 3D only: corot (large rotation, ADR 78) and hypo (large
+                                ;# strain, H8 with -formulation std, ADR 79); finite reserved
 ```
 
 `(ndm, k)` selects the provider: **(2,3) T3 · (2,4) Q4 · (2,6) Bézier T6 ·
@@ -254,8 +255,12 @@ first-step Δp is bounded — a gate in the init battery).
   sealed, transient), load in kPa at 0.3 m settlement for 2 / 4 / 8 elements per half width:
   `std` 225.5 / 205.4 / 197.0, `bbar` 194.5 / 182.4 / 176.0; `FluidSolidPorous` in a B-bar
   `LadrunoQuad` gives 194.5 / 182.5 / 176.2. At 0.6 m `std` is 25 to 31 % above `bbar`.
-  `-stab auto` changes the `bbar` load at 0.3 m by less than 0.1 %. On T3 `-formulation bbar`
-  has no effect: 236.1 / 209.8 at 2 / 4 elements. The same holds in 3D. Smooth rigid square
+  `-stab auto` changes the `bbar` load at 0.3 m by less than 0.1 %, but with LadrunoHS it is too
+  weak for the FIRST pore pressures: near a drained surface they checkerboard up to 1.75 times
+  the load, rc 0, and settle with drainage. If you need them, give `-stab $a` with
+  a = 0.25 h² / Eoed(σ'v) ([[210_ladruno_hs_plan]] "Undrained and consolidation routes"). On T3
+  `-formulation bbar` has no effect, and T3 is stronger than `std` Q4 here: 236.1 / 209.8 at
+  2 / 4 elements. Use Q4 with `bbar`. The same holds in 3D. Smooth rigid square
   footing on the same clay (half side 1 m, quarter domain 3 x 3 x 3 m, 0.3 m), 2 / 3 elements
   per half side: `std` 359.6 / 318.7 kPa, `bbar` 261.7 / 236.1. `-geom hypo` accepts only
   `-formulation std`, so expect too high an undrained capacity there.
@@ -266,7 +271,11 @@ first-step Δp is bounded — a gate in the init battery).
   explicitly** with `-stab off`. Measured (WP-317, strip load of 10 kPa on an elastic
   layer, E 3000 kPa, ν 0.3, 5 x 4 m, drained surface, Q4, 4 elements per half width, p at the first four nodes below the axis just after
   loading): `off` 16.1 / -0.6 / 12.1 / -0.6 kPa, `auto` 8.4 / 7.1 / 6.1 / 5.3. Upstream
-  `quadUP` has no stabilisation and gives the `off` values. A 1D column does not show it.
+  `quadUP` has no stabilisation and gives the `off` values. A 1D column with a drained
+  end shows it too, right after loading: 10 kPa on 16 elements gives 19.8 / 0.4 / 19.4 / 0.7 kPa
+  with `off` and 10.0 at every node with `auto`. It fades with drainage if Δt grows by at most
+  about 1.5 times per step. With Δt doubled at every step the final settlement of a LadrunoHS
+  column was 29 mm with `off` and 25 mm with `auto` instead of 16.7, rc 0.
 - **Δt guidance.** For dynamics use ≈ CFL/2 of the fast (undrained P) wave; for
   consolidation resolve `T/100` at the target `Tv`. Under u-p, refining Δt does
   *not* refine the p field beyond the mesh — the boundary layer is spatial.
@@ -276,8 +285,9 @@ first-step Δp is bounded — a gate in the init battery).
   ElasticIsotropic, so not the material); with a uniform Δt, 0.58 / 0.39 / 0.025 %. LadrunoUP
   (honest p) shows no such effect with the same schedule (0.39 / 0.22 / 0.056 %). WP-294 G12.
 - **Convergence test: NormDispIncr, not NormUnbalance** (except after a runtime parameter
-  update such as `Msf`, where a displacement test accepts a false step: run `analyze` twice,
-  quirk `WP-317-displacement-test-accepts-a-parameter-update-step`). Under `Penalty`
+  update, where a displacement test accepts a false step: run `analyze` twice, quirk
+  `WP-317-displacement-test-accepts-a-parameter-update-step`; for a safety factor with `Msf`
+  use the march and the force test of [[210_ladruno_hs_plan]] "Strength reduction"). Under `Penalty`
   prescribed-head constraints, a `NormUnbalance` floor bites at the `H·p` penalty
   scale (huge residual entries at the constrained DOFs) and the test stalls. Use
   `ops.test("NormDispIncr", tol, maxIter)`. The two-leg upstream equivalence gates
@@ -300,7 +310,8 @@ All nodes carry p; every node is `ndf = ndm+1`; stabilization is on by default
 error). This is the everyday lane for structured meshes.
 
 **T3 honesty (REWORDED from the ADR — P2 refutation).** Crossed-diagonal T3
-inherits CST's undrained locking, **but LESS than full-integration Q4**: the ADR's
+inherits CST's undrained locking, **but LESS than full-integration Q4** in elastic settlement
+(at the undrained collapse load of section 5 T3 is worse than Q4): the ADR's
 "worse than Q4" framing is refuted against the std-Q4 reference. Measured
 settlement ratios as ν → 0.49: crossed-T3 / std-Q4 goes 0.998 → **1.262** (the
 union-jack centre bubble relieves dilatation; std-Q4 itself locks, dropping to
@@ -388,9 +399,9 @@ alpha = alpha0 * h^2 / (K_s + 4*G_s/3)
 - `α₀` default **0.25**, supported range **[0.1, 0.5]** (McGann 2012/2015; a
   once-per-process warning prints outside it). `α₀ ≤ 0` de-stabilizes → fatal.
 - `K_s, G_s` are the **drained skeleton** moduli, extracted from the material's
-  **initial elastic tangent** per element per material — so the value is correct
-  after `updateMaterialStage`/plasticity, not frozen at construction (a fix over
-  SSP's frozen `Kstab`).
+  **initial elastic tangent** per element per material, not frozen at construction (a fix
+  over SSP's frozen `Kstab`). For a hardening soil this is the UNLOADING modulus, so alpha is
+  too small for the first pore pressures on loading (WP-317, section 5).
 - **`h` = largest EDGE length** (not the diagonal). This definition back-calculates
   McGann's own footing example (α₀ ≈ 0.254 with h = 3 m); pinned across the family
   (Q4/H8 side, simplex largest vertex-pair).
@@ -524,8 +535,8 @@ drained-equivalence gate against a dry `LadrunoBrick -geom corot` twin).
 
 ## 10. Limitations and roadmap
 
-- **v1 solid part is `-formulation std|bbar`; `-geom linear|corot` (corot 3D
-  lanes, ADR 78).** `-geom finite` u-p is a reserved research phase (material-
+- **v1 solid part is `-formulation std|bbar`; `-geom linear|corot|hypo` (corot and
+  hypo 3D only, ADR 78 and 79).** `-geom finite` u-p is a reserved research phase (material-
   side blocker, ADR 78 §1.1); EAS/URI/hourglass are not u-p axes.
 - **Equal-order quadratic is a reserved axis** (no theory/gate) — quadratic shapes
   are Taylor–Hood only.

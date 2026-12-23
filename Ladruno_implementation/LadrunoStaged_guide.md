@@ -492,7 +492,8 @@ and staged construction".
 
 ```tcl
 # the ground (tag 1) went through stage-0 gravity, loadConst -time 0.0 (hold the ramp BEFORE the flip:
-# a live ramp adds one more increment in the nil step) and updateMaterialStage -material 1 -stage 1
+# a live ramp adds one more increment in the nil step), updateMaterialStage -material 1 -stage 1, then the
+# nil step: analyze 1; loadConst -time 0.0 (it moves the clock: without the reset the next Linear ramp starts too high)
 nDMaterial LadrunoHS    2 30000 30000 90000 0.5 0 35 5 -substep 1e-4 ;# the fill: own tag, stress-free, POP 0, OCR 1 (kPa)
 nDMaterial StagedStrain 3 2                                        ;# captures the birth strain: born stress-free and virgin
 node 23 0 11; node 24 1 11; fix 23 1 0; fix 24 1 0
