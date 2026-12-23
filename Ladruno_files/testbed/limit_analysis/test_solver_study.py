@@ -1,4 +1,5 @@
-"""WP-237d: the study driver declares the apex face Z of contract amendment 2 (interface 19.2.1).
+"""WP-237d: the study driver: the apex face Z of contract amendment 2 (interface 19.2.1), and the PARDISO solver and
+its ladder. MKL is never needed: its Clarabel calls are faked.
 
 The worker runs in process on the 54-tet ``mini_pad`` miniature of ``upper3d_fixed_phi30`` from the reference tests
 (an Upper whose cones and rows force conditions onto the apex at the wall corners and the footing rim), substituted for
@@ -160,3 +161,131 @@ def test_interior_patch_solves_a_real_program(monkeypatch):
                                              [clarabel.NonnegativeConeT(1)], 10.0)
     assert status == "solved" and abs(x[0] - 1.0) < 1e-6
     assert record["settings"]["max_iter"] == 100
+
+
+# ---------------------------------------------------------------------------------------------------
+# clarabel-pardiso and the ladder
+# ---------------------------------------------------------------------------------------------------
+
+LP = ([[-1.0]], np.array([-1.0]), np.array([1.0]), [clarabel.NonnegativeConeT(1)])     # min x  s.t.  x >= 1
+
+
+@pytest.fixture
+def mkl(monkeypatch):
+    """Clarabel with a stand-in for MKL: a solver asked for ``mkl`` is built on qdldl, or refused in Clarabel's words
+    once ``mkl.missing`` is set. ``mkl.asked`` lists the (direct_solve_method, max_threads) of every solver built."""
+    real = clarabel.DefaultSolver
+
+    class Fake:
+        asked, missing = [], False
+
+    def build(P, q, A, b, cones, settings):
+        method = settings.direct_solve_method
+        Fake.asked.append((method, settings.max_threads))
+        if method == "mkl":
+            if Fake.missing:
+                raise Exception("Bad settings: Problem with mkl solver (not available)")
+            settings.direct_solve_method = "qdldl"
+        return real(P, q, A, b, cones, settings)
+
+    monkeypatch.setattr(clarabel, "DefaultSolver", build)
+    monkeypatch.setattr(lr, "_clarabel_solve", lr._clarabel_solve)      # the worker patches it for good
+    monkeypatch.delattr(lr, "_clarabel_solve_unpatched", raising=False)
+    return Fake
+
+
+def pardiso_row(tmp_path, case, preset="relgap1e-3", overrides=None):
+    study.worker(case, 0, lr.LOWER_ID, "clarabel-pardiso", tmp_path, 300.0, overrides or study.PRESETS[preset], preset)
+    stem = study.stem_of(case, 0, lr.LOWER_ID, "clarabel-pardiso", preset)
+    assert ".clarabel-pardiso." in stem
+    return json.loads((tmp_path / f"{stem}.row.json").read_text(encoding="utf-8"))
+
+
+def test_pardiso_is_named_in_the_row_the_files_and_the_record(tmp_path, mini_pad_case, mkl):
+    import scipy.sparse as sp
+    row = pardiso_row(tmp_path, mini_pad_case)
+    assert "error" not in row, row.get("error")
+    assert mkl.asked == [("mkl", 0), ("mkl", 0)]        # the probe and the main solve, threads left to MKL_NUM_THREADS
+    assert row["solver"] == "clarabel-pardiso" and row["overrides"] == study.PRESETS["relgap1e-3"]
+    assert row["solver_info"]["linear_solver"] == "qdldl"                   # what Clarabel reports, here the stand-in
+    assert Path(row["certificate_file"].replace("\\", "/")).parts[1] == "clarabel-pardiso.relgap1e-3"
+    settings = stored_result(tmp_path, row)[0]["solver"]["settings"]
+    assert settings["direct_solve_method"] == "mkl" and "direct_solve_method" not in settings["overrides"]
+    # The reference's own solves of this worker run on PARDISO too.
+    status, _, _, record = lr._clarabel_solve(sp.csc_matrix(LP[0]), *LP[1:], 10.0)
+    assert status == "solved" and mkl.asked[-1] == ("mkl", 0)
+    assert record["settings"]["overrides"] == {**study.PARDISO, **study.PRESETS["relgap1e-3"]}
+
+
+def test_pardiso_without_mkl_is_not_run_with_the_reason(tmp_path, mini_pad_case, mkl):
+    mkl.missing = True
+    row = pardiso_row(tmp_path, mini_pad_case)
+    assert "error" not in row, row.get("error")
+    assert mkl.asked == [("mkl", 0)]                     # nothing else was tried in its place
+    assert row["solver_status"] == "not_run" and row["solver_info"]["status_raw"] == "mkl_not_available"
+    assert "mkl solver (not available)" in row["solver_info"]["reason"]
+    assert row["certificate"]["classification"] == "no_value" and "not available" in row["certificate"]["note"]
+    assert "value_estimate" not in row and not list(tmp_path.rglob("*.result.json"))
+
+
+def test_linear_solver_is_chosen_by_name_only(tmp_path, mini_pad_case, mkl):
+    """An override used to run MKL under the name clarabel-faer, and the row and record said faer."""
+    row = pardiso_row(tmp_path, mini_pad_case, "x", {"direct_solve_method": "faer"})
+    assert row["error"]["type"] == "ValueError" and "direct_solve_method" in row["error"]["message"]
+    assert not any("direct_solve_method" in preset for preset in (*study.PRESETS.values(), *study.DIAG_PRESETS.values()))
+
+
+def test_pd1_presets_reach_clarabel():
+    iparm = study.PRESETS["pd1"]["pardiso_iparm"]
+    assert len(iparm) == 64 and (iparm[9], iparm[20]) == (8, 0) and set(iparm) == {8, 0, -2 ** 31}
+    assert study.PRESETS["pd1_relgap1e-3"] == {**study.PRESETS["pd1"], **study.PRESETS["relgap1e-3"]}
+    settings = clarabel.DefaultSettings()
+    settings.pardiso_iparm = json.loads(json.dumps(iparm))      # as the supervisor hands it to the worker
+    assert list(settings.pardiso_iparm) == iparm
+
+
+def test_stored_pardiso_result_is_found_by_its_real_solver(tmp_path):
+    row = {"case": "c", "mesh": 0, "formulation": lr.LOWER_ID, "solver": "clarabel-pardiso", "overrides": {}}
+    path = tmp_path / f"c.m0.q.{lr.LOWER_ID}.result.json"
+    for method, found in (("mkl", path), ("faer", None)):
+        path.write_text(json.dumps({"solver": {"name": "clarabel", "settings": {"direct_solve_method": method}}}))
+        assert study.stored_result(tmp_path, row) == found
+
+
+CERTIFIED = {"solver_status": "almost_solved", "certificate": {"classification": "certified_bound"}, "gate_admissible": True}
+ESTIMATE = {"solver_status": "almost_solved", "certificate": {"classification": "estimate"}, "gate_admissible": False}
+NO_VALUE = {"solver_status": "numerical_error", "certificate": {"classification": "no_value"}}
+LOWER_RUNGS = [("clarabel-pardiso", "relgap1e-3"), ("clarabel-pardiso", "relgap1e-3_retry"),
+               ("clarabel-pardiso", "pd1_relgap1e-3"), ("clarabel-faer", "relgap1e-3")]
+JUMP_RUNGS = [("clarabel-pardiso", ""), ("clarabel-pardiso", "retry"), ("clarabel-pardiso", "pd1"), ("clarabel-faer", "")]
+
+
+@pytest.mark.parametrize("formulation, replies, rungs", [
+    (lr.LOWER_ID, [CERTIFIED], LOWER_RUNGS[:1]),
+    (lr.LOWER_ID, [NO_VALUE, CERTIFIED], LOWER_RUNGS[:2]),
+    (lr.LOWER_ID, [NO_VALUE] * 4, LOWER_RUNGS),
+    (lr.LOWER_ID, [ESTIMATE, CERTIFIED], [LOWER_RUNGS[0], LOWER_RUNGS[2]]),     # it gave a value: no retry
+    (lr.LOWER_ID, [{"outcome": "crash"}, CERTIFIED], [LOWER_RUNGS[0], LOWER_RUNGS[2]]),     # it did not complete: no retry
+    (lr.JUMP_ID, [NO_VALUE, NO_VALUE, ESTIMATE, CERTIFIED], JUMP_RUNGS),
+    (lr.JUMP_ID, [{"outcome": "timeout"}], JUMP_RUNGS[:1]),
+    (lr.JUMP_ID, [{"outcome": "memory_guard"}], JUMP_RUNGS[:1]),
+    (lr.JUMP_ID, [{"solver_status": "solved", "certificate": {"classification": "capacity_refusal"}}], JUMP_RUNGS[:1]),
+    (lr.JUMP_ID, [{**ESTIMATE, "solver_status": "solved", "n_tets": 5001}], JUMP_RUNGS[:1]),
+    (lr.JUMP_ID, [{**ESTIMATE, "n_tets": 5001}, CERTIFIED], [JUMP_RUNGS[0], JUMP_RUNGS[2]]),    # only almost solved
+    (lr.JUMP_ID, [{"solver_status": "not_run", "certificate": {"classification": "no_value"}}], JUMP_RUNGS[:1]),
+    ("upper.p2c-vertex.v0", [NO_VALUE], JUMP_RUNGS[:1]),
+])
+def test_ladder_attempts_exactly_these_rungs(tmp_path, monkeypatch, formulation, replies, rungs):
+    seen, left = [], list(replies)
+
+    def supervise(case, mesh, form, solver, data, time_limit, mem_gb, overrides, tag):
+        seen.append((solver, tag))
+        assert (case, mesh, form) == ("c", 3, formulation)
+        assert overrides == study.PRESETS.get(tag.replace("retry", "").rstrip("_"))
+        return {"outcome": "completed", **left.pop(0)}
+
+    monkeypatch.setattr(study, "supervise", supervise)
+    jobs = tmp_path / "jobs.txt"
+    jobs.write_text(f"c 3 {formulation} ladder   # through the queue file\n")
+    study.main(["queue", "--file", str(jobs), "--data", str(tmp_path)])
+    assert seen == rungs and not left

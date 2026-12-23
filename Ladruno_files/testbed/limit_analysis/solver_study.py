@@ -15,12 +15,16 @@ Commands::
     python solver_study.py job    --case C --mesh M --formulation F --solver S --data DIR [--time-limit s] [--mem-gb g]
                                   [--no-apex-zero]     Upper without the declared apex face (tag "noz" by default)
     python solver_study.py queue  --file JOBS.txt --data DIR           one job per line: case mesh formulation solver
+                                                                       [preset], or "ladder" in place of the solver
+    python solver_study.py ladder --case C --mesh M --formulation F --data DIR   the PARDISO ladder (LADDER), one row per rung
     python solver_study.py table  --data DIR --out SUMMARY.json [--md SUMMARY.md] [--base TEXT] [--diag DIR --diag-out FILE]
     python solver_study.py recheck --old DIR --new DIR [--only TEXT]  stored results through the current checker, no solve
     python solver_study.py sizes  --out FILE                           program sizes without solving (assemble only)
     python solver_study.py rankstudy --cases C:M ... --out FILE        dependent Lower equality rows, before and after presolve
 
-Solvers: ``clarabel-qdldl``, ``clarabel-faer``, ``scs``, ``qoco`` (0.3.2; reported ``not_run`` when absent).
+Solvers: ``clarabel-qdldl``, ``clarabel-faer``, ``clarabel-pardiso`` (MKL PARDISO; ``not_run`` when the installed
+Clarabel cannot load MKL), ``scs``, ``qoco`` (0.3.2; reported ``not_run`` when absent). The name states the linear
+solver of the main solve in every row, file stem and record.
 Presets (queue tag): see PRESETS; ``driver_presolve`` reduces and scales the program before the solver.
 Apex face (contract amendment 2, interface 19.2.1): a frictional Upper declares the conditions the reference's
 ``find_apex_zero`` finds forced onto the apex as ``apex_zero`` (inside the result hash) and builds its interior
@@ -58,6 +62,11 @@ POLL_S = 0.2
 # Option variants named in queue files. ``driver_*`` keys are consumed by the driver, the rest go to Clarabel.
 # presolve: singleton-row elimination, empty and proportional duplicate equality rows dropped, Ruiz scaling with
 # cone-preserving row factors (see presolve_program). Calibration note in solver_study_results/presolve.md.
+# pd1: PARDISO without its Bunch-Kaufman 2x2 pivots (iparm[20] = 0, 1x1 diagonal pivots as QDLDL) and with pivot
+# perturbation 1e-8 (iparm[9] = 8); -2**31 is Clarabel's "leave PARDISO's default". Calibration (2026-12-16, adaptive
+# probe): on some Mmg meshes (upper3d_fixed_phi10, 898 tets) PARDISO stops the jump Upper at iteration 1 or 2 with
+# InsufficientProgress on every other preset; pd1 solves it, and the value agrees with faer's.
+PD1 = {"pardiso_iparm": [{9: 8, 20: 0}.get(i, -2 ** 31) for i in range(64)]}
 PRESETS = {"nodyn": {"dynamic_regularization_enable": False},
            "presolve": {"driver_presolve": True},
            "presolve_nodyn": {"driver_presolve": True, "dynamic_regularization_enable": False},
@@ -65,7 +74,9 @@ PRESETS = {"nodyn": {"dynamic_regularization_enable": False},
            "presolve_relgap1e-3": {"driver_presolve": True, "reduced_tol_gap_rel": 1e-3, "reduced_tol_gap_abs": 1e-3},
            "nodyn_relgap1e-3": {"dynamic_regularization_enable": False, "reduced_tol_gap_rel": 1e-3,
                                 "reduced_tol_gap_abs": 1e-3},
-           "noz": {"driver_apex_zero": False}}
+           "noz": {"driver_apex_zero": False},
+           "pd1": PD1,
+           "pd1_relgap1e-3": {**PD1, "reduced_tol_gap_rel": 1e-3, "reduced_tol_gap_abs": 1e-3}}
 # Calibration of relgap1e-3 (2026-11-19, solver_study_results/presolve.md): Clarabel reports AlmostSolved when its
 # last good iterate meets the reduced tolerances; the default reduced gap 5e-5 is missed by Lower runs that break
 # down at gaps 5e-5 to 1e-3 with primal and dual residuals <= 2e-6. A looser gap changes only how close the stored
@@ -85,7 +96,23 @@ DIAG_PRESETS = {
     "dyn1e-6": {"dynamic_regularization_delta": 1e-6, "dynamic_regularization_eps": 1e-10},
     "nodyn_sreg1e-7": {"dynamic_regularization_enable": False, "static_regularization_constant": 1e-7},
 }
-SOLVERS = ("clarabel-qdldl", "clarabel-faer", "scs", "qoco")
+# Clarabel's ``direct_solve_method`` behind each name. MKL PARDISO is allowed by the owner's ruling of 2026-12-15 (ADR
+# 237, 14.1) and never required. Its thread count comes from MKL_NUM_THREADS: in Clarabel 0.11.1 a ``max_threads``
+# above 0 changes the count after PARDISO's analysis phase and every solve returns non-finite values.
+CLARABEL_METHODS = {"clarabel-qdldl": "qdldl", "clarabel-faer": "faer", "clarabel-pardiso": "mkl"}
+PARDISO = {"direct_solve_method": "mkl", "max_threads": 0}
+SOLVERS = (*CLARABEL_METHODS, "scs", "qoco")
+# The PARDISO ladder: (solver, preset) per formulation, tried in order until the checker certifies. A rung changes
+# only the solver's path, never the problem. "+retry" repeats the rung before it, because threaded PARDISO is not
+# deterministic (upper3d_roller_phi10 mesh 5, Lower: InsufficientProgress, then solved on the same settings).
+LADDER = {
+    "lower.p1d-vertex.v0": (("clarabel-pardiso", "relgap1e-3"), ("clarabel-pardiso", "relgap1e-3+retry"),
+                            ("clarabel-pardiso", "pd1_relgap1e-3"), ("clarabel-faer", "relgap1e-3")),
+    "upper.p2d-jump-bernstein.v0": (("clarabel-pardiso", ""), ("clarabel-pardiso", "+retry"),
+                                    ("clarabel-pardiso", "pd1"), ("clarabel-faer", "")),
+    "upper.p2c-vertex.v0": (("clarabel-pardiso", ""),),
+}
+LADDER_BIG_TETS = 5000         # above this, a fully solved rung that does not certify ends the ladder: hours per rung
 SCS_MAX_ITERS = 100_000
 SCS_EPS = 1e-6                 # SCS default eps_abs, eps_rel at 1e-4 in 3.2.x; a cross-check, never a certificate
 
@@ -104,17 +131,44 @@ def peak_gb():
     return getattr(info, "peak_wset", info.rss) / 2 ** 30
 
 
+def pardiso_missing():
+    """Why the installed Clarabel cannot use MKL PARDISO, in its own words, or None when it can.
+
+    Clarabel refuses an unavailable linear solver only when a solver is built, so a one-variable program asks it.
+    """
+    import clarabel
+    import numpy as np
+    import scipy.sparse as sp
+    settings = clarabel.DefaultSettings()
+    settings.verbose = False
+    settings.direct_solve_method = "mkl"
+    try:
+        clarabel.DefaultSolver(sp.csc_matrix((1, 1)), np.ones(1), sp.csc_matrix([[-1.0]]), -np.ones(1),
+                               [clarabel.NonnegativeConeT(1)], settings)
+    except Exception as error:      # Clarabel raises a plain Exception
+        return f"clarabel {clarabel.__version__}: {error}"
+    return None
+
+
 def solve_clarabel(program, method, time_limit, overrides=None):
     import clarabel
     import numpy as np
     import scipy.sparse as sp
     import limit_reference as ref
+    if "direct_solve_method" in (overrides or {}):
+        raise ValueError("direct_solve_method is not an override: choose the solver name, which the row and record state")
+    if method == "mkl":
+        reason = pardiso_missing()
+        if reason is not None:
+            return "not_run", None, 0.0, None, {"status_raw": "mkl_not_available", "reason": reason}
     cones = ref._clarabel_cones(clarabel, program.n_zero, program.cones)
     n = program.A.shape[1]
     settings = clarabel.DefaultSettings()
     settings.verbose = False
     settings.time_limit = float(time_limit)
     settings.direct_solve_method = method
+    if method == "mkl":
+        settings.max_threads = PARDISO["max_threads"]
     for key, value in (overrides or {}).items():
         setattr(settings, key, value)
     solver = clarabel.DefaultSolver(sp.csc_matrix((n, n)), np.asarray(program.c, float), sp.csc_matrix(program.A),
@@ -122,10 +176,12 @@ def solve_clarabel(program, method, time_limit, overrides=None):
     start = time.perf_counter()
     solution = solver.solve()
     wall = time.perf_counter() - start
+    linear = solver.get_info().linsolver
     raw = str(solution.status).split(".")[-1]
     status = ref.CLARABEL_STATUS.get(raw, "numerical_error")
     info = {
         "status_raw": raw, "iterations": int(solution.iterations), "solve_time_s": float(solution.solve_time),
+        "linear_solver": linear.name, "linear_solver_threads": int(linear.threads),     # as Clarabel reports them
         "r_prim": float(solution.r_prim), "r_dual": float(solution.r_dual),
         "obj_primal": float(solution.obj_val), "obj_dual": float(solution.obj_val_dual),
         "rel_gap": abs(float(solution.obj_val) - float(solution.obj_val_dual))
@@ -236,10 +292,8 @@ def solve_program(program, solver, time_limit, overrides=None):
                                                      "parallel_tol": PRESOLVE_PARALLEL_TOL,
                                                      "ruiz_iters": PRESOLVE_RUIZ_ITERS}
         return status, x, wall, record, info
-    if solver == "clarabel-qdldl":
-        return solve_clarabel(program, "qdldl", time_limit, overrides)
-    if solver == "clarabel-faer":
-        return solve_clarabel(program, "faer", time_limit, overrides)
+    if solver in CLARABEL_METHODS:
+        return solve_clarabel(program, CLARABEL_METHODS[solver], time_limit, overrides)
     if solver == "scs":
         return solve_scs(program, time_limit)
     if solver == "qoco":
@@ -586,6 +640,8 @@ def worker(case, mesh, formulation, solver, data, time_limit, overrides=None, ta
     row = {"format": ROW_FORMAT, "format_version": ROW_VERSION, "case": case, "mesh": mesh,
            "formulation": formulation, "solver": solver, "phases": {}, "peak_gb": {}}
     solver_overrides = {k: v for k, v in (overrides or {}).items() if k not in DRIVER_KEYS}
+    if solver == "clarabel-pardiso":     # the reference's own solves too, except the clearance solves it puts on faer
+        solver_overrides = {**PARDISO, **solver_overrides}
     if solver_overrides:
         patch_interior_solves(solver_overrides)
     stem = stem_of(case, mesh, formulation, solver, tag)
@@ -624,7 +680,9 @@ def worker(case, mesh, formulation, solver, data, time_limit, overrides=None, ta
             row["value_estimate"] = float(program.value(x)) if status in ("solved", "almost_solved") else None
             return
         if x is None or status not in ("solved", "almost_solved"):
-            row["certificate"] = {"classification": "no_value", "note": f"solver_status {status}"}
+            reason = info.get("reason")
+            row["certificate"] = {"classification": "no_value",
+                                  "note": f"solver_status {status}" + (f": {reason}" if reason else "")}
             save()
             return
 
@@ -858,10 +916,36 @@ def supervise(case, mesh, formulation, solver, data, time_limit=TIME_LIMIT_S, me
     return row
 
 
+def ladder(case, mesh, formulation, data, time_limit=TIME_LIMIT_S, mem_gb=MEMORY_GUARD_GB):
+    """Walk ``LADDER`` until the checker certifies. Every attempted rung is a job with its own row, named by its solver
+    and preset (a retry's tag ends in ``retry``), so nothing that was tried is lost. Returns the rows in order.
+
+    A retry runs only after a completed run whose solve gave no value. The ladder also ends where another rung cannot
+    help: a time or memory stop, a checker capacity refusal, a fully solved large mesh that did not certify, or a
+    Clarabel without MKL (the machine lacks the ladder's solver; faer must then be asked for by name).
+    """
+    rows = []
+    for solver, preset in LADDER[formulation]:
+        name, retry, _ = preset.partition("+retry")
+        if retry and (rows[-1]["outcome"] != "completed" or rows[-1].get("solver_status") in ("solved", "almost_solved")):
+            continue
+        row = supervise(case, mesh, formulation, solver, data, time_limit, mem_gb, PRESETS[name] if name else None,
+                        preset.replace("+", "_").lstrip("_"))
+        rows.append(row)
+        kind, status = row.get("certificate", {}).get("classification"), row.get("solver_status")
+        if (kind == "certified_bound" and row.get("gate_admissible")) or kind == "capacity_refusal" \
+                or row["outcome"] in ("timeout", "memory_guard") or status == "not_run" \
+                or (status == "solved" and row.get("n_tets", 0) > LADDER_BIG_TETS):
+            break
+    return rows
+
+
 def queue(path, data, time_limit, mem_gb):
     for line in Path(path).read_text().splitlines():
         line = line.split("#")[0].split()
-        if len(line) in (4, 5):
+        if len(line) == 4 and line[3] == "ladder":
+            ladder(line[0], int(line[1]), line[2], data, time_limit, mem_gb)
+        elif len(line) in (4, 5):
             tag = line[4] if len(line) == 5 else ""
             supervise(line[0], int(line[1]), line[2], line[3], data, time_limit, mem_gb, PRESETS.get(tag, DIAG_PRESETS.get(tag)), tag)
 
@@ -892,7 +976,7 @@ def stored_result(old, row):
     record = json.loads(path.read_text(encoding="utf-8")).get("solver", {})
     settings = record.get("settings", {})
     if row["solver"].startswith("clarabel"):
-        same = record.get("name") == "clarabel" and settings.get("direct_solve_method") == row["solver"].split("-")[1] \
+        same = record.get("name") == "clarabel" and settings.get("direct_solve_method") == CLARABEL_METHODS.get(row["solver"]) \
             and settings.get("overrides", {}) == row.get("overrides", {})
     else:
         same = record.get("name") == row["solver"]
@@ -1254,6 +1338,13 @@ def main(argv=None):
         p.add_argument("--solve-only", action="store_true")
         p.add_argument("--no-apex-zero", action="store_true",
                        help="Upper without the declared apex face of interface 19.2.1 (behaviour before amendment 2)")
+    p = sub.add_parser("ladder")
+    p.add_argument("--case", required=True)
+    p.add_argument("--mesh", type=int, required=True)
+    p.add_argument("--formulation", required=True, choices=LADDER)
+    p.add_argument("--data", required=True)
+    p.add_argument("--time-limit", type=float, default=TIME_LIMIT_S)
+    p.add_argument("--mem-gb", type=float, default=MEMORY_GUARD_GB)
     p = sub.add_parser("queue")
     p.add_argument("--file", required=True)
     p.add_argument("--data", required=True)
@@ -1287,6 +1378,8 @@ def main(argv=None):
         worker(args.case, args.mesh, args.formulation, args.solver, args.data, args.time_limit, json.loads(args.overrides), args.tag, args.solve_only)
     elif args.command == "job":
         supervise(args.case, args.mesh, args.formulation, args.solver, args.data, args.time_limit, args.mem_gb, json.loads(args.overrides), args.tag, args.solve_only)
+    elif args.command == "ladder":
+        ladder(args.case, args.mesh, args.formulation, args.data, args.time_limit, args.mem_gb)
     elif args.command == "queue":
         queue(args.file, args.data, args.time_limit, args.mem_gb)
     elif args.command == "table":
