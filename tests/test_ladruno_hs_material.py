@@ -20,8 +20,10 @@ campaign through the compiled OpenSees binaries (dist/bin/opensees.pyd and dist/
   * Tier 3 (T2):  Plane-strain biaxial & strip-footing BVP demonstrating that -lodeShape mn
                   strictly bounds -lodeShape mc from above (while coinciding in TXC/TXE),
                   stage 0 -> 1 (updateMaterialStage) gravity-to-plastic transition, -implex
-                  extrapolation, all 5 dimensional views (ThreeDimensional, PlaneStrain,
-                  AxiSymmetric, PlaneStress, PlateFiber), and 2-round FileDatastore
+                  extrapolation, the dimensional views ThreeDimensional, PlaneStrain,
+                  PlaneStress and PlateFiber (the AxiSymmetric view is not exercised here: its
+                  hoop-strain route, LadrunoQuad -type AxiSymmetric, is tested in
+                  test_wp294_g21_axisym_quad.py, WP-294 G21), and 2-round FileDatastore
                   sendSelf/recvSelf checkpoint/restore.
 """
 

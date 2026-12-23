@@ -23,6 +23,12 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       (see `AGENTS.md` and the `ladruno-new-element` guide).
 - [ ] The Tcl `nDMaterial` command is a hand-written `strcmp` ladder, separate from the Python
       path: register in both. Quirks: "The Tcl `nDMaterial` command is a hand-written strcmp ladder".
+- [ ] A wrapper material forwards what it does not own to the material it wraps: `setParameter`
+      (WP-282, InitialStateAnalysisWrapper) AND `setResponse` (WP-294 G12, FluidSolidPorous), or the
+      wrapped material's state cannot be read or driven through it. Its own keys keep their meaning,
+      including the base class's aliases of them (`NDMaterial::setResponse` takes `Tangent` for
+      `tangent`: FSP answers both, or the alias would reach the soil).
+      Quirks: "FluidSolidPorous over LadrunoHS stays drained" (its D2 bullet).
 
 ## Process-wide state — the recurring one
 
@@ -50,6 +56,13 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       a re-initialising `revertToStart`), and make a same-stage call a no-op that writes no
       tag-wide state (WP-282 G19, `LadrunoHS`). Quirks: "`updateMaterialStage 0` after stage-1
       steps silently wipes the hardening at the next stage 1".
+- [ ] A staged soil material states and tests what an element built MID-ANALYSIS starts from:
+      the tag's start state (`-sig0`, the POP pre-state; not PLAXIS's NC activation), the stage
+      from the registry, and the birth strain `Domain::addElement` loads into the first increment
+      (`StagedStrain` removes it). `updateMaterialStage` on a tag with no element in the domain
+      is lost ("no effect", no error). Gate activation against the same model built in one piece
+      (WP-294 G20, `LadrunoHS`). Quirks: "A LadrunoHS element added on displaced nodes takes the
+      birth strain", "updateMaterialStage on a tag with no element in the domain".
 - [ ] A runtime update that re-runs a calibration must re-resolve every AUTO input from the
       user's value: keep the user's value next to the resolved one (`user_alpha_cap`,
       `user_K0nc`), or a value resolved at parse stays frozen and the update calibrates against
