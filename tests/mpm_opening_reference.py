@@ -296,6 +296,24 @@ def case_paths():
                                        + ramp(s3, s4, 7) + ramp(s4, s5, 5))
             # the same corner points in single steps: one entry step and one closing step carry all
             out[f"big_{k}_{tag}"] = (k, tag, [a, s1, s2, s3, s4, s5])
+    # closing on the cone (kind 5): the gap closes in a step whose shear is more than the pressure can carry
+    for k in ("V1", "V1D", "COH"):
+        for ps in (True, False):
+            tag = "PS" if ps else "3D"
+            m, z = Mat(*MATS[k]), np.zeros(6)
+            apex = m.T0 / (3.0 * m.K)                           # the volume strain of the apex
+            q, o = (19.0 + m.T0 / 3.0) / m.G, -20.0 * e_p0[k]   # o: 0.2 % for V1, 3.8 % for the soft COH
+            g1 = np.array([0.2, -0.2, 0, 1.0, 0, 0]) if ps else np.array([0.3, -0.5, 0.2, 1.0, 0.4, -0.6])
+            a = vol(e_p0[k], ps)
+            s1 = z + vol(apex + o, ps)                          # opens
+            s2 = s1 + vol(1.9 * e_p0[k] - apex - o, ps) + 9.0 * q * g1               # closes on the cone in one step
+            s3 = s2 + 1.0 * q * g1                              # shear on the cone
+            s4 = s3 + vol(apex + 0.5 * o - 1.9 * e_p0[k], ps) - 0.5 * q * g1         # opens again
+            s5 = s4 + vol(4.0 * e_p0[k] - apex - 0.5 * o, ps) - 9.0 * q * g1         # closes, sheared the other way
+            s6 = s5 + 0.2 * q * g1                              # unloads inside the cone
+            s7 = s6 + vol(apex + 0.5 * o - 4.0 * e_p0[k], ps) + 3.0 * q * g1         # opens a third time
+            s8 = s7 + vol(2.0 * e_p0[k] - apex - 0.5 * o, ps) + 5.0 * q * g1         # and closes in four steps
+            out[f"cone_{k}_{tag}"] = (k, tag, [a, s1, s2, s3, s4, s5, s6, s7] + ramp(s7, s8, 4))
     return out
 
 

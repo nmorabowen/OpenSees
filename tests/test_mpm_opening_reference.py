@@ -131,6 +131,38 @@ def test_o7_closing_tangent_is_the_derivative():
     assert min(n.values()) >= 20, n
 
 
+def test_closing_on_the_cone():
+    """Kind 5 on the paths cone_*: the step that closes the gap ends on the cone, its flow is all the
+    volume that stays, and its tangent is the derivative and is not symmetric. Three closings per path."""
+    for name in (n for n in PATHS if n.startswith("cone")):
+        k, form, path = PATHS[name]
+        m, pt, n = mat(k), R.Point(mat(k)), 0
+        for e in path:
+            base = pt.clone()
+            t = pt.step(e)
+            if t.kind != R.CLOSING_CONE:
+                continue
+            n += 1
+            I1 = t.sig[:3].sum()
+            assert R.stress_norm(t.sig - I1 / 3.0 * R.M) == pytest.approx(m.rho * (m.T0 - I1), rel=1e-9), name
+            grown = t.epsp[:3].sum() - base.epsp_n[:3].sum()
+            assert t.gam0 > 0.0 and grown == pytest.approx(3.0 * m.rho_bar * t.gam0, rel=1e-6, abs=1e-15), name
+            assert np.abs(R.fd_tangent(base, e) - t.C).max() <= 1e-6 * m.Ce.max(), name
+            assert np.abs(t.C - t.C.T).max() > 1e-3 * m.Ce.max(), name
+        assert n == 3, name
+
+
+def test_every_kind_occurs_in_the_cases():
+    """Read from the file, which the C++ gates replay step by step: every kind 0 to 5, in 3D and in
+    plane strain, without and with dilation."""
+    mats, cases = R.read_cases()
+    for form in ("PS", "3D"):
+        for dilative in (False, True):
+            kinds = {s["kind"] for c in cases.values() for s in c["steps"]
+                     if c["form"] == form and (mats[c["mat"]][4] > 0.0) == dilative}
+            assert kinds == {R.ELASTIC, R.CONE, R.ENTRY, R.OPEN, R.CLOSING_ELASTIC, R.CLOSING_CONE}, (form, dilative)
+
+
 def test_o7_open_point_has_no_stiffness():
     m = mat("V1D")
     pt = R.Point(m, floor=R.FLOOR)
