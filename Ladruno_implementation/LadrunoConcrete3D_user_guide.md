@@ -58,7 +58,7 @@ nDMaterial LadrunoConcrete3D $tag $E $nu $fc $ft $Gf $Gc  \
     <-Df $Df>  <-As $As>  <-rho $rho>                     \
     <-hardening $qh0 $Hp>                                 \
     <-ductility $Ah $Bh $Ch $Dh>                          \
-    <-lch $lch>  <-autoRegularization>  <-implex>  <-eta $eta>
+    <-lch $lch>  <-autoRegularization>  <-implex | -implexControl $tol $tmin>  <-eta $eta>
 ```
 `E ν fc ft Gf Gc` are **positional and required**; `fc`, `ft` are **positive magnitudes** (the model
 uses **compression-negative** internally). `-autoRegularization` pulls the crack-band length from the
@@ -66,7 +66,9 @@ parent element (mesh-objective); otherwise `-lch` sets it (default 1.0). `-imple
 IMPL-EX algorithm (SPD-secant robustness); `-eta` engages Duvaut–Lions viscoplastic relaxation,
 **Tier-1 only** — both read the analysis time increment (`ops_Dt`), so they need a transient or
 uniform-pseudo-time analysis, and `-eta` is a no-op (`η=0`/`dt≤0` ⇒ inviscid) under `-implex` or in the
-confined-fiber (`BeamFiber`) view; the parser warns in both cases.
+confined-fiber (`BeamFiber`) view. The parser warns in the first case; the second prints one warning per material
+tag when a fiber section asks for the view (WP-315), and the same warning covers `-implex` / `-implexControl`,
+which that view also ignores.
 
 ## 3. Parameters & defaults
 
@@ -84,7 +86,8 @@ confined-fiber (`BeamFiber`) view; the parser warns in both cases.
 | `-ductility Ah Bh Ch Dh` | confinement-ductility (Eq.33) — **calibrate from peak strains** | 0.08, 0.003, 2.0, 1e-6 |
 | `-lch` / `-autoRegularization` | crack-band length: fixed / from the element | 1.0 / off |
 | `-implex` | Tier-2 IMPL-EX robustness (degraded-elastic SPD secant; reads `ops_Dt`) | off (Tier-1) |
-| `-eta` | Duvaut–Lions viscoplastic relaxation time `η`, **Tier-1 only** (`β=dt/(η+dt)`; reads `ops_Dt`; inert — with a warning — under `-implex` and in the `BeamFiber` view) | 0 (inviscid) |
+| `-eta` | Duvaut–Lions viscoplastic relaxation time `η`, **Tier-1 only** (`β=dt/(η+dt)`; reads `ops_Dt`; inert — with a warning — under `-implex` and in the `BeamFiber` view). It relaxes the **effective** stress only: damage follows that stress without delay, so `-eta` does not add tensile energy (WP-315) | 0 (inviscid) |
+| `-implexControl tol tmin` | IMPL-EX (implies `-implex`) that refuses a trial whose damage error exceeds `tol` while `abs(dt) >= tmin*abs(dt0)`; works for a rising and a falling load factor (WP-315) | off |
 | `-subIncr deterministic\|adaptive\|refuse` | return-map sub-incrementation: always `n=ceil(f_tr/0.3)` pieces + a failure ladder, the failure-driven halving path (**default changed** to `deterministic`; `adaptive` reproduces the earlier stresses at the material point; since the F2 port (apeGmsh #2621) its tangent, and the deterministic mode's adaptive rescue's, is the chain-rule tangent over the pieces actually integrated, so analyses that iterate on it — global Newton, plane-stress / fibre condensation — can take different paths and refusals), or `refuse` = the direct return only, a failure cuts the global step (opt-in; unusable on 3D crack-band models with embedded rebar) | `deterministic` |
 | `-deadThreshold` / `-noDead` | committed damage `[0.99, 1)` at which a point is treated as dead (tensile part of the effective stress carried elastically, crushed point frozen); `-noDead` disables | 0.998 |
 
@@ -94,7 +97,13 @@ confined-fiber (`BeamFiber`) view; the parser warns in both cases.
 - `-ductility` parameters set the **absolute peak strain and its growth with confinement**; the
   literature defaults give the right *trend* but recalibrate `Ah/Bh/Ch/Dh` to your concrete's measured
   peak strains. Keep `Hp` small (large `Hp` can make the hardening non-monotone).
-- `-Gf`/`-Gc` (P2) are crack-band-regularized → results are **mesh-objective in dissipated energy**.
+- `-Gf`/`-Gc` (P2) are crack-band-regularized → results are **mesh-objective in dissipated energy**, up to a size limit.
+  In tension the limit is `lch = E Gf/ft²` (333 mm for `E` 30000, `ft` 3, `Gf` 0.1). A larger element dissipates more
+  than `Gf`: 1.25x at 500 mm, 1.8x at 1000 mm, 6.9x at 4000 mm. In compression the limit is the lower end of the
+  calibrated `Gc/lch` table. The material prints one warning per tag, with `lch`, the limit and the over-dissipation;
+  the response is not changed (WP-315).
+- **Units:** any consistent set works. The plane-stress condensation tolerance scales with `ft` (WP-315; before, a
+  Pa-m model could refuse a cracked point that the same model in MPa-mm accepted).
 
 ## 4. Solver requirement — READ THIS
 
@@ -128,7 +137,7 @@ no runtime *enforcement*, but the parser **prints a warning at material creation
   and **`-eta`** (Duvaut–Lions viscoplastic relaxation `σ̄=(1−β)σ̄_tr+β σ̄_inv`, `β=dt/(η+dt)`; `η=0` or
   `dt≤0` ⇒ inviscid, byte-identical to Tier-1 — NOT the elastic `β→0` limit). Both read `ops_Dt`.
   **`-eta` is Tier-1 only** — inert (with a parser warning) under `-implex` (the IMPL-EX implicit solve
-  stays inviscid; the composition is deferred) and inert (with a parser warning) in the confined-fiber
+  stays inviscid; the composition is deferred) and inert (with a warning, once per tag) in the confined-fiber
   (`BeamFiber`) view, which always runs Tier-1 implicit regardless of `-implex`/`-eta`. `-eta` has no
   `Parameter` hook. The Tier-3 explicit demo runs the same kernel with no global tangent.
 - **Cyclic (shipped):** the full CDPM2 `β_c` (Eq.50), **monotone no-heal damage** (`ω` driven by the

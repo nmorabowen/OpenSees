@@ -396,8 +396,11 @@ unsymmetric solver stays the safe default) while committing the exact implicit s
 (Duvaut–Lions viscosity, oracle PR #316 + kernel/parser PR #318) relaxes the inviscid plastic
 return toward the elastic trial by `beta = dt/(eta+dt)` (`dt` = `ops_Dt`); `eta = 0` or `dt <= 0`
 gives `beta = 1`, i.e. byte-identical to inviscid — NOT the elastic `beta -> 0` limit. It is
-**Tier-1 only**: inert (with a parser warning) under `-implex`, and inert (with a parser warning)
-in the `BeamFiber` (confined-fiber) view; it has no `Parameter` hook.
+**Tier-1 only**: inert (with a parser warning) under `-implex`, and inert in the `BeamFiber`
+(confined-fiber) view, which ignores `-implex` too and says so once per material tag (WP-315); it has
+no `Parameter` hook. It relaxes the effective stress and `kappa_p` only. The damage is driven by the
+relaxed stress with no delay, so a larger `eta` raises `omega_t` and leaves the nominal stress on the
+softening law: in uniaxial tension the energy goes from 1.02 `Gf` (`eta = 0`) to 1.00 `Gf` (`eta/dt = 1000`).
 
 ### 17b. Sub-incrementation, dead points and the honest refusal (WP concrete3d-hang-diagnosis, [#877](https://github.com/nmorabowen/OpenSees/pull/877))
 
@@ -433,9 +436,12 @@ nDMaterial LadrunoConcrete3D $tag ... <-subIncr deterministic|adaptive|refuse>  
   (elements that forward it - `LadrunoBrick`, `LadrunoQuad`, `LadrunoSolidShell`, `LogStrain` - cut the step at the trial) and
   `commitState` declares the refusal to `Domain::commit()` through the WP-99 counter (element-independent). This holds under **`-implex`
   and under explicit integrators too**: a failed implicit return used to fall back silently to the elastic trial and commit it; it now
-  refuses. `-implexControl` is NOT an option of this material (the parser rejects it, `unknown option`): under `-implex` the
-  implicit companion of the IMPL-EX pair runs at TRIAL time inside `returnMap` (not at commit), so a trial refuses whenever that implicit
-  solve fails, and the global step cut is the recovery (see the ADR-31 amendment, section 16). Throwaway hourglass-shadow copies are committed inside a
+  refuses. Since WP-289 (ADR-288) the implicit companion of `-implex` runs once, at commit, and never refuses. `-implexControl tol tmin`
+  runs it in every trial and refuses the trial when it fails, or when the damage error exceeds `tol` while `|dt| >= tmin |dt0|`
+  (magnitudes since WP-315, so the rule also holds on a falling load factor). A trial whose elastic stress is not a number
+  or is above `1e30 fc` is refused before the return map, in every tier, view and unit system, with one warning per tag (WP-315,
+  #1285); the point then reports its committed stress and the elastic tangent. In the condensed views the trial after a refusal
+  starts from the committed `eps_22`. Throwaway hourglass-shadow copies are committed inside a
   `LadrunoProbeCommitScope` so their refusals cannot fail the real commit (`LadrunoBrick`, `LadrunoQuad`; guarded by
   `tests/test_ladruno_probe_commit_guard.py`).
 
@@ -550,8 +556,8 @@ SHIPPED (#316/#318 and #309 respectively).
 ## 22. Units
 
 Strength/modulus in stress units (e.g. MPa), `Gf`/`Gc` as energy/area (e.g. N/mm), `lch` as length
-(mm) consistent with the element — `ε_f = Gf/(ft·lch)` must be a small strain, so keep `lch` at
-mm-scale. Compression-negative internally; enter `fc`, `ft` positive.
+consistent with the element. Any consistent set works; the plane-stress tolerance scales with `ft` (WP-315).
+Keep `lch` below `E·Gf/ft²`, above which the element dissipates more than `Gf` (one warning per tag, WP-315). Compression-negative internally; enter `fc`, `ft` positive.
 
 ---
 
