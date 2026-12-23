@@ -26,6 +26,7 @@ the corrected recipes (in Python) and pin the two traps that the texts now warn 
      not reproduced here on purpose).
   4. `loadConst` before `updateMaterialStage`: a gravity ramp that is still live adds one more
      increment in the step that is meant to be a nil step.
+  5. `loadConst` after every fill ramp: without it the second lift raises the first one again.
 
 Criteria were fixed before the first run. Units kN, m, kPa.
 """
@@ -224,3 +225,39 @@ def test_hold_gravity_before_the_stage_flip():
     ops.wipe()
     before = _column(3176, 4, hold=False)
     assert abs(_syy(1) / before - 1.1) <= 1e-6
+
+
+@pytest.mark.parametrize("hold", [True, False])
+def test_second_fill_lift_with_and_without_loadconst(hold):
+    """Two 1 m fill lifts on four elastic quads, nodal weights ramped in 10 steps each. Held after
+    each ramp, every fill carries its own weight. Not held, the clock runs to 2 and every fill
+    weighs twice (rc 0): the trap the plan warns about."""
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.nDMaterial("ElasticIsotropic", 1, 1.0e6, 0.2)
+    tag = 3178 if hold else 3179
+    ops.nDMaterial("LadrunoHS", tag, 30000.0, 30000.0, 90000.0, 0.5, 0.0, 35.0, 5.0,
+                   "-substep", 1e-4)
+    for j in range(5):
+        for i in (0, 1):
+            ops.node(2 * j + 1 + i, float(i), float(j))
+            ops.fix(2 * j + 1 + i, 1, int(j == 0))
+    for e in range(1, 5):
+        ops.element("quad", e, 2 * e - 1, 2 * e, 2 * e + 2, 2 * e + 1, 1.0, "PlaneStrain", 1)
+    _static("NormDispIncr", 1e-12, 0.1, "Transformation")
+    for e in (5, 6):
+        ops.nDMaterial("StagedStrain", 10 * tag + e, tag)      # born stress-free, as in the plan
+        for i in (0, 1):
+            ops.node(2 * e + 1 + i, float(i), float(e))
+            ops.fix(2 * e + 1 + i, 1, 0)
+        ops.element("quad", e, 2 * e - 1, 2 * e, 2 * e + 2, 2 * e + 1, 1.0, "PlaneStrain",
+                    10 * tag + e)
+        ops.timeSeries("Linear", e)
+        ops.pattern("Plain", e, e)
+        for n in (2 * e - 1, 2 * e, 2 * e + 1, 2 * e + 2):
+            ops.load(n, 0.0, -_GAM / 4.0)
+        assert ops.analyze(10) == 0
+        if hold:
+            ops.loadConst("-time", 0.0)
+    factor = 1.0 if hold else 2.0
+    assert abs(_syy(6) + factor * _GAM * 0.5) <= 1e-6, _syy(6)
+    assert abs(_syy(5) + factor * _GAM * 1.5) <= 1e-6, _syy(5)

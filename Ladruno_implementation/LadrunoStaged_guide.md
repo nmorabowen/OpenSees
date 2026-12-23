@@ -499,7 +499,8 @@ node 23 0 11; node 24 1 11; fix 23 1 0; fix 24 1 0
 setNodeDisp 23 2 [nodeDisp 21 2] -commit                           ;# onto the settled surface: the meshed thickness
 setNodeDisp 24 2 [nodeDisp 22 2] -commit                           ;# (omit both to fill up to the mesh elevation)
 element quad 11 21 22 24 23 1.0 PlaneStrain 3                      ;# bbarQuad and LadrunoQuad tested alike
-# its self-weight in steps whose first vertical stress at the top is >= 2 p_min
+# its self-weight in steps whose first vertical stress at the top is >= 2 p_min, then
+# loadConst -time 0.0 before the next lift or load: a live ramp is raised again by the next one (rc 0)
 ```
 
 - **Why the wrapper matters for HS.** `Domain::addElement` evaluates a new element once at the
@@ -593,7 +594,7 @@ added and their self-weight ramped in 10 steps) against the same column built in
 >   (§6.3). Deferred (v2) for `InitDefGrad`: a `totalStrain` recorder channel (Hencky
 >   from $X_{\text{ref}}$, on top of the default *relative* Hencky channel).
 > - **Removal is deletion, not deactivation.** `remove element` takes the element out at
->   once, so what remains sees the full load reversal in one step (plain Newton 2-cycles there
+>   once, so what remains sees the full load reversal in one step (plain Newton can 2-cycle there
 >   with `LadrunoHS`). Ramp the removed action off as equivalent nodal forces (the NODAL loads
 >   of the removed pattern minus the removed elements' `forces` at the kept nodes, Path series
 >   1 → 0), or use KrylovNewton / NewtonLineSearch for that step ([[210_ladruno_hs_plan]],
@@ -602,7 +603,8 @@ added and their self-weight ramped in 10 steps) against the same column built in
 > - **`remove loadPattern` the ramp once it reaches 0, before the next lift.** A load pattern
 >   that still names a removed node or element segfaults the next `analyze`, also when its
 >   series is at 0 (quirk `WP-317-load-pattern-on-a-removed-node-segfaults`). The same holds
->   for the ground's own gravity: use one gravity pattern per lift, or element body forces.
+>   for the ground's own gravity: use one gravity pattern per excavated block, with only the
+>   weight of the elements removed with it, or element body forces.
 > - **An Element recorder on a removed element crashes the run.** It keeps the element's
 >   `Response` objects and calls them at the next `record`: the next `analyze` segfaults
 >   (quirk `WP-294-element-recorder-on-removed-element-segfaults`, a follow-up). Record

@@ -1,7 +1,7 @@
 ---
 wp: WP-317
 title: "A displacement test accepts the step after a parameter update without equilibrium (LadrunoHS Msf)"
-pr: "#TBD"
+pr: "#1434"
 date: 2026-12-23
 status: "open (documented; behaviour pinned by a test)"
 ---
