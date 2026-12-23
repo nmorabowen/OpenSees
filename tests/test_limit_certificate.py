@@ -2394,7 +2394,7 @@ def test_factor_residual_bound_counts_each_row_and_covers_the_residual():
 def test_shift_sweep_stops_where_the_full_sweep_refuses(monkeypatch):
     """WP-237c kappa fix 2, the early stop: once a shift with the right inertia has a residual bound at or above the
     first estimate, the sweep refuses without refactorising the smaller shifts, with the same refusal as the full sweep.
-    A residual bound that never shrinks (a constant here) is the case: two factorisations per search, not eight."""
+    A residual bound that never shrinks (a constant here) is the case: one shift tried per search, not seven."""
     matrix, rhs, scale, zero = near_dependent_block(0.0)
     plain = lc.Conditioning(matrix, rhs, scale, zero, dense_entries_max=0)
     assert plain.refusal is None and plain.kappa is not None
@@ -2414,3 +2414,56 @@ def test_shift_sweep_stops_where_the_full_sweep_refuses(monkeypatch):
     assert outcomes[True][0] == outcomes[False][0] and outcomes[True][0]["stage"] == "kappa_bound"
     assert "no shift above" in outcomes[True][0]["detail"]
     assert outcomes[True][1] < outcomes[False][1] - 6, outcomes
+
+
+def test_no_matrix_is_factorised_twice_and_one_factor_is_held_at_a_time(monkeypatch):
+    """0.2.0: the look just above zero gives the count and the estimate that starts the shift search, so the search on
+    the same matrix does not factorise it again at the same shift. The number waits, not the factor: none is alive when
+    the next one is built, also when A_hat A_hat^T + low I is factorised in between."""
+    import weakref
+    real, made, alive = lc.FrontalLDL.__init__, [], weakref.WeakSet()
+
+    def logged(self, matrix, *args, **kwargs):
+        assert not len(alive), "one factorisation in memory at a time"
+        made.append((matrix.shape[0], matrix.tocsc().sorted_indices().data.tobytes()))
+        real(self, matrix, *args, **kwargs)
+        alive.add(self)
+    monkeypatch.setattr(lc.FrontalLDL, "__init__", logged)
+
+    def run(make, direct_first=True):
+        made.clear()
+        monkeypatch.setattr(lc.Conditioning, "direct_first", direct_first)
+        item = make()
+        assert len(set(made)) == len(made), "a matrix was factorised twice at one shift"
+        return item, len(made)
+    dependent = near_dependent_block(0.0)
+    keep = np.arange(60, 360)
+    full_rank = (dependent[0][keep][:, keep], np.zeros(300), np.ones(300), np.zeros(300, dtype=bool))
+    item, count = run(lambda: lc.Conditioning(*full_rank, dense_entries_max=0))
+    assert item.kappa is not None and item.dependent == 0 and count == 2, "the look and one shift"
+    item, count = run(lambda: lc.Conditioning(*dependent, dense_entries_max=0))
+    assert item.kappa is not None and item.dependent == 1 and count == 3, "the look, the null space, one shift"
+    item, count = run(lambda: lc.Conditioning(*dependent, dense_entries_max=0), direct_first=False)
+    assert "interlacing" in item.text and count == 4, "the kept rows are another matrix: a look of its own"
+    problem, arrays = case_problem("upper3d_fixed_phi30", 0)
+    report, count = run(lambda: lc.conditioning_report(problem, arrays, "q", ct.JUMP_ID, dense_entries_max=0))
+    assert report["method"] == "eigen_normal_columns" and count == 2
+
+
+def test_failed_first_estimate_is_raised_only_by_the_search_that_needs_it(monkeypatch):
+    """0.2.0: the estimate is taken before the dependent rows are proved, and used after. When it fails, a refusal of the
+    dependent-row stage is still the one reported; otherwise the failure is a capacity refusal, as in a search that
+    factorises for itself."""
+    real = lc.spla.eigsh
+
+    def stalled(*args, **kwargs):
+        if kwargs.get("sigma") is not None and kwargs.get("tol") == 1e-6:
+            raise lc.spla.ArpackNoConvergence("no convergence", np.zeros(0), np.zeros((0, 0)))
+        return real(*args, **kwargs)
+    plain = lc.Conditioning(*near_dependent_block(1e-7), dense_entries_max=0)
+    monkeypatch.setattr(lc.spla, "eigsh", stalled)
+    near = lc.Conditioning(*near_dependent_block(1e-7), dense_entries_max=0)
+    assert near.refusal == plain.refusal and near.refusal["stage"] == "dependent_rows"
+    exact = lc.Conditioning(*near_dependent_block(0.0), dense_entries_max=0)
+    assert exact.kappa is None and exact.refusal["kind"] == "capacity" and exact.refusal["stage"] == "kappa_bound"
+    assert "ArpackNoConvergence" in exact.refusal["detail"]
