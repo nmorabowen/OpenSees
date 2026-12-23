@@ -915,6 +915,23 @@ def test_r4_an_empty_box_that_moves_or_starts_is_accepted(moves, drv):
     ops.wipe()
 
 
+def test_a_number_is_a_gridvel_name_too():
+    """`gridvel 1` then `condForce 1` in Python, where the engine reads a number and a text apart."""
+    ops = _ops()
+    got = []
+    for names in (("left", "right"), (1, 2)):
+        _build(ops, "implicit", floor=False)
+        for name, x0, x1 in zip(names, (-0.1, 0.4), (0.4, 1.1)):
+            ops.mpm("gridvel", name, "box", x0, -0.1, x1, 0.1, "v", 0.0, 0.0)
+        _analysis(ops, "implicit")
+        ops.mpm("analyze", 1, STEP["implicit"][1])
+        got.append([_l(ops.mpm("condForce", name)) for name in names])
+    assert got[0][0] != got[0][1]
+    for text, number in zip(*got):
+        assert number == pytest.approx(text, rel=1e-9)
+    ops.wipe()
+
+
 @pytest.mark.parametrize("args", [("velocity", 9, "uniform", 1.0, 0.0),
                                   ("velocity", 9, "sine", "x", "x", 1.0, 1.0, 0.0),
                                   ("stress", 9, "uniform", -1.0, -1.0, 0.0),

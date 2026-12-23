@@ -62,7 +62,7 @@ another agent.
 ## Fails before
 
 Gate A5. `tests/test_ladruno_mpm_admission.py` with today's behaviour: build `1cd5d1276`, whose MPM and DruckerPrager code
-equals `747f83bae`; Windows, Python 3.12, classic Tcl included. **262 tests fail, 290 pass, 0 skipped.** Every cell that says
+equals `747f83bae`; Windows, Python 3.12, classic Tcl included. **263 tests fail, 290 pass, 0 skipped.** Every cell that says
 `honours` passes. Every failure below is a missing refusal or a missing warning, except where a line says otherwise.
 
 **A1, `refuses` (102 cells).** The setting is accepted and does nothing. Two cells stop for another reason and
@@ -138,3 +138,5 @@ do not name the setting: `wall` in mfQuasiStatic (the block slides free of the f
 - `test_r6_a_clipped_body_warns`: `side`, `floor`, `outside`, `disc`
 - `test_r6_a_clipped_body_warns_in_3d`
 - `test_r6_seeding_twice_on_the_same_place_warns`: `all`, `part`
+
+**Found in the cross-check (1).** `test_a_number_is_a_gridvel_name_too`: in Python every number read as the same name.
