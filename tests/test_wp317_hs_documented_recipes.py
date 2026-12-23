@@ -11,10 +11,12 @@ The 2026-12-23 review of LadrunoHS ran the documented recipes literally and foun
 them failed or gave a wrong state with rc 0. The texts are corrected in WP-317; these tests run
 the corrected recipes (in Python) and pin the two traps that the texts now warn about.
 
-  1. "Strength reduction": the Msf loop with `test NormUnbalance` and dF halved on a failure finds
-     the closed-form factor of a drained triaxial point within 0.01, on an element that passes on
-     a refused stress (LadrunoBrick). `stdBrick` drops it: the step past failure returns -4 and no
-     later F recovers. That pin flips if stdBrick starts to forward the refusal.
+  1. "Strength reduction": the transient march of the plan (mass, light damping, hold F until the
+     model rests or runs away) brackets the published factor of a slope (Griffiths & Lane 1999,
+     example 1: 1.38 to 1.40) between 1.35 and 1.40, and a drained triaxial point with closed form
+     1.739 between 1.70 and 1.75, also on `stdBrick`, which drops a refused stress. In a static
+     step past failure `stdBrick` returns -4 and no later F recovers. That pin flips if stdBrick
+     starts to forward the refusal.
   2. Why it is a force test (quirk `WP-317-displacement-test-accepts-a-parameter-update-step`):
      under `constraints Plain` a jump to Msf 5 returns 0 with `NormDispIncr` and nothing moves;
      the next analyze fails. `NormUnbalance` refuses the first step. This pins a PRESENT
@@ -49,10 +51,10 @@ def _wipe():
     ops.wipe()
 
 
-def _static(test, tol, dl, handler="Plain"):
+def _static(test, tol, dl, handler="Plain", system="FullGeneral"):
     ops.constraints(handler)
     ops.numberer("Plain")
-    ops.system("FullGeneral")
+    ops.system(system)
     ops.test(test, tol, 50, 0)
     ops.algorithm("Newton")
     ops.integrator("LoadControl", dl)
@@ -65,13 +67,14 @@ def _static(test, tol, dl, handler="Plain"):
 _S3, _Q, _C, _PHI = 100.0, 100.0, 5.0, 30.0
 
 
-def _triaxial_under_load(tag, test, tol, element=("LadrunoBrick", "-formulation", "bbar")):
+def _triaxial_under_load(tag, test, tol, element=("LadrunoBrick", "-formulation", "bbar"), rho=0.0):
     """One brick at sigma3 = 100 kPa, loaded drained to q = 100 kPa, then the load held."""
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     for i, x in enumerate(_BRICK, 1):
         ops.node(i, *map(float, x))
         ops.fix(i, int(x[0] == 0), int(x[1] == 0), int(x[2] == 0))
-    ops.nDMaterial("LadrunoHS", tag, 30000.0, 30000.0, 90000.0, 0.5, _C, _PHI, 0.0, "-sig0", _S3)
+    ops.nDMaterial("LadrunoHS", tag, 30000.0, 30000.0, 90000.0, 0.5, _C, _PHI, 0.0, "-sig0", _S3,
+                   "-rho", rho)
     ops.element(element[0], 1, *range(1, 9), tag, *element[1:])
     ops.timeSeries("Constant", 1)
     ops.pattern("Plain", 1, 1)
@@ -99,21 +102,85 @@ def _closed_form_factor():
     return lo
 
 
-def test_msf_loop_finds_the_closed_form_factor():
-    """The loop of the plan, "Strength reduction": NormUnbalance, a failed F retried with dF/2."""
-    _triaxial_under_load(3171, "NormUnbalance", 1e-3)
-    f, df = 1.0, 0.1
-    while df >= 0.005 and f < 5.0:
-        ft = f + df
-        ops.setParameter("-val", ft, "-ele", 1, "Msf")
-        rc = ops.analyze(1)
-        assert rc != -4, ("commit refused: the element dropped the refusal", ft)
-        if rc == 0:
-            f = ft
-        else:
-            df *= 0.5
-    exact = _closed_form_factor()
-    assert abs(f - exact) <= 0.01, (f, exact)
+def _march(n_ele, weight, height, f, df=0.05):
+    """The block of the plan, "Strength reduction", in Python: (last F that stands, F, state)."""
+    ndm = len(ops.nodeCoord(1))
+
+    def peak(what):
+        return max(abs(x) for n in ops.getNodeTags() for x in what(n)[:ndm])
+
+    ops.wipeAnalysis()
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("BandGeneral")            # UmfPack in the plan; here a serial solver is faster
+    ops.algorithm("Newton")
+    ops.test("NormUnbalance", 1e-4 * weight, 30, 0)
+    ops.rayleigh(0.5, 0.0, 0.0, 0.0)
+    ops.integrator("Newmark", 0.6, 0.3025)
+    ops.analysis("Transient", "-noWarnings")
+    ok = None
+    while f < 5.0:
+        ops.setParameter("-val", f, "-eleRange", 1, n_ele, "Msf")
+        d0, t, dt, state = peak(ops.nodeDisp), 0.0, 0.02, ""
+        while not state:
+            if ops.analyze(1, dt) != 0:
+                dt /= 2.0
+                if dt < 1e-3:
+                    state = "no answer (Newton)"
+                continue
+            t, dt = t + dt, min(0.02, 1.5 * dt)
+            if peak(ops.nodeDisp) - d0 > 0.01 * height:
+                state = "collapses"
+            elif t > 0.1 and peak(ops.nodeVel) < 1e-3:
+                state = "stands"
+            elif t > 10.0:
+                state = "still moving"
+        if state != "stands":
+            break
+        ok, f = f, f + df
+    return ok, f, state
+
+
+def test_msf_march_brackets_the_factor_of_a_slope():
+    """Slope 2:1, H 10 m, phi 20, c/(gamma H) 0.05, psi 0, LadrunoQuad bbar 16 x 8."""
+    nx, ny, h, gam = 16, 8, 10.0, 20.0
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            y = h * j / ny
+            n = j * (nx + 1) + i + 1
+            ops.node(n, (12.0 + 2.0 * (h - y)) * i / nx, y)
+            if j == 0:
+                ops.fix(n, 1, 1)
+            elif i == 0:
+                ops.fix(n, 1, 0)
+    ops.nDMaterial("LadrunoHS", 3174, 30000.0, 30000.0, 90000.0, 0.5, 10.0, 20.0, 0.0,
+                   "-stage", 0, "-rho", gam / 10.0)
+    e = 0
+    for j in range(ny):
+        for i in range(nx):
+            a = j * (nx + 1) + i + 1
+            e += 1
+            ops.element("LadrunoQuad", e, a, a + 1, a + nx + 2, a + nx + 1, 3174, "-type",
+                        "PlaneStrain", "-formulation", "bbar", "-body", 0.0, -gam)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.eleLoad("-range", 1, e, "-type", "-selfWeight", 0.0, 1.0)
+    _static("NormUnbalance", 1e-3, 0.1, system="BandGeneral")
+    assert ops.analyze(10) == 0
+    ops.loadConst("-time", 0.0)
+    ops.updateMaterialStage("-material", 3174, "-stage", 1)
+    ok, f, state = _march(e, gam * h * 22.0, h, 1.2)
+    assert state == "collapses" and abs(ok - 1.35) < 1e-6 and abs(f - 1.40) < 1e-6, (ok, f, state)
+
+
+@pytest.mark.parametrize("element", [("LadrunoBrick", "-formulation", "bbar"), ("stdBrick",)],
+                         ids=lambda e: e[0])
+def test_msf_march_brackets_the_closed_form_factor(element):
+    """Triaxial point; the march does not need the element to pass on a refused stress."""
+    _triaxial_under_load(3171, "NormUnbalance", 1e-3, element, rho=2.0)
+    ok, f, state = _march(1, _Q, 1.0, 1.5)
+    assert state == "collapses" and ok < _closed_form_factor() < f, (ok, f, state)
 
 
 def test_stdbrick_loses_the_state_past_failure():
@@ -125,7 +192,7 @@ def test_stdbrick_loses_the_state_past_failure():
         rcs.append(ops.analyze(1))
     assert rcs[:4] == [0] * 4, rcs
     assert rcs[4] == -4 and rcs[5] != 0, (
-        "stdBrick now recovers: update the 210 plan, Strength reduction", rcs)
+        "stdBrick now recovers: update quirk WP-282-hs-strength-reduction-msf, trap 5", rcs)
 
 
 def test_displacement_test_accepts_a_false_msf_step():
