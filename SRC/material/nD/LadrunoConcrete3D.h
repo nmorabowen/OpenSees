@@ -263,9 +263,9 @@ class LadrunoConcrete3D : public NDMaterial {
   // One kernel call; returns its status (0 / 2). setTrialStrain returns LADRUNO_MATERIAL_REFUSED when
   // the returned state's call failed or the sigma_22 = 0 loop did not converge (apeGmsh #2617, rule B).
   int  integrate(bool doTangent);
-  double compressiveEpsFc(double lch);   // -epsFc, or the Gc-energy table inversion at this lch
+  double compressiveEpsFc(double lch, bool lchFromElement);   // -epsFc, or the Gc-energy table inversion at this lch
   void   ensureGcTable(void);
-  void   checkCrackBand(const Ladruno::Concrete3D::Params& p);   // WP-315: warns once per tag past lch = E Gf / ft^2
+  void   checkCrackBand(const Ladruno::Concrete3D::Params& p, bool lchFromElement);   // WP-315: warns once per tag past lch = E Gf / ft^2
   void setupDim(void);             // fill ncomp/vmap/condense + size the return buffers
   void condenseTangent(void);      // static condensation of the 33 dof (sigma_22 = 0)
 

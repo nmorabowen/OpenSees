@@ -3,7 +3,8 @@
   * condensation-units: the sigma_22 = 0 loop of the condensed views measures its residual against ft, not against the
     number 1 in the user's stress unit. In Pa a tension-dead point was refused that MPa accepted.
   * large-element: lch above E Gf / ft^2 (tension) or above the Gc table's end (compression) prints ONE warning per
-    material tag, with lch, the limit and the over-dissipation. The response does not change.
+    material tag, with lch, the limit, the over-dissipation of an element of size lch, and a remedy that depends on
+    where lch came from (the element, or -lch and its default). The response does not change.
   * implex-control-sign: -implexControl refuses on its error rule whatever the sign of d(lambda).
   * fiber-tier1: the BeamFiber view says once per tag that it ignores -implex / -eta, with or without -hoop.
   * out-of-range: a trial whose elastic stress is NaN or above 1e30 fc is refused before the kernel, in every view, tier,
@@ -36,7 +37,8 @@ _MM = _units(1.0, 1.0)
 
 def _mat(tag, u, *opts, **over):
     p = dict(u, **over)
-    ops.nDMaterial("LadrunoConcrete3D", tag, p["E"], p["nu"], p["fc"], p["ft"], p["Gf"], p["Gc"], "-lch", p["lch"], *opts)
+    lch = () if p["lch"] is None else ("-lch", p["lch"])                 # None: the default, 1.0
+    ops.nDMaterial("LadrunoConcrete3D", tag, p["E"], p["nu"], p["fc"], p["ft"], p["Gf"], p["Gc"], *lch, *opts)
 
 
 def _analysis(algo="Linear", dlam=1.0):
@@ -164,12 +166,13 @@ def _uniaxial_energy(u, sign, emax, n):
 
 
 _LCH_RE = re.compile(r"\(tag (\d+)\): lch = (\S+) is above the crack-band limit E\*Gf/ft\^2 = ([\d.e+-]+): "
-                     r"the element dissipates about ([\d.e+-]+) times Gf")
+                     r"an element of size lch dissipates about ([\d.e+-]+) times Gf")
 
 
 @pytest.mark.parametrize("lch", [500.0, 1000.0, 4000.0])
 def test_large_element_tension_warns_once_per_tag(lch, capfd):
-    """Eight Gauss points, one line, whose over-dissipation is the one the element shows."""
+    """Eight Gauss points, one line, whose over-dissipation is the one an element of size lch shows (lch times the area under
+    the curve of a 100 mm brick; test_dissipation_message_is_for_an_element_of_size_lch takes it from the reactions)."""
     u = dict(_BIG, lch=lch)
     _err(capfd)
     tot, _ = _uniaxial_energy(u, 1.0, max(4.444 * 0.1 / 3.0 / lch * 1.2, 4.0e-4), 800)
@@ -203,16 +206,123 @@ def test_large_element_warning_scope(capfd):
 
 
 def test_large_element_compression_warns_once_per_tag(capfd):
-    """Gc / lch below the table: one line per tag with the limit and the post-peak over-dissipation the element shows."""
+    """Gc / lch below the table: one line per tag with the limit and the post-peak over-dissipation of an element of size lch."""
     u = dict(_BIG, lch=100.0, Gc=0.5)
     _err(capfd)
     _, post = _uniaxial_energy(u, -1.0, 8.0e-3, 800)
     hits = re.findall(r"\(tag 1\): Gc/lch = .* is BELOW .*lch = (\S+) is above the compressive crack-band limit "
-                      r"([\d.e+-]+): the element dissipates about ([\d.e+-]+) times Gc", _err(capfd))
+                      r"([\d.e+-]+): an element of size lch dissipates about ([\d.e+-]+) times Gc", _err(capfd))
     assert len(hits) == 1, hits
     l, lim, ratio = map(float, hits[0])
     assert l == 100.0 and lim < 100.0 and ratio == pytest.approx(l / lim, rel=1.0e-3)
     assert ratio == pytest.approx(post / u["Gc"], rel=0.1)
+
+
+def _reaction_energy(u, h, *opts, n=800):
+    """External work per unit crack area over Gf of a cubic brick of side h pulled to full softening. The force is the sum of
+    the base reactions, so neither lch nor the material's stress output enters."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for i, (x, y, z) in _CUBE.items():
+        ops.node(i, h * x, h * y, h * z)
+        ops.fix(i, int(x == 0), int(y == 0), int(z == 0))
+    _mat(1, u, *opts)
+    ops.element("LadrunoBrick", 1, *range(1, 9), 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    lch = h if "-autoRegularization" in opts else 1.0 if u["lch"] is None else u["lch"]
+    du = h * max(1.2 * 4.444 * u["Gf"] / u["ft"] / lch, 4.0 * u["ft"] / u["E"]) / n
+    for i in (5, 6, 7, 8):
+        ops.sp(i, 3, du)
+    _analysis("Newton")
+    work = f0 = f1 = 0.0
+    for k in range(n):
+        assert ops.analyze(1) == 0, k
+        ops.reactions()
+        f1 = -sum(ops.nodeReaction(i, 3) for i in (1, 2, 3, 4))
+        work += 0.5 * (f0 + f1) * du
+        f0 = f1
+    assert abs(f1) < 0.02 * u["ft"] * h * h                              # softened to zero
+    return work / (h * h * u["Gf"])
+
+
+_PAM = dict(E=30000.0e6, nu=0.2, fc=30.0e6, ft=3.0e6, Gf=100.0, Gc=15000.0, lch=None, s=1.0e6)   # Pa-m, limit 0.333 m
+
+
+@pytest.mark.parametrize("h", [0.1, 0.25, 1.0])
+def test_dissipation_message_is_for_an_element_of_size_lch(h, capfd):
+    """No -lch in Pa-m: lch = 1 m whatever the brick. The line is the same for every brick, and the brick dissipates h / lch
+    times what the line gives, so the line may not say it of "the element"."""
+    _err(capfd)
+    got = _reaction_energy(_PAM, h)
+    text = _err(capfd)
+    (tag, l, lim, ratio), = _LCH_RE.findall(text)
+    assert float(l) == 1.0 and float(lim) == pytest.approx(1.0 / 3.0, rel=1.0e-3)
+    assert got == pytest.approx(float(ratio) * h, rel=0.03)
+    assert "the element dissipates" not in text
+
+
+def test_regression_remedies_named_by_the_message_work(capfd):
+    """REGRESSION ONLY: the 0.1 m brick with -lch 0.1 or -autoRegularization dissipates Gf and prints no line."""
+    _err(capfd)
+    assert _reaction_energy(dict(_PAM, lch=0.1), 0.1) == pytest.approx(1.02, abs=0.02)
+    assert _reaction_energy(_PAM, 0.1, "-autoRegularization") == pytest.approx(1.02, abs=0.02)
+    assert "crack-band limit" not in _err(capfd)
+
+
+_FROM_ELEMENT = "Use smaller elements."
+_FROM_INPUT = "This lch is the -lch value (default 1.0), it is not read from the element: set -lch to the element size"
+_NO_SIZE = "-autoRegularization found no element size here"
+
+
+def _brick_step(*opts, h=1.0, lch=None):
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for i, c in _CUBE.items():
+        ops.node(i, *[h * q for q in c])
+        ops.fix(i, 1, 1, 1)
+    _mat(1, _PAM, *opts, lch=lch, Gc=300.0)                              # above both limits, tension and compression
+    ops.element("LadrunoBrick", 1, *range(1, 9), 1)
+    _analysis()
+    assert ops.analyze(1) == 0
+
+
+def _zero_length_step(*opts):
+    """An NDFiber section on a zeroLengthSection: the element has no size, so lch is the default with either option."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.node(1, 0.0, 0.0, 0.0)
+    ops.node(2, 0.0, 0.0, 0.0)
+    ops.fix(1, 1, 1, 1, 1, 1, 1)
+    ops.fix(2, 0, 1, 1, 1, 1, 1)
+    _mat(1, _PAM, *opts, Gc=300.0)
+    ops.section("NDFiber", 1)
+    for y in (-0.1, 0.0, 0.1):
+        ops.fiber(y, 0.0, 0.01, 1)
+    ops.element("zeroLengthSection", 1, 1, 2, 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.sp(2, 1, 1.0e-6)
+    _analysis()
+    assert ops.analyze(1) == 0
+
+
+@pytest.mark.parametrize("run,said", [
+    (lambda: _brick_step("-autoRegularization"), _FROM_ELEMENT),
+    (lambda: _brick_step(lch=1.0), _FROM_INPUT),
+    (lambda: _brick_step(h=0.1), _FROM_INPUT),
+    (lambda: _zero_length_step(), _FROM_INPUT),
+    (lambda: _zero_length_step("-autoRegularization"), _NO_SIZE)],
+    ids=["element", "lch", "default", "zero-length", "zero-length-auto"])
+def test_crack_band_remedy_follows_the_source_of_lch(run, said, capfd):
+    """Both lines, tension and compression, name the remedy that works for the lch they report, and no other."""
+    _err(capfd)
+    run()
+    lines = [ln for ln in _err(capfd).splitlines() if "crack-band limit" in ln]
+    assert sorted("Gc after the peak" in ln for ln in lines) == [False, True], lines
+    for ln in lines:
+        assert said in ln and "not the worst" in ln, ln
+        assert not any(o in ln for o in (_FROM_ELEMENT, _FROM_INPUT, _NO_SIZE) if o != said), ln
 
 
 # ------------------------------------------------------------------------------------------------ implex-control-sign
@@ -307,17 +417,28 @@ def _fiber_section(*opts, tag=1):
         ops.fiber(y, 0.0, 1.0, tag)
 
 
-@pytest.mark.parametrize("opts,named", [(("-implex",), "-implex"), (("-eta", 0.1), "-eta"),
-                                        (("-implexControl", 0.05, 0.0), "-implexControl"),
-                                        (("-implex", "-hoop", 100.0), "-implex"),
-                                        (("-implex", "-eta", 0.1), "-implex and -eta")],
+@pytest.mark.parametrize("opts,named,used", [
+    (("-implex",), "-implex", "-implex."), (("-eta", 0.1), "-eta", "-eta."),
+    (("-implexControl", 0.05, 0.0), "-implexControl", "-implexControl."),
+    (("-implex", "-hoop", 100.0), "-implex", "-implex."),
+    (("-implex", "-eta", 0.1), "-implex and -eta", "-implex; with it they ignore -eta too.")],
                          ids=["implex", "eta", "implexControl", "implex-hoop", "implex-eta"])
-def test_fiber_view_says_it_ignores_the_tier(opts, named, capfd):
-    """Three fibres, one line, naming the ignored option."""
+def test_fiber_view_says_it_ignores_the_tier(opts, named, used, capfd):
+    """Three fibres, one line, naming the ignored option and the one the other views really use: with -implex they ignore
+    -eta too (test_regression_eta_is_inert_under_implex_in_the_other_views)."""
     _err(capfd)
     _fiber_section(*opts)
-    hits = re.findall(r"WARNING LadrunoConcrete3D \(tag 1\): the BeamFiber \(confined-fiber\) view ignores (.*?):", _err(capfd))
-    assert hits == [named]
+    hits = re.findall(r"WARNING LadrunoConcrete3D \(tag 1\): the BeamFiber \(confined-fiber\) view ignores (.*?): .*"
+                      r"The 3D and plane views of this material still use (.*)", _err(capfd))
+    assert [(a, b.strip()) for a, b in hits] == [(named, used)]
+
+
+def test_regression_eta_is_inert_under_implex_in_the_other_views():
+    """REGRESSION ONLY: what the line above says. -eta moves the implicit answer and leaves the -implex one alone."""
+    path = [(1.0e-5 * (k + 1), 0.0, 0.0) for k in range(60)]
+    for view in ("PlaneStress", "PlaneStrain"):
+        assert _quad(path, _MM, "-implex", "-eta", 5.0, view=view) == _quad(path, _MM, "-implex", view=view)
+        assert _quad(path, _MM, "-eta", 5.0, view=view) != _quad(path, _MM, view=view)
 
 
 def test_regression_fiber_view_silent_without_tier_options(capfd):
@@ -484,8 +605,9 @@ def test_out_of_range_trial_refuses_other_views(view, tier, tmp_path):
 @pytest.mark.parametrize("tier,amp", [("implicit", 1.0e10), ("implicit", 1.0e20), ("implex", 1.0e151), ("control", 1.0e151)])
 @pytest.mark.parametrize("view", ["PlaneStress", "PlateFiber"])
 def test_refused_trial_does_not_poison_the_retry(view, tier, amp, tmp_path):
-    """No revert between trials. A wild trial left eps_22 far away and every later trial of the step started there: all
-    were refused. Now a refusal sends the next one back to the committed eps_22, so at most the first retry is lost."""
+    """No revert between trials. A wild trial left eps_22 far away and every later trial of the step started there: the
+    implicit and -implexControl ones were all refused, and the -implex ones were accepted with a wrong stress (about -2e154
+    MPa). Now a refusal sends the next one back to the committed eps_22, so at most the first retry is lost."""
     (_, want), = _ndtest(tmp_path, view, tier, [(6.1e-3,)])
     got = _ndtest(tmp_path, view, tier, [(amp,), (6.1e-3,), (6.1e-3,), (6.1e-3,)])
     assert got[2][0] and got[3][0], got

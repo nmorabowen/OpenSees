@@ -656,11 +656,24 @@ static double tensionDissipationRatio(const Params& p0)
   return area * p.lch / p.Gf;
 }
 
+// WP-315: what to do about an lch above a crack-band limit. It depends on where lch came from: a refined mesh does not change
+// an lch that is not read from the element, and a wrong one is above the limit whatever the element size is.
+static const char* lchRemedy(bool fromElement, bool autoReg)
+{
+  if (fromElement) return "Use smaller elements.";
+  if (autoReg)
+    return "-autoRegularization found no element size here (a zero-length section has none), so lch is the -lch value (default 1.0): "
+           "set -lch to the length over which the crack localizes.";
+  return "This lch is the -lch value (default 1.0), it is not read from the element: set -lch to the element size, or use "
+         "-autoRegularization where the element has a size. If it already is the element size, use smaller elements.";
+}
+
 // WP-315: past lch = E Gf / ft^2 the stress-strain curve would have to snap back (the exponential law leaves the peak at
-// slope -lch ft^2 / Gf, steeper than -E), which a strain-driven point cannot follow, so the element dissipates more than Gf.
-// The default bilinear law leaves the peak 5 % steeper, so it snaps back from E Gf / (1.05 ft^2); the excess in that 5 % band
-// is below 2 % and is not reported. The Gc counterpart is the lower end of the Gc-energy table (compressiveEpsFc).
-void LadrunoConcrete3D::checkCrackBand(const Params& p)
+// slope -lch ft^2 / Gf, steeper than -E), which a strain-driven point cannot follow, so an element of size lch dissipates more
+// than Gf (one of size h dissipates h / lch times that: a wrong lch is not detected). The default bilinear law leaves the peak
+// 5 % steeper, so it snaps back from E Gf / (1.05 ft^2); the excess in that 5 % band is below 2 % and is not reported. The Gc
+// counterpart is the lower end of the Gc-energy table (compressiveEpsFc).
+void LadrunoConcrete3D::checkCrackBand(const Params& p, bool lchFromElement)
 {
   lchChecked = p.lch;
   const double limit = E * Gf / (ft * ft);
@@ -668,8 +681,9 @@ void LadrunoConcrete3D::checkCrackBand(const Params& p)
   const double ratio = tensionDissipationRatio(p);
   LadrunoOutputGuard ladrunoOut;   // reached from integrate() on a worker
   opserr << "WARNING LadrunoConcrete3D (tag " << this->getTag() << "): lch = " << p.lch
-         << " is above the crack-band limit E*Gf/ft^2 = " << limit << ": the element dissipates about " << ratio
-         << " times Gf in tension. Use smaller elements. Printed once per tag, for the first such element.\n";
+         << " is above the crack-band limit E*Gf/ft^2 = " << limit << ": an element of size lch dissipates about " << ratio
+         << " times Gf in tension. " << lchRemedy(lchFromElement, autoReg)
+         << " Printed once per tag, for the first such element, not the worst.\n";
 }
 
 int LadrunoConcrete3D::integrate(bool doTangent)
@@ -677,14 +691,15 @@ int LadrunoConcrete3D::integrate(bool doTangent)
   // crack-band: lch from the active element (mesh-objective) when -autoRegularization is on,
   // else the fixed -lch the input was calibrated for.
   double lch = lchFixed;
+  bool lchFromElement = false;                        // WP-315: only for the wording of the crack-band warnings
   if (autoReg && ops_TheActiveElement != 0) {
     double l = ops_TheActiveElement->getCharacteristicLength();
-    if (l > 0.0) lch = l;
+    if (l > 0.0) { lch = l; lchFromElement = true; }
   }
-  const double epsFc = this->compressiveEpsFc(lch);   // -epsFc, or Gc (physical energy) -> eps_fc at this lch
+  const double epsFc = this->compressiveEpsFc(lch, lchFromElement);   // -epsFc, or Gc (physical energy) -> eps_fc at this lch
   Params p;
   this->fillParams(p, lch, epsFc);
-  if (lch != lchChecked) this->checkCrackBand(p);   // WP-315: one warning per tag; the response does not change
+  if (lch != lchChecked) this->checkCrackBand(p, lchFromElement);   // WP-315: one warning per tag; the response does not change
   State in;
   this->fillCommitted(in);
 
@@ -905,10 +920,11 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
     // a band of eps_22 ~ tol22 / (1e-6 E) wide, and the warm start picks where in that band the loop
     // stops. Through the Poisson coupling that band moves the in-plane stress, so the same in-plane
     // strain returned a different stress on each global iterate (G6, lch 50: a Newton limit cycle across
-    // the dead point's kink). Also asking that the Newton step on eps_22 be negligible makes the
-    // converged eps_22 unique: the step must also be below tol22 / (1e-3 E), so a branch of stiffness
+    // the dead point's kink). Also asking that the Newton step on eps_22 be negligible pins the
+    // converged eps_22 within one root: the step must also be below tol22 / (1e-3 E), so a branch of stiffness
     // 1e-6 E pins eps_22 to ~1e3 tol22 / E. Wherever d22 >= 1e-3 E (every live point, and damaged ones up
-    // to omega ~ 0.999) the stress test already implies it, so those calls run exactly the old passes.
+    // to omega ~ 0.999) the stress test already implies it, so those calls run exactly the old passes. It does not make
+    // the root unique: near a cracked point sigma_22 = 0 can have several, and the warm start picks one (WP-315 review).
     if (fabs(stress6[2]) <= tol22 &&
         (fabs(d22) < 1.0e-300 || fabs(stress6[2]) * (1.0e-3 * E) <= tol22 * fabs(d22))) { s22Converged = true; break; }
     if (fabs(d22) < 1.0e-300) {        // a near-zero pivot with sigma_22 != 0: unconverged, refuse
@@ -1183,7 +1199,7 @@ void LadrunoConcrete3D::ensureGcTable(void)
   gcTabReady = true;
 }
 
-double LadrunoConcrete3D::compressiveEpsFc(double lch)
+double LadrunoConcrete3D::compressiveEpsFc(double lch, bool lchFromElement)
 {
   if (epsFcUser > 0.0) return epsFcUser;
   if (epsFcUser < 0.0) return 0.0;                 // -gcLegacy: the kernel's own Gc/(fc*lch) (byte-identical)
@@ -1199,8 +1215,11 @@ double LadrunoConcrete3D::compressiveEpsFc(double lch)
              << gcG[7] << "] (energy per unit volume); eps_fc clamped to " << gcEpsFc;
       if (st < 0)
         opserr << ". lch = " << lch << " is above the compressive crack-band limit " << Gc / gcG[0]
-               << ": the element dissipates about " << gcG[0] * lch / Gc << " times Gc after the peak. Use smaller elements";
-      opserr << ". Printed once per tag, for the first such element.\n";
+               << ": an element of size lch dissipates about " << gcG[0] * lch / Gc << " times Gc after the peak. "
+               << lchRemedy(lchFromElement, autoReg);
+      else
+        opserr << ".";
+      opserr << " Printed once per tag, for the first such element, not the worst.\n";
     }
   }
   return gcEpsFc;
@@ -1237,7 +1256,9 @@ NDMaterial* LadrunoConcrete3D::getCopy(const char* type)
     opserr << "WARNING LadrunoConcrete3D (tag " << this->getTag() << "): the BeamFiber (confined-fiber) view ignores "
            << (implex ? (implexControl ? "-implexControl" : "-implex") : "") << (implex && eta > 0.0 ? " and " : "")
            << (eta > 0.0 ? "-eta" : "") << ": it always runs the inviscid implicit return (Tier-1). "
-           << "The 3D and plane views of this material still use the option.\n";
+           << "The 3D and plane views of this material still use "
+           << (implex ? (implexControl ? "-implexControl" : "-implex") : "-eta")
+           << (implex && eta > 0.0 ? "; with it they ignore -eta too" : "") << ".\n";
 
   this->ensureGcTable();
   LadrunoConcrete3D* c = new LadrunoConcrete3D(this->getTag(), E, nu, fc, ft, Gf, Gc, ecc, Df, As,
