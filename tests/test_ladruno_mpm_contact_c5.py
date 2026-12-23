@@ -65,13 +65,28 @@ the first settled block end's step (the dump recorded for that step only). The s
 a/16 and the bonded control (its P from the top row's particle stress, 2 sum p h/2); the step at
 which each settled is printed. The oracle has no C5 runner (its C5 side is the extraction only).
 
-Tiers: every case is `slow`. a/16 and the bonded control also need LADRUNO_C5_A16=1 (about
-25 min each here, an esmeralda job).
+C5b, A SECOND READING, REPORTED AND NOT A GATE (WP-319, registered 2026-12-23: after the test
+author's model numbers for Amendment 3, before any engine number under it). The cylinder settles in
+stages: on the author's model of the a/16 deck K-C5s holds at 0.88 to 0.92 s with P/Pt 0.964, the
+cylinder then sinks again and stops near 0.985. C5 above is unchanged and is judged on its own reading.
+C5b goes on with the same run until K-C5s has held at EVERY block end over at least 0.2 s of simulated
+time, counted from the first to the last of those block ends (a/8: 4 block ends, 0.24 s; a/16: 6 block
+ends, 0.20 s), and reads P/Pt, a and p0 at the last one. Cap 4 x `steps` (3.0 s): with no such window by
+then C5b says so and gives no reading. For the convergence clause it gives the errors at a/8 and a/16 and
+no verdict. Nothing in C5b can fail a test: an engine error after C5's reading, or the wall limit
+LADRUNO_C5B_WALL (seconds from the start of a run, default 7200), ends C5b with that reason. The bonded
+control has no contact and no C5b.
+
+Tiers: every engine case is `slow`; the settling logic runs in Zone A on made-up block ends. a/16 and
+the bonded control also need LADRUNO_C5_A16=1 (about 25 min each here for the deck's 0.75 s, an
+esmeralda job; C5b's cap is four times that).
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
+import time
 import types
 
 import numpy as np
@@ -86,7 +101,8 @@ import test_ladruno_mpm_contact_c0 as T0
 import mpm_contact_reference as C
 import mpm_reference as R
 
-pytestmark = [pytest.mark.zone_a, pytest.mark.slow]
+pytestmark = pytest.mark.zone_a
+slow = pytest.mark.slow
 
 RAD, E, NU, G = 1.0, 1.0e7, 0.3, 10.0
 TARGET = C.c5_target(0.2, RAD, E, NU, G)
@@ -106,14 +122,58 @@ def _expect(name, key):
 BLOCK = 1000           # K-C5s block length (steps)
 TOL_P = 0.002          # K-C5s (i): |P/Pt(block end) - P/Pt(block start)|
 TOL_V = 1.0e-3         # K-C5s (ii): |v_cm,y| of the cylinder, m/s
+CAP = 3                # K-C5s: a run not settled by CAP x `steps` fails C5
+C5B_SPAN = 0.2         # C5b: every block end over this much simulated time is settled (s)
+C5B_CAP = 4            # C5b's own cap, x `steps`
+C5B_WALL = float(os.environ.get("LADRUNO_C5B_WALL", "7200"))     # C5b only: seconds of wall time
+READ = ("P_ratio", "a_ratio", "p0_ratio")
+
+
+def settle(prev, advance, steps, dt, c5b=True, wall=lambda: 0.0):
+    """K-C5s and C5b on one run. `prev` holds the measures at `steps` - BLOCK, `advance()` runs one block
+    and returns those at its end. The result is C5's: the measures of the first settled block end, or of
+    the last one inside CAP x `steps` with `settled` False. With `c5b` the run then goes on, and the
+    entry "c5b" holds the second reading (module docstring); it changes nothing in C5's."""
+    step, hist, out, first = steps - BLOCK, [], None, None
+    while True:
+        try:
+            cur = advance()
+        except Exception as exc:
+            if out is None:
+                raise
+            why = f"engine error after step {step}: {exc}"
+            break
+        step += BLOCK
+        settled = abs(cur["P_ratio"] - prev["P_ratio"]) < TOL_P and abs(cur["vcm_y"]) < TOL_V
+        prev = cur
+        hist.append((step, round(cur["P_ratio"], 5), round(cur["vcm_y"], 6)))
+        if out is None and (settled or step + BLOCK > CAP * steps):
+            out = dict(cur, settled=settled, settled_step=step if settled else None, last_step=step,
+                       blocks=list(hist))
+            if not c5b:
+                return out
+        first = (first or step) if settled else None
+        if first and (step - first) * dt >= C5B_SPAN * (1.0 - 1e-9):
+            out["c5b"] = dict(cur, held=True, window=(first, step), t=step * dt, blocks=hist)
+            return out
+        if step + BLOCK > C5B_CAP * steps:
+            why = f"no window of {C5B_SPAN} s by the cap {C5B_CAP} x steps"
+            break
+        if out is not None and wall() > C5B_WALL:
+            why = f"wall limit of {C5B_WALL:.0f} s"
+            break
+    out["c5b"] = {"held": False, "why": why, "blocks": hist}
+    return out
 
 
 def run_c5(name):
     """One deck through the documented commands, run to the quasi-static criterion K-C5s (module
     docstring): the deck's `steps`, then blocks of BLOCK steps until a block end is settled, at
-    most 3 x `steps`; the measures are those of the first settled block end's step."""
+    most 3 x `steps`; the measures are those of the first settled block end's step. The contact decks
+    then go on for C5b."""
     if name in _RUNS:
         return _RUNS[name]
+    t0 = time.monotonic()
     ops = T0._ops()
     H, c = T0._harness_case(name)
     for cmd, args in T0._ordered(H.setup_commands(c)):
@@ -166,23 +226,13 @@ def run_c5(name):
         return out
 
     # the deck's last BLOCK steps are the first block: measure at steps - BLOCK and at steps
-    ops.mpm("analyze", steps - BLOCK - 1, dt)
-    prev = measure_step()
-    step = steps - BLOCK
-    hist = []
-    while True:
+    def block():
         ops.mpm("analyze", BLOCK - 1, dt)
-        cur = measure_step()
-        step += BLOCK
-        dP = abs(cur["P_ratio"] - prev["P_ratio"])
-        hist.append((step, round(cur["P_ratio"], 5), round(cur["vcm_y"], 6)))
-        settled = dP < TOL_P and abs(cur["vcm_y"]) < TOL_V
-        if settled or step + BLOCK > 3 * steps:
-            break
-        prev = cur
-    out = dict(cur)
-    out.update(settled=settled, settled_step=step if settled else None, last_step=step,
-               blocks=hist)
+        return measure_step()
+
+    ops.mpm("analyze", steps - BLOCK - 1, dt)
+    out = settle(measure_step(), block, steps, dt, c5b=bool(rows), wall=lambda: time.monotonic() - t0)
+    out["wall_s"] = round(time.monotonic() - t0)
     print(name, out)
     _RUNS[name] = out
     return out
@@ -196,19 +246,55 @@ def _settled(name, r):
 def _gate(name):
     r = run_c5(name)
     _settled(name, r)
-    for key in ("P_ratio", "a_ratio", "p0_ratio"):
+    for key in READ:
         want, band = _expect(name, "c5_" + key)
         assert abs(r[key] - want) <= band, f"{name}: {key} = {r[key]:.4f}, band {band}"
     return r
 
 
+def test_settling_logic_of_c5_and_c5b():
+    """K-C5s and C5b on made-up block ends (P/Pt, v), no engine: `steps` 10 blocks, so C5's cap is block 30
+    and C5b's block 40; dt gives 0.04 s a block, so C5b's window has 6 block ends."""
+    def run(ends, **kw):
+        it = iter([(0.90, 0.0), *ends])
+        nxt = lambda: dict(zip(("P_ratio", "vcm_y"), next(it)))  # noqa: E731
+        return settle(nxt(), nxt, 10 * BLOCK, 4.0e-5, **kw)
+
+    # settles in two stages: C5 reads the first, C5b the end of the first 0.2 s without a break
+    two = [(0.95, -0.01), (0.964, -2e-3), (0.9645, -5e-4), (0.975, -4e-3)] + [(0.985 + 1e-4 * k, 0.0) for k in range(9)]
+    r = run(two)
+    assert (r["settled"], r["settled_step"], r["P_ratio"]) == (True, 12 * BLOCK, 0.9645)
+    assert r["blocks"][-1][0] == r["last_step"] == 12 * BLOCK
+    b = r["c5b"]                                             # block 14 moves by 0.01: the window is 15 to 20
+    assert (b["held"], b["window"], b["P_ratio"]) == (True, (15 * BLOCK, 20 * BLOCK), 0.985 + 6e-4)
+    only = run(two, c5b=False)
+    assert "c5b" not in only and only == {k: v for k, v in r.items() if k != "c5b"}
+    # a velocity above the limit at one block end breaks the window, P/Pt alone is not enough
+    slip = [(0.985, 0.0)] * 5 + [(0.985, 2e-3)] + [(0.985, 0.0)] * 8
+    assert run(slip)["c5b"]["window"] == (16 * BLOCK, 21 * BLOCK)
+    # never settled: C5 stops at its cap and fails, C5b at its own; a window after C5's cap does not help C5
+    never = [(0.95 - 0.05 * (k % 2), 0.0) for k in range(31)]
+    r = run(never)
+    assert not r["settled"] and r["settled_step"] is None and r["last_step"] == 30 * BLOCK
+    assert not r["c5b"]["held"] and r["c5b"]["blocks"][-1][0] == 40 * BLOCK
+    r = run(never[:21] + [(0.985, 0.0)] * 8)
+    assert not r["settled"] and r["last_step"] == 30 * BLOCK and r["c5b"]["window"] == (32 * BLOCK, 37 * BLOCK)
+    # the run ends early after C5's reading (here: no more block ends; the wall limit): C5 keeps its reading
+    for r in (run(two[:5]), run(two, wall=lambda: C5B_WALL + 1.0)):
+        assert r["settled_step"] == 12 * BLOCK and r["P_ratio"] == 0.9645 and not r["c5b"]["held"], r
+    with pytest.raises(StopIteration):                       # before it, the error is C5's
+        run(two[:2])
+
+
+@slow
 def test_c5_a8_reported():
     """Reported only: a/8 is the convergence baseline of the a/16 gate, no band."""
     r = run_c5("c5_hertz_a8")
     _settled("c5_hertz_a8", r)
-    assert all(np.isfinite(r[k]) for k in ("P_ratio", "a_ratio", "p0_ratio")), r
+    assert all(np.isfinite(r[k]) for k in READ), r
 
 
+@slow
 @A16
 def test_c5_a16():
     r8 = run_c5("c5_hertz_a8")
@@ -217,6 +303,21 @@ def test_c5_a16():
     assert abs(r16["p0_ratio"] - 1.0) < abs(r8["p0_ratio"] - 1.0)
 
 
+@slow
+@pytest.mark.parametrize("name", ["c5_hertz_a8", pytest.param("c5_hertz_a16", marks=A16)])
+def test_c5b_reported(name, record_property):
+    """C5's reading and C5b's side by side, each with its errors; no band and no verdict. The numbers are
+    printed and stored as properties in the junit file."""
+    r = run_c5(name)
+    for tag, q in (("C5", r), ("C5b", r["c5b"])):
+        row = ({k: round(q[k], 5) for k in READ} | {"err_" + k: round(abs(q[k] - 1.0), 5) for k in READ}
+               if q.get("settled", q.get("held")) else {"no reading": q.get("why", "not settled by K-C5s's cap")})
+        row["steps"] = q["window"] if "window" in q else q.get("settled_step")
+        print(f"\n{tag} {name}: {row}; last block ends {q['blocks'][-6:]}")
+        record_property(f"{tag} {name}", json.dumps(row))
+
+
+@slow
 @A16
 def test_c5_a16_bonded_control_reported():
     """Reported only (clarification A9): the particle-stress pressure of the bonded deck."""

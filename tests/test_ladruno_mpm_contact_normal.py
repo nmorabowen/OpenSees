@@ -14,6 +14,13 @@ commands; it skips with a reason while neither the build nor the source has the 
 
 The default run is one or two cases per row. The rest of each row (the full 48-case N1 matrix, the
 slopes at 1 s, h/2, 3D, the rolling disc) needs LADRUNO_MPM_GATES=1.
+
+Time of the default run: 65 s (2026-12-23, Windows workstation under load, the decks on the binary of the
+branch base, so without the closest-point search; 11 s of it is the oracle half). LADRUNO_MPM_GATES is the only
+switch: nothing here measures the clock, because a wall-clock assertion goes red on a busy machine. If the
+engine takes the default run past two minutes, mark these long_deck, in this order: the thread check's
+"tilted" (4.6 s), N1 (0.0, 2.0, 0.3, gimp) (2.8 s), N9 at rest with dt/2 (1.4 s), N13 "mixed" (1.3 s), N16
+(2.8 s), N9's slide (3.1 s). N1, N2, N5 and N12 keep a short deck: the mutants of N10 need them.
 """
 from __future__ import annotations
 

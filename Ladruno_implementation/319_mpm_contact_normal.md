@@ -1,7 +1,7 @@
 ---
 title: "WP-319 — MPM contact: the separating-direction normal"
 program: "#1075 (MPM); fixes #1330, informs #1224"
-status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code"
+status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule"
 ---
 
 # WP-319 — the contact normal
@@ -64,13 +64,30 @@ part of a row that Amendment 1 added. Slide is measured over the closed form of 
 | **N14 normal quality** *(new)* | Over the corrected nodes of N1, N2 and N5: largest angle to the true normal ≤ 10°, largest turn between two consecutive steps at a node ≤ 5°. |
 | **N15 fixed face** *(new)* | Two blocks with sides leaning 30° on a roller floor: the first corrected step is the one in which the sides meet, to two steps; every corrected normal at the floor is horizontal. |
 | **N16 frictionless disc** *(new)* | Thrown at 1 m/s along a level slab for 0.8 s: horizontal speed, total energy and `EdCum` within 2 % of their start values (for `EdCum`, of the starting kinetic energy). |
+| **C5b** *(reported, not a gate)* | A second reading of the C5 runs, defined below. It has no band and no verdict. |
 
 N12, N14, N15 and N16 got their bands **after** the numbers of section 5 existed, from the test author's own model and
 not from the engine. They guard against regressions; they are not predictions.
 
+**C5b, a second reading of C5.** C5 itself stays as registered: K-C5s, 2 % on P, 10 % on a and p0, and the convergence
+clause. The two misses that section 5 predicts are reported as misses if they occur. C5b was registered on 2026-12-23
+**after the test author's model numbers and before any engine number under the new rule**, so that the owner can compare
+the two readings.
+
+- The same run goes on until K-C5s has held at every block end over at least 0.2 s of simulated time, from the first to
+  the last of those block ends: 4 block ends at a/8 (0.24 s), 6 at a/16 (0.20 s). P, a and p0 are read at the last one.
+- The cap is 4 times the deck's steps (3.0 s). Without such a window by then, C5b says so and gives no reading. C5's own
+  cap stays at 3 times the steps.
+- For the convergence clause C5b gives the errors at a/8 and a/16, without a verdict.
+- An engine error after C5's reading, or the wall limit `LADRUNO_C5B_WALL` (default 7200 s), ends C5b with that reason and
+  does not change C5's result. The bonded control has no C5b.
+- No value is predicted. In the model's a/16 run the later stretch in which K-C5s held is 0.12 s long, shorter than the
+  window.
+
 Tests: `tests/test_ladruno_mpm_contact_normal.py` (decks in `tests/mpm_contact_normal_decks.py`),
 `tests/test_ladruno_mpm_contact_c0.py`. One short deck per row runs in Zone A; the full matrices need
-`LADRUNO_MPM_GATES=1`. On a binary without the rule the engine rows skip with the reason, and only while
+`LADRUNO_MPM_GATES=1`. The Zone A half takes 65 s (Windows workstation, base binary, so without the cost of the new rule);
+its docstring says which decks move first if it passes two minutes. On a binary without the rule the engine rows skip with the reason, and only while
 `SRC/Ladruno_mutation.h` does not yet define `LADRUNO_MUT_OLDNORMAL`. Once it does, a binary with 16 tallies fails.
 
 ## 4. Amendment 1 (2026-12-23, before any code)
@@ -154,8 +171,9 @@ and p0 within 10 % at a/16, and wants both errors at a/16 to be below those at a
   missing from P.
 - **Convergence, predicted miss at either reading.** The errors at a/16 (0.020 and 0.011) are larger than at a/8 (at
   most 0.006 and 0.005). All of them are far inside the 10 % band; the clause fails because a/8 is already close to exact.
-- The gate is not changed here. Whether K-C5s needs a second condition, and whether the convergence clause still makes
-  sense, is the owner's decision, to be taken before the engine's C5 numbers are read.
+- The gate is not changed, and a miss is reported as a miss. C5b (section 3) reads the same run a second time, when
+  K-C5s has held for 0.2 s. Whether K-C5s needs that condition, and whether the convergence clause still makes
+  sense, is the owner's decision.
 - **A record that did not reproduce.** #1220 reports the older rule at a/8 as settled at step 9375 with P 0.992 (another
   machine and compiler). The present engine binary on Windows, same deck and rule, gives P 1.028, a 1.021, p0 0.959 at
   that step with the cylinder still at 0.006 m/s; the model gives 1.033, 1.021, 0.959. The cause was not looked for. Run
@@ -180,11 +198,12 @@ Line numbers are those of the branch base. Do not read `tests/mpm_contact_refere
 | File | Change |
 |---|---|
 | `SRC/domain/pattern/ladrunoMPM/LadrunoMPMContact.h` | the normal (531–575) → A3.2 to A3.5; the extent and gap (506–530, 603–628) → A3.6; `d ≤ 1e-12 h` in the correction and in the second projection (791–813); A3.7 after the correction (630–650); the tallies (662–680) |
-| `…/LadrunoMPMCore.h` | `ContactTally` (1024): `Ed`, `nFbGradient`, `nFbCentroid`; `EdCum` and `nFallbackCum` beside `ctWCum`; `contactResetTallies` (1036); `contactQuery` (1046): 21 values; `MUT_C_OLDNORMAL = 13`, `MUT_C_NOFALLBACK = 14` (82) |
+| `…/LadrunoMPMCore.h` | `ContactTally` (1024): `Ed`, `nFbGradient`, `nFbCentroid`; `EdCum` and `nFallbackCum` beside `ctWCum`; `contactResetTallies` (1036); `contactQuery` (1046): 21 values; `MUT_C_OLDNORMAL = 26`, `MUT_C_NOFALLBACK = 27` (82) |
 | `…/LadrunoMPMPattern.cpp` | two `static_assert`s (65–85); the series (2223–2232) and their rows (2313–2319) |
-| `…/LadrunoMPMImplicit.cpp` | `MPM_PACK_VERSION` (1627) and its comment, `packState`, `unpackState`: append the five values last. #1325 reserves version 8, so take the next free version at merge time |
+| `…/LadrunoMPMImplicit.cpp` | `MPM_PACK_VERSION` (1627) and its comment, `packState`, `unpackState`: append the five values last. The pack is **version 11** for now: 8 to 10 are allocated to #1325, WP-320 and WP-318. The final number is settled at merge |
 | `…/OPS_LadrunoMPM.cpp` | the comments that say "16 contact tallies" (68, 431) |
-| `SRC/Ladruno_mutation.h` | `LADRUNO_MUT_OLDNORMAL 13`, `LADRUNO_MUT_NOFALLBACK 14`. The gate file looks for the first name |
+| `SRC/Ladruno_mutation.h` | `LADRUNO_MUT_OLDNORMAL 26`, `LADRUNO_MUT_NOFALLBACK 27`; 13 to 25 are allocated to #1325, WP-1435, WP-320 and WP-318. The gate file looks for the first name |
+| `SRC/interpreter/OpenSeesOutputCommands.cpp`, `SRC/tcl/commands.cpp` | the `modeName` tables of `ladrunoMutation` (1987–1989; 12036–12038). They are indexed by the code and end at 12, so 26 and 27 would print `?` and `mutation_gate.py --expect` would refuse the build. Every code from 13 to 25 needs an entry too (a string such as `"?"`, not a null pointer) |
 | `CMakeLists.txt` | the mode list, `STRINGS`, the `elseif` chain and the error text (246–290) |
 | `Ladruno_scripts/mutation_gate.py` | both modes in `paths_by_mode`, `must_kill` (OLDNORMAL: `test_ladruno_mpm_contact_normal::test_n1_`, `::test_n2_`, `::test_n5_`; NOFALLBACK: `::test_n12_`) and `min_score`, measured on the mutant builds |
 | `Ladruno_implementation/232_ladruno_mpm_guide.md` | the paragraphs of section 8 |
