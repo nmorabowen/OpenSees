@@ -3,7 +3,7 @@ title: "ADR 310 — AEM Stage 1: Domain-native explicit Mode A, 3D SO(3) inertia
 project: Ladruno
 author: gemini
 date: 2026-12-16
-revision: "v5 — corrects D5 3D roll wording and adds D6 (Issue #1429 -shearLocking G scaling & Round 20 P5 -gridShear 2G switch)"
+revision: "v6 — adds D7 (Round 20 P4a coupled tension-shear fracture softening with -gf and -gfII)"
 status: accepted (S1-1 in progress; C1–C2 settled for S1-2a; C3 settled for S1-3/S1-4)
 sources:
   - Ladruno_implementation/55_ladruno_contact_runtime_discovery_adr.md (ADR 55)
@@ -204,6 +204,32 @@ Both Domain-native Mode A (`LadrunoAEMInterface{2D,3D}`) and frozen Mode F (`Lad
    - **Mutual exclusion:** combining `-gridShear` with `-shearLocking` (or setting both bit 0 and bit 2 in Contract 1 `INTERFACES/FLAGS`) is refused loudly across all entry routes (`C1-IFACE` for files).
    - **Restart safety:** `LadrunoAEMInterface{2D,3D}::sendSelf/recvSelf` (ID size 12) serialize the original unscaled `mat_.G` and the `gridShear_` boolean separately so save/restore round-trips never double $G$ twice. A database saved by an earlier build (ID size 11) cannot be restored by this build (ID size 12); `recvSelf` fails with an error rather than silently misreading state.
    - **Effects:** friction limit remains exact $\mu N$ (stick stiffness $2G A / L$), cohesive strength remains $\tau_0$, elastic energy uses $1/(2G)$, and explicit `dt_cr` reflects $2G$: up to $\sim 29\%$ shorter on undamped square grids ($1 - 1/\sqrt{2}$), and up to $50\%$ shorter when stiffness-proportional damping is active (e.g., $36\%$ shorter on the golden 2D portal with `-stiffDamp 2e-5`); always query `criticalTimeStep` rather than rescaling an undamped estimate. Existing decks with neither `-gridShear` nor `-shearLocking` are byte-unchanged; 2D decks with `-shearLocking` change as described in item 1 above.
+
+---
+
+### D7 — Coupled Tension–Shear Fracture Softening (`-gf`, `-gfII`; Round 20 P4a)
+
+1. **Scope and bit-exact preservation:**
+   - Applies to concrete matrix springs with `-gf` (`MAT_CONCRETE` with `Gf > 0` in 2D; `MAT3D_CONCRETE` with `Gf > 0` in 3D, where $\mathbf{e}$, $\mathbf{s}$, and $\boldsymbol{\tau}$ are 2-vectors in the face plane).
+   - `-concrete` without `-gf` and `-gf` without `-concrete` (`MAT3D_GF_TENSILE`) are **unchanged by a single bit**.
+   - Existing Sargin compression, unloading, separation (`w_sep`/`eps_sep`), crushing cut, and post-cut contact remain unchanged. A spring counts as **closed** iff the compression law returns $\sigma < 0$; $\sigma = 0$ at negative strain (after crushing/unloading) is treated as **open** with $d_{n+} = 0$.
+2. **Constitutive law & consistent tangent (`p4a_law.py` parity):**
+   - Each spring stores three additional state variables $(k_0, \eta, x)$ alongside slip $\mathbf{s}$ (`gam_p` / `gam_p1, gam_p2`), with $h = e^{-x}$ the remaining share of cohesion $c_0 = \max(0, 1 - \mathrm{res})\tau_0$, $K_n = E/L$, and $K_s = G_s/L$ (where $G_s = c_f G$ includes `-gridShear` or `-shearLocking`).
+   - **Open ($\sigma \ge 0$):** $k = \sqrt{(K_n d_{n+}/f_t)^2 + (K_s \|\mathbf{e}\|/\tau_0)^2}$, $x \leftarrow \max(x, (k/k_0 - 1)/\eta)$, $g = h/(1 + \eta x)$, $\sigma = g K_n d_{n+}$, $\boldsymbol{\tau} = g K_s \mathbf{e}$. In pure tension this reduces to the Mode-I exponential law $\sigma(w) = f_t e^{-w/w_c}$ within rounding.
+   - **Closed ($\sigma < 0$):** $\mathrm{limit} = \tau_0(\mathrm{res} + (1 - \mathrm{res})h) + \mu|\sigma|$; when $\|\mathbf{t}_{\mathrm{trial}}\| > \mathrm{limit}$, $x$ increases by $(\|\mathbf{t}_{\mathrm{trial}}\| - \mathrm{limit})/(K_s w)$ with $w = G_{f\mathrm{II}}/f_t - c_0/(2 K_s)$, and $\boldsymbol{\tau}$ returns to the updated limit. Closing from an open committed step shifts $\mathbf{s} \leftarrow \mathbf{d}_s - g(\mathbf{d}_s - \mathbf{s})$ so $\boldsymbol{\tau}$ never jumps.
+   - **Consistent tangent:** exact non-symmetric consistent tangent is assembled in 2D and 3D, including opening–shear coupling ($\partial\sigma/\partial\gamma$, $\partial\boldsymbol{\tau}/\partial\varepsilon$), closing-step scaling $g$, and closed cohesion-softening + friction coupling, matching finite differences on all post-onset steps.
+   - **State consumers:** recoverable elastic energy (`interfaceElasticEnergy{,3D}`) matches $\psi = \tfrac{1}{2}g(K_n d_{n+}^2 + K_s\|\mathbf{e}\|^2)$ when cracked-open and $\tfrac{1}{2}(K_n d_n^2 + \|\boldsymbol{\tau}\|^2/K_s)$ when closed/uncracked; springs count as cracked from onset; `STATE_CODE` tests closed shear slip against the current limit including remaining cohesion $c_0 e^{-x}$. Uncracked `criticalTimeStep` is unchanged.
+3. **Optional `-gfII <GfII>` and Contract 1 `INTERFACES/GF_II`:**
+   - Added `-gfII <GfII>` to `LadrunoAEMInterface2D`, `LadrunoAEMInterface3D`, and both Mode-F `aem interface` commands (2D and 3D). Defaults to $G_f$; refused if not finite positive or if either `-concrete` or `-gf` is absent.
+   - Contract 1 (`<stem>.aem.h5`, `LadrunoAEMIO.cpp` & `tests/aem_contracts.py`): optional 1-D `<f8` dataset `INTERFACES/GF_II` of shape `(ni,)` paired with `INTERFACES/FLAGS` bit 3 (value `8`, allowed mask `0xF`). Older readers refuse unknown flag bits rather than ignoring `GF_II`. Setting bit 3 without `GF_II`, providing `GF_II` with no bit-3 face, setting bit 3 on a non-concrete or zero-$G_f$ face, or storing a non-finite/non-positive flagged value are all refused (`C1-IFACE`).
+4. **Build-time block-size guard (`longest()`):**
+   - Every build route (`LadrunoAEMInterface2D`, `LadrunoAEMInterface3D`, Mode-F 2D/3D `aem interface`, and Contract 1 `aem model -file`) refuses springs whose length $L$ meets or exceeds the minimum snap-back-free length over the full tension–shear envelope (`LadrunoAEM::p4aLongestSpringLength`, mirroring `p4a_law.py::longest()`), evaluated with $G_s$ after `-gridShear` or `-shearLocking`. The error message reports the limit $L_{\max}$ and the remedies (use smaller blocks, or supply a larger `-gfII`).
+5. **Serialization & changes for existing decks:**
+   - `LadrunoAEMInterface{2D,3D}::sendSelf/recvSelf` bump `ID` size from `12` to `13` (format version `2`) and serialize `GfII`, `k0`, `eta`, and `x` so restarts mid-softening continue identically.
+   - **What changes for existing decks:**
+     1. With `-gf`, concrete shear cracks now soften and dissipate $G_f$ (or $G_{f\mathrm{II}}$) instead of losing all shear cohesion at onset; pure tension differs only by floating-point rounding.
+     2. Long concrete springs with `-gf` that passed the old Mode-I bound $L < 2 E G_f / f_t^2$ may now be refused by the stricter coupled tension–shear bound (e.g. $L < 2 G_s G_{f\mathrm{II}} / (f_t \tau_0)$ in pure shear); remedy with smaller blocks or `-gfII`.
+     3. Databases saved by earlier builds (ID size 11 or 12) cannot be restored and fail with an explicit error rather than silently misreading state.
 
 ---
 
