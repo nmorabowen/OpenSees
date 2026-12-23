@@ -1,7 +1,7 @@
 ---
 title: "WP-320 — MPM: soil that opens remembers the gap"
 program: "#1075 (MPM); #1339"
-status: "brief and gates registered 2026-12-23; Amendment 1 of the same day; both before any code"
+status: "brief and gates registered 2026-12-23; Amendment 1 of the same day, both before any code; Amendment 2 after the first build"
 ---
 
 # WP-320 — memory of the opening
@@ -55,6 +55,122 @@ led to these changes. No C++ of this work package exists yet. No registered band
 | a = 1, two runs | 1.010, 1.013 | the same range |
 | a = 2 | 1.032 | the same range |
 | a = 3, two runs | 1.039, 1.053 | the same range |
+
+## Amendment 2 (2026-12-23, after the first build)
+
+The C++ exists. No law, formula or band was changed after it was built. Two registered rows are missed.
+
+**1. O5 misses at a = 3.** The total volume ends at 1.0522 V₀, and the registered band is 1.05. The test stays red.
+The solid volume of the same run is 0.99997 V₀, so the extra volume is gaps between loose particles and not soil.
+Amendment 1 expected this miss by chance. It is a miss all the same.
+
+**2. O6 misses.** The false effective pressure of the undrained column falls by 9.2 % on route S (26.76 to 24.28 kPa) and
+by 8.3 % on route E (24.78 to 22.71 kPa). The registered fall is 80 %. The test is a strict expected failure.
+
+Both wait for the owner (§13).
+
+### The measured numbers
+
+Binary: commit 54ab50de7, Windows, MSVC. The author of the tests ran every row except the three marked *read*, which
+come from the runs of the author of the C++. The later commits of this amendment change only tests, the mutation gate's lists
+and this file.
+
+| Row | Band | Measured | |
+|---|---|---|---|
+| O1, O2: every step against the oracle, 53 cases, 887 steps, modes F and A | stress 1e-8, gap 1e-12, fraction 1e-6, same kind | stress 1.0e-10, gap 9.8e-15, fraction 3.0e-11, no step of a wrong kind | pass |
+| O1: pressure on return | 1 % | 0.20 % (`V1D` in plane strain, its own dilation) | pass |
+| O1: cohesive dilative cone in plane strain | oracle only | 20.09 kPa, as in §9 | reported |
+| O2: stress while open against (T₀/3) **1** | against the oracle | equal to the last bit | pass |
+| O3: `closed` against `off`, modes F and A | 1e-10 | 0 in stress and in volume | pass |
+| O4: geostatic column, modes F and A | 1e-12 | 0 | pass |
+| O4: V3 footing (`LadrunoJ2`), 4 and 8 cells | 1e-12 | 0 in the load curve and in the particle state | pass |
+| O4: soil gates of HS and SANISAND with `off` | no change | no failure (*read*) | pass |
+| O5: a = 0.5, R₀/8: total and solid volume over V₀ | ±5 %, ±0.2 % | 1.0212, 0.99999 | pass |
+| O5: a = 1, R₀/8 | the same | 1.0139, 0.99998 | pass |
+| O5: a = 2, R₀/8 | the same | 1.0333, 0.99997 | pass |
+| **O5: a = 3, R₀/8** | the same | **1.0522**, 0.99997 | **miss** |
+| O5: a = 1, R₀/16 | the same | 1.0064, 0.99998 | pass |
+| O5: a = 6, R₀/8 | total reported, solid ±0.2 % | 1.0596, 0.99996 | reported, pass |
+| **O6: fall of the mean p′ at 0.4 s** | at least 80 % | **9.2 %** (S), **8.3 %** (E) | **miss** |
+| O6a: p′ against the squeezed volume | 5 % | 1.4 % (S), 1.3 % (E) | pass |
+| O6b: held column: p against 14.7 kPa; p′ over it | 2 %, 1 % | −0.67 % (S), −0.73 % (E); 0.39 % (S and E) | pass |
+| O7: element tangent of the closing elements | 1e-6 | 5.0e-9 (11 closing and 5 open of 16) | pass |
+| O7: stiffness by finite difference of the open elements | 0 (1e-12) | 0 | pass |
+| O7: smallest ‖K‖ over ‖K_e‖ of the closing elements | 1 % | 87 % | pass |
+| O7: closing tangent of the material, elastic and on the cone | 1e-6 | 1.1e-11 and 3.9e-12 | pass |
+| O7: open tangent against 1e-3 C_e | 1e-9 | 1.9e-19 | pass |
+| O8: restart in modes F, A and matrix-free; 1, 2 and 4 threads | same bits | same bits | pass |
+| O8: a version-7 pack; version 7 asked for under `closed`; version 8 | §7 | restores as `off`; version 9 written with the warning; refused | pass |
+| O9: mutants | see below | every test on the two lists goes red | pass |
+| O10: throughput with `off` against the base binary | regression rows | −3.1 to +4.3 %, about the spread of repeated runs (*read*) | reported |
+| O10: throughput with `closed` | reported | −0.9 to −5.9 %; a block that is all open +183 % (*read*) | reported |
+| O11: in flight: V, open particles, largest gap, solid volume | 1.015, 16, 0.03, 0.1 % | 1.022 to 1.056, 32 to 128, 0.078 to 0.43, 0.004 % | pass |
+| O11: at the end, solid volume | 0.2 % | 0.07 % | pass |
+| O11: at the end, mode F: V and height | 0.5 %, 5 mm | 0.9996 (ρ̄ > 0: 1.0007; F-bar: 1.0012; contact: 1.0005), 1.5 mm | pass |
+| O11: at the end, mode A assembled | 0.995 to 1.02, 10 mm | 1.0075 (F-bar: 1.0119), 7.0 mm | pass |
+| O11: at the end, mode A matrix-free | the same | 1.0075 (ρ̄ > 0: 1.0093), 5.0 mm | pass |
+| O12: net work of a pure cycle over p₀ g (oracle) | 1e-9 | 3.5e-14; with today's law 1.5 to 252 | pass |
+| O13: critical step at J = 2 over its first value | 1e-5 | `closed` 0.999997, `off` 1/√2 to 1e-15 | pass |
+| O14: refusals, messages, order, reset, symmetric solver, classic Tcl | §2 | as written | pass |
+
+In the four test files all 94 fast tests pass. Of the 10 long ones 7 pass, one fails (O5 at a = 3) and two are the expected
+failures of O6.
+
+### Corrections to the tests
+
+1. **The tangent in plane strain.** The harness read `ladrunoTangent` as 3 × 3 matrices. The response always has 36 values
+   per particle, the 3D matrix. `test_one_point_cases` failed for that reason alone. It now keeps the rows and columns
+   11, 22, 12. The law was right: read that way, every closing tangent agrees with the oracle to 1e-11.
+2. **No case closed on the cone.** Kind 5 was only in the oracle's own random test. Six paths `cone_*` were added, in 3D and
+   plane strain, with ρ̄ = 0 and ρ̄ > 0. Each closes on the cone three times, with θ from 0.09 to 0.91. The 47 older cases
+   keep their numbers. A new test asks for every kind from 0 to 5, in 3D and in plane strain, without and with dilation.
+3. **Pack version 8.** A new test shows that `mpm debug packVersion 8` is refused and that a pack with that number does not
+   restore.
+4. **O7 on the elements.** The mutant `GAPFORGET` passed this row, because its elements started closed and the row never asked.
+   The row now asks for committed gaps first.
+
+### A limit: tension from an elastic stage stays
+
+An elastic stage has no cut-off, so it can stretch a point beyond the apex. When the stage goes to 2, that point enters with
+u > 0. The formula of 3.3 then gives α = 0, and the gap takes only the volume strain of the entry step. The volume strain
+the point already had beyond the apex becomes plastic, and the soil keeps it.
+
+Measured with K = 1e4 kPa: a volume strain of 1e-3 in stage 0, then an opening in stage 2, then back to the volume of 19 kPa.
+The pressure is 28.76 kPa instead of 19. That is K times the strain beyond the apex. A point stretched by 1e-5, which is less
+than the apex strain of 2.4e-5, comes back at 19.00 kPa.
+`test_reported_tension_from_an_elastic_stage_stays` prints this number and does not gate it. A geostatic stage in compression
+does not meet the limit.
+
+### Numbers that are now settled
+
+- The restart pack has version 9. Version 8 stays reserved for #1325.
+- The mutant codes are 19 (`GAPFORGET`) and 20 (`OPENDILATE`). 13 to 18 are reserved by other work.
+
+### O9: the mutants
+
+Both were built and run against `test_ladruno_mpm_opening_gates.py`: 47 tests pass on the sound binary and the Tcl deck is
+skipped, because a mutant build has no `OpenSees.exe`.
+
+| Mutant | Killed | Floor | Red rows, and by how much |
+|---|---|---|---|
+| `GAPFORGET` | 22 of 47 (0.468) | 0.44 | O1 and O2 (stress wrong by up to 510 p₀), O6a (365 % on S, 215 % on E, against 5 %), O7, O8 restart and threads, all eight bounces of O11 (V 1.046 to 1.057 V₀), O13 (0.707) |
+| `OPENDILATE` | 6 of 47 (0.128) | 0.12 | O1 and O2 of the dilative materials (up to 113 p₀), O7 (0.21 against 1e-6), O11 with ρ̄ > 0 in mode F (V 1.031 V₀) and matrix-free (1.047 V₀) |
+
+What survives, and why:
+
+- `GAPFORGET`, 25 tests. Twelve are refusals and the switch. Four never open a point: O3 and O4. The two of O6b open a
+  little: the mutant moves the pore pressure by 0.2 % and p′ from 0.39 % to 0.51 %, inside both bands. Seven compare the
+  binary with itself or run with `off`.
+- `OPENDILATE`, 41 tests. It acts only where ρ̄ > 0 and an open point has shear. So the bounces with ρ̄ = 0, O6a and O13
+  cannot see it, and the restart and thread rows compare the binary with itself. The rest are the 25 above.
+
+§10 says that `GAPFORGET` misses O6a by 137 %. On the C++ it is 365 % and 215 %. The lists of §10 grew: `GAPFORGET` must also kill
+O7 on the elements and O13, and `OPENDILATE` must also kill O1, O7 on the elements and the matrix-free dilative bounce.
+
+O5 needs the long file, which the mutation gate does not run, so it is not on the list. It was run by hand on `GAPFORGET`, and
+all four runs at R₀/8 go red: 1.041, 1.108 and 1.167 V₀ at a = 0.5, 1 and 2, for the total and the solid volume alike, and at
+a = 3 a particle leaves the grid at 4.19 s. At a = 0.5 the total volume alone would pass its band. Only the solid volume shows the defect
+there.
 
 ## 1. The choice: the material holds the gap
 
