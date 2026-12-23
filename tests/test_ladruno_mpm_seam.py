@@ -236,7 +236,8 @@ def _run(ops, name, tmp_path=None, **kw):
 @pytest.mark.parametrize("layout", ["BAR", "CROSSING"])
 def test_n0_coupled_steps_against_the_oracle(layout, enforce):
     """N0 (ii), after every step at rel 1e-12: particles, FE displacements, and the tie's support,
-    weights, slip, traction and multiplier. In CROSSING the tied node crosses x = 3 and comes
+    weights, slip, traction and multiplier (in BAR, whose K is `-k auto`, the last three may also
+    lie within the plan's round-off floor, 0b). In CROSSING the tied node crosses x = 3 and comes
     back, with a slip 1e-2 h: a wrong commit order, a lost slip, a stale support or a g0 not
     re-captured moves the state by 1e-2 or more (`mpm_seam_reference --selftest` shows it)."""
     e = D.carry_eval(_run(_ops(), "carry", layout=layout, enforce=enforce))
@@ -290,7 +291,7 @@ def test_k_auto_example_f():
     _deck(ops, basis="linear")
     ops.mpm("seam", "s", "-nodes", FE)
     t = _parse_check(_as_list(ops.mpm("debug", "seamCheck", SCALE)))[0]
-    assert abs(t["K"] - 1.6e6) <= 1e-9 * 1.6e6, t["K"]
+    assert abs(t["K"] - 1.6e6) <= 1e-12 * 1.6e6, t["K"]
 
 
 # ---------------------------------------------------------------------------- N1
@@ -617,26 +618,30 @@ def test_n9_al_in_implicit(capfd):
 
 RAW = {
     # x_fe above a soil layer with its top at y = 1 -> (raw weight sum, what the step does)
-    "off_0.60": ((1.5, 1.6), 0.4, "refused"),
-    "off_0.10": ((1.5, 1.1), 0.9, "warned"),
-    "off_0.04": ((1.5, 1.04), 0.96, "silent"),
+    "0.6": ((1.5, 1.6), 0.4, "refused"),        # the key: how far outside the particles, in h
+    "0.1": ((1.5, 1.1), 0.9, "warned"),
+    "0.04": ((1.5, 1.04), 0.96, "silent"),
 }
 
 
-@pytest.mark.parametrize("why", sorted(RAW))
-def test_n9_raw_weight_sum(why, capfd):
+@pytest.mark.parametrize("off", sorted(RAW))
+def test_n9_raw_weight_sum(off, capfd):
     """§13.2, §13.4: a node off the soil keeps only part of its weight on massive grid nodes.
     Below 0.5 and more than 0.25 h away the step is refused and changes nothing; below 0.95 and
-    more than 0.05 h away it runs with one warning; otherwise it is silent."""
+    more than 0.05 h away it runs with one warning in three steps; otherwise it is silent. Both
+    messages name the seam, the node, the step, x, the sum and the distance."""
     ops = _ops()
-    x, raw, does = RAW[why]
+    x, raw, does = RAW[off]
+    at = "(x = (%.17g, %.17g)" % x
     _deck(ops, boxes=((0.0, 0.0, 3.0, 1.0),), fe=x)
     ops.mpm("fix", "ymin", "xy")
     ops.mpm("seam", "s", "-nodes", FE, "-k", 1000.0)
     _analysis(ops)
     if does == "refused":
-        err = _refused(ops, capfd, "step refused, nothing changed", "analyze", 1, 0.01)
-        assert "seam 's' node 100" in err and "step 1" in err
+        err = _refused(ops, capfd, f"seam 's' node 100 lies {off} h outside the particles at step 1 {at}): its"
+                       f" raw weight sum is {raw} (below 0.5), and the tie would hold it at full strength",
+                       "analyze", 1, 0.01)
+        assert "step refused, nothing changed" in err and "WARNING" not in err
         assert _as_list(ops.mpm("debug", "seam"))[5] == 1.0
         assert _as_list(ops.mpm("info", "acceptedSteps"))[0] == 0.0
         return
@@ -644,8 +649,11 @@ def test_n9_raw_weight_sum(why, capfd):
     ops.mpm("analyze", 1, 0.01)
     ops.mpm("analyze", 2, 0.01)
     err = capfd.readouterr().err
-    named = [ln for ln in err.splitlines() if "WARNING" in ln and "seam" in ln and "100" in ln]
-    assert len(named) == (1 if does == "warned" else 0), err
+    assert err.count("WARNING") == (1 if does == "warned" else 0), err
+    if does == "warned":
+        assert (f"WARNING mpm seam 's' -- node 100 keeps a raw weight sum of {raw} at step 1 {at}, {off} h outside"
+                " the particles), yet the tie holds it at full strength") in err, err
+        assert "1 such node(s) in this row; said once per seam and epoch" in err, err
     t = _as_list(ops.mpm("debug", "seam"))
     assert len(t) == 20 and abs(t[19] - raw) <= 1e-12, t
 
@@ -670,14 +678,14 @@ def test_n9_raw_weight_sum_on_the_surface(capfd):
     _analysis(ops)
     capfd.readouterr()
     ops.mpm("analyze", 1, 0.01)
-    err = capfd.readouterr().err
-    assert not [ln for ln in err.splitlines() if "WARNING" in ln and "seam" in ln], err
+    assert "WARNING" not in capfd.readouterr().err
     t = _as_list(ops.mpm("debug", "seam"))
     assert len(t) == 21 and abs(t[19] - 1.0) <= 1e-12 and abs(t[20] - 0.73) <= 1e-12, t
 
 
 def test_mpm_reset_warns_about_displaced_fe_nodes(capfd):
-    """§13.6: one warning, and only when an FE node was left displaced."""
+    """§13.6: one warning, only when an FE node was left displaced. It counts the FE nodes, names
+    the first and says what to run."""
     ops = _ops()
     _deck(ops)
     ops.mpm("fix", "ymin", "xy")
@@ -692,7 +700,10 @@ def test_mpm_reset_warns_about_displaced_fe_nodes(capfd):
     capfd.readouterr()
     ops.mpm("reset")
     err = capfd.readouterr().err
-    assert err.count("WARNING") == 1 and "reset" in err and "FE node" in err, err
+    assert err.count("WARNING") == 1, err
+    assert ("WARNING mpm reset -- the particles and the seam ties are reset, the finite element side is NOT:"
+            " 1 FE node(s) keep their displacement (first: node 100) and the FE elements their history. Run"
+            " `reset` after `mpm reset`") in err, err
 
 
 def test_n9_pack_version_with_rows(capfd):
