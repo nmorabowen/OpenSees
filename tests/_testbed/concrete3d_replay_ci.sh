@@ -6,7 +6,8 @@
 #
 # The committed libmmt records (concrete3d_replay_records.txt) were written by the Windows pyd and replay bit-exactly
 # only under Intel's libmmt (concrete3d_replay_libmmt.bat). The glibc fixture is concrete3d_replay_records.linux-glibc.txt,
-# and the job runs on a pinned image (ubuntu-24.04 in ladruno.yml). The libm tag is linux-glibc-<version from
+# and the job runs in a container pinned by digest (ladruno.yml, #1135: the ubuntu-24.04 runner label alone floats
+# its glibc; the digest bump + re-record procedure is in the job's comment). The libm tag is linux-glibc-<version from
 # `ldd --version`>: it is compiled in, stamped into every recording's #@ line, and compared by the libm guard, so a
 # glibc update on the image reads as a LIBM MISMATCH (exit 2), never as a kernel change. `check` also compares the
 # fixture's #@ kernel-blob with this tree's kernel header blob, so any kernel edit needs a re-record.
@@ -37,6 +38,9 @@ fix="$here/concrete3d_replay_records.txt"
 glibc_fix="$here/concrete3d_replay_records.linux-glibc.txt"
 kernel="SRC/material/nD/LadrunoConcrete3DKernel.h"
 blob="$(git -C "$repo" hash-object "$repo/$kernel")"
+# The blob is the kernel header ALONE. Since WP-264 the kernel also includes SRC/material/nD/LadrunoDual.h, which is
+# on the byte-exact surface too, but is not in the blob (hashing both would change the recorded value): a LadrunoDual.h
+# change is caught only if it moves a compared value. Quirk WP-264-replay-r-records-move-with-tangent.
 
 # e.g. "ldd (Ubuntu GLIBC 2.39-0ubuntu8.4) 2.39" -> 2.39-0ubuntu8.4 (the distro build, not just the upstream version)
 ldd1="$(ldd --version | sed -n 1p)"
@@ -48,7 +52,8 @@ echo "libm tag $tag (from: $ldd1)"
 
 # build <exe> <include root>: the testbed against <root>/SRC/material/nD/LadrunoConcrete3DKernel.h
 # (-pthread: `contract` runs its rows on worker threads)
-build() { g++ -std=c++17 -O2 -pthread -DC3D_REPLAY_LIBM="\"$tag\"" -I "$2" "$here/concrete3d_replay.cpp" -o "$1"; }
+# The second -I: the kernel header includes "LadrunoDual.h" (WP-264), which a mutant root (one header copied) lacks.
+build() { g++ -std=c++17 -O2 -pthread -DC3D_REPLAY_LIBM="\"$tag\"" -I "$2" -I "$repo/SRC/material/nD" "$here/concrete3d_replay.cpp" -o "$1"; }
 exe="$out/concrete3d_replay"
 
 if [ "$contract" = 1 ]; then
@@ -166,12 +171,15 @@ set +e; blob_tie "$out/blob_tie_mut.txt" > "$out/blob_tie_mut.log" 2>&1; rc=$?; 
 echo "blob-tie mutant: exit $rc: $(head -1 "$out/blob_tie_mut.log")"
 [ "$rc" -eq 1 ] && grep -q "^ERROR: the libmmt fixture is recorded on kernel-blob=$other, this tree's kernel is $blob" "$out/blob_tie_mut.log" \
   || { echo "ERROR: the blob tie did not fire on a fixture recorded on another kernel blob (exit $rc)"; exit 1; }
-mutants "$glibc_fix" "$exe" inputs-match MUT "$fix" <<'MUTANTS'
-rec_drop|/^K /{n++} n!=2|1|INPUTS DIFFER: 27 records vs 28
+# The record count comes from the libmmt fixture (@NREC@, @NREC1@ = one fewer), so appending a record needs no edit here.
+nrec="$(grep -c '^K ' "$fix")"
+mutants "$glibc_fix" "$exe" inputs-match MUT "$fix" < <(sed "s/@NREC1@/$((nrec - 1))/g; s/@NREC@/$nrec/g" <<'MUTANTS'
+rec_drop|/^K /{n++} n!=2|1|INPUTS DIFFER: @NREC1@ records vs @NREC@
 S_edit|!d && /^S /{$2=sprintf("%.17g", $2*1.25); d=1} 1|1|INPUTS DIFFER at record 0 (seq=380): S line
 K_ele_edit|!d && /^K /{sub(/ ele=[0-9]+/, "&0"); d=1} 1|1|INPUTS DIFFER at record 0 (seq=380): K ele=
-T2_R_exempt|!d && /^T /{$4="0.5"; d=1} 1|0|INPUTS MATCH: 28 records
+T2_R_exempt|!d && /^T /{$4="0.5"; d=1} 1|0|INPUTS MATCH: @NREC@ records
 MUTANTS
+)
 
 echo "== compare guard: an output corrupted in the glibc fixture must be caught (on this libm's own records, after the gate)"
 mutants "$glibc_fix" "$exe" check MUT --kernel-blob "$blob" <<'MUTANTS'

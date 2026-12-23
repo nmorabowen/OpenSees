@@ -111,9 +111,10 @@ def _truss_reduction_history(peaks, de):
     return out
 
 
-def test_reduction_readout_is_bounded_where_bare_stress_crosses_zero():
-    # sigma/sigma_bare divides by a stress that passes through zero while a raise is held,
-    # so the raw ratio is a large number with no meaning. The fine step lands close to zero.
+def test_reduction_readout_stays_in_unit_interval():
+    # WP-1423: the readout IS the state sigma = r*sigma_bare, so it is bounded where the bare
+    # stress passes through zero. As a quotient of an additive raise it reached 25251 there
+    # (WP-219 hid that by reporting 1 below 1 % of fy). The fine step lands close to zero.
     hist = _truss_reduction_history([-0.02, 0.01], 1.0e-6)
-    assert max(abs(r) for r in hist) < 250.0
+    assert all(0.0 <= r <= 1.0 for r in hist)
     assert any(abs(r - 1.0) > 0.01 for r in hist)   # the readout still reports buckling

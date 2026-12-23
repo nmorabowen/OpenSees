@@ -75,6 +75,8 @@ target_sources(OPS_Material
     LadrunoNorSandPlaneStrain.cpp
     LadrunoRCConcrete.cpp
     LadrunoRCFiniteStrain.cpp
+    LadrunoUniaxialFiber.cpp
+    LadrunoMCFTStrip.cpp
     LadrunoConcrete3D.cpp
     LadrunoHS.cpp
     IncrementalElasticIsotropicThreeDimensional.cpp
@@ -173,8 +175,16 @@ target_sources(OPS_Material
     LadrunoNorSandPlaneStrain.h
     LadrunoNorSandKernel.h
     LadrunoElasticStrainProvider.h
+    # Ladruno WP-272: the extracted IntScheme-1 kernel (header-only)
+    LadrunoSANISANDKernel.h
+    LadrunoSANISANDKernelGlue.h
+    LadrunoSANISANDKernelTypes.h    # Ladruno WP-279: Params + DualRecord (header-only)
+    LadrunoSANISANDSasMEKernel.h    # Ladruno WP-286: the SAS-ME dual replay (header-only)
     LadrunoRCConcrete.h
     LadrunoRCFiniteStrain.h
+    LadrunoUniaxialFiber.h
+    LadrunoMCFTStrip.h
+    LadrunoMCFTKernel.h
     LadrunoRCKernel.h
     LadrunoHardening.h
     LadrunoConcrete3D.h

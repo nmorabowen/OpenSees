@@ -58,7 +58,11 @@
 #include <LoadPattern.h>
 #include <LoadPatternIter.h>
 #include <LadrunoPorousOverlay.h>
+#include <LadrunoAEMExplicitCFL.h>
+#include <LadrunoAEMInterface2D.h>
+#include <LadrunoAEMInterface3D.h>
 #include <classTags.h>
+#include <unordered_map>
 #include <vector>
 
 #include <cmath>
@@ -117,41 +121,100 @@ extern "C" int dsygvx_(int *ITYPE, char *JOBZ, char *RANGE, char *UPLO,
 // discard near-singular eigenpairs.
 static double maxGeneralizedEigenvalue(int n, double *K_data, double *M_data)
 {
+    // Ladruno (Round 20 P1): drop completely decoupled passenger DOFs where
+    // M(i,i) == 0 and both row i and column i of K are identically zero (e.g.
+    // rotational DOFs on a Truss hosted on 3-DOF/6-DOF AEM nodes). Removing
+    // 0*v_i = lambda*0*v_i rows/columns is algebraically exact, prevents
+    // singular-pencil breakdown in DGGEV, and unlocks the faster/exact DSYGVX
+    // path whenever the active subblock has positive diagonal mass.
+    std::vector<int> activeIdx;
+    activeIdx.reserve(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        bool keep = (M_data[i * n + i] != 0.0);
+        if (!keep) {
+            for (int j = 0; j < n; ++j) {
+                if (K_data[j * n + i] != 0.0 || K_data[i * n + j] != 0.0) {
+                    keep = true;
+                    break;
+                }
+            }
+        }
+        if (keep) {
+            activeIdx.push_back(i);
+        }
+    }
+    const int nAct = static_cast<int>(activeIdx.size());
+    if (nAct == 0)
+        return -1.0;
+
+    std::vector<double> kSubBuf, mSubBuf;
+    double *K_use = K_data;
+    double *M_use = M_data;
+    int nUse = n;
+    if (nAct < n) {
+        kSubBuf.assign(static_cast<size_t>(nAct * nAct), 0.0);
+        mSubBuf.assign(static_cast<size_t>(nAct * nAct), 0.0);
+        for (int cj = 0; cj < nAct; ++cj) {
+            const int j = activeIdx[static_cast<size_t>(cj)];
+            for (int ci = 0; ci < nAct; ++ci) {
+                const int i = activeIdx[static_cast<size_t>(ci)];
+                kSubBuf[static_cast<size_t>(cj * nAct + ci)] = K_data[j * n + i];
+                mSubBuf[static_cast<size_t>(cj * nAct + ci)] = M_data[j * n + i];
+            }
+        }
+        K_use = kSubBuf.data();
+        M_use = mSubBuf.data();
+        nUse = nAct;
+    }
+
     // --- attempt 1: DSYGVX (needs M positive definite) --------------------
-    // DSYGVX overwrites its A/B arguments, so work on copies; K_data/M_data
-    // stay intact for the DGGEV fallback. With RANGE='I' and IL=IU=n we ask
-    // only for the largest of the n ascending eigenvalues.
+    // DSYGVX overwrites its A/B arguments, so work on copies; K_use/M_use
+    // stay intact for the DGGEV fallback. With RANGE='I' and IL=IU=nUse we ask
+    // only for the largest of the nUse ascending eigenvalues.
     bool mPositive = true;
-    for (int i = 0; i < n; ++i)
-        if (M_data[i * n + i] <= 0.0) { mPositive = false; break; }
+    bool anyPositive = false;
+    for (int i = 0; i < nUse; ++i) {
+        const double mii = M_use[i * nUse + i];
+        if (mii <= 0.0) mPositive = false;
+        if (mii > 0.0)  anyPositive = true;
+    }
+    // Ladruno (WP-260b / ADR-67 P1.2'): massless / non-positive-mass short-circuit.
+    // For exact zero mass (e.g. zeroLength interface/contact springs), M has no
+    // inertia so DGGEV yields beta == 0 for every eigenpair and returns -1 (G-BYTE).
+    // If all mdiag <= 0 with some negative (e.g. row-sum lumping) and an indefinite
+    // tangent K, DGGEV could previously return a spurious positive eigenvalue; skipping
+    // an element with no positive lumped inertia is intentional (all callers treat <= 0
+    // as skip).
+    if (!anyPositive)
+        return -1.0;
 
     if (mPositive) {
-        double *A = new double[n * n];
-        double *B = new double[n * n];
-        double *w = new double[n];        // found eigenvalues (need w[0] only)
-        double *z = new double[n];        // eigenvectors not requested (jobz='N')
-        int    *iwork = new int[5 * n];
-        int    *ifail = new int[n];
-        for (int k = 0; k < n * n; ++k) { A[k] = K_data[k]; B[k] = M_data[k]; }
+        double *A = new double[nUse * nUse];
+        double *B = new double[nUse * nUse];
+        double *w = new double[nUse];        // found eigenvalues (need w[0] only)
+        double *z = new double[nUse];        // eigenvectors not requested (jobz='N')
+        int    *iwork = new int[5 * nUse];
+        int    *ifail = new int[nUse];
+        for (int k = 0; k < nUse * nUse; ++k) { A[k] = K_use[k]; B[k] = M_use[k]; }
 
         int itype = 1;      // A x = lambda B x
         char jobz = 'N';    // eigenvalues only
         char range = 'I';   // eigenvalues selected by index
         char uplo = 'U';
-        int lda = n, ldb = n, ldz = n;
-        int il = n, iu = n; // largest eigenvalue only (1-based, ascending)
+        int lda = nUse, ldb = nUse, ldz = nUse;
+        int il = nUse, iu = nUse; // largest eigenvalue only (1-based, ascending)
         double vl = 0.0, vu = 0.0;  // unused when range = 'I'
         double abstol = 0.0;        // use default tolerance
         int m = 0, info = 0;
 
         int lwork = -1; double wkopt = 0.0;
-        LAPACK_DSYGVX(&itype, &jobz, &range, &uplo, &n, A, &lda, B, &ldb,
+        LAPACK_DSYGVX(&itype, &jobz, &range, &uplo, &nUse, A, &lda, B, &ldb,
                       &vl, &vu, &il, &iu, &abstol, &m, w, z, &ldz,
                       &wkopt, &lwork, iwork, ifail, &info);
-        lwork = (info == 0) ? (int)wkopt : (8 * n);
-        if (lwork < 8 * n) lwork = 8 * n;
+        lwork = (info == 0) ? (int)wkopt : (8 * nUse);
+        if (lwork < 8 * nUse) lwork = 8 * nUse;
         double *work = new double[lwork];
-        LAPACK_DSYGVX(&itype, &jobz, &range, &uplo, &n, A, &lda, B, &ldb,
+        LAPACK_DSYGVX(&itype, &jobz, &range, &uplo, &nUse, A, &lda, B, &ldb,
                       &vl, &vu, &il, &iu, &abstol, &m, w, z, &ldz,
                       work, &lwork, iwork, ifail, &info);
 
@@ -170,24 +233,24 @@ static double maxGeneralizedEigenvalue(int n, double *K_data, double *M_data)
     }
 
     // --- attempt 2: DGGEV (general, robust to indefinite/singular M) ------
-    double *A = new double[n * n];
-    double *B = new double[n * n];
-    for (int k = 0; k < n * n; ++k) { A[k] = K_data[k]; B[k] = M_data[k]; }
+    double *A = new double[nUse * nUse];
+    double *B = new double[nUse * nUse];
+    for (int k = 0; k < nUse * nUse; ++k) { A[k] = K_use[k]; B[k] = M_use[k]; }
 
-    double *alphar = new double[n];
-    double *alphai = new double[n];
-    double *beta   = new double[n];
+    double *alphar = new double[nUse];
+    double *alphai = new double[nUse];
+    double *beta   = new double[nUse];
     double *vl = nullptr, *vr = nullptr;
     char jobvl = 'N', jobvr = 'N';
-    int lda = n, ldb = n, info = 0;
+    int lda = nUse, ldb = nUse, info = 0;
 
     int lwork = -1; double wkopt = 0.0;
-    LAPACK_DGGEV(&jobvl, &jobvr, &n, A, &lda, B, &ldb,
+    LAPACK_DGGEV(&jobvl, &jobvr, &nUse, A, &lda, B, &ldb,
                  alphar, alphai, beta, vl, &lda, vr, &ldb, &wkopt, &lwork, &info);
-    lwork = (info == 0) ? (int)wkopt : (8 * n);
+    lwork = (info == 0) ? (int)wkopt : (8 * nUse);
     if (lwork < 1) lwork = 1;
     double *work = new double[lwork];
-    LAPACK_DGGEV(&jobvl, &jobvr, &n, A, &lda, B, &ldb,
+    LAPACK_DGGEV(&jobvl, &jobvr, &nUse, A, &lda, B, &ldb,
                  alphar, alphai, beta, vl, &lda, vr, &ldb, work, &lwork, &info);
 
     double lambdaMax = -1.0;
@@ -196,11 +259,11 @@ static double maxGeneralizedEigenvalue(int n, double *K_data, double *M_data)
         // eigenvalue from a massless mode. Reject pairs whose |beta| is small
         // relative to the largest |beta| seen, rather than only exactly zero.
         double betaMax = 0.0;
-        for (int i = 0; i < n; ++i)
+        for (int i = 0; i < nUse; ++i)
             if (std::abs(beta[i]) > betaMax) betaMax = std::abs(beta[i]);
         const double betaTol = 1.0e-12 * betaMax;
 
-        for (int i = 0; i < n; ++i) {
+        for (int i = 0; i < nUse; ++i) {
             if (std::abs(beta[i]) > betaTol) {
                 // A genuinely COMPLEX eigenpair cannot come from the symmetric K/M
                 // pencil — it is numerical garbage from the general driver on a
@@ -280,8 +343,21 @@ void lumpElementMass(Element *ele, const Matrix &M, CTSLumping lumping,
 
 double elementLambdaMax(Element *ele, bool useTangent,
                         const double *mdiag, int n,
-                        const Matrix *Kadd)
+                        const Matrix *Kadd,
+                        const unsigned char *fixedDofs)
 {
+    // Ladruno (WP-260b / ADR-67 P1.2'): non-positive-mass short-circuit BEFORE
+    // fetching K or allocating LAPACK buffers (G-BYTE -1.0 for exact zero mass;
+    // intentionally skips all-non-positive mdiag where indefinite K + negative mdiag
+    // could previously produce a spurious positive DGGEV eigenpair).
+    bool anyPositive = false;
+    for (int i = 0; i < n; ++i) {
+        if (fixedDofs != 0 && fixedDofs[i] != 0) continue;
+        if (mdiag[i] > 0.0) { anyPositive = true; break; }
+    }
+    if (!anyPositive)
+        return -1.0;
+
     const Matrix &K = useTangent ? ele->getTangentStiff() : ele->getInitialStiff();
     if (K.noRows() != n) return -1.0;
     // Ladruno (ADR-73 P3): additive augmentation must match the pencil size;
@@ -289,13 +365,22 @@ double elementLambdaMax(Element *ele, bool useTangent,
     if (Kadd != 0 && (Kadd->noRows() != n || Kadd->noCols() != n))
         Kadd = 0;
 
-    // pack column-major for LAPACK
+    // pack column-major for LAPACK (zeroing any SP-fixed rows/columns when
+    // fixedDofs is provided so zero-mass fixed far nodes do not condense out
+    // the free-DOF stiffness, Round 21 R21-1).
     double *K_data = new double[n * n];
     double *M_data = new double[n * n];
     for (int j = 0; j < n; ++j) {
+        const bool jFixed = (fixedDofs != 0 && fixedDofs[j] != 0);
         for (int i = 0; i < n; ++i) {
-            K_data[j * n + i] = K(i, j) + (Kadd ? (*Kadd)(i, j) : 0.0);
-            M_data[j * n + i] = (i == j) ? mdiag[i] : 0.0;
+            const bool iFixed = (fixedDofs != 0 && fixedDofs[i] != 0);
+            if (iFixed || jFixed) {
+                K_data[j * n + i] = 0.0;
+                M_data[j * n + i] = 0.0;
+            } else {
+                K_data[j * n + i] = K(i, j) + (Kadd ? (*Kadd)(i, j) : 0.0);
+                M_data[j * n + i] = (i == j) ? mdiag[i] : 0.0;
+            }
         }
     }
 
@@ -308,7 +393,8 @@ double elementLambdaMax(Element *ele, bool useTangent,
 
 double elementCriticalDt(Element *ele, bool useTangent,
                          const double *mdiag, int n,
-                         const Matrix *Kadd)
+                         const Matrix *Kadd,
+                         const unsigned char *fixedDofs)
 {
     // self-reported bound takes precedence over the eigensolve (mirrors the
     // self-report stage in computeCriticalTimeStep: an element may carry a
@@ -320,7 +406,7 @@ double elementCriticalDt(Element *ele, bool useTangent,
     double selfDt = ele->getExplicitCriticalTimeStep();
     if (selfDt > 0.0)
         return selfDt;
-    double lambdaMax = elementLambdaMax(ele, useTangent, mdiag, n, Kadd);
+    double lambdaMax = elementLambdaMax(ele, useTangent, mdiag, n, Kadd, fixedDofs);
     if (lambdaMax > 0.0)
         return 2.0 / std::sqrt(lambdaMax);
     return -1.0;
@@ -341,6 +427,7 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
     r.governing_drained_dt = std::numeric_limits<double>::infinity();
     r.explicitFluid        = false;
     r.fluid_diffusion_dt   = std::numeric_limits<double>::infinity();
+    r.aemCflConflict       = false;
 
     if (theModel == 0) return r;
     Domain *theDomain = theModel->getDomainPtr();
@@ -360,10 +447,88 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
     static bool augSizeMismatchWarned = false;  // one-time advisory latches
     static bool augSelfReportWarned   = false;
 
-    Element *ele;
-    ElementIter &elements = theDomain->getElements();
+    // Snapshot element pointers before iterating so elements whose
+    // getExplicitCriticalTimeStep() queries theDomain->getElements() cannot
+    // reset Domain's shared SingleDomEleIter mid-loop. If any Mode-A AEM
+    // interfaces are present, build the per-node active stiffness-element degree
+    // map ONCE in O(N_elem) (ADR 310 D1 / Round 19 P1) and fold both true
+    // undamped_dt and Rayleigh-damped damped_dt (Round 19 m1).
+    std::vector<Element*> elemList;
+    elemList.reserve(static_cast<size_t>(theDomain->getNumElements()));
+    bool hasAemIfaces = false;
+    {
+        Element *e;
+        ElementIter &elements = theDomain->getElements();
+        while ((e = elements()) != 0) {
+            elemList.push_back(e);
+            const int ct = e->getClassTag();
+            if (ct == ELE_TAG_LadrunoAEMInterface2D ||
+                ct == ELE_TAG_LadrunoAEMInterface3D) {
+                hasAemIfaces = true;
+            }
+        }
+    }
+    std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo> aemNodeInfo;
+    std::unordered_map<int, unsigned int> fixedMaskByNode;
+    if (hasAemIfaces) {
+        LadrunoAEMExplicitCFL::buildNodeMassDegreeMap(
+            elemList, aemNodeInfo,
+            [lumping](Element *e, const Matrix &M, double *mdiag) {
+                lumpElementMass(e, M, lumping, mdiag);
+            });
+        int badNode = -1, badBody = -1, badDof = -1, badMaster = -1;
+        if (LadrunoAEMExplicitCFL::findRigidBodySlaveAemConflict(
+                aemNodeInfo, badNode, badBody)) {
+            opserr << "ERROR CriticalTimeStep: active Mode-A AEM interface shares node "
+                   << badNode << " with slave-mode LadrunoRigidBody #" << badBody
+                   << ". Slave-mode LadrunoRigidBody moves block mass to a private internal "
+                      "CoM node and is unsupported with Mode-A AEM interfaces; put mass "
+                      "directly on the block node (or use S1-2a -blockNode mode once available).\n";
+            r.aemCflConflict = true;
+        } else if (LadrunoAEMExplicitCFL::findZeroMassMpSlaveConflict(
+                       theDomain, aemNodeInfo, badNode, badDof, badMaster)) {
+            opserr << "ERROR CriticalTimeStep: active stiffness element in AEM model touches "
+                      "zero-mass MP-constrained slave node " << badNode
+                   << " (DOF " << (badDof + 1) << ", retained master node " << badMaster
+                   << "). Dropping a zero-mass MP slave holds it still, whereas a tied node "
+                      "moves with its master and loads the master's unbudgeted inertia (R23-1); "
+                      "assign mass to the slave node/element or attach directly to the master.\n";
+            r.aemCflConflict = true;
+        } else {
+            LadrunoAEMExplicitCFL::buildFixedDofMaskMap(theDomain, fixedMaskByNode);
+        }
+    }
 
-    while ((ele = elements()) != 0) {
+    for (size_t ei = 0; !r.aemCflConflict && ei < elemList.size(); ++ei) {
+        Element *ele = elemList[ei];
+        const int eleCt = ele->getClassTag();
+        if (hasAemIfaces &&
+            (eleCt == ELE_TAG_LadrunoAEMInterface2D ||
+             eleCt == ELE_TAG_LadrunoAEMInterface3D)) {
+            LadrunoAEMExplicitCFL::InterfaceCFLBounds bounds;
+            if (eleCt == ELE_TAG_LadrunoAEMInterface2D) {
+                bounds = static_cast<LadrunoAEMInterface2D*>(ele)
+                             ->computeExplicitCriticalTimeStepWithDegreeMap(aemNodeInfo);
+            } else {
+                bounds = static_cast<LadrunoAEMInterface3D*>(ele)
+                             ->computeExplicitCriticalTimeStepWithDegreeMap(aemNodeInfo);
+            }
+            r.n_scanned++;
+            if (bounds.dampedDt > 0.0) {
+                r.n_contributing++;
+                const double uDt = (bounds.undampedDt > 0.0) ? bounds.undampedDt : bounds.dampedDt;
+                if (uDt < r.undamped_dt) {
+                    r.undamped_dt = uDt;
+                    r.undamped_tag = ele->getTag();
+                    r.governing_drained_dt = uDt;
+                }
+                if (bounds.dampedDt < r.damped_dt) {
+                    r.damped_dt = bounds.dampedDt;
+                    r.damped_tag = ele->getTag();
+                }
+            }
+            continue;
+        }
         // --- Ladruno (ADR 20 §10.6.1): element self-reported critical step --------
         // An element may carry an explicit stability bound that its per-element
         // K v = λ M v pencil cannot express — e.g. a bipenalty coupling whose host
@@ -374,6 +539,10 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
         // bound (it refuses Rayleigh damping), so damped and undamped coincide.
         double selfDt = ele->getExplicitCriticalTimeStep();
         if (selfDt > 0.0) {
+            if (hasAemIfaces) {
+                selfDt *= LadrunoAEMExplicitCFL::selfReportMassScaleOnSharedNodes(
+                    ele, aemNodeInfo);
+            }
             // Ladruno (ADR-73 P3): a self-reported bound bypasses the
             // eigensolve, so it cannot receive the overlay augmentation —
             // advise once instead of silently trusting a drained bound.
@@ -414,6 +583,22 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
 
         double *mdiag = new double[n];
         lumpElementMass(ele, M, lumping, mdiag);
+        // Ladruno (ADR 310 D1 / Round 20 P1 / Round 21 R21-1 / Round 22 R22-1):
+        // when Mode-A AEM interfaces are present, allocate exact total mass
+        // M_node + M_elem across all incident active stiffness elements (no
+        // double-spending), and drop every DOF whose budgeted mass is zero as
+        // well as SP-fixed DOFs so massless far nodes (fix, load-pattern sp,
+        // equalDOF, rigidLink) do not condense out stiffness.
+        std::vector<unsigned char> fixedDofsBuf;
+        const unsigned char *fixedDofsPtr = 0;
+        if (hasAemIfaces) {
+            LadrunoAEMExplicitCFL::budgetNonAemElementMass(
+                ele, mdiag, n, aemNodeInfo);
+            if (LadrunoAEMExplicitCFL::fillElementDropDofMask(
+                    ele, mdiag, n, fixedMaskByNode, fixedDofsBuf)) {
+                fixedDofsPtr = fixedDofsBuf.data();
+            }
+        }
 
         // --- Ladruno (ADR-73 P3): fold in the overlay undrained augmentation.
         // dK_e is state-independent, so it applies to BOTH the useTangent and
@@ -446,12 +631,13 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
         }
 
         double lambdaMax = elementLambdaMax(ele, useTangent, mdiag, n,
-                                            augmented ? &Kaug : 0);
+                                            augmented ? &Kaug : 0,
+                                            fixedDofsPtr);
         // drained (skeleton-only) pencil of the SAME element, for the report's
         // undrained-vs-drained line (only when this element was augmented —
         // otherwise its drained value IS lambdaMax).
         double lambdaDrained = augmented
-            ? elementLambdaMax(ele, useTangent, mdiag, n)
+            ? elementLambdaMax(ele, useTangent, mdiag, n, 0, fixedDofsPtr)
             : lambdaMax;
 
         delete[] mdiag;
@@ -539,8 +725,18 @@ CTSResult computeCriticalTimeStep(AnalysisModel *theModel,
         int efLocal = r.explicitFluid ? 1 : 0, efGlobal = efLocal;
         MPI_Allreduce(&efLocal, &efGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
         r.explicitFluid = (efGlobal != 0);
-        r.damped_dt   = global[0];
-        r.undamped_dt = global[1];
+        int cflLocal = r.aemCflConflict ? 1 : 0, cflGlobal = cflLocal;
+        MPI_Allreduce(&cflLocal, &cflGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+        r.aemCflConflict = (cflGlobal != 0);
+        if (r.aemCflConflict) {
+            r.damped_dt   = std::numeric_limits<double>::infinity();
+            r.undamped_dt = std::numeric_limits<double>::infinity();
+            r.damped_tag  = -1;
+            r.undamped_tag = -1;
+        } else {
+            r.damped_dt   = global[0];
+            r.undamped_dt = global[1];
+        }
     }
 #endif
 

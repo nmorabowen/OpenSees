@@ -248,8 +248,23 @@ v1 mirrors `recorder mpco` exactly (parity), with the new verb:
 ```
 recorder ladruno <file.mpco> -N displacement reactionForce \
                                  -E force section.fiber.stress \
-                                 -T dt 0.0  -R <region?>
+                                 -T dt 0.0  -R <region?> [-RN <nodeRegion>]
 ```
+
+`-R <tag>` restricts both channels to one `MeshRegion`: `MODEL/ELEMENTS` and the
+`-E` rows to its elements, `MODEL/NODES` and the `-N` rows to its nodes (for an
+`-ele` region, the nodes of those elements). A `MeshRegion` cannot carry an
+explicit node list and an element list together (`MeshRegion::setNodes` /
+`setElements` each delete both; `-ele` rebuilds the nodes), so one region cannot
+say "these elements plus these other nodes". **`-RN <tag>` (WP-234)** adds a
+second region for the node channel: `MODEL/NODES` and the `-N` rows hold the `-R`
+region's nodes **plus** the `-RN` region's nodes (the union keeps every recorded
+element's connectivity inside `MODEL/NODES`), while `-E` and `MODEL/ELEMENTS`
+stay on the `-R` elements. `-RN` needs `-R` (refused alone, by name), may come
+before or after it, and both tags get a `MODEL/SETS/SET_<tag>`. Use case: embedded
+rebar nodes whose minted truss elements must stay out of the file. Schema
+capability `recorderLadrunoNodeRegion` advertises it. In an `openseesmp` run every
+rank must define both regions (as for `-R` today).
 
 Forward-looking additions (reserved now, implemented v2/v3):
 
@@ -364,9 +379,19 @@ index of each extreme; `commitTag` is global across ranks so it's a valid local 
 Envelopes are **per `MODEL_STAGE`** — flush-and-reset on `hasDomainChanged()`.
 Because `finalize()` has no clean OpenSees callback (only destructor / stage change),
 the sink rewrites the envelope datasets in place — every recorded step for envelopes up
-to 8 MiB, on the `-flush` cadence (default 10 s) above that (WP-164) — so a kernel crash
-([[project_mpco_exit_crash]]) loses at most the last `-flush` seconds of envelope. (Before
-WP-164 it deleted and recreated every envelope group on every recorded step.)
+to 8 MiB, on the `-flush` cadence (default 10 s) above that (WP-164). (Before WP-164 it
+deleted and recreated every envelope group on every recorded step.) What a killed run
+keeps is schema §7b.2 (WP-233, #1082). The file is written under SWMR, and each envelope
+entry is the extreme over some prefix of the stage's steps, up to the last rewrite that
+reached the disk. The old "loses at most the last `-flush` seconds" did not hold before
+WP-233: a kill could leave the whole file unreadable.
+
+**Off-thread compression (WP-251):** a compressed streaming `DATA` (one step per chunk)
+is shuffled and deflated on worker threads (`-compressThreads <n>`, default `-1` = auto,
+`0` = HDF5's in-line filter as before) and written with `H5Dwrite_chunk` on the solver
+thread, in step order, with its `TIME`/`STEP` rows. Same bytes on disk. Up to 8 rows per
+result can be in flight; every flush, layout step, close and process exit writes them
+first. See `251_ladruno_recorder_off_thread_compression.md`.
 
 ### Testing — layered, frozen-MPCO-as-oracle
 

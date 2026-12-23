@@ -53,6 +53,8 @@ GLOBS = [
     "SRC/element/ladrunoDistributingCoupling/*.cpp", "SRC/element/ladrunoDistributingCoupling/*.h",
     "SRC/element/ladrunoKinematicCoupling/*.cpp", "SRC/element/ladrunoKinematicCoupling/*.h",
     "SRC/element/ladrunoRigidBody/*.cpp", "SRC/element/ladrunoRigidBody/*.h",
+    "SRC/element/ladrunoMPMPoint/*.cpp", "SRC/element/ladrunoMPMPoint/*.h",   # WP-232f: mode-A MPM particle
+    "SRC/element/ladrunoAEM/*.cpp", "SRC/element/ladrunoAEM/*.h",             # Ladruno AEM Mode-A element + 2D kernel
     "SRC/element/ladrunoDispBeamColumn/*.cpp", "SRC/element/ladrunoDispBeamColumn/*.h",   # WP-116: was unstamped, so the quirk lint skipped it
     "SRC/element/ladrunoForceBeamColumn/*.cpp", "SRC/element/ladrunoForceBeamColumn/*.h", # WP-200: regularized force beam + cohesive hinges
     "SRC/element/ladrunoMembrane/*.cpp", "SRC/element/ladrunoMembrane/*.h",
@@ -75,6 +77,7 @@ GLOBS = [
     "SRC/system_of_eqn/eigenSOE/LadrunoFeastInnerSolve.*",
     "SRC/system_of_eqn/eigenSOE/LadrunoDistBlockZKernel.*",
     "SRC/system_of_eqn/ladrunoCMS/*.cpp", "SRC/system_of_eqn/ladrunoCMS/*.h",
+    "SRC/system_of_eqn/linearSOE/LadrunoFastScatter.*",  # WP-260f2: Contract #4 mapped scatter
     "SRC/material/nD/LadrunoJ2.*", "SRC/material/nD/LadrunoJ2Kernel.h",
     "SRC/material/nD/LadrunoJ2Finite.*",
     "SRC/material/nD/LadrunoRCConcrete.*", "SRC/material/nD/LadrunoRCKernel.h",
@@ -84,6 +87,9 @@ GLOBS = [
     "SRC/material/nD/LadrunoSANISAND.*",
     "SRC/material/nD/LadrunoSANISAND3D.*",
     "SRC/material/nD/LadrunoSANISANDSasME.cpp",
+    "SRC/material/nD/LadrunoSANISANDKernel.h", "SRC/material/nD/LadrunoSANISANDKernelGlue.h",   # WP-272
+    "SRC/material/nD/LadrunoSANISANDKernelTypes.h",   # WP-279
+    "SRC/material/nD/LadrunoSANISANDSasMEKernel.h",   # WP-286
     "SRC/material/nD/LadrunoSANISANDPlaneStrain.*",
     "SRC/material/nD/LadrunoNorSand.*",             # WP-144
     "SRC/material/nD/LadrunoNorSand3D.*",
@@ -93,9 +99,14 @@ GLOBS = [
     "SRC/material/nD/LadrunoConcrete3D.*", "SRC/material/nD/LadrunoConcrete3DKernel.h",
     "SRC/material/nD/LadrunoHS.*", "SRC/material/nD/LadrunoHSKernel.h",
     "SRC/material/nD/LadrunoHardening.h",
+    "SRC/material/nD/LadrunoDual.h",   # WP-262: dual numbers (forward-mode AD)
+    "SRC/material/uniaxial/LadrunoUniaxialJ2Kernel.h",   # WP-262: templated uniaxial J2 return map
     "SRC/material/uniaxial/LadrunoUniaxialJ2.*",
     "SRC/material/uniaxial/LadrunoRebarBuckling.*",
+    "SRC/material/uniaxial/LadrunoRebarBucklingKernel.h",   # WP-264: templated GA buckling factor
     "SRC/material/uniaxial/LadrunoBondSlip.*",
+    "SRC/material/uniaxial/LadrunoBondSlipKernel.h",        # WP-267: templated bond-slip law
+    "SRC/material/uniaxial/LadrunoCohesiveHingeKernel.h",   # WP-267: templated cohesive hinge law
     "SRC/material/nD/LogStrainNDMaterial.*", "SRC/material/nD/LogStrainKernel.h",
     "SRC/material/nD/FiniteStrainNDMaterial.h",
     "SRC/material/nD/LogStrain2D.*", "SRC/material/nD/FiniteStrainND2DMaterial.h",
@@ -138,7 +149,16 @@ GLOBS = [
     "SRC/domain/contact/LadrunoContactNormalField.h",
     "SRC/domain/contact/LadrunoEdgeKernel.h",
     "SRC/domain/pattern/ladrunoPorousOverlay/*.cpp", "SRC/domain/pattern/ladrunoPorousOverlay/*.h",
+    "SRC/domain/pattern/ladrunoMPM/*.cpp", "SRC/domain/pattern/ladrunoMPM/*.h",   # WP-232
+    "SRC/domain/pattern/ladrunoAEM/*.cpp", "SRC/domain/pattern/ladrunoAEM/*.h",   # Ladruno AEM Mode-F host
+    "SRC/domain/aem/*.h",                                                         # Ladruno AEM 2D contact kernel
     "SRC/material/section/LadrunoShellModifierSection.*",
+    "SRC/material/section/LadrunoNDFiberSection3d.*", "SRC/material/section/LadrunoFiberShearKernel.h",
+    "SRC/material/nD/LadrunoUniaxialFiber.*",
+    "SRC/material/nD/LadrunoMCFTStrip.*", "SRC/material/nD/LadrunoMCFTKernel.h",   # WP-254
+    "SRC/material/uniaxial/LadrunoMCFTSteel.*",   # WP-254
+    "SRC/material/nD/LadrunoDowelKernel.h",   # WP-257
+    "SRC/modelbuilder/tcl/TclNDMaterialTester.*",   # WP-248
     # WP-122: stamped files that were missing here (a re-stamp would not have maintained them)
     "SRC/analysis/handler/LadrunoAutoPenaltyReduce.*",
     "SRC/analysis/handler/LadrunoContactAbort.*",
@@ -151,6 +171,7 @@ GLOBS = [
     "SRC/analysis/integrator/LadrunoThreadedAssembly.*",   # WP-192
     "SRC/system_of_eqn/linearSOE/mumps/LadrunoMumpsMixed*",   # WP-194
     "SRC/system_of_eqn/linearSOE/LadrunoSymmetryGuard*.h",   # WP-221
+    "SRC/domain/domain/LadrunoActivation.*",   # WP-296
     # WP-122: fork-added files that were never stamped, so the quirk lint never scanned
     # them (WP-120 R1: added on ladruno, absent upstream and at the merge-base)
     "SRC/Ladruno_mutation.h",
@@ -163,9 +184,11 @@ GLOBS = [
     "SRC/element/LadrunoElementShell.h",   # WP-124 shared Element-contract helpers
     "SRC/element/LadrunoMassCache.h",
     "SRC/element/LadrunoResponseTokens.h",
+    "SRC/element/LadrunoHingeStatus.h",    # WP-235 shared hingeStatus response
     "SRC/interpreter/PythonMPIModule.cpp",
     "SRC/interpreter/LadrunoCommand*.h",   # WP-168 command table + DL registration hooks
     "SRC/interpreter/LadrunoSchema.h",     # WP-185 ladrunoSchema generator
+    "SRC/interpreter/LadrunoTangentSwitch.h",   # WP-274 runtime tangent switch (setParameter verdict, D-B warning)
     "SRC/tcl/LadrunoCommandsClassicTcl.h",   # WP-168 classic-Tcl registration hook
     "SRC/material/nD/LadrunoDamage.h",
     "SRC/utility/LadrunoThreads.*",
