@@ -228,6 +228,12 @@ FAMILIES = {
         # Measured 2026-12-05, esmeralda job 12516, engine 2b845a566 with the mutants built from
         # that tree, C0 56 tests (baseline 56/56): NOAPPROACH 16/56 = 0.286, NORMALFLIP 28/56 =
         # 0.500, NOFRICTION 24/56 = 0.429; the survivors are C0's oracle-only self-checks.
+        # Re-measured 2026-12-23 for WP-319 (Amendment 3's cases: C0 has 92 tests, 48 of them on the
+        # engine), mutants of 28606e7d3 (MSVC), baseline 92/92: NORMALFLIP 48/92 = 0.522, every engine
+        # test, so must_kill names them; NOFRICTION 44/92 = 0.478, the mu 0 deck's 4 survive;
+        # NOAPPROACH 32/92 = 0.348, 16 engine tests survive (the edge, face and fixdamp decks, and the
+        # pair-node dump of the three block decks and of the anisotropic one: none of these seven has a
+        # flag-1 node). The other survivors of each are the 44 oracle-only tests.
         # ZERO and SCALE do not select the contact files, so their recorded scores are untouched.
         # WP-301 (G1m): three restart mutants, scored on the mode-F restart file's Python shapes
         # (a mutant build has no OpenSees.exe): RSTFRESH restores every particle material with
@@ -272,8 +278,19 @@ FAMILIES = {
                           # Amendment 3 of tests/mpm_contact_interface.md (the larger gradient, box
                           # extents, d <= 0; #1330), NOFALLBACK gives no normal to a pair node whose
                           # bodies' hulls touch or overlap. Gate rows: OLDNORMAL turns N1, N2 and N5
-                          # red, NOFALLBACK N12. The file's oracle half (test_oracle_*) never
-                          # touches the binary and survives both.
+                          # red, NOFALLBACK N12. Measured 2026-12-23 on mutants of 28606e7d3 (MSVC),
+                          # default half of the file (LADRUNO_MPM_GATES unset), baseline 32 passing:
+                          #   OLDNORMAL  19/32 = 0.594. Survivors: the 6 oracle tests; the 2 thread
+                          #     checks (the binary against itself); N9 at rest x2 (the older normal is
+                          #     right under a block at rest); N6 x3 (momentum and finite answers hold
+                          #     for any normal).
+                          #   NOFALLBACK  5/32 = 0.156 (N12 x2, and the 3 restart tests, whose
+                          #     overlapping blocks then never touch). Survivors: the 6 oracle tests, the
+                          #     tallies test, the thread checks, and the 18 decks whose hulls never meet
+                          #     (their fallback count is 0 on the normal build).
+                          # With LADRUNO_MPM_GATES=1 the older rule passes 10 of N1's 48 cases and N5
+                          # "aligned" on gimp (the slab top on a grid line, or a light block), so must_kill
+                          # below names the cases of the default half.
                           "OLDNORMAL": ["test_ladruno_mpm_contact_normal.py"],
                           "NOFALLBACK": ["test_ladruno_mpm_contact_normal.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
@@ -289,18 +306,19 @@ FAMILIES = {
                                       "test_ladruno_mpm_hardening::test_h2_explicit_sentinel_start_refused",
                                       "test_ladruno_mpm_hardening::test_h3_"],
                       "RSTSILENT": ["test_ladruno_mpm_hardening::test_h4_restore_without_wipe_warns"],
-                      "OLDNORMAL": ["test_ladruno_mpm_contact_normal::test_n1_",
+                      "NORMALFLIP": ["test_ladruno_mpm_contact_c0::test_c0_"],
+                      "OLDNORMAL": ["test_ladruno_mpm_contact_normal::test_n1_flat_matrix[0.5-1.0-0.3-gimp]",
+                                    "test_ladruno_mpm_contact_normal::test_n1_flat_matrix[0.0-2.0-0.3-gimp]",
+                                    "test_ladruno_mpm_contact_normal::test_n1_flat_matrix[0.75-2.0-0.3-bspline2]",
                                     "test_ladruno_mpm_contact_normal::test_n2_",
-                                    "test_ladruno_mpm_contact_normal::test_n5_"],
+                                    "test_ladruno_mpm_contact_normal::test_n5_3d_tilted_short"],
                       "NOFALLBACK": ["test_ladruno_mpm_contact_normal::test_n12_"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
-                      "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
+                      "NOAPPROACH": 0.34, "NORMALFLIP": 0.52, "NOFRICTION": 0.47,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
                       "RSTNOMF": 0.72,   # WP-303: measured, see paths_by_mode
                       "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
-                      # WP-319: PROVISIONAL at one kill until measured on the mutant builds, then
-                      # ratcheted to just under the score; must_kill holds the gate row meanwhile
-                      "OLDNORMAL": 0.01, "NOFALLBACK": 0.01},
+                      "OLDNORMAL": 0.59, "NOFALLBACK": 0.15},   # WP-319: measured, see paths_by_mode
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended
