@@ -240,6 +240,11 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
                           const double *L, const double *ref, std::string &err);
   int    setGridVelAffine(const std::string &name, const double *L, std::string &err);
   void   setMassCutoffUser(double c) { eng.par.masscut = c; masscutUser = true; }
+  // WP-318: `mpm tangent full|reduced`. Mode A, assembled and matrix-free, under `kinematics
+  // hypo`; taken at the next step, kept by `mpm reset`, stored and unused in mode F
+  void   setTangentFull(bool full) { tangentFull = full; }
+  bool   tangentIsFull(void) const { return tangentFull; }
+  static constexpr bool TANGENT_FULL_DEFAULT = true;     // the default of `mpm tangent`: this line
   // emptyNodes: -1 exclude (held at zero increment), EMPTY_RENORMALIZE exclude with
   // the kept shape functions renormalised, >= 0 ghost spring factor gamma
   static constexpr double EMPTY_EXCLUDE = -1.0;
@@ -411,6 +416,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   long                    mfMatVecsTotal = 0, mfFdFallbackTotal = 0, mfNonMonotoneTotal = 0;
   long                    mfWallP2GUs = 0, mfWallResUs = 0, mfWallMatVecUs = 0;
   int                     mfLastActiveNodes = 0;
+  bool                    tangentFull = TANGENT_FULL_DEFAULT;   // WP-318: `mpm tangent`
   bool                    masscutUser;     // `mpm massCutoff` given: wins in both modes
   double                  ghostGamma;      // < 0 exclude (phase 1), else ghost spring factor γ
   double                  cutFactor;

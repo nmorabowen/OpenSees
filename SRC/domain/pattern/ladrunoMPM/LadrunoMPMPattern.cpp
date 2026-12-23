@@ -81,6 +81,12 @@ static_assert(ladruno_mpm::MUT_R_NOMF == LADRUNO_MUT_RSTNOMF, "MPM mutation code
 // WP-306 (H5): the gridvel and restore-warning mutants
 static_assert(ladruno_mpm::MUT_GV_STARTLESS == LADRUNO_MUT_GVSTARTLESS, "MPM mutation code GVSTARTLESS drifted");
 static_assert(ladruno_mpm::MUT_R_SILENT == LADRUNO_MUT_RSTSILENT, "MPM mutation code RSTSILENT drifted");
+// WP-318 (T9): the mode-A tangent and cut-off mutants
+static_assert(ladruno_mpm::MUT_MATGEO == LADRUNO_MUT_MATGEO, "MPM mutation code MATGEO drifted");
+static_assert(ladruno_mpm::MUT_MCUTGLOBAL == LADRUNO_MUT_MCUTGLOBAL, "MPM mutation code MCUTGLOBAL drifted");
+static_assert(ladruno_mpm::MUT_MATMID == LADRUNO_MUT_MATMID, "MPM mutation code MATMID drifted");
+static_assert(ladruno_mpm::MUT_MATFBAR == LADRUNO_MUT_MATFBAR, "MPM mutation code MATFBAR drifted");
+static_assert(ladruno_mpm::MUT_MCUTLOCAL == LADRUNO_MUT_MCUTLOCAL, "MPM mutation code MCUTLOCAL drifted");
 
 // ---------------------------------------------------------------------------
 //  The material seam: one owned NDMaterial copy per particle
@@ -1844,6 +1850,7 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       cfgRun.rayAlphaM = rayAlphaM;
       cfgRun.ghostGamma = ghostGamma;
       cfgRun.massCutoff = modeAMassCutoff();
+      cfgRun.tangentFull = tangentFull;         // WP-318
 
       ladruno_mpm::MFStats mfStats;
       std::string err;
