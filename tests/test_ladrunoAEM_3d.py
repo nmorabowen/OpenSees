@@ -1430,7 +1430,7 @@ def test_p5_3d_grid_shear_doubles_stiffness_and_keeps_friction_limit():
             ops.node(1, 0.0, 0.0, 0.0)
             ops.node(2, L, 0.0, 0.0)
             ops.fix(1, 1, 1, 1, 1, 1, 1)
-            ops.fix(2, 1, 0, 0, 1, 1, 1)
+            ops.fix(2, 1, 0 if dof == 2 else 1, 0 if dof == 3 else 1, 1, 1, 1)
             ops.element(
                 "LadrunoAEMInterface3D", 1, 1, 2,
                 0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
@@ -1589,5 +1589,264 @@ def test_p5_3d_grid_shear_cfl_and_restart_no_double_scaling(tmp_path):
         f_rt2 = float(ops.eleResponse(1, "forces")[7])
         assert f_rt2 == pytest.approx(f_ref_2, rel=1e-12, abs=1e-6)
         assert (f_rt1 - f_rt2) / du == pytest.approx(k_s_2g, rel=1e-2)
+    finally:
+        ops.wipe()
+
+
+def test_p5_3d_concrete_grid_shear_uncracked_cohesion_second_dir_and_post_sep():
+    """Round 20 P5 (3D concrete mutation coverage):
+      1. Uncracked concrete shear stiffness is 2*G*A/L along both y (t1) and z (t2).
+      2. Uncracked concrete cohesive shear strength stays tau0*A along both y and z.
+      3. Cracked-closed stick slope after sliding along z (second return-map
+         direction) is 2*G*A/L with sliding limit mu*N.
+      4. Closed-contact friction slope after full separation (emitCutConcrete)
+         is 2*G*A/L."""
+    L, h, t = 0.8, 0.4, 0.25
+    area = h * t
+    E, G = 30.0e9, 12.0e9
+    tau0, mu, N_comp = 2.0e6, 0.7, 600.0e3
+    k_s_2g = 2.0 * G * area / L
+
+    def _static():
+        ops.system("FullGeneral")
+        ops.numberer("RCM")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 60)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+
+    def _pair_conc():
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1, 1, 1, 1)
+        ops.fix(2, 0, 0, 0, 1, 1, 1)
+        ops.element(
+            "LadrunoAEMInterface3D", 1, 1, 2,
+            0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            h, t, 4, 4,
+            "-E", E, "-G", G,
+            "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, tau0, mu, 0.0, 0.10, 0.002,
+            "-gf", 2.5e6, 100.0,
+            "-gridShear",
+        )
+
+    try:
+        # 1. Uncracked concrete shear slope = 2*G*A/L along both y (dof 2) and z (dof 3)
+        for dof, f_idx in ((2, 7), (3, 8)):
+            _pair_conc()
+            ops.timeSeries("Constant", 1)
+            ops.pattern("Plain", 1, 1)
+            ops.load(2, -N_comp, 0.0, 0.0, 0.0, 0.0, 0.0)
+            ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, 1.0e-6, 1.0e-6)
+            ops.pattern("Plain", 2, 2)
+            ops.sp(2, dof, 1.0)
+            _static()
+            assert ops.analyze(1) == 0
+            assert float(ops.eleResponse(1, "forces")[f_idx]) / 1.0e-6 == pytest.approx(
+                k_s_2g, rel=1e-6
+            )
+
+        # 2. Uncracked concrete cohesive strength stays tau0*A at sig = 0 along y and z
+        du_cr = tau0 * L / (2.0 * G)
+        for dof, f_idx in ((2, 7), (3, 8)):
+            ops.wipe()
+            ops.model("basic", "-ndm", 3, "-ndf", 6)
+            ops.node(1, 0.0, 0.0, 0.0)
+            ops.node(2, L, 0.0, 0.0)
+            ops.fix(1, 1, 1, 1, 1, 1, 1)
+            ops.fix(2, 1, 0 if dof == 2 else 1, 0 if dof == 3 else 1, 1, 1, 1)
+            ops.element(
+                "LadrunoAEMInterface3D", 1, 1, 2,
+                0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                h, t, 4, 4,
+                "-E", E, "-G", G,
+                "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, tau0, mu, 0.0, 0.10, 0.002,
+                "-gf", 2.5e6, 100.0,
+                "-gridShear",
+            )
+            ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, 0.95 * du_cr, 1.05 * du_cr, 1.05 * du_cr)
+            ops.pattern("Plain", 1, 1)
+            ops.sp(2, dof, 1.0)
+            _static()
+            assert ops.analyze(1) == 0
+            assert float(ops.eleResponse(1, "damage")[0]) == pytest.approx(0.0)
+            assert float(ops.eleResponse(1, "forces")[f_idx]) == pytest.approx(
+                0.95 * tau0 * area, rel=1e-6
+            )
+            assert ops.analyze(1) == 0
+            assert float(ops.eleResponse(1, "damage")[0]) == pytest.approx(1.0)
+
+        # 3. Cracked-closed stick slope = 2*G*A/L after sliding along z (second direction)
+        _pair_conc()
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, -N_comp, 0.0, 0.0, 0.0, 0.0, 0.0)
+        p_z = [2.5e-3, 2.5e-3 - 1.0e-5]
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, 0.0, 0.0, 0.0)
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 2, 1.0)
+        ops.timeSeries("Path", 3, "-dt", 1.0, "-values", 0.0, *p_z, p_z[-1])
+        ops.pattern("Plain", 3, 3)
+        ops.sp(2, 3, 1.0)
+        _static()
+        v_z = []
+        for _ in p_z:
+            assert ops.analyze(1) == 0
+            v_z.append(float(ops.eleResponse(1, "forces")[8]))
+        assert v_z[0] == pytest.approx(mu * N_comp, rel=1e-3)
+        assert (v_z[0] - v_z[1]) / 1.0e-5 == pytest.approx(k_s_2g, rel=1e-2)
+
+        # 4. Closed-contact friction slope = 2*G*A/L after full separation (emitCutConcrete)
+        _pair_conc()
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, -N_comp, 0.0, 0.0, 0.0, 0.0, 0.0)
+        p_sep = [2.5e-3, 0.09, 1.0e-5]
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, *p_sep, p_sep[-1])
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 2, 1.0)
+        ops.timeSeries("Path", 3, "-dt", 1.0, "-values", 0.0, 0.0, 0.0, 0.0, 0.0)
+        ops.pattern("Plain", 3, 3)
+        ops.sp(2, 3, 1.0)
+        _static()
+        for _ in p_sep:
+            assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "separated")[0]) == pytest.approx(1.0)
+        assert float(ops.eleResponse(1, "forces")[7]) / 1.0e-5 == pytest.approx(k_s_2g, rel=1e-3)
+    finally:
+        ops.wipe()
+
+
+def test_p5_3d_newton_tangent_free_shear_dof_uncracked_and_stick():
+    """Consistent 3D shear tangent check: 3-node 3D chain with a free shear DOF
+    between a concrete -gridShear face and an elastic face must converge in
+    <= 3 Newton iterations both uncracked and in closed-crack stick."""
+    L, h, t = 0.8, 0.4, 0.25
+    E, G = 30.0e9, 12.0e9
+    N_comp = 600.0e3
+    try:
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        for k in range(3):
+            ops.node(k + 1, k * L, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1, 1, 1, 1)
+        ops.fix(2, 0, 0, 1, 1, 1, 1)
+        ops.fix(3, 0, 0, 1, 1, 1, 1)
+        ops.element(
+            "LadrunoAEMInterface3D", 1, 1, 2,
+            0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            h, t, 4, 4,
+            "-E", E, "-G", G,
+            "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 2.0e6, 0.7, 0.0, 0.10, 0.002,
+            "-gf", 2.5e6, 100.0,
+            "-gridShear",
+        )
+        ops.element(
+            "LadrunoAEMInterface3D", 2, 2, 3,
+            1.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            h, t, 4, 4,
+            "-E", E, "-G", G,
+        )
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(3, -N_comp, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+        up = np.linspace(0.0, 2.5e-3, 251)[1:]
+        rev = 2.5e-3 - 1.0e-5 * np.arange(1, 11)
+        path = list(up) + list(rev)
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, *map(float, path), float(path[-1]))
+        ops.pattern("Plain", 2, 2)
+        ops.sp(3, 2, 1.0)
+
+        ops.system("FullGeneral")
+        ops.numberer("RCM")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 60)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+
+        iters = []
+        for _ in path:
+            assert ops.analyze(1) == 0
+            iters.append(int(ops.testIter()))
+        assert max(iters[1:10]) <= 3, f"3D -gridShear uncracked Newton iters={iters[:10]}"
+        assert max(iters[-10:]) <= 3, f"3D -gridShear stick Newton iters={iters[-10:]}"
+    finally:
+        ops.wipe()
+
+
+@pytest.mark.parametrize("is_concrete", [True, False])
+def test_p5_3d_recorder_force_equals_nodal_force(tmp_path, is_concrete):
+    """Recorded 3D ON_AEM_INTERFACES/FORCE from `recorder ladruno` with
+    -gridShear must equal the nodal shear force (no double-scaling) for both
+    concrete and elastic faces."""
+    import h5py
+    import aem_contracts as ac
+
+    L, h, t = 0.8, 0.4, 0.25
+    area = h * t
+    E, G = 30.0e9, 12.0e9
+    du = 1.0e-5
+
+    m_path = tmp_path / f"model3d_{int(is_concrete)}.aem.h5"
+    r_path = tmp_path / f"rec3d_{int(is_concrete)}.ladruno"
+    ac.write_valid_aem_model(m_path, ndm=3, block_ids=[1, 2], include_rebars=False)
+    with h5py.File(m_path, "r+") as hf:
+        target_c = np.array([[0.0, 0.0, 0.0], [L, 0.0, 0.0]], dtype="<f8")
+        hf["BLOCKS/VERTICES"][...] += np.repeat(target_c - hf["BLOCKS/CENTROID"][...], 8, axis=0)
+        hf["BLOCKS/CENTROID"][...] = target_c
+
+    try:
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1, 1, 1, 1)
+        ops.fix(2, 0, 0, 0, 1, 1, 1)
+        conc = (
+            [
+                "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 2.0e6, 0.7, 0.0, 0.10, 0.002,
+                "-gf", 2.5e6, 100.0,
+            ]
+            if is_concrete
+            else []
+        )
+        ops.element(
+            "LadrunoAEMInterface3D", 1, 1, 2,
+            0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            h, t, 4, 4, "-E", E, "-G", G, *conc, "-gridShear",
+        )
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, -600.0e3, 0.0, 0.0, 0.0, 0.0, 0.0)
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, du, du)
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 2, 1.0)
+
+        ops.system("FullGeneral")
+        ops.numberer("RCM")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 40)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+
+        ops.recorder("ladruno", str(r_path), "-N", "displacement", "-aemModel", str(m_path))
+        assert ops.analyze(1) == 0
+        f_nodal = float(ops.eleResponse(1, "forces")[7])
+        ops.wipe()
+
+        forces = []
+        with h5py.File(r_path, "r") as hf:
+            hf.visititems(lambda n, o: forces.append(o[...]) if n.endswith("INTERFACES/FORCE") else None)
+        assert len(forces) == 1, "ON_AEM_INTERFACES/FORCE dataset not found"
+        v_rec = float(forces[0][-1, 0, 1])
+
+        assert f_nodal == pytest.approx(2.0 * G * area / L * du, rel=1e-6)
+        assert abs(v_rec) == pytest.approx(abs(f_nodal), rel=1e-9)
     finally:
         ops.wipe()

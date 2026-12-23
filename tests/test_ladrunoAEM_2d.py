@@ -2400,3 +2400,268 @@ def test_p5_2d_grid_shear_cfl_modef_file_and_restart_no_double_scaling(tmp_path)
         assert ur_1g == pytest.approx(ie_1g, rel=5e-3)
     finally:
         ops.wipe()
+
+
+@pytest.mark.parametrize(
+    "flag,factor",
+    [
+        ("-shearLocking", 1.0 / ((12.0e9 * 0.8 * 0.8) / (30.0e9 * 0.4 * 0.4) + 0.5)),
+        ("-gridShear", 2.0),
+    ],
+)
+def test_p5_2d_newton_tangent_free_shear_dof_uncracked_and_stick(flag, factor):
+    """Consistent 2D shear tangent check: 3-node chain with a free shear DOF
+    between a concrete face (carrying -shearLocking or -gridShear) and an
+    elastic face must converge in <= 3 Newton iterations both uncracked and
+    in closed-crack stick after reversal."""
+    L, h, t = 0.8, 0.4, 0.25
+    E, G = 30.0e9, 12.0e9
+    N_comp = 600.0e3
+    try:
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        for k in range(3):
+            ops.node(k + 1, k * L, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 0, 0, 1)
+        ops.fix(3, 0, 0, 1)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L, -0.5 * h, 0.5 * L, 0.5 * h, t, 4,
+            "-E", E, "-G", G,
+            "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 2.0e6, 0.7, 0.0, 0.10, 0.002,
+            "-gf", 100.0, flag, "-noCorot",
+        )
+        ops.element(
+            "LadrunoAEMInterface2D", 2, 2, 3,
+            1.5 * L, -0.5 * h, 1.5 * L, 0.5 * h, t, 4,
+            "-E", E, "-G", G, "-noCorot",
+        )
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(3, -N_comp, 0.0, 0.0)
+
+        up = np.linspace(0.0, 2.5e-3, 251)[1:]
+        rev = 2.5e-3 - 1.0e-5 * np.arange(1, 11)
+        path = list(up) + list(rev)
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, *map(float, path), float(path[-1]))
+        ops.pattern("Plain", 2, 2)
+        ops.sp(3, 2, 1.0)
+
+        ops.system("FullGeneral")
+        ops.numberer("RCM")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 60)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+
+        iters = []
+        for _ in path:
+            assert ops.analyze(1) == 0
+            iters.append(int(ops.testIter()))
+        assert max(iters[1:10]) <= 3, f"{flag} uncracked Newton iters={iters[:10]}"
+        assert max(iters[-10:]) <= 3, f"{flag} stick Newton iters={iters[-10:]}"
+        # Sanity: final reversed shear force reflects factor*G in stick
+        assert abs(float(ops.eleResponse(1, "forces")[4])) < 0.7 * N_comp
+    finally:
+        ops.wipe()
+
+
+@pytest.mark.parametrize(
+    "flag,factor",
+    [
+        ("-shearLocking", 1.0 / ((12.0e9 * 0.8 * 0.8) / (30.0e9 * 0.4 * 0.4) + 0.5)),
+        ("-gridShear", 2.0),
+    ],
+)
+@pytest.mark.parametrize("is_concrete", [True, False])
+def test_p5_2d_recorder_force_equals_nodal_force(tmp_path, flag, factor, is_concrete):
+    """Recorded ON_AEM_INTERFACES/FORCE from `recorder ladruno` must equal the
+    nodal shear force (no double-scaling by shear_cf) for both -shearLocking
+    and -gridShear, elastic and concrete."""
+    import h5py
+
+    L, h, t = 0.8, 0.4, 0.25
+    area = h * t
+    E, G = 30.0e9, 12.0e9
+    du = 1.0e-5
+    r_path = tmp_path / f"rec2d_{flag.lstrip('-')}_{int(is_concrete)}.ladruno"
+
+    try:
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 0, 0, 1)
+        conc = (
+            ["-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 2.0e6, 0.7, 0.0, 0.10, 0.002, "-gf", 100.0]
+            if is_concrete
+            else []
+        )
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L, -0.5 * h, 0.5 * L, 0.5 * h, t, 4,
+            "-E", E, "-G", G, *conc, flag,
+        )
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, -600.0e3, 0.0, 0.0)
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, du, du)
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 2, 1.0)
+
+        ops.system("FullGeneral")
+        ops.numberer("RCM")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 40)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+
+        ops.recorder("ladruno", str(r_path), "-N", "displacement")
+        assert ops.analyze(1) == 0
+        f_nodal = float(ops.eleResponse(1, "forces")[4])
+        ops.wipe()
+
+        forces = []
+        with h5py.File(r_path, "r") as hf:
+            hf.visititems(lambda n, o: forces.append(o[...]) if n.endswith("INTERFACES/FORCE") else None)
+        assert len(forces) == 1, "ON_AEM_INTERFACES/FORCE dataset not found"
+        v_rec = float(forces[0][-1, 0, 1])
+
+        assert f_nodal == pytest.approx(factor * G * area / L * du, rel=1e-6)
+        assert abs(v_rec) == pytest.approx(abs(f_nodal), rel=1e-9)
+    finally:
+        ops.wipe()
+
+
+def test_issue1429_shear_locking_factor_capped_at_one():
+    """Issue #1429: -shearLocking caps shear_cf at 1.0 when L < b (raw factor
+    1/((G*L^2)/(E*b^2) + 0.5) > 1 must not stiffen stocky faces)."""
+    L, b, t = 0.1, 0.4, 0.25
+    area = b * t
+    E, G = 30.0e9, 12.0e9
+    raw_cf = 1.0 / ((G * L * L) / (E * b * b) + 0.5)
+    assert raw_cf > 1.5
+
+    try:
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 1, 0, 1)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L, -0.5 * b, 0.5 * L, 0.5 * b, t, 4,
+            "-E", E, "-G", G, "-shearLocking",
+        )
+        ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, 1.0e-7, 1.0e-7)
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 2, 1.0)
+        ops.system("FullGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 20)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+        assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "forces")[4]) / 1.0e-7 == pytest.approx(G * area / L, rel=1e-4)
+    finally:
+        ops.wipe()
+
+
+def test_p5_2d_elastic_grid_effective_shear_modulus():
+    """Round 20 P5: a small 6x6 elastic square rigid-block grid under simple
+    shear (free block rotations) exhibits G_eff/G ~ 0.5 without -gridShear
+    and G_eff/G ~ 1.0 with -gridShear."""
+    n = 6
+    h, t = 0.1, 0.1
+    E = 30.0e9
+    G = 0.5 * E  # nu = 0
+    gamma = 1.0e-5
+
+    def _measure_g_eff_ratio(grid_shear: bool) -> float:
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+
+        def tag(i, j):
+            return 1 + i * n + j
+
+        for i in range(n):
+            for j in range(n):
+                ops.node(tag(i, j), i * h, j * h)
+
+        extra = ["-gridShear"] if grid_shear else []
+        e = 0
+        c = n // 2
+        c_faces = []
+        for i in range(n):
+            for j in range(n):
+                if i + 1 < n:
+                    e += 1
+                    mx = (i + 0.5) * h
+                    ops.element(
+                        "LadrunoAEMInterface2D", e, tag(i, j), tag(i + 1, j),
+                        mx, (j - 0.5) * h, mx, (j + 0.5) * h, t, 4,
+                        "-E", E, "-G", G, *extra,
+                    )
+                    if (c, c) in ((i, j), (i + 1, j)):
+                        offset = 0 if (i, j) == (c, c) else 3
+                        arm = np.array([mx - c * h, 0.0])
+                        c_faces.append((e, offset, arm))
+                if j + 1 < n:
+                    e += 1
+                    my = (j + 0.5) * h
+                    ops.element(
+                        "LadrunoAEMInterface2D", e, tag(i, j), tag(i, j + 1),
+                        (i - 0.5) * h, my, (i + 0.5) * h, my, t, 4,
+                        "-E", E, "-G", G, *extra,
+                    )
+                    if (c, c) in ((i, j), (i, j + 1)):
+                        offset = 0 if (i, j) == (c, c) else 3
+                        arm = np.array([0.0, my - c * h])
+                        c_faces.append((e, offset, arm))
+
+        # Apply affine simple shear (u_x = gamma * y, u_y = 0, rz = -gamma/2) on
+        # perimeter blocks; all interior blocks have (ux, uy, rz) completely free.
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        for i in range(n):
+            for j in range(n):
+                if i in (0, n - 1) or j in (0, n - 1):
+                    ops.sp(tag(i, j), 1, float(gamma * j * h))
+                    ops.sp(tag(i, j), 2, 0.0)
+                    ops.sp(tag(i, j), 3, float(-0.5 * gamma))
+
+        ops.system("UmfPack")
+        ops.numberer("RCM")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 20)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+        assert ops.analyze(1) == 0
+
+        # Confirm the unconstrained interior block rotates by -gamma/2
+        assert float(ops.nodeDisp(tag(c, c), 3)) == pytest.approx(-0.5 * gamma, rel=1e-4)
+
+        # Interior block mean stress sigma = -sum(f_on_block outer arm) / volume
+        sig = np.zeros((2, 2), dtype=float)
+        for eid, off, arm in c_faces:
+            f_blk = np.asarray(ops.eleResponse(eid, "forces")[off:off + 2], dtype=float)
+            sig += np.outer(f_blk, arm)
+        sig = -0.5 * (sig + sig.T) / (h * h * t)
+        tau_xy = float(sig[0, 1])
+        return tau_xy / (G * gamma)
+
+    try:
+        r_1g = _measure_g_eff_ratio(False)
+        r_2g = _measure_g_eff_ratio(True)
+        assert r_1g == pytest.approx(0.5, abs=0.02)
+        assert r_2g == pytest.approx(1.0, abs=0.02)
+    finally:
+        ops.wipe()
