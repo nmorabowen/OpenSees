@@ -1882,13 +1882,20 @@ CONDITIONING_RECORD = Path(__file__).with_name("limit_conditioning_report.json")
 # Amendment 3 (interface 11.2, 19.3, owner OD5): the true-3D P0 gate is meshes 0 to 4. Mesh 5 gates nothing in P0;
 # its rows may stay in the record as evidence for P4 and K1 (18.3), and a refusal there fails no P0 item.
 GATE_MESHES_3D = range(5)
+# Amendment 4 (interface 19.4.2, owner OD7): continuous P2 is a control on the cohesion strip. The command wrote the
+# committed record before that decision, when it still bound there, and the record is not edited by hand. These four rows,
+# and no other control row, may stay as evidence; a record written since has none, because the command lists binding
+# formulations only.
+CONTROL_ROWS = {("dp_prandtl_cohesion_thin_slab", mesh, "upper.p2c-vertex.v0") for mesh in (0, 1, 2, 3)}
 
 
 def test_committed_conditioning_record_covers_every_gate_mesh_and_hides_no_refusal():
     """kappa_eq on every gate mesh, as the command wrote it (interface 17.1), for every binding formulation: meshes 0 to
-    4 of the eight true-3D cases (amendment 3) and every mesh of the strips; under OD3 (amendment 2, item B) continuous
-    P2 is a control on the two Tresca strips and has no row there. No gate mesh is refused. Mesh-5 rows of the 3D cases
-    are optional evidence: a refusal there is allowed and is a capacity refusal, never required."""
+    4 of the eight true-3D cases (amendment 3) and every mesh of the strips. Continuous P2 is a control, so it has no
+    required row, on the two Tresca strips (OD3, amendment 2 item B) and on the cohesion strip (OD7, amendment 4 item B);
+    it still binds on the surcharge strip. No gate mesh is refused. Two kinds of row are optional, and no other row may
+    appear: mesh-5 rows of the 3D cases, where a refusal is allowed and is a capacity refusal; and the four cohesion P2c
+    rows of ``CONTROL_ROWS``, which gate nothing but, while they are in the record, meet every check of a binding row."""
     document = ct.load_document(CONDITIONING_RECORD)[0]
     assert document["format"] == lc.FORMAT_CONDITIONING and document["checker"]["name"] == lc.CHECKER_NAME
     hashes = ct.load_problem_hashes()
@@ -1901,9 +1908,13 @@ def test_committed_conditioning_record_covers_every_gate_mesh_and_hides_no_refus
                 for formulation in CASES[name]["formulation"]}
     evidence = {(name, mesh, formulation) for name in ct.GATE_3D for mesh in range(5, len(CASES[name]["mesh"]))
                 for formulation in CASES[name]["formulation"]}
+    for name, mesh, formulation in CONTROL_ROWS:
+        assert CASES[name]["control"] == [formulation] and mesh in meshes(name), "a control of the contract, on a listed mesh"
+    assert not CONTROL_ROWS & (required | evidence)
     rows = {(row["case"], row["mesh"], row["formulation"]): row for row in document["rows"]}
-    assert len(rows) == len(document["rows"]) and required <= set(rows) <= required | evidence
-    assert len(required) == 120
+    assert len(rows) == len(document["rows"]) and required <= set(rows) <= required | evidence | CONTROL_ROWS
+    assert len(required) == 116 and len(CONTROL_ROWS) == 4
+    assert {("dp_prandtl_surcharge_thin_slab", mesh, ct.CONTROL_ID) for mesh in range(4)} <= required, "OD7 is cohesion only"
     assert not any(formulation == ct.CONTROL_ID and name.startswith("tresca_strip") for name, _, formulation in rows)
     refused = set()
     for (name, mesh, formulation), row in rows.items():
@@ -1926,7 +1937,7 @@ def test_committed_conditioning_record_covers_every_gate_mesh_and_hides_no_refus
             zeros = row["rows_skipped"] if row["method"] == "eigen_normal_rows" else row["n_unknowns"] - row["rank"]
             assert complete["route"] == "inertia" and complete["count_below"] == zeros
             assert complete["shift"] > row["residual"] >= 0.0 and row["sigma_min_lower"] ** 2 <= complete["shift"] - row["residual"]
-    assert not refused & required, "every gate mesh has a proved kappa_eq"
+    assert not refused & (required | CONTROL_ROWS), "every gate mesh, and every control row kept, has a proved kappa_eq"
     assert all(rows[key]["refusal"]["kind"] == "capacity" for key in refused)
     # One row is recomputed here, with the capacity the record states.
     key = ("upper3d_fixed_phi30", 0, ct.JUMP_ID)
