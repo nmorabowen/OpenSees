@@ -444,6 +444,28 @@ def test_n10_restart_right_before_a_support_change(tmp_path):
         assert e["gate"] and e["steps_compared"] == 7 - k, e
 
 
+@pytest.mark.parametrize("ele", ["SSPquad", pytest.param("quad", marks=pytest.mark.xfail(
+    strict=True, raises=AssertionError,
+    reason="#1268: a restore builds the stock quad with 15-digit Gauss points, the model command with "
+           "17. If this passes, the stock code is fixed: close #1268, drop this mark, and N10 can go "
+           "back to the stock quad (plan 0c)"))])
+def test_n10_the_finite_elements_alone(ele, tmp_path):
+    """Why N10's decks use SSPquad: 3 x 3 elements without MPM, saved and restored at step 5 of 10.
+    SSPquad continues bit for bit, the stock quad does not (#1268). Only round-off is excused: a run
+    that stops or a larger difference is an error, not the expected failure."""
+    ops = _ops()
+    full = D.run_python(D.build("n10_fe", ele=ele), ops)
+    cut = D.run_python(D.build("n10_fe", ele=ele), ops, restart_at=5, workdir=str(tmp_path))
+    for rec in (full, cut):
+        if "stopped" in rec or len(rec["steps"]) != 10:
+            raise RuntimeError(f"{rec['name']} stopped after {len(rec['steps'])} steps: {rec.get('stopped')}")
+    worst = max(_rel(b[k], a[k]) for a, b in zip(full["steps"], cut["steps"]) for k in a)
+    if not worst <= 1e-12:
+        raise RuntimeError(f"{ele}: the restored run is off by rel {worst:.2e}, more than round-off")
+    e = D.same_after(full, cut)
+    assert e["gate"] and e["steps_compared"] == 5, (worst, e)
+
+
 def test_n13_born_after_a_stage():
     """N13 on a small 2D copy: a displaced pile tied after the gravity stage takes no force
     (< 1e-10 of the soil weight, tie by tie) and moves no stress (rel 1e-10)."""

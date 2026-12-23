@@ -18,8 +18,8 @@ names the directory of the seam build's opensees.pyd. N0 runs first; nothing els
     N7   py -3.12 tests/mpm_seam_decks.py gate N7  --outdir <dir>             < 2 min, box
     N8   py -3.12 tests/mpm_seam_decks.py gate N8  --outdir <dir>             ~20 min, box or esmeralda
     N9   py -3.12 -m pytest tests/test_ladruno_mpm_seam.py -k n9
-    N10  py -3.12 tests/mpm_seam_decks.py gate N10 --r 2 --outdir <dir>       after N8: one more N8 run;
-         without --r 2 only the N4-T leg runs (~2 min) and the verdict is "incomplete"
+    N10  py -3.12 tests/mpm_seam_decks.py gate N10 --outdir <dir>             < 1 min, box: the N4-T row, and
+         "incomplete" for the N8 row, which waits for WP-318 (--r 2 runs it); one solver thread (plan 0c)
     N11  py -3.12 tests/mpm_seam_mutants.py <SLUG>                            on each mutant build
     N13  py -3.12 tests/mpm_seam_decks.py gate N13 --outdir <dir>             ~10 min, box
 
@@ -449,12 +449,13 @@ def n4_seam(h, variant="Q"):
 
     variant Q: q = 100 on a Path ramp over t in [0, 5], 5 load + 5 hold steps (the gate).
     variant G: gravity, no q (N6's second clause). variant T: Newmark, dt = 0.005, q over 0.1 s,
-    60 steps (N10 restart / N12 rows; the harness adds `database` / `save` at step 30)."""
+    60 steps, an SSPquad footing (N10 restart / N12 rows; the harness adds `database` / `save` at step
+    30)."""
     c, t = [], Tags(1, 1)
     c += [("wipe", []), ("model", ["basic", "-ndm", 2, "-ndf", 2]),
           ("nDMaterial", ["ElasticIsotropic", 1, N4["Es"], N4["nus"], N4["rhos"]]),
           ("nDMaterial", ["ElasticIsotropic", 2, N4["Ef"], N4["nuf"], N4["rhof"] if variant == "G" else 0.0])]
-    nodes, eles, xs, ys = _n4_footing(c, t, h, 2)
+    nodes, eles, xs, ys = _n4_footing(c, t, h, 2, ele="SSPquad" if variant == "T" else "quad")
     for j in range(len(ys)):
         c.append(("fix", [nodes[(0, j)], 1, 0]))
     nyc = int(round(8 / h)) + 2
@@ -1009,8 +1010,8 @@ def n8_reference(r=2, ops=None):
     run = AL.run_ladder(case, ops, log=lambda m: print(m, file=sys.stderr, flush=True))
     t, q = AL.footing_series(run, width=N8["B"] / 2)
     return {"name": f"n8_gridvel_r{r}", "gate": "N8", "meta": {"r": r}, "build": build_id(ops),
-            "wall_s": run["wall_s"], "stopped_at_step": run["stopped"],
             "system": os.environ.get("LADRUNO_MPM_SYSTEM", "UmfPack"),
+            "wall_s": run["wall_s"], "stopped_at_step": run["stopped"],
             "failed_attempts": run["failed_attempts"], "curve": curve_from_t(t, q)}
 
 
@@ -1057,7 +1058,6 @@ def n8_eval(rec, ref):
 
 
 # =========================================================================== #
-# =========================================================================== #
 #  N10 — restart: the finite elements alone                                   #
 # =========================================================================== #
 
@@ -1077,6 +1077,7 @@ def n10_fe(ele="quad"):
                 [(f"f{e}", "eleResponse", [e, "forces"]) for e in eles], meta={"est": "< 1 s, box"})
 
 
+# =========================================================================== #
 #  N13 — born after a stage                                                   #
 # =========================================================================== #
 
@@ -1531,6 +1532,30 @@ def run_python(d, ops=None, restart_at=None, workdir=None, wall_cap=None, log=No
     return rec
 
 
+def run_one_thread(name, kw, restart_at=None, workdir=".", wall_cap=None):
+    """run_python on `build(name, **kw)` in a process of its own with one solver thread (N10, plan 0c).
+    MKL and OpenMP read their thread count when they start, so a process that has the engine loaded
+    cannot change it; the engine is the caller's."""
+    from _testbed.subprocess_run import pinned_child
+    out = os.path.join(os.path.abspath(workdir), "one_thread.json")
+    if os.path.exists(out):
+        os.remove(out)
+    script = ("import json, mpm_seam_decks as D\n"
+              f"rec = D.run_python(D.build({name!r}, **{kw!r}), restart_at={restart_at!r}, "
+              f"workdir={os.path.dirname(out)!r}, wall_cap={wall_cap!r})\n"
+              f"json.dump(rec, open({out!r}, 'w', encoding='utf-8'))\n")
+    one = {k: "1" for k in ("MKL_NUM_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS")}
+    argv, env = pinned_child(["-c", script], {**os.environ, **one, "LADRUNO_SEAM_SYSTEM": seam_system()})
+    p = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=(wall_cap or 3600) + 120)
+    if p.returncode != 0 or not os.path.exists(out):
+        raise RuntimeError(f"{name}: the one-thread run failed (exit {p.returncode}): {p.stderr[-3000:]}")
+    with open(out, encoding="utf-8") as fh:
+        rec = json.load(fh)
+    os.remove(out)
+    return rec
+
+
 def _tcl_arg(a):
     return repr(a) if isinstance(a, float) else str(a)
 
@@ -1722,14 +1747,18 @@ class Runs:
             json.dump(rec, fh)
         return rec
 
-    def run(self, name, restart_at=None, **kw):
+    def run(self, name, restart_at=None, one_thread=False, **kw):
         d = build(name, **kw)
-        text = json.dumps({k: v for k, v in d.items() if k != "meta"})
+        text = json.dumps({k: v for k, v in d.items() if k != "meta"}) + ("one thread" if one_thread else "")
         key = d["name"] + (f"_restart{restart_at}" if restart_at else "")
-        return self.cached(key, lambda: run_python(
-            d, self.ops, restart_at=restart_at, workdir=self.dir, wall_cap=self.cap,
-            log=lambda m: print("  " + m, file=sys.stderr, flush=True)),
-            hashlib.sha256(text.encode()).hexdigest())
+        if one_thread:
+            def make():
+                return run_one_thread(name, kw, restart_at, self.dir, self.cap)
+        else:
+            def make():
+                return run_python(d, self.ops, restart_at=restart_at, workdir=self.dir, wall_cap=self.cap,
+                                  log=lambda m: print("  " + m, file=sys.stderr, flush=True))
+        return self.cached(key, make, hashlib.sha256(text.encode()).hexdigest())
 
     def every_seam_record(self):
         """A run with no accepted step is listed too: N6 has nothing on it, and must say so."""
@@ -1845,13 +1874,15 @@ def same_after(full, cut):
 
 
 def gate_n10(R, a):
-    out = {"N4-T, saved at step 30 of 60": same_after(
-        R.run("n4_seam", h=0.5, variant="T"), R.run("n4_seam", h=0.5, variant="T", restart_at=30))}
-    if a.r:                                     # --r 2: N8 as well (a second ~10 min run)
-        out["N8 r2, saved at step 45 of 87"] = same_after(
-            R.run("n8_seam", r=2), R.run("n8_seam", r=2, restart_at=45))
+    """One solver thread and SSPquad finite elements (plan 0c)."""
+    def row(restart_at, name, **kw):
+        full, cut = (R.run(name, k, one_thread=True, **kw) for k in (None, restart_at))
+        return {**same_after(full, cut), "system": cut["system"], "threads": cut["threads"]}
+    out = {"N4-T, saved at step 30 of 60": row(30, "n4_seam", h=0.5, variant="T")}
+    if a.r:                                     # --r 2: N8 as well, two more N8 runs
+        out["N8 r2, saved at step 45 of 87"] = row(45, "n8_seam", r=2, ele="SSPquad")
     else:
-        out["N8 r2 (add --r 2)"] = {"gate": None}
+        out["N8 r2, waits for WP-318 (--r 2 runs it)"] = {"gate": None}
     return out
 
 
@@ -1911,6 +1942,7 @@ def main(argv=None):
     ap.add_argument("--enforce")
     ap.add_argument("--variant")
     ap.add_argument("--born")
+    ap.add_argument("--ele")
     a = ap.parse_args(argv)
     if a.cmd == "list":
         _list()
@@ -1942,4 +1974,3 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
-    ap.add_argument("--ele")

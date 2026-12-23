@@ -138,6 +138,54 @@ points (one the reference did not reach is not judged), and N6's first clause on
 **The automatic suite now holds a must-kill test for each N11 mutant** (`must_kill` in
 `Ladruno_scripts/mutation_gate.py`): N7's, N6's, N0's and N13's. No mutant build has run them yet.
 
+## 0c. Amendment: N10's finite elements and its one solver thread (2026-12-23)
+
+No band changed: N10 stays bit for bit. What changed is what its decks are made of and how they run.
+Measured on the Windows build of `8dc594444`.
+
+**N10's finite elements are `SSPquad`, not the stock `quad`.** With the stock quad the first row missed:
+the run saved at step 30 differs from the uninterrupted one in all 30 steps that follow, by round-off (the
+settlement by rel 2.0e-13; Pardiso and UmfPack, one thread). With `SSPquad` 0 of 60 steps differ. The seam is
+not the cause. The stock quad keeps its Gauss points in one array for the whole process; the model command
+writes them with 17 digits and the constructor that a restore uses with 15, so after a restore every quad
+computes its strains one ulp away (#1268, quirk WP-285). A mesh of 3 × 3 quads with no MPM in the model
+shows it alone:
+
+| Saved and restored at step 5 of 10, no MPM | Pardiso | UmfPack |
+|---|---|---|
+| stock `quad` | differs from step 6 on, rel 6.0e-16 | differs from step 6 on, rel 6.7e-16 |
+| `SSPquad` | bit for bit | bit for bit |
+
+`test_n10_the_finite_elements_alone` runs this mesh in the automatic suite. Its `quad` case is a strict
+expected failure that names #1268: when the stock code is fixed, the test fails and says so, and N10 can go
+back to the stock quad. It excuses round-off only. N4-T is the only variant of N4 that changes; the N4 rows
+themselves (Q, G) and their FE reference keep the stock quad.
+
+**N10 runs on one solver thread.** With more, two uninterrupted runs need not agree, and then a restart
+has nothing to be compared with. N4-T at h = 0.25, 60 steps, `SSPquad`:
+
+| Steps that differ | Two uninterrupted runs | Saved at step 30 |
+|---|---|---|
+| Pardiso, 1 thread | 0 of 60 | 0 of 30 |
+| Pardiso, 3 threads (two tries) | 57 and 58 of 60, the settlement by rel 2e-13 | 30 of 30 |
+| UmfPack, 1 thread and 3 threads | 0 of 60 | 0 of 30 |
+
+MKL reads its thread count when it starts, so the gate runs each deck in a process of its own. The small
+copies in the automatic suite stay in the test's process: 60 repeats each on 1, 3 and 12 threads gave one
+result per solver.
+
+| N10 row | Result | |
+|---|---|---|
+| N4-T, h = 0.5, saved at step 30 of 60 | Pardiso and UmfPack, 1 thread: 0 steps differ, the end state (x, v, F, σ of 1 280 particles, the reactions) is the same | **pass** |
+| N8 r2, saved at step 45 of 87 | not run | **open: waits for WP-318** |
+
+The second row is not a pass. The N8 footing stalls with today's mode-A tangent, so there is no run to
+save and restore yet. Both of its runs will use `SSPquad` as well (`n8_seam_r2_SSPquad`), so neither can be
+the N8 gate's own record. `gate N10` therefore ends "incomplete" (exit 2) until WP-318 is in.
+
+**The decks take a solver the build has.** Pardiso where the build knows it, else UmfPack;
+`LADRUNO_SEAM_SYSTEM` decides when set. The hosted Linux build has no Pardiso. Every record names its solver.
+
 ## 0. Round 2: the rulings, what the frozen interface settles, and what was measured
 
 ### 0.1 The freeze rulings (interface §12) and where this plan follows them
@@ -394,6 +442,7 @@ Reported: the 3D circular footing against Boussinesq's rigid punch, s = P(1 − 
     `test NormUnbalance 1e-9·W 30`.
   - **N4-T** (N10 restart, N12 rows): `Newmark 0.5 0.25`, Δt = 0.005, q ramped over 0.1 s then
     held, 60 steps; the database is saved at step 30.
+    **Amended 2026-12-23: the footing is `SSPquad`, one solver thread (§0c).**
 - **3D context (reported).** A quarter model, a = 1 (B = 2a), layer 8 deep, 10 × 10 in plan,
   `gimp`, h = a/2 (51 200 particles). The footing is a disc of `stdBrick`, 0.5 thick, E_f = 1e3
   E_s, meshed by a concentric square-to-disc map. It is non-matching on purpose, so it is the
@@ -838,6 +887,7 @@ with their estimates; `run <deck> …` executes one through `opensees` and write
 | `n3_freq_seam`, `n3_fe_freq` | N3 | `gimp`, h = 0.5, 3000 steps (3 periods: the Round-1 2500 steps gave only two downward crossings) | < 1 min / seconds, box |
 | `n3_pulse_seam` | N3 | h = 1, 0.5, 0.25 × `bspline2` (gate), `linear`, `gimp` | seconds each, box |
 | `n4_seam` | N4 (Q), N6 (G), N10 (T) | h = 0.5, 0.25, 0.125 | 10 s / 40 s / 2–4 min, box |
+| `n10_fe` | N10 (the finite elements alone, §0c) | `quad`, `SSPquad` | < 1 s, box |
 | `n4_fe` | N4 | h_FE = B/16, B/32, B/64, B/128 | 2 s / 5 s / 30 s / 2–4 min (~6 GB), box |
 | `n5a_seam`, `n5a_fe` | N5a | h = 1, 0.5, 0.25; FE ladder 1 … 0.0625 | ≤ 2 min, box |
 | `n5b_seam` (`--head free|fixed`) | N5b′, N5c′ | h = 1 (box, ~1 min), 0.5 (~10 min), 1/3 (15–40 min, 3–6 GB) | r2, r3 esmeralda |
