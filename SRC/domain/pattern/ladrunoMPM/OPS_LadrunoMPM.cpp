@@ -75,7 +75,11 @@
 //   mpm pforce <body> box <lo..> <hi..> <f..>   -> count
 //   mpm emptyNodes exclude | renormalize | ghost <gamma>
 //   mpm cut <factor> <maxCuts>  |  mpm tagBase <nodeBase> <eleBase>  |  mpm rayleigh <alphaM> <betaK>
+//   mpm tangent full|reduced             the particle matrix under `kinematics hypo` (WP-318): the
+//                                         derivative of the force (default), or the first-order one
+//                                         before WP-318; the converged answer is the same
 //   mpm info g2p|acceptedSteps|retries|domainChanges|connectivityChanges|gridNodes|mode
+//   mpm info tangent                      -> 1 full, 0 reduced
 //   mpm info dtHistory | gridNodeTags     -> lists
 //   mpm debug failAttempt <k> [<attempts>] | reseed default|always|skip
 // WP-232k (tests/mpm_soil_interface.md):
@@ -915,7 +919,7 @@ int cmdDebug(LadrunoMPMPattern *h)
   }
   if (what == "packVersion") {                                         // WP-232j (L8)
     int v;
-    if (!readInt(v) || h->setPackVersion(v) < 0) return fail("debug packVersion 1|2|3|4|5|6|7|8");   // WP-301: + 6; WP-303: + 7; WP-232n: + 8
+    if (!readInt(v) || h->setPackVersion(v) < 0) return fail("debug packVersion 1|2|3|4|5|6|7|8|10");   // WP-301: + 6; WP-303: + 7; WP-232n: + 8; WP-318: + 10
     return 0;
   }
   if (what == "affineCheck") {                                         // WP-232j (L1)
@@ -1158,7 +1162,7 @@ int OPS_LadrunoMPM(void)
                 "stress|fix|wall|contact|gravity|timeSeries|damping|flip|"
                 "massCutoff|safety|criticalTimeStep|analyze|reset|info|particleData|debug|mode|solver|gridvel|"
                 "condForce|pforce|emptyNodes|cut|tagBase|rayleigh|antiLocking|stage|particleResponse|"
-                "particleAcceleration|kinematics|plate|traction|twoPhase|particlePressure|porePressure|"
+                "particleAcceleration|kinematics|tangent|plate|traction|twoPhase|particlePressure|porePressure|"
                 "pfix|pressureBlend|pressureCutoff|seam> ...");
   const std::string sub = OPS_GetString();
   if (sub == "grid") return cmdGrid(dom);
@@ -1476,6 +1480,12 @@ int OPS_LadrunoMPM(void)
     if (h->setKinematics(m == "small" ? 1 : 0, err) < 0) return fail("kinematics -- " + err);
     return 0;
   }
+  if (sub == "tangent") {                                              // WP-318
+    const std::string m = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
+    if (m != "full" && m != "reduced") return fail("tangent full|reduced");
+    h->setTangentFull(m == "full");
+    return 0;
+  }
   if (sub == "pressureCutoff") {                                       // ruling c84f71fb3
     double c;
     if (!readDoubles(1, &c) || !(c >= 0.0)) return fail("pressureCutoff <c >= 0> (route S's p cutoff)");
@@ -1585,7 +1595,7 @@ int OPS_LadrunoMPM(void)
     if (ok) return outInt((int)c);
     return fail("info -- numParticles, epoch, basis, antiLocking, antiLockingCounts, time, summary, materials,"
                 " g2p, acceptedSteps, retries, dtHistory, domainChanges, connectivityChanges,"
-                " gridNodes, gridNodeTags, mode or failDump");
+                " gridNodes, gridNodeTags, mode, tangent or failDump");
   }
   if (sub == "debug") return cmdDebug(h);
   return fail("-- unknown sub-command '" + sub + "'");

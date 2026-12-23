@@ -882,3 +882,27 @@ prints one warning: the FE nodes and elements are not reset; run `reset` after `
 
 **Reason.** The rows are born again at the next step with s = 0 at the FE node's present position, so
 the tie takes the displaced state as force-free, and nothing said so.
+
+---
+
+## 14. Amendment, the merge with WP-318 (2026-12-23)
+
+WP-318 (`Ladruno_implementation/318_mpm_modea_tangent.md`) changes the particle matrix, the mode-A
+cut-off and the pack. The tie's force, its matrix and its state do not change.
+
+1. **The cut-off (§2.3 item 4, §4.1).** A node is active when `2^k Σ_p S_Ip > c_m`, coded with the
+   heaviest particle's mass for every particle. The tie takes the same sums as the particles, so it keeps
+   exactly the nodes they keep. "Inside the particles" (§4.1) counts each particle in the cell the same
+   way: a denser body elsewhere no longer hides a light body from check (d). With equal masses nothing
+   changes, bit for bit. The messages keep their words.
+2. **`-k auto` (§2.9)** reads the initial stiffness, which `mpm tangent` does not touch: K has the same
+   bits under `full` and `reduced`.
+3. **Symmetric storage.** The tie's matrix is symmetric, but `mpm tangent full` (the default) under the
+   hypo kinematics is not, so a seam deck on such a system is refused at `mpm analyze`, after the
+   tie-row refusals of §4.2. `mpm tangent reduced` lifts it.
+4. **The pack (§5).** The engine writes version 10: version 7, then the seam block of §5.2, then the
+   tangent setting as the last number. A version-8 pack restores its rows and goes on with
+   `mpm tangent reduced`, the matrix it ran with, with WP-318's WARNING. Version 9 is refused (WP-320).
+   When a version below 8 was asked for and rows were added after it, the save writes version 10, not 8,
+   so the setting is not lost.
+5. **`mpm reset`** keeps the rows (born again at the next step) and the tangent setting.

@@ -122,6 +122,15 @@ struct HostWriteLock {
   HostWriteLock &operator=(const HostWriteLock &) = delete;
 };
 
+// WP-318: raises a flag for the length of a call, and gives back its value on every way out
+struct FlagScope {
+  bool &f, was;
+  explicit FlagScope(bool &flag) : f(flag), was(flag) { f = true; }
+  ~FlagScope() { f = was; }
+  FlagScope(const FlagScope &) = delete;
+  FlagScope &operator=(const FlagScope &) = delete;
+};
+
 // WP-260f: an exact warn budget (WP-259 pattern): claim slot k < budget, or -1.
 int claimWarnSlot(std::atomic<int> &used, int budget)
 {
@@ -152,8 +161,8 @@ LadrunoMPMPoint::LadrunoMPMPoint(int tag, int particle, int hostTag, int nd, NDM
     nv(nd == 3 ? 6 : 3), nen(0), mat(ownedMat), st(ARMED), needUpdate(true), trialValid(false),
     alMode(0), nCorner(0), alSuppressed(false), cellH(0.0), Jc(1.0), alRel(0.0),
     connect(0), J1(1.0), vol(0.0), mp(0.0), payloadDbTag(0), P(0), Pinc(0), Ki(0),
-    ndfN(nd), tpOn(false), smallK(false), stabA(0.0), tpAlpha(1.0), tpRhoF(0.0), affOn(false),
-    piStart_(0.0)
+    ndfN(nd), tpOn(false), smallK(false), tanFull(true), dampPass(false), stabA(0.0), tpAlpha(1.0),
+    tpRhoF(0.0), affOn(false), piStart_(0.0)
 {
   for (int k = 0; k < 12; k++) affC[k] = 0.0;
   tpK[0] = tpK[1] = tpK[2] = 0.0;
@@ -162,7 +171,7 @@ LadrunoMPMPoint::LadrunoMPMPoint(int tag, int particle, int hostTag, int nd, NDM
   for (int k = 0; k < 6; k++) depsT[k] = 0.0;
   for (int k = 0; k < 24; k++) gHat[k] = 0.0;
   diagTan = diagJr = 1.0;
-  for (int k = 0; k < 9; k++) Frel[k] = F1[k] = R1[k] = (k % 4 == 0) ? 1.0 : 0.0;
+  for (int k = 0; k < 9; k++) Frel[k] = F1[k] = R1[k] = FnT[k] = (k % 4 == 0) ? 1.0 : 0.0;
   for (int k = 0; k < 6; k++) epsT[k] = sigHatT[k] = sigT[k] = 0.0;
   bf[0] = bf[1] = bf[2] = 0.0;
 }
@@ -171,8 +180,8 @@ LadrunoMPMPoint::LadrunoMPMPoint()
   : Element(0, ELE_TAG_LadrunoMPMPoint), p(-1), hostPatternTag(0), ndm(2), nv(3), nen(0),
     mat(0), st(RESTORED), needUpdate(true), trialValid(false), alMode(0), nCorner(0),
     alSuppressed(false), cellH(0.0), Jc(1.0), alRel(0.0), connect(0), J1(1.0), vol(0.0),
-    mp(0.0), payloadDbTag(0), P(0), Pinc(0), Ki(0), ndfN(2), tpOn(false), smallK(false), stabA(0.0),
-    tpAlpha(1.0), tpRhoF(0.0), affOn(false), piStart_(0.0)
+    mp(0.0), payloadDbTag(0), P(0), Pinc(0), Ki(0), ndfN(2), tpOn(false), smallK(false),
+    tanFull(true), dampPass(false), stabA(0.0), tpAlpha(1.0), tpRhoF(0.0), affOn(false), piStart_(0.0)
 {
   for (int k = 0; k < 12; k++) affC[k] = 0.0;
   tpK[0] = tpK[1] = tpK[2] = 0.0;
@@ -181,7 +190,7 @@ LadrunoMPMPoint::LadrunoMPMPoint()
   for (int k = 0; k < 6; k++) depsT[k] = 0.0;
   for (int k = 0; k < 24; k++) gHat[k] = 0.0;
   diagTan = diagJr = 1.0;
-  for (int k = 0; k < 9; k++) Frel[k] = F1[k] = R1[k] = (k % 4 == 0) ? 1.0 : 0.0;
+  for (int k = 0; k < 9; k++) Frel[k] = F1[k] = R1[k] = FnT[k] = (k % 4 == 0) ? 1.0 : 0.0;
   for (int k = 0; k < 6; k++) epsT[k] = sigHatT[k] = sigT[k] = 0.0;
   bf[0] = bf[1] = bf[2] = 0.0;
 }
@@ -448,7 +457,7 @@ LadrunoMPMPoint::computeTrial(void)
   if (smallK) for (int k = 0; k < nv; k++) sigT[k] = sigHatT[k];   // WP-232l (P6)
   else if (nd == 3) ladruno_hypo::pushStress6(R1loc, sigHatT, sigT);
   else ladruno_hypo::pushStressPlaneStrain(R1loc, sigHatT, sigT);
-  for (int k = 0; k < nn; k++) { F1[k] = F1loc[k]; R1[k] = R1loc[k]; }
+  for (int k = 0; k < nn; k++) { F1[k] = F1loc[k]; R1[k] = R1loc[k]; FnT[k] = Fn[k]; }
   J1 = J;
   vol = J * PP.V0[p];
   // spatial gradients g_a = ∇S_a · F_rel⁻¹ (WP-232l, small: g_a = ∇S_a, F_rel⁻¹ taken as I)
@@ -704,15 +713,16 @@ int
 LadrunoMPMPoint::tangentCheck(double scale, double eps, double &rel, double &normK)
 {
   if (st != ARMED || mat == 0) return -1;
-  if (ndfN != ndm) return -1;        // WP-232l: the u-only check; a two-phase epoch skips it
+  // WP-318: in a two-phase epoch the displacement block, with the pressures held. The trial
+  // vector has the node's own number of unknowns.
   const int n = nen * ndm;
   std::vector<Vector> saved;
   for (int k = 0; k < nen; k++) saved.push_back(nodes[k]->getTrialDisp());
   std::vector<double> U(n);
   for (int j = 0; j < n; j++) U[j] = scale * std::sin(1.7 * j + 0.3);
-  Vector u(ndm);
   auto setU = [&](const std::vector<double> &W) {
     for (int k = 0; k < nen; k++) {
+      Vector u(saved[k]);
       for (int a = 0; a < ndm; a++) u(a) = W[ndm * k + a];
       nodes[k]->setTrialDisp(u);
     }
@@ -739,13 +749,16 @@ LadrunoMPMPoint::tangentCheck(double scale, double eps, double &rel, double &nor
     bad += this->update() < 0;
     Vector Pm(this->getResistingForce());
     U[j] = u0;
-    for (int i = 0; i < n; i++) KFD(i, j) = (Pp(i) - Pm(i)) / (2.0 * eps);
+    for (int k = 0; k < nen; k++)
+      for (int a = 0; a < ndm; a++)
+        KFD(ndm * k + a, j) = (Pp(dofU(k, a)) - Pm(dofU(k, a))) / (2.0 * eps);
   }
   double d2 = 0.0, k2 = 0.0;
   for (int i = 0; i < n; i++)
     for (int j = 0; j < n; j++) {
-      d2 += (K(i, j) - KFD(i, j)) * (K(i, j) - KFD(i, j));
-      k2 += K(i, j) * K(i, j);
+      const double kij = K(dofU(i / ndm, i % ndm), dofU(j / ndm, j % ndm));
+      d2 += (kij - KFD(i, j)) * (kij - KFD(i, j));
+      k2 += kij * kij;
     }
   restore();
   if (bad) return -1;
@@ -791,6 +804,7 @@ LadrunoMPMPoint::getResistingForceIncInertia(void)
 {
   if (P == 0) resize();
   if (st != ARMED) return *Pinc;     // COMMITTED: the converged cache
+  FlagScope damping(dampPass);       // WP-318: betaK K v takes the reduced matrix
   if (ndfN != ndm) {
     // WP-232l (interface §1, LadrunoUP.cpp:1682-1708): R + M a + Damp v, every node DOF; the
     // p-slot "velocity" is pdot. Damp carries the solid-only Rayleigh (obligation 2).
@@ -820,9 +834,119 @@ LadrunoMPMPoint::getResistingForceIncInertia(void)
   return *Pinc;
 }
 
+// WP-318 (Ladruno_implementation/318_mpm_modea_tangent.md 2.2): `mpm tangent full`, the
+// derivative of the internal force of computeTrial under `kinematics hypo`. With GR(a,i) the
+// gradient of component i of node a (one per component on a B8 support), V the carried volume,
+// p = tr_d(sigma)/d, D_bk = ghat_b[k] - GR(b,k)[k] and S = hypoSpatialModulus:
+//   K_ai,bk = GR(a,i)[j] V [ S_ijkl + sigma_ij d_kl - sigma_il d_jk ] GR(b,k)[l]
+// and for an averaged particle, c_ij = S_ijmm/d, q_kl = S_mmkl/d, s = q_mm/d:
+//   + V (c_ij + sigma_ij) GR(a,i)[j] D_bk + D_ai row_bk
+//   + V p ( GR(a,i)[k] GR(b,k)[i] - ghat_a[k] ghat_b[i] )
+//   row_bk = V [ q_kl GR(b,k)[l] + s D_bk + p ghat_b[k] ]
+// Column by column: every term with GR(a,i) is one contraction GR(a,i)[j] h_ij, and the ghat_a
+// terms exist on the 2^d corners only. False when S cannot be formed (a refused trial).
+bool
+LadrunoMPMPoint::tangentExact(Matrix &K) const
+{
+  const int nd = ndm, nn = nd * nd;
+  double Dmat[36], sg[9], sig[9], S4[81];
+  {
+    const Matrix &Dm = mat->getTangent();
+    for (int r = 0; r < nv; r++)
+      for (int c = 0; c < nv; c++) Dmat[nv * r + c] = Dm(r, c);
+  }
+  voigtToTensor(nd, sigT, sg);
+  for (int i = 0; i < nd; i++)
+    for (int j = 0; j < nd; j++) sig[nd * i + j] = sg[3 * i + j];
+  // MPM mutation family, MATMID: no midpoint terms. F_n = F_1 gives G = 0 and R_m = R_1.
+  const double *Fn = (LADRUNO_MUTATE_MPM == LADRUNO_MUT_MATMID) ? F1 : FnT;
+  if (ladruno_hypo::hypoSpatialModulus(nd, Fn, F1, Dmat, sig, S4) != 0) return false;
+
+  double A[81];                          // V (S_ijkl + sigma_ij d_kl - sigma_il d_jk)
+  for (int i = 0; i < nd; i++)
+    for (int j = 0; j < nd; j++)
+      for (int k = 0; k < nd; k++)
+        for (int l = 0; l < nd; l++) {
+          const int m = (i * nd + j) * nn + k * nd + l;
+          A[m] = vol * (S4[m] + (k == l ? sig[nd * i + j] : 0.0) - (j == k ? sig[nd * i + l] : 0.0));
+        }
+  const bool fbar = alActive();
+  const bool old = (LADRUNO_MUTATE_MPM == LADRUNO_MUT_MATFBAR);   // WP-232j's F-bar terms on S
+  double cs[9], q[9], s = 0.0, pbar = 0.0;
+  if (fbar) {
+    for (int i = 0; i < nd; i++)
+      for (int j = 0; j < nd; j++) {
+        double c = 0.0, t = 0.0;
+        for (int m = 0; m < nd; m++) {
+          c += S4[(i * nd + j) * nn + m * nd + m];
+          t += S4[(m * nd + m) * nn + i * nd + j];
+        }
+        cs[nd * i + j] = vol * (c / nd + (old ? 2.0 / nd : 1.0) * sig[nd * i + j]);
+        q[nd * i + j] = t / nd;
+      }
+    for (int m = 0; m < nd; m++) { s += q[nd * m + m]; pbar += sig[nd * m + m]; }
+    s /= nd;
+    pbar /= nd;
+  }
+  const bool pc = !Sc.empty();
+  const double *grad = pc ? gc.data() : g.data();
+  auto GR = [&](int a, int i) { return pc ? &grad[(nd * a + i) * nd] : &grad[nd * a]; };
+
+  for (int b = 0; b < nen; b++) {
+    int kb = -1;                         // b's corner index, -1 off the corners
+    if (fbar)
+      for (int c = 0; c < nCorner; c++) if (corner[c] == b) kb = c;
+    for (int k = 0; k < nd; k++) {
+      const double *gb = GR(b, k);
+      double h[3][3], row = 0.0;
+      for (int i = 0; i < nd; i++)
+        for (int j = 0; j < nd; j++) {
+          const double *Al = &A[(i * nd + j) * nn + k * nd];
+          double t = 0.0;
+          for (int l = 0; l < nd; l++) t += Al[l] * gb[l];
+          h[i][j] = t;
+        }
+      if (fbar) {
+        const double ghb = (kb >= 0) ? gHat[nd * kb + k] : 0.0, Db = ghb - gb[k];
+        double t = 0.0, sgb = 0.0;
+        for (int l = 0; l < nd; l++) { t += q[nd * k + l] * gb[l]; sgb += gb[l] * sig[nd * l + k]; }
+        row = old ? vol * (t + 2.0 / nd * sgb + (s + 2.0 * pbar / nd) * Db)
+                  : vol * (t + s * Db + pbar * ghb);
+        for (int i = 0; i < nd; i++) {
+          for (int j = 0; j < nd; j++) h[i][j] += cs[nd * i + j] * Db;
+          h[i][i] -= row;                // the -GR(a,i)[i] part of D_ai
+          h[i][k] += vol * pbar * gb[i];
+        }
+      }
+      double *col = &K(0, nd * b + k);   // Matrix is column-major
+      for (int a = 0; a < nen; a++)
+        for (int i = 0; i < nd; i++) {
+          const double *ga = GR(a, i);
+          double t = 0.0;
+          for (int j = 0; j < nd; j++) t += ga[j] * h[i][j];
+          col[nd * a + i] = t;
+        }
+      if (fbar)
+        for (int c = 0; c < nCorner; c++)
+          for (int i = 0; i < nd; i++) {
+            double t = gHat[nd * c + i] * row;
+            if (kb >= 0) t -= vol * pbar * gHat[nd * c + k] * gHat[nd * kb + i];
+            col[nd * corner[c] + i] += t;
+          }
+      col[nd * b + k] += ghostK[b];      // ghost spring (D2.3)
+    }
+  }
+  return true;
+}
+
 void
 LadrunoMPMPoint::tangent(Matrix &K, bool initial)
 {
+  // WP-318: `mpm tangent full`. Everything below is `reduced`, the code before WP-318, unchanged.
+  // MPM mutation family, MATGEO: `full` returns the reduced matrix.
+  if (!initial && !smallK && tanFull && !dampPass && LADRUNO_MUTATE_MPM != LADRUNO_MUT_MATGEO &&
+      tangentExact(K))
+    return;
   K.Zero();
   LadrunoMPMPointHost *h = host();
   const int nd = ndm;
@@ -1205,6 +1329,7 @@ LadrunoMPMPoint::getMass(void)
 const Matrix &
 LadrunoMPMPoint::getDamp(void)
 {
+  FlagScope damping(dampPass);           // WP-318: betaK K takes the reduced matrix, both ways
   if (ndfN == ndm) return this->Element::getDamp();
   const int nf = nen * ndfN;
   Matrix &C = scratchC(nf > 0 ? nf : 1);
@@ -1639,6 +1764,9 @@ LadrunoMPMPoint::setResponse(const char **argv, int argc, OPS_Stream &output)
 int
 LadrunoMPMPoint::getResponse(int responseID, Information &eleInfo)
 {
+  // WP-318: the base answers are forces only, and a matrix enters them as betaK damping alone
+  // (dampingForces, dynamicForces, inertialForces): the reduced one
+  FlagScope damping(dampPass);
   return this->Element::getResponse(responseID, eleInfo);
 }
 

@@ -61,6 +61,12 @@
 // (interface §11, C1: Sum f.v = w sigma : lbar), and the tangent its consistent
 // linearisation. No corners = the shipped arithmetic, bit for bit.
 //
+// TANGENT (WP-318, Ladruno_implementation/318_mpm_modea_tangent.md): `mpm tangent full`
+// (the default) assembles the derivative of the internal force under `mpm kinematics hypo`,
+// F-bar terms included (tangentExact); `mpm tangent reduced` the matrix of D1.6 / J10, whose
+// code is the one before WP-318, bit for bit. betaK damping always takes the reduced matrix
+// (its force is in the residual), and so do the small kinematics and the initial matrix.
+//
 // The element overrides no threading opt-in: it stays off every WP-107 / WP-192
 // path (its scratch is static, shared by size).
 
@@ -165,6 +171,8 @@ class LadrunoMPMPoint : public Element
   int  antiLockingPath(void) const { return alMode == 0 ? 0 : (corner[0] < 0 ? 2 : 1); }
   // `mpm debug tangentCheck -antiLocking off|fbar`: 1 suppresses the F-bar for the check
   void setAntiLockingSuppressed(bool s) { alSuppressed = s; needUpdate = true; trialValid = false; }
+  // WP-318: `mpm tangent full|reduced`, handed by the host at the start of every step
+  void setTangentFull(bool full) { tanFull = full; }
   // `mpm debug affineCheck` (L1): the last trial's dF (actual) and dFbar, and its deps
   void antiLockingTrial(double &rel, double &depsMax) const;
   // max |sigHat_trial - sigHat_n| of the last trial (affineCheck: the spurious stress, L1b)
@@ -184,7 +192,8 @@ class LadrunoMPMPoint : public Element
   // quasiStatic leaves v and a alone. The element is COMMITTED afterwards.
   void g2p(ladruno_mpm::Particles &P, double flip, bool quasiStatic);
   // `mpm debug tangentCheck`: ||K - K_FD||_F / ||K||_F at the trial displacement
-  // scale * sin(1.7 j + 0.3) (central differences of step eps); state restored.
+  // scale * sin(1.7 j + 0.3) (central differences of step eps); state restored. In a
+  // two-phase epoch (WP-318) the displacement block, the pressures held.
   int  tangentCheck(double scale, double eps, double &rel, double &normK);
   // WP-232n (`mpm seam -k auto`, interface §2.9): the initial stiffness of this support
   // (nen ndm, single phase) WITHOUT caching Ki, so reading the scale changes nothing.
@@ -276,6 +285,7 @@ class LadrunoMPMPoint : public Element
 
   // trial cache (interface D1.5 / D1.6)
   double Frel[9], F1[9], R1[9], J1;
+  double FnT[9];                  // WP-318: the F_n of the trial (G2P overwrites the particle's)
   double epsT[6], sigHatT[6], sigT[6];
   std::vector<double> g;          // spatial gradients g_a, ndm per node
   std::vector<double> fInt;       // V σ g_a
@@ -293,6 +303,8 @@ class LadrunoMPMPoint : public Element
   int    ndfN;                    // DOFs per node: ndm, or ndm + 1 in a two-phase epoch
   bool   tpOn;                    // this particle carries the u-p blocks
   bool   smallK;                  // `mpm kinematics small` (set at repoint)
+  bool   tanFull;                 // WP-318: `mpm tangent full` (the host's setting)
+  bool   dampPass;                // WP-318: a matrix is being asked for damping (always reduced)
   double stabA;                   // alpha_st
   std::vector<double> Sp, dSp, pRef;      // p weights, gradients; p, pd, pdd references
   std::vector<double> Qb, Hb, Sb, Htb, Gs; // Q[(ndm k + i) nen + b], H, S, H~ [b nen + c], G[b ndm + i]
@@ -320,6 +332,7 @@ class LadrunoMPMPoint : public Element
   int  computeTrial(void);
   void assembleForce(void);
   void tangent(Matrix &K, bool initial);
+  bool tangentExact(Matrix &K) const;              // WP-318: false = the modulus cannot be formed
   void tangentPerComponent(Matrix &K, bool initial, const double *Rm, double volm,
                            const double *sg, const double *Dc);
   void refetchNodes(void);

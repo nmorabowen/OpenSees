@@ -440,16 +440,23 @@ LadrunoMPMPattern::buildPSup(PSup &s, std::string &err)
                            bspl ? &aff[(size_t)NA * p] : 0);
     supStart.push_back((long)node.size());
   }
-  std::map<long, double> mass, tpMass;       // fix 3: the two-phase nodal mass, raw W
+  // WP-318 (section 3): both cut-offs compare weights -- the displacement one over all particles
+  // (2^k Sum S_Ip > c_m), the pressure one over the two-phase particles alone (> c_p) -- coded as the
+  // sums of S_Ip m_max against c m_max (cutoffParticleMass)
+  std::map<long, double> mass, tpMass;       // fix 3: the two-phase sum, raw W
   double &mmax = s.mmax;
   mmax = 0.0;
+  for (int p = 0; p < N; p++) mmax = std::max(mmax, P.m[p]);
+  std::map<long, double> heavy;              // mutant MCUTLOCAL only (the displacement cut-off)
   for (int p = 0; p < N; p++) {
-    mmax = std::max(mmax, P.m[p]);
     const bool tpp = up && isTwoPhaseParticle(p);
+    const double mc = ladruno_mpm::cutoffParticleMass(P.m[p], mmax);
     for (long k = supStart[p]; k < supStart[p + 1]; k++)
       if (node[k] >= 0) {
-        mass[node[k]] += Sv[k] * P.m[p];
-        if (tpp) tpMass[node[k]] += Sv[k] * P.m[p];
+        mass[node[k]] += Sv[k] * mc;
+        if (tpp) tpMass[node[k]] += Sv[k] * mc;
+        if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_MCUTLOCAL)
+          heavy[node[k]] = std::max(heavy[node[k]], P.m[p]);
       }
   }
   // fix 2's coefficients follow every rescaling of the weights (B9's rule on a value + gradient)
@@ -476,7 +483,9 @@ LadrunoMPMPattern::buildPSup(PSup &s, std::string &err)
     int nk = 0;
     for (long k = supStart[p]; k < supStart[p + 1]; k++) {
       if (node[k] < 0) { keep[k] = 1; continue; }               // a plate unknown (P10)
-      const bool act = ladruno_mpm::imageCutoffMass(G, eng.par.basis, eng.fc, node[k], mass[node[k]]) > mcut;
+      const double mc = (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_MCUTLOCAL)
+                            ? modeAMassCutoff() * heavy[node[k]] : mcut;
+      const bool act = ladruno_mpm::imageCutoffMass(G, eng.par.basis, eng.fc, node[k], mass[node[k]]) > mc;
       if (act || ghost) {
         keep[k] = 1;
         inact[k] = act ? 0 : 1;
@@ -1031,6 +1040,7 @@ LadrunoMPMPattern::prepareStepUP(double hStep, std::string &err)
     }
   }
   for (int p = 0; p < N; p++) {
+    eles[p]->setTangentFull(tangentFull);      // WP-318: every step, also after a restore
     if (eles[p]->getDomain() != 0) continue;
     eles[p]->setRayleigh(rayAlphaM, rayBetaK);
     if (!dom->addElement(eles[p])) {

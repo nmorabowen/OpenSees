@@ -2374,6 +2374,8 @@ features:
       - tests/test_ladruno_mpm_implicit_engine.py
       - tests/test_ladruno_mpm_implicit_gates.py
       - tests/test_mpm_engine_core_cpp.py
+      - tests/test_ladruno_mpm_modea_tangent.py      # WP-318: exact tangent (T1-T6, T11, T13-T15), mass cut-off (T7, T16), collapse criterion (T8)
+      - tests/test_mpm_matrixfree_core_cpp.py        # WP-298; WP-318: the Taylor bounds of the exact tangent (T12)
     tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside tests/test_ladruno_mpm_implicit_engine.py -- tests/ladruno_mpm_implicit_harness.py writes one deck per case, the restart decks included)
     zone_b: []
     core_files:
@@ -2425,7 +2427,7 @@ features:
       untied components exactly zero) then its kept support grid nodes; a
       penalty or augmented-Lagrangian tie through LadrunoEmbeddedKernel per
       component, carrying the accumulated slip s and lambda in the host
-      (packed, version 8). Database restart through the broker in mode A.
+      (packed since version 8). Database restart through the broker in mode A.
 
   - feature: LadrunoNDFiberSection3d
     classtag: 33001          # SEC_TAG family; per-registry band (33001 is independently MAT_TAG_LadrunoRebarBuckling, ELE_TAG_BezierTet10, ... — no collision)

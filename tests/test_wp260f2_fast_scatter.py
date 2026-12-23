@@ -186,6 +186,7 @@ ops.constraints("Transformation")
 ops.numberer(numberer_name)
 if use_pardiso:
     if mat_type != 0:
+        ops.mpm("tangent", "reduced")          # WP-318: `full` is refused on symmetric storage
         ops.system("Pardiso", "-matrixType", mat_type, "-deterministic")
     else:
         ops.system("Pardiso", "-deterministic")
