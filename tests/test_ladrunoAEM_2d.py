@@ -2350,11 +2350,9 @@ def test_p5_2d_grid_shear_cfl_modef_file_and_restart_no_double_scaling(tmp_path)
         assert f_rt1 == pytest.approx(f_ref_1, rel=1e-12, abs=1e-6)
         assert (f_peak - f_rt1) / du == pytest.approx(k_s_2g, rel=1e-2)
 
-        db2 = str(tmp_path / "p5_2d_rt2")
-        ops.database("File", db2)
         ops.save(2)
         ops.wipe()
-        ops.database("File", db2)
+        ops.database("File", db1)
         ops.restore(2)
         _static()
         assert ops.analyze(1) == 0

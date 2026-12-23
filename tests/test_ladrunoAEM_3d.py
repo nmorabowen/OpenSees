@@ -1540,7 +1540,7 @@ def test_p5_3d_grid_shear_cfl_and_restart_no_double_scaling(tmp_path):
         ops.node(1, 0.0, 0.0, 0.0)
         ops.node(2, L, 0.0, 0.0)
         ops.fix(1, 1, 1, 1, 1, 1, 1)
-        ops.fix(2, 0, 0, 0, 1, 1, 1)
+        ops.fix(2, 0, 0, 1, 1, 1, 1)
         ops.element(
             "LadrunoAEMInterface3D", 1, 1, 2,
             0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
@@ -1580,11 +1580,9 @@ def test_p5_3d_grid_shear_cfl_and_restart_no_double_scaling(tmp_path):
         assert f_rt1 == pytest.approx(f_ref_1, rel=1e-12, abs=1e-6)
         assert (f_peak - f_rt1) / du == pytest.approx(k_s_2g, rel=1e-2)
 
-        db2 = str(tmp_path / "p5_3d_rt2")
-        ops.database("File", db2)
         ops.save(2)
         ops.wipe()
-        ops.database("File", db2)
+        ops.database("File", db1)
         ops.restore(2)
         _static()
         assert ops.analyze(1) == 0
