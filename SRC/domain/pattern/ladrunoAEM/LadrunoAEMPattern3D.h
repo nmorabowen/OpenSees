@@ -98,7 +98,8 @@ public:
                          int n2,
                          const LadrunoAEMKernel3D::MatrixMat3D& mat,
                          bool cutRebarOnSep,
-                         const std::vector<RebarAdd3D>& rebars);
+                         const std::vector<RebarAdd3D>& rebars,
+                         bool gridShear = false);
 
     // ---- Contract 2 HDF5 output (SPATIAL_DIM = 3) --------------------------
     int configureOutput(const ladruno_aem_io::WriterConfig& cfg);

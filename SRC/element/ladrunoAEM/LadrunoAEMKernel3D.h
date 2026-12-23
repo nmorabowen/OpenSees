@@ -379,6 +379,7 @@ struct Spring3D {
   double r2_0[3] = {0.0, 0.0, 0.0};
   double area = 0.0;
   double length = 0.0;
+  double shear_cf = 1.0;
   Spring3DState state;
   Spring3DState trial;
 };
@@ -476,7 +477,8 @@ inline Interface3DData makeRectFaceInterface3D(
     int n1,
     int n2,
     const MatrixMat3D& mat,
-    double overrideLength = 0.0) {
+    double overrideLength = 0.0,
+    bool useGridShear = false) {
   Interface3DData iface;
   iface.mat = mat;
   iface.separated = false;
@@ -516,6 +518,7 @@ inline Interface3DData makeRectFaceInterface3D(
   const double d1 = width1 / static_cast<double>(n1);
   const double d2 = width2 / static_cast<double>(n2);
   const double areaS = d1 * d2;
+  const double shearCf = useGridShear ? 2.0 : 1.0;
 
   iface.springs.reserve(static_cast<size_t>(n1) * static_cast<size_t>(n2));
   for (int i1 = 0; i1 < n1; ++i1) {
@@ -535,6 +538,7 @@ inline Interface3DData makeRectFaceInterface3D(
       sp.r2_0[2] = pt[2] - cj[2];
       sp.area = areaS;
       sp.length = L;
+      sp.shear_cf = shearCf;
       iface.springs.push_back(sp);
     }
   }
@@ -719,8 +723,9 @@ inline void evalSpring3D(
   }
 
   const double invL = 1.0 / sp.length;
+  const double gEff = mat.G * sp.shear_cf;
   const double kn = mat.E * sp.area * invL;
-  const double ks = mat.G * sp.area * invL;
+  const double ks = gEff * sp.area * invL;
 
   if (mat.kind == MAT3D_ELASTIC) {
     fLoc[0] = kn * dLoc[0];
@@ -731,8 +736,8 @@ inline void evalSpring3D(
     dLocMat[8] = ks;
     sp.trial = sp.state;
     sp.trial.sig_c = mat.E * dLoc[0] * invL;
-    sp.trial.tau1_c = mat.G * dLoc[1] * invL;
-    sp.trial.tau2_c = mat.G * dLoc[2] * invL;
+    sp.trial.tau1_c = gEff * dLoc[1] * invL;
+    sp.trial.tau2_c = gEff * dLoc[2] * invL;
     return;
   }
 
@@ -763,10 +768,10 @@ inline void evalSpring3D(
         double tau[2] = {0.0, 0.0};
         double dTau_dEps[2] = {0.0, 0.0};
         double dTau_dGam[4] = {0.0, 0.0, 0.0, 0.0};
-        if (mat.mu > 0.0 && mat.G > 0.0) {
+        if (mat.mu > 0.0 && gEff > 0.0) {
           const double tauCap = mat.mu * (-sig);
           evalRadialShearCap3D(
-              mat.G, gam1, gam2, tauCap, -mat.mu * Et, tau, dTau_dEps, dTau_dGam);
+              gEff, gam1, gam2, tauCap, -mat.mu * Et, tau, dTau_dEps, dTau_dGam);
         }
         sp.trial.sig_c = sig;
         sp.trial.tau1_c = tau[0];
@@ -991,9 +996,10 @@ inline void evalSpring3D(
     }
 
     // 3D isotropic Mohr-Coulomb shear-normal envelope in face plane (t1, t2)
-    // with incremental elastic-plastic slip memory on cracked faces (Round 20 P2).
-    const double tau1Trial = mat.G * (gam1 - sp.state.gam_p1);
-    const double tau2Trial = mat.G * (gam2 - sp.state.gam_p2);
+    // with incremental elastic-plastic slip memory on cracked faces (Round 20 P2)
+    // and effective shear modulus gEff = mat.G * sp.shear_cf (Round 20 P5).
+    const double tau1Trial = gEff * (gam1 - sp.state.gam_p1);
+    const double tau2Trial = gEff * (gam2 - sp.state.gam_p2);
     const double tauMag = std::hypot(tau1Trial, tau2Trial);
     if (!sp.trial.cracked) {
       double tauLim = 0.0;
@@ -1014,8 +1020,8 @@ inline void evalSpring3D(
     if (!sp.trial.cracked) {
       tau[0] = tau1Trial;
       tau[1] = tau2Trial;
-      dTau_dGam[0] = mat.G;
-      dTau_dGam[3] = mat.G;
+      dTau_dGam[0] = gEff;
+      dTau_dGam[3] = gEff;
       sp.trial.gam_p1 = sp.state.gam_p1;
       sp.trial.gam_p2 = sp.state.gam_p2;
     } else if (sig >= 0.0) {
@@ -1027,7 +1033,7 @@ inline void evalSpring3D(
       // Cracked-closed: incremental radial return onto Mohr-Coulomb disk
       const double tauRes = mat.res_shear_factor * mat.tau0 + mat.mu * (-sig);
       evalRadialFrictionReturn3D(
-          mat.G, gam1, gam2, sp.state.gam_p1, sp.state.gam_p2,
+          gEff, gam1, gam2, sp.state.gam_p1, sp.state.gam_p2,
           tauRes, -mat.mu * Et, tau, dTau_dEps, dTau_dGam,
           sp.trial.gam_p1, sp.trial.gam_p2);
     }
@@ -2054,13 +2060,14 @@ inline double interfaceElasticEnergy3D(const Interface3DData& iface) {
   if (iface.separated) return 0.0;
   double U = 0.0;
   const double invE = (iface.mat.E > 0.0) ? (1.0 / iface.mat.E) : 0.0;
-  const double invG = (iface.mat.G > 0.0) ? (1.0 / iface.mat.G) : 0.0;
   for (size_t s = 0; s < iface.springs.size(); ++s) {
     const Spring3D& sp = iface.springs[s];
     if (sp.state.cut) continue;
+    const double gEff = iface.mat.G * sp.shear_cf;
+    const double invGEff = (gEff > 0.0) ? (1.0 / gEff) : 0.0;
     const double vol = sp.area * sp.length;
     U += 0.5 * vol * (sp.state.sig_c * sp.state.sig_c * invE
-                    + (sp.state.tau1_c * sp.state.tau1_c + sp.state.tau2_c * sp.state.tau2_c) * invG);
+                    + (sp.state.tau1_c * sp.state.tau1_c + sp.state.tau2_c * sp.state.tau2_c) * invGEff);
   }
   for (size_t r = 0; r < iface.rebars.size(); ++r) {
     const RebarSpring3D& rb = iface.rebars[r];

@@ -1398,3 +1398,198 @@ def test_p3_3d_compression_initial_slope_zero_jump_and_inconsistent_refusal():
             )
     finally:
         ops.wipe()
+
+
+def test_p5_3d_grid_shear_doubles_stiffness_and_keeps_friction_limit():
+    """Round 20 P5 (3D): -gridShear doubles shear stiffness in both tangent
+    directions (t1, t2) to 2*G*A/L while keeping closed-crack sliding force
+    at mu*N and exact cyclic hysteresis work."""
+    L, h, t = 0.5, 0.4, 0.25
+    area = h * t
+    E, G = 30.0e9, 12.0e9
+    mu = 0.7
+    N_comp = 600.0e3
+    mu_N = mu * N_comp
+    k_stick_2g = 2.0 * G * area / L
+    amp = 2.0e-3
+
+    def _static():
+        ops.system("FullGeneral")
+        ops.numberer("RCM")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 60)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+
+    try:
+        # 1. Elastic shear stiffness in both y (t1) and z (t2) is 2*G*A/L
+        for dof, f_idx in ((2, 7), (3, 8)):
+            ops.wipe()
+            ops.model("basic", "-ndm", 3, "-ndf", 6)
+            ops.node(1, 0.0, 0.0, 0.0)
+            ops.node(2, L, 0.0, 0.0)
+            ops.fix(1, 1, 1, 1, 1, 1, 1)
+            ops.fix(2, 1, 0, 0, 1, 1, 1)
+            ops.element(
+                "LadrunoAEMInterface3D", 1, 1, 2,
+                0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                h, t, 4, 4, "-E", E, "-G", G, "-gridShear",
+            )
+            ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, 1.0e-7, 1.0e-7)
+            ops.pattern("Plain", 1, 1)
+            ops.sp(2, dof, 1.0)
+            _static()
+            assert ops.analyze(1) == 0
+            assert float(ops.eleResponse(1, "forces")[f_idx]) / 1.0e-7 == pytest.approx(
+                k_stick_2g, rel=1e-4
+            )
+
+        # 2. Closed-crack 3D cyclic Coulomb loop: stick slope 2*G*A/L, sliding limit mu*N
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1, 1, 1, 1)
+        ops.fix(2, 0, 0, 0, 1, 1, 1)
+        ops.element(
+            "LadrunoAEMInterface3D", 1, 1, 2,
+            0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            h, t, 4, 4,
+            "-E", E, "-G", G,
+            "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 2.0e6, mu, 0.0, 0.10, 0.002,
+            "-gf", 2.5e6, 100.0,
+            "-gridShear",
+        )
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, -N_comp, 0.0, 0.0, 0.0, 0.0, 0.0)
+        n = 200
+        up = np.linspace(0.0, amp, n + 1)[1:]
+        down = np.linspace(amp, -amp, 2 * n + 1)[1:]
+        path = np.concatenate([up, down, down[::-1][1:], [amp]])
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, *map(float, path), float(path[-1]))
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 2, 1.0)
+        _static()
+
+        v = []
+        for _ in path:
+            assert ops.analyze(1) == 0
+            v.append(float(ops.eleResponse(1, "forces")[7]))
+        v = np.array(v)
+        u, f = path[n - 1:], v[n - 1:]
+        k_mid = int(np.argmin(np.abs(path[n:3 * n] - 1.0e-3))) + n
+        assert v[n - 1] == pytest.approx(mu_N, rel=1e-3)
+        assert v[k_mid] == pytest.approx(-mu_N, rel=1e-3)
+        assert (f[0] - f[1]) / (u[0] - u[1]) == pytest.approx(k_stick_2g, rel=1e-2)
+        work = float(np.sum(0.5 * (f[1:] + f[:-1]) * np.diff(u)))
+        assert work == pytest.approx(4.0 * mu_N * (amp - mu_N / k_stick_2g), rel=2e-2)
+    finally:
+        ops.wipe()
+
+
+def test_p5_3d_grid_shear_cfl_and_restart_no_double_scaling(tmp_path):
+    """Round 20 P5 (3D): explicit dt_cr stays <= exact 2G limit, and double
+    save/restore round-trip preserves exact 2G stick stiffness without doubling
+    G twice."""
+    L, h, t = 0.5, 0.4, 0.25
+    area = h * t
+    E, G = 30.0e9, 12.0e9
+    k_s_2g = 2.0 * G * area / L
+
+    try:
+        # 1. Explicit dt_cr on shear-governed 3D face matches exact 2G limit
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1, 1, 1, 1)
+        ops.fix(2, 1, 0, 1, 1, 1, 1)
+        m_y = 200.0
+        ops.mass(2, 0.0, m_y, 0.0, 0.0, 0.0, 0.0)
+        ops.element(
+            "LadrunoAEMInterface3D", 1, 1, 2,
+            0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            h, t, 4, 4, "-E", E, "-G", G, "-gridShear",
+        )
+        ops.system("Diagonal")
+        ops.numberer("Plain")
+        ops.constraints("Plain")
+        ops.integrator("CentralDifferenceLadruno")
+        ops.algorithm("Linear")
+        ops.analysis("Transient")
+        ops.initialize()
+        dt_cr = float(ops.criticalTimeStep())
+        dt_exact = 2.0 / math.sqrt(k_s_2g / m_y)
+        assert dt_cr <= dt_exact * (1.0 + 1e-9)
+        assert dt_cr == pytest.approx(dt_exact, rel=1e-6)
+
+        # 2. Save -> cold restore -> save -> cold restore: never doubles G twice
+        def _static():
+            ops.system("FullGeneral")
+            ops.numberer("RCM")
+            ops.constraints("Transformation")
+            ops.test("NormDispIncr", 1.0e-12, 60)
+            ops.algorithm("Newton")
+            ops.integrator("LoadControl", 1.0)
+            ops.analysis("Static")
+
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1, 1, 1, 1)
+        ops.fix(2, 0, 0, 0, 1, 1, 1)
+        ops.element(
+            "LadrunoAEMInterface3D", 1, 1, 2,
+            0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            h, t, 4, 4,
+            "-E", E, "-G", G,
+            "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 2.0e6, 0.7, 0.0, 0.10, 0.002,
+            "-gf", 2.5e6, 100.0,
+            "-gridShear",
+        )
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, -600.0e3, 0.0, 0.0, 0.0, 0.0, 0.0)
+        du = 1.0e-5
+        path = [2.0e-3, 2.0e-3 - du, 2.0e-3 - 2.0 * du]
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, *path, path[-1])
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 2, 1.0)
+        _static()
+
+        assert ops.analyze(1) == 0
+        f_peak = float(ops.eleResponse(1, "forces")[7])
+        assert f_peak == pytest.approx(0.7 * 600.0e3, rel=1e-3)
+        db1 = str(tmp_path / "p5_3d_rt1")
+        ops.database("File", db1)
+        ops.save(1)
+        assert ops.analyze(1) == 0
+        f_ref_1 = float(ops.eleResponse(1, "forces")[7])
+        assert ops.analyze(1) == 0
+        f_ref_2 = float(ops.eleResponse(1, "forces")[7])
+
+        ops.wipe()
+        ops.database("File", db1)
+        ops.restore(1)
+        _static()
+        assert ops.analyze(1) == 0
+        f_rt1 = float(ops.eleResponse(1, "forces")[7])
+        assert f_rt1 == pytest.approx(f_ref_1, rel=1e-12, abs=1e-6)
+        assert (f_peak - f_rt1) / du == pytest.approx(k_s_2g, rel=1e-2)
+
+        db2 = str(tmp_path / "p5_3d_rt2")
+        ops.database("File", db2)
+        ops.save(2)
+        ops.wipe()
+        ops.database("File", db2)
+        ops.restore(2)
+        _static()
+        assert ops.analyze(1) == 0
+        f_rt2 = float(ops.eleResponse(1, "forces")[7])
+        assert f_rt2 == pytest.approx(f_ref_2, rel=1e-12, abs=1e-6)
+        assert (f_rt1 - f_rt2) / du == pytest.approx(k_s_2g, rel=1e-2)
+    finally:
+        ops.wipe()

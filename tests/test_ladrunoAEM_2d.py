@@ -2086,3 +2086,319 @@ def test_issue1429_shear_locking_energy_and_cfl_use_scaled_G():
         assert u_rem_c == pytest.approx(u_expected, rel=0.05)
     finally:
         ops.wipe()
+
+
+def test_p5_2d_grid_shear_doubles_stiffness_and_preserves_friction_and_cohesion():
+    """Round 20 P5 (2D): -gridShear doubles elastic and stick shear stiffness
+    to 2*G*A/L while keeping closed-crack sliding force at mu*N and uncracked
+    cohesive shear strength at tau0*A."""
+    L, h, t = 0.5, 0.4, 0.25
+    area = h * t
+    E, G = 30.0e9, 12.0e9
+    mu = 0.7
+    N_comp = 600.0e3
+    mu_N = mu * N_comp
+    k_stick_2g = 2.0 * G * area / L
+    amp = 2.0e-3
+
+    def _static():
+        ops.system("FullGeneral")
+        ops.numberer("RCM")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 60)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+
+    try:
+        # 1. Elastic shear stiffness is exactly 2*G*A/L with -gridShear
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 1, 0, 1)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L, -0.5 * h, 0.5 * L, 0.5 * h, t, 4,
+            "-E", E, "-G", G, "-gridShear",
+        )
+        ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, 1.0e-7, 1.0e-7)
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 2, 1.0)
+        _static()
+        assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "forces")[4]) / 1.0e-7 == pytest.approx(k_stick_2g, rel=1e-4)
+
+        # 2. Closed-crack Coulomb friction loop: stick slope 2*G*A/L, sliding limit mu*N
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 0, 0, 1)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L, -0.5 * h, 0.5 * L, 0.5 * h, t, 4,
+            "-E", E, "-G", G,
+            "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 2.0e6, mu, 0.0, 0.10, 0.002,
+            "-gf", 100.0,
+            "-gridShear",
+        )
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, -N_comp, 0.0, 0.0)
+        n = 200
+        up = np.linspace(0.0, amp, n + 1)[1:]
+        down = np.linspace(amp, -amp, 2 * n + 1)[1:]
+        path = np.concatenate([up, down, down[::-1][1:], [amp]])
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, *map(float, path), float(path[-1]))
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 2, 1.0)
+        _static()
+
+        v = []
+        for _ in path:
+            assert ops.analyze(1) == 0
+            v.append(float(ops.eleResponse(1, "forces")[4]))
+        v = np.array(v)
+        u, f = path[n - 1:], v[n - 1:]
+        k_mid = int(np.argmin(np.abs(path[n:3 * n] - 1.0e-3))) + n
+        assert v[n - 1] == pytest.approx(mu_N, rel=1e-3)
+        assert v[k_mid] == pytest.approx(-mu_N, rel=1e-3)
+        assert (f[0] - f[1]) / (u[0] - u[1]) == pytest.approx(k_stick_2g, rel=1e-2)
+        work = float(np.sum(0.5 * (f[1:] + f[:-1]) * np.diff(u)))
+        assert work == pytest.approx(4.0 * mu_N * (amp - mu_N / k_stick_2g), rel=2e-2)
+
+        # 3. Uncracked cohesive strength at sig=0 stays tau0*A (reached at tau0*L/(2*G))
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 1, 0, 1)
+        tau0 = 2.0e6
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L, -0.5 * h, 0.5 * L, 0.5 * h, t, 4,
+            "-E", E, "-G", G,
+            "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, tau0, mu, 0.0, 0.10, 0.002,
+            "-gf", 100.0, "-gridShear", "-noCorot",
+        )
+        du_cr = tau0 * L / (2.0 * G)
+        ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, 0.95 * du_cr, 1.05 * du_cr, 1.05 * du_cr)
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 2, 1.0)
+        _static()
+        assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "damage")[0]) == pytest.approx(0.0)
+        assert float(ops.eleResponse(1, "forces")[4]) == pytest.approx(0.95 * tau0 * area, rel=1e-6)
+        assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "damage")[0]) == pytest.approx(1.0)
+    finally:
+        ops.wipe()
+
+
+def test_p5_2d_grid_shear_refused_with_shear_locking(tmp_path, capfd):
+    """Round 20 P5 (2D): -gridShear combined with -shearLocking is refused across
+    LadrunoAEMInterface2D, Mode-F `aem interface`, and Contract 1 `aem model -file`."""
+    import h5py
+    import aem_contracts as ac
+
+    try:
+        # 1. Mode-A element parser refusal
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, 0.5, 0.0)
+        capfd.readouterr()
+        with pytest.raises(ops.OpenSeesError):
+            ops.element(
+                "LadrunoAEMInterface2D", 1, 1, 2,
+                0.25, -0.2, 0.25, 0.2, 0.25, 4,
+                "-E", 30.0e9, "-G", 12.0e9, "-shearLocking", "-gridShear",
+            )
+        cap = capfd.readouterr()
+        assert "shearLocking" in (cap.err + cap.out)
+
+        # 2. Mode-F `aem interface` parser refusal
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.aem("init", 1, "-nf", 0.0, "-sf", 0.0, "-gravity", 0.0, -9.81)
+        ops.aem("block", 0, 0.25, 2400.0, "-verts", 4, -0.25, -0.2, 0.25, -0.2, 0.25, 0.2, -0.25, 0.2)
+        ops.aem("block", 1, 0.25, 2400.0, "-verts", 4, 0.25, -0.2, 0.75, -0.2, 0.75, 0.2, 0.25, 0.2)
+        capfd.readouterr()
+        with pytest.raises(ops.OpenSeesError):
+            ops.aem(
+                "interface", 0, 1, 0.25, -0.2, 0.25, 0.2, 4,
+                "-E", 30.0e9, "-G", 12.0e9, "-shearLocking", "-gridShear",
+            )
+        cap = capfd.readouterr()
+        assert "shearLocking" in (cap.err + cap.out)
+
+        # 3. Contract 1 model file refusal when both bit 0 (1) and bit 2 (4) are set
+        bad_h5 = tmp_path / "both_flags.aem.h5"
+        ac.write_valid_aem_model(bad_h5, ndm=2, include_rebars=False, gf=300.0)
+        with h5py.File(bad_h5, "r+") as f:
+            f["INTERFACES/FLAGS"][...] = np.array([5], dtype="<u4")
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.aem("init", 1, "-nf", 0.0, "-sf", 0.0, "-gravity", 0.0, -9.81)
+        capfd.readouterr()
+        with pytest.raises(ops.OpenSeesError):
+            ops.aem("model", "-file", str(bad_h5))
+        cap = capfd.readouterr()
+        assert "C1-" in (cap.err + cap.out) and "gridShear" in (cap.err + cap.out)
+    finally:
+        ops.wipe()
+
+
+def test_p5_2d_grid_shear_cfl_modef_file_and_restart_no_double_scaling(tmp_path):
+    """Round 20 P5 (2D):
+      1. Explicit dt_cr with -gridShear stays <= exact assembled-pencil limit (2G).
+      2. Database save -> cold restore -> save -> restore preserves exact 2G
+         stick stiffness (never doubles G twice to 4G) and bit-identical forces.
+      3. Mode-F `aem interface -gridShear` and Contract 1 `FLAGS` bit 2 (value 4)
+         apply 2G in force, criticalTimeStep, and elastic shear energy."""
+    import h5py
+    import aem_contracts as ac
+
+    L, h, t = 0.5, 0.4, 0.25
+    area = h * t
+    E, G = 30.0e9, 12.0e9
+    k_s_2g = 2.0 * G * area / L
+
+    try:
+        # 1. Mode-A explicit dt_cr with -gridShear matches exact 2G limit (1/sqrt(2) of default)
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 1, 0, 1)
+        m_y = 200.0
+        ops.mass(2, 0.0, m_y, 0.0)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L, -0.5 * h, 0.5 * L, 0.5 * h, t, 4,
+            "-E", E, "-G", G, "-gridShear", "-noCorot",
+        )
+        ops.system("Diagonal")
+        ops.numberer("Plain")
+        ops.constraints("Plain")
+        ops.integrator("CentralDifferenceLadruno")
+        ops.algorithm("Linear")
+        ops.analysis("Transient")
+        ops.initialize()
+        dt_cr = float(ops.criticalTimeStep())
+        dt_exact = 2.0 / math.sqrt(k_s_2g / m_y)
+        assert dt_cr <= dt_exact * (1.0 + 1e-9)
+        assert dt_cr == pytest.approx(dt_exact, rel=1e-6)
+
+        # 2. Save -> restore -> save -> restore (double round-trip) must never double G twice
+        def _static():
+            ops.system("FullGeneral")
+            ops.numberer("RCM")
+            ops.constraints("Transformation")
+            ops.test("NormDispIncr", 1.0e-12, 60)
+            ops.algorithm("Newton")
+            ops.integrator("LoadControl", 1.0)
+            ops.analysis("Static")
+
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 0, 0, 1)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L, -0.5 * h, 0.5 * L, 0.5 * h, t, 4,
+            "-E", E, "-G", G,
+            "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 2.0e6, 0.7, 0.0, 0.10, 0.002,
+            "-gf", 100.0,
+            "-gridShear",
+        )
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, -600.0e3, 0.0, 0.0)
+        du = 1.0e-5
+        path = [2.0e-3, 2.0e-3 - du, 2.0e-3 - 2.0 * du]
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, *path, path[-1])
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 2, 1.0)
+        _static()
+
+        assert ops.analyze(1) == 0  # cracked & sliding at +mu*N
+        f_peak = float(ops.eleResponse(1, "forces")[4])
+        assert f_peak == pytest.approx(0.7 * 600.0e3, rel=1e-3)
+        db1 = str(tmp_path / "p5_2d_rt1")
+        ops.database("File", db1)
+        ops.save(1)
+        assert ops.analyze(1) == 0
+        f_ref_1 = float(ops.eleResponse(1, "forces")[4])
+        assert ops.analyze(1) == 0
+        f_ref_2 = float(ops.eleResponse(1, "forces")[4])
+
+        # Cold restore #1 -> step -> save again -> cold restore #2 -> step
+        ops.wipe()
+        ops.database("File", db1)
+        ops.restore(1)
+        _static()
+        assert ops.analyze(1) == 0
+        f_rt1 = float(ops.eleResponse(1, "forces")[4])
+        assert f_rt1 == pytest.approx(f_ref_1, rel=1e-12, abs=1e-6)
+        assert (f_peak - f_rt1) / du == pytest.approx(k_s_2g, rel=1e-2)
+
+        db2 = str(tmp_path / "p5_2d_rt2")
+        ops.database("File", db2)
+        ops.save(2)
+        ops.wipe()
+        ops.database("File", db2)
+        ops.restore(2)
+        _static()
+        assert ops.analyze(1) == 0
+        f_rt2 = float(ops.eleResponse(1, "forces")[4])
+        assert f_rt2 == pytest.approx(f_ref_2, rel=1e-12, abs=1e-6)
+        assert (f_rt1 - f_rt2) / du == pytest.approx(k_s_2g, rel=1e-2)
+
+        # 3. Mode-F `aem interface -gridShear` and Contract 1 `FLAGS` bit 2 (value 6 = 4|2)
+        def _run_mode_f_shear(use_file: bool, grid_flag: bool):
+            ops.wipe()
+            ops.model("basic", "-ndm", 2, "-ndf", 3)
+            ops.aem("init", 1, "-nf", 0.0, "-sf", 0.0, "-gravity", 1000.0, 0.0, "-noCorot")
+            if use_file:
+                p_h5 = tmp_path / f"p5_gs_{int(grid_flag)}.aem.h5"
+                ac.write_valid_aem_model(p_h5, ndm=2, include_rebars=False, gf=300.0)
+                with h5py.File(p_h5, "r+") as f:
+                    f["BLOCKS/FIXED_DOFS"][...] = np.array([[1, 1, 1], [0, 1, 1]], dtype="<u1")
+                    f["INTERFACES/MAT_KIND"][...] = np.array([0], dtype="<i4")
+                    f["INTERFACES/FLAGS"][...] = np.array([6 if grid_flag else 2], dtype="<u4")
+                ops.aem("model", "-file", str(p_h5))
+            else:
+                ops.aem("block", 0, 0.3, 2400.0, "-verts", 4, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0)
+                ops.aem("block", 1, 0.3, 2400.0, "-verts", 4, 0.0, 1.0, 1.0, 1.0, 1.0, 2.0, 0.0, 2.0)
+                ops.aem("fix", 0, 1, 1, 1)
+                ops.aem("fix", 1, 0, 1, 1)
+                extra = ["-gridShear"] if grid_flag else []
+                ops.aem("interface", 0, 1, 0.0, 1.0, 1.0, 1.0, 10, "-E", 25.0e9, "-G", 10.4e9, *extra)
+            dt_c = float(ops.aem("criticalTimeStep"))
+            assert ops.aem("analyze", 200, 0.2 * dt_c) == 0
+            ie_b = float(ops.aem("info", "internalEnergy"))
+            ops.aem("removeInterface", 0)
+            u_r = float(ops.aem("info", "removedEnergy"))
+            return dt_c, ie_b, u_r
+
+        dt_1g_cmd, ie_1g, ur_1g = _run_mode_f_shear(False, False)
+        dt_2g_cmd, ie_2g, ur_2g = _run_mode_f_shear(False, True)
+        dt_2g_file, ie_2g_f, ur_2g_f = _run_mode_f_shear(True, True)
+        # Mode-F command and Contract 1 file with bit 2 (4) must match bit-for-bit
+        assert dt_2g_file == pytest.approx(dt_2g_cmd, rel=1e-12)
+        assert ur_2g_f == pytest.approx(ur_2g, rel=1e-12)
+        # 2G shortens shear-controlled dt_cr by 1/sqrt(2)
+        assert dt_2g_cmd == pytest.approx(dt_1g_cmd / math.sqrt(2.0), rel=1e-6)
+        # Recoverable elastic shear energy matches trapezoidal internalEnergy (1/(2G))
+        assert ur_2g == pytest.approx(ie_2g, rel=5e-3)
+        assert ur_1g == pytest.approx(ie_1g, rel=5e-3)
+    finally:
+        ops.wipe()

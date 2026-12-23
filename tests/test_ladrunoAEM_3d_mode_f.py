@@ -495,3 +495,42 @@ def test_mode_f_3d_crush_offset_ref_flip_no_energy_spike():
     e_scale = max(abs(gw), abs(ke), 100.0)
     assert abs(er) / e_scale < 0.01, f"R5-1 3D crush handoff energy spike: er={er:.3e}, gw={gw:.3e}, ke={ke:.3e}"
     ops.wipe()
+
+
+def test_mode_f_3d_grid_shear_stiffness_cfl_and_energy():
+    """Round 20 P5 (Mode-F 3D): `aem interface ... -gridShear` uses 2G in shear
+    springs, shortening shear-governed criticalTimeStep by 1/sqrt(2) and matching
+    recoverable elastic shear energy (1/(2G)) on removeInterface."""
+    def _run(grid_shear: bool):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        b = 0.4
+        ops.aem(
+            "init", 1,
+            "-nf", 0.0, "-sf", 0.0,
+            "-visc", 0.0, "-stiffDamp", 0.0, "-massDamp", 0.0,
+            "-gravity", 0.0, 1000.0, 0.0,
+        )
+        ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.2, b, b, b)
+        ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 0.6, b, b, b)
+        ops.aem("fix", 0, 1, 1, 1, 1, 1, 1)
+        ops.aem("fix", 1, 1, 0, 1, 1, 1, 1)  # pure shear along Y
+        extra = ["-gridShear"] if grid_shear else []
+        ops.aem(
+            "interface", 0, 1,
+            0.0, 0.0, 0.4, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, b, b, 2, 2,
+            "-E", 25.0e9, "-G", 10.0e9, *extra,
+        )
+        dt_c = float(ops.aem("criticalTimeStep"))
+        assert ops.aem("analyze", 200, 0.2 * dt_c) == 0
+        ie_b = float(ops.aem("info", "internalEnergy"))
+        ops.aem("removeInterface", 0)
+        u_r = float(ops.aem("info", "removedEnergy"))
+        ops.wipe()
+        return dt_c, ie_b, u_r
+
+    dt_1g, ie_1g, ur_1g = _run(False)
+    dt_2g, ie_2g, ur_2g = _run(True)
+    assert dt_2g == pytest.approx(dt_1g / math.sqrt(2.0), rel=1e-6)
+    assert ur_2g == pytest.approx(ie_2g, rel=5e-3)
+    assert ur_1g == pytest.approx(ie_1g, rel=5e-3)

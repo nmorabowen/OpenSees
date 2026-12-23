@@ -252,7 +252,8 @@ inline Interface2DData makeInterface2D(
     int nSprings,
     const MatrixMat2D& mat,
     bool useShearLockingCF = false,
-    bool cutRebarOnMatrixSep = true)
+    bool cutRebarOnMatrixSep = true,
+    bool useGridShear = false)
 {
     Interface2DData iface;
     iface.bi = bi;
@@ -288,7 +289,10 @@ inline Interface2DData makeInterface2D(
     iface.L = L;
 
     double cf = 1.0;
-    if (useShearLockingCF && mat.E > 0.0 && bLen > 0.0) {
+    if (useGridShear) {
+        // Round 20 P5: rigid-block grid shear stiffness requires 2G in face shear springs.
+        cf = 2.0;
+    } else if (useShearLockingCF && mat.E > 0.0 && bLen > 0.0) {
         cf = 1.0 / ((mat.G * L * L) / (mat.E * bLen * bLen) + 0.5);
         if (cf > 1.0) cf = 1.0;
     }
