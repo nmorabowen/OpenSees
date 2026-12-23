@@ -7,11 +7,14 @@ guide and the behaviour of the build before this WP.
 * One extra trailing token on any sub-command is refused. The cases of the brief's R1 also run in
   classic Tcl.
 * A number (or a Python object) where a text belongs is refused, or stored, as what the user typed.
+* An empty text is refused in every slot. So is a word of which only the first letter was read, and a
+  value that did nothing; a response that no particle answers warns.
 
 What a setting does in each step driver is test_ladruno_mpm_admission.py.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
@@ -23,7 +26,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ladruno_mpm_admission_harness import (  # noqa: E402
     COMMANDS, HC, M, REPO, RHO, STEP, TESTS, TWO_PHASE,
-    _analysis, _build, _l, _named, _numbers, _ops, _refused, _state, _sub, _try)
+    _analysis, _build, _l, _model, _named, _numbers, _ops, _refused, _state, _sub, _try)
 
 pytestmark = pytest.mark.zone_a
 
@@ -238,6 +241,8 @@ _TCL_FORMS = [                                           # (documented form, the
     ("gravity 0.0 -9.81", "gravity 0.0 0.0 -9.81"),
     ("stress 1 uniform -1.0e3 -2.0e3 0.0", "stress 1 uniform -1.0e3 -2.0e3 -1.5e3 0.0"),
     ("stress 1 uniform -1.0e3 -2.0e3 0.0", "stress 1 uniform -1.0e3 -2.0e3 0.0 stray"),
+    ("velocity 1 sine x y 0.1 1.5 0.0", "velocity 1 sine xy xfoo 0.1 1.5 0.0"),
+    ("pforce 1 box 0.0 0.0 1.0 1.0 1.0 0.0", "pforce 1 box 5.0 5.0 6.0 6.0 1.0 0.0"),
 ]
 
 
@@ -451,17 +456,21 @@ def test_a3_the_command_reads_a_text_in_one_place():
     assert found == [COMMANDS.name]
 
 
+_TCL_IMPLICIT = [
+    "model basic -ndm 2 -ndf 2", "nDMaterial ElasticIsotropic 1 2.0e6 0.25",
+    "mpm grid 1 -origin 0.0 0.0 -h 0.25 -cells 8 4", "mpm mode implicit",
+    "mpm body 1 box 0.0 0.0 1.0 1.0 -ppc 2 -mat 1 -rho 1700.0", "mpm fix ymin xy",
+    "constraints Transformation", "numberer RCM", "system UmfPack", "algorithm Newton",
+    "test NormUnbalance 1.0e-6 40", "integrator Newmark 0.5 0.25", "analysis Transient"]
+
+
 def test_a3_a_text_in_classic_tcl(tmp_path):
     """Tcl hands every argument over as a text. A number is refused in the same slots as in Python,
     and a text that starts with a digit is kept."""
     exe = _tcl_exe()
     if exe is None:
         pytest.skip("no OpenSees.exe (dist/bin or LADRUNO_TCL_EXE)")
-    lines = ["model basic -ndm 2 -ndf 2", "nDMaterial ElasticIsotropic 1 2.0e6 0.25",
-             "mpm grid 1 -origin 0.0 0.0 -h 0.25 -cells 8 4", "mpm mode implicit",
-             "mpm body 1 box 0.0 0.0 1.0 1.0 -ppc 2 -mat 1 -rho 1700.0", "mpm fix ymin xy",
-             "constraints Transformation", "numberer RCM", "system UmfPack", "algorithm Newton",
-             "test NormUnbalance 1.0e-6 40", "integrator Newmark 0.5 0.25", "analysis Transient"]
+    lines = [*_TCL_IMPLICIT]
     slots = {**STORED, **WORDS}
     del slots["no grid"]
     kept = [s for s in STORED if s != "particles -file <path>"]        # that file must exist
@@ -481,6 +490,266 @@ def test_a3_a_text_in_classic_tcl(tmp_path):
     assert wrong == [], "\n".join(map(str, wrong))
     assert "FORCE 2" in out, out[-3000:]
     assert not (tmp_path / "7.25").exists()
+
+
+# --------------------------------------------------------------------------- #
+#  A3: an empty text                                                          #
+# --------------------------------------------------------------------------- #
+
+# Every slot that takes a text, by the name that the refusal gives it. An unset variable arrives as "".
+EMPTY = {
+    **STORED,
+    "grid -basis <basis>": (("grid", 1, "-origin", 0.0, 0.0, "-h", HC, "-cells", 8, 4, "-basis", _SLOT), None),
+    "body <shape>": WORDS["body"],
+    "velocity <kind>": WORDS["velocity"],
+    "velocity sine <comp>": (("velocity", 1, "sine", _SLOT, "x", 0.1, 1.5, 0.0), "contact"),
+    "velocity sine <axis>": (("velocity", 1, "sine", "x", _SLOT, 0.1, 1.5, 0.0), "contact"),
+    "stress <kind>": WORDS["stress"],
+    "fix <face>": (("fix", _SLOT, "xy"), "contact"),
+    "fix <components>": (("fix", "ymin", _SLOT), "contact"),
+    "wall <face>": (("wall", _SLOT, 0.3), "contact"),
+    "pfix <face>": (("pfix", _SLOT, 0.0), "implicit"),
+    "plate <face>": (("plate", _SLOT, 500.0), "implicit"),
+    "traction <name>": (("traction", _SLOT, "ymax", 0.0, 0.9, 1.0, 1.1, 0.0, -500.0), "implicit"),
+    "traction <face>": (("traction", "q", _SLOT, 0.0, 0.9, 1.0, 1.1, 0.0, -500.0), "implicit"),
+    "gridvel <name>": (("gridvel", _SLOT, *_BOX, "v", "free", -0.05), "implicit"),
+    "gridvel v": (("gridvel", "g", *_BOX, "v", "free", _SLOT), "implicit"),
+    "gridvel track <axis>": (("gridvel", "g", *_BOX, "v", "free", -0.05, "start", 0.0, "track", _SLOT),
+                             "implicit"),
+    "gridvel translate <axis>": (("gridvel", "g", *_BOX, "v", "free", -0.05, "start", 0.0, "translate", _SLOT),
+                                 "implicit"),
+    "condForce <name>": (("condForce", _SLOT), "implicit"),
+    "mode <mode>": (("mode", _SLOT), "implicit"),
+    "solver <solver>": (("solver", _SLOT), "implicit"),
+    "solver -jvp <kind>": (("solver", "matrixFree", "-jvp", _SLOT), "implicit"),
+    "solver -precond <kind>": (("solver", "matrixFree", "-precond", _SLOT), "implicit"),
+    "emptyNodes <treatment>": (("emptyNodes", _SLOT), "implicit"),
+    "antiLocking <method>": (("antiLocking", _SLOT), "implicit"),
+    "kinematics <kind>": (("kinematics", _SLOT), "implicit"),
+    "twoPhase -stab": (("twoPhase", 1, *TWO_PHASE, "-stab", _SLOT), "implicit"),
+    "output -fields <field>": (("output", _FILE, "-fields", _SLOT), "contact"),
+    "particleData <field>": (("particleData", _SLOT), "contact"),
+    "particleResponse <response>": (("particleResponse", _SLOT), "contact"),
+    "info <name>": (("info", _SLOT), "contact"),
+    "debug <query>": (("debug", _SLOT), "contact"),
+    "debug contact <query>": (("debug", "contact", _SLOT), "contact"),
+}
+
+
+@pytest.mark.parametrize("slot", EMPTY)
+def test_a3_an_empty_text_is_refused(slot, tmp_path, monkeypatch):
+    """`fix ymin ""` fixed nothing and `units m N s -system ""` stored nothing, both with success. An
+    empty or a blank text is refused, by the name of the slot, and nothing is written."""
+    ops = _ops()
+    monkeypatch.chdir(tmp_path)
+    args, drv = EMPTY[slot]
+    for given in ("", "  "):
+        _form_deck(ops, drv)
+        call = lambda: ops.mpm(*_fill(args, given))      # noqa: E731,B023
+        if drv is None:
+            err, text = _try(call)
+            assert err is not None, "accepted: %r" % given
+        else:
+            text = _refused(ops, call, r"\bempty\b")
+        assert all(w in text for w in ["empty", *slot.split()]), "the slot is not named: " + text
+    assert os.listdir(tmp_path) == []
+    ops.wipe()
+
+
+def test_a3_an_empty_text_is_refused_in_every_form(tmp_path, monkeypatch):
+    """Every text of every form, one at a time, and one empty text after every form."""
+    ops = _ops()
+    monkeypatch.chdir(tmp_path)
+    wrong = []
+    for args, drv in FORMS + _MORE:
+        spots = [i for i, a in enumerate(args) if isinstance(a, str) or a is _FILE]
+        for i in [*spots, len(args)]:
+            call = _fill([_SLOT if k == i else a for k, a in enumerate([*args, None][:max(i + 1, len(args))])], "")
+            _form_deck(ops, drv)
+            err, text = _try(lambda: ops.mpm(*call))                  # noqa: B023
+            named = i == 0 or _named(text, r"\b%s\b" % args[0])
+            # after a form it is one argument too many, or one value too many in a list of numbers
+            if err is None or not named or (i < len(args) and "empty" not in text):
+                wrong.append("%r: %s" % (call[:12], text.strip() or "accepted"))
+    ops.wipe()
+    wrong += ["written: " + f for f in os.listdir(tmp_path)]
+    assert wrong == [], "%d:\n%s" % (len(wrong), "\n".join(wrong))
+
+
+def test_a3_an_empty_text_in_classic_tcl(tmp_path):
+    """The same slots, with `""` and `{ }`. A response that no particle answers warns there too."""
+    exe = _tcl_exe()
+    if exe is None:
+        pytest.skip("no OpenSees.exe (dist/bin or LADRUNO_TCL_EXE)")
+    slots = {s: a for s, (a, drv) in EMPTY.items() if drv is not None}
+    lines = [*_TCL_IMPLICIT]
+    for args in slots.values():
+        for given in ('""', "{ }"):
+            lines += ['puts "SLOT"', "set bad [catch {mpm %s}]" % " ".join(map(str, _fill(args, given))),
+                      "puts END", 'puts "ROW $bad"']
+    lines += ['puts "ASK"', "set r [mpm particleResponse nonsense]", 'puts "ANSWER [llength $r] END"']
+    out = _run_tcl(exe, lines, tmp_path)
+    ask = re.findall(r"ASK(.*?)ANSWER 0 END", out, re.S)
+    assert len(ask) == 1 and len(_named(ask[0], r"['`]nonsense['`]", "WARNING")) == 1, out[-1500:]
+    said = re.findall(r"SLOT(.*?)END", out, re.S)
+    rows = [ln.split()[1] for ln in out.splitlines() if ln.startswith("ROW ")]
+    names = [s for s in slots for _ in range(2)]
+    assert len(said) == len(rows) == len(names)
+    wrong = [(s, bad, text) for s, bad, text in zip(names, rows, said)
+             if bad != "1" or not all(w in text for w in ["empty", *s.split()])]
+    assert wrong == [], "\n".join(map(str, wrong))
+
+
+# --------------------------------------------------------------------------- #
+#  A3: a word read by its first letter, a value that does nothing             #
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("slot,word", [("<comp>", "xy"), ("<comp>", "xfoo"), ("<comp>", "z"),
+                                       ("<axis>", "yes"), ("<axis>", "xmin"), ("<axis>", "X")])
+def test_a3_velocity_sine_reads_the_whole_word(slot, word):
+    """`velocity 1 sine xy xfoo ..` used the first letter of each word. Only `x` and `y` are axes of
+    a 2D model; the refusal names the slot and the word."""
+    ops = _ops()
+    _build(ops, "explicit")
+    axes = (word, "x") if slot == "<comp>" else ("x", word)
+    text = _refused(ops, lambda: ops.mpm("velocity", 1, "sine", *axes, 0.1, 1.5, 0.0), r"\bvelocity sine\b")
+    assert slot in text and re.search(r"['`]%s['`]" % word, text), text
+    ops.wipe()
+
+
+def test_a3_velocity_sine_takes_every_axis():
+    """The documented letters: `sine <comp> <axis>` moves that component along that axis."""
+    ops = _ops()
+    for nd, letters in ((2, "xy"), (3, "xyz")):
+        for comp in letters:
+            for axis in letters:
+                ops.wipe()
+                ops.model("basic", "-ndm", nd, "-ndf", nd)
+                ops.nDMaterial("ElasticIsotropic", 1, 2.0e6, 0.25)
+                ops.mpm("grid", 1, "-origin", *[0.0] * nd, "-h", 0.5, "-cells", *[2] * nd)
+                ops.mpm("body", 1, "box", *[0.0] * nd, *[1.0] * nd, "-ppc", 1, "-mat", 1, "-rho", RHO)
+                ops.mpm("velocity", 1, "sine", comp, axis, 0.1, 1.5, 0.0)
+                x, v = (_l(ops.mpm("particleData", f)) for f in "xv")
+                c, a = letters.index(comp), letters.index(axis)
+                want = [0.1 * math.sin(1.5 * x[k - c + a]) if k % nd == c else 0.0 for k in range(len(x))]
+                assert v == pytest.approx(want, abs=1e-14), (comp, axis)
+    ops.wipe()
+
+
+@pytest.mark.parametrize("what", ["track", "translate"])
+def test_a3_gridvel_names_the_word_that_is_no_axis(what):
+    ops = _ops()
+    _build(ops, "implicit")
+    text = _refused(ops, lambda: ops.mpm("gridvel", "g", *_BOX, "v", "free", -0.05, "start", 0.0, what, "yy"),
+                    r"\bgridvel %s\b" % what)
+    assert re.search(r"['`]yy['`]", text), text
+    ops.wipe()
+
+
+def _two_materials(ops):
+    """Body 1 is DruckerPrager, which answers `state`; body 2 is elastic, which does not."""
+    _build(ops, "explicit", mat=2)
+    ops.mpm("body", 2, "box", 1.5, 0.0, 2.0, 0.5, "-ppc", 2, "-mat", 1, "-rho", RHO)
+
+
+def test_a3_a_response_that_no_particle_answers_warns():
+    """`particleResponse nonsense` returned an empty list without a message. The list stays, because
+    callers may rely on it; one warning names the request. `-size` answers -1 for each particle that
+    does not know the request, so it says it already."""
+    ops = _ops()
+    _two_materials(ops)
+    before, got = _state(ops), []
+    for ask, n, warned in ((("nonsense",), 0, 1), (("Stress",), 0, 1), (("stress",), 80 * 3, 0),
+                           (("-size", "nonsense"), 80, 0), (("-size", "stress"), 80, 0)):
+        err, text = _try(lambda: got.append(ops.mpm("particleResponse", *ask)))       # noqa: B023
+        assert err is None, text
+        assert len(got[-1]) == n, (ask, got[-1][:5])
+        said = _named(text, r"\bparticleResponse\b.*['`]%s['`]" % ask[-1], "WARNING")
+        assert len(said) == warned, (ask, text)
+    assert set(got[3]) == {-1.0}
+    assert _state(ops) == before
+    ops.wipe()
+
+
+def test_a3_a_response_that_some_particles_answer_is_silent():
+    ops = _ops()
+    _two_materials(ops)
+    size = _l(ops.mpm("particleResponse", "-size", "state"))
+    assert min(size[:64]) > 0 and set(size[64:]) == {-1.0}
+    got = []
+    err, text = _try(lambda: got.append(ops.mpm("particleResponse", "state")))
+    assert err is None and _named(text, "particleResponse") == [], text
+    assert len(got[0]) == sum(size[:64])
+    ops.wipe()
+
+
+def test_a3_a_response_with_no_particle_warns():
+    ops = _ops()
+    _model(ops)
+    got = []
+    err, text = _try(lambda: got.append(ops.mpm("particleResponse", "stress")))
+    assert err is None and list(got[0]) == [], (got, text)
+    assert len(_named(text, r"\bno particle\b", "WARNING")) == 1, text
+    ops.wipe()
+
+
+@pytest.mark.parametrize("box", [(5.0, 5.0, 6.0, 6.0), (1.0, 1.0, 0.0, 0.0)], ids=["away", "inverted"])
+def test_a3_a_pforce_box_that_holds_no_particle_is_refused(box):
+    """It answered 0 and loaded nothing. The particles are chosen at the command, so nothing can move
+    into the box later."""
+    ops = _ops()
+    _build(ops, "implicit")
+    text = _refused(ops, lambda: ops.mpm("pforce", 1, "box", *box, 10.0, 0.0), r"\bpforce\b")
+    assert re.search(r"\bbox\b", text) and set(box) <= set(_numbers(text)), text
+    ops.wipe()
+
+
+@pytest.mark.parametrize("args", [("-every", 2, "-dt", 0.1), ("-dt", 0.1, "-every", 2)], ids=["dt-last", "every-last"])
+def test_a3_output_takes_every_or_dt(args, tmp_path):
+    """They exclude each other, and the first one given was dropped."""
+    ops = _ops()
+    _build(ops, "explicit")
+    text = _refused(ops, lambda: ops.mpm("output", str(tmp_path / "p.ladruno"), *args), r"\boutput\b")
+    assert "-every" in text and "-dt" in text, text
+    ops.wipe()
+
+
+@pytest.mark.parametrize("args", [("wall", "xmax"), ("damping", "local"), ("flip",), ("massCutoff",)],
+                         ids=lambda a: a[0])
+def test_a3_a_nan_is_not_in_the_range(args):
+    """`wall xmax nan` was accepted and put no wall there: every comparison with a NaN is false, the
+    range check too."""
+    ops = _ops()
+    _build(ops, "explicit")
+    _refused(ops, lambda: ops.mpm(*args, math.nan), r"\b%s\b" % args[0])
+    ops.wipe()
+
+
+def test_a3_units_given_after_the_file_has_opened_warn(tmp_path):
+    """The units are an attribute of the open stage, written with it. New ones go to the next stage."""
+    ops = _ops()
+    path = tmp_path / "p.ladruno"
+    _build(ops, "explicit")
+    ops.mpm("units", "m", "N", "s")
+    ops.mpm("output", str(path))
+    ops.mpm("analyze", 1, 1.0e-3)
+    err, text = _try(lambda: ops.mpm("units", "m", "N", "s"))
+    assert err is None and _named(text, "units") == [], "the same units: " + text
+    err, text = _try(lambda: ops.mpm("units", "mm", "N", "s"))
+    assert err is None, text
+    said = _named(text, r"\bunits\b", "WARNING")
+    assert len(said) == 1 and re.search(r"\bnext stage\b", said[0]), text
+    ops.mpm("reset")
+    ops.setTime(0.0)
+    ops.mpm("analyze", 1, 1.0e-3)
+    ops.mpm("output", "-close")
+    ops.wipe()
+    h5py = pytest.importorskip("h5py")
+    found = []
+    with h5py.File(path, "r", locking=False) as f:
+        f.visititems(lambda _, o: found.extend(
+            bytes(o.attrs[k][0]) for k in o.attrs if k == "UNIT_LENGTH"))
+    assert found == [b"m", b"mm"]
 
 
 def test_a_number_is_a_gridvel_name_too():
