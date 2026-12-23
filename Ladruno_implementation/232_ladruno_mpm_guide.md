@@ -82,7 +82,7 @@ alike; a face with no condition just has free ghost nodes. Node ids count the gh
 |---|---|
 | `ElasticIsotropic` | admitted; reproduces the interface's hypoelastic law, with initial stress as an offset |
 | `LadrunoJ2` | admitted; `-autoRegularization` refused (it reads an element length; there is none at particles) |
-| `DruckerPrager` (UW) | admitted; stage switch `materialState` through `parameter` (below) |
+| `DruckerPrager` (UW) | admitted; stage switch `materialState` through `parameter` (below); `mpm opening closed` keeps its opening at the cut-off as a gap (WP-320, below) |
 | `LadrunoSANISAND`, `LadrunoHS` | admitted (WP-232k): see "Soil particles" below |
 | anything else | refused at `mpm body` / `mpm particle`, naming the class tag |
 
@@ -241,7 +241,7 @@ acceleration take FLIP increments (`mpm flip`, default 1); quasi-static leaves v
 | `mpm emptyNodes`, `mpm cut`, `mpm tagBase` | above |
 | `mpm info g2p\|acceptedSteps\|retries\|domainChanges\|connectivityChanges\|gridNodes\|mode` | counters (`g2p` counts G2P passes, one per accepted step) |
 | `mpm info dtHistory\|gridNodeTags` | lists |
-| `mpm debug failAttempt <k> [<m>] [afterTrial]` / `mpm debug reseed default\|always\|skip` / `mpm debug tangentCheck <scale> <eps>` | test hooks: fail the first m attempts of step k (`afterTrial`: after the material update, so the retry starts from a reverted trial state); the element tangent against central differences; recreate every node each step, or skip `domainChange()` on a step with no support change (wrong on purpose: W1) |
+| `mpm debug failAttempt <k> [<m>] [afterTrial]` / `mpm debug reseed default\|always\|skip` / `mpm debug tangentCheck <scale> <eps>` | test hooks: fail the first m attempts of step k (`afterTrial`: after the material update, so the retry starts from a reverted trial state); the element tangent K against central differences K_FD, as [largest, mean ‖K − K_FD‖ / max(‖K‖, ‖K_FD‖), index of the largest, its ‖K‖, count, elements entering an opening or open (WP-320: left out of the first four), the largest ‖K_FD‖ / ‖K_e‖ over those, the smallest ‖K‖ / ‖K_e‖ over the others]; recreate every node each step, or skip `domainChange()` on a step with no support change (wrong on purpose: W1) |
 
 **Refused in mode A (loudly):** any transient integrator but Newmark, HHT, GeneralizedAlpha
 (`LadrunoHHT`, `LadrunoGeneralizedAlpha` included, until a test admits them);
@@ -410,7 +410,7 @@ database (232i) restores with anti-locking off.
 | `mpm particleData antiLocking` | per particle, the last accepted step's path: 0, 1 averaged, 2 fallback |
 | `mpm debug affineCheck <A: ndm²> <b: ndm>` | L1 hook: the affine field A x + b on every support node; returns [max rel change, max \|Δε̂\|, averaged, fallback, refused] |
 | `mpm debug tangentCheck <scale> <eps> -antiLocking off` | the 232f tangent check with the F-bar suppressed on the same elements (L2) |
-| `mpm debug packVersion 1\|2\|3\|4\|5\|6` | the restart layout of the next database save only (test hook); a mode-F host, or one with a contact row, writes 6 with a WARNING whatever is asked (WP-301) |
+| `mpm debug packVersion 1\|2\|3\|4\|5\|6\|7\|9` | the restart layout of the next database save only (test hook). A host that needs more than was asked writes the current layout with a WARNING: mode F or a contact row needs 6 (WP-301), the matrix-free solver 7 (WP-303), `mpm opening closed` 9 (WP-320). 8 is reserved (#1325) and refused |
 | `mpm debug failDump <path> [<k>] \| off` | on every mode-A attempt that fails before commit, append the k particles with the largest residual at their support nodes: time, attempt, id, x, residual, trial stress, tangent norm / initial, apex flag (< 1e-2), path, det ΔF_c / det ΔF |
 
 **When to use it.** Plasticity with isochoric or nearly isochoric flow (J2, Tresca, Drucker–Prager
@@ -433,6 +433,56 @@ L7's switch oracle (in the MPM mutation suite). The long rows (L3, L4, L5) are t
 `tests/mpm_antilocking_warrant.py`, results in `tests/data/mpm/antilocking/` (checked by
 `tests/test_ladruno_mpm_antilocking_results.py`); L4 also replaces 232f's footing xfail in
 `tests/test_ladruno_mpm_implicit_gates.py`. Method and tables: [[232j_mpm_antilocking]].
+
+## Soil that opens and closes again: `mpm opening closed` (WP-320)
+
+Law, derivation and gates: [[320_mpm_opening_memory]].
+
+**The problem.** When particles of a cohesionless soil move apart, `DruckerPrager` returns to its
+tension cut-off and adds the opening to its plastic strain. On the way back it builds pressure from
+the opened volume and not from the closed one. A body that is thrown up and lands, or a slope whose
+surface loosens and is buried again, gains volume, and the pressures after contact are too high.
+
+**What `closed` does.** The particle keeps the opening as a gap g, a volume strain that is not plastic
+strain. While g > 0 the particle carries no shear and its mean stress stays at the cut-off,
+T₀/3 = σ_y √(2/3) / (3ρ). When the particle is compressed the gap closes first, and only then does the
+pressure rise. In a step that crosses the contact the soil is loaded by the part of the step after the
+contact, in volume and in shear. The shear stress a point held before it opened is lost.
+
+| Command | What it does |
+|---|---|
+| `mpm opening off \| closed` | default `off` (every answer bit for bit as before); fixed at the first step of an epoch, like `mpm antiLocking`; `mpm reset` keeps the switch and puts every gap to 0. Before or after `mpm body` and `mpm stage`: the same answer |
+| `mpm info opening` | 0 off, 1 closed |
+| `mpm info volume` | [Σ V, Σ V e^−g, particles with a gap, largest gap]. The second is the **solid volume**: it leaves out the gaps and keeps elastic strain and plastic dilation. Under `mpm kinematics small` it is Σ V |
+| `mpm particleData opening` | the committed gap of every particle, 0 where there is none |
+| `mpm particleResponse opening` | [g, kind, fraction] of every `DruckerPrager` particle at its last update: 0 elastic, 1 cone, 2 entry, 3 open, 4 closing elastic, 5 closing on the cone; the fraction is the part of the step before the apex (2) or after the contact (4, 5), 0 open, 1 closed. [0, −1, 0] with `off` |
+
+**Which materials.** `ElasticIsotropic` and `LadrunoJ2` have no cut-off and are unchanged.
+`DruckerPrager` is admitted when its cut-off sits at the apex of the cone: H = 0, δ₂ = 0,
+K_inf = K_o (or δ₁ = 0) and ρ̄ ≥ 0. Any other set is refused by name with the parameter that is in the
+way, when the switch is turned, when a particle is added and at every `mpm analyze` (a `parameter`
+can change a material). `LadrunoHS` and `LadrunoSANISAND` are refused: they need a law of their own.
+
+**Mode A.** The closing tangent is not symmetric, so `mpm analyze` refuses every symmetric-storage
+system when a `DruckerPrager` particle is present (the list of `mpm antiLocking fbar`). The tangent of
+an open particle is the material's floor, 1e-3 of the elastic one, and not a derivative: the stress of
+an open point is constant.
+
+**The time step.** An open particle has a large volume and no stiffness, and it is closed again before
+it carries load. Under `closed` the critical step uses the volume without the gap (never less than V₀),
+so it does not fall while a body flies apart. `drainedPencil` and `undrainedPencil` do the same.
+
+**Restart.** The pack carries the switch and the gaps (version 9). An older pack restores with `off`.
+
+**What it does not do.**
+- The **total** volume Σ V still grows where particles are apart at the end of the run (loose grains at
+  a toe). Read the solid volume to see whether the soil gained any.
+- In a **saturated** column (`mpm twoPhase`) the water holds the volume of a cell and not the volume of
+  each particle. Some particles open and their neighbours are squeezed by the same amount, so part of the
+  false effective pressure of an undrained body stays.
+- An elastic stage (`mpm stage <tag> 0`) has no cut-off. A point that is in tension beyond the cut-off
+  when the stage goes to 2 opens from there: the tension it already had becomes plastic volume.
+- Cohesion is not lost on separation, and the pore water never cavitates.
 
 ## Soil particles — LadrunoSANISAND and LadrunoHS (WP-232k)
 
