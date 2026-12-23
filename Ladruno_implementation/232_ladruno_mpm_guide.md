@@ -70,10 +70,15 @@ drivers that honour it. A value equal to the default is not a setting.
 
 | Setting | explicit | explicit with contact | route S | implicit | quasiStatic | matrix-free implicit | matrix-free quasiStatic |
 |---|---|---|---|---|---|---|---|
+| `grid`, `body`, `particle`, `shift` | honours | honours | honours | honours | honours | honours | honours |
 | `gravity`, `timeSeries`, `particleBodyForce` | honours | honours | honours | honours | honours | honours | honours |
-| `stress`, `stage`, `kinematics`, `massCutoff`, `output` | honours | honours | honours | honours | honours | honours | honours |
+| `stage`, `kinematics`, `massCutoff` | honours | honours | honours | honours | honours | honours | honours |
+| `stress` ⁴ | honours | honours | refuses | honours | honours | honours | honours |
 | `fix` | honours | honours | honours | honours | honours | honours | honours |
 | `gridvel` ¹ | honours | honours | honours | honours | honours | honours | honours |
+| `gridvel`, no grid node in the box ⁵ | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
+| `gridvel`, no mass on its nodes | warns | warns | warns | warns | warns | warns | warns |
+| `condForce` | refuses | refuses | refuses | honours | honours | honours | honours |
 | `velocity`, `particleVelocity`, `particle -v` | honours | honours | honours | honours | refuses | honours | refuses |
 | `particleAcceleration` | refuses | refuses | refuses | honours | refuses | honours | refuses |
 | `flip` ≠ 1 | honours | honours | honours | honours | refuses | honours | refuses |
@@ -88,8 +93,9 @@ drivers that honour it. A value equal to the default is not a setting.
 | `emptyNodes` ≠ renormalize, `cut` ≠ 2 4 | refuses | refuses | refuses | honours | honours | honours | honours |
 | `tagBase` | refuses | refuses | refuses | honours | honours | refuses | refuses |
 | `solver matrixFree` | refuses | refuses | refuses | → matrix-free | → matrix-free | honours | honours |
-| `solver matrixFree -newmark` ≠ 0.5 0.25 | refuses | refuses | refuses | → matrix-free | → matrix-free | honours | refuses |
+| `solver matrixFree -newmark` ≠ 0.5 0.25 | refuses | refuses | refuses | → matrix-free | refuses | honours | refuses |
 | `solver matrixFree -openmp 1` | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
+| `solver direct` with any option | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
 | `traction` ¹, `plate` ¹ | → route S | refuses | honours | honours | honours | refuses | refuses |
 | `twoPhase` | → route S | refuses | honours | honours | refuses | refuses | refuses |
 | `pfix` ¹, `porePressure`, `particlePressure`, `pressureBlend` ≠ 1, `pressureCutoff` ≠ 0.05, on a two-phase body | → route S | refuses | honours | honours | refuses | refuses | refuses |
@@ -99,11 +105,14 @@ drivers that honour it. A value equal to the default is not a setting.
 ¹ These also depend on where the material is: next list.
 ² Honoured, with a warning once per epoch: see "Multi-body contact in mode F".
 ³ On single-phase bodies with no plate.
+⁴ On single-phase bodies: a two-phase particle takes no initial stress, in route S or implicit.
+⁵ With `start`, `track`, `translate` or `profile` the box is accepted, and warned about once.
 
 **Checks on where the material is.** They warn once per epoch, except where the list says refused:
 
-- `mpm gridvel`: a box that never moves and holds no grid node is refused by the command. At the
-  first step a box is present, it warns when none of its nodes carries mass.
+- `mpm gridvel`: the command refuses a box that holds no grid node, unless it has `start`, `track`,
+  `translate` or `profile`. At the first step a box is present, it warns when it holds no node, or
+  none that carries mass.
 - `mpm traction`, `mpm plate`: the load acts on the nodes of the **grid's face**. End the grid at the
   loaded surface, and give a traction box the extent of the material. The coordinates of the box
   along the face's normal are not used.
