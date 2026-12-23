@@ -74,12 +74,14 @@ time, counted from the first to the last of those block ends (a/8: 4 block ends,
 ends, 0.20 s), and reads P/Pt, a and p0 at the last one. Cap 4 x `steps` (3.0 s): with no such window by
 then C5b says so and gives no reading. For the convergence clause it gives the errors at a/8 and a/16 and
 no verdict. Nothing in C5b can fail a test: an engine error after C5's reading, or the wall limit
-LADRUNO_C5B_WALL (seconds from the start of a run, default 7200), ends C5b with that reason. The bonded
+LADRUNO_C5B_WALL (seconds from the start of a run, default 21600), ends C5b with that reason. The bonded
 control has no contact and no C5b.
 
 Tiers: every engine case is `slow`; the settling logic runs in Zone A on made-up block ends. a/16 and
-the bonded control also need LADRUNO_C5_A16=1 (about 25 min each here for the deck's 0.75 s, an
-esmeralda job; C5b's cap is four times that).
+the bonded control also need LADRUNO_C5_A16=1 (about 25 min each for the deck's 0.75 s on the box of the table;
+C5b's cap is four times that). Measured 2026-12-23 on a busy Windows workstation, one thread, the older
+rule: a/8 to C5's reading (step 12375) 670 s, to C5b's (step 15375) 868 s; a/16 takes 0.15 s a step at the
+start (0.12 s with 4 or 8 threads), so at least 1 h to 0.92 s and 1.6 h to 1.52 s.
 """
 from __future__ import annotations
 
@@ -125,7 +127,7 @@ TOL_V = 1.0e-3         # K-C5s (ii): |v_cm,y| of the cylinder, m/s
 CAP = 3                # K-C5s: a run not settled by CAP x `steps` fails C5
 C5B_SPAN = 0.2         # C5b: every block end over this much simulated time is settled (s)
 C5B_CAP = 4            # C5b's own cap, x `steps`
-C5B_WALL = float(os.environ.get("LADRUNO_C5B_WALL", "7200"))     # C5b only: seconds of wall time
+C5B_WALL = float(os.environ.get("LADRUNO_C5B_WALL", "21600"))    # C5b only: seconds of wall time
 READ = ("P_ratio", "a_ratio", "p0_ratio")
 
 
@@ -305,7 +307,7 @@ def test_c5_a16():
 
 @slow
 @pytest.mark.parametrize("name", ["c5_hertz_a8", pytest.param("c5_hertz_a16", marks=A16)])
-def test_c5b_reported(name, record_property):
+def test_c5b_reported(name, request):
     """C5's reading and C5b's side by side, each with its errors; no band and no verdict. The numbers are
     printed and stored as properties in the junit file."""
     r = run_c5(name)
@@ -314,7 +316,7 @@ def test_c5b_reported(name, record_property):
                if q.get("settled", q.get("held")) else {"no reading": q.get("why", "not settled by K-C5s's cap")})
         row["steps"] = q["window"] if "window" in q else q.get("settled_step")
         print(f"\n{tag} {name}: {row}; last block ends {q['blocks'][-6:]}")
-        record_property(f"{tag} {name}", json.dumps(row))
+        request.node.user_properties.append((f"{tag} {name}", json.dumps(row)))
 
 
 @slow

@@ -79,7 +79,7 @@ the two readings.
 - The cap is 4 times the deck's steps (3.0 s). Without such a window by then, C5b says so and gives no reading. C5's own
   cap stays at 3 times the steps.
 - For the convergence clause C5b gives the errors at a/8 and a/16, without a verdict.
-- An engine error after C5's reading, or the wall limit `LADRUNO_C5B_WALL` (default 7200 s), ends C5b with that reason and
+- An engine error after C5's reading, or the wall limit `LADRUNO_C5B_WALL` (default 21600 s), ends C5b with that reason and
   does not change C5's result. The bonded control has no C5b.
 - No value is predicted. In the model's a/16 run the later stretch in which K-C5s held is 0.12 s long, shorter than the
   window.
@@ -177,7 +177,9 @@ and p0 within 10 % at a/16, and wants both errors at a/16 to be below those at a
 - **A record that did not reproduce.** #1220 reports the older rule at a/8 as settled at step 9375 with P 0.992 (another
   machine and compiler). The present engine binary on Windows, same deck and rule, gives P 1.028, a 1.021, p0 0.959 at
   that step with the cylinder still at 0.006 m/s; the model gives 1.033, 1.021, 0.959. The cause was not looked for. Run
-  the older rule and the new one on the same machine before comparing them.
+  the older rule and the new one on the same machine before comparing them. The older rule on that Windows binary, a/8,
+  run after C5b was registered: C5 reads at step 12375 (0.99 s) P 1.0044, a 1.0262, p0 0.9558; C5b at step 15375 (1.23 s)
+  P 1.0033, a 1.0264, p0 0.9556. The deck as it was before C5b gives the same C5 reading, to the 5 decimals compared.
 
 The closest-point search was checked on 52 749 pairs of point sets, 2D and 3D: swap and order exact, at most 15
 iterations, the limit of 64 never reached; against a brute-force search on 1500 of them, 7e-14.
