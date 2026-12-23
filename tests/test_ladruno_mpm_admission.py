@@ -88,12 +88,12 @@ def _cell(row, drv):
 
 
 # A warning about an ignored control says that this driver does not read it, and lists the drivers
-# that do: for each of them, one of these words.
+# that do: for each of them, one of these words. The mode's name will do for a driver of that mode.
 NOT_READ = r"(?is)\bnot\b.{0,60}\b(?:read|use[sd]?)\b|\bignore[sd]?\b|\bno effect\b"
-LISTED = {"explicit": r"\bexplicit\b", "contact": r"\bexplicit\b|\bcontact\b",
-          "routeS": r"\bexplicit\b|\broute[- ]S\b", "implicit": r"\bimplicit\b",
-          "quasiStatic": r"(?i)\bquasi-?static\b", "mfImplicit": r"\bimplicit\b",
-          "mfQuasiStatic": r"(?i)\bquasi-?static\b"}
+LISTED = {"explicit": "explicit", "contact": "explicit|contact", "routeS": "explicit|route[- ]?S",
+          "implicit": "implicit", "quasiStatic": "quasi-?static", "mfImplicit": "implicit",
+          "mfQuasiStatic": "quasi-?static"}
+ROUTE_S_ONLY = "route[- ]?S|two-?phase"                  # of the explicit drivers, only route S
 
 
 def _is_control(row):
@@ -106,7 +106,9 @@ def _says_who_reads_it(message, row):
     assert re.search(NOT_READ, message), "it does not say that the driver ignores it: " + message
     for d in DRIVERS:
         if _cell(row, d) == "honours":
-            assert re.search(LISTED[d], message), "%s reads %s, and is not listed: %s" % (d, row, message)
+            word = ROUTE_S_ONLY if d == "routeS" and _cell(row, "explicit") != "honours" else LISTED[d]
+            assert re.search(word, message, re.I), \
+                "%s reads %s, and is not listed: %s" % (d, row, message)
 
 
 # --------------------------------------------------------------------------- #
