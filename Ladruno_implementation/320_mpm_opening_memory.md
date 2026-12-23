@@ -1,7 +1,7 @@
 ---
 title: "WP-320 — MPM: soil that opens remembers the gap"
 program: "#1075 (MPM); #1339"
-status: "brief and gates registered 2026-12-23; Amendment 1 of the same day, both before any code; Amendment 2 after the first build"
+status: "brief and gates registered 2026-12-23; Amendment 1 of the same day, both before any code; Amendment 2 after the first build; Amendment 3 after the independent review"
 ---
 
 # WP-320 — memory of the opening
@@ -139,7 +139,8 @@ Measured with K = 1e4 kPa: a volume strain of 1e-3 in stage 0, then an opening i
 The pressure is 28.76 kPa instead of 19. That is K times the strain beyond the apex. A point stretched by 1e-5, which is less
 than the apex strain of 2.4e-5, comes back at 19.00 kPa.
 `test_reported_tension_from_an_elastic_stage_stays` prints this number and does not gate it. A geostatic stage in compression
-does not meet the limit.
+does not meet the limit. This is the way from an elastic stage to stage 2. Amendment 3 refuses the way back while a point
+is open.
 
 ### Numbers that are now settled
 
@@ -171,6 +172,85 @@ O5 needs the long file, which the mutation gate does not run, so it is not on th
 all four runs at R₀/8 go red: 1.041, 1.108 and 1.167 V₀ at a = 0.5, 1 and 2, for the total and the solid volume alike, and at
 a = 3 a particle leaves the grid at 4.19 s. At a = 0.5 the total volume alone would pass its band. Only the solid volume shows the defect
 there.
+
+## Amendment 3 (2026-12-23, after the independent review)
+
+An independent review of the C++ found two defects. Two rules close them. The law of §3 for stage 2 and every registered
+band stay as they were, and O5 at a = 3 and O6 are still missed. The rules are gates O15 and O16 of §9.
+
+Binaries: *before* is 54ab50de7, the one the reviewer had. *After* is 3ef6ec050. The author of the tests ran the numbers below
+on both.
+
+### Rule 1: an open particle stays in stage 2
+
+Under `closed`, a `DruckerPrager` tag cannot leave stage 2 while one of its particles has a committed gap.
+
+- `mpm stage <tag> 0|1` is refused and changes nothing.
+- A `materialState` parameter reaches the material without the host. So the next `mpm analyze` is refused, in mode F, in
+  assembled mode A and with the matrix-free solver. The message names the material, the number of open particles and the way
+  out: `mpm stage <tag> 2` or `mpm reset`. This check counts the particles that are open **and** below stage 2. A
+  particle without a gap that is set alone, through its element in mode A, is accepted.
+- With `off`, or when no particle of the tag is open, nothing changes.
+
+**Why.** Case 0 of 3.2 keeps the gap and gives the elastic stress of the strain without it. So the point builds pressure on
+an open gap. Back in stage 2 it is an open point again, and it loses that pressure in one step. The two decks of the review,
+before the fix:
+
+| Deck | In stage 0 | First step back in stage 2 |
+|---|---|---|
+| One point, K = 1e4 kPa, opened by 2 %, then compressed by 0.8 % | 79.76 kPa, and the gap is still 0.01998 | −0.24 kPa, the cut-off |
+| The block of O11, stage 0 and `mpm damping local 0.7` from 0.15 s until it rests | all 120 open particles carry more than 1 kPa; 11.41 kPa at the base | −0.24 kPa at the base; the body falls again, by 21 mm |
+
+With `off` the same point keeps its 79.76 kPa, because it has no gap to be open.
+
+**What it costs.** The refusal can last. The same block with stage 2 kept and `mpm damping local 0.7` comes to rest with 16
+of 128 particles still open, with gaps up to 7e-4, and 1.05 s later they are open still. One open particle is enough, so
+`mpm stage 1 0` stays refused there until `mpm reset`. Elastic stages belong before the soil opens (§13).
+
+### Rule 2: the pencil does not read a closing tangent
+
+`drainedPencil` and `undrainedPencil` use the initial tangent for a particle whose last update was an entry, open or
+closing step (kinds 2 to 5). Kinds 0 and 1 keep their current tangent. V_c is as in §5. After a closing step g = 0, so
+V_c = V.
+
+**Why.** §5 asked for the initial tangent only where g > 0. A closing step ends with g = 0, so the pencil read the closing
+tangent of 3.6. Its last term, (g_n / v²) e ⊗ **1**, is the change of θ with the volume strain. It is no stiffness of the
+soil, and it grows without bound when the step closes little volume and carries much shear.
+
+Measured with ρ̄ = ρ/2 on the homogeneous block: seven closing steps each in 2D and 3D, modes F and A, and in 2D with pore water
+on route S. The reference is the same strain path on a soil that never yields.
+
+| Pencil after the closing step | Before | After |
+|---|---|---|
+| closing elastic (kind 4), over the reference | 1.014 to 1.082 | 1 to 1e-6 |
+| closing on the cone (kind 5), over the reference | 0.205 to 0.982 | 1 to 1e-6 |
+| over the pencil one small elastic step later | 0.204 to 1.082 | 0.9993 to 1.0000 |
+| kind 4, over the pencil one hold step later (drained) | 1.016 to 1.082 | 1.0000 |
+| **kind 5, over the pencil one hold step later** (drained) | 0.187 to 0.965 | **0.913 to 0.992** |
+
+So the pencil was up to 8 % too long after a mild closing, and up to five times too short after a closing with shear. The
+reviewer's worst line was 0.417 of the hold step.
+
+**One check was ordered and is not met for kind 5.** The order was that the pencil after a closing step equals the pencil
+one hold step later within 1 %. That holds for kind 4. After a step that closes on the cone, round-off puts some or all
+particles of the hold step on the cone, and there the pencil reads the cone's own softer tangent. The pencil after the
+closing step is the shorter of the two. So O16 gates the first four lines of the table and prints the fifth.
+
+The thrown block does not show this defect. In its steps with a closing particle and ρ̄ = ρ/2 the smallest pencil is
+0.985 of the first one on both binaries.
+
+### The tests
+
+`tests/test_ladruno_mpm_opening_stage_pencil.py` has 37 tests, written from the two rules and not from the C++. After the
+fix all pass. Before it 26 fail. The 11 that pass are the controls: `off`, gaps that have closed, points that never opened.
+The other opening files after the fix: oracle 39, `off` 7 and gates 48, all pass. In the long file 7 pass, one fails (O5
+at a = 3, 1.0522 V₀) and two are the expected failures of O6 (falls of 9.2 % and 8.3 %).
+
+- The file is not in the mutation gate. The floors of `GAPFORGET` and `OPENDILATE` were measured on the 47 tests of the
+  gates file.
+- The two mutants were not built again from the fixed C++. Their counts are those of Amendment 2.
+- `updateMaterialStage`, as a command and as a parameter name, has no effect on a `DruckerPrager`. So it is no way out of
+  stage 2, and no way back.
 
 ## 1. The choice: the material holds the gap
 
@@ -211,6 +291,8 @@ mpm particleResponse opening          -> [g, kind, fraction] of each particle  (
   θ for a closing step, 0 for open and 1 for closed. Both describe the last update. They are not saved in a restart. With
   `off` the response is [0, −1, 0].
 - `mpm reset` keeps the switch and sets every gap to 0.
+- Under `closed`, `mpm stage <tag> 0|1` is refused while a `DruckerPrager` particle of the tag is open. A stage below 2
+  that a parameter gave to an open particle is refused at the next `mpm analyze` (Amendment 3, rule 1).
 
 **Which materials `closed` admits:**
 
@@ -257,7 +339,8 @@ Everything is computed from committed values and the trial ε. An implicit solve
 
 ε* = ε − ε^p_n − (g_n/3) **1**,  τ = tr(ε*),  e = dev(ε*).
 
-0. **Stage flag below 2** (elastic stages): today's elastic stress of ε*. The gap does not change. The kind is 0.
+0. **Stage flag below 2** (elastic stages): today's elastic stress of ε*. The gap does not change. The kind is 0. With
+   g_n > 0 this step would carry load on an open gap, so the host refuses it (Amendment 3, rule 1).
 1. **g_n > 0** (open at the start of the step): v = τ − t₀ and g* = g_n + v.
    - g* ≥ 0: the point stays **open** (3.4) with g = g*.
    - g* < 0: a **closing** step (3.5).
@@ -373,7 +456,8 @@ change. It keeps the wave speed at or above that of the initial density.
 - `Engine::criticalTimeStep` and `criticalTimeStepThreaded` use V_c.
 - `pencilTimeStep` builds its matrix from the **current** tangent, which is the floor for an open point. Its step is then too
   long: 4.4e-3 s for a block at the cut-off against 2.8e-3 s for the same block closed, on today's binary. Under `closed`
-  it uses `getInitialTangent()` and V_c for the soil part of a particle with g > 0. The water part keeps V.
+  it uses `getInitialTangent()` and V_c for the soil part of a particle with g > 0, and `getInitialTangent()` also when the
+  last update was an entry, open or closing step (Amendment 3, rule 2). The water part keeps V.
 - The internal force, F-bar, contact and the two-phase terms keep V. They are not touched.
 
 **The solid volume.** `mpm info volume` returns V = Σ V_p, Vs = Σ V_p e^{−g_p}, the number of particles with g > 0 and the
@@ -428,6 +512,7 @@ virtual int restoreLadrunoOpening(double gap, const Vector &committedStrain);   
 | `LadrunoMPMPattern.h`, `.cpp` | the switch, `admitMaterial` and the particle admission, the adapter, `reset`, the restore of mode F |
 | `LadrunoMPMImplicit.cpp` | `setOpening` beside `setAntiLocking`; the symmetric-system refusal; `packState`, `unpackState`, `setPackVersion`; `relinkElements`; `debugTangentCheck` |
 | `LadrunoMPMTwoPhase.cpp` | `pencilTimeStep` |
+| `LadrunoMPMSoil.cpp` | the stage walk: the refusal of Amendment 3 (`DruckerPrager.h` gives the host a read-only stage flag) |
 | `OPS_LadrunoMPM.cpp` | the command, the two `info` words, `particleData opening`, the double-query list, the usage texts |
 | `SRC/element/ladrunoMPMPoint/LadrunoMPMPoint.h`, `.cpp` | `tangentCheck` |
 | `SRC/Ladruno_mutation.h`, `CMakeLists.txt`, `Ladruno_scripts/mutation_gate.py`, `.github/workflows/ladruno_mutation.yml` | the two mutants (§10) |
@@ -466,6 +551,8 @@ Rows marked **R** were registered in the first text, and their bands are unchang
 | **O12 no net work (new)** | A pure open–close cycle with a point at each corner of the path: the net work is at most 1e-9 p₀ g. Today it is 10 to 250 times p₀ g. An oracle row; with the stress equality of O1 it holds for the C++. |
 | **O13 critical step (new)** | A block at rest, opened to J = 2: `criticalTimeStep` over its first value is 1 under `closed` and 1/√2 under `off`, to 1e-5. |
 | **O14 command (new)** | Every refusal and message of §2, both orders of body and switch, `mpm reset`, materials without a cut-off bit-identical, the symmetric-system refusal, classic Tcl equal to Python. |
+| **O15 stages (Amendment 3)** | One point and the thrown block, modes F, A and matrix-free: every refusal of rule 1, with its message; after it the state, the critical steps and the rest of the run are bit-identical to a run that never asked. The same after a restart and in classic Tcl. Stage changes are accepted with `off`, for a tag without an open particle, after the gaps have closed and after `mpm reset`. |
+| **O16 pencil (Amendment 3)** | ρ̄ = ρ/2, seven closing steps, 2D and 3D, modes F and A, and with pore water: after the closing step both pencils equal those of a soil that never yields to 1e-6, and those one small elastic step later within 1 %. After a closing elastic step also those one hold step later within 1 %. |
 
 What the scratch engine gave for O11, so that a miss is recognised: mode F 0.9996 V₀ (ρ̄ > 0: 1.0007; F-bar: 1.0012; contact:
 1.0005); matrix-free mode A 1.0075 V₀ (ρ̄ > 0: 1.0093; F-bar: 1.0119). **Not measured before the C++:** assembled mode A and
@@ -473,8 +560,9 @@ route E under `closed`.
 
 **Where the rows live.** `tests/test_mpm_opening_reference.py`: the oracle on itself (O1, O2, O3, O7, O12, the split, the mutants).
 `tests/test_ladruno_mpm_opening_off.py`: today's law on the same cases and decks. It passes now and must stay green.
-`tests/test_ladruno_mpm_opening_gates.py`: the fast rows. `tests/test_ladruno_mpm_opening_long.py`: V3, V1 and O6, with
-`LADRUNO_MPM_GATES=1`. On a binary without the command the last two skip and say so. Once `OPS_LadrunoMPM.cpp` has the
+`tests/test_ladruno_mpm_opening_gates.py`: the fast rows. `tests/test_ladruno_mpm_opening_stage_pencil.py`: O15 and O16.
+`tests/test_ladruno_mpm_opening_long.py`: V3, V1 and O6, with
+`LADRUNO_MPM_GATES=1`. On a binary without the command the last three skip and say so. Once `OPS_LadrunoMPM.cpp` has the
 command, a binary that does not know it **fails** them. O10 is run by the author of the C++.
 
 **Run-out is not a gate here.** It still depends on numerical damping (a mild filter at a = 2 moves it from 4.3 to 2.8),
@@ -525,6 +613,8 @@ Both fail the cycle of O1 today, and neither can take the law of §3 as it is. T
 1. **O6.** Keep it as a recorded failure and open an issue for the volume noise in the u–p routes, or withdraw the row.
 2. **O5 at a = 3.** The registered band is on the total volume, which is chaotic near its limit. The solid volume is not.
 3. **Form M** departs from the accepted recommendation (§1).
+4. **Rule 1 of Amendment 3** can hold a tag in stage 2 for good, for a few grains that stay apart at rest. Accept it, or ask
+   for a way to drop small gaps.
 
 ## 14. Sources
 
