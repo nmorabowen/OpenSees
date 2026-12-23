@@ -223,9 +223,12 @@ acceleration take FLIP increments (`mpm flip`, default 1); quasi-static leaves v
   (`mpm reset`); a material refusal at commit leaves the particles unmoved (ADR W17).
 - **Tangent.** `mpm tangent full` (the default, WP-318) assembles the derivative of the particle
   force, F-bar terms included, so Newton converges quadratically where the material does.
-  `mpm tangent reduced` is the matrix before WP-318, consistent to first order only. **The converged answer does not depend on it, only the path to
-  it.** It can change at any time, takes effect at the next step, and `mpm reset` keeps it. It serves the
-  assembled and the matrix-free solver, and has no effect under `mpm kinematics small` or in mode F.
+  `mpm tangent reduced` is the matrix before WP-318, consistent to first order only, and near collapse
+  Newton can stop converging with it: the slope of WP-318's gate T5 (8 cells) reaches its collapse
+  criterion with no failed attempt under `full`, and stops short of it after 242 under `reduced`.
+  **The converged answer does not depend on it, only the path to it.** It can change at any time, takes
+  effect at the next step, and `mpm reset` keeps it. It serves the assembled and the matrix-free solver,
+  and has no effect under `mpm kinematics small` or in mode F.
   - `full` is unsymmetric for every material. `mpm analyze` therefore refuses a symmetric-storage system
     with it: `BandSPD`, `ProfileSPD` (also what a deck that names no system gets), `SProfileSPD`,
     `SparseSPD`, the distributed SPD systems, and PARDISO or MUMPS with a symmetric matrix type. Use
