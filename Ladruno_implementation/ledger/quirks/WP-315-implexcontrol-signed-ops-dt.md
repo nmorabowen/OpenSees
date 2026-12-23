@@ -9,6 +9,10 @@ status: "fixed-by WP-315 (LadrunoConcrete3D); ASDConcrete3D open"
 - **Why:** in a static analysis `ops_Dt` is d(lambda). The error rule applies only while `dt >= tmin * dt0`, meant as "the
   step can still be cut", and with dt < 0 that is false for every tmin after a rising first step, and for
   every tmin < 1 when all steps fall. Compare magnitudes.
+- **The fix does not make DisplacementControl or arc-length work past the peak.** There dt is d(lambda), which does not shrink
+  with the step, so neither a cut nor `tmin` is guaranteed to end the refusals. Of 24 softening bars, 6 that used to finish
+  with the tolerance exceeded now stop, and 1 that used to stop finishes. Impose the displacement (`sp`) with `LoadControl`, where
+  cuts end them once `tmin` > 0 (with `tmin` = 0 they may not). See "`-implexControl` under `DisplacementControl` walls on trial strains" (ADR 93).
 - **Same family, not changed:** the extrapolation ratio is `r = dt / dt_n` only when both are positive, else 0. With
   d(lambda) < 0 from the start dt_n is never set, so r = 0 on every step: the plastic strain and the damage are frozen at
   their last committed values instead of extrapolated. After a sign change dt_n keeps the last POSITIVE step, and the

@@ -441,7 +441,8 @@ nDMaterial LadrunoConcrete3D $tag ... <-subIncr deterministic|adaptive|refuse>  
   (magnitudes since WP-315, so the rule also holds on a falling load factor). A trial whose elastic stress is not a number
   or is above `1e30 fc` is refused before the return map, in every tier, view and unit system, with one warning per tag (WP-315,
   #1285); the point then reports its committed stress and the elastic tangent. In the condensed views the trial after a refusal
-  starts from the committed `eps_22`. Throwaway hourglass-shadow copies are committed inside a
+  starts from the committed `eps_22`, so repeating a refused strain without a revert refuses again: a shell that drops the return
+  code fails the step at the commit, and the step needs a cut. Throwaway hourglass-shadow copies are committed inside a
   `LadrunoProbeCommitScope` so their refusals cannot fail the real commit (`LadrunoBrick`, `LadrunoQuad`; guarded by
   `tests/test_ladruno_probe_commit_guard.py`).
 
@@ -557,7 +558,8 @@ SHIPPED (#316/#318 and #309 respectively).
 
 Strength/modulus in stress units (e.g. MPa), `Gf`/`Gc` as energy/area (e.g. N/mm), `lch` as length
 consistent with the element. Any consistent set works; the plane-stress tolerance scales with `ft` (WP-315).
-Keep `lch` below `E·Gf/ft²`, above which the element dissipates more than `Gf` (one warning per tag, WP-315). Compression-negative internally; enter `fc`, `ft` positive.
+Keep `lch` below `E·Gf/ft²`, above which an element of size `lch` dissipates more than `Gf` (one warning per tag, WP-315).
+The limit assumes `lch` = element size: `-lch` defaults to 1.0 in the model's length unit, and a wrong fixed `-lch` is not detected. Compression-negative internally; enter `fc`, `ft` positive.
 
 ---
 

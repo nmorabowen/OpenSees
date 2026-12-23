@@ -87,7 +87,7 @@ which that view also ignores.
 | `-lch` / `-autoRegularization` | crack-band length: fixed / from the element | 1.0 / off |
 | `-implex` | Tier-2 IMPL-EX robustness (degraded-elastic SPD secant; reads `ops_Dt`) | off (Tier-1) |
 | `-eta` | Duvaut–Lions viscoplastic relaxation time `η`, **Tier-1 only** (`β=dt/(η+dt)`; reads `ops_Dt`; inert — with a warning — under `-implex` and in the `BeamFiber` view). It relaxes the **effective** stress only: damage follows that stress without delay, so `-eta` does not add tensile energy (WP-315) | 0 (inviscid) |
-| `-implexControl tol tmin` | IMPL-EX (implies `-implex`) that refuses a trial whose damage error exceeds `tol` while `abs(dt) >= tmin*abs(dt0)`; works for a rising and a falling load factor (WP-315) | off |
+| `-implexControl tol tmin` | IMPL-EX (implies `-implex`) that refuses a trial whose damage error exceeds `tol` while `abs(dt) >= tmin*abs(dt0)`, for a rising and a falling load factor (WP-315). With `tmin` > 0, step cuts end the refusals when `dt` shrinks with the step: a transient, or `LoadControl` with an imposed displacement (`sp`). Under `DisplacementControl` or arc-length past the peak `dt` is d(lambda), which does not shrink with the step, so neither a cut nor `tmin` is guaranteed to end them, and a deck that used to finish with the tolerance exceeded can now stop there: impose the displacement with `LoadControl`, or use plain `-implex` (quirk ADR-93, "`-implexControl` under `DisplacementControl` walls") | off |
 | `-subIncr deterministic\|adaptive\|refuse` | return-map sub-incrementation: always `n=ceil(f_tr/0.3)` pieces + a failure ladder, the failure-driven halving path (**default changed** to `deterministic`; `adaptive` reproduces the earlier stresses at the material point; since the F2 port (apeGmsh #2621) its tangent, and the deterministic mode's adaptive rescue's, is the chain-rule tangent over the pieces actually integrated, so analyses that iterate on it — global Newton, plane-stress / fibre condensation — can take different paths and refusals), or `refuse` = the direct return only, a failure cuts the global step (opt-in; unusable on 3D crack-band models with embedded rebar) | `deterministic` |
 | `-deadThreshold` / `-noDead` | committed damage `[0.99, 1)` at which a point is treated as dead (tensile part of the effective stress carried elastically, crushed point frozen); `-noDead` disables | 0.998 |
 
@@ -101,7 +101,12 @@ which that view also ignores.
   In tension the limit is `lch = E Gf/ft²` (333 mm for `E` 30000, `ft` 3, `Gf` 0.1). A larger element dissipates more
   than `Gf`: 1.25x at 500 mm, 1.8x at 1000 mm, 6.9x at 4000 mm. In compression the limit is the lower end of the
   calibrated `Gc/lch` table. The material prints one warning per tag, with `lch`, the limit and the over-dissipation;
-  the response is not changed (WP-315).
+  the response is not changed (WP-315). It reports the first element found above the limit, not the worst: compare the
+  largest element with the printed limit.
+- **The limit and these ratios assume `lch` = element size.** An element of size `h` dissipates `h/lch` times what the
+  law gives at `lch`. Without `-lch` or `-autoRegularization`, `lch` is 1.0 in the model's length unit: 1 m in Pa-m, where a
+  0.1 m brick of the concrete above dissipates 0.18 `Gf`, and a finer mesh makes it less. A wrong fixed `-lch` below the limit is not detected.
+  In a zero-length section `-autoRegularization` finds no size and `lch` stays the `-lch` value.
 - **Units:** any consistent set works. The plane-stress condensation tolerance scales with `ft` (WP-315; before, a
   Pa-m model could refuse a cracked point that the same model in MPa-mm accepted).
 

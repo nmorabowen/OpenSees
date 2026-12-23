@@ -16,3 +16,5 @@ status: "fixed-by WP-315 (LadrunoConcrete3D wrapper); the kernel is unchanged"
   fails it (`!(x <= bound)`). A bound at the overflow of a double is a strain limit that moves with the stress unit. After a
   refusal, restart internal unknowns from the commit.
 - **Left:** the first retry after an ACCEPTED wild trial can still refuse once in implicit plane stress; the next converges.
+  An ordinary accepted iterate matters too: near a cracked point sigma_22 = 0 can have several roots, and the same final strain
+  can be accepted with another stress, or refused, depending on the iterate before it (not new, not changed here).
