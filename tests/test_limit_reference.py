@@ -1425,19 +1425,30 @@ def assert_face_is_needed_and_sufficient(problem, arrays, geo, program, x, face)
     assert not forced.any(), "Z holds no condition the rows force on their own"
     velocity, footing, info = lr.upper_interior_field(program, apex_zero=face)
     assert info["n_unraised"] == 0 and info["n_apex_zero"] == len(face)
+    # A2b: the apex-face clearance field, put on the face, when it clears by INTERIOR_REUSE_MIN; else the
+    # construction on the face.
+    assert info["source"] in ("apex_clearance", "interior_solve"), info
+    if info["source"] == "apex_clearance":
+        assert info["worst_raised_clearance"] <= -lr.INTERIOR_REUSE_MIN, info
+    else:
+        assert program._interior_reuse["source"] == "apex_clearance", program._interior_reuse
     doc, out = lr.result_document(program, "solved", x, interior=(velocity, footing), apex_zero=face)
     contract.validate_result(doc, out, problem, arrays)
     np.testing.assert_array_equal(out["apex_zero"], face)
     # On the face: project both fields with the augmented rows (19.2.1 items 4, 7).
     candidate, cand_footing, move = lr.face_projection(program, out["element_velocity"], out["footing_velocity"], face)
+    # The stored interior field (polished, and scaled to the candidate: rows homogeneous here).
+    velocity, footing = out["interior_element_velocity"], out["interior_footing_velocity"]
     interior, _, interior_move = lr.face_projection(program, velocity, footing, face)
     assert move < 1e-6 and interior_move < 1e-6
+    # A2b: the stored fields are already on the augmented rows (result_document polishes them).
+    assert move < 1e-12 and interior_move < 1e-12, (move, interior_move)
     assert lr.rho_apex(geo, candidate, face) < 1e-12 and lr.rho_apex(geo, interior, face) < 1e-12
     preview = lr.repair_preview(geo, candidate, interior, face)
     assert preview["n_repaired"] > 0 and preview["ready"], preview
     assert preview["worst_clearance_on_P"] <= -contract.TOLERANCES["TOL_INTERIOR_MIN"]
-    # Without the face (no Z rows, so the raw fields) the Z conditions are in P and cannot be cleared.
-    bare = lr.repair_preview(geo, out["element_velocity"], velocity)
+    # Without the face (no Z rows, so the solver's raw field) the Z conditions are in P and cannot be cleared.
+    bare = lr.repair_preview(geo, lr.extract_fields(program, x)["element_velocity"], velocity)
     assert not bare["ready"] and bare["worst_clearance_on_P"] > -contract.TOLERANCES["TOL_INTERIOR_MIN"], bare
     return preview
 
@@ -1466,3 +1477,38 @@ def test_apex_face_on_fixed_phi30_mesh_0():
     assert (int(np.sum(face[:, 0] == 0)), int(np.sum(face[:, 0] == 1))) == (26, 279)
     preview = assert_face_is_needed_and_sufficient(problem, arrays, geo, program, x, face)
     assert preview["mu"] <= contract.TOLERANCES["TOL_REPAIR_MAX"]
+
+
+@requires_clarabel
+def test_a2b_interior_reuse_needs_the_same_face_and_the_polish_is_capped():
+    """A2b: the cached clearance field serves only the face it was found with; a large polish is not applied."""
+    problem, arrays, geo = mini_pad()
+    program = lr.assemble(problem, arrays, lr.JUMP_ID, geometry=geo)
+    status, x, _, _ = lr.solve(program)
+    assert lr.interior_from_apex_clearance(program, None) is None          # nothing cached yet
+    face, _ = lr.find_apex_zero(program)
+    reused = lr.interior_from_apex_clearance(program, face)                # judged: a field or a recorded refusal
+    assert program._interior_reuse["source"] == "apex_clearance"
+    assert (reused is None) == bool(program._interior_reuse.get("refused")), program._interior_reuse
+    lr.INTERIOR_REUSE_MIN, saved = 1e-9, lr.INTERIOR_REUSE_MIN
+    try:
+        assert lr.interior_from_apex_clearance(program, face) is not None  # the field itself is interior
+    finally:
+        lr.INTERIOR_REUSE_MIN = saved
+    del program._interior_reuse
+    assert lr.interior_from_apex_clearance(program, face[:-1]) is None      # another face: full construction
+    assert not hasattr(program, "_interior_reuse")
+    _, _, info = lr.upper_interior_field(program, apex_zero=face[:-1])
+    assert info["source"] == "interior_solve"
+    fields = lr.extract_fields(program, x)
+    raw = fields["element_velocity"]
+    v, f, move, applied = lr.polish_upper_field(program, raw, fields["footing_velocity"], face)
+    assert applied and 0.0 < move <= lr.POLISH_MAX_MOVE
+    assert lr.face_projection(program, v, f, face)[2] < 1e-12
+    v2, _, move2, applied2 = lr.polish_upper_field(program, raw, fields["footing_velocity"], face, max_move=0.0)
+    assert not applied2 and move2 == move and np.array_equal(v2, raw)
+    # The stored value is the polished field's (17.4 step 6), the objective the solver's c^T x.
+    doc, out = lr.result_document(program, status, x, apex_zero=face)
+    assert doc["objective"] == float(program.c @ x)
+    assert doc["value"] == lr.upper_field_value(problem, arrays, "q", out["element_velocity"], out["footing_velocity"],
+                                                geo, apex_zero=face)[0]
