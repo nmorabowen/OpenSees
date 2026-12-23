@@ -21,15 +21,49 @@ status: "brief and gates registered 2026-12-23, before any code"
 
 ## 1. Collapse criterion
 
-- Collapse is read from displacement, by the same rule for the finite element reference and for MPM.
-- Form: the load factor at which the tangent compliance `dU/dλ` of a named control point first exceeds `m` times its
-  value at `λ = 0.5 λ_FE`. `U` is the settlement of the crest edge.
-- `m` is chosen **on the finite element model alone**, as the smallest integer in 5..50 for which the rule returns the
-  displacement-controlled plateau within 0.5 % at 8, 16 and 32 cells. If no value does that, the rule is changed and the
-  change is recorded here before any MPM run.
-- A run that stops before the rule fires has **no** collapse load. It is reported as "not reached".
-- Bands: `N_s` within ±10 % of the FE at each rung stays as registered in WP-308. New, gated: within ±3 % at 8 and 16
-  cells. The 32-cell rung is reported.
+*Rewritten 2026-12-23, before any code and before any MPM run was read with it. The first form (a tangent compliance at
+the crest edge) and the reasons for dropping it are in "Amendment 1".*
+
+Collapse is read from settlement, by one rule for the finite element model and for MPM. It never reads the solver.
+
+**Quantities.** `λ` is the load factor. All other quantities are taken at the end of accepted steps.
+
+- `W(λ)` is the mean settlement: minus the vertical displacement, averaged over the original volume.
+  - Finite elements: `W = −Σ_a w_a u_y,a / Σ_a w_a`, with `w_a = ∫ N_a dV` over the undeformed mesh (2×2 Gauss).
+  - MPM: `W = −Σ_p V0_p (y_p − y_p,0) / Σ_p V0_p`, with `y_p,0` the position before the first step.
+- `c_el = W(0.1)/0.1`, on the same model. The finite element model is elastic there: its largest von Mises stress is
+  0.32 of the yield value, and `W/λ` is the same at 0.05, 0.1, 0.2 and 0.3 to 14 digits.
+- `κ(λ) = λ c_el / W(λ)` is the secant stiffness ratio. It is 1 while the model is elastic and falls to 0 at collapse.
+
+**Rule.** `λ_c(α)` is the load factor at which `κ` first falls to `1/α`. Between the accepted step before the crossing
+(`λ_0, κ_0`) and the one after it (`λ_1, κ_1`): `λ_c = λ_0 + (κ_0 − 1/α)/(κ_0 − κ_1) · (λ_1 − λ_0)`.
+
+- **`α = 3`.** `λ_c(4.5)` is always reported beside it, as a check that the curve is flat there.
+- The step that crosses is at most 0.01 long in `λ` (the campaign's step). On curves made from the 8-cell one with a
+  slope of 0.1 to 1 per metre added after the knee, the interpolation then errs by at most 0.06 %.
+- A run that stops before `κ` reaches `1/α` has **no** collapse load. It is reported as "not reached", with the last `λ`
+  and the last `κ`. It is not a hit.
+
+**How `α` was chosen, on the finite element model alone.** `α` is the smallest integer from 2 up for which, at 8, 16 and
+32 cells, `λ_c(α)` is within 0.5 % of the plateau **and** `λ_c(1.5 α)` is within 0.1 % of `λ_c(α)`. The plateau is the
+largest load on the curve found by prescribing the crest edge settlement (`DisplacementControl` on the gravity pattern).
+
+| cells over H | plateau `N_s` | `α = 2` | `α = 3` | `α = 3`: `N_s` | `λ_c(4.5)/λ_c(3) − 1` |
+|---|---|---|---|---|---|
+| 8 | 5.5699 | −0.489 % | −0.077 % | **5.5657** | +0.053 % |
+| 16 | 5.5280 | −0.343 % | −0.044 % | **5.5256** | +0.032 % |
+| 32 | 5.5061 | −0.296 % | −0.035 % | **5.5041** | +0.028 % |
+
+`α = 2` is inside 0.5 % but sits on the bend of the curve: its flatness is 0.26 to 0.41 %. Every integer from 3 to 10 qualifies.
+The smallest one is taken because it reads the load at the smallest change of geometry. The finite element model keeps
+its original geometry and MPM does not, so a reading at a larger settlement would compare two different slopes.
+Source: `tests/mpm_slope_collapse.py` (the rule, the model, `--choose`) and `tests/mpm_slope_collapse_fe.txt` (the curves).
+The campaign's element (`LadrunoBrick -formulation bbar`, a one-element slab) gives the same numbers at 8 cells.
+
+**Bands.** The reference is the finite element value of the table at the same number of cells, `N_s = 4 λ_c(3)`.
+
+- Registered in WP-308, unchanged: `N_s` within ±10 % at each rung.
+- New, gated: within ±3 % at 8 and 16 cells. The 32-cell rung is reported.
 
 ## 2. The tangent
 
