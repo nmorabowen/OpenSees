@@ -15,12 +15,13 @@ commands; it skips with a reason while neither the build nor the source has the 
 The default run is one or two cases per row. The rest of each row (the full 48-case N1 matrix, the
 slopes at 1 s, h/2, 3D, the rolling disc) needs LADRUNO_MPM_GATES=1.
 
-Time of the default run: 65 s (2026-12-23, Windows workstation under load, the decks on the binary of the
-branch base, so without the closest-point search; 11 s of it is the oracle half). LADRUNO_MPM_GATES is the only
-switch: nothing here measures the clock, because a wall-clock assertion goes red on a busy machine. If the
-engine takes the default run past two minutes, mark these long_deck, in this order: the thread check's
-"tilted" (4.6 s), N1 (0.0, 2.0, 0.3, gimp) (2.8 s), N9 at rest with dt/2 (1.4 s), N13 "mixed" (1.3 s), N16
-(2.8 s), N9's slide (3.1 s). N1, N2, N5 and N12 keep a short deck: the mutants of N10 need them.
+Time of the default run: 44 s (2026-12-23, engine 28606e7d3, Windows workstation, 51 s of CPU time, 8 s of
+it the oracle half); the limit is two minutes. The same run took 198 s and 627 s when Windows held the process on
+the busy efficiency cores (background processes of a loaded machine), so compare CPU times, not wall
+times. LADRUNO_MPM_GATES is the only switch: nothing here measures the clock, because a wall-clock assertion
+goes red on a busy machine. If the default run passes two minutes, mark these long_deck, in this order: the
+thread check's "tilted" (2.6 s), N9's slide (2.2 s), N16 (1.8 s), N1 (0.0, 2.0, 0.3, gimp) (1.5 s), N9 at rest
+with dt/2 (1.0 s), N13 "mixed" (0.9 s). N1, N2, N5 and N12 keep a short deck: the mutants of N10 need them.
 """
 from __future__ import annotations
 
@@ -351,13 +352,19 @@ def test_n16_frictionless_disc_keeps_its_speed_and_energy(basis):
     assert abs(r["tally"]["EdCum"]) <= 0.02 * ke
 
 
+COARSE_DISC = pytest.mark.xfail(strict=True, reason="a recorded miss: the rolling disc is too slow below 16 cells per "
+                                "radius (engine 28606e7d3, gimp / bspline2: R/h 4 0.594 / 0.521, R/h 8 0.879 / 0.924)")
+
+
 @long_deck
 @pytest.mark.parametrize("basis", ["gimp", "bspline2"])
-def test_n4_disc_rolls(basis):
-    """mu 0.5, 20 degrees, 16 cells per radius: 2/3 g sin 20 within 5 %. The loss is of order h/R (0.59
-    at 4 cells per radius, 0.77 at 8): a known limit, not a gate."""
-    d = D.disc(R=0.8, mu=0.5, h=0.05, basis=basis)
-    _slide(d, drive(d), BAND_DISC, f"N4 rolling disc {basis}")
+@pytest.mark.parametrize("R,h", [(0.8, 0.05), pytest.param(0.4, 0.1, marks=COARSE_DISC),
+                                 pytest.param(0.8, 0.1, marks=COARSE_DISC)])
+def test_n4_disc_rolls(R, h, basis):
+    """mu 0.5, 20 degrees: 2/3 g sin 20 within 5 %. The gate is the disc with 16 cells per radius; the two
+    coarser ones are the registered row's misses."""
+    d = D.disc(R=R, mu=0.5, h=h, basis=basis)
+    _slide(d, drive(d), BAND_DISC, f"N4 rolling disc R {R} h {h} {basis}")
 
 
 # --------------------------------------------------------------------------- #
@@ -422,16 +429,21 @@ def test_n9_block_at_rest_dissipates_nothing(dt):
     assert abs(r["tally"]["EdCum"]) <= 0.01 * M * D.G * d.h
 
 
-@pytest.mark.parametrize("off,dt", [(0.5, 2.0e-4), pytest.param(0.0, 2.0e-4, marks=long_deck),
-                                    pytest.param(0.5, 1.0e-4, marks=long_deck)])
-def test_n9_sliding_block_dissipates_the_friction_work(off, dt):
-    d = D.flat(off, T=1.0)
+HALF_SECOND = pytest.mark.xfail(strict=True, reason="a recorded miss: over 0.5 s instead of 1 s the ratio is 0.9643 "
+                                "(engine 28606e7d3; 0.9713 with dt 2e-4, 1.0006 with the slab on a grid line)")
+
+
+@pytest.mark.parametrize("off,dt,T", [(0.5, 2.0e-4, 1.0), pytest.param(0.0, 2.0e-4, 1.0, marks=long_deck),
+                                      pytest.param(0.5, 1.0e-4, 1.0, marks=long_deck),
+                                      pytest.param(0.5, 1.0e-4, 0.5, marks=[long_deck, HALF_SECOND])])
+def test_n9_sliding_block_dissipates_the_friction_work(off, dt, T):
+    d = D.flat(off, T=T)
     d.dt = dt
     r = drive(d, track=False)
     M = d.arrays()["m"][d.arrays()["body"] == 1].sum()
     a = 10.0 * (math.sin(math.radians(30.0)) - 0.3 * math.cos(math.radians(30.0)))
     w = D.friction_work(M, d.mu, 30.0, D.mean_disp(d, r["x"]), a, d.ramp)
-    print(f"\nN9 slide off {off} dt {dt}: EdCum {r['tally']['EdCum']:.5g} J, friction work {w:.5g} J, ratio "
+    print(f"\nN9 slide off {off} dt {dt} T {T}: EdCum {r['tally']['EdCum']:.5g} J, friction work {w:.5g} J, ratio "
           f"{r['tally']['EdCum'] / w:.4f} (WCum {r['tally']['WCum'] / w:.4f})")
     assert abs(r["tally"]["EdCum"] / w - 1.0) <= 0.03
 
@@ -463,7 +475,7 @@ N13 = {"tall": ((0.05, 0.1), (0.05, 0.1)), "flat": ((0.1, 0.05), (0.1, 0.05)), "
        "fine_on_coarse": ((0.1 / 3, 0.1 / 3), (0.05, 0.05))}
 
 
-@pytest.mark.parametrize("off", [0.0, pytest.param(0.5, marks=long_deck)])
+@pytest.mark.parametrize("off", [0.5, pytest.param(0.0, marks=long_deck)])   # at 0.0 the older rule passes too
 @pytest.mark.parametrize("name", ["tall", "mixed", pytest.param("flat", marks=long_deck),
                                   pytest.param("fine_on_coarse", marks=long_deck)])
 def test_n13_unequal_and_anisotropic_half_lengths(name, off):
@@ -533,6 +545,38 @@ def test_restart_keeps_the_new_tallies(tmp_path):
     for f in fields:
         assert _l(ops.mpm("particleData", f)) == ref[f], f
     assert _l(ops.mpm("debug", "contact")) == ref["t"]
+    ops.wipe()
+
+
+@pytest.mark.parametrize("version", [6, 7])
+def test_an_older_pack_restores_the_new_tallies_as_zeros(version, tmp_path, capfd):
+    """A3.9: a pack that does not carry the five values restores them as zeros, without a message; the other
+    tallies and the motion are those of the run without a stop."""
+    d = D.overlap(1.0, shift=0.0)
+    ops = _build(d)
+    db = str(tmp_path / "wp319")
+    ops.mpm("debug", "packVersion", version)
+    ops.mpm("analyze", 100, d.dt)
+    ops.database("File", db)
+    ops.save(1)
+    mid = _l(ops.mpm("debug", "contact"))
+    assert mid[17] != 0.0 and mid[20] > 0.0, mid
+    ops.mpm("analyze", 100, d.dt)
+    ref, end = {f: _l(ops.mpm("particleData", f)) for f in ("x", "v", "sig")}, _l(ops.mpm("debug", "contact"))
+    ops.wipe()
+    capfd.readouterr()
+    ops.model("basic", "-ndm", d.nd, "-ndf", d.nd)
+    ops.database("File", db)
+    ops.restore(1)
+    text = "".join(capfd.readouterr())
+    assert "WARNING" not in text and "ERROR" not in text, text
+    assert _l(ops.mpm("debug", "contact")) == mid[:16] + [0.0] * 5
+    ops.mpm("analyze", 100, d.dt)
+    for f, v in ref.items():
+        assert _l(ops.mpm("particleData", f)) == v, f
+    q = _l(ops.mpm("debug", "contact"))
+    assert q[:17] == end[:17] and q[18:20] == end[18:20] and q[20] == end[20] - mid[20]
+    assert math.isclose(q[17], end[17] - mid[17], rel_tol=1e-12, abs_tol=1e-12 * abs(end[17]))
     ops.wipe()
 
 

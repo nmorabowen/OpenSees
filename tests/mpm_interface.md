@@ -295,7 +295,7 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
 - **The record** (`LadrunoMPMPattern::sendSelf`). `ID(8)` under the host's dbTag: tag,
   isConstant, payload size, payload dbTag, series class tag and dbTag, 232, and N = the number of
   particle materials that follow (0 in mode A and in every header before WP-301). The payload
-  Vector (pack version 7) under its own dbTag. Mode F, or a matrix-free mode-A host (WP-303), N > 0: an `ID(2N)` of (classTag, dbTag)
+  Vector (pack version 11) under its own dbTag. Mode F, or a matrix-free mode-A host (WP-303), N > 0: an `ID(2N)` of (classTag, dbTag)
   per particle in particle order, under the payload's dbTag (an `ID`, filed apart from the
   Vector), then each material's own `sendSelf` on its dbTag, drawn once and kept (a second save
   reuses it); a particle with no material sends classTag −1. Then the series.
@@ -358,6 +358,12 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   place from a pack of the other solver always takes Domain's rebuild branch (an assembled step
   re-seeds its elements, a matrix-free-only Domain never stamps a change), so the particle
   elements go or come back with the Domain; no live-host path switches solvers (WP-303 G-X).
+- **Pack version 11** (both modes; WP-319, #1330) = version 7 + the five tallies of
+  `mpm_contact_interface.md` A3.9 (indices 16 to 20 of `mpm debug contact`), at the end. A pack of
+  version 7 or below restores them as zeros, without a message: the cumulative ones then count from
+  the restore. Versions 8 to 10 are allocated to other work packages (#1325, WP-320, WP-318) and
+  are unknown to this engine: `mpm debug packVersion` takes 1 to 7 and 11. The final number is
+  settled at merge.
 - **Not restored** (both modes): the particle writer (re-issue `mpm output`, D4); the last step's
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the
