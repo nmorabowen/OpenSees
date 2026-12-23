@@ -267,7 +267,15 @@ FAMILIES = {
                           # an OpenSees.exe the Tcl H2 arm runs the UNMUTATED exe and survives
                           # (6/11 = 0.545, 1/11 = 0.091), so the floors sit just under that.
                           "GVSTARTLESS": ["test_ladruno_mpm_hardening.py"],
-                          "RSTSILENT": ["test_ladruno_mpm_hardening.py"]},
+                          "RSTSILENT": ["test_ladruno_mpm_hardening.py"],
+                          # WP-319 (N10): OLDNORMAL restores the contact normal and gap before
+                          # Amendment 3 of tests/mpm_contact_interface.md (the larger gradient, box
+                          # extents, d <= 0; #1330), NOFALLBACK gives no normal to a pair node whose
+                          # bodies' hulls touch or overlap. Gate rows: OLDNORMAL turns N1, N2 and N5
+                          # red, NOFALLBACK N12. The file's oracle half (test_oracle_*) never
+                          # touches the binary and survives both.
+                          "OLDNORMAL": ["test_ladruno_mpm_contact_normal.py"],
+                          "NOFALLBACK": ["test_ladruno_mpm_contact_normal.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
         # 2026-11-29); the floor stays under it like the others. Every one of them must die.
@@ -280,12 +288,19 @@ FAMILIES = {
                       "GVSTARTLESS": ["test_ladruno_mpm_hardening::test_h2_startless_gridvel_refused",
                                       "test_ladruno_mpm_hardening::test_h2_explicit_sentinel_start_refused",
                                       "test_ladruno_mpm_hardening::test_h3_"],
-                      "RSTSILENT": ["test_ladruno_mpm_hardening::test_h4_restore_without_wipe_warns"]},
+                      "RSTSILENT": ["test_ladruno_mpm_hardening::test_h4_restore_without_wipe_warns"],
+                      "OLDNORMAL": ["test_ladruno_mpm_contact_normal::test_n1_",
+                                    "test_ladruno_mpm_contact_normal::test_n2_",
+                                    "test_ladruno_mpm_contact_normal::test_n5_"],
+                      "NOFALLBACK": ["test_ladruno_mpm_contact_normal::test_n12_"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
                       "RSTNOMF": 0.72,   # WP-303: measured, see paths_by_mode
-                      "GVSTARTLESS": 0.54, "RSTSILENT": 0.09},   # WP-306: measured, see paths_by_mode
+                      "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
+                      # WP-319: PROVISIONAL at one kill until measured on the mutant builds, then
+                      # ratcheted to just under the score; must_kill holds the gate row meanwhile
+                      "OLDNORMAL": 0.01, "NOFALLBACK": 0.01},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended
