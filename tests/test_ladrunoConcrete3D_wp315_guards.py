@@ -269,3 +269,47 @@ def test_fiber_view_silent_without_tier_options(capfd):
     _err(capfd)
     _fiber_section("-hoop", 100.0)
     assert "ignores" not in _err(capfd)
+
+
+# ------------------------------------------------------------------------------------------------ non-finite
+_STATES = ("elastic", "tension-dead", "crushed")
+
+
+def _to_state(state, host):
+    """The strain path and extra options that take the point to `state`."""
+    if state == "elastic":
+        return [(-1.0e-4, 0.0, 0.0)], ()
+    if state == "tension-dead":
+        return [(2.0e-5 * (k + 1), 0.0, 0.0) for k in range(300)], ()
+    r = 0.2 if host == "PlaneStress" else 0.8                            # lateral expansion, brittle compressive law
+    z = r if host == "ThreeDimensional" else 0.0
+    return [(-5.0e-5 * (k + 1), 5.0e-5 * r * (k + 1), 5.0e-5 * z * (k + 1)) for k in range(400)], ("-epsFc", 1.0e-6)
+
+
+def _run_host(host, path, *opts):
+    if host == "ThreeDimensional":
+        return _cube(path, _MM, *opts)
+    return _quad(path, dict(_MM, lch=1.0, Gf=0.12e-2, Gc=0.3), *opts, view=host)   # _quad's side is lch: 1e305 * L is finite
+
+
+@pytest.mark.parametrize("state", _STATES)
+@pytest.mark.parametrize("opts", [(), ("-implex",), ("-implexControl", 1.0e300, 0.0)], ids=["implicit", "implex", "control"])
+@pytest.mark.parametrize("host", ["PlaneStress", "PlaneStrain", "ThreeDimensional"])
+def test_non_finite_trial_refuses(host, opts, state):
+    """A strain of 1e305 overflows the elastic predictor: the step is refused, not accepted with a zero, NaN or infinite
+    stress, and the point goes back to its finite committed state."""
+    pre, extra = _to_state(state, host)
+    out, refused = _run_host(host, pre, *opts, *extra)
+    assert refused is None
+    dead = ops.eleResponse(1, "material", 1, "dead")                     # the path reaches the state the case names
+    assert dead[1] == (1.0 if state == "crushed" else 0.0) and (state != "tension-dead" or dead[0] == 1.0), dead
+    out, refused = _run_host(host, pre + [(1.0e305, 0.0, 0.0)], *opts, *extra)
+    assert refused == len(pre), (refused, out[-1])
+    assert all(math.isfinite(q) for q in ops.eleResponse(1, "material", 1, "stress"))
+
+
+@pytest.mark.parametrize("amp", [5.0e303, 1.0e200])
+def test_overflowing_stress_norm_refuses_plane_stress_implex(amp):
+    """The stress is finite but its norm is not, so sigma_22 = 0 cannot be checked: refused, not accepted as converged."""
+    out, refused = _run_host("PlaneStress", [(-1.0e-4, 0.0, 0.0), (amp, 0.0, 0.0)], "-implex")
+    assert refused == 1, out[-1]

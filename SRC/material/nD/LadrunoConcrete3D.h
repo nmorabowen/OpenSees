@@ -254,6 +254,7 @@ class LadrunoConcrete3D : public NDMaterial {
   void   fillParams(Ladruno::Concrete3D::Params& p, double lch, double epsFc) const;
   void   fillCommitted(Ladruno::Concrete3D::State& in) const;
   void   absorbKernelOut(const Ladruno::Concrete3D::State& out);   // trial (_t) state <- the kernel's out
+  bool   predictorFinite(void) const;   // WP-315: the trial's elastic predictor did not overflow
   void   noteReturnStatus(int subInfo);                             // nSub/nFail + the budgeted warning
 
   // helpers

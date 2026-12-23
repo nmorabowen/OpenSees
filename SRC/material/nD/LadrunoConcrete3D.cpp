@@ -41,6 +41,7 @@
 #include <OPS_Globals.h>
 #include <string.h>
 #include <math.h>
+#include <cmath>                     // std::isfinite
 #include <elementAPI.h>
 #include <LadrunoThreads.h>   // Ladruno WP-259: LadrunoOutputGuard (opserr from a threaded loop)
 #include <atomic>             // Ladruno WP-259: the return-map warning budget
@@ -563,6 +564,19 @@ void LadrunoConcrete3D::absorbKernelOut(const State& out)
   for (int i = 0; i < 6; i++) depl_t[i] = out.depl[i];
 }
 
+// WP-315 (#1285): false when the elastic predictor of the trial strain overflowed. The kernel's own finite check sees the
+// returned stress only: its unilateral split (w > 0 ? w : 0) turns a NaN eigenvalue into 0, so an overflowed IMPL-EX trial
+// or a tension-dead point can come out as a finite zero stress, and a crushed point runs no return map at all.
+bool LadrunoConcrete3D::predictorFinite(void) const
+{
+  Params p; p.E = E; p.nu = nu;
+  double deps[6], sigTr[6];
+  for (int i = 0; i < 6; i++) deps[i] = strain6[i] - eps_n[i];
+  Ladruno::Concrete3D::elasticPredTensor(sigEff_n, deps, p, sigTr);
+  for (int i = 0; i < 6; i++) if (!std::isfinite(sigTr[i])) return false;
+  return true;
+}
+
 void LadrunoConcrete3D::noteReturnStatus(int subInfo)
 {
   // B2 diagnostics: count sub-incremented rescues and FINAL failures; warn only on a FINAL failure (the
@@ -673,6 +687,7 @@ int LadrunoConcrete3D::integrate(bool doTangent)
   if (this->implexDeferred() && in.wc < p.omegaDead) {
     lastStatus = Ladruno::Concrete3D::implexDeferredTrial(p, strain6, in, dt, stress6, Dtan6, doTangent,
                                                           lazy ? tanPlan : nullptr, &omegaT, &omegaC);
+    if (!this->predictorFinite()) lastStatus = 2;   // WP-315 (#1285)
     for (int i = 0; i < 6; i++) cmpStrain[i] = strain6[i];
     cmpDt = dt; cmpPending = true;
     if (lazy) tanValid = false;
@@ -698,6 +713,8 @@ int LadrunoConcrete3D::integrate(bool doTangent)
   }
   if (lazy) tanValid = false;
   else if (doTangent) { tanValid = true; nTanForm += 1.0; }
+
+  if (!this->predictorFinite()) lastStatus = 2;   // WP-315 (#1285)
 
   this->absorbKernelOut(out);
   this->noteReturnStatus(out.subInfo);
@@ -856,6 +873,9 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
     double smag = 0.0;
     for (int i = 0; i < 6; i++) smag += stress6[i]*stress6[i];
     smag = sqrt(smag);
+    // WP-315 (#1285): an overflowed pass cannot converge. NaN gives no next iterate, and |sigma| = inf (from 1e154 in the
+    // user's unit) makes tol22 infinite, which accepted any sigma_22.
+    if (!std::isfinite(smag)) { lastFailed = true; break; }
     // WP-315: the floor is ft, a stress of the material. It was the number 1, i.e. 1 MPa in N-mm but 1 Pa in N-m. At
     // a tension-dead point |sigma| is ~1e-6 ft, so in Pa tol22 fell to ~3e-15 ft, below the round-off of sigma_22,
     // and the step test below refused a converged state (the loop cycled across the kink at sigma_22 = 0).
