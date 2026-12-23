@@ -1,7 +1,7 @@
 ---
 title: "WP-318 — MPM mode A: the complete tangent, a collapse criterion, and a local mass cut-off"
 program: "#1075 (MPM); solver side #1156"
-status: "brief and gates registered 2026-12-23, amended the same day (Amendment 1), before any code"
+status: "brief and gates registered 2026-12-23, amended the same day before any code (Amendment 1); measured (Amendment 2)"
 ---
 
 # WP-318 — mode A: tangent, collapse criterion, mass cut-off
@@ -216,7 +216,7 @@ A deck that names no system gets ProfileSPD from the analysis command, so it is 
 | | `full` (chosen) | `reduced` |
 |---|---|---|
 | Gain | Newton sees the matrix of the force it solves. | No deck changes its behaviour. |
-| Cost | A hypo deck on a symmetric system stops with 2.6's message. In this repository: three tests (section 8). An unsymmetric factorisation costs about twice a symmetric one. More work per particle: the matrix-free prototype took 0.19 s instead of 0.08 s on its 3D check, before any tuning. | The V2 slope and the vertical cut stall below collapse unless the user knows the switch: 67 failed attempts, and a stop at γH/c_u = 4.33. |
+| Cost | A hypo deck on a symmetric system stops with 2.6's message. In this repository: three tests (section 8). An unsymmetric factorisation costs about twice a symmetric one. More work per particle: the matrix-free prototype took 0.19 s instead of 0.08 s on its 3D check, before any tuning. | The V2 slope and the vertical cut stall below collapse unless the user knows the switch: 242 failed attempts and a stop at λ = 1.383 (first written as 67, see Amendment 2), and a stop at γH/c_u = 4.33. |
 
 Reversing it is one line (the member's initial value), and the three tests of section 8 then need no change.
 
@@ -263,7 +263,7 @@ outer cell with GIMP). It is reported. The corrected-gradient prototype needs it
 | **T2 against the numpy form** | On the same blocks, both trial steps, all three materials, every particle in 2D and every sixteenth in 3D: `K` of `mpm debug particleBlocks` against section 2.2, and against 2.4 under `reduced`: ≤ 1e-12. Also the displacement block of a two-phase body, gimp and bspline2. The numpy form against its own complex step: ≤ 1e-13. |
 | **T3 same answer** | `full` and `reduced` give the same displacements within 1e-8 of the largest one on `cantilever_qs_r1`, `column_selfweight_qs` and `reseed_bar_normal` (the vibrating bar, 300 steps) of `tests/mpm_implicit_cases.txt`. New: also on six blocks (F-bar with yielding J2, `betaK` damping, a two-phase body, the matrix-free solver), with no step cut in either run. |
 | **T4 bit identity** | `reduced` gives the bits of the base build (positions, velocities, stresses, strains, `F`) on 44 decks: the blocks, `betaK`, two-phase and matrix-free runs, the cut-off decks with equal masses, and eight cases of `tests/mpm_implicit_cases.txt` (cantilever, column, bar with a retry, two restarts, a Drucker-Prager footing). Also, the existing mode-A suite passes with the edits of section 8 and no other. Run with `LADRUNO_MPM_BASE_BIN` = folder of the base binary; skipped with that reason without it. The PR records one run. |
-| **T5 slope** | V2 at 8 cells with the campaign's ladder reaches `κ = 1/3` (section 1) with at most 5 failed attempts. Every try of the ladder that fails counts, up to the crossing. Today: 67, and it stops first. |
+| **T5 slope** | V2 at 8 cells with the campaign's ladder reaches `κ = 1/3` (section 1) with at most 5 failed attempts. Every try of the ladder that fails counts, up to the crossing. Today: 242, and it stops first, at λ = 1.383 (first written as 67, see Amendment 2). |
 | **T6 vertical cut** | The undrained cut (c_u 10 kPa, plain Newton) passes γH/c_u = 4.47 with at most 5 failed attempts (the run ends at 4.5). Today: 16, and it stops at 4.33. Without F-bar. The F-bar run is reported (today 4.01). |
 | **T7 cut-off** | (a) Two separate bodies, density ratio 1.35 and 4.4: the light body's stress equals the one-body run to 1e-10 relative, gimp and bspline2. (b) New: touching bodies, density ratio 4.4 and 0.3. (c) New: touching bodies of one density with 2 and 4 particles per cell side. For (b) and (c) the stress equals the run with equal particle masses to 1e-10 (without gravity the mass enters these decks through the cut-off alone). (d) New: in every run the number of active nodes is the one section 3 gives in numpy. (e) New: the same with the matrix-free solver. (f) Equal masses: bit-identical (T4). |
 | **T8 V2 rerun** | 8 and 16 cells against section 1's bands: ±3 % gated, ±10 % registered. 32 cells reported. |
@@ -360,6 +360,8 @@ and of the restart, benchmark and WP-249 decks (matrix type 0, unsymmetric).
 | `test_ladruno_mpm_implicit_engine.py::test_particle_tangent_against_finite_differences` | asserts that the error of the matrix is at a plateau, which is now noise | `mpm tangent reduced` for the old rows, and ≤ 1e-6 under `full` |
 | `test_ladruno_mpm_antilocking_tangent.py::test_tangent_l2` | compares the F-bar error with the error without F-bar; under `full` both are noise. That ratio hid the F-bar error of 2.4 | `mpm tangent reduced` for the old rows; T1 replaces them |
 | `test_ladruno_mpm_modea_mf_restart.py::test_gold_v6_assembled_warns_and_matches_v7` | a version-6 pack restores `reduced`, the current one `full`; it compares bits | `mpm tangent reduced` in the harness's `_assembled` |
+| `test_ladruno_mpm_twophase_gates.py::test_t10_single_phase_bit_for_bit` (added by Amendment 2) | compares the bits of 24 single-phase decks with a file recorded before WP-318 | `mpm tangent reduced` in `tests/mpm_twophase_t10_single.py`; the script passes over it on a build without the command |
+| `test_ladruno_mpm_modef_restart.py::test_g4_v6_and_v5_restore_alike` (added by Amendment 2) | a version-5 pack restores `reduced`, the current one `full`; it compares bits | `mpm tangent reduced` in `_mode_a`. New row `test_g4_older_pack_restores_reduced_with_a_warning`: what a user gets from an older pack |
 | `test_mpm_matrixfree_core_cpp.py`, `_TAYLOR_BOUND` | nothing goes red, but the old bounds are loose | done with the gates: T12's bounds apply once `tangentFull` is in the header |
 
 These edits belong to the C++ change, since on today's binary `mpm tangent` does not exist.
@@ -398,3 +400,130 @@ pressure set is drawn from the displacement set.
 
 **Told to the solver program (#1156):** by default the mode-A matrix becomes unsymmetric with the hypo kernel.
 The branch `mpm-point-tangent-factor` (`9999a5ed6`, unmerged) rewrites the same routine for speed.
+
+## Amendment 2 (2026-12-23, after the code): what the gates measured
+
+One Windows build (MSVC), engine commit `b3de02cfa`; "before" is the build of `747f83bae`. Every number was run for this
+amendment, except where the text says "read": those come from the records of the C++ step. No band was changed.
+
+### Problems first
+
+One registered clause was missed: T4 says that the existing suite passes with the edits of section 8 and no other, and two more
+tests needed one (point 5). Every gated number is inside its band. These points weaken a row, or are open:
+
+1. **T8 passes, but not on a flat curve.** MPM is 2.2 to 2.5 % above the finite element value, the band is 3 %, and the
+   difference does not fall from 8 to 32 cells. Section 1 asks for `λ_c(4.5)` beside `λ_c(3)`. On the finite element curves it
+   is 0.03 to 0.05 % higher; on the MPM curves it is 2.2 to 2.4 % higher. Read there, MPM would be 4.4 to 4.9 % above. So the
+   pass rests on `α = 3`, which was fixed on the finite element model alone. The likely cause is the geometry: MPM moves its
+   slope and the finite element model does not (section 1). The height from crest to toe has fallen by 2.6 and 2.4 % (8 and
+   16 cells) when `κ` crosses 1/3, and by 4.7 and 4.1 % when it crosses 1/4.5, close to the differences above. This is not
+   proven. A finite element run on the deformed geometry would settle it.
+2. **`reactions -rayleigh` uses the `full` matrix.** 2.7 wants `reduced` for every damping matrix. This command calls the base
+   class's damping force through `Element::addResistingForceToNodalReaction`, a path that 2.7 does not name, so the flag is not
+   set. On the `betaK` block of T3 it reports damping reactions 2.8 % away from the damping force in the residual; under
+   `reduced` the two are equal. The answer is not touched. Open: it needs one override in the element.
+3. **The vertical cut with F-bar still stops at 4.10**, after 7 failed attempts (before: 4.01 after 11). Reported, not gated.
+   T1 and T2 are green on their F-bar rows, which speaks against the particle matrix. The reason is not known.
+4. **T10's regression check has one row over its limit** (read): mode F, 2D bspline2, 8 threads, −10.8 % against a limit of
+   10 %. Its reference is a build of 2026-11-24 and the build before was not timed beside it, so the cause is not established.
+   The mode-A row is 3.4 times faster than its reference. The records of T10 also scatter by up to 81 % between repeats.
+5. **Section 8 missed two tests.** Both compare bits recorded with the older matrix, and the suite found them. They are now in
+   its table, and pass with that edit.
+6. **The 32-cell finite element row went red once,** without an error of the engine: its driver stops after 100 s, and on a
+   busy machine that cut the curve before the crossing. The test now allows 1200 s, and the row passes.
+7. **The Drucker-Prager footing with F-bar still cuts steps.** `footing_mildcone_r1_al` ends at the same pressure (129.23 kPa) with 78
+   failed attempts, before 89, so the terms added here were not their main cause. T1 and T2 do not cover this material. The two
+   coarser rungs pass their gate. The finest, r3, is a strict expected failure (its recorded reason: a limit of the model). It was
+   not finished for this amendment, so it is open whether it still fails.
+
+### Every row
+
+| Row | Band | Measured |
+|---|---|---|
+| T8 | ±3 % at 8 and 16 cells; 32 reported | `N_s` 5.6897 / 5.6658 / 5.6408, that is +2.2 / +2.5 / +2.5 %; `λ_c(3)` 1.4224 / 1.4165 / 1.4102; `λ_c(4.5)` 1.4540 / 1.4488 / 1.4441 |
+| T6 | ≥ 4.47, ≤ 5 failed | 4.500 (the end of the run), 0 failed; before: 4.333, 16 failed. F-bar: point 3 above |
+| T5 | `κ = 1/3` at 8 cells, ≤ 5 failed | reached, 0 failed; before: 242 failed, stop at λ = 1.3834. Not gated: 3 failed at 16 cells and 10 at 32, up to `κ = 1/4.5` |
+| T3 | 1e-8 | 2.2e-9 on the blocks (the `betaK` one), 5.1e-14 with the matrix-free solver, 7.0e-14 on the three decks |
+| T1 | 1e-6 | 1.1e-8 at `e` = 1e-6 h and 1.8e-8 at 1e-7 h. `reduced`, for comparison: up to 7.4e-2 |
+| T2 | 1e-12; numpy 1e-13 | 1.8e-13 for `full` and for `reduced` |
+| T4 | same bits; no edit outside section 8 | 44 of 44 decks (see "Threads" below); **two edits more** (point 5) |
+| T7 | 1e-10; node counts | stress 3.6e-12 beside a far body and 0 in touching ones; the node counts of section 3 in all 20 runs |
+| T9 | every named row red | all five, see below |
+| T10 | reported | read: 3 to 3.5 iterations per step with `full` where the matrix before took 5.5 to 10 |
+| T11 | 1e-12 | 5.8e-16 on 16 cases; inverted `F_1` refused |
+| T12 | 1e-5, slope 1.9; T1 1e-8 | T2 to T5: 9.0e-8, 1.5e-7, 5.6e-7, 2.0e-6, slopes 2.00; T1 3.5e-10; nine step gates pass |
+| T13 | refusals | as written, ProfileSPD and BandSPD |
+| T14 | `C` same bits, `K` > 1e-4 | same bits; the smallest difference of `K` is 6.3e-3 |
+| T15 | bits; warnings | as written. Also a pack written by the build before: it restores as `reduced`, warns, and ends on that build's bits |
+| T16 | the two sets of section 3 | equal; displacement and pressure nodes 40 and 24 (gimp), 45 and 29 (bspline2) |
+
+### The mutants (T9)
+
+Codes 21 to 25, built on the same engine sources. The normal build passes 100 tests of the gate file and skips 6 (the long rows, and T4
+without a base build). A floor in `Ladruno_scripts/mutation_gate.py` sits just under the kills over 106, so it also holds for a run
+with those six. T2 comes before T1 in the same test and hides it, so T1 was also measured alone.
+
+| Mutant | Red | Floor | T1 alone | T5 at 8 cells |
+|---|---|---|---|---|
+| `MATGEO` | 55: T1/T2 50, T14 4, T6 (4.333, 16 failed) | 0.52 | red on every row, 8.9e-4 to 7.4e-2 | **red**: 242 failed, stop at λ = 1.3834 |
+| `MATMID` | 50: T1/T2 | 0.47 | red at the finite step only, 1.1e-5 to 1.7e-4 | passes, 0 failed |
+| `MATFBAR` | 24: the F-bar rows of T1/T2 | 0.22 | red on every F-bar row, 2.8e-4 to 1.0e-2 | passes, 0 failed |
+| `MCUTGLOBAL` | 24: T7 20, T16 4 | 0.22 | passes | passes, 0 failed |
+| `MCUTLOCAL` | 11: T7 8, T16 3 | 0.10 | passes | passes, 0 failed |
+
+Why the others survive:
+
+- **T3 under `MATGEO`:** `full` and `reduced` are then the same matrix, so it compares that matrix with itself.
+- **T6 under `MATMID` and `MATFBAR`:** the missing terms are too small to cost a step there. The F-bar cut stops at 4.10 with the
+  `MATFBAR` terms too, so an error of that size in the matrix does not move the stop.
+- **T7 and T16 under the three matrix mutants; T1 to T6 and T14 under the two cut-off mutants:** each concerns the other subject. The
+  decks of the second group have equal masses, where all the rules give the same nodes.
+- **`MCUTLOCAL`, 12 rows of T7 and one of T16:** the bodies apart (no foreign particle in reach), the touching ones with gimp,
+  and T16 with gimp and 0.3 times the density. There its rule gives the nodes of section 3.
+- **Everything else** does not run the mutated line: the criterion, the oracle, the kernel compiled alone (T11), the refusals (T13),
+  the restart (T15).
+
+**What each cut-off mutant does.** The code compares the two cut-offs separately, and the mutants do not treat them alike:
+
+| | Displacement | Pressure |
+|---|---|---|
+| Section 3 | weights against `c_m` | weights of the two-phase particles against `c_p` |
+| `MCUTGLOBAL` | nodal mass against `c_m` times the heaviest particle of the model: the rule before | two-phase nodal mass against `c_p` times the heaviest particle of the model: the rule before |
+| `MCUTLOCAL` | nodal mass against `c_m` times the heaviest particle in reach: the rule of the first brief | **not local**: the same line as `MCUTGLOBAL`, inside its own displacement set |
+
+Active nodes that follow (all as the numpy form of each rule gives them):
+
+| Deck | Section 3 | `MCUTGLOBAL` | `MCUTLOCAL` |
+|---|---|---|---|
+| T7 apart, ratio 4.4, gimp / bspline2 | 70 / 78 | 65 / 68 | 70 / 78 |
+| T7 touching, ratio 4.4, gimp / bspline2 | 40 / 45 | 38 / 43 | 40 / 44 |
+| T7 touching, ratio 0.3, gimp / bspline2 | 40 / 45 | 38 / 38 | 40 / 44 |
+| T7 particle size, gimp / bspline2 | 38 / 50 | 35 / 45 | 37 / 48 |
+| T16 displacement, ratio 0.3, gimp / bspline2 | 40 / 45 | 38 / 38 | 40 / 44 |
+| T16 displacement, ratio 4, gimp / bspline2 | 40 / 45 | 38 / 43 | 40 / 44 |
+| T16 pressure, ratio 0.3, gimp / bspline2 | 24 / 29 | 24 / 29 | 24 / 29 |
+| T16 pressure, ratio 4, gimp / bspline2 | 24 / 29 | 21 / 21 | 21 / 21 |
+
+One missing node is enough to spoil the answer: in T7 the stress is then off by 17 to 85 % (`MCUTGLOBAL`) and by 23 to 63 %
+(`MCUTLOCAL`, on the rows it turns red). Two limits follow. The pressure cut-off is only tested by the ratio of 4: at 0.3 the old
+rule gives the same pressure nodes. And no mutant puts a local rule on the pressure, or breaks one cut-off alone. T16 checks the two
+sets separately, and in the gimp row at ratio 4 the pressure set is the only one that `MCUTLOCAL` changes.
+
+### An existing case that moved
+
+`plate_hole_dw050` goes from 7588 to 7597 active nodes, as section 3 predicted, and stays inside its 5 % band: the peak stress is
+2.196 (+1.7 % of 2.16), before 2.251 (+4.2 %). The cut-off does this, not the matrix: `reduced` gives 2.196 too, and
+`MCUTGLOBAL` gives 7588 nodes and 2.251 under both settings.
+
+### The "67 failed attempts" of sections 2.9 and 4
+
+The count of the gate is 242 on the build before: 56 halvings, a stop at λ = 1.3834, where the step falls under its limit. The
+67 came from a review script with a limit on the run time. Its log ends after 103 s, at λ = 1.382, with 67 failed and 8 relaxed
+tries. The same ladder without that limit passes through exactly that state (λ = 1.3818, 67 failed, 8 relaxed) and goes on.
+
+### Threads
+
+T4 compares two builds at one thread. Seven of its 44 decks change their bits with the number of MKL threads: the four 3D
+bspline2 blocks, `cantilever_qs_r1`, `restart_footing` and `recorder_sync_cantilever`. At a fixed number, runs repeat and the two
+builds agree on all 44, also at the default number. The timing decks of T10 are different: they use Pardiso, which with several
+threads does not repeat. Two runs of the build before took 25 and 31 iterations in the same step.
