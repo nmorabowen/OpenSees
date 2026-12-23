@@ -270,10 +270,10 @@ FAMILIES = {
                           "RSTSILENT": ["test_ladruno_mpm_hardening.py"],
                           # WP-232n (N11): the FE-MPM seam mutants (Ladruno_mutation.h 13-16). The
                           # gate rows are N7 (SEAMNOG0), N6 (SEAMONESIDE), N0 (SEAMRAWS) and N13
-                          # (SEAMBORNREF) of tests/mpm_seam_verification_plan.md section 3; the N7
-                          # and N13 decks run by hand on the mutant builds, so no must_kill names
-                          # them here. NOT MEASURED YET: the floors are provisional at one kill;
-                          # ratchet them after the first score, never lower them.
+                          # (SEAMBORNREF) of tests/mpm_seam_verification_plan.md section 3; the
+                          # must_kill below names each row's test. NOT MEASURED YET: the floors are
+                          # provisional at one kill; ratchet them after the first score, never
+                          # lower them.
                           "SEAMNOG0": ["test_ladruno_mpm_seam.py"],
                           "SEAMONESIDE": ["test_ladruno_mpm_seam.py"],
                           "SEAMRAWS": ["test_ladruno_mpm_seam.py"],
@@ -291,7 +291,10 @@ FAMILIES = {
                                       "test_ladruno_mpm_hardening::test_h2_explicit_sentinel_start_refused",
                                       "test_ladruno_mpm_hardening::test_h3_"],
                       "RSTSILENT": ["test_ladruno_mpm_hardening::test_h4_restore_without_wipe_warns"],
-                      "SEAMONESIDE": ["test_ladruno_mpm_seam::test_n0_closed_form_example_a"],
+                      "SEAMNOG0": ["test_ladruno_mpm_seam::test_n7_rigid_translation"],
+                      "SEAMONESIDE": ["test_ladruno_mpm_seam::test_n0_closed_form_example_a",
+                                      "test_ladruno_mpm_seam::test_n6_support_reactions_carry_the_weight"],
+                      "SEAMBORNREF": ["test_ladruno_mpm_seam::test_n13_born_after_a_stage"],
                       "SEAMRAWS": ["test_ladruno_mpm_seam::test_n0_example_b_dropped_node"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
