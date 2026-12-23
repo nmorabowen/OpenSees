@@ -150,13 +150,25 @@ inline FaceColumns faceColumns(const Grid &g, const Particles &P, int face, cons
   return C;
 }
 
+// int over [lo, hi] of the hat of half-width h centred at xa (interface P10b): the weight a traction
+// gives a face node, per tangential axis
+inline double hatIntegral(double xa, double h, double lo, double hi)
+{
+  auto g = [h](double u) { return u - u * u / (2.0 * h); };   // int_0^u (1 - s/h) ds
+  double s = 0.0;
+  const double a = std::max(lo, xa), b = std::min(hi, xa + h);           // right half
+  if (b > a) s += g(b - xa) - g(a - xa);
+  const double c = std::max(lo, xa - h), d = std::min(hi, xa);           // left half
+  if (d > c) s += g(xa - c) - g(xa - d);
+  return s;
+}
+
 // A uniform traction on the box lo..hi of a face, against the material behind it. GIMP / linear
 // only, as the traction itself.
 struct FaceLoad {
   bool   material = false;   // some column under the box holds a particle, at any depth
-  double empty = 0.0;        // the part of the box with no particle in the cells next to the face
-  double lost = 1.0;         // the part of the load on nodes the step drops (mass at or under the
-                             // cutoff) or beyond the grid
+  double empty = 1.0;        // the part of the box with no particle in the cells next to the face
+  double lost = 1.0;         // the part of the load on no node the step keeps (mass above the cutoff)
   double gap = 0.0;          // the largest distance from the face to the surface, columns with material
   double gapShare = 0.0;     // the part of the box, over material, where it is more than farGap
 };
@@ -169,8 +181,30 @@ inline FaceLoad faceLoad(const Grid &g, Basis b, const Particles &P, int face, c
   const FaceColumns C = faceColumns(g, P, face, lo, hi, [](int) { return true; });
   double total = 1.0;
   for (int k = 0; k < C.nt; k++) total *= hi[C.axis[k]] - lo[C.axis[k]];
-  if (!(total > 0.0) || C.gap.empty()) { R.empty = 1.0; return R; }
-  // the mass of the face row's nodes
+  if (!(total > 0.0) || C.gap.empty()) return R;
+  // ---- the columns under the box
+  double covered = 0.0, over = 0.0, deep = 0.0;
+  for (int c1 = 0; c1 < C.cnt[1]; c1++)
+    for (int c0 = 0; c0 < C.cnt[0]; c0++) {
+      const int c[2] = {c0, c1};
+      double meas = 1.0;
+      for (int k = 0; k < C.nt; k++) {
+        const int e = C.axis[k];
+        const double xc = g.x0[e] + (C.c0[k] + c[k]) * g.h;
+        meas *= std::max(0.0, std::min(hi[e], xc + g.h) - std::max(lo[e], xc));
+      }
+      if (!(meas > 1e-9 * total)) continue;
+      const size_t i = C.index(c0, c1);
+      if (C.nextToFace[i]) covered += meas;
+      if (!std::isfinite(C.gap[i])) continue;                    // the box overhangs the material
+      R.material = true;
+      over += meas;
+      R.gap = std::max(R.gap, C.gap[i]);
+      if (C.gap[i] > farGap) deep += meas;
+    }
+  R.empty = std::max(0.0, 1.0 - covered / total);
+  if (over > 0.0) R.gapShare = deep / over;
+  // ---- the nodes of the face row: their mass, and the weight the step gives them
   const int m0 = C.cnt[0] + 1, m1 = (C.nt > 1) ? C.cnt[1] + 1 : 1;
   std::vector<double> mass((size_t)m0 * (size_t)m1, 0.0);
   double mmax = 0.0;
@@ -193,43 +227,20 @@ inline FaceLoad faceLoad(const Grid &g, Basis b, const Particles &P, int face, c
         mass[(size_t)i + (size_t)m0 * (size_t)j] += Sn * a0.S[k0] * a1.S[k1] * P.m[p];
       }
   }
-  double covered = 0.0, over = 0.0, dropped = 0.0, deep = 0.0;
-  for (int c1 = 0; c1 < C.cnt[1]; c1++)
-    for (int c0 = 0; c0 < C.cnt[0]; c0++) {
-      const int c[2] = {c0, c1};
-      double meas = 1.0, w[2][2] = {{1.0, 0.0}, {1.0, 0.0}};    // per axis: the two corner nodes' share
+  double reached = 0.0;
+  for (int j = 0; j < m1; j++)
+    for (int i = 0; i < m0; i++) {
+      const double m = mass[(size_t)i + (size_t)m0 * (size_t)j];
+      if (!(m > 0.0 && m > cut * mmax)) continue;
+      const int c[2] = {i, j};
+      double w = 1.0;
       for (int k = 0; k < C.nt; k++) {
         const int e = C.axis[k];
-        const double xc = g.x0[e] + (C.c0[k] + c[k]) * g.h;
-        const double s0 = std::max(0.0, (lo[e] - xc) / g.h), s1 = std::min(1.0, (hi[e] - xc) / g.h);
-        const double len = std::max(0.0, s1 - s0);
-        meas *= len * g.h;
-        w[k][1] = 0.5 * (s1 * s1 - s0 * s0) * g.h;             // int s ds and int (1 - s) ds
-        w[k][0] = len * g.h - w[k][1];
+        w *= hatIntegral(g.x0[e] + (C.c0[k] + c[k]) * g.h, g.h, lo[e], hi[e]);
       }
-      if (!(meas > 1e-9 * total)) continue;
-      const size_t i = C.index(c0, c1);
-      if (C.nextToFace[i]) covered += meas;
-      for (int b1 = 0; b1 < (C.nt > 1 ? 2 : 1); b1++)
-        for (int b0 = 0; b0 < 2; b0++) {
-          const double m = mass[(size_t)(c0 + b0) + (size_t)m0 * (size_t)(C.nt > 1 ? c1 + b1 : 0)];
-          if (!(m > 0.0 && m > cut * mmax)) dropped += w[0][b0] * w[1][b1];
-        }
-      if (!std::isfinite(C.gap[i])) continue;                    // the box overhangs the material
-      R.material = true;
-      over += meas;
-      R.gap = std::max(R.gap, C.gap[i]);
-      if (C.gap[i] > farGap) deep += meas;
+      reached += w;
     }
-  R.empty = std::max(0.0, 1.0 - covered / total);
-  // the load beyond the grid is on no node at all
-  double inside = 1.0;
-  for (int k = 0; k < C.nt; k++) {
-    const int e = C.axis[k];
-    inside *= std::max(0.0, std::min(hi[e], g.x0[e] + g.n[e] * g.h) - std::max(lo[e], g.x0[e]));
-  }
-  R.lost = (dropped + std::max(0.0, total - inside)) / total;
-  if (over > 0.0) R.gapShare = deep / over;
+  R.lost = std::max(0.0, 1.0 - reached / total);
   return R;
 }
 

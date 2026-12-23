@@ -322,8 +322,8 @@ LadrunoMPMPattern::stepAdmission(double t, double h, unsigned drv, std::string &
       warnOnce("traction share " + tr.name,
                who + ": " + num(100.0 * R.empty) + " % of its load has no particle in the grid cells next"
                " to the face, and " + num(100.0 * R.lost) + " % reaches no node with mass and is lost"
-               " (the nodes at the edge of the material take the rest). Give the box the extent of the"
-               " material");
+               " (the nodes at the edge of the material take the rest and are overloaded). Give the box the"
+               " extent of the material");
     if (R.gap > farGap)
       warnOnce("traction gap " + tr.name,
                who + ": the material surface is up to " + num(R.gap / hg) + " h (" + num(R.gap) +

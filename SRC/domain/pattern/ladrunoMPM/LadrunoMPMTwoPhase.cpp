@@ -35,6 +35,7 @@
 // B-spline ghosts per component. Route S (mode F) is not built here.
 
 #include "LadrunoMPMPattern.h"
+#include "LadrunoMPMFaceLoad.h"      // WP-317: hatIntegral
 
 #include <Domain.h>
 #include <Node.h>
@@ -75,19 +76,8 @@ const char *faceName(int f)
   static const char *names[6] = {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"};
   return (f >= 0 && f < 6) ? names[f] : "?";
 }
-
-// int over [lo, hi] of the hat of half-width h centred at xa (P10b)
-double hatIntegral(double xa, double h, double lo, double hi)
-{
-  auto g = [h](double u) { return u - u * u / (2.0 * h); };   // int_0^u (1 - s/h) ds
-  double s = 0.0;
-  const double a = std::max(lo, xa), b = std::min(hi, xa + h);           // right half
-  if (b > a) s += g(b - xa) - g(a - xa);
-  const double c = std::max(lo, xa - h), d = std::min(hi, xa);           // left half
-  if (d > c) s += g(xa - c) - g(xa - d);
-  return s;
-}
 }  // namespace
+using ladruno_mpm::hatIntegral;          // the traction's nodal weight, shared with the load check (WP-317)
 
 // ---------------------------------------------------------------------------
 //  Settings (P1, P5, P6, P8, P10, P10b)
