@@ -1,7 +1,7 @@
 # Limit analysis: the P0 interface (WP-237a)
 
 **Status:** **frozen at `03f59c1a4`** (2026-11-19, after the pre-freeze round), with **amendment 1** (section 19.1),
-**amendment 2** (section 19.2) and **amendment 3** (section 19.3) recorded after it. A change after the freeze is an amendment logged in section 19,
+**amendment 2** (section 19.2), **amendment 3** (section 19.3) and **amendment 4** (section 19.4) recorded after it. A change after the freeze is an amendment logged in section 19,
 never a silent edit; an amendment supersedes the passages it names by section. Section 18 separates accepted owner
 decisions from orchestrator P0 rulings.
 
@@ -490,6 +490,7 @@ revision: a limit does not move and no gate mesh changes. A miss is a real P0 fa
 the owner moved it (OD5, section 19.3): mesh 5 left the P0 gate, and the two 3D limits became P4 exit targets with
 unchanged values. The reason was checker capacity and solve cost on mesh 5 (section 18.3). `MAX_GAP_STRIP`,
 `MAX_GAP_PRANDTL` and their gate meshes are unchanged and still closed.
+**One gate mesh has moved since.** Two nodes of `upper3d_phi10_d`, mesh 3 of the `phi = 10` cases, were shifted by 9.3e-7 (OD6, section 19.4.1).
 
 **Refusals on gate meshes (amendment 1, item 8; amendment 2, m3).** Where the checker writes a capacity or conditioning
 refusal (section 15.8) instead of a certificate, and no gate-admissible certificate exists for that mesh and
@@ -757,7 +758,9 @@ sections 3.5 and 3.6 add refinement and mid-edge nodes. The four committed files
 of the box `[-2, 2] x [-2, 2] x [-2, 0]`, with the square `[-0.5, 0.5]^2` conforming on `z = 0`, made with gmsh 4.15
 (Delaunay 3D, one thread, seed 1). `a`, `b` and `c` use uniform target sizes 1.0, 0.8 and 0.58. `d` grades from 0.08
 within 0.1 of the footing edge to 1.0 beyond 1.6. The twelve `upper3d_phi*` files hold the per-angle boxes of section 11,
-made by `Ladruno_files/testbed/limit_analysis/make_gate_meshes.py` with gmsh 4.15. All sixteen are data. No test or
+made by `Ladruno_files/testbed/limit_analysis/make_gate_meshes.py` with gmsh 4.15. One of them was edited afterwards: in
+`upper3d_phi10_d`, nodes 94 and 92 were moved by 9.3e-7 in `y` (OD6, section 19.4.1). The script does not make that change, so
+its output for this file is not the committed one. All sixteen are data. No test or
 implementation depends on gmsh. Each NPZ holds only `nodes` and `tets`.
 
 | File | SHA-256 | Tets |
@@ -1028,7 +1031,8 @@ depth at most `r1`. For `phi = 0` this is `x = 1.5 B` and depth `B / sqrt2`, the
 moves with the footing, and a smooth-footing stress field is admissible for a bonded footing.
 
 **Gate.** On the listed finest mesh, the certified bracket has gap at most `MAX_GAP_STRIP` for the Tresca strip and
-`MAX_GAP_PRANDTL` for the Prandtl cases, and refines monotonically along the nested pair.
+`MAX_GAP_PRANDTL` for the Prandtl cases, and refines monotonically along the nested pair. Continuous P2 is a control on the Tresca
+strips (OD3) and on the cohesion case (OD7, section 19.4.2); on the surcharge case it still binds.
 
 ### 16.5 Gravity
 
@@ -1389,7 +1393,7 @@ arguments.
 ### 18.1 Accepted owner amendments
 
 The owner accepted A1 to A4 for ADR 237 on 2026-11-18, and decided OD1, OD2, OD3, OD4 and OD5 on 2026-11-19 (OD3 and OD4
-recorded by amendment 2, OD5 by amendment 3). The `OD` ids are this contract's; they are not the ADR's working defaults O1 and O2.
+recorded by amendment 2, OD5 by amendment 3), OD6 on 2026-12-15 and OD7 on 2026-12-23 (both recorded by amendment 4). The `OD` ids are this contract's; they are not the ADR's working defaults O1 and O2.
 
 | Id | Amendment | In this contract |
 |---|---|---|
@@ -1399,9 +1403,11 @@ recorded by amendment 2, OD5 by amendment 3). The `OD` ids are this contract's; 
 | A4 | Certificate repair only by an admissible construction | Sections 17.3, 17.4 |
 | OD1 | Keep the disclosed gap limits and gate meshes: `MAX_GAP_STRIP` 0.05, `MAX_GAP_PRANDTL` 0.10, `MAX_GAP_3D_VM` 0.30, `MAX_GAP_3D_DP` 0.50. They close from this review-fix revision, with the chronology of section 18.3. A miss is a real P0 failure. OD5 later moved the two 3D limits out of P0 | Sections 11.2, 16.4, 17.8 |
 | OD2 | After the box correction, a 3D Drucker-Prager miss at 30 degrees withholds that 3D claim and is recorded by angle and wall type. Exact-formulation failures still stop P0 | Section 11.3 |
-| OD3 | 2026-11-19, after strip results were seen (disclosed in 19.2.2): continuous P2 (`upper.p2c-vertex.v0`) is a non-binding `control` on the two Tresca strip cases too, so the jump pair alone decides those gates. The Prandtl thin slabs are not covered | Section 19.2.2; `tests/limit_cases.txt` |
+| OD3 | 2026-11-19, after strip results were seen (disclosed in 19.2.2): continuous P2 (`upper.p2c-vertex.v0`) is a non-binding `control` on the two Tresca strip cases too, so the jump pair alone decides those gates. The Prandtl thin slabs are not covered; OD7 later covered the cohesion one | Section 19.2.2; `tests/limit_cases.txt` |
 | OD4 | 2026-11-19: confirms R12. A checker capacity or conditioning failure is not an OD2 miss; it keeps P0 open | Sections 11.3, 15.8, 19.2.1 item 5 |
 | OD5 | 2026-11-19, after mesh-4 and mesh-5 results were seen (disclosed in 19.3): the true-3D P0 gate is the kinematic test, a certified Upper and a certified bracket on meshes 0 to 4 with monotonicity along `(0, 4)`. Mesh 5 gates nothing in P0 and stays as evidence. `MAX_GAP_3D_VM` 0.30 and `MAX_GAP_3D_DP` 0.50 keep their values as P4 exit targets for adaptive true-3D. ADR kill criterion K1 is judged at P4, not at P0 exit. Supersedes OD1 for the two 3D limits and the 3D gate meshes only | Sections 11, 11.2, 11.3, 17.8, 18.3, 19.3; `tests/limit_cases.txt` |
+| OD6 | 2026-12-15 (UTC), after the checker refused the fixed-wall `phi = 10` mesh-5 Lower and after mesh-3 and mesh-5 results were seen (disclosed in 19.4.1): two nodes of `upper3d_phi10_d` move by 9.3e-7 onto their neighbours' line. Approved then as a commit on a WP branch, and taken into this contract by amendment 4, which the owner accepted on 2026-12-23. Supersedes OD1's closed gate meshes for that one file | Sections 11, 11.2, 15.2, 19.4.1; `problem_hashes.json` |
+| OD7 | 2026-12-23, after the gate mesh was certified (disclosed in 19.4.2): `upper.p2c-vertex.v0` is a non-binding `control` on `dp_prandtl_cohesion_thin_slab`. `dp_prandtl_surcharge_thin_slab` is not covered. `MAX_GAP_PRANDTL` is unchanged | Section 19.4.2; `tests/limit_cases.txt` |
 
 ### 18.2 Orchestrator P0 rulings
 
@@ -1439,6 +1445,7 @@ case. That did not happen, and the record says so:
 | `32c5a1842`, 2026-11-18 | The four `MAX_GAP_*` limits and every `gate` line first appear, **in the same commit** that records those estimates. The Drucker-Prager strips gained `mesh 64 1 32` as gate mesh 3, while their estimates are on mesh 2 |
 | This revision, 2026-11-19 | Review-fix round. The Drucker-Prager 3D gate meshes are replaced by per-angle boxes (section 11) because the old box did not hold the mechanism scale. No solve has been run on any of the new meshes. The owner accepted the limits and gate meshes as disclosed (OD1); they are **closed** from this revision |
 | Amendment 3, 2026-11-19 | After the mesh-4 and mesh-5 results on `upper3d_{fixed,roller}_phi00` below had been seen, the owner moved the true-3D gate off mesh 5 and made `MAX_GAP_3D_VM` and `MAX_GAP_3D_DP` P4 exit targets with unchanged values (OD5, section 19.3). The closure stated in the row above therefore did not hold for the 3D gate. The strip and Prandtl limits and gate meshes did not move |
+| Amendment 4, 2026-12-23 | After results on both had been seen, the owner approved a 9.3e-7 shift of two nodes in the `phi = 10` mesh-3 fixture (OD6, given on 2026-12-15) and made continuous P2 a control on the cohesion strip (OD7). Disclosed in section 19.4. No limit moved |
 
 **Estimates and where they sit.**
 
@@ -1449,7 +1456,7 @@ case. That did not happen, and the record says so:
 - Half-model strip without restrained components, mesh 0 (192 tets): `estimate: L=1.18, U=2.15`, against 5.14.
 - Tresca strip, jump formulation, **mesh 3** (3,072 tets, the gate mesh): `estimate: L=5.005, U=5.186`, gap 0.036 against
   `MAX_GAP_STRIP` 0.05.
-- Prandtl strips, `phi = 20 deg`, jump formulation, **mesh 2** (3,072 tets; the gate is mesh 3, 12,288 tets, unrun): cohesion
+- Prandtl strips, `phi = 20 deg`, jump formulation, **mesh 2** (3,072 tets; the gate is mesh 3, 12,288 tets, unrun when this was written; cohesion is in section 19.4.2): cohesion
   `estimate: L=13.39, U=15.40` (gap 0.14) against 14.83; surcharge `estimate: L=5.873, U=6.604` (gap 0.12) against 6.399.
 - True 3D, `phi = 0`, fixed walls, jump formulation: **mesh 4** (1,944 tets) `estimate: L=3.348, U=9.244`; **mesh 3** (2,840
   tets) `estimate: L=4.548, U=6.419` (gap 0.34). Mesh 5 (22,720 tets) was unrun when this was written; see the amendment-3 evidence below.
@@ -1807,10 +1814,11 @@ decides their assertions and gates (17.9):
 |---|---|
 | `tresca_strip_vm_thin_slab` | Changed: named by the decision, with the strip evidence below (`MAX_GAP_STRIP`) |
 | `tresca_strip_weighted_insensitive` | Changed: named by the decision; the same strip with gravity |
-| `dp_prandtl_cohesion_thin_slab` | **Unchanged: P2c still binds** (`MAX_GAP_PRANDTL`). Loosening a gate needs an explicit owner decision per case; none has been made for this case |
+| `dp_prandtl_cohesion_thin_slab` | **Unchanged by amendment 2: P2c still binds** (`MAX_GAP_PRANDTL`). Loosening a gate needs an explicit owner decision per case; none had been made for this case. *Superseded by OD7 (19.4.2): P2c is a control here* |
 | `dp_prandtl_surcharge_thin_slab` | **Unchanged: P2c still binds**, for the same reason |
 
-The two Prandtl cases still bind P2c pending an owner decision for each; the orchestrator asks separately.
+The two Prandtl cases still bind P2c pending an owner decision for each; the orchestrator asks separately. *(Cohesion was decided on
+2026-12-23, section 19.4.2. Surcharge still binds.)*
 
 The exact, exact-Lower and sandwich cases also keep their `formulation upper.p2c-vertex.v0` lines: there the exact or explicit
 fields lie in the continuous space, and the control is still tested there. No target, assertion, gate, limit or mesh
@@ -1885,3 +1893,71 @@ meaningful at a fixed budget. The decision turns a 3D gate that no route could p
 **ADR 237 changes this amendment requires**, applied on `wp/237-limit-analysis` in the same round: the true-3D gate table
 and its verdicts (mesh 5 out of P0; the 3D gap limits as P4 exit targets); P0 exit item 9 and kill criterion K1 judged
 at P4; the owner-decision record with its after-results disclosure.
+
+### 19.4 Amendment 4, 2026-12-23
+
+**Record.** Amendment 4 is the fourth change after the freeze at `03f59c1a4`, on top of amendment 3 (`0993adbce`). It records two
+owner decisions: OD6, given on 2026-12-15 (UTC) and applied so far on the checker's branch only, and OD7 of 2026-12-23. Where it changes a passage it says so by section;
+the frozen text and amendments 1 to 3 otherwise stand.
+
+| Item | Change | Sections | Executable form |
+|---|---|---|---|
+| A | OD6. Nodes 94 and 92 of `upper3d_phi10_d.mesh.npz` move by 9.3e-7 in `y`, onto the `y` of nodes 126 and 123 (`y = +-0.42127`, `z = 0`, under the footing). Connectivity, node count and tet count (2,608) are unchanged. The file's SHA-256 and the `problem_sha256` of meshes 3 and 5 of `upper3d_fixed_phi10` and `upper3d_roller_phi10` change; no other hash does | 11, 11.2, 15.2, 18.1; `problem_hashes.json` | `test_snapped_fixture_and_its_four_problem_hashes`, `test_gate_mesh_files_match_their_published_digests` |
+| B | OD7. In `dp_prandtl_cohesion_thin_slab` the line `formulation upper.p2c-vertex.v0` becomes `control upper.p2c-vertex.v0`. The jump pair (`lower.p1d-vertex.v0`, `upper.p2d-jump-bernstein.v0`) alone decides that case's assertions and gates | 11.2, 16.4, 18.1, 19.2.2; `limit_cases.txt` | `test_cohesion_control_miss_does_not_fail_the_gate_and_a_jump_miss_does`, `test_surcharge_still_binds_continuous_p2` |
+
+#### 19.4.1 The snapped fixture (item A, OD6)
+
+**Why.** The two nodes lie 9.3e-7 off the line of their neighbours, an offset produced by the mesh generator. Refined once, as mesh 5
+of both `phi = 10` cases, the four children of each tilted parent face give a row group that is nearly, not exactly, dependent, at 1.7e-7 and 1.9e-7
+`sigma_max`. That is above `TOL_RANK` and below the level at which the checker counts a row as independent, so its rank proof (17.1) could only refuse the fixed-wall
+mesh-5 Lower. On the common line all 5,332 dependent rows are proved. The mechanism is in the quirk fragment
+`WP-237c-near-aligned-fixture-nodes-break-rank-proof.md` on `wp/237c-limit-checker`.
+
+**What it invalidates.** A certificate counts only for the `problem_sha256` it names. Every `phi = 10` record on mesh 3 or mesh 5 made before
+the snap therefore stops counting, although it stays true of the old mesh. Mesh 3 is a P0 gate mesh (19.3), so its jump Upper has to be solved again on both walls.
+
+**Disclosure: decided after results.** Section 11.2 states that no gate mesh changes; this one does, by an owner decision taken after results. The
+owner approved it after the checker had refused the fixed-wall mesh-5 Lower, and these certified values on the old mesh 3 had been seen:
+
+| Case, mesh 3 | Lower | Jump Upper | P2c Upper |
+|---|---|---|---|
+| `upper3d_fixed_phi10` | 6.777647 | 11.412534 | 14.895715 |
+| `upper3d_roller_phi10` | 6.777450 | 11.412194 | 14.864352 |
+
+The Lower has since been certified on the snapped mesh 3 too: 6.777647 (fixed) and 6.777426 (roller). Before the decision, the
+jump Upper had also been certified on the old mesh 5, at 10.094744 (fixed) and 10.092860 (roller). The snap was made so that the mesh-5 Lower could be
+certified, and the note that proposed it expected a mesh-5 gap of about 0.23, inside the P4 target `MAX_GAP_3D_DP` 0.50. It changes no
+gate line, limit or tolerance.
+
+#### 19.4.2 Continuous P2 is a control on the cohesion strip (item B, OD7)
+
+**Decision.** The owner decided on 2026-12-23 that `upper.p2c-vertex.v0` is a non-binding `control` on
+`dp_prandtl_cohesion_thin_slab`, as OD3 decided for the two Tresca strips. `MAX_GAP_PRANDTL` stays 0.10 and the gate mesh stays mesh 3.
+Section 19.2.2 left each Prandtl case to its own owner decision; this one covers cohesion only.
+
+| Case | Status |
+|---|---|
+| `dp_prandtl_cohesion_thin_slab` | Changed: P2c is a control |
+| `dp_prandtl_surcharge_thin_slab` | **Unchanged: P2c still binds** (`MAX_GAP_PRANDTL`) |
+
+Formulation lines are not problem data (section 8), so this item changes no `problem_sha256`.
+
+**Disclosure: decided after results.** The decision came **after** the gate mesh had been solved and certified, and it turns a gate that failed into one
+that the jump pair passes. The certified values on mesh 3 (12,288 tets), against the reference 14.834712:
+
+| Pair | Lower | Upper | Gap | `MAX_GAP_PRANDTL` 0.10 |
+|---|---|---|---|---|
+| jump | 13.959858 | 15.125582 | 0.080 | met |
+| P2c | 13.959858 | 15.687313 | 0.117 | **missed** |
+
+Both brackets contain the reference. The reason: continuous P2 is the control formulation (R2), not the P0 Upper, and more computing on the closed gate mesh
+does not change 0.117. It is recorded so that a reader can weigh it; it is not presented as pre-registered.
+
+**Source of the values in 19.4.** WP-237d driver `solver_study.py`, Clarabel 0.11.1, each certified by the WP-237c checker of its day, on
+esmeralda, 2026-12-05 to 2026-12-15 (posted on program issue #1118 for the cohesion strip). The linear solver was `faer`, except for the
+two Lowers on the snapped mesh 3, which used MKL PARDISO. They are evidence for these decisions. P0 still needs every gate row certified by one reviewed checker version.
+
+**Not changed.** Every limit, tolerance, refusal rule and gate line; every other mesh and hash; the surcharge case; the schema and the negative fixtures.
+
+**ADR 237 changes this amendment requires**, applied on `wp/237-limit-analysis` in the same round: OD6 and OD7 with their after-results
+disclosure in its decision record, and the note in P0 exit item 4 that one gate mesh moved.
