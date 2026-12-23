@@ -278,7 +278,7 @@ JUMP_RUNGS = [("clarabel-pardiso", ""), ("clarabel-pardiso", "retry"), ("clarabe
 def test_ladder_attempts_exactly_these_rungs(tmp_path, monkeypatch, formulation, replies, rungs):
     seen, left = [], list(replies)
 
-    def supervise(case, mesh, form, solver, data, time_limit, mem_gb, overrides, tag):
+    def supervise(case, mesh, form, solver, data, time_limit, mem_gb, overrides, tag, wall_limit=None):
         seen.append((solver, tag))
         assert (case, mesh, form) == ("c", 3, formulation)
         assert overrides == study.PRESETS.get(tag.replace("retry", "").rstrip("_"))
@@ -289,6 +289,80 @@ def test_ladder_attempts_exactly_these_rungs(tmp_path, monkeypatch, formulation,
     jobs.write_text(f"c 3 {formulation} ladder   # through the queue file\n")
     study.main(["queue", "--file", str(jobs), "--data", str(tmp_path)])
     assert seen == rungs and not left
+
+
+# ---------------------------------------------------------------------------------------------------
+# The supervisor
+# ---------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("command", [
+    ["job", "--case", "c", "--mesh", "0", "--formulation", lr.JUMP_ID, "--solver", "clarabel-faer"],
+    ["ladder", "--case", "c", "--mesh", "0", "--formulation", lr.JUMP_ID],
+    ["queue", "--file", "JOBS"],
+])
+@pytest.mark.parametrize("options, wall", [
+    (["--time-limit", "14400"], 43500.0),                           # three solver limits + 300 s
+    (["--time-limit", "14400", "--wall-limit", "20000"], 20000.0),
+])
+def test_the_job_has_its_own_wall_limit(tmp_path, monkeypatch, command, options, wall):
+    """The job used to be killed at the solver limit + 300 s: a recorded certified bound (upper3d_fixed_phi10, 25,169
+    tets, 15,178 s at a 14,400 s solver limit) would have died in its interior field or its checker."""
+    seen = []
+
+    def run_guarded(command, wall_limit, mem_gb):
+        seen.append((wall_limit, float(command[command.index("--time-limit") + 1])))
+        return "timeout", wall_limit, 0.0, 1, ""
+
+    monkeypatch.setattr(study, "run_guarded", run_guarded)
+    jobs = tmp_path / "jobs.txt"
+    jobs.write_text(f"c 0 {lr.JUMP_ID} ladder\nc 1 {lr.JUMP_ID} clarabel-faer\n")
+    study.main([str(jobs) if word == "JOBS" else word for word in command] + ["--data", str(tmp_path), *options])
+    assert seen == [(wall, 14400.0)] * (2 if command[0] == "queue" else 1)      # the solver's own limit does not move
+    rows = [json.loads(path.read_text(encoding="utf-8")) for path in tmp_path.glob("*.row.json")]
+    assert rows and all(row["wall_limit_s"] == wall for row in rows)
+
+
+@pytest.fixture
+def flaky_psutil(monkeypatch):
+    """psutil whose samples fail when ``failing(n)`` says so, n counting from 1; ``children`` lists what was started."""
+    import subprocess
+    import psutil
+    real_memory, real_popen = psutil.Process.memory_info, subprocess.Popen
+
+    class Control:
+        calls, children, failing = 0, [], staticmethod(lambda n: False)
+
+    def memory_info(self):
+        Control.calls += 1
+        if Control.failing(Control.calls):
+            raise psutil.NoSuchProcess(self.pid)
+        return real_memory(self)
+
+    def popen(*args, **kwargs):
+        Control.children.append(real_popen(*args, **kwargs))
+        return Control.children[-1]
+
+    monkeypatch.setattr(psutil.Process, "memory_info", memory_info)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    yield Control
+    for child in Control.children:
+        if child.poll() is None:
+            child.kill()
+
+
+def test_a_failed_sample_does_not_abandon_the_child(flaky_psutil):
+    """One psutil error used to end the watch: the child ran on unguarded and its row said ``completed``, exit code None."""
+    flaky_psutil.failing = lambda n: n == 1
+    outcome, _, peak, code, tail = study.run_guarded([sys.executable, "-c", "import time; time.sleep(2); print('end')"], 60.0, 5.0)
+    assert (outcome, code, tail.strip()) == ("completed", 0, "end") and peak > 0.0
+    assert flaky_psutil.children[0].poll() == 0
+
+
+def test_the_wall_limit_holds_when_every_sample_fails(flaky_psutil):
+    flaky_psutil.failing = lambda n: True
+    outcome, wall, peak, code, _ = study.run_guarded([sys.executable, "-c", "import time; time.sleep(60)"], 1.0, 5.0)
+    assert outcome == "timeout" and wall < 30.0 and peak == 0.0 and code != 0
+    assert flaky_psutil.children[0].poll() is not None
 
 
 # ---------------------------------------------------------------------------------------------------

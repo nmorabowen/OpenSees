@@ -1,7 +1,9 @@
 """WP-237d: P0 solver and certification study driver.
 
 Every job is one (case, mesh, formulation, solver) run in its own worker process under a supervisor that
-enforces a wall-clock limit and a resident-memory guard and records the peak working set. The worker builds
+enforces a wall-clock limit and a resident-memory guard and records the peak working set. ``--time-limit`` stops one
+solve; ``--wall-limit`` stops the whole job (main solve, apex face, interior field and checker together) and is by
+default three solver limits plus 300 s, so a solve that ends near its own limit still reaches the checker. The worker builds
 the program with the frozen reference (``tests/limit_reference.py``), solves it, writes problem, result and
 interior-field files in the frozen formats, then runs the independent checker (``tests/limit_certificate.py``)
 on the files it wrote and keeps each certificate with its ``.certificate.method.json``. Gate evidence is read
@@ -12,11 +14,13 @@ until the checker certifies it.
 
 Commands::
 
-    python solver_study.py job    --case C --mesh M --formulation F --solver S --data DIR [--time-limit s] [--mem-gb g]
-                                  [--no-apex-zero]     Upper without the declared apex face (tag "noz" by default)
+    python solver_study.py job    --case C --mesh M --formulation F --solver S --data DIR [--time-limit s] [--wall-limit s]
+                                  [--mem-gb g] [--no-apex-zero]     Upper without the declared apex face (tag "noz" by default)
     python solver_study.py queue  --file JOBS.txt --data DIR           one job per line: case mesh formulation solver
                                                                        [preset], or "ladder" in place of the solver
+                                                                       (takes --time-limit, --wall-limit, --mem-gb)
     python solver_study.py ladder --case C --mesh M --formulation F --data DIR   the PARDISO ladder (LADDER), one row per rung
+                                                                       (same limits, for each rung)
     python solver_study.py table  --data DIR --out SUMMARY.json [--md SUMMARY.md] [--base TEXT] [--diag DIR --diag-out FILE]
     python solver_study.py recheck --old DIR --new DIR [--only TEXT]  stored results through the current checker, no solve
     python solver_study.py sizes  --out FILE                           program sizes without solving (assemble only)
@@ -54,7 +58,11 @@ ROW_VERSION = 0
 
 # Named budgets. Not certificate tolerances. Calibration: the brief caps a run at 30 minutes and 20 GB; this
 # workstation has about 3 GB of free memory when the study starts, so the guard is far below the cap.
-TIME_LIMIT_S = 1500.0          # solver wall-clock stop inside the worker; the supervisor kills at +300 s
+TIME_LIMIT_S = 1500.0          # wall-clock stop of one solve inside the worker
+# The supervisor's stop for the whole job. The solver limit holds for each solve, and a frictional Upper still has its
+# apex-face and interior-field solves and the checker to run after the main one. Calibration: upper3d_fixed_phi10 on
+# 25,169 tets was certified after 15,178 s at a 14,400 s solver limit; one limit + 300 s would have killed that job.
+WALL_LIMIT_FACTOR = 3.0
 SUPERVISOR_SLACK_S = 300.0
 MEMORY_GUARD_GB = 2.6          # resident-set guard of the supervisor
 POLL_S = 0.2
@@ -855,19 +863,29 @@ FAILED_OUTCOMES = ("error", "crash", "incomplete", "memory_guard", "timeout")
 # Supervisor
 # ---------------------------------------------------------------------------------------------------
 
+def default_wall_limit(time_limit):
+    """The supervisor's stop for one job when ``--wall-limit`` is not given."""
+    return WALL_LIMIT_FACTOR * time_limit + SUPERVISOR_SLACK_S
+
+
 def run_guarded(command, wall_limit, mem_gb):
-    """Run one child process under the wall-clock limit and the resident-memory guard."""
+    """Run one child process under the wall-clock limit and the resident-memory guard.
+
+    Returns (outcome, wall, peak, returncode, tail). The child is left only once it has ended or has been killed, so
+    ``completed`` always comes with its exit code. A failed psutil sample (a process of the tree that ended between two
+    calls) loses that sample only; the wall limit holds without samples.
+    """
     import psutil
     env = dict(os.environ, LADRUNO_OPENSEES_QUIET="1", APEGMSH_QUIET="1", PYTHONUNBUFFERED="1")
     start = time.perf_counter()
     process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    handle = psutil.Process(process.pid)
     peak, outcome = 0.0, "completed"
     while process.poll() is None:
         try:
+            handle = psutil.Process(process.pid)
             rss = sum(item.memory_info().rss for item in [handle] + handle.children(recursive=True)) / 2 ** 30
         except psutil.Error:
-            break
+            rss = 0.0
         peak = max(peak, rss)
         if rss > mem_gb:
             outcome = "memory_guard"
@@ -885,9 +903,10 @@ def run_guarded(command, wall_limit, mem_gb):
     return outcome, time.perf_counter() - start, peak, process.returncode, tail
 
 
-def supervise(case, mesh, formulation, solver, data, time_limit=TIME_LIMIT_S, mem_gb=MEMORY_GUARD_GB, overrides=None, tag="", solve_only=False):
-    import psutil
+def supervise(case, mesh, formulation, solver, data, time_limit=TIME_LIMIT_S, mem_gb=MEMORY_GUARD_GB, overrides=None, tag="", solve_only=False,
+              wall_limit=None):
     data = Path(data)
+    wall_limit = default_wall_limit(time_limit) if wall_limit is None else wall_limit
     data.mkdir(parents=True, exist_ok=True)
     stem = stem_of(case, mesh, formulation, solver, tag)
     row_path = data / f"{stem}.row.json"
@@ -896,13 +915,13 @@ def supervise(case, mesh, formulation, solver, data, time_limit=TIME_LIMIT_S, me
     command = [sys.executable, str(Path(__file__).resolve()), "worker", "--case", case, "--mesh", str(mesh),
                "--formulation", formulation, "--solver", solver, "--data", str(data), "--time-limit", str(time_limit),
                "--overrides", json.dumps(overrides or {}), "--tag", tag] + (["--solve-only"] if solve_only else [])
-    outcome, wall, peak, returncode, tail = run_guarded(command, time_limit + SUPERVISOR_SLACK_S, mem_gb)
+    outcome, wall, peak, returncode, tail = run_guarded(command, wall_limit, mem_gb)
     row = json.loads(row_path.read_text(encoding="utf-8")) if row_path.exists() else {
         "format": ROW_FORMAT, "format_version": ROW_VERSION, "case": case, "mesh": mesh,
         "formulation": formulation, "solver": solver, "phases": {}, "peak_gb": {}}
     row.update(outcome=outcome, supervisor_wall_s=round(wall, 2), supervisor_peak_rss_gb=round(peak, 3),
-               exit_code=returncode, memory_guard_gb=mem_gb)
-    if outcome == "completed" and returncode not in (0, None):
+               exit_code=returncode, memory_guard_gb=mem_gb, wall_limit_s=wall_limit)
+    if outcome == "completed" and returncode != 0:
         row["outcome"] = "crash"
         row["crash_tail"] = tail
     if outcome != "completed":
@@ -916,7 +935,7 @@ def supervise(case, mesh, formulation, solver, data, time_limit=TIME_LIMIT_S, me
     return row
 
 
-def ladder(case, mesh, formulation, data, time_limit=TIME_LIMIT_S, mem_gb=MEMORY_GUARD_GB):
+def ladder(case, mesh, formulation, data, time_limit=TIME_LIMIT_S, mem_gb=MEMORY_GUARD_GB, wall_limit=None):
     """Walk ``LADDER`` until the checker certifies. Every attempted rung is a job with its own row, named by its solver
     and preset (a retry's tag ends in ``retry``), so nothing that was tried is lost. Returns the rows in order.
 
@@ -930,7 +949,7 @@ def ladder(case, mesh, formulation, data, time_limit=TIME_LIMIT_S, mem_gb=MEMORY
         if retry and (rows[-1]["outcome"] != "completed" or rows[-1].get("solver_status") in ("solved", "almost_solved")):
             continue
         row = supervise(case, mesh, formulation, solver, data, time_limit, mem_gb, PRESETS[name] if name else None,
-                        preset.replace("+", "_").lstrip("_"))
+                        preset.replace("+", "_").lstrip("_"), wall_limit=wall_limit)
         rows.append(row)
         kind, status = row.get("certificate", {}).get("classification"), row.get("solver_status")
         if (kind == "certified_bound" and row.get("gate_admissible")) or kind == "capacity_refusal" \
@@ -940,14 +959,15 @@ def ladder(case, mesh, formulation, data, time_limit=TIME_LIMIT_S, mem_gb=MEMORY
     return rows
 
 
-def queue(path, data, time_limit, mem_gb):
+def queue(path, data, time_limit, mem_gb, wall_limit=None):
     for line in Path(path).read_text().splitlines():
         line = line.split("#")[0].split()
         if len(line) == 4 and line[3] == "ladder":
-            ladder(line[0], int(line[1]), line[2], data, time_limit, mem_gb)
+            ladder(line[0], int(line[1]), line[2], data, time_limit, mem_gb, wall_limit)
         elif len(line) in (4, 5):
             tag = line[4] if len(line) == 5 else ""
-            supervise(line[0], int(line[1]), line[2], line[3], data, time_limit, mem_gb, PRESETS.get(tag, DIAG_PRESETS.get(tag)), tag)
+            supervise(line[0], int(line[1]), line[2], line[3], data, time_limit, mem_gb, PRESETS.get(tag, DIAG_PRESETS.get(tag)), tag,
+                      wall_limit=wall_limit)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -1048,7 +1068,7 @@ def recheck(old, new, mem_gb=MEMORY_GUARD_GB, only=None):
                                       "reasons": previous.get("reasons"), "file": row.pop("certificate_file", None)}
             row["certificate"] = {"classification": "no_check", "note": f"recheck {outcome} exit {code}"}
             row["recheck"] = {"tail": tail}
-        row["recheck"].update(outcome=outcome if code in (0, None) or outcome != "completed" else "crash",
+        row["recheck"].update(outcome=outcome if code == 0 or outcome != "completed" else "crash",
                               supervisor_wall_s=round(wall, 2), supervisor_peak_rss_gb=round(peak, 3), exit_code=code)
         target.write_text(json.dumps(row, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         old_c, new_c = row["old_certificate"]["classification"], row["certificate"].get("classification")
@@ -1387,6 +1407,11 @@ def sizes(out, cases=None, meshes=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
+
+    def add_wall_limit(p):
+        p.add_argument("--wall-limit", type=float, help="seconds for one whole job: solves, apex face, interior field and "
+                       f"checker (default {WALL_LIMIT_FACTOR:g} x --time-limit + {SUPERVISOR_SLACK_S:g})")
+
     for name in ("job", "worker"):
         p = sub.add_parser(name)
         p.add_argument("--case", required=True)
@@ -1401,16 +1426,20 @@ def main(argv=None):
         p.add_argument("--solve-only", action="store_true")
         p.add_argument("--no-apex-zero", action="store_true",
                        help="Upper without the declared apex face of interface 19.2.1 (behaviour before amendment 2)")
+        if name == "job":
+            add_wall_limit(p)
     p = sub.add_parser("ladder")
     p.add_argument("--case", required=True)
     p.add_argument("--mesh", type=int, required=True)
     p.add_argument("--formulation", required=True, choices=LADDER)
     p.add_argument("--data", required=True)
+    add_wall_limit(p)
     p.add_argument("--time-limit", type=float, default=TIME_LIMIT_S)
     p.add_argument("--mem-gb", type=float, default=MEMORY_GUARD_GB)
     p = sub.add_parser("queue")
     p.add_argument("--file", required=True)
     p.add_argument("--data", required=True)
+    add_wall_limit(p)
     p.add_argument("--time-limit", type=float, default=TIME_LIMIT_S)
     p.add_argument("--mem-gb", type=float, default=MEMORY_GUARD_GB)
     p = sub.add_parser("table")
@@ -1440,11 +1469,12 @@ def main(argv=None):
     if args.command == "worker":
         worker(args.case, args.mesh, args.formulation, args.solver, args.data, args.time_limit, json.loads(args.overrides), args.tag, args.solve_only)
     elif args.command == "job":
-        supervise(args.case, args.mesh, args.formulation, args.solver, args.data, args.time_limit, args.mem_gb, json.loads(args.overrides), args.tag, args.solve_only)
+        supervise(args.case, args.mesh, args.formulation, args.solver, args.data, args.time_limit, args.mem_gb, json.loads(args.overrides), args.tag, args.solve_only,
+                  args.wall_limit)
     elif args.command == "ladder":
-        ladder(args.case, args.mesh, args.formulation, args.data, args.time_limit, args.mem_gb)
+        ladder(args.case, args.mesh, args.formulation, args.data, args.time_limit, args.mem_gb, args.wall_limit)
     elif args.command == "queue":
-        queue(args.file, args.data, args.time_limit, args.mem_gb)
+        queue(args.file, args.data, args.time_limit, args.mem_gb, args.wall_limit)
     elif args.command == "table":
         table(args.data, args.out, args.md, args.base)
         if args.diag:
