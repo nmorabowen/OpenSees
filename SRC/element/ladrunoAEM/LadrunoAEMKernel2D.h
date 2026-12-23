@@ -187,6 +187,7 @@ struct MatrixSpringState {
     double eps_max_c = 0.0;
     double eps_p_c = 0.0;
     double eps_cut_c = 0.0;  // exact compressive onset strain when cut (0 if cut in tension/shear)
+    double gam_p = 0.0;      // committed plastic shear slip strain on cracked face (Round 20 P2)
     double sig_c = 0.0;
     double tau_c = 0.0;
 };
@@ -538,8 +539,9 @@ inline SpringResponse evalMatrixSpring(
         }
     }
 
-    // Mohr-Coulomb shear-normal envelope (ELS §3.1.14-3.1.15)
-    const double tauTrial = mat.G * gam;
+    // Mohr-Coulomb shear-normal envelope with incremental elastic-plastic slip
+    // memory on cracked faces (ELS §3.1.14-3.1.15; Round 20 P2).
+    const double tauTrial = mat.G * (gam - comm.gam_p);
     if (!tr.cracked) {
         double tauLim = 0.0;
         if (sig <= 0.0) {
@@ -559,20 +561,34 @@ inline SpringResponse evalMatrixSpring(
     if (!tr.cracked) {
         tau = tauTrial;
         Gt = mat.G;
+        tr.gam_p = comm.gam_p;
     } else if (sig >= 0.0) {
+        // Cracked-open: zero shear stress; free slip absorbs tangential motion so
+        // subsequent crack closure starts from zero elastic shear rather than snapping.
         tau = 0.0;
         Gt = 0.0;
+        tr.gam_p = gam;
     } else {
-        double tauRes = mat.res_shear_factor * mat.tau0 + mat.mu * (-sig);
-        if (std::fabs(tauTrial) <= tauRes) {
+        const double tauRes = mat.res_shear_factor * mat.tau0 + mat.mu * (-sig);
+        if (!(tauRes > 0.0)) {
+            tau = 0.0;
+            Gt = 0.0;
+            tr.gam_p = gam;
+        } else if (std::fabs(tauTrial) <= tauRes) {
+            // Elastic stick on closed crack
             tau = tauTrial;
             Gt = mat.G;
+            tr.gam_p = comm.gam_p;
         } else {
+            // Coulomb slip return map from committed gam_p (idempotent across iterations)
             const double sgn = (tauTrial >= 0.0) ? 1.0 : -1.0;
             tau = sgn * tauRes;
             Gt = 0.0;
             // Exact coupled Mohr-Coulomb derivative: d(tau)/d(eps) = sgn * (-mu * d(sig)/d(eps))
             dTau_dEps = sgn * (-mat.mu * Et);
+            tr.gam_p = (mat.G > 0.0)
+                ? (comm.gam_p + sgn * ((std::fabs(tauTrial) - tauRes) / mat.G))
+                : gam;
         }
     }
 

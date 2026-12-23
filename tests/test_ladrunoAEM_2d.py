@@ -1607,3 +1607,113 @@ def test_mode_f_2d_oracle_vs_cpp_cracking_agreement():
     assert np.allclose(q_cpp, q_ora, atol=2.0e-3, rtol=0.05), f"Oracle vs C++ disp diff: {np.max(np.abs(q_cpp - q_ora)):.3e}"
     assert np.allclose(v_cpp, v_ora, atol=0.4, rtol=0.08), f"Oracle vs C++ vel diff: {np.max(np.abs(v_cpp - v_ora)):.3e}"
     assert abs(v_cpp[7] - v_ora[7]) / abs(v_ora[7]) < 0.03
+
+
+def test_p2_2d_closed_crack_coulomb_hysteresis_open_slip_and_save_restore(tmp_path):
+    """Round 20 P2 (2D): closed concrete crack uses incremental elastic-plastic
+    Coulomb slip memory (gam_p), dissipating exact loop work 4*mu*N*(A - mu*N/K),
+    unloading with elastic stick stiffness G*A/L, resetting slip on open-crack
+    free sliding, and surviving database save/restore round-trips."""
+    L, h, t = 0.5, 0.4, 0.25
+    area = h * t
+    E, G = 30.0e9, 12.0e9
+    mu = 0.7
+    N_comp = 600.0e3
+    mu_N = mu * N_comp
+    k_stick = G * area / L
+    amp = 2.0e-3
+
+    def _build_pair():
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 0, 0, 1)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L, -0.5 * h, 0.5 * L, 0.5 * h, t, 4,
+            "-E", E, "-G", G,
+            "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 2.0e6, mu, 0.0, 0.10, 0.002,
+            "-gf", 100.0,
+        )
+
+    def _static():
+        ops.system("FullGeneral")
+        ops.numberer("RCM")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 60)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+
+    try:
+        # 1. Closed-crack cyclic Coulomb loop + mid-slip save/restore check
+        _build_pair()
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, -N_comp, 0.0, 0.0)
+
+        n = 200
+        up = np.linspace(0.0, amp, n + 1)[1:]
+        down = np.linspace(amp, -amp, 2 * n + 1)[1:]
+        path = np.concatenate([up, down, down[::-1][1:], [amp]])
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, *map(float, path), float(path[-1]))
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 2, 1.0)
+        _static()
+
+        db_path = str(tmp_path / "aem2d_p2_slip")
+        v = []
+        v_after_save = None
+        for i in range(len(path)):
+            assert ops.analyze(1) == 0
+            v.append(float(ops.eleResponse(1, "forces")[4]))
+            if i == n - 1:
+                ops.database("File", db_path)
+                ops.save(1)
+            elif i == n:
+                v_after_save = v[-1]
+        v = np.array(v)
+        u, f = path[n - 1:], v[n - 1:]
+        k_mid = int(np.argmin(np.abs(path[n:3 * n] - 1.0e-3))) + n
+        assert v[n - 1] == pytest.approx(mu_N, rel=1e-3)
+        assert v[k_mid] == pytest.approx(-mu_N, rel=1e-3)
+        assert (f[0] - f[1]) / (u[0] - u[1]) == pytest.approx(k_stick, rel=1e-2)
+        work = float(np.sum(0.5 * (f[1:] + f[:-1]) * np.diff(u)))
+        assert work == pytest.approx(4.0 * mu_N * (amp - mu_N / k_stick), rel=2e-2)
+
+        # Restore mid-slip snapshot at +AMP and verify first unloading step matches exactly
+        ops.wipe()
+        ops.database("File", db_path)
+        ops.restore(1)
+        _static()
+        assert ops.analyze(1) == 0
+        v_restored = float(ops.eleResponse(1, "forces")[4])
+        assert v_restored == pytest.approx(v_after_save, rel=1e-10, abs=1e-6)
+
+        # 2. Open-crack free slip: crack open in tension, slide tangentially while
+        #    open, then close in compression -> shear starts at 0 (no elastic snap).
+        _build_pair()
+        ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, 2.0e-4, 2.0e-4, -1.0e-4, -1.0e-4, -1.0e-4)
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 1, 1.0)
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, 0.0, 1.5e-3, 1.5e-3, 1.51e-3, 1.51e-3)
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 2, 1.0)
+        _static()
+        # Step 1: open crack (eps = 4e-4 > ft/E)
+        assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "damage")[0]) == pytest.approx(1.0)
+        # Step 2: slide 1.5 mm while open -> zero shear
+        assert ops.analyze(1) == 0
+        assert abs(float(ops.eleResponse(1, "forces")[4])) < 1e-6
+        # Step 3: close crack in compression at same shear disp -> still zero shear (no snap)
+        assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "forces")[3]) < -1.0e5
+        assert abs(float(ops.eleResponse(1, "forces")[4])) < 1e-6
+        # Step 4: additional +1e-5 m tangential disp -> elastic stick K_STICK * 1e-5
+        assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "forces")[4]) == pytest.approx(k_stick * 1.0e-5, rel=1e-3)
+    finally:
+        ops.wipe()

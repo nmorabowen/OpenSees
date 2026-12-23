@@ -1187,3 +1187,137 @@ def test_3d_send_recv_edge_cases_and_base_responses(tmp_path):
             np.testing.assert_allclose(s_ramp_cold_next[key], s_ramp_next[key], rtol=1e-12, atol=1e-12)
     finally:
         ops.wipe()
+
+
+def test_p2_3d_closed_crack_coulomb_hysteresis_direction_and_save_restore(tmp_path):
+    """Round 20 P2 (3D): closed concrete crack uses 2D isotropic radial-return
+    Coulomb slip memory (gam_p1, gam_p2) with exact cyclic hysteresis work,
+    direction tracking on orthogonal sliding, open-crack free slip, and
+    database save/restore preservation."""
+    L, h, t = 0.5, 0.4, 0.25
+    area = h * t
+    E, G = 30.0e9, 12.0e9
+    mu = 0.7
+    N_comp = 600.0e3
+    mu_N = mu * N_comp
+    k_stick = G * area / L
+    amp = 2.0e-3
+
+    def _build_pair():
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1, 1, 1, 1)
+        ops.fix(2, 0, 0, 0, 1, 1, 1)
+        ops.element(
+            "LadrunoAEMInterface3D", 1, 1, 2,
+            0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            h, t, 4, 4,
+            "-E", E, "-G", G,
+            "-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 2.0e6, mu, 0.0, 0.10, 0.002,
+            "-gf", 2.5e6, 100.0,
+        )
+
+    def _static():
+        ops.system("FullGeneral")
+        ops.numberer("RCM")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 60)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+
+    try:
+        # 1. Closed-crack cyclic loop along y + save/restore at peak slip
+        _build_pair()
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, -N_comp, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+        n = 200
+        up = np.linspace(0.0, amp, n + 1)[1:]
+        down = np.linspace(amp, -amp, 2 * n + 1)[1:]
+        path = np.concatenate([up, down, down[::-1][1:], [amp]])
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, *map(float, path), float(path[-1]))
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 2, 1.0)
+        _static()
+
+        db_path = str(tmp_path / "aem3d_p2_slip")
+        v = []
+        v_after_save = None
+        for i in range(len(path)):
+            assert ops.analyze(1) == 0
+            v.append(float(ops.eleResponse(1, "forces")[7]))
+            if i == n - 1:
+                ops.database("File", db_path)
+                ops.save(1)
+            elif i == n:
+                v_after_save = v[-1]
+        v = np.array(v)
+        u, f = path[n - 1:], v[n - 1:]
+        k_mid = int(np.argmin(np.abs(path[n:3 * n] - 1.0e-3))) + n
+        assert v[n - 1] == pytest.approx(mu_N, rel=1e-3)
+        assert v[k_mid] == pytest.approx(-mu_N, rel=1e-3)
+        assert (f[0] - f[1]) / (u[0] - u[1]) == pytest.approx(k_stick, rel=1e-2)
+        work = float(np.sum(0.5 * (f[1:] + f[:-1]) * np.diff(u)))
+        assert work == pytest.approx(4.0 * mu_N * (amp - mu_N / k_stick), rel=2e-2)
+
+        ops.wipe()
+        ops.database("File", db_path)
+        ops.restore(1)
+        _static()
+        assert ops.analyze(1) == 0
+        v_restored = float(ops.eleResponse(1, "forces")[7])
+        assert v_restored == pytest.approx(v_after_save, rel=1e-10, abs=1e-6)
+
+        # 2. Orthogonal sliding path: y to AMP, then z to 5*AMP -> force aligns with z
+        _build_pair()
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, -N_comp, 0.0, 0.0, 0.0, 0.0, 0.0)
+        a = np.linspace(0.0, amp, 101)[1:]
+        b = np.linspace(0.0, 5.0 * amp, 501)[1:]
+        yp = np.concatenate([a, np.full(500, amp)])
+        zp = np.concatenate([np.zeros(100), b])
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, *map(float, yp), float(yp[-1]))
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 2, 1.0)
+        ops.timeSeries("Path", 3, "-dt", 1.0, "-values", 0.0, *map(float, zp), float(zp[-1]))
+        ops.pattern("Plain", 3, 3)
+        ops.sp(2, 3, 1.0)
+        _static()
+        assert ops.analyze(600) == 0
+        f_end = ops.eleResponse(1, "forces")
+        fy, fz = float(f_end[7]), float(f_end[8])
+        assert math.hypot(fy, fz) == pytest.approx(mu_N, rel=1e-3)
+        assert abs(fy) < 0.01 * mu_N
+
+        # 3. Open-crack free slip in 3D: open -> slide in (y, z) -> close -> zero snap
+        _build_pair()
+        ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, 2.0e-4, 2.0e-4, -1.0e-4, -1.0e-4, -1.0e-4)
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 1, 1.0)
+        ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, 0.0, 1.2e-3, 1.2e-3, 1.21e-3, 1.21e-3)
+        ops.pattern("Plain", 2, 2)
+        ops.sp(2, 2, 1.0)
+        ops.timeSeries("Path", 3, "-dt", 1.0, "-values", 0.0, 0.0, -0.9e-3, -0.9e-3, -0.9e-3, -0.9e-3)
+        ops.pattern("Plain", 3, 3)
+        ops.sp(2, 3, 1.0)
+        _static()
+        assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "damage")[0]) == pytest.approx(1.0)
+        assert ops.analyze(1) == 0
+        f_open = ops.eleResponse(1, "forces")
+        assert math.hypot(float(f_open[7]), float(f_open[8])) < 1e-6
+        assert ops.analyze(1) == 0
+        f_closed = ops.eleResponse(1, "forces")
+        assert float(f_closed[6]) < -1.0e5
+        assert math.hypot(float(f_closed[7]), float(f_closed[8])) < 1e-6
+        assert ops.analyze(1) == 0
+        f_stick = ops.eleResponse(1, "forces")
+        assert float(f_stick[7]) == pytest.approx(k_stick * 1.0e-5, rel=1e-3)
+        assert abs(float(f_stick[8])) < 1e-6
+    finally:
+        ops.wipe()

@@ -351,6 +351,8 @@ struct Spring3DState {
   double eps_max_c = 0.0;
   double eps_p_c = 0.0;
   double eps_cut_c = 0.0;  // exact compressive onset strain when cut (0 if cut in tension/shear)
+  double gam_p1 = 0.0;     // committed plastic shear slip along t1 on cracked face (Round 20 P2)
+  double gam_p2 = 0.0;     // committed plastic shear slip along t2 on cracked face (Round 20 P2)
   double sig_c = 0.0;
   double tau1_c = 0.0;
   double tau2_c = 0.0;
@@ -635,6 +637,73 @@ inline void evalRadialShearCap3D(
   dTau_dGam[3] = fac * (1.0 - u2 * u2);
 }
 
+// Helper: 2D isotropic elastic-plastic Coulomb radial return map in face plane
+// (t1, t2) with committed plastic slip (gamP1Comm, gamP2Comm) (Round 20 P2).
+// Pure function of committed state -> idempotent across Newton/explicit calls.
+inline void evalRadialFrictionReturn3D(
+    double G,
+    double gam1,
+    double gam2,
+    double gamP1Comm,
+    double gamP2Comm,
+    double tauCap,
+    double dCap_dEps,
+    double tauOut[2],
+    double dTau_dEps[2],
+    double dTau_dGam[4],
+    double& gamP1Trial,
+    double& gamP2Trial) {
+  if (!(tauCap > 0.0)) {
+    tauOut[0] = 0.0;
+    tauOut[1] = 0.0;
+    dTau_dEps[0] = 0.0;
+    dTau_dEps[1] = 0.0;
+    dTau_dGam[0] = 0.0;
+    dTau_dGam[1] = 0.0;
+    dTau_dGam[2] = 0.0;
+    dTau_dGam[3] = 0.0;
+    gamP1Trial = gam1;
+    gamP2Trial = gam2;
+    return;
+  }
+  const double t1 = G * (gam1 - gamP1Comm);
+  const double t2 = G * (gam2 - gamP2Comm);
+  const double r = std::hypot(t1, t2);
+  if (r <= tauCap || !(r > 1.0e-30)) {
+    tauOut[0] = t1;
+    tauOut[1] = t2;
+    dTau_dEps[0] = 0.0;
+    dTau_dEps[1] = 0.0;
+    dTau_dGam[0] = G;
+    dTau_dGam[1] = 0.0;
+    dTau_dGam[2] = 0.0;
+    dTau_dGam[3] = G;
+    gamP1Trial = gamP1Comm;
+    gamP2Trial = gamP2Comm;
+    return;
+  }
+  const double u1 = t1 / r;
+  const double u2 = t2 / r;
+  tauOut[0] = tauCap * u1;
+  tauOut[1] = tauCap * u2;
+  dTau_dEps[0] = dCap_dEps * u1;
+  dTau_dEps[1] = dCap_dEps * u2;
+  const double fac = (tauCap / r) * G;
+  // Exact 2D radial projection tangent: (tauCap / r) * G * (I_2 - u u^T)
+  dTau_dGam[0] = fac * (1.0 - u1 * u1);
+  dTau_dGam[1] = -fac * (u1 * u2);
+  dTau_dGam[2] = -fac * (u1 * u2);
+  dTau_dGam[3] = fac * (1.0 - u2 * u2);
+  if (G > 0.0) {
+    const double dlam = (r - tauCap) / G;
+    gamP1Trial = gamP1Comm + dlam * u1;
+    gamP2Trial = gamP2Comm + dlam * u2;
+  } else {
+    gamP1Trial = gam1;
+    gamP2Trial = gam2;
+  }
+}
+
 inline void evalSpring3D(
     const MatrixMat3D& mat,
     Spring3D& sp,
@@ -890,8 +959,9 @@ inline void evalSpring3D(
     }
 
     // 3D isotropic Mohr-Coulomb shear-normal envelope in face plane (t1, t2)
-    const double tau1Trial = mat.G * gam1;
-    const double tau2Trial = mat.G * gam2;
+    // with incremental elastic-plastic slip memory on cracked faces (Round 20 P2).
+    const double tau1Trial = mat.G * (gam1 - sp.state.gam_p1);
+    const double tau2Trial = mat.G * (gam2 - sp.state.gam_p2);
     const double tauMag = std::hypot(tau1Trial, tau2Trial);
     if (!sp.trial.cracked) {
       double tauLim = 0.0;
@@ -914,13 +984,20 @@ inline void evalSpring3D(
       tau[1] = tau2Trial;
       dTau_dGam[0] = mat.G;
       dTau_dGam[3] = mat.G;
+      sp.trial.gam_p1 = sp.state.gam_p1;
+      sp.trial.gam_p2 = sp.state.gam_p2;
     } else if (sig >= 0.0) {
-      // Cracked-open: zero shear stress and tangent
+      // Cracked-open: zero shear stress; free slip absorbs tangential motion so
+      // subsequent crack closure starts from zero elastic shear.
+      sp.trial.gam_p1 = gam1;
+      sp.trial.gam_p2 = gam2;
     } else {
-      // Cracked-closed: radial return onto Mohr-Coulomb disk with exact coupled tangent
+      // Cracked-closed: incremental radial return onto Mohr-Coulomb disk
       const double tauRes = mat.res_shear_factor * mat.tau0 + mat.mu * (-sig);
-      evalRadialShearCap3D(
-          mat.G, gam1, gam2, tauRes, -mat.mu * Et, tau, dTau_dEps, dTau_dGam);
+      evalRadialFrictionReturn3D(
+          mat.G, gam1, gam2, sp.state.gam_p1, sp.state.gam_p2,
+          tauRes, -mat.mu * Et, tau, dTau_dEps, dTau_dGam,
+          sp.trial.gam_p1, sp.trial.gam_p2);
     }
 
     sp.trial.sig_c = sig;
