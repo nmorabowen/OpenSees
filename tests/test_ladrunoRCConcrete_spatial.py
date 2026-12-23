@@ -248,4 +248,4 @@ def test_parser_accepts(cls):
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     _rc(1, "-addonPlane", "spatial", "-crackGate", "damage", "-beta", "-tensStiff", "vc", cls=cls)
-    _rc(2, "-addonPlane", "membrane", "-crackGate", "damage", "-interlock", cls=cls)
+    _rc(2, "-addonPlane", "membrane", "-crackGate", "damage", "-interlock", "-crackSpacing", 200.0, cls=cls)

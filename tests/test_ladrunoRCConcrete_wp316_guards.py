@@ -376,3 +376,41 @@ def test_implex_tension_stiffening_follows_the_implicit_material():
     """Load, unload before the crack, reload through it: the committed stress is the implicit one."""
     eps = [0.7e-4, 0.1e-4] + [0.1e-4 * k for k in range(2, 60)]
     assert _bar(["-implex"], eps, force=False) == pytest.approx(_bar([], eps, force=False), rel=1.0e-6)
+
+
+# ------------------------------------------------------------------------------------ crack spacing
+_IL = [["-interlock"], ["-cyclic"], ["-xcrack"], ["-shearRetention", "const"], ["-shearRetention", "dsfm"]]
+
+
+@pytest.mark.parametrize("flags", _IL + [["-interlock", "-crackSpacing", 0.0],
+                                         ["-interlock", "-autoRegularization", 100.0]],
+                         ids=lambda f: "_".join(str(x).strip("-") for x in f))
+def test_interlock_without_a_crack_spacing_is_refused(flags, capfd):
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    capfd.readouterr()
+    with pytest.raises(Exception):
+        _rc(7, *flags)
+    err = capfd.readouterr().err
+    assert "tag 7" in err and "-crackSpacing" in err, err
+
+
+@pytest.mark.parametrize("bad", [0.0, -200.0, float("inf"), float("nan")])
+@pytest.mark.parametrize("more", [["-interlock", "-lch", 150.0], ["-interlock"], []], ids=["with_lch", "alone", "no_interlock"])
+def test_a_crack_spacing_that_is_not_a_length_is_refused(bad, more, capfd):
+    """-lch used to hide it: a negative spacing was ignored, an infinite one gave a NaN crack width."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    capfd.readouterr()
+    with pytest.raises(Exception):
+        _rc(7, *more, "-crackSpacing", bad)
+    assert "-crackSpacing must be a positive" in capfd.readouterr().err
+
+
+def test_interlock_with_a_length_is_accepted():
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for tag, flags in enumerate(_IL, 1):
+        _rc(tag, *flags, "-crackSpacing", 200.0)
+    _rc(10, "-interlock", "-lch", 150.0)                     # the documented second source
+    _rc(11, "-shearRetention", "rots")                       # no interlock shear: no spacing needed

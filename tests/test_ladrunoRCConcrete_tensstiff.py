@@ -212,7 +212,7 @@ def _build_shell(tens_stiff_mode=None, interlock=False):
     if tens_stiff_mode is not None:
         args += ["-tensStiff", tens_stiff_mode]
     if interlock:
-        args += ["-interlock"]
+        args += ["-interlock", "-crackSpacing", 200.0]
     ops.nDMaterial(*args)
     layers = []
     for _ in range(_NL):

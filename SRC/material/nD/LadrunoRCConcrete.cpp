@@ -38,6 +38,7 @@
 #include <Parameter.h>     // Ladruno WP-274: the runtime tangent switch
 #include <string.h>
 #include <math.h>
+#include <cmath>              // std::isfinite (Ladruno WP-316)
 #include <vector>
 #include <atomic>             // Ladruno WP-259: the BeamFiber interlock warn-once
 #include <LadrunoThreads.h>   // Ladruno WP-259: LadrunoOutputGuard (opserr from a threaded loop)
@@ -83,6 +84,7 @@ void* OPS_LadrunoRCConcrete(void)
   // Phase 2a/2b: aggregate-interlock shear retention (default off)
   bool   interlockOn = false, interlockCyclic = false;
   double aggSize = 16.0, crackStrain = 0.0, crackSpacing = 0.0, lch = 0.0, betaSrMin = 0.01;
+  bool   spacingGiven = false;   // Ladruno WP-316
   int    shearRetMode = 0;       // 0 mcft (default) | 1 const | 2 dsfm | 3 rots
   double shearRetFactor = 0.4;   // const-mode retention mu in (0,1]
   // Phase 2b.2b: second orthogonal crack (X-cracking) + slip-driven interlock wear
@@ -152,7 +154,7 @@ void* OPS_LadrunoRCConcrete(void)
     else if (strcmp(opt, "-cyclic") == 0)            interlockCyclic = true;
     else if (strcmp(opt, "-agg") == 0)          { int nd = 1; if (OPS_GetDoubleInput(&nd, &aggSize) < 0)      { opserr << "LadrunoRCConcrete: -agg needs a value.\n";          return 0; } }
     else if (strcmp(opt, "-crackStrain") == 0)  { int nd = 1; if (OPS_GetDoubleInput(&nd, &crackStrain) < 0)  { opserr << "LadrunoRCConcrete: -crackStrain needs a value.\n";  return 0; } }
-    else if (strcmp(opt, "-crackSpacing") == 0) { int nd = 1; if (OPS_GetDoubleInput(&nd, &crackSpacing) < 0) { opserr << "LadrunoRCConcrete: -crackSpacing needs a value.\n"; return 0; } }
+    else if (strcmp(opt, "-crackSpacing") == 0) { int nd = 1; spacingGiven = true; if (OPS_GetDoubleInput(&nd, &crackSpacing) < 0) { opserr << "LadrunoRCConcrete: -crackSpacing needs a value.\n"; return 0; } }
     else if (strcmp(opt, "-lch") == 0)          { int nd = 1; if (OPS_GetDoubleInput(&nd, &lch) < 0)          { opserr << "LadrunoRCConcrete: -lch needs a value.\n";          return 0; } }
     else if (strcmp(opt, "-betaSrMin") == 0)    { int nd = 1; if (OPS_GetDoubleInput(&nd, &betaSrMin) < 0)    { opserr << "LadrunoRCConcrete: -betaSrMin needs a value.\n";    return 0; } }
     else if (strcmp(opt, "-xcrack") == 0)            xcrackOn = true;
@@ -274,6 +276,21 @@ void* OPS_LadrunoRCConcrete(void)
   if (addonPlane == 1 && interlockOn) {
     opserr << "nDMaterial LadrunoRCConcrete error: -addonPlane spatial cannot be combined with "
               "-interlock/-cyclic/-xcrack/-shearRetention (the fixed crack is x-y only).\n";
+    return 0;
+  }
+  // Ladruno WP-316: the crack width is w = <eps_n> * s_theta in mm, and s_theta used to fall back to 1.0
+  // (one unit of whatever length the model uses), so the shear cap never degraded. No default fits every
+  // unit system or reinforcement, so the interlock needs a length. rots skips the interlock shear.
+  // A spacing that is given must be a positive number even when -lch could stand in for it.
+  if (spacingGiven && !(crackSpacing > 0.0 && std::isfinite(crackSpacing))) {
+    opserr << "nDMaterial LadrunoRCConcrete error (tag " << tag << "): -crackSpacing must be a positive, finite "
+              "length (got " << crackSpacing << ").\n";
+    return 0;
+  }
+  if (interlockOn && shearRetMode != 3 && !spacingGiven && !(lch > 0.0 && std::isfinite(lch))) {
+    opserr << "nDMaterial LadrunoRCConcrete error (tag " << tag << "): -interlock (also implied by "
+              "-cyclic/-xcrack/-shearRetention const|dsfm) needs -crackSpacing $s_theta > 0, the average "
+              "spacing of the inclined cracks in mm. (-lch is used as the spacing when only that is given.)\n";
     return 0;
   }
   const bool gateDefaulted = (crackGate < 0);   // Ladruno WP-316
