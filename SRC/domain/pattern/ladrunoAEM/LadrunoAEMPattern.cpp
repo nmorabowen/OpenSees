@@ -378,10 +378,14 @@ LadrunoAEMPattern::addInterface(int bi,
 
     if (mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE) {
         if (mat.Gf > 0.0) {
+            const double shearCf = iface.springs.empty() ? (gridShear ? 2.0 : 1.0) : iface.springs[0].shear_cf;
+            const double Gs = mat.G * shearCf;
             double lMax = 0.0;
-            if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(iface.L, mat.E, mat.ft, mat.Gf, &lMax)) {
+            if (!LadrunoAEM::checkP4aSnapBackGuard(
+                    iface.L, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax)) {
                 opserr << "WARNING LadrunoAEMPattern::addInterface -- snap-back violation (L="
-                       << iface.L << " >= 2*E*G_f/ft^2=" << lMax << "); refine block size\n";
+                       << iface.L << " >= L_max=" << lMax
+                       << "); use smaller blocks or supply a larger -gfII\n";
                 return -1;
             }
         } else {
@@ -391,6 +395,15 @@ LadrunoAEMPattern::addInterface(int bi,
                           "block-size-dependent strain softening; supply -gf (or Contract 1 col 12) "
                           "for mesh-objective fracture\n";
             }
+        }
+    } else if (mat.kind == LadrunoAEMKernel2D::MAT_GF_ONLY && mat.Gf > 0.0) {
+        double lMax = 0.0;
+        if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(
+                iface.L, mat.E, mat.ft, mat.Gf, &lMax)) {
+            opserr << "WARNING LadrunoAEMPattern::addInterface -- snap-back violation (L="
+                   << iface.L << " >= 2*E*G_f/ft^2=" << lMax
+                   << "); refine block size or increase -gf\n";
+            return -1;
         }
     }
 

@@ -396,8 +396,20 @@ LadrunoAEMPattern3D::addRectInterface(int bi,
     iface.bj = bj;
     iface.cut_rebar_on_matrix_sep = cutRebarOnSep;
 
-    if ((mat.kind == LadrunoAEMKernel3D::MAT3D_CONCRETE || mat.kind == LadrunoAEMKernel3D::MAT3D_GF_TENSILE) &&
-        mat.Gf > 0.0 && mat.ft > 0.0) {
+    if (mat.kind == LadrunoAEMKernel3D::MAT3D_CONCRETE && mat.Gf > 0.0) {
+        const double shearCf = iface.springs.empty() ? (gridShear ? 2.0 : 1.0) : iface.springs[0].shear_cf;
+        const double Gs = mat.G * shearCf;
+        double lMax = 0.0;
+        if (!LadrunoAEM::checkP4aSnapBackGuard(
+                iface.effectiveLength, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax)) {
+            opserr << "WARNING LadrunoAEMPattern3D::addRectInterface -- snap-back violation (L="
+                   << iface.effectiveLength << " >= L_max=" << lMax
+                   << "); use smaller blocks or supply a larger -gfII\n";
+            return -1;
+        }
+    } else if ((mat.kind == LadrunoAEMKernel3D::MAT3D_GF_TENSILE ||
+                mat.kind == LadrunoAEMKernel3D::MAT3D_GF_ONLY) &&
+               mat.Gf > 0.0 && mat.ft > 0.0) {
         double lMax = 0.0;
         if (!checkSnapBackGuard(iface.effectiveLength, mat.E, mat.ft, mat.Gf, &lMax)) {
             opserr << "WARNING LadrunoAEMPattern3D::addRectInterface -- snap-back violation (L="

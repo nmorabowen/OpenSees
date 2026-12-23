@@ -132,7 +132,8 @@ inline PolygonMassProps computePolygonMassProperties(
 
 enum MatrixMatKind {
     MAT_ELASTIC = 0,
-    MAT_CONCRETE = 1
+    MAT_CONCRETE = 1,
+    MAT_GF_ONLY = 2
 };
 
 struct MatrixMat2D {
@@ -150,9 +151,12 @@ struct MatrixMat2D {
     double min_stiff_factor = 1.0e-4;
     double tension_softening_eps = 0.002;
     // Mesh-objective Mode-I fracture energy G_f (J/m^2, Ibrahimbegovic 2009 §8.4).
-    // When Gf > 0, overrides strain-based tension_softening_eps with
-    //   sigma(w) = ft * exp(-w / w_c),  w_c = Gf/ft - ft*L/(2*E) > 0.
+    // When Gf > 0 on MAT_CONCRETE, activates P4a coupled tension-shear softening
+    // (default shear fracture energy G_fII = G_f unless GfII > 0 is given).
     double Gf = 0.0;
+    // Optional Mode-II shear fracture energy G_fII (J/m^2, Round 20 P4a).
+    // When <= 0, defaults to Gf.
+    double GfII = 0.0;
     // Physical opening-jump separation threshold w_sep (m).
     // When w_sep > 0, overrides strain-based eps_sep using sqrt(max(dn,0)^2 + ds^2) >= w_sep.
     double w_sep = 0.0;
@@ -192,6 +196,9 @@ struct MatrixSpringState {
     double gam_p = 0.0;      // committed plastic shear slip strain on cracked face (Round 20 P2)
     double sig_c = 0.0;
     double tau_c = 0.0;
+    double k0 = 0.0;         // P4a onset envelope factor (0 = uncracked)
+    double eta = 1.0;        // P4a fracture softening shape parameter
+    double x = 0.0;          // P4a dimensionless damage variable (h = exp(-x))
 };
 
 struct RebarSpringState {
@@ -428,6 +435,322 @@ inline SpringResponse evalMatrixSpring(
 
     const double eps_cr = mat.ft / mat.E;
 
+    // Compression envelope helper (Round 20 P3), shared by P4a (-gf) and
+    // non-Gf concrete paths so compression behavior is identical.
+    auto evalCompression = [&](double& sigOut, double& etOut) {
+        const double ec = -eps;
+        auto compEnv = [&](double eMag, double& sMag, double& etEnv) {
+            if (eMag <= mat.eps_c0) {
+                const double r = eMag / mat.eps_c0;
+                const double k = (mat.fc > 0.0 && mat.eps_c0 > 0.0)
+                    ? (mat.E * mat.eps_c0 / mat.fc)
+                    : 2.0;
+                if (k > 1.0 + 1.0e-9) {
+                    const double denom = 1.0 + (k - 2.0) * r;
+                    sMag = mat.fc * (k * r - r * r) / denom;
+                    etEnv = (mat.fc / mat.eps_c0)
+                        * (k - 2.0 * r - (k - 2.0) * r * r) / (denom * denom);
+                } else {
+                    const double sLin = mat.E * eMag;
+                    if (sLin < mat.fc) {
+                        sMag = sLin;
+                        etEnv = (r < 1.0) ? mat.E : 0.0;
+                    } else {
+                        sMag = mat.fc;
+                        etEnv = 0.0;
+                    }
+                }
+            } else if (eMag < mat.eps_cu) {
+                double denom = mat.eps_cu - mat.eps_c0;
+                if (denom < 1.0e-9) denom = 1.0e-9;
+                const double frac = (eMag - mat.eps_c0) / denom;
+                sMag = mat.fc * (1.0 - 0.85 * frac);
+                etEnv = -0.85 * mat.fc / denom;
+            } else {
+                sMag = 0.15 * mat.fc;
+                etEnv = 0.0;
+            }
+        };
+
+        if (ec >= comm.eps_max_c) {
+            double sMag = 0.0;
+            compEnv(ec, sMag, etOut);
+            sigOut = -sMag;
+            if (ec > tr.eps_max_c) {
+                tr.eps_max_c = ec;
+                const double r = ec / mat.eps_c0;
+                const double pRatio = r - 0.85 * (1.0 - std::exp(-1.2 * r));
+                const double epMaekawa = mat.eps_c0 * ((pRatio > 0.0) ? pRatio : 0.0);
+                // Cap plastic strain at the elastic-unloading ceiling ec - sMag/E
+                // so unloading at slope <= E always meets the envelope point with
+                // zero stress jump (Round 20 P3).
+                double epMax = (mat.E > 0.0) ? (ec - sMag / mat.E) : 0.0;
+                if (epMax < 0.0) epMax = 0.0;
+                const double epNew = (epMaekawa < epMax) ? epMaekawa : epMax;
+                if (epNew > tr.eps_p_c) tr.eps_p_c = epNew;
+            }
+        } else {
+            double sPeak = 0.0, dummyEt = 0.0;
+            compEnv(comm.eps_max_c, sPeak, dummyEt);
+            const double denom = comm.eps_max_c - comm.eps_p_c;
+            if (!(sPeak > 0.0) || !(denom > 0.0)) {
+                sigOut = 0.0;
+                etOut = 0.0;
+            } else {
+                double kUn = sPeak / denom;
+                if (kUn > mat.E) kUn = mat.E;
+                // Anchor the unloading line at (comm.eps_max_c, sPeak) for exact
+                // C0 continuity on unloading reversal.
+                const double sUn = sPeak - kUn * (comm.eps_max_c - ec);
+                if (sUn <= 0.0) {
+                    sigOut = 0.0;
+                    etOut = 0.0;
+                } else {
+                    sigOut = -sUn;
+                    etOut = kUn;
+                }
+            }
+        }
+    };
+
+    // Round 20 P4a: coupled tension-shear fracture softening law for concrete
+    // springs with -gf (reference: p4a_law.py). Leaves -concrete without -gf
+    // and -gf without -concrete (MAT_GF_ONLY) bit-identical.
+    if (mat.kind == MAT_CONCRETE && mat.Gf > 0.0 && mat.ft > 0.0) {
+        double sigComp = 0.0;
+        double EtComp = 0.0;
+        double sigE = 0.0;
+        double EtE = 0.0;
+        bool closed = false;
+
+        if (eps >= 0.0) {
+            if (eps > tr.eps_max_t) tr.eps_max_t = eps;
+            sigE = mat.E * eps;
+            EtE = mat.E;
+            closed = false;
+        } else {
+            evalCompression(sigComp, EtComp);
+            // A spring counts as closed iff the compression law gives sigma < 0;
+            // sigma == 0 at negative strain (after crushing/unloading) is open.
+            closed = (sigComp < 0.0);
+        }
+
+        const double L = springL;
+        const double Ks = (L > 0.0) ? (gEff / L) : 0.0;
+        const double G2 = (mat.GfII > 0.0) ? mat.GfII : mat.Gf;
+        const double c0 = std::max(0.0, 1.0 - mat.res_shear_factor) * mat.tau0;
+        const double w = G2 / mat.ft - ((Ks > 0.0) ? (c0 / (2.0 * Ks)) : 0.0);
+
+        double k0 = comm.k0;
+        double eta = comm.eta;
+        double x = comm.x;
+        double gamP = comm.gam_p;
+        bool wasOpen = false;
+
+        if (k0 == 0.0) {
+            const double tauTr = gEff * (gam - gamP);
+            const double q = std::fabs(tauTr);
+            bool crackedNow = false;
+            double r = 0.0;
+            if (closed) {
+                const double lim0 = mat.tau0 + mat.mu * (-sigComp);
+                if (q > lim0) {
+                    crackedNow = true;
+                }
+            } else {
+                if (mat.tau0 > 0.0) {
+                    r = sigE / mat.ft + q / mat.tau0;
+                    if (r > 1.0) {
+                        crackedNow = true;
+                    }
+                } else {
+                    if (q > 0.0 || sigE > mat.ft) {
+                        crackedNow = true;
+                    }
+                }
+            }
+
+            if (!crackedNow) {
+                const double sig = closed ? sigComp : sigE;
+                const double Et = closed ? EtComp : EtE;
+                tr.cracked = false;
+                tr.k0 = 0.0;
+                tr.eta = 1.0;
+                tr.x = 0.0;
+                tr.gam_p = gamP;
+                tr.sig_c = sig;
+                tr.tau_c = tauTr;
+                out.sig = sig;
+                out.tau = tauTr;
+                out.Et = Et;
+                out.dSig_dGam = 0.0;
+                out.dTau_dEps = 0.0;
+                out.Gt = gEff;
+                return out;
+            }
+
+            auto setCrackConstants = [&](double s0, double t0) {
+                const double n = std::hypot(s0, t0);
+                const double m = (n > 0.0) ? ((t0 / n) * (t0 / n)) : 0.0;
+                const double Gc = (1.0 - m) * mat.Gf + m * G2;
+                const double psi0 = 0.5 * L * (
+                    (s0 * s0) / mat.E + ((gEff > 0.0) ? ((t0 * t0) / gEff) : 0.0));
+                k0 = std::hypot(s0 / mat.ft, (mat.tau0 > 0.0) ? (t0 / mat.tau0) : 0.0);
+                eta = (psi0 > 0.0) ? (Gc * n / (2.0 * mat.ft * psi0) - 0.5) : 0.0;
+            };
+
+            if (closed) {
+                if (mat.tau0 > 0.0 && gEff > 0.0) {
+                    setCrackConstants(0.0, mat.tau0);
+                } else {
+                    setCrackConstants(mat.ft, 0.0);
+                }
+            } else {
+                if (mat.tau0 > 0.0) {
+                    setCrackConstants(sigE / r, q / r);
+                } else {
+                    setCrackConstants(mat.ft, 0.0);
+                }
+            }
+            tr.cracked = true;
+            wasOpen = false;
+        } else {
+            tr.cracked = true;
+            // Committed sig_c < 0 iff the last committed step was closed.
+            wasOpen = (comm.sig_c >= 0.0);
+        }
+
+        if (!(k0 > 0.0) || !(eta > 0.0)) {
+            tr.k0 = k0;
+            tr.eta = eta;
+            tr.x = x;
+            tr.gam_p = gam;
+            tr.sig_c = closed ? sigComp : 0.0;
+            tr.tau_c = 0.0;
+            out.sig = tr.sig_c;
+            out.tau = 0.0;
+            out.Et = closed ? EtComp : 0.0;
+            out.dSig_dGam = 0.0;
+            out.dTau_dEps = 0.0;
+            out.Gt = 0.0;
+            return out;
+        }
+
+        if (closed) {
+            const double g0 = std::exp(-x) / (1.0 + eta * x);
+            const double scale = wasOpen ? g0 : 1.0;
+            const double gamPStart = wasOpen ? (gam - scale * (gam - gamP)) : gamP;
+            const double t = scale * gEff * (gam - gamP);
+            const double q = std::fabs(t);
+            const double C = mat.res_shear_factor * mat.tau0 + mat.mu * (-sigComp);
+            const double lim0 = C + c0 * std::exp(-x);
+
+            double tau = 0.0;
+            double Gt = 0.0;
+            double dTau_dEps = 0.0;
+
+            if (q <= lim0 || !(q > 1.0e-30)) {
+                tau = t;
+                Gt = scale * gEff;
+                dTau_dEps = 0.0;
+                gamP = gamPStart;
+            } else {
+                const double sgn = (t >= 0.0) ? 1.0 : -1.0;
+                const double KsW = Ks * w;
+                if (KsW > 0.0) {
+                    x += (q - lim0) / KsW;
+                }
+                const double sCoh = c0 * std::exp(-x);
+                const double limNew = C + sCoh;
+                tau = sgn * limNew;
+                gamP = (gEff > 0.0) ? (gam - tau / gEff) : gam;
+                const double dLim_dEps =
+                    -mat.mu * EtComp * (1.0 + ((KsW > 0.0) ? (sCoh / KsW) : 0.0));
+                dTau_dEps = sgn * dLim_dEps;
+                Gt = (w > 0.0) ? (-(sCoh * scale * L / w)) : 0.0;
+            }
+
+            tr.k0 = k0;
+            tr.eta = eta;
+            tr.x = x;
+            tr.gam_p = gamP;
+            tr.sig_c = sigComp;
+            tr.tau_c = tau;
+            out.sig = sigComp;
+            out.tau = tau;
+            out.Et = EtComp;
+            out.dSig_dGam = 0.0;
+            out.dTau_dEps = dTau_dEps;
+            out.Gt = Gt;
+            return out;
+        }
+
+        // Cracked and open (sig >= 0, including sigma == 0 at negative strain).
+        const double eGam = gam - gamP;
+        const double tauE = gEff * eGam;
+        double sig = 0.0;
+        double tau = 0.0;
+        double Et = 0.0;
+        double dSig_dGam = 0.0;
+        double dTau_dEps = 0.0;
+        double Gt = 0.0;
+
+        if (mat.tau0 <= 0.0 && std::fabs(tauE) > 0.0) {
+            sig = 0.0;
+            tau = 0.0;
+            Et = (eps == 0.0) ? EtE : 0.0;
+            gamP = gam;
+        } else {
+            const double a = sigE / mat.ft;
+            const double b = (mat.tau0 > 0.0) ? (tauE / mat.tau0) : 0.0;
+            const double k = std::hypot(a, b);
+            const double xCand = (k / k0 - 1.0) / eta;
+            const bool active = (xCand > x);
+            if (active) {
+                x = xCand;
+            }
+            const double denom = 1.0 + eta * x;
+            const double g = std::exp(-x) / denom;
+            sig = g * sigE;
+            tau = g * tauE;
+
+            if (!active) {
+                // At the exact open/closed kink eps == 0.0 (sigE == 0), use the
+                // left-hand contact modulus E to avoid singular U(0,0)=0 when g
+                // underflows under large open shear with a free normal DOF.
+                Et = (eps == 0.0) ? EtE : (g * EtE);
+                dSig_dGam = 0.0;
+                dTau_dEps = 0.0;
+                Gt = g * gEff;
+            } else {
+                const double dg_dk = -g * (1.0 + eta / denom) / (k0 * eta);
+                const double c_k = dg_dk / k;
+                const double dg_dEps = c_k * (sigE * EtE) / (mat.ft * mat.ft);
+                const double dg_dGam = (mat.tau0 > 0.0)
+                    ? (c_k * (tauE * gEff) / (mat.tau0 * mat.tau0))
+                    : 0.0;
+                Et = (eps == 0.0) ? EtE : (g * EtE + dg_dEps * sigE);
+                dSig_dGam = dg_dGam * sigE;
+                dTau_dEps = dg_dEps * tauE;
+                Gt = g * gEff + dg_dGam * tauE;
+            }
+        }
+
+        tr.k0 = k0;
+        tr.eta = eta;
+        tr.x = x;
+        tr.gam_p = gamP;
+        tr.sig_c = sig;
+        tr.tau_c = tau;
+        out.sig = sig;
+        out.tau = tau;
+        out.Et = Et;
+        out.dSig_dGam = dSig_dGam;
+        out.dTau_dEps = dTau_dEps;
+        out.Gt = Gt;
+        return out;
+    }
+
     double sig = 0.0;
     double Et = 0.0;
 
@@ -439,9 +762,7 @@ inline SpringResponse evalMatrixSpring(
         } else {
             tr.cracked = true;
             if (mat.Gf > 0.0 && mat.ft > 0.0) {
-                // Unified Ibrahimbegovic §8.4 mesh-objective Mode-I fracture law:
-                //   sigma(w) = ft * exp(-w / w_c),  w = (eps - eps_cr) * L,
-                //   w_c = G_f / ft - ft * L / (2 * E) > 0.
+                // Pre-P4a Mode-I G_f law preserved bit-for-bit for -gf without -concrete (MAT_GF_ONLY).
                 const double dnCr = eps_cr * springL;
                 const double wc = mat.Gf / mat.ft - 0.5 * dnCr;
                 if (wc > 0.0) {
@@ -501,87 +822,7 @@ inline SpringResponse evalMatrixSpring(
             }
         }
     } else {
-        // Compression envelope (Round 20 P3):
-        //   - Ascending (0 <= e <= eps_c0): Sargin / EN 1992-1-1 §3.1.5 rational
-        //     curve with k = E * eps_c0 / fc, giving exact initial slope E, exact
-        //     peak (eps_c0, fc) with zero tangent, strict concavity (0 <= Et <= E
-        //     so explicit CFL computed from E is never exceeded), and exact
-        //     reduction to Hognestad fc*(2r - r^2) when k == 2.
-        //   - Softening (eps_c0 < e < eps_cu): linear decay to 0.15 * fc.
-        //   - Residual plateau (e >= eps_cu): constant 0.15 * fc.
-        const double ec = -eps;
-        auto compEnv = [&](double eMag, double& sMag, double& etOut) {
-            if (eMag <= mat.eps_c0) {
-                const double r = eMag / mat.eps_c0;
-                const double k = (mat.fc > 0.0 && mat.eps_c0 > 0.0)
-                    ? (mat.E * mat.eps_c0 / mat.fc)
-                    : 2.0;
-                if (k > 1.0 + 1.0e-9) {
-                    const double denom = 1.0 + (k - 2.0) * r;
-                    sMag = mat.fc * (k * r - r * r) / denom;
-                    etOut = (mat.fc / mat.eps_c0)
-                        * (k - 2.0 * r - (k - 2.0) * r * r) / (denom * denom);
-                } else {
-                    const double sLin = mat.E * eMag;
-                    if (sLin < mat.fc) {
-                        sMag = sLin;
-                        etOut = (r < 1.0) ? mat.E : 0.0;
-                    } else {
-                        sMag = mat.fc;
-                        etOut = 0.0;
-                    }
-                }
-            } else if (eMag < mat.eps_cu) {
-                double denom = mat.eps_cu - mat.eps_c0;
-                if (denom < 1.0e-9) denom = 1.0e-9;
-                const double frac = (eMag - mat.eps_c0) / denom;
-                sMag = mat.fc * (1.0 - 0.85 * frac);
-                etOut = -0.85 * mat.fc / denom;
-            } else {
-                sMag = 0.15 * mat.fc;
-                etOut = 0.0;
-            }
-        };
-
-        if (ec >= comm.eps_max_c) {
-            double sMag = 0.0;
-            compEnv(ec, sMag, Et);
-            sig = -sMag;
-            if (ec > tr.eps_max_c) {
-                tr.eps_max_c = ec;
-                const double r = ec / mat.eps_c0;
-                const double pRatio = r - 0.85 * (1.0 - std::exp(-1.2 * r));
-                const double epMaekawa = mat.eps_c0 * ((pRatio > 0.0) ? pRatio : 0.0);
-                // Cap plastic strain at the elastic-unloading ceiling ec - sMag/E
-                // so unloading at slope <= E always meets the envelope point with
-                // zero stress jump (Round 20 P3).
-                double epMax = (mat.E > 0.0) ? (ec - sMag / mat.E) : 0.0;
-                if (epMax < 0.0) epMax = 0.0;
-                const double epNew = (epMaekawa < epMax) ? epMaekawa : epMax;
-                if (epNew > tr.eps_p_c) tr.eps_p_c = epNew;
-            }
-        } else {
-            double sPeak = 0.0, dummyEt = 0.0;
-            compEnv(comm.eps_max_c, sPeak, dummyEt);
-            const double denom = comm.eps_max_c - comm.eps_p_c;
-            if (!(sPeak > 0.0) || !(denom > 0.0)) {
-                sig = 0.0;
-                Et = 0.0;
-            } else {
-                double kUn = sPeak / denom;
-                if (kUn > mat.E) kUn = mat.E;
-                // Anchor the unloading line at (comm.eps_max_c, sPeak) for exact
-                // C0 continuity on unloading reversal.
-                const double sUn = sPeak - kUn * (comm.eps_max_c - ec);
-                if (sUn <= 0.0) {
-                    sig = 0.0;
-                    Et = 0.0;
-                } else {
-                    sig = -sUn;
-                    Et = kUn;
-                }
-            }
-        }
+        evalCompression(sig, Et);
     }
 
     // Mohr-Coulomb shear-normal envelope with incremental elastic-plastic slip
@@ -1232,10 +1473,12 @@ inline uint8_t computeInterfaceStateCode(const Interface2DData& iface)
         if (st.cracked) {
             bool shearSlip = false;
             if (st.sig_c < 0.0) {
-                const double tauRes = iface.mat.res_shear_factor * iface.mat.tau0
+                const double c0 = std::max(0.0, 1.0 - iface.mat.res_shear_factor) * iface.mat.tau0;
+                const double tauLim = iface.mat.res_shear_factor * iface.mat.tau0
+                    + ((iface.mat.kind == MAT_CONCRETE && iface.mat.Gf > 0.0) ? (c0 * std::exp(-st.x)) : 0.0)
                     + iface.mat.mu * (-st.sig_c);
-                const double tol = 1.0e-5 * std::max(1.0, tauRes);
-                if (tauRes > 0.0 && std::fabs(st.tau_c) >= tauRes - tol) {
+                const double tol = 1.0e-5 * std::max(1.0, tauLim);
+                if (tauLim > 0.0 && std::fabs(st.tau_c) >= tauLim - tol) {
                     shearSlip = true;
                 }
             }
@@ -1315,14 +1558,25 @@ inline double interfaceElasticEnergy(const Interface2DData& iface)
     if (iface.separated) return 0.0;
     double U = 0.0;
     const double invE = (iface.mat.E > 0.0) ? (1.0 / iface.mat.E) : 0.0;
+    const bool isP4a = (iface.mat.kind == MAT_CONCRETE && iface.mat.Gf > 0.0);
     for (size_t s = 0; s < iface.springs.size(); ++s) {
         const MatrixSpring2D& sp = iface.springs[s];
         if (sp.state.cut) continue;
         const double gEff = iface.mat.G * sp.shear_cf;
         const double invGEff = (gEff > 0.0) ? (1.0 / gEff) : 0.0;
         const double vol = sp.area * sp.L;
-        U += 0.5 * vol * (sp.state.sig_c * sp.state.sig_c * invE
-                        + sp.state.tau_c * sp.state.tau_c * invGEff);
+        if (isP4a && sp.state.k0 > 0.0 && sp.state.sig_c >= 0.0) {
+            // P4a cracked-open recoverable energy: psi = g*(Kn*dn_+^2 + Ks*e^2)/2
+            // = 0.5*L*(sig^2/(g*E) + tau^2/(g*gEff)).
+            const double g = std::exp(-sp.state.x) / (1.0 + sp.state.eta * sp.state.x);
+            if (g > 1.0e-300) {
+                U += 0.5 * vol * (sp.state.sig_c * (sp.state.sig_c / g) * invE
+                                + sp.state.tau_c * (sp.state.tau_c / g) * invGEff);
+            }
+        } else {
+            U += 0.5 * vol * (sp.state.sig_c * sp.state.sig_c * invE
+                            + sp.state.tau_c * sp.state.tau_c * invGEff);
+        }
     }
     for (size_t r = 0; r < iface.rebars.size(); ++r) {
         const RebarSpring2D& rb = iface.rebars[r];

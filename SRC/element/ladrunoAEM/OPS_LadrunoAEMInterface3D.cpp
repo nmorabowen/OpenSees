@@ -30,7 +30,7 @@
 //       fcx fcy fcz nx ny nz t1x t1y t1z w1 w2 n1 n2
 //       -E E -G G
 //       [-concrete ft fc epsC0 epsCu tau0 mu resShear epsSep tSoftEps]
-//       [-gf ft Gf] [-resShear factor] [-sepJump wSep] [-wSep wSep]
+//       [-gf ft Gf] [-gfII GfII] [-resShear factor] [-sepJump wSep] [-wSep wSep]
 //       [-length L] [-gridShear] [-noKg] [-symK] [-keepRebarOnSep]
 //       [-rebar rx ry rz area ax ay az Es Gs fy fu hardening epsU wShear soften] ...
 
@@ -61,7 +61,7 @@ void* OPS_LadrunoAEMInterface3D(void)
            << "Want: element LadrunoAEMInterface3D tag iNode jNode "
            << "fcx fcy fcz nx ny nz t1x t1y t1z w1 w2 n1 n2 "
            << "-E E -G G [-concrete ft fc epsC0 epsCu tau0 mu resShear epsSep tSoftEps] "
-           << "[-gf ft Gf] [-resShear f] [-sepJump wSep] [-wSep wSep] "
+           << "[-gf ft Gf] [-gfII GfII] [-resShear f] [-sepJump wSep] [-wSep wSep] "
            << "[-length L] [-gridShear] [-noKg] [-symK] [-keepRebarOnSep] "
            << "[-rebar rx ry rz area ax ay az Es Gs fy fu hardening epsU wShear soften]\n";
     return nullptr;
@@ -121,6 +121,7 @@ void* OPS_LadrunoAEMInterface3D(void)
   bool hasG = false;
   bool hasConcrete = false;
   bool hasGf = false;
+  bool hasGfII = false;
   double gfFt = 0.0;
   double gfVal = 0.0;
   double overrideLength = 0.0;
@@ -190,11 +191,21 @@ void* OPS_LadrunoAEMInterface3D(void)
       hasGf = true;
       gfFt = gfData[0];
       gfVal = gfData[1];
-      if (!(gfFt > 0.0) || !(gfVal > 0.0)) {
+      if (!std::isfinite(gfFt) || !std::isfinite(gfVal) || !(gfFt > 0.0) || !(gfVal > 0.0)) {
         opserr << "WARNING LadrunoAEMInterface3D " << tag
-               << ": -gf requires ft > 0 and Gf > 0\n";
+               << ": -gf requires finite ft > 0 and Gf > 0\n";
         return nullptr;
       }
+    } else if (std::strcmp(opt, "-gfII") == 0) {
+      num = 1;
+      if (OPS_GetNumRemainingInputArgs() < 1 ||
+          OPS_GetDoubleInput(&num, &mat.GfII) < 0 ||
+          !std::isfinite(mat.GfII) || !(mat.GfII > 0.0)) {
+        opserr << "WARNING LadrunoAEMInterface3D " << tag
+               << ": -gfII requires a finite positive value\n";
+        return nullptr;
+      }
+      hasGfII = true;
     } else if (std::strcmp(opt, "-resShear") == 0) {
       num = 1;
       if (OPS_GetNumRemainingInputArgs() < 1 ||
@@ -297,6 +308,12 @@ void* OPS_LadrunoAEMInterface3D(void)
     return nullptr;
   }
 
+  if (hasGfII && (!hasConcrete || !hasGf)) {
+    opserr << "WARNING LadrunoAEMInterface3D " << tag
+           << ": -gfII requires both -concrete and -gf\n";
+    return nullptr;
+  }
+
   if (hasConcrete) {
     if (!LadrunoAEM::checkConcreteCompressionModulus(mat.E, mat.fc, mat.eps_c0)) {
       opserr << "WARNING LadrunoAEMInterface3D " << tag
@@ -364,11 +381,23 @@ void* OPS_LadrunoAEMInterface3D(void)
     }
     if (L > 0.0) {
       double lMax = 0.0;
-      if (!LadrunoAEMKernel3D::checkSnapBackGuard(L, mat.E, mat.ft, mat.Gf, &lMax)) {
-        opserr << "WARNING LadrunoAEMInterface3D " << tag
-               << ": snap-back violation (L=" << L
-               << " >= 2*E*G_f/ft^2=" << lMax << "); refine block size\n";
-        return nullptr;
+      if (mat.kind == LadrunoAEMKernel3D::MAT3D_CONCRETE) {
+        const double Gs = mat.G * (gridShear ? 2.0 : 1.0);
+        if (!LadrunoAEM::checkP4aSnapBackGuard(
+                L, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax)) {
+          opserr << "WARNING LadrunoAEMInterface3D " << tag
+                 << ": snap-back violation (L=" << L
+                 << " >= L_max=" << lMax
+                 << "); use smaller blocks or supply a larger -gfII\n";
+          return nullptr;
+        }
+      } else {
+        if (!LadrunoAEMKernel3D::checkSnapBackGuard(L, mat.E, mat.ft, mat.Gf, &lMax)) {
+          opserr << "WARNING LadrunoAEMInterface3D " << tag
+                 << ": snap-back violation (L=" << L
+                 << " >= 2*E*G_f/ft^2=" << lMax << "); refine block size\n";
+          return nullptr;
+        }
       }
     }
   }

@@ -234,11 +234,25 @@ LadrunoAEMInterface2D::buildInterfaceFromDomain(Domain* theDomain)
       gridShear_);
 
   if (mat_.kind == LadrunoAEMKernel2D::MAT_CONCRETE && mat_.Gf > 0.0) {
+    const double shearCf = iface_.springs.empty() ? (gridShear_ ? 2.0 : 1.0) : iface_.springs[0].shear_cf;
+    const double Gs = mat_.G * shearCf;
     double lMax = 0.0;
-    if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(iface_.L, mat_.E, mat_.ft, mat_.Gf, &lMax)) {
+    if (!LadrunoAEM::checkP4aSnapBackGuard(
+            iface_.L, mat_.E, Gs, mat_.ft, mat_.tau0, mat_.Gf, mat_.GfII, &lMax)) {
       opserr << "WARNING LadrunoAEMInterface2D " << this->getTag()
              << ": snap-back violation (L=" << iface_.L
-             << " >= 2*E*G_f/ft^2=" << lMax << "); refine block size\n";
+             << " >= L_max=" << lMax
+             << "); use smaller blocks or supply a larger -gfII\n";
+      return;
+    }
+  } else if (mat_.kind == LadrunoAEMKernel2D::MAT_GF_ONLY && mat_.Gf > 0.0) {
+    double lMax = 0.0;
+    if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(
+            iface_.L, mat_.E, mat_.ft, mat_.Gf, &lMax)) {
+      opserr << "WARNING LadrunoAEMInterface2D " << this->getTag()
+             << ": snap-back violation (L=" << iface_.L
+             << " >= 2*E*G_f/ft^2=" << lMax
+             << "); refine block size or increase -gf\n";
       return;
     }
   }
@@ -597,6 +611,7 @@ LadrunoAEMInterface2D::committedRebarStates(
 int
 LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
 {
+  constexpr int kFormatVersion = 2;  // P4a: GfII + (k0, eta, x) per spring
   const int dbTag = this->getDbTag();
   const int nRebars = static_cast<int>(rebars_.size());
   const int stateFlag =
@@ -605,7 +620,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
           ? (iface_.separated ? 2 : 1)
           : 0;
 
-  ID idata(12);
+  ID idata(13);
   idata(0) = this->getTag();
   idata(1) = connectedExternalNodes_(0);
   idata(2) = connectedExternalNodes_(1);
@@ -618,6 +633,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   idata(9) = nRebars;
   idata(10) = stateFlag;
   idata(11) = gridShear_ ? 1 : 0;
+  idata(12) = kFormatVersion;
 
   if (theChannel.sendID(dbTag, commitTag, idata) < 0) {
     opserr << "LadrunoAEMInterface2D::sendSelf - failed to send ID\n";
@@ -628,7 +644,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   // so FileDatastore (which keys by (dbTag, commitTag, size)) can never clobber
   // same-sized sub-vectors (e.g., nSprings=8, nRebars=7 -> both size 56).
   const int payloadSize =
-      19 + nRebars * 13 + ((stateFlag > 0) ? (nSprings_ * 9 + nRebars * 8) : 0);
+      20 + nRebars * 13 + ((stateFlag > 0) ? (nSprings_ * 12 + nRebars * 8) : 0);
   Vector payload(payloadSize);
   int idx = 0;
 
@@ -650,6 +666,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   payload(idx++) = mat_.min_stiff_factor;
   payload(idx++) = mat_.tension_softening_eps;
   payload(idx++) = mat_.Gf;
+  payload(idx++) = mat_.GfII;
   payload(idx++) = mat_.w_sep;
 
   for (int r = 0; r < nRebars; ++r) {
@@ -682,6 +699,9 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
       payload(idx++) = st.gam_p;
       payload(idx++) = st.sig_c;
       payload(idx++) = st.tau_c;
+      payload(idx++) = st.k0;
+      payload(idx++) = st.eta;
+      payload(idx++) = st.x;
     }
 
     for (int r = 0; r < nRebars; ++r) {
@@ -710,11 +730,20 @@ int
 LadrunoAEMInterface2D::recvSelf(
     int commitTag, Channel& theChannel, FEM_ObjectBroker& /*theBroker*/)
 {
+  constexpr int kFormatVersion = 2;
   const int dbTag = this->getDbTag();
 
-  ID idata(12);
+  ID idata(13);
   if (theChannel.recvID(dbTag, commitTag, idata) < 0) {
-    opserr << "LadrunoAEMInterface2D::recvSelf - failed to receive ID\n";
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - failed to receive ID (size 13); "
+              "database may have been saved by an incompatible earlier build\n";
+    return -1;
+  }
+
+  if (idata(12) != kFormatVersion) {
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - unsupported serialization version "
+           << idata(12) << " (expected " << kFormatVersion
+           << "); database saved by an earlier or incompatible build cannot be restored\n";
     return -1;
   }
 
@@ -743,10 +772,11 @@ LadrunoAEMInterface2D::recvSelf(
 
   const bool hasState = (stateFlag > 0 && nSprings_ > 0);
   const int payloadSize =
-      19 + nRebars * 13 + (hasState ? (nSprings_ * 9 + nRebars * 8) : 0);
+      20 + nRebars * 13 + (hasState ? (nSprings_ * 12 + nRebars * 8) : 0);
   Vector payload(payloadSize);
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
-    opserr << "LadrunoAEMInterface2D::recvSelf - failed to receive payload\n";
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - failed to receive payload (size "
+           << payloadSize << "); database may be from an incompatible earlier build\n";
     return -1;
   }
 
@@ -769,7 +799,13 @@ LadrunoAEMInterface2D::recvSelf(
   mat_.min_stiff_factor = payload(idx++);
   mat_.tension_softening_eps = payload(idx++);
   mat_.Gf = payload(idx++);
+  mat_.GfII = payload(idx++);
   mat_.w_sep = payload(idx++);
+
+  if (!std::isfinite(mat_.GfII) || mat_.GfII < 0.0) {
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - invalid GfII value (" << mat_.GfII << ")\n";
+    return -1;
+  }
 
   rebars_.clear();
   if (nRebars > 0) {
@@ -811,6 +847,9 @@ LadrunoAEMInterface2D::recvSelf(
       st.gam_p = payload(idx++);
       st.sig_c = payload(idx++);
       st.tau_c = payload(idx++);
+      st.k0 = payload(idx++);
+      st.eta = payload(idx++);
+      st.x = payload(idx++);
     }
 
     if (nRebars > 0) {
