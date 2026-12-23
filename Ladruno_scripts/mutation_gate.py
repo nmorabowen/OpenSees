@@ -267,7 +267,20 @@ FAMILIES = {
                           # an OpenSees.exe the Tcl H2 arm runs the UNMUTATED exe and survives
                           # (6/11 = 0.545, 1/11 = 0.091), so the floors sit just under that.
                           "GVSTARTLESS": ["test_ladruno_mpm_hardening.py"],
-                          "RSTSILENT": ["test_ladruno_mpm_hardening.py"]},
+                          "RSTSILENT": ["test_ladruno_mpm_hardening.py"],
+                          # WP-318 (T9): the mode-A tangent and the mass cut-off. MATGEO: `mpm tangent
+                          # full` returns the reduced matrix (T1, T2 and T5 red); MATMID: no midpoint
+                          # terms (T1 and T2 red); MATFBAR: WP-232j's F-bar terms on the exact modulus
+                          # (the F-bar rows of T1 and T2 red); MCUTGLOBAL: nodal masses against the
+                          # heaviest particle of the model (T7 red); MCUTLOCAL: against the heaviest one
+                          # in reach (T7 (b) and (c) red on bspline2). T5 runs with LADRUNO_MPM_GATES=1
+                          # only, so it is not in must_kill. The floors below are provisional at one kill
+                          # until measured, like WP-301's were; must_kill is the gate until then.
+                          "MATGEO": ["test_ladruno_mpm_modea_tangent.py"],
+                          "MCUTGLOBAL": ["test_ladruno_mpm_modea_tangent.py"],
+                          "MATMID": ["test_ladruno_mpm_modea_tangent.py"],
+                          "MATFBAR": ["test_ladruno_mpm_modea_tangent.py"],
+                          "MCUTLOCAL": ["test_ladruno_mpm_modea_tangent.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
         # 2026-11-29); the floor stays under it like the others. Every one of them must die.
@@ -280,12 +293,25 @@ FAMILIES = {
                       "GVSTARTLESS": ["test_ladruno_mpm_hardening::test_h2_startless_gridvel_refused",
                                       "test_ladruno_mpm_hardening::test_h2_explicit_sentinel_start_refused",
                                       "test_ladruno_mpm_hardening::test_h3_"],
-                      "RSTSILENT": ["test_ladruno_mpm_hardening::test_h4_restore_without_wipe_warns"]},
+                      "RSTSILENT": ["test_ladruno_mpm_hardening::test_h4_restore_without_wipe_warns"],
+                      # WP-318 (T9)
+                      "MATGEO": ["test_ladruno_mpm_modea_tangent::test_t1_t2_"],
+                      "MATMID": ["test_ladruno_mpm_modea_tangent::test_t1_t2_"],
+                      "MATFBAR": ["test_ladruno_mpm_modea_tangent::test_t1_t2_particle_matrix[2D-gimp-fbar-",
+                                  "test_ladruno_mpm_modea_tangent::test_t1_t2_particle_matrix[2D-bspline2-fbar-",
+                                  "test_ladruno_mpm_modea_tangent::test_t1_t2_particle_matrix[3D-gimp-fbar-",
+                                  "test_ladruno_mpm_modea_tangent::test_t1_t2_particle_matrix[3D-bspline2-fbar-"],
+                      "MCUTGLOBAL": ["test_ladruno_mpm_modea_tangent::test_t7_cutoff["],
+                      "MCUTLOCAL": ["test_ladruno_mpm_modea_tangent::test_t7_cutoff[touch-4400-bspline2-",
+                                    "test_ladruno_mpm_modea_tangent::test_t7_cutoff[touch-300-bspline2-",
+                                    "test_ladruno_mpm_modea_tangent::test_t7_cutoff[size-1000-bspline2-"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
                       "RSTNOMF": 0.72,   # WP-303: measured, see paths_by_mode
-                      "GVSTARTLESS": 0.54, "RSTSILENT": 0.09},   # WP-306: measured, see paths_by_mode
+                      "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
+                      # WP-318: provisional at one kill until the mutants are scored
+                      "MATGEO": 0.01, "MCUTGLOBAL": 0.01, "MATMID": 0.01, "MATFBAR": 0.01, "MCUTLOCAL": 0.01},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

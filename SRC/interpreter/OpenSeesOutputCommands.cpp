@@ -1986,7 +1986,11 @@ int OPS_LadrunoMutation()   // Ladruno
     // Ladruno WP-232m (C10): modes 4-6 are the MPM contact mutants; Ladruno WP-301 (G1m): 7-9 the restart mutants
     const char *modeName[] = {"NONE", "ZERO", "SCALE", "IDENT", "NOAPPROACH", "NORMALFLIP", "NOFRICTION",
                               "RSTFRESH", "RSTNOTALLY", "RSTNOROWS", "RSTNOMF",   // Ladruno WP-303: + RSTNOMF
-                              "GVSTARTLESS", "RSTSILENT"};   // Ladruno WP-306 (H5): + 11, 12
+                              "GVSTARTLESS", "RSTSILENT",   // Ladruno WP-306 (H5): + 11, 12
+                              // Ladruno WP-318: indexed by code; 13 to 20 belong to other work packages
+                              "reserved-13 (#1325)", "reserved-14 (#1325)", "reserved-15 (#1325)", "reserved-16 (#1325)",
+                              "reserved-17 (WP-1435)", "reserved-18 (WP-1435)", "reserved-19 (WP-320)", "reserved-20 (WP-320)",
+                              "MATGEO", "MCUTGLOBAL", "MATMID", "MATFBAR", "MCUTLOCAL"};   // Ladruno WP-318: 21 to 25
 
     // Ladruno: derive the count from the table. This loop was a hardcoded
     // `i < 5`, so adding a family to the table above without also bumping the

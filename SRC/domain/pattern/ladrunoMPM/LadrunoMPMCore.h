@@ -96,6 +96,16 @@ const int    MUT_R_NOMF = 10;
 // Domain::recvSelf's rebuild warning about the Parameters and recorders it deletes (#1301).
 const int    MUT_GV_STARTLESS = 11;
 const int    MUT_R_SILENT = 12;
+// WP-318 (T9): the mode-A tangent (the particle element and the matrix-free linearisation) and
+// the mass cut-off (prepareStep, buildPSup, the matrix-free step). 13 to 20 are reserved by other
+// work packages (Ladruno_mutation.h). 21: `mpm tangent full` returns the reduced matrix; 22: the
+// cut-off compares nodal masses with the heaviest particle of the model; 23: no midpoint terms;
+// 24: WP-232j's F-bar terms on the exact modulus; 25: the heaviest particle in reach.
+const int    MUT_MATGEO = 21;
+const int    MUT_MCUTGLOBAL = 22;
+const int    MUT_MATMID = 23;
+const int    MUT_MATFBAR = 24;
+const int    MUT_MCUTLOCAL = 25;
 const double MUT_SCALE_FACTOR = 1.5;
 
 // WP-232i (tests/mpm_bspline_interface.md B4): node-centred uniform B-splines,
@@ -537,6 +547,18 @@ inline double imageCutoffMass(const Grid &g, Basis b, const FaceConditions &fc, 
     if (ijk[d] == g.n[d] && foldsU(fc, 2 * d + 1)) f *= 2.0;
   }
   return m * f;
+}
+
+// WP-318 (Ladruno_implementation/318_mpm_modea_tangent.md, section 3): mode A's cut-off (prepareStep,
+// buildPSup, the matrix-free step) compares weights, 2^k Sum_p S_Ip > c_m, so a node's activity does
+// not depend on another body's density or particle size. It is coded as the sum of S_Ip m_max against
+// c_m m_max, m_max the heaviest particle: with equal masses these are the numbers of the rule before.
+// This is the mass one particle puts in that sum. Mode F and route S keep the nodal mass.
+// MPM mutation family, MCUTGLOBAL and MCUTLOCAL: the particle's own mass (against the heaviest
+// particle of the model, or the heaviest one in reach of the node).
+inline double cutoffParticleMass(double mp, double mmax)
+{
+  return (LADRUNO_MUTATE_MPM == MUT_MCUTGLOBAL || LADRUNO_MUTATE_MPM == MUT_MCUTLOCAL) ? mp : mmax;
 }
 
 // The folded support of ONE particle (B5, B8), built per axis and then as a

@@ -152,6 +152,18 @@
 // deletes the Domain's Parameters and recorders (#1301, SRC/domain/domain/Domain.cpp).
 #define LADRUNO_MUT_GVSTARTLESS 11
 #define LADRUNO_MUT_RSTSILENT   12
+// 13 to 16 are reserved by #1325 (the FE-MPM seam), 17 and 18 by WP-1435, 19 and 20 by WP-320.
+// WP-318 (T9): family MPM only -- the mode-A tangent and the mass cut-off
+// (Ladruno_implementation/318_mpm_modea_tangent.md, section 4). MATGEO: `mpm tangent full` returns
+// the `reduced` matrix. MCUTGLOBAL: the cut-off compares nodal masses with the heaviest particle of
+// the model, the rule before WP-318. MATMID: the exact modulus without its midpoint terms (F_n = F_1).
+// MATFBAR: WP-232j's F-bar terms on the exact modulus. MCUTLOCAL: the cut-off compares nodal masses
+// with the heaviest particle in reach of the node.
+#define LADRUNO_MUT_MATGEO      21
+#define LADRUNO_MUT_MCUTGLOBAL  22
+#define LADRUNO_MUT_MATMID      23
+#define LADRUNO_MUT_MATFBAR     24
+#define LADRUNO_MUT_MCUTLOCAL   25
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not
