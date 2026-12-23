@@ -274,6 +274,16 @@ FAMILIES = {
                           # 2026-12-23 with `run` / `score` (the mutant's folder on PYTHONPATH,
                           # no --module-dir: #1300) on the mutants built from 2aa5693cd, baseline
                           # 579/579. The floors sit just under the scores; never lower them.
+                          # One deck and five tests came after that (448dcec0f, f5788895d; 584
+                          # tests). Those two scores are arithmetic: the mutants were NOT rebuilt,
+                          # and their old source fails some new tests whatever the mutation does.
+                          #   ADMSKIP 167/584 = 0.286: the 163 of 579, the traction-with-contact cell
+                          #     (its deck no longer meets the 99 % rule) and the 3 dry-pfix tests. The
+                          #     kept binary scores 170: 3 deaths are the old twoPhase message.
+                          #   ARGDROP at least 136/584 = 0.233, the 136 of 579. The kept binary scores
+                          #     142: 3 deaths are the old pfix message, 3 the old twoPhase message. A
+                          #     rebuilt one should accept a stray token after twoPhase (4 tests: 140).
+                          # What was measured on 579:
                           #   ADMSKIP 163/579 = 0.282: 86 of the 98 `refuses` cells of A1, 39 of
                           #     the 48 `warns` cells, the 31 other A1 tests of a refusal or an
                           #     ignored control, and R5's twoPhase at analyze (7/7). Other code

@@ -189,3 +189,8 @@ and 7 that now ask for the warning of P6 (`start` in the seven drivers). The new
 `test_a1_a_control_set_once_outlives_a_change_of_driver` (4) and `test_a1_a_pressure_setting_with_no_two_phase_body` (10). In
 `test_a1_a_setting_given_between_steps_is_refused`, `rayleigh:betaK-contact` and `MultipleSupport-routeS` take the place of
 `cut-contact` and `emptyNodes-routeS`, which warn now. A3, A4, R5 and R6 fail as listed above.
+
+**Corrections after the first run of the mutants.** Five tests were added: `test_a1_a_dry_pfix_names_the_run_the_user_has` (3) and
+`test_a3_two_phase_names_a_stray_number` (2). The A3 cases now also refuse the text `Invalid String Input!`, which is what Python
+gave for a number that a command read as text. On `747f83bae` the file then counts **314 fail / 270 pass**: the 296, the five, and
+13 A3 cases that were refused there with that text.
