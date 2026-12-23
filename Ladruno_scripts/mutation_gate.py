@@ -267,7 +267,17 @@ FAMILIES = {
                           # an OpenSees.exe the Tcl H2 arm runs the UNMUTATED exe and survives
                           # (6/11 = 0.545, 1/11 = 0.091), so the floors sit just under that.
                           "GVSTARTLESS": ["test_ladruno_mpm_hardening.py"],
-                          "RSTSILENT": ["test_ladruno_mpm_hardening.py"]},
+                          "RSTSILENT": ["test_ladruno_mpm_hardening.py"],
+                          # WP-232n (N11): the FE-MPM seam mutants (Ladruno_mutation.h 13-16). The
+                          # gate rows are N7 (SEAMNOG0), N6 (SEAMONESIDE), N0 (SEAMRAWS) and N13
+                          # (SEAMBORNREF) of tests/mpm_seam_verification_plan.md section 3; the N7
+                          # and N13 decks run by hand on the mutant builds, so no must_kill names
+                          # them here. NOT MEASURED YET: the floors are provisional at one kill;
+                          # ratchet them after the first score, never lower them.
+                          "SEAMNOG0": ["test_ladruno_mpm_seam.py"],
+                          "SEAMONESIDE": ["test_ladruno_mpm_seam.py"],
+                          "SEAMRAWS": ["test_ladruno_mpm_seam.py"],
+                          "SEAMBORNREF": ["test_ladruno_mpm_seam.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
         # 2026-11-29); the floor stays under it like the others. Every one of them must die.
@@ -280,12 +290,16 @@ FAMILIES = {
                       "GVSTARTLESS": ["test_ladruno_mpm_hardening::test_h2_startless_gridvel_refused",
                                       "test_ladruno_mpm_hardening::test_h2_explicit_sentinel_start_refused",
                                       "test_ladruno_mpm_hardening::test_h3_"],
-                      "RSTSILENT": ["test_ladruno_mpm_hardening::test_h4_restore_without_wipe_warns"]},
+                      "RSTSILENT": ["test_ladruno_mpm_hardening::test_h4_restore_without_wipe_warns"],
+                      "SEAMONESIDE": ["test_ladruno_mpm_seam::test_n0_closed_form_example_a"],
+                      "SEAMRAWS": ["test_ladruno_mpm_seam::test_n0_example_b_dropped_node"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
                       "RSTNOMF": 0.72,   # WP-303: measured, see paths_by_mode
-                      "GVSTARTLESS": 0.54, "RSTSILENT": 0.09},   # WP-306: measured, see paths_by_mode
+                      "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
+                      "SEAMNOG0": 0.01, "SEAMONESIDE": 0.01,    # WP-232n: provisional, not measured
+                      "SEAMRAWS": 0.01, "SEAMBORNREF": 0.01},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

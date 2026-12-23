@@ -338,7 +338,8 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // `mpm seam <name> -remove` (§1.1, §10 item 5): 0, or -1 with err
   int    removeSeamRow(const std::string &name, std::string &err);
   bool   hasSeamRows(void) const { return !seamRows.empty(); }
-  // `mpm debug seam` (19 doubles, §6.1), `mpm debug seam ties` (§6.2)
+  // `mpm debug seam` (19 doubles, then one raw weight sum per tie row, §6.1 and Round 3),
+  // `mpm debug seam ties` (§6.2)
   void   seamTally(std::vector<double> &out) const;
   void   seamTies(std::vector<double> &out) const;
   // `mpm debug seamCheck <scale>` (§6.3, the N0 hook): 0, or -1 with err
@@ -530,12 +531,14 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     std::vector<double> N;
     double g0[3] = {0.0, 0.0, 0.0};
     int    ndf = 0;
-    // the support seamSupports computed for the step being prepared; moved into the four
+    double rawSum = 0.0;                    // Σ of §2.3 item 5: 1 = no weight on a dropped node
+    // the support seamSupports computed for the step being prepared; moved into the
     // fields above by seamRepoint, so a refused step leaves them as they were
     std::vector<long>   pExt;
     std::vector<double> pN;
     double pG0[3] = {0.0, 0.0, 0.0};
     int    pNdf = 0;
+    double pRawSum = 0.0;
   };
   struct SeamRow {
     std::string name;
@@ -545,6 +548,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     double   alpha = 1.0e3, kUser = 0.0;
     int      enforce = 0;                   // 0 penalty, 1 al
     bool     born = false;
+    bool     thinWarned = false;            // Round 3: a thin support, said once per epoch
     std::vector<SeamTie> ties;              // fixed at creation: the elements hold &st
   };
   // unique_ptr: a row never moves, so the state pointers the elements hold stay valid

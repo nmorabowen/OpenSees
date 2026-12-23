@@ -44,7 +44,8 @@
 // so `mpm debug seam` and the restart pack read one place; the element holds a
 // pointer to its tie's state, refreshed at every re-point.
 //
-// COMMIT (§2.7, an accepted step only): t_conv, g_conv; s += g; AL: λ += K s.
+// COMMIT (§2.7, an accepted step only): P is formed and kept, then t_conv, g_conv; s += g;
+// AL: λ += K s. From then to the next re-point getResistingForce answers that kept P.
 // revertToLastCommit changes nothing (s and λ change only at commit).
 //
 // STATES (§2.10): ARMED (re-pointed this step), COMMITTED, RESTORED (built by the

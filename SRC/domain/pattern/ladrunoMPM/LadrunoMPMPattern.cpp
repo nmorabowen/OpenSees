@@ -81,6 +81,11 @@ static_assert(ladruno_mpm::MUT_R_NOMF == LADRUNO_MUT_RSTNOMF, "MPM mutation code
 // WP-306 (H5): the gridvel and restore-warning mutants
 static_assert(ladruno_mpm::MUT_GV_STARTLESS == LADRUNO_MUT_GVSTARTLESS, "MPM mutation code GVSTARTLESS drifted");
 static_assert(ladruno_mpm::MUT_R_SILENT == LADRUNO_MUT_RSTSILENT, "MPM mutation code RSTSILENT drifted");
+// WP-232n (N11): the seam mutants
+static_assert(ladruno_mpm::MUT_S_NOG0 == LADRUNO_MUT_SEAMNOG0, "MPM mutation code SEAMNOG0 drifted");
+static_assert(ladruno_mpm::MUT_S_ONESIDE == LADRUNO_MUT_SEAMONESIDE, "MPM mutation code SEAMONESIDE drifted");
+static_assert(ladruno_mpm::MUT_S_RAWS == LADRUNO_MUT_SEAMRAWS, "MPM mutation code SEAMRAWS drifted");
+static_assert(ladruno_mpm::MUT_S_BORNREF == LADRUNO_MUT_SEAMBORNREF, "MPM mutation code SEAMBORNREF drifted");
 
 // ---------------------------------------------------------------------------
 //  The material seam: one owned NDMaterial copy per particle
@@ -1975,6 +1980,24 @@ LadrunoMPMPattern::reset(void)
     if (relinkElements(err) < 0) opserr << "WARNING mpm reset -- " << err.c_str() << "\n";
   }
   teardownModeA();
+  // WP-232n Round 3: the grid is gone, so any node left with a committed displacement is the FE
+  // side, which this command does not reach (silent before; the next tie is born there force-free)
+  if (!seamRows.empty() && this->getDomain() != 0) {
+    NodeIter &ni = this->getDomain()->getNodes();
+    Node *n;
+    int moved = 0, first = 0;
+    while ((n = ni()) != 0) {
+      const Vector &u = n->getDisp();
+      bool nz = false;
+      for (int i = 0; i < u.Size(); i++) nz = nz || u(i) != 0.0;
+      if (nz && moved++ == 0) first = n->getTag();
+    }
+    if (moved > 0)
+      opserr << "WARNING mpm reset -- the particles and the seam ties are reset, the finite element"
+                " side is NOT: " << moved << " FE node(s) keep their displacement (first: node " << first
+             << ") and the FE elements their history. Run `reset` after `mpm reset` for a clean"
+                " restart (tests/mpm_seam_interface.md, Round 3)\n";
+  }
   epochSteps = 0;
   nG2P = nAccepted = nRetries = nDomainChanges = nConnChanges = 0;
   mfNewtonTotal = mfKrylovTotal = mfResEvalsTotal = 0;

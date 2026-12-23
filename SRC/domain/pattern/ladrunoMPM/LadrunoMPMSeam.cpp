@@ -57,11 +57,13 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <iomanip>
 #include <map>
 #include <set>
 #include <sstream>
 #include <unordered_map>
+#include <utility>
 
 namespace {
 
@@ -76,6 +78,20 @@ std::string fmtX(const double *x, int nd)
 }
 
 std::string itos(long v) { return std::to_string(v); }
+
+std::string fmtShort(double v)
+{
+  std::ostringstream o;
+  o << std::setprecision(3) << v;
+  return o.str();
+}
+
+// Round 3: the raw weight sum below which a tie is refused / warned about, and how far (in h) the
+// node must also lie outside the particles. The sum alone cannot tell a node above the ground from
+// a node on a surface that falls between two grid rows, where it drops to 0.73 (`linear`, ppc 2)
+// or 0.46 (ppc 1) on a flat face and to 0.42 at a 3D corner (tests/mpm_seam_interface.md, Round 3).
+const double RAW_REFUSE = 0.5, RAW_WARN = 0.95;
+const double OFF_REFUSE = 0.25, OFF_WARN = 0.05;
 
 }  // namespace
 
@@ -217,6 +233,20 @@ LadrunoMPMPattern::seamSupports(const std::map<long, double> &mass, double mmax,
     return true;
   };
 
+  auto cellKey = [&](const int *c) {
+    long key = 0, stride = 1;
+    for (int d = 0; d < nd; d++) {
+      key += stride * (long)c[d];
+      stride *= (long)G.n[d];
+    }
+    return key;
+  };
+  auto cellKeyAt = [&](const double *x) {
+    int c[3] = {0, 0, 0};
+    for (int d = 0; d < nd; d++) c[d] = G.cellOf(d, x[d]);
+    return cellKey(c);
+  };
+
   // (a) a seam node gone, or with ndf < ndm
   for (auto &r : seamRows) {
     if (r->kind != 0) continue;
@@ -239,6 +269,8 @@ LadrunoMPMPattern::seamSupports(const std::map<long, double> &mass, double mmax,
     }
   }
   // (c) the supports (§2.3); an empty kept support refuses
+  struct Thin { SeamRow *row; SeamTie *t; double x[3], off; };
+  std::vector<Thin> thin;                       // Round 3: ties that keep little of their weight
   {
     const bool bspl = ladruno_mpm::isBSpline(eng.par.basis);
     // linear and gimp: the FE node is a point, so the hat (gimpFactor with lp = 0 is the hat)
@@ -271,13 +303,81 @@ LadrunoMPMPattern::seamSupports(const std::map<long, double> &mass, double mmax,
           return refuse("seam '" + r->name + "' node " + itos(t.fe) + " has no grid node with mass above"
                         " the cutoff in its support at step " + k1 + " (x = " + fmtX(x, nd) +
                         "): the tie cannot be formed (232n N-K4)");
+        t.pRawSum = sum;
+        if (sum < RAW_REFUSE || (sum < RAW_WARN && !r->thinWarned))
+          thin.push_back(Thin{r.get(), &t, {x[0], x[1], x[2]}, 0.0});
+        // N = S' / Σ (§2.3 item 5); mutant SEAMRAWS (N11) keeps S'
+        const double scale = (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_S_RAWS) ? 1.0 : sum;
         t.pN.resize(raw.size());
-        for (size_t j = 0; j < raw.size(); j++)
-          t.pN[j] = raw[j] / sum;                        // N = S' / Σ (§2.3 item 5)
+        for (size_t j = 0; j < raw.size(); j++) t.pN[j] = raw[j] / scale;
         const Vector &u = n->getDisp();
         for (int d = 0; d < 3; d++) t.pG0[d] = (d < nd) ? u(d) : 0.0;
         t.pNdf = n->getNumberDOF();
       }
+    }
+  }
+  // (c2) Round 3: a tie whose node stands off the particles. The renormalisation holds it at full
+  // strength however little of its weight reaches a massive node, which glues a node above the
+  // ground to the ground. `off`: the distance to the nearest particle box x_p +- l_p, max norm.
+  if (!thin.empty()) {
+    const ladruno_mpm::Particles &P = eng.P;
+    std::unordered_map<long, int> head;         // cell -> its first particle, then `next`
+    std::vector<int> next(P.size(), -1);
+    for (int p = 0; p < P.size(); p++) {
+      int &first = head.emplace(cellKeyAt(&P.x[nd * p]), -1).first->second;
+      next[p] = first;
+      first = p;
+    }
+    for (Thin &q : thin) {
+      // a kept node is within 2h of x and some particle within 2h of it: 4 cells away at most
+      double best = 4.0 * G.h;
+      int c0[3] = {0, 0, 0}, o[3];
+      for (int d = 0; d < nd; d++) c0[d] = G.cellOf(d, q.x[d]);
+      for (int ring = 0; ring <= 4 && best > 0.0; ring++)
+        for (o[2] = (nd == 3) ? -ring : 0; o[2] <= ((nd == 3) ? ring : 0); o[2]++)
+          for (o[1] = -ring; o[1] <= ring; o[1]++)
+            for (o[0] = -ring; o[0] <= ring; o[0]++) {
+              if (std::max(std::abs(o[0]), std::max(std::abs(o[1]), std::abs(o[2]))) != ring) continue;
+              int c[3] = {0, 0, 0};
+              bool in = true;
+              for (int d = 0; d < nd; d++) {
+                c[d] = c0[d] + o[d];
+                in = in && c[d] >= 0 && c[d] < G.n[d];
+              }
+              if (!in) continue;
+              auto it = head.find(cellKey(c));
+              for (int p = (it != head.end()) ? it->second : -1; p >= 0; p = next[p]) {
+                double g = -1.0e300;
+                for (int d = 0; d < nd; d++)
+                  g = std::max(g, std::fabs(q.x[d] - P.x[nd * p + d]) - P.lp[nd * p + d]);
+                best = std::min(best, g);
+              }
+            }
+      q.off = std::max(best, 0.0) / G.h;
+      if (q.t->pRawSum < RAW_REFUSE && q.off > OFF_REFUSE)
+        return refuse("seam '" + q.row->name + "' node " + itos(q.t->fe) + " lies " + fmtShort(q.off) +
+                      " h outside the particles at step " + k1 + " (x = " + fmtX(q.x, nd) + "): its raw"
+                      " weight sum is " + fmtShort(q.t->pRawSum) + " (below " + fmtShort(RAW_REFUSE) +
+                      "), and the tie would hold it at full strength. Tie only nodes on or inside the"
+                      " body; a node above the ground goes in no tie row (232n Round 3)");
+    }
+    for (auto &r : seamRows) {
+      if (r->thinWarned) continue;
+      const Thin *worst = 0;
+      int count = 0;
+      for (const Thin &q : thin) {
+        if (q.row != r.get() || !(q.t->pRawSum < RAW_REFUSE || q.off > OFF_WARN)) continue;
+        count++;
+        if (worst == 0 || q.t->pRawSum < worst->t->pRawSum) worst = &q;
+      }
+      if (worst == 0) continue;
+      r->thinWarned = true;
+      opserr << "WARNING mpm seam '" << r->name.c_str() << "' -- node " << worst->t->fe
+             << " keeps a raw weight sum of " << fmtShort(worst->t->pRawSum).c_str() << " at step "
+             << k1.c_str() << " (x = " << fmtX(worst->x, nd).c_str() << ", "
+             << fmtShort(worst->off).c_str() << " h outside the particles), yet the tie holds it at full"
+                " strength on the grid nodes that carry mass: the body is stiffened there. " << count
+             << " such node(s) in this row; said once per seam and epoch (`mpm debug seam`, entry 19 on)\n";
     }
   }
   // (d) a free FE node inside the particles, in no row; the free-row nodes inside are counted
@@ -319,19 +419,11 @@ LadrunoMPMPattern::seamSupports(const std::map<long, double> &mass, double mmax,
       // the cells holding particle centres, with their summed mass (§4.1)
       const ladruno_mpm::Particles &P = eng.P;
       std::unordered_map<long, double> cellMass;
-      auto cellKey = [&](const double *x) {
-        long key = 0, stride = 1;
-        for (int d = 0; d < nd; d++) {
-          key += stride * (long)G.cellOf(d, x[d]);
-          stride *= (long)G.n[d];
-        }
-        return key;
-      };
-      for (int p = 0; p < P.size(); p++) cellMass[cellKey(&P.x[nd * p])] += P.m[p];
+      for (int p = 0; p < P.size(); p++) cellMass[cellKeyAt(&P.x[nd * p])] += P.m[p];
       auto inside = [&](Node *n, double *x) {
         position(n, x);
         if (!inBox(x)) return false;
-        auto it = cellMass.find(cellKey(x));
+        auto it = cellMass.find(cellKeyAt(x));
         return it != cellMass.end() && it->second > mcut;
       };
       for (const auto &fn : freeNodes) {
@@ -485,6 +577,9 @@ LadrunoMPMPattern::seamRepoint(bool &connChanged, std::string &err)
       t.st.K = K;
       t.st.kResolved = r->kAuto;
       t.st.enforce = r->enforce;
+      if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_S_BORNREF)     // N11: born at the reference state
+        for (int d = 0; d < nd; d++)
+          if (r->tiedMask & (1u << d)) t.st.s[d] = t.pG0[d];
       t.ext.clear();
       t.N.clear();
       if (nextTag < 0) nextTag = seamNextTag();
@@ -525,8 +620,10 @@ LadrunoMPMPattern::seamRepoint(bool &connChanged, std::string &err)
       if (!t.ext.empty() && t.ext != t.pExt) seamSupportChanged++;
       t.ext = t.pExt;
       t.N = t.pN;
-      for (int d = 0; d < 3; d++) t.g0[d] = t.pG0[d];
+      for (int d = 0; d < 3; d++)                               // N11: SEAMNOG0 never captures it
+        t.g0[d] = (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_S_NOG0) ? 0.0 : t.pG0[d];
       t.ndf = t.pNdf;
+      t.rawSum = t.pRawSum;
       if (e->repoint(q, t.fe, t.ndf, grid, t.N, t.g0, &t.st) < 0) {
         err = "seam re-pointing failed";
         return -2;
@@ -577,10 +674,11 @@ LadrunoMPMPattern::seamTeardown(bool unbirth)
         t.ext.clear();
         t.N.clear();
         t.ndf = 0;
+        t.rawSum = 0.0;
         for (int d = 0; d < 3; d++) t.g0[d] = 0.0;
       }
     }
-    if (unbirth) r->born = false;
+    if (unbirth) r->born = r->thinWarned = false;
   }
   if (unbirth) {
     nSeamRefusals = 0;
@@ -633,6 +731,12 @@ LadrunoMPMPattern::seamAdmission(const LadrunoMPMAnalysisRefs &) const
 {
   for (const auto &r : seamRows) {
     if (r->kind != 0) continue;
+    // Round 3: λ += K s once per step is an integral spring. Under average acceleration a mass m
+    // with damping c is stable only if c Δt > 2 m, so an undamped one grows at every step size
+    if (r->enforce == 1 && theMode == MODE_IMPLICIT)
+      return "seam row '" + r->name + "' with `-enforce al` is refused in `mpm mode implicit`: its"
+             " once-per-step multiplier update makes an undamped mass grow without bound;"
+             " declare the row with `-enforce penalty` (the default). `al` stays for quasiStatic";
     if (anyTwoPhase())
       return "a seam row ('" + r->name + "') with a two-phase body is refused: the seam has no"
              " pore-pressure tie (232n wall 4; ADR 23's UP is experimental)";
@@ -654,6 +758,7 @@ LadrunoMPMPattern::seamRecord(void)
 {
   std::vector<double> &o = seamTallyRec;
   o.assign(19, 0.0);
+  std::vector<double> rawMin;              // Round 3: entries 19 on, one per tie row
   const int nd = eng.ndm();
   o[0] = (double)epochSteps;
   int nTie = 0, nFree = 0;
@@ -661,16 +766,23 @@ LadrunoMPMPattern::seamRecord(void)
   for (const auto &r : seamRows) {
     if (r->kind == 1) { nFree += (int)r->ties.size(); continue; }
     o[1] += 1.0;
+    rawMin.push_back(r->ties.empty() ? 0.0 : r->ties.front().rawSum);
     if (!r->born) continue;
     for (const SeamTie &t : r->ties) {
       nTie++;
+      rawMin.back() = std::min(rawMin.back(), t.rawSum);
+      // Round 3: both sums are read from the rows the element assembled at the converged state,
+      // the FE node's and the grid nodes', so a force that reaches one side only shows (N6)
+      if (t.ele != 0) {
+        const Vector &P = t.ele->getResistingForce();
+        for (int j = 0; j < P.Size(); j++) {
+          if (j < nd) o[6 + j] += P(j);
+          else if (j >= t.ndf) o[9 + (j - t.ndf) % nd] += P(j);
+        }
+      }
       const LadrunoMPMSeamTieState &s = t.st;
-      const int M = (int)t.ext.size();
       double g2 = 0.0, ss = 0.0, l2 = 0.0;
       for (int d = 0; d < 3; d++) {
-        o[6 + d] += s.tConv[d];
-        if (d < nd)
-          for (int k = 0; k < M; k++) o[9 + d] += -t.N[nd * k + d] * s.tConv[d];
         g2 += s.gConv[d] * s.gConv[d];
         ss += s.s[d] * s.s[d];
         l2 += s.lam[d] * s.lam[d];
@@ -694,13 +806,14 @@ LadrunoMPMPattern::seamRecord(void)
   o[16] = energy;
   o[17] = lam2max;
   o[18] = seamSupportChanged;
+  o.insert(o.end(), rawMin.begin(), rawMin.end());
 }
 
 void
 LadrunoMPMPattern::seamTally(std::vector<double> &out) const
 {
   out = seamTallyRec;
-  if (out.size() != 19) out.assign(19, 0.0);
+  if (out.size() < 19) out.assign(19, 0.0);
   out[5] = (double)nSeamRefusals;           // cumulative in the epoch, live (§6.1)
 }
 

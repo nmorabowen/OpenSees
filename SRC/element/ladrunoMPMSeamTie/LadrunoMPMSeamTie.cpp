@@ -36,6 +36,7 @@
 #include <classTags.h>
 #include <OPS_Globals.h>
 #include <OPS_Stream.h>
+#include <Ladruno_mutation.h>
 
 LadrunoMPMSeamTie::LadrunoMPMSeamTie(int tag, int hostTag, int qq, int nd, unsigned mask)
   : LadrunoUndampedElement(tag, ELE_TAG_LadrunoMPMSeamTie), hostPatternTag(hostTag), q(qq),
@@ -207,6 +208,8 @@ LadrunoMPMSeamTie::commitState(void)
 {
   const int rc = this->Element::commitState();
   if (st != ARMED || !live()) return rc;
+  // P at the converged state, kept: once s has moved the gap no longer gives this force
+  this->getResistingForce();
   double g[3];
   gap(g);
   for (int d = 0; d < ndm; d++) {
@@ -230,15 +233,18 @@ int
 LadrunoMPMSeamTie::revertToStart(void)
 {
   if (ts != 0) ts->clear();
+  if (P != 0) P->Zero();
   return 0;
 }
 
 // §2.5: P(c, d) = t_d, P(a_k, d) = -N_{a_k,d} t_d for tied d (the kernel's P = Bᵀt per
-// component, ndm = 1), every other entry 0. Read at the current trial state, so the
-// converged force after a commit, too.
+// component, ndm = 1), every other entry 0. ARMED: at the current trial state. COMMITTED: the
+// rows of the converged state, which `reactions` and the host's tally read after the step
+// (s has moved by then, so K (s + g) would count this step's slip twice).
 const Vector &
 LadrunoMPMSeamTie::getResistingForce(void)
 {
+  if (live() && st == COMMITTED) return *P;
   P->Zero();
   if (!live()) return *P;
   double g[3];
@@ -248,6 +254,7 @@ LadrunoMPMSeamTie::getResistingForce(void)
     td(0) = ts->K * (ts->s[d] + g[d]) + ts->lam[d];
     LadrunoEmbedded::assembleResistingForce(Pd, Nd[d], td, 1);
     (*P)(d) = Pd(0);
+    if (LADRUNO_MUTATE_MPM == LADRUNO_MUT_SEAMONESIDE) continue;   // WP-232n N11: no grid rows
     for (int k = 0; k < M; k++) (*P)(ndfc + ndm * k + d) = Pd(1 + k);
   }
   return *P;
