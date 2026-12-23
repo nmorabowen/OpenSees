@@ -10,8 +10,6 @@
 #                                A row with a capital first letter is a stock OpenSees pattern.
 #   says <row> <regex>           the word a message must contain when it is not the sub-command
 #   other <sub-command> <why>    a sub-command that is not a setting: a query, or it builds or runs
-#   choice <row> <driver ..>     cells the brief does not name (its R1-R9). They follow from §1's
-#                                rule: no effect in this driver, so refuse
 #
 # The drivers:
 #   explicit         mode explicit, one velocity field, single-phase
@@ -26,11 +24,19 @@
 # The pressure rows (pfix to pressureCutoff) use a two-phase body where the driver admits one:
 # routeS and implicit. The other five have no pore pressure, so there these rows do nothing.
 #
+# Which of the two, when a driver does not read a setting (rulings of 2026-12-23, the brief's
+# Amendment 1): REFUSE when ignoring it changes the physics that the user asked for (loads, motions,
+# boundary conditions, damping in a dynamic run, initial state). WARN when it is a numerical control
+# that only another driver reads: the problem that is solved is the same.
+#
 # The cells:
 #   honours   the answer differs by more than 1e-6 (relative) from the run without the setting
 #   refuses   the command or `mpm analyze` fails, the message names the setting, no particle changes
-#   warns     the run goes on, with one WARNING per epoch that names the setting (contact: #1330)
-# A value equal to the default is not a setting: it is accepted in every driver.
+#   warns     the command is accepted and the run goes on. `mpm analyze` prints one WARNING per epoch
+#             that names the setting. In a row that some driver honours, the answer is the one without
+#             the setting, bit for bit, and the warning lists the drivers that read it. Two rows warn
+#             for another reason: contact (it acts; #1330) and gridvel:massless
+# A value equal to the default is not a setting: it is accepted in every driver, without a message.
 
 drivers                     explicit contact  routeS   implicit quasiStatic mfImplicit mfQuasiStatic
 
@@ -66,19 +72,22 @@ set condForce               refuses  refuses  refuses  honours  honours     hono
 
 # ---- the step -----------------------------------------------------------------------------------
 set damping                 honours  honours  honours  refuses  refuses     refuses    refuses
-set rayleigh:alphaM         refuses  refuses  refuses  honours  refuses     honours    refuses
-set rayleigh:betaK          refuses  refuses  refuses  honours  refuses     refuses    refuses
-set flip                    honours  honours  honours  honours  refuses     honours    refuses
+set rayleigh:alphaM         refuses  refuses  refuses  honours  warns       honours    warns
+set rayleigh:betaK          refuses  refuses  refuses  honours  warns       refuses    warns
+set flip                    honours  honours  honours  honours  warns       honours    warns
 set massCutoff              honours  honours  honours  honours  honours     honours    honours
-set safety                  honours  honours  honours  refuses  refuses     refuses    refuses
+set safety                  honours  honours  honours  warns    warns       warns      warns
 set antiLocking             honours  honours  refuses  honours  honours     honours    honours
 set kinematics              honours  honours  honours  honours  honours     honours    honours
-set emptyNodes              refuses  refuses  refuses  honours  honours     honours    honours
-set cut                     refuses  refuses  refuses  honours  honours     honours    honours
-set tagBase                 refuses  refuses  refuses  honours  honours     refuses    refuses
-# `solver matrixFree` on an assembled model hands its steps to the matrix-free driver.
-set solver                  refuses  refuses  refuses  honours  honours     honours    honours
-set solver:newmark          refuses  refuses  refuses  honours  refuses     honours    refuses
+set emptyNodes              warns    warns    warns    honours  honours     honours    honours
+set cut                     warns    warns    warns    honours  honours     honours    honours
+set tagBase                 warns    warns    warns    honours  honours     warns      warns
+# `solver matrixFree` on an assembled model hands its steps to the matrix-free driver. So
+# solver:newmark is measured against `solver matrixFree` alone.
+set solver                  warns    warns    warns    honours  honours     honours    honours
+set solver:newmark          warns    warns    warns    honours  warns       honours    warns
+# No driver reads the next two (`-openmp`, and any option after `direct`): there is no driver that a
+# warning could name, so they are refused everywhere.
 set solver:openmp           refuses  refuses  refuses  refuses  refuses     refuses    refuses
 set solver:direct           refuses  refuses  refuses  refuses  refuses     refuses    refuses
 
@@ -87,8 +96,8 @@ set twoPhase                honours  refuses  honours  honours  refuses     refu
 set pfix                    refuses  refuses  honours  honours  refuses     refuses    refuses
 set porePressure            refuses  refuses  honours  honours  refuses     refuses    refuses
 set particlePressure        refuses  refuses  honours  honours  refuses     refuses    refuses
-set pressureBlend           refuses  refuses  honours  honours  refuses     refuses    refuses
-set pressureCutoff          refuses  refuses  honours  honours  refuses     refuses    refuses
+set pressureBlend           warns    warns    honours  honours  warns       warns      warns
+set pressureCutoff          warns    warns    honours  honours  warns       warns      warns
 
 # ---- the word a message must contain ------------------------------------------------------------
 says UniformExcitation      UniformExcitation|[Gg]round[-\s]motion
@@ -114,21 +123,3 @@ other criticalTimeStep      query
 other particleData          query
 other particleResponse      query
 other debug                 test hooks
-
-# ---- cells the brief does not name --------------------------------------------------------------
-choice velocity             quasiStatic mfQuasiStatic
-choice particleVelocity     quasiStatic mfQuasiStatic
-choice particleAcceleration explicit contact routeS quasiStatic mfQuasiStatic
-choice rayleigh:alphaM      quasiStatic mfQuasiStatic
-choice rayleigh:betaK       quasiStatic
-choice flip                 quasiStatic mfQuasiStatic
-choice safety               implicit quasiStatic mfImplicit mfQuasiStatic
-choice tagBase              explicit contact routeS mfImplicit mfQuasiStatic
-choice solver:newmark       quasiStatic mfQuasiStatic
-choice solver:openmp        explicit contact routeS implicit quasiStatic mfImplicit mfQuasiStatic
-choice solver:direct        explicit contact routeS implicit quasiStatic mfImplicit mfQuasiStatic
-choice pfix                 explicit quasiStatic mfImplicit mfQuasiStatic
-choice porePressure         explicit contact quasiStatic mfImplicit mfQuasiStatic
-choice particlePressure     explicit contact quasiStatic mfImplicit mfQuasiStatic
-choice pressureBlend        explicit contact quasiStatic mfImplicit mfQuasiStatic
-choice pressureCutoff       explicit contact quasiStatic mfImplicit mfQuasiStatic

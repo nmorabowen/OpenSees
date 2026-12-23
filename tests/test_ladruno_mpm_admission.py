@@ -6,7 +6,9 @@ the behaviour of the build before this WP; never from the new C++.
 * A1 -- tests/mpm_admission_matrix.txt, every cell. `honours`: the answer moves by more than 1e-6
   (relative) from the same deck without the setting. `refuses`: the command or `mpm analyze`
   fails, the message names the setting, and no particle changes by one bit. `warns`: the run goes
-  on, with one WARNING per epoch that names the setting.
+  on, bit for bit as without the setting, with one WARNING per epoch that names it and lists the
+  drivers that read it. Refused: what changes the physics that was asked for. Warned about: a
+  numerical control that only another driver reads (the brief's Amendment 1).
 * A2 -- a sub-command in the source that the matrix does not list fails here.
 * A3 -- one extra trailing token on any sub-command is refused, and changes nothing. The cases
   of the brief's R1 also run in classic Tcl.
@@ -51,7 +53,7 @@ IMPLICIT = ("implicit", "mfImplicit")
 # --------------------------------------------------------------------------- #
 
 def read_matrix(path=MATRIX):
-    m = {"drivers": [], "set": {}, "says": {}, "other": {}, "choice": {}}
+    m = {"drivers": [], "set": {}, "says": {}, "other": {}}
     for raw in path.read_text(encoding="utf-8").splitlines():
         t = raw.split()
         if not t or t[0].startswith("#"):
@@ -60,7 +62,7 @@ def read_matrix(path=MATRIX):
             m["drivers"] = t[1:]
         elif t[0] == "says":
             m["says"][t[1]] = t[2]
-        elif t[0] in ("set", "other", "choice"):
+        elif t[0] in ("set", "other"):
             assert t[1] not in m[t[0]], f"{t[0]} {t[1]} is given twice"
             m[t[0]][t[1]] = t[2:] if t[0] != "other" else " ".join(t[2:])
         else:
@@ -79,6 +81,32 @@ def _sub(row):
 def _word(row):
     """The regex a message about this row must match: the setting's name, not a sentence."""
     return M["says"].get(row, r"\b%s\b" % re.escape(_sub(row)))
+
+
+def _cell(row, drv):
+    return M["set"][row][DRIVERS.index(drv)]
+
+
+# A warning about an ignored control says that this driver does not read it, and lists the drivers
+# that do: for each of them, one of these words.
+NOT_READ = r"(?is)\bnot\b.{0,60}\b(?:read|use[sd]?)\b|\bignore[sd]?\b|\bno effect\b"
+LISTED = {"explicit": r"\bexplicit\b", "contact": r"\bexplicit\b|\bcontact\b",
+          "routeS": r"\bexplicit\b|\broute[- ]S\b", "implicit": r"\bimplicit\b",
+          "quasiStatic": r"(?i)\bquasi-?static\b", "mfImplicit": r"\bimplicit\b",
+          "mfQuasiStatic": r"(?i)\bquasi-?static\b"}
+
+
+def _is_control(row):
+    """The row warns because the driver does not read it. `contact` acts, with a known fault, and
+    `gridvel:massless` depends on where the material is."""
+    return "warns" in M["set"][row] and "honours" in M["set"][row]
+
+
+def _says_who_reads_it(message, row):
+    assert re.search(NOT_READ, message), "it does not say that the driver ignores it: " + message
+    for d in DRIVERS:
+        if _cell(row, d) == "honours":
+            assert re.search(LISTED[d], message), "%s reads %s, and is not listed: %s" % (d, row, message)
 
 
 # --------------------------------------------------------------------------- #
@@ -262,6 +290,7 @@ class Recipe:
     query: bool = False                                 # the setting is a query after the step
     also: str = ""                                      # a warning must contain this too
     effect: bool = False                                # a `warns` row that must still act
+    plain: Optional[Callable] = None                    # what the run without the setting gets
 
 
 def _mpm(*args):
@@ -339,7 +368,7 @@ RECIPES = {
                   step=lambda ops, drv: STEP[drv] if drv in EXPLICIT else (1, STEP[drv][1])),
     "tagBase": Recipe(_mpm("tagBase", 500, 900), observe=_info("gridNodeTags")),
     "solver": Recipe(_mpm(*SOLVER, "-tol", 1.0e-2)),
-    "solver:newmark": Recipe(_mpm(*SOLVER, "-newmark", 0.6, 0.3025)),
+    "solver:newmark": Recipe(_mpm(*SOLVER, "-newmark", 0.6, 0.3025), plain=_mpm(*SOLVER)),
     "solver:openmp": Recipe(_mpm(*SOLVER, "-openmp", 1)),
     "solver:direct": Recipe(_mpm("solver", "direct", "-tol", 1.0e-2)),
     "twoPhase": Recipe(_mpm("twoPhase", 1, *TWO_PHASE[:-2], 1.0e-5, 1.0e-5)),
@@ -367,12 +396,25 @@ def _run(ops, drv, rec, give, **deck):
     two, n, dt = _prepare(ops, drv, rec, **deck)
     if give:
         rec.give(ops, drv)
+    elif rec.plain:
+        rec.plain(ops, drv)
     _analysis(ops, drv)
     err, text = _try(lambda: ops.mpm("analyze", n, dt))
     out = _answer(ops, drv, two)
     if rec.observe:
         out.update(rec.observe(ops))
     return out, err and text
+
+
+def _nothing(ops, drv):
+    pass
+
+
+def _goes_on(ops, n, dt, word):
+    """`mpm analyze` succeeds. Its WARNINGs that name `word`."""
+    err, text = _try(lambda: ops.mpm("analyze", n, dt))
+    assert err is None, text
+    return _named(text, word, "WARNING")
 
 
 def _cells():
@@ -420,21 +462,26 @@ def test_a1_matrix(row, drv, want):
         assert _named(text, word), "the message does not name %s:\n%s" % (word, text)
     else:
         assert want == "warns", want
-        _, n, dt = _prepare(ops, drv, rec)
-        rec.give(ops, drv)
-        _analysis(ops, drv)
-
-        def warnings(calls):
-            err, text = _try(lambda: [ops.mpm("analyze", n, dt) for _ in range(calls)])
-            assert err is None, text
-            return [m for m in _named(text, word, "WARNING") if rec.also in m]
-
-        start = _state(ops)["x"]
-        assert len(warnings(3)) == 1, "one WARNING per epoch, not one per step"
-        assert _state(ops)["x"] != start
+        ends, said = [], []
+        for given in (False, True):
+            _, n, dt = _prepare(ops, drv, rec)
+            start = _state(ops)["x"]
+            err, text = _try(lambda: (rec.give if given else rec.plain or _nothing)(ops, drv))
+            assert err is None, "the command refuses it: " + text
+            _analysis(ops, drv)
+            said = [_named(text, word)] + [_goes_on(ops, n, dt, word) for _ in range(2)]
+            ends.append(_state(ops))
+            assert ends[-1]["x"] != start
+        if not rec.effect:
+            assert ends[0] == ends[1], "the setting is not read, and the answer changed"
+        assert [len(s) for s in said] == [0, 1, 0], \
+            "WARNINGs that name %s at [the command, `mpm analyze`, a second one]: %s" % (word, said)
+        assert rec.also in said[1][0], said[1][0]
+        if _is_control(row):
+            _says_who_reads_it(said[1][0], row)
         ops.mpm("reset")
         ops.setTime(0.0)
-        assert len(warnings(1)) == 1, "a new epoch warns again"
+        assert len(_goes_on(ops, n, dt, word)) == 1, "a new epoch warns again"
         if rec.effect:
             plain, _ = _run(ops, drv, rec, False)
             changed, _ = _run(ops, drv, rec, True)
@@ -450,9 +497,10 @@ DEFAULTS = [("rayleigh", 0.0, 0.0), ("emptyNodes", "renormalize"), ("cut", 2.0, 
 
 @pytest.mark.parametrize("drv", DRIVERS)
 def test_a1_a_default_value_is_not_a_setting(drv):
-    """R3: a value equal to the default is accepted in every driver, bit for bit."""
+    """R3: a value equal to the default is accepted in every driver, bit for bit, and without a
+    message."""
     ops = _ops()
-    out = []
+    out, said = [], []
     for given in (False, True):
         _build(ops, drv)
         if given:
@@ -461,14 +509,17 @@ def test_a1_a_default_value_is_not_a_setting(drv):
             if drv not in MATRIX_FREE:
                 ops.mpm("solver", "direct")
         _analysis(ops, drv)
-        ops.mpm("analyze", *STEP[drv])
+        err, text = _try(lambda: ops.mpm("analyze", *STEP[drv]))
+        assert err is None, text
         out.append(_state(ops))
+        said.append(_messages(text))
     assert out[0] == out[1]
+    assert said[0] == said[1]
     ops.wipe()
 
 
-@pytest.mark.parametrize("row,drv", [("rayleigh:alphaM", "explicit"), ("cut", "contact"),
-                                     ("emptyNodes", "routeS"), ("UniformExcitation", "explicit"),
+@pytest.mark.parametrize("row,drv", [("rayleigh:alphaM", "explicit"), ("rayleigh:betaK", "contact"),
+                                     ("MultipleSupport", "routeS"), ("UniformExcitation", "explicit"),
                                      ("wall", "mfImplicit"), ("damping", "mfQuasiStatic")])
 def test_a1_a_setting_given_between_steps_is_refused(row, drv):
     """R2, R3: the check is at every `mpm analyze`, not only at the first."""
@@ -482,6 +533,90 @@ def test_a1_a_setting_given_between_steps_is_refused(row, drv):
         RECIPES[row].give(ops, drv)
         ops.mpm("analyze", 1, dt)
     _refused(ops, give_and_run, _word(row))
+    ops.wipe()
+
+
+@pytest.mark.parametrize("first,then,drv", [("emptyNodes", "cut", "contact"),
+                                            ("cut", "emptyNodes", "routeS"),
+                                            ("safety", "flip", "quasiStatic"),
+                                            ("tagBase", "safety", "mfImplicit")])
+def test_a1_a_control_given_between_steps_warns_then(first, then, drv):
+    """Each ignored control has its own once per epoch: one that comes later is warned about at the
+    next `mpm analyze`, and the first is not repeated."""
+    ops = _ops()
+    _build(ops, drv)
+    _analysis(ops, drv)
+    said = []
+    for row in (first, then, None):
+        if row:
+            RECIPES[row].give(ops, drv)
+        err, text = _try(lambda: ops.mpm("analyze", 1, STEP[drv][1]))
+        assert err is None, text
+        said.append([len(_named(text, _word(r), "WARNING")) for r in (first, then)])
+    assert said == [[1, 0], [0, 1], [0, 0]]
+    ops.wipe()
+
+
+def _ignored(drv):
+    """The controls that `drv` does not read, one row per sub-command. A row that is measured
+    against another setting (solver:newmark) changes the driver, so it stays out."""
+    rows = [r for r in M["set"]
+            if _cell(r, drv) == "warns" and _is_control(r) and RECIPES[r].plain is None]
+    return [r for k, r in enumerate(rows) if _sub(r) not in map(_sub, rows[:k])]
+
+
+@pytest.mark.parametrize("drv", DRIVERS)
+def test_a1_every_ignored_control_is_named(drv):
+    """All of them at once: each is named once per epoch, in one warning or in several, and the
+    answer is the one without them, bit for bit."""
+    ops = _ops()
+    rows = _ignored(drv)
+    assert rows
+    # another control's warning may well say "the matrix-free solver"
+    word = {r: r"\bsolver\s+matrixFree\b" if r == "solver" else _word(r) for r in rows}
+    out = []
+    for given in (False, True):
+        _build(ops, drv)
+        for r in rows if given else ():
+            RECIPES[r].give(ops, drv)
+        _analysis(ops, drv)
+        said = []
+        for _ in range(2):
+            err, text = _try(lambda: ops.mpm("analyze", *STEP[drv]))
+            assert err is None, text
+            said.append({r: len(_named(text, word[r], "WARNING")) for r in rows})
+        out.append(_state(ops))
+    assert out[0] == out[1]
+    assert said == [{r: 1 for r in rows}, {r: 0 for r in rows}]
+    ops.wipe()
+
+
+@pytest.mark.parametrize("to", ["implicit", "quasiStatic", "mfImplicit", "mfQuasiStatic"])
+def test_a1_a_control_set_once_outlives_a_change_of_driver(to):
+    """A deck sets its controls once, runs a stage in mode explicit, which reads them, and goes on
+    in another driver from the start state (the mode is fixed within an epoch). The commands stay
+    accepted. Each epoch warns about what its own driver does not read, and about nothing else."""
+    ops = _ops()
+    rows = ["flip", "safety"]
+    out = []
+    for given in (False, True):
+        _build(ops, "explicit")
+        for r in rows if given else ():
+            RECIPES[r].give(ops, "explicit")
+        err, text = _try(lambda: ops.mpm("analyze", *STEP["explicit"]))
+        assert err is None, text
+        assert not any(_named(text, _word(r)) for r in rows), text
+        ops.mpm("reset")
+        ops.setTime(0.0)
+        _mode(ops, to)
+        _analysis(ops, to)
+        err, text = _try(lambda: ops.mpm("analyze", *STEP[to]))
+        assert err is None, text
+        out.append(_state(ops))
+    if all(_cell(r, to) == "warns" for r in rows):       # `flip` is read in the implicit drivers
+        assert out[0] == out[1]
+    assert [len(_named(text, _word(r), "WARNING")) for r in rows] == \
+        [int(_cell(r, to) == "warns") for r in rows], text
     ops.wipe()
 
 
@@ -520,9 +655,8 @@ def test_a2_the_matrix_is_well_formed():
         assert len(cells) == 7 and set(cells) <= {"honours", "refuses", "warns"}, row
     assert set(M["set"]) == set(RECIPES)
     assert set(M["says"]) <= set(M["set"])
-    for row, drivers in M["choice"].items():
-        for d in drivers:
-            assert M["set"][row][DRIVERS.index(d)] == "refuses", (row, d)
+    assert [r for r in M["set"] if "warns" in M["set"][r] and not _is_control(r)] == \
+        ["contact", "gridvel:massless"]
 
 
 # --------------------------------------------------------------------------- #
@@ -905,13 +1039,16 @@ def test_a4_a_drained_face_away_from_the_surface(gap, drv):
                                    ("profile", 0.0, 0.0, 1.0, "translate", "y")],
                          ids=["start", "track", "translate"])
 def test_r4_an_empty_box_that_moves_or_starts_is_accepted(moves, drv):
-    """R4: a box with `start`, `track`, `translate` or `profile` may meet its nodes later."""
+    """R4: a box with `start`, `track`, `translate` or `profile` may meet its nodes later. One with
+    `start` alone never moves, so it never will: accepted, with a warning."""
     ops = _ops()
     _build(ops, drv)
     ops.mpm("gridvel", "lid", "box", -0.1, 0.90, 1.1, 0.95, "v", "free", -0.05, *moves)
     _analysis(ops, drv)
     err, text = _try(lambda: ops.mpm("analyze", 1, STEP[drv][1]))
     assert err is None, text
+    if moves == ("start", 0.0):
+        assert len(_named(text, r"\bgridvel\b", "WARNING")) == 1, text
     ops.wipe()
 
 
