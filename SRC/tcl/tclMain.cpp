@@ -257,6 +257,7 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • LadrunoSANISAND — lazy dual tangent, computed only when read (WP-279/280)\n"
 "        • LadrunoSANISAND — SAS-ME (IntScheme 129) -dualTangent on, exact substep-chain tangent (WP-286)\n"
 "        • LadrunoSANISAND — -dualFreezeStep diagnostic, frozen substep size (WP-311)\n"
+"        • LadrunoDual — SSE2 lanes and fused accumulate, bit-identical (WP-313)\n"
 "        • ladrunoActivate — element birth/death, sparsity kept, Pardiso reuse (WP-296)\n"
 "\n";
     // FEATURES-END
