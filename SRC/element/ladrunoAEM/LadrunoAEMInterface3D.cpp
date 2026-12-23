@@ -27,6 +27,7 @@
 // Ladruno: Mode-A 3D SE(3) Applied Element Method (AEM) interface element.
 
 #include "LadrunoAEMInterface3D.h"
+#include "LadrunoAEMExplicitCFL.h"
 
 #include <Channel.h>
 #include <Domain.h>
@@ -527,6 +528,39 @@ LadrunoAEMInterface3D::getMass(void)
   return M0_;
 }
 
+double
+LadrunoAEMInterface3D::getExplicitCriticalTimeStep(void)
+{
+  if (!valid_ || !this->isActive() || iface_.separated) {
+    return -1.0;
+  }
+  return LadrunoAEMExplicitCFL::computeInterfaceCriticalTimeStep(
+      this->getDomain(),
+      theNodes_[0],
+      theNodes_[1],
+      6,
+      Ki_,
+      K_,
+      this->getRayleighDampingFactors());
+}
+
+LadrunoAEMExplicitCFL::InterfaceCFLBounds
+LadrunoAEMInterface3D::computeExplicitCriticalTimeStepWithDegreeMap(
+    const std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo>& infoByNode)
+{
+  if (!valid_ || !this->isActive() || iface_.separated) {
+    return LadrunoAEMExplicitCFL::InterfaceCFLBounds();
+  }
+  return LadrunoAEMExplicitCFL::computeInterfaceCriticalTimeStepWithMap(
+      infoByNode,
+      theNodes_[0],
+      theNodes_[1],
+      6,
+      Ki_,
+      K_,
+      this->getRayleighDampingFactors());
+}
+
 void
 LadrunoAEMInterface3D::zeroLoad(void)
 {
@@ -722,7 +756,7 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
   // so FileDatastore (which keys by (dbTag, commitTag, size)) can never clobber
   // same-sized sub-vectors (e.g., when nSprings == nRebars or == 3).
   const int payloadSize =
-      27 + nRebars * 15 + ((stateFlag > 0) ? (14 + nSprings * 10 + nRebars * 9) : 0);
+      27 + nRebars * 15 + ((stateFlag > 0) ? (14 + nSprings * 12 + nRebars * 9) : 0);
   Vector payload(payloadSize);
   int idx = 0;
 
@@ -797,6 +831,8 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
       payload(idx++) = st.eps_max_c;
       payload(idx++) = st.eps_p_c;
       payload(idx++) = st.eps_cut_c;
+      payload(idx++) = st.gam_p1;
+      payload(idx++) = st.gam_p2;
       payload(idx++) = st.sig_c;
       payload(idx++) = st.tau1_c;
       payload(idx++) = st.tau2_c;
@@ -859,7 +895,7 @@ LadrunoAEMInterface3D::recvSelf(
   const int nSprings = n1_ * n2_;
   const bool hasState = (stateFlag > 0 && nSprings > 0);
   const int payloadSize =
-      27 + nRebars * 15 + (hasState ? (14 + nSprings * 10 + nRebars * 9) : 0);
+      27 + nRebars * 15 + (hasState ? (14 + nSprings * 12 + nRebars * 9) : 0);
   Vector payload(payloadSize);
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
     opserr << "LadrunoAEMInterface3D::recvSelf - failed to receive payload\n";
@@ -952,6 +988,8 @@ LadrunoAEMInterface3D::recvSelf(
       st.eps_max_c = payload(idx++);
       st.eps_p_c = payload(idx++);
       st.eps_cut_c = payload(idx++);
+      st.gam_p1 = payload(idx++);
+      st.gam_p2 = payload(idx++);
       st.sig_c = payload(idx++);
       st.tau1_c = payload(idx++);
       st.tau2_c = payload(idx++);
@@ -1054,6 +1092,10 @@ LadrunoAEMInterface3D::setResponse(const char** argv, int argc, OPS_Stream& outp
     output.tag("ResponseType", "thy_j");
     output.tag("ResponseType", "thz_j");
     theResponse = new ElementResponse(this, 5, Vector(6));
+  } else if (std::strcmp(argv[0], "dtcr") == 0 ||
+             std::strcmp(argv[0], "dtCritical") == 0) {
+    output.tag("ResponseType", "dtCritical");
+    theResponse = new ElementResponse(this, 6, Vector(1));
   }
 
   output.endTag();
@@ -1095,6 +1137,12 @@ LadrunoAEMInterface3D::getResponse(int responseID, Information& eleInformation)
     v(3) = thJ[0];
     v(4) = thJ[1];
     v(5) = thJ[2];
+    return eleInformation.setVector(v);
+  }
+  if (responseID == 6) {
+    Vector v(1);
+    const double dt = this->getExplicitCriticalTimeStep();
+    v(0) = (dt > 0.0) ? dt : 0.0;
     return eleInformation.setVector(v);
   }
   return this->Element::getResponse(responseID, eleInformation);

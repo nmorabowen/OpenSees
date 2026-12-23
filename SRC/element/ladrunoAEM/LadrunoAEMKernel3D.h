@@ -55,6 +55,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "LadrunoAEMConcreteValidation.h"
+
 namespace LadrunoAEMKernel3D {
 
 // ---------------------------------------------------------------------------
@@ -351,6 +353,8 @@ struct Spring3DState {
   double eps_max_c = 0.0;
   double eps_p_c = 0.0;
   double eps_cut_c = 0.0;  // exact compressive onset strain when cut (0 if cut in tension/shear)
+  double gam_p1 = 0.0;     // committed plastic shear slip along t1 on cracked face (Round 20 P2)
+  double gam_p2 = 0.0;     // committed plastic shear slip along t2 on cracked face (Round 20 P2)
   double sig_c = 0.0;
   double tau1_c = 0.0;
   double tau2_c = 0.0;
@@ -635,6 +639,73 @@ inline void evalRadialShearCap3D(
   dTau_dGam[3] = fac * (1.0 - u2 * u2);
 }
 
+// Helper: 2D isotropic elastic-plastic Coulomb radial return map in face plane
+// (t1, t2) with committed plastic slip (gamP1Comm, gamP2Comm) (Round 20 P2).
+// Pure function of committed state -> idempotent across Newton/explicit calls.
+inline void evalRadialFrictionReturn3D(
+    double G,
+    double gam1,
+    double gam2,
+    double gamP1Comm,
+    double gamP2Comm,
+    double tauCap,
+    double dCap_dEps,
+    double tauOut[2],
+    double dTau_dEps[2],
+    double dTau_dGam[4],
+    double& gamP1Trial,
+    double& gamP2Trial) {
+  if (!(tauCap > 0.0)) {
+    tauOut[0] = 0.0;
+    tauOut[1] = 0.0;
+    dTau_dEps[0] = 0.0;
+    dTau_dEps[1] = 0.0;
+    dTau_dGam[0] = 0.0;
+    dTau_dGam[1] = 0.0;
+    dTau_dGam[2] = 0.0;
+    dTau_dGam[3] = 0.0;
+    gamP1Trial = gam1;
+    gamP2Trial = gam2;
+    return;
+  }
+  const double t1 = G * (gam1 - gamP1Comm);
+  const double t2 = G * (gam2 - gamP2Comm);
+  const double r = std::hypot(t1, t2);
+  if (r <= tauCap || !(r > 1.0e-30)) {
+    tauOut[0] = t1;
+    tauOut[1] = t2;
+    dTau_dEps[0] = 0.0;
+    dTau_dEps[1] = 0.0;
+    dTau_dGam[0] = G;
+    dTau_dGam[1] = 0.0;
+    dTau_dGam[2] = 0.0;
+    dTau_dGam[3] = G;
+    gamP1Trial = gamP1Comm;
+    gamP2Trial = gamP2Comm;
+    return;
+  }
+  const double u1 = t1 / r;
+  const double u2 = t2 / r;
+  tauOut[0] = tauCap * u1;
+  tauOut[1] = tauCap * u2;
+  dTau_dEps[0] = dCap_dEps * u1;
+  dTau_dEps[1] = dCap_dEps * u2;
+  const double fac = (tauCap / r) * G;
+  // Exact 2D radial projection tangent: (tauCap / r) * G * (I_2 - u u^T)
+  dTau_dGam[0] = fac * (1.0 - u1 * u1);
+  dTau_dGam[1] = -fac * (u1 * u2);
+  dTau_dGam[2] = -fac * (u1 * u2);
+  dTau_dGam[3] = fac * (1.0 - u2 * u2);
+  if (G > 0.0) {
+    const double dlam = (r - tauCap) / G;
+    gamP1Trial = gamP1Comm + dlam * u1;
+    gamP2Trial = gamP2Comm + dlam * u2;
+  } else {
+    gamP1Trial = gam1;
+    gamP2Trial = gam2;
+  }
+}
+
 inline void evalSpring3D(
     const MatrixMat3D& mat,
     Spring3D& sp,
@@ -841,20 +912,35 @@ inline void evalSpring3D(
         }
       }
     } else {
-      // Maekawa / parabolic-linear-residual compression crushing law (matches 2D)
+      // Compression envelope (matches 2D; Round 20 P3):
+      //   - Ascending (0 <= e <= eps_c0): Sargin / EN 1992-1-1 §3.1.5 rational
+      //     curve with k = E * eps_c0 / fc, giving exact initial slope E, exact
+      //     peak (eps_c0, fc) with zero tangent, strict concavity (0 <= Et <= E),
+      //     and exact reduction to Hognestad when k == 2.
+      //   - Unloading plastic strain capped at ec - sMag/E so unloading at slope
+      //     <= E meets the envelope point with zero stress jump.
       const double ec = -eps;
-      if (ec > sp.trial.eps_max_c) {
-        sp.trial.eps_max_c = ec;
-        const double r = ec / mat.eps_c0;
-        const double pRatio = r - 0.85 * (1.0 - std::exp(-1.2 * r));
-        sp.trial.eps_p_c = mat.eps_c0 * ((pRatio > 0.0) ? pRatio : 0.0);
-      }
-
       auto compEnv = [&](double eMag, double& sMag, double& etOut) {
         if (eMag <= mat.eps_c0) {
           const double r = eMag / mat.eps_c0;
-          sMag = mat.fc * (2.0 * r - r * r);
-          etOut = mat.fc * (2.0 / mat.eps_c0) * (1.0 - r);
+          const double k = (mat.fc > 0.0 && mat.eps_c0 > 0.0)
+              ? (mat.E * mat.eps_c0 / mat.fc)
+              : 2.0;
+          if (k > 1.0 + 1.0e-9) {
+            const double denom = 1.0 + (k - 2.0) * r;
+            sMag = mat.fc * (k * r - r * r) / denom;
+            etOut = (mat.fc / mat.eps_c0)
+                * (k - 2.0 * r - (k - 2.0) * r * r) / (denom * denom);
+          } else {
+            const double sLin = mat.E * eMag;
+            if (sLin < mat.fc) {
+              sMag = sLin;
+              etOut = (r < 1.0) ? mat.E : 0.0;
+            } else {
+              sMag = mat.fc;
+              etOut = 0.0;
+            }
+          }
         } else if (eMag < mat.eps_cu) {
           double denom = mat.eps_cu - mat.eps_c0;
           if (denom < 1.0e-9) denom = 1.0e-9;
@@ -871,27 +957,43 @@ inline void evalSpring3D(
         double sMag = 0.0;
         compEnv(ec, sMag, Et);
         sig = -sMag;
+        if (ec > sp.trial.eps_max_c) {
+          sp.trial.eps_max_c = ec;
+          const double r = ec / mat.eps_c0;
+          const double pRatio = r - 0.85 * (1.0 - std::exp(-1.2 * r));
+          const double epMaekawa = mat.eps_c0 * ((pRatio > 0.0) ? pRatio : 0.0);
+          double epMax = (mat.E > 0.0) ? (ec - sMag / mat.E) : 0.0;
+          if (epMax < 0.0) epMax = 0.0;
+          const double epNew = (epMaekawa < epMax) ? epMaekawa : epMax;
+          if (epNew > sp.trial.eps_p_c) sp.trial.eps_p_c = epNew;
+        }
       } else {
         double sPeak = 0.0;
         double dummyEt = 0.0;
         compEnv(sp.state.eps_max_c, sPeak, dummyEt);
-        double denom = sp.state.eps_max_c - sp.state.eps_p_c;
-        if (denom < 1.0e-12) denom = 1.0e-12;
-        double kUn = sPeak / denom;
-        if (kUn > mat.E) kUn = mat.E;
-        if (ec <= sp.state.eps_p_c) {
+        const double denom = sp.state.eps_max_c - sp.state.eps_p_c;
+        if (!(sPeak > 0.0) || !(denom > 0.0)) {
           sig = 0.0;
           Et = 0.0;
         } else {
-          sig = -kUn * (ec - sp.state.eps_p_c);
-          Et = kUn;
+          double kUn = sPeak / denom;
+          if (kUn > mat.E) kUn = mat.E;
+          const double sUn = sPeak - kUn * (sp.state.eps_max_c - ec);
+          if (sUn <= 0.0) {
+            sig = 0.0;
+            Et = 0.0;
+          } else {
+            sig = -sUn;
+            Et = kUn;
+          }
         }
       }
     }
 
     // 3D isotropic Mohr-Coulomb shear-normal envelope in face plane (t1, t2)
-    const double tau1Trial = mat.G * gam1;
-    const double tau2Trial = mat.G * gam2;
+    // with incremental elastic-plastic slip memory on cracked faces (Round 20 P2).
+    const double tau1Trial = mat.G * (gam1 - sp.state.gam_p1);
+    const double tau2Trial = mat.G * (gam2 - sp.state.gam_p2);
     const double tauMag = std::hypot(tau1Trial, tau2Trial);
     if (!sp.trial.cracked) {
       double tauLim = 0.0;
@@ -914,13 +1016,20 @@ inline void evalSpring3D(
       tau[1] = tau2Trial;
       dTau_dGam[0] = mat.G;
       dTau_dGam[3] = mat.G;
+      sp.trial.gam_p1 = sp.state.gam_p1;
+      sp.trial.gam_p2 = sp.state.gam_p2;
     } else if (sig >= 0.0) {
-      // Cracked-open: zero shear stress and tangent
+      // Cracked-open: zero shear stress; free slip absorbs tangential motion so
+      // subsequent crack closure starts from zero elastic shear.
+      sp.trial.gam_p1 = gam1;
+      sp.trial.gam_p2 = gam2;
     } else {
-      // Cracked-closed: radial return onto Mohr-Coulomb disk with exact coupled tangent
+      // Cracked-closed: incremental radial return onto Mohr-Coulomb disk
       const double tauRes = mat.res_shear_factor * mat.tau0 + mat.mu * (-sig);
-      evalRadialShearCap3D(
-          mat.G, gam1, gam2, tauRes, -mat.mu * Et, tau, dTau_dEps, dTau_dGam);
+      evalRadialFrictionReturn3D(
+          mat.G, gam1, gam2, sp.state.gam_p1, sp.state.gam_p2,
+          tauRes, -mat.mu * Et, tau, dTau_dEps, dTau_dGam,
+          sp.trial.gam_p1, sp.trial.gam_p2);
     }
 
     sp.trial.sig_c = sig;

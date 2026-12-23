@@ -62,6 +62,10 @@ mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):
     (<= 1e-5, measured 7.6e-11), the flipped point against its -sig03 twin (<= 1e-12, 1.2e-15),
     and the pre-WP-268 transcription, which measures the rejoin from the strain origin, missing
     the twin (> 1e-3, measured >= 1.04); the same states join FDC (<= 1.6e-11).
+  * plaxis_ rows (WP-310 G10): `-smallStrainMeasure plaxis` reads gamma_07 as gamma_07 * 2/sqrt3
+    (HSParams::gamma07_k(); the transcriptions read it through the accessor too). The HSsmall states
+    and increments again on the rescaled gamma, MC and MN: GSEC virgin (dual) and Masing cross (FD),
+    IMPLEX virgin (with the pre-WP-268 must-miss), FDC shear and Masing cross, under the gates above.
 
 The bit-identity lane compiles tests/ladruno_hs_bitid_dump.cpp (9,552 return-map records
 and 96 direct regime-4 solves, every double printed %a). WP-285 G07 changed the return of
@@ -431,6 +435,203 @@ def test_implex_identity_gate(oracle):
         if kv["small"] == "1" and "continue" not in line:
             # break-the-gate: the pre-WP-268 tangent C_e(G_sec) drops dG_sec/deps
             assert float(kv["err_pre_wp268"]) > GAP_MIN, line
+
+
+def test_g10_plaxis_measure_rows(oracle):
+    """WP-310 (G10): the plaxis_ legs ran (per Lode shape 2 GSEC, 1 IMPLEX, 2 FDC) and are judged by the
+    gates of test_hssmall_dgsec, test_implex_identity_gate and test_return_map_tangent_vs_fd (bars unchanged;
+    repeated here so a missing row cannot pass)."""
+    rows = oracle[1]
+    g = [ln for ln in rows["GSEC"] if ln.split()[1].startswith("plaxis_")]
+    i = [ln for ln in rows["IMPLEX"] if ln.split()[1].startswith("plaxis_")]
+    f = [ln for ln in rows["FDC"] if ln.split()[1].startswith("plaxis_")]
+    assert len(g) == 4 and len(i) == 2 and len(f) == 4, (g, i, f)
+    for line in g:
+        kv = _kv(line)
+        assert kv["bitid"] == "1", line
+        assert float(kv["err"]) <= (1e-9 if kv["ref"] == "dual" else 1e-5), line
+    for line in i:
+        kv = _kv(line)
+        assert kv["bitid"] == "1" and kv["small"] == "1", line
+        assert float(kv["err_shipped"]) <= TOL_IMPLEX and float(kv["err_pre_wp268"]) > GAP_MIN, line
+    for line in f:
+        assert float(_kv(line)["err"]) <= 1e-7, line
+
+
+def test_g11_contractant_rows(oracle):
+    """WP-310 (G11): the contract_ scenarios (`-contractancy psi` at psi -3 in regimes 1 inside / above the ramp, 2,
+    4 inside / above the ramp, 5; liDafalias on a till-like set in regimes 1 and 4; MC and MN) ran through every leg
+    of probe() and pass its gates (bars unchanged; repeated here so a missing row cannot pass), and the
+    gamma_p-virgin isotropic TXC limit under liDafalias (QTR0VTC, the QTR0VT bars) holds. Bars:
+    wave-c/G11/declarations_after.md T6."""
+    rows = oracle[1]
+    sens = [ln for ln in rows["SENS"] if ln.split()[1].startswith("contract_")]
+    full = [ln for ln in rows["FULL"] if ln.split()[1].startswith("contract_")]
+    assert len(sens) == 16 and len(full) == 16, (sens, full)
+    regimes = set()
+    for line in sens:
+        p, kv = line.split(), _kv(line)
+        regimes.add(p[2])
+        assert float(kv["resid"]) <= TOL_RESID, line
+        if kv["src"] == "hand":
+            assert float(kv["err"]) <= TOL_HAND, line
+        elif float(kv["deps_v_pc"]) > 1e-9:
+            assert float(kv["err"]) <= TOL_FD_OFFBAND, line
+    assert regimes == {"shear", "failure", "shear_cap", "failure_cap"}, regimes
+    for line in full:
+        p, kv = line.split(), _kv(line)
+        assert kv["stress_bitid"] == "1" and kv["recon_bitid"] == "1", line
+        assert float(kv["err_dualopt"]) <= TOL_DUALOPT and float(kv["sig"]) <= 1e-13, line
+        if p[2] not in ("shear_cap", "failure_cap"):
+            assert float(kv["err"]) <= TOL_HAND, line
+    q = rows["QTR0VTC"]
+    assert len(q) == 4, q   # MC/MN x c 5/0
+    for line in q:
+        kv = _kv(line)
+        assert kv["regime_at_qtr"] == "shear_cap", line
+        assert float(kv["err"]) <= 1e-6 and float(kv["err_fd2"]) <= 1e-6, line
+
+
+def test_g05_rankine_rows(oracle):
+    """WP-310 (G05): `-tension rankine`, every corner mode of solve_rankine_corner. Full-map rows (T0, TS, TSC, apex;
+    MC and MN; default and `-contractancy psi` at psi -3): the shipped sens against an IFT on the templated
+    rankine_residual with the Lode factors from this file's own templated transcription (1e-12), the residual at the
+    shipped root (1e-11), the kernel's C_alg against the dual chain strain -> stress (+ 1e-3 C_e at the detached apex,
+    1e-12), the stress (1e-13), and the shared reconstruction with the shipped sens == the kernel's C_alg bit for bit.
+    Direct rows (TC, TF, TFC; trials back-computed from Rankine x the hardening cap): resid and sens. Bars:
+    wave-c/G05/declarations_after.md (the existing TOL_RESID / TOL_HAND)."""
+    rows = [ln for ln in oracle[1]["RANKINE"] if not ln.split()[1].startswith("rankine_hssmall_")]
+    assert len(rows) == 22, rows
+    seen_full, seen_direct = set(), set()
+    for line in rows:
+        p, kv = line.split(), _kv(line)
+        assert float(kv["resid"]) <= TOL_RESID and float(kv["sens"]) <= TOL_HAND, line
+        if kv["src"] == "full":
+            seen_full.add(kv["mode"])
+            assert kv["recon_bitid"] == "1", line
+            assert float(kv["full"]) <= TOL_HAND and float(kv["sig"]) <= 1e-13, line
+            assert kv["floor"] == ("1" if kv["mode"] == "apex" else "0"), line
+        else:
+            seen_direct.add(kv["mode"])
+    assert seen_full == {"T0", "TS", "TSC", "apex"} and seen_direct == {"TC", "TF", "TFC"}, (seen_full, seen_direct)
+    (summ,) = oracle[1]["RANKINESUM"]
+    assert _kv(summ)["rows"] == "22", summ
+
+
+def _hssmall_rows(oracle, tag):
+    """The RANKINE and RANKINESMALL lines of one HSsmall row set (`tag` = the name prefix) and its summary."""
+    def mine(ln):
+        name = ln.split()[1]
+        return name.startswith(tag) and (tag.endswith("g1e3_") or not name.startswith("rankine_hssmall_g1e3_"))
+    rows = [ln for ln in oracle[1]["RANKINE"] if mine(ln)]
+    small = [ln for ln in oracle[1]["RANKINESMALL"] if mine(ln)]
+    (summ,) = [ln for ln in oracle[1]["RANKINESMALLSUM"] if _kv(ln)["set"] == tag]
+    return rows, small, summ
+
+
+@pytest.mark.parametrize("tag", ["rankine_hssmall_", "rankine_hssmall_g1e3_"])
+def test_g05_rankine_hssmall_rows(oracle, tag):
+    """WP-310 review round 1: `-tension rankine` on HSsmall, where Ge = G_sec(eps_new) and dGe/deps != 0 inside the
+    small-strain range, so the Ge column of the corner sens (TS, TSC) reaches C_alg (on plain HS it is multiplied by
+    0). One full-map row per mode (T0, TS, TSC, apex; MC and MN), found along fixed rays by the kernel's mode only;
+    gamma07 1.5e-4 (declared first) and 1e-3 (declared after that run, owner question R1-A1, approved 2026-12-20). Bars (declared before
+    each run): the 22 rows' gates (resid, sens, full chain 1e-12, stress 1e-13, the reconstruction bit for bit). The
+    coverage gates are test_g05_rankine_hssmall_coverage."""
+    rows, small, summ = _hssmall_rows(oracle, tag)
+    assert len(rows) == 8 and len(small) == 8, (rows, small)
+    seen = set()
+    for line in rows:
+        kv = _kv(line)
+        seen.add((kv["mode"], line.split()[1].rsplit("_", 1)[1]))
+        assert kv["src"] == "full" and kv["recon_bitid"] == "1", line
+        assert float(kv["resid"]) <= TOL_RESID and float(kv["sens"]) <= TOL_HAND, line
+        assert float(kv["full"]) <= TOL_HAND and float(kv["sig"]) <= 1e-13, line
+    assert seen == {(m, lo) for m in ("T0", "TS", "TSC", "apex") for lo in ("mc", "mn")}, seen
+    assert _kv(summ)["rows"] == "8" and _kv(summ)["bad"] == "0", summ
+
+
+_COVERAGE_MISS = ("declared miss, reported (WP-310 review round 1): at gamma07 1.5e-4 the T0 and TS rays start "
+                  "from a committed state whose HSsmall history is beyond the cut-off strain (2.85e-4), where the "
+                  "increment's secant is Gur and dGe/deps = 0 at the chosen points, so those rows do not exercise the "
+                  "Ge column; the gamma07 1e-3 rows do. Owner question R1-A1 (PR #1280)")
+
+
+@pytest.mark.parametrize("tag", [
+    pytest.param("rankine_hssmall_", marks=pytest.mark.xfail(strict=True, reason=_COVERAGE_MISS)),
+    "rankine_hssmall_g1e3_"])
+def test_g05_rankine_hssmall_coverage(oracle, tag):
+    """WP-310 review round 1, declared before each run: dGe/deps != 0 on every HSsmall row, and on TS / TSC the
+    Ge-column term of C_alg >= 1e-8 of max |C_alg| (so a dropped or wrong Ge column would miss the 1e-12 full-chain
+    bar by four orders)."""
+    _, small, summ = _hssmall_rows(oracle, tag)
+    assert len(small) == 8, small
+    for line in small:
+        kv = _kv(line)
+        assert float(kv["dge"]) > 0.0, line
+        if kv["mode"] in ("TS", "TSC"):
+            assert float(kv["ge_term"]) >= 1e-8, line
+    assert _kv(summ)["cov_bad"] == "0", summ
+
+
+def test_g13_phi0_rows(oracle):
+    """WP-310 (G13): phi = 0 (solve_phi0_q), deck SU, mc and mn. Full-map rows (shear root at TXC and off it, failure,
+    tension with q elastic / on a shear root / on failure): the shipped sens against an IFT on this file's own
+    transcription of the phi = 0 hyperbola (s = 1, qa = 2c / Rf, c_gam = 3 k1) with the Lode factors of lode_T
+    (1e-12), the kernel's C_alg against the dual chain strain -> stress (+ 1e-3 C_e at the detached tension mode 2,
+    1e-12), the stress (1e-13), and the shared reconstruction with the shipped sens == the kernel's C_alg bit for bit.
+    MUT rows (mc, failure and shear root off the meridians): the x column dropped must miss by > 1e-6. Bars:
+    wave-c/G13/declarations_after.md (the existing TOL_HAND), with the owner amendments of 2026-12-12: A3, the rows
+    exactly on a meridian (shear TXC, shear TXE) are full-only (the dual's clamp hs_min(1, x) cuts the x lane there;
+    sens printed, not gated) and the sens rows sit off it (a 2e-6 gamma_xy); A2(a), phi0_shear_txc_mc,
+    phi0_shear_txe_{mc,mn} and phi0_tension_q1_mc are the exact gate of the kernel_check FD rows at those states.
+    18 rows: 9 per lode (the declaration's "16" was a count slip, erratum in the same file; the named list is 18)."""
+    rows = oracle[1]["PHI0"]
+    assert len(rows) == 18, rows
+    full_only = {f"phi0_shear_{w}_{lode}" for w in ("txc", "txe") for lode in ("mc", "mn")}
+    names = {line.split()[1] for line in rows}
+    assert full_only | {f"phi0_shear_{w}_off_{lode}" for w in ("txc", "txe") for lode in ("mc", "mn")} <= names, names
+    assert {"phi0_tension_q1_mc"} <= names, names
+    seen = set()
+    for line in rows:
+        kv = _kv(line)
+        gated = line.split()[1] not in full_only
+        assert kv["sens_gated"] == ("1" if gated else "0"), line
+        if gated:
+            assert float(kv["sens"]) <= TOL_HAND, line
+        assert float(kv["full"]) <= TOL_HAND and float(kv["sig"]) <= 1e-13, line
+        assert kv["recon_bitid"] == "1", line
+        assert kv["floor"] == ("1" if line.split()[1].startswith("phi0_tension_q2") else "0"), line
+        seen.add((kv["regime"], kv["mode"]))
+    assert seen == {("1", "1"), ("2", "2"), ("6", "0"), ("6", "1"), ("6", "2")}, seen
+    mut = oracle[1]["PHI0MUT"]
+    assert len(mut) == 2 and all(float(_kv(m)["miss"]) > 1e-6 for m in mut), mut
+    (summ,) = oracle[1]["PHI0SUM"]
+    assert _kv(summ)["rows"] == "18" and _kv(summ)["mut"] == "2", summ
+
+
+def test_g13_phi0_iso_tension_one_sided(oracle):
+    """WP-310 (G13, owner decision Q1(a) 2026-12-12, "Approve all five"): at an isotropic gamma_p-virgin tension trial
+    the phi = 0 tangent is the one-sided limit along TXC, 1/(1 + A) on the deviatoric block, whatever mode
+    solve_phi0_q takes (before, q_tr == 0 gave scale 1 and q_tr ~ 1e-15 gave 1/(1 + A) = 0.5517 on deck SU). The rows
+    construct q_tr == 0.0 exactly (mode 0) and gate, as QTR0VT does for the cap: the kernel's tangent against the dual
+    chain at a 1e-10 TXC strain (1e-6), against a one-sided FD2 of the kernel stress (1e-6), the pre-Q1 tangent
+    (scale 1) missing by > 1e-2, and the step-4 transcription with the mirrored arm bit for bit. Bars:
+    wave-c/G13/declarations_after.md, "Owner decisions 2 2026-12-12". Owner 2026-12-18 (G13R1-2, "Yes, print it
+    only"): the dual-chain err is gated on mn only; on mc it is printed (err_gated=0), because the exact-TXC dual
+    point's round-off Lode x, amplified by the mc smoothing, dominates it (7.3e-7 at 1e-10, 1.0e-6 at 0.7e-10), and
+    the FD2 gate (4.0e-9) carries the mc tangent. Criteria: wave-c/part6/g13r12/declarations.md."""
+    rows = oracle[1].get("PHI0ISO", [])
+    assert sorted(line.split()[1] for line in rows) == ["phi0_iso_tension_mc", "phi0_iso_tension_mn"], rows
+    for line in rows:
+        kv = _kv(line)
+        assert kv["regime"] == "6" and kv["mode"] == "0" and float(kv["q_tr"]) == 0.0, line
+        assert kv["mode_txc"] == "1", line
+        assert kv["err_gated"] == ("0" if line.split()[1].endswith("_mc") else "1"), line
+        if kv["err_gated"] == "1":
+            assert float(kv["err"]) <= 1e-6, line
+        assert float(kv["err_fd2"]) <= 1e-6, line
+        assert float(kv["err_old"]) > 1e-2, line
+        assert kv["recon_bitid"] == "1", line
 
 
 def _pre_header(td):

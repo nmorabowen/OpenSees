@@ -352,6 +352,21 @@ def _validate_c1_interfaces(I: h5py.Group, ndm: int, nb: int, ni: int, err) -> N
         if mp is not None and mp.ndim == 2 and mp.shape[1] >= 2 and mp.shape[0] > 0:
             if np.any(mp[:, 0] <= 0.0) or np.any(mp[:, 1] < 0.0):
                 err("C1-IFACE: INTERFACES/MAT_PARAMS must satisfy E (col 0) > 0 and G (col 1) >= 0")
+            if mk is not None and mp.shape[1] >= 5 and mk.shape[0] == mp.shape[0]:
+                conc = mk == 1
+                if np.any(conc):
+                    e_c = mp[conc, 0]
+                    fc_c = mp[conc, 3]
+                    eps_c0_c = mp[conc, 4]
+                    if (
+                        np.any(fc_c <= 0.0)
+                        or np.any(eps_c0_c <= 0.0)
+                        or np.any(e_c * eps_c0_c < fc_c * (1.0 - 1.0e-9))
+                    ):
+                        err(
+                            "C1-IFACE: INTERFACES/MAT_PARAMS concrete interfaces must satisfy "
+                            "fc (col 3) > 0, eps_c0 (col 4) > 0, and E * eps_c0 >= fc"
+                        )
             if mp.shape[1] == 14 and (np.any(mp[:, 12] < 0.0) or np.any(mp[:, 13] < 0.0)):
                 err("C1-IFACE: INTERFACES/MAT_PARAMS must satisfy Gf (col 12) >= 0 and w_sep (col 13) >= 0")
 

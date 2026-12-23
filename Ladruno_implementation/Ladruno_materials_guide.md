@@ -375,8 +375,9 @@ $$
 $$
 an opt-in geometric overlay (`-lsr 0` is an identity gate). Two backbone models:
 **Dhakal–Maekawa** (`-model dm`) and **Gomes–Appleton** (`-model ga`); v2 adds
-cyclic **re-straightening** (a {PASS, BUCKLING, RESTRAIGHTEN} state machine that
-raises σ back toward the bare curve on load reversal).
+cyclic **re-straightening** (a {PASS, BUCKLING, RESTRAIGHTEN} state machine: on a
+reload `r` climbs back to 1, so the bar rejoins the bare curve from below and never
+exceeds it in tension).
 
 **Architecture.** A wrapper (§2.2) with an analytic tangent and a committed-clone
 backbone probe; designed for `LadrunoUniaxialJ2`, composes over `Steel02`/`Steel4`.

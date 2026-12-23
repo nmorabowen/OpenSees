@@ -1,0 +1,7 @@
+{
+  "size": "smoke",
+  "max_u": 7.191648e-04,
+  "max_du": 8.673617e-19,
+  "line": "D2 Linear -factorOnce vs Newton: max|u|=7.191648e-04, max|du|=8.673617e-19",
+  "source": "stdout of SLURM job 12941, printed by `run_profiles.py --verify-d2-linear` before the table; transcribed, because the harness at 078a80053 did not store it in the manifest"
+}

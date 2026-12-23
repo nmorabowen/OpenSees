@@ -52,7 +52,7 @@ strings).
 refusals (#1204).
 
 **Refusals fail the command** (Tcl error, Python exception) and name the reason: a SANISAND
-that cannot run `-dualTangent` (IntScheme not 1 or 2, TanType not 2, `-implex`), `corotTangent`
+that cannot run `-dualTangent` (IntScheme not 1, 2 or 129, TanType not 2, `-implex`; on 129 mode 2 acts as off, WP-286), `corotTangent`
 without `-geom corot`, a contact `-tie`, a 2D pair, an NTS `-smoothNormal` contact, a token no
 element in the selection has, `-ele` with no tag (vanilla would select every element), an `-ele`
 tag that is not in the domain, a switch to robust under DDM (below). A refused selection or a

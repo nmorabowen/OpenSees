@@ -616,6 +616,11 @@ int readAEMModel2D(const std::string& path,
             if (mkind[i] != 0 && mkind[i] != 1) { err("C1-IFACE: MAT_KIND must be 0 or 1"); break; }
             const double* mp = &mparams[nMatCols * i];
             if (!(mp[0] > 0.0) || !(mp[1] >= 0.0)) { err("C1-IFACE: MAT_PARAMS need E > 0, G >= 0"); break; }
+            if (mkind[i] == LadrunoAEMKernel2D::MAT_CONCRETE &&
+                !LadrunoAEM::checkConcreteCompressionModulus(mp[0], mp[3], mp[4])) {
+                err("C1-IFACE: MAT_PARAMS concrete inconsistent (need fc > 0, eps_c0 > 0, and E * eps_c0 >= fc)");
+                break;
+            }
             const double gfVal = (nMatCols == 14) ? mp[12] : 0.0;
             const double wSepVal = (nMatCols == 14) ? mp[13] : 0.0;
             if (!(gfVal >= 0.0) || !(wSepVal >= 0.0)) {

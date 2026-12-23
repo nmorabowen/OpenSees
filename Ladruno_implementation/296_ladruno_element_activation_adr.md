@@ -1,7 +1,7 @@
 ---
 title: "ADR-296 — Element activation that keeps the sparsity (ladrunoActivate), voxel-hex formulation choice, staged eigen"
 project: Ladruno
-status: implemented in WP-296 (draft PR #1286), gates green on the worktree build
+status: shipped — merged to ladruno in PR #1286 (f559ab0f6, 2026-12-12); Zone-A green
 priority: high
 owner: nmora
 date: 2026-12-11

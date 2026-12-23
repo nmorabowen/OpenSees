@@ -40,6 +40,15 @@ WAVE 3  decided at the wave-2 close
                          -dualTangent, LadrunoDual.h); defaults and tangents unchanged (PR #1206)
         WP-279 D-LAZY    SANISAND lazy dual: computed only when the tangent is read (adaptive
                          eager/lazy), same bits as the eager pass (PR #1223)
+        WP-286 D-SAS     SANISAND IntScheme 129 (SAS-ME) dual tangent, opt-in -dualTangent on:
+                         templated SAS-ME transcription (LadrunoSANISANDSasMEKernel.h), lazy
+                         replay of the recorded update, bit-checked against production
+        WP-274 D-SWITCH  runtime tangent switch: exact first, robust fallback (setParameter tokens)
+        WP-278/280       SANISAND -dualTangent ON by default, lazy strategy by default
+        WP-311 D-FREEZE  SANISAND -dualFreezeStep: substep size held fixed (diagnostic, default off)
+        WP-313 D-LANES   LadrunoDual SSE2 lanes + fused accumulate, bit-identical (PR #1367)
+NEXT    NorSand oracle as a fork test: a NEW WP cut from ladruno after #896 merges (owner,
+        2026-12-21); prototype in research note 10. HySand: plan only.
 ```
 
 - Branches are cut from `origin/ladruno`, which carries `LadrunoDual.h`. Each PR is opened with
@@ -122,6 +131,10 @@ WAVE 3  decided at the wave-2 close
    is pure cost (mortar: half the pass). Exception: a map defined by its iterate (SANISAND's
    intersection factor) keeps its lanes through the iterations. Quirk:
    `WP-273-iterating-a-local-newton-in-dual-is-dead-work.md`.
+   **An oracle of a hand tangent is the exception:** there, push the duals THROUGH the local
+   Newton iterations. The IFT step would rebuild the hand Jacobian and make the check circular.
+   Use the IFT only at a root found by a non-differentiable search (a bracket scan): at the
+   root, `dx -= r_dual / r_x` (NorSand pi_i, research note 10).
 5. **Every oracle has a break-the-gate leg:** a mutant it must flag, such as a symmetrized
    tangent, dropped history sensitivities or a dropped term.
 6. **Kinks keep their dedicated handling:** apex, the hydrostatic axis, repeated eigenvalues,
@@ -147,3 +160,48 @@ WAVE 3  decided at the wave-2 close
     (template: `Ladruno_internal/ISSUES.md` §3).
 12. Read code from `origin/ladruno` (or your base) when in doubt. Quote the code you make claims
     about, with `file:line`.
+
+## Lessons since wave 3 (read before proposing a new dual WP)
+
+Evidence: research notes 07, 09 and 10 in `gitAPE/dual-numbers-opensees/research/`; handoffs
+on #1174.
+
+1. **The dual pays where no consistent tangent exists**: explicit substepping, secant branches,
+   a chain of substeps (SANISAND: 3–12x fewer Newton iterations on the small decks; SFIM 13 %
+   faster to 200 kN). **Where a closed-form tangent exists, the dual is its oracle**, not a
+   replacement (NorSand: the hand tangent agrees with the dual on every branch exercised).
+2. **Exact does not mean better-converging (downside D1).** Two RC cases (note 06). The exact
+   d22 as the slope of the σ₃₃ = 0 condensation Newton diverged on 1 of 64,000 random
+   plane-stress states, so the loop steps on the secant and takes only the reported tangent from
+   the dual. A capped interlock crack has an exact shear stiffness of 0, which ASDShellQ4's EAS
+   inverts, so the dual derivative keeps the secant's 0.01·G floor. Every production dual tangent
+   ships with WP-274's fallback.
+   **Do not generalize "iterate on the secant":** with transverse shear (PlateFiber) that secant
+   converges only linearly and runs out of its 25 iterations, in both tangent modes
+   (issue #1410). A local solve needs a safeguard (a bracket), and its gate must cover every
+   strain component the view carries: the 64,000 states had no transverse shear.
+3. **The exact tangent exposes the integrator's noise floor.** SANISAND at TolE 1e-4 stalls
+   under a global tolerance tighter than ~1e-5. Rule: guide 86 §6.1 and
+   `LEGACY-newton-cannot-reach-a-tight-normdispincr-on.md` (`-honorTolR 1` with
+   TolR ≤ 10x the global tolerance; otherwise keep TolE 1e-4).
+4. **Do not differentiate around the substep controller.** Freezing the substep size (WP-311)
+   removes the 3‖Ce‖ caps, which are the controller's derivative, but converges worse: the
+   stalls come from jumps where the substep partition changes. Kept as a diagnostic only.
+5. **The per-iteration cost is structural.** On the footing the SANISAND dual costs ~4.2x
+   TanType 1 per iteration (7 doubles per scalar; the replay is data-movement bound). SSE2 lanes
+   and fused accumulate (WP-313) trim 8–11 % bit-identically; nothing at that level will close the
+   gap. Savings come from fewer dual passes (lazy, WP-279/280) or a mixed mode, not faster ones.
+   Profile before optimizing (note 09 §9.11–9.13).
+6. **Eigen solvers and the Lode angle in an oracle.** A dual through Jacobi on an exactly
+   diagonal matrix never reaches the eigenvectors: seed only the normal components (`Dual<3>`)
+   on diagonal paths, all six on non-coaxial ones. `acos(sin 3θ)` at sin 3θ = ±1 amplifies the
+   dual's round-off by ~1e7: an oracle residual of ~1e-8 on triaxial paths is the oracle's, not
+   the kernel's (note 10). Tighten the local tolerances to tell convergence residuals (they fall)
+   from tangent errors (they do not).
+7. **Bit-identity for lane-level changes:** build ship and reference (`LADRUNO_DUAL_NO_SIMD`,
+   `LADRUNO_DUAL_NO_FUSED`, `LADRUNO_SANISAND_NO_FORCEINLINE`) and compare a per-case hash of the
+   tangent bits, with a reassociating mutant that must differ; g++ with `-ffp-contract=off`
+   (`tests/test_wp313_sanisand_dual_lanes_cpp.py`).
+8. **A kernel without hand edits:** a scalar-generic copy can be generated by text transform
+   (namespace, `std::` math to wrappers, constants kept `double`) and included under
+   `#define double Real`. Prototype only; production kernels stay `template <class T>`.

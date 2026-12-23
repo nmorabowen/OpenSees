@@ -224,13 +224,16 @@ def open_particle_file(path) -> h5py.File:
 
     Since WP-233 (#1082) the rule is ``.ladruno``-wide (schema §7b.2), because the
     recorder writes under SWMR too; it lives in the fork's executable spec as
-    ``ladruno_format.open_ladruno``. Step 3 raises ``StageLayoutKilledError``; recover a
-    COPY with ``recover_particle_file``. The file itself is never repaired here."""
+    ``ladruno_format.open_ladruno``. Step 3 raises ``StageLayoutKilledError`` and step 4
+    its subclass ``TornBlockError``; recover a COPY with ``recover_particle_file``. The
+    file itself is never repaired here."""
     return lf.open_ladruno(path)
 
 
-#: 232a §2.5 step 3 (the same class as ``ladruno_format.StageLayoutKilledError``)
+#: 232a §2.5 steps 3 and 4 (the same classes as in ``ladruno_format``; TornBlockError is a
+#: StageLayoutKilledError: the recovery is the same)
 StageLayoutKilledError = lf.StageLayoutKilledError
+TornBlockError = lf.TornBlockError
 #: HDF5's metadata checksum, the superblock rewrite and its flags (``ladruno_format``)
 lookup3 = lf.lookup3
 set_superblock = lf.set_superblock
@@ -242,8 +245,9 @@ def _stage_names(f) -> list[str]:
 
 
 def recover_particle_file(src, dst) -> list[dict]:
-    """Recover a COPY of a particle file killed while a stage was being laid out
-    (232a §2.5, reader rule step 3). ``src`` is never modified.
+    """Recover a COPY of a particle file killed while a stage was being laid out, or whose
+    kill tore a metadata block (232a §2.5, reader rule steps 3 and 4). ``src`` is never
+    modified.
 
     It works for EVERY killed file, not only the layout window: on a file killed in SWMR
     mode (flags 0x05) it gives the same committed outputs and byte-identical rows as the
@@ -252,7 +256,8 @@ def recover_particle_file(src, dst) -> list[dict]:
 
     The repair: copy ``src`` to ``dst``; set the superblock consistency flags to 0x00;
     set the stored end-of-allocation to max(stored EOA, file size); pad the copy with
-    zeros up to the stored EOA when the file is shorter; re-checksum the superblock.
+    zeros up to the stored EOA when the file is shorter; re-checksum the superblock; mend
+    the torn block, if any (``ladruno_format.mend_torn_block``).
     Then open the copy plainly and report each particle stage in order:
     ``{"stage": name, "committed": n}``, or ``{"stage": name, "torn_while_laid_out":
     True, "error": msg}`` for the LAST stage when it will not open or has no complete
@@ -263,7 +268,7 @@ def recover_particle_file(src, dst) -> list[dict]:
     if src.resolve() == dst.resolve():
         raise ValueError("recover_particle_file repairs a copy: dst must differ from src")
     flags = lf.superblock_flags(src)
-    lf.repair_copy(src, dst)   # schema §7b.2 step 3, shared with the recorder (WP-233)
+    lf.repair_copy(src, dst)   # schema §7b.2 steps 3 and 4, shared with the recorder (WP-233)
     with h5py.File(dst, "r") as f:
         # a repaired copy of a file killed with SWMR armed (0x05, the h5wasm path) is a
         # step-2 file: no stage may be torn (as recover_ladruno, #1092)

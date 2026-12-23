@@ -23,6 +23,12 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       (see `AGENTS.md` and the `ladruno-new-element` guide).
 - [ ] The Tcl `nDMaterial` command is a hand-written `strcmp` ladder, separate from the Python
       path: register in both. Quirks: "The Tcl `nDMaterial` command is a hand-written strcmp ladder".
+- [ ] A wrapper material forwards what it does not own to the material it wraps: `setParameter`
+      (WP-282, InitialStateAnalysisWrapper) AND `setResponse` (WP-294 G12, FluidSolidPorous), or the
+      wrapped material's state cannot be read or driven through it. Its own keys keep their meaning,
+      including the base class's aliases of them (`NDMaterial::setResponse` takes `Tangent` for
+      `tangent`: FSP answers both, or the alias would reach the soil).
+      Quirks: "FluidSolidPorous over LadrunoHS stays drained" (its D2 bullet).
 
 ## Process-wide state — the recurring one
 
@@ -50,6 +56,13 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       a re-initialising `revertToStart`), and make a same-stage call a no-op that writes no
       tag-wide state (WP-282 G19, `LadrunoHS`). Quirks: "`updateMaterialStage 0` after stage-1
       steps silently wipes the hardening at the next stage 1".
+- [ ] A staged soil material states and tests what an element built MID-ANALYSIS starts from:
+      the tag's start state (`-sig0`, the POP pre-state; not PLAXIS's NC activation), the stage
+      from the registry, and the birth strain `Domain::addElement` loads into the first increment
+      (`StagedStrain` removes it). `updateMaterialStage` on a tag with no element in the domain
+      is lost ("no effect", no error). Gate activation against the same model built in one piece
+      (WP-294 G20, `LadrunoHS`). Quirks: "A LadrunoHS element added on displaced nodes takes the
+      birth strain", "updateMaterialStage on a tag with no element in the domain".
 - [ ] A runtime update that re-runs a calibration must re-resolve every AUTO input from the
       user's value: keep the user's value next to the resolved one (`user_alpha_cap`,
       `user_K0nc`), or a value resolved at parse stays frozen and the update calibrates against
@@ -117,6 +130,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       the kernel's x = +1, TXC). Gate that direction with a one-sided FD, and every other one as
       "no worse"; a pure-shear gate cannot pass for any isotropic tangent (WP-285 G15). Quirks:
       "An isotropic-branch tangent cannot match the one-sided limit in every direction".
+      Pick that limit by rule, not by the root finder's mode: an element's "isotropic" strain gives
+      q_tr ~ 1e-15, and a mode switch on q_tr alone sends the tangent down either branch. Test the
+      exact point AND a 1-ulp neighbour and compare their tangents (WP-310 G13). Quirks:
+      "Isotropic tension tangent follows the round-off of q_tr".
 - [ ] A corner return that pins every invariant the strain can move (LadrunoHS: the tension corner
       holding p = p_cut AND q on the failure line or the cap) has a singular consistent tangent: an
       oedometer strain lies in its null space and Newton cannot move (the c' = 1 bare
@@ -139,6 +156,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       is a `const static`: vanilla `quad` rewrites its class-static Gauss points with a 15-digit
       literal in the broker's default constructor (one ulp off), `stdBrick` does not (WP-285).
       Quirks: "A database restore of a vanilla `quad` moves its class-static Gauss points by an ulp".
+- [ ] A symmetric tensor sent as its 6 independent entries restores exactly only if the LIVE tensor is
+      exactly symmetric: a rotation `V H V^T` summed per entry is not (LadrunoHSSmall's H, an ulp off), so
+      a restored run drifts at round-off (WP-310 G17). Build it symmetric (fill one triangle, mirror) or
+      send all 9 entries. Quirks: "A restored HSsmall point is not bit for bit the uninterrupted one".
 - [ ] A tangent can be checked exactly with dual numbers (`LadrunoDual.h`, WP-262): template
       the kernel on `T` (double callers unchanged, bit-identical), seed `Dual<6>` on the strain,
       compare with the analytic tangent to round-off (`tests/ladrunoj2_dual_check.cpp`). Through a
@@ -210,6 +231,11 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       internally as `My_pos / Ke`, so `alfaPos = (Mc/My - 1) * (My_pos / Ke) / thetaPpos` scales by
       the **hinge** yield rotation `My_pos / Ke`, not $\theta_{y,\text{member}}$. In `apeGmsh`,
       always use `Bilin.from_lignos_ratios(...)` and `ModIMKPeakOriented.from_haselton_gamma(...)`.
+- [ ] `getTangent()` is the slope of the branch that SET the stress. Where a law picks its stress with a
+      min/max between the unloading line and a branch line, reset the tangent to the winner's slope, or an
+      element's local Newton on the hinge is thrown off the root (WP-1349, #1349). Check it against a
+      one-sided finite difference at a real state. Quirks: "`Bilin` reports the hardening slope as its
+      tangent on the step whose moment crosses zero".
 - [ ] **Series $n$-factor core flexibility correction (`G7-F03-4`):** When a concentrated hinge sits
       in series with an elastic core of stiffness $K_{\text{core}} = \frac{n+1}{n}\frac{6EI}{L}$
       ($n=10$, $K_e = 66 EI/L$, `nFactor = 0.0`), convert member-level plastic rotations to isolated
@@ -233,8 +259,9 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       pairing with a softening fiber section (`DR-2`).
 - [ ] **Rebar buckling & uniaxial J2 (`FB-6`, `FB-7`, `FB-9`):** In `LadrunoRebarBuckling::copyCommittedToTrial()`,
       always reset `TmaxTenStrain = CmaxTenStrain` (`FB-7`) so non-convergent Newton steps do not
-      pollute `e_cross_live` (note `BR_RESTRAIGHTEN` retains $+g_{\text{rev}}$ tensile overshoot at
-      $L_{\text{eff}}/d_b \ge 10$ by design per ADR 14 §9, `FB-9`). In `LadrunoUniaxialJ2`, read
+      pollute `e_cross_live`. `FB-9` (a re-straightening bar above the bare bar in tension) was a
+      defect, not a design choice, and is fixed: every branch returns `r * sigma_bare`, r in [0, 1]
+      (WP-1423, ADR 14 §10). In `LadrunoUniaxialJ2`, read
       `ops_TheActiveElement->getCharacteristicLength()` when `lch` is auto-regularized (`FB-6`).
 
 ## NaN and silent success
@@ -277,6 +304,23 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       keeps the wire size); a `recvSelf` default turns every restore and partition transfer into a
       guess (WP-282 review, LadrunoHS stage-1 mark). Quirks: "`updateMaterialStage 0` after stage-1
       steps silently wipes the hardening at the next stage 1".
+- [ ] Decode a wire bit-field slot by a KNOWN-BIT MASK (finite, integer, `(f & ~kKnownBits) == 0`), not by
+      a bound `v <= 2^n - 1`: bits allocated in parallel by two packages pass each other's bound and are
+      read as the default. Each package adds exactly its bits to the mask (WP-310 G10, LadrunoHS slot 30).
+      Quirks: "A wire bit field decoded by an upper bound".
+- [ ] `recvSelf` that re-runs the parameter validation (`finalize`, an admissibility check) must FAIL the
+      restore on its verdict, not ignore it: a patched or foreign database then runs with a set the parser
+      would refuse (LadrunoHS before WP-310 G11 called `finalize()` and dropped the result). Gate it with a
+      patched-record test. Quirks: "Contractant psi_m can leave the shear+cap corner without a return".
+- [ ] An FD tangent miss near an asymptote (hyperbolic hardening close to failure) is first checked for
+      truncation: same state on the default path, vary h (h^2 scaling = truncation), Richardson at the
+      same bar; never move the bar or the state after the result (WP-310 G11). Quirks: "Central-difference
+      truncation near the HS failure line looks like a tangent error".
+- [ ] A surface added to a NON-ASSOCIATED multi-surface return (a tension plane next to a cone and a cap) is
+      tried AFTER the existing return, and only where that result violates it: the active set is not unique,
+      and the new corner first jumped the stress by 26-45 kPa within one 2e-6 increment (WP-310 G05). Test
+      continuity along rays (the step bounded by the elastic step), not only admissibility. Quirks: "A
+      principal-stress (Rankine) tension corner tried before the cone/cap return".
 - [ ] A tangent READ as "algorithmic" is not verified: compare it with a finite difference of the
       return map (the replay facility gives one at a real state). Quirks: "`TanType 2` tangent is
       MINUS the derivative of its own return map" (WP-130).

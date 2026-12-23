@@ -27,6 +27,7 @@
 // Ladruno: Mode-A 2D Applied Element Method (AEM) interface element.
 
 #include "LadrunoAEMInterface2D.h"
+#include "LadrunoAEMExplicitCFL.h"
 
 #include <Channel.h>
 #include <Domain.h>
@@ -394,6 +395,39 @@ LadrunoAEMInterface2D::getMass(void)
   return M0_;
 }
 
+double
+LadrunoAEMInterface2D::getExplicitCriticalTimeStep(void)
+{
+  if (!valid_ || !this->isActive() || iface_.separated) {
+    return -1.0;
+  }
+  return LadrunoAEMExplicitCFL::computeInterfaceCriticalTimeStep(
+      this->getDomain(),
+      theNodes_[0],
+      theNodes_[1],
+      3,
+      Ki_,
+      K_,
+      this->getRayleighDampingFactors());
+}
+
+LadrunoAEMExplicitCFL::InterfaceCFLBounds
+LadrunoAEMInterface2D::computeExplicitCriticalTimeStepWithDegreeMap(
+    const std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo>& infoByNode)
+{
+  if (!valid_ || !this->isActive() || iface_.separated) {
+    return LadrunoAEMExplicitCFL::InterfaceCFLBounds();
+  }
+  return LadrunoAEMExplicitCFL::computeInterfaceCriticalTimeStepWithMap(
+      infoByNode,
+      theNodes_[0],
+      theNodes_[1],
+      3,
+      Ki_,
+      K_,
+      this->getRayleighDampingFactors());
+}
+
 void
 LadrunoAEMInterface2D::zeroLoad(void)
 {
@@ -583,7 +617,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   // so FileDatastore (which keys by (dbTag, commitTag, size)) can never clobber
   // same-sized sub-vectors (e.g., nSprings=8, nRebars=7 -> both size 56).
   const int payloadSize =
-      19 + nRebars * 13 + ((stateFlag > 0) ? (nSprings_ * 8 + nRebars * 8) : 0);
+      19 + nRebars * 13 + ((stateFlag > 0) ? (nSprings_ * 9 + nRebars * 8) : 0);
   Vector payload(payloadSize);
   int idx = 0;
 
@@ -634,6 +668,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
       payload(idx++) = st.eps_max_c;
       payload(idx++) = st.eps_p_c;
       payload(idx++) = st.eps_cut_c;
+      payload(idx++) = st.gam_p;
       payload(idx++) = st.sig_c;
       payload(idx++) = st.tau_c;
     }
@@ -691,7 +726,7 @@ LadrunoAEMInterface2D::recvSelf(
 
   const bool hasState = (stateFlag > 0 && nSprings_ > 0);
   const int payloadSize =
-      19 + nRebars * 13 + (hasState ? (nSprings_ * 8 + nRebars * 8) : 0);
+      19 + nRebars * 13 + (hasState ? (nSprings_ * 9 + nRebars * 8) : 0);
   Vector payload(payloadSize);
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
     opserr << "LadrunoAEMInterface2D::recvSelf - failed to receive payload\n";
@@ -756,6 +791,7 @@ LadrunoAEMInterface2D::recvSelf(
       st.eps_max_c = payload(idx++);
       st.eps_p_c = payload(idx++);
       st.eps_cut_c = payload(idx++);
+      st.gam_p = payload(idx++);
       st.sig_c = payload(idx++);
       st.tau_c = payload(idx++);
     }
@@ -842,6 +878,10 @@ LadrunoAEMInterface2D::setResponse(const char** argv, int argc, OPS_Stream& outp
   } else if (std::strcmp(argv[0], "crackWidth") == 0) {
     output.tag("ResponseType", "crackWidth");
     theResponse = new ElementResponse(this, 4, Vector(1));
+  } else if (std::strcmp(argv[0], "dtcr") == 0 ||
+             std::strcmp(argv[0], "dtCritical") == 0) {
+    output.tag("ResponseType", "dtCritical");
+    theResponse = new ElementResponse(this, 5, Vector(1));
   }
 
   output.endTag();
@@ -870,6 +910,12 @@ LadrunoAEMInterface2D::getResponse(int responseID, Information& eleInformation)
     case 4: {
       Vector v(1);
       v(0) = this->computeMaxCrackWidth();
+      return eleInformation.setVector(v);
+    }
+    case 5: {
+      Vector v(1);
+      const double dt = this->getExplicitCriticalTimeStep();
+      v(0) = (dt > 0.0) ? dt : 0.0;
       return eleInformation.setVector(v);
     }
     default:
