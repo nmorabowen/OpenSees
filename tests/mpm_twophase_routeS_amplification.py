@@ -32,14 +32,18 @@ M = E * (1 - nu) / ((1 + nu) * (1 - 2 * nu))
 
 def deck():
     spec = dict(mat=(E, nu, rho), h=h, cells=(10, 4), basis=basis, box=((0.0, 0.0), (a, b)),
-                mode="explicit", fix=[("xmin", "x"), ("ymin", "y")], pfix=[("xmax", 0.0)],
+                mode="explicit", fix=[("xmin", "x"), ("ymin", "y")],
                 plate=("ymax", a * sig0), path=((0.0, 5.0, 1.0e6), (0.0, 1.0, 1.0)))
+    # The twin has no pore pressure: its pfix and pressureCutoff never acted, and since WP-1435
+    # the first is refused and the second warned about. They go with the fluid.
     if not twin:
         spec["fluid"] = (Kf, n, 1.0, 1.0e-4, "off")
+        spec["pfix"] = [("xmax", 0.0)]
     H.build(ops, spec)
     if mcut is not None:
         ops.mpm("massCutoff", mcut)
-        ops.mpm("pressureCutoff", max(mcut, 5e-2))
+        if not twin:
+            ops.mpm("pressureCutoff", max(mcut, 5e-2))
 
 
 nsteps = int(round(tend / dt))
