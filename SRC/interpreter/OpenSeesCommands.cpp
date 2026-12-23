@@ -109,6 +109,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #include <LadrunoDynamicRelaxation.h> // Ladruno: rung-5 DR settling/micro-burst query command
 #include <LadrunoSolverQuery.h>       // Ladruno (#729): shared ladrunoArcLength/ladrunoDR dispatch
 #include <LadrunoSymmetryGuardQuery.h>   // Ladruno WP-221: shared ladrunoSymmetryGuard
+#include <LadrunoActivation.h>          // Ladruno WP-296: shared ladrunoActivate
 #include <LadrunoStaggeredDriver.h>   // Ladruno (ADR-73 P2): iterated fixed-stress overlay driver
 #include <classTags.h>               // Ladruno: INTEGRATOR_TAGS_LadrunoArcLength guard
 #include <PFEMSolver.h>
@@ -3687,6 +3688,18 @@ int OPS_LadrunoSymmetryGuard()
     return Ladruno::symmetryGuardCommand(cmds->getSOE(), cmds->getEigenSOE());
 }
 
+// Ladruno WP-296 (ADR-296): element activation that keeps the sparsity; the
+// command is shared with classic Tcl (SRC/domain/domain/LadrunoActivation.h).
+int OPS_LadrunoActivate()
+{
+    if (cmds == 0) return 0;
+    int result = 0;
+    if (Ladruno::activateCommand(cmds->getDomain(), result) < 0)
+        return -1;
+    int one = 1;
+    return OPS_SetIntOutput(&one, &result, true);
+}
+
 
 int OPS_Database()
 {
@@ -3805,9 +3818,11 @@ int OPS_stopTimer()
 // Ladruno stack profiler (P5). Drives the process-global Profiler that the engine
 // hot-path OPS_PROFILE_SCOPE seams (P2) accumulate into, and emits the HDF5 the
 // Python backend reads. Subcommands:
-//   profiler start [-deep] [-memory] [-perStep]   begin a run (coarse always; -deep
-//                                                  adds per-element, -memory the
-//                                                  alloc counters, -perStep the series)
+//   profiler start [-deep] [-memory] [-perStep] [-cpu]  begin a run (coarse always;
+//                                                  -deep adds per-element, -memory the
+//                                                  alloc counters, -perStep the series,
+//                                                  -cpu per-scope CPU time: Ladruno
+//                                                  WP-260w1, a syscall per scope, #1242)
 //   profiler stop                                  end the run
 //   profiler reset                                 clear trees/series (config kept)
 //   profiler report <filename> [-run <id>]         append run <id> to the HDF5 dataset
@@ -3823,15 +3838,17 @@ int OPS_profiler()
     ops_profiler::Profiler& P = ops_profiler::theProfiler();
 
     if (strcmp(sub, "start") == 0) {
-        bool deep = false, mem = false;
+        bool deep = false, mem = false, cpu = false;
         while (OPS_GetNumRemainingInputArgs() > 0) {
             const char* opt = OPS_GetString();
             if (strcmp(opt, "-deep") == 0)         deep = true;
             else if (strcmp(opt, "-memory") == 0)  mem = true;
             else if (strcmp(opt, "-perStep") == 0) P.config().perStep = true;
+            else if (strcmp(opt, "-cpu") == 0)     cpu = true;   // Ladruno WP-260w1 (#1242)
         }
         P.setDeep(deep);
         P.setMem(mem);
+        P.setScopeCpu(cpu);
         P.start();
         return 0;
     }
@@ -3993,6 +4010,33 @@ int OPS_profiler()
 //   LadrunoStaggeredAnalyze -stats
 //     -> {nSteps totalFluidSolves meanIters maxIters lastResidual maxResidual}
 //        (last run's telemetry; zeros before any run)
+// Ladruno WP-232f: the `mpm` command of the DL engines (Python, DL Tcl). Mode A's
+// `mpm analyze` composes the user's analysis, which this engine keeps in the
+// `cmds` singleton; classic Tcl has its own bridge in commands.cpp
+// (tests/mpm_implicit_interface.md §4, the LadrunoStaggeredAnalyze pattern).
+int OPS_LadrunoMPMWithAnalysis(StaticAnalysis *, DirectIntegrationAnalysis *, StaticIntegrator *,
+                               TransientIntegrator *, ConstraintHandler *,
+                               LinearSOE *, int);   // Ladruno WP-232f; WP-232j: + the SOE
+int OPS_LadrunoMPMDL()
+{
+    if (cmds == 0) return OPS_LadrunoMPMWithAnalysis(0, 0, 0, 0, 0, 0, -1);   // Ladruno WP-232f / 232j
+    // Ladruno WP-232j: the system too (mode A refuses a symmetric-storage SOE with
+    // `mpm antiLocking fbar`); PARDISO's symmetric modes are known only under _PARDISO.
+    int pardisoMatType = -1;   // Ladruno WP-232j
+#ifdef _PARDISO
+    if (PARDISOGenLinSOE *ps = dynamic_cast<PARDISOGenLinSOE *>(cmds->getSOE()))   // Ladruno WP-232j
+        pardisoMatType = ps->getMatType();
+#endif
+#ifdef _MUMPS
+    if (MumpsSOE *ms = dynamic_cast<MumpsSOE *>(cmds->getSOE()))   // Ladruno WP-232j
+        pardisoMatType = ms->ladrunoGetMatType();
+#endif
+    return OPS_LadrunoMPMWithAnalysis(cmds->getStaticAnalysis(), cmds->getTransientAnalysis(),
+                                      cmds->getStaticIntegrator(), cmds->getTransientIntegrator(),
+                                      cmds->getHandler(), cmds->getSOE(),
+                                      pardisoMatType);           // Ladruno WP-232f / 232j
+}
+
 int OPS_LadrunoStaggeredAnalyze()
 {
     if (cmds == 0) return 0;
@@ -4993,6 +5037,7 @@ void* OPS_PARDISOGenLinSolver() {
                           // PARDISO's fill/memory/flop counters after every
                           // numeric factorization (see setStats() in the header)
     int krylovDigits = 0; // Ladruno ADR-75 P1e: -krylov <L>, 0 = direct only
+    int refineSteps = 2;  // Ladruno WP-260a: -refine <k> (iparm[7], default 2)
     int cnrBranch = -1;   // Ladruno WP-132: -deterministic / -cbwr <BRANCH>
     int cnrKeepEnv = 0;   // Ladruno WP-132: bare -deterministic keeps MKL_CBWR
     int strictSym = 0;    // Ladruno WP-221: -strictSymmetry
@@ -5056,6 +5101,18 @@ void* OPS_PARDISOGenLinSolver() {
                 krylovDigits = 0;
                 continue;
             }
+        } else if (strcmp(opt, "-refine") == 0) {
+            // Ladruno WP-260a: max iterative-refinement steps (iparm[7], default 2).
+            // Fail closed (WP-172 turns null factory return into an error, matching
+            // OPS_MumpsSolver -refine). Note: -refine 0 keeps a 2-step guard on
+            // perturbed pivots (iparm[13] > 0) but does NOT cover ill-conditioned
+            // matrices without perturbed pivots (trades solve accuracy for time).
+            if (OPS_GetNumRemainingInputArgs() < 1 ||
+                OPS_GetIntInput(&num, &refineSteps) < 0 ||
+                refineSteps < 0) {
+                opserr << "WARNING system Pardiso - -refine needs an integer >= 0\n";
+                return 0;
+            }
         } else if (strcmp(opt, "-deterministic") == 0) {
             // Ladruno WP-132 (TIMs F22): MKL CNR on the AUTO branch; a branch
             // the MKL_CBWR environment variable already fixed is kept. Bare
@@ -5102,6 +5159,7 @@ void* OPS_PARDISOGenLinSolver() {
     PARDISOGenLinSolver *theSolver = new PARDISOGenLinSolver();
     theSolver->setStats(statsFlag);
     theSolver->setKrylov(krylovDigits);   // Ladruno ADR-75 P1e
+    theSolver->setRefine(refineSteps);    // Ladruno WP-260a
     // Ladruno WP-132: a refused CNR mode has already warned (with the
     // MKL_CBWR relaunch fix); degrade rather than return 0 — the solver still
     // runs, and its first-solve notice repeats "CNR NOT ACTIVE" in the log.

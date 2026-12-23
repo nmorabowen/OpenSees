@@ -421,9 +421,20 @@ def extract_oracle_r_disp_up(
             a_vel_g[i] = (k1 * k2) * vg0 + (k0 * k2) * vg1 + (k0 * k1) * vg2
 
         rho_w = oracle.rho * w
-        for a in range(n_nodes):
-            ua = oracle.u_off[a]
-            r_vel[ua : ua + ndm] += rho_w * gp.N_u[a] * a_vel_g
+        if oracle.lumped:
+            # HRZ-lumped inertial memory (WP-199 fix): node a's own filters, weight hrz_w[a]
+            def _y(f):
+                return f.c0 * f.x_trial + f.c1 * f.zeta_trial
+            for a, fs in enumerate(gp.lumped_nodes):
+                ua = oracle.u_off[a]
+                for i in range(ndm):
+                    r_vel[ua + i] += rho_w * gp.hrz_w[a] * (
+                        (k1 * k2) * _y(fs["v0"][i]) + (k0 * k2) * _y(fs["v1"][i]) + (k0 * k1) * _y(fs["v2"][i])
+                    )
+        else:
+            for a in range(n_nodes):
+                ua = oracle.u_off[a]
+                r_vel[ua : ua + ndm] += rho_w * gp.N_u[a] * a_vel_g
 
         g_p_local = p_vec @ gp.Phi_p_local
         for j in range(ndm):
@@ -852,7 +863,7 @@ def test_up_gate0_oracle_14_cases_and_fd_tangent() -> None:
             a_oracle = a_target.copy()
             a_oracle[p_idx] = 0.0
 
-            R_int_ref, K_eff_ref, C_eff_ref, M_eff_ref, K_T_dyn_ref, P_ext_ref = (
+            R_int_ref, K_eff_ref, C_eff_ref, M_eff_ref, K_T_dyn_ref, _ = (
                 oracle.evaluate_trial(
                     u_target, v_target, a_oracle, dt, c1, c2, c3
                 )
@@ -895,7 +906,7 @@ def test_up_gate0_oracle_14_cases_and_fd_tangent() -> None:
 
             a_ops_zero_p = a_ops.copy()
             a_ops_zero_p[p_idx] = 0.0
-            R_int_ops_ref, _, _, M_eff_ops_ref, _, _ = oracle_ops.evaluate_trial(
+            R_int_ops_ref, _, _, M_eff_ops_ref, _, P_ext_ops_ref = oracle_ops.evaluate_trial(
                 u_ops, v_ops, a_ops_zero_p, dt, c1, c2, c3
             )
             R_disp_ops_ref = extract_oracle_r_disp_up(
@@ -953,7 +964,7 @@ def test_up_gate0_oracle_14_cases_and_fd_tangent() -> None:
             assert rel_err(f_disp_ops[p_idx], R_disp_ops_ref[p_idx]) <= 1.0e-10
             assert rel_err(f_int_ops[u_idx], R_int_ref[u_idx]) <= 1.0e-10
             assert rel_err(f_int_ops[p_idx], R_int_ref[p_idx]) <= 1.0e-10
-            assert rel_err_scaled(p_ext_ops, P_ext_ref) <= 1.0e-10
+            assert rel_err_scaled(p_ext_ops, P_ext_ops_ref) <= 1.0e-10
 
             u_c, v_c, a_c = u_target, v_target, a_target
 

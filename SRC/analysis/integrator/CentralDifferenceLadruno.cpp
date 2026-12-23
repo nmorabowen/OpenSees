@@ -397,11 +397,16 @@ int CentralDifferenceLadruno::domainChanged()
     // factored global SOE. This makes the criticalTimeStep() query valid BEFORE the
     // first analyze. The compute_critical_timestep flag controls only the per-step
     // reporting / -cflAbort / -recompute behavior, not whether dt_cr exists.
+    aemCflRefused = false;
     CTSResult r = computeCriticalTimeStep(theModel, cflUseTangent, lumping);
     damped_minimum_critical_timestep   = r.damped_dt;
     undamped_minimum_critical_timestep = r.undamped_dt;
     damped_critical_element_tag        = r.damped_tag;
     undamped_critical_element_tag      = r.undamped_tag;
+    if (r.aemCflConflict) {
+        aemCflRefused = true;
+        return -1;
+    }
     if (compute_critical_timestep == 2)   // recompute cadence: mark fresh-needed
         compute_critical_timestep = 1;
 
@@ -536,6 +541,12 @@ int CentralDifferenceLadruno::newStep(double _deltaT)
         return -1;
     }
 
+    if (aemCflRefused) {
+        opserr << "ERROR CentralDifferenceLadruno::newStep() - refused due to an "
+                  "unsupported AEM explicit CFL conflict (see ERROR above).\n";
+        return -1;
+    }
+
     if (Ut == 0 || Vhalf == 0 || Aprev == 0) {
         opserr << "CentralDifferenceLadruno::newStep() - domainChanged() failed or not called\n";
         return -2;
@@ -567,6 +578,10 @@ int CentralDifferenceLadruno::newStep(double _deltaT)
         undamped_minimum_critical_timestep = r.undamped_dt;
         damped_critical_element_tag        = r.damped_tag;
         undamped_critical_element_tag      = r.undamped_tag;
+        if (r.aemCflConflict) {
+            aemCflRefused = true;
+            return -1;
+        }
         compute_critical_timestep = 2;
 
         const double dt_cr = cdl_reported(damped_minimum_critical_timestep,

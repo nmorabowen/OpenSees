@@ -16,6 +16,8 @@ this validates it immediately.
 
 from __future__ import annotations
 
+import json
+import re
 import sys
 from typing import Any
 
@@ -26,6 +28,24 @@ import ladruno_basis
 
 GENERATOR = "Ladruno"
 FORMAT_VERSION = 1
+# WP-232a: INFO/FORMAT_MINOR_VERSION 2 = minor 1 (schema §2a) + the MPM particle group
+# (MODEL/PARTICLES + RESULTS/ON_PARTICLES, Ladruno_implementation/232a_mpm_contracts.md §2).
+# Additive: FORMAT_VERSION stays 1. A file with a particle group must write minor >= 2.
+FORMAT_MINOR_VERSION_PARTICLES = 2
+# AEM (Applied Element Method): INFO/FORMAT_MINOR_VERSION 3 = minor 2 + AEM rigid-block
+# and interface groups (MODEL/AEM_BLOCKS, MODEL/AEM_INTERFACES, RESULTS/ON_AEM_BLOCKS,
+# RESULTS/ON_AEM_INTERFACES). Additive: FORMAT_VERSION stays 1.
+FORMAT_MINOR_VERSION_AEM = 3
+# Widened AEM minor 4 (Ladruno_implementation/aem_contracts_v1_minor4.md): written by
+# LadrunoRecorder for Domain-native (Mode A) and mixed FE+AEM stages, plus FE -active
+# masks (int32 Domain node-tag IDs, shuffle+deflate ACTIVE masks on blocks & FE elements,
+# CRACK_WIDTH/FORCE/STATE_CODE, optional AEM_REBARS/ON_AEM_CONTACTS/ON_DOMAIN/CONVERSIONS,
+# and canonical ON_DOMAIN/energyBalance). Additive: FORMAT_VERSION stays 1.
+FORMAT_MINOR_VERSION_AEM_V4 = 4
+# WP-309: INFO/FORMAT_MINOR_VERSION 5 = minor 4 + the particle stage's RESULTS/ON_DOMAIN
+# global series (Ladruno_implementation/309_mpm_output_gaps.md §2; 232a §2.5a). Below 5 a
+# particle-only stage's ON_DOMAIN stays empty (C2-EMPTY). Additive: FORMAT_VERSION stays 1.
+FORMAT_MINOR_VERSION_MPM_GLOBALS = 5
 
 # COLUMN_MAP/LEVELS path codes (schema §7.2)
 LEVEL_ELEMENT, LEVEL_GAUSS, LEVEL_SECTION, LEVEL_FIBER, LEVEL_MATERIAL = 0, 1, 2, 3, 4
@@ -60,11 +80,23 @@ def _decode_lines(raw: Any) -> list[str]:
 
 
 class LadrunoReader:
-    """Minimal schema-v1 reader. Open with a path; use as a context manager."""
+    """Minimal schema-v1 reader. Open with a path; use as a context manager.
+
+    Opens by the reader rule (schema §7b.2, ``open_ladruno``): a killed run's file
+    opens in SWMR-read mode. ``committed_steps(stage)`` is the crash rule's T'; the
+    per-step iterators cut every result to it."""
 
     def __init__(self, path: str):
         self.path = path
-        self.f = h5py.File(path, "r")
+        self.f = open_ladruno(path)
+        self.killed = superblock_flags(path) not in (None, 0)
+
+    def committed_steps(self, stage: str) -> int | None:
+        """Schema §7b.2 crash rule for a KILLED file (superblock flags set): the steps
+        of ``stage`` every streaming result holds in DATA, TIME and STEP. None for a
+        closed file (no cut: each result is read whole) or a stage with no streaming
+        result."""
+        return committed_steps(self.f[stage]) if self.killed else None
 
     def __enter__(self) -> "LadrunoReader":
         return self
@@ -204,6 +236,28 @@ class LadrunoReader:
                 out[fam][name] = d
         return out
 
+    # -- MPM particles (WP-232a, contract 2) --
+    def particle_stages(self) -> list[str]:
+        """Stages that carry a particle group, in numeric stage-id order."""
+        out = [s for s in self.stages() if f"{s}/MODEL/PARTICLES" in self.f]
+        return sorted(out, key=_stage_id)
+
+    def particle_output(self, stage: str, field: str, k: int) -> tuple[np.ndarray, np.ndarray]:
+        """(ids [n], values [n x nComp]) of output ``k`` of ``field`` (232a §2.5)."""
+        g = self.f[f"{stage}/RESULTS/ON_PARTICLES"]
+        off = np.asarray(g["OFFSETS"][...]).reshape(-1)
+        a, b = int(off[k]), int(off[k + 1])
+        return np.asarray(g["ID"][a:b]), np.asarray(g[field]["DATA"][a:b])
+
+    # -- AEM rigid blocks / interfaces (contract 2, minor 3) --
+    def aem_stages(self) -> list[str]:
+        """Stages that carry MODEL/AEM_BLOCKS or RESULTS/ON_AEM_BLOCKS, in numeric stage-id order."""
+        out = [
+            s for s in self.stages()
+            if f"{s}/MODEL/AEM_BLOCKS" in self.f or f"{s}/RESULTS/ON_AEM_BLOCKS" in self.f
+        ]
+        return sorted(out, key=_stage_id)
+
     def section_assignments(self, stage: str) -> dict[str, dict]:
         out: dict[str, dict] = {}
         path = f"{stage}/MODEL/SECTION_ASSIGNMENTS"
@@ -288,7 +342,577 @@ def _iter_envelope_leaves(grp, prefix: str = ""):
             yield from _iter_envelope_leaves(child, f"{rel}/")
 
 
-def iter_step_slices(grp):
+# ---------------------------------------------------------------------------
+# Opening a .ladruno, and what a killed run keeps (schema §7b.2, WP-233 #1082)
+# ---------------------------------------------------------------------------
+#
+# Both writers (``recorder ladruno`` since WP-233, ``mpm output`` since WP-232c) write
+# the latest HDF5 format and keep the file in SWMR-write mode except while a layout
+# is being written. A clean close clears the superblock's consistency flags; a killed
+# run leaves them set:
+#   0x05 (WRITE_ACCESS | SWMR_WRITE): killed while SWMR was armed (almost always);
+#   0x01 (WRITE_ACCESS only): killed during a layout step (a stage opening, a KIND
+#        rewrite, a modes snapshot, an envelope created late).
+# The reader rule:
+#   1. open plainly;
+#   2. on "already open for write" / "truncated file": open with swmr=True (never
+#      h5clear first: the stored end-of-allocation lags the data), with the metadata
+#      read attempts capped (SWMR_READ_ATTEMPTS: a torn block is retried for ever else);
+#   3. if that refuses and the flags are 0x01: recover a COPY (repair_copy) and open
+#      the copy plainly. Only the stage being laid out may be torn;
+#   4. if a metadata block fails its checksum (Linux: a SIGKILL inside a write that crosses
+#      a page), recover a COPY too: repair_copy also mends that block (mend_torn_block).
+# A reader that cannot open in SWMR-read mode (e.g. h5wasm) may apply step 3's repair
+# to a copy of ANY file step 1 refuses (flags 0x05 included).
+
+#: version-2/3 superblock (8-byte offsets): flags at 11, end-of-file address at 28,
+#: lookup3 over bytes 0..43 stored at 44
+_SB_SIG = b"\x89HDF\r\n\x1a\n"
+
+
+class WriterBusyError(OSError):
+    """A LIVE writer holds a lock on the file (schema §7b.2): the open failed with
+    "unable to lock file", or (Windows) a raw read was refused. A killed process holds
+    no locks, so this is never a killed file. A reader with HDF5 file locking on (the
+    default) meets it for as long as the run is live (the recorder's guard lock). Wait,
+    or read the live file with locking OFF (h5py ``locking=False``) and ``swmr=True``, as
+    the live monitor does. Never repair or copy a file in this state."""
+
+
+def _busy(e) -> bool:
+    return isinstance(e, PermissionError) or "unable to lock file" in str(e)
+
+
+class StageLayoutKilledError(OSError):
+    """A .ladruno killed while a layout was being written (schema §7b.2, reader rule
+    step 3): both the plain and the SWMR-read open refuse it. Recover a copy with
+    ``repair_copy`` (or ``recover_ladruno``)."""
+
+
+class TornBlockError(StageLayoutKilledError):
+    """A .ladruno whose kill tore one metadata block at a page boundary (schema §7b.2,
+    reader rule step 4; Linux, #1406). The recovery is step 3's: ``repair_copy``."""
+
+
+def lookup3(data: bytes, initval: int = 0) -> int:
+    """HDF5's metadata checksum, ``H5_checksum_lookup3`` (Bob Jenkins' hashlittle)."""
+    m32 = 0xFFFFFFFF
+
+    def rot(x, k):
+        return ((x << k) | (x >> (32 - k))) & m32
+
+    n = len(data)
+    a = b = c = (0xDEADBEEF + n + initval) & m32
+    k = 0
+    while n > 12:
+        a = (a + int.from_bytes(data[k:k + 4], "little")) & m32
+        b = (b + int.from_bytes(data[k + 4:k + 8], "little")) & m32
+        c = (c + int.from_bytes(data[k + 8:k + 12], "little")) & m32
+        a = (a - c) & m32; a ^= rot(c, 4); c = (c + b) & m32
+        b = (b - a) & m32; b ^= rot(a, 6); a = (a + c) & m32
+        c = (c - b) & m32; c ^= rot(b, 8); b = (b + a) & m32
+        a = (a - c) & m32; a ^= rot(c, 16); c = (c + b) & m32
+        b = (b - a) & m32; b ^= rot(a, 19); a = (a + c) & m32
+        c = (c - b) & m32; c ^= rot(b, 4); b = (b + a) & m32
+        n -= 12
+        k += 12
+    if n == 0:
+        return c
+    tail = bytes(data[k:k + n]) + b"\0" * (12 - n)
+    a = (a + int.from_bytes(tail[0:4], "little")) & m32
+    b = (b + int.from_bytes(tail[4:8], "little")) & m32
+    c = (c + int.from_bytes(tail[8:12], "little")) & m32
+    c ^= b; c = (c - rot(b, 14)) & m32
+    a ^= c; a = (a - rot(c, 11)) & m32
+    b ^= a; b = (b - rot(a, 25)) & m32
+    c ^= b; c = (c - rot(b, 16)) & m32
+    a ^= c; a = (a - rot(c, 4)) & m32
+    b ^= a; b = (b - rot(a, 14)) & m32
+    c ^= b; c = (c - rot(b, 24)) & m32
+    return c
+
+
+def set_superblock(path, flags: int | None = None, eoa: int | None = None) -> tuple[int, int]:
+    """Rewrite a v2/v3 superblock's consistency flags and/or stored end-of-allocation,
+    and re-checksum it. Returns the (flags, eoa) it held. Refuses any other layout."""
+    with open(path, "r+b") as fh:
+        sb = bytearray(fh.read(48))
+        if bytes(sb[:8]) != _SB_SIG or sb[8] not in (2, 3) or sb[9] != 8:
+            raise ValueError(f"{path}: not a version-2/3 superblock with 8-byte offsets")
+        if lookup3(bytes(sb[:44])) != int.from_bytes(sb[44:48], "little"):
+            raise ValueError(f"{path}: superblock checksum mismatch")
+        old = (sb[11], int.from_bytes(sb[28:36], "little"))
+        if flags is not None:
+            sb[11] = flags
+        if eoa is not None:
+            sb[28:36] = int(eoa).to_bytes(8, "little")
+        sb[44:48] = lookup3(bytes(sb[:44])).to_bytes(4, "little")
+        fh.seek(0)
+        fh.write(sb)
+    return old
+
+
+def superblock_flags(path) -> int | None:
+    """The consistency flags of a v2/v3 superblock (0 after a clean close), or None
+    for any other layout (a v0 superblock from a pre-WP-233 recorder)."""
+    with open(path, "rb") as fh:
+        sb = fh.read(12)
+    return sb[11] if len(sb) == 12 and sb[:8] == _SB_SIG and sb[8] in (2, 3) else None
+
+
+#: Metadata read attempts of the SWMR-read open (WP-1342, #1342). HDF5's default is 100,
+#: sleeping 1 ns, 2 ns, 4 ns... in between: 72 minutes by attempt 42, for ever in practice.
+#: 30 attempts wait 1.1 s, plenty for a live writer to finish the block it is writing.
+SWMR_READ_ATTEMPTS = 30
+
+
+def _open_swmr_read(path) -> h5py.File:
+    """``h5py.File(path, "r", swmr=True)`` that gives up on a torn metadata block.
+
+    A SIGKILL can land inside a ``write`` that crosses a page boundary (Linux), leaving a
+    block whose checksum never matches. HDF5 retries it, because a live writer would
+    complete it; after a kill nobody will. Capped, the read raises "incorrect metadata
+    checksum after all read attempts". h5py has no setter, hence ctypes."""
+    import ctypes
+    import os
+    from pathlib import Path
+    if os.name == "nt":
+        dll = Path(h5py.__file__).with_name("hdf5.dll")      # the wheel's; else the loaded one
+        lib, name = ctypes.CDLL(str(dll) if dll.exists() else "hdf5.dll"), str(path).encode("utf-8")
+    else:
+        lib, name = ctypes.CDLL(h5py.h5.__file__), os.fsencode(path)
+    lib.H5Pset_metadata_read_attempts.argtypes = (ctypes.c_int64, ctypes.c_uint)
+    fapl = h5py.h5p.create(h5py.h5p.FILE_ACCESS)
+    fapl.set_fclose_degree(h5py.h5f.CLOSE_STRONG)            # as h5py.File sets it
+    if lib.H5Pset_metadata_read_attempts(fapl.id, SWMR_READ_ATTEMPTS) < 0:
+        raise RuntimeError("H5Pset_metadata_read_attempts failed")
+    return h5py.File(h5py.h5f.open(name, h5py.h5f.ACC_RDONLY | h5py.h5f.ACC_SWMR_READ, fapl=fapl))
+
+
+def open_ladruno(path) -> h5py.File:
+    """Open a .ladruno read-only by the reader rule (schema §7b.2), steps 1-2.
+
+    A live writer in a layout step holds the file's lock: raises ``WriterBusyError``
+    (retry later). Step 3 (flags 0x01, both opens refuse, no lock) raises
+    ``StageLayoutKilledError``; recover a copy with ``repair_copy`` /
+    ``recover_ladruno``. The file itself is never repaired here. Any other refusal
+    re-raises the plain open's error. No ``HDF5_USE_FILE_LOCKING=FALSE`` is needed after
+    a kill (measured, Windows). A metadata block torn by the kill (step 4, #1406) raises
+    ``TornBlockError`` here, not at some later read; recover a copy the same way."""
+    try:
+        return h5py.File(path, "r")
+    except OSError as e:
+        if _busy(e):
+            raise WriterBusyError(f"{path}: a live writer holds the file (a layout step); "
+                                  "open it again in a moment") from e
+        if "already open for write" not in str(e) and "truncated file" not in str(e):
+            raise
+        plain = e
+    try:
+        f = _open_swmr_read(path)
+    except OSError as e:
+        if _busy(e):
+            raise WriterBusyError(f"{path}: a live writer holds the file (a layout step); "
+                                  "open it again in a moment") from e
+        try:
+            flags = superblock_flags(path)
+        except PermissionError as e2:
+            raise WriterBusyError(f"{path}: a live writer holds the file (a layout "
+                                  "step); open it again in a moment") from e2
+        if "not already open for SWMR writing" not in str(e) or flags != 0x01:
+            raise plain from e
+        raise StageLayoutKilledError(
+            f"{path}: the run was killed while a layout was being written (superblock "
+            "flags hold WRITE_ACCESS only, which neither a plain nor an SWMR-read open "
+            "accepts); recover a copy with repair_copy(src, dst), or for a particle file "
+            "recover_particle_file(src, dst) (schema section 7b.2 / 232a section 2.5, "
+            "reader rule step 3)") from e
+    torn = _torn_object(f)
+    if torn is not None:
+        f.close()
+        raise TornBlockError(
+            f"{path}: the kill tore a metadata block of {torn} (incorrect metadata checksum); "
+            "recover a copy with repair_copy(src, dst), or for a particle file "
+            "recover_particle_file(src, dst) (schema section 7b.2 / 232a section 2.5, "
+            "reader rule step 4)")
+    return f
+
+
+def repair_copy(src, dst) -> str | None:
+    """Reader rule steps 3 and 4 (schema §7b.2) on a COPY; ``src`` is never modified.
+
+    Copy ``src`` to ``dst``; set the superblock consistency flags to 0x00; set the
+    stored end-of-allocation to max(stored EOA, file size); pad the copy with zeros up
+    to the stored EOA when the file is shorter; re-checksum the superblock. The copy
+    then opens plainly. Then mend the metadata block the kill tore, if any
+    (``mend_torn_block``; returns what it says). Works for every killed file (flags 0x05
+    too), so a reader without SWMR-read support can read any killed file through it."""
+    import shutil
+    from pathlib import Path
+    if Path(src).resolve() == Path(dst).resolve():
+        raise ValueError("repair_copy repairs a copy: dst must differ from src")
+    shutil.copyfile(src, dst)
+    size = Path(dst).stat().st_size
+    with open(dst, "rb") as fh:
+        stored_eoa = int.from_bytes(fh.read(48)[28:36], "little")
+    eoa = max(stored_eoa, size)
+    set_superblock(dst, flags=0x00, eoa=eoa)
+    if size < eoa:
+        with open(dst, "ab") as fh:
+            fh.write(b"\0" * (eoa - size))
+    return mend_torn_block(dst)
+
+
+# ---- step 4: the metadata block a SIGKILL tore (WP-1406, #1406) --------------------------
+#
+# Linux copies a buffered write page by page and checks for a fatal signal in between, so a
+# SIGKILL leaves the block being written NEW up to a page boundary (the cut) and OLD after it.
+# One thread writes, so at most one block is torn; HDF5 writes a dataset's index before its
+# header, so what the torn block points to is on disk. Every field is then its old or its new
+# value, and either is right for committed outputs (the argument per block: schema §7b.2).
+# What needs more than a new checksum is a field that is REWRITTEN and that the cut splits:
+# a length going 255 -> 256 cut after its low byte reads 0.
+
+_UNDEF = b"\xff" * 8                                      # HDF5's undefined address
+_CHECKSUM_ERROR = "incorrect metadata checksum"
+
+
+def _uint(b, at: int, n: int = 8) -> int:
+    return int.from_bytes(b[at:at + n], "little")
+
+
+def _cuts(lo: int, hi: int) -> range:
+    """Where a write of bytes [lo, hi) can have stopped: the page boundaries inside it."""
+    return range((lo // 4096 + 1) * 4096, hi, 4096)
+
+
+def _torn_object(f) -> str | None:
+    """The name of an object that fails HDF5's metadata checksum, or None. A kill can only
+    tear what was being written: the root, or the last stage. Any other failure is left to
+    the caller (a stage killed in its layout does not open)."""
+    try:
+        names = list(f)
+    except Exception as e:  # noqa: BLE001
+        return "/" if _CHECKSUM_ERROR in str(e) else None
+    stages = sorted((k for k in names if k.startswith("MODEL_STAGE[")), key=_stage_id)
+    todo = [(f, k) for k in (stages[-1:] or names)]
+    while todo:
+        grp, name = todo.pop()
+        try:
+            obj = grp[name]
+            if isinstance(obj, h5py.Group):
+                todo += [(obj, k) for k in obj]
+            elif obj.chunks:
+                obj.id.get_num_chunks()                  # reads the whole chunk index
+        except Exception as e:  # noqa: BLE001
+            if _CHECKSUM_ERROR in str(e):
+                return f"{grp.name.rstrip('/')}/{name}"
+    return None
+
+
+def _header_blocks(b, at: int):
+    """The blocks of a version-2 object header (its first chunk, then its continuations):
+    [(start, end = its checksum, message prefix size, [(id, body, size, message start)])]."""
+    flags = b[at + 5]
+    q = at + 6 + (16 if flags & 0x20 else 0) + (4 if flags & 0x10 else 0)
+    width, prefix = 1 << (flags & 3), 6 if flags & 0x04 else 4
+    todo = [(at, q + width, q + width + _uint(b, q, width))]
+    out = []
+    while todo:
+        lo, pos, end = todo.pop(0)
+        messages = []
+        while pos + prefix <= end:
+            size = _uint(b, pos + 1, 2)
+            if pos + prefix + size > end:
+                break
+            body = pos + prefix
+            messages.append((b[pos], body, size, pos))
+            if b[pos] == 0x10:                              # continuation: address, length
+                c = _uint(b, body)
+                if b[c:c + 4] == b"OCHK":
+                    todo.append((c, c + 4, c + _uint(b, body + 8) - 4))
+            pos = body + size
+        out.append((lo, end, prefix, messages))
+    return out
+
+
+def _chunked(b, messages):
+    """(where dims[0] is stored, dims, chunk dims, where the index address is stored) of a
+    dataset with an extensible-array chunk index (one unlimited axis), else None."""
+    dims = layout = None
+    for kind, at, _, _ in messages:
+        if kind == 0x01:                                    # dataspace
+            dims = at + 4, [_uint(b, at + 4 + 8 * i) for i in range(b[at + 1])]
+        elif kind == 0x08 and b[at + 1] == 2:               # layout, class chunked
+            nd, w = b[at + 3], b[at + 4]
+            if b[at + 5 + nd * w] == 4:                     # index type: extensible array
+                layout = [_uint(b, at + 5 + i * w, w) for i in range(nd - 1)], at + 11 + nd * w
+    return (*dims, *layout) if dims and layout else None
+
+
+def _index_blocks(b, hdr: int):
+    """Every block of an extensible-array chunk index: (kind, start, end = its checksum, its
+    first chunk entry, how many). An entry is an address, then with a filter size and mask."""
+    es, bits, n_inline, n_min, ptrs, page_bits = b[hdr + 6:hdr + 12]
+    yield "index header", hdr, hdr + 68, 0, 0
+    iblk = _uint(b, hdr + 60)
+    if b[iblk:iblk + 4] != b"EAIB":
+        return
+    n_direct = 2 * (ptrs - 1)                               # data blocks it points to itself
+    first_sblk = 2 * (ptrs.bit_length() - 1)
+    n_sblk = 1 + bits - (n_min.bit_length() - 1) - first_sblk
+    at = iblk + 14 + n_inline * es
+    yield "index block", iblk, at + 8 * (n_direct + n_sblk), iblk + 14, n_inline
+    off, page = (bits + 7) // 8, 1 << page_bits
+    blocks = []                                             # (address, entries, pages in use)
+    for s in range(first_sblk):
+        for _ in range(1 << (s // 2)):
+            blocks.append((_uint(b, at), n_min << ((s + 1) // 2), ()))
+            at += 8
+    for s in range(first_sblk, first_sblk + n_sblk):
+        sblk = _uint(b, at)
+        at += 8
+        if b[sblk:sblk + 4] != b"EASB":
+            continue
+        nd, ne = 1 << (s // 2), n_min << ((s + 1) // 2)
+        npg = ne // page if ne > page else 0
+        bitmap = sblk + 14 + off
+        addrs = bitmap + nd * ((npg + 7) // 8)
+        yield "index super block", sblk, addrs + 8 * nd, 0, 0
+        for d in range(nd):
+            used = [k for k in range(npg)
+                    if b[bitmap + (d * npg + k) // 8] & (0x80 >> (d * npg + k) % 8)]
+            blocks.append((_uint(b, addrs + 8 * d), ne, used))
+    for a, ne, used in blocks:
+        if b[a:a + 4] != b"EADB":
+            continue
+        e0 = a + 14 + off
+        if ne <= page:
+            yield "index data block", a, e0 + ne * es, e0, ne
+            continue
+        yield "index data block", a, e0, 0, 0
+        for k in used:
+            lo = e0 + 4 + k * (page * es + 4)
+            yield "index data block page", lo, lo + page * es, lo, page
+
+
+def _rows_at_least(f, name: str) -> int | None:
+    """A length that dataset ``name`` had reached when its header was being written, from its
+    neighbours on disk; None when it has none to tell. A particle OFFSETS entry is written
+    once its output's rows are flushed, so it vouches for all of them. A recorder result
+    grows one row per step, DATA first: only TIME or STEP can be a row behind the others."""
+    where, leaf = name.rsplit("/", 1)
+    stage = name.partition("/RESULTS/")[0]
+    try:
+        g, op = f[where], f.get(f"{stage}/RESULTS/ON_PARTICLES")
+        axes = [g[k].shape[0] for k in ("DATA", "TIME", "STEP")
+                if k != leaf and g.get(k, getclass=True) is h5py.Dataset]
+        rows = [min(axes) - (leaf in ("TIME", "STEP"))] if axes else []
+        if op is not None and "OFFSETS" in op and name != f"{op.name}/OFFSETS":
+            offsets = op["OFFSETS"]
+            if g.name.startswith(op.name) and leaf in ("ID", "DATA"):
+                return int(max(offsets[...], default=0))    # one row per particle, not output
+            rows.append(offsets.shape[0] - 1)
+        return max(rows, default=None)
+    except Exception:  # noqa: BLE001
+        return None                                         # a stage killed in its layout
+
+
+def mend_torn_block(path) -> str | None:
+    """Reader rule step 4 (schema §7b.2), IN PLACE: give the one metadata block a SIGKILL tore
+    values that are right for every committed output, and its checksum. Only for the copy
+    ``repair_copy`` makes. Returns what it mended, or None: nothing is torn, or not in a way
+    it can prove safe (the block then stays unreadable, never guessed)."""
+    import mmap
+    with h5py.File(path, "r") as f:
+        name = _torn_object(f)
+        if name is None:
+            return None
+        rows = _rows_at_least(f, name)
+        grp, leaf = name.rsplit("/", 1)
+        at = None
+        if leaf:                                            # its address, without opening it
+            parent = f[grp or "/"]
+            at = parent.id.links.get_info(leaf.encode()).u
+    with open(path, "r+b") as fh, mmap.mmap(fh.fileno(), 0) as b:
+        if at is None:
+            at = _uint(b, 36)                               # the root: from the superblock
+        if b[at:at + 5] != b"OHDR\x02":
+            return None
+        header = _header_blocks(b, at)
+        messages = [m for x in header for m in x[3]]
+        ds = _chunked(b, messages)
+        index = _uint(b, ds[3]) if ds else 0
+        blocks = [("object header", x[0], x[1], 0, 0) for x in header]
+        if ds and b[index:index + 4] == b"EAHD":
+            blocks += _index_blocks(b, index)
+        for kind, lo, end, first, n in blocks:
+            if lookup3(b[lo:end]) != _uint(b, end, 4):
+                break
+        else:
+            return None
+        cuts = _cuts(lo, end + 4)
+        # no page boundary inside: no kill did this. No old checksum: the whole block was
+        # new, an object of the stage being laid out, with nothing committed in it
+        if not cuts or _uint(b, end, 4) == 0:
+            return None
+        if kind == "index header":
+            _mend_index_header(b, lo, ds)
+        elif n and _entry_rewritten(b, cuts, first, n, b[index + 6]):
+            return None
+        elif kind == "object header" and ds:
+            k = next((c - ds[0] for c in cuts if 0 < c - ds[0] < 8), 0)
+            if b[index:index + 4] != b"EAHD" and all(ds[1][1:]):    # the first append: undo it
+                b[ds[0]:ds[0] + 8] = bytes(8)
+                b[ds[3]:ds[3] + 8] = _UNDEF
+            elif k and rows is None:
+                return None
+            elif k:
+                # the cut split the length: its k low bytes are new, so the new length is one
+                # of those that end in them. The first at or past ``rows`` is not beyond it
+                rows += (_uint(b, ds[0], k) - rows) % (1 << 8 * k)
+                b[ds[0]:ds[0] + 8] = rows.to_bytes(8, "little")
+        elif kind == "object header" and not any(m[0] == 0x01 for m in messages):
+            _, _, prefix, messages = next(x for x in header if x[0] == lo)
+            if not _mend_group_header(b, messages, end, prefix, cuts):
+                return None
+        b[end:end + 4] = lookup3(b[lo:end]).to_bytes(4, "little")
+    return f"{kind} of {name}"
+
+
+def _mend_index_header(b, lo: int, ds) -> None:
+    """Of its fields a reader uses two: the index block's address, set once, and max_idx_set,
+    rewritten: HDF5 reads any chunk past it as fill. Make it cover the rows of the dataset's
+    header, which is written after the index (so its rows are all in the index)."""
+    chunks = 1
+    for dim, chunk in zip(ds[1], ds[2]):
+        chunks *= -(-dim // chunk)
+    if chunks:
+        b[lo + 44:lo + 52] = max(_uint(b, lo + 44), chunks).to_bytes(8, "little")
+    else:                                                   # no row yet, the first chunk: undo it
+        b[lo + 44:lo + 52] = bytes(8)
+        b[lo + 60:lo + 68] = _UNDEF
+
+
+def _entry_rewritten(b, cuts, first: int, n: int, es: int) -> bool:
+    """Did the cut split a chunk entry that was already set? Entries are set once, so the one
+    being set had an unset old half and no committed row. The exception is a deflated chunk
+    rewritten while it fills (it moves): its entry holds committed rows, and is then lost."""
+    unset = _UNDEF + bytes(es - 8)
+    for cut in cuts:
+        i, k = divmod(cut - first, es)
+        nxt = first + (i + 1) * es
+        if (es > 8 and 0 <= i < n and k and b[cut:nxt] != unset[k:]
+                and (i == n - 1 or b[nxt:nxt + 8] == _UNDEF)):
+            return True
+    return False
+
+
+def _mend_group_header(b, messages, end: int, prefix: int, cuts) -> bool:
+    """A group's header is rewritten in layout steps only: a link is added in front of the NIL
+    message that fills the header, or a stage's KIND is restated. Drop a link the cut split
+    (it names what was being laid out) and restore the NIL; complete a split KIND."""
+    for kind, at, size, pos in messages:
+        if kind == 0x0C and b"KIND\0" in b[at + 8:at + 14]:
+            data = at + size - 9
+            for cut in (c for c in cuts if data < c < data + 9):
+                for v in (b"static", b"transient", b"eigen"):
+                    if v.ljust(9, b"\0").startswith(b[data:cut]):
+                        b[data:data + 9] = v.ljust(9, b"\0")
+        if kind not in (0x00, 0x06):
+            continue
+        cut = next((c for c in cuts if (pos < c < at + size if kind else pos <= c < at)), None)
+        # past the cut is the body of the old NIL, zeros (its own size when the cut is in the prefix)
+        if cut and not any(b[max(cut, pos + prefix):end]) and end - pos >= prefix:
+            b[pos:end] = b"\0" + (end - pos - prefix).to_bytes(2, "little") + bytes(end - pos - 3)
+            return True
+        target = _uint(b, at + size - 8) if cut and kind else None
+        if target is not None and b[target:target + 4] != b"OHDR":
+            return False
+    return bool(messages) and end - messages[-1][1] - messages[-1][2] < prefix
+
+
+def _streaming_results(stage_grp):
+    """Every streaming result group of a stage: a group holding a DATA *dataset* and
+    TIME / STEP (ON_NODES, ON_DOMAIN, ON_REGIONS, ON_ELEMENTS/<display>/<bucket>)."""
+    res = stage_grp.get("RESULTS")
+    if res is None:
+        return
+    for fam in ("ON_NODES", "ON_ELEMENTS", "ON_DOMAIN", "ON_REGIONS"):
+        if fam not in res:
+            continue
+        stack = [res[fam]]
+        while stack:
+            g = stack.pop()
+            for name in g:
+                item = g[name]
+                if not isinstance(item, h5py.Group):
+                    continue
+                cls = item.get("DATA", getclass=True)
+                if cls is h5py.Dataset and "STEP" in item and "TIME" in item:
+                    yield item
+                elif cls is None:              # ON_ELEMENTS/<display>: descend
+                    stack.append(item)         # (a modes result's DATA is a group)
+
+
+def committed_steps(stage_grp) -> int | None:
+    """The steps of a stage a reader may use from a KILLED file (schema §7b.2 crash
+    rule): the recorder appends one row to every streaming result of a stage at each
+    recorded step, so T' = min over them of min(len DATA, len TIME, len STEP); rows
+    past T' are ignored. A killed file can leave them ragged (DATA, TIME and STEP are
+    separate datasets, and SWMR orders only each dataset's own writes). Apply it to a
+    killed file (``superblock_flags`` not 0); a closed file is read as it is. None when
+    the stage has no streaming result (envelope or modes only)."""
+    n = None
+    for g in _streaming_results(stage_grp):
+        m = min(g["DATA"].shape[0], g["TIME"].shape[0], g["STEP"].shape[0])
+        n = m if n is None else min(n, m)
+    return n
+
+
+def stage_report(f, swmr_armed: bool | None = None) -> list[dict]:
+    """Schema §7b.2 for every MODEL_STAGE of a file opened by the reader rule, in order:
+    ``{"stage": name, "committed": T'}`` (``committed_steps``; None for a stage with no
+    streaming result), or ``{"stage": name, "torn": True, "error": msg}`` for the LAST
+    stage when it will not open or read.
+
+    That torn last stage is accepted only after step 1 (a plain open) or step 3 (the
+    repaired copy of a 0x01 file): a kill fell while the stage was being laid out, and it
+    holds no committed step. A file that needed step 2 (``swmr_armed``: flags 0x05; by
+    default ``f.swmr_mode``, the SWMR-read open) was killed with SWMR armed, after its last
+    layout completed: there every stage, the last included, must read (as 232a §2.5 for
+    the particle file). Any stage that will not open where the rule does not allow it is
+    corruption: raises ``ValueError``."""
+    if swmr_armed is None:
+        swmr_armed = bool(getattr(f, "swmr_mode", False))
+    report = []
+    names = sorted((k for k in f if k.startswith("MODEL_STAGE[")), key=_stage_id)
+    for i, name in enumerate(names):
+        try:
+            report.append({"stage": name, "committed": committed_steps(f[name])})
+        except Exception as e:  # noqa: BLE001
+            if swmr_armed:
+                raise ValueError(f"{f.filename}: {name} will not open in a file killed with "
+                                 f"SWMR armed (no layout was running): corruption ({e})") from e
+            if i < len(names) - 1:
+                raise ValueError(f"{f.filename}: {name} will not open but is not the last "
+                                 f"stage: corruption ({e})") from e
+            report.append({"stage": name, "torn": True, "error": str(e).splitlines()[0]})
+    return report
+
+
+def recover_ladruno(src, dst) -> list[dict]:
+    """Reader rule step 3 for a recorder file: ``repair_copy(src, dst)``, then the
+    ``stage_report`` of the copy."""
+    flags = superblock_flags(src)
+    repair_copy(src, dst)
+    with h5py.File(dst, "r") as f:
+        # a repaired copy of a file killed with SWMR armed (0x05, the h5wasm path) is a
+        # step-2 file: no stage may be torn
+        return stage_report(f, swmr_armed=(flags == 0x05))
+
+
+def iter_step_slices(grp, n: int | None = None):
     """Yield (step_id:int, arr2d[nIds×nComp]) for a result/bucket group, handling
     BOTH layouts transparently:
 
@@ -298,13 +922,21 @@ def iter_step_slices(grp):
       carrying a scalar STEP attribute.
 
     This lets every reader/checker diff a chunked .ladruno against a per-step
-    .mpco with one code path."""
+    .mpco with one code path.
+
+    Chunked layout: yields at most ``n`` steps (the stage's ``committed_steps``), and
+    never past the shortest of DATA / STEP / TIME (schema §7b.2 crash rule)."""
     data = grp["DATA"]
     if isinstance(data, h5py.Dataset):
         full = np.asarray(data[...])
         steps = (np.asarray(grp["STEP"][...]).reshape(-1) if "STEP" in grp
                  else np.arange(full.shape[0]))
-        for t in range(full.shape[0]):
+        T = min(full.shape[0], steps.shape[0])
+        if "TIME" in grp:
+            T = min(T, grp["TIME"].shape[0])
+        if n is not None:
+            T = min(T, n)
+        for t in range(T):
             yield int(steps[t]), np.atleast_2d(full[t])
     else:
         for sname in data:
@@ -352,7 +984,7 @@ def normalize_nodal(reader: LadrunoReader, stage: str) -> dict[tuple, float]:
         grp = base[rname]
         ids = np.asarray(grp["ID"][...]).reshape(-1)
         comps = [c for c in _attr(grp, "COMPONENTS").split(",") if c]
-        for k, arr in iter_step_slices(grp):
+        for k, arr in iter_step_slices(grp, reader.committed_steps(stage)):
             for r, tag in enumerate(ids):
                 for c, cn in enumerate(comps):
                     out[(int(tag), f"{rname}:{cn}", k)] = float(arr[r, c])
@@ -374,7 +1006,7 @@ def normalize_element(reader: LadrunoReader, stage: str) -> dict[tuple, float]:
                 continue
             cols = decode_columns(bucket["COLUMN_MAP"])
             ids = np.asarray(bucket["ID"][...]).reshape(-1)
-            for k, arr in iter_step_slices(bucket):
+            for k, arr in iter_step_slices(bucket, reader.committed_steps(stage)):
                 for r, tag in enumerate(ids):
                     for cd in cols:
                         out[
@@ -402,7 +1034,18 @@ def validate(path: str) -> list[str]:
     def err(msg: str) -> None:
         problems.append(msg)
 
-    with LadrunoReader(path) as r:
+    # WP-233: the validator checks CLOSED files. A killed run's file opens (the
+    # reader rule) and reads by the crash rule, but it is not conformant.
+    killed = ("FILE-KILLED: the superblock consistency flags are set (the writer was "
+              "killed, not closed); read it by the crash rule (schema §7b.2), do not "
+              "validate it")
+    try:
+        reader = LadrunoReader(path)
+    except StageLayoutKilledError:            # steps 3 and 4: only a repaired copy reads
+        return [killed]
+    with reader as r:
+        if r.killed:
+            err(killed)
         info = r.info()
         if info.get("GENERATOR") != GENERATOR:
             err(f"INFO/GENERATOR must be {GENERATOR!r}, got {info.get('GENERATOR')!r}")
@@ -510,9 +1153,14 @@ def validate(path: str) -> list[str]:
                             f"FIBER_MATERIALS")
 
             _validate_element_results(r, stage, err)
+            _validate_element_active(r, stage, info, err)
+            _validate_conversions(r, stage, info, err)
             _validate_nodal_results(r, stage, err)
             _validate_envelopes(r, stage, err)
             _validate_partition_reduction(r, stage, err, bool(int(info.get("PARTITIONED", 0))))
+
+        _validate_particles(r, info, ndim, err)
+        _validate_aem(r, info, ndim, err)
 
     return problems
 
@@ -680,10 +1328,14 @@ def _validate_element_results(r: LadrunoReader, stage: str, err) -> None:
     if path not in r.f:
         return
     for rname in r.f[path]:
+        if rname == "ACTIVE":
+            continue
         rgrp = r.f[path][rname]
+        if not isinstance(rgrp, h5py.Group):
+            continue
         for bname in rgrp:
             bucket = rgrp[bname]
-            if "COLUMN_MAP" not in bucket:
+            if not isinstance(bucket, h5py.Group) or "COLUMN_MAP" not in bucket:
                 continue
             num_cols = int(_attr(bucket, "NUM_COLUMNS"))
             ctx = f"{stage}/ON_ELEMENTS/{rname}/{bname}"
@@ -697,3 +1349,1420 @@ def _validate_element_results(r: LadrunoReader, stage: str, err) -> None:
                 if sm.shape[0] != ids.shape[0]:
                     err(f"{stage}/ON_ELEMENTS/{rname}/{bname}: SECTION_MAP rows "
                         f"{sm.shape[0]} != nElem {ids.shape[0]}")
+
+
+# ---------------------------------------------------------------------------
+# MPM particle group (WP-232a, contract 2) -- FORMAT_MINOR_VERSION 2
+# ---------------------------------------------------------------------------
+# The rules are Ladruno_implementation/232a_mpm_contracts.md §2; every message starts
+# with the rule's code (C2-...), so a test can name the rule it expects to fire.
+
+H5Z_ALLOWED_FILTERS = {1: "deflate", 2: "shuffle", 3: "fletcher32"}  # H5Z_FILTER_* ids
+
+PARTICLE_INDEX = ("STEP", "TIME", "OFFSETS", "ID")
+# WP-309 (C2-GLOB): the particle stage's ON_DOMAIN series -> (COMPONENTS for ndm 2 / 3, or
+# None for gridvelForce's per-gridvel labels; DIMENSION; DATA_TYPE). Each equals an engine
+# query at the output (309 §2).
+_XYZ = ("x", "y", "z")
+PARTICLE_GLOBAL_SERIES = {
+    "kineticEnergy": (lambda nd: ["KE"], "F*L", 0),
+    "momentum": (lambda nd: [f"P{a}" for a in _XYZ[:nd]], "F*t", 1),
+    "maxSpeed": (lambda nd: ["vmax"], "L/t", 0),
+    "gridvelForce": (None, "F", 1),
+    "contactCounts": (lambda nd: ["nRows", "accepted", "nPair", "nApproach", "nStick",
+                                  "nZeroNormal", "nRefused", "nSteps", "nApproach2",
+                                  "nGapOpen"], "", 0),
+    "contactImpulse": (lambda nd: ["Jn", "Jt", "JnCum", "JtCum"], "F*t", 0),
+    "contactWork": (lambda nd: ["W", "WCum"], "F*L", 0),
+}
+PARTICLE_GLOBALS_ALWAYS = ("kineticEnergy", "momentum", "maxSpeed")
+PARTICLE_GLOBALS_CONTACT = ("contactCounts", "contactImpulse", "contactWork")
+PARTICLE_FIELD_NAME = re.compile(r"^(?:[A-Z][A-Z0-9_]*|STATE_[A-Za-z0-9_]+)$")
+UUID4 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+MAX_SAFE_ID = 2**53 - 1
+
+#: reserved field -> (COMPONENTS for ndm 2, COMPONENTS for ndm 3)  (232a §2.6)
+PARTICLE_FIELDS = {
+    "POSITION": ("x,y", "x,y,z"),
+    "VELOCITY": ("Vx,Vy", "Vx,Vy,Vz"),
+    "ACCELERATION": ("Ax,Ay", "Ax,Ay,Az"),
+    "STRESS": ("sigma11,sigma22,sigma12",
+               "sigma11,sigma22,sigma33,sigma12,sigma23,sigma13"),
+    "STRESS33": ("sigma33", None),          # plane strain only; in 3D it is in STRESS
+    "STRAIN": ("eps11,eps22,gamma12", "eps11,eps22,eps33,gamma12,gamma23,gamma13"),
+    "VOLUME": ("V", "V"),
+    "GIMP_HALF_LENGTH": ("lx,ly", "lx,ly,lz"),
+    "DEFORMATION_GRADIENT": ("F11,F12,F21,F22", "F11,F12,F13,F21,F22,F23,F31,F32,F33"),
+    "PORE_PRESSURE": ("p", "p"),   # WP-232l (P12): additive, compression positive
+}
+FIELD_ATTRS = ("DISPLAY_NAME", "COMPONENTS", "TYPE", "DATA_TYPE", "PARTITION_REDUCTION")
+#: MODE -> the stage KIND it runs under (232a §2.3)
+MODE_KIND = {"explicit": "transient", "implicit": "transient", "quasi-static": "static"}
+#: the empty FE skeleton of a particle-only stage, as LadrunoRecorder writes it (WP-165 MP-8)
+EMPTY_RESULT_GROUPS = ("ON_NODES", "ON_ELEMENTS", "ON_DOMAIN", "ON_REGIONS")
+
+
+def int_attr_ok(obj, name: str, width: int = 4) -> bool:
+    """An integer attribute of the stated width (int32 unless the contract says int64)."""
+    v = np.asarray(obj.attrs[name])
+    return v.dtype.kind in "iu" and v.dtype.itemsize == width and v.size >= 1
+
+
+def _stage_id(name: str) -> int:
+    """MODEL_STAGE[<id>] -> id (stages sort numerically, schema §2a)."""
+    return int(name[name.index("[") + 1:name.index("]")])
+
+
+def _dtype_is(ds, *want: str) -> bool:
+    return any(ds.dtype == np.dtype(w) for w in want)
+
+
+def filters_of(ds) -> list[int]:
+    """HDF5 filter ids on a dataset's creation plist (empty for contiguous)."""
+    dcpl = ds.id.get_create_plist()
+    return [dcpl.get_filter(i)[0] for i in range(dcpl.get_nfilters())]
+
+
+def check_filters(ds, ctx: str, err, code: str) -> None:
+    """Only shuffle / deflate / fletcher32: what h5wasm and the fork's HDF5 both read."""
+    bad = [f for f in filters_of(ds) if f not in H5Z_ALLOWED_FILTERS]
+    if bad:
+        err(f"{code}: {ctx}: filters {bad} outside shuffle/deflate/fletcher32")
+
+
+def str_dataset(ds) -> list[str]:
+    """A string dataset, fixed- or variable-length, as a list of str."""
+    return [str(x) for x in ds.asstr()[...].reshape(-1)]
+
+
+def _validate_particles(r: LadrunoReader, info: dict, ndim: int, err) -> None:
+    for stage in r.stages():
+        has_model = f"{stage}/MODEL/PARTICLES" in r.f
+        has_res = f"{stage}/RESULTS/ON_PARTICLES" in r.f
+        if has_model != has_res:
+            err(f"C2-PAIR: {stage}: MODEL/PARTICLES and RESULTS/ON_PARTICLES must come together")
+    stages = [s for s in r.particle_stages() if f"{s}/RESULTS/ON_PARTICLES" in r.f]
+    if not stages:
+        return
+    minor = int(info.get("FORMAT_MINOR_VERSION", 0))
+    if minor < FORMAT_MINOR_VERSION_PARTICLES:
+        err(f"C2-MINOR: INFO/FORMAT_MINOR_VERSION is {minor}; a file with a particle "
+            f"group needs >= {FORMAT_MINOR_VERSION_PARTICLES}")
+    if int(info.get("PARTITIONED", 0)):
+        err("C2-PART: a partitioned part file carries a particle group (serial only)")
+    if ndim not in (2, 3):
+        err(f"C2-NDM: INFO/SPATIAL_DIM {ndim} must be 2 or 3 for particles")
+        return
+    removed: set[int] = set()      # ids that left the epoch: never seen again (C2-REUSE)
+    alive: set[int] = set()
+    epoch = None
+    for stage in stages:
+        sg = r.f[stage]
+        if "PARTICLE_EPOCH" not in sg.attrs or not int_attr_ok(sg, "PARTICLE_EPOCH"):
+            err(f"C2-EPOCH: {stage}: PARTICLE_EPOCH (int32) missing")
+            ep = epoch if epoch is not None else 0
+        else:
+            ep = int(_attr(sg, "PARTICLE_EPOCH"))
+            if ep < 0 or (epoch is not None and ep < epoch):
+                err(f"C2-EPOCH: {stage}: PARTICLE_EPOCH {ep} is negative or decreases")
+        if ep != epoch:            # `mpm reset` starts a new epoch: the id rules restart
+            alive, removed = set(), set()
+        epoch = ep
+        alive, removed = _validate_particle_stage(r, stage, ndim, err, alive, removed, minor)
+
+
+def _validate_particle_model(r, stage, ndim, err):
+    """MODEL/PARTICLES: attributes, GRID, BODIES, registry. Returns (grid lo, hi, ids)."""
+    mp = r.f[f"{stage}/MODEL/PARTICLES"]
+    ctx = f"{stage}/MODEL/PARTICLES"
+    a = {k: _attr(mp, k) for k in mp.attrs}
+
+    sid = a.get("SOURCE_SET_ID")     # optional: absent when no contract-1 file was loaded
+    if sid is not None and (not isinstance(sid, str) or not UUID4.match(sid)):
+        err(f"C2-SRC: {ctx}: SOURCE_SET_ID {sid!r} is not a canonical uuid4")
+    if "SOURCE_SET_IDS" in a:
+        try:
+            ok = isinstance(json.loads(a["SOURCE_SET_IDS"]), list)
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            err(f"C2-SRC: {ctx}: SOURCE_SET_IDS is not a JSON array")
+    if "PATTERN_TAG" not in a or not int_attr_ok(mp, "PATTERN_TAG"):
+        err(f"C2-PATTERN: {ctx}: PATTERN_TAG (int32) missing")
+    if a.get("MODE") not in MODE_KIND:
+        err(f"C2-MODE: {ctx}: MODE {a.get('MODE')!r} not explicit|implicit|quasi-static")
+    else:
+        kind = r.stage_attrs(stage).get("KIND")
+        if kind in ("transient", "static") and MODE_KIND[a["MODE"]] != kind:
+            err(f"C2-MODEKIND: {ctx}: MODE {a['MODE']} runs under KIND "
+                f"{MODE_KIND[a['MODE']]}, the stage says {kind}")
+    thk = a.get("PLANE_STRAIN_THICKNESS")
+    if ndim == 2 and (thk is None or not np.isfinite(thk) or thk <= 0):
+        err(f"C2-THK: {ctx}: PLANE_STRAIN_THICKNESS must be > 0 when SPATIAL_DIM = 2")
+    if ndim == 3 and thk is not None:
+        err(f"C2-THK: {ctx}: PLANE_STRAIN_THICKNESS present in 3D")
+    for u in ("UNIT_LENGTH", "UNIT_FORCE", "UNIT_TIME"):
+        if not isinstance(a.get(u), str) or not a[u]:
+            err(f"C2-UNIT: {ctx}: {u} missing or empty")
+
+    lo = hi = None
+    if "GRID" not in mp:
+        err(f"C2-GRID: {ctx}: GRID group missing")
+    else:
+        lo, hi = check_grid(mp["GRID"], ndim, f"{ctx}/GRID", err, "C2-GRID", bases=C2_BASES)
+
+    body_ids: set[int] = set()
+    if "BODIES" not in mp or "ID" not in mp["BODIES"] or "NAME" not in mp["BODIES"]:
+        err(f"C2-BODY: {ctx}: BODIES/ID and BODIES/NAME are required")
+    else:
+        body_ids = check_bodies(mp["BODIES"], f"{ctx}/BODIES", err, "C2-BODY")
+
+    reg_ids = np.zeros(0, dtype=np.int64)
+    want = {"ID": "<i8", "BODY_ID": "<i4", "MATERIAL_TAG": "<i4", "MASS": "<f8"}
+    missing = [k for k in want if k not in mp]
+    if missing:
+        err(f"C2-REG: {ctx}: registry datasets missing {missing}")
+        return lo, hi, reg_ids
+    for k, dt in want.items():
+        if not _dtype_is(mp[k], dt):
+            err(f"C2-REG: {ctx}/{k} dtype {mp[k].dtype} != {np.dtype(dt)}")
+    shapes = {mp[k].shape for k in want}
+    if len(shapes) != 1 or len(next(iter(shapes))) != 1:
+        err(f"C2-REG: {ctx}: registry datasets must be 1-D and of one length")
+        return lo, hi, reg_ids
+    reg_ids = np.asarray(mp["ID"][...])
+    if np.any(np.diff(reg_ids) <= 0):
+        err(f"C2-REG: {ctx}/ID not strictly increasing")
+    if reg_ids.size and (reg_ids.min() < 0 or reg_ids.max() > MAX_SAFE_ID):
+        err(f"C2-REG: {ctx}/ID outside [0, 2^53-1]")
+    if body_ids and not set(np.asarray(mp["BODY_ID"][...]).tolist()) <= body_ids:
+        err(f"C2-REG: {ctx}/BODY_ID names a body not in BODIES/ID")
+    if np.any(np.asarray(mp["MATERIAL_TAG"][...]) <= 0):
+        err(f"C2-REG: {ctx}/MATERIAL_TAG must be > 0")
+    m = np.asarray(mp["MASS"][...])
+    if np.any(~np.isfinite(m)) or np.any(m <= 0):
+        err(f"C2-REG: {ctx}/MASS must be finite and > 0")
+    return lo, hi, reg_ids
+
+
+# The allowed GRID/BASIS values per contract (WP-232i, 232a_mpm_contracts.md):
+# Contract 1 is unchanged (K2: a new value would be a FORMAT_VERSION bump);
+# Contract 2's C2-GRID was amended to add the B-spline bases, with no minor bump.
+C1_BASES = ("gimp", "linear")
+C2_BASES = ("gimp", "linear", "bspline2", "bspline3")
+
+
+def check_grid(g, ndim: int, ctx: str, err, code: str, basis_code: str | None = None,
+               bases: tuple = C1_BASES):
+    """GRID attributes (contract 1 §1.2 == contract 2 §2.4). Returns the box (lo, hi)."""
+    lo = hi = None
+    try:
+        org = np.atleast_1d(np.asarray(_attr(g, "ORIGIN"), dtype=float))
+        h = np.atleast_1d(np.asarray(_attr(g, "CELL_SIZE"), dtype=float))
+        nc = np.atleast_1d(np.asarray(_attr(g, "NUM_CELLS")))
+    except KeyError as exc:
+        err(f"{code}: {ctx}: missing attribute {exc}")
+        org = h = nc = None
+    if org is not None:
+        if not (org.shape == h.shape == nc.shape == (ndim,)):
+            err(f"{code}: {ctx}: ORIGIN/CELL_SIZE/NUM_CELLS must each be [{ndim}]")
+        elif nc.dtype.kind not in "iu":
+            err(f"{code}: {ctx}: NUM_CELLS must be integer")
+        elif not np.all(np.isfinite(org)) or not np.all(np.isfinite(h)) or np.any(h <= 0) \
+                or np.any(nc < 1):
+            err(f"{code}: {ctx}: non-finite origin, CELL_SIZE <= 0 or NUM_CELLS < 1")
+        else:
+            lo, hi = org, org + nc * h
+    if "BASIS" not in g.attrs or _attr(g, "BASIS") not in bases:
+        err(f"{basis_code or code}: {ctx}: BASIS must be {'|'.join(bases)}")
+    return lo, hi
+
+
+def check_bodies(bg, ctx: str, err, code: str) -> set[int]:
+    """BODIES/{ID int32, NAME str}: one length >= 1, unique ids, unique non-empty names."""
+    bid = bg["ID"]
+    names = str_dataset(bg["NAME"])
+    if not _dtype_is(bid, "<i4"):
+        err(f"{code}: {ctx}/ID dtype {bid.dtype} != int32")
+    vals = np.asarray(bid[...]).reshape(-1)
+    if len(vals) != len(names) or len(vals) < 1:
+        err(f"{code}: {ctx}: ID and NAME lengths differ or are empty")
+    if (len(set(vals.tolist())) != len(vals) or len(set(names)) != len(names)
+            or "" in names or np.any(vals < 0)):
+        err(f"{code}: {ctx}: ids (>= 0) and names must be unique, names non-empty")
+    return set(vals.tolist())
+
+
+def _validate_particle_stage(r, stage, ndim, err, alive, removed,
+                             minor=FORMAT_MINOR_VERSION_PARTICLES):
+    kind = r.stage_attrs(stage).get("KIND")
+    if kind not in ("transient", "static"):
+        err(f"C2-KIND: {stage}: KIND {kind!r} must be transient|static for particles")
+    lo, hi, reg_ids = _validate_particle_model(r, stage, ndim, err)
+    globals_ok = minor >= FORMAT_MINOR_VERSION_MPM_GLOBALS
+    _validate_particle_only_stage(r, stage, ndim, err, globals_ok)
+
+    op = r.f[f"{stage}/RESULTS/ON_PARTICLES"]
+    octx = f"{stage}/RESULTS/ON_PARTICLES"
+    if "PARTITION_REDUCTION" not in op.attrs or _attr(op, "PARTITION_REDUCTION") != "NONE":
+        err(f"C2-RED: {octx}: PARTITION_REDUCTION must be NONE")
+    miss = [k for k in PARTICLE_INDEX if k not in op or not isinstance(op[k], h5py.Dataset)]
+    if miss:
+        err(f"C2-AXES: {octx}: index datasets missing {miss}")
+        return alive, removed
+    for k, dt, code in (("STEP", "<i4", "C2-AXES"), ("TIME", "<f8", "C2-AXES"),
+                        ("OFFSETS", "<i8", "C2-OFF"), ("ID", "<i8", "C2-ID")):
+        ds = op[k]
+        if not _dtype_is(ds, dt):
+            err(f"{code}: {octx}/{k} dtype {ds.dtype} != {np.dtype(dt)}")
+        if ds.ndim != 1:
+            err(f"{code}: {octx}/{k} must be 1-D")
+        check_filters(ds, f"{octx}/{k}", err, "C2-FILTER")
+    steps = np.asarray(op["STEP"][...]).reshape(-1)
+    times = np.asarray(op["TIME"][...]).reshape(-1)
+    offs = np.asarray(op["OFFSETS"][...]).reshape(-1)
+    ids = np.asarray(op["ID"][...]).reshape(-1)
+    T = steps.shape[0]
+    if T < 1 or times.shape[0] != T:
+        err(f"C2-AXES: {octx}: need T >= 1 outputs, STEP and TIME of one length")
+        return alive, removed
+    if np.any(np.diff(steps) <= 0):
+        err(f"C2-AXES: {octx}/STEP not strictly increasing")
+    # TIME may restart inside a stage (`loadConst -time 0`, `setTime`), as on ON_NODES;
+    # readers key outputs by index / STEP, never by TIME.
+    if np.any(~np.isfinite(times)):
+        err(f"C2-AXES: {octx}/TIME not finite")
+    if globals_ok:
+        _validate_particle_globals(r, stage, ndim, steps, times, err)
+    if (offs.shape[0] != T + 1 or offs[0] != 0 or np.any(np.diff(offs) < 0)
+            or offs[-1] != ids.shape[0]):
+        err(f"C2-OFF: {octx}/OFFSETS must be [T+1], start at 0, never decrease, end at len(ID)")
+        return alive, removed
+    S = ids.shape[0]
+    reg_set = set(reg_ids.tolist())
+    for k in range(T):
+        out = ids[offs[k]:offs[k + 1]]
+        if np.any(np.diff(out) <= 0):
+            err(f"C2-ID: {octx}: output {k} ids not strictly increasing (repeated or unsorted)")
+        cur = set(out.tolist())
+        if not cur <= reg_set:
+            err(f"C2-ID: {octx}: output {k} has ids not in the registry {sorted(cur - reg_set)[:5]}")
+        back = cur & removed
+        if back:
+            err(f"C2-REUSE: {octx}: output {k} reuses removed ids {sorted(back)[:5]}")
+        removed |= alive - cur
+        alive = cur
+
+    if "POSITION" not in op:
+        err(f"C2-POS: {octx}: POSITION is required")
+    for name in op:
+        if name in PARTICLE_INDEX:
+            continue
+        _validate_particle_field(op[name], name, f"{octx}/{name}", ndim, S, lo, hi, err)
+    return alive, removed
+
+
+def _validate_particle_only_stage(r, stage, ndim, err, globals_ok=False) -> None:
+    """C2-EMPTY (232a §2.3): a particle stage with no FE nodes is written exactly as
+    LadrunoRecorder writes an empty stage (LadrunoRecorder.cpp, writeModel + the WP-165
+    MP-8 branch of writeModelNodes): EMPTY_PARTITION = 1, NODES/ID int32 [0 x 1],
+    NODES/COORDINATES float64 [0 x ndm], an empty MODEL/ELEMENTS, and empty
+    RESULTS/ON_NODES, ON_ELEMENTS, ON_DOMAIN, ON_REGIONS. Today's readers skip it as an
+    empty stage. A stage with nodes must not claim EMPTY_PARTITION. WP-309: at minor >= 5
+    ON_DOMAIN may hold the global series (C2-GLOB checks them)."""
+    sg = r.f[stage]
+    nodes = r.f.get(f"{stage}/MODEL/NODES")
+    if nodes is None or "ID" not in nodes or "COORDINATES" not in nodes:
+        err(f"C2-EMPTY: {stage}: MODEL/NODES/ID and COORDINATES are required")
+        return
+    n = nodes["ID"].shape[0] if nodes["ID"].ndim else 0
+    empty = "EMPTY_PARTITION" in sg.attrs and int(_attr(sg, "EMPTY_PARTITION")) == 1
+    if n > 0:
+        if empty:
+            err(f"C2-EMPTY: {stage}: EMPTY_PARTITION = 1 on a stage with {n} nodes")
+        return
+    probs = []
+    if not empty:
+        probs.append("EMPTY_PARTITION = 1 missing")
+    if nodes["ID"].shape != (0, 1) or nodes["ID"].dtype != np.dtype("<i4"):
+        probs.append(f"NODES/ID {nodes['ID'].dtype} {nodes['ID'].shape} != int32 (0, 1)")
+    if nodes["COORDINATES"].shape != (0, ndim):
+        probs.append(f"NODES/COORDINATES {nodes['COORDINATES'].shape} != (0, {ndim})")
+    el = r.f.get(f"{stage}/MODEL/ELEMENTS")
+    if el is None or len(el):
+        probs.append("MODEL/ELEMENTS missing or not empty")
+    for g in EMPTY_RESULT_GROUPS:
+        grp = r.f.get(f"{stage}/RESULTS/{g}")
+        if g == "ON_DOMAIN" and globals_ok and grp is not None:
+            continue
+        if grp is None or len(grp):
+            probs.append(f"RESULTS/{g} missing or not empty")
+    if probs:
+        err(f"C2-EMPTY: {stage}: particle-only stage is not the recorder's empty stage: "
+            + "; ".join(probs))
+
+
+def _validate_particle_globals(r, stage, ndim, steps, times, err) -> None:
+    """C2-GLOB (WP-309, minor >= 5): RESULTS/ON_DOMAIN/<series> of a particle stage, the
+    recorder's ON_DOMAIN layout (schema §7.0 / §7.1): result-group attrs, ID int32 [[0]],
+    DATA float64 [T x 1 x nComp] finite, STEP int32 / TIME float64 equal to ON_PARTICLES's.
+    The three summary series are required; the contact series come together. In a
+    particle-only stage every ON_DOMAIN member is a series of the catalogue."""
+    path = f"{stage}/RESULTS/ON_DOMAIN"
+    od = r.f.get(path)
+    if od is None:
+        err(f"C2-GLOB: {path} missing")
+        return
+    nodes = r.f.get(f"{stage}/MODEL/NODES/ID")
+    particle_only = nodes is None or nodes.shape[0] == 0
+    T = steps.shape[0]
+    for name in PARTICLE_GLOBALS_ALWAYS:
+        if name not in od:
+            err(f"C2-GLOB: {path}/{name} missing (required at minor >= {FORMAT_MINOR_VERSION_MPM_GLOBALS})")
+    have_contact = [n for n in PARTICLE_GLOBALS_CONTACT if n in od]
+    if have_contact and len(have_contact) != len(PARTICLE_GLOBALS_CONTACT):
+        err(f"C2-GLOB: {path}: the contact series come together, found only {have_contact}")
+    for name in od:
+        ctx = f"{path}/{name}"
+        if name not in PARTICLE_GLOBAL_SERIES:
+            if particle_only:
+                err(f"C2-GLOB: {ctx}: not a particle-stage global series")
+            continue
+        g = od[name]
+        if not isinstance(g, h5py.Group):
+            err(f"C2-GLOB: {ctx}: must be a group")
+            continue
+        comps_of, dim, dtype_code = PARTICLE_GLOBAL_SERIES[name]
+        miss = [k for k in ("DISPLAY_NAME", "COMPONENTS", "TYPE", "DATA_TYPE", "PARTITION_REDUCTION")
+                if k not in g.attrs]
+        if miss:
+            err(f"C2-GLOB: {ctx}: attributes missing {miss}")
+            continue
+        if not str(_attr(g, "DISPLAY_NAME")):
+            err(f"C2-GLOB: {ctx}: DISPLAY_NAME is empty")
+        if _attr(g, "PARTITION_REDUCTION") != "NONE":
+            err(f"C2-GLOB: {ctx}: PARTITION_REDUCTION must be NONE")
+        if int(_attr(g, "TYPE")) != 0 or int(_attr(g, "DATA_TYPE")) != dtype_code:
+            err(f"C2-GLOB: {ctx}: TYPE must be 0 and DATA_TYPE {dtype_code}")
+        got_dim = str(_attr(g, "DIMENSION")) if "DIMENSION" in g.attrs else ""
+        if got_dim != dim:
+            err(f"C2-GLOB: {ctx}: DIMENSION {got_dim!r} != {dim!r}")
+        comps = str(_attr(g, "COMPONENTS")).split(",")
+        if any(not c for c in comps) or len(set(comps)) != len(comps):
+            err(f"C2-GLOB: {ctx}: COMPONENTS {comps!r} has an empty or repeated label")
+        if comps_of is not None:
+            if comps != comps_of(ndim):
+                err(f"C2-GLOB: {ctx}: COMPONENTS {comps!r} != {comps_of(ndim)!r}")
+        else:                       # gridvelForce: <label>.F<axis> per gridvel, axes in order
+            want = [f".F{a}" for a in _XYZ[:ndim]]
+            if len(comps) % ndim or any(
+                    not comps[i].endswith(want[i % ndim])
+                    or comps[i][:-3] != comps[i - i % ndim][:-3] for i in range(len(comps))):
+                err(f"C2-GLOB: {ctx}: COMPONENTS {comps!r} must be <name>.F{'/'.join(_XYZ[:ndim])} per gridvel")
+        miss = [k for k in ("ID", "DATA", "STEP", "TIME") if k not in g or not isinstance(g[k], h5py.Dataset)]
+        if miss:
+            err(f"C2-GLOB: {ctx}: datasets missing {miss}")
+            continue
+        for k in ("ID", "DATA", "STEP", "TIME"):
+            check_filters(g[k], f"{ctx}/{k}", err, "C2-FILTER")
+        if not _dtype_is(g["ID"], "<i4") or g["ID"].shape != (1, 1) or int(g["ID"][0, 0]) != 0:
+            err(f"C2-GLOB: {ctx}/ID must be int32 [[0]]")
+        d = g["DATA"]
+        if not _dtype_is(d, "<f8") or d.shape != (T, 1, len(comps)):
+            err(f"C2-GLOB: {ctx}/DATA must be float64 ({T}, 1, {len(comps)}), got {d.dtype} {d.shape}")
+        elif d.size and not np.all(np.isfinite(d[...])):
+            err(f"C2-GLOB: {ctx}/DATA has non-finite values")
+        gs = np.asarray(g["STEP"][...]).reshape(-1)
+        gt = np.asarray(g["TIME"][...]).reshape(-1)
+        if not _dtype_is(g["STEP"], "<i4") or not np.array_equal(gs, steps):
+            err(f"C2-GLOB: {ctx}/STEP must be int32 and equal ON_PARTICLES/STEP")
+        if not _dtype_is(g["TIME"], "<f8") or not np.array_equal(gt, times):
+            err(f"C2-GLOB: {ctx}/TIME must be float64 and equal ON_PARTICLES/TIME")
+
+
+def _validate_particle_field(item, name, fctx, ndim, S, lo, hi, err) -> None:
+    if not isinstance(item, h5py.Group):
+        err(f"C2-UNKNOWN: {fctx}: unexpected dataset in ON_PARTICLES")
+        return
+    if not PARTICLE_FIELD_NAME.match(name):
+        err(f"C2-NAME: {fctx}: field name breaks the naming rule")
+    fa = {k: _attr(item, k) for k in item.attrs}
+    lacking = [k for k in FIELD_ATTRS if k not in fa]
+    if lacking:
+        err(f"C2-ATTR: {fctx}: attributes missing {lacking}")
+    if fa.get("PARTITION_REDUCTION", "NONE") != "NONE":
+        err(f"C2-RED: {fctx}: PARTITION_REDUCTION must be NONE")
+    raw = str(fa.get("COMPONENTS", ""))
+    comps = raw.split(",") if raw else []
+    if not comps or "" in comps or len(set(comps)) != len(comps):
+        err(f"C2-COMP: {fctx}: COMPONENTS {raw!r} has no, an empty or a repeated label")
+    if name in PARTICLE_FIELDS:
+        expect = PARTICLE_FIELDS[name][ndim - 2]
+        if expect is None:
+            err(f"C2-CAT: {fctx}: {name} is a plane-strain field; in 3D it is part of STRESS")
+        elif ",".join(comps) != expect:
+            err(f"C2-CAT: {fctx}: COMPONENTS {','.join(comps)!r} != {expect!r}")
+    if "DATA" not in item or not isinstance(item["DATA"], h5py.Dataset):
+        err(f"C2-DATA: {fctx}: DATA dataset missing")
+        return
+    data = item["DATA"]
+    check_filters(data, f"{fctx}/DATA", err, "C2-FILTER")
+    if name == "POSITION":
+        if not _dtype_is(data, "<f8"):
+            err(f"C2-DTYPE: {fctx}/DATA dtype {data.dtype}: POSITION is float64 only")
+    elif not _dtype_is(data, "<f8", "<f4"):
+        err(f"C2-DTYPE: {fctx}/DATA dtype {data.dtype} not float64|float32")
+    if data.ndim != 2 or data.shape[0] != S:
+        err(f"C2-DATA: {fctx}/DATA shape {data.shape} is not [S={S}, nComp]")
+        return
+    if data.shape[1] != len(comps):
+        err(f"C2-COMP: {fctx}: {len(comps)} COMPONENTS for {data.shape[1]} DATA columns")
+        return
+    vals = np.asarray(data[...])
+    # NaN is allowed only in STATE_* (the material does not answer the token)
+    bad = np.isinf(vals) if name.startswith("STATE_") else ~np.isfinite(vals)
+    if np.any(bad):
+        err(f"C2-FINITE: {fctx}/DATA has non-finite values")
+    if name == "POSITION" and lo is not None and vals.shape[1] == ndim:
+        tol = 1e-9 * float(np.max(hi - lo))
+        if np.any(vals < lo - tol) or np.any(vals > hi + tol):
+            err(f"C2-POS: {fctx}: a position lies outside the grid box")
+
+
+# ---------------------------------------------------------------------------
+# AEM rigid-block / interface groups (contract 2) -- FORMAT_MINOR_VERSION 3 & 4
+# ---------------------------------------------------------------------------
+
+H5Z_FILTER_DEFLATE = 1
+H5Z_FILTER_SHUFFLE = 2
+MAX_INT32_ID = 2**31 - 1
+
+
+def _minor_int(info: dict) -> int | None:
+    raw = info.get("FORMAT_MINOR_VERSION")
+    if raw is None or isinstance(raw, bool) or not isinstance(raw, (int, np.integer)):
+        return None
+    return int(raw)
+
+
+def _check_required_active_compression(ds: h5py.Dataset, ctx: str, err, code: str) -> None:
+    """Round 13 X2: dense ACTIVE masks MUST carry both shuffle (2) and deflate (1)."""
+    check_filters(ds, ctx, err, "C2-AEM-FILTER")
+    if ds.size == 0:
+        return
+    fids = set(filters_of(ds))
+    if H5Z_FILTER_SHUFFLE not in fids or H5Z_FILTER_DEFLATE not in fids:
+        err(f"{code}: {ctx} must use shuffle + deflate compression (got filters {sorted(fids)})")
+
+
+def _stage_element_tags(r: LadrunoReader, stage: str) -> set[int]:
+    """All FE element tags present in MODEL/ELEMENTS/* of ``stage``."""
+    tags: set[int] = set()
+    for g in r.element_groups(stage).values():
+        if g["layout"] == "csr":
+            tags.update(int(x) for x in np.asarray(g["ids"]).reshape(-1))
+        else:
+            conn = np.asarray(g["connectivity"])
+            if conn.ndim == 2 and conn.shape[0] > 0:
+                tags.update(int(x) for x in conn[:, 0].reshape(-1))
+    return tags
+
+
+def _validate_element_active(r: LadrunoReader, stage: str, info: dict, err) -> None:
+    """RESULTS/ON_ELEMENTS/ACTIVE (minor >= 4, C2-ELEM-ACTIVE, Round 13 X2)."""
+    path = f"{stage}/RESULTS/ON_ELEMENTS/ACTIVE"
+    if path not in r.f:
+        return
+    minor = _minor_int(info)
+    if minor is None or minor < FORMAT_MINOR_VERSION_AEM_V4:
+        err(f"C2-AEM-MINOR: {path} requires INFO/FORMAT_MINOR_VERSION >= {FORMAT_MINOR_VERSION_AEM_V4}, "
+            f"got {info.get('FORMAT_MINOR_VERSION')!r}")
+    ag = r.f[path]
+    if not isinstance(ag, h5py.Group):
+        err(f"C2-ELEM-ACTIVE: {path} must be a group")
+        return
+
+    fe_tags = _stage_element_tags(r, stage)
+    empty_part = "EMPTY_PARTITION" in r.f[stage].attrs and int(_attr(r.f[stage], "EMPTY_PARTITION")) == 1
+    if empty_part or not fe_tags:
+        err(f"C2-ELEM-ACTIVE: {path} is forbidden when MODEL/ELEMENTS is empty or EMPTY_PARTITION=1")
+        return
+
+    if "PARTITION_REDUCTION" not in ag.attrs or _attr(ag, "PARTITION_REDUCTION") != "NONE":
+        err(f"C2-ELEM-ACTIVE: {path}: PARTITION_REDUCTION must be NONE")
+
+    req = ("ID", "STEP", "TIME", "DATA")
+    missing = [k for k in req if k not in ag or not isinstance(ag[k], h5py.Dataset)]
+    if missing:
+        err(f"C2-ELEM-ACTIVE: {path}: missing datasets {missing}")
+        return
+
+    for name in ("ID", "STEP", "TIME"):
+        check_filters(ag[name], f"{path}/{name}", err, "C2-AEM-FILTER")
+
+    ds_id = ag["ID"]
+    if not _dtype_is(ds_id, "<i4") or ds_id.ndim != 1:
+        err(f"C2-ELEM-ACTIVE: {path}/ID must be 1-D int32, got {ds_id.dtype} {ds_id.shape}")
+        return
+    eids = np.asarray(ds_id[...])
+    ne = int(eids.shape[0])
+    if ne >= 2 and np.any(np.diff(eids) <= 0):
+        err(f"C2-ELEM-ACTIVE: {path}/ID not strictly increasing")
+    if set(int(x) for x in eids.tolist()) != fe_tags:
+        err(f"C2-ELEM-ACTIVE: {path}/ID must match MODEL/ELEMENTS tags exactly "
+            f"(got {ne}, model has {len(fe_tags)})")
+
+    ds_step = ag["STEP"]
+    if not _dtype_is(ds_step, "<i4") or ds_step.ndim != 1:
+        err(f"C2-ELEM-ACTIVE: {path}/STEP must be 1-D int32, got {ds_step.dtype} {ds_step.shape}")
+        return
+    steps = np.asarray(ds_step[...])
+    T = int(steps.shape[0])
+    if T < 1:
+        err(f"C2-ELEM-ACTIVE: {path}/STEP must hold T >= 1 outputs")
+        return
+    if np.any(np.diff(steps) <= 0):
+        err(f"C2-ELEM-ACTIVE: {path}/STEP not strictly increasing")
+
+    ds_time = ag["TIME"]
+    if not _dtype_is(ds_time, "<f8") or ds_time.shape != (T,):
+        err(f"C2-ELEM-ACTIVE: {path}/TIME must be float64 ({T},), got {ds_time.dtype} {ds_time.shape}")
+    elif not np.all(np.isfinite(ds_time[...])):
+        err(f"C2-ELEM-ACTIVE: {path}/TIME has non-finite values")
+
+    ds_data = ag["DATA"]
+    _check_required_active_compression(ds_data, f"{path}/DATA", err, "C2-ELEM-ACTIVE")
+    if not _dtype_is(ds_data, "<u1") or ds_data.shape != (T, ne):
+        err(f"C2-ELEM-ACTIVE: {path}/DATA must be uint8 ({T}, {ne}), got {ds_data.dtype} {ds_data.shape}")
+    elif ds_data.size > 0:
+        av = np.asarray(ds_data[...])
+        if not np.all((av == 0) | (av == 1)):
+            err(f"C2-ELEM-ACTIVE: {path}/DATA values must be in {{0, 1}}")
+
+
+def _validate_conversions(r: LadrunoReader, stage: str, info: dict, err) -> None:
+    """Reserved Stage-2 RESULTS/ON_DOMAIN/CONVERSIONS CSR event log (minor >= 4, C2-CONV)."""
+    path = f"{stage}/RESULTS/ON_DOMAIN/CONVERSIONS"
+    if path not in r.f:
+        return
+    minor = _minor_int(info)
+    if minor is None or minor < FORMAT_MINOR_VERSION_AEM_V4:
+        err(f"C2-AEM-MINOR: {path} requires INFO/FORMAT_MINOR_VERSION >= {FORMAT_MINOR_VERSION_AEM_V4}, "
+            f"got {info.get('FORMAT_MINOR_VERSION')!r}")
+    cg = r.f[path]
+    if not isinstance(cg, h5py.Group):
+        err(f"C2-CONV: {path} must be a group")
+        return
+    if "PARTITION_REDUCTION" not in cg.attrs or _attr(cg, "PARTITION_REDUCTION") != "NONE":
+        err(f"C2-CONV: {path}: PARTITION_REDUCTION must be NONE")
+
+    req = (
+        "EVENT_STEP", "EVENT_TIME", "DIRECTION",
+        "FE_OFFSETS", "FE_ELEMENT_IDS",
+        "BLOCK_OFFSETS", "BLOCK_IDS",
+        "IFACE_OFFSETS", "IFACE_IDS",
+        "ENERGY_DELTA",
+    )
+    missing = [k for k in req if k not in cg or not isinstance(cg[k], h5py.Dataset)]
+    if missing:
+        err(f"C2-CONV: {path}: missing datasets {missing}")
+        return
+    for name in req:
+        check_filters(cg[name], f"{path}/{name}", err, "C2-AEM-FILTER")
+
+    ds_es = cg["EVENT_STEP"]
+    if not _dtype_is(ds_es, "<i4") or ds_es.ndim != 1:
+        err(f"C2-CONV: {path}/EVENT_STEP must be 1-D int32")
+        return
+    es = np.asarray(ds_es[...])
+    E = int(es.shape[0])
+    if E >= 2 and np.any(np.diff(es) < 0):
+        err(f"C2-CONV: {path}/EVENT_STEP must be non-decreasing")
+
+    ds_et = cg["EVENT_TIME"]
+    if not _dtype_is(ds_et, "<f8") or ds_et.shape != (E,):
+        err(f"C2-CONV: {path}/EVENT_TIME must be float64 ({E},)")
+    elif E > 0 and not np.all(np.isfinite(ds_et[...])):
+        err(f"C2-CONV: {path}/EVENT_TIME has non-finite values")
+
+    ds_dir = cg["DIRECTION"]
+    if not _dtype_is(ds_dir, "<u1") or ds_dir.shape != (E,):
+        err(f"C2-CONV: {path}/DIRECTION must be uint8 ({E},)")
+    elif E > 0 and not np.all(np.asarray(ds_dir[...]) == 0):
+        err(f"C2-CONV: {path}/DIRECTION values must be in {{0}} (FE_TO_AEM)")
+
+    ds_ed = cg["ENERGY_DELTA"]
+    if not _dtype_is(ds_ed, "<f8") or ds_ed.shape != (E,):
+        err(f"C2-CONV: {path}/ENERGY_DELTA must be float64 ({E},)")
+    elif E > 0 and not np.all(np.isfinite(ds_ed[...])):
+        err(f"C2-CONV: {path}/ENERGY_DELTA has non-finite values")
+
+    fe_tags = _stage_element_tags(r, stage)
+    blk_tags = (
+        set(int(x) for x in np.asarray(r.f[f"{stage}/MODEL/AEM_BLOCKS/ID"][...]).reshape(-1))
+        if f"{stage}/MODEL/AEM_BLOCKS/ID" in r.f else set()
+    )
+    ifc_tags = (
+        set(int(x) for x in np.asarray(r.f[f"{stage}/MODEL/AEM_INTERFACES/ID"][...]).reshape(-1))
+        if f"{stage}/MODEL/AEM_INTERFACES/ID" in r.f else set()
+    )
+
+    for off_name, id_name, valid_set in (
+        ("FE_OFFSETS", "FE_ELEMENT_IDS", fe_tags),
+        ("BLOCK_OFFSETS", "BLOCK_IDS", blk_tags),
+        ("IFACE_OFFSETS", "IFACE_IDS", ifc_tags),
+    ):
+        ds_off = cg[off_name]
+        ds_ids = cg[id_name]
+        if not _dtype_is(ds_off, "<i8") or ds_off.shape != (E + 1,):
+            err(f"C2-CONV: {path}/{off_name} must be int64 ({E + 1},)")
+            continue
+        if not _dtype_is(ds_ids, "<i4") or ds_ids.ndim != 1:
+            err(f"C2-CONV: {path}/{id_name} must be 1-D int32")
+            continue
+        ov = np.asarray(ds_off[...])
+        iv = np.asarray(ds_ids[...])
+        if ov[0] != 0 or np.any(np.diff(ov) < 0) or ov[-1] != iv.shape[0]:
+            err(f"C2-CONV: {path}/{off_name} invalid CSR offsets for {id_name}")
+        elif iv.size > 0:
+            bad = set(int(x) for x in iv.tolist()) - valid_set
+            if bad:
+                err(f"C2-CONV: {path}/{id_name} references unknown tags {sorted(bad)[:5]}")
+
+
+def _check_aem_group_filters(grp: h5py.Group, prefix: str, err) -> None:
+    """Every dataset under MODEL/AEM_* or RESULTS/ON_AEM_* must use h5wasm-safe filters."""
+    def visit(name, obj):
+        if isinstance(obj, h5py.Dataset):
+            check_filters(obj, f"{prefix}/{name}", err, "C2-AEM-FILTER")
+
+    grp.visititems(visit)
+
+
+def _has_minor4_aem_artifacts(r: LadrunoReader, stage: str) -> bool:
+    if f"{stage}/MODEL/AEM_REBARS" in r.f or f"{stage}/RESULTS/ON_AEM_REBARS" in r.f:
+        return True
+    if f"{stage}/RESULTS/ON_AEM_CONTACTS" in r.f:
+        return True
+    if f"{stage}/RESULTS/ON_AEM_BLOCKS/ACTIVE" in r.f:
+        return True
+    for k in ("CRACK_WIDTH", "FORCE", "STATE_CODE"):
+        if f"{stage}/RESULTS/ON_AEM_INTERFACES/{k}" in r.f:
+            return True
+    return False
+
+
+def _validate_aem(r: LadrunoReader, info: dict, ndim: int, err) -> None:
+    stages = r.aem_stages()
+    # Also check orphan MODEL/AEM_INTERFACES or MODEL/AEM_REBARS on stages without AEM_BLOCKS
+    any_aem = bool(stages)
+    for stage in r.stages():
+        for p in (
+            f"{stage}/MODEL/AEM_INTERFACES", f"{stage}/RESULTS/ON_AEM_INTERFACES",
+            f"{stage}/MODEL/AEM_REBARS", f"{stage}/RESULTS/ON_AEM_REBARS",
+            f"{stage}/RESULTS/ON_AEM_CONTACTS",
+        ):
+            if p in r.f:
+                any_aem = True
+    if not any_aem:
+        return
+
+    minor = _minor_int(info)
+    if minor is None or minor < FORMAT_MINOR_VERSION_AEM:
+        err(f"C2-AEM-MINOR: INFO/FORMAT_MINOR_VERSION is {info.get('FORMAT_MINOR_VERSION')!r}; "
+            f"a file with AEM groups needs int >= {FORMAT_MINOR_VERSION_AEM}")
+        minor_eff = 0
+    else:
+        minor_eff = minor
+
+    for stage in r.stages():
+        if _has_minor4_aem_artifacts(r, stage) and minor_eff < FORMAT_MINOR_VERSION_AEM_V4:
+            err(f"C2-AEM-MINOR: {stage}: minor-4 AEM groups/datasets require "
+                f"INFO/FORMAT_MINOR_VERSION >= {FORMAT_MINOR_VERSION_AEM_V4}, got {minor_eff}")
+
+        has_mb = f"{stage}/MODEL/AEM_BLOCKS" in r.f
+        has_rb = f"{stage}/RESULTS/ON_AEM_BLOCKS" in r.f
+        if has_mb != has_rb:
+            err(f"C2-AEM-PAIR: {stage}: MODEL/AEM_BLOCKS and RESULTS/ON_AEM_BLOCKS "
+                "must come together")
+        has_mi = f"{stage}/MODEL/AEM_INTERFACES" in r.f
+        has_ri = f"{stage}/RESULTS/ON_AEM_INTERFACES" in r.f
+        if has_mi != has_ri:
+            err(f"C2-AEM-PAIR: {stage}: MODEL/AEM_INTERFACES and RESULTS/ON_AEM_INTERFACES "
+                "must come together")
+        if (has_mi or has_ri) and not has_mb:
+            err(f"C2-AEM-PAIR: {stage}: AEM_INTERFACES present without AEM_BLOCKS")
+        has_mr = f"{stage}/MODEL/AEM_REBARS" in r.f
+        has_rr = f"{stage}/RESULTS/ON_AEM_REBARS" in r.f
+        if has_mr != has_rr:
+            err(f"C2-AEM-PAIR: {stage}: MODEL/AEM_REBARS and RESULTS/ON_AEM_REBARS "
+                "must come together")
+        if (has_mr or has_rr) and not has_mi:
+            err(f"C2-AEM-PAIR: {stage}: AEM_REBARS present without AEM_INTERFACES")
+
+        model_grp = r.f.get(f"{stage}/MODEL")
+        if isinstance(model_grp, h5py.Group):
+            for name in model_grp:
+                if name.startswith("AEM_") and isinstance(model_grp[name], h5py.Group):
+                    _check_aem_group_filters(model_grp[name], f"{stage}/MODEL/{name}", err)
+        res_grp = r.f.get(f"{stage}/RESULTS")
+        if isinstance(res_grp, h5py.Group):
+            for name in res_grp:
+                if name.startswith("ON_AEM_") and isinstance(res_grp[name], h5py.Group):
+                    _check_aem_group_filters(res_grp[name], f"{stage}/RESULTS/{name}", err)
+
+    if ndim not in (2, 3):
+        err(f"C2-AEM-MODEL: INFO/SPATIAL_DIM {ndim} must be 2 or 3 for AEM")
+        return
+
+    for stage in stages:
+        kind = r.stage_attrs(stage).get("KIND", "transient")
+        node_ids = np.asarray(r.f[f"{stage}/MODEL/NODES/ID"][...]).reshape(-1) if f"{stage}/MODEL/NODES/ID" in r.f else np.zeros((0,), dtype="<i4")
+        nb = None
+        block_ids: set[int] = set()
+        if f"{stage}/MODEL/AEM_BLOCKS" in r.f:
+            nb, block_ids = _validate_aem_blocks_model(
+                r.f[f"{stage}/MODEL/AEM_BLOCKS"], f"{stage}/MODEL/AEM_BLOCKS",
+                ndim, minor_eff, kind, node_ids, err
+            )
+        ni = None
+        if f"{stage}/MODEL/AEM_INTERFACES" in r.f:
+            ni = _validate_aem_interfaces_model(
+                r.f[f"{stage}/MODEL/AEM_INTERFACES"], f"{stage}/MODEL/AEM_INTERFACES",
+                ndim, minor_eff, nb, err
+            )
+        nr = None
+        if f"{stage}/MODEL/AEM_REBARS" in r.f:
+            nr = _validate_aem_rebars_model(
+                r.f[f"{stage}/MODEL/AEM_REBARS"], f"{stage}/MODEL/AEM_REBARS",
+                ndim, ni, err
+            )
+        t_blocks = None
+        b_steps = None
+        b_times = None
+        act_contacts = None
+        if f"{stage}/RESULTS/ON_AEM_BLOCKS" in r.f:
+            t_blocks, b_steps, b_times, act_contacts = _validate_aem_blocks_results(
+                r.f[f"{stage}/RESULTS/ON_AEM_BLOCKS"], f"{stage}/RESULTS/ON_AEM_BLOCKS",
+                ndim, minor_eff, nb, err
+            )
+        if f"{stage}/RESULTS/ON_AEM_INTERFACES" in r.f:
+            _validate_aem_interfaces_results(
+                r.f[f"{stage}/RESULTS/ON_AEM_INTERFACES"], f"{stage}/RESULTS/ON_AEM_INTERFACES",
+                ndim, minor_eff, ni, t_blocks, err
+            )
+        if f"{stage}/RESULTS/ON_AEM_REBARS" in r.f:
+            _validate_aem_rebars_results(
+                r.f[f"{stage}/RESULTS/ON_AEM_REBARS"], f"{stage}/RESULTS/ON_AEM_REBARS",
+                nr, t_blocks, b_steps, err
+            )
+        if f"{stage}/RESULTS/ON_AEM_CONTACTS" in r.f:
+            _validate_aem_contacts_results(
+                r.f[f"{stage}/RESULTS/ON_AEM_CONTACTS"], f"{stage}/RESULTS/ON_AEM_CONTACTS",
+                ndim, t_blocks, b_steps, act_contacts, block_ids, err
+            )
+        if minor_eff >= FORMAT_MINOR_VERSION_AEM_V4:
+            _validate_aem_domain_energy(r, stage, kind, t_blocks, b_steps, err)
+
+
+def _validate_aem_blocks_model(
+    mb: h5py.Group, ctx: str, ndim: int, minor: int, kind: str, node_ids: np.ndarray, err
+) -> tuple[int | None, set[int]]:
+    req = ["ID", "CENTROID0", "MASS", "INERTIA", "VERTEX_OFFSETS", "LOCAL_VERTICES"]
+    if ndim == 2:
+        req.append("THICKNESS")
+    missing = [k for k in req if k not in mb or not isinstance(mb[k], h5py.Dataset)]
+    if missing:
+        err(f"C2-AEM-MODEL: {ctx}: missing datasets {missing}")
+        return None, set()
+
+    v4 = minor >= FORMAT_MINOR_VERSION_AEM_V4
+    id_code = "C2-AEM-ID" if v4 else "C2-AEM-MODEL"
+    want_id_dt = "<i4" if v4 else "<i8"
+    max_id = MAX_INT32_ID if v4 else MAX_SAFE_ID
+
+    ds_id = mb["ID"]
+    if not _dtype_is(ds_id, want_id_dt) or ds_id.ndim != 1:
+        err(f"{id_code}: {ctx}/ID must be 1-D {np.dtype(want_id_dt)}, got {ds_id.dtype} {ds_id.shape}")
+        return None, set()
+    ids = np.asarray(ds_id[...])
+    nb = int(ids.shape[0])
+    if nb < 1:
+        err(f"C2-AEM-MODEL: {ctx}/ID must hold >= 1 block, got {nb}")
+        return None, set()
+    if np.any(np.diff(ids) <= 0):
+        err(f"{id_code}: {ctx}/ID not strictly increasing")
+    if ids.min() < 0 or ids.max() > max_id:
+        err(f"{id_code}: {ctx}/ID outside [0, {max_id}]")
+    block_id_set = set(int(x) for x in ids.tolist())
+
+    if v4:
+        if node_ids.size > 0:
+            node_set = set(int(x) for x in node_ids.tolist())
+            missing_nodes = block_id_set - node_set
+            if missing_nodes:
+                err(f"C2-AEM-NODETAG: {ctx}/ID contains block tags absent from MODEL/NODES/ID: "
+                    f"{sorted(missing_nodes)[:5]}")
+        attrs = {k: _attr(mb, k) for k in mb.attrs}
+        for u in ("UNIT_LENGTH", "UNIT_FORCE", "UNIT_TIME"):
+            if not isinstance(attrs.get(u), str) or not attrs[u]:
+                err(f"C2-AEM-UNIT: {ctx}: required attribute {u} missing or empty")
+        if "UNIT_SYSTEM" in attrs and (not isinstance(attrs["UNIT_SYSTEM"], str) or not attrs["UNIT_SYSTEM"]):
+            err(f"C2-AEM-UNIT: {ctx}: UNIT_SYSTEM is empty")
+        if "SOURCE_SET_ID" in attrs:
+            sid = attrs["SOURCE_SET_ID"]
+            if not isinstance(sid, str) or not UUID4.match(sid):
+                err(f"C2-AEM-SRC: {ctx}: SOURCE_SET_ID {sid!r} is not a canonical uuid4")
+        gsrc = attrs.get("GEOMETRY_SOURCE")
+        if gsrc not in ("contract1", "synthesized"):
+            err(f"C2-AEM-GEOM: {ctx}: GEOMETRY_SOURCE must be 'contract1' or 'synthesized', got {gsrc!r}")
+        elif ndim == 3 and gsrc != "contract1":
+            err(f"C2-AEM-GEOM: {ctx}: 3D minor-4 AEM blocks require GEOMETRY_SOURCE='contract1', got {gsrc!r}")
+
+    c0 = mb["CENTROID0"]
+    if not _dtype_is(c0, "<f8") or c0.shape != (nb, ndim):
+        err(f"C2-AEM-MODEL: {ctx}/CENTROID0 must be float64 ({nb}, {ndim}), "
+            f"got {c0.dtype} {c0.shape}")
+    elif not np.all(np.isfinite(c0[...])):
+        err(f"C2-AEM-MODEL: {ctx}/CENTROID0 has non-finite values")
+
+    allow_zero_mass = v4 and kind == "static"
+    mass = mb["MASS"]
+    if not _dtype_is(mass, "<f8") or mass.shape != (nb,):
+        err(f"C2-AEM-MODEL: {ctx}/MASS must be float64 ({nb},), got {mass.dtype} {mass.shape}")
+    else:
+        mv = np.asarray(mass[...])
+        bad_m = np.any(mv < 0) if allow_zero_mass else np.any(mv <= 0)
+        if not np.all(np.isfinite(mv)) or bad_m:
+            op = ">= 0" if allow_zero_mass else "> 0"
+            err(f"C2-AEM-MODEL: {ctx}/MASS must be finite and {op}")
+
+    inertia = mb["INERTIA"]
+    want_i = (nb,) if ndim == 2 else (nb, 3)
+    if not _dtype_is(inertia, "<f8") or inertia.shape != want_i:
+        err(f"C2-AEM-MODEL: {ctx}/INERTIA must be float64 {want_i}, "
+            f"got {inertia.dtype} {inertia.shape}")
+    else:
+        iv = np.asarray(inertia[...])
+        bad_i = np.any(iv < 0) if allow_zero_mass else np.any(iv <= 0)
+        if not np.all(np.isfinite(iv)) or bad_i:
+            op = ">= 0" if allow_zero_mass else "> 0"
+            err(f"C2-AEM-MODEL: {ctx}/INERTIA must be finite and {op}")
+
+    if ndim == 2:
+        thk = mb["THICKNESS"]
+        if not _dtype_is(thk, "<f8") or thk.shape != (nb,):
+            err(f"C2-AEM-MODEL: {ctx}/THICKNESS must be float64 ({nb},), "
+                f"got {thk.dtype} {thk.shape}")
+        else:
+            tv = np.asarray(thk[...])
+            if not np.all(np.isfinite(tv)) or np.any(tv <= 0):
+                err(f"C2-AEM-MODEL: {ctx}/THICKNESS must be finite and > 0")
+
+    lverts = mb["LOCAL_VERTICES"]
+    n_verts = None
+    if not _dtype_is(lverts, "<f8") or lverts.ndim != 2 or lverts.shape[1] != ndim:
+        err(f"C2-AEM-MODEL: {ctx}/LOCAL_VERTICES must be float64 [nVerts, {ndim}], "
+            f"got {lverts.dtype} {lverts.shape}")
+    else:
+        n_verts = int(lverts.shape[0])
+        if not np.all(np.isfinite(lverts[...])):
+            err(f"C2-AEM-MODEL: {ctx}/LOCAL_VERTICES has non-finite values")
+
+    voff = mb["VERTEX_OFFSETS"]
+    if not _dtype_is(voff, "<i8") or voff.shape != (nb + 1,):
+        err(f"C2-AEM-MODEL: {ctx}/VERTEX_OFFSETS must be int64 ({nb + 1},), "
+            f"got {voff.dtype} {voff.shape}")
+    else:
+        ov = np.asarray(voff[...])
+        diffs = np.diff(ov)
+        if (
+            ov[0] != 0
+            or np.any(diffs < 0)
+            or np.any(diffs < 3)
+            or (n_verts is not None and ov[-1] != n_verts)
+        ):
+            err(f"C2-AEM-MODEL: {ctx}/VERTEX_OFFSETS must start at 0, be non-decreasing "
+                f"with >= 3 verts/block, and end at len(LOCAL_VERTICES)={n_verts}")
+
+    return nb, block_id_set
+
+
+def _validate_aem_interfaces_model(
+    mi: h5py.Group, ctx: str, ndim: int, minor: int, nb: int | None, err
+) -> int | None:
+    req = ["ID", "BLOCK_PAIRS", "NUM_SPRINGS"]
+    if ndim == 2:
+        req.append("FACE_SEGMENTS")
+    missing = [k for k in req if k not in mi or not isinstance(mi[k], h5py.Dataset)]
+    if missing:
+        err(f"C2-AEM-MODEL: {ctx}: missing datasets {missing}")
+        return None
+
+    v4 = minor >= FORMAT_MINOR_VERSION_AEM_V4
+    id_code = "C2-AEM-ID" if v4 else "C2-AEM-MODEL"
+    want_dt = "<i4" if v4 else "<i8"
+    max_id = MAX_INT32_ID if v4 else MAX_SAFE_ID
+
+    ds_id = mi["ID"]
+    if not _dtype_is(ds_id, want_dt) or ds_id.ndim != 1:
+        err(f"{id_code}: {ctx}/ID must be 1-D {np.dtype(want_dt)}, got {ds_id.dtype} {ds_id.shape}")
+        return None
+    iids = np.asarray(ds_id[...])
+    ni = int(iids.shape[0])
+    if ni >= 2 and np.any(np.diff(iids) <= 0):
+        err(f"{id_code}: {ctx}/ID not strictly increasing")
+    if ni >= 1 and (iids.min() < 0 or iids.max() > max_id):
+        err(f"{id_code}: {ctx}/ID outside [0, {max_id}]")
+
+    bp = mi["BLOCK_PAIRS"]
+    if not _dtype_is(bp, want_dt) or bp.shape != (ni, 2):
+        err(f"{id_code}: {ctx}/BLOCK_PAIRS must be {np.dtype(want_dt)} ({ni}, 2), got {bp.dtype} {bp.shape}")
+    elif ni > 0 and nb is not None:
+        bpv = np.asarray(bp[...])
+        if np.any(bpv < 0) or np.any(bpv >= nb) or np.any(bpv[:, 0] == bpv[:, 1]):
+            err(f"{id_code}: {ctx}/BLOCK_PAIRS must satisfy 0 <= b < {nb} and bi != bj")
+
+    if ndim == 2:
+        fs = mi["FACE_SEGMENTS"]
+        if not _dtype_is(fs, "<f8") or fs.shape != (ni, 4):
+            err(f"C2-AEM-MODEL: {ctx}/FACE_SEGMENTS must be float64 ({ni}, 4), "
+                f"got {fs.dtype} {fs.shape}")
+        elif ni > 0 and not np.all(np.isfinite(fs[...])):
+            err(f"C2-AEM-MODEL: {ctx}/FACE_SEGMENTS has non-finite values")
+    elif ndim == 3 and "FACE_QUADS" in mi:
+        fq = mi["FACE_QUADS"]
+        if not isinstance(fq, h5py.Dataset) or not _dtype_is(fq, "<f8") or fq.shape != (ni, 12):
+            err(f"C2-AEM-MODEL: {ctx}/FACE_QUADS must be float64 ({ni}, 12), "
+                f"got {getattr(fq, 'dtype', None)} {getattr(fq, 'shape', None)}")
+        elif ni > 0 and not np.all(np.isfinite(fq[...])):
+            err(f"C2-AEM-MODEL: {ctx}/FACE_QUADS has non-finite values")
+
+    ns = mi["NUM_SPRINGS"]
+    if not _dtype_is(ns, "<i4") or ns.shape != (ni,):
+        err(f"C2-AEM-MODEL: {ctx}/NUM_SPRINGS must be int32 ({ni},), got {ns.dtype} {ns.shape}")
+    elif ni > 0 and np.any(np.asarray(ns[...]) < 1):
+        err(f"C2-AEM-MODEL: {ctx}/NUM_SPRINGS must be >= 1")
+
+    return ni
+
+
+def _validate_aem_rebars_model(
+    mr: h5py.Group, ctx: str, ndim: int, ni: int | None, err
+) -> int | None:
+    req = ("ID", "IFACE_INDEX", "ANCHOR0", "AXIS0", "AREA")
+    missing = [k for k in req if k not in mr or not isinstance(mr[k], h5py.Dataset)]
+    if missing:
+        err(f"C2-AEM-REBAR: {ctx}: missing datasets {missing}")
+        return None
+    ds_id = mr["ID"]
+    if not _dtype_is(ds_id, "<i4") or ds_id.ndim != 1:
+        err(f"C2-AEM-REBAR: {ctx}/ID must be 1-D int32")
+        return None
+    rids = np.asarray(ds_id[...])
+    nr = int(rids.shape[0])
+    if nr < 1:
+        err(f"C2-AEM-REBAR: {ctx}/ID must hold >= 1 rebar when group is present")
+        return None
+    if nr >= 2 and np.any(np.diff(rids) <= 0):
+        err(f"C2-AEM-REBAR: {ctx}/ID not strictly increasing")
+    if rids.min() < 0 or rids.max() > MAX_INT32_ID:
+        err(f"C2-AEM-REBAR: {ctx}/ID outside [0, {MAX_INT32_ID}]")
+
+    ds_idx = mr["IFACE_INDEX"]
+    if not _dtype_is(ds_idx, "<i4") or ds_idx.shape != (nr,):
+        err(f"C2-AEM-REBAR: {ctx}/IFACE_INDEX must be int32 ({nr},)")
+    elif ni is not None:
+        iv = np.asarray(ds_idx[...])
+        if np.any(iv < 0) or np.any(iv >= ni):
+            err(f"C2-AEM-REBAR: {ctx}/IFACE_INDEX out of [0, {ni})")
+
+    ds_anc = mr["ANCHOR0"]
+    if not _dtype_is(ds_anc, "<f8") or ds_anc.shape != (nr, ndim):
+        err(f"C2-AEM-REBAR: {ctx}/ANCHOR0 must be float64 ({nr}, {ndim})")
+    elif not np.all(np.isfinite(ds_anc[...])):
+        err(f"C2-AEM-REBAR: {ctx}/ANCHOR0 has non-finite values")
+
+    ds_ax = mr["AXIS0"]
+    if not _dtype_is(ds_ax, "<f8") or ds_ax.shape != (nr, ndim):
+        err(f"C2-AEM-REBAR: {ctx}/AXIS0 must be float64 ({nr}, {ndim})")
+    else:
+        axv = np.asarray(ds_ax[...])
+        if not np.all(np.isfinite(axv)):
+            err(f"C2-AEM-REBAR: {ctx}/AXIS0 has non-finite values")
+        else:
+            norms = np.linalg.norm(axv, axis=1)
+            if np.any(np.abs(norms - 1.0) > 1.0e-5):
+                err(f"C2-AEM-REBAR: {ctx}/AXIS0 must be unit vectors (|norm - 1| <= 1e-5)")
+
+    ds_area = mr["AREA"]
+    if not _dtype_is(ds_area, "<f8") or ds_area.shape != (nr,):
+        err(f"C2-AEM-REBAR: {ctx}/AREA must be float64 ({nr},)")
+    else:
+        av = np.asarray(ds_area[...])
+        if not np.all(np.isfinite(av)) or np.any(av <= 0.0):
+            err(f"C2-AEM-REBAR: {ctx}/AREA must be finite and > 0")
+
+    return nr
+
+
+def _validate_aem_blocks_results(
+    rb: h5py.Group, ctx: str, ndim: int, minor: int, nb: int | None, err
+) -> tuple[int | None, np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+    if "PARTITION_REDUCTION" not in rb.attrs or _attr(rb, "PARTITION_REDUCTION") != "NONE":
+        err(f"C2-AEM-RED: {ctx}: PARTITION_REDUCTION must be NONE")
+
+    v4 = minor >= FORMAT_MINOR_VERSION_AEM_V4
+    req = ["STEP", "TIME", "DISPLACEMENT", "VELOCITY", "ACTIVE_CONTACTS"]
+    if not v4:
+        req.append("ENERGY")
+    missing = [k for k in req if k not in rb or not isinstance(rb[k], h5py.Dataset)]
+    if missing:
+        err(f"C2-AEM-RES: {ctx}: missing datasets {missing}")
+        return None, None, None, None
+
+    ds_step = rb["STEP"]
+    if not _dtype_is(ds_step, "<i4") or ds_step.ndim != 1:
+        err(f"C2-AEM-RES: {ctx}/STEP must be 1-D int32, got {ds_step.dtype} {ds_step.shape}")
+        return None, None, None, None
+    steps = np.asarray(ds_step[...])
+    T = int(steps.shape[0])
+    if T < 1:
+        err(f"C2-AEM-RES: {ctx}/STEP must hold T >= 1 outputs")
+        return None, None, None, None
+    if np.any(np.diff(steps) <= 0):
+        err(f"C2-AEM-RES: {ctx}/STEP not strictly increasing")
+
+    ds_time = rb["TIME"]
+    times = None
+    if not _dtype_is(ds_time, "<f8") or ds_time.shape != (T,):
+        err(f"C2-AEM-RES: {ctx}/TIME must be float64 ({T},), got {ds_time.dtype} {ds_time.shape}")
+    else:
+        times = np.asarray(ds_time[...])
+        if not np.all(np.isfinite(times)):
+            err(f"C2-AEM-RES: {ctx}/TIME has non-finite values")
+
+    ndof = 3 if ndim == 2 else 6
+    for name in ("DISPLACEMENT", "VELOCITY"):
+        ds = rb[name]
+        shape_ok = (
+            ds.shape == (T, nb, ndof) if nb is not None
+            else (ds.ndim == 3 and ds.shape[0] == T and ds.shape[2] == ndof)
+        )
+        if not _dtype_is(ds, "<f8") or not shape_ok:
+            want = (T, nb, ndof) if nb is not None else (T, "nb", ndof)
+            err(f"C2-AEM-RES: {ctx}/{name} must be float64 {want}, got {ds.dtype} {ds.shape}")
+        elif not np.all(np.isfinite(ds[...])):
+            err(f"C2-AEM-RES: {ctx}/{name} has non-finite values")
+        raw_comp = str(_attr(ds, "COMPONENTS")) if "COMPONENTS" in ds.attrs else ""
+        comps = raw_comp.split(",") if raw_comp else []
+        if len(comps) != ndof or "" in comps or len(set(comps)) != len(comps):
+            err(f"C2-AEM-RES: {ctx}/{name}: COMPONENTS {raw_comp!r} must name {ndof} "
+                "unique non-empty components")
+
+    if "ENERGY" in rb:
+        if v4:
+            err(f"C2-AEM-ENERGY: {ctx}/ENERGY is forbidden in minor >= 4 (use RESULTS/ON_DOMAIN/energyBalance)")
+        else:
+            ds_en = rb["ENERGY"]
+            if not isinstance(ds_en, h5py.Dataset) or not _dtype_is(ds_en, "<f8") or ds_en.shape != (T, 4):
+                err(f"C2-AEM-RES: {ctx}/ENERGY must be float64 ({T}, 4), "
+                    f"got {getattr(ds_en, 'dtype', None)} {getattr(ds_en, 'shape', None)}")
+            elif not np.all(np.isfinite(ds_en[...])):
+                err(f"C2-AEM-RES: {ctx}/ENERGY has non-finite values")
+
+    if "ENERGY_BALANCE" in rb:
+        if v4:
+            err(f"C2-AEM-ENERGY: {ctx}/ENERGY_BALANCE is forbidden in minor >= 4 (use RESULTS/ON_DOMAIN/energyBalance)")
+        else:
+            ds_eb = rb["ENERGY_BALANCE"]
+            if not isinstance(ds_eb, h5py.Dataset) or not _dtype_is(ds_eb, "<f8") or ds_eb.shape != (T, 4):
+                err(f"C2-AEM-RES: {ctx}/ENERGY_BALANCE must be float64 ({T}, 4), "
+                    f"got {getattr(ds_eb, 'dtype', None)} {getattr(ds_eb, 'shape', None)}")
+            elif not np.all(np.isfinite(ds_eb[...])):
+                err(f"C2-AEM-RES: {ctx}/ENERGY_BALANCE has non-finite values")
+
+    ds_ac = rb["ACTIVE_CONTACTS"]
+    act_contacts = None
+    if not _dtype_is(ds_ac, "<i4") or ds_ac.shape != (T,):
+        err(f"C2-AEM-RES: {ctx}/ACTIVE_CONTACTS must be int32 ({T},), "
+            f"got {ds_ac.dtype} {ds_ac.shape}")
+    else:
+        act_contacts = np.asarray(ds_ac[...])
+        if np.any(act_contacts < 0):
+            err(f"C2-AEM-RES: {ctx}/ACTIVE_CONTACTS must be >= 0")
+
+    if v4:
+        if "ACTIVE" not in rb or not isinstance(rb["ACTIVE"], h5py.Dataset):
+            err(f"C2-AEM-ACTIVE: {ctx}/ACTIVE missing (required in minor >= 4)")
+        else:
+            ds_act = rb["ACTIVE"]
+            _check_required_active_compression(ds_act, f"{ctx}/ACTIVE", err, "C2-AEM-ACTIVE")
+            act_ok = (
+                ds_act.shape == (T, nb) if nb is not None
+                else (ds_act.ndim == 2 and ds_act.shape[0] == T)
+            )
+            if not _dtype_is(ds_act, "<u1") or not act_ok:
+                want = (T, nb) if nb is not None else (T, "nb")
+                err(f"C2-AEM-ACTIVE: {ctx}/ACTIVE must be uint8 {want}, got {ds_act.dtype} {ds_act.shape}")
+            elif ds_act.size > 0:
+                av = np.asarray(ds_act[...])
+                if not np.all((av == 0) | (av == 1)):
+                    err(f"C2-AEM-ACTIVE: {ctx}/ACTIVE values must be in {{0, 1}}")
+
+    return T, steps, times, act_contacts
+
+
+def _validate_aem_interfaces_results(
+    ri: h5py.Group, ctx: str, ndim: int, minor: int, ni: int | None, t_blocks: int | None, err
+) -> None:
+    if "PARTITION_REDUCTION" not in ri.attrs or _attr(ri, "PARTITION_REDUCTION") != "NONE":
+        err(f"C2-AEM-RED: {ctx}: PARTITION_REDUCTION must be NONE")
+
+    req = ("STEP", "TIME", "DAMAGE", "SEPARATED")
+    missing = [k for k in req if k not in ri or not isinstance(ri[k], h5py.Dataset)]
+    if missing:
+        err(f"C2-AEM-RES: {ctx}: missing datasets {missing}")
+        return
+
+    ds_step = ri["STEP"]
+    if not _dtype_is(ds_step, "<i4") or ds_step.ndim != 1:
+        err(f"C2-AEM-RES: {ctx}/STEP must be 1-D int32, got {ds_step.dtype} {ds_step.shape}")
+        return
+    steps = np.asarray(ds_step[...])
+    T = int(steps.shape[0])
+    if T < 1:
+        err(f"C2-AEM-RES: {ctx}/STEP must hold T >= 1 outputs")
+        return
+    if np.any(np.diff(steps) <= 0):
+        err(f"C2-AEM-RES: {ctx}/STEP not strictly increasing")
+    if t_blocks is not None and T != t_blocks:
+        err(f"C2-AEM-RES: {ctx}/STEP len {T} != ON_AEM_BLOCKS T={t_blocks}")
+
+    ds_time = ri["TIME"]
+    if not _dtype_is(ds_time, "<f8") or ds_time.shape != (T,):
+        err(f"C2-AEM-RES: {ctx}/TIME must be float64 ({T},), got {ds_time.dtype} {ds_time.shape}")
+    elif not np.all(np.isfinite(ds_time[...])):
+        err(f"C2-AEM-RES: {ctx}/TIME has non-finite values")
+
+    ds_dmg = ri["DAMAGE"]
+    dmg_ok = (
+        ds_dmg.shape == (T, ni) if ni is not None
+        else (ds_dmg.ndim == 2 and ds_dmg.shape[0] == T)
+    )
+    if not _dtype_is(ds_dmg, "<f8") or not dmg_ok:
+        want = (T, ni) if ni is not None else (T, "ni")
+        err(f"C2-AEM-RES: {ctx}/DAMAGE must be float64 {want}, got {ds_dmg.dtype} {ds_dmg.shape}")
+    elif ds_dmg.size > 0:
+        dv = np.asarray(ds_dmg[...])
+        if not np.all(np.isfinite(dv)) or np.any(dv < 0.0) or np.any(dv > 1.0):
+            err(f"C2-AEM-RES: {ctx}/DAMAGE must be finite and in [0, 1]")
+
+    ds_sep = ri["SEPARATED"]
+    sep_arr = None
+    sep_ok = (
+        ds_sep.shape == (T, ni) if ni is not None
+        else (ds_sep.ndim == 2 and ds_sep.shape[0] == T)
+    )
+    if not _dtype_is(ds_sep, "<u1") or not sep_ok:
+        want = (T, ni) if ni is not None else (T, "ni")
+        err(f"C2-AEM-RES: {ctx}/SEPARATED must be uint8 {want}, got {ds_sep.dtype} {ds_sep.shape}")
+    elif ds_sep.size > 0:
+        sep_arr = np.asarray(ds_sep[...])
+        if not np.all((sep_arr == 0) | (sep_arr == 1)):
+            err(f"C2-AEM-RES: {ctx}/SEPARATED values must be in {{0, 1}}")
+
+    if minor >= FORMAT_MINOR_VERSION_AEM_V4:
+        for k in ("CRACK_WIDTH", "FORCE", "STATE_CODE"):
+            if k not in ri or not isinstance(ri[k], h5py.Dataset):
+                err(f"C2-AEM-IFACE-DIAG: {ctx}/{k} missing (required in minor >= 4)")
+        if "CRACK_WIDTH" in ri and isinstance(ri["CRACK_WIDTH"], h5py.Dataset):
+            ds_cw = ri["CRACK_WIDTH"]
+            cw_ok = (ds_cw.shape == (T, ni)) if ni is not None else (ds_cw.ndim == 2 and ds_cw.shape[0] == T)
+            if not _dtype_is(ds_cw, "<f8") or not cw_ok:
+                err(f"C2-AEM-IFACE-DIAG: {ctx}/CRACK_WIDTH bad dtype/shape {ds_cw.dtype} {ds_cw.shape}")
+            elif ds_cw.size > 0:
+                cw = np.asarray(ds_cw[...])
+                if not np.all(np.isfinite(cw)) or np.any(cw < 0.0):
+                    err(f"C2-AEM-IFACE-DIAG: {ctx}/CRACK_WIDTH must be finite and >= 0")
+        if "FORCE" in ri and isinstance(ri["FORCE"], h5py.Dataset):
+            ds_f = ri["FORCE"]
+            nf = 3 if ndim == 2 else 6
+            want_comp = "N,V,M" if ndim == 2 else "N,V1,V2,T,M1,M2"
+            f_ok = (ds_f.shape == (T, ni, nf)) if ni is not None else (ds_f.ndim == 3 and ds_f.shape[0] == T and ds_f.shape[2] == nf)
+            if not _dtype_is(ds_f, "<f8") or not f_ok:
+                err(f"C2-AEM-IFACE-DIAG: {ctx}/FORCE bad dtype/shape {ds_f.dtype} {ds_f.shape}")
+            elif ds_f.size > 0 and not np.all(np.isfinite(ds_f[...])):
+                err(f"C2-AEM-IFACE-DIAG: {ctx}/FORCE has non-finite values")
+            got_comp = str(_attr(ds_f, "COMPONENTS")) if "COMPONENTS" in ds_f.attrs else ""
+            if got_comp != want_comp:
+                err(f"C2-AEM-IFACE-DIAG: {ctx}/FORCE COMPONENTS {got_comp!r} != {want_comp!r}")
+        if "STATE_CODE" in ri and isinstance(ri["STATE_CODE"], h5py.Dataset):
+            ds_sc = ri["STATE_CODE"]
+            sc_ok = (ds_sc.shape == (T, ni)) if ni is not None else (ds_sc.ndim == 2 and ds_sc.shape[0] == T)
+            if not _dtype_is(ds_sc, "<u1") or not sc_ok:
+                err(f"C2-AEM-IFACE-DIAG: {ctx}/STATE_CODE bad dtype/shape {ds_sc.dtype} {ds_sc.shape}")
+            elif ds_sc.size > 0:
+                sc = np.asarray(ds_sc[...])
+                if np.any(sc > 4):
+                    err(f"C2-AEM-STATE: {ctx}/STATE_CODE values must be in 0..4")
+                elif sep_arr is not None and sc.shape == sep_arr.shape:
+                    if not np.array_equal(sc == 4, sep_arr == 1):
+                        err(f"C2-AEM-STATE: {ctx}: (STATE_CODE == 4) must match (SEPARATED == 1)")
+
+
+def _validate_aem_rebars_results(
+    rr: h5py.Group, ctx: str, nr: int | None, t_blocks: int | None, b_steps: np.ndarray | None, err
+) -> None:
+    if "PARTITION_REDUCTION" not in rr.attrs or _attr(rr, "PARTITION_REDUCTION") != "NONE":
+        err(f"C2-AEM-REBAR: {ctx}: PARTITION_REDUCTION must be NONE")
+    req = ("STEP", "TIME", "STRAIN", "STRESS", "STATE_CODE")
+    missing = [k for k in req if k not in rr or not isinstance(rr[k], h5py.Dataset)]
+    if missing:
+        err(f"C2-AEM-REBAR: {ctx}: missing datasets {missing}")
+        return
+    ds_step = rr["STEP"]
+    if not _dtype_is(ds_step, "<i4") or ds_step.ndim != 1:
+        err(f"C2-AEM-REBAR: {ctx}/STEP must be 1-D int32")
+        return
+    steps = np.asarray(ds_step[...])
+    T = int(steps.shape[0])
+    if T < 1 or np.any(np.diff(steps) <= 0):
+        err(f"C2-AEM-REBAR: {ctx}/STEP must have T >= 1 strictly increasing entries")
+    if t_blocks is not None and T != t_blocks:
+        err(f"C2-AEM-REBAR: {ctx}/STEP len {T} != ON_AEM_BLOCKS T={t_blocks}")
+    elif b_steps is not None and b_steps.shape == steps.shape and not np.array_equal(steps, b_steps):
+        err(f"C2-AEM-REBAR: {ctx}/STEP values differ from ON_AEM_BLOCKS/STEP")
+
+    ds_time = rr["TIME"]
+    if not _dtype_is(ds_time, "<f8") or ds_time.shape != (T,) or not np.all(np.isfinite(ds_time[...])):
+        err(f"C2-AEM-REBAR: {ctx}/TIME must be finite float64 ({T},)")
+
+    for name in ("STRAIN", "STRESS"):
+        ds = rr[name]
+        ok_shape = (ds.shape == (T, nr)) if nr is not None else (ds.ndim == 2 and ds.shape[0] == T)
+        if not _dtype_is(ds, "<f8") or not ok_shape:
+            err(f"C2-AEM-REBAR: {ctx}/{name} bad dtype/shape {ds.dtype} {ds.shape}")
+        elif ds.size > 0 and not np.all(np.isfinite(ds[...])):
+            err(f"C2-AEM-REBAR: {ctx}/{name} has non-finite values")
+
+    ds_sc = rr["STATE_CODE"]
+    ok_sc = (ds_sc.shape == (T, nr)) if nr is not None else (ds_sc.ndim == 2 and ds_sc.shape[0] == T)
+    if not _dtype_is(ds_sc, "<u1") or not ok_sc:
+        err(f"C2-AEM-REBAR: {ctx}/STATE_CODE bad dtype/shape {ds_sc.dtype} {ds_sc.shape}")
+    elif ds_sc.size > 0 and np.any(np.asarray(ds_sc[...]) > 2):
+        err(f"C2-AEM-REBAR: {ctx}/STATE_CODE values must be in {{0, 1, 2}}")
+
+
+def _validate_aem_contacts_results(
+    rc: h5py.Group, ctx: str, ndim: int, t_blocks: int | None,
+    b_steps: np.ndarray | None, act_contacts: np.ndarray | None,
+    block_ids: set[int], err,
+) -> None:
+    if "PARTITION_REDUCTION" not in rc.attrs or _attr(rc, "PARTITION_REDUCTION") != "NONE":
+        err(f"C2-AEM-CONTACTS: {ctx}: PARTITION_REDUCTION must be NONE")
+    req = ("STEP", "TIME", "OFFSETS", "POINTS", "FORCE", "PAIR_IDS")
+    missing = [k for k in req if k not in rc or not isinstance(rc[k], h5py.Dataset)]
+    if missing:
+        err(f"C2-AEM-CONTACTS: {ctx}: missing datasets {missing}")
+        return
+    ds_step = rc["STEP"]
+    if not _dtype_is(ds_step, "<i4") or ds_step.ndim != 1:
+        err(f"C2-AEM-CONTACTS: {ctx}/STEP must be 1-D int32")
+        return
+    steps = np.asarray(ds_step[...])
+    T = int(steps.shape[0])
+    if T < 1 or np.any(np.diff(steps) <= 0):
+        err(f"C2-AEM-CONTACTS: {ctx}/STEP must have T >= 1 strictly increasing entries")
+    if t_blocks is not None and T != t_blocks:
+        err(f"C2-AEM-CONTACTS: {ctx}/STEP len {T} != ON_AEM_BLOCKS T={t_blocks}")
+    elif b_steps is not None and b_steps.shape == steps.shape and not np.array_equal(steps, b_steps):
+        err(f"C2-AEM-CONTACTS: {ctx}/STEP values differ from ON_AEM_BLOCKS/STEP")
+
+    ds_time = rc["TIME"]
+    if not _dtype_is(ds_time, "<f8") or ds_time.shape != (T,) or not np.all(np.isfinite(ds_time[...])):
+        err(f"C2-AEM-CONTACTS: {ctx}/TIME must be finite float64 ({T},)")
+
+    ds_off = rc["OFFSETS"]
+    if not _dtype_is(ds_off, "<i8") or ds_off.shape != (T + 1,):
+        err(f"C2-AEM-CONTACTS: {ctx}/OFFSETS must be int64 ({T + 1},)")
+        return
+    ov = np.asarray(ds_off[...])
+    diffs = np.diff(ov)
+    if ov[0] != 0 or np.any(diffs < 0):
+        err(f"C2-AEM-CONTACTS: {ctx}/OFFSETS must start at 0 and be non-decreasing")
+        return
+    C = int(ov[-1])
+    if act_contacts is not None and act_contacts.shape == diffs.shape and not np.array_equal(diffs, act_contacts):
+        err(f"C2-AEM-CONTACTS: {ctx}/OFFSETS diff != ON_AEM_BLOCKS/ACTIVE_CONTACTS")
+
+    ds_pts = rc["POINTS"]
+    if not _dtype_is(ds_pts, "<f8") or ds_pts.shape != (C, ndim):
+        err(f"C2-AEM-CONTACTS: {ctx}/POINTS must be float64 ({C}, {ndim})")
+    elif C > 0 and not np.all(np.isfinite(ds_pts[...])):
+        err(f"C2-AEM-CONTACTS: {ctx}/POINTS has non-finite values")
+
+    ds_f = rc["FORCE"]
+    want_comp = "Fx,Fy" if ndim == 2 else "Fx,Fy,Fz"
+    if not _dtype_is(ds_f, "<f8") or ds_f.shape != (C, ndim):
+        err(f"C2-AEM-CONTACTS: {ctx}/FORCE must be float64 ({C}, {ndim})")
+    elif C > 0 and not np.all(np.isfinite(ds_f[...])):
+        err(f"C2-AEM-CONTACTS: {ctx}/FORCE has non-finite values")
+    got_comp = str(_attr(ds_f, "COMPONENTS")) if "COMPONENTS" in ds_f.attrs else ""
+    if got_comp != want_comp:
+        err(f"C2-AEM-CONTACTS: {ctx}/FORCE COMPONENTS {got_comp!r} != {want_comp!r}")
+
+    ds_p = rc["PAIR_IDS"]
+    if not _dtype_is(ds_p, "<i4") or ds_p.shape != (C, 2):
+        err(f"C2-AEM-CONTACTS: {ctx}/PAIR_IDS must be int32 ({C}, 2)")
+    elif C > 0 and block_ids:
+        pv = np.asarray(ds_p[...])
+        if np.any(pv[:, 0] == pv[:, 1]):
+            err(f"C2-AEM-CONTACTS: {ctx}/PAIR_IDS has self-contact pair")
+        bad0 = set(int(x) for x in pv[:, 0].tolist()) - block_ids
+        bad1 = set(int(x) for x in pv[:, 1].tolist()) - (block_ids | {-1})
+        if bad0 or bad1:
+            err(f"C2-AEM-CONTACTS: {ctx}/PAIR_IDS references unknown block tag")
+
+
+def _validate_aem_domain_energy(
+    r: LadrunoReader, stage: str, kind: str,
+    t_blocks: int | None, b_steps: np.ndarray | None, err,
+) -> None:
+    path = f"{stage}/RESULTS/ON_DOMAIN/energyBalance"
+    if path not in r.f:
+        if kind == "transient":
+            err(f"C2-AEM-ENERGY: {path} missing (required on transient minor-4 AEM stage)")
+        return
+    eg = r.f[path]
+    if not isinstance(eg, h5py.Group):
+        err(f"C2-AEM-ENERGY: {path} must be a group")
+        return
+    if "PARTITION_REDUCTION" not in eg.attrs or _attr(eg, "PARTITION_REDUCTION") not in ("NONE", "UNSUPPORTED"):
+        err(f"C2-AEM-ENERGY: {path}: PARTITION_REDUCTION must be NONE or UNSUPPORTED")
+    raw_comp = str(_attr(eg, "COMPONENTS")) if "COMPONENTS" in eg.attrs else ""
+    comps = [c.strip() for c in raw_comp.split(",") if c.strip()]
+    if comps[:6] != ["KE", "IE", "DW", "ULW", "RES", "ERR"]:
+        err(f"C2-AEM-ENERGY: {path}: COMPONENTS {comps!r} must start with KE,IE,DW,ULW,RES,ERR")
+    req = ("ID", "STEP", "TIME", "DATA")
+    missing = [k for k in req if k not in eg or not isinstance(eg[k], h5py.Dataset)]
+    if missing:
+        err(f"C2-AEM-ENERGY: {path}: missing datasets {missing}")
+        return
+    for name in req:
+        check_filters(eg[name], f"{path}/{name}", err, "C2-AEM-FILTER")
+    ids = np.asarray(eg["ID"][...]).reshape(-1)
+    if ids.shape != (1,) or int(ids[0]) != 0:
+        err(f"C2-AEM-ENERGY: {path}/ID must be [[0]] (synthetic domain id 0)")
+    steps = np.asarray(eg["STEP"][...]).reshape(-1)
+    T = int(steps.shape[0])
+    if t_blocks is not None and T != t_blocks:
+        err(f"C2-AEM-ENERGY: {path}/STEP len {T} != ON_AEM_BLOCKS T={t_blocks}")
+    elif b_steps is not None and b_steps.shape == steps.shape and not np.array_equal(steps, b_steps):
+        err(f"C2-AEM-ENERGY: {path}/STEP values differ from ON_AEM_BLOCKS/STEP")
+    ds_data = eg["DATA"]
+    ncomp = len(comps)
+    if not _dtype_is(ds_data, "<f8") or ds_data.shape != (T, 1, ncomp):
+        err(f"C2-AEM-ENERGY: {path}/DATA must be float64 ({T}, 1, {ncomp}), got {ds_data.dtype} {ds_data.shape}")
+    elif ds_data.size > 0 and not np.all(np.isfinite(ds_data[...])):
+        err(f"C2-AEM-ENERGY: {path}/DATA has non-finite values")

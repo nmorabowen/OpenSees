@@ -104,7 +104,8 @@ bodies are seen whole).
                 (its lines or the line above):
                     // ladruno-lint: decl-ok <reason>
 
-  pointers  L3 Every `Quirks: "..."` pointer in .claude/skills/*/SKILL.md must
+  pointers  L3 Every `Quirks: "..."` pointer in .claude/skills/*/SKILL.md (and
+                .agents/skills/*/SKILL.md, WP-260) must
                 still match text in LEDGER_quirks.md.
 
   ci-coverage  L8 A `zone_a` test file that BRANCHES on the platform
@@ -162,6 +163,85 @@ bodies are seen whole).
                 same run. Pin the image (`ubuntu-24.04`); move it in its own
                 PR that re-baselines. Comments are ignored; no waiver.
 
+  sbatch-exclusive-mem  (no alias; WP-232m) A Slurm script (`*.sbatch`,
+                `*.sh`) that asks for `--exclusive` together with
+                `--mem-per-cpu`, in its `#SBATCH` lines or on one `sbatch` /
+                `srun` command (backslash continuations joined, comments
+                included: the usage line in a header gets copied). Exclusive
+                gives the job every CPU of the node, so the request is
+                all-CPUs x mem-per-cpu: on esmeralda 32 x 2G = 64G against
+                58 GB nodes, and the job pends on `Resources` forever with
+                idle nodes in sight (C11 job 12543 waited 8 days; the WP-253
+                bench 10272 three weeks). Ask per node: `--mem=50G` (sbatch)
+                or `--mem=0` (srun inside the allocation). No waiver.
+
+  gxx-static  (no alias; WP-199) A test (`tests/**/*.py`) that looks up a GCC-style
+                compiler (`shutil.which("g++")`, `"c++"` or `"clang++"`) to
+                build a standalone harness, but neither uses
+                `cxx_runtime_flags()` (tests/_cxx.py) nor passes `-static`. On
+                Windows such an exe resolves libstdc++-6.dll through PATH; with
+                Git for Windows' mingw64/bin ahead of the compiler's bin it runs
+                against Git's older libstdc++ and segfaults (0xC0000005) in
+                `std::ifstream` construction -- it looked like UB in the CPML
+                kernel (#1101). Append `*cxx_runtime_flags()` to the compile
+                command. Comments and docstrings are ignored; no waiver.
+
+  imposed-motion-domain-add  (no alias) The `imposedMotion` command
+                (classic Tcl `TclCommand_addImposedMotionSP`, interpreter
+                `OPS_ImposedMotionSP`) adding its SP straight to the pattern
+                (`thePattern->addSP_Constraint(theSP)`). The `pattern` command
+                adds the pattern to the domain BEFORE its body runs, so
+                Domain::addLoadPattern sees no SPs and flags no domainChange();
+                LoadPattern::addSP_Constraint flags nothing either, so a
+                pattern staged after `analyze` left the dof free and the node
+                never followed the ground motion. Add through
+                `Domain::addSP_Constraint(sp, patternTag)`. No waiver.
+
+  thread-static  (no alias; WP-239) A function-scope `static` in a MATERIAL
+                class that opts into the WP-107/WP-192 threaded element loops
+                (a `ladrunoThreadSafeUpdate`/`ladrunoThreadSafeForm` definition
+                in its .h/.cpp whose body is anything but `return false;`). A
+                plain function-scope static is one object for every instance on
+                every thread: ASDSteel1D's implicit-correction Newton history
+                (`static std::array<Vector,10> U_iterative`) let two points
+                committing on different threads pick each other's iterate, and
+                the shell sections' `static bool initialized` latch filled only
+                the first thread's `thread_local` ID. Make it `thread_local`,
+                per-instance or stack-backed. Exempt: `const`/`constexpr`,
+                `thread_local`, `std::atomic`/`std::mutex`/`std::once_flag`, and
+                functions that never run on a worker (OPS_* parsers,
+                send/recvSelf, set/getResponse, Print, set/updateParameter,
+                getCopy, *Sensitivity*, constructors, destructors, instance).
+                Class-scope static members are `thread-class-static`'s. Waive
+                (the statement's lines or the line above):
+                    // ladruno-lint: thread-ok <reason>
+
+  thread-class-static  (no alias; WP-258) A CLASS-scope static data member
+                (`static Vector stress;` in a class body) in a material
+                header whose class opts into the threaded loops, the same
+                opt-in test as thread-static. The OpenSees idiom of returning a
+                reference to a class-static buffer from getStress/getTangent
+                makes two instances on two threads fill one buffer:
+                DruckerPragerPlaneStrain's strain/stress/tangent and the
+                ManzariDafalias 3D/PlaneStrain wrappers' mSigma_M/mTangent.
+                Make it `static thread_local` (bit-identical serially) or a
+                member. Exempt: const/constexpr/inline, thread_local,
+                std::atomic/mutex/once_flag. A class-wide flag written only on
+                the main thread (ManzariDafalias::mElastFlag) or a buffer that is
+                constant after construction is waived with a reason:
+                    // ladruno-lint: thread-class-ok <reason>
+
+  tcl-integrator-install  (no alias; WP-171 follow-up) A branch of the
+                classic-Tcl `integrator` command (`ladrunoSpecifyIntegratorImpl`
+                in SRC/tcl/commands.cpp) that assigns theStatic/Transient-
+                Integrator but never calls `ladrunoSetIntegratorIfAny`. Stock
+                TRBDF2, TRBDF3, Houbolt, BackwardEuler and GimmeMCK did this:
+                switched after `analysis Transient`, the command returned TCL_OK
+                and the analysis kept integrating with the OLD integrator. The
+                install must stay per branch: `setIntegrator` deletes the
+                integrator it holds, so a second install of the same pointer is
+                a use-after-free. No waiver.
+
 A waiver needs a reason of at least 12 characters, and a waiver that no longer
 suppresses anything is itself a finding (stale).
 
@@ -174,6 +254,7 @@ Usage:
     python ci/check_quirk_patterns.py --rules-table      # the ci/README.md rule table
 """
 import argparse
+import os
 import ast
 import re
 import sys
@@ -183,7 +264,7 @@ STAMP = "LADRUNO-HEADER-START"
 MIN_REASON = 12
 SUFFIXES = (".cpp", ".h", ".hpp", ".cc", ".cxx")
 
-WAIVER = re.compile(r"//\s*ladruno-lint:\s*(rayleigh-ok|wipe-ok|commit-ok|double-ok|sign-ok|sequence-ok|decl-ok|revert-ok|unknown-ok)\b(.*)$")
+WAIVER = re.compile(r"//\s*ladruno-lint:\s*(rayleigh-ok|wipe-ok|commit-ok|double-ok|sign-ok|sequence-ok|decl-ok|revert-ok|unknown-ok|thread-ok|thread-class-ok)\b(.*)$")
 RAYLEIGH = re.compile(r"(?:\bthis\s*->\s*)?\bgetRayleighDampingForces\s*\(\s*\)")
 SINGLETON = re.compile(r"\bstatic\s+([A-Za-z_]\w*)\s*&\s*instance\s*\(")
 RESET_CALL = re.compile(r"\b([A-Za-z_]\w*)::instance\s*\(\s*\)\s*(?:\.|->)\s*reset\w*\s*\(")
@@ -946,7 +1027,10 @@ def _quirks_text(root, ledger):
 def check_pointers(root, rel):
     findings = []
     ledger = root / "Ladruno_implementation" / "LEDGER_quirks.md"
-    guides = sorted((root / ".claude" / "skills").glob("*/SKILL.md"))
+    # WP-260: Gemini/Antigravity task guides live in .agents/skills/ (tracked; the
+    # rest of .agents/ is ignored) and get the same pointer check as .claude/skills/.
+    guides = (sorted((root / ".claude" / "skills").glob("*/SKILL.md"))
+              + sorted((root / ".agents" / "skills").glob("*/SKILL.md")))
     if not guides:
         return findings
     if not ledger.exists():
@@ -986,6 +1070,33 @@ def _class_headers(root):
         for m in CLASS_BASE.finditer(text):
             out.setdefault(m.group(1), h)
     return out
+
+
+REACTION_OVERRIDE = re.compile(r"\baddResistingForceToNodalReaction\s*\(")
+REACTION_OPT_OUT = re.compile(r"\bladrunoThreadSafeReaction\s*\(")
+
+
+def check_reaction_scatter(root, rel):
+    """A class that overrides Element::addResistingForceToNodalReaction must also override
+    ladrunoThreadSafeReaction() (to false): the threaded reaction loop computes the forces of
+    form-safe elements in parallel and scatters them with the BASE rule, so an override that
+    does not opt out is silently skipped whenever ladrunoThreads > 1."""
+    findings = []
+    for h in sorted((root / "SRC").rglob("*.h")):
+        if h.name in ("Element.h", "Subdomain.h"):
+            continue                       # the base itself; Subdomain never takes the threaded path
+        try:
+            text = "\n".join(clean(h.read_text(encoding="utf-8", errors="replace")))
+        except OSError:
+            continue
+        m = REACTION_OVERRIDE.search(text)
+        if m and not REACTION_OPT_OUT.search(text):
+            line = text.count("\n", 0, m.start()) + 1
+            findings.append(
+                f"reaction-scatter {rel(h)}:{line}: overrides addResistingForceToNodalReaction but not "
+                "ladrunoThreadSafeReaction() -- the threaded reaction loop would scatter this element "
+                "with the base rule; add `bool ladrunoThreadSafeReaction(void) const { return false; }`")
+    return findings
 
 
 def _clean_text(path):
@@ -1387,6 +1498,354 @@ def check_floating_runner(root, rel):
     return findings
 
 
+SLURM_SKIP_DIRS = {".git", "build", "dist", "external", "node_modules", "__pycache__"}
+
+
+def _slurm_scripts(root):
+    """Tracked-tree Slurm scripts: `*.sbatch` and `*.sh`, build and vendored trees pruned."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SLURM_SKIP_DIRS and not d.startswith(".")]
+        for fn in filenames:
+            if fn.endswith((".sbatch", ".sh")):
+                yield Path(dirpath) / fn
+
+
+def check_sbatch_exclusive_mem(root, rel):
+    """sbatch-exclusive-mem (WP-232m): `--exclusive` with `--mem-per-cpu` in one Slurm request."""
+    findings = []
+    for path in sorted(_slurm_scripts(root)):
+        raw = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        directives = [(i, ln) for i, ln in enumerate(raw) if ln.lstrip().startswith("#SBATCH")]
+        excl = [i for i, ln in directives if "--exclusive" in ln.split("#", 2)[1]]
+        mem = [i for i, ln in directives if "--mem-per-cpu" in ln.split("#", 2)[1]]
+        if excl and mem:
+            findings.append(f"sbatch-exclusive-mem {rel(path)}:{mem[0] + 1}: #SBATCH --mem-per-cpu with "
+                            "--exclusive asks for every CPU x mem-per-cpu (32 x 2G = 64G > esmeralda's "
+                            "58 GB nodes): the job never starts; use --mem=<per node>")
+        i = 0
+        while i < len(raw):                      # logical lines: join trailing-backslash continuations
+            first, text = i, raw[i]
+            while text.rstrip().endswith("\\") and i + 1 < len(raw):
+                i += 1
+                text = text.rstrip()[:-1] + " " + raw[i].lstrip("# \t")
+            i += 1
+            if text.lstrip().startswith("#SBATCH"):
+                continue
+            if re.search(r"\b(?:sbatch|srun)\b", text) and "--exclusive" in text and "--mem-per-cpu" in text:
+                findings.append(f"sbatch-exclusive-mem {rel(path)}:{first + 1}: an sbatch/srun command "
+                                "with --exclusive and --mem-per-cpu asks for every CPU x mem-per-cpu: "
+                                "use --mem=<per node> (sbatch) or --mem=0 (srun in the allocation)")
+    return findings
+
+
+GXX_NAMES = {"g++", "c++", "clang++"}
+GXX_HELPER = "cxx_runtime_flags"
+
+
+def _gxx_lookups(tree):
+    """Line numbers of `which("g++")` / `shutil.which("c++")` / ... calls."""
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.Constant)                 and n.args[0].value in GXX_NAMES:
+            f = n.func
+            name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+            if name == "which":
+                out.append(n.lineno)
+    return sorted(out)
+
+
+def _gxx_static_ok(tree):
+    """True if the file uses the helper or passes `-static` anywhere in code."""
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and n.id == GXX_HELPER:
+            return True
+        if isinstance(n, ast.Attribute) and n.attr == GXX_HELPER:
+            return True
+        if isinstance(n, ast.Constant) and n.value == "-static":
+            return True
+    return False
+
+
+def check_gxx_static(root, rel):
+    """gxx-static (WP-199): a g++ harness test that does not link the GCC runtime statically on Windows."""
+    findings = []
+    for path in _test_files(root):
+        if path.name == "_cxx.py":
+            continue
+        src = path.read_text(encoding="utf-8", errors="replace")
+        if "which" not in src:
+            continue
+        try:
+            tree = ast.parse(src)
+        except SyntaxError as e:
+            findings.append(f"gxx-static {rel(path)}:{e.lineno}: cannot parse ({e.msg})")
+            continue
+        lookups = _gxx_lookups(tree)
+        if lookups and not _gxx_static_ok(tree):
+            findings.append(
+                f"gxx-static {rel(path)}:{lookups[0]}: compiles a g++ harness without the static GCC "
+                "runtime -- on Windows the exe can load Git for Windows' older libstdc++-6.dll and "
+                "segfault (0xC0000005). Append '*cxx_runtime_flags()' (from _cxx import "
+                "cxx_runtime_flags) to the compile command")
+    return findings
+
+# --------------------------------------------------------------------------
+# thread-static (WP-239)
+# --------------------------------------------------------------------------
+THREAD_OPTIN = re.compile(r"(?:^|::)ladrunoThreadSafe(?:Update|Form)$")
+THREAD_SKIP = re.compile(r"(?:^|::)(?:OPS_\w*|sendSelf|recvSelf|setResponse|getResponse|Print|setParameter|"
+                         r"updateParameter|activateParameter|getCopy|instance|\w*Sensitivity\w*|~\w+)$")
+THREAD_STATIC = re.compile(r"^static\b(?!\s+(?:const|constexpr)\b)(?!\s+std::(?:atomic|mutex|once_flag)\b)")
+
+
+IMPOSED_MOTION_SITES = (
+    ("SRC/modelbuilder/tcl/TclModelBuilder.cpp", "TclCommand_addImposedMotionSP"),
+    ("SRC/interpreter/OpenSeesPatternCommands.cpp", "OPS_ImposedMotionSP"),
+)
+PATTERN_DIRECT_SP = re.compile(r"\b\w+\s*->\s*addSP_Constraint\s*\(\s*\w+\s*\)")
+
+
+def check_imposed_motion_domain_add(root, rel):
+    """imposed-motion-domain-add: `imposedMotion` must add its ImposedMotionSP through
+    `Domain::addSP_Constraint(sp, patternTag)`, which calls domainChange(). The one-argument
+    `thePattern->addSP_Constraint(theSP)` flags nothing, and the pattern is already in the domain
+    when its body runs, so after an `analyze` the constraint handler never re-ran and the dof
+    stayed free."""
+    findings = []
+    for f, fn in IMPOSED_MOTION_SITES:
+        path = root / f
+        if not path.is_file():
+            continue
+        text = "\n".join(clean(path.read_text(encoding="utf-8", errors="replace")))
+        body_open = None
+        for m in re.finditer(r"\b" + fn + r"\s*\(", text):   # the definition, not a declaration
+            close = _balanced_end(text, m.end() - 1)
+            rest = text[close + 1:].lstrip() if close >= 0 else ""
+            if rest.startswith("{"):
+                body_open = len(text) - len(rest)
+                break
+        if body_open is None:
+            findings.append(f"imposed-motion-domain-add {rel(path)}: `{fn}` definition not found; "
+                            "update the rule if the function was renamed")
+            continue
+        depth, body_close = 0, len(text)
+        for k in range(body_open, len(text)):      # brace match (`_balanced_end` is parens only)
+            depth += {"{": 1, "}": -1}.get(text[k], 0)
+            if depth == 0:
+                body_close = k
+                break
+        for d in PATTERN_DIRECT_SP.finditer(text, body_open, body_close):
+            line = text.count("\n", 0, d.start()) + 1
+            findings.append(
+                f"imposed-motion-domain-add {rel(path)}:{line}: `{fn}` adds its SP to the pattern "
+                "directly; use Domain::addSP_Constraint(sp, patternTag) so domainChange() is "
+                "flagged (else a pattern staged after `analyze` is never enforced)")
+    return findings
+
+
+def _opts_into_threads(cl):
+    """True when cleaned lines define a ladrunoThreadSafeUpdate/Form whose body is not just `return false;`."""
+    for f in functions(cl):
+        if THREAD_OPTIN.search(f.name):
+            body = [strip_prefix(t) for t, *_ in statements(cl, f)]
+            if body != ["return false"]:
+                return True
+    return False
+
+
+# Framework bases: a material that opts in does not make NDMaterial & co. threaded code.
+THREAD_FRAMEWORK = {"NDMaterial", "UniaxialMaterial", "SectionForceDeformation", "Material",
+                    "TaggedObject", "MovableObject", "PlaneStressMaterial", "PlateFiberMaterial"}
+CLASS_DECL = re.compile(r"\bclass\s+([A-Za-z_]\w*)\s*(?:final\s*)?:\s*(?:public|protected|private)\s+([A-Za-z_]\w*)")
+
+
+_THREAD_FILES_CACHE = {}
+
+
+def _thread_material_files(root):
+    """Files whose code runs on a worker for a material that opts into the threaded loops (WP-258).
+
+    The opt-in is inherited, so the files that SPELL `ladrunoThreadSafe*` are not enough: the
+    ManzariDafalias 3D / PlaneStrain wrappers inherit the base's answer, and DruckerPrager's
+    plastic_integrator lives in a base whose leaves opt in. Taken: the opting classes (an opt-in
+    DEFINITION whose body is not `return false`), their descendants (unless a descendant defines a
+    `return false` opt-in), their bases up to the framework classes, and every file under
+    SRC/material that defines a method of one of those classes."""
+    key = str(root)
+    if key in _THREAD_FILES_CACHE:
+        return _THREAD_FILES_CACHE[key]
+    mat = root / "SRC" / "material"
+    decl, parent, optin, refuse, raws = {}, {}, set(), set(), {}
+    for path in sorted(mat.rglob("*")):
+        if path.suffix not in SUFFIXES or not path.is_file():
+            continue
+        try:
+            raw = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        raws[path] = raw
+        if path.suffix in (".h", ".hpp") and "class" in raw:
+            for m in CLASS_DECL.finditer(" ".join(raw.split())):
+                decl.setdefault(m.group(1), path)
+                parent.setdefault(m.group(1), m.group(2))
+        if "ladrunoThreadSafe" in raw:
+            cl = clean(raw)
+            for f in functions(cl):
+                if THREAD_OPTIN.search(f.name) and "::" in f.name:
+                    body = [strip_prefix(t) for t, *_ in statements(cl, f)]
+                    (refuse if body == ["return false"] else optin).add(f.name.split("::")[-2])
+    optin -= refuse
+    cls = set(optin)
+    changed = True
+    while changed:                                # descendants
+        changed = False
+        for c, b in parent.items():
+            if b in cls and c not in cls and c not in refuse:
+                cls.add(c)
+                changed = True
+    for c in list(optin):                         # bases, up to the framework
+        b = parent.get(c)
+        while b and b not in THREAD_FRAMEWORK and b not in cls:
+            cls.add(b)
+            b = parent.get(b)
+    files = {decl[c] for c in cls if c in decl}
+    if cls:
+        # a DEFINITION: at column 0, after optional return-type tokens (a qualified call or a
+        # mention inside a body is indented, so another class's file is not pulled in)
+        meth = re.compile(r"^(?:[A-Za-z_][\w:<>,*&]*[ \t]+)*(?:" + "|".join(sorted(map(re.escape, cls)))
+                          + r")[ \t]*::[ \t]*~?[A-Za-z_]\w*[ \t]*\(", re.M)
+        for path, raw in raws.items():
+            if path.suffix not in (".h", ".hpp") and meth.search(raw):
+                files.add(path)
+    _THREAD_FILES_CACHE[key] = files
+    return files
+
+
+def check_thread_static(root, rel, used_waivers=None):
+    findings = []
+    used = set() if used_waivers is None else used_waivers
+    stems = {p.with_suffix("") for p in _thread_material_files(root)}
+    for stem in sorted(stems):
+        for path in (stem.with_suffix(sfx) for sfx in sorted(SUFFIXES)):
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            raw, cl = text.splitlines(), clean(text)
+            for f in functions(cl):
+                parts = f.name.split("::")
+                if THREAD_SKIP.search(f.name) or (len(parts) >= 2 and parts[-1] == parts[-2]):
+                    continue
+                for stmt, a, b in statements(cl, f):
+                    body = strip_prefix(stmt)
+                    if not THREAD_STATIC.match(body) or re.search(r"\bthread_local\b", body):
+                        continue
+                    wl, reason = waiver_at(raw, b, "thread-ok", above=b - a + 1)
+                    if wl is not None:
+                        used.add((str(path), wl))
+                        if len(reason) >= MIN_REASON:
+                            continue
+                        findings.append(f"thread-static {rel(path)}:{a + 1}: thread-ok waiver reason too short")
+                        continue
+                    decl = " ".join(body.split())[:70]
+                    findings.append(
+                        f"thread-static {rel(path)}:{a + 1}: {f.name} has a plain function-scope static "
+                        f"('{decl}') in a material that opts into the threaded element loops -- one object "
+                        "for every instance on every thread (ASDSteel1D U_iterative, WP-239). Make it "
+                        "thread_local, per-instance or stack-backed, or waive with "
+                        "'// ladruno-lint: thread-ok <reason>'")
+    return findings
+
+
+# --------------------------------------------------------------------------
+# thread-class-static (WP-258)
+# --------------------------------------------------------------------------
+THREAD_CLASS_STATIC = re.compile(
+    r"^\s*static\s+(?!(?:const|constexpr|thread_local|inline)\b)(?!std::(?:atomic|mutex|once_flag)\b)"
+    r"[A-Za-z_][^;(){}=]*?[\s*&](?P<name>[A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*;")
+
+
+def check_thread_class_static(root, rel, used_waivers=None):
+    findings = []
+    used = set() if used_waivers is None else used_waivers
+    stems = {p.with_suffix("") for p in _thread_material_files(root)}
+    for stem in sorted(stems):
+        for path in (stem.with_suffix(sfx) for sfx in (".h", ".hpp")):
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            raw, cl = text.splitlines(), clean(text)
+            in_func = set()
+            for f in functions(cl):
+                in_func.update(range(f.open, f.end + 1))
+            for li, line in enumerate(cl):
+                if li in in_func:
+                    continue
+                m = THREAD_CLASS_STATIC.match(line)
+                if not m or re.search(r"\bthread_local\b", line):
+                    continue
+                wl, reason = waiver_at(raw, li, "thread-class-ok", above=1)
+                if wl is not None:
+                    used.add((str(path), wl))
+                    if len(reason) >= MIN_REASON:
+                        continue
+                    findings.append(f"thread-class-static {rel(path)}:{li + 1}: thread-class-ok waiver "
+                                    "reason too short")
+                    continue
+                findings.append(
+                    f"thread-class-static {rel(path)}:{li + 1}: class-scope static '{m.group('name')}' "
+                    "in a material that opts into the threaded loops -- one buffer for every instance "
+                    "on every thread (DruckerPragerPlaneStrain::stress, WP-258). Make it "
+                    "'static thread_local' or a member, or waive with "
+                    "'// ladruno-lint: thread-class-ok <reason>'")
+    return findings
+
+
+TCL_INTEGRATOR_FILE = "SRC/tcl/commands.cpp"
+TCL_INTEGRATOR_IMPL = re.compile(r"^ladrunoSpecifyIntegratorImpl\s*\(", re.M)
+TCL_INTEGRATOR_BRANCH = re.compile(r"\bif\s*\(\s*\(?\s*strcmp\s*\(\s*argv\s*\[\s*1\s*\]")
+TCL_INTEGRATOR_ASSIGN = re.compile(r"\bthe(Static|Transient)Integrator\s*=(?!=)(?!\s*0\s*;)")
+TCL_INTEGRATOR_NAME = re.compile(r'strcmp\s*\(\s*argv\s*\[\s*1\s*\]\s*,\s*"([^"]+)"')
+
+
+def check_tcl_integrator_install(root, rel):
+    """tcl-integrator-install (WP-171 follow-up): every `argv[1]` branch of the classic-Tcl
+    `integrator` command that builds an integrator must hand it to an existing analysis through
+    `ladrunoSetIntegratorIfAny`. Stock TRBDF2/TRBDF3/Houbolt/BackwardEuler/GimmeMCK did not:
+    switched after `analysis Transient`, the command returned TCL_OK and the analysis kept the
+    old integrator. A double install is no fix -- `setIntegrator` deletes the integrator it
+    holds -- so the install stays per branch and this rule checks each one."""
+    path = root / TCL_INTEGRATOR_FILE
+    if not path.is_file():
+        return []
+    raw_text = path.read_text(encoding="utf-8", errors="replace")
+    raw = raw_text.split("\n")
+    cl = clean(raw_text)
+    text = "\n".join(cl)
+    m = TCL_INTEGRATOR_IMPL.search(text)
+    if not m:
+        return [f"tcl-integrator-install {rel(path)}: `ladrunoSpecifyIntegratorImpl` not found; "
+                "update the rule if the function was renamed"]
+    body_open = text.index("{", m.end())
+    depth, body_close = 0, len(text)
+    for k in range(body_open, len(text)):          # brace match (`_balanced_end` is parens only)
+        depth += {"{": 1, "}": -1}.get(text[k], 0)
+        if depth == 0:
+            body_close = k
+            break
+    starts = [body_open + b.start() for b in TCL_INTEGRATOR_BRANCH.finditer(text[body_open:body_close])]
+    findings = []
+    for k, st in enumerate(starts):
+        seg = text[st:starts[k + 1] if k + 1 < len(starts) else body_close]
+        if TCL_INTEGRATOR_ASSIGN.search(seg) and "ladrunoSetIntegratorIfAny" not in seg:
+            line = text.count("\n", 0, st) + 1
+            nm = TCL_INTEGRATOR_NAME.search(raw[line - 1])
+            findings.append(
+                f"tcl-integrator-install {rel(path)}:{line}: branch "
+                f"'{nm.group(1) if nm else '?'}' builds an integrator but never calls "
+                "ladrunoSetIntegratorIfAny, so switching to it on a live analysis is a silent no-op")
+    return findings
+
+
 # --------------------------------------------------------------------------
 # the rule registry (WP-162). One entry per rule, named by slug. `alias` is the
 # pre-WP-162 L-number, accepted by --only for one release.
@@ -1406,7 +1865,7 @@ _RULE_LIST = [
     Rule("wipe", "L2", check_wipe, "wipe-ok", "fork-stamped",
          "a process-wide singleton whose state is not reset on `wipe`"),
     Rule("pointers", "L3", check_pointers, None, "task guides",
-         'a `Quirks: "..."` pointer in `.claude/skills/*/SKILL.md` that no longer matches the quirks ledger (WP-115)'),
+         'a `Quirks: "..."` pointer in `.claude/skills/*/SKILL.md` or `.agents/skills/*/SKILL.md` that no longer matches the quirks ledger (WP-115, WP-260)'),
     Rule("commit", "L4", check_commitstate, "commit-ok", "fork-stamped",
          "an Element subclass's `commitState()` that does not chain to `Element::commitState()`, "
          "so betaKc's Kc is never refreshed (WP-118)"),
@@ -1434,6 +1893,28 @@ _RULE_LIST = [
     Rule("floating-runner", None, check_floating_runner, None, "fork workflows",
          "a `ladruno*.yml` workflow that names a floating runner image (`ubuntu-latest`): it moved to "
          "26.04 / GCC 15 and broke bit-exact baselines (WP-225)"),
+    Rule("sbatch-exclusive-mem", None, check_sbatch_exclusive_mem, None, "Slurm scripts",
+         "a `*.sbatch` / `*.sh` that asks for `--exclusive` with `--mem-per-cpu`: every CPU x "
+         "mem-per-cpu exceeds the node and the job pends forever (WP-232m)"),
+    Rule("gxx-static", None, check_gxx_static, None, "tests",
+         "a test that builds a g++ harness without `cxx_runtime_flags()` / `-static`: on Windows the "
+         "exe loads Git for Windows' older libstdc++-6.dll and segfaults (WP-199, #1101)"),
+    Rule("imposed-motion-domain-add", None, check_imposed_motion_domain_add, None, "imposedMotion commands",
+         "`imposedMotion` adding its SP straight to the pattern instead of through "
+         "`Domain::addSP_Constraint(sp, patternTag)`: no domainChange(), so a pattern staged after "
+         "`analyze` was never enforced"),
+    Rule("thread-static", None, check_thread_static, "thread-ok", "threaded materials",
+         "a plain function-scope `static` in a material that opts into the WP-107/WP-192 threaded "
+         "element loops: one object shared by every instance on every thread (WP-239)"),
+    Rule("thread-class-static", None, check_thread_class_static, "thread-class-ok", "threaded materials",
+         "a class-scope static data member in a material that opts into the threaded loops: the "
+         "getStress/getTangent class-static return buffer, shared by every thread (WP-258)"),
+    Rule("reaction-scatter", None, check_reaction_scatter, None, "element headers",
+         "an element that overrides `addResistingForceToNodalReaction` without "
+         "`ladrunoThreadSafeReaction() == false`: the threaded reaction loop would skip its override"),
+    Rule("tcl-integrator-install", None, check_tcl_integrator_install, None, "classic-Tcl integrator",
+         "a classic-Tcl `integrator` branch that builds an integrator without `ladrunoSetIntegratorIfAny`: "
+         "switching to it on a live analysis was a silent no-op (WP-171 follow-up)"),
 ]
 RULES = {r.slug: r for r in _RULE_LIST}
 ALIASES = {r.alias: r.slug for r in _RULE_LIST if r.alias}

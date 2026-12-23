@@ -38,6 +38,7 @@
 #include <FE_EleIter.h>
 
 #include <DirectIntegrationAnalysis.h>
+#include <LadrunoMaterialStatus.h>   // Ladruno WP-278: the failed-step revert flag
 #include <EquiSolnAlgo.h>
 #include <AnalysisModel.h>
 #include <LinearSOE.h>
@@ -198,7 +199,8 @@ DirectIntegrationAnalysis::analyzeStep(double dT)
   if (theAnalysisModel->analysisStep(dT) < 0) {
     opserr << "DirectIntegrationAnalysis::analyze() - the AnalysisModel failed";
     opserr << " at time " << the_Domain->getCurrentTime() << endln;
-    the_Domain->revertToLastCommit();
+    { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
+      the_Domain->revertToLastCommit(); }
     return -2;
   }
   
@@ -220,7 +222,8 @@ DirectIntegrationAnalysis::analyzeStep(double dT)
   if (theIntegrator->newStep(dT) < 0) {
     opserr << "DirectIntegrationAnalysis::analyze() - the Integrator failed";
     opserr << " at time " << the_Domain->getCurrentTime() << endln;
-    the_Domain->revertToLastCommit();
+    { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
+      the_Domain->revertToLastCommit(); }
     theIntegrator->revertToLastStep();
     return -2;
   }
@@ -231,7 +234,8 @@ DirectIntegrationAnalysis::analyzeStep(double dT)
   if (result < 0) {
     opserr << "DirectIntegrationAnalysis::analyze() - the Algorithm failed";
     opserr << " at time " << the_Domain->getCurrentTime() << endln;
-    the_Domain->revertToLastCommit();
+    { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
+      the_Domain->revertToLastCommit(); }
     theIntegrator->revertToLastStep();
     return -3;
   }
@@ -247,7 +251,8 @@ DirectIntegrationAnalysis::analyzeStep(double dT)
 	opserr << "DirectIntegrationAnalysis::analyze() - the SensitivityAlgorithm failed";
 	opserr << " at time ";
 	opserr << the_Domain->getCurrentTime() << endln;
-	the_Domain->revertToLastCommit();	    
+	{ LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
+	  the_Domain->revertToLastCommit(); }
 	theIntegrator->revertToLastStep();
 	return -5;
       }    
@@ -261,7 +266,8 @@ DirectIntegrationAnalysis::analyzeStep(double dT)
     opserr << "DirectIntegrationAnalysis::analyze() - ";
     opserr << "the Integrator failed to commit";
     opserr << " at time " << the_Domain->getCurrentTime() << endln;
-    the_Domain->revertToLastCommit();
+    { LadrunoFailedStepRevertScope ladrunoFailedStep;   // Ladruno WP-278: a FAILED step
+      the_Domain->revertToLastCommit(); }
     theIntegrator->revertToLastStep();
     return -4;
   }
@@ -419,8 +425,13 @@ DirectIntegrationAnalysis::domainChanged(void)
     int stamp = the_Domain->hasDomainChanged();
     domainStamp = stamp;
 
+    // Ladruno WP-232g: clearAll, the integrator's and the algorithm's domainChanged() get
+    // scopes too, so a mode-A MPM step's rebuild splits with no remainder (Newmark
+    // re-reads every node here, W1). Scopes only: no call or return changes.
+    { OPS_PROFILE_SCOPE("dc.clearAll");   // Ladruno WP-232g
     theAnalysisModel->clearAll();    
     theConstraintHandler->clearAll();
+    }
     
     // now we invoke handle() on the constraint handler which
     // causes the creation of FE_Element and DOF_Group objects
@@ -489,11 +500,15 @@ DirectIntegrationAnalysis::domainChanged(void)
     // its error but the analysis ran on anyway, defeating the -projectICs IC-safety gate.
     // Mirrors BasicAnalysisBuilder::domainChanged(), which already checks this. Additive:
     // a healthy integrator returns >=0, so this is a no-op except on a genuine failure.
+    { OPS_PROFILE_SCOPE("dc.integrator");   // Ladruno WP-232g
     if (theIntegrator->domainChanged() < 0) {
         opserr << "DirectIntegrationAnalysis::domainChanged() - Integrator::domainChanged() failed\n";
         return -1;
     }
+    }
+    { OPS_PROFILE_SCOPE("dc.algorithm");   // Ladruno WP-232g
     theAlgorithm->domainChanged();
+    }
 
     return 0;
 }

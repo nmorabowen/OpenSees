@@ -398,3 +398,72 @@ def test_validator_checks_csr_invariants(synth, offsets, num_ctrl, needle):
         assert problems == []
     else:
         assert any(needle in p for p in problems), problems
+
+
+# ---- WP-232a: the MPM particle group (FORMAT_MINOR_VERSION 2) -------------------
+
+
+@pytest.fixture()
+def synth_particles(tmp_path):
+    p = str(tmp_path / "synthetic_particles.ladruno")
+    make_synthetic.build(p, particles=True)
+    return p
+
+
+def test_particle_group_in_fe_file_validates(synth_particles):
+    """The shared-file case: FE results and a particle group in one stage. FORMAT_VERSION
+    stays 1 (additive), the minor is 2, and the v1 invariants still hold."""
+    assert lf.validate(synth_particles) == []
+    with lf.LadrunoReader(synth_particles) as r:
+        assert int(r.info()["FORMAT_VERSION"]) == lf.FORMAT_VERSION == 1
+        assert int(r.info()["FORMAT_MINOR_VERSION"]) == lf.FORMAT_MINOR_VERSION_PARTICLES
+        assert r.particle_stages() == ["MODEL_STAGE[0]"]
+        ids, pos = r.particle_output("MODEL_STAGE[0]", "POSITION", 1)
+    assert ids.tolist() == [0, 1, 2]
+    assert np.allclose(pos[:, 1], [2.24, 2.24, 2.74])
+
+
+def test_particle_group_needs_minor_2(synth_particles):
+    import h5py
+    with h5py.File(synth_particles, "r+") as f:
+        f["INFO"].attrs["FORMAT_MINOR_VERSION"] = 1
+    assert any(p.startswith("C2-MINOR") for p in lf.validate(synth_particles))
+
+
+def test_particle_group_refuses_a_repeated_id(synth_particles):
+    import h5py
+    with h5py.File(synth_particles, "r+") as f:
+        ds = f["MODEL_STAGE[0]/RESULTS/ON_PARTICLES/ID"]
+        ids = ds[...]
+        ids[1] = ids[0]
+        ds[...] = ids
+    assert any(p.startswith("C2-ID") for p in lf.validate(synth_particles))
+
+
+def _torn_last_stage_file(path):
+    """Two stages; the last one's streaming result is unreadable (its STEP is a group, as a
+    stage torn while laid out reads), the first one is whole."""
+    import h5py
+    with h5py.File(path, "w") as f:
+        for sid, torn in ((1, False), (2, True)):
+            g = f.create_group(f"MODEL_STAGE[{sid}]/RESULTS/ON_NODES/DISPLACEMENT")
+            g.create_dataset("DATA", data=np.zeros((3, 2, 2)))
+            g.create_dataset("TIME", data=np.arange(3.0))
+            if torn:
+                g.create_group("STEP")
+            else:
+                g.create_dataset("STEP", data=np.arange(3, dtype="<i4"))
+
+
+def test_stage_report_allows_a_torn_last_stage_only_outside_step_2(tmp_path):
+    """Schema §7b.2 (aligned with 232a §2.5): a torn LAST stage is skipped after step 1 or
+    step 3, and is corruption after step 2 (a file killed with SWMR armed)."""
+    import h5py
+    p = str(tmp_path / "torn.ladruno")
+    _torn_last_stage_file(p)
+    with h5py.File(p, "r") as f:
+        rep = lf.stage_report(f)                      # a plain open: step 1
+        assert rep[0] == {"stage": "MODEL_STAGE[1]", "committed": 3}
+        assert rep[1]["torn"] is True
+        with pytest.raises(ValueError, match="SWMR armed"):
+            lf.stage_report(f, swmr_armed=True)       # step 2: refused

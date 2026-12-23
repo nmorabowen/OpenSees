@@ -41,7 +41,10 @@
 
 #include "Ladruno_ResultIO.h"
 #include "Ladruno_Types.h"
+#include "Ladruno_ChunkCompress.h"
 
+#include <deque>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -84,7 +87,9 @@ namespace ladruno {
 			: m_family(family), m_initialized(false), m_dead(false),
 			  m_warned_short(false), m_data(HID_INVALID), m_time(HID_INVALID),
 			  m_step(HID_INVALID), m_mspace(HID_INVALID), m_mspace1(HID_INVALID),
-			  m_t(0), m_n_ids(0), m_n_comp(0) {}
+			  m_t(0), m_n_ids(0), m_n_comp(0), m_disk_type(HID_INVALID), m_deflate(0),
+			  m_has_pending(false), m_pending_time(0.0), m_pending_step(0),
+			  m_async(false), m_chunk_ids(0), m_level(1), m_f32(false) {}
 		// WP-164: closes the DATA/TIME/STEP handles held open for the stage
 		// (the recorder deletes sinks on a stage change and before H5Fclose).
 		~StreamingSink() override;
@@ -94,10 +99,42 @@ namespace ladruno {
 		            const std::vector<double>& buffer) override;
 		void finalize(detail::ProcessInfo& info) override;
 
+		// WP-233: the result group is created on the stage's layout step; a
+		// row accepted during a layout step is held and appended by
+		// commitPending() once SWMR is armed.
+		bool needsLayout() const override { return !m_initialized && !m_dead; }
+		void releaseHandles() override;
+		bool reacquireHandles(detail::ProcessInfo& info) override;
+		void commitPending(detail::ProcessInfo& info) override;
+		// Off-thread compression: write every row still in flight (blocking).
+		void drain() override;
+		// Process exit: compress what is still in flight on this thread (the
+		// workers may already be gone) and write it. Called by the at-exit hook.
+		void drainAtExit();
+
 		// New MODEL_STAGE / re-begin: forget that the group was created.
 		void reset() { m_initialized = false; m_dead = false; m_warned_short = false; }
 
 	private:
+		void writeRow(const double* row, double t_val, int s_val);
+		void failNamed(const char* why);
+
+		// Off-thread compression. A step's slab is cut into its id-tile chunks,
+		// compressed on the pool, and written in step order by H5Dwrite_chunk on
+		// this (the solver) thread; TIME/STEP are appended with it, so the three
+		// axes reach the file together. Only for the compressed one-step-per-chunk
+		// layout; everything else takes writeRow's H5Dwrite path.
+		struct InFlight {
+			hsize_t t;
+			double time;
+			int step;
+			std::vector<std::shared_ptr<chunkz::ChunkJob> > tiles;
+		};
+		void submitRow(const double* row, double t_val, int s_val);
+		bool writeInFlight(InFlight& f, bool inline_compress);
+		void drainReady();
+		void drainFront(bool inline_compress);
+
 		// WP-163 R5: report a write failure ONCE and stop this channel, instead
 		// of silently returning on every later step (the result used to vanish
 		// from the file with only HDF5-DIAG noise on stderr).
@@ -116,6 +153,22 @@ namespace ladruno {
 		hid_t m_mspace, m_mspace1;   // reused [1 x nIds x nComp] and [1] memory spaces
 		hsize_t m_t;
 		size_t m_n_ids, m_n_comp;
+		// WP-233: where the result group lives and how DATA was laid out, to
+		// reopen the handles after a layout step's close + reopen; and the row
+		// held back during a layout step (appended once SWMR is armed).
+		std::string m_path;
+		std::string m_name;
+		hid_t m_disk_type;
+		int m_deflate;
+		bool m_has_pending;
+		std::vector<double> m_pending;
+		double m_pending_time;
+		int m_pending_step;
+		bool m_async;              // off-thread compression for this DATA
+		hsize_t m_chunk_ids;       // ids per chunk (the id tile)
+		int m_level;               // deflate level
+		bool m_f32;                // on-disk float32
+		std::deque<InFlight> m_inflight;
 	};
 
 	/*
@@ -152,6 +205,12 @@ namespace ladruno {
 		bool written() const { return m_created; }
 		// WP-164: bytes rewritten per envelope write (MIN/MAX/ABSMAX f64 + ARG_STEP i32).
 		size_t payloadBytes() const { return m_n_ids * m_n_comp * 28; }
+
+		// WP-233: the ENVELOPES group is created on a layout step (it needs the
+		// first sample); while SWMR is armed only in-place rewrites happen.
+		bool needsLayout() const override { return m_seeded && !m_created; }
+		void releaseHandles() override;
+		bool reacquireHandles(detail::ProcessInfo& info) override;
 
 		void begin(detail::ProcessInfo& info, const ResultSource& src) override;
 		void accept(detail::ProcessInfo& info, const ResultSource& src,
@@ -192,6 +251,7 @@ namespace ladruno {
 		// recreated the whole group, attrs and COLUMN_MAP on every flush.
 		bool m_created;
 		hid_t m_dmin, m_dmax, m_dabs, m_darg;
+		std::string m_path;   // WP-233: the leaf group, for reacquireHandles()
 	};
 
 } // namespace ladruno

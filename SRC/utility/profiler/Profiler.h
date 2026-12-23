@@ -199,11 +199,15 @@ struct RunClock {
 };
 
 // ===========================================================================
-// ScopedTimer — RAII hot-path timer (~50-100 ns)
+// ScopedTimer — RAII hot-path timer (two wall-clock reads; CPU only with -cpu)
 // ===========================================================================
 //
-// ctor: read wall(+cpu), find-or-create child under the thread-local cursor,
-// push. dtor: read wall(+cpu), accumulate the delta, pop. No allocation after
+// ctor: read wall (+cpu when scopeCpu()), find-or-create child under the
+// thread-local cursor, push. dtor: read wall (+cpu), accumulate the delta, pop.
+// Ladruno WP-260w1 (#1242): the per-scope CPU read is a system call (250-770 ns
+// on Linux, against ~20 ns for the wall clock) and getrusage(RUSAGE_SELF) grows
+// with the thread count, so it is off unless `profiler start -cpu`; off, the
+// node's cpu_ns stays 0 and the run-level cpu_ms_total is still measured. No allocation after
 // first touch, no lock, no atomic. The macro constructs this only when the
 // runtime gate is enabled (see ScopedTimerOpt + ProfilerMacros.h), so the timer
 // itself does not re-check the flag.
@@ -229,6 +233,7 @@ private:
     ProfileNodeLive* node_   = nullptr;
     uint64_t         startW_ = 0;
     uint64_t         startC_ = 0;
+    bool             cpuOn_  = false;   // scopeCpu() at construction
 };
 
 // Gated wrapper used by OPS_PROFILE_SCOPE: constructs the real timer only on a
@@ -333,9 +338,14 @@ public:
     bool enabled() const noexcept { return enabled_.load(std::memory_order_relaxed); }
     bool deep()    const noexcept { return deepEnabled_.load(std::memory_order_relaxed); }
     bool mem()     const noexcept { return memEnabled_.load(std::memory_order_relaxed); }
+    // scopeCpu(): also read process CPU at every scope entry/exit (`-cpu`). Off
+    // by default: a CPU read is a system call, far costlier than the wall read
+    // (WP-260w1, #1242). The run-level cpu_ms_total is read either way.
+    bool scopeCpu() const noexcept { return scopeCpuEnabled_.load(std::memory_order_relaxed); }
     void setEnabled(bool on) noexcept { enabled_.store(on, std::memory_order_relaxed); }
     void setDeep(bool on)    noexcept { deepEnabled_.store(on, std::memory_order_relaxed); }
     void setMem(bool on)     noexcept { memEnabled_.store(on, std::memory_order_relaxed); }
+    void setScopeCpu(bool on) noexcept { scopeCpuEnabled_.store(on, std::memory_order_relaxed); }
 
     // ---- command verbs (driven by OPS_profiler in P5) ----
     void start();   // setEnabled(true) + mark run start (wall/cpu/timestamp)
@@ -376,6 +386,7 @@ private:
     std::atomic<bool>            enabled_{false};
     std::atomic<bool>            deepEnabled_{false};   // per-element buckets (runtime)
     std::atomic<bool>            memEnabled_{false};    // alloc counters (runtime)
+    std::atomic<bool>            scopeCpuEnabled_{false}; // per-scope CPU reads (runtime, -cpu)
     ProfilerConfig               config_{};
 
     std::mutex                   registryMtx_;   // guards threads_/owned_ registration ONLY

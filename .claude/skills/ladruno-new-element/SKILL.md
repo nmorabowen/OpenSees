@@ -40,6 +40,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       `getResponse` default). The snapshot + Rayleigh tail stays in the element (protected
       members). Mass caching: `SRC/element/LadrunoMassCache.h`. Pin them with the patterns in
       `tests/test_ladruno_element_shell_helpers.py`.
+- [ ] An element holding `NDMaterial` pointers forwards `setParameter`
+      (`LadrunoShell::forwardToMaterials` / `forwardToMaterialPoint`), or no parameter route
+      (`updateMaterialStage`, `parameter`, `setParameter`, the WP-274 switches) reaches its
+      materials. Quirks: "An element without setParameter disconnects".
 
 ## Dynamics, mass and damping
 
@@ -79,6 +83,12 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
 
 ## Frame & beam-column elements (`LadrunoDispBeamColumn`, `LadrunoForceBeamColumn`, `LadrunoIMKBeam`)
 
+- [ ] **A local Newton inside the element (hinge, section) must not trust a material tangent alone.**
+      Judge each step by stress calls (line search), and fail `update()` (return < 0) when it does
+      not converge; never return the last iterate. Test the element with coarse steps and with
+      every DOF prescribed, where no global iteration can hide the local state. Quirks:
+      "`LadrunoIMKBeam` frame needs KrylovNewton / line-search recovery at hinge unloading",
+      "`Bilin` reports the hardening slope as its tangent on the step whose moment crosses zero".
 - [ ] **Crack-band `-lch` regularization (`FB-8`):** `getCharacteristicLength(int ip)` must return
       the explicit `-lch $lch` value when `lchOverride > 0`, falling back to `w_ip * L` only when
       unset — and the parser must try `OPS_GetDoubleInput` before `OPS_GetString` so numeric `float`
@@ -93,9 +103,12 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       (`getPMDerivative()`) column into basic axial column 0 (`FB-6`).
       (d) When pairing a softening fiber section with an embedded cohesive hinge, enforce the
       Double-Localization Guard $\eta = M_c f_{\text{pm}}(N) / M_{\text{peak,fib}}(N) \le 0.90$ (`DR-2`).
-- [ ] **Clear-span `-endZones` + `-beamUniform` equilibrium (`FB-3`):** On `LadrunoIMKBeam`,
-      `ladrunoIMKClearSpanBeamUniformReactions2d/3d` must integrate fixed-end moments ($-w L_c^2/12$)
-      over the clear span $L_c = L - d_I - d_J$ and transfer clear-span shear across rigid offsets.
+- [ ] **Element loads under `-endZones` (`LadrunoIMKBeam`):** positions are on the full L;
+      each load splits into i-zone, clear and j-zone parts (`addLoadEndZones`). A zone part
+      goes to its node as force + moment; the clear part gives q0 on Lc plus face reactions,
+      whose lever arm dI / dJ goes into `dM0`, folded in by `effectiveBasic()`. Hinge
+      responses report face moments. Oracle: a stiff-stub `elasticBeamColumn` member.
+      Quirks: "`LadrunoIMKBeam` under `eleLoad` or a `LadrunoMembrane`".
 - [ ] **Axial release under rigid diaphragms (`-axialRelease` / `axial_release`, Enhancement C):**
       When `axialRelease == 1`, release basic axial force ($N = 0$) — in `LadrunoDispBeamColumn`,
       iterate neutral-axis strain $\varepsilon_0(x_i)$ at each IP so $N(\varepsilon_0, \kappa) = N_{\text{target}}$

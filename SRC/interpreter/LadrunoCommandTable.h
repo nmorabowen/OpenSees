@@ -68,6 +68,8 @@ LADRUNO_COMMAND("contact",                   OPS_LadrunoContact,               l
 LADRUNO_COMMAND("contactPlane",              OPS_LadrunoContactPlane,          ladrunoContactPlane)
 LADRUNO_COMMAND("ladrunoContactInfo",        OPS_LadrunoContactInfo,           ladrunoContactInfo)
 LADRUNO_COMMAND("ladrunoContactForce",       OPS_LadrunoContactForce,          ladrunoContactForce)
+LADRUNO_COMMAND("ladrunoNtsOwner",           OPS_LadrunoNtsOwner,              ladrunoNtsOwner)              // #1227
+LADRUNO_COMMAND("contactTangent",            OPS_LadrunoContactTangent,        ladrunoContactTangent)        // WP-274
 LADRUNO_COMMAND("ladrunoMortarPenetration",  OPS_LadrunoMortarPenetration,     ladrunoMortarPenetration)
 LADRUNO_COMMAND("ladrunoMortarTieResidual",  OPS_LadrunoMortarTieResidual,     ladrunoMortarTieResidual)
 LADRUNO_COMMAND("ladrunoEdgePenetration",    OPS_LadrunoEdgePenetration,       ladrunoEdgePenetration)
@@ -96,6 +98,7 @@ LADRUNO_COMMAND("ladrunoArcLength",          OPS_LadrunoArcLengthCmd,          l
 LADRUNO_COMMAND("ladrunoDR",                 OPS_LadrunoDRCmd,                 ladrunoDR)                     // #729
 LADRUNO_COMMAND("ladrunoLoadControl",        OPS_LadrunoLoadControlCmd,        LADRUNO_NONE)                  // ADR-80 S1
 LADRUNO_COMMAND("ladrunoSymmetryGuard",      OPS_LadrunoSymmetryGuard,         ladrunoSymmetryGuard)          // WP-221
+LADRUNO_COMMAND("ladrunoActivate",           OPS_LadrunoActivate,              ladrunoActivate)               // WP-296
 
 // ---- analysis drivers --------------------------------------------------------
 LADRUNO_COMMAND("LadrunoStaggeredAnalyze",   OPS_LadrunoStaggeredAnalyze,      TclCommand_ladrunoStaggeredAnalyze)   // ADR-73 P2
@@ -108,3 +111,13 @@ LADRUNO_COMMAND("randomResponse",            OPS_LadrunoRandomResponse,        r
 LADRUNO_COMMAND("residualModes",             OPS_LadrunoResidualModes,         residualModes)                 // WP-213
 LADRUNO_COMMAND("ritzVectors",               OPS_LadrunoRitzVectors,           ritzVectors)                   // WP-215
 LADRUNO_COMMAND("responseSpectrumPerMode",   OPS_LadrunoResponseSpectrumPerMode, responseSpectrumPerMode)   // WP-216
+
+// ---- WP-232: the explicit MPM engine (mode F; a LoadPattern host, no analysis) --
+LADRUNO_COMMAND("mpm",                       OPS_LadrunoMPMDL,                 ladrunoMPM)                    // WP-232; DL bridge WP-232f
+
+// ---- Mode-F explicit AEM engine (LoadPattern host, no analysis) -----------------
+LADRUNO_COMMAND("aem",                       OPS_LadrunoAEM,                   ladrunoAEM)                    // Ladruno AEM Mode-F
+
+// ---- Contract 2 minor 4: element activation/deactivation (topology superset + ACTIVE masks) --
+LADRUNO_COMMAND("activateElements",          OPS_LadrunoActivateElements,      elementActivate)
+LADRUNO_COMMAND("deactivateElements",        OPS_LadrunoDeactivateElements,    elementDeactivate)

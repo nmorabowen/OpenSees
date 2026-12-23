@@ -16,6 +16,7 @@ The C++ kernel SRC/material/nD/LadrunoConcrete3DKernel.h implements the SAME sur
 import os
 import shutil
 import subprocess
+from _cxx import cxx_runtime_flags  # WP-199: static GCC runtime on Windows
 import sys
 
 import pytest
@@ -564,7 +565,7 @@ def _dead_point_material(**kw):
 
 def test_dead_point_tension_cutoff_gate():
     """WP concrete3d-hang-diagnosis #877 follow-up: a point whose committed omega_t has reached omega_dead is a fully open
-    crack. Its tensile effective stress is carried ELASTICALLY (no plastic flow, no kappa_p growth from tension) and the
+    crack (WP-299: and its softening law is exhausted, (1-omega_t)*sigt_max <= (1-omega_dead)*ft). Its tensile effective stress is carried ELASTICALLY (no plastic flow, no kappa_p growth from tension) and the
     return map runs on the compressive remainder only. Drive a material point in uniaxial-strain tension past
     omega_t = omega_dead, continue 10x further, then unload:
       * kappa_p is frozen from the first dead step on (before this change it ran to 3e4 on the K&R / G5 points);
@@ -590,10 +591,10 @@ def test_dead_point_tension_cutoff_gate():
         e[0] = k * 2.0e-5
         s, st, info = step(st, e)
         assert info["conv"]
-        if info["wt"] >= ref.OMEGA_DEAD:
+        if ref._tension_exhausted(mp, st):                           # WP-299: dead = omega_t >= omega_dead AND the law exhausted
             dead = k
             break
-    assert dead is not None, "the point never reached omega_t = omega_dead"
+    assert dead is not None, "the point never reached a tension-dead (law-exhausted) state"
     eps_dead, kp_dead = e[0], st["kp"]
     epsp = st["eps"] - np.linalg.solve(Cx, st["sig_bar"])            # frozen plastic strain
     assert kp_dead > 1.0                                             # a hardened, cracked point (the runaway regime)
@@ -740,7 +741,7 @@ def test_cpp_kernel_matches_oracle_dump(tmp_path):
     gpp = shutil.which("g++")
     exe = os.path.join(tmp_path, "c3dchk.exe")
     src = os.path.join(TESTBED, "concrete3d_kernel_check.cpp")
-    subprocess.run([gpp, "-std=c++17", "-O2", "-I", REPO, src, "-o", exe],
+    subprocess.run([gpp, "-std=c++17", "-O2", "-I", REPO, src, "-o", exe, *cxx_runtime_flags()],
                    stdin=subprocess.DEVNULL, check=True, cwd=REPO, env=os.environ.copy())
     out = subprocess.run([exe, fixture], stdin=subprocess.DEVNULL, cwd=REPO, capture_output=True, text=True,
                          env=os.environ.copy())
