@@ -202,7 +202,7 @@ void* OPS_LadrunoConcrete3D(void)
     }
     else if (strcmp(flag, "-implexControl") == 0) {
       // ADR-288 D4: IMPL-EX with the implicit companion in EVERY trial (the pre-WP-289 path) plus ASDConcrete3D's error
-      // rule: the trial refuses when max|omega_impl - omega~| > tol while dt >= tmin * dt0 (dt0 = the first step's dt),
+      // rule: the trial refuses when max|omega_impl - omega~| > tol while |dt| >= tmin |dt0| (dt0 = the first step's dt),
       // and when the companion fails. Every refusal is at the trial, where the step cut recovers. Implies -implex.
       double t2[2]; numData = 2;
       if (OPS_GetNumRemainingInputArgs() < 2 || OPS_GetDoubleInput(&numData, t2) < 0 || !(t2[0] > 0.0) || t2[1] < 0.0) {
@@ -705,7 +705,7 @@ int LadrunoConcrete3D::integrate(bool doTangent)
   this->absorbKernelOut(out);
   this->noteReturnStatus(out.subInfo);
   // WP-289 (ADR-288 D3/D4): the trial-time companion's IMPL-EX error (max |omega_impl - omega~|; 0 on a crushed point),
-  // and -implexControl's rule: refuse the trial when it exceeds tol while dt >= tmin dt0 (ASDConcrete3D's
+  // and -implexControl's rule: refuse the trial when it exceeds tol while |dt| >= tmin |dt0| (ASDConcrete3D's
   // -implexControl). Checked after noteReturnStatus, so an error refusal is not counted as a return failure.
   if (implex && !confined) {
     implexErr_t = 0.0;
@@ -715,7 +715,9 @@ int LadrunoConcrete3D::integrate(bool doTangent)
       const double et = fabs(omegaT - wtX), ec = fabs(omegaC - wcX);
       implexErr_t = et > ec ? et : ec;
     }
-    if (implexControl && lastStatus == 0 && implexErr_t > implexTol && dt >= implexTmin * implexDt0) {
+    // WP-315: the step sizes compare in magnitude. ops_Dt is d(lambda) in a static analysis, negative on a falling load
+    // factor, where the signed test was false for every tmin and the rule never refused.
+    if (implexControl && lastStatus == 0 && implexErr_t > implexTol && fabs(dt) >= implexTmin * fabs(implexDt0)) {
       lastStatus = 3;
       nImplexErrRefusal += 1.0;
     }

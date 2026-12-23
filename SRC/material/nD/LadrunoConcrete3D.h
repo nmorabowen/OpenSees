@@ -237,7 +237,7 @@ class LadrunoConcrete3D : public NDMaterial {
   // Under -implex (without -implexControl, and not in the confined view) a trial reports the explicit stress and secant
   // only (no return map) and records the strain and dt it used; commitState runs the implicit companion there once and
   // commits its result, or, when the companion fails, the explicit commit (never a refusal: ADR-288 D2). -implexControl
-  // keeps the companion in every trial and refuses the trial when the IMPL-EX error exceeds tol while dt >= tmin dt0.
+  // keeps the companion in every trial and refuses the trial when the IMPL-EX error exceeds tol while |dt| >= tmin |dt0|.
   bool   implexControl;        // -implexControl: the trial-time companion + the error rule (ADR-288 D4)
   double implexTol, implexTmin;
   int    implexTestFallback;   // test hook: every k-th deferred commit falls back (0 = off; not serialized)

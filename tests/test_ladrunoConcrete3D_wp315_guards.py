@@ -202,3 +202,41 @@ def test_large_element_compression_warns_once_per_tag(capfd):
     l, lim, ratio = map(float, hits[0])
     assert l == 100.0 and lim < 100.0 and ratio == pytest.approx(l / lim, rel=1.0e-3)
     assert ratio == pytest.approx(post / u["Gc"], rel=0.1)
+
+
+# ------------------------------------------------------------------------------------------------ implex-control-sign
+def _implex_tension(dlam, *opts, nstep=120, de=5.0e-6):
+    """Uniaxial-strain tension, |d(lambda)| per step, the load factor rising (dlam > 0) or falling (dlam < 0).
+    Returns (first refused step or None, the largest committed IMPL-EX error)."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for i, c in _CUBE.items():
+        ops.node(i, *[100.0 * q for q in c])
+    _mat(1, _BIG, "-implex", *opts)
+    ops.element("LadrunoBrick", 1, *range(1, 9), 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    sg = math.copysign(1.0, dlam)
+    for i, c in _CUBE.items():
+        ops.sp(i, 1, sg * de * 100.0 * c[0])
+        ops.sp(i, 2, 0.0)
+        ops.sp(i, 3, 0.0)
+    _analysis(dlam=dlam)
+    worst = 0.0
+    for k in range(nstep):
+        if ops.analyze(1) != 0:
+            return k + 1, worst
+        worst = max(worst, ops.eleResponse(1, "material", 1, "implexError")[0])
+    return None, worst
+
+
+@pytest.mark.parametrize("dlam", [1.0, -1.0])
+def test_implex_control_refuses_for_both_signs(dlam):
+    """The rule refuses at the first step whose error exceeds tol, accepts everything under a loose tol, and stops refusing
+    once |dt| < tmin |dt0|."""
+    free, err = _implex_tension(dlam)
+    assert free is None and err > 1.0e-2                                 # the deck does exceed the tolerance below
+    step, worst = _implex_tension(dlam, "-implexControl", 1.0e-3, 0.0)
+    assert step == 20 and worst <= 1.0e-3
+    assert _implex_tension(dlam, "-implexControl", 0.5, 0.0)[0] is None
+    assert _implex_tension(dlam, "-implexControl", 1.0e-3, 1.5)[0] is None   # |dt| = |dt0| < 1.5 |dt0|: never refuses
