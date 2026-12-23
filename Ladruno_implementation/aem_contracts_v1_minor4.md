@@ -87,6 +87,7 @@ Only the ID/index dtypes change; all physical datasets (`CENTROID`, `MASS`, `INE
 | `BLOCKS/VERTEX_OFFSETS` | `<i8` | `(nb + 1,)` | yes | CSR offsets into `BLOCKS/VERTICES`, `>= 3` verts/block (`C1-VERTS`). |
 | `INTERFACES/ID` | **`<i4`** | `(ni,)` | no | Optional Domain `Element` tag per interface, strictly increasing, `>= 0` (`C1-IFACE`). Defaults to `0 .. ni-1` when absent. |
 | `INTERFACES/BLOCK_PAIRS` | **`<i4`** | `(ni, 2)` | yes | **0-based positional indices** `[bi, bj]` into `BLOCKS` (`0 <= b < nb`, `bi != bj`; `C1-IFACE`, `C1-DTYPE`). Block node tags are `BLOCKS/ID[bi]`, `BLOCKS/ID[bj]`. |
+| `INTERFACES/FLAGS` | **`<u4`** | `(ni,)` | yes | Per-interface bitmask: `1` = `shearLocking` (bit 0), `2` = `cutRebarOnSep` (bit 1), `4` = `gridShear` (bit 2). Bits outside `0..2` and setting `1` and `4` together are refused (`C1-IFACE`). |
 | `INTERFACES/REBARS/IFACE_IDX` | **`<i4`** | `(nr,)` | iff `REBARS` present | 0-based positional index into `INTERFACES` (`0 <= idx < ni`; `C1-REBAR`, `C1-DTYPE`). |
 
 ---
@@ -303,7 +304,7 @@ Every rule code below must be enforced by `tests/aem_contracts.py` / `ladruno_fo
 | `C1-SETID` | Contract 1 root | `SET_ID` is a canonical 36-char lowercase uuid4 |
 | `C1-PROV` | Contract 1 `/PROVENANCE` | When `GENERATOR == "apeGmsh"`, `apegmsh_version`, `apegmsh_commit`, `session_id` are non-empty strings |
 | `C1-ID` | Contract 1 `BLOCKS/ID` | 1-D `<i4`, strictly increasing, `0 <= id <= 2^31 - 1` |
-| `C1-IFACE` | Contract 1 `INTERFACES/*` | `BLOCK_PAIRS` `<i4 (ni, 2)` in `[0, nb)` with `bi != bj`; optional `ID` `<i4 (ni,)` strictly increasing `>= 0` |
+| `C1-IFACE` | Contract 1 `INTERFACES/*` | `BLOCK_PAIRS` `<i4 (ni, 2)` in `[0, nb)` with `bi != bj`; optional `ID` `<i4 (ni,)` strictly increasing `>= 0`; `FLAGS` `<u4 (ni,)` uses only bits `0..2` (`1` = `shearLocking`, `2` = `cutRebarOnSep`, `4` = `gridShear`) and never sets `1` and `4` together |
 | `C1-REBAR` | Contract 1 `INTERFACES/REBARS` | `IFACE_IDX` `<i4 (nr,)` in `[0, ni)`, valid `GEOM`/`MAT_PARAMS` |
 | `C2-AEM-MINOR` | Contract 2 `INFO` | Minor `>= 3` for any AEM group; minor `>= 4` if any minor-4 dataset/group (`ACTIVE`, `CRACK_WIDTH`, `FORCE`, `STATE_CODE`, `AEM_REBARS`, `ON_AEM_CONTACTS`, `ON_ELEMENTS/ACTIVE`, `ON_DOMAIN/CONVERSIONS`) is present |
 | `C2-AEM-PAIR` | Contract 2 stage | `AEM_BLOCKS ↔ ON_AEM_BLOCKS`, `AEM_INTERFACES ↔ ON_AEM_INTERFACES` (needs blocks), `AEM_REBARS ↔ ON_AEM_REBARS` (needs interfaces) |

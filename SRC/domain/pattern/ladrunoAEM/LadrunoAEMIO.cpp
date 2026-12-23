@@ -627,7 +627,11 @@ int readAEMModel2D(const std::string& path,
                 err("C1-IFACE: MAT_PARAMS need Gf (col 12) >= 0 and w_sep (col 13) >= 0");
                 break;
             }
-            if ((flags[i] & ~3U) != 0U) { err("C1-IFACE: FLAGS has unsupported bits set"); break; }
+            if ((flags[i] & ~7U) != 0U) { err("C1-IFACE: FLAGS has unsupported bits set"); break; }
+            if ((flags[i] & 5U) == 5U) {
+                err("C1-IFACE: FLAGS cannot set both shearLocking (bit 0) and gridShear (bit 2)");
+                break;
+            }
 
             InterfaceSpec2D& ifc = out.interfaces[i];
             ifc.bi = static_cast<int>(bi);
@@ -654,6 +658,7 @@ int readAEMModel2D(const std::string& path,
             ifc.mat.w_sep = wSepVal;
             ifc.shearLocking = ((flags[i] & 1U) != 0U);
             ifc.cutRebarOnSep = ((flags[i] & 2U) != 0U);
+            ifc.gridShear = ((flags[i] & 4U) != 0U);
         }
 
         // Optional REBARS subgroup

@@ -353,7 +353,8 @@ LadrunoAEMPattern3D::addRectInterface(int bi,
                                       int n2,
                                       const MatrixMat3D& mat,
                                       bool cutRebarOnSep,
-                                      const std::vector<RebarAdd3D>& rebars)
+                                      const std::vector<RebarAdd3D>& rebars,
+                                      bool gridShear)
 {
     const int nb = static_cast<int>(blocks_.size());
     if (bi < 0 || bi >= nb || bj < 0 || bj >= nb || bi == bj) {
@@ -386,7 +387,7 @@ LadrunoAEMPattern3D::addRectInterface(int bi,
     }
 
     Interface3DData iface = makeRectFaceInterface3D(
-        b1.centroid0, b2.centroid0, faceCenter, n0Use, t1, width1, width2, n1, n2, mat);
+        b1.centroid0, b2.centroid0, faceCenter, n0Use, t1, width1, width2, n1, n2, mat, 0.0, gridShear);
     if (iface.springs.empty()) {
         opserr << "WARNING LadrunoAEMPattern3D::addRectInterface -- degenerate basis or zero length\n";
         return -1;

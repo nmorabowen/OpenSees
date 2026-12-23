@@ -161,6 +161,17 @@ def test_valid_3d_contract1(tmp_path):
     assert ac.validate_aem_model(str(p)) == []
 
 
+@pytest.mark.parametrize("ndm", [2, 3])
+@pytest.mark.parametrize("flag_val", [4, 6])
+def test_valid_contract1_grid_shear_flag_bit2(tmp_path, ndm, flag_val):
+    """Round 20 P5: FLAGS bit 2 (value 4 = gridShear, alone or with bit 1) is valid."""
+    p = tmp_path / f"model_{ndm}d_flags{flag_val}.aem.h5"
+    ac.write_valid_aem_model(p, ndm=ndm, include_rebars=False)
+    with h5py.File(p, "r+") as f:
+        f["INTERFACES/FLAGS"][...] = np.array([flag_val], dtype="<u4")
+    assert ac.validate_aem_model(str(p)) == []
+
+
 def test_valid_contract1_concrete_exact_modulus_limit_and_elastic_exempt(tmp_path):
     """R25-3: Exact limit E * eps_c0 == fc is accepted for concrete, and elastic
     interfaces (MAT_KIND == 0) are exempt from the concrete modulus check."""
@@ -395,8 +406,14 @@ C1_CASES = {
     "MAT_PARAMS concrete E*eps_c0 < fc (3D)": (
         _mut_first("INTERFACES/MAT_PARAMS", 10.0e9, col=0), {"ndm": 3}, "C1-IFACE"
     ),
-    "FLAGS bit 2 set": (
-        _replace("INTERFACES/FLAGS", np.array([4], dtype="<u4")), {}, "C1-IFACE"
+    "FLAGS bit 3 set": (
+        _replace("INTERFACES/FLAGS", np.array([8], dtype="<u4")), {}, "C1-IFACE"
+    ),
+    "FLAGS shearLocking and gridShear both set (2D)": (
+        _replace("INTERFACES/FLAGS", np.array([5], dtype="<u4")), {}, "C1-IFACE"
+    ),
+    "FLAGS shearLocking and gridShear both set (3D)": (
+        _replace("INTERFACES/FLAGS", np.array([7], dtype="<u4")), {"ndm": 3}, "C1-IFACE"
     ),
     "REBAR IFACE_IDX out of range": (
         _replace("INTERFACES/REBARS/IFACE_IDX", np.array([0, 2], dtype="<i4")), {}, "C1-REBAR"

@@ -53,8 +53,11 @@ ACCEPTED_MATRIX_MAT_PARAM_COLS = (12, 14)
 NUM_REBAR_MAT_PARAMS = 8
 # Contact properties per block: [E, G, mu, rebound_n]
 NUM_CONTACT_PROPS = 4
-# Interface FLAGS bits: bit 0 = shearLocking, bit 1 = cutRebarOnSep
-ALLOWED_IFACE_FLAGS_MASK = np.uint32(0x3)
+# Interface FLAGS bits: bit 0 = shearLocking (1), bit 1 = cutRebarOnSep (2), bit 2 = gridShear (4)
+IFACE_FLAG_SHEAR_LOCKING = np.uint32(1 << 0)
+IFACE_FLAG_CUT_REBAR_ON_SEP = np.uint32(1 << 1)
+IFACE_FLAG_GRID_SHEAR = np.uint32(1 << 2)
+ALLOWED_IFACE_FLAGS_MASK = np.uint32(0x7)
 
 
 def _a(obj, name: str):
@@ -371,8 +374,12 @@ def _validate_c1_interfaces(I: h5py.Group, ndm: int, nb: int, ni: int, err) -> N
                 err("C1-IFACE: INTERFACES/MAT_PARAMS must satisfy Gf (col 12) >= 0 and w_sep (col 13) >= 0")
 
         fl = arrays.get("FLAGS")
-        if fl is not None and fl.size > 0 and np.any((fl & ~ALLOWED_IFACE_FLAGS_MASK) != 0):
-            err("C1-IFACE: INTERFACES/FLAGS has bits outside 0..1 set")
+        if fl is not None and fl.size > 0:
+            if np.any((fl & ~ALLOWED_IFACE_FLAGS_MASK) != 0):
+                err("C1-IFACE: INTERFACES/FLAGS has bits outside 0..2 set")
+            both_mask = IFACE_FLAG_SHEAR_LOCKING | IFACE_FLAG_GRID_SHEAR
+            if np.any((fl & both_mask) == both_mask):
+                err("C1-IFACE: INTERFACES/FLAGS cannot set both shearLocking (bit 0) and gridShear (bit 2)")
 
     if "REBARS" in I:
         _validate_c1_rebars(I["REBARS"], ndm, ni, err)

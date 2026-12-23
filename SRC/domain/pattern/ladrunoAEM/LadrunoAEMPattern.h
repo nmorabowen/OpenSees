@@ -94,7 +94,8 @@ public:
                      const LadrunoAEMKernel2D::MatrixMat2D& mat,
                      bool shearLocking,
                      bool cutRebarOnSep,
-                     const std::vector<RebarAdd>& rebars);
+                     const std::vector<RebarAdd>& rebars,
+                     bool gridShear = false);
 
     // ---- Contract 1 & 2 HDF5 I/O (LadrunoAEMIO) ----------------------------
     int loadModelFile(const std::string& path);

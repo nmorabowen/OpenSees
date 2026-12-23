@@ -29,7 +29,7 @@
 //   aem fix <bid> <ux> <uy> <rz>
 //   aem interface <bi> <bj> <p0x> <p0y> <p1x> <p1y> <nSprings> -E <E> -G <G>
 //                  [-concrete <ft> <fc> <epsC0> <epsCu> <tau0> <mu> <resShear> <epsSep> <tSoftEps>]
-//                  [-minStiff v] [-shearLocking] [-keepRebarOnSep]
+//                  [-minStiff v] [-shearLocking] [-gridShear] [-keepRebarOnSep]
 //                  [-rebar <rx> <ry> <area> <ax> <ay> <Es> <Gs> <fy> <fu> <hardening> <epsU> <wShear> <soften>] ...
 //   aem criticalTimeStep
 //   aem analyze <nSteps> <dt>
@@ -369,6 +369,7 @@ int cmdInterface(LadrunoAEMPattern* h)
     bool haveG = false;
     bool haveConcrete = false;
     bool shearLocking = false;
+    bool gridShear = false;
     bool cutRebarOnSep = true;
     std::vector<LadrunoAEMPattern::RebarAdd> rebars;
 
@@ -415,6 +416,8 @@ int cmdInterface(LadrunoAEMPattern* h)
             }
         } else if (opt == "-shearLocking") {
             shearLocking = true;
+        } else if (opt == "-gridShear") {
+            gridShear = true;
         } else if (opt == "-keepRebarOnSep") {
             cutRebarOnSep = false;
         } else if (opt == "-rebar") {
@@ -443,6 +446,9 @@ int cmdInterface(LadrunoAEMPattern* h)
         }
     }
 
+    if (shearLocking && gridShear) {
+        return fail("interface -- -gridShear cannot be combined with -shearLocking");
+    }
     if (!haveE || !haveG) {
         return fail("interface requires -E <E> and -G <G>");
     }
@@ -454,7 +460,7 @@ int cmdInterface(LadrunoAEMPattern* h)
     const double p0[2] = {pts[0], pts[1]};
     const double p1[2] = {pts[2], pts[3]};
     return h->addInterface(
-        pair[0], pair[1], p0, p1, nSprings, mat, shearLocking, cutRebarOnSep, rebars);
+        pair[0], pair[1], p0, p1, nSprings, mat, shearLocking, cutRebarOnSep, rebars, gridShear);
 }
 
 int cmdModel(LadrunoAEMPattern* h)
@@ -626,6 +632,7 @@ int cmdInterface3D(LadrunoAEMPattern3D* h)
     LadrunoAEMKernel3D::MatrixMat3D mat;
     bool haveE = false, haveG = false, haveConcrete = false;
     bool cutRebarOnSep = true;
+    bool gridShear = false;
     std::vector<LadrunoAEMPattern3D::RebarAdd3D> rebars;
 
     while (OPS_GetNumRemainingInputArgs() > 0) {
@@ -673,6 +680,8 @@ int cmdInterface3D(LadrunoAEMPattern3D* h)
             mat.sepJump = gft[2];
         } else if (opt == "-keepRebarOnSep") {
             cutRebarOnSep = false;
+        } else if (opt == "-gridShear") {
+            gridShear = true;
         } else if (opt == "-rebar") {
             double r[15];  // pt(3), area(1), axis(3), Es, Gs, fy, fu, hard, epsU, wShear, soften
             if (!readDoubles(15, r)) {
@@ -702,7 +711,7 @@ int cmdInterface3D(LadrunoAEMPattern3D* h)
         return fail("interface(3D) -concrete inconsistent: E * eps_c0 < fc");
     }
     return h->addRectInterface(pair[0], pair[1], &geom[0], &geom[3], &geom[6],
-                               geom[9], geom[10], grid[0], grid[1], mat, cutRebarOnSep, rebars);
+                               geom[9], geom[10], grid[0], grid[1], mat, cutRebarOnSep, rebars, gridShear);
 }
 
 int cmdOutput3D(LadrunoAEMPattern3D* h)
