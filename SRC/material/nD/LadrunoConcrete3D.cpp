@@ -1300,6 +1300,8 @@ Response* LadrunoConcrete3D::setResponse(const char** argv, int argc, OPS_Stream
     return new MaterialResponse(this, 12, Vector(1));
   if (strcmp(a, "implexErrorRefusals") == 0)     // WP-289: -implexControl trial refusals on the error rule (cumulative)
     return new MaterialResponse(this, 13, Vector(1));
+  if (strcmp(a, "dead") == 0 || strcmp(a, "deadPoint") == 0)   // WP-299: [tension-dead, crushed] of the current state (1/0)
+    return new MaterialResponse(this, 14, Vector(2));
 
   return NDMaterial::setResponse(argv, argc, s);
 }
@@ -1360,6 +1362,14 @@ int LadrunoConcrete3D::getResponse(int responseID, Information& matInfo)
       return 0;
     case 13:
       if (matInfo.theVector) (*(matInfo.theVector))(0) = nImplexErrRefusal;
+      return 0;
+    case 14:                                  // WP-299: the kernel's own dead tests on the current (trial == committed after a
+      if (matInfo.theVector) {                // commit) state: what the NEXT step treats as dead. Tension-dead = the law exhausted.
+        Params p; p.ft = ft; p.omegaDead = omegaDead;   // all tensionExhausted reads
+        Ladruno::Concrete3D::State st; st.wt = wt_t; st.wc = wc_t; st.sigtMax = sigtmax_t;
+        (*(matInfo.theVector))(0) = Ladruno::Concrete3D::tensionExhausted(p, st) ? 1.0 : 0.0;
+        (*(matInfo.theVector))(1) = (wc_t >= p.omegaDead) ? 1.0 : 0.0;
+      }
       return 0;
     default:
       return -1;
