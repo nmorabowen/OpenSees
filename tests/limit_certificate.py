@@ -133,13 +133,22 @@ TRACTION_MAP = (((0, 0), (3, 1), (5, 2)), ((1, 1), (3, 0), (4, 2)), ((2, 2), (4,
 
 # Capacity limits of this implementation. They bound cost; none is an acceptance threshold.
 DENSE_ENTRIES_MAX = 3.6e7      # a dense singular value decomposition is used up to this many matrix entries
-SPARSE_ROWS_MAX = 250_000      # largest normal matrix handed to the sparse direct factorisation
+SPARSE_ROWS_MAX = 2_000_000    # largest normal matrix handed to the sparse direct factorisation
+FACTOR_BYTES_MAX = 2.4e10      # most memory one sparse factorisation may hold, from its symbolic pass (A2: 32 GB a bound)
 SHIFT_REL = 1e-12              # positive shift of the shift-invert step, relative to sigma_max^2 (interface 17.1)
 PROBE_REL = 1e-6               # rows above this share of a null-space probe are examined for dependence
 PROBES = 2                     # random probes of the null space of the normal matrix
+ESTIMATE_ITERATIONS = 300      # Lanczos restarts allowed to the report's sigma_r estimate (no proof rests on it)
 SVD_PERTURBATION = 16.0        # stated bound on a dense singular value: this times max(m, n) u sigma_1
 RESIDUAL_SAFETY = 2.0          # factor on every computed residual bound, for the rounding of its own evaluation
 NULL_BASIS_ENTRIES_MAX = 1.0e8 # largest explicit null-space basis, with its image, held in memory
+ND_LEAF = 128                  # pieces up to this many vertices are not dissected further
+LDL_BLOCK = 128                # block size of the dense unpivoted L D L^T inside each front
+SOLVE_BATCH_PIVOTS = 512      # fronts of at most this many pivots are solved together, one call per tree height
+RESIDUAL_STEPS = 30            # power steps that tighten the Collatz-Wielandt bound on the factorisation residual
+RESIDUAL_GAIN = 0.01           # ... stopped once a step gains less than this share
+RESIDUAL_FLOOR = 1e-30         # smallest weight of a Collatz-Wielandt vector (it must stay positive)
+RESIDUAL_TARGET = 0.01         # ... and once the bound is this share of the shift, where it moves sigma_min by < 0.5%
 FEAS_DENSE_UNKNOWNS = 4000     # rank, nullity and footing modes are reported up to this many unknowns
 LSMR_COMPATIBLE = 1e-9         # relative residual below which a least-squares system counts as solved exactly
 # The budget this checker declares before every run (interface 15.8, amendment 2 m4): one workstation's memory and one
@@ -978,8 +987,9 @@ class Conditioning:
     """
 
     def __init__(self, matrix, rhs, scale, zero, dense_entries_max=DENSE_ENTRIES_MAX, sparse_rows_max=SPARSE_ROWS_MAX,
-                 block_entries_max=DENSE_ENTRIES_MAX):
+                 block_entries_max=DENSE_ENTRIES_MAX, factor_bytes_max=FACTOR_BYTES_MAX):
         self.sparse_rows_max, self.block_entries_max = sparse_rows_max, block_entries_max
+        self.factor_bytes_max, self.factor_bytes = factor_bytes_max, 0.0
         keep_cols = np.nonzero(~zero)[0]
         reduced = (matrix[:, keep_cols] @ sp.diags(scale[keep_cols])).tocsr()
         row_max = abs(reduced).max(axis=1).toarray().reshape(-1) if reduced.shape[1] else np.zeros(reduced.shape[0])
@@ -1041,90 +1051,144 @@ class Conditioning:
         self.estimate = float(s[0]) / kept
         self.text = "dense singular value decomposition of the whole reduced system"
 
+    direct_first = True     # tests switch it off to exercise the deflation route on small cases
+    # The shift sweep stops at the first shift with the right inertia whose residual bound reaches the first estimate:
+    # every later shift is smaller than that estimate, and the bound of a factor at a smaller shift of the same pattern
+    # has not been seen to shrink by that much (WP-237c kappa fix: mesh 5 spent 3,529 s refactorising seven shifts
+    # that could not succeed). A refusal proves nothing, so the stop cannot make a bound unsound; tests switch it off
+    # to show it refuses where the full sweep refuses.
+    early_stop = True
+
     def _factor_sparse(self):
-        """An eigenvalue route on a normal matrix of A_hat (17.1). A_hat^T A_hat is tried first when it is the sparser
-        one, as for footing rows that all share the six footing unknowns; it can prove full row rank only."""
+        """An eigenvalue route on a normal matrix of A_hat (17.1): A_hat A_hat^T, with its proved dependent rows, and,
+        when A_hat has no more rows than unknowns, A_hat^T A_hat, which can prove full row rank only; the sparser one
+        first (footing rows that all share the six footing unknowns). The first refusal is the one reported."""
+        first = None
         counts = np.bincount(self.a_hat.indices, minlength=self.n_cols).astype(float)
         fill_rows, fill_cols = float(np.sum(counts ** 2)), float(np.sum(np.diff(self.a_hat.indptr).astype(float) ** 2))
-        for by_rows in ((True,) if fill_rows <= fill_cols else (False, True)):
+        order = (True, False) if fill_rows <= fill_cols else (False, True)       # the sparser normal matrix first
+        for by_rows in (order if self.n_rows <= self.n_cols else (True,)):
             self.refusal, self.dependent, self.proofs = None, 0, [proof for proof in self.proofs if proof["route"] == "shape_forced_zeros"]
             try:
-                if self._normal_route(by_rows):
-                    return
+                self._normal_route(by_rows)
             except (RuntimeError, MemoryError, spla.ArpackError) as error:
                 self._refuse("capacity", "kappa_bound", f"sparse factorisation of {self.n_rows} rows by {self.n_cols} unknowns failed: "
-                             f"{type(error).__name__}")
-                if by_rows:
-                    return
+                             f"{type(error).__name__}" + (f" ({error})" if str(error) else ""))
+            if self.kappa is not None:
+                return
+            first = first or self.refusal
+        self.kappa, self.refusal = None, first or {"kind": "conditioning", "stage": "kappa_bound",
+                                                   "detail": "no normal matrix gave a counted inertia"}
+        self.dependent, self.proofs = 0, [proof for proof in self.proofs if proof["route"] == "shape_forced_zeros"]
 
     def _normal_route(self, by_rows):
-        """One normal matrix. Returns True when it settles the matter, False to hand over to the row matrix."""
-        size, other = (self.n_rows, self.n_cols) if by_rows else (self.n_cols, self.n_rows)
+        """One normal matrix; on success sets kappa, otherwise leaves a refusal (or nothing, to hand over).
+
+        Rows (amendment 1 route, A2 form): the inertia of A_hat A_hat^T - s I at a small s counts the eigenvalues to
+        explain; the null space is then proved on the factorised A_hat A_hat^T + s I, which is positive definite, so its
+        unpivoted factorisation does not grow; and the n_dep rows a pivoted QR of the null basis selects are deleted.
+        The kept rows A_K give sigma_min_lower by a counted inertia of A_K A_K^T - s I with none below: by interlacing
+        sigma_r(A_hat) >= sigma_min(A_K) for any n_dep rows deleted, and A_hat A_hat^T then has at most n_dep
+        eigenvalues below s, which the basis shows lie at or below its bound, so exactly n_dep (the reported count).
+        Factorising A_hat A_hat^T - s I with n_dep eigenvalues near -s instead would grow the factors by about
+        sigma_max^2 / s and cap the provable kappa near 10^3 (measured, A2)."""
+        size = self.n_rows if by_rows else self.n_cols
         if size > self.sparse_rows_max:
             self._refuse("capacity", "kappa_bound", f"{self.n_rows} rows and {self.n_cols} unknowns exceed the sparse factorisation "
                          f"limit of {self.sparse_rows_max:.0f}")
-            return by_rows
-        if not by_rows and self.n_rows > self.n_cols:
-            return False                    # more rows than unknowns: dependent rows exist and need the row matrix
+            return
         normal = (self.a_hat @ self.a_hat.T if by_rows else self.a_hat.T @ self.a_hat).tocsc()
-        identity = sp.identity(size, format="csc")
         norm_one, norm_inf = float(abs(self.a_hat).sum(axis=0).max()), float(abs(self.a_hat).sum(axis=1).max())
         # A proved bound on lambda_max: Gershgorin on the normal matrix and the product of the 1 and infinity norms.
         upper = math.sqrt(min(float(abs(normal).sum(axis=1).max()), norm_one * norm_inf)) * (1.0 + 1e-12)
         threshold = TOLERANCES["TOL_RANK"] * upper
         formation = (int(np.diff(self.a_hat.indptr).max()) + int(counts_max(self.a_hat)) + 4) * UNIT_ROUNDOFF * norm_one * norm_inf
-
-        def factor(shift):
-            lu = spla.splu((normal - shift * identity).tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
-                           options={"SymmetricMode": True})
-            # With diagonal pivots only, L D L^T is a congruence and the negative pivots are its negative eigenvalues.
-            count = int(np.sum(lu.U.diagonal() < 0.0)) if np.array_equal(lu.perm_r, lu.perm_c) else None
-            return lu, count, spla.LinearOperator((size, size), matvec=lu.solve, dtype=float)
-
         top = float(spla.eigsh(normal, k=1, which="LA", return_eigenvectors=False, tol=1e-10)[0])
         low = SHIFT_REL * top
-        lu, seen, inverse = factor(low)     # a first look just above zero: how many zeros to explain, and a rough value
-        if seen is None:
-            self._refuse("conditioning", "kappa_bound", "the factorisation pivoted off the diagonal, so no inertia could be counted")
-            return True
+        order = nested_dissection(normal)       # one order for every shift: the pattern is the same
+
+        def factor(matrix, shift, pattern_order):
+            lu = FrontalLDL((matrix - shift * sp.identity(matrix.shape[0], format="csc")).tocsc(), pattern_order, self.factor_bytes_max)
+            self.factor_bytes = max(self.factor_bytes, lu.bytes_peak)
+            return lu
+
+        def search(matrix, pattern_order, wanted):
+            """A shift with exactly ``wanted`` eigenvalues of ``matrix`` below it, above its own residual bound.
+
+            Returns (shift, Ritz value or None, residual, first estimate, refusal text or None)."""
+            lu = factor(matrix, low, pattern_order)
+            if lu.negative != wanted:
+                return (None, None, None, None,
+                        f"{lu.negative - wanted} eigenvalues of the normal matrix lie below {low:.3e} beyond the {wanted} "
+                        f"proved zeros: a singular value may lie between the rank threshold and {math.sqrt(SHIFT_REL):.0e} sigma_max")
+            size = matrix.shape[0]
+            inverse = spla.LinearOperator((size, size), matvec=lu.solve, dtype=float)
+            rough = float(spla.eigsh(matrix, k=1, sigma=low, which="LA", OPinv=inverse, return_eigenvectors=False, tol=1e-6)[0])
+            del lu, inverse                     # one factorisation in memory at a time
+            residual = None
+            for share in (0.9, 0.7, 0.5, 0.25, 0.1, 0.01, 0.001):       # the rough value may sit above the eigenvalue
+                trial = share * rough
+                if trial <= 2.0 * low:
+                    break
+                lu_two = factor(matrix, trial, pattern_order)
+                if lu_two.negative == wanted:
+                    residual = (lu_two.residual(RESIDUAL_TARGET * trial) + formation + 4.0 * UNIT_ROUNDOFF * (upper ** 2 + trial)) * RESIDUAL_SAFETY
+                    if trial > residual and math.sqrt(trial - residual) > threshold:
+                        value = None
+                        try:
+                            inverse_two = spla.LinearOperator((size, size), matvec=lu_two.solve, dtype=float)
+                            pair = spla.eigsh(matrix, k=1, sigma=trial, which="LA", OPinv=inverse_two, tol=1e-10)
+                            z, value = pair[1][:, 0], float(pair[0][0])
+                            self.ritz_residual = float(np.linalg.norm(matrix @ z - value * z) / (abs(value) * np.linalg.norm(z)))
+                        except spla.ArpackError:
+                            value = None
+                        return trial, value, residual, rough, None
+                    if self.early_stop and residual >= rough:
+                        break                   # every later shift lies below the first estimate, so below this bound
+                del lu_two                      # an eigenvalue lies below this shift, or the shift is within its residual
+            return (None, None, residual, rough,
+                    f"no shift above {low:.3e} has exactly the {wanted} proved zero eigenvalues below it and exceeds its "
+                    f"residual bound (first estimate {rough:.3e}, last residual bound {residual})")
+
+        keep, full_value, found = None, None, None
+        seen = factor(normal, low, order).negative   # a first look just above zero: how many zeros to explain
         if by_rows:
-            wanted = seen
+            wanted = 0
             if seen:
-                proved = self._dependent_rows(lu, low, threshold, seen)
+                plus = factor(normal, -low, order)
+                proved = self._dependent_rows(plus, low, threshold, seen)
                 if proved is None:
-                    return True
+                    return
+                bound, drop, null = proved
+                # The report's estimate is of sigma_r(A_hat), the proof's of sigma_min(A_K) <= sigma_r(A_hat): the
+                # smallest eigenvalue of A_hat A_hat^T off the proved null basis (no proof; WP-237c kappa fix).
+                full_value = self._rank_value(normal, plus, low, null)
+                del plus, null
                 self.dependent = seen
-                self.proofs.append({"route": "null_space_basis", "count": int(seen), "residual_bound": proved})
+                self.proofs.append({"route": "null_space_basis", "count": int(seen), "residual_bound": bound})
+                # Direct first: A_hat A_hat^T - s I with exactly the seen proved eigenvalues below s. It is the tighter
+                # bound (sigma_r(A_hat) itself) and holds unless the factors grow; then deflate (below).
+                found = search(normal, order, seen) if self.direct_first else (None,) * 5
+                keep = np.setdiff1d(np.arange(self.n_rows), drop)     # the minimum-norm correction uses the kept rows
+                if found[0] is None:
+                    kept = self.a_hat[keep]
+                    normal = (kept @ kept.T).tocsc()
+                    order = nested_dissection(normal)
         else:
             wanted = self.n_cols - self.n_rows          # the zeros of A_hat^T A_hat when no row is dependent
             if seen != wanted:
-                return False
-        rough = float(spla.eigsh(normal, k=1, sigma=low, which="LA", OPinv=inverse, return_eigenvectors=False, tol=1e-6)[0])
-        del lu, inverse                     # one factorisation in memory at a time
-        shift, value, residual = None, None, None
-        for share in (0.9, 0.7, 0.5, 0.25, 0.1, 0.01, 0.001):       # the rough value may sit above the eigenvalue
-            trial = share * rough
-            if trial <= 2.0 * low:
-                break
-            lu_two, count_two, inverse_two = factor(trial)
-            if count_two == wanted:
-                residual = (factor_residual(lu_two) + formation + 4.0 * UNIT_ROUNDOFF * (upper ** 2 + trial)) * RESIDUAL_SAFETY
-                if trial > residual and math.sqrt(trial - residual) > threshold:
-                    shift = trial
-                    try:
-                        pair = spla.eigsh(normal, k=1, sigma=shift, which="LA", OPinv=inverse_two, tol=1e-10)
-                        z, value = pair[1][:, 0], float(pair[0][0])
-                        self.ritz_residual = float(np.linalg.norm(normal @ z - value * z) / (abs(value) * np.linalg.norm(z)))
-                    except spla.ArpackError:
-                        value = None
-                    break
-            del lu_two, inverse_two         # an eigenvalue lies below this shift, or the shift is within its residual
+                return
+        if found is None or found[0] is None:
+            found = search(normal, order, wanted)
+        shift, value, residual, rough, message = found
         if shift is None:
-            self._refuse("conditioning", "kappa_bound",
-                         f"no shift above {low:.3e} has exactly the {wanted} proved zero eigenvalues below it and exceeds its "
-                         f"residual bound (first estimate {rough:.3e}, last residual bound {residual})")
-            return True
-        self._normal_shift = (normal, low) if by_rows else None
+            self._refuse("conditioning", "kappa_bound", message)
+            return
+        deflated = keep is not None and normal.shape[0] == len(keep) and len(keep) < self.n_rows
+        if by_rows:
+            self._normal_shift = (normal, order, keep) if keep is None or deflated else (None, None, keep)
+        else:
+            self._normal_shift = None
         self.refusal = None
         self.method = "eigen_normal_rows" if by_rows else "eigen_normal_columns"
         lower = math.sqrt(shift - residual)
@@ -1133,23 +1197,62 @@ class Conditioning:
         self.sigma_max_upper, self.sigma_min_lower = upper, lower
         self.perturbation, self.residual = residual, residual
         # The interface counts zeros over the whole reduced system: rows without entries and unknowns in no row included.
-        below = wanted + (self.empty_rows if by_rows else self.total_unknowns - self.n_cols)
+        below = (seen + self.empty_rows) if by_rows else wanted + self.total_unknowns - self.n_cols
         self.completeness = {"route": "inertia", "shift": shift, "count_below": int(below)}
         self.kappa = self.sigma_max_upper / self.sigma_min_lower
-        self.estimate = math.sqrt(top / value) if value else None
-        self.text = (f"inertia of the factorised {'A_hat A_hat^T' if by_rows else 'A_hat^T A_hat'} at shift {shift:.3e}; "
-                     "sigma_max from a norm bound" + (f"; null-space basis from {self.null_route}" if self.dependent else ""))
-        return True
+        # On the deflated route the estimate of sigma_r(A_hat)^2 must not lie below the square of the proved bound on
+        # sigma_min(A_K) <= sigma_r(A_hat); one that does is contaminated, and the kept rows' Ritz value is reported.
+        estimate_value = full_value if deflated and full_value and full_value >= shift - residual else value
+        self.estimate = math.sqrt(top / estimate_value) if estimate_value else None
+        what = "A_hat^T A_hat" if not by_rows else ("A_K A_K^T, the rows kept after the proved dependent ones" if deflated
+                                                     else "A_hat A_hat^T")
+        self.text = (f"inertia of the factorised {what} at shift {shift:.3e}; sigma_max from a norm bound"
+                     + (f"; null-space basis from {self.null_route}" if self.dependent else "") + ("; interlacing" if deflated else ""))
+
+    def _rank_value(self, normal, plus, low, null):
+        """An estimate of sigma_r(A_hat)^2, the smallest eigenvalue of A_hat A_hat^T off the proved null space, or None.
+
+        One eigenvalue (k = 1) of (I - Z Z^T) (M + low I)^-1 (I - Z Z^T), with Z the proved null basis, by Lanczos on the
+        factor already held; its vector's Rayleigh quotient on M is the estimate. It replaces a shift-invert call for
+        the seen + 1 lowest eigenvalues, whose Lanczos basis held n (2 seen + 1) numbers: 89% of the check at mesh 6,
+        and 36 GB at mesh 5 (WP-237c kappa fix). It proves nothing and refuses nothing: any failure gives None."""
+        index, basis = null
+        if basis is None or basis.shape[1] == 0:
+            return None
+        size = normal.shape[0]
+
+        def off(vector):
+            vector = np.array(vector, dtype=float).reshape(-1)
+            vector[index] -= basis @ (basis.T @ vector[index])
+            return vector
+        try:
+            operator = spla.LinearOperator((size, size), matvec=lambda v: off(plus.solve(off(v))), dtype=float)
+            start = off(np.random.default_rng(2).standard_normal(size))
+            vector = spla.eigsh(operator, k=1, which="LA", v0=start, tol=1e-8, maxiter=ESTIMATE_ITERATIONS)[1][:, 0]
+            vector = off(vector)
+            value = float(vector @ (normal @ vector)) / float(vector @ vector)
+        except (spla.ArpackError, MemoryError, ValueError, RuntimeError, np.linalg.LinAlgError):
+            return None
+        return value if math.isfinite(value) and value > 0.0 else None
 
     def _dependent_rows(self, lu, low, threshold, seen):
         """Prove ``seen`` dependent rows with left null vectors. Returns the residual bound, or None after a refusal.
 
-        -low (M - low I)^-1 is, to rounding, the projector onto the null space of M = A_hat A_hat^T. Applied to random
+        ``lu`` factorises M + low I, M = A_hat A_hat^T, positive definite. low (M + low I)^-1 is, to rounding, the
+        projector onto the null space of M (its other eigenvalues map to low / (lambda + low)). Applied to random
         vectors it marks the rows that null vectors touch. Marked rows that share an unknown form a block; blocks share
         no unknown, so the null space splits over them, and the left singular vectors of each block for its values at
         or below the threshold, extended by zero, are null vectors Z of A_hat with |Z^T A_hat| the largest block
         residual. If a block is too large for a dense decomposition, subspace iteration gives the basis instead.
-        Missing a row can lose a proof; it cannot create one.
+        Missing a row can lose a proof; it cannot create one. Returns (bound, rows to delete, (rows, Z)): a pivoted QR of
+        each piece of Z picks rows on which Z is non-singular, so the kept rows have the rank of A_hat when the proof
+        holds; any choice keeps the interlacing bound valid, a poor one only fails the count that follows. Z, on the
+        listed rows, feeds only the report's estimate.
+
+        A block singular value between the rank threshold and sqrt(low) is a row combination with |z^T A_hat| in the
+        grey band: counted with the zeros by the inertia, too large for TOL_RANK. When such values account for every
+        row the blocks did not prove, no basis of any size proves those rows, and the refusal is one of conditioning,
+        whether or not the full basis would fit (WP-237c kappa fix; it used to read as capacity).
         """
         from scipy.sparse.csgraph import connected_components
         rng = np.random.default_rng(0)
@@ -1157,7 +1260,7 @@ class Conditioning:
         for _ in range(PROBES):
             probe = rng.standard_normal(self.n_rows)
             for _ in range(3):
-                probe = -low * lu.solve(probe)
+                probe = low * lu.solve(probe)
             size = float(np.max(np.abs(probe)))
             if size > 0.0:
                 marked |= np.abs(probe) > PROBE_REL * size
@@ -1167,7 +1270,8 @@ class Conditioning:
         pattern.data = np.ones_like(pattern.data)
         blocks, label = connected_components(pattern @ pattern.T, directed=False) if len(rows) else (0, np.zeros(0, dtype=int))
         order = np.argsort(label, kind="stable")
-        proved, residual, departure, start, too_large = 0, 0.0, 0.0, 0, 0
+        proved, residual, departure, start, too_large, drop, grey = 0, 0.0, 0.0, 0, 0, [], []
+        z_rows, z_cols, z_vals = [], [], []
         for stop in np.cumsum(np.bincount(label, minlength=blocks)):
             members = order[start:stop]
             start = stop
@@ -1181,50 +1285,100 @@ class Conditioning:
             u, values, _ = scipy.linalg.svd(dense, full_matrices=dense.shape[0] > dense.shape[1])
             small = np.ones(len(members), dtype=bool)
             small[: len(values)] = values <= threshold
+            grey.extend(float(v) for v in values[(values > threshold) & (values * values < low)])
             if not small.any():
                 continue
             z = u[:, small]
+            drop.append(rows[members[_pivot_rows(z)]])
+            at_row, at_col = np.nonzero(z)
+            z_rows.append(rows[members[at_row]]), z_cols.append(at_col + proved), z_vals.append(z[at_row, at_col])
             image = z.T @ dense
             residual = max(residual, float(np.linalg.norm(image)) + 8.0 * dense.shape[1] * UNIT_ROUNDOFF * float(np.linalg.norm(dense)))
             departure = max(departure, float(np.linalg.norm(z.T @ z - np.eye(z.shape[1]))))
             proved += int(small.sum())
         block_bound = residual / math.sqrt(max(1e-300, 1.0 - departure)) * RESIDUAL_SAFETY
         if too_large or proved != seen or not (departure < 0.5 and block_bound <= threshold):
-            basis = self._null_space_basis(lu, low, seen) if (too_large or proved <= seen) else None
+            basis, room = None, (self.n_rows + self.n_cols) * seen <= NULL_BASIS_ENTRIES_MAX
+            if too_large or proved <= seen:
+                # First on the marked rows alone (rows that hold no null vector cost nothing), then on every row.
+                basis = self._marked_null_space_basis(rows, low, seen)
+                self.null_route = f"subspace iteration on the {len(rows)} marked rows"
+                if basis is not None:
+                    basis = basis[:2] + (rows[basis[2]], (rows[basis[3][0]], basis[3][1]))
+                elif room:
+                    basis = self._null_space_basis(lu, low, seen)
+                    self.null_route = "subspace iteration"
             if basis is None:
-                kind = "capacity" if too_large and (self.n_rows + self.n_cols) * seen > NULL_BASIS_ENTRIES_MAX else "conditioning"
+                # Capacity only when a route that could still prove the rows did not run: the full basis did not fit,
+                # and the blocks show no grey-band values that account for the rows they did not prove.
+                grey_explains = not too_large and proved + len(grey) >= seen
+                kind = "conditioning" if room or grey_explains else "capacity"
                 self._refuse(kind, "dependent_rows",
                              f"{seen} eigenvalues of A_hat A_hat^T lie just above zero; row blocks prove {proved} dependent rows"
                              + (f", one block of {too_large} rows is too large for a dense decomposition" if too_large else "")
+                             + (f", {len(grey)} block singular values lie in the grey band (largest "
+                                f"{max(grey) / math.sqrt(low / SHIFT_REL):.2e} sigma_max)" if grey else "")
                              + ", and no null-space basis of that size meets TOL_RANK sigma_max: a singular value may lie between "
                              f"the rank threshold and {math.sqrt(SHIFT_REL):.0e} sigma_max")
                 return None
-            residual, departure = basis
-            self.null_route = "subspace iteration"
+            residual, departure, drop, null = basis
         else:
+            drop = np.concatenate(drop) if drop else np.zeros(0, dtype=np.int64)
             self.null_route = f"left singular vectors of {blocks} row blocks"
+            # The blocks share no row and each block's vectors are orthonormal: Z is orthonormal to rounding.
+            null = (np.arange(self.n_rows), sp.csr_matrix((np.concatenate(z_vals), (np.concatenate(z_rows), np.concatenate(z_cols))),
+                                                          shape=(self.n_rows, proved)) if z_vals else None)
         bound = residual / math.sqrt(max(1e-300, 1.0 - departure)) * RESIDUAL_SAFETY
         if not (departure < 0.5 and bound <= threshold):
             self._refuse("conditioning", "dependent_rows", f"the null-space basis of {seen} vectors has residual bound {bound:.3e} "
                          f"above the rank threshold {threshold:.3e}")
             return None
-        return bound
+        return bound, np.asarray(drop, dtype=np.int64), null
 
     def _null_space_basis(self, lu, low, count):
         """(|Y^T A_hat| bound, departure of Y from orthonormality) of a basis from subspace iteration, or None."""
         if (self.n_rows + self.n_cols) * count > NULL_BASIS_ENTRIES_MAX:
             return None
-        basis = np.random.default_rng(1).standard_normal((self.n_rows, count))
+        return self._subspace_bound(self.a_hat, lu, low, count)
+
+    def _marked_null_space_basis(self, rows, low, count):
+        """The same basis from the marked rows alone, or None.
+
+        Every left null vector of the marked rows A_R, extended by zero, is one of A_hat, and Z^T A_hat = Z_R^T A_R
+        exactly, because the other rows enter with weight zero. A_R A_R^T is the principal submatrix of A_hat A_hat^T on
+        those rows. So the bound below is the bound of the extended basis; the inertia that counted ``count`` is that of
+        the whole normal matrix and is unchanged. A row that the probes missed can only leave the iteration short of rank
+        and lose the proof (17.1 item 3): it cannot create one.
+        """
+        if len(rows) < count:
+            return None
+        sub = self.a_hat[rows].tocsr()
+        sub = sub[:, np.unique(sub.indices)].tocsr()
+        if (sub.shape[0] + sub.shape[1]) * count > NULL_BASIS_ENTRIES_MAX:
+            return None
+        normal = (sub @ sub.T + low * sp.identity(sub.shape[0], format="csr")).tocsc()
+        try:
+            return self._subspace_bound(sub, FrontalLDL(normal, bytes_max=self.factor_bytes_max), low, count)
+        except (RuntimeError, MemoryError):
+            return None
+
+    def _subspace_bound(self, matrix, lu, low, count):
+        """Three steps of subspace iteration with low (M + low I)^-1, M = matrix matrix^T, from a fixed random start;
+        then (a bound on |Y^T matrix|_2, departure of Y from orthonormality, rows to delete, (rows, Y)), or None if the
+        iterate lost rank."""
+        basis = np.random.default_rng(1).standard_normal((matrix.shape[0], count))
         for _ in range(3):
-            basis, triangle = np.linalg.qr(-low * lu.solve(basis))
+            basis, triangle = np.linalg.qr(low * lu.solve(basis))
             diagonal = np.abs(np.diag(triangle))
             if not diagonal.min() > 1e-8 * diagonal.max():
                 return None                 # the iterate lost rank: fewer independent null vectors than counted
-        image = self.a_hat.T @ basis
+        image = matrix.T @ basis
         worst = math.sqrt(max(0.0, float(scipy.linalg.eigvalsh(image.T @ image, subset_by_index=[count - 1, count - 1])[0])))
+        # Rounding of the product matrix^T Y, with the counts and norms of A_hat, which bound those of any row subset.
         rounding = 8.0 * int(counts_max(self.a_hat)) * UNIT_ROUNDOFF * math.sqrt(float(abs(self.a_hat).sum(axis=0).max())
                                                                                 * float(abs(self.a_hat).sum(axis=1).max()))
-        return worst + rounding, float(np.linalg.norm(basis.T @ basis - np.eye(count)))
+        return (worst + rounding, float(np.linalg.norm(basis.T @ basis - np.eye(count))), _pivot_rows(basis),
+                (np.arange(matrix.shape[0]), basis))
 
     def minimum_norm(self, residual_hat):
         """The minimum-norm correction of the scaled unknowns for one scaled residual."""
@@ -1232,15 +1386,22 @@ class Conditioning:
             u, s, vt = self._dense
             return vt.T @ ((u.T @ residual_hat) / s)
         if self._normal_shift is not None:
+            normal, order, keep = self._normal_shift
+            if normal is None:             # proved on A_hat A_hat^T; the correction solves on the kept rows A_K
+                kept = self.a_hat[keep]
+                normal = (kept @ kept.T).tocsc()
+                order = nested_dissection(normal)
+                self._normal_shift = (normal, order, keep)
             if self._lu is None:           # factorised again on first use: only one factorisation is held at a time
-                normal, low = self._normal_shift
-                self._lu = spla.splu((normal - low * sp.identity(normal.shape[0], format="csc")).tocsc(),
-                                     permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0, options={"SymmetricMode": True})
-            return self.a_hat.T @ self._lu.solve(residual_hat)
+                self._lu = FrontalLDL(normal, order, self.factor_bytes_max)     # positive definite: no shift
+            if keep is None:
+                return self.a_hat.T @ self._lu.solve(residual_hat)
+            # The deleted rows are combinations of the kept ones: the kept rows' correction, checked on all rows after.
+            return self.a_hat[keep].T @ self._lu.solve(residual_hat[keep])
         return spla.lsmr(self.a_hat, residual_hat, atol=1e-15, btol=1e-15, conlim=1e14, maxiter=20 * max(self.a_hat.shape))[0]
 
 
-CAPACITY_OPTIONS = ("dense_entries_max", "sparse_rows_max", "block_entries_max", "feasibility_dense_unknowns")
+CAPACITY_OPTIONS = ("dense_entries_max", "sparse_rows_max", "block_entries_max", "feasibility_dense_unknowns", "factor_bytes_max")
 
 
 def _capacity(options):
@@ -1250,7 +1411,15 @@ def _capacity(options):
         raise TypeError(f"unknown option {unknown}: only capacity limits can be set")
     return {"dense_entries_max": options.get("dense_entries_max", DENSE_ENTRIES_MAX),
             "sparse_rows_max": options.get("sparse_rows_max", SPARSE_ROWS_MAX),
-            "block_entries_max": options.get("block_entries_max", DENSE_ENTRIES_MAX)}
+            "block_entries_max": options.get("block_entries_max", DENSE_ENTRIES_MAX),
+            "factor_bytes_max": options.get("factor_bytes_max", FACTOR_BYTES_MAX)}
+
+
+def _pivot_rows(basis):
+    """The rows a pivoted QR of basis^T takes first, one per column: rows on which the basis is non-singular."""
+    if basis.shape[1] == 0:
+        return np.zeros(0, dtype=np.int64)
+    return np.asarray(scipy.linalg.qr(basis.T, mode="r", pivoting=True)[1][: basis.shape[1]], dtype=np.int64)
 
 
 def counts_max(matrix):
@@ -1258,34 +1427,391 @@ def counts_max(matrix):
     return np.bincount(matrix.indices, minlength=matrix.shape[1]).max() if matrix.nnz else 0
 
 
-def factor_residual(lu):
-    """A bound on |L D L^T - P (M - s I) P^T|_2 for a factorisation with diagonal pivots, D the diagonal of U.
+def nested_dissection(pattern, leaf=ND_LEAF):
+    """A fill-reducing order of a symmetric pattern and its separator tree (George's level-set dissection).
 
-    L D L^T - A = L (D L^T - U) + (L U - A). The second term is bounded componentwise by gamma_k |L| |U|, with k the
-    longest row of L or column of U (the number of products in one entry); the first is computed. Each 2-norm is
-    bounded by the root of the product of the 1 and infinity norms, and those come from products with a vector of ones.
-    The factors are large, so they are taken once and overwritten by their absolute values.
+    A connected piece is split at the smallest BFS level set from a pseudo-peripheral vertex in its middle third; the
+    separator is that level set, thinned to the vertices that touch the far side. Removing it leaves two pieces with no
+    edge between them, so every vertex is adjacent only to vertices of its own subtree and of its ancestors' separators.
+    Vertices of outlying degree form one root node, ordered last. Returns ``perm`` (new position to old index) and the
+    tree in postorder: ``(start, stop, parent)`` per node, each node
+    the contiguous positions ``start:stop``. The order changes no number in any proof: inertia and the factorisation
+    error bound are those of P M P^T, congruent to M.
     """
-    lower, upper = lu.L.tocsc(), lu.U.tocsr()
-    lower.sort_indices()
-    upper.sort_indices()
-    pivots = upper.diagonal()
-    terms = int(max(np.bincount(lower.indices, minlength=lower.shape[0]).max(), counts_max(upper))) + 2
-    gamma = terms * UNIT_ROUNDOFF / (1.0 - terms * UNIT_ROUNDOFF)
-    if np.array_equal(upper.indptr, lower.indptr) and np.array_equal(upper.indices, lower.indices):
-        # Row i of U and column i of L hold the same entries: D L^T - U is formed entry by entry.
-        slack = sp.csr_matrix((np.abs(upper.data - lower.data * np.repeat(pivots, np.diff(lower.indptr))), upper.indices, upper.indptr),
-                              shape=upper.shape)
-    else:
-        slack = abs(upper - (lower @ sp.diags(pivots)).T).tocsr()
-    np.abs(lower.data, out=lower.data)
-    np.abs(upper.data, out=upper.data)
-    ones = np.ones(lower.shape[0])
+    from scipy.sparse.csgraph import connected_components, shortest_path
+    graph = sp.csr_matrix(pattern, copy=True)
+    graph.data = np.ones_like(graph.data)
+    graph.setdiag(0.0)
+    graph.eliminate_zeros()
+    nodes, parents, children = [], [], []
+    # Dense vertices (degree far above the rest: footing-resultant rows, rows sharing the footing unknowns) collapse the
+    # BFS levels, so they are set aside as one root node, ordered last, above every other piece (AMD's dense rows).
+    degree = np.diff(graph.indptr)
+    limit = max(64.0, min(10.0 * math.sqrt(graph.shape[0]), 64.0 * float(np.median(degree)) if len(degree) else 0.0))
+    dense = degree > limit
+    if dense.sum() > math.sqrt(graph.shape[0]):
+        dense[:] = False            # many: a clique of rows, not a few hubs; dissection handles it (measured, A2)
+    top = -1
+    if np.any(dense) and not np.all(dense):
+        nodes.append(np.nonzero(dense)[0])
+        parents.append(-1)
+        children.append([])
+        top = 0
+    stack = [(np.nonzero(~dense)[0] if top == 0 else np.arange(graph.shape[0]), top, False)]
+    while stack:
+        part, parent, final = stack.pop()
+        if len(part) == 0:
+            continue
+        sub = None if final or len(part) <= leaf else graph[part][:, part]
+        count, label = connected_components(sub, directed=False) if sub is not None else (1, None)
+        if count > 1:
+            # Split in one pass. Pieces small enough to stay whole are packed together, a leaf of up to ``leaf`` vertices
+            # holding several pieces: a front may hold unknowns with no edge between them.
+            sizes = np.bincount(label)
+            for piece in np.split(part[np.argsort(label, kind="stable")], np.cumsum(sizes)[:-1]):
+                if len(piece) > leaf:
+                    stack.append((piece, parent, False))
+            small = np.nonzero(sizes <= leaf)[0]
+            if len(small):
+                # Whole pieces only: a group closes at a piece boundary once it holds ``leaf`` vertices or more.
+                packed = part[np.isin(label, small)]
+                packed = packed[np.argsort(label[np.isin(label, small)], kind="stable")]
+                ends = np.cumsum(sizes[small])
+                cuts, base = [], 0
+                for end in ends[:-1]:
+                    if end - base >= leaf:
+                        cuts.append(int(end))
+                        base = end
+                stack.extend((group, parent, True) for group in np.split(packed, cuts))
+            continue
+        separator = None
+        if sub is not None:
+            start = 0
+            for _ in range(2):
+                start = int(np.argmax(shortest_path(sub, method="D", indices=start, unweighted=True, directed=False)))
+            level = shortest_path(sub, method="D", indices=start, unweighted=True, directed=False).astype(np.int64)
+            sizes = np.bincount(level)
+            if len(sizes) >= 3:
+                cumulative = np.cumsum(sizes)
+                low = max(1, int(np.searchsorted(cumulative, cumulative[-1] / 3.0)))
+                high = max(low, min(len(sizes) - 2, int(np.searchsorted(cumulative, 2.0 * cumulative[-1] / 3.0))))
+                cut = low + int(np.argmin(sizes[low:high + 1]))
+                far = level > cut
+                on_cut = np.nonzero(level == cut)[0]
+                touches = (sub[on_cut] @ far.astype(float)) > 0.0
+                separator = np.zeros(len(part), dtype=bool)
+                separator[on_cut[touches]] = True
+                near = ~far & ~separator
+                if max(near.sum(), far.sum()) > 0.95 * len(part):
+                    separator = None        # no balanced level cut: the piece stays one front, sized by the symbolic pass
+        own = part if separator is None else part[separator]
+        nodes.append(own)
+        parents.append(parent)
+        children.append([])
+        if parent >= 0:
+            children[parent].append(len(nodes) - 1)
+        if separator is not None:
+            stack.append((part[far], len(nodes) - 1, False))
+            stack.append((part[near], len(nodes) - 1, False))
+    # Postorder: every node after its subtree.
+    order, visit = [], [(t, False) for t in range(len(nodes)) if parents[t] < 0]
+    while visit:
+        t, done = visit.pop()
+        if done:
+            order.append(t)
+        else:
+            visit.append((t, True))
+            visit.extend((c, False) for c in children[t])
+    rank = np.empty(len(nodes), dtype=np.int64)
+    rank[order] = np.arange(len(order))
+    perm = np.concatenate([nodes[t] for t in order]) if order else np.zeros(0, dtype=np.int64)
+    bounds = np.concatenate([[0], np.cumsum([len(nodes[t]) for t in order])]).astype(np.int64)
+    tree = [(int(bounds[i]), int(bounds[i + 1]), int(rank[parents[t]]) if parents[t] >= 0 else -1) for i, t in enumerate(order)]
+    return perm, tree
 
-    def two_norm(right):
-        return math.sqrt(float((lower @ (right @ ones)).max()) * float((right.T @ (lower.T @ ones)).max()))
 
-    return gamma * two_norm(upper) + 2.0 * two_norm(slack)
+def _ldl_partial(front, p):
+    """Eliminate the first ``p`` columns of a dense symmetric ``front`` in place, with diagonal pivots only.
+
+    On return front[:, :p] holds the unit lower factor L (its upper triangle is stale), ``d`` the pivots, and
+    front[p:, p:] the Schur complement. Blocked: an unpivoted step on a diagonal block, a triangular solve for the
+    panel, a product for the trailing matrix. Every entry is a_ij minus a sum of l_ik d_k l_jk, so the componentwise
+    rounding bound of ``FrontalLDL.residual`` covers each of its forms."""
+    d = np.empty(p)
+    for k in range(0, p, LDL_BLOCK):
+        e = min(k + LDL_BLOCK, p)
+        block = front[k:e, k:e]
+        for j in range(e - k):
+            pivot = block[j, j]
+            if not (pivot != 0.0 and math.isfinite(pivot)):
+                raise RuntimeError("zero or non-finite pivot in the unpivoted factorisation")
+            d[k + j] = pivot
+            column = block[j + 1:, j].copy()
+            block[j + 1:, j + 1:] -= np.outer(column / pivot, column)
+            block[j + 1:, j] = column / pivot
+        if e < front.shape[0]:
+            unit = np.tril(block, -1) + np.eye(e - k)
+            scaled = scipy.linalg.solve_triangular(unit, front[e:, k:e].T, lower=True, unit_diagonal=True,
+                                                   check_finite=False).T            # L_panel D
+            panel = scaled / d[k:e]
+            front[e:, e:] -= panel @ scaled.T
+            front[e:, k:e] = panel
+    return d
+
+
+class FrontalLDL:
+    """L D L^T = P K P^T + E for a sparse symmetric K, with unit lower L, diagonal D and no pivoting: a multifrontal
+    factorisation over the nested-dissection tree, the dense fronts in BLAS. Diagonal pivots make it a congruence, so
+    the negative entries of D count the negative eigenvalues of K + E (Sylvester); ``residual`` bounds |E|_2.
+
+    It replaces SuperLU with diagonal pivots (amendment 1 route, same proof): SuperLU with a minimum-degree order runs
+    single-threaded and did not finish a 280,000-row normal matrix within the hour (track E, A2).
+
+    Solves run by tree height: fronts of one height are not ancestors of one another, so their triangular solves are
+    independent. The fronts of at most ``SOLVE_BATCH_PIVOTS`` pivots at one height are held as one sparse unit lower
+    triangle and one sparse update, and solved in one compiled call; larger fronts keep their dense blocks and BLAS. A
+    split-refined mesh has thousands of small fronts, and one Python call per front made the solve the cost of the
+    whole check (WP-237c kappa fix: 1.6 M calls at mesh 4). The factor itself, and every number a proof uses, is the
+    same: the batched pieces hold the same entries, with exact zeros dropped."""
+
+    def __init__(self, matrix, order=None, bytes_max=None):
+        matrix = sp.csc_matrix(matrix)
+        self.n = matrix.shape[0]
+        self.perm, tree = order if order is not None else nested_dissection(matrix)
+        k = matrix[self.perm][:, self.perm].tocsc()
+        k.eliminate_zeros()             # stored zeros (exact cancellations) are not edges of the order's graph
+        k.sort_indices()
+        children = [[] for _ in tree]
+        height = np.zeros(len(tree), dtype=np.int64)
+        for t, (_, _, parent) in enumerate(tree):           # postorder: every child before its parent
+            if parent >= 0:
+                children[parent].append(t)
+                height[parent] = max(height[parent], height[t] + 1)
+        # Symbolic pass: the structure of every front and the memory the numeric pass will hold at its peak, so that a
+        # factorisation that would not fit is refused before anything is allocated.
+        structs, live, stored, self.bytes_peak = [], {}, 0.0, 0.0
+        batched = np.zeros(int(height.max(initial=0)) + 1)   # entries of the fronts each height batches
+        for t, (start, stop, _) in enumerate(tree):
+            column = k[:, start:stop]
+            pieces = [column.indices[column.indices >= stop]] + [structs[c][structs[c] >= stop] for c in children[t]]
+            struct = np.unique(np.concatenate(pieces)).astype(np.int64)
+            structs.append(struct)
+            size, p = stop - start + len(struct), stop - start
+            pending = sum(live.values())
+            self.bytes_peak = max(self.bytes_peak, 8.0 * (stored + pending + 3.0 * size * size))
+            for c in children[t]:
+                live.pop(c, None)
+            stored += size * p
+            if p <= SOLVE_BATCH_PIVOTS:
+                batched[height[t]] += size * p
+            if len(struct):
+                live[t] = float(len(struct)) ** 2
+        # Batching one height holds its fronts twice for a moment: dense, and as sparse entries of 12 bytes.
+        self.bytes_peak = max(self.bytes_peak, 8.0 * stored + 12.0 * float(batched.max(initial=0.0)))
+        if bytes_max is not None and self.bytes_peak > bytes_max:
+            raise MemoryError(f"the factorisation would hold {self.bytes_peak:.3e} bytes, above the limit of {bytes_max:.3e}")
+        fronts, self.d = [], np.empty(self.n)
+        updates = {}                                               # child -> its Schur complement, lower triangle
+        for t, (start, stop, parent) in enumerate(tree):
+            p, struct = stop - start, structs[t]
+            index = np.concatenate([np.arange(start, stop), struct])
+            front = np.zeros((len(index), len(index)))
+            coo = k[:, start:stop].tocoo()
+            keep = coo.row >= start
+            rows, cols = np.searchsorted(index, coo.row[keep]), coo.col[keep]
+            lower = rows >= cols                                   # each entry once, from its lower triangle
+            np.add.at(front, (rows[lower], cols[lower]), coo.data[keep][lower])
+            for c in children[t]:
+                if c in updates:
+                    where = np.searchsorted(index, structs[c])
+                    front[np.ix_(where, where)] += updates.pop(c)
+            front += np.tril(front, -1).T
+            self.d[start:stop] = _ldl_partial(front, p)
+            fronts.append((start, stop, struct, front[:, :p].copy()))
+            if len(struct):
+                _require(parent >= 0, "checker_internal", "a root front with ancestors")
+                updates[t] = np.tril(front[p:, p:])
+            del front
+        if not np.all(np.isfinite(self.d)):
+            raise RuntimeError("non-finite pivot")
+        self.negative = int(np.sum(self.d < 0.0))
+        # The solve schedule, by height: ("front", start, stop, struct, block) or ("batch", idx, T, srows, S), with T
+        # the unit lower triangle of the batched fronts (CSC, unit diagonal stored) on positions idx, and S their rows
+        # below, on the positions srows.
+        self.pieces = []
+        for level in range(len(batched)):
+            members = np.nonzero(height == level)[0]
+            small = [t for t in members if fronts[t][1] - fronts[t][0] <= SOLVE_BATCH_PIVOTS]
+            if small:
+                self.pieces.append(self._batch([fronts[t] for t in small]))
+                for t in small:
+                    fronts[t] = None
+            self.pieces.extend(("front",) + fronts[t] for t in members if fronts[t] is not None)
+
+    def _batch(self, group):
+        """One height's small fronts as a sparse unit lower triangle and a sparse update."""
+        idx = np.concatenate([np.arange(start, stop) for start, stop, _, _ in group])
+        tri_r, tri_c, tri_v, up_r, up_c, up_v, offset = [], [], [], [], [], [], 0
+        for start, stop, struct, block in group:
+            p = stop - start
+            r, c = np.nonzero(np.tril(block[:p], -1))
+            tri_r.append(r + offset), tri_c.append(c + offset), tri_v.append(block[r, c])
+            if len(struct):
+                r, c = np.nonzero(block[p:])
+                up_r.append(struct[r]), up_c.append(c + offset), up_v.append(block[p:][r, c])
+            offset += p
+        m = len(idx)
+        diagonal = np.arange(m)
+        tri = sp.csc_matrix((np.concatenate(tri_v + [np.ones(m)]), (np.concatenate(tri_r + [diagonal]),
+                                                                    np.concatenate(tri_c + [diagonal]))), shape=(m, m))
+        tri.sort_indices()
+        if up_r:
+            rows = np.concatenate(up_r)
+            srows, local = np.unique(rows, return_inverse=True)
+            update = sp.csr_matrix((np.concatenate(up_v), (local, np.concatenate(up_c))), shape=(len(srows), m))
+        else:
+            srows, update = np.zeros(0, dtype=np.int64), None
+        return ("batch", idx, tri, srows, update)
+
+    def solve(self, rhs):
+        """(P^T L D L^T P)^-1 rhs, for a vector or a matrix of right sides."""
+        x = np.array(rhs, dtype=float)[self.perm]
+        for piece in self.pieces:
+            if piece[0] == "batch":
+                _, idx, tri, srows, update = piece
+                part = spla.spsolve_triangular(tri, x[idx], lower=True, unit_diagonal=True, overwrite_A=True)
+                x[idx] = part
+                if update is not None:
+                    x[srows] -= update @ part
+            else:
+                _, start, stop, struct, block = piece
+                p = stop - start
+                x[start:stop] = scipy.linalg.solve_triangular(block[:p], x[start:stop], lower=True, unit_diagonal=True,
+                                                              check_finite=False)
+                if len(struct):
+                    x[struct] -= block[p:] @ x[start:stop]
+        x = (x.T / self.d).T
+        for piece in reversed(self.pieces):
+            if piece[0] == "batch":
+                _, idx, tri, srows, update = piece
+                part = x[idx]
+                if update is not None:
+                    part = part - update.T @ x[srows]
+                # The CSR transpose of a CSC lower triangle is solved as the transposed system, in place of the matrix.
+                x[idx] = spla.spsolve_triangular(tri.T, part, lower=False, unit_diagonal=True, overwrite_A=True)
+            else:
+                _, start, stop, struct, block = piece
+                p = stop - start
+                if len(struct):
+                    x[start:stop] -= block[p:].T @ x[struct]
+                x[start:stop] = scipy.linalg.solve_triangular(block[:p], x[start:stop], lower=True, trans="T",
+                                                              unit_diagonal=True, check_finite=False)
+        out = np.empty_like(x)
+        out[self.perm] = x
+        return out
+
+    def lower_factor(self):
+        """L as one sparse matrix in the permuted order (for tests and small systems)."""
+        rows, cols, vals = [], [], []
+        for piece in self.pieces:
+            if piece[0] == "batch":
+                _, idx, tri, srows, update = piece
+                coo = tri.tocoo()
+                rows.append(idx[coo.row]), cols.append(idx[coo.col]), vals.append(coo.data)
+                if update is not None:
+                    coo = update.tocoo()
+                    rows.append(srows[coo.row]), cols.append(idx[coo.col]), vals.append(coo.data)
+            else:
+                _, start, stop, struct, block = piece
+                p = stop - start
+                r, c = np.nonzero(np.tril(block[:p], -1) + np.eye(p))
+                rows.append(start + r), cols.append(start + c), vals.append((np.tril(block[:p], -1) + np.eye(p))[r, c])
+                if len(struct):
+                    r, c = np.nonzero(block[p:])
+                    rows.append(struct[r]), cols.append(start + c), vals.append(block[p:][r, c])
+        return sp.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(self.n, self.n))
+
+    def _abs_product(self, vector, transpose):
+        """|L| v (or |L|^T v) from the stored pieces, one piece at a time: no copy of the whole factor."""
+        out = np.zeros(self.n)
+        for piece in self.pieces:
+            if piece[0] == "batch":
+                _, idx, tri, srows, update = piece
+                if transpose:
+                    out[idx] += abs(tri).T @ vector[idx] + (abs(update).T @ vector[srows] if update is not None else 0.0)
+                else:
+                    out[idx] += abs(tri) @ vector[idx]
+                    if update is not None:
+                        out[srows] += abs(update) @ vector[idx]
+            else:
+                _, start, stop, struct, block = piece
+                p = stop - start
+                unit = np.abs(np.tril(block[:p], -1)) + np.eye(p)
+                if transpose:
+                    out[start:stop] += unit.T @ vector[start:stop] + (np.abs(block[p:]).T @ vector[struct] if len(struct) else 0.0)
+                else:
+                    out[start:stop] += unit @ vector[start:stop]
+                    if len(struct):
+                        out[struct] += np.abs(block[p:]) @ vector[start:stop]
+                del unit
+        return out
+
+    def residual(self, target=0.0):
+        """A proved bound on |E|_2, E = L D L^T - P K P^T; the power steps stop once it is at most ``target``.
+
+        Each entry of the factorisation is formed as a_ij minus a sum of products l_ik d_k l_jk, followed for L by one
+        division, so |e_ij| <= gamma_(c_ij + 4) (|L| |D| |L|^T)_ij, with c_ij the number of k for which l_ik and l_jk are
+        both nonzero (Higham, 2002, Thms 9.3 and 10.3; blocked and multifrontal orders change the order of the sums, not
+        their length; a zero term is exact and adds no rounding). c_ij is at most r_i and at most r_j, the off-diagonal
+        nonzeros in rows i and j of L, so with g_i = gamma_(r_i + 4) and S = diag(sqrt(g)), |E| <= B = S T S,
+        T = |L| |D| |L|^T: gamma is increasing, and min(g_i, g_j) <= sqrt(g_i g_j).
+
+        E is symmetric, so |E|_2 = rho(E) <= rho(|E|) <= rho(B) (Perron-Frobenius: rho is monotone on non-negative
+        matrices; Horn and Johnson, 8.1.18), and for any positive w, rho(B) <= max_i (B w)_i / w_i (Collatz-Wielandt;
+        H&J 8.1.26). Every positive w gives a valid bound; power steps on B make it tighter, and the smallest bound seen
+        is returned. The first step, w = 1, is at most the former bound gamma_(max r + 4) |T|_inf, up to the rounding
+        factors of the two evaluations (about 1e-10 relative at 4e5 rows). The steps stop when one gains less than RESIDUAL_GAIN or
+        the bound reaches ``target``: the shift sweep asks for RESIDUAL_TARGET of its shift, below which a tighter bound
+        moves sigma_min_lower by less than half a percent and costs a pass over L per step (16% of the check at mesh 4).
+
+        WP-237c kappa fix: the former bound took the longest row of L for every row. A split-refined mesh has dense
+        hub rows at the root with 88,690 terms, while the median row has 45, so the global gamma overstated |E| about
+        18 times (mesh 5: 1.7e-7 against 9.1e-9) and the shift sweep could not certify a smallest eigenvalue of 2e-7.
+
+        The evaluation itself rounds: every operation on non-negative numbers, each output a sum of at most 2n + 2
+        products, so the computed B w is at least (1 - gamma_(2n + 8)) times the exact one, and one division per ratio."""
+        row_terms = np.zeros(self.n, dtype=np.int64)
+        for piece in self.pieces:
+            if piece[0] == "batch":
+                _, idx, tri, srows, update = piece
+                row_terms[idx] += np.diff(tri.tocsr().indptr) - 1        # batched pieces store no zero; the diagonal is not a term
+                if update is not None:
+                    row_terms[srows] += np.diff(update.indptr)            # CSR on the distinct rows srows
+            else:
+                _, start, stop, struct, block = piece
+                p = stop - start
+                row_terms[start:stop] += np.count_nonzero(np.tril(block[:p], -1), axis=1)
+                if len(struct):
+                    row_terms[struct] += np.count_nonzero(block[p:], axis=1)
+        terms = row_terms + 4
+        gamma = terms * UNIT_ROUNDOFF / (1.0 - terms * UNIT_ROUNDOFF)
+        root = np.sqrt(gamma) * (1.0 + 4.0 * UNIT_ROUNDOFF)        # sqrt rounded up, so S S >= the gammas
+        size = 2 * self.n + 8
+        evaluation = (1.0 + 4.0 * UNIT_ROUNDOFF) / (1.0 - size * UNIT_ROUNDOFF / (1.0 - size * UNIT_ROUNDOFF))
+        weight, best, previous = np.ones(self.n), math.inf, math.inf
+        absd = np.abs(self.d)
+        for _ in range(RESIDUAL_STEPS):
+            image = root * self._abs_product(absd * self._abs_product(root * weight, True), False)
+            bound = float(np.max(image / weight)) * evaluation
+            best = min(best, bound)
+            if best <= target or bound > previous * (1.0 - RESIDUAL_GAIN):
+                break
+            previous = bound
+            top = float(image.max())
+            if not top > 0.0:
+                break
+            weight = np.maximum(image / top, RESIDUAL_FLOOR)       # positive: a floor keeps every ratio finite
+        return best
 
 
 def _conditioning(system, scale, zero, options):
