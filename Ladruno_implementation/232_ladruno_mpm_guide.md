@@ -410,7 +410,7 @@ database (232i) restores with anti-locking off.
 | `mpm particleData antiLocking` | per particle, the last accepted step's path: 0, 1 averaged, 2 fallback |
 | `mpm debug affineCheck <A: ndm²> <b: ndm>` | L1 hook: the affine field A x + b on every support node; returns [max rel change, max \|Δε̂\|, averaged, fallback, refused] |
 | `mpm debug tangentCheck <scale> <eps> -antiLocking off` | the 232f tangent check with the F-bar suppressed on the same elements (L2) |
-| `mpm debug packVersion 1\|2\|3\|4\|5\|6` | the restart layout of the next database save only (test hook); a mode-F host, or one with a contact row, writes 6 with a WARNING whatever is asked (WP-301) |
+| `mpm debug packVersion 1\|2\|3\|4\|5\|6\|7\|11` | the restart layout of the next database save only (test hook; 8 to 10 do not exist in this build); a mode-F host, or one with a contact row, writes the current version (11) with a WARNING when a version below 6 is asked (WP-301) |
 | `mpm debug failDump <path> [<k>] \| off` | on every mode-A attempt that fails before commit, append the k particles with the largest residual at their support nodes: time, attempt, id, x, residual, trial stress, tangent norm / initial, apex flag (< 1e-2), path, det ΔF_c / det ΔF |
 
 **When to use it.** Plasticity with isochoric or nearly isochoric flow (J2, Tresca, Drucker–Prager
@@ -625,9 +625,9 @@ mpm contact 1 2 -mu 0.3
 - **What it does.** Every body named in a row gets its own velocity field on the grid (a
   multi-velocity grid, Bardenhagen, Brackbill & Sulsky 2000). Every other body shares the
   common field, which is today's single field. Where two joined fields meet at a node, the
-  normal comes from the larger mass gradient, without the components a `fix` holds at that node
-  (K4″: on a symmetry plane the normal is the plane's own, not the half model's edge). If they
-  approach **and** their particle extents
+  normal is the line between the closest points of the two bodies' particles around the node,
+  without the components a `fix` holds there. It does not depend on where the surface sits in the
+  cell or on the density ratio. If they approach **and** their particle extents
   along the normal meet (the gap test, K5′: the farthest particle edge of one body reaches the
   nearest of the other, at the step start), their normal relative velocity is removed and
   friction acts once per step. Without the gap test a pair engaged up to 1.5–3 h before the
@@ -635,6 +635,12 @@ mpm contact 1 2 -mu 0.3
   gives the same bits, and grid conditions (fix, wall, gridvel) still win at that node. Local
   damping acts on each field's net force after contact. A no-penetration pass also runs in the
   second projection.
+- **Limits.** The fallback counts tell you when the bodies overlap: `nFallbackCum` should stay near
+  zero. If it grows, the contact is too soft or the step too long, and an overlap of more than about
+  two cells is no longer pushed apart. The normal sees only the particles within the node's support
+  and treats each body as convex there, so a groove narrower than about two cells is filled. Particle
+  half-lengths do not follow the deformation, so a strongly compressed surface closes its gap a little
+  early. A rolling body loses speed in proportion to h/R: use at least 16 cells per radius for 5 %.
 - **Off is today's code.** With no row the step is the existing serial or threaded step, bit for
   bit. With rows, `ladrunoThreads` gives the same bits at every thread count, as WP-253 does.
 - **Refused at a step** (the step changes nothing; the line names the node and the step index):
@@ -646,17 +652,22 @@ mpm contact 1 2 -mu 0.3
   - route S (a two-phase body, a plate, pfix or a traction);
   - a row whose body has no particle.
 
-  A mode-F restart keeps the rows and the tallies (pack v6, WP-301); the dumps of the last step are
-  not kept.
-- **Reading it.** `mpm debug contact` returns 16 numbers: the rows, the last attempt (accepted,
+  A mode-F restart keeps the rows and the tallies (pack v6, WP-301; the last five since v11, WP-319,
+  and an older pack restores those as zeros); the dumps of the last step are not kept.
+- **Reading it.** `mpm debug contact` returns 21 numbers: the rows, the last attempt (accepted,
   pair nodes, approaching, sticking, zero-normal and refused nodes, then the normal and tangential
   impulse and the energy removed), and the epoch's accepted steps and cumulative impulses and
   energy, then the second-projection corrections and the nodes the gap test held open (approaching,
-  gap > 0). `rows` lists [A B μ]. `record on` keeps the last attempt's per-node dumps for
+  gap > 0), then the energy friction and impact dissipated (last attempt and cumulative, `Ed`,
+  `EdCum`), the nodes whose normal came from a fallback (by gradients, by centroids) and the
+  cumulative count of all fallbacks. Use `EdCum`, not `WCum`, for an energy balance: `WCum` is
+  computed from the trial velocity and grows with the time step even for a block at rest. `rows`
+  lists [A B μ]. `record on` keeps the last attempt's per-node dumps for
   `nodes` (the pair nodes) and `grid` (every active field node). Classic Tcl returns them at full
   precision.
-- **Mutation gate (C10).** Family MPM has three contact mutants: NOAPPROACH (no approach test),
-  NORMALFLIP (the normal flipped) and NOFRICTION (no friction).
+- **Mutation gate (C10).** Family MPM has five contact mutants: NOAPPROACH (no approach test),
+  NORMALFLIP (the normal flipped), NOFRICTION (no friction), OLDNORMAL (the older normal and gap)
+  and NOFALLBACK (no normal for overlapping hulls).
 
 ## Verification
 
