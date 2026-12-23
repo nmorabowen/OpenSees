@@ -228,11 +228,13 @@ def gx(ops, td):
 # --------------------------------------------------------------------------- #
 def _assembled(ops):
     """WP-301's G4 mode-A model (test_ladruno_mpm_modef_restart.py::_mode_a), on the system
-    LADRUNO_MPM_SYSTEM names."""
+    LADRUNO_MPM_SYSTEM names. `mpm tangent reduced` (WP-318): a version-6 pack restores with it, so
+    the run that is compared with it bit for bit has it too."""
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
     ops.nDMaterial("ElasticIsotropic", 1, 1.0e3, 0.3)
     ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.5, "-cells", 6, 4, "-basis", "gimp")
+    ops.mpm("tangent", "reduced")
     ops.mpm("mode", "quasiStatic")
     ops.mpm("body", 1, "box", 0.0, 0.0, 1.0, 1.0, "-ppc", 2, "-mat", 1, "-rho", 1.0)
     ops.mpm("fix", "ymin", "xy")
