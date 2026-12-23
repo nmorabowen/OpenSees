@@ -1,7 +1,7 @@
 ---
 wp: WP-317
 title: "A hinge law that loses its reload point returns a moment many times its strength, with a success code"
-pr: "#PRNUM"
+pr: "#1460"
 date: 2026-12-23
 status: "fixed-by WP-317"
 ---
