@@ -9,7 +9,8 @@ the behaviour of the build before this WP; never from the new C++.
   on, bit for bit as without the setting, with one WARNING per epoch that names it and lists the
   drivers that read it. Refused: what changes the physics that was asked for. Warned about: a
   numerical control that only another driver reads (the brief's Amendment 1).
-* A2 -- a sub-command in the source that the matrix does not list fails here.
+* A2 -- a sub-command in the source that the matrix does not list fails here, and so does a cell
+  of the guide's table that says something else than the matrix.
 * A3 -- one extra trailing token on any sub-command is refused, and changes nothing. The cases
   of the brief's R1 also run in classic Tcl.
 * A4 -- the load checks of `mpm traction`, `mpm plate` (R7) and `mpm pfix` (R8).
@@ -38,6 +39,7 @@ import ladruno_mpm_harness as H  # noqa: E402
 pytestmark = pytest.mark.zone_a
 
 MATRIX = TESTS / "mpm_admission_matrix.txt"
+GUIDE = REPO / "Ladruno_implementation" / "232_ladruno_mpm_guide.md"
 COMMANDS = REPO / "SRC" / "domain" / "pattern" / "ladrunoMPM" / "OPS_LadrunoMPM.cpp"
 PARTICLE_SET = TESTS / "data" / "mpm" / "particle_set_v1.h5"
 
@@ -622,6 +624,39 @@ def test_a1_a_control_set_once_outlives_a_change_of_driver(to):
     ops.wipe()
 
 
+@pytest.mark.parametrize("drv", ["routeS", "implicit"])
+@pytest.mark.parametrize("row", [r for r in RECIPES if RECIPES[r].two_phase])
+def test_a1_a_pressure_setting_with_no_two_phase_body(row, drv):
+    """The matrix runs these rows on a two-phase body in routeS and implicit. A dry model has no pore
+    pressure in any driver, so it gets the verdict of the other five. Route S runs dry under a
+    plate."""
+    ops = _ops()
+    out = []
+    for given in (False, True):
+        _build(ops, "explicit" if drv == "routeS" else drv)
+        if drv == "routeS":
+            ops.mpm("plate", "ymax", 500.0)
+        start = _state(ops)["x"]
+
+        def give_and_run():
+            if given:
+                RECIPES[row].give(ops, drv)
+            _analysis(ops, drv)
+            ops.mpm("analyze", *STEP[drv])
+        err, text = _try(give_and_run)
+        out.append(_state(ops))
+        if given and _cell(row, "explicit") == "refuses":
+            assert err is not None, "accepted, and does nothing in this driver"
+            assert _named(text, _word(row)), text
+            assert out[1]["x"] == start, "the refusal moved the particles"
+        else:
+            assert err is None, text
+            assert len(_named(text, _word(row), "WARNING")) == int(given), text
+    if _cell(row, "explicit") == "warns":
+        assert out[0] == out[1]
+    ops.wipe()
+
+
 # --------------------------------------------------------------------------- #
 #  A2: the matrix is complete                                                 #
 # --------------------------------------------------------------------------- #
@@ -659,6 +694,78 @@ def test_a2_the_matrix_is_well_formed():
     assert set(M["says"]) <= set(M["set"])
     assert [r for r in M["set"] if "warns" in M["set"][r] and not _is_control(r)] == \
         ["contact", "gridvel:massless"]
+
+
+_COLUMNS = {"explicit": "explicit", "explicit with contact": "contact", "route S": "routeS",
+            "implicit": "implicit", "quasiStatic": "quasiStatic",
+            "matrix-free implicit": "mfImplicit", "matrix-free quasiStatic": "mfQuasiStatic"}
+
+
+def _guide_rows(label):
+    """The matrix rows that one label of the guide's table is about: its `code` words, and the
+    words around them where the matrix has a variant."""
+    rows = []
+    for code in re.findall(r"`([^`]+)`", label):
+        w = [x for x in code.split() if x not in ("mpm", "pattern")]
+        if w[0] == "rayleigh":
+            rows += ["rayleigh:" + v for v in ("alphaM", "betaK") if v in label]
+        elif w[0] == "gridvel":
+            rows.append("gridvel:empty" if "no grid node" in label else
+                        "gridvel:massless" if "no mass" in label else "gridvel")
+        elif w[0] == "solver":
+            rows.append(next(("solver:" + v for v in ("newmark", "openmp", "direct") if v in code),
+                             "solver"))
+        else:                                            # `particle -v` is an initial velocity
+            rows.append("velocity" if w[:2] == ["particle", "-v"] else w[0])
+    return rows
+
+
+def _guide_cell(row, drv, label):
+    """(What the matrix says about a cell of the guide, whether that is the matrix's own cell.)
+    The guide may split a pressure row in two: on a two-phase body, which only routeS and implicit
+    admit (an explicit model becomes routeS), and with none, where every driver does the same."""
+    if not (RECIPES[row].two_phase and "two-phase" in label):
+        return _cell(row, drv), True
+    body = not re.search(r"\b(?:no|without(?: a)?) two-phase", label)
+    if body == (drv in ("routeS", "implicit")):
+        return _cell(row, drv), True
+    return (_cell("twoPhase", drv) if body else _cell(row, "explicit")), False
+
+
+def test_a2_the_guide_shows_the_matrix():
+    """The brief's §3: the guide's "Settings by mode" is this matrix, cell by cell, and has every
+    row of it. An arrow (`-> route S`) is a driver that hands the step to one that honours it."""
+    if not GUIDE.exists():
+        pytest.skip("no guide beside the tests")
+    lines = GUIDE.read_text(encoding="utf-8").splitlines()
+    top = [k for k, ln in enumerate(lines) if ln.startswith("| Setting | explicit |")]
+    assert len(top) == 1, "the guide's settings table is not found, or there are two"
+    table = []
+    for ln in lines[top[0]:]:
+        if not ln.startswith("|"):
+            break
+        table.append([c.strip() for c in ln.strip().strip("|").split("|")])
+    drivers = [_COLUMNS[c] for c in table[0][1:]]
+    assert sorted(drivers) == sorted(DRIVERS)
+    wrong, seen, rows = [], set(), []
+    for label, *cells in table[2:]:
+        rows = _guide_rows(label) or rows                # "the same five ...": the row above
+        assert len(cells) == 7, label
+        for row in rows:
+            if row not in M["set"]:
+                wrong.append("%s: `%s` is not in the matrix" % (label, row))
+                continue
+            for drv, cell in zip(drivers, cells):
+                says = "honours" if cell[:1] == "\u2192" else (cell.split() or [""])[0]
+                want, own = _guide_cell(row, drv, label)
+                if says != want:
+                    wrong.append("%s-%s: the guide says %s, the matrix %s"
+                                 % (row, drv, says or "nothing", want))
+                if own:
+                    seen.add((row, drv))
+    wrong += ["%s: the guide has no row, or only part of it" % r for r in M["set"]
+              if any((r, d) not in seen for d in DRIVERS)]
+    assert wrong == [], "%d differences:\n%s" % (len(wrong), "\n".join(wrong))
 
 
 # --------------------------------------------------------------------------- #
