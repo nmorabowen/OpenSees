@@ -84,6 +84,14 @@ class NDMaterial : public Material
     // (LogStrainNDMaterial) recover the committed elastic strain from it.
     virtual int getElasticStrainStress(Vector &s) {return -1;}
 
+    // Ladruno (WP-320, #1339): recoverable opening at a tension cut-off. The material keeps the volume strain by which
+    // it has opened apart from its plastic strain, and closes that gap before it builds pressure again. Off in every new
+    // object; only the MPM host (`mpm opening closed`) calls these four. Law: Ladruno_implementation/320_mpm_opening_memory.md
+    virtual const char *ladrunoOpeningRefusal(void);   // 0: may be switched on; else the reason (ask before setLadrunoOpening)
+    virtual int setLadrunoOpening(int on);             // 0 done; default: 0 if on == 0, else -1
+    virtual int getLadrunoOpening(double out[3]);      // [gap, kind, fraction] of the last update; default fills {0, -1, 0}, returns -1
+    virtual int restoreLadrunoOpening(double gap, const Vector &committedStrain);   // after a restore; default: -1
+
     virtual int commitState(void) = 0;
     virtual int revertToLastCommit(void) = 0;
     virtual int revertToStart(void) = 0;

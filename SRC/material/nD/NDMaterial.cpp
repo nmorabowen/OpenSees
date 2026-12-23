@@ -258,6 +258,34 @@ NDMaterial::getStressZZ(void)
    return std::numeric_limits<double>::quiet_NaN();
 }
 
+// Ladruno (WP-320, #1339): recoverable opening at a tension cut-off -- a material that does not override these has none
+const char *
+NDMaterial::ladrunoOpeningRefusal(void)
+{
+   return "it has no recoverable tension cut-off";
+}
+
+int
+NDMaterial::setLadrunoOpening(int on)
+{
+   return on == 0 ? 0 : -1;
+}
+
+int
+NDMaterial::getLadrunoOpening(double out[3])
+{
+   out[0] = 0.0;
+   out[1] = -1.0;
+   out[2] = 0.0;
+   return -1;
+}
+
+int
+NDMaterial::restoreLadrunoOpening(double gap, const Vector &committedStrain)
+{
+   return -1;
+}
+
 //Functions for obtaining and updating temperature-dependent information Added by L.Jiang [SIF]
 double
 NDMaterial::getThermalTangentAndElongation(double &TempT, double &ET, double &Elong)

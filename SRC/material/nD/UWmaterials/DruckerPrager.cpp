@@ -47,6 +47,7 @@
 #include <FEM_ObjectBroker.h>
 #include <LadrunoThreads.h>   // Ladruno WP-258: LadrunoOutputGuard
 #include <atomic>             // Ladruno WP-258
+#include <Ladruno_mutation.h>   // Ladruno WP-320: the GAPFORGET and OPENDILATE gates of family MPM
 
 const double DruckerPrager :: one3   = 1.0 / 3.0 ;
 const double DruckerPrager :: two3   = 2.0 / 3.0 ;
@@ -160,6 +161,7 @@ DruckerPrager::DruckerPrager(int tag, int classTag, double bulk, double shear, d
 	// set the elastic flag
 	//  0 = elastic+no param update; 1 = elastic+param update; 2 = elastoplastic+no param update (default)
 	mElastFlag = 2;
+	mLadOpening = 0;	// Ladruno WP-320: only the MPM host switches it on
 
 	// Use these values to deactivate yield surface 1 - Create Pure Tension Cutoff
 	//msigma_y = 1e10;
@@ -211,6 +213,7 @@ DruckerPrager ::DruckerPrager  (int classTag)
 	mTo      =  0.0;
 
 	mElastFlag = 2;
+	mLadOpening = 0;	// Ladruno WP-320
 
     this->initialize();
 }
@@ -290,6 +293,14 @@ void DruckerPrager::initialize( )
 	mLadI1           = 0.0;
 	mLadBranchVec.Zero();
 	mLadTangentVec.Zero();
+
+	// Ladruno WP-320: no gap; the switch keeps its value
+	mLadGap_n = 0.0;
+	mLadGap   = 0.0;
+	for (int i = 0; i < 6; i++)
+		mLadEps_n[i] = 0.0;
+	mLadOpenKind     = 0;
+	mLadOpenFraction = 1.0;
 }
 
 
@@ -318,11 +329,28 @@ int DruckerPrager::commitState (void)
 	mAlpha2_n    = mAlpha2_n1; 
     mBeta_n      = mBeta_n1;
 
+	if (mLadOpening != 0) {		// Ladruno WP-320: the gap and the total strain are committed too
+		if (LADRUNO_MUTATE_MPM == LADRUNO_MUT_GAPFORGET) {
+			// ADR-87 D2 mutant: the opening becomes plastic strain, as without `mpm opening closed`
+			for (int i = 0; i < 3; i++) {
+				mEpsilon_n1_p(i) += one3*mLadGap;
+				mEpsilon_n_p(i)   = mEpsilon_n1_p(i);
+			}
+			mLadGap = 0.0;
+		}
+		mLadGap_n = mLadGap;
+		for (int i = 0; i < 6; i++)
+			mLadEps_n[i] = mEpsilon(i);
+	}
+
     return 0;
 }
  
 int DruckerPrager::revertToLastCommit (void)
 {
+	if (mLadOpening != 0)		// Ladruno WP-320: the trial gap, and nothing else
+		mLadGap = mLadGap_n;
+
     return 0;
 }
 
@@ -363,8 +391,19 @@ DruckerPrager::getOrder (void) const
 }
 
 //--------------------Plasticity-------------------------------------
-//plasticity integration routine
+// Ladruno WP-320 (#1339): the entry of the integration. With the switch off -- always, outside the MPM host -- this one
+// branch leads to the return map as it was; with the switch on, the opening is kept apart from the plastic strain.
 void DruckerPrager:: plastic_integrator( ) 
+{
+	if (mLadOpening != 0) {
+		this->ladrunoOpeningUpdate();
+		return;
+	}
+	this->ladrunoConeUpdate();
+}
+
+//plasticity integration routine
+void DruckerPrager:: ladrunoConeUpdate( ) 	// Ladruno WP-320: was plastic_integrator(); its body is unchanged
 {
 		bool okay;		// boolean variable to ensure satisfaction of multisurface kuhn tucker conditions
 		double f1;
@@ -837,6 +876,308 @@ void DruckerPrager:: plastic_integrator( )
 	return;
 }
 
+// ---------------------------------------------------------------------------
+// Ladruno WP-320 (#1339) -- THE OPENING AT THE APEX, KEPT AS A GAP.
+//
+// Ladruno_implementation/320_mpm_opening_memory.md, section 3 (Amendment 1). Without it the return to the cut-off adds
+// the volume strain of a separating point to its plastic strain, so the point builds pressure on its way back from the
+// opened volume instead of closing first. Here
+//
+//     eps = eps^e + eps^p + (g/3) 1 ,   g >= 0 a volume strain, never part of eps^p, alpha1 or alpha2.
+//
+// With eps* = eps - eps^p_n - (g_n/3) 1, tau = tr(eps*), e = dev(eps*), To = mTo, t0 = To/(3K), c = 3 rho_bar:
+//
+//   stage < 2             elastic stress of eps*; the gap does not change                              kind 0
+//   g_n = 0, phi <= 0     closed: today's update                       phi = tau - t0 - c ||e||        kind 0 / 1
+//   g_n = 0, phi > 0      entry: the cone flows up to the fraction alpha, the rest of the volume opens kind 2
+//   g_n > 0, g* >= 0      open: sigma = (To/3) 1, no flow, no dilation     v = tau - t0, g* = g_n + v  kind 3
+//   g_n > 0, g* < 0       closing: the gap first, then the fraction theta = g*/v loads the soil        kind 4 / 5
+//
+// ladrunoOpeningRefusal() keeps out the parameter sets whose cut-off is not at the apex of the cone. No statics are
+// written, so instances stay re-entrant (WP-258).
+// ---------------------------------------------------------------------------
+
+// today's update on the trial elastic strain epsE: the committed plastic strain is put to zero for the call. On return
+// mEpsilon and mEpsilon_n_p are back and mEpsilon_n1_p holds the plastic strain of this update alone.
+void DruckerPrager::ladrunoConeUpdateFrom(const double epsE[6])
+{
+	double eps[6];
+	double epsP[6];
+	for (int i = 0; i < 6; i++) {
+		eps[i]  = mEpsilon(i);
+		epsP[i] = mEpsilon_n_p(i);
+		mEpsilon(i)     = epsE[i];
+		mEpsilon_n_p(i) = 0.0;
+	}
+	this->ladrunoConeUpdate();
+	for (int i = 0; i < 6; i++) {
+		mEpsilon(i)     = eps[i];
+		mEpsilon_n_p(i) = epsP[i];
+	}
+}
+
+// the state output that depends on the plastic strain, as ladrunoConeUpdate() fills it
+void DruckerPrager::ladrunoPlasticStrainState(void)
+{
+	const Vector &ep = mEpsilon_n1_p;
+	const double tr = ep(0) + ep(1) + ep(2);
+	const double shear = 0.5*(ep(3)*ep(3) + ep(4)*ep(4) + ep(5)*ep(5));
+	double normal = 0.0;
+	double normalDev = 0.0;
+	for (int i = 0; i < 3; i++) {
+		const double d = ep(i) - one3*tr;
+		normal    += ep(i)*ep(i);
+		normalDev += d*d;
+	}
+	mState(2) = tr;
+	mState(3) = sqrt(normalDev + shear);
+	mState(4) = sqrt(normal + shear);
+}
+
+// 3.4: the point at the apex with the given gap. gamma0 is the cone flow of the step (an entry's), 0 while open.
+void DruckerPrager::ladrunoSetApex(double gap, double gamma0)
+{
+	if (gap <= 1.0e-14)		// a gap of round-off size would give a huge tangent on closing
+		gap = 0.0;
+	mLadGap = gap;
+
+	const double off = one3*gap + mTo/(9*mK);
+	for (int i = 0; i < 6; i++) {
+		mSigma(i)        = (i < 3) ? one3*mTo : 0.0;
+		mEpsilon_n1_p(i) = (i < 3) ? mEpsilon(i) - off : mEpsilon(i);
+	}
+	mAlpha1_n1 = mAlpha1_n + root23*gamma0;
+	mAlpha2_n1 = mAlpha2_n + mrho_bar*gamma0;
+	mBeta_n1   = mBeta_n;
+
+	this->updateElasticParam();	// as in every update; here (stage 2) it only sets mFlag
+
+	// the stress is constant, so its derivative is 0; the floor of today's apex is a declared regularisation
+	mCep = 1.0e-3 * mCe;
+
+	mState(0) = mTo;
+	mState(1) = 0.0;
+	this->ladrunoPlasticStrainState();
+
+	mLadBranch = 2;
+	mLadGamma0 = gamma0;
+	mLadGamma1 = 0.0;		// the opening is not a plastic flow
+	mLadForcedAccept = 0;
+	mLadI1     = mTo;
+}
+
+void DruckerPrager::ladrunoOpeningUpdate(void)
+{
+	const double gn = mLadGap_n;
+	double es[6];			// eps*, then its deviator e
+	for (int i = 0; i < 6; i++)
+		es[i] = mEpsilon(i) - mEpsilon_n_p(i);
+	if (gn != 0.0)
+		for (int i = 0; i < 3; i++)
+			es[i] -= one3*gn;
+
+	// 0. elastic stages
+	if (mElastFlag < 2) {
+		mLadGap = gn;
+		mLadOpenKind = 0;
+		mLadOpenFraction = 1.0;
+		if (gn == 0.0) {
+			this->ladrunoConeUpdate();
+		} else {
+			this->ladrunoConeUpdateFrom(es);
+			mEpsilon_n1_p = mEpsilon_n_p;
+			this->ladrunoPlasticStrainState();
+		}
+		return;
+	}
+
+	const double t0  = mTo/(3*mK);
+	const double c   = 3*mrho_bar;
+	const double tau = es[0] + es[1] + es[2];
+	for (int i = 0; i < 3; i++)
+		es[i] -= one3*tau;
+	const double *e = es;
+	// a.b of two strains with engineering shear, so that ||s|| = 2G ||e||
+	auto dot = [](const double *a, const double *b) {
+		return a[0]*b[0] + a[1]*b[1] + a[2]*b[2] + 0.5*(a[3]*b[3] + a[4]*b[4] + a[5]*b[5]);
+	};
+	const double normE = sqrt(dot(e, e));
+	const double f1Trial = 2*mG*normE + 3*mK*mrho*tau - root23*Kiso(mAlpha1_n);	// diagnostics only
+	const double f2Trial = 3*mK*tau - mTo;
+
+	if (gn > 0.0) {
+		double v = tau - t0;
+		if (LADRUNO_MUTATE_MPM == LADRUNO_MUT_OPENDILATE)	// ADR-87 D2 mutant: the cone dilates while the point is open
+			v -= c*normE;
+		const double gs = gn + v;
+
+		if (gs >= 0.0) {	// open
+			this->ladrunoSetApex(gs, 0.0);
+			mLadF1Trial = f1Trial;
+			mLadF2Trial = f2Trial;
+			mLadOpenKind = 3;
+			mLadOpenFraction = 0.0;
+			return;
+		}
+
+		// closing: gs < 0 and v < 0. The soil is loaded by the part of the step after the contact.
+		const double theta = gs/v;
+		const double mean = mTo/(9*mK) + one3*gs;
+		double ec[6];
+		for (int i = 0; i < 6; i++)
+			ec[i] = (i < 3) ? mean + theta*e[i] : theta*e[i];
+		this->ladrunoConeUpdateFrom(ec);
+		mLadGap = 0.0;
+		mLadOpenKind = (mLadBranch == 0) ? 4 : 5;
+		mLadOpenFraction = theta;
+
+		// eps^p = eps - eps^e, with eps^e = eps^c - (the plastic strain of this update)
+		for (int i = 0; i < 6; i++)
+			mEpsilon_n1_p(i) = mEpsilon(i) - (ec[i] - mEpsilon_n1_p(i));
+		this->ladrunoPlasticStrainState();
+
+		// C = Cm [ (1/3) 1(x)1 + theta P - (gn/v^2) e(x)1 ],  P = I - (1/3) 1(x)1 on the strain vector. The last term
+		// is the change of theta with the volume strain: C is not symmetric.
+		const double k = gn/(v*v);
+		for (int i = 0; i < 6; i++) {
+			double cm1 = 0.0;		// (Cm 1)_i
+			double cme = 0.0;		// (Cm e)_i
+			for (int j = 0; j < 6; j++) {
+				if (j < 3)
+					cm1 += mCep(i,j);
+				cme += mCep(i,j)*e[j];
+			}
+			const double vol = one3*(1.0 - theta)*cm1 - k*cme;
+			for (int j = 0; j < 6; j++)
+				mCep(i,j) = theta*mCep(i,j) + ((j < 3) ? vol : 0.0);
+		}
+		return;
+	}
+
+	// closed at the start of the step: phi <= 0 is the exact test for a return that does not reach the apex
+	const double phi = tau - t0 - c*normE;
+	if (!(phi > 0.0)) {
+		this->ladrunoConeUpdate();
+		mLadGap = 0.0;
+		mLadOpenKind = (mLadBranch == 0) ? 0 : 1;
+		mLadOpenFraction = 1.0;
+		return;
+	}
+
+	// entry: u + alpha v = c ||en + alpha d|| has one crossing in [0, 1]. The discriminant is written with w because
+	// the usual B^2 - A C loses half of the digits at rho_bar = 0.
+	double en[6];
+	for (int i = 0; i < 6; i++)
+		en[i] = mLadEps_n[i] - mEpsilon_n_p(i);
+	const double tauN = en[0] + en[1] + en[2];
+	for (int i = 0; i < 3; i++)
+		en[i] -= one3*tauN;
+	const double u = tauN - t0;
+	const double v = tau - tauN;
+	double d[6];
+	double w[6];
+	for (int i = 0; i < 6; i++) {
+		d[i] = e[i] - en[i];
+		w[i] = v*en[i] - u*d[i];
+	}
+	const double dd = dot(d, d);
+	const double nn = dot(en, en);
+	const double nd = dot(en, d);
+	const double disc = dot(w, w) - c*c*(dd*nn - nd*nd);
+	const double r = c*sqrt((disc > 0.0) ? disc : 0.0);
+	const double A = v*v - c*c*dd;
+	const double B = u*v - c*c*nd;
+	const double C = u*u - c*c*nn;
+	double alpha;
+	if (B >= 0.0)
+		alpha = (B + r > 0.0) ? -C/(B + r) : 0.0;
+	else
+		alpha = (r - B)/A;
+	if (!(alpha > 0.0)) alpha = 0.0;
+	if (alpha > 1.0) alpha = 1.0;
+
+	double ea[6];
+	for (int i = 0; i < 6; i++)
+		ea[i] = en[i] + alpha*d[i];
+	this->ladrunoSetApex((1.0 - alpha)*v, sqrt(dot(ea, ea)));
+	mLadF1Trial = f1Trial;
+	mLadF2Trial = f2Trial;
+	mLadOpenKind = 2;
+	mLadOpenFraction = alpha;
+}
+
+// Ladruno WP-320: section 4. The law needs the cut-off at the apex of the cone, before and after yielding.
+const char *DruckerPrager::ladrunoOpeningRefusal(void)
+{
+	static thread_local char reason[160];
+	if (mHard != 0.0) {
+		snprintf(reason, sizeof(reason), "H = %g", mHard);
+		return reason;
+	}
+	if (mdelta2 != 0.0) {
+		snprintf(reason, sizeof(reason), "delta2 = %g", mdelta2);
+		return reason;
+	}
+	if (mKinf != mKo && mdelta1 != 0.0) {
+		snprintf(reason, sizeof(reason), "Kinf = %g and Ko = %g with delta1 = %g", mKinf, mKo, mdelta1);
+		return reason;
+	}
+	if (mrho_bar < 0.0) {
+		snprintf(reason, sizeof(reason), "rhoBar = %g", mrho_bar);
+		return reason;
+	}
+	return 0;
+}
+
+int DruckerPrager::setLadrunoOpening(int on)
+{
+	const int now = (on != 0) ? 1 : 0;
+	if (now == mLadOpening)
+		return 0;
+	mLadOpening = now;
+	mLadGap_n = 0.0;
+	mLadGap   = 0.0;
+	for (int i = 0; i < 6; i++)
+		mLadEps_n[i] = (now != 0) ? mEpsilon(i) : 0.0;
+	mLadOpenKind     = 0;
+	mLadOpenFraction = 1.0;
+	return 0;
+}
+
+int DruckerPrager::getLadrunoOpening(double out[3])
+{
+	if (mLadOpening == 0)
+		return NDMaterial::getLadrunoOpening(out);
+	out[0] = mLadGap;
+	out[1] = (double)mLadOpenKind;
+	out[2] = mLadOpenFraction;
+	return 0;
+}
+
+// Ladruno WP-320: the host's pack carries the gap and the total strain; recvSelf brought the rest. kind and fraction
+// describe an update and are not saved, so they follow from the gap.
+int DruckerPrager::restoreLadrunoOpening(double gap, const Vector &committedStrain)
+{
+	const int n = committedStrain.Size();
+	if (mLadOpening == 0 || !(gap >= 0.0) || (n != 6 && n != 3))
+		return -1;
+	mLadGap_n = gap;
+	mLadGap   = gap;
+	for (int i = 0; i < 6; i++)
+		mLadEps_n[i] = 0.0;
+	if (n == 6) {
+		for (int i = 0; i < 6; i++)
+			mLadEps_n[i] = committedStrain(i);
+	} else {			// plane strain: 11, 22, 12
+		mLadEps_n[0] = committedStrain(0);
+		mLadEps_n[1] = committedStrain(1);
+		mLadEps_n[3] = committedStrain(2);
+	}
+	mLadOpenKind     = (gap > 0.0) ? 3 : 0;
+	mLadOpenFraction = (gap > 0.0) ? 0.0 : 1.0;
+	return 0;
+}
+
 int DruckerPrager::updateElasticParam( )
 {
     double Sigma_mean = 0.0;
@@ -1023,6 +1364,9 @@ DruckerPrager::setResponse (const char **argv, int argc, OPS_Stream &output)
 	// Ladruno ADR-95 (P4): consistent tangent readout, 36 entries (read-only).
 	else if (strcmp(argv[0], "ladrunoTangent") == 0)
 		return new MaterialResponse(this, 96, Vector(36));
+	// Ladruno WP-320: [gap, kind, fraction] of the last update; [0, -1, 0] with the switch off
+	else if (strcmp(argv[0], "opening") == 0)
+		return new MaterialResponse(this, 97, Vector(3));
 	else
 		return 0;
 }
@@ -1051,6 +1395,14 @@ int DruckerPrager::getResponse (int responseID, Information &matInfo)
 		case 96:   // Ladruno ADR-95 (P4): ladrunoTangent
 			if (matInfo.theVector != 0)
 				*(matInfo.theVector) = this->getLadrunoTangent();
+			return 0;
+		case 97:   // Ladruno WP-320: opening
+			if (matInfo.theVector != 0) {
+				double o[3];
+				this->getLadrunoOpening(o);
+				for (int i = 0; i < 3; i++)
+					(*(matInfo.theVector))(i) = o[i];
+			}
 			return 0;
 		default:
 			return -1;
