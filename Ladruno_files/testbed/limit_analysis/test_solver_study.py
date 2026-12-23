@@ -21,6 +21,7 @@ for path in (str(HERE), str(TESTS)):
 clarabel = pytest.importorskip("clarabel")
 
 import test_limit_contract as contract     # noqa: E402
+import limit_certificate as lc             # noqa: E402
 import limit_reference as lr               # noqa: E402
 import solver_study as study               # noqa: E402
 from test_limit_reference import MINI_PAD  # noqa: E402
@@ -420,6 +421,111 @@ def test_3d_gate_names_what_keeps_p0_open(tmp_path, monkeypatch, records, failur
     assert entry["case_passed"] is (not failures) and entry["p0_blocking"] is bool(failures)
     if records.get("kinematic") is False:
         assert "| missing m0,1,2,3,4 | pass |" in line_of(md, FIXED10, "## P0 gate of")
+
+
+FIXED30 = "upper3d_fixed_phi30"
+UPPER3 = f"{FIXED30}.m3.q.{lr.JUMP_ID}"
+
+
+def store(data, name, unanswered=(), kinematic=True, solver="clarabel-pardiso"):
+    """The contract's synthetic records of one 3D case as the files a study leaves: a row per (mesh, bound), its result
+    and its certificate under ``certs/<solver>/``. The checker never answered the (mesh, bound) pairs ``unanswered``."""
+    case = contract.ALL_CASES[name]
+    mesh_of = {sha: int(key[1:]) for key, sha in contract.load_problem_hashes()[name].items()}
+    certificates, results, feasibility, methods = contract.synthetic_records(case, 8.0, 12.0)
+    directory = data / "certs" / solver
+    directory.mkdir(parents=True, exist_ok=True)
+
+    def write(path, document):
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+    for certificate, result, method in zip(certificates, results, methods):
+        mesh, formulation, bound = mesh_of[result["problem_sha256"]], result["formulation"], result["bound"]
+        stem = f"{name}.m{mesh}.q.{formulation}"
+        row = {"case": name, "mesh": mesh, "formulation": formulation, "solver": solver, "tag": "", "bound": bound,
+               "solver_status": "solved", "value_estimate": result["value"], "result_sha256": result["result_sha256"]}
+        write(directory / f"{stem}.result.json", result)
+        if (mesh, bound) in unanswered:
+            row.update(outcome="timeout", certificate={"classification": "no_value", "note": "timeout"})
+        else:
+            write(directory / f"{stem}.certificate.json", certificate)
+            write(directory / f"{stem}.certificate.method.json", method)
+            row.update(outcome="completed", certificate={"classification": "certified_bound"},
+                       certificate_file=f"certs/{solver}/{stem}.certificate.json")
+        write(data / f"{stem}.{solver}.row.json", row)
+        if kinematic and bound == "upper":
+            record = next(r for r in feasibility if r["witness_result_sha256"] == result["result_sha256"])
+            write(directory / f"{stem}.feasibility.json", record)
+    return directory
+
+
+@pytest.fixture
+def no_arrays(monkeypatch):
+    """The synthetic results name an array file that does not exist: read them as documents without arrays."""
+    real = lc.load_document
+    monkeypatch.setattr(lc, "load_document", lambda path: (real(path)[0], None))
+
+
+def judged(data, name):
+    summary = study.table(data, data / "s.json", data / "s.md")
+    entry = next(g for g in summary["gates_3d"] if g["case"] == name)
+    return entry, {(kind, mesh, cause) for kind, mesh, _, cause in entry["failed_items"]}, summary
+
+
+@pytest.mark.parametrize("place", ["certs", "top"])
+def test_a_result_whose_checker_was_killed_is_unchecked_not_missing(tmp_path, no_arrays, place):
+    """At 30 degrees OD2 withholds a missing certificate and never an unchecked result (interface 11.3). The table left
+    the row out, so it said ``missing``, withheld the claim and let P0 pass over an open item."""
+    directory = store(tmp_path, FIXED30, unanswered={(3, "upper")})
+    result = directory / f"{UPPER3}.result.json"
+    if place == "top":      # killed before the worker moved the result to the certificate directory
+        result = result.replace(tmp_path / result.name)
+    entry, failed, _ = judged(tmp_path, FIXED30)
+    assert failed == {("certified_upper", 3, "unchecked"), ("certified_bracket", 3, "unchecked")}
+    assert entry["p0_blocking"] is True and entry["claim_withheld"] is False and entry["case_passed"] is False
+    assert "| unchecked m3 | unchecked m3 |" in line_of((tmp_path / "s.md").read_text(encoding="utf-8"), FIXED30, "## P0 gate of")
+    # Only without a stored result is the certificate missing, and only then is the claim withheld.
+    result.unlink()
+    entry, failed, _ = judged(tmp_path, FIXED30)
+    assert failed == {("certified_upper", 3, "missing"), ("certified_bracket", 3, "missing")}
+    assert entry["p0_blocking"] is False and entry["claim_withheld"] is True
+
+
+def test_an_unchecked_result_of_a_superseded_mesh_is_no_result(tmp_path, no_arrays):
+    directory = store(tmp_path, FIXED30, unanswered={(3, "upper")})
+    result = directory / f"{UPPER3}.result.json"
+    document = json.loads(result.read_text(encoding="utf-8"))
+    result.write_text(json.dumps({**document, "problem_sha256": "0" * 64}), encoding="utf-8")
+    entry, failed, summary = judged(tmp_path, FIXED30)
+    assert failed == {("certified_upper", 3, "missing"), ("certified_bracket", 3, "missing")}
+    assert summary["superseded_rows"] == [f"{UPPER3}.clarabel-pardiso"]
+
+
+def test_an_unchecked_result_yields_to_an_admissible_certificate(tmp_path, no_arrays):
+    store(tmp_path, FIXED30)
+    store(tmp_path, FIXED30, unanswered={(3, "upper")}, solver="clarabel-faer")
+    entry, failed, _ = judged(tmp_path, FIXED30)
+    assert not failed and entry["case_passed"] is True
+
+
+@pytest.mark.parametrize("answer", ["none", "refusal"])
+def test_recheck_finds_the_result_of_a_killed_checker_and_of_a_refusal(tmp_path, monkeypatch, answer):
+    """Both used to read ``no stored result``, so the rechecked table called the certificate missing."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    directory = store(old, FIXED30, unanswered={(3, "upper")})
+    row_path = old / f"{UPPER3}.clarabel-pardiso.row.json"
+    row = json.loads(row_path.read_text(encoding="utf-8"))
+    if answer == "refusal":
+        row["certificate_file"] = f"certs/clarabel-pardiso/{UPPER3}.refusal.json"
+        row_path.write_text(json.dumps(row), encoding="utf-8")
+    assert study.stored_result(old, row) == directory / f"{UPPER3}.result.json"
+    monkeypatch.setattr(study, "run_guarded", lambda command, wall, mem: ("timeout", wall, 0.0, 1, ""))
+    study.recheck(old, new, only=UPPER3)
+    row = json.loads((new / row_path.name).read_text(encoding="utf-8"))
+    assert row["certificate"]["classification"] == "no_check"
+    assert [document["result_sha256"] for _, document in study.stored_results(new, row)] == [row["result_sha256"]]
+    # A result of another run under the same name is not this row's.
+    assert study.stored_result(old, {**row, "certificate_file": None, "result_sha256": "1" * 64}) is None
 
 
 def test_rows_of_a_superseded_mesh_count_for_nothing(tmp_path, mini_pad_case, monkeypatch):

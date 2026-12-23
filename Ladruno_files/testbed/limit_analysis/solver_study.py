@@ -767,6 +767,23 @@ def row_result_path(data, row):
     return None
 
 
+def stored_results(data, row):
+    """Every stored result document that a row without a certificate or refusal may have left: [(path, document)].
+
+    The worker writes a result in the data directory, a name that all solvers of one mesh share, and moves it to
+    ``certs/<label>/`` just before the checker starts; a killed job leaves it in either place. A stopped recheck names it.
+    Only the JSON document is read: a job killed while it wrote may have left no complete array file.
+    """
+    data = Path(data)
+    label = row["solver"] + (f".{row['tag']}" if row.get("tag") else "")
+    name = f"{row['case']}.m{row['mesh']}.q.{row['formulation']}.result.json"
+    paths = [data / "certs" / label / name, data / name]
+    named = (row.get("recheck") or {}).get("result_file")
+    if named is not None:
+        paths.insert(0, data / named)
+    return [(path, json.loads(path.read_text(encoding="utf-8"))) for path in paths if path.exists()]
+
+
 def read_gate(path, result_path=None):
     """``read_gate_certificate`` with the bound result and its arrays (amendment 2, m1).
 
@@ -980,27 +997,26 @@ RECHECK_TIME_LIMIT_S = 1800.0   # one checker run; the slowest stored check took
 def stored_result(old, row):
     """The stored result of one row in the old data directory, or None.
 
-    A certified or estimated row names its certificate; the result sits beside it. A row stopped after the result
-    was written and before the checker ran leaves the result in the top directory; it is taken only when its solver
-    record names the row's solver path and option overrides.
+    A row with a certificate or refusal names it; the result sits beside it. A row stopped before its checker answered
+    leaves the result where ``stored_results`` looks. It is taken only when it is this row's: by the result hash the row
+    recorded or, when the job died before that, by a solver record that names the row's solver path and overrides.
     """
     file = row.get("certificate_file")
     if file:
-        path = old / Path(file.replace("\\", "/"))
-        result = path.with_name(path.name[: -len(".certificate.json")] + ".result.json")
-        return result if result.exists() else None
-    stem = f"{row['case']}.m{row['mesh']}.q.{row['formulation']}"
-    path = old / f"{stem}.result.json"
-    if not path.exists():
-        return None
-    record = json.loads(path.read_text(encoding="utf-8")).get("solver", {})
-    settings = record.get("settings", {})
-    if row["solver"].startswith("clarabel"):
-        same = record.get("name") == "clarabel" and settings.get("direct_solve_method") == CLARABEL_METHODS.get(row["solver"]) \
-            and settings.get("overrides", {}) == row.get("overrides", {})
-    else:
-        same = record.get("name") == row["solver"]
-    return path if same else None
+        return row_result_path(old, {"certificate_file": file.replace("\\", "/")})
+    for path, document in stored_results(old, row):
+        record = document.get("solver", {})
+        settings = record.get("settings", {})
+        if row.get("result_sha256"):
+            same = document.get("result_sha256") == row["result_sha256"]
+        elif row["solver"].startswith("clarabel"):
+            same = record.get("name") == "clarabel" and settings.get("overrides", {}) == row.get("overrides", {}) \
+                and settings.get("direct_solve_method") == CLARABEL_METHODS.get(row["solver"])
+        else:
+            same = record.get("name") == row["solver"]
+        if same:
+            return path
+    return None
 
 
 def portable_path(path, base):
@@ -1063,11 +1079,12 @@ def recheck(old, new, mem_gb=MEMORY_GUARD_GB, only=None):
         else:   # the guard stopped the checker: the old row, with no certificate
             row = normalise_outcome(json.loads((old / name).read_text(encoding="utf-8")))
             previous = row.get("certificate", {})
+            result = stored_result(old, row)
             row["old_certificate"] = {"classification": previous.get("classification"),
                                       "value_certified": previous.get("value_certified"),
                                       "reasons": previous.get("reasons"), "file": row.pop("certificate_file", None)}
             row["certificate"] = {"classification": "no_check", "note": f"recheck {outcome} exit {code}"}
-            row["recheck"] = {"tail": tail}
+            row["recheck"] = {"tail": tail, "result_file": None if result is None else portable_path(result, new)}
         row["recheck"].update(outcome=outcome if code == 0 or outcome != "completed" else "crash",
                               supervisor_wall_s=round(wall, 2), supervisor_peak_rss_gb=round(peak, 3), exit_code=code)
         target.write_text(json.dumps(row, indent=1, sort_keys=True) + "\n", encoding="utf-8")
@@ -1086,16 +1103,20 @@ def _midpoint_gap(low, high):
 
 
 def superseded(data, row, hashes):
-    """True when a row's certificate or refusal names a problem the contract no longer lists for that case and mesh.
+    """True when a row's certificate or refusal (without either, its own stored result) names a problem that the contract
+    no longer lists for that case and mesh.
 
     A re-meshed fixture (amendment 4, OD6: upper3d_phi10_d) leaves records that stay true of the old mesh and count
     for nothing on the new one; a value of theirs must not stand for the mesh, nor hide a current record.
     """
     import limit_certificate as lc
     current = hashes.get(row["case"], {}).get(f"m{row['mesh']}")
-    if current is None or not row.get("certificate_file"):
+    if current is None:
         return False
-    return lc.load_document(data / row["certificate_file"])[0]["problem_sha256"] != current
+    if row.get("certificate_file"):
+        return lc.load_document(data / row["certificate_file"])[0]["problem_sha256"] != current
+    return any(document["problem_sha256"] != current for _, document in stored_results(data, row)
+               if document["result_sha256"] == row.get("result_sha256"))
 
 
 def gate_records(data, rows, case):
@@ -1104,14 +1125,22 @@ def gate_records(data, rows, case):
     Per (mesh, formulation) the best gate-admissible certificate is offered (largest Lower, smallest Upper), with its
     result document and method report; where none is admissible, every estimate certificate and refusal is offered
     so that the evaluator names the cause. Result documents are read from the stored result files.
+
+    A row with neither certificate nor refusal (its checker was killed or never ran) offers its stored results alone,
+    which the evaluator calls ``unchecked``: never withheld, P0 stays open (interface 11.3). Left out, they would read as
+    ``missing``, which OD2 withholds at 30 degrees. The evaluator ignores a result of a problem it does not list.
     """
     import limit_certificate as lc
-    chosen, others = {}, {}
+    chosen, others, unanswered = {}, {}, {}
     for row in rows:
-        if row["case"] != case or not row.get("certificate_file") or row.get("superseded") \
-                or row_result_path(data, row) is None:
+        if row["case"] != case or row.get("superseded"):
             continue
         key = (row["mesh"], row["formulation"])
+        if not row.get("certificate_file"):
+            unanswered.setdefault(key, []).extend(document for _, document in stored_results(data, row))
+            continue
+        if row_result_path(data, row) is None:
+            continue
         if row.get("gate_value") is not None:
             current = chosen.get(key)
             value = row["gate_value"]
@@ -1120,7 +1149,8 @@ def gate_records(data, rows, case):
         else:
             others.setdefault(key, []).append(row)
     offered = list(chosen.values()) + [row for key, items in others.items() if key not in chosen for row in items]
-    certificates, results, methods, refusals, arrays_of = [], [], [], [], {}
+    certificates, methods, refusals, arrays_of = [], [], [], {}
+    results = [document for key, documents in unanswered.items() if key not in chosen for document in documents]
     for row in offered:
         path = data / row["certificate_file"]
         result, arrays = lc.load_document(row_result_path(data, row))
@@ -1329,7 +1359,8 @@ def table(data, out, md=None, base=""):
         kinds = list(dict.fromkeys(item["kind"] for g in gates_3d for item in g["gate_items"]))
         lines += ["", "## P0 gate of the true-3D cases (contract `evaluate_case`, amendment 3)", "",
                   "Every gate line of the contract: meshes 0 to 4 and the nested pair (0, 4). Mesh 5 gates nothing. A cell is "
-                  "`pass` or the evaluator's cause with its meshes; `missing` means that no record was offered.", "",
+                  "`pass` or the evaluator's cause with its meshes; `missing` means that no record was offered, `unchecked` that a "
+                  "stored result has neither a certificate nor a refusal.", "",
                   "| case | meshes run | " + " | ".join(kinds) + " | invalid records | case passed | withheld | P0 blocking | stop |",
                   "|---" * (len(kinds) + 7) + "|"]
         for g in gates_3d:
