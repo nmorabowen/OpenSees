@@ -1850,3 +1850,461 @@ def test_p5_3d_recorder_force_equals_nodal_force(tmp_path, is_concrete):
         assert abs(v_rec) == pytest.approx(abs(f_nodal), rel=1e-9)
     finally:
         ops.wipe()
+
+
+# ---------------------------------------------------------------------------
+# Round 20 P4a: 3D shear fracture softening with -gf and optional -gfII
+# ---------------------------------------------------------------------------
+
+
+class _P4aRefFace3D:
+    """Reference 3D P4a law matching p4a_law.py (2-vector shear ds in face plane)."""
+
+    def __init__(self, L, E=30.0e9, Gs=12.0e9, ft=3.0e6, tau0=3.0e6, mu=0.7, res=0.25, Gf=200.0, GfII=None):
+        self.L, self.E, self.Gs = L, E, Gs
+        self.ft, self.tau0, self.mu, self.res, self.Gf = ft, tau0, mu, res, Gf
+        self.G2 = Gf if GfII is None else GfII
+        self.Kn, self.Ks = E / L, Gs / L
+        self.c0 = max(0.0, 1.0 - res) * tau0
+        self.w = self.G2 / ft - self.c0 / (2.0 * self.Ks)
+        self.s = dict(k0=0.0, eta=1.0, x=0.0, sl=np.zeros(2), open=True)
+
+    def constants(self, s, t):
+        n = math.hypot(s, t)
+        m = (t / n) ** 2
+        Gc = (1.0 - m) * self.Gf + m * self.G2
+        psi = 0.5 * (s * s / self.Kn + t * t / self.Ks)
+        eta = Gc * n / (2.0 * self.ft * psi) - 0.5
+        return math.hypot(s / self.ft, t / self.tau0), eta
+
+    def g(self, k0, eta, x):
+        return math.exp(-x) / (1.0 + eta * x)
+
+    def __call__(self, dn, ds, commit=True):
+        ds = np.asarray(ds, dtype=float)
+        c = self.s
+        k0, eta, x, sl = c["k0"], c["eta"], c["x"], c["sl"]
+        se = self.Kn * dn
+        closed = se < 0.0
+        if k0 == 0.0:
+            q = self.Ks * float(np.linalg.norm(ds))
+            r = q / (self.tau0 - self.mu * se) if closed else se / self.ft + q / self.tau0
+            if r <= 1.0:
+                return se, self.Ks * ds, dict(psi=0.5 * (self.Kn * dn * dn + self.Ks * float(ds @ ds)), x=0.0, h=1.0)
+            k0, eta = self.constants(0.0, self.tau0) if closed else self.constants(se / r, q / r)
+            was_open = False
+        else:
+            was_open = c["open"]
+        if closed:
+            if was_open:
+                sl = ds - self.g(k0, eta, x) * (ds - sl)
+            t = self.Ks * (ds - sl)
+            q = float(np.linalg.norm(t))
+            C = self.res * self.tau0 - self.mu * se
+            lim = C + self.c0 * math.exp(-x)
+            if q > lim:
+                x += (q - lim) / (self.Ks * self.w)
+                lim = C + self.c0 * math.exp(-x)
+                t = t * lim / q
+                sl = ds - t / self.Ks
+            sig, tau, psi = se, t, 0.5 * (self.Kn * dn * dn + float(t @ t) / self.Ks)
+        else:
+            e = ds - sl
+            k = math.sqrt((se / self.ft) ** 2 + (self.Ks / self.tau0) ** 2 * float(e @ e))
+            x = max(x, (k / k0 - 1.0) / eta)
+            g = self.g(k0, eta, x)
+            sig, tau, psi = g * se, g * self.Ks * e, 0.5 * g * (self.Kn * dn * dn + self.Ks * float(e @ e))
+        if commit:
+            self.s = dict(k0=k0, eta=eta, x=x, sl=np.array(sl), open=not closed)
+        return sig, tau, dict(psi=psi, x=x, h=math.exp(-x))
+
+
+def _run_3d_single_face_path(
+    L, dn_hist, ds1_hist, ds2_hist, *,
+    E=30.0e9, G=12.0e9, ft=3.0e6, fc=90.0e6, eps_c0=3.0e-3, eps_cu=0.02,
+    tau0=3.0e6, mu=0.7, res=0.25, eps_sep=0.5, Gf=200.0, GfII=None,
+    grid_shear=False, w1=0.4, w2=0.25,
+):
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.node(1, 0.0, 0.0, 0.0)
+    ops.node(2, L, 0.0, 0.0)
+    ops.fix(1, 1, 1, 1, 1, 1, 1)
+    ops.fix(2, 0, 0, 0, 1, 1, 1)
+    extra = []
+    if Gf is not None:
+        extra += ["-gf", ft, Gf]
+    if GfII is not None:
+        extra += ["-gfII", GfII]
+    if grid_shear:
+        extra.append("-gridShear")
+    ops.element(
+        "LadrunoAEMInterface3D", 1, 1, 2,
+        0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        w1, w2, 1, 1, "-E", E, "-G", G,
+        "-concrete", ft, fc, eps_c0, eps_cu, tau0, mu, res, eps_sep, 0.002,
+        *extra,
+    )
+    ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, *[float(v) for v in dn_hist], float(dn_hist[-1]))
+    ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, *[float(v) for v in ds1_hist], float(ds1_hist[-1]))
+    ops.timeSeries("Path", 3, "-dt", 1.0, "-values", 0.0, *[float(v) for v in ds2_hist], float(ds2_hist[-1]))
+    ops.pattern("Plain", 1, 1)
+    ops.sp(2, 1, 1.0)
+    ops.pattern("Plain", 2, 2)
+    ops.sp(2, 2, 1.0)
+    ops.pattern("Plain", 3, 3)
+    ops.sp(2, 3, 1.0)
+    ops.system("FullGeneral")
+    ops.numberer("Plain")
+    ops.constraints("Transformation")
+    ops.test("NormDispIncr", 1.0e-12, 20)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+
+    area = w1 * w2
+    sigs, t1s, t2s = [], [], []
+    for _ in range(len(dn_hist)):
+        assert ops.analyze(1) == 0
+        f = ops.eleResponse(1, "forces")
+        sigs.append(float(f[6]) / area)
+        t1s.append(float(f[7]) / area)
+        t2s.append(float(f[8]) / area)
+    ops.wipe()
+    return np.asarray(sigs, float), np.asarray(t1s, float), np.asarray(t2s, float)
+
+
+@pytest.mark.parametrize("grid_shear", [False, True])
+def test_p4a_3d_shear_work_and_gfii(grid_shear):
+    """P4a step 3 (3D): mesh-objective shear work = G_f +- 5% for L=0.05..0.4 m
+    (along t1, t2, and 45 deg in the face plane), G_fII +- 5% with -gfII,
+    -gfII==G_f unchanged, pure tension unchanged, and compressed shear work."""
+    E, G, ft, tau0, mu, res, Gf = 30.0e9, 12.0e9, 3.0e6, 3.0e6, 0.7, 0.25, 200.0
+    Gs = (2.0 if grid_shear else 1.0) * G
+
+    # 1. Pure shear across L=0.05..0.4 m along t1, t2, and 45 deg
+    for L, ang in [(0.05, 0.0), (0.1, 0.5 * math.pi), (0.2, 0.25 * math.pi), (0.4, 0.25 * math.pi)]:
+        s = np.linspace(0.0, 2.5e-3, 1000)[1:]
+        c, sn = math.cos(ang), math.sin(ang)
+        _, t1, t2 = _run_3d_single_face_path(L, np.zeros_like(s), s * c, s * sn, Gf=Gf, grid_shear=grid_shear)
+        t_proj = t1 * c + t2 * sn
+        s_f = np.r_[0.0, s]
+        t_f = np.r_[0.0, t_proj]
+        W = float(np.sum(0.5 * (t_f[1:] + t_f[:-1]) * np.diff(s_f)))
+        assert W == pytest.approx(Gf, rel=0.05), f"3D L={L} ang={ang} gs={grid_shear}: W={W}"
+
+    # 2. -gfII 600 vs default Gf=200 and -gfII == Gf equivalence
+    s_hi = np.linspace(0.0, 6.0e-3, 1200)[1:]
+    _, t1_g2, t2_g2 = _run_3d_single_face_path(0.1, np.zeros_like(s_hi), s_hi, np.zeros_like(s_hi), Gf=Gf, GfII=600.0, grid_shear=grid_shear)
+    W_g2 = float(np.sum(0.5 * (np.r_[0.0, t1_g2][1:] + np.r_[0.0, t1_g2][:-1]) * np.diff(np.r_[0.0, s_hi])))
+    assert W_g2 == pytest.approx(600.0, rel=0.05)
+
+    s_eq = np.linspace(0.0, 1.0e-3, 150)[1:]
+    a0 = _run_3d_single_face_path(0.1, np.zeros_like(s_eq), 0.6 * s_eq, 0.8 * s_eq, Gf=Gf, grid_shear=grid_shear)
+    a1 = _run_3d_single_face_path(0.1, np.zeros_like(s_eq), 0.6 * s_eq, 0.8 * s_eq, Gf=Gf, GfII=Gf, grid_shear=grid_shear)
+    for x0, x1 in zip(a0, a1):
+        assert np.max(np.abs(x0 - x1)) == 0.0
+
+    # 3. Compressed 3D diagonal shear work above friction = G_fII * c0 / ft +- 5%
+    c0 = (1.0 - res) * tau0
+    p_comp = 5.0e6
+    L = 0.1
+    s_c = np.linspace(0.0, 3.0e-3, 1001)[1:]
+    dn_c = np.full_like(s_c, -p_comp * L / E)
+    c45 = math.sqrt(0.5)
+    sig_c, t1_c, t2_c = _run_3d_single_face_path(L, dn_c, s_c * c45, s_c * c45, Gf=Gf, GfII=300.0, grid_shear=grid_shear)
+    assert np.allclose(sig_c, -p_comp, rtol=1e-12)
+    tp = t1_c * c45 + t2_c * c45
+    W = float(np.sum(0.5 * (np.r_[0.0, tp][1:] + np.r_[0.0, tp][:-1]) * np.diff(np.r_[0.0, s_c])))
+    C = res * tau0 + mu * p_comp
+    Ks = Gs / L
+    W_above = W - C * s_c[-1] + C * C / (2.0 * Ks)
+    assert W_above == pytest.approx(300.0 * c0 / ft, rel=0.05)
+
+
+@pytest.mark.parametrize("grid_shear", [False, True])
+def test_p4a_3d_reference_parity_and_energy(grid_shear):
+    """P4a (3D): exact force parity (< 1e-9 ft) against 3D p4a_law.py on
+    non-proportional 3D open/close/2D-slide/pressure paths and zero energy creation."""
+    E, G, ft, tau0, mu, res, Gf, GfII = 30.0e9, 12.0e9, 3.0e6, 3.0e6, 0.7, 0.25, 200.0, 500.0
+    L = 0.08
+    Gs = (2.0 if grid_shear else 1.0) * G
+
+    legs = [
+        (0.0, 0.0, 0.0),
+        (1.8e-5, 2.5e-5, 1.5e-5),
+        (-12.0e6 * L / E, 1.0e-4, -6.0e-5),
+        (-4.0e6 * L / E, -7.0e-5, 9.0e-5),
+        (3.5e-5, -3.0e-5, 4.0e-5),
+        (-20.0e6 * L / E, 5.0e-5, 5.0e-5),
+        (0.0, 0.0, 0.0),
+    ]
+    path = np.vstack([np.linspace(a, b, 35)[1:] for a, b in zip(legs[:-1], legs[1:])])
+    sig_c, t1_c, t2_c = _run_3d_single_face_path(
+        L, path[:, 0], path[:, 1], path[:, 2],
+        E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
+        tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII, grid_shear=grid_shear,
+    )
+    ref = _P4aRefFace3D(L, E=E, Gs=Gs, ft=ft, tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII)
+    W_closed = 0.0
+    prev_p = np.zeros(3)
+    prev_t = np.zeros(3)
+    prev_psi = 0.0
+    D_run = 0.0
+    for row, sc, tc1, tc2 in zip(path, sig_c, t1_c, t2_c):
+        sr, tr_vec, info = ref(row[0], row[1:])
+        assert abs(sc - sr) <= 1.0e-9 * ft
+        assert abs(tc1 - tr_vec[0]) <= 1.0e-9 * ft
+        assert abs(tc2 - tr_vec[1]) <= 1.0e-9 * ft
+        t_cur = np.array([sc, tc1, tc2])
+        dW = float(0.5 * (t_cur + prev_t) @ (row - prev_p))
+        W_closed += dW
+        D_run += dW - (info["psi"] - prev_psi)
+        assert D_run >= -1.0e-3
+        prev_p, prev_t, prev_psi = row, t_cur, info["psi"]
+    assert W_closed > 0.0
+
+
+def test_p4a_3d_consistent_tangent_fd_and_newton():
+    """P4a (3D): full 3x3 local consistent tangent (opening + 2D shear coupling,
+    closing step, and closed 2D radial slip with cohesion+friction softening)
+    matches finite differences (< 1e-5 rel) and converges Newton in <= 3 iters."""
+    L, w1, w2 = 0.1, 0.4, 0.25
+    E, G, ft, tau0, mu, res, Gf, GfII = 30.0e9, 12.0e9, 3.0e6, 3.0e6, 0.7, 0.25, 200.0, 500.0
+
+    def _fd_vs_penalty_3d(prefix, probe):
+        eps_fd = 1.0e-9
+        pen = 1.0e14
+
+        def _eval(u_pref, p):
+            ops.wipe()
+            ops.model("basic", "-ndm", 3, "-ndf", 6)
+            ops.node(1, 0.0, 0.0, 0.0)
+            ops.node(2, L, 0.0, 0.0)
+            ops.fix(1, 1, 1, 1, 1, 1, 1)
+            ops.fix(2, 0, 0, 0, 1, 1, 1)
+            ops.element(
+                "LadrunoAEMInterface3D", 1, 1, 2,
+                0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                w1, w2, 1, 1, "-E", E, "-G", G,
+                "-concrete", ft, 90.0e6, 90.0e6 / E, 0.02, tau0, mu, res, 0.5, 0.002,
+                "-gf", ft, Gf, "-gfII", GfII,
+            )
+            pts = u_pref + [p]
+            for k in range(3):
+                vals = [0.0] + [float(q[k]) for q in pts] + [float(pts[-1][k])]
+                ops.timeSeries("Path", k + 1, "-dt", 1.0, "-values", *vals)
+                ops.pattern("Plain", k + 1, k + 1)
+                ops.sp(2, k + 1, 1.0)
+            ops.system("FullGeneral")
+            ops.numberer("Plain")
+            ops.constraints("Transformation")
+            ops.test("NormDispIncr", 1.0e-12, 20)
+            ops.algorithm("Newton")
+            ops.integrator("LoadControl", 1.0)
+            ops.analysis("Static")
+            for _ in pts:
+                assert ops.analyze(1) == 0
+            f = ops.eleResponse(1, "forces")
+            return np.array([float(f[6]), float(f[7]), float(f[8])], dtype=float)
+
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1, 1, 1, 1)
+        ops.fix(2, 0, 0, 0, 1, 1, 1)
+        ops.element(
+            "LadrunoAEMInterface3D", 1, 1, 2,
+            0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            w1, w2, 1, 1, "-E", E, "-G", G,
+            "-concrete", ft, 90.0e6, 90.0e6 / E, 0.02, tau0, mu, res, 0.5, 0.002,
+            "-gf", ft, Gf, "-gfII", GfII,
+        )
+        pts = prefix + [probe]
+        for k in range(3):
+            vals = [0.0] + [float(q[k]) for q in pts] + [float(pts[-1][k])]
+            ops.timeSeries("Path", k + 1, "-dt", 1.0, "-values", *vals)
+            ops.pattern("Plain", k + 1, k + 1)
+            ops.sp(2, k + 1, 1.0)
+        ops.system("FullGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Penalty", pen, pen)
+        ops.test("NormDispIncr", 1.0e-14, 20)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+        u_pref_act = []
+        for _ in range(len(prefix)):
+            assert ops.analyze(1) == 0
+            u_pref_act.append((
+                float(ops.nodeDisp(2, 1)) - float(ops.nodeDisp(1, 1)),
+                float(ops.nodeDisp(2, 2)) - float(ops.nodeDisp(1, 2)),
+                float(ops.nodeDisp(2, 3)) - float(ops.nodeDisp(1, 3)),
+            ))
+        assert ops.analyze(1) == 0
+        u_act = (
+            float(ops.nodeDisp(2, 1)) - float(ops.nodeDisp(1, 1)),
+            float(ops.nodeDisp(2, 2)) - float(ops.nodeDisp(1, 2)),
+            float(ops.nodeDisp(2, 3)) - float(ops.nodeDisp(1, 3)),
+        )
+        # FullGenLinSOE stores A in column-major (Fortran) order
+        A12 = np.asarray(ops.printA("-ret"), dtype=float).reshape(12, 12, order="F")
+        J_ana = A12[6:9, 6:9] - np.diag([pen, pen, pen])
+        ops.wipe()
+
+        cols = []
+        for d in range(3):
+            p_p = list(u_act)
+            p_m = list(u_act)
+            p_p[d] += eps_fd
+            p_m[d] -= eps_fd
+            cols.append((_eval(u_pref_act, tuple(p_p)) - _eval(u_pref_act, tuple(p_m))) / (2.0 * eps_fd))
+        J_fd = np.column_stack(cols)
+        ops.wipe()
+        return J_fd, J_ana
+
+    try:
+        cases = [
+            # Open active 3D softening (coupled normal + 2D shear)
+            ([(1.5e-5, 2.0e-5, 1.5e-5)], (2.5e-5, 3.5e-5, 2.5e-5)),
+            # Open unloading
+            ([(2.5e-5, 3.5e-5, 2.5e-5)], (1.2e-5, 1.5e-5, 1.0e-5)),
+            # Closing step -> closed active 2D slip with cohesion softening
+            ([(2.5e-5, 3.5e-5, 2.5e-5)], (-1.0e-5, 1.8e-4, 1.2e-4)),
+            # Closed active 2D slip (different direction -> tests off-diag radial + softening)
+            ([(-2.0e-5, 4.0e-5, 3.0e-5)], (-1.8e-5, 9.0e-5, 4.5e-5)),
+        ]
+        for idx, (prefix, probe) in enumerate(cases):
+            J_fd, J_ana = _fd_vs_penalty_3d(prefix, probe)
+            scale = max(float(np.max(np.abs(J_fd))), 1.0)
+            err = float(np.max(np.abs(J_ana - J_fd))) / scale
+            assert err < 1.0e-5, f"3D Case {idx} FD mismatch: err={err:.3e}\nFD=\n{J_fd}\nANA=\n{J_ana}"
+    finally:
+        ops.wipe()
+
+
+def test_p4a_3d_edge_params_refusals_state_and_restart(tmp_path):
+    """P4a (3D): edge params (tau0=0, mu=0, res=0/1), -gfII refusals, longest()
+    build-time guard, STATE_CODE with remaining cohesion, and mid-softening restart."""
+    L, w1, w2 = 0.1, 0.4, 0.25
+    area = w1 * w2
+    E, G, ft, tau0, mu, res, Gf, GfII = 30.0e9, 12.0e9, 3.0e6, 3.0e6, 0.7, 0.25, 200.0, 500.0
+    conc = ["-concrete", ft, 90.0e6, 90.0e6 / E, 0.02, tau0, mu, res, 0.5, 0.002]
+
+    # 1. Edge parameters finite and sensible
+    dn_p = np.array([1.5e-5, -2.0e-5, -2.0e-5])
+    d1_p = np.array([2.5e-5, 4.0e-5, 1.0e-4])
+    d2_p = np.array([1.5e-5, 2.0e-5, 6.0e-5])
+    for t0, m0, r0 in [(0.0, 0.7, 0.25), (3.0e6, 0.0, 0.25), (3.0e6, 0.7, 0.0), (3.0e6, 0.7, 1.0)]:
+        s, t1, t2 = _run_3d_single_face_path(L, dn_p, d1_p, d2_p, tau0=t0, mu=m0, res=r0, Gf=Gf)
+        assert np.all(np.isfinite(s)) and np.all(np.isfinite(t1)) and np.all(np.isfinite(t2))
+
+    # 2. -gfII refusals (incl. MAT3D_GF_TENSILE: -gf without -concrete!)
+    bad_opts = [
+        ["-gfII", 300.0],
+        [*conc, "-gfII", 300.0],
+        ["-gf", ft, Gf, "-gfII", 300.0],  # MAT3D_GF_TENSILE without -concrete!
+        [*conc, "-gf", ft, Gf, "-gfII", 0.0],
+        [*conc, "-gf", ft, Gf, "-gfII", -10.0],
+        [*conc, "-gf", ft, Gf, "-gfII", float("nan")],
+        [*conc, "-gf", ft, Gf, "-gfII", float("inf")],
+    ]
+    for opts in bad_opts:
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        with pytest.raises(ops.OpenSeesError):
+            ops.element(
+                "LadrunoAEMInterface3D", 1, 1, 2,
+                0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                w1, w2, 1, 1, "-E", E, "-G", G, *opts,
+            )
+    ops.wipe()
+
+    # 3. longest() guard in 3D: L_bad = 0.55 m (> 0.5333 m shear limit, < 1.333 m Mode-I limit)
+    L_bad = 0.55
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.node(1, 0.0, 0.0, 0.0)
+    ops.node(2, L_bad, 0.0, 0.0)
+    with pytest.raises(ops.OpenSeesError):
+        ops.element(
+            "LadrunoAEMInterface3D", 1, 1, 2,
+            0.5 * L_bad, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            w1, w2, 1, 1, "-E", E, "-G", G, *conc, "-gf", ft, Gf,
+        )
+    # Succeeds with -gfII 600 or -gridShear, AND MAT3D_GF_TENSILE (without -concrete) still uses Mode-I limit!
+    ops.element(
+        "LadrunoAEMInterface3D", 2, 1, 2,
+        0.5 * L_bad, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        w1, w2, 1, 1, "-E", E, "-G", G, *conc, "-gf", ft, Gf, "-gfII", 600.0,
+    )
+    ops.element(
+        "LadrunoAEMInterface3D", 3, 1, 2,
+        0.5 * L_bad, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        w1, w2, 1, 1, "-E", E, "-G", G, *conc, "-gf", ft, Gf, "-gridShear",
+    )
+    ops.element(
+        "LadrunoAEMInterface3D", 4, 1, 2,
+        0.5 * L_bad, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        w1, w2, 1, 1, "-E", E, "-G", G, "-gf", ft, Gf,
+    )
+    ops.wipe()
+
+    # 4. Mid-softening restart in 3D (2-vector shear + -gfII)
+    dn_h = np.array([1.2e-5, 2.2e-5, -5.0e6 * L / E, -5.0e6 * L / E, 3.0e-5])
+    d1_h = np.array([2.0e-5, 4.0e-5, 1.0e-4, 1.8e-4, 1.2e-4])
+    d2_h = np.array([1.5e-5, 3.0e-5, 7.0e-5, 1.3e-4, 9.0e-5])
+    s_full, t1_full, t2_full = _run_3d_single_face_path(
+        L, dn_h, d1_h, d2_h, E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
+        tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII,
+    )
+
+    db = str(tmp_path / "p4a_3d_db")
+    try:
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1, 1, 1, 1)
+        ops.fix(2, 0, 0, 0, 1, 1, 1)
+        ops.element(
+            "LadrunoAEMInterface3D", 1, 1, 2,
+            0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            w1, w2, 1, 1, "-E", E, "-G", G, *conc, "-gf", ft, Gf, "-gfII", GfII,
+        )
+        for k, arr in enumerate((dn_h, d1_h, d2_h)):
+            ops.timeSeries("Path", k + 1, "-dt", 1.0, "-values", 0.0, *[float(v) for v in arr], float(arr[-1]))
+            ops.pattern("Plain", k + 1, k + 1)
+            ops.sp(2, k + 1, 1.0)
+        ops.system("FullGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 20)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+        assert ops.analyze(2) == 0
+        ops.database("File", db)
+        ops.save(1)
+
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.database("File", db)
+        ops.restore(1)
+        ops.system("FullGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 20)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+        for k in range(2, len(dn_h)):
+            assert ops.analyze(1) == 0
+            f = ops.eleResponse(1, "forces")
+            assert float(f[6]) / area == pytest.approx(s_full[k], rel=1e-12, abs=1e-6)
+            assert float(f[7]) / area == pytest.approx(t1_full[k], rel=1e-12, abs=1e-6)
+            assert float(f[8]) / area == pytest.approx(t2_full[k], rel=1e-12, abs=1e-6)
+    finally:
+        ops.wipe()

@@ -535,3 +535,84 @@ def test_mode_f_3d_grid_shear_stiffness_cfl_and_energy():
     assert dt_2g == pytest.approx(dt_1g / math.sqrt(2.0), rel=1e-6)
     assert ur_2g == pytest.approx(ie_2g, rel=5e-3)
     assert ur_1g == pytest.approx(ie_1g, rel=5e-3)
+
+
+def test_mode_f_3d_p4a_gfii_longest_and_elastic_energy():
+    """Round 20 P4a (Mode-F 3D): -gfII validation refusals, longest() snap-back
+    guard (with and without -gridShear), and removeInterface elastic energy
+    matching P4a psi during open shear softening."""
+    E, G, ft, tau0, mu, res, Gf, GfII = 30.0e9, 12.0e9, 3.0e6, 3.0e6, 0.7, 0.25, 200.0, 500.0
+    conc = ["-concrete", ft, 90.0e6, 90.0e6 / E, 0.02, tau0, mu, res, 0.5, 0.002]
+
+    # 1. -gfII refusals
+    bad_opts = [
+        ["-gfII", 400.0],
+        [*conc, "-gfII", 400.0],
+        ["-gf", Gf, "-gfII", 400.0],
+        ["-gfTensile", ft, Gf, 0.0, "-gfII", 400.0],
+        [*conc, "-gf", Gf, "-gfII", 0.0],
+        [*conc, "-gf", Gf, "-gfII", -10.0],
+        [*conc, "-gf", Gf, "-gfII", float("nan")],
+        [*conc, "-gf", Gf, "-gfII", float("inf")],
+    ]
+    for opts in bad_opts:
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.aem("init", 1)
+        ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.05, 0.4, 0.4, 0.1)
+        ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 0.15, 0.4, 0.4, 0.1)
+        with pytest.raises(ops.OpenSeesError):
+            ops.aem("interface", 0, 1, 0.0, 0.0, 0.1, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.4, 0.4, 1, 1, "-E", E, "-G", G, *opts)
+    ops.wipe()
+
+    # 2. longest() guard: L_bad = 0.55 m (> 0.5333 m shear limit, < 1.333 m Mode-I limit)
+    L_bad = 0.55
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.aem("init", 1)
+    ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.5 * L_bad, 0.4, 0.4, L_bad)
+    ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 1.5 * L_bad, 0.4, 0.4, L_bad)
+    with pytest.raises(ops.OpenSeesError):
+        ops.aem("interface", 0, 1, 0.0, 0.0, L_bad, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.4, 0.4, 1, 1, "-E", E, "-G", G, *conc, "-gf", Gf)
+    # Succeeds with -gfII 600 or -gridShear
+    ops.aem("interface", 0, 1, 0.0, 0.0, L_bad, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.4, 0.4, 1, 1, "-E", E, "-G", G, *conc, "-gf", Gf, "-gfII", 600.0)
+    ops.aem("interface", 0, 1, 0.0, 0.0, L_bad, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.4, 0.4, 1, 1, "-E", E, "-G", G, *conc, "-gf", Gf, "-gridShear")
+    ops.wipe()
+
+    # 3. Mode-F 3D removeInterface elastic energy matches P4a psi in open shear softening
+    L, w = 0.1, 0.4
+    area = w * w
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.aem("init", 1, "-nf", 0.0, "-sf", 0.0, "-visc", 0.0, "-gravity", 20000.0, 15000.0, 0.0)
+    ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.05, w, w, L)
+    ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 0.15, w, w, L)
+    ops.aem("fix", 0, 1, 1, 1, 1, 1, 1)
+    ops.aem("fix", 1, 0, 0, 1, 1, 1, 1)  # 2D shear in XY face plane
+    ops.aem("interface", 0, 1, 0.0, 0.0, 0.1, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, w, w, 1, 1, "-E", E, "-G", G, *conc, "-gf", Gf, "-gfII", GfII)
+    dt = 0.1 * float(ops.aem("criticalTimeStep"))
+
+    # Reference 3D pure-shear P4a tracker (open, dn=0)
+    Ks = G / L
+    eta = (Ks * GfII) / (ft * tau0) - 0.5
+    x_max = 0.0
+    psi_ref = 0.0
+    for _ in range(400):
+        assert ops.aem("analyze", 1, dt) == 0
+        d1 = ops.aem("blockData", "disp", 1)
+        s_mag = math.hypot(float(d1[0]), float(d1[1]))
+        k_val = Ks * s_mag / tau0
+        if k_val > 1.0:
+            x_max = max(x_max, (k_val - 1.0) / eta)
+            g = math.exp(-x_max) / (1.0 + eta * x_max)
+            psi_ref = 0.5 * g * Ks * s_mag * s_mag
+        else:
+            psi_ref = 0.5 * Ks * s_mag * s_mag
+        if x_max > 0.3:
+            break
+    assert x_max > 0.3, "3D Mode-F face did not enter shear softening"
+    res_before = float(ops.aem("info", "energyResidual"))
+    ops.aem("removeInterface", 0)
+    u_rem = float(ops.aem("info", "removedEnergy"))
+    res_after = float(ops.aem("info", "energyResidual"))
+    ops.wipe()
+    assert u_rem == pytest.approx(area * psi_ref, rel=1e-6)
+    assert abs(res_after - res_before) <= 1.0e-10 * max(1.0, u_rem)
