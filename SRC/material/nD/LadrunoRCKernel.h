@@ -728,13 +728,14 @@ struct Params {
     //     with spatial (parser); the kernel skips it defensively.
     int    addonPlane = 0;         // -addonPlane {membrane|spatial}
     // crackGate: what opens the cracked-nu latch and the tension-stiffening floor.
-    //   0 strain (default): eps1 >= crackStrain. eps1 is the TOTAL principal strain, so Poisson
+    //   0 strain (the parser's default without -tensStiff): eps1 >= crackStrain. eps1 is the TOTAL principal strain, so Poisson
     //     expansion under compression opens it with no crack (WP-241 probe: at ~0.42 fc in
     //     uniaxial compression of a plane-stress point).
     //   1 damage: tensile damage has started, i.e. the tensile threshold xt is past the peak of
     //     the tension backbone (latch: committed xt; floor: trial xt), and for the floor also
     //     eps1 >= crackStrain. The Lubliner tensile measure is zero without a tensile principal
-    //     stress, so compression alone never opens it.
+    //     stress, so compression alone never opens it. WP-316: the LadrunoRCConcrete parser
+    //     selects it whenever -tensStiff is given and -crackGate is not.
     int    crackGate = 0;          // -crackGate {strain|damage}
     // --- Ladruno WP-243 BeamFiber view: smeared transverse ties (read only by driveBeamFiber) ---
     // Tie ratios per lateral direction of the fibre frame (y = index 1, z = index 2), yield stress,
@@ -981,7 +982,72 @@ template <class T>
 inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
                         T sig6[6], double Dtan6[6][6], RCHist& out,
                         bool do_tangent, double* residual,
-                        bool do_implex, double time_factor, int tmodeIn = -1)
+                        bool do_implex, double time_factor, int tmodeIn = -1, T* bareProbe = 0);
+
+// Ladruno WP-316 (crackGate = damage, membrane plane): the bare stress q along p1 and sigma_ts(e1) at the
+// point of the step where the tension-stiffening floor opens, i.e. at strain in + a (eps6 - in) with a the
+// smallest fraction for which the threshold has passed the backbone peak AND e1 has passed crackStrain. Both
+// come from the map itself (bareProbe), so on any path the value is what a step ending at the crack would
+// give. The effective stress is linear in a and both conditions cross once. Returns false, and the caller
+// keeps the end-of-step values, when both conditions already held at the start of the step (cracked earlier
+// with the floor shut) or the crack is at the end of the step. Runs only until the floor opens.
+// T = Dual: a depends on the trial strain; one Newton correction in T at the converged a carries da/deps
+// (implicit function theorem).
+template <class T>
+inline bool tensStiffOnset(const Params& P, const T eps6[6], const RCHist& in, double xtPeak, T& q_on, T& sts_on)
+{
+    const bool xtOpens = in.xt <= xtPeak, e1Opens = in.eps1 <= P.crackStrain;
+    if (!xtOpens && !e1Opens) return false;
+    double Dun[6][6]; RCHist hun;
+    // g[0] = threshold - peak, g[1] = e1 - crackStrain, g[2] = bare q, g[3] = sigma_ts
+    auto probe = [&](double a, double g[4]) {
+        double x[6], sx[6];
+        for (int i = 0; i < 6; ++i) x[i] = in.strain[i] + a * (value(eps6[i]) - in.strain[i]);
+        returnMap3DT<double>(P, x, in, sx, Dun, hun, false, 0, false, 1.0, 0, g);
+        g[0] -= xtPeak; g[1] -= P.crackStrain;
+    };
+    double aOn = 0.0; int which = -1;
+    for (int w = 0; w < 2; ++w) {
+        if (w == 0 ? !xtOpens : !e1Opens) continue;
+        double g[4], lo = aOn, hi = 1.0;
+        probe(lo, g); double flo = g[w]; if (flo >= 0.0) continue;       // met at the later of the two, or at the start
+        probe(hi, g); double fhi = g[w]; if (fhi <= 0.0) return false;
+        for (int k = 0; k < 100 && hi - lo > 1.0e-14; ++k) {             // Illinois, bisection when it does not halve
+            const double w0 = hi - lo;
+            double m = lo - flo * w0 / (fhi - flo);
+            if (!(m > lo && m < hi)) m = 0.5 * (lo + hi);
+            probe(m, g);
+            if (g[w] == 0.0) { lo = hi = m; break; }
+            if (g[w] < 0.0) { lo = m; flo = g[w]; fhi *= 0.5; } else { hi = m; fhi = g[w]; flo *= 0.5; }
+            if (hi - lo > 0.5 * w0) {
+                m = 0.5 * (lo + hi); probe(m, g);
+                if (g[w] < 0.0) { lo = m; flo = g[w]; } else { hi = m; fhi = g[w]; }
+            }
+        }
+        aOn = hi; which = w;
+    }
+    if (aOn >= 1.0) return false;
+    T a = aOn, x[6], sx[6], g[4];
+    if constexpr (ladruno_dual::is_dual<T>::value) if (which >= 0) {
+        for (int i = 0; i < 6; ++i) x[i] = in.strain[i] + aOn * (eps6[i] - in.strain[i]);
+        returnMap3DT<T>(P, x, in, sx, Dun, hun, false, 0, false, 1.0, 0, g);
+        double gp[4], gm[4]; const double h = 1.0e-6;                    // aOn + h may pass 1: the map is defined there
+        probe(aOn + h, gp); probe(aOn, gm);
+        const double slope = (gp[which] - gm[which]) / h;
+        if (slope > 0.0) { T r = g[which]; ladruno_dual::zero_value(r); a -= r / slope; }
+    }
+    for (int i = 0; i < 6; ++i) x[i] = in.strain[i] + a * (eps6[i] - in.strain[i]);
+    returnMap3DT<T>(P, x, in, sx, Dun, hun, false, 0, false, 1.0, 0, g);
+    q_on = g[2]; sts_on = g[3];
+    return true;
+}
+
+// bareProbe (WP-316): return right after the bare nominal stress with {new_xt, e1, q along p1, sigma_ts(e1)}.
+template <class T>
+inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
+                        T sig6[6], double Dtan6[6][6], RCHist& out,
+                        bool do_tangent, double* residual,
+                        bool do_implex, double time_factor, int tmodeIn, T* bareProbe)
 {
     const bool implexExplicit = (P.implex && do_implex);
     // WP-263 M1: the tangent mode this call builds (-1: P.tangentMode). condenseSigma33 iterates
@@ -1125,6 +1191,14 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
         }
         sig6[a] = (1.0 - dt_bar) * D.ST[a] + cterm;
     }
+    if (bareProbe) {                                               // WP-316: membrane plane only
+        T unused = 0.0;
+        bareProbe[0] = new_xt; bareProbe[1] = e1;
+        bareProbe[2] = degen ? T(0.5 * (sig6[0] + sig6[1]))
+                             : T(p1[0]*p1[0]*sig6[0] + p1[1]*p1[1]*sig6[1] + 2.0*p1[0]*p1[1]*sig6[3]);
+        bareProbe[3] = tensStiff(e1, P.tensStiffMode, P.ftPeak, P.tensStiffC, P.tensStiffAlpha, &unused);
+        return STATUS_OK;
+    }
 
     // ---- Phase 3: tension stiffening (rank-1 FLOOR along the live principal tensile axis) ----
     // Between cracks, bonded reinforcement holds the average concrete tension above the bare
@@ -1179,6 +1253,13 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     // So the floor is scaled by s = min(1, q / sigma_ts(e1)) taken on the step it first opens
     // (delta = 0 there: continuous), and frozen at commit (RCHist::tsScale). The gate stays shut
     // while q <= 0. crackGate = strain: s = 1 always (byte-identical).
+    // WP-316 (membrane plane): s belongs to the ONSET, not to the end of the step that contains it.
+    // At the end of the step the bare q has already softened, so s, which is frozen for good, fell
+    // with the step size (PV19: s = 0.24 and -13 % peak shear at 100 steps against s = 1 at 400).
+    // tensStiffOnset evaluates q and sigma_ts where the crack opens. The IMPL-EX explicit pass does not
+    // use it: its threshold and e1 are extrapolated, not reached by the live strain. There the bare
+    // end-of-step q gives delta = 0, and the implicit commit freezes s. With s unset (q <= 0) nothing is
+    // injected; the spatial plane keeps the end-of-step q and, there, the pinning of q < 0 to zero.
     T tsScale = in.tsScale;
     if (P.tensStiffMode != 0 && e1_ts >= P.crackStrain && ts_gate) {
         if (spatial) {
@@ -1197,13 +1278,18 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
         for (int k = 0; k < ts_n; ++k) q += ts_meas[ts_idx[k]] * sig6[ts_idx[k]];
         T sig_ts = tensStiff(e1_ts, P.tensStiffMode, P.ftPeak, P.tensStiffC, P.tensStiffAlpha, &ts_dsig);
         if (P.crackGate == 1) {
-            if (tsScale < 0.0 && q > 0.0 && sig_ts > 0.0)      // onset step: open at q
-                tsScale = (q < sig_ts) ? T(q / sig_ts) : T(1.0);
+            if (tsScale < 0.0 && sig_ts > 0.0) {               // onset step: open at q
+                T q_on = q, sts_on = sig_ts;
+                if (!spatial && !implexExplicit) tensStiffOnset(P, eps6, in, xtPeak, q_on, sts_on);
+                if (q_on > 0.0 && sts_on > 0.0)
+                    tsScale = (q_on < sts_on) ? T(q_on / sts_on) : T(1.0);
+            }
             const T s = (tsScale < 0.0) ? T(0.0) : tsScale;      // q <= 0: still shut
             sig_ts *= s; ts_dsig *= s;
         }
+        const bool shut = (P.crackGate == 1 && !spatial && tsScale < 0.0);   // WP-316
         T delta  = sig_ts - q;
-        if (delta > 0.0) {
+        if (delta > 0.0 && !shut) {
             for (int k = 0; k < ts_n; ++k) sig6[ts_idx[k]] += delta * ts_inj[ts_idx[k]];
             ts_active = true;
         }
@@ -1422,7 +1508,11 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
             // projector-secant character of the W_B/beta tangents. Skipped under IMPL-EX (e1 frozen
             // => constant secant). Placed before the interlock tangent so the interlock cross-term
             // reads the floored Dtan (consistent with the floored stress order).
-            if (tmode == 0 && ts_active && !implexExplicit) {
+            // WP-316: not on the step that opens the damage-gated floor. There s follows the trial strain (it is
+            // read at the onset inside the step) and the row takes it as constant: K_xx came out near zero or
+            // negative where the slope is ~E, and Newton cycled around the root under a held lateral tension.
+            const bool tsOpening = (P.crackGate == 1 && !spatial && in.tsScale < 0.0);
+            if (tmode == 0 && ts_active && !implexExplicit && !tsOpening) {
                 double row[6];                                              // d(q)/deps, all cols
                 for (int c = 0; c < 6; ++c) {
                     double acc = 0.0;

@@ -276,10 +276,15 @@ void* OPS_LadrunoRCConcrete(void)
               "-interlock/-cyclic/-xcrack/-shearRetention (the fixed crack is x-y only).\n";
     return 0;
   }
+  const bool gateDefaulted = (crackGate < 0);   // Ladruno WP-316
   // spatial defaults to the damage gate. An unset gate on the membrane plane stays -1: the kernel
   // reads it as strain (it tests crackGate == 1), and the BeamFiber view resolves it to damage
   // (Ladruno WP-243), so an explicit -crackGate strain is still honoured there.
   if (crackGate < 0 && addonPlane == 1) crackGate = 1;
+  // Ladruno WP-316: so does -tensStiff. Its floor under the strain gate opens on Poisson expansion: it
+  // pulled on concrete that had never cracked, and a compressed point lost equilibrium at half of fc.
+  // -crackGate strain still selects the old gate.
+  if (crackGate < 0 && tensStiffMode != 0) crackGate = 1;
   // Ladruno WP-243: ties
   if (tiesGiven) {
     if (tieRhoY < 0.0 || tieRhoZ < 0.0 || tieRhoY >= 1.0 || tieRhoZ >= 1.0) {
@@ -337,6 +342,12 @@ void* OPS_LadrunoRCConcrete(void)
   buildBackbone(P.hc, E, Ce.data(), Cs.data(), Cdf.data(), (int)Ce.size());
   buildBackbone(P.ht, E, Te.data(), Ts.data(), Tdf.data(), (int)Te.size());
   setupParams(P);
+  // Ladruno WP-316: the damage gate opens the floor at the later of the tensile peak and -crackStrain, and
+  // freezes its scale there. Far past ft/E the bare stress has softened, so little or no floor is left.
+  if (tensStiffMode != 0 && gateDefaulted && P.crackStrain > 1.5 * P.ftPeak / P.E)
+    opserr << "WARNING LadrunoRCConcrete (tag " << tag << "): -crackStrain " << P.crackStrain << " is "
+           << P.crackStrain * P.E / P.ftPeak << " times ft/E, so the damage gate, the default with -tensStiff, "
+              "weakens or removes the tension stiffening. Leave -crackStrain unset or use -crackGate strain.\n";
 
   return new LadrunoRCConcrete(tag, P, rho, LadrunoRCConcrete::DIM_3D);
 }
@@ -910,7 +921,7 @@ void LadrunoRCConcrete::Print(OPS_Stream& s, int)
   s << "  tensStiff: " << (P.tensStiffMode == 1 ? "vc" : P.tensStiffMode == 2 ? "cm" : "off");
   if (P.tensStiffMode == 1) s << "  c=" << P.tensStiffC;
   if (P.tensStiffMode == 2) s << "  alpha=" << P.tensStiffAlpha;
-  if (P.tensStiffMode != 0) s << "  ft=" << P.ftPeak;
+  if (P.tensStiffMode != 0) s << "  ft=" << P.ftPeak << "  crackGate=" << (P.crackGate == 1 ? "damage" : "strain");
   s << endln;
   s << "  autoRegularization: " << (P.autoReg ? "ON" : "off");
   if (P.autoReg) s << "  lch_ref=" << P.lchRef << (regularizationDone ? "  lch=" : "  (pending)");
