@@ -29,6 +29,9 @@ OpenSees.exe, `list` prints the rungs and run-time estimates. Bands and paramete
 `tests/mpm_seam_verification_plan.md` section 1; none is chosen here. Nothing here reads the
 seam's C++: grammar and observables are those of `tests/mpm_seam_interface.md`.
 
+The solver is LADRUNO_SEAM_SYSTEM when set, else Pardiso if the build has it and UmfPack if not (N8
+takes LADRUNO_MPM_SYSTEM, as its reference leg does). Every record names it.
+
     py -3.12 tests/mpm_seam_decks.py run n4_fe --h_fe 0.03125 --out rec.json
     py -3.12 tests/mpm_seam_decks.py tcl n5b_seam --h 1.0 --head free > n5b_r1.tcl
 
@@ -42,12 +45,44 @@ import hashlib
 import json
 import math
 import os
+import subprocess
 import sys
 import time
 
 HOST = 232                 # the MPM host pattern tag (as the 232f harness)
 TS_HOST = 9001             # the host's own time series (gravity, `mpm timeSeries`)
-SYSTEM = os.environ.get("LADRUNO_SEAM_SYSTEM", "Pardiso")   # esmeralda: UmfPack
+
+_ASK_SYSTEM = """from _testbed import ops
+ops.model('basic', '-ndm', 1, '-ndf', 1)
+try:
+    ops.system(%r)
+except Exception:
+    raise SystemExit('ANSWER no')
+raise SystemExit('ANSWER yes')
+"""
+
+
+@functools.lru_cache(maxsize=None)
+def knows_system(name):
+    """Does this build have `system <name>`? Asked once, in a process of its own on the same engine:
+    `system` replaces the solver of a live analysis, and a build that lacks it prints a warning. Without
+    an opensees module (`list`, `tcl`) the answer is no; any other failure to ask is an error."""
+    try:
+        from _testbed.subprocess_run import pinned_child
+    except ModuleNotFoundError:
+        return False
+    argv, env = pinned_child(["-c", _ASK_SYSTEM % name])
+    p = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=120)
+    if "ANSWER " in p.stderr:
+        return "ANSWER yes" in p.stderr
+    raise RuntimeError(f"could not ask the opensees build for `system {name}` (exit {p.returncode}); "
+                       f"set LADRUNO_SEAM_SYSTEM. {p.stderr[-1500:]}")
+
+
+def seam_system():
+    return os.environ.get("LADRUNO_SEAM_SYSTEM") or ("Pardiso" if knows_system("Pardiso") else "UmfPack")
+
 
 # --------------------------------------------------------------------------- #
 #  Deck container                                                              #
@@ -73,7 +108,7 @@ SEAM_TIES = ("ties", "mpm", ["debug", "seam", "ties"])  # section 6.2
 def _analysis(test=("NormUnbalance", 1e-8, 25), constraints="Plain", integrator=None,
               transient=False):
     integ = integrator or (["Newmark", 0.5, 0.25] if transient else ["LoadControl", 1.0])
-    return [("constraints", [constraints]), ("numberer", ["RCM"]), ("system", [SYSTEM]),
+    return [("constraints", [constraints]), ("numberer", ["RCM"]), ("system", [seam_system()]),
             ("test", list(test)), ("algorithm", ["Newton"]), ("integrator", integ),
             ("analysis", ["Transient" if transient else "Static"])]
 
@@ -99,9 +134,10 @@ class Tags:
         return self.e - 1
 
 
-def quad_block(cmds, tags, xs, ys, mat, rho=0.0, existing=None):
+def quad_block(cmds, tags, xs, ys, mat, rho=0.0, existing=None, ele="quad"):
     """Quads on the tensor mesh xs x ys; returns {(i, j): node tag}. `existing` maps (x, y) keys
-    (rounded) to already-created node tags (shared nodes)."""
+    (rounded) to already-created node tags (shared nodes). ele "SSPquad" (its mass is the material's)
+    for the decks of N10: a restored stock quad is not the saved one bit for bit (#1268, plan 0c)."""
     nodes = {}
     for j, y in enumerate(ys):
         for i, x in enumerate(xs):
@@ -116,11 +152,12 @@ def quad_block(cmds, tags, xs, ys, mat, rho=0.0, existing=None):
     for j in range(len(ys) - 1):
         for i in range(len(xs) - 1):
             e = tags.ele()
-            args = [e, nodes[(i, j)], nodes[(i + 1, j)], nodes[(i + 1, j + 1)], nodes[(i, j + 1)],
-                    1.0, "PlaneStrain", mat]
+            args = [e, nodes[(i, j)], nodes[(i + 1, j)], nodes[(i + 1, j + 1)], nodes[(i, j + 1)]]
+            args += {"quad": [1.0, "PlaneStrain", mat], "SSPquad": [mat, "PlaneStrain", 1.0]}[ele]
             if rho:
+                assert ele == "quad"
                 args += [0.0, rho, 0.0, 0.0]
-            cmds.append(("element", ["quad"] + args))
+            cmds.append(("element", [ele] + args))
             eles.append(e)
     return nodes, eles
 
@@ -400,10 +437,10 @@ def n3_pulse_eval(recs):
 N4 = {"B": 2.0, "Es": 1.0e5, "nus": 0.3, "rhos": 2.0, "Ef": 1.0e8, "nuf": 0.2, "rhof": 2.4, "q": 100.0}
 
 
-def _n4_footing(c, t, h, mat, existing=None):
+def _n4_footing(c, t, h, mat, existing=None, ele="quad"):
     xs = linspace(0.0, N4["B"] / 2, int(round(N4["B"] / 2 / h)))
     ys = linspace(0.0, 0.5, max(1, int(round(0.5 / h))))
-    nodes, eles = quad_block(c, t, xs, ys, mat, existing=existing)
+    nodes, eles = quad_block(c, t, xs, ys, mat, existing=existing, ele=ele)
     return nodes, eles, xs, ys
 
 
@@ -915,14 +952,15 @@ def _n8_case(r):
     return AL, AL.case_by_name(f"footing_mildcone_r{r}_al")
 
 
-def n8_seam(r=2, born="start"):
+def n8_seam(r=2, born="start", ele="quad"):
     """`footing_mildcone_r<r>_al` with its gridvel footing replaced by an FE footing (quads,
     B/2 x 0.5 m, mesh h, E_f = 1e3 E_soil) tied at its base; everything else is that case, read
     from its file. Stage 1: the surcharge, 10 LoadControl steps. Stage 2: DisplacementControl on
     the top node at x = 0, 0.002 m per step to s = 0.154 m, on the case's own ladder. The pattern
     is 1 kPa on the footing top from t = 10 on, so q = lambda - 10.
 
-    born = stage2 (reported, N-K9): the footing is held and `-free` through stage 1."""
+    born = stage2 (reported, N-K9): the footing is held and `-free` through stage 1. ele = SSPquad:
+    both runs of N10's second row."""
     AL, case = _n8_case(r)
     h, lad = case["h"], case["ladder"]
     c = [(n, AL.H._py_args(a)) for n, a in AL.model_commands(case)
@@ -930,7 +968,7 @@ def n8_seam(r=2, born="start"):
     c.append(("nDMaterial", ["ElasticIsotropic", 2, N8["Ef"], N8["nuf"], 0.0]))
     xs = linspace(0.0, N8["B"] / 2, int(round(N8["B"] / 2 / h)))
     ys = linspace(0.0, 0.5, int(round(0.5 / h)))
-    nodes, _ = quad_block(c, Tags(1, 1), xs, ys, 2)
+    nodes, _ = quad_block(c, Tags(1, 1), xs, ys, 2, ele=ele)
     top = len(ys) - 1
     late = born == "stage2"
     for (i, j), k in nodes.items():
@@ -953,7 +991,8 @@ def n8_seam(r=2, born="start"):
     an = _analysis(test=("NormUnbalance", 1e-6, 40))
     an[2] = ("system", [os.environ.get("LADRUNO_MPM_SYSTEM", "UmfPack")])   # as the reference leg
     est = {2: "~10 min, box or esmeralda", 3: "1-3 h, esmeralda"}.get(r, "?")
-    return deck(f"n8_seam_r{r}" + ("_stage2" if late else ""), "N8", c, an,
+    return deck(f"n8_seam_r{r}" + ("_stage2" if late else "") + ("" if ele == "quad" else f"_{ele}"),
+                "N8", c, an,
                 [{"kind": "mpm", "steps": 10, "dt": 1.0, "ladder": lad},
                  {"kind": "mpm", "steps": N8["nds"], "dt": 1.0, "ladder": lad, "pre": pre,
                   "dc": {"node": ctl, "dof": 2, "ds": -N8["ds"]}}],
@@ -971,6 +1010,7 @@ def n8_reference(r=2, ops=None):
     t, q = AL.footing_series(run, width=N8["B"] / 2)
     return {"name": f"n8_gridvel_r{r}", "gate": "N8", "meta": {"r": r}, "build": build_id(ops),
             "wall_s": run["wall_s"], "stopped_at_step": run["stopped"],
+            "system": os.environ.get("LADRUNO_MPM_SYSTEM", "UmfPack"),
             "failed_attempts": run["failed_attempts"], "curve": curve_from_t(t, q)}
 
 
@@ -1017,6 +1057,26 @@ def n8_eval(rec, ref):
 
 
 # =========================================================================== #
+# =========================================================================== #
+#  N10 — restart: the finite elements alone                                   #
+# =========================================================================== #
+
+def n10_fe(ele="quad"):
+    """3 x 3 elements and no MPM: base fixed, a load on the top nodes, ten static steps. Saved and
+    restored at step 5, it says whether the finite elements alone survive a restart bit for bit."""
+    c, t = [("wipe", []), ("model", ["basic", "-ndm", 2, "-ndf", 2]),
+            ("nDMaterial", ["ElasticIsotropic", 1, 1.0e5, 0.3, 0.0])], Tags(1, 1)
+    xs = linspace(0.0, 1.5, 3)
+    nodes, eles = quad_block(c, t, xs, xs, 1, ele=ele)
+    c += [("fix", [nodes[(i, 0)], 1, 1]) for i in range(4)]
+    c += [("timeSeries", ["Linear", 1]), ("pattern", ["Plain", 1, 1])]
+    c += [("load", [nodes[(i, 3)], 7.0, -100.0 * w]) for i, w in enumerate(tributary(xs))]
+    return deck(f"n10_fe_{ele}", "N10", c, _analysis(integrator=["LoadControl", 0.1]),
+                [{"kind": "fe", "steps": 10, "dt": 1.0}],
+                probes_step=[("u", "@node_disp", [2, *nodes.values()])] +
+                [(f"f{e}", "eleResponse", [e, "forces"]) for e in eles], meta={"est": "< 1 s, box"})
+
+
 #  N13 — born after a stage                                                   #
 # =========================================================================== #
 
@@ -1280,7 +1340,8 @@ REGISTRY = {
     "n5b_fe": (n5b_fe, {"h": [1.0, 0.5, 1 / 3], "head": ["free", "fixed"]}),
     "n7_2d": (n7_2d, {"basis": ["linear", "gimp", "bspline2", "bspline3"]}),
     "n7_3d": (n7_3d, {"basis": ["linear", "bspline2"]}),
-    "n8_seam": (n8_seam, {"r": [2, 3], "born": ["start", "stage2"]}),
+    "n8_seam": (n8_seam, {"r": [2, 3], "born": ["start", "stage2"], "ele": ["quad", "SSPquad"]}),
+    "n10_fe": (n10_fe, {"ele": ["quad", "SSPquad"]}),
     "n13_seam": (n13_seam, {"born": ["after", "control", "start"]}),
     "n13_small": (n13_small, {"born": ["after", "control"]}),
     "carry": (carry, {"layout": ["BAR", "CROSSING"], "enforce": ["penalty", "al"]}),
@@ -1410,7 +1471,9 @@ def run_python(d, ops=None, restart_at=None, workdir=None, wall_cap=None, log=No
     (seconds) stops at a step boundary and says so in the record."""
     if ops is None:
         import opensees as ops                     # noqa: F811 (the fork's module)
-    rec = {"name": d["name"], "gate": d["gate"], "meta": d["meta"], "steps": [], "end": {}}
+    rec = {"name": d["name"], "gate": d["gate"], "meta": d["meta"], "steps": [], "end": {},
+           "system": next(a[0] for n, a in d["analysis"] if n == "system"),
+           "threads": os.environ.get("MKL_NUM_THREADS", "default")}
     try:
         rec["build"] = build_id(ops)
     except Exception:                               # a non-fork build: recorded, not fatal
@@ -1592,7 +1655,7 @@ def _list():
 REGISTRY_GATES = {"n2_seam": "N2", "n3_freq_seam": "N3", "n3_fe_freq": "N3", "n3_pulse_seam": "N3",
                   "n4_seam": "N4", "n4_fe": "N4", "n5a_seam": "N5a", "n5a_fe": "N5a",
                   "n5b_seam": "N5b'", "n5b_fe": "N5b'", "n7_2d": "N7", "n7_3d": "N7", "n8_seam": "N8",
-                  "n13_seam": "N13", "n13_small": "N13", "carry": "N0", "carry_3d": "N0"}
+                  "n10_fe": "N10", "n13_seam": "N13", "n13_small": "N13", "carry": "N0", "carry_3d": "N0"}
 
 
 def _estimate(name, kw):
@@ -1755,7 +1818,8 @@ def gate_n7(R, a):
 def gate_n8(R, a):
     out = {}
     for r in a.r or (2,):
-        ref = R.cached(f"n8_gridvel_r{r}", lambda r=r: n8_reference(r, R.ops))
+        ref = R.cached(f"n8_gridvel_r{r}", lambda r=r: n8_reference(r, R.ops),
+                       "system " + os.environ.get("LADRUNO_MPM_SYSTEM", "UmfPack"))
         e = n8_eval(R.run("n8_seam", r=r), ref)
         out[f"r{r}" + ("" if r == 2 else " (reported)")] = e if r == 2 else {**e, "gate": "reported"}
     return out
@@ -1860,7 +1924,7 @@ def main(argv=None):
         _show(a.deck, verdict, table)
         return {True: 0, False: 1, None: 2}[verdict]
     kw = {k: v for k, v in vars(a).items()
-          if k in ("h_fe", "head", "basis", "mesh", "enforce", "variant", "born") and v is not None}
+          if k in ("h_fe", "head", "basis", "mesh", "enforce", "variant", "born", "ele") and v is not None}
     kw.update({k: v[0] for k, v in (("h", a.h), ("r", a.r)) if v})
     d = build(a.deck, **kw)
     if a.cmd == "tcl":
@@ -1878,3 +1942,4 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+    ap.add_argument("--ele")

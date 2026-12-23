@@ -8,7 +8,8 @@ Bands are those of tests/mpm_seam_verification_plan.md; the oracle is tests/mpm_
   oracle's own state and in 3D by the rules of §2.4-§2.8.
 - N1: the off path, bit for bit: the T10 child against its baseline.
 - N2, N6, N7, N10, N13: the smallest rung or a small copy of each gate deck. The gates themselves
-  run through tests/mpm_seam_decks.py (or test_ladruno_mpm_seam_gates.py).
+  run through tests/mpm_seam_decks.py (or test_ladruno_mpm_seam_gates.py). The decks take their
+  solver from `seam_system()`: Pardiso where the build has it, else UmfPack; LADRUNO_SEAM_SYSTEM decides.
 - N9: each refusal with its message (§1.3, §4.2, §4.3, §5.3, §13).
 
 Skipped only when the build says it does not know `mpm seam`; LADRUNO_REQUIRE_SEAM=1 turns that
@@ -327,6 +328,37 @@ def test_n1_no_row_tally_is_empty():
     ops.mpm("analyze", 1, 0.01)
     tally = _as_list(ops.mpm("debug", "seam"))
     assert len(tally) == 19 and tally[0] == 1.0 and all(x == 0.0 for x in tally[1:]), tally
+
+
+# ---------------------------------------------------------------------------- the decks' solver
+def test_the_decks_take_a_solver_this_build_has(monkeypatch, capfd):
+    """Pardiso only where the build knows it (the hosted Linux build does not), else UmfPack, and
+    LADRUNO_SEAM_SYSTEM before both. Asking prints nothing and leaves a live analysis as it is."""
+    ops = _ops()
+    monkeypatch.delenv("LADRUNO_SEAM_SYSTEM", raising=False)
+    deck = D.build("n10_fe", ele="SSPquad")
+    want = D.run_python(deck, ops)["steps"][-1]["u"]
+    deck["stages"][0]["steps"] = 5
+    D.run_python(deck, ops)                     # five of ten steps: a live model and its analysis
+    D.knows_system.cache_clear()
+    capfd.readouterr()
+    system = D.seam_system()
+    assert D.knows_system("NoSuchSystem") is False
+    assert capfd.readouterr() == ("", "")
+    assert ops.analyze(5) == 0 and D.PROBES["@node_disp"](ops, 2, *ops.getNodeTags()) == want
+    ops.wipe()
+    ops.model("basic", "-ndm", 1, "-ndf", 1)
+    try:
+        ops.system("Pardiso")
+        here = "Pardiso"
+    except Exception:
+        here = "UmfPack"
+    ops.wipe()
+    assert system == here and D.run_python(D.build("n10_fe"), ops)["system"] == here
+    monkeypatch.setattr(D, "knows_system", lambda name: False)
+    assert D.run_python(D.build("n10_fe"), ops)["system"] == "UmfPack"
+    monkeypatch.setenv("LADRUNO_SEAM_SYSTEM", "FullGeneral")
+    assert D.run_python(D.build("n10_fe"), ops)["system"] == "FullGeneral"
 
 
 # ---------------------------------------------------------------------------- one run each
