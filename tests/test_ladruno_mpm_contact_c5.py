@@ -77,6 +77,17 @@ no verdict. Nothing in C5b can fail a test: an engine error after C5's reading, 
 LADRUNO_C5B_WALL (seconds from the start of a run, default 21600), ends C5b with that reason. The bonded
 control has no contact and no C5b.
 
+MEASURED UNDER AMENDMENT 3 (WP-319, engine 28606e7d3, Windows, 2026-12-23), P/Pt, a/a_H, p0/p0_H:
+
+| deck | C5's reading | C5b's reading |
+|---|---|---|
+| a/8 | 1.014, 1.004, 0.995 at 0.99 s | 1.010, 1.005, 0.995 at 1.23 s |
+| a/16 | **0.964**, 0.982, 1.009 at 0.87 s | 0.993, 1.007, 0.998 at 1.87 s |
+
+Two clauses of C5 miss and are strict xfails with these numbers: P at a/16 (band 0.02) and the convergence
+clause (errors of a and p0: 0.018 and 0.009 at a/16, 0.0045 and 0.0050 at a/8). At a/16 the cylinder sinks
+in stages and K-C5s holds during each pause: P/Pt 0.964 at 0.87 s, 0.985 at 1.31 to 1.39 s, 0.993 from 1.67 s.
+
 Tiers: every engine case is `slow`; the settling logic runs in Zone A on made-up block ends. a/16 and
 the bonded control also need LADRUNO_C5_A16=1 (about 25 min each for the deck's 0.75 s on the box of the table;
 C5b's cap is four times that). Measured 2026-12-23 on a busy Windows workstation, one thread, the older
@@ -245,15 +256,6 @@ def _settled(name, r):
                           f"{r['last_step']}: {r['blocks']}; C5 fails, nothing measured")
 
 
-def _gate(name):
-    r = run_c5(name)
-    _settled(name, r)
-    for key in READ:
-        want, band = _expect(name, "c5_" + key)
-        assert abs(r[key] - want) <= band, f"{name}: {key} = {r[key]:.4f}, band {band}"
-    return r
-
-
 def test_settling_logic_of_c5_and_c5b():
     """K-C5s and C5b on made-up block ends (P/Pt, v), no engine: `steps` 10 blocks, so C5's cap is block 30
     and C5b's block 40; dt gives 0.04 s a block, so C5b's window has 6 block ends."""
@@ -296,11 +298,29 @@ def test_c5_a8_reported():
     assert all(np.isfinite(r[k]) for k in READ), r
 
 
+def _miss(text):
+    return pytest.mark.xfail(strict=True, raises=AssertionError, reason="a recorded miss (WP-319, engine 28606e7d3): " + text)
+
+
 @slow
 @A16
-def test_c5_a16():
-    r8 = run_c5("c5_hertz_a8")
-    r16 = _gate("c5_hertz_a16")
+@pytest.mark.parametrize("key", [
+    pytest.param("P_ratio", marks=_miss("P/Pt 0.964 at the first settled block end, 0.87 s, band 0.02; 0.993 at 1.87 s")),
+    "a_ratio", "p0_ratio"])
+def test_c5_a16(key):
+    """The three registered bands at a/16, each on its own; a run that never settles fails a and p0."""
+    r = run_c5("c5_hertz_a16")
+    _settled("c5_hertz_a16", r)
+    want, band = _expect("c5_hertz_a16", "c5_" + key)
+    assert abs(r[key] - want) <= band, f"{key} = {r[key]:.4f}, band {band}"
+
+
+@slow
+@A16
+@_miss("the errors of a and p0 are 0.018 and 0.009 at a/16, 0.0045 and 0.0050 at a/8")
+def test_c5_converges_from_a8_to_a16():
+    """The registered convergence clause: both errors at a/16 below those at a/8."""
+    r8, r16 = run_c5("c5_hertz_a8"), run_c5("c5_hertz_a16")
     assert abs(r16["a_ratio"] - 1.0) < abs(r8["a_ratio"] - 1.0)
     assert abs(r16["p0_ratio"] - 1.0) < abs(r8["p0_ratio"] - 1.0)
 
