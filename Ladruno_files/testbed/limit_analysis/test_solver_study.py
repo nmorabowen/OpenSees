@@ -255,6 +255,7 @@ def test_stored_pardiso_result_is_found_by_its_real_solver(tmp_path):
 CERTIFIED = {"solver_status": "almost_solved", "certificate": {"classification": "certified_bound"}, "gate_admissible": True}
 ESTIMATE = {"solver_status": "almost_solved", "certificate": {"classification": "estimate"}, "gate_admissible": False}
 NO_VALUE = {"solver_status": "numerical_error", "certificate": {"classification": "no_value"}}
+TIME_LIMIT = {**NO_VALUE, "solver_status": "time_limit"}        # the solver's own stop; the job itself completed
 LOWER_RUNGS = [("clarabel-pardiso", "relgap1e-3"), ("clarabel-pardiso", "relgap1e-3_retry"),
                ("clarabel-pardiso", "pd1_relgap1e-3"), ("clarabel-faer", "relgap1e-3")]
 JUMP_RUNGS = [("clarabel-pardiso", ""), ("clarabel-pardiso", "retry"), ("clarabel-pardiso", "pd1"), ("clarabel-faer", "")]
@@ -269,11 +270,14 @@ JUMP_RUNGS = [("clarabel-pardiso", ""), ("clarabel-pardiso", "retry"), ("clarabe
     (lr.JUMP_ID, [NO_VALUE, NO_VALUE, ESTIMATE, CERTIFIED], JUMP_RUNGS),
     (lr.JUMP_ID, [{"outcome": "timeout"}], JUMP_RUNGS[:1]),
     (lr.JUMP_ID, [{"outcome": "memory_guard"}], JUMP_RUNGS[:1]),
+    (lr.JUMP_ID, [TIME_LIMIT], JUMP_RUNGS[:1]),                 # each further rung would cost the full limit again
+    (lr.LOWER_ID, [NO_VALUE, TIME_LIMIT], LOWER_RUNGS[:2]),
     (lr.JUMP_ID, [{"solver_status": "solved", "certificate": {"classification": "capacity_refusal"}}], JUMP_RUNGS[:1]),
     (lr.JUMP_ID, [{**ESTIMATE, "solver_status": "solved", "n_tets": 5001}], JUMP_RUNGS[:1]),
     (lr.JUMP_ID, [{**ESTIMATE, "n_tets": 5001}, CERTIFIED], [JUMP_RUNGS[0], JUMP_RUNGS[2]]),    # only almost solved
     (lr.JUMP_ID, [{"solver_status": "not_run", "certificate": {"classification": "no_value"}}], JUMP_RUNGS[:1]),
-    ("upper.p2c-vertex.v0", [NO_VALUE], JUMP_RUNGS[:1]),
+    (lr.CONTROL_ID, [CERTIFIED], JUMP_RUNGS[:1]),
+    (lr.CONTROL_ID, [NO_VALUE] * 4, JUMP_RUNGS),
 ])
 def test_ladder_attempts_exactly_these_rungs(tmp_path, monkeypatch, formulation, replies, rungs):
     seen, left = [], list(replies)

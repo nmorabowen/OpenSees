@@ -113,12 +113,12 @@ SOLVERS = (*CLARABEL_METHODS, "scs", "qoco")
 # The PARDISO ladder: (solver, preset) per formulation, tried in order until the checker certifies. A rung changes
 # only the solver's path, never the problem. "+retry" repeats the rung before it, because threaded PARDISO is not
 # deterministic (upper3d_roller_phi10 mesh 5, Lower: InsufficientProgress, then solved on the same settings).
+UPPER_RUNGS = (("clarabel-pardiso", ""), ("clarabel-pardiso", "+retry"), ("clarabel-pardiso", "pd1"), ("clarabel-faer", ""))
 LADDER = {
     "lower.p1d-vertex.v0": (("clarabel-pardiso", "relgap1e-3"), ("clarabel-pardiso", "relgap1e-3+retry"),
                             ("clarabel-pardiso", "pd1_relgap1e-3"), ("clarabel-faer", "relgap1e-3")),
-    "upper.p2d-jump-bernstein.v0": (("clarabel-pardiso", ""), ("clarabel-pardiso", "+retry"),
-                                    ("clarabel-pardiso", "pd1"), ("clarabel-faer", "")),
-    "upper.p2c-vertex.v0": (("clarabel-pardiso", ""),),
+    "upper.p2d-jump-bernstein.v0": UPPER_RUNGS,
+    "upper.p2c-vertex.v0": UPPER_RUNGS,
 }
 LADDER_BIG_TETS = 5000         # above this, a fully solved rung that does not certify ends the ladder: hours per rung
 SCS_MAX_ITERS = 100_000
@@ -940,7 +940,7 @@ def ladder(case, mesh, formulation, data, time_limit=TIME_LIMIT_S, mem_gb=MEMORY
     and preset (a retry's tag ends in ``retry``), so nothing that was tried is lost. Returns the rows in order.
 
     A retry runs only after a completed run whose solve gave no value. The ladder also ends where another rung cannot
-    help: a time or memory stop, a checker capacity refusal, a fully solved large mesh that did not certify, or a
+    help: a time or memory stop (the supervisor's, or a solver that reached its own limit), a checker capacity refusal, a fully solved large mesh that did not certify, or a
     Clarabel without MKL (the machine lacks the ladder's solver; faer must then be asked for by name).
     """
     rows = []
@@ -953,7 +953,7 @@ def ladder(case, mesh, formulation, data, time_limit=TIME_LIMIT_S, mem_gb=MEMORY
         rows.append(row)
         kind, status = row.get("certificate", {}).get("classification"), row.get("solver_status")
         if (kind == "certified_bound" and row.get("gate_admissible")) or kind == "capacity_refusal" \
-                or row["outcome"] in ("timeout", "memory_guard") or status == "not_run" \
+                or row["outcome"] in ("timeout", "memory_guard") or status in ("time_limit", "not_run") \
                 or (status == "solved" and row.get("n_tets", 0) > LADDER_BIG_TETS):
             break
     return rows
