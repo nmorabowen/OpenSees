@@ -62,6 +62,11 @@ Python is the same with `ops.mpm('grid', 1, '-origin', 0.0, 0.0, ...)`.
 what it read: `mpm fix ymin x y` is refused with the form that fixes both, `mpm fix ymin xy`. A
 refused command changes nothing.
 
+A file name (`particles -file`, `output`, the `debug` hooks that write a file) and a unit (`units`)
+must be a text: a number there is refused, in Tcl as in Python. Only a whole number counts, so
+`7a.ladruno` is a file name; for a file named `7`, give `./7`. The name of a `gridvel` or of a
+`traction` is a label, and may be a number. In Python, a path object needs `str(path)`.
+
 **No setting is ignored in silence.** A step runs in one of seven drivers. `mpm mode` picks
 explicit, implicit or quasiStatic; `-matrixFree` picks the matrix-free solver. In explicit mode a
 `contact` row picks the multi-field step, and a two-phase body, a plate, `pfix` or a traction picks
