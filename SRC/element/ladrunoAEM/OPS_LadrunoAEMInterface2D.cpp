@@ -110,6 +110,7 @@ void* OPS_LadrunoAEMInterface2D(void)
   }
 
   LadrunoAEMKernel2D::MatrixMat2D mat;
+  bool hasConcrete = false;
   bool shearLocking = false;
   bool corotational = true;
   bool includeKg = true;
@@ -146,6 +147,7 @@ void* OPS_LadrunoAEMInterface2D(void)
         return nullptr;
       }
       mat.kind = LadrunoAEMKernel2D::MAT_CONCRETE;
+      hasConcrete = true;
       mat.ft = cdata[0];
       mat.fc = cdata[1];
       mat.eps_c0 = cdata[2];
@@ -248,6 +250,13 @@ void* OPS_LadrunoAEMInterface2D(void)
   if (!(mat.G >= 0.0)) {
     opserr << "WARNING LadrunoAEMInterface2D " << tag
            << ": G must be >= 0 (got " << mat.G << ")\n";
+    return nullptr;
+  }
+  if (hasConcrete && mat.E * mat.eps_c0 < mat.fc * (1.0 - 1.0e-9)) {
+    opserr << "WARNING LadrunoAEMInterface2D " << tag
+           << ": inconsistent concrete parameters (E * eps_c0 = "
+           << (mat.E * mat.eps_c0) << " < fc = " << mat.fc
+           << "); initial modulus E cannot reach peak fc at eps_c0\n";
     return nullptr;
   }
 

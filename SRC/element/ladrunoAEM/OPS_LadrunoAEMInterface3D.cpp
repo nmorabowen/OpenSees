@@ -295,6 +295,13 @@ void* OPS_LadrunoAEMInterface3D(void)
   }
 
   if (hasConcrete) {
+    if (mat.E * mat.eps_c0 < mat.fc * (1.0 - 1.0e-9)) {
+      opserr << "WARNING LadrunoAEMInterface3D " << tag
+             << ": inconsistent concrete parameters (E * eps_c0 = "
+             << (mat.E * mat.eps_c0) << " < fc = " << mat.fc
+             << "); initial modulus E cannot reach peak fc at eps_c0\n";
+      return nullptr;
+    }
     mat.kind = LadrunoAEMKernel3D::MAT3D_CONCRETE;
     if (hasGf) {
       mat.ft = gfFt;

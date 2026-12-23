@@ -1321,3 +1321,80 @@ def test_p2_3d_closed_crack_coulomb_hysteresis_direction_and_save_restore(tmp_pa
         assert abs(float(f_stick[8])) < 1e-6
     finally:
         ops.wipe()
+
+
+def test_p3_3d_compression_initial_slope_zero_jump_and_inconsistent_refusal():
+    """Round 20 P3 (3D): Sargin ascending compression matches initial modulus E,
+    reaches peak fc at eps_c0, unloads continuously with slope <= E (zero stress
+    jump), reloads onto the envelope, and refuses inconsistent concrete (E*eps_c0 < fc)."""
+    L, h, t = 0.2, 0.2, 0.1
+    area = h * t
+    eps_c0 = 0.002
+
+    def _run_path(E, fc, strains):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        ops.fix(1, 1, 1, 1, 1, 1, 1)
+        ops.fix(2, 0, 1, 1, 1, 1, 1)
+        ops.element(
+            "LadrunoAEMInterface3D", 1, 1, 2,
+            0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            h, t, 4, 4,
+            "-E", E, "-G", 0.4 * E,
+            "-concrete", 2.5e6, fc, eps_c0, 0.006, 2.0e6, 0.7, 0.25, 0.10, 0.002,
+            "-gf", 2.5e6, 100.0,
+        )
+        u_vals = [-e * L for e in strains]
+        ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, *u_vals, u_vals[-1])
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 1, 1.0)
+        ops.system("FullGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 40)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+        stresses = []
+        for _ in strains:
+            assert ops.analyze(1) == 0
+            stresses.append(-float(ops.eleResponse(1, "forces")[6]) / area)
+        return stresses
+
+    try:
+        cases = [
+            (25.0e9, 30.0e6),
+            (33.2e9, 50.0e6),
+            (35.0e9, 30.0e6),
+            (30.0e9, 30.0e6),
+            (25.0e9, 50.0e6),
+        ]
+        de = 1.0e-7
+        for E, fc in cases:
+            s_env = _run_path(E, fc, [1.0e-7, 1.0e-3, eps_c0, 4.0e-3])
+            assert s_env[0] / 1.0e-7 == pytest.approx(E, rel=1e-2)
+            assert s_env[2] == pytest.approx(fc, rel=1e-6)
+            assert s_env[1] < s_env[2] > s_env[3]
+
+            for e0 in (2.0e-4, 1.0e-3, 3.0e-3):
+                a, b, c = _run_path(E, fc, [e0, e0 - de, e0])
+                assert 0.0 <= a - b <= 1.05 * E * de, f"E={E}, fc={fc}, e0={e0}: jump {a}->{b}"
+                assert c == pytest.approx(a, rel=1e-9, abs=1.0)
+
+        # Inconsistent concrete: E * eps_c0 = 30 MPa < fc = 50 MPa -> refused
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0)
+        ops.node(2, L, 0.0, 0.0)
+        with pytest.raises(ops.OpenSeesError):
+            ops.element(
+                "LadrunoAEMInterface3D", 1, 1, 2,
+                0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                h, t, 4, 4,
+                "-E", 15.0e9, "-G", 6.0e9,
+                "-concrete", 2.5e6, 50.0e6, eps_c0, 0.006, 2.0e6, 0.7, 0.25, 0.10, 0.002,
+            )
+    finally:
+        ops.wipe()

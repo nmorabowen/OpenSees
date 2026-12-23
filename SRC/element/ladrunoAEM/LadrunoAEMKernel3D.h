@@ -910,20 +910,35 @@ inline void evalSpring3D(
         }
       }
     } else {
-      // Maekawa / parabolic-linear-residual compression crushing law (matches 2D)
+      // Compression envelope (matches 2D; Round 20 P3):
+      //   - Ascending (0 <= e <= eps_c0): Sargin / EN 1992-1-1 §3.1.5 rational
+      //     curve with k = E * eps_c0 / fc, giving exact initial slope E, exact
+      //     peak (eps_c0, fc) with zero tangent, strict concavity (0 <= Et <= E),
+      //     and exact reduction to Hognestad when k == 2.
+      //   - Unloading plastic strain capped at ec - sMag/E so unloading at slope
+      //     <= E meets the envelope point with zero stress jump.
       const double ec = -eps;
-      if (ec > sp.trial.eps_max_c) {
-        sp.trial.eps_max_c = ec;
-        const double r = ec / mat.eps_c0;
-        const double pRatio = r - 0.85 * (1.0 - std::exp(-1.2 * r));
-        sp.trial.eps_p_c = mat.eps_c0 * ((pRatio > 0.0) ? pRatio : 0.0);
-      }
-
       auto compEnv = [&](double eMag, double& sMag, double& etOut) {
         if (eMag <= mat.eps_c0) {
           const double r = eMag / mat.eps_c0;
-          sMag = mat.fc * (2.0 * r - r * r);
-          etOut = mat.fc * (2.0 / mat.eps_c0) * (1.0 - r);
+          const double k = (mat.fc > 0.0 && mat.eps_c0 > 0.0)
+              ? (mat.E * mat.eps_c0 / mat.fc)
+              : 2.0;
+          if (k > 1.0 + 1.0e-9) {
+            const double denom = 1.0 + (k - 2.0) * r;
+            sMag = mat.fc * (k * r - r * r) / denom;
+            etOut = (mat.fc / mat.eps_c0)
+                * (k - 2.0 * r - (k - 2.0) * r * r) / (denom * denom);
+          } else {
+            const double sLin = mat.E * eMag;
+            if (sLin < mat.fc) {
+              sMag = sLin;
+              etOut = (r < 1.0) ? mat.E : 0.0;
+            } else {
+              sMag = mat.fc;
+              etOut = 0.0;
+            }
+          }
         } else if (eMag < mat.eps_cu) {
           double denom = mat.eps_cu - mat.eps_c0;
           if (denom < 1.0e-9) denom = 1.0e-9;
@@ -940,20 +955,35 @@ inline void evalSpring3D(
         double sMag = 0.0;
         compEnv(ec, sMag, Et);
         sig = -sMag;
+        if (ec > sp.trial.eps_max_c) {
+          sp.trial.eps_max_c = ec;
+          const double r = ec / mat.eps_c0;
+          const double pRatio = r - 0.85 * (1.0 - std::exp(-1.2 * r));
+          const double epMaekawa = mat.eps_c0 * ((pRatio > 0.0) ? pRatio : 0.0);
+          double epMax = (mat.E > 0.0) ? (ec - sMag / mat.E) : 0.0;
+          if (epMax < 0.0) epMax = 0.0;
+          const double epNew = (epMaekawa < epMax) ? epMaekawa : epMax;
+          if (epNew > sp.trial.eps_p_c) sp.trial.eps_p_c = epNew;
+        }
       } else {
         double sPeak = 0.0;
         double dummyEt = 0.0;
         compEnv(sp.state.eps_max_c, sPeak, dummyEt);
-        double denom = sp.state.eps_max_c - sp.state.eps_p_c;
-        if (denom < 1.0e-12) denom = 1.0e-12;
-        double kUn = sPeak / denom;
-        if (kUn > mat.E) kUn = mat.E;
-        if (ec <= sp.state.eps_p_c) {
+        const double denom = sp.state.eps_max_c - sp.state.eps_p_c;
+        if (!(sPeak > 0.0) || !(denom > 0.0)) {
           sig = 0.0;
           Et = 0.0;
         } else {
-          sig = -kUn * (ec - sp.state.eps_p_c);
-          Et = kUn;
+          double kUn = sPeak / denom;
+          if (kUn > mat.E) kUn = mat.E;
+          const double sUn = sPeak - kUn * (sp.state.eps_max_c - ec);
+          if (sUn <= 0.0) {
+            sig = 0.0;
+            Et = 0.0;
+          } else {
+            sig = -sUn;
+            Et = kUn;
+          }
         }
       }
     }

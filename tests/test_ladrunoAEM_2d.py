@@ -469,10 +469,11 @@ def test_mode_f_portal_frame_sudden_column_removal_collapse():
 
     n_sep = int(ops.aem("info", "numSeparated"))
     tip_c = ops.aem("blockData", "centroid", c2b[(10, 5)])
-    # Under N4 weight-split 2D contact damping (c_k = 0.5*c_face instead of over-damped
-    # sqrt(0.5)*c_face), the lower contact dissipation yields 4 separated interfaces
-    # (matching aem2d_cpp_parity.cpp Test 5).
-    assert n_sep == 4
+    # Under Round 20 P2/P3 (dissipative closed-crack Coulomb friction and
+    # E-consistent Sargin compression with continuous unloading), the collapsing
+    # portal separates 3 interfaces (matching golden["num_separated"][-1]) with
+    # tight SAT non-interpenetration (~3.4 mm << 15 mm).
+    assert n_sep == int(golden["num_separated"][-1]) and n_sep >= 3
     # Tip block (height 0.40 m, 8x tributary mass) rests on y = 0 with Walton-Braun
     # ground indentation (~20 mm at nf=2e-3, reboundN=6)
     assert 0.15 < tip_c[1] < 0.28
@@ -511,10 +512,13 @@ def test_mode_f_portal_frame_sudden_column_removal_collapse():
     assert max_ov < 0.015, f"Portal collapse block interpenetration too large: {max_ov * 1000:.2f} mm"
 
     # R2-4: Full collapse energy balance including dampingWork, contactWork, cracking & separation
+    # (Under Round 20 P3 continuous zero-jump compression unloading, spurious df_int/dt spikes
+    # on unloading reversals disappear, so stiffness-proportional dampingWork drops to ~171 J
+    # while gravityWork ~70.6 kJ and energy closure stays < 1e-4.)
     gw = float(ops.aem("info", "gravityWork"))
     dw = float(ops.aem("info", "dampingWork"))
     er = float(ops.aem("info", "energyResidual"))
-    assert gw > 50.0e3 and dw > 1.0e3
+    assert gw > 50.0e3 and dw > 100.0
     assert abs(er) / abs(gw) < 1.0e-4, f"Portal collapse energy balance residual too large: {er} / {gw}"
 
     # Verify reset determinism
@@ -667,7 +671,7 @@ def test_mode_f_velocity_verlet_dt_change_immunity_and_multi_interface_pair():
     ops.aem("fix", 0, 1, 1, 1)
     # Two interfaces on same pair (0, 1): one weak (epsSep=1e-9), one strong elastic
     ops.aem("interface", 0, 1, 1.0, 0.0, 1.0, 0.5, 2, "-E", 1e9, "-G", 4e8,
-            "-concrete", 1e3, 1e7, 0.002, 0.005, 1e3, 0.5, 0.2, 1e-9, 1e-9)
+            "-concrete", 1e3, 1e6, 0.002, 0.005, 1e3, 0.5, 0.2, 1e-9, 1e-9)
     ops.aem("interface", 0, 1, 1.0, 0.5, 1.0, 1.0, 2, "-E", 1e9, "-G", 4e8)
     assert ops.aem("analyze", 10, 1.0e-5) == 0
     assert int(ops.aem("info", "numInterfaces")) == 2
@@ -1019,10 +1023,11 @@ def test_mode_f_relax_no_damage_and_removed_energy_balance():
     E, G = 20.0e9, 8.0e9
     sz, T, rho = 0.5, 0.3, 2400.0
     g = 9.81
-    # Static bending stress at top spring of fixed root of a 6-block cantilever is ~1.06 MPa.
-    # Set ft = 1.10 MPa so true static equilibrium is intact, while transient overshoot in
-    # default relax cracks a spring (relaxCracked > 0) and `relax -noDamage` stays intact (0)!
-    ft_fragile = 1.10e6
+    # True elastic bending stress at top spring of fixed root of the 6-block cantilever
+    # is ~1.14 MPa (with E_comp = E_tens = 20 GPa under P3), while kinetic-damped relax
+    # overshoots to ~1.20 MPa. Set ft = 1.17 MPa so `relax -noDamage` stays intact (0)
+    # while default relax cracks during transient overshoot (> 0).
+    ft_fragile = 1.17e6
     conc = ["-concrete", ft_fragile, 25.0e6, 0.002, 0.006, 2.0e6, 0.7, 0.25, 0.10, 0.002]
 
     def build_cantilever():
@@ -1715,5 +1720,82 @@ def test_p2_2d_closed_crack_coulomb_hysteresis_open_slip_and_save_restore(tmp_pa
         # Step 4: additional +1e-5 m tangential disp -> elastic stick K_STICK * 1e-5
         assert ops.analyze(1) == 0
         assert float(ops.eleResponse(1, "forces")[4]) == pytest.approx(k_stick * 1.0e-5, rel=1e-3)
+    finally:
+        ops.wipe()
+
+
+def test_p3_2d_compression_initial_slope_zero_jump_and_inconsistent_refusal():
+    """Round 20 P3 (2D): Sargin ascending compression matches initial modulus E,
+    reaches peak fc at eps_c0, unloads continuously with slope <= E (zero stress
+    jump across ascending and post-peak reversals), reloads back onto the
+    envelope, and refuses inconsistent concrete parameters (E * eps_c0 < fc)."""
+    L, h, t = 0.2, 0.2, 0.1
+    area = h * t
+    eps_c0 = 0.002
+
+    def _run_path(E, fc, strains):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 0, 1, 1)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L, -0.5 * h, 0.5 * L, 0.5 * h, t, 4,
+            "-E", E, "-G", 0.4 * E,
+            "-concrete", 2.5e6, fc, eps_c0, 0.006, 2.0e6, 0.7, 0.25, 0.10, 0.002,
+            "-gf", 100.0,
+        )
+        u_vals = [-e * L for e in strains]
+        ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, *u_vals, u_vals[-1])
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 1, 1.0)
+        ops.system("FullGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 40)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+        stresses = []
+        for _ in strains:
+            assert ops.analyze(1) == 0
+            stresses.append(-float(ops.eleResponse(1, "forces")[3]) / area)
+        return stresses
+
+    try:
+        cases = [
+            (25.0e9, 30.0e6),
+            (33.2e9, 50.0e6),
+            (35.0e9, 30.0e6),
+            (30.0e9, 30.0e6),  # k == 2 control
+            (25.0e9, 50.0e6),  # k == 1 linear limit
+        ]
+        de = 1.0e-7
+        for E, fc in cases:
+            s_env = _run_path(E, fc, [1.0e-7, 1.0e-3, eps_c0, 4.0e-3])
+            assert s_env[0] / 1.0e-7 == pytest.approx(E, rel=1e-2)
+            assert s_env[2] == pytest.approx(fc, rel=1e-6)
+            assert s_env[1] < s_env[2] > s_env[3]
+
+            for e0 in (2.0e-4, 1.0e-3, 3.0e-3):
+                # Load to e0, unload by de, reload back to e0
+                a, b, c = _run_path(E, fc, [e0, e0 - de, e0])
+                assert 0.0 <= a - b <= 1.05 * E * de, f"E={E}, fc={fc}, e0={e0}: jump {a}->{b}"
+                assert c == pytest.approx(a, rel=1e-9, abs=1.0)
+
+        # Inconsistent concrete: E * eps_c0 = 30 MPa < fc = 50 MPa -> refused
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        with pytest.raises(ops.OpenSeesError):
+            ops.element(
+                "LadrunoAEMInterface2D", 1, 1, 2,
+                0.5 * L, -0.5 * h, 0.5 * L, 0.5 * h, t, 4,
+                "-E", 15.0e9, "-G", 6.0e9,
+                "-concrete", 2.5e6, 50.0e6, eps_c0, 0.006, 2.0e6, 0.7, 0.25, 0.10, 0.002,
+            )
     finally:
         ops.wipe()

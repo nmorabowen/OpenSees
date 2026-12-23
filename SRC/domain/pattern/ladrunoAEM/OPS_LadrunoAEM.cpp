@@ -367,6 +367,7 @@ int cmdInterface(LadrunoAEMPattern* h)
     LadrunoAEMKernel2D::MatrixMat2D mat;
     bool haveE = false;
     bool haveG = false;
+    bool haveConcrete = false;
     bool shearLocking = false;
     bool cutRebarOnSep = true;
     std::vector<LadrunoAEMPattern::RebarAdd> rebars;
@@ -389,6 +390,7 @@ int cmdInterface(LadrunoAEMPattern* h)
                             "<ft> <fc> <epsC0> <epsCu> <tau0> <mu> <resShear> <epsSep> <tSoftEps>");
             }
             mat.kind = LadrunoAEMKernel2D::MAT_CONCRETE;
+            haveConcrete = true;
             mat.ft = c[0];
             mat.fc = c[1];
             mat.eps_c0 = c[2];
@@ -443,6 +445,9 @@ int cmdInterface(LadrunoAEMPattern* h)
 
     if (!haveE || !haveG) {
         return fail("interface requires -E <E> and -G <G>");
+    }
+    if (haveConcrete && mat.E * mat.eps_c0 < mat.fc * (1.0 - 1.0e-9)) {
+        return fail("interface -concrete inconsistent: E * eps_c0 < fc");
     }
 
     const double p0[2] = {pts[0], pts[1]};
@@ -618,7 +623,7 @@ int cmdInterface3D(LadrunoAEMPattern3D* h)
     }
 
     LadrunoAEMKernel3D::MatrixMat3D mat;
-    bool haveE = false, haveG = false;
+    bool haveE = false, haveG = false, haveConcrete = false;
     bool cutRebarOnSep = true;
     std::vector<LadrunoAEMPattern3D::RebarAdd3D> rebars;
 
@@ -638,6 +643,7 @@ int cmdInterface3D(LadrunoAEMPattern3D* h)
                             "<ft> <fc> <epsC0> <epsCu> <tau0> <mu> <resShear> <epsSep> <tSoftEps>");
             }
             mat.kind = LadrunoAEMKernel3D::MAT3D_CONCRETE;
+            haveConcrete = true;
             mat.ft = c[0];
             mat.fc = c[1];
             mat.eps_c0 = c[2];
@@ -690,6 +696,9 @@ int cmdInterface3D(LadrunoAEMPattern3D* h)
         }
     }
     if (!haveE || !haveG) return fail("interface(3D) requires -E <E> and -G <G>");
+    if (haveConcrete && mat.E * mat.eps_c0 < mat.fc * (1.0 - 1.0e-9)) {
+        return fail("interface(3D) -concrete inconsistent: E * eps_c0 < fc");
+    }
     return h->addRectInterface(pair[0], pair[1], &geom[0], &geom[3], &geom[6],
                                geom[9], geom[10], grid[0], grid[1], mat, cutRebarOnSep, rebars);
 }
