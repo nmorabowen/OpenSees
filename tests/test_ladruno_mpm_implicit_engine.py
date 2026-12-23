@@ -165,7 +165,7 @@ REFUSAL_RULE = {
     "refuse_ladrunogeneralizedalpha": "LadrunoGeneralizedAlpha (33014)",
     "refuse_variabletransient": "VariableTransient is refused",
     "refuse_arclength": "arc-length is out of scope",
-    "refuse_dispcontrol_gridnode": "DisplacementControl is refused",
+    "refuse_dispcontrol_gridnode": "is refused: never on a grid node",   # WP-232n: an FE node may be driven
 }
 
 

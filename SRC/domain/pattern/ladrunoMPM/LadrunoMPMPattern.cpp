@@ -81,6 +81,11 @@ static_assert(ladruno_mpm::MUT_R_NOMF == LADRUNO_MUT_RSTNOMF, "MPM mutation code
 // WP-306 (H5): the gridvel and restore-warning mutants
 static_assert(ladruno_mpm::MUT_GV_STARTLESS == LADRUNO_MUT_GVSTARTLESS, "MPM mutation code GVSTARTLESS drifted");
 static_assert(ladruno_mpm::MUT_R_SILENT == LADRUNO_MUT_RSTSILENT, "MPM mutation code RSTSILENT drifted");
+// WP-232n (N11): the seam mutants
+static_assert(ladruno_mpm::MUT_S_NOG0 == LADRUNO_MUT_SEAMNOG0, "MPM mutation code SEAMNOG0 drifted");
+static_assert(ladruno_mpm::MUT_S_ONESIDE == LADRUNO_MUT_SEAMONESIDE, "MPM mutation code SEAMONESIDE drifted");
+static_assert(ladruno_mpm::MUT_S_RAWS == LADRUNO_MUT_SEAMRAWS, "MPM mutation code SEAMRAWS drifted");
+static_assert(ladruno_mpm::MUT_S_BORNREF == LADRUNO_MUT_SEAMBORNREF, "MPM mutation code SEAMBORNREF drifted");
 
 // ---------------------------------------------------------------------------
 //  The material seam: one owned NDMaterial copy per particle
@@ -1211,6 +1216,11 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
               " (ADR 232 §5.2, D2). Fix every FE DOF or remove the FE model.\n";
     return -1;
   }
+  if (!seamRows.empty()) {                 // WP-232n (tests/mpm_seam_interface.md §4.2, wall 1)
+    opserr << "ERROR mpm analyze -- `mpm seam` is mode A only: mode F has no FE-MPM seam (ADR 232"
+              " §9 phase 8, 232n wall 1); row '" << seamRows.front()->name.c_str() << "'\n";
+    return -1;
+  }
   if (eng.P.size() == 0) {
     opserr << "ERROR mpm analyze -- no particles\n";
     return -1;
@@ -1661,6 +1671,11 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
            << which.c_str() << "); use default direct mode A for coupled FE-MPM.\n";
     return -1;
   }
+  if (!seamRows.empty()) {                 // WP-232n (tests/mpm_seam_interface.md §4.2, wall 2)
+    opserr << "ERROR mpm analyze -- matrixFree implicit mode has no FE-MPM seam (seam row '"
+           << seamRows.front()->name.c_str() << "'); use default direct mode A for coupled FE-MPM.\n";
+    return -1;
+  }
   if (anyTwoPhase() || anyPlate() || !tractions.empty()) {
     opserr << "ERROR mpm analyze -- matrixFree implicit mode Phase 1 is single-phase only "
               "(two-phase u-p, plates, and tractions use mode A or route S).\n";
@@ -1965,6 +1980,24 @@ LadrunoMPMPattern::reset(void)
     if (relinkElements(err) < 0) opserr << "WARNING mpm reset -- " << err.c_str() << "\n";
   }
   teardownModeA();
+  // WP-232n Round 3: the grid is gone, so any node left with a committed displacement is the FE
+  // side, which this command does not reach (silent before; the next tie is born there force-free)
+  if (!seamRows.empty() && this->getDomain() != 0) {
+    NodeIter &ni = this->getDomain()->getNodes();
+    Node *n;
+    int moved = 0, first = 0;
+    while ((n = ni()) != 0) {
+      const Vector &u = n->getDisp();
+      bool nz = false;
+      for (int i = 0; i < u.Size(); i++) nz = nz || u(i) != 0.0;
+      if (nz && moved++ == 0) first = n->getTag();
+    }
+    if (moved > 0)
+      opserr << "WARNING mpm reset -- the particles and the seam ties are reset, the finite element"
+                " side is NOT: " << moved << " FE node(s) keep their displacement (first: node " << first
+             << ") and the FE elements their history. Run `reset` after `mpm reset` for a clean"
+                " restart (tests/mpm_seam_interface.md, Round 3)\n";
+  }
   epochSteps = 0;
   nG2P = nAccepted = nRetries = nDomainChanges = nConnChanges = 0;
   mfNewtonTotal = mfKrylovTotal = mfResEvalsTotal = 0;
