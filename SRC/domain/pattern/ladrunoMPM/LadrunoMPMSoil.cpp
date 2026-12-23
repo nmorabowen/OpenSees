@@ -344,6 +344,9 @@ LadrunoMPMPattern::particleResponse(const std::vector<std::string> &args, bool s
     err = "particleResponse [-size] <response args..>";
     return -1;
   }
+  // WP-320: after a database restore of assembled mode A the materials are with the elements. Under `mpm opening
+  // closed` a query relinks them, so `opening` answers at once; without the switch nothing changes here.
+  if (eng.par.opening && elementsRestored && relinkElements(err) < 0) return -1;
   std::vector<const char *> argv;
   for (const std::string &a : args) argv.push_back(a.c_str());
   DummyStream ds;
