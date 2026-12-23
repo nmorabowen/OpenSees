@@ -1,9 +1,9 @@
 ---
 title: "WP-237 orchestration plan — work packages, roles, gates and protocol for certified limit analysis"
 project: Ladruno
-status: "Proposed (2026-11-18) — awaiting the owner's acceptance. Program issue #1118 claims WP-237 onward"
+status: "Proposed (2026-11-18). ADR 237 was accepted by the owner on 2026-12-23; this plan was not part of that decision. Program issue #1118 claims WP-237 onward"
 companion: 237_ladruno_limit_analysis_adr
-updated: 2026-11-18
+updated: 2026-12-23
 ---
 
 # WP-237 orchestration plan
@@ -54,7 +54,7 @@ out-of-family verdict is open (ADR O8).
 | 237b | P0 | Python reference assembler for the Lower, the control and the admitted Upper formulation | `tests/limit_reference.py`, `tests/test_limit_reference.py` | Opus · high | 237a frozen | L0 and L3 reference gates |
 | 237c | P0 | independent checker: projection, admissible repair, full recheck, whole-facet jump proof and all negative fixtures | `tests/limit_certificate.py`, `tests/test_limit_certificate.py`, fixtures | Fable · high | 237a frozen | L1 gates |
 | 237d | P0 | solver viability, true-3D gate, scale study and `limit-open-solver` lane | `Ladruno_files/testbed/limit_analysis/`, the lane's test and workflow job | Sonnet · medium | 237b and 237c usable | L2, the true-3D gate on meshes 0 to 4, and the K1 evidence recorded (K1 is judged at P4, OD5) |
-| 237f | P1 | C++ kernel, assembler, one command row with run-time refusal, export, writer, adapter, for every P0-admitted formulation | new limit directory, command row, CMake, ledger fragments, manifest row | Opus · high | I1; O2, O3, O4, O8, O9 settled | P1 gates and warrant package |
+| 237f | P1 | C++ kernel, assembler, one command row with run-time refusal, export, writer, adapter, for every P0-admitted formulation | new limit directory, command row, CMake, ledger fragments, manifest row | Opus · high | P0 exit and a provisional K1 table for the four angles (owner, 2026-12-23); I1; O2, O3, O4, O8, O9 settled | P1 gates and warrant package |
 | 237g | P3 | V-H-M and 3D query workflow | query code and tests | Opus · high | 237f and bridge usable | P3 gates |
 | 237h | P4 | adaptive 3D study | study driver and gates | re-decided at kickoff | I3 | P4 gates |
 | 237i | P5 | semidefinite criteria, richer interfaces, facet output | as carded | re-decided at kickoff | P4 stable, or owner reprioritises | P5 gates |
@@ -243,10 +243,15 @@ evidence for P4 and K1. The 3D limits (von Mises 0.30, Drucker-Prager 0.50) keep
 at P4. This reverses the closure above for the 3D limits; the strip and Prandtl limits stay closed. The ADR's §19.2 records
 the evidence and the disclosure.
 
+Decided on 2026-12-15: MKL PARDISO is allowed for the solve (ADR §14.1), and two nodes of the `upper3d_phi10_d` fixture move (OD6).
+Decided on 2026-12-23: ADR 237 is accepted, continuous P2 is a control on the Prandtl cohesion strip (OD7), and 237f waits for P0
+exit and a provisional K1 table for the four angles. All came after results; the disclosure is in the ADR's §19.2 and the
+contract's §19.4 (amendment 4).
+
 Still open:
 
-1. Accept ADR 237 and this plan, or reassign.
+1. Accept this plan, or reassign.
 2. Confirm working defaults O1 to O5 before each dependent step.
 3. Decide O8 and O12.
 4. Decide O17, the required `limit-open-solver` check.
-5. Confirm O18: the MKL toolchain reading and the FEniCS reading rules.
+5. Confirm O18: the FEniCS reading rules.

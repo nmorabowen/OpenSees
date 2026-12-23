@@ -2,7 +2,7 @@
 title: "ADR 237 — Certified finite-element limit analysis in the Ladruno fork (WP-237)"
 project: Ladruno
 type: ADR
-status: "Proposed (2026-11-18) — design only, no engine code. Amendments A1 to A4 accepted by the owner"
+status: "Accepted by the owner (2026-12-23), proposed 2026-11-18 — design only, no engine code"
 priority: high
 owner: fork maintainer
 wp: "WP-237 (claimed by program issue #1118)"
@@ -12,24 +12,26 @@ related:
   - "[[87_ladruno_depth_with_width_adr]]: warrant package, merge rules"
   - "[[232_ladruno_mpm_general_driver_adr]]: the engine-with-its-own-file precedent"
   - "Fork ADR 236 (draft PR #1117): material history transfer; not a dependency of Level A"
-  - "apeGmsh ADR 0136 (draft PR apeGmsh#3052): adaptive mesh convergence; needed from P4"
+  - "apeGmsh ADR 0136 (apeGmsh#3052, accepted and merged 2026-12-14): adaptive mesh convergence; needed from P4"
 tags: [adr, limit-analysis, conic-optimization, bounds, certificate, apegmsh, wp-237]
-updated: 2026-11-18
+updated: 2026-12-23
 ---
 
 # ADR 237 — Certified finite-element limit analysis
 
-> **Status.** Proposed. No engine exists. Each decision carries one of two marks: **[owner]** was decided
-> by the owner on 2026-11-18 or 2026-11-19; **[proposed]** is a working default or a recommendation of this document
-> and stays open until accepted. Orchestrator rulings recorded in the contract's §18.2 are not owner decisions.
+> **Status.** Accepted by the owner on 2026-12-23. No engine exists. Each decision carries one of two marks: **[owner]** was
+> decided by the owner separately, on 2026-11-18 or 2026-11-19 unless another date is given; **[proposed]** was a working default or a recommendation of this document.
+> With the acceptance, the [proposed] items are the design to build to. They keep their mark, so a reader can still see which
+> ones the owner decided one by one. In §19.2 the working defaults are still confirmed before the step each one names, and the
+> questions listed as **Open** stay open. Orchestrator rulings recorded in the contract's §18.2 are not owner decisions.
 >
 > **Number.** Program issue #1118 claims WP-237 onward, including the lettered packages.
 >
 > **Checked against.** Fork claims: `cfe478254` (`origin/ladruno` on 2026-11-18), cited as `path::symbol`.
 > Fork ADR 236: PR #1117 head `f7f89a4c6`. apeGmsh ADR 0136: PR apeGmsh#3052 head `668b99a44`. apeGmsh
-> ADRs 0121 and 0134: `main` at `60d0517bc`. Only apeGmsh ADR text was read, not its source. The draft
+> ADRs 0121 and 0134: `main` at `60d0517bc`. Only apeGmsh ADR text was read, not its source. The
 > P0 contract is `tests/limit_interface.md` on `wp/237a-limit-contract` at `03f59c1a4` (2026-11-19), the version the
-> orchestrator froze; the file's own status line still reads "proposed for freeze". It is not on this branch and is
+> orchestrator froze, with amendments 1 to 4 recorded after it. It is not on this branch and is
 > cited as "the contract" with its section numbers.
 >
 > **Discipline.** Under ADR-87 an unmeasured claim is a claim. §19.3 lists what could not be verified.
@@ -48,10 +50,10 @@ updated: 2026-11-18
 | Lower | Discontinuous linear stress on straight tetrahedra (§8) | [proposed] |
 | Upper | `upper.p2d-jump-bernstein.v0` is the P0 Upper formulation; continuous P2 is a **control** (§9) | [owner] the gate and the whole-facet rule; orchestrator ruling for the formulation |
 | True-3D gate | Non-structured meshes, at least three sizes, fixed and roller walls, conformal footprint, rank and residual, then certified quality (§10.1) | [owner] the gate; [proposed] its detail |
-| Gap limits | Strip 0.05 and Prandtl 0.10 on the contract's gate meshes; closed; a miss is a real P0 failure (§18.2). 3D von Mises 0.30 and 3D Drucker-Prager 0.50 are **P4 exit targets**, not P0 gates, since OD5 (§19.2) | [owner] 2026-11-19; OD5 after results |
+| Gap limits | Strip 0.05 and Prandtl 0.10 on the contract's gate meshes; closed; a miss is a real P0 failure (§18.2). Which Upper binds each strip is in the contract (OD3, OD7). 3D von Mises 0.30 and 3D Drucker-Prager 0.50 are **P4 exit targets**, not P0 gates, since OD5 (§19.2) | [owner] 2026-11-19, and OD7 on 2026-12-23; OD3, OD5 and OD7 after results |
 | Certified | An exact affine projection, then admissible inequality repair, then every check again (§11) | [owner] admissible-only repair; [proposed] the procedure |
 | Domain | Each bound carries its own `domain_claim`; box-labelled bounds first (§12) | [owner] per bound; [proposed] O5 |
-| Solvers | No component that needs a licence request. No solver linked by default (§14) | [owner] the rule; [proposed] the mechanism and the toolchain reading |
+| Solvers | No component that needs a licence request. No conic solver linked by default. MKL PARDISO is allowed for the solve (§14) | [owner] the rule, and MKL on 2026-12-15; [proposed] the mechanism |
 | FEniCSx | An external test reference, outside the fork, in a separate private repository (§15) | [owner]; [proposed] its licence and reading rules |
 | Remeshing | Level A through apeGmsh ADR 0136, with requests R1 to R6 (§17.1) | [owner] central; [proposed] the requests |
 | Restart remeshing | Not a dependency of Level A; coordinated under ADR 236 (§17.3) | [proposed] |
@@ -160,7 +162,7 @@ apeGmsh or any writer
 Fork: limitAnalysis
   LadrunoLimitKernel.h      operators; plain arrays; no OpenSees types
   LadrunoLimitAssembler     builds a solver-neutral ConicProgram
-  ConicSolver adapter       run-time, versioned C ABI; no solver linked by default
+  ConicSolver adapter       run-time, versioned C ABI; no conic solver linked by default
   writer                    .ladruno stages for Lower and Upper; program export
       |  <stem>.ladruno
       v
@@ -387,7 +389,7 @@ P1 constant-strain tetrahedra are not a baseline. They are the classic locking c
 ## 10. Accepted amendments
 
 The owner accepted A1 to A4 on 2026-11-18. The acceptance covers the four rules below. The detailed
-formulation, thresholds and case values remain proposed until 237a is frozen.
+formulation, thresholds and case values are the contract's, frozen on 2026-11-19 and changed only by amendment.
 
 ### 10.1 A1: a true-3D Upper feasibility gate [owner]
 
@@ -553,7 +555,7 @@ says nothing about whether the idealisation represents a real material.
   with `literal_zero_violated`.
 - **Upper interior field.** Its scale `D_scale_int` must be positive. A field with no strain rate cannot clear any condition, and is
   `interior_field_invalid`.
-- The contract's draft values are `TOL_EQ_ROUNDING_FACTOR = 64`, `TOL_KAPPA_CAP = 1e8` and `TOL_FLOOR_MAX = 1e-6`. They are
+- The contract's values are `TOL_EQ_ROUNDING_FACTOR = 64`, `TOL_KAPPA_CAP = 1e8` and `TOL_FLOOR_MAX = 1e-6`. They are
   provisional until 237c and 237d calibrate them on exact cases, change only by amendment with evidence, and never to rescue a run.
   237c reports `kappa_eq` on every gate mesh before any gate is read.
 
@@ -698,7 +700,7 @@ part, and `j = v_footing - v_soil`, with normal part `j_n` (opening positive) an
 | `no_tension_smooth` | `t_n <= 0`, `t_t = 0` | `j_n >= 0`, `j_t` free | zero |
 | `coulomb` (`mu > 0`, adhesion `c_i >= 0`) | `norm(t_t) + mu t_n <= c_i` | `j_n >= mu norm(j_t)` | `c_i j_n / mu` |
 
-The Lower side imposes the traction set at three facet vertices. The Upper side uses the whole-facet proof of §10.2. The draft
+The Lower side imposes the traction set at three facet vertices. The Upper side uses the whole-facet proof of §10.2. The
 contract admits only `bonded` in version 0.
 
 The Coulomb law is associated, so sliding dilates. For real non-dilatant friction, an associated interface result is not a bound
@@ -718,12 +720,27 @@ solvers.
 - No MOSEK code, adapter, licence check or test requirement enters the fork, nor any equivalent commercial solver. No required
   gate needs one.
 - The fork's existing host toolchain, including Intel oneAPI and MKL where its build already uses them, is treated as outside the
-  rule. This carve-out is an interpretation that the owner has not separately ruled on. New limit-analysis code does not depend
-  on it, and no limit-analysis gate requires MKL.
+  rule. The ruling below covers MKL PARDISO in the solve only; this wider reading was accepted with the ADR and not ruled on separately.
+  New limit-analysis code in the fork does not depend on MKL.
+
+**[owner] MKL ruling, 2026-12-15.** MKL PARDISO is allowed as the linear solver inside an open conic solver. MKL is free to use but
+proprietary, and the owner ruled that it is not a "licensed solver" in the sense of the rule that excludes MOSEK.
+
+**[proposed] What follows from the ruling:**
+
+- Clarabel with MKL PARDISO counts as an open solver path, so its certified results are evidence for the P4 gap targets and for K1 (§18).
+  This widens what K1 and §14.4 call open; the disclosure is in §19.2.
+  The checker certifies the result, not the solver, so the ruling changes no certificate rule.
+- No required test or gate needs MKL in order to run. The `limit-open-solver` lane stays on Clarabel with its built-in solvers, and the
+  default build still links no conic solver (§14.2).
+- A record must state which linear solver produced it, because the same case may not solve, or not in the budget, on another one. The
+  contract does not require this yet. The PARDISO records made so far name `faer` in their settings and `mkl` only as an override, so the
+  harness has to be corrected in 237d.
+- Panua PARDISO needs a licence and stays excluded.
 
 ### 14.2 Mechanism [proposed]
 
-- **D5.** The default build links no solver and needs no Rust.
+- **D5.** The default build links no conic solver and needs no Rust.
 - **D6.** A run-time adapter with a small versioned C ABI connects a solver. `getLibraryFunction` is the precedent for loading it.
 - **D7.** `limitAnalysis export` always works where the engine is compiled, so a run can be solved outside the process and checked.
 - How users obtain an adapter is O15.
@@ -737,6 +754,7 @@ built from licence metadata and project documentation; no GPL or LGPL source was
 |---|---|---|
 | Clarabel.rs, Clarabel.cpp [GC24] | Apache-2.0 | primary interior-point candidate, with second-order and semidefinite cones |
 | faer | MIT | Clarabel's optional supernodal direct solver |
+| MKL PARDISO | Intel Simplified Software License (October 2022; read from the oneMKL 2026.1 install on 2026-12-23): free, proprietary, binary only | Clarabel's optional direct solver; allowed by the owner's ruling of 2026-12-15 (§14.1); never required |
 | OpenBLAS | BSD-3-Clause | BLAS/LAPACK option for Clarabel's semidefinite support (`sdp-openblas`) |
 | QOCO [CA25] | BSD-3-Clause | candidate independent second-order-cone solver; not yet tried here |
 | SCS [OCPB16] | MIT | first-order cross-check and large-problem experiment; not a certificate by itself |
@@ -745,9 +763,11 @@ built from licence metadata and project documentation; no GPL or LGPL source was
 | ECOS | GPL-3.0 | optional out-of-process comparison on exported programs; never linked, never required, source not read |
 | MUMPS | CeCILL-C (`OTHER/MUMPS/include/dmumps_c.h`) | sparse linear solver for a possible tailored method; see §14.4 for availability |
 
-Clarabel build features `pardiso-panua` (its README says a separate licence is required) and `sdp-mkl` are out of policy for adapters.
+**[proposed]** Two Clarabel build features are out of policy for adapters. `pardiso-panua` needs a separate licence, as the README of the
+`pardiso-wrapper` crate says. `sdp-mkl` uses MKL as BLAS and LAPACK; the ruling of 2026-12-15 names MKL PARDISO only, so this use would
+need its own owner decision before P5, and `sdp-openblas` covers the role.
 The Python wheel in the development environment, version 0.11.1, solved a trivial problem with `qdldl` and `faer` and reported `mkl`
-and `panua` as not available.
+and `panua` as not available, so the MKL PARDISO runs use a wheel built from source.
 
 No claim is made here about which solver reaches certification at scale. That is 237d's question.
 
@@ -937,7 +957,9 @@ P0 is complete only when all of these are demonstrated:
    (`7909baa4e`, 2026-11-18) had no limits; uncommitted estimates were then run; the limits and gate meshes first appeared in
    `32c5a1842` (2026-11-18), the same commit that recorded those estimates; `09a0afebe` (2026-11-19) replaced the 3D
    Drucker-Prager gate meshes with per-angle boxes, on which no solve had been run, and the owner accepted the limits as disclosed.
-   OD5 then moved the 3D limits and the 3D gate meshes after results (contract §19.3). The contract's §18.3 is the record.
+   OD5 then moved the 3D limits and the 3D gate meshes after results (contract §19.3). OD6 shifted two nodes of one `phi = 10` gate
+   mesh by 9.3e-7, and OD7 made continuous P2 a control on the Prandtl cohesion strip, both after results (contract §19.4). The
+   contract's §18.3 is the record.
 5. The true-3D gate of §10.1 passes at both the kinematic and the certified-quality steps, with the 30-degree Drucker-Prager rule
    of the owner's decision of 2026-11-19.
 6. The gravity cases of §16.1 pass, and the gravity mutants fail.
@@ -951,7 +973,7 @@ P0 is complete only when all of these are demonstrated:
 
 | Kill | Trigger | Action |
 |---|---|---|
-| K1 | no open path certifies 3D Lower and Upper at about 20,000 tetrahedra, within one hour and one workstation's memory, for **each of `phi = 0, 10, 20, 30` degrees** (`phi = 0` is von Mises; the others are plane-strain-matched Drucker-Prager). The size, time and angles are provisional until frozen. **Judged at P4, not at P0 exit**, since OD5 (2026-11-19); P0 records the evidence (§18.2 item 9). Action restated by the owner on 2026-11-19 | at P4 exit, if no open solver path certifies 3D Lower and Upper bounds at that size within that budget, stop and choose between reformulating, a tailored open solver, or a smaller scope. A reduced scope that drops `phi = 0` is an owner decision |
+| K1 | no open path (§14.1 says what counts) certifies 3D Lower and Upper at about 20,000 tetrahedra, within one hour and one workstation's memory, for **each of `phi = 0, 10, 20, 30` degrees** (`phi = 0` is von Mises; the others are plane-strain-matched Drucker-Prager). The size, time and angles are provisional until frozen. **Judged at P4, not at P0 exit**, since OD5 (2026-11-19); P0 records the evidence (§18.2 item 9). Action restated by the owner on 2026-11-19 | at P4 exit, if no open solver path certifies 3D Lower and Upper bounds at that size within that budget, stop and choose between reformulating, a tailored open solver, or a smaller scope. A reduced scope that drops `phi = 0` is an owner decision |
 | K2 | the thin-slab strip fails after operator tests pass, or no Upper formulation passes the true-3D gate at `phi = 0, 10, 20`. A 30-degree Drucker-Prager miss after the box correction withholds that claim instead (§10.1) | stop and rethink the formulation |
 | K3 | certified Lower above certified Upper for one problem | stop the program |
 | K4 | solver integration disturbs the default build | keep or repair the run-time adapter before going on |
@@ -1008,11 +1030,35 @@ limit), and no Lower was solved. Mesh 4 refines mesh 0 and is coarser than mesh 
 owner's reason: mesh-5 gaps cannot be certified in P0 because of checker capacity and solve cost, and the 3D gap targets belong
 with adaptive meshing (P4), where they mean something at a fixed budget.
 
-**Working defaults, proposed, not decided.**
+**OD6 and OD7, decided by the owner on 2026-12-15 and 2026-12-23, after results** (contract amendment 4, its §19.4).
+
+- **OD6.** Two nodes of the fixture `upper3d_phi10_d` move by 9.3e-7 onto their neighbours' line, so that the checker can prove the rank of the
+  refined mesh. This changes the hashes of meshes 3 and 5 of both `phi = 10` cases; earlier records on them stop counting.
+- **OD7.** Continuous P2 is a non-binding control on `dp_prandtl_cohesion_thin_slab`, as OD3 decided for the Tresca strips. The surcharge
+  case still binds it, and `MAX_GAP_PRANDTL` stays 0.10.
+
+*Disclosure.* Both came **after** results. OD6 was approved after the checker had refused the fixed-wall `phi = 10` mesh-5 Lower, and after
+certified values on the old meshes 3 and 5 had been seen. It supersedes OD1's closed gate meshes for that one file. For OD7 the gate mesh
+had been certified by the 237c checker of that day: gap 0.080 for the jump pair and 0.117 for the continuous-P2 pair, against 0.10. On those
+values the decision turns a gate that failed into one that the jump pair passes. The reason is that continuous P2 is the control
+formulation, and more computing on the closed gate mesh does not change 0.117. The values are evidence for the decision, not a P0 pass: P0
+still needs every gate row certified by one reviewed checker version. They are in the contract's §19.4.
+
+**MKL PARDISO allowed for the solve (2026-12-15), and this ADR accepted (2026-12-23), both by the owner.** The ruling and what follows from it
+are in §14.1.
+
+*Disclosure.* Both came **after** results. The MKL question was put with a measured comparison on the mesh-5 Lower of `upper3d_fixed_phi10`
+(PARDISO 439 s and 2.7 GB, `faer` 3,212 s and 17 GB, neither certified), the day after #1118 recorded that no mesh-5 Lower existed. The
+acceptance moves no limit, gate line or kill threshold. The [proposed] reading in §14.1 does widen what counts as an open path in K1 and in
+§14.4, because Clarabel with MKL PARDISO now counts.
+
+**Working defaults, proposed, not decided one by one.** They are the design to build to since the acceptance, and each is still confirmed
+before the step it names. The acceptance does not start P1: the owner decided on 2026-12-23 that the C++ engine (237f) waits for P0 exit and
+a provisional K1 table for the four angles.
 
 | ID | Default | Confirm before |
 |---|---|---|
-| O1 | P0 contract, reference and checker in `tests/`; solver studies in `Ladruno_files/testbed/limit_analysis/` | first push |
+| O1 | P0 contract, reference and checker in `tests/`; solver studies in `Ladruno_files/testbed/limit_analysis/` | first push; in use since 2026-11-19 |
 | O2 | Fork ADR 237; apeGmsh limit ADR through T; amending ADR 0136 | the dependent step |
 | O3 | Separate problem file for the engine | P1 |
 | O4 | Von Mises and Drucker-Prager first; Tresca and Mohr-Coulomb in P5 | P1 |
@@ -1023,16 +1069,16 @@ with adaptive meshing (P4), where they mean something at a fixed budget.
 | ID | Question | Recommendation | Needed by |
 |---|---|---|---|
 | O6 | New apeGmsh families or a token under `analysis` | new families | L1 |
-| O7 | Amend apeGmsh#3052 before acceptance, or follow up | before, if T agrees | C0 |
-| O8 | Is an ADR-87 D4 out-of-family verdict required | decide with this ADR | 237f merge |
+| O7 | Amend apeGmsh#3052 before acceptance, or follow up | overtaken: #3052 was merged as accepted on 2026-12-14, so any further request is a follow-up | C0 |
+| O8 | Is an ADR-87 D4 out-of-family verdict required | not decided with the acceptance; decide before the 237f merge | 237f merge |
 | O9 | Classic Tcl wired or recorded absent | wire if inexpensive | 237f |
 | O10 | A separate licence for the OpenSees-free kernel | keep the option open; seek advice first | external release |
 | O12 | Do fork merges stay with the owner, or are they delegated | owner unless the program issue says otherwise | first ready-flip |
 | O13 | ADR 236 §6 questions | decide in D0; coordinate S1 with MPM | D1 |
-| O14 | ADR 0136 questions: Level A first, driver location, Bezier gate | Level A first; driver package; measure Bezier | C0 |
+| O14 | ADR 0136 questions: Level A first, driver location, Bezier gate | ADR 0136 was accepted on 2026-12-04 and merged on 2026-12-14; confirm that it settles all three | C0 |
 | O15 | How run-time solver adapters are distributed | separate from the default fork build; decide before release | 237f release |
 | O17 | Make `limit-open-solver` a required check | yes, once it is stable | I1 |
-| O18 | Confirm the reading of §14.1 on the existing MKL toolchain, and the FEniCS reading rules of §15 | as written | 237f; 237e |
+| O18 | Confirm the FEniCS reading rules of §15. (MKL PARDISO for the solve was ruled on by the owner on 2026-12-15; the toolchain reading came with the acceptance, §14.1) | as written | 237e |
 
 ### 19.3 Unverified or partly verified
 
@@ -1040,9 +1086,11 @@ with adaptive meshing (P4), where they mean something at a fixed budget.
   others are from memory and are marked `(m)` in the list.
 - `T` near `6N` for production tetrahedral meshes (§10.1): recalled.
 - Applicability of [Zha11]: title and metadata only.
-- The jump formulation's accuracy and cost: no certified record exists. The contract's §18.3 lists estimates only.
+- The jump formulation's accuracy and cost: certified values exist for some P0 meshes (§19.2; contract §18.3 and §19.4), from checker
+  versions that have not been admitted for gate certification. There is no complete study.
 - Premise (a) of the strip lemma at `phi = 20` degrees: unverified (§12.1).
-- Solver reach at scale and `AlmostSolved` behaviour: no reproducible record in this repository, so no numbers are given.
+- Solver reach at scale and `AlmostSolved` behaviour: only the runs quoted in §19.2 are given. This repository holds no reproducible record
+  at scale.
 - The rough circular reference value is not stated here. It is entered in P5 after checking [ES60].
 - Square-footing references [Sal04, Lya07] are candidates only; values and conditions are unchecked.
 - A self-weight strip reference (Martin's `N_gamma`, IACMAG 2005) was not found in Crossref and is unverified.
@@ -1115,6 +1163,9 @@ This records the method of the table in §10.1. It is not a reference implementa
 - **2026-11-19, contract amendment 3 (OD5, after results).** The true-3D P0 gate uses meshes 0 to 4 (§10.1); the 3D gap limits
   are P4 exit targets (decision table, §18.1 P4 row, §18.2 item 4); K1 is judged at P4 (§18.2 item 9, §18.3); OD5 and its
   disclosure in §19.2.
+- **2026-12-23, accepted by the owner.** Status and the meaning of the [proposed] mark; the MKL ruling of 2026-12-15 with its after-results
+  disclosure (§14.1, §14.3, K1, O18, §19.2); OD6 and OD7 of contract amendment 4 with theirs (§18.2 item 4, §19.2); 237f waits for P0 exit
+  and a provisional K1 table (§19.2); O7, O8 and O14 brought up to date; §19.3 no longer says that no certified jump record exists.
 
 ## Implementation log
 
