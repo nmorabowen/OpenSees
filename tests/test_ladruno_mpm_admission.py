@@ -12,7 +12,8 @@ the behaviour of the build before this WP; never from the new C++.
 * A2 -- a sub-command in the source that the matrix does not list fails here, and so does a cell
   of the guide's table that says something else than the matrix.
 * A3 -- one extra trailing token on any sub-command is refused, and changes nothing. The cases
-  of the brief's R1 also run in classic Tcl.
+  of the brief's R1 also run in classic Tcl. A number (or a Python object) where a text belongs is
+  refused, or stored, as what the user typed.
 * A4 -- the load checks of `mpm traction`, `mpm plate` (R7) and `mpm pfix` (R8).
 * R4, R5, R6 -- the parts of the brief that no lettered gate covers.
 
@@ -1001,6 +1002,19 @@ _TCL_FORMS = [                                           # (documented form, the
 ]
 
 
+def _run_tcl(exe, lines, folder):
+    """Everything a deck prints; it must reach its last line."""
+    deck = folder / "a3.tcl"
+    deck.write_text("\n".join([*lines, "puts DECK-DONE", ""]), encoding="utf-8")
+    # one stream: `puts` writes to stderr in some builds of OpenSees.exe
+    out = subprocess.run([exe, str(deck)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, errors="replace", timeout=300, cwd=str(folder),
+                         env=dict(os.environ, LADRUNO_OPENSEES_QUIET="1"),
+                         stdin=subprocess.DEVNULL, check=False).stdout
+    assert "DECK-DONE" in out, out[-3000:]
+    return out
+
+
 def test_a3_classic_tcl(tmp_path):
     """R1 in classic Tcl: each slip is an error that names the command, the particles keep a zero
     stress, and the documented form is accepted."""
@@ -1018,15 +1032,7 @@ def test_a3_classic_tcl(tmp_path):
                   f"set ok [catch {{mpm {good}}}]",
                   f"puts \"ROW {k} $bad $s $ok\"",
                   "mpm stress 1 uniform 0.0 0.0 0.0"]
-    lines += ["puts DECK-DONE", ""]
-    deck = tmp_path / "a3.tcl"
-    deck.write_text("\n".join(lines), encoding="utf-8")
-    # one stream: `puts` writes to stderr in some builds of OpenSees.exe
-    out = subprocess.run([exe, str(deck)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         text=True, errors="replace", timeout=300, cwd=str(tmp_path),
-                         env=dict(os.environ, LADRUNO_OPENSEES_QUIET="1"),
-                         stdin=subprocess.DEVNULL, check=False).stdout
-    assert "DECK-DONE" in out, out[-3000:]
+    out = _run_tcl(exe, lines, tmp_path)
     rows = [ln.split()[1:] for ln in out.splitlines() if ln.startswith("ROW ")]
     assert len(rows) == len(_TCL_FORMS)
     said = re.findall(r"SLIP \d+(.*?)END", out, re.S)
@@ -1036,6 +1042,206 @@ def test_a3_classic_tcl(tmp_path):
     for (good, slip), text in zip(_TCL_FORMS, said):
         assert _named(text, r"\b%s\b" % slip.split()[0]), (slip, text)
     assert re.search(r"fix\s+ymin\s+xy\b", said[0]), said[0]
+
+
+# --------------------------------------------------------------------------- #
+#  A3: a number, or no text at all, where a text belongs                      #
+# --------------------------------------------------------------------------- #
+
+PLACEHOLDER = "Invalid String"                           # what the Python bridge reads a number as
+_SLOT = object()                                         # the text under test
+_BLOCKS = (0.0,) * 6
+# The slots whose text is kept as given: a file or a unit. A number is refused, by the name of the slot.
+STORED = {
+    "units <L>": (("units", _SLOT, "N", "s"), "contact"),
+    "units <F>": (("units", "m", _SLOT, "s"), "contact"),
+    "units <T>": (("units", "m", "N", _SLOT), "contact"),
+    "units -system": (("units", "m", "N", "s", "-system", _SLOT), "contact"),
+    "output <path>": (("output", _SLOT), "contact"),
+    "particles -file <path>": (("particles", "-file", _SLOT), "set"),
+    "debug failDump <path>": (("debug", "failDump", _SLOT), "implicit"),
+    "debug particleBlocks <path>": (("debug", "particleBlocks", 0, _SLOT, *_BLOCKS), "implicit"),
+    "debug assemble <path>": (("debug", "assemble", _SLOT, 0.01), "implicit"),
+}
+# The slots that take one of a few words, and whose message repeats the word that was given.
+WORDS = {
+    "no grid": ((_SLOT, 1, 2.0), None),
+    "sub-command": ((_SLOT, 1, 2.0), "contact"),
+    "body": (("body", 5, _SLOT, 1.5, 0.0, 2.0, 0.5, "-ppc", 2, "-mat", 1, "-rho", RHO), "contact"),
+    "velocity": (("velocity", 1, _SLOT, 0.1, 0.0), "contact"),
+    "stress": (("stress", 1, _SLOT, -1.0e3, -2.0e3, 0.0), "contact"),
+    "output -fields": (("output", _FILE, "-fields", _SLOT), "contact"),
+    "debug": (("debug", _SLOT), "contact"),
+}
+
+
+def _fill(args, value, path="p.ladruno"):
+    return [value if a is _SLOT else path if a is _FILE else a for a in args]
+
+
+@pytest.mark.parametrize("slot", [*STORED, *WORDS])
+def test_a3_a_number_where_a_text_belongs(slot, tmp_path, monkeypatch):
+    """Python hands the engine a number as a number. It was stored as the file name or the unit
+    `Invalid String Input!`, or shown as that. It is refused, as is the same number given as a text
+    (all that Tcl has), and the message shows it. Nothing is written."""
+    ops = _ops()
+    monkeypatch.chdir(tmp_path)
+    args, drv = {**STORED, **WORDS}[slot]
+    for given in (7.25, 7, "7.25", 3.0e9, 1.0e-30):
+        _form_deck(ops, drv)
+        call = lambda: ops.mpm(*_fill(args, given))      # noqa: E731,B023
+        if drv is None:
+            err, text = _try(call)
+            assert err is not None, "accepted: %r" % (given,)
+        else:
+            text = _refused(ops, call, "mpm")
+        assert PLACEHOLDER not in text, text
+        assert float(given) in _numbers(text), "%r is not shown: %s" % (given, text)
+        if slot in STORED:
+            assert all(w in text for w in slot.split()), "the slot is not named: " + text
+    assert os.listdir(tmp_path) == []
+    ops.wipe()
+
+
+@pytest.mark.parametrize("slot", STORED)
+def test_a3_a_text_that_starts_with_a_digit_is_kept(slot, tmp_path, monkeypatch):
+    """`7a.ladruno` is a file name and `7a` could be a unit: only a whole number is refused."""
+    ops = _ops()
+    monkeypatch.chdir(tmp_path)
+    args, drv = STORED[slot]
+    name = "7a" if slot.startswith("units") else "7a.txt"
+    if drv == "set":
+        (tmp_path / name).write_bytes(PARTICLE_SET.read_bytes())
+    _form_deck(ops, drv)
+    err, text = _try(lambda: ops.mpm(*_fill(args, name)))
+    assert err is None, text
+    if slot.startswith(("units", "output")):
+        if slot.startswith("units"):
+            ops.mpm("output", "7a.txt")
+        ops.mpm("analyze", 1, STEP["contact"][1])
+        ops.mpm("output", "-close")
+    if slot == "debug failDump <path>":
+        assert int(ops.mpm("info", "failDump")) == 1
+    else:
+        assert (tmp_path / "7a.txt").stat().st_size > 0
+    if slot.startswith("units"):
+        h5py = pytest.importorskip("h5py")
+        found = []
+        with h5py.File(tmp_path / "7a.txt", "r", locking=False) as f:
+            f.visititems(lambda _, o: found.extend(
+                bytes(o.attrs[k][0]) for k in o.attrs if k.startswith("UNIT_")))
+        assert b"7a" in found, found
+    ops.wipe()
+
+
+# more commands with a text in them, for the sweep below: options and hooks that no form of FORMS has
+_MORE = [
+    (("grid", 1, "-origin", 0.0, 0.0, "-h", HC, "-cells", 8, 4, "-basis", "gimp"), None),
+    (("output", _FILE, "-every", 1, "-fields", "VELOCITY", "-compress", 1, "-flush", 0.0), "contact"),
+    (("output", _FILE, "-dt", 0.1), "contact"),
+    (("particle", 900, 2, 1, RHO, 0.015625, "-x", 1.0625, 0.0625, "-lp", 0.0625, 0.0625,
+      "-v", 0.0, 0.0, "-s", 0.0, 0.0, 0.0), "contact"),
+    (("gridvel", "g", *_BOX, "v", "free", -0.05, "profile", 0.0, 0.1, 1.0, "translate", "y"), "contact"),
+    (("solver", "direct"), "implicit"),
+    (("solver", "matrixFree", "-maxIter", 9, "-krylov", 9, "-restarts", 9, "-newmark", 0.5, 0.25,
+      "-jvp", "tangent", "-precond", "block", "-openmp", 0), "implicit"),
+    (("twoPhase", 1, "-Kf", 2.2e7, "-poro", 0.4, "-rhoF", 1.0e3, "-permH", 0.1, 0.1, "-gammaW", 1.0e4,
+      "-alpha", 1.0, "-Ks", 1.0e10, "-stab", "auto", "-fluidBody", 0.0, 0.0, "-dynSeepage", "off"),
+     "implicit"),
+    (("particleResponse", "-size", "stress"), "contact"),
+    (("info", "time"), "contact"),
+    (("debug", "shape", 0.3, 0.3, "-lp", 0.06, 0.06, "-folded"), "contact"),
+    (("debug", "shape1d", 0.25, 0.0625, 0.1, "-basis", "bspline2"), "contact"),
+    (("debug", "failTrial", "off"), "contact"),
+    (("debug", "contact", "record", "on"), "contact"),
+    (("debug", "failAttempt", 1, 1, "afterTrial"), "implicit"),
+    (("debug", "tangentCheck", 1.0e-4, 1.0e-6, "-antiLocking", "off"), "implicit"),
+    (("debug", "failDump", _FILE, 5), "implicit"),
+    (("debug", "particleBlocks", 0, _FILE, *_BLOCKS), "implicit"),
+    (("debug", "assemble", _FILE, 0.01), "implicit"),
+    (("debug", "routeSLimit", "on"), "routeS"),
+    (("debug", "packVersion", 7), "contact"),
+    (("debug", "affineCheck", *_AFFINE, 0.0, 0.0), "implicit"),
+    (("debug", "trialStateless", 0, 1.0e-4), "contact"),
+]
+
+
+def _takes_a_number(args, i):
+    """A number belongs there too: the name of a `gridvel` or of a `traction` is a label, a response
+    is the material's to name, and `free` and `auto` stand for a number."""
+    return (args[i] in ("free", "auto") or (i == 1 and args[0] in ("gridvel", "traction", "condForce"))
+            or (args[0] == "particleResponse" and args[i] == "stress"))
+
+
+def test_a3_no_argument_is_read_as_the_bridges_placeholder(tmp_path, monkeypatch):
+    """Every text of every form, one at a time, becomes a number, None and a path object. None of
+    them is stored or shown as `Invalid String Input!`. What is not a text is refused everywhere; a
+    number, wherever only a text belongs."""
+    ops = _ops()
+    monkeypatch.chdir(tmp_path)
+    wrong = []
+    for args, drv in FORMS + _MORE:
+        for i, word in enumerate(args):
+            if not (isinstance(word, str) or word is _FILE):
+                continue
+            for given in (7.25, None, Path("q.ladruno")):
+                call = _fill([_SLOT if k == i else a for k, a in enumerate(args)], given)
+                _form_deck(ops, drv)
+                err, text = _try(lambda: ops.mpm(*call))              # noqa: B023
+                if err is None and drv is not None:                   # a name comes back in a message
+                    text += _try(lambda: ops.mpm(*call))[1]           # noqa: B023
+                    text += _try(lambda: ops.mpm("analyze", 1, 1.0e-3))[1]
+                bad = (["accepted"] * (err is None and not (given == 7.25 and _takes_a_number(args, i)))
+                       + ["placeholder"] * (PLACEHOLDER in text))
+                if bad:
+                    wrong.append((" ".join(map(str, call))[:90], ", ".join(bad)))
+    ops.wipe()
+    wrong += [(f, "written") for f in os.listdir(tmp_path)]
+    assert wrong == [], "%d:\n%s" % (len(wrong), "\n".join("%s: %s" % w for w in wrong))
+
+
+def test_a3_the_command_reads_a_text_in_one_place():
+    """Every text goes through one reader, the only one that calls the interpreter's: a new
+    sub-command cannot store the placeholder either."""
+    if not COMMANDS.exists():
+        pytest.skip("no source beside the tests")
+    found = []
+    for f in sorted(COMMANDS.parent.glob("*.*")):
+        code = re.sub(r"//[^\n]*", "", f.read_text(encoding="utf-8", errors="replace"))
+        found += [f.name] * len(re.findall(r"\bOPS_GetString(?:Copy)?\s*\(", code))
+    assert found == [COMMANDS.name]
+
+
+def test_a3_a_text_in_classic_tcl(tmp_path):
+    """Tcl hands every argument over as a text. A number is refused in the same slots as in Python,
+    and a text that starts with a digit is kept."""
+    exe = _tcl_exe()
+    if exe is None:
+        pytest.skip("no OpenSees.exe (dist/bin or LADRUNO_TCL_EXE)")
+    lines = ["model basic -ndm 2 -ndf 2", "nDMaterial ElasticIsotropic 1 2.0e6 0.25",
+             "mpm grid 1 -origin 0.0 0.0 -h 0.25 -cells 8 4", "mpm mode implicit",
+             "mpm body 1 box 0.0 0.0 1.0 1.0 -ppc 2 -mat 1 -rho 1700.0", "mpm fix ymin xy",
+             "constraints Transformation", "numberer RCM", "system UmfPack", "algorithm Newton",
+             "test NormUnbalance 1.0e-6 40", "integrator Newmark 0.5 0.25", "analysis Transient"]
+    slots = {**STORED, **WORDS}
+    del slots["no grid"]
+    kept = [s for s in STORED if s != "particles -file <path>"]        # that file must exist
+    for s, (args, _) in slots.items():
+        bad, good = (" ".join(map(str, _fill(args, v))) for v in ("7.25", "7a"))
+        lines += ['puts "SLOT"', "set bad [catch {mpm %s}]" % bad, "puts END",
+                  "set ok [catch {mpm %s}]" % good if s in kept else "set ok 0", 'puts "ROW $bad $ok"']
+    lines += ["mpm gridvel 7.25 box -0.1 -0.1 1.1 0.1 v 0.0 0.0", "mpm analyze 1 0.01",
+              'puts "FORCE [llength [mpm condForce 7.25]]"', "mpm output -close"]
+    out = _run_tcl(exe, lines, tmp_path)
+    said = re.findall(r"SLOT(.*?)END", out, re.S)
+    rows = [ln.split()[1:] for ln in out.splitlines() if ln.startswith("ROW ")]
+    assert len(said) == len(rows) == len(slots)
+    wrong = [(s, row, text) for s, row, text in zip(slots, rows, said)
+             if row != ["1", "0"] or 7.25 not in _numbers(text)
+             or (s in STORED and not all(w in text for w in s.split()))]
+    assert wrong == [], "\n".join(map(str, wrong))
+    assert "FORCE 2" in out, out[-3000:]
+    assert not (tmp_path / "7.25").exists()
 
 
 # --------------------------------------------------------------------------- #
