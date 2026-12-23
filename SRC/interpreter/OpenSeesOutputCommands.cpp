@@ -1987,7 +1987,7 @@ int OPS_LadrunoMutation()   // Ladruno
     const char *modeName[] = {"NONE", "ZERO", "SCALE", "IDENT", "NOAPPROACH", "NORMALFLIP", "NOFRICTION",
                               "RSTFRESH", "RSTNOTALLY", "RSTNOROWS", "RSTNOMF",   // Ladruno WP-303: + RSTNOMF
                               "GVSTARTLESS", "RSTSILENT",   // Ladruno WP-306 (H5): + 11, 12
-                              "ADMSKIP", "ARGDROP"};   // Ladruno WP-317 (A6): + 13, 14
+                              "ADMSKIP", "ARGDROP"};   // Ladruno WP-1435 (A6): + 13, 14
 
     // Ladruno: derive the count from the table. This loop was a hardcoded
     // `i < 5`, so adding a family to the table above without also bumping the

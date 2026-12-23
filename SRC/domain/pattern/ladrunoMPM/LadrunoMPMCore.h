@@ -96,7 +96,7 @@ const int    MUT_R_NOMF = 10;
 // Domain::recvSelf's rebuild warning about the Parameters and recorders it deletes (#1301).
 const int    MUT_GV_STARTLESS = 11;
 const int    MUT_R_SILENT = 12;
-// WP-317 (A6): host and command only, the step ignores them. 13 makes the settings admission
+// WP-1435 (A6): host and command only, the step ignores them. 13 makes the settings admission
 // answer "ok", 14 the leftover-argument check answer "none".
 const int    MUT_A_SKIP = 13;
 const int    MUT_A_ARGDROP = 14;

@@ -1,10 +1,10 @@
 ---
-title: "WP-317 — MPM: every setting is honoured or refused"
+title: "WP-1435 — MPM: every setting is honoured or refused"
 program: "#1075 (MPM)"
 status: "brief and gates registered 2026-12-23, before any code"
 ---
 
-# WP-317 — every `mpm` setting is honoured or refused
+# WP-1435 — every `mpm` setting is honoured or refused
 
 **Why.** The deep review of 2026-12-23 found commands that return success and do nothing, or do something other than
 what was written. Each one gives a wrong answer without a message. WP-306 set the standard this WP applies to the rest

@@ -56,7 +56,7 @@ Python is the same with `ops.mpm('grid', 1, '-origin', 0.0, 0.0, ...)`.
 | `mpm particleData <field>` | flat list in storage order: `id body mat m V0 V x v lp F R sig sigHat epsHat sig0` |
 | `mpm debug shape <x..> -lp <lp..>` / `shape1d <h> <lp> <r>` / `activeNodes` | unit-level hooks (interface Q4) |
 
-## Settings by mode (WP-317)
+## Settings by mode (WP-1435)
 
 **Every argument is read or refused.** A sub-command refuses an argument it did not use, and says
 what it read: `mpm fix ymin x y` is refused with the form that fixes both, `mpm fix ymin xy`. A

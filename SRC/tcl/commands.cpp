@@ -12036,7 +12036,7 @@ ladrunoMutation(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **
   const char *modeName[] = {"NONE", "ZERO", "SCALE", "IDENT", "NOAPPROACH", "NORMALFLIP", "NOFRICTION",
                               "RSTFRESH", "RSTNOTALLY", "RSTNOROWS", "RSTNOMF",   // Ladruno WP-303: + RSTNOMF
                               "GVSTARTLESS", "RSTSILENT",   // Ladruno WP-306 (H5): + 11, 12
-                              "ADMSKIP", "ARGDROP"};   // Ladruno WP-317 (A6): + 13, 14
+                              "ADMSKIP", "ARGDROP"};   // Ladruno WP-1435 (A6): + 13, 14
 
   // Ladruno: count derived from the table -- see the twin in
   // OpenSeesOutputCommands.cpp for why the hardcoded bound was a live hazard.

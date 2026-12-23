@@ -399,7 +399,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     // Its start is the absent sentinel -1e300, so displacementFactor is ~1e300 and the box
     // prescribes nothing: addGridVel refuses it, and `mpm analyze` refuses a restored one.
     bool   startless() const;
-    // WP-317 (R4): was it given `start`, `track`, `translate` or `profile`? It may act later.
+    // WP-1435 (R4): was it given `start`, `track`, `translate` or `profile`? It may act later.
     bool   timed() const;
     bool   boxChecked = false;   // stepAdmission looked at it in this epoch (not packed)
     double displacementFactor(double t) const;      // Phi(t) (profile) or max(t - start, 0)
@@ -427,7 +427,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::vector<char>       matOwnedByEle;   // per particle: the element owns mats[p]
   std::unordered_map<long, int> liveTag;   // engine lattice index -> live grid node tag
   bool                    basesSet;
-  bool                    tagBaseUser = false;      // WP-317: `mpm tagBase` given (basesSet is also automatic)
+  bool                    tagBaseUser = false;      // WP-1435: `mpm tagBase` given (basesSet is also automatic)
   int                     nodeBase, nextNodeTag, eleBase;
   std::vector<int>        hostSPTags;      // this step's grid-condition SPs, by tag (owned by the
                                            // pattern; `wipe` may delete them first, so never by pointer)
@@ -511,7 +511,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   void   retireNode(long ext);
   void   teardownModeA(void);
   void   updateCondForces(void);
-  // WP-317 (LadrunoMPMAdmission.cpp): every setting is honoured or refused. One bit per step driver:
+  // WP-1435 (LadrunoMPMAdmission.cpp): every setting is honoured or refused. One bit per step driver:
   // explicit, explicit with contact rows, route S, assembled implicit / quasiStatic, matrix-free
   // implicit / quasiStatic (the columns of the guide's "Settings by mode").
   enum Driver : unsigned { DRV_F = 1u, DRV_FC = 2u, DRV_S = 4u, DRV_A = 8u, DRV_AQ = 16u,
@@ -529,7 +529,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
  public:
   std::string noSuchBody(int body) const;          // R5: "" or the message, the known bodies listed
  private:
-  // Both mode-A drivers (WP-317 R2): the analysis objects each one uses, then settingsAdmission,
+  // Both mode-A drivers (WP-1435 R2): the analysis objects each one uses, then settingsAdmission,
   // the soil stage, the two-phase values, the storage of the system and the FE seam.
   int    admitAnalysis(unsigned drv, const LadrunoMPMAnalysisRefs &A, std::string &err);
   int    writeAfterStep(std::string &err);

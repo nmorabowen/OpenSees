@@ -35,7 +35,7 @@
 // B-spline ghosts per component. Route S (mode F) is not built here.
 
 #include "LadrunoMPMPattern.h"
-#include "LadrunoMPMFaceLoad.h"      // WP-317: hatIntegral
+#include "LadrunoMPMFaceLoad.h"      // WP-1435: hatIntegral
 
 #include <Domain.h>
 #include <Node.h>
@@ -77,7 +77,7 @@ const char *faceName(int f)
   return (f >= 0 && f < 6) ? names[f] : "?";
 }
 }  // namespace
-using ladruno_mpm::hatIntegral;          // the traction's nodal weight, shared with the load check (WP-317)
+using ladruno_mpm::hatIntegral;          // the traction's nodal weight, shared with the load check (WP-1435)
 
 // ---------------------------------------------------------------------------
 //  Settings (P1, P5, P6, P8, P10, P10b)
@@ -224,7 +224,7 @@ LadrunoMPMPattern::setBodyPorePressure(int body, double pv, std::string &err)
 {
   if (stepped) { err = "initial conditions cannot change after the first step (`mpm reset` first)"; return -1; }
   if (!std::isfinite(pv)) { err = "p must be finite"; return -1; }
-  err = noSuchBody(body);            // WP-317 (R5)
+  err = noSuchBody(body);            // WP-1435 (R5)
   if (!err.empty()) return -1;
   int n = 0;
   for (int p = 0; p < eng.P.size(); p++)
@@ -354,7 +354,7 @@ LadrunoMPMPattern::twoPhaseAdmission(const LadrunoMPMAnalysisRefs &A) const
   for (int f = 0; f < 6; f++)
     if (eng.fc.plateOn[f] && (eng.fc.fixMask[f] & (1u << (f / 2))))
       return std::string("face ") + faceName(f) + " has a plate and fixes its normal component: refused";
-  if (!tp) return "";                // fbar, quasiStatic: settingsAdmission's rows (WP-317)
+  if (!tp) return "";                // fbar, quasiStatic: settingsAdmission's rows (WP-1435)
   // Fable audit finding 4 (wp-briefs "232l"): mode A's p-active set is a subset of the u-kept set;
   // with massCutoff <= pressureCutoff that is automatic (two-phase mass <= total mass)
   if (theMode != MODE_EXPLICIT && modeAMassCutoff() > eng.par.pCut)
@@ -1125,7 +1125,7 @@ LadrunoMPMPattern::routeSAdmission(void) const
   for (int f = 0; f < 2 * nd; f++) {
     if (eng.fc.plateOn[f] && (eng.fc.fixMask[f] & (1u << (f / 2))))
       return std::string("face ") + faceName(f) + " has a plate and fixes its normal component: refused";
-  }                                     // wall, contact, fbar: settingsAdmission's rows (WP-317)
+  }                                     // wall, contact, fbar: settingsAdmission's rows (WP-1435)
   const bool bspl = ladruno_mpm::isBSpline(eng.par.basis);
   if (bspl && !tractions.empty())
     return "`mpm traction` on a B-spline basis is refused in phase 6 (interface P10b)";

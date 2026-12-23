@@ -22,8 +22,8 @@
 // Authors: Nicolas Mora Bowen, Guppi (Ladruno)
 // Created: 12/2026
 //
-// LadrunoMPMAdmission -- every `mpm` setting is honoured or refused (WP-317;
-// Ladruno_implementation/317_mpm_refuse_or_honour.md). This file holds:
+// LadrunoMPMAdmission -- every `mpm` setting is honoured or refused (WP-1435;
+// Ladruno_implementation/1435_mpm_refuse_or_honour.md). This file holds:
 //
 //  - settingsAdmission: THE table of settings against the seven step drivers. `mpm analyze` reads
 //    it in all of them before anything moves (R2, R3, R5). A driver that cannot honour a setting
@@ -160,7 +160,7 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv)
     const std::string why = noSuchBody(kv.first);
     if (!why.empty()) return "`mpm twoPhase`: " + why;
   }
-  for (const GridVel &g : gridVels) {                      // R4: a pack written before WP-317
+  for (const GridVel &g : gridVels) {                      // R4: a pack written before WP-1435
     const std::string why = emptyGridVel(g);
     if (!why.empty()) return why;
   }

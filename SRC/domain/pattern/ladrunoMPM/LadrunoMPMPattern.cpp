@@ -81,7 +81,7 @@ static_assert(ladruno_mpm::MUT_R_NOMF == LADRUNO_MUT_RSTNOMF, "MPM mutation code
 // WP-306 (H5): the gridvel and restore-warning mutants
 static_assert(ladruno_mpm::MUT_GV_STARTLESS == LADRUNO_MUT_GVSTARTLESS, "MPM mutation code GVSTARTLESS drifted");
 static_assert(ladruno_mpm::MUT_R_SILENT == LADRUNO_MUT_RSTSILENT, "MPM mutation code RSTSILENT drifted");
-// WP-317 (A6): the admission mutants
+// WP-1435 (A6): the admission mutants
 static_assert(ladruno_mpm::MUT_A_SKIP == LADRUNO_MUT_ADMSKIP, "MPM mutation code ADMSKIP drifted");
 static_assert(ladruno_mpm::MUT_A_ARGDROP == LADRUNO_MUT_ARGDROP, "MPM mutation code ARGDROP drifted");
 
@@ -1006,7 +1006,7 @@ LadrunoMPMPattern::seedBody(int shape, const double *geom, int ppc, int body, in
     mats.push_back(copy);
     elastic.push_back(isEl ? 1 : 0);
   }
-  reportSeeding(before, shape, geom, ppc, body);       // WP-317 (R6)
+  reportSeeding(before, shape, geom, ppc, body);       // WP-1435 (R6)
   return n;
 }
 
@@ -1022,7 +1022,7 @@ LadrunoMPMPattern::setBodyStress(int body, const std::vector<double> &sig, std::
     err = "the stress needs " + std::to_string(nv) + " Voigt components";
     return -1;
   }
-  err = noSuchBody(body);                              // WP-317 (R5)
+  err = noSuchBody(body);                              // WP-1435 (R5)
   if (!err.empty()) return -1;
   int count = 0;
   for (int p = 0; p < eng.P.size(); p++) {
@@ -1053,7 +1053,7 @@ LadrunoMPMPattern::setBodyStressGeostatic(int body, double yTop, double rho, dou
     err = "geostatic initial stress is 2D (plane strain) in v1";
     return -1;
   }
-  err = noSuchBody(body);                              // WP-317 (R5)
+  err = noSuchBody(body);                              // WP-1435 (R5)
   if (!err.empty()) return -1;
   for (int p = 0; p < eng.P.size(); p++)
     if (eng.P.body[p] == body && !elastic[p]) {
@@ -1079,7 +1079,7 @@ LadrunoMPMPattern::setBodyVelocity(int body, const double *v, std::string &err)
     err = "initial conditions cannot change after the first step (`mpm reset` first)";
     return -1;
   }
-  err = noSuchBody(body);                              // WP-317 (R5)
+  err = noSuchBody(body);                              // WP-1435 (R5)
   if (!err.empty()) return -1;
   const int nd = eng.ndm();
   int count = 0;
@@ -1104,7 +1104,7 @@ LadrunoMPMPattern::setBodyVelocitySine(int body, int comp, int axis, double v0, 
     err = "component and axis must be among the model's axes";
     return -1;
   }
-  err = noSuchBody(body);                              // WP-317 (R5)
+  err = noSuchBody(body);                              // WP-1435 (R5)
   if (!err.empty()) return -1;
   int count = 0;
   for (int p = 0; p < eng.P.size(); p++) {
@@ -1239,7 +1239,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
   }
   const unsigned drv = driverNow();
   {
-    const std::string why = settingsAdmission(drv);  // WP-317 (R3): honoured or refused
+    const std::string why = settingsAdmission(drv);  // WP-1435 (R3): honoured or refused
     if (!why.empty()) {
       opserr << "ERROR mpm analyze -- " << why.c_str() << "\n";
       return -1;
@@ -1299,7 +1299,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
         return -1;
       }
     }
-  warnContact();                                     // WP-317 (R9)
+  warnContact();                                     // WP-1435 (R9)
   // The `mpm reset` snapshot is the state before the first ACCEPTED step: it is
   // retaken by every analyze until a step is accepted, so a refused or
   // zero-step analyze followed by more bodies is covered (review F1).
@@ -1387,7 +1387,7 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
       rc = -1;
       break;
     }
-    {                                                // WP-317 (R4, R7, R8)
+    {                                                // WP-1435 (R4, R7, R8)
       std::string why;
       if (stepAdmission(dom->getCurrentTime(), dt, drv, why) < 0) {
         opserr << "ERROR mpm analyze -- " << why.c_str() << "; step refused, nothing changed\n";
@@ -1678,7 +1678,7 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
   }
   const unsigned drv = driverNow();
   {
-    std::string err;                     // WP-317 (R2): the assembled driver's admission, one list
+    std::string err;                     // WP-1435 (R2): the assembled driver's admission, one list
     if (admitAnalysis(drv, A, err) < 0) {
       opserr << "ERROR mpm analyze (matrixFree) -- " << err.c_str() << "\n";
       return -1;
@@ -1777,7 +1777,7 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       }
 
       {
-        std::string why;                                       // WP-317 (R4)
+        std::string why;                                       // WP-1435 (R4)
         if (stepAdmission(t0, hActual, drv, why) < 0) {
           opserr << "ERROR mpm analyze (matrixFree) -- " << why.c_str() << "; step refused, nothing changed\n";
           rc = -1;
@@ -1974,7 +1974,7 @@ LadrunoMPMPattern::reset(void)
   eng.alFlag.clear();               // WP-232j (F1): the counts are per epoch
   eng.alAveraged = eng.alFallback = 0;
   for (GridVel &g : gridVels) { g.nodes.clear(); g.force.assign(eng.ndm(), 0.0); g.boxChecked = false; }
-  warnedOnce.clear();               // WP-317: the placement and contact warnings are per epoch
+  warnedOnce.clear();               // WP-1435: the placement and contact warnings are per epoch
   eng.presc.clear();                // WP-232k (D18)
   eng.contactResetTallies();        // WP-232m (§7): the rows stay, the tallies are per epoch
   sanisandStage = 0;                // WP-232k (D10): the particles go back to stage 0

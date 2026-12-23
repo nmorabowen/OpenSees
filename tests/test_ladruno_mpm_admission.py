@@ -1,6 +1,6 @@
-"""WP-317 (program #1075): every `mpm` setting is honoured or refused.
+"""WP-1435 (program #1075): every `mpm` setting is honoured or refused.
 
-Written from the brief (Ladruno_implementation/317_mpm_refuse_or_honour.md), the user guide and
+Written from the brief (Ladruno_implementation/1435_mpm_refuse_or_honour.md), the user guide and
 the behaviour of the build before this WP; never from the new C++.
 
 * A1 -- tests/mpm_admission_matrix.txt, every cell. `honours`: the answer moves by more than 1e-6

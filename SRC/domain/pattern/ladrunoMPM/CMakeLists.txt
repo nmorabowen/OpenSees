@@ -18,7 +18,7 @@ target_sources(OPS_Domain
     LadrunoMPMImplicit.cpp          # Ladruno (WP-232f): mode A, particles as LadrunoMPMPoint elements
     LadrunoMPMSoil.cpp              # Ladruno (WP-232k): soil particles -- stage walk, guard, queries, mode-F gridvel
     LadrunoMPMTwoPhase.cpp          # Ladruno (WP-232l): two-phase particles -- route E, pfix, plate, traction, debug hooks
-    LadrunoMPMAdmission.cpp         # Ladruno (WP-317): settings by driver, warnings on where the material is
+    LadrunoMPMAdmission.cpp         # Ladruno (WP-1435): settings by driver, warnings on where the material is
     PUBLIC
     LadrunoMPMPattern.h
     LadrunoMPMCore.h

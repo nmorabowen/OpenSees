@@ -233,7 +233,7 @@ LadrunoMPMPattern::setTagBases(int nb, int eb, std::string &err)
   nodeBase = nextNodeTag = nb;
   eleBase = eb;
   basesSet = true;
-  tagBaseUser = true;                    // WP-317: a setting; mode F and matrix-free refuse it
+  tagBaseUser = true;                    // WP-1435: a setting; mode F and matrix-free refuse it
   return 0;
 }
 
@@ -323,7 +323,7 @@ LadrunoMPMPattern::addGridVel(const std::string &name, const double *lo, const d
     return -1;
   }
   if (LADRUNO_MUTATE_MPM != ladruno_mpm::MUT_A_SKIP) {
-    err = emptyGridVel(g);               // WP-317 (R4)
+    err = emptyGridVel(g);               // WP-1435 (R4)
     if (!err.empty()) return -1;
   }
   g.force.assign(nd, 0.0);
@@ -383,7 +383,7 @@ LadrunoMPMPattern::addPointForce(int body, const double *lo, const double *hi, c
                                  std::string &err)
 {
   if (stepped) { err = "pforce is an initial condition: before the first step (`mpm reset` first)"; return -1; }
-  err = noSuchBody(body);                // WP-317 (R5)
+  err = noSuchBody(body);                // WP-1435 (R5)
   if (!err.empty()) return -1;
   const int nd = eng.ndm(), N = eng.P.size();
   if ((int)pforce.size() != nd * N) pforce.resize(nd * N, 0.0);
@@ -402,7 +402,7 @@ LadrunoMPMPattern::addPointForce(int body, const double *lo, const double *hi, c
 // ---------------------------------------------------------------------------
 //  Admission (interface §4)
 // ---------------------------------------------------------------------------
-// WP-317 (R2): both mode-A drivers come here. The matrix-free one had its own shorter list and
+// WP-1435 (R2): both mode-A drivers come here. The matrix-free one had its own shorter list and
 // ignored what the list lacked. It integrates by itself, so it reads less of the user's analysis:
 // of the objects, only a Newmark's (gamma, beta).
 int
@@ -489,7 +489,7 @@ LadrunoMPMPattern::admitAnalysis(unsigned drv, const LadrunoMPMAnalysisRefs &A, 
             " of an earlier support (ADR 232 §6 amendment 232f); use `mpm rayleigh <alphaM> <betaK>`";
       return -1;
     }
-  err = settingsAdmission(drv);          // WP-317 (LadrunoMPMAdmission.cpp): honoured or refused
+  err = settingsAdmission(drv);          // WP-1435 (LadrunoMPMAdmission.cpp): honoured or refused
   if (!err.empty()) return -1;
   // WP-232k (D10): no particle may take SANISAND's lazy flip without Elastic2Plastic
   {
@@ -714,7 +714,7 @@ LadrunoMPMPattern::GridVel::startless() const
   return !(freeMask & (1u << axis)) && v[axis] != 0.0;
 }
 
-// WP-317 (R4)
+// WP-1435 (R4)
 bool
 LadrunoMPMPattern::GridVel::timed() const
 {
@@ -1454,7 +1454,7 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
     for (;;) {
       attempt++;
       armedWindow = true;
-      // WP-317 (R4, R7, R8): stepAdmission changes nothing; prepareStep may (-2)
+      // WP-1435 (R4, R7, R8): stepAdmission changes nothing; prepareStep may (-2)
       const int prc = (stepAdmission(dom->getCurrentTime(), h, drv, err) < 0) ? -1 : prepareStep(h, err);
       if (prc < 0) {
         if (prc == -2) {

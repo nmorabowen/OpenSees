@@ -29,7 +29,7 @@
 // OPS_ResetInputNoBuilder, the pattern of the WP-127 replay command). It needs
 // no engine state: mode F has no Analysis object.
 //
-// WP-317: every argument is read or refused. After its last read, and before it applies anything,
+// WP-1435: every argument is read or refused. After its last read, and before it applies anything,
 // each sub-command calls `leftover` (one check for all). Whether the running mode honours a setting
 // is LadrunoMPMAdmission.cpp's table, read by `mpm analyze`.
 //
@@ -143,7 +143,7 @@ std::string nextText()
   return s != 0 ? std::string(s) : std::string();
 }
 
-// WP-317 (R1): the arguments of the running command, its sub-command name included.
+// WP-1435 (R1): the arguments of the running command, its sub-command name included.
 int g_nArgs = 0;
 
 // The next argument as text for a message, a number too (OPS_GetString cannot read one in Python).
@@ -185,7 +185,7 @@ std::string joinArgs(const std::vector<std::string> &a, size_t from, size_t to)
   return s;
 }
 
-// WP-317 (R1): THE leftover-argument check. Every sub-command runs it after its last read and
+// WP-1435 (R1): THE leftover-argument check. Every sub-command runs it after its last read and
 // before it applies anything: an argument nobody read is a setting the user believes in.
 // `a` is the whole command from the sub-command name, `used` how many of it were read.
 // Returns 0, or -1 with the message printed. Mutant ARGDROP always answers 0.
@@ -285,7 +285,7 @@ int cmdGrid(Domain *dom)
       if (!ladruno_mpm::basisFromName(nextText(), basis))
         return fail("grid -basis must be gimp, linear, bspline2 or bspline3");
     } else {
-      OPS_ResetCurrentInputArg(-1);      // WP-317 (R1): the leftover check names it
+      OPS_ResetCurrentInputArg(-1);      // WP-1435 (R1): the leftover check names it
       break;
     }
   }
@@ -453,7 +453,7 @@ int cmdFix(LadrunoMPMPattern *h, bool wall)
     if (a < 0 || a >= nd) return fail("fix -- components are a string over x, y[, z]");
     mask |= 1u << a;
   }
-  {   // WP-317 (R1): `fix ymin x y` used to fix x only; show the form that fixes both
+  {   // WP-1435 (R1): `fix ymin x y` used to fix x only; show the form that fixes both
     std::string joined = comps;
     bool letters = true;
     for (const std::string &t : peekRest())
@@ -1012,7 +1012,7 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
   LadrunoMPMPattern *h = host(dom, sub.c_str());
   if (h == 0) return -1;
   ladruno_mpm::Engine &E = h->engine();
-  // WP-317 (R1): these take one name; the material responses are one word each too (no admitted
+  // WP-1435 (R1): these take one name; the material responses are one word each too (no admitted
   // material reads a second one)
   if (sub == "particleData" || sub == "condForce" || sub == "info") {
     if (refuseLeftover(a, 2) < 0) return -1;
@@ -1118,7 +1118,7 @@ int OPS_LadrunoMPM(void)
     return fail("-- refused in OpenSeesSP / OpenSeesMP: v1 MPM is serial (ADR 232 §5.1)");
   Domain *dom = OPS_GetDomain();
   if (dom == 0) return fail("-- no Domain");
-  g_nArgs = OPS_GetNumRemainingInputArgs();      // WP-317 (R1): for the leftover check
+  g_nArgs = OPS_GetNumRemainingInputArgs();      // WP-1435 (R1): for the leftover check
   if (g_nArgs < 1)
     return fail("<grid|body|particles|units|output|shift|particle|velocity|particleVelocity|particleBodyForce|"
                 "stress|fix|wall|contact|gravity|timeSeries|damping|flip|"
@@ -1221,7 +1221,7 @@ int OPS_LadrunoMPM(void)
     if (leftover("ndm is " + std::to_string(nd) + ": shift takes " + std::to_string(nd) + " values") < 0)
       return -1;
     if (h->hasStepped()) return fail("shift -- particles cannot move by hand after the first step");
-    const std::string why = h->noSuchBody(body);      // WP-317 (R5)
+    const std::string why = h->noSuchBody(body);      // WP-1435 (R5)
     if (!why.empty()) return fail("shift -- " + why);
     return outInt(E.shiftBody(body, dx));
   }
@@ -1349,7 +1349,7 @@ int OPS_LadrunoMPM(void)
       } else if (opt == "-openmp") {
         int flag = 0;
         if (!readInt(flag)) return fail("solver -openmp 0|1");
-        if (flag != 0 && LADRUNO_MUTATE_MPM != ladruno_mpm::MUT_A_SKIP)       // WP-317: it was ignored
+        if (flag != 0 && LADRUNO_MUTATE_MPM != ladruno_mpm::MUT_A_SKIP)       // WP-1435: it was ignored
           return fail("solver -openmp 1 has no effect in any mode: the threads come from"
                       " `ladrunoThreads <n>`. Refused, nothing changed");
         cfg.useOpenMP = (flag != 0);
@@ -1520,7 +1520,7 @@ int OPS_LadrunoMPM(void)
   if (sub == "criticalTimeStep" || sub == "particleData" || sub == "condForce" ||
       sub == "particleResponse" || (sub == "info" && OPS_GetNumRemainingInputArgs() > 0)) {
     std::vector<std::string> a(1, sub);
-    for (const std::string &t : peekRest()) a.push_back(t);     // every token (WP-317: the query refuses the surplus)
+    for (const std::string &t : peekRest()) a.push_back(t);     // every token (WP-1435: the query refuses the surplus)
     std::vector<double> out;
     const int q = ladrunoMPMDoubleQuery(dom, a, out);
     if (q < 0) return -1;

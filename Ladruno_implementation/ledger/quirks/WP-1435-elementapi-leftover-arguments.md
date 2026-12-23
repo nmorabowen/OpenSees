@@ -1,5 +1,5 @@
 ---
-wp: WP-317
+wp: WP-1435
 title: "A command drops the arguments it did not read and answers success"
 date: 2026-12-23
 ---
@@ -14,4 +14,4 @@ date: 2026-12-23
   message must quote the rest: Python's `OPS_GetString` cannot read a number; `OPS_GetStringFromAll` can,
   and writes a float with 20 decimals; the DL Tcl interpreter has no `getStringFromAll`, returns null and
   leaves the cursor where it was, so a loop over it never ends.
-- Learned 2026-12-23 (WP-317, from the MPM deep review).
+- Learned 2026-12-23 (WP-1435, from the MPM deep review).

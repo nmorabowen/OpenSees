@@ -26,7 +26,7 @@ and 0.033 (SANISAND) against S2's 0.03, from 0.27 with the top-row body force. T
 error sits in the top cell. WP-249 record: `Ladruno_scripts/mpm_249/s2_traction_probe_results.json`;
 the open part (B-spline, a non-grid surface, the top-cell residual) stays on #1110.
 
-#### Follow-up (WP-317)
+#### Follow-up (WP-1435)
 
 Still a grid-face load, but no longer silent. `mpm analyze` warns once per epoch when the material
 surface is more than 0.25 h from the face, or when part of the box has no particle next to it, with

@@ -22,10 +22,10 @@
 // Authors: Nicolas Mora Bowen, Guppi (Ladruno)
 // Created: 12/2026
 //
-// LadrunoMPMFaceLoad.h -- where the material is, seen from a grid face or a box (WP-317).
+// LadrunoMPMFaceLoad.h -- where the material is, seen from a grid face or a box (WP-1435).
 // A traction, a plate and pfix act on the nodes of a grid FACE, and a gridvel box on the nodes it
 // holds, wherever the particles are. These pure functions measure the mismatch (R4, R6-R8 of
-// Ladruno_implementation/317_mpm_refuse_or_honour.md); the host words the warning or the refusal
+// Ladruno_implementation/1435_mpm_refuse_or_honour.md); the host words the warning or the refusal
 // (LadrunoMPMAdmission.cpp). OpenSees-free: LadrunoMPMCore.h only. Nothing here touches the step.
 
 #ifndef LadrunoMPMFaceLoad_h

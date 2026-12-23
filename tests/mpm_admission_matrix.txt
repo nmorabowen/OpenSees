@@ -1,4 +1,4 @@
-# The `mpm` settings against the step drivers (WP-317, Ladruno_implementation/317_mpm_refuse_or_honour.md §3).
+# The `mpm` settings against the step drivers (WP-1435, Ladruno_implementation/1435_mpm_refuse_or_honour.md §3).
 #
 # This file is the authority. tests/test_ladruno_mpm_admission.py runs every cell, and the user
 # guide (Ladruno_implementation/232_ladruno_mpm_guide.md) renders the same table.
