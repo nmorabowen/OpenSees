@@ -769,6 +769,10 @@ struct Params {
     // Ladruno WP-247: what the BeamFiber view does when the lateral balance has no root (read by
     // driveBeamFiber): 0 refuse the trial (default) | 1 modelC, keep Model C's bisection end point.
     int    lateralNoRoot = 0;              // -lateralNoRoot {refuse|modelC}
+    // Ladruno WP-322: the law of the fixed cracks in the -interlock block. 0 legacy (the three -interlock forms above)
+    // | 1 vc: the shear the material carries on two orthogonal frozen crack planes is capped at Vecchio & Collins (1986)
+    // Eq. 28, with the live width and the live compression across each crack. No slip state, no wear. MPa and mm only.
+    int    crackShearLaw = 0;              // -crackShearLaw {legacy|vc}
 };
 
 // Strain abscissa of the tension backbone's maximum stress (the crack-onset threshold used by
@@ -931,6 +935,9 @@ struct RCHist {
     double tsScale;
     // --- Ladruno WP-321: largest eps1 at which that floor acted (membrane plane; the closing branch starts there) ---
     double tsEmax;
+    // --- Ladruno WP-322 (crackShearLaw = vc): largest opening strain across crack 1 and across crack 2, and the part of
+    // each that was there beyond the peak of the tension curve before the cracks formed ---
+    double eOpen1, eOpen2, eCap1, eCap2;
 };
 
 inline void histZero(RCHist& h)
@@ -944,6 +951,28 @@ inline void histZero(RCHist& h)
     h.nuCracked = 0.0;
     h.tsScale = -1.0;
     h.tsEmax = 0.0;
+    h.eOpen1 = h.eOpen2 = h.eCap1 = h.eCap2 = 0.0;
+}
+
+// Ladruno WP-322 (crackShearLaw = vc). Shear that one crack can pass [MPa]: Vecchio & Collins (1986) Eq. 28, f = compression
+// across the crack (>= 0), w = its width [mm]. Held at the apex past f = v_m, where the parabola would fall (Walraven's tests
+// stop at f/v_m = 0.89).
+template <class T>
+inline T crackShearLimit(const Params& P, T f, T w)
+{
+    const T vm = P.sqrtFc / (0.31 + 24.0 * w / (P.aggSize + 16.0));
+    const T fh = (f < vm) ? f : vm;
+    return 0.18 * vm + 1.64 * fh - 0.82 * fh * fh / vm;
+}
+// Share of the tensile strength already lost at the opening strain e: 0 at the peak of the tension backbone, 1 at its end. The
+// part of the crack plane that is still whole is not limited, so a crack takes effect gradually as it forms.
+template <class T>
+inline T crackedShare(const Backbone& b, double xPeak, T e)
+{
+    if (!(e > xPeak)) return T(0.0);
+    const double yp = backboneMaxStress(b);
+    const T s = (yp - evaluateAt(b, e).y) / (yp - b.y[b.n - 1]);
+    return (s < 1.0) ? s : T(1.0);
 }
 
 template <class T>
@@ -1248,6 +1277,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     //      (delta*sin(th_rel)cos(th_rel)) which the interlock then bounds. Combined TS+interlock
     //      is validated for NON-rotating (proportional) loading; rotating-axis combined use is a
     //      documented boundary, not a guaranteed-correct superposition.
+    const T bare[3] = { sig6[0], sig6[1], sig6[3] };   // WP-322: before the floor, whose tension is zero at the crack itself
     T e1_ts = e1;
     if (implexExplicit && P.tensStiffMode != 0) {
         e1_ts = in.eps1 + time_factor * (in.eps1 - in.eps1_old);
@@ -1379,6 +1409,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     T tauCr = in.tauCr, gammaCr = in.gammaCr;        // 2b cyclic crack-shear state
     double cracked2 = in.cracked2;                   // 2b.2b X-crack + wear state
     T slipCum = in.slipCum;
+    double eOpen1 = in.eOpen1, eOpen2 = in.eOpen2, eCap1 = in.eCap1, eCap2 = in.eCap2;   // WP-322 (vc)
     T betaSr = 1.0;
     bool   il_active = false, il_capped = false, il_cyclic = false;
     T il_m[3] = { T(0.0), T(0.0), T(0.0) };          // m_eps: stress back-rotation of a shear change
@@ -1390,7 +1421,9 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     // WP-241: the fixed crack is an x-y object (2D normal, scalar slip); the spatial add-on
     // plane refuses -interlock in the parser and the kernel skips it here as a backstop.
     if (P.interlockOn && P.shearRetMode != 3 && !spatial) {
-        if (cracked < 0.5 && e1 >= P.crackStrain && !degen) {   // freeze crack normal
+        // WP-322 (vc): the axes freeze when tension damage starts, not on Poisson expansion in compression
+        const bool whole = (P.crackShearLaw == 1 && !(new_xt > xtPeak));
+        if (cracked < 0.5 && e1 >= P.crackStrain && !degen && !whole) {   // freeze crack normal
             cracked = 1.0; crk_c = p1[0]; crk_s = p1[1];
         }
         bool just_captured = (in.cracked < 0.5 && cracked >= 0.5);
@@ -1432,7 +1465,38 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
             T sxx = sig6[0], syy = sig6[1], sxy = sig6[3];
             T tau_sm = cs * (syy - sxx) + (c2 - s2) * sxy;      // smeared crack-plane shear
             T tau_ci;
-            if (P.interlockCyclic) {
+            if (P.crackShearLaw == 1) {
+                // WP-322. Each crack caps |tau| on the share of its plane that has cracked; the weaker one governs, because both
+                // planes carry the same |tau|. Only the shear changes, so f and w are known beforehand: no iteration, and in plane
+                // stress the principal stresses stay between those without the option. Width: the total strain across the crack
+                // less the Poisson part of the other direction, with the cracked ratio from the start. nuAct changes one step
+                // after the crack, and the opening would jump with it.
+                const double nuE = (P.crackedNu >= 0.0 ? P.crackedNu : P.nu) / E, xPeak = backbonePeakAbscissa(P.ht);
+                const T f1 = macauley(T(-(c2*bare[0] + s2*bare[1] + 2.0*cs*bare[2]))), f2 = macauley(T(-(s2*bare[0] + c2*bare[1] - 2.0*cs*bare[2])));
+                const T o1 = en - nuE*f2, o2 = exx*s2 + eyy*c2 - gxy*cs - nuE*f1;
+                const T m1 = (o1 > in.eOpen1) ? o1 : T(in.eOpen1), m2 = (o2 > in.eOpen2) ? o2 : T(in.eOpen2);
+                eOpen1 = value(m1); eOpen2 = value(m2);
+                // The share counts from the last uncracked state. Concrete that was crushed or expanded first is already past
+                // xPeak across the new crack, and the cut would start at a finite value. An ordinary crack has nothing to take off.
+                T cap1 = in.eCap1, cap2 = in.eCap2;
+                if (just_captured) {
+                    const double* z = in.strain;
+                    cap1 = macauley(T(z[0]*c2 + z[1]*s2 + z[3]*cs - nuE*f2 - xPeak)); cap2 = macauley(T(z[0]*s2 + z[1]*c2 - z[3]*cs - nuE*f1 - xPeak));
+                    eCap1 = value(cap1); eCap2 = value(cap2);
+                }
+                const T t0 = fabs(tau_sm);
+                const T over1 = t0 - crackShearLimit(P, f1, T(macauley(o1)*sth)), over2 = t0 - crackShearLimit(P, f2, T(macauley(o2)*sth));
+                T cut = 0.0;
+                if (over1 > 0.0) cut = crackedShare(P.ht, xPeak, T(m1 - cap1)) * over1;
+                if (over2 > 0.0) { const T cut2 = crackedShare(P.ht, xPeak, T(m2 - cap2)) * over2; if (cut2 > cut) cut = cut2; }
+                il_capped = cut > 0.0;
+                tau_ci = !il_capped ? tau_sm : (tau_sm > 0.0) ? T(tau_sm - cut) : T(tau_sm + cut);
+                betaSr = il_capped ? T(tau_ci / tau_sm) : T(1.0);
+                wmax = in.wmax; if (macauley(o1)*sth > wmax) wmax = macauley(o1)*sth;
+                if (value(m2 - cap2) > xPeak) cracked2 = 1.0;
+                tauCr = tau_ci; gammaCr = 2.0*(eyy - exx)*cs + gxy*(c2 - s2);            // output only
+                if constexpr (ladruno_dual::is_dual<T>::value) il_floor = tau_sm;
+            } else if (P.interlockCyclic) {
                 il_cyclic = true;
                 // crack-shear slip stiffness G_slip per -shearRetention mode (cap unchanged).
                 double Gfull = 0.5 * E / (1.0 + nuAct);         // full elastic shear modulus G (C2: live nu)
@@ -1465,9 +1529,11 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
             }
             T dtau = tau_ci - tau_sm;
             il_m[0] = -2.0*cs; il_m[1] = 2.0*cs; il_m[2] = c2 - s2;   // m_eps
-            sig6[0] += dtau * il_m[0];
-            sig6[1] += dtau * il_m[1];
-            sig6[3] += dtau * il_m[2];
+            if (P.crackShearLaw != 1 || il_capped) {                  // vc below the limit: untouched, bit for bit
+                sig6[0] += dtau * il_m[0];
+                sig6[1] += dtau * il_m[1];
+                sig6[3] += dtau * il_m[2];
+            }
             // WP-263 (Dual only): on a capped crack tau_ci = +/- v_ci,max is pinned, so the exact
             // tangent has ZERO crack-shear stiffness: the in-plane block is singular. An element
             // that inverts a block of the material tangent then blows up -- ASDShellQ4's EAS
@@ -1506,6 +1572,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     out.nuCracked = nuCr;   // Ladruno (C2)
     out.tsScale = value(tsScale);  // Ladruno WP-241 (damage-gated TS onset scale)
     out.tsEmax = value(tsEmax);    // Ladruno WP-321 (start of the closing branch)
+    out.eOpen1 = eOpen1; out.eOpen2 = eOpen2; out.eCap1 = eCap1; out.eCap2 = eCap2;   // Ladruno WP-322
 
     // tangent. WP-263: built on the double path only. A Dual run (tangentMode 3, via
     // returnMap3DDual) reads the tangent off the derivative part of sig6 instead.
@@ -1645,6 +1712,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
                     row[j] = acc;
                 }
                 double fac = 1.0 - P.betaSrMin;
+                if (P.crackShearLaw == 1) fac = 1.0 - fmax(value(betaSr), P.betaSrMin);   // WP-322: secant tau_ci / tau_sm
                 for (int a = 0; a < 3; ++a)
                     for (int j = 0; j < 6; ++j)
                         Dtan6[vidx[a]][j] -= fac * il_m[a] * row[j];
