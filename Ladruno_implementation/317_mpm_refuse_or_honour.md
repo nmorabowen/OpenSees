@@ -58,3 +58,83 @@ assembled implicit, assembled quasi-static, matrix-free implicit, matrix-free qu
 
 The matrix and the tests are written from this brief and the guide, without reading the new C++. The C++ is written by
 another agent.
+
+## Fails before
+
+Gate A5. `tests/test_ladruno_mpm_admission.py` with today's behaviour: build `1cd5d1276`, whose MPM and DruckerPrager code
+equals `747f83bae`; Windows, Python 3.12, classic Tcl included. **262 tests fail, 290 pass, 0 skipped.** Every cell that says
+`honours` passes. Every failure below is a missing refusal or a missing warning, except where a line says otherwise.
+
+**A1, `refuses` (102 cells).** The setting is accepted and does nothing. Two cells stop for another reason and
+do not name the setting: `wall` in mfQuasiStatic (the block slides free of the floor) and `solver:direct` in mfQuasiStatic
+(it asks for a static analysis). `pfix` in explicit switches a dry model to route S; the answer moves by 2e-9.
+
+| Setting | Drivers |
+|---|---|
+| `velocity` | quasiStatic, mfQuasiStatic |
+| `particleVelocity` | quasiStatic, mfQuasiStatic |
+| `particleAcceleration` | explicit, contact, routeS, quasiStatic, mfQuasiStatic |
+| `UniformExcitation` | explicit, contact, routeS, mfImplicit, mfQuasiStatic |
+| `MultipleSupport` | explicit, contact, routeS, mfImplicit, mfQuasiStatic |
+| `wall` | mfImplicit, mfQuasiStatic |
+| `gridvel:empty` | all seven |
+| `damping` | mfImplicit, mfQuasiStatic |
+| `rayleigh:alphaM` | explicit, contact, routeS, quasiStatic, mfQuasiStatic |
+| `rayleigh:betaK` | explicit, contact, routeS, quasiStatic |
+| `flip` | quasiStatic, mfQuasiStatic |
+| `safety` | implicit, quasiStatic, mfImplicit, mfQuasiStatic |
+| `emptyNodes` | explicit, contact, routeS |
+| `cut` | explicit, contact, routeS |
+| `tagBase` | explicit, contact, routeS, mfImplicit, mfQuasiStatic |
+| `solver` | explicit, contact, routeS |
+| `solver:newmark` | explicit, contact, routeS, quasiStatic, mfQuasiStatic |
+| `solver:openmp` | all seven |
+| `solver:direct` | all seven |
+| `pfix` | explicit, quasiStatic, mfImplicit, mfQuasiStatic |
+| `porePressure` | explicit, contact, quasiStatic, mfImplicit, mfQuasiStatic |
+| `particlePressure` | explicit, contact, quasiStatic, mfImplicit, mfQuasiStatic |
+| `pressureBlend` | explicit, contact, quasiStatic, mfImplicit, mfQuasiStatic |
+| `pressureCutoff` | explicit, contact, quasiStatic, mfImplicit, mfQuasiStatic |
+
+**A1, `warns` (9 cells).** No warning: `contact` in explicit, contact; `gridvel:massless` in all seven.
+
+**A1, a setting given between two steps (6).** Accepted:
+`rayleigh:alphaM-explicit`, `cut-contact`, `emptyNodes-routeS`, `UniformExcitation-explicit`, `wall-mfImplicit`, `damping-mfQuasiStatic`.
+
+**A3 (98 of the 140 cases).** One extra token, a number and a word, is accepted after:
+`particles-file`, `shift`, `velocity-uniform`, `velocity-sine-x-x`, `stress-uniform`, `stress-geostatic`, `stage`,
+`gravity`, `timeSeries`, `pforce-box`, `traction-q-ymax`, `plate-ymax`, `fix-ymin-xy`, `wall-ymax`,
+`gridvel-g-box-affine-ref`, `gridvel-a-setAffine`, `condForce-a`, `damping-local`, `rayleigh`, `flip`, `massCutoff`,
+`safety`, `antiLocking-fbar`, `kinematics-small`, `emptyNodes-exclude`, `emptyNodes-ghost`, `cut`, `tagBase`,
+`mode-implicit-matrixFree`, `pfix-ymax`, `porePressure-uniform`, `pressureBlend`, `pressureCutoff`, `units-m-N-s`,
+`units-m-kN-s-system-kN_m_s`, `output-close`, `analyze-contact`, `analyze-implicit`, `analyze-mfImplicit`, `reset`,
+`info-numParticles`, `info-summary`, `info-twoPhase`, `criticalTimeStep-drainedPencil`, `particleData-x`,
+`debug-activeNodes`, `debug-threads`, `debug-contact-rows`, `debug-reseed-default`.
+
+**A3, the slips of R1.** `test_a3_fix_shows_the_joined_form`, `test_a3_the_slips_of_the_review` (4) and
+`test_a3_classic_tcl`: all six Tcl slips return without an error.
+
+**A4 (20).**
+
+- `test_a4_an_overhang_warns_with_its_share`: `body-h/4-explicit`, `body-h/4-quasiStatic`, `grid-h/4-explicit`,
+  `grid-h/4-quasiStatic`, `body-2h-explicit`, `body-2h-quasiStatic`, `grid-2h-explicit`, `grid-2h-quasiStatic`
+- `test_a4_an_overhang_that_loses_the_load_is_refused`: `explicit`, `quasiStatic`
+- `test_a4_a_gap_of_half_a_cell_warns`: `traction-explicit`, `traction-quasiStatic`, `plate-explicit`,
+  `plate-quasiStatic`
+- `test_a4_a_gap_with_no_active_node_is_refused`: `traction-explicit`, `traction-quasiStatic`, `plate-explicit`,
+  `plate-quasiStatic`
+  (`plate-quasiStatic` fails today after four cuts, without naming the plate)
+- `test_a4_a_drained_face_away_from_the_surface`: `half-a-cell-routeS`, `half-a-cell-implicit`
+
+**R5 (14).**
+
+- `test_r5_a_body_with_no_particle_is_refused`: `velocity-uniform`, `velocity-sine`, `stress-uniform`,
+  `stress-geostatic`, `shift-0.1`, `porePressure-uniform`, `pforce-box`
+- `test_r5_two_phase_on_a_body_with_no_particle_is_refused_at_analyze`: `explicit`, `contact`, `routeS`, `implicit`,
+  `quasiStatic`, `mfImplicit`, `mfQuasiStatic`
+
+**R6 (7).**
+
+- `test_r6_a_clipped_body_warns`: `side`, `floor`, `outside`, `disc`
+- `test_r6_a_clipped_body_warns_in_3d`
+- `test_r6_seeding_twice_on_the_same_place_warns`: `all`, `part`

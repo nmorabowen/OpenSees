@@ -1,0 +1,1027 @@
+"""WP-317 (program #1075): every `mpm` setting is honoured or refused.
+
+Written from the brief (Ladruno_implementation/317_mpm_refuse_or_honour.md), the user guide and
+the behaviour of the build before this WP; never from the new C++.
+
+* A1 -- tests/mpm_admission_matrix.txt, every cell. `honours`: the answer moves by more than 1e-6
+  (relative) from the same deck without the setting. `refuses`: the command or `mpm analyze`
+  fails, the message names the setting, and no particle changes by one bit. `warns`: the run goes
+  on, with one WARNING per epoch that names the setting.
+* A2 -- a sub-command in the source that the matrix does not list fails here.
+* A3 -- one extra trailing token on any sub-command is refused, and changes nothing. The cases
+  of the brief's R1 also run in classic Tcl.
+* A4 -- the load checks of `mpm traction`, `mpm plate` (R7) and `mpm pfix` (R8).
+* R4, R5, R6 -- the parts of the brief that no lettered gate covers.
+
+All decks are 2D, h = 0.25, tens of particles, a few steps.
+"""
+from __future__ import annotations
+
+import math
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Optional
+
+import pytest
+
+TESTS = Path(__file__).resolve().parent
+REPO = TESTS.parent
+sys.path.insert(0, str(TESTS))
+import ladruno_mpm_harness as H  # noqa: E402
+
+pytestmark = pytest.mark.zone_a
+
+MATRIX = TESTS / "mpm_admission_matrix.txt"
+COMMANDS = REPO / "SRC" / "domain" / "pattern" / "ladrunoMPM" / "OPS_LadrunoMPM.cpp"
+PARTICLE_SET = TESTS / "data" / "mpm" / "particle_set_v1.h5"
+
+EFFECT = 1.0e-6                       # A1: what counts as "the answer differs"
+EXPLICIT = ("explicit", "contact", "routeS")
+STATIC = ("quasiStatic", "mfQuasiStatic")
+MATRIX_FREE = ("mfImplicit", "mfQuasiStatic")
+IMPLICIT = ("implicit", "mfImplicit")
+
+
+# --------------------------------------------------------------------------- #
+#  The matrix file                                                            #
+# --------------------------------------------------------------------------- #
+
+def read_matrix(path=MATRIX):
+    m = {"drivers": [], "set": {}, "says": {}, "other": {}, "choice": {}}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        t = raw.split()
+        if not t or t[0].startswith("#"):
+            continue
+        if t[0] == "drivers":
+            m["drivers"] = t[1:]
+        elif t[0] == "says":
+            m["says"][t[1]] = t[2]
+        elif t[0] in ("set", "other", "choice"):
+            assert t[1] not in m[t[0]], f"{t[0]} {t[1]} is given twice"
+            m[t[0]][t[1]] = t[2:] if t[0] != "other" else " ".join(t[2:])
+        else:
+            raise ValueError(f"{path.name}: unknown line '{raw}'")
+    return m
+
+
+M = read_matrix()
+DRIVERS = M["drivers"]
+
+
+def _sub(row):
+    return row.split(":")[0]
+
+
+def _word(row):
+    """The regex a message about this row must match: the setting's name, not a sentence."""
+    return M["says"].get(row, r"\b%s\b" % re.escape(_sub(row)))
+
+
+# --------------------------------------------------------------------------- #
+#  The decks                                                                  #
+# --------------------------------------------------------------------------- #
+
+E, NU, RHO, HC = 2.0e6, 0.25, 1700.0, 0.25
+TWO_PHASE = ("-Kf", 2.2e7, "-poro", 0.4, "-rhoF", 1000.0, "-perm", 1.0e-6, 1.0e-6)
+STEP = {"explicit": (20, 2.0e-3), "contact": (20, 2.0e-3), "routeS": (20, 1.0e-3),
+        "implicit": (3, 0.01), "mfImplicit": (3, 0.01),
+        "quasiStatic": (2, 0.25), "mfQuasiStatic": (2, 0.25)}
+STATE = ("x", "v", "sig", "sigHat", "F", "V", "p")
+
+
+def _ops():
+    try:
+        from _testbed import ops
+    except Exception as exc:  # pragma: no cover - environment
+        pytest.skip(f"opensees module not importable: {exc}")
+    if not hasattr(ops, "mpm"):
+        pytest.skip("this opensees build has no `mpm` command")
+    return ops
+
+
+def _l(v):
+    return [float(x) for x in v] if isinstance(v, (list, tuple)) else [float(v)]
+
+
+def _model(ops, cells=(8, 4), basis="gimp"):
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.nDMaterial("ElasticIsotropic", 1, E, NU)
+    ops.nDMaterial("DruckerPrager", 2, E / (3 * (1 - 2 * NU)), E / (2 * (1 + NU)), 2.0e3, 0.2,
+                   0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, RHO)
+    ops.timeSeries("Linear", 7)
+    ops.timeSeries("Constant", 8)
+    ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", HC, "-cells", *cells, "-basis", basis)
+
+
+def _mode(ops, drv):
+    if drv in EXPLICIT:
+        return
+    ops.mpm("mode", "quasiStatic" if drv in STATIC else "implicit",
+            *(["-matrixFree"] if drv in MATRIX_FREE else []))
+
+
+def _build(ops, drv, two=False, stack=False, floor=True, mat=1, basis="gimp"):
+    """A 1 m x 1 m block on the floor, its top on the grid's top face, under inclined gravity.
+    `contact`, or `stack`: two blocks, one on the other (only `contact` gets the row)."""
+    _model(ops, basis=basis)
+    _mode(ops, drv)
+    opt = ("-ppc", 2, "-mat", mat, "-rho", RHO)
+    if drv == "contact" or stack:
+        ops.mpm("body", 1, "box", 0.0, 0.0, 1.0, 0.5, *opt)
+        ops.mpm("body", 2, "box", 0.25, 0.5, 0.75, 1.0, *opt)
+        if not stack:
+            ops.mpm("contact", 1, 2, "-mu", 0.3)
+    else:
+        ops.mpm("body", 1, "box", 0.0, 0.0, 1.0, 1.0, *opt)
+    if drv == "routeS" or two:
+        ops.mpm("twoPhase", 1, *TWO_PHASE)
+    if floor:
+        ops.mpm("fix", "ymin", "xy")
+    ops.mpm("fix", "xmin", "x")
+    ops.mpm("gravity", 2.0, -9.81)
+    if drv in STATIC:
+        ops.mpm("timeSeries", 7)
+
+
+def _analysis(ops, drv):
+    """The user's analysis, for the drivers that take one (matrix-free reads Newmark's numbers)."""
+    if drv in EXPLICIT or drv == "mfQuasiStatic":
+        return
+    ops.constraints("Transformation")
+    ops.numberer("RCM")
+    ops.system("UmfPack")
+    ops.test("NormUnbalance", 1.0e-6, 40)
+    ops.algorithm("Newton")
+    if drv == "quasiStatic":
+        ops.integrator("LoadControl", STEP[drv][1])
+        ops.analysis("Static")
+    else:
+        ops.integrator("Newmark", 0.5, 0.25)
+        ops.analysis("Transient")
+
+
+def _state(ops):
+    s = {f: _l(ops.mpm("particleData", f)) for f in STATE}
+    s["time"] = [ops.getTime()]
+    return s
+
+
+def _answer(ops, drv, two):
+    """What the driver solves for. The velocity of a static run and the pore pressure of a dry
+    one are only carried along, so a change there is not an effect."""
+    f = ["x", "sig"] + (["v"] if drv not in STATIC else []) + (["p"] if two else [])
+    return {k: _l(ops.mpm("particleData", k)) for k in f}
+
+
+def _change(a, b):
+    """The largest relative change over the fields, on the particles both runs have."""
+    worst = 0.0
+    for k in a:
+        scale = max(map(abs, a[k]), default=0.0)
+        if bool(a[k]) != bool(b[k]):
+            return math.inf
+        d = max((abs(x - y) for x, y in zip(a[k], b[k])), default=0.0)
+        if d > 0.0:
+            worst = max(worst, d / scale if scale > 0.0 else math.inf)
+    return worst
+
+
+# --------------------------------------------------------------------------- #
+#  Messages                                                                   #
+# --------------------------------------------------------------------------- #
+
+def _messages(text, kind=None):
+    """opserr split at each WARNING / ERROR, so a message may span lines."""
+    parts = re.split(r"(?=\b(?:WARNING|ERROR)\b)", text)
+    return [p for p in parts if re.match(kind or "WARNING|ERROR", p)]
+
+
+def _named(text, word, kind=None):
+    return [m for m in _messages(text, kind) if re.search(word, m)]
+
+
+def _numbers(text):
+    return [float(x) for x in
+            re.findall(r"(?<![\w.])[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?(?!(?!h\b)[\w.]*\w)", text)]
+
+
+def _has_number(text, *wanted, rel=0.05):
+    """One of `wanted` appears, as it is or in percent."""
+    return any(abs(n - s * w) <= rel * abs(s * w)
+               for n in _numbers(text) for w in wanted for s in (1.0, 100.0))
+
+
+def _try(f):
+    """(error or None, everything the engine printed)."""
+    with H._StderrCapture() as cap:
+        try:
+            f()
+            err = None
+        except Exception as exc:
+            err = str(exc) or "error"
+    return err, cap.text
+
+
+def _refused(ops, f, word):
+    """f() fails, its message names `word`, and no particle moved. Returns the message."""
+    before = _state(ops)
+    err, text = _try(f)
+    assert err is not None, "accepted; expected a refusal that names %s" % word
+    assert _state(ops) == before, "the refusal changed the particles"
+    assert _named(text, word), "the message does not name %s:\n%s" % (word, text)
+    return text
+
+
+# --------------------------------------------------------------------------- #
+#  A1: one recipe per row                                                     #
+# --------------------------------------------------------------------------- #
+
+def _n(ops):
+    return int(ops.mpm("info", "numParticles"))
+
+
+def _critical(ops, drv):
+    return _l(ops.mpm("criticalTimeStep", *(["drainedPencil"] if drv == "routeS" else [])))[0]
+
+
+@dataclass
+class Recipe:
+    """How a row is run. `give` is the setting; the other parts are in both runs."""
+    give: Callable
+    deck: dict = field(default_factory=dict)            # _build's options
+    both: Optional[Callable] = None                     # before the setting, in both runs
+    two_phase: bool = False                             # needs pore pressure (routeS, implicit)
+    observe: Optional[Callable] = None                  # an effect that is not on the particles
+    step: Optional[Callable] = None                     # (n, dt) when STEP does not show it
+    plain_may_fail: bool = False                        # the run without the setting is refused
+    query: bool = False                                 # the setting is a query after the step
+    also: str = ""                                      # a warning must contain this too
+    effect: bool = False                                # a `warns` row that must still act
+
+
+def _mpm(*args):
+    return lambda ops, drv: ops.mpm(*args)
+
+
+def _info(name):
+    return lambda ops: {name: _l(ops.mpm("info", name))}
+
+
+def _summary(ops):
+    return {"summary": _l(ops.mpm("info", "summary"))}
+
+
+def _make_the_first_step_fail(ops, drv):
+    """The assembled drivers have a hook for it. Matrix-free: a lid that crushes the top cells in
+    one step, and does not in two."""
+    if drv in MATRIX_FREE:
+        ops.mpm("gridvel", "lid", "box", -0.1, 0.99, 1.1, 1.01, "v", "free", -0.28 / STEP[drv][1])
+    elif drv not in EXPLICIT:
+        ops.mpm("debug", "failAttempt", 1, 1)
+
+
+def _step_above_the_default_limit(ops, drv):
+    return (3, 0.6 * _critical(ops, drv)) if drv in EXPLICIT else STEP[drv]
+
+
+SOLVER = ("solver", "matrixFree")
+RECIPES = {
+    "grid": Recipe(None),                                # test_a1_matrix changes the basis
+    "body": Recipe(_mpm("body", 5, "box", 1.5, 0.0, 2.0, 0.5, "-ppc", 2, "-mat", 1, "-rho", RHO),
+                   observe=_summary),
+    "particle": Recipe(_mpm("particle", 900, 2, 1, RHO, 0.015625, "-x", 1.0625, 0.0625,
+                            "-lp", 0.0625, 0.0625), observe=_summary),
+    "shift": Recipe(_mpm("shift", 1, 0.05, 0.0)),
+    "velocity": Recipe(_mpm("velocity", 1, "uniform", 0.1, 0.0)),
+    "particleVelocity": Recipe(
+        lambda ops, drv: ops.mpm("particleVelocity", *([0.1, 0.0] * _n(ops)))),
+    "particleAcceleration": Recipe(
+        lambda ops, drv: ops.mpm("particleAcceleration", *([1.0, 0.0] * _n(ops)))),
+    "stress": Recipe(_mpm("stress", 1, "uniform", -1.0e3, -2.0e3, 0.0)),
+    "stage": Recipe(_mpm("stage", 2, 0), deck={"mat": 2}),
+    "gravity": Recipe(_mpm("gravity", 2.0, -5.0)),
+    "timeSeries": Recipe(
+        lambda ops, drv: ops.mpm("timeSeries", 8 if drv in STATIC else 7)),
+    "particleBodyForce": Recipe(
+        lambda ops, drv: ops.mpm("particleBodyForce", *([1.0, 0.0] * _n(ops)))),
+    "pforce": Recipe(_mpm("pforce", 1, "box", 0.0, 0.0, 1.0, 1.0, 10.0, 0.0)),
+    "traction": Recipe(_mpm("traction", "q", "ymax", 0.0, 0.9, 1.0, 1.1, 0.0, -500.0)),
+    "plate": Recipe(_mpm("plate", "ymax", 500.0)),
+    "UniformExcitation": Recipe(
+        lambda ops, drv: ops.pattern("UniformExcitation", 9, 1, "-accel", 8)),
+    "MultipleSupport": Recipe(lambda ops, drv: ops.pattern("MultipleSupport", 9)),
+    "fix": Recipe(_mpm("fix", "ymax", "x")),
+    "wall": Recipe(_mpm("wall", "ymin", 0.3), deck={"floor": False}),
+    "contact": Recipe(_mpm("contact", 1, 2, "-mu", 0.3), deck={"stack": True}, also="#1330",
+                      effect=True),
+    "gridvel": Recipe(_mpm("gridvel", "lid", "box", -0.1, 0.99, 1.1, 1.01, "v", "free", -0.05)),
+    # between two rows of nodes, and over nodes 0.5 m away from every body
+    "gridvel:empty": Recipe(_mpm("gridvel", "lid", "box", -0.1, 0.90, 1.1, 0.95, "v", "free", -0.05)),
+    "gridvel:massless": Recipe(_mpm("gridvel", "far", "box", 1.7, 0.3, 2.1, 0.7, "v", 0.0, -0.05)),
+    "condForce": Recipe(
+        lambda ops, drv: _l(ops.mpm("condForce", "base")), query=True,
+        both=_mpm("gridvel", "base", "box", -0.1, -0.1, 1.1, 0.1, "v", 0.0, 0.0)),
+    "damping": Recipe(_mpm("damping", "local", 0.3)),
+    "rayleigh:alphaM": Recipe(_mpm("rayleigh", 5.0, 0.0)),
+    "rayleigh:betaK": Recipe(_mpm("rayleigh", 0.0, 1.0e-3)),
+    "flip": Recipe(_mpm("flip", 0.5)),
+    "massCutoff": Recipe(_mpm("massCutoff", 1.2)),       # drops the corner nodes
+    "safety": Recipe(_mpm("safety", 0.65), step=_step_above_the_default_limit, plain_may_fail=True),
+    "antiLocking": Recipe(_mpm("antiLocking", "fbar")),
+    "kinematics": Recipe(_mpm("kinematics", "small")),
+    "emptyNodes": Recipe(_mpm("emptyNodes", "exclude")),
+    "cut": Recipe(_mpm("cut", 4.0, 3), both=_make_the_first_step_fail, observe=_info("dtHistory"),
+                  step=lambda ops, drv: STEP[drv] if drv in EXPLICIT else (1, STEP[drv][1])),
+    "tagBase": Recipe(_mpm("tagBase", 500, 900), observe=_info("gridNodeTags")),
+    "solver": Recipe(_mpm(*SOLVER, "-tol", 1.0e-2)),
+    "solver:newmark": Recipe(_mpm(*SOLVER, "-newmark", 0.6, 0.3025)),
+    "solver:openmp": Recipe(_mpm(*SOLVER, "-openmp", 1)),
+    "solver:direct": Recipe(_mpm("solver", "direct", "-tol", 1.0e-2)),
+    "twoPhase": Recipe(_mpm("twoPhase", 1, *TWO_PHASE[:-2], 1.0e-5, 1.0e-5)),
+    "pfix": Recipe(_mpm("pfix", "ymax", 0.0), two_phase=True),
+    "porePressure": Recipe(_mpm("porePressure", 1, "uniform", 500.0), two_phase=True),
+    "particlePressure": Recipe(
+        lambda ops, drv: ops.mpm("particlePressure", *[100.0 + k for k in range(_n(ops))]),
+        two_phase=True),
+    "pressureBlend": Recipe(_mpm("pressureBlend", 0.5), two_phase=True),
+    "pressureCutoff": Recipe(_mpm("pressureCutoff", 1.2), two_phase=True),
+}
+
+
+def _prepare(ops, drv, rec, **deck):
+    two = rec.two_phase and drv in ("routeS", "implicit")
+    _build(ops, drv, two=two and drv == "implicit", **{**rec.deck, **deck})
+    if rec.both:
+        rec.both(ops, drv)
+    n, dt = rec.step(ops, drv) if rec.step else STEP[drv]
+    return two or drv == "routeS", n, dt
+
+
+def _run(ops, drv, rec, give, **deck):
+    """One run, with the setting or without it: its answer, and whether `mpm analyze` failed."""
+    two, n, dt = _prepare(ops, drv, rec, **deck)
+    if give:
+        rec.give(ops, drv)
+    _analysis(ops, drv)
+    err, text = _try(lambda: ops.mpm("analyze", n, dt))
+    out = _answer(ops, drv, two)
+    if rec.observe:
+        out.update(rec.observe(ops))
+    return out, err and text
+
+
+def _cells():
+    for row, cells in M["set"].items():
+        for drv, want in zip(DRIVERS, cells):
+            yield pytest.param(row, drv, want, id=f"{row}-{drv}-{want}")
+
+
+@pytest.mark.parametrize("row,drv,want", list(_cells()))
+def test_a1_matrix(row, drv, want):
+    """A1: the cell says what the engine does."""
+    ops = _ops()
+    rec, word = RECIPES[row], _word(row)
+    if rec.query:
+        _, n, dt = _prepare(ops, drv, rec)
+        _analysis(ops, drv)
+        ops.mpm("analyze", n, dt)
+        if want == "refuses":
+            _refused(ops, lambda: rec.give(ops, drv), word)
+        else:
+            assert max(map(abs, rec.give(ops, drv))) > 0.0
+    elif want == "honours":
+        plain, err = _run(ops, drv, rec, False)
+        assert rec.plain_may_fail or err is None, err
+        if row == "grid":
+            changed, err = _run(ops, drv, rec, False, basis="linear")
+        else:
+            changed, err = _run(ops, drv, rec, True)
+        assert err is None, err
+        assert _change(plain, changed) > EFFECT, "accepted, and the answer did not change"
+    elif want == "refuses":
+        _, n, dt = _prepare(ops, drv, rec)
+
+        def give_and_run():
+            rec.give(ops, drv)
+            _analysis(ops, drv)
+            given.update(_state(ops))                    # a setting may write the initial state
+            ops.mpm("analyze", n, dt)
+
+        given = {}
+        before = _state(ops)
+        err, text = _try(give_and_run)
+        assert err is not None, "accepted, and does nothing in this driver"
+        assert _state(ops) == (given or before), "the refusal changed the particles"
+        assert _named(text, word), "the message does not name %s:\n%s" % (word, text)
+    else:
+        assert want == "warns", want
+        _, n, dt = _prepare(ops, drv, rec)
+        rec.give(ops, drv)
+        _analysis(ops, drv)
+
+        def warnings(calls):
+            err, text = _try(lambda: [ops.mpm("analyze", n, dt) for _ in range(calls)])
+            assert err is None, text
+            return [m for m in _named(text, word, "WARNING") if rec.also in m]
+
+        start = _state(ops)["x"]
+        assert len(warnings(3)) == 1, "one WARNING per epoch, not one per step"
+        assert _state(ops)["x"] != start
+        ops.mpm("reset")
+        ops.setTime(0.0)
+        assert len(warnings(1)) == 1, "a new epoch warns again"
+        if rec.effect:
+            plain, _ = _run(ops, drv, rec, False)
+            changed, _ = _run(ops, drv, rec, True)
+            assert _change(plain, changed) > EFFECT
+    ops.wipe()
+
+
+DEFAULTS = [("rayleigh", 0.0, 0.0), ("emptyNodes", "renormalize"), ("cut", 2.0, 4),
+            ("damping", "local", 0.0), ("flip", 1.0), ("safety", 0.5), ("antiLocking", "off"),
+            ("kinematics", "hypo"), ("pressureBlend", 1.0), ("pressureCutoff", 5.0e-2),
+            ("velocity", 1, "uniform", 0.0, 0.0), ("porePressure", 1, "uniform", 0.0)]
+
+
+@pytest.mark.parametrize("drv", DRIVERS)
+def test_a1_a_default_value_is_not_a_setting(drv):
+    """R3: a value equal to the default is accepted in every driver, bit for bit."""
+    ops = _ops()
+    out = []
+    for given in (False, True):
+        _build(ops, drv)
+        if given:
+            for c in DEFAULTS:
+                ops.mpm(*c)
+            if drv not in MATRIX_FREE:
+                ops.mpm("solver", "direct")
+        _analysis(ops, drv)
+        ops.mpm("analyze", *STEP[drv])
+        out.append(_state(ops))
+    assert out[0] == out[1]
+    ops.wipe()
+
+
+@pytest.mark.parametrize("row,drv", [("rayleigh:alphaM", "explicit"), ("cut", "contact"),
+                                     ("emptyNodes", "routeS"), ("UniformExcitation", "explicit"),
+                                     ("wall", "mfImplicit"), ("damping", "mfQuasiStatic")])
+def test_a1_a_setting_given_between_steps_is_refused(row, drv):
+    """R2, R3: the check is at every `mpm analyze`, not only at the first."""
+    ops = _ops()
+    _build(ops, drv)
+    _analysis(ops, drv)
+    n, dt = STEP[drv]
+    ops.mpm("analyze", 1, dt)
+
+    def give_and_run():
+        RECIPES[row].give(ops, drv)
+        ops.mpm("analyze", 1, dt)
+    _refused(ops, give_and_run, _word(row))
+    ops.wipe()
+
+
+# --------------------------------------------------------------------------- #
+#  A2: the matrix is complete                                                 #
+# --------------------------------------------------------------------------- #
+
+def _source_subcommands():
+    """The sub-commands of `mpm`, from its command file: the usage line `<grid|body|...> ...`
+    and every `sub == "name"` test."""
+    src = COMMANDS.read_text(encoding="utf-8", errors="replace")
+    names = set(re.findall(r'\bsub\s*==\s*"(\w+)"', src))
+    joined = re.sub(r'"\s*\n\s*"', "", src)              # adjacent string literals
+    for usage in re.findall(r"<(grid\|[\w|]+)>", joined):
+        names |= set(usage.split("|"))
+    return names
+
+
+def test_a2_every_subcommand_is_in_the_matrix():
+    """A2: a sub-command added to the source needs a row (or an `other` line) in the matrix."""
+    if not COMMANDS.exists():
+        pytest.skip("no source tree beside the tests")
+    source = _source_subcommands()
+    assert len(source) >= 40 and {"gravity", "twoPhase", "analyze"} <= source, \
+        "the sub-command list can no longer be read from the source: %s" % sorted(source)
+    listed = {_sub(r) for r in M["set"] if not r[0].isupper()} | set(M["other"])
+    assert sorted(source - listed) == [], "not in the matrix"
+    assert sorted(listed - source) == [], "in the matrix, not in the source"
+    assert not {_sub(r) for r in M["set"]} & set(M["other"])
+
+
+def test_a2_the_matrix_is_well_formed():
+    """Seven verdicts per row, one recipe per row, and no line about a row that is not there."""
+    assert len(DRIVERS) == 7 == len(set(DRIVERS)) and set(DRIVERS) == set(STEP)
+    for row, cells in M["set"].items():
+        assert len(cells) == 7 and set(cells) <= {"honours", "refuses", "warns"}, row
+    assert set(M["set"]) == set(RECIPES)
+    assert set(M["says"]) <= set(M["set"])
+    for row, drivers in M["choice"].items():
+        for d in drivers:
+            assert M["set"][row][DRIVERS.index(d)] == "refuses", (row, d)
+
+
+# --------------------------------------------------------------------------- #
+#  A3: arguments                                                              #
+# --------------------------------------------------------------------------- #
+
+_BOX = ("box", -0.1, 0.9, 1.1, 1.1)
+_AFFINE = (0.0, 0.0, 0.0, -0.05)
+# (sub-command and its valid arguments, the driver it is given to). `_FILE` is a new path.
+_FILE = object()
+FORMS = [
+    (("grid", 1, "-origin", 0.0, 0.0, "-h", HC, "-cells", 8, 4), None),
+    (("body", 5, "box", 1.5, 0.0, 2.0, 0.5, "-ppc", 2, "-mat", 1, "-rho", RHO), "contact"),
+    (("particles", "-file", str(PARTICLE_SET)), "set"),
+    (("particle", 900, 2, 1, RHO, 0.015625, "-x", 1.0625, 0.0625, "-lp", 0.0625, 0.0625), "contact"),
+    (("shift", 1, 0.05, 0.0), "contact"),
+    (("velocity", 1, "uniform", 0.1, 0.0), "contact"),
+    (("velocity", 1, "sine", "x", "x", 0.1, 1.5, 0.0), "contact"),
+    (("particleVelocity",) + (0.1, 0.0) * 48, "contact"),
+    (("particleAcceleration",) + (0.1, 0.0) * 64, "implicit"),
+    (("particleBodyForce",) + (0.1, 0.0) * 48, "contact"),
+    (("particleBodyForce", "-clear"), "contact"),
+    (("stress", 1, "uniform", -1.0e3, -2.0e3, 0.0), "contact"),
+    (("stress", 1, "geostatic", 0.5, RHO, 9.81, 0.5), "contact"),
+    (("stage", 2, 1), "stage"),
+    (("gravity", 0.0, -9.81), "contact"),
+    (("timeSeries", 7), "contact"),
+    (("pforce", 1, "box", 0.0, 0.0, 1.0, 1.0, 10.0, 0.0), "implicit"),
+    (("traction", "q", "ymax", 0.0, 0.9, 1.0, 1.1, 0.0, -500.0), "implicit"),
+    (("plate", "ymax", 500.0), "implicit"),
+    (("fix", "ymin", "xy"), "contact"),
+    (("wall", "ymax", 0.3), "contact"),
+    (("contact", 1, 2, "-mu", 0.3), "contact"),
+    (("contact", "-clear"), "contact"),
+    (("gridvel", "g", *_BOX, "v", "free", -0.05), "contact"),
+    (("gridvel", "g", *_BOX, "v", "free", -0.05, "start", 0.0, "track", "y"), "contact"),
+    (("gridvel", "g", *_BOX, "affine", *_AFFINE), "contact"),
+    (("gridvel", "g", *_BOX, "affine", *_AFFINE, "ref", 0.0, 1.0), "contact"),
+    (("gridvel", "a", "setAffine", *_AFFINE), "contact"),
+    (("condForce", "a"), "implicit"),
+    (("damping", "local", 0.3), "contact"),
+    (("rayleigh", 5.0, 1.0e-3), "implicit"),
+    (("flip", 0.5), "contact"),
+    (("massCutoff", 1.0e-6), "contact"),
+    (("safety", 0.4), "contact"),
+    (("antiLocking", "fbar"), "contact"),
+    (("kinematics", "small"), "contact"),
+    (("emptyNodes", "exclude"), "implicit"),
+    (("emptyNodes", "ghost", 1.0e-3), "implicit"),
+    (("cut", 4.0, 3), "implicit"),
+    (("tagBase", 500, 900), "implicit"),
+    (("mode", "explicit"), "contact"),
+    (("mode", "implicit", "-matrixFree"), "implicit"),
+    (("solver", "matrixFree"), "implicit"),
+    (("solver", "matrixFree", "-tol", 1.0e-8), "implicit"),
+    (("twoPhase", 1, *TWO_PHASE), "implicit"),
+    (("pfix", "ymax", 0.0), "routeS"),
+    (("porePressure", 1, "uniform", 500.0), "routeS"),
+    (("particlePressure",) + (100.0,) * 64, "routeS"),
+    (("pressureBlend", 0.5), "routeS"),
+    (("pressureCutoff", 0.1), "routeS"),
+    (("units", "m", "N", "s"), "contact"),
+    (("units", "m", "kN", "s", "-system", "kN_m_s"), "contact"),
+    (("output", _FILE), "contact"),
+    (("output", _FILE, "-every", 2), "contact"),
+    (("output", "-close"), "contact"),
+    (("analyze", 2, 1.0e-3), "contact"),
+    (("analyze", 1, 0.01), "implicit"),
+    (("analyze", 1, 0.01), "mfImplicit"),
+    (("reset",), "contact"),
+    (("info", "numParticles"), "contact"),
+    (("info", "summary"), "contact"),
+    (("info", "twoPhase", 1), "routeS"),
+    (("criticalTimeStep",), "contact"),
+    (("criticalTimeStep", "drainedPencil"), "routeS"),
+    (("particleData", "x"), "contact"),
+    (("debug", "activeNodes"), "contact"),
+    (("debug", "threads"), "contact"),
+    (("debug", "contact", "rows"), "contact"),
+    (("debug", "reseed", "default"), "implicit"),
+    (("debug", "shape1d", 0.25, 0.0625, 0.1), "contact"),
+]
+# `mpm particleResponse <args..>` hands every token to the material, so nothing is left over.
+NO_FORM = {"particleResponse"}
+
+
+def _form_id(f):
+    words = [str(a) for a in f[0] if isinstance(a, str) and len(a) < 20]
+    return "-".join([w.strip("-") for w in words] + [f[1]] * (f[0][0] == "analyze"))
+
+
+def _form_deck(ops, drv):
+    """The model that the form is given to, ready for `mpm analyze`."""
+    if drv is None:                                      # `mpm grid`: no host yet
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        return
+    if drv == "set":                                     # the grid and materials of the file
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        for t in (1, 2):
+            ops.nDMaterial("ElasticIsotropic", t, 2.0e5, 0.3)
+        ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.5, "-cells", 4, 4)
+        return
+    _build(ops, "explicit" if drv == "stage" else drv, mat=2 if drv == "stage" else 1)
+    ops.mpm("gridvel", "a", "box", -0.1, -0.1, 1.1, 0.1, "affine", 0.0, 0.0, 0.0, 0.0)
+    _analysis(ops, drv if drv != "stage" else "explicit")
+
+
+_UNTOUCHED = {}                                          # the decks' own answers
+
+
+def _three_steps(ops, drv):
+    ops.mpm("analyze", 3, STEP.get(drv, STEP["explicit"])[1])
+    return _state(ops)
+
+
+@pytest.mark.parametrize("extra", [7.0, "stray"], ids=["number", "word"])
+@pytest.mark.parametrize("form", FORMS, ids=_form_id)
+def test_a3_an_extra_token_is_refused(form, extra, tmp_path):
+    """A3: the form with one more token fails and names the sub-command. It changes nothing: the
+    next steps are those of a deck that never saw it. The form as documented is accepted."""
+    ops = _ops()
+    args, drv = form
+    if args[0] == "particles":
+        pytest.importorskip("h5py")
+    args = [str(tmp_path / "p.ladruno") if a is _FILE else a for a in args]
+    _form_deck(ops, drv)
+    call = lambda *more: ops.mpm(*args, *more)           # noqa: E731
+    if drv is None:
+        err, text = _try(lambda: call(extra))
+        assert err is not None and _named(text, r"\bgrid\b"), text
+    else:
+        _refused(ops, lambda: call(extra), r"\b%s\b" % args[0])
+        if drv != "set":                                 # that deck has no body yet
+            after = _three_steps(ops, drv)
+            if drv not in _UNTOUCHED:
+                _form_deck(ops, drv)
+                _UNTOUCHED[drv] = _three_steps(ops, drv)
+            assert after == _UNTOUCHED[drv], "refused, and applied all the same"
+        _form_deck(ops, drv)
+    err, text = _try(call)
+    assert err is None, "the documented form is refused after it:\n" + text
+    ops.wipe()
+
+
+def test_a3_every_subcommand_has_a_form():
+    listed = {_sub(r) for r in M["set"] if not r[0].isupper()} | set(M["other"])
+    assert {f[0][0] for f in FORMS} | NO_FORM == listed
+
+
+def test_a3_fix_shows_the_joined_form():
+    """R1: `fix ymin x y`, the stock OpenSees habit, fixed x only. The message shows
+    `fix ymin xy`; the face stays free, bit for bit."""
+    ops = _ops()
+    out = []
+    for slip in (False, True):
+        _build(ops, "explicit", floor=False)
+        if slip:
+            text = _refused(ops, lambda: ops.mpm("fix", "ymin", "x", "y"), r"\bfix\b")
+            assert re.search(r"fix\s+ymin\s+xy\b", text), text
+        ops.mpm("analyze", *STEP["explicit"])
+        out.append(_state(ops))
+    assert out[0] == out[1]
+    ops.wipe()
+
+
+@pytest.mark.parametrize("args,field_", [(("gravity", 0.0, 0.0, -9.81), None),
+                                         (("stress", 1, "uniform", -1.0e3, -2.0e3, -1.5e3, 0.0), "sig"),
+                                         (("fix", "ymin", "y", "ymax", "y"), None),
+                                         (("wall", "xmin", 0.3, "xmax", 0.3), None)],
+                         ids=lambda v: v[0] if isinstance(v, tuple) else None)
+def test_a3_the_slips_of_the_review(args, field_):
+    """R1: a 3D gravity in 2D, sigma_zz given as a third stress, two faces in one command."""
+    ops = _ops()
+    _build(ops, "explicit", floor=False)
+    _refused(ops, lambda: ops.mpm(*args), r"\b%s\b" % args[0])
+    if field_:
+        assert set(_l(ops.mpm("particleData", field_))) == {0.0}
+    ops.wipe()
+
+
+def _tcl_exe():
+    exe = os.environ.get("LADRUNO_TCL_EXE")
+    if exe:
+        return exe if Path(exe).exists() else None
+    cand = REPO / "dist" / "bin" / ("OpenSees.exe" if os.name == "nt" else "OpenSees")
+    return str(cand) if cand.exists() else None
+
+
+_TCL_FORMS = [                                           # (documented form, the slip)
+    ("fix ymin xy", "fix ymin x y"),
+    ("fix ymin y", "fix ymin y ymax y"),
+    ("wall ymax 0.3", "wall ymax 0.3 xmax 0.3"),
+    ("gravity 0.0 -9.81", "gravity 0.0 0.0 -9.81"),
+    ("stress 1 uniform -1.0e3 -2.0e3 0.0", "stress 1 uniform -1.0e3 -2.0e3 -1.5e3 0.0"),
+    ("stress 1 uniform -1.0e3 -2.0e3 0.0", "stress 1 uniform -1.0e3 -2.0e3 0.0 stray"),
+]
+
+
+def test_a3_classic_tcl(tmp_path):
+    """R1 in classic Tcl: each slip is an error that names the command, the particles keep a zero
+    stress, and the documented form is accepted."""
+    exe = _tcl_exe()
+    if exe is None:
+        pytest.skip("no OpenSees.exe (dist/bin or LADRUNO_TCL_EXE)")
+    lines = ["model basic -ndm 2 -ndf 2", "nDMaterial ElasticIsotropic 1 2.0e6 0.25",
+             "mpm grid 1 -origin 0.0 0.0 -h 0.25 -cells 8 4",
+             "mpm body 1 box 0.0 0.0 1.0 1.0 -ppc 2 -mat 1 -rho 1700.0"]
+    for k, (good, slip) in enumerate(_TCL_FORMS):
+        lines += [f"puts \"SLIP {k}\"",
+                  f"set bad [catch {{mpm {slip}}}]",
+                  "puts END",
+                  "set s 0.0; foreach v [mpm particleData sig] { set s [expr {$s + abs($v)}] }",
+                  f"set ok [catch {{mpm {good}}}]",
+                  f"puts \"ROW {k} $bad $s $ok\"",
+                  "mpm stress 1 uniform 0.0 0.0 0.0"]
+    lines += ["puts DECK-DONE", ""]
+    deck = tmp_path / "a3.tcl"
+    deck.write_text("\n".join(lines), encoding="utf-8")
+    # one stream: `puts` writes to stderr in some builds of OpenSees.exe
+    out = subprocess.run([exe, str(deck)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, errors="replace", timeout=300, cwd=str(tmp_path),
+                         env=dict(os.environ, LADRUNO_OPENSEES_QUIET="1"),
+                         stdin=subprocess.DEVNULL, check=False).stdout
+    assert "DECK-DONE" in out, out[-3000:]
+    rows = [ln.split()[1:] for ln in out.splitlines() if ln.startswith("ROW ")]
+    assert len(rows) == len(_TCL_FORMS)
+    said = re.findall(r"SLIP \d+(.*?)END", out, re.S)
+    wrong = [(slip, row) for (good, slip), row in zip(_TCL_FORMS, rows)
+             if (row[1], float(row[2]), row[3]) != ("1", 0.0, "0")]
+    assert wrong == [], out[-3000:]
+    for (good, slip), text in zip(_TCL_FORMS, said):
+        assert _named(text, r"\b%s\b" % slip.split()[0]), (slip, text)
+    assert re.search(r"fix\s+ymin\s+xy\b", said[0]), said[0]
+
+
+# --------------------------------------------------------------------------- #
+#  A4: loads on the grid face (R7) and drainage at it (R8)                    #
+# --------------------------------------------------------------------------- #
+
+Q = 1000.0
+
+
+def _column(ops, drv, gap=0.0, n=4, empty=4, high=1.0, ppc=2, two=False):
+    """A body n cells wide on the floor, with `empty` cells beside it. Its top is `gap` below the
+    grid's top face. No gravity."""
+    _model(ops, cells=(n + empty, round(high / HC)))
+    _mode(ops, drv)
+    ops.mpm("body", 1, "box", 0.0, 0.0, n * HC, high - gap, "-ppc", ppc, "-mat", 1, "-rho", RHO)
+    if two:
+        ops.mpm("twoPhase", 1, *TWO_PHASE)
+    ops.mpm("fix", "ymin", "xy")
+
+
+def _load(ops, kind, to=1.0):
+    if kind == "traction":
+        ops.mpm("traction", "q", "ymax", 0.0, 0.4, to, 1.1, 0.0, -Q)
+    else:
+        ops.mpm("plate", "ymax", Q)
+
+
+def _step_twice(ops, drv):
+    """Two calls, so a warning per call instead of per epoch shows as two."""
+    _analysis(ops, drv)
+    dt = {"explicit": 1.0e-3, "routeS": 1.0e-3, "implicit": 0.01, "quasiStatic": 0.25}[drv]
+    return _try(lambda: [ops.mpm("analyze", 1, dt) for _ in range(2)])
+
+
+BOTH = ["explicit", "quasiStatic"]                       # "in both modes": F (route S) and A
+KIND = {"traction": r"\btractions?\b", "plate": r"\bplates?\b"}
+
+
+@pytest.mark.parametrize("drv", BOTH)
+@pytest.mark.parametrize("kind", KIND)
+def test_a4_an_exact_box_is_silent(kind, drv):
+    ops = _ops()
+    _column(ops, drv)
+    _load(ops, kind)
+    err, text = _step_twice(ops, drv)
+    assert err is None, text
+    assert _named(text, KIND[kind]) == []
+    ops.wipe()
+
+
+@pytest.mark.parametrize("drv", BOTH)
+@pytest.mark.parametrize("where,n,over", [("body", 4, 0.25), ("grid", 40, 0.25),
+                                          ("body", 240, 2.0), ("grid", 240, 2.0)],
+                         ids=["body-h/4", "grid-h/4", "body-2h", "grid-2h"])
+def test_a4_an_overhang_warns_with_its_share(where, n, over, drv):
+    """R7: the box reaches `over` cells past the edge of the body (`body`: over empty cells;
+    `grid`: the body ends at the grid's edge). The warning gives the share of the load with no
+    particle under it, over / (n + over). The bodies are n cells wide so that more than 99 % of
+    the load still reaches nodes with mass; below that R7 refuses (next test)."""
+    ops = _ops()
+    _column(ops, drv, n=n, empty=4 if where == "body" else 0, high=1.0 if n == 4 else 0.5)
+    _load(ops, "traction", n * HC + over * HC)
+    err, text = _step_twice(ops, drv)
+    assert err is None, text
+    said = _named(text, KIND["traction"], "WARNING")
+    assert len(said) == 1, "one warning per epoch:\n" + text
+    assert _has_number(said[0], over / (n + over)), said[0]
+    ops.wipe()
+
+
+@pytest.mark.parametrize("drv", BOTH)
+def test_a4_an_overhang_that_loses_the_load_is_refused(drv):
+    """R7's 99 % rule: 2 h past a body 4 cells wide, a quarter of the load is on nodes with no
+    mass."""
+    ops = _ops()
+    _column(ops, drv)
+    _load(ops, "traction", 1.0 + 2.0 * HC)
+    _analysis(ops, drv)
+    _refused(ops, lambda: ops.mpm("analyze", 1, STEP[drv][1] / 2), KIND["traction"])
+    ops.wipe()
+
+
+@pytest.mark.parametrize("drv", BOTH)
+@pytest.mark.parametrize("kind", KIND)
+def test_a4_a_gap_of_half_a_cell_warns(kind, drv):
+    ops = _ops()
+    _column(ops, drv, gap=0.5 * HC)
+    _load(ops, kind)
+    err, text = _step_twice(ops, drv)
+    assert err is None, text
+    said = _named(text, KIND[kind], "WARNING")
+    assert len(said) == 1, "one warning per epoch:\n" + text
+    assert _has_number(said[0], 0.5, 0.5 * HC), said[0]
+    ops.wipe()
+
+
+@pytest.mark.parametrize("drv", BOTH)
+@pytest.mark.parametrize("kind", KIND)
+def test_a4_a_gap_below_the_limit_is_silent(kind, drv):
+    """0.2 h, under R7's 0.25 h: the surface is the particles' edge, not their centres."""
+    ops = _ops()
+    _column(ops, drv, gap=0.2 * HC, ppc=5)
+    _load(ops, kind)
+    err, text = _step_twice(ops, drv)
+    assert err is None, text
+    assert _named(text, KIND[kind]) == []
+    ops.wipe()
+
+
+@pytest.mark.parametrize("drv", BOTH)
+@pytest.mark.parametrize("kind", KIND)
+def test_a4_a_gap_with_no_active_node_is_refused(kind, drv):
+    """1.5 h: no node of the face has mass, so the load would reach nothing."""
+    ops = _ops()
+    _column(ops, drv, gap=1.5 * HC)
+    _load(ops, kind)
+    _analysis(ops, drv)
+    _refused(ops, lambda: ops.mpm("analyze", 1, STEP[drv][1] / 2), KIND[kind])
+    ops.wipe()
+
+
+@pytest.mark.parametrize("drv", ["routeS", "implicit"])
+@pytest.mark.parametrize("gap", [0.0, 0.5], ids=["flush", "half-a-cell"])
+def test_a4_a_drained_face_away_from_the_surface(gap, drv):
+    """R8: `mpm pfix` drains at the grid face. Flush: silent. Half a cell away: one warning."""
+    ops = _ops()
+    _column(ops, drv, gap=gap * HC, two=True)
+    ops.mpm("gravity", 0.0, -9.81)
+    ops.mpm("pfix", "ymax", 0.0)
+    err, text = _step_twice(ops, drv)
+    assert err is None, text
+    said = _named(text, r"\bpfix\b", "WARNING")
+    assert len(said) == (1 if gap else 0), text
+    if gap:
+        assert _has_number(said[0], 0.5, 0.5 * HC), said[0]
+    ops.wipe()
+
+
+# --------------------------------------------------------------------------- #
+#  R4, R5, R6                                                                 #
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("drv", DRIVERS)
+@pytest.mark.parametrize("moves", [("start", 0.0), ("start", 0.0, "track", "y"),
+                                   ("profile", 0.0, 0.0, 1.0, "translate", "y")],
+                         ids=["start", "track", "translate"])
+def test_r4_an_empty_box_that_moves_or_starts_is_accepted(moves, drv):
+    """R4: a box with `start`, `track`, `translate` or `profile` may meet its nodes later."""
+    ops = _ops()
+    _build(ops, drv)
+    ops.mpm("gridvel", "lid", "box", -0.1, 0.90, 1.1, 0.95, "v", "free", -0.05, *moves)
+    _analysis(ops, drv)
+    err, text = _try(lambda: ops.mpm("analyze", 1, STEP[drv][1]))
+    assert err is None, text
+    ops.wipe()
+
+
+@pytest.mark.parametrize("args", [("velocity", 9, "uniform", 1.0, 0.0),
+                                  ("velocity", 9, "sine", "x", "x", 1.0, 1.0, 0.0),
+                                  ("stress", 9, "uniform", -1.0, -1.0, 0.0),
+                                  ("stress", 9, "geostatic", 1.0, 2000.0, 10.0, 0.5),
+                                  ("shift", 9, 0.1, 0.1), ("porePressure", 9, "uniform", 5.0),
+                                  ("pforce", 9, "box", 0.0, 0.0, 1.0, 1.0, 1.0, 0.0)],
+                         ids=lambda a: "-".join(str(x) for x in a[:3:2]))
+def test_r5_a_body_with_no_particle_is_refused(args):
+    ops = _ops()
+    _build(ops, "implicit", two=args[0] == "porePressure")
+    text = _refused(ops, lambda: ops.mpm(*args), r"\b%s\b" % args[0])
+    assert any(re.search(r"\b9\b", m) for m in _messages(text)), "the body is not named: " + text
+    ops.wipe()
+
+
+@pytest.mark.parametrize("drv", DRIVERS)
+def test_r5_two_phase_on_a_body_with_no_particle_is_refused_at_analyze(drv):
+    """R5: a typo in the body id gave a dry run. The command itself may come before the body."""
+    ops = _ops()
+    _build(ops, drv)
+
+    def give_and_run():
+        ops.mpm("twoPhase", 9, *TWO_PHASE)
+        _analysis(ops, drv)
+        ops.mpm("analyze", 1, STEP[drv][1])
+    text = _refused(ops, give_and_run, _word("twoPhase"))
+    assert any(re.search(r"\b9\b", m) for m in _named(text, _word("twoPhase"))), text
+    ops.wipe()
+
+
+@pytest.mark.parametrize("drv", ["routeS", "implicit"])
+def test_r5_two_phase_may_come_before_the_body(drv):
+    ops = _ops()
+    out = []
+    for first in (False, True):
+        _model(ops)
+        _mode(ops, drv)
+        for what in (("twoPhase", "body") if first else ("body", "twoPhase")):
+            if what == "body":
+                ops.mpm("body", 1, "box", 0.0, 0.0, 1.0, 1.0, "-ppc", 2, "-mat", 1, "-rho", RHO)
+            else:
+                ops.mpm("twoPhase", 1, *TWO_PHASE)
+        ops.mpm("fix", "ymin", "xy")
+        ops.mpm("gravity", 0.0, -9.81)
+        _analysis(ops, drv)
+        ops.mpm("analyze", 2, STEP[drv][1])
+        out.append(_state(ops))
+    assert out[0] == out[1]
+    ops.wipe()
+
+
+def _seed(ops, *shape, body=1, ppc=2):
+    got = []
+    err, text = _try(lambda: got.append(
+        ops.mpm("body", body, *shape, "-ppc", ppc, "-mat", 1, "-rho", RHO)))
+    assert err is None, text
+    return int(got[0]), _named(text, r"\bbody\b", "WARNING")
+
+
+@pytest.mark.parametrize("shape,count,asked,seeded", [
+    (("box", 1.25, 0.0, 3.0, 1.0), 48, 1.75, 0.75),
+    (("box", 0.0, -0.5, 1.0, 0.5), 32, 1.0, 0.5),
+    (("box", 3.0, 0.0, 4.0, 1.0), 0, 1.0, 0.0),
+    (("disc", 2.0, 0.5, 0.25), None, math.pi / 16.0, None),
+], ids=["side", "floor", "outside", "disc"])
+def test_r6_a_clipped_body_warns(shape, count, asked, seeded):
+    """R6: the warning gives the requested and the seeded area. The return value is the count."""
+    ops = _ops()
+    _model(ops)
+    n, said = _seed(ops, *shape)
+    assert count is None or n == count
+    assert n == _n(ops)
+    assert len(said) == 1, "no warning, or more than one"
+    seeded = n * (HC / 2) ** 2 if seeded is None else seeded
+    numbers = _numbers(said[0])
+    for area in (asked, seeded):
+        assert any(abs(v - area) <= 0.01 * asked for v in numbers), (area, said[0])
+    ops.wipe()
+
+
+def test_r6_a_clipped_body_warns_in_3d():
+    ops = _ops()
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    ops.nDMaterial("ElasticIsotropic", 1, E, NU)
+    ops.mpm("grid", 1, "-origin", 0.0, 0.0, 0.0, "-h", 0.5, "-cells", 2, 2, 2)
+    n, said = _seed(ops, "box", 0.0, 0.0, 0.0, 3.0, 1.0, 1.0)
+    assert n == 64 and len(said) == 1
+    assert {3.0, 1.0} <= {round(v, 6) for v in _numbers(said[0])}, said[0]
+    ops.wipe()
+
+
+def test_r6_bodies_that_fit_are_silent():
+    """Flush with the grid, and side by side: a lattice step apart is not an overlap."""
+    ops = _ops()
+    _model(ops)
+    assert _seed(ops, "box", 0.0, 0.0, 1.0, 1.0) == (64, [])
+    assert _seed(ops, "box", 1.0, 0.0, 2.0, 1.0, body=2) == (64, [])
+    ops.wipe()
+
+
+@pytest.mark.parametrize("lo,twice", [(0.0, 64), (0.75, 16)], ids=["all", "part"])
+def test_r6_seeding_twice_on_the_same_place_warns(lo, twice):
+    ops = _ops()
+    _model(ops)
+    _seed(ops, "box", 0.0, 0.0, 1.0, 1.0)
+    n, said = _seed(ops, "box", lo, 0.0, lo + 1.0, 1.0, body=2)
+    assert n == 64 and len(said) == 1, "no warning, or more than one"
+    assert float(twice) in _numbers(said[0]), said[0]
+    ops.wipe()

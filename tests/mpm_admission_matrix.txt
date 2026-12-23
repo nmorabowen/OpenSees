@@ -1,0 +1,134 @@
+# The `mpm` settings against the step drivers (WP-317, Ladruno_implementation/317_mpm_refuse_or_honour.md §3).
+#
+# This file is the authority. tests/test_ladruno_mpm_admission.py runs every cell, and the user
+# guide (Ladruno_implementation/232_ladruno_mpm_guide.md) renders the same table.
+#
+# Line formats (a line that starts with '#' is a comment; blanks separate the fields):
+#
+#   drivers <7 names>            the columns, in the order the cells follow
+#   set <row> <7 cells>          one setting. <row> is the sub-command, or <sub-command>:<variant>.
+#                                A row with a capital first letter is a stock OpenSees pattern.
+#   says <row> <regex>           the word a message must contain when it is not the sub-command
+#   other <sub-command> <why>    a sub-command that is not a setting: a query, or it builds or runs
+#   choice <row> <driver ..>     cells the brief does not name (its R1-R9). They follow from §1's
+#                                rule: no effect in this driver, so refuse
+#
+# The drivers:
+#   explicit         mode explicit, one velocity field, single-phase
+#   contact          mode explicit with a `mpm contact` row
+#   routeS           mode explicit with a two-phase body
+#   implicit         mode implicit, assembled: the user's Transient analysis
+#   quasiStatic      mode quasiStatic, assembled: the user's Static analysis
+#   mfImplicit       mode implicit -matrixFree
+#   mfQuasiStatic    mode quasiStatic -matrixFree
+# A cell asks what happens when the setting is added to a model of that driver. `mpm twoPhase`,
+# `mpm plate` and `mpm traction` on an `explicit` model make it a route-S model, and count as honoured.
+# The pressure rows (pfix to pressureCutoff) use a two-phase body where the driver admits one:
+# routeS and implicit. The other five have no pore pressure, so there these rows do nothing.
+#
+# The cells:
+#   honours   the answer differs by more than 1e-6 (relative) from the run without the setting
+#   refuses   the command or `mpm analyze` fails, the message names the setting, no particle changes
+#   warns     the run goes on, with one WARNING per epoch that names the setting (contact: #1330)
+# A value equal to the default is not a setting: it is accepted in every driver.
+
+drivers                     explicit contact  routeS   implicit quasiStatic mfImplicit mfQuasiStatic
+
+# ---- the model and its initial state ------------------------------------------------------------
+set grid                    honours  honours  honours  honours  honours     honours    honours
+set body                    honours  honours  honours  honours  honours     honours    honours
+set particle                honours  honours  honours  honours  honours     honours    honours
+set shift                   honours  honours  honours  honours  honours     honours    honours
+set velocity                honours  honours  honours  honours  refuses     honours    refuses
+set particleVelocity        honours  honours  honours  honours  refuses     honours    refuses
+set particleAcceleration    refuses  refuses  refuses  honours  refuses     honours    refuses
+set stress                  honours  honours  refuses  honours  honours     honours    honours
+set stage                   honours  honours  honours  honours  honours     honours    honours
+
+# ---- loads --------------------------------------------------------------------------------------
+set gravity                 honours  honours  honours  honours  honours     honours    honours
+set timeSeries              honours  honours  honours  honours  honours     honours    honours
+set particleBodyForce       honours  honours  honours  honours  honours     honours    honours
+set pforce                  refuses  refuses  refuses  honours  honours     honours    honours
+set traction                honours  refuses  honours  honours  honours     refuses    refuses
+set plate                   honours  refuses  honours  honours  honours     refuses    refuses
+set UniformExcitation       refuses  refuses  refuses  refuses  refuses     refuses    refuses
+set MultipleSupport         refuses  refuses  refuses  refuses  refuses     refuses    refuses
+
+# ---- grid conditions ----------------------------------------------------------------------------
+set fix                     honours  honours  honours  honours  honours     honours    honours
+set wall                    honours  honours  refuses  refuses  refuses     refuses    refuses
+set contact                 warns    warns    refuses  refuses  refuses     refuses    refuses
+set gridvel                 honours  honours  honours  honours  honours     honours    honours
+set gridvel:empty           refuses  refuses  refuses  refuses  refuses     refuses    refuses
+set gridvel:massless        warns    warns    warns    warns    warns       warns      warns
+set condForce               refuses  refuses  refuses  honours  honours     honours    honours
+
+# ---- the step -----------------------------------------------------------------------------------
+set damping                 honours  honours  honours  refuses  refuses     refuses    refuses
+set rayleigh:alphaM         refuses  refuses  refuses  honours  refuses     honours    refuses
+set rayleigh:betaK          refuses  refuses  refuses  honours  refuses     refuses    refuses
+set flip                    honours  honours  honours  honours  refuses     honours    refuses
+set massCutoff              honours  honours  honours  honours  honours     honours    honours
+set safety                  honours  honours  honours  refuses  refuses     refuses    refuses
+set antiLocking             honours  honours  refuses  honours  honours     honours    honours
+set kinematics              honours  honours  honours  honours  honours     honours    honours
+set emptyNodes              refuses  refuses  refuses  honours  honours     honours    honours
+set cut                     refuses  refuses  refuses  honours  honours     honours    honours
+set tagBase                 refuses  refuses  refuses  honours  honours     refuses    refuses
+# `solver matrixFree` on an assembled model hands its steps to the matrix-free driver.
+set solver                  refuses  refuses  refuses  honours  honours     honours    honours
+set solver:newmark          refuses  refuses  refuses  honours  refuses     honours    refuses
+set solver:openmp           refuses  refuses  refuses  refuses  refuses     refuses    refuses
+set solver:direct           refuses  refuses  refuses  refuses  refuses     refuses    refuses
+
+# ---- pore pressure ------------------------------------------------------------------------------
+set twoPhase                honours  refuses  honours  honours  refuses     refuses    refuses
+set pfix                    refuses  refuses  honours  honours  refuses     refuses    refuses
+set porePressure            refuses  refuses  honours  honours  refuses     refuses    refuses
+set particlePressure        refuses  refuses  honours  honours  refuses     refuses    refuses
+set pressureBlend           refuses  refuses  honours  honours  refuses     refuses    refuses
+set pressureCutoff          refuses  refuses  honours  honours  refuses     refuses    refuses
+
+# ---- the word a message must contain ------------------------------------------------------------
+says UniformExcitation      UniformExcitation|[Gg]round[-\s]motion
+says MultipleSupport        MultipleSupport|MultiSupport|[Gg]round[-\s]motion
+says rayleigh:alphaM        [Rr]ayleigh
+says rayleigh:betaK         [Rr]ayleigh
+says traction               tractions?
+says plate                  plates?
+says twoPhase               twoPhase|[Tt]wo-phase
+says solver                 solver|matrixFree
+says solver:newmark         newmark
+says solver:openmp          openmp
+
+# ---- sub-commands that are not settings ---------------------------------------------------------
+other particles             builds the model from a file (tests/test_ladruno_mpm_contracts_io.py)
+other mode                  chooses the driver, that is the column
+other analyze               runs the driver
+other reset                 returns to the state before the first step, in every driver
+other units                 labels the output file; no effect on the answer
+other output                writes the particle file, in every driver
+other info                  query
+other criticalTimeStep      query
+other particleData          query
+other particleResponse      query
+other debug                 test hooks
+
+# ---- cells the brief does not name --------------------------------------------------------------
+choice velocity             quasiStatic mfQuasiStatic
+choice particleVelocity     quasiStatic mfQuasiStatic
+choice particleAcceleration explicit contact routeS quasiStatic mfQuasiStatic
+choice rayleigh:alphaM      quasiStatic mfQuasiStatic
+choice rayleigh:betaK       quasiStatic
+choice flip                 quasiStatic mfQuasiStatic
+choice safety               implicit quasiStatic mfImplicit mfQuasiStatic
+choice tagBase              explicit contact routeS mfImplicit mfQuasiStatic
+choice solver:newmark       quasiStatic mfQuasiStatic
+choice solver:openmp        explicit contact routeS implicit quasiStatic mfImplicit mfQuasiStatic
+choice solver:direct        explicit contact routeS implicit quasiStatic mfImplicit mfQuasiStatic
+choice pfix                 explicit quasiStatic mfImplicit mfQuasiStatic
+choice porePressure         explicit contact quasiStatic mfImplicit mfQuasiStatic
+choice particlePressure     explicit contact quasiStatic mfImplicit mfQuasiStatic
+choice pressureBlend        explicit contact quasiStatic mfImplicit mfQuasiStatic
+choice pressureCutoff       explicit contact quasiStatic mfImplicit mfQuasiStatic
