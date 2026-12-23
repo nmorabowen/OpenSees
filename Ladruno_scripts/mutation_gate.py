@@ -270,9 +270,29 @@ FAMILIES = {
                           "RSTSILENT": ["test_ladruno_mpm_hardening.py"],
                           # WP-1435 (A6): ADMSKIP makes the settings admission shared by the
                           # seven `mpm analyze` drivers answer "ok" (gate A1 red), ARGDROP the
-                          # leftover-argument check answer "none" (gate A3 red). Floors are
-                          # provisional at one kill (0.01) until measured on the mutant
-                          # builds, then ratcheted; never lower them.
+                          # leftover-argument check answer "none" (gate A3 red). Measured
+                          # 2026-12-23 with `run` / `score` (the mutant's folder on PYTHONPATH,
+                          # no --module-dir: #1300) on the mutants built from 2aa5693cd, baseline
+                          # 579/579. The floors sit just under the scores; never lower them.
+                          #   ADMSKIP 163/579 = 0.282: 86 of the 98 `refuses` cells of A1, 39 of
+                          #     the 48 `warns` cells, the 31 other A1 tests of a refusal or an
+                          #     ignored control, and R5's twoPhase at analyze (7/7). Other code
+                          #     refuses the 12 cells that survive: `solver direct` with options (7,
+                          #     the leftover check), condForce in mode F (3, at the command), stress
+                          #     in route S (its own rule), traction with contact (A4's 99 % rule).
+                          #     The 9 `warns` cells are not rows of the table: contact (2, its own
+                          #     warning, #1330) and gridvel:massless (7, stepAdmission).
+                          #   ARGDROP 136/579 = 0.235: 124 of the 140 extra-token cases of A3, the
+                          #     joined form of `fix`, the 4 slips, and the 7 solver:direct cells.
+                          #     The 16 that survive are the 8 forms whose own count or keyword check
+                          #     refuses the token: particleVelocity, particleAcceleration,
+                          #     particleBodyForce (and -clear), particlePressure, gridvel affine,
+                          #     twoPhase, debug shape1d.
+                          # The rest survives both by design: `honours` cells, default values, A2 (it
+                          # reads files), A4 (stepAdmission), R4's accepted boxes, R5 at the command
+                          # (noSuchBody) and R6 (`mpm body`).
+                          # The classic-Tcl test runs the UNMUTATED OpenSees.exe and survives; with
+                          # none it is skipped, and the scores are 163/578 and 136/578.
                           "ADMSKIP": ["test_ladruno_mpm_admission.py"],
                           "ARGDROP": ["test_ladruno_mpm_admission.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
@@ -287,13 +307,35 @@ FAMILIES = {
                       "GVSTARTLESS": ["test_ladruno_mpm_hardening::test_h2_startless_gridvel_refused",
                                       "test_ladruno_mpm_hardening::test_h2_explicit_sentinel_start_refused",
                                       "test_ladruno_mpm_hardening::test_h3_"],
-                      "RSTSILENT": ["test_ladruno_mpm_hardening::test_h4_restore_without_wipe_warns"]},
+                      "RSTSILENT": ["test_ladruno_mpm_hardening::test_h4_restore_without_wipe_warns"],
+                      # WP-1435: only patterns whose every test dies; a row with a `honours` cell,
+                      # or with a cell that other code refuses, is named by driver or not at all.
+                      "ADMSKIP": ["test_ladruno_mpm_admission::test_a1_matrix[UniformExcitation-",
+                                  "test_ladruno_mpm_admission::test_a1_matrix[MultipleSupport-",
+                                  "test_ladruno_mpm_admission::test_a1_matrix[gridvel:empty-",
+                                  "test_ladruno_mpm_admission::test_a1_matrix[solver:openmp-",
+                                  "test_ladruno_mpm_admission::test_a1_matrix[wall-mf",
+                                  "test_ladruno_mpm_admission::test_a1_matrix[damping-mf",
+                                  "test_ladruno_mpm_admission::test_a1_a_setting_given_between_steps_is_refused",
+                                  "test_ladruno_mpm_admission::test_a1_a_control_given_between_steps_warns_then",
+                                  "test_ladruno_mpm_admission::test_a1_every_ignored_control_is_named",
+                                  "test_ladruno_mpm_admission::test_a1_a_control_set_once_outlives_a_change_of_driver",
+                                  "test_ladruno_mpm_admission::test_a1_a_pressure_setting_with_no_two_phase_body",
+                                  "test_ladruno_mpm_admission::test_r5_two_phase_on_a_body_with_no_particle_"],
+                      "ARGDROP": ["test_ladruno_mpm_admission::test_a3_fix_shows_the_joined_form",
+                                  "test_ladruno_mpm_admission::test_a3_the_slips_of_the_review",
+                                  "test_ladruno_mpm_admission::test_a3_an_extra_token_is_refused[fix-",
+                                  "test_ladruno_mpm_admission::test_a3_an_extra_token_is_refused[gravity-",
+                                  "test_ladruno_mpm_admission::test_a3_an_extra_token_is_refused[stress-",
+                                  "test_ladruno_mpm_admission::test_a3_an_extra_token_is_refused[traction-",
+                                  "test_ladruno_mpm_admission::test_a3_an_extra_token_is_refused[analyze-",
+                                  "test_ladruno_mpm_admission::test_a1_matrix[solver:direct-"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
                       "RSTNOMF": 0.72,   # WP-303: measured, see paths_by_mode
                       "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
-                      "ADMSKIP": 0.01, "ARGDROP": 0.01},   # WP-1435: provisional, see paths_by_mode
+                      "ADMSKIP": 0.28, "ARGDROP": 0.23},   # WP-1435: measured, see paths_by_mode
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended
