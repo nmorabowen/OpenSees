@@ -305,8 +305,9 @@ strain `ε_cr` (`-crackStrain`, default `ft/E`). The switch is an **irreversible
 (`nuCracked`, serialized, a recorder response) and is stress-continuous (the effective stress is
 incremental); the step that cracks uses `ν_c` for its whole increment. Off by default
 (bit-identical). `getInitialTangent` keeps the elastic `ν`; in the condensed views it is the
-σ33 = 0 Schur complement (WP-241; before, the raw C0 block, λ + 2μ in plane). With the default
-`-crackGate strain` the latch also fires on Poisson expansion in compression (§5.2).
+σ33 = 0 Schur complement (WP-241; before, the raw C0 block, λ + 2μ in plane). Without `-tensStiff`
+the default is `-crackGate strain`, and there the latch also fires on Poisson expansion in
+compression (§5.2).
 
 PV panels, `mcft` flags (`-beta -lublinerReduced -tensStiff vc -tensStiffC 200`), elastic `ν = 0.2`:
 
@@ -321,7 +322,10 @@ PV panels, `mcft` flags (`-beta -lublinerReduced -tensStiff vc -tensStiffC 200`)
 elastic `ν` before cracking. With `C = 0.34/ε'c` the PV20 internal variables at the MCFT peak
 (γ = 8.06e-3) are θ = 36.1° (Table 2: 36.3°), |fc2|/f'c = 0.46 (0.45), fsx = 310 (305), fsy = 297 (297)
 MPa. PV20's +6 % is the MCFT's own over-prediction of this panel (+7 % hand solution), not a fit
-residual; the PV20 match with `ν` kept was a cancellation.
+residual; the PV20 match with `ν` kept was a cancellation. The table was made with the strain gate.
+The damage gate that `-tensStiff` now selects (WP-316, §5.2) gives the same peaks with `ν` kept, and with
+`-crackedNu 0` peaks at most 0.2 % lower at 240 steps (0.4 % at 60), because its latch follows the crack by one step
+(`tests/test_ladrunoRCConcrete_wp316_guards.py`).
 
 > [!warning] Monotonic-scope (v1) (Quirk §22.13)
 > `σ_ts` is a function of the **live** `ε1` (no `ε1max` memory). Because `σ_ts` *decreases* with `ε1`,
@@ -330,6 +334,10 @@ residual; the PV20 match with `ν` kept was a cancellation.
 > `-tensStiff` for monotonic / pushover analyses.** Combined with `-interlock`, TS uses the *live*
 > `p1` while interlock uses the *frozen* crack normal — validated for **proportional (non-rotating)**
 > loading; an `ε1max`-envelope + secant-unload + frozen-plane TS is the documented cyclic upgrade.
+> Below `ε_cr` the floor closes at once: a cracked point that unloads through `ε_cr` drops from `s·σ_ts` to
+> the bare stress (1.5 MPa or more, growing with the earlier opening), and an implicit run can stop or
+> change branch there, also in a pushover, where a point near the toe unloads locally. Check a pushover at
+> two or three step sizes; IMPL-EX completed one that the implicit run did not, but not a cyclic run.
 
 ### 5.2 Spatial add-on plane and the damage crack gate (`-addonPlane`, `-crackGate`, Ladruno WP-241)
 
@@ -346,11 +354,15 @@ gets no add-on at all). It is the plane the beam-fibre view (a later WP of progr
 section shear sits in γxy **and** γxz. The fixed-crack interlock is an x–y object (2D normal,
 scalar slip), so `-addonPlane spatial` refuses `-interlock/-cyclic/-xcrack/-shearRetention`.
 
-**`-crackGate {strain|damage}`.** What opens the cracked-ν latch and the TS floor. `strain`
-(the membrane default) is `ε1 ≥ ε_cr`. `ε1` is the **total** principal strain, so Poisson
+**`-crackGate {strain|damage}`.** What opens the cracked-ν latch and the TS floor. The default is
+`damage` whenever `-tensStiff` is given (WP-316) and with `spatial`, and `strain` otherwise (a membrane
+material with `-crackedNu` alone). `strain` is `ε1 ≥ ε_cr`. `ε1` is the **total** principal strain, so Poisson
 expansion opens it in plain compression: a plane-stress point in uniaxial compression reaches
 `ν|εyy| = ε_cr` at ≈ 0.42 f'c, latches `-crackedNu`, and the step diverged (WP-241 probe; quirk
-"cracked-ν latch fires in plain compression"). `damage` (the spatial default) requires tensile
+"cracked-ν latch fires in plain compression"). With `-tensStiff` the floor opened there as well: it
+pulled up to `ft` on concrete that had never cracked, uniaxial compression lost equilibrium at about
+0.5 f'c, and a wall panel with ρ = 0.25-0.5 % under 0.1-0.4 f'c of axial compression lost it, or
+converged on a branch carrying a fraction of the shear, at the first crack. `damage` requires tensile
 damage: the tensile threshold `xt` past the peak of the tension backbone (latch: the committed
 `xt`, so it lags the crack by one step; floor: the trial `xt`, and `ε1 ≥ ε_cr` too). The
 Lubliner tensile measure is zero without a tensile principal stress, so compression alone never
@@ -365,7 +377,45 @@ first opens (δ = 0 there, so the onset is continuous) and frozen at commit (his
 The floor stays shut while `q ≤ 0`. A crack that opens at the backbone peak has `s = 1` (uniaxial
 tension: identical to `strain`). `strain` is unchanged (`s = 1` always).
 
-Both defaults reproduce the pre-WP-241 material. Wire: RC schema v7, RCF schema v3.
+**Where in the step `s` is read (WP-316).** `s` is frozen for the rest of the run, so it must not depend
+on the step that happens to contain the crack. In the membrane plane the material finds the fraction of
+the strain increment at which the threshold passes the backbone peak and `ε1` passes `ε_cr`, and
+evaluates its own bare stress and `σ_ts` there. The path may be anything, so axial compression held
+before the shear is covered: with 0.4 f'c held, `s` is 0.671 for the crack crossed in one step or in a
+thousand (`tests/_testbed/rc_onset_gpp.cpp`), and the peak shear of a PV20 panel (ρ = 0.5 %) with 0.1 to
+0.4 f'c held moves by at most 0.5 % between 20 and 400 shear steps. (With ρ = 0.25 % and 0.1 f'c the
+maximum is the cracking spike, 2.10 MPa at γ = 5.3e-4 with 400 steps, with or without tension stiffening.
+20 steps skip it: the maximum is then 1.81 MPa without tension stiffening, and 2.05 MPa with it, reached at
+the end of the run.) Before WP-316 `s` was read at the end of the step, after
+`q` had softened, and PV19 with `-crackedNu 0` peaked 13 % low at 100 steps (3.55 MPa, `s = 0.24`,
+against 4.08 at 400 steps). Four limits remain:
+
+- A backbone that yields before its peak carries the step dependence of the damage integration itself:
+  up to 0.04 in `s` between one step and a thousand under held compression.
+- If the bare stress along `p1` is compressive at the crack, the floor stays shut and adds nothing. It
+  opens later from the end-of-step `q`, so there `s` does depend on the step.
+- The `spatial` plane, and so the BeamFiber view, still reads the end of the step: keep the steps small
+  through first cracking there. It therefore matches `membrane` on an x-y path only for small steps
+  with the damage gate.
+- In PlateFiber with transverse shear, `ε33` is interpolated linearly to the onset, so `s` keeps a small
+  step dependence: about 2 % or less with 10 or more steps, up to about 25 % if the crack is crossed in one.
+
+**`-crackStrain` and the damage gate (WP-316).** The floor opens at the later of the backbone peak and
+`ε_cr`. A `-crackStrain` above about `1.5 ft/E` therefore freezes `s` on the softened branch and weakens or
+removes tension stiffening (with a steep softening curve, 9 % of the stress is lost at `2 ft/E` and 34 % at
+`3 ft/E`). The material warns when the gate is the default one. Leave `-crackStrain` unset, or use
+`-crackGate strain`.
+
+Under `-implex` the explicit pass adds no floor before `s` is set, because its threshold and `ε1` are
+extrapolated and not reached by the trial strain; the commit sets `s` as above. Once `s` is set, the floor
+is constant over the step, so a tension held by load in a direction without bonded steel may have no
+equilibrium and the run stops: use some lateral steel with KrylovNewton or `-dualTangent`, or run implicitly.
+
+The default tangent leaves the floor's own row out on the step that opens it, because `s` follows the trial
+strain there. With that row, Newton cycled around the root when a lateral tension was held as a load.
+
+Decks that relied on the old membrane default with `-tensStiff` can ask for `-crackGate strain`. Wire
+format unchanged by WP-316 (RC schema v10, RCF schema v3).
 
 ## 6. Crack-band regularization (`-autoRegularization`)
 
@@ -382,6 +432,15 @@ branch is rescaled so the **specific** fracture energy `g_reg = G_f0 · (lch_ref
 - The rescale runs the same iterative scaling + `adjust()` re-enforcement (E-cap, monotone plastic
   strain, non-decreasing damage) as the reference, so steep backbones stay physically consistent.
   `lch == lch_ref` is an exact no-op.
+
+> [!warning] Largest element that can be regularized (WP-316)
+> The rescaled softening energy is floored at the elastic triangle under the peak, so past
+> `lch_max = lch_ref · g0 / (1.01 · x_p y_p / 2)` the branch cannot be made steeper and the element
+> dissipates about `lch / lch_max` times the intended energy. `g0` is the post-peak energy of the
+> backbone as authored and `(x_p, y_p)` its peak. For linear softening from `ft/E` this is
+> `2 E G_f / ft²`, not the `E G_f / ft²` of the usual snap-back rule. `LadrunoRCConcrete` prints one
+> warning per tag for tension and one for compression, with the length, the limit and the factor, and does
+> not change the response; `LadrunoRCFiniteStrain` does not warn. At `lch = lch_ref` nothing is rescaled and nothing is printed. Refine the mesh or raise the fracture energy.
 
 > [!warning] No silent fallback (ADR D5) (Quirk §22.10)
 > If `-autoRegularization` is on but no `lch` resolves (no active element *and* no `-lch`), the
@@ -527,6 +586,12 @@ the softening branch `dd22 → (1−d)E → 0`, so the bare `1/dd22` step explod
 **silently returns 0 when unconverged**. The RC view guards the step and **propagates a
 non-convergence code** instead.
 
+> [!warning] A lost σ33 root (WP-316)
+> When the Newton does not converge, a bracketed search takes over. Under transverse shear with a residual
+> tension near zero the nearby `σ33 = 0` root can disappear. The material then moves to the fully cracked
+> root, with a large stress drop in one step, and prints nothing (the step used to be refused). Use small
+> steps and a nonzero residual tension.
+
 > [!important] State purity under the σ33 Newton (Quirk §22.15)
 > The condensation re-calls the in-plane update ~25× per converged point. All crack/slip state
 > therefore depends **only** on the membrane strains and is written only to the *output* history —
@@ -625,7 +690,8 @@ $$
   γxz) and resolves an **unset** `-crackGate` to `damage`. An explicit `-crackGate strain` is kept:
   in a fibre it opens the latch from Poisson expansion at ~0.5 f′c, `σyy` is pinned above zero and
   no lateral balance exists, so the trial is refused (gate B6 and the Zone-A test show it). The x–y
-  interlock family has no meaning here and is switched off with a warning. (The stock fibre section
+  interlock family has no meaning here and is switched off with a warning (the parser still asks for its
+  crack spacing). (The stock fibre section
   calls `exit()` on a null copy, so the view adapts and says so instead of refusing the copy.)
 - **Non-convergence refuses.** An unmet lateral balance returns `LADRUNO_MATERIAL_REFUSED` and
   prints a rate-limited warning. Stock `BeamFiberMaterial` returns 0 there; never wrap this material
@@ -701,8 +767,8 @@ mismatched wire vectors. The two classes have independent schemas:
 
 | material | schema | wire size | versions |
 |---|---|---|---|
-| `LadrunoRCConcrete` (33015) | `RC_SCHEMA_VERSION = 5` | `RC_DATA` (params + 2 backbones + RCHist + cEps33) | v1 base · v2 IMPL-EX (242→262) · v3 shearRetFactor · v4 tension stiffening · v5 regularization |
-| `LadrunoRCFiniteStrain` (33018) | `RCF_SCHEMA_VERSION = 1` | `RCF_DATA = 269` (params + 2 backbones + RCHist; no `dim`/`cEps33`) | v1 |
+| `LadrunoRCConcrete` (33015) | `RC_SCHEMA_VERSION = 10` | `RC_DATA` (params + 2 backbones + RCHist + cEps33) | v1 base · v2 IMPL-EX (242→262) · v3 shearRetFactor · v4 tension stiffening · v5 regularization · v6 betaC, crackedNu · v7 addonPlane, crackGate, tsScale (WP-241) · v8 ties, crackCheck (WP-243) · v9 lateralNoRoot (WP-247) · v10 tanModeRobust (WP-274) |
+| `LadrunoRCFiniteStrain` (33018) | `RCF_SCHEMA_VERSION = 3` | `RCF_DATA` (params + 2 backbones + RCHist; no `dim`/`cEps33`) | v1 · v2 betaC, crackedNu · v3 addonPlane, crackGate, tsScale (WP-241) |
 
 > [!important] Serialization discipline (Quirks §22.5, §22.16)
 > (1) `crackShear`/`tauCr` **read trial state** (a ~1e-8 Penalty residual × stiff `G` ⇒ ~5e-4 drift
@@ -778,6 +844,9 @@ nDMaterial LadrunoRCConcrete $tag $E $nu \
     [-ties $rhoY $rhoZ $fyt $Es] [-tieHardening $b] [-crackCheck sum $smx $smt] [-lateralNoRoot {refuse|modelC}] \
     [-autoRegularization $lch_ref]
 
+# -crackSpacing (or -lch) is required with -interlock, -cyclic, -xcrack and -shearRetention mcft|const|dsfm
+# whenever the interlock is on (LadrunoRCConcrete, WP-316).
+
 # identical grammar (minus the view choice); ThreeDimensional-only, for -geom finite:
 nDMaterial LadrunoRCFiniteStrain $tag $E $nu  <same backbones + flags as above>
 ```
@@ -794,7 +863,7 @@ nDMaterial LadrunoRCFiniteStrain $tag $E $nu  <same backbones + flags as above>
 | `-secant` / `-numericalTangent` | secant / forward-difference tangent | algorithmic |
 | `-dualTangent` | exact algorithmic tangent: d(sigma)/d(eps) of the executed return map by one `Dual<6>` pass (WP-263). **Recommended (decision D2, 2026-11-29), not the default, in implicit and IMPL-EX analyses.** Like-for-like (2x2 RC panel, 60 steps, `-noeas`, same curves), total Newton iterations dual vs default: implicit 144 vs 1166; `-implex -implexAlpha 0` 166 vs 586; `-implex` with sp + LoadControl 174 vs 655 (3.5-8x fewer). For IMPL-EX runs prefer LoadControl (sp) or `-implexAlpha 0`: under DisplacementControl the pseudo-time clock (`ops_Dt` = the iterate's dlambda) moves the extrapolation with every Newton iterate, which confounds any tangent. Valid under `-implex`: it differentiates the extrapolated map, and after the commit the material keeps that explicit-pass tangent. With the default tangent the commit leaves the IMPLICIT tangent (indefinite on softening, and not condensed in PlaneStress/PlateFiber), which DisplacementControl's predictor then reads; that is pre-WP behaviour, kept for bit-identity. The sigma_33 condensation iterates on the secant slope and takes the dual at the root, so the stress path is the default's. On a capped interlock crack it keeps the default's `-betaSrMin` shear floor (the exact capped tangent is singular and breaks ASDShellQ4's EAS update); `-betaSrMin 0` gives the exact map. Not exact at an equal tensile principal pair (a kink) or in the BeamFiber `-crackCheck sum` cap (its own FD term, n1 rotation omitted). Cost about 3.7x per call, about 5.8x per trial in the condensed views | algorithmic (secant W_B C0 + cross-terms) |
 | `-interlock` | enable aggregate-interlock shear bound (§4.1) | OFF |
-| `-agg` / `-crackStrain` / `-crackSpacing` / `-lch` / `-betaSrMin` | `a_g` / crack-freeze strain / spacing `s_θ` / explicit `lch` / residual shear floor | 16 / 0 / 0 / auto / 0.01 |
+| `-agg` / `-crackStrain` / `-crackSpacing` / `-lch` / `-betaSrMin` | `a_g` / crack-freeze strain / spacing `s_θ` (mm; **required** with the interlock, WP-316; a value that is not positive and finite is refused. `LadrunoRCFiniteStrain` does not check it: unset or not positive means `lch`, else 1.0, and `inf` removes the shear, all without a message) / explicit `lch` (used as `s_θ` when only it is given) / residual shear floor. With `-tensStiff` and the damage gate, a `-crackStrain` above about `1.5 ft/E` weakens or removes the tension stiffening (§5.2) | 16 / 0 / none: refused / auto / 0.01 |
 | `-cyclic` | enable cyclic friction-slip (⇒ `-interlock`, §4.2) | OFF |
 | `-xcrack` | enable 2nd crack + cumulative-slip wear (⇒ `-cyclic`, §4.3) | OFF |
 | `-degKappa` / `-degSlipRef` / `-degMin` | Archard wear: max knockdown / slip reference / floor | 0.5 / 0.01 / 0.1 |
@@ -804,7 +873,7 @@ nDMaterial LadrunoRCFiniteStrain $tag $E $nu  <same backbones + flags as above>
 | `-betaC` | MCFT softening coefficient `C` in `β = 1/(0.8 + C ε1)` (§3); V&C 1986: `0.34/|ε'c|` | 170 |
 | `-crackedNu` | Poisson ratio of the elastic operator once `ε1 ≥ ε_cr` (irreversible latch, §5.1); must be in [0, 0.5) | off (elastic `ν` kept) |
 | `-addonPlane` | where β / TS / cracked-ν read `ε1`: x–y block or full 3×3 strain (§5.2); `spatial` refuses the interlock family | membrane |
-| `-crackGate` | what opens the cracked-ν latch and the TS floor: `ε1 ≥ ε_cr`, or tensile damage started (§5.2) | strain (membrane), damage (spatial and the BeamFiber view) |
+| `-crackGate` | what opens the cracked-ν latch and the TS floor: `ε1 ≥ ε_cr`, or tensile damage started (§5.2) | damage with `-tensStiff` (WP-316), with `spatial` and in the BeamFiber view; strain otherwise. `LadrunoRCFiniteStrain` keeps strain in the membrane plane, but with an explicit `damage` it gets the WP-316 onset and its results move |
 | `-ties` | smeared ties of the **BeamFiber view** (§12.1): ratio per lateral direction (fibre y, z), yield stress, modulus. Inert in the other views; `LadrunoRCFiniteStrain` refuses it | none (free lateral) |
 | `-tieHardening` | bilinear kinematic hardening ratio of the ties, `Et = b Es` past yield, `0 ≤ b < 1` (§12.1) | 0 |
 | `-crackCheck` | Model C crack check of the **BeamFiber view** (§12.1): `sum $smx $smt` caps the principal tension at `v_ci,max tanθ + ρ(fyt − f_s)`; `smx`, `smt` crack-spacing parameters (mm, > 0). Inert in the other views; `LadrunoRCFiniteStrain` refuses it | none |
@@ -813,7 +882,10 @@ nDMaterial LadrunoRCFiniteStrain $tag $E $nu  <same backbones + flags as above>
 
 > [!important] Flag implication chain + defaults-off
 > `-xcrack` ⇒ `-cyclic` ⇒ `-interlock` (each law lives inside the previous block); `const`/`dsfm`
-> retention ⇒ `-interlock -cyclic`; `rots` ⇒ `-interlock`. **All flags OFF ⇒ trajectory-faithful to
+> retention ⇒ `-interlock -cyclic`; `rots` ⇒ `-interlock`. Since WP-316 `LadrunoRCConcrete` refuses
+> every one of these except `rots` without a length for the crack spacing (`-crackSpacing`, or `-lch`):
+> the old fallback was 1.0 length unit, which kept the shear cap near its closed-crack value
+> (3.17 against 1.62 MPa with 200 mm in a cracked shear probe). `-autoRegularization` does not set it. **All flags OFF ⇒ trajectory-faithful to
 > `ASDConcrete3D`** (the reduce-to-baseline gate). Units must be consistent — the `v_ci,max =
 > 0.18√fc'/…` MCFT form is calibrated in **SI (MPa, mm)** (Quirk §22.2).
 
@@ -837,6 +909,7 @@ ops.nDMaterial("LadrunoRCConcrete", 1, E, nu,
                "-Te", *TE, "-Ts", *TS, "-Td", *TD, "-Kc", Kc,
                "-beta", "-lublinerReduced",          # MCFT compression softening
                "-interlock", "-agg", 16.0,           # aggregate-interlock bound
+               "-crackSpacing", 200.0,               # average inclined crack spacing, mm (required)
                "-cyclic", "-xcrack",                 # cyclic friction-slip + X-crack wear
                "-autoRegularization", 50.0)          # mesh-objective softening (lch_ref = 50 mm)
 
@@ -854,7 +927,7 @@ ops.element("ASDShellQ4", 1, 1, 2, 3, 4, 1)           # add -corotational for la
 nDMaterial LadrunoRCConcrete 1 30000.0 0.2 \
     -Ce 0.0 0.0007 0.0020 0.0100  -Cs 0.0 24.0 30.0 5.0 \
     -Te 0.0 0.0001 0.0010         -Ts 0.0 3.0 0.5 \
-    -beta -interlock -agg 16.0
+    -beta -interlock -agg 16.0 -crackSpacing 200.0
 # consumed by a 2D continuum element via its PlaneStress view
 ```
 
@@ -889,7 +962,7 @@ stall simply doesn't exist and the reversals integrate through.
 ```python
 import math, openseespy.opensees as ops
 # build the meshed wall: ASDShellQ4 + LayeredShell(LadrunoRCConcrete … -beta -interlock -cyclic
-#   -xcrack -rho 2.4e-9); fix the base; lock z + all rotations (planar membrane).
+#   -xcrack -crackSpacing 200 -rho 2.4e-9); fix the base; lock z + all rotations (planar membrane).
 E, rho, h = 30000.0, 2.4e-9, 500.0                     # MPa, tonne/mm^3, element size mm
 dt = 0.2 * h / math.sqrt(E / rho)                      # manual wave-speed bound (frac 0.1-0.2)
 ops.constraints("Transformation"); ops.numberer("RCM")
@@ -911,8 +984,8 @@ for _ in range(total_steps):                           # seg_time = steps_per_se
 > - **Mass-proportional damping only** — stiffness-proportional (`betaK`) Rayleigh collapses `dt_cr`.
 
 Validated in `tests/test_ladrunoRCConcrete_wall.py` (a 4×3 squat wall completes the full ±drift
-schedule; the cyclic interlock degradation is load-bearing at panel scale — −28% energy, −11% peak vs
-the monotone bound).
+schedule). Whether the cyclic interlock wear lowers the energy of the wall is not established: the sign of
+that comparison changes with the crack spacing and with the loading time.
 
 ## 20. State recording
 
@@ -1039,7 +1112,7 @@ tonne/mm³, N (the apeGmsh/STKO convention).
 | **2b.2c.1** | `-shearRetention` | `const`/`dsfm`/`rots` modes vs closed-form; all reduce to `mcft` | material + oracle | (2c.1) |
 | **2b.2c.2** | objectivity gate | `σ(QEQᵀ)=Qσ(E)Qᵀ` over cracked/cyclic/X-cracked, 30°/90°/127° | `…_objectivity.py` | (2c.2) |
 | **2b.2c.3** | crack-closure verify | per-step recompose = unilateral closure; compress-past-peak recovers | material | (2c.3) |
-| **2b.2c.4a** | meshed-wall explicit | quasi-static explicit completes ±drift; degradation load-bearing (−28% E, −11% peak) | `…_wall.py` (Zone-B) | #266 |
+| **2b.2c.4a** | meshed-wall explicit | quasi-static explicit completes ±drift; energy ablation not established (§19) | `…_wall.py` (Zone-B) | #266 |
 | **4a** | `-implex` | off-identical; tracks implicit; error on rate change; SPD secant; save/restore | `…_implex.py` | #263 |
 | **3a** | `-tensStiff` | post-crack `σ_xx==σ_ts(ε1)`; equibiaxial both normals; PlateFiber `Nxx==σ_ts·h`; FD (g++) | numpy T1 + g++ + `…_tensstiff.py` | #273 |
 | **3b** | `-autoRegularization` | `g_reg·lch` mesh-objective; no-op at `lch=lch_ref`; steep-damage monotone (g++) | numpy R1 + g++ + `…_reg.py` | #277 |
