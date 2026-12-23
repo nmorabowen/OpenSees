@@ -1,20 +1,24 @@
-"""WP-232n: the FE-MPM seam of mode A, tied coupling (tests/mpm_seam_interface.md).
+"""WP-232n: the FE-MPM seam of mode A, tied coupling (tests/mpm_seam_interface.md, §13 included).
 
-- N0: `mpm debug seamCheck <scale>` on the §8 decks. (a) the interface's own closed form for
-  §8 A (the weights, K = 1000 c c^T per component, P = K delta, zero rotational rows for C);
-  (b) against the independent oracle tests/mpm_seam_reference.py (232n-V) when it exists,
-  otherwise skipped. The oracle is imported inside the test only.
-- N1: the off path. No seam row and no free FE DOF leave the single-phase answers bit for bit:
-  the T10 child (tests/mpm_twophase_t10_single.py) against its baseline, as
-  test_ladruno_mpm_twophase_gates.py::test_t10_single_phase_bit_for_bit runs it.
-- N9: each refusal with its message: the command (§1.3), `mpm analyze` (§4.2), a step (§4.3),
-  the restart pack (§5.3).
+Bands are those of tests/mpm_seam_verification_plan.md; the oracle is tests/mpm_seam_reference.py.
+
+- N0: `mpm debug seamCheck <scale>` against §8's closed forms and against the oracle (2D, 3D,
+  3- and 6-DOF beam nodes, a dropped node, -k auto); the coupled strip step by step against the
+  oracle, with a tied node that crosses a cell twice; the carried s and lambda, in 2D from the
+  oracle's own state and in 3D by the rules of §2.4-§2.8.
+- N1: the off path, bit for bit: the T10 child against its baseline.
+- N2, N6, N7, N10, N13: the smallest rung or a small copy of each gate deck. The gates themselves
+  run through tests/mpm_seam_decks.py (or test_ladruno_mpm_seam_gates.py).
+- N9: each refusal with its message (§1.3, §4.2, §4.3, §5.3, §13).
+
+Skipped only when the build says it does not know `mpm seam`; LADRUNO_REQUIRE_SEAM=1 turns that
+into a failure.
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -23,17 +27,28 @@ import pytest
 pytestmark = pytest.mark.zone_a
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import mpm_seam_decks as D  # noqa: E402
+import mpm_seam_reference as R  # noqa: E402
+
 TAG = 232
 FE = 100
+_KNOWN: dict = {}
 
 
 def _ops():
+    must = os.environ.get("LADRUNO_REQUIRE_SEAM") == "1"
     try:
         from _testbed import ops
     except Exception as exc:  # pragma: no cover - environment
+        if must:
+            raise
         pytest.skip(f"opensees module not importable: {exc}")
-    if not hasattr(ops, "mpm"):
-        pytest.skip("this opensees build has no `mpm` command")
+    if "seam" not in _KNOWN:
+        _KNOWN["seam"] = hasattr(ops, "mpm") and D.seam_known(ops)
+    if not _KNOWN["seam"]:
+        assert not must, "LADRUNO_REQUIRE_SEAM=1, and this opensees build has no `mpm seam`"
+        pytest.skip("this opensees build has no `mpm seam` command")
     return ops
 
 
@@ -162,40 +177,102 @@ def test_n0_example_b_dropped_node():
     assert _rel(t["N"], [3 / 7, 3 / 7, 1 / 7, 1 / 7, 3 / 7, 3 / 7]) <= 1e-15
 
 
-def _reference():
-    path = HERE / "mpm_seam_reference.py"
-    if not path.exists():
-        pytest.skip("tests/mpm_seam_reference.py is not written yet (232n-V)")
-    spec = importlib.util.spec_from_file_location("mpm_seam_reference", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    fn = getattr(mod, "seam_check", None)
-    if fn is None:
-        pytest.skip("tests/mpm_seam_reference.py has no seam_check(case) (the N0 hook this harness calls)")
-    return fn
-
-
 @pytest.mark.parametrize("name", sorted(N0_DECKS))
 def test_n0_against_the_oracle(name):
     """N0 (i): the engine's weights, P and Kmat against the oracle at rel 1e-12. The harness hands
     the oracle the deck and the engine's record; it returns its own N, P and Kmat."""
     ops = _ops()
-    fn = _reference()
     basis, cells, boxes, fe, ndf = N0_DECKS[name]
     t = _seam_check(ops, name)
     case = {"name": name, "basis": basis, "ndm": 2, "origin": [0.0, 0.0], "h": 1.0,
             "cells": list(cells), "boxes": [list(b) for b in boxes], "x_fe": list(fe), "ndf": ndf,
             "K": 1000.0, "tied": [0, 1], "scale": SCALE, "engine": t}
-    ref = fn(case)
+    ref = R.seam_check(case)
+    assert t["ids"] == ref["ids"]
     for key in ("N", "P"):
-        if key in ref:
-            assert _rel(t[key], list(ref[key])) <= 1e-12, key
-    if "Kmat" in ref:
-        flat = [x for row in t["Kmat"] for x in row]
-        rflat = [float(x) for row in ref["Kmat"] for x in row]
-        assert _rel(flat, rflat) <= 1e-12
-    if "ids" in ref:
-        assert t["ids"] == [int(x) for x in ref["ids"]]
+        assert _rel(t[key], ref[key]) <= 1e-12, key
+    assert _rel([x for row in t["Kmat"] for x in row], [x for row in ref["Kmat"] for x in row]) <= 1e-12
+
+
+@pytest.mark.parametrize("name", sorted(R._N0_SPECS))
+def test_n0_oracle_cases(name):
+    """N0 (i) and (i-b): every case of the oracle's own list, from explicit particles. 2D and 3D,
+    each basis with and without a dropped node, -k auto, -dofs 2, and 3- and 6-DOF beam nodes up
+    to nr = 198: support, N, K, P and Kmat at rel 1e-12, every rotational and untied row and
+    column exactly 0.0."""
+    ops = _ops()
+    c = R.n0_case(name)
+    nd, e = c["ndm"], c["expect"]
+    ops.wipe()
+    ops.model("basic", "-ndm", nd, "-ndf", nd)
+    m = c["material"]
+    ops.nDMaterial("ElasticIsotropic", 1, m["E"], m["nu"], m["rho"])
+    ops.mpm("grid", TAG, "-origin", *c["origin"], "-h", c["h"], "-cells", *c["cells"], "-basis", c["basis"])
+    ops.mpm("mode", "quasiStatic")
+    for i, cell in enumerate(c["particle_cells"]):
+        ops.mpm("particle", i + 1, 1, 1, m["rho"], 1.0, "-x", *[v + 0.5 for v in cell], "-lp", *[0.5] * nd,
+                "-v", *[0.0] * nd, "-s", *[0.0] * (6 if nd == 3 else 3))
+    if c["ndf_c"] != nd:
+        ops.model("basic", "-ndm", nd, "-ndf", c["ndf_c"])
+    ops.node(FE, *c["x_fe"])
+    ops.mpm("seam", "s", "-nodes", FE, *([] if c["dofs"] is None else ["-dofs", *c["dofs"]]), "-k", c["k"])
+    t, = R.parse_seamcheck(_as_list(ops.mpm("debug", "seamCheck", c["scale"])), nd)
+    assert (t["feTag"], t["ndf_c"], t["M"], t["latticeIds"]) == (FE, c["ndf_c"], e["M"], e["latticeIds"])
+    assert not t["g0"].any() and not t["s"].any() and not t["lam"].any()
+    for key in ("K", "N", "P", "Kmat"):
+        assert R._rel(t[key], e[key]) <= 1e-12, key
+    for z in e["zero_dofs"]:
+        assert t["P"][z] == 0.0 and not t["Kmat"][z].any() and not t["Kmat"][:, z].any(), z
+
+
+def _run(ops, name, tmp_path=None, **kw):
+    restart = kw.pop("restart_at", None)
+    rec = D.run_python(D.build(name, **kw), ops, restart_at=restart, workdir=str(tmp_path or "."))
+    assert "stopped" not in rec, f"{rec['name']} stopped at step {len(rec['steps']) + 1}: {rec['stopped']}"
+    return rec
+
+
+@pytest.mark.parametrize("enforce", ["penalty", "al"])
+@pytest.mark.parametrize("layout", ["BAR", "CROSSING"])
+def test_n0_coupled_steps_against_the_oracle(layout, enforce):
+    """N0 (ii), after every step at rel 1e-12: particles, FE displacements, and the tie's support,
+    weights, slip, traction and multiplier. In CROSSING the tied node crosses x = 3 and comes
+    back, with a slip 1e-2 h: a wrong commit order, a lost slip, a stale support or a g0 not
+    re-captured moves the state by 1e-2 or more (`mpm_seam_reference --selftest` shows it)."""
+    e = D.carry_eval(_run(_ops(), "carry", layout=layout, enforce=enforce))
+    assert e["gate"], "\n".join(e["bad"])
+
+
+@pytest.mark.parametrize("enforce", ["penalty", "al"])
+@pytest.mark.parametrize("nsteps", [2, 3, 5])
+def test_n0_seamcheck_with_carried_state(nsteps, enforce):
+    """N0 (i) from a carried state: after 2, 3 (just across x = 3) and 5 steps of CROSSING,
+    `seamCheck` against the oracle's own s, lambda, g0, support, P and Kmat."""
+    ops = _ops()
+    d = D.carry("CROSSING", enforce)
+    d["stages"][0]["steps"] = nsteps
+    rec = D.run_python(d, ops)
+    assert "stopped" not in rec, rec["stopped"]
+    t, = R.parse_seamcheck(_as_list(ops.mpm("debug", "seamCheck", SCALE)), 2)
+    b = R.Bar(enforce=enforce, layout=R.CROSSING)
+    for _ in range(nsteps):
+        b.step()
+    e = b.seamcheck(SCALE)
+    assert t["latticeIds"] == e["ids"]
+    assert max(map(abs, e["s"])) > 1e-4 and (enforce == "penalty" or max(map(abs, e["lam"])) > 1.0)
+    for key in ("N", "g0", "K", "s", "lam", "P", "Kmat"):
+        got = t[key].ravel().tolist() if hasattr(t[key], "ravel") else [t[key]]
+        exp = [x for row in e[key] for x in row] if key == "Kmat" else e[key] if key != "K" else [e[key]]
+        assert got == exp or _rel(got, exp) <= 1e-12, key
+
+
+@pytest.mark.parametrize("enforce", ["penalty", "al"])
+def test_n0_3d_beam_with_carried_state(enforce):
+    """N0 (i-b) from a carried state: three ties of a 6-DOF beam in 3D over four steps and a cell
+    crossing. Per step the gap from both sides' nodal displacements, s and lambda as sums,
+    t = K(s + g) + lambda, the ties' sum against the load; then P and Kmat of `seamCheck`."""
+    e = D.carry_3d_eval(_run(_ops(), "carry_3d", enforce=enforce))
+    assert e["gate"], "\n".join(e["bad"])
 
 
 def test_seam_check_birth_and_ties_record():
@@ -251,23 +328,81 @@ def test_n1_no_row_tally_is_empty():
     assert len(tally) == 19 and tally[0] == 1.0 and all(x == 0.0 for x in tally[1:]), tally
 
 
-# ---------------------------------------------------------------------------- a run
-def test_tied_node_runs_and_balances():
-    """A tied free FE node under the soil's weight: the step is accepted, the tie counts, and
-    the FE-side and grid-side forces cancel (unfolded support, N6's identity)."""
+# ---------------------------------------------------------------------------- one run each
+def _n6_every_step(rec):
+    e = D.n6_clause1(rec)
+    assert e["gate"], f"{rec['name']}: |FE + grid| / |FE| = {e['worst']:.2e} over {e['steps']} steps"
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_tied_node_runs_and_balances(fixed):
+    """A tied FE node under the soil's weight, in `implicit`. Free, it hangs in the soil without
+    force. Fixed, it carries the soil: `nodeReaction` on it is the tie's force of the converged
+    step (§13.3), at every step, and the grid side takes the opposite."""
     ops = _ops()
-    _deck(ops, basis="linear")
-    ops.mpm("fix", "ymin", "y")
-    ops.mpm("fix", "xmin", "x")
-    ops.mpm("fix", "xmax", "x")
+    _deck(ops, basis="linear", fix_fe=fixed)
+    for f, c in (("ymin", "y"), ("xmin", "x"), ("xmax", "x")):
+        ops.mpm("fix", f, c)
     ops.mpm("gravity", 0.0, -9.81)
-    ops.mpm("seam", "s", "-nodes", FE, "-k", "auto", "-enforce", "al")
+    ops.mpm("seam", "s", "-nodes", FE, "-k", "auto")
     _analysis(ops)
-    ops.mpm("analyze", 2, 0.01)
-    t = _as_list(ops.mpm("debug", "seam"))
-    assert t[0] == 2.0 and t[1] == 1.0 and t[2] == 1.0 and t[5] == 0.0
-    for d in range(3):
-        assert abs(t[6 + d] + t[9 + d]) <= 1e-10 * max(1.0, abs(t[6 + d])), t
+    for step in (1, 2, 3):
+        ops.mpm("analyze", 1, 0.01)
+        t = _as_list(ops.mpm("debug", "seam"))
+        assert t[:3] == [step, 1.0, 1.0] and t[5] == 0.0 and len(t) == 20 and abs(t[19] - 1.0) <= 1e-14
+        tie, = D.parse_ties(_as_list(ops.mpm("debug", "seam", "ties")), 2)
+        if fixed:
+            ops.reactions()
+            assert tie["t_conv"][1] > 1e-3
+            assert _rel(_as_list(ops.nodeReaction(FE)), tie["t_conv"][:2]) <= 1e-12
+            assert _rel(t[6:8], tie["t_conv"][:2]) <= 1e-12
+            assert _rel(t[9:11], [-x for x in t[6:8]]) <= 1e-10
+
+
+@pytest.mark.parametrize("basis,mesh", [("linear", "matching"), ("bspline2", "offset")])
+def test_n2_patch(basis, mesh):
+    """N2, two of its four runs: sigma_yy = -p in every particle and FE Gauss point, rel 1e-6."""
+    rec = _run(_ops(), "n2_seam", basis=basis, mesh=mesh)
+    e = D.n2_eval(rec)
+    assert e["gate"], e
+    _n6_every_step(rec)
+
+
+def test_n6_support_reactions_carry_the_weight():
+    """N6 on N4-G's coarsest rung: every step the two sides of the seam cancel to rel 1e-10; at the
+    end the supports carry the soil and the footing to rel 1e-6. The footing is 0.7 % of the
+    weight, so a seam that never loads the grid misses by 1e4 bands, whatever it reports."""
+    rec = _run(_ops(), "n4_seam", h=0.5, variant="G")
+    _n6_every_step(rec)
+    e = D.n6_clause2(rec)
+    assert e["W_fe_over_W"] > 1e-3 and e["gate"], e
+
+
+@pytest.mark.parametrize("name,basis", [("n7_2d", "linear"), ("n7_2d", "bspline2"), ("n7_3d", "linear")])
+def test_n7_rigid_translation(name, basis):
+    """N7, three of its six runs: 25 steps through 3.25 cells, stress < 1e-8 E, both gaps < 1e-10 h,
+    every tied node in a new support at least twice."""
+    e = D.n7_eval(_run(_ops(), name, basis=basis))
+    assert e["gate"], e
+
+
+@pytest.mark.parametrize("enforce", ["penalty", "al"])
+def test_n10_restart_with_carried_state(enforce, tmp_path):
+    """N10 on CROSSING, saved right after the first crossing: the run continues bit for bit with
+    the slip, the multiplier and the FE displacements it had."""
+    ops = _ops()
+    full = _run(ops, "carry", layout="CROSSING", enforce=enforce)
+    cut = _run(ops, "carry", tmp_path, layout="CROSSING", enforce=enforce, restart_at=3)
+    e = D.same_after(full, cut)
+    assert e["gate"] and e["steps_compared"] == 3, e
+
+
+def test_n13_born_after_a_stage():
+    """N13 on a small 2D copy: a displaced pile tied after the gravity stage takes no force
+    (< 1e-10 of the soil weight, tie by tie) and moves no stress (rel 1e-10)."""
+    ops = _ops()
+    e = D.n13_eval(_run(ops, "n13_small", born="after"), _run(ops, "n13_small", born="control"))
+    assert e["ties"] == 4 and e["gate"], e
 
 
 # ---------------------------------------------------------------------------- N9
@@ -463,6 +598,101 @@ def test_n9_step_refusal_e_on_a_grid_node(what, capfd):
         needle = f"is on MPM grid node {g} at step 2"
     err = _refused(ops, capfd, needle, "analyze", 1, 0.01)
     assert "grid nodes belong to the MPM host and are re-created every step (232n N-K4)" in err
+
+
+def test_n9_al_in_implicit(capfd):
+    """§13.1: refused at `mpm analyze`, before any step; quasiStatic keeps it, and so does the
+    debug hook, which runs no analysis."""
+    ops = _ops()
+    _deck(ops)
+    ops.mpm("fix", "ymin", "xy")
+    ops.mpm("seam", "s", "-nodes", FE, "-k", 1000.0, "-enforce", "al")
+    assert len(_parse_check(_as_list(ops.mpm("debug", "seamCheck", SCALE)))) == 1
+    _analysis(ops)
+    err = _refused(ops, capfd, "seam row 's' with `-enforce al` is refused in `mpm mode implicit`",
+                   "analyze", 1, 0.01)
+    assert "declare the row with `-enforce penalty`" in err
+    assert _as_list(ops.mpm("info", "acceptedSteps"))[0] == 0.0
+
+
+RAW = {
+    # x_fe above a soil layer with its top at y = 1 -> (raw weight sum, what the step does)
+    "off_0.60": ((1.5, 1.6), 0.4, "refused"),
+    "off_0.10": ((1.5, 1.1), 0.9, "warned"),
+    "off_0.04": ((1.5, 1.04), 0.96, "silent"),
+}
+
+
+@pytest.mark.parametrize("why", sorted(RAW))
+def test_n9_raw_weight_sum(why, capfd):
+    """§13.2, §13.4: a node off the soil keeps only part of its weight on massive grid nodes.
+    Below 0.5 and more than 0.25 h away the step is refused and changes nothing; below 0.95 and
+    more than 0.05 h away it runs with one warning; otherwise it is silent."""
+    ops = _ops()
+    x, raw, does = RAW[why]
+    _deck(ops, boxes=((0.0, 0.0, 3.0, 1.0),), fe=x)
+    ops.mpm("fix", "ymin", "xy")
+    ops.mpm("seam", "s", "-nodes", FE, "-k", 1000.0)
+    _analysis(ops)
+    if does == "refused":
+        err = _refused(ops, capfd, "step refused, nothing changed", "analyze", 1, 0.01)
+        assert "seam 's' node 100" in err and "step 1" in err
+        assert _as_list(ops.mpm("debug", "seam"))[5] == 1.0
+        assert _as_list(ops.mpm("info", "acceptedSteps"))[0] == 0.0
+        return
+    capfd.readouterr()
+    ops.mpm("analyze", 1, 0.01)
+    ops.mpm("analyze", 2, 0.01)
+    err = capfd.readouterr().err
+    named = [ln for ln in err.splitlines() if "WARNING" in ln and "seam" in ln and "100" in ln]
+    assert len(named) == (1 if does == "warned" else 0), err
+    t = _as_list(ops.mpm("debug", "seam"))
+    assert len(t) == 20 and abs(t[19] - raw) <= 1e-12, t
+
+
+def test_n9_raw_weight_sum_on_the_surface(capfd):
+    """§13.2: a node exactly on a surface that falls between two grid rows also loses weight (0.27
+    here, on a row lighter than the cutoff) and must not be warned about or refused. Two rows:
+    the tally gives each its smallest sum, in creation order (§13.4)."""
+    ops = _ops()
+    _deck(ops, boxes=(), fe=(1.5, 1.27))
+    pid = 0
+    for i in range(6):
+        for y in (0.52, 1.02):                  # l_p = 0.25: the surface is y = 1.27
+            pid += 1
+            ops.mpm("particle", pid, 1, 1, 1.0, 0.25, "-x", 0.25 + 0.5 * i, y, "-lp", 0.25, 0.25,
+                    "-v", 0.0, 0.0, "-s", 0.0, 0.0, 0.0)
+    ops.node(101, 1.5, 0.9)
+    ops.node(102, 0.7, 1.27)
+    ops.mpm("fix", "ymin", "xy")
+    ops.mpm("seam", "inside", "-nodes", 101, "-k", 1000.0)
+    ops.mpm("seam", "top", "-nodes", FE, 102, "-k", 1000.0)
+    _analysis(ops)
+    capfd.readouterr()
+    ops.mpm("analyze", 1, 0.01)
+    err = capfd.readouterr().err
+    assert not [ln for ln in err.splitlines() if "WARNING" in ln and "seam" in ln], err
+    t = _as_list(ops.mpm("debug", "seam"))
+    assert len(t) == 21 and abs(t[19] - 1.0) <= 1e-12 and abs(t[20] - 0.73) <= 1e-12, t
+
+
+def test_mpm_reset_warns_about_displaced_fe_nodes(capfd):
+    """§13.6: one warning, and only when an FE node was left displaced."""
+    ops = _ops()
+    _deck(ops)
+    ops.mpm("fix", "ymin", "xy")
+    ops.mpm("gravity", 0.0, -9.81)
+    ops.mpm("seam", "s", "-nodes", FE, "-k", 1000.0)
+    _analysis(ops)
+    capfd.readouterr()
+    ops.mpm("reset")
+    assert "WARNING" not in capfd.readouterr().err
+    ops.mpm("analyze", 2, 0.01)
+    assert abs(ops.nodeDisp(FE, 2)) > 0.0
+    capfd.readouterr()
+    ops.mpm("reset")
+    err = capfd.readouterr().err
+    assert err.count("WARNING") == 1 and "reset" in err and "FE node" in err, err
 
 
 def test_n9_pack_version_with_rows(capfd):

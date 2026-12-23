@@ -658,11 +658,17 @@ class Bar:
     (4, 1)); x only, so no tie lands on the SP-fixed y component (orchestrator, Q5).
     Analysis: `integrator LoadControl 1`, `mpm mode quasiStatic`, `mpm analyze 1 1.0` x 3.
     Each step converged to machine precision; the state after each step is the comparison.
+
+    `layout` moves the FE side only (BAR and CROSSING below); the strip is the same.
+    `mutate` breaks one rule of [2.4]-[2.8] on purpose (MUTATIONS): the self-tests use it to show
+    that the comparison would notice.
     """
 
-    SERIES = (1.0, 1.5, 3.0)        # the Path series at t = 1, 2, 3
-
-    def __init__(self, enforce="penalty", k="auto", alpha=ALPHA_DEFAULT, P=-100.0, nsteps=3):
+    def __init__(self, enforce="penalty", k=None, alpha=ALPHA_DEFAULT, layout=None, mutate=None):
+        L = self.layout = BAR if layout is None else layout
+        if mutate is not None and mutate not in MUTATIONS:
+            raise ValueError(mutate)
+        self.mutate = mutate
         self.grid = Grid((0.0, 0.0), 1.0, (5, 2))
         self.kind = "linear"
         self.Pp = lattice_particles(self.grid, (0.0, 0.0), (4.0, 2.0), 2, rho=1.0)
@@ -672,17 +678,20 @@ class Bar:
         self.epsh = np.zeros((n, 3))
         self.sigh = np.zeros((n, 3))
         self.sig = np.zeros((n, 3))
-        self.E, self.nu = 1000.0, 0.0
+        self.E, self.nu = 1000.0, L["nu"]
         self.C = elastic_c0(self.E, self.nu, 2)
-        self.Xfe = np.array([[4.0 + i, 1.0] for i in range(5)])
-        self.ufe = np.zeros((5, 2))
+        self.Xfe = np.array(L["x_fe"], dtype=float)
+        self.nfe = len(self.Xfe)
+        self.ufe = np.zeros((self.nfe, 2))
         self.EA = 1000.0 * 2.0
-        self.Pstep = P / nsteps
+        self.series = L["series"]
+        self.dofs = L["dofs"]
         self.lam_load = 0.0
         self.enforce = enforce
-        self.kspec = k
+        self.kspec = L["k"] if k is None else k
         self.alpha = alpha
         self.tie = None          # born at step 1
+        self.rows, self.u_prev = [], np.zeros(2)
         self.steps = []
 
     # ---- particle element (mode-A interface D1.5-D1.6) -------------------------------------
@@ -721,21 +730,35 @@ class Bar:
         # seam support at the FE node's step-start position (committed x = X + u_n)
         xc = self.Xfe[0] + self.ufe[0]
         rows, raw = seam_weights(self.kind, g, xc, kept)
+        born = self.tie is None
+        if self.mutate == "stale_support" and not born:
+            rows = self.rows
+        moved = not born and [r[0] for r in rows] != [r[0] for r in self.rows]
+        self.rows = rows
         tnodes = [r[0] for r in rows]
         N = np.array([r[3] for r in rows])
-        born = self.tie is None
         if born:
             if self.kspec == "auto":
                 # V committed = V (= V0 at the birth step), R = I at birth
-                K, _ = k_auto(self.alpha, set(tnodes), (0,), self.kind, g, self.Pp,
+                K, _ = k_auto(self.alpha, set(tnodes), self.dofs, self.kind, g, self.Pp,
                               self.C, kept, sups)
             else:
                 K = float(self.kspec)
-            self.tie = SeamTie(2, 2, N, K, dofs=(0,), enforce=self.enforce)
+            self.tie = SeamTie(2, 2, N, K, dofs=self.dofs, enforce=self.enforce)
         else:
-            self.tie = SeamTie(2, 2, N, self.tie.K, s=self.tie.s, lam=self.tie.lam, dofs=(0,),
+            s, lam = self.tie.s, self.tie.lam
+            if self.mutate == "lost_slip":
+                s = np.zeros(2)
+            if self.mutate == "lambda_reset" and moved:
+                lam = np.zeros(2)
+            self.tie = SeamTie(2, 2, N, self.tie.K, s=s, lam=lam, dofs=self.dofs,
                                enforce=self.enforce)
         self.tie.g0 = self.ufe[0].copy()                       # [2.4] step-start capture
+        if self.mutate == "g0_never":                          # SEAMNOG0
+            self.tie.g0 = np.zeros(2)
+        elif self.mutate == "g0_stale":                        # captured one step late
+            self.tie.g0 = self.u_prev.copy()
+        self.u_prev = self.ufe[0].copy()
         # unknowns
         nodes = sorted(kept, key=lambda ij: (ij[1], ij[0]))
         fixed = set()
@@ -749,15 +772,20 @@ class Bar:
             for d in range(2):
                 if (a, d) not in fixed:
                     dof[("g", a, d)] = len(dof)
-        for i in range(5):
-            dof[("f", i, 0)] = len(dof)                         # y fixed on every FE node
+        for i in range(self.nfe):
+            for d in range(2):
+                if (i, d) not in self.layout["fixed"]:
+                    dof[("f", i, d)] = len(dof)
         nd = len(dof)
         ug = {a: np.zeros(2) for a in nodes}                    # grid trial = increment
         ufe = self.ufe.copy()
         lam_load = self.lam_load + 1.0                          # LoadControl, dlambda = dt = 1
-        series = self.SERIES[int(round(lam_load)) - 1]
+        series = self.series[int(round(lam_load)) - 1]
         Fext = np.zeros(nd)
-        Fext[dof[("f", 4, 0)]] = self.Pstep * series
+        ln, P = self.layout["load"]
+        for d in range(2):
+            if ("f", ln, d) in dof:
+                Fext[dof[("f", ln, d)]] = P[d] * series
 
         def assemble(ug, ufe, want_K=True):
             R = Fext.copy()
@@ -789,20 +817,25 @@ class Bar:
                             if J is not None:
                                 Kg[I, J] += ke[i, j]
             # trusses
-            for e in range(4):
-                L = 1.0
-                eps = (ufe[e + 1, 0] - ufe[e, 0]) / L
+            for a, b in self.layout["trusses"]:
+                L = self.Xfe[b, 0] - self.Xfe[a, 0]              # along x, small strain
+                eps = (ufe[b, 0] - ufe[a, 0]) / L
                 Nf = self.EA * eps
-                I, J = dof[("f", e, 0)], dof[("f", e + 1, 0)]
-                R[I] -= -Nf
-                R[J] -= Nf
-                if want_K:
-                    k = self.EA / L
-                    Kg[I, I] += k; Kg[J, J] += k; Kg[I, J] -= k; Kg[J, I] -= k
+                k = self.EA / L
+                ids = (dof.get(("f", a, 0)), dof.get(("f", b, 0)))
+                for i, (I, f) in enumerate(zip(ids, (-Nf, Nf))):
+                    if I is None:
+                        continue
+                    R[I] -= f
+                    if want_K:
+                        Kg[I, I] += k
+                        if ids[1 - i] is not None:
+                            Kg[I, ids[1 - i]] -= k
             # tie
             u_t = np.array([ug[a] for a in tnodes]).ravel()
             Pt = self.tie.force(ufe[0], u_t)
-            ids = [dof.get(("f", 0, 0)), None] + [dof.get(("g", a, d)) for a in tnodes for d in range(2)]
+            ids = [dof.get(("f", 0, d)) for d in range(2)]
+            ids += [dof.get(("g", a, d)) for a in tnodes for d in range(2)]
             for i, I in enumerate(ids):
                 if I is not None:
                     R[I] -= Pt[i]
@@ -818,7 +851,12 @@ class Bar:
 
         it, hist = 0, []
         while True:
-            R, Kg, cache = assemble(ug, ufe)
+            # the difference tangent is the cost: formed twice, then kept (the converged state
+            # does not depend on it)
+            if it < 2:
+                R, Kg, _ = assemble(ug, ufe)
+            else:
+                R, _, _ = assemble(ug, ufe, want_K=False)
             du = np.linalg.solve(Kg, R)
             for (kind_, a, d), I in dof.items():
                 if kind_ == "g":
@@ -834,7 +872,10 @@ class Bar:
         R, _, cache = assemble(ug, ufe, want_K=False)
         # commit: particles (G2P) and the tie
         u_t = np.array([ug[a] for a in tnodes]).ravel()
+        s_old, lam_old = self.tie.s.copy(), self.tie.lam.copy()
         t_conv, g_conv = self.tie.commit(ufe[0], u_t)
+        if self.mutate == "lambda_first" and self.enforce == "al":     # lambda before s: the old s
+            self.tie.lam = lam_old + self.tie.K * s_old
         for p, fr in enumerate(frames):
             F1, R1, J1, eps1, sh, s, V = cache[p]
             dx = np.zeros(2)
@@ -854,7 +895,7 @@ class Bar:
             "s": self.tie.s.tolist(), "lam": self.tie.lam.tolist(),
             "sum_fe": t_conv.tolist(),
             "sum_grid": [float(-np.sum(N) * t_conv[d]) for d in range(2)],
-            "dofs": [1],
+            "dofs": [d + 1 for d in self.dofs],
             "fe_disp": self.ufe.tolist(),
             "x": self.Pp.x.tolist(), "F": self.F.reshape(-1, 4).tolist(),
             "sig": self.sig.tolist(), "V": self.Pp.V.tolist(),
@@ -863,11 +904,75 @@ class Bar:
         return rec
 
 
-def bar_newton(enforce="penalty", k="auto", nsteps=3):
-    b = Bar(enforce=enforce, k=k, nsteps=nsteps)
-    for _ in range(nsteps):
+    def seamcheck(self, scale: float) -> dict:
+        """[6.3] at the committed state: the record of this one tie, every number the oracle's own
+        (support, N, g0, K and the carried s and lambda), so an engine that carried the wrong
+        state cannot supply its own expectation. Nothing is committed."""
+        _, kept, _ = self._frames()
+        u = self.ufe[0]
+        rows, _ = seam_weights(self.kind, self.grid, self.Xfe[0] + u, kept)
+        N = np.array([[r[3]] * 2 for r in rows])
+        tie = SeamTie(2, 2, N, self.tie.K, s=self.tie.s, lam=self.tie.lam, g0=u, dofs=self.dofs,
+                      enforce=self.enforce)
+        delta = seamcheck_delta(scale, tie.nr)
+        return {"ids": [r[1] for r in rows], "N": N.ravel().tolist(), "g0": u.tolist(),
+                "K": tie.K, "s": tie.s.tolist(), "lam": tie.lam.tolist(),
+                "P": tie.force(u + delta[:2], delta[2:]).tolist(), "Kmat": tie.tangent().tolist()}
+
+
+# The FE side of N0 (ii). Node 0 is the tied one. `fixed` holds (node, component).
+BAR = {
+    "x_fe": [(4.0 + i, 1.0) for i in range(5)], "trusses": [(i, i + 1) for i in range(4)],
+    "fixed": {(i, 1) for i in range(5)}, "load": (4, (-100.0 / 3, 0.0)),
+    "series": (1.0, 1.5, 3.0), "dofs": (0,), "k": "auto", "nu": 0.0,
+}
+# The carried state over cell crossings. The tied node starts at (3.06, 0.8), is pushed across
+# x = 3 and pulled back, and is held by a truss to a fixed node: the truss and the soil share the
+# load, so the tie force depends on the slip the tie carried, not on equilibrium alone. K is soft
+# (slip about 1e-2 h) so a wrong carry moves every compared field far above round-off. Both
+# components are tied and loaded.
+CROSSING = {
+    "x_fe": [(3.06, 0.8), (6.06, 0.8)], "trusses": [(0, 1)], "fixed": {(1, 0), (1, 1)},
+    "load": (0, (-60.0, -15.0)), "series": (1.0, 1.7, 2.6, 2.0, 0.7, -0.4), "dofs": (0, 1),
+    "k": 1.0e4, "nu": 0.2,
+}
+MUTATIONS = ("lost_slip", "g0_never", "g0_stale", "stale_support", "lambda_first", "lambda_reset")
+STATE_FIELDS = ("x", "F", "sig", "V", "fe_disp", "s", "lam", "g_conv", "t_conv")
+
+
+def bar_newton(enforce="penalty", k=None, layout=None, mutate=None, nsteps=None):
+    b = Bar(enforce=enforce, k=k, layout=layout, mutate=mutate)
+    for _ in b.series[:nsteps]:
         b.step()
     return b.steps
+
+
+def state_error(got: dict, exp: dict):
+    """max over STATE_FIELDS of the max-norm relative error of one step's state, and its field."""
+    return max((_rel(np.ravel(got[f]), np.ravel(exp[f])), f) for f in STATE_FIELDS)
+
+
+def state_check(got: dict, exp: dict, K: float, band=REL_GATE):
+    """The fields of one step's state that miss N0's band, as [(field, max error, allowed)].
+
+    Every field is held to `band` times its own max norm. s and g are differences of
+    displacements, so in double precision they carry an absolute error of a few eps max|u|, and t
+    and lambda K times that. With `-k auto` the slip is 1e-4 of the displacement and that floor
+    lies above 1e-12 of the slip: there, and only there, the floor (4 eps max|u|) decides. With
+    CROSSING's soft K it lies below the band and the band decides."""
+    u = float(np.max(np.abs(exp["fe_disp"])))
+    floor = {"s": 4 * np.finfo(float).eps * u, "g_conv": 4 * np.finfo(float).eps * u}
+    floor["t_conv"] = floor["lam"] = K * floor["s"]
+    bad = []
+    for f in STATE_FIELDS:
+        a, b = np.ravel(np.asarray(got[f], float)), np.ravel(np.asarray(exp[f], float))
+        if a.shape != b.shape:
+            bad.append((f, float("inf"), 0.0))
+            continue
+        err, allow = float(np.max(np.abs(a - b))), max(band * float(np.max(np.abs(b))), floor.get(f, 0.0))
+        if not err <= allow:
+            bad.append((f, err, allow))
+    return bad
 
 
 # =========================================================================== #
@@ -1139,6 +1244,29 @@ def selftest(verbose=True) -> int:
                len(steps[0]["tie_support"]) == 1 and all(len(s["tie_support"]) == 2 for s in steps[1:]))
         if enforce == "al":
             c.close("bar al: lambda = t_conv after each commit", [steps[-1]["lam"]], [steps[-1]["t_conv"]])
+    # ---------- the carried state across two cell crossings --------------------------------
+    L = CROSSING
+    for enforce in ("penalty", "al"):
+        good = bar_newton(enforce=enforce, layout=L)
+        ids = [[a["latticeId"] for a in st["tie_support"]] for st in good]
+        c.true(f"crossing {enforce}: the tie re-points twice, there and back",
+               sum(a != b for a, b in zip(ids, ids[1:])) == 2 and ids[0] == ids[-1])
+        for st in good:
+            c.true(f"crossing {enforce} step {st['step']}: residual < 1e-9", st["residual_inf"] < 1e-9)
+            u = st["fe_disp"][0]
+            want = [L["load"][1][0] * st["series"] - 2000.0 / 3.0 * u[0], L["load"][1][1] * st["series"]]
+            c.close(f"crossing {enforce} step {st['step']}: load = truss + tie", st["t_conv"], want, rel=1e-10)
+            c.true(f"crossing {enforce} step {st['step']}: the slip is far above round-off",
+                   L["k"] * np.max(np.abs(st["s"])) > 1e-3 * np.max(np.abs(st["t_conv"])))
+        # each broken rule must move the state by far more than the band, or the deck cannot see it
+        for m in MUTATIONS:
+            if m.startswith("lambda") and enforce == "penalty":
+                continue
+            bad = bar_newton(enforce=enforce, layout=L, mutate=m, nsteps=4)
+            c.true(f"crossing {enforce}: {m} is visible",
+                   max(state_error(b, g_)[0] for b, g_ in zip(bad, good)) > 1e-3)
+            c.true(f"crossing {enforce}: {m} fails state_check",
+                   any(state_check(b, g_, L["k"]) for b, g_ in zip(bad, good)))
     if verbose:
         for f in c.fail:
             print("FAIL", f)

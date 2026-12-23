@@ -9,6 +9,53 @@ says why for each. 232n-V never reads the seam's C++; the oracle (N0) is written
 `tests/mpm_seam_interface.md` alone, and the FE decks use only stock or fork elements through
 their documented commands.
 
+## 0a. Round 3: what the review found missing, and what was added (2026-12-23)
+
+No band changed. No seam number has run: the seam build does not exist yet, so everything below
+marked "checked" was checked without it.
+
+| Found missing | Added |
+|---|---|
+| N7 and N8 decks | `n7_2d`, `n7_3d`, `n8_seam` in `tests/mpm_seam_decks.py`; N8's reference leg is the WP-244 case itself, re-run on the same build |
+| Evaluators for N4 and N6 | `n4_eval`, `n6_clause1`, `n6_clause2`; also `n7_eval`, `n8_eval`, `n3_pulse_eval`, `same_after` (N10), and `n13_eval` now takes the maximum **over ties** (it took the sum, where opposite forces cancel) |
+| N0 in 3D, on a 6-DOF node, N0 (ii), and from a carried state | `test_n0_oracle_cases` (the oracle's 22 cases), `test_n0_coupled_steps_against_the_oracle`, `test_n0_seamcheck_with_carried_state`, `test_n0_3d_beam_with_carried_state` |
+| A multi-step run with a cell crossing | the oracle's `CROSSING` layout: a tied node at (3.06, 0.8) is pushed across x = 3 and pulled back over six steps, held by a truss, so the tie force depends on the slip it carried |
+| The Round-3 refusals and the raw weight sum | `test_n9_al_in_implicit`, `test_n9_raw_weight_sum*`, `test_mpm_reset_warns_about_displaced_fe_nodes` |
+| Which test each mutant must turn red | `tests/mpm_seam_mutants.py` (`MUTANTS`): registered reds, and tests that must stay green on the same build |
+
+**One command per gate** is at the top of `tests/mpm_seam_decks.py`; `gate <N>` runs the decks,
+prints the table and exits 0 / 1 / 2 for pass / miss / incomplete. The same gates run from
+`tests/test_ladruno_mpm_seam_gates.py` under `LADRUNO_MPM_GATES=1`.
+
+**N8 as registered now** (owner's Q7, interface §12 item 10): s = 0.05, 0.10 and 0.15 m; this
+overrides the points, the 200 steps and the t = 210 of the N8 section below. Stage 2 runs 77 steps
+of 0.002 m. A point the reference does not reach is reported as "no reference", never as a pass.
+
+**What was checked without the seam build** (commit 1cd5d1276 of `ladruno`, no seam):
+
+- The oracle: 307/307 self-tests. Each of six broken carry rules (g0 never or one step late
+  re-captured, slip lost, support stale, λ before s, λ reset at a crossing) moves the state by more
+  than 1e-3 in `CROSSING`, against a band of 1e-12.
+- The oracle's soil against the engine's over five steps with cell crossings: x, F, V to 9e-16
+  and σ to 6e-14.
+- The soil side of N7 (stress ≤ 1e-14 E over 25 steps, every basis), N4-G (ΣR_y against the soil
+  weight: −2.7e-14 at step 10) and the small N13 (control step: 2e-13).
+- N4's reference has converged: B/64 to B/128 moves the settlement by 0.17 %. The same footing tied
+  by `LadrunoEmbeddedNode` to an FE soil at the three rungs gives 4.5 / 2.2 / 0.95 %, so the 5 % band
+  and the trend are reachable by a sound tie. N5a: FE at h = 0.25 is within 0.3 % (u) and 0.6 % (M)
+  of FE at 0.0625, so risk R6 is closed.
+- The DisplacementControl ladder of N8, on an FE stand-in to s = 0.06 m.
+
+**One band that double precision cannot resolve everywhere.** In N0 (ii) with `-k auto`, K is about
+1e6, so s and g (2e-5 to 5e-5) are differences of displacements of 0.1 to 0.2: round-off alone is 1e-12
+to 2.3e-12 of them. The band stays 1e-12 for every field; for s, g, t and λ `state_check` also admits
+4 eps max|u| (times K for t and λ), which decides only there. In `CROSSING` (K = 1e4) that floor lies
+below the band.
+
+**N6, clause 1, where Σ_FE is round-off (R10).** Such a step is listed and not judged only if the
+residual is round-off of the individual tie forces too. A missing side is far above that and is a
+miss.
+
 ## 0. Round 2: the rulings, what the frozen interface settles, and what was measured
 
 ### 0.1 The freeze rulings (interface §12) and where this plan follows them
@@ -24,7 +71,7 @@ their documented commands.
 | 7. N0 on each basis's natural support, each with one node dropped | §2 below: 2×2 / 2×2×2 for `linear` and `gimp` (a point), 3×3 / 3×3×3 for `bspline2`, plus `bspline3` 4×4×4 for nr = 198. |
 | 8. N6's per-step identity on unfolded seam nodes; folded count recorded | Folded seam nodes in these decks: N2 `bspline2` (the interface corners at x = 0 and 4, within reach of the `xmin` / `xmax` roller faces); N3's `bspline2` pulse leg (the seam nodes at y = 0 and 2h sit on the `ymin` / `ymax` faces). Every other deck is `linear` or `gimp` and folds nothing. The harness records the count per deck. |
 | 9. N2 nested h/6 mesh, AL | As planned (`n2_seam … mesh offset`). The non-nested 2h/3 run is kept as a reported row. |
-| 10. N8's points held for the owner | No N8 deck is written. N8's section below is unchanged and nothing depends on it. |
+| 10. N8's points held for the owner | Superseded: the owner re-registered them (§0a). |
 
 ### 0.2 What the frozen interface settles of S1–S13
 
@@ -403,7 +450,8 @@ cells."
 
 The brief fixes: "The WP-244 rough footing deck (DruckerPrager, `track y`), the `gridvel` footing replaced
 by a stiff FE footing driven by `DisplacementControl` on an FE node: footing load within 10 % of the
-`gridvel` run at s/B = 0.05, 0.1 and 0.2, at r2. Reported: r3."
+`gridvel` run at s/B = 0.05, 0.1 and 0.2, at r2. Reported: r3." **The points are now s = 0.05, 0.10 and
+0.15 m (§0a); where this section says otherwise, §0a holds.**
 
 - **The deck.** "The WP-244 rough footing deck" is `footing_mildcone_r2_al` in
   `tests/mpm_antilocking_cases.txt`, with WP-244's −h/2 lead already in it (`gridvel footing box
