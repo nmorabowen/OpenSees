@@ -444,10 +444,23 @@ the opened volume and not from the closed one. A body that is thrown up and land
 surface loosens and is buried again, gains volume, and the pressures after contact are too high.
 
 **What `closed` does.** The particle keeps the opening as a gap g, a volume strain that is not plastic
-strain. While g > 0 the particle carries no shear and its mean stress stays at the cut-off,
+strain. In stage 2, while g > 0, the particle carries no shear and its mean stress stays at the cut-off,
 T₀/3 = σ_y √(2/3) / (3ρ). When the particle is compressed the gap closes first, and only then does the
 pressure rise. In a step that crosses the contact the soil is loaded by the part of the step after the
 contact, in volume and in shear. The shear stress a point held before it opened is lost.
+
+**Stages.** The elastic stages (0 and 1) have no cut-off and do not close a gap: an open particle would build
+its full pressure there with the gap still open, and lose it in one step when the stage goes back to 2. So
+under `closed` a `DruckerPrager` tag stays in stage 2 while one of its particles is open:
+- `mpm stage <tag> 0|1` is refused then, and changes nothing;
+- a `materialState` parameter reaches the material directly, so the next `mpm analyze` is refused, in both
+  modes. The message names the material and the number of open particles. Put the stage back
+  (`mpm stage <tag> 2`) or `mpm reset`. The reset closes the gaps and leaves the stage where it is.
+
+With `off`, or when no particle of the tag is open, every stage change is accepted as before. A few
+particles of a free surface can stay open for good after a landing (16 of 128 in the gates' thrown block,
+brought to rest with `mpm damping local 0.7`, with gaps up to 7e-4). One is enough for the refusal, so do the
+elastic stages before the soil opens.
 
 | Command | What it does |
 |---|---|
@@ -470,7 +483,9 @@ an open point is constant.
 
 **The time step.** An open particle has a large volume and no stiffness, and it is closed again before
 it carries load. Under `closed` the critical step uses the volume without the gap (never less than V₀),
-so it does not fall while a body flies apart. `drainedPencil` and `undrainedPencil` do the same.
+so it does not fall while a body flies apart. `drainedPencil` and `undrainedPencil` do the same, and they
+take the initial (elastic) tangent of a particle that opened, was open or closed its gap in its last step:
+neither the floor of an open point nor the closing tangent is a stiffness to read a time step from.
 
 **Restart.** The pack carries the switch and the gaps (version 9). An older pack restores with `off`.
 
@@ -480,8 +495,9 @@ so it does not fall while a body flies apart. `drainedPencil` and `undrainedPenc
 - In a **saturated** column (`mpm twoPhase`) the water holds the volume of a cell and not the volume of
   each particle. Some particles open and their neighbours are squeezed by the same amount, so part of the
   false effective pressure of an undrained body stays.
-- An elastic stage (`mpm stage <tag> 0`) has no cut-off. A point that is in tension beyond the cut-off
-  when the stage goes to 2 opens from there: the tension it already had becomes plastic volume.
+- It does not carry an opening across a change of stage. From an elastic stage to 2: a point that is in
+  tension beyond the cut-off at that moment opens from there, and the tension it already had becomes plastic
+  volume. From 2 to an elastic stage: refused while a particle is open (Stages, above).
 - Cohesion is not lost on separation, and the pore water never cavitates.
 
 ## Soil particles — LadrunoSANISAND and LadrunoHS (WP-232k)
@@ -501,7 +517,8 @@ Interface `tests/mpm_soil_interface.md` (D1–D23); results [[232k_mpm_soil_mode
   of the tag through the material's own `materialState`, so each particle gets the full switch
   (SANISAND's `Elastic2Plastic` reset included). `s` passes through unchanged: SANISAND 0/1, HS
   0/1, DruckerPrager 0/1/2 (UW DruckerPrager's 1 is still elastic; 2 is elastoplastic). A tag with
-  no stage is refused. `parameter <p> loadPattern <mpm> materialState|updateMaterialStage <tag>` +
+  no stage is refused, and so is stage 0 or 1 for a DruckerPrager tag with an open particle under
+  `mpm opening closed` (above). `parameter <p> loadPattern <mpm> materialState|updateMaterialStage <tag>` +
   `updateParameter <p> <s>` and, in mode A, `updateMaterialStage -material <tag> -stage <s>` route
   into the same walk.
 - **SANISAND's stage is class-wide** (one static for every SANISAND tag in the process, FE and MPM).
