@@ -86,7 +86,8 @@ D1.9) adds P5's update of p, ṗ, p̈.
   and no p row reaches the solver singular. Mixed ndf was rejected: a node changing class would need
   a retire-and-recreate with a new tag, and every single-phase element would still need per-node ndf.
 - **Numberer and handler** see ordinary DOFs; a fixed p is removed by Plain / Transformation, held by
-  Penalty / Lagrange. **`renormalize`** (`:764-788`) drops nodes on total mass and rescales S, ∇S;
+  Penalty / Lagrange. **`renormalize`** (`:764-788`) drops nodes on their total weight (WP-318; the
+  total mass before) and rescales S, ∇S;
   S^p is rescaled by the same sums (B9 rule), so a dropped node takes its p with it.
 - **Cost:** mode A element and memory grow by (nd + 1)²/nd² (2D 2.25×, 3D 1.78×) in a two-phase epoch.
 
@@ -288,7 +289,8 @@ Matrices are row-major lists of rows; every number uses 17 significant digits.
   weight). *Amended (review of record, 2026-11-19): on a particle whose support holds a plate
   entry, the plate axis's normal component uses the signed affine weight S′_c instead of W, on
   every slot, the plate's included. That makes the lumped mass translation-consistent with the
-  affine plate image.* C_u = αM M_u + βK K_u.
+  affine plate image.* C_u = αM M_u + βK K_u, with K_u the `reduced` matrix whatever `mpm tangent`
+  says (WP-318: C v is in the residual); the tangent's own K_u follows `mpm tangent` under `hypo`.
 - **p blocks.** p rows and columns are §1's blocks: −Q in K, Qᵀ and S* in C, H in K, zero in M.
 - **R terms.** f′_k = V₀ σ′(trial)·∇S_k. f_body,k = S_k λ (m_p b + f_p). f_seep uses
   b_f = λ·(`-fluidBody` or `mpm gravity`). λ is the host's current factor: 1 before the first
@@ -597,11 +599,16 @@ projection.
 
 ### P4, amended (defect fix 3): mode A's p-activity is route S's rule
 
-- **The rule.** A node's p is active only if its two-phase nodal mass exceeds `pressureCutoff`
-  × m_max:
-  - the two-phase nodal mass is Σ_{two-phase p} W_pa m_p, × 2^k on a B-spline face layer;
+- **The rule (weights since WP-318, `Ladruno_implementation/318_mpm_modea_tangent.md` section 3).** A
+  node's p is active when its u is, some two-phase particle has S^p > 0 there, and
+  2^k Σ_{two-phase p} W_pa > `pressureCutoff`:
+  - the sum runs over the two-phase particles alone, 2^k is the B-spline face-layer factor;
   - `pressureCutoff` defaults to 5e-2;
-  - m_max = max over all particles of m_p.
+  - its u is active when 2^k Σ_p W_pa > `massCutoff` over all particles. The pressure set is drawn
+    from the displacement set, so it lies inside it;
+  - it is coded as Σ W_pa m_max against `pressureCutoff` × m_max, m_max the heaviest of all particles:
+    with equal masses these are the numbers of the nodal-mass rule this one replaces, which route S
+    keeps (below).
 - **The weights.** Each two-phase particle's S^p and ∇S^p are renormalised over its p-active nodes
   by B9's rule, σ = Σ W, γ = Σ ∇W. Nothing is done when every kept node is p-active.
 - **Every other node's p** is fixed at 0 by the host SP; such a node is absent from the projection
@@ -614,8 +621,8 @@ projection.
   a plate, a `pfix` or a traction; any other model keeps `advance` bit for bit (T10).
 - The supports are mode A's per-component folded ones (`upSupport`: P9, P10). M⁻¹ is §7a Q4's rule,
   the plate unknown included. The u side keeps mode F's cutoff and no renormalisation.
-- p-activity, S^p and P5a are the rulings of mode A: the two-phase nodal mass against
-  `pressureCutoff`, raw-weight renormalisation with folded-away entries retained (bb1421559), and
+- p-activity, S^p and P5a are the rulings of mode A before WP-318: the two-phase nodal mass against
+  `pressureCutoff` × m_max (route S keeps masses), raw-weight renormalisation with folded-away entries retained (bb1421559), and
   the probe-guarded consistent projection. Particles carry p only (no ṗ, p̈ in mode F).
 - The pressure solve: Jacobi-PCG on the free p-active rows, ||r|| ≤ 1e-13 ||b||, 4 n + 1000
   iterations, warm start p̂; drained p₀ on the right side. Non-convergence refuses the step.

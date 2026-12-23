@@ -340,7 +340,7 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   and the anti-locking flags of the last step and the epoch's counts. A pack below 6 restores
   with no rows, the reset tallies (`[0, −1, 0, …]`) and no anti-locking record; a pack below 6
   that names mode F is refused (no earlier build could write one). `mpm debug packVersion 1…5`
-  from a mode-F host, or from any host with a row, writes 6 with a WARNING (D3).
+  from a mode-F host, or from any host with a row, writes the current version with a WARNING (D3).
 - **Pack version 7** (both modes; WP-303, #1299) = version 6 + WP-298's matrix-free solver: the
   `useMatrixFree` flag, every `MFConfig` field (`mpm debug matrixFreeConfig` returns them in the
   packed order) and the epoch's matrix-free counters (`mpm info mf*`, and `gridNodes` in
@@ -350,14 +350,20 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   first step too. A pack below 7 restores on the assembled (direct) solver with the default
   `MFConfig` and, in mode A, prints `WARNING mpm restart pack -- version <v> carries no solver
   record` (no build before WP-303 could save a matrix-free run: `sendSelf` refused a mode-A save
-  without particle elements). `mpm debug packVersion 1…6` from a matrix-free host writes 7 with a
-  WARNING. The flag is restored in mode F too, where it is dormant (`mpm solver matrixFree` sets
+  without particle elements). `mpm debug packVersion 1…6` from a matrix-free host writes the
+  current version with a WARNING. The flag is restored in mode F too, where it is dormant (`mpm solver matrixFree` sets
   it whatever the mode). Not restored: the user's analysis, as for any restore; a matrix-free run
   without `-newmark` reads gamma and beta from the user's `integrator Newmark` at every step, so
   re-issue it after a `wipe` + restore or the run continues on the defaults 0.5 / 0.25. A restore in
   place from a pack of the other solver always takes Domain's rebuild branch (an assembled step
   re-seeds its elements, a matrix-free-only Domain never stamps a change), so the particle
   elements go or come back with the Domain; no live-host path switches solvers (WP-303 G-X).
+- **Pack version 10** (both modes; WP-318, #1454) = version 7 + the `mpm tangent` setting, at the end.
+  Versions 8 (#1325) and 9 (WP-320) are reserved: this build refuses them, on a restore and in
+  `mpm debug packVersion`. A pack below 10 restores mode A with `mpm tangent reduced`, the matrix it
+  ran with, and a WARNING that names the setting and, when the particle masses differ, says that the
+  active grid nodes may differ (the cut-off compares weights since WP-318). Mode F takes the default
+  with no message.
 - **Not restored** (both modes): the particle writer (re-issue `mpm output`, D4); the last step's
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the

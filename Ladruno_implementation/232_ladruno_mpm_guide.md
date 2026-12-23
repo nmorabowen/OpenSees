@@ -203,7 +203,7 @@ mpm analyze 20 0.05
 For `implicit`, build `integrator Newmark 0.5 0.25` (or `HHT`, `GeneralizedAlpha`) and
 `analysis Transient` instead. Python is the same through `ops.mpm(...)`.
 
-**One step.** Supports at the committed positions; the active nodes (`m_a > c_m max m_p`) become
+**One step.** Supports at the committed positions; the active nodes (`2^k Σ_p S_ap > c_m`) become
 Domain nodes — a node that stays active keeps its tag, one that leaves is removed, one that enters
 gets a NEW tag (a retired tag is never reused); P2G writes displacement 0 and the projected
 velocity and acceleration and commits them; every particle element is re-pointed in place; the
@@ -221,9 +221,23 @@ acceleration take FLIP increments (`mpm flip`, default 1); quasi-static leaves v
   regrowth: the cut dt holds to the end of that `mpm analyze`, which still ends at t₀ + n·dt.
   `mpm info dtHistory` lists the accepted steps. A failure after a commit began aborts the run
   (`mpm reset`); a material refusal at commit leaves the particles unmoved (ADR W17).
+- **Tangent.** `mpm tangent full` (the default, WP-318) assembles the derivative of the particle
+  force, F-bar terms included, so Newton converges quadratically where the material does.
+  `mpm tangent reduced` is the matrix before WP-318, consistent to first order only. **The converged answer does not depend on it, only the path to
+  it.** It can change at any time, takes effect at the next step, and `mpm reset` keeps it. It serves the
+  assembled and the matrix-free solver, and has no effect under `mpm kinematics small` or in mode F.
+  - `full` is unsymmetric for every material. `mpm analyze` therefore refuses a symmetric-storage system
+    with it: `BandSPD`, `ProfileSPD` (also what a deck that names no system gets), `SProfileSPD`,
+    `SparseSPD`, the distributed SPD systems, and PARDISO or MUMPS with a symmetric matrix type. Use
+    UmfPack, SparseGEN, FullGeneral, `system Pardiso` (matType 0) or `system Mumps -matrixType 0`, or
+    `mpm tangent reduced`.
+  - `betaK` damping always uses the `reduced` matrix, because the damping force is part of the residual.
 - **Empty support.** `mpm emptyNodes renormalize` (the default, ADR §5.3 amendment 232f): a
-  support node with m_a <= c_m max m_p is dropped and the kept shape functions are renormalised
-  to a partition of unity, so the dropped node is absent rather than held. Mode A's default
+  support node is active when `2^k Σ_p S_ap > c_m` (WP-318), S the shape-function weights and 2^k the
+  B-spline face-layer factor; the others are dropped and the kept shape functions are renormalised
+  to a partition of unity, so a dropped node is absent rather than held. The rule compares weights,
+  not masses: a dense body no longer removes the surface nodes of a light one, and the particle size
+  does not enter. With equal particle masses it is the older rule, `m_a > c_m max m_p`, bit for bit. Mode A's default
   cutoff is **5e-2** (mode F's stays 1e-10); `mpm massCutoff` sets both. With a small cutoff,
   nodes held by one particle's GIMP tail make quasi-static Newton diverge. For M0b:
   `mpm emptyNodes exclude` (dropped nodes held at zero increment — it anchors free surfaces) and
@@ -238,12 +252,14 @@ acceleration take FLIP increments (`mpm flip`, default 1); quasi-static leaves v
 | `mpm condForce <name>` | the grid internal force Σ V σ·∇S over the gridvel's nodes at the last accepted step (resisting-force sign) — e.g. a footing load |
 | `mpm pforce <body> box <lo..> <hi..> <f..>` | a constant force per particle (initial centre in the box), scaled by the time series |
 | `mpm rayleigh <alphaM> <betaK>` | Rayleigh damping on the particle elements (applied at once to live ones; `0 0` clears it) |
+| `mpm tangent full\|reduced` | the particle matrix under the hypo kinematics (default `full`), above; `mpm info tangent` → 1 / 0 |
 | `mpm emptyNodes`, `mpm cut`, `mpm tagBase` | above |
 | `mpm info g2p\|acceptedSteps\|retries\|domainChanges\|connectivityChanges\|gridNodes\|mode` | counters (`g2p` counts G2P passes, one per accepted step) |
 | `mpm info dtHistory\|gridNodeTags` | lists |
-| `mpm debug failAttempt <k> [<m>] [afterTrial]` / `mpm debug reseed default\|always\|skip` / `mpm debug tangentCheck <scale> <eps>` | test hooks: fail the first m attempts of step k (`afterTrial`: after the material update, so the retry starts from a reverted trial state); the element tangent against central differences; recreate every node each step, or skip `domainChange()` on a step with no support change (wrong on purpose: W1) |
+| `mpm debug failAttempt <k> [<m>] [afterTrial]` / `mpm debug reseed default\|always\|skip` / `mpm debug tangentCheck <scale> <eps>` | test hooks: fail the first m attempts of step k (`afterTrial`: after the material update, so the retry starts from a reverted trial state); the element tangent of the current `mpm tangent` against central differences of the force, two-phase particles on their displacement block; recreate every node each step, or skip `domainChange()` on a step with no support change (wrong on purpose: W1) |
 
-**Refused in mode A (loudly):** any transient integrator but Newmark, HHT, GeneralizedAlpha
+**Refused in mode A (loudly):** a symmetric-storage system under `mpm tangent full` with the hypo
+kinematics (above); any transient integrator but Newmark, HHT, GeneralizedAlpha
 (`LadrunoHHT`, `LadrunoGeneralizedAlpha` included, until a test admits them);
 `VariableTransient`; any static integrator but `LoadControl` (every `DisplacementControl` — never
 on a grid node, and phase 1 has no FE node to drive — and every arc-length); a prescribed velocity
@@ -386,7 +402,7 @@ the internal power is `V σ : ℓ̄` and the scheme keeps the energy balance (ga
 
 **Where it does nothing.** A homogeneous (affine) field is unchanged (to 1e-12). A particle keeps its
 own increment (the fallback) only when a corner of its cell is not an active node: a corner below
-the mass cutoff (mode F's 1e-10, mode A's 5e-2 of the largest particle mass) or an inactive `ghost`
+the cutoff (mode F's 1e-10 of the largest particle mass, mode A's 5e-2 on the sum of the weights) or an inactive `ghost`
 node. The corners of a particle's cell always carry that particle's own mass, so this almost never
 happens: it did not happen once in the 232j warrant records (the free surface's cells keep the
 averaging). `mpm particleData antiLocking` (0 off / 1 averaged / 2 fallback, last accepted step) and
@@ -394,13 +410,17 @@ averaging). `mpm particleData antiLocking` (0 off / 1 averaged / 2 fallback, las
 
 **Mode A.** The corners of a particle's cell always lie in its own support, so the particle
 elements keep their node sets, sizes and memory (about 0.4 kB more per element, on or off). The
-tangent gains the consistent anti-locking terms; it is symmetric for small-strain elasticity but
-**unsymmetric in general** (finite strain, plasticity): use an unsymmetric system (UmfPack,
+tangent gains the anti-locking terms: their exact derivative under `mpm tangent full`, WP-232j's
+first-order ones under `reduced`. Both are **unsymmetric in general** (`reduced` is symmetric for
+small-strain elasticity), so `mpm tangent reduced` does not lift the refusal below: use an unsymmetric system (UmfPack,
 SparseGEN, FullGeneral, `system Pardiso` with matType 0, `system Mumps -matrixType 0`).
 `mpm analyze` refuses every symmetric-storage system with `fbar`: `BandSPD`, `ProfileSPD`,
 `SProfileSPD`, `SparseSPD`, the distributed SPD systems, and PARDISO or MUMPS with a symmetric
-matrix type. The restart pack is version 3 (it carries the setting); a version-2
-database (232i) restores with anti-locking off.
+matrix type. The restart pack carries the setting since version 3; a version-2
+database (232i) restores with anti-locking off. **`mpm tangent`** is in the pack since version 10
+(WP-318). An older database restores mode A with `mpm tangent reduced`, the matrix it ran with, and
+says so with a WARNING; when its particle masses differ the WARNING adds that the active grid nodes
+may differ, because the cut-off now compares weights. Mode F restores the default, with no message.
 
 | Command | What it does |
 |---|---|
@@ -410,7 +430,7 @@ database (232i) restores with anti-locking off.
 | `mpm particleData antiLocking` | per particle, the last accepted step's path: 0, 1 averaged, 2 fallback |
 | `mpm debug affineCheck <A: ndm²> <b: ndm>` | L1 hook: the affine field A x + b on every support node; returns [max rel change, max \|Δε̂\|, averaged, fallback, refused] |
 | `mpm debug tangentCheck <scale> <eps> -antiLocking off` | the 232f tangent check with the F-bar suppressed on the same elements (L2) |
-| `mpm debug packVersion 1\|2\|3\|4\|5\|6` | the restart layout of the next database save only (test hook); a mode-F host, or one with a contact row, writes 6 with a WARNING whatever is asked (WP-301) |
+| `mpm debug packVersion 1\|2\|3\|4\|5\|6\|7\|10` | the restart layout of the next database save only (test hook); a mode-F host, or one with a contact row, writes the current layout with a WARNING when a version below 6 is asked (WP-301), and so does a matrix-free host below 7 (WP-303); 8 and 9 are reserved and refused (WP-318) |
 | `mpm debug failDump <path> [<k>] \| off` | on every mode-A attempt that fails before commit, append the k particles with the largest residual at their support nodes: time, attempt, id, x, residual, trial stress, tangent norm / initial, apex flag (< 1e-2), path, det ΔF_c / det ΔF |
 
 **When to use it.** Plasticity with isochoric or nearly isochoric flow (J2, Tresca, Drucker–Prager
@@ -469,8 +489,9 @@ Interface `tests/mpm_soil_interface.md` (D1–D23); results [[232k_mpm_soil_mode
   a non-zero stage would miss the walk, and is refused. `mpm stage` takes 0 or 1 for SANISAND and HS
   (DruckerPrager 0/1/2). Restart packs older than 4 are refused with soil particles.
 - **Symmetric systems** (ProfileSPD, BandSPD, SparseSYM, PARDISO/MUMPS symmetric) are refused in
-  mode A with a SANISAND or HS particle unless `-implex` (its tangent is the frozen isotropic
-  elastic one).
+  mode A with a SANISAND or HS particle unless `-implex` (its material tangent is the frozen isotropic
+  elastic one). With `-implex` they also need `mpm tangent reduced` or `mpm kinematics small`: the
+  default `full` is unsymmetric for every material (WP-318).
 - **Refusals.** A trial refusal fails the step (mode F) or cuts it (mode A), naming particle,
   material and tag. A commit refusal (SANISAND `-implex` companion at its `-maxSubsteps` cap)
   aborts the run with the particles unmoved (W17) until `mpm reset`. HS has no commit refusal at
@@ -521,7 +542,8 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
   - `mpm traction <name> <face> <lo..> <hi..> <t..>`: consistent nodal forces, GIMP / linear only.
   - A face without `pfix` is impervious.
 - **Cutoffs.** `mpm pressureCutoff <c>` (default 5e-2) sets p-activity: a node's p is active only if
-  its two-phase nodal mass is above c·m_max and some two-phase particle has S^p > 0 there.
+  some two-phase particle has S^p > 0 there and the two-phase particles' weights pass the cutoff:
+  2^k Σ S > c in mode A (WP-318), their nodal mass above c·m_max in route S.
   `mpm massCutoff` is the u side's cutoff.
   - Mode A refuses `massCutoff` > `pressureCutoff` with a two-phase body.
   - In a route-S step of a two-phase model, a u node below max(massCutoff, pressureCutoff)·m_max is
