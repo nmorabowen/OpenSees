@@ -87,6 +87,8 @@ MEASURED UNDER AMENDMENT 3 (WP-319, engine 28606e7d3, Windows, 2026-12-23), P/Pt
 Two clauses of C5 miss and are strict xfails with these numbers: P at a/16 (band 0.02) and the convergence
 clause (errors of a and p0: 0.018 and 0.009 at a/16, 0.0045 and 0.0050 at a/8). At a/16 the cylinder sinks
 in stages and K-C5s holds during each pause: P/Pt 0.964 at 0.87 s, 0.985 at 1.31 to 1.39 s, 0.993 from 1.67 s.
+THE OLDER RULE PASSES BOTH CLAUSES on the same machine: 0.989, 1.010, 0.990 at a/16 (1.43 s) and 1.004, 1.026,
+0.956 at a/8 (0.99 s).
 
 Tiers: every engine case is `slow`; the settling logic runs in Zone A on made-up block ends. a/16 and
 the bonded control also need LADRUNO_C5_A16=1 (about 25 min each for the deck's 0.75 s on the box of the table;
@@ -305,7 +307,7 @@ def _miss(text):
 @slow
 @A16
 @pytest.mark.parametrize("key", [
-    pytest.param("P_ratio", marks=_miss("P/Pt 0.964 at the first settled block end, 0.87 s, band 0.02; 0.993 at 1.87 s")),
+    pytest.param("P_ratio", marks=_miss("P/Pt 0.964 at the first settled block end, 0.87 s, band 0.02; 0.993 at 1.87 s; the older rule reads 0.989 at 1.43 s")),
     "a_ratio", "p0_ratio"])
 def test_c5_a16(key):
     """The three registered bands at a/16, each on its own; a run that never settles fails a and p0."""
@@ -317,7 +319,7 @@ def test_c5_a16(key):
 
 @slow
 @A16
-@_miss("the errors of a and p0 are 0.018 and 0.009 at a/16, 0.0045 and 0.0050 at a/8")
+@_miss("the errors of a and p0 are 0.018 and 0.009 at a/16, 0.0045 and 0.0050 at a/8; the older rule meets it")
 def test_c5_converges_from_a8_to_a16():
     """The registered convergence clause: both errors at a/16 below those at a/8."""
     r8, r16 = run_c5("c5_hertz_a8"), run_c5("c5_hertz_a16")
