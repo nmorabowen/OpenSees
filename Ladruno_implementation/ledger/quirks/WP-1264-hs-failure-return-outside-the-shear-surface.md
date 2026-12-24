@@ -18,10 +18,20 @@ status: "fixed (WP-1264); #1264 stays open until its T5 strip legs are re-run"
 - **What is right:** test a return against EVERY surface that is not active in it. WP-1264 asks
   Phi_s(p2, q2) <= gamma_p + dgamma_2 + 1e-9. The slack is a strain: gamma_p is 0 in a virgin state, so a relative slack
   means nothing. At the switch the two returns coincide, so the stress is continuous.
-- **Left on purpose:** near the floored apex the floor on p lowers sin psi_m below sin psi on the failure line. The two
-  returns no longer meet and some steps have no admissible return. The old failure return stays there as a last resort
-  (owner decision, 2026-12-23).
+- **Left on purpose:** with c = 0 (none seen above 0.5 kPa) some steps have no admissible return. At the tension cut the
+  floor p_min makes sin psi_m of the shear rule smaller than sin psi, so the shear branch ends at the cut, and the mean
+  corner, which flows with sin psi on the failure line, refuses that point. The old failure return stays there as a
+  last resort (owner decision, 2026-12-23).
+- **Not only near the apex:** the first text of this entry said so. The step only has to END at the cut. From 50 kPa
+  isotropic (42/21/0, nu 0.45) a step of 2e-4 returns p = 7.7 kPa; in 1000 parts it ends at 0.1 kPa. Random steps of up to
+  1e-3 from 20 to 800 kPa: 1 in 1000 ends like this, half of them more than 10 kPa off. A count that skips trials below
+  the cut, as the design of WP-1264 did, does not see it. The failure + cap corner has no shear test either and gives the
+  same kind of point: 4 in 2 million steps of up to 1e-3, 4 in 10,000 of up to 2e-2.
+- **Order matters:** the last resort must come after every other block that can still return from the committed state. In
+  front of the hand-over to the mean cut (WP-1368) it won over a valid return there, and with `-contractancy liDafalias`
+  the stress jumped by 170 kPa between two neighbouring strains. It must also respect that block's limit on p.
 - **Generalises to:** any multisurface return map that tries the active sets in order. A test on the final regime or an
   FD tangent does not see it: the wrong return has a consistent tangent of its own. Check the yield functions of the
   returned state, or scan sigma(eps) along a strain direction and look for jumps at each change of regime.
-- Gates: `tests/ladruno_hs_kernel_check.cpp` (exit 64), `tests/test_wp1264_hs_dense_cap_return.py`.
+- Gates: `tests/ladruno_hs_kernel_check.cpp` (exit 64), `tests/test_wp1264_hs_dense_cap_return.py` (the order: the two
+  `keeps_the_failure_return_for_last` tests).
