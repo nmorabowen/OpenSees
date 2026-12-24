@@ -211,6 +211,15 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       zero-increment step keeps a LadrunoHS initial stress that lies outside the failure surface".
 - [ ] Constants that multiply a stress are dimensional: make them unit-consistent or document
       the units. Quirks: "`D_factor` dilatancy sigmoid is DIMENSIONAL".
+- [ ] Floor a stress tolerance with a stress of the material (`ft`, `fc`), never with a number:
+      `max(|sigma|, 1)` is 1 MPa in N-mm and 1 Pa in N-m (WP-315, LadrunoConcrete3D). Quirks: "A material
+      refuses in Pa-m a step that the same model in MPa-mm accepts".
+- [ ] A rule that compares `ops_Dt` with the first step compares magnitudes: in a static analysis it is
+      d(lambda), negative on a falling load factor (WP-315). Quirks: "`-implexControl` does nothing when
+      d(lambda) < 0".
+- [ ] Refuse an absurd trial at the INPUT, before the kernel, with a bound in units of `fc` or `ft` that NaN fails; and
+      restart internal unknowns (`eps_22`) from the commit after a refusal (WP-315). Quirks: "A wild but finite trial heals a
+      dead point".
 - [ ] An IMPL-EX step clock latched from `ops_Dt` at the first trial and reopened in
       `revertToLastCommit` must not latch on a trial with `ops_Dt == 0`: `Domain::revertToLastCommit`
       updates the reverted state with dT = 0 after the reopen, so the retried step gets f = 1 (WP-291,
