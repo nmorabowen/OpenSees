@@ -72,7 +72,7 @@ def test_the_weights_are_the_area_coordinates_on_any_plane(plane, options):
     _is(_weights(corners, WEIGHTS @ corners, options), WEIGHTS)
 
 
-@pytest.mark.parametrize("order", itertools.permutations(range(3)))
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
 def test_the_order_of_the_corners_does_not_matter(order):
     corners = np.array(PLANES["vertical-x"], float)
     _is(_weights(corners[list(order)], WEIGHTS @ corners),
