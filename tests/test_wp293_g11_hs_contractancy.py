@@ -12,10 +12,11 @@ refused with liDafalias):
   * `psi`: PLAXIS HS Eq. 6.12's psi <= 0 branch. psi in [-89, phi] accepted; for psi < 0, sin psi_m = 0 below 3/4 sin
     phi, the existing C0 ramp over 0.05 sin phi, then sin psi (regimes 2 and 5 use the constant sin psi as before). For
     psi >= 0 it is the default rule.
-  * `liDafalias`: PLAXIS HSsmall Eq. 7.18 (simplified Li & Dafalias) below phi_cv, written in s = sin phi_m (the kernel's
-    apex-shifted value): v = min(0, max(Rowe_raw, LD)), LD = 0.1 (eta - M_cv (eta r / M_cv)^(1/15)), eta = max(6 s /
-    (3 - s), eta_K0), r = Rf (1 - sin phi) / sin phi * s / (1 - s); linear onset ramp below s_r = 0.05 sin phi. Above
-    phi_cv the default rule. Needs psi >= 0.
+  * `liDafalias`: the simplified Li & Dafalias (2000) contraction below phi_cv, written in s = sin phi_m (the kernel's
+    apex-shifted value): v = min(0, max(Rowe_raw, LD)), a linear onset ramp below s_r = 0.05 sin phi, the default rule
+    above phi_cv. Needs psi >= 0. LD since WP-324: Benz (2007) Eqs 7.39-7.40 (Box 7.2, item 4), LD = 0.1 (eta - M_cv
+    (p_cs / p)^(1/15)), with s held at s_ld = sin phi / (2 - sin phi) below it (PLAXIS 2026.1 Eq. 7-23). Rf and K0nc are
+    not in it.
   * HSParams::contractancy_admissible (NOT in finalize, which runs per Gauss-point copy): a 21 x 100 (Lode x, s) grid of
     the shear+cap corner quantity D4 = 1 + c_gam k_cap sin psi_m and, for psi < 0, the failure-line D2; D_min < 0.25
     is refused at parse, runtime update, Msf and recvSelf. Fail-closed runtime guards at kappa / 2 in the regime-2 and
@@ -24,6 +25,12 @@ refused with liDafalias):
 
 Bars (scratch wave-c/G11/declarations_after.md, fixed before the first after run): the definition gate 1e-9 abs; the
 oracle parity test_ladruno_hs_material.py's bars (rtol 1e-11 / atol 1e-10); every identity (wire, default, Msf 1) hex.
+
+WP-324: LD was Eq. 7.18 of the PLAXIS 2015 manual with M taken at phi_cv (the inverse ratio, with Rf, and eta held at its
+K0nc value). It contracts less at small phi_m: phi 35, psi 5, phi_m 10 deg: psi_m -0.77 deg, now -1.83. The 2015 equation,
+the 2026.1 equation (7-19) and the 2026.1 figure (7-10) disagree with each other; the choice and the difference from the
+figure are in Ladruno_implementation/210_ladruno_hs_plan.md, "Contractant dilatancy". On the engine before WP-324 these
+fail: the liDafalias rate and parity tests and the test_wp324_ tests except the drained strip load.
 """
 import math
 import os
@@ -54,8 +61,9 @@ RAMP = 0.05                  # HSParams::kPsiRampFrac
 
 
 # ------------------------------------------------------------------------------------------------ the closed form
-def rule(mode, s, phi, psi, K0, Rf):
-    """sin psi_m at s = sin phi_m: an independent transcription of the G11 spec (sec. 2.2), not the oracle."""
+def rule(mode, s, phi, psi):
+    """sin psi_m at s = sin phi_m: an independent transcription of the G11 spec (sec. 2.2), not the oracle; liDafalias in
+    the printed form of Benz (2007), Box 7.2, item 4 (contraction positive there), with PLAXIS 2026.1 Eq. 7-23."""
     sphi, spsi = math.sin(math.radians(phi)), math.sin(math.radians(psi))
     scv = max(0.0, (sphi - spsi) / (1.0 - sphi * spsi))
     st, d = 0.75 * sphi, RAMP * sphi
@@ -74,14 +82,13 @@ def rule(mode, s, phi, psi, K0, Rf):
         return spsi * (s - st) / d if s < st + d else spsi
     if mode == "liDafalias" and s < scv:
         M = 6.0 * scv / (3.0 - scv)
-        eta_k0 = 3.0 * (1.0 - K0) / (1.0 + 2.0 * K0)
-        kr = Rf * (1.0 - sphi) / sphi
 
         def v(s):
-            eta = max(6.0 * s / (3.0 - s), eta_k0)
-            r = kr * s / (1.0 - s)
-            ld = 0.1 * (eta - M * (eta * r / M) ** (1.0 / 15.0))
-            return min(0.0, max((s - scv) / (1.0 - s * scv), ld))
+            x = max(s, sphi / (2.0 - sphi))
+            eta = 6.0 * x / (3.0 - x)
+            pcs_p = eta * scv * (1.0 - x) / (M * x * (1.0 - scv))
+            contraction = (M * math.exp(math.log(pcs_p) / 15.0) - eta) / 10.0
+            return min(0.0, max((s - scv) / (1.0 - s * scv), -contraction))
 
         sr = RAMP * sphi
         return v(sr) * s / sr if s < sr else v(s)
@@ -274,10 +281,10 @@ def test_contractancy_parser(name, mat, accepted, capfd):
 
 
 # ------------------------------------------------------------------------------------------------ T2 definition gate
-def _gate(rates, mode, phi, psi, K0, label):
+def _gate(rates, mode, phi, psi, label):
     worst = 0.0
     for s_end, s_obs in rates:
-        want = rule(mode, s_end, phi, psi, K0, 0.9)
+        want = rule(mode, s_end, phi, psi)
         worst = max(worst, abs(s_obs - want))
     assert worst <= 1.0e-9, (label, worst)
     return worst
@@ -294,7 +301,7 @@ def test_liDafalias_rate_in_the_binary(phi, psi, lode):
     sphi, spsi = math.sin(math.radians(phi)), math.sin(math.radians(psi))
     scv = (sphi - spsi) / (1.0 - sphi * spsi)
     assert len(rates) > 250   # mn ends where the rig crosses the failure line (_drained)
-    _gate(rates, "liDafalias", phi, psi, 1.0 - sphi, (phi, psi, lode))
+    _gate(rates, "liDafalias", phi, psi, (phi, psi, lode))
     below = [o for s, o in rates if s < scv]
     assert below and min(below) < -1.0e-3, (phi, psi, lode, min(below) if below else None)
 
@@ -305,8 +312,20 @@ def test_liDafalias_rate_triaxial_extension():
     mat = _hs(30.0, 0.0, "liDafalias", extra=["-sig0", 100.0, "-OCR", 5.0])
     rates = _observed_rates(_drained(mat, 400, 0.04, extension=True), 60000.0, 0.2, 0.5)
     assert len(rates) > 100
-    _gate(rates, "liDafalias", 30.0, 0.0, 0.5, "TXE")
+    _gate(rates, "liDafalias", 30.0, 0.0, "TXE")
     assert min(o for s, o in rates if s < 0.5) < -1.0e-3
+
+
+def test_wp324_liDafalias_rate_with_a_high_K0nc():
+    """WP-324: phi 35, psi 5 with K0nc 0.6 (Jaky 0.426): the rate is the same closed form to 1e-9, so K0nc does not enter;
+    on the plateau it is sin(-1.830 deg)."""
+    mat = _hs(35.0, 5.0, "liDafalias", extra=["-sig0", 100.0, "-OCR", 5.0, "-K0nc", 0.6])
+    rates = _observed_rates(_drained(mat, 500, 0.10), 60000.0, 0.2, 0.5)
+    assert len(rates) > 250
+    _gate(rates, "liDafalias", 35.0, 5.0, "K0nc 0.6")
+    sphi = math.sin(math.radians(35.0))
+    plateau = [math.degrees(math.asin(o)) for s, o in rates if 0.05 * sphi < s < sphi / (2.0 - sphi)]
+    assert plateau and max(abs(v + 1.830) for v in plateau) <= 2.0e-3, plateau[:3]
 
 
 @pytest.mark.parametrize("lode", ["mc", "mn"])
@@ -315,7 +334,7 @@ def test_psi_mode_rate_in_the_binary(lode):
     threshold s_t, the closed form in between; regime 2 (failure) included."""
     mat = _hs(30.0, -3.0, "psi", extra=["-sig0", 100.0, "-OCR", 5.0, "-lodeShape", lode])
     rates = _observed_rates(_drained(mat, 500, 0.10), 60000.0, 0.2, 0.5)
-    _gate(rates, "psi", 30.0, -3.0, 0.5, lode)
+    _gate(rates, "psi", 30.0, -3.0, lode)
     spsi = math.sin(math.radians(-3.0))
     above = [o for s, o in rates if s > 0.8 * 0.5]
     below = [o for s, o in rates if s < 0.75 * 0.5]
@@ -491,8 +510,8 @@ def _patch(td, base, head, slot, fn):
     return n
 
 
-def _save_restore(mat, skeleton, path, n_save, td, patch=None):
-    """Run `mat` for path[:n_save], save, optionally patch (slot, fn) in every LadrunoHS record, restore into
+def _save_restore(mat, skeleton, path, n_save, td, *patch):
+    """Run `mat` for path[:n_save], save, patch each given (slot, fn) in every LadrunoHS record, restore into
     `skeleton`, run the rest."""
     db = os.path.join(td, "g11")
     _cube(mat)
@@ -505,9 +524,9 @@ def _save_restore(mat, skeleton, path, n_save, td, patch=None):
         pytest.skip(f"database() unsupported in this build: {exc}")
     ops.save(1)
     ops.wipe()
-    if patch is not None:
-        head = (1.0, float(mat[2]), float(mat[3]), float(mat[4]))
-        assert _patch(td, "g11", head, *patch) == 8, sorted(os.listdir(td))
+    head = (1.0, float(mat[2]), float(mat[3]), float(mat[4]))
+    for slot, fn in patch:
+        assert _patch(td, "g11", head, slot, fn) == 8, sorted(os.listdir(td))
     _cube(skeleton)
     ops.database("File", db)
     ops.restore(1)
@@ -558,9 +577,34 @@ def test_wire_fails_closed(case, capfd):
     with tempfile.TemporaryDirectory(prefix="ladruno_g11_fc_", ignore_cleanup_errors=True) as td:
         capfd.readouterr()
         with pytest.raises(Exception):
-            _save_restore(mat, skel, path, 3, td, patch=patch)
+            _save_restore(mat, skel, path, 3, td, patch)
         ops.wipe()
     assert "LadrunoHS::recvSelf - corrupt" in capfd.readouterr().err
+
+
+def test_wp324_old_database_runs_the_new_rule_with_its_cap():
+    """WP-324: a liDafalias database written before it holds the mode (slot 30) and the cap calibrated with the old rule
+    (slots 22 and 23; here the values of the T7 set, mc). It is restored, keeps that cap and continues with the new
+    rule: the run equals the mirror with alpha and beta given (the T7 bars). Control: with the new cap the mirror ends
+    elsewhere."""
+    cap = (2.516657946683529, 1.5032787265975461e-05)
+    path = _path()
+    p = _t7_oracle("ld", 8.0, "mc", False)
+    q = ref.HSParams(35000.0, 35000.0, 105000.0, 0.5, 5.0, 38.0, 8.0, nu_ur=0.2, p_ref=100.0, Rf=0.9, OCR=1.2, e0=0.65,
+                     emax=0.85, lode_shape="mc", contractancy="ld", alpha_cap=cap[0], beta_cap=cap[1])
+    st = ref.initialize_state_with_history(p, np.array([100.0, 80.0, 120.0, 0.0, 0.0, 0.0]), path="k0nc")
+    new = st
+    with tempfile.TemporaryDirectory(prefix="ladruno_g11_old_", ignore_cleanup_errors=True) as td:
+        back = _save_restore(_t7_args("liDafalias", 8.0, "mc", False), _t7_args(None, 5.0, "mc", False), path, 6, td,
+                             (22, lambda _: cap[0]), (23, lambda _: cap[1]))
+    assert len(back) == 6
+    for k, eps in enumerate(path):
+        st, _, _ = ref.return_map_3d(p if k < 6 else q, st, eps)
+        if k >= 6:
+            np.testing.assert_allclose(back[k - 6]["stress"], -st.sig, rtol=1e-11, atol=1e-10, err_msg=f"step {k}")
+            assert abs(back[k - 6]["gamma_p"][0] - st.gamma_p) < 1e-12, k
+        new, _, _ = ref.return_map_3d(p, new, eps)
+    assert np.max(np.abs(new.sig - st.sig)) > 1.0e-3, (new.sig, st.sig)
 
 
 def test_default_wire_and_print_unchanged():
@@ -635,3 +679,168 @@ def test_tcl_python_parity():
     assert r.returncode == 0 and "FAILED" not in out, out[-3000:]
     tcl = [float(v) for v in out.split("SIG ", 1)[1].split("\n", 1)[0].split()]
     np.testing.assert_allclose(tcl, py_sig, rtol=1e-12, atol=1e-12)
+
+
+# ------------------------------------------------------------------------------------------------ WP-324 paths and decks
+_HOSTUN = ["LadrunoHS", 1, 12000.0, 16000.0, 60000.0, 0.75, 0.0, 34.0, 0.0, "-nu", 0.25, "-pref", 100.0, "-Rf", 0.9,
+           "-K0nc", 0.44, "-contractancy", "liDafalias", "-sig0", 100.0]   # loose Hostun sand, Benz (2007) Table D.1
+
+
+def _undrained(mat, n, eps_end):
+    """Isochoric triaxial compression, every DOF prescribed: (q, p') of the reported stress at each step."""
+    _cube(mat)
+    out = []
+    for k in range(1, n + 1):
+        e = eps_end * k / n
+        assert _impose([-0.5 * e, -0.5 * e, e, 0.0, 0.0, 0.0]) == 0, (mat, k)
+        s = _r("stress")
+        out.append((s[0] - s[2], -(s[0] + s[1] + s[2]) / 3.0))
+    ops.wipe()
+    return np.array(out)
+
+
+def test_wp324_undrained_loose_sand():
+    """Undrained compression of loose Hostun sand from 100 kPa to 3 % in 3000 steps: q 68.73 and p' 54.86 kPa within 0.05
+    (mirror values; an independent integration in test_ladruno_hs_oracle.py agrees within 0.02 %). The rule before
+    WP-324 gives 82.74 and 66.53, the default (off) 110.0 and 89.6."""
+    q, pm = _undrained(_HOSTUN, 3000, 0.03)[-1]
+    assert abs(q - 68.73) <= 0.05 and abs(pm - 54.86) <= 0.05, (q, pm)
+
+
+def test_wp324_undrained_soft_clay_against_numgeo():
+    """Undrained compression of soft Bangkok clay (the set of test_wp294_g12_hs_undrained_routes.py) to 40 %: p' within 3 %
+    of 65.71 kPa, the value of the independent code numgeo with the contraction on. 68.25 (3.9 % off) before WP-324, 73.51
+    without the option."""
+    mat = ["LadrunoHS", 1, 3000.0, 2000.0, 12000.0, 1.0, 4.0, 23.0, 0.0, "-nu", 0.2, "-pref", 100.0, "-Rf", 0.9,
+           "-K0nc", 0.61, "-lodeShape", "mn", "-contractancy", "liDafalias", "-sig0", 100.0]
+    pm = _undrained(mat, 4000, 0.40)[-1][1]
+    assert abs(pm / 65.71 - 1.0) <= 0.03, pm
+
+
+def test_wp324_implex_on_the_undrained_path():
+    """-implex on the loose sand path in 300 steps: after the first step the reported q stays within 0.045 kPa of the
+    implicit one, whose last value is 68.73 within 0.1."""
+    im = _undrained(_HOSTUN, 300, 0.03)[:, 0]
+    ex = _undrained(_HOSTUN + ["-implex"], 300, 0.03)[:, 0]
+    err = np.max(np.abs(ex - im)[1:])
+    assert 0.0 < err <= 0.045, err
+    assert abs(im[-1] - 68.73) <= 0.1, im[-1]
+
+
+@pytest.mark.parametrize("lode", ["mc", "mn"])
+def test_wp324_plane_stress_equals_the_condensed_mirror(lode):
+    """One PlaneStress quad (c 20, phi 25, from 50 / 50 / 0 kPa), compressed along x by 1e-4 per step for 200 steps
+    with s_yy held at 50 kPa: every step converges, and the in-plane stress equals the mirror with s_zz = 0 solved
+    here, at the element's own in-plane strain (rtol 1e-9)."""
+    args = (6000.0, 3500.0, 18000.0, 0.9, 20.0, 25.0, 0.0)
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    for n, (x, y) in enumerate([(0, 0), (1, 0), (1, 1), (0, 1)], 1):
+        ops.node(n, float(x), float(y))
+        ops.fix(n, int(x == 0), int(y == 0))
+    ops.nDMaterial("LadrunoHS", 1, *args, "-nu", 0.2, "-pref", 100.0, "-Rf", 0.9, "-lodeShape", lode, "-contractancy",
+                   "liDafalias", "-sig03", 50.0, 50.0, 0.0)
+    ops.element("quad", 1, 1, 2, 3, 4, 1.0, "PlaneStress", 1)
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(3, 0.0, -25.0)
+    ops.load(4, 0.0, -25.0)
+    ops.timeSeries("Linear", 2)
+    ops.pattern("Plain", 2, 2)
+    ops.sp(2, 1, -1.0e-4)
+    ops.sp(3, 1, -1.0e-4)
+    ops.system("FullGeneral")
+    ops.numberer("Plain")
+    ops.constraints("Transformation")
+    ops.test("NormUnbalance", 1.0e-9, 25, 0)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    p = ref.HSParams(*args, nu_ur=0.2, p_ref=100.0, Rf=0.9, lode_shape=lode, contractancy="ld")
+    st = ref.initialize_state_with_history(p, np.array([50.0, 50.0, 0.0, 0.0, 0.0, 0.0]), path="k0nc")
+    ezz, plastic = 0.0, 0
+    for k in range(200):
+        assert ops.analyze(1) == 0, k
+        e, s = _r("strain"), _r("stress")
+        for _ in range(40):
+            new, C, reg = ref.return_map_3d(p, st, np.array([-e[0], -e[1], ezz, -e[2], 0.0, 0.0]))
+            if abs(new.sig[2]) <= 1.0e-12 * np.linalg.norm(new.sig):
+                break
+            ezz -= new.sig[2] / C[2, 2]
+        st = new
+        plastic += reg != "elastic"
+        np.testing.assert_allclose(s, [-st.sig[0], -st.sig[1], -st.sig[3]], rtol=1e-9, atol=1e-7, err_msg=f"step {k}")
+    ops.wipe()
+    assert plastic > 150, plastic
+
+
+def _strip(undrained, surcharge, step, load):
+    """Strip load of half width 1 m on 10 m x 6 m of loose sand (phi 30, psi 0, c 1, gamma 10), 20 x 12 B-bar quads:
+    gravity and surcharge in stage 0, the flip, then the load in equal steps. Undrained through FluidSolidPorous with
+    Qbar = 100 K_ur. Returns the settlement at the axis in mm."""
+    nx, ny, hx, hy = 20, 12, 0.5, 0.5
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            n = j * (nx + 1) + i + 1
+            ops.node(n, i * hx, j * hy)
+            ops.fix(n, int(i in (0, nx) or j == 0), int(j == 0))
+    ops.nDMaterial("LadrunoHS", 1, 20000.0, 20000.0, 60000.0, 0.5, 1.0, 30.0, 0.0, "-contractancy", "liDafalias",
+                   "-stage", 0)
+    ops.nDMaterial("FluidSolidPorous", 2, 2, 1, 100.0 * 60000.0 / (3.0 * (1.0 - 2.0 * 0.2)))
+    e = 0
+    for j in range(ny):
+        for i in range(nx):
+            a = j * (nx + 1) + i + 1
+            e += 1
+            ops.element("LadrunoQuad", e, a, a + 1, a + nx + 2, a + nx + 1, 2 if undrained else 1, "-type",
+                        "PlaneStrain", "-formulation", "bbar", "-body", 0.0, -10.0)
+    top = ny * (nx + 1) + 1
+
+    def pressure(p, last):
+        for i in range(last):
+            ops.load(top + i, 0.0, -0.5 * p * hx)
+            ops.load(top + i + 1, 0.0, -0.5 * p * hx)
+
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.eleLoad("-range", 1, e, "-type", "-selfWeight", 0.0, 1.0)
+    pressure(surcharge, nx)
+    ops.constraints("Plain")
+    ops.numberer("RCM")
+    ops.system("BandGeneral")
+    ops.test("NormUnbalance", 1.0e-4, 25, 0)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 0.25)
+    ops.analysis("Static", "-noWarnings")
+    assert ops.analyze(4) == 0
+    ops.loadConst("-time", 0.0)
+    ops.updateMaterialStage("-material", 1, "-stage", 1)
+    if undrained:
+        ops.updateMaterialStage("-material", 2, "-stage", 1)
+    ops.timeSeries("Linear", 2)
+    ops.pattern("Plain", 2, 2)
+    pressure(1.0, 2)
+    ops.integrator("LoadControl", step)
+    ops.analysis("Static", "-noWarnings")
+    for k in range(int(round(load / step))):
+        assert ops.analyze(1) == 0, (undrained, (k + 1) * step)
+    w = -1000.0 * ops.nodeDisp(top, 2)
+    ops.wipe()
+    return w
+
+
+def test_wp324_strip_load_undrained():
+    """Undrained, surcharge 50 kPa, 80 kPa on the strip in steps of 2.5: every step converges with full Newton and the
+    settlement is 24.45 mm within 1 % (a host finite element driver around the kernel). 23.15 mm with the rule before
+    WP-324, 20.67 without the option."""
+    w = _strip(True, 50.0, 2.5, 80.0)
+    assert abs(w / 24.449 - 1.0) <= 0.01, w
+
+
+def test_wp324_strip_load_drained():
+    """Drained, surcharge 5 kPa, 200 kPa in steps of 5: 99.19 mm within 1 % (98.62 before: the drained answer hardly
+    moves)."""
+    w = _strip(False, 5.0, 5.0, 200.0)
+    assert abs(w / 99.193 - 1.0) <= 0.01, w

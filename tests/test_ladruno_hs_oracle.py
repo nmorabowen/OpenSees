@@ -1195,12 +1195,16 @@ def _g11_branch(p, s):
     s_r = hs.PSI_RAMP_FRAC * p.sin_phi
     if s < s_r:
         return ("ramp",)
-    eta_s = 6.0 * s / (3.0 - s)
-    kr = p.Rf * (1.0 - p.sin_phi) / p.sin_phi
-    eta = max(eta_s, p.eta_K0)
-    ld = 0.1 * (eta - p.M_cv * (eta * kr * s / (1.0 - s) / p.M_cv) ** (1.0 / 15.0))
+    ld = _benz_contraction(max(s, p.sin_phi / (2.0 - p.sin_phi)), p.sin_phicv)
     rowe = (s - p.sin_phicv) / (1.0 - s * p.sin_phicv)
-    return ("core", eta_s < p.eta_K0, rowe < ld, max(rowe, ld) < 0.0)
+    return ("core", s < p.sin_phi / (2.0 - p.sin_phi), rowe < ld, max(rowe, ld) < 0.0)
+
+
+def _benz_contraction(s, scv):
+    """Benz (2007) Box 7.2 item 4 in its printed form, sign turned to dilation positive (WP-324)."""
+    M, eta = 6.0 * scv / (3.0 - scv), 6.0 * s / (3.0 - s)
+    pcs_p = eta * scv * (1.0 - s) / (M * s * (1.0 - scv))
+    return -(M * math.exp(math.log(pcs_p) / 15.0) - eta) / 10.0
 
 
 @pytest.mark.parametrize("name", ["psi_phi30_m3", "ld_phi30_psi0", "ld_phi32_psi2"])
@@ -1231,14 +1235,14 @@ def test_g11_contractant_flow_gate_drained_txc(name) -> None:
 
 @pytest.mark.parametrize("name", list(_g11_sets()))
 def test_g11_rule_continuity_and_derivative(name) -> None:
-    """T3b/T3c: the rule is continuous at every knot (s_t, s_t + delta, s_r, s_K0, sin phi_cv) to 1e-12, and
+    """T3b/T3c: the rule is continuous at every knot (s_t, s_t + delta, s_r, s_ld, sin phi_cv) to 1e-12, and
     mobilised_sin_psi's derivative matches a central difference (h 1e-7) to 1e-6 relative on 400 points away
     (2e-5) from the knots and from the max / min switches."""
     p = _g11_sets()[name]
     sphi = p.sin_phi
     knots = [0.75 * sphi, 0.8 * sphi, hs.PSI_RAMP_FRAC * sphi, p.sin_phicv]
     if p.contractancy == "ld":
-        knots.append(3.0 * p.eta_K0 / (6.0 + p.eta_K0))
+        knots.append(sphi / (2.0 - sphi))
     for k in knots:
         if not (0.0 < k < 0.995):
             continue
@@ -1256,6 +1260,95 @@ def test_g11_rule_continuity_and_derivative(name) -> None:
         assert abs(d - fd) <= 1.0e-6 * max(1.0, abs(d)), (name, s, d, fd)
         checked += 1
     assert checked > 300, checked
+
+
+@pytest.mark.parametrize("K0nc", [-1.0, 0.5, 0.6, 0.8])
+def test_wp324_liDafalias_values_do_not_depend_on_K0nc(K0nc) -> None:
+    """WP-324: Benz's rule with the limit sin phi_m >= sin phi / (2 - sin phi) (PLAXIS 2026.1 Eq. 7-23), phi 35 and
+    psi 5: psi_m in degrees within 0.002, whatever K0nc is, and equal to the printed form to 1e-14. The rule before
+    WP-324 gave -0.458 / -0.770 / -1.149 / -1.008 / -0.407 / 0 with the default K0nc."""
+    p = hs.HSParams(20000.0, 20000.0, 90000.0, 0.5, 0.0, 35.0, 5.0, K0nc=K0nc, contractancy="ld")
+    want = {5.0: -1.830, 10.0: -1.830, 20.0: -1.830, 25.0: -1.501, 28.0: -0.728, 30.0: -0.208}
+    for phi_m, psi_m in want.items():
+        s = math.sin(math.radians(phi_m))
+        v, _ = hs.mobilised_sin_psi(p, s)
+        assert abs(math.degrees(math.asin(v)) - psi_m) <= 2.0e-3, (K0nc, phi_m, math.degrees(math.asin(v)))
+        assert abs(v - _benz_contraction(max(s, p.sin_phi / (2.0 - p.sin_phi)), p.sin_phicv)) <= 1.0e-14
+
+
+# Loose Hostun sand of Benz (2007) Table D.1, isotropic consolidation at 100 kPa
+_HOSTUN = dict(E50_ref=12000.0, Eoed_ref=16000.0, Eur_ref=60000.0, m=0.75, c=0.0, phi_deg=34.0, psi_deg=0.0,
+               nu_ur=0.25, p_ref=100.0, Rf=0.9, K0nc=0.44)
+
+
+def _hostun_undrained(p, n=3000, eps_end=0.03):
+    st = hs.initialize_state_from_stress(p, np.array([100.0, 100.0, 100.0, 0.0, 0.0, 0.0]))
+    for k in range(1, n + 1):
+        e = eps_end * k / n
+        st, _, _ = hs.return_map_3d(p, st, np.array([e, -0.5 * e, -0.5 * e, 0.0, 0.0, 0.0]))
+    return float(st.sig[0] - st.sig[1]), float(np.mean(st.sig[:3]))
+
+
+def _hostun_rate_integration(p, n=4000, eps_end=0.03):
+    """The same path from the rate equations of the Hardening Soil model in triaxial compression, written here and
+    integrated with the midpoint rule on graded steps. Only the calibrated cap (alpha, beta) comes from the mirror."""
+    c = _HOSTUN
+    sf = math.sin(math.radians(c["phi_deg"]))
+    scv, s_lim, s_r = sf, sf / (2.0 - sf), 0.05 * sf     # psi = 0
+    Ei, Eur, nu = 2.0 * c["E50_ref"] / (2.0 - c["Rf"]), c["Eur_ref"], c["nu_ur"]
+    a2, qa_s3 = p.alpha_cap ** 2, 2.0 * sf / (1.0 - sf) / c["Rf"]
+
+    def flow(s):
+        if s >= scv:
+            return 0.0
+        if s < s_r:
+            return flow(s_r) * s / s_r
+        return min(0.0, max((s - scv) / (1.0 - s * scv), _benz_contraction(max(s, s_lim), scv)))
+
+    def gamma_p(q, s3):      # the shear hardening variable a stress point asks for
+        f = (s3 / 100.0) ** c["m"]
+        return 2.0 * q / (Ei * f * (1.0 - q / (qa_s3 * s3))) - 2.0 * q / (Eur * f)
+
+    def rate(q, s3, pp):     # d(p, q) per unit axial strain, no volume change
+        pm = s3 + q / 3.0
+        f = (s3 / 100.0) ** c["m"]
+        G = Eur * f / (2.0 * (1.0 + nu))
+        K = 2.0 * G * (1.0 + nu) / (3.0 * (1.0 - 2.0 * nu))
+        v = flow(q / (2.0 * s3 + q))
+        h = 1.0e-4
+        Fq = (gamma_p(q + h, s3) - gamma_p(max(q - h, 0.0), s3)) / (h + min(q, h))
+        F3 = (gamma_p(q, s3 + h) - gamma_p(q, s3 - h)) / (2.0 * h)
+        a = 0.5 * (1.0 - v / 3.0)                      # deviatoric strain per unit gamma_p
+        for cap in (1.0, 0.0):
+            Hp = cap * p.beta_cap * (pp / 100.0) ** (-c["m"])
+            Lp, Lq, kc = Hp * pm / pp, Hp * q / (a2 * pp), q / (a2 * pm)
+            m11, m12 = a * F3 + kc * Lp, 1.0 / (3.0 * G) + a * (Fq - F3 / 3.0) + kc * Lq
+            m21, m22 = 1.0 / K - v * F3 + Lp, -v * (Fq - F3 / 3.0) + Lq
+            det = m11 * m22 - m12 * m21
+            dp, dq = m22 / det, -m21 / det
+            if cap == 0.0 or pm * dp + q * dq / a2 >= 0.0:
+                return dp, dq
+
+    e = np.concatenate([[0.0], np.geomspace(1.0e-7, eps_end, n)])
+    q, pm = 0.0, 100.0
+    for de in np.diff(e):
+        pp = math.sqrt(pm * pm + q * q / a2)
+        dp, dq = rate(q, pm - q / 3.0, pp)
+        p1, q1 = pm + 0.5 * de * dp, q + 0.5 * de * dq
+        dp, dq = rate(q1, p1 - q1 / 3.0, math.sqrt(p1 * p1 + q1 * q1 / a2))
+        pm, q = pm + de * dp, q + de * dq
+    return q, pm
+
+
+def test_wp324_undrained_loose_sand_against_an_independent_integration() -> None:
+    """WP-324: undrained triaxial compression of loose Hostun sand to 3 % under liDafalias. The return map (3000 steps)
+    gives q 68.73 and p' 54.86 kPa within 0.05 (82.74 and 66.53 with the rule before WP-324, 110.0 without the
+    option), and an integration of the rate equations that shares no code with the return map agrees within 0.5 %."""
+    p = hs.HSParams(**_HOSTUN, contractancy="ld")
+    q, pm = _hostun_undrained(p)
+    assert abs(q - 68.73) <= 0.05 and abs(pm - 54.86) <= 0.05, (q, pm)
+    q2, pm2 = _hostun_rate_integration(p)
+    assert abs(q2 / q - 1.0) <= 5.0e-3 and abs(pm2 / pm - 1.0) <= 5.0e-3, (q, q2, pm, pm2)
 
 
 def test_g11_oracle_refuses_what_finalize_refuses() -> None:
