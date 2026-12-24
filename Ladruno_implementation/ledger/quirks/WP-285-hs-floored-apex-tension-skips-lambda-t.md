@@ -47,5 +47,5 @@ is wrong. At a stress point the update does jump. The kernel accepted a failure 
 surface, next to steps that it returned to the shear + cap corner. Sand 40/16/5 from 380/100/100 kPa: along one strain
 direction sigma_1 goes from 381.99 to 400.97 kPa, and sigma_3 from 99.92 to 82.52 kPa, at the switch from regime 4 to
 regime 2. WP-1264 tests the shear surface there and the jump is gone (quirk
-`WP-1264-hs-failure-return-outside-the-shear-surface`). It is still not G07. The T5 cap-on leg is not re-run on a build
-with WP-1264, so #1264 stays open.
+`WP-1264-hs-failure-return-outside-the-shear-surface`). It is still not G07. With WP-1264 alone the T5 cap-on
+leg of #1264 (B/16) reaches its limit load: 159.2 kPa, against 159.8 for DruckerPrager. It stopped at 45.3 kPa.

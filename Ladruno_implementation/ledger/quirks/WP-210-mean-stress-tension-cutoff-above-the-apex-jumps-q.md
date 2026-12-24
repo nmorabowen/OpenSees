@@ -81,4 +81,4 @@ apex) or `-tension rankine` there is no jump.
 The WP-285 follow-up above says of #1264 "regime chattering, no jump". There is a jump, but not at the tension cut: a
 failure return was accepted outside the shear surface (quirk `WP-1264-hs-failure-return-outside-the-shear-surface`).
 WP-1264 fixes that and does not touch the tension corner. The jump of the WP-317 follow-up is another one and stays
-(#1368). The T5 cap-on leg is not re-run, so #1264 stays open.
+(#1368). With WP-1264 alone the T5 cap-on leg of #1264 (B/16) reaches its limit load, 159.2 kPa.
