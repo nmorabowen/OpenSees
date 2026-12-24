@@ -1,7 +1,8 @@
 ---
-wp: PR-0
+wp: PR-1457
 title: "nDMaterial DruckerPrager with H > 0 and theta < 1 softens, or is perfectly plastic at theta = 0.5"
 date: 2026-12-23
+pr: "#1457"
 ---
 ### `nDMaterial DruckerPrager` with H > 0 and theta < 1 softens, or is perfectly plastic at theta = 0.5
 
