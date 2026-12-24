@@ -1,6 +1,6 @@
 """WP-237c: the independent certificate checker for limit-analysis bounds.
 
-Written from the frozen contract alone: ``tests/limit_interface.md`` (sections 2 to 6, 11, 12, 14, 15 and 17),
+Written from the frozen contract alone: ``tests/limit_interface.md`` (sections 2 to 6, 11, 12, 14, 15, 17 and 19),
 ``tests/limit_cases.txt`` and the documents under ``tests/data/limit/``. It reads a problem document and a
 result document, rebuilds every operator from the mesh, and runs, in this order: affine projection, inequality
 repair, a recheck of the final field from scratch (interface 17.3 and 17.4). It never reads solver cones,
@@ -32,6 +32,14 @@ as the diagnostic ``z_forced`` and never gates. Symmetry rows use the exact n_S 
 declared ``budget`` (m4); feasibility records carry the witness's projection move and reference work (m2); and the
 gate path hash-checks the result's arrays when a method report names them (m1).
 
+Under contract amendment 6 (interface 19.6): documents are held to every format rule before anything is computed, and
+reference magnitudes, lengths, element shapes and facet owners to 19.6.1 and 19.6.4. A certificate states what its final
+field leaves open, not how small its residuals are: ``UpperState.defect`` for an Upper (19.6.2), ``LowerMeasure`` for a
+Lower (19.6.3), whose yield margin covers the distance to an exact field. The Lower residuals have two evaluations, in
+doubles and, where rounding decides, in double-double arithmetic. ``SkippedRows`` admits a combination of Lower rows that
+a numerical proof skips only when it looks like the identity 0 = 0. A breakdown after the documents are read is a refusal
+record, and ``gate_failures`` applies every form rule to a record, its checker's version included (19.6.5).
+
 Uses the standard library, numpy and scipy. ``tests/test_limit_certificate.py`` cross-checks every table held
 here against the contract test.
 """
@@ -47,7 +55,9 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
 CHECKER_NAME = "ladruno-limit-checker"
-CHECKER_VERSION = "0.2.0"
+CHECKER_VERSION = "0.3.0"
+# Interface 15.6, amendment 6 item K: every record that names one of these is invalid.
+WITHDRAWN_CHECKERS = (("ladruno-limit-checker", "0.1.0"), ("ladruno-limit-checker", "0.2.0"))
 SCHEMA_FIXTURE_CHECKER = "schema-fixture"
 PROCEDURE_DEMO_CHECKER = "procedure-demo"
 
@@ -65,9 +75,14 @@ KAPPA_EIGEN_METHODS = ("eigen_normal_rows", "eigen_normal_columns")
 DEPENDENT_ROUTES = ("shape_forced_zeros", "dense_svd_blocks", "null_space_basis")
 INTERIOR_SOURCES = ("none", "zero", "result")
 REFUSAL_KINDS = ("capacity", "conditioning")
-REFUSAL_STAGES = ("projection", "dependent_rows", "kappa_bound")
+REFUSAL_STAGES = ("projection", "dependent_rows", "kappa_bound", "procedure")      # the last by amendment 6, item J
 Z_FORCED = ("proved", "unproved", "absent")              # amendment 2, interface 19.2.1 item 11: diagnostic only
 BUDGET_EXCEEDED = ("memory", "time")                     # amendment 2, m4
+ETA_ROUTES = ("double", "double_double")                 # amendment 6, interface 15.9 and 19.6.3
+DOMAIN_CLAIMS = ("box_stated", "halfspace_by_zero_extension", "unverified", "halfspace_by_extension_elements")     # interface 14
+FEASIBILITY_STATUS = ("formulation_feasible", "formulation_infeasible", "inconclusive")
+SOLVER_STATUS_WITH_VALUE = ("solved", "almost_solved")                            # interface 17.9
+SOLVER_STATUS_NO_VALUE = ("primal_infeasible", "dual_infeasible", "time_limit", "iteration_limit", "numerical_error", "not_run")
 
 LOWER_ID = "lower.p1d-vertex.v0"
 CONTROL_ID = "upper.p2c-vertex.v0"
@@ -79,8 +94,17 @@ TOLERANCES = {
     "TOL_GEOM_STRAIGHT": 1e-9,
     "TOL_GEOM_VOLUME": 1e-10,
     "TOL_GEOM_PLANE": 1e-9,
+    "TOL_GEOM_NORMAL": 1e-12,
+    "TOL_RANGE_MIN": 1e-30,
+    "TOL_RANGE_MAX": 1e30,
+    "TOL_LENGTH_RATIO": 1e3,
     "TOL_RANK": 1e-10,
+    "TOL_LOAD_BALANCE": 1e-12,
     "TOL_EQ_ROUNDING_FACTOR": 64.0,
+    "TOL_DD_ROUNDING_FACTOR": 256.0,
+    "TOL_COEFF_ROUNDING": 64.0,
+    "TOL_STRESS_CAP": 1e3,
+    "TOL_SPEED_CAP": 1e3,
     "TOL_FLOOR_MAX": 1e-6,
     "TOL_KAPPA_CAP": 1e8,
     "TOL_PROJECTION_MOVE": 1e-6,
@@ -114,6 +138,7 @@ CHECK_KEYS = (
     "rho_div", "rho_jump", "rho_bc", "rho_resultant", "projection_move", "omega_eq", "kappa_eq", "tau_eq",
     "rho_cone", "repair_mu", "straightness_max", "rho_flow", "rho_jump_cone", "work_reference",
     "rho_apex",                                          # amendment 2, interface 17.7 and 19.2.1 items 6 and 9
+    "move_bound", "rho_defect", "reference_stress", "load_defect", "speed_ratio",       # amendment 6, interface 17.7
 )
 REASON_CODES = (
     "no_candidate", "hash_mismatch", "query_mismatch", "formulation_not_admitted", "formulation_not_applicable",
@@ -138,6 +163,11 @@ FACTOR_BYTES_MAX = 2.4e10      # most memory one sparse factorisation may hold, 
 SHIFT_REL = 1e-12              # positive shift of the shift-invert step, relative to sigma_max^2 (interface 17.1)
 PROBE_REL = 1e-6               # rows above this share of a null-space probe are examined for dependence
 PROBES = 2                     # random probes of the null space of the normal matrix
+NULL_STEPS_MAX = 40            # steps allowed to the subspace iteration of the null space: its share of the time budget
+NULL_STEP_GAIN = 0.5           # ... stopped once the residual bound is met and a step no longer halves it
+LONG_ROW = 32                  # a row or sum of more terms is accumulated exactly (interface 19.6, common rounding facts)
+NULL_CHUNK = 256               # null vectors multiplied at a time by the consistency screen
+CORRECTIONS_MAX = 3            # corrections by the double-double residual (interface 19.6.3)
 ESTIMATE_ITERATIONS = 300      # Lanczos restarts allowed to the report's sigma_r estimate (no proof rests on it)
 SVD_PERTURBATION = 16.0        # stated bound on a dense singular value: this times max(m, n) u sigma_1
 RESIDUAL_SAFETY = 2.0          # factor on every computed residual bound, for the rounding of its own evaluation
@@ -272,7 +302,193 @@ def record_stem(result):
 
 
 def _number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    """A finite JSON number. A boolean, a string and an integer beyond double precision are none."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _integer(value, size=None, minimum=0):
+    """A JSON integer in [minimum, size). A boolean is none (amendment 6, item I)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= minimum and (size is None or value < size)
+
+
+def _sha(value):
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def _in_range(value):
+    """Interface 19.6.1: a finite reference magnitude in [TOL_RANGE_MIN, TOL_RANGE_MAX]."""
+    return _number(value) and TOLERANCES["TOL_RANGE_MIN"] <= abs(value) <= TOLERANCES["TOL_RANGE_MAX"]
+
+
+def _total(values):
+    """The sum of all entries, rounded once (Shewchuk): the summation rule of interface 19.6 for sums of any length.
+    NaN when it is no finite number; every acceptance test is written so that NaN fails it."""
+    try:
+        return math.fsum(np.asarray(values, dtype=float).reshape(-1).tolist())
+    except (OverflowError, ValueError):
+        return math.nan
+
+
+# ---------------------------------------------------------------------------------------------
+# Format of the two input documents (interface 15.2 and 15.3): whatever the format refuses, this checker refuses
+# ---------------------------------------------------------------------------------------------
+
+PROBLEM_KEYS = {"format", "format_version", "arrays", "name", "units", "conventions", "domain", "length_scale", "regions",
+                "boundary_sets", "footings", "queries", "problem_sha256"}
+PROBLEM_ARRAYS = {"nodes", "tets", "element_region", "facets", "facet_set", "t0", "t1"}
+RESULT_KEYS = {"format", "format_version", "arrays", "problem_sha256", "query_id", "bound", "formulation", "producer",
+               "solver", "solver_status", "objective", "value", "wall_time_s", "result_sha256"}
+QUERY_KEYS = {"ray": {"id", "form", "restrained", "F0", "F1"}, "support": {"id", "form", "restrained", "direction"},
+              "fixed_components": {"id", "form", "restrained", "fixed", "direction"}}
+
+
+def _exact_keys(item, required, optional=(), code="unknown_key"):
+    _require(isinstance(item, dict), code, f"not an object: {item!r}"[:80])
+    _require(set(required) <= set(item), "missing_key", str(sorted(set(required) - set(item))))
+    _require(set(item) <= set(required) | set(optional), code, str(sorted(map(str, set(item) - set(required) - set(optional)))))
+
+
+def _numbers(row, length, code):
+    _require(isinstance(row, list) and len(row) == length and all(_number(v) for v in row), code, repr(row)[:80])
+
+
+def _table_format(query, key, n_f):
+    _require(isinstance(query[key], list) and len(query[key]) == n_f, "query_shape", key)
+    for row in query[key]:
+        _numbers(row, 6, "query_shape")
+    return np.array(query[key], dtype=float).reshape(n_f, 6)
+
+
+def problem_format(problem, arrays):
+    """The rules of interface 15.2 on the document alone, before anything is computed. Raises ``Refusal``."""
+    _require(problem.get("format") == FORMAT_PROBLEM, "format", repr(problem.get("format")))
+    _require(_integer(problem.get("format_version")) and problem["format_version"] == FORMAT_VERSION, "format_version")
+    _exact_keys(problem, PROBLEM_KEYS)
+    _require(problem["conventions"] == CONVENTIONS, "conventions")
+    _require(isinstance(problem["units"], dict) and set(problem["units"]) == {"length", "force"}, "units")
+    _require(_number(problem["length_scale"]) and problem["length_scale"] > 0.0, "length_scale")
+    _require(set(arrays) == PROBLEM_ARRAYS, "array_names", str(sorted(set(arrays) ^ PROBLEM_ARRAYS)))
+
+    regions = problem["regions"]
+    _require(isinstance(regions, list) and len(regions) > 0, "regions")
+    for region in regions:
+        criterion = region.get("criterion")
+        _require(criterion in ("von_mises", "drucker_prager"), "criterion", repr(criterion))
+        frictional = criterion == "drucker_prager"
+        _exact_keys(region, {"name", "criterion", "k", "b0", "b1"} | ({"alpha"} if frictional else set()))
+        for key in ("b0", "b1"):
+            _numbers(region[key], 3, "body_force")
+        k = region["k"]
+        _require(_number(k) and (k >= 0.0 if frictional else k > 0.0), "strength", criterion)
+        _require(_in_range(k) or (frictional and k == 0.0), "value_range", "k")            # amendment 6, 19.6.1 rule 1
+        if frictional:
+            _require(_number(region["alpha"]) and 0.0 < region["alpha"] < 1.0 / math.sqrt(3.0), "strength", "alpha")
+            _require(_in_range(region["alpha"]), "value_range", "alpha")
+
+    footings = problem["footings"]
+    _require(isinstance(footings, list), "footings")
+    for footing in footings:
+        _exact_keys(footing, {"name", "x_ref", "interface_law"})
+        _numbers(footing["x_ref"], 3, "footing_x_ref")
+        _require(footing["interface_law"] == "bonded", "interface_law", repr(footing["interface_law"]))
+
+    sets = problem["boundary_sets"]
+    _require(isinstance(sets, list) and len(sets) > 0, "boundary_sets")
+    owners = set()
+    for item in sets:
+        kind = item.get("kind")
+        _require(kind in ("free", "fixed", "symmetry", "traction", "footing"), "boundary_kind", repr(kind))
+        _exact_keys(item, {"name", "kind"} | ({"footing"} if kind == "footing" else set()))
+        if kind == "footing":
+            _require(_integer(item["footing"], len(footings)), "boundary_footing", repr(item["footing"]))
+            owners.add(item["footing"])
+    names = [item["name"] for item in sets]
+    _require(all(isinstance(name, str) for name in names) and len(set(names)) == len(names), "boundary_set_name", "duplicate")
+    _require(owners == set(range(len(footings))), "footing_without_set")
+
+    domain = problem["domain"]
+    _exact_keys(domain, {"target", "truncation_sets", "symmetry_sets", "ground", "exterior_load_free"})
+    _require(domain["target"] in ("box", "halfspace"), "domain_target", repr(domain["target"]))
+    _require(isinstance(domain["exterior_load_free"], bool), "domain_target", "exterior_load_free")
+    kind_of = {item["name"]: item["kind"] for item in sets}
+    for key, code in (("truncation_sets", "domain_truncation"), ("symmetry_sets", "domain_symmetry")):
+        _require(isinstance(domain[key], list) and all(isinstance(name, str) and name in kind_of for name in domain[key]), code,
+                 "unknown set")
+    _require(all(kind_of[name] == "symmetry" for name in domain["symmetry_sets"]), "domain_symmetry", "not of kind symmetry")
+    if domain["target"] == "box":
+        _require(not domain["truncation_sets"] and not domain["symmetry_sets"] and domain["ground"] is None, "domain_truncation",
+                 "a box has no truncation sets, symmetry sets or ground plane")
+    else:
+        _require(len(domain["truncation_sets"]) > 0, "domain_truncation", "a half-space needs truncation sets")
+        _require(isinstance(domain["ground"], dict), "domain_ground")
+        _exact_keys(domain["ground"], {"axis", "coordinate"})
+        _require(domain["ground"]["axis"] in AXES and _number(domain["ground"]["coordinate"]), "domain_ground")
+
+    queries = problem["queries"]
+    _require(isinstance(queries, list) and len(queries) > 0, "queries")
+    ids = [query.get("id") for query in queries]
+    _require(all(isinstance(item, str) and item for item in ids) and len(set(ids)) == len(ids), "query_id", "missing or duplicate")
+    referenced = bool(np.any(np.asarray(arrays["t1"]) != 0.0)) or any(any(v != 0.0 for v in region["b1"]) for region in regions)
+    for query in queries:
+        _query_format(query, len(footings), referenced)
+
+
+def _query_format(query, n_f, referenced):
+    """One query. ``referenced`` says whether a traction or a body force carries the reference load."""
+    form = query.get("form")
+    _require(form in QUERY_KEYS, "query_form", repr(form))
+    _exact_keys(query, QUERY_KEYS[form])
+    _require(isinstance(query["restrained"], list), "query_restrained")
+    held = np.zeros((n_f, 6), dtype=bool)
+    for item in query["restrained"]:
+        _require(isinstance(item, list) and len(item) == 2 and _integer(item[0], n_f) and _integer(item[1], 6)
+                 and not held[item[0], item[1]], "query_restrained", repr(item))
+        held[item[0], item[1]] = True
+    if form == "ray":
+        f0, f1 = _table_format(query, "F0", n_f), _table_format(query, "F1", n_f)
+        _require(not np.any(f0[held]) and not np.any(f1[held]), "query_restrained_load")
+        _require(np.any(f1) or referenced, "query_no_reference_load")
+        return
+    direction = _table_format(query, "direction", n_f)
+    _require(not np.any(direction[held]), "query_restrained_load")
+    if form == "support":
+        _require(n_f >= 1, "query_support_needs_footing")
+        _require(np.any(direction), "query_zero_direction")
+        _require(not referenced, "query_support_reference_load")
+        return
+    _require(isinstance(query["fixed"], list), "query_fixed")
+    given = set()
+    for item in query["fixed"]:
+        _require(isinstance(item, list) and len(item) == 3 and _integer(item[0], n_f) and _integer(item[1], 6)
+                 and _number(item[2]) and (item[0], item[1]) not in given, "query_fixed", repr(item))
+        given.add((item[0], item[1]))
+        _require(direction[item[0], item[1]] == 0.0, "query_fixed_direction")
+        _require(not held[item[0], item[1]] or item[2] == 0.0, "query_restrained_load")
+    _require(np.any(direction) or referenced, "query_no_reference_load")
+
+
+def result_format(result, arrays):
+    """The rules of interface 15.3 on the document alone; the arrays are held against the mesh later. Raises ``Refusal``."""
+    _require(result.get("format") == FORMAT_RESULT, "format", repr(result.get("format")))
+    _require(_integer(result.get("format_version")) and result["format_version"] == FORMAT_VERSION, "format_version")
+    _exact_keys(result, RESULT_KEYS, {"interior_value"})
+    _require(result["bound"] in ("lower", "upper"), "bound", repr(result["bound"]))
+    _exact_keys(result["producer"], {"name", "version"})
+    _exact_keys(result["solver"], {"name", "version", "settings"})
+    status = result["solver_status"]
+    _require(status in SOLVER_STATUS_WITH_VALUE + SOLVER_STATUS_NO_VALUE, "solver_status", repr(status))
+    if status in SOLVER_STATUS_WITH_VALUE:
+        _require(_number(result["value"]) and _number(result["objective"]), "result_value")
+        if result["bound"] == "lower":
+            _require(result["value"] == -result["objective"], "result_objective", "Lower value = objective_sign * objective")
+    else:
+        _require(result["value"] is None and result["objective"] is None, "result_value_without_solution")
+        _require(not arrays, "result_arrays_without_solution")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -379,67 +595,71 @@ class Model:
     """Geometry, strength, loads and boundary of one problem, from its arrays alone."""
 
     def __init__(self, problem, arrays):
-        _require(problem.get("format") == FORMAT_PROBLEM and problem.get("format_version") == FORMAT_VERSION, "format")
-        _require(problem.get("conventions") == CONVENTIONS, "conventions")
-        for name, kind in (("nodes", "f"), ("tets", "i"), ("element_region", "i"), ("facets", "i"), ("facet_set", "i"),
-                           ("t0", "f"), ("t1", "f")):
+        for name in PROBLEM_ARRAYS:
             _require(name in arrays, "missing_array", name)
-            _require(arrays[name].dtype.str == ("<f8" if kind == "f" else "<i8"), "array_dtype", name)
+            kind = "<i8" if name in ("tets", "element_region", "facets", "facet_set") else "<f8"
+            _require(arrays[name].dtype.str == kind, "array_dtype", name)
+        problem_format(problem, arrays)
         self.problem = problem
         self.nodes = np.asarray(arrays["nodes"], dtype=float)
         self.tets = np.asarray(arrays["tets"], dtype=np.int64)
         _require(self.nodes.ndim == 2 and self.nodes.shape[1] == 3 and np.all(np.isfinite(self.nodes)), "array_shape", "nodes")
         _require(self.tets.ndim == 2 and self.tets.shape[1] == 10 and len(self.tets) > 0, "array_shape", "tets")
         _require(self.tets.min() >= 0 and self.tets.max() < len(self.nodes), "tet_index")
+        ranked = np.sort(self.tets, axis=1)
+        _require(not np.any(ranked[:, 1:] == ranked[:, :-1]), "tet_index", "an element repeats a node")
+        _require(len(np.unique(self.tets)) == len(self.nodes), "orphan_node")
         self.n_elements, self.n_nodes = len(self.tets), len(self.nodes)
-        self.ell = problem["length_scale"]
-        _require(_number(self.ell) and self.ell > 0.0, "length_scale")
+        self.ell = float(problem["length_scale"])
+        self.n_footings = len(problem["footings"])
+        self.x_ref = np.array([item["x_ref"] for item in problem["footings"]], dtype=float).reshape(self.n_footings, 3)
+        self._lengths()
         self._geometry()
         self._regions(arrays)
         self._facets(arrays)
         self._boundary(arrays)
-        self._domain()
 
-    def _domain(self):
-        """The domain declaration of interface 14. An unknown or wrongly typed set is refused by name."""
-        domain, sets = self.problem.get("domain"), self.problem["boundary_sets"]
-        _require(isinstance(domain, dict) and domain.get("target") in ("box", "halfspace"), "domain_target")
-        _require(isinstance(domain.get("exterior_load_free"), bool), "domain_target", "exterior_load_free")
-        names = [item.get("name") for item in sets]
-        _require(len(set(names)) == len(names), "boundary_set_name", "duplicate")
-        walls, mirrors = domain.get("truncation_sets"), domain.get("symmetry_sets")
-        _require(isinstance(walls, list) and all(name in names for name in walls), "domain_truncation", "unknown truncation set")
-        _require(isinstance(mirrors, list) and all(name in names for name in mirrors), "domain_symmetry", "unknown symmetry set")
-        _require(all(self.set_kind[names.index(name)] == "symmetry" for name in mirrors), "domain_symmetry",
-                 "a declared symmetry set is not of kind symmetry")
-        if domain["target"] == "box":
-            _require(not walls and not mirrors and domain.get("ground") is None, "domain_truncation",
-                     "a box has no truncation sets, symmetry sets or ground plane")
-        else:
-            ground = domain.get("ground")
-            _require(bool(walls), "domain_truncation", "a half-space needs truncation sets")
-            _require(isinstance(ground, dict) and ground.get("axis") in AXES and _number(ground.get("coordinate")), "domain_ground")
+    def _lengths(self):
+        """Interface 19.6.1, rules 1 and E: L_ref in the reference range, and the length scale and every footing arm within
+        a factor TOL_LENGTH_RATIO of it, so that no scale of section 17 leaves the range where a residual means something."""
+        with np.errstate(over="ignore", invalid="ignore"):
+            self.l_ref = float(np.linalg.norm(self.nodes.max(axis=0) - self.nodes.min(axis=0)))
+            _require(_in_range(self.l_ref), "value_range", f"L_ref {self.l_ref}")
+            ratio = TOLERANCES["TOL_LENGTH_RATIO"]
+            _require(self.l_ref / ratio <= self.ell <= ratio * self.l_ref, "length_scale", "not comparable with L_ref")
+            for q in range(self.n_footings):
+                arm = float(np.max(np.linalg.norm(self.nodes - self.x_ref[q], axis=1)))
+                _require(arm <= ratio * self.l_ref, "footing_x_ref", "a lever arm beyond the reach of the body")
 
     # geometry -------------------------------------------------------------------------------
 
     def _geometry(self):
+        """Volumes, areas and gradients from edge vectors (interface 19.6, common rounding facts). ``degenerate`` marks an
+        element or facet whose size or normal is no usable number (17.1 of the frozen text, and 19.6.4)."""
+        t = TOLERANCES
         x = self.nodes[self.tets[:, :4]]
         fv = np.array(FACET_VERTICES)
-        a, b, c = x[:, fv[:, 0]], x[:, fv[:, 1]], x[:, fv[:, 2]]
-        cross = np.cross(b - a, c - a)                     # twice the facet area times the outward normal
-        twice = np.linalg.norm(cross, axis=2)
-        edges = np.array([[i, j] for i in range(4) for j in range(i + 1, 4)])
-        lengths = np.linalg.norm(x[:, edges[:, 0]] - x[:, edges[:, 1]], axis=2)
-        self.x = x
-        self.h = lengths.max(axis=1)
-        self.volume = np.einsum("ei,ei->e", x[:, 1] - x[:, 0], np.cross(x[:, 2] - x[:, 0], x[:, 3] - x[:, 0])) / 6.0
-        self.degenerate = bool(np.any(~(self.volume > 0.0)) or np.any(self.volume < TOLERANCES["TOL_GEOM_VOLUME"] * self.h ** 3)
-                               or np.any(twice == 0.0))
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            a, b, c = x[:, fv[:, 0]], x[:, fv[:, 1]], x[:, fv[:, 2]]
+            cross = np.cross(b - a, c - a)                     # twice the facet area times the outward normal
+            twice = np.linalg.norm(cross, axis=2)
+            edges = np.array([[i, j] for i in range(4) for j in range(i + 1, 4)])
+            lengths = np.linalg.norm(x[:, edges[:, 0]] - x[:, edges[:, 1]], axis=2)
+            self.x = x
+            self.h = lengths.max(axis=1)
+            cube = self.h ** 3
+            self.volume = np.einsum("ei,ei->e", x[:, 1] - x[:, 0], np.cross(x[:, 2] - x[:, 0], x[:, 3] - x[:, 0])) / 6.0
+            normal = cross / twice[:, :, None]
+            good = (np.isfinite(self.volume) & np.isfinite(cube) & (self.volume > 0.0) & (self.volume >= t["TOL_GEOM_VOLUME"] * cube)
+                    & (self.h >= t["TOL_RANGE_MIN"] * self.l_ref))
+            good &= np.all(np.isfinite(twice) & (twice > 0.0)
+                           & (np.abs(np.linalg.norm(normal, axis=2) - 1.0) <= t["TOL_GEOM_NORMAL"]), axis=1)     # NaN fails too
+        self.degenerate = not bool(np.all(good))
         if self.degenerate:
             self.straightness = None
             return
         self.area = 0.5 * twice
-        self.normal = cross / twice[:, :, None]
+        self.normal = normal
         self.grad = -cross / (6.0 * self.volume[:, None, None])      # grad L_i = -(A_i / (3 V)) n_i
         self.dn = np.einsum("mai,eic->emac", p2_vertex_gradient_table(), self.grad)   # grad N_a at vertex m
         edge = np.array(EDGES)
@@ -449,30 +669,18 @@ class Model:
         self.x10 = np.concatenate([x, mid], axis=1)       # affine geometry: mid-edge nodes at chord midpoints
         self.facet_h = np.stack([np.max(np.stack([np.linalg.norm(x[:, v[i]] - x[:, v[j]], axis=1)
                                                   for i, j in FACET_EDGES]), axis=0) for v in FACET_VERTICES], axis=1)
-        self.l_ref = float(np.linalg.norm(self.nodes.max(axis=0) - self.nodes.min(axis=0)))
+        # Shape numbers of interface 19.6: s_e = h_e^3 / (6 V_e) and s_F = h_F^2 / (2 A_F), at least 1 and never below it.
+        self.shape_element = np.maximum(1.0, cube / (6.0 * self.volume))
+        self.shape_facet = np.maximum(1.0, self.facet_h ** 2 / twice)
+        self.shape_max = float(max(self.shape_element.max(), self.shape_facet.max()))
 
     # strength and body force -----------------------------------------------------------------
 
     def _regions(self, arrays):
         regions = self.problem["regions"]
-        _require(isinstance(regions, list) and regions, "regions")
-        k, alpha, b0, b1 = [], [], [], []
-        for region in regions:
-            criterion = region.get("criterion")
-            _require(criterion in ("von_mises", "drucker_prager"), "criterion", repr(criterion))
-            _require(_number(region.get("k")), "strength")
-            a = region.get("alpha", 0.0) if criterion == "drucker_prager" else 0.0
-            if criterion == "von_mises":
-                _require("alpha" not in region and region["k"] > 0.0, "strength", "von_mises")
-            else:
-                _require(_number(a) and 0.0 < a < 1.0 / math.sqrt(3.0) and region["k"] >= 0.0, "strength", "drucker_prager")
-            for key in ("b0", "b1"):
-                _require(isinstance(region.get(key), list) and len(region[key]) == 3 and all(_number(v) for v in region[key]),
-                         "body_force")
-            k.append(float(region["k"]))
-            alpha.append(float(a))
-            b0.append(region["b0"])
-            b1.append(region["b1"])
+        k = [float(region["k"]) for region in regions]
+        alpha = [float(region.get("alpha", 0.0)) for region in regions]
+        b0, b1 = [region["b0"] for region in regions], [region["b1"] for region in regions]
         index = np.asarray(arrays["element_region"])
         _require(index.shape == (self.n_elements,) and index.min() >= 0 and index.max() < len(regions), "element_region")
         self.k, self.alpha = np.array(k)[index], np.array(alpha)[index]
@@ -497,6 +705,12 @@ class Model:
         low, high = low[rank], high[rank]
         self.int_minus = np.stack([low // 4, low % 4], axis=1)
         self.int_plus = np.stack([high // 4, high % 4], axis=1)
+        # Folds (interface 19.6.4): both owners list the vertices of their facet with their own outward normal, so owners on
+        # opposite sides read them in orders that differ by an odd permutation. The test uses integers only.
+        mine, theirs = tets[low[:, None] // 4, fv[low % 4]], tets[high[:, None] // 4, fv[high % 4]]
+        place = np.argmax(theirs[:, :, None] == mine[:, None, :], axis=2)            # where e- lists each vertex of e+
+        turns = (place[:, 1] - place[:, 0]) % 3                                      # 1: a cyclic, hence even, permutation
+        _require(not np.any(turns == 1), "mesh_nonconforming", "two owners on the same side of their facet")
         paired = np.zeros(4 * n_e, dtype=bool)
         paired[low] = paired[high] = True
         exterior = np.nonzero(~paired)[0]
@@ -528,17 +742,7 @@ class Model:
     def _boundary(self, arrays):
         problem = self.problem
         sets = problem["boundary_sets"]
-        _require(isinstance(sets, list) and sets, "boundary_sets")
-        footings = problem["footings"]
-        for footing in footings:
-            _require(footing.get("interface_law") == "bonded", "interface_law", repr(footing.get("interface_law")))
-        kinds = []
-        for item in sets:
-            _require(item.get("kind") in ("free", "fixed", "symmetry", "traction", "footing"), "boundary_kind", repr(item.get("kind")))
-            if item["kind"] == "footing":
-                _require(isinstance(item.get("footing"), int) and 0 <= item["footing"] < len(footings), "boundary_footing")
-            kinds.append(item["kind"])
-        self.set_kind = kinds
+        self.set_kind = kinds = [item["kind"] for item in sets]
         self.facet_set = np.asarray(arrays["facet_set"]).astype(np.int64)
         n_b = len(self.ext)
         _require(self.facet_set.shape == (n_b,) and self.facet_set.min() >= 0 and self.facet_set.max() < len(sets), "facet_set")
@@ -549,8 +753,6 @@ class Model:
         _require(np.all(np.isfinite(self.t0)) and np.all(np.isfinite(self.t1)), "array_non_finite")
         other = self.facet_kind != "traction"
         _require(not np.any(self.t0[other]) and not np.any(self.t1[other]), "traction_on_other_kind")
-        self.n_footings = len(footings)
-        self.x_ref = np.array([f["x_ref"] for f in footings], dtype=float).reshape(self.n_footings, 3)
         self.facet_footing = np.array([sets[s].get("footing", -1) if kinds[s] == "footing" else -1 for s in self.facet_set],
                                       dtype=np.int64)
         _require(set(self.facet_footing[self.facet_footing >= 0].tolist()) == set(range(self.n_footings)), "footing_without_set")
@@ -573,6 +775,20 @@ class Model:
             _require(np.all(np.linalg.norm(self.ext_normal[rows] - reference, axis=1) <= tol), "symmetry_not_planar", sets[s]["name"])
             _require(np.all(np.abs((points - origin) @ reference) <= tol * self.l_ref), "symmetry_not_planar", sets[s]["name"])
             self.set_normal[s] = reference
+        self._tilts()
+
+    def _tilts(self):
+        """delta_F of interface 19.6.2 for every exterior facet, 0 off the rollers: a bound on the sine between the facet's
+        normal, exact on the stored corners, and the set normal. With q = a x b, n x q = a (n . b) - b (n . a)."""
+        self.facet_tilt = np.zeros(len(self.ext))
+        pick = np.nonzero(self.facet_kind == "symmetry")[0]
+        if len(pick) == 0:
+            return
+        corners = self.x[self.ext[pick, 0][:, None], np.array(FACET_VERTICES)[self.ext[pick, 1]]]
+        n = np.array([self.set_normal[int(s)] for s in self.facet_set[pick]])
+        a, b = corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
+        miss = [np.abs(np.sum(n * edge, axis=1)) + TAU_EQ * np.sum(np.abs(n) * np.abs(edge), axis=1) for edge in (a, b)]
+        self.facet_tilt[pick] = 2.0 * (np.linalg.norm(a, axis=1) * miss[1] + np.linalg.norm(b, axis=1) * miss[0]) / (2.0 * self.ext_area[pick])
 
 
 def set_normal_exact(points):
@@ -588,10 +804,11 @@ def set_normal_exact(points):
 
 
 class Query:
+    """One query of a validated problem (``problem_format``): its load tables and restrained components."""
+
     def __init__(self, model, query):
         n_f = model.n_footings
-        self.id, self.form = query["id"], query.get("form")
-        _require(self.form in ("ray", "fixed_components", "support"), "query_form", repr(self.form))
+        self.id, self.form = query["id"], query["form"]
         self.is_ray = self.form != "support"
         self.restrained = np.zeros((n_f, 6), dtype=bool)
         for f, c in query["restrained"]:
@@ -606,13 +823,12 @@ class Query:
         elif self.form == "fixed_components":
             self.f1 = table("direction")
             for f, c, value in query["fixed"]:
-                _require(self.f1[f, c] == 0.0, "query_fixed_direction")
                 self.f0[f, c] = value
         else:
             self.direction = table("direction")
-            _require(not np.any(model.t1) and not np.any(model.region_b1), "query_support_reference_load")
-        _require(not np.any(self.f0[self.restrained]) and not np.any(self.f1[self.restrained])
-                 and not np.any(self.direction[self.restrained]), "query_restrained_load")
+        # The size of a prescribed motion, max(|d_u|, L_ref |d_w|) over the footings (interface 17.7 and 19.6.3).
+        self.motion = float(max(np.max(np.linalg.norm(self.direction[:, :3], axis=1), initial=0.0),
+                                model.l_ref * np.max(np.linalg.norm(self.direction[:, 3:], axis=1), initial=0.0)))
 
 
 def supported_domain_claim(model, bound):
@@ -638,6 +854,111 @@ def supported_domain_claim(model, bound):
     if all(kind == "free" for kind in walls) and weightless and domain["exterior_load_free"] is True:
         return "halfspace_by_zero_extension"
     return "unverified"
+
+
+# ---------------------------------------------------------------------------------------------
+# Double-double arithmetic for the second evaluation of interface 19.6.3
+# ---------------------------------------------------------------------------------------------
+# A number is an unevaluated sum of two doubles, held as a pair of arrays. ``two_sum`` and ``two_prod`` are exact as long
+# as every operation is one correctly rounded double operation: numpy rounds each array operation on its own, and none of
+# these lines may be merged into a fused product. The relative errors are those of Joldes, Muller and Popescu (2017) for
+# the algorithms without a fused multiply-add.
+
+def two_sum(a, b):
+    """a + b exactly, as (rounded sum, error) (Knuth)."""
+    s = a + b
+    t = s - a
+    return s, (a - (s - t)) + (b - t)
+
+
+def _renormalise(a, b):
+    """two_sum when |a| >= |b| (Dekker)."""
+    s = a + b
+    return s, b - (s - a)
+
+
+def two_prod(a, b):
+    """a b exactly, as (rounded product, error) (Dekker, with Veltkamp's splitting)."""
+    p = a * b
+    wide_a, wide_b = 134217729.0 * a, 134217729.0 * b        # 2^27 + 1
+    a_high, b_high = wide_a - (wide_a - a), wide_b - (wide_b - b)
+    a_low, b_low = a - a_high, b - b_high
+    return p, ((a_high * b_high - p) + a_high * b_low + a_low * b_high) + a_low * b_low
+
+
+def dd_add(x, y):
+    """Relative error at most 3 u^2 + 13 u^3, also under cancellation."""
+    high, high_error = two_sum(x[0], y[0])
+    low, low_error = two_sum(x[1], y[1])
+    high, rest = _renormalise(high, high_error + low)
+    return _renormalise(high, low_error + rest)
+
+
+def dd_mul(x, y):
+    """Relative error at most 7 u^2."""
+    high, low = two_prod(x[0], y[0])
+    return _renormalise(high, low + (x[0] * y[1] + x[1] * y[0]))
+
+
+def dd_sqrt(x):
+    """One Newton step on the rounded root of a positive pair: relative error at most 8 u^2."""
+    root = np.sqrt(x[0])
+    square = two_prod(root, root)
+    rest = dd_add(x, (-square[0], -square[1]))[0]
+    return _renormalise(root, rest / (2.0 * root))
+
+
+def dd_sum(x):
+    """The pairwise sum over the first axis: a term passes at most ceil(log2 n) additions."""
+    high, low = np.asarray(x[0], dtype=float), np.asarray(x[1], dtype=float)
+    while high.shape[0] > 1:
+        half = high.shape[0] // 2
+        a, b = dd_add((high[:half], low[:half]), (high[half: 2 * half], low[half: 2 * half]))
+        high, low = np.concatenate([a, high[2 * half:]]), np.concatenate([b, low[2 * half:]])
+    return high[0], low[0]
+
+
+def _front(pair):
+    """A pair with its last axis moved to the front, for ``dd_sum``."""
+    return np.moveaxis(pair[0], -1, 0), np.moveaxis(pair[1], -1, 0)
+
+
+def dd_cross(a, b):
+    """The cross product over the last axis: each component to 10 u^2 of the sum of its two absolute products."""
+    parts = []
+    for i, j in ((1, 2), (2, 0), (0, 1)):
+        one = dd_mul((a[0][..., i], a[1][..., i]), (b[0][..., j], b[1][..., j]))
+        two = dd_mul((a[0][..., j], a[1][..., j]), (b[0][..., i], b[1][..., i]))
+        parts.append(dd_add(one, (-two[0], -two[1])))
+    return np.stack([part[0] for part in parts], axis=-1), np.stack([part[1] for part in parts], axis=-1)
+
+
+def _facet_vector(corners):
+    """q = (x_b - x_a) x (x_c - x_a) of facets with corners (..., 3, 3) in the order of interface 3.2: 2 A n, outward."""
+    return dd_cross(two_sum(corners[..., 1, :], -corners[..., 0, :]), two_sum(corners[..., 2, :], -corners[..., 0, :]))
+
+
+def _dd_norm(vector):
+    return dd_sqrt(dd_sum(_front(dd_mul(vector, vector))))
+
+
+def _tangent_rows(normal):
+    """The two symmetry rows of a set normal times |e_m x n_S|: pairs of six stress coefficients each, and that length.
+
+    e_m x n_S only permutes and negates components of n_S, so it is exact; the second tangent is n_S x (e_m x n_S)."""
+    axis = np.zeros(3)
+    axis[int(np.argmin(np.abs(normal)))] = 1.0
+    zero = np.zeros(3)
+    first = (np.cross(axis, normal), zero)
+    out = []
+    for tangent in (first, dd_cross((normal, zero), first)):
+        high, low = np.zeros(6), np.zeros(6)
+        for c, pairs in enumerate(TRACTION_MAP):
+            for v, j in pairs:                                                 # coefficient of sigma_v: sum_c t_c N(n)[c, v]
+                term = dd_mul((tangent[0][c], tangent[1][c]), (normal[j], 0.0))
+                high[v], low[v] = dd_add((high[v], low[v]), term)
+        out.append((high, low))
+    return out, _dd_norm(first)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -674,8 +995,59 @@ class _Rows:
         return matrix, rhs, np.array(self.kinds, dtype=object)
 
 
-class LowerSystem:
-    """Rows of interface 9 and 17.3: equilibrium, facet continuity, boundary tractions, footing resultants."""
+def enforced_rows(matrix, weight):
+    """The enforced rows of interface 17.1 and 19.6.4: the matrix without its rounding-only coefficients.
+
+    A coefficient times ``weight`` of its column is dropped when it is at most TOL_COEFF_ROUNDING u times the largest such
+    product of its row. Weight 0 marks the column of lambda: it is never dropped and never counts as the largest. The
+    rotation of a footing has a length as its coefficient, so its weight is 1 / L_ref and the rule does not depend on
+    the unit of length."""
+    size = np.abs(matrix.data) * weight[matrix.indices]
+    row = np.repeat(np.arange(matrix.shape[0]), np.diff(matrix.indptr))
+    top = np.zeros(matrix.shape[0])
+    np.maximum.at(top, row, size)
+    drop = (weight[matrix.indices] > 0.0) & (size <= TOLERANCES["TOL_COEFF_ROUNDING"] * UNIT_ROUNDOFF * top[row])
+    if not np.any(drop):
+        return matrix
+    out = matrix.copy()
+    out.data[drop] = 0.0
+    out.eliminate_zeros()
+    return out
+
+
+def row_values(matrix, x, rhs):
+    """matrix x - rhs. A row of LONG_ROW terms or more, such as a footing resultant, is summed exactly: a long sum is
+    never accumulated term by term (interface 19.6, common rounding facts)."""
+    out = matrix @ x - rhs
+    for row in np.nonzero(np.diff(matrix.indptr) >= LONG_ROW)[0]:
+        part = slice(matrix.indptr[row], matrix.indptr[row + 1])
+        out[row] = _total(np.append(matrix.data[part] * x[matrix.indices[part]], -rhs[row]))
+    return out
+
+
+class _System:
+    """What both affine systems share: the original rows ``matrix``, which every residual uses, and the enforced rows
+    ``enforced``, which say in which direction a field is corrected."""
+
+    def _finish(self, rows, weight):
+        self.matrix, self.rhs, self.kinds = rows.build()
+        self.enforced = enforced_rows(self.matrix, weight)
+
+    def residual(self, x, matrix=None):
+        """A x - g over every row, of the original rows by default."""
+        return row_values(self.matrix if matrix is None else matrix, x, self.rhs)
+
+    def omega(self, x, scale):
+        """The backward error of interface 17.1 on the original rows."""
+        return backward_error(self.matrix, self.rhs, x, scale, self.residual(x))
+
+
+class LowerSystem(_System):
+    """Rows of interface 9 and 17.3: equilibrium, facet continuity, boundary tractions, footing resultants.
+
+    For the two numbers of 19.6.3 each row also has: ``size``, s_ij a_bar_ij of every structural stress entry, computed
+    zeros included; ``coordinate``, e_ij s_ij a_bar_ij, what the rounding of the row and of the stored coordinates explains
+    in units of u; and ``power``, its weight q_i in the load defect. ``double_double`` evaluates the exact rows."""
 
     def __init__(self, model, query):
         self.model, self.query = model, query
@@ -683,45 +1055,67 @@ class LowerSystem:
         self.offset = 1 if query.is_ray else 0
         self.n = self.offset + 24 * n_e
         off, rows = self.offset, _Rows(self.n)
+        sizes, coordinates, power = _Rows(self.n), _Rows(self.n), []
+
+        def structure(kind, count, entries, weight):
+            """Sizes of one block: entries are (row, column, s_ij a_bar_ij, e_ij)."""
+            sizes.block(kind, np.zeros(count), [(r, c, s) for r, c, s, _ in entries])
+            coordinates.block(kind, np.zeros(count), [(r, c, s * k) for r, c, s, k in entries])
+            power.append(np.asarray(weight, dtype=float).reshape(-1))
+
+        fv = np.array(FACET_VERTICES)
+        facet_x = model.x[:, fv]                                                      # (E, 4, 3, 3)
+        facet_top = np.abs(facet_x).max(axis=(2, 3))                                  # X of a facet's corners
+        self.facet_xi = facet_top / model.facet_h
+        element_xi = np.abs(model.x).max(axis=(1, 2)) / model.h
         e = np.arange(n_e)
 
-        entries = []
+        entries, shape = [], []
+        gradient = np.linalg.norm(model.grad, axis=2) * model.shape_element[:, None]
         for c, pairs in enumerate(TRACTION_MAP):
             for v, j in pairs:
                 for i in range(4):
                     entries.append((3 * e + c, off + 24 * e + 6 * i + v, model.grad[:, i, j]))
+                    shape.append((3 * e + c, off + 24 * e + 6 * i + v, gradient[:, i], 18.0 + 13.0 * element_xi))
             if off:
                 entries.append((3 * e + c, np.zeros(n_e, dtype=np.int64), model.b1[:, c]))
         rows.block("equilibrium", -model.b0.reshape(-1), entries)
+        structure("equilibrium", 3 * n_e, shape, np.repeat(model.volume, 3))
 
         n_i = len(model.int_minus)
         if n_i:
             e1, f1, e2 = model.int_minus[:, 0], model.int_minus[:, 1], model.int_plus[:, 0]
             normal, facet = model.normal[e1, f1], np.arange(n_i)
-            entries = []
+            s_f, constant = model.shape_facet[e1, f1], 10.0 + 7.0 * self.facet_xi[e1, f1]
+            entries, shape = [], []
             for c, pairs in enumerate(TRACTION_MAP):
                 for v, j in pairs:
                     for slot in range(3):
                         row = 9 * facet + 3 * slot + c
-                        entries.append((row, off + 24 * e1 + 6 * model.int_local_minus[:, slot] + v, normal[:, j]))
-                        entries.append((row, off + 24 * e2 + 6 * model.int_local_plus[:, slot] + v, -normal[:, j]))
+                        minus = off + 24 * e1 + 6 * model.int_local_minus[:, slot] + v
+                        plus = off + 24 * e2 + 6 * model.int_local_plus[:, slot] + v
+                        entries += [(row, minus, normal[:, j]), (row, plus, -normal[:, j])]
+                        shape += [(row, minus, s_f, constant), (row, plus, s_f, constant)]
             rows.block("continuity", np.zeros(9 * n_i), entries)
+            structure("continuity", 9 * n_i, shape, np.repeat(model.area[e1, f1] / 3.0, 9))
 
-        fv = np.array(FACET_VERTICES)
         for kind in ("free", "traction"):
             pick = np.nonzero(model.facet_kind == kind)[0]
             if len(pick) == 0:
                 continue
             eb, fb, normal, facet = model.ext[pick, 0], model.ext[pick, 1], model.ext_normal[pick], np.arange(len(pick))
-            entries = []
+            s_f, constant = model.shape_facet[eb, fb], 10.0 + 7.0 * self.facet_xi[eb, fb]
+            entries, shape = [], []
             for c, pairs in enumerate(TRACTION_MAP):
                 for slot in range(3):
                     row = 9 * facet + 3 * slot + c
                     for v, j in pairs:
                         entries.append((row, off + 24 * eb + 6 * fv[fb, slot] + v, normal[:, j]))
+                        shape.append((row, off + 24 * eb + 6 * fv[fb, slot] + v, s_f, constant))
                     if off and kind == "traction":
                         entries.append((row, np.zeros(len(pick), dtype=np.int64), -model.t1[pick, slot, c]))
             rows.block("boundary", model.t0[pick].reshape(-1) if kind == "traction" else np.zeros(9 * len(pick)), entries)
+            structure("boundary", 9 * len(pick), shape, np.repeat(model.ext_area[pick] / 3.0, 9))
 
         pick = np.nonzero(model.facet_kind == "symmetry")[0]
         if len(pick):
@@ -729,38 +1123,202 @@ class LowerSystem:
             normal = np.array([model.set_normal[int(index)] for index in model.facet_set[pick]])     # n_S, never the facet's own
             tangents = np.array([tangent_pair(n) for n in normal])                    # (n, 2, 3)
             coefficient = np.einsum("ntc,ncv->ntv", tangents, traction_matrix(normal))  # (n, 2, 6)
-            entries = []
+            # The frame comes from the first facet of the set, so the error of a coefficient is that of this facet.
+            first = {int(s): np.nonzero(model.facet_set == s)[0][0] for s in np.unique(model.facet_set[pick])}
+            lead = np.array([first[int(s)] for s in model.facet_set[pick]])
+            constant = model.shape_facet[tuple(model.ext[lead].T)] * (33.0 + 16.0 * self.facet_xi[tuple(model.ext[lead].T)])
+            entries, shape = [], []
             for slot in range(3):
                 for t in range(2):
                     for v in range(6):
-                        entries.append((6 * facet + 2 * slot + t, off + 24 * eb + 6 * fv[fb, slot] + v, coefficient[:, t, v]))
+                        row, col = 6 * facet + 2 * slot + t, off + 24 * eb + 6 * fv[fb, slot] + v
+                        entries.append((row, col, coefficient[:, t, v]))
+                        shape.append((row, col, np.ones(len(pick)), constant))
             rows.block("boundary", np.zeros(6 * len(pick)), entries)
+            structure("boundary", 6 * len(pick), shape, np.repeat(model.ext_area[pick] / 3.0, 6))
 
         # Footing resultants (interface 6), all six components of every footing, as an operator on x.
         n_f = model.n_footings
-        res_rows, res_cols, res_values = [], [], []
-        weights = traction_moment_weights()
-        for row in np.nonzero(model.facet_footing >= 0)[0]:
-            q, eb, fb = int(model.facet_footing[row]), int(model.ext[row, 0]), int(model.ext[row, 1])
-            area, nmat = model.ext_area[row], traction_matrix(model.ext_normal[row])
-            arm = model.x[eb, list(FACET_VERTICES[fb])] - model.x_ref[q]
-            lever = area * weights @ arm                    # lever[b] = A sum_a w_ab (x_a - x_ref)
-            for b, vertex in enumerate(FACET_VERTICES[fb]):
-                block = np.vstack([area * monomial_integral((1, 0, 0), 1.0) * nmat, skew(lever[b]) @ nmat])
-                for c in range(6):
+        table = {key: ([], [], []) for key in ("value", "bar", "size", "coordinate")}
+
+        def put(key, r, c, v):
+            for store, item in zip(table[key], np.broadcast_arrays(r, c, v)):
+                store.append(np.asarray(item).reshape(-1))
+
+        self.footing_rows = pick = np.nonzero(model.facet_footing >= 0)[0]
+        if len(pick):
+            q, eb, fb = model.facet_footing[pick], model.ext[pick, 0], model.ext[pick, 1]
+            corners, x_ref = facet_x[eb, fb], model.x_ref[q]
+            area, nmat, s_f = model.ext_area[pick], traction_matrix(model.ext_normal[pick]), model.shape_facet[eb, fb]
+            arm = corners - x_ref[:, None, :]
+            lever = area[:, None, None] * np.einsum("ab,nbc->nac", traction_moment_weights(), arm)   # A sum_a w_ab (x_a - x_ref)
+            reach = np.linalg.norm(arm, axis=2).max(axis=1)
+            remote = np.maximum(facet_top[eb, fb], np.abs(x_ref).max(axis=1)) / np.minimum(model.facet_h[eb, fb], reach)
+            third = monomial_integral((1, 0, 0), 1.0) * area
+            for slot in range(3):
+                base = off + 24 * eb + 6 * fv[fb, slot]
+                for c in range(3):
+                    i, j = (c + 1) % 3, (c + 2) % 3
+                    moment = lever[:, slot, i, None] * nmat[:, j] - lever[:, slot, j, None] * nmat[:, i]     # (r x N sigma)_c
                     for v in range(6):
-                        res_rows.append(6 * q + c)
-                        res_cols.append(off + 24 * eb + 6 * vertex + v)
-                        res_values.append(block[c, v])
-        self.resultant = sp.coo_matrix((res_values, (res_rows, res_cols)), shape=(6 * n_f, self.n)).tocsr()
+                        put("value", 6 * q + c, base + v, third * nmat[:, c, v])
+                        put("value", 6 * q + 3 + c, base + v, moment[:, v])
+                    for v, _ in TRACTION_MAP[c]:
+                        put("bar", 6 * q + c, base + v, third)
+                        put("size", 6 * q + c, base + v, third * s_f)
+                        put("coordinate", 6 * q + c, base + v, third * s_f * (22.0 + 7.0 * self.facet_xi[eb, fb]))
+                    for v in sorted({v for v, _ in TRACTION_MAP[i]} | {v for v, _ in TRACTION_MAP[j]}):
+                        put("bar", 6 * q + 3 + c, base + v, third * reach)
+                        put("size", 6 * q + 3 + c, base + v, third * reach * s_f)
+                        put("coordinate", 6 * q + 3 + c, base + v, third * reach * s_f * (26.0 + 10.0 * remote))
+
+        def resultant(key):
+            if not table[key][0]:
+                return sp.csr_matrix((6 * n_f, self.n))
+            r, c, v = (np.concatenate(item) for item in table[key])
+            return sp.coo_matrix((v, (r, c)), shape=(6 * n_f, self.n)).tocsr()
+
+        self.resultant, self.resultant_bar = resultant("value"), resultant("bar")
+        self.resultant_size, self.resultant_coordinate = resultant("size"), resultant("coordinate")
+        self.free_components = np.nonzero(~query.restrained.reshape(-1))[0] if query.is_ray and n_f else np.zeros(0, dtype=np.int64)
         if query.is_ray and n_f:
-            free = np.nonzero(~query.restrained.reshape(-1))[0]
+            free = self.free_components
             block = self.resultant[free].tocoo()
             entries = [(block.row, block.col, block.data)]
             if np.any(query.f1.reshape(-1)[free]):
                 entries.append((np.arange(len(free)), np.zeros(len(free), dtype=np.int64), -query.f1.reshape(-1)[free]))
             rows.block("resultant", query.f0.reshape(-1)[free], entries)
-        self.matrix, self.rhs, self.kinds = rows.build()
+            for store, part in ((sizes, self.resultant_size), (coordinates, self.resultant_coordinate)):
+                block = part[free].tocoo()
+                store.block("resultant", np.zeros(len(free)), [(block.row, block.col, block.data)])
+            power.append(np.where(free % 6 < 3, 1.0, 1.0 / model.l_ref))
+        weight = np.ones(self.n)
+        weight[: off] = 0.0
+        self._finish(rows, weight)
+        self.size, self.coordinate = sizes.build()[0], coordinates.build()[0]
+        self.power = np.concatenate(power)
+        self.lambda_column = self.matrix[:, 0].toarray().reshape(-1) if off else np.zeros(self.matrix.shape[0])
+
+    def resultants(self, x):
+        """The six components of the resultant of every footing (interface 6)."""
+        return row_values(self.resultant, x, np.zeros(6 * self.model.n_footings)).reshape(-1, 6)
+
+    def value(self, x):
+        """lambda, or d^T R of a support query."""
+        return float(x[0]) if self.query.is_ray else _total(self.query.direction * self.resultants(x))
+
+    def allowance(self, x):
+        """sum_j s_ij a_bar_ij |x_j| + |a_i,lambda lambda| + |g_i| of every row (interface 19.6.3)."""
+        size = np.abs(x)
+        if self.offset:
+            size[0] = 0.0
+            return self.size @ size + np.abs(self.lambda_column * x[0]) + np.abs(self.rhs)
+        return self.size @ size + np.abs(self.rhs)
+
+    def double_double(self, x):
+        """The exact original rows, built from the stored doubles, at x: r_ex to about 116 u^2 of the allowance, divided by the
+        positive factor c_i of the table of 19.6.3. Coefficients that the enforced rows drop are in here."""
+        model, query = self.model, self.query
+        value, sigma = (float(x[0]) if self.offset else 0.0), self.sigma(x)
+        out = []
+
+        def product(vector, stress):
+            """The three terms q_j sigma_v of each component of N(q) sigma: pairs with the shape (3 components, 3 terms, ...)."""
+            parts = [[dd_mul((vector[0][..., j], vector[1][..., j]), (stress[..., v], 0.0)) for v, j in pairs] for pairs in TRACTION_MAP]
+            return tuple(np.array([[term[k] for term in row] for row in parts]) for k in (0, 1))
+
+        def load(size, constant, multiplier):
+            """c_i (g + lambda a) as two terms: pairs with the shape (2, ...)."""
+            constant, multiplier = np.asarray(constant, dtype=float), np.asarray(multiplier, dtype=float)
+            terms = [dd_mul(size, (constant, 0.0)), dd_mul(size, two_prod(value, multiplier))]
+            return tuple(np.array([np.broadcast_to(term[k], constant.shape) for term in terms]) for k in (0, 1))
+
+        def close(size, *terms):
+            """The sum of all terms over their first axis, divided by the leading part of c_i."""
+            total = dd_sum(tuple(np.concatenate([term[k] for term in terms]) for k in (0, 1)))
+            return (total[0] / size[0]) if isinstance(size, tuple) else total[0] / size
+
+        def negative(pair):
+            return -pair[0], -pair[1]
+
+        # Equilibrium: -sum_i N(q_i) sigma_i + 6 V (b0 + lambda b1), over 6 V.
+        x4 = model.x
+        base = two_sum(x4[:, 1], -x4[:, 0])
+        six_volume = dd_sum(_front(dd_mul(base, dd_cross(two_sum(x4[:, 2], -x4[:, 0]), two_sum(x4[:, 3], -x4[:, 0])))))
+        q = [_facet_vector(x4[:, list(FACET_VERTICES[i])]) for i in range(4)]
+        parts = [negative(product(q[i], sigma[:, i])) for i in range(4)]
+        out.append(np.stack([close(six_volume, *[(p[0][c], p[1][c]) for p in parts],
+                                   load(six_volume, model.b0[:, c], model.b1[:, c])) for c in range(3)], axis=1).reshape(-1))
+        fv = np.array(FACET_VERTICES)
+        if len(model.int_minus):
+            e1, f1, e2 = model.int_minus[:, 0], model.int_minus[:, 1], model.int_plus[:, 0]
+            q = _facet_vector(x4[e1[:, None], fv[f1]])
+            size, block = _dd_norm(q), np.empty((len(e1), 3, 3))
+            for slot in range(3):
+                minus = product(q, sigma[e1, model.int_local_minus[:, slot]])
+                plus = negative(product(q, sigma[e2, model.int_local_plus[:, slot]]))
+                for c in range(3):
+                    block[:, slot, c] = close(size, (minus[0][c], minus[1][c]), (plus[0][c], plus[1][c]))
+            out.append(block.reshape(-1))
+        for kind in ("free", "traction"):
+            pick = np.nonzero(model.facet_kind == kind)[0]
+            if len(pick) == 0:
+                continue
+            eb, fb = model.ext[pick, 0], model.ext[pick, 1]
+            q = _facet_vector(x4[eb[:, None], fv[fb]])
+            size, block = _dd_norm(q), np.empty((len(pick), 3, 3))
+            for slot in range(3):
+                part = product(q, sigma[eb, fv[fb, slot]])
+                for c in range(3):
+                    terms = [(part[0][c], part[1][c])]
+                    if kind == "traction":
+                        terms.append(load(size, -model.t0[pick, slot, c], -model.t1[pick, slot, c]))
+                    block[:, slot, c] = close(size, *terms)
+            out.append(block.reshape(-1))
+        pick = np.nonzero(model.facet_kind == "symmetry")[0]
+        if len(pick):
+            eb, fb, block = model.ext[pick, 0], model.ext[pick, 1], np.empty((len(pick), 3, 2))
+            for s in np.unique(model.facet_set[pick]):
+                on = np.nonzero(model.facet_set[pick] == s)[0]
+                coefficients, size = _tangent_rows(model.set_normal[int(s)])
+                for slot in range(3):
+                    stress = sigma[eb[on], fv[fb[on], slot]].T                          # (6, n)
+                    for t in range(2):
+                        high, low = coefficients[t]
+                        block[on, slot, t] = close(size, dd_mul((high[:, None], low[:, None]), (stress, 0.0)))
+            out.append(block.reshape(-1))
+        if len(self.free_components):
+            # 6 R - 6 (F0 + lambda F1), and 24 times the moments with the arm x_b + sum_a x_a - 4 x_ref.
+            pick = self.footing_rows
+            owner, eb, fb = model.facet_footing[pick], model.ext[pick, 0], model.ext[pick, 1]
+            corners = x4[eb[:, None], fv[fb]]
+            q = _facet_vector(corners)
+            arms = two_sum(corners, -model.x_ref[owner][:, None, :])                       # (n, 3 vertices, 3)
+            total = dd_sum(tuple(np.moveaxis(part, 1, 0) for part in arms))
+            force, moment = [], []
+            for slot in range(3):
+                part = product(q, sigma[eb, fv[fb, slot]])
+                lever = dd_add((arms[0][:, slot], arms[1][:, slot]), total)
+                force.append(part)
+                turn = []
+                for c in range(3):
+                    i, j = (c + 1) % 3, (c + 2) % 3
+                    turn.append([dd_mul((sign * lever[0][:, r], sign * lever[1][:, r]), (part[0][t], part[1][t]))
+                                 for sign, r, t in ((1.0, i, j), (-1.0, j, i))])
+                moment.append(turn)
+            block = np.empty(len(self.free_components))
+            for row, index in enumerate(self.free_components):
+                f, c = divmod(int(index), 6)
+                on = np.nonzero(owner == f)[0]
+                if c < 3:
+                    size, terms = 6.0, [(part[0][c][:, on], part[1][c][:, on]) for part in force]
+                else:
+                    size, terms = 24.0, [(term[0][:, on], term[1][:, on]) for turn in moment for term in turn[c - 3]]
+                terms = [(high.reshape(-1, 1), low.reshape(-1, 1)) for high, low in terms]
+                terms.append(load((size, 0.0), np.array([-query.f0[f, c]]), np.array([-query.f1[f, c]])))
+                block[row] = float(close(size, *terms)[0])
+            out.append(block)
+        return np.concatenate(out)
 
     def pack(self, value, sigma):
         x = np.zeros(self.n)
@@ -775,11 +1333,11 @@ class LowerSystem:
     def scales(self, s_ref, value):
         d = np.full(self.n, s_ref)
         if self.offset:
-            d[0] = abs(value) if value != 0.0 else 1.0
+            d[0] = abs(value)
         return d
 
 
-class UpperSystem:
+class UpperSystem(_System):
     """Rows of interface 17.4 step 2 for the continuous control or the broken jump formulation.
 
     With a declared apex face ``apex`` (amendment 2, 19.2.1 item 4) the exact homogeneous rows of Z follow, in Z order:
@@ -853,7 +1411,9 @@ class UpperSystem:
         self.z_jump = np.zeros((len(model.int_minus) if self.broken else 0, 6), dtype=bool)
         if self.apex:
             self._apex_rows(rows)
-        self.matrix, self.rhs, self.kinds = rows.build()
+        weight = np.ones(self.n)
+        weight[self.nv:].reshape(-1, 6)[:, 3:] = 1.0 / model.l_ref
+        self._finish(rows, weight)
 
     def apex_row_operator(self, entries):
         """(row, column, value) of the arguments of ``entries`` stacked in their order, and the row count."""
@@ -925,13 +1485,20 @@ class UpperSystem:
     def footing(self, x):
         return x[self.nv:].reshape(self.model.n_footings, 6)
 
-    def scales(self, x):
+    def speeds(self, x):
+        """(v_ref, max |w|): the largest velocity or footing translation, and the largest rotation, by component (17.1)."""
         footing = self.footing(x)
-        v_ref = max(float(np.max(np.abs(x[: self.nv]), initial=0.0)), float(np.max(np.abs(footing[:, :3]), initial=0.0)))
+        return (max(float(np.max(np.abs(x[: self.nv]), initial=0.0)), float(np.max(np.abs(footing[:, :3]), initial=0.0))),
+                float(np.max(np.abs(footing[:, 3:]), initial=0.0)))
+
+    def scales(self, x):
+        """The scales of interface 17.1. A field at rest has none and is refused before this (19.6.1); the nominal report
+        of ``conditioning_report`` asks for unit velocities with x = 0."""
+        v_ref, spin = self.speeds(x)
         if v_ref == 0.0:
             v_ref = 1.0
         d = np.full(self.n, v_ref)
-        rotation = max(v_ref / self.model.ell, float(np.max(np.abs(footing[:, 3:]), initial=0.0)))
+        rotation = max(v_ref / self.model.ell, spin)
         d[self.nv:].reshape(-1, 6)[:, 3:] = rotation
         return d
 
@@ -955,16 +1522,129 @@ def literal_zeros(matrix, rhs):
         zero[new] = True
 
 
-def backward_error(matrix, rhs, x, scale):
+def backward_error(matrix, rhs, x, scale, residual=None):
     """omega of interface 17.1 over all rows. A row with zero denominator must have zero residual."""
     if matrix.shape[0] == 0:
         return 0.0
-    residual = np.abs(matrix @ x - rhs)
+    residual = np.abs(matrix @ x - rhs if residual is None else residual)
+    if not np.all(np.isfinite(residual)):
+        return math.inf
     denominator = abs(matrix) @ scale + np.abs(rhs)
     if np.any((denominator == 0.0) & (residual != 0.0)):
         return math.inf
     active = denominator > 0.0
     return float(np.max(residual[active] / denominator[active], initial=0.0))
+
+
+class SkippedRows:
+    """The rule of interface 19.6.3 for the combinations of Lower rows that a numerical proof skips: each must look like
+    the identity 0 = 0, stress and loads alike.
+
+    ``prepare`` takes the reduced system and gives ``coefficient_error``, the norm C_A of every coefficient error of its
+    rows, and the table E. ``judge`` takes the null basis Z that the rank proof delivered and gives the five numbers of the
+    method report. Every numerator is a proved upper bound: the product with Z is formed directly, the rounding of that
+    product is added entry by entry, and a norm over all of Z is divided by sqrt(1 - |Z^T Z - I|)."""
+
+    UP = 1.0 + 1e-9                 # covers the rounding of a norm or of a sum of positive numbers
+
+    def __init__(self, system, zero):
+        self.system, self.zero = system, zero
+        self.coefficient_error, self.table, self.consistency, self.skipped_load = 0.0, None, None, 0.0
+
+    def prepare(self, item, scale):
+        system = self.system
+        stress = np.nonzero(~self.zero)[0]
+        stress = stress[stress >= system.offset]
+        left, right = sp.diags(1.0 / item.row_max), sp.diags(scale[stress])
+        dropped = abs(system.matrix - system.enforced)[item.rows][:, stress]
+        size, coordinate = system.size[item.rows][:, stress], system.coordinate[item.rows][:, stress]
+        self.coefficient_error = float(np.linalg.norm((left @ (TAU_EQ * size + dropped) @ right).tocsr().data)) * self.UP
+        self.table = (left @ (UNIT_ROUNDOFF * coordinate + dropped) @ right).tocsr()
+        self.right_side = system.rhs[item.rows] / item.row_max
+
+    def judge(self, item, index, basis, departure):
+        """The refusal text, or None when every number is within its limit. ``basis`` holds Z on the rows ``index``."""
+        on_stress = item.cols >= self.system.offset
+        rows = item.a_hat[index].tocsr()
+        stress, table = rows[:, np.nonzero(on_stress)[0]].tocsr(), self.table[index].tocsr()
+        loads = [rows[:, [0]].toarray().reshape(-1) if len(on_stress) and not on_stress[0] else np.zeros(len(index)),
+                 self.right_side[index]]
+        whole = [item.a_hat[:, [0]].toarray().reshape(-1) if len(on_stress) and not on_stress[0] else np.zeros(1), self.right_side]
+        shrink = self.UP / math.sqrt(1.0 - departure)
+        basis = basis.tocsc() if sp.issparse(basis) else basis
+        length, ratio, held, spreads = [], 0.0, [[], []], 0.0
+        for start in range(0, basis.shape[1], NULL_CHUNK):
+            z = basis[:, start: start + NULL_CHUNK]
+            if sp.issparse(z):
+                touched = np.unique(z.indices)
+                z = z[touched].toarray()
+            else:
+                touched = np.arange(len(index))
+            part = stress[touched].tocsc()
+            part = part[:, np.nonzero(np.diff(part.indptr))[0]]
+            size = np.abs(z)
+            # Rounding of the product: a column of A with t entries gives sums of t products (exact zeros add none).
+            spread = (np.diff(part.indptr) + 2.0)[:, None] * UNIT_ROUNDOFF * (abs(part).T @ size)
+            number = (np.linalg.norm(part.T @ z, axis=0) + np.linalg.norm(spread, axis=0)) * self.UP
+            allowed = np.linalg.norm(table[touched].T @ size, axis=0) / self.UP
+            for c in np.nonzero(number > allowed)[0]:       # the product's own rounding may be what fails: evaluate it exactly
+                number[c] = min(number[c], self._exact_length(part, z[:, c]))
+            with np.errstate(divide="ignore", invalid="ignore"):
+                shares = np.where(number > 0.0, number / allowed, 0.0)
+            ratio = max(ratio, float(np.max(shares, initial=0.0)))
+            length.append(number)
+            spreads += float(np.sum(spread ** 2))
+            for store, load in zip(held, loads):
+                terms = load[touched][:, None] * z
+                levels = math.ceil(math.log2(max(2, len(touched)))) + 2.0
+                store.append(np.abs(_pairwise(terms)) + levels * UNIT_ROUNDOFF * np.sum(np.abs(terms), axis=0))
+        limit = min(self.coefficient_error, TOLERANCES["TOL_RANK"] * item.sigma_max_upper)
+        total = float(np.linalg.norm(np.concatenate(length))) * shrink
+        if total > limit and (stress.shape[1] + 1.0) * basis.shape[1] <= NULL_BASIS_ENTRIES_MAX:
+            total = min(total, self._spectral(stress, basis, math.sqrt(spreads)) * shrink)
+        held = [float(np.linalg.norm(np.concatenate(item_))) * shrink for item_ in held]
+        whole = [float(np.linalg.norm(vector)) for vector in whole]
+        self.skipped_load = held[0]
+        self.consistency = {
+            "stress": total, "coefficient_error": self.coefficient_error, "identity_ratio": ratio,
+            "reference_load": held[0] / whole[0] if whole[0] > 0.0 else 0.0,
+            "dead_load": held[1] / whole[1] if whole[1] > 0.0 else 0.0}
+        failed = [name for name, bad in (("stress", not total <= limit), ("identity_ratio", not ratio <= 1.0),
+                                         ("reference_load", not self.consistency["reference_load"] <= TOLERANCES["TOL_LOAD_BALANCE"]),
+                                         ("dead_load", not self.consistency["dead_load"] <= TOLERANCES["TOL_LOAD_BALANCE"])) if bad]
+        if not failed:
+            return None
+        numbers = ", ".join(f"{key} {value:.3e}" for key, value in self.consistency.items())
+        return (f"a skipped combination of Lower rows is not shown to be an identity: {' and '.join(failed)} above the limit "
+                f"({basis.shape[1]} combinations; {numbers})")
+
+    @staticmethod
+    def _exact_length(part, z):
+        """|A^T z|_2 with every entry in double-double arithmetic, rounded up."""
+        counts = np.diff(part.indptr)
+        slot = np.arange(part.nnz) - np.repeat(part.indptr[:-1], counts)
+        column = np.repeat(np.arange(part.shape[1]), counts)
+        value, vector = np.zeros((int(counts.max()), part.shape[1])), np.zeros((int(counts.max()), part.shape[1]))
+        value[slot, column], vector[slot, column] = part.data, z[part.indices]
+        terms = two_prod(value, vector)
+        entry = np.abs(dd_sum(terms)[0]) + 128.0 * UNIT_ROUNDOFF ** 2 * np.sum(np.abs(terms[0]), axis=0)
+        return float(np.linalg.norm(entry)) * SkippedRows.UP
+
+    @staticmethod
+    def _spectral(stress, basis, spread):
+        """|A^T Z|_2 from the largest eigenvalue of its Gram matrix, with the rounding of both added."""
+        image = stress.T @ (basis.toarray() if sp.issparse(basis) else basis)
+        gram, frobenius = image.T @ image, float(np.sum(image ** 2))
+        top = float(scipy.linalg.eigvalsh(gram, subset_by_index=[len(gram) - 1, len(gram) - 1])[0])
+        return math.sqrt(max(0.0, top) + 4.0 * (sum(image.shape) + 8.0) * UNIT_ROUNDOFF * frobenius) + spread
+
+
+def _pairwise(terms):
+    """The pairwise sum over the first axis."""
+    while terms.shape[0] > 1:
+        half = terms.shape[0] // 2
+        terms = np.concatenate([terms[:half] + terms[half: 2 * half], terms[2 * half:]])
+    return terms[0] if terms.shape[0] else np.zeros(terms.shape[1:])
 
 
 class Conditioning:
@@ -987,7 +1667,8 @@ class Conditioning:
     """
 
     def __init__(self, matrix, rhs, scale, zero, dense_entries_max=DENSE_ENTRIES_MAX, sparse_rows_max=SPARSE_ROWS_MAX,
-                 block_entries_max=DENSE_ENTRIES_MAX, factor_bytes_max=FACTOR_BYTES_MAX):
+                 block_entries_max=DENSE_ENTRIES_MAX, factor_bytes_max=FACTOR_BYTES_MAX, screen=None):
+        self.screen, self.kept_scale = screen, scale
         self.sparse_rows_max, self.block_entries_max = sparse_rows_max, block_entries_max
         self.factor_bytes_max, self.factor_bytes = factor_bytes_max, 0.0
         keep_cols = np.nonzero(~zero)[0]
@@ -1007,6 +1688,11 @@ class Conditioning:
         self.completeness, self.method, self.refusal, self.estimate, self.ritz_residual = None, None, None, None, None
         self.dependent, self.proofs, self.text, self.null_route = 0, [], "", ""
         self._dense, self._lu, self._normal_shift = None, None, None
+        if self.n_rows and not (np.all(np.isfinite(self.a_hat.data)) and np.all(np.isfinite(rhs))):
+            self._refuse("conditioning", "kappa_bound", "the scaled rows hold a number that is not finite")
+            return
+        if self.screen is not None and self.n_rows:
+            self.screen.prepare(self, scale)
         if self.empty_rows:
             self.proofs.append({"route": "shape_forced_zeros", "count": int(self.empty_rows), "residual_bound": None})
         if self.n_rows == 0:
@@ -1014,7 +1700,12 @@ class Conditioning:
             self.method, self.kappa, self.sigma_max_upper, self.sigma_min_lower, self.perturbation = "dense_svd", 1.0, 1.0, 1.0, 0.0
             self.estimate, self.text = 1.0, "no equality row holds an entry"
         elif self.n_rows * self.n_cols <= dense_entries_max:
-            self._factor_dense()
+            try:
+                self._factor_dense()
+            except MemoryError:
+                self._refuse("capacity", "kappa_bound", f"no memory for a dense decomposition of {self.n_rows} by {self.n_cols}")
+            except np.linalg.LinAlgError as error:
+                self._refuse("conditioning", "kappa_bound", f"the dense decomposition broke down: {error}")
         else:
             self._factor_sparse()
 
@@ -1029,9 +1720,39 @@ class Conditioning:
     def _refuse(self, kind, stage, detail):
         self.refusal, self.kappa = {"kind": kind, "stage": stage, "detail": detail}, None
 
+    def _identities(self, index, basis, departure):
+        """The rule of 19.6.3 for the skipped combinations of a Lower. True when it holds or does not apply."""
+        if self.screen is None:
+            return True
+        failure = self.screen.judge(self, index, basis, departure)
+        if failure is not None:
+            self._refuse("conditioning", "dependent_rows", failure)
+        return failure is None
+
+    def for_scales(self, scale):
+        """This proof for other scales of the unknowns, or None when they need a proof of their own.
+
+        A common factor of all scales changes nothing: each row of A_hat is divided by its largest entry. When the
+        quotients of the scales agree within delta, every entry of the new A_hat is that of the old one times a row factor
+        and a column factor within delta of 1, so kappa grows by at most ((1 + delta) / (1 - delta))^2."""
+        quotient = scale / self.kept_scale
+        delta = float(np.max(np.abs(quotient / quotient[0] - 1.0), initial=0.0)) + 4.0 * UNIT_ROUNDOFF
+        if not delta <= 1e-6:
+            return None
+        self.kappa = max(self.kappa, self.sigma_max_upper / self.sigma_min_lower * ((1.0 + delta) / (1.0 - delta)) ** 2)
+        return self
+
+    @staticmethod
+    def _start(size):
+        """The fixed start vector of every Lanczos run: ARPACK's own start is random, and a certificate must repeat."""
+        return np.random.default_rng(3).standard_normal(size)
+
     def _factor_dense(self):
         """Dense singular values of the whole of A_hat: one block, with both separation checks of 17.1."""
-        u, s, vt = scipy.linalg.svd(self.a_hat.toarray(), full_matrices=False)
+        # A Lower with more rows than unknowns has null vectors beyond the thin factor, and its screen needs them all.
+        full = self.screen is not None and self.n_rows > self.n_cols
+        u, s, vt = scipy.linalg.svd(self.a_hat.toarray(), full_matrices=full)
+        vt = vt[: len(s)]
         delta = SVD_PERTURBATION * max(self.a_hat.shape) * UNIT_ROUNDOFF * float(s[0])
         upper = float(s[0]) + delta
         threshold = TOLERANCES["TOL_RANK"] * upper
@@ -1042,10 +1763,15 @@ class Conditioning:
                          f"dense singular values: the smallest kept value {kept:.3e} is not separated from the rank threshold "
                          f"{threshold:.3e} by the perturbation bound {delta:.3e}")
             return
-        self._dense = (u[:, keep], s[keep], vt[keep])
+        self._dense = (u[:, : len(s)][:, keep], s[keep], vt[keep])
         self.dependent = int(self.n_rows - keep.sum())
+        self.sigma_max_upper = upper
         if self.dependent:
             self.proofs.append({"route": "dense_svd_blocks", "count": self.dependent, "residual_bound": delta})
+            if self.screen is not None:
+                null = u[:, int(keep.sum()):]
+                if not self._identities(np.arange(self.n_rows), null, _departure(null)):
+                    return
         self.method, self.sigma_max_upper, self.sigma_min_lower, self.perturbation = "dense_svd", upper, kept - delta, delta
         self.kappa = self.sigma_max_upper / self.sigma_min_lower
         self.estimate = float(s[0]) / kept
@@ -1069,10 +1795,15 @@ class Conditioning:
         order = (True, False) if fill_rows <= fill_cols else (False, True)       # the sparser normal matrix first
         for by_rows in (order if self.n_rows <= self.n_cols else (True,)):
             self.refusal, self.dependent, self.proofs = None, 0, [proof for proof in self.proofs if proof["route"] == "shape_forced_zeros"]
+            if self.screen is not None:
+                self.screen.consistency, self.screen.skipped_load = None, 0.0
             try:
                 self._normal_route(by_rows)
-            except (RuntimeError, MemoryError, spla.ArpackError) as error:
-                self._refuse("capacity", "kappa_bound", f"sparse factorisation of {self.n_rows} rows by {self.n_cols} unknowns failed: "
+            except (MemoryError, RuntimeError, ArithmeticError, np.linalg.LinAlgError) as error:
+                # Exhausted memory is a capacity refusal; a breakdown of the arithmetic, such as a zero pivot or a
+                # Lanczos run without convergence, is one of conditioning (interface 15.8, amendment 6 item J).
+                self._refuse("capacity" if isinstance(error, MemoryError) else "conditioning", "kappa_bound",
+                             f"sparse factorisation of {self.n_rows} rows by {self.n_cols} unknowns failed: "
                              f"{type(error).__name__}" + (f" ({error})" if str(error) else ""))
             if self.kappa is not None:
                 return
@@ -1103,7 +1834,8 @@ class Conditioning:
         upper = math.sqrt(min(float(abs(normal).sum(axis=1).max()), norm_one * norm_inf)) * (1.0 + 1e-12)
         threshold = TOLERANCES["TOL_RANK"] * upper
         formation = (int(np.diff(self.a_hat.indptr).max()) + int(counts_max(self.a_hat)) + 4) * UNIT_ROUNDOFF * norm_one * norm_inf
-        top = float(spla.eigsh(normal, k=1, which="LA", return_eigenvectors=False, tol=1e-10)[0])
+        self.sigma_max_upper = upper
+        top = float(spla.eigsh(normal, k=1, which="LA", v0=self._start(size), return_eigenvectors=False, tol=1e-10)[0])
         low = SHIFT_REL * top
         order = nested_dissection(normal)       # one order for every shift: the pattern is the same
 
@@ -1125,7 +1857,8 @@ class Conditioning:
                 return lu.negative, None, None
             inverse = spla.LinearOperator(matrix.shape, matvec=lu.solve, dtype=float)
             try:
-                rough = float(spla.eigsh(matrix, k=1, sigma=low, which="LA", OPinv=inverse, return_eigenvectors=False, tol=1e-6)[0])
+                rough = float(spla.eigsh(matrix, k=1, sigma=low, which="LA", OPinv=inverse, v0=self._start(matrix.shape[0]),
+                                         return_eigenvectors=False, tol=1e-6)[0])
             except Exception as error:
                 return lu.negative, None, error.with_traceback(None)        # its traceback would hold the factor
             return lu.negative, rough, None
@@ -1155,7 +1888,7 @@ class Conditioning:
                         value = None
                         try:
                             inverse_two = spla.LinearOperator((size, size), matvec=lu_two.solve, dtype=float)
-                            pair = spla.eigsh(matrix, k=1, sigma=trial, which="LA", OPinv=inverse_two, tol=1e-10)
+                            pair = spla.eigsh(matrix, k=1, sigma=trial, which="LA", OPinv=inverse_two, v0=self._start(size), tol=1e-10)
                             z, value = pair[1][:, 0], float(pair[0][0])
                             self.ritz_residual = float(np.linalg.norm(matrix @ z - value * z) / (abs(value) * np.linalg.norm(z)))
                         except spla.ArpackError:
@@ -1179,7 +1912,9 @@ class Conditioning:
                 proved = self._dependent_rows(plus, low, threshold, seen)
                 if proved is None:
                     return
-                bound, drop, null = proved
+                bound, drop, null, departure = proved
+                if null is not None and not self._identities(*null, departure):
+                    return
                 # The report's estimate is of sigma_r(A_hat), the proof's of sigma_min(A_K) <= sigma_r(A_hat): the
                 # smallest eigenvalue of A_hat A_hat^T off the proved null basis (no proof; WP-237c kappa fix).
                 full_value = self._rank_value(normal, plus, low, null)
@@ -1314,22 +2049,31 @@ class Conditioning:
             drop.append(rows[members[_pivot_rows(z)]])
             at_row, at_col = np.nonzero(z)
             z_rows.append(rows[members[at_row]]), z_cols.append(at_col + proved), z_vals.append(z[at_row, at_col])
-            image = z.T @ dense
-            residual = max(residual, float(np.linalg.norm(image)) + 8.0 * dense.shape[1] * UNIT_ROUNDOFF * float(np.linalg.norm(dense)))
-            departure = max(departure, float(np.linalg.norm(z.T @ z - np.eye(z.shape[1]))))
+            # The product z^T A is a sum of at most as many rounded terms as A has entries in that column.
+            spread = np.abs(z).T @ np.abs(dense) * ((np.count_nonzero(dense, axis=0) + 2.0) * UNIT_ROUNDOFF)
+            residual = max(residual, float(np.linalg.norm(z.T @ dense)) + float(np.linalg.norm(spread)))
+            departure = max(departure, _departure(z))
             proved += int(small.sum())
-        block_bound = residual / math.sqrt(max(1e-300, 1.0 - departure)) * RESIDUAL_SAFETY
-        if too_large or proved != seen or not (departure < 0.5 and block_bound <= threshold):
+
+        def bound_of(item):
+            """The proved bound on the skipped singular values from (residual, departure, ...), or infinity."""
+            if item is None or not item[1] < 0.5:
+                return math.inf
+            return item[0] / math.sqrt(1.0 - item[1]) * RESIDUAL_SAFETY
+
+        if too_large or proved != seen or not bound_of((residual, departure)) <= threshold:
             basis, room = None, (self.n_rows + self.n_cols) * seen <= NULL_BASIS_ENTRIES_MAX
             if too_large or proved <= seen:
-                # First on the marked rows alone (rows that hold no null vector cost nothing), then on every row.
-                basis = self._marked_null_space_basis(rows, low, seen)
+                # First on the marked rows alone (rows that hold no null vector cost nothing), then on every row: also when
+                # the marked rows gave a basis whose bound misses the threshold, because the probes may have missed a row.
+                basis = self._marked_null_space_basis(rows, low, seen, threshold)
                 self.null_route = f"subspace iteration on the {len(rows)} marked rows"
                 if basis is not None:
                     basis = basis[:2] + (rows[basis[2]], (rows[basis[3][0]], basis[3][1]))
-                elif room:
-                    basis = self._null_space_basis(lu, low, seen)
-                    self.null_route = "subspace iteration"
+                if room and not bound_of(basis) <= threshold:
+                    full = self._null_space_basis(lu, low, seen, threshold)
+                    if bound_of(full) < bound_of(basis) or basis is None:
+                        basis, self.null_route = full, "subspace iteration"
             if basis is None:
                 # Capacity only when a route that could still prove the rows did not run: the full basis did not fit,
                 # and the blocks show no grey-band values that account for the rows they did not prove.
@@ -1350,20 +2094,20 @@ class Conditioning:
             # The blocks share no row and each block's vectors are orthonormal: Z is orthonormal to rounding.
             null = (np.arange(self.n_rows), sp.csr_matrix((np.concatenate(z_vals), (np.concatenate(z_rows), np.concatenate(z_cols))),
                                                           shape=(self.n_rows, proved)) if z_vals else None)
-        bound = residual / math.sqrt(max(1e-300, 1.0 - departure)) * RESIDUAL_SAFETY
-        if not (departure < 0.5 and bound <= threshold):
+        bound = bound_of((residual, departure))
+        if not bound <= threshold:
             self._refuse("conditioning", "dependent_rows", f"the null-space basis of {seen} vectors has residual bound {bound:.3e} "
                          f"above the rank threshold {threshold:.3e}")
             return None
-        return bound, np.asarray(drop, dtype=np.int64), null
+        return bound, np.asarray(drop, dtype=np.int64), null, departure
 
-    def _null_space_basis(self, lu, low, count):
+    def _null_space_basis(self, lu, low, count, threshold):
         """(|Y^T A_hat| bound, departure of Y from orthonormality) of a basis from subspace iteration, or None."""
         if (self.n_rows + self.n_cols) * count > NULL_BASIS_ENTRIES_MAX:
             return None
-        return self._subspace_bound(self.a_hat, lu, low, count)
+        return self._subspace_bound(self.a_hat, lu, low, count, threshold)
 
-    def _marked_null_space_basis(self, rows, low, count):
+    def _marked_null_space_basis(self, rows, low, count, threshold):
         """The same basis from the marked rows alone, or None.
 
         Every left null vector of the marked rows A_R, extended by zero, is one of A_hat, and Z^T A_hat = Z_R^T A_R
@@ -1380,27 +2124,45 @@ class Conditioning:
             return None
         normal = (sub @ sub.T + low * sp.identity(sub.shape[0], format="csr")).tocsc()
         try:
-            return self._subspace_bound(sub, FrontalLDL(normal, bytes_max=self.factor_bytes_max), low, count)
-        except (RuntimeError, MemoryError):
+            return self._subspace_bound(sub, FrontalLDL(normal, bytes_max=self.factor_bytes_max), low, count, threshold)
+        except (RuntimeError, MemoryError, np.linalg.LinAlgError):
             return None
 
-    def _subspace_bound(self, matrix, lu, low, count):
-        """Three steps of subspace iteration with low (M + low I)^-1, M = matrix matrix^T, from a fixed random start;
-        then (a bound on |Y^T matrix|_2, departure of Y from orthonormality, rows to delete, (rows, Y)), or None if the
-        iterate lost rank."""
+    def _subspace_bound(self, matrix, lu, low, count, threshold):
+        """Subspace iteration with low (M + low I)^-1, M = matrix matrix^T, from a fixed random start; then (a bound on
+        |Y^T matrix|_2, departure of Y from orthonormality, rows to delete, (rows, Y)), or None if the iterate lost rank.
+
+        ``count`` eigenvalues of M lie below ``low``. Every other eigenvalue shrinks by low / (lambda + low) < 1/2 a step, so
+        a fixed number of steps does not suffice when one lies just above ``low`` (finding 16: three steps left 1e-8 of it).
+        The iteration stops when the bound meets the threshold, and for a Lower, whose combinations are judged one by
+        one, when a step no longer halves it; when a step gains nothing, which says that one of the counted eigenvalues is
+        not a zero; and at NULL_STEPS_MAX steps, its share of the declared time budget. Any iterate gives a valid bound."""
         basis = np.random.default_rng(1).standard_normal((matrix.shape[0], count))
-        for _ in range(3):
+        terms = (np.bincount(matrix.indices, minlength=matrix.shape[1]) + 2.0) * UNIT_ROUNDOFF
+        previous, enough = math.inf, 0.25 * threshold / RESIDUAL_SAFETY
+        for step in range(NULL_STEPS_MAX):
             basis, triangle = np.linalg.qr(low * lu.solve(basis))
             diagonal = np.abs(np.diag(triangle))
             if not diagonal.min() > 1e-8 * diagonal.max():
                 return None                 # the iterate lost rank: fewer independent null vectors than counted
+            if step == 0:
+                continue
+            size = float(np.linalg.norm(matrix.T @ basis))
+            gained = size <= NULL_STEP_GAIN * previous
+            if (size <= enough and not (gained and self.screen is not None)) or size > 0.9 * previous:
+                break
+            previous = size
         image = matrix.T @ basis
-        worst = math.sqrt(max(0.0, float(scipy.linalg.eigvalsh(image.T @ image, subset_by_index=[count - 1, count - 1])[0])))
-        # Rounding of the product matrix^T Y, with the counts and norms of A_hat, which bound those of any row subset.
-        rounding = 8.0 * int(counts_max(self.a_hat)) * UNIT_ROUNDOFF * math.sqrt(float(abs(self.a_hat).sum(axis=0).max())
-                                                                                * float(abs(self.a_hat).sum(axis=1).max()))
-        return (worst + rounding, float(np.linalg.norm(basis.T @ basis - np.eye(count))), _pivot_rows(basis),
-                (np.arange(matrix.shape[0]), basis))
+        # Rounding of the product matrix^T Y, entry by entry: a sum of as many products as the column has entries.
+        rounding = 0.0
+        for start in range(0, count, NULL_CHUNK):
+            rounding += float(np.sum((terms[:, None] * (abs(matrix).T @ np.abs(basis[:, start: start + NULL_CHUNK]))) ** 2))
+        frobenius = float(np.linalg.norm(image))
+        worst = frobenius
+        if worst > enough:
+            gram = float(scipy.linalg.eigvalsh(image.T @ image, subset_by_index=[count - 1, count - 1])[0])
+            worst = min(worst, math.sqrt(max(0.0, gram) + 4.0 * (sum(image.shape) + 8.0) * UNIT_ROUNDOFF * frobenius ** 2))
+        return worst + math.sqrt(rounding), _departure(basis), _pivot_rows(basis), (np.arange(matrix.shape[0]), basis)
 
     def minimum_norm(self, residual_hat):
         """The minimum-norm correction of the scaled unknowns for one scaled residual."""
@@ -1435,6 +2197,12 @@ def _capacity(options):
             "sparse_rows_max": options.get("sparse_rows_max", SPARSE_ROWS_MAX),
             "block_entries_max": options.get("block_entries_max", DENSE_ENTRIES_MAX),
             "factor_bytes_max": options.get("factor_bytes_max", FACTOR_BYTES_MAX)}
+
+
+def _departure(basis):
+    """A bound on |Z^T Z - I|_2 of a computed basis: the Frobenius norm of the computed difference and of its rounding."""
+    count = basis.shape[1]
+    return float(np.linalg.norm(basis.T @ basis - np.eye(count))) + (basis.shape[0] + 2.0) * UNIT_ROUNDOFF * count
 
 
 def _pivot_rows(basis):
@@ -1646,6 +2414,8 @@ class FrontalLDL:
             for c in children[t]:
                 if c in updates:
                     where = np.searchsorted(index, structs[c])
+                    if where[-1] >= len(index) or not np.array_equal(index[where], structs[c]):
+                        raise RuntimeError("a row of a child front is missing from its parent: the elimination tree does not fit")
                     front[np.ix_(where, where)] += updates.pop(c)
             front += np.tril(front, -1).T
             self.d[start:stop] = _ldl_partial(front, p)
@@ -1836,38 +2606,50 @@ class FrontalLDL:
         return best
 
 
-def _conditioning(system, scale, zero, options):
+def _resources(item):
+    return {"n_rows": item.total_rows, "n_unknowns": item.total_unknowns, "nnz": item.nnz}
+
+
+def _conditioning(system, scale, zero, options, screen=None):
     """The conditioning of one system, or a refusal: a kappa_eq that is not proved is never used (interface 17.1)."""
-    item = Conditioning(system.matrix, system.rhs, scale, zero, **_capacity(options))
+    item = Conditioning(system.enforced, system.rhs, scale, zero, screen=screen, **_capacity(options))
     if item.kappa is None:
-        raise CapacityRefusal(item.refusal, {"n_rows": item.total_rows, "n_unknowns": item.total_unknowns, "nnz": item.nnz})
+        raise CapacityRefusal(item.refusal, _resources(item))
     return item
 
 
-def project(matrix, rhs, scale, x, zero, conditioning):
-    """Literal zeros, then the scaled minimum-norm correction with iterative refinement (interface 17.3 step 2)."""
-    start = x.copy()
-    x = x.copy()
-    x[zero] = 0.0
-    omega = backward_error(matrix, rhs, x, scale)
+def _correction(conditioning, residual):
+    """The minimum-norm correction of the unknowns in rows for a residual of the reduced rows, or a refusal."""
+    try:
+        return conditioning.scale * conditioning.minimum_norm(residual / conditioning.row_max)
+    except (MemoryError, RuntimeError, ArithmeticError, np.linalg.LinAlgError) as error:
+        raise CapacityRefusal({"kind": "capacity" if isinstance(error, MemoryError) else "conditioning", "stage": "projection",
+                               "detail": f"the minimum-norm correction failed: {type(error).__name__}"
+                                         + (f" ({error})" if str(error) else "")}, _resources(conditioning)) from error
+
+
+def project(system, scale, x, zero, conditioning):
+    """Literal zeros, then the scaled minimum-norm correction with iterative refinement (interface 17.3 step 2).
+
+    The correction solves the enforced rows; omega, which says when to stop, is that of the original rows (17.1).
+    Returns the field, its omega and the number of sweeps."""
+    x = np.where(zero, 0.0, x)
+    omega = system.omega(x, scale)
     sweeps = 0
     if conditioning.n_rows:
         for _ in range(5):
-            residual = (rhs - matrix @ x)[conditioning.rows] / conditioning.row_max
             trial = x.copy()
-            try:
-                trial[conditioning.cols] += conditioning.scale * conditioning.minimum_norm(residual)
-            except (MemoryError, RuntimeError) as error:
-                raise CapacityRefusal({"kind": "capacity", "stage": "projection",
-                                       "detail": f"the minimum-norm correction failed: {type(error).__name__}"},
-                                      {"n_rows": conditioning.total_rows, "n_unknowns": conditioning.total_unknowns,
-                                       "nnz": conditioning.nnz}) from error
-            trial_omega = backward_error(matrix, rhs, trial, scale)
+            trial[conditioning.cols] -= _correction(conditioning, system.residual(x, system.enforced)[conditioning.rows])
+            trial_omega = system.omega(trial, scale)
             if not trial_omega < omega:
                 break
             x, omega, sweeps = trial, trial_omega, sweeps + 1
-    move = float(np.max(np.abs(x - start) / scale, initial=0.0))
-    return x, move, omega, sweeps
+    return x, omega, sweeps
+
+
+def field_move(x, start, scale):
+    """projection_move of interface 17.1."""
+    return float(np.max(np.abs(x - start) / scale, initial=0.0))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1887,20 +2669,36 @@ def principal_yield(sigma, k, alpha):
     return np.sqrt(j2) + alpha * p.sum(axis=-1) - k
 
 
-def principal_rates(model, field):
-    """theta, |e| and |D|_F at the four vertices of every element, from the principal strain rates."""
-    gradient = np.einsum("eac,emad->emcd", field, model.dn)
-    p = np.linalg.eigvalsh(0.5 * (gradient + np.swapaxes(gradient, 2, 3)))
-    theta = p.sum(axis=2)
-    deviator = p - theta[:, :, None] / 3.0
-    return theta, np.sqrt(np.sum(deviator ** 2, axis=2)), np.sqrt(np.sum(p ** 2, axis=2))
+def strain_rates(model, field):
+    """theta, |e| and |D|_F at the four vertices of every element, and N = sum_a |grad N_a| |v_a - v_i|, the size that the
+    rounding of D is relative to (interface 19.6.2).
+
+    D comes from velocity differences, which changes nothing in exact arithmetic because the gradients sum to zero: a
+    rigid translation of any size then costs no digit."""
+    moved = field[:, None, :, :] - field[:, :4, None, :]                              # (E, vertex i, node a, component)
+    gradient = np.einsum("emac,emad->emcd", moved, model.dn)
+    rate = 0.5 * (gradient + np.swapaxes(gradient, 2, 3))
+    theta = np.trace(rate, axis1=2, axis2=3)
+    deviator = rate - theta[:, :, None, None] / 3.0 * np.eye(3)
+    size = np.sum(np.linalg.norm(model.dn, axis=3) * np.linalg.norm(moved, axis=3), axis=2)
+    return theta, np.linalg.norm(deviator, axis=(2, 3)), np.linalg.norm(rate, axis=(2, 3)), size
 
 
-def jump_coefficients(model, system, field):
-    """Bernstein coefficients c_B (F, 6, 3) of v+ - v- on every interior facet, in the facet-node order of e-."""
+def flow_majorant(theta, enorm, k, alpha, allowance):
+    """(psi, zeta, L_psi) of interface 19.6.2: sigma : D <= psi + P zeta for every stress inside yield with a mean part of
+    at most P, and L_psi the Lipschitz constant of psi. ``allowance`` is the rounding allowance rho of the condition."""
+    root = math.sqrt(2.0)
+    safe = np.where(alpha > 0.0, alpha, 1.0)
+    psi = np.where(alpha > 0.0, np.maximum(k * theta / (3.0 * safe), root * k * enorm), root * k * enorm)
+    zeta = np.where(alpha > 0.0, np.maximum(0.0, 3.0 * root * alpha * enorm - theta + allowance), np.abs(theta) + allowance)
+    slope = np.where(alpha > 0.0, np.maximum(root * k, k / (math.sqrt(3.0) * safe)), root * k)
+    return psi, zeta, slope
+
+
+def nodal_jumps(model, field):
+    """v+ - v- at the six nodes of every interior facet (F, 6, 3), in the facet-node order of e-."""
     e1, e2 = model.int_minus[:, 0], model.int_plus[:, 0]
-    nodal = field[e2[:, None], model.int_local_plus] - field[e1[:, None], model.int_local_minus]
-    return np.einsum("bp,fpc->fbc", system.bernstein, nodal)
+    return field[e2[:, None], model.int_local_plus] - field[e1[:, None], model.int_local_minus]
 
 
 def jump_parts(model, coefficients):
@@ -1911,81 +2709,284 @@ def jump_parts(model, coefficients):
     return opening, slip
 
 
+def _violation(values, scale):
+    """max(0, largest value) / scale. A violated condition without a scale has an infinite ratio (amendment 6)."""
+    worst = float(np.max(values, initial=-math.inf))
+    if worst <= 0.0:
+        return 0.0
+    return worst / scale if scale > 0.0 else math.inf
+
+
 class UpperState:
-    """Everything the Upper procedure evaluates on one field."""
+    """Everything the Upper procedure evaluates on one field (interface 17.4 and 19.6.2)."""
 
     def __init__(self, model, system, query, x):
+        self.model, self.query = model, query
         self.field, self.footing = system.element_field(x), system.footing(x)
-        self.theta, self.enorm, self.dnorm = principal_rates(model, self.field)
-        frictional = model.alpha > 0.0
-        self.flow = np.where(frictional[:, None], 3.0 * math.sqrt(2.0) * model.alpha[:, None] * self.enorm - self.theta, -math.inf)
-        self.d_scale_vol, self.d_scale_jump = float(np.max(self.dnorm, initial=0.0)), 0.0
-        self.jump = np.zeros((0, 6))
-        self.coefficients = None
+        self.v_ref, self.spin = system.speeds(x)
+        alpha, k = model.alpha[:, None], model.k[:, None]
+        self.theta, self.enorm, self.dnorm, size = strain_rates(model, self.field)
+        self.flow = np.where(alpha > 0.0, 3.0 * math.sqrt(2.0) * alpha * self.enorm - self.theta, -math.inf)
+        weight = np.broadcast_to(0.25 * model.volume[:, None], self.theta.shape)
+        rounding = 4.0 * TAU_EQ * model.shape_element[:, None] * size
+        psi, zeta, slope = flow_majorant(self.theta, self.enorm, k, alpha, rounding)
+        plain = np.where(alpha > 0.0, k * self.theta / (3.0 * np.where(alpha > 0.0, alpha, 1.0)), psi)
+        power, unsaid, charge, plain = [weight * psi], [weight * zeta], [weight * slope * rounding], [weight * plain]
+        # A strain rate and a velocity are never scaled together, and neither scale lies below what the field's own velocity
+        # gives it: the largest strain rate or jump may be rounding (19.6.2). They run over every condition, Z included.
+        self.d_scale_vol = max(float(np.max(self.dnorm, initial=0.0)), self.v_ref / model.l_ref)
+        self.d_scale_jump, self.jump, self.coefficients = self.v_ref, np.zeros((0, 6)), None
         if system.broken and len(model.int_minus):
-            alpha = model.alpha[model.int_minus[:, 0]]
+            e1, f1 = model.int_minus[:, 0], model.int_minus[:, 1]
+            alpha, k = model.alpha[e1][:, None], model.k[e1][:, None]
             _require(bool(np.all(12.0 * alpha ** 2 < 1.0)), "formulation_not_applicable")
-            self.coefficients = jump_coefficients(model, system, self.field)
+            nodal = nodal_jumps(model, self.field)
+            self.coefficients = np.einsum("bp,fpc->fbc", system.bernstein, nodal)
             self.opening, self.slip = jump_parts(model, self.coefficients)
-            self.tau = 3.0 * alpha / np.sqrt(1.0 - 12.0 * alpha ** 2)
-            self.jump = np.where((alpha > 0.0)[:, None], self.tau[:, None] * self.slip - self.opening, -math.inf)
-            self.d_scale_jump = float(np.max(np.linalg.norm(self.coefficients, axis=2), initial=0.0))
+            self.jump = np.where(alpha > 0.0, 3.0 * alpha / np.sqrt(1.0 - 12.0 * alpha ** 2) * self.slip - self.opening, -math.inf)
+            self.d_scale_jump = max(self.d_scale_jump, float(np.max(np.linalg.norm(self.coefficients, axis=2), initial=0.0)))
+            size = np.linalg.norm(nodal, axis=2) @ np.abs(system.bernstein).T
+            weight = np.broadcast_to(model.area[e1, f1][:, None] / 6.0, self.opening.shape)
+            rounding = 4.0 * TAU_EQ * model.shape_facet[e1, f1][:, None] * size
+            enorm = np.sqrt(self.slip ** 2 / 2.0 + 2.0 * self.opening ** 2 / 3.0)              # of sym(c (x) n)
+            psi, zeta, slope = flow_majorant(self.opening, enorm, k, alpha, rounding)
+            power.append(weight * psi), unsaid.append(weight * zeta), charge.append(weight * slope * rounding)
+            plain.append(weight * np.where(alpha > 0.0, k * self.opening / (3.0 * np.where(alpha > 0.0, alpha, 1.0)), k * self.slip))
         self.signed = np.concatenate([self.flow.reshape(-1), self.jump.reshape(-1)])
-        # A strain rate and a velocity are never scaled together. A ratio whose scale is zero is 0. D_scale_vol and
-        # D_scale_jump run over every condition of their kind, Z included (19.2.1 item 6).
         self.kind_scale = np.concatenate([np.full(self.flow.size, self.d_scale_vol), np.full(self.jump.size, self.d_scale_jump)])
         self.is_jump = np.concatenate([np.zeros(self.flow.size, dtype=bool), np.ones(self.jump.size, dtype=bool)])
         # Conditions of the declared apex face: equalities, never tested again as inequalities (19.2.1 items 6, 7, 9).
         z_flow = system.z_flow
         z_jump = system.z_jump if self.jump.size else np.zeros(self.jump.shape, dtype=bool)
         self.in_z = np.concatenate([z_flow.reshape(-1), z_jump.reshape(-1)])
-        open_flow, open_jump = self.flow[~z_flow], self.jump[~z_jump]
-        self.rho_flow = max(0.0, float(np.max(open_flow, initial=-math.inf))) / self.d_scale_vol if self.d_scale_vol > 0.0 else 0.0
-        self.rho_jump = max(0.0, float(np.max(open_jump, initial=-math.inf))) / self.d_scale_jump if self.d_scale_jump > 0.0 else 0.0
+        self.rho_flow = _violation(self.flow[~z_flow], self.d_scale_vol)
+        self.rho_jump = _violation(self.jump[~z_jump], self.d_scale_jump)
         self.rho_apex = None
         if system.apex:
             # rho_apex = max(|d_ei|_F / D_scale_vol over flow entries, |c_B| / D_scale_jump over jump entries).
-            parts = [0.0]
-            if np.any(z_flow) and self.d_scale_vol > 0.0:
-                parts.append(float(np.max(self.dnorm[z_flow])) / self.d_scale_vol)
-            if np.any(z_jump) and self.d_scale_jump > 0.0:
-                parts.append(float(np.max(np.linalg.norm(self.coefficients[z_jump], axis=1))) / self.d_scale_jump)
-            self.rho_apex = max(parts)
+            self.rho_apex = _violation(self.dnorm[z_flow], self.d_scale_vol)
+            if np.any(z_jump):
+                self.rho_apex = max(self.rho_apex, _violation(np.linalg.norm(self.coefficients[z_jump], axis=1), self.d_scale_jump))
 
-        # Dissipation by the value formulas of interface 4.3 and 12.2, with no test of the domain. A condition of Z is
-        # charged max(0, pi): at omega level pi can be negative, and a negative charge is never credited (19.2.1 item 8).
-        alpha, k = model.alpha[:, None], model.k[:, None]
-        safe = np.where(alpha > 0.0, alpha, 1.0)
-        density = np.where(alpha > 0.0, k * self.theta / (3.0 * safe), math.sqrt(2.0) * k * self.enorm)
-        density = np.where(z_flow, np.maximum(0.0, density), density)
-        self.dissipation = float(np.sum(0.25 * model.volume[:, None] * density))
-        if self.coefficients is not None:
-            e1, f1 = model.int_minus[:, 0], model.int_minus[:, 1]
-            alpha, k = model.alpha[e1][:, None], model.k[e1][:, None]
-            safe = np.where(alpha > 0.0, alpha, 1.0)
-            density = np.where(alpha > 0.0, k * self.opening / (3.0 * safe), k * self.slip)
-            density = np.where(z_jump, np.maximum(0.0, density), density)
-            self.dissipation += float(np.sum(model.area[e1, f1][:, None] / 6.0 * density))
-        self.w0, _ = work_rate(model, self.field, self.footing, model.b0, model.t0, query.f0 if query.is_ray else None)
-        self.w1, self.w_scale = work_rate(model, self.field, self.footing, model.b1, model.t1, query.f1)
-        if query.is_ray:
-            self.value = (self.dissipation - self.w0) / self.w1 if self.w1 != 0.0 else None
-        else:
-            self.value = self.dissipation - self.w0
+        # The certified value charges psi, which never credits a missing dilation (17.4 step 6, amendment 6); the stored
+        # value is compared with the plain formulas of 4.3 and 12.2, with no test of the domain (step 1).
+        self.dissipation, self.unsaid = _total(_joined(power)), _total(_joined(unsaid))
+        self.charge = _total(_joined(charge))
+        self.w0, _, self.w0_abs = work_rate(model, self.field, self.footing, model.b0, model.t0, query.f0 if query.is_ray else None)
+        self.w1, self.w_scale, self.w1_abs = work_rate(model, self.field, self.footing, model.b1, model.t1, query.f1)
+        self.work = self.w1 if query.is_ray else 1.0
+        self.value = (self.dissipation - self.w0) / self.work if self.work != 0.0 else None
+        self.plain_value = (_total(_joined(plain)) - self.w0) / self.work if self.work != 0.0 else None
+
+    def reference(self, value):
+        """S_ref of interface 17.7 at this value; an Upper has no stress of its own."""
+        return _reference_stress(self.model, self.query, value)
+
+    def in_range(self, value):
+        """Rules 2 and 3 of interface 19.6.1 for this field and ``value``. Rule 3 needs a positive reference work: a field
+        without one fails the test of 17.4 step 5, under its own code."""
+        low, high = TOLERANCES["TOL_RANGE_MIN"], TOLERANCES["TOL_RANGE_MAX"]
+        if value is None or not (_in_range(value) and _in_range(self.v_ref) and self.model.l_ref * self.spin <= high
+                                 and _in_range(self.reference(value))):
+            return False
+        power = low * self.reference(value) * self.v_ref * self.model.l_ref ** 2
+        return self.work <= 0.0 or self.work * abs(value) >= power
+
+    def open_boundary(self):
+        """B of interface 19.6.2: what footing and roller facets leave open, 2 A times the largest gap at the six nodes."""
+        model, parts = self.model, [np.zeros(1)]
+        for kind in ("footing", "symmetry"):
+            pick = np.nonzero(model.facet_kind == kind)[0]
+            if len(pick) == 0:
+                continue
+            e, f = model.ext[pick, 0], model.ext[pick, 1]
+            v = self.field[e[:, None], np.array(FACET_NODES)[f]]                          # (facets, 6 nodes, 3)
+            size = np.linalg.norm(v, axis=2)
+            if kind == "footing":
+                q = model.facet_footing[pick]
+                u, w = self.footing[q, None, :3], self.footing[q, None, 3:]
+                arm = model.x[e[:, None], np.array(FACET_VERTICES)[f]] - model.x_ref[q][:, None, :]
+                ends = np.array(FACET_EDGES)
+                arm = np.concatenate([arm, 0.5 * (arm[:, ends[:, 0]] + arm[:, ends[:, 1]])], axis=1)
+                gap = np.linalg.norm(u + np.cross(np.broadcast_to(w, arm.shape), arm) - v, axis=2)
+                size = size + np.linalg.norm(u, axis=2) + np.linalg.norm(w, axis=2) * np.linalg.norm(arm, axis=2)
+            else:
+                normal = np.array([model.set_normal[int(s)] for s in model.facet_set[pick]])[:, None, :]
+                gap = np.abs(np.sum(normal * v, axis=2)) + model.facet_tilt[pick][:, None] * size
+                size = np.sum(np.abs(normal) * np.abs(v), axis=2)
+            parts.append(2.0 * model.ext_area[pick] * np.max(gap + 4.0 * TAU_EQ * size, axis=1))
+        return _total(_joined(parts))
+
+    def defect(self):
+        """rho_defect of interface 19.6.2: every admissible stress whose mean part is at most TOL_STRESS_CAP S_ref carries at
+        most value (1 + rho_defect), whatever this field leaves open."""
+        cap = TOLERANCES["TOL_STRESS_CAP"] * self.reference(self.value)
+        spent = self.dissipation + self.w0_abs + (abs(self.value) * self.w1_abs if self.query.is_ray else 0.0)
+        open_power = (cap * self.unsaid + 4.0 * cap * self.open_boundary() + self.charge
+                      + 2.0 * TAU_EQ * self.model.shape_max * spent)
+        return 2.0 * open_power / (self.work * abs(self.value))
+
+    def speed_ratio(self):
+        """speed_ratio of interface 17.7: the fastest point, from above, against the speed at which the load works."""
+        speed = max(2.0 * float(np.max(np.linalg.norm(self.field, axis=2))),
+                    float(np.max(np.linalg.norm(self.footing[:, :3], axis=1), initial=0.0)),
+                    self.model.l_ref * float(np.max(np.linalg.norm(self.footing[:, 3:], axis=1), initial=0.0)))
+        return reference_force(self.model, self.query) * speed / self.w1 if self.query.is_ray else speed / self.query.motion
+
+
+def _joined(parts):
+    return np.concatenate([np.asarray(part, dtype=float).reshape(-1) for part in parts])
 
 
 def work_rate(model, field, footing, body, traction, load):
-    """A work rate of interface 10 and the sum of the absolute values of its terms."""
-    terms = [np.einsum("ec,ec->e", body, np.einsum("a,eac->ec", volume_weights(), field)) * model.volume]
+    """A work rate of interface 10, the sum of the absolute values of its element, facet and footing terms (the W_scale of
+    17.4 step 5), and that of all its elementary products (W_abs of 19.6.2). No plain sum has more than 32 products."""
+    weights = volume_weights()
+    parts = [np.einsum("ec,ec->e", body, np.einsum("a,eac->ec", weights, field)) * model.volume]
+    sizes = [np.einsum("ec,ec->e", np.abs(body), np.einsum("a,eac->ec", np.abs(weights), np.abs(field))) * model.volume]
     pick = np.nonzero(model.facet_kind == "traction")[0]
     if len(pick):
         e, f = model.ext[pick, 0], model.ext[pick, 1]
-        facet_field = field[e[:, None], np.array(FACET_NODES)[f]]
-        terms.append(model.ext_area[pick] * np.einsum("fic,ij,fjc->f", traction[pick], facet_work_table(), facet_field))
+        facet_field, table = field[e[:, None], np.array(FACET_NODES)[f]], facet_work_table()
+        nodal = np.einsum("fic,ij->fjc", traction[pick], table)
+        nodal_size = np.einsum("fic,ij->fjc", np.abs(traction[pick]), np.abs(table))
+        parts.append(model.ext_area[pick] * np.einsum("fjc,fjc->f", nodal, facet_field))
+        sizes.append(model.ext_area[pick] * np.einsum("fjc,fjc->f", nodal_size, np.abs(facet_field)))
     if load is not None:
-        terms.append((load * footing).reshape(-1))
-    flat = np.concatenate([np.asarray(t, dtype=float).reshape(-1) for t in terms])
-    return float(flat.sum()), float(np.abs(flat).sum())
+        parts.append(load * footing)
+        sizes.append(np.abs(load * footing))
+    return _total(_joined(parts)), _total(np.abs(_joined(parts))), _total(_joined(sizes))
+
+
+# ---------------------------------------------------------------------------------------------
+# Reference magnitudes, and what a Lower field leaves open (interface 17.7 and 19.6.3)
+# ---------------------------------------------------------------------------------------------
+
+def _reference_stress(model, query, value, sigma=None, resultant=None):
+    """S_ref of interface 17.7. A ray enters by F0 + value F1, a Lower support query by the resultant of its field, and any
+    support query by its value over the prescribed motion; a support value is a power, so no other term holds it."""
+    load = abs(value) if query.is_ray else 0.0
+    terms = [float(np.max(model.region_k)), float(np.max(np.abs(model.t0), initial=0.0)),
+             load * float(np.max(np.abs(model.t1), initial=0.0)),
+             model.l_ref * float(np.max(np.linalg.norm(model.region_b0, axis=1) + load * np.linalg.norm(model.region_b1, axis=1)))]
+    if sigma is not None:
+        terms.append(float(np.max(np.abs(sigma), initial=0.0)))
+    if model.n_footings:
+        force = query.f0 + value * query.f1 if query.is_ray else (np.zeros((model.n_footings, 6)) if resultant is None else resultant)
+        terms += [float(np.max(np.linalg.norm(force[:, :3], axis=1) / model.footing_area)),
+                  float(np.max(np.linalg.norm(force[:, 3:], axis=1) / model.footing_area)) / model.l_ref]
+    if not query.is_ray:
+        reach = np.linalg.norm(query.direction[:, :3], axis=1) + model.l_ref * np.linalg.norm(query.direction[:, 3:], axis=1)
+        terms.append(abs(value) / float(model.footing_area @ reach))
+    return float(np.max(terms))
+
+
+def reference_force(model, query):
+    """F_ref of interface 19.6.3: the total size of the reference load, moments over L_ref."""
+    parts = [model.volume * np.linalg.norm(model.b1, axis=1), model.ext_area / 3.0 * np.sum(np.linalg.norm(model.t1, axis=2), axis=1),
+             np.linalg.norm(query.f1[:, :3], axis=1), np.linalg.norm(query.f1[:, 3:], axis=1) / model.l_ref]
+    return _total(_joined(parts))
+
+
+class LowerMeasure:
+    """What the rows of a Lower field leave open, by the two evaluations of interface 19.6.3.
+
+    ``choose`` decides on the projected field which evaluation counts, and corrects the field when even the second one is
+    above the limit; ``final`` evaluates the final field in that form. Scales, divisors m_i and kappa_eq are those of the
+    candidate throughout, as 19.6.3 allows, so ``s_ref`` is never below the candidate's. ``move_bound`` is eps."""
+
+    def __init__(self, system, conditioning, s_ref):
+        self.system, self.conditioning, self.s_ref = system, conditioning, s_ref
+        model, query = system.model, system.query
+        self.tilted_area = _total(model.ext_area * model.facet_tilt)
+        self.force = reference_force(model, query)
+        self.route, self.steps, self.omega = "double", 0, 0.0
+        if not query.is_ray:
+            # c_bar_j = sum_c |d_c| a_bar_cj, and s_j the largest s_cj, over the footing rows.
+            bar, size = system.resultant_bar, system.resultant_size
+            self.reach = np.abs(query.direction.reshape(-1)) @ bar
+            shape = np.zeros(system.n)
+            np.maximum.at(shape, bar.indices, size.data / bar.data)
+            self.reach_size = shape * self.reach
+
+    def _numbers(self, x, opening, inside):
+        """(|eta|_2, load_defect) from what an evaluation leaves open in every row, and in the rows of the reduced system."""
+        system, model, query, t = self.system, self.system.model, self.system.query, TOLERANCES
+        value, reduced = system.value(x), self.conditioning
+        s_ref = max(self.s_ref, _reference_stress(model, query, value, system.sigma(x), system.resultants(x)))
+        force = _total(system.power * opening) + 6.0 * s_ref * self.tilted_area
+        if query.is_ray:
+            load = 2.0 * t["TOL_SPEED_CAP"] * force / (self.force * abs(value))
+        else:
+            load = (2.0 * t["TOL_SPEED_CAP"] * force * query.motion + TAU_EQ * float(self.reach_size @ np.abs(x))) / abs(value)
+        eta = float(np.linalg.norm(inside[reduced.rows] / reduced.row_max)) if reduced.n_rows else 0.0
+        return eta, load
+
+    def first(self, x):
+        """The first evaluation: residuals in doubles, and tau_eq of every product for their rounding."""
+        system = self.system
+        rounding, residual = TAU_EQ * system.allowance(x), np.abs(system.residual(x))
+        inside = np.maximum(residual, np.abs(system.residual(x, system.enforced)))
+        return self._numbers(x, residual + rounding, inside + rounding) + (None,)
+
+    def second(self, x):
+        """The second evaluation: the residuals of the exact rows, in double-double arithmetic, as its third number."""
+        system = self.system
+        residual = system.double_double(x)
+        opening = 1.001 * np.abs(residual) + TOLERANCES["TOL_DD_ROUNDING_FACTOR"] * UNIT_ROUNDOFF ** 2 * system.allowance(x)
+        return self._numbers(x, opening, opening) + (residual,)
+
+    def _largest(self, numbers):
+        """The larger of 2 kappa_eq |eta|_2 and load_defect, which decides; NaN counts as infinite."""
+        largest = max(2.0 * self.conditioning.kappa * numbers[0], numbers[1])
+        return largest if numbers[0] >= 0.0 and numbers[1] >= 0.0 else math.inf
+
+    def choose(self, x):
+        """Steps 1 to 3 of the order of 19.6.3 on the projected field. Returns the field, corrected where that helped."""
+        limit, numbers = TOLERANCES["TOL_FLOOR_MAX"], self.first(x)
+        self.decided = numbers
+        if self._largest(numbers) > limit:
+            self.route, numbers = "double_double", self.second(x)
+            while self._largest(numbers) > limit and self.steps < CORRECTIONS_MAX:
+                trial = x.copy()
+                trial[self.conditioning.cols] -= _correction(self.conditioning, numbers[2][self.conditioning.rows])
+                after = self.second(trial)
+                if not self._largest(after) < self._largest(numbers):
+                    break
+                x, numbers, self.steps = trial, after, self.steps + 1
+        self.eta, self.load_defect = numbers[:2]
+        return x
+
+    def final(self, x):
+        """Step 4 of that order: the same form on the final field; the second one replaces a first that now exceeds."""
+        numbers = self.first(x) if self.route == "double" else self.second(x)
+        if self.route == "double":
+            self.decided = numbers
+            if self._largest(numbers) > TOLERANCES["TOL_FLOOR_MAX"]:
+                self.route, numbers = "double_double", self.second(x)
+        self.eta, self.load_defect = numbers[:2]
+
+    @property
+    def move_bound(self):
+        return 2.0 * self.conditioning.kappa * max(self.eta, self.omega)
+
+    def rank_is_exact_enough(self):
+        """The coefficient condition of 19.6.3: 4 kappa_eq (C_A + |Z^T a_lambda|_2) <= 1."""
+        screen = self.conditioning.screen
+        return 4.0 * self.conditioning.kappa * (screen.coefficient_error + screen.skipped_load) <= 1.0
+
+    def defect(self, x, value, candidate):
+        """rho_defect of a Lower (interface 19.6.3), with the value scale that was kept, the candidate's."""
+        if self.system.query.is_ray:
+            return max(self.move_bound * max(1.0, abs(candidate) / abs(value)), self.load_defect)
+        s_ref = max(self.s_ref, _reference_stress(self.system.model, self.system.query, value, self.system.sigma(x), self.system.resultants(x)))
+        moved = self.move_bound * s_ref * float(np.linalg.norm(self.reach)) + TAU_EQ * float(self.reach_size @ np.abs(x))
+        return max(moved / abs(value), self.load_defect)
+
+    def report(self):
+        """The ``move_bound`` of the method report (interface 15.9)."""
+        return {"route": self.route, "eta": float(self.eta), "eta_double": float(self.decided[0]),
+                "load_defect_double": float(self.decided[1]), "refinement_steps": int(self.steps)}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2085,10 +3086,10 @@ def apex_zero_forced(model, system, arrays):
     return "unproved"
 
 
-def method_report(certificate, item, interior, arrays, z_forced=None):
+def method_report(certificate, item, interior, arrays, z_forced=None, measure=None):
     """The method report of interface 15.9 for one certificate: how kappa_eq was proved, which rows were skipped
-    and by what proof, which interior field repaired the bound, and the declared apex face (amendment 2). Bound to
-    the certificate by its hash."""
+    and by what proof, which evaluation gave the move bound of a Lower, which interior field repaired the bound, and the
+    declared apex face (amendment 2). Bound to the certificate by its hash."""
     sha = interior_field_sha256(certificate["bound"], certificate["formulation"], arrays) if interior == "result" else None
     face = None
     if certificate["bound"] == "upper" and "apex_zero" in arrays:
@@ -2104,10 +3105,12 @@ def method_report(certificate, item, interior, arrays, z_forced=None):
                   "residual": None if item.residual is None else float(item.residual),
                   "completeness": None if item.completeness is None else dict(item.completeness)},
         "dependent_rows": {"n_rows": int(item.total_rows), "n_unknowns": int(item.total_unknowns), "rank": int(item.rank),
-                           "proofs": [dict(proof) for proof in item.proofs]},
+                           "proofs": [dict(proof) for proof in item.proofs],
+                           "consistency": None if item.screen is None or item.screen.consistency is None else dict(item.screen.consistency)},
         "rows_skipped": int(item.rows_skipped),
         "interior_field": {"source": interior, "sha256": sha},
         "apex_zero": face,
+        "move_bound": None if certificate["checks"]["move_bound"] is None else measure.report(),
         "tolerances": dict(TOLERANCES),
     }
 
@@ -2117,9 +3120,16 @@ def method_failures(certificate, method, result_arrays=None):
 
     This is the checker's own reading of the frozen rules; the test file holds it against the contract's validator.
     """
+    try:
+        return _method_failures(certificate, method, result_arrays)
+    except (TypeError, KeyError, AttributeError, OverflowError):
+        return ["method_malformed"]
+
+
+def _method_failures(certificate, method, result_arrays):
     keys = {"format", "format_version", "problem_sha256", "result_sha256", "certificate_sha256", "query_id", "bound",
             "formulation", "checker", "kappa", "dependent_rows", "rows_skipped", "interior_field", "apex_zero",
-            "tolerances"}
+            "move_bound", "tolerances"}
     if not isinstance(method, dict) or method.get("format") != FORMAT_METHOD or method.get("format_version") != FORMAT_VERSION:
         return ["method_report_missing"]
     if set(method) != keys:
@@ -2133,7 +3143,11 @@ def method_failures(certificate, method, result_arrays=None):
         failures.append("tolerances")
 
     def count(value, minimum=0):
-        return isinstance(value, int) and not isinstance(value, bool) and value >= minimum
+        return _integer(value, minimum=minimum)
+
+    def sizes(item, names):
+        """A dict with exactly these keys, each a non-negative number."""
+        return isinstance(item, dict) and set(item) == set(names) and all(_number(v) and v >= 0.0 for v in item.values())
 
     kappa, rows, interior = method["kappa"], method["dependent_rows"], method["interior_field"]
     kappa_keys = {"method", "sigma_max_upper", "sigma_min_lower", "kappa_upper", "perturbation_bound", "residual", "completeness"}
@@ -2152,7 +3166,26 @@ def method_failures(certificate, method, result_arrays=None):
     if certificate["checks"].get("kappa_eq") != kappa["kappa_upper"]:
         failures.append("method_kappa_mismatch")
 
-    if not isinstance(rows, dict) or set(rows) != {"n_rows", "n_unknowns", "rank", "proofs"} or not isinstance(rows["proofs"], list) \
+    # Amendment 6 (19.6.3): which evaluation gave the move bound, and that both numbers of the first one say so.
+    checks, how, t = certificate["checks"], method["move_bound"], TOLERANCES
+    if how is None or checks.get("move_bound") is None:
+        good = how is None and checks.get("move_bound") is None
+    else:
+        good = (isinstance(how, dict) and how.get("route") in ETA_ROUTES and count(how.get("refinement_steps"))
+                and sizes({key: how[key] for key in how if key != "route"}, ("eta", "eta_double", "load_defect_double", "refinement_steps"))
+                and _number(checks.get("omega_eq")))
+        if good:
+            twice = 2.0 * kappa["kappa_upper"]
+            exceeded = max(twice * how["eta_double"], how["load_defect_double"]) > t["TOL_FLOOR_MAX"]
+            good = (math.isclose(checks["move_bound"], twice * max(how["eta"], checks["omega_eq"]), rel_tol=1e-9, abs_tol=1e-300)
+                    and exceeded == (how["route"] == "double_double"))
+            if good and how["route"] == "double":
+                good = (how["refinement_steps"] == 0 and how["eta"] == how["eta_double"]
+                        and how["load_defect_double"] == checks.get("load_defect"))
+    if not good:
+        failures.append("method_move_bound")
+
+    if not isinstance(rows, dict) or set(rows) != {"n_rows", "n_unknowns", "rank", "proofs", "consistency"} or not isinstance(rows["proofs"], list) \
             or not all(count(rows[key]) for key in ("n_rows", "n_unknowns", "rank")):
         return failures + ["method_dependent_rows"]
     threshold = TOLERANCES["TOL_RANK"] * kappa["sigma_max_upper"]
@@ -2171,6 +3204,16 @@ def method_failures(certificate, method, result_arrays=None):
         if not good:
             failures.append("method_dependent_rows")
         proved += proof["count"]
+    # Amendment 6 (19.6.3): a Lower that skips a combination by a numerical proof shows that it looks like 0 = 0.
+    shown, numerical = rows["consistency"], any(proof["route"] != "shape_forced_zeros" for proof in rows["proofs"])
+    if shown is None or not (method["bound"] == "lower" and numerical):
+        good = shown is None and not (method["bound"] == "lower" and numerical)
+    else:
+        good = (sizes(shown, ("stress", "coefficient_error", "identity_ratio", "reference_load", "dead_load"))
+                and shown["stress"] <= min(shown["coefficient_error"], threshold) and shown["identity_ratio"] <= 1.0
+                and max(shown["reference_load"], shown["dead_load"]) <= t["TOL_LOAD_BALANCE"])
+    if not good:
+        failures.append("method_consistency")
     if not count(method["rows_skipped"]) or method["rows_skipped"] != proved or rows["rank"] != rows["n_rows"] - proved:
         failures.append("method_rows_skipped")          # a row skipped without a proof
     if rows["rank"] > rows["n_unknowns"]:
@@ -2196,7 +3239,7 @@ def method_failures(certificate, method, result_arrays=None):
         good = interior["sha256"] is None and method["bound"] == "lower"
     else:
         sha = interior["sha256"]
-        good = isinstance(sha, str) and len(sha) == 64 and all(c in "0123456789abcdef" for c in sha)
+        good = _sha(sha)
         if good and result_arrays is not None:
             names = interior_array_names(method["bound"], method["formulation"])
             good = all(name in result_arrays for name in names) and \
@@ -2211,8 +3254,7 @@ def method_failures(certificate, method, result_arrays=None):
         good = rho_apex is None and (result_arrays is None or "apex_zero" not in result_arrays)
     else:
         good = (isinstance(face, dict) and set(face) == {"count", "sha256", "z_forced"} and method["bound"] == "upper"
-                and count(face["count"], 1) and isinstance(face["sha256"], str) and len(face["sha256"]) == 64
-                and all(c in "0123456789abcdef" for c in face["sha256"]) and face["z_forced"] in Z_FORCED
+                and count(face["count"], 1) and _sha(face["sha256"]) and face["z_forced"] in Z_FORCED
                 and (not certified or _number(rho_apex)))
         if good and result_arrays is not None:
             good = ("apex_zero" in result_arrays and face["count"] == len(result_arrays["apex_zero"])
@@ -2271,7 +3313,8 @@ class _Run:
         self.fields = {}
         self.final_only = False
         self.item, self.interior, self.interior_candidate, self.result_arrays = None, "none", "none", {}
-        self.apex, self.z_forced = None, None
+        self.apex, self.z_forced, self.measure = None, None, None
+        self.resources = {"n_rows": 0, "n_unknowns": 0, "nnz": 0}              # of the rows, once they are built
 
     def passed(self):
         """A final check that found nothing: a verdict, with no certificate."""
@@ -2294,8 +3337,7 @@ class _Run:
                 reasons, certified = ["unsupported_domain_claim"], False
         floor = None
         if certified:
-            kappa, omega = checks["kappa_eq"], checks["omega_eq"]
-            floor = max(TOLERANCES["FLOOR_MIN_REL"], kappa * omega) * abs(self.value_certified)
+            floor = relative_floor(checks) * abs(self.value_certified)
         # A producer that is this checker's own code cannot be certified by it for a gate.
         own = isinstance(result.get("producer"), dict) and result["producer"].get("name") in (CHECKER_NAME, PROCEDURE_DEMO_CHECKER)
         name = PROCEDURE_DEMO_CHECKER if own else CHECKER_NAME
@@ -2318,15 +3360,24 @@ class _Run:
         self.report["interior_field"] = self.interior
         method = None
         if self.item is not None and document["checks"]["kappa_eq"] == self.item.kappa:
-            method = method_report(document, self.item, self.interior, self.result_arrays, self.z_forced)
-        if certified:
-            failures = certified_check_failures(document, self.report.get("query_form")) + method_failures(document, method, self.result_arrays)
-            _require(not failures, "checker_internal", f"a certified bound must show {failures}")
+            method = method_report(document, self.item, self.interior, self.result_arrays, self.z_forced, self.measure)
+        failures = certificate_form_failures(document, self.report.get("query_form"))
+        if method is not None or certified:
+            failures += method_failures(document, method, self.result_arrays)
+        if failures:
+            raise CapacityRefusal({"kind": "conditioning", "stage": "procedure",
+                                   "detail": f"the finished record contradicts itself: {', '.join(failures)}"}, self.resources)
         return Outcome(document, method, self.report, self.fields, passed=False if self.final_only else None)
 
-    def conditioning(self, system, scale, zero):
-        item = _conditioning(system, scale, zero, self.options)
-        self.item = item
+    def built(self, system):
+        """The rows exist: from here on a refusal states their size."""
+        self.resources = {"n_rows": int(system.matrix.shape[0]), "n_unknowns": int(system.n), "nnz": int(system.matrix.nnz)}
+        return system
+
+    def conditioning(self, system, scale, zero, screen=None):
+        self.item = None                    # a proof for other scales no longer stands behind this run
+        item = _conditioning(system, scale, zero, self.options, screen)
+        self.item, self.resources = item, _resources(item)
         self.checks["kappa_eq"] = item.kappa
         self.report.update(kappa_method=item.method, kappa_route=item.text, kappa_estimate=item.estimate, rank=item.rank,
                            rows_with_entries=item.n_rows, unknowns_in_rows=item.n_cols, rows=int(system.matrix.shape[0]),
@@ -2335,62 +3386,177 @@ class _Run:
         return item
 
     def recheck_equalities(self, system, x, scale, zero, conditioning):
-        """Interface 17.3 step 6 and 17.4 step 7, the equality part. Returns a reason code or None."""
+        """Interface 17.3 step 6 and 17.4 step 7, the part both bounds share. Returns a reason code or None."""
+        self.checks.update(move_bound=None, load_defect=None, rho_defect=None)      # they belong to an earlier field
         if np.any(x[zero] != 0.0):
             return "literal_zero_violated"
-        omega = backward_error(system.matrix, system.rhs, x, scale)
-        self.checks["omega_eq"] = omega
+        omega, kappa = system.omega(x, scale), conditioning.kappa
+        self.checks.update(omega_eq=omega, kappa_eq=kappa)
         if not omega <= TAU_EQ:
             return "equality_residual_above_floor"
-        kappa = conditioning.kappa
-        if kappa is None:
-            raise CapacityRefusal({"kind": "conditioning", "stage": "kappa_bound", "detail": "no kappa_eq bound is available"})
-        self.checks["kappa_eq"] = kappa
         if not kappa <= TOLERANCES["TOL_KAPPA_CAP"] or not kappa * omega <= TOLERANCES["TOL_FLOOR_MAX"]:
             return "equality_ill_conditioned"
         return None
 
+    def record_measure(self, measure, omega):
+        """The two numbers of a Lower field with its omega. A number that is not finite is not recorded."""
+        measure.omega, self.measure = omega, measure
+        numbers = (measure.move_bound, measure.load_defect) + tuple(measure.decided[:2])
+        known = all(_number(value) for value in numbers)
+        self.checks.update(omega_eq=omega, move_bound=numbers[0] if known else None, load_defect=numbers[1] if known else None)
+        return known
+
+
+def relative_floor(checks):
+    """The floor over |value_certified| (interface 17.5 item 4)."""
+    return max(TOLERANCES["FLOOR_MIN_REL"], checks["kappa_eq"] * checks["omega_eq"], checks["rho_defect"])
+
 
 def certified_check_failures(document, query_form):
     """The numbers a certified_bound must show (interface 17.7), read back from the finished document."""
-    checks, t = document["checks"], TOLERANCES
-    need = ["omega_eq", "kappa_eq", "tau_eq", "projection_move", "repair_mu", "straightness_max"]
-    if document["bound"] == "lower":
-        need.append("rho_cone")
-    else:
-        need.append("rho_flow")
-        if document["formulation"] == JUMP_ID:
-            need.append("rho_jump_cone")
-        if query_form in ("ray", "fixed_components"):
-            need.append("work_reference")
+    checks, t, lower = document["checks"], TOLERANCES, document["bound"] == "lower"
+    ray = query_form in ("ray", "fixed_components")
+    need = ["omega_eq", "kappa_eq", "tau_eq", "projection_move", "repair_mu", "straightness_max", "rho_defect", "reference_stress"]
+    need += ["rho_cone", "move_bound", "load_defect"] if lower else ["rho_flow", "speed_ratio"]
+    if not lower and document["formulation"] == JUMP_ID:
+        need.append("rho_jump_cone")
+    if not lower and ray:
+        need.append("work_reference")
     missing = [key for key in need if not _number(checks.get(key))]
-    if missing or not _number(document["value_certified"]) or not _number(document["floor"]):
-        return missing or ["value_certified"]
-    omega, kappa = checks["omega_eq"], checks["kappa_eq"]
+    missing += [key for key in ("value_candidate", "value_certified", "floor") if not _number(document[key])]
+    if missing:
+        return missing
+    omega, kappa, defect, value = checks["omega_eq"], checks["kappa_eq"], checks["rho_defect"], document["value_certified"]
     tests = {
         "omega_eq": 0.0 <= omega <= checks["tau_eq"], "tau_eq": checks["tau_eq"] == TAU_EQ,
         "kappa_eq": 1.0 <= kappa <= t["TOL_KAPPA_CAP"] and kappa * omega <= t["TOL_FLOOR_MAX"],
         "projection_move": 0.0 <= checks["projection_move"] <= t["TOL_PROJECTION_MOVE"],
         "repair_mu": 0.0 <= checks["repair_mu"] <= t["TOL_REPAIR_MAX"],
-        "straightness_max": checks["straightness_max"] <= t["TOL_GEOM_STRAIGHT"],
+        "straightness_max": 0.0 <= checks["straightness_max"] <= t["TOL_GEOM_STRAIGHT"],
+        "value_certified": _in_range(value), "reference_stress": checks["reference_stress"] > 0.0 and _in_range(checks["reference_stress"]),
+        "rho_defect": 0.0 <= defect <= t["TOL_FLOOR_MAX"],
     }
-    if document["bound"] == "lower":
-        tests["rho_cone"] = checks["rho_cone"] <= 0.0
+    if lower:
+        move, load = checks["move_bound"], checks["load_defect"]
+        tests["move_bound"] = 2.0 * kappa * omega * (1.0 - 1e-9) <= move <= t["TOL_FLOOR_MAX"]
+        tests["rho_cone"] = checks["rho_cone"] <= -(t["TOL_CONE_MARGIN"] + 2.0 * move)
+        tests["load_defect"] = 0.0 <= load <= defect
+        if ray and value != 0.0:
+            share = max(1.0, abs(document["value_candidate"] / value))
+            tests["rho_defect"] &= math.isclose(defect, max(move * share, load), rel_tol=1e-9, abs_tol=1e-300)
+        foreign = ("speed_ratio", "rho_flow", "rho_jump_cone", "work_reference", "rho_apex")
     else:
-        tests["rho_flow"] = checks["rho_flow"] <= t["TOL_CONE_MARGIN"]
+        tests["speed_ratio"] = checks["speed_ratio"] >= 1.0 - 1e-9
+        tests["rho_flow"] = 0.0 <= checks["rho_flow"] <= t["TOL_CONE_MARGIN"]
         if document["formulation"] == JUMP_ID:
-            tests["rho_jump_cone"] = checks["rho_jump_cone"] <= t["TOL_CONE_MARGIN"]
-        if "work_reference" in need:
-            tests["work_reference"] = checks["work_reference"] > 0.0
-    if checks.get("rho_apex") is not None:
-        # Amendment 2: the Z arguments within the cone rounding margin (19.2.1 item 9); a Lower never has them.
-        tests["rho_apex"] = (document["bound"] == "upper" and _number(checks["rho_apex"])
-                             and 0.0 <= checks["rho_apex"] <= t["TOL_CONE_MARGIN"])
-    failures = [key for key, passed in tests.items() if not passed]
-    expected = max(t["FLOOR_MIN_REL"], kappa * omega) * abs(document["value_certified"])
-    if not math.isclose(document["floor"], expected, rel_tol=1e-9, abs_tol=1e-300):
+            tests["rho_jump_cone"] = 0.0 <= checks["rho_jump_cone"] <= t["TOL_CONE_MARGIN"]
+        if checks.get("work_reference") is not None:    # stated whatever the query: never a sign that shows no work
+            tests["work_reference"] = _number(checks["work_reference"]) and checks["work_reference"] > 0.0
+        if checks.get("rho_apex") is not None:      # amendment 2: the Z arguments within the cone margin (19.2.1 item 9)
+            tests["rho_apex"] = _number(checks["rho_apex"]) and 0.0 <= checks["rho_apex"] <= t["TOL_CONE_MARGIN"]
+        foreign = ("move_bound", "load_defect", "rho_cone")
+    failures = [key for key, passed in tests.items() if not passed] + [key for key in foreign if checks.get(key) is not None]
+    if not math.isclose(document["floor"], relative_floor(checks) * abs(value), rel_tol=1e-9, abs_tol=1e-300):
         failures.append("floor")
     return failures
+
+
+CERTIFICATE_KEYS = {"format", "format_version", "problem_sha256", "result_sha256", "query_id", "bound", "formulation",
+                    "classification", "reasons", "value_candidate", "value_certified", "floor", "domain_claim", "criteria",
+                    "flow_rule", "interface_laws", "checks", "checker", "tolerances"}
+FEASIBILITY_KEYS = {"format", "format_version", "problem_sha256", "query_id", "formulation", "status", "rho_feas", "numerator",
+                    "denominator", "n_unknowns", "n_rows", "rank", "nullity", "footing_modes", "method", "witness_result_sha256",
+                    "witness_residual", "witness_projection_move", "witness_work_reference", "witness_omega_eq",
+                    "witness_rho_defect", "checker", "tolerances"}
+
+
+def _record_failures(document, kind, keys, bound):
+    """The rules every record shares: format, version, exact keys, formulation of the bound, checker and tolerances."""
+    if not isinstance(document, dict) or document.get("format") != kind:
+        return ["format"]
+    if not _integer(document.get("format_version")) or document["format_version"] != FORMAT_VERSION:
+        return ["format_version"]
+    if set(document) != keys:
+        return ["unknown_key" if set(document) - keys else "missing_key"]
+    checker = document["checker"]
+    if not isinstance(checker, dict) or set(checker) != {"name", "version"} or \
+            not all(isinstance(checker[key], str) and checker[key] for key in checker):
+        return ["checker_identity"]
+    failures = []
+    if (checker["name"], checker["version"]) in WITHDRAWN_CHECKERS:
+        failures.append("checker_withdrawn")
+    elif checker["name"] == CHECKER_NAME and checker["version"] != CHECKER_VERSION:
+        failures.append("checker_version")          # this file knows the rules of its own version only
+    if document["tolerances"] != TOLERANCES:
+        failures.append("tolerances")
+    if bound not in ("lower", "upper") or document["formulation"] not in ADMITTED[bound]:
+        failures.append("formulation_not_admitted")
+    return failures
+
+
+def certificate_form_failures(document, query_form=None):
+    """Every rule that a certificate can be tested on by itself (interface 15.6 and 17.7, amendment 6 item H)."""
+    try:
+        failures = _record_failures(document, FORMAT_CERTIFICATE, CERTIFICATE_KEYS, document["bound"] if isinstance(document, dict)
+                                    and "bound" in document else None)
+        if failures:
+            # An estimate of a formulation that is not admitted says so; it is the one record that may name such an id.
+            named = failures == ["formulation_not_admitted"] and document["reasons"] == ["formulation_not_admitted"]
+            return [] if named and document["classification"] == "estimate" and document["value_certified"] is None else failures
+        reasons, certified = document["reasons"], document["classification"] == "certified_bound"
+        tests = {
+            "certificate_checks": isinstance(document["checks"], dict) and set(document["checks"]) == set(CHECK_KEYS)
+            and all(value is None or _number(value) for value in document["checks"].values()),
+            "certificate_flow_rule": document["flow_rule"] == "associated",
+            "domain_claim": document["domain_claim"] in DOMAIN_CLAIMS,
+            "certificate_classification": certified or document["classification"] == "estimate",
+            "certificate_reason": isinstance(reasons, list) and all(code in REASON_CODES for code in reasons) and certified == (not reasons),
+            "certificate_value": certified or (document["value_certified"] is None and document["floor"] is None),
+            "certificate_lists": all(isinstance(document[key], list) and document[key] == sorted(set(document[key]))
+                                     for key in ("criteria", "interface_laws")),
+            "certificate_identity": not certified or (_sha(document["problem_sha256"]) and _sha(document["result_sha256"])
+                                                      and isinstance(document["query_id"], str)),
+        }
+        failures = [key for key, passed in tests.items() if not passed]
+        return failures + (certified_check_failures(document, query_form) if certified and not failures else [])
+    except (TypeError, KeyError, AttributeError, OverflowError):
+        return ["certificate_malformed"]
+
+
+def witness_accepted(record):
+    """Does a feasibility record show a witness that the certificate procedure accepts (interface 11.1 and 19.6.5)?"""
+    t, work = TOLERANCES, record["witness_work_reference"]
+    limits = {"witness_residual": t["TOL_FEAS_OK"], "witness_projection_move": t["TOL_PROJECTION_MOVE"],
+              "witness_omega_eq": TAU_EQ, "witness_rho_defect": t["TOL_FLOOR_MAX"]}
+    return (_sha(record["witness_result_sha256"]) and all(_number(record[key]) and 0.0 <= record[key] <= limit for key, limit in limits.items())
+            and (work is None or (_number(work) and work >= t["TOL_WORK_MIN"])))
+
+
+def feasibility_form_failures(record):
+    """Every rule that a feasibility record can be tested on by itself (interface 15.5, amendment 6 item H)."""
+    try:
+        failures = _record_failures(record, FORMAT_FEASIBILITY, FEASIBILITY_KEYS, "upper")
+        if failures:
+            return failures
+        rho, modes = record["rho_feas"], record["footing_modes"]
+        numbers = all(_number(record[key]) and record[key] >= 0.0 for key in ("rho_feas", "numerator", "denominator"))
+        witness = [record[key] is None for key in ("witness_result_sha256", "witness_residual", "witness_projection_move",
+                                                   "witness_omega_eq", "witness_rho_defect")]
+        feasible = numbers and rho <= TOLERANCES["TOL_FEAS_OK"] and witness_accepted(record) and (modes is None or modes >= 1)
+        tests = {
+            "feasibility_status": record["status"] in FEASIBILITY_STATUS,
+            "feasibility_number": numbers and record["denominator"] > 0.0,
+            "feasibility_ratio": numbers and record["denominator"] > 0.0
+            and abs(rho - record["numerator"] / record["denominator"]) <= 1e-12 * max(1.0, rho),
+            "feasibility_rank": (record["rank"] is None and record["nullity"] is None and modes is None) if record["rank"] is None
+            else _integer(record["rank"]) and record["nullity"] == record["n_unknowns"] - record["rank"]
+            and (modes is None or _integer(modes)),
+            "feasibility_witness": len(set(witness)) == 1 and (not witness[0] or record["witness_work_reference"] is None),
+            "feasibility_verdict": record["status"] != "formulation_feasible" or feasible,
+        }
+        return [key for key, passed in tests.items() if not passed]
+    except (TypeError, KeyError, AttributeError, OverflowError, ZeroDivisionError):
+        return ["feasibility_malformed"]
 
 
 def result_arrays_failure(record, result, result_arrays):
@@ -2403,26 +3569,40 @@ def result_arrays_failure(record, result, result_arrays):
     return None
 
 
-def gate_admissible(record, query_form="ray", method=None, result_arrays=None, result=None):
-    """Only a real checker's certified bound with a valid method report, or its feasible verdict with a witness, can
-    satisfy a gate (interface 15.6). A certificate without the report that proves its kappa_eq is rejected.
+def gate_failures(record, query_form="ray", method=None, result_arrays=None, result=None):
+    """Why a record cannot satisfy a gate (interface 15.6). Empty means it can.
 
-    Amendment 2, m1: a report naming result arrays (a ``result`` interior field, or a face Z) counts only when the
-    result document and its arrays are supplied, hash to the result the certificate binds (15.1), and match the
-    report. Supplied arrays are always hash-checked."""
+    Only a real checker's certified bound with a valid method report, or its feasible verdict with an accepted witness,
+    counts. The record first passes every rule it can be tested on by itself (amendment 6, item H). A report naming result
+    arrays (a ``result`` interior field, or a face Z) counts only when the result document and its arrays are supplied,
+    hash to the result the certificate binds (15.1), and match the report; supplied arrays are always hash-checked
+    (amendment 2, m1). Its domain claim against the problem is the caller's to check: the record does not hold the problem."""
+    if isinstance(record, dict) and record.get("format") == FORMAT_FEASIBILITY:
+        failures = feasibility_form_failures(record)
+        if not failures and record["status"] != "formulation_feasible":
+            failures = ["feasibility_status"]
+    else:
+        failures = certificate_form_failures(record, query_form) if query_form in QUERY_KEYS else ["query_form"]
+        if not failures and record["classification"] != "certified_bound":
+            failures = ["certificate_not_certified"]
+    if failures:
+        return failures
     if record["checker"]["name"] in (SCHEMA_FIXTURE_CHECKER, PROCEDURE_DEMO_CHECKER):
-        return False
-    if record.get("format") == FORMAT_FEASIBILITY:
-        return record["status"] == "formulation_feasible" and record["witness_result_sha256"] is not None
-    if record["classification"] != "certified_bound" or certified_check_failures(record, query_form):
-        return False
+        return ["checker_reserved"]
+    if record["format"] == FORMAT_FEASIBILITY:
+        return []
     if method is None:
-        return False
-    if result_arrays is not None and result_arrays_failure(record, result, result_arrays):
-        return False
-    if method_failures(record, method, result_arrays):
-        return False
-    return result_arrays is not None or not method_needs_result_arrays(method)
+        return ["method_report_missing"]
+    failure = None if result_arrays is None else result_arrays_failure(record, result, result_arrays)
+    failures = ([failure] if failure else []) + method_failures(record, method, result_arrays)
+    if not failures and result_arrays is None and method_needs_result_arrays(method):
+        failures = ["result_arrays_missing"]
+    return failures
+
+
+def gate_admissible(record, query_form="ray", method=None, result_arrays=None, result=None):
+    """Whether a record can satisfy a gate: ``gate_failures`` names the reasons when it cannot."""
+    return not gate_failures(record, query_form, method, result_arrays, result)
 
 
 def _identity(problem, arrays, result, result_arrays):
@@ -2434,9 +3614,8 @@ def _identity(problem, arrays, result, result_arrays):
 
 
 def _identify(problem, arrays, result, result_arrays):
-    _require(result.get("format") == FORMAT_RESULT and result.get("format_version") == FORMAT_VERSION, "format")
-    bound = result.get("bound")
-    _require(bound in ("lower", "upper"), "bound", repr(bound))
+    result_format(result, result_arrays)
+    bound = result["bound"]
     model = Model(problem, arrays)
     if problem.get("problem_sha256") != document_hash(problem, arrays, "problem_sha256"):
         return "hash_mismatch", model, None
@@ -2458,7 +3637,7 @@ def _identify(problem, arrays, result, result_arrays):
         return "curved_element", model, None
     query = Query(model, queries[0])
     _result_arrays(model, result, result_arrays)
-    if result.get("solver_status") not in ("solved", "almost_solved") or not _number(result.get("value")):
+    if result["solver_status"] not in SOLVER_STATUS_WITH_VALUE:
         return "no_candidate", model, query
     return None, model, query
 
@@ -2475,8 +3654,6 @@ def apex_zero_entries(model, result, arrays):
         return None
     _require(result.get("bound") == "upper", "apex_zero_lower", str(sorted(face)))
     _require("apex_zero" in arrays, "apex_zero_invalid", "a dual without a declared face")
-    _require(result.get("solver_status") in ("solved", "almost_solved") and _number(result.get("value")),
-             "apex_zero_invalid", "a result with no field declares no face")
     z = np.asarray(arrays["apex_zero"])
     _require(z.dtype.str == "<i8" and z.ndim == 2 and z.shape[1:] == (2,) and z.shape[0] >= 1, "apex_zero_invalid",
              f"dtype {z.dtype.str}, shape {z.shape}")
@@ -2518,10 +3695,14 @@ def _result_arrays(model, result, arrays):
     wrong = (set(foreign) | {other, f"interior_{other}"}) & set(arrays)
     _require(not wrong, "result_wrong_bound_arrays", str(sorted(wrong)))
     _require(set(arrays) <= set(own), "array_names", str(sorted(set(arrays) - set(own))))
+    needed = ("sigma", "resultant") if result["bound"] == "lower" else (velocity, "footing_velocity")
+    missing = set(needed) - set(arrays) if result["solver_status"] in SOLVER_STATUS_WITH_VALUE else set()
+    _require(not missing, "missing_array", str(sorted(missing)))
     for name in arrays:
         array = np.asarray(arrays[name])
         _require(array.dtype.str == "<f8" and array.shape == own[name] and bool(np.all(np.isfinite(array))), "array_shape", name)
     _require(("interior_sigma" in arrays) == ("interior_value" in result), "result_interior")
+    _require("interior_value" not in result or _number(result["interior_value"]), "result_interior", "interior_value")
     _require((f"interior_{velocity}" in arrays) == ("interior_footing_velocity" in arrays), "result_interior")
 
 
@@ -2536,7 +3717,8 @@ def check(problem, arrays, result, result_arrays, requested_claim=None, **option
     """Run interface 17.3 or 17.4 on one result. Returns an Outcome whose certificate is in the frozen format.
 
     ``requested_claim`` names a domain claim the caller wants: one the problem does not support gives an estimate.
-    A system beyond the checker's capacity raises ``CapacityRefusal``: no certificate of either kind is written.
+    Whenever the checker cannot finish, for want of capacity, of a proof or of trustworthy arithmetic, the Outcome holds a
+    refusal record and no certificate (interface 15.8). A malformed document raises ``Refusal`` and gives no record.
     """
     return _run(problem, arrays, result, result_arrays, requested_claim, False, options)
 
@@ -2545,7 +3727,7 @@ def final_check(problem, arrays, result, result_arrays, **options):
     """The recheck of interface 17.3 step 6 or 17.4 step 7 on the stored field, with no projection and no repair.
 
     It never certifies. ``passed`` says whether the stored field meets every final condition; when it does not, the
-    Outcome carries an estimate with the one code.
+    Outcome carries an estimate with the one code. Where ``check`` would refuse, it raises ``CapacityRefusal``.
     """
     return _run(problem, arrays, result, result_arrays, None, True, options)
 
@@ -2560,77 +3742,59 @@ def _run(problem, arrays, result, result_arrays, requested_claim, final_only, op
     if reason is not None:
         return run.stop(reason)
     run.report["query_form"] = query.form
+    procedure = _check_lower if result["bound"] == "lower" else _check_upper
     try:
-        if result["bound"] == "lower":
-            return _check_lower(run, model, query, result, result_arrays, final_only)
-        return _check_upper(run, model, query, result, result_arrays, final_only)
-    except CapacityRefusal as error:
-        if final_only:
-            raise
-        # Interface 15.8: a refusal instead of a certificate. Not an estimate, and not a missing certificate.
-        record = refusal_record(problem, result, error.kind, error.stage, error.detail_text, error.resources, error.exceeded)
-        return Outcome(None, None, run.report, refusal=record)
-
-
-def _reference_stress(model, query, value, sigma, resultant):
-    """S_ref of interface 17.7. Body forces and footing forces enter by their Euclidean norms."""
-    load = abs(value) if query.is_ray else 0.0
-    terms = [float(np.max(model.region_k)), float(np.max(np.abs(model.t0), initial=0.0)),
-             load * float(np.max(np.abs(model.t1), initial=0.0)),
-             model.l_ref * float(np.max(np.linalg.norm(model.region_b0, axis=1) + load * np.linalg.norm(model.region_b1, axis=1)))]
-    if sigma is not None:
-        terms.append(float(np.max(np.abs(sigma), initial=0.0)))
-    for q in range(model.n_footings):
-        force = np.linalg.norm(query.f0[q, :3]) + load * np.linalg.norm(query.f1[q, :3])
-        if resultant is not None:
-            force = max(force, float(np.linalg.norm(resultant[q, :3])))
-        terms.append(force / model.footing_area[q])
-    return max(terms) or 1.0
-
-
-def _lower_value(system, query, x):
-    if query.is_ray:
-        return float(x[0])
-    return float(query.direction.reshape(-1) @ (system.resultant @ x))
+        # A number that overflows is not trusted and not fatal: no acceptance test passes an infinity or a NaN.
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            return procedure(run, model, query, result, result_arrays, final_only)
+    except CapacityRefusal as caught:
+        error = caught
+    except MemoryError as caught:
+        error = CapacityRefusal({"kind": "capacity", "stage": "procedure", "detail": f"out of memory: {caught or 'no detail'}"}, run.resources)
+    except (ArithmeticError, RuntimeError, np.linalg.LinAlgError) as caught:
+        error = CapacityRefusal({"kind": "conditioning", "stage": "procedure",
+                                 "detail": f"the arithmetic broke down: {type(caught).__name__} ({caught})"}, run.resources)
+    if final_only:
+        raise error
+    # Interface 15.8: a refusal instead of a certificate. Not an estimate, and not a missing certificate.
+    record = refusal_record(problem, result, error.kind, error.stage, error.detail_text, error.resources, error.exceeded)
+    return Outcome(None, None, run.report, refusal=record)
 
 
 def _check_lower(run, model, query, result, arrays, final_check):
+    """Interface 17.3 with amendment 6: 19.6.1 for the ranges, 19.6.3 for the move bound, the load defect and the clearance."""
     t, checks = TOLERANCES, run.checks
     n_e, n_f = model.n_elements, model.n_footings
-    sigma = _field(arrays, "sigma", (n_e, 4, 6))
-    stored = _field(arrays, "resultant", (n_f, 6))
+    sigma, stored = _field(arrays, "sigma", (n_e, 4, 6)), _field(arrays, "resultant", (n_f, 6))
     value = float(result["value"])
-    system = LowerSystem(model, query)
-    x = system.pack(value, sigma)
+    system = run.built(LowerSystem(model, query))
+    x = start = system.pack(value, sigma)
 
-    # Step 1: the value and the resultant are those of the stored field.
-    resultant = (system.resultant @ x).reshape(n_f, 6)
+    # Step 1: the reference range, then the value and the resultant are those of the stored field.
+    resultant = system.resultants(x)
     s_ref = _reference_stress(model, query, value, sigma, resultant)
     run.report["s_ref"] = s_ref
+    if not (_in_range(value) and _in_range(s_ref)):
+        return run.stop("no_candidate")
     if n_f:
         size = s_ref * model.footing_area[:, None] * np.array([1.0] * 3 + [model.ell] * 3)
         checks["rho_resultant"] = float(np.max(np.abs(resultant - stored) / size))
-        if np.any(np.abs(resultant - stored) > t["TOL_VALUE_MATCH"] * size):
+        if not np.all(np.abs(resultant - stored) <= t["TOL_VALUE_MATCH"] * size):
             return run.stop("value_mismatch")
-    if not query.is_ray:
-        recomputed = _lower_value(system, query, x)
-        if abs(recomputed - value) > t["TOL_VALUE_MATCH"] * abs(value):
-            return run.stop("value_mismatch")
-    residual = np.abs(system.matrix @ x - system.rhs)
+    if not query.is_ray and not abs(system.value(x) - value) <= t["TOL_VALUE_MATCH"] * abs(value):
+        return run.stop("value_mismatch")
+    residual = np.abs(system.residual(x))
 
-    def worst(kind, weight=None):
+    def worst(kind, weight=1.0):
         rows = system.kinds == kind
-        if not np.any(rows):
-            return None
-        return float(np.max(residual[rows] * (1.0 if weight is None else weight)))
+        return float(np.max(residual[rows] * weight)) / s_ref if np.any(rows) else None
 
-    checks["rho_div"] = worst("equilibrium", np.repeat(model.h, 3)) / s_ref
-    for key, kind in (("rho_jump", "continuity"), ("rho_bc", "boundary")):
-        checks[key] = None if worst(kind) is None else worst(kind) / s_ref
+    checks.update(rho_div=worst("equilibrium", np.repeat(model.h, 3)), rho_jump=worst("continuity"), rho_bc=worst("boundary"))
 
     scale = system.scales(s_ref, value)
-    zero = literal_zeros(system.matrix, system.rhs)
-    conditioning = run.conditioning(system, scale, zero)
+    zero = literal_zeros(system.enforced, system.rhs)
+    conditioning = run.conditioning(system, scale, zero, SkippedRows(system, zero))
+    measure = LowerMeasure(system, conditioning, s_ref)
 
     def cone(vector):
         return principal_yield(system.sigma(vector), model.k[:, None], model.alpha[:, None])
@@ -2638,52 +3802,62 @@ def _check_lower(run, model, query, result, arrays, final_check):
     if final_check:
         checks["projection_move"], checks["repair_mu"] = 0.0, 0.0
     else:
-        # Step 2: exact affine projection.
-        x, move, omega, run.report["refinement_sweeps"] = project(system.matrix, system.rhs, scale, x, zero, conditioning)
-        checks["projection_move"], checks["omega_eq"] = move, omega
-        if move > t["TOL_PROJECTION_MOVE"]:
+        # Step 2: exact affine projection, and which evaluation measures what it leaves open.
+        x, _, run.report["refinement_sweeps"] = project(system, scale, x, zero, conditioning)
+        x = measure.choose(x)
+        run.record_measure(measure, system.omega(x, scale))
+        checks["projection_move"] = field_move(x, start, scale)
+        if not checks["projection_move"] <= t["TOL_PROJECTION_MOVE"]:
             return run.stop("projection_move_too_large")
         # Step 3: yield from principal stresses.
         g = cone(x)
         checks["rho_cone"] = float(np.max(g)) / s_ref
-        if checks["rho_cone"] > t["TOL_CONE_ACCEPT"]:
+        if not checks["rho_cone"] <= t["TOL_CONE_ACCEPT"]:
             return run.stop("cone_violation_too_large")
-        # Steps 4 and 5: admissible repair with a strictly admissible field.
-        margin = t["TOL_CONE_MARGIN"] * s_ref
+        # Steps 4 and 5: admissible repair with a strictly admissible field, to twice the clearance of the move bound.
+        clearance = (t["TOL_CONE_MARGIN"] + 2.0 * measure.move_bound) * s_ref
         checks["repair_mu"] = 0.0
-        if np.any(g > -margin):
-            interior = _lower_interior(run, model, query, system, zero, conditioning, result, arrays)
+        if not np.all(g <= -clearance):
+            target = 2.0 * clearance
+            interior = _lower_interior(run, model, query, system, zero, result, arrays)
             if isinstance(interior, str):
                 return run.stop(interior)
             g_int = cone(interior)
-            if not np.all(g_int <= -t["TOL_INTERIOR_MIN"] * s_ref):
+            if not np.all(g_int <= -max(t["TOL_INTERIOR_MIN"] * s_ref, 2.0 * target)):
                 return run.stop("interior_field_invalid")
-            need = g > -margin
-            mu = max(0.0, float(np.max((g[need] + margin) / (g[need] - g_int[need]))))
+            need = g > -target
+            mu = float(np.max((g[need] + target) / (g[need] - g_int[need])))
             checks["repair_mu"] = mu
             run.interior = run.interior_candidate
-            if mu > t["TOL_REPAIR_MAX"]:
+            if not mu <= t["TOL_REPAIR_MAX"]:
                 return run.stop("repair_too_large")
             x = (1.0 - mu) * x + mu * interior
 
-    # Step 6: the final field, from scratch.
-    final_value = _lower_value(system, query, x)
-    final_scale = system.scales(_reference_stress(model, query, final_value, system.sigma(x),
-                                                  (system.resultant @ x).reshape(n_f, 6)), final_value)
-    if float(np.max(np.abs(final_scale / scale - 1.0))) > 1e-6:
-        conditioning = run.conditioning(system, final_scale, zero)
-    reason = run.recheck_equalities(system, x, final_scale, zero, conditioning)
+    # Step 6: the final field, from scratch. The scales, and the kappa_eq proved with them, stay those of the candidate
+    # (19.6.3); a stress is compared with the larger of the two reference stresses.
+    final_value = system.value(x)
+    final_s_ref = _reference_stress(model, query, final_value, system.sigma(x), system.resultants(x))
+    if not (_in_range(final_value) and _in_range(final_s_ref)):
+        return run.stop("no_candidate")
+    checks["reference_stress"] = final_s_ref
+    reason = run.recheck_equalities(system, x, scale, zero, conditioning)
     if reason:
         return run.stop(reason)
-    checks["rho_cone"] = float(np.max(cone(x))) / float(final_scale[-1])
-    if checks["rho_cone"] > 0.0:
+    measure.final(x)
+    if not run.record_measure(measure, checks["omega_eq"]):
+        return run.stop("equality_ill_conditioned")
+    checks["rho_defect"] = measure.defect(x, final_value, value)
+    if not (max(checks["move_bound"], checks["load_defect"], checks["rho_defect"]) <= t["TOL_FLOOR_MAX"] and measure.rank_is_exact_enough()):
+        return run.stop("equality_ill_conditioned")
+    checks["rho_cone"] = float(np.max(cone(x))) / max(s_ref, final_s_ref)
+    if not checks["rho_cone"] <= -(t["TOL_CONE_MARGIN"] + 2.0 * checks["move_bound"]):
         return run.stop("cone_violation_too_large")
     run.value_certified = final_value
-    run.fields = {"sigma": system.sigma(x).copy(), "resultant": (system.resultant @ x).reshape(n_f, 6)}
+    run.fields = {"sigma": system.sigma(x).copy(), "resultant": system.resultants(x)}
     return run.passed() if final_check else run.finish([])
 
 
-def _lower_interior(run, model, query, system, zero, conditioning, result, arrays):
+def _lower_interior(run, model, query, system, zero, result, arrays):
     """The strictly admissible field of interface 17.3 step 5, projected, or a reason code."""
     t = TOLERANCES
     homogeneous = not np.any(model.region_b0) and not np.any(model.t0) and not np.any(query.f0)
@@ -2693,27 +3867,26 @@ def _lower_interior(run, model, query, system, zero, conditioning, result, array
     if "interior_sigma" not in arrays:
         return "no_interior_field"
     run.interior_candidate = "result"
-    sigma = np.asarray(arrays["interior_sigma"], dtype=float)
-    value = result.get("interior_value")
-    if sigma.shape != (model.n_elements, 4, 6) or not np.all(np.isfinite(sigma)) or not _number(value):
+    sigma, value = _field(arrays, "interior_sigma", (model.n_elements, 4, 6)), float(result["interior_value"])
+    start = system.pack(value, sigma)
+    s_ref = _reference_stress(model, query, value, sigma, system.resultants(start))
+    if not (_in_range(value) and _in_range(s_ref)):
         return "interior_field_invalid"
-    x = system.pack(value, sigma)
-    if not query.is_ray and abs(_lower_value(system, query, x) - value) > t["TOL_VALUE_MATCH"] * max(abs(value), 1e-300):
+    if not query.is_ray and not abs(system.value(start) - value) <= t["TOL_VALUE_MATCH"] * abs(value):
         return "interior_field_invalid"
-    s_ref = _reference_stress(model, query, value, sigma, (system.resultant @ x).reshape(-1, 6))
     scale = system.scales(s_ref, value)
-    own = _conditioning(system, scale, zero, run.options)
-    x, move, omega, _ = project(system.matrix, system.rhs, scale, x, zero, own)
-    if move > t["TOL_PROJECTION_MOVE"] or not omega <= TAU_EQ:
+    x, omega, _ = project(system, scale, start, zero, _conditioning(system, scale, zero, run.options))
+    if not (field_move(x, start, scale) <= t["TOL_PROJECTION_MOVE"] and omega <= TAU_EQ):
         return "interior_field_invalid"
     return x
 
 
 def _check_upper(run, model, query, result, arrays, final_check):
+    """Interface 17.4 with amendment 6: 19.6.1 for the ranges and the power, 19.6.2 for the value and its defect."""
     t, checks = TOLERANCES, run.checks
     n_e, n_f = model.n_elements, model.n_footings
     apex = apex_zero_entries(model, result, arrays)
-    system = UpperSystem(model, query, result["formulation"], apex)
+    system = run.built(UpperSystem(model, query, result["formulation"], apex))
     run.apex = apex
     if apex:
         run.z_forced = apex_zero_forced(model, system, arrays)
@@ -2723,47 +3896,49 @@ def _check_upper(run, model, query, result, arrays, final_check):
     x = system.pack(_field(arrays, name, shape), _field(arrays, "footing_velocity", (n_f, 6)))
     value = float(result["value"])
 
-    # Step 1: the value is that of the stored field, by the formulas alone.
+    # Step 1: the ranges and the power, then the value is that of the stored field, by the plain formulas alone.
     state = UpperState(model, system, query, x)
-    if state.value is None:
+    if not state.in_range(value):
+        return run.stop("no_candidate")
+    if state.plain_value is None:
         checks["work_reference"] = state.w1
         return run.stop("work_nonpositive")
-    if abs(state.value - value) > t["TOL_VALUE_MATCH"] * abs(state.value):
+    if not abs(state.plain_value - value) <= t["TOL_VALUE_MATCH"] * abs(state.plain_value):
         return run.stop("value_mismatch")
-    scale = system.scales(x)
-    run.report["v_ref"] = float(scale[0]) if system.nv else None
-    residual = np.abs(system.matrix @ x - system.rhs)
-    velocity_rows = np.isin(system.kinds, ("fixed", "symmetry", "footing", "restrained", "support"))
-    checks["rho_bc"] = float(np.max(residual[velocity_rows], initial=0.0)) / float(scale[0]) if np.any(velocity_rows) else None
+    scale, start = system.scales(x), x
+    run.report["v_ref"] = state.v_ref
+    residual = np.abs(system.residual(x))
+    velocity_rows = np.isin(system.kinds, ADMISSIBLE_ROWS)
+    checks["rho_bc"] = float(np.max(residual[velocity_rows], initial=0.0)) / state.v_ref if np.any(velocity_rows) else None
 
-    zero = literal_zeros(system.matrix, system.rhs)
+    zero = literal_zeros(system.enforced, system.rhs)
     conditioning = run.conditioning(system, scale, zero)
     if final_check:
         checks["projection_move"], checks["repair_mu"] = 0.0, 0.0
     else:
         # Step 2: exact affine projection.
-        x, move, omega, run.report["refinement_sweeps"] = project(system.matrix, system.rhs, scale, x, zero, conditioning)
-        checks["projection_move"], checks["omega_eq"] = move, omega
-        if move > t["TOL_PROJECTION_MOVE"]:
+        x, checks["omega_eq"], run.report["refinement_sweeps"] = project(system, scale, x, zero, conditioning)
+        checks["projection_move"] = field_move(x, start, scale)
+        if not checks["projection_move"] <= t["TOL_PROJECTION_MOVE"]:
             return run.stop("projection_move_too_large")
         # Step 3: the signed conditions with the checker's own operators.
         state = UpperState(model, system, query, x)
         run.fields = {name: (state.field if system.broken else x[: system.nv].reshape(-1, 3)).copy(), "footing_velocity": state.footing.copy()}
         checks["rho_flow"], checks["rho_jump_cone"] = state.rho_flow, (state.rho_jump if system.broken else None)
-        if state.rho_flow > t["TOL_FLOW_ACCEPT"] or state.rho_jump > t["TOL_FLOW_ACCEPT"]:
+        if not max(state.rho_flow, state.rho_jump) <= t["TOL_FLOW_ACCEPT"]:
             return run.stop("flow_violation_too_large")
         # Step 4: repair only by an admissible construction. P holds no condition of Z (19.2.1 item 7).
         checks["repair_mu"] = 0.0
         repair = (state.signed > t["TOL_CONE_MARGIN"] * state.kind_scale) & ~state.in_z
         if np.any(repair):
-            interior = _upper_interior(run, model, query, system, zero, arrays, name, shape, repair)
+            interior = _upper_interior(run, state, system, zero, arrays, name, repair)
             if isinstance(interior, str):
                 return run.stop(interior)
             x_int, signed_int = interior
             mu = float(np.max(state.signed[repair] / (state.signed[repair] - signed_int[repair])))
             checks["repair_mu"] = mu
             run.interior = "result"
-            if mu > t["TOL_REPAIR_MAX"]:
+            if not mu <= t["TOL_REPAIR_MAX"]:
                 return run.stop("repair_too_large")
             x = (1.0 - mu) * x + mu * x_int
         state = UpperState(model, system, query, x)
@@ -2775,20 +3950,24 @@ def _check_upper(run, model, query, result, arrays, final_check):
         checks["work_reference"] = state.w1
         if not (state.w1 > 0.0 and state.w1 >= t["TOL_WORK_MIN"] * state.w_scale):
             return run.stop("work_nonpositive")
+    if not state.in_range(state.value):
+        return run.stop("no_candidate")
     # Steps 6 and 7: the value and the final field, from scratch.
     final_scale = system.scales(x)
-    if float(np.max(np.abs(final_scale / scale - 1.0))) > 1e-6:
-        conditioning = run.conditioning(system, final_scale, zero)
+    conditioning = conditioning.for_scales(final_scale) or run.conditioning(system, final_scale, zero)
     reason = run.recheck_equalities(system, x, final_scale, zero, conditioning)
     if reason:
         return run.stop(reason)
+    checks.update(reference_stress=state.reference(state.value), rho_defect=state.defect(), speed_ratio=state.speed_ratio())
     checks["rho_flow"], checks["rho_jump_cone"] = state.rho_flow, (state.rho_jump if system.broken else None)
     checks["rho_apex"] = state.rho_apex
-    if state.rho_flow > t["TOL_CONE_MARGIN"] or state.rho_jump > t["TOL_CONE_MARGIN"]:
+    if not max(state.rho_flow, state.rho_jump) <= t["TOL_CONE_MARGIN"]:
         return run.stop("flow_violation_too_large")
     if state.rho_apex is not None and not state.rho_apex <= t["TOL_CONE_MARGIN"]:
         # A Z argument above the cone rounding margin (19.2.1 item 9). No new reason code: the cone test fails.
         return run.stop("flow_violation_too_large")
+    if not checks["rho_defect"] <= t["TOL_FLOOR_MAX"]:
+        return run.stop("equality_ill_conditioned")
     if apex:
         run.report["repair_mu_with_z"] = checks["repair_mu"]      # calibration watch, 19.2.1 item 14
     run.value_certified = state.value
@@ -2797,33 +3976,30 @@ def _check_upper(run, model, query, result, arrays, final_check):
     return run.passed() if final_check else run.finish([])
 
 
-def _upper_interior(run, model, query, system, zero, arrays, name, shape, repair):
-    """The relative-interior field of interface 17.4 step 4, projected and checked, or a reason code."""
+def _upper_interior(run, state, system, zero, arrays, name, repair):
+    """The relative-interior field of interface 17.4 step 4, projected and checked, or a reason code. ``state`` is that of
+    the field to repair."""
     t = TOLERANCES
-    if f"interior_{name}" not in arrays or "interior_footing_velocity" not in arrays:
+    if f"interior_{name}" not in arrays:
         return "no_admissible_correction"
-    velocity = np.asarray(arrays[f"interior_{name}"], dtype=float)
-    footing = np.asarray(arrays["interior_footing_velocity"], dtype=float)
-    if velocity.shape != tuple(shape) or footing.shape != (model.n_footings, 6):
+    start = system.pack(np.asarray(arrays[f"interior_{name}"], dtype=float), np.asarray(arrays["interior_footing_velocity"], dtype=float))
+    own = UpperState(state.model, system, state.query, start)
+    if not own.in_range(own.value):                       # the ranges of 19.6.1, an undefined value included
         return "interior_field_invalid"
-    if not (np.all(np.isfinite(velocity)) and np.all(np.isfinite(footing))):
+    scale = system.scales(start)
+    x, omega, _ = project(system, scale, start, zero, _conditioning(system, scale, zero, run.options))
+    if not (field_move(x, start, scale) <= t["TOL_PROJECTION_MOVE"] and omega <= TAU_EQ):
         return "interior_field_invalid"
-    x = system.pack(velocity, footing)
-    scale = system.scales(x)
-    own = _conditioning(system, scale, zero, run.options)
-    x, move, omega, _ = project(system.matrix, system.rhs, scale, x, zero, own)
-    if move > t["TOL_PROJECTION_MOVE"] or not omega <= TAU_EQ:
-        return "interior_field_invalid"
-    state = UpperState(model, system, query, x)
-    for jump, scale in ((False, state.d_scale_vol), (True, state.d_scale_jump)):
-        if np.any(repair & (state.is_jump == jump)) and not scale > 0.0:
+    own = UpperState(state.model, system, state.query, x)
+    for jump, size in ((False, own.d_scale_vol), (True, own.d_scale_jump)):
+        if np.any(repair & (own.is_jump == jump)) and not size > 0.0:
             return "interior_field_invalid"         # D_scale_int > 0 for each kind that has a condition to repair
     # Projected with the same augmented rows, so on the face Z declares; tested on the conditions not in Z (19.2.1 item 7).
-    if np.any((state.signed > t["TOL_CONE_MARGIN"] * state.kind_scale) & ~state.in_z):
+    if not np.all((own.signed <= t["TOL_CONE_MARGIN"] * own.kind_scale) | own.in_z):
         return "interior_field_invalid"
-    if np.any(state.signed[repair] > -t["TOL_INTERIOR_MIN"] * state.kind_scale[repair]):
+    if not np.all(own.signed[repair] <= -t["TOL_INTERIOR_MIN"] * own.kind_scale[repair]):
         return "interior_field_invalid"
-    return x, state.signed
+    return x, own.signed
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2837,32 +4013,30 @@ def bracket(lower, upper, lower_method=None, upper_method=None, query_form="ray"
     without a valid report forms no bracket. ``query_form`` is the form of the query both bounds answer.
     ``lower_result`` and ``upper_result`` are ``(result document, result arrays)``: a report that names result arrays
     (an interior field from the result, or a declared face Z) counts only with them, hash-checked (amendment 2, m1).
+
+    Amendment 6: the Lower has to bound the mechanism of this Upper and the Upper the stress of this Lower, so each floor
+    grows with what its partner needs beyond the cap of its claim (interface 15.6).
     """
     _require(lower["bound"] == "lower" and upper["bound"] == "upper", "bracket_labels")
     _require(lower["classification"] == upper["classification"] == "certified_bound", "bracket_uncertified")
     for certificate, method, supplied in ((lower, lower_method, lower_result), (upper, upper_method, upper_result)):
-        _require(certificate["checker"]["name"] not in (SCHEMA_FIXTURE_CHECKER, PROCEDURE_DEMO_CHECKER), "bracket_not_gate_admissible")
-        _require(method is not None, "method_report_missing", str(certificate.get("result_sha256")))
         doc, arrays = supplied if supplied is not None else (None, None)
-        if arrays is not None:
-            failure = result_arrays_failure(certificate, doc, arrays)
-            _require(failure is None, failure or "")
-        failures = method_failures(certificate, method, arrays)
-        _require(not failures, failures[0] if failures else "")
-        _require(arrays is not None or not method_needs_result_arrays(method), "result_arrays_missing",
-                 "the method report names result arrays")
-        _require(gate_admissible(certificate, query_form, method, arrays, doc), "bracket_not_gate_admissible")
+        failures = gate_failures(certificate, query_form, method, arrays, doc)
+        _require(not failures, failures[0] if failures else "", ", ".join(failures))
     _require(lower["problem_sha256"] == upper["problem_sha256"], "hash_mismatch")
     _require(lower["query_id"] == upper["query_id"], "query_mismatch")
     low, high = lower["value_certified"], upper["value_certified"]
-    floors = lower["floor"] + upper["floor"]
+    speed = upper["checks"]["speed_ratio"] / TOLERANCES["TOL_SPEED_CAP"]
+    reach = lower["checks"]["reference_stress"] / (TOLERANCES["TOL_STRESS_CAP"] * upper["checks"]["reference_stress"])
+    floor_lower, floor_upper = lower["floor"] * max(1.0, speed), upper["floor"] * max(1.0, reach)
+    floors = floor_lower + floor_upper
     status = "bracket" if low <= high else ("order_within_floor" if low <= high + floors else "contradiction")
     both = lower["domain_claim"] == upper["domain_claim"] == "halfspace_by_zero_extension"
     return {
         "format": FORMAT_BRACKET, "format_version": FORMAT_VERSION, "problem_sha256": lower["problem_sha256"],
         "query_id": lower["query_id"], "lower_formulation": lower["formulation"], "upper_formulation": upper["formulation"],
         "lower_result_sha256": lower["result_sha256"], "upper_result_sha256": upper["result_sha256"],
-        "lower": low, "upper": high, "floor_lower": lower["floor"], "floor_upper": upper["floor"], "status": status,
+        "lower": low, "upper": high, "floor_lower": floor_lower, "floor_upper": floor_upper, "status": status,
         "gap": (high - low) / (0.5 * (high + low)) if status == "bracket" and low > 0.0 else None,
         "domain_claim": "halfspace_by_zero_extension" if both else "box_stated",
         "lower_domain_claim": lower["domain_claim"], "upper_domain_claim": upper["domain_claim"],
@@ -2899,14 +4073,8 @@ def read_gate_certificate(path, query_form="ray", result=None, result_arrays=Non
     path = Path(path)
     _require(not path.with_name(path.name[: -len(".certificate.json")] + ".refusal.json").exists(), "refusal_conflict", path.name)
     certificate, method = read_certificate(path)
-    _require(method is not None, "method_report_missing", path.name)
-    if result_arrays is not None:
-        failure = result_arrays_failure(certificate, result, result_arrays)
-        _require(failure is None, failure or "", path.name)
-    failures = method_failures(certificate, method, result_arrays)
-    _require(not failures, failures[0] if failures else "")
-    _require(result_arrays is not None or not method_needs_result_arrays(method), "result_arrays_missing", path.name)
-    _require(gate_admissible(certificate, query_form, method, result_arrays, result), "certificate_not_gate_admissible", path.name)
+    failures = gate_failures(certificate, query_form, method, result_arrays, result)
+    _require(not failures, failures[0] if failures else "", f"{path.name}: {', '.join(failures)}")
     return certificate, method
 
 
@@ -2929,21 +4097,24 @@ def write_bracket(directory, lower_result, upper_result, record):
 # Kinematic feasibility (interface 11.1 and 15.5)
 # ---------------------------------------------------------------------------------------------
 
+# The rows of the admissible set A of interface 11.1: boundary, footing and prescribed-motion rows.
+ADMISSIBLE_ROWS = ("fixed", "symmetry", "footing", "restrained", "support")
+
+
 def kinematic_residual(model, system, state):
     """Numerator and denominator of rho(v, V) of interface 11.1 at one field."""
     w_vertex = 0.25 * model.volume[:, None]
     frictional = (model.alpha > 0.0)[:, None]
     c_vertex = np.where(frictional, np.maximum(0.0, np.where(frictional, state.flow, 0.0)), np.abs(state.theta))
-    top = float(np.sum(w_vertex * c_vertex ** 2))
-    bottom = float(np.sum(w_vertex * state.dnorm ** 2))
+    top, bottom = [w_vertex * c_vertex ** 2], [w_vertex * state.dnorm ** 2]
     if state.coefficients is not None:
         e1, f1 = model.int_minus[:, 0], model.int_minus[:, 1]
         w_facet = (model.area[e1, f1] / (6.0 * model.facet_h[e1, f1]))[:, None]
         loose = (model.alpha[e1] > 0.0)[:, None]
         c_facet = np.where(loose, np.maximum(0.0, np.where(loose, state.jump, 0.0)), np.abs(state.opening))
-        top += float(np.sum(w_facet * c_facet ** 2))
-        bottom += float(np.sum(w_facet * np.sum(state.coefficients ** 2, axis=2)))
-    return math.sqrt(top), math.sqrt(bottom)
+        top.append(w_facet * c_facet ** 2)
+        bottom.append(w_facet * np.sum(state.coefficients ** 2, axis=2))
+    return math.sqrt(_total(_joined(top))), math.sqrt(_total(_joined(bottom)))
 
 
 def _weighted_rows(model, system):
@@ -2999,8 +4170,8 @@ def _admissible_basis(system, query):
     Three exact steps keep it sparse: literal zeros leave; a row holding an unknown that no other row holds gives that
     unknown in terms of the rest (every footing node follows the footing); the few rows left are solved densely.
     """
-    rows = np.isin(system.kinds, ("fixed", "symmetry", "footing", "restrained", "support"))
-    matrix, rhs = system.matrix[np.nonzero(rows)[0]].tocsr(), system.rhs[rows]
+    rows = np.isin(system.kinds, ADMISSIBLE_ROWS)
+    matrix, rhs = system.enforced[np.nonzero(rows)[0]].tocsr(), system.rhs[rows]
     n = system.n
     zero = literal_zeros(matrix, rhs)
     matrix = (matrix @ sp.diags((~zero).astype(float))).tocsr()
@@ -3136,10 +4307,11 @@ def feasibility(problem, arrays, witness, witness_arrays, **options):
     t = TOLERANCES
     report = {"query_form": query.form}
 
-    # The witness is the stored field after the certificate procedure's projection and repair (17.4 steps 2 to 4).
-    # It counts only when that procedure certifies it, so a certified Upper is a witness and nothing weaker is.
-    witness_rho, witness_parts, stored_parts, sha = None, None, None, None
-    witness_move, witness_work_reference = None, None
+    # The witness is the stored field after the certificate procedure's projection and repair (17.4 steps 2 to 4). It has
+    # to lie in the admissible set A of 11.1 and to bound the load by itself: rho alone is a ratio that one fast element
+    # makes as small as wanted (amendment 6, 19.6.5).
+    shown = {f"witness_{key}": None for key in ("result_sha256", "residual", "projection_move", "work_reference", "omega_eq", "rho_defect")}
+    witness_parts, stored_parts, accepted = None, None, False
     if reason is None:
         name = "element_velocity" if system.broken else "velocity"
         outcome = check(problem, arrays, witness, witness_arrays, **options)
@@ -3147,28 +4319,31 @@ def feasibility(problem, arrays, witness, witness_arrays, **options):
             raise CapacityRefusal(outcome.refusal, outcome.refusal["resources"], outcome.refusal["budget"]["exceeded"])
         report["witness_reasons"] = outcome.reasons
         stored = system.pack(witness_arrays[name], witness_arrays["footing_velocity"])
+        stored = np.ldexp(stored, -int(math.frexp(float(np.max(np.abs(stored), initial=0.0)))[1]))    # a ratio: no square may vanish
         stored_parts = kinematic_residual(model, system, UpperState(model, system, query, stored))
         report["stored_field_residual"] = stored_parts[0] / stored_parts[1] if stored_parts[1] > 0.0 else None
         if outcome.fields:
-            # The witness field of interface 11.1: the stored field after the projection of 17.4 step 2 and, when a
-            # repair is made, the blend of step 4. It exists once the projection is accepted; the raw arrays never are it.
+            # It exists once the projection is accepted; the raw arrays never are the witness.
             x = system.pack(outcome.fields[name], outcome.fields["footing_velocity"])
             state = UpperState(model, system, query, x)
-            witness_work = state.w1 if query.is_ray else 1.0
-            if witness_work > 0.0:                      # with W1 <= 0 the field cannot meet the query normalisation
-                witness_parts = kinematic_residual(model, system, state)
-                if witness_parts[1] > 0.0:
-                    witness_rho, sha = witness_parts[0] / witness_parts[1], witness["result_sha256"]
-                    # Amendment 2, m2: the step-2 move of the witness (with the augmented rows of a declared face) and
-                    # its reference work W1 / W_scale, both on the witness field.
-                    witness_move = float(outcome.certificate["checks"]["projection_move"])
-                    if query.is_ray:
-                        witness_work_reference = state.w1 / state.w_scale if state.w_scale > 0.0 else 0.0
-                else:
-                    witness_parts = None
+            witness_parts = kinematic_residual(model, system, state)
+            free = not np.any(x[literal_zeros(system.enforced, system.rhs)])
+            if free and state.work > 0.0 and state.in_range(state.value) and witness_parts[1] > 0.0:
+                admissible = np.nonzero(np.isin(system.kinds, ADMISSIBLE_ROWS))[0]
+                shown.update(
+                    witness_result_sha256=witness["result_sha256"], witness_residual=witness_parts[0] / witness_parts[1],
+                    witness_projection_move=float(outcome.certificate["checks"]["projection_move"]),
+                    witness_omega_eq=backward_error(system.matrix[admissible], system.rhs[admissible], x, system.scales(x),
+                                                    system.residual(x)[admissible]),
+                    witness_rho_defect=state.defect())
+                if query.is_ray:
+                    shown["witness_work_reference"] = state.w1 / state.w_scale if state.w_scale > 0.0 else 0.0
+                if not all(value is None or key == "witness_result_sha256" or _number(value) for key, value in shown.items()):
+                    shown = dict.fromkeys(shown)
+                accepted = witness_accepted(shown)
 
-    rank = nullity = modes = None
-    equality = system.matrix[np.nonzero(system.kinds != "support")[0]]       # E of 11.1: the normalisation is not in it
+    witness_rho, rank, nullity, modes = shown["witness_residual"], None, None, None
+    equality = system.enforced[np.nonzero(system.kinds != "support")[0]]     # E of 11.1: the normalisation is not in it
     n_unknowns, n_rows = int(system.n), int(equality.shape[0])
     if n_unknowns <= options.get("feasibility_dense_unknowns", FEAS_DENSE_UNKNOWNS):
         scale = np.ones(system.n)
@@ -3202,9 +4377,9 @@ def feasibility(problem, arrays, witness, witness_arrays, **options):
         above, below = _least_seminorm(top, particular, basis, reference), _least_seminorm(bottom, particular, basis, reference)
         report["least_squares"] = {"numerator": above, "denominator": below}
         numerator, denominator = above["upper"], below["lower"]
-        if witness_rho is not None:
+        if accepted:
             # The witness, scaled to the query normalisation, is a point of the admissible set: the minimum is not above it.
-            numerator = min(numerator, witness_parts[0] / witness_work)
+            numerator = min(numerator, witness_parts[0] / state.work)
         if not denominator > 0.0:
             raise CapacityRefusal("the least-squares minimum of the denominator of rho_feas has no bound from below")
         locked_ratio = above["lower"] / below["upper"]
@@ -3215,9 +4390,8 @@ def feasibility(problem, arrays, witness, witness_arrays, **options):
                   + f"{max(item.get('relative_residual', 0.0) for item in runs):.1e}")
     _require(denominator > 0.0, "feasibility_denominator", "a mechanism without strain rate or jump")
     rho = numerator / denominator
-    passes = (witness_rho is not None and witness_rho <= t["TOL_FEAS_OK"] and witness_move <= t["TOL_PROJECTION_MOVE"]
-              and (not query.is_ray or witness_work_reference >= t["TOL_WORK_MIN"]))
-    if rho <= t["TOL_FEAS_OK"] and passes and (modes is None or modes >= 1):
+    _require(_number(rho), "feasibility_number", "the field offered has no finite residual")
+    if rho <= t["TOL_FEAS_OK"] and accepted and (modes is None or modes >= 1):
         status = "formulation_feasible"
     elif not frictional and rho >= t["TOL_FEAS_LOCKED"]:
         if not locked_ratio >= t["TOL_FEAS_LOCKED"]:
@@ -3231,8 +4405,7 @@ def feasibility(problem, arrays, witness, witness_arrays, **options):
         "format": FORMAT_FEASIBILITY, "format_version": FORMAT_VERSION, "problem_sha256": problem["problem_sha256"],
         "query_id": query.id, "formulation": formulation, "status": status, "rho_feas": rho, "numerator": numerator,
         "denominator": denominator, "n_unknowns": n_unknowns, "n_rows": n_rows, "rank": rank, "nullity": nullity,
-        "footing_modes": modes, "method": method, "witness_result_sha256": sha, "witness_residual": witness_rho,
-        "witness_projection_move": witness_move, "witness_work_reference": witness_work_reference,
+        "footing_modes": modes, "method": method, **shown,
         "checker": {"name": PROCEDURE_DEMO_CHECKER if own else CHECKER_NAME, "version": CHECKER_VERSION},
         "tolerances": dict(TOLERANCES),
     }
@@ -3272,8 +4445,9 @@ def conditioning_report(problem, arrays, query_id, formulation, **options):
         _require(formulation in ADMITTED["upper"], "formulation_not_admitted", repr(formulation))
         system = UpperSystem(model, query, formulation)
         scale = system.scales(np.zeros(system.n))
-    zero = literal_zeros(system.matrix, system.rhs)
-    item = Conditioning(system.matrix, system.rhs, scale, zero, **_capacity(options))
+    zero = literal_zeros(system.enforced, system.rhs)
+    screen = SkippedRows(system, zero) if formulation == LOWER_ID else None
+    item = Conditioning(system.enforced, system.rhs, scale, zero, screen=screen, **_capacity(options))
     proved = item.kappa is not None
     return {"formulation": formulation, "elements": model.n_elements, "unknowns": int(system.n), "literal_zeros": int(zero.sum()),
             "n_rows": item.total_rows, "n_unknowns": item.total_unknowns, "nnz": item.nnz, "rows_with_entries": item.n_rows,
@@ -3282,6 +4456,7 @@ def conditioning_report(problem, arrays, query_id, formulation, **options):
             "sigma_max_upper": item.sigma_max_upper if proved else None, "sigma_min_lower": item.sigma_min_lower if proved else None,
             "perturbation_bound": item.perturbation if proved else None, "residual": item.residual if proved else None,
             "completeness": item.completeness if proved else None, "route": item.text if proved else None,
+            "consistency": screen.consistency if proved and screen is not None else None,
             "refusal": item.refusal}
 
 

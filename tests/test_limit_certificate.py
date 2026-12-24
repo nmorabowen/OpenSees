@@ -228,7 +228,7 @@ def test_principal_routes_match_the_invariant_routes(gate_model):
     for alpha, k in ((0.0, 1.0), (0.2, 0.3)):
         np.testing.assert_allclose(lc.principal_yield(sigma, k, alpha), [ct.yield_value(s, k, alpha) for s in sigma], atol=1e-13)
     field = rng.normal(size=(model.n_elements, 10, 3))
-    theta, enorm, dnorm = lc.principal_rates(model, field)
+    theta, enorm, dnorm, _ = lc.strain_rates(model, field)
     nodes, tets = arrays["nodes"], arrays["tets"]
     for e in range(0, model.n_elements, 11):
         for m in range(4):
@@ -287,9 +287,9 @@ def test_rigid_motion_has_no_strain_and_exact_gravity_work():
         model = lc.Model(problem, arrays)
         velocity = np.array(probe["u"]) + np.cross(np.array(probe["w"]), nodes - np.array(probe["about"]))
         field = velocity[tets]
-        theta, enorm, dnorm = lc.principal_rates(model, field)
+        theta, enorm, dnorm, _ = lc.strain_rates(model, field)
         assert max(np.abs(theta).max(), enorm.max(), dnorm.max()) < 1e-14
-        work, _ = lc.work_rate(model, field, NO_FOOTING, model.b1, model.t1, None)
+        work, _, _ = lc.work_rate(model, field, NO_FOOTING, model.b1, model.t1, None)
         assert work == pytest.approx(case["target"], rel=T["TOL_VALUE_MATCH"] * 1e-6)
 
 
@@ -308,10 +308,9 @@ def test_rigid_footing_rows_and_the_power_identity(gate_model):
         flipped = system.pack(velocity, motion * np.array([1, 1, 1, -1, -1, -1]))
         assert np.max(np.abs((system.matrix @ flipped - system.rhs)[system.kinds == "footing"])) > 0.05, "the sign of w is seen"
         field = system.element_field(x)
-        theta, enorm, dnorm = lc.principal_rates(model, field)
-        assert dnorm.max() < 1e-13
+        assert lc.strain_rates(model, field)[2].max() < 1e-13
         if formulation == ct.JUMP_ID:
-            assert np.max(np.abs(lc.jump_coefficients(model, system, field))) < 1e-14
+            assert np.max(np.abs(lc.nodal_jumps(model, field))) < 1e-14
     # A linear traction on the footing: its power on the rigid motion, by the P2 facet table, against R^T V.
     lower = lc.LowerSystem(model, query)
     sigma = np.zeros((model.n_elements, 4, 6))
@@ -338,7 +337,7 @@ def test_malformed_documents_are_refused_not_certified():
     moved["result_sha256"] = ct.document_hash(moved, fields, "result_sha256")
     with pytest.raises(lc.Refusal) as error:
         lc.check(broken, arrays, moved, fields)
-    assert error.value.code == "malformed_document"
+    assert error.value.code == "missing_key"
     short = dict(arrays, facets=arrays["facets"][:-1], facet_set=arrays["facet_set"][:-1], t0=arrays["t0"][:-1], t1=arrays["t1"][:-1])
     with pytest.raises(lc.Refusal) as error:
         lc.check(problem, short, result, fields)
@@ -644,12 +643,14 @@ def test_committed_valid_fixture_is_certified(name, formulation, target):
     problem, arrays, result, fields = stored(name, formulation)
     outcome = certified(problem, arrays, result, fields)
     certificate, checks = outcome.certificate, outcome.certificate["checks"]
-    value = certificate["value_certified"]
-    assert value == pytest.approx(result["value"], rel=1e-11)
+    value, lower = certificate["value_certified"], result["bound"] == "lower"
+    # An exact Lower lies on the yield surface, so the clearance of its move bound costs it a little (19.6.3).
+    assert value == pytest.approx(result["value"], rel=1e-9 if lower else 1e-11)
     if target is not None:
-        assert value == pytest.approx(target, rel=1e-11)
-    assert checks["omega_eq"] <= lc.TAU_EQ and checks["projection_move"] <= 1e-12 and checks["repair_mu"] <= 1e-11
-    assert certificate["floor"] == max(T["FLOOR_MIN_REL"], checks["kappa_eq"] * checks["omega_eq"]) * abs(value)
+        assert value == pytest.approx(target, rel=1e-9 if lower else 1e-11) and (not lower or value < target)
+    assert checks["omega_eq"] <= lc.TAU_EQ and checks["projection_move"] <= 1e-12 and checks["repair_mu"] <= (1e-9 if lower else 0.0)
+    assert certificate["floor"] == max(T["FLOOR_MIN_REL"], checks["kappa_eq"] * checks["omega_eq"], checks["rho_defect"]) * abs(value)
+    assert checks["rho_defect"] <= 3e-8, "an exact field leaves nothing open but rounding"
     assert certificate["domain_claim"] == ct.supported_domain_claim(problem, arrays, result["bound"])
     assert outcome.report["kappa_method"]
     # The certified field itself passes the final check when it is handed back, and that check certifies nothing.
@@ -666,26 +667,31 @@ def test_exact_lower_at_yield_under_dead_load_needs_a_supplied_interior_field():
     """The committed Lower fixture of the dead-gravity layer is exact and sits on the yield surface at the base.
 
     Step 4 must repair it, zero stress is not admissible under dead loads, and the fixture supplies no
-    ``interior_sigma``: it stays an estimate with ``no_interior_field``. With the field sigma_zx = gamma (H - z) at
-    multiplier 0 supplied, the same candidate is certified.
+    ``interior_sigma``: it stays an estimate with ``no_interior_field``. With the field sigma_zx = lambda + gamma (H - z)
+    at the multiplier 0.1 supplied, the same candidate is certified.
     """
     problem, arrays, result, fields = stored("vm_dead_gravity_shear_layer", ct.LOWER_ID)
     estimate(problem, arrays, result, fields, "no_interior_field")
     z = arrays["nodes"][arrays["tets"][:, :4], 2]
     interior = np.zeros_like(fields["sigma"])
-    interior[..., 5] = 0.3 * (1.0 - z)
+    interior[..., 5] = 0.1 + 0.3 * (1.0 - z)
     doc, more = lower_result("vm_dead_gravity_shear_layer", problem, arrays, result["value"], fields["sigma"],
-                             extra_fields={"interior_sigma": interior}, interior_value=0.0)
+                             extra_fields={"interior_sigma": interior}, interior_value=0.1)
     outcome = certified(problem, arrays, doc, more)
     value = outcome.certificate["value_certified"]
-    assert 0.7 * (1.0 - 1e-11) <= value <= 0.7 and 0.0 < outcome.certificate["checks"]["repair_mu"] < 1e-11
+    assert 0.7 * (1.0 - 1e-9) <= value < 0.7 and 0.0 < outcome.certificate["checks"]["repair_mu"] < 1e-9
     assert outcome.method["interior_field"] == {"source": "result", "sha256": ct.interior_field_sha256("lower", ct.LOWER_ID, more)}
     # An interior field that is not strictly inside, or does not meet the equalities, is refused.
     doc, more = lower_result("vm_dead_gravity_shear_layer", problem, arrays, result["value"], fields["sigma"],
                              extra_fields={"interior_sigma": fields["sigma"]}, interior_value=result["value"])
     estimate(problem, arrays, doc, more, "interior_field_invalid")
     doc, more = lower_result("vm_dead_gravity_shear_layer", problem, arrays, result["value"], fields["sigma"],
-                             extra_fields={"interior_sigma": np.zeros_like(interior)}, interior_value=0.0)
+                             extra_fields={"interior_sigma": np.zeros_like(interior)}, interior_value=0.1)
+    estimate(problem, arrays, doc, more, "interior_field_invalid")
+    # Amendment 6, 19.6.1 rule 2: the ranges of a candidate hold for the interior field too, so its value is not 0.
+    interior[..., 5] -= 0.1
+    doc, more = lower_result("vm_dead_gravity_shear_layer", problem, arrays, result["value"], fields["sigma"],
+                             extra_fields={"interior_sigma": interior}, interior_value=0.0)
     estimate(problem, arrays, doc, more, "interior_field_invalid")
 
 
@@ -707,8 +713,13 @@ def test_moment_sign_mutant_of_the_checker_is_killed(monkeypatch):
     doc, fields = lower_result("vm_plate_shear_offset_ref", problem, arrays, value, sigma)
     assert fields["resultant"][0, 5] == pytest.approx(0.3), "Mz = 0.3 Fx with x_ref above the plate"
     certified(problem, arrays, doc, fields)
-    skew = lc.skew
-    monkeypatch.setattr(lc, "skew", lambda vector: -skew(vector))
+    build = lc.LowerSystem.__init__
+
+    def mutant(self, model, query):
+        build(self, model, query)
+        self.resultant = lc.sp.diags(np.tile([1.0, 1.0, 1.0, -1.0, -1.0, -1.0], model.n_footings)) @ self.resultant
+
+    monkeypatch.setattr(lc.LowerSystem, "__init__", mutant)
     estimate(problem, arrays, doc, fields, "value_mismatch")
 
 
@@ -772,19 +783,39 @@ def test_schema_negative_fixtures_never_become_certificates():
 
 @pytest.mark.parametrize("entry", [e for e in ct.NEGATIVE if e["stage"] == "certify"], ids=lambda e: e["id"])
 def test_certify_fixture_is_certified(entry):
-    """Amendment 2, review fix M1: the full procedure of 17.4 with 19.2.1 must end certified_bound."""
+    """Amendment 2, review fix M1: the full procedure of 17.4 with 19.2.1 must end certified_bound. Amendment 6 adds a
+    Lower on leaning rollers whose skipped combinations pass every rule: its floor pays for what they hide."""
     problem, arrays, result, fields, _ = ct.apply_negative(entry)
     assert entry["expect"] == "certified_bound"
     outcome = certified(problem, arrays, result, fields)
     checks = outcome.certificate["checks"]
+    if result["bound"] == "lower":
+        slope = entry["mutation"]["slope"]
+        for limit in (10.0, T["TOL_SPEED_CAP"]):                 # the exact load over mechanisms up to these speed ratios
+            load, ratio = ct.rising_block(slope, limit)
+            assert ratio <= limit * (1.0 + 1e-9) and outcome.certificate["value_certified"] - outcome.certificate["floor"] <= load
+        assert outcome.method["dependent_rows"]["consistency"]["identity_ratio"] <= 1.0
+        return
     assert checks["repair_mu"] == 0.0 and 0.0 <= checks["rho_apex"] <= T["TOL_CONE_MARGIN"]
     assert outcome.method["apex_zero"] == {"count": len(fields["apex_zero"]), "sha256": ct.apex_zero_sha256(fields),
                                            "z_forced": "absent"}
 
 
+@pytest.mark.parametrize("entry", [e for e in ct.NEGATIVE if e["stage"] == "refusal"], ids=lambda e: e["id"])
+def test_refusal_fixture_ends_with_a_refusal_of_its_stage(entry):
+    """Amendment 6, 19.6.3: a skipped combination of rows that is no identity gives no certificate of any kind."""
+    problem, arrays, result, fields, _ = ct.apply_negative(entry)
+    for options in ({}, {"dense_entries_max": 0}):
+        outcome = lc.check(problem, arrays, result, fields, **options)
+        assert outcome.certificate is None and outcome.method is None
+        ct.validate_refusal(outcome.refusal, problem, result)
+        assert (outcome.refusal["kind"], outcome.refusal["stage"]) == ("conditioning", entry["expect"])
+        assert "identity_ratio" in outcome.refusal["detail"]
+
+
 def test_every_negative_fixture_is_exercised():
     stages = {entry["stage"] for entry in ct.NEGATIVE}
-    assert stages == {"schema", "checker", "final_check", "certify"} and len(ct.NEGATIVE) == 30
+    assert stages == {"schema", "checker", "final_check", "certify", "refusal"} and len(ct.NEGATIVE) == 35
     ids = {entry["id"] for entry in ct.NEGATIVE}
     assert {"normal_jump_isochoric", "vm_jump_opening", "restrained_footing_component"} <= ids and "normal_jump_one_node" not in ids
 
@@ -864,7 +895,8 @@ def test_von_mises_jump_opening_is_refused_by_the_normal_jump_rows():
 
 def test_normal_jump_mutant_of_the_checker_is_killed(monkeypatch):
     """Dropping the normal-jump rows must turn tests red. The fixtures of amendment 1 touch nothing but the normal
-    jump, so a checker without those rows certifies every one of them."""
+    jump, so a checker without those rows projects nothing: before amendment 6 it certified every one of them, now the
+    defect power still refuses them, under another code."""
     problem, arrays, _, opened = opened_cube(1e-3)
     doc, fields = upper_result("vm_free_pull", problem, arrays, opened, NO_FOOTING, ct.JUMP_ID)
     fixtures = {name: ct.apply_negative([e for e in ct.NEGATIVE if e["id"] == name][0])[:4]
@@ -877,8 +909,12 @@ def test_normal_jump_mutant_of_the_checker_is_killed(monkeypatch):
         assert residual[system.kinds != "normal_jump"].max() < 1e-14 < 1e-4 < residual[system.kinds == "normal_jump"].max(), name
         assert outcome.certificate["checks"]["projection_move"] > 1e-5
     monkeypatch.setattr(lc.UpperSystem, "_normal_jump_rows", lambda self, rows: None)
+    for fixture in list(fixtures.values()) + [(problem, arrays, doc, fields)]:
+        checks = estimate(*fixture, "equality_ill_conditioned").certificate["checks"]
+        assert checks["projection_move"] < 1e-15 and checks["rho_defect"] > 100.0 * T["TOL_FLOOR_MAX"], "the opening is charged"
+    monkeypatch.setattr(lc.UpperState, "defect", lambda self: 0.0)
     for name, fixture in fixtures.items():
-        assert lc.check(*fixture).certified, f"without the rows {name} is certified: the fixture is what kills the mutant"
+        assert lc.check(*fixture).certified, f"without the rows and the defect {name} is certified: the fixture kills the mutant"
     assert lc.check(problem, arrays, doc, fields).certified
     monkeypatch.undo()
     estimate(problem, arrays, doc, fields, "projection_move_too_large")
@@ -1025,7 +1061,8 @@ def test_sparse_route_certifies_the_same_field_with_the_same_numbers(bound, form
     sparse = certified(problem, arrays, doc, fields, dense_entries_max=0)
     assert dense.method["kappa"]["method"] == "dense_svd" and sparse.method["kappa"]["method"] == "eigen_normal_rows"
     one, two = dense.certificate, sparse.certificate
-    assert two["value_certified"] == pytest.approx(one["value_certified"], rel=1e-12)
+    # The clearance of a Lower is a multiple of kappa_eq, so its repair follows the route.
+    assert two["value_certified"] == pytest.approx(one["value_certified"], rel=1e-8 if bound == "lower" else 1e-12)
     assert dense.report["kappa_estimate"] <= two["checks"]["kappa_eq"] <= 4.0 * dense.report["kappa_estimate"]
     assert sparse.report["kappa_estimate"] == pytest.approx(dense.report["kappa_estimate"], rel=1e-6)
     assert sparse.method["rows_skipped"] == dense.method["rows_skipped"] > 0
@@ -1104,27 +1141,33 @@ def test_drucker_prager_jump_cone_is_repaired_on_bernstein_coefficients():
     estimate(problem, arrays, doc, more, "repair_too_large")
 
 
-def test_jump_conditions_are_scaled_by_the_jump_alone():
-    """17.4 step 3 under amendment 1: a strain rate and a velocity are never scaled together. A slip of 1e-9 with no
-    opening under a strain rate of order 1e3 is negligible on a mixed scale and a plain violation on its own."""
+def test_jump_conditions_have_a_velocity_scale_of_their_own():
+    """17.4 step 3 under amendments 1 and 6: a jump is never scaled by a strain rate, nor by less than the field's own
+    velocity, because the largest jump may be rounding. What a ratio within the margin leaves open is charged."""
     problem, arrays, _, _ = stored("dp_free_hydrostatic", ct.JUMP_ID)
     nodes, tets = arrays["nodes"], arrays["tets"]
     side = np.nonzero(nodes[tets[:, :4]].mean(axis=1)[:, 1] > nodes[tets[:, :4]].mean(axis=1)[:, 0])[0]
-    field = 1e3 * nodes[tets]
-    field[side] += 1e-9 * np.array([0.0, 0.0, 1.0])
     model = lc.Model(problem, arrays)
     query = lc.Query(model, problem["queries"][0])
     system = lc.UpperSystem(model, query, ct.JUMP_ID)
-    state = lc.UpperState(model, system, query, system.pack(field, NO_FOOTING))
     tau, _ = ct.jump_constants(0.2)
-    assert state.d_scale_vol == pytest.approx(1e3 * math.sqrt(3.0)) and state.d_scale_jump == pytest.approx(1e-9, rel=1e-6)
-    assert state.rho_flow == 0.0 and state.rho_jump == pytest.approx(tau, rel=1e-6)
-    assert tau * 1e-9 / state.d_scale_vol < T["TOL_CONE_MARGIN"], "the mixed scale would have let it through"
-    doc, more = upper_result("dp_free_hydrostatic", problem, arrays, field, NO_FOOTING, ct.JUMP_ID)
-    estimate(problem, arrays, doc, more, "flow_violation_too_large")
-    # No jump at all: the jump ratio is 0, not a division by zero.
-    clean = lc.UpperState(model, system, query, system.pack(1e3 * nodes[tets], NO_FOOTING))
-    assert clean.d_scale_jump == 0.0 and clean.rho_jump == 0.0
+    for slip, code in ((1e-9, None), (1e-2, "flow_violation_too_large")):
+        field = 1e3 * nodes[tets]
+        field[side] += slip * np.array([0.0, 0.0, 1.0])
+        state = lc.UpperState(model, system, query, system.pack(field, NO_FOOTING))
+        assert state.d_scale_vol == pytest.approx(1e3 * math.sqrt(3.0)) and state.v_ref == pytest.approx(1e3, rel=1e-4)
+        assert state.d_scale_jump == state.v_ref and state.rho_flow == 0.0
+        assert state.rho_jump == pytest.approx(tau * slip / state.v_ref, rel=1e-3)
+        doc, more = upper_result("dp_free_hydrostatic", problem, arrays, field, NO_FOOTING, ct.JUMP_ID)
+        if code:
+            estimate(problem, arrays, doc, more, code)
+        else:
+            certificate = certified(problem, arrays, doc, more).certificate
+            still = lc.UpperState(model, system, query, system.pack(1e3 * nodes[tets], NO_FOOTING))
+            assert certificate["checks"]["rho_defect"] > still.defect() + 1e-10, "the slip is paid for at the stress cap"
+            assert certificate["value_certified"] >= 5.0 / 3.0 * (1.0 - 1e-12)
+    # No jump at all: the jump ratio is 0, on the scale of the velocity.
+    assert still.d_scale_jump == still.v_ref and still.rho_jump == 0.0
 
 
 def test_lower_symmetry_rows_use_the_set_normal():
@@ -1273,6 +1316,21 @@ def test_half_space_claim_needs_coverage_of_every_face_off_the_ground():
 # Brackets, files and the contract's case evaluator
 # ---------------------------------------------------------------------------------------------
 
+def admissible_stress(problem, arrays, value, sigma):
+    """(lambda, sigma) in equilibrium and well inside yield: the smallest correction of a guess that meets the rows at a
+    held multiplier, scaled down. For weightless bodies whose loads all grow with lambda."""
+    model = lc.Model(problem, arrays)
+    system = lc.LowerSystem(model, lc.Query(model, problem["queries"][0]))
+    x = system.pack(value, sigma)
+    stress = system.matrix[:, system.offset:]
+    for _ in range(3):
+        x[system.offset:] -= lc.spla.lsmr(stress, system.matrix @ x - system.rhs, atol=1e-14, btol=1e-14, conlim=1e14, maxiter=5000)[0]
+    assert np.abs(system.matrix @ x - system.rhs).max() <= 1e-12 * np.abs(x).max()
+    use = np.max(lc.principal_yield(system.sigma(x), 0.0, model.alpha[:, None]) / model.k[:, None])
+    x *= 0.5 / use
+    return system.value(x), system.sigma(x).copy()
+
+
 def case_records(name):
     """Results, certificates, method reports and feasibility records of the exact fields on every listed mesh."""
     case = CASES[name]
@@ -1314,10 +1372,11 @@ def test_what_the_checker_leaves_unproved_is_never_withheld_by_the_evaluator(mon
     open, read through the contract's own evaluator from the checker's own records."""
     case = CASES["upper3d_fixed_phi30"]
     problem, arrays = case_problem("upper3d_fixed_phi30", 0)
-    sigma = np.zeros((len(arrays["tets"]), 4, 6))
-    result, fields = lower_result("upper3d_fixed_phi30", problem, arrays, 0.0, sigma)        # zero stress: admissible at multiplier 0
+    value, sigma = admissible_stress(problem, arrays, 1.0, np.zeros((len(arrays["tets"]), 4, 6)))
+    result, fields = lower_result("upper3d_fixed_phi30", problem, arrays, value, sigma)
     good = lc.check(problem, arrays, result, fields)
-    assert good.certified and good.method["kappa"]["method"] == "eigen_normal_rows" and good.certificate["value_certified"] == 0.0
+    assert good.certified and good.method["kappa"]["method"] == "eigen_normal_rows"
+    assert good.certificate["value_certified"] == pytest.approx(value) and good.certificate["checks"]["repair_mu"] == 0.0
 
     def lower_items(verdict):
         """The gate that reads the Lower bound of mesh 0: lower_nondecrease 0 4, which the evaluator files under mesh 4."""
@@ -1384,7 +1443,7 @@ def test_bracket_record_and_files_are_in_the_frozen_format(tmp_path):
         upper = lc.check(problem, arrays, high, high_fields)
         record = lc.bracket(lower.certificate, upper.certificate, lower.method, upper.method)
         ct.validate_bracket(record, lower.certificate, upper.certificate, lower.method, upper.method)
-        assert record["status"] == "bracket" and 0.0 <= record["gap"] <= 1e-11 and record["domain_claim"] == "box_stated"
+        assert record["status"] == "bracket" and 0.0 <= record["gap"] <= 1e-9 and record["domain_claim"] == "box_stated"
         paths = [lc.write_outcome(tmp_path, low, lower), lc.write_outcome(tmp_path, high, upper),
                  lc.write_bracket(tmp_path, low, high, record)]
         assert [path.name for path in paths] == [
@@ -1482,11 +1541,11 @@ def test_method_report_is_written_in_the_frozen_schema_and_gates_need_it(tmp_pat
     estimate_path = lc.write_outcome(tmp_path, stored("vm_dead_gravity_shear_layer", ct.LOWER_ID)[2], stopped)
     with pytest.raises(lc.Refusal) as error:
         lc.read_gate_certificate(estimate_path)
-    assert error.value.code == "certificate_not_gate_admissible"
+    assert error.value.code == "certificate_not_certified"
     entry = [e for e in ct.NEGATIVE if e["id"] == "wrong_load_normalisation"][0]
     assert estimate(*ct.apply_negative(entry)[:4], "value_mismatch").method is None
     with pytest.raises(lc.Refusal) as error:
-        lc.write_outcome(tmp_path, result, lc.final_check(problem, arrays, result, fields))
+        lc.write_outcome(tmp_path, result, passes_final(*stored("vm_plate_shear", ct.CONTROL_ID)))
     assert error.value.code == "no_certificate"
 
 
@@ -1559,8 +1618,11 @@ def test_interior_field_of_a_repair_is_recorded():
 def rebound(certificate, method, **changes):
     """A certificate with changed numbers and a method report bound to it again: test tooling for bracket statuses."""
     changed = dict(certificate, **changes)
-    checks = changed["checks"]
-    changed["floor"] = max(T["FLOOR_MIN_REL"], checks["kappa_eq"] * checks["omega_eq"]) * abs(changed["value_certified"])
+    checks = changed["checks"] = dict(changed["checks"])
+    if changed["bound"] == "lower":                 # rho_defect states the move in units of the certified value (19.6.3)
+        share = max(1.0, abs(changed["value_candidate"] / changed["value_certified"]))
+        checks["rho_defect"] = max(checks["move_bound"] * share, checks["load_defect"])
+    changed["floor"] = max(T["FLOOR_MIN_REL"], checks["kappa_eq"] * checks["omega_eq"], checks["rho_defect"]) * abs(changed["value_certified"])
     return changed, dict(method, certificate_sha256=ct.certificate_hash(changed), problem_sha256=changed["problem_sha256"],
                          result_sha256=changed["result_sha256"], query_id=changed["query_id"])
 
@@ -1594,7 +1656,8 @@ def test_bracket_statuses_and_refusals():
     refused("method_report_missing", (lower, None), good_high)
     refused("method_report_missing", good_low, (upper, None))
     refused("method_certificate_hash", good_low, (upper, lower_method))
-    refused("method_certificate_hash", (dict(lower, value_certified=0.5), lower_method), good_high)
+    refused("method_certificate_hash", (dict(lower, value_candidate=0.5), lower_method), good_high)
+    refused("floor", (dict(lower, value_certified=0.5), lower_method), good_high)
     good = lc.bracket(lower, upper, lower_method, upper_method)
     for bad_low, bad_high, code in (((lower, None), good_high, "method_report_missing"),
                                     (good_low, (upper, lower_method), "method_certificate_hash")):
@@ -1605,14 +1668,14 @@ def test_bracket_statuses_and_refusals():
     own["result_sha256"] = ct.document_hash(own, low_fields, "result_sha256")
     demo = lc.check(problem, arrays, own, low_fields)
     assert demo.certified and demo.certificate["checker"]["name"] == ct.PROCEDURE_DEMO_CHECKER
-    refused("bracket_not_gate_admissible", (demo.certificate, demo.method), good_high)
+    refused("checker_reserved", (demo.certificate, demo.method), good_high)
     for committed in ("vm_plate_shear", "vm_uniaxial_tension"):
         stem = ct.record_stem(committed, ct.LOWER_ID)
         fixture = ct.load_document(DATA / f"{stem}.certificate.json")[0]
         fixture_method = ct.load_document(DATA / f"{stem}.certificate.method.json")[0]
         ct.validate_method_report(fixture_method, fixture)
         assert lc.method_failures(fixture, fixture_method) == [], "the committed reports are valid by both readers"
-        refused("bracket_not_gate_admissible", (fixture, fixture_method), good_high)
+        refused("checker_reserved", (fixture, fixture_method), good_high)
 
     zero = "halfspace_by_zero_extension"
     low_wide, high_wide = rebound(lower, lower_method, domain_claim=zero), rebound(upper, upper_method, domain_claim=zero)
@@ -1824,7 +1887,7 @@ def test_fixed_components_query_is_a_ray_with_its_fixed_values():
     doc, fields = make_result("vm_plate_shear", problem, arrays, "upper", 1.0, made, ct.JUMP_ID)
     high = certified(problem, arrays, doc, fields)
     upper = high.certificate
-    assert lower["value_certified"] == pytest.approx(1.0, rel=1e-11) and upper["value_certified"] == pytest.approx(1.0, rel=1e-11)
+    assert 1.0 - 1e-9 <= lower["value_certified"] < 1.0 and upper["value_certified"] == pytest.approx(1.0, rel=1e-11)
     assert upper["checks"]["work_reference"] == pytest.approx(1.0)
     ct.validate_bracket(lc.bracket(lower, upper, low.method, high.method, "fixed_components"), lower, upper, low.method, high.method)
 
@@ -1838,11 +1901,15 @@ def test_support_query_gives_a_point_and_a_half_space():
             item.pop("t1")
     base, arrays = ct.build_case_problem(case, 0)
     problem = variant(base, arrays, {"id": "q", "form": "support", "restrained": [], "direction": [[1.0, 0, 0, 0, 0, 0]]})
-    n_e = len(arrays["tets"])
-    doc, fields = lower_result("vm_plate_shear", problem, arrays, 0.0, np.zeros((n_e, 4, 6)))
+    guess = np.zeros((len(arrays["tets"]), 4, 6))
+    # A value of 0 is no candidate: a floor relative to it means nothing (19.6.1).
+    estimate(problem, arrays, *lower_result("vm_plate_shear", problem, arrays, 0.0, guess), "no_candidate")
+    guess[..., 3] = 1.0
+    value, sigma = admissible_stress(problem, arrays, None, guess)
+    doc, fields = lower_result("vm_plate_shear", problem, arrays, value, sigma)
     low = certified(problem, arrays, doc, fields)
     lower = low.certificate
-    assert lower["value_certified"] == 0.0 and lower["floor"] == 0.0 and lower["checks"]["repair_mu"] == 0.0
+    assert 0.1 < value < 1.0 and lower["value_certified"] == pytest.approx(value) and lower["checks"]["repair_mu"] == 0.0
     velocity = np.zeros_like(arrays["nodes"])
     velocity[:, 0] = arrays["nodes"][:, 1]
     footing = np.array([[1.0, 0, 0, 0, 0, 0]])
@@ -1854,7 +1921,7 @@ def test_support_query_gives_a_point_and_a_half_space():
     assert upper["value_certified"] == pytest.approx(1.0, rel=1e-12) and upper["checks"]["work_reference"] is None
     record = lc.bracket(lower, upper, low.method, high.method, "support")
     ct.validate_bracket(record, lower, upper, low.method, high.method)
-    assert record["status"] == "bracket" and record["gap"] is None
+    assert record["status"] == "bracket" and record["gap"] == pytest.approx((1.0 - value) / (0.5 * (1.0 + value)))
     # A plate velocity other than d is not this query's field.
     made = {"velocity": 2.0 * velocity, "footing_velocity": 2.0 * footing}
     doc, fields = make_result("vm_plate_shear", problem, arrays, "upper", 2.0, made, ct.CONTROL_ID)
@@ -2005,7 +2072,7 @@ def test_apex_face_rows_are_the_arguments_the_contract_names():
     ("unsorted", "apex_zero_invalid"), ("duplicate", "apex_zero_invalid"), ("kind", "apex_zero_invalid"),
     ("index", "apex_zero_invalid"), ("empty", "apex_zero_invalid"), ("dtype", "apex_zero_invalid"),
     ("dual_alone", "apex_zero_invalid"), ("dual_shape", "apex_zero_invalid"), ("dual_tail", "apex_zero_invalid"),
-    ("no_field", "apex_zero_invalid"),
+    ("no_field", "result_arrays_without_solution"),
 ])
 def test_declared_face_is_validated(change, code):
     """19.2.1 item 1: encoding, order, uniqueness, the dual's form, and no face without a field."""
@@ -2078,14 +2145,15 @@ def test_face_rows_and_not_only_the_exclusion_stop_a_hidden_violation(monkeypatc
         checks = mutant.certificate["checks"]
         assert checks["projection_move"] == 0.0 and checks["rho_flow"] <= T["TOL_CONE_MARGIN"]
         assert checks["rho_jump_cone"] <= T["TOL_CONE_MARGIN"], "outside Z every condition holds"
-        assert 1e-4 < checks["rho_apex"] < 1e-2, "only the size of the Z arguments shows the violation"
+        assert 1e-5 < checks["rho_apex"] < 1e-2, "only the size of the Z arguments shows the violation"
     with monkeypatch.context() as patch:
         patch.setattr(lc, "apex_zero_entries", lambda model, result, arrays: None)
         assert not lc.check(*full).certified, "the mutant that ignores Z cannot certify the full face"
 
 
-def test_face_dissipation_is_charged_never_credited():
-    """19.2.1 item 8: Z terms enter D as max(0, pi); the other terms by the formulas, untested."""
+def test_dissipation_is_never_credited_on_the_face_or_off_it():
+    """19.2.1 item 8 as amendment 6 replaces it: psi >= 0 of 19.6.2 for every condition, Z included, so a face changes no
+    value and an opening of the wrong sign takes nothing off it."""
     problem, arrays, result, fields = apex_fixture("apex_zero_full_face")
     model = lc.Model(problem, arrays)
     query = lc.Query(model, problem["queries"][0])
@@ -2094,14 +2162,11 @@ def test_face_dissipation_is_charged_never_credited():
     field = fields["element_velocity"].copy()
     f, b = divmod(entries[0][1], 6)
     e1, f1 = model.int_minus[f]
-    field[e1, model.int_local_minus[f]] += 1e-3 * model.normal[e1, f1]      # opens the facet: o < 0 on the e- side
+    field[e1, model.int_local_minus[f]] += 1e-3 * model.normal[e1, f1]      # the owners overlap: o < 0 on the facet
     x = faced.pack(field, fields["footing_velocity"])
     with_z, without = lc.UpperState(model, faced, query, x), lc.UpperState(model, plain, query, x)
-    alpha, k = model.alpha[model.int_minus[:, 0]], model.k[model.int_minus[:, 0]]
-    density = k[:, None] * without.opening / (3.0 * alpha[:, None])
-    weight = model.area[model.int_minus[:, 0], model.int_minus[:, 1]][:, None] / 6.0
-    credit = float(np.sum(weight * np.maximum(0.0, -density) * faced.z_jump))
-    assert credit > 0.0 and with_z.dissipation == pytest.approx(without.dissipation + credit, rel=1e-12)
+    assert without.opening[f].min() < -9e-4 and with_z.dissipation == without.dissipation
+    assert with_z.value > with_z.plain_value + 1e-4, "the plain formula credits the overlap"
     assert with_z.rho_apex > 0.0 and without.rho_apex is None
 
 
@@ -2151,6 +2216,7 @@ def test_z_forced_is_a_diagnostic_and_never_a_gate():
     fixed = copy.deepcopy(problem)
     for item in fixed["boundary_sets"]:
         item["kind"] = "fixed"
+    fixed["regions"][0]["b1"] = [1.0, 0.0, 0.0]                      # the query needs a reference load
     zero = dict(arrays, t0=np.zeros_like(arrays["t0"]), t1=np.zeros_like(arrays["t1"]))
     model = lc.Model(fixed, zero)
     query = lc.Query(model, fixed["queries"][0])
@@ -2279,7 +2345,7 @@ def test_deflation_route_proves_a_looser_bound_on_the_kept_rows(monkeypatch):
     assert deflated.method["rows_skipped"] == direct.method["rows_skipped"] > 0
     assert deflated.certificate["checks"]["kappa_eq"] >= direct.certificate["checks"]["kappa_eq"]
     assert deflated.report["kappa_estimate"] == pytest.approx(direct.report["kappa_estimate"], rel=1e-6)
-    assert deflated.certificate["value_certified"] == pytest.approx(direct.certificate["value_certified"], rel=1e-12)
+    assert deflated.certificate["value_certified"] == pytest.approx(direct.certificate["value_certified"], rel=1e-9)
 
 
 def test_rank_estimate_takes_one_eigenvalue_and_never_refuses(monkeypatch):
@@ -2303,7 +2369,7 @@ def test_rank_estimate_takes_one_eigenvalue_and_never_refuses(monkeypatch):
     assert deflated["kappa_estimate"] == pytest.approx(direct["kappa_estimate"], rel=1e-6)
 
     def starved(*args, **kwargs):
-        if "sigma" not in kwargs and kwargs.get("which") == "LA" and kwargs.get("v0") is not None:
+        if "sigma" not in kwargs and kwargs.get("maxiter") == lc.ESTIMATE_ITERATIONS:
             raise MemoryError("the estimate's basis does not fit")
         return real(*args, **kwargs)
     monkeypatch.setattr(lc.spla, "eigsh", starved)
@@ -2452,8 +2518,8 @@ def test_no_matrix_is_factorised_twice_and_one_factor_is_held_at_a_time(monkeypa
 
 def test_failed_first_estimate_is_raised_only_by_the_search_that_needs_it(monkeypatch):
     """0.2.0: the estimate is taken before the dependent rows are proved, and used after. When it fails, a refusal of the
-    dependent-row stage is still the one reported; otherwise the failure is a capacity refusal, as in a search that
-    factorises for itself."""
+    dependent-row stage is still the one reported; otherwise the failure is a refusal at the kappa bound, as in a search
+    that factorises for itself: of kind conditioning, because no budget was exceeded (amendment 6, item J)."""
     real = lc.spla.eigsh
 
     def stalled(*args, **kwargs):
@@ -2465,5 +2531,5 @@ def test_failed_first_estimate_is_raised_only_by_the_search_that_needs_it(monkey
     near = lc.Conditioning(*near_dependent_block(1e-7), dense_entries_max=0)
     assert near.refusal == plain.refusal and near.refusal["stage"] == "dependent_rows"
     exact = lc.Conditioning(*near_dependent_block(0.0), dense_entries_max=0)
-    assert exact.kappa is None and exact.refusal["kind"] == "capacity" and exact.refusal["stage"] == "kappa_bound"
+    assert exact.kappa is None and exact.refusal["kind"] == "conditioning" and exact.refusal["stage"] == "kappa_bound"
     assert "ArpackNoConvergence" in exact.refusal["detail"]
