@@ -29,7 +29,7 @@
 //   aem fix <bid> <ux> <uy> <rz>
 //   aem interface <bi> <bj> <p0x> <p0y> <p1x> <p1y> <nSprings> -E <E> -G <G>
 //                  [-concrete <ft> <fc> <epsC0> <epsCu> <tau0> <mu> <resShear> <epsSep> <tSoftEps>]
-//                  [-gf <Gf>] [-gfII <GfII>] [-wSep <wSep>] [-minStiff v]
+//                  [-gf <Gf>] [-gfII <GfII>] [-principal] [-wSep <wSep>] [-minStiff v]
 //                  [-shearLocking] [-gridShear] [-keepRebarOnSep]
 //                  [-rebar <rx> <ry> <area> <ax> <ay> <Es> <Gs> <fy> <fu> <hardening> <epsU> <wShear> <soften>] ...
 //   aem criticalTimeStep
@@ -42,6 +42,7 @@
 #include "LadrunoAEMPattern3D.h"
 
 #include <Domain.h>
+#include <LadrunoThreads.h>
 #include <LoadPattern.h>
 #include <LoadPatternIter.h>
 #include <OPS_Globals.h>
@@ -363,7 +364,7 @@ int cmdInterface(LadrunoAEMPattern* h)
     int nSprings = 0;
     if (!readInts(2, pair) || !readDoubles(4, pts) || !readInt(nSprings)) {
         return fail("interface <bi> <bj> <p0x> <p0y> <p1x> <p1y> <nSprings> -E <E> -G <G> "
-                    "[-concrete ...] [-gf Gf] [-gfII GfII] [-wSep wSep] [-minStiff v] "
+                    "[-concrete ...] [-gf Gf] [-gfII GfII] [-principal] [-wSep wSep] [-minStiff v] "
                     "[-shearLocking] [-gridShear] [-keepRebarOnSep] [-rebar ...]");
     }
 
@@ -373,6 +374,7 @@ int cmdInterface(LadrunoAEMPattern* h)
     bool haveConcrete = false;
     bool haveGf = false;
     bool haveGfII = false;
+    bool havePrincipal = false;
     bool shearLocking = false;
     bool gridShear = false;
     bool cutRebarOnSep = true;
@@ -416,6 +418,9 @@ int cmdInterface(LadrunoAEMPattern* h)
                 return fail("interface -gfII requires a finite positive value");
             }
             haveGfII = true;
+        } else if (opt == "-principal") {
+            havePrincipal = true;
+            mat.principal = true;
         } else if (opt == "-wSep") {
             if (!readDoubles(1, &mat.w_sep) || !std::isfinite(mat.w_sep) || !(mat.w_sep > 0.0)) {
                 return fail("interface -wSep requires finite wSep > 0");
@@ -468,6 +473,24 @@ int cmdInterface(LadrunoAEMPattern* h)
     }
     if (haveGfII && (!haveConcrete || !haveGf)) {
         return fail("interface -- -gfII requires both -concrete and -gf");
+    }
+    if (havePrincipal) {
+        if (ladruno_parallelBuild()) {
+            return fail("interface -- -principal is refused in OpenSeesSP / OpenSeesMP: "
+                        "a block on a partition boundary would miss faces");
+        }
+        if (!haveConcrete || !haveGf) {
+            return fail("interface -- -principal requires both -concrete and -gf");
+        }
+        if (!(mat.tau0 > 0.0)) {
+            return fail("interface -- -principal requires tau0 > 0");
+        }
+        if (!(mat.G > 0.0)) {
+            return fail("interface -- -principal requires G > 0");
+        }
+        if (mat.tau0 < mat.mu * mat.ft) {
+            return fail("interface -- -principal requires tau0 >= mu * ft");
+        }
     }
     if (haveConcrete) {
         std::string concreteReason;
@@ -662,12 +685,13 @@ int cmdInterface3D(LadrunoAEMPattern3D* h)
     if (!readInts(2, pair) || !readDoubles(11, geom) || !readInts(2, grid)) {
         return fail("interface(3D) <bi> <bj> <fcx> <fcy> <fcz> <nx> <ny> <nz> "
                     "<t1x> <t1y> <t1z> <w1> <w2> <n1> <n2> -E <E> -G <G> "
-                    "[-concrete ...] [-gf Gf] [-gfII GfII] [-wSep wSep] [-gfTensile ft Gf sepJump] "
+                    "[-concrete ...] [-gf Gf] [-gfII GfII] [-principal] [-wSep wSep] [-gfTensile ft Gf sepJump] "
                     "[-gridShear] [-keepRebarOnSep] [-rebar ...]");
     }
 
     LadrunoAEMKernel3D::MatrixMat3D mat;
     bool haveE = false, haveG = false, haveConcrete = false, haveGf = false, haveGfII = false;
+    bool havePrincipal = false;
     bool haveGfTensile = false;
     double gfVal = 0.0;
     double gfIIVal = 0.0;
@@ -709,6 +733,9 @@ int cmdInterface3D(LadrunoAEMPattern3D* h)
             if (!readDoubles(1, &gfIIVal) || !std::isfinite(gfIIVal) || !(gfIIVal > 0.0))
                 return fail("interface(3D) -gfII requires a finite positive value");
             haveGfII = true;
+        } else if (opt == "-principal") {
+            havePrincipal = true;
+            mat.principal = true;
         } else if (opt == "-wSep") {
             if (!readDoubles(1, &mat.w_sep) || !std::isfinite(mat.w_sep) || !(mat.w_sep > 0.0))
                 return fail("interface(3D) -wSep requires finite wSep > 0");
@@ -756,6 +783,27 @@ int cmdInterface3D(LadrunoAEMPattern3D* h)
     }
     if (haveGfII && (!haveConcrete || !haveGf)) {
         return fail("interface(3D) -- -gfII requires both -concrete and -gf");
+    }
+    if (havePrincipal) {
+        if (ladruno_parallelBuild()) {
+            return fail("interface(3D) -- -principal is refused in OpenSeesSP / OpenSeesMP: "
+                        "a block on a partition boundary would miss faces");
+        }
+        if (haveGfTensile) {
+            return fail("interface(3D) -- -principal cannot be combined with -gfTensile");
+        }
+        if (!haveConcrete || !haveGf) {
+            return fail("interface(3D) -- -principal requires both -concrete and -gf");
+        }
+        if (!(mat.tau0 > 0.0)) {
+            return fail("interface(3D) -- -principal requires tau0 > 0");
+        }
+        if (!(mat.G > 0.0)) {
+            return fail("interface(3D) -- -principal requires G > 0");
+        }
+        if (mat.tau0 < mat.mu * mat.ft) {
+            return fail("interface(3D) -- -principal requires tau0 >= mu * ft");
+        }
     }
     if (haveConcrete) {
         std::string concreteReason;

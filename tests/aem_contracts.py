@@ -54,12 +54,13 @@ NUM_REBAR_MAT_PARAMS = 8
 # Contact properties per block: [E, G, mu, rebound_n]
 NUM_CONTACT_PROPS = 4
 # Interface FLAGS bits: bit 0 = shearLocking (1), bit 1 = cutRebarOnSep (2),
-# bit 2 = gridShear (4), bit 3 = GF_II (8)
+# bit 2 = gridShear (4), bit 3 = GF_II (8), bit 4 = principal (16)
 IFACE_FLAG_SHEAR_LOCKING = np.uint32(1 << 0)
 IFACE_FLAG_CUT_REBAR_ON_SEP = np.uint32(1 << 1)
 IFACE_FLAG_GRID_SHEAR = np.uint32(1 << 2)
 IFACE_FLAG_GF_II = np.uint32(1 << 3)
-ALLOWED_IFACE_FLAGS_MASK = np.uint32(0xF)
+IFACE_FLAG_PRINCIPAL = np.uint32(1 << 4)
+ALLOWED_IFACE_FLAGS_MASK = np.uint32(0x1F)
 
 
 def _a(obj, name: str):
@@ -398,7 +399,7 @@ def _validate_c1_interfaces(I: h5py.Group, ndm: int, nb: int, ni: int, err) -> N
         fl = arrays.get("FLAGS")
         if fl is not None and fl.size > 0:
             if np.any((fl & ~ALLOWED_IFACE_FLAGS_MASK) != 0):
-                err("C1-IFACE: INTERFACES/FLAGS has bits outside 0..3 set")
+                err("C1-IFACE: INTERFACES/FLAGS has bits outside 0..4 set")
             both_mask = IFACE_FLAG_SHEAR_LOCKING | IFACE_FLAG_GRID_SHEAR
             if np.any((fl & both_mask) == both_mask):
                 err("C1-IFACE: INTERFACES/FLAGS cannot set both shearLocking (bit 0) and gridShear (bit 2)")
@@ -420,6 +421,20 @@ def _validate_c1_interfaces(I: h5py.Group, ndm: int, nb: int, ni: int, err) -> N
                     flagged_vals = gf2[gf_ii_flagged]
                     if not np.all(np.isfinite(flagged_vals)) or np.any(flagged_vals <= 0.0):
                         err("C1-IFACE: INTERFACES/GF_II flagged values must be finite and > 0")
+
+            principal_flagged = (fl & IFACE_FLAG_PRINCIPAL) != 0
+            if bool(np.any(principal_flagged)):
+                if mk is not None and mk.shape[0] == fl.shape[0] and np.any(mk[principal_flagged] != 1):
+                    err("C1-IFACE: INTERFACES/FLAGS bit 4 (-principal) requires concrete interface (MAT_KIND == 1)")
+                if mp is not None and mp.ndim == 2 and mp.shape[0] == fl.shape[0]:
+                    if mp.shape[1] < 14 or np.any(mp[principal_flagged, 12] <= 0.0):
+                        err("C1-IFACE: INTERFACES/FLAGS bit 4 (-principal) requires Gf (col 12) > 0")
+                    if np.any(mp[principal_flagged, 6] <= 0.0):
+                        err("C1-IFACE: INTERFACES/FLAGS bit 4 (-principal) requires tau0 (col 6) > 0")
+                    if np.any(mp[principal_flagged, 1] <= 0.0):
+                        err("C1-IFACE: INTERFACES/FLAGS bit 4 (-principal) requires G (col 1) > 0")
+                    if np.any(mp[principal_flagged, 6] < mp[principal_flagged, 7] * mp[principal_flagged, 2]):
+                        err("C1-IFACE: INTERFACES/FLAGS bit 4 (-principal) requires tau0 >= mu * ft")
     elif has_gf_ii:
         err("C1-IFACE: INTERFACES/GF_II present but no interface sets GF_II flag (bit 3)")
 
@@ -553,6 +568,7 @@ def write_valid_aem_model(
     unit_system: str | None = "N_m_s",
     gf: float = 500.0,
     gf_ii: float | None = None,
+    principal: bool = False,
     w_sep: float = 0.0,
 ) -> None:
     """Write a canonical, conformant Contract 1 ``<stem>.aem.h5`` file (reconciled int32 IDs)."""
@@ -605,6 +621,8 @@ def write_valid_aem_model(
         flags = np.full(ni, 2, dtype="<u4")  # bit 1 = cutRebarOnSep
         if gf_ii is not None:
             flags |= IFACE_FLAG_GF_II
+        if principal:
+            flags |= IFACE_FLAG_PRINCIPAL
     else:
         block_pairs = np.zeros((0, 2), dtype="<i4")
         face_segments = np.zeros((0, 4), dtype="<f8")

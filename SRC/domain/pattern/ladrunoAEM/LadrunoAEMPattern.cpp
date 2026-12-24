@@ -25,6 +25,7 @@
 
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
+#include <LadrunoThreads.h>
 #include <OPS_Globals.h>
 #include <OPS_Stream.h>
 #include <classTags.h>
@@ -260,6 +261,13 @@ LadrunoAEMPattern::loadModelFile(const std::string& path)
         const BlockProxy2D& b2 = stagedBlocks[static_cast<size_t>(is.bj)];
         const double T = std::min(b1.thickness, b2.thickness);
 
+        if (is.mat.principal && ladruno_parallelBuild()) {
+            opserr << "ERROR aem model -- interface " << ifaceIdx
+                   << ": -principal is refused in OpenSeesSP / OpenSeesMP: "
+                      "a block on a partition boundary would miss faces\n";
+            return -1;
+        }
+
         Interface2DData iface = makeInterface2D(
             is.bi, is.bj, b1.centroid0, b2.centroid0, is.p0, is.p1, T, is.nSprings, is.mat,
             is.shearLocking, is.cutRebarOnSep, is.gridShear);
@@ -272,7 +280,7 @@ LadrunoAEMPattern::loadModelFile(const std::string& path)
                 std::string guardReason;
                 if (!LadrunoAEM::checkP4aSnapBackGuard(
                         iface.L, is.mat.E, Gs, is.mat.ft, is.mat.tau0, is.mat.Gf, is.mat.GfII, &lMax, &guardReason,
-                        is.shearLocking, shearCf)) {
+                        is.shearLocking, shearCf, is.mat.principal, is.mat.mu)) {
                     opserr << "ERROR aem model -- interface " << ifaceIdx
                            << " (blocks " << is.bi << "-" << is.bj << "): "
                            << guardReason.c_str() << "\n";
@@ -325,7 +333,12 @@ LadrunoAEMPattern::loadModelFile(const std::string& path)
     contactReady_ = false;
 
     ifaces_ = std::move(stagedIfaces);
+    hasPrincipal_ = false;
+    notedPrincipalGfII_ = false;
+    notedPrincipalTau0_ = false;
+    notedPrincipalNoUsable_ = false;
     for (const Interface2DData& iface : ifaces_) {
+        if (iface.mat.principal) hasPrincipal_ = true;
         const uint64_t pkey = packPairKey(iface.bi, iface.bj);
         bondedCounts_[pkey] += 1;
         bondedPairs_.insert(pkey);
@@ -524,7 +537,7 @@ LadrunoAEMPattern::addInterface(int bi,
             std::string guardReason;
             if (!LadrunoAEM::checkP4aSnapBackGuard(
                     iface.L, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax, &guardReason,
-                    shearLocking, shearCf)) {
+                    shearLocking, shearCf, mat.principal, mat.mu)) {
                 opserr << "WARNING LadrunoAEMPattern::addInterface -- "
                        << guardReason.c_str() << "\n";
                 return -1;
@@ -558,6 +571,7 @@ LadrunoAEMPattern::addInterface(int bi,
     }
 
     ifaces_.push_back(iface);
+    if (mat.principal) hasPrincipal_ = true;
     const uint64_t pkey = packPairKey(bi, bj);
     bondedCounts_[pkey] += 1;
     bondedPairs_.insert(pkey);
@@ -753,6 +767,13 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
     }
 
     const double tStart = currentTime_;
+    if (hasPrincipal_) {
+        emitPrincipalNotesOnce();
+    }
+    std::vector<double> blockStressSum;
+    if (hasPrincipal_) {
+        blockStressSum.assign(static_cast<size_t>(4 * nb), 0.0);
+    }
 
     // Open Contract 2 stage on first analyze when output is configured, and emit initial state (step 0)
     if (writer_ && writer_->isConfigured() && !writer_->stageOpen()) {
@@ -783,6 +804,9 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
         fIntPrev_ = fInt_;
         fConPrev_ = fCon_;
         std::fill(fInt_.begin(), fInt_.end(), 0.0);
+        if (hasPrincipal_) {
+            std::fill(blockStressSum.begin(), blockStressSum.end(), 0.0);
+        }
         for (Interface2DData& ifc : ifaces_) {
             if (ifc.separated) continue;
             double fe[6];
@@ -810,6 +834,15 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
                     }
                 }
             }
+            if (hasPrincipal_) {
+                LadrunoAEMKernel2D::addBlockStress2D<true>(
+                    ifc,
+                    q_[static_cast<size_t>(3 * ifc.bi + 2)],
+                    q_[static_cast<size_t>(3 * ifc.bj + 2)],
+                    corotational_,
+                    &blockStressSum[static_cast<size_t>(4 * ifc.bi)],
+                    &blockStressSum[static_cast<size_t>(4 * ifc.bj)]);
+            }
         }
 
         // 3. Open-universe rigid-block & ground contact
@@ -817,6 +850,10 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
             blocks_, q_.data(), vHalf_.data(), dt, bondedPairs_, fCon_.data(), true, blockActive_.data());
         lastContacts_ = nCon;
         if (nCon > peakContacts_) peakContacts_ = nCon;
+
+        if (hasPrincipal_) {
+            updatePrincipalSigma2(blockStressSum);
+        }
 
         // 4. Energy balance accumulation (trapezoidal work on free DOFs) + velocity update
         for (int i = 0; i < ndof; ++i) {
@@ -946,9 +983,19 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime, bo
     std::fill(a_.begin(), a_.end(), 0.0);
 
     double fScale = fExtMax;
+    if (hasPrincipal_) {
+        emitPrincipalNotesOnce();
+    }
+    std::vector<double> blockStressSum;
+    if (hasPrincipal_) {
+        blockStressSum.assign(static_cast<size_t>(4 * nb), 0.0);
+    }
 
     auto evalForces = [&](bool doCommit) -> double {
         std::fill(fInt_.begin(), fInt_.end(), 0.0);
+        if (hasPrincipal_) {
+            std::fill(blockStressSum.begin(), blockStressSum.end(), 0.0);
+        }
         for (Interface2DData& ifc : ifaces_) {
             if (ifc.separated) continue;
             double fe[6];
@@ -964,6 +1011,15 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime, bo
             for (int k = 0; k < 3; ++k) {
                 fInt_[static_cast<size_t>(3 * ifc.bi + k)] += fe[k];
                 fInt_[static_cast<size_t>(3 * ifc.bj + k)] += fe[3 + k];
+            }
+            if (hasPrincipal_) {
+                LadrunoAEMKernel2D::addBlockStress2D<true>(
+                    ifc,
+                    q_[static_cast<size_t>(3 * ifc.bi + 2)],
+                    q_[static_cast<size_t>(3 * ifc.bj + 2)],
+                    corotational_,
+                    &blockStressSum[static_cast<size_t>(4 * ifc.bi)],
+                    &blockStressSum[static_cast<size_t>(4 * ifc.bj)]);
             }
             if (doCommit) {
                 if (commitInterface(ifc)) {
@@ -983,6 +1039,9 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime, bo
         }
         contact_.computeForces(
             blocks_, q_.data(), v_.data(), dt, bondedPairs_, fCon_.data(), doCommit, blockActive_.data());
+        if (hasPrincipal_) {
+            updatePrincipalSigma2(blockStressSum);
+        }
 
         // Unit-independent scale fallback when gravity / external force is zero.
         if (!(fScale > 0.0)) {
@@ -1114,6 +1173,116 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime, bo
         return -1;
     }
     return convergedSteps;
+}
+
+void
+LadrunoAEMPattern::emitPrincipalNotesOnce()
+{
+    if (notedPrincipalGfII_ && notedPrincipalTau0_) return;
+    int nGfII = 0;
+    int nTau0 = 0;
+    for (const Interface2DData& ifc : ifaces_) {
+        if (!ifc.mat.principal) continue;
+        const double effGfII = (ifc.mat.GfII > 0.0) ? ifc.mat.GfII : ifc.mat.Gf;
+        if (!notedPrincipalGfII_ && effGfII <= ifc.mat.Gf * (1.0 + 1.0e-12)) {
+            ++nGfII;
+        }
+        if (!notedPrincipalTau0_ &&
+            ifc.mat.tau0 < std::sqrt(1.0 + ifc.mat.mu * ifc.mat.mu) * ifc.mat.ft) {
+            ++nTau0;
+        }
+    }
+    if (!notedPrincipalGfII_) {
+        if (nGfII > 0) {
+            opserr << "NOTE LadrunoAEMPattern (-principal): " << nGfII
+                   << " face(s) have G_fII <= G_f (default); aligned blocks can slide early "
+                      "without a higher -gfII\n";
+        }
+        notedPrincipalGfII_ = true;
+    }
+    if (!notedPrincipalTau0_) {
+        if (nTau0 > 0) {
+            opserr << "NOTE LadrunoAEMPattern (-principal): " << nTau0
+                   << " face(s) have tau0 < sqrt(1 + mu^2) * ft; shear criterion may govern "
+                      "before principal tension reaches ft\n";
+        }
+        notedPrincipalTau0_ = true;
+    }
+}
+
+void
+LadrunoAEMPattern::updatePrincipalSigma2(const std::vector<double>& blockStressSum)
+{
+    const size_t nb = blocks_.size();
+    if (nb == 0 || blockStressSum.size() < 4 * nb) return;
+
+    std::vector<double> stress(4 * nb, 0.0);
+    std::vector<uint8_t> heldMask(nb, 0);
+    for (size_t b = 0; b < nb; ++b) {
+        const double vol = blocks_[b].area * blocks_[b].thickness;
+        if (vol > 0.0) {
+            const double invV = 1.0 / vol;
+            for (int k = 0; k < 4; ++k) {
+                stress[4 * b + static_cast<size_t>(k)] =
+                    blockStressSum[4 * b + static_cast<size_t>(k)] * invV;
+            }
+        }
+        uint8_t h = 0;
+        if (fixedDofs_[3 * b + 0] != 0) h |= 1U;
+        if (fixedDofs_[3 * b + 1] != 0) h |= 2U;
+        if (fCon_[3 * b + 0] != 0.0 || fCon_[3 * b + 1] != 0.0 || fCon_[3 * b + 2] != 0.0) {
+            h |= 3U;
+        }
+        heldMask[b] = h;
+    }
+
+    auto usable2D = [](uint8_t h, const double t0[2]) -> bool {
+        double p2 = 0.0;
+        if ((h & 1U) != 0U) p2 += t0[0] * t0[0];
+        if ((h & 2U) != 0U) p2 += t0[1] * t0[1];
+        return !(p2 > 1.0e-12);
+    };
+
+    int nNoUsableWhole = 0;
+    for (Interface2DData& ifc : ifaces_) {
+        if (!ifc.mat.principal || ifc.separated) continue;
+        const size_t bi = static_cast<size_t>(ifc.bi);
+        const size_t bj = static_cast<size_t>(ifc.bj);
+        const double* t0 = ifc.t0;
+
+        double sumS2 = 0.0;
+        int cnt = 0;
+        if (usable2D(heldMask[bi], t0)) {
+            const double* S = &stress[4 * bi];
+            sumS2 += t0[0] * (S[0] * t0[0] + S[1] * t0[1]) +
+                     t0[1] * (S[2] * t0[0] + S[3] * t0[1]);
+            ++cnt;
+        }
+        if (usable2D(heldMask[bj], t0)) {
+            const double* S = &stress[4 * bj];
+            sumS2 += t0[0] * (S[0] * t0[0] + S[1] * t0[1]) +
+                     t0[1] * (S[2] * t0[0] + S[3] * t0[1]);
+            ++cnt;
+        }
+        ifc.sigma2 = (cnt > 0) ? (sumS2 / static_cast<double>(cnt)) : 0.0;
+
+        if (cnt == 0 && !notedPrincipalNoUsable_) {
+            bool whole = true;
+            for (const auto& sp : ifc.springs) {
+                if (sp.state.cracked || sp.state.cut) {
+                    whole = false;
+                    break;
+                }
+            }
+            if (whole) ++nNoUsableWhole;
+        }
+    }
+
+    if (!notedPrincipalNoUsable_ && nNoUsableWhole > 0) {
+        opserr << "NOTE LadrunoAEMPattern (-principal): " << nNoUsableWhole
+               << " whole face(s) have no usable neighbour block; sigma2 is set to 0 on those faces\n";
+        notedPrincipalNoUsable_ = true;
+    }
 }
 
 int

@@ -132,6 +132,15 @@ def test_valid_2d_contract1_with_rebars(tmp_path):
         assert mp[0, 13] == pytest.approx(2.0e-3)
 
 
+def test_valid_contract1_principal_flag(tmp_path):
+    p = tmp_path / "model_principal.aem.h5"
+    ac.write_valid_aem_model(p, ndm=2, include_rebars=False, gf=150.0, principal=True)
+    assert ac.validate_aem_model(str(p)) == []
+    with h5py.File(p, "r") as f:
+        fl = f["INTERFACES/FLAGS"][...]
+        assert int(fl[0]) & int(ac.IFACE_FLAG_PRINCIPAL) == int(ac.IFACE_FLAG_PRINCIPAL)
+
+
 def test_valid_2d_contract1_legacy_12col_mat_params(tmp_path):
     """Legacy 12-column MAT_PARAMS files remain valid (Gf=0, w_sep=0 defaults)."""
     p = tmp_path / "model_12col.aem.h5"
@@ -409,8 +418,33 @@ C1_CASES = {
     "FLAGS bit 3 set without GF_II": (
         _replace("INTERFACES/FLAGS", np.array([8], dtype="<u4")), {}, "C1-IFACE"
     ),
-    "FLAGS bit 4 set": (
-        _replace("INTERFACES/FLAGS", np.array([16], dtype="<u4")), {}, "C1-IFACE"
+    "FLAGS bit 5 set": (
+        _replace("INTERFACES/FLAGS", np.array([32], dtype="<u4")), {}, "C1-IFACE"
+    ),
+    "FLAGS bit 4 (-principal) on elastic interface": (
+        _replace("INTERFACES/MAT_KIND", np.array([0], dtype="<i4")),
+        {"principal": True},
+        "C1-IFACE",
+    ),
+    "FLAGS bit 4 (-principal) with Gf == 0": (
+        _replace("INTERFACES/FLAGS", np.array([18], dtype="<u4")),
+        {"gf": 0.0},
+        "C1-IFACE",
+    ),
+    "FLAGS bit 4 (-principal) with tau0 == 0": (
+        _mut_first("INTERFACES/MAT_PARAMS", 0.0, col=6),
+        {"principal": True},
+        "C1-IFACE",
+    ),
+    "FLAGS bit 4 (-principal) with G == 0": (
+        _mut_first("INTERFACES/MAT_PARAMS", 0.0, col=1),
+        {"principal": True},
+        "C1-IFACE",
+    ),
+    "FLAGS bit 4 (-principal) with tau0 < mu * ft": (
+        _mut_first("INTERFACES/MAT_PARAMS", 1.0e6, col=6),
+        {"principal": True},
+        "C1-IFACE",
     ),
     "GF_II dataset without FLAGS bit 3": (
         _replace("INTERFACES/GF_II", np.array([600.0], dtype="<f8")), {}, "C1-IFACE"
