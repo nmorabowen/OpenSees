@@ -415,6 +415,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::vector<std::string> outGridVels;    // gridvelForce: these gridvels, in this order
   bool                    outContact = false;   // contactCounts / Impulse / Work
   bool                    outLateWarned = false;   // a row / gridvel added after the stage opened
+  bool                    heldFrictionSaid = false;   // WP-319 (A4.5): the friction warning of this epoch
 
   bool                    aborted;         // a commit refusal aborted the run (W17); `mpm reset` clears it
 
@@ -618,7 +619,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    stepAdmission(double t, double h, unsigned drv, std::string &err);   // R4, R7, R8, per step
   double stepMassCutoff(unsigned drv) const;       // the node cutoff the driver's step uses
   void   reportSeeding(int before, int shape, const double *geom, int ppc, int body) const;   // R6
-  void   warnSettings(unsigned drv);               // the controls drv ignores; R9, contact
+  void   warnSettings(unsigned drv);               // the controls drv ignores
   void   warnOnce(const std::string &key, const std::string &text);
   std::set<std::string> warnedOnce;                // the warnings given in this epoch
  public:

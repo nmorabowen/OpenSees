@@ -106,7 +106,7 @@ A value equal to the default is not a setting.
 | `rayleigh` alphaM ⁶ | refuses | refuses | refuses | honours | warns | honours | warns |
 | `rayleigh` betaK ⁶ | refuses | refuses | refuses | honours | warns | refuses | warns |
 | `wall` | honours | honours | refuses | refuses | refuses | refuses | refuses |
-| `contact` ² | warns | warns | refuses | refuses | refuses | refuses | refuses |
+| `contact` ² | honours | honours | refuses | refuses | refuses | refuses | refuses |
 | `antiLocking fbar` | honours | honours | refuses | honours ³ | honours ³ | honours | honours |
 | `pforce` | refuses | refuses | refuses | honours | honours | honours | honours |
 | `emptyNodes` ≠ renormalize, `cut` ≠ 2 4 | warns | warns | warns | honours | honours | honours | honours |
@@ -124,7 +124,8 @@ A value equal to the default is not a setting.
 | `pattern UniformExcitation`, `MultipleSupport` | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
 
 ¹ These also depend on where the material is: next list.
-² Honoured, with a warning once per epoch: see "Multi-body contact in mode F".
+² It has limits that no message reports: see "Multi-body contact in mode F". The run warns once per
+epoch only where a `fix` face takes the friction away.
 ³ On single-phase bodies with no plate.
 ⁴ On single-phase bodies: a two-phase particle takes no initial stress, in route S or implicit.
 ⁵ With `start`, `track`, `translate` or `profile` the box is accepted, and warned about once.
@@ -582,7 +583,7 @@ restores the default, with no message.
 | `mpm particleData antiLocking` | per particle, the last accepted step's path: 0, 1 averaged, 2 fallback |
 | `mpm debug affineCheck <A: ndm²> <b: ndm>` | L1 hook: the affine field A x + b on every support node; returns [max rel change, max \|Δε̂\|, averaged, fallback, refused] |
 | `mpm debug tangentCheck <scale> <eps> -antiLocking off` | the 232f tangent check with the F-bar suppressed on the same elements (L2) |
-| `mpm debug packVersion 1\|2\|3\|4\|5\|6\|7\|8\|9\|10` | the restart layout of the next database save only (test hook). 10 is the current one. A host that needs more than was asked writes the current layout with a WARNING: mode F or a contact row needs 6 (WP-301), the matrix-free solver 7 (WP-303), `mpm opening closed` 9 (WP-320); with a seam row a version below 8 is refused (WP-232n) |
+| `mpm debug packVersion 1\|2\|3\|4\|5\|6\|7\|8\|9\|10\|11` | the restart layout of the next database save only (test hook). 11 is the current one. A host that needs more than was asked writes the current layout with a WARNING: mode F or a contact row needs 6 (WP-301), the matrix-free solver 7 (WP-303), `mpm opening closed` 9 (WP-320); with a seam row a version below 8 is refused (WP-232n) |
 | `mpm debug failDump <path> [<k>] \| off` | on every mode-A attempt that fails before commit, append the k particles with the largest residual at their support nodes: time, attempt, id, x, residual, trial stress, tangent norm / initial, apex flag (< 1e-2), path, det ΔF_c / det ΔF |
 
 **When to use it.** Plasticity with isochoric or nearly isochoric flow (J2, Tresca, Drucker–Prager
@@ -879,9 +880,9 @@ mpm contact 1 2 -mu 0.3
 - **What it does.** Every body named in a row gets its own velocity field on the grid (a
   multi-velocity grid, Bardenhagen, Brackbill & Sulsky 2000). Every other body shares the
   common field, which is today's single field. Where two joined fields meet at a node, the
-  normal comes from the larger mass gradient, without the components a `fix` holds at that node
-  (K4″: on a symmetry plane the normal is the plane's own, not the half model's edge). If they
-  approach **and** their particle extents
+  normal is the line between the closest points of the two bodies' particles around the node,
+  without the components a `fix` holds there. It does not depend on where the surface sits in the
+  cell or on the density ratio. If they approach **and** their particle extents
   along the normal meet (the gap test, K5′: the farthest particle edge of one body reaches the
   nearest of the other, at the step start), their normal relative velocity is removed and
   friction acts once per step. Without the gap test a pair engaged up to 1.5–3 h before the
@@ -889,12 +890,42 @@ mpm contact 1 2 -mu 0.3
   gives the same bits, and grid conditions (fix, wall, gridvel) still win at that node. Local
   damping acts on each field's net force after contact. A no-penetration pass also runs in the
   second projection.
-- **It gives wrong slides in ordinary cases (#1330).** At a body's own leading corner the normal turns
-  against the motion, and the body can stop there. Only one configuration has been verified against a
-  closed form: a contact surface parallel to the grid and exactly on a grid line, the `gimp` basis,
-  and a slider no denser than what it slides on (slide / closed form 1.001). Raised by h/2, with a
-  block twice as dense, on `bspline2`, or on an oblique surface it fails. `mpm analyze` says so once
-  per epoch.
+- **Limits.**
+  - *Piles, and any body in a hole or a corner (#1480).* **A pile that fills its hole can stick without
+    any friction**, round or square, in a full or in a quarter model: full piles of 1 cell radius fell at
+    0.02 to 1.00 of the free fall. A block that slides along a wall and a floor at once makes 0.005 to
+    0.35 of its way, and a pile does not reach the bottom of a blind hole. No clearance is known to be
+    safe: with 0.3 cell full round piles fell at 0.00 to 1.00, with 1 cell at 0.10 to 1.00. Thin piles,
+    fine particles and bspline3 need the most. A quarter model can hide it: a pile that fell freely there
+    gave 0.02 as a full model. **Let the pile fall with μ 0 first, in the model, basis and particle size
+    you will use, and do not read a side resistance from a pile that sticks there.** No tally shows it.
+  - *Running into a concave corner.* The normal treats each body as convex within the node's support. A
+    groove narrower than about two cells is filled, and so is the corner between a floor and a wall: a
+    block that slides into it at 1 m/s runs up a slope that is not there, by up to 0.11 m at its edge.
+    Refining the grid does not cure it.
+  - *Friction next to a fixed face (#1475).* Keep a body of at least 1 cell (gimp, linear), 1.5 cells
+    (bspline2) or 2 cells (bspline3) between the contact surface and a parallel face held by `fix`. In a
+    thinner one the `fix` takes the normal force and its friction is missing: on a slab of half a cell
+    over a roller face, μ 0.3, a third to a half of the friction acts, and a block slides 1.6 times **too
+    far**. Without friction no thickness is needed. On a face with every component fixed the thin body
+    does not slide at all. The run says once per epoch that friction is lost (`WARNING mpm contact --
+    friction is not carried …`). Bodies that only pass such a face, 0.2 to 0.9 cell away (by basis), set
+    it off too, and a real loss after that is silent until `mpm reset`.
+  - *Particle shape.* At a contact face use square or cubic particles, or longer across it than along it.
+    Longer along it by more than 1.4 to 1, they brake a body that slides past the edge of its neighbour,
+    without friction: at 2 to 1 it fell at 0.06 of the free fall (ISSUE_ASPECT).
+  - *Particle size.* Particles may get finer towards the contact, layer behind layer. Keep the sizes that
+    meet there within 3 to 1, or a ledge of one fine column is taken for a flat face where a component is
+    held: in a slot one cell wide a sheet fell through it, without a message (ISSUE_LEDGE). Where two
+    components are held, do not mix sizes along the face by more than 2 to 1. Fine particles make a free
+    edge count more: a sheet lost 7 % of its fall where the edge leaned 0.024 cell into its way.
+  - *Overlaps.* An overlap of more than about two cells is no longer pushed apart. The contact is then
+    too soft or the step too long. `nFallbackCum` does not tell you: it also grows, step by step, at a
+    pair node in a concave corner where nothing overlaps. Look at the particles.
+  - *Compression.* Particle half-lengths do not follow the deformation, so a strongly compressed
+    surface closes its gap a little early.
+  - *Rolling.* A rolling body is too slow on a coarse grid: by 38 to 48 % at 4 cells per radius, 7 to
+    23 % at 8 and at most 4 % at 16. Use at least 16 cells per radius for 5 %.
 - **Off is today's code.** With no row the step is the existing serial or threaded step, bit for
   bit. With rows, `ladrunoThreads` gives the same bits at every thread count, as WP-253 does.
 - **Refused at a step** (the step changes nothing; the line names the node and the step index):
@@ -906,21 +937,30 @@ mpm contact 1 2 -mu 0.3
   - route S (a two-phase body, a plate, pfix or a traction);
   - a row whose body has no particle.
 
-  A mode-F restart keeps the rows and the tallies (pack v6, WP-301); the dumps of the last step are
-  not kept.
-- **Reading it.** `mpm debug contact` returns 16 numbers: the rows, the last attempt (accepted,
+  A mode-F restart keeps the rows and the tallies (pack v6, WP-301; the last six since v11, WP-319: an
+  older pack restores those as zeros and says once that its run had another contact normal); the dumps
+  of the last step are not kept.
+- **Reading it.** `mpm debug contact` returns 22 numbers: the rows, the last attempt (accepted,
   pair nodes, approaching, sticking, zero-normal and refused nodes, then the normal and tangential
   impulse and the energy removed), and the epoch's accepted steps and cumulative impulses and
   energy, then the second-projection corrections and the nodes the gap test held open (approaching,
-  gap > 0). Two of these are easy to misread. The impulses are sums of the nodal magnitudes over
-  every pair, not resultants. The energy removed is taken from the trial velocities, after the
-  internal forces acted, so it is **not** the energy lost to friction: two bodies at rest, pressed
-  together, add about dt² f² / (2 m_r) per node and step. That part falls with dt. In one arrested
-  block it read 774.6 J where gravity had done at most 19.0 J of work. `rows` lists [A B μ]. `record on` keeps the last attempt's per-node dumps for
-  `nodes` (the pair nodes) and `grid` (every active field node). Classic Tcl returns them at full
+  gap > 0), then the net work the contact took out of the two bodies by friction and impact (last
+  attempt and cumulative, `Ed`, `EdCum`), the nodes whose normal came from a fallback (by gradients,
+  by centroids), the cumulative count of all node-steps without a hull normal (`nFallbackCum`), and
+  the nodes on a face held by `fix` that need no contact normal (`nHeldFlat`). Use `EdCum`, not
+  `WCum`, for an energy balance: `WCum` is computed from the trial velocity and grows with the time
+  step even for a block at rest. `Ed` can be slightly negative during an impact, and the error of the
+  time integration itself is not in it. Why `WCum` grows: it is taken from the trial velocities, after
+  the internal forces acted, so two bodies at rest, pressed together, add about dt² f² / (2 m_r) per
+  node and step. In one arrested block it read 774.6 J where gravity had done at most 19.0 J of work.
+  The impulses are sums of the nodal magnitudes over every pair, not resultants. `rows` lists
+  [A B μ]. `record on` keeps the last attempt's per-node dumps for
+    `nodes` (the pair nodes) and `grid` (every active field node). Classic Tcl returns them at full
   precision.
-- **Mutation gate (C10).** Family MPM has three contact mutants: NOAPPROACH (no approach test),
-  NORMALFLIP (the normal flipped) and NOFRICTION (no friction).
+- **Mutation gate (C10).** Family MPM has six contact mutants: NOAPPROACH (no approach test),
+  NORMALFLIP (the normal flipped), NOFRICTION (no friction), OLDNORMAL (the older normal and gap),
+  NOFALLBACK (no normal for overlapping hulls) and HELDNOISE (the older rule at the nodes of a fixed
+  face).
 
 ## The FE–MPM seam in mode A (WP-232n)
 
@@ -1014,6 +1054,7 @@ mpm seam pile -remove
   and the cases that never test a position increment under SCALE.
 - Known: the 20%-compression self-weight column misses its frozen 0.03 (0.072, as in the oracle;
   uGIMP cell crossing) — a strict xfail per interface A4.
-- Known, open: contact slides (#1330, above); a DruckerPrager column collapse gains volume, because
+- Known, open: piles and bodies in a corner stick in contact (#1480) and a thin body on a `fix` face
+  loses its friction (#1475), both above; a DruckerPrager column collapse gains volume, because
   plastic volume made in tension is never recovered (#1339); a B-spline body at rest on a `fix` face
   keeps a residual kinetic energy that `gimp` and `linear` do not show (#1340).

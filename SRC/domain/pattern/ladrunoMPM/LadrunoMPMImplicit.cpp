@@ -1882,11 +1882,13 @@ void getParticles(Unpacker &u, ladruno_mpm::Particles &P)
 // element tag, K, s, lambda, t_conv, g_conv), the seam tag counter and the N-K4 refusal count. A
 // pack below 8 restores with no rows; rows need 8. WP-320 (#1339): 9, + the
 // `mpm opening` switch and, when it is on, one gap per particle; an older pack restores with the
-// switch off and no gap. WP-318: 10, + `mpm tangent` (1 full, 0 reduced), the last number of the
-// pack. A pack below 10 restores mode A as `reduced`, the matrix it ran with, with a WARNING; mode F
-// and `kinematics small`, which never use the setting, as the default. Each block is read in the
-// order of its version: 7, the seam rows, the opening, the tangent.
-const int MPM_PACK_VERSION = 10;
+// switch off and no gap. WP-318: 10, + `mpm tangent` (1 full, 0 reduced). A pack below 10 restores
+// mode A as `reduced`, the matrix it ran with, with a WARNING; mode F and `kinematics small`, which
+// never use the setting, as the default. WP-319 (A3.9, A4.5): 11, + the contact tallies 16 to 21, in
+// index order. A pack below 11 restores them as zeros and, if it brings a contact row, says once that
+// the run goes on with another contact normal than the one that wrote it. Each block is read in the
+// order of its version: 7, the seam rows, the opening, the tangent, the tallies.
+const int MPM_PACK_VERSION = 11;
 
 namespace {
 bool packVersionKnown(int v) { return v >= 1 && v <= MPM_PACK_VERSION; }
@@ -1902,7 +1904,7 @@ void packVersionRefused(int v)
 int
 LadrunoMPMPattern::setPackVersion(int v)
 {
-  if (!packVersionKnown(v)) {                       // WP-249: + 1; WP-301: + 5; WP-303: + 6; WP-318: + 7
+  if (!packVersionKnown(v)) {
     packVersionRefused(v);
     return -1;
   }
@@ -1937,7 +1939,7 @@ LadrunoMPMPattern::packState(Vector &out)
   // WP-320 (section 7): the gaps exist only from version 9 on; checked first, so that the reason is named
   if (ver < 9 && eng.par.opening) {
     opserr << "WARNING mpm restart pack -- version " << ver << " was requested, but `mpm opening closed`"
-              " needs version " << MPM_PACK_VERSION << " (the gaps): writing version "
+              " needs version 9 (the gaps): writing version "
            << MPM_PACK_VERSION << "\n";
     ver = MPM_PACK_VERSION;
   }
@@ -2057,7 +2059,7 @@ LadrunoMPMPattern::packState(Vector &out)
     for (const auto &row : eng.contact) {
       k.put(row.first.first); k.put(row.first.second); k.put(row.second);
     }
-    // indices 1-15, in contactQuery's order (LadrunoMPMCore.h)
+    // indices 1-15, in contactQuery's order (LadrunoMPMCore.h); 16-21 end the pack (version 11)
     const ladruno_mpm::Engine::ContactTally &c = eng.ctLast;
     k.put(c.accepted);
     k.put((double)c.nPair); k.put((double)c.nApproach); k.put((double)c.nStick);
@@ -2116,7 +2118,13 @@ LadrunoMPMPattern::packState(Vector &out)
     if (eng.par.opening)
       for (int p = 0; p < eng.P.size(); p++) k.put(this->particleOpening(p));
   }
-  if (ver >= 10) k.put(tangentFull ? 1 : 0);        // WP-318 (section 6): the end of the pack
+  if (ver >= 10) k.put(tangentFull ? 1 : 0);        // WP-318 (section 6)
+  if (ver >= 11) {                                  // WP-319 (A3.9, A4.5): 16-21 of `mpm debug contact`, the end of the pack
+    const ladruno_mpm::Engine::ContactTally &c = eng.ctLast;
+    k.put(c.Ed); k.put(eng.ctEdCum);
+    k.put((double)c.nFbGradient); k.put((double)c.nFbCentroid); k.put((double)eng.ctFallbackCum);
+    k.put((double)c.nHeldFlat);
+  }
   out.resize((int)k.d.size());
   for (int i = 0; i < (int)k.d.size(); i++) out(i) = k.d[i];
   return 0;
@@ -2131,7 +2139,7 @@ LadrunoMPMPattern::peekPack(const Vector &in) const
 {
   if (in.Size() < 30) return -1;
   const int ver = (int)in(0);
-  if (!packVersionKnown(ver)) { packVersionRefused(ver); return -1; }   // WP-303: + 6; WP-318: + 7
+  if (!packVersionKnown(ver)) { packVersionRefused(ver); return -1; }
   if (ver < 6 && (int)in(29) == (int)MODE_EXPLICIT) {        // WP-301 (D3)
     opserr << "ERROR mpm restart pack -- version " << ver << " names mode F (explicit), but no build"
               " before version 6 could write a mode-F pack: refused as corrupt\n";
@@ -2147,7 +2155,7 @@ LadrunoMPMPattern::unpackState(const Vector &in)
   const int ver = (int)u.get();
   // WP-232j (J13): 2 restores as off. WP-249 (#1103 item 2): 1 (ladruno-v20261116) restores with
   // no body force -- its layout is version 2's without it (elements: hdr(8) 0 reads as ndm)
-  if (!packVersionKnown(ver)) { packVersionRefused(ver); return -1; }   // WP-303: + 6; WP-318: + 7
+  if (!packVersionKnown(ver)) { packVersionRefused(ver); return -1; }
   int ndm = (int)u.get();
   double x0[3], h;
   int n[3];
@@ -2290,10 +2298,12 @@ LadrunoMPMPattern::unpackState(const Vector &in)
   eng.contact.clear();
   eng.contactResetTallies();
   eng.contactRecord = false;
+  heldFrictionSaid = false;                        // WP-319 (A4.5): a restored run says it once again
   eng.alFlag.clear();
   eng.alAveraged = eng.alFallback = 0;
+  int nc = 0;                                      // the pack's contact rows
   if (ver >= 6) {
-    const int nc = (int)u.get();
+    nc = (int)u.get();
     if (nc < 0) return -1;
     // WP-301 round 5: read into a local map, moved in only when every row is valid
     std::map<std::pair<int, int>, double> rows;
@@ -2448,15 +2458,29 @@ LadrunoMPMPattern::unpackState(const Vector &in)
                                            " active grid nodes may differ";
       if (eng.par.smallKin == 0)
         opserr << "WARNING mpm restart pack -- version " << ver << " carries no tangent setting (pack"
-                  " version " << MPM_PACK_VERSION << ", WP-318): mode A restores with"
-                  " 'mpm tangent reduced', the matrix it ran with"
+                  " version 10, WP-318): mode A restores with 'mpm tangent reduced', the matrix it"
+                  " ran with"
                << (equal ? "" : "; ") << cut.c_str() << "\n";
       else if (!equal)
-        opserr << "WARNING mpm restart pack -- version " << ver << " is older than version "
-               << MPM_PACK_VERSION << " (WP-318): " << cut.c_str() << "\n";
+        opserr << "WARNING mpm restart pack -- version " << ver << " is older than version 10"
+                  " (WP-318): " << cut.c_str() << "\n";
     }
   }
+  // WP-319 (A3.9, A4.5): a pack below 11 leaves the zeros of contactResetTallies above
+  if (ver >= 11) {
+    ladruno_mpm::Engine::ContactTally &c = eng.ctLast;
+    c.Ed = u.get(); eng.ctEdCum = u.get();
+    c.nFbGradient = (long)u.get(); c.nFbCentroid = (long)u.get();
+    eng.ctFallbackCum = (long long)u.get();
+    c.nHeldFlat = (long)u.get();                   // A4.5
+    if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_R_NOTALLY) eng.contactResetTallies();   // G1m (ii)
+  }
   if (u.bad) return -1;
+  if (ver < 11 && nc > 0)                          // A4.5: another contact law from here on
+    opserr << "WARNING mpm restart pack -- version " << ver << " is older than 11 and carries " << nc
+           << " contact row(s): the run goes on with the closest-point contact normal (WP-319), not"
+              " with the normal of the run that wrote the pack; the contact tallies 16 to 21 start"
+              " at 0\n";
   for (int f = 0; f < 6; f++) if (plateTag[f] != 0) liveTags.insert(plateTag[f]);
   // review item 3: a pack older than 4 has no stage record; relinkElements refuses it if the
   // restored particle materials are soil (they are reachable only after the relink)

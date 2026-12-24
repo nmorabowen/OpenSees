@@ -24,7 +24,8 @@ from ladruno_mpm_admission_harness import (  # noqa: E402
 pytestmark = pytest.mark.zone_a
 
 FE = 100
-CURRENT = 10                                             # the pack version this build writes
+CURRENT = 11                                             # the pack version this build writes
+TANGENT = 10                                             # the first one with `mpm tangent`
 
 
 @pytest.fixture
@@ -103,13 +104,15 @@ def test_one_pack_carries_the_rows_the_gaps_and_the_tangent(ops, tangent, tmp_pa
 
 
 @pytest.mark.parametrize("ask,seam,opening,written", [
-    (7, False, False, 7), (8, False, False, 8), (9, False, False, 9), (CURRENT, False, False, CURRENT),
+    (7, False, False, 7), (8, False, False, 8), (9, False, False, 9), (10, False, False, 10),
+    (CURRENT, False, False, CURRENT),
     (8, True, False, 8), (9, True, False, 9), (9, False, True, 9), (9, True, True, 9),
+    (10, True, True, 10),
     (7, False, True, CURRENT), (8, True, True, CURRENT)])
 def test_every_older_pack_restores(ops, ask, seam, opening, written, tmp_path):
-    """The layouts are 7 + the tie rows (8) + the gaps (9) + the tangent (10). A version that cannot hold
-    what the host has is not written: the current one is, with a WARNING. Below 10 mode A restores with
-    `reduced`, and says so."""
+    """The layouts are 7 + the tie rows (8) + the gaps (9) + the tangent (10) + the contact tallies (11).
+    A version that cannot hold what the host has is not written: the current one is, with a WARNING. Below 10
+    mode A restores with `reduced`, and says so."""
     db = str(tmp_path / "db")
     _pulled(ops, seam=seam, opening=opening, tangent="reduced")
     dt = STEP["quasiStatic"][1]
@@ -125,14 +128,14 @@ def test_every_older_pack_restores(ops, ask, seam, opening, written, tmp_path):
     err, text = _restored(ops, db, 1)
     assert err is None, text
     said = _named(text, "carries no tangent setting", "WARNING")
-    assert len(said) == int(written < CURRENT), text
+    assert len(said) == int(written < TANGENT), text
     assert all("version %d carries" % written in s for s in said), text
     _analysis(ops, "quasiStatic")
     ops.mpm("analyze", 1, dt)
     assert _all(ops, seam) == end
 
 
-@pytest.mark.parametrize("ask", [7, 8, 9, CURRENT])
+@pytest.mark.parametrize("ask", [7, 8, 9, 10, CURRENT])
 def test_an_older_explicit_pack_brings_no_warning_about_the_tangent(ops, ask, tmp_path):
     """The explicit step has no matrix: the restore must not set `reduced`, which `mpm analyze` would then
     warn about as a setting that the user never gave."""

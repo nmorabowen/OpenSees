@@ -228,6 +228,20 @@ FAMILIES = {
         # Measured 2026-12-05, esmeralda job 12516, engine 2b845a566 with the mutants built from
         # that tree, C0 56 tests (baseline 56/56): NOAPPROACH 16/56 = 0.286, NORMALFLIP 28/56 =
         # 0.500, NOFRICTION 24/56 = 0.429; the survivors are C0's oracle-only self-checks.
+        # Re-measured 2026-12-23 for WP-319 (Amendment 3's cases: C0 has 92 tests, 48 of them on the
+        # engine), mutants of 28606e7d3 (MSVC), baseline 92/92: NORMALFLIP 48/92 = 0.522, every engine
+        # test, so must_kill names them; NOFRICTION 44/92 = 0.478, the mu 0 deck's 4 survive;
+        # NOAPPROACH 32/92 = 0.348, 16 engine tests survive (the edge, face and fixdamp decks, and the
+        # pair-node dump of the three block decks and of the anisotropic one: none of these seven has a
+        # flag-1 node). The other survivors of each are the 44 oracle-only tests.
+        # Re-measured 2026-12-23 for Amendment 4 (the case c0_heldflat_2d_gimp and the 22nd tally: C0
+        # has 99 tests, 52 of them on the engine), mutants of 77aa3cc3b (MSVC), baseline 99/99:
+        # NORMALFLIP 52/99 = 0.525, NOFRICTION 48/99 = 0.485, NOAPPROACH 36/99 = 0.364. Each gains the
+        # new case's 4 engine tests and loses none. The floors of the last two go up with the scores.
+        # Re-measured 2026-12-24 for Amendment 5 (two cases with particles of different size: C0 has 115
+        # tests, 60 of them on the engine), mutants of bec17ecc0 (MSVC), baseline 115/115: NORMALFLIP
+        # 60/115 = 0.522, NOFRICTION 56/115 = 0.487, NOAPPROACH 44/115 = 0.383. Each gains the two cases'
+        # 8 engine tests and loses none; NOAPPROACH's floor goes up with its score.
         # ZERO and SCALE do not select the contact files, so their recorded scores are untouched.
         # WP-301 (G1m): three restart mutants, scored on the mode-F restart file's Python shapes
         # (a mutant build has no OpenSees.exe): RSTFRESH restores every particle material with
@@ -238,8 +252,15 @@ FAMILIES = {
         # turns 12/12 of test_g1_python red (pytest run by hand: `mutation_gate.py run
         # --module-dir` finds no tests on Windows, issue #1300, so no whole-file score exists
         # yet). The floor is the lower bound those 12 kills guarantee over the file's 70
-        # collected tests (12/70 = 0.171, every other test counted a survivor): 0.17. Re-measure
-        # the whole-file score once #1300 is fixed and ratchet to just under it.
+        # collected tests (12/70 = 0.171, every other test counted a survivor): 0.17.
+        # Whole-file scores, measured 2026-12-24 for WP-319 (pack 11 has six tallies more), mutants of
+        # bec17ecc0 (MSVC), the module directory on PYTHONPATH instead of --module-dir (#1300),
+        # LADRUNO_TCL_EXE pointing nowhere in both runs, 24 threads; the file has 75 tests, 58 of
+        # them pass in the baseline and the 17 Tcl ones skip: RSTFRESH 35/58 = 0.603, RSTNOTALLY
+        # 18/58 = 0.310, RSTNOROWS 22/58 = 0.379; all 12 of test_g1_python die in each. The floors sit
+        # under the lower of two other countings of the same runs: with an OpenSees.exe the 17 Tcl tests
+        # run the unmutated exe and survive (0.467, 0.240, 0.293), and below 8 threads the t8 arms skip
+        # (0.596, 0.231, 0.308).
         "paths_by_mode": {"IDENT": ["test_ladruno_mpm_twophase_oracle.py",
                                     "test_ladruno_mpm_twophase_fe_identity.py"],
                           "NOAPPROACH": ["test_ladruno_mpm_contact_c0.py"],
@@ -368,7 +389,47 @@ FAMILIES = {
                           "MCUTGLOBAL": ["test_ladruno_mpm_modea_tangent.py"],
                           "MATMID": ["test_ladruno_mpm_modea_tangent.py"],
                           "MATFBAR": ["test_ladruno_mpm_modea_tangent.py"],
-                          "MCUTLOCAL": ["test_ladruno_mpm_modea_tangent.py"]},
+                          "MCUTLOCAL": ["test_ladruno_mpm_modea_tangent.py"],
+                          # WP-319 (N10): OLDNORMAL restores the contact normal and gap before
+                          # Amendment 3 of tests/mpm_contact_interface.md (the larger gradient, box
+                          # extents, d <= 0; #1330), NOFALLBACK gives no normal to a pair node whose
+                          # bodies' hulls touch or overlap. Gate rows: OLDNORMAL turns N1, N2 and N5
+                          # red, NOFALLBACK N12. Measured 2026-12-23 on mutants of 28606e7d3 (MSVC),
+                          # default half of the file (LADRUNO_MPM_GATES unset), baseline 32 passing:
+                          #   OLDNORMAL  19/32 = 0.594. Survivors: the 6 oracle tests; the 2 thread
+                          #     checks (the binary against itself); N9 at rest x2 (the older normal is
+                          #     right under a block at rest); N6 x3 (momentum and finite answers hold
+                          #     for any normal).
+                          #   NOFALLBACK  5/32 = 0.156 (N12 x2, and the 3 restart tests, whose
+                          #     overlapping blocks get no correction). Survivors: the 6 oracle tests, the
+                          #     tallies test, the thread checks, and the 18 decks whose hulls never meet
+                          #     (their fallback count is 0 on the normal build).
+                          # With LADRUNO_MPM_GATES=1 the older rule passes 10 of N1's 48 cases and N5
+                          # "aligned" on gimp (8 of the 10 have a block of half the slab's density), so
+                          # must_kill below names the cases of the default half.
+                          # Re-measured 2026-12-23 for Amendment 4 on mutants of 77aa3cc3b, and
+                          # 2026-12-24 for Amendment 5 on mutants of bec17ecc0: the same 19 and 5 tests
+                          # die of 32.
+                          "OLDNORMAL": ["test_ladruno_mpm_contact_normal.py"],
+                          "NOFALLBACK": ["test_ladruno_mpm_contact_normal.py"],
+                          # WP-319 (N17): HELDNOISE restores Amendment 3's rule at the nodes of a
+                          # `fix` face (no A4.2, never flag 5). Gate rows: it turns N17 a, b, c and
+                          # the quarter pile of f red. Measured 2026-12-23 on the mutant of 805fb9ea9
+                          # (MSVC), default half of the file, baseline 34 passing: 16/34 = 0.471. Five
+                          # kills are motions (a x2, b, c, the pile) and are named in must_kill; eleven
+                          # are the 22nd tally and the friction warning. Survivors: the 8 oracle tests,
+                          # the restart warning x6 (the mutant keeps it), and 4 decks that do not depend
+                          # on the rule (d at 15 degrees, the ledge, the thick slab, the particle that
+                          # leaves the grid). With LADRUNO_MPM_GATES=1 the older rule passes 58 of the
+                          # 88 decks of rows a to g and the file scores 41/131 = 0.313, so the floor
+                          # is for the default half, and must_kill names cases that die in both.
+                          # Re-measured 2026-12-24 for Amendment 5 (graded particles, the count of the
+                          # friction warning; the file grew from 34 to 61 default tests, from 131 to 213
+                          # in all), mutant of bec17ecc0: 38/61 = 0.623. Eight kills are motions, the
+                          # three new ones (i1, i2, j2) in must_kill too; the other thirty are the 22nd
+                          # tally and the friction warning. Of the 23 survivors 13 are oracle tests and 6
+                          # the restart warning. With LADRUNO_MPM_GATES=1 87/210 = 0.414.
+                          "HELDNOISE": ["test_ladruno_mpm_contact_held.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
         # 2026-11-29); the floor stays under it like the others. Every one of them must die.
@@ -448,10 +509,26 @@ FAMILIES = {
                                     "test_ladruno_mpm_modea_tangent::test_t7_cutoff[touch-300-bspline2-",
                                     "test_ladruno_mpm_modea_tangent::test_t7_cutoff[size-1000-",
                                     "test_ladruno_mpm_modea_tangent::test_t16_two_phase_nodes[bspline2-",
-                                    "test_ladruno_mpm_modea_tangent::test_t16_two_phase_nodes[gimp-8000.0]"]},
+                                    "test_ladruno_mpm_modea_tangent::test_t16_two_phase_nodes[gimp-8000.0]"],
+                      # WP-319
+                      "NORMALFLIP": ["test_ladruno_mpm_contact_c0::test_c0_"],
+                      "OLDNORMAL": ["test_ladruno_mpm_contact_normal::test_n1_flat_matrix[0.5-1.0-0.3-gimp]",
+                                    "test_ladruno_mpm_contact_normal::test_n1_flat_matrix[0.0-2.0-0.3-gimp]",
+                                    "test_ladruno_mpm_contact_normal::test_n1_flat_matrix[0.75-2.0-0.3-bspline2]",
+                                    "test_ladruno_mpm_contact_normal::test_n2_",
+                                    "test_ladruno_mpm_contact_normal::test_n5_3d_tilted_short"],
+                      "NOFALLBACK": ["test_ladruno_mpm_contact_normal::test_n12_"],
+                      "HELDNOISE": ["test_ladruno_mpm_contact_held::test_n17a_half_sheet_on_its_symmetry_plane[gimp-1]",
+                                    "test_ladruno_mpm_contact_held::test_n17a_half_sheet_on_its_symmetry_plane[bspline2-2]",
+                                    "test_ladruno_mpm_contact_held::test_n17b_",
+                                    "test_ladruno_mpm_contact_held::test_n17c_thin_slab_on_a_roller_base[gimp-1-0.0]",
+                                    "test_ladruno_mpm_contact_held::test_n17f_quarter_pile[",
+                                    "test_ladruno_mpm_contact_held::test_n17i_graded_half_sheet[i1-gimp]",
+                                    "test_ladruno_mpm_contact_held::test_n17i_graded_half_sheet[i2-bspline2]",
+                                    "test_ladruno_mpm_contact_held::test_n17j_graded_quarter_pile[j2-gimp]"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
-                      "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
-                      "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
+                      "NOAPPROACH": 0.38, "NORMALFLIP": 0.52, "NOFRICTION": 0.48,
+                      "RSTFRESH": 0.46, "RSTNOTALLY": 0.23, "RSTNOROWS": 0.29,   # whole file, see paths_by_mode
                       "RSTNOMF": 0.72,   # WP-303: measured, see paths_by_mode
                       "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
                       "SEAMNOG0": 0.19, "SEAMONESIDE": 0.50,    # WP-232n: measured, see paths_by_mode
@@ -459,7 +536,9 @@ FAMILIES = {
                       "ADMSKIP": 0.37, "ARGDROP": 0.54,        # WP-1435: measured, see paths_by_mode
                       "GAPFORGET": 0.44, "OPENDILATE": 0.12,    # WP-320: measured, see paths_by_mode
                       # WP-318: measured, see paths_by_mode
-                      "MATGEO": 0.52, "MCUTGLOBAL": 0.22, "MATMID": 0.47, "MATFBAR": 0.22, "MCUTLOCAL": 0.10},
+                      "MATGEO": 0.52, "MCUTGLOBAL": 0.22, "MATMID": 0.47, "MATFBAR": 0.22, "MCUTLOCAL": 0.10,
+                      "OLDNORMAL": 0.59, "NOFALLBACK": 0.15,   # WP-319: measured, see paths_by_mode
+                      "HELDNOISE": 0.62},   # WP-319 (N17): measured, see paths_by_mode
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

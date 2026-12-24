@@ -98,6 +98,10 @@ static_assert(ladruno_mpm::MUT_MCUTGLOBAL == LADRUNO_MUT_MCUTGLOBAL, "MPM mutati
 static_assert(ladruno_mpm::MUT_MATMID == LADRUNO_MUT_MATMID, "MPM mutation code MATMID drifted");
 static_assert(ladruno_mpm::MUT_MATFBAR == LADRUNO_MUT_MATFBAR, "MPM mutation code MATFBAR drifted");
 static_assert(ladruno_mpm::MUT_MCUTLOCAL == LADRUNO_MUT_MCUTLOCAL, "MPM mutation code MCUTLOCAL drifted");
+// WP-319: the contact normal's mutants
+static_assert(ladruno_mpm::MUT_C_OLDNORMAL == LADRUNO_MUT_OLDNORMAL, "MPM mutation code OLDNORMAL drifted");
+static_assert(ladruno_mpm::MUT_C_NOFALLBACK == LADRUNO_MUT_NOFALLBACK, "MPM mutation code NOFALLBACK drifted");
+static_assert(ladruno_mpm::MUT_C_HELDNOISE == LADRUNO_MUT_HELDNOISE, "MPM mutation code HELDNOISE drifted");
 
 // ---------------------------------------------------------------------------
 //  The material seam: one owned NDMaterial copy per particle
@@ -1619,6 +1623,19 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
         rc = -1;
         break;
       } }
+    // WP-319 (A4.5, A5.4): the friction the `fix` takes away, said once per epoch, at the first
+    // step that has a node where friction is lost. Here on the calling thread after an accepted
+    // step; accepted == 1: ctLast can also hold an older, refused attempt.
+    if (!heldFrictionSaid && !eng.contact.empty() && eng.ctLast.accepted == 1 &&
+        eng.ctLast.nHeldFriction > 0) {
+      heldFrictionSaid = true;
+      opserr << "WARNING mpm contact -- friction is not carried at " << (int)eng.ctLast.nHeldFriction
+             << " pair node(s) on a face held by `fix` (step to t = " << t0 + dt << "): the `fix` takes"
+                " the normal force there, and bodies slide too far along a roller face. It helps to"
+                " have a body of at least 1 cell (gimp, linear), 1.5 cells (bspline2) or 2 cells"
+                " (bspline3) between the contact surface and the fixed face. Said once until `mpm"
+                " reset`; `mpm debug contact` counts these nodes (value 21)\n";
+    }
     // ---- 9. the profiler's per-step row --------------------------------------
     OPS_PROFILE_STEP(dom->getCommitTag(), dom->getCurrentTime(), dt, 1);
     // ---- particle output, after Domain::commit: positions and stresses from
@@ -2050,6 +2067,7 @@ LadrunoMPMPattern::reset(void)
   warnedOnce.clear();               // WP-1435: its warnings are per epoch
   eng.presc.clear();                // WP-232k (D18)
   eng.contactResetTallies();        // WP-232m (§7): the rows stay, the tallies are per epoch
+  heldFrictionSaid = false;         // WP-319 (A4.5): once per epoch
   sanisandStage = 0;                // WP-232k (D10): the particles go back to stage 0
   hsWalked.clear();                 // AMEND A1
   piInitApplied = false;            // WP-232l A': the particles go back to their initial p
@@ -2309,6 +2327,15 @@ LadrunoMPMPattern::openOutputStage(std::string &err)
                            "mpm debug contact [7, 8, 11, 12]", 0});
       m.globals.push_back({"contactWork", "Contact work", "W,WCum", "F*L",
                            "mpm debug contact [9, 13]: kinetic energy the contact correction removes", 0});
+      // WP-319 (Amendment 3, A3.9)
+      m.globals.push_back({"contactDissipation", "Contact dissipation", "Ed,EdCum", "F*L",
+                           "mpm debug contact [16, 17]: net work the contact takes out of the two bodies by "
+                           "friction and impact, of the step and cumulative", 0});
+      m.globals.push_back({"contactFallback", "Contact normal fallbacks",
+                           "nFbGradient,nFbCentroid,nFallbackCum", "",
+                           "mpm debug contact [18, 19, 20]: pair nodes whose normal came from the gradients, "
+                           "from the centroids; cumulative node-steps without a hull normal (not a count of "
+                           "overlaps)", 0});
     }
   }
   outLateWarned = false;
@@ -2392,10 +2419,12 @@ LadrunoMPMPattern::writeOutputNow(std::string &err)
     }
     if (outContact) {
       std::vector<double> t;
-      eng.contactQuery(t);                         // the 16 values of `mpm debug contact`
+      eng.contactQuery(t);                         // the 22 values of `mpm debug contact`
       grows.push_back({t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[10], t[14], t[15]});
       grows.push_back({t[7], t[8], t[11], t[12]});
       grows.push_back({t[9], t[13]});
+      grows.push_back({t[16], t[17]});             // WP-319: contactDissipation, contactFallback
+      grows.push_back({t[18], t[19], t[20]});
     }
   }
   if (writer->writeOutput(dom->getCommitTag(), dom->getCurrentTime(), ids, rows, grows, err) < 0) return -1;

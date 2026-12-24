@@ -295,7 +295,7 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
 - **The record** (`LadrunoMPMPattern::sendSelf`). `ID(8)` under the host's dbTag: tag,
   isConstant, payload size, payload dbTag, series class tag and dbTag, 232, and N = the number of
   particle materials that follow (0 in mode A and in every header before WP-301). The payload
-  Vector (pack version 7) under its own dbTag. Mode F, or a matrix-free mode-A host (WP-303), N > 0: an `ID(2N)` of (classTag, dbTag)
+  Vector (pack version 11) under its own dbTag. Mode F, or a matrix-free mode-A host (WP-303), N > 0: an `ID(2N)` of (classTag, dbTag)
   per particle in particle order, under the payload's dbTag (an `ID`, filed apart from the
   Vector), then each material's own `sendSelf` on its dbTag, drawn once and kept (a second save
   reuses it); a particle with no material sends classTag −1. Then the series.
@@ -364,11 +364,16 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
 - **Pack version 9** (both modes; WP-320, #1456) = version 8 + the `mpm opening` switch and, when it is
   on, one gap per particle. A pack below 9 restores with the switch off and no gap. `mpm debug
   packVersion 1…8` under `mpm opening closed` writes the current version with a WARNING.
-- **Pack version 10** (both modes; WP-318, #1454) = version 9 + the `mpm tangent` setting, at the end.
-  A version-8 pack restores its seam rows, a version-9 pack also its gaps. A pack below 10 restores
+- **Pack version 10** (both modes; WP-318, #1454) = version 9 + the `mpm tangent` setting, at the end
+  of it. A version-8 pack restores its seam rows, a version-9 pack also its gaps. A pack below 10 restores
   mode A with `mpm tangent reduced`, the matrix it ran with, and a WARNING that names the setting and,
   when the particle masses differ, says that the active grid nodes may differ (the cut-off compares
   weights since WP-318). Mode F takes the default with no message.
+- **Pack version 11** (both modes; WP-319, #1455) = version 10 + the six tallies of
+  `mpm_contact_interface.md` A3.9 and A4.5 (indices 16 to 21 of `mpm debug contact`), at the end. A pack
+  below 11 restores them as zeros: the cumulative ones then count from the restore. If it brings contact
+  rows (6 and above can), the restore prints one WARNING, because the run that wrote it had another
+  contact normal (A4.5 has the line); without rows it says nothing. `mpm debug packVersion` takes 1 to 11.
 - **Not restored** (both modes): the particle writer (re-issue `mpm output`, D4); the last step's
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the

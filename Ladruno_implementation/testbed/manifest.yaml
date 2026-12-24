@@ -2341,6 +2341,9 @@ features:
       - tests/test_ladruno_mpm_soil_refusal.py         # WP-232k: W17 refusal abort (classic Tcl deck)
       - tests/test_ladruno_mpm_soil_restart.py         # WP-232k: restart pack 4, stage flag re-asserted
       - tests/test_mpm_soil_reference.py               # WP-232k: the FE reference records' own checks
+      - tests/test_ladruno_mpm_contact_normal.py       # WP-319: closest-point contact normal, N1-N16 and the oracle's own checks (long decks: LADRUNO_MPM_GATES=1)
+      - tests/test_ladruno_mpm_contact_held.py         # WP-319: a held component that is the contact normal, N17 (graded particles too), its messages and tallies (long decks: LADRUNO_MPM_GATES=1)
+      - tests/test_ladruno_mpm_contact_limits.py       # WP-319: known limits as strict xfails (thin ledge, long particles; round piles: LADRUNO_MPM_GATES=1)
       - tests/test_ladruno_mpm_wp253_threads.py        # WP-253: mode F at 2/4 threads == 1 thread bit for bit; loop guard; failures; classic Tcl
       - tests/test_mpm_opening_reference.py            # WP-320: the numpy oracle of `mpm opening closed` on itself (O1-O3, O7, O12, mutants)
       - tests/test_ladruno_mpm_opening_off.py          # WP-320: today's law (`off`) on the oracle's paths and the gate decks

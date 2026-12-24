@@ -233,6 +233,10 @@ computed for A; B receives `−Δp`.
 
 ### 4.6 The normal (K4′)
 
+> **Replaced (Amendment 3, WP-319):** the normal is the line between the closest points of the two
+> fields' particle centres (A3.2 to A3.5), not the larger gradient. The text below is the older rule;
+> it survives only as the mutant `OLDNORMAL`.
+
 > **Amended (Amendment 2, K4″):** at a pair node, the components of `G_A` and `G_B` that a
 > `fix` holds at the node are zeroed before the normal below is formed (A2.1).
 
@@ -261,7 +265,8 @@ n_A = n,  n_B = −n
 ### 4.7 The contact correction on the grid update (K3, in impulse form)
 
 > **Amended (Amendment 1, K5′):** the gap `d` of A1.1 is computed after §4.6, and a node that
-> approaches is corrected only if `d ≤ 0` (A1.2); otherwise it is flag 4, gap open.
+> approaches is corrected only if `d ≤ 0` (A1.2); otherwise it is flag 4, gap open. Amendment 3
+> redefines `d` (A3.6) and closes the gap at `d ≤ 1e-12·h`.
 
 At a pair node with a non-zero normal, with `v_A = v1_{A,i}`, `v_B = v1_{B,i}` after §4.4 (undamped,
 conditioned) and `m_A = m_{A,i}`, `m_B = m_{B,i}`:
@@ -419,14 +424,15 @@ contact node sums, `v_rn` near 0). The C++ keeps it everywhere (§8).
 ## 7. `mpm debug contact` (K9) and the C0 dump
 
 ```
-mpm debug contact                 -> 16 doubles (below; index 15 by Amendment 1, A1.6)
+mpm debug contact                 -> 22 doubles (below; 15 by A1.6, 16 to 20 by A3.9, 21 by A4.5)
 mpm debug contact rows            -> [A B μ]* in ascending (A, B)
 mpm debug contact record on|off   -> 0; on: keep the dumps of every step attempt (default off)
 mpm debug contact nodes           -> the pair-node dump of the last attempt (empty when off)
 mpm debug contact grid            -> the field-node dump of the last attempt (empty when off)
 ```
 
-**The 15 values** (the last mode-F step attempt of the epoch, then cumulative; Amendment 1 adds
+**The 15 values** (22 with Amendments 1, 3 and 4: A1.6, A3.9, A4.5)
+(the last mode-F step attempt of the epoch, then cumulative; Amendment 1 adds
 index 15, `nGapOpen`, A1.6):
 
 | # | Name | Definition |
@@ -469,7 +475,7 @@ dW                                          the node's term of W
 ```
 
 `fA < fB` field indices, `bodyA`, `bodyB` their bodies. `flag`: 0 zero normal, 1 not approaching,
-2 sliding (`red < t`), 3 stick. Not computed, hence 0: `v_rn, t, red, dp, dW` for flag 0;
+2 sliding (`red < t`), 3 stick; 4 gap open (A1.2), 5 held-flat (A4.3, written as 0). Not computed, hence 0: `v_rn, t, red, dp, dW` for flag 0;
 `t, red, dp, dW` for flag 1 (which carries `n` and `v_rn`). For flags 0 and 1, `vA1 = vA0`,
 `vB1 = vB0`.
 
@@ -505,7 +511,7 @@ With these two dumps the oracle can diff one grid update per node and per field.
 ## 9. Restart (K10 as ruled on Q5; C9′)
 
 > **Superseded for mode F by WP-301 (2026-12-14).** Mode F saves and restores, and pack version 6
-> carries the rows and the 16 values of `mpm debug contact` (index 0 is the row count; the dumps
+> carries the rows and the values of `mpm debug contact` (16; 22 since Amendment 4) (index 0 is the row count; the dumps
 > are not packed): `tests/mpm_interface.md` §6.9. The first two bullets below are history; C9′
 > (mode A refuses a row at its first `mpm analyze`) and K10 stand.
 
@@ -527,7 +533,7 @@ The `tests/mpm_cases.txt` format (its header, `:1-56`), plus:
 | Key / observable | Meaning |
 |---|---|
 | `contact <A> <B> <μ>` | a row (§2.1) |
-| `expect contact_last eq <16 values>` (Amendment 1) | `mpm debug contact` after the last step |
+| `expect contact_last eq <22 values>` (Amendments 1, 3 and 4) | `mpm debug contact` after the last step |
 | `expect contact_nodes eq nodes tol …`, then `cnode <record>` lines | the pair-node dump of the last step (§7) |
 | `expect contact_grid eq grid tol …`, then `cgrid <record>` lines | the field-node dump of the last step (§7) |
 | `expect contact_refused_node eq <id>` with `refused_step` | the K6 / K6a refusal (§6) |
@@ -568,6 +574,9 @@ restitution below single-field, `W_cum` growing with refinement). 232m-V's numpy
 extent test, rerun by the orchestrator at a/8: a/a_H 1.185, p0/p0_H 0.777, P/P_t 1.032; C4 holds
 (slide ratio 1.0012, stick 3.57e-4 m). K5′ replaces K5: a pair node is corrected only when it
 approaches **and** the two bodies' particle extents along `n` meet or overlap.
+
+> **Amended (Amendment 3):** the entries, the half-extent and the direction of `d` below are replaced
+> by A3.2 and A3.6. A1.2's flags, A1.3 and A1.4 stand.
 
 **A1.1 The gap at a pair node** (new §4.6a, after §4.6's `n`, before §4.7's approach test). At every
 pair node `i` with a non-zero normal:
@@ -646,6 +655,10 @@ has no mirror mass to cancel its x part, so K4′ gives an almost horizontal nor
 `n = (−0.999, −0.041)`. Both fields have `ux` fixed there, so `v_rn ≈ 0`: the node is never
 corrected, and the bodies overlap at the plane by 0.14 h.
 
+> **Amended (Amendment 3):** the test for a held component and `G'` stand. The normal formed from `G'`
+> below is replaced: A3.5 drops the held components from the closest-point vector, and `G'` enters
+> only the fallback (A3.4).
+
 **A2.1 The rule** (new first step of §4.6, after §4.5 and §4.3's folds). At every pair node `i`, for
 every component `a` that the `fix` conditions hold at `i`, set
 
@@ -677,3 +690,581 @@ and form §4.6's normal (`NA`, `NB`, the tie, the zero test) from `G'_A`, `G'_B`
 `n` is the normal formed from `G'`. The record length is unchanged (`13 + 9·nd`).
 
 **A2.3 Floating-point order.** The zeroing assigns `0.0`; nothing else changes in §5.
+
+### Amendment 3 — the closest-point normal (WP-319, 2026-12-23, #1330)
+
+**Why.** K4″ takes the normal from the body with the larger mass gradient. At the leading corner of a
+sliding block that gradient points along the slide, so the node reads as an approaching wall and the
+block stops: 0.007 of the free slide on a flat slab whose top lies half a cell above a grid line. The
+new normal is the line between the closest points of the two bodies' particle centres at the node.
+Measured numbers, and the choices they decided, are in `Ladruno_implementation/319_mpm_contact_normal.md`.
+
+**A3.1 What it replaces.** Everything not listed here keeps its text.
+
+| Kept | Replaced |
+|---|---|
+| §4.1 to §4.5, §4.7's arithmetic, §4.8 to §4.12 | §4.6 (K4′) and A2.1's normal → A3.2 to A3.5 |
+| A1.2's flags, A1.3's reuse of the verdict, A1.4's order | A1.1's extents, entries and `d` → A3.2, A3.6 |
+| Amendment 2's test for "held by `fix` at `i`" and `G'` | the comparison `d ≤ 0` → `d ≤ 1e-12 h` (A3.6), in both projections |
+
+`h` is the cell size. `n` points out of A into B, as before.
+
+**A3.2 The entries.** For field `f` at pair node `i`, `E_f(i)` is every support entry of a particle
+of field `f` **at node `i` itself** with `S_ip > 0`. The entries of ghosts slaved to `i` are **not**
+used, neither for the normal nor for the gap; this replaces the reflected entries of A1.1. `E_f(i)`
+is not empty at a pair node: a particle that reaches a ghost with `S > 0` also reaches its image with
+`S > 0`. There is no other weight threshold. The point of an entry is
+
+```
+z_{e,a} = x_{p,a}^n − X_{i,a},      X_{i,a} = x0_a + ijk_{i,a} · h
+```
+
+**A3.3 The closest points of the two hulls.** Let `D = conv(B) − conv(A)`, the differences of the
+points of the two convex hulls. `y*` is the point of `D` nearest the origin: the shortest vector from
+A's closest point to B's. The search is Gilbert, Johnson and Keerthi's (1988):
+
+```
+lexmin(P)       the smallest point of P comparing component 0, then 1, then 2
+sup(P, y, s)    the point z of P with the largest s·(Σ_a y_a z_a); points with equal products
+                (equal doubles) are tied, and lexmin of the tied points is taken, for A and for B
+
+y ← lexmin(B) − lexmin(A);   W ← [ y ]
+repeat at most 64 times:
+    q ← y·y
+    if not ( q > (1e-12 h)·(1e-12 h) ):  return OVERLAP
+    w ← sup(B, y, −1) − sup(A, y, +1)
+    if w equals a point of W in every component:  return y
+    if q − y·w ≤ 1e-14 · q:              return y
+    (y₁, W₁) ← nearest(W followed by w)
+    if the origin is strictly inside W ∪ w:  return OVERLAP
+    if not ( y₁·y₁ < q ):                return y          no progress left in double precision
+    y ← y₁;   W ← W₁
+return OVERLAP                                             the limit of 64 was reached
+```
+
+`OVERLAP` stands for "touching, overlapping or not decided" and sends the node to A3.4. Do not end
+the loop on an absolute tolerance other than the ones above. The tests are written with `not (… > …)`
+so that a NaN leaves the loop.
+
+`nearest(P)`, `P` a list of `k ≤ nd + 1` points `P_0 … P_{k−1}` in the order they were added, gives
+the point of `conv(P)` nearest the origin and the points that carry it. Try the candidates in this
+order and keep the first one with the strictly smallest `|y|²`:
+
+1. **Vertices** `P_i`, `i` ascending; carried by `[P_i]`.
+2. **Edges** `i < j`, `i` outer, `j` inner: `e = P_j − P_i`, `ee = e·e`; skip unless `ee > 0`;
+   `t = −(P_i·e)/ee`; only if `0 < t < 1`: `y = P_i + t e`, carried by `[P_i, P_j]`.
+3. **Triangles**, 3D only, `i < j < l`: `e1 = P_j − P_i`, `e2 = P_l − P_i`, `m = e1 × e2`; skip unless
+   `m·m > (1e-12·1e-12)·(e1·e1)·(e2·e2)`; `o = −P_i`; `λ1 = ((o × e2)·m)/(m·m)`,
+   `λ2 = ((e1 × o)·m)/(m·m)`; only if `λ1 > 0`, `λ2 > 0` and `1 − λ1 − λ2 > 0`:
+   `y = ((m·P_i)/(m·m)) m`, carried by `[P_i, P_j, P_l]`.
+
+Then, only if `k = nd + 1`, test the full simplex: `E_j = P_j − P_0`, `o = −P_0`,
+`size = sqrt(Π_j E_j·E_j)`.
+
+- 2D, `det(a, b) = a_0 b_1 − a_1 b_0`, `Δ = det(E_1, E_2)`: if `|Δ| > 1e-12·size`,
+  `λ1 = det(o, E_2)/Δ`, `λ2 = det(E_1, o)/Δ`.
+- 3D, `Δ = E_1·(E_2 × E_3)`: if `|Δ| > 1e-12·size`, `λ1 = (o·(E_2 × E_3))/Δ`,
+  `λ2 = (E_1·(o × E_3))/Δ`, `λ3 = (E_1·(E_2 × o))/Δ`.
+
+If every `λ` and `1 − λ1 − λ2 (− λ3)` are `> 0` the origin is strictly inside and the answer is
+`OVERLAP`, whatever the candidates gave. A flat simplex is not tested.
+
+- **Swap and order.** The start and the ties use the points alone, so the answer does not depend on
+  the order of the entries, and swapping A and B gives `−y*`. Both hold bit for bit.
+- **No heap allocation** in the pair loop: `W` has at most 4 points, and `sup` reads the entries
+  through the node-to-entry transpose the gather already built.
+
+**A3.4 The fallback**, when A3.3 returns `OVERLAP` or A3.5 refuses its answer. In this order:
+
+```
+(i)   g_a = G'_{A,i,a}/m_{A,i} − G'_{B,i,a}/m_{B,i}          G': held components zero (A2.1)
+      if h·|g| > 1e-2:       n_a = g_a / |g|                  counted in nFbGradient
+(ii)  x̄_f = Σ_e S_e V_e z_e / Σ_e S_e V_e  over E_f(i)        V_e: p's volume at t_n (not V0)
+      c_a = x̄_{B,a} − x̄_{A,a};  held components set to zero
+      if |c| > 1e-2 · h:     n_a = c_a / |c|                  counted in nFbCentroid
+(iii) otherwise no normal: flag 0, d = 0, no correction in either projection, counted in nZeroNormal
+```
+
+Divide each gradient by the field's **mass**, not by its own length. A body that covers the whole
+support of the node has a gradient of round-off size; scaling that to length one makes it a random
+direction with the same weight as the other body's real one. There is no penetration-depth search.
+
+> **Replaced (Amendments 4 and 5)** at a node with a held component: the held-flat test (A5.2) comes before A3.3, and
+> A4.3 gives such a node either no normal at all (flag 5) or the normal below.
+
+**A3.5 Components held by `fix`** (replaces A2.1's use of `G'` for the normal). With `y*` from A3.3:
+
+```
+y′_a = 0 where component a is held at i (A2.1's test), y*_a elsewhere
+accept y′ if   |y′| > 1e-6·|y*|   and   not ( some component is held at i  and  y′·g < 0 )
+        n_a = y′_a / |y′|
+otherwise the node goes to A3.4
+```
+
+`g` is A3.4 (i)'s vector. The second test is for a projection that points from B to A: the part that
+survives the projection is then not the direction that parts the bodies. With nothing held, `y′ = y*`.
+
+**A3.6 The gap** (replaces A1.1's `l_p`, `s_A`, `s_B`, `d`). It is measured along `u`, the
+**unprojected** direction:
+
+```
+u_a = y*_a / |y*|   when A3.5 accepted;     u = n   in a fallback
+r_e = lp_{p,0}                               if all half-lengths of p are equal and > 0
+    = sqrt( Σ_a (u_a lp_{p,a})² )            if all are > 0 and they differ
+    = 0.5·sqrt(V0_p) in 2D, 0.5·cbrt(V0_p) in 3D       if any lp_{p,a} ≤ 0
+d   = min over E_B(i) of ( z_e·u − r_e )  −  max over E_A(i) of ( z_e·u + r_e )
+closed  ⟺  d ≤ 1e-12·h
+```
+
+`r` is the half-extent of an ellipse or ellipsoid with semi-axes `lp`. A1.2's decision uses "closed"
+in place of `d ≤ 0`, and the second projection reuses that verdict. `d` is not clipped in the dump.
+
+**A3.7 The dissipated energy.** `W` (index 9) is computed from the trial velocity and stays as it is.
+At a corrected node (flag 2 or 3)
+
+```
+v̄_a = ½ [ (vⁿ_{A,a} − vⁿ_{B,a}) + (v_{A,a} − v_{B,a}) ]
+dE  = − Σ_a Δp_a v̄_a
+```
+
+`vⁿ_f = p_{f,i}/m_{f,i}` is the field velocity at the start of the step, before gravity, internal
+force and conditions. `v_A, v_B` are the velocities right after §4.7, **before** §4.8's second
+application of the conditions and before §4.9's damping. `Ed = Σ dE` over the corrected nodes. The
+second projection adds nothing.
+
+**A3.8 Floating-point order** (§5, new rows). Dot products and `|·|²` sum over the component ascending
+from 0.0, and `|v| = sqrt(v·v)`. `y = P_i + t·e` per component. `g_a = (G'_A/m_A) − (G'_B/m_B)`. The
+sums of A3.4 (ii) run over the entries in ascending particle index, then support order, `S·V` first,
+and are divided last. `z·u + r` and `z·u − r` as written. In A3.7 each difference first, then their
+sum, then `0.5·`. `Ed` is summed in ascending public node id from 0.0. Cross product
+`(a × b)_0 = a_1 b_2 − a_2 b_1`, cyclic.
+
+> **Amended (Amendment 4):** 22 values; what a refused step leaves, what `EdCum` and `nFallbackCum` mean, and the
+> messages are in A4.5.
+
+**A3.9 Tallies, series, restart.** `mpm debug contact` returns **21 values**; 0 to 15 keep their place
+and meaning, and `nZeroNormal` (5) counts A3.4 (iii).
+
+| # | Name | Definition |
+|---|---|---|
+| 16 | `Ed` | A3.7's sum of the last attempt (J) |
+| 17 | `EdCum` | `Ed` summed over the accepted contact steps of this epoch, in step order |
+| 18 | `nFbGradient` | pair nodes of the last attempt whose normal came from A3.4 (i) |
+| 19 | `nFbCentroid` | the same from A3.4 (ii) |
+| 20 | `nFallbackCum` | `nZeroNormal + nFbGradient + nFbCentroid` summed over the accepted contact steps of this epoch |
+
+A refused step has 16, 18 and 19 at 0 and leaves 17 and 20 unchanged. `mpm reset` zeroes 16 to 20;
+`mpm contact -clear` does not. §10's `expect contact_last eq` takes 21 values.
+
+- **Dumps.** The pair record keeps its length `13 + 9·nd` and its columns. `n` is A3.5's or A3.4's
+  normal, `d` A3.6's gap.
+- **Global series** (`232a_mpm_contracts.md` §2.5a): `contactDissipation` (`Ed,EdCum`, `F*L`) and
+  `contactFallback` (`nFbGradient,nFbCentroid,nFallbackCum`, no dimension), after `contactWork`.
+- **Restart pack.** The five values are appended, in index order, at the **end** of the pack, under
+  the next free version at merge time (11). An older pack restores them as zeros, without a message.
+- **Commands and messages.** `mpm contact` keeps its syntax. There is no new message: K6's and K6a's
+  texts are unchanged, and a fallback or the limit of 64 is counted, not printed.
+
+> **Amended (Amendments 4 and 5):** A4.6 replaces "Concave grooves" and adds seven limits; A5.5 extends them and
+> adds three.
+
+**A3.10 Known limits.**
+
+- **Concave grooves.** Hulls fill a notch. A body inside the notch of another one touches the hull, not
+  the surface; those nodes take the fallback.
+- **The node's window.** Only the particles in the node's support are seen. When the closest points lie
+  outside it, the normal is that of the visible parts.
+- **Constant `lp`.** The half-lengths do not follow the deformation. A row of particles compressed by
+  4 % closes the gap for directions up to `acos(0.96)` = 16.3° off the normal.
+- **Deep overlap.** The fallback is good to about two cells of overlap; beyond that both gradients and
+  centroids lose the direction and the nodes become flag 0.
+- **Nearly touching hulls.** For `|y*|` near `1e-12 h` the coordinates' round-off limits the direction
+  to about 1e-4 rad. The decision there is still deterministic.
+
+**A3.11 A worked node** (2D, `h = 0.1`, every `lp = 0.025`, nothing held). Node (1.6, 0.4). A has one
+entry, `x = (1.476, 0.425)`. B has (1.525, 0.375), (1.575, 0.375), (1.625, 0.375), (1.525, 0.325).
+Then `y* = (0.049, −0.050)`, `|y*| = 0.0700071`, `n = (0.699929, −0.714213)`, 44.42° off the slab's
+normal, and `d = +0.0200071`: open. A1.1's extents gave `d = −0.0007` at this node: closed.
+
+### Amendment 4 — a held component that is the contact normal (WP-319, 2026-12-23, #1330)
+
+**Why.** Where the contact surface is parallel to a fixed face, the true normal is the held direction and its
+free part is zero. A3.5 accepts any free part above `1e-6·|y*|` and scales it to length one. What is left there
+is noise, from the ends of a hull or the edge of the node's window, so the bodies are locked along the free
+direction even without friction: half a sheet on its symmetry plane falls at 0.013 to 0.097 of the free fall when
+its half-thickness is 0.5 cell (1 cell with the B-splines). No limit on the angle separates that noise from a real
+slope, because the noise reaches `|y′|/|y*|` = 0.44 and a face of 10 degrees gives 0.17. The new test asks
+instead whether the two bodies are apart when seen along the held directions. If they are, no motion that `fix`
+allows can bring them together. The study and the gate N17 are in
+`Ladruno_implementation/319_mpm_contact_normal.md`, section 10.
+
+**A4.1 What it replaces.** A3.5 is replaced by A4.2 and A4.3 at a node with at least one held component. At every
+other node nothing changes, bit for bit. A3.2, A3.3, A3.4 and A3.6 to A3.8 keep their text. A3.9 and A3.10 change
+as A4.5 and A4.6 say.
+
+> **Replaced (Amendment 5):** the last three lines of the block below, `q` against the largest half-extents of all
+> particles at the node, are A5.2: each particle counts with its own half-extent. `H`, `y^h`, `e` and the case of
+> `OVERLAP` stand.
+
+**A4.2 The held-flat test.** Let `H` be the set of components held at `i` (A2.1's test). It is done before A3.3.
+
+```
+H empty:             A3.5 unchanged
+H = all components:  the node is held-flat
+
+H = { a }, one held component:
+    up = min over E_B(i) of z_{e,a}  −  max over E_A(i) of z_{e,a}
+    dn = min over E_A(i) of z_{e,a}  −  max over E_B(i) of z_{e,a}
+    if up > 0:        q = up,  e_a = +1,  the other e = 0
+    elif dn > 0:      q = dn,  e_a = −1,  the other e = 0
+    otherwise         the node is not held-flat
+
+H of two components (3D):
+    y^h = A3.3's search on the points of E_A(i) and E_B(i) with their free component set to 0.0
+    if it returns OVERLAP: the node is not held-flat
+    q = |y^h|,  e = y^h / q
+
+R_f = max over E_f(i) of r_e      r_e: A3.6's half-extent, along u = e
+held-flat  ⟺  q > 0.5·(R_A + R_B)
+```
+
+- `0.5` is half-way between two flat faces that touch (`q = R_A + R_B`) and two bodies of which one column of
+  particles lies under the other (`q = 0`). Do not write the test as `q > 0`: on aligned lattices `q` is then a
+  round-off.
+- Two held components are tested **together**. Tested one at a time, the axis of a quarter pile stays locked.
+- `up` and `dn` cannot both be positive.
+
+**A4.3 What the node gets.**
+
+```
+held-flat:      no normal, flag 5
+otherwise       A3.3, then
+    OVERLAP:                                 A3.4, as before
+    |y′| ≤ 1e-6·|y*|:                        no normal, flag 5         (was: A3.4)
+    y′·g < 0:                                A3.4, as before
+    else  n_a = y′_a / |y′|,                 A3.5 and A3.6 as before
+```
+
+A flag-5 node takes no correction, in neither projection. It does **not** go to A3.4: the gradients and the
+centroids of a thin body have the same meaningless free part, and scaling it locks the bodies again. In the dump
+`n`, `d`, `v_rn`, `t`, `red`, `dp` and `dW` are 0, `vA1 = vA0` and `vB1 = vB0`; `mA`, `mB`, `GA`, `GB`, `vA0`,
+`vB0` and `vcm` are written, all as for flag 0. Flag 5 is not in `nZeroNormal`, `nApproach` or `nGapOpen`, and it is
+not a fallback. §4.9 (damping, conditions, FLIP increments) treats the node like every other one.
+
+> **Amended (Amendment 5):** the order of the held-flat test is A5.3's. There is no `q`, `R_A` or `R_B` in it any more.
+
+**A4.4 Floating-point order** (§5, new rows). `z_{e,a} = x_{p,a} − X_{i,a}` as in A3.2; the minima and maxima
+compare these doubles, then one subtraction. With one held component `e` is exactly ±1 and `q` is that difference,
+with no square root. With two, `q = sqrt(y^h·y^h)`, component ascending from 0.0, and `e_a = y^h_a / q`.
+`R_A + R_B` first, then `0.5·`. Swapping A and B changes the sign of `e` only, and the order of the entries does
+not matter; both hold bit for bit.
+
+**A4.5 Tallies, messages, restart** (replaces the matching sentences of A3.9). `mpm debug contact` returns
+**22 values**; 0 to 20 keep their place.
+
+| # | Name | Definition |
+|---|---|---|
+| 21 | `nHeldFlat` | pair nodes of the last attempt with flag 5 |
+
+`mpm reset` zeroes 16 to 21; `mpm contact -clear` does not. The value is appended to pack version 11, after index
+20. The two global series keep their components.
+
+- **A refused step.** *"A refused step has 16, 18 and 19 at 0 and leaves 17 and 20 unchanged"* becomes:
+  - After K6 or K6a, which stop the step before the pair nodes, 2 to 5, 7 to 9, 14 to 16, 18, 19 and 21 are 0 and
+    `nRefused` is not.
+  - After any other failure of the attempt (A7, a kinematic or a material refusal) these values are those of the
+    attempt, with `accepted = 0`. `nApproach2` (14) is 0 if the attempt failed before the second projection, as A7
+    does.
+  - A cumulative value (10 to 13, 17, 20) never changes on a failed step.
+  - A step refused before the attempt starts (the `dt` check) leaves all 22 values of the attempt before it.
+- **What `EdCum` is.** The net work that the contact takes out of the two bodies, by friction and by impact: the sum
+  of A3.7 over the accepted steps. `Ed` of one step, and even the sum over a short impact, can be slightly negative.
+  The error of the time integration itself is not in it.
+- **What `nFallbackCum` counts.** Node-steps, summed over the accepted contact steps, at which A3.3 to A3.5 gave no
+  hull normal: flag 0, gradient and centroid together. It is **not** a count of overlaps. A pair node in a concave
+  corner of a body adds one in every step without any overlap, so the value grows with the length of the run, and
+  zero does not mean that the normals are right (A4.6, "Concave corners"). Read its growth per step beside `nPair`.
+  Until Amendment 4 every pair node on a face with all components fixed added one per step too; those nodes are now
+  flag 5.
+- **The friction warning.** *(Amendment 5: which nodes count is A5.4's. `<n>` is the number of those nodes, the step is
+  the first accepted one that has any, and the text of the line does not change.)* At a flag-5 node of a row with `μ > 0` no friction acts, and on a roller face the bodies
+  then slide too far (A4.6). The engine says so once per epoch, at the first **accepted** step that has such a node.
+  `<n>` is the number of flag-5 nodes of that step whose row has `μ > 0`; it can be smaller than `nHeldFlat`, which
+  counts the nodes of every row. One line:
+
+  ```
+  WARNING mpm contact -- friction is not carried at <n> pair node(s) on a face held by `fix` (step to t = <t>):
+  the `fix` takes the normal force there, and bodies slide too far along a roller face. It helps to have a body
+  of at least 1 cell (gimp, linear), 1.5 cells (bspline2) or 2 cells (bspline3) between the contact surface and
+  the fixed face. Said once until `mpm reset`; `mpm debug contact` counts these nodes (value 21)
+  ```
+
+  Nothing is printed for rows with `μ = 0` or for a refused step. The line is printed after the threaded loop over
+  the pair nodes, never inside it, so it is one line at every thread count. `mpm reset` starts a new epoch. The mark
+  "already said" is not packed, so a restored run says it once again. `mpm contact -clear` and a changed `μ` do not
+  clear the mark.
+- **Restart.** *"An older pack restores them as zeros, without a message"* becomes: An older pack restores 16 to 21
+  as zeros. If it brings at least one contact row, one line is printed, because the run goes on under another contact
+  law than the one that wrote it:
+
+  ```
+  WARNING mpm restart pack -- version <v> is older than 11 and carries <k> contact row(s): the run goes on
+  with the closest-point contact normal (WP-319), not with the normal of the run that wrote the pack; the
+  contact tallies 16 to 21 start at 0
+  ```
+
+  One line per restore, no refusal, nothing for a pack without contact rows. Versions 6 to 10 can bring rows.
+
+> **Amended (Amendment 5):** A5.5 extends "Concave corners", "The free nodes beside a held-flat node" and "A round pile
+> in its hole" (whose numbers hold for a quarter model and one place of the hole's rim in the grid only), restates "Flat
+> faces pressed into each other", and adds three limits.
+
+**A4.6 Known limits** (A3.10; the first entry replaces "Concave grooves", the others are new).
+
+- **Concave corners.** The hull of a body fills each of its concave corners, not only a narrow groove: the corner of
+  a wall and its floor acts as a sloped fill as long as the node's window. A body that slides into such a corner runs
+  up the fill. A block sent at 1 m/s along the floor of an L-shaped body (g = 10) is lifted at its leading edge by
+  0.060 to 0.105 m at `h` = 0.1 m and by 0.053 to 0.109 m at `h` = 0.05 m; its centre by 0.026 to 0.052 m. Without
+  the wall it is 0.0001 m. The height is set by the speed, `v²/2g` = 0.05 m for the centre, not by the cell, so
+  refinement does not remove it. The tallies do not show it either: in five of those eight runs `nFallbackCum` was 0.
+  *(Amendment 5)* A body that slides **along** a matching corner is held back, in some cases nearly stopped, with `μ` 0
+  (#1480, A5.5).
+- **Friction through a support** (#1475). At a flag-5 node the normal force passes through the `fix`, so its friction
+  is missing. The free nodes carry their own share. A block sliding on a slab over a roller base with `μ` 0.3 goes 1.59
+  to 1.67 times the closed form on 0.5 cell, 1.15 (bspline2) and 1.18 (bspline3) on 1 cell, and 1.03 (bspline3) on
+  1.5 cells. It is within 3 % once the held node no longer sees both bodies, or sees one of them with next to no
+  mass: a slab of 1 cell (gimp, linear), 1.5 cells (bspline2) or 2 cells (bspline3).
+- **Ringing on a half-cell slab.** With `μ` 0.3, FLIP 1 and no damping, a block on a slab of 0.5 cell over a roller
+  starts to ring after 0.5 to 0.7 s: the normal impulse of the free nodes grows to several times the weight and the
+  block stops. The growth goes with the number of steps, not with time: half the `dt` rings earlier. With `μ` 0 it is
+  not there over 1 s, and slabs of 1 cell or more do not show it within 1.2 s (gimp, linear). Use at least one cell.
+- **All components fixed.** `fix` acts on both bodies. A body within reach of a fully fixed face is held by that face,
+  whatever the contact does: on a slab of 0.5 cell over `fix … xy` the block does not move. The slab must be thicker
+  than the reach of the node: 1 cell (gimp, linear), 1.5 cells (bspline2), 2 cells (bspline3).
+- **Gentle faces against a fixed face.** A face at 5 degrees to the fixed face, and with `linear` some at 10 degrees,
+  is taken for flat at the held nodes. The contact still starts in the right step, at the free nodes, and the faces go
+  up to 0.035 of a particle spacing into each other at the fixed face.
+- **Flat faces pressed into each other** by more than half a spacing at a held node fail A4.2 and fall back to A3.5.
+- **The free nodes beside a held-flat node** keep the corner directions of "Constant `lp`". A sheet pressed by 5 % of a
+  spacing falls at 0.90 to 0.97 of the free fall, one with 4 particles per cell and direction at 0.97 to 0.98.
+- **A round pile in its hole.** The hole is a concave corner too. The hull of the collar's particles cuts across it, so
+  A3.6's gap starts at −0.05 `h` for a quarter pile of radius 0.5 cell and at −0.17 `h` for one of 1 cell, although no two
+  particles touch. With bspline2 the pile then reaches 0.790 and 0.857 of the free fall in 0.2 s; the other three bases
+  reach 1.002 to 1.003. The axis is not corrected. The loss is at the nodes above the collar's rim, more than half of
+  it at those on the two symmetry planes, where the corner directions have a part along the pile. A pile made 0.049 `h`
+  thinner (0.5 cell) falls freely in all four bases. *(Amendment 5)* All of this is a quarter model. The full model of that
+  thinner pile sticks in all four bases (A5.5).
+
+> **Amended (Amendment 5):** the same node under A5.2 is in A5.6. The verdict is the same.
+
+**A4.7 A worked node** (2D, `h = 0.1`, every `lp = 0.025`, `x` held). Node (0, 1.5). A has (0.025, 1.46) and
+(0.025, 1.51), B has (0.0748, 1.475) and (0.0747, 1.425): two faces along `y`, pressed by 0.0003, B's row turned by
+0.1 degrees. Then `y* = (0.0497698, −0.0000995)`. A3.5 took its free part, `|y′|/|y*|` = 0.0020, for the normal
+`n = (0, −1)`, and with `d = −0.00023` the node was closed: it stopped every motion of A along −`y`. A4.2 gives
+`up = 0.0497`, `R_A + R_B = 0.05`, and 0.0497 > 0.025: held-flat, flag 5.
+
+### Amendment 5 — unequal particles at a held node, and which nodes the friction warning counts (WP-319, 2026-12-24, #1330)
+
+**Why.** An independent review found no regression in Amendment 4 and two faults in what it added. (1) A4.2 compares the
+distance of the two bodies with the largest half-extents of *all* particles at the node. A coarse particle far behind
+the face then decides about two fine ones that touch there, the test fails, and the bodies are locked again: half
+sheets with finer particles at the contact face fall at −0.01 to 0.13 of the free fall. (2) The friction warning is said
+once, and it is used up at step 1 by nodes where nothing can slide: a wall beside its backfill on `fix ymin xy`. The
+measurements are in sections 10 to 12 of `Ladruno_implementation/319_mpm_contact_normal.md`.
+
+**A5.1 What it replaces.**
+
+| Kept | Replaced |
+|---|---|
+| A4.1, A4.3, the 22 values, the restart line and its text | the last three lines of A4.2's block → A5.2 |
+| `H`, `y^h`, `e` and the case of `OVERLAP` in A4.2 | A4.4 → A5.3 |
+| the text of the friction warning, once per epoch, on accepted steps | which nodes it counts (A4.5) → A5.4 |
+| A4.6 | extended by A5.5 |
+
+With particles of one size at the node A5.2 and A4.2 are the same condition up to round-off. At a node with nothing held
+nothing changes, bit for bit.
+
+**A5.2 The held-flat test.** `H` is A2.1's set of held components at `i`, `r_e` A3.6's half-extent of the particle of
+entry `e` along `u = e`. Every particle is compared with its **own** half-extent.
+
+```
+H empty:             A3.5 unchanged
+H = all components:  held-flat
+
+H = { a }, one held component, r_e along the axis a:
+    held-flat  ⟺   min over E_B(i) of ( z_{e,a} − 0.5·r_e )  >  max over E_A(i) of ( z_{e,a} + 0.5·r_e )
+               or  min over E_A(i) of ( z_{e,a} − 0.5·r_e )  >  max over E_B(i) of ( z_{e,a} + 0.5·r_e )
+
+H of two components (3D):
+    y^h = A3.3's search on the points of E_A(i) and E_B(i) with their free component set to 0.0
+    if it returns OVERLAP: the node is not held-flat
+    e = y^h / |y^h|,   r_e along e
+    held-flat  ⟺   min over E_B(i) of ( z_e·e − 0.5·r_e )  >  max over E_A(i) of ( z_e·e + 0.5·r_e )
+```
+
+- In words: move every particle centre towards the other body by half of the particle's own half-extent. If the bodies
+  are still apart along the held directions, there is nothing to correct.
+- The bodies count as flat as long as one reaches under the other by less than `(r_A + r_B)/2`, a quarter of the two
+  particle widths together. For **equal** particles that is half a particle: half-way between two flat faces that touch
+  and one column of particles under the other, as in A4.2. With sizes that differ by more than 3 to 1 a full column of
+  the fine particles is shorter than that, and the test does not see it (A5.5, "A thin ledge").
+- A particle behind the face cannot fail the test for the ones in front of it: its centre is behind the face by at least
+  its own half-extent.
+- The two lines of the one-axis case cannot both hold. With two held components one line is enough, because `e` points
+  from A to B.
+- A4.3 follows unchanged: held-flat is flag 5; otherwise A3.3, and `|y′| ≤ 1e-6·|y*|` is flag 5 too.
+
+**A5.3 Floating-point order** (§5; replaces A4.4). `z_{e,a} = x_{p,a} − X_{i,a}` as in A3.2.
+
+- One held component: `r_e` is A3.6's expression with `u` the unit vector of the axis, so it is `lp_{p,a}` itself. First
+  `0.5·r_e`, then `z_{e,a} − (0.5·r_e)` or `z_{e,a} + (0.5·r_e)`, then the minimum and the maximum, then one comparison of
+  two doubles with `>`. No subtraction of the extremes, no square root.
+- Two: `e_a = y^h_a / sqrt(y^h·y^h)`, `y^h·y^h` over the component ascending from 0.0. `z_e·e` over the component ascending
+  from 0.0; the free component of `e` is 0 and may be left out. Then `0.5·r_e`, the sum or the difference, the extremes,
+  the comparison.
+
+Swapping A and B negates `e`, or exchanges the two lines of the one-axis case, and the order of the entries does not
+matter. Both hold bit for bit.
+
+**A5.4 Which nodes the friction warning counts** (replaces "a flag-5 node of a row with `μ > 0`" in A4.5). A flag-5 node
+`i` counts if
+
+```
+    the row has μ > 0
+and at least one component is NOT held at i
+and m_{A,i} > 1e-3 · max over E_A(i) of m_p
+and m_{B,i} > 1e-3 · max over E_B(i) of m_p
+```
+
+`m_{f,i}` is the field's mass at the node after §4.3 (the dump's `mA`, `mB`), `m_p` the mass of the particle of an entry.
+`1e-3 · max` is formed first.
+
+- **All components held:** nothing can slide there, so nothing is lost. These nodes stay in `nHeldFlat`. In 2D this
+  includes the corner of two roller faces.
+- **Next to no mass:** a body that only touches the support of the node has no friction to lose there. In masses of a
+  particle, the smaller field has at most 6e-6 on the gimp slab of exactly 1 cell, where the slide is right to 1.1 %, and
+  0.0053 to 0.78 on the seven slabs where friction is missing.
+- The scale is each body's **own** particle and not `m_ref`: a light body on a heavy one loses its friction like any
+  other, and must not be silenced.
+- **Near is enough.** The test asks for mass at the node, not for contact. Bodies that pass a held face without touching,
+  but within its reach, count too: above a slab of 0.5 cell with a clearance of up to 0.4 cell (gimp), 0.2 (linear), 0.5
+  (bspline2) or 0.9 (bspline3). The message is then spent, and a real loss later is silent until `mpm reset`.
+- `<n>` is the number of the nodes that count, at the first accepted step of the epoch that has one. Value 21
+  (`nHeldFlat`) keeps counting every flag-5 node. The line of A4.5, the rule "once until `mpm reset`" and the restart line
+  do not change.
+
+**A5.5 Known limits** (added to A4.6; `h` = 0.1 m, `mu` 0 unless given). A fall is given over the free fall, so 1 is right.
+The numbers are the engine's; "model" marks those of the design study's own step, which agrees with the engine wherever
+both ran. How they were measured, and what an earlier version of this list had wrong, is in section 14 of
+`Ladruno_implementation/319_mpm_contact_normal.md`.
+
+- **Concave corners: a body that slides along one** (#1480). A4.6 names a body that runs *into* a corner. One that slides
+  **along** a matching corner is held back, in some cases nearly stopped, without any friction.
+  - *A square pile in a square hole*, half-width 1 to 3 cells, touching or 0.05 `h` clear: 0.03 to 0.92 in gimp and
+    bspline2 (of the 28 runs one fell freely, a quarter model of 1 cell in gimp with the clearance), 0.02 to 0.47 in
+    bspline3. In linear it depends on the place of the collar's rim in the grid: 0.96 to 1.00 with the rim half a cell
+    above a grid line, down to 0.02 at other places (model). The rule before Amendment 3 gave −0.05 to 0.19.
+  - *A clearance of 0.3 `h` does not free it:* 0.70 to 1.00 in gimp, 0.24 to 0.99 in bspline2, 0.03 to 0.85 in bspline3. Only
+    linear fell freely with it at every size, and that ran with the rim at one place only.
+  - *A block that slides along a wall and a floor at once* makes 0.005 to 0.35 of the closed form (14 runs, four bases, `μ`
+    0 to 0.2).
+  - *A pile in a blind hole* does not reach the bottom. Its tip starts 0.5 `h` above it, and after 0.25 s the pile hangs
+    between 0.01 `h` below and 0.09 `h` above its start (15 runs: gimp, linear, bspline2).
+  - *Two causes.* The hull of the collar covers the edge of the pile, so the nodes get their normal from the gradients
+    (A3.4). At the collar's rim that normal has a part along the pile, and at a node with held components whatever is
+    left after they are dropped is scaled to a unit normal. The other cause is A3.3 itself: the hull of a body fills its
+    concave corner, and the closest point can lie on a surface that is not there. In linear with the rim on a grid line
+    that is 91 % of the braking (model). So a repair of the fallback alone does not close #1480, and `nFallbackCum` does
+    not show the fault: it counts harmless nodes and misses the second cause.
+- **A round pile in its hole** (#1480). **A pile that fills its hole can stick without friction, as a full and as a quarter
+  model, and no clearance is known to be safe.**
+  - *A quarter model can hide it.* N17 f's pile, 0.049 `h` thinner than its hole of 0.5 cell, falls at 1.002 to 1.003 in all four
+    bases. With its mirror images in place of the two symmetry planes it falls at 0.013 to 0.025. A node on the axis then
+    sees the collar all round, so the collar's hull contains the pile, and A3.4 gives that node the axis itself as the
+    normal. In the quarter model the same node is held-flat.
+  - *Full models*, 2 particles per cell and direction, fall in 0.1 s. The smaller of two runs, with the rim on a grid line
+    and half a cell above it:
+
+    | Pile radius | Clearance | gimp | linear | bspline2 | bspline3 |
+    |---|---|---|---|---|---|
+    | 0.5 cell | 0 | 0.01 | 0.01 | 0.01 | 0.01 |
+    | | 0.3 `h` | 0.00 | 0.00 | 0.01 | 0.01 |
+    | | 0.6 `h` | 0.74 | 1.00 | 0.06 | 0.04 |
+    | | 1 `h` | 1.00 | 1.00 | 0.98 | 0.12 |
+    | 1 cell | 0 | 0.04 | 0.74 | 0.04 | 0.02 |
+    | | 0.3 `h` | 1.00 | 1.00 | 0.87 | 0.06 |
+    | | 0.6 `h` | 1.00 | 1.00 | 0.99 | 0.33 |
+    | | 1 `h` | 1.00 | 1.00 | 1.00 | 1.00 |
+    | 2 cells | 0 | 1.00 | 0.89 | 0.77 | 0.07 |
+    | | 0.3 `h` | 1.00 | 1.00 | 1.00 | 0.29 |
+    | | 0.6 `h` | 1.00 | 1.00 | 1.00 | 1.00 |
+
+    So a thin pile needs the most clearance. Finer particles need more: with 4 per cell and direction a pile of 1 cell
+    falls at 0.07 (bspline2) and 0.06 (bspline3) with 0.3 `h`, and at 0.53 in bspline3 with 1 `h`; one of 0.5 cell at 0.10
+    in bspline3 with 1 `h`.
+  - *Quarter models with a clearance of 0.3 `h`* fall at 0.99 or better with 2 particles per cell and direction (radius 0.5, 1 and
+    2 cells). With 4 they do not: 0.60 (gimp), −0.09 (linear) and 0.89 (bspline2) at 1 cell, 0.79 (bspline2) and 0.07
+    (bspline3) at 2 cells. With 8, 0.64 (bspline2, 1 cell). In the B-splines the wider pile needs more here. A graded pile
+    is braked too: 0.58 to 0.65 in bspline2 with 0.265 to 0.30 `h` (row j1 of N17).
+  - *Quarter models that fill the hole*, 2 particles per cell and direction, radius 0.5 cell, fall in 0.2 s with the rim 0
+    to 7/8 of a cell above a grid line:
+
+    | | 0 | 1/8 | 1/4 | 3/8 | 1/2 | 5/8 | 3/4 | 7/8 |
+    |---|---|---|---|---|---|---|---|---|
+    | gimp | 1.002 | 0.719 | **0.020** | 0.573 | 1.002 | 1.002 | 1.002 | 1.002 |
+    | linear | 1.003 | 1.002 | 1.010 | 0.091 | **−0.098** | 0.524 | 1.002 | 1.004 |
+    | bspline2 | 0.790 | 0.906 | 1.002 | 1.002 | 1.002 | 1.002 | 1.002 | 0.949 |
+    | bspline3 | 1.002 | 1.002 | 1.002 | 1.000 | 0.991 | 0.994 | 1.002 | 1.002 |
+
+    The numbers of A4.6 are the first column. At a radius of 1 cell the smallest values are 0.405, −0.003, 0.851 and
+    0.990. The rule before Amendment 3 gives 0.002 to 0.005 at every place on the pile of 0.5 cell. The reason: the
+    collar's hull cuts across the hole and overlaps the pile's by 0.05 `h`, and a node one level above the rim sees one layer
+    of the collar and only those particles of the pile that lie higher. The closest-point line then leans along the pile
+    (36° at most in the worst gimp case), the gap is closed because of the overlap, and the pile is braked at that one
+    level of nodes. The axis is not corrected.
+  - *Fine particles that fill the hole* lock the axis itself. The more centres lie on the quarter of the hole, the deeper their
+    hull cuts across it, up to 0.29 of the radius, until it meets the pile's. The bodies are then not apart for A5.2, nor
+    for A4.2: with 4 per cell and direction on 1 cell 0.015 in bspline2 and 0.083 in bspline3, with 8 on 0.5 cell 0.005 in
+    gimp.
+- **A thin ledge at a held node** (ISSUE_LEDGE). A ledge shorter than a quarter of the two particle widths together is taken for
+  a flat face (A5.2). With equal particles no ledge of a lattice is that short. With sizes that differ by more than 3 to 1
+  it is a full column of the fine particles. Where every node is held, in a channel one cell wide between two rollers, a
+  sheet of 0.5-cell particles falls straight through a ledge of one 1/8-cell column: 3.13 cells in 0.25 s, which is free
+  fall, without a message (gimp, linear). Ratios 1 and 2 stop it, and so does 3 (gimp). In a wider grid the free nodes stop
+  it, 0.10 to 0.15 `h` late.
+- **Particles longer along the contact face than across it** (ISSUE_ASPECT). Above a ratio of about 1.4 a body that slides past
+  the edge of its neighbour is braked without friction. For two flush rows of particles of length `l` along the face and
+  width `w` across it, two centres offset by `s` along the face are closed for A3.6 if `(w² + s²)² ≤ w⁴ + l² s²`, that is
+  `s² ≤ l² − 2w²`: once `l > √2·w`, for every small lean of the closest-point line. A half sheet of two 0.25-cell columns
+  that starts at its neighbour's edge falls at 0.999 to 1.000 for `l/w` 0.5 and 1, at 0.91 to 0.92 for 1.5, and at 0.056
+  (gimp) and 0.091 (bspline2) for 2; one column of 0.5 cell at 0.55 and 0.81 for 1.5. It does not need a fixed face: a
+  sheet 4 cells thick falls at 0.05 for 2. A block on a long slab, as in N13, passes no edge and does not show it.
+- **Sizes graded along the face, two held components.** `e` joins particle centres. It is exact when the particles of each
+  face have one size, whatever lies behind them. Where big and small particles alternate *along* the faces, `e` leans
+  from the true direction by up to `atan((ρ−1)/(ρ+1))`, 18° for a size ratio `ρ` of 2 and 31° for 4, and the test can
+  miss a flat pair. On 12 000 random pairs of touching rows it misses none up to a ratio of 2 at the node, 2.7 % at 4 and
+  4.4 % at 8. A missed node is treated by A3.5, as before Amendment 4. With one held component the direction is the axis,
+  and none is missed at any ratio.
+- **The free nodes beside a held-flat node, with fine particles.** A pair of rows pressed by `δ` closes for directions up
+  to `acos(1 − δ/w)` off the normal, `w` the distance of the two rows of centres. The same `δ` therefore turns the normal
+  farther when the particles at the face are finer. Example: a sheet that falls past a block hung on its far side.
+  The block's edge leans 0.024 `h` into the sheet's path before the sheet arrives. With `w` = 0.5 `h` that is 18° and
+  the fall is right; with `w` = 0.125 `h` it is 36°, and the sheet keeps 0.934 of the free fall. All of the loss is at the
+  free nodes of the block's upper edge, while the sheet's lower end passes it; no node of the symmetry plane is corrected.
+- **Flat faces pressed into each other** at a held node fail A5.2 when they are pressed by more than half the distance of
+  their two rows of centres. With fine particles at the face that is a smaller distance than before.
+
+**A5.6 Worked nodes** (2D, `h = 0.1`, `x` held; `z` relative to the node, square particles).
+
+A4.7's node: B's smaller value is 0.0747 − 0.0125 = 0.0622, A's larger one 0.025 + 0.0125 = 0.0375: held-flat, as before.
+
+A graded one. A has centres (0.0375, −0.04) and (0.0375, 0.01) with `lp` 0.0125. B has (0.0562, −0.0375) and
+(0.0561, −0.0875) with `lp` 0.00625, and behind them (0.1249, −0.05) with `lp` 0.025. Then
+`y* = (0.0186949, −0.0000374)`, `|y′|/|y*|` = 0.0020.
+
+```
+A4.2:   q = 0.0561 − 0.0375 = 0.0186,   0.5·(0.0125 + 0.025) = 0.01875:   not held-flat
+        A3.5 then gives n = (0, −1), d = −0.000055: closed, and A is stopped along −y
+A5.2:   B: min(0.0561 − 0.003125, 0.1249 − 0.0125) = 0.052975
+        A: 0.0375 + 0.00625 = 0.04375                                     held-flat, flag 5
+```
