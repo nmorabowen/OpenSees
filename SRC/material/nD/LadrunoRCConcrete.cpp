@@ -71,6 +71,7 @@ static std::shared_ptr<std::atomic<unsigned> > regSizeWarnFlag(int tag)
 //             <-tensStiff {vc|cm}> <-tensStiffC $c> <-tensStiffAlpha $a>  (Phase 3; vc c default 200, C2)
 //             <-betaC $C> <-crackedNu $nu>                                 (Ladruno C2)
 //             <-addonPlane {membrane|spatial}> <-crackGate {strain|damage}>  (Ladruno WP-241)
+//             <-implex <-implexAlpha $a> <-implexControl $errTol $timeRedLim> <-implexClock step>>   (-implexClock: Ladruno WP-260r2)
 //             <-crackShearLaw {legacy|vc}>   (Ladruno WP-322; vc wants -crackSpacing and -agg in mm, stresses in MPa)
 //             <-ties $rhoY $rhoZ $fyt $Es> <-tieHardening $b>  (BeamFiber view, Ladruno WP-243)
 //             <-crackCheck sum $smx $smt>                          (BeamFiber view, Ladruno WP-243)
@@ -110,7 +111,7 @@ void* OPS_LadrunoRCConcrete(void)
   bool   xcrackOn = false;
   double degKappa = 0.5, degSlipRef = 0.01, degMin = 0.1;
   // Phase 4: IMPL-EX (implicit-explicit) robustness for cyclic softening
-  bool   implexOn = false, implexCtrl = false;
+  bool   implexOn = false, implexCtrl = false, implexClockStep = false;   // implexClockStep: Ladruno WP-260r2
   double implexAlpha = 1.0, implexErrTol = 0.05, implexTimeRedLim = 0.01;
   // Phase 3: tension stiffening (default off => baseline-identical)
   int    tensStiffMode = 0;       // 0 off | 1 vc (Bentz) | 2 cm (Collins-Mitchell)
@@ -195,6 +196,12 @@ void* OPS_LadrunoRCConcrete(void)
       if (OPS_GetDoubleInput(&nd, &implexErrTol) < 0 || OPS_GetDoubleInput(&nd, &implexTimeRedLim) < 0) {
         opserr << "LadrunoRCConcrete: -implexControl needs $errTol $timeReductionLimit.\n"; return 0; }
     }
+    // Ladruno WP-260r2: -implexClock step
+    else if (strcmp(opt, "-implexClock") == 0) {
+      const char* m = (OPS_GetNumRemainingInputArgs() > 0) ? OPS_GetString() : 0;
+      if (m && strcmp(m, "step") == 0) implexClockStep = true;
+      else { opserr << "LadrunoRCConcrete: -implexClock needs {step}.\n"; return 0; }
+    }
     // Phase 2b.2c: -shearRetention {mcft|const|dsfm|rots} crack-shear retention curve.
     else if (strcmp(opt, "-shearRetention") == 0) {
       const char* m = (OPS_GetNumRemainingInputArgs() > 0) ? OPS_GetString() : 0;
@@ -274,6 +281,9 @@ void* OPS_LadrunoRCConcrete(void)
     // declared in kLadrunoRCOptions but no branch above: the table and the ladder drifted
     else { ladruno_opt::reportUnhandled("LadrunoRCConcrete", tag, opt); return 0; }
   }
+
+  if (implexClockStep && !implexOn) {   // Ladruno WP-260r2
+    opserr << "nDMaterial LadrunoRCConcrete error (tag " << tag << "): -implexClock needs -implex.\n"; return 0; }
 
   // Ladruno WP-322: vc replaces the legacy interlock forms, so none of their options may come with it. Its constants hold in
   // MPa and mm, and a wrong unit gives a limit that is wrong without a sign of it, mostly on the unsafe side: hence the ranges.
@@ -392,7 +402,7 @@ void* OPS_LadrunoRCConcrete(void)
   P.aggSize = aggSize; P.crackStrain = crackStrain; P.crackSpacing = crackSpacing;
   P.lch = lch; P.betaSrMin = betaSrMin; P.sqrtFc = 0.0;
   P.xcrackOn = xcrackOn; P.degKappa = degKappa; P.degSlipRef = degSlipRef; P.degMin = degMin;
-  P.implex = implexOn; P.implexAlpha = implexAlpha; P.implexControl = implexCtrl;
+  P.implex = implexOn; P.implexAlpha = implexAlpha; P.implexControl = implexCtrl; P.implexClockStep = implexClockStep;
   P.implexErrTol = implexErrTol; P.implexTimeRedLim = implexTimeRedLim;
   P.tensStiffMode = tensStiffMode; P.tensStiffC = tensStiffC;
   P.tensStiffAlpha = tensStiffAlpha; P.ftPeak = 0.0;   // ftPeak set by setupParams
@@ -522,6 +532,10 @@ double LadrunoRCConcrete::implexTimeFactor(void) const
   // garbage (huge/negative) and would blow up the threshold extrapolation. Guard it:
   // fall back to alpha whenever the ratio is non-finite/non-positive, and clamp the
   // acceleration to a safe band so a one-step time spike cannot detonate the damage.
+  // Ladruno WP-260r2, -implexClock step: a constant ratio. The one below follows ops_Dt, which under DisplacementControl
+  // and arc-length is the load-factor increment and moves at every iterate. 0 in the update that ends a failed step
+  // (WP-278): it evaluates the committed strain again, and any other ratio moves the state the user then reads.
+  if (P.implex && P.implexClockStep) return ladrunoFailedStepRevert() ? 0.0 : P.implexAlpha;
   if (!P.implex || !commitDone) return P.implexAlpha;
   if (dtime_n_commit <= 0.0 || dtime_n <= 0.0) return P.implexAlpha;
   double tf = dtime_n / dtime_n_commit * P.implexAlpha;
@@ -865,7 +879,7 @@ int LadrunoRCConcrete::sendSelf(int commitTag, Channel& theChannel)
   data(c++) = P.lch; data(c++) = P.betaSrMin; data(c++) = P.sqrtFc;
   data(c++) = P.xcrackOn ? 1.0 : 0.0;
   data(c++) = P.degKappa; data(c++) = P.degSlipRef; data(c++) = P.degMin;
-  data(c++) = P.implex ? 1.0 : 0.0;
+  data(c++) = (P.implex ? 1 : 0) + (P.implexClockStep ? 2 : 0);   // WP-260r2: 0 / 1 without the flag, as before
   data(c++) = P.implexAlpha;
   data(c++) = P.implexControl ? 1.0 : 0.0;
   data(c++) = P.implexErrTol; data(c++) = P.implexTimeRedLim;
@@ -943,7 +957,7 @@ int LadrunoRCConcrete::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBr
   P.lch = data(c++); P.betaSrMin = data(c++); P.sqrtFc = data(c++);
   P.xcrackOn = (data(c++) != 0.0);
   P.degKappa = data(c++); P.degSlipRef = data(c++); P.degMin = data(c++);
-  P.implex = (data(c++) != 0.0);
+  { const int m = (int)data(c++); P.implex = (m & 1) != 0; P.implexClockStep = (m & 2) != 0; }   // WP-260r2
   P.implexAlpha = data(c++);
   P.implexControl = (data(c++) != 0.0);
   P.implexErrTol = data(c++); P.implexTimeRedLim = data(c++);
@@ -1028,7 +1042,7 @@ void LadrunoRCConcrete::Print(OPS_Stream& s, int)
   s << endln;
   s << "  implex: " << (P.implex ? "ON" : "off");
   if (P.implex) s << "  alpha=" << P.implexAlpha
-                  << (P.implexControl ? " (control)" : "") << "  lastError=" << implexError;
+                  << (P.implexControl ? " (control)" : "") << (P.implexClockStep ? "  clock=step" : "") << "  lastError=" << implexError;
   s << endln;
   s << "  tensStiff: " << (P.tensStiffMode == 1 ? "vc" : P.tensStiffMode == 2 ? "cm" : "off");
   if (P.tensStiffMode == 1) s << "  c=" << P.tensStiffC;
