@@ -1882,13 +1882,20 @@ CONDITIONING_RECORD = Path(__file__).with_name("limit_conditioning_report.json")
 # Amendment 3 (interface 11.2, 19.3, owner OD5): the true-3D P0 gate is meshes 0 to 4. Mesh 5 gates nothing in P0;
 # its rows may stay in the record as evidence for P4 and K1 (18.3), and a refusal there fails no P0 item.
 GATE_MESHES_3D = range(5)
+# Amendment 4 (interface 19.4.2, owner OD7): continuous P2 is a control on the cohesion strip. The command wrote the
+# committed record before that decision, when it still bound there, and the record is not edited by hand. These four rows,
+# and no other control row, may stay as evidence; a record written since has none, because the command lists binding
+# formulations only.
+CONTROL_ROWS = {("dp_prandtl_cohesion_thin_slab", mesh, "upper.p2c-vertex.v0") for mesh in (0, 1, 2, 3)}
 
 
 def test_committed_conditioning_record_covers_every_gate_mesh_and_hides_no_refusal():
     """kappa_eq on every gate mesh, as the command wrote it (interface 17.1), for every binding formulation: meshes 0 to
-    4 of the eight true-3D cases (amendment 3) and every mesh of the strips; under OD3 (amendment 2, item B) continuous
-    P2 is a control on the two Tresca strips and has no row there. No gate mesh is refused. Mesh-5 rows of the 3D cases
-    are optional evidence: a refusal there is allowed and is a capacity refusal, never required."""
+    4 of the eight true-3D cases (amendment 3) and every mesh of the strips. Continuous P2 is a control, so it has no
+    required row, on the two Tresca strips (OD3, amendment 2 item B) and on the cohesion strip (OD7, amendment 4 item B);
+    it still binds on the surcharge strip. No gate mesh is refused. Two kinds of row are optional, and no other row may
+    appear: mesh-5 rows of the 3D cases, where a refusal is allowed and is a capacity refusal; and the four cohesion P2c
+    rows of ``CONTROL_ROWS``, which gate nothing but, while they are in the record, meet every check of a binding row."""
     document = ct.load_document(CONDITIONING_RECORD)[0]
     assert document["format"] == lc.FORMAT_CONDITIONING and document["checker"]["name"] == lc.CHECKER_NAME
     hashes = ct.load_problem_hashes()
@@ -1901,9 +1908,13 @@ def test_committed_conditioning_record_covers_every_gate_mesh_and_hides_no_refus
                 for formulation in CASES[name]["formulation"]}
     evidence = {(name, mesh, formulation) for name in ct.GATE_3D for mesh in range(5, len(CASES[name]["mesh"]))
                 for formulation in CASES[name]["formulation"]}
+    for name, mesh, formulation in CONTROL_ROWS:
+        assert CASES[name]["control"] == [formulation] and mesh in meshes(name), "a control of the contract, on a listed mesh"
+    assert not CONTROL_ROWS & (required | evidence)
     rows = {(row["case"], row["mesh"], row["formulation"]): row for row in document["rows"]}
-    assert len(rows) == len(document["rows"]) and required <= set(rows) <= required | evidence
-    assert len(required) == 120
+    assert len(rows) == len(document["rows"]) and required <= set(rows) <= required | evidence | CONTROL_ROWS
+    assert len(required) == 116 and len(CONTROL_ROWS) == 4
+    assert {("dp_prandtl_surcharge_thin_slab", mesh, ct.CONTROL_ID) for mesh in range(4)} <= required, "OD7 is cohesion only"
     assert not any(formulation == ct.CONTROL_ID and name.startswith("tresca_strip") for name, _, formulation in rows)
     refused = set()
     for (name, mesh, formulation), row in rows.items():
@@ -1926,7 +1937,7 @@ def test_committed_conditioning_record_covers_every_gate_mesh_and_hides_no_refus
             zeros = row["rows_skipped"] if row["method"] == "eigen_normal_rows" else row["n_unknowns"] - row["rank"]
             assert complete["route"] == "inertia" and complete["count_below"] == zeros
             assert complete["shift"] > row["residual"] >= 0.0 and row["sigma_min_lower"] ** 2 <= complete["shift"] - row["residual"]
-    assert not refused & required, "every gate mesh has a proved kappa_eq"
+    assert not refused & (required | CONTROL_ROWS), "every gate mesh, and every control row kept, has a proved kappa_eq"
     assert all(rows[key]["refusal"]["kind"] == "capacity" for key in refused)
     # One row is recomputed here, with the capacity the record states.
     key = ("upper3d_fixed_phi30", 0, ct.JUMP_ID)
@@ -2383,7 +2394,7 @@ def test_factor_residual_bound_counts_each_row_and_covers_the_residual():
 def test_shift_sweep_stops_where_the_full_sweep_refuses(monkeypatch):
     """WP-237c kappa fix 2, the early stop: once a shift with the right inertia has a residual bound at or above the
     first estimate, the sweep refuses without refactorising the smaller shifts, with the same refusal as the full sweep.
-    A residual bound that never shrinks (a constant here) is the case: two factorisations per search, not eight."""
+    A residual bound that never shrinks (a constant here) is the case: one shift tried per search, not seven."""
     matrix, rhs, scale, zero = near_dependent_block(0.0)
     plain = lc.Conditioning(matrix, rhs, scale, zero, dense_entries_max=0)
     assert plain.refusal is None and plain.kappa is not None
@@ -2403,3 +2414,56 @@ def test_shift_sweep_stops_where_the_full_sweep_refuses(monkeypatch):
     assert outcomes[True][0] == outcomes[False][0] and outcomes[True][0]["stage"] == "kappa_bound"
     assert "no shift above" in outcomes[True][0]["detail"]
     assert outcomes[True][1] < outcomes[False][1] - 6, outcomes
+
+
+def test_no_matrix_is_factorised_twice_and_one_factor_is_held_at_a_time(monkeypatch):
+    """0.2.0: the look just above zero gives the count and the estimate that starts the shift search, so the search on
+    the same matrix does not factorise it again at the same shift. The number waits, not the factor: none is alive when
+    the next one is built, also when A_hat A_hat^T + low I is factorised in between."""
+    import weakref
+    real, made, alive = lc.FrontalLDL.__init__, [], weakref.WeakSet()
+
+    def logged(self, matrix, *args, **kwargs):
+        assert not len(alive), "one factorisation in memory at a time"
+        made.append((matrix.shape[0], matrix.tocsc().sorted_indices().data.tobytes()))
+        real(self, matrix, *args, **kwargs)
+        alive.add(self)
+    monkeypatch.setattr(lc.FrontalLDL, "__init__", logged)
+
+    def run(make, direct_first=True):
+        made.clear()
+        monkeypatch.setattr(lc.Conditioning, "direct_first", direct_first)
+        item = make()
+        assert len(set(made)) == len(made), "a matrix was factorised twice at one shift"
+        return item, len(made)
+    dependent = near_dependent_block(0.0)
+    keep = np.arange(60, 360)
+    full_rank = (dependent[0][keep][:, keep], np.zeros(300), np.ones(300), np.zeros(300, dtype=bool))
+    item, count = run(lambda: lc.Conditioning(*full_rank, dense_entries_max=0))
+    assert item.kappa is not None and item.dependent == 0 and count == 2, "the look and one shift"
+    item, count = run(lambda: lc.Conditioning(*dependent, dense_entries_max=0))
+    assert item.kappa is not None and item.dependent == 1 and count == 3, "the look, the null space, one shift"
+    item, count = run(lambda: lc.Conditioning(*dependent, dense_entries_max=0), direct_first=False)
+    assert "interlacing" in item.text and count == 4, "the kept rows are another matrix: a look of its own"
+    problem, arrays = case_problem("upper3d_fixed_phi30", 0)
+    report, count = run(lambda: lc.conditioning_report(problem, arrays, "q", ct.JUMP_ID, dense_entries_max=0))
+    assert report["method"] == "eigen_normal_columns" and count == 2
+
+
+def test_failed_first_estimate_is_raised_only_by_the_search_that_needs_it(monkeypatch):
+    """0.2.0: the estimate is taken before the dependent rows are proved, and used after. When it fails, a refusal of the
+    dependent-row stage is still the one reported; otherwise the failure is a capacity refusal, as in a search that
+    factorises for itself."""
+    real = lc.spla.eigsh
+
+    def stalled(*args, **kwargs):
+        if kwargs.get("sigma") is not None and kwargs.get("tol") == 1e-6:
+            raise lc.spla.ArpackNoConvergence("no convergence", np.zeros(0), np.zeros((0, 0)))
+        return real(*args, **kwargs)
+    plain = lc.Conditioning(*near_dependent_block(1e-7), dense_entries_max=0)
+    monkeypatch.setattr(lc.spla, "eigsh", stalled)
+    near = lc.Conditioning(*near_dependent_block(1e-7), dense_entries_max=0)
+    assert near.refusal == plain.refusal and near.refusal["stage"] == "dependent_rows"
+    exact = lc.Conditioning(*near_dependent_block(0.0), dense_entries_max=0)
+    assert exact.kappa is None and exact.refusal["kind"] == "capacity" and exact.refusal["stage"] == "kappa_bound"
+    assert "ArpackNoConvergence" in exact.refusal["detail"]

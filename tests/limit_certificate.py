@@ -47,7 +47,7 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
 CHECKER_NAME = "ladruno-limit-checker"
-CHECKER_VERSION = "0.1.0"
+CHECKER_VERSION = "0.2.0"
 SCHEMA_FIXTURE_CHECKER = "schema-fixture"
 PROCEDURE_DEMO_CHECKER = "procedure-demo"
 
@@ -1112,19 +1112,37 @@ class Conditioning:
             self.factor_bytes = max(self.factor_bytes, lu.bytes_peak)
             return lu
 
-        def search(matrix, pattern_order, wanted):
+        def look(matrix, pattern_order, wanted=None):
+            """One factorisation of ``matrix`` just above zero, and the two numbers read from it.
+
+            Returns (eigenvalues below ``low``, first estimate of the next one, the error of that estimate). The estimate is
+            taken when the count is ``wanted``, or whatever it is with None. The factor is released on return: one
+            factorisation in memory at a time, so a search that comes after other factorisations is given these numbers and
+            not the factor. A failed estimate is raised by the search that needs it, never before: until then an earlier
+            stage may refuse for its own reason."""
+            lu = factor(matrix, low, pattern_order)
+            if wanted is not None and lu.negative != wanted:
+                return lu.negative, None, None
+            inverse = spla.LinearOperator(matrix.shape, matvec=lu.solve, dtype=float)
+            try:
+                rough = float(spla.eigsh(matrix, k=1, sigma=low, which="LA", OPinv=inverse, return_eigenvectors=False, tol=1e-6)[0])
+            except Exception as error:
+                return lu.negative, None, error.with_traceback(None)        # its traceback would hold the factor
+            return lu.negative, rough, None
+
+        def search(matrix, pattern_order, wanted, first=None):
             """A shift with exactly ``wanted`` eigenvalues of ``matrix`` below it, above its own residual bound.
 
+            ``first`` is the ``look`` at this same matrix, when it was already taken.
             Returns (shift, Ritz value or None, residual, first estimate, refusal text or None)."""
-            lu = factor(matrix, low, pattern_order)
-            if lu.negative != wanted:
+            negative, rough, error = first or look(matrix, pattern_order, wanted)
+            if negative != wanted:
                 return (None, None, None, None,
-                        f"{lu.negative - wanted} eigenvalues of the normal matrix lie below {low:.3e} beyond the {wanted} "
+                        f"{negative - wanted} eigenvalues of the normal matrix lie below {low:.3e} beyond the {wanted} "
                         f"proved zeros: a singular value may lie between the rank threshold and {math.sqrt(SHIFT_REL):.0e} sigma_max")
+            if error is not None:
+                raise error
             size = matrix.shape[0]
-            inverse = spla.LinearOperator((size, size), matvec=lu.solve, dtype=float)
-            rough = float(spla.eigsh(matrix, k=1, sigma=low, which="LA", OPinv=inverse, return_eigenvectors=False, tol=1e-6)[0])
-            del lu, inverse                     # one factorisation in memory at a time
             residual = None
             for share in (0.9, 0.7, 0.5, 0.25, 0.1, 0.01, 0.001):       # the rough value may sit above the eigenvalue
                 trial = share * rough
@@ -1151,7 +1169,9 @@ class Conditioning:
                     f"residual bound (first estimate {rough:.3e}, last residual bound {residual})")
 
         keep, full_value, found = None, None, None
-        seen = factor(normal, low, order).negative   # a first look just above zero: how many zeros to explain
+        # A first look just above zero: how many zeros to explain, and the estimate that starts the search on this matrix.
+        first = look(normal, order, None if by_rows else self.n_cols - self.n_rows)
+        seen = first[0]
         if by_rows:
             wanted = 0
             if seen:
@@ -1168,7 +1188,7 @@ class Conditioning:
                 self.proofs.append({"route": "null_space_basis", "count": int(seen), "residual_bound": bound})
                 # Direct first: A_hat A_hat^T - s I with exactly the seen proved eigenvalues below s. It is the tighter
                 # bound (sigma_r(A_hat) itself) and holds unless the factors grow; then deflate (below).
-                found = search(normal, order, seen) if self.direct_first else (None,) * 5
+                found = search(normal, order, seen, first) if self.direct_first else (None,) * 5
                 keep = np.setdiff1d(np.arange(self.n_rows), drop)     # the minimum-norm correction uses the kept rows
                 if found[0] is None:
                     kept = self.a_hat[keep]
@@ -1178,8 +1198,10 @@ class Conditioning:
             wanted = self.n_cols - self.n_rows          # the zeros of A_hat^T A_hat when no row is dependent
             if seen != wanted:
                 return
-        if found is None or found[0] is None:
-            found = search(normal, order, wanted)
+        if found is None:
+            found = search(normal, order, wanted, first)        # nothing was deleted: the matrix of the first look
+        elif found[0] is None:
+            found = search(normal, order, wanted)               # A_K A_K^T, a matrix not factorised yet
         shift, value, residual, rough, message = found
         if shift is None:
             self._refuse("conditioning", "kappa_bound", message)
