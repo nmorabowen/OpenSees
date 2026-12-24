@@ -64,6 +64,8 @@ LadrunoAEMInterface2D::LadrunoAEMInterface2D(
     mat_(mat),
     shearLocking_(shearLocking),
     gridShear_(gridShear),
+    volI_(0.0),
+    volJ_(0.0),
     corotational_(corotational),
     includeKg_(includeKg),
     cutRebarOnMatrixSep_(cutRebarOnMatrixSep),
@@ -103,6 +105,8 @@ LadrunoAEMInterface2D::LadrunoAEMInterface2D()
     mat_(),
     shearLocking_(false),
     gridShear_(false),
+    volI_(0.0),
+    volJ_(0.0),
     corotational_(true),
     includeKg_(true),
     cutRebarOnMatrixSep_(true),
@@ -606,6 +610,59 @@ LadrunoAEMInterface2D::committedRebarStates(
   const double qi[3] = {dispI(0), dispI(1), dispI(2)};
   const double qj[3] = {dispJ(0), dispJ(1), dispJ(2)};
   LadrunoAEMKernel2D::computeRebarStates(iface_, qi, qj, out, corotational_);
+}
+
+bool
+LadrunoAEMInterface2D::isWhole(void) const
+{
+  if (!valid_ || iface_.separated) {
+    return false;
+  }
+  for (size_t s = 0; s < iface_.springs.size(); ++s) {
+    const LadrunoAEMKernel2D::MatrixSpringState& st = iface_.springs[s].state;
+    if (st.cracked || st.cut) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void
+LadrunoAEMInterface2D::addBlockStress(double Si[4], double Sj[4]) const
+{
+  if (!valid_ || theNodes_[0] == nullptr || theNodes_[1] == nullptr) {
+    return;
+  }
+  const Vector& dispI = theNodes_[0]->getDisp();
+  const Vector& dispJ = theNodes_[1]->getDisp();
+  if (dispI.Size() < 3 || dispJ.Size() < 3) {
+    return;
+  }
+  LadrunoAEMKernel2D::addBlockStress2D<true>(
+      iface_, dispI(2), dispJ(2), corotational_, Si, Sj);
+}
+
+bool
+LadrunoAEMInterface2D::faceVolumeGeometry(
+    double& area, double nOutI[2], double& hI, double& hJ) const
+{
+  if (!valid_ || theNodes_[0] == nullptr || theNodes_[1] == nullptr ||
+      iface_.springs.empty()) {
+    return false;
+  }
+  const Vector& crdsI = theNodes_[0]->getCrds();
+  const Vector& crdsJ = theNodes_[1]->getCrds();
+  if (crdsI.Size() < 2 || crdsJ.Size() < 2) {
+    return false;
+  }
+  area = iface_.b * thickness_;
+  nOutI[0] = iface_.n0[0];
+  nOutI[1] = iface_.n0[1];
+  const double mx = 0.5 * (p0_[0] + p1_[0]);
+  const double my = 0.5 * (p0_[1] + p1_[1]);
+  hI = (mx - crdsI(0)) * nOutI[0] + (my - crdsI(1)) * nOutI[1];
+  hJ = -((mx - crdsJ(0)) * nOutI[0] + (my - crdsJ(1)) * nOutI[1]);
+  return true;
 }
 
 int

@@ -132,6 +132,15 @@ class LadrunoAEMInterface2D : public Element
   int nSprings(void) const { return nSprings_; }
   bool corotational(void) const { return corotational_; }
   bool gridShear(void) const { return gridShear_; }
+  bool principal(void) const { return mat_.principal; }
+  double volI(void) const { return volI_; }
+  double volJ(void) const { return volJ_; }
+  const LadrunoAEMKernel2D::MatrixMat2D& matParams(void) const { return mat_; }
+  double sigma2(void) const { return iface_.sigma2; }
+  void setSigma2(double s2) { iface_.sigma2 = s2; }
+  bool isWhole(void) const;
+  void addBlockStress(double Si[4], double Sj[4]) const;
+  bool faceVolumeGeometry(double& area, double nOutI[2], double& hI, double& hJ) const;
   const std::vector<RebarInput>& rebarInputs(void) const { return rebars_; }
   bool isValid(void) const { return valid_; }
   double committedDamage(void) const;
@@ -156,6 +165,8 @@ class LadrunoAEMInterface2D : public Element
   LadrunoAEMKernel2D::MatrixMat2D mat_;
   bool shearLocking_;
   bool gridShear_;
+  double volI_;
+  double volJ_;
   bool corotational_;
   bool includeKg_;
   bool cutRebarOnMatrixSep_;

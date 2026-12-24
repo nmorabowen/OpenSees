@@ -72,6 +72,8 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D(
     symmetrizeK_(symmetrizeK),
     cutRebarOnMatrixSep_(cutRebarOnMatrixSep),
     gridShear_(gridShear),
+    volI_(0.0),
+    volJ_(0.0),
     rebars_(rebars),
     iface_(),
     valid_(false),
@@ -126,6 +128,8 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D()
     symmetrizeK_(false),
     cutRebarOnMatrixSep_(true),
     gridShear_(false),
+    volI_(0.0),
+    volJ_(0.0),
     rebars_(),
     iface_(),
     valid_(false),
@@ -731,6 +735,62 @@ LadrunoAEMInterface3D::committedRebarStates(
   const double uj[3] = {dispJ(0), dispJ(1), dispJ(2)};
   LadrunoAEMKernel3D::computeRebarStates3D(
       iface_, ui, qCommit_[0], uj, qCommit_[1], out);
+}
+
+bool
+LadrunoAEMInterface3D::isWhole(void) const
+{
+  if (!valid_ || iface_.separated) {
+    return false;
+  }
+  for (size_t s = 0; s < iface_.springs.size(); ++s) {
+    const LadrunoAEMKernel3D::Spring3DState& st = iface_.springs[s].state;
+    if (st.cracked || st.cut) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void
+LadrunoAEMInterface3D::addBlockStress(double Si[9], double Sj[9]) const
+{
+  if (!valid_) {
+    return;
+  }
+  LadrunoAEMKernel3D::addBlockStress3D<true>(
+      iface_, qCommit_[0], qCommit_[1], Si, Sj);
+}
+
+bool
+LadrunoAEMInterface3D::faceVolumeGeometry(
+    double& area, double nOutI[3], double& hI, double& hJ) const
+{
+  if (!valid_ || theNodes_[0] == nullptr || theNodes_[1] == nullptr ||
+      iface_.springs.empty()) {
+    return false;
+  }
+  const Vector& crdsI = theNodes_[0]->getCrds();
+  const Vector& crdsJ = theNodes_[1]->getCrds();
+  if (crdsI.Size() < 3 || crdsJ.Size() < 3) {
+    return false;
+  }
+  area = width1_ * width2_;
+  const double nFace[3] = {iface_.R0[0], iface_.R0[3], iface_.R0[6]};
+  const double dCent[3] = {
+      crdsJ(0) - crdsI(0), crdsJ(1) - crdsI(1), crdsJ(2) - crdsI(2)};
+  const double sign =
+      (LadrunoAEMKernel3D::dot3(dCent, nFace) >= 0.0) ? 1.0 : -1.0;
+  nOutI[0] = sign * nFace[0];
+  nOutI[1] = sign * nFace[1];
+  nOutI[2] = sign * nFace[2];
+  hI = (faceCenter_[0] - crdsI(0)) * nOutI[0] +
+       (faceCenter_[1] - crdsI(1)) * nOutI[1] +
+       (faceCenter_[2] - crdsI(2)) * nOutI[2];
+  hJ = -((faceCenter_[0] - crdsJ(0)) * nOutI[0] +
+         (faceCenter_[1] - crdsJ(1)) * nOutI[1] +
+         (faceCenter_[2] - crdsJ(2)) * nOutI[2]);
+  return true;
 }
 
 int

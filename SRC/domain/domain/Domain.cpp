@@ -85,6 +85,7 @@
 #include <classTags.h>   // Ladruno WP-196: recorder scope names
 #include <MeshRegion.h>
 #include <LadrunoContactDomain.h>   // Ladruno: ADR-39
+#include <LadrunoAEMBlockStress.h>  // Ladruno: ADR-310 P4b
 #include <LadrunoPorousOverlay.h>   // Ladruno: ADR-73
 #include <LadrunoEnergyChannels.h>  // Ladruno: ADR-69/72 — energy-channel reset on wipe
 #include <LadrunoMaterialStatus.h>  // Ladruno: WP-99 (F7) — commit-time refusal seam
@@ -139,7 +140,7 @@ Domain::Domain()
  theModalDampingFactors(0), inclModalMatrix(false),
  lastChannel(0),
  paramIndex(0), paramSize(0), numParameters(0),
- theContactDomain(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + D1 + WP-209
+ theContactDomain(0), theAEMBlockStress(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + ADR-310 P4b + D1 + WP-209
 {
   
     // init the arrays for storing the domain components
@@ -198,7 +199,7 @@ Domain::Domain(int numNodes, int numElements, int numSPs, int numMPs, int numEQs
  theModalProperties(0),
  theModalDampingFactors(0), inclModalMatrix(false),
  lastChannel(0), paramIndex(0), paramSize(0), numParameters(0),
- theContactDomain(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + D1 + WP-209
+ theContactDomain(0), theAEMBlockStress(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + ADR-310 P4b + D1 + WP-209
 {
     // init the arrays for storing the domain components
     theElements = new MapOfTaggedObjects();
@@ -265,7 +266,7 @@ Domain::Domain(TaggedObjectStorage &theNodesStorage,
  theModalProperties(0),
  theModalDampingFactors(0), inclModalMatrix(false),
  lastChannel(0),paramIndex(0), paramSize(0), numParameters(0),
- theContactDomain(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + D1 + WP-209
+ theContactDomain(0), theAEMBlockStress(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + ADR-310 P4b + D1 + WP-209
 {
     // init the arrays for storing the domain components
     thePCs      = new MapOfTaggedObjects();
@@ -328,7 +329,7 @@ Domain::Domain(TaggedObjectStorage &theStorage)
  theModalProperties(0),
  theModalDampingFactors(0), inclModalMatrix(false),
  lastChannel(0),paramIndex(0), paramSize(0), numParameters(0),
- theContactDomain(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + D1 + WP-209
+ theContactDomain(0), theAEMBlockStress(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + ADR-310 P4b + D1 + WP-209
 {
     // init the arrays for storing the domain components
     theStorage.clearAll(); // clear the storage just in case populated
@@ -476,6 +477,12 @@ Domain::~Domain()
   if (theContactDomain != 0) {
     delete theContactDomain;
     theContactDomain = 0;
+  }
+
+  // Ladruno (ADR-310 P4b): delete the owned AEM block-stress helper
+  if (theAEMBlockStress != 0) {
+    delete theAEMBlockStress;
+    theAEMBlockStress = 0;
   }
 
   theRecorders = 0;
@@ -1153,6 +1160,12 @@ Domain::clearAll(void) {
   if (theContactDomain != 0) {
     delete theContactDomain;
     theContactDomain = 0;
+  }
+
+  // Ladruno (ADR-310 P4b): clear AEM block-stress cache and one-time notes on wipe.
+  if (theAEMBlockStress != 0) {
+    delete theAEMBlockStress;
+    theAEMBlockStress = 0;
   }
 
   // Ladruno (WP-101 r2): clear a held-load augmentation sweep that was never closed. While
@@ -2356,6 +2369,14 @@ Domain::commit(void)
       return -1;
     }
 
+    // Ladruno (ADR-310 P4b): form neighbour-block stress sigma2 for -principal AEM faces.
+    // Runs once after every element has committed and passed the refusal check, before
+    // contact, recorders and commitTag++. Inline no-op when no -principal face exists.
+    if (theAEMBlockStress == 0)
+      theAEMBlockStress = new LadrunoAEMBlockStress();
+    if (theAEMBlockStress->onDomainCommit(this, ladrunoEleGeneration, currentGeoTag) < 0)
+      return -1;
+
     // Ladruno (ADR-39): commit contact pair state (gap0, friction) at the single
     // integrator-agnostic choke point (the design gate's BLOCKER-1 fix — the
     // ConstraintHandler is never called at commit).
@@ -3093,6 +3114,8 @@ void
 Domain::domainChange(void)
 {
     hasDomainChangedFlag = true;
+    if (theAEMBlockStress != 0)
+      theAEMBlockStress->markDirty();   // Ladruno: ADR-310 P4b
 }
 
 

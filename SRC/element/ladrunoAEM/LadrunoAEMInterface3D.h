@@ -138,6 +138,20 @@ class LadrunoAEMInterface3D : public Element
   const std::vector<RebarInput3D>& rebarInputs(void) const { return rebars_; }
   const LadrunoAEMKernel3D::Versor& qCommit(int side) const { return qCommit_[side]; }
   bool gridShear(void) const { return gridShear_; }
+  bool principal(void) const { return mat_.principal; }
+  double volI(void) const { return volI_; }
+  double volJ(void) const { return volJ_; }
+  const LadrunoAEMKernel3D::MatrixMat3D& matParams(void) const { return mat_; }
+  const double* sigma2(void) const { return iface_.sigma2; }
+  void setSigma2(const double s2[3])
+  {
+    iface_.sigma2[0] = s2[0];
+    iface_.sigma2[1] = s2[1];
+    iface_.sigma2[2] = s2[2];
+  }
+  bool isWhole(void) const;
+  void addBlockStress(double Si[9], double Sj[9]) const;
+  bool faceVolumeGeometry(double& area, double nOutI[3], double& hI, double& hJ) const;
   bool isValid(void) const { return valid_; }
   double committedDamage(void) const;
   bool committedSeparated(void) const { return iface_.separated; }
@@ -167,6 +181,8 @@ class LadrunoAEMInterface3D : public Element
   bool symmetrizeK_;
   bool cutRebarOnMatrixSep_;
   bool gridShear_;
+  double volI_;
+  double volJ_;
   std::vector<RebarInput3D> rebars_;
 
   // multiplicative SO(3) nodal orientation tracking
