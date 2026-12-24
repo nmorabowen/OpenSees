@@ -2342,7 +2342,7 @@ features:
       - tests/test_ladruno_mpm_soil_restart.py         # WP-232k: restart pack 4, stage flag re-asserted
       - tests/test_mpm_soil_reference.py               # WP-232k: the FE reference records' own checks
       - tests/test_ladruno_mpm_contact_normal.py       # WP-319: closest-point contact normal, N1-N16 and the oracle's own checks (long decks: LADRUNO_MPM_GATES=1)
-      - tests/test_ladruno_mpm_contact_held.py         # WP-319: a held component that is the contact normal, N17, its messages and tallies (long decks: LADRUNO_MPM_GATES=1)
+      - tests/test_ladruno_mpm_contact_held.py         # WP-319: a held component that is the contact normal, N17 (graded particles too), its messages and tallies (long decks: LADRUNO_MPM_GATES=1)
       - tests/test_ladruno_mpm_wp253_threads.py        # WP-253: mode F at 2/4 threads == 1 thread bit for bit; loop guard; failures; classic Tcl
     tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside the pytest files -- tests/ladruno_mpm_harness.py writes one deck per case, and test_ladruno_mpm_lifecycle.py carries the refusal / loadPattern-stage deck)
     zone_b: []

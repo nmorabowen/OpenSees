@@ -358,10 +358,11 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   place from a pack of the other solver always takes Domain's rebuild branch (an assembled step
   re-seeds its elements, a matrix-free-only Domain never stamps a change), so the particle
   elements go or come back with the Domain; no live-host path switches solvers (WP-303 G-X).
-- **Pack version 11** (both modes; WP-319, #1330) = version 7 + the five tallies of
-  `mpm_contact_interface.md` A3.9 (indices 16 to 20 of `mpm debug contact`), at the end. A pack of
-  version 7 or below restores them as zeros, without a message: the cumulative ones then count from
-  the restore. Versions 8 to 10 are allocated to other work packages (#1325, WP-320, WP-318) and
+- **Pack version 11** (both modes; WP-319, #1330) = version 7 + the six tallies of
+  `mpm_contact_interface.md` A3.9 and A4.5 (indices 16 to 21 of `mpm debug contact`), at the end. A pack of
+  version 7 or below restores them as zeros: the cumulative ones then count from the restore. If it
+  brings contact rows (only 6 and 7 can), the restore prints one WARNING, because the run that wrote it
+  had another contact normal (A4.5 has the line); without rows it says nothing. Versions 8 to 10 are allocated to other work packages (#1325, WP-320, WP-318) and
   are unknown to this engine: `mpm debug packVersion` takes 1 to 7 and 11. The final number is
   settled at merge.
 - **Not restored** (both modes): the particle writer (re-issue `mpm output`, D4); the last step's

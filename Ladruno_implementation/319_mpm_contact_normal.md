@@ -656,12 +656,16 @@ the rest of body 2 is 0.5. Particles are square.
 |---|---|---|---|---|
 | i | **Graded half sheet**, a's deck, μ 0. (i1) `.25 .25 \| .125×4`: the block graded, finer at the face. (i2) `.5 .25 \| .25 .25`: both, finer at the face. (i3) `.5 .125×4 \| .125×4`: both, by 4, the sheet's lower end starting 1 cell below the block's top. (i4) `.5 .125×4 \| .5`: the sheet alone. (i5) `.125×4 .5 \| .5 .125×4`: both, **coarser** at the face | each × 4 bases | fall 1 ± 0.03; no corrected pair node on x = 0 in any step; at least one flag-5 node in i1 | a |
 | i′ | i3 and `.5 .25 .25 \| .25 .25`, the sheet starting **at** the block's top | gimp | no corrected pair node on x = 0. **The fall is a recorded miss of the 3 %**, see below | a |
-| j | **Graded quarter pile**, f's deck. (j1) `.5 .125×4 \| .125×4 .5 .5`, radius 1 cell reduced by 0.265 `h`, so that the collar's hull just touches it, as in f. (j2) `.5 \| .125×4 .5 .5 .5`, full radius 0.5 cell | each × 4 bases | no corrected node on the axis; fall ± 3 % in j1, and in j2 with gimp. The other falls of j2 are printed: the collar's hull reaches 0.095 `h` into the pile there (A4.6) | f; b |
-| j′ | round piles of equal, fine particles in full holes: 4 per cell and direction (radius 0.5 and 1 cell, bspline2; 1 cell, bspline3) and 8 (0.5 cell, gimp) | 4 | nothing: printed as the measured limit of A5.5 | – |
+| j | **Graded quarter pile**, f's deck. (j1) `.235 .125×4 \| .125×4 .5 .5`, radius 0.735 in a hole of 1 cell, so that the collar's hull just touches the pile's, as in f. (j2) `.5 \| .125×4 .5 .5 .5`, full radius 0.5 cell | each × 4 bases | no corrected node on the axis; fall ± 3 % in j1, and in j2 with gimp. The other falls of j2 are printed: the collar's hull reaches 0.095 `h` into the pile there (A4.6) | f; b |
+| j′ | round piles of equal, fine particles in full holes: 4 per cell and direction (radius 0.5 and 1 cell, bspline2; 1 cell, bspline3) and 8 (0.5 cell, gimp). *Added on the same day, after the runs below:* full holes with the collar's rim off the grid line, 2 per cell (gimp 1/4, linear 1/2, bspline2 0 and 1/2 cell), and j2 in gimp with the rim at 1/4 | 9 | nothing: printed as the measured limits of A5.5 | – |
 | k | **Graded slab on a roller base**, c's deck, slab `… \| ` block. μ 0.3 on the advised thickness: `.5 .25 .25 \| .25 .25` (1 cell: gimp, linear), `.5 .5 .25 .25 \| .25 .25` (1.5: bspline2), `.5 .5 .5 .25 .25 \| .25 .25` (2: bspline3). μ 0 on half a cell: `.25 .25 \| .125×4` | 4 + gimp, bspline2 | slide = closed form ± 3 %; corrected normals within 10°, turn 5° or less | c |
 | l | **The friction warning** (A5.4) | – | silent: a wall beside its backfill on `fix ymin xy`, 4 bases; the gimp slab of 1 cell. Said, with the right count: a real loss that comes later in the wall's model; the seven slabs of section 11 that lose friction; a block 1000 times lighter than its slab | exact |
 
 (In k the list is slab | block, both from the roller base upwards.)
+
+*j1 was corrected before any run of it:* it was registered as `.5 .125×4` with every ring moved inwards by 0.265 `h`, which puts
+the innermost particle on the other side of the axis. The innermost ring is now as wide as what is left of the radius. The
+outer rings, the hole and the band are as registered.
 
 **i′, where the missing fall goes.** The review's deck i3 with the sheet starting at the block's top keeps 0.9339 of the free fall
 under the new rule, on the oracle, with no corrected node on the plane. All of the loss is at the free nodes x = 1 cell of
@@ -689,7 +693,122 @@ another one. `.5 .25 .25 | .25 .25` keeps 0.9688 for the same reason
 | k | – | – | all |
 | l | the wall takes the warning at step 1; the gimp slab gets it at step 31 | – | – |
 
+*(This table is the state at registration. The next part has what was run afterwards.)*
+
 **Tiers.** Always on: i1 gimp, i2 bspline2 (the test with one held component), j2 gimp (with two), l, the new C0 cases and one
 node per mutant. The rest needs `LADRUNO_MPM_GATES=1`.
 
 **The mutant `largest`** (oracle only) is A4.2 as first written. It must fail i1 and j2 in gimp, and the nodes built for it.
+
+### What the rows give before the engine has A5.2
+
+**Problems first.**
+
+- **j1 in bspline2 misses its band under the new rule: 0.576** (scratch model). It is a recorded miss, strict, with the axis clause
+  still asserted: no node of the axis is corrected in any step. The missing fall is at the nodes one grid level above the
+  collar's rim (97 % of the braking impulse, a bit more than half of it on the two symmetry planes). With the rim half a
+  cell higher the same deck gives 1.002. Making the pile 0.015 or 0.035 `h` thinner does not help (0.613, 0.647).
+- **The round pile is a worse limit than A4.6 says, and not only in bspline2.** The place of the hole's rim in the grid decides. A
+  pile of 0.5 cell with 2 particles per cell that fills its hole keeps 0.020 of the free fall in gimp with the rim 1/4 cell
+  above a grid line, and −0.098 in linear at 1/2; A4.6's 1.002 for those bases was measured with the rim on a grid line.
+  This is the engine as it is, with equal particles; the table is in A5.5. The rule before Amendment 3 is worse at every
+  place (0.002 to 0.005), so nothing got lost. The deck of row f, 0.049 `h` thinner than its hole, keeps 0.991 to 1.006 at
+  all eight places in all four bases, and row a's sheets of 0.5 and 1 cell 0.998 to 1.001.
+- **So j1 and j2 in gimp are inside the band because their rim is on a grid line.** With the rim at 1/4 cell the model gives
+  −0.003 and −0.001 under the new rule, again without a corrected node on the axis. The two rows judge the rule at the axis. They do not
+  show that a graded pile is safe.
+- **Many fine particles lock the axis itself**, also when they are all of one size (j′: 0.015, 0.083, 0.005). A5.2 cannot see
+  this: the hulls overlap in the plane of the held components.
+
+**Under the new rule**, gimp and linear on the oracle, the B-splines on the scratch model that reproduced the engine's numbers for the
+old rule. No node of a plane or an axis is corrected in any of them.
+
+| | gimp | linear | bspline2 | bspline3 | Engine today (A4.2) |
+|---|---|---|---|---|---|
+| i1 | 0.9999 | 0.9999 | 0.9988 | 0.9980 | 0.086, 0.9999, 0.130, 0.107 |
+| i2 | 0.9979 | 0.9976 | 0.9943 | 0.9911 | 0.9979, 0.9976, 0.091, 0.079 |
+| i3 | 1.0005 | 1.0006 | 1.0002 | 1.0002 | 0.9994 with 1318 corrected node-steps on x = 0, 1.0006, −0.065, −0.032 |
+| i4 | 0.9848 | 0.9857 | 0.9892 | 0.9877 | the same four |
+| i5 | 0.9988 | 0.9986 | 1.0002 | 1.0002 | the same four |
+| j1 | 1.0023 | 1.0020 | **0.5761** | 1.0021 | 0.156, 1.0020, 0.028, 0.043 |
+| j2 | 1.0025 | 1.0025 | 0.1649 (no band) | 1.0020 (no band) | 0.004, 1.0025, 0.006, 0.010 |
+| k, μ 0.3 | 1.0114 | 1.0111 | 1.0097 | 1.0087 | the same four; normals within 2.4°, turns 0.36° |
+| k, μ 0, half a cell | 1.0010 | – | 1.0010 | – | 0.012 and 0.014 |
+
+i′: 0.9339 and 0.9688.
+
+**Nothing that existed changes.** The oracle evaluated both versions of the test at every held node of the thirteen older C0 cases
+and of the eleven N17 decks it can run (67 552 held nodes, 45 961 of them held-flat). No verdict differs. The nearest one is
+0.020 `h` away from the limit. The stored numbers of the older C0 cases are the same bytes.
+
+**The mutant `largest`** on the oracle: i1 0.0862 (296 corrected node-steps on the plane), i3 0.9994 (1318), j1 0.1559 (1025),
+j2 0.0042 (1681). It fails all four, and both nodes built for it. In i3 only the clause about the plane sees it. These are the engine's
+numbers of today to every printed digit.
+
+**C0** has two new cases, 115 tests in all. `c0_heldgraded_2d_gimp`: one held component, fine and coarse particles, three
+held-flat nodes in each of three steps, of which the older test misses 1, 3 and 2. `c0_heldcorner_3d_gimp`: two held components, a
+face at 35°; the older test misses 1, 3 and 3 of three nodes, and so does one axis at a time. No particle starts or comes
+to the edge of a node's support, so noise of 1e-14 in the input changes no flag. The engine of today agrees with the oracle's
+`largest` on both to 1e-12, so A5.2 is all that is missing there.
+
+**The hosted Linux failure** was the test and not the engine: `test_oracle_reproduces_the_case_file` asked numpy for the same last
+bits on another machine. It now compares by C0's own rule (counts and flags exactly, the rest to 1e-12 of the field group).
+Without AVX2 and FMA3 all but one of the cases differ from the file, by at most 5e-14 of a group. No other test of this
+branch compares the oracle with stored bits; the other exact comparisons are within one process.
+
+**Red on the engine of today** (`0b5479e84`), all for the missing A5.2 or A5.4 and for nothing else:
+
+- C0: the 4 engine tests of each new case (8 of 115);
+- N17, always on: i1 gimp, i2 bspline2, j2 gimp; the silent wall and backfill (4 bases); the loss that comes later; the gimp slab of
+  1 cell; the count on bspline2 1 cell and bspline3 1.5 cells (13 where 11 count); the limit at 0.9e-3 of a particle; the
+  corner of two rollers: 13 of 61. In the long tier also i1 and i2 in bspline3, i1 in bspline2, i3 in gimp and the
+  B-splines, i′ `.125`, j1 in gimp and the B-splines, j2 in the B-splines, k with μ 0 (2).
+
+### Instructions for the C++ author
+
+Written from Amendment 5 and this section, without the oracle.
+
+| File | Change |
+|---|---|
+| `…/LadrunoMPMContact.h`, `contactHeldFlat` | A5.2 in the order of A5.3. `y^h`, `e` and the case of `OVERLAP` stay |
+| the same, the contact loop | the count of A5.4: at a flag-5 node of a row with μ > 0, at least one free component, both masses above `1e-3 · max m_p` of the particles of that field at the node. Formed per node in the threaded loop, summed after it in ascending node order. The flag-5 nodes that come from `|y′| ≤ 1e-6·|y*|` count by the same rule |
+| `…/LadrunoMPMCore.h` | the comment of `nHeldFriction` (A5.4 instead of "those of a row with mu > 0"). The comment of `Ed` says "the energy the correction dissipated"; it should say: `Amendment 3 (A3.7): the net work the contact takes out of the two bodies` |
+| `…/LadrunoMPMPattern.cpp` | nothing but comments: the line of the warning stays, `<n>` is the new count |
+| `232a_mpm_contracts.md`, under the series table (near line 647) | "Value 21 of `mpm debug contact` (`nHeldFlat`) is in no series." |
+| `232_ladruno_mpm_guide.md` | the sentences below |
+| `Ladruno_scripts/mutation_gate.py` | the floors, below |
+| ledger fragments of WP-319 | the trap: a limit taken from the largest particle in the window makes a coarse particle behind the face decide for the fine ones in front |
+
+No new mutant code. HELDNOISE (28) has no held-flat test, so A5.2 does not reach it: value 21 and the count stay 0, and it never
+prints the friction warning. OLDNORMAL (26) the same. NOFALLBACK (27) keeps flag 5 as it is.
+
+**Floors.** They only go up; measure them on the mutants of the new engine.
+
+- HELDNOISE, default tier: 38 of 61 (0.623), measured on the mutant that is already built. Floor 0.62 instead of 0.47. `must_kill` gets
+  `::test_n17i_graded_half_sheet[i1-gimp]`, `::test_n17i_graded_half_sheet[i2-bspline2]` and
+  `::test_n17j_graded_quarter_pile[j2-gimp]`.
+- C0 has 115 tests instead of 99. Put into copies of the oracle, NORMALFLIP, NOFRICTION and NOAPPROACH each change all four outputs of both
+  new cases. Expected: 60 (0.522), 56 (0.487) and 44 (0.383) of 115, against floors of 0.52, 0.48 and 0.36.
+
+**The guide** (`232_ladruno_mpm_guide.md`, the list "Limits" and the text after it). Sentences to put in as they are:
+
+1. *Friction next to a fixed face*, after "1.6 times the closed form for a slab of half a cell, μ 0.3 (#1475)": "On a body of half a
+   cell only about 25 to 40 % of the friction acts, so a body that friction should hold can slide."
+2. The same entry, instead of "The run says so once per epoch (…)": "The run says so once per epoch, at the first step in which friction is
+   lost (`WARNING mpm contact -- friction is not carried …`). A face with every component fixed does not count, because nothing slides there,
+   and neither does a node that one of the bodies barely touches; `nHeldFlat` counts those too."
+3. *Concave corners*, at the end: "A body with a right-angled edge that slides **along** a matching corner is nearly stopped, without any
+   friction: a square pile in a square hole, 1 to 3 cells from the axis to the side, falls at 0.03 to 0.92 of the free fall (#1480)."
+4. A new entry, *Round holes*: "A round pile that fills its hole can be stopped as well, without friction. With a radius of half a cell and two
+   particles per cell it falls freely or not at all, depending on where the rim of the hole lies in the grid (gimp, linear; bspline2 loses up to
+   a fifth). With finer particles it can lock wherever the rim is. Leave 0.3 cell between the pile and its hole and give both the same particle
+   size: then piles of 0.5 to 2 cells radius kept at least 95 % of the free fall in every basis and at every place. Let the pile fall without
+   friction first and compare."
+5. A new entry, *Particles of different size*: "Particles may get finer towards the contact, layer behind layer. Where two components are fixed, do
+   not mix sizes along the face by more than a factor of 2. Fine particles at a free edge make that edge count more: a sheet that slides past the
+   upper edge of a block lost 7 % of its fall where the edge leaned 0.024 cell into its way."
+6. *Compression* and *Rolling* stay.
+
+**What to run again:** C0; N17 in both tiers; `test_ladruno_mpm_contact_normal.py` (N1 to N16, the held nodes of N15); the restart, output
+and thread tests of section 10's list; the contact mutants. C5 has no held-flat node under A4.2; read value 21 once more, because A5.2 can only
+add some.

@@ -865,8 +865,8 @@ A refused step has 16, 18 and 19 at 0 and leaves 17 and 20 unchanged. `mpm reset
 - **Commands and messages.** `mpm contact` keeps its syntax. There is no new message: K6's and K6a's
   texts are unchanged, and a fallback or the limit of 64 is counted, not printed.
 
-> **Amended (Amendments 4 and 5):** A4.6 replaces "Concave grooves" and adds seven limits; A5.5 adds four and extends
-> two.
+> **Amended (Amendments 4 and 5):** A4.6 replaces "Concave grooves" and adds seven limits; A5.5 extends them and
+> adds two.
 
 **A3.10 Known limits.**
 
@@ -1017,7 +1017,8 @@ not matter; both hold bit for bit.
   only 6 and 7 can bring rows. `11` stands for the pack's final number, which is settled at merge.
 
 > **Amended (Amendment 5):** A5.5 extends "Concave corners", "The free nodes beside a held-flat node" and "A round pile
-> in its hole", restates "Flat faces pressed into each other", and adds one limit.
+> in its hole" (whose numbers hold for one place of the hole's rim in the grid only), restates "Flat faces pressed into
+> each other", and adds two limits.
 
 **A4.6 Known limits** (A3.10; the first entry replaces "Concave grooves", the others are new).
 
@@ -1027,6 +1028,8 @@ not matter; both hold bit for bit.
   0.060 to 0.105 m at `h` = 0.1 m and by 0.053 to 0.109 m at `h` = 0.05 m; its centre by 0.026 to 0.052 m. Without
   the wall it is 0.0001 m. The height is set by the speed, `v²/2g` = 0.05 m for the centre, not by the cell, so
   refinement does not remove it. The tallies do not show it either: in five of those eight runs `nFallbackCum` was 0.
+  *(Amendment 5)* A body with a right-angled edge that slides **along** a matching corner is nearly stopped, with `μ` 0:
+  a square pile in a square hole falls at 0.03 to 0.92 of the free fall (#1480, A5.5).
 - **Friction through a support** (#1475). At a flag-5 node the normal force passes through the `fix`, so its friction
   is missing. The free nodes carry their own share. A block sliding on a slab over a roller base with `μ` 0.3 goes 1.59
   to 1.67 times the closed form on 0.5 cell, 1.15 (bspline2) and 1.18 (bspline3) on 1 cell, and 1.03 (bspline3) on
@@ -1148,17 +1151,36 @@ and m_{B,i} > 1e-3 · max over E_B(i) of m_p
 
 - **Concave corners: a body that slides along one** (#1480). A4.6 names a body that runs *into* a corner. One with a
   right-angled edge that slides **along** a matching corner is nearly stopped, without any friction: a square pile in a
-  square hole, half-width 1 to 3 cells, touching or 0.05 `h` clear, falls at 0.03 to 0.92 of the free fall. The rule
-  before Amendment 3 gave −0.05 to 0.19. The hull of the collar covers the edge of the pile, so the nodes get their
+  square hole, half-width 1 to 3 cells, touching or 0.05 `h` clear, falls at 0.03 to 0.92 of the free fall (gimp and
+  bspline2; of the 28 runs one fell freely, a quarter model of 1 cell in gimp with the clearance). The rule before
+  Amendment 3 gave −0.05 to 0.19. The hull of the collar covers the edge of the pile, so the nodes get their
   normal from the gradients (A3.4). At a node with held components A3.4 has one more weakness: whatever is left of the
   gradient, or of the difference of the centroids, after the held components are dropped is scaled to a unit normal.
-- **A round pile in its hole.** A4.6's text stands; its numbers are for 2 particles per cell and direction, and round
-  piles of 1 to 3 cells radius built that way reach 0.88 to 1.00. **With finer particles it is much worse,** also when all
-  of them have the same size: the more centres lie on the quarter of the hole, the deeper their hull cuts across it
-  (up to 0.29 of the radius), until it meets the pile's. The bodies are then not apart for A5.2, nor for A4.2, and the
-  axis is locked; or the free nodes above the rim brake. Measured with 4 particles per cell and direction: 0.098 and
-  0.015 (bspline2, radius 0.5 and 1 cell), 0.083 (bspline3, 1 cell), but 1.002 in gimp; with 8 in gimp, radius 0.5 cell,
-  0.005. The rule before Amendment 3 gives 0.002 to 0.023 on these.
+- **A round pile in its hole.** The numbers of A4.6 hold with the collar's rim **on a grid line**, where they were
+  measured. The place of the rim decides, and the other bases lose too. A quarter pile of radius 0.5 cell that fills its
+  hole, 2 particles per cell and direction, fall over free fall in 0.2 s with the rim 0 to 7/8 of a cell above a grid line:
+
+  | | 0 | 1/8 | 1/4 | 3/8 | 1/2 | 5/8 | 3/4 | 7/8 |
+  |---|---|---|---|---|---|---|---|---|
+  | gimp | 1.002 | 0.719 | **0.020** | 0.573 | 1.002 | 1.002 | 1.002 | 1.002 |
+  | linear | 1.003 | 1.002 | 1.010 | 0.091 | **−0.098** | 0.524 | 1.002 | 1.004 |
+  | bspline2 | 0.790 | 0.906 | 1.002 | 1.002 | 1.002 | 1.002 | 1.002 | 0.949 |
+  | bspline3 | 1.002 | 1.002 | 1.002 | 1.000 | 0.991 | 0.994 | 1.002 | 1.002 |
+
+  At a radius of 1 cell only bspline2 loses (0.855 to 1.003). The rule before Amendment 3 gives 0.002 to 0.005 at every
+  place on the pile of 0.5 cell. The reason: the collar's hull cuts across the hole and overlaps the pile's by 0.05 `h`, and
+  a node one level above the rim sees one layer of the collar and only those particles of the pile that lie higher. The
+  closest-point line then leans along the pile (36° at most in the worst gimp case), the gap is closed because of
+  the overlap, and the pile is braked at that one level of nodes. The axis is not corrected. **A pile 0.049 `h` thinner
+  than the hole falls at 0.991 to 1.006 in all four bases at all eight places.**
+- **A round pile of fine particles.** The more centres lie on the quarter of the hole, the deeper their hull cuts across it, up
+  to 0.29 of the radius, until it meets the pile's. The bodies are then not apart for A5.2, nor for A4.2, and the
+  axis is locked. This happens with particles of one size: with 4 per cell and direction on a radius of 1 cell, 0.015 in
+  bspline2 and 0.083 in bspline3; with 8 on 0.5 cell, 0.005 in gimp. The place of the rim does not matter then.
+- **A clearance of 0.3 `h`** between pile and hole frees round piles of particles of one size: 0.953 (bspline2, 1 cell, 4 per
+  cell) to 1.002 in 160 runs (radius 0.5 and 1 cell with 2 and 4 per cell, 2 cells with 2; four bases; eight places of the
+  rim). A smaller one is not always enough: at 1 cell and 2 per cell 0.1 `h` leaves 0.941 in gimp and 0.937 in bspline2.
+  A graded pile can be braked even so: 0.58 to 0.65 in bspline2 with 0.265 to 0.30 `h` (row j1 of N17).
 - **Sizes graded along the face, two held components.** `e` joins particle centres. It is exact when the particles of each
   face have one size, whatever lies behind them. Where big and small particles alternate *along* the faces, `e` leans
   from the true direction by up to `atan((ρ−1)/(ρ+1))`, 18° for a size ratio `ρ` of 2 and 31° for 4, and the test can
