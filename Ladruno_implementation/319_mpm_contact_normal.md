@@ -257,8 +257,8 @@ contact are bit for bit the same as its baseline. The contact files and the mode
 
 ## 6. Known limits
 
-A3.10 lists them: concave grooves, the node's window of particles, constant half-lengths, overlaps beyond two cells,
-and hulls within 1e-12 h of touching. One more belongs to the grid and not to the rule: **a rolling body
+A3.10 and A4.6 list them: concave corners and grooves, friction through a support, the node's window of particles,
+constant half-lengths, overlaps beyond two cells, and hulls within 1e-12 h of touching. One more belongs to the grid and not to the rule: **a rolling body
 is too slow on a coarse grid**, because the contact force acts on nodes up to a cell away from the contact point. A
 smaller time step or another stiffness does not remove it. The loss is 38 % to 48 % at 4 cells per radius, 7 % to 23 % at 8
 and at most 4 % at 16 (section 5). It is not proportional to h/R, as this brief said before Amendment 2: it falls
@@ -289,30 +289,51 @@ stay in place, with 18 and 19 at zero. Under `NOFALLBACK` a node that reaches A3
 
 ## 8. Guide text to paste
 
+*Corrected by Amendment 3.* The text pasted from the first version says three things that are wrong: that `nFallbackCum`
+tells when bodies overlap, that only narrow grooves are filled, and that a rolling body loses speed "in proportion to
+h/R". The number of values and the meaning of `EdCum` change too. The blocks below replace those paragraphs of the guide.
+
 In "Multi-body contact in mode F", replace "the normal comes from the larger mass gradient, without the components … not
 the half model's edge)" by:
 
 > the normal is the line between the closest points of the two bodies' particles around the node, without the components
 > a `fix` holds there. It does not depend on where the surface sits in the cell or on the density ratio.
 
-Replace "returns 16 numbers" by "returns 21 numbers" and append to that sentence:
+"Reading it" says 22 numbers. After the second-projection corrections and the nodes the gap test held open:
 
-> then the energy friction and impact dissipated (last attempt and cumulative, `Ed`, `EdCum`), the nodes whose normal
-> came from a fallback (by gradients, by centroids) and the cumulative count of all fallbacks. Use `EdCum`, not
-> `WCum`, for an energy balance: `WCum` is computed from the trial velocity and grows with the time step even for a
-> block at rest.
+> then the net work the contact took out of the two bodies by friction and impact (last attempt and cumulative, `Ed`,
+> `EdCum`), the nodes whose normal came from a fallback (by gradients, by centroids), the cumulative count of all
+> node-steps without a hull normal (`nFallbackCum`), and the nodes on a face held by `fix` that need no contact normal
+> (`nHeldFlat`). Use `EdCum`, not `WCum`, for an energy balance: `WCum` is computed from the trial velocity and grows with
+> the time step even for a block at rest. `Ed` can be slightly negative during an impact, and the error of the time
+> integration itself is not in it.
 
-Add after the "What it does" item:
+The "Limits" item, whole:
 
-> **Limits.** The fallback counts tell you when the bodies overlap: `nFallbackCum` should stay near zero. If it grows, the
-> contact is too soft or the step too long, and an overlap of more than about two cells is no longer pushed apart. The
-> normal sees only the particles within the node's support and treats each body as convex there, so a groove narrower
-> than about two cells is filled. Particle half-lengths do not follow the deformation, so a strongly compressed surface
-> closes its gap a little early. A rolling body is too slow on a coarse grid (up to 48 % at 4 cells per radius, up to
-> 23 % at 8): use at least 16 cells per radius for 5 %.
+> - **Limits.**
+>   - *Friction next to a fixed face.* Where the contact surface is parallel to a face held by `fix` and a body between them
+>     is thin, the `fix` takes the normal force at the nodes of the face, and the friction that belongs to it is missing. On a
+>     roller face the bodies then slide **too far**: 1.6 times the closed form for a slab of half a cell, μ 0.3. The run
+>     says so once (`WARNING mpm contact -- friction is not carried …`). Keep a body of at least 1 cell (gimp, linear),
+>     1.5 cells (bspline2) or 2 cells (bspline3) between the contact surface and the fixed face. Without friction no
+>     thickness is needed. On a face with every component fixed the thin body does not slide at all, whatever the contact does.
+>   - *Concave corners.* The normal sees only the particles within the node's support and treats each body as convex there.
+>     A groove narrower than about two cells is filled, and so is the corner between a floor and a wall: a block that slides
+>     into it at 1 m/s runs up a slope that is not there, by up to 0.11 m at its edge. Refining the grid does not cure it, and no
+>     tally shows it.
+>   - *Overlaps.* An overlap of more than about two cells is no longer pushed apart. The contact is then too soft or the
+>     step too long. `nFallbackCum` does not tell you: it also grows, step by step, at a pair node in a concave
+>     corner where nothing overlaps. Look at the particles.
+>   - *Compression.* Particle half-lengths do not follow the deformation, so a strongly compressed surface closes its gap a
+>     little early.
+>   - *Rolling.* A rolling body is too slow on a coarse grid: by 38 to 48 % at 4 cells per radius, 7 to 23 % at 8 and at most
+>     4 % at 16. Use at least 16 cells per radius for 5 %.
 
-In "Mutation gate (C10)", three contact mutants become five: add OLDNORMAL (the older normal and gap) and NOFALLBACK (no
-normal for overlapping hulls).
+In "Refused at `mpm analyze`", the sentence on the restart: "(pack v6, WP-301; the last six since v11, WP-319: an older pack
+restores those as zeros and says once that its run had another contact normal)".
+
+In "Mutation gate (C10)", the contact mutants are six: OLDNORMAL (the older normal and gap), NOFALLBACK (no normal for
+overlapping hulls) and HELDNOISE (the older rule at the nodes of a fixed face) beside the three of WP-232m.
 
 ## 9. Work split
 
@@ -326,7 +347,7 @@ point: it searches angles, and only in 2D.
 **The fault.** Where the contact surface is parallel to a face held by `fix`, A3.5 kept the free part of the closest-point
 line, however small, and made it a unit normal. That part is noise, so it locked the bodies: half a sheet of 0.5 cell on
 its symmetry plane falls at 0.078 of the free fall (gimp), one of 1 cell at 0.013 (bspline2), and a block on a slab of
-0.5 cell over a roller base slides at 0.013 to 0.015 of the closed form without friction. An outside review found it.
+0.5 cell over a roller base slides at 0.0125 to 0.0149 of the closed form without friction. An outside review found it.
 
 **The rule** is Amendment 4 of `tests/mpm_contact_interface.md`. A node with held components gets no normal when the two
 bodies are apart as seen along those components: more than half a spacing between their centres, measured with the
@@ -395,7 +416,7 @@ component held goes to A3.4 again. It is built and scored on the engine. The oth
 |---|---|---|
 | HELDNOISE | engine and oracle | a: 0.078 (gimp 0.5 cell), 0.013 (bspline2 1 cell) |
 | limit \|y′\|/\|y*\| ≤ 0.2 in place of A4.2 | oracle | b: 0.165, held nodes corrected; a alone does **not** kill it |
-| held-flat node sent to A3.4 | oracle | a: 0.038 (the value of a gradient-only rule) |
+| held-flat node sent to A3.4 | oracle | a: 0.038 (the value of a gradient-only rule; the oracle's own number is 0.022) |
 | two held axes tested one at a time | oracle | f, pile: 0.005 to 0.011 |
 | `q > 0` in place of `q > 0.5·(R_A + R_B)` | oracle | d at 10°: every held node dropped |
 
@@ -404,3 +425,104 @@ needs `LADRUNO_MPM_GATES=1`.
 
 **Also asserted, without a band:** the friction warning of A4.5 (once; not with μ 0; again after `mpm reset`), the restart
 warning, and the tallies after each kind of refused step.
+
+### What the tests give before the engine has the rule (2026-12-23)
+
+**On the oracle** the rule passes what it can run (gimp and linear). Eleven of N17's decks pass with the engine's
+assertions: a 1.0007 (gimp 0.5 cell) and 0.9986 (linear 1); b no corrected node, fall 0.902; c 1.0010 (gimp 0.5, μ 0) and
+1.0108 (linear 1, μ 0.3), normals within 1.8° and turns of 0.45°; d at 10°, 15° and −20° at step 101 of 100, held nodes too; e
+at step 500; f 1.0024 (pile) and 1.0020 (sheet). Its flags, normals, gaps and positions agree with the author's model to
+4e-14 on sixteen decks (gimp and linear, 60 to 700 steps, no flag different).
+
+**The mutants on the oracle** all fail their deck: HELDNOISE a at 0.0778; the held-flat node sent to A3.4 a at 0.022 (the
+0.038 of the table is another rule's number, the older gradient normal); the 0.2 limit b, corrected on the plane from step
+422; the axes one at a time f's pile at 0.0046; `q > 0` d at 10°, no held node corrected at all. Each also fails at one
+node, and those five checks always run.
+
+**The engine without the rule** (28606e7d3) fails every engine row at once, because it returns 21 values. To see
+the physical verdict, the same tests were run with the expected count set to 21 in a scratch runner (nothing of that is in the
+repository). 30 of the 88 cases of rows a to g are red, all for the expected reason: at the nodes of the fixed face, normals
+along the free direction where the true one is the held direction.
+
+| Row | Red | Numbers |
+|---|---|---|
+| a | 8 of 16 | 0.5 cell: 0.073 to 0.097. 1 cell: 0.013 (bspline2), 0.071 (bspline3), gimp falls at 0.9985 but 1062 node-steps are corrected on x = 0. 1.5 cells: 0.915 (bspline3) |
+| b | 2 of 2 | corrected from step 422 and 425 |
+| c | 9 of 16 | μ 0, 0.5 cell: 0.0125 to 0.0149. 1 cell: 0.117 and 0.050 (B-splines); gimp slides at 1.001 with normals 90° off. 1.5 cells: 0.859 (bspline3). μ 0.3: gimp 1 cell, 1.011 with normals 90° off |
+| c′ | not judged | 0.024 to 0.034 on 0.5 cell, 0.069 and 0.048 on 1 cell |
+| d, d′, e | none of 33 | step 101 of 100; ledge at 500 to 502 of 500 |
+| f | 11 of 12 | sheet 0.165 to 0.262, gimp 1 cell at 1.002 with 777 corrected node-steps, only linear 1 cell green; pile 0.005 to 0.011 |
+| g | none of 3 | the older rule is symmetric and thread-safe too |
+
+So d, d′, e and g do not test that the rule is there. They test that it takes nothing away. The five decks of c that nobody
+had run with the new rule (1.5 cells in gimp, linear and bspline2 with μ 0; 1.5 in bspline2 and 2 in bspline3 with μ 0.3)
+never have a pair node on the face, in any of their 2500 steps. The rule cannot change them, and the engine gives 1.0009
+to 1.0010 and 1.0098, 1.0087 there today, with turns of 0.45° at most.
+
+C0's new case is red in its four engine tests; that engine agrees with the oracle's HELDNOISE on it to 1e-12, so the
+mutant is what the engine does today. The other 48 engine tests of C0 pass once the count is set aside.
+
+**The logic of the engine's tests** cannot be seen green yet. It was checked on a scratch stand-in for the engine: the
+oracle's step, with the messages, refusals and restart of A4.5 written from its text. The 33 default tests without the
+bspline2 one pass there. With HELDNOISE 15 of them fail; row a in bspline2, which the oracle cannot run, makes 16.
+
+### Instructions for the C++ author
+
+Written from Amendment 4, this section and the cases, without the oracle.
+
+| File | Change |
+|---|---|
+| `…/LadrunoMPMContact.h` | A4.2 before the closest-point search, A4.3 after it; flag 5 in the pair record; no correction in the second projection either |
+| `…/LadrunoMPMCore.h` | the tally `nHeldFlat`; reset; `contactQuery` returns 22 values; `MUT_C_HELDNOISE = 28` |
+| `…/LadrunoMPMImplicit.cpp` | the value appended to pack 11 after index 20; the restart warning of A4.5 |
+| `…/LadrunoMPMPattern.cpp` | the friction warning, counted in the loop per thread and printed after it, on accepted steps only; the two DESCRIPTION strings below; the size of the query array (2324) and its `static_assert` |
+| `…/OPS_LadrunoMPM.cpp` | the comment that says 21 tallies (431) and the array behind the command |
+| `SRC/Ladruno_mutation.h`, `CMakeLists.txt`, the two `modeName` tables | `LADRUNO_MUT_HELDNOISE 28` |
+| `Ladruno_scripts/mutation_gate.py` | HELDNOISE in `paths_by_mode` with `test_ladruno_mpm_contact_held.py` alone; `must_kill` below; `min_score` measured on the built mutant |
+| `232_ladruno_mpm_guide.md`, `232a_mpm_contracts.md` | the texts of section 8, corrected there; under the series table of 232a: "Value 21 of `mpm debug contact` (`nHeldFlat`) is in no series" |
+| ledger fragments of WP-319 | tally 21, mutant 28, and the trap: a unit vector made from what is left of a normal after a projection is noise when little is left |
+
+- **HELDNOISE (28)** restores A3.5 as committed at the held nodes: no A4.2, `|y′| ≤ 1e-6·|y*|` goes to A3.4, a node with every
+  component held goes there too and ends as flag 0. Value 21 stays in place, at 0. The warnings stay in the code.
+- **OLDNORMAL (26)** never gives flag 5; value 21 is 0. **NOFALLBACK (27)** leaves flag 5 as it is.
+- **`must_kill` for HELDNOISE:** `test_ladruno_mpm_contact_held::test_n17a_`, `::test_n17b_`,
+  `::test_n17c_thin_slab_on_a_roller_base[gimp-1-0.0]`, `::test_n17f_quarter_pile[gimp]`. In the default tier 16 of the
+  file's 34 tests should turn red. On today's engine, count set aside, 20 do: these 16 and the four that ask for the
+  restart warning, which the mutant keeps. Eight of the survivors are the oracle's. The floor is what the built mutant
+  scores, not this estimate.
+- **The DESCRIPTION strings.** `contactDissipation`: "mpm debug contact [16, 17]: net work the contact takes out of the two
+  bodies by friction and impact, of the step and cumulative". `contactFallback`: "mpm debug contact [18, 19, 20]: pair nodes
+  whose normal came from the gradients, from the centroids; cumulative node-steps without a hull normal (not a count of
+  overlaps)".
+
+### Gates to run again after the C++ change
+
+| Gate | Why |
+|---|---|
+| C0, all 99 tests | the rule, the record with flag 5, 22 values |
+| N17, both tiers | the rule, its messages, the refused step, the pack |
+| `test_ladruno_mpm_contact_normal.py`, both tiers (N1 to N16) | the older-pack test wants the new warning; N15 has held pair nodes; the others must keep their numbers |
+| C5 at a/8 and a/16, C5b | the half model has held nodes under the cylinder (x = 0). The author's model gives the same bits at a/8; a/16 was not run. The two registered misses must stay the same two |
+| C1 to C4, C7 to C9 (`test_ladruno_mpm_contact_gates.py`, `…_c4.py`, `…_engine.py`) | the count of the values, refusals, `fix` faces beside a contact |
+| `test_ladruno_mpm_modef_restart.py`, the `modea_mf` restart tests, `…_wp249_hardening.py` | pack 11 grows by one value |
+| `test_ladruno_mpm_output_globals.py`, `test_ladruno_mpm_contracts_io.py` | the series and their DESCRIPTION |
+| `test_ladruno_mpm_wp253_threads.py`, N17 g | a count and a message in the threaded step |
+| the mutants | HELDNOISE is new. NORMALFLIP, NOFRICTION and NOAPPROACH: C0 has 99 tests, and the new case should add 4 kills to each (52, 48 and 36 of 99 against floors of 0.52, 0.47 and 0.34). OLDNORMAL and NOFALLBACK: the older-pack test changed. The RST mutants, if `packState` or `unpackState` changes for them |
+| `ladrunoMutation` in Python and Tcl | the name of code 28 |
+| N11, the cost of the contact phase | A4.2 runs at held pair nodes only; two held components need a second search |
+
+### Proposal, not in force: a quieter friction warning
+
+The warning also comes where nothing is lost. **It comes for a slab of exactly the advised thickness with gimp**: on 1 cell
+(μ 0.3) the slide is 1.011, but 720 of the first 750 steps have a flag-5 node, from step 31 on, because the block sinks by a
+hair and touches the node's support. Two quantities that the step already has would keep it quiet, without new physics:
+
+- count only nodes with `q − (R_A + R_B) ≤ 1e-2·h`: the bodies touch along the held direction. On the loaded slabs this
+  difference is −0.0008 to 0.0000 `h`, in all four bases. A clearance of 0.1 `h` gives 0.077 `h` or more and is
+  silenced; 0.02 `h` is silenced in gimp (0.0157 `h`) but not always in bspline2;
+- count only nodes where both fields have more than `1e-3·m_ref`. On gimp's 1-cell slab the smaller mass is at most 5e-7 of a
+  particle's mass, while it is 0.5 where the slide is 1.6 (0.5 cell), 0.06 where it is 1.15 (bspline2, 1 cell) and 0.005
+  where it is 1.03 (bspline3, 1.5 cells).
+
+Neither asks for the load, so a sheet that touches its neighbour without any force would still be reported. The numbers
+are the author's model's. Until it is ruled on, A4.5 holds as written: every flag-5 node of a row with μ > 0 counts.
