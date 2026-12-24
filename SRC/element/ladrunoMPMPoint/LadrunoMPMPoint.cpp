@@ -834,6 +834,16 @@ LadrunoMPMPoint::getResistingForceIncInertia(void)
   return *Pinc;
 }
 
+// WP-318 (Amendment 3, F1): flag 2 is `reactions -rayleigh`, the damping force of the residual,
+// so its betaK K v takes the reduced matrix too. The other flags set the pass themselves.
+int
+LadrunoMPMPoint::addResistingForceToNodalReaction(int flag)
+{
+  if (flag != 2) return this->Element::addResistingForceToNodalReaction(flag);
+  FlagScope damping(dampPass);
+  return this->Element::addResistingForceToNodalReaction(flag);
+}
+
 // WP-318 (Ladruno_implementation/318_mpm_modea_tangent.md 2.2): `mpm tangent full`, the
 // derivative of the internal force of computeTrial under `kinematics hypo`. With GR(a,i) the
 // gradient of component i of node a (one per component on a B8 support), V the carried volume,
