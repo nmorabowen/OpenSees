@@ -307,7 +307,8 @@ LadrunoMPMPattern::warnSettings(unsigned drv)
 //  Where the material is: before every step
 // ---------------------------------------------------------------------------
 // The node cutoff of this driver, relative to the largest particle mass. With ghost springs mode A
-// keeps every node a particle reaches.
+// keeps every node a particle reaches. Mode A compares weights with it, the explicit drivers masses
+// (WP-318): stepAdmission tells the checks which.
 double
 LadrunoMPMPattern::stepMassCutoff(unsigned drv) const
 {
@@ -323,6 +324,8 @@ LadrunoMPMPattern::stepAdmission(double t, double h, unsigned drv, std::string &
   const ladruno_mpm::Grid &G = eng.grid;
   const int nd = eng.ndm();
   const double hg = G.h, farGap = FAR_GAP * hg * GAP_TOL;
+  const double cut = stepMassCutoff(drv);
+  const bool weights = (drv & (DRV_F | DRV_FC | DRV_S)) == 0u;
 
   // R4: a gridvel box, at its first step
   for (GridVel &g : gridVels) {
@@ -332,7 +335,7 @@ LadrunoMPMPattern::stepAdmission(double t, double h, unsigned drv, std::string &
     g.boxAt(t, lo, hi);
     int i0[3], i1[3];
     const bool holds = ladruno_mpm::gridBoxNodes(G, lo, hi, i0, i1);
-    if (holds && ladruno_mpm::boxHasActiveNode(G, eng.par.basis, eng.fc, eng.P, i0, i1, stepMassCutoff(drv)))
+    if (holds && ladruno_mpm::boxHasActiveNode(G, eng.par.basis, eng.fc, eng.P, i0, i1, cut, weights))
       continue;
     const bool moving = g.track >= 0 || g.translate >= 0;
     long count = holds ? 1 : 0;
@@ -353,7 +356,7 @@ LadrunoMPMPattern::stepAdmission(double t, double h, unsigned drv, std::string &
     if (ladruno_mpm::isBSpline(eng.par.basis)) break;        // refused by the step itself (P10b)
     if (lam * tr.t[0] == 0.0 && lam * tr.t[1] == 0.0 && lam * tr.t[2] == 0.0) continue;
     const ladruno_mpm::FaceLoad R =
-        ladruno_mpm::faceLoad(G, eng.par.basis, eng.P, tr.face, tr.lo, tr.hi, stepMassCutoff(drv), farGap);
+        ladruno_mpm::faceLoad(G, eng.par.basis, eng.P, tr.face, tr.lo, tr.hi, cut, weights, farGap);
     const std::string who = "`mpm traction` '" + tr.name + "' on " + faceName(tr.face) + ", " +
                             boxText(tr.lo, tr.hi, nd);
     if (R.lost > LOST_MAX) {

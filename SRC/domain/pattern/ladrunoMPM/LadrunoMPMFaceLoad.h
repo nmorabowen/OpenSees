@@ -58,9 +58,10 @@ inline bool gridBoxNodes(const Grid &g, const double *lo, const double *hi, int 
 }
 
 // Does any node of the box i0..i1 carry more mass than the step's cutoff, cut x the largest
-// particle mass (the active-node rule of every driver)?
+// particle mass? The active-node rule of the explicit drivers; with `weights`, the one of mode A, where
+// every particle counts as the largest one (cutoffParticleMass, WP-318).
 inline bool boxHasActiveNode(const Grid &g, Basis b, const FaceConditions &fc, const Particles &P,
-                             const int i0[3], const int i1[3], double cut)
+                             const int i0[3], const int i1[3], double cut, bool weights)
 {
   const int nd = g.ndm, N = P.size();
   double mmax = 0.0;
@@ -77,6 +78,7 @@ inline bool boxHasActiveNode(const Grid &g, Basis b, const FaceConditions &fc, c
     if (!reach) continue;
     node.clear(); W.clear(); dW.clear(); Sc.clear(); dSc.clear();
     upSupport(g, b, fc, &P.x[nd * p], &P.lp[nd * p], node, W, dW, Sc, dSc, 0);
+    const double mp = weights ? cutoffParticleMass(P.m[p], mmax) : P.m[p];
     for (size_t k = 0; k < node.size(); k++) {
       if (node[k] < 0) continue;             // a plate unknown, not a node
       int ijk[3];
@@ -85,7 +87,7 @@ inline bool boxHasActiveNode(const Grid &g, Basis b, const FaceConditions &fc, c
       for (int d = 0; d < nd; d++) in = in && ijk[d] >= i0[d] && ijk[d] <= i1[d];
       if (!in) continue;
       double &m = mass[node[k]];
-      m += W[k] * P.m[p];
+      m += W[k] * mp;
       if (m > 0.0 && imageCutoffMass(g, b, fc, node[k], m) > cut * mmax) return true;
     }
   }
@@ -173,8 +175,9 @@ struct FaceLoad {
   double gapShare = 0.0;     // the part of the box, over material, where it is more than farGap
 };
 
+// `cut` and `weights`: the active-node rule, as in boxHasActiveNode.
 inline FaceLoad faceLoad(const Grid &g, Basis b, const Particles &P, int face, const double *lo,
-                         const double *hi, double cut, double farGap)
+                         const double *hi, double cut, bool weights, double farGap)
 {
   FaceLoad R;
   const int nd = g.ndm, d = face / 2, row = (face % 2) ? g.n[d] : 0;
@@ -208,8 +211,9 @@ inline FaceLoad faceLoad(const Grid &g, Basis b, const Particles &P, int face, c
   const int m0 = C.cnt[0] + 1, m1 = (C.nt > 1) ? C.cnt[1] + 1 : 1;
   std::vector<double> mass((size_t)m0 * (size_t)m1, 0.0);
   double mmax = 0.0;
+  for (int p = 0; p < P.size(); p++) mmax = std::max(mmax, P.m[p]);
   for (int p = 0; p < P.size(); p++) {
-    mmax = std::max(mmax, P.m[p]);
+    const double mp = weights ? cutoffParticleMass(P.m[p], mmax) : P.m[p];
     const double *x = &P.x[nd * p], *lp = &P.lp[nd * p];
     if (faceDistance(g, face, x) > 2.0 * g.h) continue;
     AxisSupport an, a0, a1;
@@ -224,7 +228,7 @@ inline FaceLoad faceLoad(const Grid &g, Basis b, const Particles &P, int face, c
       for (int k0 = 0; k0 < a0.count; k0++) {
         const int i = a0.idx[k0] - C.c0[0], j = (C.nt > 1) ? a1.idx[k1] - C.c0[1] : 0;
         if (i < 0 || i >= m0 || j < 0 || j >= m1) continue;
-        mass[(size_t)i + (size_t)m0 * (size_t)j] += Sn * a0.S[k0] * a1.S[k1] * P.m[p];
+        mass[(size_t)i + (size_t)m0 * (size_t)j] += Sn * a0.S[k0] * a1.S[k1] * mp;
       }
   }
   double reached = 0.0;
