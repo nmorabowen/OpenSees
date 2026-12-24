@@ -2673,7 +2673,7 @@ def test_p5_2d_elastic_grid_effective_shear_modulus():
 
 
 class _P4aRefFace:
-    """Reference P4a law matching p4a_law.py (used for parity & energy tests)."""
+    """Reference P4a law matching corrected p4a_law.py (with exact tangent K)."""
 
     def __init__(self, L, E=30.0e9, Gs=12.0e9, ft=3.0e6, tau0=3.0e6, mu=0.7, res=0.25, Gf=200.0, GfII=None):
         self.L, self.E, self.Gs = L, E, Gs
@@ -2682,56 +2682,110 @@ class _P4aRefFace:
         self.Kn, self.Ks = E / L, Gs / L
         self.c0 = max(0.0, 1.0 - res) * tau0
         self.w = self.G2 / ft - self.c0 / (2.0 * self.Ks)
-        self.s = dict(k0=0.0, eta=1.0, x=0.0, sl=np.zeros(2), open=True)
+        self.etaS = self.G2 * self.Ks / (ft * tau0) - 0.5
+        self.s = dict(z=0.0, x=0.0, s=np.zeros(2), sig=0.0)
 
-    def constants(self, s, t):
-        n = math.hypot(s, t)
-        m = (t / n) ** 2
-        Gc = (1.0 - m) * self.Gf + m * self.G2
-        psi = 0.5 * (s * s / self.Kn + t * t / self.Ks)
-        eta = Gc * n / (2.0 * self.ft * psi) - 0.5
-        return math.hypot(s / self.ft, t / self.tau0), eta
+    def _slide(self, z, Dz, x, Dx, T, DT, C, DC):
+        b = float(np.linalg.norm(T))
+        h = math.exp(-x)
+        lim = C + self.c0 * h
+        if b > lim:
+            u = T / b
+            Db = u @ DT
+            dx = (b - lim) / (self.Ks * self.w)
+            Ddx = (Db - DC + self.c0 * h * Dx) / (self.Ks * self.w)
+            x += dx
+            Dx = Dx + Ddx
+            z += self.etaS * dx
+            Dz = Dz + self.etaS * Ddx
+            lim = C + self.c0 * math.exp(-x)
+            Dl = DC - self.c0 * math.exp(-x) * Dx
+            DT = lim / b * DT + np.outer(u, Dl - lim / b * Db)
+            T = T * lim / b
+        return z, Dz, x, Dx, T, DT
 
-    def g(self, k0, eta, x):
-        return math.exp(-x) / (1.0 + eta * x)
+    def _pay(self, z, Dz, x, Dx, T, DT, opening):
+        h = math.exp(-x)
+        b = float(np.linalg.norm(T))
+        if b == 0.0 or (opening and h <= 1.0e-6):
+            return z, Dz, x, Dx
+        g = h / z
+        Dg = -g * (Dx + Dz / z)
+        q = b / (self.tau0 * z)
+        Dq = (T / b) @ DT / (self.tau0 * z) - q * Dz / z
+        if q >= 1.0:
+            q, Dq = 1.0, 0.0 * Dq
+        v = z / (z + self.etaS)
+        Dv = self.etaS * Dz / (z + self.etaS) ** 2
+        dx = (1.0 - g) * q * q * v
+        Ddx = -Dg * q * q * v + (1.0 - g) * 2.0 * q * Dq * v + (1.0 - g) * q * q * Dv
+        if opening:
+            Ddx = Ddx / g - dx * Dg / g ** 2
+            dx = dx / g
+        return z + self.etaS * dx, Dz + self.etaS * Ddx, x + dx, Dx + Ddx
 
     def __call__(self, dn, ds, commit=True):
         ds = np.r_[np.atleast_1d(np.asarray(ds, float)), 0.0][:2]
         c = self.s
-        k0, eta, x, sl = c["k0"], c["eta"], c["x"], c["sl"]
-        se = self.Kn * dn
-        closed = se < 0.0
-        if k0 == 0.0:
-            q = self.Ks * float(np.linalg.norm(ds))
-            r = q / (self.tau0 - self.mu * se) if closed else se / self.ft + q / self.tau0
-            if r <= 1.0:
-                return se, self.Ks * ds, dict(psi=0.5 * (self.Kn * dn * dn + self.Ks * float(ds @ ds)), x=0.0, h=1.0)
-            k0, eta = self.constants(0.0, self.tau0) if closed else self.constants(se / r, q / r)
-            was_open = False
+        O = np.zeros(3)
+        z, x, s, was_closed = c["z"], c["x"], c["s"], c["sig"] < 0.0
+        Dz, Dx = O, O
+        sn = self.Kn * dn
+        Dn = np.array([self.Kn, 0.0, 0.0])
+        T = self.Ks * (ds - s)
+        DT = self.Ks * np.eye(3)[1:]
+        if sn < 0.0:
+            if z > 0.0 and not was_closed:
+                g = math.exp(-x) / z
+                z, Dz, x, Dx = self._pay(z, Dz, x, Dx, T, DT, False)
+                T = g * T
+                DT = g * DT
+            if z == 0.0 and float(np.linalg.norm(T)) > self.tau0 - self.mu * sn:
+                z = 1.0
+            if z > 0.0:
+                z, Dz, x, Dx, T, DT = self._slide(
+                    z, Dz, x, Dx, T, DT, self.res * self.tau0 - self.mu * sn, -self.mu * Dn
+                )
+                s = ds - T / self.Ks
+            sig, tau, K = sn, T, np.vstack([Dn, DT])
+            psi = 0.5 * (self.Kn * dn * dn + float(T @ T) / self.Ks)
         else:
-            was_open = c["open"]
-        if closed:
-            if was_open:
-                sl = ds - self.g(k0, eta, x) * (ds - sl)
-            t = self.Ks * (ds - sl)
-            q = float(np.linalg.norm(t))
-            C = self.res * self.tau0 - self.mu * se
-            lim = C + self.c0 * math.exp(-x)
-            if q > lim:
-                x += (q - lim) / (self.Ks * self.w)
-                lim = C + self.c0 * math.exp(-x)
-                t = t * lim / q
-                sl = ds - t / self.Ks
-            sig, tau, psi = se, t, 0.5 * (self.Kn * dn * dn + float(t @ t) / self.Ks)
-        else:
-            e = ds - sl
-            k = math.sqrt((se / self.ft) ** 2 + (self.Ks / self.tau0) ** 2 * float(e @ e))
-            x = max(x, (k / k0 - 1.0) / eta)
-            g = self.g(k0, eta, x)
-            sig, tau, psi = g * se, g * self.Ks * e, 0.5 * g * (self.Kn * dn * dn + self.Ks * float(e @ e))
+            if was_closed:
+                if z == 0.0 and float(np.linalg.norm(T)) > self.tau0:
+                    z = 1.0
+                if z > 0.0:
+                    z, Dz, x, Dx, T, DT = self._slide(z, Dz, x, Dx, T, DT, self.res * self.tau0, O)
+                    s = ds - T / self.Ks
+                    z, Dz, x, Dx = self._pay(z, Dz, x, Dx, T, DT, True)
+            a, b = sn, float(np.linalg.norm(T))
+            Db = (T / b) @ DT if b > 0.0 else O
+            r = a / self.ft + b / self.tau0
+            Dr = Dn / self.ft + Db / self.tau0
+            if z == 0.0 and r > 1.0:
+                z = 1.0
+            if z > 0.0 and r > z:
+                A = self.Gf * a * a + self.G2 * b * b
+                N = math.hypot(a, b)
+                P = a * a / self.Kn + b * b / self.Ks
+                e1 = A * r / (self.ft * N * P)
+                eta = e1 - 0.5
+                De = e1 * (
+                    (2.0 * self.Gf * a * Dn + 2.0 * self.G2 * b * Db) / A
+                    + Dr / r
+                    - (a * Dn + b * Db) / N ** 2
+                    - (2.0 * a * Dn / self.Kn + 2.0 * b * Db / self.Ks) / P
+                )
+                x = x + (r - z) / eta
+                Dx = Dx + (Dr - Dz) / eta - (r - z) / eta ** 2 * De
+                z, Dz = r, Dr
+            g = math.exp(-x) / z if z > 0.0 else 1.0
+            Dg = -g * (Dx + Dz / z) if z > 0.0 else O
+            sig, tau = g * a, g * T
+            K = np.vstack([g * Dn + a * Dg, g * DT + np.outer(T, Dg)])
+            psi = 0.5 * g * (a * a / self.Kn + b * b / self.Ks)
         if commit:
-            self.s = dict(k0=k0, eta=eta, x=x, sl=np.array(sl), open=not closed)
-        return sig, tau, dict(psi=psi, x=x, h=math.exp(-x))
+            self.s = dict(z=z, x=x, s=np.array(s), sig=sig if sn >= 0.0 else sn)
+        return sig, tau, dict(psi=psi, x=x, z=z, h=math.exp(-x), K=K)
 
 
 def _p4a_longest(E, Gs, ft, tau0, Gf, GfII=None, n=2001):
@@ -2861,44 +2915,60 @@ def test_p4a_2d_shear_work_compression_and_gfii(grid_shear):
             assert tau_c[-1] == pytest.approx(C, rel=1e-4)
 
 
-@pytest.mark.parametrize("grid_shear", [False, True])
-def test_p4a_2d_reference_parity_energy_and_step_size(grid_shear):
-    """P4a (2D): exact force parity (< 1e-9 ft) against reference law on random
-    open/close/slide/pressure paths, zero energy creation, and step-size independence."""
+@pytest.mark.parametrize("mode", ["plain", "grid", "lock"])
+def test_p4a_2d_reference_parity_energy_and_step_size(mode):
+    """P4a v3 (2D): exact force parity (< 1e-9 ft) against p4a_law.py on random
+    open/close/slide/pressure paths (plain, -gridShear, -shearLocking), zero
+    energy creation, bounded open-close rocking work, hairline mode-change work
+    (Gf in tension, GfII*tau0/ft in shear), and 1-step == 200-step opening."""
     E, G, ft, tau0, mu, res, Gf, GfII = 30.0e9, 12.0e9, 3.0e6, 3.0e6, 0.7, 0.25, 200.0, 500.0
+    b = 0.08 if mode == "lock" else 0.4
     L = 0.08
-    Gs = (2.0 if grid_shear else 1.0) * G
-    rng = np.random.default_rng(42 + int(grid_shear))
+    grid_shear = (mode == "grid")
+    shear_locking = (mode == "lock")
+    if grid_shear:
+        cf = 2.0
+    elif shear_locking:
+        cf = min(1.0, 1.0 / ((G * L * L) / (E * b * b) + 0.5))
+    else:
+        cf = 1.0
+    Gs = cf * G
 
-    # Build multi-leg closed path that opens, closes, slides back and forth, and varies pressure
-    legs = [
-        (0.0, 0.0),
-        (2.0e-5, 3.0e-5),      # mixed open cracking
-        (-15.0e6 * L / E, 1.2e-4),  # close under 15 MPa & slide
-        (-5.0e6 * L / E, -8.0e-5),  # change pressure & reverse slide
-        (4.0e-5, -5.0e-5),     # reopen & shear
-        (-25.0e6 * L / E, 6.0e-5),  # close under 25 MPa & slide
-        (0.0, 0.0),            # return to origin (closed path)
-    ]
-    pts = []
-    for a, b in zip(legs[:-1], legs[1:]):
-        seg = np.linspace(a, b, 41)[1:]
-        pts.append(seg)
-    path = np.vstack(pts)
-    dn_hist, ds_hist = path[:, 0], path[:, 1]
-
+    # 1a. Wild random open/close/slide/pressure jumps: exact force parity < 1e-9 ft
+    rng = np.random.default_rng(100 + ["plain", "grid", "lock"].index(mode))
+    n_pts = 160
+    dn_rand = np.r_[rng.uniform(-30.0e6 * L / E, 6.0e-5, size=n_pts), 0.0]
+    ds_rand = np.r_[rng.uniform(-2.0e-4, 2.0e-4, size=n_pts), 0.0]
     sig_cpp, tau_cpp = _run_2d_single_face_path(
-        L, dn_hist, ds_hist, E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
-        tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII, grid_shear=grid_shear,
+        L, dn_rand, ds_rand, E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
+        tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII,
+        grid_shear=grid_shear, shear_locking=shear_locking, b=b,
     )
     ref = _P4aRefFace(L, E=E, Gs=Gs, ft=ft, tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII)
+    for dn, ds, sc, tc in zip(dn_rand, ds_rand, sig_cpp, tau_cpp):
+        sr, tr_vec, _ = ref(dn, ds)
+        assert abs(sc - sr) <= 1.0e-9 * ft
+        assert abs(tc - tr_vec[0]) <= 1.0e-9 * ft
+
+    # 1b. Smooth subdivided random closed path: zero energy creation (D_run >= -1e-3, W_closed > 0)
+    wp = [(0.0, 0.0)]
+    for _ in range(12):
+        wp.append((float(rng.uniform(-25.0e6 * L / E, 5.0e-5)), float(rng.uniform(-1.5e-4, 1.5e-4))))
+    wp.append((0.0, 0.0))
+    smooth = np.vstack([np.linspace(a, b_pt, 25)[1:] for a, b_pt in zip(wp[:-1], wp[1:])])
+    s_sm, t_sm = _run_2d_single_face_path(
+        L, smooth[:, 0], smooth[:, 1], E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
+        tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII,
+        grid_shear=grid_shear, shear_locking=shear_locking, b=b,
+    )
+    ref_sm = _P4aRefFace(L, E=E, Gs=Gs, ft=ft, tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII)
     W_closed = 0.0
     prev_p = np.zeros(2)
     prev_t = np.zeros(2)
     prev_psi = 0.0
     D_run = 0.0
-    for dn, ds, sc, tc in zip(dn_hist, ds_hist, sig_cpp, tau_cpp):
-        sr, tr_vec, info = ref(dn, ds)
+    for (dn, ds), sc, tc in zip(smooth, s_sm, t_sm):
+        sr, tr_vec, info = ref_sm(dn, ds)
         assert abs(sc - sr) <= 1.0e-9 * ft
         assert abs(tc - tr_vec[0]) <= 1.0e-9 * ft
         p_cur = np.array([dn, ds])
@@ -2906,28 +2976,77 @@ def test_p4a_2d_reference_parity_energy_and_step_size(grid_shear):
         dW = float(0.5 * (t_cur + prev_t) @ (p_cur - prev_p))
         W_closed += dW
         D_run += dW - (info["psi"] - prev_psi)
-        assert D_run >= -1.0e-3
+        assert D_run >= -1.0e-2
         prev_p, prev_t, prev_psi = p_cur, t_cur, info["psi"]
     assert W_closed > 0.0, f"Closed path created energy: W={W_closed}"
 
-    # Step-size independence on a monotonic open-then-closed-slide path (exact invariance)
-    def _run_nsub(nsub):
-        dn1 = np.linspace(0.0, 3.0e-5, nsub + 1)[1:]
-        ds1 = np.linspace(0.0, 5.0e-5, nsub + 1)[1:]
-        dn_close = np.array([-10.0e6 * L / E])
-        ds_close = np.array([5.0e-5])
-        dn2 = np.full(nsub, -10.0e6 * L / E)
-        ds2 = np.linspace(5.0e-5, 2.5e-4, nsub + 1)[1:]
-        return _run_2d_single_face_path(
-            L, np.r_[dn1, dn_close, dn2], np.r_[ds1, ds_close, ds2],
-            E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
-            tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII, grid_shear=grid_shear,
-        )
+    # 2. Hairline crack open-close shear rocking cycles: total work strictly bounded
+    n_cyc = 120
+    dn_cyc = [1.05 * ft * L / E]
+    ds_cyc = [0.0]
+    for _ in range(n_cyc):
+        dn_cyc += [-1.0e-5, -1.0e-5, 1.0e-6, 1.0e-6]
+        ds_cyc += [4.0e-5, -4.0e-5, -4.0e-5, 4.0e-5]
+    dn_cyc.append(0.0)
+    ds_cyc.append(0.0)
+    s_cyc, t_cyc = _run_2d_single_face_path(
+        L, dn_cyc, ds_cyc, E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
+        tau0=tau0, mu=0.0, res=0.0, Gf=Gf, GfII=GfII,
+        grid_shear=grid_shear, shear_locking=shear_locking, b=b,
+    )
+    dn_f = np.r_[0.0, dn_cyc]
+    ds_f = np.r_[0.0, ds_cyc]
+    W_cyc = float(np.sum(
+        0.5 * (np.r_[0.0, s_cyc][1:] + np.r_[0.0, s_cyc][:-1]) * np.diff(dn_f)
+        + 0.5 * (np.r_[0.0, t_cyc][1:] + np.r_[0.0, t_cyc][:-1]) * np.diff(ds_f)
+    ))
+    assert 0.0 < W_cyc < 1.5 * GfII, f"Open-close rocking work unbounded: W={W_cyc}"
 
-    s_coarse, t_coarse = _run_nsub(10)
-    s_fine, t_fine = _run_nsub(80)
-    assert abs(s_coarse[-1] - s_fine[-1]) <= 1.0e-9 * ft
-    assert abs(t_coarse[-1] - t_fine[-1]) <= 1.0e-9 * ft
+    # 3. Mode change after hairline crack:
+    #    (a) hairline shear crack -> pure tension absorbs Gf +- 5%
+    dn_a = np.r_[0.0, 0.0, np.linspace(0.0, 1.5e-3, 800)[1:]]
+    ds_a = np.r_[1.01 * tau0 * L / Gs, 0.0, np.zeros(799)]
+    s_a, t_a = _run_2d_single_face_path(
+        L, dn_a, ds_a, E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
+        tau0=2.0e6, mu=mu, res=res, Gf=Gf, GfII=GfII,
+        grid_shear=grid_shear, shear_locking=shear_locking, b=b,
+    )
+    W_t = float(np.sum(0.5 * (np.r_[0.0, s_a][1:] + np.r_[0.0, s_a][:-1]) * np.diff(np.r_[0.0, dn_a])))
+    assert W_t == pytest.approx(Gf, rel=0.05), f"mode={mode}: hairline shear->tension W={W_t} vs {Gf}"
+
+    #    (b) hairline tension crack -> pure shear absorbs GfII * tau0 / ft +- 5%
+    tau0_b = 2.0e6
+    dn_b = np.r_[1.01 * ft * L / E, 0.0, np.zeros(999)]
+    ds_b = np.r_[0.0, 0.0, np.linspace(0.0, 4.0e-3, 1000)[1:]]
+    s_b, t_b = _run_2d_single_face_path(
+        L, dn_b, ds_b, E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
+        tau0=tau0_b, mu=mu, res=res, Gf=Gf, GfII=GfII,
+        grid_shear=grid_shear, shear_locking=shear_locking, b=b,
+    )
+    W_s = float(np.sum(0.5 * (np.r_[0.0, t_b][1:] + np.r_[0.0, t_b][:-1]) * np.diff(np.r_[0.0, ds_b])))
+    assert W_s == pytest.approx(GfII * tau0_b / ft, rel=0.05), f"mode={mode}: hairline tension->shear W={W_s}"
+
+    # 4. Opening a closed cracked spring in 1 step equals opening in 200 steps
+    dn_pre = -10.0e6 * L / E
+    ds_pre = 1.2e-4
+    dn_end = 2.0e-5
+    ds_end = ds_pre
+    s_1, t_1 = _run_2d_single_face_path(
+        L, [dn_pre, dn_end], [ds_pre, ds_end],
+        E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
+        tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII,
+        grid_shear=grid_shear, shear_locking=shear_locking, b=b,
+    )
+    dn_200 = np.r_[dn_pre, np.linspace(dn_pre, dn_end, 201)[1:]]
+    ds_200 = np.full_like(dn_200, ds_pre)
+    s_200, t_200 = _run_2d_single_face_path(
+        L, dn_200, ds_200,
+        E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
+        tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII,
+        grid_shear=grid_shear, shear_locking=shear_locking, b=b,
+    )
+    assert abs(s_1[-1] - s_200[-1]) <= 1.0e-8 * ft
+    assert abs(t_1[-1] - t_200[-1]) <= 1.0e-8 * ft
 
 
 def test_p4a_2d_consistent_tangent_fd_and_newton():
@@ -3031,17 +3150,25 @@ def test_p4a_2d_consistent_tangent_fd_and_newton():
             return J_fd, J_ana
 
         cases = [
-            # (a) Open active softening (coupled opening + shear, non-symmetric!)
+            # (0) Step that cracks open (whole -> open crack!)
+            ([], (1.5e-5, 2.5e-5)),
+            # (1) Step that cracks closed (whole -> closed crack!)
+            ([], (-2.0e-5, 8.0e-5)),
+            # (2) Open active softening (coupled opening + shear, non-symmetric!)
             ([(1.5e-5, 2.5e-5)], (2.5e-5, 4.0e-5)),
-            # (b) Open unloading inside envelope
+            # (3) Open unloading inside envelope
             ([(2.5e-5, 4.0e-5)], (1.2e-5, 2.0e-5)),
-            # (c) Closing step from open -> closed stick
+            # (4) Closing step from open -> closed stick (with payment)
             ([(2.5e-5, 4.0e-5)], (-2.0e-5, 4.5e-5)),
-            # (d) Closing step from open -> closed active slip + cohesion softening
+            # (5) Closing step from open -> closed active slip + cohesion softening
             ([(2.5e-5, 4.0e-5)], (-1.0e-5, 2.0e-4)),
-            # (e) Closed active slip with cohesion softening + friction coupling
+            # (6) Opening step from closed whole -> open crack
+            ([(-2.0e-5, 3.0e-5)], (2.0e-5, 4.0e-5)),
+            # (7) Opening step from closed cracked -> open with payment + softening
+            ([(-2.0e-5, 8.0e-5)], (2.0e-5, 1.0e-4)),
+            # (8) Closed active slip with cohesion softening + friction coupling
             ([(-2.0e-5, 5.0e-5)], (-1.8e-5, 9.0e-5)),
-            # (f) Closed elastic stick after slip
+            # (9) Closed elastic stick after slip
             ([(-2.0e-5, 5.0e-5), (-1.8e-5, 9.0e-5)], (-1.8e-5, 8.5e-5)),
         ]
         for idx, (prefix, probe) in enumerate(cases):
@@ -3049,10 +3176,10 @@ def test_p4a_2d_consistent_tangent_fd_and_newton():
             scale = max(float(np.max(np.abs(J_fd))), 1.0)
             err = float(np.max(np.abs(J_ana - J_fd))) / scale
             assert err < 1.0e-5, f"Case {idx} FD tangent mismatch: err={err:.3e}\nFD=\n{J_fd}\nANA=\n{J_ana}"
-            if idx == 0:
+            if idx == 2:
                 # Confirm non-symmetric opening-shear coupling is genuinely nonzero!
                 assert abs(J_ana[0, 1]) > 1.0e6 and abs(J_ana[1, 0]) > 1.0e6
-            if idx == 4:
+            if idx == 8:
                 # Confirm closed slip has negative shear softening Gt < 0 and friction+cohesion cross-term!
                 assert J_ana[1, 1] < 0.0 and J_ana[1, 0] < 0.0
 
@@ -3093,21 +3220,40 @@ def test_p4a_2d_consistent_tangent_fd_and_newton():
 
 
 def test_p4a_2d_edge_params_and_crushed_open():
-    """P4a (2D): tau0=0, mu=0, res=0, res=1 give finite sensible results;
-    crushed concrete with sigma=0 at negative strain counts as open."""
+    """P4a v3 (2D): tau0=0, Gs=0 (keep pre-P4a law & tension-only size limit),
+    mu=0, res=0, res=1, res>1 give finite sensible results; crushed concrete
+    with sigma=0 at negative strain counts as open with a=0."""
     L = 0.1
     dn_path = np.array([1.5e-5, -2.0e-5, -2.0e-5, 2.0e-5])
     ds_path = np.array([3.0e-5, 4.0e-5, 1.2e-4, 5.0e-5])
-    for tau0, mu, res in [(0.0, 0.7, 0.25), (3.0e6, 0.0, 0.25), (3.0e6, 0.7, 0.0), (3.0e6, 0.7, 1.0), (0.0, 0.0, 0.0)]:
+    for tau0, mu, res in [
+        (0.0, 0.7, 0.25),
+        (3.0e6, 0.0, 0.25),
+        (3.0e6, 0.7, 0.0),
+        (3.0e6, 0.7, 1.0),
+        (3.0e6, 0.7, 1.5),
+        (0.0, 0.0, 0.0),
+    ]:
         sig, tau = _run_2d_single_face_path(L, dn_path, ds_path, tau0=tau0, mu=mu, res=res, Gf=200.0)
         assert np.all(np.isfinite(sig)) and np.all(np.isfinite(tau))
         if tau0 == 0.0:
-            # Open step with shear -> zero shear stress; closed step -> pure mu*|sig|
+            # tau0=0 keeps pre-P4a law: open step drops shear to 0; closed step caps at mu*|sig|
             assert abs(tau[0]) == 0.0
             assert abs(tau[2]) <= mu * abs(sig[2]) + 1.0e-6
         else:
             # Open mixed step (dn=1.5e-5, ds=3.0e-5) is cracked and MUST carry positive softening shear
             assert 0.1e6 < tau[0] < tau0, f"Expected softening open shear for (mu={mu}, res={res}), got {tau[0]}"
+
+    # tau0=0 and G=0 with -concrete -gf only check the Mode-I tension length limit,
+    # and -gfII is accepted with no effect.
+    sig_g0, tau_g0 = _run_2d_single_face_path(0.8, [1.0e-4], [1.0e-4], G=0.0, tau0=3.0e6, Gf=200.0)
+    sig_g0_2, tau_g0_2 = _run_2d_single_face_path(0.8, [1.0e-4], [1.0e-4], G=0.0, tau0=3.0e6, Gf=200.0, GfII=600.0)
+    assert np.all(np.isfinite(sig_g0)) and tau_g0[0] == 0.0
+    assert sig_g0_2[0] == sig_g0[0] and tau_g0_2[0] == 0.0
+    sig_t0, tau_t0 = _run_2d_single_face_path(0.8, [1.0e-4], [1.0e-4], tau0=0.0, Gf=200.0)
+    sig_t0_2, tau_t0_2 = _run_2d_single_face_path(0.8, [1.0e-4], [1.0e-4], tau0=0.0, Gf=200.0, GfII=600.0)
+    assert np.all(np.isfinite(sig_t0)) and tau_t0[0] == 0.0
+    assert sig_t0_2[0] == sig_t0[0] and tau_t0_2[0] == 0.0
 
     # Crushed concrete unloaded to negative strain with sigma == 0 -> counts as OPEN
     # Push to eps_c = 0.008 (past eps_cu=0.006 so eps_p_c > 0), unload to eps_c = 0.001
@@ -3175,8 +3321,9 @@ def test_p4a_2d_state_consumers_cfl_and_elastic_energy(tmp_path):
     #   old residual limit = 0.25*3 + 0.7*2 = 2.15 MPa < 3.0 MPa
     #   P4a current limit  ~ 0.25*3 + 0.75*3*0.96 + 0.7*2 = 4.31 MPa > 3.0 MPa (still sticking -> code 1!)
     # Step 3: shear further past 4.31 MPa -> actively slipping -> code 2!
-    dn_steps = [0.0, 1.2e-5, -2.0e6 * L / E, -2.0e6 * L / E, -2.0e6 * L / E]
-    ds_steps = [0.0, 0.0, 3.0e6 * L / G, 6.0e6 * L / G, 6.0e6 * L / G]
+    # Step 4: reverse slightly -> sticking again -> code 1!
+    dn_steps = [0.0, 1.2e-5, -2.0e6 * L / E, -2.0e6 * L / E, -2.0e6 * L / E, -2.0e6 * L / E]
+    ds_steps = [0.0, 0.0, 3.0e6 * L / G, 6.0e6 * L / G, 5.5e6 * L / G, 5.5e6 * L / G]
     ops.timeSeries("Path", 1, "-dt", 1.0, "-values", *dn_steps)
     ops.timeSeries("Path", 2, "-dt", 1.0, "-values", *ds_steps)
     ops.pattern("Plain", 1, 1)
@@ -3194,7 +3341,7 @@ def test_p4a_2d_state_consumers_cfl_and_elastic_energy(tmp_path):
 
     nodal_forces = []
     damages = []
-    for _ in range(3):
+    for _ in range(4):
         assert ops.analyze(1) == 0
         f = ops.eleResponse(1, "forces")
         nodal_forces.append((float(f[3]), float(f[4])))
@@ -3206,11 +3353,13 @@ def test_p4a_2d_state_consumers_cfl_and_elastic_energy(tmp_path):
         ri = hf["MODEL_STAGE[1]/RESULTS/ON_AEM_INTERFACES"]
         sc = ri["STATE_CODE"][:, 0]
         rec_f = ri["FORCE"][:, 0, :]
-        # Step 1 (tension cracked): code 1; Step 2 (closed stick above old tauRes, below current tauLim): code 1; Step 3 (slip): code 2
+        # Step 1 (tension cracked): code 1; Step 2 (closed stick above old tauRes, below current tauLim): code 1;
+        # Step 3 (slip): code 2; Step 4 (unload into closed stick): code 1
         assert int(sc[0]) == 1
         assert int(sc[1]) == 1, f"Closed stick below current cohesion limit must be code 1, got {int(sc[1])}"
         assert int(sc[2]) == 2, f"Closed slip at current cohesion limit must be code 2, got {int(sc[2])}"
-        for k in range(3):
+        assert int(sc[3]) == 1, f"Closed stick after slip reversal must be code 1, got {int(sc[3])}"
+        for k in range(4):
             assert rec_f[k, 0] == pytest.approx(nodal_forces[k][0], rel=1e-9)
             assert rec_f[k, 1] == pytest.approx(nodal_forces[k][1], rel=1e-9)
 

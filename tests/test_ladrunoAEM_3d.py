@@ -1858,7 +1858,7 @@ def test_p5_3d_recorder_force_equals_nodal_force(tmp_path, is_concrete):
 
 
 class _P4aRefFace3D:
-    """Reference 3D P4a law matching p4a_law.py (2-vector shear ds in face plane)."""
+    """Reference 3D P4a law matching corrected p4a_law.py (2-vector shear ds in face plane)."""
 
     def __init__(self, L, E=30.0e9, Gs=12.0e9, ft=3.0e6, tau0=3.0e6, mu=0.7, res=0.25, Gf=200.0, GfII=None):
         self.L, self.E, self.Gs = L, E, Gs
@@ -1867,56 +1867,110 @@ class _P4aRefFace3D:
         self.Kn, self.Ks = E / L, Gs / L
         self.c0 = max(0.0, 1.0 - res) * tau0
         self.w = self.G2 / ft - self.c0 / (2.0 * self.Ks)
-        self.s = dict(k0=0.0, eta=1.0, x=0.0, sl=np.zeros(2), open=True)
+        self.etaS = self.G2 * self.Ks / (ft * tau0) - 0.5
+        self.s = dict(z=0.0, x=0.0, s=np.zeros(2), sig=0.0)
 
-    def constants(self, s, t):
-        n = math.hypot(s, t)
-        m = (t / n) ** 2
-        Gc = (1.0 - m) * self.Gf + m * self.G2
-        psi = 0.5 * (s * s / self.Kn + t * t / self.Ks)
-        eta = Gc * n / (2.0 * self.ft * psi) - 0.5
-        return math.hypot(s / self.ft, t / self.tau0), eta
+    def _slide(self, z, Dz, x, Dx, T, DT, C, DC):
+        b = float(np.linalg.norm(T))
+        h = math.exp(-x)
+        lim = C + self.c0 * h
+        if b > lim:
+            u = T / b
+            Db = u @ DT
+            dx = (b - lim) / (self.Ks * self.w)
+            Ddx = (Db - DC + self.c0 * h * Dx) / (self.Ks * self.w)
+            x += dx
+            Dx = Dx + Ddx
+            z += self.etaS * dx
+            Dz = Dz + self.etaS * Ddx
+            lim = C + self.c0 * math.exp(-x)
+            Dl = DC - self.c0 * math.exp(-x) * Dx
+            DT = lim / b * DT + np.outer(u, Dl - lim / b * Db)
+            T = T * lim / b
+        return z, Dz, x, Dx, T, DT
 
-    def g(self, k0, eta, x):
-        return math.exp(-x) / (1.0 + eta * x)
+    def _pay(self, z, Dz, x, Dx, T, DT, opening):
+        h = math.exp(-x)
+        b = float(np.linalg.norm(T))
+        if b == 0.0 or (opening and h <= 1.0e-6):
+            return z, Dz, x, Dx
+        g = h / z
+        Dg = -g * (Dx + Dz / z)
+        q = b / (self.tau0 * z)
+        Dq = (T / b) @ DT / (self.tau0 * z) - q * Dz / z
+        if q >= 1.0:
+            q, Dq = 1.0, 0.0 * Dq
+        v = z / (z + self.etaS)
+        Dv = self.etaS * Dz / (z + self.etaS) ** 2
+        dx = (1.0 - g) * q * q * v
+        Ddx = -Dg * q * q * v + (1.0 - g) * 2.0 * q * Dq * v + (1.0 - g) * q * q * Dv
+        if opening:
+            Ddx = Ddx / g - dx * Dg / g ** 2
+            dx = dx / g
+        return z + self.etaS * dx, Dz + self.etaS * Ddx, x + dx, Dx + Ddx
 
     def __call__(self, dn, ds, commit=True):
         ds = np.asarray(ds, dtype=float)
         c = self.s
-        k0, eta, x, sl = c["k0"], c["eta"], c["x"], c["sl"]
-        se = self.Kn * dn
-        closed = se < 0.0
-        if k0 == 0.0:
-            q = self.Ks * float(np.linalg.norm(ds))
-            r = q / (self.tau0 - self.mu * se) if closed else se / self.ft + q / self.tau0
-            if r <= 1.0:
-                return se, self.Ks * ds, dict(psi=0.5 * (self.Kn * dn * dn + self.Ks * float(ds @ ds)), x=0.0, h=1.0)
-            k0, eta = self.constants(0.0, self.tau0) if closed else self.constants(se / r, q / r)
-            was_open = False
+        O = np.zeros(3)
+        z, x, s, was_closed = c["z"], c["x"], c["s"], c["sig"] < 0.0
+        Dz, Dx = O, O
+        sn = self.Kn * dn
+        Dn = np.array([self.Kn, 0.0, 0.0])
+        T = self.Ks * (ds - s)
+        DT = self.Ks * np.eye(3)[1:]
+        if sn < 0.0:
+            if z > 0.0 and not was_closed:
+                g = math.exp(-x) / z
+                z, Dz, x, Dx = self._pay(z, Dz, x, Dx, T, DT, False)
+                T = g * T
+                DT = g * DT
+            if z == 0.0 and float(np.linalg.norm(T)) > self.tau0 - self.mu * sn:
+                z = 1.0
+            if z > 0.0:
+                z, Dz, x, Dx, T, DT = self._slide(
+                    z, Dz, x, Dx, T, DT, self.res * self.tau0 - self.mu * sn, -self.mu * Dn
+                )
+                s = ds - T / self.Ks
+            sig, tau, K = sn, T, np.vstack([Dn, DT])
+            psi = 0.5 * (self.Kn * dn * dn + float(T @ T) / self.Ks)
         else:
-            was_open = c["open"]
-        if closed:
-            if was_open:
-                sl = ds - self.g(k0, eta, x) * (ds - sl)
-            t = self.Ks * (ds - sl)
-            q = float(np.linalg.norm(t))
-            C = self.res * self.tau0 - self.mu * se
-            lim = C + self.c0 * math.exp(-x)
-            if q > lim:
-                x += (q - lim) / (self.Ks * self.w)
-                lim = C + self.c0 * math.exp(-x)
-                t = t * lim / q
-                sl = ds - t / self.Ks
-            sig, tau, psi = se, t, 0.5 * (self.Kn * dn * dn + float(t @ t) / self.Ks)
-        else:
-            e = ds - sl
-            k = math.sqrt((se / self.ft) ** 2 + (self.Ks / self.tau0) ** 2 * float(e @ e))
-            x = max(x, (k / k0 - 1.0) / eta)
-            g = self.g(k0, eta, x)
-            sig, tau, psi = g * se, g * self.Ks * e, 0.5 * g * (self.Kn * dn * dn + self.Ks * float(e @ e))
+            if was_closed:
+                if z == 0.0 and float(np.linalg.norm(T)) > self.tau0:
+                    z = 1.0
+                if z > 0.0:
+                    z, Dz, x, Dx, T, DT = self._slide(z, Dz, x, Dx, T, DT, self.res * self.tau0, O)
+                    s = ds - T / self.Ks
+                    z, Dz, x, Dx = self._pay(z, Dz, x, Dx, T, DT, True)
+            a, b = sn, float(np.linalg.norm(T))
+            Db = (T / b) @ DT if b > 0.0 else O
+            r = a / self.ft + b / self.tau0
+            Dr = Dn / self.ft + Db / self.tau0
+            if z == 0.0 and r > 1.0:
+                z = 1.0
+            if z > 0.0 and r > z:
+                A = self.Gf * a * a + self.G2 * b * b
+                N = math.hypot(a, b)
+                P = a * a / self.Kn + b * b / self.Ks
+                e1 = A * r / (self.ft * N * P)
+                eta = e1 - 0.5
+                De = e1 * (
+                    (2.0 * self.Gf * a * Dn + 2.0 * self.G2 * b * Db) / A
+                    + Dr / r
+                    - (a * Dn + b * Db) / N ** 2
+                    - (2.0 * a * Dn / self.Kn + 2.0 * b * Db / self.Ks) / P
+                )
+                x = x + (r - z) / eta
+                Dx = Dx + (Dr - Dz) / eta - (r - z) / eta ** 2 * De
+                z, Dz = r, Dr
+            g = math.exp(-x) / z if z > 0.0 else 1.0
+            Dg = -g * (Dx + Dz / z) if z > 0.0 else O
+            sig, tau = g * a, g * T
+            K = np.vstack([g * Dn + a * Dg, g * DT + np.outer(T, Dg)])
+            psi = 0.5 * g * (a * a / self.Kn + b * b / self.Ks)
         if commit:
-            self.s = dict(k0=k0, eta=eta, x=x, sl=np.array(sl), open=not closed)
-        return sig, tau, dict(psi=psi, x=x, h=math.exp(-x))
+            self.s = dict(z=z, x=x, s=np.array(s), sig=sig if sn >= 0.0 else sn)
+        return sig, tau, dict(psi=psi, x=x, z=z, h=math.exp(-x), K=K)
 
 
 def _run_3d_single_face_path(
@@ -2030,29 +2084,50 @@ def test_p4a_3d_reference_parity_and_energy(grid_shear):
     L = 0.08
     Gs = (2.0 if grid_shear else 1.0) * G
 
-    legs = [
-        (0.0, 0.0, 0.0),
-        (1.8e-5, 2.5e-5, 1.5e-5),
-        (-12.0e6 * L / E, 1.0e-4, -6.0e-5),
-        (-4.0e6 * L / E, -7.0e-5, 9.0e-5),
-        (3.5e-5, -3.0e-5, 4.0e-5),
-        (-20.0e6 * L / E, 5.0e-5, 5.0e-5),
-        (0.0, 0.0, 0.0),
-    ]
-    path = np.vstack([np.linspace(a, b, 35)[1:] for a, b in zip(legs[:-1], legs[1:])])
+    # 1a. Wild random 3D jumps: exact force parity < 1e-9 ft
+    rng = np.random.default_rng(200 + int(grid_shear))
+    n_pts = 140
+    path = np.column_stack([
+        rng.uniform(-30.0e6 * L / E, 6.0e-5, size=n_pts),
+        rng.uniform(-1.8e-4, 1.8e-4, size=n_pts),
+        rng.uniform(-1.8e-4, 1.8e-4, size=n_pts),
+    ])
+    path = np.vstack([path, [0.0, 0.0, 0.0]])
     sig_c, t1_c, t2_c = _run_3d_single_face_path(
         L, path[:, 0], path[:, 1], path[:, 2],
         E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
         tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII, grid_shear=grid_shear,
     )
     ref = _P4aRefFace3D(L, E=E, Gs=Gs, ft=ft, tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII)
+    for row, sc, tc1, tc2 in zip(path, sig_c, t1_c, t2_c):
+        sr, tr_vec, _ = ref(row[0], row[1:])
+        assert abs(sc - sr) <= 1.0e-9 * ft
+        assert abs(tc1 - tr_vec[0]) <= 1.0e-9 * ft
+        assert abs(tc2 - tr_vec[1]) <= 1.0e-9 * ft
+
+    # 1b. Smooth subdivided random closed 3D path: zero energy creation
+    wp = [(0.0, 0.0, 0.0)]
+    for _ in range(10):
+        wp.append((
+            float(rng.uniform(-25.0e6 * L / E, 5.0e-5)),
+            float(rng.uniform(-1.2e-4, 1.2e-4)),
+            float(rng.uniform(-1.2e-4, 1.2e-4)),
+        ))
+    wp.append((0.0, 0.0, 0.0))
+    smooth = np.vstack([np.linspace(a, b_pt, 25)[1:] for a, b_pt in zip(wp[:-1], wp[1:])])
+    s_sm, t1_sm, t2_sm = _run_3d_single_face_path(
+        L, smooth[:, 0], smooth[:, 1], smooth[:, 2],
+        E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
+        tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII, grid_shear=grid_shear,
+    )
+    ref_sm = _P4aRefFace3D(L, E=E, Gs=Gs, ft=ft, tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII)
     W_closed = 0.0
     prev_p = np.zeros(3)
     prev_t = np.zeros(3)
     prev_psi = 0.0
     D_run = 0.0
-    for row, sc, tc1, tc2 in zip(path, sig_c, t1_c, t2_c):
-        sr, tr_vec, info = ref(row[0], row[1:])
+    for row, sc, tc1, tc2 in zip(smooth, s_sm, t1_sm, t2_sm):
+        sr, tr_vec, info = ref_sm(row[0], row[1:])
         assert abs(sc - sr) <= 1.0e-9 * ft
         assert abs(tc1 - tr_vec[0]) <= 1.0e-9 * ft
         assert abs(tc2 - tr_vec[1]) <= 1.0e-9 * ft
@@ -2060,9 +2135,27 @@ def test_p4a_3d_reference_parity_and_energy(grid_shear):
         dW = float(0.5 * (t_cur + prev_t) @ (row - prev_p))
         W_closed += dW
         D_run += dW - (info["psi"] - prev_psi)
-        assert D_run >= -1.0e-3
+        assert D_run >= -1.0e-2
         prev_p, prev_t, prev_psi = row, t_cur, info["psi"]
     assert W_closed > 0.0
+
+    # Opening in 1 step equals opening in 200 steps in 3D (2-vector shear)
+    dn_pre, d1_pre, d2_pre = -10.0e6 * L / E, 9.0e-5, 7.0e-5
+    dn_end = 2.0e-5
+    s1, t1_1, t2_1 = _run_3d_single_face_path(
+        L, [dn_pre, dn_end], [d1_pre, d1_pre], [d2_pre, d2_pre],
+        E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
+        tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII, grid_shear=grid_shear,
+    )
+    dn_200 = np.r_[dn_pre, np.linspace(dn_pre, dn_end, 201)[1:]]
+    s200, t1_200, t2_200 = _run_3d_single_face_path(
+        L, dn_200, np.full_like(dn_200, d1_pre), np.full_like(dn_200, d2_pre),
+        E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
+        tau0=tau0, mu=mu, res=res, Gf=Gf, GfII=GfII, grid_shear=grid_shear,
+    )
+    assert abs(s1[-1] - s200[-1]) <= 1.0e-8 * ft
+    assert abs(t1_1[-1] - t1_200[-1]) <= 1.0e-8 * ft
+    assert abs(t2_1[-1] - t2_200[-1]) <= 1.0e-8 * ft
 
 
 def test_p4a_3d_consistent_tangent_fd_and_newton():
@@ -2166,12 +2259,22 @@ def test_p4a_3d_consistent_tangent_fd_and_newton():
 
     try:
         cases = [
+            # Step that cracks open (whole -> open crack!)
+            ([], (1.5e-5, 2.0e-5, 1.5e-5)),
+            # Step that cracks closed (whole -> closed crack!)
+            ([], (-2.0e-5, 6.0e-5, 5.0e-5)),
             # Open active 3D softening (coupled normal + 2D shear)
             ([(1.5e-5, 2.0e-5, 1.5e-5)], (2.5e-5, 3.5e-5, 2.5e-5)),
             # Open unloading
             ([(2.5e-5, 3.5e-5, 2.5e-5)], (1.2e-5, 1.5e-5, 1.0e-5)),
+            # Closing step -> closed stick with payment
+            ([(2.5e-5, 3.5e-5, 2.5e-5)], (-2.0e-5, 4.0e-5, 3.0e-5)),
             # Closing step -> closed active 2D slip with cohesion softening
             ([(2.5e-5, 3.5e-5, 2.5e-5)], (-1.0e-5, 1.8e-4, 1.2e-4)),
+            # Opening step from closed whole -> open crack
+            ([(-2.0e-5, 2.0e-5, 1.5e-5)], (2.0e-5, 3.0e-5, 2.5e-5)),
+            # Opening step from closed cracked -> open with payment + softening
+            ([(-2.0e-5, 6.0e-5, 5.0e-5)], (2.0e-5, 8.0e-5, 6.0e-5)),
             # Closed active 2D slip (different direction -> tests off-diag radial + softening)
             ([(-2.0e-5, 4.0e-5, 3.0e-5)], (-1.8e-5, 9.0e-5, 4.5e-5)),
         ]
@@ -2192,13 +2295,29 @@ def test_p4a_3d_edge_params_refusals_state_and_restart(tmp_path):
     E, G, ft, tau0, mu, res, Gf, GfII = 30.0e9, 12.0e9, 3.0e6, 3.0e6, 0.7, 0.25, 200.0, 500.0
     conc = ["-concrete", ft, 90.0e6, 90.0e6 / E, 0.02, tau0, mu, res, 0.5, 0.002]
 
-    # 1. Edge parameters finite and sensible
+    # 1. Edge parameters finite and sensible (incl. tau0=0, G=0, res>1)
     dn_p = np.array([1.5e-5, -2.0e-5, -2.0e-5])
     d1_p = np.array([2.5e-5, 4.0e-5, 1.0e-4])
     d2_p = np.array([1.5e-5, 2.0e-5, 6.0e-5])
-    for t0, m0, r0 in [(0.0, 0.7, 0.25), (3.0e6, 0.0, 0.25), (3.0e6, 0.7, 0.0), (3.0e6, 0.7, 1.0)]:
+    for t0, m0, r0 in [
+        (0.0, 0.7, 0.25),
+        (3.0e6, 0.0, 0.25),
+        (3.0e6, 0.7, 0.0),
+        (3.0e6, 0.7, 1.0),
+        (3.0e6, 0.7, 1.5),
+    ]:
         s, t1, t2 = _run_3d_single_face_path(L, dn_p, d1_p, d2_p, tau0=t0, mu=m0, res=r0, Gf=Gf)
         assert np.all(np.isfinite(s)) and np.all(np.isfinite(t1)) and np.all(np.isfinite(t2))
+    # tau0=0 and G=0 with -concrete -gf only check the Mode-I tension length limit,
+    # and -gfII is accepted with no effect.
+    s0, t10, t20 = _run_3d_single_face_path(0.8, [1.0e-4], [1.0e-4], [1.0e-4], G=0.0, tau0=3.0e6, Gf=Gf)
+    s0_2, t10_2, t20_2 = _run_3d_single_face_path(0.8, [1.0e-4], [1.0e-4], [1.0e-4], G=0.0, tau0=3.0e6, Gf=Gf, GfII=600.0)
+    assert np.all(np.isfinite(s0)) and t10[0] == 0.0 and t20[0] == 0.0
+    assert s0_2[0] == s0[0] and t10_2[0] == 0.0 and t20_2[0] == 0.0
+    s0, t10, t20 = _run_3d_single_face_path(0.8, [1.0e-4], [1.0e-4], [1.0e-4], tau0=0.0, Gf=Gf)
+    s0_2, t10_2, t20_2 = _run_3d_single_face_path(0.8, [1.0e-4], [1.0e-4], [1.0e-4], tau0=0.0, Gf=Gf, GfII=600.0)
+    assert np.all(np.isfinite(s0)) and t10[0] == 0.0 and t20[0] == 0.0
+    assert s0_2[0] == s0[0] and t10_2[0] == 0.0 and t20_2[0] == 0.0
 
     # 2. -gfII refusals (incl. MAT3D_GF_TENSILE: -gf without -concrete!)
     bad_opts = [

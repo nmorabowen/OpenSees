@@ -590,22 +590,24 @@ def test_mode_f_3d_p4a_gfii_longest_and_elastic_energy():
     ops.aem("interface", 0, 1, 0.0, 0.0, 0.1, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, w, w, 1, 1, "-E", E, "-G", G, *conc, "-gf", Gf, "-gfII", GfII)
     dt = 0.1 * float(ops.aem("criticalTimeStep"))
 
-    # Reference 3D pure-shear P4a tracker (open, dn=0)
+    # Reference 3D pure-shear P4a v3 tracker (open, dn=0)
     Ks = G / L
     eta = (Ks * GfII) / (ft * tau0) - 0.5
+    z_max = 0.0
     x_max = 0.0
     psi_ref = 0.0
     for _ in range(400):
         assert ops.aem("analyze", 1, dt) == 0
         d1 = ops.aem("blockData", "disp", 1)
         s_mag = math.hypot(float(d1[0]), float(d1[1]))
-        k_val = Ks * s_mag / tau0
-        if k_val > 1.0:
-            x_max = max(x_max, (k_val - 1.0) / eta)
-            g = math.exp(-x_max) / (1.0 + eta * x_max)
-            psi_ref = 0.5 * g * Ks * s_mag * s_mag
-        else:
-            psi_ref = 0.5 * Ks * s_mag * s_mag
+        r_val = Ks * s_mag / tau0
+        if z_max == 0.0 and r_val > 1.0:
+            z_max = 1.0
+        if z_max > 0.0 and r_val > z_max:
+            x_max += (r_val - z_max) / eta
+            z_max = r_val
+        g = math.exp(-x_max) / z_max if z_max > 0.0 else 1.0
+        psi_ref = 0.5 * g * Ks * s_mag * s_mag
         if x_max > 0.3:
             break
     assert x_max > 0.3, "3D Mode-F face did not enter shear softening"
