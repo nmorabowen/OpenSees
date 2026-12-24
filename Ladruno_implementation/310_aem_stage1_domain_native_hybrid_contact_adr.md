@@ -237,6 +237,37 @@ Both Domain-native Mode A (`LadrunoAEMInterface{2D,3D}`) and frozen Mode F (`Lad
 
 ---
 
+### D8 — Principal-Tension Crack Onset Using Neighbour Block Stress (`-principal`; Round 20 P4b)
+
+1. **Scope, syntax, and bit-exact default:**
+   - Opt-in per-face switch **`-principal`**, **off by default** in both the kernel and `apeGmsh`. Without `-principal`, every 2D/3D Mode-A and Mode-F result keeps its exact bits, and models with no `-principal` face pay no measurable time at `Domain::commit()` (a 4-comparison inline no-op).
+   - Syntax:
+     - Mode A: `element LadrunoAEMInterface2D|3D ... -concrete ... -gf ... [-gfII GfII] -principal Vi Vj` (`Vi`, `Vj` are the two blocks' whole volumes in $\mathrm{m}^3$ — in 2D, area $\times$ thickness, not area).
+     - Mode F: `aem interface ... -concrete ... -gf ... [-gfII GfII] -principal` (no volume arguments; Mode F knows block volumes).
+     - Contract 1 model file (`<stem>.aem.h5`): `INTERFACES/FLAGS` bit 4 (value `16`, allowed mask `0x1F`).
+2. **Constitutive law, exact tangent, and length bound (`p4b_law.py` parity):**
+   - Replaces the face-by-face onset envelope with the principal-tension criterion $\sigma_p > f_t$ guarded against cracking faces parallel to the pull ($\sigma \ge \sigma_2 - 0.05 f_t$ in 2D; $(\mathbf{n}\cdot\mathbf{p})^2 \ge \tfrac{1}{3} - 0.01$ in 3D via Newton on $\lambda$ with $|t_i| < 10^{-9} f_t$ zeroed first), alongside the Mohr–Coulomb shear envelope $\|\mathbf{T}\| > \tau_0 - \mu\sigma$ and pure normal tension $\sigma > f_t$.
+   - Each spring stores its frozen onset factor $k$ (`double k` in 2D; symmetric $2\times 2$ `(k11, k22, k12)` in 3D; $k = 0$ keeps P4a's surface), reduced if needed so committed shear lies on the onset surface, and softens with P4a's $(z, x)$ rules where `res` is a share of the crack's own cohesion $c$ rather than $\tau_0$. Exact consistent tangent is obtained by propagating gradients through every branch.
+   - Build-time snap-back guard (`LadrunoAEM::p4aLongestSpringLength(..., principal=true, mu)`): checks all inputs finite before `std::min` and chooses its path by comparing $\mu f_t$ with $\tau_0$ directly.
+   - `STATE_CODE`: cracked `-principal` faces skip the $\varepsilon_{\max,t} < f_t/E$ shear-slip check and report `2` only while sliding at the current limit (`1` for diagonal tension cracks). Recoverable elastic energy and uncracked `criticalTimeStep` keep their P4a definitions.
+3. **Neighbour block stress $\sigma_2$ formation and support rules:**
+   - **Mode A (`LadrunoAEMBlockStress`, `SRC/domain/aem/`):** runs once per `Domain::commit()` after the element loop and refusal check, before contact, recorders, and `commitTag++`. Sums $\sum (A\,\mathbf{t})\otimes\mathbf{r}/V$ in each block's own body frame over all valid active AEM faces (reading `trial` tractions so separated faces carrying compression are included; elastic and non-`-principal` faces count; rebars stay out). Projects onto each `-principal` face's undeformed tangents (`sigma2` in 2D; symmetric `[S11, S22, S12]` in 3D) as the plain mean over usable neighbour blocks (`0` if none).
+   - **Held directions & usability:** translational DOFs restrained by Domain or load-pattern `SP_Constraint`s, coupled by `MP_Constraint`s or `EQ_Constraint`s (both sides), or touched by any active non-AEM element with $\ge 2$ nodes (rotational restraints and 1-node elements do not count). A block is unusable when the held subspace overlaps the face tangent(s) above $10^{-6}$ (so a 3D flat wall with `uz` fixed loses only the $zz$ component).
+   - **Mode F:** accumulates inside the face loop (before `revertInterfaceTrial` in `relax -noDamage`) and writes $\sigma_2$ after contact; blocks with nonzero contact force in that step are unusable in all directions.
+   - **Element response & `Print`:** `sigma2` response exists ONLY on `-principal` faces (`1` double in 2D, `3` doubles `[S11, S22, S12]` in 3D, Pa, tension positive; `0` before first commit and after `reset`; continues updating after cracking/separation).
+4. **Refusals, commit-time volume checks, one-time notes, and serialization:**
+   - Refuses `-principal` without both `-concrete` and `-gf`, with `-gfTensile`, with $\tau_0 = 0$ or $G = 0$, with $\tau_0 < \mu f_t$, with missing/non-finite/non-positive volumes, over the `longest()` limit, or in **any MPI build** (`OpenSeesSP`, `OpenSeesMP`, `openseesmp.pyd`, via `ladruno_parallelBuild()` across parsers, `loadModelFile`, and `recvSelf`).
+   - Fails the first commit (naming node and element tags) if two `-principal` faces disagree on a block's volume ($> 10^{-6}$ relative) or if a closed block ($|\sum A\mathbf{n}| < 10^{-6}\sum A$) disagrees with $\sum A h / d$ ($d = 2$ or $3$); an open block with typed volume below $\sum A h / d$ prints a one-time note.
+   - Emits one-time per-model notes (reset by `wipe`) with face counts for: $G_{f\mathrm{II}} \le G_f$ (`-gfII`), $\tau_0 < \sqrt{1+\mu^2}\,f_t$ (`tau0`), and whole faces with no usable neighbour block (`sigma2`).
+   - `sendSelf`/`recvSelf` bump `ID` size `13 -> 14` (format version `3 -> 4`) to store `principal`, `volI`/`volJ`, `sigma2`, and per-spring `k` (`12` state doubles/spring in 2D, `17` in 3D). Databases saved by earlier builds fail with an explicit error.
+5. **Guidance for users:**
+   - **Apply loads in several steps:** $\sigma_2 = 0$ on the first step before the first commit; applying a full load in one static step evaluates the face without lateral stress.
+   - **Surface loads:** nodal loads standing for a surface pressure are missing from the block stress sum; apply surface loads to an extra row of blocks joined by elastic faces.
+   - **Keep $\tau_0$ high enough:** under compression $p$, principal tension governs only when $\tau_0 \ge \sqrt{1+\mu^2}(f_t + p/2) - \mu p/2$; low $\tau_0$ triggers Mohr–Coulomb shear before $\sigma_p = f_t$.
+   - **`-gfII` matters more than `-principal`:** with default $G_{f\mathrm{II}} = G_f$, `-principal` cracks horizontal faces in aligned grids early and lets them slide too cheaply; setting a higher `-gfII` (e.g. $3\text{–}10\,G_f$) has a larger effect on panel peak and lattice orientation spread than `-principal` itself.
+
+---
+
 ## 3. Phased Implementation Plan (One PR per Slice)
 
 | Slice / Repo | Scope | Acceptance Gate (Zone-A Ubuntu + Windows) |
