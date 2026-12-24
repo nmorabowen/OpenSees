@@ -134,7 +134,11 @@ SCHEMA_FIXTURE_CHECKER = "schema-fixture"
 PROCEDURE_DEMO_CHECKER = "procedure-demo"
 NON_GATE_CHECKERS = {SCHEMA_FIXTURE_CHECKER, PROCEDURE_DEMO_CHECKER}
 # Amendment 6, item K: every record of these checker versions has lost its standing (interface 19.6).
-WITHDRAWN_CHECKERS = {("ladruno-limit-checker", "0.1.0"), ("ladruno-limit-checker", "0.2.0")}
+WITHDRAWN_CHECKERS = {("ladruno-limit-checker", "0.1.0"), ("ladruno-limit-checker", "0.2.0"),
+                      ("ladruno-limit-checker", "0.3.0")}
+# Correction of amendment 6, interface 17.7: how far a certified value may lie from the candidate's, per unit of
+# projection_move + repair_mu. A constant of that rule and no tolerance of 17.8, whose table stored records carry.
+VALUE_CHANGE_FACTOR = 100.0
 # Amendment 1: method reports (15.9) and capacity refusals (15.8).
 KAPPA_SVD_METHODS = {"dense_svd", "dense_svd_blocks"}
 KAPPA_EIGEN_METHODS = {"eigen_normal_rows", "eigen_normal_columns"}
@@ -1365,6 +1369,13 @@ def _check_number(checks, key):
     return float(value)
 
 
+def value_is_explained(candidate, certified, move, repair):
+    """Interface 17.7 (correction of amendment 6): the certificate speaks about the submitted field, so its value differs
+    from the candidate's by no more than the projection and the repair explain."""
+    allowed = TOLERANCES["TOL_VALUE_MATCH"] + VALUE_CHANGE_FACTOR * (move + repair)
+    return abs(certified - candidate) <= allowed * abs(candidate)
+
+
 def certified_check_failures(doc, query_form=None):
     """Which numeric conditions of interface 17 a certified_bound does not show. Empty means all shown."""
     checks, t = doc["checks"], TOLERANCES
@@ -1391,6 +1402,8 @@ def certified_check_failures(doc, query_form=None):
         ("straightness_max", numbers["straightness_max"] <= t["TOL_GEOM_STRAIGHT"]),
         # Amendment 6: one reference range (19.6.1), and a proved defect no larger than any certificate may carry.
         ("value_certified", within_range(doc["value_certified"])),
+        ("value_candidate", value_is_explained(doc["value_candidate"], doc["value_certified"], numbers["projection_move"],
+                                               numbers["repair_mu"])),
         ("rho_defect", 0.0 <= numbers["rho_defect"] <= t["TOL_FLOOR_MAX"]),
         ("reference_stress", within_range(numbers["reference_stress"])),
     ]
@@ -1527,6 +1540,10 @@ def validate_method_report(doc, certificate, problem=None, result=None, result_a
         _finite_number(kappa[key], "method_kappa")
     require(kappa["sigma_min_lower"] > 0.0 and kappa["perturbation_bound"] >= 0.0, "method_kappa")
     require(kappa["sigma_max_upper"] >= kappa["sigma_min_lower"], "method_kappa")
+    # Correction of amendment 6: sigma_min_lower is a computed value less this bound, so a bound that is not smaller than
+    # what is left says that nothing was resolved. The eigenvalue routes state it for the squares.
+    resolved = kappa["sigma_min_lower"] ** (2 if method in KAPPA_EIGEN_METHODS else 1)
+    require(kappa["perturbation_bound"] < resolved, "method_kappa_not_proved", "perturbation_bound not below sigma_min_lower")
     if method in KAPPA_EIGEN_METHODS:
         _finite_number(kappa["residual"], "method_kappa")
         require(kappa["residual"] >= 0.0, "method_kappa", "an eigenvalue route reports its residual")
@@ -1603,6 +1620,8 @@ def validate_method_report(doc, certificate, problem=None, result=None, result_a
                 "method_consistency", "a skipped combination with more stress than the coefficient errors explain")
         require(consistency["identity_ratio"] <= 1.0, "method_consistency",
                 "a skipped combination that no body with these rounded coordinates turns into an identity")
+        require(4.0 * kappa["kappa_upper"] * consistency["coefficient_error"] <= 1.0, "method_consistency",
+                "the coefficient condition of 19.6.3: the rank of the exact rows is not that of the computed ones")
         for key in ("reference_load", "dead_load"):
             require(consistency[key] <= TOLERANCES["TOL_LOAD_BALANCE"], "method_consistency",
                     f"a skipped combination hides an unbalanced {key}")
@@ -1768,6 +1787,21 @@ def bracket_floors(lower, upper):
     return lower["floor"] * max(1.0, speed), upper["floor"] * max(1.0, reach)
 
 
+def bracket_status(lower, upper):
+    """Status of a pair of certified bounds (interface 17.9). `bracket` when the values are in order. Otherwise the floors
+    decide: beyond them it is a contradiction. Within them the pair is ordered up to its floors only while each floor is one
+    that a certificate may carry, TOL_FLOOR_MAX of its value. A stretched floor has no such limit, and one above it says
+    that the two claims are about different mechanisms or stresses: `not_comparable`, which confirms nothing."""
+    low, high, floors = lower["value_certified"], upper["value_certified"], bracket_floors(lower, upper)
+    if low <= high:
+        return "bracket"
+    if low > high + sum(floors):
+        return "contradiction"
+    limit = TOLERANCES["TOL_FLOOR_MAX"] * (1.0 + 1e-9)
+    small = floors[0] <= limit * abs(low) and floors[1] <= limit * abs(high)
+    return "order_within_floor" if small else "not_comparable"
+
+
 def validate_bracket(doc, lower, upper, lower_method=None, upper_method=None):
     require(doc.get("format") == FORMAT_BRACKET, "format", repr(doc.get("format")))
     require(doc.get("format_version") == FORMAT_VERSION, "format_version")
@@ -1794,8 +1828,7 @@ def validate_bracket(doc, lower, upper, lower_method=None, upper_method=None):
     floor_lower, floor_upper = bracket_floors(lower, upper)
     require(math.isclose(doc["floor_lower"], floor_lower, rel_tol=1e-12)
             and math.isclose(doc["floor_upper"], floor_upper, rel_tol=1e-12), "bracket_values")
-    floors = floor_lower + floor_upper
-    expected = "bracket" if low <= high else ("order_within_floor" if low <= high + floors else "contradiction")
+    expected = bracket_status(lower, upper)
     require(doc["status"] == expected, "bracket_status", f"{doc['status']} != {expected}")
     require(doc["lower_domain_claim"] == lower["domain_claim"], "bracket_domain")
     require(doc["upper_domain_claim"] == upper["domain_claim"], "bracket_domain")
@@ -1840,7 +1873,8 @@ def case_problem_cached(case, mesh):
 WITHHOLDABLE_CAUSES = {"missing", "estimate"}
 # Amendment 1: a refusal, a result nobody checked, a gate certificate without a valid method report, and an estimate
 # refused for conditioning say nothing about whether a certificate could exist, so OD2 never withholds them.
-NON_WITHHOLDABLE_CAUSES = {"contradiction", "refused", "unchecked", "unproved", "ill_conditioned"}
+# Neither does a pair whose floors are too wide to compare it (correction of amendment 6).
+NON_WITHHOLDABLE_CAUSES = {"contradiction", "refused", "unchecked", "unproved", "ill_conditioned", "not_comparable"}
 
 
 def _withholdable(case, item):
@@ -1886,7 +1920,8 @@ def evaluate_case(case, certificates=(), results=(), feasibility=(), methods=(),
             offered.setdefault((mesh_of[doc["problem_sha256"]], doc["formulation"]), set()).add(doc["result_sha256"])
     answered = set()  # amendment 6, item L: results a gate checker answered with a valid certificate or refusal
     verdict = {"case": case["name"], "passed": False, "stop_program": False, "claim_withheld": False,
-               "p0_blocking": True, "items": [], "records": [], "foreign_records": [], "invalid_records": []}
+               "p0_blocking": True, "items": [], "records": [], "foreign_records": [], "invalid_records": [],
+               "not_comparable": []}
 
     def locate(doc, kind):
         mesh = mesh_of.get(doc.get("problem_sha256"))
@@ -2007,25 +2042,36 @@ def evaluate_case(case, certificates=(), results=(), feasibility=(), methods=(),
             return None, "unchecked"  # amendment 6, item L: ahead of any ordinary estimate of another result
         return None, "estimate" if docs else "missing"
 
-    def pair(mesh, lower, upper):
-        """Status and gap recomputed from two gate-admissible certificates (interface 17.9)."""
+    def pair(mesh, lower, upper, limit=None):
+        """Status and gap recomputed from two gate-admissible certificates (interface 17.9). `limit` is that of a gap line."""
         low, why_low = certified(mesh, lower)
         high, why_high = certified(mesh, upper)
         if low is None or high is None:
             return None, why_low or why_high
-        l_value, u_value = low["value_certified"], high["value_certified"]
-        if l_value <= u_value:
+        l_value, u_value, status = low["value_certified"], high["value_certified"], bracket_status(low, high)
+        if status == "bracket":
             if l_value <= 0.0:
                 return None, "no_gap"
             return (u_value - l_value) / (0.5 * (u_value + l_value)), ""
-        if l_value <= u_value + sum(bracket_floors(low, high)):
-            return (0.0, "") if case["class"] == "exact_on_mesh" else (None, "order_within_floor")
+        if status == "order_within_floor":
+            if case["class"] != "exact_on_mesh":
+                return None, "order_within_floor"
+            # Gap 0 says that the floors hide no more than the line allows, so they are measured as a gap is.
+            if limit is None or sum(bracket_floors(low, high)) <= limit * 0.5 * abs(l_value + u_value):
+                return 0.0, ""
+            status = "not_comparable"
+        if status == "not_comparable":
+            entry = {"mesh": mesh, "formulation": f"{lower}__{upper}", "lower": l_value, "upper": u_value,
+                     "floors": list(bracket_floors(low, high))}
+            if entry not in verdict["not_comparable"]:
+                verdict["not_comparable"].append(entry)
+            return None, status
         verdict["stop_program"] = True
         return None, "contradiction"
 
     def gap_item(kind, mesh, limit):
         for lower, upper in itertools.product(lowers, uppers):
-            gap, why = pair(mesh, lower, upper)
+            gap, why = pair(mesh, lower, upper, limit)
             add(kind, mesh, f"{lower}__{upper}", gap is not None and gap <= limit, why, f"gap {gap!r}")
 
     side = {"lower_le_target": ("lower", "_le"), "upper_ge_target": ("upper", "_ge"), "lower_ge_target": ("lower", "_ge"),
@@ -2116,7 +2162,8 @@ def evaluate_program(verdicts, required=()):
             "blocking_cases": blocking, "missing_cases": missing,
             "withheld_claims": sorted(verdict["case"] for verdict in verdicts if verdict["claim_withheld"]),
             "refused_cases": sorted(verdict["case"] for verdict in verdicts
-                                    if any(item["cause"] == "refused" for item in verdict["items"]))}
+                                    if any(item["cause"] == "refused" for item in verdict["items"])),
+            "not_comparable_cases": sorted(verdict["case"] for verdict in verdicts if verdict["not_comparable"])}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2314,9 +2361,10 @@ def violation_ratio(worst, scale):
     return worst / scale if scale > 0.0 else math.inf
 
 
-def rounding_only(coefficients):
-    """Interface 17.1 and 19.6.4: which stress or velocity coefficients of one row are zero in the enforced row."""
-    sizes = np.abs(np.asarray(coefficients, dtype=float))
+def rounding_only(coefficients, weight=1.0):
+    """Interface 17.1 and 19.6.4: which stress or velocity coefficients of one row are zero in the enforced row. `weight` is
+    1, and 1 / L_ref for the coefficient of a footing rotation, which is a length."""
+    sizes = np.abs(np.asarray(coefficients, dtype=float)) * weight
     return sizes <= TOLERANCES["TOL_COEFF_ROUNDING"] * UNIT_ROUNDOFF * float(np.max(sizes))
 
 
@@ -2532,10 +2580,16 @@ def speed_ratio(problem, arrays, velocity, footing_velocity):
 
 
 def upper_defect(problem, arrays, velocity, footing_velocity, tilt=True):
-    """The value U and rho_defect of interface 19.6.2 for a P2 field of a ray query, with the terms of E. rho_defect is
-    infinite when the field lies outside the ranges of 19.6.1. `tilt=False` leaves out the tilt of the roller facets, as
-    the first form of the rule did; only the tests of that term use it."""
+    """The value U and rho_defect of interface 19.6.2 for a P2 field, with the terms of E. rho_defect is infinite when the
+    field lies outside the ranges of 19.6.1. `tilt=False` leaves out the tilt of the roller facets, as the first form of
+    the rule did; only the tests of that term use it.
+
+    Under a `support` query the value is a bound on d^T R, so W1 = 1, no load carries a value, and the gap of the soil
+    under a footing is that to the prescribed motion d. The field's own V does not enter it: a gap to V would prove a
+    bound on V^T R, and V is only asked to equal d within a rounding of the largest velocity of the field."""
     nodes, tets, query = arrays["nodes"], arrays["tets"], problem["queries"][0]
+    support = query["form"] == "support"
+    plates = np.array(query["direction"], dtype=float).reshape(-1, 6) if support else np.asarray(footing_velocity, dtype=float)
     field, tau = element_velocities(arrays, velocity), tau_eq()
     dissipation = volume_defect = jump_defect = charge = boundary = 0.0
     works, sizes, shape = np.zeros(2), np.zeros(2), 1.0
@@ -2587,7 +2641,7 @@ def upper_defect(problem, arrays, velocity, footing_velocity, tilt=True):
             sizes[i] += float(np.sum(np.abs(arrays[key][row]) * (np.abs(table) @ np.abs(values))))
         item = problem["boundary_sets"][int(index)]
         if item["kind"] == "footing":
-            motion, corners = footing_velocity[item["footing"]], x[list(FACET_VERTICES[int(f)])]
+            motion, corners = plates[item["footing"]], x[list(FACET_VERTICES[int(f)])]
             r = corners - np.array(problem["footings"][item["footing"]]["x_ref"])
             r = np.vstack([r] + [0.5 * (r[a] + r[b]) for a, b in ((0, 1), (1, 2), (2, 0))])
             gap = np.linalg.norm(values - motion[:3] - np.cross(motion[3:], r), axis=1)
@@ -2601,10 +2655,13 @@ def upper_defect(problem, arrays, velocity, footing_velocity, tilt=True):
         else:
             continue
         boundary += 2.0 * area * float(np.max(gap + 4.0 * tau * size))
-    for i, key in enumerate(("F0", "F1")):
-        table = np.array(query[key], dtype=float).reshape(-1, 6)
-        works[i] += float(np.sum(table * footing_velocity))
-        sizes[i] += float(np.sum(np.abs(table) * np.abs(footing_velocity)))
+    if support:
+        works[1], sizes[1] = 1.0, 0.0
+    else:
+        for i, key in enumerate(("F0", "F1")):
+            table = np.array(query[key], dtype=float).reshape(-1, 6)
+            works[i] += float(np.sum(table * footing_velocity))
+            sizes[i] += float(np.sum(np.abs(table) * np.abs(footing_velocity)))
     if not works[1] > 0.0:
         return math.nan, math.inf, {}
     value = (dissipation - works[0]) / works[1]
@@ -6066,6 +6123,7 @@ METHOD_MUTATIONS = [
     ("svd_with_completeness", _kappa(completeness={"route": "inertia", "shift": 1.0, "count_below": 0}),
      "method_kappa"),
     ("svd_with_residual", _kappa(residual=1e-14), "method_kappa"),
+    ("bound_lost_in_its_own_error", _kappa(perturbation_bound=1.0), "method_kappa_not_proved"),
     ("skipped_without_proof", _proofs([], 2), "method_rows_skipped"),
     ("proof_count_mismatch", _proofs([{"route": "shape_forced_zeros", "count": 1, "residual_bound": None}], 2),
      "method_rows_skipped"),
@@ -6142,7 +6200,9 @@ def _completeness(**changes):
     (_completeness(count_below=8), "method_kappa_completeness"),
     (_completeness(shift=1e-16), "method_kappa_completeness"),
     (_completeness(shift=0.5), "method_kappa_not_proved"),
-], ids=["unknown_route", "count_not_the_zeros", "shift_below_residual", "lower_bound_above_shift"])
+    (_kappa(perturbation_bound=0.9985), "method_kappa_not_proved"),  # below 0.999, not below its square
+], ids=["unknown_route", "count_not_the_zeros", "shift_below_residual", "lower_bound_above_shift",
+        "error_above_the_square"])
 def test_eigenvalue_completeness_must_prove_the_bound(mutate, code):
     s, certificate, method = proved_eigen_case()
     mutate(method, certificate)
@@ -6174,8 +6234,10 @@ def test_a_skipped_combination_of_a_lower_shows_that_it_is_an_identity():
     {"stress": 3e-12}, {"stress": 2e-10, "coefficient_error": 1.0}, {"stress": None}, {"stress": -1e-15},
     {"identity_ratio": 1.33}, {"identity_ratio": math.inf},
     {"reference_load": 2e-12}, {"reference_load": 0.18}, {"dead_load": 2e-12}, {"dead_load": math.nan}, {"extra": 0.0},
+    {"coefficient_error": 0.2501}, {"coefficient_error": 1e300},
 ], ids=["above_the_errors", "above_the_rank_threshold", "missing", "negative", "leaning_rollers", "no_error_allowed",
-        "load_at_2e-12", "load_of_the_finding", "dead_load", "nan", "unknown_key"])
+        "load_at_2e-12", "load_of_the_finding", "dead_load", "nan", "unknown_key", "coefficient_condition",
+        "coefficient_error_without_limit"])
 def test_a_skipped_combination_that_carries_something_is_refused(change):
     _, certificate, method = skipped_lower_case()
     method["dependent_rows"]["consistency"].update(change)
@@ -7127,9 +7189,11 @@ def slipping_support(miss):
 def test_an_upper_is_a_bound_below_its_stress_cap_and_the_bracket_knows_it():
     """19.6.2 and 15.6: a direction just outside the cone has an infinite exact value and a certified finite one. That is
     true for stresses under the cap. A Lower whose own reference stress is above the cap meets a floor that grows with
-    it, and without that the pair would be a false contradiction."""
+    it, and without that the pair would be a false contradiction. Once that floor is wider than any certificate may
+    carry, the pair is not comparable (correction of amendment 6)."""
     _, low, high = bracket_set()
-    for miss, pressure in ((9e-13, 1e6), (1e-10, 1e4), (4e-10, 2e4)):
+    for miss, pressure, status in ((9e-13, 1e6, "not_comparable"), (1e-10, 1e4, "not_comparable"),
+                                   (4e-10, 2e4, "not_comparable"), (1e-10, 5e3, "order_within_floor")):
         value, rho, load = slipping_support(miss)
         assert 0.0 < rho <= TOLERANCES["TOL_FLOOR_MAX"] and load(1e3) <= value * (1.0 + rho)
         assert load(1e12) > 1.5 * value or miss < 1e-11, "no finite number bounds this load"
@@ -7143,7 +7207,7 @@ def test_an_upper_is_a_bound_below_its_stress_cap_and_the_bracket_knows_it():
         assert floor_lower == lower["floor"] and floor_upper == pytest.approx(rho * value * pressure / 1e3)
         assert load(pressure) <= value + floor_lower + floor_upper
         doc = _bracket(lower, upper)
-        doc.update(status="order_within_floor", gap=None)
+        doc.update(status=status, gap=None)
         validate_bracket(doc, lower, upper)
         doc["floor_upper"] = upper["floor"]
         expect_bracket("bracket_values", doc, lower, upper)
@@ -7266,7 +7330,7 @@ def test_reference_magnitudes_have_a_range():
         assert within_range(value) is good, value
     s, doc = certificate_case("upper")
     for value in (0.0, 1e-31, 1e31):
-        doc.update(value_certified=value, floor=1e-12 * abs(value))
+        doc.update(value_candidate=value, value_certified=value, floor=1e-12 * abs(value))
         assert certified_check_failures(doc, "ray") == ["value_certified"], value
 
 
@@ -7322,7 +7386,7 @@ def test_ray_defect_uses_the_scale_that_moved_lambda():
     is relative to the certified value."""
     s, doc = certificate_case("lower")
     move, candidate = doc["checks"]["move_bound"], doc["value_candidate"]
-    doc["value_certified"] = 0.9995 * candidate
+    doc["value_certified"], doc["checks"]["repair_mu"] = 0.9995 * candidate, 5e-4
     doc["floor"] = move * abs(doc["value_certified"])
     check_certificate(s, doc, "certificate_checks", "lower")
     doc["checks"]["rho_defect"] = move * candidate / doc["value_certified"]
@@ -7627,15 +7691,19 @@ def test_a_fast_upper_stretches_the_floor_of_the_lower():
     cap = TOLERANCES["TOL_SPEED_CAP"]
     upper["checks"]["speed_ratio"] = cap
     assert bracket_floors(lower, upper) == (lower["floor"], upper["floor"])
-    upper["checks"]["speed_ratio"] = 3e6 * cap
-    assert bracket_floors(lower, upper) == (pytest.approx(3e6 * lower["floor"]), upper["floor"])
-    value = lower["value_certified"] * (1.0 - 1e-6)
-    upper.update(value_candidate=value, value_certified=value, floor=1e-12 * value)
-    doc = _bracket(lower, upper)
-    doc.update(status="order_within_floor", gap=None)
-    validate_bracket(doc, lower, upper)
-    expect_bracket("bracket_values", {**doc, "floor_lower": lower["floor"]}, lower, upper)
-    expect_bracket("bracket_status", {**doc, "status": "contradiction"}, lower, upper)
+    for factor, drop, status in ((9e5, 5e-7, "order_within_floor"), (3e6, 5e-7, "not_comparable"),
+                                 (3e6, 2e-6, "not_comparable"), (3e6, 4e-6, "contradiction"), (3e6, -1e-6, "bracket")):
+        upper["checks"]["speed_ratio"] = factor * cap
+        value = lower["value_certified"] * (1.0 - drop)
+        upper.update(value_candidate=value, value_certified=value, floor=1e-12 * value)
+        assert bracket_floors(lower, upper) == (pytest.approx(factor * lower["floor"]), upper["floor"])
+        doc = _bracket(lower, upper)
+        if status != "bracket":
+            doc.update(status=status, gap=None)
+        validate_bracket(doc, lower, upper)
+        expect_bracket("bracket_values", {**doc, "floor_lower": lower["floor"]}, lower, upper)
+        for other in {"bracket", "order_within_floor", "not_comparable", "contradiction"} - {status}:
+            expect_bracket("bracket_status", {**doc, "status": other}, lower, upper)
 
 
 @pytest.mark.parametrize("value", [None, 0.5, 0.0, -1.0, math.inf, math.nan])
@@ -8137,9 +8205,11 @@ def test_folded_mesh_is_refused(folded, code):
     {"formulation": CONTROL_ID}, {"domain_claim": "everywhere"}, {"flow_rule": "none"}, {"extra": 1},
     {"checker": {"name": "ladruno-limit-checker", "version": "0.1.0"}},
     {"checker": {"name": "ladruno-limit-checker", "version": "0.2.0"}},
-], ids=["format", "version", "reasons", "tolerances", "formulation", "claim", "flow_rule", "unknown_key", "v010", "v020"])
+    {"checker": {"name": "ladruno-limit-checker", "version": "0.3.0"}},
+], ids=["format", "version", "reasons", "tolerances", "formulation", "claim", "flow_rule", "unknown_key", "v010", "v020",
+        "v030"])
 def test_gate_runs_every_form_rule(change):
-    """Finding 20: the gate refuses what the validator refuses, and both withdrawn checker versions."""
+    """Finding 20: the gate refuses what the validator refuses, and every withdrawn checker version."""
     _, doc = certificate_case()
     doc["checker"] = {"name": "independent-checker", "version": "1"}
     assert gate_admissible(doc, method=_method_report(doc))
@@ -8244,6 +8314,194 @@ def test_interface_records_amendment_6():
     assert "| Amendment 6, 2026-12-23 |" in text[text.index("### 18.3"):text.index("## 19.")]
     for name, version in sorted(WITHDRAWN_CHECKERS):
         assert f"`{name}` {version}" in log
+
+
+# Correction of amendment 6, after the review of checker version 0.3.0 (interface 19.6.6) ----------------
+
+def support_shear(direction=(1.0, 0, 0, 0, 0, 0), idle=False):
+    """The unit cube of von Mises soil, k = 1, sheared by its top plate, as a `support` query: the tractions of its sides
+    are dead loads. sigma_xy = 1 and v = (y, 0, 0) are both admissible and share the work, so d^T R = 1 is exact for
+    d = e_x. `idle` adds one tetrahedron beside the cube, free on all sides, which may translate at any speed."""
+    problem, arrays = build_case_problem(ALL_CASES["vm_plate_shear"], 0)
+    problem, arrays = copy.deepcopy(problem), {key: value.copy() for key, value in arrays.items()}
+    arrays["t0"], arrays["t1"] = arrays["t1"], np.zeros_like(arrays["t1"])
+    problem["queries"][0] = {"id": "q", "form": "support", "restrained": [], "direction": [[float(v) for v in direction]]}
+    if idle:
+        corners, count = np.array([[2.0, 0, 0], [3.0, 0, 0], [2.0, 1, 0], [2.0, 0, 1]]), len(arrays["nodes"])
+        free = next(i for i, item in enumerate(problem["boundary_sets"]) if item["kind"] == "free")
+        element = len(arrays["tets"])
+        arrays["nodes"] = np.vstack([arrays["nodes"], corners, [0.5 * (corners[a] + corners[b]) for a, b in EDGES]])
+        arrays["tets"] = np.vstack([arrays["tets"], np.arange(count, count + 10, dtype="<i8")])
+        arrays["element_region"] = np.append(arrays["element_region"], arrays["element_region"][:1])
+        arrays["facets"] = np.vstack([arrays["facets"], np.array([[element, f] for f in range(4)], dtype="<i8")])
+        arrays["facet_set"] = np.append(arrays["facet_set"], np.full(4, free, dtype="<i8"))
+        for key in ("t0", "t1"):
+            arrays[key] = np.concatenate([arrays[key], np.zeros((4, 3, 3))])
+    validate_problem(_with_hash(problem, arrays), arrays)
+    return problem, arrays
+
+
+def shear_motion(arrays, motion, jump, idle=None):
+    """The field of `support_shear` that carries its plate with `motion` = (u, 0) and vanishes on the fixed base, with the
+    idle element at velocity `idle`: arrays of a result for the jump or the continuous formulation."""
+    motion = np.asarray(motion, dtype=float)
+    velocity = arrays["nodes"][:, 1:2] * motion[None, :3]
+    if idle is not None:
+        velocity[arrays["tets"][-1]] = idle
+    footing = motion.reshape(1, 6).copy()
+    if jump:
+        return {"element_velocity": velocity[arrays["tets"]], "footing_velocity": footing}
+    return {"velocity": velocity, "footing_velocity": footing}
+
+
+@pytest.mark.parametrize("jump", [False, True], ids=["continuous", "jump"])
+def test_a_support_upper_is_charged_for_the_gap_to_the_prescribed_motion(jump):
+    """19.6.2, finding CK2B-1: the bound is on d^T R, so the soil under the plate is measured against d. A field and a
+    plate that move together at half of d leave no gap between them, and their value is half of the exact one."""
+    problem, arrays = support_shear()
+    limit = TOLERANCES["TOL_FLOOR_MAX"]
+    for share, motion in ((1.0, (1.0, 0, 0)), (0.999, (0.999, 0, 0)), (0.5, (0.5, 0, 0)), (0.001, (0.001, 0, 0)),
+                          (1.0, (0.0, 0, 1.0))):
+        fields = shear_motion(arrays, motion + (0.0, 0, 0), jump)
+        value, rho, terms = upper_defect(problem, arrays, fields["element_velocity" if jump else "velocity"],
+                                         fields["footing_velocity"])
+        assert value == pytest.approx(share, rel=1e-12)
+        gap = float(np.linalg.norm(np.array(motion) - np.array([1.0, 0, 0])))
+        # Every facet of the plate, area 1 in all, opens by `gap`: 4 P * 2 A * gap over U / 2, with P = 1000 and S_ref = 1.
+        assert rho == pytest.approx(16.0 * 1e3 * gap / share, rel=1e-6, abs=1e-8)
+        assert (rho <= limit) == (gap == 0.0)
+        assert value * (1.0 + rho) >= 1.0, "whatever is charged, the statement stays true"
+        assert terms["work"] == pytest.approx(2.0 * tau_eq() * shape_number_of(arrays) * share, rel=1e-9, abs=0.0)
+
+
+def shape_number_of(arrays):
+    """s_max of interface 19.6.2, the largest shape number of the mesh."""
+    return max(shape_number_element(arrays["nodes"][tet[:4]]) for tet in arrays["tets"])
+
+
+def test_a_support_defect_reads_the_rotation_of_the_prescribed_motion():
+    """19.6.2: g_a = u + w x r_a - v_a with (u, w) = d at vertices and mid-edge nodes. A plate prescribed to turn about its
+    x_ref meets a soil that turns with it, and one that does not."""
+    problem, arrays = support_shear((0.0, 0, 0, 0, 0, 1.0))
+    arm = arrays["nodes"] - np.array(problem["footings"][0]["x_ref"])
+    turning = np.column_stack([-arm[:, 1], arm[:, 0], 0.0 * arm[:, 0]])
+    still = np.zeros((1, 6))
+    turned = still.copy()
+    turned[0, 5] = 1.0
+    push = 1e-3 * arrays["nodes"][:, 1:2] * np.array([[1.0, 0, 0]])  # some power, so that the value is not zero
+    follows = upper_defect(problem, arrays, turning + push, still)[2]["boundary"]
+    stays = upper_defect(problem, arrays, push, turned)[2]["boundary"]
+    assert follows == pytest.approx(8e-3 * 1e3 * reference_stress(problem, arrays, upper_defect(
+        problem, arrays, turning + push, still)[0]), rel=1e-9), "the gap left is the push of 1e-3"
+    assert stays > 100.0 * follows, "whatever V says"
+
+
+def test_a_certified_value_is_that_of_the_submitted_field():
+    """17.7, finding C2-4: a projection that keeps projection_move small because one body is fast can replace the motion
+    that gives the value. The bound may be true; it is no certificate about this candidate."""
+    s, doc = certificate_case("upper")
+    candidate = doc["value_candidate"]
+
+    def failures(change, **checks):
+        doc["checks"].update(projection_move=0.0, repair_mu=0.0)
+        doc["checks"].update(checks)
+        doc["value_certified"] = candidate * (1.0 + change)
+        doc["floor"] = doc["checks"]["rho_defect"] * abs(doc["value_certified"])
+        return certified_check_failures(doc, "ray")
+    assert not failures(9e-7) and failures(2e-6) == failures(-2e-6) == ["value_candidate"]
+    assert not failures(9e-5, projection_move=1e-6) and failures(2e-4, projection_move=1e-6) == ["value_candidate"]
+    assert not failures(2.9e-3, repair_mu=1.6e-4), "the largest change among the stored repairs"
+    assert failures(2.9e-3, repair_mu=2e-5) == ["value_candidate"]
+    assert failures(1997.0, projection_move=1e-10) == ["value_candidate"], "candidate 0.001, certified 1.998"
+    check_certificate(s, doc, "certificate_checks", "upper")
+
+
+def fast_upper(certificates, methods, factor):
+    """Every Upper certificate with a speed ratio of `factor` times the cap, and method reports to match."""
+    for doc in certificates:
+        if doc["bound"] == "upper":
+            doc["checks"]["speed_ratio"] = factor * TOLERANCES["TOL_SPEED_CAP"]
+    return certificates, [_method_report(doc) for doc in certificates]
+
+
+def test_a_pair_with_too_wide_a_floor_is_not_comparable():
+    """17.9, finding C2-2: a fast Upper stretches the floor of the Lower without limit. Version 0.3.0 read any order inside
+    it as gap 0 in an exact case, and a Lower far above the Upper then passed every line."""
+    case = ALL_CASES["vm_plate_shear"]
+    target = case["target"]
+    over = (1.0 + 5e-7) * target
+    certificates, results, feasibility, methods = synthetic_records(case, over, target)
+    assert evaluate_case(case, certificates, results, feasibility, methods)["stop_program"], "a contradiction at normal speed"
+    certificates, methods = fast_upper(certificates, methods, 8e5)  # a floor of 8e-7, inside every limit
+    verdict = evaluate_case(case, certificates, results, feasibility, methods)
+    assert ("gap_le", "not_comparable") not in failed(verdict) and not verdict["not_comparable"]
+    certificates, methods = fast_upper(certificates, methods, 1e8)  # a floor of 1e-4
+    verdict = evaluate_case(case, certificates, results, feasibility, methods)
+    assert ("gap_le", "not_comparable") in failed(verdict)
+    assert not verdict["passed"] and not verdict["stop_program"] and verdict["p0_blocking"]
+    assert {(item["mesh"], item["formulation"]) for item in verdict["not_comparable"]} >= {
+        (mesh, f"{LOWER_ID}__{upper}") for mesh in range(len(case["mesh"])) for upper in (CONTROL_ID, JUMP_ID)
+        if upper in case["formulation"]}
+    assert all(item["lower"] == over and item["floors"][0] == pytest.approx(1e-4 * over) for item in verdict["not_comparable"])
+    program = evaluate_program([verdict])
+    assert program["not_comparable_cases"] == [case["name"]] and program["p0_open"] and not program["stop_program"]
+
+
+def test_an_exact_case_reads_no_gap_of_zero_from_floors_above_its_limit():
+    """17.9: two floors that a certificate may carry can together be wider than the gap limit of the line."""
+    case = ALL_CASES["vm_plate_shear"]
+    target = case["target"]
+    for defect, cause in ((4e-7, None), (6e-7, "not_comparable")):  # against TOL_CASE_EXACT_GAP 1e-6
+        certificates, results, feasibility, methods = synthetic_records(case, target * (1.0 + 5e-13), target)
+        for doc in certificates:
+            doc["checks"]["rho_defect"], doc["floor"] = defect, defect * abs(doc["value_certified"])
+            if doc["bound"] == "lower":
+                doc["checks"]["load_defect"] = defect
+        verdict = evaluate_case(case, certificates, results, feasibility, [_method_report(doc) for doc in certificates])
+        assert not verdict["invalid_records"]
+        assert verdict["passed"] if cause is None else failed(verdict) == {("gap_le", cause)}
+
+
+def test_a_pair_that_cannot_be_compared_is_never_withheld():
+    """11.3: at 30 degrees only a missing certificate or an ordinary estimate withholds the claim."""
+    case = ALL_CASES[PHI30]
+    certificates, results, feasibility, methods = synthetic_records(case, 4.0 * (1.0 + 1e-6), 4.0, uppers=[JUMP_ID])
+    certificates, methods = fast_upper(certificates, methods, 1e8)
+    verdict = evaluate_case(case, certificates, results, feasibility, methods)
+    assert ("certified_bracket", "not_comparable") in failed(verdict)
+    assert not verdict["claim_withheld"] and verdict["p0_blocking"] and not verdict["stop_program"]
+    assert verdict["not_comparable"] and any(item["detail"] == "not_comparable" for item in verdict["records"])
+
+
+def test_rounding_only_rule_weighs_a_rotation_by_the_size_of_the_body():
+    """17.1 and 19.6.4, finding CK2B-3: the coefficient of a footing rotation is a lever arm, a length. Without the weight
+    1 / L_ref the same body in other units keeps a different row."""
+    kept = {}
+    for side in (1e-2, 1.0, 1e2):
+        weight = np.array([1.0, 1.0, 1.0 / (S3 * side)])
+        off = [1.0, -1.0, float(np.spacing(side))]  # x_ref one rounding off a node of the plate
+        assert rounding_only(off, weight).tolist() == [False, False, True]
+        assert rounding_only([1.0, -1.0, 1e-9 * side], weight).tolist() == [False, False, False], "a real lever arm stays"
+        kept[side] = not rounding_only(off)[2]
+    assert kept == {1e-2: False, 1.0: False, 1e2: True}, "the unweighted rule depends on the unit of length"
+
+
+def test_interface_records_the_correction_after_version_0_3_0():
+    text = interface_text()
+    log = text[text.index("### 19.6 Amendment 6, 2026-12-23"):]
+    part = log[log.index("**Correction after the review of checker version 0.3.0.**"):]
+    for finding in ("CK2B-1, blocker", "CK2B-3", "C2-2", "C2-3", "C2-4"):
+        assert f"\n| {finding} |" in part, finding
+    assert "decided after results" in part.lower()
+    rule = text[text.index("#### 19.6.2"):text.index("#### 19.6.3")]
+    assert "`g_a = u + w x r_a - v_a` with `(u, w) = d`" in rule
+    for section, stop, term in (("### 11.3", "## 12.", "`not_comparable`"), ("### 15.6", "### 15.7", "`not_comparable`"),
+                                ("### 17.9", "## 18.", "`not_comparable`"), ("### 15.9", "## 16.", "perturbation_bound < sigma_min_lower"),
+                                ("### 15.9", "## 16.", "4 * kappa_upper * coefficient_error <= 1"),
+                                ("### 17.1", "### 17.2", "`1 / L_ref`"), ("### 17.1", "### 17.2", "prescribed motion"),
+                                ("### 17.7", "### 17.8", f"{VALUE_CHANGE_FACTOR:.0f} (projection_move + repair_mu)")):
+        assert term in text[text.index(section):text.index(stop, text.index(section))], (section, term)
+    assert "0.1.0, 0.2.0 and 0.3.0 of `ladruno-limit-checker` are **withdrawn**" in text
 
 
 if __name__ == "__main__":
