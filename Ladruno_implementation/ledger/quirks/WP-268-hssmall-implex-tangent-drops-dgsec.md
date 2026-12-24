@@ -3,7 +3,7 @@ wp: WP-268
 title: "LadrunoHSSmall -implex shipped C_e(G_sec) as the tangent, but G_sec depends on the trial strain (8-19 % of the tangent dropped)"
 pr: "#1190"
 date: 2026-11-29
-status: "fixed-by WP-268"
+status: "fixed-by WP-268; the condensation slope changed by WP-323"
 ---
 ### LadrunoHSSmall -implex: Newton needs several iterations per step, although IMPL-EX is supposed to be linear in a step
 
@@ -49,3 +49,15 @@ status: "fixed-by WP-268"
   from `d22Slope_`, which keeps the pre-fix C_e(G_sec)[2][2] under -implex. So the condensed
   stress path stays bit-identical too. An exact tangent can change a local solve's iterates
   (WP-263 lesson); here the slope was kept on purpose.
+
+#### Follow-up (WP-323): the sigma_33 iteration takes the exact slope, in a bracket
+- The "trap kept" above came due. With the history read in the axes of the increment, `G_sec` turns with eps_33. The
+  slope C_e(G_sec) then converges only linearly, and `-implex` HSsmall in PlaneStress and PlateFiber ran out of its 25
+  iterations: two of the twelve pinned paths stopped at step 15.
+- `d22Slope_` is now the exact slope (C_e(G_sec) only where the exact one is not positive). The exact slope alone can
+  cycle too, as in WP-263. So once both signs of sigma_33 are seen, a step that leaves the bracket or does not halve
+  the residual goes to its middle (at most 60 iterations). HSsmall with `-implex` only; plain HS and the implicit
+  views keep the plain Newton.
+- Of 18,000 random membrane paths of 60 steps outside the engine, 6 are still lost; with the old slope about 55 %.
+  In the engine none of 12 random paths stops (`test_plane_stress_with_implex`; before WP-323 6 of 12, because
+  `G_sec` jumped and there was no root).

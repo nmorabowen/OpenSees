@@ -152,6 +152,11 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       Masing rejoin, WP-285 G08). Gate it with a staged point against its `-sig03` twin on the
       same strain increments, from the first post-reset reversal on. Quirks: "A history reset that
       zeroes H but not the strain origin of the Masing rejoin".
+- [ ] A scalar measure of a tensor history (back-strain, back-stress, fabric) must be tested on a path that
+      TURNS: a static strain in one direction, then small loops in another. A norm passes every proportional
+      test and still uses up the small-strain stiffness of each new direction (LadrunoHSSmall ran at Gur after
+      a surcharge until WP-323). Check too that the modulus is continuous in the direction of the increment, or
+      Newton 2-cycles. Quirks: "a strain history measured by its norm forgets its direction".
 - [ ] A bit-identity (`==`) database restore gate of a MATERIAL needs an element whose quadrature
       is a `const static`: vanilla `quad` rewrites its class-static Gauss points with a 15-digit
       literal in the broker's default constructor (one ulp off), `stdBrick` does not (WP-285).
