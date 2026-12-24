@@ -89,8 +89,9 @@ def surface(x):
 
 
 def fe_curve(ops, r, element="bbarQuad", ratio_end=20.0, growth=1.25, wall=100.0):
-    """(lambda, W, info) for r elements over H. `element`: bbarQuad, or LadrunoBrick (the campaign's
-    one-element-thick slab with -formulation bbar)."""
+    """(lambda, W, info) for r elements over H. `element`: bbarQuad, LadrunoBrick (the campaign's
+    one-element-thick slab with -formulation bbar), or LadrunoQuad (Amendment 4 of the brief, not a reference: finite
+    strain on the moving geometry, -geom finite with LogStrain2D, so von Mises acts on the Kirchhoff stress)."""
     t0 = time.time()
     h, c_u, gamma = 10.0 / r, 50.0, 20.0
     E, nu, sy = 1000.0 * c_u, 0.3, math.sqrt(3.0) * c_u
@@ -99,6 +100,8 @@ def fe_curve(ops, r, element="bbarQuad", ratio_end=20.0, growth=1.25, wall=100.0
     ops.wipe()
     ops.model("basic", "-ndm", 3 if slab else 2, "-ndf", 3 if slab else 2)
     ops.nDMaterial("LadrunoJ2", 1, E / (3 * (1 - 2 * nu)), E / (2 * (1 + nu)), "-iso", "voce", sy, 0.0, 0.0, 0.0)
+    if element == "LadrunoQuad":
+        ops.nDMaterial("LogStrain2D", 2, 1)
     nz = 2 if slab else 1
 
     def nid(i, j, k=0):
@@ -125,6 +128,8 @@ def fe_curve(ops, r, element="bbarQuad", ratio_end=20.0, growth=1.25, wall=100.0
             c4 = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
             if slab:
                 ops.element("LadrunoBrick", e, *[nid(*c, k) for k in (0, 1) for c in c4], 1, "-formulation", "bbar")
+            elif element == "LadrunoQuad":
+                ops.element("LadrunoQuad", e, *[nid(*c) for c in c4], 2, "-formulation", "bbar", "-geom", "finite")
             else:
                 ops.element("bbarQuad", e, *[nid(*c) for c in c4], 1.0, 1)
             # the campaign's load: each element's weight, in equal parts to its nodes

@@ -382,20 +382,23 @@ def vertical_cut(ops, fbar=False, tangent=None, end=4.5, wall=60.0):
 LADDER = (("KrylovNewton", 1e-3, 40), ("NewtonLineSearch", 1e-3, 60), ("KrylovNewton", 1e-2, 80))
 
 
-def slope(ops, r, tangent=None, lam_end=1.5, wall=600.0, stop_ratio=None):
+def slope(ops, r, tangent=None, lam_end=1.5, wall=600.0, stop_ratio=None, stiffness=1.0, fine=None, basis="gimp",
+          fbar=True):
     """The V2 slope of the validation campaign (r cells over H = 10 m; gimp, fbar, LadrunoJ2) with the
     campaign's ladder: three tries per step, a failed step is halved, an accepted one doubled. Steps end at most
     0.02 apart in lambda up to 1.2 and 0.01 beyond. Returns lam, W (section 1) and the failed attempts so far, one entry per accepted step.
 
-    stop_ratio: stop once kappa = lam c_el / W is below 1 / stop_ratio."""
+    stop_ratio: stop once kappa = lam c_el / W is below 1 / stop_ratio. The rest is for Amendment 4 of the brief
+    (mpm_slope_collapse_moving.py), not for a gate: stiffness multiplies E; fine = (lambda, factor) makes the steps
+    shorter by `factor` from that load on; basis and fbar."""
     import mpm_slope_collapse as C
     h, cu = 10.0 / r, 50.0
-    sp, E = h / 2, 1000.0 * cu
+    sp, E = h / 2, stiffness * 1000.0 * cu
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
     ops.nDMaterial("LadrunoJ2", 1, E / 3 / 0.4, E / 2.6, "-iso", "voce", math.sqrt(3) * cu, 0.0, 0.0, 0.0)
     ops.timeSeries("Path", 7, "-time", 0.0, 300.0, 1e9, "-values", 0.0, 1.0, 1.0)
-    ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", h, "-cells", round(40 / h), round(17 / h), "-basis", "gimp")
+    ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", h, "-cells", round(40 / h), round(17 / h), "-basis", basis)
     ops.mpm("mode", "quasiStatic")
     n = 0
     for i in range(round(40 / sp)):
@@ -408,7 +411,8 @@ def slope(ops, r, tangent=None, lam_end=1.5, wall=600.0, stop_ratio=None):
         ops.mpm("fix", face, comp)
     ops.mpm("gravity", 0.0, -30.0)
     ops.mpm("timeSeries", 7)
-    ops.mpm("antiLocking", "fbar")
+    if fbar:
+        ops.mpm("antiLocking", "fbar")
     if tangent:
         ops.mpm("tangent", tangent)
     ops.mpm("cut", 2.0, 0)
@@ -422,7 +426,10 @@ def slope(ops, r, tangent=None, lam_end=1.5, wall=600.0, stop_ratio=None):
     y0, V0 = data(ops, "x")[1::2], data(ops, "V0")
     lam, W, failed_at, t, dt, failed, relaxed, halved, t0 = [], [], [], 0.0, 2.0, 0, 0, 0, time.time()
     while t < 100 * lam_end - 1e-9 and dt > 5e-4 and time.time() - t0 < wall:
-        s, ok = min(dt, 2.0 if t < 120 - 1e-9 else 1.0), False
+        most = 2.0 if t < 120 - 1e-9 else 1.0
+        if fine and t >= 100 * fine[0] - 1e-9:
+            most *= fine[1]
+        s, ok = min(dt, most), False
         for alg, tol, it in LADDER:
             ops.test("NormUnbalance", tol, it, 0)
             ops.algorithm(alg)
