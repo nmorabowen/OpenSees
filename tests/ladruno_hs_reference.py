@@ -2360,11 +2360,14 @@ def return_map_3d(
                 )
                 regime = "failure_cap"
                 solved = True
-            elif last2 is not None:  # near the floored apex a state can have no admissible return
-                p_new, q_new, sens = last2[0], last2[1], last2[3]
-                st_new.gamma_p = st_n.gamma_p + last2[2]
-                regime = "failure"
-                solved = True
+
+    # WP-1264: the last resort, when a state has no admissible return (c = 0 or nearly so: next to the floored apex, or
+    # a step that unloads the point down to the cut). It stays the last block of the cone regimes, as in the kernel.
+    if not solved and last2 is not None:
+        p_new, q_new, sens = last2[0], last2[1], last2[3]
+        st_new.gamma_p = st_n.gamma_p + last2[2]
+        regime = "failure"
+        solved = True
 
     # WP-310 (G05): the Rankine plane sigma_3 = p - k3 q >= s3c (cone first: the cone / cap return is kept when it
     # satisfies the plane; otherwise _solve_rankine_corner from st_n, regime "tension"; refused if no mode closes).

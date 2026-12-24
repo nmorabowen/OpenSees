@@ -17,14 +17,19 @@ Host tests (g++ and the Python mirror, no engine):
   1. four frozen steps of the mirror against a separate model in 40-digit arithmetic, and eight steps where the
      root search of the shear return stalled and gave up on a root it had already bracketed;
   2. the kernel's own check block (ladruno_hs_kernel_check.cpp, exit 64) and, line by line, kernel = mirror;
-  3. the mirror driven by 300 strain steps along a 1000-step drained path: q within 1 %.
+  3. the mirror driven by 300 strain steps along a 1000-step drained path: q within 1 %;
+  8. the mirror on single steps where no cone regime closes next to the mean tension cut: no jump of the stress.
 Engine tests:
   4. drained triaxial, one brick, 300 fixed steps to 5 %: all steps, q at the strength;
   5. the engine's material driven as in 3;
   6. plane strain, one quad, 3 % in 300 steps: all steps;
-  7. rough strip footing on cohesionless soil, 12 x 8 elements, 0.2 B/2 in 80 steps: all steps.
+  7. rough strip footing on cohesionless soil, 12 x 8 elements, 0.2 B/2 in 80 steps: all steps;
+  9. the steps of 8 on the engine.
 
-All of them fail on the kernel before WP-1264. The marks were fixed before the first run. Units kN, m, kPa.
+4 to 7 fail on the engine before WP-1264. 8 and 9 guard the order in the return map: the failure return that is kept
+when nothing else closes must come after the hand-over to the mean cut (WP-1368). With the two in the other order
+and the contraction rule of WP-324 the stress jumped by 170 kPa. The marks were fixed before the first run.
+Units kN, m, kPa.
 """
 import math
 import os
@@ -230,7 +235,39 @@ def test_mirror_strain_driven(drained_paths, name):
 
 
 # ---------------------------------------------------------------------------------------------
-#  4 to 7. Engine
+#  8. The kept failure return comes last
+# ---------------------------------------------------------------------------------------------
+# E50, Eoed, Eur, m, c, phi, psi, start stress, strain step; -contractancy liDafalias
+_ORDER = {
+    "35/6.6/2.15": ((40600.0, 33500.0, 161700.0, 0.99, 2.15, 35.0, 6.6), (172.0, 177.0, 172.0),
+                    (-3.224e-4, -3.3973e-3, 2.6659e-3)),
+    "36.5/6/3.2": ((28000.0, 22800.0, 124000.0, 0.96, 3.2, 36.5, 6.0), (157.0, 178.0, 157.0),
+                   (4.6504e-3, 1.7770e-3, -7.8926e-3)),
+}
+
+
+def _largest_change(stress_of):
+    """Single steps from the same start with 0.98 to 1.02 times the strain: the largest change between neighbours."""
+    s = np.array([stress_of(f) for f in np.linspace(0.98, 1.02, 41)])
+    return np.abs(np.diff(s, axis=0)).max()
+
+
+@pytest.mark.parametrize("name", sorted(_ORDER))
+def test_mirror_keeps_the_failure_return_for_last(name):
+    v, sig, de = _ORDER[name]
+    p = hs.HSParams(*v, contractancy="ld")
+
+    def stress_of(f):
+        st = hs.initialize_state_from_stress(p, np.array([*sig, 0.0, 0.0, 0.0]), ocr=1.0)
+        out, _, regime = hs.return_map_3d(p, st, f * np.array([*de, 0.0, 0.0, 0.0]))
+        assert regime != "refused"
+        return out.sig
+
+    assert _largest_change(stress_of) < 1.0
+
+
+# ---------------------------------------------------------------------------------------------
+#  4 to 7, 9. Engine
 # ---------------------------------------------------------------------------------------------
 _CUBE = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
 
@@ -375,3 +412,27 @@ def test_strip_footing_on_dense_sand_completes(ops):
         done += 1
     print(f"steps {done}, settlement {done * 0.2 / 80:.4f} m")
     assert done == 80
+
+
+@pytest.mark.parametrize("name", sorted(_ORDER))
+def test_engine_keeps_the_failure_return_for_last(ops, name):
+    v, sig, de = _ORDER[name]
+
+    def stress_of(f):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 3)
+        for i, x in enumerate(_CUBE, 1):
+            ops.node(i, *map(float, x))
+            ops.fix(i, 1, 1, 1)
+        ops.nDMaterial("LadrunoHS", 1, *v, "-contractancy", "liDafalias", "-sig03", *sig)
+        ops.element("stdBrick", 1, *range(1, 9), 1)
+        _static(ops, handler="Plain")
+        for i, x in enumerate(_CUBE, 1):
+            for dof in range(3):
+                ops.setNodeDisp(i, dof + 1, -f * de[dof] * x[dof], "-commit")
+        assert ops.analyze(1) == 0
+        return ops.eleResponse(1, "material", 1, "stress")
+
+    worst = _largest_change(stress_of)
+    print(f"largest change {worst:.4f} kPa")
+    assert worst < 1.0

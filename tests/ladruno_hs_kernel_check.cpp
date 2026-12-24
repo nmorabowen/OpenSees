@@ -2932,12 +2932,15 @@ static int check_rankine_tension() {
 //       +-1e-12, +-1e-9, +-1e-8: never refused, and never a point outside the shear surface.
 //   (f) psi = 0 walks: the new test never rejects (that is why psi = 0 results do not move), with at least 1000 failure
 //       returns; phi = 0 walks: no cap and no corner return, never refused.
-//   (g) the last resort: two steps beside the floored apex without an admissible return keep the failure return bit for
-//       bit (owner decision 2026-12-23).
+//   (g) the last resort: steps without an admissible return keep the failure return bit for bit (owner decision
+//       2026-12-23): two beside the floored apex, one from 50 kPa down to the cut (p 7.68 kPa; in 1000 steps 0.1).
 //   (h) eight steps (g64_stalled) where the root search of regime 1 stalled above its 1e-13 test on the kink of
 //       sin psi_m and the solver gave up on a bracketed root: regime 1; p and q to 1e-8, dgamma_p to 1e-6 relative of
 //       the model of (a). Before, the caller fell through to the failure return or the failure+cap corner, 6 to 240 %
 //       off in sigma_1 (which steps stall depends on the compiler's round-off).
+//   (i) the slack: the states of (e) with gamma_p > 0, their failure return moved outside the shear surface by 1e-8 to
+//       1e-5 and the committed cap put halfway between it and the shear return (which then violates the cap); 200
+//       states, 25 for each set and OCR. Regime never 2, never refused, and (b) holds. A slack of 1e-7 fails.
 // WP1264 lines (stderr), read back by tests/test_wp1264_hs_dense_cap_return.py:
 //   "froz <id> <small> <C++ numbers>" and "rej <lode> <E50> <c> <phi> <psi> <nu> <C++ numbers>", numbers = committed
 //   sig(6) eps(6) gamma_p p_p void_ratio, eps_new(6), regime, sig(6) gamma_p p_p, C(36).
@@ -3155,13 +3158,13 @@ static int check_wp1264_failure_return() {
   // (e)
   G05Rng r(1264);
   const double off[7] = {0.0, 1.0e-12, -1.0e-12, 1.0e-9, -1.0e-9, 1.0e-8, -1.0e-8};
-  int built[2] = {0, 0}, n_out = 0, n_ref = 0;
+  int built[2] = {0, 0}, n_out = 0, n_ref = 0, n_slack = 0, n_slack_bad = 0;
   for (int b = 0; b < 16; ++b) {   // 4 sets x OCR 1 / 5 x gamma_p > 0 / = 0, ten states each
     const double* v = set[b < 8 ? b % 4 : b % 2];   // gamma_p = 0: 42/12 and 40/16, stiffer (4 E50), steps < 10 %
     const double ocr = (b / 4) % 2 ? 5.0 : 1.0;
     const bool virgin = b >= 8;
-    int got = 0;
-    for (int tries = 0; tries < 4000 && got < 10; ++tries) {
+    int got = 0, slack = 0;
+    for (int tries = 0; tries < 4000 && (got < 10 || (!virgin && slack < 25)); ++tries) {
       HSParams p = g64_params(v[0], v[1], v[2], virgin ? 4.0 * v[3] : v[3], 0.2, tries % 2 ? LODE_MN : LODE_MC);
       if (!p.finalize()) return 64;
       HSState st;
@@ -3212,9 +3215,11 @@ static int check_wp1264_failure_return() {
         if (!ok || x < 1.0e-8) continue;   // gamma_p must stay at or above Phi_s of the committed stress
         st.gamma_p = g_n + x;
       }
-      ++got; ++built[virgin];
+      const bool more = got < 10;
+      if (more) { ++got; ++built[virgin]; }
       const double g0 = st.gamma_p;
       for (double dl : off) {
+        if (!more) break;
         double e[6];
         const double a = virgin ? A + dl / slope : A;
         if (!virgin) st.gamma_p = g0 - dl;
@@ -3224,10 +3229,33 @@ static int check_wp1264_failure_return() {
         n_ref += reg == REGIME_REFUSED;
         n_out += (reg == REGIME_FAILURE || reg == REGIME_FAILURE_CAP) && g64_outside(p, o) > 1.1e-9;
       }
+      if (virgin) continue;
+      double e[6];                                 // (i)
+      for (int i = 0; i < 6; ++i) e[i] = A * dir[i];
+      st.gamma_p = g0;
+      for (double dl : {1.0e-8, 1.0e-7, 1.0e-6, 1.0e-5}) {
+        if (slack == 25) break;
+        HSState s = st, o;
+        s.gamma_p = g0 - dl;
+        TFTrial t;
+        tf_trial(p, s, e, t);
+        double p1 = 0.0, q1 = 0.0, d1 = 0.0, s1[2][4], p2 = 0.0, q2 = 0.0, d2 = 0.0, out = 0.0, pn = 0.0, qn = 0.0;
+        if (g64_outside(p, s, &pn, &qn) > 0.0 || !g64_failure(p, s, t, p2, q2, d2, out) ||
+            !solve_regime1_shear(p, t.p_tr, t.q_tr, t.Theta, t.k3, t.dk3_dx, t.Ths, t.dThs_dx, t.k1, t.dk1_dx, t.Ke,
+                                 t.Ge, s.gamma_p, s.void_ratio, p1, q1, d1, s1)) continue;
+        const double f1 = g64_cap(p, s, p1, q1), f2 = g64_cap(p, s, p2, q2), pp = s.p_p + p.a_apex;
+        s.p_p = std::sqrt(pp * pp + 0.5 * (f1 + f2)) - p.a_apex;
+        if (g64_cap(p, s, pn, qn) > 0.0 || g64_cap(p, s, p1, q1) < 1.0e-7 || g64_cap(p, s, p2, q2) > -1.0e-7) continue;
+        ++slack; ++n_slack;
+        const ActiveRegime reg = return_map_3d_comp(p, s, e, o, C);
+        n_slack_bad += reg == REGIME_REFUSED || reg == REGIME_FAILURE || g64_outside(p, o) > 1.1e-9;
+      }
     }
   }
   std::fprintf(stderr, "WP1264 switch states %d virgin %d refused %d outside %d\n", built[0], built[1], n_ref, n_out);
   if (built[0] != 80 || built[1] != 80 || n_ref != 0 || n_out != 0) return 64;
+  std::fprintf(stderr, "WP1264 slack states %d bad %d\n", n_slack, n_slack_bad);
+  if (n_slack != 200 || n_slack_bad != 0) return 64;
   // (f)
   int nr[8] = {0, 0, 0, 0, 0, 0, 0, 0}, n_rj = 0, n_phi0 = 0, n_bad = 0;
   for (int w = 0; w < 200; ++w) {
@@ -3263,8 +3291,9 @@ static int check_wp1264_failure_return() {
                n_bad);
   if (nr[REGIME_FAILURE] < 1000 || n_rj != 0 || n_bad != 0) return 64;
   // (g)
-  const double lr[2][11] = {{45.0, 23.0, 45000.0, 0.30, 1.0, 0.6, 0.6, 0.4, 0.0, 0.0, -6.0e-5},
-                            {42.0, 21.0, 45000.0, 0.45, 5.0, 2.1, 1.0, 1.0, 1.6e-4, -2.1e-4, -2.1e-4}};
+  const double lr[3][11] = {{45.0, 23.0, 45000.0, 0.30, 1.0, 0.6, 0.6, 0.4, 0.0, 0.0, -6.0e-5},
+                            {42.0, 21.0, 45000.0, 0.45, 5.0, 2.1, 1.0, 1.0, 1.6e-4, -2.1e-4, -2.1e-4},
+                            {42.0, 21.0, 45000.0, 0.45, 1.0, 50.0, 50.0, 50.0, -1.8e-4, 4.0e-5, -2.0e-5}};
   for (const auto& v : lr) {
     HSParams p = g64_params(v[0], v[1], 0.0, v[2], v[3], LODE_MC);
     if (!p.finalize()) return 64;

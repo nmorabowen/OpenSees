@@ -3255,15 +3255,22 @@ inline ActiveRegime return_map_3d_comp(
       for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens4[r][c];
       regime = REGIME_FAILURE_CAP;
       solved = true;
-    } else if (has_last2) {
-      // Ladruno WP-1264: no active set closes. Near the floored apex (p_hat of a few p_min) the floor p_min lowers
-      // sin psi_m below sin psi on the failure line, regimes 1 and 2 no longer meet, and a state can have no admissible
-      // return. The failure return of before WP-1264 stays the answer there (owner decision 2026-12-23).
-      p_new = p_l2; q_new = q_l2; st_new.gamma_p = st_n.gamma_p + dg_l2;
-      for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens_l2[r][c];
-      regime = REGIME_FAILURE;
-      solved = true;
     }
+  }
+
+  // Ladruno WP-1264: the last resort. No active set closes, and the failure return of before WP-1264 stays the answer
+  // (owner decision 2026-12-23). The floor p_min on the minor stress is the cause: at the cut it makes sin psi_m of the
+  // shear rule smaller than sin psi even on the failure line. The shear branch then ends at the cut, and the mean
+  // corner, which flows with sin psi on that line, refuses it. This needs c = 0 or nearly so (p_ref 100 kPa: none seen
+  // above c = 0.5 kPa). It happens next to the floored apex (p_hat of a few p_min) and also from ANY stress, in a step
+  // that unloads the point to the cut: 0.1 % of random steps of up to 1e-3, half of them more than 10 kPa off.
+  // Keep this the last block of the cone regimes: a return that another block still finds from the committed state
+  // goes first (WP-1368: the mean cut, also for p_tr > p_cut), and this one must respect that block's limit on p.
+  if (!solved && has_last2) {
+    p_new = p_l2; q_new = q_l2; st_new.gamma_p = st_n.gamma_p + dg_l2;
+    for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens_l2[r][c];
+    regime = REGIME_FAILURE;
+    solved = true;
   }
 
   // Ladruno WP-310 (G05): the Rankine plane sigma_3 = p - k3 q >= s3c, cone first. A cone or cap return (regimes
