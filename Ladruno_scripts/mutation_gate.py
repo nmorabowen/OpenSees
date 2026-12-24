@@ -234,6 +234,10 @@ FAMILIES = {
         # NOAPPROACH 32/92 = 0.348, 16 engine tests survive (the edge, face and fixdamp decks, and the
         # pair-node dump of the three block decks and of the anisotropic one: none of these seven has a
         # flag-1 node). The other survivors of each are the 44 oracle-only tests.
+        # Re-measured 2026-12-23 for Amendment 4 (the case c0_heldflat_2d_gimp and the 22nd tally: C0
+        # has 99 tests, 52 of them on the engine), mutants of 77aa3cc3b (MSVC), baseline 99/99:
+        # NORMALFLIP 52/99 = 0.525, NOFRICTION 48/99 = 0.485, NOAPPROACH 36/99 = 0.364. Each gains the
+        # new case's 4 engine tests and loses none. The floors of the last two go up with the scores.
         # ZERO and SCALE do not select the contact files, so their recorded scores are untouched.
         # WP-301 (G1m): three restart mutants, scored on the mode-F restart file's Python shapes
         # (a mutant build has no OpenSees.exe): RSTFRESH restores every particle material with
@@ -291,12 +295,21 @@ FAMILIES = {
                           # With LADRUNO_MPM_GATES=1 the older rule passes 10 of N1's 48 cases and N5
                           # "aligned" on gimp (8 of the 10 have a block of half the slab's density), so
                           # must_kill below names the cases of the default half.
+                          # Re-measured 2026-12-23 for Amendment 4 on mutants of 77aa3cc3b: the same
+                          # 19 and 5 tests die of 32.
                           "OLDNORMAL": ["test_ladruno_mpm_contact_normal.py"],
                           "NOFALLBACK": ["test_ladruno_mpm_contact_normal.py"],
                           # WP-319 (N17): HELDNOISE restores Amendment 3's rule at the nodes of a
                           # `fix` face (no A4.2, never flag 5). Gate rows: it turns N17 a, b, c and
-                          # the quarter pile of f red. The floor is provisional at one kill (0.01)
-                          # until the built mutant is scored, then ratcheted; never lower it.
+                          # the quarter pile of f red. Measured 2026-12-23 on the mutant of 805fb9ea9
+                          # (MSVC), default half of the file, baseline 34 passing: 16/34 = 0.471. Five
+                          # kills are motions (a x2, b, c, the pile) and are named in must_kill; eleven
+                          # are the 22nd tally and the friction warning. Survivors: the 8 oracle tests,
+                          # the restart warning x6 (the mutant keeps it), and 4 decks that do not depend
+                          # on the rule (d at 15 degrees, the ledge, the thick slab, the particle that
+                          # leaves the grid). With LADRUNO_MPM_GATES=1 the older rule passes 58 of the
+                          # 88 decks of rows a to g and the file scores 41/131 = 0.313, so the floor
+                          # is for the default half, and must_kill names cases that die in both.
                           "HELDNOISE": ["test_ladruno_mpm_contact_held.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
@@ -318,17 +331,18 @@ FAMILIES = {
                                     "test_ladruno_mpm_contact_normal::test_n2_",
                                     "test_ladruno_mpm_contact_normal::test_n5_3d_tilted_short"],
                       "NOFALLBACK": ["test_ladruno_mpm_contact_normal::test_n12_"],
-                      "HELDNOISE": ["test_ladruno_mpm_contact_held::test_n17a_",
+                      "HELDNOISE": ["test_ladruno_mpm_contact_held::test_n17a_half_sheet_on_its_symmetry_plane[gimp-1]",
+                                    "test_ladruno_mpm_contact_held::test_n17a_half_sheet_on_its_symmetry_plane[bspline2-2]",
                                     "test_ladruno_mpm_contact_held::test_n17b_",
                                     "test_ladruno_mpm_contact_held::test_n17c_thin_slab_on_a_roller_base[gimp-1-0.0]",
-                                    "test_ladruno_mpm_contact_held::test_n17f_quarter_pile[gimp]"]},
+                                    "test_ladruno_mpm_contact_held::test_n17f_quarter_pile["]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
-                      "NOAPPROACH": 0.34, "NORMALFLIP": 0.52, "NOFRICTION": 0.47,
+                      "NOAPPROACH": 0.36, "NORMALFLIP": 0.52, "NOFRICTION": 0.48,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
                       "RSTNOMF": 0.72,   # WP-303: measured, see paths_by_mode
                       "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
                       "OLDNORMAL": 0.59, "NOFALLBACK": 0.15,   # WP-319: measured, see paths_by_mode
-                      "HELDNOISE": 0.01},   # WP-319 (N17): provisional, not measured yet
+                      "HELDNOISE": 0.47},   # WP-319 (N17): measured, see paths_by_mode
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended
