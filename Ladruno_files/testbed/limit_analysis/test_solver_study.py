@@ -519,6 +519,125 @@ def test_an_unchecked_result_yields_to_an_admissible_certificate(tmp_path, no_ar
     assert not failed and entry["case_passed"] is True
 
 
+MISSING3 = {("certified_upper", 3, "missing"), ("certified_bracket", 3, "missing")}
+UNCHECKED3 = {("certified_upper", 3, "unchecked"), ("certified_bracket", 3, "unchecked")}
+
+
+def refuse(directory, name=FIXED30, mesh=3):
+    """Put a refusal in the place of the certificate of one jump Upper that ``store`` wrote."""
+    stem = f"{name}.m{mesh}.q.{lr.JUMP_ID}"
+    result = json.loads((directory / f"{stem}.result.json").read_text(encoding="utf-8"))
+    refusal = contract.synthetic_refusal(contract.ALL_CASES[name], mesh, result)
+    (directory / f"{stem}.refusal.json").write_text(json.dumps(refusal), encoding="utf-8")
+    for end in (".certificate.json", ".certificate.method.json", ".feasibility.json"):
+        (directory / f"{stem}{end}").unlink()
+    path = next(directory.parents[1].glob(f"{stem}.*.row.json"))
+    row = json.loads(path.read_text(encoding="utf-8"))
+    row.update(certificate={"classification": "capacity_refusal"}, gate_admissible=False,
+               certificate_file=row["certificate_file"].replace(".certificate.json", ".refusal.json"))
+    path.write_text(json.dumps(row), encoding="utf-8")
+
+
+@pytest.mark.parametrize("answer", ["certificate", "refusal"])
+def test_a_certificate_or_refusal_whose_result_is_lost_keeps_p0_open(tmp_path, no_arrays, answer):
+    """The row was dropped, so the table said ``missing``, withheld, P0 not blocking, where the contract calls the same
+    records invalid (``certificate_without_candidate``)."""
+    directory = store(tmp_path, FIXED30)
+    if answer == "refusal":
+        refuse(directory)
+    (directory / f"{UPPER3}.result.json").unlink()
+    entry, failed, summary = judged(tmp_path, FIXED30)
+    assert [(r["kind"], r["code"]) for r in entry["invalid_records"]] == [(answer, "certificate_without_candidate")]
+    assert entry["p0_blocking"] is True and entry["claim_withheld"] is False and MISSING3 <= failed
+    line = f"certs/clarabel-pardiso/{UPPER3}.{answer}.json: its result is not found"
+    assert entry["file_notes"] == summary["file_notes"] == [line]
+    assert f"- `{line}`" in (tmp_path / "s.md").read_text(encoding="utf-8")
+    # A certificate with its result, of another solver, answers for the mesh; the loss is still listed.
+    store(tmp_path, FIXED30, solver="clarabel-faer")
+    entry, failed, _ = judged(tmp_path, FIXED30)
+    assert entry["case_passed"] is True and not failed and entry["file_notes"] == [line]
+
+
+def test_a_recheck_directory_that_outlives_its_results_keeps_p0_open(tmp_path, no_arrays):
+    old, new = tmp_path / "old", tmp_path / "new"
+    store(new, FIXED30)
+    (old / "certs" / "clarabel-pardiso").mkdir(parents=True)
+    for path in new.rglob("*.result.json"):
+        path.replace(old / path.relative_to(new))
+    for path in new.glob("*.row.json"):
+        row = json.loads(path.read_text(encoding="utf-8"))
+        result = row["certificate_file"].replace(".certificate.json", ".result.json")
+        row["recheck"] = {"outcome": "completed", "result_file": f"../old/{result}"}
+        path.write_text(json.dumps(row), encoding="utf-8")
+    entry, _, _ = judged(new, FIXED30)
+    assert entry["case_passed"] is True and entry["file_notes"] == []
+    old.rename(tmp_path / "archived")
+    entry, _, _ = judged(new, FIXED30)
+    assert entry["p0_blocking"] is True and entry["claim_withheld"] is False
+    assert len(entry["file_notes"]) == len(list(new.glob("*.row.json"))) == len(entry["invalid_records"])
+
+
+@pytest.mark.parametrize("left", ["", '{"format": "ladr'])
+@pytest.mark.parametrize("defect, failures, invalid, note", [
+    ("result", UNCHECKED3, [], f"{UPPER3}.result.json: unreadable (JSONDecodeError)"),
+    ("result of a certificate", UNCHECKED3, ["certificate_without_candidate"],
+     f"{UPPER3}.result.json: unreadable (JSONDecodeError)"),
+    ("certificate", UNCHECKED3, [], f"{UPPER3}.certificate.json: unreadable (JSONDecodeError)"),
+    ("row", UNCHECKED3, [], f"{UPPER3}.clarabel-pardiso.row.json: unreadable (JSONDecodeError), read from its name"),
+    ("kinematic record", {("kinematic_status", 3, "missing")}, [], None),
+])
+def test_an_unreadable_file_is_unchecked_and_does_not_stop_the_table(tmp_path, no_arrays, left, defect, failures, invalid,
+                                                                    note):
+    """A job killed while it wrote leaves an empty or cut file, and the whole table raised JSONDecodeError. At 30 degrees
+    ``missing`` would be withheld, so the result has to count as stored."""
+    directory = store(tmp_path, FIXED30, unanswered={(3, "upper")} if defect == "result" else ())
+    path = {"certificate": directory / f"{UPPER3}.certificate.json",
+            "row": tmp_path / f"{UPPER3}.clarabel-pardiso.row.json",
+            "kinematic record": directory / f"{UPPER3}.feasibility.json"}.get(defect, directory / f"{UPPER3}.result.json")
+    path.write_text(left, encoding="utf-8")
+    entry, failed, summary = judged(tmp_path, FIXED30)
+    assert failures <= failed and entry["p0_blocking"] is True and entry["claim_withheld"] is False
+    assert [record["code"] for record in entry["invalid_records"]] == invalid
+    if defect == "kinematic record":
+        assert entry["kinematic_notes"] == [f"certs/clarabel-pardiso/{UPPER3}.feasibility.json: unreadable (JSONDecodeError)"]
+        assert failed == failures and entry["file_notes"] == []
+        return
+    # The kinematic record of what cannot be read is no pass either: nothing shows that it was made from this result.
+    assert len(entry["kinematic_notes"]) == (defect != "row") == (("kinematic_status", 3, "missing") in failed)
+    assert len(entry["file_notes"]) == 1 and entry["file_notes"][0].endswith(note), entry["file_notes"]
+    assert next(e for e in entry["per_mesh"] if e["mesh"] == 3)["upper_jump"] is None
+    row = next(r for r in summary["rows"] if (r["mesh"], r["formulation"]) == (3, lr.JUMP_ID))
+    assert row["gate_value"] is None
+
+
+def test_a_result_whose_array_file_is_cut_is_no_pass(tmp_path, mini_pad_case):
+    """The worker stores a result as a document and its arrays; a certificate counts only with both."""
+    row = run_row(tmp_path, mini_pad_case, lr.JUMP_ID)
+    assert study.table(tmp_path, tmp_path / "s.json")["counts"]["certified_gate_admissible"] == 1
+    arrays = tmp_path / Path(row["certificate_file"].replace("\\", "/").replace(".certificate.json", ".result.npz"))
+    arrays.write_bytes(arrays.read_bytes()[:1000])
+    summary = study.table(tmp_path, tmp_path / "s.json")
+    assert summary["counts"]["certified_gate_admissible"] == 0 and summary["brackets"] == []
+    assert summary["file_notes"][0].endswith(".result.json: arrays unreadable (BadZipFile)")
+    assert summary["rows"][0]["gate_refusal"] == f"unreadable_file: {summary['file_notes'][0]}"
+
+
+def test_a_row_cut_by_the_wall_limit_does_not_stop_the_queue(tmp_path, monkeypatch):
+    """The supervisor reads the row of the worker it has just killed; the ladder and the queue go on."""
+    name = study.stem_of("c", 3, lr.JUMP_ID, "clarabel-pardiso", "pd1")
+
+    def run_guarded(command, wall_limit, mem_gb):
+        (tmp_path / f"{name}.row.json").write_text('{"case": "c", "me', encoding="utf-8")
+        return "timeout", wall_limit, 1.0, 1, ""
+
+    monkeypatch.setattr(study, "run_guarded", run_guarded)
+    study.supervise("c", 3, lr.JUMP_ID, "clarabel-pardiso", tmp_path, tag="pd1")
+    row = json.loads((tmp_path / f"{name}.row.json").read_text(encoding="utf-8"))
+    assert [row[key] for key in ("case", "mesh", "formulation", "solver", "tag", "bound", "outcome")] == \
+        ["c", 3, lr.JUMP_ID, "clarabel-pardiso", "pd1", "upper", "timeout"]
+    assert row["certificate"]["classification"] == "no_value" and row["row_file"] == "unreadable (JSONDecodeError)"
+
+
 @pytest.mark.parametrize("answer", ["none", "refusal"])
 def test_recheck_finds_the_result_of_a_killed_checker_and_of_a_refusal(tmp_path, monkeypatch, answer):
     """Both used to read ``no stored result``, so the rechecked table called the certificate missing."""
