@@ -392,6 +392,7 @@ LadrunoMPMPattern::infoCounter(const std::string &w, bool &ok) const
   if (w == "mode") return (long)theMode;
   if (w == "opening") return (long)eng.par.opening;                // WP-320
   if (w == "matrixFree") return useMatrixFree ? 1 : 0;
+  if (w == "tangent") return tangentFull ? 1 : 0;                  // WP-318: 1 full, 0 reduced
   if (w == "mfNewtonIters") return mfNewtonTotal;
   if (w == "mfKrylovIters") return mfKrylovTotal;
   if (w == "mfResEvals") return mfResEvalsTotal;
@@ -669,7 +670,10 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
   const bool twoPh = anyTwoPhase();
   // WP-320 (3.6): the closing tangent of a DruckerPrager point has the term - (g_n / v^2) (Cm e) (x) 1
   const bool openDP = eng.par.opening && anyDruckerPrager();
-  if ((eng.par.antiLocking || !unsymSoil.empty() || twoPh || openDP) && A.soe != 0) {
+  // WP-318 (section 2.6): so is the exact tangent of the hypo kinematics, whatever the material
+  const bool older = eng.par.antiLocking || !unsymSoil.empty() || twoPh || openDP;
+  const bool exactHypo = tangentFull && eng.par.smallKin == 0;
+  if ((older || exactHypo) && A.soe != 0) {
     const int t = A.soe->getClassTag();
     // C3: every symmetric-storage SOE class (classTags.h), and the two whose symmetry is a
     // matType option (PARDISO -matType / -sym, MUMPS -matrixType 1|2), read by the bridges
@@ -680,6 +684,15 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
                      t == LinSOE_TAGS_DistributedBandSPDLinSOE ||
                      t == LinSOE_TAGS_DistributedProfileSPDLinSOE ||
                      t == LinSOE_TAGS_SProfileSPDLinSOE || solverSym;
+    if (sym && !older) {        // WP-318: `mpm tangent reduced` lifts this reason only, so it comes last
+      err = "`mpm tangent full` (the default) under `mpm kinematics hypo` makes the particle tangent"
+            " unsymmetric in general: the symmetric-storage system (class tag " + std::to_string(t) +
+            (solverSym ? ", a symmetric matrix type" : "") +
+            ") is refused; use an unsymmetric one: UmfPack, SparseGEN, FullGeneral or"
+            " `system Pardiso` (matType 0), or `mpm tangent reduced` (the matrix used before WP-318; the"
+            " converged answer is the same for the same accepted steps, see `mpm info dtHistory`)";
+      return -1;
+    }
     if (sym) {
       err = std::string(openDP ? "`mpm opening closed` (the closing step of DruckerPrager)"
                       : twoPh ? "a two-phase body ([K, -Q; 0, H] with Q^T in the damping, ADR-71 §3.2)"
@@ -687,8 +700,8 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
             " makes the particle tangent unsymmetric in general: the"
             " symmetric-storage system (class tag " + std::to_string(t) +
             (solverSym ? ", a symmetric matrix type" : "") +
-            ") is refused; use an unsymmetric one: UmfPack, SparseGEN, FullGeneral,"
-            " `system Pardiso` (matType 0) or `system Mumps -matrixType 0`";
+            ") is refused; use an unsymmetric one: UmfPack, SparseGEN, FullGeneral or"
+            " `system Pardiso` (matType 0)";
       return -1;
     }
   }
@@ -979,13 +992,21 @@ LadrunoMPMPattern::prepareStep(double hStep, std::string &err)
     }
     supStart.push_back((long)node.size());
   }
+  // WP-318 (section 3): node I is active when 2^k Sum_p S_Ip > c_m, coded as the sum of S_Ip m_max
+  // against c_m m_max (cutoffParticleMass)
   std::map<long, double> mass;        // ordered: deterministic node creation
   double mmax = 0.0;
+  for (int p = 0; p < N; p++) mmax = std::max(mmax, P.m[p]);
   for (int p = 0; p < N; p++) {
-    mmax = std::max(mmax, P.m[p]);
-    for (long k = supStart[p]; k < supStart[p + 1]; k++) mass[node[k]] += Sv[k] * P.m[p];
+    const double mc = ladruno_mpm::cutoffParticleMass(P.m[p], mmax);
+    for (long k = supStart[p]; k < supStart[p + 1]; k++) mass[node[k]] += Sv[k] * mc;
   }
   const double mcut = modeAMassCutoff() * mmax;
+  std::map<long, double> heavy;       // mutant MCUTLOCAL only: the heaviest particle in reach
+  if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_MCUTLOCAL)
+    for (int p = 0; p < N; p++)
+      for (long k = supStart[p]; k < supStart[p + 1]; k++)
+        heavy[node[k]] = std::max(heavy[node[k]], P.m[p]);
   const bool ghost = ghostGamma >= 0.0;
   std::vector<char> keep(node.size(), 0), inact(node.size(), 0);
   std::set<long> want;
@@ -994,8 +1015,10 @@ LadrunoMPMPattern::prepareStep(double hStep, std::string &err)
     for (long k = supStart[p]; k < supStart[p + 1]; k++) {
       // critic A1: a face-layer node of a `fix` face is tested with the mass of the body
       // plus its reflections (x 2^k); GIMP and linear unchanged
+      const double mc = (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_MCUTLOCAL)
+                            ? modeAMassCutoff() * heavy[node[k]] : mcut;
       const bool act = ladruno_mpm::imageCutoffMass(G, eng.par.basis, eng.fc, node[k],
-                                                    mass[node[k]]) > mcut;
+                                                    mass[node[k]]) > mc;
       if (act || ghost) {
         keep[k] = 1;
         inact[k] = act ? 0 : 1;
@@ -1004,8 +1027,8 @@ LadrunoMPMPattern::prepareStep(double hStep, std::string &err)
       }
     }
     if (nk == 0) {
-      err = "particle " + std::to_string((long long)P.id[p]) + " has no active support node (its"
-            " mass is below the cutoff everywhere); refused (W15: a zero-DOF element)";
+      err = "particle " + std::to_string((long long)P.id[p]) + " has no active support node (the"
+            " summed weights are below the cutoff everywhere); refused (W15: a zero-DOF element)";
       return -1;
     }
     // `mpm emptyNodes renormalize` (WP-232f round 2, proposed amendment to D2.3): the
@@ -1283,6 +1306,7 @@ LadrunoMPMPattern::prepareStep(double hStep, std::string &err)
   // review item 8: whether an element is in the Domain is decided per element, so a
   // partial add earlier never strands the rest
   for (int p = 0; p < N; p++) {
+    eles[p]->setTangentFull(tangentFull);      // WP-318: every step, also after a restore
     if (eles[p]->getDomain() != 0) continue;
     eles[p]->setRayleigh(rayAlphaM, rayBetaK);
     if (!dom->addElement(eles[p])) {
@@ -1338,7 +1362,8 @@ LadrunoMPMPattern::prepareStep(double hStep, std::string &err)
 // K_e the element's initial stiffness: [5] the elements whose trial point enters the opening or is
 // open (only under `mpm opening closed`; their tangent is a declared floor, so [0] to [3] leave them
 // out, while [4] counts every element), [6] the largest ||K_FD|| / ||K_e|| over them, [7] the smallest
-// ||K|| / ||K_e|| over the others.
+// ||K|| / ||K_e|| over the others. WP-318: the matrix is the one of `mpm tangent`, and a two-phase
+// particle is checked (and counted) too, on its displacement block with the pressures held.
 int
 LadrunoMPMPattern::debugTangentCheck(double scale, double eps, std::vector<double> &out,
                                      std::string &err, int alOverride)
@@ -1833,15 +1858,32 @@ void getParticles(Unpacker &u, ladruno_mpm::Particles &P)
 // particle elements, and sendSelf refused a mode-A save without them). WP-232n
 // (tests/mpm_seam_interface.md §5): 8, + the seam rows (definitions, and per born tie its
 // element tag, K, s, lambda, t_conv, g_conv), the seam tag counter and the N-K4 refusal count. A
-// pack below 8 restores with no rows; rows need 8.
-// WP-320 (#1339): 9, + the `mpm opening` switch at the end and, when it is on, one gap per particle;
-// an older pack restores with the switch off and no gap.
-const int MPM_PACK_VERSION = 9;
+// pack below 8 restores with no rows; rows need 8. WP-320 (#1339): 9, + the
+// `mpm opening` switch and, when it is on, one gap per particle; an older pack restores with the
+// switch off and no gap. WP-318: 10, + `mpm tangent` (1 full, 0 reduced), the last number of the
+// pack. A pack below 10 restores mode A as `reduced`, the matrix it ran with, with a WARNING; mode F
+// and `kinematics small`, which never use the setting, as the default. Each block is read in the
+// order of its version: 7, the seam rows, the opening, the tangent.
+const int MPM_PACK_VERSION = 10;
+
+namespace {
+bool packVersionKnown(int v) { return v >= 1 && v <= MPM_PACK_VERSION; }
+
+// WP-318: the reason a version is refused, printed once per refusal
+void packVersionRefused(int v)
+{
+  opserr << "ERROR mpm restart pack -- version " << v << " is not a version this build knows: refused"
+            " (known: 1 to " << MPM_PACK_VERSION << ")\n";
+}
+}  // namespace
 
 int
 LadrunoMPMPattern::setPackVersion(int v)
 {
-  if (v < 1 || v > MPM_PACK_VERSION) return -1;   // WP-249: + 1; WP-301: + 5; WP-303: + 6; WP-320: + 7
+  if (!packVersionKnown(v)) {                       // WP-249: + 1; WP-301: + 5; WP-303: + 6; WP-318: + 7
+    packVersionRefused(v);
+    return -1;
+  }
   if (v < 5 && anyTwoPhase()) {                     // WP-232l (P13)
     opserr << "WARNING mpm debug packVersion " << v << " -- refused with two-phase particles: the"
               " restart pack needs version 5 (the pore pressures)\n";
@@ -1912,7 +1954,7 @@ LadrunoMPMPattern::packState(Vector &out)
   if (ver < 8 && !seamRows.empty()) {
     opserr << "WARNING mpm restart pack -- version " << ver << " was requested, but seam rows need"
               " version 8: writing version " << MPM_PACK_VERSION << "\n";
-    ver = MPM_PACK_VERSION;
+    ver = MPM_PACK_VERSION;               // not 8, which would drop `mpm tangent` (WP-318)
   }
   k.put(ver);
   k.put(G.ndm);
@@ -2052,6 +2094,7 @@ LadrunoMPMPattern::packState(Vector &out)
     if (eng.par.opening)
       for (int p = 0; p < eng.P.size(); p++) k.put(this->particleOpening(p));
   }
+  if (ver >= 10) k.put(tangentFull ? 1 : 0);        // WP-318 (section 6): the end of the pack
   out.resize((int)k.d.size());
   for (int i = 0; i < (int)k.d.size(); i++) out(i) = k.d[i];
   return 0;
@@ -2066,7 +2109,7 @@ LadrunoMPMPattern::peekPack(const Vector &in) const
 {
   if (in.Size() < 30) return -1;
   const int ver = (int)in(0);
-  if (ver < 1 || ver > MPM_PACK_VERSION) return -1;                  // WP-303: + 6; WP-320: + 7
+  if (!packVersionKnown(ver)) { packVersionRefused(ver); return -1; }   // WP-303: + 6; WP-318: + 7
   if (ver < 6 && (int)in(29) == (int)MODE_EXPLICIT) {        // WP-301 (D3)
     opserr << "ERROR mpm restart pack -- version " << ver << " names mode F (explicit), but no build"
               " before version 6 could write a mode-F pack: refused as corrupt\n";
@@ -2082,7 +2125,7 @@ LadrunoMPMPattern::unpackState(const Vector &in)
   const int ver = (int)u.get();
   // WP-232j (J13): 2 restores as off. WP-249 (#1103 item 2): 1 (ladruno-v20261116) restores with
   // no body force -- its layout is version 2's without it (elements: hdr(8) 0 reads as ndm)
-  if (ver < 1 || ver > MPM_PACK_VERSION) return -1;   // WP-303: + 6; WP-320: + 7
+  if (!packVersionKnown(ver)) { packVersionRefused(ver); return -1; }   // WP-303: + 6; WP-318: + 7
   int ndm = (int)u.get();
   double x0[3], h;
   int n[3];
@@ -2364,6 +2407,32 @@ LadrunoMPMPattern::unpackState(const Vector &in)
         restoredGap.push_back(g);
       }
     if (!u.bad) eng.par.opening = on;
+  }
+  // WP-318 (section 6): a pack older than 10 was saved by a build whose only matrix is `reduced`, so
+  // mode A under `kinematics hypo` goes on with it and says so. Mode F and `kinematics small` never use
+  // the setting and get the default (Amendment 4, P3): a later `mpm reset` and `mpm kinematics hypo`
+  // would otherwise run on `reduced` without a word. Under `small` only the cut-off's part is said,
+  // where it applies (Amendment 3, F4). Set for every version, so a restore without `wipe` never keeps
+  // the live host's.
+  if (ver >= 10) {
+    tangentFull = u.get() != 0.0;
+  } else {
+    tangentFull = TANGENT_FULL_DEFAULT;
+    if (theMode != MODE_EXPLICIT && !u.bad) {
+      if (eng.par.smallKin == 0) tangentFull = false;
+      bool equal = true;
+      for (double m : eng.P.m) if (m != eng.P.m[0]) equal = false;
+      const std::string cut = equal ? "" : "the mass cut-off now compares weights, not masses, so the"
+                                           " active grid nodes may differ";
+      if (eng.par.smallKin == 0)
+        opserr << "WARNING mpm restart pack -- version " << ver << " carries no tangent setting (pack"
+                  " version " << MPM_PACK_VERSION << ", WP-318): mode A restores with"
+                  " 'mpm tangent reduced', the matrix it ran with"
+               << (equal ? "" : "; ") << cut.c_str() << "\n";
+      else if (!equal)
+        opserr << "WARNING mpm restart pack -- version " << ver << " is older than version "
+               << MPM_PACK_VERSION << " (WP-318): " << cut.c_str() << "\n";
+    }
   }
   if (u.bad) return -1;
   for (int f = 0; f < 6; f++) if (plateTag[f] != 0) liveTags.insert(plateTag[f]);

@@ -295,7 +295,7 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
 - **The record** (`LadrunoMPMPattern::sendSelf`). `ID(8)` under the host's dbTag: tag,
   isConstant, payload size, payload dbTag, series class tag and dbTag, 232, and N = the number of
   particle materials that follow (0 in mode A and in every header before WP-301). The payload
-  Vector (pack version 9) under its own dbTag. Mode F, or a matrix-free mode-A host (WP-303), N > 0: an `ID(2N)` of (classTag, dbTag)
+  Vector (pack version 10) under its own dbTag. Mode F, or a matrix-free mode-A host (WP-303), N > 0: an `ID(2N)` of (classTag, dbTag)
   per particle in particle order, under the payload's dbTag (an `ID`, filed apart from the
   Vector), then each material's own `sendSelf` on its dbTag, drawn once and kept (a second save
   reuses it); a particle with no material sends classTag −1. Then the series.
@@ -340,7 +340,7 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   and the anti-locking flags of the last step and the epoch's counts. A pack below 6 restores
   with no rows, the reset tallies (`[0, −1, 0, …]`) and no anti-locking record; a pack below 6
   that names mode F is refused (no earlier build could write one). `mpm debug packVersion 1…5`
-  from a mode-F host, or from any host with a row, writes 6 with a WARNING (D3).
+  from a mode-F host, or from any host with a row, writes the current version with a WARNING (D3).
 - **Pack version 7** (both modes; WP-303, #1299) = version 6 + WP-298's matrix-free solver: the
   `useMatrixFree` flag, every `MFConfig` field (`mpm debug matrixFreeConfig` returns them in the
   packed order; since WP-1478 the tangent field reads 0 = fd, 1 = tangent by default, 2 = `-jvp
@@ -351,8 +351,8 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   first step too. A pack below 7 restores on the assembled (direct) solver with the default
   `MFConfig` and, in mode A, prints `WARNING mpm restart pack -- version <v> carries no solver
   record` (no build before WP-303 could save a matrix-free run: `sendSelf` refused a mode-A save
-  without particle elements). `mpm debug packVersion 1…6` from a matrix-free host writes 7 with a
-  WARNING. The flag is restored in mode F too, where it is dormant (`mpm solver matrixFree` sets
+  without particle elements). `mpm debug packVersion 1…6` from a matrix-free host writes the
+  current version with a WARNING. The flag is restored in mode F too, where it is dormant (`mpm solver matrixFree` sets
   it whatever the mode). Not restored: the user's analysis, as for any restore; a matrix-free run
   without `-newmark` reads gamma and beta from the user's `integrator Newmark` at every step, so
   re-issue it after a `wipe` + restore or the run continues on the defaults 0.5 / 0.25. A restore in
@@ -364,6 +364,11 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
 - **Pack version 9** (both modes; WP-320, #1456) = version 8 + the `mpm opening` switch and, when it is
   on, one gap per particle. A pack below 9 restores with the switch off and no gap. `mpm debug
   packVersion 1…8` under `mpm opening closed` writes the current version with a WARNING.
+- **Pack version 10** (both modes; WP-318, #1454) = version 9 + the `mpm tangent` setting, at the end.
+  A version-8 pack restores its seam rows, a version-9 pack also its gaps. A pack below 10 restores
+  mode A with `mpm tangent reduced`, the matrix it ran with, and a WARNING that names the setting and,
+  when the particle masses differ, says that the active grid nodes may differ (the cut-off compares
+  weights since WP-318). Mode F takes the default with no message.
 - **Not restored** (both modes): the particle writer (re-issue `mpm output`, D4); the last step's
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the

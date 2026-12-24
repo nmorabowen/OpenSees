@@ -210,6 +210,8 @@ LadrunoMPMPattern::mpmSeamElementGone(int eleTag)
 // ---------------------------------------------------------------------------
 //  §3 steps 2-3: the seam supports and the N-K4 checks, before any grid node is retired
 // ---------------------------------------------------------------------------
+// WP-318: `mass` is prepareStep's sum of S_Ip cutoffParticleMass, a weight times m_max, so a tie
+// keeps exactly the nodes the particles keep, and check (d) below uses the same scale
 int
 LadrunoMPMPattern::seamSupports(const std::map<long, double> &mass, double mmax, std::string &err)
 {
@@ -416,10 +418,12 @@ LadrunoMPMPattern::seamSupports(const std::map<long, double> &mass, double mmax,
       }
     }
     if (!freeNodes.empty() || !inFree.empty()) {
-      // the cells holding particle centres, with their summed mass (§4.1)
+      // the cells holding particle centres, with their summed mass (§4.1); each particle counts as
+      // the heaviest one, as in the cut-off (WP-318): a denser body elsewhere never hides a light one
       const ladruno_mpm::Particles &P = eng.P;
       std::unordered_map<long, double> cellMass;
-      for (int p = 0; p < P.size(); p++) cellMass[cellKeyAt(&P.x[nd * p])] += P.m[p];
+      for (int p = 0; p < P.size(); p++) 
+        cellMass[cellKeyAt(&P.x[nd * p])] += ladruno_mpm::cutoffParticleMass(P.m[p], mmax);
       auto inside = [&](Node *n, double *x) {
         position(n, x);
         if (!inBox(x)) return false;

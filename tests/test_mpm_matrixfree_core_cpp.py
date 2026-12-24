@@ -12,13 +12,15 @@ tests/mpm_matrixfree_core_check.cpp includes only the ladrunoMPM headers
 The Taylor rows are a regression guard on the tangent's consistency, not a proof of
 exactness: T1 (smallKin) is exact to round-off; T2-T5 (finite-step hypo, F-bar,
 plastic DP) are consistent to first order only, with the relative error levels
-recorded in the WP-298 design doc (298_mpm_matrix_free_implicit.md, T3 gate).
+recorded in the WP-298 design doc (298_mpm_matrix_free_implicit.md, T3 gate). That changes with
+WP-318: see `_EXACT` below.
 
 Built serially (no -fopenmp): threading and bit-identity are covered by the
 OpenSeesPy tests in test_ladruno_mpm_matrixfree.py. This file is deliberately NOT
 named test_ladruno_mpm_*: the mutation gate's MPM suite must hold only tests that
 run the mutated binary, and this one compiles its own unmutated copy of the core.
 """
+import math
 import os
 import re
 import shutil
@@ -40,6 +42,14 @@ _KERNEL_DIR = os.path.join(_ROOT, "SRC", "element", "solidTransformation")
 # T5 5.6e-4. The bounds leave headroom for compiler round-off, and fail if the
 # tangent loses an order of magnitude of consistency.
 _TAYLOR_BOUND = {"T1": 1e-8, "T2": 2e-2, "T3": 2e-2, "T4": 1e-4, "T5": 5e-3}
+
+# WP-318 (gate T12): with `MFConfig::tangentFull` in the header the tangent is exact, so T2-T5 converge at
+# second order. Registered before the code; a prototype measured 9.0e-8, 1.5e-7, 5.6e-7, 2.0e-6 and slope 2.00.
+with open(os.path.join(_CORE_DIR, "LadrunoMPMMatrixFree.h"), encoding="utf-8") as _f:
+    _EXACT = "tangentFull" in _f.read()
+if _EXACT:
+    _TAYLOR_BOUND = {"T1": 1e-8, "T2": 1e-5, "T3": 1e-5, "T4": 1e-5, "T5": 1e-5}
+_SLOPE_MIN = 1.9
 
 
 @pytest.fixture(scope="module")
@@ -86,3 +96,6 @@ def test_cpp_matrixfree_tangent_taylor(mf_exe):
         rel_last = float(rows[-1][2])
         assert rel_last <= _TAYLOR_BOUND[label], (
             f"{label}: relErr {rel_last:.3e} at eps=1e-6 exceeds {_TAYLOR_BOUND[label]:.1e}\n{block}")
+        if _EXACT and label != "T1":          # T1's error is round-off at every eps: it has no slope
+            slope = math.log10(float(rows[-2][1]) / float(rows[-1][1]))
+            assert slope >= _SLOPE_MIN, f"{label}: last slope {slope:.2f}\n{block}"

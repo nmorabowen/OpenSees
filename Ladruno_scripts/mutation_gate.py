@@ -307,7 +307,35 @@ FAMILIES = {
                           # On a machine with one hardware thread the two thread rows skip too
                           # (20/45 = 0.444 for GAPFORGET), so the floors sit just under that.
                           "GAPFORGET": ["test_ladruno_mpm_opening_gates.py"],
-                          "OPENDILATE": ["test_ladruno_mpm_opening_gates.py"]},
+                          "OPENDILATE": ["test_ladruno_mpm_opening_gates.py"],
+                          # WP-318 (T9): the mode-A tangent and the mass cut-off. MATGEO: `mpm tangent
+                          # full` returns the reduced matrix (T1, T2 and T5 red); MATMID: no midpoint
+                          # terms (T1 and T2 red); MATFBAR: WP-232j's F-bar terms on the exact modulus
+                          # (the F-bar rows of T1 and T2 red); MCUTGLOBAL: nodal masses against the
+                          # heaviest particle of the model (T7 red); MCUTLOCAL: against the heaviest one
+                          # in reach (T7 (b) and (c) red on bspline2); its pressure cut-off compares with
+                          # the heaviest one of the model, as MCUTGLOBAL's does. T5 runs with
+                          # LADRUNO_MPM_GATES=1 only, so it is not in must_kill; run by hand, MATGEO turns
+                          # it red (242 failed tries, no collapse load) and the other four do not.
+                          # Measured 2026-12-23 by hand (#1300) on MSVC mutants of the engine of b3de02cfa,
+                          # baseline 100 passing, 6 skipped (the long rows and T4, which needs a base build):
+                          #   MATGEO     55/100: T1/T2 50, T14 4, T6. T3 survives: both settings are then
+                          #              the same matrix.
+                          #   MATMID     50/100: T1/T2 50, and T1 at the finite step only. The collapse
+                          #              decks (T5, T6) do not see it.
+                          #   MATFBAR    24/100: the 24 F-bar rows of T1/T2.
+                          #   MCUTGLOBAL 24/100: T7 20, T16 4.
+                          #   MCUTLOCAL  11/100: T7 8 (touch on bspline2, size on both bases), T16 3 (all but
+                          #              gimp-600, where the rules give the same nodes).
+                          # The other survivors do not run the mutated line: the criterion, the oracle, the
+                          # kernel alone (T11), the refusals (T13), the restart (T15), and for each mutant the
+                          # rows of the other subject. A run with the long rows and T4 has 106 detectors, so
+                          # each floor sits just under its kills over 106 (MATGEO 56, with T5).
+                          "MATGEO": ["test_ladruno_mpm_modea_tangent.py"],
+                          "MCUTGLOBAL": ["test_ladruno_mpm_modea_tangent.py"],
+                          "MATMID": ["test_ladruno_mpm_modea_tangent.py"],
+                          "MATFBAR": ["test_ladruno_mpm_modea_tangent.py"],
+                          "MCUTLOCAL": ["test_ladruno_mpm_modea_tangent.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
         # 2026-11-29); the floor stays under it like the others. Every one of them must die.
@@ -334,6 +362,7 @@ FAMILIES = {
                       "SEAMRAWS": ["test_ladruno_mpm_seam::test_n0_example_b_dropped_node",
                                    "test_ladruno_mpm_seam::test_n0_against_the_oracle[B_linear_dropped]",
                                    "_drop]", "_drop_kauto]"],      # of test_n0_oracle_cases
+                      # WP-320
                       "GAPFORGET": ["test_ladruno_mpm_opening_gates::test_one_point_cases",
                                     "test_ladruno_mpm_opening_gates::test_o1_pressure_comes_back",
                                     "test_ladruno_mpm_opening_gates::test_o6a_effective_pressure_is_the_squeezed_volume",
@@ -344,7 +373,22 @@ FAMILIES = {
                                      "test_ladruno_mpm_opening_gates::test_o1_pressure_comes_back",
                                      "test_ladruno_mpm_opening_gates::test_o7_element_tangent",
                                      "test_ladruno_mpm_opening_gates::test_o11_bounce[F_rho_bar]",
-                                     "test_ladruno_mpm_opening_gates::test_o11_bounce[MF_rho_bar]"]},
+                                     "test_ladruno_mpm_opening_gates::test_o11_bounce[MF_rho_bar]"],
+                      # WP-318 (T9)
+                      "MATGEO": ["test_ladruno_mpm_modea_tangent::test_t1_t2_",
+                                 "test_ladruno_mpm_modea_tangent::test_t6_vertical_cut"],
+                      "MATMID": ["test_ladruno_mpm_modea_tangent::test_t1_t2_"],
+                      "MATFBAR": ["test_ladruno_mpm_modea_tangent::test_t1_t2_particle_matrix[2D-gimp-fbar-",
+                                  "test_ladruno_mpm_modea_tangent::test_t1_t2_particle_matrix[2D-bspline2-fbar-",
+                                  "test_ladruno_mpm_modea_tangent::test_t1_t2_particle_matrix[3D-gimp-fbar-",
+                                  "test_ladruno_mpm_modea_tangent::test_t1_t2_particle_matrix[3D-bspline2-fbar-"],
+                      "MCUTGLOBAL": ["test_ladruno_mpm_modea_tangent::test_t7_cutoff[",
+                                     "test_ladruno_mpm_modea_tangent::test_t16_two_phase_nodes["],
+                      "MCUTLOCAL": ["test_ladruno_mpm_modea_tangent::test_t7_cutoff[touch-4400-bspline2-",
+                                    "test_ladruno_mpm_modea_tangent::test_t7_cutoff[touch-300-bspline2-",
+                                    "test_ladruno_mpm_modea_tangent::test_t7_cutoff[size-1000-",
+                                    "test_ladruno_mpm_modea_tangent::test_t16_two_phase_nodes[bspline2-",
+                                    "test_ladruno_mpm_modea_tangent::test_t16_two_phase_nodes[gimp-8000.0]"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
@@ -352,7 +396,9 @@ FAMILIES = {
                       "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
                       "SEAMNOG0": 0.19, "SEAMONESIDE": 0.50,    # WP-232n: measured, see paths_by_mode
                       "SEAMRAWS": 0.14, "SEAMBORNREF": 0.02,
-                      "GAPFORGET": 0.44, "OPENDILATE": 0.12},   # WP-320: measured, see paths_by_mode
+                      "GAPFORGET": 0.44, "OPENDILATE": 0.12,    # WP-320: measured, see paths_by_mode
+                      # WP-318: measured, see paths_by_mode
+                      "MATGEO": 0.52, "MCUTGLOBAL": 0.22, "MATMID": 0.47, "MATFBAR": 0.22, "MCUTLOCAL": 0.10},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

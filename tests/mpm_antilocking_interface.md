@@ -94,7 +94,9 @@ today (per-particle, no reduction).
   f_a = w̄ σ̄ g_a. Choosing the carried volume (not de Souza Neto's actual J) keeps today's property
   that a converged step's internal force equals the next step's at Δu = 0, and is mode F's
   quadrature weight: one scheme in both modes. G2P (`:425-426`) then stores F̄ and w̄ unchanged.
-- **J10 — consistent tangent, geometric term included.** With ℓ = Σ δu_b⊗g_b, the hypo model
+- **J10 — consistent tangent, geometric term included.** *(WP-318: this is the F-bar part of
+  `mpm tangent reduced` only, as re-derived in §11. It is not the derivative of the force; the
+  default, `full`, is at the end of §11.)* With ℓ = Σ δu_b⊗g_b, the hypo model
   that makes today's K exact, δ(J̄σ̄) = J̄(c:d̄ + ℓ̄σ̄ + σ̄ℓ̄ᵀ) with ℓ̄ = ℓ + βI_d,
   β = (1/d)(tr ℓ_c − tr ℓ), gives
   ```
@@ -242,6 +244,22 @@ K = w̄ [B_aᵀ c̄ B_b + (g_a·σ̄·g_b) I]                       (shipped, at
 (B8: g_aj → g′_{a,i,j}, (σ̄g_b)_k → Σ_m g′_{b,k,m} σ̄_mk, g_ak g_bi → g′_{a,i,k} g′_{b,k,i}.)
 At σ̄ = 0 with a major-symmetric c̄ the added part is h Dᵀ + D hᵀ + w̄ s D Dᵀ: symmetric (B-bar).
 Initial: ΔF_c = I, σ̄ = 0, the initial tangent. L2's FD check re-verifies it (C5's rows).
+
+**J10 superseded by WP-318 for the default setting** (`Ladruno_implementation/318_mpm_modea_tangent.md`,
+2.2 and 2.4). The matrix above is not the derivative of the force of C1: its σ̄ factors 2/d are wrong
+in the first added term in 3D and in the second in 2D and 3D, and the shipped assembly it starts from
+is only first order. L2 compared its error with the error of the matrix without F-bar, which was as
+large, and so could not see it. It stays as `mpm tangent reduced`, bit for bit (and for
+`mpm kinematics small`, `betaK` damping and the initial matrix). The default, `mpm tangent full`, has,
+with 𝒮 the exact modulus of `hypoSpatialModulus`, c_ij = 𝒮_ijmm/d, q_kl = 𝒮_mmkl/d, s = q_mm/d
+(no sum on i, k; B8: g_{a,i} is component i's own gradient, D_ai = ĝ_a[i] − g_{a,i}[i]):
+```
+K_{ai,bk} = w̄ g_{a,i,j} (𝒮_ijkl + σ̄_ij δ_kl − σ̄_il δ_jk) g_{b,k,l}
+          + w̄ [(c_ij + σ̄_ij) g_{a,i,j}] D_bk
+          + w̄ D_ai [ q_kl g_{b,k,l} + s D_bk + p̄ ĝ_b[k] ]
+          + w̄ p̄ ( g_{a,i}[k] g_{b,k}[i] − ĝ_a[k] ĝ_b[i] )
+```
+The matrix-free solver uses the same operator as a product. A fallback particle has the first line only.
 
 **C2.** `Engine::stepIncrement` is the one step-5 kinematics; `advance` and `affineCheck` both call
 it (affineCheck puts A x + b on every lattice node, dt = 1, and evaluates and reverts the

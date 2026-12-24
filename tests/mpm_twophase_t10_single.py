@@ -29,6 +29,12 @@ def deck(mode, basis, mat, al="off"):
     else:
         ops.nDMaterial("DruckerPrager", 1, 5555.56, 4166.67, 5.0, 0.2, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0)
     ops.mpm("grid", 232, "-origin", 0.0, 0.0, "-h", 0.5, "-cells", 4, 8, "-basis", basis)
+    # WP-318: the baseline was recorded with the older mode-A matrix. The default, `full`, converges to the same
+    # answer along another path, so its last bits differ. A build without the command has only the older matrix.
+    try:
+        ops.mpm("tangent", "reduced")
+    except Exception:
+        pass
     ops.mpm("mode", mode)
     ops.mpm("body", 1, "box", 0.0, 0.0, 2.0, 3.0, "-ppc", 2, "-mat", 1, "-rho", 2.0)
     ops.mpm("fix", "xmin", "x")
