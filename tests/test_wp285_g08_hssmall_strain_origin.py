@@ -44,12 +44,10 @@ was reverted in review). T1, T4 and W prescribe
 every displacement (zero free equations), so the tangent never enters and fd / dual give the same
 stress bits; T2 and T3 run both.
 
-T3-OCR2 pins a regression G08 brings and does not cure (owner decision 2026-12-10: pin it, ship
-G08; issue #1262): the T3 column with -OCR 2 (probe_skeptic dyn_hss_ocr2) converged every step on
-85479c9fa, and after G08 Newton enters an exact 2-cycle at step 78 (Esmeralda job 14367 on
-1fa753c38): element 5 toggles its per-trial small-strain reset between iterates, G_sec 51962 <->
-101436. It is a strict xfail that accepts only that failure; a fix of #1262 turns it into XPASS,
-which fails, so the mark must then go.
+T3-OCR2, the T3 column with -OCR 2, was a strict xfail (issue #1262): after G08 Newton entered an exact 2-cycle at
+step 78 (Esmeralda job 14367 on 1fa753c38), because element 5 toggled its small-strain reset between iterates and
+G_sec jumped 51962 <-> 101436. Since WP-323 the history is measured in the axes of the strain increment and G_sec no
+longer jumps there; the column runs its 400 steps with plain Newton and the mark is gone.
 """
 import math
 import os
@@ -263,56 +261,18 @@ def test_g08_newmark_column_converges(corner):
 
 
 # ---------------------------------------------------------------------------------------------
-# T3-OCR2. the T3 column with -OCR 2: a Newton 2-cycle G08 brings and does not cure (issue #1262)
+# T3-OCR2. the T3 column with -OCR 2: the Newton 2-cycle of issue #1262, cured by WP-323
 # ---------------------------------------------------------------------------------------------
-# probe_skeptic dyn_hss_ocr2, measured on Esmeralda (Linux, 1 thread), job 14367:
-#   85479c9fa (before G08): 400/400 steps, 0 failed, mean 2.95 iterations;
-#   1fa753c38 (G08 + review round 1): step 78 (t 0.390 -> 0.395) fails. |dU| stays at 1.47108e-6 and
-#   Norm R alternates 1.44976 / 0.950589 for all 50 iterations; the FixedNumIter iterates show element
-#   5 (GP 1, regime 1) toggling G_sec 51962 <-> 101436 and tau 30.0312 <-> 30.0249. 4 x dt/4 recovers
-#   the step, so the run completes, but plain Newton does not.
-#
-# Criterion, fixed 2026-12-10 before the first run of this test: T3's own -- every one of the 400
-# steps converges with plain Newton at the deck's NormDispIncr 1e-8 / 50, no retry, no sub-step. The
-# xfail accepts only the measured defect (raises=_Ocr2TwoCycle); any other failure raises a plain
-# AssertionError, which pytest reports as FAILED, not XFAIL. The measured defect is:
-K_CYCLE = 78            # the first failed step, 0-based (job 14367)
-K_SLACK = 2             # +-2 steps = +-0.01 s, 2 % of the 0.5 s Trig period: room for a platform
-                        # round-off shift of the same reversal, not for another failure
-CYCLE_TAIL = 10         # the last 10 of the 50 displacement-increment norms of the failed step agree
-CYCLE_RTOL = 1.0e-4     # to 1e-4 relative and stay above COL_TOL: a period-2 orbit U_a <-> U_b has a
-                        # constant |dU_k| (1.47108e-6 printed to 6 digits from iteration 5 to 50 in
-                        # job 14367), a slow or diverging Newton has a monotone one; and the
-                        # convergence test itself ran out (testIter > COL_MAXIT), which a material
-                        # refusal or a solver failure does not reach.
-
-
-class _Ocr2TwoCycle(AssertionError):
-    """The #1262 2-cycle near step 78: the only failure the xfail below accepts."""
-
-
-@pytest.mark.xfail(strict=True, raises=_Ocr2TwoCycle, reason=(
-    "issue #1262 (HSsmall per-trial small-strain reset toggle): since G08 the -OCR 2 Newmark column "
-    "2-cycles at step 78, |dU| 1.47108e-6 for 50 iterations, element 5 G_sec 51962 <-> 101436 "
-    "(Esmeralda job 14367, 1fa753c38; 85479c9fa converged). Owner decision 2026-12-10: pin it, "
-    "ship G08"))
-def test_g08_ocr2_newmark_column_two_cycle():
-    """T3 with -OCR 2 (probe_skeptic dyn_hss_ocr2, -cornerSens fd named; fd is also the parser
-    default the probe ran on). Must converge every step; it does not (issue #1262), and the failure
-    must be the measured 2-cycle (see the criterion above)."""
+# Measured on Esmeralda (Linux, 1 thread), job 14367: 85479c9fa (before G08) 400/400 steps, mean 2.95 iterations;
+# 1fa753c38 (G08) fails at step 78 (t 0.390 -> 0.395), |dU| 1.47108e-6 for all 50 iterations, Norm R alternating
+# 1.44976 / 0.950589, element 5 (GP 1, regime 1) toggling G_sec 51962 <-> 101436.
+def test_g08_ocr2_newmark_column_converges():
+    """T3 with -OCR 2 (-cornerSens fd named): T3's own criterion, all 400 steps with plain Newton at NormDispIncr
+    1e-8 / 50, no retry, no sub-step."""
     dt = _newmark("fd", "-OCR", 2.0)
     for k in range(400):
         rc = ops.analyze(1, dt)
-        if rc == 0:
-            continue
-        n_test = int(ops.testIter())
-        norms = [float(x) for x in ops.testNorm()]
-        tail = norms[COL_MAXIT - CYCLE_TAIL:COL_MAXIT]
-        msg = (f"Newmark step {k} failed (rc {rc}) at t = {ops.getTime():.3f}: testIter {n_test}, "
-               f"last {CYCLE_TAIL} |dU| " + " ".join(f"{x:.6e}" for x in tail))
-        two_cycle = (abs(k - K_CYCLE) <= K_SLACK and n_test > COL_MAXIT and len(tail) == CYCLE_TAIL
-                     and min(tail) > COL_TOL and max(tail) - min(tail) <= CYCLE_RTOL * max(tail))
-        raise (_Ocr2TwoCycle if two_cycle else AssertionError)(msg)
+        assert rc == 0, f"Newmark step {k} failed (rc {rc}) at t = {ops.getTime():.3f}"
 
 
 # ---------------------------------------------------------------------------------------------

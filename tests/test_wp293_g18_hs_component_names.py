@@ -444,44 +444,48 @@ def test_aliases_emit_the_same_labels(canon, alias):
 
 # ------------------------------------------------------------------------------------------------ T5 values unchanged
 # sha256 of the recorded DATA (float64, the Ladruno recorder's DATA dataset; MPCO's STEP_* datasets concatenated in
-# step order: the same bytes) on the build BEFORE WP-310 (b3119501c, win32 / MSVC), the decks above.
+# step order: the same bytes) on the build BEFORE WP-310 (b3119501c, win32 / MSVC), the decks above. WP-323 pinned 21 of
+# these rows and 3 of _FILE_PIN again: the "hs" decks have -smallStrain, and the new strain measure gives the same numbers
+# on these oedometer paths, but not the same bits. Stress, strain and state moved by at most 5.5e-13 relative, the tangent
+# by 3e-8 (the central differences of -cornerSens fd in regime 4; 2e-12 with -cornerSens dual). The plane stress rows are
+# plain HS and did not move.
 _DATA_PIN = {
-    ("bbarQuad", "state"): "72eece61623a0d462e18359fc599ececbf1f63d3cbfc99317f9424b81f1f38a3",
-    ("bbarQuad", "strain"): "295a7b8effbaeb5125c80ccb986cb402adb980831e02c314ba64aec1b83e8f05",
-    ("bbarQuad", "stress"): "bd5493f3afb9a2febeffd4fa7e4f784c404f44b9936ce14beacacf7506d7195a",
-    ("brick", "G_sec"): "fd7d9c26c88b9d57826d035424f0bded50ea7f4a8d5433945be248438869b1a5",
-    ("brick", "G_tan"): "9ba05538b4bbaebc9f49e04f85851b1682a4bd41e32a068c3811286e4b7d1033",
+    ("bbarQuad", "state"): "2831cd51a50e58396abd214b9ccb8b1137a8945407ca609890e61e4287227d3d",
+    ("bbarQuad", "strain"): "a0a6fe9b3bf87fb090501fb43b1d884ea6fbd9d797dd814e5e98f715db3d8d0f",
+    ("bbarQuad", "stress"): "5ad24b27693f45b5a67530f624e0f32ad8d21d05d11e6945e282f5b634134ccc",
+    ("brick", "G_sec"): "5ac8f3c7905825e4ec862e829012cf36597b441b04e1ca752c76348227ae88df",
+    ("brick", "G_tan"): "19ea6f4e884adf60c854a4d240b4f4921d238dd9b8000fd1b044a4d1ac2efcbd",
     ("brick", "K0nc"): "df26ee0bfd77ebe2817ba0008a6e3b86da71f4ce5428dcfcda1eb40b3883089f",
     ("brick", "capParams"): "87d2ba8fc9a1ccfb8f0583500eaa73deea640fdebdb97bda2edd7e8264be74c2",
-    ("brick", "e"): "fc202214b74c08a0c3b8dd55a466a5df883fc151688169e9c97b71e9837f1a0f",
-    ("brick", "gamma_p"): "42defdd07b2d1acce29db3c7ae3e25a850fb51a510b2c33779d2c2eb1ab57be8",
+    ("brick", "e"): "4ff9f356d20905e7ec92f9e0feb7fac9abab589494e7552f1de4571dbc12544f",
+    ("brick", "gamma_p"): "0751cc865dfefc6c3229b604c4b101d66b59694779cecaaf60cd99a1eaed56a5",
     ("brick", "implexClock"): "3bc0c6bb75e6bb56aa358429c42784dbb4404fe2dbbe07ac44d31f1d469e5803",
     ("brick", "implexError"): "5341e6b2646979a70e57653007a1f310169421ec9bdd9f1a5648f75ade005af1",
-    ("brick", "p_p"): "b9bbc5bc12a77755310021b9826bdaf93255ca5278b05d3da09b0d5764718050",
+    ("brick", "p_p"): "0f5760fb360ba1540a00c727a11d6c07622470688a417506501406c6432f8073",
     ("brick", "regime"): "22c7acada5b964f82d7aa6a765cdb40e5a78052b3fd123bb894955d7ece8333a",
-    ("brick", "smallStrainModulus"): "f942993723f97b2b7da16f076ddfbf090e05fe92462d29698468a9c625f265fb",
-    ("brick", "state"): "25b254a118a0d2c51b3542bced740d66b643b0a3a7f71b080e9f85341ea71a8e",
-    ("brick", "strain"): "eef2a88f855646407620c92c9b489ed700e205503e81af045bae31490df74a90",
+    ("brick", "smallStrainModulus"): "62005ba1e08778875b5e2daba7e9f71194c4c71940cec2cac45202ac1f83e8bf",
+    ("brick", "state"): "482af9382917a61b6055b8d044f4753cb16f764004df3bfa3c4b563b2ab0aa13",
+    ("brick", "strain"): "ff087917654e0f8f5927393f1c02075a8bdda599e9bf8c8ed301beac897819f6",
     ("brick", "strengthReduction"): "c4768761c4259c90ca2b2a2c2fd1278340e5a6321795a17dae411a360a2edbb7",
-    ("brick", "stress"): "5a8d69afa4066bfcd1bf6e334ca31d94374d72c0989e468b07641927fbc094df",
+    ("brick", "stress"): "7f276184c92f60ef40da6f528a84576af1208a9ae7dfa5c3ceccceb207693db5",
     ("brick", "substepStats"): "bfe492baf731a0dbf6e1e050f5bc3fe8c1b049383194dcdf82f023bfa409f462",
     ("brick", "tangentMode"): "5341e6b2646979a70e57653007a1f310169421ec9bdd9f1a5648f75ade005af1",
     ("brick", "updateRefusals"): "076a27c79e5ace2a3d47f9dd2e83e4ff6ea8872b3c2218f66c92b89b55f36560",
-    ("quadPE", "G_sec"): "1c7218ca165a6718f2758f7e99899cfa2d872c492bdaf48f327154c724fe88cf",
-    ("quadPE", "G_tan"): "956398edbf54e71e2377743bad5a735cb9c1f12970479eec6800130fa7272c93",
+    ("quadPE", "G_sec"): "29ccb568945338e4f1c4d1f1443895a3a766d4428cc68ef2d95a79060e5a614a",
+    ("quadPE", "G_tan"): "4a1c4fbafb1eae4afafdb6561105c0762cec2fefc6b6d35a5b17cca0ff0943c1",
     ("quadPE", "K0nc"): "2ff9a3c38d93d04b65266c8f3c8e6ff34842baf33ceb7cd22246792f19a576f3",
     ("quadPE", "capParams"): "c8e7aeee19023b0ce60444d56e276f2b312b90ef796e61b832c2f74b4ece5a13",
-    ("quadPE", "e"): "ccb97d738761cccfb78097f4166aa63fd502ef3b5346a25e8b546aeb2ed45e6f",
-    ("quadPE", "gamma_p"): "4f9bd01fd4130d22a61a92a6bc2789729074eac7fec20709264b98c3d543e52e",
+    ("quadPE", "e"): "95337213c766f9322539fe0113f91413fd684819c2f68f51314069c9e9b564df",
+    ("quadPE", "gamma_p"): "9b3449f138ccc94457d35115644ae8b0ccee3faa6c9419850e2bfe55f108f5bb",
     ("quadPE", "implexClock"): "660764a33b7afa23fbdfaf77c6599d1891899a4ce4d53dc59f22743f4b7aba6a",
     ("quadPE", "implexError"): "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca",
-    ("quadPE", "p_p"): "58956c381b2f5e409c21c2df65bcdc3a5aa951dd48aa9d49f4be4603cd3d1728",
+    ("quadPE", "p_p"): "f0f992b8cde4209e82ad0407ec70159c3b40cf3760ec6385cd116fb1894b56a2",
     ("quadPE", "regime"): "9e698bd34f9891858a4b5a855b16594296dd1f1a6f9d03262192fe96578a8fb5",
-    ("quadPE", "smallStrainModulus"): "1849d07c82d112433afe85f60722a741b9b9602fe1f6918ec808fd4ccbbe2c79",
-    ("quadPE", "state"): "91f5012240a8a8e4fdeb20fbc41059fce82ec90a8eab7dfecd39af87f3dd9812",
-    ("quadPE", "strain"): "85cf78598bef633631f75230d5c587d3982297917c394c404249f3e00c623b8a",
+    ("quadPE", "smallStrainModulus"): "a21ea915449ddc7a53a2378337ba633fe4cfe4a10d3e14cd11490407d5100e0d",
+    ("quadPE", "state"): "2bff43f54d34034319c585439e2fa8eb34c3e8ff200f44a1de4757dfe5f409a5",
+    ("quadPE", "strain"): "1626391cc1eec765a21b5f821f1743a1a17416fc0ab76a7a53d699c3acbc05e9",
     ("quadPE", "strengthReduction"): "a9b007c5b5fac044d47edf5449aee9cdf04daac8bbc6997bb5d9a0a9d70d16e2",
-    ("quadPE", "stress"): "74cbfe918f8dbbdfd568a4ef385c8c11f05e67bc2a078841189cca151dcc1643",
+    ("quadPE", "stress"): "06dee64d72ed628d16f84ccb0df9cc82611a332f62485eba1403065d35e8993b",
     ("quadPE", "substepStats"): "9e132485d5107211de325a45e7917cbe3e4b5b9cde3e4ee91d7d2102317759ee",
     ("quadPE", "tangentMode"): "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca",
     ("quadPE", "updateRefusals"): "5341e6b2646979a70e57653007a1f310169421ec9bdd9f1a5648f75ade005af1",
@@ -500,7 +504,7 @@ def _sha(arrays):
 
 @pytest.mark.parametrize("case,key", sorted(_DATA_PIN))
 def test_recorded_values_unchanged(case, key):
-    """T5a: the names are metadata: the recorded numbers are the before build's, bit for bit, in both HDF5 recorders
+    """T5a: the names are metadata: the recorded numbers are the pinned build's, bit for bit, in both HDF5 recorders
     (win32 pins; elsewhere the two recorders agree with each other)."""
     res = _run(case, "hs", key)
     assert res["rc"] == 0
@@ -546,9 +550,9 @@ def test_recorded_values_equal_eleresponse(case, key, tmp_path):
 # `recorder Element -file` bytes on b3119501c (wave-c/G18/out/file_recorder_pins_before.json): the text recorders
 # ignore tag/attr, so they are byte-identical.
 _FILE_PIN = {
-    "stress": "21bd4c59cbd340986a4ce09f506624b4add56f39a72758d8e38ba327d26abc35",
-    "strain": "090e13708084b90859667575e27c752d2b49d7fb3de875d0b2f8e1f97c0af680",
-    "tangent": "45dec72a81ee243f26ea2078cbfdf9ed391e118028a68e44d2e044ff7ad8235d",
+    "stress": "7f8fd1301bf7dab24ed3cd66879d430b46cf5aad62ce08ab2aede16178541a5f",
+    "strain": "d4ec555ea6ee370e11bfb3e5d8eef3b847d7047b22f86339ea4d2844c860f59f",
+    "tangent": "f03bdc0ddcc538b9a5d40d7ff95ca8cb9f02111a732a79ee0956eeb6e6d0ba10",
     "state": "b3e41bdeb7fd5a7f855c0c88776f69a89923dcfba891b8e0cde97ac937ffbabd",
     "regime": "46f429b29d8584516493fa4595b3cdeb34f99b454b721700e8fc1e6f2d8dc7df",
     "G_sec": "6325a9d48a80c4ca7bd33defd67866353cfc614dc72fa405c4ab8565459602a6",
@@ -560,7 +564,7 @@ _FILE_PIN = {
 @pytest.mark.skipif(sys.platform != "win32", reason="the -file pins are the win32 / MSVC build's text")
 @pytest.mark.parametrize("key", sorted(_FILE_PIN))
 def test_file_recorder_bytes_unchanged(key, tmp_path):
-    """T5c: `recorder Element -file` writes the before build's bytes (DataFileStream ignores tag / attr)."""
+    """T5c: `recorder Element -file` writes the pinned build's bytes (DataFileStream ignores tag / attr)."""
     _deck("quadPE", "hs")
     fn = str(tmp_path / f"filepin_{key}.out")
     ops.recorder("Element", "-file", fn, "-ele", 1, "material", 1, key)

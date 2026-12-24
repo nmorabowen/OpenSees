@@ -555,32 +555,27 @@ def test_corner_sens_survives_database_roundtrip():
     assert np.array_equal(restored("fd", "dual"), C_fd)
 
 
-# WP-268 review m6: the one stress path WP-268 can move, pinned against the pre-WP engine
-# PlateFiber, implicit, amplitude >= 1.5e-3: the shell's condensed HSsmall run is
-# ill-conditioned there. The pre-WP engine REFUSES mid-path (steps 11 and 18), the two
-# engines separate at one step and stay ~1.6e-4 apart. PlaneStress with the same membrane
-# strain does not; pre-existing, issue #1202. Only
-# no-regression is asserted: the WP-268 engine must get at least as far.
-_UNSTABLE = {"PlateFiber|implex=0|amp=0.0015", "PlateFiber|implex=0|amp=0.004"}
-# WP-285 (G07 floor, owner decision 2026-12-10): the implicit PlaneStress paths that cross the
-# tension cutoff (amp 1.5e-3: regime 6 at steps 9-15 and 31-37; 4e-3: 7-15 and 29-37) pass fully
-# detached tension returns, whose tangent now carries 1e-3 C_e; the sigma_33 condensation slope
-# changes there and the paths move by 1.5e-11 / 3.0e-11 of their scale (A/B on one tree, the
-# pre-floor engine within 1.8e-15 of the pin). The fixture re-pins them ("repinned", the floored
-# engine) and they are held to the re-pin at the unchanged 1e-12, and to the pre-WP-268 path at the
-# floor's bound declared before the run: the condensation Newton's own tolerance,
-# LadrunoHS::setTrialStrain tol22 = 1e-10 max(1, |sig|).
-_FLOOR_MOVE_TOL = 1.0e-10
+# WP-268 review m6: the condensed stress paths a tangent change alone can move, pinned
+# (tests/ladruno_hs_condensed_paths.py says which engine wrote which set).
+# PlateFiber, implicit: the shell's condensed run is ill-conditioned (issue #1202): a change of the strain
+# amplitude by 1e-14 moves it by 5.3e-12 / 2.2e-7 / 9.2e-11 of its scale with HSsmall and by 1.5e-14 / 5.8e-7 /
+# 6.2e-11 with plain HS (WP-323 engine, amplitudes 3e-4 / 1.5e-3 / 4e-3). A path that amplifies this to more than
+# 1e-12 cannot be held to 1e-12 on another platform. It must get at least as far as when it was pinned, and it gets a
+# loose bar where 48 random changes of 1e-14 of the strain path stay ten times below that bar: worst 8.2e-12 and
+# 2.8e-10 (HSsmall, 3e-4 and 4e-3) and 2.1e-10 (plain HS, 4e-3). The two paths at 1.5e-3 move by up to 1.05e-5 and
+# 1.74e-5 and have no bar (None). The rules were fixed before the measurements. The other paths stay below 5e-14.
+_UNSTABLE = {"hssmall": {"PlateFiber|implex=0|amp=0.0003": 1e-9, "PlateFiber|implex=0|amp=0.0015": None,
+                         "PlateFiber|implex=0|amp=0.004": 1e-8},
+             "plain": {"PlateFiber|implex=0|amp=0.0015": None, "PlateFiber|implex=0|amp=0.004": 1e-8}}
 
 
-def test_condensed_hssmall_paths_pinned():
-    """Implicit HSsmall in PlaneStress / PlateFiber: the sigma_33 condensation Newton reads its
-    slope from C_alg[2][2], which WP-268 changed at partial resets, so these paths may move
-    at tolerance level (pinned at 1e-12; measured <= 6.3e-15 on 43110c52f). Under -implex
-    the slope is kept (d22Slope_): PlaneStress bit-identical, PlateFiber <= 1.5e-14.
-    Fixture written by the pre-WP-268 engine (tests/ladruno_hs_condensed_paths.py); the two
-    implicit PlaneStress paths through the tension cutoff are re-pinned by WP-285's G07 floor
-    (see _FLOOR_MOVE_TOL above)."""
+@pytest.mark.parametrize("model", ["plain", "hssmall"])
+def test_condensed_hssmall_paths_pinned(model):
+    """PlaneStress / PlateFiber, implicit and -implex, three amplitudes, at 1e-12: the sigma_33 condensation Newton
+    reads its slope from the tangent, so a change of the tangent shows here as a change of the stress. The plain HS
+    set was written before WP-323 and must not have moved; the HSsmall set was written again by WP-323, which changed
+    its history measure (measured on the engine that wrote it: 0; the condensed tangent of WP-268, the detached
+    tension floor of WP-285 G07 and the exact -implex slope of WP-323 are in it)."""
     import json
     import os
 
@@ -588,31 +583,23 @@ def test_condensed_hssmall_paths_pinned():
 
     pin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "ladruno_hs_condensed_pin.json")
     with open(pin, encoding="utf-8") as f:
-        data = json.load(f)
-    ref, repinned = data["paths"], data.get("repinned", {})
-    assert sorted(repinned) == ["PlaneStress|implex=0|amp=0.0015", "PlaneStress|implex=0|amp=0.004"]
-    new = cp.paths(ops)
-    assert set(new) == set(ref)
-    for key, rows in repinned.items():   # WP-285 G07 floor: the pre-WP-268 path, within the declared bound
-        a = ref[key]
-        b = [r for r in new[key] if r[0] != "failed"]
-        assert len(b) == len(a) == len(rows), key
-        scale = max(abs(v) for r in a for v in r)
-        dev = max(abs(x - y) for r, s in zip(a, b) for x, y in zip(r, s))
-        assert dev <= _FLOOR_MOVE_TOL * max(1.0, scale), f"{key}: {dev / scale:.2e} from the pre-WP-268 path"
+        ref = json.load(f)[model]["paths"]
+    new = cp.paths(ops, cp.PLAIN if model == "plain" else cp.MAT)
+    assert set(new) == set(ref) and len(ref) == 12
     for key, old_rows in ref.items():
-        old_rows = repinned.get(key, old_rows)
         new_rows = new[key]
         old_fail = [r[1] for r in old_rows if r[0] == "failed"]
         new_fail = [r[1] for r in new_rows if r[0] == "failed"]
-        if key in _UNSTABLE:
+        bar = _UNSTABLE[model].get(key, 1e-12)
+        if key in _UNSTABLE[model]:
             reach_old = old_fail[0] if old_fail else cp.NSTEP + 1
             reach_new = new_fail[0] if new_fail else cp.NSTEP + 1
-            assert reach_new >= reach_old, f"{key}: refuses at step {reach_new}, pre-WP at {reach_old}"
-            continue
-        assert old_fail == new_fail, f"{key}: refusal changed ({old_fail} -> {new_fail})"
+            assert reach_new >= reach_old, f"{key}: refuses at step {reach_new}, pinned at {reach_old}"
+        else:
+            assert old_fail == new_fail, f"{key}: refusal changed ({old_fail} -> {new_fail})"
         a = [r for r in old_rows if r[0] != "failed"]
         b = [r for r in new_rows if r[0] != "failed"]
         scale = max(abs(v) for r in a for v in r)
         dev = max(abs(x - y) for r, s in zip(a, b) for x, y in zip(r, s))
-        assert dev <= 1e-12 * scale, f"{key}: {dev / scale:.2e} relative to the pre-WP path"
+        print(f"{model} {key}: {dev / scale:.1e}")
+        assert bar is None or dev <= bar * scale, f"{model} {key}: {dev / scale:.2e} relative to the pin (bar {bar})"
