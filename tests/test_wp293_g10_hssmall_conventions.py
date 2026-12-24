@@ -9,14 +9,16 @@ Measured on b3119501c (scratch wave-c/G10, criteria declared before the runs):
       back to -gamma07: G / G0 = 1 / 1.385 exactly (no doubling would give 1 / 1.77);
   (3) gamma = sqrt(2 e:e), no way to take a PLAXIS gamma07 (gamma_s = 3/2 eps_q = sqrt(3/2 e:e), eps_a - eps_lat
       in TXC): G / G0 = 0.692252 at PLAXIS gamma_s = gamma07;
-  (4) no upper bound on G0ref / Gurref (PLAXIS: at most 10, per the inventory): ratio 15 parsed silently.
+  (4) no upper bound on G0ref / Gurref (PLAXIS: at most 20 in Material Models 2026.1, p. 91; 10 in the 2015 edition):
+      ratio 15 parsed silently.
 
 What changed (owner questions decided by the spec's recommendations, Q1 (a), Q2 (a), Q3 (a)):
   * (3) `-smallStrainMeasure norm|plaxis` (parse time; slot 30 bit 9 of the wire). `plaxis` reads gamma07 (and a
     runtime `gamma07` update) in PLAXIS's measure: every kernel read goes through HSParams::gamma07_k() =
     gamma07 * kTwoOverSqrt3 (1.1547005383792515, the double nearest 2/sqrt3); `norm` (default) returns gamma07
-    itself, so the default is bit for bit the build before. Both measures are multiples of sqrt(e:e), so the
-    factor holds on every strain path. Needs -smallStrain (or LadrunoHSSmall).
+    itself, so the default is bit for bit the build before. The kernel's history measure is 2 / sqrt3 times the
+    published one on every strain path since WP-323 (both read the history in the axes of the strain increment;
+    before, only on proportional paths). Needs -smallStrain (or LadrunoHSSmall).
   * (4) a warning at G0ref / Gurref > 10 (inclusive bound), results unchanged, at parse and after a runtime update
     (once per tag and verdict, the WP-282 G22 path); the G22 inert line is byte-identical.
   * (1) and (2): Known Differences rows only, pinned here by characterisation tests (they pass before and after).
@@ -529,11 +531,12 @@ def _parse_err(mat, capfd):
 
 
 def test_g0_gur_ratio_warning_at_parse(capfd):
-    """G0ref / Gurref above 10 warns (PLAXIS bounds it by 10, per the inventory; Q3 (a): a warning, results unchanged)
+    """G0ref / Gurref above 10 warns and names the PLAXIS bound, 20 (Q3 (a): a warning, results unchanged)
     and the material is created; exactly 10 is silent (inclusive bound); the WP-282 G22 inert line (ratio 0.8) is
     byte-identical to the build before; ratio 3 prints nothing."""
     err15 = _parse_err(_hss(None, g0=15.0 * GUR), capfd)
     assert err15.count(RATIO_WARNING) == 1 and "> 10" in err15 and "WP-310 G10" in err15, err15
+    assert "PLAXIS HSsmall allows at most 20 (10 in its 2015 manual)" in err15, err15      # WP-323: said 10 before
     assert "WARNING" not in _parse_err(_hss(None, g0=10.0 * GUR), capfd)
     assert "WARNING" not in _parse_err(_hss(None), capfd)
     err08 = _parse_err(_hss(None, g0=0.8 * GUR), capfd)
