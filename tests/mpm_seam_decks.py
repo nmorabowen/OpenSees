@@ -19,7 +19,7 @@ names the directory of the seam build's opensees.pyd. N0 runs first; nothing els
     N8   py -3.12 tests/mpm_seam_decks.py gate N8  --outdir <dir>             ~20 min, box or esmeralda
     N9   py -3.12 -m pytest tests/test_ladruno_mpm_seam.py -k n9
     N10  py -3.12 tests/mpm_seam_decks.py gate N10 --outdir <dir>             < 1 min, box: the N4-T row, and
-         "incomplete" for the N8 row, which waits for WP-318 (--r 2 runs it); one solver thread (plan 0c)
+         "incomplete" for the N8 row, which --r 2 runs on a build with WP-318; one solver thread (plan 0c, 0e)
     N11  py -3.12 tests/mpm_seam_mutants.py <SLUG>                            on each mutant build
     N13  py -3.12 tests/mpm_seam_decks.py gate N13 --outdir <dir>             ~10 min, box
 
@@ -1882,7 +1882,7 @@ def gate_n10(R, a):
     if a.r:                                     # --r 2: N8 as well, two more N8 runs
         out["N8 r2, saved at step 45 of 87"] = row(45, "n8_seam", r=2, ele="SSPquad")
     else:
-        out["N8 r2, waits for WP-318 (--r 2 runs it)"] = {"gate": None}
+        out["N8 r2, not run (--r 2 runs it, plan 0e)"] = {"gate": None}
     return out
 
 

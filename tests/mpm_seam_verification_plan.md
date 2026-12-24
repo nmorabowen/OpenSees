@@ -177,11 +177,11 @@ result per solver.
 | N10 row | Result | |
 |---|---|---|
 | N4-T, h = 0.5, saved at step 30 of 60 | Pardiso and UmfPack, 1 thread: 0 steps differ, the end state (x, v, F, σ of 1 280 particles, the reactions) is the same | **pass** |
-| N8 r2, saved at step 45 of 87 | not run | **open: waits for WP-318** |
+| N8 r2, saved at step 45 of 87 | run with WP-318 (§0e): both runs stop at step 77, steps 46 to 77 do not differ | **miss** |
 
-The second row is not a pass. The N8 footing stalls with today's mode-A tangent, so there is no run to
-save and restore yet. Both of its runs will use `SSPquad` as well (`n8_seam_r2_SSPquad`), so neither can be
-the N8 gate's own record. `gate N10` therefore ends "incomplete" (exit 2) until WP-318 is in.
+The second row needs WP-318: with this branch's mode-A tangent the N8 footing stalls at step 16, before the
+save. Both of its runs use `SSPquad` as well (`n8_seam_r2_SSPquad`), so neither can be the N8 gate's own
+record. `gate N10` leaves this row out and ends "incomplete" (exit 2); `gate N10 --r 2` runs it.
 
 **The decks take a solver the build has.** Pardiso where the build knows it, else UmfPack;
 `LADRUNO_SEAM_SYSTEM` decides when set. The hosted Linux build has no Pardiso. Every record names its solver.
@@ -231,6 +231,62 @@ the four defects has at least two tests that see it in different ways.
 The scores are shares of the whole file, so a new refusal test lowers all four. The floors must then be
 met by tests that see the seam, not by lowering them; `must_kill` holds whatever the file grows to. The
 family's ZERO and SCALE scores (§3) were not run again: the seam file is not in their suite.
+
+## 0e. Amendment: N8 and N10's second row, run with WP-318 (2026-12-23)
+
+**Both miss.** No band, point, deck or thread rule was changed after the numbers were seen.
+
+| Gate | Result | |
+|---|---|---|
+| **N8**, r2 | 11.71 % at s = 0.15 m, against a band of 10 %; the other two points are inside it | **miss** |
+| **N10, second row** (N8's deck in `SSPquad`, one solver thread, saved at step 45 of 87) | both runs stop at step 77 (s = 0.134 m) on the ladder's floor | **miss** |
+
+The build is a local merge of this branch (`f73f02636`) with WP-318 (#1454, `c83de0131`), whose default matrix is
+`mpm tangent full`. It also carries #1457, a DruckerPrager fix that acts only with H ≠ 0; H = 0 in this deck. Windows,
+UmfPack. **This branch alone cannot run N8:** it stops at step 16 of 87. On the merged build the same deck with
+`mpm tangent reduced` stops there too, and its 16 steps and end state equal those from before WP-318 bit for bit.
+So WP-318's matrix is what lets the run finish.
+
+**N8.** Both legs reach s = 0.154 m: the seam run in 87 steps with 332 failed attempts, the `gridvel` reference with
+138.
+
+| s (m) | q seam (kPa) | q `gridvel` (kPa) | Error | Band 10 % |
+|---|---|---|---|---|
+| 0.05 | 116.17 | 121.03 | 4.02 % | pass |
+| 0.10 | 103.55 | 104.61 | 1.01 % | pass |
+| 0.15 | 102.53 | 116.13 | **11.71 %** | **miss** |
+
+*Threads.* Both legs ran on 3 solver threads. That is a fact of this run, not a registration: the plan asks for the
+same build and BLAS configuration on both legs and names no count. The count matters. On one thread the same seam deck
+stops at step 80 (s = 0.140 m), has no value at 0.15 m, and misses there for that reason.
+
+**Where the miss comes from: the reference jumps, the seam run does not.** At s = h/2 = 0.125 m the `gridvel` footing
+takes in the next row of soil nodes. The brief states this difference in model form ("Stated limit"), R7 expects it,
+and WP-244 measured the same jump on this case (104.6 to 117.0 kPa). The registration avoids s = 0.125 m for it, but
+the point 0.15 m lies after it.
+
+| s (m) | 0.124 | 0.126 |
+|---|---|---|
+| `gridvel`, the reference | 104.78 | **114.72** |
+| `gridvel`, box at 0 (diagnostic) | 104.78 | 104.72 |
+| seam | 105.77 | 105.99 |
+
+*Diagnostic only, not the gate:* the reference with its footing box at 0 instead of −h/2 takes in no row at 0.125 m. It
+has the same bits as the reference up to s = 0.124 m and no jump after it. The seam run is within 4.02 % of it from
+0.05 m to the end, and 0.50 % from it at 0.15 m (103.05 kPa).
+
+**N10, second row.** The two runs stop at the same step with the same message, and steps 46 to 77 agree bit for bit.
+That is not a pass: a run that stops is a miss (§0b), and steps 78 to 87 do not exist to be compared. On 3 threads
+the deck finishes with either element, but this row is registered on one thread (§0c). The footing sits on a stagnating
+ladder, and where such a run gives up depends on round-off in the solver library (#1107, found on this footing at r3).
+
+**Open, for the owner.** Either the point 0.15 m stays against this reference and N8 is a recorded miss, or another
+reference or another point is registered. Two facts for that choice:
+
+- A new registration would come after these numbers were seen. The points were moved once before, and that was before
+  any N8 number.
+- The box at 0 is the one WP-244 replaced (#1112), because with it the footing loses the soil as s nears h. At r2 its
+  largest one-step fall of q came at s = 0.81 h; the point 0.15 m is 0.6 h.
 
 ## 0. Round 2: the rulings, what the frozen interface settles, and what was measured
 
@@ -631,7 +687,7 @@ cells."
 The brief fixes: "The WP-244 rough footing deck (DruckerPrager, `track y`), the `gridvel` footing replaced
 by a stiff FE footing driven by `DisplacementControl` on an FE node: footing load within 10 % of the
 `gridvel` run at s/B = 0.05, 0.1 and 0.2, at r2. Reported: r3." **The points are now s = 0.05, 0.10 and
-0.15 m (§0a); where this section says otherwise, §0a holds.**
+0.15 m (§0a); where this section says otherwise, §0a holds.** Result: a miss at 0.15 m (§0e).
 
 - **The deck.** "The WP-244 rough footing deck" is `footing_mildcone_r2_al` in
   `tests/mpm_antilocking_cases.txt`, with WP-244's −h/2 lead already in it (`gridvel footing box
