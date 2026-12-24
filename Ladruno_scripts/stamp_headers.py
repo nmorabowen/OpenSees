@@ -91,6 +91,11 @@ GLOBS = [
     "SRC/material/nD/LadrunoSANISANDKernelTypes.h",   # WP-279
     "SRC/material/nD/LadrunoSANISANDSasMEKernel.h",   # WP-286
     "SRC/material/nD/LadrunoSANISANDPlaneStrain.*",
+    "SRC/material/nD/LadrunoNorSand.*",             # WP-144
+    "SRC/material/nD/LadrunoNorSand3D.*",
+    "SRC/material/nD/LadrunoNorSandPlaneStrain.*",
+    "SRC/material/nD/LadrunoNorSandKernel.h",
+    "SRC/material/nD/LadrunoElasticStrainProvider.h",   # WP-144 G2: LogStrain elastic-strain mixin
     "SRC/material/nD/LadrunoConcrete3D.*", "SRC/material/nD/LadrunoConcrete3DKernel.h",
     "SRC/material/nD/LadrunoHS.*", "SRC/material/nD/LadrunoHSKernel.h",
     "SRC/material/nD/LadrunoHardening.h",
