@@ -318,7 +318,10 @@ FAMILIES = {
                           # 2026-12-23 with `run` / `score` (the mutant's folder on PYTHONPATH, no
                           # --module-dir: #1300), sound build and mutants from 8bc349c49, baselines
                           # 434/434 and 243/243. The floors sit a few tests under the scores (161
-                          # and 132 kills); never lower them.
+                          # and 132 kills); never lower them. Measured again 2026-12-24 with the
+                          # seam, WP-318, WP-320 and WP-319 in: ADMSKIP 175/455 = 0.385 (92 of the
+                          # 103 `refuses` cells, 42 of the 49 `warns` cells), ARGDROP 151/261 = 0.579
+                          # without OpenSees.exe. The counts below are the ones of 2026-12-23.
                           #   ADMSKIP 167/434 = 0.385: 87 of the 98 `refuses` cells of A1, 39 of
                           #     the 48 `warns` cells, the 34 other A1 tests of a refusal or an
                           #     ignored control, and R5's twoPhase at analyze (7/7). Other code
@@ -326,7 +329,8 @@ FAMILIES = {
                           #     the leftover check; no mutant kills these in its own file),
                           #     condForce in mode F (3, at the command), stress in route S (its own
                           #     rule). The 9 `warns` cells are not rows of the table: contact (2,
-                          #     its own warning, #1330) and gridvel:massless (7, stepAdmission).
+                          #     its own warning, #1330; WP-319 ended it and the cells are `honours`
+                          #     now) and gridvel:massless (7, stepAdmission).
                           #     The rest survives by design: `honours` cells, default values, A2 (it
                           #     reads files), A4 (stepAdmission), R4's accepted boxes, R5 at the
                           #     command (noSuchBody), R6 (`mpm body`).

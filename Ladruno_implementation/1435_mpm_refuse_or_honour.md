@@ -280,5 +280,5 @@ Three packages add settings that this brief did not know: the FE-MPM seam (#1325
   friction beside a `fix` face, #1475). The run itself warns only about the second, once per epoch, where it happens.
 
 The matrix has 48 rows: 184 cells `honours`, 103 `refuses`, 49 `warns`. The files have 455 and 264 tests. The mutants of gate A6
-were not run again. By count, `ADMSKIP` would kill 175 of 455 (0.385) and `ARGDROP` 151 of 264 (0.572); the floors stay.
+were measured again with all of them in: `ADMSKIP` kills 175 of 455 (0.385) and `ARGDROP` 151 of 261 (0.579, without the three Tcl tests); the floors stay.
 `tests/test_ladruno_mpm_integration.py` holds what concerns more than one package.
