@@ -1,7 +1,7 @@
 ---
 title: "WP-319 — MPM contact: the separating-direction normal"
 program: "#1075 (MPM); fixes #1330, informs #1224"
-status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule; Amendment 2 the same day: the engine's numbers"
+status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule; Amendment 2 the same day: the engine's numbers; Amendment 3 the same day: Amendment 4 of the interface and gate N17, before any code"
 ---
 
 # WP-319 — the contact normal
@@ -16,8 +16,9 @@ Tried and rejected, at 1 s on the V5 staircase (30°, μ 0): `G_A − G_B` 0.015
 the two gradients 0.794. The direction that best separates the two bodies gave 0.907 there, and 0.97 to 1.00 on slopes
 whose particles follow the surface.
 
-**What to read.** The normative text is **Amendment 3 of `tests/mpm_contact_interface.md`** (A3.1 to A3.11). This brief
-holds the reasons, the measurements, the gates and the list of files. Where the two differ, Amendment 3 wins.
+**What to read.** The normative text is **Amendments 3 and 4 of `tests/mpm_contact_interface.md`** (A3.1 to A3.11, A4.1 to
+A4.7). This brief holds the reasons, the measurements, the gates and the list of files. Where the two differ, the
+interface wins. Section 10 is the newest part: a held component that is the contact normal, and gate N17.
 
 ## 1. The rule in short (rewritten by Amendment 1)
 
@@ -25,7 +26,8 @@ holds the reasons, the measurements, the gates and the list of files. Where the 
   points of the two convex hulls of their **centres**, in 2D and 3D (A3.2, A3.3).
 - For equal round particles this is also the direction of the largest gap. For particles of different size or shape it
   is not, and nothing here claims that it is.
-- Components held by `fix` are dropped from the **result**, which is then made a unit vector (A3.5).
+- Components held by `fix` are dropped from the **result**, which is then made a unit vector (A3.5). If the bodies are
+  apart as seen along the held components, the node gets no normal at all (A4.2, section 10).
 - When the hulls touch or overlap, the normal comes from the difference of the two gradients, each divided by its
   mass; failing that, from the two centroids; failing that, there is no normal and no correction (A3.4). Every use is
   counted.
@@ -62,8 +64,9 @@ part of a row that Amendment 1 added. Slide is measured over the closed form of 
 | **N12 deep overlap** *(new)* | Two blocks whose faces start 1 h inside each other, closing at 1 m/s: at 0.25 s they part with a relative speed in (0, 1] m/s and their faces overlap by at most 0.1 h; `nFallbackCum > 0`, momentum to 1e-12. 2D gimp and bspline2, 3D gimp. |
 | **N13 particle shape** *(new)* | N1's deck with particles 0.05 × 0.1, 0.1 × 0.05, 0.025 × 0.05 on 0.1 × 0.05, and a block at 3 particles per cell on a slab at 2: within 3 %. |
 | **N14 normal quality** *(new)* | Over the corrected nodes of N1, N2 and N5: largest angle to the true normal ≤ 10°, largest turn between two consecutive steps at a node ≤ 5°. |
-| **N15 fixed face** *(new)* | Two blocks with sides leaning 30° on a roller floor: the first corrected step is the one in which the sides meet, to two steps; every corrected normal at the floor is horizontal. |
+| **N15 fixed face** *(new)* | Two blocks with sides leaning 30° on a roller floor: the first corrected step is the one in which the sides meet, to two steps; every corrected normal at the floor is horizontal. *Amendment 3:* the test reads the records with flags 1 to 4, because a flag-5 record has no normal. |
 | **N16 frictionless disc** *(new)* | Thrown at 1 m/s along a level slab for 0.8 s: horizontal speed, total energy and `EdCum` within 2 % of their start values (for `EdCum`, of the starting kinetic energy). |
+| **N17 held normal** *(new, Amendment 3)* | Bodies whose contact surface is parallel to a fixed face: half sheets, thin slabs on rollers, a quarter pile, ledges and inclined faces. Table and bands in section 10. |
 | **C5b** *(reported, not a gate)* | A second reading of the C5 runs, defined below. It has no band and no verdict. |
 
 N12, N14, N15 and N16 got their bands **after** the numbers of the test author's own model existed, and before any from
@@ -317,3 +320,87 @@ The amendment, the oracle, the case vectors and the gate decks come first and ne
 is written from Amendment 3, this brief and the cases by another agent, which never reads the oracle. The experimental
 patch of the review (Habitat, `Plan/review/evidence/lead/contact_normal_experiment.diff`) is evidence, not a starting
 point: it searches angles, and only in 2D.
+
+## 10. Amendment 3 (2026-12-23): a held component that is the contact normal, and gate N17
+
+**The fault.** Where the contact surface is parallel to a face held by `fix`, A3.5 kept the free part of the closest-point
+line, however small, and made it a unit normal. That part is noise, so it locked the bodies: half a sheet of 0.5 cell on
+its symmetry plane falls at 0.078 of the free fall (gimp), one of 1 cell at 0.013 (bspline2), and a block on a slab of
+0.5 cell over a roller base slides at 0.013 to 0.015 of the closed form without friction. An outside review found it.
+
+**The rule** is Amendment 4 of `tests/mpm_contact_interface.md`. A node with held components gets no normal when the two
+bodies are apart as seen along those components: more than half a spacing between their centres, measured with the
+half-extents of A3.6 (flag 5). It is registered here before the engine has it.
+
+**What it does not do.** At such a node the normal force passes through the `fix`, so its friction is missing and the bodies
+slide too far: 1.59 to 1.67 times the closed form on a slab of 0.5 cell over a roller base with μ 0.3, where the older
+rule locked them at 0.02 to 0.03. That is on the unsafe side. It is accepted as a stated limit (#1475), and the engine says it once
+per epoch (A4.5). A clause that carries this friction exists; it is not in the interface, because on a half-cell slab it
+rings and it brakes a sheet that carries no load.
+
+**Rulings** on the proposal, 2026-12-23: the limit 0.5, the held axes tested together, and flag 5 without A3.4 are accepted.
+So are the 22nd tally `nHeldFlat` (pack version 11 is not merged, so it grows by one value), the text corrections of A4.5,
+the restart warning and the limits of A4.6. HELDNOISE is a new mutant (code 28).
+
+**Corrected while writing it down.** (1) The proposal called a quarter pile that falls too slowly with bspline2 "pressed by
+0.05 h". No two particles touch there. The hole of the collar is concave, its hull cuts across it, and the gap of A3.6
+reads −0.05 h at a radius of 0.5 cell and −0.17 h at 1 cell. (2) The loss is not at the free nodes only: 57 % (1 cell) and
+72 % (0.5 cell) of the braking impulse is at the nodes of the two symmetry planes above the collar's rim. (3) After A7,
+`nApproach2` is 0 and not the attempt's value, because the step stops before the second projection (engine 28606e7d3).
+
+### N17: a held component that is the contact normal
+
+**Registered before any engine run with A4.2.** The bands are those of N1, N12, N14 and N15 and were not changed after the
+study. Common data: `h` 0.1, 2 particles per cell and direction, rho 1000, E 1e7, nu 0.3, damping 0, FLIP 1, g 10.
+
+| | Deck | Sizes | Asserted | Band from |
+|---|---|---|---|---|
+| a | **Half sheet on its symmetry plane.** `fix xmin x`, `fix xmax xy`, μ 0. Sheet 1.2 high, lower end at the top (y 1.5) of a block 0.5 high that reaches from the sheet's face to x = 1; `dt` 2e-4, 0.3 s | half-thickness 0.5, 1, 1.5, 2 cells × 4 bases | fall / (g T²/2) = 1 ± 0.03; **no corrected pair node on x = 0 in any step**; at least one flag-5 node at 0.5 cell | N1; the second is exact |
+| b | a's deck **pressed**, block 0.025 h into the sheet, 0.2 s | gimp 0.5 cell, bspline2 1 cell | no corrected pair node on x = 0 in any step. The fall is printed, no band | exact |
+| c | **Thin slab on a roller base.** N1's block and slope (30°, ramp 0.2 s, 0.5 s), slab over `fix ymin y`; `dt` 2e-4 | μ 0: 0.5, 1, 1.5 cells × 4 bases. μ 0.3: 1 cell gimp and linear, 1.5 bspline2, 2 bspline3 | slide = closed form ± 3 %; corrected normals within 10°, turn 5° or less | N1, N14 |
+| c′ | c with μ 0.3 on 0.5 cell, and on 1 cell for the B-splines | 4 + 2 | nothing: printed as the measured limit of A4.6 | – |
+| d | **Face inclined to a fixed face.** Channel 0.4 high, `fix ymin y`, `fix ymax y`; body 1 at 1 m/s, rows parallel to the face, faces meet at t1 = 0.02 s; `dt` 2e-4, 0.08 s | 15°, 20°, 30°, 45° × 4 bases; 10° gimp, bspline2, bspline3; −20° (the deck of 20° mirrored about mid-height) gimp and bspline2 | the first corrected step is t1's to two steps, **also counting the held nodes alone**; the held nodes' normals are (±1, 0) exactly | N15 |
+| d′ | d at 5° | 4 bases | first corrected step as in d, over all nodes. The depth is printed | N15 |
+| e | **Ledge.** a's deck, the block reaching one spacing under the sheet, the sheet's lower end one spacing above it; free fall meets it at 0.1 s; 0.2 s | 0.5 and 1 cell × 4 bases | first correction on x = 0 at 0.1 s to two steps; at 0.2 s the bodies do not approach | N15, N12 |
+| f | **3D.** a's sheet along z between two rollers (0.2 wide, `dt` 4e-4, 0.2 s); a quarter of a round pile (radius 0.5 cell, reduced by 0.049 h) in a collar on two symmetry planes | sheet 0.5 and 1 cell × 4 bases; pile × 4 bases | fall ± 3 %; no corrected node on the sheet's plane x = 0; none on the pile's axis | N1; exact |
+| g | **Swap and threads.** a (0.5 cell gimp, 1 cell bspline2) and f's pile with the body tags exchanged, and with 1, 2, 4 threads | 3 | exchanged: the same positions, bit for bit; threads: bit-identical | C0, §8 |
+| h | **Oracle.** A4.2 on random points: swap, shuffle; and one held-flat node checked by hand (A4.7) | – | bit for bit | A3's own test |
+
+A miss is reported as a miss.
+
+**What had already been run, and what nobody has.** The author of the rule ran most of these decks on a scratch model
+before the bands were written down. On those, N17 tests the implementation and not the idea.
+
+| | Run with the new rule on the author's model | Never run with it |
+|---|---|---|
+| a | all 16 (0.999 to 1.001) | – |
+| b | both (0.902, 0.955) | – |
+| c, μ 0 | 0.5 and 1 cell in four bases, 1.5 cells in bspline3 (1.001) | 1.5 cells in gimp, linear, bspline2 |
+| c, μ 0.3 | 1 cell in gimp and linear (1.011) | 1.5 cells in bspline2, 2 cells in bspline3. The engine with the older rule gives 1.022 and 1.020 at 0.4 s; no held node sees both bodies there |
+| c, turn of the normal | – | every case: only the angle was recorded (at most 2.7°) |
+| c′ | all 6 | – |
+| d | 20° and 45° in four bases; 15° and 30° in gimp; 10° in gimp, bspline2, bspline3 | 15° and 30° in linear, bspline2, bspline3 (30° in bspline2 on a channel of 0.2 only); −20° |
+| d′ | all 4 | – |
+| e | all 8 (first contact at step 500 to 502 of 500) | – |
+| f | all 12 (1.002 to 1.003) | – |
+| g | – | all |
+| h | 20 000 random sets for swap and shuffle | the node of A4.7 |
+
+The proposal marked only −20° and g as unseen.
+
+**Mutants.** HELDNOISE (code 28) restores A3.5 as committed at the held nodes: no A4.2, flag 5 never given, a node with every
+component held goes to A3.4 again. It is built and scored on the engine. The others stay on the oracle.
+
+| Mutant | Level | Killed by |
+|---|---|---|
+| HELDNOISE | engine and oracle | a: 0.078 (gimp 0.5 cell), 0.013 (bspline2 1 cell) |
+| limit \|y′\|/\|y*\| ≤ 0.2 in place of A4.2 | oracle | b: 0.165, held nodes corrected; a alone does **not** kill it |
+| held-flat node sent to A3.4 | oracle | a: 0.038 (the value of a gradient-only rule) |
+| two held axes tested one at a time | oracle | f, pile: 0.005 to 0.011 |
+| `q > 0` in place of `q > 0.5·(R_A + R_B)` | oracle | d at 10°: every held node dropped |
+
+**Tiers.** Always on: a gimp 0.5 and bspline2 1, b gimp, c gimp 0.5 (μ 0), d gimp 15°, e gimp 0.5, f pile gimp, h. The rest
+needs `LADRUNO_MPM_GATES=1`.
+
+**Also asserted, without a band:** the friction warning of A4.5 (once; not with μ 0; again after `mpm reset`), the restart
+warning, and the tallies after each kind of refused step.
