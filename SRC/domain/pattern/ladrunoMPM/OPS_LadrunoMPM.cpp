@@ -1078,13 +1078,14 @@ int cmdDebug(LadrunoMPMPattern *h)
   if (what == "matrixFreeConfig") {                                    // WP-303 (#1299): G-MF reads it
     // [useMatrixFree, quasiStatic, newmarkGamma, newmarkBeta, newmarkExplicit, rayAlphaM,
     //  ghostGamma, massCutoff, tol, absTol, maxNewton, gmresRestart, maxRestarts, linTol,
-    //  useExactTangent, useBlockJacobi, useOpenMP, runTaylorTest] -- the packed order (v7)
+    //  useExactTangent, useBlockJacobi, useOpenMP, runTaylorTest] -- the packed order (v7);
+    //  useExactTangent reads 0 = fd, 1 = tangent by default, 2 = `-jvp tangent` (WP-1478)
     const ladruno_mpm::MFConfig &c = h->matrixFreeConfig();
     std::vector<double> out = {
         h->matrixFreeSolver() ? 1.0 : 0.0, c.quasiStatic ? 1.0 : 0.0, c.newmarkGamma, c.newmarkBeta,
         c.newmarkExplicit ? 1.0 : 0.0, c.rayAlphaM, c.ghostGamma, c.massCutoff, c.tol, c.absTol,
         (double)c.maxNewton, (double)c.gmresRestart, (double)c.maxRestarts, c.linTol,
-        c.useExactTangent ? 1.0 : 0.0, c.useBlockJacobi ? 1.0 : 0.0, c.useOpenMP ? 1.0 : 0.0,
+        c.useExactTangent ? (c.tangentPinned ? 2.0 : 1.0) : 0.0, c.useBlockJacobi ? 1.0 : 0.0, c.useOpenMP ? 1.0 : 0.0,
         c.runTaylorTest ? 1.0 : 0.0};
     return outDoubles(out);
   }
@@ -1676,6 +1677,7 @@ int OPS_LadrunoMPM(void)
         if (m == "tangent") cfg.useExactTangent = true;
         else if (m == "fd") cfg.useExactTangent = false;
         else return fail("solver -jvp expects tangent or fd");
+        cfg.tangentPinned = cfg.useExactTangent;         // WP-1478: asked for, not the default
       } else if (opt == "-precond") {
         if (OPS_GetNumRemainingInputArgs() < 1) return fail("solver -precond block|diag");
         if (!readText("solver -precond <kind>", m)) return -1;

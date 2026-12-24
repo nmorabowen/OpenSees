@@ -86,6 +86,7 @@ struct MFConfig {
   bool   useBlockJacobi  = true;  // Phase 1.5: d x d nodal block-Jacobi (false = scalar diag)
   bool   useOpenMP    = false;    // parallel particle loop (always safe in tangentMatVec; residual only when mats.threadSafe())
   bool   runTaylorTest = false;   // R2-5 diagnostic: run log-log Taylor test at converged u
+  bool   tangentPinned   = false; // WP-1478: `-jvp tangent` was given: slow contraction never leaves it (a failed line search still does)
 };
 
 // One prescribed nodal DOF condition (from `fix` faces or `gridvel` boxes).
@@ -1628,6 +1629,8 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   std::vector<double> uPert(nDof), gPert(nDof), du(nDof), uTry(nDof), gTry(nDof);
   bool stepUseTan = hasExactTan;
   int slowTanCount = 0;
+  bool checkTan = false;            // WP-1478: two slow contractions, so test the product before the next one
+  const double slowRatio = 0.35;    // a Newton iteration that leaves more than this of ||g|| is slow
 
   for (int outer = 0; outer < cfg.maxNewton && !converged; outer++) {
     stats.newtonIters++;
@@ -1794,12 +1797,22 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       return false;
     };
 
+    // WP-1478: does the analytic product, and not the soil, explain a slow contraction? The part of ||g||
+    // that its error leaves unsolved is ||(J_fd - J_tan) du|| / ||g||. One residual and one matvec.
+    auto tangentIsInexact = [&]() -> bool {
+      std::vector<double> jTan, jFd;
+      if (!tangentMatVec(du, jTan) || !fdJvp(du, jFd)) return false;   // no evidence against it
+      for (int dof = 0; dof < nDof; dof++) jFd[dof] -= jTan[dof];
+      return mf_detail::vecNorm(jFd) > slowRatio * rCur;
+    };
+
     bool accepted = false;
     if (stepUseTan) {
-      if (solveLinear(/*useTan=*/true)) {
+      if (solveLinear(/*useTan=*/true) && !(checkTan && tangentIsInexact())) {
         accepted = tryLineSearch(/*allowNonMonotone=*/false);
       }
-      // Automatic FD-JVP fallback if analytical/continuum tangent stalled line search
+      checkTan = false;
+      // Automatic FD-JVP fallback if analytical/continuum tangent stalled line search (or failed the check)
       if (!accepted) {
         stats.fdFallbackSteps++;
         stepUseTan = false;
@@ -1807,13 +1820,14 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           accepted = tryLineSearch(/*allowNonMonotone=*/true);
         }
       } else if (rCur > targetRes) {
-        // Stagnation guard: if an approximate algorithmic tangent (e.g. ModifiedEuler SANISAND)
-        // contracts slowly twice in a row, polish the rest of this step with exact FD-JVP!
-        if (rCur > 0.35 * rPrev) {
-          slowTanCount++;
-          if (slowTanCount >= 2) {
-            stepUseTan = false;
-            stats.fdFallbackSteps++;
+        // Stagnation guard: an approximate algorithmic tangent (e.g. ModifiedEuler SANISAND) contracts slowly,
+        // but so does an exact one while plastic flow spreads. After two slow iterations in a row the next one
+        // measures the product along its own du, and FD-JVP polishes the rest of the step only if the error
+        // is large enough to explain them. An explicit `-jvp tangent` is not questioned.
+        if (rCur > slowRatio * rPrev) {
+          if (++slowTanCount >= 2 && !cfg.tangentPinned) {
+            checkTan = true;
+            slowTanCount = 0;
           }
         } else {
           slowTanCount = 0;

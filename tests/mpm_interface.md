@@ -343,7 +343,8 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   from a mode-F host, or from any host with a row, writes the current version with a WARNING (D3).
 - **Pack version 7** (both modes; WP-303, #1299) = version 6 + WP-298's matrix-free solver: the
   `useMatrixFree` flag, every `MFConfig` field (`mpm debug matrixFreeConfig` returns them in the
-  packed order) and the epoch's matrix-free counters (`mpm info mf*`, and `gridNodes` in
+  packed order; since WP-1478 the tangent field reads 0 = fd, 1 = tangent by default, 2 = `-jvp
+  tangent` given, and older builds read 2 as tangent) and the epoch's matrix-free counters (`mpm info mf*`, and `gridNodes` in
   matrix-free mode). A matrix-free mode-A host never creates particle elements, so it holds its
   materials as mode F does: it sends them after the payload (N = its particle count; `recvSelf`
   expects N in mode F or when the restored pack is matrix-free, 0 otherwise) and saves before its
