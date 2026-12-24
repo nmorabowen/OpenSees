@@ -741,7 +741,8 @@ def test_mode_f_hdf5_contract1_to_contract2_roundtrip(tmp_path):
     model_path = tmp_path / "deck.aem.h5"
     out_path = tmp_path / "deck.ladruno"
 
-    ac.write_valid_aem_model(model_path, ndm=2, include_rebars=True, compress=1)
+    # P4a: L=1.0 m default Contract 1 deck requires GfII > 360.6 J/m^2 under longest()
+    ac.write_valid_aem_model(model_path, ndm=2, include_rebars=True, compress=1, gf_ii=400.0)
     assert ac.validate_aem_model(str(model_path)) == []
 
     ops.wipe()
@@ -923,8 +924,9 @@ def test_mode_a_2d_gf_mesh_objective_fracture_and_wsep():
             "-gf", Gf_target,
         )
 
-    # Physical opening separation w_sep = 1.0 mm must sever at u = 1.0 mm for BOTH L=0.1 m and L=0.5 m
-    for L_test in (0.10, 0.50):
+    # Physical opening separation w_sep = 1.0 mm must sever at u = 1.0 mm for BOTH L=0.1 m and L=0.3 m
+    # (P4a: L=0.30 m < L_max=0.32 m keeps the 3x length ratio snap-back free without -gfII)
+    for L_test in (0.10, 0.30):
         ops.wipe()
         ops.model("basic", "-ndm", 2, "-ndf", 3)
         ops.node(1, 0.0, 0.0)
@@ -1302,8 +1304,9 @@ def test_mode_f_2d_contract1_gf_changes_response(tmp_path):
 
     def _run_pull(gf_val: float) -> tuple[int, float]:
         h5_path = tmp_path / f"pull_gf_{int(gf_val)}.aem.h5"
+        # P4a: L=1.0 m Contract 1 deck requires GfII > 360.6 J/m^2; pure tension depends only on G_f
         ac.write_valid_aem_model(
-            h5_path, ndm=2, include_rebars=False, gf=gf_val, w_sep=0.02
+            h5_path, ndm=2, include_rebars=False, gf=gf_val, gf_ii=400.0, w_sep=0.02
         )
         ops.wipe()
         ops.model("basic", "-ndm", 2, "-ndf", 3)
@@ -1619,7 +1622,8 @@ def test_p2_2d_closed_crack_coulomb_hysteresis_open_slip_and_save_restore(tmp_pa
     Coulomb slip memory (gam_p), dissipating exact loop work 4*mu*N*(A - mu*N/K),
     unloading with elastic stick stiffness G*A/L, resetting slip on open-crack
     free sliding, and surviving database save/restore round-trips."""
-    L, h, t = 0.5, 0.4, 0.25
+    # P4a: shrink L 0.5 -> 0.4 m (< L_max=0.48 m); amp=2e-3 decays cohesion exp(-x) << 1e-6 before peak
+    L, h, t = 0.4, 0.4, 0.25
     area = h * t
     E, G = 30.0e9, 12.0e9
     mu = 0.7
@@ -1810,7 +1814,10 @@ def test_p3_2d_model_file_concrete_modulus_consistency(tmp_path, capfd):
 
     def _write_case(name: str, E: float, fc: float, eps_c0: float, mat_kind: int = 1) -> Path:
         p = tmp_path / name
-        ac.write_valid_aem_model(p, ndm=2, include_rebars=False, gf=300.0)
+        # P4a: L=1.0 m at E=15 GPa, G=6 GPa requires GfII > 625 J/m^2 for concrete (mat_kind=1)
+        ac.write_valid_aem_model(
+            p, ndm=2, include_rebars=False, gf=300.0, gf_ii=(700.0 if mat_kind == 1 else None)
+        )
         with h5py.File(p, "r+") as f:
             f["INTERFACES/MAT_KIND"][...] = np.array([mat_kind], dtype="<i4")
             mp = f["INTERFACES/MAT_PARAMS"][...].copy()
@@ -1878,7 +1885,8 @@ def test_issue1429_shear_locking_closed_crack_slides_at_mu_N():
     (cf = 1/(0.4*4 + 0.5) = 0.47619), stick stiffness is cf*G*A/L while a
     closed crack still slides at exact mu*N (not 0.476*mu*N) with consistent
     tangent and cyclic dissipation."""
-    b, t, L = 0.4, 0.25, 0.8
+    # P4a: scale (b, t, L) keeping L/b=2 (cf=1/2.1) and area=0.1 exact with L=0.2 < L_max=0.2286 m
+    b, t, L = 0.1, 1.0, 0.2
     area = b * t
     E, G = 30.0e9, 12.0e9
     mu = 0.7
@@ -1947,7 +1955,8 @@ def test_issue1429_shear_locking_cohesive_strength_preserved():
     """Issue #1429: scaling G inside the shear law preserves the full cohesive
     shear strength tau0*A under -shearLocking (previously reduced to cf*tau0*A),
     reached at shear displacement tau0*L/(cf*G) with elastic slope cf*G*A/L."""
-    b, t, L = 0.4, 0.25, 0.8
+    # P4a: scale (b, t, L) keeping L/b=2 (cf=1/2.1) and area=0.1 exact with L=0.2 < L_max=0.2286 m
+    b, t, L = 0.1, 1.0, 0.2
     area = b * t
     E, G = 30.0e9, 12.0e9
     tau0 = 2.0e6
@@ -1972,8 +1981,9 @@ def test_issue1429_shear_locking_cohesive_strength_preserved():
             "-noCorot",
         )
         # Step 1: 95% of true cracking displacement (well past old tau0*L/G crack point)
-        # Step 2: 105% of true cracking displacement -> cracks cleanly
-        path = [0.95 * du_crack, 1.05 * du_crack]
+        # Step 2: 105% of true cracking displacement -> cracks & softens per P4a
+        # Step 3: 2.0e-3 m -> cohesion fully softened (< 1e-6)
+        path = [0.95 * du_crack, 1.05 * du_crack, 2.0e-3]
         ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, *path, path[-1])
         ops.pattern("Plain", 1, 1)
         ops.sp(2, 2, 1.0)
@@ -1993,6 +2003,13 @@ def test_issue1429_shear_locking_cohesive_strength_preserved():
 
         assert ops.analyze(1) == 0
         assert float(ops.eleResponse(1, "damage")[0]) == pytest.approx(1.0)
+        # P4a: at 1.05 * du_crack, open shear softens to exp(-0.05/etaS) * tau0 * area
+        eta_s = (100.0 * (cf * G / L)) / (2.5e6 * tau0) - 0.5
+        assert float(ops.eleResponse(1, "forces")[4]) == pytest.approx(
+            math.exp(-0.05 / eta_s) * tau0 * area, rel=1e-6
+        )
+
+        assert ops.analyze(1) == 0
         assert abs(float(ops.eleResponse(1, "forces")[4])) < 1e-6
     finally:
         ops.wipe()
@@ -2414,7 +2431,9 @@ def test_p5_2d_newton_tangent_free_shear_dof_uncracked_and_stick(flag, factor):
     between a concrete face (carrying -shearLocking or -gridShear) and an
     elastic face must converge in <= 3 Newton iterations both uncracked and
     in closed-crack stick after reversal."""
-    L, h, t = 0.8, 0.4, 0.25
+    # P4a: shorter blocks L=0.10, h=0.05, t=2.0 keep L/h=2 (cf=1/2.1) and area=0.1 exact
+    # while staying below both longest() (0.2286 m) and 2-block series snap-back (0.117 m)
+    L, h, t = 0.10, 0.05, 2.0
     E, G = 30.0e9, 12.0e9
     N_comp = 600.0e3
     try:
@@ -2441,7 +2460,8 @@ def test_p5_2d_newton_tangent_free_shear_dof_uncracked_and_stick(flag, factor):
         ops.pattern("Plain", 1, 1)
         ops.load(3, -N_comp, 0.0, 0.0)
 
-        up = np.linspace(0.0, 2.5e-3, 251)[1:]
+        # Keep >= 12 uncracked steps at L=0.10 m (step size 5e-6 < du_cr/12) before cracking
+        up = np.linspace(0.0, 2.5e-3, 501)[1:]
         rev = 2.5e-3 - 1.0e-5 * np.arange(1, 11)
         path = list(up) + list(rev)
         ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, *map(float, path), float(path[-1]))
@@ -2482,7 +2502,8 @@ def test_p5_2d_recorder_force_equals_nodal_force(tmp_path, flag, factor, is_conc
     and -gridShear, elastic and concrete."""
     import h5py
 
-    L, h, t = 0.8, 0.4, 0.25
+    # P4a: scale (L, h, t) keeping L/h=2 (cf=1/2.1) and area=0.1 exact with L=0.2 < L_max=0.2286 m
+    L, h, t = 0.2, 0.1, 1.0
     area = h * t
     E, G = 30.0e9, 12.0e9
     du = 1.0e-5

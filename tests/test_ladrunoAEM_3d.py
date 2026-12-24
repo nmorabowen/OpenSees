@@ -639,18 +639,24 @@ def test_3d_concrete_crushing_mohr_coulomb_mixed_wsep_and_rebar():
         "-gf", ft, 150.0,
     )
     N_comp = 540.0e3  # sigma = -6.0 MPa
-    ops.timeSeries("Linear", 1)
+    # P4a: apply compression first so Newton starts closed (not at ux=0 -> flat plateau),
+    # then ramp biaxial shear to (3.6e-3, -2.7e-3) along (0.8, -0.6) so cohesion decays (< 1e-6)
+    ops.timeSeries("Constant", 1)
     ops.pattern("Plain", 1, 1)
     ops.load(2, -N_comp, 0.0, 0.0, 0.0, 0.0, 0.0)
-    ops.sp(2, 2, 1.2e-3)
-    ops.sp(2, 3, -0.9e-3)
+    ops.timeSeries("Linear", 2)
+    ops.pattern("Plain", 2, 2)
+    ops.sp(2, 2, 3.6e-3)
+    ops.sp(2, 3, -2.7e-3)
     ops.system("FullGeneral")
     ops.numberer("Plain")
     ops.constraints("Transformation")
     ops.test("NormUnbalance", 1.0e-4, 30)
     ops.algorithm("Newton")
-    ops.integrator("LoadControl", 0.1)
+    ops.integrator("LoadControl", 0.0)
     ops.analysis("Static")
+    assert ops.analyze(1) == 0  # establish closed compression state before shearing
+    ops.integrator("LoadControl", 0.1)
     for _ in range(10):
         assert ops.analyze(1) == 0
 
@@ -826,7 +832,7 @@ def test_3d_concrete_crushing_mohr_coulomb_mixed_wsep_and_rebar():
     assert float(ops.eleResponse(1, "damage")[0]) == pytest.approx(1.0)
 
     # Stage 2: remove pattern 1, reset domain time to 0, and ramp into tiny tension
-    # (0.5 * eps_cr -> 1.0 * eps_cr) — must stay continuous with no ft jump or secant blow-up!
+    # (0.5 * eps_cr -> 1.0 * eps_cr) — must match P4a coupled residual tension cleanly!
     ops.remove("loadPattern", 1)
     ops.setTime(0.0)
     ops.timeSeries("Linear", 2)
@@ -836,12 +842,23 @@ def test_3d_concrete_crushing_mohr_coulomb_mixed_wsep_and_rebar():
     ops.sp(2, 2, 0.0)
     ops.sp(2, 3, 0.0)
     ops.integrator("LoadControl", 0.5)
+    # P4a: compute exact residual tension left after Stage 1 closed-shear cracking
+    # (Sargin compression k=2 gives sig = -fc*(2r - r^2) at eps = -0.00025 and -0.0005)
+    ref_6d = _P4aRefFace3D(L, E=E, Gs=G, ft=ft, tau0=tau0, mu=mu, res=res_shear, Gf=150.0)
+    for frac in (0.5, 1.0):
+        r_c = (frac * 0.0005) / eps_c0
+        sig_sargin = -fc * (2.0 * r_c - r_c * r_c)
+        ref_6d(sig_sargin * L / E, np.array([frac * 0.0012 * L, -frac * 0.0009 * L]))
+    sig_ref_half, _, _ = ref_6d(0.5 * eps_cr * L, np.zeros(2))
+    sig_ref_peak, _, _ = ref_6d(1.0 * eps_cr * L, np.zeros(2))
+
     assert ops.analyze(1) == 0
     f_half = np.array(ops.eleResponse(1, "force"), dtype=float)
-    assert abs(f_half[6] - 0.5 * ft * area) / (ft * area) < 1e-6
+    assert abs(f_half[6] - sig_ref_half * area) / (ft * area) < 1e-6
     assert ops.analyze(1) == 0
     f_peak_t = np.array(ops.eleResponse(1, "force"), dtype=float)
-    assert abs(f_peak_t[6] - ft * area) / (ft * area) < 1e-6
+    assert abs(f_peak_t[6] - sig_ref_peak * area) / (ft * area) < 1e-6
+    assert 0.0 < f_half[6] < f_peak_t[6] < ft * area
 
 
 # ---------------------------------------------------------------------------
@@ -1194,7 +1211,8 @@ def test_p2_3d_closed_crack_coulomb_hysteresis_direction_and_save_restore(tmp_pa
     Coulomb slip memory (gam_p1, gam_p2) with exact cyclic hysteresis work,
     direction tracking on orthogonal sliding, open-crack free slip, and
     database save/restore preservation."""
-    L, h, t = 0.5, 0.4, 0.25
+    # P4a: shrink L 0.5 -> 0.4 m (< L_max=0.48 m); amp=2e-3 decays cohesion exp(-x) << 1e-6 before peak
+    L, h, t = 0.4, 0.4, 0.25
     area = h * t
     E, G = 30.0e9, 12.0e9
     mu = 0.7
@@ -1724,7 +1742,8 @@ def test_p5_3d_newton_tangent_free_shear_dof_uncracked_and_stick():
     """Consistent 3D shear tangent check: 3-node 3D chain with a free shear DOF
     between a concrete -gridShear face and an elastic face must converge in
     <= 3 Newton iterations both uncracked and in closed-crack stick."""
-    L, h, t = 0.8, 0.4, 0.25
+    # P4a: shorter blocks L=0.15 m (< 0.192 m series snap-back threshold) keep 2-block chain monotonic
+    L, h, t = 0.15, 0.4, 0.25
     E, G = 30.0e9, 12.0e9
     N_comp = 600.0e3
     try:
