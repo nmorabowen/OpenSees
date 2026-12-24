@@ -518,6 +518,144 @@ int runTaylorSuite()
   return 0;
 }
 
+// WP-1483: a dense LU with partial pivoting in the place of the host's sparse solver
+class DenseCoarseSolver : public MFCoarseSolver {
+ public:
+  bool broken = false;                 // report every matrix as singular
+  bool factor(int n_, const std::vector<int> &ptr, const std::vector<int> &row,
+              const std::vector<double> &val, bool) override
+  {
+    n = n_;
+    if (broken) return false;
+    A.assign((size_t)n * n, 0.0);
+    piv.assign((size_t)n, 0);
+    for (int j = 0; j < n; j++)
+      for (int e = ptr[j]; e < ptr[j + 1]; e++) {
+        if (e > ptr[j] && row[e] <= row[e - 1]) return false;   // rows must come sorted
+        A[(size_t)row[e] * n + j] = val[e];
+      }
+    for (int k = 0; k < n; k++) {
+      int p = k;
+      for (int i = k + 1; i < n; i++) if (std::fabs(A[(size_t)i * n + k]) > std::fabs(A[(size_t)p * n + k])) p = i;
+      piv[k] = p;
+      if (A[(size_t)p * n + k] == 0.0) return false;
+      if (p != k) for (int j = 0; j < n; j++) std::swap(A[(size_t)p * n + j], A[(size_t)k * n + j]);
+      for (int i = k + 1; i < n; i++) {
+        const double f = (A[(size_t)i * n + k] /= A[(size_t)k * n + k]);
+        if (f != 0.0) for (int j = k + 1; j < n; j++) A[(size_t)i * n + j] -= f * A[(size_t)k * n + j];
+      }
+    }
+    return true;
+  }
+  bool solve(const std::vector<double> &b, std::vector<double> &x) override
+  {
+    x = b;
+    for (int k = 0; k < n; k++) std::swap(x[k], x[piv[k]]);
+    for (int i = 0; i < n; i++) for (int j = 0; j < i; j++) x[i] -= A[(size_t)i * n + j] * x[j];
+    for (int i = n - 1; i >= 0; i--) {
+      for (int j = i + 1; j < n; j++) x[i] -= A[(size_t)i * n + j] * x[j];
+      x[i] /= A[(size_t)i * n + i];
+    }
+    return true;
+  }
+ private:
+  int n = 0;
+  std::vector<double> A;
+  std::vector<int> piv;
+};
+
+// WP-1483: a yielding footing on a slope, so that the coarse space has air parents, fixed parents and, with
+// an odd cell count, a last node between two coarse ones. Four steps: the last three have increments.
+// The push stays at 1.5 mm a step: from 2 mm on, Newton itself can stall at the cone's apex in this deck,
+// with node blocks alone as with the coarse grid, and which run stalls is chance.
+struct CoarseCase { int nd; Basis basis; int fbar; int smallKin; double ghost; bool odd; bool quasiStatic; };
+int runCoarse(const CoarseCase &c, int precond, std::vector<double> &x, MFStats &sum, std::string &err)
+{
+  Engine eng;
+  const double x0[3] = {0.0, 0.0, 0.0}, h = 0.25;
+  const int nx = c.nd == 3 ? (c.odd ? 7 : 6) : (c.odd ? 11 : 10), nz = c.odd ? 5 : 6;
+  const int n[3] = {nx, c.nd == 3 ? (c.odd ? 5 : 4) : nz, nz};
+  eng.setGrid(c.nd, x0, h, n, err);
+  eng.par.basis = c.basis; eng.par.smallKin = c.smallKin; eng.par.antiLocking = c.fbar;
+  const int up = c.nd - 1;
+  eng.par.gravity[up] = -9.81;
+  eng.fc.fixMask[0] = eng.fc.fixMask[1] = 1u;
+  if (c.nd == 3) eng.fc.fixMask[2] = eng.fc.fixMask[3] = 2u;
+  eng.fc.fixMask[2 * up] = c.nd == 3 ? 7u : 3u;
+  const double s = h / 2, lp[3] = {s / 2, s / 2, s / 2}, zero[3] = {0, 0, 0}, W = nx * h, H = (nz - 2) * h;
+  int64_t id = 0;
+  for (int i = 0; i < 2 * n[0]; i++)
+    for (int j = 0; j < (c.nd == 3 ? 2 * n[1] : 1); j++)
+      for (int k = 0; k < 2 * nz; k++) {
+        const double X = (i + 0.5) * s, Z = (k + 0.5) * s;
+        const double top = X < 0.5 * W ? H : std::max(2 * h, H - (X - 0.5 * W));
+        if (Z > top) continue;
+        const double q[3] = {X, c.nd == 3 ? (j + 0.5) * s : Z, Z};
+        if (eng.addParticle(id++, 1, 1, 1900.0, c.nd == 3 ? s * s * s : s * s, q, lp, zero, 0, err) < 0) return 1;
+      }
+  NonAssocDPMats mats(c.nd, eng.P.size(), 1.0e7, 0.3, 4.0e3, 30.0, 0.0);
+  MFConfig cfg;
+  cfg.quasiStatic = c.quasiStatic; cfg.massCutoff = 1e-6; cfg.ghostGamma = c.ghost;
+  cfg.tol = 1e-9; cfg.gmresRestart = 200;
+  cfg.twoLevel = precond > 0; cfg.coarseAfter = 0; cfg.coarseIncrements = precond != 2; cfg.checkCoarse = precond > 0;
+  DenseCoarseSolver lu;
+  lu.broken = precond == 3;
+  MFStepInput in;
+  in.coarseSolver = &lu;
+  for (int ix = 1; ix <= 3; ix++)
+    for (int iy = 0; iy <= (c.nd == 3 ? 2 : 0); iy++) {
+      const int ijk[3] = {ix, c.nd == 3 ? iy : nz - 2, nz - 2};
+      in.prescribed.push_back(MFPrescribedDOF{eng.grid.extId(ijk), up, -0.0015, c.quasiStatic ? 0.0 : -0.075});
+    }
+  double worst = -1.0;
+  for (int st = 0; st < 4; st++) {
+    MFStats m;
+    if (eng.advanceMatrixFree(0.02, 1.0, mats, cfg, in, m, err) != 0) return 1;
+    worst = std::max(worst, m.coarseCheck);
+    sum.newtonIters += m.newtonIters; sum.krylovIters += m.krylovIters; sum.coarseBuilds += m.coarseBuilds;
+    sum.coarseFallbacks += m.coarseFallbacks; sum.coarseDofs = m.coarseDofs; sum.nActiveNodes = m.nActiveNodes;
+  }
+  sum.coarseCheck = worst;
+  x = eng.P.x;
+  double ep = 0.0;
+  for (double v : mats.epCommit) ep = std::max(ep, std::fabs(v));
+  sum.finalRes = ep;
+  return 0;
+}
+
+int runCoarseSuite()
+{
+  int rc = 0;
+  const CoarseCase cases[] = {
+      {2, BASIS_GIMP, 1, 0, -2.0, false, true},     {2, BASIS_GIMP, 1, 0, -2.0, true, true},
+      {2, BASIS_LINEAR, 0, 0, -2.0, true, true},    {2, BASIS_BSPLINE2, 1, 0, -2.0, true, false},
+      {2, BASIS_BSPLINE3, 1, 0, -2.0, false, true}, {2, BASIS_GIMP, 1, 1, 0.01, true, false},
+      {3, BASIS_GIMP, 1, 0, -2.0, true, true},      {3, BASIS_GIMP, 0, 0, -1.0, false, true},
+      {3, BASIS_BSPLINE2, 1, 0, -2.0, false, true}};
+  for (const CoarseCase &c : cases) {
+    std::vector<double> x[4];
+    MFStats m[4];
+    std::string err;
+    bool ok = true;
+    for (int k = 0; k < 4; k++)                  // node blocks; two-level; without increments; a singular matrix
+      if (runCoarse(c, k, x[k], m[k], err) != 0) { std::printf("[FAIL] run %d: %s\n", k, err.c_str()); ok = false; }
+    double d[4] = {0, 0, 0, 0};
+    for (int k = 1; ok && k < 4; k++)
+      for (size_t i = 0; i < x[0].size(); i++) d[k] = std::max(d[k], std::fabs(x[k][i] - x[0][i]));
+    ok = ok && m[1].coarseCheck >= 0.0 && m[1].coarseCheck < 1e-12 && m[2].coarseCheck < 1e-12 &&
+         std::max(d[1], std::max(d[2], d[3])) < 1e-8 && m[1].finalRes > 1e-5 && m[1].krylovIters < m[0].krylovIters &&
+         m[1].coarseFallbacks == 0 && m[3].coarseBuilds == 0 && m[3].coarseFallbacks == m[3].newtonIters;
+    std::printf("[%s] coarse %dD %-8s fbar=%d smallKin=%d ghost=%g odd=%d qs=%d: nodes %d, coarse %d, plastic %.1e | check %.1e %.1e"
+                " | Krylov %d -> %d, %d | Newton %d, %d, %d, %d | dx %.1e %.1e %.1e\n",
+                ok ? "PASS" : "FAIL", c.nd, basisName(c.basis), c.fbar, c.smallKin, c.ghost, c.odd, c.quasiStatic,
+                m[1].nActiveNodes, m[1].coarseDofs, m[1].finalRes, m[1].coarseCheck, m[2].coarseCheck, m[0].krylovIters,
+                m[1].krylovIters, m[2].krylovIters, m[0].newtonIters, m[1].newtonIters, m[2].newtonIters, m[3].newtonIters,
+                d[1], d[2], d[3]);
+    if (!ok) rc = 1;
+  }
+  return rc;
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -526,6 +664,7 @@ int main(int argc, char **argv)
   for (int i = 1; i < argc; i++) {
     if (std::strcmp(argv[i], "--bench3d") == 0) bench3d = true;
     if (std::strcmp(argv[i], "--taylor") == 0)  doTaylor = true;
+    if (std::strcmp(argv[i], "--coarse") == 0)  return runCoarseSuite();
   }
   if (doTaylor) return runTaylorSuite();
 

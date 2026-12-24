@@ -264,6 +264,10 @@ LadrunoMPMPattern::infoCounter(const std::string &w, bool &ok) const
   if (w == "mfWallP2GUs") return mfWallP2GUs;
   if (w == "mfWallResUs") return mfWallResUs;
   if (w == "mfWallMatVecUs") return mfWallMatVecUs;
+  if (w == "mfCoarseBuilds") return mfCoarseBuildsTotal;          // WP-1483
+  if (w == "mfCoarseFallbacks") return mfCoarseFallbackTotal;
+  if (w == "mfCoarseDofs") return mfCoarseDofs;
+  if (w == "mfWallCoarseUs") return mfWallCoarseUs;
   if (w == "failDump") return LadrunoMPMPoint::diagnose ? 1 : 0;   // WP-249: the process-wide switch
   ok = false;
   return 0;
@@ -1778,7 +1782,8 @@ LadrunoMPMPattern::packState(Vector &out)
     k.put(c.quasiStatic ? 1 : 0); k.put(c.newmarkGamma); k.put(c.newmarkBeta);
     k.put(c.newmarkExplicit ? 1 : 0); k.put(c.rayAlphaM); k.put(c.ghostGamma); k.put(c.massCutoff);
     k.put(c.tol); k.put(c.absTol); k.put(c.maxNewton); k.put(c.gmresRestart); k.put(c.maxRestarts);
-    k.put(c.linTol); k.put(c.useExactTangent ? (c.tangentPinned ? 2 : 1) : 0); k.put(c.useBlockJacobi ? 1 : 0);
+    k.put(c.linTol); k.put(c.useExactTangent ? (c.tangentPinned ? 2 : 1) : 0);
+    k.put(c.twoLevel ? 2 : (c.useBlockJacobi ? 1 : 0));   // 2: the WP-1483 trailer below; an older build reads node blocks
     k.put(c.useOpenMP ? 1 : 0); k.put(c.runTaylorTest ? 1 : 0);
     // the epoch's counters (`mpm info mf*`, `gridNodes`), so a restored run reports what the
     // uninterrupted one does
@@ -1786,6 +1791,15 @@ LadrunoMPMPattern::packState(Vector &out)
     k.put((double)mfMatVecsTotal); k.put((double)mfFdFallbackTotal); k.put((double)mfNonMonotoneTotal);
     k.put((double)mfWallP2GUs); k.put((double)mfWallResUs); k.put((double)mfWallMatVecUs);
     k.put((double)mfLastActiveNodes);
+  }
+  // WP-1483: written only with `-precond twoLevel`, and always the LAST record, after those of any later
+  // version: a reader that does not know it (an older build) stops before it and runs on node blocks.
+  if (ver >= 7 && mfCfg.twoLevel) {
+    k.put(mfCfg.coarseIncrements ? 1 : 0); k.put(mfCfg.coarseAfter);
+    k.put((double)eng.mfPrev.size());
+    for (const ladruno_mpm::Engine::MFIncrement &q : eng.mfPrev) { k.putv(q.ext); k.putv(q.u); }
+    k.put((double)mfCoarseBuildsTotal); k.put((double)mfCoarseFallbackTotal); k.put(mfCoarseDofs);
+    k.put((double)mfWallCoarseUs);
   }
   out.resize((int)k.d.size());
   for (int i = 0; i < (int)k.d.size(); i++) out(i) = k.d[i];
@@ -2002,6 +2016,7 @@ LadrunoMPMPattern::unpackState(const Vector &in)
   mfMatVecsTotal = mfFdFallbackTotal = mfNonMonotoneTotal = 0;
   mfWallP2GUs = mfWallResUs = mfWallMatVecUs = 0;
   mfLastActiveNodes = 0;
+  clearCoarseRecord();                              // WP-1483
   if (ver >= 7) {
     ladruno_mpm::MFConfig c;
     const bool on = u.get() != 0.0;
@@ -2013,7 +2028,8 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     c.linTol = u.get();
     const double jvp = u.get();                     // WP-1478: 0 fd, 1 tangent, 2 `-jvp tangent` given
     c.useExactTangent = jvp != 0.0; c.tangentPinned = jvp == 2.0;
-    c.useBlockJacobi = u.get() != 0.0;
+    const double prec = u.get();                    // WP-1483: 0 diag, 1 block, 2 twoLevel
+    c.useBlockJacobi = prec != 0.0; c.twoLevel = prec == 2.0;
     c.useOpenMP = u.get() != 0.0; c.runTaylorTest = u.get() != 0.0;
     mfNewtonTotal = (long)u.get(); mfKrylovTotal = (long)u.get(); mfResEvalsTotal = (long)u.get();
     mfMatVecsTotal = (long)u.get(); mfFdFallbackTotal = (long)u.get(); mfNonMonotoneTotal = (long)u.get();
@@ -2028,6 +2044,20 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     opserr << "WARNING mpm restart pack -- version " << ver << " carries no solver record (pack"
               " version 7, WP-303): mode A restores on the assembled (direct) solver with the"
               " default matrix-free configuration\n";
+  }
+  if (mfCfg.twoLevel) {                             // WP-1483: the last record of the pack (packState)
+    mfCfg.coarseIncrements = u.get() != 0.0;
+    mfCfg.coarseAfter = (int)u.get();
+    const int nq = (int)u.get();
+    if (nq < 0 || nq > 3) return -1;
+    for (int i = 0; i < nq && !u.bad; i++) {
+      ladruno_mpm::Engine::MFIncrement q;
+      u.getv(q.ext); u.getv(q.u);
+      if (q.u.size() != q.ext.size() * (size_t)ndm) return -1;
+      eng.mfPrev.push_back(q);
+    }
+    mfCoarseBuildsTotal = (long)u.get(); mfCoarseFallbackTotal = (long)u.get(); mfCoarseDofs = (int)u.get();
+    mfWallCoarseUs = (long)u.get();
   }
   if (u.bad) return -1;
   for (int f = 0; f < 6; f++) if (plateTag[f] != 0) liveTags.insert(plateTag[f]);
