@@ -1,0 +1,69 @@
+# Limit analysis: the open-solver lane (WP-237d; ADR 237, sections 16 and 16.2).
+#
+# `limit-open-solver` exports the programs of the limit-analysis reference (tests/limit_reference.py), solves each in a
+# child process that reads the exported file and writes a solution file (tests/limit_open_solver.py), and certifies the
+# answers with the independent checker (tests/limit_certificate.py). It runs level L2 (the same files through Clarabel
+# and QOCO) and the reduced level L3: exact reductions, the gravity cases and their mutants, and the property gates.
+# Pure Python: no OpenSees build, no MKL, no licence.
+#
+# A missing or failing solver FAILS this job. Nothing in it skips, and no step may get `continue-on-error`.
+#
+# NOT a required check. Making it one is owner decision O17, and `paths:` below would have to go first: GitHub reports
+# nothing for a workflow its path filter leaves out, so a required check would stay pending for ever on every other PR.
+# (Then: no `paths:`, a `changes` job like the one in ladruno.yml, and an `if:` on the job; a skipped job passes.)
+name: Ladruno limit analysis
+
+on:
+  push:
+    branches: [ladruno]
+    paths:
+      - ".github/workflows/ladruno_limit.yml"
+      - "ci/limit_open_solver_requirements.txt"
+      - "tests/limit_*"
+      - "tests/test_limit_contract.py"
+      - "tests/data/limit/**"
+  # Drafts too: it costs a few minutes on one runner, and only for a PR that touches the files above.
+  pull_request:
+    branches: [ladruno]
+    paths:                  # the same list as above
+      - ".github/workflows/ladruno_limit.yml"
+      - "ci/limit_open_solver_requirements.txt"
+      - "tests/limit_*"
+      - "tests/test_limit_contract.py"
+      - "tests/data/limit/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  limit-open-solver:
+    name: limit-open-solver
+    if: github.repository == 'nmorabowen/OpenSees'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+      RAYON_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: ci/limit_open_solver_requirements.txt
+      - name: install the pinned solvers
+        run: pip install -r ci/limit_open_solver_requirements.txt
+      # pytest does not collect these files by itself (they are not test_*.py), so that Zone-A and a machine without
+      # the solvers never run them. Name every one here; the replay file checks that this list is complete.
+      - name: L2 replay, reduced L3, gravity cases and property gates
+        run: >-
+          python -m pytest -q -p no:cacheprovider --durations=10
+          tests/limit_lane_replay.py
+          tests/limit_lane_gravity.py
+          tests/limit_lane_property_gates.py
