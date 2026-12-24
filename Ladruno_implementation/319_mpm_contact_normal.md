@@ -1,7 +1,7 @@
 ---
 title: "WP-319 — MPM contact: the separating-direction normal"
 program: "#1075 (MPM); fixes #1330, informs #1224"
-status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule; Amendment 2 the same day: the engine's numbers; Amendment 3 the same day: Amendment 4 of the interface and gate N17, before any code; Amendment 4 the same day: the engine's numbers for N17; Amendment 5 on 2026-12-24: Amendment 5 of the interface and N17's graded rows, before any code; the same day: the engine's numbers for them (section 13)"
+status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule; Amendment 2 the same day: the engine's numbers; Amendment 3 the same day: Amendment 4 of the interface and gate N17, before any code; Amendment 4 the same day: the engine's numbers for N17; Amendment 5 on 2026-12-24: Amendment 5 of the interface and N17's graded rows, before any code; the same day: the engine's numbers for them (section 13); the same day, after an independent review and a design study: the limits of piles, corners, ledges and long particles corrected (section 14), no change of the rule"
 ---
 
 # WP-319 — the contact normal
@@ -18,8 +18,9 @@ whose particles follow the surface.
 
 **What to read.** The normative text is **Amendments 3 to 5 of `tests/mpm_contact_interface.md`** (A3.1 to A3.11, A4.1 to
 A4.7, A5.1 to A5.6). This brief holds the reasons, the measurements, the gates and the list of files. Where the two
-differ, the interface wins. Sections 10 to 13 are the newest part: a held component that is the contact normal, gate N17,
-what the engine gives for it, and the same with particles of different size (section 12, on the engine in section 13).
+differ, the interface wins. Sections 10 to 13 are the newest part of the rule: a held component that is the contact normal,
+gate N17, what the engine gives for it, and the same with particles of different size (section 12, on the engine in section
+13). Section 14 says what the rule does not do: the limits as they were measured last. Read it before you model a pile.
 
 ## 1. The rule in short (rewritten by Amendment 1)
 
@@ -63,11 +64,11 @@ part of a row that Amendment 1 added. Slide is measured over the closed form of 
 | **N10 mutants** | `OLDNORMAL` (K4″ with A1.1's extents) turns N1, N2 and N5 red; the existing `NORMALFLIP` still turns its gates red. *New:* `NOFALLBACK` (every node that needs the fallback gets no normal) turns N12 red. |
 | **N11 cost** | Time per step of the contact core against today's on the WP-253 contact deck; reported, and explained above 10 %. |
 | **N12 deep overlap** *(new)* | Two blocks whose faces start 1 h inside each other, closing at 1 m/s: at 0.25 s they part with a relative speed in (0, 1] m/s and their faces overlap by at most 0.1 h; `nFallbackCum > 0`, momentum to 1e-12. 2D gimp and bspline2, 3D gimp. |
-| **N13 particle shape** *(new)* | N1's deck with particles 0.05 × 0.1, 0.1 × 0.05, 0.025 × 0.05 on 0.1 × 0.05, and a block at 3 particles per cell on a slab at 2: within 3 %. |
+| **N13 particle shape** *(new)* | N1's deck with particles 0.05 × 0.1, 0.1 × 0.05, 0.025 × 0.05 on 0.1 × 0.05, and a block at 3 particles per cell on a slab at 2: within 3 %. *Section 14:* no block passes an edge in these decks. Particles longer along the face than across it brake one that does. |
 | **N14 normal quality** *(new)* | Over the corrected nodes of N1, N2 and N5: largest angle to the true normal ≤ 10°, largest turn between two consecutive steps at a node ≤ 5°. |
 | **N15 fixed face** *(new)* | Two blocks with sides leaning 30° on a roller floor: the first corrected step is the one in which the sides meet, to two steps; every corrected normal at the floor is horizontal. *Amendment 3:* the test reads the records with flags 1 to 4, because a flag-5 record has no normal. |
 | **N16 frictionless disc** *(new)* | Thrown at 1 m/s along a level slab for 0.8 s: horizontal speed, total energy and `EdCum` within 2 % of their start values (for `EdCum`, of the starting kinetic energy). |
-| **N17 held normal** *(new, Amendment 3)* | Bodies whose contact surface is parallel to a fixed face: half sheets, thin slabs on rollers, a quarter pile, ledges and inclined faces. Table and bands in section 10. *Amendment 5:* the same with graded particles, rows i to l, in section 12. |
+| **N17 held normal** *(new, Amendment 3)* | Bodies whose contact surface is parallel to a fixed face: half sheets, thin slabs on rollers, a quarter pile, ledges and inclined faces. Table and bands in section 10. Its piles are quarter models; the full model sticks (section 14). *Amendment 5:* the same with graded particles, rows i to l, in section 12. |
 | **C5b** *(reported, not a gate)* | A second reading of the C5 runs, defined below. It has no band and no verdict. |
 
 N12, N14, N15 and N16 got their bands **after** the numbers of the test author's own model existed, and before any from
@@ -258,8 +259,11 @@ contact are bit for bit the same as its baseline. The contact files and the mode
 
 ## 6. Known limits
 
-A3.10 and A4.6 list them: concave corners and grooves, friction through a support, the node's window of particles,
-constant half-lengths, overlaps beyond two cells, and hulls within 1e-12 h of touching. One more belongs to the grid and not to the rule: **a rolling body
+A3.10, A4.6 and **A5.5** list them; A5.5 is the newest and corrects the other two. From A5.5: bodies that slide along a
+concave corner, square and round piles in their holes (both #1480), a thin ledge of fine particles at a held node, and
+particles longer along the contact face than across it. From the others: bodies that run into a corner, friction through a
+support, the node's window of particles, constant half-lengths, overlaps beyond two cells, and hulls within 1e-12 h of
+touching. One more belongs to the grid and not to the rule: **a rolling body
 is too slow on a coarse grid**, because the contact force acts on nodes up to a cell away from the contact point. A
 smaller time step or another stiffness does not remove it. The loss is 38 % to 48 % at 4 cells per radius, 7 % to 23 % at 8
 and at most 4 % at 16 (section 5). It is not proportional to h/R, as this brief said before Amendment 2: it falls
@@ -289,6 +293,9 @@ mutant; leave them out of the scores or set `min_score` with them counted.
 stay in place, with 18 and 19 at zero. Under `NOFALLBACK` a node that reaches A3.4 goes straight to (iii).
 
 ## 8. Guide text to paste
+
+*Superseded: sections 12 and 14 changed the item "Limits" and the text on the friction warning. Take both from the guide
+itself. The rest was pasted as it stands here.*
 
 *Corrected by Amendment 3.* The text pasted from the first version says three things that are wrong: that `nFallbackCum`
 tells when bodies overlap, that only narrow grooves are filled, and that a rolling body loses speed "in proportion to
@@ -567,8 +574,8 @@ advises. The slide there is that of linear on 1 cell, which has no flag-5 node a
 | 1 cell linear, 1.5 bspline2, 2 bspline3 | 1.011, 1.010, 1.009 | none | – |
 
 So the second clause of section 10's proposal is enough by itself: a node counts only if both fields have more than
-`1e-3·m_ref`. It silences the gimp slab and keeps the warning on the seven slabs where friction is missing. It is still a
-proposal and not in force.
+`1e-3·m_ref`. It silences the gimp slab and keeps the warning on the seven slabs where friction is missing. *Superseded by
+section 12: the clause is in force since A5.4, measured against each body's own particle instead of `m_ref`.*
 
 **N17, row by row.** 131 of 131 tests of the file pass, both tiers.
 
@@ -713,7 +720,8 @@ node per mutant. The rest needs `LADRUNO_MPM_GATES=1`.
   above a grid line, and −0.098 in linear at 1/2; A4.6's 1.002 for those bases was measured with the rim on a grid line.
   This is the engine as it is, with equal particles; the table is in A5.5. The rule before Amendment 3 is worse at every
   place (0.002 to 0.005), so nothing got lost. The deck of row f, 0.049 `h` thinner than its hole, keeps 0.991 to 1.006 at
-  all eight places in all four bases, and row a's sheets of 0.5 and 1 cell 0.998 to 1.001.
+  all eight places in all four bases, and row a's sheets of 0.5 and 1 cell 0.998 to 1.001. *Section 14: all these piles
+  are quarter models. The full model of row f's pile sticks in all four bases.*
 - **So j1 and j2 in gimp are inside the band because their rim is on a grid line.** With the rim at 1/4 cell the model gives
   −0.003 and −0.001 under the new rule, again without a corrected node on the axis. The two rows judge the rule at the axis. They do not
   show that a graded pile is safe.
@@ -790,24 +798,14 @@ prints the friction warning. OLDNORMAL (26) the same. NOFALLBACK (27) keeps flag
 - C0 has 115 tests instead of 99. Put into copies of the oracle, NORMALFLIP, NOFRICTION and NOAPPROACH each change all four outputs of both
   new cases. Expected: 60 (0.522), 56 (0.487) and 44 (0.383) of 115, against floors of 0.52, 0.48 and 0.36.
 
-**The guide** (`232_ladruno_mpm_guide.md`, the list "Limits" and the text after it). Sentences to put in as they are:
+**The guide** (`232_ladruno_mpm_guide.md`, the list "Limits"). The sentences registered here were pasted and are corrected in
+the guide; take them from there. Four statements in them were wrong, and section 14 has the measurements:
 
-1. *Friction next to a fixed face*, after "1.6 times the closed form for a slab of half a cell, μ 0.3 (#1475)": "On a body of half a
-   cell only about 25 to 40 % of the friction acts, so a body that friction should hold can slide."
-2. The same entry, instead of "The run says so once per epoch (…)": "The run says so once per epoch, at the first step in which friction is
-   lost (`WARNING mpm contact -- friction is not carried …`). A face with every component fixed does not count, because nothing slides there,
-   and neither does a node that one of the bodies barely touches; `nHeldFlat` counts those too."
-3. *Concave corners*, at the end: "A body with a right-angled edge that slides **along** a matching corner is nearly stopped, without any
-   friction: a square pile in a square hole, 1 to 3 cells from the axis to the side, falls at 0.03 to 0.92 of the free fall (#1480)."
-4. A new entry, *Round holes*: "A round pile that fills its hole can be stopped as well, without friction. With a radius of half a cell and two
-   particles per cell it falls freely or not at all, depending on where the rim of the hole lies in the grid (gimp, linear; bspline2 loses up to
-   a fifth). With finer particles it can lock wherever the rim is. Leave 0.3 cell between the pile and its hole and give both the same particle
-   size: then piles of 0.5 to 2 cells radius kept at least 95 % of the free fall in every basis and at every place. Let the pile fall without
-   friction first and compare."
-5. A new entry, *Particles of different size*: "Particles may get finer towards the contact, layer behind layer. Where two components are fixed, do
-   not mix sizes along the face by more than a factor of 2. Fine particles at a free edge make that edge count more: a sheet that slides past the
-   upper edge of a block lost 7 % of its fall where the edge leaned 0.024 cell into its way."
-6. *Compression* and *Rolling* stay.
+- "Leave 0.3 cell between the pile and its hole … at least 95 % of the free fall in every basis and at every place": no
+  clearance is known to be safe;
+- "falls freely or not at all": 0.72, 0.57 and 0.52 occur in the same table;
+- "nearly stopped" for square piles at 0.03 to 0.92: held back, in some cases nearly stopped;
+- "only about 25 to 40 % of the friction acts": a third to a half.
 
 **What to run again:** C0; N17 in both tiers; `test_ladruno_mpm_contact_normal.py` (N1 to N16, the held nodes of N15); the restart, output
 and thread tests of section 10's list; the contact mutants. C5 has no held-flat node under A4.2; read value 21 once more, because A5.2 can only
@@ -832,7 +830,7 @@ texts. "Before" is the engine of section 11, `0b5479e84`. No band and no test ch
 
 Results without a band that are far from the truth. In all of them a body hangs although nothing holds it:
 
-- **Round piles in full holes (A5.5).** With the rim of the hole off the grid line 0.0203 (gimp, 1/4), −0.0984 (linear, 1/2) and
+- **Round piles in full holes (A5.5)**, quarter models; section 14 has the full ones. With the rim of the hole off the grid line 0.0203 (gimp, 1/4), −0.0984 (linear, 1/2) and
   −0.0014 (j2 in gimp, 1/4), with no corrected node on the axis. With fine particles of one size 0.0977 and 0.0148 (bspline2, 0.5
   and 1 cell), 0.0829 (bspline3) and 0.0046 (gimp, 8 per cell); in the last three the axis itself is corrected. j2 in bspline2 gives
   0.1649. So j1 and j2 pass in gimp because their rim is on a grid line, as section 12 says.
@@ -902,3 +900,92 @@ restart in Python. Hosted Linux itself has not run this commit.
 **Not run in this step:** N8, the six extra rolling cases at R/h = 16 of section 5, C11 and N11 (the cost; the machine was busy), the bonded
 control of C5, the long tier of the files that are not about contact, the other MPM mutants (ZERO, SCALE, IDENT, RSTNOMF, GVSTARTLESS,
 RSTSILENT), hosted Linux, and the name of code 28 in Tcl.
+
+## 14. What the rule does not do (2026-12-24): piles, corners, ledges and long particles
+
+An independent review of Amendment 5 and a design study for #1480 found no error in the rule as written, but false and
+missing statements about its limits. The advice for round piles was the worst of them. The rule and the engine do not
+change (`25b871b48`). The limits themselves are in A5.5; here is what was wrong, how it was measured, and what was tried.
+All numbers are the engine's unless marked "model", and falls are over the free fall.
+
+**The advice for round piles was false.** Section 12, A5.5 and the guide said that 0.3 cell of clearance frees every round
+pile of 0.5 to 2 cells radius, from 160 runs. Three things were wrong with it:
+
+1. *All of them were quarter models.* The full model of the same pile can stick where the quarter falls. N17 f's pile
+   gives 1.002 to 1.003 as a quarter and 0.013 to 0.025 with its mirror images in place of the symmetry planes, in all
+   four bases. In the quarter the nodes on the axis have two held components and are held-flat. In the full model nothing
+   is held there, the collar's hull contains the pile, and the gradients of A3.4 give the axis itself as the normal: in
+   gimp the axis has 750 node-steps with that normal, 626 of them corrected.
+2. *Their particles were coarse:* 2 per cell and direction, and 4 only up to a radius of 1 cell. The review ran 4 per cell
+   at 2 cells (0.792 in bspline2, 0.066 in bspline3) and 8 at 1 cell (0.640 in bspline2).
+3. *In 96 of the 160 runs nothing held the collar.* The deck's grid ended 1.2 cells outside it, beyond the reach of most
+   bases, and the collar fell with the pile: wholly in gimp and linear, by 95 % in bspline2 and 33 % in bspline3 (radius
+   0.5 cell, 2 per cell). These are the decks with a radius of 0.5 cell and the one of 1 cell with 4 particles per cell.
+   The scan of the rim at 1 cell without clearance had the same fault in gimp and linear. With the collar held, 1 cell and
+   4 per cell give 0.603 in gimp and −0.091 in linear, where those runs had 1.002.
+
+`graded_pile` now ends the grid less than a cell outside the collar, and `collar_stays` refuses a run whose collar moved.
+No deck of N17 changed: all 89 are the same data as before, and their collars move by less than 0.02 cell.
+
+**What the needed clearance depends on.** Finer particles need more. The radius works in both directions: in full models
+the thin pile is the worst, in quarter models with the B-splines the wide one. The width of the collar matters little:
+from 1 to 3 cells the fall goes from 0.90 to 0.88 (bspline2, 1 cell, 4 per cell), from 0.82 to 0.78 (bspline2, 2 cells)
+and stays at 0.06 to 0.07 (bspline3, 2 cells). The large effect that the review saw was the loose collar again (0.558 with
+1.5 cells; 0.061 once it is held).
+
+**Which full pile is which.** The study's full pile "of 1 cell" has a **hole** of 1 cell and a pile of 0.7 cell: 0.081 in
+gimp and 0.042 in bspline2 with 0.3 `h`, repeated here. If the pile itself has a radius of 1 cell, gimp falls freely with
+that clearance and bspline2 at 0.87. The table in A5.5 names the radius of the pile. Its collar is 2 cells wide, but 1.5
+for the pile of 0.5 cell with 0.6 `h`, so that the grid holds it.
+
+**The older engine** (before Amendment 3) is not better on the whole. N17 f's pile sticks in it as a quarter and as a full
+model (0.002 to 0.015), and full piles of 1 and 2 cells give 0.002 to 0.87. In bspline3 it is less bad in some of them:
+0.365 against 0.069 at 2 cells without clearance. Both are stuck.
+
+**Square corners.** The study's decks were run again on the engine: 14 blocks along a wall and a floor, 15 piles in a
+blind hole, 100 square piles. Where the same deck was compared they agree with its model to 0.003. The study also found
+that A3.4 is only half of the cause; the other half is A3.3 (A5.5). No candidate rule was good enough: the best one frees
+piles, blocks and blind holes, but slows a block on a staircase slope from 0.635 to 0.215 of the closed form at 20 degrees
+(gimp, model). So #1480 stays open.
+
+**A thin ledge at a held node** (ISSUE_LEDGE). A5.2 takes the bodies for flat while one reaches under the other by less
+than a quarter of the two particle widths together. A tighter rule was tried on the model: *no particle centre of one body
+may lie inside the other body's extent*. **Do not put it in as it is.**
+
+| Deck (model) | A5.2 | Tighter rule |
+|---|---|---|
+| sheet of 0.5-cell particles on a ledge of one column, slot 1 cell wide, size ratio 1 and 2, gimp and linear | 0.018 to 0.061 | the same |
+| the same, ratio 4 and 8 | **1.0008**, falls through | 0.004 to 0.017, stops |
+| graded sheets i1 to i5 and i′, slabs k, pile j1 (not in every basis) | section 12 | the same to every printed digit |
+| graded pile j2, gimp | 1.0025 | **0.0042**, locked on the axis |
+| graded pile j2, bspline2 | 0.165 | 0.006 |
+| random touching rows, size ratio 4: flat pairs missed | 32 of 1499 | 184 of 1499 |
+| the same, ratio 8 | 66 of 1487 | 272 of 1487 |
+| the same, ratio 2, pressed together by 0.02 `h` | 5 of 1512 | 109 of 1512 |
+
+(The value of a stopped sheet is where it is on its rebound at 0.25 s.) The reason for the lock: with two held components
+the direction `e` joins particle centres and leans when sizes alternate along the face, and the tighter rule has no room
+for that lean. A rule for one held component alone was not tried. One that adds the tighter test only between particles
+that face each other misses no more of the random rows than A5.2 as long as they just touch (32 and 66), but it was not
+run on any deck.
+
+**Long particles** (ISSUE_ASPECT). A3.6's half-extent closes the gap for leaning directions once a particle is longer
+along the face than √2 times its width (A5.5). N13 has such particles (2 to 1) and passes, because its block slides on a
+slab without passing an edge.
+
+**The friction share.** On the slab of half a cell with μ 0.3 the friction that acts is 0.33 to 0.46 of the full one
+between 0.3 and 0.5 s, over the four bases. "25 to 40 %" had no measurement behind it. With larger μ the share rises in
+time, up to 0.93 for μ 0.5, while the block slows down or rings (A4.6).
+
+**Tests.** `tests/test_ladruno_mpm_contact_limits.py` holds these limits as strict xfails, the first two beside the same
+deck where the rule works, so a repair shows up as a failure of the test. It scores no mutant.
+
+| Test | Tier | Passes | Strict xfail |
+|---|---|---|---|
+| ledge of one column between two rollers, gimp and linear | default | size ratio 1 and 2: the faces overlap by 0.009 and 0.036 `h` at most (limit 0.1, N12's) | ratio 4: falls through |
+| half sheet past its neighbour's edge, gimp and bspline2 | default | square particles: 1.0004, 1.0001 (0.98 to 1.02) | twice as long: 0.056, 0.091 |
+| round piles without friction | long | – | quarter, 2 cells, 4 per cell, 0.3 `h`, bspline3: 0.066; full, N17 f's pile, gimp: 0.017 |
+
+**Not run:** bspline3 in the blind hole and in two of the four blocks along a wall and a floor; rim places other than 0
+and 1/2 in the full models (with 4 particles per cell only 0); any friction in a pile. Full piles of 2 cells with 4
+particles per cell ran in one other deck only, with 0.3 `h`: 1.00 in gimp and linear, 0.22 in bspline2, 0.06 in bspline3.

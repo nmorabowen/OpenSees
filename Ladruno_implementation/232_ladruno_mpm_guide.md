@@ -636,35 +636,34 @@ mpm contact 1 2 -mu 0.3
   damping acts on each field's net force after contact. A no-penetration pass also runs in the
   second projection.
 - **Limits.**
-  - *Friction next to a fixed face.* Where the contact surface is parallel to a face held by `fix` and
-    a body between them is thin, the `fix` takes the normal force at the nodes of the face, and the
-    friction that belongs to it is missing. On a roller face the bodies then slide **too far**: 1.6
-    times the closed form for a slab of half a cell, μ 0.3 (#1475). On a body of half a cell only
-    about 25 to 40 % of the friction acts, so a body that friction should hold can slide. The run
-    says so once per epoch, at the first step in which friction is lost (`WARNING mpm contact --
-    friction is not carried …`). A face with every component fixed does not count, because nothing
-    slides there, and neither does a node that one of the bodies barely touches; `nHeldFlat` counts
-    those too. Keep a body of at least 1 cell (gimp, linear), 1.5 cells (bspline2) or 2 cells
-    (bspline3) between the contact surface and the fixed face. Without friction no thickness is
-    needed. On a face with every component fixed the thin body does not slide at all, whatever the
-    contact does.
-  - *Concave corners.* The normal sees only the particles within the node's support and treats each
-    body as convex there. A groove narrower than about two cells is filled, and so is the corner
-    between a floor and a wall: a block that slides into it at 1 m/s runs up a slope that is not
-    there, by up to 0.11 m at its edge. Refining the grid does not cure it, and no tally shows it.
-    A body with a right-angled edge that slides **along** a matching corner is nearly stopped,
-    without any friction: a square pile in a square hole, 1 to 3 cells from the axis to the side,
-    falls at 0.03 to 0.92 of the free fall (#1480).
-  - *Round holes.* A round pile that fills its hole can be stopped as well, without friction. With a
-    radius of half a cell and two particles per cell it falls freely or not at all, depending on where
-    the rim of the hole lies in the grid (gimp, linear; bspline2 loses up to a fifth). With finer
-    particles it can lock wherever the rim is. Leave 0.3 cell between the pile and its hole and give
-    both the same particle size: then piles of 0.5 to 2 cells radius kept at least 95 % of the free
-    fall in every basis and at every place. Let the pile fall without friction first and compare.
-  - *Particles of different size.* Particles may get finer towards the contact, layer behind layer.
-    Where two components are fixed, do not mix sizes along the face by more than a factor of 2. Fine
-    particles at a free edge make that edge count more: a sheet that slides past the upper edge of a
-    block lost 7 % of its fall where the edge leaned 0.024 cell into its way.
+  - *Piles, and any body in a hole or a corner (#1480).* **A pile that fills its hole can stick without
+    any friction**, round or square, in a full or in a quarter model: full piles of 1 cell radius fell at
+    0.02 to 1.00 of the free fall. A block that slides along a wall and a floor at once makes 0.005 to
+    0.35 of its way, and a pile does not reach the bottom of a blind hole. No clearance is known to be
+    safe: with 0.3 cell full round piles fell at 0.00 to 1.00, with 1 cell at 0.10 to 1.00. Thin piles,
+    fine particles and bspline3 need the most. A quarter model can hide it: a pile that fell freely there
+    gave 0.02 as a full model. **Let the pile fall with μ 0 first, in the model, basis and particle size
+    you will use, and do not read a side resistance from a pile that sticks there.** No tally shows it.
+  - *Running into a concave corner.* The normal treats each body as convex within the node's support. A
+    groove narrower than about two cells is filled, and so is the corner between a floor and a wall: a
+    block that slides into it at 1 m/s runs up a slope that is not there, by up to 0.11 m at its edge.
+    Refining the grid does not cure it.
+  - *Friction next to a fixed face (#1475).* Keep a body of at least 1 cell (gimp, linear), 1.5 cells
+    (bspline2) or 2 cells (bspline3) between the contact surface and a parallel face held by `fix`. In a
+    thinner one the `fix` takes the normal force and its friction is missing: on a slab of half a cell
+    over a roller face, μ 0.3, a third to a half of the friction acts, and a block slides 1.6 times **too
+    far**. Without friction no thickness is needed. On a face with every component fixed the thin body
+    does not slide at all. The run says once per epoch that friction is lost (`WARNING mpm contact --
+    friction is not carried …`). Bodies that only pass such a face, 0.2 to 0.9 cell away (by basis), set
+    it off too, and a real loss after that is silent until `mpm reset`.
+  - *Particle shape.* At a contact face use square or cubic particles, or longer across it than along it.
+    Longer along it by more than 1.4 to 1, they brake a body that slides past the edge of its neighbour,
+    without friction: at 2 to 1 it fell at 0.06 of the free fall (ISSUE_ASPECT).
+  - *Particle size.* Particles may get finer towards the contact, layer behind layer. Keep the sizes that
+    meet there within 3 to 1, or a ledge of one fine column is taken for a flat face where a component is
+    held: in a slot one cell wide a sheet fell through it, without a message (ISSUE_LEDGE). Where two
+    components are held, do not mix sizes along the face by more than 2 to 1. Fine particles make a free
+    edge count more: a sheet lost 7 % of its fall where the edge leaned 0.024 cell into its way.
   - *Overlaps.* An overlap of more than about two cells is no longer pushed apart. The contact is then
     too soft or the step too long. `nFallbackCum` does not tell you: it also grows, step by step, at a
     pair node in a concave corner where nothing overlaps. Look at the particles.
