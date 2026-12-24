@@ -1260,11 +1260,6 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
               " (ADR 232 §5.2, D2). Fix every FE DOF or remove the FE model.\n";
     return -1;
   }
-  if (!seamRows.empty()) {                 // WP-232n (tests/mpm_seam_interface.md §4.2, wall 1)
-    opserr << "ERROR mpm analyze -- `mpm seam` is mode A only: mode F has no FE-MPM seam (ADR 232"
-              " §9 phase 8, 232n wall 1); row '" << seamRows.front()->name.c_str() << "'\n";
-    return -1;
-  }
   if (eng.P.size() == 0) {
     opserr << "ERROR mpm analyze -- no particles\n";
     return -1;

@@ -50,6 +50,7 @@ set particleVelocity        honours  honours  honours  honours  refuses     hono
 set particleAcceleration    refuses  refuses  refuses  honours  refuses     honours    refuses
 set stress                  honours  honours  refuses  honours  honours     honours    honours
 set stage                   honours  honours  honours  honours  honours     honours    honours
+set opening                 honours  honours  honours  honours  honours     honours    honours
 
 # ---- loads --------------------------------------------------------------------------------------
 set gravity                 honours  honours  honours  honours  honours     honours    honours
@@ -69,6 +70,7 @@ set gridvel                 honours  honours  honours  honours  honours     hono
 set gridvel:empty           refuses  refuses  refuses  refuses  refuses     refuses    refuses
 set gridvel:massless        warns    warns    warns    warns    warns       warns      warns
 set condForce               refuses  refuses  refuses  honours  honours     honours    honours
+set seam                    refuses  refuses  refuses  honours  honours     refuses    refuses
 
 # ---- the step -----------------------------------------------------------------------------------
 set damping                 honours  honours  honours  refuses  refuses     refuses    refuses
@@ -79,6 +81,7 @@ set massCutoff              honours  honours  honours  honours  honours     hono
 set safety                  honours  honours  honours  warns    warns       warns      warns
 set antiLocking             honours  honours  refuses  honours  honours     honours    honours
 set kinematics              honours  honours  honours  honours  honours     honours    honours
+set tangent                 warns    warns    warns    honours  honours     honours    honours
 set emptyNodes              warns    warns    warns    honours  honours     honours    honours
 set cut                     warns    warns    warns    honours  honours     honours    honours
 set tagBase                 warns    warns    warns    honours  honours     warns      warns

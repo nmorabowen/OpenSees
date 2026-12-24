@@ -554,16 +554,12 @@ LadrunoMPMPattern::admitAnalysis(unsigned drv, const LadrunoMPMAnalysisRefs &A, 
   const bool assembled = (drv & (DRV_A | DRV_AQ)) != 0u;
   if (!assembled) {
     // WP-232n (tests/mpm_seam_interface.md §4.2, wall 2): the matrix-free step moves no FE node. The
-    // check at the end of this function is narrower: the assembled step admits a free FE DOF.
+    // check at the end of this function is narrower: the assembled step admits a free FE DOF. A seam
+    // row is settingsAdmission's
     std::string which;
     if (this->domainHasFreeDOF(which)) {
       err = "matrixFree implicit mode has no FE-MPM seam (free FE DOF: " + which +
             "); use default direct mode A for coupled FE-MPM.";
-      return -1;
-    }
-    if (!seamRows.empty()) {
-      err = "matrixFree implicit mode has no FE-MPM seam (seam row '" + seamRows.front()->name +
-            "'); use default direct mode A for coupled FE-MPM.";
       return -1;
     }
     TransientIntegrator *ti = (A.ta != 0 && A.ta->getIntegrator() != 0) ? A.ta->getIntegrator() : A.ti;

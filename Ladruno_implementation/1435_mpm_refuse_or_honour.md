@@ -159,7 +159,7 @@ is a numerical control that only another driver reads. This replaces the first r
 | P4 | The warning names the setting, says that this driver does not read it, and lists the drivers that do. All the controls that apply are named, each once per epoch. |
 | P5 | The 99 % rule of R7 stands. **A4 is read so:** an overhang that loses more than 1 % of the load is refused; below that it warns with its share. An overhang of 2 h over empty cells loses 1.5 h of the load, so it warns only on a body of about 150 h or more. For 2 h the gate uses 240 cells for the warning and 4 cells for the refusal. |
 | P6 | R4: a static `gridvel` box with `start` that holds no grid node is accepted and keeps its warning. The cost per step of the face checks (R7, R8) is accepted. |
-| P7 | Mutants: `ADMSKIP` is 17 and `ARGDROP` is 18. The seam (#1325) uses 13 to 16, and the two tables that report the mode by its number hold a placeholder there. |
+| P7 | Mutants: `ADMSKIP` is 17 and `ARGDROP` is 18. The seam (#1325) uses 13 to 16, WP-320 19 and 20, WP-318 21 to 25. |
 | P8 | The package is WP-1435. It was WP-317, a number that another pull request already used. |
 
 **What a `warns` cell checks (gate A1).** The command is accepted without a message. The run ends bit for bit where the run

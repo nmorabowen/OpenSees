@@ -90,13 +90,14 @@ A value equal to the default is not a setting.
 |---|---|---|---|---|---|---|---|
 | `grid`, `body`, `particle`, `shift` | honours | honours | honours | honours | honours | honours | honours |
 | `gravity`, `timeSeries`, `particleBodyForce` | honours | honours | honours | honours | honours | honours | honours |
-| `stage`, `kinematics`, `massCutoff` | honours | honours | honours | honours | honours | honours | honours |
+| `stage`, `kinematics`, `massCutoff`, `opening closed` ⁹ | honours | honours | honours | honours | honours | honours | honours |
 | `stress` ⁴ | honours | honours | refuses | honours | honours | honours | honours |
 | `fix` | honours | honours | honours | honours | honours | honours | honours |
 | `gridvel` ¹ | honours | honours | honours | honours | honours | honours | honours |
 | `gridvel`, no grid node in the box ⁵ | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
 | `gridvel`, no mass on its nodes | warns | warns | warns | warns | warns | warns | warns |
 | `condForce` | refuses | refuses | refuses | honours | honours | honours | honours |
+| `seam` ¹⁰ | refuses | refuses | refuses | honours | honours | refuses | refuses |
 | `velocity`, `particleVelocity`, `particle -v` | honours | honours | honours | honours | refuses | honours | refuses |
 | `particleAcceleration` | refuses | refuses | refuses | honours | refuses | honours | refuses |
 | `flip` ≠ 1 | honours | honours | honours | honours | warns | honours | warns |
@@ -110,6 +111,7 @@ A value equal to the default is not a setting.
 | `pforce` | refuses | refuses | refuses | honours | honours | honours | honours |
 | `emptyNodes` ≠ renormalize, `cut` ≠ 2 4 | warns | warns | warns | honours | honours | honours | honours |
 | `tagBase` | warns | warns | warns | honours | honours | warns | warns |
+| `tangent reduced` ¹¹ | warns | warns | warns | honours | honours | honours | honours |
 | `solver matrixFree` | warns | warns | warns | → matrix-free | → matrix-free | honours | honours |
 | `solver matrixFree -newmark` ≠ 0.5 0.25 | warns | warns | warns | → matrix-free | warns ⁷ | honours | warns |
 | `solver matrixFree -openmp 1` ⁸ | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
@@ -131,6 +133,12 @@ for it to act on.
 ⁷ The command itself makes the run matrix-free quasiStatic, where it warns.
 ⁸ Refused at the command, in every mode: no driver reads `-openmp` (threads come from `ladrunoThreads`),
 and the options belong to `solver matrixFree`.
+⁹ On `DruckerPrager` particles. Elastic and `LadrunoJ2` particles have no opening to remember; HS and
+SANISAND particles refuse it, in every mode.
+¹⁰ A free FE DOF is refused where the seam is. In mode A a tie row has more conditions: see the seam's
+section.
+¹¹ Under `kinematics small`, which has one matrix, it warns in every driver; so does the matrix-free
+solver with `-jvp fd`, which builds none.
 
 **Checks on where the material is.** They warn once per epoch, except where the list says refused:
 

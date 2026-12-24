@@ -191,6 +191,13 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
       S ? " is refused with a two-phase body, a plate or a traction in route S (interface §7a Q4: a"
           " conditional wall has no fixed M^-1)"
         : " is mode F only: implicit contact is decided with phase 8's seam (ADR 232 §9)");
+  // WP-232n (tests/mpm_seam_interface.md §4.2, walls 1 and 2, whose words these are). What a tie row
+  // needs of the assembled step is seamAdmission.
+  const bool mf = (drv & FREE) != 0u;
+  const std::string seam = seamRows.empty() ? std::string() : seamRows.front()->name;
+  row(mf ? "matrixFree implicit mode" : "`mpm seam`", !seamRows.empty(), ASSEMBLED, 0u,
+      mf ? " has no FE-MPM seam (seam row '" + seam + "'); use default direct mode A for coupled FE-MPM"
+         : " is mode A only: mode F has no FE-MPM seam (ADR 232 §9 phase 8, 232n wall 1); row '" + seam + "'");
   row("`mpm damping local`", eng.par.damping != 0.0, EXPLICIT, 0u, " is mode F only");
   row("`mpm antiLocking fbar`", eng.par.antiLocking != 0 && (S || tp || plate), 0u, 0u,
       " is refused with a two-phase body, a plate or a traction (no tested composition with the u-p"
@@ -228,6 +235,13 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
       useMatrixFree && mfCfg.newmarkExplicit &&
           (mfCfg.newmarkGamma != mfDef.newmarkGamma || mfCfg.newmarkBeta != mfDef.newmarkBeta),
       DRV_MF, EXPLICIT | QS, noRates);
+  // WP-318: which matrix Newton uses. `mpm kinematics small` has one matrix, `-jvp fd` none
+  const bool oneMatrix = eng.par.smallKin != 0, noMatrix = mf && !mfCfg.useExactTangent;
+  row("`mpm tangent reduced`", !tangentFull, oneMatrix ? 0u : noMatrix ? ASSEMBLED : ASSEMBLED | FREE, ALL,
+      none + (oneMatrix ? " (`mpm kinematics small` has one matrix)"
+              : noMatrix ? " (`mpm solver matrixFree -jvp fd` builds no matrix)"
+                         : " (the explicit step has no matrix)"),
+      "it needs `mpm kinematics hypo` and mode implicit or quasiStatic");
   row("`mpm flip`", eng.par.flip != def.flip, ALL & ~QS, QS, none + " (a quasi-static step has no velocity)");
   row("`mpm safety`", eng.par.safety != def.safety, EXPLICIT, ASSEMBLED | FREE,
       none + " (it scales the explicit step limit)");
@@ -245,6 +259,8 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
     row("an initial pore pressure (`mpm porePressure`, `particlePressure`)", pore, 0u, 0u,
         none + ": a particle of a single-phase body carries it", "it needs `mpm twoPhase` on that body");
   }
+  // `mpm opening closed` (WP-320) has no row: every driver honours it, and openingGuard refuses the
+  // materials that cannot
   row("`mpm twoPhase`", tp, DRV_S | DRV_A, 0u,
       (drv & QS) ? ": mode quasiStatic is refused with a two-phase body: a static step has no S or Q^T"
                    " rate terms, so it cannot consolidate (interface P7 (2)); use mode implicit with Newmark"
