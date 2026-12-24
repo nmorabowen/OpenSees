@@ -651,7 +651,8 @@ def test_friction_warning_is_said_once_per_epoch(nthreads, capfd):
         n = _tally(ops)[21]
         got = _said(capfd)
         assert len(got) == 1 and got[0][0] == n > 0, (again, got, n)
-        assert math.isclose(got[0][1], d.dt, rel_tol=1e-3), got
+        # `mpm reset` leaves the Domain clock alone (guide), so the second epoch starts after 41 steps
+        assert math.isclose(got[0][1], (42 if again else 1) * d.dt, rel_tol=1e-3), (again, got)
         ops.mpm("analyze", 20, d.dt)
         ops.mpm("contact", 1, 2, "-mu", 0.4)
         ops.mpm("analyze", 10, d.dt)
