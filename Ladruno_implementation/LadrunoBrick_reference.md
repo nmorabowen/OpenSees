@@ -901,7 +901,7 @@ float reaches the kernel and `-hourglass stiffness -lumped` still parses.
 ## 11 · Intended use cases & decision guide
 
 > [!tip] One-liner
-> **Implicit → `bbar`** (or **`ssp`** for $\nu\to0.5$ / coarse bending).
+> **Implicit → `bbar`**, also for $\nu\to0.5$ and undrained soil (**`ssp`** or **`eas`** for coarse elastic bending).
 > **Explicit → `uri+physical`** (8 damage points) **or `ssp`** (cheapest).
 > Single-point `Kstab` now damage-scales, so `ssp`/`uri+stiffness` are usable
 > under softening — but full integration stays the most robust.
@@ -909,7 +909,8 @@ float reaches the kernel and `-hourglass stiffness -lumped` still parses.
 | Analysis | Recommended | Why |
 |---|---|---|
 | **Implicit quasi-static** (push-over, capacity) | **`bbar`** (default), `std` if low-$\nu$ & no bending | full 2×2×2 → 8 independent damage points, **no hourglass**, best-conditioned Newton tangent; `bbar` also cures volumetric locking |
-| **Near-incompressible** ($\nu\to0.5$, undrained soil, J2 at yield) or **coarse bending** | **`ssp`** | cures shear + volumetric across all $\nu$; well-conditioned tangent; `Kstab` now damage-scales |
+| **Near-incompressible** ($\nu\to0.5$, undrained soil, J2 at yield), any strength or collapse load | **`bbar`** | cures volumetric locking; refine the mesh. Not `ssp` for a strength: undrained strip, 2 elements per half width, 11 su and still rising, against 5.9 with `bbar` and 5.14 exact (WP-317) |
+| **Coarse elastic bending** | **`ssp`** | cures shear and volumetric locking; well-conditioned tangent; for stiffness, not for a collapse load |
 | **Bending-dominated, coarse mesh** (parasitic shear locking, implicit) | **`eas`** | true Simo–Rifai enhanced assumed strain (ADR 19); adds incompatible bending modes, condensed per element; small strain, `linear` only |
 | **Explicit dynamics** (impact/blast, snap-back fallback) | **`uri+physical`** (8 damage pts) or **`ssp`** (1 eval, cheapest) | both need `-lumped`; `uri+viscous` is rate damping |
 | **Large rotation, small strain** (rotating member) | `-geom corot` + `std`/`bbar` | EICR; small-strain material OK if strains stay small |
@@ -922,7 +923,7 @@ float reaches the kernel and `-hourglass stiffness -lumped` still parses.
 # Implicit quasi-static (recommended baseline)
 ops.element('LadrunoBrick', 101, *nodes, matTag, '-formulation', 'bbar')
 
-# Near-incompressible / coarse bending
+# Coarse elastic bending (not for a strength or collapse load: bbar)
 ops.element('LadrunoBrick', 102, *nodes, matTag, '-formulation', 'ssp')
 
 # Bending-dominated implicit (true Simo-Rifai EAS, small strain)
@@ -973,7 +974,7 @@ ops.element('LadrunoBrick', 301, *nodes, 9, '-formulation', 'bbar', '-geom', 'fi
 
 ## 13 · Limitations & roadmap
 
-- **`physical` volumetric-locks** at $\nu\to0.5$ (use `bbar`/`ssp`).
+- **`physical` volumetric-locks** at $\nu\to0.5$ (use `bbar`; `ssp` for stiffness only, not for a collapse load).
 - **`uri+viscous`** is **explicit-only** (rank-deficient tangent).
 - **F-bar** (`bbar`+`finite`) has an **unsymmetric** tangent — needs an
   unsymmetric solver.
