@@ -1,7 +1,7 @@
 ---
 title: "WP-319 — MPM contact: the separating-direction normal"
 program: "#1075 (MPM); fixes #1330, informs #1224"
-status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule"
+status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule; Amendment 2 the same day: the engine's numbers"
 ---
 
 # WP-319 — the contact normal
@@ -66,11 +66,12 @@ part of a row that Amendment 1 added. Slide is measured over the closed form of 
 | **N16 frictionless disc** *(new)* | Thrown at 1 m/s along a level slab for 0.8 s: horizontal speed, total energy and `EdCum` within 2 % of their start values (for `EdCum`, of the starting kinetic energy). |
 | **C5b** *(reported, not a gate)* | A second reading of the C5 runs, defined below. It has no band and no verdict. |
 
-N12, N14, N15 and N16 got their bands **after** the numbers of section 5 existed, from the test author's own model and
-not from the engine. They guard against regressions; they are not predictions.
+N12, N14, N15 and N16 got their bands **after** the numbers of the test author's own model existed, and before any from
+the engine. They guard against regressions; they are not predictions.
 
 **C5b, a second reading of C5.** C5 itself stays as registered: K-C5s, 2 % on P, 10 % on a and p0, and the convergence
-clause. The two misses that section 5 predicts are reported as misses if they occur. C5b was registered on 2026-12-23
+clause. The model had predicted two misses, P at a/16 and the convergence clause; both occurred, and section 5 reports
+them as misses. C5b was registered on 2026-12-23
 **after the test author's model numbers and before any engine number under the new rule**, so that the owner can compare
 the two readings.
 
@@ -86,8 +87,9 @@ the two readings.
 
 Tests: `tests/test_ladruno_mpm_contact_normal.py` (decks in `tests/mpm_contact_normal_decks.py`),
 `tests/test_ladruno_mpm_contact_c0.py`. One short deck per row runs in Zone A; the full matrices need
-`LADRUNO_MPM_GATES=1`. The Zone A half takes 65 s (Windows workstation, base binary, so without the cost of the new rule);
-its docstring says which decks move first if it passes two minutes. On a binary without the rule the engine rows skip with the reason, and only while
+`LADRUNO_MPM_GATES=1`. The Zone A half takes 44 s on the engine with the new rule (Windows workstation, 51 s of CPU time);
+its docstring says which decks move first if it passes two minutes. On a binary without the rule the engine rows skip
+with the reason, and only while
 `SRC/Ladruno_mutation.h` does not yet define `LADRUNO_MUT_OLDNORMAL`. Once it does, a binary with 16 tallies fails.
 
 ## 4. Amendment 1 (2026-12-23, before any code)
@@ -135,63 +137,129 @@ long decks. The two agree on all 12 C0 decks to 1e-12. What changed, and the num
 9. **Withdrawn:** the predicted miss of a few tenths of a percent below 0.97 at 30° and 45° with μ 0.3. It came from
    the angle-search patch of the review with the box extent. With A3 those rows are 0.998 and 0.999.
 
-## 5. What the rule gives, before any engine code
+## 5. Amendment 2 (2026-12-23): what the rule gives, on the engine
 
-"Model" is the scratch C++ model, "oracle" the numpy one. Engine numbers replace these when they exist.
+Engine commit `28606e7d3`, Windows, MSVC. Every number is the engine's unless it says otherwise; the number of the test
+author's model stands beside it, in brackets, where the two differ by more than 1 %. No band of section 3 changed.
 
-| Row | Result |
+**The misses.** The two of C5 are new: **on the same machine the older rule passes both clauses**.
+
+| Row | Band | Engine | In the tests |
+|---|---|---|---|
+| C5, P at a/16 | 2 % | **0.964** at the first settled block end (0.87 s); older rule 0.989 at 1.43 s | strict xfail |
+| C5, convergence clause | both errors smaller at a/16 than at a/8 | **not met**: a 0.018, p0 0.009 at a/16; 0.0045, 0.0050 at a/8 (model 0.020, 0.011; at most 0.006, 0.005). Older rule: 0.010, 0.010 against 0.026, 0.044 | strict xfail |
+| N8, V5 staircase | reported; V5's own band is 3 % | 30° μ 0.3: **0.798**, at h/2 **0.783**; 20° μ 0.3: **0.418**; 30° μ 0: **0.927** | not a test |
+| N4, rolling disc, R/h = 4 | 5 %, gated at R/h = 16 only | **0.594 to 0.617** (gimp), **0.521 to 0.588** (bspline2), R 0.4 m | strict xfail for the slab top half a cell off a grid line |
+| N4, rolling disc, R/h = 8 | the same | **0.767 to 0.893** (gimp), **0.865 to 0.934** (bspline2) (model 0.77, 0.87 for R 0.4 m) | strict xfail for R 0.8 m, half a cell off |
+| N9, slide of 0.5 s | 3 %, gated at 1 s only | dt/2: **0.964**. The other three pass: 0.971, 0.990 (bspline2), 1.001 (slab top on a grid line) (model 0.947 to 0.971) | strict xfail for dt/2 |
+
+The staircase no longer stops the block (older rule: 0.017 m and 0.0008 m for μ 0.3 at 30° and 20°, 0.043 m for μ 0 at
+30°, as recorded for V5). Refining does not bring it to the closed form, because the steps shrink with the grid. The
+same deck with gravity tilted instead of the surface gives 1.002, and μ 0.7 holds the block to 0.003 m. With N2, whose
+particles follow the surface, this points to the roughness of the deck and not to the rule. V5 stays open until its
+follow-up deck has run.
+
+**The rows that pass.**
+
+| Row | Engine |
 |---|---|
-| N1, all 48 | model 1.0010 to 1.0034, angle ≤ 5.8°, turn ≤ 0.9°, no fallback. Oracle: 1.0021, 1.0013, 1.0010 (bspline2); linear basis 1.0018; K4″ 0.0073 with an angle of 74° |
-| N2 | model 0.9973 to 1.0001, angle ≤ 5.1°, turn ≤ 1.7°; h/2 at 30°: 0.9975 and 0.9986, angle ≤ 7.0°. Oracle, 30° μ 0.3, 0.6 s: 0.9999 |
-| N3 | model: at most 0.0025 m. Oracle, 0.5 s: 0.0004 m |
-| N4 sliding | model 1.005 to 1.006 (gimp), 1.001 to 1.002 (bspline2). Oracle 1.0061 |
-| N4 rolling | model, gimp / bspline2: **R/h = 4: 0.59 to 0.62 / 0.52 to 0.59; R/h = 8: 0.77 / 0.87 — misses**; R/h = 16: 0.989 / 0.994. K4″ 0.01 |
-| N5 | model 1.002 (aligned, raised, dense), tilted 1.0015, angle ≤ 3.1°; K4″ 0.007. Oracle, unfinished: raised 1.005 at 0.24 s, tilted 1.013 at 0.15 s |
-| N6 | model: momentum 2e-15, no refusal |
-| N7 | model: C2 momentum 1.7e-15 and swap exact; C3 restitution 0.800, 0.891, 0.901 at R/4, R/8, R/16; C6 momentum 2.5e-15. **C5 is at risk: two misses predicted**, see below. C4 and C7 to C11 not run |
-| N9 | at rest 0.013 J (dt) and 0.007 J (dt/2) against a limit of 4 J; slide 0.983 to 0.993 at 1 s. **At 0.5 s it is 0.947 to 0.971, a miss**: the start of sliding weighs more there |
-| N12 | model: 1 h of overlap leaves at +0.61 to +0.67 m/s. Without the fallback the blocks pass through (−1.0 m/s) |
-| N13 | model 0.9995 to 1.0033. Oracle 1.0026 (0.05 × 0.1) |
+| N1, all 48 | 1.0010 to 1.0033; no fallback |
+| N2, 18 cases and h/2 | 0.9973 to 1.0001; h/2 at 30°: 0.9986 (μ 0), 0.9975 (μ 0.3); no fallback |
+| N3 | μ 0.7: 0.0011 m (flat), 0.0025 m (slope). μ 0.3 slides 0.197 m |
+| N4 sliding | 1.006 (gimp), 1.001 (bspline2) |
+| N4 rolling, R/h = 16 | 0.989 / 0.994 (gimp / bspline2, R 0.8 m, the gate). Six more cases at R/h = 16, not in the tests: 0.962 to 1.001 |
+| N5 | aligned, raised, dense 1.002; tilted 1.0015 |
+| N6 | momentum 1.5e-15 of Σ\|m v\|; no refusal |
+| N7: C0 | 92 of 92, to 1e-12 |
+| N7: C2, C6 | momentum 1.7e-15 and 2.8e-15 (model 2.5e-15 for C6); C2's swap of the bodies is bit-identical |
+| N7: C3 | restitution 0.800, 0.891, 0.901 at R/4, R/8, R/16 |
+| N7: C4 | slide 0.9783 m over 0.9768; stick 0.00036 m |
+| N7: C5 at a/8; a and p0 at a/16 | see below |
+| N7: C1, C7, C8, C9 | pass; C1 is at the end of this section |
+| N9 | at rest 0.0080 J (dt), 0.0044 J (dt/2) against a limit of 4 J (model 0.013, 0.007); slide of 1 s 0.989, 0.982 (dt/2), 0.983 (slab top on a grid line) |
+| N12 | the blocks part at +0.67 (2D gimp), +0.61 (2D bspline2), +0.68 m/s (3D) (model 0.61 to 0.67) |
+| N13 | 1.0009 to 1.0033 |
+| N14 | N1: 5.7° and 0.8°; N2: 5.1° and 1.6°, at h/2 7.0°; N5: 2.8° and 0.2° (largest error, largest turn) (model 5.8°, 0.9°; 5.1°, 1.7°; 3.1° for the error in N5) |
 | N15 | 0.0426 s against 0.0423 s, both bases |
 | N16 | speed +0.5 % / +0.3 %, energy +1.0 % / +0.02 %, `EdCum` 0.2 %, gimp / bspline2 |
 
-**C5 (Hertz).** The gate reads P, a and p0 at the first block end that K-C5s calls settled, wants P within 2 % and a
-and p0 within 10 % at a/16, and wants both errors at a/16 to be below those at a/8. The model gives:
+**C5 (Hertz)**, P/P_target, a/a_H, p0/p0_H. The older rule is the branch base's binary on the same machine.
 
-| Deck, reading | P/P_target | a/a_H | p0/p0_H |
-|---|---|---|---|
-| a/8, settled at 0.99 s; four time steps from 7.7e-5 to 8.1e-5 s | 1.009 to 1.015 | 1.004 to 1.006 | 0.995 to 0.996 |
-| a/16, 0.88 to 0.92 s: K-C5s holds here | **0.964** | 0.982 | 1.009 |
-| a/16, 1.32 to 1.44 s: K-C5s holds here too | 0.985 | 0.980 | 1.011 |
-| older rule on the engine, as recorded in #1220: a/8; a/16 | 0.992; 0.989 | 1.030; 1.010 | 0.957; 0.990 |
+| Deck, rule | C5's reading | C5b's reading (reported) |
+|---|---|---|
+| a/8, new | 1.014, 1.004, 0.995 at 0.99 s | 1.010, 1.005, 0.995 at 1.23 s |
+| a/8, older | 1.004, 1.026, 0.956 at 0.99 s | 1.003, 1.026, 0.956 at 1.23 s |
+| a/16, new | **0.964**, 0.982, 1.009 at 0.87 s | 0.993, 1.007, 0.998 at 1.87 s |
+| a/16, older | 0.989, 1.010, 0.990 at 1.43 s | 0.990, 1.009, 0.991 at 1.63 s |
+| a/16, bonded control | 2.300, 1.412, 1.581 at 0.87 s | none |
 
-- **P, predicted miss as the gate is written.** The cylinder settles in stages. Between 0.88 and 0.92 s it stands
-  almost still, so K-C5s holds and the gate reads 0.964. It then sinks again, up to 0.004 m/s, and stops at 0.985. The
-  only forces on the cylinder are its weight, the contact and the local damping, so at rest the damping carries what is
-  missing from P.
-- **Convergence, predicted miss at either reading.** The errors at a/16 (0.020 and 0.011) are larger than at a/8 (at
-  most 0.006 and 0.005). All of them are far inside the 10 % band; the clause fails because a/8 is already close to exact.
-- The gate is not changed, and a miss is reported as a miss. C5b (section 3) reads the same run a second time, when
-  K-C5s has held for 0.2 s. Whether K-C5s needs that condition, and whether the convergence clause still makes
-  sense, is the owner's decision.
+- **P at a/16.** The cylinder sinks in stages, and K-C5s holds during each pause. P/P_target reads 0.964 at 0.87 s, 0.985
+  between 1.31 and 1.39 s and 0.993 from 1.67 s on. The only forces on the cylinder are its weight, the contact and the
+  local damping, so while it rests short of its weight the damping carries the rest. C5 reads the first pause.
+  With the older rule the cylinder sinks in stages too, but it is never slow enough at a block end before 1.43 s, so C5
+  reads it later. At equal times the rules are close: 0.964 (new) and 0.952 (older) at 0.87 s, 0.985 and 0.989 at
+  1.43 s, 0.991 and 0.990 at 1.63 s.
+- **The convergence clause.** At a/8 both errors are already 0.5 %, and the a/16 reading is taken at the first pause. With
+  C5b's reading the errors are 0.0055 and 0.0052 at a/8, 0.0073 and 0.0015 at a/16: p0 converges, a does not.
+  The older rule meets the clause because its a/8 errors are about 6 and 9 times larger.
+- C5b is a second reading, registered after the model had predicted both misses. It does not turn a miss into a pass.
+  Whether K-C5s should hold for 0.2 s, and what the convergence clause should ask of a deck that is already within
+  0.5 %, is the owner's decision.
 - **A record that did not reproduce.** #1220 reports the older rule at a/8 as settled at step 9375 with P 0.992 (another
-  machine and compiler). The present engine binary on Windows, same deck and rule, gives P 1.028, a 1.021, p0 0.959 at
-  that step with the cylinder still at 0.006 m/s; the model gives 1.033, 1.021, 0.959. The cause was not looked for. Run
-  the older rule and the new one on the same machine before comparing them. The older rule on that Windows binary, a/8,
-  run after C5b was registered: C5 reads at step 12375 (0.99 s) P 1.0044, a 1.0262, p0 0.9558; C5b at step 15375 (1.23 s)
-  P 1.0033, a 1.0264, p0 0.9556. The deck as it was before C5b gives the same C5 reading, to the 5 decimals compared.
+  machine and compiler). The base binary on Windows gives P 1.028 at that step, with the cylinder still at 0.006 m/s, and
+  settles at step 12375. The cause was not looked for. The a/16 record of #1220 (0.989, 1.010, 0.990) does reproduce.
+  Compare the two rules on one machine only.
 
-The closest-point search was checked on 52 749 pairs of point sets, 2D and 3D: swap and order exact, at most 15
-iterations, the limit of 64 never reached; against a brute-force search on 1500 of them, 7e-14.
+**N10, the mutants** (`Ladruno_scripts/mutation_gate.py`; built from the same commit).
 
-N8 and N11 need the engine and were not measured.
+| Mutant | Killed | Floor | Who survives |
+|---|---|---|---|
+| OLDNORMAL | 19 of 32 (0.594) | 0.59 | 6 oracle tests, 2 thread checks, N9 at rest (2) and N6 (3): these decks do not depend on the direction of the normal |
+| NOFALLBACK | 5 of 32 (0.156) | 0.15 | 6 oracle tests, the tally test, 2 thread checks and 18 decks that never reach the fallback |
+| NORMALFLIP | 48 of 92 (0.522) | 0.52 | the 44 tests of C0 that run without the engine |
+| NOFRICTION | 44 of 92 (0.478) | 0.47 | the same 44, and the 4 of the μ 0 deck |
+| NOAPPROACH | 32 of 92 (0.348) | 0.34 | the same 44, and 16 of the decks without a separating node |
+
+- NORMALFLIP, NOFRICTION and NOAPPROACH were scored again because C0 has grown from 56 tests to 92.
+- N1, N2 and N5 turn red under OLDNORMAL in the default half, and `must_kill` names those cases. Over the full
+  matrices the older rule still passes 10 of N1's 48 cases and N5's aligned gimp deck. Eight of those ten have a block of
+  half the slab's density. **N1 as a whole detects the older rule; a single case of it need not.**
+- Under NOFALLBACK the overlapping blocks do not simply pass through, as the model said (−1.0 m/s). On the
+  2D deck with no offset nothing acts for 0.1 s; by 0.15 s some nodes find a normal, and the blocks fly apart. The four
+  decks leave at +1.02 to +1.80 m/s, outside N12's band. The model's run was not repeated to find the difference.
+
+**N11, cost**, measured by the C++ author on the WP-253 contact deck and only read here. The phase that holds the contact
+takes 37 % longer in 2D (10.5 → 14.4 µs per step) and about 110 % longer in 3D: the closest-point search replaces a
+normalised difference of two sums. The whole step takes 0.89 to 1.01 of the older rule's time (medians of 7 runs, 2D and
+3D, gimp and bspline2, 1 and 4 threads). The 2D step is faster because the polar decomposition needs fewer iterations
+in the new run, not because the contact is cheaper. One of the eight, 3D bspline2 on 1 thread, is unusable (2.80, on a busy
+machine). `Ladruno_scripts/mpm_bench/regress.py` (C11) wants an idle machine and was not run.
+
+**Tests corrected after the engine ran**, none of them a band:
+
+- `test_ladruno_mpm_modef_restart.py` asked `mpm debug contact` for 16 values; A3.9 makes them 21.
+- N13's short cases had the slab top on a grid line, where the older rule passes too. They now have it half a cell off;
+  the old position is in the long half.
+- C5's a/16 test is split into one test per clause, so that a miss in P no longer hides a, p0 and the convergence clause.
+- The two misses of N4 and the one of N9 are tests now, not only text. A pack of version 6 or 7 restores the five new
+  tallies as zeros without a message, and that is a test too.
+
+The model's closest-point search (not the engine's) was checked on 52 749 pairs of point sets, 2D and 3D: swap and order
+exact, at most 15 iterations, the limit of 64 never reached; against a brute-force search on 1500 of them, 7e-14.
+
+**C1.** The other MPM test files, 45 of them, pass on this engine: 1112 tests, 79 skipped, none failed. 36 of
+the files were run on the older engine too, with the same counts but for `test_ladruno_mpm_output_globals.py` (one test more
+now) and `test_ladruno_mpm_contracts_io.py` (9 failures there, from a wrong path in that run). T10's 24 cases without
+contact are bit for bit the same as its baseline. The contact files and the mode-F restart file pass too (196 tests).
 
 ## 6. Known limits
 
 A3.10 lists them: concave grooves, the node's window of particles, constant half-lengths, overlaps beyond two cells,
-and hulls within 1e-12 h of touching. One more belongs to the grid and not to the rule: **a rolling body loses speed in
-proportion to h/R**, because the contact force acts on nodes up to a cell away from the contact point. A smaller time
-step or another stiffness does not remove it.
+and hulls within 1e-12 h of touching. One more belongs to the grid and not to the rule: **a rolling body
+is too slow on a coarse grid**, because the contact force acts on nodes up to a cell away from the contact point. A
+smaller time step or another stiffness does not remove it. The loss is 38 % to 48 % at 4 cells per radius, 7 % to 23 % at 8
+and at most 4 % at 16 (section 5). It is not proportional to h/R, as this brief said before Amendment 2: it falls
+faster, and at 8 cells per radius the disc of radius 0.4 m loses about twice as much as the one of 0.8 m.
 
 ## 7. Files and functions for the C++ author
 
@@ -237,8 +305,8 @@ Add after the "What it does" item:
 > contact is too soft or the step too long, and an overlap of more than about two cells is no longer pushed apart. The
 > normal sees only the particles within the node's support and treats each body as convex there, so a groove narrower
 > than about two cells is filled. Particle half-lengths do not follow the deformation, so a strongly compressed surface
-> closes its gap a little early. A rolling body loses speed in proportion to h/R: use at least 16 cells per radius for
-> 5 %.
+> closes its gap a little early. A rolling body is too slow on a coarse grid (up to 48 % at 4 cells per radius, up to
+> 23 % at 8): use at least 16 cells per radius for 5 %.
 
 In "Mutation gate (C10)", three contact mutants become five: add OLDNORMAL (the older normal and gap) and NOFALLBACK (no
 normal for overlapping hulls).
