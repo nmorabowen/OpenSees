@@ -1682,6 +1682,10 @@ LadrunoMPMPattern::setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg
     err = "the solver (direct vs matrixFree) is fixed at the first step of an epoch; `mpm reset` first";
     return -1;
   }
+  if (cfg.twoLevel && !cfg.useExactTangent) {        // WP-1483
+    err = "-precond twoLevel forms its coarse matrix from the tangent: it cannot go with -jvp fd";
+    return -1;
+  }
   useMatrixFree = on;
   mfCfg = cfg;
   return 0;
@@ -1909,6 +1913,11 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       cfgRun.massCutoff = modeAMassCutoff();
       cfgRun.tangentFull = tangentFull;         // WP-318
 
+      if (cfgRun.twoLevel) {                              // WP-1483
+        if (!mfCoarseSolver) mfCoarseSolver = ladruno_newMPMCoarseSolver();
+        mfIn.coarseSolver = mfCoarseSolver.get();
+      }
+
       ladruno_mpm::MFStats mfStats;
       std::string err;
       ops_TheActiveElement = 0;
@@ -1963,6 +1972,12 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
       mfWallResUs        += (long)std::llround(mfStats.wallResS * 1e6);
       mfWallMatVecUs     += (long)std::llround(mfStats.wallMatVecS * 1e6);
       mfLastActiveNodes = mfStats.nActiveNodes;
+      mfCoarseBuildsTotal   += mfStats.coarseBuilds;       // WP-1483
+      mfCoarseFallbackTotal += mfStats.coarseFallbacks;
+      mfCoarseDofs = mfStats.coarseDofs;
+      mfWallCoarseUs += (long)std::llround((mfStats.wallCoarseBuildS + mfStats.wallCoarseFactorS +
+                                            mfStats.wallCoarseSolveS) * 1e6);
+      if (mfStats.coarseCheck > mfCoarseCheck) mfCoarseCheck = mfStats.coarseCheck;
 
       for (size_t gi = 0; gi < gridVels.size(); gi++) {
         gridVels[gi].force.assign(nd, 0.0);
@@ -2061,6 +2076,7 @@ LadrunoMPMPattern::reset(void)
   mfMatVecsTotal = mfFdFallbackTotal = mfNonMonotoneTotal = 0;
   mfWallP2GUs = mfWallResUs = mfWallMatVecUs = 0;
   mfLastActiveNodes = 0;
+  clearCoarseRecord();              // WP-1483: the increments belong to the run that is undone
   eng.alFlag.clear();               // WP-232j (F1): the counts are per epoch
   eng.alAveraged = eng.alFallback = 0;
   for (GridVel &g : gridVels) { g.nodes.clear(); g.force.assign(eng.ndm(), 0.0); g.boxChecked = false; }

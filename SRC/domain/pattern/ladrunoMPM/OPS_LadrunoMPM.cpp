@@ -77,6 +77,7 @@
 //   mpm mode explicit|implicit|quasiStatic [-matrixFree]
 //   mpm solver direct | matrixFree [-tol t] [-maxIter n] [-krylov m] [-restarts r] [-newmark g b]
 //                                         [-jvp tangent|fd] [-precond block|diag]   (WP-298)
+//                                         [-precond twoLevel [-coarseIncrements 0|1] [-coarseAfter n]]   (WP-1483)
 //   mpm gridvel <name> box <lo..> <hi..> v <value|free ..> [start <t0>] [track <axis>]
 //   mpm condForce <name>                  -> ndm doubles at the last accepted step
 //   mpm pforce <body> box <lo..> <hi..> <f..>   -> count
@@ -1080,14 +1081,28 @@ int cmdDebug(LadrunoMPMPattern *h)
     // [useMatrixFree, quasiStatic, newmarkGamma, newmarkBeta, newmarkExplicit, rayAlphaM,
     //  ghostGamma, massCutoff, tol, absTol, maxNewton, gmresRestart, maxRestarts, linTol,
     //  useExactTangent, useBlockJacobi, useOpenMP, runTaylorTest] -- the packed order (v7);
-    //  useExactTangent reads 0 = fd, 1 = tangent by default, 2 = `-jvp tangent` (WP-1478)
+    //  useExactTangent reads 0 = fd, 1 = tangent by default, 2 = `-jvp tangent` (WP-1478);
+    //  useBlockJacobi reads 0 = diag, 1 = block, 2 = twoLevel (WP-1483)
     const ladruno_mpm::MFConfig &c = h->matrixFreeConfig();
     std::vector<double> out = {
         h->matrixFreeSolver() ? 1.0 : 0.0, c.quasiStatic ? 1.0 : 0.0, c.newmarkGamma, c.newmarkBeta,
         c.newmarkExplicit ? 1.0 : 0.0, c.rayAlphaM, c.ghostGamma, c.massCutoff, c.tol, c.absTol,
         (double)c.maxNewton, (double)c.gmresRestart, (double)c.maxRestarts, c.linTol,
-        c.useExactTangent ? (c.tangentPinned ? 2.0 : 1.0) : 0.0, c.useBlockJacobi ? 1.0 : 0.0, c.useOpenMP ? 1.0 : 0.0,
+        c.useExactTangent ? (c.tangentPinned ? 2.0 : 1.0) : 0.0, c.twoLevel ? 2.0 : (c.useBlockJacobi ? 1.0 : 0.0), c.useOpenMP ? 1.0 : 0.0,
         c.runTaylorTest ? 1.0 : 0.0};
+    return outDoubles(out);
+  }
+  if (what == "coarseCheck") {                                         // WP-1483 test hook
+    // `1` / `0` turns the comparison on / off; alone it returns the largest error of an entry of the coarse
+    // matrix against P^T (K (P x)) over the largest entry, of all the matrices formed since (-1 = none)
+    if (OPS_GetNumRemainingInputArgs() > 0) {
+      int flag = 0;
+      if (!readInt(flag) || (flag != 0 && flag != 1)) return fail("debug coarseCheck [0|1]");
+      if (leftover("debug coarseCheck [0|1]") < 0) return -1;
+      h->setCoarseCheck(flag == 1);
+      return 0;
+    }
+    std::vector<double> out(1, h->coarseCheck());
     return outDoubles(out);
   }
   if (what == "restoreProbe") {                                        // WP-301 (round 4) test hook
@@ -1653,8 +1668,9 @@ int OPS_LadrunoMPM(void)
     std::string s;
     if (!readText("solver <solver>", s)) return -1;
     if (s != "direct" && s != "matrixFree")
-      return fail("solver direct|matrixFree [-tol t] [-maxIter n] [-krylov m] [-restarts r] [-newmark g b] [-jvp tangent|fd] [-precond block|diag]");
+      return fail("solver direct|matrixFree [-tol t] [-maxIter n] [-krylov m] [-restarts r] [-newmark g b] [-jvp tangent|fd] [-precond block|diag|twoLevel] [-coarseIncrements 0|1] [-coarseAfter n]");
     ladruno_mpm::MFConfig cfg = h->matrixFreeConfig();
+    bool coarseOpt = false;                              // WP-1483: an option of -precond twoLevel was given
     while (s == "matrixFree" && OPS_GetNumRemainingInputArgs() > 0) {
       std::string opt, m;
       if (!readText("solver <option>", opt)) return -1;
@@ -1680,11 +1696,20 @@ int OPS_LadrunoMPM(void)
         else return fail("solver -jvp expects tangent or fd");
         cfg.tangentPinned = cfg.useExactTangent;         // WP-1478: asked for, not the default
       } else if (opt == "-precond") {
-        if (OPS_GetNumRemainingInputArgs() < 1) return fail("solver -precond block|diag");
+        if (OPS_GetNumRemainingInputArgs() < 1) return fail("solver -precond block|diag|twoLevel");
         if (!readText("solver -precond <kind>", m)) return -1;
-        if (m == "block") cfg.useBlockJacobi = true;
-        else if (m == "diag") cfg.useBlockJacobi = false;
-        else return fail("solver -precond expects block or diag");
+        if (m != "block" && m != "diag" && m != "twoLevel")
+          return fail("solver -precond expects block, diag or twoLevel");
+        cfg.useBlockJacobi = (m != "diag");
+        cfg.twoLevel = (m == "twoLevel");                // WP-1483
+      } else if (opt == "-coarseIncrements") {
+        int flag = 0;
+        if (!readInt(flag) || (flag != 0 && flag != 1)) return fail("solver -coarseIncrements 0|1");
+        cfg.coarseIncrements = (flag == 1);
+        coarseOpt = true;
+      } else if (opt == "-coarseAfter") {
+        if (!readInt(cfg.coarseAfter) || cfg.coarseAfter < 0) return fail("solver -coarseAfter needs >= 0");
+        coarseOpt = true;
       } else if (opt == "-openmp") {
         int flag = 0;
         if (!readInt(flag)) return fail("solver -openmp 0|1");
@@ -1699,8 +1724,11 @@ int OPS_LadrunoMPM(void)
     }
     if (leftover(s == "direct" ? "solver direct takes no option: they belong to `mpm solver matrixFree`"
                                : "solver matrixFree [-tol t] [-maxIter n] [-krylov m] [-restarts r]"
-                                 " [-newmark g b] [-jvp tangent|fd] [-precond block|diag]") < 0)
+                                 " [-newmark g b] [-jvp tangent|fd] [-precond block|diag|twoLevel]"
+                                 " [-coarseIncrements 0|1] [-coarseAfter n]") < 0)
       return -1;
+    if (coarseOpt && !cfg.twoLevel)
+      return fail("solver -coarseIncrements / -coarseAfter need -precond twoLevel. Refused, nothing changed");
     std::string err;
     if (h->setMatrixFreeSolver(s == "matrixFree", cfg, err) < 0) return fail("solver -- " + err);
     return 0;

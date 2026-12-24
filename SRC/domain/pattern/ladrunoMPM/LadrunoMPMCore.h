@@ -1074,6 +1074,10 @@ class Engine {
   // the engine without them.
   struct Presc { unsigned mask; double val[3]; };
   std::unordered_map<long, Presc> presc;
+  // WP-1483: the grid displacements of the last accepted matrix-free steps, most recent first (at most
+  // three), by engine node: extra coarse functions of `-precond twoLevel`. Empty with any other setting.
+  struct MFIncrement { std::vector<long> ext; std::vector<double> u; };   // u: ndm per node of ext
+  std::vector<MFIncrement> mfPrev;
   // WP-232m (tests/mpm_contact_interface.md): the contact rows, {bodyA < bodyB} -> mu. EMPTY =
   // the single-field step of today, bit for bit (K2): advance() runs its existing code.
   std::map<std::pair<int, int>, double> contact;
@@ -1148,6 +1152,7 @@ class Engine {
     }
     P.ndm = ndm;
     P.nv = nv();
+    mfPrev.clear();                                                    // WP-1483: they name grid nodes
     return true;
   }
 

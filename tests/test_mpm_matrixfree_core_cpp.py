@@ -6,8 +6,10 @@ tests/mpm_matrixfree_core_check.cpp includes only the ladrunoMPM headers
 
 * the 9 standalone gates (2D geostatic QS for linear / GIMP / bspline2 / bspline3,
   2D transient bspline2, 2D non-associated DP footing with and without F-bar,
-  3D DP footing bspline2 and bspline3), and
-* the R2-5 Taylor test of `tangentMatVec` (T1-T5, eps = 1e-2 ... 1e-6).
+  3D DP footing bspline2 and bspline3),
+* the R2-5 Taylor test of `tangentMatVec` (T1-T5, eps = 1e-2 ... 1e-6), and
+* WP-1483's coarse matrix (`--coarse`, 9 yielding decks): against P^T (K (P x)) column by column, the
+  converged run against node blocks, and a coarse solver that always reports a singular matrix.
 
 The Taylor rows are a regression guard on the tangent's consistency, not a proof of
 exactness: T1 (smallKin) is exact to round-off; T2-T5 (finite-step hypo, F-bar,
@@ -80,6 +82,13 @@ def test_cpp_matrixfree_core_gates(mf_exe):
     assert rc == 0, out
     passed = re.findall(r"^\[PASS\]", out, flags=re.M)
     assert len(passed) == 9, f"expected 9 [PASS] gates, got {len(passed)}\n{out}"
+
+
+@pytest.mark.t1
+def test_cpp_matrixfree_coarse_grid(mf_exe):
+    rc, out = _run(mf_exe, "--coarse")
+    assert rc == 0, out
+    assert len(re.findall(r"^\[PASS\] coarse", out, flags=re.M)) == 9, out
 
 
 @pytest.mark.t1

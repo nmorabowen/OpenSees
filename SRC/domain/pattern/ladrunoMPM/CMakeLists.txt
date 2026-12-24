@@ -17,6 +17,7 @@ target_sources(OPS_Domain
     LadrunoMPMIO.cpp                # Ladruno (WP-232 c2): contract 1 reader, contract 2 writer
     LadrunoMPMImplicit.cpp          # Ladruno (WP-232f): mode A, particles as LadrunoMPMPoint elements
     LadrunoMPMSoil.cpp              # Ladruno (WP-232k): soil particles -- stage walk, guard, queries, mode-F gridvel
+    LadrunoMPMCoarseSolver.cpp      # Ladruno (WP-1483): the direct solver of `-precond twoLevel`'s coarse matrix (Eigen)
     LadrunoMPMTwoPhase.cpp          # Ladruno (WP-232l): two-phase particles -- route E, pfix, plate, traction, debug hooks
     LadrunoMPMSeam.cpp              # Ladruno (WP-232n): the FE-MPM seam of mode A -- rows, N-K4 checks, tie births, debug hooks
     LadrunoMPMAdmission.cpp         # Ladruno (WP-1435): settings by driver, warnings on where the material is
@@ -26,6 +27,7 @@ target_sources(OPS_Domain
     LadrunoMPMFaceLoad.h
     LadrunoMPMContact.h
     LadrunoMPMMatrixFree.h
+    LadrunoMPMCoarseGrid.h
     LadrunoMPMIO.h
 )
 
@@ -40,6 +42,7 @@ target_include_directories(OPS_Domain PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 # (VS 2022), and the build sets no /arch:AVX2 that would provide FMA.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   set(_ladruno_mpm_sources
+      LadrunoMPMCoarseSolver.cpp
       LadrunoMPMPattern.cpp OPS_LadrunoMPM.cpp LadrunoMPMIO.cpp LadrunoMPMImplicit.cpp
       LadrunoMPMSoil.cpp LadrunoMPMTwoPhase.cpp LadrunoMPMSeam.cpp
       LadrunoMPMAdmission.cpp)

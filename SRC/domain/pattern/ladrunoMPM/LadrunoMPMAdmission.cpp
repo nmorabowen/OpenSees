@@ -236,6 +236,9 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
       useMatrixFree && mfCfg.newmarkExplicit &&
           (mfCfg.newmarkGamma != mfDef.newmarkGamma || mfCfg.newmarkBeta != mfDef.newmarkBeta),
       DRV_MF, EXPLICIT | QS, noRates);
+  // WP-1483. Its own options (-coarseAfter, -coarseIncrements) are refused at the command without it
+  row("`mpm solver matrixFree -precond twoLevel`", useMatrixFree && mfCfg.twoLevel, FREE, EXPLICIT,
+      none + " (the explicit step solves no linear system)");
   // WP-318: which matrix Newton uses. `mpm kinematics small` has one matrix, `-jvp fd` none
   const bool oneMatrix = eng.par.smallKin != 0, noMatrix = mf && !mfCfg.useExactTangent;
   row("`mpm tangent reduced`", !tangentFull, oneMatrix ? 0u : noMatrix ? ASSEMBLED : ASSEMBLED | FREE, ALL,
