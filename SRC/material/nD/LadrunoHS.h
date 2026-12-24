@@ -205,7 +205,7 @@ class LadrunoHS : public NDMaterial {
   double cEps22_comp_;        // committed out-of-plane compressive strain in condensed modes
   double Dtan_[6][6];         // 6x6 trial algorithmic tangent
   double Dtan_n_[6][6];       // 6x6 committed algorithmic tangent
-  double d22Slope_;           // sigma_33 condensation Newton slope (WP-268: pre-IMPL-EX-fix Dtan_[2][2])
+  double d22Slope_;           // sigma_33 condensation Newton slope (the reported tangent's, -implex included: WP-323)
   bool   refused_;            // WP-99 commit-refusal latch when setTrialStrain fails
   // Ladruno WP-260c2. -implexGe frozen (G-OPT, HSsmall): the IMPL-EX predictor's Ge is the committed one
   // (implex_predictor_3d_comp freezeGe), so a step is linear and the IMPL-EX tangent symmetric.
