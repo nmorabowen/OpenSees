@@ -1,6 +1,6 @@
 """Decks and measures of WP-319's gates (the closest-point contact normal, mode F).
 
-Gates and bands: Ladruno_implementation/319_mpm_contact_normal.md §3, §10 and §12. Rule: Amendments 3 to 5 of
+Gates and bands: Ladruno_implementation/319_mpm_contact_normal.md §3, §10 and §12; known limits: §14. Rule: Amendments 3 to 5 of
 tests/mpm_contact_interface.md. Written from those two files, never from SRC/.
 
 A `Deck` is plain data: every particle is explicit, so the same deck goes to the engine
@@ -409,18 +409,19 @@ def _widths(w, total):
     return w
 
 
-def graded_sheet(basis, A, B, lower=0.0, T=0.2, h=0.1, dt=2.0e-4):
+def graded_sheet(basis, A, B, lower=0.0, T=0.2, h=0.1, dt=2.0e-4, long=1.0):
     """N17 i: `sheet` with square particles in columns of the widths A (the sheet, from the plane x = 0 outwards) and B
     (the block, from the contact face; the rest is 0.5). lower: the sheet's lower end is that far below the block's
-    top, in cells."""
+    top, in cells. long: a particle's length along the contact face over its width across it (1: square)."""
     d = Deck(2, h, (10, 30), dt, T, 0.0, basis, gravity=(0.0, -G), fix=(("xmin", "x"), ("xmax", "xy")),
              n_ref=(1.0, 0.0), t_ref=(0.0, -1.0), slide=0.5 * G * T * T)
     x = 0.0
     for body, cols, y0, H, up in ((1, A, 1.5 - lower * h, 1.2, 1), (2, _widths(B, 10.0 - sum(A)), 1.5, 0.5, -1)):
         for w in cols:
             w *= h
-            for j in range(round(H / w)):
-                d.add(body, 1000.0, (x + 0.5 * w, y0 + up * (j + 0.5) * w), w)
+            a = w * long
+            for j in range(round(H / a)):
+                d.add(body, 1000.0, (x + 0.5 * w, y0 + up * (j + 0.5) * a), (w, a))
             x += w
     return d
 
@@ -445,9 +446,10 @@ def graded_slab(basis, slab, block, mu=0.3, T=0.5, h=0.1, X=3.0):
 def graded_pile(basis, A, B, c=0.0, rim=0.0, T=0.2, h=0.1, dt=4.0e-4):
     """N17 j: `pile3` with rings of the widths A (the pile, from the axis) and B (the collar, from its hole). Particles
     are as long as their ring is wide, and 0.5 cells high. The hole is c h wider than the pile, all round.
-    rim: the collar's upper rim lies so many cells above a grid line."""
+    rim: the collar's upper rim lies so many cells above a grid line. The grid ends less than one cell outside the
+    collar: `fix` has to reach it, or the collar falls with the pile and the deck shows nothing (`collar_stays`)."""
     s = h / 2
-    n = max(2, round(sum(A) + c + sum(B)) + 1)
+    n = max(2, math.ceil(sum(A) + c + sum(B) - 1.0e-9))
     d = Deck(3, h, (n, n, 15), dt, T, 0.0, basis, gravity=(0.0, 0.0, -G),
              fix=(("xmin", "x"), ("ymin", "y"), ("xmax", "xyz"), ("ymax", "xyz")), t_ref=(0.0, 0.0, -1.0),
              slide=0.5 * G * T * T)
@@ -464,6 +466,41 @@ def graded_pile(basis, A, B, c=0.0, rim=0.0, T=0.2, h=0.1, dt=4.0e-4):
                 a = (q + 0.5) * 0.5 * math.pi / m
                 for k in range(nz):
                     d.add(body, 1000.0, (rk * math.cos(a), rk * math.sin(a), z0 + (k + 0.5) * s), (side, side, s))
+    return d
+
+
+def unfold(d: Deck):
+    """The full model of a quarter pile: its particles and their images in the two symmetry planes x = 0 and y = 0, on a
+    grid with the axis on a node and every side fixed. The exact motion is the quarter's."""
+    n = d.cells[0]
+    W = n * d.h
+    return dataclasses.replace(
+        d, cells=(2 * n, 2 * n, d.cells[2]), fix=tuple((f, "xyz") for f in ("xmin", "xmax", "ymin", "ymax")),
+        parts=[(b, rho, V0, [W + i * x[0], W + j * x[1], x[2]], list(lp), [i * v[0], j * v[1], v[2]])
+               for i in (1, -1) for j in (1, -1) for b, rho, V0, x, lp, v in d.parts])
+
+
+def collar_stays(d: Deck, x, limit=0.05):
+    """The collar (body 2) has not moved by more than `limit` cells along the pile, so the fall is the pile's own. Not an
+    assertion: under an xfail for the pile a loose collar must still be an error."""
+    q = d.arrays()
+    u = np.abs(np.asarray(x).reshape(-1, 3) - q["x"])[q["body"] == 2, 2].max() / d.h
+    if u > limit:
+        raise RuntimeError(f"the collar moved by {u:.3f} of a cell: `fix` does not hold it, the deck shows nothing")
+
+
+def channel_ledge(basis, A, B, drop=0.5, T=0.25, h=0.1, dt=2.0e-4):
+    """A sheet that falls on a real ledge between two rollers one cell apart, so that every node holds x. The sheet has
+    columns of the widths A from the wall x = 0, the fixed block columns B that end at the other wall; the block reaches
+    sum(A) + sum(B) - 1 cells under the sheet. drop: height of the fall, in cells. Square particles."""
+    d = Deck(2, h, (1, 30), dt, T, 0.0, basis, gravity=(0.0, -G), fix=(("xmin", "x"), ("xmax", "x"), ("ymin", "xy")),
+             t_ref=(0.0, -1.0), slide=0.5 * G * T * T)
+    for body, cols, x, y0, H, up in ((1, A, 0.0, 0.5 + drop * h, 1.0, 1), (2, B, (1.0 - sum(B)) * h, 0.5, 0.5, -1)):
+        for w in cols:
+            w *= h
+            for j in range(round(H / w)):
+                d.add(body, 1000.0, (x + 0.5 * w, y0 + up * (j + 0.5) * w), w)
+            x += w
     return d
 
 
