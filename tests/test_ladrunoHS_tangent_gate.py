@@ -560,11 +560,13 @@ def test_corner_sens_survives_database_roundtrip():
 # PlateFiber, implicit: the shell's condensed run is ill-conditioned (issue #1202): a change of the strain
 # amplitude by 1e-14 moves it by 5.3e-12 / 2.2e-7 / 9.2e-11 of its scale with HSsmall and by 1.5e-14 / 5.8e-7 /
 # 6.2e-11 with plain HS (WP-323 engine, amplitudes 3e-4 / 1.5e-3 / 4e-3). A path that amplifies this to more than
-# 1e-12 cannot be held to 1e-12 on another platform, so only no regression is asserted: it must get at least as far
-# as when it was pinned. The rule was fixed before the measurement. The other paths stay below 5e-14.
-_UNSTABLE = {"hssmall": {"PlateFiber|implex=0|amp=0.0003", "PlateFiber|implex=0|amp=0.0015",
-                         "PlateFiber|implex=0|amp=0.004"},
-             "plain": {"PlateFiber|implex=0|amp=0.0015", "PlateFiber|implex=0|amp=0.004"}}
+# 1e-12 cannot be held to 1e-12 on another platform. It must get at least as far as when it was pinned, and it gets a
+# loose bar where 48 random changes of 1e-14 of the strain path stay ten times below that bar: worst 8.2e-12 and
+# 2.8e-10 (HSsmall, 3e-4 and 4e-3) and 2.1e-10 (plain HS, 4e-3). The two paths at 1.5e-3 move by up to 1.05e-5 and
+# 1.74e-5 and have no bar (None). The rules were fixed before the measurements. The other paths stay below 5e-14.
+_UNSTABLE = {"hssmall": {"PlateFiber|implex=0|amp=0.0003": 1e-9, "PlateFiber|implex=0|amp=0.0015": None,
+                         "PlateFiber|implex=0|amp=0.004": 1e-8},
+             "plain": {"PlateFiber|implex=0|amp=0.0015": None, "PlateFiber|implex=0|amp=0.004": 1e-8}}
 
 
 @pytest.mark.parametrize("model", ["plain", "hssmall"])
@@ -588,15 +590,16 @@ def test_condensed_hssmall_paths_pinned(model):
         new_rows = new[key]
         old_fail = [r[1] for r in old_rows if r[0] == "failed"]
         new_fail = [r[1] for r in new_rows if r[0] == "failed"]
+        bar = _UNSTABLE[model].get(key, 1e-12)
         if key in _UNSTABLE[model]:
             reach_old = old_fail[0] if old_fail else cp.NSTEP + 1
             reach_new = new_fail[0] if new_fail else cp.NSTEP + 1
             assert reach_new >= reach_old, f"{key}: refuses at step {reach_new}, pinned at {reach_old}"
-            continue
-        assert old_fail == new_fail, f"{key}: refusal changed ({old_fail} -> {new_fail})"
+        else:
+            assert old_fail == new_fail, f"{key}: refusal changed ({old_fail} -> {new_fail})"
         a = [r for r in old_rows if r[0] != "failed"]
         b = [r for r in new_rows if r[0] != "failed"]
         scale = max(abs(v) for r in a for v in r)
         dev = max(abs(x - y) for r, s in zip(a, b) for x, y in zip(r, s))
         print(f"{model} {key}: {dev / scale:.1e}")
-        assert dev <= 1e-12 * scale, f"{model} {key}: {dev / scale:.2e} relative to the pin"
+        assert bar is None or dev <= bar * scale, f"{model} {key}: {dev / scale:.2e} relative to the pin (bar {bar})"

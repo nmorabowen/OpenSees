@@ -11,8 +11,13 @@ bars below, all fixed before the first run. The last test builds the same file a
     The numbers are the secants of that algorithm at a shear strain of 1e-5, 1e-4 and 1e-3.
   * energy: 16000 closed strain cycles in random directions, none gives energy back. Before: 206, up to 1.01 G0
     gamma07^2 per round.
-  * jumps: G_sec has no jump over the direction of the increment (500 random 3D and 500 plane strain states). Before:
-    497 and 500 states with a jump, up to 0.67 G0.
+  * jumps: G_sec has no jump above 0.02 G0 over the direction of the increment (500 random 3D and 500 plane strain
+    states). Before: 497 and 500 states with a jump, up to 0.67 G0. The 3D increments keep the volume. Mostly
+    volumetric increments are not covered: there a step stays where a principal value passes zero (its bound is in
+    the quirk WP-323-hssmall-history-norm-forgets-the-direction).
+  * equal: G_sec does not depend on the mesh axes. The exception is an increment with two equal principal values,
+    which has no unique axes: after a lateral strain of 3e-4 a uniform vertical increment in 3D gives 0.735 to 0.998
+    G0, chosen by a perturbation of 1e-10. In plane strain the equal pair is out of the plane and nothing changes.
   * tangent, partial, small: dG_sec/deps and C_alg against central differences, in random states, in the step of the
     first partial reversal, and for increments of 1e-10 to 1e-7. States on a switch are set aside (two step sizes of
     the difference disagree); for the small increments also those where the round-off of the stress is too large.
@@ -110,6 +115,15 @@ def test_no_jump_over_the_direction_of_the_increment(exe):
     assert {r["set"] for r in rows} == {"3d", "plane"}
     for r in rows:
         assert int(r["with_jump"]) == 0, r
+
+
+def test_frame_and_equal_principal_values(exe):
+    """The last assertion pins a known property of the published rule, not a wish: if it fails, the guide ("HSsmall
+    after a surcharge") and the WP-323 quirk must change with the kernel."""
+    rows = {r["case"]: r for r in _table(exe, "equal")}
+    assert int(rows["frame"]["states"]) == 2000 and float(rows["frame"]["worst"]) <= 1e-9, rows["frame"]
+    assert float(rows["plane"]["spread"]) <= 1e-6, rows["plane"]
+    assert float(rows["3d"]["spread"]) >= 0.2, rows["3d"]
 
 
 def test_tangent(exe):

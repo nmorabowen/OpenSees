@@ -1350,14 +1350,18 @@ int LadrunoHS::setTrialStrain(const Vector& v) {
   }
 
   // Condensed modes (DIM_PSTRESS / DIM_PLATEFIBER): enforce sig_22 == 0 via Newton on epsComp[2]:
-  // Ladruno WP-323: under -implex with HSsmall the residual is continuous but strongly curved (G_sec depends
-  // on the direction of the increment, and the correction of the last step moves its root), so Newton alone can
-  // cycle. Once both signs of sig_22 are seen, a step that leaves the bracket or does not halve the residual
-  // goes to the middle of the bracket instead. Every other configuration keeps the plain Newton.
-  const bool bracketed = implex_ && params_.use_small_strain;
-  const int maxIt = bracketed ? 60 : 25;
-  double lo = 0.0, hi = 0.0, last = 0.0;   // eps_33 with sig_22 < 0 and > 0 (compression positive), |sig_22| before
-  bool hasLo = false, hasHi = false;
+  // Ladruno WP-323: with HSsmall the residual is continuous but strongly curved (G_sec depends on the direction of
+  // the increment; under -implex the correction of the last step also moves the root), so Newton alone can cycle.
+  // Once both signs of sig_22 are seen, a step that leaves the bracket or does not halve the residual goes to the
+  // middle of the bracket instead: from the first iteration under -implex, in the implicit form only after 25
+  // plain Newton iterations, so a step that plain Newton solves keeps its bits. At failure sig_22 can have a local
+  // minimum above zero before its root; while only one sign is known, a negative slope is therefore taken with its
+  // absolute value. Plain HS keeps the plain Newton.
+  const bool hssmall  = params_.use_small_strain;
+  const int  newtonIt = (hssmall && implex_) ? 0 : 25;
+  const int  maxIt    = hssmall ? newtonIt + 60 : 25;
+  double ends[2] = {0.0, 0.0}, last = 0.0;   // newest eps_33 with sig_22 <= 0 and > 0 (compression positive); |sig_22|
+  bool   seen[2] = {false, false};
   bool conv = false;
   for (int it = 0; it < maxIt; ++it) {
     if (this->integrate3D(epsComp) < 0) {
@@ -1375,17 +1379,18 @@ int LadrunoHS::setTrialStrain(const Vector& v) {
     }
     if (std::abs(d22) < 1.0e-30) break;
     double next = epsComp[2] - st_trial_.sig[2] / d22;
-    if (bracketed) {
-      if (st_trial_.sig[2] > 0.0) {
-        hi    = hasHi ? std::min(hi, epsComp[2]) : epsComp[2];
-        hasHi = true;
-      } else {
-        lo    = hasLo ? std::max(lo, epsComp[2]) : epsComp[2];
-        hasLo = true;
+    if (hssmall) {
+      const int    side = (st_trial_.sig[2] > 0.0) ? 1 : 0;
+      const double res  = std::abs(st_trial_.sig[2]);
+      ends[side] = epsComp[2];
+      seen[side] = true;
+      if (it >= newtonIt && !(seen[0] && seen[1]) && d22 < 0.0)
+        next = epsComp[2] + st_trial_.sig[2] / d22;   // before a local minimum: go on towards the root behind it
+      if (it >= newtonIt && seen[0] && seen[1]) {
+        const double lo = std::min(ends[0], ends[1]), hi = std::max(ends[0], ends[1]);
+        if (!(next > lo && next < hi) || (it > 0 && res > 0.5 * last)) next = 0.5 * (lo + hi);
       }
-      if (hasLo && hasHi && (!(next > lo && next < hi) || (it > 0 && std::abs(st_trial_.sig[2]) > 0.5 * last)))
-        next = 0.5 * (lo + hi);
-      last = std::abs(st_trial_.sig[2]);
+      last = res;
     }
     epsComp[2] = next;
   }
@@ -2838,7 +2843,7 @@ Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
   // the tensor is plasticStrainTensor. No `OCR` key (a setParameter name), no bare `c`.
   //   20 plasticStrainTensor  -eps^p (HSState::eps_p), OpenSees sign, engineering shear;
   //   21 smallStrainHistory   -H (HSsmall history, tensor components; 0 on plain HS);
-  //   22 smallStrainState     [sqrt(2 H:H) (the kernel measure), gamma_hist_max, virgin 1/0];
+  //   22 smallStrainState     [sqrt(2 H:H) (the norm of the history), gamma_hist_max, virgin 1/0];
   //   23 mobilisation         [q/q_f, tau_rel, phi_m deg, psi_m deg] of the reported stress (mobilisation_measures);
   //   24 capState             [p_eq, p_p, OCR_iso = p_p / max(p_eq, p_min)] (cap_state_measures);
   //   25 currentStiffness     [Eur, Gur, G0, G_sec, G_tan] at the committed stress (current_moduli);

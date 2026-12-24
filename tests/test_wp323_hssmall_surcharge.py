@@ -14,7 +14,8 @@ tests/test_wp323_hssmall_axis_history_cpp.py; here is the engine:
   * proportional paths, on which the rule changes nothing;
   * a 3D body, KrylovNewton, IMPL-EX, plane stress with IMPL-EX and a database restore in the middle of cycles.
 
-Bars were fixed before the first run. Units kN, m, kPa. Stresses and strains of the element responses are tension
+Bars were fixed before the first run, except the footing: its first gate (plain Newton at 50 and 100 kPa) passed, but a
+wider scan showed that this is not general, so it was replaced by the line search at four surcharges. Units kN, m, kPa. Stresses and strains of the element responses are tension
 positive.
 """
 import json
@@ -310,8 +311,9 @@ def _footing(surcharge, algorithm=("Newton",), options=()):
 @pytest.mark.parametrize("surcharge", [0.0, 20.0, 50.0, 100.0])
 def test_footing_cycles_after_a_surcharge_converge(surcharge):
     """69 load steps with NewtonLineSearch, |R| 1e-4 kN, 25 iterations, no retry: none may fail. Before WP-323 G_sec
-    jumped with the direction of the strain increment and the run stopped before the end of the first load leg, in an
-    exact 2-cycle, with a line search or without.
+    jumped with the direction of the strain increment and all four runs stopped in the first load cycle, with a line
+    search or without: at 0, 50 and 100 kPa in the first load leg, at 20 kPa in the first unloading leg. At 50 kPa
+    Newton was in an exact 2-cycle (the only run that was traced).
 
     Plain Newton is run and printed, not asserted. It finishes at 50 and 100 kPa, but at 0 and 20 kPa it stops at the
     first unloading step (the first iterate uses the soft loading tangent and overshoots), and at 100 kPa a change of
@@ -525,9 +527,9 @@ def test_footing_with_krylov_newton():
     assert np.abs(np.array(uk) / np.array(u) - 1.0).max() <= 1.0e-4
 
 
-def _shaken_column(surcharge, *options):
-    """10 m column of 1 m quads: gravity, flip, surcharge, then 0.1 g at 2 Hz for 1 s (Newmark, dt 0.005, Rayleigh 2 %
-    at 2 and 10 Hz). Returns (first failed step or 0, peak displacement of the top in mm)."""
+def _shaken_column(surcharge, *options, reset=False):
+    """10 m column of 1 m quads: gravity, flip, surcharge, resetSmallStrain or not, then 0.1 g at 2 Hz for 1 s (Newmark,
+    dt 0.005, Rayleigh 2 % at 2 and 10 Hz). Returns (first failed step or 0, peak displacement of the top in mm)."""
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
     ops.nDMaterial("LadrunoHSSmall", 1, *SAND, 1.0, 35.0, 5.0, 3.0 * GUR, 1.0e-4, "-stage", 0, "-rho", 2.0, *options)
@@ -547,6 +549,8 @@ def _shaken_column(surcharge, *options):
     ops.pattern("Plain", 3, 3)
     ops.load(21, 0.0, -surcharge)
     assert _advance(1.0, 0.05) is not None
+    if reset:
+        ops.setParameter("-val", 1.0, "-eleRange", 1, 10, "resetSmallStrain")
     ops.loadConst("-time", 0.0)
     ops.wipeAnalysis()
     ops.timeSeries("Trig", 2, 0.0, 1.0, 0.5, "-factor", 0.981)
@@ -568,14 +572,48 @@ def _shaken_column(surcharge, *options):
     return 0, 1000.0 * peak
 
 
-def test_shaken_column_with_implex():
-    """After a surcharge of 50 kPa: IMPL-EX runs all 200 steps and its peak drift is within 15 % of the implicit
-    run's."""
-    fail, peak = _shaken_column(50.0)
-    fail_x, peak_x = _shaken_column(50.0, "-implex")
+@pytest.mark.parametrize("surcharge, reset", [(50.0, False), (100.0, True), (200.0, True)])
+def test_shaken_column_with_implex(surcharge, reset):
+    """IMPL-EX runs all 200 steps and its peak drift is within 15 % of the implicit run's: after 50 kPa, and after 100
+    and 200 kPa with resetSmallStrain before the shaking.
+
+    Without the reset the two larger surcharges are a known limit, printed and not asserted: the peak was 19 and 27 %
+    lower than the implicit one, and at 200 kPa half the step gave 47 %. IMPL-EX leaves out the correction of the last
+    static step. In the first dynamic steps the column then stretches by 1e-11 to 3e-10, which is a reversal for the
+    published rule: the static strain is cleared at once, in the implicit run only after the first pulse."""
+    fail, peak = _shaken_column(surcharge, reset=reset)
+    fail_x, peak_x = _shaken_column(surcharge, "-implex", reset=reset)
     print(f"implicit: failed step {fail}, peak {peak:.3f} mm; -implex: failed step {fail_x}, peak {peak_x:.3f} mm")
+    if reset:
+        kept = _shaken_column(surcharge)[1], _shaken_column(surcharge, "-implex")[1]
+        print(f"without the reset: implicit {kept[0]:.3f} mm, -implex {kept[1]:.3f} mm ({kept[1] / kept[0] - 1.0:+.0%})")
     assert (fail, fail_x) == (0, 0)
     assert abs(peak_x / peak - 1.0) <= 0.15
+
+
+def _membrane_path(rng, size, bias, steps, p0, ocr, *options):
+    """A PlaneStress quad with every node held; the strain increment changes every six steps: `size` in all, uniform in
+    +-1 plus `bias` in xx and yy, engineering shear doubled (tension positive). Returns the step that failed, or None."""
+    xy = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.nDMaterial("LadrunoHSSmall", 1, *SAND, 5.0, 35.0, 5.0, 3.0 * GUR, 1.0e-4, "-sig0", p0, "-OCR", ocr, *options)
+    for i, (x, y) in enumerate(xy, 1):
+        ops.node(i, x, y)
+        ops.fix(i, 1, 1)
+    ops.element("quad", 1, 1, 2, 3, 4, 1.0, "PlaneStress", 1)
+    _static(("NormDispIncr", 1.0e-10, 20, 0), constraints="Plain")
+    e = np.zeros(3)
+    for k in range(steps):
+        if k % 6 == 0:
+            d = size / 6 * (rng.uniform(-1.0, 1.0, 3) + np.array([bias, bias, 0.0])) * np.array([1.0, 1.0, 2.0])
+        e += d
+        for i, (x, y) in enumerate(xy, 1):
+            ops.setNodeDisp(i, 1, e[0] * x + e[2] * y, "-commit")
+            ops.setNodeDisp(i, 2, e[1] * y, "-commit")
+        if ops.analyze(1) != 0:
+            return k
+    return None
 
 
 def test_plane_stress_with_implex():
@@ -584,30 +622,28 @@ def test_plane_stress_with_implex():
     bracket: with the slope of the elastic law alone most such paths stop, because G_sec depends on the direction of
     the increment."""
     rng = np.random.default_rng(323)
-    xy = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
     lost = []
     for n in range(12):
-        ops.wipe()
-        ops.model("basic", "-ndm", 2, "-ndf", 2)
-        ops.nDMaterial("LadrunoHSSmall", 1, *SAND, 5.0, 35.0, 5.0, 3.0 * GUR, 1.0e-4, "-sig0", 100.0, "-OCR", 2.0,
-                       "-implex")
-        for i, (x, y) in enumerate(xy, 1):
-            ops.node(i, x, y)
-            ops.fix(i, 1, 1)
-        ops.element("quad", 1, 1, 2, 3, 4, 1.0, "PlaneStress", 1)
-        _static(("NormDispIncr", 1.0e-10, 20, 0), constraints="Plain")
-        e = np.zeros(3)
         size = 10.0 ** rng.uniform(-4.0, -3.0)
-        for k in range(30):
-            if k % 6 == 0:
-                d = size / 6 * (rng.uniform(-1.0, 1.0, 3) - np.array([0.5, 0.5, 0.0])) * np.array([1.0, 1.0, 2.0])
-            e += d
-            for i, (x, y) in enumerate(xy, 1):
-                ops.setNodeDisp(i, 1, e[0] * x + e[2] * y, "-commit")
-                ops.setNodeDisp(i, 2, e[1] * y, "-commit")
-            if ops.analyze(1) != 0:
-                lost.append((n, k))
-                break
+        k = _membrane_path(rng, size, -0.5, 30, 100.0, 2.0, "-implex")
+        if k is not None:
+            lost.append((n, k))
+    print("lost (path, step):", lost)
+    assert not lost
+
+
+def test_plane_stress_implicit_near_failure():
+    """The same iteration in the implicit form: 40 random paths of 60 steps that drift to extension, start 20 to 200 kPa
+    in the plane, OCR 1 to 4. The states reach failure and the tension cut-off, where plain Newton can cycle. Since
+    WP-323 HSsmall goes on with a bracket after 25 iterations: no path may stop. With plain Newton alone this engine
+    lost paths 71, 86 and 91, and 19 of 400 in all (plain LadrunoHS: 1 of 400)."""
+    lost = []
+    for n in range(52, 92):
+        rng = np.random.default_rng(323000 + n)
+        p0, size = 20.0 * 10.0 ** rng.uniform(0.0, 1.0), 10.0 ** rng.uniform(-4.15, -2.85)
+        k = _membrane_path(rng, size, 0.5 * (n % 3), 60, p0, 1.0 + n % 4)
+        if k is not None:
+            lost.append((n, k))
     print("lost (path, step):", lost)
     assert not lost
 

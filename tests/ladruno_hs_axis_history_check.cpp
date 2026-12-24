@@ -9,6 +9,7 @@
 //   listing  first shear leg after ev against the published rule (numbers from Benz 2007, App. A)
 //   energy   closed strain cycles in random directions: no cycle may give energy back
 //   jumps    G_sec as a function of the direction of the increment: no jump
+//   equal    G_sec does not depend on the mesh axes, except where two principal values of the increment are equal
 //   tangent  dG_sec/deps and C_alg against Richardson central differences, random states and increments
 //   partial  dG_sec/deps in the step of the first partial reversal of a virgin point
 //   small    C_alg for increments of 1e-10 to 1e-7
@@ -16,7 +17,7 @@
 //   first    the first step from H = 0 against the closed form
 //   dump     random states for the Python mirror (tests/ladruno_hs_reference.py)
 //
-// loops, listing, energy, jumps, noise and first call hssmall_predictor alone (stiffness scale 1, no yield surface);
+// loops, listing, energy, jumps, equal, noise and first call hssmall_predictor alone (stiffness scale 1, no yield surface);
 // tangent and small run return_map_3d_comp. Voigt order 11 22 33 12 23 13, engineering shear, compression positive;
 // E50 = Eoed = 30 MPa, Eur = 90 MPa, G0 = 112.5 MPa = 3 Gur, gamma07 = 1e-4. Every line is "NAME key=value ...".
 
@@ -239,6 +240,80 @@ static void jumps() {
       total  += n;
     }
     std::printf("JUMPS set=%s states=500 with_jump=%d jumps=%d largest=%.4f\n", plane ? "plane" : "3d", states, total, largest);
+  }
+}
+
+// ---- equal: the same state and increment in a turned frame (principal values of the increment at least 1 % apart); then a
+// uniform vertical increment after a lateral strain, with 1e-10 of it in 32 other directions. In 3D its two horizontal
+// principal values are equal: no axes are defined, the perturbation chooses them, and G_sec changes with it.
+static Inc turned(const Inc& d, const double R[3][3], bool engineering) {
+  static const int I[6] = {0, 1, 2, 0, 1, 0}, J[6] = {0, 1, 2, 1, 2, 2};
+  const double f = engineering ? 0.5 : 1.0;
+  double t[3][3];
+  Inc out{};
+  for (int k = 0; k < 6; ++k) t[I[k]][J[k]] = t[J[k]][I[k]] = (k < 3) ? d.v[k] : f * d.v[k];
+  for (int k = 0; k < 6; ++k) {
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) out.v[k] += R[I[k]][i] * t[i][j] * R[J[k]][j];
+    if (k >= 3) out.v[k] /= f;
+  }
+  return out;
+}
+
+static void equal() {
+  std::mt19937 gen(17);
+  std::uniform_real_distribution<double> U(-3.0e-4, 3.0e-4);
+  std::normal_distribution<double> N;
+  auto turn = [](double (&t)[3][3], const double R[3][3]) {
+    double x[3][3] = {};
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j)
+      for (int k = 0; k < 3; ++k) for (int l = 0; l < 3; ++l) x[i][j] += R[i][k] * t[k][l] * R[j][l];
+    std::memcpy(t, x, sizeof(x));
+  };
+  double worst = 0.0;
+  int n = 0;
+  while (n < 2000) {
+    Overlay q;
+    for (int leg = 0; leg < 4; ++leg) {
+      double x[5];
+      for (double& y : x) y = U(gen);
+      q.go(deviatoric(x), 20);
+    }
+    Inc d;
+    for (double& y : d.v) y = 1.0e-6 * N(gen);
+    const double ev = (d.v[0] + d.v[1] + d.v[2]) / 3.0;
+    double e[3][3] = {{d.v[0] - ev, 0.5 * d.v[3], 0.5 * d.v[5]}, {0.5 * d.v[3], d.v[1] - ev, 0.5 * d.v[4]},
+                      {0.5 * d.v[5], 0.5 * d.v[4], d.v[2] - ev}}, v[3], V[3][3], R[3][3], Q[3][3];
+    sym_eigen_3x3(e, v, V);
+    const double big = std::max({std::fabs(v[0]), std::fabs(v[1]), std::fabs(v[2])});
+    if (std::min({std::fabs(v[0] - v[1]), std::fabs(v[1] - v[2]), std::fabs(v[0] - v[2])}) < 0.01 * big) continue;
+    ++n;
+    for (auto& row : Q) for (double& y : row) y = N(gen);       // the axes of a random symmetric tensor turn the frame
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < i; ++j) Q[i][j] = Q[j][i];
+    sym_eigen_3x3(Q, v, R);
+    Overlay t = q;
+    Inc eps;
+    std::copy(q.st.eps, q.st.eps + 6, eps.v);
+    eps = turned(eps, R, true);
+    std::copy(eps.v, eps.v + 6, t.st.eps);
+    turn(t.st.e_dev, R);
+    turn(t.st.H_hist, R);
+    turn(t.st.e_dev_ref, R);
+    q.step(d);
+    t.step(turned(d, R, true));
+    worst = std::max(worst, std::fabs(t.G / q.G - 1.0));
+  }
+  std::printf("EQUAL case=frame states=%d worst=%.3e\n", n, worst);
+  for (int plane = 0; plane < 2; ++plane) {
+    double lo = 1.0e300, hi = 0.0;
+    for (int k = 0; k < 32; ++k) {
+      const double a = 2.0 * kPi * k / 32, x = 1.0e-16 * std::cos(a), y = 1.0e-16 * std::sin(a);
+      Overlay q;
+      q.go(Inc{{3.0e-4, 0.0, 0.0, 0.0, 0.0, 0.0}}, 20);
+      q.step(plane ? Inc{{x, 1.0e-6, 0.0, y, 0.0, 0.0}} : Inc{{x, 1.0e-6, -x, 0.0, 0.0, y}});
+      lo = std::min(lo, q.G / kG0);
+      hi = std::max(hi, q.G / kG0);
+    }
+    std::printf("EQUAL case=%s low=%.6f spread=%.6f\n", plane ? "plane" : "3d", lo, hi - lo);
   }
 }
 
@@ -546,6 +621,7 @@ int main(int argc, char** argv) {
   else if (what == "listing") listing();
   else if (what == "energy") energy();
   else if (what == "jumps") jumps();
+  else if (what == "equal") equal();
   else if (what == "tangent") tangent();
   else if (what == "partial") partial();
   else if (what == "small") small();
@@ -553,7 +629,7 @@ int main(int argc, char** argv) {
   else if (what == "first") first();
   else if (what == "dump") dump();
   else {
-    std::puts("usage: loops | listing | energy | jumps | tangent | partial | small | noise | first | dump");
+    std::puts("usage: loops | listing | energy | jumps | equal | tangent | partial | small | noise | first | dump");
     return 2;
   }
   std::printf("DONE %s\n", what.c_str());
