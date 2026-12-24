@@ -1,4 +1,4 @@
-"""WP-232n, WP-318, WP-320 and WP-1435 in one engine: what no gate of one package can see.
+"""WP-232n, WP-318, WP-319, WP-320 and WP-1435 in one engine: what no gate of one package can see.
 
 test_ladruno_mpm_seam_tangent.py holds the seam with the tangent alone. Here:
 
@@ -7,7 +7,9 @@ test_ladruno_mpm_seam_tangent.py holds the seam with the tangent alone. Here:
   weights, the explicit drivers masses);
 - the matrix-free step refuses a free FE DOF, which the assembled step admits since WP-232n;
 - the refusal of a symmetric system offers `mpm tangent reduced` only where that would help;
-- `mpm seam` reads or refuses each of its arguments.
+- `mpm seam` reads or refuses each of its arguments;
+- contact with WP-319's normal runs without WP-1435's old warning, beside tie rows, gaps and F-bar: every driver
+  refuses one of the two kinds of row, one pack carries both, and the output file has WP-319's tallies.
 """
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ladruno_mpm_admission_harness import (  # noqa: E402
-    HC, RHO, STEP, _analysis, _build, _l, _mode, _model, _named, _ops, _refused, _state, _try)
+    HC, RHO, STEP, _analysis, _build, _l, _messages, _mode, _model, _named, _ops, _refused, _state, _try)
 
 pytestmark = pytest.mark.zone_a
 
@@ -313,3 +315,214 @@ def test_seam_check_takes_a_number(ops, scale):
     _seam_deck(ops)
     ops.mpm("seam", "s", "-nodes", FE)
     _refused(ops, lambda: ops.mpm("debug", "seamCheck", scale), "seamCheck")
+
+
+# --------------------------------------------------------------------------- #
+#  Contact (WP-319) with the other packages                                   #
+# --------------------------------------------------------------------------- #
+
+FRICTION = r"mpm contact -- friction is not carried"
+OTHER_NORMAL = "the run goes on with the closest-point contact normal"
+
+
+def _tally(ops):
+    q = _l(ops.mpm("debug", "contact"))
+    assert len(q) == 22, q
+    return q
+
+
+def _pressed(ops):
+    """The two blocks of the harness in DruckerPrager soil with `mpm opening closed` and F-bar, one on the other.
+    The upper one comes down and slides while its top is pulled up for the first ten steps, so it opens and presses
+    at the same time, and its gaps then close again: only there does `mpm opening` change the stresses."""
+    _build(ops, "contact", mat=2)
+    ops.mpm("opening", "closed")
+    ops.mpm("antiLocking", "fbar")
+    ops.mpm("velocity", 2, "uniform", 0.5, -0.5)
+    ops.mpm("gridvel", "lid", "box", -0.1, 0.99, 1.1, 1.01, "v", "free", 0.5, "profile", 0.0, 1.0e-3,
+            10 * STEP["contact"][1])
+
+
+def _tie(ops):
+    ops.node(FE, 0.55, 0.30)
+    ops.fix(FE, 1, 1)
+    ops.mpm("seam", "s", "-nodes", FE)
+
+
+def _everything(ops):
+    s = _state(ops)
+    s["gap"] = _l(ops.mpm("particleData", "opening"))
+    s["fbar"] = _l(ops.mpm("particleData", "antiLocking"))
+    s["contact"] = _tally(ops)
+    s["rows"] = _l(ops.mpm("debug", "contact", "rows"))
+    return s
+
+
+def _acts(s):
+    """Contact, the gaps and F-bar all take part: a combination that never happens tests nothing."""
+    q = s["contact"]
+    assert q[10] > 0.0 and q[11] > 0.0 and q[17] != 0.0, q
+    assert max(s["gap"]) > 1.0e-4 and 1.0 in s["fbar"]
+
+
+def test_a_contact_run_warns_about_nothing(ops):
+    """WP-1435 warned at every contact row, because of the normal that WP-319 replaced (#1330)."""
+    _build(ops, "contact")
+    for _ in range(2):
+        err, text = _try(lambda: ops.mpm("analyze", *STEP["contact"]))
+        assert err is None and _messages(text) == [], text
+    assert _tally(ops)[10] == 2.0 * STEP["contact"][0]
+
+
+def test_the_two_kinds_of_warning_are_each_said_once(ops):
+    """WP-319 says where a `fix` face takes the friction, WP-1435 names the ignored control. Neither uses up the
+    other's turn, and `mpm reset` brings back both."""
+    _model(ops)
+    opt = ("-ppc", 2, "-mat", 1, "-rho", RHO)
+    ops.mpm("body", 1, "box", 0.0, 0.0, 1.5, 0.5 * HC, *opt)
+    ops.mpm("body", 2, "box", 0.5, 0.5 * HC, 1.0, 0.5 * HC + 0.5, *opt)
+    ops.mpm("contact", 1, 2, "-mu", 0.3)
+    ops.mpm("fix", "ymin", "y")
+    ops.mpm("gravity", 2.0, -9.81)
+    ops.mpm("tangent", "reduced")
+    for _ in range(2):
+        said = []
+        for _ in range(2):
+            err, text = _try(lambda: ops.mpm("analyze", *STEP["contact"]))
+            assert err is None, text
+            said.append([len(_named(text, w, "WARNING")) for w in (FRICTION, r"mpm tangent reduced")])
+        assert said == [[1, 1], [0, 0]]
+        ops.mpm("reset")
+        ops.setTime(0.0)
+
+
+def test_f_bar_the_gaps_and_contact_on_threads(ops):
+    """The same bits on 1, 2 and 4 threads."""
+    hw = int(ops.ladrunoThreads(4))
+    out = {}
+    try:
+        for n in [k for k in (1, 2, 4) if k <= max(hw, 1)]:
+            ops.ladrunoThreads(n)
+            _pressed(ops)
+            ops.mpm("analyze", *STEP["contact"])
+            out[n] = _everything(ops)
+    finally:
+        ops.ladrunoThreads(1)
+    _acts(out[1])
+    assert all(s == out[1] for s in out.values())
+
+
+@pytest.mark.parametrize("off", [("opening", "off"), ("antiLocking", "off"), ("contact", "-clear")], ids=lambda c: c[0])
+def test_each_of_the_three_changes_the_run(ops, off):
+    """None of F-bar, the gaps and contact is dropped when the other two are there."""
+    ends = []
+    for c in (None, off):
+        _pressed(ops)
+        if c:
+            ops.mpm(*c)
+        ops.mpm("analyze", *STEP["contact"])
+        ends.append(_state(ops)["sig"])
+    scale = max(map(abs, ends[0]))
+    assert max(abs(a - b) for a, b in zip(*ends)) > 1.0e-6 * scale
+
+
+@pytest.mark.parametrize("ask", [7, 8, 9, 10, CURRENT])
+@pytest.mark.parametrize("seam", [False, True], ids=["contact", "contact-and-a-tie"])
+def test_a_pack_with_contact_rows(ops, ask, seam, tmp_path):
+    """An explicit run with contact, F-bar and gaps, saved in the middle. A pack that holds the gaps (9 and
+    above) is written as asked, with a tie row too. Every version brings the contact row back. The tallies 16 to
+    21 come back from version 11 only; an older pack says once that its run had another contact normal. The motion
+    goes on bit for bit."""
+    db, dt = str(tmp_path / "db"), STEP["contact"][1]
+    _pressed(ops)
+    ops.mpm("analyze", 10, dt)
+    if seam:
+        if ask < 8:
+            pytest.skip("a version below 8 is refused with a seam row (test_ladruno_mpm_seam.py)")
+        _tie(ops)
+    ops.mpm("debug", "packVersion", ask)
+    ops.database("File", db)
+    err, text = _try(lambda: ops.save(1))
+    assert err is None, text
+    written = ask if ask >= 9 else CURRENT
+    assert len(_named(text, "writing version %d" % CURRENT, "WARNING")) == int(written != ask), text
+    mid = _everything(ops)
+    if seam:
+        ops.mpm("seam", "s", "-remove")
+    ops.mpm("analyze", 10, dt)
+    end = _everything(ops)
+    _acts(end)
+
+    err, text = _restored(ops, db, 1)
+    assert err is None, text
+    said = _named(text, OTHER_NORMAL, "WARNING")
+    assert len(said) == int(written < CURRENT) and "tangent" not in text, text
+    assert all("version %d is older than 11 and carries 1 contact row(s)" % written in s for s in said), text
+    got = _everything(ops)
+    if written < CURRENT:
+        assert got["contact"] == mid["contact"][:16] + [0.0] * 6
+        mid.pop("contact"), got.pop("contact")
+    assert got == mid
+    if seam:                                             # the refusal shows that the tie row came back
+        text = _refused(ops, lambda: ops.mpm("analyze", 1, dt), "seam")
+        ops.mpm("seam", "s", "-remove")
+    err, text = _try(lambda: ops.mpm("analyze", 10, dt))
+    assert err is None and _messages(text) == [], text
+    got = _everything(ops)
+    if written < CURRENT:                                # the cumulative ones count from the restore
+        assert got["contact"][:16] == end["contact"][:16] and got["contact"][17] != end["contact"][17]
+        end.pop("contact"), got.pop("contact")
+    assert got == end
+
+
+@pytest.mark.parametrize("drv", ["explicit", *MODE_A])
+def test_a_tie_row_and_a_contact_row_in_one_model(ops, drv):
+    """No driver honours both kinds of row. The refusal names the one that this driver cannot honour, and the run
+    starts when that one is gone. Matrix-free honours neither."""
+    _build(ops, drv, stack=True)
+    _tie(ops)
+    ops.mpm("contact", 1, 2, "-mu", 0.3)
+    _analysis(ops, drv)
+    go = lambda: ops.mpm("analyze", *STEP[drv])          # noqa: E731
+    bad = {"explicit": ["seam"], "implicit": ["contact"], "quasiStatic": ["contact"]}.get(drv, ["contact", "seam"])
+    for word in bad:
+        text = _refused(ops, go, word)
+        assert _named(text, r"mpm contact|mpm seam|FE-MPM seam", "ERROR"), text
+        ops.mpm(*(("contact", "-clear") if word == "contact" else ("seam", "s", "-remove")))
+    err, text = _try(go)
+    assert err is None, text
+    assert _l(ops.mpm("debug", "contact", "rows")) == ([1.0, 2.0, 0.3] if drv == "explicit" else [])
+    assert _l(ops.mpm("debug", "seam"))[1] == float(drv in ("implicit", "quasiStatic"))
+
+
+def test_the_output_file_of_a_contact_run_with_gaps_and_f_bar(ops, tmp_path):
+    """WP-319's two series are in the file of a run that is restored from a version 10 pack, and equal the tallies
+    of `mpm debug contact` at each output. They start at 0 there."""
+    h5py = pytest.importorskip("h5py")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Ladruno_scripts" / "ladruno_recorder_tests"))
+    import ladruno_format as lf
+
+    db, out, dt = str(tmp_path / "db"), tmp_path / "run.ladruno", STEP["contact"][1]
+    _pressed(ops)
+    ops.mpm("units", "m", "N", "s")
+    ops.mpm("analyze", 10, dt)
+    ops.mpm("debug", "packVersion", 10)
+    ops.database("File", db)
+    ops.save(1)
+    err, text = _restored(ops, db, 1)
+    assert err is None, text
+    ops.mpm("units", "m", "N", "s")
+    ops.mpm("output", str(out), "-every", 1)
+    want = [_tally(ops)]
+    assert want[0][10] == 10.0 and want[0][16:] == [0.0] * 6
+    for _ in range(10):
+        ops.mpm("analyze", 1, dt)
+        want.append(_tally(ops))
+    ops.mpm("output", "-close")
+    assert lf.validate(str(out)) == []
+    with h5py.File(out, "r") as f:
+        on = f["MODEL_STAGE[0]/RESULTS/ON_DOMAIN"]
+        got = {k: on[k]["DATA"][:, 0, :].tolist() for k in ("contactWork", "contactDissipation", "contactFallback")}
+    assert want[-1][17] != 0.0
+    assert got == {"contactWork": [[q[9], q[13]] for q in want], "contactDissipation": [q[16:18] for q in want],
+                   "contactFallback": [q[18:21] for q in want]}
