@@ -57,12 +57,12 @@ def has_tangent(ops):
 H = 0.5
 
 
-def analysis(ops, system="UmfPack", steps=16, twophase=False):
+def analysis(ops, system="UmfPack", steps=16, twophase=False, tol=None):
     """The assembled solver of the blocks."""
     ops.constraints("Transformation")
     ops.numberer("RCM")
     ops.system(system)
-    ops.test("NormDispIncr", 1e-7 if twophase else 1e-11, 40, 0)
+    ops.test("NormDispIncr", tol or (1e-7 if twophase else 1e-11), 40, 0)
     ops.algorithm("Newton")
     if twophase:
         ops.integrator("Newmark", 0.5, 0.25)
@@ -73,20 +73,23 @@ def analysis(ops, system="UmfPack", steps=16, twophase=False):
 
 
 def block(ops, d, basis, fbar, mat, level, tangent=None, betaK=0.0, twophase=False, system="UmfPack",
-          matrix_free=False, small=False, steps=16, run=True):
+          matrix_free=False, small=False, steps=16, run=True, tol=None, leave=0):
     """A block of n x n (x n) cells, 2 particles per cell and axis, on `fix ymin xy` (3D: `zmin xyz`).
 
     The nodes at the top move sideways and down in `steps` steps. mat: "el" (ElasticIsotropic), "j2" (LadrunoJ2 that
-    has yielded) or "j2e" (LadrunoJ2 below yield). level: 1e-3 or 1e-2, the size of max |sigma| / E."""
+    has yielded), "j2e" (LadrunoJ2 below yield) or "dp" (DruckerPrager, not associated, that has yielded). level: 1e-3 or
+    1e-2, the size of max |sigma| / E. tol: another tolerance for Newton. leave: the last `leave` steps are not run."""
     n, nu = (3 if d == 2 else 2), 0.3
     E = 1.0e6 if twophase else 1.0e4
     top = n * H
-    sy = {"el": 0.0, "j2": 1.15 * level * E, "j2e": 100.0 * level * E}[mat]
-    push = (2.5 if mat == "j2" else 1.0) * level * top
+    sy = {"el": 0.0, "j2": 1.15 * level * E, "j2e": 100.0 * level * E, "dp": 1.15 * level * E}[mat]
+    push = (2.5 if mat in ("j2", "dp") else 1.0) * level * top
     ops.wipe()
     ops.model("basic", "-ndm", d, "-ndf", d)
     if mat == "el":
         ops.nDMaterial("ElasticIsotropic", 1, E, nu)
+    elif mat == "dp":                               # friction 0.2, dilation 0.05, no hardening
+        ops.nDMaterial("DruckerPrager", 1, E / 3 / (1 - 2 * nu), E / 2 / (1 + nu), sy, 0.2, 0.05, *[0.0] * 7)
     else:
         ops.nDMaterial("LadrunoJ2", 1, E / 3 / (1 - 2 * nu), E / 2 / (1 + nu), "-iso", "voce", sy, 0.0, 0.0, 0.0)
     cells = [n + 2, n + 2] if d == 2 else [n + 1, n + 1, n + 2]
@@ -110,12 +113,12 @@ def block(ops, d, basis, fbar, mat, level, tangent=None, betaK=0.0, twophase=Fal
     if matrix_free:
         ops.mpm("solver", "matrixFree", "-tol", 1e-12)
     else:
-        analysis(ops, system, steps, twophase or betaK > 0.0)
+        analysis(ops, system, steps, twophase or betaK > 0.0, tol)
     ops.mpm("cut", 2.0, 6)
     m = dict(d=d, basis=basis, fbar=fbar, mat=mat, E=E, nu=nu, sy=sy, twophase=twophase,
              x0=data(ops, "x").reshape(-1, d))
     if run:
-        if ops.mpm("analyze", steps, 1.0 / steps) != 0:
+        if ops.mpm("analyze", steps - leave, 1.0 / steps) != 0:
             raise RuntimeError("the strained block did not converge")
         m["N"] = int(ops.mpm("info", "numParticles"))
         m["zz"] = data(ops, "sigZZ") if d == 2 else None      # read before any debug hook moves the material

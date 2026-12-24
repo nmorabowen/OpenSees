@@ -2375,6 +2375,7 @@ features:
       - tests/test_ladruno_mpm_implicit_gates.py
       - tests/test_mpm_engine_core_cpp.py
       - tests/test_ladruno_mpm_modea_tangent.py      # WP-318: exact tangent (T1-T6, T11, T13-T15), mass cut-off (T7, T16), collapse criterion (T8)
+      - tests/test_ladruno_mpm_tangent_reports.py    # WP-318 Amendment 3: `reactions -rayleigh`, the refusal, cut-off and restart texts, T1 on the Drucker-Prager cone
       - tests/test_mpm_matrixfree_core_cpp.py        # WP-298; WP-318: the Taylor bounds of the exact tangent (T12)
     tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside tests/test_ladruno_mpm_implicit_engine.py -- tests/ladruno_mpm_implicit_harness.py writes one deck per case, the restart decks included)
     zone_b: []
