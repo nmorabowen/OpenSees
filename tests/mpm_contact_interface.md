@@ -789,8 +789,8 @@ Divide each gradient by the field's **mass**, not by its own length. A body that
 support of the node has a gradient of round-off size; scaling that to length one makes it a random
 direction with the same weight as the other body's real one. There is no penetration-depth search.
 
-> **Replaced (Amendment 4)** at a node with a held component: A4.2 is tested before A3.3, and A4.3 gives such a
-> node either no normal at all (flag 5) or the normal below.
+> **Replaced (Amendments 4 and 5)** at a node with a held component: the held-flat test (A5.2) comes before A3.3, and
+> A4.3 gives such a node either no normal at all (flag 5) or the normal below.
 
 **A3.5 Components held by `fix`** (replaces A2.1's use of `G'` for the normal). With `y*` from A3.3:
 
@@ -865,7 +865,8 @@ A refused step has 16, 18 and 19 at 0 and leaves 17 and 20 unchanged. `mpm reset
 - **Commands and messages.** `mpm contact` keeps its syntax. There is no new message: K6's and K6a's
   texts are unchanged, and a fallback or the limit of 64 is counted, not printed.
 
-> **Amended (Amendment 4):** A4.6 replaces "Concave grooves" and adds seven limits.
+> **Amended (Amendments 4 and 5):** A4.6 replaces "Concave grooves" and adds seven limits; A5.5 adds four and extends
+> two.
 
 **A3.10 Known limits.**
 
@@ -900,6 +901,10 @@ allows can bring them together. The study and the gate N17 are in
 **A4.1 What it replaces.** A3.5 is replaced by A4.2 and A4.3 at a node with at least one held component. At every
 other node nothing changes, bit for bit. A3.2, A3.3, A3.4 and A3.6 to A3.8 keep their text. A3.9 and A3.10 change
 as A4.5 and A4.6 say.
+
+> **Replaced (Amendment 5):** the last three lines of the block below, `q` against the largest half-extents of all
+> particles at the node, are A5.2: each particle counts with its own half-extent. `H`, `y^h`, `e` and the case of
+> `OVERLAP` stand.
 
 **A4.2 The held-flat test.** Let `H` be the set of components held at `i` (A2.1's test). It is done before A3.3.
 
@@ -946,6 +951,8 @@ centroids of a thin body have the same meaningless free part, and scaling it loc
 `vB0` and `vcm` are written, all as for flag 0. Flag 5 is not in `nZeroNormal`, `nApproach` or `nGapOpen`, and it is
 not a fallback. §4.9 (damping, conditions, FLIP increments) treats the node like every other one.
 
+> **Amended (Amendment 5):** the order of the held-flat test is A5.3's. There is no `q`, `R_A` or `R_B` in it any more.
+
 **A4.4 Floating-point order** (§5, new rows). `z_{e,a} = x_{p,a} − X_{i,a}` as in A3.2; the minima and maxima
 compare these doubles, then one subtraction. With one held component `e` is exactly ±1 and `q` is that difference,
 with no square root. With two, `q = sqrt(y^h·y^h)`, component ascending from 0.0, and `e_a = y^h_a / q`.
@@ -979,7 +986,8 @@ not matter; both hold bit for bit.
   zero does not mean that the normals are right (A4.6, "Concave corners"). Read its growth per step beside `nPair`.
   Until Amendment 4 every pair node on a face with all components fixed added one per step too; those nodes are now
   flag 5.
-- **The friction warning.** At a flag-5 node of a row with `μ > 0` no friction acts, and on a roller face the bodies
+- **The friction warning.** *(Amendment 5: which nodes count is A5.4's. `<n>` is the number of those nodes, the step is
+  the first accepted one that has any, and the text of the line does not change.)* At a flag-5 node of a row with `μ > 0` no friction acts, and on a roller face the bodies
   then slide too far (A4.6). The engine says so once per epoch, at the first **accepted** step that has such a node.
   `<n>` is the number of flag-5 nodes of that step whose row has `μ > 0`; it can be smaller than `nHeldFlat`, which
   counts the nodes of every row. One line:
@@ -1007,6 +1015,9 @@ not matter; both hold bit for bit.
 
   One line per restore, no refusal, nothing for a pack without contact rows. Among the versions the engine reads,
   only 6 and 7 can bring rows. `11` stands for the pack's final number, which is settled at merge.
+
+> **Amended (Amendment 5):** A5.5 extends "Concave corners", "The free nodes beside a held-flat node" and "A round pile
+> in its hole", restates "Flat faces pressed into each other", and adds one limit.
 
 **A4.6 Known limits** (A3.10; the first entry replaces "Concave grooves", the others are new).
 
@@ -1041,8 +1052,139 @@ not matter; both hold bit for bit.
   it at those on the two symmetry planes, where the corner directions have a part along the pile. A pile made 0.049 `h`
   thinner (0.5 cell) falls freely in all four bases.
 
+> **Amended (Amendment 5):** the same node under A5.2 is in A5.6. The verdict is the same.
+
 **A4.7 A worked node** (2D, `h = 0.1`, every `lp = 0.025`, `x` held). Node (0, 1.5). A has (0.025, 1.46) and
 (0.025, 1.51), B has (0.0748, 1.475) and (0.0747, 1.425): two faces along `y`, pressed by 0.0003, B's row turned by
 0.1 degrees. Then `y* = (0.0497698, −0.0000995)`. A3.5 took its free part, `|y′|/|y*|` = 0.0020, for the normal
 `n = (0, −1)`, and with `d = −0.00023` the node was closed: it stopped every motion of A along −`y`. A4.2 gives
 `up = 0.0497`, `R_A + R_B = 0.05`, and 0.0497 > 0.025: held-flat, flag 5.
+
+### Amendment 5 — unequal particles at a held node, and which nodes the friction warning counts (WP-319, 2026-12-24, #1330)
+
+**Why.** An independent review found no regression in Amendment 4 and two faults in what it added. (1) A4.2 compares the
+distance of the two bodies with the largest half-extents of *all* particles at the node. A coarse particle far behind
+the face then decides about two fine ones that touch there, the test fails, and the bodies are locked again: half
+sheets with finer particles at the contact face fall at −0.01 to 0.13 of the free fall. (2) The friction warning is said
+once, and it is used up at step 1 by nodes where nothing can slide: a wall beside its backfill on `fix ymin xy`. The
+measurements are in sections 10 to 12 of `Ladruno_implementation/319_mpm_contact_normal.md`.
+
+**A5.1 What it replaces.**
+
+| Kept | Replaced |
+|---|---|
+| A4.1, A4.3, the 22 values, the restart line and its text | the last three lines of A4.2's block → A5.2 |
+| `H`, `y^h`, `e` and the case of `OVERLAP` in A4.2 | A4.4 → A5.3 |
+| the text of the friction warning, once per epoch, on accepted steps | which nodes it counts (A4.5) → A5.4 |
+| A4.6 | extended by A5.5 |
+
+With particles of one size at the node A5.2 and A4.2 are the same condition up to round-off. At a node with nothing held
+nothing changes, bit for bit.
+
+**A5.2 The held-flat test.** `H` is A2.1's set of held components at `i`, `r_e` A3.6's half-extent of the particle of
+entry `e` along `u = e`. Every particle is compared with its **own** half-extent.
+
+```
+H empty:             A3.5 unchanged
+H = all components:  held-flat
+
+H = { a }, one held component, r_e along the axis a:
+    held-flat  ⟺   min over E_B(i) of ( z_{e,a} − 0.5·r_e )  >  max over E_A(i) of ( z_{e,a} + 0.5·r_e )
+               or  min over E_A(i) of ( z_{e,a} − 0.5·r_e )  >  max over E_B(i) of ( z_{e,a} + 0.5·r_e )
+
+H of two components (3D):
+    y^h = A3.3's search on the points of E_A(i) and E_B(i) with their free component set to 0.0
+    if it returns OVERLAP: the node is not held-flat
+    e = y^h / |y^h|,   r_e along e
+    held-flat  ⟺   min over E_B(i) of ( z_e·e − 0.5·r_e )  >  max over E_A(i) of ( z_e·e + 0.5·r_e )
+```
+
+- In words: move every particle centre towards the other body by half of the particle's own half-extent. If the bodies
+  are still apart along the held directions, there is nothing to correct.
+- `0.5` has the meaning it had in A4.2: half-way between two flat faces that touch and two bodies of which one column of
+  particles lies under the other. A particle behind the face cannot fail the test for the ones in front of it: its
+  centre is behind the face by at least its own half-extent.
+- The two lines of the one-axis case cannot both hold. With two held components one line is enough, because `e` points
+  from A to B.
+- A4.3 follows unchanged: held-flat is flag 5; otherwise A3.3, and `|y′| ≤ 1e-6·|y*|` is flag 5 too.
+
+**A5.3 Floating-point order** (§5; replaces A4.4). `z_{e,a} = x_{p,a} − X_{i,a}` as in A3.2.
+
+- One held component: `r_e` is A3.6's expression with `u` the unit vector of the axis, so it is `lp_{p,a}` itself. First
+  `0.5·r_e`, then `z_{e,a} − (0.5·r_e)` or `z_{e,a} + (0.5·r_e)`, then the minimum and the maximum, then one comparison of
+  two doubles with `>`. No subtraction of the extremes, no square root.
+- Two: `e_a = y^h_a / sqrt(y^h·y^h)`, `y^h·y^h` over the component ascending from 0.0. `z_e·e` over the component ascending
+  from 0.0; the free component of `e` is 0 and may be left out. Then `0.5·r_e`, the sum or the difference, the extremes,
+  the comparison.
+
+Swapping A and B negates `e`, or exchanges the two lines of the one-axis case, and the order of the entries does not
+matter. Both hold bit for bit.
+
+**A5.4 Which nodes the friction warning counts** (replaces "a flag-5 node of a row with `μ > 0`" in A4.5). A flag-5 node
+`i` counts if
+
+```
+    the row has μ > 0
+and at least one component is NOT held at i
+and m_{A,i} > 1e-3 · max over E_A(i) of m_p
+and m_{B,i} > 1e-3 · max over E_B(i) of m_p
+```
+
+`m_{f,i}` is the field's mass at the node after §4.3 (the dump's `mA`, `mB`), `m_p` the mass of the particle of an entry.
+`1e-3 · max` is formed first.
+
+- **All components held:** nothing can slide there, so nothing is lost. These nodes stay in `nHeldFlat`. In 2D this
+  includes the corner of two roller faces.
+- **Next to no mass:** a body that only touches the support of the node has no friction to lose there. In masses of a
+  particle, the smaller field has at most 6e-6 on the gimp slab of exactly 1 cell, where the slide is right to 1.1 %, and
+  0.0053 to 0.78 on the seven slabs where friction is missing.
+- The scale is each body's **own** particle and not `m_ref`: a light body on a heavy one loses its friction like any
+  other, and must not be silenced.
+- `<n>` is the number of the nodes that count, at the first accepted step of the epoch that has one. Value 21
+  (`nHeldFlat`) keeps counting every flag-5 node. The line of A4.5, the rule "once until `mpm reset`" and the restart line
+  do not change.
+
+**A5.5 Known limits** (added to A4.6; `h` = 0.1 m, `mu` 0 unless given).
+
+- **Concave corners: a body that slides along one** (#1480). A4.6 names a body that runs *into* a corner. One with a
+  right-angled edge that slides **along** a matching corner is nearly stopped, without any friction: a square pile in a
+  square hole, half-width 1 to 3 cells, touching or 0.05 `h` clear, falls at 0.03 to 0.92 of the free fall. The rule
+  before Amendment 3 gave −0.05 to 0.19. The hull of the collar covers the edge of the pile, so the nodes get their
+  normal from the gradients (A3.4). At a node with held components A3.4 has one more weakness: whatever is left of the
+  gradient, or of the difference of the centroids, after the held components are dropped is scaled to a unit normal.
+- **A round pile in its hole.** A4.6's text stands; its numbers are for 2 particles per cell and direction, and round
+  piles of 1 to 3 cells radius built that way reach 0.88 to 1.00. **With finer particles it is much worse,** also when all
+  of them have the same size: the more centres lie on the quarter of the hole, the deeper their hull cuts across it
+  (up to 0.29 of the radius), until it meets the pile's. The bodies are then not apart for A5.2, nor for A4.2, and the
+  axis is locked; or the free nodes above the rim brake. Measured with 4 particles per cell and direction: 0.098 and
+  0.015 (bspline2, radius 0.5 and 1 cell), 0.083 (bspline3, 1 cell), but 1.002 in gimp; with 8 in gimp, radius 0.5 cell,
+  0.005. The rule before Amendment 3 gives 0.002 to 0.023 on these.
+- **Sizes graded along the face, two held components.** `e` joins particle centres. It is exact when the particles of each
+  face have one size, whatever lies behind them. Where big and small particles alternate *along* the faces, `e` leans
+  from the true direction by up to `atan((ρ−1)/(ρ+1))`, 18° for a size ratio `ρ` of 2 and 31° for 4, and the test can
+  miss a flat pair. On 12 000 random pairs of touching rows it misses none up to a ratio of 2 at the node, 2.7 % at 4 and
+  4.4 % at 8. A missed node is treated by A3.5, as before Amendment 4. With one held component the direction is the axis,
+  and none is missed at any ratio.
+- **The free nodes beside a held-flat node, with fine particles.** A pair of rows pressed by `δ` closes for directions up
+  to `acos(1 − δ/w)` off the normal, `w` the distance of the two rows of centres. The same `δ` therefore turns the normal
+  farther when the particles at the face are finer. Example: a sheet that falls past a block hung on its far side.
+  The block's edge leans 0.024 `h` into the sheet's path before the sheet arrives. With `w` = 0.5 `h` that is 18° and
+  the fall is right; with `w` = 0.125 `h` it is 36°, and the sheet keeps 0.934 of the free fall. All of the loss is at the
+  free nodes of the block's upper edge, while the sheet's lower end passes it; no node of the symmetry plane is corrected.
+- **Flat faces pressed into each other** at a held node fail A5.2 when they are pressed by more than half the distance of
+  their two rows of centres. With fine particles at the face that is a smaller distance than before.
+
+**A5.6 Worked nodes** (2D, `h = 0.1`, `x` held; `z` relative to the node, square particles).
+
+A4.7's node: B's smaller value is 0.0747 − 0.0125 = 0.0622, A's larger one 0.025 + 0.0125 = 0.0375: held-flat, as before.
+
+A graded one. A has centres (0.0375, −0.04) and (0.0375, 0.01) with `lp` 0.0125. B has (0.0562, −0.0375) and
+(0.0561, −0.0875) with `lp` 0.00625, and behind them (0.1249, −0.05) with `lp` 0.025. Then
+`y* = (0.0186949, −0.0000374)`, `|y′|/|y*|` = 0.0020.
+
+```
+A4.2:   q = 0.0561 − 0.0375 = 0.0186,   0.5·(0.0125 + 0.025) = 0.01875:   not held-flat
+        A3.5 then gives n = (0, −1), d = −0.000055: closed, and A is stopped along −y
+A5.2:   B: min(0.0561 − 0.003125, 0.1249 − 0.0125) = 0.052975
+        A: 0.0375 + 0.00625 = 0.04375                                     held-flat, flag 5
+```

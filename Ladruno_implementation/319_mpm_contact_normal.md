@@ -1,7 +1,7 @@
 ---
 title: "WP-319 — MPM contact: the separating-direction normal"
 program: "#1075 (MPM); fixes #1330, informs #1224"
-status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule; Amendment 2 the same day: the engine's numbers; Amendment 3 the same day: Amendment 4 of the interface and gate N17, before any code; Amendment 4 the same day: the engine's numbers for N17"
+status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule; Amendment 2 the same day: the engine's numbers; Amendment 3 the same day: Amendment 4 of the interface and gate N17, before any code; Amendment 4 the same day: the engine's numbers for N17; Amendment 5 on 2026-12-24: Amendment 5 of the interface and N17's graded rows, before any code"
 ---
 
 # WP-319 — the contact normal
@@ -16,10 +16,10 @@ Tried and rejected, at 1 s on the V5 staircase (30°, μ 0): `G_A − G_B` 0.015
 the two gradients 0.794. The direction that best separates the two bodies gave 0.907 there, and 0.97 to 1.00 on slopes
 whose particles follow the surface.
 
-**What to read.** The normative text is **Amendments 3 and 4 of `tests/mpm_contact_interface.md`** (A3.1 to A3.11, A4.1 to
-A4.7). This brief holds the reasons, the measurements, the gates and the list of files. Where the two differ, the
-interface wins. Sections 10 and 11 are the newest part: a held component that is the contact normal, gate N17, and what the
-engine gives for it.
+**What to read.** The normative text is **Amendments 3 to 5 of `tests/mpm_contact_interface.md`** (A3.1 to A3.11, A4.1 to
+A4.7, A5.1 to A5.6). This brief holds the reasons, the measurements, the gates and the list of files. Where the two
+differ, the interface wins. Sections 10 to 12 are the newest part: a held component that is the contact normal, gate N17,
+what the engine gives for it, and the same with particles of different size (section 12).
 
 ## 1. The rule in short (rewritten by Amendment 1)
 
@@ -28,7 +28,7 @@ engine gives for it.
 - For equal round particles this is also the direction of the largest gap. For particles of different size or shape it
   is not, and nothing here claims that it is.
 - Components held by `fix` are dropped from the **result**, which is then made a unit vector (A3.5). If the bodies are
-  apart as seen along the held components, the node gets no normal at all (A4.2, section 10).
+  apart as seen along the held components, the node gets no normal at all (A4.2, A5.2, sections 10 and 12).
 - When the hulls touch or overlap, the normal comes from the difference of the two gradients, each divided by its
   mass; failing that, from the two centroids; failing that, there is no normal and no correction (A3.4). Every use is
   counted.
@@ -67,7 +67,7 @@ part of a row that Amendment 1 added. Slide is measured over the closed form of 
 | **N14 normal quality** *(new)* | Over the corrected nodes of N1, N2 and N5: largest angle to the true normal ≤ 10°, largest turn between two consecutive steps at a node ≤ 5°. |
 | **N15 fixed face** *(new)* | Two blocks with sides leaning 30° on a roller floor: the first corrected step is the one in which the sides meet, to two steps; every corrected normal at the floor is horizontal. *Amendment 3:* the test reads the records with flags 1 to 4, because a flag-5 record has no normal. |
 | **N16 frictionless disc** *(new)* | Thrown at 1 m/s along a level slab for 0.8 s: horizontal speed, total energy and `EdCum` within 2 % of their start values (for `EdCum`, of the starting kinetic energy). |
-| **N17 held normal** *(new, Amendment 3)* | Bodies whose contact surface is parallel to a fixed face: half sheets, thin slabs on rollers, a quarter pile, ledges and inclined faces. Table and bands in section 10. |
+| **N17 held normal** *(new, Amendment 3)* | Bodies whose contact surface is parallel to a fixed face: half sheets, thin slabs on rollers, a quarter pile, ledges and inclined faces. Table and bands in section 10. *Amendment 5:* the same with graded particles, rows i to l, in section 12. |
 | **C5b** *(reported, not a gate)* | A second reading of the C5 runs, defined below. It has no band and no verdict. |
 
 N12, N14, N15 and N16 got their bands **after** the numbers of the test author's own model existed, and before any from
@@ -350,6 +350,8 @@ line, however small, and made it a unit normal. That part is noise, so it locked
 its symmetry plane falls at 0.078 of the free fall (gimp), one of 1 cell at 0.013 (bspline2), and a block on a slab of
 0.5 cell over a roller base slides at 0.0125 to 0.0149 of the closed form without friction. An outside review found it.
 
+*Amended by section 12: the half-extents are each particle's own, and the friction warning counts fewer nodes.*
+
 **The rule** is Amendment 4 of `tests/mpm_contact_interface.md`. A node with held components gets no normal when the two
 bodies are apart as seen along those components: more than half a spacing between their centres, measured with the
 half-extents of A3.6 (flag 5). It is registered here before the engine has it.
@@ -514,6 +516,8 @@ Written from Amendment 4, this section and the cases, without the oracle.
 
 ### Proposal, not in force: a quieter friction warning
 
+*Superseded by section 12: the second quantity is in force, measured against each body's own particle (A5.4).*
+
 The warning also comes where nothing is lost. **It comes for a slab of exactly the advised thickness with gimp**: on 1 cell
 (μ 0.3) the slide is 1.011, but 720 of the first 750 steps have a flag-5 node, from step 31 on, because the block sinks by a
 hair and touches the node's support. Two quantities that the step already has would keep it quiet, without new physics:
@@ -625,3 +629,67 @@ reset leaves the Domain clock alone, as the guide says, so that step ends at `42
 
 **Not run in this step:** N8, the six extra rolling cases at R/h = 16 of section 5, C11 and N11 (the cost; the machine was
 busy), the bonded control of C5, the RST mutants, and the name of code 28 in Tcl, since a mutant build has no `OpenSees.exe`.
+
+## 12. Amendment 5 (2026-12-24): particles of different size at a held node, and N17's graded rows
+
+**The fault.** An independent review of Amendment 4 found no regression, and one hole: A4.2 measures the distance of the two
+bodies with the largest half-extents of all particles at the node. With finer particles at the contact face a coarse one
+behind it decides, the test fails, and the bodies lock again as before Amendment 4. Such grading is ordinary: one
+refines where the contact is.
+
+**The rulings**, now Amendment 5 of `tests/mpm_contact_interface.md`:
+
+- each particle is compared with its own half-extent (A5.2). With equal particles nothing changes;
+- the friction warning does not count nodes with every component held, nor nodes where one of the bodies has next to no
+  mass, measured in that body's own particles (A5.4);
+- the limits of the concave corner are stated as measured (A5.5, #1480);
+- no new mutant code. The older A4.2 (`largest`) is a mutant of the oracle and must fail the decks below.
+
+### The rows
+
+**Registered before the engine has A5.2.** The bands are those of N17's rows a, b, c and f for the same kind of deck. The
+data are theirs too (section 10), but the time of a's deck is 0.2 s. A list such as `.5 .25 | .25 .25` gives the widths, in
+cells, of the particle columns (rows, rings): of body 1 from the fixed plane outwards, then of body 2 from the contact face;
+the rest of body 2 is 0.5. Particles are square.
+
+| | Deck | Sizes | Asserted | Band from |
+|---|---|---|---|---|
+| i | **Graded half sheet**, a's deck, μ 0. (i1) `.25 .25 \| .125×4`: the block graded, finer at the face. (i2) `.5 .25 \| .25 .25`: both, finer at the face. (i3) `.5 .125×4 \| .125×4`: both, by 4, the sheet's lower end starting 1 cell below the block's top. (i4) `.5 .125×4 \| .5`: the sheet alone. (i5) `.125×4 .5 \| .5 .125×4`: both, **coarser** at the face | each × 4 bases | fall 1 ± 0.03; no corrected pair node on x = 0 in any step; at least one flag-5 node in i1 | a |
+| i′ | i3 and `.5 .25 .25 \| .25 .25`, the sheet starting **at** the block's top | gimp | no corrected pair node on x = 0. **The fall is a recorded miss of the 3 %**, see below | a |
+| j | **Graded quarter pile**, f's deck. (j1) `.5 .125×4 \| .125×4 .5 .5`, radius 1 cell reduced by 0.265 `h`, so that the collar's hull just touches it, as in f. (j2) `.5 \| .125×4 .5 .5 .5`, full radius 0.5 cell | each × 4 bases | no corrected node on the axis; fall ± 3 % in j1, and in j2 with gimp. The other falls of j2 are printed: the collar's hull reaches 0.095 `h` into the pile there (A4.6) | f; b |
+| j′ | round piles of equal, fine particles in full holes: 4 per cell and direction (radius 0.5 and 1 cell, bspline2; 1 cell, bspline3) and 8 (0.5 cell, gimp) | 4 | nothing: printed as the measured limit of A5.5 | – |
+| k | **Graded slab on a roller base**, c's deck, slab `… \| ` block. μ 0.3 on the advised thickness: `.5 .25 .25 \| .25 .25` (1 cell: gimp, linear), `.5 .5 .25 .25 \| .25 .25` (1.5: bspline2), `.5 .5 .5 .25 .25 \| .25 .25` (2: bspline3). μ 0 on half a cell: `.25 .25 \| .125×4` | 4 + gimp, bspline2 | slide = closed form ± 3 %; corrected normals within 10°, turn 5° or less | c |
+| l | **The friction warning** (A5.4) | – | silent: a wall beside its backfill on `fix ymin xy`, 4 bases; the gimp slab of 1 cell. Said, with the right count: a real loss that comes later in the wall's model; the seven slabs of section 11 that lose friction; a block 1000 times lighter than its slab | exact |
+
+(In k the list is slab | block, both from the roller base upwards.)
+
+**i′, where the missing fall goes.** The review's deck i3 with the sheet starting at the block's top keeps 0.9339 of the free fall
+under the new rule, on the oracle, with no corrected node on the plane. All of the loss is at the free nodes x = 1 cell of
+the block's upper edge, 95 % of it between steps 267 and 323, when the sheet's lower end passes that edge. The block hangs on its
+far side. Under its own weight its upper edge leans 0.024 `h` towards the sheet by then (0.027 `h` at step 310; measured on
+the same deck with the sheet out of reach). So the sheet does not slide past a flush face, it catches a small ledge. The
+rows of centres are 0.125 `h` apart, the ledge is a fifth of that, and the closest-point direction leans by
+up to 36° (76 % of the braking impulse comes from normals between 15° and 35° off). With rows 0.5 `h` apart the same ledge gives 18°, and
+the fall is right. The missing fall is therefore the ledge, seen through the corner directions of A3.10 ("Constant `lp`"),
+and not the rule at the held nodes. i3 itself starts with the faces side by side over a full cell, so no edge passes
+another one. `.5 .25 .25 | .25 .25` keeps 0.9688 for the same reason
+(95 % of its loss between steps 338 and 387).
+
+**Which decks have a number already.** "Today" is the engine with A4.2 (`0b5479e84`).
+
+| | Review's or earlier number today | With A5.2, before these rows were written | Never run with it |
+|---|---|---|---|
+| i1 | 0.0862 (gimp), 0.1301 (bspline2) | 0.9999 (gimp; the review's oracle, and the scratch model) | linear, bspline2, bspline3 |
+| i2 | 0.9979 (gimp), 0.0908 (bspline2) | – | all |
+| i3, i4, i5 | –. A sheet of `.5` against `.125×4` gave 1.0007 and 1.0006 | – | all |
+| i′ | 0.9232 and 0.9688 (gimp); −0.0112 and 0.9839 (bspline2) | 0.9339 (`.125`); 0.9688 has no corrected node on the plane today either | – |
+| j1 | – | only the verdict at the axis, on paper | all |
+| j2 | 0.0042 (gimp, this author) | 1.0025 (gimp, scratch model) | linear, bspline2, bspline3 |
+| j′ | 0.098, 0.015, 0.083, 0.005 (this author) | the same rule for equal particles | – |
+| k | – | – | all |
+| l | the wall takes the warning at step 1; the gimp slab gets it at step 31 | – | – |
+
+**Tiers.** Always on: i1 gimp, i2 bspline2 (the test with one held component), j2 gimp (with two), l, the new C0 cases and one
+node per mutant. The rest needs `LADRUNO_MPM_GATES=1`.
+
+**The mutant `largest`** (oracle only) is A4.2 as first written. It must fail i1 and j2 in gimp, and the nodes built for it.
