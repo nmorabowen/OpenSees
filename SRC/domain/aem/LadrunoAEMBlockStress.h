@@ -36,7 +36,6 @@
 #define LadrunoAEMBlockStress_h
 
 #include <cstdint>
-#include <unordered_set>
 #include <vector>
 
 class Domain;
@@ -118,11 +117,6 @@ class LadrunoAEMBlockStress
   bool notedNoUsable_;
   bool notedOpenVol_;
   bool notedClosedLargeVol_;
-
-  // Blocks whose geometric volume has already been checked on their first commit
-  // (reset only when Domain::clearAll deletes this object).
-  std::unordered_set<int> checkedVolumeNodes2D_;
-  std::unordered_set<int> checkedVolumeNodes3D_;
 
   std::vector<BlockEntry> blocks2D_;
   std::vector<Face2DEntry> faces2D_;

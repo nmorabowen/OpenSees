@@ -137,6 +137,10 @@ class LadrunoAEMInterface2D : public Element
   bool principal(void) const { return mat_.principal; }
   double volI(void) const { return volI_; }
   double volJ(void) const { return volJ_; }
+  bool volumeSeenI(void) const { return volumeSeenI_; }
+  bool volumeSeenJ(void) const { return volumeSeenJ_; }
+  void markVolumeSeenI(void) { volumeSeenI_ = true; }
+  void markVolumeSeenJ(void) { volumeSeenJ_ = true; }
   const LadrunoAEMKernel2D::MatrixMat2D& matParams(void) const { return mat_; }
   double sigma2(void) const { return iface_.sigma2; }
   void setSigma2(double s2) { iface_.sigma2 = s2; }
@@ -170,6 +174,8 @@ class LadrunoAEMInterface2D : public Element
   bool gridShear_;
   double volI_;
   double volJ_;
+  bool volumeSeenI_ = false;
+  bool volumeSeenJ_ = false;
   bool corotational_;
   bool includeKg_;
   bool cutRebarOnMatrixSep_;

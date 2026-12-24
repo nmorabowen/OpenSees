@@ -143,6 +143,10 @@ class LadrunoAEMInterface3D : public Element
   bool principal(void) const { return mat_.principal; }
   double volI(void) const { return volI_; }
   double volJ(void) const { return volJ_; }
+  bool volumeSeenI(void) const { return volumeSeenI_; }
+  bool volumeSeenJ(void) const { return volumeSeenJ_; }
+  void markVolumeSeenI(void) { volumeSeenI_ = true; }
+  void markVolumeSeenJ(void) { volumeSeenJ_ = true; }
   const LadrunoAEMKernel3D::MatrixMat3D& matParams(void) const { return mat_; }
   const double* sigma2(void) const { return iface_.sigma2; }
   void setSigma2(const double s2[3])
@@ -186,6 +190,8 @@ class LadrunoAEMInterface3D : public Element
   bool gridShear_;
   double volI_;
   double volJ_;
+  bool volumeSeenI_ = false;
+  bool volumeSeenJ_ = false;
   std::vector<RebarInput3D> rebars_;
 
   // multiplicative SO(3) nodal orientation tracking

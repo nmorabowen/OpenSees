@@ -5416,3 +5416,108 @@ def test_p4b_2d_inactive_face_updates_sigma2():
         assert dmg_off == 0.0, "Stale sigma2 from before deactivation cracked the face on reactivation!"
     finally:
         ops.wipe()
+
+
+def test_p4b_2d_late_face_conflicting_volume_refused():
+    """P4b Addendum 2: -principal faces present in the model together must agree
+    on each block's volume (also a face added later while an earlier face stays,
+    refused without committing); removed faces have no say (replacing them or
+    reusing a node tag with new faces is accepted, and a recreated closed block
+    under an old node tag with a too-small volume is still refused)."""
+    L, t = 0.1, 0.2
+    V = L * L * t
+    mat = ["-E", 30.0e9, "-G", 12.0e9, "-concrete", 2.5e6, 90.0e6, 90.0e6 / 30.0e9,
+           0.02, 6.0e6, 0.7, 0.0, 0.05, 0.0, "-gf", 150.0, "-gfII", 450.0]
+
+    def _run_late_face(remove_first: bool):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.node(3, 0.0, L)
+        ops.fix(2, 1, 1, 1)
+        ops.fix(3, 1, 1, 1)
+        ops.element("LadrunoAEMInterface2D", 10, 1, 2, L / 2, -L / 2, L / 2, L / 2, t, 4, *mat, "-principal", V, V)
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(1, 100.0, 0.0, 0.0)
+        ops.constraints("Plain"); ops.numberer("Plain"); ops.system("BandGen")
+        ops.test("NormDispIncr", 1.0e-12, 20); ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0); ops.analysis("Static")
+        assert ops.analyze(1) == 0
+        t_ok = ops.getTime()
+        u_ok = ops.nodeDisp(1, 1)
+        if remove_first:
+            ops.remove("element", 10)
+        # Add a second -principal face on block 1 with a different (otherwise legal) volume
+        ops.element("LadrunoAEMInterface2D", 11, 1, 3, -L / 2, L / 2, L / 2, L / 2, t, 4, *mat, "-principal", 1.5 * V, V)
+        if not remove_first:
+            assert ops.analyze(1) < 0, "late conflicting volume while first face remains must be refused"
+            assert ops.getTime() == t_ok
+            assert ops.nodeDisp(1, 1) == u_ok
+        else:
+            assert ops.analyze(1) == 0, "removed face must have no say on new face volume"
+
+    def _run_reuse(case: str):
+        # Mirrors reuse.py: `corrected` (typed area replaced by right volume) and
+        # `new_block` (node 1 removed and recreated as a smaller block with right volume)
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0); ops.node(2, L, 0.0); ops.node(3, 0.0, L)
+        ops.fix(2, 1, 1, 1); ops.fix(3, 1, 1, 1)
+        def _add_pair(h, v1, v2):
+            ops.element("LadrunoAEMInterface2D", 10, 1, 2, h / 2, -h / 2, h / 2, h / 2, t, 6, *mat, "-principal", v1, v2)
+            ops.element("LadrunoAEMInterface2D", 11, 1, 3, -h / 2, h / 2, h / 2, h / 2, t, 6, *mat, "-principal", v1, v2)
+        _add_pair(L, V / t if case == "corrected" else V, V)
+        ops.timeSeries("Linear", 1); ops.pattern("Plain", 1, 1); ops.load(2, 1.0, 0.0, 0.0)
+        ops.constraints("Plain"); ops.numberer("Plain"); ops.system("BandGen")
+        ops.test("NormDispIncr", 1.0e-12, 20); ops.algorithm("Newton")
+        ops.integrator("LoadControl", 0.1); ops.analysis("Static")
+        assert ops.analyze(1) == 0
+        ops.remove("element", 10); ops.remove("element", 11)
+        if case == "corrected":
+            _add_pair(L, V, V)
+        else:
+            ops.remove("node", 1)
+            ops.node(1, 0.02, 0.02)
+            _add_pair(0.06, 0.06 * 0.06 * t, V)
+        assert ops.analyze(1) == 0, f"reuse case '{case}' must be accepted"
+
+    def _run_recreated_closed_too_small():
+        # Block 1 commits cleanly once, then all its faces and node are removed and
+        # a new closed block under the SAME node tag 1 is built with typed volume 0.5*V:
+        # per-element volumeSeen marks are fresh on the new faces, so it must be refused.
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0); ops.node(3, -L, 0.0); ops.node(4, 0.0, L); ops.node(5, 0.0, -L)
+        for k in (2, 3, 4, 5):
+            ops.fix(k, 1, 1, 1)
+        def _add_box(v1):
+            ops.element("LadrunoAEMInterface2D", 10, 1, 2,  L / 2, -L / 2,  L / 2,  L / 2, t, 4, *mat, "-principal", v1, V)
+            ops.element("LadrunoAEMInterface2D", 11, 1, 3, -L / 2, -L / 2, -L / 2,  L / 2, t, 4, *mat, "-principal", v1, V)
+            ops.element("LadrunoAEMInterface2D", 12, 1, 4, -L / 2,  L / 2,  L / 2,  L / 2, t, 4, *mat, "-principal", v1, V)
+            ops.element("LadrunoAEMInterface2D", 13, 1, 5, -L / 2, -L / 2,  L / 2, -L / 2, t, 4, *mat, "-principal", v1, V)
+        _add_box(V)
+        ops.timeSeries("Linear", 1); ops.pattern("Plain", 1, 1); ops.load(2, 1.0, 0.0, 0.0)
+        ops.constraints("Plain"); ops.numberer("Plain"); ops.system("BandGen")
+        ops.test("NormDispIncr", 1.0e-12, 20); ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0); ops.analysis("Static")
+        assert ops.analyze(1) == 0
+        t_ok = ops.getTime()
+        for e in (10, 11, 12, 13):
+            ops.remove("element", e)
+        ops.remove("node", 1)
+        ops.node(1, 0.0, 0.0)
+        _add_box(0.5 * V)
+        assert ops.analyze(1) < 0, "recreated closed block under old node tag with 0.5*V must be refused"
+        assert ops.getTime() == t_ok
+
+    try:
+        _run_late_face(remove_first=False)
+        _run_late_face(remove_first=True)
+        _run_reuse("corrected")
+        _run_reuse("new_block")
+        _run_recreated_closed_too_small()
+    finally:
+        ops.wipe()

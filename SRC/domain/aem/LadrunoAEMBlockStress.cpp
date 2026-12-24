@@ -186,9 +186,6 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
     return 0;
   };
 
-  std::vector<int> newlyChecked2D;
-  std::vector<int> newlyChecked3D;
-
   // Build 2D block and face lists + check volume agreement.
   if (anyPrincipal2D) {
     faces2D_.reserve(raw2D.size());
@@ -260,6 +257,11 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
       sumV[bj] += 0.5 * area * hJ;
     }
 
+    std::vector<uint8_t> alreadyChecked2D(nb, 0);
+    for (const Face2DEntry& fe : faces2D_) {
+      if (fe.ele->volumeSeenI()) alreadyChecked2D[static_cast<size_t>(fe.blockI)] = 1;
+      if (fe.ele->volumeSeenJ()) alreadyChecked2D[static_cast<size_t>(fe.blockJ)] = 1;
+    }
     int nOpenSmall = 0;
     int firstOpenNode = 0;
     int firstOpenEle = 0;
@@ -272,7 +274,7 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
     double firstLargeGeom = 0.0;
     for (size_t b = 0; b < nb; ++b) {
       if (!blocks2D_[b].hasVol || !(sumA[b] > 0.0)) continue;
-      if (checkedVolumeNodes2D_.count(blocks2D_[b].nodeTag) != 0U) continue;
+      if (alreadyChecked2D[b] != 0U) continue;
       const double vTyped = blocks2D_[b].volume;
       const double vGeom = sumV[b];
       const double nRes = std::hypot(sumAnx[b], sumAny[b]);
@@ -313,7 +315,6 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
         }
         ++nOpenSmall;
       }
-      newlyChecked2D.push_back(blocks2D_[b].nodeTag);
     }
     if (nClosedLarge > 0 && !notedClosedLargeVol_) {
       opserr << "NOTE LadrunoAEM (-principal): " << nClosedLarge
@@ -408,6 +409,11 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
       sumV[bj] += (area * hJ) / 3.0;
     }
 
+    std::vector<uint8_t> alreadyChecked3D(nb, 0);
+    for (const Face3DEntry& fe : faces3D_) {
+      if (fe.ele->volumeSeenI()) alreadyChecked3D[static_cast<size_t>(fe.blockI)] = 1;
+      if (fe.ele->volumeSeenJ()) alreadyChecked3D[static_cast<size_t>(fe.blockJ)] = 1;
+    }
     int nOpenSmall = 0;
     int firstOpenNode = 0;
     int firstOpenEle = 0;
@@ -420,7 +426,7 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
     double firstLargeGeom = 0.0;
     for (size_t b = 0; b < nb; ++b) {
       if (!blocks3D_[b].hasVol || !(sumA[b] > 0.0)) continue;
-      if (checkedVolumeNodes3D_.count(blocks3D_[b].nodeTag) != 0U) continue;
+      if (alreadyChecked3D[b] != 0U) continue;
       const double vTyped = blocks3D_[b].volume;
       const double vGeom = sumV[b];
       const double nRes = std::sqrt(
@@ -466,7 +472,6 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
         }
         ++nOpenSmall;
       }
-      newlyChecked3D.push_back(blocks3D_[b].nodeTag);
     }
     if (nClosedLarge > 0 && !notedClosedLargeVol_) {
       opserr << "NOTE LadrunoAEM (-principal): " << nClosedLarge
@@ -583,11 +588,23 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
     }
   }
 
-  for (int nt : newlyChecked2D) {
-    checkedVolumeNodes2D_.insert(nt);
+  // Mark every face touching a block with a typed volume only after the full
+  // rebuild succeeds (a refused rebuild sets no mark).
+  for (const Face2DEntry& fe : faces2D_) {
+    if (blocks2D_[static_cast<size_t>(fe.blockI)].hasVol) {
+      fe.ele->markVolumeSeenI();
+    }
+    if (blocks2D_[static_cast<size_t>(fe.blockJ)].hasVol) {
+      fe.ele->markVolumeSeenJ();
+    }
   }
-  for (int nt : newlyChecked3D) {
-    checkedVolumeNodes3D_.insert(nt);
+  for (const Face3DEntry& fe : faces3D_) {
+    if (blocks3D_[static_cast<size_t>(fe.blockI)].hasVol) {
+      fe.ele->markVolumeSeenI();
+    }
+    if (blocks3D_[static_cast<size_t>(fe.blockJ)].hasVol) {
+      fe.ele->markVolumeSeenJ();
+    }
   }
   dirty_ = false;
   lastEleGen_ = eleGen;
