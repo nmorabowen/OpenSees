@@ -3327,14 +3327,6 @@ inline ActiveRegime return_map_3d_comp(
       for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens4[r][c];
       regime = REGIME_FAILURE_CAP;
       solved = true;
-    } else if (has_last2) {
-      // Ladruno WP-1264: no active set closes. Near the floored apex (p_hat of a few p_min) the floor p_min lowers
-      // sin psi_m below sin psi on the failure line, regimes 1 and 2 no longer meet, and a state can have no admissible
-      // return. The failure return of before WP-1264 stays the answer there (owner decision 2026-12-23).
-      p_new = p_l2; q_new = q_l2; st_new.gamma_p = st_n.gamma_p + dg_l2;
-      for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens_l2[r][c];
-      regime = REGIME_FAILURE;
-      solved = true;
     }
   }
 
@@ -3347,6 +3339,21 @@ inline ActiveRegime return_map_3d_comp(
     if (!take_mean_corner(1.0e-14 * std::max(p.p_ref, std::max(std::abs(p_tr), q_tr)) / Ke) &&
         solved && p_new < p_cut - 1.0e-12 * p.p_ref)
       return REGIME_REFUSED;
+  }
+
+  // Ladruno WP-1264: the last resort. No active set closes, and the failure return of before WP-1264 stays the answer
+  // (owner decision 2026-12-23). The floor p_min on the minor stress is the cause: at the cut it makes sin psi_m of the
+  // shear rule smaller than sin psi even on the failure line. The shear branch then ends at the cut, and the mean
+  // corner, which flows with sin psi on that line, refuses it. This needs c = 0 or nearly so (p_ref 100 kPa: none seen
+  // above c = 0.5 kPa). It happens next to the floored apex (p_hat of a few p_min) and also from ANY stress, in a step
+  // that unloads the point to the cut: 0.1 % of random steps of up to 1e-3, half of them more than 10 kPa off.
+  // It comes after the hand-over above, because the mean cut goes first where it has a return, also for p_tr > p_cut;
+  // and it may not lie below the cut, because p >= p_cut holds in every regime since WP-1368.
+  if (!solved && has_last2 && (rk || p.phi0 || !cap_hardens || p_l2 >= p_cut - 1.0e-12 * p.p_ref)) {
+    p_new = p_l2; q_new = q_l2; st_new.gamma_p = st_n.gamma_p + dg_l2;
+    for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens_l2[r][c];
+    regime = REGIME_FAILURE;
+    solved = true;
   }
 
   // Ladruno WP-310 (G05): the Rankine plane sigma_3 = p - k3 q >= s3c, cone first. A cone or cap return (regimes
