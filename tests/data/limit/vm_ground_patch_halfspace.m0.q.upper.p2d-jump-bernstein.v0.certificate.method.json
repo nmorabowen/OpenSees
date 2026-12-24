@@ -1,7 +1,7 @@
 {
  "apex_zero": null,
  "bound": "upper",
- "certificate_sha256": "2293a7e5ffc1d3b9f4c0a56850fde8c652196640f708bb76196834541631f683",
+ "certificate_sha256": "0d3d802c697c90bdeac4313bc887ee0c1723220c1940beff0ad187d67be55ae3",
  "checker": {
   "name": "schema-fixture",
   "version": "0"
@@ -29,6 +29,7 @@
   "sigma_max_upper": 1.0,
   "sigma_min_lower": 1.0
  },
+ "move_bound": null,
  "problem_sha256": "1eb426a796a8811d70e5bf9067db02ed2dab5aeb8d58c086145cd3fa7ca0e32b",
  "query_id": "q",
  "result_sha256": "db7fcde59b7ec0242536c5e227b3b544f8a5f0a6fc928512271650cb129844ba",
@@ -44,6 +45,7 @@
   "TOL_COEFF_ROUNDING": 64.0,
   "TOL_CONE_ACCEPT": 1e-06,
   "TOL_CONE_MARGIN": 1e-12,
+  "TOL_DD_ROUNDING_FACTOR": 256.0,
   "TOL_EQ_ROUNDING_FACTOR": 64.0,
   "TOL_FEAS_LOCKED": 1e-06,
   "TOL_FEAS_OK": 1e-09,

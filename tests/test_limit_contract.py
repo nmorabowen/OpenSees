@@ -8,6 +8,7 @@ Uses only the standard library, numpy and pytest. Regenerate the fixtures with
 ``python tests/test_limit_contract.py --write-fixtures``.
 """
 import copy
+import functools
 import hashlib
 import itertools
 import json
@@ -67,6 +68,7 @@ TOLERANCES = {
     "TOL_RANK": 1e-10,
     "TOL_LOAD_BALANCE": 1e-12,  # amendment 6, 19.6.3: what a skipped combination of rows may leave of a load, over the load
     "TOL_EQ_ROUNDING_FACTOR": 64.0,
+    "TOL_DD_ROUNDING_FACTOR": 256.0,  # amendment 6, 19.6.3: the second evaluation of a row, in units of u^2
     "TOL_COEFF_ROUNDING": 64.0,  # amendment 6, 19.6.4: coefficients that are rounding only, in units of u
     "TOL_STRESS_CAP": 1e3,  # amendment 6, 19.6.2: mean stress covered by the Upper's floor, over S_ref
     "TOL_FLOOR_MAX": 1e-6,
@@ -135,6 +137,7 @@ KAPPA_SVD_METHODS = {"dense_svd", "dense_svd_blocks"}
 KAPPA_EIGEN_METHODS = {"eigen_normal_rows", "eigen_normal_columns"}
 COMPLETENESS_ROUTES = {"full_spectrum", "inertia"}
 DEPENDENT_ROUTES = {"shape_forced_zeros", "dense_svd_blocks", "null_space_basis"}
+ETA_ROUTES = {"double", "double_double"}  # amendment 6: the evaluation of eta behind a Lower's move_bound (19.6.3)
 INTERIOR_SOURCES = {"none", "zero", "result"}
 REFUSAL_KINDS = {"capacity", "conditioning"}
 REFUSAL_STAGES = {"projection", "dependent_rows", "kappa_bound", "procedure"}  # procedure: amendment 6, item J
@@ -1497,7 +1500,7 @@ def validate_method_report(doc, certificate, problem=None, result=None, result_a
     _keys(doc, {
         "format", "format_version", "problem_sha256", "result_sha256", "certificate_sha256", "query_id", "bound",
         "formulation", "checker", "kappa", "dependent_rows", "rows_skipped", "interior_field", "apex_zero",
-        "tolerances",
+        "move_bound", "tolerances",
     })
     require(doc["certificate_sha256"] == certificate_hash(certificate), "method_certificate_hash")
     for key in ("problem_sha256", "result_sha256", "query_id", "bound", "formulation", "checker"):
@@ -1522,6 +1525,27 @@ def validate_method_report(doc, certificate, problem=None, result=None, result_a
                 "no residual or completeness record for a singular-value route")
     require(kappa["kappa_upper"] >= kappa["sigma_max_upper"] / kappa["sigma_min_lower"], "method_kappa_not_proved")
     require(certificate["checks"].get("kappa_eq") == kappa["kappa_upper"], "method_kappa_mismatch")
+
+    # Amendment 6, 19.6.3: which evaluation of eta gave the move bound of a Lower.
+    move, how = certificate["checks"].get("move_bound"), doc["move_bound"]
+    require((how is None) == (move is None), "method_move_bound", "stated exactly when the certificate has a move_bound")
+    if how is not None:
+        require(isinstance(how, dict), "method_move_bound")
+        _keys(how, {"route", "eta", "eta_double", "refinement_steps"}, code="method_move_bound")
+        require(how["route"] in ETA_ROUTES, "method_move_bound", repr(how["route"]))
+        for key in ("eta", "eta_double"):
+            _finite_number(how[key], "method_move_bound")
+            require(how[key] >= 0.0, "method_move_bound")
+        _count(how["refinement_steps"], "method_move_bound")
+        omega = certificate["checks"].get("omega_eq")
+        _finite_number(omega, "method_move_bound")
+        require(math.isclose(move, 2.0 * kappa["kappa_upper"] * max(how["eta"], omega), rel_tol=1e-9, abs_tol=1e-300),
+                "method_move_bound", "not 2 kappa max(eta, omega_eq)")
+        exceeded = 2.0 * kappa["kappa_upper"] * how["eta_double"] > TOLERANCES["TOL_FLOOR_MAX"]
+        require((how["route"] == "double_double") == exceeded, "method_move_bound",
+                "the second evaluation decides exactly when the first exceeds TOL_FLOOR_MAX")
+        if how["route"] == "double":
+            require(how["refinement_steps"] == 0 and how["eta"] <= how["eta_double"], "method_move_bound")
 
     rows = doc["dependent_rows"]
     require(isinstance(rows, dict), "method_dependent_rows")
@@ -2663,6 +2687,205 @@ def correct_lower(system, kept, x, sweeps=4):
     return x
 
 
+# Amendment 6, the second evaluation of eta (interface 19.6.3): double-double arithmetic by error-free transformations.
+# A pair (h, l) of doubles or arrays stands for h + l. The error bounds are those of Joldes, Muller and Popescu (2017)
+# for the same algorithms without a fused multiply-add; every operation must be one IEEE double operation.
+
+def two_sum(a, b):
+    s = a + b
+    t = s - a
+    return s, (a - (s - t)) + (b - t)
+
+
+def fast_two_sum(a, b):
+    s = a + b
+    return s, b - (s - a)
+
+
+def two_prod(a, b):
+    def split(v):
+        c = 134217729.0 * v  # 2^27 + 1
+        high = c - (c - v)
+        return high, v - high
+    p, (ah, al), (bh, bl) = a * b, split(a), split(b)
+    return p, ((ah * bh - p) + ah * bl + al * bh) + al * bl
+
+
+def dd_add(x, y):
+    """Relative error at most 3 u^2 + 13 u^3, also under cancellation."""
+    (sh, sl), (th, tl) = two_sum(x[0], y[0]), two_sum(x[1], y[1])
+    vh, vl = fast_two_sum(sh, sl + th)
+    return fast_two_sum(vh, tl + vl)
+
+
+def dd_mul(x, y):
+    """Relative error at most 7 u^2."""
+    ch, cl = two_prod(x[0], y[0])
+    return fast_two_sum(ch, cl + (x[0] * y[1] + x[1] * y[0]))
+
+
+def dd_neg(x):
+    return -x[0], -x[1]
+
+
+def dd_sqrt(w):
+    """One Newton step on the rounded root. Relative error at most 8 u^2."""
+    y = np.sqrt(w[0])
+    rest = dd_add(w, dd_neg(two_prod(y, y)))[0]
+    return fast_two_sum(y, rest / (2.0 * y))
+
+
+def dd_sum(x):
+    """Pairwise sum over the first axis: at most ceil(log2 n) additions on the way of any term."""
+    high, low = np.asarray(x[0], dtype=float), np.asarray(x[1], dtype=float)
+    while len(high) > 1:
+        half = len(high) // 2
+        a, b = dd_add((high[:half], low[:half]), (high[half:2 * half], low[half:2 * half]))
+        high, low = np.concatenate([a, high[2 * half:]]), np.concatenate([b, low[2 * half:]])
+    return high[0], low[0]
+
+
+def dd_cross(a, b):
+    parts = [dd_add(dd_mul((a[0][i], a[1][i]), (b[0][j], b[1][j])), dd_neg(dd_mul((a[0][j], a[1][j]), (b[0][i], b[1][i]))))
+             for i, j in ((1, 2), (2, 0), (0, 1))]
+    return np.array([p[0] for p in parts]), np.array([p[1] for p in parts])
+
+
+def exact_lower_rows(problem, arrays):
+    """The rows of lower_rows in the same order, each times a positive number c that removes every division and all but
+    one root: [(q, c)], q the pairs of the stress coefficients in the order of `cols`, c a pair. Row i of the exact body
+    is q / c on the stress, and lambda and the right side keep the numbers of the problem (interface 19.6.3)."""
+    nodes, tets, query = arrays["nodes"], arrays["tets"], problem["queries"][0]
+    restrained, resultant, out = {tuple(item) for item in query["restrained"]}, {}, []
+
+    def edges(corners):
+        return two_sum(corners[1], -corners[0]), two_sum(corners[2], -corners[0])
+
+    def facet_vector(x, f):
+        return dd_cross(*edges(x[list(FACET_VERTICES[f])]))
+
+    def pick(vector, sign=1.0):
+        """N(vector) as three lists of pairs, in the order of TRACTION_PATTERN."""
+        table = [[int(np.nonzero(voigt_n(np.eye(3)[j])[c])[0][0]) for j in range(3) if np.any(voigt_n(np.eye(3)[j])[c])]
+                 for c in range(3)]
+        owner = [{q: j for j, q in enumerate(row)} for row in table]
+        return [[(sign * vector[0][owner[c][q]], sign * vector[1][owner[c][q]]) for q in TRACTION_PATTERN[c]]
+                for c in range(3)]
+
+    def norm(vector):
+        return dd_sqrt(dd_sum(dd_mul(vector, vector)))
+
+    def add(pairs, c):
+        out.append(((np.array([p[0] for p in pairs]), np.array([p[1] for p in pairs])), c))
+    for tet in tets:
+        x = nodes[tet[:4]]
+        a, (b, c) = two_sum(x[1], -x[0]), edges(x[[0, 2, 3]])
+        six_volume = dd_sum(dd_mul(a, dd_cross(b, c)))
+        inward = [pick(facet_vector(x, i), -1.0) for i in range(4)]
+        for c in range(3):
+            add([p for i in range(4) for p in inward[i][c]], six_volume)
+    for (e1, f1), _ in mesh_facets(tets)[0]:
+        q = facet_vector(nodes[tets[e1][:4]], f1)
+        plus, minus, size = pick(q), pick(q, -1.0), norm(q)
+        for _ in range(3):
+            for c in range(3):
+                add(plus[c] + minus[c], size)
+    for (e, f), index in zip(arrays["facets"], arrays["facet_set"]):
+        e, f, item, x = int(e), int(f), problem["boundary_sets"][int(index)], nodes[tets[int(e)][:4]]
+        q = facet_vector(x, f)
+        table = pick(q)
+        if item["kind"] in ("free", "traction"):
+            size = norm(q)
+            for _ in range(3):
+                for c in range(3):
+                    add(table[c], size)
+        elif item["kind"] == "symmetry":
+            n = symmetry_set_normal(problem, arrays, int(index))
+            axis = np.zeros(3)
+            axis[int(np.argmin(np.abs(n)))] = 1.0
+            first = (np.cross(axis, n), np.zeros(3))  # one factor 1 or 0 in every product: exact
+            tangents, rows = (first, dd_cross((n, np.zeros(3)), first)), []
+            for t in tangents:
+                sums = [(0.0, 0.0)] * 6
+                for c in range(3):
+                    for q6, value in zip(TRACTION_PATTERN[c], pick((n, np.zeros(3)))[c]):
+                        sums[q6] = dd_add(sums[q6], dd_mul((t[0][c], t[1][c]), value))
+                rows.append(sums)
+            for _ in range(3):
+                for sums in rows:
+                    add(sums, norm(first))
+        elif item["kind"] == "footing":
+            x_ref = np.array(problem["footings"][item["footing"]]["x_ref"], dtype=float)
+            arms = two_sum(x[list(FACET_VERTICES[f])], -x_ref)
+            total = dd_sum(arms)
+            for slot, a in enumerate(FACET_VERTICES[f]):
+                lever = dd_add((arms[0][slot], arms[1][slot]), total)
+                for c in range(6):
+                    if (item["footing"], c) in restrained:
+                        continue
+                    if c < 3:
+                        parts = list(zip(TRACTION_PATTERN[c], table[c]))
+                    else:
+                        i, j = (c + 1) % 3, (c + 2) % 3
+                        parts = [(q6, dd_mul((sign * lever[0][r], sign * lever[1][r]), p))
+                                 for sign, r, t in ((1.0, i, j), (-1.0, j, i)) for q6, p in zip(TRACTION_PATTERN[t], table[t])]
+                    entry = resultant.setdefault((item["footing"], c), {})
+                    for q6, p in parts:
+                        key = 1 + 24 * e + 6 * a + int(q6)
+                        entry[key] = dd_add(entry[key], p) if key in entry else p
+    for (_, c), entries in sorted(resultant.items()):
+        add([entries[key] for key in sorted(entries)], (6.0 if c < 3 else 24.0, 0.0))
+    return out
+
+
+def lower_eta_double_double(system, rows, exact, x):
+    """(residual, allowance) of the second evaluation of 19.6.3 over the live rows: the residual of the exact enforced
+    rows in double-double arithmetic, and what multiplies TOL_DD_ROUNDING_FACTOR u^2. The residual keeps its sign."""
+    residual, allowance = np.zeros(len(rows)), np.zeros(len(rows))
+    for i, (row, (q, c)) in enumerate(zip(rows, exact)):
+        stress = np.where(rounding_only(row["a"]), 0.0, x[row["cols"]])
+        terms = dd_mul(q, (stress, np.zeros(len(stress))))
+        loads = [dd_mul(c, two_prod(row["lam"], float(x[0]))), dd_mul(c, (-row["g"], 0.0))]
+        total = dd_sum((np.append(terms[0], [v[0] for v in loads]), np.append(terms[1], [v[1] for v in loads])))
+        residual[i] = total[0] / c[0]
+        allowance[i] = row["size"] @ np.abs(stress) + abs(row["lam"] * x[0]) + abs(row["g"])
+    return residual[system["live"]], allowance[system["live"]]
+
+
+def lower_eta_norm(system, residual, allowance, double_double=False):
+    """|eta|_2 of 19.6.3, by the first or the second evaluation."""
+    t, top = TOLERANCES, system["top"][system["live"]]
+    if double_double:
+        eta = (1.001 * np.abs(residual) + t["TOL_DD_ROUNDING_FACTOR"] * UNIT_ROUNDOFF ** 2 * allowance) / top
+    else:
+        eta = (np.abs(residual) + tau_eq() * allowance) / top
+    return float(np.linalg.norm(eta))
+
+
+def choose_move_bound(problem, arrays, system, kept, x, steps=3):
+    """The order of 19.6.3 on a projected field: the first evaluation; above TOL_FLOOR_MAX the second; above it again,
+    corrections by the double-double residual while they help. Returns the field, eps and `move_bound` of 15.9."""
+    residual, allowance, omega = lower_eta(system, x)
+    eta_double = lower_eta_norm(system, residual, allowance)
+    report = {"route": "double", "eta": eta_double, "eta_double": eta_double, "refinement_steps": 0}
+    limit = TOLERANCES["TOL_FLOOR_MAX"]
+    if 2.0 * kept["kappa"] * eta_double > limit:
+        rows, exact = lower_rows(problem, arrays), exact_lower_rows(problem, arrays)
+        residual, allowance = lower_eta_double_double(system, rows, exact, x)
+        eta, count = lower_eta_norm(system, residual, allowance, True), 0
+        while 2.0 * kept["kappa"] * eta > limit and count < steps:
+            step = kept["right"].T @ ((kept["left"].T @ (residual / system["top"][system["live"]])) / kept["sing"])
+            trial = x - system["scale"] * step
+            residual_new, allowance_new = lower_eta_double_double(system, rows, exact, trial)
+            eta_new = lower_eta_norm(system, residual_new, allowance_new, True)
+            if not eta_new < eta:
+                break
+            x, residual, eta, count = trial, residual_new, eta_new, count + 1
+        omega = lower_eta(system, x)[2]
+        report.update(route="double_double", eta=eta, refinement_steps=count)
+    return x, 2.0 * kept["kappa"] * max(report["eta"], omega), report
+
+
 def lower_move_bound(residual, allowance, top, kappa, omega):
     """eps of interface 19.6.3: 2 kappa max(|eta|_2, omega), eta_i = (|r_i| + tau_eq allowance_i) / m_i, over the rows
     of the reduced system. allowance_i = sum_j s_ij size_ij |x_j| + |a_i,lambda lambda| + |g_i|."""
@@ -2728,7 +2951,8 @@ def _certificate(problem, arrays, result, sigma=None):
 def _method_report(certificate, n_rows=4, n_unknowns=10):
     """Hand-written method report of a fixture certificate (amendment 1, interface 15.9). Its numbers are
     schema-only: a single dense block, no dependent row, no repair, and kappa_upper = sigma_max / sigma_min."""
-    kappa = certificate["checks"]["kappa_eq"]
+    kappa, move = certificate["checks"]["kappa_eq"], certificate["checks"]["move_bound"]
+    eta = None if move is None else move / (2.0 * kappa)
     return {
         "format": FORMAT_METHOD, "format_version": FORMAT_VERSION,
         "problem_sha256": certificate["problem_sha256"], "result_sha256": certificate["result_sha256"],
@@ -2742,6 +2966,7 @@ def _method_report(certificate, n_rows=4, n_unknowns=10):
         "rows_skipped": 0,
         "interior_field": {"source": "none", "sha256": None},
         "apex_zero": None,
+        "move_bound": None if eta is None else {"route": "double", "eta": eta, "eta_double": eta, "refinement_steps": 0},
         "tolerances": dict(TOLERANCES),
     }
 
@@ -4657,6 +4882,7 @@ def test_tolerance_table_matches_the_interface():
     [FORMAT_PROBLEM, FORMAT_RESULT, FORMAT_PROGRAM, FORMAT_FEASIBILITY, FORMAT_CERTIFICATE, FORMAT_BRACKET,
      FORMAT_METHOD, FORMAT_REFUSAL],
     sorted(KAPPA_SVD_METHODS | KAPPA_EIGEN_METHODS), sorted(DEPENDENT_ROUTES), sorted(INTERIOR_SOURCES),
+    sorted(ETA_ROUTES),
     sorted(REFUSAL_KINDS), sorted(REFUSAL_STAGES),
 ])
 def test_interface_defines_every_term(terms):
@@ -6953,6 +7179,284 @@ def test_honest_combinations_are_identities():
         assert kept["consistency"]["stress"] <= 0.05 * kept["consistency"]["coefficient_error"]
 
 
+def as_fraction(pair):
+    return Fraction(float(pair[0])) + Fraction(float(pair[1]))
+
+
+def test_double_double_operations_stay_within_their_bounds():
+    """19.6.3: the error bounds that its table adds up, against rational arithmetic, cancellation included."""
+    rng, u = np.random.default_rng(5), Fraction(1, 2 ** 53)
+
+    def pair():
+        high = float(rng.normal() * 10.0 ** rng.uniform(-12, 12))
+        return two_sum(high, float(high * 2.0 ** -54 * rng.uniform(-1, 1)))
+    for trial in range(3000):
+        x, y = pair(), pair()
+        if trial % 3 == 0:  # all but a few bits cancel
+            y = two_sum(-x[0] * (1.0 + float(rng.integers(-3, 4)) * 2.0 ** -52), float(x[1] * rng.uniform(-1, 1)))
+        a, b = as_fraction(x), as_fraction(y)
+        assert as_fraction(two_sum(x[0], y[0])) == Fraction(x[0]) + Fraction(y[0])
+        assert as_fraction(two_prod(x[0], y[0])) == Fraction(x[0]) * Fraction(y[0])
+        assert abs(as_fraction(dd_add(x, y)) - (a + b)) <= (3 * u ** 2 + 13 * u ** 3) * abs(a + b)
+        assert abs(as_fraction(dd_mul(x, y)) - a * b) <= 7 * u ** 2 * abs(a * b)
+        square = dd_mul(x, x)
+        root = as_fraction(dd_sqrt(square))
+        assert abs(root ** 2 - as_fraction(square)) <= 2 * 8 * u ** 2 * as_fraction(square)
+    terms = [pair() for _ in range(77)]
+    total = as_fraction(dd_sum((np.array([t[0] for t in terms]), np.array([t[1] for t in terms]))))
+    exact = [as_fraction(t) for t in terms]
+    assert abs(total - sum(exact)) <= 7 * Fraction(301, 100) * u ** 2 * sum(abs(t) for t in exact)
+
+
+def rational_lower_rows(problem, arrays):
+    """The exact enforced rows of interface 17.3 on the stored doubles, in the order of lower_rows: for each row the
+    rational coefficients by column, and the rational square of the one length that divides them. Written from the
+    definitions, without the helpers under test, except for the double normal n_S, which section 5 defines."""
+    nodes = [[Fraction(v) for v in row] for row in arrays["nodes"].tolist()]
+    tets, query = arrays["tets"], problem["queries"][0]
+    restrained, resultant, out = {tuple(item) for item in query["restrained"]}, {}, []
+    column = {(i, j): c for c, (i, j) in enumerate(((0, 0), (1, 1), (2, 2), (0, 1), (1, 2), (0, 2)))}
+    column.update({(j, i): c for (i, j), c in list(column.items())})
+
+    def minus(p, q):
+        return [a - b for a, b in zip(p, q)]
+
+    def cross(p, q):
+        return [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]]
+
+    def dot(p, q):
+        return sum(a * b for a, b in zip(p, q))
+
+    def facet(e, f):
+        a, b, c = (nodes[int(tets[e][v])] for v in FACET_VERTICES[f])
+        return cross(minus(b, a), minus(c, a))
+
+    def traction(e, i, v, c, factor=Fraction(1)):
+        """Component c of factor * sigma v at vertex i of element e."""
+        return {1 + 24 * int(e) + 6 * int(i) + column[c, j]: factor * v[j] for j in range(3)}
+    for e, tet in enumerate(tets):
+        x = [nodes[int(v)] for v in tet[:4]]
+        volume6 = dot(minus(x[1], x[0]), cross(minus(x[2], x[0]), minus(x[3], x[0])))
+        for c in range(3):
+            row = {}
+            for i in range(4):
+                row.update(traction(e, i, facet(e, i), c, -1 / volume6))
+            out.append((row, Fraction(1)))
+    for (e1, f1), (e2, _) in mesh_facets(tets)[0]:
+        q = facet(e1, f1)
+        for a in FACET_VERTICES[f1]:
+            b = [int(v) for v in tets[e2]].index(int(tets[e1][a]))
+            for c in range(3):
+                out.append(({**traction(e1, a, q, c), **traction(e2, b, q, c, Fraction(-1))}, dot(q, q)))
+    for (e, f), index in zip(arrays["facets"], arrays["facet_set"]):
+        e, f, item = int(e), int(f), problem["boundary_sets"][int(index)]
+        q = facet(e, f)
+        if item["kind"] in ("free", "traction"):
+            out.extend((traction(e, a, q, c), dot(q, q)) for a in FACET_VERTICES[f] for c in range(3))
+        elif item["kind"] == "symmetry":
+            n = [Fraction(v) for v in symmetry_set_normal(problem, arrays, int(index)).tolist()]
+            axis = min(range(3), key=lambda j: abs(n[j]))
+            first = cross([Fraction(int(j == axis)) for j in range(3)], n)
+            for a in FACET_VERTICES[f]:
+                for t in (first, cross(n, first)):
+                    row = {}
+                    for c in range(3):
+                        for key, value in traction(e, a, n, c, t[c]).items():
+                            row[key] = row.get(key, 0) + value
+                    out.append((row, dot(t, t)))
+        elif item["kind"] == "footing":
+            ref = [Fraction(v) for v in problem["footings"][item["footing"]]["x_ref"]]
+            arms = {a: minus(nodes[int(tets[e][a])], ref) for a in FACET_VERTICES[f]}
+            for b in FACET_VERTICES[f]:
+                lever = [sum(arm[j] for arm in arms.values()) + arms[b][j] for j in range(3)]
+                for c in range(6):
+                    if (item["footing"], c) in restrained:
+                        continue
+                    row, (i, j) = resultant.setdefault((item["footing"], c), {}), ((c + 1) % 3, (c + 2) % 3)
+                    parts = [traction(e, b, q, c, Fraction(1, 6))] if c < 3 else [
+                        traction(e, b, q, j, lever[i] / 24), traction(e, b, q, i, -lever[j] / 24)]
+                    for part in parts:
+                        for key, value in part.items():
+                            row[key] = row.get(key, 0) + value
+    out.extend((resultant[key], Fraction(1)) for key in sorted(resultant))
+    return out
+
+
+def exact_row_errors(rows, rational, x):
+    """The residual of every exact enforced row at the doubles x, as a Decimal of 60 digits."""
+    out, lam = [], Fraction(float(x[0]))
+    with localcontext() as context:
+        context.prec = 60
+
+        def decimal(value):
+            return Decimal(value.numerator) / Decimal(value.denominator)
+        for row, (coefficients, square) in zip(rows, rational):
+            dropped = {int(c) for c, small in zip(row["cols"], rounding_only(row["a"])) if small}
+            stress = sum((a * Fraction(float(x[c])) for c, a in coefficients.items() if c not in dropped), Fraction(0))
+            out.append(decimal(stress) / decimal(square).sqrt() + decimal(Fraction(row["lam"]) * lam - Fraction(row["g"])))
+    return out
+
+
+def skewed(problem, arrays, matrix):
+    """The same body in other coordinates. Planes stay planes, and no facet stays normal to an axis."""
+    problem, arrays = copy.deepcopy(problem), {key: value.copy() for key, value in arrays.items()}
+    arrays["nodes"] = arrays["nodes"] @ np.array(matrix).T
+    for item in problem["footings"]:
+        item["x_ref"] = [float(v) for v in np.array(matrix) @ np.array(item["x_ref"])]
+    return problem, arrays
+
+
+@pytest.mark.parametrize("name", ["vm_plate_shear_offset_ref", "dp_weighted_apex_column", "vm_slip_block"])
+@pytest.mark.parametrize("flat", [1.0, 1e-3])
+def test_second_evaluation_covers_every_exact_row(name, flat):
+    """19.6.3: for each kind of row, on doubles that satisfy nothing in particular and on a projected field, the exact
+    residual lies within what the second evaluation reports, and its rounding error within 256 u^2 of the allowance."""
+    case = parse_case_text(SLIP_BLOCK_CASE)[name] if name == "vm_slip_block" else ALL_CASES[name]
+    problem, arrays = skewed(*build_case_problem(case, 0),
+                             [[1.0, 0.3, 0.1], [-0.2, 0.9, 0.4], [0.05 * flat, -0.3 * flat, flat]])
+    rows, exact = lower_rows(problem, arrays), exact_lower_rows(problem, arrays)
+    rational = rational_lower_rows(problem, arrays)
+    assert len(rows) == len(exact) == len(rational)
+    assert {row["kind"] for row in rows} >= ({"equilibrium", "continuity", "resultant"} if name != "dp_weighted_apex_column"
+                                             else {"equilibrium", "continuity", "symmetry", "traction"})
+    n, rng, u = 1 + 24 * len(arrays["tets"]), np.random.default_rng(17), UNIT_ROUNDOFF
+    system = reduced_lower_system(rows, n, np.ones(n))
+    kept = skipped_combinations(system)
+    noise = np.where(system["zero"], 0.0, rng.normal(size=n))
+    for x in (noise, correct_lower(system, kept, noise)):
+        errors = [error for error, live in zip(exact_row_errors(rows, rational, x), system["live"]) if live]
+        residual, allowance = lower_eta_double_double(system, rows, exact, x)
+        for error, computed, size in zip(errors, residual.tolist(), allowance.tolist()):
+            assert abs(error) <= Decimal(1.001 * abs(computed) + 256.0 * u ** 2 * size)
+            assert abs(error - Decimal(computed)) <= Decimal(4.0 * u * abs(computed) + 128.0 * u ** 2 * size)
+        first, first_allowance, _ = lower_eta(system, x)
+        assert all(abs(error) <= Decimal(r + tau_eq() * size) for error, r, size in
+                   zip(errors, first.tolist(), first_allowance.tolist()))
+
+
+@functools.lru_cache(maxsize=None)
+def squeezed_tension(gap):
+    """Uniaxial tension on 48 tetrahedra whose middle vertex lies at the height `gap` above the bottom face: flat
+    elements, a large kappa_eq, and an exact field nearby. Returns problem, arrays, reduced system and field."""
+    case = dict(ALL_CASES["vm_uniaxial_tension"], mesh=[("kuhn", (2, 2, 2))])
+    problem, arrays = build_case_problem(case, 0)
+    arrays = {key: value.copy() for key, value in arrays.items()}
+    nodes, tets = arrays["nodes"], arrays["tets"]
+    middle, = [i for i in np.unique(tets[:, :4]) if np.all(nodes[i] == 0.5)]
+    nodes[middle] = [0.47, 0.53, gap]
+    for tet in tets:
+        for index, (a, b) in enumerate(EDGES):
+            nodes[tet[4 + index]] = 0.5 * (nodes[tet[a]] + nodes[tet[b]])
+    n, load = 1 + 24 * len(tets), 0.9 * math.sqrt(3.0)
+    x, scale = np.zeros(n), np.full(n, math.sqrt(3.0))
+    x[0] = scale[0] = load
+    x[1:].reshape(-1, 6)[:, 0] = load
+    x[1:] += 1e-3 * np.random.default_rng(3).normal(size=n - 1)
+    system = reduced_lower_system(lower_rows(problem, arrays), n, scale)
+    kept = skipped_combinations(system)
+    return problem, arrays, system, kept, correct_lower(system, kept, x)
+
+
+def test_second_evaluation_certifies_what_the_first_refuses():
+    """19.6.3: an honest field on flat elements. The first evaluation charges 64 u of every term and ends above
+    TOL_FLOOR_MAX. The second finds the exact rows satisfied, and everything else of the rule holds with its number."""
+    problem, arrays, system, kept, x = squeezed_tension(1e-5)
+    y, eps, report = choose_move_bound(problem, arrays, system, kept, x)
+    limit = TOLERANCES["TOL_FLOOR_MAX"]
+    assert 2.0 * kept["kappa"] * report["eta_double"] > 100.0 * limit, "the first route refuses"
+    assert report["route"] == "double_double" and report["refinement_steps"] == 0 and eps <= 1e-3 * limit
+    assert 2.0 * kept["kappa"] * system["coefficient_error"] <= 1.0 and combinations_are_identities(kept["consistency"])
+    assert max(yield_from_principal(s, 1.0) for s in y[1:].reshape(-1, 6)) <= -2.0 * (1e-12 + 2.0 * eps) * math.sqrt(3.0)
+    assert y[0] <= math.sqrt(3.0) and lower_eta(system, y)[2] <= tau_eq()
+    rows = lower_rows(problem, arrays)
+    errors = np.array([float(error) for error in exact_row_errors(rows, rational_lower_rows(problem, arrays), y)])
+    assert np.linalg.norm(errors[system["live"]] / system["top"][system["live"]]) <= report["eta"]
+
+
+def test_a_field_off_the_exact_rows_is_refined_or_refused():
+    """19.6.3: here the residual is real, not an allowance. Without a correction the second evaluation refuses it as the
+    first does; the correction by the double-double residual moves the field by less than TOL_PROJECTION_MOVE."""
+    problem, arrays, system, kept, x = squeezed_tension(1e-5)
+    x = np.where(system["zero"], 0.0, x + 1e-9 * np.random.default_rng(4).normal(size=len(x)))
+    same, eps, report = choose_move_bound(problem, arrays, system, kept, x, steps=0)
+    assert report["route"] == "double_double" and eps > TOLERANCES["TOL_FLOOR_MAX"] and np.array_equal(same, x)
+    y, eps, report = choose_move_bound(problem, arrays, system, kept, x)
+    assert 1 <= report["refinement_steps"] <= 3 and eps <= 1e-3 * TOLERANCES["TOL_FLOOR_MAX"]
+    assert np.max(np.abs(y - x) / system["scale"]) <= TOLERANCES["TOL_PROJECTION_MOVE"]
+
+
+def test_neither_evaluation_passes_a_force_error_hidden_by_pressure():
+    """19.6.3: a closed von Mises body whose exact load is 1. A pressure of 1e13 k costs nothing and hides a missing
+    force of 0.3, so a load of 1.2 passes every test on the rows and on yield. Both evaluations bound the distance to the
+    exact rows by more than the yield margin that the field has."""
+    problem, arrays = build_case_problem(parse_case_text(SLIP_BLOCK_CASE)["vm_slip_block"], 0)
+    n, pressure = 1 + 24 * len(arrays["tets"]), 1e13
+    x = np.zeros(n)
+    x[0] = 1.2
+    stress = x[1:].reshape(-1, 6)
+    stress[:, :3], stress[:, 3] = -pressure, 0.9
+    scale = np.full(n, pressure)
+    scale[0] = x[0]
+    rows = lower_rows(problem, arrays)
+    system = reduced_lower_system(rows, n, scale)
+    kept = skipped_combinations(system)
+    residual, allowance, omega = lower_eta(system, x)
+    assert omega <= tau_eq() and kept["kappa"] * omega <= TOLERANCES["TOL_FLOOR_MAX"], "the equality test passes"
+    assert combinations_are_identities(kept["consistency"])
+    worst = max(yield_from_principal(s, 1.0) for s in stress)
+    assert worst == pytest.approx(-0.1, abs=0.02), "and so does yield without a clearance"
+    sharp = lower_eta_double_double(system, rows, exact_lower_rows(problem, arrays), x)
+    for eta in (lower_eta_norm(system, residual, allowance), lower_eta_norm(system, *sharp, True)):
+        eps = 2.0 * kept["kappa"] * max(eta, omega)
+        assert worst > -2.0 * eps * pressure, "the clearance refuses it"
+
+
+def move_bound_case(route):
+    """A Lower certificate with its method report, its move bound given by one of the two evaluations."""
+    s, certificate, method = method_case("lower")
+    kappa, omega = certificate["checks"]["kappa_eq"], 1e-17
+    eta_double = 1e-9 / kappa if route == "double" else 1e-5 / kappa
+    eta = eta_double if route == "double" else 3e-10 / kappa
+    move = 2.0 * kappa * eta
+    certificate["checks"].update(omega_eq=omega, move_bound=move, rho_defect=move, rho_cone=-2.0 * (1e-12 + 2.0 * move))
+    certificate["floor"] = move * abs(certificate["value_certified"])
+    method["move_bound"] = {"route": route, "eta": eta, "eta_double": eta_double,
+                            "refinement_steps": 0 if route == "double" else 1}
+    method["certificate_sha256"] = certificate_hash(certificate)
+    return certificate, method
+
+
+@pytest.mark.parametrize("route", ["double", "double_double"])
+def test_method_report_says_which_evaluation_decided(route):
+    certificate, method = move_bound_case(route)
+    validate_method_report(method, certificate)
+    assert gate_admissible(certificate, method=method)
+    other = "double" if route == "double_double" else "double_double"
+    changes = [{"route": other}, {"route": "guess"}, {"eta": 1.01 * method["move_bound"]["eta"]}, {"eta": None},
+               {"eta_double": -1.0}, {"eta_double": math.inf}, {"refinement_steps": 1.5}, {"extra": 0}]
+    changes += [{"refinement_steps": 1}, {"eta_double": 0.5 * method["move_bound"]["eta"]}] if route == "double" else [
+        {"eta_double": method["move_bound"]["eta"]}]
+    for change in changes:
+        wrong = copy.deepcopy(method)
+        wrong["move_bound"].update(change)
+        with pytest.raises(ContractError) as error:
+            validate_method_report(wrong, certificate)
+        assert error.value.code == "method_move_bound", change
+        assert not gate_admissible(certificate, method=wrong)
+    for missing in (None, {}):
+        with pytest.raises(ContractError):
+            validate_method_report({**method, "move_bound": missing}, certificate)
+
+
+def test_method_report_of_an_upper_has_no_move_bound():
+    _, certificate, method = method_case("upper")
+    assert method["move_bound"] is None
+    method["move_bound"] = {"route": "double", "eta": 0.0, "eta_double": 0.0, "refinement_steps": 0}
+    with pytest.raises(ContractError) as error:
+        validate_method_report(method, certificate)
+    assert error.value.code == "method_move_bound"
+
+
 def test_move_bound_is_at_least_twice_kappa_omega():
     s, doc = certificate_case("lower")
     doc["checks"].update(omega_eq=1e-15, kappa_eq=1e3)  # 2 kappa omega = 2e-12, above the fixture's 1e-12
@@ -7141,10 +7645,11 @@ def test_interface_records_amendment_6():
     assert "**Disclosure: decided after results.**" in log and "not presented as pre-registered" in log
     assert "not owner decisions" in log
     for term in ("move_bound", "rho_defect", "witness_omega_eq", "checker_withdrawn", "value_range", "procedure",
-                 "reference_stress", "consistency", "witness_rho_defect", "TOL_LOAD_BALANCE"):
+                 "reference_stress", "consistency", "witness_rho_defect", "TOL_LOAD_BALANCE", "double_double",
+                 "TOL_DD_ROUNDING_FACTOR"):
         assert f"`{term}`" in log, term
     rulings = text[text.index("### 18.2"):text.index("### 18.3")]
-    assert "| R13 |" in rulings and "2026-12-23" in rulings
+    assert "| R13 |" in rulings and "| R14 |" in rulings and "2026-12-23" in rulings
     assert "| Amendment 6, 2026-12-23 |" in text[text.index("### 18.3"):text.index("## 19.")]
     for name, version in sorted(WITHDRAWN_CHECKERS):
         assert f"`{name}` {version}" in log

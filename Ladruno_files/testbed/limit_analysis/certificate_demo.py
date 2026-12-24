@@ -25,7 +25,8 @@ defect of 19.6.2, computed by the contract's own helper; the flow and jump scale
 are rounding only are dropped from the enforced rows; gradients come from edge vectors, the route whose rounding 19.6
 bounds. After the check of its proofs: the certificate states its reference stress; skipped combinations of Lower rows
 are shown to be identities; the Lower's rho_defect uses the scale that lambda was moved in; roller facets pay for their
-tilt. Rerun on 2026-12-23.
+tilt. Only the first evaluation of the move bound is made here; these small meshes never need the second. Rerun on
+2026-12-23.
 """
 import copy
 import json
