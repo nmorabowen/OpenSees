@@ -160,6 +160,8 @@ struct MatrixMat2D {
     // Physical opening-jump separation threshold w_sep (m).
     // When w_sep > 0, overrides strain-based eps_sep using sqrt(max(dn,0)^2 + ds^2) >= w_sep.
     double w_sep = 0.0;
+    // Round 20 P4b (-principal): principal-tension cracking using neighbour block stress sigma2.
+    bool principal = false;
 };
 
 // Irwin / Bazant snap-back monotonicity check: L < 2 * E * G_f / ft^2.
@@ -198,6 +200,7 @@ struct MatrixSpringState {
     double tau_c = 0.0;
     double z = 0.0;          // P4a largest r reached (0 = whole/uncracked spring)
     double x = 0.0;          // P4a dimensionless softening variable (h = exp(-x), g = h/z)
+    double k = 0.0;          // P4b frozen principal-stress factor 1/(1 - sigma2/ft) at crack onset (0 = P4a surface)
 };
 
 struct RebarSpringState {
@@ -244,6 +247,9 @@ struct Interface2DData {
     std::vector<RebarSpring2D> rebars;
     bool separated = false;
     bool cut_rebar_on_matrix_sep = true;
+    // Round 20 P4b (-principal): mean neighbour block stress along the face tangent t0
+    // formed at the last commit (Pa, tension positive).
+    double sigma2 = 0.0;
 };
 
 // Build uniform face springs between block i (ci) and block j (cj) along segment [p0, p1].
@@ -359,6 +365,73 @@ struct SpringResponse {
     double Gt = 0.0;         // d(tau)/d(gam)
 };
 
+// Helper: P4b (-principal) 2D closed-crack shear cohesion c(k, sn) at sn <= 0.
+inline double p4bCohesion2D(const MatrixMat2D& mat, double k, double sn)
+{
+    if (!(k > 0.0)) return mat.tau0;
+    constexpr double kBet = 0.05;
+    double m = std::sqrt(k);
+    if (m * (1.0 - kBet) > 1.0) m = 1.0 / (1.0 - kBet);
+    if (!(m > 0.0)) return mat.tau0;
+    const double ft = mat.ft;
+    double y = -sn / ft;
+    const double yMax = 1.0 / (m * m) - 1.0 + kBet;
+    if (y > yMax) y = yMax;
+    if (y < 0.0) y = 0.0;
+    const double v = ft * std::sqrt(1.0 + y) / m - mat.mu * ft * y;
+    if (v < mat.tau0) {
+        return (v > 0.0) ? v : 0.0;
+    }
+    return mat.tau0;
+}
+
+// Helper: accumulate body-frame block stress tensors Si[4], Sj[4] (2x2 row-major)
+// from a 2D AEM interface's matrix springs (bars excluded). Reads trial traction
+// so separated Mode-A faces that still carry compression are included.
+template <bool kUseTrial = true>
+inline void addBlockStress2D(
+    const Interface2DData& f,
+    double thi,
+    double thj,
+    bool corotational,
+    double Si[4],
+    double Sj[4])
+{
+    if (f.springs.empty()) return;
+    const double d = corotational ? (0.5 * (thj - thi)) : 0.0;
+    const double c = std::cos(d);
+    const double s = std::sin(d);
+    double Fn = 0.0, Ft = 0.0;
+    double An[2] = {0.0, 0.0};
+    double At[2] = {0.0, 0.0};
+    for (size_t idx = 0; idx < f.springs.size(); ++idx) {
+        const MatrixSpring2D& sp = f.springs[idx];
+        const MatrixSpringState& st = kUseTrial ? sp.trial : sp.state;
+        const double fn = st.sig_c * sp.area;
+        const double fs = st.tau_c * sp.area;
+        Fn += fn;
+        Ft += fs;
+        An[0] += fn * sp.r1_0[0];
+        An[1] += fn * sp.r1_0[1];
+        At[0] += fs * sp.r1_0[0];
+        At[1] += fs * sp.r1_0[1];
+    }
+    const double cc[2] = {
+        f.springs[0].r2_0[0] - f.springs[0].r1_0[0],
+        f.springs[0].r2_0[1] - f.springs[0].r1_0[1]
+    };
+    const double ni[2] = {c * f.n0[0] - s * f.n0[1], s * f.n0[0] + c * f.n0[1]};
+    const double ti[2] = {c * f.t0[0] - s * f.t0[1], s * f.t0[0] + c * f.t0[1]};
+    const double nj[2] = {c * f.n0[0] + s * f.n0[1], -s * f.n0[0] + c * f.n0[1]};
+    const double tj[2] = {c * f.t0[0] + s * f.t0[1], -s * f.t0[0] + c * f.t0[1]};
+    for (int a = 0; a < 2; ++a) {
+        for (int b = 0; b < 2; ++b) {
+            Si[2 * a + b] += ni[a] * An[b] + ti[a] * At[b];
+            Sj[2 * a + b] -= nj[a] * (An[b] + Fn * cc[b]) + tj[a] * (At[b] + Ft * cc[b]);
+        }
+    }
+}
+
 inline SpringResponse evalMatrixSpring(
     double eps,
     double gam,
@@ -368,7 +441,8 @@ inline SpringResponse evalMatrixSpring(
     bool compressionContactAfterCut = false,
     double springL = 1.0,
     double cutCompBarrierRatio = 0.0,
-    double shearFactor = 1.0)
+    double shearFactor = 1.0,
+    double sigma2 = 0.0)
 {
     tr = comm;
     SpringResponse out;
@@ -512,10 +586,10 @@ inline SpringResponse evalMatrixSpring(
         }
     };
 
-    // Round 20 P4a: coupled tension-shear fracture softening law for concrete
-    // springs with -gf, tau0 > 0, and Gs > 0 (reference: p4a_law.py).
+    // Round 20 P4a / P4b: coupled tension-shear fracture softening law for concrete
+    // springs with -gf, tau0 > 0, and Gs > 0 (reference: p4a_law.py / p4b_law.py).
     // Leaves -concrete without -gf, -gf without -concrete (MAT_GF_ONLY),
-    // and tau0 == 0 or Gs == 0 bit-identical.
+    // and tau0 == 0 or Gs == 0 bit-identical. Without mat.principal, bit-identical to P4a.
     if (mat.kind == MAT_CONCRETE && mat.Gf > 0.0 && mat.ft > 0.0 &&
         mat.tau0 > 0.0 && gEff > 0.0) {
         const double L = springL;
@@ -525,9 +599,12 @@ inline SpringResponse evalMatrixSpring(
         const double Kn = mat.E * invL;
         const double Ks = gEff * invL;
         const double G2 = (mat.GfII > 0.0) ? mat.GfII : mat.Gf;
-        const double c0 = std::max(0.0, 1.0 - mat.res_shear_factor) * mat.tau0;
-        const double w = G2 / mat.ft - c0 / (2.0 * Ks);
-        const double etaS = (G2 * Ks) / (mat.ft * mat.tau0) - 0.5;
+        const bool usePrincipal = mat.principal;
+        const double resEff = usePrincipal ? std::min(mat.res_shear_factor, 1.0) : mat.res_shear_factor;
+        const double c0P4a = std::max(0.0, 1.0 - resEff) * mat.tau0;
+        const double wP4a = G2 / mat.ft - c0P4a / (2.0 * Ks);
+        const double etaSP4a = (G2 * Ks) / (mat.ft * mat.tau0) - 0.5;
+        constexpr double kBet = 0.05;
 
         double sn = 0.0;
         double Dn[2] = {0.0, 0.0};
@@ -558,14 +635,123 @@ inline SpringResponse evalMatrixSpring(
         const bool wasClosed = (comm.sig_c < 0.0);
         double z = comm.z;
         double x = comm.x;
+        double kVal = comm.k;
         double s = comm.gam_p * L;
         double Dz[2] = {0.0, 0.0};
         double Dx[2] = {0.0, 0.0};
         double T = Ks * (ds - s);
         double DT[2] = {0.0, Ks};
 
-        auto slide2D = [&](double& zV, double DzV[2], double& xV, double DxV[2],
-                           double& TV, double DTV[2], double C, const double DC[2]) {
+        // P4b helper: onset check for a whole spring (z == 0).
+        auto onset2D = [&](double& zV, double& kV, double snTest, bool chord) {
+            if (zV > 0.0) return;
+            if (!usePrincipal) {
+                const double b = std::fabs(T);
+                const bool crackedNow = chord
+                    ? ((snTest / mat.ft + b / mat.tau0) > 1.0)
+                    : (b > mat.tau0 - mat.mu * snTest);
+                if (crackedNow) zV = 1.0;
+                return;
+            }
+            const double ft = mat.ft;
+            const double kInit = 1.0 / std::max(1.0 - sigma2 / ft, 1.0e-4);
+            const bool over = (sigma2 > ft) || ((T * kInit * T) / (ft * ft) > 1.0 - snTest / ft);
+            const bool slides = (std::fabs(T) > mat.tau0 - mat.mu * snTest);
+            const double sg = sigma2 - kBet * ft;
+            const bool on = (over || slides || snTest > ft) && (snTest >= sg);
+            if (!((over && on) || slides || snTest > ft)) {
+                return;
+            }
+            zV = 1.0;
+            if (snTest < 0.0 && !on) {
+                kV = 0.0;
+                return;
+            }
+            double so = comm.sig_c;
+            const double tc = comm.tau_c;
+            if (so < sg && sg <= snTest) {
+                so = sg;
+            }
+            const double y = (kInit * tc) / ft;
+            const double e = (tc * y) / ft;
+            const double l = std::max(1.0 - so / ft, 1.0e-9);
+            kV = (e <= l) ? kInit : (kInit * (l / e));
+        };
+
+        // P4b helper: shear strength t, etaS, m for 2D (constants of the crack).
+        auto shearProps2D = [&](double kV, double& tOut, double& etaSOut, double& mOut) {
+            if (!usePrincipal || !(kV > 0.0)) {
+                tOut = mat.tau0;
+                etaSOut = etaSP4a;
+                mOut = 0.0;
+                return;
+            }
+            double m = std::sqrt(kV);
+            if (m * (1.0 - kBet) > 1.0) m = 1.0 / (1.0 - kBet);
+            double t = mat.tau0;
+            if (m * mat.tau0 > mat.ft) t = mat.ft / m;
+            tOut = t;
+            etaSOut = (G2 * Ks) / (mat.ft * t) - 0.5;
+            mOut = m;
+        };
+
+        // P4b helper: cohesion c(k, sn) and Dc at sn <= 0.
+        auto cohesion2D = [&](double kV, double snV, const double DnV[2], double m,
+                              double& cOut, double DcOut[2]) {
+            cOut = mat.tau0;
+            DcOut[0] = 0.0;
+            DcOut[1] = 0.0;
+            if (!usePrincipal || !(kV > 0.0) || !(m > 0.0)) return;
+            const double ft = mat.ft;
+            double y = -snV / ft;
+            double Dy[2] = {-DnV[0] / ft, -DnV[1] / ft};
+            const double yMax = 1.0 / (m * m) - 1.0 + kBet;
+            if (y > yMax) {
+                y = yMax;
+                Dy[0] = 0.0;
+                Dy[1] = 0.0;
+            }
+            if (y < 0.0) {
+                y = 0.0;
+                Dy[0] = 0.0;
+                Dy[1] = 0.0;
+            }
+            const double q = std::sqrt(1.0 + y);
+            const double v = ft * q / m - mat.mu * ft * y;
+            if (v < mat.tau0) {
+                if (v > 0.0) {
+                    cOut = v;
+                    const double dvDy = ft / (2.0 * q * m) - mat.mu * ft;
+                    DcOut[0] = dvDy * Dy[0];
+                    DcOut[1] = dvDy * Dy[1];
+                } else {
+                    cOut = 0.0;
+                    DcOut[0] = 0.0;
+                    DcOut[1] = 0.0;
+                }
+            }
+        };
+
+        auto slide2D = [&](double kV, double& zV, double DzV[2], double& xV, double DxV[2],
+                           double& TV, double DTV[2], double snV, const double DnV[2]) {
+            double tS = mat.tau0, etaS = etaSP4a, m = 0.0;
+            double c = mat.tau0, Dc[2] = {0.0, 0.0};
+            double c0 = c0P4a, Dc0[2] = {0.0, 0.0};
+            double C = resEff * mat.tau0 - mat.mu * snV;
+            double DC[2] = {-mat.mu * DnV[0], -mat.mu * DnV[1]};
+            double w = wP4a;
+            if (usePrincipal) {
+                shearProps2D(kV, tS, etaS, m);
+                cohesion2D(kV, snV, DnV, m, c, Dc);
+                C = resEff * c - mat.mu * snV;
+                DC[0] = resEff * Dc[0] - mat.mu * DnV[0];
+                DC[1] = resEff * Dc[1] - mat.mu * DnV[1];
+                const double oneMinusRes = std::max(0.0, 1.0 - resEff);
+                c0 = oneMinusRes * c;
+                Dc0[0] = oneMinusRes * Dc[0];
+                Dc0[1] = oneMinusRes * Dc[1];
+                w = G2 / mat.ft - c0 / (2.0 * Ks);
+            }
             const double b = std::fabs(TV);
             const double h = std::exp(-xV);
             const double lim = C + c0 * h;
@@ -585,8 +771,10 @@ inline SpringResponse evalMatrixSpring(
                 const double Db1 = u * DTV[1];
                 const double invKsW = 1.0 / (Ks * w);
                 const double dx = (b - lim) * invKsW;
-                const double Ddx0 = (Db0 - DC[0] + c0 * h * DxV[0]) * invKsW;
-                const double Ddx1 = (Db1 - DC[1] + c0 * h * DxV[1]) * invKsW;
+                const double Ddx0 = (Db0 - DC[0] + c0 * h * DxV[0] - h * Dc0[0]) * invKsW
+                    + dx * Dc0[0] * (0.5 * invKsW);
+                const double Ddx1 = (Db1 - DC[1] + c0 * h * DxV[1] - h * Dc0[1]) * invKsW
+                    + dx * Dc0[1] * (0.5 * invKsW);
                 xV += dx;
                 DxV[0] += Ddx0;
                 DxV[1] += Ddx1;
@@ -595,15 +783,15 @@ inline SpringResponse evalMatrixSpring(
                 DzV[1] += etaS * Ddx1;
                 const double hNew = std::exp(-xV);
                 const double limNew = C + c0 * hNew;
-                const double Dl0 = DC[0] - c0 * hNew * DxV[0];
-                const double Dl1 = DC[1] - c0 * hNew * DxV[1];
+                const double Dl0 = DC[0] - c0 * hNew * DxV[0] + hNew * Dc0[0];
+                const double Dl1 = DC[1] - c0 * hNew * DxV[1] + hNew * Dc0[1];
                 DTV[0] = u * Dl0;
                 DTV[1] = u * Dl1;
                 TV = u * limNew;
             }
         };
 
-        auto pay2D = [&](double& zV, double DzV[2], double& xV, double DxV[2],
+        auto pay2D = [&](double kV, double& zV, double DzV[2], double& xV, double DxV[2],
                          double TV, const double DTV[2], bool opening) {
             const double h = std::exp(-xV);
             const double b = std::fabs(TV);
@@ -614,13 +802,17 @@ inline SpringResponse evalMatrixSpring(
             if (opening && !(g > 0.0)) {
                 return;
             }
+            double tS = mat.tau0, etaS = etaSP4a, m = 0.0;
+            if (usePrincipal) {
+                shearProps2D(kV, tS, etaS, m);
+            }
             const double Dg0 = -g * (DxV[0] + DzV[0] / zV);
             const double Dg1 = -g * (DxV[1] + DzV[1] / zV);
             const double u = (TV >= 0.0) ? 1.0 : -1.0;
-            const double invTauZ = 1.0 / (mat.tau0 * zV);
-            double q = b * invTauZ;
-            double Dq0 = (u * DTV[0]) * invTauZ - (q / zV) * DzV[0];
-            double Dq1 = (u * DTV[1]) * invTauZ - (q / zV) * DzV[1];
+            const double invTZ = 1.0 / (tS * zV);
+            double q = b * invTZ;
+            double Dq0 = (u * DTV[0]) * invTZ - (q / zV) * DzV[0];
+            double Dq1 = (u * DTV[1]) * invTZ - (q / zV) * DzV[1];
             if (q >= 1.0) {
                 q = 1.0;
                 Dq0 = 0.0;
@@ -656,18 +848,14 @@ inline SpringResponse evalMatrixSpring(
         if (closed) {
             if (z > 0.0 && !wasClosed) {
                 const double gOld = std::exp(-x) / z;
-                pay2D(z, Dz, x, Dx, T, DT, false);
+                pay2D(kVal, z, Dz, x, Dx, T, DT, false);
                 T *= gOld;
                 DT[0] *= gOld;
                 DT[1] *= gOld;
             }
-            if (z == 0.0 && std::fabs(T) > mat.tau0 + mat.mu * (-sn)) {
-                z = 1.0;
-            }
+            onset2D(z, kVal, sn, false);
             if (z > 0.0) {
-                const double C = mat.res_shear_factor * mat.tau0 + mat.mu * (-sn);
-                const double DC[2] = {-mat.mu * Dn[0], -mat.mu * Dn[1]};
-                slide2D(z, Dz, x, Dx, T, DT, C, DC);
+                slide2D(kVal, z, Dz, x, Dx, T, DT, sn, Dn);
                 s = ds - T / Ks;
             }
             sig = sn;
@@ -678,16 +866,15 @@ inline SpringResponse evalMatrixSpring(
             K11 = DT[1];
         } else {
             if (wasClosed) {
-                if (z == 0.0 && std::fabs(T) > mat.tau0) {
-                    z = 1.0;
-                }
+                onset2D(z, kVal, 0.0, false);
                 if (z > 0.0) {
                     const double Z2[2] = {0.0, 0.0};
-                    slide2D(z, Dz, x, Dx, T, DT, mat.res_shear_factor * mat.tau0, Z2);
+                    slide2D(kVal, z, Dz, x, Dx, T, DT, 0.0, Z2);
                     s = ds - T / Ks;
-                    pay2D(z, Dz, x, Dx, T, DT, true);
+                    pay2D(kVal, z, Dz, x, Dx, T, DT, true);
                 }
             }
+            onset2D(z, kVal, sn, true);
             const double a = sn;
             const double b = std::fabs(T);
             double Db0 = 0.0, Db1 = 0.0;
@@ -696,46 +883,74 @@ inline SpringResponse evalMatrixSpring(
                 Db0 = u * DT[0];
                 Db1 = u * DT[1];
             }
-            const double r = a / mat.ft + b / mat.tau0;
-            const double Dr0 = Dn[0] / mat.ft + Db0 / mat.tau0;
-            const double Dr1 = Dn[1] / mat.ft + Db1 / mat.tau0;
-            if (z == 0.0 && r > 1.0) {
-                z = 1.0;
-            }
-            if (z > 0.0 && r > z) {
-                const double A = mat.Gf * a * a + G2 * b * b;
-                const double N = std::hypot(a, b);
-                const double P = (a * a) / Kn + (b * b) / Ks;
-                const double e1 = (A * r) / (mat.ft * N * P);
-                const double eta = e1 - 0.5;
-                if (eta > 0.0) {
-                    const double N2 = N * N;
-                    const double De0 = e1 * (
-                        (2.0 * mat.Gf * a * Dn[0] + 2.0 * G2 * b * Db0) / A
-                        + Dr0 / r
-                        - (a * Dn[0] + b * Db0) / N2
-                        - (2.0 * a * Dn[0] / Kn + 2.0 * b * Db0 / Ks) / P);
-                    const double De1 = e1 * (
-                        (2.0 * mat.Gf * a * Dn[1] + 2.0 * G2 * b * Db1) / A
-                        + Dr1 / r
-                        - (a * Dn[1] + b * Db1) / N2
-                        - (2.0 * a * Dn[1] / Kn + 2.0 * b * Db1 / Ks) / P);
-                    const double invEta = 1.0 / eta;
-                    const double rzOverEta2 = (r - z) * invEta * invEta;
-                    x += (r - z) * invEta;
-                    Dx[0] += (Dr0 - Dz[0]) * invEta - rzOverEta2 * De0;
-                    Dx[1] += (Dr1 - Dz[1]) * invEta - rzOverEta2 * De1;
-                    z = r;
-                    Dz[0] = Dr0;
-                    Dz[1] = Dr1;
-                } else {
-                    // Snap-back fallback: drop cleanly to g = 0 (finite state, zero stress & tangent).
-                    x = std::max(x, 1.0e6);
-                    Dx[0] = 0.0;
-                    Dx[1] = 0.0;
-                    z = r;
-                    Dz[0] = Dr0;
-                    Dz[1] = Dr1;
+            if (z > 0.0) {
+                double r = a / mat.ft + b / mat.tau0;
+                double Dr0 = Dn[0] / mat.ft + Db0 / mat.tau0;
+                double Dr1 = Dn[1] / mat.ft + Db1 / mat.tau0;
+                if (usePrincipal) {
+                    if (kVal > 0.0) {
+                        const double ft = mat.ft;
+                        const double A = a / (2.0 * ft);
+                        const double y = (kVal * T) / (ft * ft);
+                        const double q = std::sqrt(A * A + T * y);
+                        r = A + q;
+                        if (q > 0.0) {
+                            Dr0 = Dn[0] / (2.0 * ft) + (A * Dn[0] / (2.0 * ft) + y * DT[0]) / q;
+                            Dr1 = Dn[1] / (2.0 * ft) + (A * Dn[1] / (2.0 * ft) + y * DT[1]) / q;
+                        } else {
+                            Dr0 = 0.0;
+                            Dr1 = 0.0;
+                        }
+                        const double invDen = 1.0 / ((1.0 - kBet) * ft);
+                        const double v = (a + b) * invDen;
+                        if (v < r) {
+                            r = v;
+                            Dr0 = (Dn[0] + Db0) * invDen;
+                            Dr1 = (Dn[1] + Db1) * invDen;
+                        }
+                    }
+                    const double vMC = (b + mat.mu * a) / mat.tau0;
+                    if (vMC > r) {
+                        r = vMC;
+                        Dr0 = (Db0 + mat.mu * Dn[0]) / mat.tau0;
+                        Dr1 = (Db1 + mat.mu * Dn[1]) / mat.tau0;
+                    }
+                }
+                if (r > z) {
+                    const double A = mat.Gf * a * a + G2 * b * b;
+                    const double N = std::hypot(a, b);
+                    const double P = (a * a) / Kn + (b * b) / Ks;
+                    const double e1 = (A * r) / (mat.ft * N * P);
+                    const double eta = e1 - 0.5;
+                    if (eta > 0.0) {
+                        const double N2 = N * N;
+                        const double De0 = e1 * (
+                            (2.0 * mat.Gf * a * Dn[0] + 2.0 * G2 * b * Db0) / A
+                            + Dr0 / r
+                            - (a * Dn[0] + b * Db0) / N2
+                            - (2.0 * a * Dn[0] / Kn + 2.0 * b * Db0 / Ks) / P);
+                        const double De1 = e1 * (
+                            (2.0 * mat.Gf * a * Dn[1] + 2.0 * G2 * b * Db1) / A
+                            + Dr1 / r
+                            - (a * Dn[1] + b * Db1) / N2
+                            - (2.0 * a * Dn[1] / Kn + 2.0 * b * Db1 / Ks) / P);
+                        const double invEta = 1.0 / eta;
+                        const double rzOverEta2 = (r - z) * invEta * invEta;
+                        x += (r - z) * invEta;
+                        Dx[0] += (Dr0 - Dz[0]) * invEta - rzOverEta2 * De0;
+                        Dx[1] += (Dr1 - Dz[1]) * invEta - rzOverEta2 * De1;
+                        z = r;
+                        Dz[0] = Dr0;
+                        Dz[1] = Dr1;
+                    } else {
+                        // Snap-back fallback: drop cleanly to g = 0 (finite state, zero stress & tangent).
+                        x = std::max(x, 1.0e6);
+                        Dx[0] = 0.0;
+                        Dx[1] = 0.0;
+                        z = r;
+                        Dz[0] = Dr0;
+                        Dz[1] = Dr1;
+                    }
                 }
             }
             const double g = (z > 0.0) ? (std::exp(-x) / z) : 1.0;
@@ -758,6 +973,7 @@ inline SpringResponse evalMatrixSpring(
         tr.cracked = (z > 0.0);
         tr.z = z;
         tr.x = x;
+        tr.k = kVal;
         tr.gam_p = s * invL;
         tr.sig_c = sig;
         tr.tau_c = tau;
@@ -1190,7 +1406,8 @@ inline void interfaceResidualAndTangent(
         const double invL = 1.0 / sp.L;
         SpringResponse sr = evalMatrixSpring(
             dun * invL, dus * invL, iface.mat, sp.state, sp.trial,
-            compressionContactAfterCut, sp.L, cutCompBarrierRatio, sp.shear_cf);
+            compressionContactAfterCut, sp.L, cutCompBarrierRatio, sp.shear_cf,
+            iface.sigma2);
 
         if (sp.trial.cut && sr.sig == 0.0 && sr.Et == 0.0) {
             continue;
@@ -1299,6 +1516,7 @@ inline void revertInterfaceTrial(Interface2DData& iface)
 inline void revertInterfaceToStart(Interface2DData& iface)
 {
     iface.separated = false;
+    iface.sigma2 = 0.0;
     for (size_t s = 0; s < iface.springs.size(); ++s) {
         iface.springs[s].state = MatrixSpringState();
         iface.springs[s].trial = MatrixSpringState();
@@ -1496,8 +1714,15 @@ inline uint8_t computeInterfaceStateCode(const Interface2DData& iface)
                                 (iface.mat.G * iface.springs[s].shear_cf) > 0.0);
             bool shearSlip = false;
             if (st.sig_c < 0.0) {
-                const double c0 = std::max(0.0, 1.0 - iface.mat.res_shear_factor) * iface.mat.tau0;
-                const double tauLim = iface.mat.res_shear_factor * iface.mat.tau0
+                const bool usePrincipal = (isP4a && iface.mat.principal);
+                const double resEff = usePrincipal
+                    ? std::min(iface.mat.res_shear_factor, 1.0)
+                    : iface.mat.res_shear_factor;
+                const double cCoh = usePrincipal
+                    ? p4bCohesion2D(iface.mat, st.k, st.sig_c)
+                    : iface.mat.tau0;
+                const double c0 = std::max(0.0, 1.0 - resEff) * cCoh;
+                const double tauLim = resEff * cCoh
                     + (isP4a ? (c0 * std::exp(-st.x)) : 0.0)
                     + iface.mat.mu * (-st.sig_c);
                 const double tol = 1.0e-5 * std::max(1.0, tauLim);
@@ -1505,7 +1730,7 @@ inline uint8_t computeInterfaceStateCode(const Interface2DData& iface)
                     shearSlip = true;
                 }
             }
-            if (epsCr > 0.0 && st.eps_max_t < epsCr * (1.0 - 1.0e-9)) {
+            if (!iface.mat.principal && epsCr > 0.0 && st.eps_max_t < epsCr * (1.0 - 1.0e-9)) {
                 shearSlip = true;
             }
             if (shearSlip) {
