@@ -282,6 +282,8 @@ preconditioner of the matrix-free solver.
   `contact` cells of the explicit drivers say `honours`. What contact still cannot do is in the guide (piles and corners, #1480;
   friction beside a `fix` face, #1475). The run itself warns only about the second, once per epoch, where it happens.
 
-The matrix has 48 rows: 184 cells `honours`, 103 `refuses`, 49 `warns`. The files have 455 and 264 tests. The mutants of gate A6
-were measured again with all of them in: `ADMSKIP` kills 175 of 455 (0.385) and `ARGDROP` 151 of 261 (0.579, without the three Tcl tests); the floors stay.
-`tests/test_ladruno_mpm_integration.py` holds what concerns more than one package.
+The matrix has 50 rows: 188 cells `honours`, 110 `refuses`, 52 `warns`. The files have 469 and 270 tests. The mutants of gate A6
+were measured again with all of them in: `ADMSKIP` kills 178 of 469 (0.380) and `ARGDROP` 155 of 267 (0.581, without the three Tcl tests); the floors stay.
+`ADMSKIP` has little room left over its floor of 0.37: the seven cells of `-coarseAfter` alone are refused at the command, where it cannot reach.
+`tests/test_ladruno_mpm_integration.py` holds what concerns more than one package, `tests/test_ladruno_mpm_coarse_integration.py`
+the preconditioner beside the others.

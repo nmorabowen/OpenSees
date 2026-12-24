@@ -319,9 +319,10 @@ FAMILIES = {
                           # --module-dir: #1300), sound build and mutants from 8bc349c49, baselines
                           # 434/434 and 243/243. The floors sit a few tests under the scores (161
                           # and 132 kills); never lower them. Measured again 2026-12-24 with the
-                          # seam, WP-318, WP-320 and WP-319 in: ADMSKIP 175/455 = 0.385 (92 of the
-                          # 103 `refuses` cells, 42 of the 49 `warns` cells), ARGDROP 151/261 = 0.579
-                          # without OpenSees.exe. The counts below are the ones of 2026-12-23.
+                          # seam, WP-318, WP-320, WP-319 and WP-1483 in: ADMSKIP 178/469 = 0.380 (92 of
+                          # the 110 `refuses` cells, 45 of the 52 `warns` cells; the 7 of solver:coarse
+                          # are refused at the command), ARGDROP 155/267 = 0.581 without OpenSees.exe.
+                          # The counts below are the ones of 2026-12-23.
                           #   ADMSKIP 167/434 = 0.385: 87 of the 98 `refuses` cells of A1, 39 of
                           #     the 48 `warns` cells, the 34 other A1 tests of a refusal or an
                           #     ignored control, and R5's twoPhase at analyze (7/7). Other code
