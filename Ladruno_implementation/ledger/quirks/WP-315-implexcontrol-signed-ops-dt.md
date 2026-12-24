@@ -12,7 +12,8 @@ status: "fixed-by WP-315 (LadrunoConcrete3D); ASDConcrete3D open"
 - **The fix does not make DisplacementControl or arc-length work past the peak.** There dt is d(lambda), which does not shrink
   with the step, so neither a cut nor `tmin` is guaranteed to end the refusals. Of 24 softening bars, 6 that used to finish
   with the tolerance exceeded now stop, and 1 that used to stop finishes. Impose the displacement (`sp`) with `LoadControl`, where
-  cuts end them once `tmin` > 0 (with `tmin` = 0 they may not). See "`-implexControl` under `DisplacementControl` walls on trial strains" (ADR 93).
+  cuts end them once `tmin` > 0 and a first step has committed (with `tmin` = 0 they may not). Until that commit `dt0` is reset
+  to the current `dt` at every trial, so in the first step a cut helps only by making the error itself smaller. See "`-implexControl` under `DisplacementControl` walls on trial strains" (ADR 93).
 - **Same family, not changed:** the extrapolation ratio is `r = dt / dt_n` only when both are positive, else 0. With
   d(lambda) < 0 from the start dt_n is never set, so r = 0 on every step: the plastic strain and the damage are frozen at
   their last committed values instead of extrapolated. After a sign change dt_n keeps the last POSITIVE step, and the
