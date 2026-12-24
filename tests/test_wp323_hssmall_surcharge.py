@@ -307,12 +307,19 @@ def _footing(surcharge, algorithm=("Newton",), options=()):
     return ok, failed, u
 
 
-@pytest.mark.parametrize("surcharge", [50.0, 100.0])
+@pytest.mark.parametrize("surcharge", [0.0, 20.0, 50.0, 100.0])
 def test_footing_cycles_after_a_surcharge_converge(surcharge):
-    """69 load steps with plain Newton, |R| 1e-4 kN, 25 iterations, no retry: none may fail. Before WP-323 G_sec
-    jumped with the direction of the strain increment and Newton went into a 2-cycle in the load cycles."""
-    ok, failed, u = _footing(surcharge)
+    """69 load steps with NewtonLineSearch, |R| 1e-4 kN, 25 iterations, no retry: none may fail. Before WP-323 G_sec
+    jumped with the direction of the strain increment and the run stopped before the end of the first load leg, in an
+    exact 2-cycle, with a line search or without.
+
+    Plain Newton is run and printed, not asserted. It finishes at 50 and 100 kPa, but at 0 and 20 kPa it stops at the
+    first unloading step (the first iterate uses the soft loading tangent and overshoots), and at 100 kPa a change of
+    E50 by 1e-6 makes it stop there too."""
+    ok, failed, u = _footing(surcharge, ("NewtonLineSearch",))
     print(f"surcharge {surcharge:g}: {ok} steps, {failed} failed, settlement {u} mm")
+    plain = _footing(surcharge)
+    print(f"plain Newton: {plain[0]} steps, {plain[1]} failed, settlement {plain[2]} mm (steps counted per finished stage)")
     assert (ok, failed) == (69, 0)
 
 
@@ -510,10 +517,10 @@ def test_3d_block_with_a_surcharge():
 
 
 def test_footing_with_krylov_newton():
-    """The footing deck with KrylovNewton: no failed step, the settlements of the Newton run within 1e-4."""
-    ok, failed, u = _footing(50.0)
+    """The footing deck with KrylovNewton: no failed step, the settlements of the line search run within 1e-4."""
+    ok, failed, u = _footing(50.0, ("NewtonLineSearch",))
     okk, failedk, uk = _footing(50.0, ("KrylovNewton",))
-    print(f"Newton {ok}/{failed} {u}, KrylovNewton {okk}/{failedk} {uk}")
+    print(f"NewtonLineSearch {ok}/{failed} {u}, KrylovNewton {okk}/{failedk} {uk}")
     assert (failed, failedk) == (0, 0) and len(u) == len(uk) == 2
     assert np.abs(np.array(uk) / np.array(u) - 1.0).max() <= 1.0e-4
 

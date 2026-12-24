@@ -23,6 +23,10 @@ status: "fixed-by WP-323; the first push after a surcharge stays soft (published
     stiffer than PLAXIS without its reset option.
   - The slope of G with the direction is about |H| / gamma07. After a large static strain plain Newton can stop at the
     first step of the next stage, also with halved steps. Use `NewtonLineSearch` with step halving, or the reset.
+  - Plain Newton can also stop at the first unloading step of a load cycle, with or without a surcharge: the first
+    iterate uses the soft loading tangent and overshoots. In the footing deck this happened in 5 of 9 surcharges
+    without a retry (plain LadrunoHS: none), with a line search in 1, with step halving in none. A run that passes
+    with plain Newton can fail after a change of 1e-6 in a stiffness, so gate such a deck with the line search.
   - G_sec keeps a step of 0.002 to 0.016 G0 where a principal value of the increment passes zero: the reset takes
     H_aa out of the volumetric blend term at once. The strain measure then steps by up to 1.4e-4 |deps_v| |H_aa| / |de|,
     so the step grows with the history.
