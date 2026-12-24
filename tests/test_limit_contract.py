@@ -1620,7 +1620,9 @@ def validate_method_report(doc, certificate, problem=None, result=None, result_a
                 "method_consistency", "a skipped combination with more stress than the coefficient errors explain")
         require(consistency["identity_ratio"] <= 1.0, "method_consistency",
                 "a skipped combination that no body with these rounded coordinates turns into an identity")
-        require(4.0 * kappa["kappa_upper"] * consistency["coefficient_error"] <= 1.0, "method_consistency",
+        # Of a certified bound only: a Lower that misses the condition is an estimate, and its report says why.
+        require(certificate["classification"] != "certified_bound"
+                or 4.0 * kappa["kappa_upper"] * consistency["coefficient_error"] <= 1.0, "method_consistency",
                 "the coefficient condition of 19.6.3: the rank of the exact rows is not that of the computed ones")
         for key in ("reference_load", "dead_load"):
             require(consistency[key] <= TOLERANCES["TOL_LOAD_BALANCE"], "method_consistency",
@@ -6244,6 +6246,16 @@ def test_a_skipped_combination_that_carries_something_is_refused(change):
     with pytest.raises(ContractError) as error:
         validate_method_report(method, certificate)
     assert error.value.code == "method_consistency"
+    assert not gate_admissible(certificate, method=method)
+
+
+def test_an_estimate_may_report_the_coefficient_condition_it_misses():
+    """15.9 and 17.3 step 6: missing the condition ends `equality_ill_conditioned`, an estimate with a valid report."""
+    s, certificate, method = skipped_lower_case()
+    method["dependent_rows"]["consistency"]["coefficient_error"] = 0.3
+    certificate.update(classification="estimate", reasons=["equality_ill_conditioned"], value_certified=None, floor=None)
+    method["certificate_sha256"] = certificate_hash(certificate)
+    validate_method_report(method, certificate, s["problem"], s["lower"], s["lower_arrays"], s["arrays"])
     assert not gate_admissible(certificate, method=method)
 
 

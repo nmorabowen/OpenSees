@@ -1054,9 +1054,11 @@ numerical proof (`dense_svd_blocks` or `null_space_basis`), and `null` otherwise
 from the record, so the gate could not test them. First, `perturbation_bound < sigma_min_lower` for the singular-value
 methods, and `perturbation_bound < sigma_min_lower^2` for the eigenvalue methods, which state it for the squares; else
 `method_kappa_not_proved`. `sigma_min_lower` is a computed value less this bound, so a bound at least as large as what is
-left has resolved nothing. Second, whenever `consistency` is present, `4 * kappa_upper * coefficient_error <= 1`; else
-`method_consistency`. That is the coefficient condition of 19.6.3 as far as a report shows it. The checker applies the full
-condition, with the load of the skipped combinations added to `coefficient_error`.
+left has resolved nothing. Second, for a `certified_bound` whose report has `consistency`,
+`4 * kappa_upper * coefficient_error <= 1`; else `method_consistency`. That is the coefficient condition of 19.6.3 as far
+as a report shows it. The checker applies the full condition, with the load of the skipped combinations added to
+`coefficient_error`. A Lower that misses it is an estimate with `equality_ill_conditioned` (17.3 step 6), and its report
+may show the number.
 
 Another further key, `move_bound`, says which evaluation of 19.6.3 decided: `{route, eta, eta_double,
 load_defect_double, refinement_steps}`, and `null` exactly when `checks.move_bound` is `null`, as for every Upper. `route`
@@ -1454,7 +1456,7 @@ certificate may carry. `no_candidate` also means a value, scale or power outside
 covers a final Lower field without its clearance. In the recheck the order is: literal zeros, `omega_eq`, conditioning
 with `move_bound`, `load_defect` or `rho_defect`, inequalities. *Correction (19.6.6):* `projection_move_too_large`, or
 `repair_too_large` when a repair was made, also means that the final value differs from the candidate's by more than 17.7
-allows. It is tested as soon as the final value is known, before the recheck.
+allows. That is tested last, on a field that passes everything else.
 
 `tests/data/limit/negative_fixtures.json` lists the fixtures for every false-green item of the harness and every row of
 ADR 11.5 (the test maps each ADR row to its fixtures). `stage` is `schema` (the format validators refuse it), `checker`
