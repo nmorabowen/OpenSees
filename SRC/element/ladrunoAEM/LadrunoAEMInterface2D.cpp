@@ -56,7 +56,9 @@ LadrunoAEMInterface2D::LadrunoAEMInterface2D(
     bool includeKg,
     bool cutRebarOnMatrixSep,
     const std::vector<RebarInput>& rebars,
-    bool gridShear)
+    bool gridShear,
+    double volI,
+    double volJ)
   : Element(tag, ELE_TAG_LadrunoAEMInterface2D),
     connectedExternalNodes_(2),
     thickness_(thickness),
@@ -64,8 +66,8 @@ LadrunoAEMInterface2D::LadrunoAEMInterface2D(
     mat_(mat),
     shearLocking_(shearLocking),
     gridShear_(gridShear),
-    volI_(0.0),
-    volJ_(0.0),
+    volI_(volI),
+    volJ_(volJ),
     corotational_(corotational),
     includeKg_(includeKg),
     cutRebarOnMatrixSep_(cutRebarOnMatrixSep),
@@ -244,7 +246,7 @@ LadrunoAEMInterface2D::buildInterfaceFromDomain(Domain* theDomain)
     std::string guardReason;
     if (!LadrunoAEM::checkP4aSnapBackGuard(
             iface_.L, mat_.E, Gs, mat_.ft, mat_.tau0, mat_.Gf, mat_.GfII, &lMax, &guardReason,
-            shearLocking_, shearCf)) {
+            shearLocking_, shearCf, mat_.principal, mat_.mu)) {
       opserr << "WARNING LadrunoAEMInterface2D " << this->getTag()
              << ": " << guardReason.c_str() << "\n";
       return;
@@ -954,6 +956,10 @@ LadrunoAEMInterface2D::Print(OPS_Stream& s, int flag)
       << ", nRebars=" << static_cast<int>(rebars_.size()) << "\n";
     s << "  Separated: " << (iface_.separated ? 1 : 0)
       << ", damage: " << LadrunoAEMKernel2D::interfaceDamageRatio(iface_) << "\n";
+    if (mat_.principal) {
+      s << "  Principal: on, volI=" << volI_ << ", volJ=" << volJ_
+        << ", sigma2=" << iface_.sigma2 << "\n";
+    }
     s << "  Resisting Force: " << P_;
   }
 }
@@ -993,6 +999,9 @@ LadrunoAEMInterface2D::setResponse(const char** argv, int argc, OPS_Stream& outp
              std::strcmp(argv[0], "dtCritical") == 0) {
     output.tag("ResponseType", "dtCritical");
     theResponse = new ElementResponse(this, 5, Vector(1));
+  } else if (mat_.principal && std::strcmp(argv[0], "sigma2") == 0) {
+    output.tag("ResponseType", "sigma2");
+    theResponse = new ElementResponse(this, 6, Vector(1));
   }
 
   output.endTag();
@@ -1027,6 +1036,11 @@ LadrunoAEMInterface2D::getResponse(int responseID, Information& eleInformation)
       Vector v(1);
       const double dt = this->getExplicitCriticalTimeStep();
       v(0) = (dt > 0.0) ? dt : 0.0;
+      return eleInformation.setVector(v);
+    }
+    case 6: {
+      Vector v(1);
+      v(0) = iface_.sigma2;
       return eleInformation.setVector(v);
     }
     default:

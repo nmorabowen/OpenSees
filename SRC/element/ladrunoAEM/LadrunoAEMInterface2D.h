@@ -78,7 +78,9 @@ class LadrunoAEMInterface2D : public Element
       bool includeKg,
       bool cutRebarOnMatrixSep,
       const std::vector<RebarInput>& rebars,
-      bool gridShear = false);
+      bool gridShear = false,
+      double volI = 0.0,
+      double volJ = 0.0);
   LadrunoAEMInterface2D();
   ~LadrunoAEMInterface2D();
 

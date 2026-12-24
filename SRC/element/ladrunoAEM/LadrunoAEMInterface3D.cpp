@@ -59,7 +59,9 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D(
     bool symmetrizeK,
     bool cutRebarOnMatrixSep,
     const std::vector<RebarInput3D>& rebars,
-    bool gridShear)
+    bool gridShear,
+    double volI,
+    double volJ)
   : Element(tag, ELE_TAG_LadrunoAEMInterface3D),
     connectedExternalNodes_(2),
     width1_(width1),
@@ -72,8 +74,8 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D(
     symmetrizeK_(symmetrizeK),
     cutRebarOnMatrixSep_(cutRebarOnMatrixSep),
     gridShear_(gridShear),
-    volI_(0.0),
-    volJ_(0.0),
+    volI_(volI),
+    volJ_(volJ),
     rebars_(rebars),
     iface_(),
     valid_(false),
@@ -258,7 +260,8 @@ LadrunoAEMInterface3D::buildInterfaceFromDomain(Domain* theDomain)
     double lMax = 0.0;
     std::string guardReason;
     if (!LadrunoAEM::checkP4aSnapBackGuard(
-            iface_.effectiveLength, mat_.E, Gs, mat_.ft, mat_.tau0, mat_.Gf, mat_.GfII, &lMax, &guardReason)) {
+            iface_.effectiveLength, mat_.E, Gs, mat_.ft, mat_.tau0, mat_.Gf, mat_.GfII,
+            &lMax, &guardReason, false, 1.0, mat_.principal, mat_.mu)) {
       opserr << "WARNING LadrunoAEMInterface3D " << this->getTag()
              << ": " << guardReason.c_str() << "\n";
       return;
@@ -1139,6 +1142,11 @@ LadrunoAEMInterface3D::Print(OPS_Stream& s, int flag)
       << ", grid=" << n1_ << " x " << n2_ << "\n";
     s << "  Separated: " << (iface_.separated ? 1 : 0)
       << ", damage: " << LadrunoAEMKernel3D::interfaceDamageRatio3D(iface_) << "\n";
+    if (mat_.principal) {
+      s << "  Principal: on, volI=" << volI_ << ", volJ=" << volJ_
+        << ", sigma2=(" << iface_.sigma2[0] << ", " << iface_.sigma2[1]
+        << ", " << iface_.sigma2[2] << ")\n";
+    }
     s << "  Resisting Force: " << P_;
   }
 }
@@ -1192,6 +1200,11 @@ LadrunoAEMInterface3D::setResponse(const char** argv, int argc, OPS_Stream& outp
              std::strcmp(argv[0], "dtCritical") == 0) {
     output.tag("ResponseType", "dtCritical");
     theResponse = new ElementResponse(this, 6, Vector(1));
+  } else if (mat_.principal && std::strcmp(argv[0], "sigma2") == 0) {
+    output.tag("ResponseType", "S11");
+    output.tag("ResponseType", "S22");
+    output.tag("ResponseType", "S12");
+    theResponse = new ElementResponse(this, 7, Vector(3));
   }
 
   output.endTag();
@@ -1239,6 +1252,13 @@ LadrunoAEMInterface3D::getResponse(int responseID, Information& eleInformation)
     Vector v(1);
     const double dt = this->getExplicitCriticalTimeStep();
     v(0) = (dt > 0.0) ? dt : 0.0;
+    return eleInformation.setVector(v);
+  }
+  if (responseID == 7) {
+    Vector v(3);
+    v(0) = iface_.sigma2[0];
+    v(1) = iface_.sigma2[1];
+    v(2) = iface_.sigma2[2];
     return eleInformation.setVector(v);
   }
   return this->Element::getResponse(responseID, eleInformation);

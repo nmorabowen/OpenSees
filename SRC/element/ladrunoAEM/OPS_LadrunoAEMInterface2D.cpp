@@ -29,13 +29,14 @@
 //   element LadrunoAEMInterface2D tag iNode jNode p0x p0y p1x p1y thickness nSprings
 //       [-E E] [-G G]
 //       [-concrete ft fc epsC0 epsCu tau0 mu resShear epsSep tSoftEps]
-//       [-gf Gf] [-gfII GfII] [-wSep wSep] [-minStiff factor]
+//       [-gf Gf] [-gfII GfII] [-principal Vi Vj] [-wSep wSep] [-minStiff factor]
 //       [-shearLocking] [-gridShear] [-noCorot] [-noKg] [-keepRebarOnSep]
 //       [-rebar rx ry area ax ay Es Gs fy fu hardening epsU wShear soften] ...
 
 #include "LadrunoAEMInterface2D.h"
 
 #include <Domain.h>
+#include <LadrunoThreads.h>
 #include <Node.h>
 #include <OPS_Globals.h>
 #include <elementAPI.h>
@@ -60,7 +61,7 @@ void* OPS_LadrunoAEMInterface2D(void)
            << "Want: element LadrunoAEMInterface2D tag iNode jNode "
            << "p0x p0y p1x p1y thickness nSprings "
            << "[-E E] [-G G] [-concrete ft fc epsC0 epsCu tau0 mu resShear epsSep tSoftEps] "
-           << "[-gf Gf] [-gfII GfII] [-wSep wSep] [-minStiff factor] "
+           << "[-gf Gf] [-gfII GfII] [-principal Vi Vj] [-wSep wSep] [-minStiff factor] "
            << "[-shearLocking] [-gridShear] [-noCorot] [-noKg] [-keepRebarOnSep] "
            << "[-rebar rx ry area ax ay Es Gs fy fu hardening epsU wShear soften]\n";
     return nullptr;
@@ -114,6 +115,9 @@ void* OPS_LadrunoAEMInterface2D(void)
   bool hasConcrete = false;
   bool hasGf = false;
   bool hasGfII = false;
+  bool hasPrincipal = false;
+  double volI = 0.0;
+  double volJ = 0.0;
   bool shearLocking = false;
   bool gridShear = false;
   bool corotational = true;
@@ -186,6 +190,20 @@ void* OPS_LadrunoAEMInterface2D(void)
         return nullptr;
       }
       hasGfII = true;
+    } else if (std::strcmp(opt, "-principal") == 0) {
+      double vdata[2];
+      num = 2;
+      if (OPS_GetNumRemainingInputArgs() < 2 || OPS_GetDoubleInput(&num, vdata) < 0 ||
+          !std::isfinite(vdata[0]) || !std::isfinite(vdata[1]) ||
+          !(vdata[0] > 0.0) || !(vdata[1] > 0.0)) {
+        opserr << "WARNING LadrunoAEMInterface2D " << tag
+               << ": -principal requires two finite positive block volumes Vi Vj (m^3)\n";
+        return nullptr;
+      }
+      hasPrincipal = true;
+      mat.principal = true;
+      volI = vdata[0];
+      volJ = vdata[1];
     } else if (std::strcmp(opt, "-wSep") == 0) {
       num = 1;
       if (OPS_GetNumRemainingInputArgs() < 1 || OPS_GetDoubleInput(&num, &mat.w_sep) < 0 ||
@@ -277,6 +295,35 @@ void* OPS_LadrunoAEMInterface2D(void)
            << ": -gfII requires both -concrete and -gf\n";
     return nullptr;
   }
+  if (hasPrincipal) {
+    if (ladruno_parallelBuild()) {
+      opserr << "WARNING LadrunoAEMInterface2D " << tag
+             << ": -principal is refused in OpenSeesSP / OpenSeesMP: a block on a partition "
+                "boundary would miss faces\n";
+      return nullptr;
+    }
+    if (!hasConcrete || !hasGf) {
+      opserr << "WARNING LadrunoAEMInterface2D " << tag
+             << ": -principal requires both -concrete and -gf\n";
+      return nullptr;
+    }
+    if (!(mat.tau0 > 0.0)) {
+      opserr << "WARNING LadrunoAEMInterface2D " << tag
+             << ": -principal requires tau0 > 0 (got tau0=" << mat.tau0 << ")\n";
+      return nullptr;
+    }
+    if (!(mat.G > 0.0)) {
+      opserr << "WARNING LadrunoAEMInterface2D " << tag
+             << ": -principal requires G > 0 (got G=" << mat.G << ")\n";
+      return nullptr;
+    }
+    if (mat.tau0 < mat.mu * mat.ft) {
+      opserr << "WARNING LadrunoAEMInterface2D " << tag
+             << ": -principal requires tau0 >= mu * ft (got tau0=" << mat.tau0
+             << " < mu*ft=" << (mat.mu * mat.ft) << ")\n";
+      return nullptr;
+    }
+  }
   if (hasConcrete && hasGf && !(mat.ft > 0.0)) {
     opserr << "WARNING LadrunoAEMInterface2D " << tag
            << ": -gf requires ft > 0 (got ft=" << mat.ft << ")\n";
@@ -330,7 +377,7 @@ void* OPS_LadrunoAEMInterface2D(void)
                 std::string guardReason;
                 if (!LadrunoAEM::checkP4aSnapBackGuard(
                         L, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax, &guardReason,
-                        shearLocking, cf)) {
+                        shearLocking, cf, mat.principal, mat.mu)) {
                   opserr << "WARNING LadrunoAEMInterface2D " << tag
                          << ": " << guardReason.c_str() << "\n";
                   return nullptr;
@@ -370,7 +417,9 @@ void* OPS_LadrunoAEMInterface2D(void)
       includeKg,
       cutRebarOnMatrixSep,
       rebars,
-      gridShear);
+      gridShear,
+      volI,
+      volJ);
   if (ele == nullptr) {
     opserr << "WARNING LadrunoAEMInterface2D " << tag
            << ": out of memory creating element\n";

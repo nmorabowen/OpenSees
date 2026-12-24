@@ -85,7 +85,9 @@ class LadrunoAEMInterface3D : public Element
       bool symmetrizeK,
       bool cutRebarOnMatrixSep = true,
       const std::vector<RebarInput3D>& rebars = std::vector<RebarInput3D>(),
-      bool gridShear = false);
+      bool gridShear = false,
+      double volI = 0.0,
+      double volJ = 0.0);
   LadrunoAEMInterface3D();
   ~LadrunoAEMInterface3D();
 
