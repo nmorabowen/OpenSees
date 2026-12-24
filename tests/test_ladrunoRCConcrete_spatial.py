@@ -6,7 +6,8 @@ crack gate, and the condensed initial tangent. Zone-A, the material as integrate
   shear sits in gamma_xy AND gamma_xz (the BeamFiber view, a later WP of program #1131). The fixed-crack
   interlock is x-y only and is refused with it.
 * ``-crackGate damage`` (the spatial default): the cracked-nu latch and the TS floor open only
-  once tensile damage has started. With the strain gate (eps1 >= ft/E, the membrane default)
+  once tensile damage has started. With the strain gate (eps1 >= ft/E; the membrane default without
+  -tensStiff, WP-316)
   Poisson expansion opens them in plain compression -- the WP-241 probe: a plane-stress point
   in uniaxial compression latched at ~0.42 fc and the step diverged.
 * ``getInitialTangent`` of the condensed views (PlaneStress, PlateFiber) is the sigma_33 = 0
@@ -79,7 +80,7 @@ def test_spatial_reduces_to_membrane_on_an_xy_path():
     shear): the spatial plane must give the membrane answer (strain gate on both)."""
     def disp(x, y, z):
         return (-2.0e-3 * x + 1.0e-3 * y, 3.0e-3 * y, 0.0)
-    m, lm = _cube(_MCFT, disp)
+    m, lm = _cube(_MCFT + ["-crackGate", "strain"], disp)
     s, ls = _cube(_MCFT + ["-addonPlane", "spatial", "-crackGate", "strain"], disp)
     for a, b in zip(m, s):
         assert b == pytest.approx(a, rel=1e-10, abs=1e-9)
@@ -137,12 +138,12 @@ def _plane_stress_compression(flags, eyy_end=-1.8e-3, nsteps=60):
 
 @pytest.mark.t1
 def test_damage_gate_keeps_plane_stress_compression_uncracked():
-    """The WP-241 probe as a regression. Strain gate (default): Poisson expansion reaches
+    """The WP-241 probe as a regression. Strain gate (explicit since WP-316): Poisson expansion reaches
     eps_cr = ft/E at |eyy| = eps_cr/nu = 5e-4 and the cracked-nu latch fires in plain
     compression (no crack). Damage gate: the Lubliner tensile measure is zero without a
     tensile principal stress, so nothing latches and the run reaches ~0.9 fc' with the
     elastic-Poisson response."""
-    n_s, lat_s, _ = _plane_stress_compression(_MCFT)
+    n_s, lat_s, _ = _plane_stress_compression(_MCFT + ["-crackGate", "strain"])
     assert (n_s < 60) or (max(lat_s) == 1.0), "strain gate no longer reproduces the probe defect"
     n_d, lat_d, syy_d = _plane_stress_compression(_MCFT + ["-crackGate", "damage"])
     assert n_d == 60
@@ -247,4 +248,4 @@ def test_parser_accepts(cls):
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 3)
     _rc(1, "-addonPlane", "spatial", "-crackGate", "damage", "-beta", "-tensStiff", "vc", cls=cls)
-    _rc(2, "-addonPlane", "membrane", "-crackGate", "damage", "-interlock", cls=cls)
+    _rc(2, "-addonPlane", "membrane", "-crackGate", "damage", "-interlock", "-crackSpacing", 200.0, cls=cls)

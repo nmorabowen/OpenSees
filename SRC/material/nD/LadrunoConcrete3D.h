@@ -180,7 +180,7 @@ class LadrunoConcrete3D : public NDMaterial {
   double gcEfc[8], gcG[8];     // Ladruno::Concrete3D::GC_TABLE_N = 8
   bool   gcTabReady;
   double gcLch, gcEpsFc;       // cache of the last inversion (lch -> eps_fc)
-  bool   gcWarned;
+  double lchChecked;           // WP-315: the last lch checkCrackBand saw
 
   // ---- dimensional view (element-facing ordering; the kernel is always 3D) ----
   int    dim;                  // DIM_*
@@ -218,7 +218,7 @@ class LadrunoConcrete3D : public NDMaterial {
   double wt_t, wc_t, dwt_t, dwc_t, depl_t[6], dtn_t;   // trial IMPL-EX bookkeeping
   double Dtan6[6][6];          // trial damaged tangent (kernel TENSOR convention)
   double omegaT, omegaC;       // trial damage variables (for recorders)
-  int    lastStatus;           // 0 converged, 2 no-converge (honest off-surface flag) of the LAST integrate()
+  int    lastStatus;           // of the LAST integrate(): 0 converged, 2 no-converge, 3 -implexControl, 4 out of range (WP-315)
   bool   trialRefused;         // the last setTrialStrain returned LADRUNO_MATERIAL_REFUSED (rule B); commitState refuses it
 
   // ---- Ladruno WP-260c2: lazy tangent ----
@@ -237,7 +237,7 @@ class LadrunoConcrete3D : public NDMaterial {
   // Under -implex (without -implexControl, and not in the confined view) a trial reports the explicit stress and secant
   // only (no return map) and records the strain and dt it used; commitState runs the implicit companion there once and
   // commits its result, or, when the companion fails, the explicit commit (never a refusal: ADR-288 D2). -implexControl
-  // keeps the companion in every trial and refuses the trial when the IMPL-EX error exceeds tol while dt >= tmin dt0.
+  // keeps the companion in every trial and refuses the trial when the IMPL-EX error exceeds tol while |dt| >= tmin |dt0|.
   bool   implexControl;        // -implexControl: the trial-time companion + the error rule (ADR-288 D4)
   double implexTol, implexTmin;
   int    implexTestFallback;   // test hook: every k-th deferred commit falls back (0 = off; not serialized)
@@ -254,14 +254,18 @@ class LadrunoConcrete3D : public NDMaterial {
   void   fillParams(Ladruno::Concrete3D::Params& p, double lch, double epsFc) const;
   void   fillCommitted(Ladruno::Concrete3D::State& in) const;
   void   absorbKernelOut(const Ladruno::Concrete3D::State& out);   // trial (_t) state <- the kernel's out
+  bool   predictorInRange(void) const;   // WP-315: the trial's elastic predictor is a number below TRIAL_RANGE fc
+  int    refuseOutOfRange(void);         // WP-315: refuses the trial, leaving a finite stress and tangent
+  enum { STATUS_OUT_OF_RANGE = 4 };      // lastStatus of that refusal (the kernel uses 0-2, -implexControl 3)
   void   noteReturnStatus(int subInfo);                             // nSub/nFail + the budgeted warning
 
   // helpers
   // One kernel call; returns its status (0 / 2). setTrialStrain returns LADRUNO_MATERIAL_REFUSED when
   // the returned state's call failed or the sigma_22 = 0 loop did not converge (apeGmsh #2617, rule B).
   int  integrate(bool doTangent);
-  double compressiveEpsFc(double lch);   // -epsFc, or the Gc-energy table inversion at this lch
+  double compressiveEpsFc(double lch, bool lchFromElement);   // -epsFc, or the Gc-energy table inversion at this lch
   void   ensureGcTable(void);
+  void   checkCrackBand(const Ladruno::Concrete3D::Params& p, bool lchFromElement);   // WP-315: warns once per tag past lch = E Gf / ft^2
   void setupDim(void);             // fill ncomp/vmap/condense + size the return buffers
   void condenseTangent(void);      // static condensation of the 33 dof (sigma_22 = 0)
 

@@ -35,11 +35,16 @@ mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):
     history x0.1-10 (without the floor 1.1e15 / 1.9e5), exact against FD above the floor;
   * LODE: the hand d(Theta, k3, Theta_sig, k1)/dx equal the dual Lode factors (1.3e-15),
     and the transcription's values are bit-identical to the kernel's;
-  * GSEC: HSsmall dG_sec/deps equals a dual invariant form without the eigen-solver
-    (no-reversal states, 2e-11) or a Richardson central FD (reversal, Masing split and
-    PARTIAL reversal, <= 2.7e-6); the predictor's values are bit-identical to a verbatim
-    copy of the pre-WP-268 predictor, whose hand dG_sec/deps is 82-98 % off after a
-    partial reversal (WP-268 fix; quirk WP-268-hssmall-dgsec-drops-the-reversal-projector);
+  * GSEC: HSsmall G_sec and dG_sec/deps equal a dual form of the WP-323 measure written with the
+    projectors of the strain increment (no eigenvectors, no hand derivative), in every reset class:
+    1e-10 and 1e-9 (measured 1e-15 and 7.7e-12); the legs with a reversal also against a Richardson
+    central FD (1e-5, measured 2.7e-6). Break-the-gate: the same form with the axes held fixed (the
+    rotation term dropped) misses by 78-98 % after a partial reversal. A verbatim copy of the
+    pre-WP-268 predictor, which measures the history by the norm of H, gives the same G_sec, H and
+    gamma_hist_max on the proportional legs (1e-12, measured 8e-16) and another G_sec on the
+    synthetic partial reversal (8 %). The state before the partial-reversal legs is reached in one
+    committed step since WP-323: in two, the second no longer rejoins and the last step reverses
+    nothing;
   * FDC: C_alg vs a Richardson FD of the whole return map on every HSsmall state
     (<= 3.3e-9; the shear+cap state carries the corner FD sens);
   * IMPLEX: the IMPL-EX tangent LadrunoHS ships (implex_predictor_3d_comp) equals the
@@ -64,21 +69,26 @@ mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):
     the twin (> 1e-3, measured >= 1.04); the same states join FDC (<= 1.6e-11).
   * plaxis_ rows (WP-310 G10): `-smallStrainMeasure plaxis` reads gamma_07 as gamma_07 * 2/sqrt3
     (HSParams::gamma07_k(); the transcriptions read it through the accessor too). The HSsmall states
-    and increments again on the rescaled gamma, MC and MN: GSEC virgin (dual) and Masing cross (FD),
+    and increments again on the rescaled gamma, MC and MN: GSEC virgin and Masing cross,
     IMPLEX virgin (with the pre-WP-268 must-miss), FDC shear and Masing cross, under the gates above.
 
-The bit-identity lane compiles tests/ladruno_hs_bitid_dump.cpp (9,552 return-map records
-and 96 direct regime-4 solves, every double printed %a). WP-285 G07 changed the return of
-every trial with p_cut at the floored apex and p_tr <= p_cut, so those 1,232 trials print a
-"g07" placeholder instead of the record (1,172 P lines; on a K path the first one ends the
-path, 60 K lines, since every later committed state inherits the change), leaving 8,320
-records compared in full. Of these, the 6x6 tangent of the 104 HSsmall states with a partial
-history reset is skipped, since WP-268 corrected dG_sec/deps there (the elastic ones do not
-change), WP-285 G15 also skips the 160 gamma_p-virgin isotropic cap states with q_tr = 0,
-whose tangent G15 corrected, and the WP-285 G07 floor the 184 fully detached tension returns
-above the floored apex (tension corner modes 2 and 3), whose tangent carries the 1e-3 C_e floor:
-448 in all, the state columns still compared. Before G07 the dump had 9,792 records with
-128 + 160 + 184 = 472 skipped tangents. The lane also compiles the pre-existing
+The bit-identity lane compiles tests/ladruno_hs_bitid_dump.cpp. Of the plain HS sets it compares
+every record bit for bit (every double printed %a), with the exceptions below. WP-323 changed how
+HSsmall measures the strain history on a turning path, so the HSsmall sets are compared only where
+the two measures are the same number: the single steps from H = 0 and the first step of each
+committed path, 3,808 "S" records, numerically (1e-9 relative; 1e-6 for the tangent of the two
+corner regimes, whose shipped sens is a central difference with h = 1e-8 that turns a last-bit
+change into 1e-7; with -cornerSens dual those agree to 3e-13). The 84 HSsmall paths that go on stop
+there ("K wp323"); their later steps are covered by GSEC, FDC, ORIGIN and
+tests/test_wp323_hssmall_axis_history_cpp.py. The exceptions: WP-285 G07 changed the return of every
+trial with p_cut at the floored apex and p_tr <= p_cut, so those 1,208 trials print a "g07"
+placeholder (on a K path the first one ends the path, since every later committed state inherits the
+change). The 6x6 tangent of 340 records is skipped, the state columns still compared: 160
+gamma_p-virgin isotropic cap states with q_tr = 0, whose tangent WP-285 G15 corrected, and 180 fully
+detached tension returns above the floored apex (tension corner modes 2 and 3), whose tangent
+carries the 1e-3 C_e floor of WP-285 G07. Before WP-323 the HSsmall paths ran to their end: 9,552
+records, 1,232 placeholders and 448 skipped tangents (104 of them partial history resets, WP-268).
+The lane also compiles the pre-existing
 tests/ladruno_hs_kernel_check.cpp twice -- against `git show PRE_SHA:<kernel>` on a first
 -I and against the current header -- and requires byte-identical output. Skipped when the
 pre-WP-268 commit is not in the clone (shallow CI checkouts). The old build defines
@@ -379,17 +389,25 @@ def test_mutants_are_caught(oracle):
 
 
 def test_hssmall_dgsec(oracle):
-    partial = 0
+    partial = prop = 0
     for line in oracle[1]["GSEC"]:
         kv = _kv(line)
-        assert kv["bitid"] == "1", line   # G_sec, H_new, virgin, gamma_hist_max unchanged
-        tol = 1e-9 if kv["ref"] == "dual" else 1e-5
-        assert float(kv["err"]) <= tol, line
+        assert float(kv["value"]) <= 1e-10, line          # G_sec against the dual form (WP-323)
+        assert float(kv["err"]) <= 1e-9, line             # dG_sec/deps against the dual form
+        assert float(kv["err_fd"]) <= 1e-5, line          # against the FD (-1: not run on this leg)
+        if kv["prop"] == "1":
+            # proportional path: the pre-WP-323 rule (the norm of H) gives the same G_sec, H,
+            # virgin flag and gamma_hist_max
+            prop += 1
+            assert float(kv["old_dev"]) <= 1e-12, line
         if line.split()[1].startswith("partial_"):
-            # break-the-gate: the pre-WP-268 hand dG_sec/deps held H0 fixed (82-98 % off)
+            # break-the-gate: the derivative without the rotation of the increment's axes
             partial += 1
-            assert float(kv["err_pre_wp268"]) > 0.1, line
-    assert partial >= 4
+            assert kv["kept"] in ("1", "2"), line
+            assert float(kv["err_fixed_axes"]) > 0.1, line
+        if line.split()[1].startswith("partial_synthetic"):
+            assert float(kv["old_dG"]) > 1e-3, line       # and the old rule gives another G_sec
+    assert partial >= 4 and prop >= 10
 
 
 def test_hssmall_strain_origin(oracle):
@@ -448,8 +466,7 @@ def test_g10_plaxis_measure_rows(oracle):
     assert len(g) == 4 and len(i) == 2 and len(f) == 4, (g, i, f)
     for line in g:
         kv = _kv(line)
-        assert kv["bitid"] == "1", line
-        assert float(kv["err"]) <= (1e-9 if kv["ref"] == "dual" else 1e-5), line
+        assert float(kv["value"]) <= 1e-10 and float(kv["err"]) <= 1e-9 and float(kv["err_fd"]) <= 1e-5, line
     for line in i:
         kv = _kv(line)
         assert kv["bitid"] == "1" and kv["small"] == "1", line
@@ -649,6 +666,34 @@ def _pre_header(td):
     return d
 
 
+_S_GROUPS = {"sig": range(0, 6), "gamma_p": (6,), "p_p": (7,), "e": (8,), "gamma_hist_max": (9,), "H": range(10, 19)}
+
+
+def _compare_dumps(old, new):
+    """The bitid dump: "S" records (HSsmall, proportional; WP-323) to 1e-9 of the largest entry of each group, every
+    other line as text. The tangent of the corner regimes 4 and 5 carries a central difference (h = 1e-8): the bar
+    of that difference, TOL_FD_OFFBAND. Returns the number of S records."""
+    a, b = old.splitlines(), new.splitlines()
+    assert len(a) == len(b)
+    count = 0
+    for x, y in zip(a, b):
+        if not x.startswith("S "):
+            assert x == y, "double path of LadrunoHSKernel.h changed bits"
+            continue
+        count += 1
+        p, q = x.split(), y.split()
+        assert p[:2] == q[:2] and len(p) == len(q) and p[21] == q[21], (x, y)   # regime and virgin flag
+        u, v = [float(s) for s in p[2:]], [float(s) for s in q[2:]]
+        groups = dict(_S_GROUPS)
+        if len(u) > 20:
+            groups["C"] = range(20, len(u))
+        for name, idx in groups.items():
+            scale = max(max(abs(u[i]), abs(v[i])) for i in idx)
+            tol = TOL_FD_OFFBAND if name == "C" and p[1] in ("4", "5") else 1e-9
+            assert max(abs(u[i] - v[i]) for i in idx) <= tol * scale, (name, x, y)
+    return count
+
+
 @pytest.mark.parametrize("src", ["ladruno_hs_bitid_dump.cpp", "ladruno_hs_kernel_check.cpp"])
 def test_double_path_bit_identical_to_pre_wp268(src):
     with tempfile.TemporaryDirectory() as td:
@@ -662,19 +707,19 @@ def test_double_path_bit_identical_to_pre_wp268(src):
         new = _build_run(path, [_SRC_ND], td, "new")
     assert old.returncode == 0 and new.returncode == 0
     assert len(new.stdout) > 0
-    assert new.stdout == old.stdout, "double path of LadrunoHSKernel.h changed bits"
-    if src == "ladruno_hs_bitid_dump.cpp":
-        # accounting, not a gap gate: what the lane does not compare. Whole records: the 1232
-        # floored-apex tension trials (WP-285 G07: 1172 "P g07" and 60 "K g07" markers, a committed
-        # path stopping at its first), whose return G07 changed on purpose. Tangents of the records
-        # still compared: 104 HSsmall partial resets (WP-268) + 160 gamma_p-virgin isotropic cap
-        # states with q_tr = 0 (WP-285 G15) + 184 fully detached tension returns above the floored
-        # apex (WP-285 G07 floor: tension corner modes 2/3, the solver's own mode selection) = 448.
-        # Declared before the G07 run from the predicates (the kernel's own trial arithmetic; input
-        # plus the regime of case-(b) records, which G07 does not change) on the floored pre-G07
-        # header and the pre-WP-268 header, which print the same line. A predicate that skipped more
-        # would hide a moved record or tangent; one that skipped fewer fails the stdout match.
-        # WP-285 part 3 (mode 0 at q_lim == 0 floored too): declared unchanged before the run, since
-        # above the floored apex q_lim > 0 (measured: 0 of the 435 dumped tension records meet it).
-        assert "tangents_skipped=448 g07_skipped=1232 floor_detached=184" in new.stdout, \
+    if src != "ladruno_hs_bitid_dump.cpp":
+        assert new.stdout == old.stdout, "double path of LadrunoHSKernel.h changed bits"
+    else:
+        assert _compare_dumps(old.stdout, new.stdout) == 3808
+        # accounting, not a gap gate: what the lane does not compare. Whole records: the 1208
+        # floored-apex tension trials (WP-285 G07: "P g07" and "K g07" markers, a committed path
+        # stopping at its first), whose return G07 changed on purpose, and the steps after the first
+        # of 84 HSsmall paths ("K wp323"), whose history measure WP-323 changed. Tangents of the
+        # records still compared: 160 gamma_p-virgin isotropic cap states with q_tr = 0 (WP-285 G15)
+        # + 180 fully detached tension returns above the floored apex (WP-285 G07 floor: tension
+        # corner modes 2/3, the solver's own mode selection) = 340.
+        # Computed from the predicates on the pre-WP-268 header and on the header before WP-323,
+        # which print the same line, before the WP-323 header was run. A predicate that skipped more
+        # would hide a moved record or tangent; one that skipped fewer fails the comparison.
+        assert "tangents_skipped=340 g07_skipped=1208 floor_detached=180 wp323_numeric=3808 wp323_stopped=84" in new.stdout, \
             new.stdout.splitlines()[-1]

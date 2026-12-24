@@ -109,12 +109,15 @@ enum OcrPath : int {
   OCR_PATH_AUTO_ISO = 2   // isotropic -sig0/-sig03 start: max(OCR p_eq, p_eq + POP); k0nc at the flip
 };
 
-// Ladruno WP-310 (G10): the strain measure gamma_07 is given in (`-smallStrainMeasure norm|plaxis`). The
-// kernel's history norm is gamma = sqrt(2 e:e) (e the deviatoric strain since the last reversal); PLAXIS
-// HSsmall's is gamma_s = 3/2 eps_q = sqrt(3/2 e:e) (eps_a - eps_lat in a triaxial test). Both are
-// multiples of sqrt(e:e), so gamma = (2/sqrt3) gamma_s on every strain path and a PLAXIS gamma_07 is the
-// kernel's gamma_07 * 2/sqrt3 (HSParams::gamma07_k). Only gamma_07 is rescaled: G0, the cut-off and the
-// Masing doubling are the kernel's.
+// Ladruno WP-310 (G10): the strain measure gamma_07 is given in (`-smallStrainMeasure norm|plaxis`). On a
+// proportional path the kernel's shear strain is gamma = sqrt(2 e:e) (e the deviatoric strain since the last
+// reversal) and PLAXIS HSsmall's is gamma_s = 3/2 eps_q = sqrt(3/2 e:e) (eps_a - eps_lat in a triaxial test).
+// Since WP-323 the kernel projects the strain history on the axes of the strain increment, as Benz's listing does
+// (2007, App. A): 2 against sqrt(3) times the same root (hssmall_axis_gamma). So gamma = (2/sqrt3) gamma_s on
+// turning paths too, if PLAXIS follows that listing; whether it keeps the off-diagonal terms of its Eq. 7-4 is not
+// published. A PLAXIS gamma_07 is the kernel's gamma_07 * 2/sqrt3 (HSParams::gamma07_k). Before WP-323 the kernel
+// took the norm of the whole history and the factor held on proportional paths only. Only gamma_07 is rescaled:
+// G0, the cut-off and the Masing doubling are the kernel's.
 enum SmallStrainMeasure : int {
   SS_MEASURE_NORM   = 0,  // gamma_07 in the kernel's gamma = sqrt(2 e:e) (default; the pre-G10 arithmetic)
   SS_MEASURE_PLAXIS = 1   // gamma_07 in PLAXIS's gamma_s = sqrt(3/2 e:e); every read is gamma_07 * 2/sqrt3
@@ -1163,22 +1166,22 @@ inline void initialize_state_with_history(
 // ---------------------------------------------------------------------------
 template <class T>
 inline void phi_hssmall_integral(
-    double G0, double Gur, double c_h, const typename hs_nd<T>::type& gam,
+    double G0, double Gur, const typename hs_nd<T>::type& c_h, const typename hs_nd<T>::type& gam,
     T& phi_val, T& gt_val) {
   if (G0 <= Gur || c_h <= 0.0) {
     phi_val = Gur * gam;
     gt_val  = T(Gur);
     return;
   }
-  double gam_cut = (std::sqrt(G0 / Gur) - 1.0) / c_h;
+  T gam_cut = (std::sqrt(G0 / Gur) - 1.0) / c_h;
   if (gam <= gam_cut) {
     T op    = 1.0 + c_h * gam;
     phi_val = G0 * gam / op;
     gt_val  = G0 / (op * op);
   } else {
-    double op_c = 1.0 + c_h * gam_cut;
-    phi_val     = G0 * gam_cut / op_c + Gur * (gam - gam_cut);
-    gt_val      = T(Gur);
+    T op_c  = 1.0 + c_h * gam_cut;
+    phi_val = G0 * gam_cut / op_c + Gur * (gam - gam_cut);
+    gt_val  = T(Gur);
   }
 }
 
@@ -1188,12 +1191,12 @@ inline void phi_hssmall_integral(
 // double path. Its double instantiation is the predictor's value formula; hssmall_dgsec_deps
 // differentiates it (WP-268).
 template <class T>
-inline T hssmall_gsec_T(const HSParams& p, double G0, double Gur, bool split, bool virgin_new,
+inline T hssmall_gsec_T(const HSParams& p, double G0, double Gur, bool split, const T& m_fac,
                         double gamma_hist_max, const T& gam0, const T& gam1, const T& gam_dev_new) {
   T dgam = gam1 - gam0;
   if (split) {
-    double c_h_m = 0.385 / (2.0 * std::max(1.0e-12, p.gamma07_k()));
-    double c_h_v = 0.385 / std::max(1.0e-12, p.gamma07_k());
+    T c_h_m = 0.385 / (m_fac * std::max(1.0e-12, p.gamma07_k()));
+    T c_h_v = T(0.385 / std::max(1.0e-12, p.gamma07_k()));
     T gam_v0 = hs_max(gamma_hist_max, gam_dev_new - dgam);
     T dgam_v = hs_max(0.0, gam_dev_new - gam_v0);
     T dgam_m = hs_max(0.0, dgam - dgam_v);
@@ -1206,129 +1209,111 @@ inline T hssmall_gsec_T(const HSParams& p, double G0, double Gur, bool split, bo
     T dphi = (phi_m1 - phi_m0) + (phi_v1 - phi_v0);
     return hs_max(Gur, hs_min(G0, dphi / dgam));
   }
-  double m_fac = virgin_new ? 1.0 : 2.0;
-  double c_h   = 0.385 / (m_fac * std::max(1.0e-12, p.gamma07_k()));
+  T c_h = 0.385 / (m_fac * std::max(1.0e-12, p.gamma07_k()));
   T phi1 = T(0.0), gt1 = T(0.0), phi0 = T(0.0), gt0 = T(0.0);
   phi_hssmall_integral<T>(G0, Gur, c_h, gam1, phi1, gt1);
   phi_hssmall_integral<T>(G0, Gur, c_h, gam0, phi0, gt0);
   return hs_max(Gur, hs_min(G0, (phi1 - phi0) / dgam));
 }
 
-// Exact dG_sec/deps of hssmall_predictor (WP-268), by one Dual<6> pass over the six
-// strains (the rejoin norm gdev = |E - e_dev_ref|, from the last small-strain reset, WP-285
-// G08). The predictor resets the history along every eigen-direction of the strain
-// increment that reverses (w_a = 0), so H0 = P_S H_hist P_S and H1 = H0 + de_dev, with
-// P_S the projector onto the NON-reversed eigen-directions. P_S depends on eps through
-// the eigenvectors of de_dev. Before WP-268 the hand-coded dGe_deps held H0 fixed, which
-// is exact only when no direction or every direction reverses (P_S = I or 0): after a
-// PARTIAL reversal it was wrong (measured: dG_sec/deps off by ~40x, C_alg by 6-13 %
-// at a Gauss point; quirk WP-268-hssmall-dgsec-drops-the-reversal-projector).
-// The eigen-solve stays in double; the projector's derivative is the spectral chain
-// rule dP_S = sum_{a in S, b not in S} (P_a dA P_b + P_b dA P_a) / (l_a - l_b), never a
-// dual through the Jacobi rotations (rule 6). Only cross-cluster pairs enter, so
-// repeated eigenvalues inside S or inside its complement are harmless; a cross pair
-// with l_a == l_b is where the reset itself is discontinuous, and its term is dropped.
-// Conditioning floor of the reset-projector derivative (WP-268 review M2). A cross pair
-// (a kept, b reset) with eigen-gap g = l_a - l_b rotates P_S by ~ dA / g, so it adds
-// ~ |H_hist| / g to dgam/deps: the true LOCAL derivative, but of a map that jumps when the
-// pair's reset flags swap, i.e. when the increment turns by ~ g / |de_dev|. Its share of
-// the tangent therefore scales as |H_hist| / g, and the linearisation is valid only within
-// a strain radius ~ g. The floor is relative to s = max(l_max, |H_hist|_F): below
-// g = kResetGapFloor * s the pair's term is dropped (the pre-WP-268 hand form for that
-// pair, the best a jump-straddling tangent can be). Measured (tests/ladruno_hs_dual_check.cpp,
-// DEGEN lines; increment eigenvalues (2a, -a + d, -a - d), non-coaxial history x 0.1-10,
-// a = 1e-4 and 1e-5): with the floor max|C| stays <= ~2.6 C_e; without it max|C| / C_e
-// grows like 1 + 0.013 |H| / g (1.1e15 / 1.9e5 at d/a = 3e-12). At 1e-2 the predicted
-// change of G over a strain step of 5e-4 |de_dev| is within 3 % of the true one; at 1e-4
-// it is 3.4x too large. The measured partial reversals have g / s >= 0.4 and keep the
-// exact derivative (FD-checked above the floor).
+// The history shear strain of the small-strain overlay (WP-323): the DIAGONAL of a history tensor in the axes
+// n_a of the deviatoric strain increment (eigenvalues v_a),
+//     gamma = 2 sqrt( sum_a (A_aa v_a)^2 / sum_a v_a^2 ),    A_aa = n_a . A n_a,
+// Benz (2007) App. A l.134-141 with the kernel's factor 2 in place of sqrt 3 (gamma07_k carries the 2/sqrt 3).
+// On a proportional path A = lam e it is |lam| sqrt(2 e:e), because sum v^4 = (sum v^2)^2 / 2 for a traceless v.
+// The blend term: an increment with (almost) no deviatoric part has no axes. With w = kIsoBlend |deps_v| the
+// measure tends to sqrt(2 A:A), the pre-WP-323 value, for |de_dev| << w; it is inert on proportional paths.
+static constexpr double kIsoBlend = 1.0e-4;
+// Below this |de_dev|^2 + w^2 the increment has no direction (|de| < 1e-20, the round-off of a strain of 1e-4).
+static constexpr double kNoAxes2 = 1.0e-40;
+// Conditioning floor of the axes' derivative: a pair of axes closer than this fraction of the largest |v| keeps its
+// value but adds no rotation term (at equal eigenvalues the axes, and the reset itself, are not differentiable).
 static constexpr double kResetGapFloor = 1.0e-2;
 
-inline void hssmall_dgsec_deps(
-    const HSParams& p, const HSState& st_n, const double eps_new[6],
-    const double vals[3], const double vecs[3][3], const double w[3],
-    double G0, double Gur, bool split, bool virgin_new, double dGe_deps[6]) {
-  typedef ladruno_dual::Dual<6> D6;
-  D6 e[6];
-  for (int j = 0; j < 6; ++j) e[j] = D6::variable(eps_new[j], j);
-  D6 ev = e[0] + e[1] + e[2];
-  D6 E[3][3];
-  E[0][0] = e[0] - ev / 3.0; E[1][1] = e[1] - ev / 3.0; E[2][2] = e[2] - ev / 3.0;
-  E[0][1] = E[1][0] = 0.5 * e[3];
-  E[1][2] = E[2][1] = 0.5 * e[4];
-  E[0][2] = E[2][0] = 0.5 * e[5];
-  D6 dE[3][3];
-  for (int i = 0; i < 3; ++i)
-    for (int j = 0; j < 3; ++j) dE[i][j] = E[i][j] - st_n.e_dev[i][j];
-
-  double P[3][3][3];
-  for (int a = 0; a < 3; ++a)
-    for (int i = 0; i < 3; ++i)
-      for (int j = 0; j < 3; ++j) P[a][i][j] = vecs[i][a] * vecs[j][a];
-  double lmax = std::max(std::fabs(vals[0]), std::max(std::fabs(vals[1]), std::fabs(vals[2])));
-  double hnorm = 0.0;
-  for (int i = 0; i < 3; ++i)
-    for (int j = 0; j < 3; ++j) hnorm += st_n.H_hist[i][j] * st_n.H_hist[i][j];
-  const double gap_scale = std::max(lmax, std::sqrt(hnorm));
-  D6 PS[3][3];
-  for (int i = 0; i < 3; ++i)
-    for (int j = 0; j < 3; ++j) {
-      double v = 0.0;
-      for (int a = 0; a < 3; ++a) if (w[a] > 0.0) v += P[a][i][j];
-      PS[i][j] = D6(v);
-    }
+inline double hssmall_axis_gamma(const double A[3][3], const double v[3], double w2, double n2) {
+  double s = 0.0, f = 0.0;
   for (int a = 0; a < 3; ++a) {
-    if (!(w[a] > 0.0)) continue;
-    for (int b = 0; b < 3; ++b) {
-      if (w[b] > 0.0) continue;
-      double gap = vals[a] - vals[b];
-      // conditioning floor (WP-268 review M2): below it, drop this pair's term (the
-      // hand form for that pair); see kResetGapFloor
-      if (!(std::fabs(gap) > kResetGapFloor * gap_scale)) continue;
-      for (int k = 0; k < 6; ++k) {
-        double dA[3][3];
-        for (int i = 0; i < 3; ++i)
-          for (int j = 0; j < 3; ++j) dA[i][j] = dE[i][j].d[k];
-        double PaA[3][3], PbA[3][3];
-        for (int i = 0; i < 3; ++i)
-          for (int j = 0; j < 3; ++j) {
-            double s1 = 0.0, s2 = 0.0;
-            for (int m = 0; m < 3; ++m) { s1 += P[a][i][m] * dA[m][j]; s2 += P[b][i][m] * dA[m][j]; }
-            PaA[i][j] = s1;
-            PbA[i][j] = s2;
-          }
-        for (int i = 0; i < 3; ++i)
-          for (int j = 0; j < 3; ++j) {
-            double s = 0.0;
-            for (int m = 0; m < 3; ++m) s += PaA[i][m] * P[b][m][j] + PbA[i][m] * P[a][m][j];
-            PS[i][j].d[k] += s / gap;
-          }
-      }
-    }
+    s += (A[a][a] * v[a]) * (A[a][a] * v[a]);
+    for (int b = 0; b < 3; ++b) f += A[a][b] * A[a][b];
   }
-  D6 H0[3][3], H1[3][3];
-  for (int i = 0; i < 3; ++i)
-    for (int j = 0; j < 3; ++j) {
-      D6 s = D6(0.0);
-      for (int m = 0; m < 3; ++m)
-        for (int n = 0; n < 3; ++n) s += PS[i][m] * st_n.H_hist[m][n] * PS[n][j];
-      H0[i][j] = s;
-      H1[i][j] = s + dE[i][j];
+  return 2.0 * std::sqrt((s + 0.5 * w2 * f) / n2);
+}
+
+// Exact dG_sec/deps of hssmall_predictor. gam0, gam1 and gam_dev are functions of the increment's eigenvalues v_a
+// and axes n_a: with M_ab = n_a . d(de_dev) n_b (first-order perturbation of a symmetric tensor),
+//   dv_a = M_aa,   dn_a = sum_b n_b M_ab / (v_a - v_b),   dA_aa = 2 sum_b A_ab M_ab / (v_a - v_b)  (A fixed),
+// and e_rel moves with the strain itself: + M_aa on its diagonal. A reset direction has h_a = 0 identically.
+// H_hat, E_hat: H_hist and e_rel in the increment's axes (not yet reset). G_sec from hssmall_gsec_T<Dual<6>>.
+inline void hssmall_dgsec_deps(
+    const HSParams& p, const HSState& st_n, const double vals[3], const double vecs[3][3], const double w[3],
+    const double H_hat[3][3], const double E_hat[3][3], double deps_v, double gam0, double gam1, double gam_dev,
+    double w2, double n2, double G0, double Gur, bool split, double m_fac, bool m_blend, double dGe_deps[6]) {
+  typedef ladruno_dual::Dual<6> D6;
+  static constexpr int IV[6] = {0, 1, 2, 0, 1, 0}, JV[6] = {0, 1, 2, 1, 2, 2};
+  const double vmax = std::max(std::fabs(vals[0]), std::max(std::fabs(vals[1]), std::fabs(vals[2])));
+  D6 g0(gam0), g1(gam1), gd(gam_dev), mf(m_fac);
+  double fH0 = 0.0, fH1 = 0.0, fE = 0.0;   // |H0|^2, |H1|^2, |e_rel|^2 (blend term)
+  for (int a = 0; a < 3; ++a)
+    for (int b = 0; b < 3; ++b) {
+      const double h0 = (w[a] > 0.0 && w[b] > 0.0) ? H_hat[a][b] : 0.0;
+      const double h1 = h0 + ((a == b) ? vals[a] : 0.0);
+      fH0 += h0 * h0; fH1 += h1 * h1; fE += E_hat[a][b] * E_hat[a][b];
     }
-  D6 s0 = D6(0.0), s1 = D6(0.0), sd = D6(0.0);
-  for (int i = 0; i < 3; ++i)
-    for (int j = 0; j < 3; ++j) {
-      s0 += H0[i][j] * H0[i][j];
-      s1 += H1[i][j] * H1[i][j];
-      const D6 er = E[i][j] - st_n.e_dev_ref[i][j];   // WP-285 (G08): since the last reset
-      sd += er * er;
+  for (int k = 0; k < 6; ++k) {
+    double M[3][3];
+    for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b)
+        M[a][b] = (k < 3) ? vecs[k][a] * vecs[k][b] - ((a == b) ? 1.0 / 3.0 : 0.0)
+                          : 0.5 * (vecs[IV[k]][a] * vecs[JV[k]][b] + vecs[JV[k]][a] * vecs[IV[k]][b]);
+    double rR = 0.0, rS = 0.0, drR = 0.0, drS = 0.0;   // r = R / S of the first partial reversal
+    double dn = 0.0, ds0 = 0.0, ds1 = 0.0, dsd = 0.0, dfH0 = 0.0, dfH1 = 0.0, dfE = 0.0;
+    for (int a = 0; a < 3; ++a) {
+      double rh = 0.0, re = 0.0;            // rotation parts of dH_aa and dE_aa
+      for (int b = 0; b < 3; ++b) {
+        if (b == a) continue;
+        const double gap = vals[a] - vals[b];
+        if (!(std::fabs(gap) > kResetGapFloor * vmax)) continue;
+        rh += 2.0 * H_hat[a][b] * M[a][b] / gap;
+        re += 2.0 * E_hat[a][b] * M[a][b] / gap;
+        // |P_S H P_S|^2 changes only through a kept / reset pair
+        if (w[a] > 0.0 && !(w[b] > 0.0)) {
+          double t = 0.0;
+          for (int c = 0; c < 3; ++c) if (w[c] > 0.0) t += H_hat[c][a] * H_hat[c][b];
+          dfH0 += 4.0 * t * M[a][b] / gap;
+        }
+      }
+      const double h0 = (w[a] > 0.0) ? H_hat[a][a] : 0.0, dh0 = (w[a] > 0.0) ? rh : 0.0;
+      const double h1 = h0 + vals[a], dh1 = dh0 + M[a][a];
+      const double ea = E_hat[a][a], dea = re + M[a][a];
+      const double v = vals[a], dv = M[a][a];
+      const double c = H_hat[a][a] * v, dc = 2.0 * c * (rh * v + H_hat[a][a] * dv);
+      rS += c * c; drS += dc;
+      if (!(w[a] > 0.0)) { rR += c * c; drR += dc; }
+      dn  += 2.0 * v * dv;
+      ds0 += 2.0 * h0 * v * (dh0 * v + h0 * dv);
+      ds1 += 2.0 * h1 * v * (dh1 * v + h1 * dv);
+      dsd += 2.0 * ea * v * (dea * v + ea * dv);
+      dfH1 += 2.0 * (h0 * dv + v * dh0 + v * dv);   // |H1|^2 = |H0|^2 + 2 sum h0 v + sum v^2
+      for (int b = 0; b < 3; ++b) dfE += 2.0 * E_hat[a][b] * M[a][b];
     }
-  // sqrt at an exact zero norm (no history, or every direction reset) has a zero
-  // derivative here, not 0 * inf
-  D6 gam0 = (s0.v > 0.0) ? sqrt(2.0 * s0) : D6(0.0);
-  D6 gam1 = (s1.v > 0.0) ? sqrt(2.0 * s1) : D6(0.0);
-  D6 gdev = (sd.v > 0.0) ? sqrt(2.0 * sd) : D6(0.0);
-  D6 G = hssmall_gsec_T<D6>(p, G0, Gur, split, virgin_new, st_n.gamma_hist_max, gam0, gam1, gdev);
+    dfH1 += dfH0;
+    const double dw2 = (k < 3) ? 2.0 * kIsoBlend * kIsoBlend * deps_v : 0.0;
+    dn += dw2;
+    auto dg = [&](double g, double ds, double f, double df) {   // g^2 = 4 (s + w2 f / 2) / n2
+      return (g > 0.0) ? (4.0 * (ds + 0.5 * (dw2 * f + w2 * df)) - g * g * dn) / (2.0 * g * n2) : 0.0;
+    };
+    g0.d[k] = dg(gam0, ds0, fH0, dfH0);
+    g1.d[k] = dg(gam1, ds1, fH1, dfH1);
+    gd.d[k] = dg(gam_dev, dsd, fE, dfE);
+    if (m_blend && rS > 0.0) mf.d[k] = (drR - (rR / rS) * drS) / rS;
+  }
+  D6 G(0.0);
+  if (split || std::abs(gam1 - gam0) > 1.0e-12) {
+    G = hssmall_gsec_T<D6>(p, G0, Gur, split, mf, st_n.gamma_hist_max, g0, g1, gd);
+  } else {                                 // the predictor's tangent-modulus branch, G = gt(gam0)
+    D6 phi(0.0);
+    phi_hssmall_integral<D6>(G0, Gur, 0.385 / (mf * std::max(1.0e-12, p.gamma07_k())), g0, phi, G);
+  }
   for (int j = 0; j < 6; ++j) dGe_deps[j] = std::isfinite(G.d[j]) ? G.d[j] : 0.0;
 }
 
@@ -1404,22 +1389,26 @@ inline void hssmall_predictor(
       sum_edev_sq += e_rel[i][j] * e_rel[i][j];
     }
   }
-  double gam_dev_new = std::sqrt(std::max(0.0, 2.0 * sum_edev_sq));
+  const double gam_dev_norm = std::sqrt(std::max(0.0, 2.0 * sum_edev_sq));
 
   double G0 = p.G0_ref * s_n;
   double vals[3];
   double vecs[3][3];
   sym_eigen_3x3(de_dev, vals, vecs);
 
-  // H_hat = vecs^T * H_hist * vecs:
+  // H_hat = vecs^T * H_hist * vecs, E_hat = vecs^T * e_rel * vecs:
   double H_hat[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+  double E_hat[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
   for (int a = 0; a < 3; ++a) {
     for (int b = 0; b < 3; ++b) {
-      double sum = 0.0;
+      double sum = 0.0, sum_e = 0.0;
       for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j)
-          sum += vecs[i][a] * st_n.H_hist[i][j] * vecs[j][b];
+        for (int j = 0; j < 3; ++j) {
+          sum   += vecs[i][a] * st_n.H_hist[i][j] * vecs[j][b];
+          sum_e += vecs[i][a] * e_rel[i][j] * vecs[j][b];
+        }
       H_hat[a][b] = sum;
+      E_hat[a][b] = sum_e;
     }
   }
 
@@ -1435,12 +1424,21 @@ inline void hssmall_predictor(
   }
 
   virgin_new = st_n.is_virgin && (!reversed_any);
-  // WP-268: with SOME but not all directions reset, H0 = P_S H_hist P_S depends on eps
-  // through the eigenvectors of de_dev and the hand dGe_deps below (H0 held fixed) is
-  // wrong; hssmall_dgsec_deps differentiates the reset projector. With none or all reset
-  // (P_S = I or 0) the hand form is exact and stays (rule 7).
-  const int n_kept = (w[0] > 0.0 ? 1 : 0) + (w[1] > 0.0 ? 1 : 0) + (w[2] > 0.0 ? 1 : 0);
-  const bool partial_reset = (n_kept > 0 && n_kept < 3);
+  // Masing factor: 1 on the backbone, 2 after a reversal. In the step in which a virgin point first reverses it
+  // is 1 + r, r = the reversed share of sum_a (H_aa v_a)^2: 1 for a full reversal (every proportional path),
+  // and 0 with zero slope where a direction crosses the reset switch, so G_sec has no jump inside the Newton loop.
+  double m_fac = virgin_new ? 1.0 : 2.0;
+  bool m_blend = false;
+  if (st_n.is_virgin && reversed_any) {
+    double R = 0.0, S = 0.0;
+    for (int a = 0; a < 3; ++a) {
+      const double c = H_hat[a][a] * vals[a];
+      S += c * c;
+      if (!(w[a] > 0.0)) R += c * c;
+    }
+    m_blend = R < S;
+    if (m_blend) m_fac = 1.0 + R / S;
+  }
   double H0_hat[3][3], H1_hat[3][3];
   for (int a = 0; a < 3; ++a) {
     for (int b = 0; b < 3; ++b) {
@@ -1449,7 +1447,6 @@ inline void hssmall_predictor(
     }
   }
 
-  double H0[3][3];
   double sum_H0_sq = 0.0;
   double sum_H1_sq = 0.0;
   for (int i = 0; i < 3; ++i) {
@@ -1461,30 +1458,20 @@ inline void hssmall_predictor(
           s1 += vecs[i][a] * H1_hat[a][b] * vecs[j][b];
         }
       }
-      H0[i][j]    = s0;
       H_new[i][j] = s1;
       sum_H0_sq  += s0 * s0;
       sum_H1_sq  += s1 * s1;
     }
   }
 
-  double gam0 = std::sqrt(std::max(0.0, 2.0 * sum_H0_sq));
-  double gam1 = std::sqrt(std::max(0.0, 2.0 * sum_H1_sq));
+  // The measure (hssmall_axis_gamma). An increment without a direction (a nil step) keeps the norms.
+  const double w2 = (kIsoBlend * deps_v) * (kIsoBlend * deps_v);
+  const double n2 = vals[0] * vals[0] + vals[1] * vals[1] + vals[2] * vals[2] + w2;
+  const bool axes = n2 > kNoAxes2;
+  double gam0 = axes ? hssmall_axis_gamma(H0_hat, vals, w2, n2) : std::sqrt(std::max(0.0, 2.0 * sum_H0_sq));
+  double gam1 = axes ? hssmall_axis_gamma(H1_hat, vals, w2, n2) : std::sqrt(std::max(0.0, 2.0 * sum_H1_sq));
+  double gam_dev_new = axes ? hssmall_axis_gamma(E_hat, vals, w2, n2) : gam_dev_norm;
   double dgam = gam1 - gam0;
-
-  double tr_H1 = (H_new[0][0] + H_new[1][1] + H_new[2][2]) / 3.0;
-  double H1_dev_voigt[6] = {
-      H_new[0][0] - tr_H1,
-      H_new[1][1] - tr_H1,
-      H_new[2][2] - tr_H1,
-      H_new[0][1],
-      H_new[1][2],
-      H_new[0][2]
-  };
-  double edev_voigt[6] = {   // d gam_dev_new / d eps = (2 / gam_dev_new) edev_voigt (e_rel is traceless)
-      e_rel[0][0], e_rel[1][1], e_rel[2][2],
-      e_rel[0][1], e_rel[1][2], e_rel[0][2]
-  };
 
   // Extended Masing rule (Masing's 2nd rule): when reloading exceeds the historical
   // maximum deviatoric strain norm since the last small-strain reset (gam_dev_new =
@@ -1495,7 +1482,7 @@ inline void hssmall_predictor(
   // into H (quirk WP-285-hssmall-rejoin-measured-from-strain-origin):
   if (!virgin_new && st_n.gamma_hist_max > 0.0 &&
       gam_dev_new > st_n.gamma_hist_max + 1.0e-12 && dgam > 1.0e-12 && gam1 > 1.0e-14) {
-    double c_h_m = 0.385 / (2.0 * std::max(1.0e-12, p.gamma07_k()));
+    double c_h_m = 0.385 / (m_fac * std::max(1.0e-12, p.gamma07_k()));
     double c_h_v = 0.385 / std::max(1.0e-12, p.gamma07_k());
 
     double gam_v0 = std::max(st_n.gamma_hist_max, gam_dev_new - dgam);
@@ -1513,28 +1500,14 @@ inline void hssmall_predictor(
     double dphi = (phi_m1 - phi_m0) + (phi_v1 - phi_v0);
     G_sec       = std::max(Gur, std::min(G0, dphi / dgam));
 
-    if (partial_reset) {
-      hssmall_dgsec_deps(p, st_n, eps_new, vals, vecs, w, G0, Gur, true, false, dGe_deps);
-    } else {
-      double coef_gam1 = 0.0, coef_gcur = 0.0;
-      if (gam_dev_new - dgam < st_n.gamma_hist_max) {
-        coef_gam1 = (gt_m1 - G_sec) / dgam;
-        coef_gcur = (gt_v1 - gt_m1) / dgam;
-      } else {
-        coef_gam1 = (gt_v0 - G_sec) / dgam;
-        coef_gcur = (gt_v1 - gt_v0) / dgam;
-      }
-      for (int i = 0; i < 6; ++i) {
-        dGe_deps[i] = coef_gam1 * (2.0 / gam1) * H1_dev_voigt[i]
-                    + coef_gcur * (2.0 / gam_dev_new) * edev_voigt[i];
-      }
-    }
+    hssmall_dgsec_deps(p, st_n, vals, vecs, w, H_hat, E_hat, deps_v, gam0, gam1, gam_dev_new, w2, n2, G0, Gur,
+                       true, m_fac, m_blend, dGe_deps);
 
     virgin_new = true;
     for (int i = 0; i < 3; ++i)
       for (int j = 0; j < 3; ++j)
         H_new[i][j] = e_rel[i][j];   // WP-285 (G08): the history since the last reset
-    if (gamma_hist_max_out) *gamma_hist_max_out = std::max(st_n.gamma_hist_max, gam_dev_new);
+    if (gamma_hist_max_out) *gamma_hist_max_out = std::max(st_n.gamma_hist_max, gam_dev_norm);
 
     double de_sig[6] = {
         de_dev[0][0], de_dev[1][1], de_dev[2][2],
@@ -1552,26 +1525,21 @@ inline void hssmall_predictor(
   }
 
   if (gamma_hist_max_out) {
-    *gamma_hist_max_out = std::max(st_n.gamma_hist_max, gam_dev_new);
+    *gamma_hist_max_out = std::max(st_n.gamma_hist_max, gam_dev_norm);
   }
 
-  double m_fac = virgin_new ? 1.0 : 2.0;
   double c_h   = 0.385 / (m_fac * std::max(1.0e-12, p.gamma07_k()));
 
   double phi1 = 0.0, gt1 = Gur, phi0 = 0.0, gt0 = Gur;
   phi_hssmall_integral(G0, Gur, c_h, gam1, phi1, gt1);
   phi_hssmall_integral(G0, Gur, c_h, gam0, phi0, gt0);
 
-  if (std::abs(dgam) > 1.0e-12 && gam1 > 1.0e-14) {
-    G_sec = std::max(Gur, std::min(G0, (phi1 - phi0) / dgam));
-    if (partial_reset) {
-      hssmall_dgsec_deps(p, st_n, eps_new, vals, vecs, w, G0, Gur, false, virgin_new, dGe_deps);
-    } else {
-      double dGsec_dgam1 = (gt1 - G_sec) / dgam;
-      for (int i = 0; i < 6; ++i) {
-        dGe_deps[i] = dGsec_dgam1 * (2.0 / gam1) * H1_dev_voigt[i];
-      }
-    }
+  const bool secant = std::abs(dgam) > 1.0e-12 && gam1 > 1.0e-14;
+  G_sec = std::max(Gur, std::min(G0, secant ? (phi1 - phi0) / dgam : gt0));
+  if (secant || (axes && gam0 > 1.0e-14)) {
+    if (axes)
+      hssmall_dgsec_deps(p, st_n, vals, vecs, w, H_hat, E_hat, deps_v, gam0, gam1, gam_dev_new, w2, n2, G0, Gur,
+                         false, m_fac, m_blend, dGe_deps);
 
     double de_sig[6] = {
         de_dev[0][0], de_dev[1][1], de_dev[2][2],
@@ -1586,7 +1554,6 @@ inline void hssmall_predictor(
       }
     }
   } else {
-    G_sec = std::max(Gur, std::min(G0, gt0));
     build_isotropic_elastic_tangent(kappa_KG * G_sec, G_sec, C_e);
   }
 }
