@@ -93,6 +93,7 @@ struct MFConfig {
   // Krylov iterations one linear solve may spend on node blocks before the step turns to the coarse grid. At
   // about 80 they have cost what a coarse matrix does (65,000 to 131,000 particles), so an easy step pays nothing.
   int    coarseAfter     = 80;
+  double coarseDamping   = 1.5;   // over rho(D^-1 K); a sweep amplifies from 2 on, which only the tests want
   bool   checkCoarse     = false; // diagnostic: compare the coarse matrix with P^T (K (P x)), column by column
   bool   tangentPinned   = false; // WP-1478: `-jvp tangent` was given: slow contraction never leaves it (a failed line search still does)
 };
@@ -133,7 +134,7 @@ struct MFStats {
   double wallSolveS       = 0.0;
   // WP-1483, two-level preconditioner
   int    coarseBuilds     = 0;    // coarse matrices formed and factored
-  int    coarseFallbacks  = 0;    // linear solves left on node blocks because the coarse matrix was unusable
+  int    coarseFallbacks  = 0;    // linear solves left on node blocks: coarse matrix unusable, or cycles that amplify
   int    coarseDofs       = 0;    // size of the coarse space, increments included
   double wallCoarseBuildS = 0.0;  // forming (and, the first time in a step, the coarse functions and the damping)
   double wallCoarseFactorS = 0.0;
@@ -177,6 +178,31 @@ inline double vecDot(const std::vector<double> &a, const std::vector<double> &b)
 inline double vecNorm(const std::vector<double> &a)
 {
   return std::sqrt(vecDot(a, a));
+}
+
+// Largest modulus among the eigenvalues of the leading m x m part of A (row stride n), as ||A^k||^(1/k) for
+// k = 4096. Complex pairs, which a non-associated tangent can give, need no special case.
+inline double spectralRadius(int n, int m, const std::vector<double> &A)
+{
+  std::vector<double> P((size_t)m * m), S((size_t)m * m);
+  for (int i = 0; i < m; i++)
+    for (int j = 0; j < m; j++) P[(size_t)i * m + j] = A[(size_t)i * n + j];
+  double logRho = 0.0, weight = 1.0;
+  for (int sq = 0; ; sq++) {
+    const double f = vecNorm(P);
+    if (!(f > 0.0) || !std::isfinite(f)) return 0.0;
+    logRho += weight * std::log(f);
+    if (sq == 12) return std::exp(logRho);
+    for (double &a : P) a /= f;
+    for (int i = 0; i < m; i++)
+      for (int j = 0; j < m; j++) {
+        double s = 0.0;
+        for (int l = 0; l < m; l++) s += P[(size_t)i * m + l] * P[(size_t)l * m + j];
+        S[(size_t)i * m + j] = s;
+      }
+    P.swap(S);
+    weight *= 0.5;
+  }
 }
 
 // Solve upper-triangular (m x m) R y = rhs in place via back-substitution.
@@ -1556,7 +1582,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   int coarseState = 0;
   bool coarseSetUp = false, coarseHard = (cfg.coarseAfter <= 0);
   double coarseOmega = 1.0;
-  std::vector<double> coarseNodal, coarseBlk, cycR, cycX, powV;
+  std::vector<double> coarseNodal, coarseBlk, cycR, cycX;
   auto checkCoarse = [&]() {                     // P^T (K (P x)), one column at a time, against the assembled matrix
     std::vector<double> x, y, z;
     double top = 0.0, bad = 0.0;
@@ -1599,14 +1625,6 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       coarseNodal.resize(nAct);
       for (int i = 0; i < nAct; i++) coarseNodal[i] = ghostNode[i] + mNode[i] * inertDiagFac;
       cycR.assign(nDof, 0.0);
-      powV.assign(nDof, 0.0);                    // a sign that alternates from node to node, near the largest eigenvector
-      for (int i = 0; i < nAct; i++) {
-        int ijk[3] = {0, 0, 0};
-        grid.extIJK(actExt[i], ijk);
-        const double sign = ((ijk[0] + ijk[1] + ijk[2]) % 2 == 0) ? 1.0 : -1.0;
-        for (int a = 0; a < nd; a++)
-          if (!isFixed[nd * i + a]) powV[nd * i + a] = sign * (1.0 + 0.3 * ((i * 7L + a) % 11) / 11.0);
-      }
       stats.coarseDofs = coarse.nTotal();
     }
     auto loop = [&](long n, auto &&fn) { mfForBlocks(n, mfBlocksFor(n), fn); };
@@ -1618,18 +1636,40 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
                                  &blockInv[(size_t)nn * i]);
     }
     if (cfg.checkCoarse) checkCoarse();
-    // damping 1.5 / rho(D^-1 K) by power iteration, started from the previous linearization's vector
-    const int nPow = coarseSetUp ? 2 : 8;
-    double rho = 0.0;
-    for (int it = 0; it < nPow; it++) {
-      const double n0 = mf_detail::vecNorm(powV);
-      if (!(n0 > 0.0)) break;
-      for (double &a : powV) a /= n0;
-      tangentMatVec(powV, cycR);
-      applyPrecond(cycR, powV);
-      rho = mf_detail::vecNorm(powV);
+    // Damping 1.5 / rho(D^-1 K). A sweep multiplies the largest mode's error by 1 - omega rho, so an estimate below
+    // 0.75 rho makes it amplify. That mode can sit on a few light nodes while the mass holds all others near 1, and
+    // power iteration then misses it. Arnoldi with 10 vectors gave at least 0.86 rho wherever it was measured.
+    const int nArn = 10;
+    std::vector<std::vector<double>> Q(1, std::vector<double>(nDof, 0.0));
+    std::vector<double> H((size_t)nArn * nArn, 0.0), q(nDof);
+    uint64_t rng = 0x9e3779b97f4a7c15ULL;        // the start alternates from node to node and is uneven, so no mode
+    for (int i = 0; i < nAct; i++) {             // is missing from it and the short ones are strong
+      int ijk[3] = {0, 0, 0};
+      grid.extIJK(actExt[i], ijk);
+      const double sign = ((ijk[0] + ijk[1] + ijk[2]) % 2 == 0) ? 1.0 : -1.0;
+      for (int a = 0; a < nd; a++) {
+        rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
+        const double z = (double)((rng * 2685821657736338717ULL) >> 11) * (1.0 / 4503599627370496.0);   // 0 to 2
+        if (!isFixed[nd * i + a]) Q[0][nd * i + a] = sign * z;
+      }
     }
-    if (rho > 0.0) coarseOmega = 1.5 / rho;
+    int m = 0;
+    for (double h = mf_detail::vecNorm(Q[0]); m < nArn && h > 1e-12; ) {
+      for (double &a : Q[m]) a /= h;
+      tangentMatVec(Q[m], cycR);
+      applyPrecond(cycR, q);
+      m++;
+      for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < m; i++) {
+          const double hij = mf_detail::vecDot(q, Q[i]);
+          H[(size_t)i * nArn + m - 1] += hij;
+          for (int dof = 0; dof < nDof; dof++) q[dof] -= hij * Q[i][dof];
+        }
+      h = mf_detail::vecNorm(q);
+      if (m < nArn) { H[(size_t)m * nArn + m - 1] = h; Q.push_back(q); }
+    }
+    const double rho = mf_detail::spectralRadius(nArn, m, H);
+    if (rho > 0.0) coarseOmega = cfg.coarseDamping / rho;
     coarseSetUp = true;
     const auto tC1 = Clock::now();
     stats.wallCoarseBuildS += std::chrono::duration<double>(tC1 - tC0).count();
@@ -1728,7 +1768,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
         if (!buildLinearization()) return false;
         coarseState = 0;
       }
-      int itSolve = 0;
+      int itSolve = 0, nAmplify = 0;
       du.assign(nDof, 0.0);
       std::vector<double> rLin(nDof);
       for (int dof = 0; dof < nDof; dof++) rLin[dof] = -g[dof];
@@ -1766,6 +1806,16 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           const bool ok = useTan ? tangentMatVec(Z[j], w) : fdJvp(Z[j], w);
           if (!ok) { jvpFailed = true; break; }
           stats.krylovIters++;
+          // Safeguard: a sound cycle leaves less of V[j] than there was, but for a few early ones. One that keeps
+          // amplifying (31 to 58 % of the iterations with too large a damping, at most 4 % otherwise) is dropped.
+          if (cycled) {
+            double left = 0.0;
+            for (int dof = 0; dof < nDof; dof++) left += (V[j][dof] - w[dof]) * (V[j][dof] - w[dof]);
+            if (left > 1.0 && ++nAmplify == 10) {
+              coarseState = -1;
+              stats.coarseFallbacks++;
+            }
+          }
 
           // 2-pass Modified Gram-Schmidt for tight numerical orthogonality
           for (int pass = 0; pass < 2; pass++) {
@@ -1876,7 +1926,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       return mf_detail::vecNorm(jFd) > slowRatio * rCur;
     };
 
-    bool accepted = false;
+    bool accepted = false, usedFd = !stepUseTan;
     if (stepUseTan) {
       if (solveLinear(/*useTan=*/true) && !(checkTan && tangentIsInexact())) {
         accepted = tryLineSearch(/*allowNonMonotone=*/false);
@@ -1886,6 +1936,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       if (!accepted) {
         stats.fdFallbackSteps++;
         stepUseTan = false;
+        usedFd = true;
         if (solveLinear(/*useTan=*/false)) {
           accepted = tryLineSearch(/*allowNonMonotone=*/true);
         }
@@ -1919,6 +1970,9 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     }
 
     if (rCur <= targetRes) converged = true;
+    // WP-1483: an iteration that finite differences leave just as slow was not slow because of the tangent. A step
+    // that has the coarse grid goes back to it, at a third of the cost or less of ~100 residuals per iteration.
+    if (usedFd && hasExactTan && cfg.twoLevel && coarseHard && rCur > slowRatio * rPrev) stepUseTan = true;
   }
 
   stats.finalRes = rCur;

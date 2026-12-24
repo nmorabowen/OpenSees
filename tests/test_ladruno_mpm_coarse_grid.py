@@ -72,6 +72,32 @@ def _footing3d(*opts):
     ops.mpm("solver", "matrixFree", "-tol", 1e-9, "-newmark", 0.5, 0.25, *opts)
 
 
+def _slope3d(*opts):
+    """A 3D J2 slope, 2.5 m cells with 2 particles along each edge, 2 cells wide, in the frame of its base."""
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    E, h = 5.0e4, 2.5
+    s = h / 2
+    ops.nDMaterial("LadrunoJ2", 1, E / 1.2, E / 2.6, "-iso", "voce", math.sqrt(3.0) * 50.0, 0.0, 0.0, 0.0)
+    ops.mpm("grid", 1, "-origin", 0.0, 0.0, 0.0, "-h", h, "-cells", 16, 2, 7, "-basis", "gimp")
+    ops.mpm("mode", "implicit", "-matrixFree")
+    ops.mpm("solver", "matrixFree", "-tol", 1e-5, "-maxIter", 60, "-krylov", 200, "-newmark", 0.5, 0.25, *opts)
+    n = 0
+    for i in range(32):
+        x = (i + 0.5) * s
+        top = 15.0 if x <= 15.0 else 5.0 if x >= 25.0 else 30.0 - x
+        k = 0
+        while (k + 0.5) * s < top:
+            for j in range(4):
+                n += 1
+                ops.mpm("particle", n, 1, 1, 2.0, s ** 3, "-x", x, (j + 0.5) * s, (k + 0.5) * s,
+                        "-lp", s / 2, s / 2, s / 2)
+            k += 1
+    for face, comps in (("xmin", "x"), ("xmax", "x"), ("ymin", "y"), ("ymax", "y"), ("zmin", "xyz")):
+        ops.mpm("fix", face, comps)
+    ops.mpm("antiLocking", "fbar"); ops.mpm("massCutoff", 1e-6)
+
+
 def _info():
     return {k: int(ops.mpm("info", k)) for k in COUNTS}
 
@@ -141,6 +167,28 @@ def test_coarse_matrix_is_the_projected_product(model, dt, ghost):
     print(f"[WP-1483 coarse matrix {model.__name__} ghost={ghost}] relative error {err:.1e}, yielded {_yielded(model):.2f}, {_info()}")
     assert _info()["mfCoarseBuilds"] > 3 and 0.0 <= err < 1e-12
     assert _yielded(model) > 0.02
+
+
+def test_small_steps_after_sliding():
+    """The merge of #1484 was held for this: in short dynamic steps the mass holds almost every mode of D^-1 K near
+    1, a few light nodes at the moved surface stay near 2, and a damping that misses them makes the sweeps amplify
+    (7 to 25 Krylov iterations per Newton iteration here, against 5 with node blocks and 2 with the right damping)."""
+    per_newton = {}
+    for name, opts in (("node blocks", ()), ("twoLevel", FROM_START)):
+        _slope3d(*opts)
+        for q in range(4):                               # the slope slides about 0.7 m under its own weight
+            ops.mpm("gravity", 0.0, 0.0, -7.5 * (q + 1))
+            assert ops.mpm("analyze", 1, 0.5) == 0
+        per_newton[name] = []
+        for q in range(6):
+            ops.mpm("gravity", 9.0 * math.sin(4.0 * math.pi * 0.02 * (q + 1)), 0.0, -30.0)
+            a = _info()
+            assert ops.mpm("analyze", 1, 0.02) == 0
+            b = _info()
+            per_newton[name].append((b["mfKrylovIters"] - a["mfKrylovIters"])
+                                    / (b["mfNewtonIters"] - a["mfNewtonIters"]))
+    print(f"[WP-1483 small steps] Krylov per Newton {per_newton}")
+    assert all(two <= off for two, off in zip(per_newton["twoLevel"], per_newton["node blocks"])), per_newton
 
 
 def test_an_easy_step_never_builds_it():

@@ -598,6 +598,7 @@ int runCoarse(const CoarseCase &c, int precond, std::vector<double> &x, MFStats 
   cfg.quasiStatic = c.quasiStatic; cfg.massCutoff = 1e-6; cfg.ghostGamma = c.ghost;
   cfg.tol = 1e-9; cfg.gmresRestart = 200;
   cfg.twoLevel = precond > 0; cfg.coarseAfter = 0; cfg.coarseIncrements = precond != 2; cfg.checkCoarse = precond > 0;
+  if (precond == 4) cfg.coarseDamping = 3.0;
   DenseCoarseSolver lu;
   lu.broken = precond == 3;
   MFStepInput in;
@@ -633,24 +634,25 @@ int runCoarseSuite()
       {3, BASIS_GIMP, 1, 0, -2.0, true, true},      {3, BASIS_GIMP, 0, 0, -1.0, false, true},
       {3, BASIS_BSPLINE2, 1, 0, -2.0, false, true}};
   for (const CoarseCase &c : cases) {
-    std::vector<double> x[4];
-    MFStats m[4];
+    std::vector<double> x[5];
+    MFStats m[5];
     std::string err;
     bool ok = true;
-    for (int k = 0; k < 4; k++)                  // node blocks; two-level; without increments; a singular matrix
+    for (int k = 0; k < 5; k++)        // node blocks; two-level; without increments; a singular matrix; sweeps that amplify
       if (runCoarse(c, k, x[k], m[k], err) != 0) { std::printf("[FAIL] run %d: %s\n", k, err.c_str()); ok = false; }
-    double d[4] = {0, 0, 0, 0};
-    for (int k = 1; ok && k < 4; k++)
+    double d[5] = {0, 0, 0, 0, 0};
+    for (int k = 1; ok && k < 5; k++)
       for (size_t i = 0; i < x[0].size(); i++) d[k] = std::max(d[k], std::fabs(x[k][i] - x[0][i]));
     ok = ok && m[1].coarseCheck >= 0.0 && m[1].coarseCheck < 1e-12 && m[2].coarseCheck < 1e-12 &&
-         std::max(d[1], std::max(d[2], d[3])) < 1e-8 && m[1].finalRes > 1e-5 && m[1].krylovIters < m[0].krylovIters &&
-         m[1].coarseFallbacks == 0 && m[3].coarseBuilds == 0 && m[3].coarseFallbacks == m[3].newtonIters;
+         std::max(std::max(d[1], d[2]), std::max(d[3], d[4])) < 1e-8 && m[1].finalRes > 1e-5 && m[1].krylovIters < m[0].krylovIters &&
+         m[1].coarseFallbacks == 0 && m[3].coarseBuilds == 0 && m[3].coarseFallbacks == m[3].newtonIters &&
+         m[4].coarseFallbacks > 0 && m[4].krylovIters < m[0].krylovIters + 40 * m[4].newtonIters;
     std::printf("[%s] coarse %dD %-8s fbar=%d smallKin=%d ghost=%g odd=%d qs=%d: nodes %d, coarse %d, plastic %.1e | check %.1e %.1e"
-                " | Krylov %d -> %d, %d | Newton %d, %d, %d, %d | dx %.1e %.1e %.1e\n",
+                " | Krylov %d -> %d, %d, %d | Newton %d, %d, %d, %d, %d | amplifying: %d solves dropped | dx %.1e %.1e %.1e %.1e\n",
                 ok ? "PASS" : "FAIL", c.nd, basisName(c.basis), c.fbar, c.smallKin, c.ghost, c.odd, c.quasiStatic,
                 m[1].nActiveNodes, m[1].coarseDofs, m[1].finalRes, m[1].coarseCheck, m[2].coarseCheck, m[0].krylovIters,
-                m[1].krylovIters, m[2].krylovIters, m[0].newtonIters, m[1].newtonIters, m[2].newtonIters, m[3].newtonIters,
-                d[1], d[2], d[3]);
+                m[1].krylovIters, m[2].krylovIters, m[4].krylovIters, m[0].newtonIters, m[1].newtonIters,
+                m[2].newtonIters, m[3].newtonIters, m[4].newtonIters, m[4].coarseFallbacks, d[1], d[2], d[3], d[4]);
     if (!ok) rc = 1;
   }
   return rc;
