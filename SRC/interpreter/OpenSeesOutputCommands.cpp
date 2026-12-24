@@ -1988,8 +1988,9 @@ int OPS_LadrunoMutation()   // Ladruno
                               "RSTFRESH", "RSTNOTALLY", "RSTNOROWS", "RSTNOMF",   // Ladruno WP-303: + RSTNOMF
                               "GVSTARTLESS", "RSTSILENT",   // Ladruno WP-306 (H5): + 11, 12
                               "SEAMNOG0", "SEAMONESIDE", "SEAMRAWS", "SEAMBORNREF",   // Ladruno WP-232n (N11): 13-16
-                              // Ladruno WP-318: indexed by code; 17 to 20 belong to other work packages
-                              "reserved-17 (WP-1435)", "reserved-18 (WP-1435)", "reserved-19 (WP-320)", "reserved-20 (WP-320)",
+                              // Ladruno WP-318: indexed by code; 17 and 18 belong to another work package
+                              "reserved-17 (WP-1435)", "reserved-18 (WP-1435)",
+                              "GAPFORGET", "OPENDILATE",                              // Ladruno WP-320: 19 and 20
                               "MATGEO", "MCUTGLOBAL", "MATMID", "MATFBAR", "MCUTLOCAL"};   // Ladruno WP-318: 21 to 25
 
     // Ladruno: derive the count from the table. This loop was a hardcoded

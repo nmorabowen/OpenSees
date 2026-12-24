@@ -96,6 +96,16 @@ class DruckerPrager : public NDMaterial
   // finite difference of the return map at the same trial state.
   const Vector &getLadrunoTangent(void);
 
+  // Ladruno WP-320 (#1339): the recoverable opening at the apex of the cone (NDMaterial.h has the contract).
+  // With the switch off -- every finite element model -- the material runs exactly the code it ran before.
+  const char *ladrunoOpeningRefusal(void);
+  int setLadrunoOpening(int on);
+  int getLadrunoOpening(double out[3]);
+  int restoreLadrunoOpening(double gap, const Vector &committedStrain);
+  // Ladruno WP-320: the stage flag as `materialState` left it, below 2 the update is elastic. Read only: the MPM host
+  // keeps a point with a gap out of the elastic stages.
+  int ladrunoStage(void) const { return mElastFlag; }
+
  protected:
   
   //material parameters
@@ -162,6 +172,20 @@ class DruckerPrager : public NDMaterial
   // det(n . D_ep . n) / (2G)^3.  Sampling cost, so it is evaluated on request
   // (inside getLadrunoBranch) only -- never per step.
   double ladrunoDetAmin(void);
+
+  // Ladruno WP-320 (#1339): the opening as a state of its own, eps = eps^e + eps^p + (gap/3) 1. Not in sendSelf /
+  // recvSelf: the MPM host saves the gaps. Plain members, so that the class allocates nothing new.
+  int    mLadOpening;		// the switch: 0 off (default), 1 on
+  double mLadGap_n;		// committed gap, a volume strain >= 0
+  double mLadGap;		// gap of the last update
+  double mLadEps_n[6];		// committed total strain (kept only while the switch is on)
+  int    mLadOpenKind;		// 0 elastic, 1 cone, 2 entry, 3 open, 4 closing elastic, 5 closing on the cone
+  double mLadOpenFraction;	// alpha of an entry, theta of a closing step, 0 open, 1 closed
+  void ladrunoConeUpdate(void);		// the return map as it is without the opening
+  void ladrunoOpeningUpdate(void);	// section 3 of the brief; calls ladrunoConeUpdate() for its closed part
+  void ladrunoConeUpdateFrom(const double epsE[6]);	// ladrunoConeUpdate() on a given trial elastic strain
+  void ladrunoSetApex(double gap, double gamma0);	// sigma = (To/3) 1, eps^p = eps - (gap/3) 1 - (To/9K) 1
+  void ladrunoPlasticStrainState(void);			// mState(2..4), the norms of mEpsilon_n1_p
 
   //functions
   void initialize();	// initializes variables

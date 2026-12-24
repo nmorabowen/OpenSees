@@ -160,7 +160,12 @@
 #define LADRUNO_MUT_SEAMONESIDE 14
 #define LADRUNO_MUT_SEAMRAWS    15
 #define LADRUNO_MUT_SEAMBORNREF 16
-// 17 and 18 are reserved by WP-1435, 19 and 20 by WP-320.
+// 17 and 18 are reserved by WP-1435.
+// WP-320 (section 10): family MPM only, both in DruckerPrager.cpp and active only under `mpm opening closed`.
+// GAPFORGET turns the gap into plastic strain at every commit (the defect of #1339); OPENDILATE lets the cone dilate
+// while a point is open.
+#define LADRUNO_MUT_GAPFORGET   19
+#define LADRUNO_MUT_OPENDILATE  20
 // WP-318 (T9): family MPM only -- the mode-A tangent and the mass cut-off
 // (Ladruno_implementation/318_mpm_modea_tangent.md, section 4). MATGEO: `mpm tangent full` returns
 // the `reduced` matrix. MCUTGLOBAL: the cut-off compares nodal masses with the heaviest particle of
@@ -215,6 +220,7 @@
 // outside the MPM sources (Domain.cpp includes this header for it).
 // WP-232n (N11): SEAMNOG0 / SEAMONESIDE / SEAMRAWS / SEAMBORNREF (13-16) sabotage the seam tie
 // (LadrunoMPMSeam.cpp, LadrunoMPMSeamTie.cpp).
+// WP-320: GAPFORGET (19) and OPENDILATE (20) sabotage the opening law of DruckerPrager (UWmaterials/DruckerPrager.cpp).
 #ifndef LADRUNO_MUTATE_MPM
 #  define LADRUNO_MUTATE_MPM LADRUNO_MUT_NONE
 #endif

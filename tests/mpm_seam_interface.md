@@ -901,8 +901,8 @@ cut-off and the pack. The tie's force, its matrix and its state do not change.
    hypo kinematics is not, so a seam deck on such a system is refused at `mpm analyze`, after the
    tie-row refusals of §4.2. `mpm tangent reduced` lifts it.
 4. **The pack (§5).** The engine writes version 10: version 7, then the seam block of §5.2, then the
-   tangent setting as the last number. A version-8 pack restores its rows and goes on with
-   `mpm tangent reduced`, the matrix it ran with, with WP-318's WARNING. Version 9 is refused (WP-320).
+   gaps of `mpm opening` (version 9, WP-320) and the tangent setting as the last number. A version-8 pack
+   restores its rows and goes on with `mpm tangent reduced`, the matrix it ran with, with WP-318's WARNING.
    When a version below 8 was asked for and rows were added after it, the save writes version 10, not 8,
    so the setting is not lost.
 5. **`mpm reset`** keeps the rows (born again at the next step) and the tangent setting.

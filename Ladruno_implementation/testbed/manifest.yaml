@@ -2342,6 +2342,11 @@ features:
       - tests/test_ladruno_mpm_soil_restart.py         # WP-232k: restart pack 4, stage flag re-asserted
       - tests/test_mpm_soil_reference.py               # WP-232k: the FE reference records' own checks
       - tests/test_ladruno_mpm_wp253_threads.py        # WP-253: mode F at 2/4 threads == 1 thread bit for bit; loop guard; failures; classic Tcl
+      - tests/test_mpm_opening_reference.py            # WP-320: the numpy oracle of `mpm opening closed` on itself (O1-O3, O7, O12, mutants)
+      - tests/test_ladruno_mpm_opening_off.py          # WP-320: today's law (`off`) on the oracle's paths and the gate decks
+      - tests/test_ladruno_mpm_opening_gates.py        # WP-320: O1-O4, O6a/b, O7, O8, O11, O13, O14 (skip until the command exists; classic Tcl deck)
+      - tests/test_ladruno_mpm_opening_stage_pencil.py # WP-320: O15 stage changes with an open particle, O16 the pencil after a closing step
+      - tests/test_ladruno_mpm_opening_long.py         # WP-320: O4 footing, O5 V1, O6 (LADRUNO_MPM_GATES=1)
     tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside the pytest files -- tests/ladruno_mpm_harness.py writes one deck per case, and test_ladruno_mpm_lifecycle.py carries the refusal / loadPattern-stage deck)
     zone_b: []
     core_files:

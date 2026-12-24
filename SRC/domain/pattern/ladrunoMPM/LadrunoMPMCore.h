@@ -103,9 +103,13 @@ const int    MUT_S_NOG0 = 13;
 const int    MUT_S_ONESIDE = 14;
 const int    MUT_S_RAWS = 15;
 const int    MUT_S_BORNREF = 16;
+// 17 and 18 are reserved by WP-1435.
+// WP-320: the two mutants of the opening law; both live in DruckerPrager.cpp, the engine ignores them. 19 turns
+// the gap into plastic strain at every commit, 20 lets the cone dilate while a point is open.
+const int    MUT_M_GAPFORGET = 19;
+const int    MUT_M_OPENDILATE = 20;
 // WP-318 (T9): the mode-A tangent (the particle element and the matrix-free linearisation) and
-// the mass cut-off (prepareStep, buildPSup, the matrix-free step). 17 to 20 are reserved by other
-// work packages (Ladruno_mutation.h). 21: `mpm tangent full` returns the reduced matrix; 22: the
+// the mass cut-off (prepareStep, buildPSup, the matrix-free step). 21: `mpm tangent full` returns the reduced matrix; 22: the
 // cut-off compares nodal masses with the heaviest particle of the model; 23: no midpoint terms;
 // 24: WP-232j's F-bar terms on the exact modulus; 25: the heaviest particle in reach.
 const int    MUT_MATGEO = 21;
@@ -387,6 +391,9 @@ class MaterialPoints {
   // several threads (Engine::advance with nThreads > 1 and matThreaded), so the host can fold
   // what it kept per particle (profiler walls, the first commit refuser). Default: nothing.
   virtual void afterParallel() {}
+  // WP-320: the gap g >= 0 (a volume strain) by which particle p has opened at its tension cut-off, as of its last
+  // commit or revert. The engine asks only under Params::opening. Default: the material keeps none.
+  virtual double opening(int p) const { (void)p; return 0.0; }
 };
 
 // --------------------------------------------------------------------------- //
@@ -411,7 +418,19 @@ struct Params {
   // WP-232l (§7a Q4, ruling c84f71fb3): route S's p-activity cutoff, `mpm pressureCutoff`;
   // `mpm massCutoff` never moves it
   double pCut = 5.0e-2;
+  // WP-320 (`mpm opening`): 0 off (default, the shipped arithmetic bit for bit), 1 closed (the materials keep the
+  // opening as a gap; the engine then leaves the gap out of the critical step, closedVolume below)
+  int    opening = 0;
 };
+
+// WP-320 (320_mpm_opening_memory.md section 5): the volume that carries a particle's stiffness. A gap g is empty
+// space, and it is closed again before the soil carries load, so the wave speed takes V e^-g. V0 bounds it from
+// below: under F-bar the averaged gap can exceed the particle's own volume change. Small kinematics: V is V0.
+inline double closedVolume(double V, double V0, double gap, int smallKin)
+{
+  if (smallKin || !(gap > 0.0)) return V;
+  return std::min(V, std::max(V * std::exp(-gap), V0));
+}
 
 // --------------------------------------------------------------------------- //
 //  Anti-locking (WP-232j, tests/mpm_antilocking_interface.md J1-J5)            //
@@ -1259,7 +1278,8 @@ class Engine {
     const int nd = grid.ndm;
     double wmax = 0.0;
     for (int p = 0; p < P.size(); p++) {
-      const double rho = P.m[p] / P.V[p];
+      double rho = P.m[p] / P.V[p];
+      if (par.opening) rho = P.m[p] / closedVolume(P.V[p], P.V0[p], mats.opening(p), par.smallKin);   // WP-320
       const double M = mats.normalModulus(p);
       const double c = (M > 0.0) ? std::sqrt(M / rho) : 0.0;
       double v2 = 0.0;
@@ -1269,6 +1289,20 @@ class Engine {
     }
     if (!(wmax > 0.0)) return std::numeric_limits<double>::infinity();
     return grid.h / wmax;
+  }
+
+  // WP-320 `mpm info volume`: out = [sum V, sum V e^-g, particles with a gap, largest gap], in storage order.
+  // Without the switch, and under small kinematics (V does not follow the strain), the second sum is the first.
+  void solidVolume(const MaterialPoints &mats, double out[4]) const
+  {
+    out[0] = out[1] = out[2] = out[3] = 0.0;
+    for (int p = 0; p < P.size(); p++) {
+      const double g = par.opening ? mats.opening(p) : 0.0;
+      out[0] += P.V[p];
+      out[1] += (g > 0.0 && !par.smallKin) ? P.V[p] * std::exp(-g) : P.V[p];
+      if (g > 0.0) out[2] += 1.0;
+      if (g > out[3]) out[3] = g;
+    }
   }
 
   // Sorted reported ids (Grid::publicId) of the nodes that would be active

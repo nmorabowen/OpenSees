@@ -1262,6 +1262,11 @@ LadrunoMPMPattern::routeSLoads(ladruno_mpm::UPStep &u)
 // pencil M_L^-1 K at the committed state (lumped W grid mass; K = sum_p V B^T D B from the particles'
 // tangents on the per-component folded supports; fixed, stray and inactive components removed),
 // by 200 power iterations. undrained: D + alpha^2 Qbar m m^T at every two-phase particle.
+// WP-320: under `mpm opening closed` the soil part of a particle with a gap, or whose last update was an entry, open or
+// a closing step (kinds 2 to 5), is its INITIAL tangent on the volume without the gap (V without one). The current
+// tangent is no stiffness there: the floor of an open point gives too long a step, and the closing tangent grows as
+// g_n / v^2 and gives too short a one. The water part keeps V. After a restore the kind follows from the gap alone, and
+// a received DruckerPrager has its elastic tangent, which is the initial one: the same matrix.
 double
 LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err)
 {
@@ -1346,10 +1351,22 @@ LadrunoMPMPattern::pencilTimeStep(bool undrained, std::string &err)
   for (int p = 0; p < N; p++) {
     NDMaterial *m = (p < (int)mats.size()) ? mats[p] : 0;
     if (m == 0) { err = "particle " + std::to_string(p) + " has no material"; return -1.0; }
-    const Matrix &T = m->getTangent();
+    double gap = 0.0;
+    bool opened = false;
+    if (eng.par.opening) {
+      double o[3];                     // [gap, kind, fraction]; the kind and the tangent are of the same update
+      m->getLadrunoOpening(o);
+      gap = this->particleOpening(p);
+      opened = gap > 0.0 || o[1] >= 2.0;
+    }
+    const Matrix &T = opened ? m->getInitialTangent() : m->getTangent();
     if (T.noRows() != nvv || T.noCols() != nvv) { err = "a particle tangent is not " + std::to_string(nvv) + " x " +
                                                        std::to_string(nvv); return -1.0; }
     for (int a = 0; a < nvv; a++) for (int b = 0; b < nvv; b++) D[((size_t)p * nvv + a) * nvv + b] = T(a, b);
+    if (gap > 0.0) {
+      const double s = ladruno_mpm::closedVolume(P.V[p], P.V0[p], gap, eng.par.smallKin) / P.V[p];
+      for (int k = 0; k < nvv * nvv; k++) D[(size_t)p * nvv * nvv + k] *= s;
+    }
     const auto it = twoPhase.find(P.body[p]);
     if (undrained && it != twoPhase.end()) {
       const double q = it->second.alpha * it->second.alpha / it->second.oneOverQbar();

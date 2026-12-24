@@ -289,6 +289,25 @@ FAMILIES = {
                           "SEAMONESIDE": ["test_ladruno_mpm_seam.py"],
                           "SEAMRAWS": ["test_ladruno_mpm_seam.py"],
                           "SEAMBORNREF": ["test_ladruno_mpm_seam.py"],
+                          # WP-320 (section 10): both sabotage DruckerPrager's opening law, only
+                          # under `mpm opening closed`. GAPFORGET turns the gap into plastic strain
+                          # at each commit (the defect of #1339), OPENDILATE lets the cone dilate
+                          # while a point is open. Measured 2026-12-23 with `run` / `score`, module
+                          # by PYTHONPATH, LADRUNO_TCL_EXE pointing nowhere in both runs (a mutant
+                          # build has no OpenSees.exe); mutants built from 54ab50de7 and 639bac5f4
+                          # (same SRC), baseline 47 passing, 1 skip (the Tcl deck):
+                          #   GAPFORGET  22/47 = 0.468. Survivors: the refusals and the switch
+                          #     (12), rows that never open (O3 x2, O4 x2), O6b x2 (it opens a
+                          #     little and stays inside its bands), rows that compare the
+                          #     binary with itself or run `off` (7).
+                          #   OPENDILATE  6/47 = 0.128: the one-point cases x2, O1, O7 and the two
+                          #     dilative bounces. It acts only where rhoBar > 0 and a point is open
+                          #     with shear; the other bounces and O6a have rhoBar = 0, the restart
+                          #     and thread rows compare the binary with itself.
+                          # On a machine with one hardware thread the two thread rows skip too
+                          # (20/45 = 0.444 for GAPFORGET), so the floors sit just under that.
+                          "GAPFORGET": ["test_ladruno_mpm_opening_gates.py"],
+                          "OPENDILATE": ["test_ladruno_mpm_opening_gates.py"],
                           # WP-318 (T9): the mode-A tangent and the mass cut-off. MATGEO: `mpm tangent
                           # full` returns the reduced matrix (T1, T2 and T5 red); MATMID: no midpoint
                           # terms (T1 and T2 red); MATFBAR: WP-232j's F-bar terms on the exact modulus
@@ -343,6 +362,18 @@ FAMILIES = {
                       "SEAMRAWS": ["test_ladruno_mpm_seam::test_n0_example_b_dropped_node",
                                    "test_ladruno_mpm_seam::test_n0_against_the_oracle[B_linear_dropped]",
                                    "_drop]", "_drop_kauto]"],      # of test_n0_oracle_cases
+                      # WP-320
+                      "GAPFORGET": ["test_ladruno_mpm_opening_gates::test_one_point_cases",
+                                    "test_ladruno_mpm_opening_gates::test_o1_pressure_comes_back",
+                                    "test_ladruno_mpm_opening_gates::test_o6a_effective_pressure_is_the_squeezed_volume",
+                                    "test_ladruno_mpm_opening_gates::test_o7_element_tangent",
+                                    "test_ladruno_mpm_opening_gates::test_o11_bounce",
+                                    "test_ladruno_mpm_opening_gates::test_o13_critical_step_of_an_open_block[closed]"],
+                      "OPENDILATE": ["test_ladruno_mpm_opening_gates::test_one_point_cases",
+                                     "test_ladruno_mpm_opening_gates::test_o1_pressure_comes_back",
+                                     "test_ladruno_mpm_opening_gates::test_o7_element_tangent",
+                                     "test_ladruno_mpm_opening_gates::test_o11_bounce[F_rho_bar]",
+                                     "test_ladruno_mpm_opening_gates::test_o11_bounce[MF_rho_bar]"],
                       # WP-318 (T9)
                       "MATGEO": ["test_ladruno_mpm_modea_tangent::test_t1_t2_",
                                  "test_ladruno_mpm_modea_tangent::test_t6_vertical_cut"],
@@ -365,6 +396,7 @@ FAMILIES = {
                       "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
                       "SEAMNOG0": 0.19, "SEAMONESIDE": 0.50,    # WP-232n: measured, see paths_by_mode
                       "SEAMRAWS": 0.14, "SEAMBORNREF": 0.02,
+                      "GAPFORGET": 0.44, "OPENDILATE": 0.12,    # WP-320: measured, see paths_by_mode
                       # WP-318: measured, see paths_by_mode
                       "MATGEO": 0.52, "MCUTGLOBAL": 0.22, "MATMID": 0.47, "MATFBAR": 0.22, "MCUTLOCAL": 0.10},
     },

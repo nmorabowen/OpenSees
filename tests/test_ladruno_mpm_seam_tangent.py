@@ -116,14 +116,16 @@ def test_pack_holds_the_rows_and_the_setting(ops, tangent, tmp_path, capfd):
             assert S._rel(got["x"], ref["x"]) <= 1e-8
 
 
-def test_pack_version_9_is_refused(ops, capfd):
-    """9 belongs to WP-320: this build neither writes nor reads it."""
+def test_an_unknown_pack_version_is_refused(ops, capfd):
+    """8, 9 (`mpm opening`, WP-320) and 10 are known; the next number is not."""
     _model(ops, "full", row=False)
+    for v in (8, 9, 10):
+        ops.mpm("debug", "packVersion", v)
     capfd.readouterr()
     with pytest.raises(Exception):
-        ops.mpm("debug", "packVersion", 9)
+        ops.mpm("debug", "packVersion", 11)
     err = capfd.readouterr().err
-    assert "version 9 is reserved by another work package (WP-320)" in err and "known: 1 to 8 and 10" in err, err
+    assert "version 11 is not a version this build knows" in err and "known: 1 to 10" in err, err
 
 
 def test_pack_asked_below_8_before_the_row(ops, tmp_path, capfd):

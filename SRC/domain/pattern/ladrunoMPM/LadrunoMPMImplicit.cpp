@@ -56,6 +56,7 @@
 #include <OPS_Stream.h>
 #include <LadrunoMaterialStatus.h>
 #include <LadrunoSANISAND.h>         // WP-232k (S6): the class-wide stage flag at restore
+#include <DruckerPrager.h>           // WP-320: the stage flag of a particle with a gap
 #include <StaticAnalysis.h>
 #include <DirectIntegrationAnalysis.h>
 #include <VariableTimeStepDirectIntegrationAnalysis.h>
@@ -202,6 +203,140 @@ LadrunoMPMPattern::setAntiLocking(int on, std::string &err)
   return 0;
 }
 
+// ---------------------------------------------------------------------------
+//  WP-320 (#1339, 320_mpm_opening_memory.md): `mpm opening off|closed`
+// ---------------------------------------------------------------------------
+bool
+LadrunoMPMPattern::isDruckerPragerTag(int ct)
+{
+  return ct == ND_TAG_DruckerPrager3D || ct == ND_TAG_DruckerPragerPlaneStrain;
+}
+
+// Sections 2 and 4. ElasticIsotropic and LadrunoJ2 have no cut-off: admitted by class tag, never asked.
+std::string
+LadrunoMPMPattern::openingRefusal(NDMaterial *m)
+{
+  const int ct = m->getClassTag();
+  if (isSoilTag(ct))
+    return std::string(isHSTag(ct) ? "LadrunoHS " : "LadrunoSANISAND ") + std::to_string(m->getTag()) +
+           ": its tension cut-off does not remember the opening (WP-320 covers DruckerPrager only):"
+           " refused with `mpm opening closed`";
+  if (!isDruckerPragerTag(ct)) return "";
+  const char *why = m->ladrunoOpeningRefusal();
+  if (why == 0) return "";
+  return "DruckerPrager " + std::to_string(m->getTag()) + ": `mpm opening closed` needs the tension cut-off"
+         " at the apex of the cone; this material has " + why;
+}
+
+bool
+LadrunoMPMPattern::anyDruckerPrager(void) const
+{
+  for (NDMaterial *m : mats)
+    if (m != 0 && isDruckerPragerTag(m->getClassTag())) return true;
+  return false;
+}
+
+int
+LadrunoMPMPattern::setOpening(int on, std::string &err)
+{
+  const int want = on ? 1 : 0;
+  if (want == eng.par.opening) return 0;
+  if (stepped) {
+    err = "the opening switch is fixed at the first step of an epoch; `mpm reset` first";
+    return -1;
+  }
+  if (elementsRestored && relinkElements(err) < 0) return -1;     // the materials are with the elements
+  if (want)                                                        // every particle first, then the switch
+    for (NDMaterial *m : mats)
+      if (m != 0) {
+        err = openingRefusal(m);
+        if (!err.empty()) return -1;
+      }
+  for (NDMaterial *m : mats)
+    if (m != 0 && isDruckerPragerTag(m->getClassTag())) m->setLadrunoOpening(want);
+  eng.par.opening = want;
+  pencilDt = -1.0;                 // route S's cached pencil reads the gaps
+  return 0;
+}
+
+std::string
+LadrunoMPMPattern::openingGuard(void) const
+{
+  if (!eng.par.opening) return "";
+  for (NDMaterial *m : mats)
+    if (m != 0) {
+      const std::string why = openingRefusal(m);
+      if (!why.empty()) return why;
+    }
+  // `mpm stage` never gets here (openingStageRefusal); a `materialState` parameter goes straight to the materials
+  int tag = 0, stage = 0, nOpen = 0;
+  for (int p = 0; p < (int)mats.size(); p++) {
+    NDMaterial *m = mats[p];
+    if (m == 0 || !isDruckerPragerTag(m->getClassTag()) || (nOpen > 0 && m->getTag() != tag)) continue;
+    const int s = static_cast<const DruckerPrager *>(m)->ladrunoStage();
+    if (s >= 2 || !(particleOpening(p) > 0.0)) continue;
+    if (nOpen++ == 0) { tag = m->getTag(); stage = s; }
+  }
+  if (nOpen > 0)
+    return "DruckerPrager " + std::to_string(tag) + " is in the elastic stage " + std::to_string(stage) +
+           " with " + std::to_string(nOpen) + (nOpen == 1 ? " open particle" : " open particles") +
+           " (`mpm opening closed`): it would build pressure while the gap is open. Put the stage back (`mpm stage " +
+           std::to_string(tag) + " 2`) or `mpm reset`";
+  return "";
+}
+
+std::string
+LadrunoMPMPattern::openingStageRefusal(int matTag, int stage) const
+{
+  if (!eng.par.opening || stage >= 2) return "";
+  int nOpen = 0;
+  for (int p = 0; p < (int)mats.size(); p++)
+    if (mats[p] != 0 && mats[p]->getTag() == matTag && isDruckerPragerTag(mats[p]->getClassTag()) &&
+        particleOpening(p) > 0.0)
+      nOpen++;
+  if (nOpen == 0) return "";
+  return "stage " + std::to_string(stage) + " is refused for DruckerPrager " + std::to_string(matTag) + ": it has " +
+         std::to_string(nOpen) + (nOpen == 1 ? " open particle" : " open particles") +
+         " (`mpm opening closed`), and an elastic stage would build pressure while the gap is open. Keep stage 2"
+         " until the gaps are closed, or `mpm reset`; nothing was changed";
+}
+
+double
+LadrunoMPMPattern::particleOpening(int p) const
+{
+  if (!eng.par.opening || p < 0) return 0.0;
+  if (p < (int)restoredGap.size()) return restoredGap[p];          // restored, not handed over yet
+  if (p >= (int)mats.size() || mats[p] == 0) return 0.0;
+  double o[3];
+  return (mats[p]->getLadrunoOpening(o) == 0) ? o[0] : 0.0;
+}
+
+// Section 7: DruckerPrager's own record carries neither the switch nor the gap, so the host sets both, and the
+// committed total strain, which is the particle's accumulated strain bit for bit.
+int
+LadrunoMPMPattern::restoreOpenings(std::string &err)
+{
+  if (eng.par.opening) {
+    const int N = eng.P.size(), nv = eng.nv();
+    if ((int)restoredGap.size() != N || (int)mats.size() != N) {
+      err = "restore: internal: " + std::to_string(restoredGap.size()) + " gaps and " +
+            std::to_string(mats.size()) + " materials for " + std::to_string(N) + " particles";
+      return -1;
+    }
+    Vector e(nv);
+    for (int p = 0; p < N; p++) {
+      if (mats[p] == 0 || !isDruckerPragerTag(mats[p]->getClassTag())) continue;
+      for (int k = 0; k < nv; k++) e(k) = eng.P.eps[nv * p + k];
+      if (mats[p]->setLadrunoOpening(1) != 0 || mats[p]->restoreLadrunoOpening(restoredGap[p], e) != 0) {
+        err = "restore: particle id " + std::to_string((long long)eng.P.id[p]) + " does not take back its gap";
+        return -1;
+      }
+    }
+  }
+  restoredGap.clear();
+  return 0;
+}
+
 double
 LadrunoMPMPattern::modeAMassCutoff(void) const
 {
@@ -255,6 +390,7 @@ LadrunoMPMPattern::infoCounter(const std::string &w, bool &ok) const
   if (w == "connectivityChanges") return nConnChanges;
   if (w == "gridNodes") return useMatrixFree ? (long)mfLastActiveNodes : (long)liveTag.size();
   if (w == "mode") return (long)theMode;
+  if (w == "opening") return (long)eng.par.opening;                // WP-320
   if (w == "matrixFree") return useMatrixFree ? 1 : 0;
   if (w == "tangent") return tangentFull ? 1 : 0;                  // WP-318: 1 full, 0 reduced
   if (w == "mfNewtonIters") return mfNewtonTotal;
@@ -514,6 +650,11 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
     const std::string why = stageGuard();
     if (!why.empty()) { err = why; return -1; }
   }
+  // WP-320 (section 2): setParameter can move a material out of the admitted parameters
+  {
+    const std::string why = openingGuard();
+    if (!why.empty()) { err = why; return -1; }
+  }
   // WP-232l (tests/mpm_twophase_interface.md P7): two-phase bodies and plates
   {
     const std::string why = twoPhaseAdmission(A);
@@ -527,8 +668,10 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
   const std::string unsymSoil = unsymmetricSoil();
   // WP-232l (P7 (1)): a two-phase body's [K, -Q; 0, H] with Q^T in the damping is unsymmetric
   const bool twoPh = anyTwoPhase();
+  // WP-320 (3.6): the closing tangent of a DruckerPrager point has the term - (g_n / v^2) (Cm e) (x) 1
+  const bool openDP = eng.par.opening && anyDruckerPrager();
   // WP-318 (section 2.6): so is the exact tangent of the hypo kinematics, whatever the material
-  const bool older = eng.par.antiLocking || !unsymSoil.empty() || twoPh;
+  const bool older = eng.par.antiLocking || !unsymSoil.empty() || twoPh || openDP;
   const bool exactHypo = tangentFull && eng.par.smallKin == 0;
   if ((older || exactHypo) && A.soe != 0) {
     const int t = A.soe->getClassTag();
@@ -551,7 +694,8 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
       return -1;
     }
     if (sym) {
-      err = std::string(twoPh ? "a two-phase body ([K, -Q; 0, H] with Q^T in the damping, ADR-71 §3.2)"
+      err = std::string(openDP ? "`mpm opening closed` (the closing step of DruckerPrager)"
+                      : twoPh ? "a two-phase body ([K, -Q; 0, H] with Q^T in the damping, ADR-71 §3.2)"
                               : (eng.par.antiLocking ? "`mpm antiLocking fbar`" : unsymSoil.c_str())) +
             " makes the particle tangent unsymmetric in general: the"
             " symmetric-storage system (class tag " + std::to_string(t) +
@@ -706,6 +850,7 @@ LadrunoMPMPattern::relinkElements(std::string &err)
           " soil restart needs version 4)";
     return -1;
   }
+  if (restoreOpenings(err) < 0) return -1;            // WP-320 (section 7)
   elementsRestored = false;
   return 0;
 }
@@ -1211,10 +1356,14 @@ LadrunoMPMPattern::prepareStep(double hStep, std::string &err)
 // is armed at the committed state (a prepareStep with no analysis), given the trial nodal
 // displacement scale * sin(1.7 j + 0.3) on its DOFs, and its getTangentStiff compared with a
 // central difference of getResistingForce. Out: [max rel, mean rel, index of the max, ||K|| of
-// it, count]; rel = ||K - K_FD||_F / ||K||_F. Nothing is committed: trial displacements and
-// materials are reverted, and the next `mpm analyze` prepares its own step. WP-318: the matrix is
-// the one of `mpm tangent`, and a two-phase particle is checked (and counted) too, on its
-// displacement block with the pressures held.
+// it, count]; rel = ||K - K_FD||_F / max(||K||_F, ||K_FD||_F). Nothing is committed: trial
+// displacements and materials are reverted, and the next `mpm analyze` prepares its own step.
+// WP-320 (section 8): rel was divided by ||K|| alone and was 0 for K = 0. Three values follow, with
+// K_e the element's initial stiffness: [5] the elements whose trial point enters the opening or is
+// open (only under `mpm opening closed`; their tangent is a declared floor, so [0] to [3] leave them
+// out, while [4] counts every element), [6] the largest ||K_FD|| / ||K_e|| over them, [7] the smallest
+// ||K|| / ||K_e|| over the others. WP-318: the matrix is the one of `mpm tangent`, and a two-phase
+// particle is checked (and counted) too, on its displacement block with the pressures held.
 int
 LadrunoMPMPattern::debugTangentCheck(double scale, double eps, std::vector<double> &out,
                                      std::string &err, int alOverride)
@@ -1235,21 +1384,33 @@ LadrunoMPMPattern::debugTangentCheck(double scale, double eps, std::vector<doubl
   inStep = true;
   stepT0 = this->getDomain()->getCurrentTime();
   double worst = 0.0, sum = 0.0, normW = 0.0;
-  int worstP = -1, count = 0;
+  int worstP = -1, count = 0, nOpen = 0;
+  double openFD = 0.0, stiffMin = -1.0;
   for (int p = 0; p < (int)eles.size(); p++) {
     if (eles[p] == 0) continue;
-    double rel = 0.0, nk = 0.0;
+    LadrunoMPMPoint::TangentCheck tc;
     if (alOverride == 0) eles[p]->setAntiLockingSuppressed(true);     // WP-232j L2
-    const int trc = eles[p]->tangentCheck(scale, eps, rel, nk);
+    const int trc = eles[p]->tangentCheck(scale, eps, tc);
     if (alOverride == 0) eles[p]->setAntiLockingSuppressed(false);
     if (trc < 0) continue;
-    sum += rel;
     count++;
-    if (rel > worst) { worst = rel; worstP = p; normW = nk; }
+    if (tc.open) {                    // WP-320
+      nOpen++;
+      if (tc.normKe > 0.0) openFD = std::max(openFD, tc.normKFD / tc.normKe);
+      continue;
+    }
+    if (tc.normKe > 0.0) {
+      const double q = tc.normK / tc.normKe;
+      if (stiffMin < 0.0 || q < stiffMin) stiffMin = q;
+    }
+    sum += tc.rel;
+    if (tc.rel > worst) { worst = tc.rel; worstP = p; normW = tc.normK; }
   }
   inStep = false;
   armedWindow = false;              // review item 1: no plain `analyze` may run them
-  out = {worst, count > 0 ? sum / count : 0.0, (double)worstP, normW, (double)count};
+  const int nRel = count - nOpen;
+  out = {worst, nRel > 0 ? sum / nRel : 0.0, (double)worstP, normW, (double)count,
+         (double)nOpen, openFD, std::max(stiffMin, 0.0)};
   return 0;
 }
 
@@ -1697,25 +1858,22 @@ void getParticles(Unpacker &u, ladruno_mpm::Particles &P)
 // particle elements, and sendSelf refused a mode-A save without them). WP-232n
 // (tests/mpm_seam_interface.md §5): 8, + the seam rows (definitions, and per born tie its
 // element tag, K, s, lambda, t_conv, g_conv), the seam tag counter and the N-K4 refusal count. A
-// pack below 8 restores with no rows; rows need 8. WP-318: 10, + `mpm tangent` (1 full, 0
-// reduced), the last number of the pack, after the seam block. A pack below 10, 8 with its seam
-// rows included, restores mode A as `reduced`, the matrix it ran with, with a WARNING; mode F and
-// `kinematics small`, which never use the setting, as the default. 9 is reserved by WP-320: this build
-// refuses it.
+// pack below 8 restores with no rows; rows need 8. WP-320 (#1339): 9, + the
+// `mpm opening` switch and, when it is on, one gap per particle; an older pack restores with the
+// switch off and no gap. WP-318: 10, + `mpm tangent` (1 full, 0 reduced), the last number of the
+// pack. A pack below 10 restores mode A as `reduced`, the matrix it ran with, with a WARNING; mode F
+// and `kinematics small`, which never use the setting, as the default. Each block is read in the
+// order of its version: 7, the seam rows, the opening, the tangent.
 const int MPM_PACK_VERSION = 10;
 
 namespace {
-// WP-318: the versions this build writes and reads
-bool packVersionKnown(int v) { return (v >= 1 && v <= 8) || v == MPM_PACK_VERSION; }
+bool packVersionKnown(int v) { return v >= 1 && v <= MPM_PACK_VERSION; }
 
-// The reason a version is refused, printed once per refusal
+// WP-318: the reason a version is refused, printed once per refusal
 void packVersionRefused(int v)
 {
-  opserr << "ERROR mpm restart pack -- version " << v;
-  if (v == 9)
-    opserr << " is reserved by another work package (WP-320) and this build has no reader for it";
-  else opserr << " is not a version this build knows";
-  opserr << ": refused (known: 1 to 8 and " << MPM_PACK_VERSION << ")\n";
+  opserr << "ERROR mpm restart pack -- version " << v << " is not a version this build knows: refused"
+            " (known: 1 to " << MPM_PACK_VERSION << ")\n";
 }
 }  // namespace
 
@@ -1754,6 +1912,13 @@ LadrunoMPMPattern::packState(Vector &out)
   const ladruno_mpm::Grid &G = eng.grid;
   int ver = packVersionOut ? packVersionOut : MPM_PACK_VERSION;         // WP-232j (L8 hook)
   packVersionOut = 0;                                                   // C6: one save only
+  // WP-320 (section 7): the gaps exist only from version 9 on; checked first, so that the reason is named
+  if (ver < 9 && eng.par.opening) {
+    opserr << "WARNING mpm restart pack -- version " << ver << " was requested, but `mpm opening closed`"
+              " needs version " << MPM_PACK_VERSION << " (the gaps): writing version "
+           << MPM_PACK_VERSION << "\n";
+    ver = MPM_PACK_VERSION;
+  }
   // review item 3: `debug packVersion 2|3` checks soil when it is set; soil added after it
   // would still write a pack with no stage record. Checked again here: the current layout.
   if (ver < 4 && anySoil()) {
@@ -1923,6 +2088,11 @@ LadrunoMPMPattern::packState(Vector &out)
         }
     }
     k.put(seamEleNext); k.put((double)nSeamRefusals);
+  }
+  if (ver >= 9) {                                   // WP-320 (section 7): the switch, then the gaps
+    k.put(eng.par.opening);
+    if (eng.par.opening)
+      for (int p = 0; p < eng.P.size(); p++) k.put(this->particleOpening(p));
   }
   if (ver >= 10) k.put(tangentFull ? 1 : 0);        // WP-318 (section 6): the end of the pack
   out.resize((int)k.d.size());
@@ -2214,6 +2384,26 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     seamRows.swap(rows);
     seamEleNext = nextTag;
     nSeamRefusals = nRef;
+  }
+  // WP-320 (section 7): a pack below 9 has no gaps: the switch restores off, for every version set
+  // here so a restore without `wipe` never keeps the live host's. The gaps wait in restoredGap until
+  // the materials are there (restoreOpenings).
+  eng.par.opening = 0;
+  restoredGap.clear();
+  if (ver >= 9) {
+    const int on = (int)u.get();
+    if (on != 0 && on != 1) return -1;
+    if (on)
+      for (int p = 0; p < eng.P.size() && !u.bad; p++) {
+        const double g = u.get();
+        if (!(g >= 0.0) || !std::isfinite(g)) {
+          opserr << "ERROR mpm restart pack -- the gap of particle " << p << " (" << g
+                 << ") is not a volume strain >= 0: refused as corrupt\n";
+          return -1;
+        }
+        restoredGap.push_back(g);
+      }
+    if (!u.bad) eng.par.opening = on;
   }
   // WP-318 (section 6): a pack older than 10 was saved by a build whose only matrix is `reduced`, so
   // mode A under `kinematics hypo` goes on with it and says so. Mode F and `kinematics small` never use

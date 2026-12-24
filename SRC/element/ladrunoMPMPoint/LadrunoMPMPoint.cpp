@@ -710,8 +710,9 @@ LadrunoMPMPoint::g2p(ladruno_mpm::Particles &PP, double flip, bool quasiStatic)
 }
 
 int
-LadrunoMPMPoint::tangentCheck(double scale, double eps, double &rel, double &normK)
+LadrunoMPMPoint::tangentCheck(double scale, double eps, TangentCheck &out)
 {
+  out = TangentCheck();
   if (st != ARMED || mat == 0) return -1;
   // WP-318: in a two-phase epoch the displacement block, with the pressures held. The trial
   // vector has the node's own number of unknowns.
@@ -735,6 +736,11 @@ LadrunoMPMPoint::tangentCheck(double scale, double eps, double &rel, double &nor
   };
   setU(U);
   if (this->update() < 0) { restore(); return -1; }
+  {                                    // WP-320: the kind of the trial point; -1 with the switch off
+    double o[3];
+    mat->getLadrunoOpening(o);
+    out.open = o[1] == 2.0 || o[1] == 3.0;
+  }
   Matrix K(this->getTangentStiff());
   Matrix KFD(n, n);
   int bad = 0;
@@ -753,17 +759,25 @@ LadrunoMPMPoint::tangentCheck(double scale, double eps, double &rel, double &nor
       for (int a = 0; a < ndm; a++)
         KFD(ndm * k + a, j) = (Pp(dofU(k, a)) - Pm(dofU(k, a))) / (2.0 * eps);
   }
-  double d2 = 0.0, k2 = 0.0;
+  // WP-320: K_e in a matrix of its own (getInitialStiff would cache it)
+  Matrix Ke(n, n);
+  tangent(Ke, true);
+  double d2 = 0.0, k2 = 0.0, f2 = 0.0, e2 = 0.0;
   for (int i = 0; i < n; i++)
     for (int j = 0; j < n; j++) {
       const double kij = K(dofU(i / ndm, i % ndm), dofU(j / ndm, j % ndm));
       d2 += (kij - KFD(i, j)) * (kij - KFD(i, j));
       k2 += kij * kij;
+      f2 += KFD(i, j) * KFD(i, j);
+      e2 += Ke(i, j) * Ke(i, j);
     }
   restore();
   if (bad) return -1;
-  normK = std::sqrt(k2);
-  rel = (k2 > 0.0) ? std::sqrt(d2 / k2) : 0.0;
+  out.normK = std::sqrt(k2);
+  out.normKFD = std::sqrt(f2);
+  out.normKe = std::sqrt(e2);
+  const double m2 = std::max(k2, f2);
+  out.rel = (m2 > 0.0) ? std::sqrt(d2 / m2) : 0.0;
   return 0;
 }
 

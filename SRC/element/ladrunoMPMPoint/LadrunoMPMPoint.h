@@ -192,10 +192,18 @@ class LadrunoMPMPoint : public Element
   // converged trial state; SCALE mutant on the position increment. flip = α_F;
   // quasiStatic leaves v and a alone. The element is COMMITTED afterwards.
   void g2p(ladruno_mpm::Particles &P, double flip, bool quasiStatic);
-  // `mpm debug tangentCheck`: ||K - K_FD||_F / ||K||_F at the trial displacement
+  // `mpm debug tangentCheck`: K against K_FD at the trial displacement
   // scale * sin(1.7 j + 0.3) (central differences of step eps); state restored. In a
   // two-phase epoch (WP-318) the displacement block, the pressures held.
-  int  tangentCheck(double scale, double eps, double &rel, double &normK);
+  // WP-320: rel is divided by the larger of the two norms, so a zero K is seen; open is true
+  // when the trial point enters its opening or is open (`mpm opening closed`).
+  struct TangentCheck {
+    double rel = 0.0;                 // ||K - K_FD|| / max(||K||, ||K_FD||), Frobenius
+    double normK = 0.0, normKFD = 0.0;
+    double normKe = 0.0;              // the initial stiffness at the armed state
+    bool   open = false;
+  };
+  int  tangentCheck(double scale, double eps, TangentCheck &out);
   // WP-232n (`mpm seam -k auto`, interface §2.9): the initial stiffness of this support
   // (nen ndm, single phase) WITHOUT caching Ki, so reading the scale changes nothing.
   void initialStiffNoCache(Matrix &K);

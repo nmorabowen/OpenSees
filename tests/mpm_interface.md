@@ -360,12 +360,14 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   elements go or come back with the Domain; no live-host path switches solvers (WP-303 G-X).
 - **Pack version 8** (both modes; WP-232n, #1325) = version 7 + the seam rows, the seam tag counter and
   the N-K4 refusal count (`tests/mpm_seam_interface.md` §5). A pack below 8 restores with no rows.
-- **Pack version 10** (both modes; WP-318, #1454) = version 8 + the `mpm tangent` setting, at the end.
-  Version 9 is reserved (WP-320): this build refuses it, on a restore and in `mpm debug packVersion`.
-  A version-8 pack restores its seam rows. A pack below 10, 8 included, restores mode A with `mpm tangent reduced`, the matrix it
-  ran with, and a WARNING that names the setting and, when the particle masses differ, says that the
-  active grid nodes may differ (the cut-off compares weights since WP-318). Mode F takes the default
-  with no message.
+- **Pack version 9** (both modes; WP-320, #1456) = version 8 + the `mpm opening` switch and, when it is
+  on, one gap per particle. A pack below 9 restores with the switch off and no gap. `mpm debug
+  packVersion 1…8` under `mpm opening closed` writes the current version with a WARNING.
+- **Pack version 10** (both modes; WP-318, #1454) = version 9 + the `mpm tangent` setting, at the end.
+  A version-8 pack restores its seam rows, a version-9 pack also its gaps. A pack below 10 restores
+  mode A with `mpm tangent reduced`, the matrix it ran with, and a WARNING that names the setting and,
+  when the particle masses differ, says that the active grid nodes may differ (the cut-off compares
+  weights since WP-318). Mode F takes the default with no message.
 - **Not restored** (both modes): the particle writer (re-issue `mpm output`, D4); the last step's
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the

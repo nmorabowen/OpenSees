@@ -86,6 +86,9 @@ static_assert(ladruno_mpm::MUT_S_NOG0 == LADRUNO_MUT_SEAMNOG0, "MPM mutation cod
 static_assert(ladruno_mpm::MUT_S_ONESIDE == LADRUNO_MUT_SEAMONESIDE, "MPM mutation code SEAMONESIDE drifted");
 static_assert(ladruno_mpm::MUT_S_RAWS == LADRUNO_MUT_SEAMRAWS, "MPM mutation code SEAMRAWS drifted");
 static_assert(ladruno_mpm::MUT_S_BORNREF == LADRUNO_MUT_SEAMBORNREF, "MPM mutation code SEAMBORNREF drifted");
+// WP-320: the opening mutants (DruckerPrager.cpp)
+static_assert(ladruno_mpm::MUT_M_GAPFORGET == LADRUNO_MUT_GAPFORGET, "MPM mutation code GAPFORGET drifted");
+static_assert(ladruno_mpm::MUT_M_OPENDILATE == LADRUNO_MUT_OPENDILATE, "MPM mutation code OPENDILATE drifted");
 // WP-318 (T9): the mode-A tangent and cut-off mutants
 static_assert(ladruno_mpm::MUT_MATGEO == LADRUNO_MUT_MATGEO, "MPM mutation code MATGEO drifted");
 static_assert(ladruno_mpm::MUT_MCUTGLOBAL == LADRUNO_MUT_MCUTGLOBAL, "MPM mutation code MCUTGLOBAL drifted");
@@ -99,7 +102,8 @@ static_assert(ladruno_mpm::MUT_MCUTLOCAL == LADRUNO_MUT_MCUTLOCAL, "MPM mutation
 class LadrunoMPMPattern::Mats : public ladruno_mpm::MaterialPoints
 {
  public:
-  Mats(std::vector<NDMaterial *> &m) : mats(m), eps3(3), eps6(6), idleTmr(nullptr), matTmr(&idleTmr) {}
+  Mats(std::vector<NDMaterial *> &m, const LadrunoMPMPattern &h)
+    : mats(m), host(h), eps3(3), eps6(6), idleTmr(nullptr), matTmr(&idleTmr) {}
 
   // WP-232g (M0b): the material update's share of a mode-F step. The core
   // (LadrunoMPMCore.h) stays OpenSees-free and interleaves the material call with
@@ -203,6 +207,9 @@ class LadrunoMPMPattern::Mats : public ladruno_mpm::MaterialPoints
     return true;
   }
 
+  // WP-320: read only, also on worker threads; the engine asks only under `mpm opening closed`
+  double opening(int p) const override { return host.particleOpening(p); }
+
   // ---- WP-253: the calls the threaded mode-F step makes on worker threads -----------------
   // Reached only when every particle material answers ladrunoThreadSafeUpdate() AND
   // ladrunoThreadSafeForm() (the host's matThreaded check): setTrialStrain is the Update
@@ -279,6 +286,7 @@ class LadrunoMPMPattern::Mats : public ladruno_mpm::MaterialPoints
   }
 
   std::vector<NDMaterial *> &mats;
+  const LadrunoMPMPattern &host;             // WP-320: the gaps
   Vector eps3, eps6;
   ops_profiler::ScopedTimerOpt idleTmr;      // WP-232g: never engaged (a null name)
   ops_profiler::ScopedTimerOpt *matTmr;      // WP-232g: idleTmr, or the host's deep scope
@@ -329,7 +337,7 @@ LadrunoMPMPattern::LadrunoMPMPattern(int tag)
     committedCount(0), g2pRan(false), g2pSkipped(false), nG2P(0), nAccepted(0), nRetries(0),
     nDomainChanges(0), nConnChanges(0), epochSteps(0)
 {
-  adapter = new Mats(mats);
+  adapter = new Mats(mats, *this);
   link->host = this;
 }
 
@@ -346,7 +354,7 @@ LadrunoMPMPattern::LadrunoMPMPattern()
     committedCount(0), g2pRan(false), g2pSkipped(false), nG2P(0), nAccepted(0), nRetries(0),
     nDomainChanges(0), nConnChanges(0), epochSteps(0)
 {
-  adapter = new Mats(mats);
+  adapter = new Mats(mats, *this);
   link->host = this;
 }
 
@@ -728,6 +736,13 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
     // record (ManzariDafalias.cpp:884), after unpackState re-asserted it: assert it again, last,
     // as mode A's order does (its elements are received before the load patterns).
     if (sanisandStage != 0) LadrunoSANISAND::ladrunoRestoreStageFlag(sanisandStage);
+    // WP-320 (section 7): a received material has its switch off. Assembled mode A does this in relinkElements.
+    std::string err;
+    if (restoreOpenings(err) < 0) {
+      opserr << "ERROR LadrunoMPMPattern::recvSelf -- " << err.c_str() << "\n";
+      releaseOwnMaterials();
+      return -1;
+    }
   }
   // WP-303 (G-MUT): RSTNOMF drops the restored solver record after a clean restore -- the
   // #1299 bug: the run resumes on the assembled solver with the default configuration
@@ -769,7 +784,9 @@ LadrunoMPMPattern::Print(OPS_Stream &s, int)
   s << ", " << eng.P.size() << " particles, basis "
     << ladruno_mpm::basisName(eng.par.basis) << ", flip " << eng.par.flip
     << ", damping " << eng.par.damping << ", antiLocking "
-    << (eng.par.antiLocking ? "fbar" : "off") << endln;
+    << (eng.par.antiLocking ? "fbar" : "off");
+  if (eng.par.opening) s << ", opening closed";      // WP-320
+  s << endln;
 }
 
 LoadPattern *
@@ -947,6 +964,15 @@ LadrunoMPMPattern::admitMaterial(int matTag, NDMaterial *&copy, bool &isElastic,
     delete copy;
     copy = 0;
     return -1;
+  }
+  if (eng.par.opening) {               // WP-320 (section 2): the switch is on before this particle
+    err = openingRefusal(copy);
+    if (!err.empty()) {
+      delete copy;
+      copy = 0;
+      return -1;
+    }
+    if (isDruckerPragerTag(ct)) copy->setLadrunoOpening(1);
   }
   isElastic = (ct == ND_TAG_ElasticIsotropicPlaneStrain2d ||
                ct == ND_TAG_ElasticIsotropicThreeDimensional);
@@ -1250,6 +1276,13 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
   }
   {
     const std::string why = stageGuard();            // WP-232k (D10)
+    if (!why.empty()) {
+      opserr << "ERROR mpm analyze -- " << why.c_str() << "\n";
+      return -1;
+    }
+  }
+  {
+    const std::string why = openingGuard();          // WP-320 (section 2)
     if (!why.empty()) {
       opserr << "ERROR mpm analyze -- " << why.c_str() << "\n";
       return -1;
@@ -1752,6 +1785,10 @@ LadrunoMPMPattern::analyzeMatrixFree(int nSteps, double dt, const LadrunoMPMAnal
     const std::string why = stageGuard();
     if (!why.empty()) { opserr << "ERROR mpm analyze -- " << why.c_str() << "\n"; return -1; }
   }
+  {
+    const std::string why = openingGuard();          // WP-320 (section 2)
+    if (!why.empty()) { opserr << "ERROR mpm analyze -- " << why.c_str() << "\n"; return -1; }
+  }
   if (!stepped) {
     snapshot = eng.P;
     haveSnapshot = true;
@@ -1972,6 +2009,13 @@ LadrunoMPMPattern::engineAffineCheck(const double *A, const double *b, std::vect
   ops_TheActiveElement = saved;
 }
 
+// WP-320: `mpm info volume`; here because the adapter's class is complete only in this file
+void
+LadrunoMPMPattern::volumeInfo(double out[4]) const
+{
+  eng.solidVolume(*adapter, out);
+}
+
 int
 LadrunoMPMPattern::reset(void)
 {
@@ -1987,6 +2031,7 @@ LadrunoMPMPattern::reset(void)
     if (relinkElements(err) < 0) opserr << "WARNING mpm reset -- " << err.c_str() << "\n";
   }
   teardownModeA();
+  restoredGap.clear();              // WP-320: every gap goes back to 0 (revertToStart below); the switch stays
   // WP-232n Round 3: the grid is gone, so any node left with a committed displacement is the FE
   // side, which this command does not reach (silent before; the next tie is born there force-free)
   if (!seamRows.empty() && this->getDomain() != 0) {
