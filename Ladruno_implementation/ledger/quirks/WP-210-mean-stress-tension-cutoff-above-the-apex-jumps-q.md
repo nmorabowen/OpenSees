@@ -75,3 +75,10 @@ apex) or `-tension rankine` there is no jump.
 - **Do this:** find the factor with the transient march of the 210 plan, "Strength reduction". In a
   static analysis use `-tension rankine`, or `-sigmat` above c cot(phi) if tension is acceptable.
 - Same cause as #1368 (the cut is not enforced after the cap regimes); the kernel is unchanged here.
+
+#### Follow-up (WP-1264)
+
+The WP-285 follow-up above says of #1264 "regime chattering, no jump". There is a jump, but not at the tension cut: a
+failure return was accepted outside the shear surface (quirk `WP-1264-hs-failure-return-outside-the-shear-surface`).
+WP-1264 fixes that and does not touch the tension corner. The jump of the WP-317 follow-up is another one and stays
+(#1368). The T5 cap-on leg is not re-run, so #1264 stays open.

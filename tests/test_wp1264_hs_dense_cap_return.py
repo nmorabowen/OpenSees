@@ -9,9 +9,9 @@
 
 The return map tries the active sets in order. When the shear return violated the cap, the kernel took the
 failure return if that one fitted the cap, and never asked whether it lies inside the shear surface. In dense
-dilatant soil it does not: the right return is then the shear+cap corner. The wrong one is too strong by up to
-24 % in q, is not continuous with its neighbours, and Newton found no solution: a drained triaxial test at 300
-fixed steps stopped at 75 to 82 % of the strength.
+dilatant soil it does not: the right return is then the shear+cap corner. The wrong one is too strong (13 to
+16 % in q on the four frozen steps below), is not continuous with its neighbours, and Newton found no
+solution: a drained triaxial test at 300 fixed steps stopped at 75 to 82 % of the strength.
 
 Host tests (g++ and the Python mirror, no engine):
   1. four frozen steps of the mirror against a separate model in 40-digit arithmetic, and eight steps where the

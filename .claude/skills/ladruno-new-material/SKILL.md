@@ -147,6 +147,13 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       the cutoff AT the floored apex with dilatancy on. Quirks: "A mean-stress tension cutoff at a
       FLOORED apex that collapses every p_tr <= p_cut trial to p_cut*I skips the tension multiplier
       test".
+- [ ] An active-set search must test each return against EVERY surface that is not active in it, not only
+      the next one in the list (LadrunoHS: the failure return was tested against the cap and not against
+      the shear surface; dense sand stopped at 75 to 82 % of its strength, WP-1264). An FD tangent does
+      not see it. Quirks: "A failure return that is not tested against the shear surface".
+- [ ] In a nested root search converge the inner solve well below the outer tolerance, and never report
+      "no root" on a bracket that still holds one (LadrunoHS shear return, WP-1264). Quirks: "A nested
+      root search whose inner solve is not converged".
 - [ ] A reset of a history (stage flip, "reset small strain") must reset EVERY origin that history
       is measured from, or the gravity strain re-enters it at the first post-reset cycle (LadrunoHS
       Masing rejoin, WP-285 G08). Gate it with a staged point against its `-sig03` twin on the
