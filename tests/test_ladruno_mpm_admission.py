@@ -60,8 +60,8 @@ ROUTE_S_ONLY = "route[- ]?S|two-?phase"                  # of the explicit drive
 
 
 def _is_control(row):
-    """The row warns because the driver does not read it. `contact` acts, with a known fault, and
-    `gridvel:massless` depends on where the material is."""
+    """The row warns because the driver does not read it. `gridvel:massless` depends on where the
+    material is."""
     return "warns" in M["set"][row] and "honours" in M["set"][row]
 
 
@@ -117,8 +117,6 @@ class Recipe:
     step: Optional[Callable] = None                     # (n, dt) when STEP does not show it
     plain_may_fail: bool = False                        # the run without the setting is refused
     query: bool = False                                 # the setting is a query after the step
-    also: str = ""                                      # a warning must contain this too
-    effect: bool = False                                # a `warns` row that must still act
     plain: Optional[Callable] = None                    # what the run without the setting gets
 
 
@@ -201,8 +199,7 @@ RECIPES = {
     "MultipleSupport": Recipe(lambda ops, drv: ops.pattern("MultipleSupport", 9)),
     "fix": Recipe(_mpm("fix", "ymax", "x")),
     "wall": Recipe(_mpm("wall", "ymin", 0.3), deck={"floor": False}),
-    "contact": Recipe(_mpm("contact", 1, 2, "-mu", 0.3), deck={"stack": True}, also="#1330",
-                      effect=True),
+    "contact": Recipe(_mpm("contact", 1, 2, "-mu", 0.3), deck={"stack": True}),
     "gridvel": Recipe(_mpm("gridvel", "lid", "box", -0.1, 0.99, 1.1, 1.01, "v", "free", -0.05)),
     # between two rows of nodes, and over nodes 0.5 m away from every body
     "gridvel:empty": Recipe(_mpm("gridvel", "lid", "box", -0.1, 0.90, 1.1, 0.95, "v", "free", -0.05)),
@@ -332,20 +329,14 @@ def test_a1_matrix(row, drv, want):
             said = [_named(text, word)] + [_goes_on(ops, n, dt, word) for _ in range(2)]
             ends.append(_state(ops))
             assert ends[-1]["x"] != start
-        if not rec.effect:
-            assert ends[0] == ends[1], "the setting is not read, and the answer changed"
+        assert ends[0] == ends[1], "the setting is not read, and the answer changed"
         assert [len(s) for s in said] == [0, 1, 0], \
             "WARNINGs that name %s at [the command, `mpm analyze`, a second one]: %s" % (word, said)
-        assert rec.also in said[1][0], said[1][0]
         if _is_control(row):
             _says_who_reads_it(said[1][0], row)
         ops.mpm("reset")
         ops.setTime(0.0)
         assert len(_goes_on(ops, n, dt, word)) == 1, "a new epoch warns again"
-        if rec.effect:
-            plain, _ = _run(ops, drv, rec, False)
-            changed, _ = _run(ops, drv, rec, True)
-            assert _change(plain, changed) > EFFECT
     ops.wipe()
 
 
@@ -567,7 +558,7 @@ def test_a2_the_matrix_is_well_formed():
     assert set(M["set"]) == set(RECIPES)
     assert set(M["says"]) <= set(M["set"])
     assert [r for r in M["set"] if "warns" in M["set"][r] and not _is_control(r)] == \
-        ["contact", "gridvel:massless"]
+        ["gridvel:massless"]
 
 
 _COLUMNS = {"explicit": "explicit", "explicit with contact": "contact", "route S": "routeS",

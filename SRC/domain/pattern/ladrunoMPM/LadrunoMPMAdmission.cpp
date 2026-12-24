@@ -35,7 +35,8 @@
 //  - stepAdmission: what depends on where the material is, before each step: a gridvel box, a
 //    traction, a plate or a pfix away from the particles (R4, R7, R8). Warnings once per epoch;
 //    one refusal, a load that does not reach the material.
-//  - warnSettings: the table's warnings and the contact one (R9), after every refusal has passed.
+//  - warnSettings: the table's warnings, after every refusal has passed. (R9, a warning about every
+//    contact row, went with WP-319's contact normal.)
 //  - the seeding report of `mpm body` (R6).
 //
 // No numerics here: nothing in this file writes the particle or the grid state.
@@ -287,20 +288,13 @@ LadrunoMPMPattern::warnOnce(const std::string &key, const std::string &text)
   opserr << "WARNING mpm analyze -- " << text.c_str() << "\n";
 }
 
-// At every `mpm analyze` that no admission refused: the controls this driver goes on without, and
-// (R9) a contact row. WP-319 replaces the contact normal and removes the second.
+// At every `mpm analyze` that no admission refused: the controls this driver goes on without.
 void
 LadrunoMPMPattern::warnSettings(unsigned drv)
 {
   std::vector<std::pair<std::string, std::string>> ignored;
   settingsAdmission(drv, &ignored);
   for (const auto &w : ignored) warnOnce(w.first, w.second);
-  if (!eng.contact.empty())
-    warnOnce("contact",
-             "`mpm contact` gives wrong slides in ordinary cases (#1330): a body can stop at its own"
-             " leading corner. The only sliding configuration verified today: a contact surface parallel"
-             " to the grid and exactly ON a grid line, the gimp basis, and a slider no denser than what"
-             " it slides on. Check any other case against a closed form");
 }
 
 // ---------------------------------------------------------------------------

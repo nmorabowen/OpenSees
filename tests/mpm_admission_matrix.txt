@@ -34,8 +34,8 @@
 #   refuses   the command or `mpm analyze` fails, the message names the setting, no particle changes
 #   warns     the command is accepted and the run goes on. `mpm analyze` prints one WARNING per epoch
 #             that names the setting. In a row that some driver honours, the answer is the one without
-#             the setting, bit for bit, and the warning lists the drivers that read it. Two rows warn
-#             for another reason: contact (it acts; #1330) and gridvel:massless
+#             the setting, bit for bit, and the warning lists the drivers that read it. One row warns
+#             for another reason: gridvel:massless
 # A value equal to the default is not a setting: it is accepted in every driver, without a message.
 
 drivers                     explicit contact  routeS   implicit quasiStatic mfImplicit mfQuasiStatic
@@ -65,7 +65,7 @@ set MultipleSupport         refuses  refuses  refuses  refuses  refuses     refu
 # ---- grid conditions ----------------------------------------------------------------------------
 set fix                     honours  honours  honours  honours  honours     honours    honours
 set wall                    honours  honours  refuses  refuses  refuses     refuses    refuses
-set contact                 warns    warns    refuses  refuses  refuses     refuses    refuses
+set contact                 honours  honours  refuses  refuses  refuses     refuses    refuses
 set gridvel                 honours  honours  honours  honours  honours     honours    honours
 set gridvel:empty           refuses  refuses  refuses  refuses  refuses     refuses    refuses
 set gridvel:massless        warns    warns    warns    warns    warns       warns      warns
