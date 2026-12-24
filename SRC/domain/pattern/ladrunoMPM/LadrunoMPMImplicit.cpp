@@ -1778,7 +1778,7 @@ LadrunoMPMPattern::packState(Vector &out)
     k.put(c.quasiStatic ? 1 : 0); k.put(c.newmarkGamma); k.put(c.newmarkBeta);
     k.put(c.newmarkExplicit ? 1 : 0); k.put(c.rayAlphaM); k.put(c.ghostGamma); k.put(c.massCutoff);
     k.put(c.tol); k.put(c.absTol); k.put(c.maxNewton); k.put(c.gmresRestart); k.put(c.maxRestarts);
-    k.put(c.linTol); k.put(c.useExactTangent ? 1 : 0); k.put(c.useBlockJacobi ? 1 : 0);
+    k.put(c.linTol); k.put(c.useExactTangent ? (c.tangentPinned ? 2 : 1) : 0); k.put(c.useBlockJacobi ? 1 : 0);
     k.put(c.useOpenMP ? 1 : 0); k.put(c.runTaylorTest ? 1 : 0);
     // the epoch's counters (`mpm info mf*`, `gridNodes`), so a restored run reports what the
     // uninterrupted one does
@@ -2010,7 +2010,10 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     c.massCutoff = u.get();
     c.tol = u.get(); c.absTol = u.get(); c.maxNewton = (int)u.get(); c.gmresRestart = (int)u.get();
     c.maxRestarts = (int)u.get();
-    c.linTol = u.get(); c.useExactTangent = u.get() != 0.0; c.useBlockJacobi = u.get() != 0.0;
+    c.linTol = u.get();
+    const double jvp = u.get();                     // WP-1478: 0 fd, 1 tangent, 2 `-jvp tangent` given
+    c.useExactTangent = jvp != 0.0; c.tangentPinned = jvp == 2.0;
+    c.useBlockJacobi = u.get() != 0.0;
     c.useOpenMP = u.get() != 0.0; c.runTaylorTest = u.get() != 0.0;
     mfNewtonTotal = (long)u.get(); mfKrylovTotal = (long)u.get(); mfResEvalsTotal = (long)u.get();
     mfMatVecsTotal = (long)u.get(); mfFdFallbackTotal = (long)u.get(); mfNonMonotoneTotal = (long)u.get();
