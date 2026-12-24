@@ -69,6 +69,7 @@ SecantLineSearch::newStep(LinearSOE &theSOE)
 int 
 SecantLineSearch::search(double s0, 
 				 double s1, 
+				 const Vector &dU,  // Ladruno (WP-325)
 				 LinearSOE &theSOE, 
 				 IncrementalIntegrator &theIntegrator)
 {
@@ -92,7 +93,10 @@ SecantLineSearch::search(double s0,
   double sJm1   = s0;
   double r = r0;
 
-  const Vector &dU = theSOE.getX();
+  // Ladruno (WP-325): the full step as the integrator applied it (update() has written it
+  // into X). dU is the caller's own copy of the direction; upstream kept a reference to X
+  // here, so every update() of the search shortened the direction it was searching along.
+  const Vector dX(theSOE.getX());
 
   if (printFlag == 0) {
     opserr << "Secant Line Search - initial: "
@@ -165,8 +169,10 @@ SecantLineSearch::search(double s0,
   } //end while
 
   // set X in the SOE for the revised dU, needed for convergence tests
-  *x = dU;
-  if (eta != 0.0)
+  // Ladruno (WP-325): never less than the full step. A shortened step is not a sign of
+  // convergence, and under displacement control the load factor lags with it, unseen by X.
+  *x = dX;
+  if (eta > 1.0)
     *x *= eta;
   theSOE.setX(*x);
 

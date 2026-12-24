@@ -68,6 +68,7 @@ BisectionLineSearch::newStep(LinearSOE &theSOE)
 int 
 BisectionLineSearch::search(double s0, 
 			    double s1, 
+			    const Vector &dU,  // Ladruno (WP-325)
 			    LinearSOE &theSOE, 
 			    IncrementalIntegrator &theIntegrator)
 {
@@ -93,7 +94,10 @@ BisectionLineSearch::search(double s0,
   double etaJ   = 1.0;
   double compoundFactor = 0.0;
 
-  const Vector &dU = theSOE.getX();
+  // Ladruno (WP-325): the full step as the integrator applied it (update() has written it
+  // into X). dU is the caller's own copy of the direction; upstream kept a reference to X
+  // here, so every update() of the search shortened the direction it was searching along.
+  const Vector dX(theSOE.getX());
 
   if (printFlag == 0) {
     opserr << "Bisection Line Search - initial: " 
@@ -112,6 +116,7 @@ BisectionLineSearch::search(double s0,
     else
     */
     etaU = etaJ * 4.0;
+    if (etaU > maxEta)  etaU = maxEta;  // Ladruno (WP-325): upstream went to 16 with maxEta 10
 
     //update the incremental difference in response and determine new unbalance
     *x = dU;
@@ -120,6 +125,7 @@ BisectionLineSearch::search(double s0,
     *x *= factor;
 
     etaJ = etaU;
+    eta = etaU;  // Ladruno (WP-325)
 
     if (theIntegrator.update(*x) < 0) {
       opserr << "WARNING BisectionLineSearch::search() -";
@@ -141,8 +147,13 @@ BisectionLineSearch::search(double s0,
 
     // check if we have a solution we are happy with
     r = fabs( sU / s0 ); 
-    if (r < tolerance)
+    if (r < tolerance) {
+      // Ladruno (WP-325): the step taken; upstream left the last increment in X
+      *x = dX;
+      *x *= eta;
+      theSOE.setX(*x);
       return 0;
+    }
 
     if (printFlag == 0) {
       opserr << "Bisection Line Search - bracketing: " << count 
@@ -153,13 +164,13 @@ BisectionLineSearch::search(double s0,
   // return if no bracket for a solution found, resetting to initial values
   if (sU * sL > 0.0) {
     *x = dU;
-    theSOE.setX(*x);
     *x *= -compoundFactor;
     // Ladruno (WP-261): check the reset like every other update in this search
     if (theIntegrator.update(*x) < 0 || theIntegrator.formUnbalance() < 0) {
       opserr << "WARNING BisectionLineSearch::search() - the Integrator failed resetting the step\n";
       return -1;
     }
+    theSOE.setX(dX);  // Ladruno (WP-325): after the reset, whose update() writes X
     return 0; 
   }
 
@@ -233,8 +244,10 @@ BisectionLineSearch::search(double s0,
   } //end while
 
   // set X in the SOE for the revised dU, needed for convergence tests
-  *x = dU;
-  if (eta != 0.0) 
+  // Ladruno (WP-325): never less than the full step. A shortened step is not a sign of
+  // convergence, and under displacement control the load factor lags with it, unseen by X.
+  *x = dX;
+  if (eta > 1.0) 
     *x *= eta;
 
   theSOE.setX(*x);
