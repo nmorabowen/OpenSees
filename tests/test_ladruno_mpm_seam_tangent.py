@@ -117,15 +117,15 @@ def test_pack_holds_the_rows_and_the_setting(ops, tangent, tmp_path, capfd):
 
 
 def test_an_unknown_pack_version_is_refused(ops, capfd):
-    """8, 9 (`mpm opening`, WP-320) and 10 are known; the next number is not."""
+    """8, 9 (`mpm opening`, WP-320), 10 and 11 (the contact tallies, WP-319) are known; the next number is not."""
     _model(ops, "full", row=False)
-    for v in (8, 9, 10):
+    for v in (8, 9, 10, 11):
         ops.mpm("debug", "packVersion", v)
     capfd.readouterr()
     with pytest.raises(Exception):
-        ops.mpm("debug", "packVersion", 11)
+        ops.mpm("debug", "packVersion", 12)
     err = capfd.readouterr().err
-    assert "version 11 is not a version this build knows" in err and "known: 1 to 10" in err, err
+    assert "version 12 is not a version this build knows" in err and "known: 1 to 11" in err, err
 
 
 def test_pack_asked_below_8_before_the_row(ops, tmp_path, capfd):
@@ -143,7 +143,7 @@ def test_pack_asked_below_8_before_the_row(ops, tmp_path, capfd):
     capfd.readouterr()
     ops.save(1)
     err = capfd.readouterr().err
-    assert "seam rows need version 8: writing version 10" in err, err
+    assert "seam rows need version 8: writing version 11" in err, err
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
     ops.database("File", db)

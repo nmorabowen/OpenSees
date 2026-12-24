@@ -1374,9 +1374,13 @@ PARTICLE_GLOBAL_SERIES = {
                                   "nGapOpen"], "", 0),
     "contactImpulse": (lambda nd: ["Jn", "Jt", "JnCum", "JtCum"], "F*t", 0),
     "contactWork": (lambda nd: ["W", "WCum"], "F*L", 0),
+    # WP-319: optional at minor 5 (files written before it lack them), always both
+    "contactDissipation": (lambda nd: ["Ed", "EdCum"], "F*L", 0),
+    "contactFallback": (lambda nd: ["nFbGradient", "nFbCentroid", "nFallbackCum"], "", 0),
 }
 PARTICLE_GLOBALS_ALWAYS = ("kineticEnergy", "momentum", "maxSpeed")
 PARTICLE_GLOBALS_CONTACT = ("contactCounts", "contactImpulse", "contactWork")
+PARTICLE_GLOBALS_CONTACT_WP319 = ("contactDissipation", "contactFallback")
 PARTICLE_FIELD_NAME = re.compile(r"^(?:[A-Z][A-Z0-9_]*|STATE_[A-Za-z0-9_]+)$")
 UUID4 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 MAX_SAFE_ID = 2**53 - 1
@@ -1722,6 +1726,9 @@ def _validate_particle_globals(r, stage, ndim, steps, times, err) -> None:
     have_contact = [n for n in PARTICLE_GLOBALS_CONTACT if n in od]
     if have_contact and len(have_contact) != len(PARTICLE_GLOBALS_CONTACT):
         err(f"C2-GLOB: {path}: the contact series come together, found only {have_contact}")
+    have_319 = [n for n in PARTICLE_GLOBALS_CONTACT_WP319 if n in od]
+    if have_319 and (len(have_319) != len(PARTICLE_GLOBALS_CONTACT_WP319) or not have_contact):
+        err(f"C2-GLOB: {path}: the WP-319 contact series come together and with the contact series, found {have_319}")
     for name in od:
         ctx = f"{path}/{name}"
         if name not in PARTICLE_GLOBAL_SERIES:

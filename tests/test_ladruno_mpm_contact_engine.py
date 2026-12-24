@@ -13,7 +13,7 @@ real `mpm` command:
 * C1 (structural) -- bodies with a row that never meet give the no-row run bit for bit;
 * Amendment 1 (K5') -- the extent gap test: a pair node that approaches with its bodies' extents
   apart is flag 4, uncorrected, counted in `nGapOpen` (index 15), its `d > 0` the last column of a
-  13 + 9 nd pair record; every corrected node has `d <= 0`;
+  13 + 9 nd pair record; every corrected node has `d <= 0` (to 1e-12 h since Amendment 3);
 * C2 / C7 smoke -- two approaching bodies: total momentum conserved, swapping the bodies'
   labels gives the same bits, the contact is active (impulses > 0), and n threads equal 1
   thread bit for bit, tallies and dumps included.
@@ -182,7 +182,7 @@ def test_rows_tallies_and_reset():
     build(ops, blocks(contact=False))
     assert _l(ops.mpm("debug", "contact", "rows")) == []
     q = _l(ops.mpm("debug", "contact"))
-    assert len(q) == 16 and q[0] == 0.0 and q[1] == -1.0, q
+    assert len(q) == 22 and q[0] == 0.0 and q[1] == -1.0, q     # Amendment 4, A4.5 (WP-319)
     ops.mpm("contact", 2, 1, "-mu", 0.3)                 # stored canonically (1, 2)
     assert _l(ops.mpm("debug", "contact", "rows")) == [1.0, 2.0, 0.3]
     ops.mpm("contact", 1, 2, "-mu", 0.5)                 # a repeated pair replaces mu
@@ -244,7 +244,7 @@ def _refused_step(cmds, tag):
     assert steps[n][1] == steps[n + 4][1], "a refused step must leave the particles untouched"
     q = steps[n + 5][1]
     assert q[1] == 0.0 and q[6] > 0.0 and q[10] == 0.0, q
-    assert all(q[k] == 0.0 for k in (2, 3, 4, 5, 7, 8, 9, 14, 15)), q
+    assert all(q[k] == 0.0 for k in (2, 3, 4, 5, 7, 8, 9, 14, 15, *range(16, len(q)))), q
     return err[-1], steps, n
 
 
@@ -325,7 +325,7 @@ def test_k5p_gap_open_then_closed():
     ops.mpm("debug", "contact", "record", "on")
     ops.mpm("analyze", 1, 2.0e-4)
     q = _l(ops.mpm("debug", "contact"))
-    assert len(q) == 16, q
+    assert len(q) == 22, q
     recs = _records(_l(ops.mpm("debug", "contact", "nodes")), nd)
     assert len(recs) == q[2] > 0, (len(recs), q)
     open4 = [r for r in recs if r[5] == 4.0]
@@ -343,7 +343,7 @@ def test_k5p_gap_open_then_closed():
         for r in _records(_l(ops.mpm("debug", "contact", "nodes")), nd):
             if r[5] in (2.0, 3.0):
                 corrected += 1
-                assert r[-1] <= 0.0, r
+                assert r[-1] <= 1e-12 * 0.125, r               # A3.6: closed to 1e-12 h
             elif r[5] == 4.0:
                 assert r[-1] > 0.0, r
             elif r[5] == 0.0:

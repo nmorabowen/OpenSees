@@ -1,4 +1,4 @@
-"""WP-232m gate C0: the contact engine against the numpy oracle, rel 1e-12.
+"""WP-232m gate C0 (rule: WP-319's Amendments 3 to 5): the contact engine against the numpy oracle, rel 1e-12.
 
 The oracle (tests/mpm_contact_reference.py) is written from tests/mpm_contact_interface.md alone;
 its numbers are stored in tests/mpm_contact_cases.txt (the c0_* cases: (i) one grid update on a
@@ -7,14 +7,23 @@ steps, mu 0 and 0.3, gimp and linear; (iii) clarification A8: a fix face at the 
 local damping (K3'), the zero-normal branch, explicit ids out of storage order (A5)). Amendment 1
 (K5', the extent gap test) is in: the pair record carries d last (13 + 9 nd), the tallies are 16
 (nGapOpen), flag 4 is a gap-open node; the blocks of (ii) show flag 4, those of (iii) start with
-their extents touching (d = 0 is closed) so its face-node K3a and damping paths stay exercised. The engine runs the same decks through the documented
+their extents touching (d = 0 is closed) so its face-node K3a and damping paths stay exercised.
+Amendment 3 (WP-319, the closest-point normal) added (iv): 3D nodes whose closest points lie inside an
+edge of each hull and inside a face, unequal and anisotropic half-lengths, and the two fallbacks for
+overlapping hulls. Amendment 4 (WP-319, the held-flat nodes) added (v): half a sheet on a fixed face, with
+flag 5 at the face nodes; the tallies are 22 (nHeldFlat), and the numbers of the older cases did not change,
+bit for bit. Amendment 5 (each particle's own half-extent at a held node) added (vi): particles of different size
+beside a fixed face and beside an axis of two fixed faces; again no older number changed. The engine runs the same
+decks through the documented
 commands (232c's harness translation, then `mpm contact`, `mpm debug contact record on`,
 `mpm analyze`) and is compared through `mpm debug contact`, its `nodes` and `grid` dumps
 (interface §7) and `mpm particleData`.
 
-The engine half skips cleanly while the build has no `mpm contact`. The oracle half (self-checks:
-the case file is the oracle's, momentum to round-off, label-swap symmetry, the dumps' own algebra,
-a contact step with no pair node is 232b's step, the C5 helpers) is numpy only and always runs.
+The engine half skips while neither the build nor the source has Amendment 3, and fails when the source
+has it and the build does not return 22 tallies (mpm_contact_normal_decks.require_amendment3).
+The oracle half (self-checks: the case file is the oracle's, momentum to round-off, label-swap symmetry,
+the dumps' own algebra, a contact step with no pair node is 232b's step, the C5 helpers) is numpy only and
+always runs.
 No contact number runs before C0 passes (232m brief).
 
 Comparison rule (orchestrator ruling on the first engine run): integer columns exactly; every
@@ -24,6 +33,7 @@ gradients, the normal, the velocities, the impulse, the work for the pair-node d
 gradient, the momentum, the velocities, the acceleration for the field-node dump), never per
 column. F's scale is 1, so an off-diagonal of F that is round-off zero in both codes passes. This
 fixes the scale; it does not widen rel 1e-12.
+The oracle is compared with its own stored file by the same rule (test_oracle_reproduces_the_case_file).
 
 Command order: the explicit `mpm particle` commands go after the body initial conditions (see
 `_ordered`), so that each keeps its own v and s, as the case grammar and the oracle have it.
@@ -43,6 +53,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import mpm_contact_reference as C  # noqa: E402
+from mpm_contact_normal_decks import require_amendment3  # noqa: E402
 import mpm_reference as R  # noqa: E402
 
 pytestmark = pytest.mark.zone_a
@@ -52,6 +63,11 @@ C0 = [n for n in CASES if n.startswith("c0_")]
 REL = 1e-12
 INT_NODE_COLS = (0, 1, 2, 3, 4, 5)       # id, fA, fB, bodyA, bodyB, flag
 INT_GRID_COLS = (0, 1)                   # f, id
+INT_TALLIES = tuple(k for k, n in enumerate(C.TALLY_NAMES) if n[0] == "n" or n == "accepted")      # the counts
+
+
+def _ndm(name):
+    return int(next(t[1] for t in CASES[name] if t[0] == "ndm"))
 
 
 def _expected(name, obs):
@@ -134,15 +150,25 @@ def oracle(name, lines=None):
 
 @pytest.mark.parametrize("name", C0)
 def test_oracle_reproduces_the_case_file(name):
-    """The stored numbers are the oracle's (a stale case file fails here, not in the engine test)."""
+    """The stored numbers are the oracle's (a stale case file fails here, not in the engine test).
+
+    By the rule the engine is judged with (module docstring): counts, ids and flags exactly, everything else to rel
+    1e-12 of its field group. Not to the last bit: numpy's sums and matrix products use other instructions, in another
+    order, on another processor or in another numpy version. The first run on hosted Linux failed three of these cases
+    that way, and without AVX2 and FMA3 all but one of them differ from the file, by up to 5e-14 of a field group.
+    A stale file is off by far more than 1e-12, or in a count or a flag."""
     res = oracle(name)
     lines = CASES[name]
-    assert np.array_equal(res["contact_last"], _expected(name, "contact_last"))
+    exp = _expected(name, "contact_last")
+    bad = [f"{C.TALLY_NAMES[k]}: got {g!r}, stored {e!r}" for k, (g, e) in enumerate(zip(res["contact_last"], exp))
+           if not (g == e if k in INT_TALLIES else abs(g - e) <= REL * max(abs(e), 1e-300))]
+    assert len(exp) == len(C.TALLY_NAMES) == len(res["contact_last"]) and not bad, bad
     assert not _cmp_records(res["nodes"], C.records(lines, "cnode"), INT_NODE_COLS, "nodes")
     assert not _cmp_records(res["grid"], C.records(lines, "cgrid"), INT_GRID_COLS, "grid")
     stored = {int(r[0]): r[1:] for r in C.records(lines, "field")}
-    for pid, vec in res["fields"].items():
-        assert np.allclose(vec, stored[pid], rtol=1e-15, atol=0.0), pid
+    assert set(stored) == set(res["fields"])
+    pids = sorted(stored)
+    assert not _cmp_records([res["fields"][p] for p in pids], [stored[p] for p in pids], (), "fields")
 
 
 @pytest.mark.parametrize("name", [n for n in C0 if "blocks" in n])
@@ -181,8 +207,8 @@ def test_oracle_label_swap_is_bit_identical(name):
     b = oracle(None, _swap_labels(CASES[name]))
     for pid in a["fields"]:
         assert np.array_equal(a["fields"][pid], b["fields"][pid]), pid
+    nd = _ndm(name)
     for ra, rb in zip(a["nodes"], b["nodes"]):
-        nd = 2
         n_a = ra[8 + 2 * nd:8 + 3 * nd]
         n_b = rb[8 + 2 * nd:8 + 3 * nd]
         assert np.array_equal(n_a, -n_b) or int(ra[5]) == 0
@@ -195,7 +221,7 @@ def test_oracle_dumps_obey_the_impulse_algebra(name):
     pair's momentum unchanged, the normal relative velocity removed, |red| ≤ μ v_rn, and the
     tallies are the sums of the records."""
     res = oracle(name)
-    nd = 2
+    nd = _ndm(name)
     mu = float([t for t in CASES[name] if t[0] == "contact"][0][3])
     eng = res["engine"]
     fixed = {}                     # node -> axes a `fix` face holds (K3a acts there)
@@ -212,11 +238,12 @@ def test_oracle_dumps_obey_the_impulse_algebra(name):
         q = o + 6 * nd
         vrn, t, red, dp = r[q], r[q + 1], r[q + 2], r[q + 3:q + 3 + nd]
         vA1, vB1 = r[q + 3 + nd:q + 3 + 2 * nd], r[q + 3 + 2 * nd:q + 3 + 3 * nd]
-        if flag not in (2, 3):     # 0 zero normal, 1 not approaching, 4 gap open (Amendment 1)
+        if flag not in (2, 3):     # 0 zero normal, 1 not approaching, 4 gap open (Amendment 1), 5 held-flat (4)
             assert np.array_equal(vA1, vA0) and np.array_equal(vB1, vB0)
+            assert flag != 5 or not (n.any() or r[q:q + 3 + nd].any() or r[11 + 9 * nd:].any())      # A4.3
             assert flag != 4 or (vrn > 0.0 and r[12 + 9 * nd] > 0.0 and t == red == 0.0)
             continue
-        assert r[12 + 9 * nd] <= 0.0                      # corrected only with the gap closed
+        assert r[12 + 9 * nd] <= C.EPS_CLOSED * eng.grid.h   # corrected only with the gap closed (A3.6)
         fx = fixed.get(int(r[0]), set())
         free = [a for a in range(nd) if a not in fx]
         for a in fx:               # K3a: the conditions win over the correction
@@ -236,6 +263,8 @@ def test_oracle_dumps_obey_the_impulse_algebra(name):
         W += r[11 + 9 * nd]        # dW; d is the last column (A1.7)
     tl = res["contact_last"]
     assert tl[7] == Jn and tl[8] == Jt and tl[9] == W
+    flags = [int(r[5]) for r in res["nodes"]]
+    assert (tl[5], tl[21]) == (flags.count(0), flags.count(5))
 
 
 def test_oracle_fixture_iii_reaches_its_branches():
@@ -295,7 +324,7 @@ def test_oracle_contact_without_pair_nodes_is_the_232b_step():
             t = ["body", "2", "box", "4.5", "2.5", "6.0", "4.5"] + t[7:]
         if t[0] == "velocity":
             t = t[:3] + ["0.0", "0.3"] if t[1] == "1" else t[:3] + ["0.0", "-0.3"]
-        if t[0] in ("expect", "cnode", "cgrid", "field"):
+        if t[0] in ("expect", "cnode", "cgrid", "field", "shift"):
             continue
         lines.append(t)
     a = C.run_case(lines)
@@ -303,6 +332,66 @@ def test_oracle_contact_without_pair_nodes_is_the_232b_step():
     b = R.run_case([t for t in lines if t[0] != "contact"])
     for pid in a["fields"]:
         assert np.allclose(a["fields"][pid], b["fields"][pid], rtol=1e-14, atol=1e-14), pid
+
+
+def test_oracle_fixture_iv_reaches_its_branches():
+    """Amendment 3's cases reach what they were built for: a normal that no pair of particles gives, in 3D
+    (closest points inside an edge of each hull; inside a face), extents that differ between the bodies and
+    the axes, and each of the two fallbacks."""
+    for name, need in (("c0_edges_3d_gimp", (2, 2)), ("c0_face_3d_gimp", (3, 1))):
+        res = oracle(name)                             # one step: the entries are the deck's own particles
+        eng = C.build_engine(CASES[name])
+        nid, S, _ = eng.grid.shape(eng.x, eng.lp, eng.basis)
+        kinds = set()
+        for r in res["nodes"]:
+            xi = eng.grid.x0 + eng.grid.ijk[int(r[0])] * eng.grid.h
+            sets = [eng.x[(eng.body == int(b)) & ((nid == int(r[0])) & (S > 0.0)).any(1)] - xi for b in r[3:5]]
+            y, _ = C.closest_vector(*sets, eng.grid.h)
+            n = r[8 + 6:8 + 9]
+            assert np.abs(np.array(y) / np.linalg.norm(y) - n).max() <= 1e-15
+            # the particles of each body that lie on the supporting plane of the closest points
+            tol = 1e-12
+            kinds.add(tuple(int((np.abs(q @ n - e) <= tol).sum())
+                            for q, e in zip(sets, ((sets[0] @ n).max(), (sets[1] @ n).min()))))
+        assert need in kinds, (name, kinds)
+        assert res["contact_last"][20] == 0.0
+    lp = oracle("c0_aniso_2d_gimp")["engine"].lp
+    assert len({tuple(v) for v in lp.tolist()}) == 2 and np.all(lp[:, 0] != lp[:, 1])
+    grad, cent = (oracle(n)["contact_last"] for n in ("c0_overlap_2d_gimp", "c0_centroid_2d_gimp"))
+    assert grad[18] > 0 and grad[3] > 0
+    assert cent[19] > 0 and cent[3] > 0
+    # (v), Amendment 4: on the same face held-flat nodes and corrected ones, beside free nodes that slide and
+    # that separate; vcm is written at a held-flat node, and it is no fallback
+    res = oracle("c0_heldflat_2d_gimp")
+    grid = res["engine"].grid
+    by = {}
+    for r in res["nodes"]:
+        by.setdefault((int(r[5]), bool(grid.ijk[int(r[0])][0] <= 0)), []).append(r)
+    assert set(by) == {(5, True), (3, True), (2, False), (1, False)}
+    assert all(np.any(r[18:20]) for r in by[5, True]) and all(r[12] == 0.0 for r in by[3, True])
+    assert res["contact_last"][21] == len(by[5, True]) and res["contact_last"][20] == 0.0
+
+
+@pytest.mark.parametrize("name, at, lost", [
+    ("c0_heldgraded_2d_gimp", ((0, 4), (0, 5), (0, 6)), {"largest": (1, 3, 2), "a5": (0, 0, 0)}),
+    ("c0_heldcorner_3d_gimp", ((0, 0, 4), (0, 0, 5), (0, 0, 6)),
+     {"largest": (1, 3, 3), "one_axis": (1, 3, 3), "a5": (0, 0, 0)})])
+def test_oracle_fixture_vi_reaches_its_branches(name, at, lost):
+    """Amendment 5's cases. Three nodes on the fixed face, or on the axis of two fixed faces, see fine and coarse
+    particles and are held-flat in every step. With the half-extents of the largest particles at the node (A4.2 as
+    first written) most of them are not, and with two held components one axis at a time does not see it either. The
+    face or the axis has corrected nodes too, and the free nodes beside it stick or slide."""
+    for rule, want in lost.items():
+        e = C.build_engine(CASES[name])
+        e.held_rule = rule
+        got = []
+        for _ in want:
+            e.step(0.01)
+            flag = {tuple(int(c) for c in e.grid.ijk[int(r[0])]): int(r[5]) for r in e.nodes_dump}
+            got.append(sum(flag[i] != 5 for i in at))
+            assert rule != "a5" or (any(flag[i] in (2, 3) for i in flag if max(i[:len(i) - 1]) == 0)
+                                    and any(flag[i] in (2, 3) for i in flag if max(i[:len(i) - 1]) > 0))
+        assert tuple(got) == want, rule
 
 
 def test_c5_helpers():
@@ -392,6 +481,7 @@ def engine(name):
     # WP-232m ready-flip: no try/skip here -- a broken `mpm contact` must fail the gate, not skip it
     for t in rows:
         ops.mpm("contact", int(t[1]), int(t[2]), "-mu", float(t[3]))
+    require_amendment3(ops)
     ops.mpm("debug", "contact", "record", "on")
     for _ in range(c["steps"]):
         ops.mpm("analyze", 1, c["dt"])
