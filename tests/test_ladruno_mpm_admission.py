@@ -134,6 +134,25 @@ def _summary(ops):
     return {"summary": _l(ops.mpm("info", "summary"))}
 
 
+def _solver_work(ops):
+    """The Krylov and Newton iterations of a matrix-free run, the norms of the last step else."""
+    mf = [_l(ops.mpm("info", w))[0] for w in ("mfKrylovIters", "mfNewtonIters")]
+    return {"work": mf if mf[0] else _l(ops.testNorms())}
+
+
+def _fixed_fe_node(ops, drv):
+    """A fixed FE node inside the block. With no row it does nothing; `mpm seam` hangs the block on it."""
+    ops.node(100, 0.55, 0.55)
+    ops.fix(100, 1, 1)
+
+
+def _stretch(ops, drv):
+    """Every node moves up in proportion to its height, 2 % in the run: past the apex of material 2."""
+    n, dt = STEP[drv]
+    ops.mpm("gridvel", "all", "box", -0.1, -0.1, 2.1, 1.1, "affine", 0.0, 0.0, 0.0, 0.02 / (n * dt),
+            "ref", 0.0, 0.0)
+
+
 def _make_the_first_step_fail(ops, drv):
     """The assembled drivers have a hook for it. Matrix-free: a lid that crushes the top cells in
     one step, and does not in two."""
@@ -162,6 +181,9 @@ RECIPES = {
         lambda ops, drv: ops.mpm("particleAcceleration", *([1.0, 0.0] * _n(ops)))),
     "stress": Recipe(_mpm("stress", 1, "uniform", -1.0e3, -2.0e3, 0.0)),
     "stage": Recipe(_mpm("stage", 2, 0), deck={"mat": 2}),
+    # one stretch opens the particles; what they remember shows in the stress when they close
+    "opening": Recipe(_mpm("opening", "closed"), deck={"mat": 2}, both=_stretch,
+                      observe=lambda ops: {"opening": _l(ops.mpm("particleData", "opening"))}),
     "gravity": Recipe(_mpm("gravity", 2.0, -5.0)),
     "timeSeries": Recipe(
         lambda ops, drv: ops.mpm("timeSeries", 8 if drv in STATIC else 7)),
@@ -188,6 +210,7 @@ RECIPES = {
     "condForce": Recipe(
         lambda ops, drv: _l(ops.mpm("condForce", "base")), query=True,
         both=_mpm("gridvel", "base", "box", -0.1, -0.1, 1.1, 0.1, "v", 0.0, 0.0)),
+    "seam": Recipe(_mpm("seam", "s", "-nodes", 100), both=_fixed_fe_node),
     "damping": Recipe(_mpm("damping", "local", 0.3)),
     "rayleigh:alphaM": Recipe(_mpm("rayleigh", 5.0, 0.0)),
     "rayleigh:betaK": Recipe(_mpm("rayleigh", 0.0, 1.0e-3)),
@@ -196,6 +219,10 @@ RECIPES = {
     "safety": Recipe(_mpm("safety", 0.65), step=_step_above_the_default_limit, plain_may_fail=True),
     "antiLocking": Recipe(_mpm("antiLocking", "fbar")),
     "kinematics": Recipe(_mpm("kinematics", "small")),
+    # the matrix changes the way to the answer, not the answer. Six times the weight and, matrix-free,
+    # twice the step: below that both matrices take the same number of Krylov iterations
+    "tangent": Recipe(_mpm("tangent", "reduced"), observe=_solver_work, both=_mpm("gravity", 10.0, -60.0),
+                      step=lambda ops, drv: (3, 0.02) if drv == "mfImplicit" else STEP[drv]),
     "emptyNodes": Recipe(_mpm("emptyNodes", "exclude")),
     "cut": Recipe(_mpm("cut", 4.0, 3), both=_make_the_first_step_fail, observe=_info("dtHistory"),
                   step=lambda ops, drv: STEP[drv] if drv in EXPLICIT else (1, STEP[drv][1])),
@@ -324,7 +351,7 @@ def test_a1_matrix(row, drv, want):
 
 DEFAULTS = [("rayleigh", 0.0, 0.0), ("emptyNodes", "renormalize"), ("cut", 2.0, 4),
             ("damping", "local", 0.0), ("flip", 1.0), ("safety", 0.5), ("antiLocking", "off"),
-            ("kinematics", "hypo"), ("pressureBlend", 1.0), ("pressureCutoff", 5.0e-2),
+            ("kinematics", "hypo"), ("tangent", "full"), ("opening", "off"), ("pressureBlend", 1.0), ("pressureCutoff", 5.0e-2),
             ("velocity", 1, "uniform", 0.0, 0.0), ("porePressure", 1, "uniform", 0.0)]
 
 

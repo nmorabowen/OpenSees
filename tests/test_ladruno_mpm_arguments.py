@@ -71,6 +71,10 @@ FORMS = [
     (("gridvel", "g", *_BOX, "affine", *_AFFINE, "ref", 0.0, 1.0), "contact"),
     (("gridvel", "a", "setAffine", *_AFFINE), "contact"),
     (("condForce", "a"), "implicit"),
+    (("seam", "s", "-nodes", 101, "-k", "auto", "-alpha", 1.0e3, "-enforce", "penalty"), "seam"),
+    (("seam", "s", "-nodes", 101, "-dofs", 1, 2, "-k", 1.0e6), "seam"),
+    (("seam", "s", "-nodes", 101, "-free"), "seam"),
+    (("seam", "r", "-remove"), "seam"),
     (("damping", "local", 0.3), "contact"),
     (("rayleigh", 5.0, 1.0e-3), "implicit"),
     (("flip", 0.5), "contact"),
@@ -78,6 +82,8 @@ FORMS = [
     (("safety", 0.4), "contact"),
     (("antiLocking", "fbar"), "contact"),
     (("kinematics", "small"), "contact"),
+    (("tangent", "reduced"), "implicit"),
+    (("opening", "closed"), "stage"),
     (("emptyNodes", "exclude"), "implicit"),
     (("emptyNodes", "ghost", 1.0e-3), "implicit"),
     (("cut", 4.0, 3), "implicit"),
@@ -111,6 +117,9 @@ FORMS = [
     (("debug", "threads"), "contact"),
     (("debug", "contact", "rows"), "contact"),
     (("debug", "reseed", "default"), "implicit"),
+    (("debug", "seam"), "seam"),
+    (("debug", "seam", "ties"), "seam"),
+    (("debug", "seamCheck", 1.0e-7), "seam"),
     (("debug", "shape1d", 0.25, 0.0625, 0.1), "contact"),
 ]
 # `mpm particleResponse <args..>` hands every token to the material, so nothing is left over.
@@ -135,9 +144,15 @@ def _form_deck(ops, drv):
             ops.nDMaterial("ElasticIsotropic", t, 2.0e5, 0.3)
         ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.5, "-cells", 4, 4)
         return
-    _build(ops, "explicit" if drv == "stage" else drv, mat=2 if drv == "stage" else 1)
+    run = {"stage": "explicit", "seam": "implicit"}.get(drv, drv)
+    _build(ops, run, mat=2 if drv == "stage" else 1)
     ops.mpm("gridvel", "a", "box", -0.1, -0.1, 1.1, 0.1, "affine", 0.0, 0.0, 0.0, 0.0)
-    _analysis(ops, drv if drv != "stage" else "explicit")
+    if drv == "seam":                                    # two fixed FE nodes, the first in the row `r`
+        for tag, x in ((100, 0.55), (101, 0.8)):
+            ops.node(tag, x, 0.55)
+            ops.fix(tag, 1, 1)
+        ops.mpm("seam", "r", "-nodes", 100)
+    _analysis(ops, run)
 
 
 _UNTOUCHED = {}                                          # the decks' own answers
@@ -411,9 +426,10 @@ _MORE = [
 
 
 def _takes_a_number(args, i):
-    """A number belongs there too: the name of a `gridvel` or of a `traction` is a label, a response
-    is the material's to name, and `free` and `auto` stand for a number."""
-    return (args[i] in ("free", "auto") or (i == 1 and args[0] in ("gridvel", "traction", "condForce"))
+    """A number belongs there too: the name of a `gridvel`, a `traction` or a `seam` is a label, a
+    response is the material's to name, and `free` and `auto` stand for a number."""
+    return (args[i] in ("free", "auto")
+            or (i == 1 and args[0] in ("gridvel", "traction", "condForce", "seam"))
             or (args[0] == "particleResponse" and args[i] == "stress"))
 
 
@@ -526,6 +542,9 @@ EMPTY = {
     "emptyNodes <treatment>": (("emptyNodes", _SLOT), "implicit"),
     "antiLocking <method>": (("antiLocking", _SLOT), "implicit"),
     "kinematics <kind>": (("kinematics", _SLOT), "implicit"),
+    "tangent <matrix>": (("tangent", _SLOT), "implicit"),
+    "opening <switch>": (("opening", _SLOT), "implicit"),
+    "seam <name>": (("seam", _SLOT, "-nodes", 101), "seam"),
     "twoPhase -stab": (("twoPhase", 1, *TWO_PHASE, "-stab", _SLOT), "implicit"),
     "output -fields <field>": (("output", _FILE, "-fields", _SLOT), "contact"),
     "particleData <field>": (("particleData", _SLOT), "contact"),
