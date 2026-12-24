@@ -36,6 +36,7 @@
 #define LadrunoAEMBlockStress_h
 
 #include <cstdint>
+#include <unordered_set>
 #include <vector>
 
 class Domain;
@@ -53,13 +54,26 @@ class LadrunoAEMBlockStress
   // are added or removed.
   void markDirty(void) { dirty_ = true; }
 
-  // Fast inline path: zero measurable cost when no `-principal` face exists.
-  int onDomainCommit(Domain* domain, int eleGen, int geoTag)
+  // Called at the top of Domain::commit() before nodes or elements commit so a
+  // refused volume leaves the model unchanged. Inline 3-comparison no-op while
+  // the model does not change.
+  int preCommit(Domain* domain, int eleGen, int geoTag)
   {
-    if (!dirty_ && lastEleGen_ == eleGen && lastGeoTag_ == geoTag && !hasPrincipal_) {
+    if (!dirty_ && lastEleGen_ == eleGen && lastGeoTag_ == geoTag) {
       return 0;
     }
-    return onDomainCommitSlow(domain, eleGen, geoTag);
+    return rebuild(domain, eleGen, geoTag);
+  }
+
+  // Called once per Domain::commit() after nodes and elements have committed
+  // and passed the refusal check, before contact, recorders, and commitTag++.
+  // Inline 1-comparison no-op when no `-principal` face exists.
+  int postCommit(Domain* domain)
+  {
+    if (!hasPrincipal_) {
+      return 0;
+    }
+    return postCommitSlow(domain);
   }
 
  private:
@@ -90,7 +104,7 @@ class LadrunoAEMBlockStress
     std::vector<int> blockIndices;
   };
 
-  int onDomainCommitSlow(Domain* domain, int eleGen, int geoTag);
+  int postCommitSlow(Domain* domain);
   int rebuild(Domain* domain, int eleGen, int geoTag);
 
   bool dirty_;
@@ -103,6 +117,11 @@ class LadrunoAEMBlockStress
   bool notedTau0_;
   bool notedNoUsable_;
   bool notedOpenVol_;
+
+  // Blocks whose geometric volume has already been checked on their first commit
+  // (reset only when Domain::clearAll deletes this object).
+  std::unordered_set<int> checkedVolumeNodes2D_;
+  std::unordered_set<int> checkedVolumeNodes3D_;
 
   std::vector<BlockEntry> blocks2D_;
   std::vector<Face2DEntry> faces2D_;

@@ -773,7 +773,7 @@ LadrunoAEMInterface3D::addBlockStress(double Si[9], double Sj[9]) const
 
 bool
 LadrunoAEMInterface3D::faceVolumeGeometry(
-    double& area, double nOutI[3], double& hI, double& hJ) const
+    double& area, double nOutI[3], double rI[3], double rJ[3]) const
 {
   if (!valid_ || theNodes_[0] == nullptr || theNodes_[1] == nullptr ||
       iface_.springs.empty()) {
@@ -793,12 +793,12 @@ LadrunoAEMInterface3D::faceVolumeGeometry(
   nOutI[0] = sign * nFace[0];
   nOutI[1] = sign * nFace[1];
   nOutI[2] = sign * nFace[2];
-  hI = (faceCenter_[0] - crdsI(0)) * nOutI[0] +
-       (faceCenter_[1] - crdsI(1)) * nOutI[1] +
-       (faceCenter_[2] - crdsI(2)) * nOutI[2];
-  hJ = -((faceCenter_[0] - crdsJ(0)) * nOutI[0] +
-         (faceCenter_[1] - crdsJ(1)) * nOutI[1] +
-         (faceCenter_[2] - crdsJ(2)) * nOutI[2]);
+  rI[0] = faceCenter_[0] - crdsI(0);
+  rI[1] = faceCenter_[1] - crdsI(1);
+  rI[2] = faceCenter_[2] - crdsI(2);
+  rJ[0] = faceCenter_[0] - crdsJ(0);
+  rJ[1] = faceCenter_[1] - crdsJ(1);
+  rJ[2] = faceCenter_[2] - crdsJ(2);
   return true;
 }
 

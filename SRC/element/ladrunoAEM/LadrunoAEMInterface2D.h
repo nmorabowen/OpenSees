@@ -142,7 +142,13 @@ class LadrunoAEMInterface2D : public Element
   void setSigma2(double s2) { iface_.sigma2 = s2; }
   bool isWhole(void) const;
   void addBlockStress(double Si[4], double Sj[4]) const;
-  bool faceVolumeGeometry(double& area, double nOutI[2], double& hI, double& hJ) const;
+  bool faceVolumeGeometry(
+      double& area,
+      double nOutI[2],
+      double rI[2],
+      double rJ[2],
+      double p0Out[2],
+      double p1Out[2]) const;
   const std::vector<RebarInput>& rebarInputs(void) const { return rebars_; }
   bool isValid(void) const { return valid_; }
   double committedDamage(void) const;

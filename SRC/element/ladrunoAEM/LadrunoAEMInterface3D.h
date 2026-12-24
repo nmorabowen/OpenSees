@@ -153,7 +153,8 @@ class LadrunoAEMInterface3D : public Element
   }
   bool isWhole(void) const;
   void addBlockStress(double Si[9], double Sj[9]) const;
-  bool faceVolumeGeometry(double& area, double nOutI[3], double& hI, double& hJ) const;
+  bool faceVolumeGeometry(
+      double& area, double nOutI[3], double rI[3], double rJ[3]) const;
   bool isValid(void) const { return valid_; }
   double committedDamage(void) const;
   bool committedSeparated(void) const { return iface_.separated; }

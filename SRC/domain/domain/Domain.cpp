@@ -2307,6 +2307,14 @@ Domain::record(bool fromAnalysis)
 int
 Domain::commit(void)
 {
+    // Ladruno (ADR-310 P4b): pre-commit topology & volume check for -principal AEM faces.
+    // Runs before nodes or elements commit so a refused volume leaves the model unchanged.
+    // Inline no-op while the model does not change and no -principal face exists.
+    if (theAEMBlockStress == 0)
+      theAEMBlockStress = new LadrunoAEMBlockStress();
+    if (theAEMBlockStress->preCommit(this, ladrunoEleGeneration, currentGeoTag) < 0)
+      return -1;
+
     // 
     // first invoke commit on all nodes and elements in the domain
     //
@@ -2372,9 +2380,7 @@ Domain::commit(void)
     // Ladruno (ADR-310 P4b): form neighbour-block stress sigma2 for -principal AEM faces.
     // Runs once after every element has committed and passed the refusal check, before
     // contact, recorders and commitTag++. Inline no-op when no -principal face exists.
-    if (theAEMBlockStress == 0)
-      theAEMBlockStress = new LadrunoAEMBlockStress();
-    if (theAEMBlockStress->onDomainCommit(this, ladrunoEleGeneration, currentGeoTag) < 0)
+    if (theAEMBlockStress != 0 && theAEMBlockStress->postCommit(this) < 0)
       return -1;
 
     // Ladruno (ADR-39): commit contact pair state (gap0, friction) at the single

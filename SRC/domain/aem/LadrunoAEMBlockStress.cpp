@@ -185,6 +185,9 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
     return 0;
   };
 
+  std::vector<int> newlyChecked2D;
+  std::vector<int> newlyChecked3D;
+
   // Build 2D block and face lists + check volume agreement.
   if (anyPrincipal2D) {
     faces2D_.reserve(raw2D.size());
@@ -212,48 +215,62 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
       }
     }
 
-    // Closed-block geometric volume check (2D: V_geom = sum(A * h / 2)).
-    // A block is closed in 2D only if |sum(A*n)| < 1e-6*sum(A) AND its face
-    // normals span 2D (at least 3 faces and det(sum(A * n n^T)) > 1e-6 * sumA^2);
-    // two opposite parallel faces (a 1D beam/column block) have sum(A*n) = 0
-    // but are open on their free sides.
+    // Closed-block geometric volume check (2D: V_geom = sum(A * h / 2)),
+    // checked once per block at the first commit that sees it.
+    // A 2D block is closed only when all three hold (relative tolerance 1e-6):
+    //   1. |sum(A * n)| <= 1e-6 * sum(A)
+    //   2. sum(A * n (x) r) = V_geom * I  (max entry err <= 1e-6 * V_geom, V_geom > 0)
+    //   3. Each endpoint of every face meets an endpoint of another face of that block.
     const size_t nb = blocks2D_.size();
+    struct FaceEnds2D {
+      double p0[2];
+      double p1[2];
+      double len;
+    };
     std::vector<int> faceCount(nb, 0);
     std::vector<double> sumA(nb, 0.0);
     std::vector<double> sumAnx(nb, 0.0);
     std::vector<double> sumAny(nb, 0.0);
-    std::vector<double> sumNxx(nb, 0.0);
-    std::vector<double> sumNyy(nb, 0.0);
-    std::vector<double> sumNxy(nb, 0.0);
+    std::vector<double> sumNR(nb * 4, 0.0);  // [nx*rx, nx*ry, ny*rx, ny*ry]
     std::vector<double> sumV(nb, 0.0);
+    std::vector<std::vector<FaceEnds2D>> blockEnds(nb);
     for (const Face2DEntry& fe : faces2D_) {
       if (!fe.ele->isActive()) continue;
       double area = 0.0;
       double nOutI[2] = {0.0, 0.0};
-      double hI = 0.0;
-      double hJ = 0.0;
-      if (!fe.ele->faceVolumeGeometry(area, nOutI, hI, hJ)) continue;
+      double rI[2] = {0.0, 0.0};
+      double rJ[2] = {0.0, 0.0};
+      double p0[2] = {0.0, 0.0};
+      double p1[2] = {0.0, 0.0};
+      if (!fe.ele->faceVolumeGeometry(area, nOutI, rI, rJ, p0, p1)) continue;
+      const double edgeLen = std::hypot(p1[0] - p0[0], p1[1] - p0[1]);
+      const FaceEnds2D ends{{p0[0], p0[1]}, {p1[0], p1[1]}, edgeLen};
       const size_t bi = static_cast<size_t>(fe.blockI);
       const size_t bj = static_cast<size_t>(fe.blockJ);
-      const double nxx = area * nOutI[0] * nOutI[0];
-      const double nyy = area * nOutI[1] * nOutI[1];
-      const double nxy = area * nOutI[0] * nOutI[1];
+      const double hI = rI[0] * nOutI[0] + rI[1] * nOutI[1];
+      const double hJ = -(rJ[0] * nOutI[0] + rJ[1] * nOutI[1]);
+
       faceCount[bi] += 1;
       sumA[bi] += area;
       sumAnx[bi] += area * nOutI[0];
       sumAny[bi] += area * nOutI[1];
-      sumNxx[bi] += nxx;
-      sumNyy[bi] += nyy;
-      sumNxy[bi] += nxy;
+      sumNR[bi * 4 + 0] += area * nOutI[0] * rI[0];
+      sumNR[bi * 4 + 1] += area * nOutI[0] * rI[1];
+      sumNR[bi * 4 + 2] += area * nOutI[1] * rI[0];
+      sumNR[bi * 4 + 3] += area * nOutI[1] * rI[1];
       sumV[bi] += 0.5 * area * hI;
+      blockEnds[bi].push_back(ends);
+
       faceCount[bj] += 1;
       sumA[bj] += area;
       sumAnx[bj] -= area * nOutI[0];
       sumAny[bj] -= area * nOutI[1];
-      sumNxx[bj] += nxx;
-      sumNyy[bj] += nyy;
-      sumNxy[bj] += nxy;
+      sumNR[bj * 4 + 0] -= area * nOutI[0] * rJ[0];
+      sumNR[bj * 4 + 1] -= area * nOutI[0] * rJ[1];
+      sumNR[bj * 4 + 2] -= area * nOutI[1] * rJ[0];
+      sumNR[bj * 4 + 3] -= area * nOutI[1] * rJ[1];
       sumV[bj] += 0.5 * area * hJ;
+      blockEnds[bj].push_back(ends);
     }
 
     int nOpenSmall = 0;
@@ -263,12 +280,45 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
     double firstOpenGeom = 0.0;
     for (size_t b = 0; b < nb; ++b) {
       if (!blocks2D_[b].hasVol || !(sumA[b] > 0.0)) continue;
-      const double nRes = std::hypot(sumAnx[b], sumAny[b]);
-      const double detN = sumNxx[b] * sumNyy[b] - sumNxy[b] * sumNxy[b];
-      const bool spans2D = (faceCount[b] >= 3) && (detN > 1.0e-6 * sumA[b] * sumA[b]);
-      const bool closed = spans2D && (nRes < 1.0e-6 * sumA[b]);
+      if (checkedVolumeNodes2D_.count(blocks2D_[b].nodeTag) != 0U) continue;
       const double vTyped = blocks2D_[b].volume;
       const double vGeom = sumV[b];
+      const double nRes = std::hypot(sumAnx[b], sumAny[b]);
+      bool closed = (faceCount[b] >= 3) && (vGeom > 0.0) && (nRes <= 1.0e-6 * sumA[b]);
+      if (closed) {
+        const double* M = &sumNR[b * 4];
+        const double mErr = std::max(
+            std::max(std::fabs(M[0] - vGeom), std::fabs(M[3] - vGeom)),
+            std::max(std::fabs(M[1]), std::fabs(M[2])));
+        if (mErr > 1.0e-6 * vGeom) {
+          closed = false;
+        }
+      }
+      if (closed) {
+        const auto& ends = blockEnds[b];
+        double maxLen = 0.0;
+        for (const FaceEnds2D& e : ends) {
+          if (e.len > maxLen) maxLen = e.len;
+        }
+        const double endTol = 1.0e-6 * maxLen;
+        for (size_t f = 0; f < ends.size() && closed; ++f) {
+          for (int endIdx = 0; endIdx < 2 && closed; ++endIdx) {
+            const double* ep = (endIdx == 0) ? ends[f].p0 : ends[f].p1;
+            bool matched = false;
+            for (size_t g = 0; g < ends.size(); ++g) {
+              if (g == f) continue;
+              if (std::hypot(ep[0] - ends[g].p0[0], ep[1] - ends[g].p0[1]) <= endTol ||
+                  std::hypot(ep[0] - ends[g].p1[0], ep[1] - ends[g].p1[1]) <= endTol) {
+                matched = true;
+                break;
+              }
+            }
+            if (!matched) {
+              closed = false;
+            }
+          }
+        }
+      }
       if (closed) {
         const double ref = std::max(vTyped, std::fabs(vGeom));
         if (std::fabs(vTyped - vGeom) > 1.0e-6 * ref) {
@@ -289,6 +339,7 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
         }
         ++nOpenSmall;
       }
+      newlyChecked2D.push_back(blocks2D_[b].nodeTag);
     }
     if (nOpenSmall > 0 && !notedOpenVol_) {
       opserr << "NOTE LadrunoAEM (-principal): " << nOpenSmall
@@ -326,48 +377,53 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
       }
     }
 
-    // Closed-block geometric volume check (3D: V_geom = sum(A * h / 3)).
-    // A block is closed in 3D only if |sum(A*n)| < 1e-6*sum(A) AND its face
-    // normals span 3D (at least 4 faces and det(sum(A * n n^T)) > 1e-9 * sumA^3);
-    // a 3D flat wall (4 side faces, free front/back) or 1D column (2 faces)
-    // has sum(A*n) = 0 with rank < 3 and is open.
+    // Closed-block geometric volume check (3D: V_geom = sum(A * h / 3)),
+    // checked once per block at the first commit that sees it.
+    // A 3D block is closed only when both hold (relative tolerance 1e-6):
+    //   1. |sum(A * n)| <= 1e-6 * sum(A)
+    //   2. sum(A * n (x) r) = V_geom * I  (max entry err <= 1e-6 * V_geom, V_geom > 0)
     const size_t nb = blocks3D_.size();
     std::vector<int> faceCount(nb, 0);
     std::vector<double> sumA(nb, 0.0);
     std::vector<double> sumAnx(nb, 0.0);
     std::vector<double> sumAny(nb, 0.0);
     std::vector<double> sumAnz(nb, 0.0);
-    std::vector<double> sumN(nb * 6, 0.0);  // [xx, yy, zz, xy, xz, yz]
+    std::vector<double> sumNR(nb * 9, 0.0);  // row-major 3x3: n_a * r_b
     std::vector<double> sumV(nb, 0.0);
     for (const Face3DEntry& fe : faces3D_) {
       if (!fe.ele->isActive()) continue;
       double area = 0.0;
       double nOutI[3] = {0.0, 0.0, 0.0};
-      double hI = 0.0;
-      double hJ = 0.0;
-      if (!fe.ele->faceVolumeGeometry(area, nOutI, hI, hJ)) continue;
+      double rI[3] = {0.0, 0.0, 0.0};
+      double rJ[3] = {0.0, 0.0, 0.0};
+      if (!fe.ele->faceVolumeGeometry(area, nOutI, rI, rJ)) continue;
       const size_t bi = static_cast<size_t>(fe.blockI);
       const size_t bj = static_cast<size_t>(fe.blockJ);
-      const double nn[6] = {
-          area * nOutI[0] * nOutI[0],
-          area * nOutI[1] * nOutI[1],
-          area * nOutI[2] * nOutI[2],
-          area * nOutI[0] * nOutI[1],
-          area * nOutI[0] * nOutI[2],
-          area * nOutI[1] * nOutI[2]};
+      const double hI = rI[0] * nOutI[0] + rI[1] * nOutI[1] + rI[2] * nOutI[2];
+      const double hJ = -(rJ[0] * nOutI[0] + rJ[1] * nOutI[1] + rJ[2] * nOutI[2]);
+
       faceCount[bi] += 1;
       sumA[bi] += area;
       sumAnx[bi] += area * nOutI[0];
       sumAny[bi] += area * nOutI[1];
       sumAnz[bi] += area * nOutI[2];
-      for (int k = 0; k < 6; ++k) sumN[bi * 6 + k] += nn[k];
+      for (int a = 0; a < 3; ++a) {
+        for (int c = 0; c < 3; ++c) {
+          sumNR[bi * 9 + static_cast<size_t>(3 * a + c)] += area * nOutI[a] * rI[c];
+        }
+      }
       sumV[bi] += (area * hI) / 3.0;
+
       faceCount[bj] += 1;
       sumA[bj] += area;
       sumAnx[bj] -= area * nOutI[0];
       sumAny[bj] -= area * nOutI[1];
       sumAnz[bj] -= area * nOutI[2];
-      for (int k = 0; k < 6; ++k) sumN[bj * 6 + k] += nn[k];
+      for (int a = 0; a < 3; ++a) {
+        for (int c = 0; c < 3; ++c) {
+          sumNR[bj * 9 + static_cast<size_t>(3 * a + c)] -= area * nOutI[a] * rJ[c];
+        }
+      }
       sumV[bj] += (area * hJ) / 3.0;
     }
 
@@ -378,18 +434,26 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
     double firstOpenGeom = 0.0;
     for (size_t b = 0; b < nb; ++b) {
       if (!blocks3D_[b].hasVol || !(sumA[b] > 0.0)) continue;
-      const double nRes = std::sqrt(
-          sumAnx[b] * sumAnx[b] + sumAny[b] * sumAny[b] + sumAnz[b] * sumAnz[b]);
-      const double* M = &sumN[b * 6];
-      const double detN =
-          M[0] * (M[1] * M[2] - M[5] * M[5]) -
-          M[3] * (M[3] * M[2] - M[5] * M[4]) +
-          M[4] * (M[3] * M[5] - M[1] * M[4]);
-      const double sA3 = sumA[b] * sumA[b] * sumA[b];
-      const bool spans3D = (faceCount[b] >= 4) && (detN > 1.0e-9 * sA3);
-      const bool closed = spans3D && (nRes < 1.0e-6 * sumA[b]);
+      if (checkedVolumeNodes3D_.count(blocks3D_[b].nodeTag) != 0U) continue;
       const double vTyped = blocks3D_[b].volume;
       const double vGeom = sumV[b];
+      const double nRes = std::sqrt(
+          sumAnx[b] * sumAnx[b] + sumAny[b] * sumAny[b] + sumAnz[b] * sumAnz[b]);
+      bool closed = (faceCount[b] >= 4) && (vGeom > 0.0) && (nRes <= 1.0e-6 * sumA[b]);
+      if (closed) {
+        const double* M = &sumNR[b * 9];
+        double mErr = 0.0;
+        for (int a = 0; a < 3; ++a) {
+          for (int c = 0; c < 3; ++c) {
+            const double target = (a == c) ? vGeom : 0.0;
+            const double diff = std::fabs(M[3 * a + c] - target);
+            if (diff > mErr) mErr = diff;
+          }
+        }
+        if (mErr > 1.0e-6 * vGeom) {
+          closed = false;
+        }
+      }
       if (closed) {
         const double ref = std::max(vTyped, std::fabs(vGeom));
         if (std::fabs(vTyped - vGeom) > 1.0e-6 * ref) {
@@ -409,6 +473,7 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
         }
         ++nOpenSmall;
       }
+      newlyChecked3D.push_back(blocks3D_[b].nodeTag);
     }
     if (nOpenSmall > 0 && !notedOpenVol_) {
       opserr << "NOTE LadrunoAEM (-principal): " << nOpenSmall
@@ -518,6 +583,12 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
     }
   }
 
+  for (int nt : newlyChecked2D) {
+    checkedVolumeNodes2D_.insert(nt);
+  }
+  for (int nt : newlyChecked3D) {
+    checkedVolumeNodes3D_.insert(nt);
+  }
   dirty_ = false;
   lastEleGen_ = eleGen;
   lastGeoTag_ = geoTag;
@@ -525,14 +596,9 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
 }
 
 int
-LadrunoAEMBlockStress::onDomainCommitSlow(Domain* domain, int eleGen, int geoTag)
+LadrunoAEMBlockStress::postCommitSlow(Domain* domain)
 {
-  if (dirty_ || lastEleGen_ != eleGen || lastGeoTag_ != geoTag) {
-    if (rebuild(domain, eleGen, geoTag) < 0) {
-      return -1;
-    }
-  }
-
+  (void)domain;
   if (!hasPrincipal_) {
     return 0;
   }
@@ -573,7 +639,7 @@ LadrunoAEMBlockStress::onDomainCommitSlow(Domain* domain, int eleGen, int geoTag
     }
 
     for (const Face2DEntry& fe : faces2D_) {
-      if (!fe.principal || !fe.ele->isValid() || !fe.ele->isActive()) continue;
+      if (!fe.principal || !fe.ele->isValid()) continue;
       const LadrunoAEMKernel2D::Interface2DData& idata = fe.ele->ifaceData();
       const double* t0 = idata.t0;
       const size_t bi = static_cast<size_t>(fe.blockI);
@@ -595,6 +661,7 @@ LadrunoAEMBlockStress::onDomainCommitSlow(Domain* domain, int eleGen, int geoTag
       }
       fe.ele->setSigma2((cnt > 0) ? (sumS2 / static_cast<double>(cnt)) : 0.0);
 
+      if (!fe.ele->isActive()) continue;
       if (cnt == 0 && fe.ele->isWhole()) {
         ++nNoUsableWhole;
       }
@@ -655,7 +722,7 @@ LadrunoAEMBlockStress::onDomainCommitSlow(Domain* domain, int eleGen, int geoTag
     };
 
     for (const Face3DEntry& fe : faces3D_) {
-      if (!fe.principal || !fe.ele->isValid() || !fe.ele->isActive()) continue;
+      if (!fe.principal || !fe.ele->isValid()) continue;
       const LadrunoAEMKernel3D::Interface3DData& idata = fe.ele->ifaceData();
       const double t1[3] = {idata.R0[1], idata.R0[4], idata.R0[7]};
       const double t2[3] = {idata.R0[2], idata.R0[5], idata.R0[8]};
@@ -691,6 +758,7 @@ LadrunoAEMBlockStress::onDomainCommitSlow(Domain* domain, int eleGen, int geoTag
           (c12 > 0) ? (s12 / static_cast<double>(c12)) : 0.0};
       fe.ele->setSigma2(outS2);
 
+      if (!fe.ele->isActive()) continue;
       if (c11 == 0 && c22 == 0 && c12 == 0 && fe.ele->isWhole()) {
         ++nNoUsableWhole;
       }
