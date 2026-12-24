@@ -59,8 +59,8 @@ status: "fixed-by WP-285 (G08); the reset toggle #1262 fixed-by WP-323"
 
 #### Follow-up (WP-323): the 2-cycle of #1262 is gone
 - The history is now read in the axes of the strain increment, and a reversed axis leaves the measure where its share
-  is zero. So the per-trial reset no longer jumps `G_sec`. The `-OCR 2` Newmark column runs its 400 steps with plain
-  Newton. The strict xfail is now the plain gate `test_g08_ocr2_newmark_column_converges`. No latch was needed, and
+  is zero. So the per-trial reset no longer makes `G_sec` jump (steps of 0.002 to 0.016 G0 were still seen, see the
+  WP-323 quirk). The `-OCR 2` Newmark column runs its 400 steps with plain Newton. The strict xfail is now the plain gate `test_g08_ocr2_newmark_column_converges`. No latch was needed, and
   the reset is still decided per trial.
 - The rejoin test compares the deviatoric strain since the last reset, read in the same axes, with the largest norm.
   `e_dev_ref` and its two resets are unchanged.

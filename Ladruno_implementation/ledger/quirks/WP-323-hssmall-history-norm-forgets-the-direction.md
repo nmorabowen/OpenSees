@@ -24,8 +24,8 @@ status: "fixed-by WP-323; the first push after a surcharge stays soft (published
   - The slope of G with the direction is about |H| / gamma07. After a large static strain plain Newton can stop at the
     first step of the next stage, also with halved steps. Use `NewtonLineSearch` with step halving, or the reset.
   - G_sec keeps a step of 0.002 to 0.016 G0 where a principal value of the increment passes zero: the reset takes
-    H_aa out of the volumetric blend term at once. Its size is about 1.4e-4 |deps_v| |H_aa| / |de|, so it grows with
-    the history.
+    H_aa out of the volumetric blend term at once. The strain measure then steps by up to 1.4e-4 |deps_v| |H_aa| / |de|,
+    so the step grows with the history.
   - `smallStrainState`, `currentStiffness` and the G responses show the norm of H, for want of an increment. After a
     surcharge they can show Gur while the next cycle sees 0.96 G0.
 - **Tried and rejected:** the projection in the stiffness only, with the rejoin test still on the norm. Constant loops

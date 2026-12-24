@@ -557,11 +557,14 @@ def test_corner_sens_survives_database_roundtrip():
 
 # WP-268 review m6: the condensed stress paths a tangent change alone can move, pinned
 # (tests/ladruno_hs_condensed_paths.py says which engine wrote which set).
-# PlateFiber, implicit: the shell's condensed HSsmall run is ill-conditioned (issue #1202): a change of the
-# strain amplitude by 1e-14 moves it by 5.3e-12 / 2.2e-7 / 9.2e-11 of its scale (WP-323 engine). A path that
-# amplifies this to more than 1e-12 cannot be held to 1e-12 on another platform, so only no regression is
-# asserted: it must get at least as far as when it was pinned. The rule was fixed before the measurement.
-_UNSTABLE = {"PlateFiber|implex=0|amp=0.0003", "PlateFiber|implex=0|amp=0.0015", "PlateFiber|implex=0|amp=0.004"}
+# PlateFiber, implicit: the shell's condensed run is ill-conditioned (issue #1202): a change of the strain
+# amplitude by 1e-14 moves it by 5.3e-12 / 2.2e-7 / 9.2e-11 of its scale with HSsmall and by 1.5e-14 / 5.8e-7 /
+# 6.2e-11 with plain HS (WP-323 engine, amplitudes 3e-4 / 1.5e-3 / 4e-3). A path that amplifies this to more than
+# 1e-12 cannot be held to 1e-12 on another platform, so only no regression is asserted: it must get at least as far
+# as when it was pinned. The rule was fixed before the measurement. The other paths stay below 5e-14.
+_UNSTABLE = {"hssmall": {"PlateFiber|implex=0|amp=0.0003", "PlateFiber|implex=0|amp=0.0015",
+                         "PlateFiber|implex=0|amp=0.004"},
+             "plain": {"PlateFiber|implex=0|amp=0.0015", "PlateFiber|implex=0|amp=0.004"}}
 
 
 @pytest.mark.parametrize("model", ["plain", "hssmall"])
@@ -585,7 +588,7 @@ def test_condensed_hssmall_paths_pinned(model):
         new_rows = new[key]
         old_fail = [r[1] for r in old_rows if r[0] == "failed"]
         new_fail = [r[1] for r in new_rows if r[0] == "failed"]
-        if model == "hssmall" and key in _UNSTABLE:
+        if key in _UNSTABLE[model]:
             reach_old = old_fail[0] if old_fail else cp.NSTEP + 1
             reach_new = new_fail[0] if new_fail else cp.NSTEP + 1
             assert reach_new >= reach_old, f"{key}: refuses at step {reach_new}, pinned at {reach_old}"
