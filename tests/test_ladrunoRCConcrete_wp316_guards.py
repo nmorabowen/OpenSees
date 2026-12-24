@@ -100,7 +100,8 @@ def test_tensstiff_default_leaves_uniaxial_compression_alone(mode, rho):
 def test_plain_newton_passes_the_first_crack_under_a_held_tension(lat, gate):
     """Lateral tension held as a load, then compression along y: the point cracks with a scale s < 1. The
     tangent of the opening step took s as constant (K_xx < 0 where the slope is ~E): Newton cycled at
-    every step size, with a root right there."""
+    every step size, with a root right there. The 0.5 % of lateral bars came with WP-321: without bars a cracked
+    point cannot hold the tension, and it did so only because the floor kept the crack at its first width."""
     for nsteps in (16, 64):
         ops.wipe()
         ops.model("basic", "-ndm", 2, "-ndf", 2)
@@ -109,6 +110,9 @@ def test_plain_newton_passes_the_first_crack_under_a_held_tension(lat, gate):
             ops.fix(n, int(x == 0), int(y == 0))
         _rc(1, "-tensStiff", "vc", "-tensStiffC", 200.0, *gate)
         ops.element("quad", 1, 1, 2, 3, 4, 1.0, "PlaneStress", 1)
+        ops.uniaxialMaterial("Elastic", 5, 2.0e5)
+        ops.element("Truss", 2, 1, 2, 0.5 * 0.005, 5)
+        ops.element("Truss", 3, 4, 3, 0.5 * 0.005, 5)
         ops.timeSeries("Linear", 1)
         ops.pattern("Plain", 1, 1)
         for n in (2, 3):
@@ -129,7 +133,8 @@ def test_plain_newton_passes_the_first_crack_under_a_held_tension(lat, gate):
         ops.integrator("LoadControl", 1.0 / nsteps)
         for k in range(nsteps):
             assert ops.analyze(1) == 0, f"{nsteps} steps: stopped at eps_y = {-1.6e-3 * (k + 1) / nsteps:.2e}"
-        assert ops.eleResponse(1, "material", 1, "stress")[0] == pytest.approx(lat, abs=1.0e-5)
+        bars = 0.005 * 2.0e5 * ops.nodeDisp(2, 1)
+        assert ops.eleResponse(1, "material", 1, "stress")[0] + bars == pytest.approx(lat, abs=1.0e-5)
 
 
 @pytest.mark.parametrize("flags, warned", [

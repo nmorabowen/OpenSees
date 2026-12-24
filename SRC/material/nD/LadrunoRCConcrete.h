@@ -109,7 +109,7 @@ class LadrunoRCConcrete : public NDMaterial {
  private:
   // Ladruno WP-274: the mode `dualTangent 0` returns to -- the constructor's
   // (0 default, 1 -secant, 2 -numericalTangent; 0 when built -dualTangent).
-  // On the wire (schema v10) and copied by getCopy, so a runtime switch survives
+  // On the wire (schema v10 on) and copied by getCopy, so a runtime switch survives
   // a database round trip and comes back to the same robust mode.
   int tanModeRobust;
   ladruno_rc_kernel::Params P;       // material constants + backbones (kernel-side)

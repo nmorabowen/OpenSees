@@ -327,17 +327,32 @@ The damage gate that `-tensStiff` now selects (WP-316, §5.2) gives the same pea
 `-crackedNu 0` peaks at most 0.2 % lower at 240 steps (0.4 % at 60), because its latch follows the crack by one step
 (`tests/test_ladrunoRCConcrete_wp316_guards.py`).
 
-> [!warning] Monotonic-scope (v1) (Quirk §22.13)
-> `σ_ts` is a function of the **live** `ε1` (no `ε1max` memory). Because `σ_ts` *decreases* with `ε1`,
-> on **unloading** the floor **re-inflates** — correct on the monotone loading branch (slab /
-> distributed-reinforcement pushover) but **not** a hysteretic cyclic-tension model. **Use
-> `-tensStiff` for monotonic / pushover analyses.** Combined with `-interlock`, TS uses the *live*
-> `p1` while interlock uses the *frozen* crack normal — validated for **proportional (non-rotating)**
-> loading; an `ε1max`-envelope + secant-unload + frozen-plane TS is the documented cyclic upgrade.
-> Below `ε_cr` the floor closes at once: a cracked point that unloads through `ε_cr` drops from `s·σ_ts` to
-> the bare stress (1.5 MPa or more, growing with the earlier opening), and an implicit run can stop or
-> change branch there, also in a pushover, where a point near the toe unloads locally. Check a pushover at
-> two or three step sizes; IMPL-EX completed one that the implicit run did not, but not a cyclic run.
+**Closing and reopening (WP-321).** With the damage gate on the membrane plane, which is what `-tensStiff`
+selects, the material remembers the largest `ε1` reached (`tsEmax`). Below it the floor follows the straight
+line from `s·σ_ts(tsEmax)` to zero at `ε_cr`, closing and reopening alike. When the crack faces are in contact
+(bare stress along `p1` compressive) that line is **added** to the contact pressure; before WP-321 the floor
+replaced the pressure by tension until `ε1 < ε_cr` and then let go of it, a stress jump of 5 to 10 MPa in
+ordinary panels (32 MPa at a point after a 0.3 % opening) that no step size removed, so an implicit run
+stopped at the first reversal. Once the second in-plane principal strain passes `ε_cr` as well, that direction carries
+its own floor on the same line. With one direction only, the floor turned by 90° where the two strains cross, and the
+shear of a panel with equal bars stepped by about 0.6 MPa at every reversal. Nothing changes, to the last bit, while `ε1`
+never turns back, the bare stress along `p1` is not compressive and `ε2` stays below `ε_cr`. That covers a crack that
+opens under proportional tension or shear, not one that is first opened and then sheared. Limits:
+
+- A tension held as a *load* in a direction without bars stops the run once the point cracks. With 0.5 % of bars the
+  tensions tried (0.1, 0.5 and 1.2 MPa) all ran to the end; with 0.2 % the 1.2 MPa one still stopped. Before, the rising
+  floor kept such a crack at its first width, so the run went on.
+- One scalar serves every direction, like the tensile damage. A first crack at 90° to an earlier, wider one starts on that
+  crack's line and has almost no tension stiffening until it is as wide: after an opening of 0.3 % in x, 0.02 MPa instead
+  of 1.8 at `ε_y` = 7e-5 and 0.36 instead of 1.39 at 1e-3. Panels in reversed shear feel this little, because `ε1` is
+  already large when the axes turn.
+- The line is a simplification, in the manner of Vecchio's linear unloading. It dissipates nothing in a cycle. It also
+  leaves out the reversal of bond on unloading, which can put the concrete between cracks in compression, so it can
+  overestimate the concrete tension while a crack closes.
+- With `-interlock`, tension stiffening uses the *live* `p1` and the interlock the *frozen* crack normal;
+  their combination is validated for proportional (non-rotating) loading only.
+- `-crackGate strain` and the `spatial` plane (so the BeamFiber view) keep the old floor: it rises again on
+  unloading and drops out in one step at `ε_cr`. Use `-tensStiff` there for monotonic runs only.
 
 ### 5.2 Spatial add-on plane and the damage crack gate (`-addonPlane`, `-crackGate`, Ladruno WP-241)
 
@@ -415,7 +430,7 @@ The default tangent leaves the floor's own row out on the step that opens it, be
 strain there. With that row, Newton cycled around the root when a lateral tension was held as a load.
 
 Decks that relied on the old membrane default with `-tensStiff` can ask for `-crackGate strain`. Wire
-format unchanged by WP-316 (RC schema v10, RCF schema v3).
+format: RC schema v11, RCF schema v4 (WP-321 added `tsEmax`).
 
 ## 6. Crack-band regularization (`-autoRegularization`)
 
@@ -696,10 +711,10 @@ $$
 - **Non-convergence refuses.** An unmet lateral balance returns `LADRUNO_MATERIAL_REFUSED` and
   prints a rate-limited warning. Stock `BeamFiberMaterial` returns 0 there; never wrap this material
   in it.
-- **Cyclic loading: no `-tensStiff`.** The TS floor is monotonic (§5, Quirk §22.13): it re-inflates
+- **Cyclic loading: no `-tensStiff`.** In this view the TS floor is monotonic (§5, last limit): it re-inflates
   on unloading, and under cyclic shear the lateral balance then loses its root on the first unload
   and the view refuses. With MCFT β and ties only, three ±4e-3 shear cycles under axial compression
-  converge at every step (Zone-A). The `ε1max`-envelope TS is the cyclic upgrade.
+  converge at every step (Zone-A). The closing branch of WP-321 covers the membrane plane only.
 - **Tangent.** The condensation is exact given the kernel's 3D tangent. In the softening regime that
   tangent is itself approximate (the `W_B` secant, §22), ~10 % off its FD on a cracked shear state;
   the condensed tangent inherits that and does not add to it (gate B4).
@@ -767,8 +782,8 @@ mismatched wire vectors. The two classes have independent schemas:
 
 | material | schema | wire size | versions |
 |---|---|---|---|
-| `LadrunoRCConcrete` (33015) | `RC_SCHEMA_VERSION = 10` | `RC_DATA` (params + 2 backbones + RCHist + cEps33) | v1 base · v2 IMPL-EX (242→262) · v3 shearRetFactor · v4 tension stiffening · v5 regularization · v6 betaC, crackedNu · v7 addonPlane, crackGate, tsScale (WP-241) · v8 ties, crackCheck (WP-243) · v9 lateralNoRoot (WP-247) · v10 tanModeRobust (WP-274) |
-| `LadrunoRCFiniteStrain` (33018) | `RCF_SCHEMA_VERSION = 3` | `RCF_DATA` (params + 2 backbones + RCHist; no `dim`/`cEps33`) | v1 · v2 betaC, crackedNu · v3 addonPlane, crackGate, tsScale (WP-241) |
+| `LadrunoRCConcrete` (33015) | `RC_SCHEMA_VERSION = 11` | `RC_DATA` (params + 2 backbones + RCHist + cEps33) | v1 base · v2 IMPL-EX (242→262) · v3 shearRetFactor · v4 tension stiffening · v5 regularization · v6 betaC, crackedNu · v7 addonPlane, crackGate, tsScale (WP-241) · v8 ties, crackCheck (WP-243) · v9 lateralNoRoot (WP-247) · v10 tanModeRobust (WP-274) · v11 tsEmax (WP-321) |
+| `LadrunoRCFiniteStrain` (33018) | `RCF_SCHEMA_VERSION = 4` | `RCF_DATA` (params + 2 backbones + RCHist; no `dim`/`cEps33`) | v1 · v2 betaC, crackedNu · v3 addonPlane, crackGate, tsScale (WP-241) · v4 tsEmax (WP-321) |
 
 > [!important] Serialization discipline (Quirks §22.5, §22.16)
 > (1) `crackShear`/`tauCr` **read trial state** (a ~1e-8 Penalty residual × stiff `G` ⇒ ~5e-4 drift
@@ -1046,7 +1061,8 @@ tonne/mm³, N (the apeGmsh/STKO convention).
    A pure-uniaxial gate can't catch it — an **equibiaxial** test is required.
 6. **TS pinning tangent must span all 6 columns** of the floored rows (the floor pins `nᵀσn`
    independent of bare stress ⇒ removes its `eps_zz` column too — FD-caught).
-7. **TS is monotonic-scope** — the live-`ε1` floor re-inflates on unload; use for pushover. TS+interlock
+7. **TS outside the damage gate or the membrane plane is monotonic-scope** — the live-`ε1` floor re-inflates on
+   unload and drops out in one step at closure; elsewhere it closes with the crack since WP-321 (§5). TS+interlock
    (live-`p1` vs frozen-crack) is validated proportional-only.
 8. **`regularize()` must re-apply `adjust()` after scaling** — omitting it lets post-peak plastic strain
    go non-monotone (q/damage off ~6% on steep backbones), **invisible to every energy gate**.
@@ -1065,7 +1081,7 @@ tonne/mm³, N (the apeGmsh/STKO convention).
     plastic strain ⇒ `B = F Fᵀ` total, no `bᵉ` to track).
 
 **Shell / condensation**
-13. *(see §5 / Quirk 7 above for the TS-unload note.)*
+13. *(see §5 and quirk 7 above for tension stiffening on unloading.)*
 14. **Don't clone the stock `PlateFiberMaterial`** for the `σ33=0` Newton — on softening `dd22→0` the
     bare `1/dd22` explodes and the stock loop **silently returns 0** when unconverged; guard the step
     and propagate a non-convergence code.
