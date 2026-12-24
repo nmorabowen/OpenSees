@@ -43,10 +43,15 @@ LOWER, CONTROL, JUMP = contract.LOWER_ID, contract.CONTROL_ID, contract.JUMP_ID
 FIRST, SECOND = "clarabel", "qoco"          # ADR 237, 14.3 and 16.2: Clarabel first; QOCO the independent second path
 PINS = Path(__file__).resolve().parent.parent / "ci" / "limit_open_solver_requirements.txt"
 CHILD_TIMEOUT_S = 180.0                     # wall clock of one child; the slowest lane solve takes a few seconds
+START_ALLOWANCE_S = 60.0                    # what a child may take beyond the solver's own time limit
 
 
 class LaneFailure(AssertionError):
     """The solver is missing, failed or was stopped, or the checker certified nothing. Never a skip."""
+
+
+class NoSolution(LaneFailure):
+    """The solver ran and gave no solution. Only a run outside the CI job may answer this with other settings."""
 
 
 def pinned(name, text=None):
@@ -57,9 +62,10 @@ def pinned(name, text=None):
     return found.group(1)
 
 
-def run_child(solver, program_path, out, timeout=CHILD_TIMEOUT_S):
+def run_child(solver, program_path, out, timeout=CHILD_TIMEOUT_S, options=()):
     """Run the solver process on an exported program file. Returns the solution document and ``x``."""
-    command = [sys.executable, "-I", child.__file__, "--solver", solver, "--program", str(program_path), "--out", str(out)]
+    command = [sys.executable, "-I", child.__file__, "--solver", solver, "--program", str(program_path), "--out", str(out),
+               *options]
     threads = {name: os.environ.get(name, "2") for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "RAYON_NUM_THREADS")}
     try:
         done = subprocess.run(command, capture_output=True, text=True, check=False, timeout=timeout,
@@ -67,11 +73,12 @@ def run_child(solver, program_path, out, timeout=CHILD_TIMEOUT_S):
     except subprocess.TimeoutExpired as error:
         raise LaneFailure(f"{solver} passed {timeout:.0f} s on {Path(program_path).name}") from error
     if done.returncode != 0:
-        raise LaneFailure(f"{solver} exited with {done.returncode} on {Path(program_path).name}: "
-                          f"{(done.stderr or done.stdout).strip()[-600:]}")
+        kind = NoSolution if done.returncode == child.EXIT_NO_SOLUTION else LaneFailure
+        raise kind(f"{solver} exited with {done.returncode} on {Path(program_path).name}: "
+                   f"{(done.stderr or done.stdout).strip()[-600:]}")
     document, arrays = contract.load_document(out)
-    if document["program_sha256"] != child.program_sha256(program_path):
-        raise LaneFailure(f"{Path(out).name} does not solve {Path(program_path).name}")
+    if document["program_sha256"] != child.program_sha256(program_path) or document["solver"]["name"] != solver:
+        raise LaneFailure(f"{Path(out).name} is not {solver}'s solution of {Path(program_path).name}")
     return document, arrays["x"]
 
 
@@ -113,10 +120,23 @@ class Bound:
 
 
 class Lane:
-    """Bounds computed through the pipeline, kept by problem, formulation and solver so that no gate solves twice."""
+    """Bounds computed through the pipeline, kept by problem, formulation and solver so that no gate solves twice.
 
-    def __init__(self, directory):
+    The CI job runs every child once with the child's own settings. A run outside it may give a ``time_limit`` in seconds
+    and several ``regularisations``, tried in this order until the solver gives a solution."""
+
+    def __init__(self, directory, time_limit=child.TIME_LIMIT_S, regularisations=(child.STATIC_REGULARISATION,)):
         self.directory, self._programs, self._repairs, self._bounds = Path(directory), {}, {}, {}
+        self.time_limit, self.regularisations = float(time_limit), tuple(float(value) for value in regularisations)
+
+    def _solve(self, solver, path, out):
+        for value in self.regularisations:
+            options = ["--time-limit", repr(self.time_limit), "--static-regularisation", repr(value)]
+            try:
+                return run_child(solver, path, out, self.time_limit + START_ALLOWANCE_S, options)
+            except NoSolution:
+                if value == self.regularisations[-1]:
+                    raise
 
     def program(self, problem, arrays, formulation):
         """The reference's program and the exported file, written once."""
@@ -147,7 +167,7 @@ class Lane:
             program, path = self.program(problem, arrays, formulation)
             folder = path.parent / solver
             folder.mkdir(exist_ok=True)
-            solution, x = run_child(solver, path, folder / path.name.replace(".program.json", ".solution.json"))
+            solution, x = self._solve(solver, path, folder / path.name.replace(".program.json", ".solution.json"))
             interior, face = self._repair_data(key[:2])
             result, _ = reference.export_result(folder, program, solution["solver_status"], x, solution["solver"],
                                                 solution["wall_time_s"], interior, face)

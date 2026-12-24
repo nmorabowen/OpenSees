@@ -23,8 +23,12 @@ names the file it solves), ``solver`` ``{name, version, settings}`` for the cont
 ``solver_status`` in the contract's terms (17.9), ``wall_time_s``, ``objective`` ``c^T x``, and ``arrays``, an NPZ with
 ``x``. Without a solution ``objective`` and ``arrays`` are ``null``.
 
+**A path is one solver.** The linear solver and the raw status in ``settings`` come from the solver's own object, and the
+process writes no solution when another solver of this file was imported as well.
+
 Exit codes: 0, a solution was written (``solved`` or ``almost_solved``); 3, the solver ran and gave none (the file
-says why); 2, the solver could not run at all (not installed, or the program file is not one). Nothing here skips.
+says why); 2, the solver could not run at all (not installed, the program file is not one, or a second solver was imported).
+Nothing here skips.
 """
 import argparse
 import hashlib
@@ -50,6 +54,8 @@ CLARABEL_TOLERANCE, QOCO_TOLERANCE = 1e-9, 1e-8
 # The reference exports redundant equality rows (rank 1204 of 1228 in vm_uniaxial_tension, mesh 1, P2c), so the KKT
 # matrix is singular without a static regularisation. With the default one QOCO 0.3.2 stops with a numerical error on
 # such programs, and Clarabel ends some of them as almost solved. Both solvers undo it by iterative refinement.
+# Not so on a 3D Lower, which is outside the lane: at 1e-7 Clarabel stops with ``InsufficientProgress`` and at its default of
+# 1e-8 it answers (upper3d_roller_phi20, mesh 0). ``--static-regularisation`` is for such a run.
 STATIC_REGULARISATION = 1e-7
 QOCO_REFINEMENT_STEPS = 20
 WITH_VALUE = ("solved", "almost_solved")
@@ -59,7 +65,7 @@ QOCO_STATUS = {"QOCO_SOLVED": "solved", "QOCO_SOLVED_INACCURATE": "almost_solved
 
 
 class CannotRun(Exception):
-    """The solver or the program file is missing or unusable: the lane fails, it never skips."""
+    """The solver or the program file is missing or unusable, or two solvers were loaded: the lane fails, it never skips."""
 
 
 def program_files(path):
@@ -94,14 +100,14 @@ def cone_dims(doc):
     return [int(cone["dim"]) for cone in doc["cones"] for _ in range(int(cone["count"]))]
 
 
-def solve_clarabel(doc, matrix, b, c, time_limit):
+def solve_clarabel(doc, matrix, b, c, time_limit, regularisation):
     import clarabel
     settings = clarabel.DefaultSettings()
     settings.verbose = False
     settings.time_limit = time_limit
     settings.direct_solve_method = "qdldl"
     settings.tol_gap_abs = settings.tol_gap_rel = settings.tol_feas = CLARABEL_TOLERANCE
-    settings.static_regularization_constant = STATIC_REGULARISATION
+    settings.static_regularization_constant = regularisation
     cones = [clarabel.ZeroConeT(int(doc["n_zero"]))] + [clarabel.SecondOrderConeT(dim) for dim in cone_dims(doc)]
     n = matrix.shape[1]
     solver = clarabel.DefaultSolver(sp.csc_matrix((n, n)), c, matrix, b, cones, settings)
@@ -109,32 +115,32 @@ def solve_clarabel(doc, matrix, b, c, time_limit):
     raw = str(solution.status).split(".")[-1]
     used = {"linear_solver": solver.get_info().linsolver.name, "tol_gap_abs": CLARABEL_TOLERANCE,
             "tol_gap_rel": CLARABEL_TOLERANCE, "tol_feas": CLARABEL_TOLERANCE,
-            "static_regularization_constant": STATIC_REGULARISATION, "time_limit": time_limit,
+            "static_regularization_constant": regularisation, "time_limit": time_limit,
             "iterations": int(solution.iterations), "status_raw": raw}
     return CLARABEL_STATUS.get(raw, "numerical_error"), np.asarray(solution.x, dtype=float), used
 
 
-def solve_qoco(doc, matrix, b, c, time_limit):
+def solve_qoco(doc, matrix, b, c, time_limit, regularisation):
     import qoco
     n_zero, dims = int(doc["n_zero"]), cone_dims(doc)
     equalities, cone_rows = sp.csc_matrix(matrix[:n_zero]), sp.csc_matrix(matrix[n_zero:])
     solver = qoco.QOCO()
     options = {"abstol": QOCO_TOLERANCE, "reltol": QOCO_TOLERANCE, "max_ir_iters": QOCO_REFINEMENT_STEPS,
-               **{f"kkt_static_reg_{block}": STATIC_REGULARISATION for block in "PAG"}}
+               **{f"kkt_static_reg_{block}": regularisation for block in "PAG"}}
     # setup(n, m, p, P, c, A, b, G, h, l, nsoc, q): P None is a linear objective, l = 0 nonnegative rows. QOCO has no
     # time limit of its own; the parent's timeout stops it.
     solver.setup(matrix.shape[1], cone_rows.shape[0], n_zero, None, c, equalities, b[:n_zero], cone_rows, b[n_zero:],
                  0, len(dims), np.asarray(dims, dtype=np.int32), verbose=0, **options)
     solution = solver.solve()
-    raw = str(solution.status)
-    used = {"linear_solver": "builtin", **options, "iterations": int(solution.iters), "status_raw": raw}
+    raw = str(solution.status)                      # QOCO's own name, "QOCO_..."
+    used = {"linear_solver": solver.algebra, **options, "iterations": int(solution.iters), "status_raw": raw}
     return QOCO_STATUS.get(raw, "numerical_error"), np.asarray(solution.x, dtype=float), used
 
 
 SOLVERS = {"clarabel": solve_clarabel, "qoco": solve_qoco}
 
 
-def run(solver, program, out, time_limit=TIME_LIMIT_S):
+def run(solver, program, out, time_limit=TIME_LIMIT_S, regularisation=STATIC_REGULARISATION):
     """Solve ``program`` and write the solution file ``out``. Returns the solver status."""
     try:
         installed = version(solver)
@@ -143,10 +149,13 @@ def run(solver, program, out, time_limit=TIME_LIMIT_S):
     doc, matrix, b, c = read_program(program)
     start = time.perf_counter()
     try:
-        status, x, settings = SOLVERS[solver](doc, matrix, b, c, float(time_limit))
+        status, x, settings = SOLVERS[solver](doc, matrix, b, c, float(time_limit), float(regularisation))
     except ImportError as error:
         raise CannotRun(f"open solver {solver!r} does not import: {error}") from error
     wall = time.perf_counter() - start
+    others = sorted(name for name in SOLVERS if name != solver and name in sys.modules)
+    if others:
+        raise CannotRun(f"the {solver} path imported {', '.join(others)}, so it is not an independent path")
     if status in WITH_VALUE and not (x.shape == c.shape and np.all(np.isfinite(x))):
         status = "numerical_error"
     good, out = status in WITH_VALUE, Path(out)
@@ -166,9 +175,10 @@ def main(argv=None):
     parser.add_argument("--program", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--time-limit", type=float, default=TIME_LIMIT_S)
+    parser.add_argument("--static-regularisation", type=float, default=STATIC_REGULARISATION)
     args = parser.parse_args(argv)
     try:
-        status = run(args.solver, args.program, args.out, args.time_limit)
+        status = run(args.solver, args.program, args.out, args.time_limit, args.static_regularisation)
     except CannotRun as error:
         print(f"limit_open_solver: {error}", file=sys.stderr)
         return EXIT_CANNOT_RUN
