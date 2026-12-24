@@ -12,8 +12,8 @@ There is no switch for the old result. A point that starts below p_min (c = 0, a
 so a first load of 0.05 kPa still does not converge, with and without `-substep`.
 
 The marks were written before the first run. The engine tests R1, R2, the active side, probe D (in
-test_wp293_g05_hs_rankine_tension.py), the slope 40 x 20, the block and IMPL-EX fail with the kernel before WP-1368; the
-24 x 12 slope, the `-substep` guard and the Rankine line pass before and after, on purpose.
+test_wp293_g05_hs_rankine_tension.py), the slope 40 x 20 (both materials), the block and IMPL-EX fail with the kernel before
+WP-1368; the 24 x 12 slope, the `-substep` guard and the Rankine line pass before and after, on purpose.
 """
 import math
 import os
@@ -355,7 +355,7 @@ def _mesh(nx, ny, xy, rollers, mat, form, gam):
     return e
 
 
-def _last_factor(nx, extra=()):
+def _last_factor(nx, extra=(), mat="LadrunoHS", overlay=(), algorithm="Newton"):
     """Slope 2:1, H 10 m, phi 20, c 10, gamma 20, B-bar quads: gravity in stage 0, the flip, a nil step, then static
     strength reduction from 1.0 in steps of 0.1, halved on a failed step down to 0.005."""
     h, ny = 10.0, nx // 2
@@ -364,9 +364,10 @@ def _last_factor(nx, extra=()):
         y = h * j / ny
         return (12.0 + 2.0 * (h - y)) * i / nx, y
 
-    e = _mesh(nx, ny, xy, True, ("LadrunoHS", 1, 30000.0, 30000.0, 90000.0, 0.5, 10.0, 20.0, 0.0, "-stage", 0, *extra),
+    e = _mesh(nx, ny, xy, True, (mat, 1, 30000.0, 30000.0, 90000.0, 0.5, 10.0, 20.0, 0.0, *overlay, "-stage", 0, *extra),
               "bbar", 20.0)
     ops.test("NormUnbalance", 1.0e-3, 40, 0)
+    ops.algorithm(algorithm)
     ops.integrator("LoadControl", 0.1)
     ops.analysis("Static", "-noWarnings")
     assert ops.analyze(10) == 0
@@ -395,6 +396,14 @@ def test_slope_factor_does_not_drop_on_the_fine_mesh():
     """40 x 20: before WP-1368 the static loop stopped at 1.03 (1.125 without the nil step) because points on the cut
     jumped between two states."""
     assert 1.30 <= _last_factor(40) <= 1.40
+
+
+def test_slope_factor_with_small_strain_stiffness():
+    """The same slope 40 x 20 with LadrunoHSSmall (G0 112.5 MPa, gamma_07 1e-4) and the marks of LadrunoHS. The line search
+    is needed: plain Newton stops at 1.09 with WP-323, which is the solver and not the slope. Before WP-1368 the line
+    search stopped at 1.125."""
+    f = _last_factor(40, mat="LadrunoHSSmall", overlay=(112500.0, 1.0e-4), algorithm="NewtonLineSearch")
+    assert 1.30 <= f <= 1.40
 
 
 def test_block_stands_under_its_own_weight():
