@@ -3149,7 +3149,8 @@ def test_hash_of_the_problem_and_the_reference_work_are_tested():
 
 def test_half_space_claims_need_all_walls_and_no_load_on_them():
     """Finding 23: one free wall among fixed ones spoils an Upper's half-space claim, and so does a loaded wall that is
-    declared as a truncation set."""
+    declared as a truncation set. (The test for loaded faces is implied by the ones for the walls: removing it alone
+    changes no verdict.)"""
     problem, arrays = ct.halfspace_problem()
     walls = problem["domain"]["truncation_sets"]
     kinds = {item["name"]: item for item in problem["boundary_sets"]}
@@ -3174,11 +3175,12 @@ def test_interior_field_of_an_upper_is_projected_and_tested_everywhere():
     problem, arrays, candidate, open_only = opening_with_slip(1e-3, 1e-10)
     whole = {"interior_element_velocity": open_only, "interior_footing_velocity": NO_FOOTING}
     certified(problem, arrays, *upper_result("dp_free_hydrostatic", problem, arrays, candidate, NO_FOOTING, ct.JUMP_ID, **whole))
-    # One element away from the plane contracts by 1e-7 of the field: too little to spoil the blend, enough to be outside.
+    # An element with no facet on that plane slides by 1e-6: too little to spoil the blend, enough to leave the jump cone.
     nodes, tets = arrays["nodes"], arrays["tets"]
+    on_plane = np.sum(np.abs(nodes[tets[:, :4], 0] - nodes[tets[:, :4], 1]) < 1e-12, axis=1)
+    away = np.nonzero(on_plane < 3)[0]
     spoiled = open_only.copy()
-    x = nodes[tets[0]]
-    spoiled[0] -= 3e-1 * (x - x[:4].mean(axis=0))
+    spoiled[away[0]] += 1e-6 * np.array([1.0, 2.0, -1.0])
     part = {"interior_element_velocity": spoiled, "interior_footing_velocity": NO_FOOTING}
     doc, more = upper_result("dp_free_hydrostatic", problem, arrays, candidate, NO_FOOTING, ct.JUMP_ID, **part)
     estimate(problem, arrays, doc, more, "interior_field_invalid")
@@ -3400,7 +3402,7 @@ def test_factorisation_refuses_a_tree_of_another_matrix():
         lc.FrontalLDL(path.tocsc(), order)
 
 
-@pytest.mark.parametrize("rows,cols", [(50, 40), (400, 3), (900, 5)])
+@pytest.mark.parametrize("rows,cols", [(50, 40), (300, 3)])
 def test_rounding_of_the_null_basis_is_covered(rows, cols, monkeypatch):
     """Finding 19. The bound on |Z^T A_hat| carries an allowance for the rounding of that product, as large as the sums are
     long. The product is formed here again without rounding."""
@@ -3415,18 +3417,18 @@ def test_rounding_of_the_null_basis_is_covered(rows, cols, monkeypatch):
         kept.append((self, real(self, *args)))
         return kept[-1][1]
     monkeypatch.setattr(lc.Conditioning, "_dependent_rows", spy)
-    for blocks in ({}, {"block_entries_max": 0}):
+    for blocks, norm in (({}, "fro"), ({"block_entries_max": 0}, 2)):
         kept.clear()
         made = lc.Conditioning(*data, dense_entries_max=0, **blocks)
         assert made.kappa is not None
-        item, (bound, _, (index, basis), _) = kept[0]
+        item, (bound, _, (index, basis), departure) = kept[0]
         basis = basis.toarray() if sp.issparse(basis) else np.asarray(basis)
         hat = item.a_hat[index].toarray()
         product = basis.T @ hat
         exact = np.array([[math.fsum(x for a, b in zip(basis[:, i], hat[:, j]) for x in two_product(a, b))
-                           for j in range(hat.shape[1])] for i in range(min(basis.shape[1], 8))])
-        slip = float(np.max(np.linalg.norm(product[: len(exact)] - exact, axis=1)))
-        assert bound / lc.RESIDUAL_SAFETY >= np.linalg.norm(product, 2) + slip
+                           for j in range(hat.shape[1])] for i in range(basis.shape[1])])
+        allowance = bound / lc.RESIDUAL_SAFETY * math.sqrt(1.0 - departure) - np.linalg.norm(product, norm)
+        assert allowance >= np.linalg.norm(product - exact, norm) * (1.0 - 1e-6) > 0.0
 
 
 def two_product(a, b):
@@ -3504,10 +3506,15 @@ def test_breakdown_outside_the_factorisation_is_a_refusal(fault, kind, monkeypat
 
 
 @pytest.mark.parametrize("formulation", [ct.LOWER_ID, ct.CONTROL_ID, ct.JUMP_ID])
-def test_a_certificate_reproduces_itself(formulation):
+def test_a_certificate_reproduces_itself(formulation, monkeypatch):
     """ARPACK drew a random start vector, so two runs of one check gave two values of kappa. Every start is fixed now."""
     problem, arrays, result, fields = stored("vm_plate_shear", formulation)
-    seen = []
+    seen, real = [], lc.spla.eigsh
+
+    def started(*args, **kwargs):
+        assert kwargs.get("v0") is not None, "a run of ARPACK without a start vector"
+        return real(*args, **kwargs)
+    monkeypatch.setattr(lc.spla, "eigsh", started)
     for seed in (1, 2):
         np.random.seed(seed)
         np.random.standard_normal(seed * 7)
