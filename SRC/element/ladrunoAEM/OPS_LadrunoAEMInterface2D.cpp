@@ -30,7 +30,7 @@
 //       [-E E] [-G G]
 //       [-concrete ft fc epsC0 epsCu tau0 mu resShear epsSep tSoftEps]
 //       [-minStiff factor]
-//       [-shearLocking] [-noCorot] [-noKg] [-keepRebarOnSep]
+//       [-shearLocking] [-gridShear] [-noCorot] [-noKg] [-keepRebarOnSep]
 //       [-rebar rx ry area ax ay Es Gs fy fu hardening epsU wShear soften] ...
 
 #include "LadrunoAEMInterface2D.h"
@@ -60,7 +60,7 @@ void* OPS_LadrunoAEMInterface2D(void)
            << "Want: element LadrunoAEMInterface2D tag iNode jNode "
            << "p0x p0y p1x p1y thickness nSprings "
            << "[-E E] [-G G] [-concrete ft fc epsC0 epsCu tau0 mu resShear epsSep tSoftEps] "
-           << "[-minStiff factor] [-shearLocking] [-noCorot] [-noKg] [-keepRebarOnSep] "
+           << "[-minStiff factor] [-shearLocking] [-gridShear] [-noCorot] [-noKg] [-keepRebarOnSep] "
            << "[-rebar rx ry area ax ay Es Gs fy fu hardening epsU wShear soften]\n";
     return nullptr;
   }
@@ -110,7 +110,9 @@ void* OPS_LadrunoAEMInterface2D(void)
   }
 
   LadrunoAEMKernel2D::MatrixMat2D mat;
+  bool hasConcrete = false;
   bool shearLocking = false;
+  bool gridShear = false;
   bool corotational = true;
   bool includeKg = true;
   bool cutRebarOnMatrixSep = true;
@@ -146,6 +148,7 @@ void* OPS_LadrunoAEMInterface2D(void)
         return nullptr;
       }
       mat.kind = LadrunoAEMKernel2D::MAT_CONCRETE;
+      hasConcrete = true;
       mat.ft = cdata[0];
       mat.fc = cdata[1];
       mat.eps_c0 = cdata[2];
@@ -193,6 +196,8 @@ void* OPS_LadrunoAEMInterface2D(void)
       }
     } else if (std::strcmp(opt, "-shearLocking") == 0) {
       shearLocking = true;
+    } else if (std::strcmp(opt, "-gridShear") == 0) {
+      gridShear = true;
     } else if (std::strcmp(opt, "-noCorot") == 0) {
       corotational = false;
     } else if (std::strcmp(opt, "-noKg") == 0) {
@@ -240,6 +245,11 @@ void* OPS_LadrunoAEMInterface2D(void)
     }
   }
 
+  if (shearLocking && gridShear) {
+    opserr << "WARNING LadrunoAEMInterface2D " << tag
+           << ": -gridShear cannot be combined with -shearLocking\n";
+    return nullptr;
+  }
   if (!(mat.E > 0.0)) {
     opserr << "WARNING LadrunoAEMInterface2D " << tag
            << ": E must be > 0 (got " << mat.E << ")\n";
@@ -248,6 +258,14 @@ void* OPS_LadrunoAEMInterface2D(void)
   if (!(mat.G >= 0.0)) {
     opserr << "WARNING LadrunoAEMInterface2D " << tag
            << ": G must be >= 0 (got " << mat.G << ")\n";
+    return nullptr;
+  }
+  if (hasConcrete &&
+      !LadrunoAEM::checkConcreteCompressionModulus(mat.E, mat.fc, mat.eps_c0)) {
+    opserr << "WARNING LadrunoAEMInterface2D " << tag
+           << ": inconsistent concrete parameters (E * eps_c0 = "
+           << (mat.E * mat.eps_c0) << " < fc = " << mat.fc
+           << "); initial modulus E cannot reach peak fc at eps_c0\n";
     return nullptr;
   }
 
@@ -300,7 +318,8 @@ void* OPS_LadrunoAEMInterface2D(void)
       corotational,
       includeKg,
       cutRebarOnMatrixSep,
-      rebars);
+      rebars,
+      gridShear);
   if (ele == nullptr) {
     opserr << "WARNING LadrunoAEMInterface2D " << tag
            << ": out of memory creating element\n";

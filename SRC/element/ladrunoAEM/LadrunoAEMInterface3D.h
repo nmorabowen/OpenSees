@@ -84,7 +84,8 @@ class LadrunoAEMInterface3D : public Element
       bool includeKg,
       bool symmetrizeK,
       bool cutRebarOnMatrixSep = true,
-      const std::vector<RebarInput3D>& rebars = std::vector<RebarInput3D>());
+      const std::vector<RebarInput3D>& rebars = std::vector<RebarInput3D>(),
+      bool gridShear = false);
   LadrunoAEMInterface3D();
   ~LadrunoAEMInterface3D();
 
@@ -136,6 +137,7 @@ class LadrunoAEMInterface3D : public Element
   int numSprings(void) const { return static_cast<int>(iface_.springs.size()); }
   const std::vector<RebarInput3D>& rebarInputs(void) const { return rebars_; }
   const LadrunoAEMKernel3D::Versor& qCommit(int side) const { return qCommit_[side]; }
+  bool gridShear(void) const { return gridShear_; }
   bool isValid(void) const { return valid_; }
   double committedDamage(void) const;
   bool committedSeparated(void) const { return iface_.separated; }
@@ -164,6 +166,7 @@ class LadrunoAEMInterface3D : public Element
   bool includeKg_;
   bool symmetrizeK_;
   bool cutRebarOnMatrixSep_;
+  bool gridShear_;
   std::vector<RebarInput3D> rebars_;
 
   // multiplicative SO(3) nodal orientation tracking

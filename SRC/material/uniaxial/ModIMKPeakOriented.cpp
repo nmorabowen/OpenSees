@@ -346,32 +346,47 @@ ModIMKPeakOriented::setTrialStrain(double strain, double strainRate)
 
 		  	ekunload = Ke*((prodBeta*(1.0-betak))/(1+nFactor*(1-(prodBeta*(1.0-betak)))));			// Updated: Filipe Ribeiro and Andre Barbosa
 
+          // Ladruno WP-317: betak passes 1 when a half cycle spends more than the capacity left. No
+          // stiffness is left then, and never one below 0, along which the force would grow.
+          if(ekunload < 0.0){
+            ekunload = 0.0;
+          }
+
 			//compute prodBeta for next iteration
 			prodBeta=prodBeta*(1-betak);			// Updated: Filipe Ribeiro and Andre Barbosa
     
-          if(ekunload <= ekhardNeg){
+          if(ekunload <= ekhardNeg || ekunload <= 0.0){ // Ladruno WP-317: 0 too
             flagStop = 1;
           }            
         }
        
         //  determination of sn according to the hysteresis status        
        
-        if(fP < 0.0){
+        // Ladruno WP-317: at fP = 0 too (this side has lost its strength): the zero crossing is dP itself.
+        // Upstream kept the old sn there, far ahead, and d<=sn below followed ekunload up to it.
+        if(fP <= 0.0){
          
-          double tst = dP-fP/ekunload;
+          double tst = (fP == 0.0) ? dP : dP-fP/ekunload;
          
           if(fabs(dmax-My_pos/Ke)>=1.e-10 && fabs(tst) <= 1.e-10){
            
             sn = 1.e-9;
            
           } else {
-            sn = dP-fP/ekunload;
+            sn = tst;
           }
         }
         if(fabs(dmin - dP) <= 1.e-10){
           sp = sn + 1.e-10;
         }
       } // if kon = 2
+
+      // Ladruno WP-317: a force that is already positive has its zero crossing behind it. An sn still ahead
+      // is an old one (the envelope was reached before it), and the force would pass fmax on the way there.
+      if(fP > 0.0 && sn-dP > 1.e-10 && ekunload > 0.0){
+        sn = dP-fP/ekunload;
+        if(fabs(sn) <= 1.e-10) sn = 1.e-9; // 0 means no crossing yet, as above
+      }
      
       //        LOADING
      
@@ -463,24 +478,31 @@ ModIMKPeakOriented::setTrialStrain(double strain, double strainRate)
 		  }												// Updated: Filipe Ribeiro and Andre Barbosa
 
 			ekunload = Ke*((prodBeta*(1.0-betak))/(1+nFactor*(1-(prodBeta*(1-betak)))));		// Updated: Filipe Ribeiro and Andre Barbosa
+
+          // Ladruno WP-317: as on the loading side, never a stiffness below 0.
+          if(ekunload < 0.0){
+            ekunload = 0.0;
+          }
        
 			//compute prodBeta for next iteration
 			prodBeta=prodBeta*(1-betak);			// Updated: Filipe Ribeiro and Andre Barbosa
 
-          if(ekunload<= ekhardPos){
+          if(ekunload<= ekhardPos || ekunload <= 0.0){ // Ladruno WP-317: 0 too
             flagStop=1;
           }          
         }
        
         //              Determination of sn according to the hysteresis status
        
-        if(fP > 0.0) {
+        // Ladruno WP-317: at fP = 0 too (this side has lost its strength): the zero crossing is dP itself.
+        // Upstream kept the old sp there, far below, and d>=sp below followed ekunload down to it.
+        if(fP >= 0.0) {
          
-          double tst = dP-fP/ekunload;
+          double tst = (fP == 0.0) ? dP : dP-fP/ekunload;
           if(fabs(dmin-My_neg/Ke)>=1.e-10 && fabs(tst) <= 1.e-10){
             sp = 1.e-9;
           } else {
-            sp = dP-fP/ekunload;
+            sp = tst;
           }
         }
         if(fabs(dmax-dP) <=1.e-10){
@@ -488,6 +510,13 @@ ModIMKPeakOriented::setTrialStrain(double strain, double strainRate)
         }
        
       } // kon = 1
+
+      // Ladruno WP-317: a force that is already negative has its zero crossing behind it. An sp still ahead
+      // is an old one (the envelope was reached before it), and the force would pass fmin on the way there.
+      if(fP < 0.0 && dP-sp > 1.e-10 && ekunload > 0.0){
+        sp = dP-fP/ekunload;
+        if(fabs(sp) <= 1.e-10) sp = 1.e-9; // 0 means no crossing yet, as above
+      }
      
       //        UNLOADING
      

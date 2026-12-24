@@ -742,8 +742,8 @@ parser refuses the combination). A flag that could not act on the deck is refuse
   `-dualTangent off` restores the `-cppmTangent fixed` tangent above bit for bit (the WP-130
   fixed baseline is pinned that way), and `-cppmTangent vanilla` turns the dual default off by
   itself (a reproduction deck keeps reproducing).
-- **A CPPM refusal under a DISCARDING element** (SSPquad, stdBrick, BbarBrick, SSPbrick, BrickUP,
-  LadrunoSolidShell) is caught at `commitState`: the refusal is declared to `Domain::commit()`
+- **A CPPM refusal under a DISCARDING element** (SSPquad, stdBrick, BbarBrick, SSPbrick,
+  BrickUP) is caught at `commitState`: the refusal is declared to `Domain::commit()`
   (WP-99's channel), the commit aborts and the point latches -- analyze < 0, nothing drifts. **The
   latch is sticky until `reset()` (revertToStart)**: a smaller step does NOT clear it (measured:
   a 1000x smaller step still returns -3). Under a discarding element the only recovery is a
@@ -1268,7 +1268,7 @@ Refusal codes (`sasStats` column `lastRefuseCode`, and the warning text): 1 star
 leaves the trial on the committed state and returns `LADRUNO_MATERIAL_REFUSED` (element roster:
 LEDGER_quirks "element refusal roster").
 
-**Discarding elements** (SSPquad, stdBrick, BbarBrick, the SSP/brick u-p variants, LadrunoSolidShell,
+**Discarding elements** (SSPquad, stdBrick, BbarBrick, the SSP/brick u-p variants,
 ...: the roster) drop that code, so their Newton "converges" on the refused state. WP-129 (review of
 #871) makes the COMMIT refuse instead: `commitState` sees the refused update, declares it to
 `Domain::commit()` (the WP-99 channel), the analysis step fails, and the point latches (cleared by

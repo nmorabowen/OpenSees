@@ -58,7 +58,8 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D(
     bool includeKg,
     bool symmetrizeK,
     bool cutRebarOnMatrixSep,
-    const std::vector<RebarInput3D>& rebars)
+    const std::vector<RebarInput3D>& rebars,
+    bool gridShear)
   : Element(tag, ELE_TAG_LadrunoAEMInterface3D),
     connectedExternalNodes_(2),
     width1_(width1),
@@ -70,6 +71,7 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D(
     includeKg_(includeKg),
     symmetrizeK_(symmetrizeK),
     cutRebarOnMatrixSep_(cutRebarOnMatrixSep),
+    gridShear_(gridShear),
     rebars_(rebars),
     iface_(),
     valid_(false),
@@ -123,6 +125,7 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D()
     includeKg_(true),
     symmetrizeK_(false),
     cutRebarOnMatrixSep_(true),
+    gridShear_(false),
     rebars_(),
     iface_(),
     valid_(false),
@@ -236,7 +239,7 @@ LadrunoAEMInterface3D::buildInterfaceFromDomain(Domain* theDomain)
   const double cj[3] = {crdsJ(0), crdsJ(1), crdsJ(2)};
 
   iface_ = LadrunoAEMKernel3D::makeRectFaceInterface3D(
-      ci, cj, faceCenter_, n0_, t1_, width1_, width2_, n1_, n2_, mat_, overrideLength_);
+      ci, cj, faceCenter_, n0_, t1_, width1_, width2_, n1_, n2_, mat_, overrideLength_, gridShear_);
   iface_.cut_rebar_on_matrix_sep = cutRebarOnMatrixSep_;
 
   if (iface_.springs.empty() || !(iface_.effectiveLength > 1.0e-12)) {
@@ -734,7 +737,7 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
           ? (iface_.separated ? 2 : 1)
           : 0;
 
-  ID idata(11);
+  ID idata(12);
   idata(0) = this->getTag();
   idata(1) = connectedExternalNodes_(0);
   idata(2) = connectedExternalNodes_(1);
@@ -746,6 +749,7 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
   idata(8) = stateFlag;
   idata(9) = cutRebarOnMatrixSep_ ? 1 : 0;
   idata(10) = nRebars;
+  idata(11) = gridShear_ ? 1 : 0;
 
   if (theChannel.sendID(dbTag, commitTag, idata) < 0) {
     opserr << "LadrunoAEMInterface3D::sendSelf - failed to send ID\n";
@@ -756,7 +760,7 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
   // so FileDatastore (which keys by (dbTag, commitTag, size)) can never clobber
   // same-sized sub-vectors (e.g., when nSprings == nRebars or == 3).
   const int payloadSize =
-      27 + nRebars * 15 + ((stateFlag > 0) ? (14 + nSprings * 10 + nRebars * 9) : 0);
+      27 + nRebars * 15 + ((stateFlag > 0) ? (14 + nSprings * 12 + nRebars * 9) : 0);
   Vector payload(payloadSize);
   int idx = 0;
 
@@ -831,6 +835,8 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
       payload(idx++) = st.eps_max_c;
       payload(idx++) = st.eps_p_c;
       payload(idx++) = st.eps_cut_c;
+      payload(idx++) = st.gam_p1;
+      payload(idx++) = st.gam_p2;
       payload(idx++) = st.sig_c;
       payload(idx++) = st.tau1_c;
       payload(idx++) = st.tau2_c;
@@ -867,7 +873,7 @@ LadrunoAEMInterface3D::recvSelf(
 {
   const int dbTag = this->getDbTag();
 
-  ID idata(11);
+  ID idata(12);
   if (theChannel.recvID(dbTag, commitTag, idata) < 0) {
     opserr << "LadrunoAEMInterface3D::recvSelf - failed to receive ID\n";
     return -1;
@@ -884,6 +890,7 @@ LadrunoAEMInterface3D::recvSelf(
   const int stateFlag = idata(8);
   cutRebarOnMatrixSep_ = (idata(9) != 0);
   const int nRebars = idata(10);
+  gridShear_ = (idata(11) != 0);
 
   if (n1_ < 0 || n2_ < 0 || nRebars < 0) {
     opserr << "LadrunoAEMInterface3D::recvSelf - negative spring/rebar count\n";
@@ -893,7 +900,7 @@ LadrunoAEMInterface3D::recvSelf(
   const int nSprings = n1_ * n2_;
   const bool hasState = (stateFlag > 0 && nSprings > 0);
   const int payloadSize =
-      27 + nRebars * 15 + (hasState ? (14 + nSprings * 10 + nRebars * 9) : 0);
+      27 + nRebars * 15 + (hasState ? (14 + nSprings * 12 + nRebars * 9) : 0);
   Vector payload(payloadSize);
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
     opserr << "LadrunoAEMInterface3D::recvSelf - failed to receive payload\n";
@@ -986,6 +993,8 @@ LadrunoAEMInterface3D::recvSelf(
       st.eps_max_c = payload(idx++);
       st.eps_p_c = payload(idx++);
       st.eps_cut_c = payload(idx++);
+      st.gam_p1 = payload(idx++);
+      st.gam_p2 = payload(idx++);
       st.sig_c = payload(idx++);
       st.tau1_c = payload(idx++);
       st.tau2_c = payload(idx++);

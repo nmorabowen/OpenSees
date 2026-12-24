@@ -195,7 +195,7 @@ LadrunoAEMPattern::loadModelFile(const std::string& path)
             rbs.push_back(ra);
         }
         if (this->addInterface(is.bi, is.bj, is.p0, is.p1, is.nSprings, is.mat,
-                               is.shearLocking, is.cutRebarOnSep, rbs) < 0) {
+                               is.shearLocking, is.cutRebarOnSep, rbs, is.gridShear) < 0) {
             return -1;
         }
     }
@@ -341,12 +341,17 @@ LadrunoAEMPattern::addInterface(int bi,
                                 const MatrixMat2D& mat,
                                 bool shearLocking,
                                 bool cutRebarOnSep,
-                                const std::vector<RebarAdd>& rebars)
+                                const std::vector<RebarAdd>& rebars,
+                                bool gridShear)
 {
     const int nb = static_cast<int>(blocks_.size());
     if (bi < 0 || bi >= nb || bj < 0 || bj >= nb || bi == bj) {
         opserr << "WARNING LadrunoAEMPattern::addInterface -- invalid block pair ("
                << bi << ", " << bj << ")\n";
+        return -1;
+    }
+    if (shearLocking && gridShear) {
+        opserr << "WARNING LadrunoAEMPattern::addInterface -- -gridShear cannot be combined with -shearLocking\n";
         return -1;
     }
     if (nSprings < 1) {
@@ -368,7 +373,8 @@ LadrunoAEMPattern::addInterface(int bi,
     const double T = std::min(b1.thickness, b2.thickness);
 
     Interface2DData iface = makeInterface2D(
-        bi, bj, b1.centroid0, b2.centroid0, p0, p1, T, nSprings, mat, shearLocking, cutRebarOnSep);
+        bi, bj, b1.centroid0, b2.centroid0, p0, p1, T, nSprings, mat,
+        shearLocking, cutRebarOnSep, gridShear);
 
     if (mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE) {
         if (mat.Gf > 0.0) {

@@ -587,6 +587,17 @@ FluidSolidPorousMaterial::setResponse (const char **argv, int argc, OPS_Stream &
   else if (strcmp(argv[0],"pressure") == 0)
     return new MaterialResponse(this, 5, this->getCommittedPressure());
   
+  // Ladruno WP-294 (G12): every key FSP does not own goes to the soil, as "backbone" already
+  // did, so the soil's own outputs (LadrunoHS gamma_p, state, regime, ...) can be read through
+  // the wrapper. The Response is bound to the soil copy; no numerical path changes.
+  // NDMaterial::setResponse treats "Tangent" as an alias of "tangent", so FSP owns that
+  // spelling too: forwarded, it would give the drained soil tangent.
+  else if (strcmp(argv[0],"Tangent") == 0)
+    return new MaterialResponse(this, 3, this->getTangent());
+
+  else if (theSoilMaterial != 0)
+    return theSoilMaterial->setResponse(argv, argc, output);
+
   else
     return 0;
 }

@@ -55,13 +55,15 @@ LadrunoAEMInterface2D::LadrunoAEMInterface2D(
     bool corotational,
     bool includeKg,
     bool cutRebarOnMatrixSep,
-    const std::vector<RebarInput>& rebars)
+    const std::vector<RebarInput>& rebars,
+    bool gridShear)
   : Element(tag, ELE_TAG_LadrunoAEMInterface2D),
     connectedExternalNodes_(2),
     thickness_(thickness),
     nSprings_(nSprings),
     mat_(mat),
     shearLocking_(shearLocking),
+    gridShear_(gridShear),
     corotational_(corotational),
     includeKg_(includeKg),
     cutRebarOnMatrixSep_(cutRebarOnMatrixSep),
@@ -100,6 +102,7 @@ LadrunoAEMInterface2D::LadrunoAEMInterface2D()
     nSprings_(0),
     mat_(),
     shearLocking_(false),
+    gridShear_(false),
     corotational_(true),
     includeKg_(true),
     cutRebarOnMatrixSep_(true),
@@ -207,6 +210,12 @@ LadrunoAEMInterface2D::buildInterfaceFromDomain(Domain* theDomain)
     return;
   }
 
+  if (shearLocking_ && gridShear_) {
+    opserr << "WARNING LadrunoAEMInterface2D " << this->getTag()
+           << ": -gridShear cannot be combined with -shearLocking\n";
+    return;
+  }
+
   const double ci[2] = {crdsI(0), crdsI(1)};
   const double cj[2] = {crdsJ(0), crdsJ(1)};
 
@@ -221,7 +230,8 @@ LadrunoAEMInterface2D::buildInterfaceFromDomain(Domain* theDomain)
       nSprings_,
       mat_,
       shearLocking_,
-      cutRebarOnMatrixSep_);
+      cutRebarOnMatrixSep_,
+      gridShear_);
 
   if (mat_.kind == LadrunoAEMKernel2D::MAT_CONCRETE && mat_.Gf > 0.0) {
     double lMax = 0.0;
@@ -595,7 +605,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
           ? (iface_.separated ? 2 : 1)
           : 0;
 
-  ID idata(11);
+  ID idata(12);
   idata(0) = this->getTag();
   idata(1) = connectedExternalNodes_(0);
   idata(2) = connectedExternalNodes_(1);
@@ -607,6 +617,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   idata(8) = cutRebarOnMatrixSep_ ? 1 : 0;
   idata(9) = nRebars;
   idata(10) = stateFlag;
+  idata(11) = gridShear_ ? 1 : 0;
 
   if (theChannel.sendID(dbTag, commitTag, idata) < 0) {
     opserr << "LadrunoAEMInterface2D::sendSelf - failed to send ID\n";
@@ -617,7 +628,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   // so FileDatastore (which keys by (dbTag, commitTag, size)) can never clobber
   // same-sized sub-vectors (e.g., nSprings=8, nRebars=7 -> both size 56).
   const int payloadSize =
-      19 + nRebars * 13 + ((stateFlag > 0) ? (nSprings_ * 8 + nRebars * 8) : 0);
+      19 + nRebars * 13 + ((stateFlag > 0) ? (nSprings_ * 9 + nRebars * 8) : 0);
   Vector payload(payloadSize);
   int idx = 0;
 
@@ -668,6 +679,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
       payload(idx++) = st.eps_max_c;
       payload(idx++) = st.eps_p_c;
       payload(idx++) = st.eps_cut_c;
+      payload(idx++) = st.gam_p;
       payload(idx++) = st.sig_c;
       payload(idx++) = st.tau_c;
     }
@@ -700,7 +712,7 @@ LadrunoAEMInterface2D::recvSelf(
 {
   const int dbTag = this->getDbTag();
 
-  ID idata(11);
+  ID idata(12);
   if (theChannel.recvID(dbTag, commitTag, idata) < 0) {
     opserr << "LadrunoAEMInterface2D::recvSelf - failed to receive ID\n";
     return -1;
@@ -717,6 +729,12 @@ LadrunoAEMInterface2D::recvSelf(
   cutRebarOnMatrixSep_ = (idata(8) != 0);
   const int nRebars = idata(9);
   const int stateFlag = idata(10);
+  gridShear_ = (idata(11) != 0);
+
+  if (shearLocking_ && gridShear_) {
+    opserr << "LadrunoAEMInterface2D::recvSelf - contradictory shearLocking and gridShear flags\n";
+    return -1;
+  }
 
   if (nSprings_ < 0 || nRebars < 0) {
     opserr << "LadrunoAEMInterface2D::recvSelf - negative spring/rebar count\n";
@@ -725,7 +743,7 @@ LadrunoAEMInterface2D::recvSelf(
 
   const bool hasState = (stateFlag > 0 && nSprings_ > 0);
   const int payloadSize =
-      19 + nRebars * 13 + (hasState ? (nSprings_ * 8 + nRebars * 8) : 0);
+      19 + nRebars * 13 + (hasState ? (nSprings_ * 9 + nRebars * 8) : 0);
   Vector payload(payloadSize);
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
     opserr << "LadrunoAEMInterface2D::recvSelf - failed to receive payload\n";
@@ -790,6 +808,7 @@ LadrunoAEMInterface2D::recvSelf(
       st.eps_max_c = payload(idx++);
       st.eps_p_c = payload(idx++);
       st.eps_cut_c = payload(idx++);
+      st.gam_p = payload(idx++);
       st.sig_c = payload(idx++);
       st.tau_c = payload(idx++);
     }

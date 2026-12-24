@@ -381,8 +381,10 @@ element each step (`getCharacteristicLength()`) so the damage dissipation is mes
 in a real mesh, and calibrate `Gf`/`Gc` for the element size otherwise.
 
 Consumed by any 3D solid element (`LadrunoBrick`, `stdBrick`, `SSPbrick`, …) **and the reduced-view
-hosts** — `quad`/`SSPquad`/`tri31` with type `PlaneStrain`/`PlaneStress`, the axisymmetric `bbarQuad`
-(`AxiSymmetric2D`), and shell fiber sections (`PlateFiber`). One `dim`-mode class serves them all: the
+hosts** — `quad`/`SSPquad`/`tri31` with type `PlaneStrain`/`PlaneStress`, `bbarQuad` (it requests the
+4-component `AxiSymmetric2D` copy but runs plane-strain kinematics: the hoop strain is 0), and shell
+fiber sections (`PlateFiber`). The axisymmetric (hoop-strain) host is `LadrunoQuad -type AxiSymmetric`
+(WP-294 G21); LadrunoConcrete3D's `AxiSymmetric` view accepts it, but its hoop path is not tested there. One `dim`-mode class serves them all: the
 element requests a view via `getCopy(type)` (the parser always builds the 3D prototype), the kernel
 return map always runs on the full 6-comp tensor, and PlaneStress/PlateFiber enforce σ_zz=0 by a nested
 ε_zz Newton + static condensation of the 33 dof. The finite-strain view is also free —

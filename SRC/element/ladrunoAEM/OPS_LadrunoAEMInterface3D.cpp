@@ -31,7 +31,7 @@
 //       -E E -G G
 //       [-concrete ft fc epsC0 epsCu tau0 mu resShear epsSep tSoftEps]
 //       [-gf ft Gf] [-resShear factor] [-sepJump wSep] [-wSep wSep]
-//       [-length L] [-noKg] [-symK] [-keepRebarOnSep]
+//       [-length L] [-gridShear] [-noKg] [-symK] [-keepRebarOnSep]
 //       [-rebar rx ry rz area ax ay az Es Gs fy fu hardening epsU wShear soften] ...
 
 #include "LadrunoAEMInterface3D.h"
@@ -62,7 +62,7 @@ void* OPS_LadrunoAEMInterface3D(void)
            << "fcx fcy fcz nx ny nz t1x t1y t1z w1 w2 n1 n2 "
            << "-E E -G G [-concrete ft fc epsC0 epsCu tau0 mu resShear epsSep tSoftEps] "
            << "[-gf ft Gf] [-resShear f] [-sepJump wSep] [-wSep wSep] "
-           << "[-length L] [-noKg] [-symK] [-keepRebarOnSep] "
+           << "[-length L] [-gridShear] [-noKg] [-symK] [-keepRebarOnSep] "
            << "[-rebar rx ry rz area ax ay az Es Gs fy fu hardening epsU wShear soften]\n";
     return nullptr;
   }
@@ -127,6 +127,7 @@ void* OPS_LadrunoAEMInterface3D(void)
   bool includeKg = true;
   bool symmetrizeK = false;
   bool cutRebarOnMatrixSep = true;
+  bool gridShear = false;
   std::vector<LadrunoAEMInterface3D::RebarInput3D> rebars;
 
   while (OPS_GetNumRemainingInputArgs() > 0) {
@@ -224,6 +225,8 @@ void* OPS_LadrunoAEMInterface3D(void)
                << ": -length requires value > 0\n";
         return nullptr;
       }
+    } else if (std::strcmp(opt, "-gridShear") == 0) {
+      gridShear = true;
     } else if (std::strcmp(opt, "-noKg") == 0) {
       includeKg = false;
     } else if (std::strcmp(opt, "-symK") == 0) {
@@ -295,6 +298,13 @@ void* OPS_LadrunoAEMInterface3D(void)
   }
 
   if (hasConcrete) {
+    if (!LadrunoAEM::checkConcreteCompressionModulus(mat.E, mat.fc, mat.eps_c0)) {
+      opserr << "WARNING LadrunoAEMInterface3D " << tag
+             << ": inconsistent concrete parameters (E * eps_c0 = "
+             << (mat.E * mat.eps_c0) << " < fc = " << mat.fc
+             << "); initial modulus E cannot reach peak fc at eps_c0\n";
+      return nullptr;
+    }
     mat.kind = LadrunoAEMKernel3D::MAT3D_CONCRETE;
     if (hasGf) {
       mat.ft = gfFt;
@@ -379,7 +389,8 @@ void* OPS_LadrunoAEMInterface3D(void)
       includeKg,
       symmetrizeK,
       cutRebarOnMatrixSep,
-      rebars);
+      rebars,
+      gridShear);
   if (ele == nullptr) {
     opserr << "WARNING LadrunoAEMInterface3D " << tag
            << ": out of memory creating element\n";

@@ -81,9 +81,12 @@ def _mesh(h):
 
 
 def _mat(tag, cyclic, xcrack):
+    # WP-316: 1.0 mm is the old silent fallback, written out so the deck is the one these tests were built on.
+    # It is not a realistic crack spacing. The energy comparison below is not a physical result: it holds for
+    # this spacing at 2500 steps per segment, and its sign changes with the spacing and with the loading time.
     a = ["LadrunoRCConcrete", tag, E, NU, "-Ce", *CE, "-Cs", *CS, "-Cd", *CD,
          "-Te", *TE, "-Ts", *TS, "-Td", *TD, "-Kc", KC, "-beta", "-rho", RHO,
-         "-interlock", "-agg", 16.0]
+         "-interlock", "-agg", 16.0, "-crackSpacing", 1.0]
     if cyclic:
         a += ["-cyclic"]
     if xcrack:

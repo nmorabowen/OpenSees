@@ -26,8 +26,12 @@
 
 // Parser/factory for LadrunoQuad (Ladruno fork). Flag-based:
 //   element LadrunoQuad tag n1 n2 n3 n4 matTag
-//       <-formulation std|bbar|ssp|eas> <-type PlaneStrain|PlaneStress>
+//       <-formulation std|bbar|ssp|eas> <-type PlaneStrain|PlaneStress|AxiSymmetric>
 //       <-geom linear|finite> <-thick t> <-rho r> <-body b1 b2> <-pressure p>
+// -type AxiSymmetric (alias AxiSymmetric2D; WP-294 gap G21): x = r, y = z, axis
+//   x = 0; -thick is the subtended angle theta in radians (default 1 = per radian);
+//   std | bbar and -geom linear only (ssp, eas, -geom finite and -bulkViscosity
+//   are refused here, each with its reason).
 
 #include <LadrunoQuad.h>
 #include <NDMaterial.h>
@@ -47,7 +51,7 @@ void *OPS_LadrunoQuad()
   if (OPS_GetNumRemainingInputArgs() < 6) {
     opserr << "WARNING insufficient arguments\n";
     opserr << "Want: element LadrunoQuad tag n1 n2 n3 n4 matTag "
-              "<-formulation std|bbar|ssp|eas> <-type PlaneStrain|PlaneStress> "
+              "<-formulation std|bbar|ssp|eas> <-type PlaneStrain|PlaneStress|AxiSymmetric> "
               "<-geom linear|finite> <-thick t> <-rho r> <-body b1 b2> <-pressure p> "
               "<-hourglassFloor f> <-hgDamage gauss|centroid> <-hgLegacy>\n";
     return 0;
@@ -96,7 +100,10 @@ void *OPS_LadrunoQuad()
         strcpy(typeBuf, "PlaneStrain");
       else if (strcmp(t, "PlaneStress") == 0 || strcmp(t, "PlaneStress2D") == 0)
         strcpy(typeBuf, "PlaneStress");
-      else { opserr << "WARNING LadrunoQuad -- unknown -type " << t << "\n"; return 0; }
+      else if (strcmp(t, "AxiSymmetric") == 0 || strcmp(t, "AxiSymmetric2D") == 0)
+        strcpy(typeBuf, "AxiSymmetric");   // Ladruno WP-294 (G21)
+      else { opserr << "WARNING LadrunoQuad -- unknown -type " << t
+                    << " (want PlaneStrain|PlaneStress|AxiSymmetric)\n"; return 0; }
 
     } else if (strcmp(opt, "-formulation") == 0 || strcmp(opt, "-form") == 0) {
       const char *f = OPS_GetString();
@@ -162,6 +169,29 @@ void *OPS_LadrunoQuad()
 
     } else {
       opserr << "WARNING LadrunoQuad -- ignoring unknown option " << opt << "\n";
+    }
+  }
+
+  // Ladruno WP-294 (G21): the AxiSymmetric lanes are std and bbar, small strain. Each
+  // other lane is refused with its reason (an element is never built that would run a
+  // planar formula on an axisymmetric mesh).
+  if (strcmp(typeBuf, "AxiSymmetric") == 0) {
+    if (form == LadrunoQuad::Formulation::SSP || form == LadrunoQuad::Formulation::EAS) {
+      opserr << "WARNING LadrunoQuad " << idata[0] << " -- -type AxiSymmetric supports "
+                "-formulation std|bbar only: the ssp hourglass stabilisation and the eas Q1/E4 "
+                "modes are derived for planar fields (no hoop term); refused\n";
+      return 0;
+    }
+    if (geom == LadrunoQuad::Geom::FINITE) {
+      opserr << "WARNING LadrunoQuad " << idata[0] << " -- -type AxiSymmetric is small strain "
+                "only: '-geom finite' carries a 2x2 F with no hoop stretch F_tt = 1 + u_r/R; "
+                "refused\n";
+      return 0;
+    }
+    if (bvB1 > 0.0 || bvB2 > 0.0) {
+      opserr << "WARNING LadrunoQuad " << idata[0] << " -- -type AxiSymmetric does not carry "
+                "-bulkViscosity (the volumetric rate would need the v_r/r hoop term); refused\n";
+      return 0;
     }
   }
 
@@ -232,6 +262,15 @@ void *OPS_LadrunoQuad()
   LadrunoQuad *theEle = new LadrunoQuad(idata[0], idata[1], idata[2], idata[3], idata[4],
                          *mat, typeBuf, thk, form, geom, rho, b1, b2, pressure,
                          bvB1, bvB2);   // Ladruno (ADR 70) geom; (W2-E1) bulk-viscosity
+  // Ladruno WP-294 (G21): a material that refused its copy (e.g. LadrunoHS -vertical 3 in
+  // any 2D view, a material with no AxiSymmetric view) refuses the element. Before
+  // WP-294 the constructor called exit(-1) and the interpreter died.
+  if (!theEle->constructedOK()) {
+    opserr << "WARNING LadrunoQuad " << idata[0] << " -- not created (material " << matTag
+           << " gave no usable " << typeBuf << " copy)\n";
+    delete theEle;
+    return 0;
+  }
   theEle->setMassCache(massCacheOn);    // Ladruno (ADR-77 G2 ext): transient, unserialized
   theEle->setHourglassFloor(hgFloor);   // Ladruno (C1): serialized (sendSelf data(15))
   theEle->setHourglassDamageMode(hgDamageMode);   // before setDomain builds the shadows

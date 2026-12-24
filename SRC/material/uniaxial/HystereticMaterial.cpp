@@ -289,6 +289,9 @@ HystereticMaterial::positiveIncrement(double dStrain)
 			if (CrotMin < rot1n) {
 				damfc = damfc2*energy/energyA;
 				damfc += damfc1*(CrotMin-rot1n)/rot1n;
+				// Ladruno WP-317: an energy below 0 is no healing: without this the reload point
+				// comes back inside the strains already reached, and the force can pass the backbone.
+				if (energy < 0.0 && damfc2 > 0.0 && damfc < 0.0) damfc = 0.0;
 			}
 
 			TrotMax = CrotMax*(1.0+damfc);
@@ -377,6 +380,8 @@ HystereticMaterial::negativeIncrement(double dStrain)
 			if (CrotMax > rot1p) {
 				damfc = damfc2*energy/energyA;
 				damfc += damfc1*(CrotMax-rot1p)/rot1p;
+				// Ladruno WP-317: an energy below 0 is no healing (see positiveIncrement).
+				if (energy < 0.0 && damfc2 > 0.0 && damfc < 0.0) damfc = 0.0;
 			}
 
 			TrotMin = CrotMin*(1.0+damfc);
