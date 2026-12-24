@@ -4,7 +4,8 @@ An independent reference for the multi-velocity step frozen in tests/mpm_contact
 (@ 9534c9769): fields per contacting body (§3), per-field P2G with the mass gradient (§4.2), the
 per-field undamped trial update (§4.4), the node classification with the K6/K6a refusals (§4.5),
 the closest-point normal with the ellipsoid gap (Amendment 3, WP-319; `ContactEngine.rule =
-"gradient"` runs the rule it replaced, K4'' with A1.1's box gap), the impulse-form correction (§4.7),
+"gradient"` runs the rule it replaced, K4'' with A1.1's box gap), the held-flat test at the nodes of a
+fixed face (Amendment 4; `ContactEngine.held_rule` runs N17's mutants), the impulse-form correction (§4.7),
 conditions again (§4.8), damping on the net post-contact force (§4.9, K3'), G2P from the particle's own field
 (§4.10), the second projection with no-penetration contact (§4.11), the tallies and the dumps of
 `mpm debug contact` (§7). Written from that file, tests/mpm_interface.md and the literature they
@@ -43,10 +44,10 @@ from hypo_incremental_reference import (  # noqa: E402
 
 CASES_PATH = os.path.join(HERE, "mpm_contact_cases.txt")
 PENDING = R.PENDING
-NTALLY = 21                 # Amendment 3, A3.9: 16-20 appended
+NTALLY = 22                 # Amendment 3, A3.9: 16-20 appended; Amendment 4, A4.5: 21
 TALLY_NAMES = ("nRows", "accepted", "nPair", "nApproach", "nStick", "nZeroNormal", "nRefused",
                "Jn", "Jt", "W", "nSteps", "JnCum", "JtCum", "WCum", "nApproach2", "nGapOpen",
-               "Ed", "EdCum", "nFbGradient", "nFbCentroid", "nFallbackCum")
+               "Ed", "EdCum", "nFbGradient", "nFbCentroid", "nFallbackCum", "nHeldFlat")
 
 # Amendment 3 (WP-319): the closest-point normal. The numbers are normative.
 EPS_TOUCH = 1e-12           # A3.3: |y| <= EPS_TOUCH h is "touching or overlapping"
@@ -56,7 +57,12 @@ MAX_ITER = 64               # A3.3: at the limit the node takes the fallback
 EPS_HELD = 1e-6             # A3.5: |projected| <= EPS_HELD |y| is "along the fixed axis"
 EPS_FB = 1e-2               # A3.4: a fallback vector shorter than this carries no direction
 EPS_CLOSED = 1e-12          # A3.6: closed <=> d <= EPS_CLOSED h
-SRC_NONE, SRC_HULL, SRC_GRADIENT, SRC_CENTROID = 0, 1, 2, 3
+HELD_SEP = 0.5              # A4.2: held-flat <=> q > HELD_SEP (R_A + R_B)
+SRC_NONE, SRC_HULL, SRC_GRADIENT, SRC_CENTROID, SRC_HELD = 0, 1, 2, 3, 4
+# N17's mutants (`held_rule`): "a4" is the rule. "a35" (HELDNOISE): A3.5 as committed, no held-flat test;
+# "angle": no normal when |y'| <= 0.2 |y*|, in place of A4.2; "fallback": a held-flat node goes to A3.4;
+# "one_axis": two held components tested one at a time; "touch": q > 0 in place of A4.2's limit.
+HELD_RULES = ("a4", "a35", "angle", "fallback", "one_axis", "touch")
 
 
 class ContactRefused(R.StepRefused):
@@ -226,6 +232,43 @@ def half_extents(lp, V0, u):
                     np.where(same, lp[:, 0], np.sqrt(s)))
 
 
+def held_flat(zA, lpA, V0A, zB, lpB, V0B, held, h, rule="a4"):
+    """A4.2: are the two sets apart when seen along the held components? z (n, nd) relative to the node,
+    held (nd,) bool. Returns (flat, q, e): e the unit vector from A to B along the held components and q the
+    separation along it; (False, 0.0, None) when they are not apart, (True, 0.0, None) with every
+    component held."""
+    nd = len(held)
+    H = [a for a in range(nd) if held[a]]
+    if not H:
+        return False, 0.0, None
+    if len(H) == nd:
+        return True, 0.0, None
+    if len(H) == 1:
+        a = H[0]
+        up = float(np.min(zB[:, a])) - float(np.max(zA[:, a]))
+        dn = float(np.min(zA[:, a])) - float(np.max(zB[:, a]))
+        if not (up > 0.0 or dn > 0.0):
+            return False, 0.0, None
+        q = up if up > 0.0 else dn
+        e = tuple((1.0 if up > 0.0 else -1.0) if c == a else 0.0 for c in range(nd))
+    elif rule == "one_axis":
+        for a in H:
+            one = np.arange(nd) == a
+            got = held_flat(zA, lpA, V0A, zB, lpB, V0B, one, h)
+            if got[0]:
+                return got
+        return False, 0.0, None
+    else:
+        y, _ = closest_vector(np.where(held, zA, 0.0), np.where(held, zB, 0.0), h)
+        if y is None:
+            return False, 0.0, None
+        q = math.sqrt(_d(y, y))
+        e = tuple(c / q for c in y)
+    RA = float(np.max(half_extents(lpA, V0A, e)))
+    RB = float(np.max(half_extents(lpB, V0B, e)))
+    return q > (0.0 if rule == "touch" else HELD_SEP * (RA + RB)), q, e
+
+
 class ContactEngine(R.Engine):
     """232b's engine plus the rows of `mpm contact` and the contact step of §4."""
 
@@ -239,6 +282,7 @@ class ContactEngine(R.Engine):
         e.nodes_dump, e.grid_dump = [], []
         e.rule = "closest"      # Amendment 3; "gradient" = K4'' with A1.1's box gap (N10's mutant)
         e.fallback = True       # False: N10's second mutant, every fallback is a zero normal
+        e.held_rule = "a4"      # Amendment 4; the others are N17's mutants (HELD_RULES)
         return e
 
     # -- §2.1 ----------------------------------------------------------------
@@ -267,6 +311,14 @@ class ContactEngine(R.Engine):
     def step(self, dt):
         if not self.rows:
             return R.Engine.step(self, dt)      # §1: off is the existing path
+        # 232b §6.1, unchanged; a step refused here is no attempt and leaves every tally (A4.5)
+        ok = self.grid.admissible(self.x, self.lp, self.basis)
+        if not np.all(ok):
+            pid = int(self.id[np.argmin(ok)])
+            raise R.StepRefused(f"particle {pid} lies outside the grid", pid)
+        dtc = self.critical_dt()
+        if dt > self.safety * dtc:
+            raise R.StepRefused(f"dt {dt!r} > {self.safety} * dt_crit {dtc!r}")
         self.nodes_dump, self.grid_dump = [], []
         t = self.tally
         t[0] = len(self.rows)
@@ -276,6 +328,7 @@ class ContactEngine(R.Engine):
         t[15] = 0.0
         t[16] = 0.0
         t[18:20] = 0.0
+        t[21] = 0.0
         try:
             out = self._contact_step(dt)
         except R.StepRefused:
@@ -324,8 +377,8 @@ class ContactEngine(R.Engine):
         return np.where(zero, 0.0, sB - sA)
 
     def _closest_normal(self, idx, fA, fB, GAp, GBp, hp, mA, mB, fld, nid, S, nN):
-        """Amendment 3 (A3.1-A3.6): the normal, the gap and the normal's source at every pair node.
-        GAp, GBp: the gradients after Amendment 2's zeroing; hp the held components."""
+        """Amendment 3 (A3.1-A3.6) and Amendment 4 (A4.2, A4.3): the normal, the gap and the normal's source at
+        every pair node. GAp, GBp: the gradients after Amendment 2's zeroing; hp the held components."""
         nd, h, g = self.ndm, self.grid.h, self.grid
         nP = idx.size
         n = np.zeros((nP, nd))
@@ -351,12 +404,24 @@ class ContactEngine(R.Engine):
             a, b = fld[q] == fA[k], fld[q] == fB[k]
             free = [c for c in range(nd) if not hp[k, c]]
             grad = tuple(GAp[k, c] / mA[k] - GBp[k, c] / mB[k] for c in range(nd))   # A3.4 (i)
+            a4 = len(free) < nd and self.held_rule != "a35"       # Amendment 4 applies at this node
+            skip = False                                          # the mutant "fallback" only
+            if a4 and self.held_rule != "angle":                  # A4.2, before A3.3
+                flat = held_flat(z[a], self.lp[q[a]], self.V0[q[a]], z[b], self.lp[q[b]], self.V0[q[b]],
+                                 hp[k], h, self.held_rule)[0]
+                skip = flat and self.held_rule == "fallback"
+                if flat and not skip:
+                    src[k] = SRC_HELD                             # A4.3: flag 5
+                    continue
             y, _ = closest_vector(z[a], z[b], h)
             u = None                                              # the direction of the gap
-            if y is not None:
+            if y is not None and not skip:
                 ny = math.sqrt(_d(y, y))
                 yf = tuple(c if i in free else 0.0 for i, c in enumerate(y))          # A3.5
                 nf = math.sqrt(_d(yf, yf))
+                if a4 and nf <= (0.2 if self.held_rule == "angle" else EPS_HELD) * ny:
+                    src[k] = SRC_HELD                             # A4.3: no free part
+                    continue
                 if nf > EPS_HELD * ny and not (len(free) < nd and _d(yf, grad) < 0.0):
                     n[k] = [c / nf for c in yf]
                     u = tuple(c / ny for c in y)
@@ -404,14 +469,7 @@ class ContactEngine(R.Engine):
         nd = self.ndm
         nN = g.nnodes
         tally = self.tally
-        # 232b §6.1 and §6.2, unchanged
-        ok = g.admissible(self.x, self.lp, self.basis)
-        if not np.all(ok):
-            pid = int(self.id[np.argmin(ok)])
-            raise R.StepRefused(f"particle {pid} lies outside the grid", pid)
-        dtc = self.critical_dt()
-        if dt > self.safety * dtc:
-            raise R.StepRefused(f"dt {dt!r} > {self.safety} * dt_crit {dtc!r}")
+        # 232b §6.2, unchanged (§6.1 is in `step`)
         lam_t = self.load_factor(self.t + dt)
         b = lam_t * self.gravity
         C, fld, joined = self.fields()
@@ -499,12 +557,14 @@ class ContactEngine(R.Engine):
         dG = GAp - GBp
         ND = _norm(dG)
         n = np.zeros((nP, nd))
-        zero = np.zeros(nP, dtype=bool)
+        zero = np.zeros(nP, dtype=bool)                          # no normal: flag 0 or flag 5
+        five = np.zeros(nP, dtype=bool)                          # held-flat: flag 5 (A4.3)
         mA = m[fA, idx]
         mB = m[fB, idx]
         if self.rule == "closest":                                # Amendment 3
             n, dgap, src = self._closest_normal(idx, fA, fB, GAp, GBp, hp, mA, mB, fld, nid, S, nN)
-            zero = src == SRC_NONE
+            five = src == SRC_HELD
+            zero = (src == SRC_NONE) | five
             tally[18] = int((src == SRC_GRADIENT).sum())
             tally[19] = int((src == SRC_CENTROID).sum())
         else:                                                     # K4'' (before Amendment 3)
@@ -518,7 +578,8 @@ class ContactEngine(R.Engine):
                 else:
                     zero[k] = True
             dgap = self._gap(idx, fA, fB, n, zero, fld, nid, S, nN)
-        tally[5] = int(zero.sum())
+        tally[5] = int((zero & ~five).sum())
+        tally[21] = int(five.sum())
         # §4.7 the correction on the grid update, in impulse form (normative arithmetic)
         vA0 = v1[fA, idx].copy()
         vB0 = v1[fB, idx].copy()
@@ -617,20 +678,20 @@ class ContactEngine(R.Engine):
         sig_new = push_stress(R1, sig_hat_new)
         # the dumps of §7 (pair nodes ascending by id; fields ascending, then id)
         bodies = [0] + C
-        flag = np.where(zero, 0, np.where(gapopen, 4, np.where(~app, 1, np.where(stick, 3, 2))))
+        flag = np.where(five, 5, np.where(zero, 0, np.where(gapopen, 4, np.where(~app, 1, np.where(stick, 3, 2)))))
         for k in range(nP):
             fl = int(flag[k])
             vals = [idx[k], fA[k], fB[k], bodies[fA[k]], bodies[fB[k]], fl, mA[k], mB[k]]
             vals += list(GA[k]) + list(GB[k]) + list(n[k])
             vals += list(vA0[k]) + list(vB0[k]) + list(vcm[k])
-            if fl == 0:
+            if fl in (0, 5):
                 vals += [0.0, 0.0, 0.0] + [0.0] * nd
             elif fl in (1, 4):
                 vals += [vrn[k], 0.0, 0.0] + [0.0] * nd
             else:
                 vals += [vrn[k], tt[k], red[k]] + list(dp[k])
             vals += list(vA1[k]) + list(vB1[k]) + [dW[k] if fl in (2, 3) else 0.0]
-            vals += [0.0 if fl == 0 else dgap[k]]          # A1.7: d, the last column
+            vals += [0.0 if fl in (0, 5) else dgap[k]]     # A1.7: d, the last column
             self.nodes_dump.append(np.array(vals, dtype=float))
         for f in range(NF):
             for i in np.nonzero(act[f])[0]:

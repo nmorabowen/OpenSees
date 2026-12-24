@@ -182,7 +182,7 @@ def test_rows_tallies_and_reset():
     build(ops, blocks(contact=False))
     assert _l(ops.mpm("debug", "contact", "rows")) == []
     q = _l(ops.mpm("debug", "contact"))
-    assert len(q) in (16, 21) and q[0] == 0.0 and q[1] == -1.0, q     # 21 with Amendment 3 (WP-319)
+    assert len(q) == 22 and q[0] == 0.0 and q[1] == -1.0, q     # Amendment 4, A4.5 (WP-319)
     ops.mpm("contact", 2, 1, "-mu", 0.3)                 # stored canonically (1, 2)
     assert _l(ops.mpm("debug", "contact", "rows")) == [1.0, 2.0, 0.3]
     ops.mpm("contact", 1, 2, "-mu", 0.5)                 # a repeated pair replaces mu
@@ -325,7 +325,7 @@ def test_k5p_gap_open_then_closed():
     ops.mpm("debug", "contact", "record", "on")
     ops.mpm("analyze", 1, 2.0e-4)
     q = _l(ops.mpm("debug", "contact"))
-    assert len(q) in (16, 21), q
+    assert len(q) == 22, q
     recs = _records(_l(ops.mpm("debug", "contact", "nodes")), nd)
     assert len(recs) == q[2] > 0, (len(recs), q)
     open4 = [r for r in recs if r[5] == 4.0]

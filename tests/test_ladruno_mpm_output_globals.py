@@ -37,7 +37,7 @@ FIXTURES = REPO / "tests" / "data" / "mpm"
 STAGE = "MODEL_STAGE[0]"
 ALWAYS = ("kineticEnergy", "momentum", "maxSpeed")
 CONTACT = ("contactCounts", "contactImpulse", "contactWork")
-CONTACT_WP319 = ("contactDissipation", "contactFallback")     # with the 21 tallies of Amendment 3
+CONTACT_WP319 = ("contactDissipation", "contactFallback")     # WP-319, A3.9
 UNITS_WARNING = "no units declared"
 
 
@@ -118,10 +118,9 @@ def _queries(ops, deck):
         q["contactCounts"] = [t[i] for i in (0, 1, 2, 3, 4, 5, 6, 10, 14, 15)]
         q["contactImpulse"] = [t[i] for i in (7, 8, 11, 12)]
         q["contactWork"] = [t[i] for i in (9, 13)]
-        assert len(t) in (16, 21), t
-        if len(t) == 21:                       # WP-319 (A3.9); a build without it must not have the series
-            q["contactDissipation"] = [t[i] for i in (16, 17)]
-            q["contactFallback"] = [t[i] for i in (18, 19, 20)]
+        assert len(t) == 22, t                 # WP-319 (A4.5); value 21 is in no series
+        q["contactDissipation"] = [t[i] for i in (16, 17)]
+        q["contactFallback"] = [t[i] for i in (18, 19, 20)]
     return q
 
 

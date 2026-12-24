@@ -1,6 +1,6 @@
 """Decks and measures of WP-319's gates (the closest-point contact normal, mode F).
 
-Gates and bands: Ladruno_implementation/319_mpm_contact_normal.md §3. Rule: Amendment 3 of
+Gates and bands: Ladruno_implementation/319_mpm_contact_normal.md §3 and §10. Rule: Amendments 3 and 4 of
 tests/mpm_contact_interface.md. Written from those two files, never from SRC/.
 
 A `Deck` is plain data: every particle is explicit, so the same deck goes to the engine
@@ -288,6 +288,148 @@ def floor(wedge=30.0, basis="gimp", h=0.1, v=1.0, T=0.15, gap=0.5):
 
 
 # --------------------------------------------------------------------------- #
+#  N17: bodies whose contact surface is parallel to a fixed face (Amendment 4) #
+# --------------------------------------------------------------------------- #
+def sheet(basis, cols, clear=0.0, phase=0.0, cover=0.0, T=0.3, mu=0.0, h=0.1, dt=2.0e-4):
+    """N17 a, b, e: half a sheet, 1.2 high and `cols` particle columns thick, on the symmetry plane x = 0 (`fix
+    xmin x`). It falls past a fixed block whose near face is clear h from it. phase: the sheet's lower end above
+    the block's top (y = 1.5), in particle spacings; cover: how far the block reaches under the sheet, also in
+    spacings (the ledge of e)."""
+    s = h / 2
+    t = cols * s
+    d = Deck(2, h, (round(1.0 / h), 30), dt, T, mu, basis, gravity=(0.0, -G),
+             fix=(("xmin", "x"), ("xmax", "xy")), n_ref=(1.0, 0.0), t_ref=(0.0, -1.0), slide=0.5 * G * T * T)
+    top = 1.5
+    for i in range(cols):
+        for j in range(round(1.2 / s)):
+            d.add(1, 1000.0, ((i + 0.5) * s, top + phase * s + (j + 0.5) * s), s)
+    i, x0 = 0, t + clear * h - cover * s
+    while x0 + (i + 0.5) * s < 1.0:
+        for j in range(round(0.5 / s)):
+            d.add(2, 1000.0, (x0 + (i + 0.5) * s, top - (j + 0.5) * s), s)
+        i += 1
+    return d
+
+
+def sheet3(basis, cols, T=0.2, h=0.1, dt=4.0e-4):
+    """N17 f: a's sheet in 3D, 0.2 wide between two rollers, falling along z."""
+    s, ny = h / 2, 4
+    t, top = cols * s, 0.8
+    d = Deck(3, h, (6, ny // 2, 17), dt, T, 0.0, basis, gravity=(0.0, 0.0, -G),
+             fix=(("xmin", "x"), ("xmax", "xyz"), ("ymin", "y"), ("ymax", "y")), n_ref=(1.0, 0.0, 0.0),
+             t_ref=(0.0, 0.0, -1.0), slide=0.5 * G * T * T)
+    for j in range(ny):
+        for i in range(cols):
+            for k in range(14):
+                d.add(1, 1000.0, ((i + 0.5) * s, (j + 0.5) * s, top + (k + 0.5) * s), s)
+        i = 0
+        while t + (i + 0.5) * s < 0.6:
+            for k in range(8):
+                d.add(2, 1000.0, (t + (i + 0.5) * s, (j + 0.5) * s, top - (k + 0.5) * s), s)
+            i += 1
+    return d
+
+
+def pile3(basis, r=0.5, c=0.049, T=0.2, h=0.1, dt=4.0e-4):
+    """N17 f: a quarter of a round pile (radius r cells, rings of particles) on two symmetry planes, falling
+    through a fixed collar 0.25 wide. At the nodes of its axis x and y are held and the true normal is radial.
+    c: the radius is reduced by c h, because the hull of the collar cuts across the hole (A4.6)."""
+    s, out = h / 2, 0.25
+    n = max(2, round(out / h) + 1)
+    d = Deck(3, h, (n, n, 15), dt, T, 0.0, basis, gravity=(0.0, 0.0, -G),
+             fix=(("xmin", "x"), ("ymin", "y"), ("xmax", "xyz"), ("ymax", "xyz")), t_ref=(0.0, 0.0, -1.0),
+             slide=0.5 * G * T * T)
+    for k in range(round(out / s)):
+        rk = (k + 0.5) * s
+        m = max(1, round(0.5 * math.pi * rk / s))
+        side = math.sqrt(0.25 * math.pi * (((k + 1) * s) ** 2 - (k * s) ** 2) / m)
+        body = 1 if rk < r * h else 2
+        if body == 1:
+            rk -= c * h
+        for q in range(m):
+            a = (q + 0.5) * 0.5 * math.pi / m
+            for z in range(22 if body == 1 else 5):        # pile 0.3 to 1.4, collar 0.65 to 0.9
+                zz = (0.3 if body == 1 else 0.65) + (z + 0.5) * s
+                d.add(body, 1000.0, (rk * math.cos(a), rk * math.sin(a), zz), (side, side, s))
+    return d
+
+
+def thin(basis, rows, mu=0.3, T=0.5, h=0.1):
+    """N17 c: N1's block on a slab of `rows` particle rows over a roller base (`fix ymin y`)."""
+    s, th, X = h / 2, math.radians(30.0), 3.0
+    a, top = G * (math.sin(th) - mu * math.cos(th)), rows * s
+    d = Deck(2, h, (round(X / h), 9), 2.0e-3 * h, T, mu, basis, gravity=(G * math.sin(th), -G * math.cos(th)),
+             ramp=0.2, fix=(("ymin", "y"), ("xmin", "x"), ("xmax", "x")), n_ref=(0.0, -1.0), t_ref=(1.0, 0.0),
+             slide=ramped(a, T, 0.2))
+    for j in range(round(0.4 / s)):
+        for i in range(round(1.0 / s)):
+            d.add(1, 1000.0, (0.5 + (i + 0.5) * s, top + (j + 0.5) * s), s)
+    for j in range(rows):
+        for i in range(round(X / s)):
+            d.add(2, 1000.0, ((i + 0.5) * s, (j + 0.5) * s), s)
+    return d
+
+
+def wedge(basis, phi, t1=0.02, T=0.08, h=0.1, v=1.0, dt=2.0e-4):
+    """N17 d: two bodies in a channel 0.4 high between two rollers (`fix ymin y`, `fix ymax y`). Their common
+    face makes phi degrees with the floor and their particles lie in rows parallel to it. Body 1 is above the
+    face and moves at v along x; the faces meet at t1. The deck of -phi is `mirror(wedge(basis, phi))`."""
+    s, H, L, p = h / 2, 0.4, 0.6, math.radians(phi)
+    delta = t1 * v * math.sin(p)
+    t, n = (math.cos(p), math.sin(p)), (-math.sin(p), math.cos(p))      # n: out of the wedge, into body 1
+    run, xt = H / math.tan(p), L + 0.1                                  # xt: the wedge's toe
+    X = xt + run + L + 0.1
+    d = Deck(2, h, (math.ceil(X / h), round(H / h)), dt, T, 0.0, basis, fix=(("ymin", "y"), ("ymax", "y")),
+             n_ref=(-n[0], -n[1]), t_ref=(1.0, 0.0))
+    m = math.ceil(3 * (X + H) / s)
+    for body in (1, 2):
+        for i in range(-m, m):
+            for j in range(m):
+                w = delta + (j + 0.5) * s if body == 1 else -(j + 0.5) * s
+                u = (i + 0.5) * s
+                x, y = xt + u * t[0] + w * n[0], u * t[1] + w * n[1]
+                if not 0.25 * s <= y <= H - 0.25 * s or (x < xt - L if body == 1 else x > xt + run + L):
+                    continue
+                d.add(body, 1000.0, (x, y), s, (v if body == 1 else 0.0, 0.0))
+    return d
+
+
+def mirror(d: Deck):
+    """The deck reflected about its mid-height (2D; the y faces must carry the same condition)."""
+    H = d.h * d.cells[1]
+    flip = lambda c: [c[0], -c[1]]  # noqa: E731
+    return dataclasses.replace(d, n_ref=tuple(flip(d.n_ref)), parts=[
+        (b, rho, V0, [x[0], H - x[1]], list(lp), flip(v)) for b, rho, V0, x, lp, v in d.parts])
+
+
+def exchange(d: Deck):
+    """The deck with the tags of bodies 1 and 2 exchanged; particles, order and ids unchanged."""
+    return dataclasses.replace(d, n_ref=None, parts=[({1: 2, 2: 1}.get(p[0], p[0]), *p[1:]) for p in d.parts])
+
+
+def face_depth(d: Deck, x):
+    """N17 d: the smallest gap between the two facing surface rows, in particle spacings; negative once the
+    faces have gone into each other."""
+    n = -np.array(d.n_ref)
+    t, s, q = np.array([n[1], -n[0]]), 2.0 * d.parts[0][4][0], d.arrays()
+    x = np.asarray(x).reshape(-1, 2)
+    w0 = q["x"] @ n
+    r1, r2 = (np.nonzero(q["body"] == b)[0] for b in (1, 2))
+    r1, r2 = r1[w0[r1] < w0[r1].min() + 0.25 * s], r2[w0[r2] > w0[r2].max() - 0.25 * s]
+    u1, w1, u2, w2 = x[r1] @ t, x[r1] @ n, x[r2] @ t, x[r2] @ n
+    k = np.argsort(u2)
+    u2, w2 = u2[k], w2[k]
+    ok = (u1 >= u2[0]) & (u1 <= u2[-1])
+    return float((w1[ok] - np.interp(u1[ok], u2, w2) - s).min() / s)
+
+
+def node_index(d: Deck):
+    """ijk of every grid node by id (232a Â§2: the ghost layers are at < 0 and > cells)."""
+    import mpm_reference as R
+    return R.Grid([0.0] * d.nd, d.h, d.cells).ijk
+
+
+# --------------------------------------------------------------------------- #
 #  Measures                                                                    #
 # --------------------------------------------------------------------------- #
 class NormalTracker:
@@ -350,28 +492,27 @@ def momentum(d: Deck, v):
 
 
 # --------------------------------------------------------------------------- #
-#  Does this build carry Amendment 3?                                          #
+#  Does this build carry Amendments 3 and 4?                                   #
 # --------------------------------------------------------------------------- #
-NTALLY_A1, NTALLY_A3 = 16, 21
+NTALLY_A1, NTALLY = 16, 22
 MUTATION_H = "SRC/Ladruno_mutation.h"
 SOURCE_MARK = "LADRUNO_MUT_OLDNORMAL"
 
 
 def require_amendment3(ops):
     """Call after the deck is built. Skips ONLY while neither the build nor the source tree has
-    WP-319's rule; once the source has it (its mutant is named in SRC/Ladruno_mutation.h), a build
-    without it fails, and so does any other number of tallies. Nothing skips silently later."""
+    WP-319's rule; once the source has it (its mutant is named in SRC/Ladruno_mutation.h), a build that does
+    not return 22 tallies fails, so one with Amendment 3 alone (21) cannot pass. Nothing skips silently later."""
     import pathlib
 
     import pytest
-    q = ops.mpm("debug", "contact")
-    n = len(q)
-    if n == NTALLY_A3:
+    n = len(ops.mpm("debug", "contact"))
+    if n == NTALLY:
         return
     head = pathlib.Path(__file__).resolve().parents[1] / MUTATION_H
     in_source = not head.is_file() or SOURCE_MARK in head.read_text(encoding="utf-8", errors="replace")
     if n == NTALLY_A1 and not in_source:
         pytest.skip("WP-319 (Amendment 3 of tests/mpm_contact_interface.md) is not in this build: `mpm debug "
-                    "contact` returns 16 values, not 21, and the source tree does not have the rule either")
-    pytest.fail(f"`mpm debug contact` returns {n} values, Amendment 3 (A3.9) says {NTALLY_A3}; the source tree "
-                "has WP-319, so this binary is stale or the change is incomplete", pytrace=False)
+                    f"contact` returns 16 values, not {NTALLY}, and the source tree does not have the rule either")
+    pytest.fail(f"`mpm debug contact` returns {n} values, Amendment 4 (A4.5) says {NTALLY}: this binary has not "
+                "got the held-flat rule, or it is stale", pytrace=False)

@@ -10,15 +10,18 @@ local damping (K3'), the zero-normal branch, explicit ids out of storage order (
 their extents touching (d = 0 is closed) so its face-node K3a and damping paths stay exercised.
 Amendment 3 (WP-319, the closest-point normal) added (iv): 3D nodes whose closest points lie inside an
 edge of each hull and inside a face, unequal and anisotropic half-lengths, and the two fallbacks for
-overlapping hulls; the tallies are 21, and the stored numbers were regenerated. The engine runs the same decks through the documented
+overlapping hulls. Amendment 4 (WP-319, the held-flat nodes) added (v): half a sheet on a fixed face, with
+flag 5 at the face nodes; the tallies are 22 (nHeldFlat), and the numbers of the older cases did not change,
+bit for bit. The engine runs the same decks through the documented
 commands (232c's harness translation, then `mpm contact`, `mpm debug contact record on`,
 `mpm analyze`) and is compared through `mpm debug contact`, its `nodes` and `grid` dumps
 (interface §7) and `mpm particleData`.
 
-The engine half skips while neither the build nor the source has Amendment 3, and fails once the source
-has it and the build does not (mpm_contact_normal_decks.require_amendment3). The oracle half (self-checks:
-the case file is the oracle's, momentum to round-off, label-swap symmetry, the dumps' own algebra,
-a contact step with no pair node is 232b's step, the C5 helpers) is numpy only and always runs.
+The engine half skips while neither the build nor the source has Amendment 3, and fails when the source
+has it and the build does not return 22 tallies (mpm_contact_normal_decks.require_amendment3).
+The oracle half (self-checks: the case file is the oracle's, momentum to round-off, label-swap symmetry,
+the dumps' own algebra, a contact step with no pair node is 232b's step, the C5 helpers) is numpy only and
+always runs.
 No contact number runs before C0 passes (232m brief).
 
 Comparison rule (orchestrator ruling on the first engine run): integer columns exactly; every
@@ -221,8 +224,9 @@ def test_oracle_dumps_obey_the_impulse_algebra(name):
         q = o + 6 * nd
         vrn, t, red, dp = r[q], r[q + 1], r[q + 2], r[q + 3:q + 3 + nd]
         vA1, vB1 = r[q + 3 + nd:q + 3 + 2 * nd], r[q + 3 + 2 * nd:q + 3 + 3 * nd]
-        if flag not in (2, 3):     # 0 zero normal, 1 not approaching, 4 gap open (Amendment 1)
+        if flag not in (2, 3):     # 0 zero normal, 1 not approaching, 4 gap open (Amendment 1), 5 held-flat (4)
             assert np.array_equal(vA1, vA0) and np.array_equal(vB1, vB0)
+            assert flag != 5 or not (n.any() or r[q:q + 3 + nd].any() or r[11 + 9 * nd:].any())      # A4.3
             assert flag != 4 or (vrn > 0.0 and r[12 + 9 * nd] > 0.0 and t == red == 0.0)
             continue
         assert r[12 + 9 * nd] <= C.EPS_CLOSED * eng.grid.h   # corrected only with the gap closed (A3.6)
@@ -245,6 +249,8 @@ def test_oracle_dumps_obey_the_impulse_algebra(name):
         W += r[11 + 9 * nd]        # dW; d is the last column (A1.7)
     tl = res["contact_last"]
     assert tl[7] == Jn and tl[8] == Jt and tl[9] == W
+    flags = [int(r[5]) for r in res["nodes"]]
+    assert (tl[5], tl[21]) == (flags.count(0), flags.count(5))
 
 
 def test_oracle_fixture_iii_reaches_its_branches():
@@ -340,6 +346,16 @@ def test_oracle_fixture_iv_reaches_its_branches():
     grad, cent = (oracle(n)["contact_last"] for n in ("c0_overlap_2d_gimp", "c0_centroid_2d_gimp"))
     assert grad[18] > 0 and grad[3] > 0
     assert cent[19] > 0 and cent[3] > 0
+    # (v), Amendment 4: on the same face held-flat nodes and corrected ones, beside free nodes that slide and
+    # that separate; vcm is written at a held-flat node, and it is no fallback
+    res = oracle("c0_heldflat_2d_gimp")
+    grid = res["engine"].grid
+    by = {}
+    for r in res["nodes"]:
+        by.setdefault((int(r[5]), bool(grid.ijk[int(r[0])][0] <= 0)), []).append(r)
+    assert set(by) == {(5, True), (3, True), (2, False), (1, False)}
+    assert all(np.any(r[18:20]) for r in by[5, True]) and all(r[12] == 0.0 for r in by[3, True])
+    assert res["contact_last"][21] == len(by[5, True]) and res["contact_last"][20] == 0.0
 
 
 def test_c5_helpers():

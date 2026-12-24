@@ -127,7 +127,7 @@ def _dp_norm_ep(pre):
 def _g1_preconditions(pre):
     assert _dp_norm_ep(pre) > 0.0, "G1 precondition: no DruckerPrager particle has yielded at the save"
     c = pre["contact"]
-    assert len(c) in (16, 21), c          # 21 with Amendment 3 (WP-319, A3.9)
+    assert len(c) == 22, c                # WP-319, A4.5
     assert c[0] == 1.0 and c[2] > 0 and c[10] > 0 and c[7] != 0.0, \
         f"G1 precondition: contact is not live at the save (nPair, ctSteps, Jn) = {c[2], c[10], c[7]}"
 
@@ -672,8 +672,8 @@ def _state(ops):
 
 
 def _reset_tally(q):
-    """The reset tallies, as long as the engine's: 16 values, 21 with Amendment 3 (WP-319)."""
-    assert len(q) in (16, 21), q
+    """The reset tallies: 22 values (WP-319, A4.5)."""
+    assert len(q) == 22, q
     return [0.0, -1.0] + [0.0] * (len(q) - 2)
 
 
