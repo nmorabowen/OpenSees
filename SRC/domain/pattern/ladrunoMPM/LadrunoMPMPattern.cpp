@@ -1595,12 +1595,12 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
 int
 LadrunoMPMPattern::setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg, std::string &err)
 {
-  if (cfg.twoLevel && !cfg.useExactTangent) {        // WP-1483
-    err = "-precond twoLevel forms its coarse matrix from the tangent: it cannot go with -jvp fd";
-    return -1;
-  }
   if (stepped && on != useMatrixFree) {
     err = "the solver (direct vs matrixFree) is fixed at the first step of an epoch; `mpm reset` first";
+    return -1;
+  }
+  if (cfg.twoLevel && !cfg.useExactTangent) {        // WP-1483
+    err = "-precond twoLevel forms its coarse matrix from the tangent: it cannot go with -jvp fd";
     return -1;
   }
   useMatrixFree = on;

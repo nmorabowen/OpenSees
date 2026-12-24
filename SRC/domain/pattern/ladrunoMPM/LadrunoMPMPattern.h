@@ -412,10 +412,6 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   Mode                    theMode;
   bool                    useMatrixFree = false;   // Ladruno WP-298
   ladruno_mpm::MFConfig   mfCfg;
-  long                    mfNewtonTotal = 0, mfKrylovTotal = 0, mfResEvalsTotal = 0;
-  long                    mfMatVecsTotal = 0, mfFdFallbackTotal = 0, mfNonMonotoneTotal = 0;
-  long                    mfWallP2GUs = 0, mfWallResUs = 0, mfWallMatVecUs = 0;
-  int                     mfLastActiveNodes = 0;
   std::unique_ptr<ladruno_mpm::MFCoarseSolver> mfCoarseSolver;   // Ladruno WP-1483: made when a step first needs it
   long                    mfCoarseBuildsTotal = 0, mfCoarseFallbackTotal = 0;
   int                     mfCoarseDofs = 0;
@@ -428,6 +424,10 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     mfCoarseDofs = 0;
     mfCoarseCheck = -1.0;
   }
+  long                    mfNewtonTotal = 0, mfKrylovTotal = 0, mfResEvalsTotal = 0;
+  long                    mfMatVecsTotal = 0, mfFdFallbackTotal = 0, mfNonMonotoneTotal = 0;
+  long                    mfWallP2GUs = 0, mfWallResUs = 0, mfWallMatVecUs = 0;
+  int                     mfLastActiveNodes = 0;
   bool                    masscutUser;     // `mpm massCutoff` given: wins in both modes
   double                  ghostGamma;      // < 0 exclude (phase 1), else ghost spring factor γ
   double                  cutFactor;

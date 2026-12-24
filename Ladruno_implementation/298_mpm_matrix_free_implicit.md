@@ -54,6 +54,7 @@ WP-298 is a standalone work package outside the WP-260 solver-acceleration progr
 - `mpm solver direct|matrixFree [-tol r] [-maxIter n] [-krylov m] [-restarts r] [-newmark g b] [-jvp tangent|fd] [-precond block|diag]`
 - `mpm info matrixFree|mfNewtonIters|mfKrylovIters|mfResEvals|mfMatVecs|mfFdFallbacks|mfNonMonotone|mfWallP2GUs|mfWallResUs|mfWallMatVecUs`
 - `mpm debug trialStateless <p> <scale>`
+- The two-level preconditioner (WP-1483, §3.1): `mpm solver matrixFree -precond twoLevel [-coarseIncrements 0|1] [-coarseAfter n]`, `mpm info mfCoarseBuilds|mfCoarseFallbacks|mfCoarseDofs|mfWallCoarseUs`, `mpm debug coarseCheck [0|1]`
 
 ---
 
@@ -66,6 +67,34 @@ WP-298 is a standalone work package outside the WP-260 solver-acceleration progr
 3. **Consistent-to-first-order tangent matvec `tangentMatVec`:** Caches pushed spatial $D_c$ once per Newton iteration (`buildLinearization`) and computes $J\cdot v$ on flat arrays only (zero `NDMaterial` calls!) via $O(P\cdot n_s)$ gather–multiply–scatter (`B^T D_c B` + spatial hypo geometric stress $\operatorname{tr}(L)\sigma - \sigma L^T + \Omega\sigma - \sigma\Omega$ + F-bar tangent + ghost + inertia), sharing `gatherNodalForce` for 0-ULP bit-identity across thread counts. Stagnation (`rCur > 0.35 * rPrev` twice) or line-search failure automatically falls back to FD-JVP for that Newton step.
 4. **Clean final trial & serial commit:** After convergence ($\|\mathbf{g}\| \le \text{tol}\cdot\max(r_0, \|\mathbf{f}_{\text{ext}}\|_2, 10^{-12})$), runs one final clean `evalResidual(u_sol, g, saveTrial=true)` so committed material states never reflect a Krylov perturbation, then commits particle materials **serially** (WP-253 / WP-260f rule), followed by Mode-A-identical G2P and `condForce` export.
 5. **When the tangent product is left (WP-1478, replaces the stagnation rule of item 3):** slow contraction alone no longer leaves it. After two Newton iterations in a row with `rCur > 0.35 * rPrev`, the next one measures the product along its own solution $du$ of the linear system, $e = \|(J_{\mathrm{fd}} - J_{\mathrm{tan}})\,du\| / \|g\|$, and takes FD-JVP for the rest of the step only if $e > 0.35$. $e$ is the part of the residual that the error of the tangent leaves unsolved, so an error below the ratio that defines "slow" cannot be the reason for the slowness, and the same number serves both. Measured: at most `0.002` on `LadrunoJ2` near collapse, mostly `0.4` to `0.8` on `LadrunoSANISAND` with ModifiedEuler. Each check costs one residual and one matvec, at most once in two iterations. `-jvp tangent`, written in the deck, skips the check: only a failed line search, which would otherwise fail the step, still takes FD-JVP (counted in `mfFdFallbacks`). Do not write it for a material with an approximate tangent: on the SANISAND decks of WP-1478 Newton then took 2 to 15 times more iterations, with more cuts. Without `-jvp` the tangent is the default and the check is on.
+
+### 3.1 The two-level preconditioner (WP-1483, `-precond twoLevel`, off by default)
+
+Node blocks reach one node per iteration, so the iteration count grows with the model's size and with the spread of yielding. `twoLevel` adds a coarse grid (`LadrunoMPMCoarseGrid.h`). One application is a damped node-block sweep, a coarse correction and one more sweep: three tangent products per iteration instead of one.
+
+- **Coarse space.** The multilinear functions of the nodes with even indices (cell size $2h$), one per free component. A parent outside the step's node set (air) is left out and the other weights rescaled; a fixed parent counts as zero. Added to them (`-coarseIncrements 1`, the default) are the displacement increments of the last three accepted steps, taken by grid node and orthonormalised. Any set of columns gives a valid preconditioner, so odd cell counts, B-spline folds and the ghost layer need no special case: with an odd count the last node lies between a coarse node and air.
+- **Coarse matrix.** $P^T K P$ of the *current* Newton iterate, summed particle by particle with the same linearized stress update the product uses, so the F-bar coupling, the geometric stress and an unsymmetric tangent are all in it. `mpm debug coarseCheck 1` compares every entry with $P^T(K(Px))$; `mpm debug coarseCheck` returns the largest relative error. Particles are binned by coarse cell and the bins coloured, so the sum has one order at every thread count.
+- **Solve.** Eigen's sparse LU with partial pivoting on a nested-dissection order, one thread; the increments are eliminated by a small Schur complement. The factors are tested on a known solution.
+- **Node blocks and damping.** Once a step uses the coarse grid, its node blocks are those of the current tangent, collected in the same particle loop. The damping is $1.5/\rho(D^{-1}K)$, $\rho$ from a few power iterations.
+- **When it starts (`-coarseAfter n`, default 80).** A step begins on node blocks. When one linear solve has spent `n` iterations, the step turns to the coarse grid and stays on it for its remaining Newton iterations; the next step begins on node blocks again. At about 80 iterations node blocks have cost what forming and factoring the coarse matrix does, so a step that is easy without it pays nothing, bit for bit. The rule counts iterations and not seconds because the run must be repeatable. `-coarseAfter 0` uses the coarse grid from the first iteration.
+- **Fallback.** A coarse matrix that cannot be factored, or fails the test, leaves that linear solve on node blocks, counted in `mfCoarseFallbacks`. A finite-difference solve (`mfFdFallbacks`) always uses node blocks.
+- **Refused, not ignored:** `-jvp fd` with it, a material without a tangent, `solver direct`, its options without it. Two-phase models are refused by the matrix-free mode itself.
+- **State.** `mpm reset` forgets the increments; a restart pack carries them (`tests/mpm_interface.md` §6.9). A failed or cut step leaves none.
+
+Measured on a 12-core desktop CPU, 12 threads, quasi-static, `-tol 1e-5`, GIMP, F-bar; total time of all steps, median of three runs (one for Mode A). The slope is a uniform `LadrunoJ2` slope loaded from 0 to a factor of 1.35; the settlement a square footing on Drucker-Prager soil.
+
+| Case (particles) | Node blocks | `twoLevel` | `twoLevel -coarseAfter 0` | Mode A |
+|---|---:|---:|---:|---:|
+| Slope (65,280) | 51.1 s | **16.8 s** (3.0×) | 12.7 s (4.0×) | 211 s |
+| Slope (130,560) | 118.9 s | **47.5 s** (2.5×) | 36.9 s (3.2×) | not reached |
+| Settlement (131,072) | 9.8 s | **9.7 s** | 17.3 s (0.6×) | 89.7 s |
+
+- **Krylov iterations per Newton iteration** on the slope fall from 93–245 to 20–46 (3–13 with `-coarseAfter 0`), and do not grow from 65,000 to 131,000 particles. Newton counts differ by at most one a step.
+- **Where the time goes** (slope, `-coarseAfter 0`, 65,280 / 130,560 particles): forming the coarse matrix 2.2 / 4.7 s, factoring it 1.9 / 10.1 s, its solves 0.4 / 1.6 s, products 3.6 / 11.7 s, residuals 3.8 / 7.6 s. The factorization is the part that grows faster than the model.
+- **The settlement** never spends 80 iterations in one solve, so it never builds the coarse matrix. From the first iteration on, the coarse grid would cost it 1.8 times the time: its solves need about 30 iterations as they are.
+- **Mode A** here fails and cuts the last load step (#1444, fixed by #1454), and at 130,560 particles did not finish it within the time given. With #1454's tangent it takes 55.6 s and 160.8 s.
+- **Accuracy.** At a load factor of 1.35 the mean settlements with and without the coarse grid differ by 1.9e-5 at `-tol 1e-5`, by 1.2e-6 at 1e-6 and by 1.1e-7 at 1e-7. The run on node blocks is the one that moves: Mode A with #1454's tangent agrees with `twoLevel` to 1e-7 already at 1e-5.
+- **The increments** are a small part of it: without them a 1,016-particle slope takes 9 % more iterations (123 against 113).
 
 ---
 
@@ -165,7 +194,8 @@ With undamped `algorithm("Newton")`, Mode A 2-cycled (`Norm = 88.66`) on `Ladrun
 
 1. **Single-phase, uncoupled MPM only:** Coupled FE–MPM (`domainHasFreeDOF`), two-phase u-p, plates, tractions, `rayleigh betaK != 0`, and non-Newmark transient integrators (`HHT`/`GeneralizedAlpha`) are explicitly refused and remain on Mode A / Route S.
 2. **Material threading allowlist (WP-253 / WP-260f §9):** `ElasticIsotropicPlaneStrain2D` (2D elastic) and `LadrunoJ2` do not answer `ladrunoThreadSafeForm()`, so their `evalResidual` material calls stay serial while transfer and `tangentMatVec` thread (`mpm debug threads == [NT, 1]`).
-3. **Slender / very large quasi-static 3D grids:** Nodal block-Jacobi / diagonal preconditioning handles compact 3D quasi-static soil blocks well (`kry/NR ≈ 22–29` up to 5k particles), but Krylov counts grow as $O(N_x)$ on slender bending or `20×20×10+` quasi-static grids without a coarse solver.
+3. **Slender / very large quasi-static 3D grids:** Nodal block-Jacobi / diagonal preconditioning handles compact 3D quasi-static soil blocks well (`kry/NR ≈ 22–29` up to 5k particles), but Krylov counts grow as $O(N_x)$ on slender bending or `20×20×10+` quasi-static grids without a coarse solver. `-precond twoLevel` (§3.1) is that solver.
+4. **Coarse factor (WP-1483):** the coarse matrix is factored on one thread, and the cost grows faster than the model. Measured up to 131,000 particles (6,400 coarse unknowns, about 0.36 s a factorization); a much larger model would want a higher `-coarseAfter`, or a third level.
 
 ---
 

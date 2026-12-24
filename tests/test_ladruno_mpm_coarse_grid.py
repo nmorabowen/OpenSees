@@ -223,3 +223,22 @@ def test_refusals():
     assert _refused("solver", "matrixFree", "-jvp", "fd")
     ops.mpm("solver", "matrixFree", "-precond", "block", "-jvp", "fd")    # and it can be left
     assert ops.mpm("analyze", 1, 0.02) == 0
+
+
+def test_two_phase_is_refused(capfd):
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
+    ops.nDMaterial("ElasticIsotropic", 1, 1.0e4, 0.3)
+    ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.5, "-cells", 4, 4, "-basis", "gimp")
+    ops.mpm("body", 1, "box", 0.0, 0.0, 2.0, 2.0, "-ppc", 2, "-mat", 1, "-rho", 2.0)
+    ops.mpm("fix", "ymin", "xy")
+    ops.mpm("twoPhase", 1, "-Kf", 2.0e5, "-poro", 0.4, "-rhoF", 1.0, "-perm", 1.0e-4, 1.0e-4)
+    try:                                                  # at the setting or at the step, but never run
+        ops.mpm("mode", "implicit", "-matrixFree")
+        ops.mpm("solver", "matrixFree", "-newmark", 0.5, 0.25, *TWO)
+    except Exception:
+        pass
+    assert _refused("analyze", 1, 0.01)
+    assert int(ops.mpm("info", "acceptedSteps")) == 0
+    assert "single-phase only" in capfd.readouterr().err
+    ops.wipe()

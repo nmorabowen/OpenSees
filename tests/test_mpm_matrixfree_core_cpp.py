@@ -75,6 +75,13 @@ def test_cpp_matrixfree_core_gates(mf_exe):
 
 
 @pytest.mark.t1
+def test_cpp_matrixfree_coarse_grid(mf_exe):
+    rc, out = _run(mf_exe, "--coarse")
+    assert rc == 0, out
+    assert len(re.findall(r"^\[PASS\] coarse", out, flags=re.M)) == 9, out
+
+
+@pytest.mark.t1
 def test_cpp_matrixfree_tangent_taylor(mf_exe):
     rc, out = _run(mf_exe, "--taylor")
     assert rc == 0, out
@@ -88,10 +95,3 @@ def test_cpp_matrixfree_tangent_taylor(mf_exe):
         rel_last = float(rows[-1][2])
         assert rel_last <= _TAYLOR_BOUND[label], (
             f"{label}: relErr {rel_last:.3e} at eps=1e-6 exceeds {_TAYLOR_BOUND[label]:.1e}\n{block}")
-
-
-@pytest.mark.t1
-def test_cpp_matrixfree_coarse_grid(mf_exe):
-    rc, out = _run(mf_exe, "--coarse")
-    assert rc == 0, out
-    assert len(re.findall(r"^\[PASS\] coarse", out, flags=re.M)) == 9, out

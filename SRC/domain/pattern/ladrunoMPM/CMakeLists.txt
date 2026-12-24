@@ -39,8 +39,9 @@ target_include_directories(OPS_Domain PUBLIC ${CMAKE_CURRENT_LIST_DIR})
 # (VS 2022), and the build sets no /arch:AVX2 that would provide FMA.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   set(_ladruno_mpm_sources
+      LadrunoMPMCoarseSolver.cpp
       LadrunoMPMPattern.cpp OPS_LadrunoMPM.cpp LadrunoMPMIO.cpp LadrunoMPMImplicit.cpp
-      LadrunoMPMSoil.cpp LadrunoMPMTwoPhase.cpp LadrunoMPMCoarseSolver.cpp)
+      LadrunoMPMSoil.cpp LadrunoMPMTwoPhase.cpp)
   if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.18)
     set_property(SOURCE ${_ladruno_mpm_sources} TARGET_DIRECTORY OPS_Domain
                  APPEND PROPERTY COMPILE_OPTIONS "-ffp-contract=off")
