@@ -117,6 +117,7 @@ class LadrunoAEMBlockStress
   bool notedTau0_;
   bool notedNoUsable_;
   bool notedOpenVol_;
+  bool notedClosedLargeVol_;
 
   // Blocks whose geometric volume has already been checked on their first commit
   // (reset only when Domain::clearAll deletes this object).
