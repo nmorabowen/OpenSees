@@ -181,6 +181,7 @@ class LadrunoAEMInterface2D : public Element
   // pending restored state when recvSelf runs before setDomain
   bool hasPendingState_;
   bool pendingSeparated_;
+  double pendingSigma2_;
   std::vector<LadrunoAEMKernel2D::MatrixSpringState> pendingMatStates_;
   std::vector<LadrunoAEMKernel2D::RebarSpringState> pendingRebarStates_;
 

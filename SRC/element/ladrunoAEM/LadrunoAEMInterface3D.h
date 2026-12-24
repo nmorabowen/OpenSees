@@ -200,6 +200,7 @@ class LadrunoAEMInterface3D : public Element
   // pending restored state when recvSelf runs before setDomain
   bool hasPendingState_;
   bool pendingSeparated_;
+  double pendingSigma2_[3];
   LadrunoAEMKernel3D::Versor pendingQCommit_[2];
   double pendingAlphaCommit_[2][3];
   std::vector<LadrunoAEMKernel3D::Spring3DState> pendingSpringStates_;

@@ -35,6 +35,7 @@
 #include <ElementalLoad.h>
 #include <FEM_ObjectBroker.h>
 #include <Information.h>
+#include <LadrunoThreads.h>
 #include <Node.h>
 #include <OPS_Globals.h>
 #include <classTags.h>
@@ -76,6 +77,7 @@ LadrunoAEMInterface2D::LadrunoAEMInterface2D(
     valid_(false),
     hasPendingState_(false),
     pendingSeparated_(false),
+    pendingSigma2_(0.0),
     pendingMatStates_(),
     pendingRebarStates_(),
     K_(6, 6),
@@ -117,6 +119,7 @@ LadrunoAEMInterface2D::LadrunoAEMInterface2D()
     valid_(false),
     hasPendingState_(false),
     pendingSeparated_(false),
+    pendingSigma2_(0.0),
     pendingMatStates_(),
     pendingRebarStates_(),
     K_(6, 6),
@@ -287,6 +290,7 @@ LadrunoAEMInterface2D::buildInterfaceFromDomain(Domain* theDomain)
   // Apply pending serialized committed state if recvSelf ran before setDomain.
   if (hasPendingState_) {
     iface_.separated = pendingSeparated_;
+    iface_.sigma2 = pendingSigma2_;
     if (pendingMatStates_.size() == iface_.springs.size()) {
       for (size_t s = 0; s < iface_.springs.size(); ++s) {
         iface_.springs[s].state = pendingMatStates_[s];
@@ -670,7 +674,7 @@ LadrunoAEMInterface2D::faceVolumeGeometry(
 int
 LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
 {
-  constexpr int kFormatVersion = 3;  // P4a: GfII + (z, x) per spring
+  constexpr int kFormatVersion = 4;  // P4b: principal, volumes, sigma2, k per spring
   const int dbTag = this->getDbTag();
   const int nRebars = static_cast<int>(rebars_.size());
   const int stateFlag =
@@ -679,7 +683,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
           ? (iface_.separated ? 2 : 1)
           : 0;
 
-  ID idata(13);
+  ID idata(14);
   idata(0) = this->getTag();
   idata(1) = connectedExternalNodes_(0);
   idata(2) = connectedExternalNodes_(1);
@@ -692,7 +696,8 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   idata(9) = nRebars;
   idata(10) = stateFlag;
   idata(11) = gridShear_ ? 1 : 0;
-  idata(12) = kFormatVersion;
+  idata(12) = mat_.principal ? 1 : 0;
+  idata(13) = kFormatVersion;
 
   if (theChannel.sendID(dbTag, commitTag, idata) < 0) {
     opserr << "LadrunoAEMInterface2D::sendSelf - failed to send ID\n";
@@ -703,7 +708,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   // so FileDatastore (which keys by (dbTag, commitTag, size)) can never clobber
   // same-sized sub-vectors (e.g., nSprings=8, nRebars=7 -> both size 56).
   const int payloadSize =
-      20 + nRebars * 13 + ((stateFlag > 0) ? (nSprings_ * 11 + nRebars * 8) : 0);
+      22 + nRebars * 13 + ((stateFlag > 0) ? (1 + nSprings_ * 12 + nRebars * 8) : 0);
   Vector payload(payloadSize);
   int idx = 0;
 
@@ -727,6 +732,8 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   payload(idx++) = mat_.Gf;
   payload(idx++) = mat_.GfII;
   payload(idx++) = mat_.w_sep;
+  payload(idx++) = volI_;
+  payload(idx++) = volJ_;
 
   for (int r = 0; r < nRebars; ++r) {
     const RebarInput& rb = rebars_[static_cast<size_t>(r)];
@@ -746,6 +753,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
   }
 
   if (stateFlag > 0) {
+    payload(idx++) = iface_.sigma2;
     for (int s = 0; s < nSprings_; ++s) {
       const LadrunoAEMKernel2D::MatrixSpringState& st =
           iface_.springs[static_cast<size_t>(s)].state;
@@ -760,6 +768,7 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
       payload(idx++) = st.tau_c;
       payload(idx++) = st.z;
       payload(idx++) = st.x;
+      payload(idx++) = st.k;
     }
 
     for (int r = 0; r < nRebars; ++r) {
@@ -788,19 +797,19 @@ int
 LadrunoAEMInterface2D::recvSelf(
     int commitTag, Channel& theChannel, FEM_ObjectBroker& /*theBroker*/)
 {
-  constexpr int kFormatVersion = 3;
+  constexpr int kFormatVersion = 4;
   const int dbTag = this->getDbTag();
 
-  ID idata(13);
+  ID idata(14);
   if (theChannel.recvID(dbTag, commitTag, idata) < 0) {
-    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - failed to receive ID (size 13); "
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - failed to receive ID (size 14); "
               "database may have been saved by an incompatible earlier build\n";
     return -1;
   }
 
-  if (idata(12) != kFormatVersion) {
+  if (idata(13) != kFormatVersion) {
     opserr << "ERROR LadrunoAEMInterface2D::recvSelf - unsupported serialization version "
-           << idata(12) << " (expected " << kFormatVersion
+           << idata(13) << " (expected " << kFormatVersion
            << "); database saved by an earlier or incompatible build cannot be restored\n";
     return -1;
   }
@@ -817,6 +826,13 @@ LadrunoAEMInterface2D::recvSelf(
   const int nRebars = idata(9);
   const int stateFlag = idata(10);
   gridShear_ = (idata(11) != 0);
+  mat_.principal = (idata(12) != 0);
+
+  if (mat_.principal && ladruno_parallelBuild()) {
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - -principal is refused in "
+              "OpenSeesSP / OpenSeesMP: a block on a partition boundary would miss faces\n";
+    return -1;
+  }
 
   if (shearLocking_ && gridShear_) {
     opserr << "LadrunoAEMInterface2D::recvSelf - contradictory shearLocking and gridShear flags\n";
@@ -830,7 +846,7 @@ LadrunoAEMInterface2D::recvSelf(
 
   const bool hasState = (stateFlag > 0 && nSprings_ > 0);
   const int payloadSize =
-      20 + nRebars * 13 + (hasState ? (nSprings_ * 11 + nRebars * 8) : 0);
+      22 + nRebars * 13 + (hasState ? (1 + nSprings_ * 12 + nRebars * 8) : 0);
   Vector payload(payloadSize);
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
     opserr << "ERROR LadrunoAEMInterface2D::recvSelf - failed to receive payload (size "
@@ -859,9 +875,17 @@ LadrunoAEMInterface2D::recvSelf(
   mat_.Gf = payload(idx++);
   mat_.GfII = payload(idx++);
   mat_.w_sep = payload(idx++);
+  volI_ = payload(idx++);
+  volJ_ = payload(idx++);
 
   if (!std::isfinite(mat_.GfII) || mat_.GfII < 0.0) {
     opserr << "ERROR LadrunoAEMInterface2D::recvSelf - invalid GfII value (" << mat_.GfII << ")\n";
+    return -1;
+  }
+  if (mat_.principal &&
+      (!std::isfinite(volI_) || !std::isfinite(volJ_) || !(volI_ > 0.0) || !(volJ_ > 0.0))) {
+    opserr << "ERROR LadrunoAEMInterface2D::recvSelf - invalid -principal block volumes ("
+           << volI_ << ", " << volJ_ << ")\n";
     return -1;
   }
 
@@ -888,10 +912,12 @@ LadrunoAEMInterface2D::recvSelf(
 
   hasPendingState_ = false;
   pendingSeparated_ = false;
+  pendingSigma2_ = 0.0;
   pendingMatStates_.clear();
   pendingRebarStates_.clear();
 
   if (hasState) {
+    pendingSigma2_ = payload(idx++);
     pendingMatStates_.resize(static_cast<size_t>(nSprings_));
     for (int s = 0; s < nSprings_; ++s) {
       LadrunoAEMKernel2D::MatrixSpringState& st =
@@ -907,6 +933,7 @@ LadrunoAEMInterface2D::recvSelf(
       st.tau_c = payload(idx++);
       st.z = payload(idx++);
       st.x = payload(idx++);
+      st.k = payload(idx++);
     }
 
     if (nRebars > 0) {
