@@ -4230,6 +4230,24 @@ def test_interior_field_lies_twice_the_target_inside():
         estimate(problem, arrays, doc, fields, code) if code else certified(problem, arrays, doc, fields)
 
 
+def tilts_by_the_contract(problem, arrays, model):
+    """delta_F (19.6.2) of every exterior facet by the contract, 0 off the rollers, and how far from it the checker's may lie.
+
+    On an edge that lies in its roller n . edge is mostly rounding, and its last bits depend on the BLAS. Whatever the order
+    of its three products, fused with the additions or not, a sum is within 3u |n| . |edge| of the exact one, so two of them
+    are at most 6u |n| . |edge| apart, of the 64u that delta_F charges. All the rest costs a few u of delta_F."""
+    tilt, apart = np.zeros((2, len(model.ext)))
+    for row in np.nonzero(model.facet_kind == "symmetry")[0]:
+        e, f = model.ext[row]
+        corners = arrays["nodes"][arrays["tets"][e][:4]][list(ct.FACET_VERTICES[f])]
+        normal = ct.symmetry_set_normal(problem, arrays, int(model.facet_set[row]))
+        tilt[row] = ct.facet_tilt(corners, normal)
+        a, b, size = corners[1] - corners[0], corners[2] - corners[0], np.abs(normal)
+        reach = np.linalg.norm(a) * (np.abs(b) @ size) + np.linalg.norm(b) * (np.abs(a) @ size)
+        apart[row] = 2.0 * 6.0 * ct.UNIT_ROUNDOFF * reach / np.linalg.norm(np.cross(a, b)) + 1e-12 * tilt[row]
+    return tilt, apart
+
+
 @pytest.mark.parametrize("lean", [0.0, 1e-13, 3e-13])
 def test_load_defect_holds_the_tilt_of_the_rollers(lean):
     """R2 (19.6.3): 6 S_ref A delta_F of every roller facet, for a body with every kind of row, and for a field that
@@ -4244,10 +4262,11 @@ def test_load_defect_holds_the_tilt_of_the_rollers(lean):
     assert measure.first(x)[1] == pytest.approx(ct.load_defect(problem, arrays, both.reduced, x, ct.first_opening(both.reduced, x)), rel=1e-9)
     nothing = np.zeros(len(both.rows))
     only = measure._numbers(x, nothing, nothing)[1]
-    assert only == pytest.approx(ct.load_defect(problem, arrays, both.reduced, x, nothing), rel=1e-9, abs=1e-300)
+    worth = 2.0 * T["TOL_SPEED_CAP"] * 6.0 * s_ref * both.model.ext_area / (ct.reference_force(problem, arrays) * 0.7)      # of delta_F
+    apart = tilts_by_the_contract(problem, arrays, both.model)[1]
+    assert abs(only - ct.load_defect(problem, arrays, both.reduced, x, nothing)) <= worth @ apart
     roller = both.model.facet_kind == "symmetry"
-    area = float(both.model.ext_area[roller] @ both.model.facet_tilt[roller])
-    assert only == pytest.approx(2.0 * T["TOL_SPEED_CAP"] * 6.0 * s_ref * area / (ct.reference_force(problem, arrays) * 0.7), rel=1e-9, abs=1e-300)
+    assert only == pytest.approx(worth[roller] @ both.model.facet_tilt[roller], rel=1e-9, abs=1e-300)
 
 
 def turned_tension():
@@ -4461,18 +4480,14 @@ def test_every_term_of_the_reference_stress_can_govern():
 
 @pytest.mark.parametrize("lean", [0.0, 1e-13, 3e-13])
 def test_tilt_of_a_roller_facet_agrees_with_the_contract(lean):
-    """R4 (19.6.2): delta_F of every roller facet, and exactly 0 on a wall along an axis."""
+    """R4 (19.6.2): delta_F of every roller facet, up to the rounding of n . edge, and exactly 0 on a wall along an axis."""
     for skew in (None, SKEW):
         problem, arrays = every_row(lean=lean, skew=skew)
-        model, seen = lc.Model(problem, arrays), []
-        for row, (e, f) in enumerate(model.ext):
-            theirs = 0.0
-            if model.facet_kind[row] == "symmetry":
-                corners = arrays["nodes"][arrays["tets"][e][:4]][list(ct.FACET_VERTICES[f])]
-                theirs = ct.facet_tilt(corners, ct.symmetry_set_normal(problem, arrays, int(model.facet_set[row])))
-                seen.append(theirs)
-            assert model.facet_tilt[row] == pytest.approx(theirs, rel=1e-9, abs=0.0)
-        assert seen and (max(seen) > 0.5 * lean if lean else skew is not None or max(seen) == 0.0)
+        model = lc.Model(problem, arrays)
+        theirs, apart = tilts_by_the_contract(problem, arrays, model)
+        assert np.all(np.abs(model.facet_tilt - theirs) <= apart)
+        assert np.any(model.facet_kind == "symmetry") and theirs.max() >= 0.5 * lean
+        assert np.any(model.facet_tilt) == np.any(theirs) == bool(lean or skew)
 
 
 @pytest.mark.parametrize("region", ["von_mises k 1.0", "drucker_prager k 1.0 alpha 0.2"])
