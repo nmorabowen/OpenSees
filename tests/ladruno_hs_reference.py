@@ -1218,12 +1218,14 @@ def _solve_regime1_shear(
             break
 
     # 1D bracketed Newton-bisection fallback on q in [0, q_tr]:
+    n_inner = 35  # iterations of the inner p(q) solve
+
     def solve_p_for_q(q_val: float) -> float:
         e = inv_3Ge * (q_tr - q_val)
         p_lo = p_min_val
         p_hi = max(p_lo, p_tr + Ke * max(0.0, p.sin_psi) * c_max * e)
         p_est = max(p_lo, min(p_hi, p_tr))
-        for _ in range(35):
+        for _ in range(n_inner):
             s_psim, dspsi_dp, _ = _rowe_dilatancy(p, p_est, q_val, void_ratio, k3, Th_sig)
             cg, _, dcg_ds = gamma_factor(k1, dk1_dx, s_psim)
             r0 = p_est - p_tr - Ke * s_psim * cg * e
@@ -1256,6 +1258,7 @@ def _solve_regime1_shear(
                 qh = qm
         q_hi = ql
 
+    q_max = q_hi
     r1_hi, p_hi_sol = eval_r1_at_q(q_hi)
     if r1_hi < -1.0e-13:
         return False, p_cur, q_cur, 0.0, np.zeros((2, 4))
@@ -1286,6 +1289,22 @@ def _solve_regime1_shear(
             else 0.5 * (q_lo + q_hi)
         )
 
+    # WP-1264: the bracket holds the root, but on the kink of sin psi_m 35 inner iterations do not close p(q) and
+    # the loop above stalls above 1e-13. Bisection with 100 inner iterations, from the whole bracket (mirror of
+    # solve_regime1_shear).
+    n_inner = 100
+    q_lo, q_hi = 0.0, q_max
+    for _ in range(80):
+        q_est = 0.5 * (q_lo + q_hi)
+        r1, p_est = eval_r1_at_q(q_est)
+        if abs(r1) < 1.0e-13 or q_hi - q_lo <= 1.0e-15 * q_tr:
+            if abs(r1) < 1.0e-9:
+                return finalize_sens(p_est, q_est)
+            break
+        if r1 > 0.0:
+            q_hi = q_est
+        else:
+            q_lo = q_est
     return False, p_cur, q_cur, 0.0, np.zeros((2, 4))
 
 

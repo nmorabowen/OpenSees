@@ -14,7 +14,8 @@ dilatant soil it does not: the right return is then the shear+cap corner. The wr
 fixed steps stopped at 75 to 82 % of the strength.
 
 Host tests (g++ and the Python mirror, no engine):
-  1. four frozen steps of the mirror against a separate model in 40-digit arithmetic;
+  1. four frozen steps of the mirror against a separate model in 40-digit arithmetic, and eight steps where the
+     root search of the shear return stalled and gave up on a root it had already bracketed;
   2. the kernel's own check block (ladruno_hs_kernel_check.cpp, exit 64) and, line by line, kernel = mirror;
   3. the mirror driven by 300 strain steps along a 1000-step drained path: q within 1 %.
 Engine tests:
@@ -53,6 +54,26 @@ _FROZEN = {
     "H": (40.0, 30.0, 2.0, 30000.0, 0.35, "mn", (230.0, 230.0, 70.0), (2.0e-4, 2.0e-4, -4.88e-4),
           178.9856168527, 163.0115594535, 4.778768949150e-4, 181.8925625985),
 }
+# The same columns, with the OCR after sigma: steps where the root search of the shear return stalled above its 1e-13
+# test on the kink of sin psi_m (g64_stalled of the harness). Which of them stall depends on the round-off.
+_STALLED = [
+    (45.0, 45.0, 2.0, 30000.0, 0.3, "mc", (390.0, 110.0, 110.0), 1.5, (-6.0e-5, -1.67e-3, -1.67e-3),
+     138.02713332313, 213.11801412162, 4.23225957315e-3),
+    (42.0, 42.0, 1.0, 45000.0, 0.45, "mn", (300.0, 300.0, 160.0), 1.5, (1.77e-3, 1.77e-3, -5.85e-3),
+     222.25032828849, 200.53382246349, 5.48837809438e-3),
+    (35.0, 26.0, 2.0, 45000.0, 0.45, "mn", (820.0, 390.0, 390.0), 2.0, (2.47e-3, -2.24e-3, -2.24e-3),
+     435.04949063014, 472.79958798657, 6.59912289115e-3),
+    (45.0, 45.0, 5.0, 30000.0, 0.45, "mc", (120.0, 30.0, 30.0), 3.0, (1.0e-4, -9.7e-4, -9.7e-4),
+     39.322487675803, 68.497304922083, 2.80025725777e-3),
+    (35.0, 35.0, 1.0, 20000.0, 0.45, "mc", (420.0, 210.0, 210.0), 1.5, (1.9e-3, -2.21e-3, -2.21e-3),
+     153.38012013606, 163.32506819676, 7.2155197586e-3),
+    (40.0, 30.0, 5.0, 20000.0, 0.45, "mn", (250.0, 70.0, 70.0), 3.0, (4.61e-3, -3.47e-3, -3.47e-3),
+     212.99728885291, 293.20516932593, 7.40512404736e-3),
+    (42.0, 42.0, 10.0, 30000.0, 0.45, "mc", (320.0, 180.0, 180.0), 2.0, (3.53e-3, -2.95e-3, -2.95e-3),
+     150.78396942301, 203.05254651728, 8.33295372236e-3),
+    (30.0, 23.0, 5.0, 45000.0, 0.45, "mn", (530.0, 530.0, 350.0), 2.0, (1.46e-3, 1.46e-3, -3.79e-3),
+     176.50593190216, 127.05956400908, 3.87898996554e-3),
+]
 _REGIME = {"elastic": 0, "shear": 1, "failure": 2, "cap": 3, "shear_cap": 4, "failure_cap": 5, "tension": 6}
 
 
@@ -88,6 +109,20 @@ def test_mirror_frozen_states(name, small):
         assert out.gamma_p - st.gamma_p == pytest.approx(dg_ref, rel=1.0e-6)
 
 
+@pytest.mark.parametrize("row", _STALLED, ids=[f"{r[0]:.0f}/{r[1]:.0f}/{r[2]:.0f}" for r in _STALLED])
+def test_mirror_finishes_the_shear_root(row):
+    """The bracket holds the root: the solver must return it, not give up and leave the step to a wrong surface."""
+    phi, psi, c, E50, nu, lode, sig, ocr, de, p_ref, q_ref, dg_ref = row
+    p = _params(phi, psi, c, E50, nu, lode)
+    st = hs.initialize_state_from_stress(p, np.array([*sig, 0.0, 0.0, 0.0]), ocr=ocr)
+    out, _, regime = hs.return_map_3d(p, st, np.array([*de, 0.0, 0.0, 0.0]))
+    assert regime == "shear"
+    pm, q = hs.invariants_and_lode_grad(p, out.sig)[:2]
+    assert pm == pytest.approx(p_ref, rel=1.0e-8)
+    assert q == pytest.approx(q_ref, rel=1.0e-8)
+    assert out.gamma_p - st.gamma_p == pytest.approx(dg_ref, rel=1.0e-6)
+
+
 # ---------------------------------------------------------------------------------------------
 #  2. The kernel's own checks, and kernel = mirror
 # ---------------------------------------------------------------------------------------------
@@ -97,8 +132,9 @@ def kernel_check(tmp_path_factory):
     if gxx is None:
         pytest.skip("no C++ compiler available")
     exe = str(tmp_path_factory.mktemp("wp1264") / "kernel_check.exe")
-    cc = subprocess.run([gxx, "-O2", "-std=c++17", os.path.join(_HERE, "ladruno_hs_kernel_check.cpp"), "-I", _SRC_ND,
-                         "-o", exe, *cxx_runtime_flags()], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    cmd = [gxx, "-O2", "-std=c++17", "-ffp-contract=off",   # the bit checks of the harness do not hold with FMA
+           os.path.join(_HERE, "ladruno_hs_kernel_check.cpp"), "-I", _SRC_ND, "-o", exe, *cxx_runtime_flags()]
+    cc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     assert cc.returncode == 0, cc.stderr
     return subprocess.run([exe], stdin=subprocess.DEVNULL, capture_output=True, text=True)
 

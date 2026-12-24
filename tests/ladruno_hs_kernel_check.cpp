@@ -2934,6 +2934,10 @@ static int check_rankine_tension() {
 //       returns; phi = 0 walks: no cap and no corner return, never refused.
 //   (g) the last resort: two steps beside the floored apex without an admissible return keep the failure return bit for
 //       bit (owner decision 2026-12-23).
+//   (h) eight steps (g64_stalled) where the root search of regime 1 stalled above its 1e-13 test on the kink of
+//       sin psi_m and the solver gave up on a bracketed root: regime 1; p and q to 1e-8, dgamma_p to 1e-6 relative of
+//       the model of (a). Before, the caller fell through to the failure return or the failure+cap corner, 6 to 240 %
+//       off in sigma_1 (which steps stall depends on the compiler's round-off).
 // WP1264 lines (stderr), read back by tests/test_wp1264_hs_dense_cap_return.py:
 //   "froz <id> <small> <C++ numbers>" and "rej <lode> <E50> <c> <phi> <psi> <nu> <C++ numbers>", numbers = committed
 //   sig(6) eps(6) gamma_p p_p void_ratio, eps_new(6), regime, sig(6) gamma_p p_p, C(36).
@@ -2947,6 +2951,25 @@ static const G64 g64[4] = {
      174.3330685741, 172.0888326745, 2.551606111513e-4, 177.6606070512},
     {"H", 40.0, 30.0, 2.0, 30000.0, 0.35, LODE_MN, {230.0, 230.0, 70.0}, {2.0e-4, 2.0e-4, -4.88e-4},
      178.9856168527, 163.0115594535, 4.778768949150e-4, 181.8925625985}};
+
+// phi, psi, c, E50, nu, Lode shape, sig(3), OCR, deps(3), p, q, dgamma_p
+static const double g64_stalled[8][16] = {
+    {45.0, 45.0, 2.0, 30000.0, 0.3, LODE_MC, 390.0, 110.0, 110.0, 1.5, -6.0e-5, -1.67e-3, -1.67e-3,
+     138.02713332313, 213.11801412162, 4.23225957315e-3},
+    {42.0, 42.0, 1.0, 45000.0, 0.45, LODE_MN, 300.0, 300.0, 160.0, 1.5, 1.77e-3, 1.77e-3, -5.85e-3,
+     222.25032828849, 200.53382246349, 5.48837809438e-3},
+    {35.0, 26.0, 2.0, 45000.0, 0.45, LODE_MN, 820.0, 390.0, 390.0, 2.0, 2.47e-3, -2.24e-3, -2.24e-3,
+     435.04949063014, 472.79958798657, 6.59912289115e-3},
+    {45.0, 45.0, 5.0, 30000.0, 0.45, LODE_MC, 120.0, 30.0, 30.0, 3.0, 1.0e-4, -9.7e-4, -9.7e-4,
+     39.322487675803, 68.497304922083, 2.80025725777e-3},
+    {35.0, 35.0, 1.0, 20000.0, 0.45, LODE_MC, 420.0, 210.0, 210.0, 1.5, 1.9e-3, -2.21e-3, -2.21e-3,
+     153.38012013606, 163.32506819676, 7.2155197586e-3},
+    {40.0, 30.0, 5.0, 20000.0, 0.45, LODE_MN, 250.0, 70.0, 70.0, 3.0, 4.61e-3, -3.47e-3, -3.47e-3,
+     212.99728885291, 293.20516932593, 7.40512404736e-3},
+    {42.0, 42.0, 10.0, 30000.0, 0.45, LODE_MC, 320.0, 180.0, 180.0, 2.0, 3.53e-3, -2.95e-3, -2.95e-3,
+     150.78396942301, 203.05254651728, 8.33295372236e-3},
+    {30.0, 23.0, 5.0, 45000.0, 0.45, LODE_MN, 530.0, 530.0, 350.0, 2.0, 1.46e-3, 1.46e-3, -3.79e-3,
+     176.50593190216, 127.05956400908, 3.87898996554e-3}};
 
 static HSParams g64_params(double phi, double psi, double c, double E50, double nu, int lode, double g07 = 0.0) {
   HSParams p;
@@ -3258,6 +3281,23 @@ static int check_wp1264_failure_return() {
     if (reg != REGIME_FAILURE || !has || !(out > 1.0e-6) || o.gamma_p != st.gamma_p + dg ||
         std::fabs(pm / p2 - 1.0) > 1.0e-12 || std::fabs(q / q2 - 1.0) > 1.0e-12) return 64;
   }
+  // (h)
+  int n_h = 0;
+  for (const auto& v : g64_stalled) {
+    HSParams p = g64_params(v[0], v[1], v[2], v[3], v[4], static_cast<int>(v[5]));
+    if (!p.finalize()) return 64;
+    const double s0[6] = {v[6], v[7], v[8], 0.0, 0.0, 0.0}, e[6] = {v[10], v[11], v[12], 0.0, 0.0, 0.0};
+    HSState st, o;
+    initialize_state_from_stress(p, s0, st, v[9]);
+    const ActiveRegime reg = return_map_3d_comp(p, st, e, o, C);
+    double pm = 0.0, q = 0.0;
+    g64_outside(p, o, &pm, &q);
+    const double err = std::max(std::fabs(pm / v[13] - 1.0), std::fabs(q / v[14] - 1.0));
+    const double eg = std::fabs((o.gamma_p - st.gamma_p) / v[15] - 1.0);
+    std::fprintf(stderr, "WP1264 stalled regime %d rel p, q %.1e dgamma %.1e\n", reg, err, eg);
+    n_h += reg == REGIME_SHEAR && err < 1.0e-8 && eg < 1.0e-6;
+  }
+  if (n_h != 8) return 64;
   std::fprintf(stderr, "WP1264 OK\n");
   return 0;
 }
