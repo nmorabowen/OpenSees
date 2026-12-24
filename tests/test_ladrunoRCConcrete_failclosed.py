@@ -78,6 +78,10 @@ ACCEPTED = {
 # BeamFiber view and refuses them by name (test_rcf_refuses_rc_only_options).
 RC_ONLY = {"-ties", "-tieHardening", "-crackCheck", "-lateralNoRoot"}
 
+# WP-316: LadrunoRCConcrete refuses the interlock family without a crack spacing, so an option that
+# turns the interlock on is parsed here with one (test_ladrunoRCConcrete_wp316_guards.py has the refusal).
+NEEDS_SPACING = {"-interlock", "-cyclic", "-xcrack", "-shearRetention"}
+
 REFUSED = {
     "misspelled": ["-tensStif", "vc"],    # one letter short of -tensStiff
     "bare-word": ["bogus"],
@@ -124,7 +128,8 @@ def test_every_declared_option_still_parses(mat, opt):
     if mat == "LadrunoRCFiniteStrain" and opt in RC_ONLY:
         pytest.skip("RC-only option, refused by RCF (test_rcf_refuses_rc_only_options)")
     _fresh()
-    ops.nDMaterial(*_cmd(mat, 11, [opt, *ACCEPTED[opt]]))   # raises if refused
+    extra = ["-crackSpacing", 100.0] if opt in NEEDS_SPACING else []
+    ops.nDMaterial(*_cmd(mat, 11, [opt, *ACCEPTED[opt], *extra]))   # raises if refused
 
 
 @pytest.mark.parametrize("mat", FAMILY)

@@ -34,3 +34,6 @@ pr: "#1181"
   the condensation or IFT at the converged point. The answer is the root, not the path.
 - **Not changed:** `driveBeamFiber` still starts its Broyden-corrected lateral Newton from the
   reported tangent, with a backtracking line search. No failure is known there.
+
+#### Follow-up (WP-316, #1410)
+- **Restriction on the rule:** "the secant needs one step" holds without transverse shear only. With it the secant d22 omits the projector rotation, converges linearly, and ran out of 25 iterations on trials that have a root (a cracked shell under gamma_xz stopped with |s33| = 1.3e-10 against 1e-10). A robust slope still needs a bracketing fallback behind it: `condenseSigma33Bracket`, reached only when the loop gives up. Gate: `tests/test_ladrunoRCConcrete_condense.py`.
