@@ -100,7 +100,7 @@ and this file.
 | O7: closing tangent of the material, elastic and on the cone | 1e-6 | 1.1e-11 and 3.9e-12 | pass |
 | O7: open tangent against 1e-3 C_e | 1e-9 | 1.9e-19 | pass |
 | O8: restart in modes F, A and matrix-free; 1, 2 and 4 threads | same bits | same bits | pass |
-| O8: a version-7 pack; version 7 asked for under `closed`; version 8 | §7 | restores as `off`; version 9 written with the warning; refused | pass |
+| O8: a version-7 pack; version 7 asked for under `closed`; version 8 | §7 | restores as `off`; the current version written with the warning; refused on the branch, and on a build with #1325 restored as `off` | pass |
 | O9: mutants | see below | every test on the two lists goes red | pass |
 | O10: throughput with `off` against the base binary | regression rows | −3.1 to +4.3 %, about the spread of repeated runs (*read*) | reported |
 | O10: throughput with `closed` | reported | −0.9 to −5.9 %; a block that is all open +183 % (*read*) | reported |
@@ -124,8 +124,8 @@ failures of O6.
 2. **No case closed on the cone.** Kind 5 was only in the oracle's own random test. Six paths `cone_*` were added, in 3D and
    plane strain, with ρ̄ = 0 and ρ̄ > 0. Each closes on the cone three times, with θ from 0.09 to 0.91. The 47 older cases
    keep their numbers. A new test asks for every kind from 0 to 5, in 3D and in plane strain, without and with dilation.
-3. **Pack version 8.** A new test shows that `mpm debug packVersion 8` is refused and that a pack with that number does not
-   restore.
+3. **Pack version 8.** On the branch a test showed that version 8 is refused. With the seam (#1325) in the build, version 8
+   has a layout, and the two tests of the older packs run for 7 and for 8 instead.
 4. **O7 on the elements.** The mutant `GAPFORGET` passed this row, because its elements started closed and the row never asked.
    The row now asks for committed gaps first.
 
@@ -144,8 +144,8 @@ is open.
 
 ### Numbers that are now settled
 
-- The restart pack has version 9. Version 8 stays reserved for #1325.
-- The mutant codes are 19 (`GAPFORGET`) and 20 (`OPENDILATE`). 13 to 18 are reserved by other work.
+- The restart pack has version 9: version 8 (the seam rows, #1325), then the switch and the gaps.
+- The mutant codes are 19 (`GAPFORGET`) and 20 (`OPENDILATE`). 13 to 16 are the seam's (#1325); 17 and 18 are reserved by WP-1435.
 
 ### O9: the mutants
 
@@ -490,7 +490,7 @@ virtual int restoreLadrunoOpening(double gap, const Vector &committedStrain);   
 ## 7. Restart
 
 - **The host's pack** appends at its end, after whatever is last when this merges: the switch (0 or 1) and, if it is 1, one g
-  per particle in storage order. The version is **the next free version at merge time** (#1325 has reserved 8).
+  per particle in storage order. The version is **the next free version at merge time** (9, after the seam rows of #1325 in 8).
 - **Older packs** restore with the switch off and no gap.
 - **After a restore** the host sets the switch on each material and calls `restoreLadrunoOpening(g_p, ε_p)`. ε_p is the
   particle's accumulated strain, which the pack already has. Mode F and the matrix-free solver do it when their materials
