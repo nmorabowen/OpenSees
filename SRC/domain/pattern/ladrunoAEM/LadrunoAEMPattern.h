@@ -192,6 +192,9 @@ private:
     bool notedPrincipalGfII_ = false;
     bool notedPrincipalTau0_ = false;
     bool notedPrincipalNoUsable_ = false;
+    std::vector<double> principalBlockStress_;
+    std::vector<uint8_t> principalHeldMask_;
+    std::vector<uint8_t> principalBlockContacted_;
     bool contactReady_ = false;
     bool stepped_ = false;
     int totalSteps_ = 0;

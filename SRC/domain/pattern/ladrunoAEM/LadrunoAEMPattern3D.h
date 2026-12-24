@@ -179,6 +179,9 @@ private:
     bool notedPrincipalGfII_ = false;
     bool notedPrincipalTau0_ = false;
     bool notedPrincipalNoUsable_ = false;
+    std::vector<double> principalBlockStress_;
+    std::vector<uint8_t> principalHeldMask_;
+    std::vector<uint8_t> principalBlockContacted_;
 
     double g_[3] = {0.0, 0.0, -9.81};
     double massDamp_ = 0.0;

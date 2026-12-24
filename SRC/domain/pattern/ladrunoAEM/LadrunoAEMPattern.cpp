@@ -135,6 +135,7 @@ LadrunoAEMPattern::getCopy(void)
     cp->relaxCracked_ = relaxCracked_;
     cp->relaxCut_ = relaxCut_;
     cp->corotational_ = corotational_;
+    cp->hasPrincipal_ = hasPrincipal_;
     cp->contactReady_ = contactReady_;
     cp->stepped_ = stepped_;
     cp->totalSteps_ = totalSteps_;
@@ -846,8 +847,12 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
         }
 
         // 3. Open-universe rigid-block & ground contact
+        if (hasPrincipal_) {
+            principalBlockContacted_.assign(static_cast<size_t>(nb), 0);
+        }
         const int nCon = contact_.computeForces(
-            blocks_, q_.data(), vHalf_.data(), dt, bondedPairs_, fCon_.data(), true, blockActive_.data());
+            blocks_, q_.data(), vHalf_.data(), dt, bondedPairs_, fCon_.data(), true, blockActive_.data(),
+            hasPrincipal_ ? principalBlockContacted_.data() : nullptr);
         lastContacts_ = nCon;
         if (nCon > peakContacts_) peakContacts_ = nCon;
 
@@ -1037,8 +1042,12 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime, bo
                 revertInterfaceTrial(ifc);
             }
         }
+        if (hasPrincipal_) {
+            principalBlockContacted_.assign(static_cast<size_t>(nb), 0);
+        }
         contact_.computeForces(
-            blocks_, q_.data(), v_.data(), dt, bondedPairs_, fCon_.data(), doCommit, blockActive_.data());
+            blocks_, q_.data(), v_.data(), dt, bondedPairs_, fCon_.data(), doCommit, blockActive_.data(),
+            hasPrincipal_ ? principalBlockContacted_.data() : nullptr);
         if (hasPrincipal_) {
             updatePrincipalSigma2(blockStressSum);
         }
@@ -1216,24 +1225,24 @@ LadrunoAEMPattern::updatePrincipalSigma2(const std::vector<double>& blockStressS
     const size_t nb = blocks_.size();
     if (nb == 0 || blockStressSum.size() < 4 * nb) return;
 
-    std::vector<double> stress(4 * nb, 0.0);
-    std::vector<uint8_t> heldMask(nb, 0);
+    principalBlockStress_.assign(4 * nb, 0.0);
+    principalHeldMask_.assign(nb, 0);
     for (size_t b = 0; b < nb; ++b) {
         const double vol = blocks_[b].area * blocks_[b].thickness;
         if (vol > 0.0) {
             const double invV = 1.0 / vol;
             for (int k = 0; k < 4; ++k) {
-                stress[4 * b + static_cast<size_t>(k)] =
+                principalBlockStress_[4 * b + static_cast<size_t>(k)] =
                     blockStressSum[4 * b + static_cast<size_t>(k)] * invV;
             }
         }
         uint8_t h = 0;
         if (fixedDofs_[3 * b + 0] != 0) h |= 1U;
         if (fixedDofs_[3 * b + 1] != 0) h |= 2U;
-        if (fCon_[3 * b + 0] != 0.0 || fCon_[3 * b + 1] != 0.0 || fCon_[3 * b + 2] != 0.0) {
+        if (b < principalBlockContacted_.size() && principalBlockContacted_[b] != 0) {
             h |= 3U;
         }
-        heldMask[b] = h;
+        principalHeldMask_[b] = h;
     }
 
     auto usable2D = [](uint8_t h, const double t0[2]) -> bool {
@@ -1252,14 +1261,14 @@ LadrunoAEMPattern::updatePrincipalSigma2(const std::vector<double>& blockStressS
 
         double sumS2 = 0.0;
         int cnt = 0;
-        if (usable2D(heldMask[bi], t0)) {
-            const double* S = &stress[4 * bi];
+        if (usable2D(principalHeldMask_[bi], t0)) {
+            const double* S = &principalBlockStress_[4 * bi];
             sumS2 += t0[0] * (S[0] * t0[0] + S[1] * t0[1]) +
                      t0[1] * (S[2] * t0[0] + S[3] * t0[1]);
             ++cnt;
         }
-        if (usable2D(heldMask[bj], t0)) {
-            const double* S = &stress[4 * bj];
+        if (usable2D(principalHeldMask_[bj], t0)) {
+            const double* S = &principalBlockStress_[4 * bj];
             sumS2 += t0[0] * (S[0] * t0[0] + S[1] * t0[1]) +
                      t0[1] * (S[2] * t0[0] + S[3] * t0[1]);
             ++cnt;
