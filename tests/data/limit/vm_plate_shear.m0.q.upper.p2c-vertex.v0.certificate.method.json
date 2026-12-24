@@ -1,7 +1,7 @@
 {
  "apex_zero": null,
  "bound": "upper",
- "certificate_sha256": "b5e47ddd44b5a594593757a8457de076b75c937bda226106a07739eba5f12f45",
+ "certificate_sha256": "35895f6243fbffb21a70de48276f6f6a1eed46a01d0776896f389af369f4080f",
  "checker": {
   "name": "schema-fixture",
   "version": "0"
@@ -40,6 +40,7 @@
   "MAX_GAP_STRIP": 0.05,
   "TOL_CASE_EXACT_GAP": 1e-06,
   "TOL_CASE_ONE_SIDED": 1e-06,
+  "TOL_COEFF_ROUNDING": 64.0,
   "TOL_CONE_ACCEPT": 1e-06,
   "TOL_CONE_MARGIN": 1e-12,
   "TOL_EQ_ROUNDING_FACTOR": 64.0,
@@ -47,15 +48,20 @@
   "TOL_FEAS_OK": 1e-09,
   "TOL_FLOOR_MAX": 1e-06,
   "TOL_FLOW_ACCEPT": 1e-06,
+  "TOL_GEOM_NORMAL": 1e-12,
   "TOL_GEOM_PLANE": 1e-09,
   "TOL_GEOM_STRAIGHT": 1e-09,
   "TOL_GEOM_VOLUME": 1e-10,
   "TOL_INTERIOR_MIN": 1e-06,
   "TOL_KAPPA_CAP": 100000000.0,
+  "TOL_LENGTH_RATIO": 1000.0,
   "TOL_MONOTONE": 1e-06,
   "TOL_PROJECTION_MOVE": 1e-06,
+  "TOL_RANGE_MAX": 1e+30,
+  "TOL_RANGE_MIN": 1e-30,
   "TOL_RANK": 1e-10,
   "TOL_REPAIR_MAX": 0.001,
+  "TOL_STRESS_CAP": 1000.0,
   "TOL_VALUE_MATCH": 1e-06,
   "TOL_WORK_MIN": 1e-12
  }

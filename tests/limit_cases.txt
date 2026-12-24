@@ -21,6 +21,9 @@
 #         nodes of upper3d_phi10_d.mesh.npz by 9.3e-7, which changes the hashes of meshes 3 and 5 of the phi = 10 cases.
 #         Amendment 5 (interface 19.5) proves premise (a) of the box lemma at phi = 20 deg (16.4) and corrects the source lines of the
 #         two Drucker-Prager strips. It changes no value, mesh, hash or gate.
+#         Amendment 6 (interface 19.6), orchestrator rulings made after results and disclosed there, changes how a bound is certified:
+#         ranges, a floor that carries a proved defect, and a yield clearance. It changes no case line, value, limit, mesh, hash or
+#         gate. Certificates of checker versions 0.1.0 and 0.2.0 no longer count for any gate line below.
 #
 # FORMAT (line based, ASCII)
 #   '#' starts a comment line; blank lines are ignored. Tokens are separated by whitespace.

@@ -1,7 +1,8 @@
 # Limit analysis: the P0 interface (WP-237a)
 
 **Status:** **frozen at `03f59c1a4`** (2026-11-19, after the pre-freeze round), with **amendment 1** (section 19.1),
-**amendment 2** (section 19.2), **amendment 3** (section 19.3), **amendment 4** (section 19.4) and **amendment 5** (section 19.5) recorded after it. A change after the freeze is an amendment logged in section 19,
+**amendment 2** (section 19.2), **amendment 3** (section 19.3), **amendment 4** (section 19.4), **amendment 5** (section 19.5) and **amendment 6** (section 19.6)
+recorded after it. A change after the freeze is an amendment logged in section 19,
 never a silent edit; an amendment supersedes the passages it names by section. Section 18 separates accepted owner
 decisions from orchestrator P0 rulings.
 
@@ -108,6 +109,9 @@ Local facet `f` is opposite vertex `f`. The order makes the right-hand normal po
 With `J = [x1-x0, x2-x0, x3-x0]` (columns): `V = det J / 6`; rows 0..2 of `inv(J)` are `grad L_1..3`;
 `grad L_0 = -sum`. Equivalently `grad L_i = -(A_i / (3 V)) n_i`, with `A_i`, `n_i` of the facet opposite
 vertex `i`. A checker may use this second route.
+*Amendment 6.* The rounding constants of 19.6 are derived for the second route, computed from edge vectors; a checker
+uses it. An element whose volume, facet areas, facet normals or `h_e^3` are not finite, or whose computed normal is not
+of unit length within `TOL_GEOM_NORMAL`, is degenerate (`element_degenerate`, 19.6.4).
 
 P2 shape functions: `N_i = L_i (2 L_i - 1)`; `N_ab = 4 L_a L_b`.
 
@@ -127,6 +131,8 @@ grad N_ab = 4 grad L_b  if a = m;   4 grad L_a  if b = m;   0 otherwise
   element index, and the list is sorted by that key. Its normal is the outward normal of `e-`. Its
   vertex order is that of `e-`'s facet.
 - The mesh must be conforming: shared edges share their mid-edge node and no facet has three owners.
+- *Amendment 6.* The two owners of an interior facet lie on opposite sides of it: read in the order of 3.2, its vertices
+  in `e+` are an odd permutation of those in `e-`. A fold is `mesh_nonconforming` (19.6.4).
 
 ### 3.5 Structured Kuhn mesh
 
@@ -285,6 +291,8 @@ Version 0 admits `bonded`. `no_tension` and `coulomb` are reserved and refused.
 - **Restrained components.** A query may list components as restrained. Then `V_c = 0`, and `R_c` is an
   unconstrained reaction. A symmetric half model needs this: the half footing of a strip with `z` upward and
   thickness along `y` restrains `ux` and `ry`.
+- **Lever arm (amendment 6, 19.6.1).** For every footing, the largest distance from `x_ref` to a node of the mesh is at
+  most `TOL_LENGTH_RATIO * L_ref`; otherwise `footing_x_ref`.
 
 ## 7. Queries
 
@@ -306,6 +314,7 @@ Rules:
 - `d` has velocity units: translation, then angular velocity.
 - Problem `length_scale` `ell > 0` defines the reported coordinates `R_hat = (F, M/ell)` and
   `d_hat = (d_u, ell d_w)`, so `d^T R = d_hat^T R_hat`.
+  *Amendment 6:* `ell` lies within a factor `TOL_LENGTH_RATIO` of `L_ref`; otherwise `length_scale` (19.6.1).
 
 **Meaning.** Let `lambda_max = sup { lambda : F0 + lambda F1 is carried }`. A Lower solution gives
 `lambda_L <= lambda_max`; an Upper solution gives `lambda_max <= lambda_U`. For `support`, a Lower
@@ -451,6 +460,9 @@ fixed, so `rho_feas` is the witness's own `rho`.
   the threshold of 17.4 step 5, `W1 >= TOL_WORK_MIN * W_scale`, evaluated on the witness field. The record carries
   both, the work as `W1 / W_scale` (15.5); `formulation_feasible` needs both. A witness that declares an apex face `Z`
   (19.2.1) is projected with the augmented rows of 19.2.1 item 4, as its certificate would be (amendment 2 review).
+- **The witness lies in `A` (amendment 6, 19.6.5).** The equality rows of `A` hold on the witness field with
+  `omega_eq <= tau_eq`, reported as `witness_omega_eq` (15.5), its literal zeros are exact, and it meets rules 2 and 3
+  of 19.6.1. Otherwise there is no witness.
 
 | `status` | Condition |
 |---|---|
@@ -518,6 +530,9 @@ verdicts for P0. By owner decision OD2, after the box correction above:
   Three other absences keep P0 open at any angle and are never withheld: `unchecked`, a result document with neither a
   certificate nor a refusal; `unproved`, a gate certificate without a valid method report (15.9); and `ill_conditioned`,
   an estimate whose reasons include `equality_ill_conditioned`. An ordinary estimate keeps the cause `estimate`;
+  *Amendment 6 (item L):* a result is answered only by a valid certificate or a valid refusal **of a gate checker**, and
+  one unanswered result among those offered for a mesh and formulation gives `unchecked` ahead of `estimate`: P0 stays
+  open until every offered result has its answer, whatever an earlier rung ended as;
 - a miss at `phi = 0, 10, 20` degrees is a P0 failure that keeps P0 open (ADR 18.3), and no candidate passing
   triggers K2;
 - a failure of an exact formulation case (`exact_on_mesh`, `exact_lower_on_mesh`) or of the thin-slab strip still
@@ -601,6 +616,8 @@ sum_e int_e sigma : D dV + sum_F int_F t . j dA = W0 + lambda W1 .
 `j(x)` is a convex combination of the `c_B`, the cone is convex, so `j(x)` lies in it everywhere, and
 `int_F pi_J(j) dA <= sum_B (A/6) pi_J(c_B)` because `pi_J` is convex and positively homogeneous. The check is
 conservative: it can refuse a jump that is admissible, and never accepts one that is not.
+*Amendment 6.* 19.6.2 repeats this identity for a stored field that satisfies the conditions only to rounding, and
+charges what is left.
 
 ## 13. Conditions for each bound claim
 
@@ -667,6 +684,10 @@ In version 0 that first branch **cannot fire**: one problem hash cannot have eve
 Every document is UTF-8 JSON, with `NaN` and `Infinity` forbidden, and a number that parses to a non-finite value
 (`1e999`) refused after parsing. Unknown keys are refused. Arrays live in one NPZ named by the document's `arrays` key,
 relative to the JSON file. Arrays are `<f8` or `<i8` only.
+*Amendment 6 (item I).* These rules bind the checker as well as the producer: a checker refuses every document that the
+validators of `tests/test_limit_contract.py` refuse, and a required key that is absent is refused like an unknown one. A
+number is a JSON number; a string such as `"nan"` is not. An index is a JSON integer; `true` and `false` are not
+integers.
 
 **Names.** A case on mesh `m` has the stem `<case>.m<m>`. Its files are:
 
@@ -734,6 +755,9 @@ Worked digest: the document `{"b": [1, null, true], "a": "x"}` without hash key,
 | `t0`, `t1` | `(Fb, 3, 3)` | traction at the facet's 3 vertices; exactly zero except on `traction` facets |
 
 Every boundary set is non-empty and every footing has at least one set.
+*Amendment 6.* `L_ref`, every `k` (0 stays allowed for Drucker-Prager) and every `alpha > 0` lie in
+`[TOL_RANGE_MIN, TOL_RANGE_MAX]` (code `value_range`, 19.6.1). A `[footing, component]` pair appears at most once in
+`fixed` (`query_fixed`), as in `restrained`.
 
 **From a case to a problem.** `tests/limit_cases.txt` defines the file format of a case. A case on mesh `m`
 becomes a problem as follows: all elements take region 0; `target` is `box`; `length_scale` is the longest
@@ -878,6 +902,12 @@ and `witness_work_reference` is also `null` for a `support` query. `formulation_
 `witness_projection_move <= TOL_PROJECTION_MOVE` and, for a ray or fixed-components query,
 `witness_work_reference >= TOL_WORK_MIN`, the threshold of 17.4 step 5.
 
+*Amendment 6.* One more key: `witness_omega_eq`, the `omega_eq` of the witness field over the rows of `A`, `null`
+together with the witness; `formulation_feasible` requires `witness_omega_eq <= tau_eq` (19.6.5). For `alpha > 0`
+without an accepted witness, `rho_feas` may still be reported: it is then the ratio at the field that was offered, a
+**diagnostic**, the witness keys are `null` and the `status` is `inconclusive`. The sentence "`rho_feas` equals
+`witness_residual`" above applies when there is a witness.
+
 ### 15.6 Certificate and bracket
 
 `<stem>.<query>.<formulation-id>.certificate.json`, written by the checker only:
@@ -907,6 +937,11 @@ Two checker names are reserved and no gate accepts them: `schema-fixture`, for h
 `certificate_sha256`. `gate_admissible`, the bracket validator and `evaluate_case` all refuse a gate certificate without
 one; the bracket validator refuses the bracket with `method_report_missing`, or with the report's own code when the report
 is invalid.
+
+*Amendment 6 (items H, K).* The gate first runs every rule that the record can be tested on by itself: format, version,
+exact keys, `tolerances`, reason codes, formulation of the bound, claim, checker identity and the numbers of 17.7.
+Versions 0.1.0 and 0.2.0 of `ladruno-limit-checker` are **withdrawn**: any record that names one is invalid with
+`checker_withdrawn` (19.6.5).
 
 ### 15.7 Literal conventions object
 
@@ -940,6 +975,11 @@ budget is `refusal_budget`. A capacity refusal therefore says which declared lim
 budget is the checker's **attestation**: no reader can verify that it was declared before the run or that it was
 exceeded; the validator checks only its form.
 
+*Amendment 6 (item J).* Once the identity of problem and result is established, a run ends in exactly one certificate or
+one refusal, never in neither. `stage` gains the value `procedure`: any step of section 17 other than the three above.
+Exhausted memory or time is `capacity`; a breakdown of the arithmetic (a zero pivot, a decomposition that does not
+converge) is `conditioning` with `exceeded: null`. `resources` are 0 when the rows were not built yet.
+
 **Meaning.** A refusal is **not** an estimate of the bound and **not** a missing certificate. A case item whose mesh and
 formulation have a refusal from a gate checker, and no gate-admissible certificate, fails with cause `refused`. Under OD2
 that cause is never withholdable, so it keeps P0 open at every angle (section 11.3). `evaluate_program` lists the cases
@@ -950,10 +990,14 @@ with refused items.
 estimate gives `equality_ill_conditioned`; `estimate` for any other certificate; `unchecked` when a result document was
 offered and nobody answered it; and `missing` only when no result document was offered. `refused`, `unproved`,
 `ill_conditioned` and `unchecked` are never withholdable under OD2.
+*Amendment 6 (item L)* changes this order: `unchecked` comes **before** `estimate`, and it applies when any result
+offered for the mesh and formulation has no answer from a gate checker (19.6.5).
 
 ### 15.9 Method report: `<stem>.<query>.<formulation-id>.certificate.method.json` (amendment 1, item 5)
 
-Written by the checker beside every certificate, and **required** for a gate certificate (15.6). Keys: `format` =
+Written by the checker beside every certificate whose `kappa_eq` was proved, and **required** for a gate certificate
+(15.6). An estimate that stops before the conditioning proof has `kappa_eq` `null` and no report (amendment 6, item J).
+Keys: `format` =
 `ladruno-limit-certificate-method`, `format_version`, `problem_sha256`, `result_sha256`, `certificate_sha256`, `query_id`,
 `bound`, `formulation`, `checker`, `kappa`, `dependent_rows`, `rows_skipped`, `interior_field`, `tolerances`.
 
@@ -1129,10 +1173,16 @@ tolerances. It always runs **affine projection, then inequality repair, then a f
   and `|value|` for `lambda` (1 if the value is zero). Upper: `v_ref`, the largest absolute nodal or element-node
   velocity and footing translation, for every velocity and translation, and `max(v_ref / ell, max |w|)` for footing
   rotations. Scaled unknowns `x_j / d_j` make every step below independent of units.
+  *Amendment 6:* every scale lies in the range of 19.6.1. A value of 0 or outside it ends `no_candidate`, so "1 if the
+  value is zero" no longer applies.
 - **Literal zeros.** A homogeneous row (`g_i = 0`) with one non-zero entry fixes its unknown to zero. Mark that unknown,
   drop it from the other rows, and repeat until no homogeneous row with one remaining entry is left. The marked unknowns
   are set to the literal `0.0` before projection and stay zero, so those rows hold exactly. Fixed nodes are the common
   case.
+- **Enforced rows (amendment 6, 19.6.4).** Before the literal zeros are sought, every stress or velocity coefficient of
+  at most `TOL_COEFF_ROUNDING * u` times the largest such coefficient of its row is set to zero. The rows left are the
+  enforced rows: they define the literal zeros, the reduced system, the projection and `kappa_eq`. `omega` is evaluated
+  on the original rows.
 - **Reduced system.** The remaining rows and unknowns. `A_hat` is its matrix times `diag(d)`, with each row divided by
   its largest absolute entry.
 - **Backward error.** `r = A x - g` and
@@ -1192,12 +1242,18 @@ cannot be proved gives a refusal (15.8), not an estimate; a system with `omega >
 `equality_residual_above_floor`. No solver setting enters either test. The demonstration of section 18.3 reached
 `omega` between 3e-17 and 7e-17 on solver fields.
 
+*Amendment 6.* These tests stay, but they do not bound how far the value or the yield function can be from those of an
+exact field. That is done by `move_bound` for a Lower (19.6.3) and by `rho_defect` for an Upper (19.6.2), each at most
+`TOL_FLOOR_MAX`; above it the result ends `equality_ill_conditioned`. For a Lower this decides well before
+`TOL_KAPPA_CAP`.
+
 ### 17.3 Lower procedure
 
 1. Check hashes, query, formulation, straightness and volumes. For ray forms the candidate `lambda` **is** `value`;
    recompute `resultant` from `sigma` with section 6 and compare it with the stored array within
    `TOL_VALUE_MATCH * S_ref * A_f` (moments with an extra `ell`). For `support`, recompute `value = d^T R` and compare
-   within `TOL_VALUE_MATCH * |value|`. A mismatch is `value_mismatch`.
+   within `TOL_VALUE_MATCH * |value|`. A mismatch is `value_mismatch`. *Amendment 6:* the ranges of 19.6.1 are tested
+   first (`no_candidate`).
 2. **Project.** `x = (lambda, sigma)`, or `sigma` for `support`. Rows: equilibrium, facet continuity, free and traction
    boundaries, symmetry rows with the set normal (section 5), and unrestrained footing resultants. Apply the literal zeros, then the minimum-norm
    correction of the scaled unknowns in `A_hat`, with iterative refinement until `omega` stops decreasing (at most five
@@ -1205,21 +1261,27 @@ cannot be proved gives a refusal (15.8), not an estimate; a system with `omega >
    step 6.
 3. Evaluate `g_ei = sqrt(J2) + alpha I1 - k` from **principal stresses**. If `max g / S_ref > TOL_CONE_ACCEPT`, stop with
    `cone_violation_too_large`.
-4. **Repair inequalities**, if any `g_ei > -TOL_CONE_MARGIN S_ref`, with a strictly admissible field `(sigma_int, value_int)`
-   satisfying the same equalities and `g_int <= -TOL_INTERIOR_MIN S_ref`:
-   `mu = max (g + m) / (g - g_int)`, `m = TOL_CONE_MARGIN S_ref`, `sigma_new = (1 - mu) sigma + mu sigma_int`,
+4. **Repair inequalities** (clearance raised by amendment 6, 19.6.3), if any `g_ei > -(TOL_CONE_MARGIN + 2 eps) S_ref`,
+   with `eps` the `move_bound` of the projected field, with a strictly admissible field `(sigma_int, value_int)`
+   satisfying the same equalities and `g_int <= -max(TOL_INTERIOR_MIN S_ref, 2 m)`: `mu = max (g + m) / (g - g_int)`
+   over the vertices with `g > -m`, `m = 2 (TOL_CONE_MARGIN + 2 eps) S_ref`,
+   `sigma_new = (1 - mu) sigma + mu sigma_int`,
    `value_new = (1 - mu) value + mu value_int`. Require `mu <= TOL_REPAIR_MAX`.
 5. `sigma_int = 0`, `value_int = 0` is available only when `b0`, `t0` and `F0` are all zero and every `k > 0`. Otherwise it
    must be supplied as `interior_sigma` and is itself projected by step 2 and checked. If none exists, the result stays
    an estimate with `no_interior_field`; an invalid one gives `interior_field_invalid`.
 6. **Recheck the final field from scratch:** every literal-zero unknown is exactly `0.0` (else `literal_zero_violated`),
-   `omega`, `kappa_eq`, every traction and resultant row, and `g_ei <= 0` from principal stresses.
+   `omega`, `kappa_eq`, every traction and resultant row, then `move_bound` and the coefficient condition of 19.6.3
+   (else `equality_ill_conditioned`), and `g_ei <= -(TOL_CONE_MARGIN + 2 eps) S_ref` from principal stresses, with the
+   `eps` of the final field (amendment 6; before, `g_ei <= 0`).
 
 ### 17.4 Upper procedure
 
 1. As Lower step 1. The value is recomputed from the candidate with the formulas of sections 4.3 and 12.2 **without
    testing the domain**: `sqrt2 k |e|` or `k theta / (3 alpha)` per vertex, `k s` or `k o / (3 alpha)` per Bernstein
    coefficient. The domain is step 3's business. Stored `strain_rate` and `dissipation` arrays are ignored.
+   *Amendment 6:* the ranges and the power of 19.6.1 are tested first (`no_candidate`); this comparison keeps the plain
+   formulas, the certified value does not (step 6).
 2. **Project.** `x = (v, V)`. Rows: fixed nodes, roller nodes with the set normal (section 5), rigid footprint, restrained components, `V = d` for
    `support`, `theta = 0` at every `alpha = 0` element vertex, and `n . c_B = 0` on every coefficient where `tau = 0`.
    Work normalisation is **not** a row (section 18.2, R9). Literal zeros and the scaled minimum-norm correction as in
@@ -1237,13 +1299,16 @@ cannot be proved gives a refusal (15.8), not an estimate; a system with `omega >
    units of a strain rate (1/time) and a jump condition those of a velocity (length/time), so they are scaled separately:
 
    ```text
-   D_scale_vol  = max over (e, i) of |D_ei|_F          strain-rate units; |D|_F^2 = |d_diag|^2 + (d_xy^2 + d_yz^2 + d_zx^2)/2
-   D_scale_jump = max over (F, B) of |c_B|             velocity units; Euclidean norm of the coefficient vector
+   D_scale_vol  = max( max over (e, i) of |D_ei|_F , v_ref / L_ref )     strain-rate units; |D|_F^2 = |d_diag|^2 + (d_xy^2 + d_yz^2 + d_zx^2)/2
+   D_scale_jump = max( max over (F, B) of |c_B| ,    v_ref )             velocity units; Euclidean norm of the coefficient vector
    rho_flow      = max(0, max c~_ei) / D_scale_vol
    rho_jump_cone = max(0, max c~_FB) / D_scale_jump
    ```
 
-   A ratio whose scale is zero is `0`: every condition of that kind then vanishes. Wherever a `D_scale` appears below, it
+   The floors `v_ref / L_ref` and `v_ref`, with the `v_ref` of the same field, are amendment 6 (19.6.2): the largest
+   strain rate or jump may be rounding or solver noise. A ratio whose scale is zero is `0` when no condition of that
+   kind is violated and `+infinity` when one is (amendment 6; the frozen text said `0`). Wherever a `D_scale` appears
+   below, it
    is the scale of the condition's own kind. If either ratio exceeds `TOL_FLOW_ACCEPT`, stop with
    `flow_violation_too_large`.
 4. **Repair inequalities** only by an admissible construction. `pi` and `pi_J` are `+infinity` outside their domains, so a
@@ -1263,12 +1328,15 @@ cannot be proved gives a refusal (15.8), not an estimate; a system with `omega >
      still at zero while holding the others, until none moves: the result lies in the relative interior.
    - If no interior field is supplied, the result stays an estimate with `no_admissible_correction`.
 5. Require `W1 >= TOL_WORK_MIN * W_scale` and `W1 > 0` for ray forms, with `W_scale` the sum of absolute work terms;
-   otherwise `work_nonpositive`.
+   otherwise `work_nonpositive`. *Amendment 6:* the final field also meets rules 2 and 3 of 19.6.1, otherwise
+   `no_candidate`.
 6. `D = sum (V_e/4) pi(d_ei) + sum (A_F/6) pi_J(c_B)`. Ray forms: `U = (D - W0) / W1`, so no exact normalisation is needed.
-   `support`: `U = D - W0`.
+   `support`: `U = D - W0`. *Amendment 6:* for the certified value, `pi` and `pi_J` are replaced by `psi` of 19.6.2,
+   `max(k theta / (3 alpha), sqrt2 k |e|)` for `alpha > 0`, which never credits a missing dilation.
 7. **Recheck the final field from scratch:** every literal-zero unknown exactly `0.0` (else `literal_zero_violated`),
    `omega`, `kappa_eq`, all conditions of step 2,
-   `c~ <= TOL_CONE_MARGIN * D_scale` (per kind) at every `alpha > 0` condition, and `U`.
+   `c~ <= TOL_CONE_MARGIN * D_scale` (per kind) at every `alpha > 0` condition, and `U`. *Amendment 6:* and
+   `rho_defect <= TOL_FLOOR_MAX` (19.6.2), else `equality_ill_conditioned`.
 
 *Amendment 2.* A result that declares an apex face `Z` changes steps 2, 3, 4, 6 and 7 as section 19.2.1 states: exact
 rows for `Z` join the projection, and `Z` leaves the repair set, the interior clearance test and the inequality recheck.
@@ -1281,17 +1349,21 @@ independent checker:
 
 1. every affine row holds with residual at most `omega (sum_j |a_ij| d_j + |g_i|)`, `omega <= tau_eq`, and the rows of
    literal zeros hold exactly;
-2. every inequality passes on the final field: Lower `g <= 0`; Upper `c~ <= TOL_CONE_MARGIN * D_scale`, with the
+2. every inequality passes on the final field: Lower `g <= -(TOL_CONE_MARGIN + 2 move_bound) S_ref` (amendment 6); Upper
+   `c~ <= TOL_CONE_MARGIN * D_scale`, with the
    `D_scale` of the condition's kind (17.4 step 3). The margin is a
    rounding allowance for evaluating the cone, a few thousand `u` of the field's size, and is unrelated to the floor.
-   No flow or jump condition is merely charged for;
+   No flow or jump condition is merely charged for: what the margin lets through must pass **and** is charged in full by
+   `rho_defect` (19.6.2);
 3. the value is the theorem's value for `x_c`, recomputed by the checker;
-4. the reported `floor = max(FLOOR_MIN_REL, kappa_eq * omega) * |value_certified|` estimates, to first order, how far
-   moving `x_c` onto the exact affine set could move the value. The estimate omits the norm-equivalence factor between the
-   row-wise `omega` and the 2-norm in which `kappa_eq` acts; a rigorous version multiplies it by at most
-   `sqrt(n_rows) * max_i nnz_i`.
+4. the reported `floor = max(FLOOR_MIN_REL, kappa_eq * omega_eq, rho_defect) * |value_certified|` **bounds** how far the
+   exact claim can lie from the value (amendment 6, which replaces a first-order estimate that omitted a norm factor).
+   For a Lower, some exact field on the affine set of the **enforced** rows (17.1) satisfies yield and carries at least
+   `value_certified - floor` (19.6.3). For an Upper, no admissible stress within the stress cap of 19.6.2 carries more
+   than `value_certified + floor`, whether or not the final field lies on any affine set.
 
-It is **not** an interval-arithmetic proof. "Rigorous" means rigorous for the stated idealisation, up to this floor.
+It is **not** an interval-arithmetic proof: the allowances for rounding are derived bounds, not computed enclosures.
+"Rigorous" means rigorous for the stated idealisation, which includes the premise of 19.6.3, up to this floor.
 
 ### 17.6 Outcome codes and negative fixtures
 
@@ -1300,6 +1372,12 @@ Reason codes: `no_candidate`, `hash_mismatch`, `query_mismatch`, `formulation_no
 `equality_ill_conditioned`, `cone_violation_too_large`, `no_interior_field`, `interior_field_invalid`, `repair_too_large`,
 `flow_violation_too_large`, `no_admissible_correction`, `work_nonpositive`, `value_mismatch`, `unsupported_domain_claim`,
 `literal_zero_violated`.
+
+*Amendment 6* adds no reason code. `equality_ill_conditioned` now also means that `move_bound`, `rho_defect` or the
+coefficient condition of 19.6.3 is above its limit: the final field leaves open more than a certificate may carry.
+`no_candidate` also means a value, scale or power outside 19.6.1. `cone_violation_too_large` also covers a final Lower
+field without its clearance. In the recheck the order is: literal zeros, `omega_eq`, conditioning with `move_bound` or
+`rho_defect`, inequalities.
 
 `tests/data/limit/negative_fixtures.json` lists the fixtures for every false-green item of the harness and every row of
 ADR 11.5 (the test maps each ADR row to its fixtures). `stage` is `schema` (the format validators refuse it), `checker` (the
@@ -1333,6 +1411,7 @@ Each expects `projection_move_too_large`.
 `L_ref` is the bounding-box diagonal.
 `S_ref = max(max k, max |sigma|, max |t0|, |value| max |t1|, L_ref max(|b0| + |value| |b1|), max_f |F_f| / A_f)`, using the
 components of `sigma` for Lower and omitting that term for Upper. For `support`, the `|value|` terms are absent.
+*Amendment 6:* `|b0|`, `|b1|` and `|F_f|` are Euclidean norms, with `F_f` as in 19.6.
 
 `checks` holds these keys, `null` where not applicable. Diagnostics of the candidate before projection: `rho_div`
 (`|div sigma + b|_inf h_e / S_ref`), `rho_jump`, `rho_bc`, `rho_resultant` (force over `S_ref A_f`, moment over
@@ -1347,6 +1426,12 @@ A `certified_bound` must show, as finite numbers within their limits: `omega_eq 
 `floor == max(FLOOR_MIN_REL, kappa_eq * omega_eq) * |value_certified|`. `certified_check_failures` is the executable form.
 *Amendment 2:* `checks` also holds `rho_apex` (19.2.1 items 6 and 9), `null` unless the result declares `Z`.
 
+*Amendment 6:* `checks` also holds `move_bound` (19.6.3; `null` for an Upper) and `rho_defect` (19.6.2 for an Upper,
+19.6.3 for a Lower). A `certified_bound` must show, besides the limits above: `|value_certified|` in the range of
+19.6.1; `0 <= rho_defect <= TOL_FLOOR_MAX`; for a Lower, `2 kappa_eq omega_eq <= move_bound <= TOL_FLOOR_MAX`,
+`rho_cone <= -(TOL_CONE_MARGIN + 2 move_bound)` in place of `rho_cone <= 0`, and for the ray forms `rho_defect` equal to
+`move_bound`. The floor rule becomes `floor == max(FLOOR_MIN_REL, kappa_eq * omega_eq, rho_defect) * |value_certified|`.
+
 ### 17.8 Named tolerances
 
 Values are provisional until 237c and 237d calibrate them on the exact cases. A value changes only by amendment, with
@@ -1357,10 +1442,16 @@ evidence, and **never to rescue a run**.
 | `TOL_GEOM_STRAIGHT` | 1e-9 | Relative to `h_e`. Admits meshes written with 12 significant digits at `L/h` up to 1e3 |
 | `TOL_GEOM_VOLUME` | 1e-10 | `V_e >= tol h_e^3`. A regular tetrahedron has 0.118; below this, gradients amplify rounding by 1e10 |
 | `TOL_GEOM_PLANE` | 1e-9 | Normal deviation and offset, relative to `L_ref` |
+| `TOL_GEOM_NORMAL` | 1e-12 | Amendment 6. A computed facet normal has unit length to a few `u`; a larger departure means that its area under- or overflowed (19.6.4) |
+| `TOL_RANGE_MIN` | 1e-30 | Amendment 6. Smallest reference magnitude, and smallest power of an Upper value against its references: every square and product of section 17 then stays a normal number (19.6.1) |
+| `TOL_RANGE_MAX` | 1e30 | Amendment 6. Largest reference magnitude (19.6.1) |
+| `TOL_LENGTH_RATIO` | 1e3 | Amendment 6. Largest ratio between `length_scale` or a footing lever arm and `L_ref`, and between `L_ref` and `length_scale` (19.6.1) |
 | `TOL_RANK` | 1e-10 | Separates numerical zero singular values of row-scaled operators from the smallest real ones |
 | `TOL_EQ_ROUNDING_FACTOR` | 64 | Multiple of `u` in `tau_eq`. A row has at most about 60 entries, so its evaluation error is about that many `u` of its natural size |
-| `TOL_FLOOR_MAX` | 1e-6 | Largest first-order value effect `kappa_eq * omega` a certificate may carry |
-| `TOL_KAPPA_CAP` | 1e8 | Largest `kappa_eq` certified. With `omega <= tau_eq` the floor stays below 7.1e-7. Measured 45 to 190 on the demonstration meshes |
+| `TOL_COEFF_ROUNDING` | 64 | Amendment 6. Multiple of `u`, relative to its row's largest, below which a stress or velocity coefficient is rounding only (19.6.4). A normal of a well-shaped facet is accurate to about `10u` |
+| `TOL_STRESS_CAP` | 1e3 | Amendment 6. Largest mean stress, in units of `S_ref`, for which the Upper's floor is stated (19.6.2). The `S_ref` of the stored results is at most 2.6 times their value |
+| `TOL_FLOOR_MAX` | 1e-6 | Largest floor a certificate may carry, relative to its value: `kappa_eq * omega`, and since amendment 6 the proved `move_bound` and `rho_defect` |
+| `TOL_KAPPA_CAP` | 1e8 | Largest `kappa_eq` certified. With `omega <= tau_eq`, `kappa_eq * omega` stays below 7.1e-7. Measured 45 to 190 on the demonstration meshes. Since amendment 6 `move_bound` decides earlier for a Lower (19.6.3) |
 | `TOL_PROJECTION_MOVE` | 1e-6 | A certificate speaks about this candidate. A larger move means a different field |
 | `TOL_VALUE_MATCH` | 1e-6 | The result's value must be the value of its own field. Catches normalisation and quadrature faults |
 | `TOL_CONE_ACCEPT` | 1e-6 | Largest scaled yield violation worth repairing |
@@ -1406,6 +1497,7 @@ arguments.
   (`validate_bracket`). An invalid record is listed, excluded, and keeps the case from passing.
 - Only gate-admissible records count; `schema-fixture` and `procedure-demo` never do. A gate certificate counts only with a
   valid method report bound to it (15.9); an invalid report is listed as an invalid record.
+  *Amendment 6:* a record that names a withdrawn checker version is an invalid record (15.6).
 - A refusal (15.8) is validated against its result document. When a mesh and formulation have no gate-admissible
   certificate and a refusal from a gate checker, the item fails with cause `refused`, which is never withholdable.
 - Bracket status and gap are **recomputed** from the two gate-admissible certificates with section 17.9's rules. A bracket
@@ -1418,7 +1510,8 @@ arguments.
   in the discrete spaces; elsewhere it fails the item. `contradiction` fails the case and sets `stop_program`.
 - Floors are not added to one-sided assertions: `TOL_CASE_ONE_SIDED` is the allowance for them.
 - Each failed item carries a cause (`missing`, `unchecked`, `unproved`, `ill_conditioned`, `estimate`, `refused`,
-  `violated`, `order_within_floor`, `no_gap`, `contradiction`), with the meanings of 11.3 and 15.8. The verdict sets `claim_withheld` when every failure is withholdable under OD2 (section 11.3), and
+  `violated`, `order_within_floor`, `no_gap`, `contradiction`), with the meanings and the order of 11.3 and 15.8 as
+  amended by 19.6.5. The verdict sets `claim_withheld` when every failure is withholdable under OD2 (section 11.3), and
   `p0_blocking` otherwise. `evaluate_program(verdicts, required)` reports `stop_program`, `p0_open`, the blocking and
   missing cases, the cases with refused items, and the withheld claims.
 
@@ -1445,7 +1538,8 @@ recorded by amendment 2, OD5 by amendment 3), OD6 on 2026-12-15 and OD7 on 2026-
 
 ### 18.2 Orchestrator P0 rulings
 
-These are orchestrator rulings for P0. R1 to R8 were recorded on 2026-11-18, R9 to R11 on 2026-11-19. **They are not
+These are orchestrator rulings for P0. R1 to R8 were recorded on 2026-11-18, R9 to R11 on 2026-11-19, R13 on 2026-12-23.
+**They are not
 owner decisions.**
 
 | Id | Ruling | In this contract |
@@ -1462,6 +1556,7 @@ owner decisions.**
 | R10 | Equality acceptance is row-normwise with literal zeros, `tau_eq` carries no `kappa` factor, and `TOL_KAPPA_CAP` replaces the ADR's `TOL_EQ_CAP` | Sections 17.1, 17.2 |
 | R11 | Per-angle Drucker-Prager boxes; a certified Upper at every size with the gap trend recorded; kinematic verdicts written by the checker from a witness | Section 11 |
 | R12 | A checker capacity or conditioning failure is not an OD2 miss; it keeps P0 open. Orchestrator ruling of 2026-11-19, **confirmed by the owner the same day as OD4** (18.1; recorded by amendment 2) | Sections 11.3, 15.8 |
+| R13 | 2026-12-23, after results and after a review that refused to admit checker version 0.2.0 (disclosed in 19.6): ranges, the Upper's `rho_defect` and `psi`, the Lower's `move_bound` and clearance, geometry, witness, gate and evaluator rules, and the withdrawal of checker versions 0.1.0 and 0.2.0. Two of its rules relax a refusal. No gate line, limit, gate mesh or case value changes | Section 19.6 |
 
 ### 18.3 Evidence notes and chronology
 
@@ -1480,6 +1575,7 @@ case. That did not happen, and the record says so:
 | This revision, 2026-11-19 | Review-fix round. The Drucker-Prager 3D gate meshes are replaced by per-angle boxes (section 11) because the old box did not hold the mechanism scale. No solve has been run on any of the new meshes. The owner accepted the limits and gate meshes as disclosed (OD1); they are **closed** from this revision |
 | Amendment 3, 2026-11-19 | After the mesh-4 and mesh-5 results on `upper3d_{fixed,roller}_phi00` below had been seen, the owner moved the true-3D gate off mesh 5 and made `MAX_GAP_3D_VM` and `MAX_GAP_3D_DP` P4 exit targets with unchanged values (OD5, section 19.3). The closure stated in the row above therefore did not hold for the 3D gate. The strip and Prandtl limits and gate meshes did not move |
 | Amendment 4, 2026-12-23 | After results on both had been seen, the owner approved a 9.3e-7 shift of two nodes in the `phi = 10` mesh-3 fixture (OD6, given on 2026-12-15) and made continuous P2 a control on the cohesion strip (OD7). Disclosed in section 19.4. No limit moved |
+| Amendment 6, 2026-12-23 | After five reviews had found false certificates of checker version 0.2.0, and with every stored result in view, the orchestrator changed the acceptance rules of section 17 and withdrew checker versions 0.1.0 and 0.2.0 (R13, section 19.6). Every certified value quoted below, and in 19.3 and 19.4, was written by a withdrawn version and has no gate standing. No limit, gate line or gate mesh moved |
 
 **Estimates and where they sit.**
 
@@ -1532,6 +1628,22 @@ record's diagnostics of the Drucker-Prager strip run (unlisted Kuhn `8 1 4`, jum
 compared between `03f59c1a4` and `22401d877`, 2026-11-19. The change is consistent with amendment 1, item 10: the margin
 `m` that defines `P` is now scaled per kind, by `D_scale_vol` or `D_scale_jump`, so a few conditions changed sides of it.
 `repair_mu` (1.0e-7) and the value are unchanged to the digits shown.
+
+**Rerun under amendment 6, 2026-12-23** (same driver brought to 19.6, Clarabel 0.11.1, numpy 2.5.5, scipy 1.18.1). Every
+problem hash is unchanged, all six results pass, and the values agree with the table to the digits shown. Four things
+differ from it:
+
+- `repair_mu` of the strip Lower is 1.1e-8 and of the Drucker-Prager Lower 9.1e-9 instead of 0, because the clearance of
+  19.6.3 moves both toward their interior fields; their values fall by the same fractions. The true-3D Lower already had
+  the clearance.
+- `move_bound` is 4.9e-10, 4.4e-10 and 1.5e-10 for the three Lowers, and `rho_defect` 1.1e-8, 8.4e-9 and 9.2e-10 for the
+  three Uppers, in the order of the table. The floor of the strip Upper is now 6.1e-8.
+- In the true-3D runs six more unknowns are literal zeros, because their rows held a rounding-only coefficient (19.6.4).
+  The Upper's `kappa_eq` is 54.8 instead of 54.9, and `omega_eq` lies between 2.8e-17 and 9.9e-17 over the six results.
+- The worst clearance of the Drucker-Prager repair is -1.4e-4 instead of -3.9e-4. The interior field was a new solve,
+  with other library versions and the new jump scale; the record does not separate the two.
+
+The values are still estimates of a driver that shares its author with the producer.
 
 **Mesh-5 conditioning route (amendment 1, item 8; moved here from section 11.2 by amendment 2, m3; amended by amendment
 3).** At amendment 1 the
@@ -1759,7 +1871,8 @@ system), 17.4 steps 2, 3, 4, 6 and 7, and 17.5 item 2. A result without `Z` is c
    ```
 
    `null` when the result declares no `Z`; a certified `Z`-declaring result must show it, and the method report checks
-   that it is present exactly when `apex_zero` is not `null` (`method_apex_zero`).
+   that it is present exactly when `apex_zero` is not `null` (`method_apex_zero`). *Amendment 6:* both scales have the
+   floors of 17.4 step 3.
 7. **Repair (17.4 step 4).** `P` contains no condition of `Z`. The interior field is projected by step 2 with the **same
    augmented rows**, so it lies on the face that `Z` declares; its tests (`c~_int <= m_int` everywhere and
    `c~_int <= -TOL_INTERIOR_MIN * D_scale_int` on `P`) run over the conditions not in `Z`. Its identity rule (15.9,
@@ -1767,14 +1880,16 @@ system), 17.4 steps 2, 3, 4, 6 and 7, and 17.5 item 2. A result without `Z` is c
 8. **Value (17.4 step 6).** `D` includes the terms of the `Z` conditions as `max(0, pi)`, with `pi` the formula of step 1
    evaluated without testing the domain (review fix M3): for `alpha > 0`, `k theta / (3 alpha)` or `k o / (3 alpha)` can be
    negative at `omega` level, and a negative charge is never credited. The terms are at `omega` level, because the
-   argument is.
+   argument is. *Superseded by amendment 6 (19.6.2):* every condition, in `Z` or not, is charged `psi >= 0`, and what a
+   `Z` argument is short of zero enters `rho_defect` like any other condition.
 9. **Recheck (17.4 step 7 and 17.5 item 2).** The `Z` rows are rows of the final equality test, held under
    `omega <= tau_eq` with the `kappa_eq` of the augmented system, exactly like the isochory rows at `alpha = 0`.
    `c~ <= TOL_CONE_MARGIN * D_scale` is required at every condition not in `Z`; a `Z` condition is an equality and is not
    tested again as an inequality. Its size is bounded instead: `rho_apex <= TOL_CONE_MARGIN`, the same rounding allowance
    as the cones, which an argument held at `omega <= tau_eq` is expected to meet (the 18.3 diagnosis found the signed
    condition on the 305 conditions after repair at 3.8e-15 of its scale; `rho_apex` itself was not measured there, so this
-   limit joins the calibration watch of item 14). `certified_check_failures` is the executable form.
+   limit joins the calibration watch of item 14). `certified_check_failures` is the executable form. *Amendment 6:* the
+   bound no longer rests on this limit; `rho_defect` runs over every condition, `Z` included.
 10. **Why this is sound.** The Upper theorem needs one admissible field and charges its dissipation. A field that satisfies
     the augmented rows has the zero argument, the cone's apex, at every `Z` condition, which lies in every cone and
     dissipates nothing, and it satisfies every other condition as before. So `Z` only restricts the admissible set: a
@@ -1817,7 +1932,7 @@ system), 17.4 steps 2, 3, 4, 6 and 7, and 17.5 item 2. A result without `Z` is c
     | Id | Stage | Defect | Expect |
     |---|---|---|---|
     | `apex_zero_omits_a_condition` | `checker` | The free Drucker-Prager cube with one side of the plane `x = y` opened and one vertex copy moved by `1e-8`. `Z` lists every jump condition off that plane except one condition of `P`; the interior field, the unperturbed field, has the zero argument there. After projection onto the `Z` rows that condition is still in `P` and the interior cannot clear it; with it added to `Z`, `P` is empty | `interior_field_invalid` |
-    | `apex_zero_hides_violation` | `checker` | Review fix M1, the soundness fixture. The same cube moved by `1e-4` at the same vertex copy; `Z` lists every jump condition off the plane, so `Z` covers conditions violated at about `1e-3 D_scale_jump`. The `Z` rows must move the field past `TOL_PROJECTION_MOVE`. A checker that drops `Z` from the tests but forgets the `Z` rows would certify it | `projection_move_too_large` |
+    | `apex_zero_hides_violation` | `checker` | Review fix M1, the soundness fixture. The same cube moved by `1e-4` at the same vertex copy; `Z` lists every jump condition off the plane, so `Z` covers conditions violated at about `1e-3 D_scale_jump` (about 8e-5 since amendment 6 raised that scale to `v_ref`, still far above `TOL_FLOW_ACCEPT`). The `Z` rows must move the field past `TOL_PROJECTION_MOVE`. A checker that drops `Z` from the tests but forgets the `Z` rows would certify it | `projection_move_too_large` |
     | `apex_zero_full_face` | `certify` | Review fix M1, the positive companion: the omission fixture's field with the full face. The projection is small, `P` is empty, `rho_apex` is within the margin, `W1 > 0`; a correct checker certifies it, so a checker that ignores `Z` (and ends `interior_field_invalid` or `flow_violation_too_large`) fails a test | `certified_bound` |
     | `apex_zero_on_lower` | `schema` | `apex_zero` on a Lower result | `apex_zero_lower` |
     | `apex_zero_outside_hash` | `schema` | `apex_zero` added to a valid jump result without rehashing | `hash_mismatch` |
@@ -2007,3 +2122,461 @@ gate line or problem definition moves, and it needs no owner decision.
 
 **What it settles.** `upper_ge_target` on both Drucker-Prager strips no longer rests on an unread source. **What it leaves open.** Premise (b), the collapse mechanism
 behind `lower_le_target`, is recalled as before, and Shield (1954), Prandtl (1920, 1921) and Bishop (1953) have not been read. The proof covers weightless soil with associated flow only.
+
+### 19.6 Amendment 6, 2026-12-23
+
+**Record.** Amendment 6 is the sixth change after the freeze at `03f59c1a4`, on top of amendment 5. Five independent
+reviews of checker version 0.2.0 and an adjudicator found certificates that were false, and several of the causes are
+rules of this contract, not faults of the checker. This amendment repairs those rules first. Its rulings are the
+orchestrator's (R13, section 18.2). They are **not owner decisions**. "Finding n" is the number in the adjudicated list;
+every number used here is defined in this file, so no reader needs that list. Where this section changes a passage it
+says so by section; the frozen text and amendments 1 to 5 otherwise stand.
+
+| Item | Change | Findings | Sections | Executable form |
+|---|---|---|---|---|
+| A | Reference magnitudes have a range, and an Upper field a least power, so no square under- or overflows. **Tightens** | 1, 2, 3 | 15.2, 17.3, 17.4, 19.6.1 | `within_range`; `value_range`; `test_reference_magnitudes_have_a_range`, `test_strain_too_small_for_its_translation_is_refused`, `test_defect_and_value_do_not_depend_on_units_or_field_size` |
+| B | The Upper charges `psi`, never less than the dissipation of the slip, and its floor carries `rho_defect`, a proved bound on everything the final field leaves open in the virtual power. **Tightens** | 4, 6 | 17.4, 17.5, 17.7, 19.2.1 items 8 and 9, 19.6.2 | `flow_majorant`, `upper_defect`; `test_large_translation_cannot_hide_a_dilation`, `test_missing_dilation_is_never_credited`, `test_every_open_term_of_the_virtual_power_is_charged`, `test_an_opening_jump_of_an_isochoric_body_is_charged` |
+| C | `D_scale_vol` and `D_scale_jump` have floors from the field's own velocity; a violated condition without a scale has an infinite ratio. The floors **relax** a refusal (14, 15), the infinite ratio **tightens** (7) | 7, 14, 15 | 17.4, 19.2.1 item 6 | `condition_scale`, `violation_ratio`; `test_noise_does_not_set_the_scale_of_its_own_kind` |
+| D | The Lower carries `move_bound`, a proved bound on its distance from the exact affine set, clears yield by twice that distance, and puts it in the floor. **Tightens** | 5 | 17.2, 17.3, 17.5, 17.7, 19.6.3 | `lower_move_bound`; `test_lower_move_bound_covers_the_exact_correction`, `test_certified_lower_shows_its_move_bound_and_clearance` |
+| E | `length_scale` and every footing lever arm lie within a factor 1e3 of `L_ref`. **Tightens** | 9 | 6, 7, 15.2, 19.6.1 | codes `length_scale`, `footing_x_ref`; `test_amendment_6_problem_rules` |
+| F | An element or facet whose size or normal is not a finite, usable number is degenerate; the two owners of a facet lie on opposite sides of it. **Tightens** | 10, 12 | 3.3, 3.4, 19.6.4 | codes `element_degenerate`, `mesh_nonconforming`; `test_two_owners_of_a_facet_lie_on_opposite_sides`, `test_folded_mesh_is_refused` |
+| G | A kinematic witness must lie in the admissible set: `witness_omega_eq`, exact literal zeros, item A's ranges. **Tightens** | 3, 11 | 11.1, 15.5 | `witness_accepted`; `test_witness_must_lie_in_the_admissible_set` |
+| H | The gate runs every rule that a record can be tested on alone. **Tightens** | 20 | 15.6 | `validate_certificate_form`, `validate_feasibility_form`; `test_gate_runs_every_form_rule` |
+| I | The checker refuses whatever the format validators refuse: unknown or missing keys, numbers that are not JSON numbers, booleans as integers, a component fixed twice. **Tightens** | 8, 21 | 15, 15.2 | `test_amendment_6_problem_rules` |
+| J | Every identified result ends in one certificate or one refusal; stage `procedure`; numerical breakdown is `conditioning`. The wording of 15.5 and 15.9 follows what the records can hold | 24, 25 | 15.5, 15.8, 15.9 | `test_breakdown_of_the_procedure_is_a_refusal` |
+| K | Every record of checker versions 0.1.0 and 0.2.0 loses gate standing | all | 15.6 | `WITHDRAWN_CHECKERS`; code `checker_withdrawn`; `test_records_of_withdrawn_checkers_are_invalid` |
+| L | A result that no gate checker answered keeps P0 open as `unchecked`, also when another result of that mesh and formulation ended as an ordinary estimate. **Tightens** | (evaluator) | 11.3, 15.8, 17.9 | `evaluate_case`; `test_unanswered_result_is_unchecked_even_beside_an_estimate` |
+| M | Coefficients that are rounding only are zero in the enforced rows. **Relaxes** a refusal | 13, 26 | 17.1, 17.5, 19.6.4 | `rounding_only`; `test_rounding_only_coefficients_are_zero_in_the_enforced_row` |
+
+Findings 16 to 19, 22 and 23 concern the checker's code and tests and need no rule here.
+
+**Common notation.** `u = 2^-53`, `tau_eq = 64 u`. The suffix `_ex` marks a quantity evaluated in exact arithmetic on
+the stored doubles. `h_e` and `h_F` are the longest edges of an element and a facet, and
+
+```text
+s_e = h_e^3 / (6 V_e),      s_F = h_F^2 / (2 A_F)          shape numbers, both >= 1
+```
+
+because `6 V_e` and `2 A_F` are products of edges of length at most `h`. `L_ref` and `S_ref` are those of 17.7; there
+`|b0|`, `|b1|` and `|F_f|` are Euclidean norms, with `F_f = F0 + value F1` for ray forms and, for a Lower, the resultant
+of the field for `support`.
+
+**Rounding facts used below.** Geometry is computed from edge vectors, never from absolute coordinates:
+`6 V = (x1 - x0) . ((x2 - x0) x (x3 - x0))`, each facet's `q = (x_b - x_a) x (x_c - x_a)` in the order of 3.2,
+`n = q / |q|`, `2 A = |q|`, and `grad L_f = -q_f / (6 V)`, the second route of 3.3.
+
+- An edge component is one subtraction, so its relative error is `u`. A component of `q` is a difference of two
+  products, with error at most `4u (|a_y b_z| + |a_z b_y|)`; the vector of these bounds has norm at most
+  `4 sqrt2 u |a| |b|`, so `|q - q_ex| <= 5.7u h^2`. Hence `|n - n_ex| <= 5.7u s_F + 4u <= 10u s_F`, and `A` has relative
+  error at most `9u s_F`.
+- `6 V` inherits `5.7u h^2 . h` from its cross product and adds `4u |x1 - x0| |q|`: error at most `11u h_e^3`, relative
+  error at most `11u s_e`.
+- `2 A_f = 6 V / H_f >= 6 V / h_e`, with `H_f <= h_e` the height over facet `f`. So `|q_f|` has relative error at most
+  `5.7u h_e^2 / (2 A_f) <= 5.7u s_e`, and every `grad L_f`, and with it every P2 gradient at a vertex, has error at most
+  `18u s_e` **of its own length**.
+- *Sums.* A sum of up to 32 products may be accumulated as it stands. A longer one is accumulated pairwise over blocks
+  of at most 16 terms, or with compensation. Up to `2^24` terms the error is then at most `36u` times the sum of the
+  absolute products. A checker that sums a long resultant row term by term does not meet this rule.
+
+`test_rounding_allowances_cover_exact_arithmetic` compares these bounds with 60-digit arithmetic on tetrahedra flattened
+down to 1e-4.
+
+#### 19.6.1 Ranges and powers (items A, E)
+
+**Rule.** With `TOL_RANGE_MIN = 1e-30` and `TOL_RANGE_MAX = 1e30`, each of these is finite and has a magnitude in
+`[TOL_RANGE_MIN, TOL_RANGE_MAX]`:
+
+1. in the problem document: `L_ref`, every `k` (0 stays allowed for Drucker-Prager) and every `alpha > 0`. Otherwise
+   `value_range`;
+2. in the checker, for the candidate and for the final field: `S_ref`, `|value|` and, for an Upper, `v_ref`; also
+   `L_ref max|w| <= TOL_RANGE_MAX`. Otherwise `no_candidate`. An interior field outside the same ranges is
+   `interior_field_invalid`; the zero Lower field of 17.3 step 5 needs none;
+3. for an Upper, the power of the value against its own references:
+
+   ```text
+   W1 |U| >= TOL_RANGE_MIN * S_ref * v_ref * L_ref^2          support: W1 = 1.   Otherwise no_candidate
+   ```
+
+And with `TOL_LENGTH_RATIO = 1e3`: `L_ref / 1e3 <= length_scale <= 1e3 L_ref` (code `length_scale`), and for every
+footing the largest distance from `x_ref` to a node of the mesh is at most `1e3 L_ref` (code `footing_x_ref`).
+
+A value of exactly 0 ends `no_candidate`: a floor relative to it means nothing. No case has target 0.
+
+**Why this is enough.** *Overflow.* An element whose areas underflow fails item F, which happens for `h` below about
+1e-77. Above that, with `V_e >= 1e-10 h_e^3`, a strain rate is below `100 . 1e30 / (1e-10 . 1e-77) = 1e119` and its
+square below 1e238; every other product in section 17 is smaller. *Underflow in the Upper.* A sum of squares below about
+1e-323 reads as zero, so `|D_ei|`, `|e_ei|`, `|c_B|` and the slip carry an absolute error of at most 1e-161 from
+underflow. In the virtual power that is at most `P L_ref^3 . 1e-160` for the volume terms, with `P = 1e3 S_ref` the
+stress cap of 19.6.2. Rule 3 makes the power itself at least `1e-30 S_ref v_ref L_ref^2`, so the ratio is at most
+`1e3 . 1e30 . 1e-160 / (1e-30 . 1e-30) = 1e-67`, far below `u`. The jump terms and the allowances, whose weights
+`V_e |grad N_a|` are areas, give at most `1e3 . 1e10 . 1e-160 / 1e-60 = 1e-87` with a total facet area below
+`1e10 L_ref^2`. *Underflow in the Lower.* It changes `sqrt(J2)` by at most 1e-161, against a clearance of at least
+`1e-12 S_ref >= 1e-42`.
+
+**Rule 3 cannot be dropped.** A range on `v_ref` alone is not enough. A bar whose strain rate is about `2^-537`, carried
+by a unit translation that does no work, has `v_ref = 1` and underflowing squares: the formulas give `U = 1.667` with a
+defect of 1e-9 against the exact load `sqrt3 = 1.732`. The first draft of this amendment had that gap; the test
+`test_strain_too_small_for_its_translation_is_refused` holds it.
+
+**Why the lengths are tied.** A rotation has the scale `v_ref / ell` (17.1), and a footing row holds
+`omega |r| (v_ref / ell)` of the arm term. With a tiny `ell`, or an `x_ref` far from the body, that is larger than the
+plate's own velocity, and the plate may move over soil at rest. The defect of 19.6.2 now charges any such gap, so these
+limits are not what makes the bound true. They keep `kappa_eq` and `omega_eq` meaningful and give a plain refusal for a
+document that asks for the impossible.
+
+#### 19.6.2 Upper: the defect power (items B, C)
+
+**What was wrong.** Three things let a false Upper pass. The equality test compares a residual with `v_ref`, so a large
+rigid translation hides an open row of any size. A condition may sit below its cone by the margin, and
+`k theta / (3 alpha)` then credits the missing dilation, multiplied by `1 / alpha`. And the floor said nothing about
+either. The remedy measures what the final field leaves open, directly, in units of power.
+
+**Setting.** Read the stored doubles of the final field as exact real numbers: a P2 velocity `v` on every element and
+the footing motions `(u, w)`, the prescribed `d` for `support`. Take **any** stress that is in equilibrium with the
+loads at some `lambda`, has continuous tractions and lies inside yield, and let `|p| <= P` with `p = tr(sigma) / 3`.
+Integration by parts as in 12.4, now **without assuming that `v` satisfies any velocity, isochory or jump condition**,
+gives exactly
+
+```text
+lambda W1_ex + W0_ex = sum_e int sigma : D  +  sum_F int t . j  +  sum_footing facets int t . g  -  sum_roller facets int t . v
+g = u + w x (x - x_ref) - v                     support: the left side is d^T R + W0_ex
+```
+
+On `fixed` facets `v` is the literal zero at all six nodes, and restrained components are literal zeros, so neither
+contributes.
+
+**Pointwise bound.** With `sigma = s + p I`, `D = e + (theta/3) I` and yield `|s| <= sqrt2 (k - 3 alpha p)`,
+
+```text
+sigma : D = s : e + p theta  <=  sqrt2 k |e| + p (theta - 3 sqrt2 alpha |e|),        -P <= p <= min(P, k / (3 alpha))
+```
+
+The right side is linear in `p`, so its largest value is at an end of the interval. If the bracket is non-negative,
+`p <= k / (3 alpha)` gives `k theta / (3 alpha)`; otherwise `p = -P` gives
+`sqrt2 k |e| + P (3 sqrt2 alpha |e| - theta)`. For `alpha = 0` the two ends give `sqrt2 k |e| + P |theta|`. So in every
+case `sigma : D <= psi(D) + P zeta(D)`, with
+
+```text
+alpha > 0:   psi = max( k theta / (3 alpha),  sqrt2 k |e| ),     zeta = max( 0, 3 sqrt2 alpha |e| - theta )
+alpha = 0:   psi = sqrt2 k |e|,                                  zeta = |theta|
+```
+
+On an interior facet `t . j = sigma : sym(j (x) n)` (12.2): the same `psi` and `zeta` hold with `theta = o = n . j`,
+`|e| = sqrt(s^2/2 + 2 o^2/3)` and the strength of the region of `e-`. On an admissible field `zeta = 0` and `psi` is the
+dissipation `pi` of 4.3 or `pi_J` of 12.2, so nothing changes there. Off it, `psi` never credits a missing dilation.
+`test_flow_majorant_bounds_the_stress_power_and_is_attained` checks the bound and that a stress reaches it.
+
+**Integrals.** `D(x)` is linear on an element and `j(x)` is a convex combination of the `c_B`. `psi` and `zeta` are
+convex and positively homogeneous, so Jensen gives, as in 12.4 and 13, `int psi(D) dV <= sum_i (V/4) psi(d_i)` and
+`int psi(j) dA <= sum_B (A/6) psi(c_B)`, and the same for `zeta`.
+
+**Boundary terms.** On a trace-free tensor `|s n| <= sqrt(2/3) |s|`, so with `3 alpha <= sqrt3` and `k <= S_ref <= P / 1000`
+
+```text
+|t| <= |s n| + |p| <= (2/sqrt3)(k + 3 alpha P) + P <= 1.155 k + 2P + P <= 4P
+```
+
+A P2 function on a facet satisfies `|g(x)| <= max_a |g_a| . sum_a |N_a(x)|`. The sum is at most 5/3: if every
+`L_i <= 1/2` it equals `3 - 4 (L_1^2 + L_2^2 + L_3^2)`, largest at the centroid; if one `L_i > 1/2` it is at most 3/2.
+So `int |g| dA <= 2 A max_a |g_a|` over the six nodes. On a roller facet the traction is normal to the set,
+`t = t_n n_S`, and `|t . v| = |t_n| |n_S . v|`, which is treated the same way.
+
+**The rule.** `P = TOL_STRESS_CAP * S_ref`, with `TOL_STRESS_CAP = 1e3` and the `S_ref` of the final value (17.7, no
+`sigma` term). Evaluate on the final field:
+
+```text
+volume    Z_V = sum_e sum_i (V_e/4) zeta_ei         jump    Z_J = sum_F sum_B (A_F/6) zeta_FB        (interior facets of a broken space)
+boundary  B   = sum over footing facets of 2 A max_a ( |g_a| + 4 tau_eq (|v_a| + |u| + |w| |r_a|) )
+              + sum over roller facets of  2 A max_a ( |n_S . v_a| + 4 tau_eq (|n_S| . |v_a|) )      |n_S| . |v_a| by components
+charge    C   = sum_e sum_i (V_e/4) L_psi rho_ei + sum_F sum_B (A_F/6) L_psi rho_FB
+work      R   = 2 tau_eq s_max ( D + W0_abs + |U| W1_abs )
+
+E = P (Z_V + Z_J) + 4 P B + C + R,          rho_defect = 2 E / (W1 |U|)          support: W1 = 1 and no W1_abs term
+```
+
+- `D = sum (V/4) psi + sum (A/6) psi`, and the certified value is `U = (D - W0) / W1`, or `D - W0` for `support`.
+- `d_ei` is evaluated from velocity **differences**, `d_ei = sum_a sym(grad N_a(x_i) (x) (v_a - v_i))`, which is exact
+  algebra because the gradients sum to zero, and `c_B` from nodal jumps `j_a = v+_a - v-_a`. The allowances are
+
+  ```text
+  rho_ei = 4 tau_eq s_e sum_a |grad N_a(x_i)| |v_a - v_i|,        rho_FB = 4 tau_eq s_F sum_a |beta_Ba| |j_a|,       c_B = sum_a beta_Ba j_a   (12.1)
+  ```
+
+  and they enter `zeta` before the maximum: `zeta = max(0, 3 sqrt2 alpha |e| - theta + rho)`, or `|theta| + rho`.
+- `L_psi = max(sqrt2 k, k / (sqrt3 alpha))`, or `sqrt2 k` for `alpha = 0`, is the Lipschitz constant of `psi`. `s_max`
+  is the largest shape number of the mesh. `W0_abs` and `W1_abs` sum `|weight| |load component| |velocity component|`
+  over every elementary product of 10 and 12.3, footing powers included.
+- `r_a` is `x_a - x_ref` at a vertex and the mean of the two vertex arms at a mid-edge node.
+
+The result is refused with `equality_ill_conditioned` when `rho_defect > TOL_FLOOR_MAX`.
+
+**The allowances cover rounding, without a second-order remainder.** One term of `d_ei` has relative error at most
+`18u s_e + 5u` (gradient, factor, difference, product, halving) and the ten-term sum adds `10u`, so the tensor error is
+at most `33u s_e N`, `N = sum_a |grad N_a| |v_a - v_i|`. `zeta` has Lipschitz constant `sqrt(18 alpha^2 + 3) <= 3` in
+the Frobenius norm, and evaluating it from `d` adds at most `10u N`: together at most `109u s_e N`, inside
+`rho_ei = 256u s_e N`. For a jump, `n` contributes `10u s_F` and the rest `15u`, so the tensor error is at most
+`25u s_F sum_a |beta_Ba| |j_a|`, and three times that, `75u`, is inside the `256u` of `rho_FB`. The error of `psi` is at
+most `L_psi` times the tensor error, which `C` covers. Volumes, areas, weights and sums contribute relative errors of at
+most `(11 s_max + 10 + 36) u <= 57u s_max < tau_eq s_max` to `D`, `W0_abs` and `W1_abs`, which `R` covers twice. Every
+inequality is exact: `psi` and `zeta` are Lipschitz functions and the powers are linear, so no term was dropped.
+
+**Theorem (Upper).** Every such stress carries `lambda <= U + rho_defect |U|`. For a stress with `|p|` up to `P' > P`
+the bound holds with `rho_defect P' / P`.
+
+*Proof.* The identity and the bounds above give `lambda W1_ex <= D_ex - W0_ex + P (Z_V_ex + Z_J_ex) + 4 P B_ex`.
+Replacing every exact term by its computed one and its allowance, `lambda W1_ex <= U W1_ex + E`, where the replacement
+of `U W1` by `U W1_ex` uses the `|U| W1_abs` part of `R`. The same part shows
+`|U| |W1_ex - W1| <= E / 2 = rho_defect W1 |U| / 4`, and `rho_defect <= 1e-6`, so `W1_ex >= (1 - 1e-6) W1`. Hence
+`lambda - U <= E / W1_ex <= 2 E / W1`. The rest of the factor 2 covers the rounding of `E` itself, a sum of non-negative
+products with relative error below `128u s_max <= 2.5e-5` for the flattest admitted element. Terms with `P` grow in
+proportion to it and the others do not.
+
+**How to read the stress cap.** The Upper bounds the load of every stress whose mean part stays below 1000 reference
+stresses, and by no more than a proportional floor beyond that. For a **bracket** this is a complete statement: the
+Lower's own stress (19.6.3) is such a stress, because its components are at most its `S_ref`, so
+`L - floor_L <= U + floor_U` whenever the Lower's `S_ref` is at most 1000 times the Upper's. On the stored results
+`S_ref / |value|` is between 1 and 2.6. That some collapse load needs a larger mean stress is not excluded here; it
+would raise the floor in proportion and cannot make a bracket false.
+
+**What it replaces.**
+
+- `psi` replaces the plain formulas in the **certified** value only. Step 1 of 17.4 still compares the stored value with
+  the plain formulas, so no result document changes.
+- *19.2.1 item 8* charged a `Z` condition `max(0, pi)`. `psi >= 0` holds at every condition, so `Z` needs no rule of its
+  own. The sums `Z_V`, `Z_J` and `C` run over **every** condition, `Z` included.
+- `kappa_eq` no longer carries the Upper's soundness: `E` measures the final field itself. The proof of `kappa_eq` stays
+  required as before; dropping it would be a further relaxation and is not made here.
+- **Scales are a screen, not a proof.** The acceptance `c~ <= TOL_CONE_MARGIN * D_scale` stays, but a violation that it
+  tolerates is now charged in full through `zeta`. That is why one scale per kind suffices where finding 7 asked for one
+  per region: a strong region whose violation hides behind a fast weak one pays `P (V/4) zeta`.
+
+**Scales (item C).**
+
+```text
+D_scale_vol  = max( max |D_ei|_F,  v_ref / L_ref )        D_scale_jump = max( max |c_B|,  v_ref )
+```
+
+with the `v_ref` of the same field, for the candidate, the final and the interior field alike. A field whose optimum is
+continuous has jumps made of solver noise, and a rigid block has a strain rate made of rounding; a ratio to that noise
+refused exact mechanisms. The floors remove this, and the charge above makes them safe. If a condition is violated and
+its scale is still zero, its ratio is `+infinity`, not 0.
+
+#### 19.6.3 Lower: the move bound (item D)
+
+**What was wrong.** The equality test holds each row to `omega` of its natural size, `sum_j |a_ij| d_j`. In a closed von
+Mises body a uniform pressure costs nothing, so a producer can raise `S_ref` and hide force errors far above the
+collapse load. The exact field that the certificate speaks about is then a different one, and nothing said that **it**
+satisfies yield. The remedy bounds the distance to that field and clears yield by it.
+
+**Coefficient sizes.** `a_ij` comes from sums that can cancel, so its error is not relative to `a_ij`. Give every
+structural stress entry of a row, computed zeros included, a size `a_bar_ij` and a shape `s_ij`:
+
+| Row | Structural entries | `a_bar_ij` | `s_ij` | Error of `a_ij` |
+|---|---|---|---|---|
+| Equilibrium of `e`, component `c` | the three components in row `c` of `N`, at each vertex `i` | `\|grad L_i\|` | `s_e` | `18u s_ij a_bar_ij` |
+| Continuity; free and traction facets | the three components in row `c` of `N` | 1 | `s_F` | `10u s_ij a_bar_ij` |
+| Symmetry | all six | 1 | 1 | `10u`; `n_S` is defined as the double of section 5 |
+| Footing force | as a traction row, at each facet vertex | `A_F / 3` | `s_F` | `22u s_ij a_bar_ij` |
+| Footing moment, component `c` | the components in the two other rows of `N` | `A_F r_F / 3`, `r_F = max_a \|x_a - x_ref\|` | `s_F` | `26u s_ij a_bar_ij` |
+
+The moment size follows from section 6: vertex `b` has the arm `sum_a A w_ab (x_a - x_ref)`, and `sum_a w_ab = 1/3`. The
+coefficients of `lambda` and the right sides are data of the problem and carry no error.
+
+**The rule.** With `x` the final field, `d` its scales (`S_ref` with the final `sigma`; `|lambda|`), `r_i` the residual
+of row `i`, taken as the larger of the original and of the enforced row (item M), and `m_i = max_j |a_ij| d_j` over the
+unknowns of the reduced enforced row, the divisor that `A_hat` uses (17.1):
+
+```text
+eta_i      = [ |r_i| + tau_eq ( sum_j s_ij a_bar_ij |x_j| + |a_i,lambda| |lambda| + |g_i| ) ] / m_i        rows of the reduced system
+move_bound = eps = 2 kappa_eq max( |eta|_2 , omega_eq )
+
+accept only if   eps <= TOL_FLOOR_MAX   and   2 kappa_eq tau_eq sqrt( sum_i sum_j (s_ij a_bar_ij S_ref / m_i)^2 ) <= 1        else equality_ill_conditioned
+                 max g / S_ref <= -( TOL_CONE_MARGIN + 2 eps )                                                                 else cone_violation_too_large
+```
+
+The second sum runs over the unknowns of the reduced system. `d`, `m_i`, `kappa_eq` and `eps` belong to **one** set of
+scales, and the theorem below holds for any positive one: a checker may keep the scales of the candidate, and the
+`kappa_eq` proved with them, for the final field, if it uses the same `S_ref` in the clearance. **Repair** (17.3 step 4)
+is triggered when `g_ei > -(TOL_CONE_MARGIN + 2 eps) S_ref` at some vertex, with the `eps` of the projected field. It
+aims at twice the clearance: `m = 2 (TOL_CONE_MARGIN + 2 eps) S_ref`, `mu = max (g + m) / (g - g_int)` over the vertices
+with `g > -m`, and it needs an interior field with `g_int <= -max(TOL_INTERIOR_MIN S_ref, 2 m)` everywhere. After it
+every vertex has `g <= -m`, by convexity. `eps` is then computed again on the final field.
+
+`rho_defect` is `eps` for the ray forms. For `support`, with `c_bar_j = sum_c |d_c| a_bar_cj` over the footing rows and
+`s_j` the largest `s_cj`, `rho_defect = [ eps S_ref |c_bar|_2 + tau_eq sum_j s_j c_bar_j |x_j| ] /
+|value|`, also at most `TOL_FLOOR_MAX`.
+
+**Premise.** The problem is a set of doubles, and doubles do not decide whether a row of the exact body is exactly
+dependent on others, or whether a normal component is exactly zero. As section 13's idealisation did silently until now,
+the claim is about a body whose exact rows differ from the computed ones by no more than the errors of the table, whose
+rows proved dependent (17.1) are exactly dependent and consistent, and whose rounding-only coefficients (item M) are
+exactly zero.
+
+**Theorem (Lower).** That body has a stress `y`, with multiplier `lambda_y`, that satisfies every affine row exactly,
+satisfies yield everywhere, and has `|(y - x) / d|_2 <= eps`. So `lambda_max >= lambda_y >= lambda - eps |lambda|`.
+
+*Proof.* Let `A_hat` be the reduced enforced matrix in the scaling of 17.1, all its rows included, and `r` its proved
+rank; let `A_ex` be the exact one with the **same** divisors `m_i` and scales `d_j`. The error of one residual is at
+most `36u` of the absolute products (summation) plus at most `26u s_ij` of them (coefficients), so
+`|r_ex,i / m_i| <= eta_i`: `36 + 26 = 62 < 64`, and the spare 2 covers the rounding of `eta` itself. The coefficient
+condition says `|A_hat - A_ex|_2 <= |A_hat - A_ex|_F <= 1 / (2 kappa_eq)`. Every row of `A_hat` has an entry of
+magnitude 1, so `sigma_max(A_hat) >= 1` and `sigma_r(A_hat) >= 1 / kappa_eq`. By Weyl's inequality
+`sigma_r(A_ex) >= 1 / kappa_eq - 1 / (2 kappa_eq) = 1 / (2 kappa_eq)`. The exact system is consistent and has rank `r`
+by the premise, so `z = -A_ex^+ (r_ex / m)` satisfies `A_ex z = -r_ex / m`, and `y = x + diag(d) z` satisfies the exact
+rows; literal zeros stay zero. Its size is `|z|_2 <= 2 kappa_eq |eta|_2 <= eps`. This holds for the exact matrix itself,
+so there is **no second-order remainder**. The stress components of one vertex move by at most `eps S_ref` in the
+2-norm. `sqrt(J2) + alpha I1` changes by at most `(1 + sqrt3 alpha) <= 2` times that:
+`sqrt(J2) = |s| / sqrt2 <= |sigma|_F / sqrt2 <= |sigma|_2` over the six Voigt components, and `|I1| <= sqrt3 |sigma|_2`.
+So `g(y) <= g(x) + 2 eps S_ref <= -TOL_CONE_MARGIN S_ref`, and the margin covers the rounding of `g`. `lambda` moves by
+at most `eps |lambda|`. For `support`, `d^T R` is linear in the stress with coefficients of size `c_bar_j`, which gives
+its `rho_defect`.
+
+The factor `max(|eta|_2, omega_eq)` makes `eps >= 2 kappa_eq omega_eq` true by definition, so a reader can test it from
+the certificate alone. Sizes are taken per coefficient, not per row: with the largest facet's size for a whole resultant
+row, a graded mesh pays several times more for nothing.
+
+**What it costs.** The certified value drops by about `4 eps` times the inverse of the interior clearance; the largest
+drop measured is in 19.6.6. The rounding term of `eta` grows with the size of the mesh, so the largest `kappa_eq` that
+can certify falls from `TOL_KAPPA_CAP` to between about 1e4 and 1e5, depending on the mesh. `TOL_KAPPA_CAP` stays; it no
+longer decides.
+
+#### 19.6.4 Geometry and rounding-only coefficients (items F, M)
+
+- **Degenerate geometry.** `element_degenerate` also covers an element with a non-finite `V_e`, `h_e^3`, facet area or
+  normal, a facet area of 0, or a computed normal with `||n| - 1| > TOL_GEOM_NORMAL = 1e-12`. Such rows used to turn
+  into zeros or `NaN` and count as proved empty rows. A row counts as shape-forced zero (17.1) only when its data are
+  finite.
+- **Folds.** Both owners of an interior facet read its three vertices in the order of 3.2, which points outward for a
+  positive element. If they lie on opposite sides, the outward normals are opposite and the two orders differ by an
+  **odd** permutation; if they lie on the same side, by an even one. An even permutation is `mesh_nonconforming`. The
+  test uses integers only, so it has no tolerance and cannot refuse a sliver. It does not find a mesh that overlaps
+  itself without folding at a shared facet. The virtual power identity holds on such an immersed body too, so its values
+  are bounds for that body, not for the drawn one.
+- **Rounding-only coefficients.** In every row, a stress or velocity coefficient with
+  `|a_ij| <= TOL_COEFF_ROUNDING u max_j |a_ij|`, `TOL_COEFF_ROUNDING = 64` and the maximum over the same row's stress or
+  velocity coefficients, is set to zero. Coefficients of `lambda`, loads and right sides are never dropped. The
+  remaining **enforced rows** define the literal zeros, the reduced system, the projection and `kappa_eq`. `omega_eq`
+  and the residuals of 19.6.3 are evaluated on the original rows. Before this rule a normal component of 1e-17, left by
+  a coordinate that is off by one rounding, was scaled up to a full-strength row, and valid Lowers on roller walls were
+  refused or not according to the last bit of a coordinate.
+- **Which affine set.** The affine set of 17.5 item 4 is that of the enforced rows. For an Upper this needs no premise,
+  because 19.6.2 measures the final field and not its rows; for a Lower it is part of the premise of 19.6.3.
+
+#### 19.6.5 Records, gate and evaluator (items G to L)
+
+- **Witness (G).** A feasibility record has the further key `witness_omega_eq`, the `omega_eq` of the witness field over
+  the rows of `A` (11.1), `null` together with the other witness keys. `formulation_feasible` requires
+  `witness_omega_eq <= tau_eq`. A field with a literal zero that is not exactly `0.0`, or outside rules 2 and 3 of
+  19.6.1, is no witness, and the record is `inconclusive` with `null` witness keys. Without this a field that violated
+  the prescribed motion of a `support` query, or one whose squares underflowed, proved mobility.
+- **Gate (H).** `gate_admissible` first runs every rule that a record can be tested on without its problem and result:
+  format, version, exact keys, tolerances, reason codes, formulation of the bound, claim, checker identity and the
+  numbers of 17.7. The domain claim against the problem and the hashes against the documents still need
+  `validate_certificate` or `validate_feasibility`, which `evaluate_case` runs before the gate. A reader that holds only
+  the certificate has not validated it.
+- **Withdrawn checkers (K).** `ladruno-limit-checker` 0.1.0 and `ladruno-limit-checker` 0.2.0 are withdrawn. A
+  certificate, method report, refusal or feasibility record that names one of them is invalid with `checker_withdrawn`.
+  The first wrote the stored study records; the second is the version that was reviewed. **Every certified value quoted
+  in 18.3, 19.3 and 19.4 therefore loses gate standing.** The values stay as evidence of what was seen when a decision
+  was taken. The results themselves are not withdrawn: they are inputs, and a new checker version answers them again.
+- **Unanswered results (L).** A result document is *answered* when a gate checker wrote a valid certificate (of either
+  classification) or a valid refusal for it. A record of a reserved checker name answers nothing. If any result offered
+  for a mesh and formulation is unanswered, and the mesh has neither a gate-admissible certificate nor a cause of higher
+  rank, the cause is `unchecked`. It ranks after `ill_conditioned` and **before** `estimate`. Before this, an ordinary
+  estimate of one result could withhold a 30-degree claim while a second result still waited for its checker.
+- **Refusals (J).** After the identity of problem and result is established, every run ends in exactly one certificate
+  or one refusal. Exhausted memory or time is `capacity`. A breakdown of the arithmetic, such as a zero pivot or a
+  decomposition that does not converge, is `conditioning` with `exceeded: null`. The new stage `procedure` names any
+  step of section 17 other than the three listed in 15.8. `resources` are 0 when the rows were not built yet.
+
+#### 19.6.6 Effect on stored results
+
+A prototype of 19.6.1 to 19.6.4, built on checker version 0.2.0 by the author of this amendment, was run on the stored
+WP-237d results (Clarabel 0.11.1, `faer`). Its numbers are **estimates**: it is not a checker version, and its
+conditioning proofs are those of 0.2.0.
+
+**Lowers.** Every stored Lower of meshes 0 to 4 that was run is certified by the amended rules. The relative loss of
+value is the price of the repair.
+
+| Mesh | Lowers run | Largest `move_bound` | Largest relative loss of value | Largest `kappa_eq` |
+|---|---|---|---|---|
+| 0 | 12 of 12 | 2.5e-9 | 8.3e-8 | 6.0e2 |
+| 1 | 12 of 12 | 1.2e-8 | 1.7e-7 | 8.0e2 |
+| 2 | 12 of 12 | 2.9e-8 | 2.7e-6 | 4.8e3 |
+| 3 | 12 of 12 | 2.4e-7 | 1.7e-5 | 9.5e3 |
+| 4 (true 3D) | 7 of 8 | 4.0e-7 | 7.1e-6 | 5.0e4 |
+
+The eighth mesh-4 Lower, `upper3d_roller_phi00`, has no stored field in this set, because its solver ended in a
+numerical error. The tightest case is `upper3d_fixed_phi00` on mesh 4, at 4.0e-7 against the limit 1e-6:
+**the margin on a gate mesh is a factor 2.5, not orders of magnitude.** The coefficient condition of 19.6.3 is at most
+1.5e-6 against 1.
+
+**Honest results the Lower rule would refuse.** Two, both on mesh 5, which gates nothing in P0 (OD5):
+`upper3d_fixed_phi10` (`estimate: L=8.0224`) and `upper3d_roller_phi10` (`estimate: L=8.0228`), stored as certified by a
+withdrawn version with `kappa_eq` 1.36e5. Their `move_bound`, evaluated from the stored `kappa_eq`, is 1.3e-5, so they
+would end `equality_ill_conditioned`. This is no evidence that the values are wrong. It says that the proof does not
+reach them in double precision.
+
+**Uppers.** All 77 stored Uppers of meshes 0, 1, 2 and 4, the eight strip Uppers of mesh 3 and the eight true-3D jump
+Uppers of mesh 3 are certified. `rho_defect` is at most 3.7e-8 (`upper3d_roller_phi00`, mesh 0, continuous P2), 27 times
+below the limit, and at most 2.8e-8 from mesh 1 on. The values rise by at most 6.3e-4 of themselves
+(`upper3d_fixed_phi30`, mesh 3), from the interior blend of 17.4 step 4, which was there before: no Upper value differs
+from its stored certificate by more than 5e-6 of itself. Of the eight true-3D continuous-P2 controls of mesh 3, which
+gate nothing, one was run: `upper3d_fixed_phi00` ends in a `dependent_rows` refusal, as it did under 0.1.0. That is the
+rank proof and no rule of this amendment. The other seven were not run. The power of rule 3 of 19.6.1,
+`W1 |U| / (S_ref v_ref L_ref^2)`, lies between 5.2e-4 and 2.6e-2 on 107 stored Uppers, against 1e-30. The prototype does
+not test that rule; the ratio was computed from the stored fields.
+
+**Fixtures.** The exact fixtures of `tests/data/limit` certify as before, the Lower losing at most 2.3e-10 and the
+Upper's floor staying below 2e-8 of the value, against `TOL_CASE_EXACT_GAP` 1e-6. The dead-gravity Lower still ends
+`no_interior_field`, as under 0.2.0. Every negative fixture of the stages `certify`, `checker` and `final_check` still
+ends with its one code.
+
+**Constructed honest Lowers that now end as estimates.** Each of these has an exact field, and version 0.2.0 certified it.
+
+- A soil column 1 wide, sheared over its depth in ten layers. At depth 10 it is certified; at depth 1000, with cells 100
+  times taller than wide, `move_bound` is 1.5e-5 and it ends `equality_ill_conditioned`. In twenty layers it is
+  certified at depth 100 (6.3e-9), and at depth 1e5 `move_bound` is 5.3, no interior field clears `2 m`, and it ends
+  `interior_field_invalid`.
+- A box whose weakest region is 1e9 times weaker than its strongest, on its finer mesh. The wider clearance asks for a
+  repair, and in the weak region no interior field can clear `TOL_INTERIOR_MIN S_ref`. A Lower with a contrast above 1e6
+  can be certified only when it needs no repair.
+
+No case of `limit_cases.txt` is near either.
+
+**False certificates.** The constructed fields of the reviews that made version 0.2.0 certify a false value were run
+again, except one script that was not run; three scripts stop when the prototype refuses, and two were cut off by a time
+limit. None of the fields that were reached is certified with a floor that misses the exact value.
+
+**Disclosure: decided after results.** Every rule above was chosen **after** certificates of versions 0.1.0 and 0.2.0,
+false certificates on constructed fields, and the stored gate results had been seen. The limits were then checked
+against those results, and one form of the Lower rule was replaced because it was needlessly coarse on graded meshes: it
+charged a resultant row at the size of its largest facet and gave `move_bound` 5.0e-7 where the present form gives
+2.4e-7 on mesh 3 of `upper3d_fixed_phi00`. Items C and M relax a refusal (findings 13, 14 and 15) and could look like a
+rescue. Their justification is not the results but the proofs: 19.6.2 charges in full what the wider scales let through,
+and 19.6.3 bounds the effect of a dropped coefficient. It is recorded so that a reader can weigh it; it is
+not presented as pre-registered.
+
+**What stays open.**
+
+1. The premise of 19.6.3. No rule on doubles can decide it.
+2. The two mesh-5 Lowers above. Residuals in extended precision would remove most of `eta`; that is a change of rule and
+   is not made here.
+3. The stress cap of 19.6.2 for collapse loads whose stress needs a mean part above 1000 `S_ref`.
+4. The gate names withdrawn versions; it does not name the one admitted version. That needs the version to exist.
+5. A mesh that overlaps itself without a fold.
+
+**What changes downstream.** The checker needs a new version. It tests the ranges and the power, builds the enforced
+rows, writes `move_bound` and `rho_defect` in `checks` and `witness_omega_eq` in feasibility records, uses the clearance
+and repair target of 19.6.3 and the value and defect of 19.6.2, refuses by 15.8 and meets the summation rule. Producers
+change nothing: result documents and their hashes stay valid. A Lower that sits on yield now always needs a repair, so
+its interior field, zero where 17.3 step 5 allows it, is used more often. The fixture certificates, method reports and
+feasibility records were regenerated for the new keys and tolerances; no fixture problem or result changed. The
+demonstration of 18.3 was brought to these rules and run again.
+
+**Not changed.** Every gate line, gap limit, gate mesh, case value, problem and result document and `problem_sha256`;
+the value of every tolerance that existed before; the reason codes.
+
+**ADR 237 changes this amendment requires** (the ADR is not edited here): the certificate section's floor rule, the
+Lower's yield clearance and the Upper's defect; the note that no certificate of versions 0.1.0 and 0.2.0 counts for P0;
+`checker_withdrawn` and the order `unchecked` before `estimate` in the verdicts.
