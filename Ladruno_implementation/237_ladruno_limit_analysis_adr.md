@@ -31,7 +31,7 @@ updated: 2026-12-23
 > Fork ADR 236: PR #1117 head `f7f89a4c6`. apeGmsh ADR 0136: PR apeGmsh#3052 head `668b99a44`. apeGmsh
 > ADRs 0121 and 0134: `main` at `60d0517bc`. Only apeGmsh ADR text was read, not its source. The
 > P0 contract is `tests/limit_interface.md` on `wp/237a-limit-contract` at `03f59c1a4` (2026-11-19), the version the
-> orchestrator froze, with amendments 1 to 4 recorded after it. It is not on this branch and is
+> orchestrator froze, with amendments 1 to 6 recorded after it. It is not on this branch and is
 > cited as "the contract" with its section numbers.
 >
 > **Discipline.** Under ADR-87 an unmeasured claim is a claim. §19.3 lists what could not be verified.
@@ -488,13 +488,19 @@ double precision:
 1. the identity, geometry and straightness checks pass;
 2. every affine row holds with residual at most `omega (sum_j abs(a_ij) d_j + abs(g_i))`, with `omega <= tau_eq`, and every
    literal-zero row holds exactly (§11.3);
-3. every inequality holds on the final field: Lower `g <= 0` from principal stresses; Upper signed conditions at most the
-   rounding margin. No flow or jump condition is merely charged for;
-4. the value is the theorem's value for `x_c`, recomputed by the checker, with exact work and resultant integrals;
-5. the reported floor is `max(FLOOR_MIN_REL, kappa_eq omega) abs(value)`, a first-order estimate of how far moving `x_c` onto
-   the exact affine set could move the value. A rigorous version would multiply it by a norm-equivalence factor of at most
-   `sqrt(n_rows) max_i nnz_i`;
+3. every inequality holds on the final field: Lower stresses clear yield by a margin that covers the distance to an exactly
+   admissible field; Upper signed conditions are at most the rounding margin. No flow or jump condition is merely charged for;
+4. the value is the theorem's value for `x_c`, recomputed by the checker, with exact work and resultant integrals. An Upper's
+   dissipation never credits a dilation that the field lacks;
+5. the reported floor is `max(FLOOR_MIN_REL, rho_defect) abs(value)`. `rho_defect` is a **proved** bound on everything that the
+   final field leaves open in the theorem (contract §19.6.2, §19.6.3), not a first-order estimate. At most `TOL_FLOOR_MAX` is accepted;
 6. the `domain_claim` passes §12.
+
+**Two caps belong to the claim** (contract §7, §13, amendment 6). An Upper holds up to its floor against stresses whose mean part is at
+most 1000 times the reference stress that its certificate states. A Lower holds up to its floor against mechanisms whose fastest point
+moves at most 1000 times faster than the mean speed at which the reference load works. Beyond a cap the floor grows in proportion.
+A bracket needs neither assumption: it stretches each floor to the stress and speed of the other bound. The Lower's cap is ruling R15
+of the contract, *proposed* and waiting for the owner (§19.2).
 
 This is a double-precision certificate with a reported floor. It is not interval arithmetic and not a machine proof. It
 says nothing about whether the idealisation represents a real material.
@@ -530,7 +536,9 @@ says nothing about whether the idealisation represents a real material.
 4. **Recheck the final field from scratch:** literal zeros, `omega`, `kappa_eq`, every row, and every inequality with the
    rounding margin. Any failure leaves an estimate.
 5. **Value and floor.** Upper: `(Diss - W0) / W1` for ray forms, with `W1` meaningfully positive, or `Diss - W0` for `support`.
-6. **Pair check.** For a pair, test `Lower <= Upper`, with the floors reported.
+   A certified value may differ from the candidate's only by what the projection and the repair explain; otherwise it is an estimate.
+6. **Pair check.** For a pair, test `Lower <= Upper`, with the floors reported and stretched as §11.1 says. A pair whose order rests
+   only on a floor above `TOL_FLOOR_MAX` is `not_comparable`.
 
 ### 11.3 Residual and conditioning rules [proposed; contract §17.1, §17.2]
 
@@ -544,9 +552,13 @@ says nothing about whether the idealisation represents a real material.
 - **Threshold, without a conditioning factor.** `tau_eq = TOL_EQ_ROUNDING_FACTOR u`, with `u = 2^-53`. Evaluating a short row in
   double precision is accurate to a few dozen `u` of its natural size whatever the conditioning.
 - **Conditioning.** `kappa_eq` is the ratio of largest to smallest non-zero singular value of the scaled, row-normalised reduced
-  system, from a dense decomposition or a reported iterative estimate. Acceptance needs `kappa_eq <= TOL_KAPPA_CAP` and
-  `kappa_eq omega <= TOL_FLOOR_MAX`. Above the cap the result is an estimate (`equality_ill_conditioned`), and the cap is not raised.
-  Conditioning enters the floor, not the threshold.
+  system, proved from a dense decomposition or from inertia counts of a sparse factorisation. Acceptance needs `kappa_eq <= TOL_KAPPA_CAP`.
+  Above the cap the result is an estimate (`equality_ill_conditioned`), and the cap is not raised. Conditioning never enters the threshold.
+- **What the residual is worth** (contract amendment 6). For a Lower, `load_defect` bounds the power that unbalanced loads can gain, without
+  `kappa_eq`, and `move_bound = 2 kappa_eq max(norm(eta), omega)` bounds the distance to an exact field. Both must be at most
+  `TOL_FLOOR_MAX`. Because `kappa_eq` grows with the mesh, both have a second evaluation in double-double arithmetic, tried when the first
+  fails. For an Upper, `rho_defect` is computed from the final field alone and does not use `kappa_eq`.
+- **Ranges.** Reference magnitudes, lengths and element sizes outside stated ranges are refused, so that no square under- or overflows.
 - **Iterative conditioning estimate.** Where a dense decomposition does not fit, shift-invert Lanczos on `A_hat A_hat^T` finds the
   smallest non-zero eigenvalue. That matrix is singular when rows are dependent, so the shift must be **positive** and below the
   eigenvalue sought. The eigenvalues at rounding level are the dependent rows; they are skipped, and their count must equal
@@ -1045,6 +1057,17 @@ values the decision turns a gate that failed into one that the jump pair passes.
 formulation, and more computing on the closed gate mesh does not change 0.117. The values are evidence for the decision, not a P0 pass: P0
 still needs every gate row certified by one reviewed checker version. They are in the contract's §19.4.
 
+**Waiting for the owner: rulings R15 and R16 of the contract** (amendment 6, its §18.2 and §19.6). Both were written on 2026-12-24, **after**
+all stored results were known, and are marked *proposed* there.
+
+- **R15** gives the certified Lower claim its speed cap (§11.1). The earlier claim had none, but its proof used a premise that the rounded
+  coordinates of refined meshes do not meet.
+- **R16** tightens records and `support` queries after the review of checker 0.3.0. It moves no limit.
+
+*Disclosure.* Checker versions 0.1.0, 0.2.0 and 0.3.0 are withdrawn, because reviews found certificates that were false on constructed
+documents or at extreme scales. No false certificate was found for a stored gate result. Values that this ADR quotes as certified by
+237c were written by withdrawn versions and count as evidence for the decision they accompany, not for a gate.
+
 **MKL PARDISO allowed for the solve (2026-12-15), and this ADR accepted (2026-12-23), both by the owner.** The ruling and what follows from it
 are in §14.1.
 
@@ -1169,6 +1192,9 @@ This records the method of the table in §10.1. It is not a reference implementa
   disclosure (§14.1, §14.3, K1, O18, §19.2); OD6 and OD7 of contract amendment 4 with theirs (§18.2 item 4, §19.2); 237f waits for P0 exit
   and a provisional K1 table (§19.2); O7, O8 and O14 brought up to date; §19.3 no longer says that no certified jump record exists.
 - **2026-12-23, contract amendment 5.** Premise (a) of the strip lemma at `phi = 20` degrees is proved in the contract (§12.1, §19.3); [Shi53] added. Text only.
+- **2026-12-24, contract amendment 6.** The floor is a proved bound, the claims state their two caps, and the Lower clears yield by the distance to
+  an exact field (§11.1 to §11.3); R15 and R16 wait for the owner, and checker versions up to 0.3.0 are withdrawn (§19.2). No limit, gate line
+  or kill threshold moves.
 
 ## Implementation log
 
