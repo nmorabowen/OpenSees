@@ -32,11 +32,8 @@ Where a gate does not apply, and why (:func:`why_not_doubled`, :func:`symmetry_p
   body of its own under its own load. A footing that only touches the plane, such as the strip's at the two faces of its
   slab, would share nodes with its reflection, so those planes do not unfold.
 
-The coarse cases use the jump Upper, except the three uniform Drucker-Prager ones (:data:`NO_JUMPS`), which use the
-control Upper. Their Upper optimum is one linear velocity field without jumps, and the certificate measures a jump
-violation relative to the largest jump (interface 17.4 step 3). There that is rounding noise divided by rounding noise,
-so whether the jump Upper certifies changes with the solver, with ``k`` and with the mesh, and says nothing about the
-gate. The optimum is the same in both spaces. (Von Mises has no inequality on a jump, so it is not affected.)
+The coarse cases use the jump Upper, the three uniform Drucker-Prager ones included. Their optimum has no jumps, and before
+contract amendment 6 the checker could refuse the rounding noise that a solver leaves there, so they used the control Upper.
 
 The large cases. Of the strips, the Prandtl strips and the eight 3D cases, the CI job runs only doubling on the coarsest
 strip mesh. A certified 3D Lower alone takes minutes. This file is also a command that runs one gate on one case at its
@@ -77,7 +74,7 @@ import limit_lane
 import limit_open_solver as child
 import limit_reference as reference
 import test_limit_contract as contract
-from limit_lane import CONTROL, FIRST, JUMP, LOWER, SECOND, lane  # noqa: F401  (pytest fixture)
+from limit_lane import FIRST, JUMP, LOWER, SECOND, lane  # noqa: F401  (pytest fixture)
 
 pytest_plugins = ["limit_lane_guard"]
 TOLERANCE = contract.TOLERANCES["TOL_CASE_EXACT_GAP"]
@@ -335,7 +332,6 @@ def difference(first, second, factor=1.0):
 CASES = contract.parse_cases()
 SMALL = [name for name, case in CASES.items() if case["status"] == "active"
          and case["class"] in ("exact_on_mesh", "exact_lower_on_mesh", "sandwich")]
-NO_JUMPS = {"dp_uniaxial_tension", "dp_uniaxial_compression", "dp_hydrostatic_tension"}
 DOUBLED = ["vm_uniaxial_tension", "dp_uniaxial_tension", "dp_uniaxial_compression", "dp_hydrostatic_tension",
            "vm_plate_shear", "vm_plate_shear_offset_ref", "vm_body_force_shear_block"]
 UNFOLDED = {"vm_uniaxial_tension": "x0", "dp_uniaxial_tension": "x0", "dp_uniaxial_compression": "x0",
@@ -345,14 +341,14 @@ STRIP = "tresca_strip_vm_thin_slab"
 IN_JOB = {"rotation": SMALL, "doubling": [*DOUBLED, STRIP], "half": list(UNFOLDED)}    # what the CI job runs
 
 
-def formulation_of(name, bound):
+def formulation_of(bound):
     """The formulation that gives a case's Lower or Upper bound here."""
-    return LOWER if bound == "lower" else CONTROL if name in NO_JUMPS else JUMP
+    return LOWER if bound == "lower" else JUMP
 
 
 def small_case(name, bound):
     """A coarse case on its first mesh, with that formulation."""
-    return *contract.case_problem_cached(CASES[name], 0), formulation_of(name, bound)
+    return *contract.case_problem_cached(CASES[name], 0), formulation_of(bound)
 
 
 def test_the_difference_does_not_depend_on_the_sign():
@@ -591,7 +587,7 @@ def run_gate(name, gate, out, solver=FIRST, time_limit=1800.0, regularisations=R
               "bounds": []}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
         limits = limit_lane.Lane(files or scratch, time_limit, regularisations)
-        for formulation in (formulation_of(name, "lower"), formulation_of(name, "upper")):
+        for formulation in (formulation_of("lower"), formulation_of("upper")):
             first, one = side_record(limits, problem, arrays, formulation, solver)
             second, two = side_record(limits, *changed, formulation, solver)
             apart = difference(one, two, factor) if one and two else None

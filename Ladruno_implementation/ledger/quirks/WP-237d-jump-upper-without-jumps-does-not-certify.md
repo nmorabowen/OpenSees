@@ -18,9 +18,8 @@ date: 2026-12-23
   `rho_flow`, the flow rule in the elements. Read the two in the certificate's `checks`: noise has `rho_flow` within
   `TOL_FLOW_ACCEPT` and only `rho_jump_cone` outside. The lane's first exception did not look and also excused a field
   with a real volume violation of 9e-5.
-- **Do instead:** use the continuous control Upper there; it certifies the same optimum. The `limit-open-solver` lane
-  does that in the property gates. In the replay it lets such an item stay uncertified on one of the two solver paths, when
-  the certificate and the field show the noise (`tests/limit_lane_replay.py::excused`); the other path has to certify it. Don't tighten the solver, and don't read a certificate of such an
-  item as a sign of accuracy. A remedy in the contract (a floor of `D_scale_jump` tied to the velocity scale) or in the
-  producer (an exactly continuous field when the jumps are rounding) needs a contract amendment or a 237b change; neither is
-  made here.
+- **Fixed by contract amendment 6 (2026-12-24), checker 0.3.1.** `D_scale_jump` is at least the field's reference velocity, so rounding
+  is compared with the velocity, and the violation that is left is charged to the value (interface 17.4 step 3, 19.6.2). Noise of 1e-9
+  and 1e-7 of the peak velocity now certifies, up to 1.7e-5 above the exact value and never below it; from 1e-6 the field is refused.
+  The `limit-open-solver` lane has no exception for such items any more, and its property gates use the jump Upper on them.
+- **With checkers up to 0.2.0** the way out was the continuous control Upper, which certifies the same optimum. Don't tighten the solver.
