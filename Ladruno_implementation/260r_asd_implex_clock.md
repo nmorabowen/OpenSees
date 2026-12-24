@@ -24,25 +24,42 @@ concretes, plastic multiplier in the steel) from the last two committed values:
 
     x = x_n + f (x_n - x_{n-1}),    f = dtime_n / dtime_n_commit,    dtime_n = ops_Dt.
 
+If the last committed increment is not positive (the load factor fell), the default uses `f = 1` and ignores
+`-implexAlpha`.
+
 The point of IMPL-EX is that `f` is known before the step starts, so the stress law is fixed inside the step.
 That holds for `LoadControl` and for a transient analysis with one evaluation time per step. Under
 `DisplacementControl` and arc-length, `ops_Dt` is the increment of the load factor, which is an unknown: it
 changes at every iteration, and the law with it. No element tangent contains that term, so Newton keeps chasing it.
 
-`step` sets `f = 1`: every step repeats the last committed increment of `x`, whatever `ops_Dt` does.
+`step` sets `f = 1`: every step repeats the last committed increment of `x`, whatever `ops_Dt` does. The one
+exception is the update that follows a failed step, which uses 0, so that stresses and reactions read after
+`analyze` fails are those of the last converged state.
 
 ## When to use it
 
 | Analysis | Use |
 |---|---|
 | `DisplacementControl` or arc-length, uniform steps | `step` |
-| `LoadControl` or transient, constant step | either; `step` gives the default law while the load factor keeps rising |
-| `LoadControl` or transient, steps of changing size or cut-backs | no flag |
+| `DisplacementControl` or arc-length with cut-backs | `step`, but it is off for one step after each change of size, and not with `-implexControl` |
+| `LoadControl` or transient, one constant step size | either; they are the same law while the load factor rises |
+| `LoadControl` or transient, steps of changing size, cut-backs, or a new stage with another step size | no flag |
+| `ExplicitBathe`, which evaluates the materials twice per step | no flag |
 
 - `f = 1` is exact for uniform steps of the controlled quantity. After a cut to 1/10 the first small step
   extrapolates ten times too far, and the first restored step ten times too little. Each error lasts one step.
-- Where a `LoadControl` load factor turns around, the default uses `f = -1` for one step, which moves `x`
-  backwards. `step` keeps 1.
+- **A new stage is a change of step size.** The first step after gravity repeats the last gravity increment,
+  whatever its own size is. This matters when gravity goes in one large step. Measured on an `ASDConcrete1D` bar with
+  the d6a law and a small transient step after gravity: 3 to 11 % false compressive damage in that step at 0.30 to
+  0.40 fc, none up to 0.25 fc, and none with gravity in ten steps. Where gravity cracks the section, smaller steps
+  reduce the error and do not remove it. Under `DisplacementControl` the default has no better answer there: it
+  scales that increment by a load-factor increment of the new pattern.
+- **Do not combine `step` with `-implexControl` and automatic cut-backs.** The prediction keeps the size of the last
+  committed increment, so below that size a smaller step makes the checked error grow, not shrink. Measured on
+  `ASDConcrete1D` past the peak with `-implexControl 0.01 0.01`: a retry at 1/2 passes with the default and is refused
+  with `step`, and so is every halving down to 1/64. At 1/128 the time limit switches the check off.
+- Where a `LoadControl` load factor turns from rising to falling, the default uses `f = -1` for one step, which moves
+  `x` backwards. `step` keeps 1.
 - A model reaches two iterations per step only if **every** IMPL-EX material in it has a fixed ratio.
   `LadrunoConcrete3D`, `LadrunoRCConcrete` and `LadrunoRCFiniteStrain` still read `ops_Dt` live.
 - `-implexAlpha` multiplies `f`. `ASDSteel1D` has no alpha.
@@ -56,7 +73,7 @@ changes at every iteration, and the law with it. No element tangent contains tha
 first version of this package had it too. It was removed, for two reasons:
 
 - **It adds nothing here.** Its use would be `LoadControl` and transient runs with steps of changing size, and there
-  the default ratio of these materials is already right.
+  the default ratio of these materials is already right while the load factor rises.
 - **It took a wrong ratio in five situations**, because the shared clock latches the first trial after a commit,
   which is not always the first trial of the step. For example a `forceBeamColumn` step refused and retried at 1/10
   ran with 1 instead of 0.1. The measured cases and the fix are in #1488.

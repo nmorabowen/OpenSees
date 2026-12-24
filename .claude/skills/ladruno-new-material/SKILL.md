@@ -233,6 +233,9 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
 - [ ] Test an IMPL-EX clock on a path whose steps change size, or with a free DOF under `DisplacementControl`: on a
       uniform prescribed ramp every clock rule gives ratio 1 (WP-260r). Quirks: "A strain-driven point test of an
       IMPL-EX clock passes with any clock".
+- [ ] An IMPL-EX extrapolation ratio is 0 while `ladrunoFailedStepRevert()` is true: the update that ends a failed step
+      evaluates the committed strain again, and any other ratio moves the state that the user then reads (WP-260r,
+      #1490). Quirks: "Stresses and reactions read after `analyze` fails are not those of the last converged state".
 
 - [ ] A fork block appended to a base `sendSelf` under the same dbTag and commitTag must NOT have the length of any vector the base sends: FE_Datastore keys vectors by size, and a same-size block overwrites the base state. `static_assert` the size. Quirks: "FE_Datastore keys a sent Vector by its SIZE".
 

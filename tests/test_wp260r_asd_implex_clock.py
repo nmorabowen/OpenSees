@@ -37,13 +37,13 @@ TRUSS_MATS = decks.MATS[1:]
 CUT = decks.CUT
 I_CUT, I_BACK = 20, 25          # first step of the 1/10 cut, first restored step
 
-# From the build before WP-260r (ae0ecd659, win32), no flag. Bar in series with a spring: u2 and the load
-# factor at the last DisplacementControl step, u2 at the end of the cut and of the whole path. Wall: base shear
-# per step (kN).
+# From builds without WP-260r (ae0ecd659, and fc7702e4f for the DisplacementControl pair of the buckling bar;
+# win32), no flag. Bar in series with a spring: u2 and the load factor at the last DisplacementControl step, u2 at
+# the end of the cut and of the whole path. Wall: base shear per step (kN).
 PIN_SERIES = {
     "concrete1d": (0.0001490432521384163, 3.7134357337126405, 0.0007041266197805421, 0.0011141398777060798),
     "steel1d": (0.003857867181141603, 628.4265637716794, 0.01769578122159322, 0.027576003292393195),
-    "steel1d_buckling": (-0.005255612709267077, -548.8774581465844, -0.01841388692612251, -0.028599692227835347),
+    "steel1d_buckling": (-0.0038715423769730443, 625.6915246053911, -0.01841388692612251, -0.028599692227835347),
 }
 PIN_WALL = {
     "hysteretic": [228.086600, 458.552548, 677.185979, 819.964142, 911.344068, 899.139394, 925.137560, 986.126299,
@@ -75,8 +75,9 @@ def test_no_flag_wall_numbers(rebar):
     assert max(abs(a / b - 1.0) for a, b in zip(on["shear"], r["shear"])) > 2.5e-2
 
 
-def _child_digest(bindir, case, threads, clock=None):
-    """The digest of `case` in a fresh process on the engine in `bindir`, MKL on one thread, and its stderr."""
+def _child_digest(bindir, case, threads, clock=None, *, knows_flag=True):
+    """The digest of `case` in a fresh process on the engine in `bindir`, MKL on one thread, and its stderr.
+    `knows_flag`: whether `-implexClock step` must do something in that engine."""
     script = os.path.join(os.path.dirname(os.path.abspath(decks.__file__)), "asd_implex_decks.py")
     argv, env = pinned_child([script, bindir, case, str(threads)] + ([clock] if clock else []))
     env.pop("LADRUNO_EXPECT_OPENSEES", None)          # the script checks `bindir` itself
@@ -85,6 +86,7 @@ def _child_digest(bindir, case, threads, clock=None):
                        errors="replace", env=env, timeout=600)
     out = [ln.split()[1] for ln in p.stdout.splitlines() if ln.startswith("DIGEST ")]
     assert p.returncode == 0 and len(out) == 1, (case, p.stdout[-1500:], p.stderr[-3000:])
+    assert f"FLAG {int(knows_flag)}" in p.stdout.splitlines(), (bindir, "knows_flag", knows_flag, p.stdout[-1500:])
     return out[0], p.stderr
 
 
@@ -92,10 +94,19 @@ def _child_digest(bindir, case, threads, clock=None):
                     reason="LADRUNO_REF_BIN is not set to the dist/bin of an unmodified build")
 @pytest.mark.parametrize("case", decks.CASES)
 def test_no_flag_is_bit_identical_to_the_unmodified_build(case):
-    ref, _ = _child_digest(os.environ["LADRUNO_REF_BIN"], case, 1)
+    ref, _ = _child_digest(os.environ["LADRUNO_REF_BIN"], case, 1, knows_flag=False)
     here = os.path.dirname(os.path.abspath(ops.__file__))
     for threads in (1, 4) if case.startswith("wall") else (1,):
         assert _child_digest(here, case, threads)[0] == ref, (case, threads)
+
+
+@pytest.mark.parametrize("mat", decks.MATS)
+def test_no_flag_ratio_is_one_on_a_falling_load_factor(mat):
+    """The old rule forms its ratio only if the last committed increment is positive. The same strain path driven
+    by a falling load factor therefore extrapolates with 1 at every step, as `step` does."""
+    falling = decks.run_point(ops, mat, None, [-d for d in CUT], sign=-1.0)
+    for a, b in zip(falling, decks.run_point(ops, mat, "step", CUT)):
+        assert a == pytest.approx(b, rel=1e-9, abs=1e-9)
 
 
 @pytest.mark.parametrize("clock", [None, "step"])
@@ -132,6 +143,17 @@ def test_step_series_under_displacement_control(mat):
             return math.inf
     assert worst("step") <= 2
     assert worst(None) > 4, "the control lost the defect"
+
+
+@pytest.mark.parametrize("mat", decks.MATS)
+def test_a_failed_step_shows_the_committed_state(mat):
+    """After a refused step the Domain updates every element once more at the committed strain. The ratio must be 0
+    there: with 1 the stress, the tangent and the reactions read after analyze() fails are one extrapolation
+    ahead of the last converged state. Without the flag ops_Dt = 0 gives the 0."""
+    before, after = decks.after_a_failed_step(ops, mat, "step")
+    assert after == pytest.approx(decks.after_a_failed_step(ops, mat, None)[1], rel=1e-9, abs=1e-9)
+    if mat.startswith("concrete"):                        # ASDSteel1D reports its extrapolated stress at a commit
+        assert after[0] == pytest.approx(before[0], rel=1e-9)
 
 
 # ------------------------------------------------------------------------------------------------ cut-back

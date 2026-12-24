@@ -28,6 +28,7 @@
 //
 
 #include <LadrunoThreads.h>   // Ladruno WP-192
+#include <LadrunoMaterialStatus.h>   // Ladruno WP-260r: ladrunoFailedStepRevert
 #include <mutex>
 #include <vector>
 #include <ASDConcrete1DMaterial.h>
@@ -1639,8 +1640,8 @@ int ASDConcrete1DMaterial::compute(bool do_implex, bool do_tangent)
 
 	// time factor for explicit extrapolation
 	double time_factor = 1.0;
-	if (implex && do_implex && implex_clock_step)   // Ladruno WP-260r: -implexClock step, ratio 1
-		time_factor = implex_alpha;
+	if (implex && do_implex && implex_clock_step)   // Ladruno WP-260r: ratio 1; 0 in the update after a failed step, to show the committed state
+		time_factor = ladrunoFailedStepRevert() ? 0.0 : implex_alpha;
 	else if (implex && do_implex && (dtime_n_commit > 0.0))
 		time_factor = dtime_n / dtime_n_commit * implex_alpha;
 

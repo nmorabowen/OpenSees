@@ -2,7 +2,8 @@
 
 Shared by `tests/test_wp260r_asd_implex_clock.py` and by its child processes: run as a script,
 `python asd_implex_decks.py <dir with opensees.pyd> <case> <threads> [clock]` prints
-`DIGEST <sha256>` of one case, so the same no-flag deck can run on an unmodified build.
+`DIGEST <sha256>` of one case, so the same no-flag deck can run on an unmodified build, and `FLAG 1` if
+`-implexClock step` changes a result there (0 on an unmodified build).
 """
 import hashlib
 
@@ -131,12 +132,13 @@ CUBE = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1,
 MATS = ("concrete3d", "concrete1d", "steel1d", "steel1d_buckling")
 
 
-def point(ops, mat, clock=None, *, implex=True, extra=()):
+def point(ops, mat, clock=None, *, implex=True, extra=(), sign=1.0):
     """One element under an imposed displacement (sp in a Linear pattern). The load factor counts strain
-    increments of UNIT[mat], so under LoadControl ops_Dt is the step in that unit. After a commit these
-    materials report the implicit stress; `implexError` holds what the extrapolation missed."""
+    increments of `sign` * UNIT[mat], so under LoadControl ops_Dt is the step in that unit. After a commit the
+    two concretes report the implicit stress and ASDSteel1D the extrapolated one; `implexError` holds what the
+    extrapolation missed."""
     opts = (["-implex", *clock_args(clock)] if implex else []) + list(extra)
-    u = UNIT[mat]
+    u = sign * UNIT[mat]
     ops.wipe()
     if mat == "concrete3d":
         ops.model("basic", "-ndm", 3, "-ndf", 3)
@@ -200,10 +202,10 @@ def _roundtrip(ops, mat, db):
     _point_analysis(ops)
 
 
-def run_point(ops, mat, clock, sched, *, implex=True, extra=(), save_at=None, db=None):
+def run_point(ops, mat, clock, sched, *, implex=True, extra=(), sign=1.0, save_at=None, db=None):
     """Run the load-factor increments `sched` (saved and restored before step `save_at`). Returns the rows
     [stress, tangent, implexError] of every step."""
-    point(ops, mat, clock, implex=implex, extra=extra)
+    point(ops, mat, clock, implex=implex, extra=extra, sign=sign)
     rows = []
     for i, d in enumerate(sched):
         if i == save_at:
@@ -221,7 +223,7 @@ CUT = [1.0] * 20 + [0.1] * 5 + [1.0] * 10
 
 
 # DisplacementControl steps the no-flag law gets through before plain Newton loses the moving target
-DC_STEPS = {"concrete1d": 7, "steel1d": 7, "steel1d_buckling": 8}
+DC_STEPS = {"concrete1d": 7, "steel1d": 7, "steel1d_buckling": 7}
 
 
 def point_digest(ops, mat):
@@ -267,9 +269,10 @@ def _analysis(ops, tol):
 
 
 def dc_series(ops, mat, clock, nsteps=30):
-    """`series` pushed by DisplacementControl at the spring end: rows [u2, u3, lambda, stress, iterations]."""
+    """`series` pushed by DisplacementControl at the spring end: rows [u2, u3, lambda, stress, iterations]. The
+    reference load points along the push, so the load factor rises: on a falling one the no-flag ratio is 1."""
     series(ops, mat, clock)
-    ops.load(3, 1.0)
+    ops.load(3, 1.0 if UNIT[mat] > 0.0 else -1.0)
     _analysis(ops, 1.0e-10)
     ops.integrator("DisplacementControl", 3, 1, 2.0 * UNIT[mat])
     ops.analysis("Static")
@@ -282,14 +285,37 @@ def dc_series(ops, mat, clock, nsteps=30):
     return rows
 
 
-def sp_series(ops, mat, clock, sched, *, implex=True):
-    """`series` with the spring end driven by an imposed displacement under LoadControl. Rows [u2, stress,
-    implexError]."""
+def _sp_series(ops, mat, clock, implex=True):
     series(ops, mat, clock, implex=implex)
     ops.sp(3, 1, 2.0 * UNIT[mat])
     _analysis(ops, 1.0e-10)
     ops.integrator("LoadControl", 1.0)
     ops.analysis("Static")
+
+
+def after_a_failed_step(ops, mat, clock, nsteps=15):
+    """`nsteps` equal LoadControl steps, then one that is refused (one iteration at an unreachable tolerance), so
+    that the Domain reverts. Returns [stress, tangent, end force] read before and after the refused step."""
+    if mat == "concrete3d":
+        point(ops, mat, clock)                            # its lateral displacements are free
+    else:
+        _sp_series(ops, mat, clock)
+    assert ops.analyze(nsteps) == 0
+
+    def read():
+        return resp(ops, mat, "stress") + resp(ops, mat, "tangent") + list(ops.eleForce(1))
+    before = read()
+    ops.test("NormDispIncr", 1.0e-30, 1, 0)
+    assert ops.analyze(1) != 0
+    after = read()
+    ops.wipe()
+    return before, after
+
+
+def sp_series(ops, mat, clock, sched, *, implex=True):
+    """`series` with the spring end driven by an imposed displacement under LoadControl. Rows [u2, stress,
+    implexError]."""
+    _sp_series(ops, mat, clock, implex)
     rows = []
     for i, d in enumerate(sched):
         ops.integrator("LoadControl", d)
@@ -301,6 +327,15 @@ def sp_series(ops, mat, clock, sched, *, implex=True):
 
 
 CASES = MATS + ("wall", "wall_asdsteel")
+
+
+def flag_works(ops):
+    """Does `-implexClock step` change a result on this build? False on one that does not know the flag."""
+    try:
+        on = run_point(ops, "concrete1d", "step", CUT)
+    except Exception:
+        return False
+    return on != run_point(ops, "concrete1d", None, CUT)
 
 
 def case_digest(ops, case, threads=1, clock=None):
@@ -325,4 +360,5 @@ if __name__ == "__main__":
     assert os.path.normcase(os.path.dirname(os.path.abspath(_ops.__file__))) == os.path.normcase(
         os.path.abspath(bindir)), _ops.__file__
     print("DIGEST", case_digest(_ops, case, threads, clock), flush=True)
+    print("FLAG", int(flag_works(_ops)), flush=True)
     os._exit(0)
