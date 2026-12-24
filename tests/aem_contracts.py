@@ -53,11 +53,13 @@ ACCEPTED_MATRIX_MAT_PARAM_COLS = (12, 14)
 NUM_REBAR_MAT_PARAMS = 8
 # Contact properties per block: [E, G, mu, rebound_n]
 NUM_CONTACT_PROPS = 4
-# Interface FLAGS bits: bit 0 = shearLocking (1), bit 1 = cutRebarOnSep (2), bit 2 = gridShear (4)
+# Interface FLAGS bits: bit 0 = shearLocking (1), bit 1 = cutRebarOnSep (2),
+# bit 2 = gridShear (4), bit 3 = GF_II (8)
 IFACE_FLAG_SHEAR_LOCKING = np.uint32(1 << 0)
 IFACE_FLAG_CUT_REBAR_ON_SEP = np.uint32(1 << 1)
 IFACE_FLAG_GRID_SHEAR = np.uint32(1 << 2)
-ALLOWED_IFACE_FLAGS_MASK = np.uint32(0x7)
+IFACE_FLAG_GF_II = np.uint32(1 << 3)
+ALLOWED_IFACE_FLAGS_MASK = np.uint32(0xF)
 
 
 def _a(obj, name: str):
@@ -295,6 +297,9 @@ def _validate_c1_interfaces(I: h5py.Group, ndm: int, nb: int, ni: int, err) -> N
         specs["FACE_SEGMENTS"] = ("<f8", (ni, 4))
     if "ID" in I:
         specs["ID"] = ("<i4", (ni,))
+    has_gf_ii = "GF_II" in I
+    if has_gf_ii:
+        specs["GF_II"] = ("<f8", (ni,))
 
     for name in I:
         if isinstance(I[name], h5py.Dataset):
@@ -355,20 +360,37 @@ def _validate_c1_interfaces(I: h5py.Group, ndm: int, nb: int, ni: int, err) -> N
         if mp is not None and mp.ndim == 2 and mp.shape[1] >= 2 and mp.shape[0] > 0:
             if np.any(mp[:, 0] <= 0.0) or np.any(mp[:, 1] < 0.0):
                 err("C1-IFACE: INTERFACES/MAT_PARAMS must satisfy E (col 0) > 0 and G (col 1) >= 0")
-            if mk is not None and mp.shape[1] >= 5 and mk.shape[0] == mp.shape[0]:
+            if mk is not None and mp.shape[1] >= 12 and mk.shape[0] == mp.shape[0]:
                 conc = mk == 1
                 if np.any(conc):
                     e_c = mp[conc, 0]
+                    ft_c = mp[conc, 2]
                     fc_c = mp[conc, 3]
                     eps_c0_c = mp[conc, 4]
+                    eps_cu_c = mp[conc, 5]
+                    tau0_c = mp[conc, 6]
+                    mu_c = mp[conc, 7]
+                    res_c = mp[conc, 8]
+                    eps_sep_c = mp[conc, 9]
+                    min_stiff_c = mp[conc, 10]
+                    t_soft_c = mp[conc, 11]
                     if (
-                        np.any(fc_c <= 0.0)
+                        np.any(ft_c < 0.0)
+                        or np.any(fc_c <= 0.0)
                         or np.any(eps_c0_c <= 0.0)
+                        or np.any(eps_cu_c < eps_c0_c)
+                        or np.any(tau0_c < 0.0)
+                        or np.any(mu_c < 0.0)
+                        or np.any(res_c < 0.0)
+                        or np.any(eps_sep_c <= 0.0)
+                        or np.any(min_stiff_c < 0.0)
+                        or np.any(t_soft_c < 0.0)
                         or np.any(e_c * eps_c0_c < fc_c * (1.0 - 1.0e-9))
                     ):
                         err(
                             "C1-IFACE: INTERFACES/MAT_PARAMS concrete interfaces must satisfy "
-                            "fc (col 3) > 0, eps_c0 (col 4) > 0, and E * eps_c0 >= fc"
+                            "ft >= 0, fc > 0, eps_c0 > 0, eps_cu >= eps_c0, tau0 >= 0, mu >= 0, "
+                            "res_shear >= 0, eps_sep > 0, min_stiff >= 0, t_soft_eps >= 0, and E * eps_c0 >= fc"
                         )
             if mp.shape[1] == 14 and (np.any(mp[:, 12] < 0.0) or np.any(mp[:, 13] < 0.0)):
                 err("C1-IFACE: INTERFACES/MAT_PARAMS must satisfy Gf (col 12) >= 0 and w_sep (col 13) >= 0")
@@ -376,10 +398,30 @@ def _validate_c1_interfaces(I: h5py.Group, ndm: int, nb: int, ni: int, err) -> N
         fl = arrays.get("FLAGS")
         if fl is not None and fl.size > 0:
             if np.any((fl & ~ALLOWED_IFACE_FLAGS_MASK) != 0):
-                err("C1-IFACE: INTERFACES/FLAGS has bits outside 0..2 set")
+                err("C1-IFACE: INTERFACES/FLAGS has bits outside 0..3 set")
             both_mask = IFACE_FLAG_SHEAR_LOCKING | IFACE_FLAG_GRID_SHEAR
             if np.any((fl & both_mask) == both_mask):
                 err("C1-IFACE: INTERFACES/FLAGS cannot set both shearLocking (bit 0) and gridShear (bit 2)")
+
+            gf_ii_flagged = (fl & IFACE_FLAG_GF_II) != 0
+            any_gf_ii_flag = bool(np.any(gf_ii_flagged))
+            if any_gf_ii_flag and not has_gf_ii:
+                err("C1-IFACE: INTERFACES/FLAGS sets GF_II (bit 3) without INTERFACES/GF_II dataset")
+            if has_gf_ii and not any_gf_ii_flag:
+                err("C1-IFACE: INTERFACES/GF_II present but no interface sets GF_II flag (bit 3)")
+            if any_gf_ii_flag:
+                if mk is not None and mk.shape[0] == fl.shape[0] and np.any(mk[gf_ii_flagged] != 1):
+                    err("C1-IFACE: INTERFACES/FLAGS bit 3 (GF_II) requires concrete interface (MAT_KIND == 1)")
+                if mp is not None and mp.ndim == 2 and mp.shape[0] == fl.shape[0]:
+                    if mp.shape[1] < 14 or np.any(mp[gf_ii_flagged, 12] <= 0.0):
+                        err("C1-IFACE: INTERFACES/FLAGS bit 3 (GF_II) requires Gf (col 12) > 0")
+                gf2 = arrays.get("GF_II")
+                if gf2 is not None and gf2.ndim == 1 and gf2.shape[0] == fl.shape[0]:
+                    flagged_vals = gf2[gf_ii_flagged]
+                    if not np.all(np.isfinite(flagged_vals)) or np.any(flagged_vals <= 0.0):
+                        err("C1-IFACE: INTERFACES/GF_II flagged values must be finite and > 0")
+    elif has_gf_ii:
+        err("C1-IFACE: INTERFACES/GF_II present but no interface sets GF_II flag (bit 3)")
 
     if "REBARS" in I:
         _validate_c1_rebars(I["REBARS"], ndm, ni, err)
@@ -509,7 +551,8 @@ def write_valid_aem_model(
     model_id: str | None = None,
     block_ids: list[int] | None = None,
     unit_system: str | None = "N_m_s",
-    gf: float = 150.0,
+    gf: float = 500.0,
+    gf_ii: float | None = None,
     w_sep: float = 0.0,
 ) -> None:
     """Write a canonical, conformant Contract 1 ``<stem>.aem.h5`` file (reconciled int32 IDs)."""
@@ -560,6 +603,8 @@ def write_valid_aem_model(
         )
         mat_params = np.tile(mat_row, (ni, 1))
         flags = np.full(ni, 2, dtype="<u4")  # bit 1 = cutRebarOnSep
+        if gf_ii is not None:
+            flags |= IFACE_FLAG_GF_II
     else:
         block_pairs = np.zeros((0, 2), dtype="<i4")
         face_segments = np.zeros((0, 4), dtype="<f8")
@@ -615,6 +660,8 @@ def write_valid_aem_model(
         _create_ds(I, "MAT_KIND", mat_kind, compress=compress)
         _create_ds(I, "MAT_PARAMS", mat_params, compress=compress)
         _create_ds(I, "FLAGS", flags, compress=compress)
+        if gf_ii is not None and ni > 0:
+            _create_ds(I, "GF_II", np.full(ni, float(gf_ii), dtype="<f8"), compress=compress)
 
         if include_rebars and ni > 0:
             R = I.create_group("REBARS")

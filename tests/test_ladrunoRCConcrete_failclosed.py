@@ -72,11 +72,18 @@ ACCEPTED = {
     "-crackCheck": ["sum", 150.0, 100.0],
     "-lateralNoRoot": ["modelC"],                 # Ladruno WP-247 (LadrunoRCConcrete only)
     "-dualTangent": [],                           # Ladruno WP-263: tangentMode 3 (both materials)
+    # Ladruno WP-322 (LadrunoRCConcrete only). legacy here: vc refuses the interlock options of the all-together
+    # line (test_ladrunoRCConcrete_wp322_crack_shear.py has vc).
+    "-crackShearLaw": ["legacy"],
 }
 
 # Declared in the shared table, accepted by LadrunoRCConcrete only: LadrunoRCFiniteStrain has no
 # BeamFiber view and refuses them by name (test_rcf_refuses_rc_only_options).
-RC_ONLY = {"-ties", "-tieHardening", "-crackCheck", "-lateralNoRoot"}
+RC_ONLY = {"-ties", "-tieHardening", "-crackCheck", "-lateralNoRoot", "-crackShearLaw"}
+
+# WP-316: LadrunoRCConcrete refuses the interlock family without a crack spacing, so an option that
+# turns the interlock on is parsed here with one (test_ladrunoRCConcrete_wp316_guards.py has the refusal).
+NEEDS_SPACING = {"-interlock", "-cyclic", "-xcrack", "-shearRetention"}
 
 REFUSED = {
     "misspelled": ["-tensStif", "vc"],    # one letter short of -tensStiff
@@ -124,7 +131,8 @@ def test_every_declared_option_still_parses(mat, opt):
     if mat == "LadrunoRCFiniteStrain" and opt in RC_ONLY:
         pytest.skip("RC-only option, refused by RCF (test_rcf_refuses_rc_only_options)")
     _fresh()
-    ops.nDMaterial(*_cmd(mat, 11, [opt, *ACCEPTED[opt]]))   # raises if refused
+    extra = ["-crackSpacing", 100.0] if opt in NEEDS_SPACING else []
+    ops.nDMaterial(*_cmd(mat, 11, [opt, *ACCEPTED[opt], *extra]))   # raises if refused
 
 
 @pytest.mark.parametrize("mat", FAMILY)
@@ -142,7 +150,8 @@ def test_rcf_refuses_rc_only_options(opt, capfd):
     with pytest.raises(Exception):
         ops.nDMaterial(*_cmd("LadrunoRCFiniteStrain", 13, [opt, *ACCEPTED[opt]]))
     err = capfd.readouterr().err
-    assert opt in err and "BeamFiber" in err, err
+    assert opt in err and "LadrunoRCConcrete" in err, err
+    assert "BeamFiber" in err or opt == "-crackShearLaw", err          # the others belong to that view
 
 
 @pytest.mark.parametrize("mat", FAMILY)
