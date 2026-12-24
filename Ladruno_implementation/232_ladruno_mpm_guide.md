@@ -232,12 +232,19 @@ acceleration take FLIP increments (`mpm flip`, default 1); quasi-static leaves v
   stresses 3.7 % apart; `full` on those 12 steps gives the stresses of `reduced`. The setting can change
   at any time, takes effect at the next step, and `mpm reset` keeps it. It serves the assembled and the
   matrix-free solver, and has no effect under `mpm kinematics small` or in mode F.
+  - **`mpm kinematics small` does not keep the original geometry.** It leaves the rotation and the volume
+    change out of the stress update, but the particles still move and each step starts from where they
+    are. A collapse load of the unmoved shape needs displacements that stay small: a much larger `E`,
+    where the collapse load does not depend on it. In WP-318's slope the moving geometry alone raises
+    that load by 2.9 %.
   - `full` is unsymmetric for every material. `mpm analyze` therefore refuses a symmetric-storage system
     with it: `BandSPD`, `ProfileSPD` (also what a deck that names no system gets), `SProfileSPD`,
     `SparseSPD`, the distributed SPD systems, and PARDISO with a symmetric matrix type. Use UmfPack,
     SparseGEN, FullGeneral or `system Pardiso` (matType 0), or `mpm tangent reduced`.
   - `betaK` damping always uses the `reduced` matrix, because the damping force is part of the residual.
-    `reactions -rayleigh` reports that force, also for a two-phase body (nothing at the pressures).
+    `reactions -rayleigh` and `eleResponse <ele> dampingForces` report that force, also for a two-phase
+    body (nothing at the pressures). `inertialForces` is `dynamicForces` minus `forces` minus
+    `dampingForces`: at a pressure it holds the storage and coupling rates, not an inertia.
 - **Empty support.** `mpm emptyNodes renormalize` (the default, ADR §5.3 amendment 232f): a
   support node is active when `2^k Σ_p S_ap > c_m` (WP-318), S the shape-function weights and 2^k the
   B-spline face-layer factor; the others are dropped and the kept shape functions are renormalised
@@ -426,8 +433,9 @@ matrix type. The restart pack carries the setting since version 3; a version-2
 database (232i) restores with anti-locking off. **`mpm tangent`** is in the pack since version 10
 (WP-318). An older database restores mode A with `mpm tangent reduced`, the matrix it ran with, and
 says so with a WARNING; when its particle masses differ the WARNING adds that the active grid nodes
-may differ, because the cut-off now compares weights. Under `mpm kinematics small`, where the setting has
-no effect, only that second part is said. Mode F restores the default, with no message.
+may differ, because the cut-off now compares weights. A database saved under `mpm kinematics small`
+never used the setting: it restores the default, `full`, and only that second part is said. Mode F
+restores the default, with no message.
 
 | Command | What it does |
 |---|---|
@@ -572,7 +580,8 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
     initial field; setting p by command re-arms A′.
   - `mpm info twoPhase <body>` returns [route, constants, α_st, pressureCutoff, max |π_⊥|].
   - `mpm info gridPressure` returns [id, p, p̂] for route S's last step.
-  - `mpm kinematics small | hypo` (default `hypo`); `mpm pressureBlend <α_p>` (default 1).
+  - `mpm kinematics small | hypo` (default `hypo`; the particles move under both, see "Tangent" under
+    mode A); `mpm pressureBlend <α_p>` (default 1).
   - Output: the `PORE_PRESSURE` particle field (additive). Restart: mode A pack 5. Mode F keeps
     refusing a database save with particles.
 - **Serial.** No new threaded code. Mode A prints the existing serial warning, and the route-S
@@ -625,7 +634,9 @@ thread the step runs the serial code unchanged.
   message (A7, kinematic or material refusal), the materials touched are reverted, and a commit
   refusal still aborts the run (W17).
 - **Not threaded.** Route S (two-phase `advanceUP`) and mode A are unchanged by WP-253; mode A's
-  own threading is the solver's and WP-192's. A threaded request that runs serial (route S, or an MPI
+  own threading is the solver's and WP-192's. The nodal reactions of the mode-A particle elements are
+  summed on one thread at every thread count (WP-318), so a reaction recorder on a large mode-A model
+  does not use the threaded loop. A threaded request that runs serial (route S, or an MPI
   binary without `-hybrid`) is announced once.
 - **Test hooks.** `mpm debug failTrial <id ..> | off` and `mpm debug failCommit <id ..> | off`
   fail those particles' material trial, or make their commit declare a refusal, at every step on
