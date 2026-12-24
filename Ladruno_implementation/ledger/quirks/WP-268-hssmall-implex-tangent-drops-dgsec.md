@@ -56,8 +56,12 @@ status: "fixed-by WP-268; the condensation slope changed by WP-323"
   iterations: two of the twelve pinned paths stopped at step 15.
 - `d22Slope_` is now the exact slope (C_e(G_sec) only where the exact one is not positive). The exact slope alone can
   cycle too, as in WP-263. So once both signs of sigma_33 are seen, a step that leaves the bracket or does not halve
-  the residual goes to its middle (at most 60 iterations). HSsmall with `-implex` only; plain HS and the implicit
-  views keep the plain Newton.
+  the residual goes to its middle (at most 60 iterations). The implicit HSsmall views use the same bracket, but only
+  after 25 plain Newton iterations, so a step that converged before keeps its bits. Plain HS keeps the plain Newton.
+- At failure sigma_33 can have a local minimum above zero in front of its root. There the slope is negative and Newton
+  walks away, so only one sign is ever seen. While that is so, a negative slope is taken with its absolute value.
+- Of 9,000 random implicit paths that drift to extension 961 were lost with plain Newton (870 before WP-323), now 1; of
+  9,000 that drift to compression 35, now none (`test_plane_stress_implicit_near_failure`).
 - Of 18,000 random membrane paths of 60 steps outside the engine, 6 are still lost; with the old slope about 55 %.
   In the engine none of 12 random paths stops (`test_plane_stress_with_implex`; before WP-323 6 of 12, because
   `G_sec` jumped and there was no root).
