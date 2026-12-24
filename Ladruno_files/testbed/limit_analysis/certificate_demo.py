@@ -25,8 +25,10 @@ defect of 19.6.2, computed by the contract's own helper; the flow and jump scale
 are rounding only are dropped from the enforced rows; gradients come from edge vectors, the route whose rounding 19.6
 bounds. After the check of its proofs: the certificate states its reference stress; skipped combinations of Lower rows
 are shown to be identities; the Lower's rho_defect uses the scale that lambda was moved in; roller facets pay for their
-tilt. Only the first evaluation of the move bound is made here; these small meshes never need the second. Rerun on
-2026-12-23.
+tilt. After the second check: the Lower carries the load defect and the identity ratio, the coefficient condition has its
+factor 4 and counts dropped coefficients and the load column, and the Upper states its speed ratio. Only the first
+evaluation of the move bound and of the load defect is made here; these small meshes never need the second. Rerun on
+2026-12-24.
 """
 import copy
 import json
@@ -147,22 +149,21 @@ def backward_error(A, g, x, scale):
     return float(ratio.max(initial=0.0))
 
 
-def skipped_rows(hat, rhs, left, error):
-    """Interface 19.6.3 and 15.9: what the skipped combinations of Lower rows leave of the stress columns, of the load
-    column and of the right side. `left` holds the kept singular vectors, so v - left left^T v is the skipped part."""
-    def rest(v):
-        return v - left @ (left.T @ v)
-
+def skipped_rows(hat, rhs, null, error, table_error):
+    """Interface 19.6.3 and 15.9: what the skipped combinations of Lower rows, the columns of `null`, leave of the stress
+    columns, of the load column and of the right side."""
     def share(v):
         size = float(np.linalg.norm(v))
-        return float(np.linalg.norm(rest(v))) / size if size > 0.0 else 0.0
-    return {"stress": float(np.linalg.norm(rest(hat[:, 1:]))), "coefficient_error": error,
+        return float(np.linalg.norm(null.T @ v)) / size if size > 0.0 else 0.0
+    return {"stress": float(np.linalg.norm(null.T @ hat[:, 1:])), "coefficient_error": error,
+            "identity_ratio": T.identity_ratio(null, hat[:, 1:], table_error),
             "reference_load": share(hat[:, 0]), "dead_load": share(rhs)}
 
 
-def project(A, g, x, scale, sizes=None, sweeps=4):
-    """Literal zeros, then the minimum-norm correction in scaled unknowns with iterative refinement. `sizes` are the
-    coefficient sizes of the Lower rows, for the consistency of the skipped ones."""
+def project(A, g, x, scale, errors=None, sweeps=4):
+    """Literal zeros, then the minimum-norm correction in scaled unknowns with iterative refinement. `errors` are the two
+    coefficient tables of the Lower rows, tau_eq times the sizes and the smaller one of the identity ratio, for the
+    coefficient condition and the consistency of the skipped rows."""
     A = A.tocsr()
     zero = literal_zero_columns(A, g)
     out = x.copy()
@@ -174,19 +175,24 @@ def project(A, g, x, scale, sizes=None, sweeps=4):
     column = reduced @ sp.diags(scale[free])
     row_scale = np.abs(column).max(axis=1).toarray().ravel()
     hat = (sp.diags(1.0 / row_scale) @ column).toarray()
-    left, sing, right = np.linalg.svd(hat, full_matrices=False)
+    left, sing, right = np.linalg.svd(hat, full_matrices=errors is not None and hat.shape[0] > hat.shape[1])
     rank = int(np.sum(sing > TOL["TOL_RANK"] * sing[0]))
     kappa = float(sing[0] / sing[rank - 1])
+    null = left[:, rank:]
     left, sing_kept, right = left[:, :rank], sing[:rank], right[:rank]
-    consistency = None
-    if sizes is not None and rank < hat.shape[0]:
-        error = sp.diags(1.0 / row_scale) @ sizes.tocsr()[keep][:, free] @ sp.diags(scale[free])
-        consistency = skipped_rows(hat, rhs / row_scale, left, T.tau_eq() * float(sp.linalg.norm(error)))
+    consistency, condition = None, None
+    if errors is not None:
+        wide, table = (sp.diags(1.0 / row_scale) @ item.tocsr()[keep][:, free] @ sp.diags(scale[free]) for item in errors)
+        error = float(sp.linalg.norm(wide))
+        condition = 4.0 * kappa * (error + float(np.linalg.norm(null.T @ hat[:, 0])))
+        if rank < hat.shape[0]:
+            consistency = skipped_rows(hat, rhs / row_scale, null, error, table.toarray()[:, 1:])
     for _ in range(sweeps):
         residual = (reduced @ out[free] - rhs) / row_scale
         out[free] -= scale[free] * (right.T @ ((left.T @ residual) / sing_kept))
     return out, {"kappa": kappa, "rank": rank, "rows": hat.shape[0], "cols": hat.shape[1],
-                 "literal_zero": int(zero.sum()), "zero_mask": zero, "consistency": consistency}
+                 "literal_zero": int(zero.sum()), "zero_mask": zero, "consistency": consistency,
+                 "coefficient_condition": condition}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -312,16 +318,44 @@ def yield_values(m, sigma):
     return np.sqrt(j2) + np.repeat(m.alpha, 4) * w.sum(axis=1) - np.repeat(m.k, 4)
 
 
+def coefficient_tables(m, A, kept, sizes):
+    """The two error tables of interface 19.6.3 with the dropped coefficients, and the weights of the load defect. The
+    contract's own row builder supplies the constants; its rows come in another order, so they are matched by content."""
+    def key(cols, values):
+        order = np.argsort(cols, kind="stable")
+        return tuple(np.asarray(cols)[order].tolist()), tuple(np.round(np.asarray(values)[order], 9).tolist())
+    book = {}
+    for row in T.lower_rows(m.problem, m.arrays):
+        book.setdefault(key(row["cols"], row["size"]), []).append(row)
+    dropped, sizes = abs(A - kept).tocsr(), sizes.tocsr()
+    i, j, v, power = [], [], [], np.zeros(A.shape[0])
+    for line in range(A.shape[0]):
+        span = slice(sizes.indptr[line], sizes.indptr[line + 1])
+        row = book[key(sizes.indices[span], sizes.data[span])].pop()
+        power[line] = row["power"]
+        i += [line] * len(row["cols"])
+        j += row["cols"].tolist()
+        v += (T.UNIT_ROUNDOFF * row["coordinate"]).tolist()
+    table = sp.csr_matrix((v, (i, j)), shape=A.shape)
+    return (T.tau_eq() * sizes + dropped, table + dropped), power
+
+
+def load_defect(m, A, sizes, g, x, power):
+    """load_defect of interface 19.6.3 by the first evaluation, over every row."""
+    system = {"original": A, "power": power}
+    load = np.abs(np.asarray(A[:, 0].todense()).ravel() * x[0])
+    opening = np.abs(A @ x - g) + T.tau_eq() * (sizes @ np.abs(x) + load + np.abs(g))
+    return T.load_defect(m.problem, m.arrays, system, x, opening)
+
+
 def move_bound(A, kept, sizes, g, x, scale, zero, kappa, omega):
-    """eps and the coefficient condition of interface 19.6.3 for a ray query."""
+    """eps of interface 19.6.3 for a ray query."""
     residual = np.maximum(np.abs(A @ x - g), np.abs(kept @ x - g))
     load = np.abs(np.asarray(A[:, 0].todense()).ravel() * x[0])
     top = np.asarray(abs(kept[:, ~zero] @ sp.diags(scale[~zero])).max(axis=1).todense()).ravel()
     live = top > 0.0
     allowance = sizes @ np.abs(x) + load + np.abs(g)
-    eps = T.lower_move_bound(residual[live], allowance[live], top[live], kappa, omega)
-    size = np.asarray(sizes.multiply(sizes).sum(axis=1)).ravel()[live]
-    return eps, 2.0 * kappa * T.tau_eq() * float(np.sqrt(np.sum(size * (scale[1] / top[live]) ** 2)))
+    return T.lower_move_bound(residual[live], allowance[live], top[live], kappa, omega)
 
 
 def certify_lower(m, A, g, x_c, resultant, sizes):
@@ -333,7 +367,8 @@ def certify_lower(m, A, g, x_c, resultant, sizes):
     scale[0] = abs(value)
     if not (T.within_range(value) and T.within_range(s_ref)):
         return None, "no_candidate", {}
-    x_p, info = project(kept, g, x_c, scale, sizes)
+    errors, power = coefficient_tables(m, A, kept, sizes)
+    x_p, info = project(kept, g, x_c, scale, errors)
     if not T.combinations_are_identities(info["consistency"]):
         raise ArithmeticError(f"refusal, stage dependent_rows: {info['consistency']}")
     move = float(np.max(np.abs(x_p - x_c) / scale))
@@ -343,7 +378,7 @@ def certify_lower(m, A, g, x_c, resultant, sizes):
     rho_before = float(g_y.max() / s_ref)
     if rho_before > TOL["TOL_CONE_ACCEPT"]:
         return None, "cone_violation_too_large", {"rho_before": rho_before}
-    eps, _ = move_bound(A, kept, sizes, g, x_p, scale, info["zero_mask"], info["kappa"], backward_error(A, g, x_p, scale))
+    eps = move_bound(A, kept, sizes, g, x_p, scale, info["zero_mask"], info["kappa"], backward_error(A, g, x_p, scale))
     target = 2.0 * (TOL["TOL_CONE_MARGIN"] + 2.0 * eps) * s_ref
     mu = 0.0
     x_f = x_p.copy()
@@ -362,12 +397,14 @@ def certify_lower(m, A, g, x_c, resultant, sizes):
     omega = backward_error(A, g, x_f, scale)
     kappa = info["kappa"]
     tau = T.tau_eq()
-    eps, coefficient = move_bound(A, kept, sizes, g, x_f, scale, info["zero_mask"], kappa, omega)
+    eps, coefficient = move_bound(A, kept, sizes, g, x_f, scale, info["zero_mask"], kappa, omega), info["coefficient_condition"]
+    load = load_defect(m, A, sizes, g, x_f, power)
     rho_cone = float(g_final.max() / s_ref)
     metrics = {
         "omega_eq": omega, "tau_eq": tau, "kappa_eq": kappa, "projection_move": move,
         "rho_cone": rho_cone, "repair_mu": mu, "rho_before_repair": rho_before,
-        "move_bound": eps, "rho_defect": eps * max(1.0, abs(value / x_f[0])), "coefficient_condition": coefficient,
+        "move_bound": eps, "load_defect": load, "rho_defect": max(eps * max(1.0, abs(value / x_f[0])), load),
+        "coefficient_condition": coefficient,
         "reference_stress": T.reference_stress(m.problem, m.arrays, float(x_f[0]), x_f[1:]), "consistency": info["consistency"],
         "rank": info["rank"], "rows": info["rows"], "cols": info["cols"], "literal_zero": info["literal_zero"],
     }
@@ -375,7 +412,7 @@ def certify_lower(m, A, g, x_c, resultant, sizes):
         return None, "literal_zero_violated", metrics
     if omega > tau:
         return None, "equality_residual_above_floor", metrics
-    if kappa > TOL["TOL_KAPPA_CAP"] or eps > TOL["TOL_FLOOR_MAX"] or coefficient > 1.0:
+    if kappa > TOL["TOL_KAPPA_CAP"] or max(eps, load) > TOL["TOL_FLOOR_MAX"] or coefficient > 1.0:
         return None, "equality_ill_conditioned", metrics
     if rho_cone > -(TOL["TOL_CONE_MARGIN"] + 2.0 * eps):
         return None, "cone_violation_too_large", metrics
@@ -721,7 +758,9 @@ class Jump:
         value, defect, terms = T.upper_defect(self.m.problem, self.m.arrays, x_f[:30 * self.m.n_e].reshape(-1, 10, 3),
                                               x_f[30 * self.m.n_e:].reshape(-1, 6))
         metrics = {
-            "move_bound": None, "rho_defect": defect, "defect_terms": terms,
+            "move_bound": None, "load_defect": None, "rho_defect": defect, "defect_terms": terms,
+            "speed_ratio": T.speed_ratio(self.m.problem, self.m.arrays, x_f[:30 * self.m.n_e].reshape(-1, 10, 3),
+                                         x_f[30 * self.m.n_e:].reshape(-1, 6)),
             "reference_stress": T.reference_stress(self.m.problem, self.m.arrays, value),
             "omega_eq": omega, "tau_eq": tau, "kappa_eq": kappa, "projection_move": move,
             "rho_flow": ratio(*kinds[0]), "rho_jump_cone": ratio(*kinds[1]), "repair_mu": mu,
@@ -838,7 +877,7 @@ def main():
     record = {
         "title": "PROCEDURE DEMONSTRATION, NOT A CERTIFIED BOUND: interface 17.3 and 17.4 on solver fields. "
                  "Producer and checker share one author, so every value stays an estimate for the program.",
-        "date": "2026-12-23", "driver": "Ladruno_files/testbed/limit_analysis/certificate_demo.py",
+        "date": "2026-12-24", "driver": "Ladruno_files/testbed/limit_analysis/certificate_demo.py",
         "solver": {"name": "clarabel", "version": clarabel.__version__, "settings": "defaults"},
         "numpy": np.__version__, "scipy": scipy.__version__, "runs": [],
     }

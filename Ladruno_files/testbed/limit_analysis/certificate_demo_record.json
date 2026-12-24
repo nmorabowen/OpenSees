@@ -1,5 +1,5 @@
 {
- "date": "2026-12-23",
+ "date": "2026-12-24",
  "driver": "Ladruno_files/testbed/limit_analysis/certificate_demo.py",
  "numpy": "2.5.5",
  "runs": [
@@ -15,6 +15,7 @@
      },
      "checks": {
       "kappa_eq": 52.52827240356698,
+      "load_defect": 2.462077892601811e-08,
       "move_bound": 4.873966189190994e-10,
       "omega_eq": 9.862558279665443e-17,
       "projection_move": 3.880926838993482e-14,
@@ -23,12 +24,13 @@
       "rho_apex": null,
       "rho_bc": null,
       "rho_cone": -1.9514578161757575e-09,
-      "rho_defect": 4.873966240717138e-10,
+      "rho_defect": 2.462077892601811e-08,
       "rho_div": null,
       "rho_flow": null,
       "rho_jump": null,
       "rho_jump_cone": null,
       "rho_resultant": null,
+      "speed_ratio": null,
       "straightness_max": 0.0,
       "tau_eq": 7.105427357601002e-15,
       "work_reference": null
@@ -38,7 +40,7 @@
       "von_mises"
      ],
      "domain_claim": "box_stated",
-     "floor": 2.2831847385643565e-09,
+     "floor": 1.1533478879242376e-07,
      "flow_rule": "associated",
      "format": "ladruno-limit-certificate",
      "format_version": 0,
@@ -81,6 +83,7 @@
       "TOL_RANGE_MIN": 1e-30,
       "TOL_RANK": 1e-10,
       "TOL_REPAIR_MAX": 0.001,
+      "TOL_SPEED_CAP": 1000.0,
       "TOL_STRESS_CAP": 1000.0,
       "TOL_VALUE_MATCH": 1e-06,
       "TOL_WORK_MIN": 1e-12
@@ -89,13 +92,14 @@
      "value_certified": 4.684449226362341
     },
     "diagnostics": {
-     "coefficient_condition": 4.93294444788913e-10,
+     "coefficient_condition": 8.406477881579367e-10,
      "cols": 3445,
      "consistency": {
       "coefficient_error": 4.000179701207138e-12,
       "dead_load": 0.0,
-      "reference_load": 4.354257475892116e-15,
-      "stress": 3.283159658985999e-13
+      "identity_ratio": 0.26087738526944265,
+      "reference_load": 7.504155277295495e-16,
+      "stress": 3.5128948940414885e-14
      },
      "literal_zero": 1164,
      "rank": 2732,
@@ -141,6 +145,7 @@
      },
      "checks": {
       "kappa_eq": 141.83873456329667,
+      "load_defect": null,
       "move_bound": null,
       "omega_eq": 6.733102905822197e-17,
       "projection_move": 1.0436096421280752e-14,
@@ -155,6 +160,7 @@
       "rho_jump": null,
       "rho_jump_cone": 0.0,
       "rho_resultant": null,
+      "speed_ratio": 2.0000000019539326,
       "straightness_max": 0.0,
       "tau_eq": 7.105427357601002e-15,
       "work_reference": 1.0
@@ -207,6 +213,7 @@
       "TOL_RANGE_MIN": 1e-30,
       "TOL_RANK": 1e-10,
       "TOL_REPAIR_MAX": 0.001,
+      "TOL_SPEED_CAP": 1000.0,
       "TOL_STRESS_CAP": 1000.0,
       "TOL_VALUE_MATCH": 1e-06,
       "TOL_WORK_MIN": 1e-12
@@ -273,6 +280,7 @@
      },
      "checks": {
       "kappa_eq": 190.30557546613454,
+      "load_defect": 1.554831231112848e-08,
       "move_bound": 4.3729524291616856e-10,
       "omega_eq": 5.503091378590926e-17,
       "projection_move": 6.446787333106109e-16,
@@ -281,12 +289,13 @@
       "rho_apex": null,
       "rho_bc": null,
       "rho_cone": -2.36414478738424e-08,
-      "rho_defect": 4.3729524291616856e-10,
+      "rho_defect": 1.554831231112848e-08,
       "rho_div": null,
       "rho_flow": null,
       "rho_jump": null,
       "rho_jump_cone": null,
       "rho_resultant": null,
+      "speed_ratio": null,
       "straightness_max": 0.0,
       "tau_eq": 7.105427357601002e-15,
       "work_reference": null
@@ -296,7 +305,7 @@
       "von_mises"
      ],
      "domain_claim": "box_stated",
-     "floor": 1.1459593201874002e-09,
+     "floor": 4.07453172536293e-08,
      "flow_rule": "associated",
      "format": "ladruno-limit-certificate",
      "format_version": 0,
@@ -339,6 +348,7 @@
       "TOL_RANGE_MIN": 1e-30,
       "TOL_RANK": 1e-10,
       "TOL_REPAIR_MAX": 0.001,
+      "TOL_SPEED_CAP": 1000.0,
       "TOL_STRESS_CAP": 1000.0,
       "TOL_VALUE_MATCH": 1e-06,
       "TOL_WORK_MIN": 1e-12
@@ -347,7 +357,7 @@
      "value_certified": 2.620562054472396
     },
     "diagnostics": {
-     "coefficient_condition": 1.452176988780213e-09,
+     "coefficient_condition": 2.8490872038397125e-09,
      "cols": 5413,
      "consistency": null,
      "literal_zero": 420,
@@ -394,6 +404,7 @@
      },
      "checks": {
       "kappa_eq": 54.77244919659326,
+      "load_defect": null,
       "move_bound": null,
       "omega_eq": 4.569332874351798e-17,
       "projection_move": 2.158982079660711e-11,
@@ -408,6 +419,7 @@
       "rho_jump": null,
       "rho_jump_cone": 0.0,
       "rho_resultant": null,
+      "speed_ratio": 8.518765247756138,
       "straightness_max": 0.0,
       "tau_eq": 7.105427357601002e-15,
       "work_reference": 1.0000000000000957
@@ -460,6 +472,7 @@
       "TOL_RANGE_MIN": 1e-30,
       "TOL_RANK": 1e-10,
       "TOL_REPAIR_MAX": 0.001,
+      "TOL_SPEED_CAP": 1000.0,
       "TOL_STRESS_CAP": 1000.0,
       "TOL_VALUE_MATCH": 1e-06,
       "TOL_WORK_MIN": 1e-12
@@ -530,6 +543,7 @@
      },
      "checks": {
       "kappa_eq": 45.1268956450349,
+      "load_defect": 3.195657636072993e-08,
       "move_bound": 1.5314615708638044e-10,
       "omega_eq": 4.656275455579305e-17,
       "projection_move": 3.620758200953629e-10,
@@ -538,12 +552,13 @@
       "rho_apex": null,
       "rho_bc": null,
       "rho_cone": -6.145652284037994e-10,
-      "rho_defect": 1.5314615848630408e-10,
+      "rho_defect": 3.195657636072993e-08,
       "rho_div": null,
       "rho_flow": null,
       "rho_jump": null,
       "rho_jump_cone": null,
       "rho_resultant": null,
+      "speed_ratio": null,
       "straightness_max": 0.0,
       "tau_eq": 7.105427357601002e-15,
       "work_reference": null
@@ -553,7 +568,7 @@
       "drucker_prager"
      ],
      "domain_claim": "box_stated",
-     "floor": 1.54344762519067e-09,
+     "floor": 3.220668567902989e-07,
      "flow_rule": "associated",
      "format": "ladruno-limit-certificate",
      "format_version": 0,
@@ -596,6 +611,7 @@
       "TOL_RANGE_MIN": 1e-30,
       "TOL_RANK": 1e-10,
       "TOL_REPAIR_MAX": 0.001,
+      "TOL_SPEED_CAP": 1000.0,
       "TOL_STRESS_CAP": 1000.0,
       "TOL_VALUE_MATCH": 1e-06,
       "TOL_WORK_MIN": 1e-12
@@ -604,13 +620,14 @@
      "value_certified": 10.078265367189744
     },
     "diagnostics": {
-     "coefficient_condition": 3.987497426943634e-10,
+     "coefficient_condition": 6.71576014968249e-10,
      "cols": 3421,
      "consistency": {
       "coefficient_error": 3.719816636639624e-12,
       "dead_load": 0.0,
-      "reference_load": 5.359088189265976e-15,
-      "stress": 3.3095808541571977e-13
+      "identity_ratio": 0.16567465877831672,
+      "reference_load": 6.698125658588121e-16,
+      "stress": 3.4487491014496616e-14
      },
      "literal_zero": 1188,
      "rank": 2722,
@@ -656,6 +673,7 @@
      },
      "checks": {
       "kappa_eq": 3.605551275463992,
+      "load_defect": null,
       "move_bound": null,
       "omega_eq": 2.839143954226353e-17,
       "projection_move": 4.61550640261039e-13,
@@ -670,6 +688,7 @@
       "rho_jump": null,
       "rho_jump_cone": 0.0,
       "rho_resultant": null,
+      "speed_ratio": 3.7805501425618835,
       "straightness_max": 0.0,
       "tau_eq": 7.105427357601002e-15,
       "work_reference": 0.9999970849047783
@@ -722,6 +741,7 @@
       "TOL_RANGE_MIN": 1e-30,
       "TOL_RANK": 1e-10,
       "TOL_REPAIR_MAX": 0.001,
+      "TOL_SPEED_CAP": 1000.0,
       "TOL_STRESS_CAP": 1000.0,
       "TOL_VALUE_MATCH": 1e-06,
       "TOL_WORK_MIN": 1e-12

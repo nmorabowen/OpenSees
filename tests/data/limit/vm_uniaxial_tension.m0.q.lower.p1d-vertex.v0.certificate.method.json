@@ -1,7 +1,7 @@
 {
  "apex_zero": null,
  "bound": "lower",
- "certificate_sha256": "c146138a1d9f5238719c19542b2007eb6eefa0dc907aa18f74697ce329e9180f",
+ "certificate_sha256": "97e8401ba10c9f728d60a08439d6e91f983ff61db98836166acb14724930c8f1",
  "checker": {
   "name": "schema-fixture",
   "version": "0"
@@ -32,6 +32,7 @@
  "move_bound": {
   "eta": 5e-13,
   "eta_double": 5e-13,
+  "load_defect_double": 1e-12,
   "refinement_steps": 0,
   "route": "double"
  },
@@ -70,6 +71,7 @@
   "TOL_RANGE_MIN": 1e-30,
   "TOL_RANK": 1e-10,
   "TOL_REPAIR_MAX": 0.001,
+  "TOL_SPEED_CAP": 1000.0,
   "TOL_STRESS_CAP": 1000.0,
   "TOL_VALUE_MATCH": 1e-06,
   "TOL_WORK_MIN": 1e-12

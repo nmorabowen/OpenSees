@@ -1,7 +1,7 @@
 {
  "apex_zero": null,
  "bound": "upper",
- "certificate_sha256": "0d3d802c697c90bdeac4313bc887ee0c1723220c1940beff0ad187d67be55ae3",
+ "certificate_sha256": "8af838bd27380bca850d0d52bf4e8a28f8750a6315f489d1e6eee7509f438337",
  "checker": {
   "name": "schema-fixture",
   "version": "0"
@@ -65,6 +65,7 @@
   "TOL_RANGE_MIN": 1e-30,
   "TOL_RANK": 1e-10,
   "TOL_REPAIR_MAX": 0.001,
+  "TOL_SPEED_CAP": 1000.0,
   "TOL_STRESS_CAP": 1000.0,
   "TOL_VALUE_MATCH": 1e-06,
   "TOL_WORK_MIN": 1e-12

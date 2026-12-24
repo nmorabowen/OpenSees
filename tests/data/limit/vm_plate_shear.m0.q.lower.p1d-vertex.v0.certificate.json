@@ -6,6 +6,7 @@
  },
  "checks": {
   "kappa_eq": 1.0,
+  "load_defect": 1e-12,
   "move_bound": 1e-12,
   "omega_eq": 0.0,
   "projection_move": 0.0,
@@ -20,6 +21,7 @@
   "rho_jump": null,
   "rho_jump_cone": null,
   "rho_resultant": null,
+  "speed_ratio": null,
   "straightness_max": 0.0,
   "tau_eq": 7.105427357601002e-15,
   "work_reference": null
@@ -72,6 +74,7 @@
   "TOL_RANGE_MIN": 1e-30,
   "TOL_RANK": 1e-10,
   "TOL_REPAIR_MAX": 0.001,
+  "TOL_SPEED_CAP": 1000.0,
   "TOL_STRESS_CAP": 1000.0,
   "TOL_VALUE_MATCH": 1e-06,
   "TOL_WORK_MIN": 1e-12
