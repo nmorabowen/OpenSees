@@ -28,8 +28,8 @@ pytestmark = pytest.mark.zone_a
 long_deck = pytest.mark.skipif(os.environ.get("LADRUNO_MPM_GATES") != "1",
                                reason="long WP-319 deck: set LADRUNO_MPM_GATES=1 (the warrant)")
 
-ISSUE_LEDGE = "issue to be opened"
-ISSUE_ASPECT = "issue to be opened"
+ISSUE_LEDGE = "#1486"
+ISSUE_ASPECT = "#1487"
 ISSUE_CORNER = "#1480"
 
 DEPTH = 0.1                   # N12's: faces overlap by at most 0.1 h

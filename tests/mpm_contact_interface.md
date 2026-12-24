@@ -1226,13 +1226,13 @@ both ran. How they were measured, and what an earlier version of this list had w
     hull cuts across it, up to 0.29 of the radius, until it meets the pile's. The bodies are then not apart for A5.2, nor
     for A4.2: with 4 per cell and direction on 1 cell 0.015 in bspline2 and 0.083 in bspline3, with 8 on 0.5 cell 0.005 in
     gimp.
-- **A thin ledge at a held node** (ISSUE_LEDGE). A ledge shorter than a quarter of the two particle widths together is taken for
+- **A thin ledge at a held node** (#1486). A ledge shorter than a quarter of the two particle widths together is taken for
   a flat face (A5.2). With equal particles no ledge of a lattice is that short. With sizes that differ by more than 3 to 1
   it is a full column of the fine particles. Where every node is held, in a channel one cell wide between two rollers, a
   sheet of 0.5-cell particles falls straight through a ledge of one 1/8-cell column: 3.13 cells in 0.25 s, which is free
   fall, without a message (gimp, linear). Ratios 1 and 2 stop it, and so does 3 (gimp). In a wider grid the free nodes stop
   it, 0.10 to 0.15 `h` late.
-- **Particles longer along the contact face than across it** (ISSUE_ASPECT). Above a ratio of about 1.4 a body that slides past
+- **Particles longer along the contact face than across it** (#1487). Above a ratio of about 1.4 a body that slides past
   the edge of its neighbour is braked without friction. For two flush rows of particles of length `l` along the face and
   width `w` across it, two centres offset by `s` along the face are closed for A3.6 if `(w² + s²)² ≤ w⁴ + l² s²`, that is
   `s² ≤ l² − 2w²`: once `l > √2·w`, for every small lean of the closest-point line. A half sheet of two 0.25-cell columns

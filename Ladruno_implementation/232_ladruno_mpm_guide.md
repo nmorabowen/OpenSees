@@ -913,10 +913,10 @@ mpm contact 1 2 -mu 0.3
     it off too, and a real loss after that is silent until `mpm reset`.
   - *Particle shape.* At a contact face use square or cubic particles, or longer across it than along it.
     Longer along it by more than 1.4 to 1, they brake a body that slides past the edge of its neighbour,
-    without friction: at 2 to 1 it fell at 0.06 of the free fall (ISSUE_ASPECT).
+    without friction: at 2 to 1 it fell at 0.06 of the free fall (#1487).
   - *Particle size.* Particles may get finer towards the contact, layer behind layer. Keep the sizes that
     meet there within 3 to 1, or a ledge of one fine column is taken for a flat face where a component is
-    held: in a slot one cell wide a sheet fell through it, without a message (ISSUE_LEDGE). Where two
+    held: in a slot one cell wide a sheet fell through it, without a message (#1486). Where two
     components are held, do not mix sizes along the face by more than 2 to 1. Fine particles make a free
     edge count more: a sheet lost 7 % of its fall where the edge leaned 0.024 cell into its way.
   - *Overlaps.* An overlap of more than about two cells is no longer pushed apart. The contact is then
