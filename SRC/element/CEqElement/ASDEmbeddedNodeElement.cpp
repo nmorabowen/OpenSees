@@ -1009,7 +1009,7 @@ const Matrix& ASDEmbeddedNodeElement::TRI_3D_U()
     double V = detJ / 2.0;
     static thread_local Matrix invJ(3, 3);   // Ladruno WP-192
     J.Invert(invJ);
-    // Ladruno: keep the 3rd column of the inverse. It holds the z distance of the constrained
+    // Ladruno WP-1491: keep the 3rd column of the inverse. It holds the z distance of the constrained
     // node; with zeros there the weights are wrong on every triangle that is not horizontal.
 
     // find local coordinates of constrained node
@@ -1200,7 +1200,7 @@ const Matrix& ASDEmbeddedNodeElement::TRI_3D_UP()
     double V = detJ / 2.0;
     static thread_local Matrix invJ(3, 3);   // Ladruno WP-192
     J.Invert(invJ);
-    // Ladruno: keep the 3rd column of the inverse. It holds the z distance of the constrained
+    // Ladruno WP-1491: keep the 3rd column of the inverse. It holds the z distance of the constrained
     // node; with zeros there the weights are wrong on every triangle that is not horizontal.
 
     // find local coordinates of constrained node
