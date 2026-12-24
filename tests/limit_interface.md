@@ -539,6 +539,9 @@ verdicts for P0. By owner decision OD2, after the box correction above:
   *Amendment 6 (item L):* a result is answered only by a valid certificate or a valid refusal **of a gate checker**, and
   one unanswered result among those offered for a mesh and formulation gives `unchecked` ahead of `estimate`: P0 stays
   open until every offered result has its answer, whatever an earlier rung ended as;
+- at **any** angle, a pair that is `not_comparable` (17.9) fails its item, keeps P0 open and is never withheld. The
+  verdict lists it with both values and floors: nobody can tell from such a pair whether the two bounds contradict each
+  other *(correction of amendment 6, 19.6.6)*;
 - a miss at `phi = 0, 10, 20` degrees is a P0 failure that keeps P0 open (ADR 18.3), and no candidate passing
   triggers K2;
 - a failure of an exact formulation case (`exact_on_mesh`, `exact_lower_on_mesh`) or of the thin-slab strip still
@@ -952,6 +955,10 @@ without an accepted witness, `rho_feas` may still be reported: it is then the ra
 Lower has to bound the mechanism of this Upper (19.6.3), and `floor_upper` is the Upper's `floor` times
 `max(1, reference_stress(Lower) / (TOL_STRESS_CAP * reference_stress(Upper)))`, because the Upper has to bound the
 stress of this Lower (19.6.2). Both numbers are in `checks` (17.7). `status` uses these two floors.
+*Correction of amendment 6 (19.6.6):* a certificate's own floor is at most `TOL_FLOOR_MAX` of its value, but a stretched
+one has no limit, and a very fast Upper would then agree with any Lower. When `U < L <= U + floors` and
+`floor_lower > TOL_FLOOR_MAX |L|` or `floor_upper > TOL_FLOOR_MAX |U|`, the `status` is therefore `not_comparable`, not
+`order_within_floor`, and `gap` is `null`. `bracket_status` is the executable form.
 
 Two checker names are reserved and no gate accepts them: `schema-fixture`, for hand-made fixtures, and
 `procedure-demo`, for the demonstration of section 18.3.
@@ -964,7 +971,7 @@ is invalid.
 
 *Amendment 6 (items H, K).* The gate first runs every rule that the record can be tested on by itself: format, version,
 exact keys, `tolerances`, reason codes, formulation of the bound, claim, checker identity and the numbers of 17.7.
-Versions 0.1.0 and 0.2.0 of `ladruno-limit-checker` are **withdrawn**: any record that names one is invalid with
+Versions 0.1.0, 0.2.0 and 0.3.0 of `ladruno-limit-checker` are **withdrawn**: any record that names one is invalid with
 `checker_withdrawn` (19.6.5).
 
 ### 15.7 Literal conventions object
@@ -1042,6 +1049,14 @@ identity_ratio, reference_load, dead_load}`, five non-negative numbers, for a Lo
 numerical proof (`dense_svd_blocks` or `null_space_basis`), and `null` otherwise, an Upper included. `stress` is at most
 `coefficient_error` and at most `TOL_RANK * sigma_max_upper`; `identity_ratio` is at most 1; `reference_load` and
 `dead_load` are at most `TOL_LOAD_BALANCE`.
+
+*Correction of amendment 6 (19.6.6).* Two limits that the checker applied, or that follow from its proofs, were missing
+from the record, so the gate could not test them. First, `perturbation_bound < sigma_min_lower` for the singular-value
+methods, and `perturbation_bound < sigma_min_lower^2` for the eigenvalue methods, which state it for the squares; else
+`method_kappa_not_proved`. `sigma_min_lower` is a computed value less this bound, so a bound at least as large as what is
+left has resolved nothing. Second, whenever `consistency` is present, `4 * kappa_upper * coefficient_error <= 1`; else
+`method_consistency`. That is the coefficient condition of 19.6.3 as far as a report shows it. The checker applies the full
+condition, with the load of the skipped combinations added to `coefficient_error`.
 
 Another further key, `move_bound`, says which evaluation of 19.6.3 decided: `{route, eta, eta_double,
 load_defect_double, refinement_steps}`, and `null` exactly when `checks.move_bound` is `null`, as for every Upper. `route`
@@ -1223,7 +1238,8 @@ tolerances. It always runs **affine projection, then inequality repair, then a f
 - **Enforced rows (amendment 6, 19.6.4).** Before the literal zeros are sought, every stress or velocity coefficient of
   at most `TOL_COEFF_ROUNDING * u` times the largest such coefficient of its row is set to zero. The rows left are the
   enforced rows: they define the literal zeros, the reduced system, the projection and `kappa_eq`. `omega` is evaluated
-  on the original rows.
+  on the original rows. *Correction (19.6.6):* the coefficient of a footing rotation is a lever arm, a length, so it is
+  multiplied by `1 / L_ref` before the two are compared. The rule then does not depend on the unit of length.
 - **Reduced system.** The remaining rows and unknowns. `A_hat` is its matrix times `diag(d)`, with each row divided by
   its largest absolute entry.
 - **Backward error.** `r = A x - g` and
@@ -1268,7 +1284,10 @@ tolerances. It always runs **affine projection, then inequality repair, then a f
     capacity, the checker writes a **capacity or conditioning refusal** (section 15.8) and no certificate. It never
     reports an estimated `kappa_eq`, and it never skips a row it has not proved dependent.
   237c reports `kappa_eq`, or the refusal, on every gate mesh before any gate is read.
-- **Move.** `projection_move = max_j |x_P,j - x_j| / d_j`.
+- **Move.** `projection_move = max_j |x_P,j - x_j| / d_j`. *Correction of amendment 6 (19.6.6):* in a `support` query the
+  footing velocities are also measured against the prescribed motion, `|V_P,c - V_c| / d*` for a translation and
+  `L_ref |V_P,c - V_c| / d*` for a rotation, with `d* = max_f max(|d_u|, L_ref |d_w|)`, and the larger number counts. One
+  fast body raises `v_ref`, and against `v_ref` alone a plate that does not move as prescribed is a rounding.
 
 ### 17.2 Equality acceptance
 
@@ -1433,7 +1452,9 @@ Reason codes: `no_candidate`, `hash_mismatch`, `query_mismatch`, `formulation_no
 `rho_defect` or the coefficient condition of 19.6.3 is above its limit: the final field leaves open more than a
 certificate may carry. `no_candidate` also means a value, scale or power outside 19.6.1. `cone_violation_too_large` also
 covers a final Lower field without its clearance. In the recheck the order is: literal zeros, `omega_eq`, conditioning
-with `move_bound`, `load_defect` or `rho_defect`, inequalities.
+with `move_bound`, `load_defect` or `rho_defect`, inequalities. *Correction (19.6.6):* `projection_move_too_large`, or
+`repair_too_large` when a repair was made, also means that the final value differs from the candidate's by more than 17.7
+allows. It is tested as soon as the final value is known, before the recheck.
 
 `tests/data/limit/negative_fixtures.json` lists the fixtures for every false-green item of the harness and every row of
 ADR 11.5 (the test maps each ADR row to its fixtures). `stage` is `schema` (the format validators refuse it), `checker`
@@ -1511,6 +1532,19 @@ show, besides the limits above: `|value_certified|` and `reference_stress` in th
 `max( move_bound * max(1, |value_candidate| / |value_certified|), load_defect )` (19.6.3). The floor rule becomes
 `floor == max(FLOOR_MIN_REL, kappa_eq * omega_eq, rho_defect) * |value_certified|`.
 
+*Correction of amendment 6 (19.6.6).* A certificate speaks about the submitted field (`TOL_PROJECTION_MOVE`, 17.8), so its
+value has to be that field's, up to what the projection and the repair explain:
+
+```text
+|value_certified - value_candidate| / |value_candidate|  <=  TOL_VALUE_MATCH + 100 (projection_move + repair_mu)
+```
+
+Otherwise the result is an estimate (17.6). The checker reports the difference on the left for every result whose final
+value it computed; a reader finds both values in the certificate. The factor 100 is a constant of this rule. A repair blends
+the candidate with the interior field, so it moves a Lower with a zero interior field by exactly `repair_mu`, and an Upper by at
+most `repair_mu` times the excess of the interior field's own value. The largest quotient on the stored records of version
+0.1.0 is 28 for a repaired Upper, on 161 of them, and 1 for a Lower; without a repair the value moved by at most 4.3e-10.
+
 ### 17.8 Named tolerances
 
 Values are provisional until 237c and 237d calibrate them on the exact cases. A value changes only by amendment, with
@@ -1560,7 +1594,7 @@ evidence, and **never to rescue a run**.
 | `solver_status` | `solved`, `almost_solved`, `primal_infeasible`, `dual_infeasible`, `time_limit`, `iteration_limit`, `numerical_error`, `not_run` |
 | `classification` | `certified_bound`: passed this checker. `estimate`: everything else, with reasons |
 | Inadmissible | Any estimate. It cannot satisfy a gate |
-| Bracket `status` | `bracket`: `L <= U`. `order_within_floor`: `U < L <= U + floors`. `contradiction`: `L > U + floors`, which **stops the program**. *Amendment 6:* the floors are `floor_lower` and `floor_upper` of 15.6 |
+| Bracket `status` | `bracket`: `L <= U`. `order_within_floor`: `U < L <= U + floors`. `contradiction`: `L > U + floors`, which **stops the program**. *Amendment 6:* the floors are `floor_lower` and `floor_upper` of 15.6. `not_comparable` *(correction, 19.6.6)*: `U < L <= U + floors`, and `floor_lower > TOL_FLOOR_MAX \|L\|` or `floor_upper > TOL_FLOOR_MAX \|U\|`. The two claims speak of different mechanisms or stresses, and the pair confirms and refutes nothing |
 | Gap | `(U - L) / ((U + L) / 2)`, `null` unless `L > 0` and the status is `bracket` |
 | Feasibility `status` | section 11.1 |
 
@@ -1590,14 +1624,19 @@ arguments.
   a pair item for each pair, and `control` lines bind nothing. Assertions hold on every listed mesh.
 - For `gap_le`, status `order_within_floor` counts as gap 0 **only in an `exact_on_mesh` case**, where both exact fields lie
   in the discrete spaces; elsewhere it fails the item. `contradiction` fails the case and sets `stop_program`.
+  *Correction of amendment 6 (19.6.6):* gap 0 also needs `floor_lower + floor_upper <= limit (L + U) / 2`, with the limit
+  of the line; otherwise the item fails with cause `not_comparable`. The status `not_comparable` fails the item in every
+  case class, never counts as gap 0 and does not stop the program. The verdict lists each such pair under
+  `not_comparable` with its mesh, formulations, values and floors, also when only a `record` line reads it, and
+  `evaluate_program` names the cases.
 - Floors are not added to one-sided assertions: `TOL_CASE_ONE_SIDED` is the allowance for them.
 - *Amendment 6:* a case of class `operator_work` has no problem hash and no records, and its line `gravity_work_eq <tol>`
   reads the keyword `operator_work`, `{operator name: {mesh: work}}`: on every mesh of the case and for every operator
   given, or one placeholder when none is given, it passes when `|work - target| <= tol |target|`, and it fails with cause
   `missing` when there is no work and `violated` otherwise.
 - Each failed item carries a cause (`missing`, `unchecked`, `unproved`, `ill_conditioned`, `estimate`, `refused`,
-  `violated`, `order_within_floor`, `no_gap`, `contradiction`), with the meanings and the order of 11.3 and 15.8 as
-  amended by 19.6.5. The verdict sets `claim_withheld` when every failure is withholdable under OD2 (section 11.3), and
+  `violated`, `order_within_floor`, `not_comparable`, `no_gap`, `contradiction`), with the meanings and the order of 11.3
+  and 15.8 as amended by 19.6.5. The verdict sets `claim_withheld` when every failure is withholdable under OD2 (section 11.3), and
   `p0_blocking` otherwise. `evaluate_program(verdicts, required)` reports `stop_program`, `p0_open`, the blocking and
   missing cases, the cases with refused items, and the withheld claims.
 
@@ -1645,6 +1684,7 @@ These are orchestrator rulings for P0. R1 to R8 were recorded on 2026-11-18, R9 
 | R13 | 2026-12-23, after results and after a review that refused to admit checker version 0.2.0 (disclosed in 19.6): ranges, the Upper's `rho_defect` and `psi`, the Lower's `move_bound` and clearance, geometry, witness, gate and evaluator rules, and the withdrawal of checker versions 0.1.0 and 0.2.0; and, after an independent check of the proofs, the repairs A6-1 to A6-6. Two of its rules relax a refusal. No gate line, limit, gate mesh or case value changes | Section 19.6 |
 | R14 | 2026-12-23, after two stored mesh-5 Lowers had been seen to miss the first form of R13's move bound (disclosed in 19.6.6): the Lower's `eta` gets a second evaluation in double-double arithmetic, used only when the first exceeds `TOL_FLOOR_MAX`. No limit changes | Sections 15.9, 19.6.3 |
 | R15 | *Proposed*, 2026-12-24, after a second independent check of the proofs and with every stored result in view (disclosed in 19.6.6): the certified Lower claim gets a speed cap, `TOL_SPEED_CAP` 1e3, as the Upper claim has a stress cap, and in return needs no premise; `load_defect` and `speed_ratio` in `checks`, `identity_ratio` and `load_defect_double` in method reports, a stretched `floor_lower` in brackets, and the smallest element. No gate line, gap limit, gate mesh, case value or existing tolerance changes | Sections 7, 13, 15.6, 15.9, 17.5, 17.7, 17.8, 19.6.1, 19.6.3 |
+| R16 | *Proposed*, 2026-12-24, after a second review found a false certificate of checker version 0.3.0 (disclosed in 19.6.6): the gap to the prescribed motion of a `support` query spelled out, `not_comparable`, the limit on the change of value, two limits of the method report, the weight of a rotation, and the withdrawal of version 0.3.0. All of them tighten. No gate line, gap limit, gate mesh, case value or tolerance changes | Sections 11.3, 15.6, 15.9, 17.1, 17.6, 17.7, 17.9, 19.6.2, 19.6.4, 19.6.5 |
 
 ### 18.3 Evidence notes and chronology
 
@@ -2237,6 +2277,10 @@ changes what a certified Lower claims: its proof rested on a premise about skipp
 refined gate meshes do not meet. The claim now needs no premise and states a speed cap instead, the counterpart of the
 Upper's stress cap.
 
+Version 0.3.0 of the checker implemented this text and was reviewed again. The review found one false certificate, which
+comes from the checker and not from a rule, and five places where a rule was silent or loose. The passages marked
+*correction* repair them (R16, proposed); 19.6.6 lists them.
+
 | Item | Change | Findings | Sections | Executable form |
 |---|---|---|---|---|
 | A | Reference magnitudes have a range, and an Upper field a least power, so no square under- or overflows. **Tightens** | 1, 2, 3 | 15.2, 17.3, 17.4, 19.6.1 | `within_range`; `value_range`; `test_reference_magnitudes_have_a_range`, `test_strain_too_small_for_its_translation_is_refused`, `test_defect_and_value_do_not_depend_on_units_or_field_size` |
@@ -2249,7 +2293,7 @@ Upper's stress cap.
 | H | The gate runs every rule that a record can be tested on alone. **Tightens** | 20 | 15.6 | `validate_certificate_form`, `validate_feasibility_form`; `test_gate_runs_every_form_rule` |
 | I | The checker refuses whatever the format validators refuse: unknown or missing keys, numbers that are not JSON numbers, booleans as integers, a component fixed twice. **Tightens** | 8, 21 | 15, 15.2 | `test_amendment_6_problem_rules` |
 | J | Every identified result ends in one certificate or one refusal; stage `procedure`; numerical breakdown is `conditioning`. The wording of 15.5 and 15.9 follows what the records can hold | 24, 25 | 15.5, 15.8, 15.9 | `test_breakdown_of_the_procedure_is_a_refusal` |
-| K | Every record of checker versions 0.1.0 and 0.2.0 loses gate standing | all | 15.6 | `WITHDRAWN_CHECKERS`; code `checker_withdrawn`; `test_records_of_withdrawn_checkers_are_invalid` |
+| K | Every record of checker versions 0.1.0 and 0.2.0, and by correction 0.3.0, loses gate standing | all | 15.6 | `WITHDRAWN_CHECKERS`; code `checker_withdrawn`; `test_records_of_withdrawn_checkers_are_invalid` |
 | L | A result that no gate checker answered keeps P0 open as `unchecked`, also when another result of that mesh and formulation ended as an ordinary estimate. **Tightens** | (evaluator) | 11.3, 15.8, 17.9 | `evaluate_case`; `test_unanswered_result_is_unchecked_even_beside_an_estimate` |
 | M | Coefficients that are rounding only are zero in the enforced rows. **Relaxes** a refusal | 13, 26 | 17.1, 17.5, 19.6.4 | `rounding_only`; `test_rounding_only_coefficients_are_zero_in_the_enforced_row` |
 
@@ -2439,6 +2483,11 @@ E = P (Z_V + Z_J) + 4 P B + C + R,          rho_defect = 2 E / (W1 |U|)         
   is the largest shape number of the mesh. `W0_abs` and `W1_abs` sum `|weight| |load component| |velocity component|`
   over every elementary product of 10 and 12.3, footing powers included.
 - `r_a` is `x_a - x_ref` at a vertex and the mean of the two vertex arms at a mid-edge node.
+- *Correction (19.6.6), what the setting above implies:* on a footing facet `g_a = u + w x r_a - v_a` with `(u, w) = d`, the
+  prescribed motion, for a `support` query, and with the field's own `(u_f, w_f)` for the ray forms. The allowance takes
+  the same `(u, w)`. The left side of the identity is `d^T R + W0`, so a gap to the field's own `V` proves a bound on
+  `V^T R`, another quantity. The rows `V = d` do not close that difference: they hold up to `tau_eq v_ref`, and one
+  detached body at speed 1e16 makes that larger than `d`.
 
 The result is refused with `equality_ill_conditioned` when `rho_defect > TOL_FLOOR_MAX`.
 
@@ -2905,7 +2954,10 @@ largest meshes measured. `TOL_KAPPA_CAP` stays; on small meshes it decides again
   are bounds for that body, not for the drawn one.
 - **Rounding-only coefficients.** In every row, a stress or velocity coefficient with
   `|a_ij| <= TOL_COEFF_ROUNDING u max_j |a_ij|`, `TOL_COEFF_ROUNDING = 64` and the maximum over the same row's stress or
-  velocity coefficients, is set to zero. Coefficients of `lambda`, loads and right sides are never dropped. The
+  velocity coefficients, is set to zero. *Correction (19.6.6):* the coefficient of a footing rotation is a length and
+  enters both sides times `1 / L_ref`; `rounding_only` takes that weight. The first text compared a length with a pure
+  number: on a cube of side 100 whose `x_ref` lies one rounding off a node of the plate, it kept four coefficients that it
+  dropped at side 1. Coefficients of `lambda`, loads and right sides are never dropped. The
   remaining **enforced rows** define the literal zeros, the reduced system, the projection and `kappa_eq`. `omega_eq`
   and the residuals of 19.6.3 are evaluated on the original rows, and `C_A` counts what was dropped. Before this rule a
   normal component of 1e-17, left by a coordinate that is off by one rounding, was scaled up to a full-strength row, and
@@ -2933,9 +2985,11 @@ largest meshes measured. `TOL_KAPPA_CAP` stays; on small meshes it decides again
   numbers of 17.7. The domain claim against the problem and the hashes against the documents still need
   `validate_certificate` or `validate_feasibility`, which `evaluate_case` runs before the gate. A reader that holds only
   the certificate has not validated it.
-- **Withdrawn checkers (K).** `ladruno-limit-checker` 0.1.0 and `ladruno-limit-checker` 0.2.0 are withdrawn. A
+- **Withdrawn checkers (K).** `ladruno-limit-checker` 0.1.0, `ladruno-limit-checker` 0.2.0 and, by correction,
+  `ladruno-limit-checker` 0.3.0 are withdrawn. A
   certificate, method report, refusal or feasibility record that names one of them is invalid with `checker_withdrawn`.
-  The first wrote the stored study records; the second is the version that was reviewed. **Every certified value quoted
+  The first wrote the stored study records; the second is the version that was reviewed first; the third certified a
+  false Upper of a `support` query (CK2B-1, 19.6.6). **Every certified value quoted
   in 18.3, 19.3 and 19.4 therefore loses gate standing.** The values stay as evidence of what was seen when a decision
   was taken. The results themselves are not withdrawn: they are inputs, and a new checker version answers them again.
 - **Unanswered results (L).** A result document is *answered* when a gate checker wrote a valid certificate (of either
@@ -3130,6 +3184,26 @@ tighten what a certificate has to show, or say less in its claim.
 | A6b-6, minor | The underflow sentence of the second evaluation is wrong for elements below about 1e-72 | `h_e >= TOL_RANGE_MIN L_ref`, 19.6.1, and the corrected sentence | |
 | A6b-7, minor | A report with route `double` could state an `eta` below its `eta_double` | Equality is required; `eta_double` is the first evaluation on the field that chose the route | That the honest certificate broke the old wording: 15.9 defined `eta_double` as the largest over both fields, so it did not. The new definition is simpler |
 
+**Correction after the review of checker version 0.3.0.** Six reviewers and an adjudicator examined version 0.3.0. They
+confirmed twelve findings, one of them a blocker; six concern this text and are listed here, and the others the
+checker's code and tests. All were reproduced before anything was changed. The correction was made on 2026-12-24 and, like
+the rest of this section, **decided after results**: the stored records had been read, and the factor 100 of 17.7 was
+set after the largest quotient on them, 28, was known. Every rule below tightens: none changes the value or the floor of
+a ray query, it only refuses more. On the 489 stored certified records of version 0.1.0 neither the limit on
+`perturbation_bound` nor that of 17.7 stops one; they are older than `consistency`, so the third limit has nothing to
+read there.
+
+| Finding | What was wrong | Repair |
+|---|---|---|
+| CK2B-1, blocker | For a `support` query the checker measured the gap under a footing against the field's own `V`. A cube with the exact value 1 was certified at 0.5 and at 0.001 when an idle tetrahedron moved at 1e16 and more. The setting of 19.6.2 already said "the prescribed `d`", but not beside the rule, and `upper_defect` had no `support` form to compare with | The sentence in 19.6.2; `upper_defect` with `W1 = 1`, no `W1_abs` term and `g` with `d`; version 0.3.0 withdrawn |
+| CK2B-3 | The checker weighed the coefficient of a footing rotation by `1 / L_ref` before it dropped it; the text and `rounding_only` did not. The checker's rule is the better one | 17.1, 19.6.4, the argument `weight` of `rounding_only` |
+| C2-2 | A stretched floor has no limit, so a fast Upper turned any `contradiction` into `order_within_floor`, which an `exact_on_mesh` case counted as gap 0 | `not_comparable` in 15.6 and 17.9, the size of the floors in the `gap_le` line, `bracket_status`, 11.3 |
+| C2-3 | The record did not have to show the coefficient condition of 19.6.3, nor that `perturbation_bound` is small | Two limits in 15.9 |
+| C2-4 | With one fast body the projection could replace the motion that gives the value while `projection_move` stayed tiny: a candidate of 0.001 gave a certificate at 1.998, a true bound about another field | The limit on the change of value in 17.7, and the measure against `d` in 17.1 |
+
+The sixth, the withdrawal, is item K. The limit of 17.7 is not a proof of anything: every value it stops was a bound. It
+keeps the certificate about the field that was submitted.
+
 **What stays open.**
 
 1. Mechanisms faster than the speed cap. The certified Lower holds against them only with a floor that grows in
@@ -3146,6 +3220,8 @@ tighten what a certificate has to show, or say less in its claim.
 7. A mesh that overlaps itself without a fold.
 8. The `support` forms of `load_defect` and `speed_ratio` are derived in 19.6.3 and 17.7. The contract test has the second
    and not the first, because it has no Lower rows for `support`.
+9. A pair with `L <= U` is a `bracket` however wide its stretched floors are: the two values are then in order without
+   them. Only an inverted pair needs its floors, and only then does their size decide.
 
 **What changes downstream.** The checker needs a new version. It tests the ranges and the power, builds the enforced
 rows, screens the skipped combinations, writes `move_bound`, `load_defect`, `rho_defect`, `reference_stress` and
@@ -3158,11 +3234,14 @@ takes both floors from 15.6. The fixture certificates, method reports and feasib
 new keys and tolerances; no existing fixture problem or result changed, and `vm_slip_block` and `vm_roller_tension` were
 added. The demonstration of 18.3 was brought to these rules and run again.
 
+The correction asks for a new checker version again, 0.3.1, and changes no document format: no key, tolerance or fixture
+is new. A bracket record may carry the fourth status, and a verdict the list `not_comparable`.
+
 **Not changed.** Every gate line, gap limit, gate mesh, case value, problem and result document and `problem_sha256`;
 the value of every tolerance that existed before; the reason codes.
 
 **ADR 237 changes this amendment requires** (the ADR is not edited here): the certificate section's floor rule, the
 Lower's yield clearance and load defect and the Upper's defect; the stress cap in the Upper claim, the speed cap in the
 Lower claim, and both in the bracket rule; the note that
-no certificate of versions 0.1.0 and 0.2.0 counts for P0; `checker_withdrawn` and the order `unchecked` before
+no certificate of versions 0.1.0, 0.2.0 and 0.3.0 counts for P0; `not_comparable`; `checker_withdrawn` and the order `unchecked` before
 `estimate` in the verdicts.
