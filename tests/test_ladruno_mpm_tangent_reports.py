@@ -1,7 +1,7 @@
-"""WP-318, Amendment 3: what the engine reports about the mode-A tangent and the mass cut-off.
+"""WP-318, Amendments 3 and 4: what the engine reports about the mode-A tangent and the mass cut-off.
 
-Normative text: Ladruno_implementation/318_mpm_modea_tangent.md, "Amendment 3" (findings F1 to F5). Decks:
-ladruno_mpm_modea_tangent_harness.py. Oracle: mpm_modea_tangent_reference.py.
+Normative text: Ladruno_implementation/318_mpm_modea_tangent.md, "Amendment 3" (findings F1 to F5) and "Amendment 4"
+(rulings P2 and P3). Decks: ladruno_mpm_modea_tangent_harness.py. Oracle: mpm_modea_tangent_reference.py.
 
 These rows are not in test_ladruno_mpm_modea_tangent.py on purpose: the floors of the five WP-318 mutants are shares
 of that file's tests. That file also holds `test_the_build_has_wp318`, which fails on a build without the feature, so
@@ -74,42 +74,62 @@ DAMPED = {"one-phase-gimp": dict(basis="gimp", fbar=0, mat="el", level=1e-2, tol
           "one-phase-fbar-j2": dict(basis="gimp", fbar=1, mat="j2", level=1e-2, tol=1e-13),
           "two-phase-gimp": dict(basis="gimp", fbar=0, mat="el", level=1e-3, twophase=True),
           "two-phase-bspline2": dict(basis="bspline2", fbar=0, mat="el", level=1e-3, twophase=True)}
+# the element answers are also checked with a mass-proportional part (the residual's damping is alphaM M v + betaK K v)
+ANSWERED = {**DAMPED, "two-phase-alphaM": dict(DAMPED["two-phase-gimp"], alphaM=3.0)}
+ANSWERS = ("forces", "dampingForces", "dynamicForces", "inertialForces")
 
 
 def nodal(ops, f):
     """{node (i, j): all the values of f at the node}"""
-    out = {}
-    for t in ops.getNodeTags():
-        ij = tuple(int(round(c / H)) for c in ops.nodeCoord(t))
-        out[ij] = np.array([f(t, k + 1) for k in range(len(M.as_list(ops.nodeDisp(t))))])
-    return out
+    return {grid_index(ops.nodeCoord(t)): np.array([f(t, k + 1) for k in range(len(M.as_list(ops.nodeDisp(t))))])
+            for t in ops.getNodeTags()}
+
+
+def grid_index(X):
+    return tuple(int(round(c / H)) for c in X)
 
 
 def damped_run(ops, case, tangent):
-    """The `betaK` block to its end: the nodal motion of the last step and the three kinds of reactions."""
-    m = M.block(ops, 2, tangent=tangent, betaK=BETAK, **DAMPED[case])
+    """The `betaK` block to its end: the nodal motion of the last step, the three kinds of reactions, and per element
+    (one per particle, in their order) its nodes and its answers, one row per node."""
+    m = M.block(ops, 2, tangent=tangent, betaK=BETAK, **ANSWERED[case])
     r = dict(u=nodal(ops, ops.nodeDisp), v=nodal(ops, ops.nodeVel), a=nodal(ops, ops.nodeAccel), retries=m["retries"])
     for kind, flag in (("static", ()), ("dynamic", ("-dynamic",)), ("rayleigh", ("-rayleigh",))):
         ops.reactions(*flag)
         r[kind] = nodal(ops, ops.nodeReaction)
+    r["elements"] = []
+    for tag in sorted(ops.getEleTags()):
+        nodes = [grid_index(ops.nodeCoord(n)) for n in ops.eleNodes(tag)]
+        r["elements"].append((nodes, {a: np.array(M.as_list(ops.eleResponse(tag, a))).reshape(len(nodes), -1)
+                                      for a in ANSWERS}))
     return r
 
 
-def by_hand(ops, case, run, tangent):
-    """(damping, inertia) per node of the last step, from numpy: betaK sum_p K_p v with K_p the matrix of section 2.4
-    at the step's own displacements, and sum_p S_p m_p a. The block runs again up to the start of that step."""
-    m = M.block(ops, 2, tangent=tangent, betaK=BETAK, leave=1, **DAMPED[case])
-    damping, inertia = ({n: np.zeros(2) for n in run["u"]} for _ in range(2))
+def particles_by_hand(ops, case, run, tangent):
+    """[(nodes, damping, inertia)] per particle, for the last step, from numpy: (alphaM S_p m_p + betaK K_p) v with K_p
+    the matrix of section 2.4 at the step's own displacements, and S_p m_p a. One row per node. The block runs again up
+    to the start of that step."""
+    m = M.block(ops, 2, tangent=tangent, betaK=BETAK, leave=1, **ANSWERED[case])
+    out = []
     for p in range(m["N"]):
         P = M.particle(ops, m, p, 0.0)[0]
         J = M.blocks_json(ops, p, 0.0)
-        nodes = [tuple(int(round(c / H)) for c in X) for X in J["coords"]]
-        u, v = (np.array([run[k][n][:2] for n in nodes]) for k in ("u", "v"))
+        nodes = [grid_index(X) for X in J["coords"]]
+        u, v, a = (np.array([run[k][n][:2] for n in nodes]) for k in ("u", "v", "a"))
+        mass = np.array(J["S"])[:, None] * J["m"]
         f = BETAK * (T.tangent_reduced(P, u) @ v.reshape(-1)).reshape(-1, 2)
-        for i, n in enumerate(nodes):
-            damping[n] += f[i]
-            inertia[n] += J["S"][i] * J["m"] * run["a"][n][:2]
-    return damping, inertia
+        out.append((nodes, f + ANSWERED[case].get("alphaM", 0.0) * mass * v, mass * a))
+    return out
+
+
+def by_hand(ops, case, run, tangent):
+    """(damping, inertia) per node: the sum of `particles_by_hand`."""
+    sums = tuple({n: np.zeros(2) for n in run["u"]} for _ in range(2))
+    for nodes, *forces in particles_by_hand(ops, case, run, tangent):
+        for total, f in zip(sums, forces):
+            for i, n in enumerate(nodes):
+                total[n] += f[i]
+    return sums
 
 
 def table(d, k=slice(0, 2)):
@@ -146,6 +166,38 @@ def test_f1_damping_reactions_are_the_damping_in_the_residual(ops, case, tangent
     assert off(table(r["rayleigh"]), damping) <= BAND
     if "two-phase" in case:
         assert np.abs(table(r["rayleigh"], 2)).max() <= BAND * np.abs(damping).max(), "at the pressure unknowns"
+
+
+# --------------------------------------------------------------------------- #
+#  P2: `eleResponse <ele> dampingForces` and `inertialForces`                  #
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("tangent", ["reduced", "full"])
+@pytest.mark.parametrize("answer", ["dampingForces", "inertialForces"])
+@pytest.mark.parametrize("case", ANSWERED)
+def test_p2_element_answers_are_the_forces_in_the_residual(ops, case, answer, tangent):
+    """Element by element: `dampingForces` is the damping force that the residual holds, and nothing at a pressure
+    unknown; `inertialForces` is the mass times the acceleration at the displacement unknowns. At a pressure unknown it
+    stays what Element.cpp defines, the rest of `dynamicForces` (there the storage and coupling rates, no inertia)."""
+    if tangent == "full":
+        need(ops)
+    t = tangent if has(ops) else None
+    r = damped_run(ops, case, t)
+    hand = particles_by_hand(ops, case, r, t)
+    ops.wipe()
+    assert [n for n, _ in r["elements"]] == [n for n, _, _ in hand], "the elements are not in the particles' order"
+    assert r["retries"] == 0
+    scale = max(np.abs(f).max() for _, f, _ in hand)              # the inertia is a small difference of large forces
+    worst = 0.0
+    for (_, a), (_, damping, inertia) in zip(r["elements"], hand):
+        u, p = slice(0, 2), slice(2, None)
+        rest = a["dynamicForces"] - a["forces"]
+        assert np.abs(rest[:, u] - damping - inertia).max() <= BAND * scale, "the deck or the oracle is wrong"
+        if answer == "dampingForces":
+            e = np.hstack([a[answer][:, u] - damping, a[answer][:, p]])
+        else:
+            e = np.hstack([a[answer][:, u] - inertia, a[answer][:, p] - (rest - a["dampingForces"])[:, p]])
+        worst = max(worst, float(np.abs(e).max()) / scale)
+    assert worst <= BAND, worst
 
 
 # --------------------------------------------------------------------------- #
@@ -228,14 +280,11 @@ def test_f3_cutoff_messages_speak_of_weights(ops, case):
 
 
 # --------------------------------------------------------------------------- #
-#  F4: the warning of an older pack                                            #
+#  F4, P3: a pack older than version 10                                        #
 # --------------------------------------------------------------------------- #
-@pytest.mark.parametrize("rho2", [1.0, 3.0], ids=["equal masses", "unequal masses"])
-@pytest.mark.parametrize("kinematics", ["small", "hypo"])
-def test_f4_older_pack_warns_of_what_applies(ops, tmp_path, kinematics, rho2):
-    """`mpm tangent` has no effect under the small kinematics, so an older pack of that kind says nothing about it.
-    The cut-off part appears when the particle masses differ, under both."""
-    need(ops)
+def restore_older_pack(ops, tmp_path, kinematics, rho2=1.0, g=1.0):
+    """Two blocks under gravity `g`, one step, saved as a version-7 pack and restored after `wipe`. Returns what the
+    restore printed."""
     db = str(tmp_path / "db")
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
@@ -246,7 +295,7 @@ def test_f4_older_pack_warns_of_what_applies(ops, tmp_path, kinematics, rho2):
     ops.mpm("body", 1, "box", 0.0, 0.0, 1.0, 1.0, "-ppc", 2, "-mat", 1, "-rho", 1.0)
     ops.mpm("body", 2, "box", 2.0, 0.0, 3.0, 1.0, "-ppc", 2, "-mat", 1, "-rho", rho2)
     ops.mpm("fix", "ymin", "xy")
-    ops.mpm("gravity", 0.0, -1.0)
+    ops.mpm("gravity", 0.0, -g)
     M.analysis(ops)
     assert ops.mpm("analyze", 1, 0.5) == 0
     ops.mpm("debug", "packVersion", 7)
@@ -258,6 +307,16 @@ def test_f4_older_pack_warns_of_what_applies(ops, tmp_path, kinematics, rho2):
     refused, text = said(lambda: ops.restore(1) and 0)
     assert not refused, text
     M.analysis(ops)
+    return text
+
+
+@pytest.mark.parametrize("rho2", [1.0, 3.0], ids=["equal masses", "unequal masses"])
+@pytest.mark.parametrize("kinematics", ["small", "hypo"])
+def test_f4_older_pack_warns_of_what_applies(ops, tmp_path, kinematics, rho2):
+    """`mpm tangent` has no effect under the small kinematics, so an older pack of that kind says nothing about it.
+    The cut-off part appears when the particle masses differ, under both."""
+    need(ops)
+    text = restore_older_pack(ops, tmp_path, kinematics, rho2)
     assert ops.mpm("analyze", 1, 0.5) == 0
     ops.wipe()
     assert ("tangent" in text) == (kinematics == "hypo"), text
@@ -266,6 +325,26 @@ def test_f4_older_pack_warns_of_what_applies(ops, tmp_path, kinematics, rho2):
         assert "carries no tangent setting" in text and "mpm tangent reduced" in text, text
     elif rho2 == 1.0:
         assert "WARNING" not in text, text
+
+
+@pytest.mark.parametrize("kinematics", ["small", "hypo"])
+def test_p3_older_pack_keeps_reduced_only_if_it_used_it(ops, tmp_path, kinematics):
+    """The matrix of an older pack is `reduced`. Under the small kinematics the setting had no effect, so that pack
+    comes back with the default; after `mpm reset` and `mpm kinematics hypo` the run then uses the exact matrix. A
+    hypo pack stays on `reduced`, and `mpm reset` keeps it."""
+    need(ops)
+    restore_older_pack(ops, tmp_path, kinematics, g=200.0)
+    want = 1 if kinematics == "small" else 0
+    at_restore = int(ops.mpm("info", "tangent"))
+    assert ops.mpm("analyze", 1, 0.5) == 0
+    ops.mpm("reset")
+    ops.mpm("kinematics", "hypo")
+    after_reset = int(ops.mpm("info", "tangent"))
+    assert ops.mpm("analyze", 1, 0.5) == 0
+    error = M.as_list(ops.mpm("debug", "tangentCheck", 1e-6 * H, 1e-6 * H))[0]
+    ops.wipe()
+    assert (at_restore, after_reset) == (want, want)
+    assert error <= 1e-6 if want else error >= 1e-4, error         # the matrix that the next steps use
 
 
 # --------------------------------------------------------------------------- #

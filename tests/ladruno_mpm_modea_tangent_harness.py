@@ -73,7 +73,7 @@ def analysis(ops, system="UmfPack", steps=16, twophase=False, tol=None):
 
 
 def block(ops, d, basis, fbar, mat, level, tangent=None, betaK=0.0, twophase=False, system="UmfPack",
-          matrix_free=False, small=False, steps=16, run=True, tol=None, leave=0):
+          matrix_free=False, small=False, steps=16, run=True, tol=None, leave=0, alphaM=0.0):
     """A block of n x n (x n) cells, 2 particles per cell and axis, on `fix ymin xy` (3D: `zmin xyz`).
 
     The nodes at the top move sideways and down in `steps` steps. mat: "el" (ElasticIsotropic), "j2" (LadrunoJ2 that
@@ -107,7 +107,7 @@ def block(ops, d, basis, fbar, mat, level, tangent=None, betaK=0.0, twophase=Fal
     if tangent:
         ops.mpm("tangent", tangent)
     if betaK:
-        ops.mpm("rayleigh", 0.0, betaK)
+        ops.mpm("rayleigh", alphaM, betaK)
     v = [2.0 * push, -push] if d == 2 else [2.0 * push, 0.7 * push, -push]
     ops.mpm("gridvel", "top", "box", *[-9.0] * (d - 1), top - 0.25 * H, *[9.0] * d, "v", *v)
     if matrix_free:
