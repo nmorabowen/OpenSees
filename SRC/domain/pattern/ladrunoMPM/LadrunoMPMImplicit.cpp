@@ -523,9 +523,9 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
       err = "`mpm tangent full` (the default) under `mpm kinematics hypo` makes the particle tangent"
             " unsymmetric in general: the symmetric-storage system (class tag " + std::to_string(t) +
             (solverSym ? ", a symmetric matrix type" : "") +
-            ") is refused; use an unsymmetric one: UmfPack, SparseGEN, FullGeneral,"
-            " `system Pardiso` (matType 0) or `system Mumps -matrixType 0`, or `mpm tangent reduced`"
-            " (the matrix used before WP-318; the converged answer is the same)";
+            ") is refused; use an unsymmetric one: UmfPack, SparseGEN, FullGeneral or"
+            " `system Pardiso` (matType 0), or `mpm tangent reduced` (the matrix used before WP-318; the"
+            " converged answer is the same for the same accepted steps, see `mpm info dtHistory`)";
       return -1;
     }
     if (sym) {
@@ -534,8 +534,8 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
             " makes the particle tangent unsymmetric in general: the"
             " symmetric-storage system (class tag " + std::to_string(t) +
             (solverSym ? ", a symmetric matrix type" : "") +
-            ") is refused; use an unsymmetric one: UmfPack, SparseGEN, FullGeneral,"
-            " `system Pardiso` (matType 0) or `system Mumps -matrixType 0`";
+            ") is refused; use an unsymmetric one: UmfPack, SparseGEN, FullGeneral or"
+            " `system Pardiso` (matType 0)";
       return -1;
     }
   }
@@ -852,8 +852,8 @@ LadrunoMPMPattern::prepareStep(double hStep, std::string &err)
       }
     }
     if (nk == 0) {
-      err = "particle " + std::to_string((long long)P.id[p]) + " has no active support node (its"
-            " mass is below the cutoff everywhere); refused (W15: a zero-DOF element)";
+      err = "particle " + std::to_string((long long)P.id[p]) + " has no active support node (the"
+            " summed weights are below the cutoff everywhere); refused (W15: a zero-DOF element)";
       return -1;
     }
     // `mpm emptyNodes renormalize` (WP-232f round 2, proposed amendment to D2.3): the
@@ -2077,7 +2077,8 @@ LadrunoMPMPattern::unpackState(const Vector &in)
   }
   // WP-318 (section 6): a pack older than 10 was saved by a build whose only matrix is `reduced`, so
   // mode A goes on with it and says so; mode F never uses the setting and gets the default. Set for
-  // every version, so a restore without `wipe` never keeps the live host's.
+  // every version, so a restore without `wipe` never keeps the live host's. Under `kinematics small`
+  // the setting has no effect, so only the cut-off's part is said, where it applies (Amendment 3, F4).
   if (ver >= 10) {
     tangentFull = u.get() != 0.0;
   } else {
@@ -2086,11 +2087,16 @@ LadrunoMPMPattern::unpackState(const Vector &in)
       tangentFull = false;
       bool equal = true;
       for (double m : eng.P.m) if (m != eng.P.m[0]) equal = false;
-      opserr << "WARNING mpm restart pack -- version " << ver << " carries no tangent setting (pack"
-                " version " << MPM_PACK_VERSION << ", WP-318): mode A restores with"
-                " 'mpm tangent reduced', the matrix it ran with"
-             << (equal ? "" : "; the mass cut-off now compares weights, not masses, so the active"
-                              " grid nodes may differ") << "\n";
+      const std::string cut = equal ? "" : "the mass cut-off now compares weights, not masses, so the"
+                                           " active grid nodes may differ";
+      if (eng.par.smallKin == 0)
+        opserr << "WARNING mpm restart pack -- version " << ver << " carries no tangent setting (pack"
+                  " version " << MPM_PACK_VERSION << ", WP-318): mode A restores with"
+                  " 'mpm tangent reduced', the matrix it ran with"
+               << (equal ? "" : "; ") << cut.c_str() << "\n";
+      else if (!equal)
+        opserr << "WARNING mpm restart pack -- version " << ver << " is older than version "
+               << MPM_PACK_VERSION << " (WP-318): " << cut.c_str() << "\n";
     }
   }
   if (u.bad) return -1;

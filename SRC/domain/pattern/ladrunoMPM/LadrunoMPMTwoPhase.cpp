@@ -494,8 +494,8 @@ LadrunoMPMPattern::buildPSup(PSup &s, std::string &err)
       }
     }
     if (nk == 0) {
-      err = "particle " + std::to_string((long long)P.id[p]) + " has no active support node (its"
-            " mass is below the cutoff everywhere); refused (W15: a zero-DOF element)";
+      err = "particle " + std::to_string((long long)P.id[p]) + " has no active support node (the"
+            " summed weights are below the cutoff everywhere); refused (W15: a zero-DOF element)";
       return -1;
     }
     // renormalize (§7a Q3): sums over the kept lattice nodes' W; every u weight of every kept
@@ -563,9 +563,9 @@ LadrunoMPMPattern::buildPSup(PSup &s, std::string &err)
         }
       }
       if (!anyAct || !(sum > 0.0)) {
-        err = "two-phase particle " + std::to_string((long long)P.id[p]) + " has no p-active node (its"
-              " two-phase nodal mass is below `mpm pressureCutoff` everywhere); refused (interface 7b,"
-              " P4 amended)";
+        err = "two-phase particle " + std::to_string((long long)P.id[p]) + " has no p-active node (the"
+              " summed two-phase weights are below `mpm pressureCutoff` everywhere); refused (interface"
+              " 7b, P4 amended)";
         return -1;
       }
       for (long k = supStart[p]; k < supStart[p + 1]; k++) {
