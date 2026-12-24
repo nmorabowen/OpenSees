@@ -880,7 +880,7 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
     }
   };
   // A3.2: each block's buffers for one pair node's points: A's and B's centres relative to the
-  // node, and their entry indices, up to maxE entries per field; in 3D also A4.2's copy of the
+  // node, and their entry indices, up to maxE entries per field; in 3D also A5.2's copy of the
   // points without their free component. Sized here, before the loop.
   long maxE = 0;
   if (!oldRule)
