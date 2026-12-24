@@ -762,6 +762,72 @@
    "problem": "dp_free_hydrostatic.m0",
    "result": "dp_free_hydrostatic.m0.q.upper.p2d-jump-bernstein.v0.result",
    "stage": "schema"
+  },
+  {
+   "expect": "equality_ill_conditioned",
+   "harness_item": "a roller facet tilted within the planarity tolerance",
+   "id": "tilted_roller",
+   "mutation": {
+    "amount": -9e-10,
+    "axis": 2,
+    "coordinate": 1.0,
+    "kind": "tilt_wall"
+   },
+   "problem": "vm_slip_block.m0",
+   "result": "vm_slip_block.m0.q.upper.p2d-jump-bernstein.v0.result",
+   "stage": "checker"
+  },
+  {
+   "expect": "dependent_rows",
+   "harness_item": "two rollers that lean apart by 4e-14",
+   "id": "leaning_rollers",
+   "mutation": {
+    "gap": 0.0,
+    "kind": "lean_walls",
+    "slope": 4e-14
+   },
+   "problem": "vm_roller_tension.m0",
+   "result": "vm_roller_tension.m0.q.lower.p1d-vertex.v0.result",
+   "stage": "refusal"
+  },
+  {
+   "expect": "dependent_rows",
+   "harness_item": "two rollers that lean apart by 6e-14",
+   "id": "leaning_rollers_more",
+   "mutation": {
+    "gap": 0.0,
+    "kind": "lean_walls",
+    "slope": 6e-14
+   },
+   "problem": "vm_roller_tension.m0",
+   "result": "vm_roller_tension.m0.q.lower.p1d-vertex.v0.result",
+   "stage": "refusal"
+  },
+  {
+   "expect": "dependent_rows",
+   "harness_item": "leaning rollers and flat elements, second evaluation",
+   "id": "leaning_rollers_flat_layer",
+   "mutation": {
+    "gap": 0.001,
+    "kind": "lean_walls",
+    "slope": 8e-14
+   },
+   "problem": "vm_roller_tension.m0",
+   "result": "vm_roller_tension.m0.q.lower.p1d-vertex.v0.result",
+   "stage": "refusal"
+  },
+  {
+   "expect": "certified_bound",
+   "harness_item": "leaning rollers below what rounding explains",
+   "id": "leaning_rollers_unseen",
+   "mutation": {
+    "gap": 0.001,
+    "kind": "lean_walls",
+    "slope": 2e-14
+   },
+   "problem": "vm_roller_tension.m0",
+   "result": "vm_roller_tension.m0.q.lower.p1d-vertex.v0.result",
+   "stage": "certify"
   }
  ],
  "format": "ladruno-limit-negative-fixtures",

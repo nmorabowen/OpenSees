@@ -1,12 +1,13 @@
 {
  "apex_zero": null,
  "bound": "lower",
- "certificate_sha256": "99909728b259553ceb2ec537f509033aed421c0d18a8f98b02b76a0d6f60c723",
+ "certificate_sha256": "97e8401ba10c9f728d60a08439d6e91f983ff61db98836166acb14724930c8f1",
  "checker": {
   "name": "schema-fixture",
   "version": "0"
  },
  "dependent_rows": {
+  "consistency": null,
   "n_rows": 4,
   "n_unknowns": 10,
   "proofs": [],
@@ -28,6 +29,13 @@
   "sigma_max_upper": 1.0,
   "sigma_min_lower": 1.0
  },
+ "move_bound": {
+  "eta": 5e-13,
+  "eta_double": 5e-13,
+  "load_defect_double": 1e-12,
+  "refinement_steps": 0,
+  "route": "double"
+ },
  "problem_sha256": "1c6263b45146b9d2b64d3446083b8093f4db62b03662004fbfa23ec054067f44",
  "query_id": "q",
  "result_sha256": "12d94db9dbccb2b2e518c30b517f59ddcf9264dc95190e601b6242826b89fa6e",
@@ -40,22 +48,31 @@
   "MAX_GAP_STRIP": 0.05,
   "TOL_CASE_EXACT_GAP": 1e-06,
   "TOL_CASE_ONE_SIDED": 1e-06,
+  "TOL_COEFF_ROUNDING": 64.0,
   "TOL_CONE_ACCEPT": 1e-06,
   "TOL_CONE_MARGIN": 1e-12,
+  "TOL_DD_ROUNDING_FACTOR": 256.0,
   "TOL_EQ_ROUNDING_FACTOR": 64.0,
   "TOL_FEAS_LOCKED": 1e-06,
   "TOL_FEAS_OK": 1e-09,
   "TOL_FLOOR_MAX": 1e-06,
   "TOL_FLOW_ACCEPT": 1e-06,
+  "TOL_GEOM_NORMAL": 1e-12,
   "TOL_GEOM_PLANE": 1e-09,
   "TOL_GEOM_STRAIGHT": 1e-09,
   "TOL_GEOM_VOLUME": 1e-10,
   "TOL_INTERIOR_MIN": 1e-06,
   "TOL_KAPPA_CAP": 100000000.0,
+  "TOL_LENGTH_RATIO": 1000.0,
+  "TOL_LOAD_BALANCE": 1e-12,
   "TOL_MONOTONE": 1e-06,
   "TOL_PROJECTION_MOVE": 1e-06,
+  "TOL_RANGE_MAX": 1e+30,
+  "TOL_RANGE_MIN": 1e-30,
   "TOL_RANK": 1e-10,
   "TOL_REPAIR_MAX": 0.001,
+  "TOL_SPEED_CAP": 1000.0,
+  "TOL_STRESS_CAP": 1000.0,
   "TOL_VALUE_MATCH": 1e-06,
   "TOL_WORK_MIN": 1e-12
  }

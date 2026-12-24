@@ -1,0 +1,23 @@
+{
+ "arrays": "vm_slip_block.m0.q.upper.p2d-jump-bernstein.v0.result.npz",
+ "bound": "upper",
+ "format": "ladruno-limit-result",
+ "format_version": 0,
+ "formulation": "upper.p2d-jump-bernstein.v0",
+ "objective": 1.0,
+ "problem_sha256": "bfca3b70283d71b277e867140dd38ebab85a6ed16a809de7e8a95613ef49f84f",
+ "producer": {
+  "name": "analytic-fixture",
+  "version": "0"
+ },
+ "query_id": "q",
+ "result_sha256": "5903b28a8a80db6bd26089f90cb098cebc9996e6002175c34351a4d0c3d2cc3e",
+ "solver": {
+  "name": "none",
+  "settings": {},
+  "version": "0"
+ },
+ "solver_status": "solved",
+ "value": 1.0,
+ "wall_time_s": null
+}
