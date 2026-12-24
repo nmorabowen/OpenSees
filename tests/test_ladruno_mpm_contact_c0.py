@@ -31,6 +31,7 @@ gradients, the normal, the velocities, the impulse, the work for the pair-node d
 gradient, the momentum, the velocities, the acceleration for the field-node dump), never per
 column. F's scale is 1, so an off-diagonal of F that is round-off zero in both codes passes. This
 fixes the scale; it does not widen rel 1e-12.
+The oracle is compared with its own stored file by the same rule (test_oracle_reproduces_the_case_file).
 
 Command order: the explicit `mpm particle` commands go after the body initial conditions (see
 `_ordered`), so that each keeps its own v and s, as the case grammar and the oracle have it.
@@ -60,6 +61,7 @@ C0 = [n for n in CASES if n.startswith("c0_")]
 REL = 1e-12
 INT_NODE_COLS = (0, 1, 2, 3, 4, 5)       # id, fA, fB, bodyA, bodyB, flag
 INT_GRID_COLS = (0, 1)                   # f, id
+INT_TALLIES = tuple(k for k, n in enumerate(C.TALLY_NAMES) if n[0] == "n" or n == "accepted")      # the counts
 
 
 def _ndm(name):
@@ -146,15 +148,25 @@ def oracle(name, lines=None):
 
 @pytest.mark.parametrize("name", C0)
 def test_oracle_reproduces_the_case_file(name):
-    """The stored numbers are the oracle's (a stale case file fails here, not in the engine test)."""
+    """The stored numbers are the oracle's (a stale case file fails here, not in the engine test).
+
+    By the rule the engine is judged with (module docstring): counts, ids and flags exactly, everything else to rel
+    1e-12 of its field group. Not to the last bit: numpy's sums and matrix products use other instructions, in another
+    order, on another processor or in another numpy version. The first run on hosted Linux failed three of these cases
+    that way, and without AVX2 and FMA3 all but one of them differ from the file, by up to 5e-14 of a field group.
+    A stale file is off by far more than 1e-12, or in a count or a flag."""
     res = oracle(name)
     lines = CASES[name]
-    assert np.array_equal(res["contact_last"], _expected(name, "contact_last"))
+    exp = _expected(name, "contact_last")
+    bad = [f"{C.TALLY_NAMES[k]}: got {g!r}, stored {e!r}" for k, (g, e) in enumerate(zip(res["contact_last"], exp))
+           if not (g == e if k in INT_TALLIES else abs(g - e) <= REL * max(abs(e), 1e-300))]
+    assert len(exp) == len(C.TALLY_NAMES) == len(res["contact_last"]) and not bad, bad
     assert not _cmp_records(res["nodes"], C.records(lines, "cnode"), INT_NODE_COLS, "nodes")
     assert not _cmp_records(res["grid"], C.records(lines, "cgrid"), INT_GRID_COLS, "grid")
     stored = {int(r[0]): r[1:] for r in C.records(lines, "field")}
-    for pid, vec in res["fields"].items():
-        assert np.allclose(vec, stored[pid], rtol=1e-15, atol=0.0), pid
+    assert set(stored) == set(res["fields"])
+    pids = sorted(stored)
+    assert not _cmp_records([res["fields"][p] for p in pids], [stored[p] for p in pids], (), "fields")
 
 
 @pytest.mark.parametrize("name", [n for n in C0 if "blocks" in n])
