@@ -3443,6 +3443,10 @@ static int check_wp1264_failure_return() {
 //   c0     c 0, phi 35, psi 5, stress-free: a vertical stress of 0.05 (under p_min = 0.1) does not converge, 0.15 gives
 //          a strain of 7.2242e-5 to 1e-4. With -substep 1e-3 the 0.05 step must not converge either (the driver
 //          projects the start onto p_min), and a ramp of 400 steps to 20 stops or equals the ramp without it.
+//   refused  (2026-12-24) psi < 0 with -contractancy psi: two steps whose cone return ends 4.4 and 2.0 below the cut and
+//          whose corner has no solution are refused, also at 0.99 and 1.01 of the strain. The first is a return to the
+//          shear surface, the second a failure return outside the shear surface, which WP-1264 may keep only at or above
+//          the cut. Before WP-1368 five of the six were accepted.
 struct W68Case { HSParams p; HSState s; double e[6]; };
 
 static HSParams w68_params(double E50, double Eoed, double Eur, double c, double phi, double psi, int lode = LODE_MC) {
@@ -3742,6 +3746,29 @@ static int check_wp1368_tension_cut() {
       if (k == 0 && (it15 < 0 || !(std::fabs(e15 / 7.2242e-5 - 1.0) <= 1.0e-4))) fail("c0 0.15 kPa");
     }
     if (ramp[1] >= 0.0 && !(std::fabs(ramp[1] - ramp[0]) <= 1.0e-3 * std::fabs(ramp[0]))) fail("c0 ramp");
+  }
+
+  // refused
+  {
+    struct Row { double c, phi, m, sg[3], e[3]; };
+    const Row rows[2] = {{5.0, 28.0, 0.5, {74.0, 60.0, 60.0}, {-1.79e-3, 8.5e-4, -4.9e-4}},
+                         {1.0, 24.0, 0.9, {99.0, 60.0, 76.0}, {3.9e-4, -2.44e-3, 1.0e-5}}};
+    for (int k = 0; k < 2; ++k) {
+      const Row& w = rows[k];
+      HSParams p = w68_params(20000.0, 20000.0, 60000.0, w.c, w.phi, -8.0);
+      p.m = w.m; p.nu_ur = 0.3; p.contractancy = CONTRACTANCY_PSI;
+      if (!p.finalize() || !p.contractancy_admissible()) return 68;
+      const double sg[6] = {w.sg[0], w.sg[1], w.sg[2], 0.0, 0.0, 0.0};
+      HSState s, o;
+      initialize_state_from_stress(p, sg, s);
+      int refused = 0;
+      for (double f : {0.99, 1.0, 1.01}) {
+        const double e[6] = {f * w.e[0], f * w.e[1], f * w.e[2], 0.0, 0.0, 0.0};
+        refused += return_map_3d_comp(p, s, e, o, C) == REGIME_REFUSED ? 1 : 0;
+      }
+      std::fprintf(stderr, "WP1368 refused %d %d\n", k, refused);
+      if (refused != 3) fail("refused");
+    }
   }
   if (ok) std::fprintf(stderr, "WP1368 OK\n");
   return ok ? 0 : 68;

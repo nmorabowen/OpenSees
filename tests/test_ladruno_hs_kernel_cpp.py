@@ -54,8 +54,8 @@ verifies:
      (stderr) are compared with the oracle in test_wp1264_hs_dense_cap_return.py.
  15. WP-1368: the WP1368 lines (stderr) of the hardening cap at the mean tension cut: no stress jump when the trial
      crosses the cut, the shear strength of a stress-free cohesive point, no return below the cut in 200,000 random
-     steps, the tangent and the surfaces in corner modes 3 to 5, and the stop of a cohesionless point under p_min,
-     also with -substep (the harness exits 68).
+     steps, the tangent and the surfaces in corner modes 3 to 5, the stop of a cohesionless point under p_min, also
+     with -substep, and the refusal of a cone return below the cut without a solution at the cut (the harness exits 68).
 """
 
 from __future__ import annotations
@@ -506,7 +506,7 @@ def test_cpp17_kernel_wp1368_tension_cut(tmp_path: Path) -> None:
     _, stderr = _compile_and_run_cpp_check(tmp_path)
     rows = [ln.split()[1:] for ln in stderr.splitlines() if ln.startswith("WP1368 ")]
     assert ["OK"] in rows, stderr[-3000:]
-    by = {k: [r[1:] for r in rows if r[0] == k] for k in ("jump", "shear", "cut", "fd", "surf", "c0")}
+    by = {k: [r[1:] for r in rows if r[0] == k] for k in ("jump", "shear", "cut", "fd", "surf", "c0", "refused")}
     assert [r[0] for r in by["jump"]] == ["0", "1"] and all(float(r[2]) < 1.0e-9 for r in by["jump"]), by["jump"]
     want = {"20": 17.547, "5": 4.5315, "50": 40.611}
     assert len(by["shear"]) == 18, by["shear"]
@@ -520,6 +520,7 @@ def test_cpp17_kernel_wp1368_tension_cut(tmp_path: Path) -> None:
         assert int(n) >= 50 and float(err) < 1.0e-6, (m, h, n, err)
     assert len(by["surf"]) == 1 and by["surf"][0][5] == "1", by["surf"]
     assert [r[0] for r in by["c0"]] == ["0", "3"] and all(int(r[1]) < 0 for r in by["c0"]), by["c0"]
+    assert by["refused"] == [["0", "3"], ["1", "3"]], by["refused"]
 
 
 
