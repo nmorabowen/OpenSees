@@ -23,10 +23,14 @@ Where a gate does not apply, and why (:func:`why_not_doubled`, :func:`symmetry_p
   ``lambda*(2 k)`` is not ``2 lambda*(k)``; the bounds double only if the fixed load doubles too.
   ``dp_prandtl_surcharge_thin_slab`` has ``k = 0`` as well, so doubling its cohesion is no change at all. A body force on
   the load multiplier (``vm_body_force_shear_block``) is not a fixed load, and the gate applies.
-* **half model** applies to a case that is one: it has a symmetry plane whose reflection preserves the loads. The two
+* **half model** applies to a case that is one: it has a symmetry plane whose reflection preserves the loads. (Where
+  ``alpha > 0`` the full jump Upper may also open along that plane, which the half model cannot express, so in principle it
+  can be lower. It is equal on every problem of this file, and the gate asks for that.) The two
   plate-shear cases have none, and neither do the fixed-wall 3D cases. An antisymmetric load (a shear force or a moment
-  across the plane) has no half model in version 0, which has no antisymmetry condition. A symmetry plane that is a
-  physical roller, as in the roller 3D cases, still unfolds.
+  across the plane) has no half model in version 0, which has no antisymmetry condition. A roller wall away from the
+  footing is a symmetry plane as well: the full model of a roller 3D case has the footing and its reflection, each a rigid
+  body of its own under its own load. A footing that only touches the plane, such as the strip's at the two faces of its
+  slab, would share nodes with its reflection, so those planes do not unfold.
 
 The coarse cases use the jump Upper, except the three uniform Drucker-Prager ones (:data:`NO_JUMPS`), which use the
 control Upper. Their Upper optimum is one linear velocity field without jumps, and the certificate measures a jump
@@ -34,7 +38,16 @@ violation relative to the largest jump (interface 17.4 step 3). There that is ro
 so whether the jump Upper certifies changes with the solver, with ``k`` and with the mesh, and says nothing about the
 gate. The optimum is the same in both spaces. (Von Mises has no inequality on a jump, so it is not affected.)
 
-Not run here, because they are too large for this lane: the strip, Prandtl and 3D cases. ``test_coverage`` lists them.
+The large cases. Of the strips, the Prandtl strips and the eight 3D cases, the CI job runs only doubling on the coarsest
+strip mesh. A certified 3D Lower alone takes minutes. This file is also a command that runs one gate on one case at its
+coarsest mesh, outside the job, and writes a small JSON record (:func:`run_gate`)::
+
+    python tests/limit_lane_property_gates.py list
+    python tests/limit_lane_property_gates.py run --case upper3d_roller_phi20 --gate doubling --out DIR
+
+``list`` says for every active case and gate whether the job runs it (``ci``), this command does (``run``), or the gate
+does not apply (``no``), and why not. ``test_coverage`` fixes that table. ``run`` ends with 0 when both certified values
+agree, 1 when they differ or one is missing, and 2 when the gate does not apply.
 
 Tolerance. The two problems have the same discrete optimum, or one and its double. A certified Lower value is below it
 and a certified Upper value above it, each by the solver's error and the checker's repair. The contract allows a
@@ -42,15 +55,31 @@ certified pair on one mesh ``TOL_CASE_EXACT_GAP = 1e-6`` when the optimum is exa
 gates use it. The child solves to 1e-9 and measured differences are below 1e-7. A value of the wrong side cannot use the
 allowance to pass, because only certified values are compared.
 """
+import argparse
+import functools
+import hashlib
+import json
 import math
+import platform
+import sys
+import tempfile
+import time
+from datetime import date
+from importlib.metadata import version
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+import limit_certificate as checker
 import limit_lane
+import limit_open_solver as child
+import limit_reference as reference
 import test_limit_contract as contract
-from limit_lane import CONTROL, JUMP, LOWER, lane  # noqa: F401  (pytest fixture)
+from limit_lane import CONTROL, FIRST, JUMP, LOWER, SECOND, lane  # noqa: F401  (pytest fixture)
 
+pytest_plugins = ["limit_lane_guard"]
 TOLERANCE = contract.TOLERANCES["TOL_CASE_EXACT_GAP"]
 CONTROL_MARGIN = 1e-3                       # a broken premise must show at 1000 tolerances; the smallest measured is 4e-3
 BOUNDS = [LOWER, JUMP]
@@ -150,16 +179,22 @@ def unfolded(problem, arrays, name):
 
     The mesh, the boundary sets, the tractions and the footing are reflected, so the full mesh has the symmetry of the
     load. The set itself disappears, the restraints it needs on the footing are released, and a footing on the plane
-    gets twice its half load. What the reflection does not preserve is refused by an assertion."""
+    gets twice its half load. A footing away from the plane gets a twin with the reflected load and the same restraints.
+    What the reflection does not preserve is refused by an assertion."""
     index, axis, coordinate = plane_of(problem, arrays, name)
     assert problem["boundary_sets"][index]["kind"] == "symmetry"
     odd = odd_components(axis)
     for region in problem["regions"]:
         assert region["b0"][axis] == region["b1"][axis] == 0.0, "a body force across the plane is not symmetric"
-    for footing in problem["footings"]:
-        assert footing["x_ref"][axis] == coordinate, "the footing is not centred on the plane"
     mirror = np.ones(3)
     mirror[axis] = -1.0
+    footings, twin_footing = list(problem["footings"]), {}
+    for i, footing in enumerate(problem["footings"]):
+        twin_footing[i] = i
+        if footing["x_ref"][axis] != coordinate:
+            twin_footing[i] = len(footings)
+            x_ref = [2.0 * coordinate - x if a == axis else x for a, x in enumerate(footing["x_ref"])]
+            footings.append({**footing, "name": f"{footing['name']}_reflected", "x_ref": x_ref})
 
     corners = arrays["tets"][:, :4]
     vertices = [tuple(x) for x in arrays["nodes"][: int(corners.max()) + 1]]
@@ -175,13 +210,20 @@ def unfolded(problem, arrays, name):
     # A reflection reverses the orientation, so two vertices of every reflected tetrahedron change places.
     nodes, tets = contract.tet10_from_tet4(np.array(vertices), np.vstack([corners, twin[corners][:, [0, 1, 3, 2]]]))
 
-    # A symmetry set is one plane (interface 5), so a roller the reflection moves becomes a set of its own.
+    # A symmetry set is one plane (interface 5), so a roller the reflection moves becomes a set of its own, and so does the
+    # contact of a footing that gets a twin.
     sets, reflected_set = list(problem["boundary_sets"]), {}
     for i, item in enumerate(problem["boundary_sets"]):
-        reflected_set[i] = i
-        if item["kind"] == "symmetry" and i != index and plane_of(problem, arrays, item["name"])[1] == axis:
+        reflected_set[i], own = i, {}
+        if item["kind"] == "footing" and twin_footing[item["footing"]] != item["footing"]:
+            own = {"footing": twin_footing[item["footing"]]}
+            face = [arrays["nodes"][arrays["tets"][e][list(contract.FACET_VERTICES[f])]][:, axis]
+                    for (e, f), owner in zip(arrays["facets"], arrays["facet_set"]) if owner == i]
+            assert not np.any(np.array(face) == coordinate), "the footing touches the plane away from its centre"
+        moved = item["kind"] == "symmetry" and i != index and plane_of(problem, arrays, item["name"])[1] == axis
+        if own or moved:
             reflected_set[i] = len(sets)
-            sets.append({**item, "name": f"{item['name']}_reflected"})
+            sets.append({**item, **own, "name": f"{item['name']}_reflected"})
     data = {}                               # the three vertices of a facet -> set, tractions at each of them
     for (e, f), owner, t0, t1 in zip(arrays["facets"], arrays["facet_set"], arrays["t0"], arrays["t1"]):
         if owner == index:
@@ -199,18 +241,21 @@ def unfolded(problem, arrays, name):
         tractions.append([values[v] for v in face])
     tractions = np.array(tractions)         # (facet, vertex, t0 or t1, component)
 
-    queries = []
-    for query in problem["queries"]:
-        for table in (query["F0"], query["F1"]):
-            assert not any(row[c] for row in table for c in odd), "a load across the plane is not symmetric"
-        queries.append({**query, "F0": [[2.0 * v for v in row] for row in query["F0"]],
-                        "F1": [[2.0 * v for v in row] for row in query["F1"]],
-                        "restrained": [[f, c] for f, c in query["restrained"] if c not in odd]})
+    def loads(table):
+        centred = [twin_footing[i] == i for i in range(len(table))]
+        assert not any(row[c] for row, on in zip(table, centred) if on for c in odd), "a load across the plane is not symmetric"
+        return [[2.0 * v for v in row] if on else list(row) for row, on in zip(table, centred)] \
+            + [[-v if c in odd else v for c, v in enumerate(row)] for row, on in zip(table, centred) if not on]
+
+    queries = [{**query, "F0": loads(query["F0"]), "F1": loads(query["F1"]),
+                "restrained": [[f, c] for f, c in query["restrained"] if twin_footing[f] != f or c not in odd]
+                + [[twin_footing[f], c] for f, c in query["restrained"] if twin_footing[f] != f]}
+               for query in problem["queries"]]
     full = {"nodes": nodes.astype("<f8"), "tets": tets.astype("<i8"),
             "element_region": np.tile(arrays["element_region"], 2), "facets": np.array(exterior, dtype="<i8"),
             "facet_set": np.array(owners, dtype="<i8"), "t0": tractions[:, :, 0].astype("<f8"),
             "t1": tractions[:, :, 1].astype("<f8")}
-    return limit_lane.changed(problem, full, f"{problem['name']}:unfolded in {name}", queries=queries,
+    return limit_lane.changed(problem, full, f"{problem['name']}:unfolded in {name}", queries=queries, footings=footings,
                               boundary_sets=[item for i, item in enumerate(sets) if i != index],
                               length_scale=float(np.max(np.ptp(nodes, axis=0))))
 
@@ -229,17 +274,37 @@ def why_not_doubled(problem, arrays):
     return reasons
 
 
-def symmetry_planes(problem, arrays):
-    """The symmetry sets in which :func:`unfolded` accepts the problem."""
-    planes = []
+def why_not_unfolded(problem, arrays):
+    """``{symmetry set: why it does not unfold}``, with ``""`` for one that :func:`unfolded` accepts."""
+    reasons = {}
     for item in problem["boundary_sets"]:
         if item["kind"] == "symmetry":
             try:
                 unfolded(problem, arrays, item["name"])
-            except AssertionError:
-                continue
-            planes.append(item["name"])
-    return planes
+                reasons[item["name"]] = ""
+            except AssertionError as error:
+                reasons[item["name"]] = str(error).splitlines()[0]
+    return reasons
+
+
+def symmetry_planes(problem, arrays):
+    """The symmetry sets in which :func:`unfolded` accepts the problem, one through the centre of the footing first."""
+    planes = [name for name, why in why_not_unfolded(problem, arrays).items() if not why]
+    return sorted(planes, key=lambda name: len(unfolded(problem, arrays, name)[0]["footings"]))
+
+
+GATES = ("rotation", "doubling", "half")
+NO_PLANE = "no symmetry set, the case is a full model"
+
+
+def why_not(gate, problem, arrays):
+    """Why a gate does not apply to a problem, or ``""`` when it does."""
+    if gate == "rotation":
+        return ""
+    if gate == "doubling":
+        return "; ".join(why_not_doubled(problem, arrays))
+    reasons = why_not_unfolded(problem, arrays)
+    return "" if "" in reasons.values() else "; ".join(f"{n}: {why}" for n, why in reasons.items()) or NO_PLANE
 
 
 # ---------------------------------------------------------------------------------------------
@@ -263,8 +328,8 @@ def full_block(criterion, weight=WEIGHT, load=None):
 
 
 def difference(first, second, factor=1.0):
-    """Relative difference of two certified values, ``|second - factor first| / (factor first)``."""
-    return abs(second.certified - factor * first.certified) / (factor * first.certified)
+    """Relative difference of two certified values, ``|second - factor first| / |factor first|``."""
+    return abs(second.certified - factor * first.certified) / abs(factor * first.certified)
 
 
 CASES = contract.parse_cases()
@@ -276,12 +341,24 @@ DOUBLED = ["vm_uniaxial_tension", "dp_uniaxial_tension", "dp_uniaxial_compressio
 UNFOLDED = {"vm_uniaxial_tension": "x0", "dp_uniaxial_tension": "x0", "dp_uniaxial_compression": "x0",
             "dp_hydrostatic_tension": "x0", "vm_tension_dead_load": "y0", "vm_body_force_shear_block": "z0",
             "vm_dead_gravity_shear_layer": "y0", "dp_weighted_apex_column": "x0", "vm_weighted_column_sandwich": "x0"}
+STRIP = "tresca_strip_vm_thin_slab"
+IN_JOB = {"rotation": SMALL, "doubling": [*DOUBLED, STRIP], "half": list(UNFOLDED)}    # what the CI job runs
+
+
+def formulation_of(name, bound):
+    """The formulation that gives a case's Lower or Upper bound here."""
+    return LOWER if bound == "lower" else CONTROL if name in NO_JUMPS else JUMP
 
 
 def small_case(name, bound):
-    """A coarse case on its first mesh, and the formulation that gives its Lower or Upper bound here."""
-    formulation = LOWER if bound == "lower" else CONTROL if name in NO_JUMPS else JUMP
-    return *contract.case_problem_cached(CASES[name], 0), formulation
+    """A coarse case on its first mesh, with that formulation."""
+    return *contract.case_problem_cached(CASES[name], 0), formulation_of(name, bound)
+
+
+def test_the_difference_does_not_depend_on_the_sign():
+    first, second = SimpleNamespace(certified=-0.2), SimpleNamespace(certified=-0.6)
+    assert difference(first, second) == pytest.approx(2.0) == difference(second, first) * 3.0
+    assert difference(first, second, factor=3.0) == pytest.approx(0.0, abs=1e-15)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -335,7 +412,7 @@ def test_doubling_cohesion_doubles_the_certified_bound(lane, criterion, formulat
 
 
 @pytest.mark.parametrize("bound", ["lower", "upper"])
-@pytest.mark.parametrize("name", DOUBLED)
+@pytest.mark.parametrize("name", IN_JOB["doubling"])
 def test_doubling_cohesion_of_the_coarse_cases(lane, name, bound):  # noqa: F811
     problem, arrays, formulation = small_case(name, bound)
     assert difference(lane.bound(problem, arrays, formulation), lane.bound(*doubled(problem, arrays), formulation),
@@ -355,6 +432,29 @@ def test_half_model_equals_the_full_model(lane, criterion, formulation):  # noqa
     assert difference(whole, lane.bound(*half, formulation)) <= TOLERANCE
     # Control: a pad free to slide off the plane and to rock is not half of the symmetric footing (interface 6).
     assert difference(whole, lane.bound(*half_block(criterion, restrained=""), formulation)) > CONTROL_MARGIN
+
+
+@pytest.mark.parametrize("formulation", BOUNDS)
+@pytest.mark.parametrize("criterion", REGIONS)
+def test_a_roller_wall_reflects_the_footing(lane, criterion, formulation):  # noqa: F811
+    """As in the roller 3D cases: two footings, here the block's pad and its image in the wall ``side``."""
+    half = half_block(criterion)
+    full = unfolded(*half, "side")
+    assert [footing["x_ref"] for footing in full[0]["footings"]] == [[0.0, 0.5, 0.0], [2.0, 0.5, 0.0]]
+    assert full[0]["queries"][0]["restrained"] == [[0, 0], [0, 4], [0, 5], [1, 0], [1, 4], [1, 5]]
+    assert difference(lane.bound(*full, formulation), lane.bound(*half, formulation)) <= TOLERANCE
+
+
+def test_a_reflected_footing_carries_the_reflected_load():
+    problem, arrays = half_block("von_mises")
+    query = problem["queries"][0]
+    problem, arrays = limit_lane.changed(problem, arrays, "loaded", queries=[{**query, "F1": [[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]]}])
+    # A force along the normal of the plane turns round, and so does a moment about an axis in the plane.
+    assert unfolded(problem, arrays, "side")[0]["queries"][0]["F1"][1] == [-1.0, 2.0, 3.0, 4.0, -5.0, -6.0]
+    corner = half_block("von_mises")
+    corner = limit_lane.changed(*corner, "corner", footings=[{**corner[0]["footings"][0], "x_ref": [0.1, 0.5, 0.0]}])
+    with pytest.raises(AssertionError, match="touches the plane"):
+        unfolded(*corner, "middle")
 
 
 @pytest.mark.parametrize("bound", ["lower", "upper"])
@@ -379,20 +479,181 @@ def test_a_load_across_the_plane_has_no_half_model():
 # Coverage: which gate applies to which P0 case, read from the problems themselves
 # ---------------------------------------------------------------------------------------------
 
+ACTIVE = {name: case for name, case in CASES.items() if case["status"] == "active"}
+CI, RUN, NO = "ci", "run", "no"
+
+
+@functools.lru_cache(maxsize=None)
+def coverage():
+    """``((case, tets, gate, status, why), ...)`` of every active case and gate; ``why`` only where the gate does not apply."""
+    table = []
+    for name, case in ACTIVE.items():
+        operator = case["class"] == "operator_work"
+        problem, arrays = (None, None) if operator else contract.case_problem_cached(case, 0)
+        for gate in GATES:
+            why = "an operator check, no bound to compare" if operator else why_not(gate, problem, arrays)
+            status = NO if why else CI if name in IN_JOB[gate] else RUN
+            assert not why or name not in IN_JOB[gate], f"the job runs {gate} on {name}, where it does not apply: {why}"
+            table.append((name, 0 if operator else len(arrays["tets"]), gate, status, why))
+    return tuple(table)
+
+
 def test_coverage():
-    active = {name: case for name, case in CASES.items() if case["status"] == "active" and case["class"] != "operator_work"}
-    problems = {name: contract.case_problem_cached(case, 0) for name, case in active.items()}
-    excused = {name: why_not_doubled(*problem) for name, problem in problems.items() if why_not_doubled(*problem)}
-    assert excused == {"vm_tension_dead_load": ["dead traction"], "vm_weighted_column_sandwich": ["self-weight in soil"],
-                       "vm_dead_gravity_shear_layer": ["self-weight in soil", "dead traction"],
-                       "dp_weighted_apex_column": ["self-weight in soil"],
-                       "tresca_strip_weighted_insensitive": ["self-weight in soil"],
-                       "dp_prandtl_surcharge_thin_slab": ["dead traction"]}
-    assert set(DOUBLED) == set(SMALL) - set(excused)
-    foldable = {name for name in SMALL if symmetry_planes(*problems[name])}
-    assert foldable == set(UNFOLDED) == set(SMALL) - {"vm_plate_shear", "vm_plate_shear_offset_ref"}
-    assert all(UNFOLDED[name] in symmetry_planes(*problems[name]) for name in UNFOLDED)
-    # Too large for this lane, so no property gate of this file has run on them.
-    assert set(active) - set(SMALL) == {
-        "tresca_strip_vm_thin_slab", "tresca_strip_weighted_insensitive", "dp_prandtl_cohesion_thin_slab",
-        "dp_prandtl_surcharge_thin_slab", *(f"upper3d_{wall}_phi{phi}" for wall in ("fixed", "roller") for phi in ("00", "10", "20", "30"))}
+    table = {(name, gate): (status, why) for name, _, gate, status, why in coverage()}
+    strips = ["tresca_strip_vm_thin_slab", "tresca_strip_weighted_insensitive", "dp_prandtl_cohesion_thin_slab",
+              "dp_prandtl_surcharge_thin_slab"]
+    boxes = {wall: [f"upper3d_{wall}_phi{phi}" for phi in ("00", "10", "20", "30")] for wall in ("fixed", "roller")}
+    assert set(ACTIVE) == {*SMALL, *strips, *boxes["fixed"], *boxes["roller"], "gravity_work_rigid_motion"}
+    # Where a gate does not apply, and why.
+    operator = "an operator check, no bound to compare"
+    assert {key: why for key, (status, why) in table.items() if status == NO} == {
+        **{("gravity_work_rigid_motion", gate): operator for gate in GATES},
+        ("vm_tension_dead_load", "doubling"): "dead traction",
+        ("vm_weighted_column_sandwich", "doubling"): "self-weight in soil",
+        ("vm_dead_gravity_shear_layer", "doubling"): "self-weight in soil; dead traction",
+        ("dp_weighted_apex_column", "doubling"): "self-weight in soil",
+        ("tresca_strip_weighted_insensitive", "doubling"): "self-weight in soil",
+        ("dp_prandtl_surcharge_thin_slab", "doubling"): "dead traction",
+        **{(name, "half"): NO_PLANE for name in ("vm_plate_shear", "vm_plate_shear_offset_ref", *boxes["fixed"])}}
+    # Where it applies and this job does not run it: exit item 8 of ADR 237, 18.2 needs a record of the command below.
+    assert {key for key, (status, _) in table.items() if status == RUN} == {
+        *((name, "rotation") for name in (*strips, *boxes["fixed"], *boxes["roller"])),
+        *((name, "doubling") for name in ("dp_prandtl_cohesion_thin_slab", *boxes["fixed"], *boxes["roller"])),
+        *((name, "half") for name in (*strips, *boxes["roller"]))}
+    planes = {name: symmetry_planes(*contract.case_problem_cached(ACTIVE[name], 0))
+              for name in (*UNFOLDED, *strips, *boxes["roller"])}
+    assert all(UNFOLDED[name] in planes[name] for name in UNFOLDED)
+    assert all(planes[name][0] == "axis" for name in strips) and all(planes[name][0] == "xmin" for name in boxes["roller"])
+
+
+# ---------------------------------------------------------------------------------------------
+# One gate on one case, outside the CI job
+# ---------------------------------------------------------------------------------------------
+
+FORMAT_RECORD, RECORD_VERSION = "ladruno-limit-property-gate", 0
+SOURCES = [Path(module.__file__) for module in (checker, reference, contract, limit_lane, child)] + [Path(__file__)]
+# The job's regularisation, then Clarabel's own default, because at the first one Clarabel gives no 3D Lower. The order
+# matters for a frictional 3D Upper: at 1e-8 it ends as almost solved, the checker has more to repair, and the repair
+# alone moves the certified value by up to 4e-6 (upper3d_roller_phi20). At 1e-7 it is solved and that falls below 1e-7.
+RUN_REGULARISATIONS = (child.STATIC_REGULARISATION, 1e-8)
+
+
+def changed_by(gate, problem, arrays):
+    """The changed problem of a gate, the factor between the two bounds, and what was changed."""
+    if gate == "rotation":
+        turn = turn_for(problem)
+        axis_turn = turn is QUARTER_TURN
+        return rotated(problem, arrays, turn), 1.0, "a quarter turn about z" if axis_turn else f"{TURN_ANGLE} rad about {TURN_AXIS}"
+    if gate == "doubling":
+        return doubled(problem, arrays), 2.0, "k doubled in every region"
+    plane = symmetry_planes(problem, arrays)[0]
+    return unfolded(problem, arrays, plane), 1.0, f"unfolded in {plane}"
+
+
+def text_sha256(path):
+    """SHA-256 of a source file with LF line ends, so that a Windows checkout gives the same digest."""
+    return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def side_record(limits, problem, arrays, formulation, solver):
+    """One bound of a record, and the :class:`limit_lane.Bound` when it is certified. A failure is recorded, not raised."""
+    start = time.perf_counter()
+    side = {"name": problem["name"], "tets": len(arrays["tets"]), "problem_sha256": problem["problem_sha256"],
+            "value_certified": None, "failure": None}
+    try:
+        bound = limits.bound(problem, arrays, formulation, solver)
+    except (limit_lane.LaneFailure, contract.ContractError) as error:
+        return {**side, "failure": str(error), "wall_time_s": time.perf_counter() - start}, None
+    certificate = bound.certificate
+    side.update(program_sha256=child.program_sha256(limits.program(problem, arrays, formulation)[1]),
+                result_sha256=bound.result["result_sha256"], solver_status=bound.result["solver_status"],
+                solver_settings=bound.result["solver"]["settings"], solver_wall_time_s=bound.result["wall_time_s"],
+                wall_time_s=time.perf_counter() - start, certificate_sha256=certificate and contract.certificate_hash(certificate),
+                refusal=bound.refusal)
+    if bound.admissible:
+        # The candidate is no bound. It is here because a large repair is the first thing to look for in a difference.
+        side.update(value_certified=bound.certified, floor=certificate["floor"], value_candidate=certificate["value_candidate"],
+                    repair_mu=certificate["checks"]["repair_mu"])
+        return side, bound
+    return {**side, "failure": f"not certified: {bound.reasons}"}, None
+
+
+def run_gate(name, gate, out, solver=FIRST, time_limit=1800.0, regularisations=RUN_REGULARISATIONS, files=None):
+    """Run one gate on mesh 0 of one case for the Lower and the Upper. Writes the record and returns it with its path."""
+    problem, arrays = contract.case_problem_cached(ACTIVE[name], 0)
+    changed, factor, change = changed_by(gate, problem, arrays)
+    record = {"format": FORMAT_RECORD, "format_version": RECORD_VERSION, "case": name, "mesh": 0, "gate": gate, "change": change,
+              "factor": factor, "tolerance": TOLERANCE, "date": date.today().isoformat(),
+              "solver": {"name": solver, "version": version(solver), "static_regularisations": list(regularisations)},
+              "checker": {"name": checker.CHECKER_NAME, "version": checker.CHECKER_VERSION},
+              "sources": {path.name: text_sha256(path) for path in SOURCES},
+              "platform": f"{platform.system()} {platform.machine()}, Python {platform.python_version()}, numpy {np.__version__}",
+              "bounds": []}
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
+        limits = limit_lane.Lane(files or scratch, time_limit, regularisations)
+        for formulation in (formulation_of(name, "lower"), formulation_of(name, "upper")):
+            first, one = side_record(limits, problem, arrays, formulation, solver)
+            second, two = side_record(limits, *changed, formulation, solver)
+            apart = difference(one, two, factor) if one and two else None
+            record["bounds"].append({"formulation": formulation, "case": first, "changed": second, "relative_difference": apart,
+                                     "passed": apart is not None and apart <= TOLERANCE})
+    record["passed"] = all(bound["passed"] for bound in record["bounds"])
+    path = Path(out) / f"{name}.m0.{gate}.{solver}.property.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, indent=1, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+    return record, path
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="The property gates of ADR 237, section 16, outside the CI job.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("list", help="which gate applies to which case, and why not")
+    run = commands.add_parser("run", help="run one gate on the coarsest mesh of one case and write a JSON record")
+    run.add_argument("--case", required=True, choices=sorted(ACTIVE), metavar="NAME")
+    run.add_argument("--gate", required=True, choices=GATES)
+    run.add_argument("--out", required=True, metavar="DIR", help="where the record goes")
+    run.add_argument("--solver", default=FIRST, choices=(FIRST, SECOND))
+    run.add_argument("--time-limit", type=float, default=1800.0, help="seconds for one solve; QOCO is stopped by the parent")
+    run.add_argument("--static-regularisation", type=float, nargs="+", default=RUN_REGULARISATIONS, metavar="VALUE",
+                     help="tried in this order until the solver gives a solution")
+    run.add_argument("--files", metavar="DIR", help="keep the programs, results and certificates there")
+    args = parser.parse_args(argv)
+    if args.command == "list":
+        for name, tets, gate, status, why in coverage():
+            print(f"{name:34s} {tets or '-':>5} tets  {gate:9s} {status:4s} {why}".rstrip())
+        return 0
+    why = next(why for name, _, gate, _, why in coverage() if (name, gate) == (args.case, args.gate))
+    if why:
+        print(f"{args.gate} does not apply to {args.case}: {why}", file=sys.stderr)
+        return 2
+    record, path = run_gate(args.case, args.gate, args.out, args.solver, args.time_limit, args.static_regularisation, args.files)
+    for bound in record["bounds"]:
+        values = [bound[side]["value_certified"] or bound[side]["failure"] for side in ("case", "changed")]
+        print(f"{'pass' if bound['passed'] else 'FAIL'} {bound['formulation']}: {values[0]} and {values[1]}, "
+              f"factor {record['factor']}, relative difference {bound['relative_difference']}")
+    print(path)
+    return 0 if record["passed"] else 1
+
+
+def test_the_command_writes_a_record(tmp_path, capsys):
+    assert main(["run", "--case", "vm_uniaxial_tension", "--gate", "doubling", "--out", str(tmp_path)]) == 0
+    path = Path(capsys.readouterr().out.splitlines()[-1])
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["passed"] and [bound["formulation"] for bound in record["bounds"]] == [LOWER, JUMP]
+    for bound in record["bounds"]:
+        one, two = bound["case"], bound["changed"]
+        assert two["value_certified"] == pytest.approx(2.0 * one["value_certified"], rel=TOLERANCE)
+        assert bound["relative_difference"] <= TOLERANCE and one["failure"] is two["failure"] is None
+        assert all(len(side[key]) == 64 for side in (one, two) for key in
+                   ("problem_sha256", "program_sha256", "result_sha256", "certificate_sha256"))
+    assert record["checker"]["version"] == checker.CHECKER_VERSION and "limit_certificate.py" in record["sources"]
+    # A solve that gives nothing is recorded and fails the run; a gate that does not apply is refused.
+    assert main(["run", "--case", "vm_uniaxial_tension", "--gate", "half", "--out", str(tmp_path), "--time-limit", "0"]) == 1
+    failed = json.loads(Path(capsys.readouterr().out.splitlines()[-1]).read_text(encoding="utf-8"))
+    assert not failed["passed"] and "time_limit" in failed["bounds"][0]["case"]["failure"]
+    assert main(["run", "--case", "vm_plate_shear", "--gate", "half", "--out", str(tmp_path)]) == 2
+    assert main(["list"]) == 0 and "vm_plate_shear" in capsys.readouterr().out
+
+
+if __name__ == "__main__":
+    sys.exit(main())
