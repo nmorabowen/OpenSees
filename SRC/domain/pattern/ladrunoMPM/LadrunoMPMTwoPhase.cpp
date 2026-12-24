@@ -35,6 +35,7 @@
 // B-spline ghosts per component. Route S (mode F) is not built here.
 
 #include "LadrunoMPMPattern.h"
+#include "LadrunoMPMFaceLoad.h"      // WP-1435: hatIntegral
 
 #include <Domain.h>
 #include <Node.h>
@@ -75,19 +76,8 @@ const char *faceName(int f)
   static const char *names[6] = {"xmin", "xmax", "ymin", "ymax", "zmin", "zmax"};
   return (f >= 0 && f < 6) ? names[f] : "?";
 }
-
-// int over [lo, hi] of the hat of half-width h centred at xa (P10b)
-double hatIntegral(double xa, double h, double lo, double hi)
-{
-  auto g = [h](double u) { return u - u * u / (2.0 * h); };   // int_0^u (1 - s/h) ds
-  double s = 0.0;
-  const double a = std::max(lo, xa), b = std::min(hi, xa + h);           // right half
-  if (b > a) s += g(b - xa) - g(a - xa);
-  const double c = std::max(lo, xa - h), d = std::min(hi, xa);           // left half
-  if (d > c) s += g(xa - c) - g(xa - d);
-  return s;
-}
 }  // namespace
+using ladruno_mpm::hatIntegral;          // the traction's nodal weight, shared with the load check (WP-1435)
 
 // ---------------------------------------------------------------------------
 //  Settings (P1, P5, P6, P8, P10, P10b)
@@ -234,6 +224,8 @@ LadrunoMPMPattern::setBodyPorePressure(int body, double pv, std::string &err)
 {
   if (stepped) { err = "initial conditions cannot change after the first step (`mpm reset` first)"; return -1; }
   if (!std::isfinite(pv)) { err = "p must be finite"; return -1; }
+  err = noSuchBody(body);            // WP-1435 (R5)
+  if (!err.empty()) return -1;
   int n = 0;
   for (int p = 0; p < eng.P.size(); p++)
     if (eng.P.body[p] == body) { eng.P.pw[p] = pv; n++; }
@@ -362,17 +354,7 @@ LadrunoMPMPattern::twoPhaseAdmission(const LadrunoMPMAnalysisRefs &A) const
   for (int f = 0; f < 6; f++)
     if (eng.fc.plateOn[f] && (eng.fc.fixMask[f] & (1u << (f / 2))))
       return std::string("face ") + faceName(f) + " has a plate and fixes its normal component: refused";
-  if (anyPlate() || tp) {
-    if (eng.par.antiLocking)
-      return std::string("`mpm antiLocking fbar` is refused with ") +
-             (tp ? "a two-phase body (no tested composition with the u-p coupling; LadrunoUP's answer is"
-                   " -formulation bbar; interface P7 (5))"
-                 : "a plate (phase 6)");
-  }
-  if (!tp) return "";
-  if (theMode == MODE_QUASISTATIC)
-    return "mode quasiStatic is refused with a two-phase body: a static step has no S or Q^T rate terms,"
-           " so it cannot consolidate (interface P7 (2)); use mode implicit with Newmark";
+  if (!tp) return "";                // fbar, quasiStatic: settingsAdmission's rows (WP-1435)
   // Fable audit finding 4 (wp-briefs "232l"): mode A's p-active set is a subset of the u-kept set;
   // with massCutoff <= pressureCutoff that is automatic (two-phase mass <= total mass)
   if (theMode != MODE_EXPLICIT && modeAMassCutoff() > eng.par.pCut)
@@ -1153,16 +1135,7 @@ LadrunoMPMPattern::routeSAdmission(void) const
   for (int f = 0; f < 2 * nd; f++) {
     if (eng.fc.plateOn[f] && (eng.fc.fixMask[f] & (1u << (f / 2))))
       return std::string("face ") + faceName(f) + " has a plate and fixes its normal component: refused";
-    if (eng.fc.wallMu[f] >= 0.0)
-      return "`mpm wall` is refused with a two-phase body, a plate or a traction in route S (interface"
-             " §7a Q4: a conditional wall has no fixed M^-1)";
-  }
-  if (!eng.contact.empty())             // WP-232m (tests/mpm_contact_interface.md §2.3)
-    return "`mpm contact` is refused with a two-phase body, a plate, pfix or a traction in route S"
-           " (the u-p step carries one velocity field)";
-  if (eng.par.antiLocking)
-    return "`mpm antiLocking fbar` is refused with a two-phase body, a plate or a traction (no tested"
-           " composition with the u-p coupling; interface P7 (5))";
+  }                                     // wall, contact, fbar: settingsAdmission's rows (WP-1435)
   const bool bspl = ladruno_mpm::isBSpline(eng.par.basis);
   if (bspl && !tractions.empty())
     return "`mpm traction` on a B-spline basis is refused in phase 6 (interface P10b)";
@@ -1466,7 +1439,7 @@ LadrunoMPMPattern::debugAssemble(const std::string &path, double dt, const Ladru
     return -1;
   }
   if (!(dt > 0.0)) { err = "dt must be > 0"; return -1; }
-  if (admitAnalysis(A, err) < 0) return -1;
+  if (admitAnalysis(driverNow(), A, err) < 0) return -1;
   if (elementsRestored && relinkElements(err) < 0) return -1;
   Domain *dom = this->getDomain();
   armedWindow = true;

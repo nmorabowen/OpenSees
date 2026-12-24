@@ -106,6 +106,8 @@ Each prints `WARNING mpm seam -- …` through `fail()` (`OPS.cpp:123-127`) and s
 | `-enforce` other than `penalty` / `al` | `seam <name> -- -enforce penalty\|al` |
 | `-free` with `-dofs`, `-k`, `-alpha` or `-enforce` | `seam <name> -- -free takes no -dofs, -k, -alpha or -enforce` |
 | any other option (`-pressure`, `-absolute`, `-matN`, `-bipenalty`, …) | `seam <name> -- unknown option '<token>'` |
+| a value that belongs to no option (WP-1435) | `seam -- argument(s) not understood: \`<token> …\`. Read: \`mpm seam …\`. Refused, nothing changed. <the malformed message>` |
+| an empty text, in any place (WP-1435) | `seam <slot> -- the text is empty. Refused, nothing changed` |
 | OpenSeesSP / MP | the existing parallel-build refusal (`OPS.cpp`, ADR 232 §5.1) |
 
 ---

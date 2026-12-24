@@ -103,15 +103,18 @@ const int    MUT_S_NOG0 = 13;
 const int    MUT_S_ONESIDE = 14;
 const int    MUT_S_RAWS = 15;
 const int    MUT_S_BORNREF = 16;
-// 17 and 18 are reserved by WP-1435.
+// WP-1435 (A6): host and command only, the step ignores them. 17 makes the settings admission
+// answer "ok", 18 the leftover-argument check answer "none".
+const int    MUT_A_SKIP = 17;
+const int    MUT_A_ARGDROP = 18;
 // WP-320: the two mutants of the opening law; both live in DruckerPrager.cpp, the engine ignores them. 19 turns
 // the gap into plastic strain at every commit, 20 lets the cone dilate while a point is open.
 const int    MUT_M_GAPFORGET = 19;
 const int    MUT_M_OPENDILATE = 20;
 // WP-318 (T9): the mode-A tangent (the particle element and the matrix-free linearisation) and
-// the mass cut-off (prepareStep, buildPSup, the matrix-free step). 21: `mpm tangent full` returns the reduced matrix; 22: the
-// cut-off compares nodal masses with the heaviest particle of the model; 23: no midpoint terms;
-// 24: WP-232j's F-bar terms on the exact modulus; 25: the heaviest particle in reach.
+// the mass cut-off (prepareStep, buildPSup, the matrix-free step). 21: `mpm tangent full` returns the
+// reduced matrix; 22: the cut-off compares nodal masses with the heaviest particle of the model; 23: no
+// midpoint terms; 24: WP-232j's F-bar terms on the exact modulus; 25: the heaviest particle in reach.
 const int    MUT_MATGEO = 21;
 const int    MUT_MCUTGLOBAL = 22;
 const int    MUT_MATMID = 23;
