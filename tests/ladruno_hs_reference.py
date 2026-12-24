@@ -1158,6 +1158,9 @@ def _hssmall_predictor(
 # --------------------------------------------------------------------------- #
 #  2D (p, q) Return-Map Solvers + Analytical Sensitivity d(p,q)/d(p_tr,q_tr,x,Ge)#
 # --------------------------------------------------------------------------- #
+SHEAR_ADM_TOL = 1.0e-9  # HSParams::kShearAdmTol (WP-1264)
+
+
 def _solve_regime1_shear(
     p: HSParams,
     p_tr: float,
@@ -1257,12 +1260,14 @@ def _solve_regime1_shear(
             break
 
     # 1D bracketed Newton-bisection fallback on q in [0, q_tr]:
+    n_inner = 35  # iterations of the inner p(q) solve
+
     def solve_p_for_q(q_val: float) -> float:
         e = inv_3Ge * (q_tr - q_val)
         p_lo = p_min_val
         p_hi = max(p_lo, p_tr + Ke * max(0.0, p.sin_psi) * c_max * e)
         p_est = max(p_lo, min(p_hi, p_tr))
-        for _ in range(35):
+        for _ in range(n_inner):
             s_psim, dspsi_dp, _ = _rowe_dilatancy(p, p_est, q_val, void_ratio, k3, Th_sig)
             cg, _, dcg_ds = gamma_factor(k1, dk1_dx, s_psim)
             r0 = p_est - p_tr - Ke * s_psim * cg * e
@@ -1295,6 +1300,7 @@ def _solve_regime1_shear(
                 qh = qm
         q_hi = ql
 
+    q_max = q_hi
     r1_hi, p_hi_sol = eval_r1_at_q(q_hi)
     if r1_hi < -1.0e-13:
         return False, p_cur, q_cur, 0.0, np.zeros((2, 4))
@@ -1325,6 +1331,22 @@ def _solve_regime1_shear(
             else 0.5 * (q_lo + q_hi)
         )
 
+    # WP-1264: the bracket holds the root, but on the kink of sin psi_m 35 inner iterations do not close p(q) and
+    # the loop above stalls above 1e-13. Bisection with 100 inner iterations, from the whole bracket (mirror of
+    # solve_regime1_shear).
+    n_inner = 100
+    q_lo, q_hi = 0.0, q_max
+    for _ in range(80):
+        q_est = 0.5 * (q_lo + q_hi)
+        r1, p_est = eval_r1_at_q(q_est)
+        if abs(r1) < 1.0e-13 or q_hi - q_lo <= 1.0e-15 * q_tr:
+            if abs(r1) < 1.0e-9:
+                return finalize_sens(p_est, q_est)
+            break
+        if r1 > 0.0:
+            q_hi = q_est
+        else:
+            q_lo = q_est
     return False, p_cur, q_cur, 0.0, np.zeros((2, 4))
 
 
@@ -2309,6 +2331,8 @@ def return_map_3d(
 
     # Try single-surface Shear (Regime 1) or Failure (Regime 2) first if shear is violated:
     # Note: e_max dilatancy cutoff is gated on st_n.void_ratio for C^1 Newton-Raphson smoothness.
+    # WP-1264: a failure return outside the shear surface, used only when no other active set closes.
+    last2 = None
     if (not solved) and (f_shear_tr > 1.0e-12 or f_fail_tr > 1.0e-12):
         ok1, p1, q1, dgam1, sens1 = _solve_regime1_shear(
             p, p_tr, q_tr, x_tr, Ke, Ge, st_n.gamma_p, st_n.void_ratio
@@ -2325,10 +2349,15 @@ def return_map_3d(
             )
             if ok2:
                 fc2 = (q2 ** 2) / (p.alpha_cap ** 2) + (p2 + p.a_apex) ** 2 - pp_hat_n ** 2
-                if fc2 <= 1.0e-8:
+                # WP-1264: a failure return is admissible only inside the shear surface too.
+                Phi2 = _phi_shear(p, p2, q2, k3_tr, Th_sig_tr)[0]
+                shear_ok = Phi2 <= st_n.gamma_p + dgam2 + SHEAR_ADM_TOL
+                if fc2 <= 1.0e-8 and shear_ok:
                     p_new, q_new, st_new.gamma_p, sens = p2, q2, st_n.gamma_p + dgam2, sens2
                     regime = "failure"
                     solved = True
+                elif fc2 <= 1.0e-8:
+                    last2 = (p2, q2, dgam2, sens2)
 
     # Try single-surface Cap (Regime 3) if not yet solved and cap is violated:
     if (not solved) and f_cap_tr > 1.0e-10:
@@ -2372,6 +2401,11 @@ def return_map_3d(
                     sens4f,
                 )
                 regime = "failure_cap"
+                solved = True
+            elif last2 is not None:  # near the floored apex a state can have no admissible return
+                p_new, q_new, sens = last2[0], last2[1], last2[3]
+                st_new.gamma_p = st_n.gamma_p + last2[2]
+                regime = "failure"
                 solved = True
 
     # WP-310 (G05): the Rankine plane sigma_3 = p - k3 q >= s3c (cone first: the cone / cap return is kept when it

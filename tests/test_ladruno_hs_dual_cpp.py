@@ -6,8 +6,8 @@ regimes and the tension corner, Mohr-Coulomb and Matsuoka-Nakai, HS and HSsmall,
 sigma3 and mean-p stiffness, a non-proportional committed path, the WP-210 states
 q_tr -> 0 and the tension cutoff above the apex in all four modes, the tension cutoff at
 the floored apex p_cut = p_min - a (WP-285 G07), the stress-free c' = 0 / c' = 1 apex point
-and the c' = 0 point with a cap a hair above the apex (WP-285 part 3, SFAPEX), and states 1e-7
-either side of every
+and the c' = 0 point with a cap a hair above the apex (WP-285 part 3, SFAPEX), four dense dilatant steps
+that return on the shear+cap corner (WP-1264), and states 1e-7 either side of every
 regime switch found along ten strain rays). Every gate below is
 ALSO applied inside the C++ check, which exits non-zero (FAILTOL lines) on any miss, so a
 mutated kernel cannot print LADRUNO_HS_DUAL_OK (WP-268 review m4):

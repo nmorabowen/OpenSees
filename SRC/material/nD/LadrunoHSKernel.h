@@ -213,6 +213,9 @@ struct HSParams {
   // refuse a step below kappa / 2 at runtime (fail closed).
   int    contractancy = CONTRACTANCY_OFF;
   static constexpr double kContractKappa = 0.25;
+  // Ladruno WP-1264: slack of the shear test on a failure return. A plastic shear strain (gamma_p is 0 in a virgin
+  // state, so a relative slack has no meaning there); its effect on the stress is at most about 1.5 G x 1e-9.
+  static constexpr double kShearAdmTol = 1.0e-9;
 
   // Formulation switches:
   int    lode_shape   = LODE_MC;
@@ -1777,12 +1780,13 @@ inline bool solve_regime1_shear(
   }
 
   // 1D bracketed Newton-bisection fallback on q in [0, q_tr]:
+  int n_inner = 35;   // iterations of the inner p(q) solve
   auto solve_p_for_q = [&](double q_val) -> double {
     double e     = inv_3Ge * (q_tr - q_val);
     double p_lo  = p_min_val;
     double p_hi  = std::max(p_lo, p_tr + Ke * std::max(0.0, p.sin_psi) * c_max * e);
     double p_est = std::max(p_lo, std::min(p_hi, p_tr));
-    for (int it = 0; it < 35; ++it) {
+    for (int it = 0; it < n_inner; ++it) {
       double s_psim = 0.0, dspsi_dp = 0.0, dspsi_dq = 0.0;
       rowe_dilatancy(p, p_est, q_val, void_ratio, s_psim, dspsi_dp, dspsi_dq, k3, Theta_sig);
       double cg = 0.0, dcg_dx = 0.0, dcg_ds = 0.0;
@@ -1818,6 +1822,7 @@ inline bool solve_regime1_shear(
     }
     q_hi = ql;
   }
+  const double q_max = q_hi;
   double r1_hi = eval_r1_at_q(q_hi, p_hi_sol);
   if (r1_hi < -1.0e-13) return false;
   if (std::abs(r1_hi) < 1.0e-13) return finalize_sens(p_hi_sol, q_hi);
@@ -1840,6 +1845,23 @@ inline bool solve_regime1_shear(
     q_est = (q_sec > q_lo + 0.05 * (q_hi - q_lo) && q_sec < q_hi - 0.05 * (q_hi - q_lo))
                 ? q_sec
                 : 0.5 * (q_lo + q_hi);
+  }
+  // Ladruno WP-1264: R1 changes sign over [0, q_max], so the root is there, but the loop above can close its bracket at
+  // |R1| of 1e-10 to 1e-12, above the 1e-13 test: on the kink of sin psi_m (the ramp of rowe_dilatancy) the inner p(q)
+  // solve falls back to bisection and 35 iterations do not close it. Solve again by bisection with 100 inner
+  // iterations, from the whole bracket (the closed one was built with inexact p). |R1| < 1e-9 is accepted on a closed
+  // bracket, as regimes 3 and 4 do. Only calls that returned false before WP-1264 get here; the caller then took the
+  // failure return or the failure+cap corner.
+  n_inner = 100;
+  q_lo = 0.0;
+  q_hi = q_max;
+  for (int it = 0; it < 80; ++it) {
+    q_est = 0.5 * (q_lo + q_hi);
+    const double r1 = eval_r1_at_q(q_est, p_est);
+    if (std::abs(r1) < 1.0e-13 || q_hi - q_lo <= 1.0e-15 * q_tr)
+      return std::abs(r1) < 1.0e-9 && finalize_sens(p_est, q_est);
+    if (r1 > 0.0) q_hi = q_est;
+    else          q_lo = q_est;
   }
   return false;
 }
@@ -3116,6 +3138,10 @@ inline ActiveRegime return_map_3d_comp(
 
   // 3. Koiter Active-Set Selection & Return Map in (p, q):
   double alpha2 = p.alpha_cap * p.alpha_cap;
+  // Ladruno WP-1264: a failure return (regime 2) that fits the cap but lies outside the shear surface. It is kept and
+  // used only when no other active set closes.
+  bool   has_last2 = false;
+  double p_l2 = 0.0, q_l2 = 0.0, dg_l2 = 0.0, sens_l2[2][4] = {{0.0}};
 
   // Note: e_max dilatancy cutoff is intentionally gated on the committed void ratio
   // st_n.void_ratio so that the step return map remains C^1-smooth with respect to
@@ -3138,11 +3164,22 @@ inline ActiveRegime return_map_3d_comp(
       if (solve_regime2_failure(p, p_tr, q_tr, Theta, dTheta_dx, k1, dk1_dx, Ke, Ge, st_n.void_ratio,
                                 p2, q2, dgam2, sens2)) {
         double fc2 = (q2 * q2) / alpha2 + (p2 + p.a_apex) * (p2 + p.a_apex) - pp_hat_n * pp_hat_n;
-        if (fc2 <= 1.0e-8) {
+        // Ladruno WP-1264 (#1264): the failure return is admissible only inside the shear surface too,
+        // Phi_s(p2, q2) <= gamma_p + dgam2. Without a cap that is the same as "regime 1 has no root", so the test was
+        // missing and never showed. With the cap, psi > 0 gives p2 < p1: the regime-1 root can violate the cap while
+        // (p2, q2) fits it but lies outside the shear surface. The return is then on the shear+cap corner (or on the
+        // failure+cap corner or the cap). At the switch Phi_s = gamma_p the two returns coincide.
+        double Phi2 = 0.0, dPhi2_dp = 0.0, dPhi2_dq = 0.0;
+        phi_shear(p, p2, q2, Phi2, dPhi2_dp, dPhi2_dq, k3, Theta_sig);
+        const bool shear_ok = Phi2 <= st_n.gamma_p + dgam2 + HSParams::kShearAdmTol;
+        if (fc2 <= 1.0e-8 && shear_ok) {
           p_new = p2; q_new = q2; st_new.gamma_p = st_n.gamma_p + dgam2;
           for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens2[r][c];
           regime = REGIME_FAILURE;
           solved = true;
+        } else if (fc2 <= 1.0e-8) {
+          has_last2 = true; p_l2 = p2; q_l2 = q2; dg_l2 = dgam2;
+          for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens_l2[r][c] = sens2[r][c];
         }
       }
     }
@@ -3184,6 +3221,14 @@ inline ActiveRegime return_map_3d_comp(
       p_new = p4; q_new = q4; st_new.gamma_p = st_n.gamma_p + dgam4; st_new.p_p = pp4;
       for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens4[r][c];
       regime = REGIME_FAILURE_CAP;
+      solved = true;
+    } else if (has_last2) {
+      // Ladruno WP-1264: no active set closes. Near the floored apex (p_hat of a few p_min) the floor p_min lowers
+      // sin psi_m below sin psi on the failure line, regimes 1 and 2 no longer meet, and a state can have no admissible
+      // return. The failure return of before WP-1264 stays the answer there (owner decision 2026-12-23).
+      p_new = p_l2; q_new = q_l2; st_new.gamma_p = st_n.gamma_p + dg_l2;
+      for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens_l2[r][c];
+      regime = REGIME_FAILURE;
       solved = true;
     }
   }

@@ -8,6 +8,8 @@
 //     WP-310 (G05): a third tension leg, -tension rankine (sigma_t 0; active with c 5, inactive with c 0): the Rankine
 //     block runs before the doTangent return too (the corner's sens are computed either way; only the tangent
 //     assembly is skipped). The sweep must reach Rankine returns (regime 6 with the plane active).
+//     WP-1264: the same on four dense dilatant steps whose failure return lies outside the shear surface (HS, HSsmall):
+//     the test that rejects it runs before the doTangent return, so both calls end on the shear+cap corner.
 //  P  PREDICTOR DEFAULT UNCHANGED. implex_predictor_3d_comp(..., freezeGe = false) equals the 6-argument call bit for bit.
 //  F  FROZEN Ge (-implexGe frozen). With freezeGe the HSsmall predictor is LINEAR in eps_new within the step: C_exact ==
 //     C_iso (bitwise), the same C_iso at every eps_new of the step (it reads the committed state only), and
@@ -154,6 +156,28 @@ int main() {
               }
             }
           }
+  // WP-1264: states B, D, G, H of tests/ladruno_hs_kernel_check.cpp {phi, psi, c, E50, nu, Lode, sig(3), deps(3)}
+  const double dense[4][12] = {
+      {40.0, 16.0, 5.0, 30000.0, 0.20, LODE_MC, 380.0, 100.0, 100.0, 4.0e-4, -2.6e-4, -2.6e-4},
+      {30.0, 30.0, 1.0, 30000.0, 0.45, LODE_MC, 230.0, 100.0, 100.0, 2.0e-4, -1.4e-4, -1.4e-4},
+      {45.0, 30.0, 2.0, 60000.0, 0.20, LODE_MC, 230.0, 230.0, 60.0, 1.0e-4, 1.0e-4, -2.6e-4},
+      {40.0, 30.0, 2.0, 30000.0, 0.35, LODE_MN, 230.0, 230.0, 70.0, 2.0e-4, 2.0e-4, -4.88e-4}};
+  g_rk_leg = false;
+  const long corner0 = g_regimes[REGIME_SHEAR_CAP];
+  for (const auto& v : dense)
+    for (int small = 0; small < 2; ++small) {
+      HSParams p;
+      p.phi_deg = v[0]; p.psi_deg = v[1]; p.c = v[2]; p.nu_ur = v[4]; p.m = 0.5; p.lode_shape = static_cast<int>(v[5]);
+      p.E50_ref = p.Eoed_ref = v[3]; p.Eur_ref = 3.0 * v[3];
+      if (small) { p.use_small_strain = true; p.G0_ref = 9.0 * v[3] / (2.0 * (1.0 + v[4])); p.gamma_07 = 1.0e-4; }
+      check(p.finalize(), "WP-1264 finalize");
+      const double sg[6] = {v[6], v[7], v[8], 0.0, 0.0, 0.0}, e[6] = {v[9], v[10], v[11], 0.0, 0.0, 0.0};
+      HSState st, o;
+      initialize_state_from_stress(p, sg, st, 1.0);
+      skipPair(p, st, e, o);
+    }
+  check(g_regimes[REGIME_SHEAR_CAP] == corner0 + 8, "WP-1264: eight shear+cap returns",
+        static_cast<int>(g_regimes[REGIME_SHEAR_CAP] - corner0));
   std::printf("S: %ld return maps (regimes:", g_skipRuns);
   for (int r = 0; r < 16; ++r)
     if (g_regimes[r]) std::printf(" %d:%ld", r, g_regimes[r]);
