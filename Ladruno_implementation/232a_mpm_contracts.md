@@ -646,6 +646,8 @@ NaN where a particle is absent, is a reader convenience, not the stored layout.
   | `contactDissipation` | `Ed,EdCum` | `F*L` | 0 | with `contactCounts`, builds with WP-319 | `mpm debug contact` [16, 17] |
   | `contactFallback` | `nFbGradient,nFbCentroid,nFallbackCum` | absent | 0 | with `contactDissipation` | `mpm debug contact` [18–20] |
 
+  Value 21 of `mpm debug contact` (`nHeldFlat`) is in no series.
+
   A gridvel name that is empty, repeated, or holds a comma or a space is labelled
   `gridvel<i>` (in `mpm gridvel` order).
 - **Append order and crash rule.** The series rows are appended first in an output, with the
