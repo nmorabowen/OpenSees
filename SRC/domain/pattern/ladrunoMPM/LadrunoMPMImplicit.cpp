@@ -1643,8 +1643,9 @@ void getParticles(Unpacker &u, ladruno_mpm::Particles &P)
 // one says so with a WARNING (no build before WP-303 could save a matrix-free run: it has no
 // particle elements, and sendSelf refused a mode-A save without them). WP-318: 10, + `mpm tangent`
 // (1 full, 0 reduced), the last number of the pack. An older pack restores mode A as `reduced`, the
-// matrix it ran with, with a WARNING, and mode F as the default. 8 is reserved by #1325 and 9 by
-// WP-320: this build refuses both. The number is settled at merge.
+// matrix it ran with, with a WARNING; mode F and `kinematics small`, which never use the setting, as
+// the default. 8 is reserved by #1325 and 9 by WP-320: this build refuses both. The number is settled
+// at merge.
 const int MPM_PACK_VERSION = 10;
 
 namespace {
@@ -2076,15 +2077,17 @@ LadrunoMPMPattern::unpackState(const Vector &in)
               " default matrix-free configuration\n";
   }
   // WP-318 (section 6): a pack older than 10 was saved by a build whose only matrix is `reduced`, so
-  // mode A goes on with it and says so; mode F never uses the setting and gets the default. Set for
-  // every version, so a restore without `wipe` never keeps the live host's. Under `kinematics small`
-  // the setting has no effect, so only the cut-off's part is said, where it applies (Amendment 3, F4).
+  // mode A under `kinematics hypo` goes on with it and says so. Mode F and `kinematics small` never use
+  // the setting and get the default (Amendment 4, P3): a later `mpm reset` and `mpm kinematics hypo`
+  // would otherwise run on `reduced` without a word. Under `small` only the cut-off's part is said,
+  // where it applies (Amendment 3, F4). Set for every version, so a restore without `wipe` never keeps
+  // the live host's.
   if (ver >= 10) {
     tangentFull = u.get() != 0.0;
   } else {
     tangentFull = TANGENT_FULL_DEFAULT;
     if (theMode != MODE_EXPLICIT && !u.bad) {
-      tangentFull = false;
+      if (eng.par.smallKin == 0) tangentFull = false;
       bool equal = true;
       for (double m : eng.P.m) if (m != eng.P.m[0]) equal = false;
       const std::string cut = equal ? "" : "the mass cut-off now compares weights, not masses, so the"
