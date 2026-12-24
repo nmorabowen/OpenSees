@@ -1,4 +1,4 @@
-"""Decks of WP-260r (`-implexClock` on ASDConcrete3D / ASDConcrete1D / ASDSteel1D).
+"""Decks of WP-260r (`-implexClock step` on ASDConcrete3D / ASDConcrete1D / ASDSteel1D).
 
 Shared by `tests/test_wp260r_asd_implex_clock.py` and by its child processes: run as a script,
 `python asd_implex_decks.py <dir with opensees.pyd> <case> <threads> [clock]` prints
@@ -23,7 +23,7 @@ STEEL = [200000.0, 491.0, 652.3, 0.10]
 
 
 def clock_args(clock):
-    """clock: None (no flag), "step" or "pseudo"."""
+    """clock: None (no flag) or "step"."""
     return [] if clock is None else ["-implexClock", clock]
 
 
@@ -202,9 +202,9 @@ def _roundtrip(ops, mat, db):
 
 def run_point(ops, mat, clock, sched, *, implex=True, extra=(), save_at=None, db=None):
     """Run the load-factor increments `sched` (saved and restored before step `save_at`). Returns the rows
-    [stress, tangent, implexError] of every step and the [mode, ratio] of the clock."""
+    [stress, tangent, implexError] of every step."""
     point(ops, mat, clock, implex=implex, extra=extra)
-    rows, clk = [], []
+    rows = []
     for i, d in enumerate(sched):
         if i == save_at:
             _roundtrip(ops, mat, db)
@@ -212,10 +212,8 @@ def run_point(ops, mat, clock, sched, *, implex=True, extra=(), save_at=None, db
         assert ops.analyze(1) == 0, (mat, clock, d, i)
         rows.append(resp(ops, mat, "stress") + resp(ops, mat, "tangent")
                     + (resp(ops, mat, "implexError") if implex else []))
-        if clock:
-            clk.append(resp(ops, mat, "implexClock"))
     ops.wipe()
-    return rows, clk
+    return rows
 
 
 # uniform steps, a cut by ten, the restored step
@@ -230,7 +228,7 @@ def point_digest(ops, mat):
     """No flag: the exact bits of a path with a cut-back, of the bar in series with a spring over the same
     path, and of that series under DisplacementControl, where ops_Dt moves inside the step."""
     dg = Digest()
-    for row in run_point(ops, mat, None, CUT)[0]:
+    for row in run_point(ops, mat, None, CUT):
         dg.add(row)
     if mat != "concrete3d":
         for row in sp_series(ops, mat, None, CUT) + dc_series(ops, mat, None, DC_STEPS[mat]):
@@ -238,9 +236,9 @@ def point_digest(ops, mat):
     return dg.hex()
 
 
-def series(ops, mat, clock, *, implex=True, extra=()):
+def series(ops, mat, clock, *, implex=True):
     """The bar in series with an elastic spring; node 2 is free. The spring end is node 3 (no drive yet)."""
-    opts = (["-implex", *clock_args(clock)] if implex else []) + list(extra)
+    opts = ["-implex", *clock_args(clock)] if implex else []
     ops.wipe()
     ops.model("basic", "-ndm", 1, "-ndf", 1)
     if mat == "concrete1d":
@@ -278,32 +276,26 @@ def dc_series(ops, mat, clock, nsteps=30):
     rows = []
     for i in range(nsteps):
         assert ops.analyze(1) == 0, (mat, clock, "DC step", i + 1)
-        rows.append([ops.nodeDisp(2, 1), ops.nodeDisp(3, 1), ops.getTime(), resp(ops, mat, "stress")[0], ops.testIter()])
+        rows.append([ops.nodeDisp(2, 1), ops.nodeDisp(3, 1), ops.getTime(), resp(ops, mat, "stress")[0],
+                     ops.testIter()])
     ops.wipe()
     return rows
 
 
-def sp_series(ops, mat, clock, sched, *, implex=True, extra=(), fail_at=()):
-    """`series` with the spring end driven by an imposed displacement under LoadControl. Before each step whose
-    index is in `fail_at` a step of TWICE the size is tried and refused (one iteration at an unreachable
-    tolerance), so the Domain reverts and the step is a cut-back. Rows [u2, stress, implexError, ratio]."""
-    series(ops, mat, clock, implex=implex, extra=extra)
+def sp_series(ops, mat, clock, sched, *, implex=True):
+    """`series` with the spring end driven by an imposed displacement under LoadControl. Rows [u2, stress,
+    implexError]."""
+    series(ops, mat, clock, implex=implex)
     ops.sp(3, 1, 2.0 * UNIT[mat])
     _analysis(ops, 1.0e-10)
     ops.integrator("LoadControl", 1.0)
     ops.analysis("Static")
     rows = []
     for i, d in enumerate(sched):
-        if i in fail_at:
-            ops.test("NormDispIncr", 1.0e-30, 1, 0)
-            ops.integrator("LoadControl", 2.0 * d)
-            assert ops.analyze(1) != 0
-            ops.test("NormDispIncr", 1.0e-10, 100, 0)
         ops.integrator("LoadControl", d)
         assert ops.analyze(1) == 0, (mat, clock, d, i)
         rows.append([ops.nodeDisp(2, 1), resp(ops, mat, "stress")[0]]
-                    + ([resp(ops, mat, "implexError")[0]] if implex else [0.0])
-                    + ([resp(ops, mat, "implexClock")[1]] if implex and clock else [0.0]))
+                    + ([resp(ops, mat, "implexError")[0]] if implex else [0.0]))
     ops.wipe()
     return rows
 

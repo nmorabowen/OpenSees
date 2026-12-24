@@ -4,10 +4,10 @@ project: Ladruno
 type: usage and decision note
 status: "draft (PR #1413)"
 program_issue: "#1156"
-updated: 2026-12-21
+updated: 2026-12-24
 ---
 
-# `-implexClock step|pseudo` for the ASD materials
+# `-implexClock step` for the ASD materials
 
 ```tcl
 nDMaterial       ASDConcrete3D $tag $E $v ... -implex -implexClock step
@@ -25,50 +25,45 @@ concretes, plastic multiplier in the steel) from the last two committed values:
     x = x_n + f (x_n - x_{n-1}),    f = dtime_n / dtime_n_commit,    dtime_n = ops_Dt.
 
 The point of IMPL-EX is that `f` is known before the step starts, so the stress law is fixed inside the step.
-That holds for `LoadControl` and transient analyses. Under `DisplacementControl` and arc-length, `ops_Dt` is
-the increment of the load factor, which is an unknown: it changes at every iteration, and the law with it.
-No element tangent contains that term, so Newton keeps chasing it.
+That holds for `LoadControl` and for a transient analysis with one evaluation time per step. Under
+`DisplacementControl` and arc-length, `ops_Dt` is the increment of the load factor, which is an unknown: it
+changes at every iteration, and the law with it. No element tangent contains that term, so Newton keeps chasing it.
 
-## Which mode
+`step` sets `f = 1`: every step repeats the last committed increment of `x`, whatever `ops_Dt` does.
+
+## When to use it
 
 | Analysis | Use |
 |---|---|
 | `DisplacementControl` or arc-length, uniform steps | `step` |
-| `LoadControl` or transient with a constant step | nothing to gain; `step` and `pseudo` agree with the default |
-| `LoadControl` or transient with variable steps or cut-backs | `pseudo`, or no flag: they are the same law |
+| `LoadControl` or transient, constant step | either; `step` gives the default law while the load factor keeps rising |
+| `LoadControl` or transient, steps of changing size or cut-backs | no flag |
 
-- **`step`:** `f = 1`. Exact for uniform steps of the controlled quantity. After a cut to 1/10 the first small
-  step extrapolates ten times too far, and the first restored step ten times too little. Each error lasts one
-  step.
-- **`pseudo`:** `f = dt / dt_n`, with `dt` read once, at the first trial of the step. Under
-  `DisplacementControl` it latches the predictor's load-factor increment. That is explicit, but it has no
-  meaning near a peak, so prefer `step` there.
+- `f = 1` is exact for uniform steps of the controlled quantity. After a cut to 1/10 the first small step
+  extrapolates ten times too far, and the first restored step ten times too little. Each error lasts one step.
+- Where a `LoadControl` load factor turns around, the default uses `f = -1` for one step, which moves `x`
+  backwards. `step` keeps 1.
 - A model reaches two iterations per step only if **every** IMPL-EX material in it has a fixed ratio.
-  `LadrunoRCConcrete` and `LadrunoRCFiniteStrain` still read `ops_Dt` live.
-- `-implexAlpha` multiplies `f` in both modes. `ASDSteel1D` has no alpha.
-- `-implexClock` without `-implex` is an error.
+  `LadrunoConcrete3D`, `LadrunoRCConcrete` and `LadrunoRCFiniteStrain` still read `ops_Dt` live.
+- `-implexAlpha` multiplies `f`. `ASDSteel1D` has no alpha.
+- `-implexClock` without `-implex` is an error, and so is any value other than `step`.
+- The `dTime` / `dTimeCommit` parameters replace `ops_Dt` in the material, as today. `step` does not read them;
+  viscosity and `-implexControl` do.
 
-## Decisions
+## Why there is no `pseudo`
 
-1. **No cap on `f`** (`LadrunoImplexClock::NO_CAP`, as in `LadrunoHS`). The rule these materials have today is
-   uncapped, and the restore after a cut to 1/10 needs `f = 10`; the shared default cap of 2 would make the
-   restore wrong. With no cap, `pseudo` is the default law bit for bit wherever `ops_Dt` is fixed inside a step.
-   The cost: under `DisplacementControl` near a peak, `pseudo` can form a very large ratio, as the default can.
-2. **`dt_n` is the material's own `dtime_n_commit`**, not a second latched value. This needs no new state and no
-   change of the wire. It also limits the unit-load probe of `DisplacementControl` (quirk
-   `WP-291-implex-clock-latches-the-dc-probe`) to the step that latched it: the step after divides by the
-   committed increment, not by the probe's 1.0.
-3. **A trial with `ops_Dt == 0` does not latch** and uses `f = 0`, as the default does.
-   `Domain::revertToLastCommit` runs such a trial before a retried step.
-4. **A ratio that is not positive gives `f = 1`** in `pseudo`. The default multiplies by a negative ratio when
-   the load factor falls after rising, which moves `x` backwards.
-5. **With the `dTime` / `dTimeCommit` parameters:** they replace `ops_Dt` in the material, as today. `pseudo`
-   forms its ratio from them. `step` does not read them. Both leave the parameters in charge of viscosity and
-   `-implexControl`.
+`LadrunoHS` also offers `-implexClock pseudo`: `f = dt / dt_n` with `dt` read once, at the first trial of the step. A
+first version of this package had it too. It was removed, for two reasons:
+
+- **It adds nothing here.** Its use would be `LoadControl` and transient runs with steps of changing size, and there
+  the default ratio of these materials is already right.
+- **It took a wrong ratio in five situations**, because the shared clock latches the first trial after a commit,
+  which is not always the first trial of the step. For example a `forceBeamColumn` step refused and retried at 1/10
+  ran with 1 instead of 0.1. The measured cases and the fix are in #1488.
 
 ## What it does not fix
 
-The clock changes the extrapolation ratio only. `dtime_n` keeps its present meaning elsewhere:
+The flag changes the extrapolation ratio only. `dtime_n` keeps its present meaning elsewhere:
 
 - **Viscosity (`-eta`)** acts in the implicit evaluation at commit, with `eta / (eta + dtime_n)`. Under
   `DisplacementControl` that time is still the load-factor increment, so the regularization depends on the
@@ -76,11 +71,6 @@ The clock changes the extrapolation ratio only. `dtime_n` keeps its present mean
 - **`-implexControl`** still compares `dtime_n` with `dtime_0` to decide whether a step may be cut further.
 - The IMPL-EX error itself: `step` still lags the implicit solution by one step, so a coarse step still
   overshoots the base shear (see Measured).
-
-## Output
-
-`eleResponse(..., "implexClock")` or the recorder returns `[mode, ratio]`: mode 0 off, 1 `step`, 2 `pseudo`, and
-the ratio of the last IMPL-EX trial before alpha (1 while the flag is off; the off rule does not record it).
 
 ## Measured
 
@@ -94,7 +84,6 @@ build without the flag repeats its iterations and shears.
 | before | 147 (up to 25 in one step) | 7.9–10.1 s | 933.8 / 1136.8 / 1517.8 |
 | no flag | 147 (up to 25) | 8.4–9.7 s | 933.8 / 1136.8 / 1517.8 |
 | `step` | 34 (2 in every step) | 3.8–4.0 s | 918.1 / 1160.9 / 1479.9 |
-| `pseudo` | 36 (up to 4) | 3.9–4.2 s | 911.1 / 1176.8 / 1375.0 |
 
 | 3,360 shells, 8 threads | iterations (17 steps) | wall time | base shear at steps 5 / 10 / 17 (kN) |
 |---|---|---|---|
@@ -105,7 +94,7 @@ At 3,360 shells `step` takes 4 to 6 iterations in some steps from step 10 on. Th
 elastic bars in place of the `Hysteretic` ones the same wall takes 2 iterations at all 17 steps, and turning the
 factor reuse off changes nothing. The bars are nonlinear and have no IMPL-EX.
 
-**Which base shear is right?** `step` moves the coarse 400-shell curve by up to 2.8 % and `pseudo` by up to 9.4 %.
+**Which base shear is right?** `step` moves the coarse 400-shell curve by up to 2.8 %.
 Smaller steps show that the step size matters more than the clock (base shear at the last displacement):
 
 | Step size | default (kN) | `step` (kN) | largest gap between the two curves | largest iteration count, default / `step` |

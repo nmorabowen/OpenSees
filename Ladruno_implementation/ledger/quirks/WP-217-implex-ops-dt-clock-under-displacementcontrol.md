@@ -59,7 +59,7 @@ date: 2026-10-29
 #### Follow-up (WP-260r): the ASD materials, opt-in
 
 - `ASDConcrete3D`, `ASDConcrete1D` and `ASDSteel1D` have the same live `ops_Dt` ratio. It cost the d6a wall about
-  nine iterations per step under `DisplacementControl`. `-implexClock step` fixes the ratio at 1; `pseudo` latches it.
-  The default is unchanged. See `Ladruno_implementation/260r_asd_implex_clock.md`.
+  nine iterations per step under `DisplacementControl`. `-implexClock step` fixes the ratio at 1. The default is
+  unchanged, and there is no `pseudo` (#1488). See `Ladruno_implementation/260r_asd_implex_clock.md`.
 - One live-clock material is enough to lose the two-iteration steps, so set the flag on all of them.
-  `LadrunoRCConcrete` / `LadrunoRCFiniteStrain` are still on the live clock.
+  `LadrunoConcrete3D`, `LadrunoRCConcrete` and `LadrunoRCFiniteStrain` are still on the live clock.
