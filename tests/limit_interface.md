@@ -1515,7 +1515,7 @@ evidence, and **never to rescue a run**.
 bracket. Otherwise write `estimate: L=..., U=...`. Report `domain_claim`, criterion, `flow_rule` and interface law with
 every result.
 
-**Case lines.** `evaluate_case(case, certificates, results, feasibility, methods, *, brackets, refusals)` in
+**Case lines.** `evaluate_case(case, certificates, results, feasibility, methods, *, brackets, refusals, operator_work)` in
 `tests/test_limit_contract.py` is the executable meaning of `assert`, `gate` and `record`. `methods` are the method
 reports of section 15.9 and `refusals` the records of section 15.8 (amendment 1); `brackets` and `refusals` are keyword
 arguments.
@@ -1538,6 +1538,10 @@ arguments.
 - For `gap_le`, status `order_within_floor` counts as gap 0 **only in an `exact_on_mesh` case**, where both exact fields lie
   in the discrete spaces; elsewhere it fails the item. `contradiction` fails the case and sets `stop_program`.
 - Floors are not added to one-sided assertions: `TOL_CASE_ONE_SIDED` is the allowance for them.
+- *Amendment 6:* a case of class `operator_work` has no problem hash and no records, and its line `gravity_work_eq <tol>`
+  reads the keyword `operator_work`, `{operator name: {mesh: work}}`: on every mesh of the case and for every operator
+  given, or one placeholder when none is given, it passes when `|work - target| <= tol |target|`, and it fails with cause
+  `missing` when there is no work and `violated` otherwise.
 - Each failed item carries a cause (`missing`, `unchecked`, `unproved`, `ill_conditioned`, `estimate`, `refused`,
   `violated`, `order_within_floor`, `no_gap`, `contradiction`), with the meanings and the order of 11.3 and 15.8 as
   amended by 19.6.5. The verdict sets `claim_withheld` when every failure is withholdable under OD2 (section 11.3), and

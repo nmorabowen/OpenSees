@@ -1811,7 +1811,7 @@ def _withholdable(case, item):
 
 
 def evaluate_case(case, certificates=(), results=(), feasibility=(), methods=(), *, brackets=(), refusals=(),
-                  result_arrays=None, problem_loader=None, hashes=None):
+                  result_arrays=None, problem_loader=None, hashes=None, operator_work=None):
     """Verdict of one case from checker records (interface 17.9).
 
     Records are matched to meshes by problem hash and validated against the problem built from the case: a
@@ -1824,8 +1824,14 @@ def evaluate_case(case, certificates=(), results=(), feasibility=(), methods=(),
     Every `formulation` line binds: a Lower assertion must hold for each Lower formulation, an Upper assertion or
     gate for each Upper formulation, and a pair item for each (Lower, Upper) pair. `control` lines bind nothing.
     Assertions hold on every listed mesh.
+
+    `operator_work`, {operator name: {mesh: work}}, holds the work that each operator under test computed for the probe
+    of a case of class `operator_work`. Such a case has no problem hash and no records.
     """
-    table = (load_problem_hashes() if hashes is None else hashes)[case["name"]]
+    if case["class"] == "operator_work":
+        table = {}
+    else:
+        table = (load_problem_hashes() if hashes is None else hashes)[case["name"]]
     mesh_of = {sha: int(key[1:]) for key, sha in table.items()}
     load = problem_loader or (lambda mesh: case_problem_cached(case, mesh))
     meshes = range(len(case["mesh"]))
@@ -1986,7 +1992,11 @@ def evaluate_case(case, certificates=(), results=(), feasibility=(), methods=(),
     for tokens in case["assert"]:
         kind = tokens[0]
         if kind == "gravity_work_eq":
-            continue  # an L0 operator check, tested directly
+            for mesh, (operator, works) in itertools.product(meshes, (operator_work or {"operator": {}}).items()):
+                work, target = works.get(mesh), case["target"]
+                passed = work is not None and abs(work - target) <= float(tokens[1]) * abs(target)
+                add(kind, mesh, operator, passed, "missing" if work is None else "violated", f"work {work!r} target {target!r}")
+            continue
         for mesh in meshes:
             if kind == "gap_le":
                 gap_item(kind, mesh, float(tokens[1]))
@@ -3832,6 +3842,25 @@ def test_case_builds_a_valid_problem(name):
             assert second[1] == tuple(2 * n for n in first[1])
         else:
             assert second[1] == first[1] and second[2] == first[2] + 1
+
+
+def test_operator_case_is_evaluated_from_the_work_of_each_operator():
+    """17.9: a case without problem hash. Every operator must give the target on every mesh, and none given is missing."""
+    case = ALL_CASES["gravity_work_rigid_motion"]
+    target, count = case["target"], len(case["mesh"])
+    assert case["name"] not in load_problem_hashes() and count == 2
+
+    def items(operator_work):
+        verdict = evaluate_case(case, operator_work=operator_work)
+        assert verdict["p0_blocking"] != verdict["passed"] and not verdict["claim_withheld"]
+        return verdict["passed"], [(item["mesh"], item["formulation"], item["cause"]) for item in verdict["items"]]
+    good = {mesh: target * (1.0 + 5e-13) for mesh in range(count)}
+    assert items({"one": good, "two": good}) == (True, [(m, name, "") for m in range(count) for name in ("one", "two")])
+    assert items(None) == items({}) == (False, [(m, "operator", "missing") for m in range(count)])
+    assert items({"one": good, "two": {0: target}}) == (False, [(0, "one", ""), (0, "two", ""), (1, "one", ""),
+                                                                (1, "two", "missing")])
+    for wrong in (target * (1.0 + 2e-12), -target, 0.0, math.nan):
+        assert items({"one": {0: target, 1: wrong}}) == (False, [(0, "one", ""), (1, "one", "violated")])
 
 
 def test_rigid_motion_gravity_work_is_exact_at_l0():
