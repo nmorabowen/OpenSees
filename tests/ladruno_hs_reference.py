@@ -1116,6 +1116,9 @@ def _hssmall_predictor(
 # --------------------------------------------------------------------------- #
 #  2D (p, q) Return-Map Solvers + Analytical Sensitivity d(p,q)/d(p_tr,q_tr,x,Ge)#
 # --------------------------------------------------------------------------- #
+SHEAR_ADM_TOL = 1.0e-9  # HSParams::kShearAdmTol (WP-1264)
+
+
 def _solve_regime1_shear(
     p: HSParams,
     p_tr: float,
@@ -2267,6 +2270,8 @@ def return_map_3d(
 
     # Try single-surface Shear (Regime 1) or Failure (Regime 2) first if shear is violated:
     # Note: e_max dilatancy cutoff is gated on st_n.void_ratio for C^1 Newton-Raphson smoothness.
+    # WP-1264: a failure return outside the shear surface, used only when no other active set closes.
+    last2 = None
     if (not solved) and (f_shear_tr > 1.0e-12 or f_fail_tr > 1.0e-12):
         ok1, p1, q1, dgam1, sens1 = _solve_regime1_shear(
             p, p_tr, q_tr, x_tr, Ke, Ge, st_n.gamma_p, st_n.void_ratio
@@ -2283,10 +2288,15 @@ def return_map_3d(
             )
             if ok2:
                 fc2 = (q2 ** 2) / (p.alpha_cap ** 2) + (p2 + p.a_apex) ** 2 - pp_hat_n ** 2
-                if fc2 <= 1.0e-8:
+                # WP-1264: a failure return is admissible only inside the shear surface too.
+                Phi2 = _phi_shear(p, p2, q2, k3_tr, Th_sig_tr)[0]
+                shear_ok = Phi2 <= st_n.gamma_p + dgam2 + SHEAR_ADM_TOL
+                if fc2 <= 1.0e-8 and shear_ok:
                     p_new, q_new, st_new.gamma_p, sens = p2, q2, st_n.gamma_p + dgam2, sens2
                     regime = "failure"
                     solved = True
+                elif fc2 <= 1.0e-8:
+                    last2 = (p2, q2, dgam2, sens2)
 
     # Try single-surface Cap (Regime 3) if not yet solved and cap is violated:
     if (not solved) and f_cap_tr > 1.0e-10:
@@ -2330,6 +2340,11 @@ def return_map_3d(
                     sens4f,
                 )
                 regime = "failure_cap"
+                solved = True
+            elif last2 is not None:  # near the floored apex a state can have no admissible return
+                p_new, q_new, sens = last2[0], last2[1], last2[3]
+                st_new.gamma_p = st_n.gamma_p + last2[2]
+                regime = "failure"
                 solved = True
 
     # WP-310 (G05): the Rankine plane sigma_3 = p - k3 q >= s3c (cone first: the cone / cap return is kept when it

@@ -1810,6 +1810,28 @@ int main() {
       HSState r0 = init_state(pr, PR_SIG0, 8.0), r1 = commit(pr, r0, PR_E0), r2 = commit(pr, r1, PR_E1);
       add("hss_partial_reversal", pr, r2, PR_E2, REGIME_SHEAR);
     }
+    // WP-1264: dense dilatant steps whose failure return lies outside the shear surface: they must return on the
+    // shear+cap corner (the states B, D, G, H of ladruno_hs_kernel_check.cpp, here with both Lode shapes and a small
+    // shear increment: exactly on a meridian d x / d sigma is 0 and the hand chain leaves its round-off times the
+    // large dTheta/dx of the Mohr-Coulomb corner)
+    {
+      const double prm[4][5] = {{40.0, 16.0, 5.0, 30000.0, 0.20}, {30.0, 30.0, 1.0, 30000.0, 0.45},
+                                {45.0, 30.0, 2.0, 60000.0, 0.20}, {40.0, 30.0, 2.0, 30000.0, 0.35}};
+      const double sg[4][6] = {{380.0, 100.0, 100.0, 0.0, 0.0, 0.0}, {230.0, 100.0, 100.0, 0.0, 0.0, 0.0},
+                               {230.0, 230.0, 60.0, 0.0, 0.0, 0.0}, {230.0, 230.0, 70.0, 0.0, 0.0, 0.0}};
+      const double ed[4][6] = {{4.0e-4, -2.6e-4, -2.6e-4, 6.0e-5, -3.0e-5, 2.0e-5},
+                               {2.0e-4, -1.4e-4, -1.4e-4, 6.0e-5, -3.0e-5, 2.0e-5},
+                               {1.0e-4, 1.0e-4, -2.6e-4, 1.0e-5, -5.0e-6, 5.0e-6},
+                               {2.0e-4, 2.0e-4, -4.88e-4, 1.0e-5, -5.0e-6, 5.0e-6}};
+      const char* nm[4] = {"dense_B", "dense_D", "dense_G", "dense_H"};
+      for (int k = 0; k < 4; ++k) {
+        HSParams pd;
+        pd.phi_deg = prm[k][0]; pd.psi_deg = prm[k][1]; pd.c = prm[k][2]; pd.nu_ur = prm[k][4]; pd.m = 0.5;
+        pd.E50_ref = pd.Eoed_ref = prm[k][3]; pd.Eur_ref = 3.0 * prm[k][3]; pd.lode_shape = lode;
+        if (!pd.finalize()) { std::printf("FAILPARAMS %s_%s\n", nm[k], L); ++n_fail; continue; }
+        add(nm[k], pd, init_state(pd, sg[k], 1.0), ed[k], REGIME_SHEAR_CAP);
+      }
+    }
     // near regime boundaries: bisect each regime switch along a ray, probe at t*(1 -/+ 1e-7)
     {
       struct Ray { const char* n; HSState s; const double* e; double tmax; };
