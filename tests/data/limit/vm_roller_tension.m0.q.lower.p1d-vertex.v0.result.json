@@ -1,0 +1,23 @@
+{
+ "arrays": "vm_roller_tension.m0.q.lower.p1d-vertex.v0.result.npz",
+ "bound": "lower",
+ "format": "ladruno-limit-result",
+ "format_version": 0,
+ "formulation": "lower.p1d-vertex.v0",
+ "objective": -1.999998,
+ "problem_sha256": "526af0f0e72c24f6c59389d47a6d5b54c040b7c7e5545ba4265af59aad85fed2",
+ "producer": {
+  "name": "analytic-fixture",
+  "version": "0"
+ },
+ "query_id": "q",
+ "result_sha256": "d1e87abab842fb775ab41440062f017e964d8dd6fc1e31dd33277db2e0b24021",
+ "solver": {
+  "name": "none",
+  "settings": {},
+  "version": "0"
+ },
+ "solver_status": "solved",
+ "value": 1.999998,
+ "wall_time_s": null
+}
