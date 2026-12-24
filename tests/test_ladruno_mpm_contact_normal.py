@@ -1,6 +1,7 @@
 """WP-319 (program #1075, issue #1330): the closest-point contact normal, mode F -- the gates.
 
-Rule: Amendment 3 of tests/mpm_contact_interface.md. Gates and bands: the table in
+Rule: Amendment 3 of tests/mpm_contact_interface.md; the nodes of a fixed face (Amendment 4, gate N17) have
+their own file, test_ladruno_mpm_contact_held.py. Gates and bands: the table in
 Ladruno_implementation/319_mpm_contact_normal.md §3; no band is set here. Decks and measures:
 tests/mpm_contact_normal_decks.py. The record-by-record comparison with the oracle is C0
 (tests/test_ladruno_mpm_contact_c0.py), which also holds the cases for edge-edge and face-interior
@@ -498,7 +499,7 @@ def test_n15_contact_beside_a_fixed_face_starts_when_the_sides_meet(wedge, basis
     print(f"\nN15 wedge {wedge} {basis}: first correction at {first * d.dt:.4f} s, sides meet at {t1:.4f} s")
     assert abs(first * d.dt - t1) <= 2.0 * d.dt + 1e-12
     rec = np.array(r["nodes"]).reshape(-1, 13 + 9 * 2)
-    held = rec[(rec[:, 5] != 0.0) & (rec[:, 13] == 0.0)]
+    held = rec[(rec[:, 5] >= 1.0) & (rec[:, 5] <= 4.0) & (rec[:, 13] == 0.0)]     # flags 0 and 5 have no normal
     assert len(held) and np.all(np.abs(held[:, 12]) == 1.0)
 
 
@@ -510,7 +511,7 @@ def test_new_tallies_reset_and_refresh():
     d = D.overlap(1.0, shift=0.0)
     ops = _build(d)
     q = _l(ops.mpm("debug", "contact"))
-    assert q[1] == -1.0 and q[16:] == [0.0] * 5, q
+    assert q[1] == -1.0 and q[16:] == [0.0] * 6, q
     ed, fb = 0.0, 0.0
     for _ in range(20):
         ops.mpm("analyze", 1, d.dt)
@@ -550,8 +551,8 @@ def test_restart_keeps_the_new_tallies(tmp_path):
 
 @pytest.mark.parametrize("version", [6, 7])
 def test_an_older_pack_restores_the_new_tallies_as_zeros(version, tmp_path, capfd):
-    """A3.9: a pack that does not carry the five values restores them as zeros, without a message; the other
-    tallies and the motion are those of the run without a stop."""
+    """A4.5: a pack that does not carry the values 16 to 21 restores them as zeros and says once that its run had
+    another normal; the other tallies and the motion are those of the run without a stop."""
     d = D.overlap(1.0, shift=0.0)
     ops = _build(d)
     db = str(tmp_path / "wp319")
@@ -569,13 +570,14 @@ def test_an_older_pack_restores_the_new_tallies_as_zeros(version, tmp_path, capf
     ops.database("File", db)
     ops.restore(1)
     text = "".join(capfd.readouterr())
-    assert "WARNING" not in text and "ERROR" not in text, text
-    assert _l(ops.mpm("debug", "contact")) == mid[:16] + [0.0] * 5
+    assert text.count("WARNING") == 1 and "ERROR" not in text, text
+    assert f"WARNING mpm restart pack -- version {version} is older than" in text, text
+    assert _l(ops.mpm("debug", "contact")) == mid[:16] + [0.0] * 6
     ops.mpm("analyze", 100, d.dt)
     for f, v in ref.items():
         assert _l(ops.mpm("particleData", f)) == v, f
     q = _l(ops.mpm("debug", "contact"))
-    assert q[:17] == end[:17] and q[18:20] == end[18:20] and q[20] == end[20] - mid[20]
+    assert q[:17] == end[:17] and q[18:20] == end[18:20] and q[20] == end[20] - mid[20] and q[21] == end[21]
     assert math.isclose(q[17], end[17] - mid[17], rel_tol=1e-12, abs_tol=1e-12 * abs(end[17]))
     ops.wipe()
 
