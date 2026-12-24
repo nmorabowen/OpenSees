@@ -31,3 +31,17 @@ status: "open, #1268 (vanilla; worked around in the WP-285 G08 gate)"
   constructor writes (quadrature tables, lookup tables): the default constructor the broker uses
   must write the same bits as the full one, or restore and `getCopy` paths differ from the
   continuous run.
+
+#### Follow-up (WP-232n, 2026-12-23): the FE–MPM seam's restart gate N10
+- **Hit again:** N10 (a transient footing deck, saved at step 30 of 60) differs from step 31 on, by
+  round-off. The cause is this quirk, not the seam: a 3 x 3 `quad` mesh with no MPM in the model
+  differs the same way, and with the 17-digit points put back after the restore N10 is
+  bit-identical in all 60 steps (UmfPack, Pardiso on 1 and on 3 threads).
+- **Putting the points back is not enough in a static run.** The restore calls `update()` on every
+  element (`Domain::addElement`), so the strain is already computed with the moved points, and
+  `LoadControl` starts the next step without an update: the first residual still differs.
+- **Restore-exact elements, measured** (static and transient, no MPM): `SSPquad`, `bbarQuad`,
+  `LadrunoQuad`. `stdBrick` is exact in static runs only: see
+  `WP-232n-stdbrick-restore-loses-mass-type.md`.
+- **Same two literals, read, not run:** `FourNodeQuad3d`, `FourNodeQuadWithSensitivity`,
+  `FourNodeQuadUP`, `BBarFourNodeQuadUP`.

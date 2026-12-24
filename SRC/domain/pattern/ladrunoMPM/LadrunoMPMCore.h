@@ -96,6 +96,13 @@ const int    MUT_R_NOMF = 10;
 // Domain::recvSelf's rebuild warning about the Parameters and recorders it deletes (#1301).
 const int    MUT_GV_STARTLESS = 11;
 const int    MUT_R_SILENT = 12;
+// WP-232n (N11): the seam mutants (LadrunoMPMSeam.cpp and the tie element; the core ignores them).
+// 13 leaves g0 at 0, 14 drops the grid-side rows, 15 skips the renormalisation, 16 births a tie
+// with s = u of its FE node.
+const int    MUT_S_NOG0 = 13;
+const int    MUT_S_ONESIDE = 14;
+const int    MUT_S_RAWS = 15;
+const int    MUT_S_BORNREF = 16;
 const double MUT_SCALE_FACTOR = 1.5;
 
 // WP-232i (tests/mpm_bspline_interface.md B4): node-centred uniform B-splines,

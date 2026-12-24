@@ -152,6 +152,14 @@
 // deletes the Domain's Parameters and recorders (#1301, SRC/domain/domain/Domain.cpp).
 #define LADRUNO_MUT_GVSTARTLESS 11
 #define LADRUNO_MUT_RSTSILENT   12
+// WP-232n (N11): family MPM only -- the FE-MPM seam mutants (tests/mpm_seam_interface.md §9).
+// SEAMNOG0 leaves the step-start gap g0 at 0, SEAMONESIDE drops the grid-side rows of the tie
+// force, SEAMRAWS skips the renormalisation of the weights over the kept nodes, SEAMBORNREF
+// births a tie with s = u of its FE node, as if measured from the undeformed position.
+#define LADRUNO_MUT_SEAMNOG0    13
+#define LADRUNO_MUT_SEAMONESIDE 14
+#define LADRUNO_MUT_SEAMRAWS    15
+#define LADRUNO_MUT_SEAMBORNREF 16
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not
@@ -193,6 +201,8 @@
 // explicit `start` through (#1128);
 // RSTSILENT (12) silences Domain::recvSelf's rebuild warning (#1301) -- the one MPM-family gate
 // outside the MPM sources (Domain.cpp includes this header for it).
+// WP-232n (N11): SEAMNOG0 / SEAMONESIDE / SEAMRAWS / SEAMBORNREF (13-16) sabotage the seam tie
+// (LadrunoMPMSeam.cpp, LadrunoMPMSeamTie.cpp).
 #ifndef LADRUNO_MUTATE_MPM
 #  define LADRUNO_MUTATE_MPM LADRUNO_MUT_NONE
 #endif
