@@ -8,13 +8,14 @@ tension regime; c = 0 decks are not affected (sigma_max <= 2 p_min).
 
 What changed (owner questions decided by the spec's recommendations: Q1 (c) Lode-frozen radial flow now, a
 `-tension principal` reserved; Q2 (a) the hardening cap acts in the corner; Q3 (a) the plane is exact at the kernel's
-smoothed sigma_3 = p - k3(x) q; Q4 (a) the mean-mode cap hole is a follow-up; Q5 (a) active only while
+smoothed sigma_3 = p - k3(x) q; Q4 (a) the mean-mode cap hole is a follow-up (closed by WP-1368); Q5 (a) active only while
 -sigma_t > p_min - a):
   * `-tension rankine`: sigma_3 >= -sigma_t enforced after the cone regimes (cone first: the corner-first order is
     non-unique and jumps, quirk WP-310-hs-rankine-corner-first-is-non-unique); solve_rankine_corner returns from the
     committed state in the first mode that closes: apex, T0, TS, TF, TC, TSC, TFC; regime 6 (TENSION).
   * The same plane at the -substep projection and at the stage-1 projection (projectInitialStress).
   * `-tension mean` (default): bit for bit the shipped cut (tension_p_cut's default arm is the old expression).
+    WP-1368 (issue 1368) later let the cap harden at that cut: probe D moves, probes A and B do not.
   * Wire: slot 30 bit 12, kSlot30KnownBits 0xFFF -> 0x1FFF; 90 doubles (unchanged). A pre-G05 binary refuses a
     Rankine database (its mask; test_wp293_g10_hssmall_conventions.py::test_slot30_unknown_bit_is_refused[12] passes on
     the before build).
@@ -46,11 +47,9 @@ ALLOW = 8.5e-5          # x q: sup_x (k3_exact - k3_kernel), the Lode smoothing 
 TIGHT = 1.0e-9          # x scale
 RTOL, ATOL = 1.0e-11, 1.0e-10   # the mirror bars of test_ladruno_hs_material.py
 REG_TENSION, REG_REFUSED = 6, -1
-# before-build values (b3119501c probe A / B maxima; c03f40669 for T-D and T-STAGE, scratch wave-c/G05/pins_before.py)
+# before-build values (b3119501c probe A / B maxima; c03f40669 for T-STAGE, scratch wave-c/G05/pins_before.py)
 MEAN_A_MAX = "0x1.b76ced7444602p+3"     # +13.732 kPa
 MEAN_B_MAX = "0x1.086266651c7d7p+3"     # +8.262 kPa
-MEAN_D_STRESS = ["0x1.c0997564c6f21p+2", "-0x1.aba7ed3abeef7p+2", "0x1.4f1882a0802aap-3", "-0x0.0p+0", "-0x0.0p+0",
-                 "0x1.7ce0bd68d3ec7p-56"]
 MEAN_STAGE_STRESS = ["-0x1.4000000000000p+3", "-0x1.4000000000000p+3", "-0x1.4000000000000p+3",
                      "0x1.6528ab2d0ea7ap+4", "-0x0.0p+0", "-0x0.0p+0"]
 D_M = 7.943282347242822e-4
@@ -206,16 +205,25 @@ def test_probe_b_intermediate_lode(case):
 
 # ------------------------------------------------------------------------------------------------ T-D
 def test_probe_d_cap_case():
-    """T-D: a near-stress-free start (-sig03 0.5) and one pure-shear step: the mean mode lands in the shear+cap regime
-    at p = -0.16 kPa with sigma_max = +7.0 kPa (the mean-mode cap hole, follow-up G05-F1: pinned, not fixed); Rankine
-    returns in the tension regime inside the plane."""
+    """T-D: a near-stress-free start (-sig03 0.5) and one pure-shear step. Until WP-1368 the mean mode landed in the
+    shear+cap regime at p = -0.16 kPa, below its own cut, with sigma_max = +7.01 kPa (the mean-mode cap hole, follow-up
+    G05-F1). Since WP-1368 (issue 1368) that return is handed to the mean cut with the hardening cap: regime 6, p = 0,
+    sigma_max = +6.8555 kPa, equal to the mirror. Rankine returns in the tension regime inside the plane."""
     rows = {}
     for mode in ("mean", "rankine"):
         _cube(_mat(sig0=0.5, extra=("-tension", mode)))
         rc = _impose(D_M / math.sqrt(2.0), -D_M / math.sqrt(2.0))
         rows[mode] = dict(_snap(), rc=rc)
         ops.wipe()
-    assert [v.hex() for v in rows["mean"]["stress"]] == MEAN_D_STRESS
+    m = rows["mean"]
+    assert m["rc"] == 0 and m["regime"][0] == REG_TENSION, m["regime"]
+    assert abs(sum(m["stress"][:3])) / 3.0 <= 1.0e-9, m["stress"]
+    assert abs(_smax(m["stress"]) - 6.8555) <= 1.0e-4, _smax(m["stress"])
+    pm = _params(mode="mean")
+    st0 = ref.initialize_state_from_stress(pm, np.array([0.5, 0.5, 0.5, 0.0, 0.0, 0.0]))
+    d = D_M / math.sqrt(2.0)
+    st1, _, _ = ref.return_map_3d(pm, st0, np.array([-d, d, 0.0, 0.0, 0.0, 0.0]))
+    np.testing.assert_allclose(m["stress"], -st1.sig, rtol=RTOL, atol=ATOL)
     r = rows["rankine"]
     assert r["rc"] == 0 and r["regime"][0] == REG_TENSION, r["regime"]
     s = r["stress"]

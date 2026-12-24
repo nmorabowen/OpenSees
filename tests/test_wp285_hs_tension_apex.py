@@ -24,7 +24,8 @@ was reverted in review round 1).
 
 The tension-tangent floor (owner decision 2026-12-10, landed before this file: "keep a 1e-3*C_e
 tangent floor at a fully detached tension point, in both apex cases") applies here too: a
-floored-apex return on the failure line or the cap (solve_tension_corner modes 2 and 3) ships its
+floored-apex return on the failure line or the cap (solve_tension_corner modes 2 and 3; since WP-1368, where the
+cap hardens at the cut, modes 2 and 5) ships its
 consistent tangent + 1e-3 C_e. Stresses and history are those of the corner (the criteria below
 judge stresses and convergence only, unchanged); WP-282's c' = 0 bare InitialStateAnalysis hold,
 which the first G07 attempt broke (mode 2, C_yy 4.1e-13 without a floor), re-settles with it.

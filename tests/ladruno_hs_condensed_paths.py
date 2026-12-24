@@ -24,7 +24,7 @@ WP-285 (G07 floor, owner decision 2026-12-10): the implicit PlaneStress paths at
 and 4e-3 DO cross the tension cutoff (regime 6 at steps 9-15 and 31-37, resp. 7-15 and 29-37;
 the compression bias below keeps only amp 3e-4 out of it, so the pin's "stays out of tension"
 premise is false at amp >= 1.5e-3: issue #1272). There the kernel's tension corner
-can return fully detached (mode 2 or 3: q pinned on the failure line or the cap at p_cut), whose
+can return fully detached (mode 2, or mode 3 until WP-1368: q pinned on the failure line or the cap at p_cut), whose
 consistent tangent is singular in the meridional plane; WP-285 adds 1e-3 C_e to it, which changes the sigma_33 condensation slope
 d22Slope_ and so these two paths by 1.5e-11 and 3.0e-11 of their scale (measured A/B: the same
 tree built with and without the floor; the pre-floor engine is within 1.8e-15 of the pre-WP-268
@@ -35,6 +35,11 @@ paths are re-pinned under "repinned" with the floored engine:
 
 and the gate compares them with the re-pin at the unchanged 1e-12 and with the pre-WP-268 path
 at the floor's declared bound (the condensation Newton's own tolerance, 1e-10).
+
+WP-1368 (issue 1368: the cap hardens at the mean cut) does not move the pin: these paths reach the cut with q inside
+the committed cap. The condensation loop and the IMPL-EX update of the material, run on a host with the kernel before
+and after WP-1368, give the same bits on every step of the six strain paths, and equal the pin to 1.3e-14 on ten of the
+twelve entries (the two implicit PlateFiber paths that refuse mid-path were not reproduced there).
 """
 import json
 import math
