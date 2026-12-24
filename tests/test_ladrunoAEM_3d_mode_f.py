@@ -854,3 +854,62 @@ def test_mode_f_3d_concrete_ft_zero_with_gf_refused_naming_ft():
         "-concrete", 0.0, 30.0e6, 0.002, 0.006, 3.0e6, 0.7, 0.25, 0.10, 0.002,
     )
     ops.wipe()
+
+
+def test_p4b_3d_mode_f_principal_and_refusals():
+    """P4b (3D Mode F): aem interface -principal refusals (no -concrete, no -gf,
+    -gfTensile, tau0 < mu*ft, extra volume arg) + valid analyze, relax -noDamage,
+    and ground-contact run."""
+    import subprocess
+    ops_dir = os.path.dirname(ops.__file__)
+    hdr = (
+        f"import sys; sys.path.insert(0, r'{ops_dir}'); import opensees as ops\n"
+        "ops.model('basic','-ndm',3,'-ndf',6); ops.aem('init',1)\n"
+        "ops.aem('block',0,2400,'-box',0,0,0.05,0.1,0.1,0.1)\n"
+        "ops.aem('block',1,2400,'-box',0,0,0.15,0.1,0.1,0.1)\n"
+    )
+    bad = [
+        # no -concrete
+        "ops.aem('interface',0,1,0,0,0.1,0,0,1,1,0,0,0.1,0.1,1,1,'-E',30e9,'-G',12e9,'-gf',120,'-principal')",
+        # no -gf
+        "ops.aem('interface',0,1,0,0,0.1,0,0,1,1,0,0,0.1,0.1,1,1,'-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,6e6,0.7,0,0.5,0.002,'-principal')",
+        # -gfTensile
+        "ops.aem('interface',0,1,0,0,0.1,0,0,1,1,0,0,0.1,0.1,1,1,'-E',30e9,'-G',12e9,'-gfTensile',2.5e6,120,0.02,'-principal')",
+        # tau0 < mu * ft
+        "ops.aem('interface',0,1,0,0,0.1,0,0,1,1,0,0,0.1,0.1,1,1,'-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,1.0e6,0.7,0,0.5,0.002,'-gf',120,'-principal')",
+        # extra volume arg (Mode F takes -principal with no volumes)
+        "ops.aem('interface',0,1,0,0,0.1,0,0,1,1,0,0,0.1,0.1,1,1,'-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,6e6,0.7,0,0.5,0.002,'-gf',120,'-principal','0.001','0.001')",
+    ]
+    for sn in bad:
+        r = subprocess.run([sys.executable, "-c", hdr + sn], capture_output=True, text=True)
+        comb = r.stdout + r.stderr
+        assert r.returncode != 0, f"Expected Mode-F 3D refusal for: {sn}\n{comb}"
+        if "'0.001'" not in sn:
+            assert "-principal" in comb, comb
+
+    # Valid 3D Mode-F run with -principal, relax -noDamage, and ground contact
+    try:
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.aem("init", 1, "-gravity", 0.0, 0.0, -9.81, "-ground", 0.0, 25.0e9, 0.6, 4.0)
+        ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.05, 0.1, 0.1, 0.1)
+        ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 0.15, 0.1, 0.1, 0.1)
+        ops.aem("block", 2, 2400.0, "-box", 0.1, 0.0, 0.15, 0.1, 0.1, 0.1)
+        ops.aem("fix", 0, 1, 1, 1, 1, 1, 1)
+        ops.aem(
+            "interface", 0, 1, 0.0, 0.0, 0.1, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.1, 0.1, 2, 2,
+            "-E", 30.0e9, "-G", 12.0e9,
+            "-concrete", 2.5e6, 90.0e6, 0.003, 0.02, 6.0e6, 0.7, 0.0, 0.5, 0.002,
+            "-gf", 120.0, "-gfII", 360.0, "-principal",
+        )
+        ops.aem(
+            "interface", 1, 2, 0.05, 0.0, 0.15, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.1, 0.1, 2, 2,
+            "-E", 30.0e9, "-G", 12.0e9,
+            "-concrete", 2.5e6, 90.0e6, 0.003, 0.02, 6.0e6, 0.7, 0.0, 0.5, 0.002,
+            "-gf", 120.0, "-gfII", 360.0, "-principal",
+        )
+        dt = 0.25 * float(ops.aem("criticalTimeStep"))
+        assert ops.aem("relax", 4000, dt, "-tol", 1.0e-4, "-noDamage") >= 0
+        assert ops.aem("analyze", 20, dt) == 0
+    finally:
+        ops.wipe()
