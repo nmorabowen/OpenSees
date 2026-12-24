@@ -1,7 +1,7 @@
 ---
 title: "WP-319 — MPM contact: the separating-direction normal"
 program: "#1075 (MPM); fixes #1330, informs #1224"
-status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule; Amendment 2 the same day: the engine's numbers; Amendment 3 the same day: Amendment 4 of the interface and gate N17, before any code; Amendment 4 the same day: the engine's numbers for N17; Amendment 5 on 2026-12-24: Amendment 5 of the interface and N17's graded rows, before any code"
+status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule; Amendment 2 the same day: the engine's numbers; Amendment 3 the same day: Amendment 4 of the interface and gate N17, before any code; Amendment 4 the same day: the engine's numbers for N17; Amendment 5 on 2026-12-24: Amendment 5 of the interface and N17's graded rows, before any code; the same day: the engine's numbers for them (section 13)"
 ---
 
 # WP-319 — the contact normal
@@ -18,8 +18,8 @@ whose particles follow the surface.
 
 **What to read.** The normative text is **Amendments 3 to 5 of `tests/mpm_contact_interface.md`** (A3.1 to A3.11, A4.1 to
 A4.7, A5.1 to A5.6). This brief holds the reasons, the measurements, the gates and the list of files. Where the two
-differ, the interface wins. Sections 10 to 12 are the newest part: a held component that is the contact normal, gate N17,
-what the engine gives for it, and the same with particles of different size (section 12).
+differ, the interface wins. Sections 10 to 13 are the newest part: a held component that is the contact normal, gate N17,
+what the engine gives for it, and the same with particles of different size (section 12, on the engine in section 13).
 
 ## 1. The rule in short (rewritten by Amendment 1)
 
@@ -812,3 +812,93 @@ prints the friction warning. OLDNORMAL (26) the same. NOFALLBACK (27) keeps flag
 **What to run again:** C0; N17 in both tiers; `test_ladruno_mpm_contact_normal.py` (N1 to N16, the held nodes of N15); the restart, output
 and thread tests of section 10's list; the contact mutants. C5 has no held-flat node under A4.2; read value 21 once more, because A5.2 can only
 add some.
+
+## 13. Amendment 5 on the engine (2026-12-24), and the gates run again
+
+Engine commit `25b871b48` (Amendment 5 of the interface), Windows, MSVC, all targets; the tests of `bec17ecc0`, which changes only
+texts. "Before" is the engine of section 11, `0b5479e84`. No band and no test changed. What was not run is at the end.
+
+**The misses.** Section 12's three recorded misses are still misses on the engine, and so are the older ones, with the same numbers:
+
+| Row | Band | Engine | In the tests |
+|---|---|---|---|
+| N17 j1, graded round pile, bspline2 | 3 % | **0.5761**; the axis clause holds | strict xfail |
+| N17 i′, sheet that starts at the block's upper edge, gimp | 3 % | **0.9339** (`.125`), **0.9688** (`.25`); no corrected node on the plane | 2 strict xfails |
+| C5, P at a/16 | 2 % | **0.964** at the first settled block end, 0.87 s; 0.993 at C5b's, 1.87 s | strict xfail |
+| C5, convergence clause | both errors smaller at a/16 than at a/8 | **not met**: a 0.018, p0 0.009 at a/16; 0.0045 and 0.0050 at a/8 | strict xfail |
+| N4, rolling disc, R/h 4 and 8 | 5 %, gated at R/h = 16 only | 0.594 and 0.521 (R/h 4), 0.879 and 0.924 (R/h 8), gimp and bspline2 | 4 strict xfails |
+| N9, slide of 0.5 s at dt/2 | 3 %, gated at 1 s only | 0.964 | strict xfail |
+| N8, V5 staircase | reported | not run again | not a test |
+
+Results without a band that are far from the truth. In all of them a body hangs although nothing holds it:
+
+- **Round piles in full holes (A5.5).** With the rim of the hole off the grid line 0.0203 (gimp, 1/4), −0.0984 (linear, 1/2) and
+  −0.0014 (j2 in gimp, 1/4), with no corrected node on the axis. With fine particles of one size 0.0977 and 0.0148 (bspline2, 0.5
+  and 1 cell), 0.0829 (bspline3) and 0.0046 (gimp, 8 per cell); in the last three the axis itself is corrected. j2 in bspline2 gives
+  0.1649. So j1 and j2 pass in gimp because their rim is on a grid line, as section 12 says.
+- **c′ and b** of section 11 are what they were: friction that the support takes (#1475), and the pressed sheet at 0.902 and 0.955.
+
+**N17's graded rows give the table of section 12 to its last printed digit**, all 36 falls and slides of i, i′, j1, j2 and k. No node
+of a plane or an axis is corrected in any deck of i, i′, j1 and j2, and in k the normals stay within 2.4° and their turns within 1.2°.
+The printed lines of the older rows a to g are the same text as before. The file has 213 tests: 210 pass and 3 are the misses above. 61 of
+them run in the default tier.
+
+**The other gates.**
+
+| Gate | Result | Against the engine before |
+|---|---|---|
+| C0 | 115 of 115, to 1e-12 | the two graded cases are in; the engine before fails their 8 engine tests (section 12) |
+| N1 to N16, both tiers | 122 passed, 2 skipped (h/2 is registered for gimp only), 5 xfailed (the rows above) | all 117 printed result lines are the same text |
+| C2, C3, C4, C6 to C9 | 18 of 18: momentum 1.7e-15 (C2) and 2.8e-15 (C6); restitution 0.800, 0.891, 0.901; slide 0.9783 m over 0.9768, stick 0.00036 m | every printed line is the same text |
+| C1 (`…_contact_engine.py`) | 11 of 11 | the same |
+| C5 at a/8 (reported) | 1.0141, 1.0045, 0.9950 at 0.99 s; C5b 1.0102, 1.0055, 0.9948 at 1.23 s; value 21 is 0 in all 15 375 steps | every printed digit is the same |
+| C5 at a/16 | **0.9641**, 0.9822, 1.0090 at 0.87 s; C5b 0.9932, 1.0073, 0.9985 at 1.87 s; value 21 is 0 in all 46 750 steps | every digit is the same, both readings |
+| Restart in mode F, and matrix-free in mode A | 75 of 75 and 26 of 26, Python and Tcl | the same counts |
+| Output series, contracts, threads | 58, 39 and 29, all pass | the same counts |
+| The four rows above but C5, and all other MPM test files, default tier | 47 files, 1198 tests: 1119 passed, 62 skipped, 17 expected failures of other WPs | the same counts, file by file |
+
+**C5 has no held-flat node under A5.2 either.** The new test can only add some, so value 21 was read after every step of both decks. The
+pair nodes on the fixed planes were looked at too: 30 788 records at a/8 and 93 565 at a/16, all of them corrected (flag 3) or gap-open (flag
+4), none with flag 5. Both runs used the test file's own runner from a script, not pytest.
+
+**N10, the mutants**, all built from `bec17ecc0`.
+
+| Mutant | Killed | Before | Floor | Who survives |
+|---|---|---|---|---|
+| HELDNOISE | 38 of 61 (0.623) | 16 of 34 | 0.62, was 0.47 | 13 oracle tests, the 6 of the restart warning, d at 15°, the ledge, the thick slab, the particle that leaves the grid |
+| NORMALFLIP | 60 of 115 (0.522) | 52 of 99 | 0.52 | the 55 tests of C0 that run without the engine |
+| NOFRICTION | 56 of 115 (0.487) | 48 of 99 | 0.48 | the same 55, and the 4 of the μ 0 deck |
+| NOAPPROACH | 44 of 115 (0.383) | 36 of 99 | 0.38, was 0.36 | the same 55, and the same 16 of the decks without a separating node |
+| OLDNORMAL | 19 of 32 (0.594) | the same 19 | 0.59 | as in section 5 |
+| NOFALLBACK | 5 of 32 (0.156) | the same 5 | 0.15 | as in section 5 |
+| RSTFRESH | 35 of 58 (0.603) | 12 named kills | 0.46, was 0.17 | the elastic (G2 too), two-phase and mode-A restarts, the refusals, `mpm reset` after a restart |
+| RSTNOTALLY | 18 of 58 (0.310) | 12 named kills | 0.23, was 0.17 | the decks without contact, the refusals, `mpm reset` after a restart |
+| RSTNOROWS | 22 of 58 (0.379) | 12 named kills | 0.29, was 0.17 | the decks without contact, the refusals |
+
+- HELDNOISE: 8 of the 38 kills are motions, 30 are the count of the flag-5 nodes and the friction warning. `must_kill` names the eight:
+  the five of before and i1 gimp, i2 bspline2, j2 gimp. In the long tier it turns 17 of the 20 decks of i, all 7 of j that pass, and 3 of 6
+  of k red; over both tiers the file scores 87 of 210 (0.414), so the floor holds for the default tier only.
+- The restart mutants were owed since `unpackState` reads six more tallies. All twelve tests of `test_g1_python` die in each of them, as
+  `must_kill` asks. These are the first scores of the whole file (#1300 had prevented them); it has 75 tests now, 70 when the floor was set. 58 of
+  them count, because a mutant build has no `OpenSees.exe`. The new floors leave room for a run with the unmutated `OpenSees.exe` beside
+  the mutant and for a machine with fewer than 8 threads.
+
+**The hosted Linux failure (C0 against its stored file).** 115 of 115 pass in each of these, with the engine half running:
+
+| numpy | Kernels | Cases not bit-equal to the file | Largest difference, relative to its field group | The older, bit-exact test |
+|---|---|---|---|---|
+| 2.5.1 | this machine's | 0 of 15 | 0 | passes |
+| 2.5.1 | Nehalem, without AVX2 and FMA3 | 15 | 4.7e-14 | fails 14 |
+| 2.3.5 | this machine's | 3 | 1.0e-15 | fails 3 |
+| 2.3.5 | Nehalem, without AVX2 and FMA3 | 15 | 4.7e-14 | fails 14 |
+
+The tallies, which are compared with their own value and not with a group, differ by at most 9.4e-16. So 1e-12 leaves a factor of 20.
+What moves the bits is OpenBLAS's kernel: numpy 2.3.5 without AVX2 and FMA3 but with the Haswell kernel gives the 3 cases, the Nehalem
+kernel alone all 15. numpy 2.5.1 no longer knows the names AVX2 and FMA3 in `NPY_DISABLE_CPU_FEATURES`; there the group is called `X86_V3`. The other
+test files that this branch adds or edits were run with numpy 2.3.5 and the older kernels too, and nothing fails: N1 to N17 and the output
+series in the default tier, the 47 oracle tests of N1 to N17 in both tiers, C1, the settling rule of C5, and G1, G4 and G5 of the mode-F
+restart in Python. Hosted Linux itself has not run this commit.
+
+**Not run in this step:** N8, the six extra rolling cases at R/h = 16 of section 5, C11 and N11 (the cost; the machine was busy), the bonded
+control of C5, the long tier of the files that are not about contact, the other MPM mutants (ZERO, SCALE, IDENT, RSTNOMF, GVSTARTLESS,
+RSTSILENT), hosted Linux, and the name of code 28 in Tcl.
