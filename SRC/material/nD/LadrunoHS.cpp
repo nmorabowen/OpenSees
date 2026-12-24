@@ -117,8 +117,8 @@ int inertSmallStrainBit(const HSParams& p) {
   return (p.use_small_strain && p.G0_ref <= p.Gur_ref) ? kGuardInertSmallStrain : 0;
 }
 
-// Ladruno WP-310 (G10): verdict bit for G0ref / Gurref > 10. PLAXIS HSsmall bounds the ratio by 10
-// (per the validation inventory; the MMM is not at hand). A diagnostic only (owner question Q3 (a)):
+// Ladruno WP-310 (G10): verdict bit for G0ref / Gurref > 10. PLAXIS HSsmall allows at most 20 (Material
+// Models 2026.1, p. 91; 10 in the 2015 edition). A diagnostic only (owner question Q3 (a)):
 // a larger ratio raises the cut-off strain and the hysteretic damping, and the material runs as given.
 // Exclusive with kGuardInertSmallStrain (G0ref <= Gurref).
 constexpr int kGuardG0GurAboveTen = 32;
@@ -161,9 +161,9 @@ void reportParamGuards(int tag, const HSParams& p, int flags, const char* when) 
   }
   if (flags & kGuardG0GurAboveTen) {
     opserr << "WARNING LadrunoHS (tag " << tag << ")" << when << ": G0ref / Gurref = " << p.G0_ref / p.Gur_ref
-           << " > 10 (Gurref = Eurref / (2 (1 + nu_ur)) = " << p.Gur_ref << "): PLAXIS HSsmall bounds this ratio"
-           << " by 10; a larger ratio raises the cut-off strain and the hysteretic damping. Results are not"
-           << " changed (WP-310 G10)\n";
+           << " > 10 (Gurref = Eurref / (2 (1 + nu_ur)) = " << p.Gur_ref << "): PLAXIS HSsmall allows at most"
+           << " 20 (10 in its 2015 manual); a larger ratio raises the cut-off strain and the hysteretic damping."
+           << " Results are not changed (WP-310 G10)\n";
   }
 }
 
@@ -1302,9 +1302,11 @@ int LadrunoHS::integrate3D(const double epsComp[6]) {
     }
     // Ladruno WP-268: the tangent is the exact derivative of the extrapolated map. For
     // HSsmall, G_sec depends on the trial strain and the old C_e(G_sec) dropped
-    // (kappa deps_v m + 2 deps_dev) (x) dG_sec/deps. The stress above is unchanged, and so
-    // is the plane-stress / plate-fiber sigma_33 Newton: it keeps the C_e(G_sec) slope.
-    d22Slope_ = Dtan_[2][2];
+    // (kappa deps_v m + 2 deps_dev) (x) dG_sec/deps. The stress above is unchanged.
+    // WP-323: the plane-stress / plate-fiber sigma_33 Newton takes the exact slope too, C_e(G_sec) only where
+    // the exact one is not positive. It kept C_e(G_sec), which converges linearly where G_sec turns with the
+    // increment and can run out of iterations. Plain HS: dG_sec/deps = 0, the same slope.
+    d22Slope_ = (C_exact[2][2] > 0.0) ? C_exact[2][2] : Dtan_[2][2];
     for (int i = 0; i < 6; ++i)
       for (int j = 0; j < 6; ++j) Dtan_[i][j] = C_exact[i][j];
   }
@@ -1348,14 +1350,25 @@ int LadrunoHS::setTrialStrain(const Vector& v) {
   }
 
   // Condensed modes (DIM_PSTRESS / DIM_PLATEFIBER): enforce sig_22 == 0 via Newton on epsComp[2]:
-  const int maxIt = 25;
+  // Ladruno WP-323: with HSsmall the residual is continuous but strongly curved (G_sec depends on the direction of
+  // the increment; under -implex the correction of the last step also moves the root), so Newton alone can cycle.
+  // Once both signs of sig_22 are seen, a step that leaves the bracket or does not halve the residual goes to the
+  // middle of the bracket instead: from the first iteration under -implex, in the implicit form only after 25
+  // plain Newton iterations, so a step that plain Newton solves keeps its bits. At failure sig_22 can have a local
+  // minimum above zero before its root; while only one sign is known, a negative slope is therefore taken with its
+  // absolute value. Plain HS keeps the plain Newton.
+  const bool hssmall  = params_.use_small_strain;
+  const int  newtonIt = (hssmall && implex_) ? 0 : 25;
+  const int  maxIt    = hssmall ? newtonIt + 60 : 25;
+  double ends[2] = {0.0, 0.0}, last = 0.0;   // newest eps_33 with sig_22 <= 0 and > 0 (compression positive); |sig_22|
+  bool   seen[2] = {false, false};
   bool conv = false;
   for (int it = 0; it < maxIt; ++it) {
     if (this->integrate3D(epsComp) < 0) {
       refused_ = true;
       return LADRUNO_MATERIAL_REFUSED;
     }
-    double d22 = d22Slope_;  // Dtan_[2][2] before the WP-268 IMPL-EX tangent correction
+    double d22 = d22Slope_;
     double smag = 0.0;
     for (int i = 0; i < 6; ++i) smag += st_trial_.sig[i] * st_trial_.sig[i];
     smag = std::sqrt(smag);
@@ -1365,7 +1378,21 @@ int LadrunoHS::setTrialStrain(const Vector& v) {
       break;
     }
     if (std::abs(d22) < 1.0e-30) break;
-    epsComp[2] -= st_trial_.sig[2] / d22;
+    double next = epsComp[2] - st_trial_.sig[2] / d22;
+    if (hssmall) {
+      const int    side = (st_trial_.sig[2] > 0.0) ? 1 : 0;
+      const double res  = std::abs(st_trial_.sig[2]);
+      ends[side] = epsComp[2];
+      seen[side] = true;
+      if (it >= newtonIt && !(seen[0] && seen[1]) && d22 < 0.0)
+        next = epsComp[2] + st_trial_.sig[2] / d22;   // before a local minimum: go on towards the root behind it
+      if (it >= newtonIt && seen[0] && seen[1]) {
+        const double lo = std::min(ends[0], ends[1]), hi = std::max(ends[0], ends[1]);
+        if (!(next > lo && next < hi) || (it > 0 && res > 0.5 * last)) next = 0.5 * (lo + hi);
+      }
+      last = res;
+    }
+    epsComp[2] = next;
   }
   if (!conv) {
     refused_ = true;
@@ -2816,7 +2843,7 @@ Response* LadrunoHS::setResponse(const char** argv, int argc, OPS_Stream& s) {
   // the tensor is plasticStrainTensor. No `OCR` key (a setParameter name), no bare `c`.
   //   20 plasticStrainTensor  -eps^p (HSState::eps_p), OpenSees sign, engineering shear;
   //   21 smallStrainHistory   -H (HSsmall history, tensor components; 0 on plain HS);
-  //   22 smallStrainState     [sqrt(2 H:H) (the kernel measure), gamma_hist_max, virgin 1/0];
+  //   22 smallStrainState     [sqrt(2 H:H) (the norm of the history), gamma_hist_max, virgin 1/0];
   //   23 mobilisation         [q/q_f, tau_rel, phi_m deg, psi_m deg] of the reported stress (mobilisation_measures);
   //   24 capState             [p_eq, p_p, OCR_iso = p_p / max(p_eq, p_min)] (cap_state_measures);
   //   25 currentStiffness     [Eur, Gur, G0, G_sec, G_tan] at the committed stress (current_moduli);
