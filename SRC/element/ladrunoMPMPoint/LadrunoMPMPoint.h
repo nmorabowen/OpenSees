@@ -65,8 +65,8 @@
 // (the default) assembles the derivative of the internal force under `mpm kinematics hypo`,
 // F-bar terms included (tangentExact); `mpm tangent reduced` the matrix of D1.6 / J10, whose
 // code is the one before WP-318, bit for bit. betaK damping always takes the reduced matrix
-// (its force is in the residual), also in what `reactions -rayleigh` reports, and so do the small
-// kinematics and the initial matrix.
+// (its force is in the residual), also in what `reactions -rayleigh` and `eleResponse` report, and so
+// do the small kinematics and the initial matrix.
 //
 // The element overrides no threading opt-in: it stays off every WP-107 / WP-192
 // path (its scratch is static, shared by size).
@@ -324,6 +324,7 @@ class LadrunoMPMPoint : public Element
   int  dofP(int k) const { return ndfN * k + ndm; }
   void compactTangent(Matrix &Kc, bool initial);
   void assembleForceUP(void);
+  Vector dampingForceUP(void);     // WP-318: the damping force of the residual, two-phase epoch
 
   LadrunoMPMPointHost *host(void) const { return (link && link->host) ? link->host : 0; }
   void resize(void);

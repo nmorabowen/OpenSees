@@ -834,6 +834,23 @@ LadrunoMPMPoint::getResistingForceIncInertia(void)
   return *Pinc;
 }
 
+// WP-318 (Amendments 3 and 4): the damping force that the residual holds in a two-phase epoch, every
+// node DOF. The base class would multiply [v, pdot] by betaK [K, -Q; 0, H]. The residual holds
+// C_Ray v alone, the u-u block of getDamp (its u-p block is zero), and nothing at p.
+Vector
+LadrunoMPMPoint::dampingForceUP(void)
+{
+  Vector f(nen * ndfN);
+  const Matrix &C = this->getDamp();
+  for (int k = 0; k < nen; k++)
+    for (int l = 0; l < nen; l++) {
+      const Vector &v = nodes[l]->getTrialVel();
+      for (int a = 0; a < ndm; a++)
+        for (int b = 0; b < ndm; b++) f(dofU(k, a)) += C(dofU(k, a), dofU(l, b)) * v(b);
+    }
+  return f;
+}
+
 // WP-318 (Amendment 3, F1): flag 2 is `reactions -rayleigh`, the damping force of the residual,
 // so its betaK K v takes the reduced matrix too. The other flags set the pass themselves.
 int
@@ -842,19 +859,12 @@ LadrunoMPMPoint::addResistingForceToNodalReaction(int flag)
   if (flag != 2) return this->Element::addResistingForceToNodalReaction(flag);
   FlagScope damping(dampPass);
   if (ndfN == ndm) return this->Element::addResistingForceToNodalReaction(flag);
-  // Two-phase epoch: the base would multiply [v, pdot] by betaK [K, -Q; 0, H]. The residual holds
-  // C_Ray v alone, the u-u block of getDamp (its u-p block is zero), and nothing at p.
-  const Matrix &C = this->getDamp();
-  Vector f(ndfN);
+  const Vector f(this->dampingForceUP());
+  Vector fk(ndfN);
   int rc = 0;
   for (int k = 0; k < nen; k++) {
-    f.Zero();
-    for (int l = 0; l < nen; l++) {
-      const Vector &v = nodes[l]->getTrialVel();
-      for (int a = 0; a < ndm; a++)
-        for (int b = 0; b < ndm; b++) f(a) += C(dofU(k, a), dofU(l, b)) * v(b);
-    }
-    rc += nodes[k]->addReactionForce(f, 1.0);
+    for (int c = 0; c < ndfN; c++) fk(c) = f(ndfN * k + c);
+    rc += nodes[k]->addReactionForce(fk, 1.0);
   }
   return rc;
 }
@@ -1783,6 +1793,17 @@ LadrunoMPMPoint::getResponse(int responseID, Information &eleInfo)
   // WP-318: the base answers are forces only, and a matrix enters them as betaK damping alone
   // (dampingForces, dynamicForces, inertialForces): the reduced one
   FlagScope damping(dampPass);
+  // Amendment 4, P2: 222222 dampingForces and 444444 inertialForces (Element.cpp) of a two-phase
+  // epoch take the damping force of the residual. inertialForces keeps the definition and the order
+  // of the base, dynamicForces - dampingForces - forces; at a p unknown that is the storage and
+  // coupling rates, no inertia.
+  if (ndfN != ndm && responseID == 222222) return eleInfo.setVector(this->dampingForceUP());
+  if (ndfN != ndm && responseID == 444444) {
+    Vector inertial(this->getResistingForceIncInertia());
+    inertial -= this->dampingForceUP();
+    inertial -= this->getResistingForce();
+    return eleInfo.setVector(inertial);
+  }
   return this->Element::getResponse(responseID, eleInfo);
 }
 
