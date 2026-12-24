@@ -126,15 +126,21 @@ a plane-strain / incompressible phenomenon, so B-bar there is meaningless.
 the material is evaluated **once** at the centroid (`K = 4 J₀ t · Mᵀ C M`), and a
 statically-condensed **hourglass stabilization** `K_stab` — built from the
 **initial** material tangent, so it is geometry-fixed and computed once in
-`setDomain` — suppresses the spurious mode. `ssp` cures **both** shear and
-volumetric locking across all `ν` and is the cheapest quad for nonlinear /
-explicit work (one material point instead of four). It is the 2D analogue of
-`LadrunoBrick -formulation ssp`.
+`setDomain` — suppresses the spurious mode. `ssp` does not lock, in shear or in
+volume, and is the cheapest quad for nonlinear / explicit work (one material point
+instead of four). It is not exact on coarse meshes: too flexible in bending with one or
+two elements through the depth, and too strong at an undrained collapse load, largely
+because `K_stab` stays elastic and takes more load as the ground deforms (numbers in §3).
+It is not the 2D twin of `LadrunoBrick -formulation ssp`: the brick condenses its bending
+modes and is exact in pure bending with one element, while this one assumes a
+volume-preserving hourglass strain, so one element bends with the modulus G instead of
+E/(1 − ν²). That is how upstream `SSPquad` is formulated, not a porting error (it gives the
+same numbers).
 
-> [!note] `eas` is reserved
-> `-formulation eas` (Simo–Rifai enhanced assumed strain, the 2D Q1/E4 analogue of
-> the brick's EAS) is **parsed but refused** with a "not yet implemented" hint
-> (ADR 25 Phase 3). The API slot is reserved so it drops in without a grammar change.
+**`eas` — enhanced assumed strain.** Simo–Rifai Q1/E4, the 2D analogue of the brick's
+EAS (ADR 25 Phase 3, #542). Available for `PlaneStrain` and `PlaneStress` with small
+strain; refused under `AxiSymmetric` and `-geom finite`. It is the accurate choice for
+coarse bending (§3). Not verified here as a soil element: use `bbar` there.
 
 ### 1.3 CST — the constant-strain triangle
 
@@ -217,7 +223,7 @@ probe and the 0.01 floor** — the same hinge is expected in brick crack bands (
 
 ```
 element LadrunoQuad $tag $n1 $n2 $n3 $n4 $matTag
-        [-formulation {std | bbar | ssp | eas}]      # default std; eas reserved
+        [-formulation {std | bbar | ssp | eas}]      # default std
         [-type {PlaneStrain | PlaneStress | AxiSymmetric}]   # default PlaneStrain
         [-thick $t] [-rho $r] [-body $bx $by] [-pressure $p]
         [-hourglassFloor $f] [-hgDamage {gauss | centroid}] [-hgLegacy]   # ssp Tier-A (§1.5)
@@ -231,7 +237,7 @@ element LadrunoCST  $tag $n1 $n2 $n3 $matTag
 |---|---|---|
 | `$n1..n4` / `$n1..n3` | corner nodes, **CCW**, each `ndf = 2` | — |
 | `$matTag` | an `nDMaterial` that supports the requested view (`getCopy("PlaneStrain"/"PlaneStress"/"AxiSymmetric")`; AxiSymmetric needs a 4-component view) | — |
-| `-formulation` | quad only: `std`/`bbar`/`ssp` (`eas` reserved) | `std` |
+| `-formulation` | quad only: `std`/`bbar`/`ssp`/`eas` | `std` |
 | `-type` | `PlaneStrain`, `PlaneStress` or (quad only) `AxiSymmetric` (alias `AxiSymmetric2D`; §4.1) | `PlaneStrain` |
 | `-thick $t` | out-of-plane thickness; under `AxiSymmetric` the subtended angle θ in **radians** (1 = per radian, 2π = the full ring) | `1.0` |
 | `-rho $r` | mass density override (else the material's `getRho()`) | `0.0` |
@@ -242,7 +248,7 @@ element LadrunoCST  $tag $n1 $n2 $n3 $matTag
 | `-hgLegacy` | ssp: the pre-C1 Tier-A (`centroid`, floor 0.01) | off |
 
 The model **must** be `ndm 2, ndf 2`; nodes must carry exactly 2 DOFs or
-`setDomain` refuses. `bbar` + `PlaneStress` is refused; `eas` is refused. Under
+`setDomain` refuses. `bbar` + `PlaneStress` is refused. Under
 `-type AxiSymmetric`, `ssp`, `eas`, `-geom finite` and `-bulkViscosity` are refused,
 each with its reason (§4.1). A material that refuses its copy refuses the element:
 the command fails and the interpreter lives on (before WP-294 the constructor
@@ -256,16 +262,33 @@ flag silently building a default element. Build nodes CCW so `detJ > 0` (see §6
 
 | Situation | Use | Why |
 |---|---|---|
-| General-purpose, well-shaped mesh | **`std`** | the honest baseline; reduces to FourNodeQuad |
-| Near-incompressible plane strain (`ν → 0.5`, J2 plasticity, undrained soil) | **`bbar`** or **`ssp`** | cure volumetric locking; `std` locks |
-| Coarse bending-dominated mesh | **`ssp`** | stabilized; far better coarse-bending than `std` |
-| Nonlinear / explicit (expensive material) | **`ssp`** | **one** material eval/element instead of four |
+| Compressible material, fine mesh, no collapse load | **`std`** | the honest baseline; reduces to FourNodeQuad; locks as `ν → 0.5` and is stiff in coarse bending |
+| Near-incompressible plane strain (`ν → 0.5`, J2 plasticity, undrained soil) | **`bbar`** | `std` locks; `ssp` does not, but overestimates collapse loads on coarse meshes |
+| Coarse bending-dominated mesh | **`eas`** | exact in pure bending with one element through the depth; `ssp` needs four (4 % too flexible with four, 19 % with two, ν = 0.3) |
+| Explicit run or expensive material, when no strength or collapse load is read from it | **`ssp`** | **one** material eval/element instead of four; for a strength use `bbar` |
 | Softening / crack-band concrete | **`ssp`** (+ a crack-band material) | single-point + Tier-A damage-scaled `lch` handshake |
 | You need a triangle | `LadrunoCST` or `BezierTri6` | CST locks/biases — prefer `BezierTri6` if you can |
 
-`bbar` and `ssp` both relieve volumetric locking; `ssp` additionally relieves shear
-(coarse-bending) locking and is cheaper, so for nonlinear work `ssp` is usually the
-better pick. `bbar` stays closest to the textbook B-bar element for verification.
+`bbar` and `ssp` both relieve volumetric locking, and `ssp` is cheaper. For a **collapse
+load or any strength result use `bbar`** and refine the mesh. Measured (WP-317):
+
+- **Undrained strip footing** (smooth, rigid, half width 1 m, domain 5 x 4 m; `LadrunoHS`
+  soft clay through `FluidSolidPorous`; su 35.8 kPa from one sealed element of the same
+  material; exact factor 5.14), load over su at 2 / 4 / 8 elements per half width. At a
+  settlement of 1 m: `bbar` 5.86 / 5.50 / 5.32 and flat, that is 14 / 7 / 3.5 % too high;
+  `ssp` 9.10 / 7.36 / 6.46 and still rising. At 0.3 m, before su is fully mobilised: `bbar`
+  5.49 / 5.14 / 4.96, `ssp` 6.85 / 5.96 / 5.47. `std` carries 64 / 31 / 15 % more than
+  `bbar` at 0.1 m and stopped before 0.3 m. Both `bbar` and `ssp` err on the unsafe side;
+  only `bbar` reaches a collapse load.
+- **Elastic cantilever under pure bending** (length 8, depth 1, plane strain, ν = 0.3,
+  square elements), tip deflection over the exact value at 1 / 2 / 4 elements through the
+  depth: `eas` 1.00 / 1.00 / 1.00, `bbar` 1.43 / 1.08 / 1.02, `ssp` 2.86 / 1.19 / 1.04,
+  `std` 0.64 / 0.87 / 0.97. For `ssp` the ratio is 1/(1 − (1 + ν)/(2n²)) with n elements,
+  whatever their length: 2.0 at ν = 0 and 3.9 at ν = 0.49 with one element. A wall or slab
+  one `ssp` element thick is two to four times too flexible, and nothing says so. `bbar`
+  depends on the element shape: with one element, 2.29 when it is half as long as high and
+  0.57 when it is twice as long. `eas` is 1.00 at every shape tested (rectangles).
+  `LadrunoBrick -formulation ssp` and `SSPbrick` are also exact in this test.
 
 ---
 
@@ -279,9 +302,9 @@ that returns 0 for `getCopy("PlaneStrain")` refuses the element (the command fai
 WP-294).
 
 - **Plane strain** — long prismatic bodies (dams, tunnels, retaining walls, a slice
-  of a long structure). The locking regime; reach for `bbar`/`ssp`.
+  of a long structure). The locking regime; reach for `bbar`.
 - **Plane stress** — thin in-plane-loaded plates / shear walls / membranes. No
-  volumetric locking, so `bbar` is disallowed; use `std` or `ssp`.
+  volumetric locking, so `bbar` is disallowed; use `std`, `eas` or `ssp`.
 - **Axisymmetric** — bodies of revolution under axisymmetric loads: triaxial
   cells, circular footings and piles, shafts, tanks (§4.1).
 
@@ -362,7 +385,7 @@ uses the SSP `J₀ + J₁ξ + J₂η` weights. Under `AxiSymmetric` the lumped m
 the r-weighted dV: the total is ρθ∫r dA (§4.1).
 
 ### 5.2 Near-incompressibility
-Use `bbar` (plane strain) or `ssp`. `std` plane-strain displacements stiffen
+Use `bbar` (plane strain); `ssp` does not lock either, with the limits of §3. `std` plane-strain displacements stiffen
 sharply as `ν → 0.5`; the validation suite pins `bbar` strictly more flexible than
 `std` at `ν = 0.4999`.
 
@@ -403,7 +426,11 @@ per-point `material`/`integrPoint` response (§7).
   element silently produces a wrong (possibly indefinite) stiffness. `getCharacteristicLength`
   *does* guard a non-positive area and falls back. If a model won't converge on a
   triangular/quad patch, check winding first.
-- **`bbar` is plane-strain only**; **`eas` is reserved** (both refused at parse).
+- **`bbar` is plane-strain or axisymmetric only**; `eas` is for `PlaneStrain` and `PlaneStress` with
+  small strain only (the rest is refused at parse).
+- **`FluidSolidPorous` works under `-type PlaneStrain` only**: it has no plane-stress or
+  axisymmetric copy, so there is no axisymmetric undrained route with effective stresses
+  ([[210_ladruno_hs_plan]], "Undrained and consolidation routes").
 - **CST has no formulation axis** — passing `-formulation` to `LadrunoCST` is a
   warn-and-ignored unknown option (the parser has no such flag).
 - **Mass is lumped, not consistent** (§5.1) — a dynamic cross-check against
@@ -455,7 +482,7 @@ per-point `material`/`integrPoint` response (§7).
 |---|---|
 | `-geom finite` (finite strain) | **SHIPPED** (ADR 70 P1 quad std\|bbar w/ 2D F-bar power **½**; P2 CST std) via the shared `LadrunoFiniteStrain2DKernel` |
 | `-geom corot` (large rotation / small strain) | deferred — 2D EICR seam (`SolidTransformation2DCorot`, ADR 25 P4) |
-| `-formulation eas` (Simo–Rifai Q1/E4) | reserved, parser-refused (ADR 25 P3) |
+| `-formulation eas` (Simo–Rifai Q1/E4) | **SHIPPED** (ADR 25 P3, #542): `PlaneStrain` / `PlaneStress`, small strain |
 | `LogStrain2D` finite-strain material adaptor (`33016`) | **SHIPPED** (#536) — the `setTrialF` seam `-geom finite` drives |
 | Gradient-damage / phase-field localization (T1/T2) | research frontier — [[26_ladruno_plane_frontier_adr]] |
 | Element-level `-initStrain` | not planned — use `InitStrainNDMaterial` / `StagedStrain` (§5.4) |
@@ -470,7 +497,7 @@ per-point `material`/`integrPoint` response (§7).
 | Concern | Where |
 |---|---|
 | Elements | `SRC/element/ladrunoPlane/LadrunoQuad.{cpp,h}`, `LadrunoCST.{cpp,h}` |
-| Parsers | `OPS_LadrunoQuad.cpp`, `OPS_LadrunoCST.cpp` (flag-based; reject `eas`, `bbar`+PlaneStress, non-2D models) |
+| Parsers | `OPS_LadrunoQuad.cpp`, `OPS_LadrunoCST.cpp` (flag-based; reject `bbar`+PlaneStress, `eas`/`ssp`+AxiSymmetric, non-2D models) |
 | Shape fns / `B` | `shapeFunction()` (bilinear quad / linear CST), `formB()` (quad std/bbar), `computeShapeBar()` (quad B-bar mean gradients) |
 | SSP | `computeSSP()` (port of `SSPquad::GetStab`: `J₀/J₁/J₂`, centroid `Mmem`, condensed `Kstab` from the **initial** tangent) — built once in `setDomain` |
 | Crack-band | `getCharacteristicLength()` (`√A` / `√(2A)`); `damageScale()` reads the cached `"damage"` probe (ssp) |
@@ -499,7 +526,7 @@ Zone-A battery `tests/test_ladrunoPlane_element.py`:
   closed-form uniaxial stress (B-bar preserves completeness).
 - **Crack-band `lch`:** `√(a·b)` for a stretched quad, `√(p·q)` for a right-triangle
   CST (≠ min edge).
-- **Guards:** `eas` refused, `bbar`+PlaneStress refused, `ssp` builds.
+- **Guards:** `bbar`+PlaneStress refused, `ssp` and `eas` build.
 
 Axisymmetric (`tests/test_wp294_g21_axisym_quad.py`, oracle `tests/_testbed/axiq4_ref.py`,
 an independent numpy element; numbers on the WP-294 build):
@@ -568,8 +595,9 @@ ops.load(2, -s3*R*H/2, 0.0); ops.load(3, -s3*R*H/2, 0.0)    # cell pressure on r
 ```
 
 ### apeGmsh
-For a 2D structural mesh, emit `LadrunoQuad` per quad face (`-formulation ssp` for
-nonlinear/softening, `bbar` for verification plane-strain), `LadrunoCST` only where
+For a 2D mesh, emit `LadrunoQuad` per quad face (`-formulation bbar` for soil and any
+near-incompressible plane strain, `ssp` for softening concrete, `eas` for coarse elastic
+bending), `LadrunoCST` only where
 the mesh is genuinely triangular, passing `-type`, `-thick`, and the resolved
 `nDMaterial` tag. For an axisymmetric model pass `-type AxiSymmetric` and give the
 loads per radian (r-weighted), §4.1.

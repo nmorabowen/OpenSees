@@ -82,7 +82,7 @@ increment.
 | **Large-deformation staged construction** — appending finite-strain bricks onto a mesh that has already deformed substantially | `InitDefGrad( LogStrain( realMat ) )` + `-geom finite` | objective birth gradient $\mathbf F_0$; survives large rotation/stretch at birth |
 | **Staged build *with* a prestress** (small strain) | `StagedStrain( InitStrain( realMat, ε_pre ) )` | composes — born carrying exactly $\sigma(\varepsilon_{\text{pre}})$, no inherited geometric stress (§6) |
 | **Multi-lift sequence** (several appends at different stages) | either member | each append is a fresh wrapper instance ⇒ each captures its *own* birth state automatically |
-| **Soil staged construction with `LadrunoHS`** — an embankment lift, a backfill, a fill against a displaced wall, then excavation by element removal | `StagedStrain( LadrunoHS on the fill's own stress-free tag )`, new nodes moved onto the settled surface with `setNodeDisp` | born stress-free and virgin whatever the nodes did, normally consolidated as it is loaded; the new nodes' start sets the fill's thickness (meshed, or up to the mesh elevation; PLAXIS's convention unverified, no manual locally); plain HS books the birth strain into its first increment (§8.5, WP-294 G20) |
+| **Soil staged construction with `LadrunoHS`** — an embankment lift, a backfill, a fill against a displaced wall, then excavation by element removal | `StagedStrain( LadrunoHS on the fill's own stress-free tag )`, new nodes moved onto the settled surface with `setNodeDisp` | born stress-free and virgin whatever the nodes did, normally consolidated as it is loaded; the new nodes' start sets the fill's thickness (meshed, or up to the mesh elevation; PLAXIS's convention not verified); plain HS books the birth strain into its first increment (§8.5, WP-294 G20) |
 
 > [!tip] Pick the member by **strain regime**, not by element
 > `StagedStrain` is **additive** ($\boldsymbol\varepsilon_{\text{rel}}=\boldsymbol\varepsilon-\boldsymbol\varepsilon_0$) and therefore correct for **small strain
@@ -491,14 +491,17 @@ first increment, removal, the stage flip) is in [[210_ladruno_hs_plan]] "Activat
 and staged construction".
 
 ```tcl
-# the ground (tag 1) went through stage-0 gravity and updateMaterialStage -material 1 -stage 1
-nDMaterial LadrunoHS    2 30000 30000 90000 0.5 0 35 5 -substep 1e-4 ;# the fill: own tag, stress-free, POP 0, OCR 1
+# the ground (tag 1) went through stage-0 gravity, loadConst -time 0.0 (hold the ramp BEFORE the flip:
+# a live ramp adds one more increment in the nil step), updateMaterialStage -material 1 -stage 1, then the
+# nil step: analyze 1; loadConst -time 0.0 (it moves the clock: without the reset the next Linear ramp starts too high)
+nDMaterial LadrunoHS    2 30000 30000 90000 0.5 0 35 5 -substep 1e-4 ;# the fill: own tag, stress-free, POP 0, OCR 1 (kPa)
 nDMaterial StagedStrain 3 2                                        ;# captures the birth strain: born stress-free and virgin
 node 23 0 11; node 24 1 11; fix 23 1 0; fix 24 1 0
 setNodeDisp 23 2 [nodeDisp 21 2] -commit                           ;# onto the settled surface: the meshed thickness
 setNodeDisp 24 2 [nodeDisp 22 2] -commit                           ;# (omit both to fill up to the mesh elevation)
 element quad 11 21 22 24 23 1.0 PlaneStrain 3                      ;# bbarQuad and LadrunoQuad tested alike
-# its self-weight in steps whose first vertical stress at the top is >= 2 p_min
+# its self-weight in steps whose first vertical stress at the top is >= 2 p_min, then
+# loadConst -time 0.0 before the next lift or load: a live ramp is raised again by the next one (rc 0)
 ```
 
 - **Why the wrapper matters for HS.** `Domain::addElement` evaluates a new element once at the
@@ -592,10 +595,17 @@ added and their self-weight ramped in 10 steps) against the same column built in
 >   (§6.3). Deferred (v2) for `InitDefGrad`: a `totalStrain` recorder channel (Hencky
 >   from $X_{\text{ref}}$, on top of the default *relative* Hencky channel).
 > - **Removal is deletion, not deactivation.** `remove element` takes the element out at
->   once, so what remains sees the full load reversal in one step (plain Newton 2-cycles there
->   with `LadrunoHS`). Ramp the removed action off as equivalent nodal forces (removed loads
->   minus the removed elements' resisting force at the kept nodes, Path series 1 → 0), or use
->   KrylovNewton / NewtonLineSearch for that step ([[210_ladruno_hs_plan]], WP-294 G20).
+>   once, so what remains sees the full load reversal in one step (plain Newton can 2-cycle there
+>   with `LadrunoHS`). Ramp the removed action off as equivalent nodal forces (the NODAL loads
+>   of the removed pattern minus the removed elements' `forces` at the kept nodes, Path series
+>   1 → 0), or use KrylovNewton / NewtonLineSearch for that step ([[210_ladruno_hs_plan]],
+>   WP-294 G20). A self-weight given as a body force is already inside `forces`: do not add it
+>   again, or the ground is loaded before it is unloaded and keeps the higher $p_p$ (WP-317).
+> - **`remove loadPattern` the ramp once it reaches 0, before the next lift.** A load pattern
+>   that still names a removed node or element segfaults the next `analyze`, also when its
+>   series is at 0 (quirk `WP-317-load-pattern-on-a-removed-node-segfaults`). The same holds
+>   for the ground's own gravity: use one gravity pattern per excavated block, with only the
+>   weight of the elements removed with it, or element body forces.
 > - **An Element recorder on a removed element crashes the run.** It keeps the element's
 >   `Response` objects and calls them at the next `record`: the next `analyze` segfaults
 >   (quirk `WP-294-element-recorder-on-removed-element-segfaults`, a follow-up). Record
@@ -604,8 +614,9 @@ added and their self-weight ramped in 10 steps) against the same column built in
 >   settled surface (`setNodeDisp`, or plain elements on a free surface) has the meshed
 >   thickness; one whose new nodes stay at their mesh positions under `StagedStrain` reaches the
 >   mesh elevation, thicker by the ground's settlement. The stresses and the compression are the
->   same; the fill's top differs by the settlement (§8.5). Which convention PLAXIS uses for an
->   activated cluster is not verified here (no manual available locally).
+>   same; the fill's top differs by the settlement (§8.5). PLAXIS starts an activated
+>   cluster as normally consolidated (Material Models 2026.1, p. 30); where it places the new
+>   nodes is not in that manual and is not verified here.
 
 > [!note] Do not re-add the PK1 push-back
 > The single most likely correctness mistake when touching `InitDefGrad` is to add a

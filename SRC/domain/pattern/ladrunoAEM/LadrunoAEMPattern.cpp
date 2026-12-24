@@ -160,43 +160,183 @@ LadrunoAEMPattern::loadModelFile(const std::string& path)
         return -1;
     }
 
+    // Stage and validate every block and interface before mutating pattern state
+    // so any refusal leaves the pattern completely unchanged (atomic load).
+    std::vector<BlockProxy2D> stagedBlocks;
+    stagedBlocks.reserve(model.blocks.size());
+    std::vector<uint8_t> stagedFixed(3 * model.blocks.size(), 0);
+
     for (size_t i = 0; i < model.blocks.size(); ++i) {
         const auto& bs = model.blocks[i];
         const int bid = static_cast<int>(i);
-        // Derive effective density rho from exact polygon area so addBlock computes exact mass,
-        // then overwrite exact mass/iz/centroid0 from Contract 1 for bit-exact fidelity.
+        if (!(bs.thickness > 0.0) || !std::isfinite(bs.thickness) ||
+            !(bs.mass > 0.0) || !std::isfinite(bs.mass) ||
+            !(bs.iz > 0.0) || !std::isfinite(bs.iz)) {
+            opserr << "ERROR aem model -- block " << bid
+                   << ": thickness, mass, and inertia must be positive finite values\n";
+            return -1;
+        }
+        if (bs.worldVerts.size() < 6 || (bs.worldVerts.size() % 2 != 0)) {
+            opserr << "ERROR aem model -- block " << bid << ": at least 3 (x,y) vertices required\n";
+            return -1;
+        }
+        for (double v : bs.worldVerts) {
+            if (!std::isfinite(v)) {
+                opserr << "ERROR aem model -- block " << bid << ": vertex coordinates must be finite\n";
+                return -1;
+            }
+        }
+        if (!(bs.E > 0.0) || !(bs.G >= 0.0) || !(bs.mu >= 0.0) || !(bs.reboundN >= 1.0)) {
+            opserr << "ERROR aem model -- block " << bid << ": invalid contact material properties\n";
+            return -1;
+        }
+
+        BlockProxy2D blk;
+        blk.bid = bid;
+        blk.thickness = bs.thickness;
+        blk.E_contact = bs.E;
+        blk.G_contact = bs.G;
+        blk.mu_contact = bs.mu;
+        blk.rebound_n = bs.reboundN;
+
         const int nVerts = static_cast<int>(bs.worldVerts.size() / 2);
         const PolygonMassProps mp =
-            computePolygonMassProperties(bs.worldVerts.data(), nVerts, bs.thickness, 1.0, nullptr);
-        const double rhoEff = (mp.area > 0.0 && bs.thickness > 0.0)
-            ? (bs.mass / (mp.area * bs.thickness))
-            : 1.0;
-        if (this->addBlock(bid, bs.thickness, rhoEff, bs.worldVerts, bs.E, bs.G, bs.mu, bs.reboundN) < 0) {
+            computePolygonMassProperties(bs.worldVerts.data(), nVerts, bs.thickness, 1.0, &blk.localVerts);
+        if (!(mp.area > 0.0)) {
+            opserr << "ERROR aem model -- block " << bid << ": degenerate polygon\n";
             return -1;
         }
-        blocks_.back().centroid0[0] = bs.centroid[0];
-        blocks_.back().centroid0[1] = bs.centroid[1];
-        blocks_.back().mass = bs.mass;
-        blocks_.back().iz = bs.iz;
-        if (bs.fixed[0] || bs.fixed[1] || bs.fixed[2]) {
-            this->fixBlock(bid, bs.fixed[0], bs.fixed[1], bs.fixed[2]);
-        }
+        blk.centroid0[0] = bs.centroid[0];
+        blk.centroid0[1] = bs.centroid[1];
+        blk.area = mp.area;
+        blk.mass = bs.mass;
+        blk.iz = bs.iz;
+        stagedBlocks.push_back(blk);
+
+        const size_t base = 3 * i;
+        stagedFixed[base + 0] = static_cast<uint8_t>(bs.fixed[0] != 0 ? 1 : 0);
+        stagedFixed[base + 1] = static_cast<uint8_t>(bs.fixed[1] != 0 ? 1 : 0);
+        stagedFixed[base + 2] = static_cast<uint8_t>(bs.fixed[2] != 0 ? 1 : 0);
     }
 
-    for (const auto& is : model.interfaces) {
-        std::vector<RebarAdd> rbs;
-        rbs.reserve(is.rebars.size());
-        for (const auto& rs : is.rebars) {
-            RebarAdd ra;
-            ra.pt[0] = rs.pt[0]; ra.pt[1] = rs.pt[1];
-            ra.area = rs.area;
-            ra.axis[0] = rs.axis[0]; ra.axis[1] = rs.axis[1];
-            ra.mat = rs.mat;
-            rbs.push_back(ra);
-        }
-        if (this->addInterface(is.bi, is.bj, is.p0, is.p1, is.nSprings, is.mat,
-                               is.shearLocking, is.cutRebarOnSep, rbs) < 0) {
+    const int nb = static_cast<int>(stagedBlocks.size());
+    std::vector<Interface2DData> stagedIfaces;
+    stagedIfaces.reserve(model.interfaces.size());
+    bool anyConcreteNoGf = false;
+
+    for (size_t i = 0; i < model.interfaces.size(); ++i) {
+        const auto& is = model.interfaces[i];
+        const int ifaceIdx = static_cast<int>(i);
+        if (is.bi < 0 || is.bi >= nb || is.bj < 0 || is.bj >= nb || is.bi == is.bj) {
+            opserr << "ERROR aem model -- interface " << ifaceIdx
+                   << ": invalid block pair (" << is.bi << ", " << is.bj << ")\n";
             return -1;
+        }
+        if (is.shearLocking && is.gridShear) {
+            opserr << "ERROR aem model -- interface " << ifaceIdx
+                   << " (blocks " << is.bi << "-" << is.bj
+                   << "): -gridShear cannot be combined with -shearLocking\n";
+            return -1;
+        }
+        if (is.nSprings < 1) {
+            opserr << "ERROR aem model -- interface " << ifaceIdx
+                   << " (blocks " << is.bi << "-" << is.bj << "): nSprings must be >= 1\n";
+            return -1;
+        }
+        if (!std::isfinite(is.mat.E) || !(is.mat.E > 0.0) ||
+            !std::isfinite(is.mat.G) || !(is.mat.G >= 0.0)) {
+            opserr << "ERROR aem model -- interface " << ifaceIdx
+                   << " (blocks " << is.bi << "-" << is.bj << "): need finite E > 0 and G >= 0\n";
+            return -1;
+        }
+        const double segLen = std::hypot(is.p1[0] - is.p0[0], is.p1[1] - is.p0[1]);
+        if (!(segLen > 0.0) || !std::isfinite(segLen)) {
+            opserr << "ERROR aem model -- interface " << ifaceIdx
+                   << " (blocks " << is.bi << "-" << is.bj << "): zero-length interface segment\n";
+            return -1;
+        }
+
+        const BlockProxy2D& b1 = stagedBlocks[static_cast<size_t>(is.bi)];
+        const BlockProxy2D& b2 = stagedBlocks[static_cast<size_t>(is.bj)];
+        const double T = std::min(b1.thickness, b2.thickness);
+
+        Interface2DData iface = makeInterface2D(
+            is.bi, is.bj, b1.centroid0, b2.centroid0, is.p0, is.p1, T, is.nSprings, is.mat,
+            is.shearLocking, is.cutRebarOnSep, is.gridShear);
+
+        if (is.mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE) {
+            if (is.mat.Gf > 0.0) {
+                const double shearCf = iface.springs.empty() ? (is.gridShear ? 2.0 : 1.0) : iface.springs[0].shear_cf;
+                const double Gs = is.mat.G * shearCf;
+                double lMax = 0.0;
+                std::string guardReason;
+                if (!LadrunoAEM::checkP4aSnapBackGuard(
+                        iface.L, is.mat.E, Gs, is.mat.ft, is.mat.tau0, is.mat.Gf, is.mat.GfII, &lMax, &guardReason,
+                        is.shearLocking, shearCf)) {
+                    opserr << "ERROR aem model -- interface " << ifaceIdx
+                           << " (blocks " << is.bi << "-" << is.bj << "): "
+                           << guardReason.c_str() << "\n";
+                    return -1;
+                }
+            } else {
+                anyConcreteNoGf = true;
+            }
+        } else if (is.mat.kind == LadrunoAEMKernel2D::MAT_GF_ONLY && is.mat.Gf > 0.0) {
+            double lMax = 0.0;
+            if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(
+                    iface.L, is.mat.E, is.mat.ft, is.mat.Gf, &lMax)) {
+                opserr << "ERROR aem model -- interface " << ifaceIdx
+                       << " (blocks " << is.bi << "-" << is.bj
+                       << "): snap-back violation (L=" << iface.L
+                       << " >= 2*E*G_f/ft^2=" << lMax
+                       << "); refine block size or increase -gf\n";
+                return -1;
+            }
+        }
+
+        for (const auto& rs : is.rebars) {
+            const double alen = std::hypot(rs.axis[0], rs.axis[1]);
+            if (!(rs.area > 0.0) || !(alen > 0.0)) {
+                opserr << "ERROR aem model -- interface " << ifaceIdx
+                       << " (blocks " << is.bi << "-" << is.bj
+                       << "): rebar needs area > 0 and non-zero axis\n";
+                return -1;
+            }
+            addRebarSpring2D(iface, b1.centroid0, b2.centroid0, rs.pt, rs.area, rs.axis, rs.mat);
+        }
+
+        stagedIfaces.push_back(std::move(iface));
+    }
+
+    // All blocks and interfaces validated cleanly; commit atomically.
+    const size_t newNdof = 3 * stagedBlocks.size();
+    blocks_ = std::move(stagedBlocks);
+    blockActive_.assign(blocks_.size(), 1);
+    fixedDofs_ = std::move(stagedFixed);
+    q_.assign(newNdof, 0.0);
+    v_.assign(newNdof, 0.0);
+    a_.assign(newNdof, 0.0);
+    fInt_.assign(newNdof, 0.0);
+    fIntPrev_.assign(newNdof, 0.0);
+    fCon_.assign(newNdof, 0.0);
+    fConPrev_.assign(newNdof, 0.0);
+    fDampPrev_.assign(newNdof, 0.0);
+    vHalf_.assign(newNdof, 0.0);
+    contactReady_ = false;
+
+    ifaces_ = std::move(stagedIfaces);
+    for (const Interface2DData& iface : ifaces_) {
+        const uint64_t pkey = packPairKey(iface.bi, iface.bj);
+        bondedCounts_[pkey] += 1;
+        bondedPairs_.insert(pkey);
+    }
+
+    if (anyConcreteNoGf) {
+        static std::atomic<bool> warnedPatternNoGfModel{false};
+        if (!warnedPatternNoGfModel.exchange(true)) {
+            opserr << "NOTE LadrunoAEMPattern: concrete interface without G_f uses "
+                      "block-size-dependent strain softening; supply -gf (or Contract 1 col 12) "
+                      "for mesh-objective fracture\n";
         }
     }
 
@@ -341,12 +481,17 @@ LadrunoAEMPattern::addInterface(int bi,
                                 const MatrixMat2D& mat,
                                 bool shearLocking,
                                 bool cutRebarOnSep,
-                                const std::vector<RebarAdd>& rebars)
+                                const std::vector<RebarAdd>& rebars,
+                                bool gridShear)
 {
     const int nb = static_cast<int>(blocks_.size());
     if (bi < 0 || bi >= nb || bj < 0 || bj >= nb || bi == bj) {
         opserr << "WARNING LadrunoAEMPattern::addInterface -- invalid block pair ("
                << bi << ", " << bj << ")\n";
+        return -1;
+    }
+    if (shearLocking && gridShear) {
+        opserr << "WARNING LadrunoAEMPattern::addInterface -- -gridShear cannot be combined with -shearLocking\n";
         return -1;
     }
     if (nSprings < 1) {
@@ -368,14 +513,20 @@ LadrunoAEMPattern::addInterface(int bi,
     const double T = std::min(b1.thickness, b2.thickness);
 
     Interface2DData iface = makeInterface2D(
-        bi, bj, b1.centroid0, b2.centroid0, p0, p1, T, nSprings, mat, shearLocking, cutRebarOnSep);
+        bi, bj, b1.centroid0, b2.centroid0, p0, p1, T, nSprings, mat,
+        shearLocking, cutRebarOnSep, gridShear);
 
     if (mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE) {
         if (mat.Gf > 0.0) {
+            const double shearCf = iface.springs.empty() ? (gridShear ? 2.0 : 1.0) : iface.springs[0].shear_cf;
+            const double Gs = mat.G * shearCf;
             double lMax = 0.0;
-            if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(iface.L, mat.E, mat.ft, mat.Gf, &lMax)) {
-                opserr << "WARNING LadrunoAEMPattern::addInterface -- snap-back violation (L="
-                       << iface.L << " >= 2*E*G_f/ft^2=" << lMax << "); refine block size\n";
+            std::string guardReason;
+            if (!LadrunoAEM::checkP4aSnapBackGuard(
+                    iface.L, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax, &guardReason,
+                    shearLocking, shearCf)) {
+                opserr << "WARNING LadrunoAEMPattern::addInterface -- "
+                       << guardReason.c_str() << "\n";
                 return -1;
             }
         } else {
@@ -385,6 +536,15 @@ LadrunoAEMPattern::addInterface(int bi,
                           "block-size-dependent strain softening; supply -gf (or Contract 1 col 12) "
                           "for mesh-objective fracture\n";
             }
+        }
+    } else if (mat.kind == LadrunoAEMKernel2D::MAT_GF_ONLY && mat.Gf > 0.0) {
+        double lMax = 0.0;
+        if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(
+                iface.L, mat.E, mat.ft, mat.Gf, &lMax)) {
+            opserr << "WARNING LadrunoAEMPattern::addInterface -- snap-back violation (L="
+                   << iface.L << " >= 2*E*G_f/ft^2=" << lMax
+                   << "); refine block size or increase -gf\n";
+            return -1;
         }
     }
 

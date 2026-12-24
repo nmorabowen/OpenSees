@@ -29,8 +29,8 @@
 //   element LadrunoAEMInterface2D tag iNode jNode p0x p0y p1x p1y thickness nSprings
 //       [-E E] [-G G]
 //       [-concrete ft fc epsC0 epsCu tau0 mu resShear epsSep tSoftEps]
-//       [-minStiff factor]
-//       [-shearLocking] [-noCorot] [-noKg] [-keepRebarOnSep]
+//       [-gf Gf] [-gfII GfII] [-wSep wSep] [-minStiff factor]
+//       [-shearLocking] [-gridShear] [-noCorot] [-noKg] [-keepRebarOnSep]
 //       [-rebar rx ry area ax ay Es Gs fy fu hardening epsU wShear soften] ...
 
 #include "LadrunoAEMInterface2D.h"
@@ -60,7 +60,8 @@ void* OPS_LadrunoAEMInterface2D(void)
            << "Want: element LadrunoAEMInterface2D tag iNode jNode "
            << "p0x p0y p1x p1y thickness nSprings "
            << "[-E E] [-G G] [-concrete ft fc epsC0 epsCu tau0 mu resShear epsSep tSoftEps] "
-           << "[-minStiff factor] [-shearLocking] [-noCorot] [-noKg] [-keepRebarOnSep] "
+           << "[-gf Gf] [-gfII GfII] [-wSep wSep] [-minStiff factor] "
+           << "[-shearLocking] [-gridShear] [-noCorot] [-noKg] [-keepRebarOnSep] "
            << "[-rebar rx ry area ax ay Es Gs fy fu hardening epsU wShear soften]\n";
     return nullptr;
   }
@@ -111,7 +112,10 @@ void* OPS_LadrunoAEMInterface2D(void)
 
   LadrunoAEMKernel2D::MatrixMat2D mat;
   bool hasConcrete = false;
+  bool hasGf = false;
+  bool hasGfII = false;
   bool shearLocking = false;
+  bool gridShear = false;
   bool corotational = true;
   bool includeKg = true;
   bool cutRebarOnMatrixSep = true;
@@ -157,27 +161,36 @@ void* OPS_LadrunoAEMInterface2D(void)
       mat.res_shear_factor = cdata[6];
       mat.eps_sep = cdata[7];
       mat.tension_softening_eps = cdata[8];
-      if (!(mat.ft >= 0.0) || !(mat.fc > 0.0) || !(mat.eps_c0 > 0.0) ||
-          !(mat.eps_cu >= mat.eps_c0) || !(mat.tau0 >= 0.0) || !(mat.mu >= 0.0) ||
-          !(mat.res_shear_factor >= 0.0) || !(mat.eps_sep > 0.0) ||
-          !(mat.tension_softening_eps >= 0.0)) {
+      std::string concreteReason;
+      if (!LadrunoAEM::checkConcreteParams(
+              mat.ft, mat.fc, mat.eps_c0, mat.eps_cu, mat.tau0, mat.mu,
+              mat.res_shear_factor, mat.eps_sep, mat.tension_softening_eps, &concreteReason)) {
         opserr << "WARNING LadrunoAEMInterface2D " << tag
-               << ": invalid -concrete parameter values\n";
+               << ": " << concreteReason.c_str() << "\n";
         return nullptr;
       }
     } else if (std::strcmp(opt, "-gf") == 0) {
       num = 1;
       if (OPS_GetNumRemainingInputArgs() < 1 || OPS_GetDoubleInput(&num, &mat.Gf) < 0 ||
-          !(mat.Gf > 0.0)) {
-        opserr << "WARNING LadrunoAEMInterface2D " << tag << ": -gf wants Gf > 0\n";
+          !std::isfinite(mat.Gf) || !(mat.Gf > 0.0)) {
+        opserr << "WARNING LadrunoAEMInterface2D " << tag << ": -gf wants finite Gf > 0\n";
         return nullptr;
       }
-      mat.kind = LadrunoAEMKernel2D::MAT_CONCRETE;
+      hasGf = true;
+    } else if (std::strcmp(opt, "-gfII") == 0) {
+      num = 1;
+      if (OPS_GetNumRemainingInputArgs() < 1 || OPS_GetDoubleInput(&num, &mat.GfII) < 0 ||
+          !std::isfinite(mat.GfII) || !(mat.GfII > 0.0)) {
+        opserr << "WARNING LadrunoAEMInterface2D " << tag
+               << ": -gfII requires a finite positive value\n";
+        return nullptr;
+      }
+      hasGfII = true;
     } else if (std::strcmp(opt, "-wSep") == 0) {
       num = 1;
       if (OPS_GetNumRemainingInputArgs() < 1 || OPS_GetDoubleInput(&num, &mat.w_sep) < 0 ||
-          !(mat.w_sep > 0.0)) {
-        opserr << "WARNING LadrunoAEMInterface2D " << tag << ": -wSep wants wSep > 0\n";
+          !std::isfinite(mat.w_sep) || !(mat.w_sep > 0.0)) {
+        opserr << "WARNING LadrunoAEMInterface2D " << tag << ": -wSep wants finite wSep > 0\n";
         return nullptr;
       }
     } else if (std::strcmp(opt, "-minStiff") == 0) {
@@ -188,13 +201,15 @@ void* OPS_LadrunoAEMInterface2D(void)
                << ": -minStiff wants 1 value\n";
         return nullptr;
       }
-      if (!(mat.min_stiff_factor >= 0.0)) {
+      if (!std::isfinite(mat.min_stiff_factor) || !(mat.min_stiff_factor >= 0.0)) {
         opserr << "WARNING LadrunoAEMInterface2D " << tag
-               << ": -minStiff must be >= 0 (got " << mat.min_stiff_factor << ")\n";
+               << ": -minStiff must be finite and >= 0 (got " << mat.min_stiff_factor << ")\n";
         return nullptr;
       }
     } else if (std::strcmp(opt, "-shearLocking") == 0) {
       shearLocking = true;
+    } else if (std::strcmp(opt, "-gridShear") == 0) {
+      gridShear = true;
     } else if (std::strcmp(opt, "-noCorot") == 0) {
       corotational = false;
     } else if (std::strcmp(opt, "-noKg") == 0) {
@@ -242,14 +257,29 @@ void* OPS_LadrunoAEMInterface2D(void)
     }
   }
 
-  if (!(mat.E > 0.0)) {
+  if (shearLocking && gridShear) {
     opserr << "WARNING LadrunoAEMInterface2D " << tag
-           << ": E must be > 0 (got " << mat.E << ")\n";
+           << ": -gridShear cannot be combined with -shearLocking\n";
     return nullptr;
   }
-  if (!(mat.G >= 0.0)) {
+  if (!std::isfinite(mat.E) || !(mat.E > 0.0)) {
     opserr << "WARNING LadrunoAEMInterface2D " << tag
-           << ": G must be >= 0 (got " << mat.G << ")\n";
+           << ": E must be finite and > 0 (got " << mat.E << ")\n";
+    return nullptr;
+  }
+  if (!std::isfinite(mat.G) || !(mat.G >= 0.0)) {
+    opserr << "WARNING LadrunoAEMInterface2D " << tag
+           << ": G must be finite and >= 0 (got " << mat.G << ")\n";
+    return nullptr;
+  }
+  if (hasGfII && (!hasConcrete || !hasGf)) {
+    opserr << "WARNING LadrunoAEMInterface2D " << tag
+           << ": -gfII requires both -concrete and -gf\n";
+    return nullptr;
+  }
+  if (hasConcrete && hasGf && !(mat.ft > 0.0)) {
+    opserr << "WARNING LadrunoAEMInterface2D " << tag
+           << ": -gf requires ft > 0 (got ft=" << mat.ft << ")\n";
     return nullptr;
   }
   if (hasConcrete &&
@@ -261,8 +291,17 @@ void* OPS_LadrunoAEMInterface2D(void)
     return nullptr;
   }
 
-  // Fail closed immediately on Irwin / Bazant snap-back violation if nodes exist.
-  if (mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE) {
+  if (hasConcrete) {
+    mat.kind = LadrunoAEMKernel2D::MAT_CONCRETE;
+  } else if (hasGf) {
+    mat.kind = LadrunoAEMKernel2D::MAT_GF_ONLY;
+  } else {
+    mat.kind = LadrunoAEMKernel2D::MAT_ELASTIC;
+  }
+
+  // Fail closed immediately on snap-back violation if nodes exist.
+  if (mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE ||
+      mat.kind == LadrunoAEMKernel2D::MAT_GF_ONLY) {
     if (mat.Gf > 0.0) {
       Domain* theDomain = OPS_GetDomain();
       if (theDomain != nullptr) {
@@ -277,18 +316,38 @@ void* OPS_LadrunoAEMInterface2D(void)
             const double n0x = sy / faceLen;
             const double n0y = -sx / faceLen;
             const double L = std::fabs((cj(0) - ci(0)) * n0x + (cj(1) - ci(1)) * n0y);
-            double lMax = 0.0;
-            if (L > 1.0e-12 &&
-                !LadrunoAEMKernel2D::checkSnapBackGuard2D(L, mat.E, mat.ft, mat.Gf, &lMax)) {
-              opserr << "WARNING LadrunoAEMInterface2D " << tag
-                     << ": snap-back violation (L=" << L
-                     << " >= 2*E*G_f/ft^2=" << lMax << "); refine block size\n";
-              return nullptr;
+            if (L > 1.0e-12) {
+              double lMax = 0.0;
+              if (mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE) {
+                double cf = 1.0;
+                if (gridShear) {
+                  cf = 2.0;
+                } else if (shearLocking && mat.E > 0.0 && faceLen > 0.0) {
+                  cf = 1.0 / ((mat.G * L * L) / (mat.E * faceLen * faceLen) + 0.5);
+                  if (cf > 1.0) cf = 1.0;
+                }
+                const double Gs = mat.G * cf;
+                std::string guardReason;
+                if (!LadrunoAEM::checkP4aSnapBackGuard(
+                        L, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax, &guardReason,
+                        shearLocking, cf)) {
+                  opserr << "WARNING LadrunoAEMInterface2D " << tag
+                         << ": " << guardReason.c_str() << "\n";
+                  return nullptr;
+                }
+              } else if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(
+                             L, mat.E, mat.ft, mat.Gf, &lMax)) {
+                opserr << "WARNING LadrunoAEMInterface2D " << tag
+                       << ": snap-back violation (L=" << L
+                       << " >= 2*E*G_f/ft^2=" << lMax
+                       << "); refine block size or increase -gf\n";
+                return nullptr;
+              }
             }
           }
         }
       }
-    } else {
+    } else if (mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE) {
       static std::atomic<bool> warned2DNoGf{false};
       if (!warned2DNoGf.exchange(true)) {
         opserr << "NOTE LadrunoAEMInterface2D: -concrete without -gf uses block-size-dependent "
@@ -310,7 +369,8 @@ void* OPS_LadrunoAEMInterface2D(void)
       corotational,
       includeKg,
       cutRebarOnMatrixSep,
-      rebars);
+      rebars,
+      gridShear);
   if (ele == nullptr) {
     opserr << "WARNING LadrunoAEMInterface2D " << tag
            << ": out of memory creating element\n";

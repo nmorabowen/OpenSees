@@ -156,7 +156,11 @@ def test_non_finite_trial_is_refused():
 # ---------------------------------------------------------------------------
 # Control: exponents of 1 never made a NaN, and their values do not move
 # ---------------------------------------------------------------------------
-_CONTROL = (12505.587933975032, 69075.08936011067)  # stress and tangent on 5444bed77, before the fix
+# Stress and tangent at the end. (12505.587933975032, 69075.08936011067) on 5444bed77, before the fix, and until WP-317.
+# Step 15 turns back on the step after the force changed sign. By hand the elastic line, 17992820 from (-0.00735558, 6023.30),
+# meets the hardening line at -0.00833614; the law kept the point of an older reversal, -0.00402713. The force of the
+# step is the same, but the energy of the stiffness deterioration reads that point.
+_CONTROL = (12505.596072230965, 69075.13449554761)
 
 
 def test_unit_exponents_are_unchanged():

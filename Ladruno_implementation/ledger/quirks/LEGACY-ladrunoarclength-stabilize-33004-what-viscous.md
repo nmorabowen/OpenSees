@@ -39,7 +39,8 @@ non-obvious behaviours, all relevant to anyone wiring `-stabilize` into a driver
   numeric constants (0.18, 0.31, 24, 16) are empirical in **MPa and mm** — `√fc'` is `√(MPa)`,
   `w` and `a_g` are in **mm**. The rest of the kernel is unit-agnostic, but this one law is not:
   use it on an N–mm–tonne–s model (fc' in MPa = N/mm², lengths in mm) or rescale the constants.
-  `s_theta` defaults to `-crackSpacing`, else `lch`, else 1.0; `a_g` (`-agg`) defaults to 16 mm.
+  `s_theta` is `-crackSpacing`, else `lch` (`LadrunoRCConcrete` refuses the interlock without either since
+  WP-316; `LadrunoRCFiniteStrain` still falls back to 1.0); `a_g` (`-agg`) defaults to 16 mm.
   NB Phase 2a **CLIPS the smeared (damage-reduced) crack-plane shear `τ_sm=m_σ·sig_ip` to ±v_ci,max**
   (a bound), it does NOT substitute bare-elastic `G·γ`; below the cap the stress is unchanged.
 - **Fixed-crack interlock only engages under NON-PROPORTIONAL loading.** The crack normal freezes to

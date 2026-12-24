@@ -58,7 +58,8 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D(
     bool includeKg,
     bool symmetrizeK,
     bool cutRebarOnMatrixSep,
-    const std::vector<RebarInput3D>& rebars)
+    const std::vector<RebarInput3D>& rebars,
+    bool gridShear)
   : Element(tag, ELE_TAG_LadrunoAEMInterface3D),
     connectedExternalNodes_(2),
     width1_(width1),
@@ -70,6 +71,7 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D(
     includeKg_(includeKg),
     symmetrizeK_(symmetrizeK),
     cutRebarOnMatrixSep_(cutRebarOnMatrixSep),
+    gridShear_(gridShear),
     rebars_(rebars),
     iface_(),
     valid_(false),
@@ -123,6 +125,7 @@ LadrunoAEMInterface3D::LadrunoAEMInterface3D()
     includeKg_(true),
     symmetrizeK_(false),
     cutRebarOnMatrixSep_(true),
+    gridShear_(false),
     rebars_(),
     iface_(),
     valid_(false),
@@ -236,7 +239,7 @@ LadrunoAEMInterface3D::buildInterfaceFromDomain(Domain* theDomain)
   const double cj[3] = {crdsJ(0), crdsJ(1), crdsJ(2)};
 
   iface_ = LadrunoAEMKernel3D::makeRectFaceInterface3D(
-      ci, cj, faceCenter_, n0_, t1_, width1_, width2_, n1_, n2_, mat_, overrideLength_);
+      ci, cj, faceCenter_, n0_, t1_, width1_, width2_, n1_, n2_, mat_, overrideLength_, gridShear_);
   iface_.cut_rebar_on_matrix_sep = cutRebarOnMatrixSep_;
 
   if (iface_.springs.empty() || !(iface_.effectiveLength > 1.0e-12)) {
@@ -245,10 +248,18 @@ LadrunoAEMInterface3D::buildInterfaceFromDomain(Domain* theDomain)
     return;
   }
 
-  const bool needsGfGuard =
-      (mat_.kind == LadrunoAEMKernel3D::MAT3D_GF_TENSILE) ||
-      (mat_.kind == LadrunoAEMKernel3D::MAT3D_CONCRETE && mat_.Gf > 0.0);
-  if (needsGfGuard) {
+  if (mat_.kind == LadrunoAEMKernel3D::MAT3D_CONCRETE && mat_.Gf > 0.0) {
+    const double shearCf = iface_.springs.empty() ? (gridShear_ ? 2.0 : 1.0) : iface_.springs[0].shear_cf;
+    const double Gs = mat_.G * shearCf;
+    double lMax = 0.0;
+    std::string guardReason;
+    if (!LadrunoAEM::checkP4aSnapBackGuard(
+            iface_.effectiveLength, mat_.E, Gs, mat_.ft, mat_.tau0, mat_.Gf, mat_.GfII, &lMax, &guardReason)) {
+      opserr << "WARNING LadrunoAEMInterface3D " << this->getTag()
+             << ": " << guardReason.c_str() << "\n";
+      return;
+    }
+  } else if (mat_.kind == LadrunoAEMKernel3D::MAT3D_GF_TENSILE) {
     double lMax = 0.0;
     if (!LadrunoAEMKernel3D::checkSnapBackGuard(
             iface_.effectiveLength, mat_.E, mat_.ft, mat_.Gf, &lMax)) {
@@ -725,6 +736,7 @@ LadrunoAEMInterface3D::committedRebarStates(
 int
 LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
 {
+  constexpr int kFormatVersion = 3;  // P4a: GfII + (z, x) per spring
   const int dbTag = this->getDbTag();
   const int nSprings = n1_ * n2_;
   const int nRebars = static_cast<int>(rebars_.size());
@@ -734,7 +746,7 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
           ? (iface_.separated ? 2 : 1)
           : 0;
 
-  ID idata(11);
+  ID idata(13);
   idata(0) = this->getTag();
   idata(1) = connectedExternalNodes_(0);
   idata(2) = connectedExternalNodes_(1);
@@ -746,6 +758,8 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
   idata(8) = stateFlag;
   idata(9) = cutRebarOnMatrixSep_ ? 1 : 0;
   idata(10) = nRebars;
+  idata(11) = gridShear_ ? 1 : 0;
+  idata(12) = kFormatVersion;
 
   if (theChannel.sendID(dbTag, commitTag, idata) < 0) {
     opserr << "LadrunoAEMInterface3D::sendSelf - failed to send ID\n";
@@ -756,7 +770,7 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
   // so FileDatastore (which keys by (dbTag, commitTag, size)) can never clobber
   // same-sized sub-vectors (e.g., when nSprings == nRebars or == 3).
   const int payloadSize =
-      27 + nRebars * 15 + ((stateFlag > 0) ? (14 + nSprings * 12 + nRebars * 9) : 0);
+      28 + nRebars * 15 + ((stateFlag > 0) ? (14 + nSprings * 14 + nRebars * 9) : 0);
   Vector payload(payloadSize);
   int idx = 0;
 
@@ -776,6 +790,7 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
   payload(idx++) = mat_.G;
   payload(idx++) = mat_.ft;
   payload(idx++) = mat_.Gf;
+  payload(idx++) = mat_.GfII;
   payload(idx++) = mat_.resShearMin;
   payload(idx++) = mat_.sepJump;
   payload(idx++) = mat_.fc;
@@ -838,6 +853,8 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
       payload(idx++) = st.tau2_c;
       payload(idx++) = st.cracked ? 1.0 : 0.0;
       payload(idx++) = st.cut ? 1.0 : 0.0;
+      payload(idx++) = st.z;
+      payload(idx++) = st.x;
     }
 
     for (int r = 0; r < nRebars; ++r) {
@@ -867,11 +884,20 @@ int
 LadrunoAEMInterface3D::recvSelf(
     int commitTag, Channel& theChannel, FEM_ObjectBroker& /*theBroker*/)
 {
+  constexpr int kFormatVersion = 3;
   const int dbTag = this->getDbTag();
 
-  ID idata(11);
+  ID idata(13);
   if (theChannel.recvID(dbTag, commitTag, idata) < 0) {
-    opserr << "LadrunoAEMInterface3D::recvSelf - failed to receive ID\n";
+    opserr << "ERROR LadrunoAEMInterface3D::recvSelf - failed to receive ID (size 13); "
+              "database may have been saved by an incompatible earlier build\n";
+    return -1;
+  }
+
+  if (idata(12) != kFormatVersion) {
+    opserr << "ERROR LadrunoAEMInterface3D::recvSelf - unsupported serialization version "
+           << idata(12) << " (expected " << kFormatVersion
+           << "); database saved by an earlier or incompatible build cannot be restored\n";
     return -1;
   }
 
@@ -886,6 +912,7 @@ LadrunoAEMInterface3D::recvSelf(
   const int stateFlag = idata(8);
   cutRebarOnMatrixSep_ = (idata(9) != 0);
   const int nRebars = idata(10);
+  gridShear_ = (idata(11) != 0);
 
   if (n1_ < 0 || n2_ < 0 || nRebars < 0) {
     opserr << "LadrunoAEMInterface3D::recvSelf - negative spring/rebar count\n";
@@ -895,10 +922,11 @@ LadrunoAEMInterface3D::recvSelf(
   const int nSprings = n1_ * n2_;
   const bool hasState = (stateFlag > 0 && nSprings > 0);
   const int payloadSize =
-      27 + nRebars * 15 + (hasState ? (14 + nSprings * 12 + nRebars * 9) : 0);
+      28 + nRebars * 15 + (hasState ? (14 + nSprings * 14 + nRebars * 9) : 0);
   Vector payload(payloadSize);
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
-    opserr << "LadrunoAEMInterface3D::recvSelf - failed to receive payload\n";
+    opserr << "ERROR LadrunoAEMInterface3D::recvSelf - failed to receive payload (size "
+           << payloadSize << "); database may be from an incompatible earlier build\n";
     return -1;
   }
 
@@ -919,6 +947,7 @@ LadrunoAEMInterface3D::recvSelf(
   mat_.G = payload(idx++);
   mat_.ft = payload(idx++);
   mat_.Gf = payload(idx++);
+  mat_.GfII = payload(idx++);
   mat_.resShearMin = payload(idx++);
   mat_.sepJump = payload(idx++);
   mat_.fc = payload(idx++);
@@ -930,6 +959,11 @@ LadrunoAEMInterface3D::recvSelf(
   mat_.eps_sep = payload(idx++);
   mat_.tension_softening_eps = payload(idx++);
   mat_.w_sep = payload(idx++);
+
+  if (!std::isfinite(mat_.GfII) || mat_.GfII < 0.0) {
+    opserr << "ERROR LadrunoAEMInterface3D::recvSelf - invalid GfII value (" << mat_.GfII << ")\n";
+    return -1;
+  }
 
   rebars_.clear();
   if (nRebars > 0) {
@@ -995,6 +1029,8 @@ LadrunoAEMInterface3D::recvSelf(
       st.tau2_c = payload(idx++);
       st.cracked = (payload(idx++) != 0.0);
       st.cut = (payload(idx++) != 0.0);
+      st.z = payload(idx++);
+      st.x = payload(idx++);
     }
 
     if (nRebars > 0) {

@@ -881,6 +881,23 @@ was empirically falsified on a single-element ASDShellQ4 panel before implementi
 
 ---
 
+### Amendment 2026-12-23 (WP-321, WP-322) — tension stiffening closes with the crack; crack shear as a cap
+
+**Tension stiffening.** Phase 3a made the floor a function of the live principal strain and called the result a monotonic
+scope. In reversed loading that is not a limitation but a stress jump: the floor held a closing crack in tension and hid
+the contact pressure until the strain fell below cracking, 32 MPa in one step at a point opened to 0.3 %. The floor now
+remembers its largest strain, goes down on a line to zero, and is added to the contact pressure (WP-321).
+
+**Crack shear.** The laws of Phase 2 stay as `-crackShearLaw legacy`. They leave the compression across the crack out of
+the limit, count elastic strain as sliding in the wear, and with `-cyclic` replace the damaged shear by one that grows with
+the elastic modulus. `-crackShearLaw vc` (WP-322, opt-in) only caps the shear the material already carries, at Vecchio &
+Collins (1986) Eq. 28 with its compression term.
+
+Rejected on the way: an incremental friction-slip law with its own local iteration (a second return map inside the
+sigma_33 loop, for loops the tests do not separate from bar slip), and the ceiling 3.83 fc^(1/3) on the limit (not in the
+source, never reached by the tests behind Eq. 28, and it weakened a crack that had closed again). The price of the cap is
+that shear cycles of constant amplitude dissipate nothing. It is a strength law.
+
 ## Validation plan (mapped to the two-zone testbed)
 
 **Zone-A (upstreamable pytest):**
