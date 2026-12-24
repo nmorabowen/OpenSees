@@ -1,0 +1,24 @@
+# Pinned environment of the `limit-open-solver` job (.github/workflows/ladruno_limit.yml, WP-237d; ADR 237, 16.2).
+# CPython 3.11, wheels only. The lane compares the installed solvers with this file (tests/limit_lane_replay.py), so a
+# version changes here and nowhere else. No package here is, or needs, MKL.
+--only-binary=:all:
+
+# The two independent solver paths.
+clarabel==0.11.1        # Apache-2.0; the first path, on its built-in qdldl factorisation
+qoco==0.3.2             # BSD-3-Clause; the second path, with its own factorisation
+
+# The pure-Python reference and checker, and the test runner.
+numpy==2.4.6
+scipy==1.17.1
+pytest==9.2.0
+PyYAML==6.0.5           # MIT; the lane reads its own workflow file
+
+# What the packages above pull in, pinned so that the job changes only when this file does.
+cffi==2.1.1
+colorama==0.4.6 ; sys_platform == "win32"
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+pycparser==3.12
+Pygments==2.21.1
+setuptools==84.2.1
