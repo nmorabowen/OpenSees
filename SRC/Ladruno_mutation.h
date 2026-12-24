@@ -160,6 +160,12 @@
 #define LADRUNO_MUT_SEAMONESIDE 14
 #define LADRUNO_MUT_SEAMRAWS    15
 #define LADRUNO_MUT_SEAMBORNREF 16
+// 17 and 18 are reserved for WP-1435: no build of this tree has them.
+// WP-320 (section 10): family MPM only, both in DruckerPrager.cpp and active only under `mpm opening closed`.
+// GAPFORGET turns the gap into plastic strain at every commit (the defect of #1339); OPENDILATE lets the cone dilate
+// while a point is open.
+#define LADRUNO_MUT_GAPFORGET   19
+#define LADRUNO_MUT_OPENDILATE  20
 
 // ---- per-family selector --------------------------------------------------
 // Set by the build system, e.g. -DLADRUNO_MUTATE_CONTINUUM=1. Anything not
@@ -203,6 +209,7 @@
 // outside the MPM sources (Domain.cpp includes this header for it).
 // WP-232n (N11): SEAMNOG0 / SEAMONESIDE / SEAMRAWS / SEAMBORNREF (13-16) sabotage the seam tie
 // (LadrunoMPMSeam.cpp, LadrunoMPMSeamTie.cpp).
+// WP-320: GAPFORGET (19) and OPENDILATE (20) sabotage the opening law of DruckerPrager (UWmaterials/DruckerPrager.cpp).
 #ifndef LADRUNO_MUTATE_MPM
 #  define LADRUNO_MUTATE_MPM LADRUNO_MUT_NONE
 #endif

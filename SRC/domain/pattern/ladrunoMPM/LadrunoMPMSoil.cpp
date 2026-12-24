@@ -144,6 +144,10 @@ LadrunoMPMPattern::mpmStageParameter(const char **argv, int argc, Parameter &par
 int
 LadrunoMPMPattern::stageWalk(int matTag, int stage, std::string &err)
 {
+  {
+    const std::string why = openingStageRefusal(matTag, stage);   // WP-320: before anything changes
+    if (!why.empty()) { err = why; return -1; }
+  }
   pencilDt = -1.0;                 // WP-232l review of record: route S's cached pencil is stale
   // The value goes through unchanged, as update(double(stage)): each material reads its
   // own states (SANISAND 0/1, HS 0/1, UW DruckerPrager 0/1/2 -- its 1 is still elastic,
@@ -344,6 +348,9 @@ LadrunoMPMPattern::particleResponse(const std::vector<std::string> &args, bool s
     err = "particleResponse [-size] <response args..>";
     return -1;
   }
+  // WP-320: after a database restore of assembled mode A the materials are with the elements. Under `mpm opening
+  // closed` a query relinks them, so `opening` answers at once; without the switch nothing changes here.
+  if (eng.par.opening && elementsRestored && relinkElements(err) < 0) return -1;
   std::vector<const char *> argv;
   for (const std::string &a : args) argv.push_back(a.c_str());
   DummyStream ds;

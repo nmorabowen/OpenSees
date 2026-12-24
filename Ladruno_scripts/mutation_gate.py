@@ -288,7 +288,26 @@ FAMILIES = {
                           "SEAMNOG0": ["test_ladruno_mpm_seam.py"],
                           "SEAMONESIDE": ["test_ladruno_mpm_seam.py"],
                           "SEAMRAWS": ["test_ladruno_mpm_seam.py"],
-                          "SEAMBORNREF": ["test_ladruno_mpm_seam.py"]},
+                          "SEAMBORNREF": ["test_ladruno_mpm_seam.py"],
+                          # WP-320 (section 10): both sabotage DruckerPrager's opening law, only
+                          # under `mpm opening closed`. GAPFORGET turns the gap into plastic strain
+                          # at each commit (the defect of #1339), OPENDILATE lets the cone dilate
+                          # while a point is open. Measured 2026-12-23 with `run` / `score`, module
+                          # by PYTHONPATH, LADRUNO_TCL_EXE pointing nowhere in both runs (a mutant
+                          # build has no OpenSees.exe); mutants built from 54ab50de7 and 639bac5f4
+                          # (same SRC), baseline 47 passing, 1 skip (the Tcl deck):
+                          #   GAPFORGET  22/47 = 0.468. Survivors: the refusals and the switch
+                          #     (12), rows that never open (O3 x2, O4 x2), O6b x2 (it opens a
+                          #     little and stays inside its bands), rows that compare the
+                          #     binary with itself or run `off` (7).
+                          #   OPENDILATE  6/47 = 0.128: the one-point cases x2, O1, O7 and the two
+                          #     dilative bounces. It acts only where rhoBar > 0 and a point is open
+                          #     with shear; the other bounces and O6a have rhoBar = 0, the restart
+                          #     and thread rows compare the binary with itself.
+                          # On a machine with one hardware thread the two thread rows skip too
+                          # (20/45 = 0.444 for GAPFORGET), so the floors sit just under that.
+                          "GAPFORGET": ["test_ladruno_mpm_opening_gates.py"],
+                          "OPENDILATE": ["test_ladruno_mpm_opening_gates.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
         # 2026-11-29); the floor stays under it like the others. Every one of them must die.
@@ -314,14 +333,26 @@ FAMILIES = {
                                       "test_ladruno_mpm_seam::test_n0_row_born_on_a_displaced_node"],
                       "SEAMRAWS": ["test_ladruno_mpm_seam::test_n0_example_b_dropped_node",
                                    "test_ladruno_mpm_seam::test_n0_against_the_oracle[B_linear_dropped]",
-                                   "_drop]", "_drop_kauto]"]},     # of test_n0_oracle_cases
+                                   "_drop]", "_drop_kauto]"],      # of test_n0_oracle_cases
+                      "GAPFORGET": ["test_ladruno_mpm_opening_gates::test_one_point_cases",
+                                    "test_ladruno_mpm_opening_gates::test_o1_pressure_comes_back",
+                                    "test_ladruno_mpm_opening_gates::test_o6a_effective_pressure_is_the_squeezed_volume",
+                                    "test_ladruno_mpm_opening_gates::test_o7_element_tangent",
+                                    "test_ladruno_mpm_opening_gates::test_o11_bounce",
+                                    "test_ladruno_mpm_opening_gates::test_o13_critical_step_of_an_open_block[closed]"],
+                      "OPENDILATE": ["test_ladruno_mpm_opening_gates::test_one_point_cases",
+                                     "test_ladruno_mpm_opening_gates::test_o1_pressure_comes_back",
+                                     "test_ladruno_mpm_opening_gates::test_o7_element_tangent",
+                                     "test_ladruno_mpm_opening_gates::test_o11_bounce[F_rho_bar]",
+                                     "test_ladruno_mpm_opening_gates::test_o11_bounce[MF_rho_bar]"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
                       "RSTNOMF": 0.72,   # WP-303: measured, see paths_by_mode
                       "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
                       "SEAMNOG0": 0.19, "SEAMONESIDE": 0.50,    # WP-232n: measured, see paths_by_mode
-                      "SEAMRAWS": 0.14, "SEAMBORNREF": 0.02},
+                      "SEAMRAWS": 0.14, "SEAMBORNREF": 0.02,
+                      "GAPFORGET": 0.44, "OPENDILATE": 0.12},   # WP-320: measured, see paths_by_mode
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended
