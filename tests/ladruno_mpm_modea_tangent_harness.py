@@ -232,7 +232,7 @@ def cutoff(ops, case, basis, off, rho2, matrix_free=False, rho1=1000.0, bodies=2
     for k, (x0, y0, x1, y1, ppc) in enumerate(BOXES[case][:bodies]):
         ops.mpm("body", k + 1, "box", x0, y0, x1, y1, "-ppc", ppc, "-mat", 1, "-rho", (rho1, rho2)[k])
         ops.mpm("shift", k + 1, off * H, 0.0)
-        ops.mpm("stress", k + 1, "uniform", -5e3, -2e3, 0.0, 5e2)
+        ops.mpm("stress", k + 1, "uniform", -5e3, -2e3, 0.0)
     ops.mpm("gridvel", "a", "box", 3.4, 0.0, 3.6, 2.6, "v", 0.0, "free")
     if case == "far" and bodies == 2:
         ops.mpm("gridvel", "b", "box", 10.9, 0.0, 11.1, 2.6, "v", 0.0, "free")
