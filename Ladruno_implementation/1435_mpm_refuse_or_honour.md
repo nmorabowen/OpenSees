@@ -253,3 +253,28 @@ and mutants from `8bc349c49`:
 
 The 7 `solver:direct` cells of A1 survive `ADMSKIP`, because the leftover check refuses them, and `ARGDROP` no longer runs their
 file. No mutant kills them any more. The extra-token cases of the arguments file still hold that check.
+
+## Settings that came with the merge (2026-12-24)
+
+Three packages add settings that this brief did not know: the FE-MPM seam (#1325), `mpm opening` (WP-320, #1456) and `mpm tangent`
+(WP-318, #1454). Rule P decides them.
+
+| Setting | explicit, contact, route S | assembled implicit, quasiStatic | matrix-free, both | Why |
+|---|---|---|---|---|
+| `seam` | refuses | honours | refuses | A tie is a boundary condition. The words are those of #1325; the table adds the run and the drivers that honour it. |
+| `tangent reduced` | warns | honours | honours | It chooses Newton's matrix. The converged answer does not depend on it. |
+| `opening closed` | honours | honours | honours | HS and SANISAND particles refuse it, in every driver. |
+
+- **`tangent reduced` also warns where no matrix is left to choose:** under `kinematics small` in every driver, and matrix-free
+  with `-jvp fd`. The brief of WP-318 stores the setting there and says nothing. A pack below version 10 restores a hypo run of
+  mode A as `reduced`, so a matrix-free `-jvp fd` run gets this warning after such a restore.
+- **A free FE DOF is refused in the matrix-free drivers** by a check of its own. The one check for both kinds of mode A became
+  narrower with #1325, because the assembled step moves free FE nodes.
+- **R4 and R7 use the active-node rule of the driver.** Mode A compares weights with the cut-off (WP-318), the explicit drivers
+  masses. With masses in mode A, R7 would refuse a traction on a light body beside a much denser one, although it acts.
+- **Arguments.** `mpm seam`, `mpm tangent`, `mpm opening`, `mpm debug seam` and `mpm debug seamCheck` read their texts with
+  `readText` and refuse what is left over.
+
+The matrix has 48 rows: 182 cells `honours`, 103 `refuses`, 51 `warns`. The files have 455 and 264 tests. The mutants of gate A6
+were not run again. By count, `ADMSKIP` would kill 175 of 455 (0.385) and `ARGDROP` 151 of 264 (0.572); the floors stay.
+`tests/test_ladruno_mpm_integration.py` holds what concerns more than one package.
