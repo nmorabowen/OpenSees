@@ -1,7 +1,7 @@
 # Limit analysis: the P0 interface (WP-237a)
 
 **Status:** **frozen at `03f59c1a4`** (2026-11-19, after the pre-freeze round), with **amendment 1** (section 19.1),
-**amendment 2** (section 19.2), **amendment 3** (section 19.3) and **amendment 4** (section 19.4) recorded after it. A change after the freeze is an amendment logged in section 19,
+**amendment 2** (section 19.2), **amendment 3** (section 19.3), **amendment 4** (section 19.4) and **amendment 5** (section 19.5) recorded after it. A change after the freeze is an amendment logged in section 19,
 never a silent edit; an amendment supersedes the passages it names by section. Section 18 separates accepted owner
 decisions from orchestrator P0 rulings.
 
@@ -1014,11 +1014,45 @@ admissible by convexity. *End.*
 The gate compares box bounds with the half-plane value only under this lemma. Rollers lose the second inequality.
 The Lower assertion uses (b) only, and the Upper assertion uses (a) only.
 
-**Premise (a) is unverified for `phi = 20` degrees.** For Tresca, Bishop (1953) extends the Prandtl field to the
-half-plane. For the frictional strips no source with a complete admissible stress field has been read; Shield (1955),
-J. Mech. Phys. Solids 4, 10-16, is a recalled candidate. `upper_ge_target` on both Drucker-Prager strips therefore
-rests on an unread source, and the case files say so. The Tresca strip cites Prandtl (1920) for the mechanism and
-Prandtl (1921), the ADR's [Pra21], for the value; neither text has been read.
+**Premise (a) holds for `phi = 20` degrees.** Shield (1953), "The bearing capacity of a footing on a soil
+(plane-strain)", Brown University Technical Report 93, DTIC AD0016275 (read 2026-12-23), extends the Prandtl field to the
+whole half-plane for a weightless soil with cohesion and `phi < 75` degrees. The published note is Shield (1954),
+J. Appl. Mech. 21(2), 193-194, doi:10.1115/1.4010864 (not read). Shield (1955), J. Mech. Phys. Solids 4, 10-16, cited here
+before from memory, is a different paper (three-dimensional Coulomb yield surface, rectangular footing; not read, described in Lehigh
+report 355.12). The report has no surcharge and asserts the monotonicity used below, so both are derived here.
+
+*Field.* Compression positive, `x >= 0`, depth `d = -z`; for `x < 0` take the mirror image, since there is no shear on the axis.
+Let `H = c cot(phi)`, `p0 = q0 + H`, `Kp = tan^2(beta)`; the table
+gives the stress shifted by `H I`. `A` is the footing edge, `B` the wedge apex at depth `b tan(beta)`. A ray from `A` lies at
+`pi/4 - phi/2 + a` below the outward horizontal, `0 <= a <= pi/2`. Let `sin(e) = sin(phi) cos(a)` and
+`h(a) = exp(2 (a tan(phi) - arcsinh(tan(phi) sin(a))))`. The line `L` starts at `B` (`a = pi/2`, `r = b / cos(beta)`) and
+follows `dr/da = -r cot((a + e - phi)/2)`; its slope angle is `pi/4 + (a - e)/2` below the horizontal.
+
+| Zone | Shifted stress |
+|---|---|
+| I, outside the ray `a = 0` | `Sxx = Kp p0`, `Szz = p0`, no shear |
+| II, the fan, down to `L` | mean `s = p0 exp(2 a tan(phi)) / (1 - sin(phi))`, radius `s sin(phi)`, major axis `a` below the horizontal |
+| wedge under the footing | `Szz = q + H`, `Sxx = (q + H) / Kp`, no shear, `q + H = p0 Nq` |
+| III, below `L` | no shear; `Sxx = Kp p0 h(a)` with `a` taken on `L` at the same depth; `Szz = p0 h(a)` with `a` taken on `L` at the same `x` |
+
+*Proof.* Zone II is the Prandtl fan. In zone III `Sxx` depends on depth only and `Szz` on `x` only, so equilibrium holds.
+The stress is continuous across both edge rays of the fan. On `L`, with `m = sin(phi)`, the identities
+`1 -+ m sin(a +- e) = cos(e) (cos(e) -+ m sin(a))` and `cos(a +- e) = cos(a) (cos(e) -+ m sin(a))` turn normal and shear continuity
+into one condition on the mean stresses, `s_III / s_II = (cos(e) - m sin(a)) / (cos(e) + m sin(a)) = exp(-2 arcsinh(tan(phi) sin(a)))`,
+which is the `h` above. The slope angle of `L` stays between `pi/4 - phi/2` and `pi/2`, and `r` grows like `a^-2` as `a -> 0`, so `L`
+reaches every `x >= 0` and every depth below `B`, and the four zones cover the half-plane. `h` increases with `a`, because
+`d(ln h)/da = 2 tan(phi) (1 - cos(a) / sqrt(1 + tan^2(phi) sin^2(a))) >= 0`. So in zone III `Sxx <= Kp Szz`, with equality
+on `L`. The other side, `Szz <= Kp Sxx`, is worst on the axis at infinite depth and holds exactly when
+`exp(pi tan(phi)) <= Kp^3`, which is Shield's condition. At 20 degrees it reads `3.138 <= 8.485`; it fails above 75.97
+degrees (root 75.968). The footing pressure is `c Nc + q0 Nq` with no shear, so the field serves a smooth and a bonded footing. The `syy`
+of section 4.4 turns Mohr-Coulomb into the matched Drucker-Prager condition exactly and enters no equilibrium or traction
+condition of the slab. The rounded `alpha` and `k` of the case files belong to an angle within 3e-15 degrees of 20, and the
+same field for that angle moves the target by less than 1e-15. *End.*
+
+The box needs only the restriction of this field. `upper_ge_target` on both Drucker-Prager strips therefore rests on this
+proof, not on an unread source. For Tresca the limit `phi -> 0` of the same field gives `(2 + pi) cu` (Shield 1953, p. 2);
+Bishop (1953), also cited for Tresca, has not been read. The Tresca strip cites Prandtl (1920) for the mechanism and Prandtl
+(1921), the ADR's [Pra21], for the value; neither text has been read.
 
 **Extents,** footing half-width `b = B/2`, `beta = pi/4 + phi/2`, measured from the **centreline**:
 `r0 = b / cos(beta)`, `r1 = r0 exp((pi/2) tan(phi))`. The Prandtl mechanism reaches `x = b + 2 r1 cos(pi/4 - phi/2)` and
@@ -1961,3 +1995,15 @@ two Lowers on the snapped mesh 3, which used MKL PARDISO. They are evidence for 
 
 **ADR 237 changes this amendment requires**, applied on `wp/237-limit-analysis` in the same round: OD6 and OD7 with their after-results
 disclosure in its decision record, and the note in P0 exit item 4 that one gate mesh moved.
+
+### 19.5 Amendment 5, 2026-12-23
+
+**Record.** Amendment 5 is the fifth change after the freeze at `03f59c1a4`, on top of amendment 4. It changes text only. No value, mesh, hash, tolerance, limit,
+gate line or problem definition moves, and it needs no owner decision.
+
+| Item | Change | Sections | Executable form |
+|---|---|---|---|
+| A | Premise (a) of the box lemma is proved for `phi = 20` degrees, where the contract had called it unverified. Shield (1953) is the source read; the surcharge case, which that report does not treat, and the monotonicity it only asserts are derived in 16.4. The candidate cited before, Shield (1955), is a different paper | 16.4; `source` and `checked` lines of both `dp_prandtl_*_thin_slab` cases | none; `upper_ge_target` is asserted as before |
+
+**What it settles.** `upper_ge_target` on both Drucker-Prager strips no longer rests on an unread source. **What it leaves open.** Premise (b), the collapse mechanism
+behind `lower_le_target`, is recalled as before, and Shield (1954), Prandtl (1920, 1921) and Bishop (1953) have not been read. The proof covers weightless soil with associated flow only.
