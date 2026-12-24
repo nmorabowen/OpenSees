@@ -433,7 +433,7 @@ def _validate_c1_interfaces(I: h5py.Group, ndm: int, nb: int, ni: int, err) -> N
                         err("C1-IFACE: INTERFACES/FLAGS bit 4 (-principal) requires tau0 (col 6) > 0")
                     if np.any(mp[principal_flagged, 1] <= 0.0):
                         err("C1-IFACE: INTERFACES/FLAGS bit 4 (-principal) requires G (col 1) > 0")
-                    if np.any(mp[principal_flagged, 6] < mp[principal_flagged, 7] * mp[principal_flagged, 2]):
+                    if np.any(mp[principal_flagged, 6] < mp[principal_flagged, 7] * mp[principal_flagged, 2] * (1.0 - 1.0e-12)):
                         err("C1-IFACE: INTERFACES/FLAGS bit 4 (-principal) requires tau0 >= mu * ft")
     elif has_gf_ii:
         err("C1-IFACE: INTERFACES/GF_II present but no interface sets GF_II flag (bit 3)")

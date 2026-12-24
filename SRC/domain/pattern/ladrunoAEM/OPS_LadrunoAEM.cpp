@@ -488,7 +488,7 @@ int cmdInterface(LadrunoAEMPattern* h)
         if (!(mat.G > 0.0)) {
             return fail("interface -- -principal requires G > 0");
         }
-        if (mat.tau0 < mat.mu * mat.ft) {
+        if (!LadrunoAEM::checkPrincipalTau0Floor(mat.tau0, mat.mu, mat.ft)) {
             return fail("interface -- -principal requires tau0 >= mu * ft");
         }
     }
@@ -801,7 +801,7 @@ int cmdInterface3D(LadrunoAEMPattern3D* h)
         if (!(mat.G > 0.0)) {
             return fail("interface(3D) -- -principal requires G > 0");
         }
-        if (mat.tau0 < mat.mu * mat.ft) {
+        if (!LadrunoAEM::checkPrincipalTau0Floor(mat.tau0, mat.mu, mat.ft)) {
             return fail("interface(3D) -- -principal requires tau0 >= mu * ft");
         }
     }

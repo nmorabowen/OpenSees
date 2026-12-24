@@ -317,7 +317,7 @@ void* OPS_LadrunoAEMInterface2D(void)
              << ": -principal requires G > 0 (got G=" << mat.G << ")\n";
       return nullptr;
     }
-    if (mat.tau0 < mat.mu * mat.ft) {
+    if (!LadrunoAEM::checkPrincipalTau0Floor(mat.tau0, mat.mu, mat.ft)) {
       opserr << "WARNING LadrunoAEMInterface2D " << tag
              << ": -principal requires tau0 >= mu * ft (got tau0=" << mat.tau0
              << " < mu*ft=" << (mat.mu * mat.ft) << ")\n";

@@ -91,6 +91,18 @@ inline bool checkConcreteCompressionModulus(double E, double fc, double eps_c0)
     return E * eps_c0 >= fc * (1.0 - 1.0e-9);
 }
 
+// Round 20 P4b: principal cracking requires tau0 >= mu * ft so Mohr-Coulomb
+// cannot crack a face in pure tension before ft. Allow a 1e-12 relative margin
+// so decimal inputs like mu=0.55, ft=3.0e6, tau0=1.65e6 (whose binary product
+// rounds up by 1 ULP) are accepted on every route.
+inline bool checkPrincipalTau0Floor(double tau0, double mu, double ft)
+{
+    if (!std::isfinite(tau0) || !std::isfinite(mu) || !std::isfinite(ft)) {
+        return false;
+    }
+    return tau0 >= mu * ft * (1.0 - 1.0e-12);
+}
+
 // Round 20 P4a/P4b: maximum snap-back-free spring length across the entire
 // tension-shear cracking envelope (mirrors p4b_law.py::longest()).
 // Gs is the spring's effective shear modulus AFTER -gridShear or -shearLocking.
@@ -246,7 +258,7 @@ inline bool checkP4aSnapBackGuard(
             }
             return false;
         }
-        if (tau0 < mu * ft) {
+        if (!checkPrincipalTau0Floor(tau0, mu, ft)) {
             if (lMaxOut != nullptr) *lMaxOut = 0.0;
             if (reasonOut != nullptr) {
                 std::ostringstream oss;

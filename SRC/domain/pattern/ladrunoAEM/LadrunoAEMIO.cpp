@@ -23,6 +23,7 @@
 // minor v3 writer, mirroring WP-232's LadrunoMPMIO.
 
 #include "LadrunoAEMIO.h"
+#include "LadrunoAEMConcreteValidation.h"
 #include "LadrunoAEMPattern.h"
 #include "LadrunoAEMPattern3D.h"
 
@@ -718,7 +719,7 @@ int readAEMModel2D(const std::string& path,
                     err("C1-IFACE: FLAGS bit 4 (-principal) requires G > 0");
                     break;
                 }
-                if (mp[6] < mp[7] * mp[2]) {
+                if (!LadrunoAEM::checkPrincipalTau0Floor(mp[6], mp[7], mp[2])) {
                     err("C1-IFACE: FLAGS bit 4 (-principal) requires tau0 >= mu * ft");
                     break;
                 }
