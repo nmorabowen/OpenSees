@@ -1,7 +1,7 @@
 ---
 title: "WP-318 — MPM mode A: the complete tangent, a collapse criterion, and a local mass cut-off"
 program: "#1075 (MPM); solver side #1156"
-status: "brief and gates registered 2026-12-23, amended the same day before any code (Amendment 1); measured (Amendment 2)"
+status: "brief and gates registered 2026-12-23, amended the same day before any code (Amendment 1); measured (Amendment 2); reviewed (Amendment 3)"
 ---
 
 # WP-318 — mode A: tangent, collapse criterion, mass cut-off
@@ -175,7 +175,8 @@ mpm tangent full|reduced          (default: full)
 - A bad argument stops with `tangent full|reduced`, in the style of `mpm kinematics`.
 - `mpm info tangent` returns 1 (`full`) or 0 (`reduced`).
 
-**The converged answer must not depend on the setting.** Only the path to it may.
+**For the same accepted steps the converged answer must not depend on the setting.** Only the path to it may. If one
+setting cuts a step, the two runs take different steps and their answers differ: compare `mpm info dtHistory` (Amendment 3).
 
 ### 2.6 Symmetric systems
 
@@ -188,8 +189,9 @@ mpm tangent full|reduced          (default: full)
   help there.
 - **Message:** `` `mpm tangent full` (the default) under `mpm kinematics hypo` makes the particle tangent unsymmetric in general:
   the symmetric-storage system (class tag N[, a symmetric matrix type]) is refused; use an unsymmetric one: UmfPack, SparseGEN,
-  FullGeneral, `system Pardiso` (matType 0) or `system Mumps -matrixType 0`, or `mpm tangent reduced` (the matrix used
-  before WP-318; the converged answer is the same) ``
+  FullGeneral or `system Pardiso` (matType 0), or `mpm tangent reduced` (the matrix used before WP-318; the converged
+  answer is the same for the same accepted steps, see `mpm info dtHistory`) ``. Mumps left this list and that of the older
+  reasons with Amendment 3.
 
 A deck that names no system gets ProfileSPD from the analysis command, so it is refused too.
 
@@ -198,7 +200,8 @@ A deck that names no system gets ProfileSPD from the analysis command, so it is 
 - **`betaK` damping keeps the `reduced` matrix, whatever the setting.** The damping force `betaK K v` is part of the
   residual (`Element::getRayleighDampingForces`, and `getDamp()·v` for a two-phase point). With another `K` there the
   converged answer would change. So every place where the element asks for a matrix **for damping** gets `reduced`:
-  `getDamp` (one- and two-phase), `getResistingForceIncInertia`, and the `dampingForces` and inertia answers of `getResponse`.
+  `getDamp` (one- and two-phase), `getResistingForceIncInertia`, the `dampingForces` and inertia answers of `getResponse`, and
+  `reactions -rayleigh` (Amendment 3).
   The base class calls the virtual `getTangentStiff`, so a flag set for the length of these calls is enough. It must be
   cleared on every way out.
 - `getInitialStiff` is unchanged. So are the block-Jacobi preconditioner of the matrix-free solver, in both settings, and
@@ -261,7 +264,7 @@ outer cell with GIMP). It is reported. The corrected-gradient prototype needs it
 |---|---|
 | **T1 tangent against differences** | `mpm debug tangentCheck s e` ≤ 1e-6 at **both** difference steps `e` = 1e-6 h and 1e-7 h, at a tiny and at a finite trial step, `s` = 1e-6 h and 1e-2 h, always from a deformed `F_n`. Blocks: gimp and bspline2, 2D and 3D, F-bar off and on, stress/E ≥ 1e-3 and ≥ 1e-2, ElasticIsotropic, LadrunoJ2 below yield, and LadrunoJ2 yielding. Yielding J2 is checked at the finite step only: at the tiny one it sits on the yield surface and a difference straddles the corner; T2 covers it. Every particle is checked. Predicted 1e-10 to 1e-8. |
 | **T2 against the numpy form** | On the same blocks, both trial steps, all three materials, every particle in 2D and every sixteenth in 3D: `K` of `mpm debug particleBlocks` against section 2.2, and against 2.4 under `reduced`: ≤ 1e-12. Also the displacement block of a two-phase body, gimp and bspline2. The numpy form against its own complex step: ≤ 1e-13. |
-| **T3 same answer** | `full` and `reduced` give the same displacements within 1e-8 of the largest one on `cantilever_qs_r1`, `column_selfweight_qs` and `reseed_bar_normal` (the vibrating bar, 300 steps) of `tests/mpm_implicit_cases.txt`. New: also on six blocks (F-bar with yielding J2, `betaK` damping, a two-phase body, the matrix-free solver), with no step cut in either run. |
+| **T3 same answer** (for the same accepted steps) | `full` and `reduced` give the same displacements within 1e-8 of the largest one on `cantilever_qs_r1`, `column_selfweight_qs` and `reseed_bar_normal` (the vibrating bar, 300 steps) of `tests/mpm_implicit_cases.txt`. New: also on six blocks (F-bar with yielding J2, `betaK` damping, a two-phase body, the matrix-free solver), with no step cut in either run. |
 | **T4 bit identity** | `reduced` gives the bits of the base build (positions, velocities, stresses, strains, `F`) on 44 decks: the blocks, `betaK`, two-phase and matrix-free runs, the cut-off decks with equal masses, and eight cases of `tests/mpm_implicit_cases.txt` (cantilever, column, bar with a retry, two restarts, a Drucker-Prager footing). Also, the existing mode-A suite passes with the edits of section 8 and no other. Run with `LADRUNO_MPM_BASE_BIN` = folder of the base binary; skipped with that reason without it. The PR records one run. |
 | **T5 slope** | V2 at 8 cells with the campaign's ladder reaches `κ = 1/3` (section 1) with at most 5 failed attempts. Every try of the ladder that fails counts, up to the crossing. Today: 242, and it stops first, at λ = 1.383 (first written as 67, see Amendment 2). |
 | **T6 vertical cut** | The undrained cut (c_u 10 kPa, plain Newton) passes γH/c_u = 4.47 with at most 5 failed attempts (the run ends at 4.5). Today: 16, and it stops at 4.33. Without F-bar. The F-bar run is reported (today 4.01). |
@@ -316,6 +319,8 @@ Fast rows run in Zone-A (under two minutes together). T5, T8 and the 16- and 32-
   `WARNING mpm restart pack -- version V carries no tangent setting (pack version N, WP-318): mode A restores with
   'mpm tangent reduced', the matrix it ran with`. If the restored particle masses are not all equal it adds:
   `; the mass cut-off now compares weights, not masses, so the active grid nodes may differ`.
+  Under `kinematics small` the setting has no effect, so only the part about the cut-off is printed, and nothing when the
+  masses are equal (Amendment 3).
 - A pack older than N, mode F: `full`, no message.
 - The older message of WP-303 ("carries no solver record") stays as it is.
 - `mpm debug packVersion` accepts versions up to N, and its usage line lists them.
@@ -327,7 +332,7 @@ Fast rows run in Zone-A (under two minutes together). T5, T8 and the 16- and 32-
 | File | Change |
 |---|---|
 | `SRC/element/solidTransformation/LadrunoHypoKernel.h` | New `int hypoSpatialModulus(int nd, const double *Fn, const double *F1, const double *Dmat, const double *sig, double *S)`: `𝒮` of 2.2, `S[(i*nd+j)*nd*nd + k*nd+l]`, all arrays by rows, `sig` as `nd×nd`, `Dmat` in the element's order (2D xx, yy, xy; 3D xx, yy, zz, xy, yz, zx). Returns 0, or −1 if `det F_m ≤ 0`, `det F_1 ≤ 0` or a polar iteration fails. The functions that exist stay as they are: LadrunoBrick and LadrunoUP use them. |
-| `SRC/element/ladrunoMPMPoint/LadrunoMPMPoint.cpp/.h` | `tangent` (all three assembly paths: `fillB`, `addFbarTangent`, `tangentPerComponent`), `getDamp`, `getResistingForceIncInertia`, `getResponse`, `tangentCheck`; `setTangentFull(bool)`. |
+| `SRC/element/ladrunoMPMPoint/LadrunoMPMPoint.cpp/.h` | `tangent` (all three assembly paths: `fillB`, `addFbarTangent`, `tangentPerComponent`), `getDamp`, `getResistingForceIncInertia`, `getResponse`, `tangentCheck`; `setTangentFull(bool)`; `addResistingForceToNodalReaction` (Amendment 3). |
 | `SRC/domain/pattern/ladrunoMPM/LadrunoMPMMatrixFree.h` | `MFConfig::tangentFull` (default true); the cut-off; `buildLinearization`; steps 3 and 4 of `tangentMatVec`. |
 | `.../LadrunoMPMImplicit.cpp` | `admitAnalysis`, `prepareStep` (cut-off, hand the setting to the elements), `infoCounter`, `setPackVersion`, `packState`, `unpackState`. |
 | `.../LadrunoMPMTwoPhase.cpp` | `buildPSup` (both sums; `s.mmax` stays the heaviest mass, route S's time step reads it); hand the setting to the elements. |
@@ -421,7 +426,8 @@ tests needed one (point 5). Every gated number is inside its band. These points 
 2. **`reactions -rayleigh` uses the `full` matrix.** 2.7 wants `reduced` for every damping matrix. This command calls the base
    class's damping force through `Element::addResistingForceToNodalReaction`, a path that 2.7 does not name, so the flag is not
    set. On the `betaK` block of T3 it reports damping reactions 2.8 % away from the damping force in the residual; under
-   `reduced` the two are equal. The answer is not touched. Open: it needs one override in the element.
+   `reduced` the two are equal. The answer is not touched. Open: it needs one override in the element
+   (Amendment 3, F1).
 3. **The vertical cut with F-bar still stops at 4.10**, after 7 failed attempts (before: 4.01 after 11). Reported, not gated.
    T1 and T2 are green on their F-bar rows, which speaks against the particle matrix. The reason is not known.
 4. **T10's regression check has one row over its limit** (read): mode F, 2D bspline2, 8 threads, −10.8 % against a limit of
@@ -527,3 +533,36 @@ T4 compares two builds at one thread. Seven of its 44 decks change their bits wi
 bspline2 blocks, `cantilever_qs_r1`, `restart_footing` and `recorder_sync_cantilever`. At a fixed number, runs repeat and the two
 builds agree on all 44, also at the default number. The timing decks of T10 are different: they use Pardiso, which with several
 threads does not repeat. Two runs of the build before took 25 and 31 iterations in the same step.
+
+## Amendment 3 (2026-12-23): the independent review of the code
+
+The review found no blocking defect and five smaller ones. The rows are in `tests/test_ladruno_mpm_tangent_reports.py`, a file of
+its own because the floors of the mutants are shares of the gate file's tests. No band was changed.
+
+| | Finding | Ruling |
+|---|---|---|
+| F1 | `reactions -rayleigh` uses the `full` matrix, the residual the `reduced` one (2.7) | The element overrides `addResistingForceToNodalReaction` and takes `reduced` for the damping force. The override answers `false` to `ladrunoThreadSafeReaction` (`Element.h`). |
+| F2 | "The converged answer does not depend on it" holds only for the same accepted steps | The guide, the refusal and the command's header say so and name `mpm info dtHistory`. 2.5, 2.6 and T3 here too. |
+| F3 | Five mode-A messages speak of a node's mass below the cut-off; the rule compares weights (section 3) | They say weight. The texts of mode F and route S stay: there the rule is on masses. |
+| F4 | An older pack saved under `kinematics small` warns about `mpm tangent`, which has no effect there | Only the part that applies is printed (section 6). |
+| F5 | Both refusals advise Mumps. MPM is refused in the parallel builds, and the sequential build answers `unknown system type Mumps` | Mumps leaves both messages. |
+
+**F1 is not finished by that ruling for a two-phase body.** The base class multiplies the velocities and pressure rates by
+the whole matrix `[K, -Q; 0, H]`, so `-rayleigh` also reports `-betaK Q ṗ`, and `betaK H ṗ` at the pressure unknowns. The
+residual has `betaK K v` alone (`getDamp`). On the two blocks of the row the report is 71 % (gimp) and 58 % (bspline2) away from
+the damping force in the residual, under both settings and also on the build before WP-318, so the defect is older than this work.
+With the flag alone both settings report the same wrong force. The element answer `dampingForces` has it too. For one phase
+the older value is right, to 1e-13. The row asks for the force of the residual in both cases, taken by hand from the matrix of
+2.4 and checked against `-dynamic` minus static minus inertia.
+
+**F2 in numbers.** A block pushed sideways by 0.8 `h` in 8 steps, `mode implicit`: `reduced` cuts two of them and takes 12, `full`
+takes 8, and the stresses differ by 3.7 %. `full` on the 12 steps of `reduced` gives the stresses of `reduced` to 4e-12.
+
+**T1 on Drucker-Prager.** T1 covered elastic and J2 only. New: a non-associated `DruckerPrager` on its cone, 2D and 3D, gimp and
+bspline2, F-bar off and on, 10 to 45 particles plastic in the trial state and none at the apex. The error is at most 1.6e-8 (band
+1e-6); `reduced` gives 1.7e-2 to 7.1e-2. At the apex the material's exact tangent is zero, and the code returns 1e-3 of the elastic matrix
+on purpose (`DruckerPrager.cpp`, ADR-95), so `tangentCheck` shows an error of order 1 there under every setting (measured: `full` 0.4 to
+0.6, `reduced` 0.9 to 1.2, `kinematics small` 1.0 to 1.6), and that is no defect of WP-318.
+
+**Before the engine change** 22 of the 35 rows fail on the build of `b3de02cfa`, each for the reason above: F1 12, F2 1, F3 5, F4 2, F5 2.
+The 13 that pass are the one-phase F1 rows under `reduced`, the two F4 rows under hypo and the eight of T1.
