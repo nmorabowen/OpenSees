@@ -1,4 +1,4 @@
-"""WP-323: LadrunoHSSmall keeps its small-strain stiffness after a surcharge.
+"""WP-323: LadrunoHSSmall load cycles keep their small-strain stiffness after a surcharge.
 
 The overlay measured the strain history by the norm of the whole history tensor, so the strain of a surcharge
 counted in full against a later shear in another direction. Small cycles then ran at Gur (after 50 kPa on a K0

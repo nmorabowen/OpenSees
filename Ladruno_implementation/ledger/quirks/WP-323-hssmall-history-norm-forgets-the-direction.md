@@ -3,7 +3,7 @@ wp: WP-323
 title: "LadrunoHSSmall small cycles after a surcharge ran at Gur: a strain history measured by its norm forgets its direction"
 pr: "#1476"
 date: 2026-12-23
-status: "fixed-by WP-323; the first push after a surcharge stays soft (published rule), known limits under What stays"
+status: "fixed-by WP-323 for load cycles at a constant static stress; shaking after a surcharge still needs resetSmallStrain, known limits under What stays"
 ---
 ### LadrunoHSSmall small cycles after a surcharge run at Gur: a strain history measured by its norm forgets its direction
 
@@ -22,10 +22,16 @@ status: "fixed-by WP-323; the first push after a surcharge stays soft (published
   - The first push after a large static stage is still soft: 0.359 G0 at 1e-5 after 50 kPa, 0.333 after 100 kPa. The
     published rule has no limit on the history. `resetSmallStrain` at the new stage starts again at G0 and is then
     stiffer than PLAXIS without its reset option.
-  - In a shaken column the static strain comes back into the history through the vertical vibration, more often with a
-    smaller step. 10 m column after 100 kPa, 0.1 g at 2 Hz: the peak drift is 2.61 mm at dt 0.005 and 3.38 mm at
+  - **Shaking after a surcharge needs `resetSmallStrain` first.** In a shaken column the static strain comes back into
+    the history through the vertical vibration, more often with a smaller step. At a fine step the column answers almost
+    like plain LadrunoHS, in every period: 12 m column after 100 kPa, 0.02 g at 1.5 Hz, dt = 0.005/64 s, half the range
+    of the drift in periods 1 / 2 / 3: LadrunoHS 1.55 / 1.29 / 1.26 mm, LadrunoHSSmall 1.50 / 1.22 / 1.16 mm, with the
+    reset 0.39 / 0.35 / 0.32 mm. The cause is that a reversal clears the whole row and column of H, which is
+    LadrunoHS's own. With Benz's off-diagonal terms kept the range is 0.70 / 0.36 / 0.32 mm, but the column drifts to
+    one side by an amount that changes with the step, so that form is not used. The rejoin plays no part: without it
+    the numbers are the same. 10 m column after 100 kPa, 0.1 g at 2 Hz: the peak drift is 2.61 mm at dt 0.005 and 3.38 mm at
     dt/16, and later periods stay soft at dt/16; with `resetSmallStrain` 1.23 mm at both. Without vertical inertia the
-    later periods do not depend on the step. Run both and refine the step of the run without the reset.
+    later periods do not depend on the step. Refine the step of a run without the reset.
   - `-implex` clears the static strain at another moment than the implicit form: the dropped correction of the last
     static step stretches the soil by about 1e-10 in the first dynamic steps, and that is a reversal. In the column
     test the peak misses the implicit one by 19 and 27 % after 100 and 200 kPa at dt 0.005, by 1 and 47 % at dt/2,
@@ -56,7 +62,8 @@ status: "fixed-by WP-323; the first push after a surcharge stays soft (published
     surcharge they can show Gur while the next cycle sees 0.96 G0.
 - **Tried and rejected:** the projection in the stiffness only, with the rejoin test still on the norm. Constant loops
   pass, growing loops fail (0.333 to 0.894 G0 for 0.954): the rejoin fires at once and puts the static strain back.
-- **Rule:** test a small-strain overlay on a path that turns: a static strain in one direction, then loops in another.
+- **Rule:** test a small-strain overlay on a shaken column at three time steps as well, against plain HS and a run with
+  the reset; loops at a constant static stress cannot see this. And test it on a path that turns: a static strain in one direction, then loops in another.
   Proportional tests cannot see the measure. Then check that G is continuous in the direction of the increment.
 - **Gates:** `tests/test_wp323_hssmall_surcharge.py` (engine), `tests/test_wp323_hssmall_axis_history_cpp.py` (loops,
   Benz's listing, energy, continuity, mesh axes and equal principal values, tangent).
