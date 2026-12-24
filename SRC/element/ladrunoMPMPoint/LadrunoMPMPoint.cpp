@@ -841,7 +841,22 @@ LadrunoMPMPoint::addResistingForceToNodalReaction(int flag)
 {
   if (flag != 2) return this->Element::addResistingForceToNodalReaction(flag);
   FlagScope damping(dampPass);
-  return this->Element::addResistingForceToNodalReaction(flag);
+  if (ndfN == ndm) return this->Element::addResistingForceToNodalReaction(flag);
+  // Two-phase epoch: the base would multiply [v, pdot] by betaK [K, -Q; 0, H]. The residual holds
+  // C_Ray v alone, the u-u block of getDamp (its u-p block is zero), and nothing at p.
+  const Matrix &C = this->getDamp();
+  Vector f(ndfN);
+  int rc = 0;
+  for (int k = 0; k < nen; k++) {
+    f.Zero();
+    for (int l = 0; l < nen; l++) {
+      const Vector &v = nodes[l]->getTrialVel();
+      for (int a = 0; a < ndm; a++)
+        for (int b = 0; b < ndm; b++) f(a) += C(dofU(k, a), dofU(l, b)) * v(b);
+    }
+    rc += nodes[k]->addReactionForce(f, 1.0);
+  }
+  return rc;
 }
 
 // WP-318 (Ladruno_implementation/318_mpm_modea_tangent.md 2.2): `mpm tangent full`, the
