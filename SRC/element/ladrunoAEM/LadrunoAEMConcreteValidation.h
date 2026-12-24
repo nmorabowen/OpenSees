@@ -79,6 +79,9 @@ inline double p4aLongestSpringLength(
         const double denom = ft * n * ((s * s) / E + (t * t) / Gs);
         if (denom > 0.0) {
             const double val = (2.0 * (Gf * s * s + G2 * t * t)) / denom;
+            if (!std::isfinite(val)) {
+                return 0.0;
+            }
             if (val < lMax) {
                 lMax = val;
             }

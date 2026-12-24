@@ -404,7 +404,7 @@ LadrunoAEMPattern3D::addRectInterface(int bi,
                 iface.effectiveLength, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax)) {
             opserr << "WARNING LadrunoAEMPattern3D::addRectInterface -- snap-back violation (L="
                    << iface.effectiveLength << " >= L_max=" << lMax
-                   << "); use smaller blocks or supply a larger -gfII\n";
+                   << "); use smaller blocks, lower tau0, or supply a larger -gfII\n";
             return -1;
         }
     } else if ((mat.kind == LadrunoAEMKernel3D::MAT3D_GF_TENSILE ||

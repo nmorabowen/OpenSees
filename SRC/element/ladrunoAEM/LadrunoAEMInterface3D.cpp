@@ -257,7 +257,7 @@ LadrunoAEMInterface3D::buildInterfaceFromDomain(Domain* theDomain)
       opserr << "WARNING LadrunoAEMInterface3D " << this->getTag()
              << ": snap-back violation (L=" << iface_.effectiveLength
              << " >= L_max=" << lMax
-             << "); use smaller blocks or supply a larger -gfII\n";
+             << "); use smaller blocks, lower tau0, or supply a larger -gfII\n";
       return;
     }
   } else if (mat_.kind == LadrunoAEMKernel3D::MAT3D_GF_TENSILE) {
@@ -737,7 +737,7 @@ LadrunoAEMInterface3D::committedRebarStates(
 int
 LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
 {
-  constexpr int kFormatVersion = 2;  // P4a: GfII + (k0, eta, x) per spring
+  constexpr int kFormatVersion = 3;  // P4a: GfII + (z, x) per spring
   const int dbTag = this->getDbTag();
   const int nSprings = n1_ * n2_;
   const int nRebars = static_cast<int>(rebars_.size());
@@ -771,7 +771,7 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
   // so FileDatastore (which keys by (dbTag, commitTag, size)) can never clobber
   // same-sized sub-vectors (e.g., when nSprings == nRebars or == 3).
   const int payloadSize =
-      28 + nRebars * 15 + ((stateFlag > 0) ? (14 + nSprings * 15 + nRebars * 9) : 0);
+      28 + nRebars * 15 + ((stateFlag > 0) ? (14 + nSprings * 14 + nRebars * 9) : 0);
   Vector payload(payloadSize);
   int idx = 0;
 
@@ -854,8 +854,7 @@ LadrunoAEMInterface3D::sendSelf(int commitTag, Channel& theChannel)
       payload(idx++) = st.tau2_c;
       payload(idx++) = st.cracked ? 1.0 : 0.0;
       payload(idx++) = st.cut ? 1.0 : 0.0;
-      payload(idx++) = st.k0;
-      payload(idx++) = st.eta;
+      payload(idx++) = st.z;
       payload(idx++) = st.x;
     }
 
@@ -886,7 +885,7 @@ int
 LadrunoAEMInterface3D::recvSelf(
     int commitTag, Channel& theChannel, FEM_ObjectBroker& /*theBroker*/)
 {
-  constexpr int kFormatVersion = 2;
+  constexpr int kFormatVersion = 3;
   const int dbTag = this->getDbTag();
 
   ID idata(13);
@@ -924,7 +923,7 @@ LadrunoAEMInterface3D::recvSelf(
   const int nSprings = n1_ * n2_;
   const bool hasState = (stateFlag > 0 && nSprings > 0);
   const int payloadSize =
-      28 + nRebars * 15 + (hasState ? (14 + nSprings * 15 + nRebars * 9) : 0);
+      28 + nRebars * 15 + (hasState ? (14 + nSprings * 14 + nRebars * 9) : 0);
   Vector payload(payloadSize);
   if (theChannel.recvVector(dbTag, commitTag, payload) < 0) {
     opserr << "ERROR LadrunoAEMInterface3D::recvSelf - failed to receive payload (size "
@@ -1031,8 +1030,7 @@ LadrunoAEMInterface3D::recvSelf(
       st.tau2_c = payload(idx++);
       st.cracked = (payload(idx++) != 0.0);
       st.cut = (payload(idx++) != 0.0);
-      st.k0 = payload(idx++);
-      st.eta = payload(idx++);
+      st.z = payload(idx++);
       st.x = payload(idx++);
     }
 

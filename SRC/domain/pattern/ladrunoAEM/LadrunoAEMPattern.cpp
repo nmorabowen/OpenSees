@@ -385,7 +385,7 @@ LadrunoAEMPattern::addInterface(int bi,
                     iface.L, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax)) {
                 opserr << "WARNING LadrunoAEMPattern::addInterface -- snap-back violation (L="
                        << iface.L << " >= L_max=" << lMax
-                       << "); use smaller blocks or supply a larger -gfII\n";
+                       << "); use smaller blocks, lower tau0, or supply a larger -gfII\n";
                 return -1;
             }
         } else {

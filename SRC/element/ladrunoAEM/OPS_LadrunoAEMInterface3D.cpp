@@ -388,7 +388,7 @@ void* OPS_LadrunoAEMInterface3D(void)
           opserr << "WARNING LadrunoAEMInterface3D " << tag
                  << ": snap-back violation (L=" << L
                  << " >= L_max=" << lMax
-                 << "); use smaller blocks or supply a larger -gfII\n";
+                 << "); use smaller blocks, lower tau0, or supply a larger -gfII\n";
           return nullptr;
         }
       } else {
