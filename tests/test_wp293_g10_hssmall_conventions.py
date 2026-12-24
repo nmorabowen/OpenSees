@@ -15,8 +15,9 @@ What changed (owner questions decided by the spec's recommendations, Q1 (a), Q2 
   * (3) `-smallStrainMeasure norm|plaxis` (parse time; slot 30 bit 9 of the wire). `plaxis` reads gamma07 (and a
     runtime `gamma07` update) in PLAXIS's measure: every kernel read goes through HSParams::gamma07_k() =
     gamma07 * kTwoOverSqrt3 (1.1547005383792515, the double nearest 2/sqrt3); `norm` (default) returns gamma07
-    itself, so the default is bit for bit the build before. Both measures are multiples of sqrt(e:e), so the
-    factor holds on every strain path. Needs -smallStrain (or LadrunoHSSmall).
+    itself, so the default is bit for bit the build before. The kernel's history measure is 2 / sqrt3 times the
+    published one on every strain path since WP-323 (both read the history in the axes of the strain increment;
+    before, only on proportional paths). Needs -smallStrain (or LadrunoHSSmall).
   * (4) a warning at G0ref / Gurref > 10 (inclusive bound), results unchanged, at parse and after a runtime update
     (once per tag and verdict, the WP-282 G22 path); the G22 inert line is byte-identical.
   * (1) and (2): Known Differences rows only, pinned here by characterisation tests (they pass before and after).

@@ -23,8 +23,14 @@
 // strain, a consistent tangent, floored where detached), so its whole record changes on purpose.
 // Such records print a bare "P g07" / "K g07" marker (an input-only test, g07_floored_apex_trial),
 // and a committed path stops at its first one, since its later states inherit the change.
-// Declared counts (computed with the predicates before the G07 header was built): see
-// test_ladruno_hs_dual_cpp.py.
+// WP-323 measures the HSsmall strain history in the axes of the strain increment (before: the norm of H). On
+// the first step from H = 0 (every "P" record and the first step of every "K" path) both measures are the same
+// number, but not the same double: those HSsmall records are printed as "S" lines (%.17g, outside the hash) and
+// compared numerically by the wrapper. From the second, turning, step of a path the two rules differ on purpose:
+// the path prints a bare "K wp323" and stops (an input-only test: the parameter set and the step number).
+// The plain HS sets stay bit for bit.
+// Declared counts (computed with the predicates before the G07 header was built, and with the headers before
+// WP-268 and before WP-323): see test_ladruno_hs_dual_cpp.py.
 
 #include <algorithm>
 #include <cmath>
@@ -36,7 +42,13 @@
 using namespace LadrunoHSKernel;
 
 static unsigned long long g_hash = 1469598103934665603ULL;
+static bool g_numeric = false;   // WP-323: an "S" record, compared numerically and kept out of the hash
+static int g_wp323_numeric = 0, g_wp323_stopped = 0;
 static void put(double v) {
+  if (g_numeric) {
+    std::printf(" %.17g", v);
+    return;
+  }
   std::printf(" %a", v);
   unsigned long long u;
   std::memcpy(&u, &v, sizeof(u));
@@ -172,7 +184,8 @@ static bool floor_detached(const HSParams& p, const HSState& st_n, const double 
 }
 
 static void dump_state(const char* tag, int reg, const HSState& s, const double C[6][6]) {
-  std::printf("%s %d", tag, reg);
+  std::printf("%s %d", g_numeric ? "S" : tag, reg);
+  if (g_numeric) ++g_wp323_numeric;
   for (int i = 0; i < 6; ++i) put(s.sig[i]);
   put(s.gamma_p); put(s.p_p); put(s.void_ratio); put(s.gamma_hist_max);
   for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) put(s.H_hist[i][j]);
@@ -240,12 +253,19 @@ int main() {
                   int reg = return_map_3d_comp(p, st0, e, sn, C);
                   const bool det = floor_detached(p, st0, e, reg);
                   g_dump_C = !partial_reset(p, st0, e) && !g15_gpvirgin_iso_cap(p, st0, e, reg) && !det;
+                  g_numeric  = small != 0;
                   dump_state("P", reg, sn, C);
+                  g_numeric  = false;
                 }
               // a committed, non-proportional 6-step path cycling through the directions
               HSState st = st0;
               double e_acc[6] = {0, 0, 0, 0, 0, 0};
               for (int k = 0; k < 6; ++k) {
+                if (small != 0 && k > 0) {   // WP-323: the history measure differs from here on
+                  std::printf("K wp323\n");
+                  ++g_wp323_stopped;
+                  break;
+                }
                 const double* dd = dirs[(s + 2 * k) % 9];
                 double f = (k % 2 == 0) ? 0.4 : -0.25;
                 for (int i = 0; i < 6; ++i) e_acc[i] += f * dd[i];
@@ -259,7 +279,9 @@ int main() {
                 int reg = return_map_3d_comp(p, st, e_acc, sn, C);
                 const bool det = floor_detached(p, st, e_acc, reg);
                 g_dump_C = !partial_reset(p, st, e_acc) && !g15_gpvirgin_iso_cap(p, st, e_acc, reg) && !det;
+                g_numeric  = small != 0;
                 dump_state("K", reg, sn, C);
+                g_numeric  = false;
                 if (reg != REGIME_REFUSED) st = sn;
               }
             }
@@ -288,7 +310,8 @@ int main() {
           }
     }
   }
-  std::printf("HASH %016llx sets=%d tangents_skipped=%d g07_skipped=%d floor_detached=%d\n", g_hash, nset,
-              g_skipped_C, g_skipped_g07, g_skipped_floor);
+  std::printf("HASH %016llx sets=%d tangents_skipped=%d g07_skipped=%d floor_detached=%d wp323_numeric=%d "
+              "wp323_stopped=%d\n", g_hash, nset, g_skipped_C, g_skipped_g07, g_skipped_floor, g_wp323_numeric,
+              g_wp323_stopped);
   return 0;
 }

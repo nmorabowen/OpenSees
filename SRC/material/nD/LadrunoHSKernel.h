@@ -109,12 +109,14 @@ enum OcrPath : int {
   OCR_PATH_AUTO_ISO = 2   // isotropic -sig0/-sig03 start: max(OCR p_eq, p_eq + POP); k0nc at the flip
 };
 
-// Ladruno WP-310 (G10): the strain measure gamma_07 is given in (`-smallStrainMeasure norm|plaxis`). The
-// kernel's history norm is gamma = sqrt(2 e:e) (e the deviatoric strain since the last reversal); PLAXIS
-// HSsmall's is gamma_s = 3/2 eps_q = sqrt(3/2 e:e) (eps_a - eps_lat in a triaxial test). Both are
-// multiples of sqrt(e:e), so gamma = (2/sqrt3) gamma_s on every strain path and a PLAXIS gamma_07 is the
-// kernel's gamma_07 * 2/sqrt3 (HSParams::gamma07_k). Only gamma_07 is rescaled: G0, the cut-off and the
-// Masing doubling are the kernel's.
+// Ladruno WP-310 (G10): the strain measure gamma_07 is given in (`-smallStrainMeasure norm|plaxis`). On a
+// proportional path the kernel's shear strain is gamma = sqrt(2 e:e) (e the deviatoric strain since the last
+// reversal) and PLAXIS HSsmall's is gamma_s = 3/2 eps_q = sqrt(3/2 e:e) (eps_a - eps_lat in a triaxial test).
+// Since WP-323 both project the strain history on the axes of the strain increment in the same way, 2 against
+// sqrt(3) times the same root (hssmall_axis_gamma), so gamma = (2/sqrt3) gamma_s on turning paths too and a
+// PLAXIS gamma_07 is the kernel's gamma_07 * 2/sqrt3 (HSParams::gamma07_k). Before WP-323 the kernel took the
+// norm of the whole history and the factor held on proportional paths only. Only gamma_07 is rescaled: G0,
+// the cut-off and the Masing doubling are the kernel's.
 enum SmallStrainMeasure : int {
   SS_MEASURE_NORM   = 0,  // gamma_07 in the kernel's gamma = sqrt(2 e:e) (default; the pre-G10 arithmetic)
   SS_MEASURE_PLAXIS = 1   // gamma_07 in PLAXIS's gamma_s = sqrt(3/2 e:e); every read is gamma_07 * 2/sqrt3
