@@ -115,7 +115,7 @@ def test_criterion_choice():
 
 @pytest.mark.parametrize("r", [8, pytest.param(16, marks=GATES), pytest.param(32, marks=GATES)])
 def test_criterion_finite_element_run(ops, r):
-    lam, W, _ = C.fe_curve(ops, r)
+    lam, W, _ = C.fe_curve(ops, r, wall=1200.0)      # its default of 100 s cuts the 32-cell curve on a busy machine
     ops.wipe()
     assert C.NS_PER_LAMBDA * C.collapse_load(lam, W) == pytest.approx(NS_FE[r], rel=1e-4)
 

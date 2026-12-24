@@ -294,9 +294,24 @@ FAMILIES = {
                           # terms (T1 and T2 red); MATFBAR: WP-232j's F-bar terms on the exact modulus
                           # (the F-bar rows of T1 and T2 red); MCUTGLOBAL: nodal masses against the
                           # heaviest particle of the model (T7 red); MCUTLOCAL: against the heaviest one
-                          # in reach (T7 (b) and (c) red on bspline2). T5 runs with LADRUNO_MPM_GATES=1
-                          # only, so it is not in must_kill. The floors below are provisional at one kill
-                          # until measured, like WP-301's were; must_kill is the gate until then.
+                          # in reach (T7 (b) and (c) red on bspline2); its pressure cut-off compares with
+                          # the heaviest one of the model, as MCUTGLOBAL's does. T5 runs with
+                          # LADRUNO_MPM_GATES=1 only, so it is not in must_kill; run by hand, MATGEO turns
+                          # it red (242 failed tries, no collapse load) and the other four do not.
+                          # Measured 2026-12-23 by hand (#1300) on MSVC mutants of the engine of b3de02cfa,
+                          # baseline 100 passing, 6 skipped (the long rows and T4, which needs a base build):
+                          #   MATGEO     55/100: T1/T2 50, T14 4, T6. T3 survives: both settings are then
+                          #              the same matrix.
+                          #   MATMID     50/100: T1/T2 50, and T1 at the finite step only. The collapse
+                          #              decks (T5, T6) do not see it.
+                          #   MATFBAR    24/100: the 24 F-bar rows of T1/T2.
+                          #   MCUTGLOBAL 24/100: T7 20, T16 4.
+                          #   MCUTLOCAL  11/100: T7 8 (touch on bspline2, size on both bases), T16 3 (all but
+                          #              gimp-600, where the rules give the same nodes).
+                          # The other survivors do not run the mutated line: the criterion, the oracle, the
+                          # kernel alone (T11), the refusals (T13), the restart (T15), and for each mutant the
+                          # rows of the other subject. A run with the long rows and T4 has 106 detectors, so
+                          # each floor sits just under its kills over 106 (MATGEO 56, with T5).
                           "MATGEO": ["test_ladruno_mpm_modea_tangent.py"],
                           "MCUTGLOBAL": ["test_ladruno_mpm_modea_tangent.py"],
                           "MATMID": ["test_ladruno_mpm_modea_tangent.py"],
@@ -329,16 +344,20 @@ FAMILIES = {
                                    "test_ladruno_mpm_seam::test_n0_against_the_oracle[B_linear_dropped]",
                                    "_drop]", "_drop_kauto]"],      # of test_n0_oracle_cases
                       # WP-318 (T9)
-                      "MATGEO": ["test_ladruno_mpm_modea_tangent::test_t1_t2_"],
+                      "MATGEO": ["test_ladruno_mpm_modea_tangent::test_t1_t2_",
+                                 "test_ladruno_mpm_modea_tangent::test_t6_vertical_cut"],
                       "MATMID": ["test_ladruno_mpm_modea_tangent::test_t1_t2_"],
                       "MATFBAR": ["test_ladruno_mpm_modea_tangent::test_t1_t2_particle_matrix[2D-gimp-fbar-",
                                   "test_ladruno_mpm_modea_tangent::test_t1_t2_particle_matrix[2D-bspline2-fbar-",
                                   "test_ladruno_mpm_modea_tangent::test_t1_t2_particle_matrix[3D-gimp-fbar-",
                                   "test_ladruno_mpm_modea_tangent::test_t1_t2_particle_matrix[3D-bspline2-fbar-"],
-                      "MCUTGLOBAL": ["test_ladruno_mpm_modea_tangent::test_t7_cutoff["],
+                      "MCUTGLOBAL": ["test_ladruno_mpm_modea_tangent::test_t7_cutoff[",
+                                     "test_ladruno_mpm_modea_tangent::test_t16_two_phase_nodes["],
                       "MCUTLOCAL": ["test_ladruno_mpm_modea_tangent::test_t7_cutoff[touch-4400-bspline2-",
                                     "test_ladruno_mpm_modea_tangent::test_t7_cutoff[touch-300-bspline2-",
-                                    "test_ladruno_mpm_modea_tangent::test_t7_cutoff[size-1000-bspline2-"]},
+                                    "test_ladruno_mpm_modea_tangent::test_t7_cutoff[size-1000-",
+                                    "test_ladruno_mpm_modea_tangent::test_t16_two_phase_nodes[bspline2-",
+                                    "test_ladruno_mpm_modea_tangent::test_t16_two_phase_nodes[gimp-8000.0]"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.28, "NORMALFLIP": 0.49, "NOFRICTION": 0.42,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
@@ -346,8 +365,8 @@ FAMILIES = {
                       "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
                       "SEAMNOG0": 0.19, "SEAMONESIDE": 0.50,    # WP-232n: measured, see paths_by_mode
                       "SEAMRAWS": 0.14, "SEAMBORNREF": 0.02,
-                      # WP-318: provisional at one kill until the mutants are scored
-                      "MATGEO": 0.01, "MCUTGLOBAL": 0.01, "MATMID": 0.01, "MATFBAR": 0.01, "MCUTLOCAL": 0.01},
+                      # WP-318: measured, see paths_by_mode
+                      "MATGEO": 0.52, "MCUTGLOBAL": 0.22, "MATMID": 0.47, "MATFBAR": 0.22, "MCUTLOCAL": 0.10},
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended

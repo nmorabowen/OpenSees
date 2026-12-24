@@ -57,12 +57,12 @@ def has_tangent(ops):
 H = 0.5
 
 
-def analysis(ops, system="UmfPack", steps=16, twophase=False):
+def analysis(ops, system="UmfPack", steps=16, twophase=False, tol=None):
     """The assembled solver of the blocks."""
     ops.constraints("Transformation")
     ops.numberer("RCM")
     ops.system(system)
-    ops.test("NormDispIncr", 1e-7 if twophase else 1e-11, 40, 0)
+    ops.test("NormDispIncr", tol or (1e-7 if twophase else 1e-11), 40, 0)
     ops.algorithm("Newton")
     if twophase:
         ops.integrator("Newmark", 0.5, 0.25)
@@ -73,20 +73,23 @@ def analysis(ops, system="UmfPack", steps=16, twophase=False):
 
 
 def block(ops, d, basis, fbar, mat, level, tangent=None, betaK=0.0, twophase=False, system="UmfPack",
-          matrix_free=False, small=False, steps=16, run=True):
+          matrix_free=False, small=False, steps=16, run=True, tol=None, leave=0, alphaM=0.0):
     """A block of n x n (x n) cells, 2 particles per cell and axis, on `fix ymin xy` (3D: `zmin xyz`).
 
     The nodes at the top move sideways and down in `steps` steps. mat: "el" (ElasticIsotropic), "j2" (LadrunoJ2 that
-    has yielded) or "j2e" (LadrunoJ2 below yield). level: 1e-3 or 1e-2, the size of max |sigma| / E."""
+    has yielded), "j2e" (LadrunoJ2 below yield) or "dp" (DruckerPrager, not associated, that has yielded). level: 1e-3 or
+    1e-2, the size of max |sigma| / E. tol: another tolerance for Newton. leave: the last `leave` steps are not run."""
     n, nu = (3 if d == 2 else 2), 0.3
     E = 1.0e6 if twophase else 1.0e4
     top = n * H
-    sy = {"el": 0.0, "j2": 1.15 * level * E, "j2e": 100.0 * level * E}[mat]
-    push = (2.5 if mat == "j2" else 1.0) * level * top
+    sy = {"el": 0.0, "j2": 1.15 * level * E, "j2e": 100.0 * level * E, "dp": 1.15 * level * E}[mat]
+    push = (2.5 if mat in ("j2", "dp") else 1.0) * level * top
     ops.wipe()
     ops.model("basic", "-ndm", d, "-ndf", d)
     if mat == "el":
         ops.nDMaterial("ElasticIsotropic", 1, E, nu)
+    elif mat == "dp":                               # friction 0.2, dilation 0.05, no hardening
+        ops.nDMaterial("DruckerPrager", 1, E / 3 / (1 - 2 * nu), E / 2 / (1 + nu), sy, 0.2, 0.05, *[0.0] * 7)
     else:
         ops.nDMaterial("LadrunoJ2", 1, E / 3 / (1 - 2 * nu), E / 2 / (1 + nu), "-iso", "voce", sy, 0.0, 0.0, 0.0)
     cells = [n + 2, n + 2] if d == 2 else [n + 1, n + 1, n + 2]
@@ -104,18 +107,18 @@ def block(ops, d, basis, fbar, mat, level, tangent=None, betaK=0.0, twophase=Fal
     if tangent:
         ops.mpm("tangent", tangent)
     if betaK:
-        ops.mpm("rayleigh", 0.0, betaK)
+        ops.mpm("rayleigh", alphaM, betaK)
     v = [2.0 * push, -push] if d == 2 else [2.0 * push, 0.7 * push, -push]
     ops.mpm("gridvel", "top", "box", *[-9.0] * (d - 1), top - 0.25 * H, *[9.0] * d, "v", *v)
     if matrix_free:
         ops.mpm("solver", "matrixFree", "-tol", 1e-12)
     else:
-        analysis(ops, system, steps, twophase or betaK > 0.0)
+        analysis(ops, system, steps, twophase or betaK > 0.0, tol)
     ops.mpm("cut", 2.0, 6)
     m = dict(d=d, basis=basis, fbar=fbar, mat=mat, E=E, nu=nu, sy=sy, twophase=twophase,
              x0=data(ops, "x").reshape(-1, d))
     if run:
-        if ops.mpm("analyze", steps, 1.0 / steps) != 0:
+        if ops.mpm("analyze", steps - leave, 1.0 / steps) != 0:
             raise RuntimeError("the strained block did not converge")
         m["N"] = int(ops.mpm("info", "numParticles"))
         m["zz"] = data(ops, "sigZZ") if d == 2 else None      # read before any debug hook moves the material
@@ -379,20 +382,23 @@ def vertical_cut(ops, fbar=False, tangent=None, end=4.5, wall=60.0):
 LADDER = (("KrylovNewton", 1e-3, 40), ("NewtonLineSearch", 1e-3, 60), ("KrylovNewton", 1e-2, 80))
 
 
-def slope(ops, r, tangent=None, lam_end=1.5, wall=600.0, stop_ratio=None):
+def slope(ops, r, tangent=None, lam_end=1.5, wall=600.0, stop_ratio=None, stiffness=1.0, fine=None, basis="gimp",
+          fbar=True):
     """The V2 slope of the validation campaign (r cells over H = 10 m; gimp, fbar, LadrunoJ2) with the
     campaign's ladder: three tries per step, a failed step is halved, an accepted one doubled. Steps end at most
     0.02 apart in lambda up to 1.2 and 0.01 beyond. Returns lam, W (section 1) and the failed attempts so far, one entry per accepted step.
 
-    stop_ratio: stop once kappa = lam c_el / W is below 1 / stop_ratio."""
+    stop_ratio: stop once kappa = lam c_el / W is below 1 / stop_ratio. The rest is for Amendment 4 of the brief
+    (mpm_slope_collapse_moving.py), not for a gate: stiffness multiplies E; fine = (lambda, factor) makes the steps
+    shorter by `factor` from that load on; basis and fbar."""
     import mpm_slope_collapse as C
     h, cu = 10.0 / r, 50.0
-    sp, E = h / 2, 1000.0 * cu
+    sp, E = h / 2, stiffness * 1000.0 * cu
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 2)
     ops.nDMaterial("LadrunoJ2", 1, E / 3 / 0.4, E / 2.6, "-iso", "voce", math.sqrt(3) * cu, 0.0, 0.0, 0.0)
     ops.timeSeries("Path", 7, "-time", 0.0, 300.0, 1e9, "-values", 0.0, 1.0, 1.0)
-    ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", h, "-cells", round(40 / h), round(17 / h), "-basis", "gimp")
+    ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", h, "-cells", round(40 / h), round(17 / h), "-basis", basis)
     ops.mpm("mode", "quasiStatic")
     n = 0
     for i in range(round(40 / sp)):
@@ -405,7 +411,8 @@ def slope(ops, r, tangent=None, lam_end=1.5, wall=600.0, stop_ratio=None):
         ops.mpm("fix", face, comp)
     ops.mpm("gravity", 0.0, -30.0)
     ops.mpm("timeSeries", 7)
-    ops.mpm("antiLocking", "fbar")
+    if fbar:
+        ops.mpm("antiLocking", "fbar")
     if tangent:
         ops.mpm("tangent", tangent)
     ops.mpm("cut", 2.0, 0)
@@ -419,7 +426,10 @@ def slope(ops, r, tangent=None, lam_end=1.5, wall=600.0, stop_ratio=None):
     y0, V0 = data(ops, "x")[1::2], data(ops, "V0")
     lam, W, failed_at, t, dt, failed, relaxed, halved, t0 = [], [], [], 0.0, 2.0, 0, 0, 0, time.time()
     while t < 100 * lam_end - 1e-9 and dt > 5e-4 and time.time() - t0 < wall:
-        s, ok = min(dt, 2.0 if t < 120 - 1e-9 else 1.0), False
+        most = 2.0 if t < 120 - 1e-9 else 1.0
+        if fine and t >= 100 * fine[0] - 1e-9:
+            most *= fine[1]
+        s, ok = min(dt, most), False
         for alg, tol, it in LADDER:
             ops.test("NormUnbalance", tol, it, 0)
             ops.algorithm(alg)

@@ -50,8 +50,10 @@ reference scripts were not read. Decisions are numbered (D*n.m*) so a review can
   **Two matrices (WP-318, `Ladruno_implementation/318_mpm_modea_tangent.md`):**
   `mpm tangent full|reduced`, default `full`, allowed at any time after `mpm grid`, taken at the
   next step, kept by `mpm reset`; `mpm info tangent` → 1 / 0; a bad argument stops with
-  `tangent full|reduced`. The converged answer does not depend on it. Mode F and route S store it
-  and do not use it; `mpm kinematics small` takes `reduced` under both settings, with no message.
+  `tangent full|reduced`. For the same accepted steps the converged answer does not depend on it; if
+  one setting cuts a step, the two runs take different steps and their answers differ (compare
+  `mpm info dtHistory`). Mode F and route S store it and do not use it; `mpm kinematics small` takes
+  `reduced` under both settings, with no message.
   - `full`: K_{ai,bk} = V g_{a,i,j} (𝒮_ijkl + σ_ij δ_kl − σ_il δ_jk) g_{b,k,l}, the derivative of f_a
     under the hypo kinematics. 𝒮 (`hypoSpatialModulus`, `LadrunoHypoKernel.h`) is dσ for
     dF₁ = L F₁ at a fixed F_n: the material tangent, the derivative of the midpoint increment and
@@ -59,9 +61,10 @@ reference scripts were not read. Decisions are numbered (D*n.m*) so a review can
   - `reduced`: K_ab = V B_aᵀ c B_b + V (g_a·σ·g_b) I, c the pushed tangent: the matrix before
     WP-318, bit for bit. It is not the linearisation of the Hughes–Winget increment.
   - **`betaK` damping always takes `reduced`** (`getDamp`, `getResistingForceIncInertia`, the
-    `dampingForces` and inertia responses): its force is in the residual, so another K there would
-    change the answer. `getInitialStiff` is unchanged: `reduced`'s assembly at u = 0 with the
-    material's initial tangent, rebuilt at every re-point.
+    `dampingForces` and inertia responses, `reactions -rayleigh`): its force is in the residual, so
+    another K there would change the answer. A two-phase point reports the force of the residual,
+    C_Ray v, and nothing at a pressure unknown (Amendment 4). `getInitialStiff` is unchanged: `reduced`'s assembly at
+    u = 0 with the material's initial tangent, rebuilt at every re-point.
   - **`full` is unsymmetric for every material**, so `mpm analyze` refuses a symmetric-storage system
     (BandSPD, ProfileSPD, SProfileSPD, SparseSPD, the distributed SPD systems, Pardiso and Mumps
     with a symmetric matrix type) under `full` with the hypo kinematics; the message names the

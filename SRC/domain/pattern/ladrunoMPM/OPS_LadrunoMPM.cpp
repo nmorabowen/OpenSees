@@ -77,7 +77,8 @@
 //   mpm cut <factor> <maxCuts>  |  mpm tagBase <nodeBase> <eleBase>  |  mpm rayleigh <alphaM> <betaK>
 //   mpm tangent full|reduced             the particle matrix under `kinematics hypo` (WP-318): the
 //                                         derivative of the force (default), or the first-order one
-//                                         before WP-318; the converged answer is the same
+//                                         before WP-318; for the same accepted steps the converged
+//                                         answer is the same (compare `mpm info dtHistory`)
 //   mpm info g2p|acceptedSteps|retries|domainChanges|connectivityChanges|gridNodes|mode
 //   mpm info tangent                      -> 1 full, 0 reduced
 //   mpm info dtHistory | gridNodeTags     -> lists

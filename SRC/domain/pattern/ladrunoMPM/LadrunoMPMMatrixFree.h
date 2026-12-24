@@ -541,7 +541,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     for (int b = 0; b < nbF; b++) {
       if (blkBad[b] >= 0) {
         err = "particle " + std::to_string((long long)P.id[blkBad[b]]) +
-              " has no active support node (mass below cutoff everywhere)";
+              " has no active support node (the summed weights are below the cutoff everywhere)";
         return -1;
       }
     }
@@ -549,7 +549,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     for (int p = 0; p < N; p++) {
       if (!filterParticle(p)) {
         err = "particle " + std::to_string((long long)P.id[p]) +
-              " has no active support node (mass below cutoff everywhere)";
+              " has no active support node (the summed weights are below the cutoff everywhere)";
         return -1;
       }
     }
