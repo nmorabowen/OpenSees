@@ -19,6 +19,10 @@ fails, and this file must change, when the contract learns to judge the case.
 * the *shared mutant* drops the body forces in the reference **and** in the checker. Both agree on wrong values, and only
   the closed forms of the cases catch them. This is the mutant ADR 16.1 asks the cases to kill;
 * for the operator case, dropping the body force gives no work at all.
+
+The mutants run on mesh 0 only, so ``evaluate_case`` misses the records of mesh 1 and fails the case with or without a
+mutant. That says nothing. :func:`reading` therefore keeps the items of mesh 0, and each mutant test first shows that the
+unmutated case passes every one of them.
 """
 import numpy as np
 import pytest
@@ -29,6 +33,7 @@ import limit_reference as reference
 import test_limit_contract as contract
 from limit_lane import FIRST, lane  # noqa: F401  (pytest fixture)
 
+pytest_plugins = ["limit_lane_guard"]
 CASES = contract.parse_cases()
 OPERATOR = "gravity_work_rigid_motion"
 SOLVED = ["vm_dead_gravity_shear_layer", "dp_weighted_apex_column", "vm_weighted_column_sandwich"]
@@ -138,6 +143,19 @@ class WeightlessGeometry(reference.Geometry):
         self.b0 = np.zeros_like(self.b0)
 
 
+def reading(case, bounds, mesh=0):
+    """The verdict's items of one mesh: ``{(kind, formulation): cause}``, the cause of an item that passes being ``""``."""
+    return {(item["kind"], item["formulation"]): item["cause"]
+            for item in limit_lane.verdict_of(case, bounds)["items"] if item["mesh"] == mesh}
+
+
+def passes_unmutated(lane, case):  # noqa: F811
+    """Whether the case passes every item of mesh 0. Call it before a mutant is set: ``lane`` keeps its bounds."""
+    items = reading(case, bounds_of(lane, case, meshes=[0]))
+    bounds_judged = {formulation for _, formulation in items}
+    return bounds_judged == set(case["formulation"]) and set(items.values()) == {""}
+
+
 def drop_gravity_in_checker(monkeypatch):
     read_regions = checker.Model._regions
 
@@ -148,16 +166,23 @@ def drop_gravity_in_checker(monkeypatch):
     monkeypatch.setattr(checker.Model, "_regions", regions)
 
 
+# Why the right checker certifies no bound of the producer's mutant. The projection has to carry the missing weight into the
+# Lower stress. An Upper field meets every condition, but its value was formed without the work of the weight.
+REJECTED = {"lower": ["projection_move_too_large"], "upper": ["value_mismatch"]}
+
+
 @pytest.mark.parametrize("name", SOLVED)
-def test_the_producers_zero_gravity_mutant_fails(name, tmp_path, monkeypatch):
+def test_the_producers_zero_gravity_mutant_fails(lane, name, tmp_path, monkeypatch):  # noqa: F811
+    case = CASES[name]
+    assert passes_unmutated(lane, case)
     monkeypatch.setattr(reference, "Geometry", WeightlessGeometry)
-    case, mutant = CASES[name], limit_lane.Lane(tmp_path)
-    bounds = bounds_of(mutant, case, meshes=[0])
-    assert all(bound.result["value"] is not None for bound in bounds), "the solver answered; the program was wrong"
-    verdict = limit_lane.verdict_of(case, bounds)
-    assert not verdict["passed"] and verdict["p0_blocking"]
-    lower = [bound for bound in bounds if bound.result["bound"] == "lower"]
-    assert lower and not any(bound.admissible for bound in lower)
+    bounds = bounds_of(limit_lane.Lane(tmp_path), case, meshes=[0])
+    assert [bound.result["formulation"] for bound in bounds] == case["formulation"] and len(bounds) == 3
+    for bound in bounds:
+        assert bound.result["value"] is not None, "the solver answered; the program was wrong"
+        assert not bound.admissible and bound.refusal is None, bound.label
+        assert list(bound.reasons) == REJECTED[bound.result["bound"]], bound.label
+    assert set(reading(case, bounds).values()) == {"estimate"}
 
 
 # The assertions of each case that a weightless Lower and a weightless Upper break.
@@ -177,20 +202,19 @@ def limit_of(case, kind, mesh=0):
 
 
 @pytest.mark.parametrize("name", SOLVED)
-def test_the_shared_zero_gravity_mutant_fails(name, tmp_path, monkeypatch):
+def test_the_shared_zero_gravity_mutant_fails(lane, name, tmp_path, monkeypatch):  # noqa: F811
+    case = CASES[name]
+    assert passes_unmutated(lane, case)
     monkeypatch.setattr(reference, "Geometry", WeightlessGeometry)
     drop_gravity_in_checker(monkeypatch)
-    case, mutant = CASES[name], limit_lane.Lane(tmp_path)
-    bounds = bounds_of(mutant, case, meshes=[0])
-    assert all(bound.admissible for bound in bounds), "reference and checker agree on the wrong problem"
-    verdict = limit_lane.verdict_of(case, bounds)
-    assert not verdict["passed"] and verdict["p0_blocking"]
-    failed = failures(verdict)
+    bounds = bounds_of(limit_lane.Lane(tmp_path), case, meshes=[0])
+    assert len(bounds) == 3 and all(bound.admissible for bound in bounds), "reference and checker agree on the wrong problem"
+    failed = reading(case, bounds)
     for bound in bounds:
         kind = SHARED[name][bound.result["bound"] == "upper"]
         # "unproved": the contract checks a repaired field's interior field against the problem file, weight included,
         # so it can reject the method report before the value is compared. The value is wrong either way.
-        assert failed[kind, 0, bound.result["formulation"]] in ("violated", "unproved")
+        assert failed[kind, bound.result["formulation"]] in ("violated", "unproved")
         off = bound.certified / limit_of(case, kind) - 1.0
         assert (off < -0.05) if "_ge_" in kind else (off > 0.05)
 
