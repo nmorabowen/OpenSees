@@ -3,7 +3,7 @@ wp: WP-323
 title: "LadrunoHSSmall small cycles after a surcharge ran at Gur: a strain history measured by its norm forgets its direction"
 pr: "#1476"
 date: 2026-12-23
-status: "fixed-by WP-323 for load cycles at a constant static stress; shaking after a surcharge still needs resetSmallStrain, known limits under What stays"
+status: "fixed-by WP-323 for load cycles at a constant static stress; shaking after a surcharge still needs resetSmallStrain, strong shaking depends on the time step, known limits under What stays"
 ---
 ### LadrunoHSSmall small cycles after a surcharge run at Gur: a strain history measured by its norm forgets its direction
 
@@ -32,6 +32,11 @@ status: "fixed-by WP-323 for load cycles at a constant static stress; shaking af
     the numbers are the same. 10 m column after 100 kPa, 0.1 g at 2 Hz: the peak drift is 2.61 mm at dt 0.005 and 3.38 mm at
     dt/16, and later periods stay soft at dt/16; with `resetSmallStrain` 1.23 mm at both. Without vertical inertia the
     later periods do not depend on the step. Refine the step of a run without the reset.
+  - **Strong shaking depends on the time step, also without a surcharge and with the reset.** The 12 m column without a
+    surcharge at 0.12 g: half the range of the drift in period 3 is 6.64 / 6.97 / 8.07 / 8.54 / 8.72 mm at dt 0.005 s
+    divided by 1 / 4 / 16 / 64 / 256 (before WP-323: lost, 6.97, 7.07, 7.14, 7.37). The peak moves by 4 %. At 0.02 g
+    nothing moves. Numerical damping and mass in x only do not cure it. With the vertical motion held after the
+    static stages all steps agree within 0.1 %; that is a constant-volume column, so level ground only.
   - `-implex` clears the static strain at another moment than the implicit form: the dropped correction of the last
     static step stretches the soil by about 1e-10 in the first dynamic steps, and that is a reversal. In the column
     test the peak misses the implicit one by 19 and 27 % after 100 and 200 kPa at dt 0.005, by 1 and 47 % at dt/2,
