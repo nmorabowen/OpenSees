@@ -114,6 +114,8 @@ A value equal to the default is not a setting.
 | `tangent reduced` ¹¹ | warns | warns | warns | honours | honours | honours | honours |
 | `solver matrixFree` | warns | warns | warns | → matrix-free | → matrix-free | honours | honours |
 | `solver matrixFree -newmark` ≠ 0.5 0.25 | warns | warns | warns | → matrix-free | warns ⁷ | honours | warns |
+| `solver matrixFree -precond twoLevel` ¹² | warns | warns | warns | → matrix-free | → matrix-free | honours | honours |
+| `solver matrixFree -coarseAfter`, `solver matrixFree -coarseIncrements` without that preconditioner ⁸ | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
 | `solver matrixFree -openmp 1` ⁸ | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
 | `solver direct` with any option ⁸ | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
 | `traction` ¹, `plate` ¹ | → route S | refuses | honours | honours | honours | refuses | refuses |
@@ -133,13 +135,15 @@ epoch only where a `fix` face takes the friction away.
 for it to act on.
 ⁷ The command itself makes the run matrix-free quasiStatic, where it warns.
 ⁸ Refused at the command, in every mode: no driver reads `-openmp` (threads come from `ladrunoThreads`),
-and the options belong to `solver matrixFree`.
+the options belong to `solver matrixFree`, and those of the coarse grid to `-precond twoLevel`.
 ⁹ On `DruckerPrager` particles. Elastic and `LadrunoJ2` particles have no opening to remember; HS and
 SANISAND particles refuse it, in every mode.
 ¹⁰ A free FE DOF is refused where the seam is. In mode A a tie row has more conditions: see the seam's
 section.
 ¹¹ Under `kinematics small`, which has one matrix, it warns in every driver; so does the matrix-free
 solver with `-jvp fd`, which builds none.
+¹² Its coarse matrix is made of the tangent, so the command refuses it together with `-jvp fd`. The rows
+above that a matrix-free run refuses (a seam, two-phase bodies) stay refused.
 
 **Checks on where the material is.** They warn once per epoch, except where the list says refused:
 
@@ -386,10 +390,19 @@ single-phase: no two-phase body, plate or traction. `mpm solver direct` goes bac
 | `-krylov <m>`, `-restarts <r>` | 40, 4 | GMRES subspace and restarts |
 | `-newmark <γ> <β>` | your Newmark's, else 0.5 0.25 | implicit only |
 | `-jvp tangent\|fd` | `tangent` | the material tangent, or finite differences |
-| `-precond block\|diag` | `block` | nodal block or scalar Jacobi |
+| `-precond block\|diag\|twoLevel` | `block` | nodal block or scalar Jacobi, or nodal blocks around a coarse grid (below) |
+| `-coarseAfter <n>` | 80 | with `twoLevel`: the iterations that one linear solve may spend on nodal blocks before the step turns to the coarse grid; 0 = from the start |
+| `-coarseIncrements 0\|1` | 1 | with `twoLevel`: the displacements of the last three accepted steps join the coarse grid |
 
 Its threads come from `ladrunoThreads`, as in mode F; `-openmp 1` never had an effect and is refused.
 `mpm info matrixFree` answers 1 when it is set; mode explicit does not read it, and warns.
+
+**`-precond twoLevel` (WP-1483)** changes how the linear systems are solved, not the answer. It pays where
+their iterations grow: large models, and slopes or footings that yield over a wide zone. A step that is easy
+with nodal blocks never builds the coarse grid and stays the same bit for bit. The coarse matrix is that of
+the current `mpm tangent`, F-bar and the closing gaps of `mpm opening closed` included. `mpm info
+mfCoarseBuilds|mfCoarseFallbacks|mfCoarseDofs` count the matrices, the linear solves that went back to nodal
+blocks, and the size of the last one. Measurements: `298_mpm_matrix_free_implicit.md` §3.1.
 
 | Command | What it does |
 |---|---|
@@ -508,8 +521,9 @@ material velocity at that node.
 | `mpm debug shape <x..> [-lp ..] -folded` | per own node: id, then per component `S′`, `∇S′` (the images' fold) |
 | `mpm debug shape1d <h> <lp> <r> -basis bspline2\|bspline3` | the 1D factor (default `gimp`) |
 
-**Restart format.** The host's restart pack is version 7. Versions 1 to 6 still restore in mode A: a
-pack holds what its build knew, so version 1 comes back with no particle body force. Mode F needs
+**Restart format.** The host's restart pack is version 11. Versions 1 to 10 still restore in mode A: a
+pack holds what its build knew, so version 1 comes back with no particle body force. A run with `-precond
+twoLevel` adds one record at the very end, under any version from 7 on. Mode F needs
 version 6 or later (WP-301).
 
 **Tcl.** Both list commands read through the shared argument cursor, so classic Tcl accepts them

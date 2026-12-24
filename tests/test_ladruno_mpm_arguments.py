@@ -92,6 +92,7 @@ FORMS = [
     (("mode", "implicit", "-matrixFree"), "implicit"),
     (("solver", "matrixFree"), "implicit"),
     (("solver", "matrixFree", "-tol", 1.0e-8), "implicit"),
+    (("solver", "matrixFree", "-precond", "twoLevel", "-coarseIncrements", 0, "-coarseAfter", 10), "implicit"),
     (("twoPhase", 1, *TWO_PHASE), "implicit"),
     (("pfix", "ymax", 0.0), "routeS"),
     (("porePressure", 1, "uniform", 500.0), "routeS"),
@@ -120,6 +121,8 @@ FORMS = [
     (("debug", "seam"), "seam"),
     (("debug", "seam", "ties"), "seam"),
     (("debug", "seamCheck", 1.0e-7), "seam"),
+    (("debug", "coarseCheck"), "mfImplicit"),
+    (("debug", "coarseCheck", 1), "mfImplicit"),
     (("debug", "shape1d", 0.25, 0.0625, 0.1), "contact"),
 ]
 # `mpm particleResponse <args..>` hands every token to the material, so nothing is left over.
@@ -128,7 +131,8 @@ NO_FORM = {"particleResponse"}
 
 def _form_id(f):
     words = [str(a) for a in f[0] if isinstance(a, str) and len(a) < 20]
-    return "-".join([w.strip("-") for w in words] + [f[1]] * (f[0][0] == "analyze"))
+    return "-".join([w.strip("-") for w in words] + [f[1]] * (f[0][0] == "analyze")
+                    + ["on"] * (f[0][-2:] == ("coarseCheck", 1)))
 
 
 def _form_deck(ops, drv):

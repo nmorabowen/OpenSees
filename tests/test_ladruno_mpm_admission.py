@@ -226,6 +226,10 @@ RECIPES = {
     "tagBase": Recipe(_mpm("tagBase", 500, 900), observe=_info("gridNodeTags")),
     "solver": Recipe(_mpm(*SOLVER, "-tol", 1.0e-2)),
     "solver:newmark": Recipe(_mpm(*SOLVER, "-newmark", 0.6, 0.3025), plain=_mpm(*SOLVER)),
+    # WP-1483: a preconditioner changes the way to the answer, not the answer
+    "solver:twoLevel": Recipe(_mpm(*SOLVER, "-precond", "twoLevel", "-coarseAfter", 0), plain=_mpm(*SOLVER),
+                              observe=_solver_work),
+    "solver:coarse": Recipe(_mpm(*SOLVER, "-coarseAfter", 0)),
     "solver:openmp": Recipe(_mpm(*SOLVER, "-openmp", 1)),
     "solver:direct": Recipe(_mpm("solver", "direct", "-tol", 1.0e-2)),
     "twoPhase": Recipe(_mpm("twoPhase", 1, *TWO_PHASE[:-2], 1.0e-5, 1.0e-5)),
@@ -578,7 +582,7 @@ def _guide_rows(label):
             rows.append("gridvel:empty" if "no grid node" in label else
                         "gridvel:massless" if "no mass" in label else "gridvel")
         elif w[0] == "solver":
-            rows.append(next(("solver:" + v for v in ("newmark", "openmp", "direct") if v in code),
+            rows.append(next(("solver:" + v for v in ("newmark", "openmp", "direct", "twoLevel", "coarse") if v in code),
                              "solver"))
         else:                                            # `particle -v` is an initial velocity
             rows.append("velocity" if w[:2] == ["particle", "-v"] else w[0])

@@ -86,9 +86,12 @@ set emptyNodes              warns    warns    warns    honours  honours     hono
 set cut                     warns    warns    warns    honours  honours     honours    honours
 set tagBase                 warns    warns    warns    honours  honours     warns      warns
 # `solver matrixFree` on an assembled model hands its steps to the matrix-free driver. So
-# solver:newmark is measured against `solver matrixFree` alone.
+# solver:newmark and solver:twoLevel are measured against `solver matrixFree` alone.
 set solver                  warns    warns    warns    honours  honours     honours    honours
 set solver:newmark          warns    warns    warns    honours  warns       honours    warns
+# WP-1483: `-precond twoLevel`. Its two options without it (solver:coarse) belong to nothing, in any driver.
+set solver:twoLevel         warns    warns    warns    honours  honours     honours    honours
+set solver:coarse           refuses  refuses  refuses  refuses  refuses     refuses    refuses
 # No driver reads the next two (`-openmp`, and any option after `direct`): there is no driver that a
 # warning could name, so they are refused everywhere.
 set solver:openmp           refuses  refuses  refuses  refuses  refuses     refuses    refuses
@@ -113,6 +116,8 @@ says twoPhase               twoPhase|[Tt]wo-phase
 says solver                 solver|matrixFree
 says solver:newmark         newmark
 says solver:openmp          openmp
+says solver:twoLevel        twoLevel
+says solver:coarse          coarse(?:After|Increments)
 
 # ---- sub-commands that are not settings ---------------------------------------------------------
 other particles             builds the model from a file (tests/test_ladruno_mpm_contracts_io.py)

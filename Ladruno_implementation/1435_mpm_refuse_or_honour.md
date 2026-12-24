@@ -257,13 +257,16 @@ file. No mutant kills them any more. The extra-token cases of the arguments file
 ## Settings that came with the merge (2026-12-24)
 
 Three packages add settings that this brief did not know: the FE-MPM seam (#1325), `mpm opening` (WP-320, #1456) and `mpm tangent`
-(WP-318, #1454). Rule P decides them. A fourth, WP-319 (#1455), ends R9.
+(WP-318, #1454). Rule P decides them. A fourth, WP-319 (#1455), ends R9. A fifth, WP-1483 (#1484), adds a
+preconditioner of the matrix-free solver.
 
 | Setting | explicit, contact, route S | assembled implicit, quasiStatic | matrix-free, both | Why |
 |---|---|---|---|---|
 | `seam` | refuses | honours | refuses | A tie is a boundary condition. The words are those of #1325; the table adds the run and the drivers that honour it. |
 | `tangent reduced` | warns | honours | honours | It chooses Newton's matrix. The converged answer does not depend on it. |
 | `opening closed` | honours | honours | honours | HS and SANISAND particles refuse it, in every driver. |
+| `solver matrixFree -precond twoLevel` | warns | honours, by the matrix-free solver | honours | It changes how the linear systems are solved, not the answer. |
+| `-coarseAfter`, `-coarseIncrements` without it | refuses | refuses | refuses | They belong to a preconditioner that was not asked for, in no driver. |
 
 - **`tangent reduced` also warns where no matrix is left to choose:** under `kinematics small` in every driver, and matrix-free
   with `-jvp fd`. The brief of WP-318 stores the setting there and says nothing. A pack below version 10 restores a hypo run of
