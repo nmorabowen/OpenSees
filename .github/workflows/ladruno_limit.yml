@@ -4,7 +4,8 @@
 # child process that reads the exported file and writes a solution file (tests/limit_open_solver.py), and certifies the
 # answers with the independent checker (tests/limit_certificate.py). It runs level L2 (the same files through Clarabel
 # and QOCO) and the reduced level L3: exact reductions, the gravity cases and their mutants, and the property gates. It
-# also runs the reference's own Clarabel tests, which no other job runs. Pure Python: no OpenSees build, no MKL, no licence.
+# also runs the reference's own Clarabel tests and the tests of the study driver, which no other job runs. Pure Python:
+# no OpenSees build, no MKL, no licence.
 #
 # The second path still needs Clarabel for part of its data. Where the checker has to repair a field, the interior field
 # and the declared apex face come from the reference's own Clarabel solves in the parent process, on both paths. The
@@ -31,6 +32,7 @@ on:
       - "tests/test_limit_contract.py"
       - "tests/test_limit_reference.py"
       - "tests/data/limit/**"
+      - "Ladruno_files/testbed/limit_analysis/*.py"
   # Drafts too: it costs a few minutes on one runner, and only for a PR that touches the files above.
   pull_request:
     branches: [ladruno]
@@ -43,6 +45,7 @@ on:
       - "tests/test_limit_contract.py"
       - "tests/test_limit_reference.py"
       - "tests/data/limit/**"
+      - "Ladruno_files/testbed/limit_analysis/*.py"
   workflow_dispatch:
 
 concurrency:
@@ -80,3 +83,8 @@ jobs:
           tests/limit_lane_gravity.py
           tests/limit_lane_property_gates.py
           tests/limit_lane_reference.py
+      # The driver of the solver study: rows, ladders, rechecks and tables. Its PARDISO tests need no MKL.
+      - name: the study driver's own tests
+        run: >-
+          python -m pytest -q -p no:cacheprovider --durations=10
+          Ladruno_files/testbed/limit_analysis/test_solver_study.py

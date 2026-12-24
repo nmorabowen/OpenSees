@@ -29,7 +29,13 @@ from test_limit_reference import MINI_PAD  # noqa: E402
 
 @pytest.fixture
 def mini_pad_case(monkeypatch):
-    case = contract.parse_case_text(MINI_PAD)["mini_pad"]
+    """The reference's ``mini_pad`` between rollers. Its fixed walls almost lock 54 elements: the value is 5e4 times the
+    cohesion, a repair of 4e-8 moves it by 3e-4, and checker 0.3.1 refuses such a change (interface 17.7, value rule)."""
+    text = MINI_PAD
+    for wall in ("xmin", "xmax", "ymin", "ymax"):
+        text = text.replace(f"{wall} fixed", f"{wall} symmetry")
+    assert text.count("symmetry") == 4
+    case = contract.parse_case_text(text)["mini_pad"]
     real = lr.case_problem
     monkeypatch.setattr(lr, "case_problem",
                         lambda name, mesh=0: contract.build_case_problem(case, mesh) if name == "mini_pad"

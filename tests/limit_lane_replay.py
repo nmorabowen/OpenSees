@@ -298,7 +298,8 @@ def test_a_skipped_test_fails_the_run(tmp_path, marks):
 INSTALL = ["pip", "install", "-r", "ci/limit_open_solver_requirements.txt"]
 RUN = ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--durations=10"]
 THREADS = {"OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "RAYON_NUM_THREADS"}
-NEEDED = [WORKFLOW, limit_lane.PINS, *LANE_FILES, *(Path(module.__file__) for module in (limit_lane, child, reference, checker, contract)),
+DRIVER_TESTS = "Ladruno_files/testbed/limit_analysis/test_solver_study.py"
+NEEDED = [WORKFLOW, limit_lane.PINS, HERE.parent / DRIVER_TESTS, *LANE_FILES, *(Path(module.__file__) for module in (limit_lane, child, reference, checker, contract)),
           *(HERE / name for name in ("limit_lane_guard.py", "test_limit_reference.py", "conftest.py", "pytest.ini", "limit_cases.txt",
                                      "data/limit/problem_hashes.json"))]
 
@@ -323,10 +324,10 @@ def workflow_faults(text):
     for step in job["steps"]:
         only("a step", step, {"uses", "with"} if "uses" in step else {"name", "run"})
         commands += [shlex.split(step["run"])] if "run" in step else []
-    if len(commands) != 2 or commands[0] != INSTALL or commands[1][:len(RUN)] != RUN:
+    if len(commands) != 3 or commands[0] != INSTALL or commands[1][:len(RUN)] != RUN or commands[2] != [*RUN, DRIVER_TESTS]:
         faults.append(f"the commands are {commands}")
-    if sorted(commands[-1][len(RUN):]) != [f"tests/{path.name}" for path in LANE_FILES]:
-        faults.append(f"the last command does not run exactly the lane's files: {commands[-1][len(RUN):]}")
+    elif sorted(commands[1][len(RUN):]) != [f"tests/{path.name}" for path in LANE_FILES]:
+        faults.append(f"the second command does not run exactly the lane's files: {commands[1][len(RUN):]}")
     filters = [document[True][event]["paths"] for event in ("push", "pull_request")]
     if filters[0] != filters[1]:
         faults.append("the two path filters differ")
@@ -354,6 +355,7 @@ PYTEST_STEP = "      - name: L2 replay"
     (GRAVITY, f"{GRAVITY} --deselect {GRAVITY}::test_rigid_motion_work_passes_at_l0"),
     (GRAVITY, f"{GRAVITY}::test_rigid_motion_work_passes_at_l0"),
     ("          tests/limit_lane_reference.py", "          tests/limit_lane_reference.py || true"),
+    (f"          {DRIVER_TESTS}\n", f"          {DRIVER_TESTS} -k nothing\n"),
     (PYTEST_STEP, f"      - continue-on-error: true\n{PYTEST_STEP.replace('-', ' ')}"),
     ("    timeout-minutes: 15\n", "    timeout-minutes: 15\n    continue-on-error: true\n"),
     (PYTEST_STEP, f"      - if: github.event_name == 'push'\n{PYTEST_STEP.replace('-', ' ')}"),

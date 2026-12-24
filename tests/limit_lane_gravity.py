@@ -4,13 +4,9 @@ Level-ground von Mises footings do not feel gravity (ADR 16.1), so four cases of
 Three have a load factor. Each is solved on both its meshes with the Lower, the continuous control Upper and the jump
 Upper, certified by the checker, and judged by the contract's own ``evaluate_case``.
 
-**``gravity_work_rigid_motion`` is an operator check, and ``evaluate_case`` cannot judge it.** The case has no boundary
-and no load, so there is no problem to solve and no entry in ``problem_hashes.json`` (the evaluator raises ``KeyError``),
-and the evaluator passes over ``gravity_work_eq`` by design ("an L0 operator check, tested directly"). With an empty hash
-table it returns a verdict without items, which counts as blocking, so ``evaluate_program`` could never close P0 with it.
-:func:`operator_verdict` therefore fills that verdict's items from the work operators themselves, the reference's and the
-checker's, at the tolerance the case states. ``test_the_evaluator_cannot_judge_the_operator_case`` records the gap: it
-fails, and this file must change, when the contract learns to judge the case.
+**``gravity_work_rigid_motion`` is an operator check.** The case has no boundary and no load, so there is no problem to
+solve and no certificate. Since amendment 6 ``evaluate_case`` judges it from the work itself, given as ``operator_work``.
+:func:`operator_verdict` gives it the work of both operators, the reference's and the checker's.
 
 **Zero-gravity mutants**, each of which has to fail. The problem document always keeps its self-weight.
 
@@ -66,8 +62,10 @@ def rigid_motion_work(case, mesh):
         axis = int(np.argmin(np.ptp(face, axis=0)))
         owner.append(2 * axis + int(face[0, axis] > 0.5 * (case["box"][axis] + case["box"][axis + 3])))
     zero = np.zeros((len(exterior), 3, 3))
-    problem = {**contract.case_problem_cached(CASES["vm_uniaxial_tension"], 0)[0], "footings": [], "queries": [],
-               "regions": [dict(region) for region in case["regions"]],
+    # A problem document needs one query, and a ray needs a reference load: a unit ``b1``, which the dead work never reads.
+    ray = {"id": "q", "form": "ray", "F0": [], "F1": [], "restrained": []}
+    problem = {**contract.case_problem_cached(CASES["vm_uniaxial_tension"], 0)[0], "footings": [], "queries": [ray],
+               "regions": [{**region, "b1": [1.0, 0.0, 0.0]} for region in case["regions"]],
                "boundary_sets": [{"name": f"side{i}", "kind": "free"} for i in range(6)]}
     arrays = {"nodes": nodes, "tets": tets, "element_region": np.zeros(len(tets), dtype="<i8"),
               "facets": np.array(exterior, dtype="<i8"), "facet_set": np.array(owner, dtype="<i8"), "t0": zero, "t1": zero}
@@ -79,26 +77,20 @@ def rigid_motion_work(case, mesh):
 
 
 def operator_verdict(case):
-    """The contract's verdict of an ``operator_work`` case, its items filled from the two work operators."""
-    verdict = contract.evaluate_case(case, hashes={case["name"]: {}})
-    for kind, tolerance in case["assert"]:
-        assert kind == "gravity_work_eq"
-        for mesh in range(len(case["mesh"])):
-            for operator, work in rigid_motion_work(case, mesh).items():
-                good = abs(work - case["target"]) <= float(tolerance) * abs(case["target"])
-                verdict["items"].append({"kind": kind, "mesh": mesh, "formulation": operator, "cause": "" if good else "violated",
-                                         "status": "pass" if good else "fail", "detail": f"work {work!r} target {case['target']!r}"})
-    verdict["passed"] = bool(verdict["items"]) and not failures(verdict)
-    verdict["p0_blocking"] = not verdict["passed"]
-    return verdict
+    """The contract's verdict of an ``operator_work`` case on the work of the two operators."""
+    work = {}
+    for mesh in range(len(case["mesh"])):
+        for operator, value in rigid_motion_work(case, mesh).items():
+            work.setdefault(operator, {})[mesh] = value
+    return contract.evaluate_case(case, operator_work=work)
 
 
-def test_the_evaluator_cannot_judge_the_operator_case():
+def test_the_operator_case_needs_the_work_of_an_operator_on_every_mesh():
     case = CASES[OPERATOR]
-    with pytest.raises(KeyError):
-        contract.evaluate_case(case)
-    verdict = contract.evaluate_case(case, hashes={OPERATOR: {}})
-    assert verdict["items"] == [] and not verdict["passed"] and verdict["p0_blocking"]
+    verdict = contract.evaluate_case(case)
+    assert set(failures(verdict).values()) == {"missing"} and not verdict["passed"] and verdict["p0_blocking"]
+    verdict = contract.evaluate_case(case, operator_work={"one mesh only": {0: case["target"]}})
+    assert list(failures(verdict).values()) == ["missing"] and not verdict["passed"]
 
 
 # ---------------------------------------------------------------------------------------------
