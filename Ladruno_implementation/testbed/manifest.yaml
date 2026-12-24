@@ -2419,6 +2419,7 @@ features:
     tests:
       - tests/test_ladruno_mpm_seam.py
       - tests/test_ladruno_mpm_seam_tangent.py       # with WP-318: pack 10 and 8, the cut-off on weights, -k auto, refusals, reset
+      - tests/test_ladruno_mpm_integration.py        # with WP-320 and WP-1435: one pack with all three, packs 7 to 10, the load checks by weight, refusals
     tcl: WAIVED(the seam is the shared `mpm seam` table row; the classic-Tcl double-query path for `mpm debug seam | seamCheck` is exercised by the 232n gate decks, not yet in Round 2)
     zone_b: []
     core_files:
