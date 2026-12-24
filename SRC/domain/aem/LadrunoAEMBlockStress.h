@@ -24,13 +24,18 @@
 // ==========================================================================
 // LADRUNO-HEADER-END
 
-// Ladruno (ADR-310 P4b): Domain-owned post-commit block-stress pass for
-// Mode-A AEM faces with `-principal`.
+// Ladruno (ADR-310 P4b): Domain-owned block-stress pass for Mode-A AEM faces
+// with `-principal`.
 //
-// Runs once per Domain::commit() after the element commitState() loop and
-// refusal check, before contact, recorders, and commitTag++. When a model has
-// no `-principal` faces and topology has not changed, onDomainCommit() is a
-// four-comparison inline no-op.
+// Split into two hooks in Domain::commit():
+//   - preCommit(): runs at the top of Domain::commit() before the node and
+//     element commit loops, rebuilding topology/held-DOF lists and checking
+//     block volumes when the model changed so a refused volume leaves the step
+//     uncommitted (3-comparison inline no-op while the model does not change).
+//   - postCommit(): runs once after the element commit loop and refusal check,
+//     before contact, recorders, and commitTag++, forming block stresses and
+//     writing sigma2 to every valid `-principal` face (1-comparison inline
+//     no-op when no `-principal` face exists).
 
 #ifndef LadrunoAEMBlockStress_h
 #define LadrunoAEMBlockStress_h
@@ -95,6 +100,10 @@ class LadrunoAEMBlockStress
     bool hasVol = false;
     double volume = 0.0;
     int firstEleTag = 0;
+    double minVol = 0.0;
+    double maxVol = 0.0;
+    int minEleTag = 0;
+    int maxEleTag = 0;
     uint8_t staticHeldMask = 0;  // bit d = global translation d held by SP/MP/EQ
   };
 

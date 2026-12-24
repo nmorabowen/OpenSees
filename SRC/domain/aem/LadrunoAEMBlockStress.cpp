@@ -47,7 +47,29 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <string>
 #include <unordered_map>
+
+namespace {
+
+// Relative tolerance for the geometric "looks closed" sums:
+//   |sum(A * n)| <= kClosedGeomTol * sum(A)
+//   max_{a,b} |sum(A * n_a * r_b) - V * delta_{ab}| <= kClosedGeomTol * V
+constexpr double kClosedGeomTol = 1.0e-6;
+
+// Relative tolerance for typed block volumes (agreement between faces, closed
+// below/above, open below), loose enough that six significant digits pass.
+constexpr double kTypedVolTol = 1.0e-5;
+
+std::string fmtVol(double v)
+{
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "%.10g", v);
+  return std::string(buf);
+}
+
+}  // namespace
 
 namespace {
 
@@ -168,25 +190,42 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
     return idx;
   };
 
-  auto assignVolume = [](BlockEntry& blk, double vol, int eleTag) -> int {
+  auto recordVolume = [](BlockEntry& blk, double vol, int eleTag) {
     if (!blk.hasVol) {
       blk.hasVol = true;
       blk.volume = vol;
       blk.firstEleTag = eleTag;
-      return 0;
+      blk.minVol = vol;
+      blk.maxVol = vol;
+      blk.minEleTag = eleTag;
+      blk.maxEleTag = eleTag;
+      return;
     }
-    const double ref = std::max(blk.volume, vol);
-    if (std::fabs(vol - blk.volume) > 1.0e-6 * ref) {
-      opserr << "ERROR LadrunoAEM (-principal): block node " << blk.nodeTag
-             << " has conflicting volumes (" << blk.volume
-             << " on element " << blk.firstEleTag << " vs " << vol
-             << " on element " << eleTag << ")\n";
-      return -1;
+    if (vol < blk.minVol) {
+      blk.minVol = vol;
+      blk.minEleTag = eleTag;
+    }
+    if (vol > blk.maxVol) {
+      blk.maxVol = vol;
+      blk.maxEleTag = eleTag;
+    }
+  };
+
+  auto checkVolumeAgreement = [&](const std::vector<BlockEntry>& blocks) -> int {
+    for (const BlockEntry& blk : blocks) {
+      if (!blk.hasVol) continue;
+      if ((blk.maxVol - blk.minVol) > kTypedVolTol * blk.maxVol) {
+        opserr << "ERROR LadrunoAEM (-principal): block node " << blk.nodeTag
+               << " has conflicting volumes (" << fmtVol(blk.minVol).c_str()
+               << " on element " << blk.minEleTag << " vs " << fmtVol(blk.maxVol).c_str()
+               << " on element " << blk.maxEleTag << ")\n";
+        return -1;
+      }
     }
     return 0;
   };
 
-  // Build 2D block and face lists + check volume agreement.
+  // Build 2D block and face lists + check volume agreement (min vs max).
   if (anyPrincipal2D) {
     faces2D_.reserve(raw2D.size());
     for (LadrunoAEMInterface2D* e2 : raw2D) {
@@ -202,24 +241,23 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
       fe.principal = e2->principal();
       faces2D_.push_back(fe);
       if (fe.principal) {
-        if (assignVolume(blocks2D_[static_cast<size_t>(bi)], e2->volI(), e2->getTag()) < 0) {
-          dirty_ = true;
-          return -1;
-        }
-        if (assignVolume(blocks2D_[static_cast<size_t>(bj)], e2->volJ(), e2->getTag()) < 0) {
-          dirty_ = true;
-          return -1;
-        }
+        recordVolume(blocks2D_[static_cast<size_t>(bi)], e2->volI(), e2->getTag());
+        recordVolume(blocks2D_[static_cast<size_t>(bj)], e2->volJ(), e2->getTag());
       }
+    }
+    if (checkVolumeAgreement(blocks2D_) < 0) {
+      dirty_ = true;
+      return -1;
     }
 
     // Geometric volume check (2D: V_geom = sum(A * h / 2)), checked once per
     // block at the first commit that sees it, before nodes/elements commit.
-    // "looks closed" = |sum(A*n)| <= 1e-6*sum(A) and sum(A*n (x) r) = V_geom*I
-    // (relative tolerance 1e-6, V_geom > 0).
-    //   - looks closed & typed < V_geom*(1 - 1e-6): refuse (naming node, element, both numbers)
-    //   - looks closed & typed > V_geom*(1 + 1e-6): one-time NOTE per model
-    //   - not closed   & typed < V_geom*(1 - 1e-6): one-time NOTE per model
+    // "looks closed" = |sum(A*n)| <= kClosedGeomTol*sum(A) and
+    // sum(A*n (x) r) = V_geom*I (kClosedGeomTol = 1e-6, V_geom > 0).
+    // Typed volume comparisons use kTypedVolTol = 1e-5:
+    //   - looks closed & typed < V_geom*(1 - kTypedVolTol): refuse
+    //   - looks closed & typed > V_geom*(1 + kTypedVolTol): one-time NOTE per model
+    //   - not closed   & typed < V_geom*(1 - kTypedVolTol): one-time NOTE per model
     const size_t nb = blocks2D_.size();
     std::vector<double> sumA(nb, 0.0);
     std::vector<double> sumAnx(nb, 0.0);
@@ -278,26 +316,26 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
       const double vTyped = blocks2D_[b].volume;
       const double vGeom = sumV[b];
       const double nRes = std::hypot(sumAnx[b], sumAny[b]);
-      bool looksClosed = (vGeom > 0.0) && (nRes <= 1.0e-6 * sumA[b]);
+      bool looksClosed = (vGeom > 0.0) && (nRes <= kClosedGeomTol * sumA[b]);
       if (looksClosed) {
         const double* M = &sumNR[b * 4];
         const double mErr = std::max(
             std::max(std::fabs(M[0] - vGeom), std::fabs(M[3] - vGeom)),
             std::max(std::fabs(M[1]), std::fabs(M[2])));
-        if (mErr > 1.0e-6 * vGeom) {
+        if (mErr > kClosedGeomTol * vGeom) {
           looksClosed = false;
         }
       }
       if (looksClosed) {
-        if (vTyped < vGeom * (1.0 - 1.0e-6)) {
+        if (vTyped < vGeom * (1.0 - kTypedVolTol)) {
           opserr << "ERROR LadrunoAEM (-principal): closed 2D block node "
                  << blocks2D_[b].nodeTag << " (element " << blocks2D_[b].firstEleTag
-                 << ") has typed volume " << vTyped
-                 << " below face-enclosed volume " << vGeom
+                 << ") has typed volume " << fmtVol(vTyped).c_str()
+                 << " below face-enclosed volume " << fmtVol(vGeom).c_str()
                  << " (in 2D the volume is area x thickness)\n";
           dirty_ = true;
           return -1;
-        } else if (vTyped > vGeom * (1.0 + 1.0e-6)) {
+        } else if (vTyped > vGeom * (1.0 + kTypedVolTol)) {
           if (nClosedLarge == 0) {
             firstLargeNode = blocks2D_[b].nodeTag;
             firstLargeEle = blocks2D_[b].firstEleTag;
@@ -306,7 +344,7 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
           }
           ++nClosedLarge;
         }
-      } else if (vGeom > 0.0 && vTyped < vGeom * (1.0 - 1.0e-6)) {
+      } else if (vGeom > 0.0 && vTyped < vGeom * (1.0 - kTypedVolTol)) {
         if (nOpenSmall == 0) {
           firstOpenNode = blocks2D_[b].nodeTag;
           firstOpenEle = blocks2D_[b].firstEleTag;
@@ -320,7 +358,7 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
       opserr << "NOTE LadrunoAEM (-principal): " << nClosedLarge
              << " closed 2D block(s) have typed volume above face-enclosed volume (first: node "
              << firstLargeNode << ", element " << firstLargeEle
-             << ", typed=" << firstLargeTyped << ", enclosed=" << firstLargeGeom
+             << ", typed=" << fmtVol(firstLargeTyped).c_str() << ", enclosed=" << fmtVol(firstLargeGeom).c_str()
              << "; in 2D the volume is area x thickness)\n";
       notedClosedLargeVol_ = true;
     }
@@ -328,12 +366,12 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
       opserr << "NOTE LadrunoAEM (-principal): " << nOpenSmall
              << " open 2D block(s) have typed volume below face-enclosed sum (first: node "
              << firstOpenNode << ", element " << firstOpenEle
-             << ", typed=" << firstOpenTyped << ", sum=" << firstOpenGeom << ")\n";
+             << ", typed=" << fmtVol(firstOpenTyped).c_str() << ", sum=" << fmtVol(firstOpenGeom).c_str() << ")\n";
       notedOpenVol_ = true;
     }
   }
 
-  // Build 3D block and face lists + check volume agreement.
+  // Build 3D block and face lists + check volume agreement (min vs max).
   if (anyPrincipal3D) {
     faces3D_.reserve(raw3D.size());
     for (LadrunoAEMInterface3D* e3 : raw3D) {
@@ -349,24 +387,23 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
       fe.principal = e3->principal();
       faces3D_.push_back(fe);
       if (fe.principal) {
-        if (assignVolume(blocks3D_[static_cast<size_t>(bi)], e3->volI(), e3->getTag()) < 0) {
-          dirty_ = true;
-          return -1;
-        }
-        if (assignVolume(blocks3D_[static_cast<size_t>(bj)], e3->volJ(), e3->getTag()) < 0) {
-          dirty_ = true;
-          return -1;
-        }
+        recordVolume(blocks3D_[static_cast<size_t>(bi)], e3->volI(), e3->getTag());
+        recordVolume(blocks3D_[static_cast<size_t>(bj)], e3->volJ(), e3->getTag());
       }
+    }
+    if (checkVolumeAgreement(blocks3D_) < 0) {
+      dirty_ = true;
+      return -1;
     }
 
     // Geometric volume check (3D: V_geom = sum(A * h / 3)), checked once per
     // block at the first commit that sees it, before nodes/elements commit.
-    // "looks closed" = |sum(A*n)| <= 1e-6*sum(A) and sum(A*n (x) r) = V_geom*I
-    // (relative tolerance 1e-6, V_geom > 0).
-    //   - looks closed & typed < V_geom*(1 - 1e-6): refuse (naming node, element, both numbers)
-    //   - looks closed & typed > V_geom*(1 + 1e-6): one-time NOTE per model
-    //   - not closed   & typed < V_geom*(1 - 1e-6): one-time NOTE per model
+    // "looks closed" = |sum(A*n)| <= kClosedGeomTol*sum(A) and
+    // sum(A*n (x) r) = V_geom*I (kClosedGeomTol = 1e-6, V_geom > 0).
+    // Typed volume comparisons use kTypedVolTol = 1e-5:
+    //   - looks closed & typed < V_geom*(1 - kTypedVolTol): refuse
+    //   - looks closed & typed > V_geom*(1 + kTypedVolTol): one-time NOTE per model
+    //   - not closed   & typed < V_geom*(1 - kTypedVolTol): one-time NOTE per model
     const size_t nb = blocks3D_.size();
     std::vector<double> sumA(nb, 0.0);
     std::vector<double> sumAnx(nb, 0.0);
@@ -431,7 +468,7 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
       const double vGeom = sumV[b];
       const double nRes = std::sqrt(
           sumAnx[b] * sumAnx[b] + sumAny[b] * sumAny[b] + sumAnz[b] * sumAnz[b]);
-      bool looksClosed = (vGeom > 0.0) && (nRes <= 1.0e-6 * sumA[b]);
+      bool looksClosed = (vGeom > 0.0) && (nRes <= kClosedGeomTol * sumA[b]);
       if (looksClosed) {
         const double* M = &sumNR[b * 9];
         double mErr = 0.0;
@@ -442,19 +479,19 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
             if (diff > mErr) mErr = diff;
           }
         }
-        if (mErr > 1.0e-6 * vGeom) {
+        if (mErr > kClosedGeomTol * vGeom) {
           looksClosed = false;
         }
       }
       if (looksClosed) {
-        if (vTyped < vGeom * (1.0 - 1.0e-6)) {
+        if (vTyped < vGeom * (1.0 - kTypedVolTol)) {
           opserr << "ERROR LadrunoAEM (-principal): closed 3D block node "
                  << blocks3D_[b].nodeTag << " (element " << blocks3D_[b].firstEleTag
-                 << ") has typed volume " << vTyped
-                 << " below face-enclosed volume " << vGeom << "\n";
+                 << ") has typed volume " << fmtVol(vTyped).c_str()
+                 << " below face-enclosed volume " << fmtVol(vGeom).c_str() << "\n";
           dirty_ = true;
           return -1;
-        } else if (vTyped > vGeom * (1.0 + 1.0e-6)) {
+        } else if (vTyped > vGeom * (1.0 + kTypedVolTol)) {
           if (nClosedLarge == 0) {
             firstLargeNode = blocks3D_[b].nodeTag;
             firstLargeEle = blocks3D_[b].firstEleTag;
@@ -463,7 +500,7 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
           }
           ++nClosedLarge;
         }
-      } else if (vGeom > 0.0 && vTyped < vGeom * (1.0 - 1.0e-6)) {
+      } else if (vGeom > 0.0 && vTyped < vGeom * (1.0 - kTypedVolTol)) {
         if (nOpenSmall == 0) {
           firstOpenNode = blocks3D_[b].nodeTag;
           firstOpenEle = blocks3D_[b].firstEleTag;
@@ -477,14 +514,14 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
       opserr << "NOTE LadrunoAEM (-principal): " << nClosedLarge
              << " closed 3D block(s) have typed volume above face-enclosed volume (first: node "
              << firstLargeNode << ", element " << firstLargeEle
-             << ", typed=" << firstLargeTyped << ", enclosed=" << firstLargeGeom << ")\n";
+             << ", typed=" << fmtVol(firstLargeTyped).c_str() << ", enclosed=" << fmtVol(firstLargeGeom).c_str() << ")\n";
       notedClosedLargeVol_ = true;
     }
     if (nOpenSmall > 0 && !notedOpenVol_) {
       opserr << "NOTE LadrunoAEM (-principal): " << nOpenSmall
              << " open 3D block(s) have typed volume below face-enclosed sum (first: node "
              << firstOpenNode << ", element " << firstOpenEle
-             << ", typed=" << firstOpenTyped << ", sum=" << firstOpenGeom << ")\n";
+             << ", typed=" << fmtVol(firstOpenTyped).c_str() << ", sum=" << fmtVol(firstOpenGeom).c_str() << ")\n";
       notedOpenVol_ = true;
     }
   }

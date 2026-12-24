@@ -3436,3 +3436,86 @@ def test_p4b_3d_restart_new_process(tmp_path):
             assert s2_r == pytest.approx(s2_f, rel=1e-12, abs=1e-6)
     finally:
         ops.wipe()
+
+
+def test_p4b_3d_six_digit_volume_and_min_max_agreement():
+    """P4b Addendum 3 (points 1, 2, 3, 5): a 3D closed block volume typed with 6
+    significant digits (1/3 * 0.2 * 0.2 -> 0.0133333) passes silently, and 3D
+    volume agreement compares min vs max across present faces so whatever passes
+    commit 1 still passes after any one face is removed."""
+    ops_dir = os.path.dirname(ops.__file__)
+
+    def _run_sub(code_body):
+        script = (
+            f"import sys; sys.path.insert(0, r'{ops_dir}'); import opensees as ops\n"
+            + code_body
+        )
+        return subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+
+    # 1. 6-digit typed volume on closed 3D block (1/3 x 0.2 x 0.2 = 0.0133333333...) passes silently
+    r_six = _run_sub(
+        "ops.model('basic','-ndm',3,'-ndf',6)\n"
+        "Lx, Ly, Lz = 1.0/3.0, 0.2, 0.2\n"
+        "v6 = 0.0133333\n"
+        "mat = ['-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,6e6,0.7,0,0.5,0.002,'-gf',2.5e6,150,'-gfII',450]\n"
+        "ops.node(1,0,0,0)\n"
+        "faces = [\n"
+        "  (10, 2, ( Lx,0,0), ( Lx/2,0,0), ( 1,0,0), (0,1,0), Ly, Lz),\n"
+        "  (11, 3, (-Lx,0,0), (-Lx/2,0,0), (-1,0,0), (0,1,0), Ly, Lz),\n"
+        "  (12, 4, (0, Ly,0), (0, Ly/2,0), (0, 1,0), (1,0,0), Lx, Lz),\n"
+        "  (13, 5, (0,-Ly,0), (0,-Ly/2,0), (0,-1,0), (1,0,0), Lx, Lz),\n"
+        "  (14, 6, (0,0, Lz), (0,0, Lz/2), (0,0, 1), (1,0,0), Lx, Ly),\n"
+        "  (15, 7, (0,0,-Lz), (0,0,-Lz/2), (0,0,-1), (1,0,0), Lx, Ly),\n"
+        "]\n"
+        "for et, nt, nc, fc, n0, t1, w1, w2 in faces:\n"
+        "  ops.node(nt, *nc); ops.fix(nt,1,1,1,1,1,1)\n"
+        "  ops.element('LadrunoAEMInterface3D', et, 1, nt, *fc, *n0, *t1, w1, w2, 2, 2, *mat, '-principal', v6, v6)\n"
+        "ops.system('FullGeneral'); ops.numberer('Plain'); ops.constraints('Plain')\n"
+        "ops.test('NormDispIncr',1e-12,10); ops.algorithm('Newton'); ops.integrator('LoadControl',1.0); ops.analysis('Static')\n"
+        "assert ops.analyze(1) == 0\n"
+    )
+    comb_six = r_six.stdout + r_six.stderr
+    assert r_six.returncode == 0, comb_six
+    assert "volume" not in comb_six.lower(), f"3D 6-digit volume should pass silently, got:\n{comb_six}"
+
+    # 2. Min-vs-max agreement in 3D:
+    #    (a) V, V*(1+0.8e-5), V*(1-0.8e-5) refused on commit 1 naming min (13) and max (12)
+    r_mm = _run_sub(
+        "ops.model('basic','-ndm',3,'-ndf',6)\n"
+        "L = 0.1; V = L**3\n"
+        "mat = ['-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,6e6,0.7,0,0.5,0.002,'-gf',2.5e6,150,'-gfII',450]\n"
+        "ops.node(1,0,0,0); ops.node(2,L,0,0); ops.node(3,-L,0,0); ops.node(4,0,L,0)\n"
+        "for k in (2,3,4): ops.fix(k,1,1,1,1,1,1)\n"
+        "ops.element('LadrunoAEMInterface3D',11,1,2, L/2,0,0, 1,0,0,0,1,0,L,L,2,2,*mat,'-principal',V,V)\n"
+        "ops.element('LadrunoAEMInterface3D',12,1,3,-L/2,0,0,-1,0,0,0,1,0,L,L,2,2,*mat,'-principal',V*(1.0+0.8e-5),V)\n"
+        "ops.element('LadrunoAEMInterface3D',13,1,4,0, L/2,0, 0,1,0,1,0,0,L,L,2,2,*mat,'-principal',V*(1.0-0.8e-5),V)\n"
+        "ops.system('FullGeneral'); ops.numberer('Plain'); ops.constraints('Plain')\n"
+        "ops.test('NormDispIncr',1e-12,10); ops.algorithm('Newton'); ops.integrator('LoadControl',1.0); ops.analysis('Static')\n"
+        "print('RC', ops.analyze(1))\n"
+    )
+    comb_mm = r_mm.stdout + r_mm.stderr
+    assert "RC -" in comb_mm, comb_mm
+    assert "element 13" in comb_mm and "element 12" in comb_mm, comb_mm
+
+    #    (b) V, V*(1+0.4e-5), V*(1-0.4e-5) passes commit 1 and passes after removing ANY one face
+    L = 0.1
+    V = L ** 3
+    mat = ["-E", 30.0e9, "-G", 12.0e9, "-concrete", 2.5e6, 90.0e6, 0.003, 0.02, 6.0e6, 0.7, 0.0, 0.5, 0.002,
+           "-gf", 2.5e6, 150.0, "-gfII", 450.0]
+    try:
+        for drop_tag in (11, 12, 13):
+            ops.wipe(); ops.model("basic", "-ndm", 3, "-ndf", 6)
+            ops.node(1, 0.0, 0.0, 0.0); ops.node(2, L, 0.0, 0.0); ops.node(3, -L, 0.0, 0.0); ops.node(4, 0.0, L, 0.0)
+            for k in (2, 3, 4):
+                ops.fix(k, 1, 1, 1, 1, 1, 1)
+            ops.element("LadrunoAEMInterface3D", 11, 1, 2,  L / 2, 0.0, 0.0,  1, 0, 0, 0, 1, 0, L, L, 2, 2, *mat, "-principal", V, V)
+            ops.element("LadrunoAEMInterface3D", 12, 1, 3, -L / 2, 0.0, 0.0, -1, 0, 0, 0, 1, 0, L, L, 2, 2, *mat, "-principal", V * (1.0 + 0.4e-5), V)
+            ops.element("LadrunoAEMInterface3D", 13, 1, 4,  0.0, L / 2, 0.0,  0, 1, 0, 1, 0, 0, L, L, 2, 2, *mat, "-principal", V * (1.0 - 0.4e-5), V)
+            ops.system("FullGeneral"); ops.numberer("Plain"); ops.constraints("Plain")
+            ops.test("NormDispIncr", 1.0e-12, 10); ops.algorithm("Newton")
+            ops.integrator("LoadControl", 1.0); ops.analysis("Static")
+            assert ops.analyze(1) == 0
+            ops.remove("element", drop_tag)
+            assert ops.analyze(1) == 0, f"3D: removing face {drop_tag} failed a previously accepted block!"
+    finally:
+        ops.wipe()

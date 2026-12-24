@@ -4918,8 +4918,13 @@ def test_p4b_2d_refusals_volumes_notes_responses_and_mpi(tmp_path):
         assert r.returncode != 0, f"Expected refusal for: {sn}\n{comb}"
         assert "-principal" in comb, f"Missing '-principal' in refusal: {comb}"
 
-    # Verify tau0 == mu * ft IS accepted, and L=0.37m without -principal IS accepted!
+    # Verify tau0 == mu * ft IS accepted, and L=0.77m (refused above with -principal) IS accepted without -principal
     try:
+        ops.wipe(); ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0); ops.node(2, 0.77, 0.0)
+        ops.element("LadrunoAEMInterface2D", 10, 1, 2, 0.385, -0.2, 0.385, 0.2, 0.2, 1,
+                    "-E", 30.0e9, "-G", 12.5e9, "-concrete", 2.5e6, 90.0e6, 0.003, 0.02, 2.5e6, 0.3, 0.0, 0.5, 0.002,
+                    "-gf", 100.0, "-gridShear")
         ops.wipe(); ops.model("basic", "-ndm", 2, "-ndf", 3)
         ops.node(1, 0.0, 0.0); ops.node(2, 0.1, 0.0)
         ops.element("LadrunoAEMInterface2D", 1, 1, 2, 0.05, -0.05, 0.05, 0.05, 0.2, 1,
@@ -5067,7 +5072,7 @@ def test_p4b_2d_refusals_volumes_notes_responses_and_mpi(tmp_path):
 def test_p4b_2d_restart_new_process_and_mode_f(tmp_path):
     """P4b (2D): mid-softening save/restore in a NEW process gives identical forces
     and sigma2; Mode F 2D supports -principal, Contract 1 FLAGS bit 4, relax -noDamage,
-    and ground-contact exclusion."""
+    and a ground-contact run with peakContacts > 0."""
     L, t = 0.08, 0.2
     E, G = 30.0e9, 12.0e9
     ft, fc, tau0, mu, res, Gf, GfII = 2.5e6, 90.0e6, 6.0e6, 0.7, 0.0, 120.0, 360.0
@@ -5133,8 +5138,8 @@ def test_p4b_2d_restart_new_process_and_mode_f(tmp_path):
             assert s2_r == pytest.approx(s2_f, rel=1e-12, abs=1e-6)
 
         # Mode F 2D: Contract 1 FLAGS bit 4 (16) loads and runs, relax -noDamage,
-        # AND a real ground-contact case where the block actually contacts the ground
-        # (lastContacts > 0) so the contacted block is excluded from sigma2.
+        # and a real ground-contact run (peakContacts > 0; contact exclusion itself
+        # is verified in test_p4b_2d_mode_f_cancelling_contact_excluded).
         import aem_contracts as ac
 
         c1_p = tmp_path / "modef_2d_p4b.aem.h5"
@@ -5334,6 +5339,17 @@ def test_p4b_2d_decimal_tau0_mu_ft_margin(tmp_path):
                 "-concrete", ft, fc, fc / E, 0.02, tau_bad, mu, 0.0, 0.5, 0.002,
                 "-gf", 150.0, "-principal", V, V,
             )
+        ops.wipe(); ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.aem("init", 1, "-gravity", 0.0, 0.0)
+        ops.aem("block", 0, t, 2400.0, "-verts", 4, -0.5 * L, -0.5 * L, 0.5 * L, -0.5 * L, 0.5 * L, 0.5 * L, -0.5 * L, 0.5 * L)
+        ops.aem("block", 1, t, 2400.0, "-verts", 4, 0.5 * L, -0.5 * L, 1.5 * L, -0.5 * L, 1.5 * L, 0.5 * L, 0.5 * L, 0.5 * L)
+        with pytest.raises(ops.OpenSeesError):
+            ops.aem(
+                "interface", 0, 1, 0.5 * L, -0.5 * L, 0.5 * L, 0.5 * L, 1,
+                "-E", E, "-G", G,
+                "-concrete", ft, fc, fc / E, 0.02, tau_bad, mu, 0.0, 0.5, 0.002,
+                "-gf", 150.0, "-principal",
+            )
     finally:
         ops.wipe()
 
@@ -5519,5 +5535,165 @@ def test_p4b_2d_late_face_conflicting_volume_refused():
         _run_reuse("corrected")
         _run_reuse("new_block")
         _run_recreated_closed_too_small()
+    finally:
+        ops.wipe()
+
+
+def test_p4b_2d_six_digit_volume_and_min_max_agreement():
+    """P4b Addendum 3 (points 1, 2, 3, 5):
+    - a 2D closed volume typed with 6 significant digits (1/3 * 0.2 * 0.2 -> 0.0133333)
+      passes silently (relative tolerance 1e-5 for typed volumes, 1e-6 for geometry);
+    - volume error messages print >= 10 significant digits so distinct numbers never print equal;
+    - agreement compares min vs max typed volume across present faces so whatever passes
+      commit 1 still passes after any one face is removed."""
+    ops_dir = os.path.dirname(ops.__file__)
+
+    def _run_sub(code_body):
+        script = (
+            f"import sys; sys.path.insert(0, r'{ops_dir}'); import opensees as ops\n"
+            + code_body
+        )
+        return subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+
+    # 1. 6-digit typed volume on closed 2D block (1/3 x 0.2 x 0.2 = 0.0133333333...) passes silently
+    r_six = _run_sub(
+        "ops.model('basic','-ndm',2,'-ndf',3)\n"
+        "Lx, Ly, t = 1.0/3.0, 0.2, 0.2\n"
+        "v6 = 0.0133333\n"
+        "mat = ['-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,6e6,0.7,0,0.5,0.002,'-gf',150,'-gfII',450]\n"
+        "ops.node(1,0,0); ops.node(2,Lx,0); ops.node(3,-Lx,0); ops.node(4,0,Ly); ops.node(5,0,-Ly)\n"
+        "for k in (2,3,4,5): ops.fix(k,1,1,1)\n"
+        "ops.element('LadrunoAEMInterface2D',10,1,2, Lx/2,-Ly/2, Lx/2, Ly/2,t,4,*mat,'-principal',v6,v6)\n"
+        "ops.element('LadrunoAEMInterface2D',11,1,3,-Lx/2,-Ly/2,-Lx/2, Ly/2,t,4,*mat,'-principal',v6,v6)\n"
+        "ops.element('LadrunoAEMInterface2D',12,1,4,-Lx/2, Ly/2, Lx/2, Ly/2,t,4,*mat,'-principal',v6,v6)\n"
+        "ops.element('LadrunoAEMInterface2D',13,1,5,-Lx/2,-Ly/2, Lx/2,-Ly/2,t,4,*mat,'-principal',v6,v6)\n"
+        "ops.system('FullGeneral'); ops.numberer('Plain'); ops.constraints('Plain')\n"
+        "ops.test('NormDispIncr',1e-12,10); ops.algorithm('Newton'); ops.integrator('LoadControl',1.0); ops.analysis('Static')\n"
+        "assert ops.analyze(1) == 0\n"
+    )
+    comb_six = r_six.stdout + r_six.stderr
+    assert r_six.returncode == 0, comb_six
+    assert "volume" not in comb_six.lower(), f"6-digit volume should pass silently, got:\n{comb_six}"
+
+    # 2. Refused closed volume prints >= 10 sig figs (distinct typed vs enclosed)
+    r_fmt = _run_sub(
+        "ops.model('basic','-ndm',2,'-ndf',3)\n"
+        "Lx, Ly, t = 1.0/3.0, 0.2, 0.2\n"
+        "v_bad = 0.0133330\n"
+        "mat = ['-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,6e6,0.7,0,0.5,0.002,'-gf',150,'-gfII',450]\n"
+        "ops.node(1,0,0); ops.node(2,Lx,0); ops.node(3,-Lx,0); ops.node(4,0,Ly); ops.node(5,0,-Ly)\n"
+        "for k in (2,3,4,5): ops.fix(k,1,1,1)\n"
+        "ops.element('LadrunoAEMInterface2D',10,1,2, Lx/2,-Ly/2, Lx/2, Ly/2,t,4,*mat,'-principal',v_bad,v_bad)\n"
+        "ops.element('LadrunoAEMInterface2D',11,1,3,-Lx/2,-Ly/2,-Lx/2, Ly/2,t,4,*mat,'-principal',v_bad,v_bad)\n"
+        "ops.element('LadrunoAEMInterface2D',12,1,4,-Lx/2, Ly/2, Lx/2, Ly/2,t,4,*mat,'-principal',v_bad,v_bad)\n"
+        "ops.element('LadrunoAEMInterface2D',13,1,5,-Lx/2,-Ly/2, Lx/2,-Ly/2,t,4,*mat,'-principal',v_bad,v_bad)\n"
+        "ops.system('FullGeneral'); ops.numberer('Plain'); ops.constraints('Plain')\n"
+        "ops.test('NormDispIncr',1e-12,10); ops.algorithm('Newton'); ops.integrator('LoadControl',1.0); ops.analysis('Static')\n"
+        "print('RC', ops.analyze(1))\n"
+    )
+    comb_fmt = r_fmt.stdout + r_fmt.stderr
+    assert "RC -" in comb_fmt, comb_fmt
+    assert "0.01333333333" in comb_fmt and "0.013333 " in comb_fmt, comb_fmt
+
+    # 3. Min-vs-max agreement:
+    #    (a) V, V*(1+0.8e-5), V*(1-0.8e-5) refused at commit 1 naming min (13) and max (12)
+    r_mm = _run_sub(
+        "ops.model('basic','-ndm',2,'-ndf',3)\n"
+        "L, t = 0.1, 0.2; V = L*L*t\n"
+        "mat = ['-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,6e6,0.7,0,0.5,0.002,'-gf',150,'-gfII',450]\n"
+        "ops.node(1,0,0); ops.node(2,L,0); ops.node(3,-L,0); ops.node(4,0,L)\n"
+        "for k in (2,3,4): ops.fix(k,1,1,1)\n"
+        "ops.element('LadrunoAEMInterface2D',11,1,2, L/2,-L/2, L/2,L/2,t,4,*mat,'-principal',V,V)\n"
+        "ops.element('LadrunoAEMInterface2D',12,1,3,-L/2,-L/2,-L/2,L/2,t,4,*mat,'-principal',V*(1.0+0.8e-5),V)\n"
+        "ops.element('LadrunoAEMInterface2D',13,1,4,-L/2, L/2, L/2,L/2,t,4,*mat,'-principal',V*(1.0-0.8e-5),V)\n"
+        "ops.system('FullGeneral'); ops.numberer('Plain'); ops.constraints('Plain')\n"
+        "ops.test('NormDispIncr',1e-12,10); ops.algorithm('Newton'); ops.integrator('LoadControl',1.0); ops.analysis('Static')\n"
+        "print('RC', ops.analyze(1))\n"
+    )
+    comb_mm = r_mm.stdout + r_mm.stderr
+    assert "RC -" in comb_mm, comb_mm
+    assert "element 13" in comb_mm and "element 12" in comb_mm, comb_mm
+
+    #    (b) V, V*(1+0.4e-5), V*(1-0.4e-5) passes commit 1 AND still passes after removing ANY one face
+    L, t = 0.1, 0.2
+    V = L * L * t
+    mat = ["-E", 30.0e9, "-G", 12.0e9, "-concrete", 2.5e6, 90.0e6, 0.003, 0.02, 6.0e6, 0.7, 0.0, 0.5, 0.002,
+           "-gf", 150.0, "-gfII", 450.0]
+    try:
+        for drop_tag in (11, 12, 13):
+            ops.wipe(); ops.model("basic", "-ndm", 2, "-ndf", 3)
+            ops.node(1, 0.0, 0.0); ops.node(2, L, 0.0); ops.node(3, -L, 0.0); ops.node(4, 0.0, L)
+            for k in (2, 3, 4):
+                ops.fix(k, 1, 1, 1)
+            ops.element("LadrunoAEMInterface2D", 11, 1, 2,  L / 2, -L / 2,  L / 2, L / 2, t, 4, *mat, "-principal", V, V)
+            ops.element("LadrunoAEMInterface2D", 12, 1, 3, -L / 2, -L / 2, -L / 2, L / 2, t, 4, *mat, "-principal", V * (1.0 + 0.4e-5), V)
+            ops.element("LadrunoAEMInterface2D", 13, 1, 4, -L / 2,  L / 2,  L / 2, L / 2, t, 4, *mat, "-principal", V * (1.0 - 0.4e-5), V)
+            ops.system("FullGeneral"); ops.numberer("Plain"); ops.constraints("Plain")
+            ops.test("NormDispIncr", 1.0e-12, 10); ops.algorithm("Newton")
+            ops.integrator("LoadControl", 1.0); ops.analysis("Static")
+            assert ops.analyze(1) == 0
+            ops.remove("element", drop_tag)
+            assert ops.analyze(1) == 0, f"Removing face {drop_tag} failed a previously accepted block!"
+    finally:
+        ops.wipe()
+
+
+def test_p4b_2d_mode_f_cancelling_contact_excluded():
+    """P4b point 5 / Addendum 3 point 6: a 2D Mode-F block squeezed symmetrically by
+    two fixed blocks whose contact forces cancel identically to zero MUST still be
+    excluded from sigma2 (matching the 1e-12 m asymmetric perturbation; fails on
+    342b52941 by ~1.46e-4 m)."""
+    h = 0.125
+    thk = 0.1
+    pen = 2.0 ** -14
+    pen_u = 2.0 ** -6
+    E, G = 30.0e9, 12.0e9
+    ft, fc, tau0, mu = 1.5e6, 90.0e6, 15.0e6, 0.7
+    dt = 1.0e-5
+    n_steps = 6
+
+    def _rect(x0, y0, x1, y1):
+        return (x0, y0, x1, y0, x1, y1, x0, y1)
+
+    def _run_pinch(shift):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.aem("init", 1, "-gravity", 0.0, 0.0, "-nf", 0.5, "-sf", 0.0)
+        # 0=A at (-h,0), 1=M at (0,0) (squeezed symmetrically along +/-y by fixed 4=P & 5=Q),
+        # 2=U at (-h,+h), 3=D at (-h,-h). Fixed block 6 pushes U down into A so A develops
+        # compressive S_yy < 0 and shears face A-M while M stays at y=0 on step 2 (where
+        # P and Q cancel identically to 0 when shift=0).
+        ops.aem("block", 0, thk, 2400.0, "-verts", 4, *_rect(-1.5 * h, -0.5 * h, -0.5 * h,  0.5 * h), "-E", 25.0e9, "-G", 10.0e9, "-mu", 0.0)
+        ops.aem("block", 1, thk, 2400.0, "-verts", 4, *_rect(-0.5 * h, -0.5 * h,  0.5 * h,  0.5 * h), "-E", 25.0e9, "-G", 10.0e9, "-mu", 0.0)
+        ops.aem("block", 2, thk, 2400.0, "-verts", 4, *_rect(-1.5 * h,  0.5 * h, -0.5 * h,  1.5 * h), "-E", 25.0e9, "-G", 10.0e9, "-mu", 0.0)
+        ops.aem("block", 3, thk, 2400.0, "-verts", 4, *_rect(-1.5 * h, -1.5 * h, -0.5 * h, -0.5 * h), "-E", 25.0e9, "-G", 10.0e9, "-mu", 0.0)
+        ops.aem("block", 4, thk, 2400.0, "-verts", 4, *_rect(-0.25 * h,  0.5 * h - pen + shift,  0.25 * h,  1.5 * h - pen + shift), "-E", 25.0e9, "-G", 10.0e9, "-mu", 0.0)
+        ops.aem("block", 5, thk, 2400.0, "-verts", 4, *_rect(-0.25 * h, -1.5 * h + pen,          0.25 * h, -0.5 * h + pen),         "-E", 25.0e9, "-G", 10.0e9, "-mu", 0.0)
+        ops.aem("fix", 4, 1, 1, 1)
+        ops.aem("fix", 5, 1, 1, 1)
+        ops.aem("block", 6, thk, 2400.0, "-verts", 4, *_rect(-1.25 * h, 1.5 * h - pen_u, -0.75 * h, 2.5 * h - pen_u), "-E", 25.0e9, "-G", 10.0e9, "-mu", 0.0)
+        ops.aem("fix", 6, 1, 1, 1)
+        ops.aem(
+            "interface", 0, 1, -0.5 * h, -0.5 * h, -0.5 * h, 0.5 * h, 4,
+            "-E", E, "-G", G,
+            "-concrete", ft, fc, 0.003, 0.02, tau0, mu, 0.0, 0.5, 0.002,
+            "-gf", 1000.0, "-gfII", 3000.0, "-principal",
+        )
+        ops.aem("interface", 0, 2, -1.5 * h,  0.5 * h, -0.5 * h,  0.5 * h, 4, "-E", E, "-G", G)
+        ops.aem("interface", 0, 3, -1.5 * h, -0.5 * h, -0.5 * h, -0.5 * h, 4, "-E", E, "-G", G)
+        assert ops.aem("analyze", n_steps, dt) == 0
+        peaks = int(ops.aem("info", "peakContacts"))
+        disp = np.array(ops.aem("blockData", "disp"), dtype=float).reshape(7, 3)
+        return peaks, disp
+
+    try:
+        p0, q0 = _run_pinch(0.0)
+        p1, q1 = _run_pinch(1.0e-12)
+        assert p0 > 0 and p1 > 0, f"Expected real contact in 2D pinch test, got {p0}, {p1}"
+        diff = float(np.max(np.abs(q0[:4] - q1[:4])))
+        assert diff < 1.0e-9, (
+            f"2D mirror-symmetric contact squeeze diverged from 1e-12 m shifted run by {diff:.3e} m "
+            "(cancelling contact resultant failed to exclude block M from sigma2)"
+        )
     finally:
         ops.wipe()
