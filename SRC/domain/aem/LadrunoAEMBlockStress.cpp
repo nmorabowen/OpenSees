@@ -213,10 +213,18 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
     }
 
     // Closed-block geometric volume check (2D: V_geom = sum(A * h / 2)).
+    // A block is closed in 2D only if |sum(A*n)| < 1e-6*sum(A) AND its face
+    // normals span 2D (at least 3 faces and det(sum(A * n n^T)) > 1e-6 * sumA^2);
+    // two opposite parallel faces (a 1D beam/column block) have sum(A*n) = 0
+    // but are open on their free sides.
     const size_t nb = blocks2D_.size();
+    std::vector<int> faceCount(nb, 0);
     std::vector<double> sumA(nb, 0.0);
     std::vector<double> sumAnx(nb, 0.0);
     std::vector<double> sumAny(nb, 0.0);
+    std::vector<double> sumNxx(nb, 0.0);
+    std::vector<double> sumNyy(nb, 0.0);
+    std::vector<double> sumNxy(nb, 0.0);
     std::vector<double> sumV(nb, 0.0);
     for (const Face2DEntry& fe : faces2D_) {
       if (!fe.ele->isActive()) continue;
@@ -227,13 +235,24 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
       if (!fe.ele->faceVolumeGeometry(area, nOutI, hI, hJ)) continue;
       const size_t bi = static_cast<size_t>(fe.blockI);
       const size_t bj = static_cast<size_t>(fe.blockJ);
+      const double nxx = area * nOutI[0] * nOutI[0];
+      const double nyy = area * nOutI[1] * nOutI[1];
+      const double nxy = area * nOutI[0] * nOutI[1];
+      faceCount[bi] += 1;
       sumA[bi] += area;
       sumAnx[bi] += area * nOutI[0];
       sumAny[bi] += area * nOutI[1];
+      sumNxx[bi] += nxx;
+      sumNyy[bi] += nyy;
+      sumNxy[bi] += nxy;
       sumV[bi] += 0.5 * area * hI;
+      faceCount[bj] += 1;
       sumA[bj] += area;
       sumAnx[bj] -= area * nOutI[0];
       sumAny[bj] -= area * nOutI[1];
+      sumNxx[bj] += nxx;
+      sumNyy[bj] += nyy;
+      sumNxy[bj] += nxy;
       sumV[bj] += 0.5 * area * hJ;
     }
 
@@ -245,7 +264,9 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
     for (size_t b = 0; b < nb; ++b) {
       if (!blocks2D_[b].hasVol || !(sumA[b] > 0.0)) continue;
       const double nRes = std::hypot(sumAnx[b], sumAny[b]);
-      const bool closed = (nRes < 1.0e-6 * sumA[b]);
+      const double detN = sumNxx[b] * sumNyy[b] - sumNxy[b] * sumNxy[b];
+      const bool spans2D = (faceCount[b] >= 3) && (detN > 1.0e-6 * sumA[b] * sumA[b]);
+      const bool closed = spans2D && (nRes < 1.0e-6 * sumA[b]);
       const double vTyped = blocks2D_[b].volume;
       const double vGeom = sumV[b];
       if (closed) {
@@ -306,11 +327,17 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
     }
 
     // Closed-block geometric volume check (3D: V_geom = sum(A * h / 3)).
+    // A block is closed in 3D only if |sum(A*n)| < 1e-6*sum(A) AND its face
+    // normals span 3D (at least 4 faces and det(sum(A * n n^T)) > 1e-9 * sumA^3);
+    // a 3D flat wall (4 side faces, free front/back) or 1D column (2 faces)
+    // has sum(A*n) = 0 with rank < 3 and is open.
     const size_t nb = blocks3D_.size();
+    std::vector<int> faceCount(nb, 0);
     std::vector<double> sumA(nb, 0.0);
     std::vector<double> sumAnx(nb, 0.0);
     std::vector<double> sumAny(nb, 0.0);
     std::vector<double> sumAnz(nb, 0.0);
+    std::vector<double> sumN(nb * 6, 0.0);  // [xx, yy, zz, xy, xz, yz]
     std::vector<double> sumV(nb, 0.0);
     for (const Face3DEntry& fe : faces3D_) {
       if (!fe.ele->isActive()) continue;
@@ -321,15 +348,26 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
       if (!fe.ele->faceVolumeGeometry(area, nOutI, hI, hJ)) continue;
       const size_t bi = static_cast<size_t>(fe.blockI);
       const size_t bj = static_cast<size_t>(fe.blockJ);
+      const double nn[6] = {
+          area * nOutI[0] * nOutI[0],
+          area * nOutI[1] * nOutI[1],
+          area * nOutI[2] * nOutI[2],
+          area * nOutI[0] * nOutI[1],
+          area * nOutI[0] * nOutI[2],
+          area * nOutI[1] * nOutI[2]};
+      faceCount[bi] += 1;
       sumA[bi] += area;
       sumAnx[bi] += area * nOutI[0];
       sumAny[bi] += area * nOutI[1];
       sumAnz[bi] += area * nOutI[2];
+      for (int k = 0; k < 6; ++k) sumN[bi * 6 + k] += nn[k];
       sumV[bi] += (area * hI) / 3.0;
+      faceCount[bj] += 1;
       sumA[bj] += area;
       sumAnx[bj] -= area * nOutI[0];
       sumAny[bj] -= area * nOutI[1];
       sumAnz[bj] -= area * nOutI[2];
+      for (int k = 0; k < 6; ++k) sumN[bj * 6 + k] += nn[k];
       sumV[bj] += (area * hJ) / 3.0;
     }
 
@@ -342,7 +380,14 @@ LadrunoAEMBlockStress::rebuild(Domain* domain, int eleGen, int geoTag)
       if (!blocks3D_[b].hasVol || !(sumA[b] > 0.0)) continue;
       const double nRes = std::sqrt(
           sumAnx[b] * sumAnx[b] + sumAny[b] * sumAny[b] + sumAnz[b] * sumAnz[b]);
-      const bool closed = (nRes < 1.0e-6 * sumA[b]);
+      const double* M = &sumN[b * 6];
+      const double detN =
+          M[0] * (M[1] * M[2] - M[5] * M[5]) -
+          M[3] * (M[3] * M[2] - M[5] * M[4]) +
+          M[4] * (M[3] * M[5] - M[1] * M[4]);
+      const double sA3 = sumA[b] * sumA[b] * sumA[b];
+      const bool spans3D = (faceCount[b] >= 4) && (detN > 1.0e-9 * sA3);
+      const bool closed = spans3D && (nRes < 1.0e-6 * sumA[b]);
       const double vTyped = blocks3D_[b].volume;
       const double vGeom = sumV[b];
       if (closed) {
