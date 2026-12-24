@@ -15,7 +15,7 @@ step starts from the moved nodes. A particle and a Gauss point then differ in tw
 what happens at the edge of the body. With stiffness=1000 it also gives the original geometry, which ties it to the
 stored curves.
 
-    python tests/mpm_slope_collapse_moving.py --cells 8 16 32        # the table; 32 cells take about an hour
+    python tests/mpm_slope_collapse_moving.py --cells 8 16 32        # the table; about 10 minutes per curve at 32
     python tests/mpm_slope_collapse_moving.py --cells 8 --rows mpm-original --basis bspline2 --no-fbar
     python tests/mpm_slope_collapse_moving.py --check                # tests/test_mpm_slope_collapse_moving.py
 """

@@ -62,7 +62,8 @@ reference scripts were not read. Decisions are numbered (D*n.m*) so a review can
     WP-318, bit for bit. It is not the linearisation of the Hughes–Winget increment.
   - **`betaK` damping always takes `reduced`** (`getDamp`, `getResistingForceIncInertia`, the
     `dampingForces` and inertia responses, `reactions -rayleigh`): its force is in the residual, so
-    another K there would change the answer. `getInitialStiff` is unchanged: `reduced`'s assembly at
+    another K there would change the answer. A two-phase point reports the force of the residual,
+    C_Ray v, and nothing at a pressure unknown (Amendment 4). `getInitialStiff` is unchanged: `reduced`'s assembly at
     u = 0 with the material's initial tangent, rebuilt at every re-point.
   - **`full` is unsymmetric for every material**, so `mpm analyze` refuses a symmetric-storage system
     (BandSPD, ProfileSPD, SProfileSPD, SparseSPD, the distributed SPD systems, Pardiso and Mumps

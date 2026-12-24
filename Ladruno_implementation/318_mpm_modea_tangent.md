@@ -1,7 +1,7 @@
 ---
 title: "WP-318 — MPM mode A: the complete tangent, a collapse criterion, and a local mass cut-off"
 program: "#1075 (MPM); solver side #1156"
-status: "brief and gates registered 2026-12-23, amended the same day before any code (Amendment 1); measured (Amendment 2); reviewed (Amendment 3)"
+status: "brief and gates registered 2026-12-23, amended the same day before any code (Amendment 1); measured (Amendment 2); reviewed (Amendment 3); T8's difference explained, two reports and one restore ruled on (Amendment 4)"
 ---
 
 # WP-318 — mode A: tangent, collapse criterion, mass cut-off
@@ -57,6 +57,7 @@ largest load on the curve found by prescribing the crest edge settlement (`Displ
 `α = 2` is inside 0.5 % but sits on the bend of the curve: its flatness is 0.26 to 0.41 %. Every integer from 3 to 10 qualifies.
 The smallest one is taken because it reads the load at the smallest change of geometry. The finite element model keeps
 its original geometry and MPM does not, so a reading at a larger settlement would compare two different slopes.
+*(Amendment 4: at `α = 3` they already are two different slopes. The moving geometry alone raises `N_s` by 2.9 %.)*
 Source: `tests/mpm_slope_collapse.py` (the rule, the model, `--choose`) and `tests/mpm_slope_collapse_fe.txt` (the curves).
 The campaign's element (`LadrunoBrick -formulation bbar`, a one-element slab) gives the same numbers at 8 cells.
 
@@ -201,7 +202,8 @@ A deck that names no system gets ProfileSPD from the analysis command, so it is 
   residual (`Element::getRayleighDampingForces`, and `getDamp()·v` for a two-phase point). With another `K` there the
   converged answer would change. So every place where the element asks for a matrix **for damping** gets `reduced`:
   `getDamp` (one- and two-phase), `getResistingForceIncInertia`, the `dampingForces` and inertia answers of `getResponse`, and
-  `reactions -rayleigh` (Amendment 3).
+  `reactions -rayleigh` (Amendment 3). For a two-phase point these reports hold the damping force of the residual alone, not
+  the base class's product with the coupled matrix (Amendments 3 and 4).
   The base class calls the virtual `getTangentStiff`, so a flag set for the length of these calls is enough. It must be
   cleared on every way out.
 - `getInitialStiff` is unchanged. So are the block-Jacobi preconditioner of the matrix-free solver, in both settings, and
@@ -320,7 +322,8 @@ Fast rows run in Zone-A (under two minutes together). T5, T8 and the 16- and 32-
   'mpm tangent reduced', the matrix it ran with`. If the restored particle masses are not all equal it adds:
   `; the mass cut-off now compares weights, not masses, so the active grid nodes may differ`.
   Under `kinematics small` the setting has no effect, so only the part about the cut-off is printed, and nothing when the
-  masses are equal (Amendment 3).
+  masses are equal (Amendment 3). Such a pack restores `full`, the default: it never used the other matrix, and a later
+  `mpm reset` and `mpm kinematics hypo` would otherwise run on it without a word (Amendment 4).
 - A pack older than N, mode F: `full`, no message.
 - The older message of WP-303 ("carries no solver record") stays as it is.
 - `mpm debug packVersion` accepts versions up to N, and its usage line lists them.
@@ -419,10 +422,11 @@ tests needed one (point 5). Every gated number is inside its band. These points 
 1. **T8 passes, but not on a flat curve.** MPM is 2.2 to 2.5 % above the finite element value, the band is 3 %, and the
    difference does not fall from 8 to 32 cells. Section 1 asks for `λ_c(4.5)` beside `λ_c(3)`. On the finite element curves it
    is 0.03 to 0.05 % higher; on the MPM curves it is 2.2 to 2.4 % higher. Read there, MPM would be 4.4 to 4.9 % above. So the
-   pass rests on `α = 3`, which was fixed on the finite element model alone. The likely cause is the geometry: MPM moves its
-   slope and the finite element model does not (section 1). The height from crest to toe has fallen by 2.6 and 2.4 % (8 and
-   16 cells) when `κ` crosses 1/3, and by 4.7 and 4.1 % when it crosses 1/4.5, close to the differences above. This is not
-   proven. A finite element run on the deformed geometry would settle it.
+   pass rests on `α = 3`, which was fixed on the finite element model alone. The cause is the geometry: MPM moves its
+   slope and the finite element model does not (section 1). Amendment 4 has the finite element runs that show it. *(First
+   written as likely and not proven, because the height between crest and toe falls by about as much as the differences above.
+   That was no evidence: a finite element slope that moves loses 2.0 % of its height at that point and gains 2.9 % in `N_s`, and
+   MPM's own error, of the other sign, is hidden in the difference.)*
 2. **`reactions -rayleigh` uses the `full` matrix.** 2.7 wants `reduced` for every damping matrix. This command calls the base
    class's damping force through `Element::addResistingForceToNodalReaction`, a path that 2.7 does not name, so the flag is not
    set. On the `betaK` block of T3 it reports damping reactions 2.8 % away from the damping force in the residual; under
@@ -551,8 +555,8 @@ its own because the floors of the mutants are shares of the gate file's tests. N
 the whole matrix `[K, -Q; 0, H]`, so `-rayleigh` also reports `-betaK Q ṗ`, and `betaK H ṗ` at the pressure unknowns. The
 residual has `betaK K v` alone (`getDamp`). On the two blocks of the row the report is 71 % (gimp) and 58 % (bspline2) away from
 the damping force in the residual, under both settings and also on the build before WP-318, so the defect is older than this work.
-With the flag alone both settings report the same wrong force. The element answer `dampingForces` has it too. For one phase
-the older value is right, to 1e-13. The row asks for the force of the residual in both cases, taken by hand from the matrix of
+With the flag alone both settings report the same wrong force. The element answer `dampingForces` has it too
+(Amendment 4, P2). For one phase the older value is right, to 1e-13. The row asks for the force of the residual in both cases, taken by hand from the matrix of
 2.4 and checked against `-dynamic` minus static minus inertia.
 
 **F2 in numbers.** A block pushed sideways by 0.8 `h` in 8 steps, `mode implicit`: `reduced` cuts two of them and takes 12, `full`
@@ -566,3 +570,72 @@ on purpose (`DruckerPrager.cpp`, ADR-95), so `tangentCheck` shows an error of or
 
 **Before the engine change** 22 of the 35 rows fail on the build of `b3de02cfa`, each for the reason above: F1 12, F2 1, F3 5, F4 2, F5 2.
 The 13 that pass are the one-phase F1 rows under `reduced`, the two F4 rows under hypo and the eight of T1.
+
+## Amendment 4 (2026-12-23): why MPM reads 2.5 % above the reference in T8, and four rulings
+
+### T8 compares two different slopes
+
+**This is a diagnosis made after the numbers were known. It is not a gate.** T8, its band, its reference and the rule of section 1 stay
+as registered. No number below was used to change them.
+
+The reference keeps its original geometry; MPM moves its slope, and a slope that has settled carries more. Four curves
+separate this from the error of MPM, all read by section 1's rule (`N_s = 4 λ_c(3)`; the percentage compares MPM with the
+finite element value above it):
+
+| geometry | model | 8 cells | 16 cells | 32 cells |
+|---|---|---|---|---|
+| original | finite elements: T8's reference | 5.5657 | 5.5256 | 5.5041 |
+| original | MPM, `E` × 1000 | 5.5417 (−0.43 %) | 5.5140 (−0.21 %) | 5.4980 (−0.11 %) |
+| moving | finite elements with the kinematics of the MPM point | 5.7192 | 5.6821 | 5.6605 |
+| moving | MPM: the run of T8 | 5.6897 (−0.52 %) | 5.6658 (−0.29 %) | 5.6408 (−0.35 %) |
+| both | what T8 reads: the last row against the first | +2.2 % | +2.5 % | +2.5 % |
+
+- **Original geometry.** With `E` × 1000 the displacements at collapse are 1000 times smaller, so nothing moves, and the collapse
+  load does not depend on `E`. MPM is then *below* the finite element value, and the difference halves with each refinement.
+- **Moving geometry.** The finite element model has 4-node elements with the force of 2.1 (F-bar, von Mises on the Cauchy stress)
+  and the matrix of 2.2, and each step starts from the moved nodes. The same elements with `E` × 1000 give 5.5578 / 5.5216 / 5.5022,
+  so **the moving geometry alone raises `N_s` by 2.9 % at 8, 16 and 32 cells**: refinement does not remove it. It falls as `1/E` (2.9, 0.94 and
+  0.28 % for `E` times 1, 3 and 10, at 8 cells), as an effect of the displacements must.
+- **What is not explained.** On the moving geometry MPM is 0.52 / 0.29 / 0.35 % low, and the last step does not close. At 32 cells
+  0.2 to 0.3 % is not attributed. It is as small as what the step length changes: with steps of 0.002 in place of 0.01 the
+  first two are 0.58 and 0.46 %.
+
+What follows for T8:
+
+1. **It passes partly because two errors have opposite signs.** Against this reference an MPM without any error would read +2.8 %, so
+   the reference alone uses almost all of the 3 % band. MPM's own error, −0.3 to −0.5 %, brings the reading down to +2.2 to +2.5 %. A
+   change that makes MPM better moves T8 towards the edge of its band, not away from it.
+2. **It is not evidence of convergence.** The difference that does not fall from 8 to 32 cells (Amendment 2) belongs to the reference.
+   The convergence is in the rows with the original geometry.
+3. **The curve is not flat for the same reason.** From `α = 3` to 4.5 the moving finite element slope rises by 2.6 % and MPM by 2.2 to
+   2.4 %; with the original geometry both rise by less than 0.1 %.
+4. The owner may register a like-with-like reference: MPM with `E` × 1000 against the stored curves, or the moving finite element
+   values. That needs its own band, fixed before the runs it will judge. Nothing is registered here.
+
+**`mpm kinematics small` is not a way to keep the original geometry.** It leaves the rotation and the volume change out of the stress update,
+but the particles still move and each step starts from where they are. The slope of T8 under `small` gives 5.7161 at 8 cells
+(+2.7 % against the reference), and a particle has moved by 0.49 m at its end. With F-bar even one single step from the unloaded state
+depends on `E` (5.686, and 5.514 with `E` × 1000), because the volume ratio of F-bar is not linear in the displacements.
+
+**Two checks of the finite element model.** Its Gauss points have the force and the matrix of `tests/mpm_modea_tangent_reference.py`
+to 2e-15, and its assembled matrix is the derivative of its force to 2e-9 (`tests/test_mpm_slope_collapse_moving.py`). An element
+of the binary, `LadrunoQuad -formulation bbar -geom finite` with `LogStrain2D`, also moves its geometry; it gives 5.7477 at 8 cells. It
+puts von Mises on the Kirchhoff stress, and with that choice the model here gives 5.7461.
+
+**How to repeat it:** `python tests/mpm_slope_collapse_moving.py --cells 8 16 32`. On the build of `3fbd6f716` it gives every value of
+the table; the 32-cell curves take about 10 minutes each. With `E` × 1000 the MPM steps are 0.002 long near collapse, because the
+curve bends sharply there: steps of 0.01 read 0.2 % less at 8 cells. Of the other numbers, the 16-cell value with the shorter
+steps on the moving geometry is read from the record of the first diagnosis; the rest was run again.
+
+### Rulings
+
+| | Subject | Ruling |
+|---|---|---|
+| P1 | `reactions -rayleigh` of a two-phase body (Amendment 3, F1) | It reports the damping force of the residual, `(alphaM M + betaK K) v`, and nothing at a pressure unknown. |
+| P2 | `eleResponse <ele> dampingForces` and `inertialForces` of a two-phase body | `dampingForces` is the same force. On the build of `3fbd6f716` it is off by 29 % (gimp) and 41 % (bspline2) of the largest element damping force. `inertialForces` is `dynamicForces` minus `forces` minus `dampingForces`, so it carries the same error: on the gimp block it is off by 310 times the inertia. At a pressure unknown `dampingForces` is zero, and `inertialForces` stays the rest of `dynamicForces`: the storage and coupling rates, no inertia. |
+| P3 | A pack older than version 10, saved under `kinematics small` | It restores `full` (section 6). A hypo pack restores `reduced` with the warning, as before. |
+| P4 | `ladrunoThreadSafeReaction` of the particle element | It stays `false`, as `Element.h` asks of an element with its own `addResistingForceToNodalReaction`. The cost: with a large mode-A model a reaction recorder leaves the threaded loop. |
+
+The rows for P2 and P3 are in `tests/test_ladruno_mpm_tangent_reports.py`. **Before the engine change** 13 of its 61 rows fail on the build of
+`3fbd6f716`: the 12 two-phase rows of P2 (both answers, both settings, three decks, one of them with `alphaM`) and the `small` row of P3.
+The one-phase rows of P2 and the hypo row of P3 pass on it.
