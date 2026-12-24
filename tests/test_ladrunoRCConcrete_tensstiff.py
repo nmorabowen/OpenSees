@@ -36,7 +36,7 @@ EPS_CR = FT / E         # 1e-4
 C_DEFAULT = 200.0     # Ladruno C2: vc default = Vecchio-Collins 1986 (was 500)
 
 
-def _rc(tag, tens_stiff_mode=None, c=None, alpha=None):
+def _rc(tag, tens_stiff_mode=None, c=None, alpha=None, gate=None):
     args = ["LadrunoRCConcrete", tag, E, NU,
             "-Ce", *CE, "-Cs", *CS, "-Cd", *CD,
             "-Te", *TE, "-Ts", *TS, "-Td", *TD, "-Kc", KC]
@@ -46,6 +46,8 @@ def _rc(tag, tens_stiff_mode=None, c=None, alpha=None):
             args += ["-tensStiffC", c]
         if alpha is not None:
             args += ["-tensStiffAlpha", alpha]
+    if gate is not None:
+        args += ["-crackGate", gate]
     ops.nDMaterial(*args)
 
 
@@ -212,7 +214,7 @@ def _build_shell(tens_stiff_mode=None, interlock=False):
     if tens_stiff_mode is not None:
         args += ["-tensStiff", tens_stiff_mode]
     if interlock:
-        args += ["-interlock"]
+        args += ["-interlock", "-crackSpacing", 200.0]
     ops.nDMaterial(*args)
     layers = []
     for _ in range(_NL):
@@ -273,12 +275,12 @@ def test_cm_alpha_curve():
     assert abs(sig[1] - target) <= 5.0e-3 * (target + 1.0), (sig, target)
 
 
-def test_load_unload_floor_tracks_live_e1():
-    """TS v1 is a MONOTONIC backbone floor on the LIVE e1 (no eps1max memory). The analysis
-    must stay robust through a load->unload, and the floored stress tracks sigma_ts(live e1)
-    throughout — including RE-INFLATING on unload (sigma_ts grows as e1 shrinks). This pins
-    the documented monotonic-scope behavior (not a hysteretic cyclic model)."""
-    _build(lambda t: _rc(t, "vc"))
+@pytest.mark.parametrize("gate", ["damage", "strain"])
+def test_load_unload(gate):
+    """Opened to 2e-3 and brought back to 0.5e-3. Damage gate (the default, WP-321): the bare stress, here the
+    contact pressure of a strongly plastic crack, plus the floor on its line from sigma_ts(2e-3) to zero at eps_cr.
+    Strain gate: the old floor on the LIVE e1, which rises again on unloading and hides the contact pressure."""
+    _build(lambda t: _rc(t, "vc", gate=gate))
     ops.integrator("DisplacementControl", 2, 1, 2.0e-3 / 50)
     for _ in range(50):                       # load to eps=2e-3 (floor binding)
         assert ops.analyze(1) == 0
@@ -291,9 +293,19 @@ def test_load_unload_floor_tracks_live_e1():
     ops.eleResponse(1, "forces")
     e_lo = ops.nodeDisp(2, 1)
     s_lo = list(ops.eleResponse(1, "stresses"))[0]
-    # documented v1 behavior: floor tracks the LIVE e1, so it re-inflates on unload
-    assert s_lo == pytest.approx(_sig_ts(e_lo), rel=0.05), (s_lo, _sig_ts(e_lo))
-    assert s_lo > s_peak, (s_peak, s_lo)      # re-inflated (sigma_ts decreasing in e1)
+    if gate == "strain":
+        assert s_lo == pytest.approx(_sig_ts(e_lo), rel=0.05), (s_lo, _sig_ts(e_lo))
+        assert s_lo > s_peak, (s_peak, s_lo)
+        return
+    _build(lambda t: _rc(t))                  # the same strains without tension stiffening
+    for de in (2.0e-3 / 50, -1.5e-3 / 50):
+        ops.integrator("DisplacementControl", 2, 1, de)
+        for _ in range(50):
+            assert ops.analyze(1) == 0
+    ops.eleResponse(1, "forces")
+    bare = list(ops.eleResponse(1, "stresses"))[0]
+    line = _sig_ts(2.0e-3) * (e_lo - FT / E) / (2.0e-3 - FT / E)
+    assert bare < 0.0 and s_lo == pytest.approx(bare + line, abs=1.0e-6), (s_lo, bare, line)
 
 
 def test_parser_rejects_bad_args():

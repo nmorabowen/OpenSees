@@ -2958,6 +2958,421 @@ static int check_rankine_tension() {
   return 0;
 }
 
+// WP-1264 (#1264): a failure return (regime 2) is accepted only inside the shear surface. Before it, dense dilatant
+// soil whose shear root violates the cap got a stress outside the shear surface instead of the shear+cap corner.
+// Exit 64; stderr only (the WP-268 bit-identity lane compares stdout). Bars fixed before the first run.
+//   (a) four frozen steps B, D, G, H (g64 below): regime 4; p, q, p_p to 1e-8 and dgamma_p to 1e-6 relative of values
+//       from a separate model in 40-digit arithmetic (PLAXIS Material Models 2026.1, Eqs 6-6 to 6-18, with the fork's
+//       ramp of sin psi_m; only alpha_cap and beta_cap are the kernel's). Before WP-1264: regime 2, q 13 to 16 % high.
+//   (b) the same steps, HS and HSsmall: Phi_s(p, q) - gamma_p <= 1.1e-9.
+//   (c) the same steps, HS / HSsmall, mc / mn, corner_sens FD / DUAL: C_alg against a central difference (h 2e-9),
+//       max |C - D| / max |D| < 1e-5 (a guard: the tangent of the wrong return passes too).
+//   (d) 16 paths with rotating axes (eps_yy and gamma_xy given, sigma_xx and sigma_zz held), 300 steps to 4 %: every
+//       path completes; up to 8 returns per path where the old rule took the outside point (g64_rejected): at least 60,
+//       40 of them plain HS; regime not 2, (b) and (c) hold (at least half are inside one regime for the difference).
+//   (e) the switch Phi_s = gamma_p: states built on it from gamma_p > 0 and from gamma_p = 0, OCR 1 and 5, moved by 0,
+//       +-1e-12, +-1e-9, +-1e-8: never refused, and never a point outside the shear surface.
+//   (f) psi = 0 walks: the new test never rejects (that is why psi = 0 results do not move), with at least 1000 failure
+//       returns; phi = 0 walks: no cap and no corner return, never refused.
+//   (g) the last resort: steps without an admissible return keep the failure return bit for bit (owner decision
+//       2026-12-23): two beside the floored apex, one from 50 kPa down to the cut (p 7.68 kPa; in 1000 steps 0.1).
+//   (h) eight steps (g64_stalled) where the root search of regime 1 stalled above its 1e-13 test on the kink of
+//       sin psi_m and the solver gave up on a bracketed root: regime 1; p and q to 1e-8, dgamma_p to 1e-6 relative of
+//       the model of (a). Before, the caller fell through to the failure return or the failure+cap corner, 6 to 240 %
+//       off in sigma_1 (which steps stall depends on the compiler's round-off).
+//   (i) the slack: the states of (e) with gamma_p > 0, their failure return moved outside the shear surface by 1e-8 to
+//       1e-5 and the committed cap put halfway between it and the shear return (which then violates the cap); 200
+//       states, 25 for each set and OCR. Regime never 2, never refused, and (b) holds. A slack of 1e-7 fails.
+// WP1264 lines (stderr), read back by tests/test_wp1264_hs_dense_cap_return.py:
+//   "froz <id> <small> <C++ numbers>" and "rej <lode> <E50> <c> <phi> <psi> <nu> <C++ numbers>", numbers = committed
+//   sig(6) eps(6) gamma_p p_p void_ratio, eps_new(6), regime, sig(6) gamma_p p_p, C(36).
+struct G64 { const char* id; double phi, psi, c, E50, nu; int lode; double sig[3], de[3], p, q, dg, pp; };
+static const G64 g64[4] = {
+    {"B", 40.0, 16.0, 5.0, 30000.0, 0.20, LODE_MC, {380.0, 100.0, 100.0}, {4.0e-4, -2.6e-4, -2.6e-4},
+     194.1353876242, 282.6882911749, 8.801068814151e-4, 202.8477481163},
+    {"D", 30.0, 30.0, 1.0, 30000.0, 0.45, LODE_MC, {230.0, 100.0, 100.0}, {2.0e-4, -1.4e-4, -1.4e-4},
+     144.3219227431, 132.4466740629, 4.198407803741e-4, 161.2929515876},
+    {"G", 45.0, 30.0, 2.0, 60000.0, 0.20, LODE_MC, {230.0, 230.0, 60.0}, {1.0e-4, 1.0e-4, -2.6e-4},
+     174.3330685741, 172.0888326745, 2.551606111513e-4, 177.6606070512},
+    {"H", 40.0, 30.0, 2.0, 30000.0, 0.35, LODE_MN, {230.0, 230.0, 70.0}, {2.0e-4, 2.0e-4, -4.88e-4},
+     178.9856168527, 163.0115594535, 4.778768949150e-4, 181.8925625985}};
+
+// phi, psi, c, E50, nu, Lode shape, sig(3), OCR, deps(3), p, q, dgamma_p
+static const double g64_stalled[8][16] = {
+    {45.0, 45.0, 2.0, 30000.0, 0.3, LODE_MC, 390.0, 110.0, 110.0, 1.5, -6.0e-5, -1.67e-3, -1.67e-3,
+     138.02713332313, 213.11801412162, 4.23225957315e-3},
+    {42.0, 42.0, 1.0, 45000.0, 0.45, LODE_MN, 300.0, 300.0, 160.0, 1.5, 1.77e-3, 1.77e-3, -5.85e-3,
+     222.25032828849, 200.53382246349, 5.48837809438e-3},
+    {35.0, 26.0, 2.0, 45000.0, 0.45, LODE_MN, 820.0, 390.0, 390.0, 2.0, 2.47e-3, -2.24e-3, -2.24e-3,
+     435.04949063014, 472.79958798657, 6.59912289115e-3},
+    {45.0, 45.0, 5.0, 30000.0, 0.45, LODE_MC, 120.0, 30.0, 30.0, 3.0, 1.0e-4, -9.7e-4, -9.7e-4,
+     39.322487675803, 68.497304922083, 2.80025725777e-3},
+    {35.0, 35.0, 1.0, 20000.0, 0.45, LODE_MC, 420.0, 210.0, 210.0, 1.5, 1.9e-3, -2.21e-3, -2.21e-3,
+     153.38012013606, 163.32506819676, 7.2155197586e-3},
+    {40.0, 30.0, 5.0, 20000.0, 0.45, LODE_MN, 250.0, 70.0, 70.0, 3.0, 4.61e-3, -3.47e-3, -3.47e-3,
+     212.99728885291, 293.20516932593, 7.40512404736e-3},
+    {42.0, 42.0, 10.0, 30000.0, 0.45, LODE_MC, 320.0, 180.0, 180.0, 2.0, 3.53e-3, -2.95e-3, -2.95e-3,
+     150.78396942301, 203.05254651728, 8.33295372236e-3},
+    {30.0, 23.0, 5.0, 45000.0, 0.45, LODE_MN, 530.0, 530.0, 350.0, 2.0, 1.46e-3, 1.46e-3, -3.79e-3,
+     176.50593190216, 127.05956400908, 3.87898996554e-3}};
+
+static HSParams g64_params(double phi, double psi, double c, double E50, double nu, int lode, double g07 = 0.0) {
+  HSParams p;
+  p.E50_ref = E50; p.Eoed_ref = E50; p.Eur_ref = 3.0 * E50; p.m = 0.5; p.c = c; p.phi_deg = phi; p.psi_deg = psi;
+  p.nu_ur = nu; p.lode_shape = lode;
+  if (g07 > 0.0) {   // HSsmall, G0 = 3 Gur
+    p.use_small_strain = true; p.G0_ref = 9.0 * E50 / (2.0 * (1.0 + nu)); p.gamma_07 = g07;
+  }
+  return p;
+}
+
+// Phi_s(p, q) - gamma_p of a returned state, with the kernel's phi_shear
+static double g64_outside(const HSParams& p, const HSState& s, double* p_out = nullptr, double* q_out = nullptr) {
+  double pm = 0.0, q = 0.0, x = 1.0, Th = 1.0, dTh = 0.0, k3 = 0.0, dk3 = 0.0, Ts = 1.0, dTs = 0.0, dq[6], dT[6];
+  invariants_and_lode_grad(p, s.sig, pm, q, x, Th, dq, dT);
+  lode_factors_and_derivs(p, x, Th, dTh, k3, dk3, Ts, dTs);
+  double Phi = 0.0, d1 = 0.0, d2 = 0.0;
+  phi_shear(p, pm, q, Phi, d1, d2, k3, Ts);
+  if (p_out) *p_out = pm;
+  if (q_out) *q_out = q;
+  return Phi - s.gamma_p;
+}
+
+// the regime-2 return of a trial and how far it lies outside the shear surface; false when it has none
+static bool g64_failure(const HSParams& p, const HSState& st, const TFTrial& t, double& p2, double& q2, double& dg2,
+                        double& out) {
+  double sens[2][4], Phi = 0.0, d1 = 0.0, d2 = 0.0;
+  if (!solve_regime2_failure(p, t.p_tr, t.q_tr, t.Theta, t.dTheta_dx, t.k1, t.dk1_dx, t.Ke, t.Ge, st.void_ratio,
+                             p2, q2, dg2, sens)) return false;
+  phi_shear(p, p2, q2, Phi, d1, d2, t.k3, t.Ths);
+  out = Phi - st.gamma_p - dg2;
+  return true;
+}
+
+static double g64_cap(const HSParams& p, const HSState& st, double pm, double q) {
+  const double a = pm + p.a_apex, b = st.p_p + p.a_apex;
+  return q * q / (p.alpha_cap * p.alpha_cap) + a * a - b * b;
+}
+
+// true where the rule before WP-1264 took a failure return outside the shear surface
+static bool g64_rejected(const HSParams& p, const HSState& st, const double e[6]) {
+  TFTrial t;
+  tf_trial(p, st, e, t);
+  double p1 = 0.0, q1 = 0.0, dg = 0.0, s1[2][4], out = 0.0;
+  if (solve_regime1_shear(p, t.p_tr, t.q_tr, t.Theta, t.k3, t.dk3_dx, t.Ths, t.dThs_dx, t.k1, t.dk1_dx, t.Ke, t.Ge,
+                          st.gamma_p, st.void_ratio, p1, q1, dg, s1) && g64_cap(p, st, p1, q1) <= 1.0e-8) return false;
+  if (!g64_failure(p, st, t, p1, q1, dg, out)) return false;
+  return g64_cap(p, st, p1, q1) <= 1.0e-8 && out > 1.0e-9;
+}
+
+// max |C - D| / max |D| against a central difference; -1 when a perturbed return changes regime
+static double g64_fd(const HSParams& p, const HSState& st, const double e[6], ActiveRegime reg, const double C[6][6]) {
+  double er = 0.0, mx = 0.0, X[6][6];
+  for (int j = 0; j < 6; ++j) {
+    double ea[6], eb[6];
+    for (int i = 0; i < 6; ++i) ea[i] = eb[i] = e[i];
+    ea[j] += 2.0e-9; eb[j] -= 2.0e-9;
+    HSState a, b;
+    if (return_map_3d_comp(p, st, ea, a, X) != reg || return_map_3d_comp(p, st, eb, b, X) != reg) return -1.0;
+    for (int i = 0; i < 6; ++i) {
+      const double d = (a.sig[i] - b.sig[i]) / (ea[j] - eb[j]);
+      mx = std::max(mx, std::fabs(d));
+      er = std::max(er, std::fabs(d - C[i][j]));
+    }
+  }
+  return er / mx;
+}
+
+static void g64_print(const HSState& s, const double e[6], int reg, const HSState& o, const double C[6][6]) {
+  for (double v : s.sig) std::fprintf(stderr, " %.17g", v);
+  for (double v : s.eps) std::fprintf(stderr, " %.17g", v);
+  std::fprintf(stderr, " %.17g %.17g %.17g", s.gamma_p, s.p_p, s.void_ratio);
+  for (int i = 0; i < 6; ++i) std::fprintf(stderr, " %.17g", e[i]);
+  std::fprintf(stderr, " %d", reg);
+  for (double v : o.sig) std::fprintf(stderr, " %.17g", v);
+  std::fprintf(stderr, " %.17g %.17g", o.gamma_p, o.p_p);
+  for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) std::fprintf(stderr, " %.17g", C[i][j]);
+  std::fprintf(stderr, "\n");
+}
+
+static int check_wp1264_failure_return() {
+  double C[6][6];
+  // (a) (b) (c)
+  for (const G64& g : g64)
+    for (int k = 0; k < 8; ++k) {   // bit 0 HSsmall, bit 1 the other lode shape, bit 2 corner_sens DUAL
+      HSParams p = g64_params(g.phi, g.psi, g.c, g.E50, g.nu, (k & 2) ? (LODE_MC + LODE_MN - g.lode) : g.lode,
+                              (k & 1) ? 1.0e-4 : 0.0);
+      p.corner_sens = (k & 4) ? 1 : 0;
+      if (!p.finalize()) return 64;
+      const double s0[6] = {g.sig[0], g.sig[1], g.sig[2], 0.0, 0.0, 0.0}, e[6] = {g.de[0], g.de[1], g.de[2], 0., 0., 0.};
+      HSState st, o;
+      initialize_state_from_stress(p, s0, st, 1.0);
+      const ActiveRegime reg = return_map_3d_comp(p, st, e, o, C);
+      double pm = 0.0, q = 0.0;
+      const double out = g64_outside(p, o, &pm, &q);
+      const double fd = reg >= 0 ? g64_fd(p, st, e, reg, C) : -1.0;
+      bool ok = reg == REGIME_SHEAR_CAP && out <= 1.1e-9 && fd >= 0.0 && fd < 1.0e-5;
+      if (k == 0) {
+        const double ep = std::fabs(pm / g.p - 1.0), eq = std::fabs(q / g.q - 1.0), epp = std::fabs(o.p_p / g.pp - 1.0);
+        const double eg = std::fabs((o.gamma_p - st.gamma_p) / g.dg - 1.0);
+        std::fprintf(stderr, "WP1264 value %s regime %d rel p %.1e q %.1e p_p %.1e dgamma %.1e\n", g.id, reg, ep, eq,
+                     epp, eg);
+        ok = ok && ep < 1.0e-8 && eq < 1.0e-8 && epp < 1.0e-8 && eg < 1.0e-6;
+      }
+      if (k < 2) {
+        std::fprintf(stderr, "WP1264 froz %s %d", g.id, k & 1);
+        g64_print(st, e, reg, o, C);
+      }
+      if (!ok) {
+        std::fprintf(stderr, "FAIL [wp1264 state %s, leg %d]: regime %d, Phi_s - gamma_p %.2e, FD %.1e\n", g.id, k, reg,
+                     out, fd);
+        return 64;
+      }
+    }
+  // (d)
+  const double set[4][4] = {{42.0, 12.0, 1.0, 45000.0}, {40.0, 16.0, 5.0, 30000.0}, {45.0, 30.0, 2.0, 60000.0},
+                            {35.0, 26.25, 3.0, 30000.0}};
+  int n_rej = 0, n_hs = 0, n_fd = 0;
+  double worst_fd = 0.0;
+  for (int d = 0; d < 16; ++d) {
+    const double* v = set[d % 4];
+    const int lode = (d / 4) % 2 ? LODE_MN : LODE_MC;
+    HSParams p = g64_params(v[0], v[1], v[2], v[3], 0.2, lode, d >= 8 ? 1.5e-4 : 0.0);
+    if (!p.finalize()) return 64;
+    HSParams pd = p;
+    pd.corner_sens = 1;
+    const double s0[6] = {100.0, 110.0, 100.0, 0.0, 0.0, 0.0}, shear = (d % 2) ? 0.4 : -0.25;
+    HSState st, o;
+    initialize_state_from_stress(p, s0, st, 1.0);
+    double e[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, inc[2] = {0.0, 0.0};
+    int n = 0, k = 1;
+    for (; k <= 300; ++k) {
+      const double e0[2] = {e[0], e[2]};
+      e[0] += inc[0]; e[2] += inc[1];   // the last lateral increments as the first guess
+      e[1] = 0.04 * k / 300.0;
+      e[3] = 0.04 * shear * std::sin(2.5 * k / 300.0);
+      ActiveRegime reg = REGIME_REFUSED;
+      bool conv = false;
+      for (int it = 0; it < 40 && !conv; ++it) {
+        reg = return_map_3d_comp(p, st, e, o, C);
+        if (reg == REGIME_REFUSED) break;
+        const double r0 = o.sig[0] - s0[0], r2 = o.sig[2] - s0[2];
+        if (std::max(std::fabs(r0), std::fabs(r2)) < 1.0e-5) { conv = true; break; }
+        const double det = C[0][0] * C[2][2] - C[0][2] * C[2][0];
+        e[0] -= (C[2][2] * r0 - C[0][2] * r2) / det;
+        e[2] -= (C[0][0] * r2 - C[2][0] * r0) / det;
+      }
+      if (!conv) break;
+      if (n < 8 && g64_rejected(p, st, e)) {
+        ++n; ++n_rej;
+        n_hs += d < 8;
+        const double out = g64_outside(p, o);
+        bool ok = reg != REGIME_FAILURE && out <= 1.1e-9;
+        for (const HSParams* q : {&p, &pd}) {
+          HSState od;
+          double Cd[6][6];
+          const double fd = return_map_3d_comp(*q, st, e, od, Cd) == reg ? g64_fd(*q, st, e, reg, Cd) : 1.0;
+          if (fd < 0.0) continue;
+          ++n_fd;
+          worst_fd = std::max(worst_fd, fd);
+          ok = ok && fd < 1.0e-5;
+        }
+        if (d < 8) {
+          std::fprintf(stderr, "WP1264 rej %d %.17g %.17g %.17g %.17g %.17g", lode, v[3], v[2], v[0], v[1], 0.2);
+          g64_print(st, e, reg, o, C);
+        }
+        if (!ok) {
+          std::fprintf(stderr, "FAIL [wp1264 path %d, step %d]: regime %d, Phi_s - gamma_p %.2e, FD %.1e\n", d, k, reg,
+                       out, worst_fd);
+          return 64;
+        }
+      }
+      inc[0] = e[0] - e0[0]; inc[1] = e[2] - e0[1];
+      st = o;
+    }
+    if (k <= 300) {
+      std::fprintf(stderr, "FAIL [wp1264 path %d]: stops at step %d\n", d, k);
+      return 64;
+    }
+  }
+  std::fprintf(stderr, "WP1264 paths rejected %d hs %d fd %d worst_fd %.1e\n", n_rej, n_hs, n_fd, worst_fd);
+  if (n_rej < 60 || n_hs < 40 || n_fd < n_rej) return 64;   // two differences per state: half of 2 n_rej
+  // (e)
+  G05Rng r(1264);
+  const double off[7] = {0.0, 1.0e-12, -1.0e-12, 1.0e-9, -1.0e-9, 1.0e-8, -1.0e-8};
+  int built[2] = {0, 0}, n_out = 0, n_ref = 0, n_slack = 0, n_slack_bad = 0;
+  for (int b = 0; b < 16; ++b) {   // 4 sets x OCR 1 / 5 x gamma_p > 0 / = 0, ten states each
+    const double* v = set[b < 8 ? b % 4 : b % 2];   // gamma_p = 0: 42/12 and 40/16, stiffer (4 E50), steps < 10 %
+    const double ocr = (b / 4) % 2 ? 5.0 : 1.0;
+    const bool virgin = b >= 8;
+    int got = 0, slack = 0;
+    for (int tries = 0; tries < 4000 && (got < 10 || (!virgin && slack < 25)); ++tries) {
+      HSParams p = g64_params(v[0], v[1], v[2], virgin ? 4.0 * v[3] : v[3], 0.2, tries % 2 ? LODE_MN : LODE_MC);
+      if (!p.finalize()) return 64;
+      HSState st;
+      if (virgin) {
+        const double p0 = 5.0 + 25.0 * r.u(), si[6] = {p0, p0, p0, 0.0, 0.0, 0.0};
+        initialize_state_from_stress(p, si, st, ocr);
+      } else {
+        HSState t;
+        g05_random_state(p, r, t);
+        initialize_state_from_stress(p, t.sig, st, ocr);
+      }
+      double dir[6], tr = 0.0, nn = 0.0;
+      for (double& x : dir) x = r.n();
+      for (int i = 0; i < 3; ++i) tr += dir[i] / 3.0;
+      for (int i = 0; i < 3; ++i) dir[i] -= tr;
+      for (double x : dir) nn += x * x;
+      const double vol = virgin ? -0.06 * r.u() : 0.8 * (r.u() - 0.7);
+      for (int i = 0; i < 6; ++i) dir[i] = dir[i] / std::sqrt(nn) + (i < 3 ? vol : 0.0);
+      // R(A) = Phi_s(p2, q2) - gamma_p - dgam2 of the failure return for the strain A dir
+      auto res = [&](double A, bool& ok) {
+        double e[6], p2 = 0.0, q2 = 0.0, dg = 0.0, out = 0.0;
+        for (int i = 0; i < 6; ++i) e[i] = A * dir[i];
+        TFTrial t;
+        tf_trial(p, st, e, t);
+        ok = t.p_tr > tension_p_cut(p) + 0.5 && g64_failure(p, st, t, p2, q2, dg, out);
+        return out;
+      };
+      bool ok = false;
+      double A = 2.0e-4 * std::pow(20.0, r.u()), slope = 0.0;
+      const double g_n = st.gamma_p;
+      if (virgin) {   // the amplitude where R = 0, by bisection
+        double lo = 0.0, hi = 0.0;
+        for (double a = 1.0e-4; a < 0.1; a *= 1.3) {
+          const double x = res(a, ok);
+          if (ok && x > 0.0) lo = a;
+          if (ok && x <= 0.0 && lo > 0.0) { hi = a; break; }
+        }
+        if (hi == 0.0) continue;
+        for (int i = 0; i < 80; ++i) {
+          const double m = 0.5 * (lo + hi);
+          (res(m, ok) > 0.0 ? lo : hi) = m;
+        }
+        A = hi;
+        slope = (res(A * (1.0 + 1.0e-6), ok) - res(A * (1.0 - 1.0e-6), ok)) / (2.0e-6 * A);
+        if (!ok || slope == 0.0) continue;
+      } else {        // the committed gamma_p that puts the failure return on the shear surface
+        const double x = res(A, ok);
+        if (!ok || x < 1.0e-8) continue;   // gamma_p must stay at or above Phi_s of the committed stress
+        st.gamma_p = g_n + x;
+      }
+      const bool more = got < 10;
+      if (more) { ++got; ++built[virgin]; }
+      const double g0 = st.gamma_p;
+      for (double dl : off) {
+        if (!more) break;
+        double e[6];
+        const double a = virgin ? A + dl / slope : A;
+        if (!virgin) st.gamma_p = g0 - dl;
+        for (int i = 0; i < 6; ++i) e[i] = a * dir[i];
+        HSState o;
+        const ActiveRegime reg = return_map_3d_comp(p, st, e, o, C);
+        n_ref += reg == REGIME_REFUSED;
+        n_out += (reg == REGIME_FAILURE || reg == REGIME_FAILURE_CAP) && g64_outside(p, o) > 1.1e-9;
+      }
+      if (virgin) continue;
+      double e[6];                                 // (i)
+      for (int i = 0; i < 6; ++i) e[i] = A * dir[i];
+      st.gamma_p = g0;
+      for (double dl : {1.0e-8, 1.0e-7, 1.0e-6, 1.0e-5}) {
+        if (slack == 25) break;
+        HSState s = st, o;
+        s.gamma_p = g0 - dl;
+        TFTrial t;
+        tf_trial(p, s, e, t);
+        double p1 = 0.0, q1 = 0.0, d1 = 0.0, s1[2][4], p2 = 0.0, q2 = 0.0, d2 = 0.0, out = 0.0, pn = 0.0, qn = 0.0;
+        if (g64_outside(p, s, &pn, &qn) > 0.0 || !g64_failure(p, s, t, p2, q2, d2, out) ||
+            !solve_regime1_shear(p, t.p_tr, t.q_tr, t.Theta, t.k3, t.dk3_dx, t.Ths, t.dThs_dx, t.k1, t.dk1_dx, t.Ke,
+                                 t.Ge, s.gamma_p, s.void_ratio, p1, q1, d1, s1)) continue;
+        const double f1 = g64_cap(p, s, p1, q1), f2 = g64_cap(p, s, p2, q2), pp = s.p_p + p.a_apex;
+        s.p_p = std::sqrt(pp * pp + 0.5 * (f1 + f2)) - p.a_apex;
+        if (g64_cap(p, s, pn, qn) > 0.0 || g64_cap(p, s, p1, q1) < 1.0e-7 || g64_cap(p, s, p2, q2) > -1.0e-7) continue;
+        ++slack; ++n_slack;
+        const ActiveRegime reg = return_map_3d_comp(p, s, e, o, C);
+        n_slack_bad += reg == REGIME_REFUSED || reg == REGIME_FAILURE || g64_outside(p, o) > 1.1e-9;
+      }
+    }
+  }
+  std::fprintf(stderr, "WP1264 switch states %d virgin %d refused %d outside %d\n", built[0], built[1], n_ref, n_out);
+  if (built[0] != 80 || built[1] != 80 || n_ref != 0 || n_out != 0) return 64;
+  std::fprintf(stderr, "WP1264 slack states %d bad %d\n", n_slack, n_slack_bad);
+  if (n_slack != 200 || n_slack_bad != 0) return 64;
+  // (f)
+  int nr[8] = {0, 0, 0, 0, 0, 0, 0, 0}, n_rj = 0, n_phi0 = 0, n_bad = 0;
+  for (int w = 0; w < 200; ++w) {
+    const bool phi0 = w >= 100;
+    HSParams p = g64_params(phi0 ? 0.0 : 25.0 + 20.0 * r.u(), 0.0, phi0 ? 10.0 + 90.0 * r.u() : 20.0 * r.u(),
+                            15000.0 + 30000.0 * r.u(), 0.2, w % 2 ? LODE_MN : LODE_MC, w % 3 ? 0.0 : 2.0e-4);
+    if (!p.finalize()) return 64;
+    const double p0 = 40.0 + 200.0 * r.u(), s0[6] = {p0, 0.8 * p0, 0.8 * p0, 0.0, 0.0, 0.0};
+    HSState st, o;
+    initialize_state_from_stress(p, s0, st, 1.0);
+    double e[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, de[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    for (int k = 0; k < 200; ++k) {
+      if (k % 40 == 0) {
+        double tr = 0.0;
+        for (double& x : de) x = 4.0e-4 * (r.u() - 0.5);
+        for (int i = 0; i < 3; ++i) tr += de[i] / 3.0;
+        for (int i = 0; i < 3; ++i) de[i] -= 0.8 * tr;
+      }
+      for (int i = 0; i < 6; ++i) e[i] += de[i];
+      const ActiveRegime reg = return_map_3d_comp(p, st, e, o, C);
+      if (phi0) {
+        ++n_phi0;
+        n_bad += reg == REGIME_REFUSED || reg == REGIME_CAP || reg == REGIME_SHEAR_CAP || reg == REGIME_FAILURE_CAP;
+      } else if (reg != REGIME_REFUSED) {
+        ++nr[reg];
+        if (reg != REGIME_ELASTIC && reg != REGIME_TENSION) n_rj += g64_rejected(p, st, e);
+      }
+      if (reg == REGIME_REFUSED) break;
+      st = o;
+    }
+  }
+  std::fprintf(stderr, "WP1264 walks psi0 failure %d rejected %d phi0 %d bad %d\n", nr[REGIME_FAILURE], n_rj, n_phi0,
+               n_bad);
+  if (nr[REGIME_FAILURE] < 1000 || n_rj != 0 || n_bad != 0) return 64;
+  // (g)
+  const double lr[3][11] = {{45.0, 23.0, 45000.0, 0.30, 1.0, 0.6, 0.6, 0.4, 0.0, 0.0, -6.0e-5},
+                            {42.0, 21.0, 45000.0, 0.45, 5.0, 2.1, 1.0, 1.0, 1.6e-4, -2.1e-4, -2.1e-4},
+                            {42.0, 21.0, 45000.0, 0.45, 1.0, 50.0, 50.0, 50.0, -1.8e-4, 4.0e-5, -2.0e-5}};
+  for (const auto& v : lr) {
+    HSParams p = g64_params(v[0], v[1], 0.0, v[2], v[3], LODE_MC);
+    if (!p.finalize()) return 64;
+    const double s0[6] = {v[5], v[6], v[7], 0.0, 0.0, 0.0}, e[6] = {v[8], v[9], v[10], 0.0, 0.0, 0.0};
+    HSState st, o;
+    initialize_state_from_stress(p, s0, st, v[4]);
+    const ActiveRegime reg = return_map_3d_comp(p, st, e, o, C);
+    TFTrial t;
+    tf_trial(p, st, e, t);
+    double p2 = 0.0, q2 = 0.0, dg = 0.0, out = 0.0, pm = 0.0, q = 0.0;
+    const bool has = g64_failure(p, st, t, p2, q2, dg, out);
+    g64_outside(p, o, &pm, &q);
+    std::fprintf(stderr, "WP1264 last regime %d p %.6f q %.6f Phi_s - gamma_p %.2e\n", reg, pm, q, out);
+    if (reg != REGIME_FAILURE || !has || !(out > 1.0e-6) || o.gamma_p != st.gamma_p + dg ||
+        std::fabs(pm / p2 - 1.0) > 1.0e-12 || std::fabs(q / q2 - 1.0) > 1.0e-12) return 64;
+  }
+  // (h)
+  int n_h = 0;
+  for (const auto& v : g64_stalled) {
+    HSParams p = g64_params(v[0], v[1], v[2], v[3], v[4], static_cast<int>(v[5]));
+    if (!p.finalize()) return 64;
+    const double s0[6] = {v[6], v[7], v[8], 0.0, 0.0, 0.0}, e[6] = {v[10], v[11], v[12], 0.0, 0.0, 0.0};
+    HSState st, o;
+    initialize_state_from_stress(p, s0, st, v[9]);
+    const ActiveRegime reg = return_map_3d_comp(p, st, e, o, C);
+    double pm = 0.0, q = 0.0;
+    g64_outside(p, o, &pm, &q);
+    const double err = std::max(std::fabs(pm / v[13] - 1.0), std::fabs(q / v[14] - 1.0));
+    const double eg = std::fabs((o.gamma_p - st.gamma_p) / v[15] - 1.0);
+    std::fprintf(stderr, "WP1264 stalled regime %d rel p, q %.1e dgamma %.1e\n", reg, err, eg);
+    n_h += reg == REGIME_SHEAR && err < 1.0e-8 && eg < 1.0e-6;
+  }
+  if (n_h != 8) return 64;
+  std::fprintf(stderr, "WP1264 OK\n");
+  return 0;
+}
+
 // WP-1368 (issue 1368): the hardening cap at the mean tension cut. Before it the cap stayed at the committed p_p in
 // solve_tension_corner, so the stress jumped when the trial crossed p_cut, a stress-free cohesive point kept the
 // strength of its last cap position, and cone returns below the cut were accepted. Exit 68; stderr only. Marks, fixed
@@ -4103,6 +4518,8 @@ int main() {
     if (rc_g17 != 0) return rc_g17;
     const int rc_g05 = check_rankine_tension();                // WP-310 (G05), stderr only
     if (rc_g05 != 0) return rc_g05;
+    const int rc_1264 = check_wp1264_failure_return();         // WP-1264, stderr only
+    if (rc_1264 != 0) return rc_1264;
     const int rc_1368 = check_wp1368_tension_cut();            // WP-1368, stderr only
     if (rc_1368 != 0) return rc_1368;
     const int rc_g13 = check_g13_phi0();                       // WP-310 (G13), stderr only

@@ -74,6 +74,7 @@ clock, so the table describes the solver and not the profiler (d1a: +346 % → +
 - **Committed reproducible snapshot:** `Ladruno_scripts/wp260_profiles/results/<sha9>/{manifest.json,trees.json,dump_trees.txt}` (post-#1153/#1154 ranking run)
 - **Generated ranking report:** `Ladruno_scripts/wp260_profiles/RESULTS.md` (`summarize.py --from-json` rebuilds it cleanly without `.h5` files or a binary build)
 - **Re-baseline (WP-260w1, 2026-12-18):** `RESULTS_325bac210.md` from `results/full_325bac210_linux/` (job 17488, same node, binary `325bac210`: 260b + 260c2 + 260f + the cheap coarse profiler). The command is in that folder's `provenance.json`; a test pins the table byte for byte.
+- **Re-baseline (WP-260w2, 2026-12-21):** `RESULTS_ae0ecd659.md` from `results/full_ae0ecd659_linux/` (job 19300, same node, binary `ae0ecd659`, plus the layered-shell decks d6a/d6b); also pinned.
 
 ## Measured outcomes after the table (2026-12-11/12)
 
@@ -109,3 +110,43 @@ Against the #1158 table (both profiled, so the d1a gain is mostly the cheaper pr
 solver): d1a 4.4x at 1 thread and 31–37x at 8; d1b 1.9–2.1x and 4.3–4.5x; d3c 3.4x at 8 threads;
 d2/d3a/d3b 0.95–1.00x at 1 thread (a 0–5 % slowdown not yet explained).
 
+## Re-baseline on `ae0ecd659`, with layered shells (WP-260w2, 2026-12-21)
+
+`RESULTS_ae0ecd659.md` from `results/full_ae0ecd659_linux/` (job 19300, same node as the last two
+tables): 17 deck/size pairs, all rankable. The binary holds 260a, 260b, 260c2, 260f, 260f2 and 260q.
+**No eligible package clears the gate.** Against `RESULTS_325bac210.md` (both coarse-profiled):
+
+| Deck | 1 thread | 8 threads | `upd_constrained` |
+|---|---|---|---|
+| d1b [L] / [S] | 1.35x / 1.48x | **2.87x / 3.29x** | 26 / 33 % -> under 1 % |
+| d3b [L] / [S] | 1.23x / 1.28x | 1.38x / 1.72x | 26 / 30 % -> 5 / 2 % |
+| d3a [L] / [S] | 1.18x / 1.23x | 1.25x / 1.45x | 18 / 20 % -> 5 / 2 % |
+| d2 [L] / [S] | 1.07x / 1.19x | 1.14x / 1.37x | 14 / 22 % -> 9 / 11 % |
+| d1a, d3c | 1.01-1.02x | 1.06-1.13x | small before and after |
+| d4, d5 | 0.99-1.00x | 1.00x | none |
+
+The gains are 260q's, and match its own before/after (`Ladruno_files/testbed/perf/wp260q/`).
+
+**Layered shells (d6a, d6b), first measurement.** One wall, two elements:
+
+| | 1 thread [L] | 8 threads [L] | shell element | element commit | factor + solve |
+|---|---|---|---|---|---|
+| `ASDShellQ4` | 21.7 s | **4.7 s** (4.6x) | 80 % | 7 % | 12 % |
+| `ShellNLDKGQ` | 18.3 s | 16.6 s (1.1x) | 77 % | 8 % | 14 % |
+
+- `ShellNLDKGQ` is 18 % faster on one thread and 3.5x slower on eight: it does not opt in to the
+  threaded element loops.
+- **These decks carry an avoidable cost.** Under `DisplacementControl` the IMPL-EX concrete reads a
+  step ratio that changes at every iteration, so a step takes about 7 iterations where 2-3 can do
+  (WP-260r, #1413, opt-in). The shares above are for the current default.
+
+**What is left:**
+
+- **Element kernels** dominate everywhere: SANISAND 99 % of d1a, Concrete3D 74 % of d1b [L], shells
+  77-80 % of d6 [L], MCFT 98 % of d5. All but `ShellNLDKGQ`, d4 and d5 already thread, so the next
+  gains are in the material laws (`260h`; for shells, the scoping note #1412).
+- **The explicit wave decks scale poorly:** 1.4-1.7x at 8 threads. Element commit is 20-32 % of
+  their 8-thread step and speeds up only 1.2-1.3x, although `LadrunoCPML` commits on threads (the
+  shell's commit gains 5.3x). The cause is not known yet. The table does not flag it, because its
+  shares are taken at 1 thread.
+- **d2 [L]:** `soe.trisolve` 24 % (`260g`, unranked).

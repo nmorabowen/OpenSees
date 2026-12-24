@@ -987,6 +987,65 @@ def _phi_hssmall_integral(
         return val, Gur
 
 
+_ISO_BLEND = 1.0e-4      # kIsoBlend
+_RESET_GAP_FLOOR = 1.0e-2  # kResetGapFloor
+
+
+def _axis_gamma(A, vals, w2, n2):
+    """Overlay shear strain: 2 sqrt(sum_a (A_aa v_a)^2 / sum_a v_a^2), A in the increment's axes, with the blend."""
+    d = np.diag(A) * vals
+    return 2.0 * math.sqrt((float(d @ d) + 0.5 * w2 * float(np.sum(A * A))) / n2)
+
+
+def _axis_gamma_grads(vals, vecs, w, H_hat, E_hat, deps_v, w2, n2, g0, g1, gd):
+    """d(gam0, gam1, gam_dev, m)/d(eps_new), rows 0..3: dv_a = M_aa, dA_aa = 2 sum_b A_ab M_ab / (v_a - v_b)."""
+    out = np.zeros((4, 6))
+    kept = np.outer(w, w)
+    H0 = kept * H_hat
+    H1 = H0 + np.diag(vals)
+    gap = vals[:, None] - vals[None, :]
+    ok = np.abs(gap) > _RESET_GAP_FLOOR * np.max(np.abs(vals))
+    np.fill_diagonal(ok, False)
+    inv = np.where(ok, 1.0 / np.where(ok, gap, 1.0), 0.0)
+    S = {0: H0, 1: H1, 2: E_hat}
+    for k in range(6):
+        E = np.zeros((3, 3))
+        if k < 3:
+            E[k, k] = 1.0
+        else:
+            i, j = ((0, 1), (1, 2), (0, 2))[k - 3]
+            E[i, j] = E[j, i] = 0.5
+        M = vecs.T @ (E - np.trace(E) / 3.0 * np.eye(3)) @ vecs
+        dv = np.diag(M)
+        # full rotation derivative of a tensor's components in the axes: dA = A R - R A, R_ba = M_ab / (v_a - v_b)
+        R = (M * inv).T
+        dH = H_hat @ R - R @ H_hat
+        dH0 = kept * dH
+        dA = {0: dH0, 1: dH0 + np.diag(dv), 2: E_hat @ R - R @ E_hat + M}
+        dw2 = 2.0 * _ISO_BLEND**2 * deps_v if k < 3 else 0.0
+        dn2 = 2.0 * float(vals @ dv) + dw2
+        for q, g in ((0, g0), (1, g1), (2, gd)):
+            if g <= 0.0:
+                continue
+            a, da = np.diag(S[q]), np.diag(dA[q])
+            ds = 2.0 * float((a * vals) @ (da * vals + a * dv))
+            f, df = float(np.sum(S[q] ** 2)), 2.0 * float(np.sum(S[q] * dA[q]))
+            out[q, k] = (4.0 * (ds + 0.5 * (dw2 * f + w2 * df)) - g * g * dn2) / (2.0 * g * n2)
+        c = np.diag(H_hat) * vals
+        dc = 2.0 * c * (np.diag(dH) * vals + np.diag(H_hat) * dv)
+        tot = float(c @ c)
+        if tot > 0.0:
+            r = float(np.sum(c[w == 0.0] ** 2)) / tot
+            out[3, k] = (float(np.sum(dc[w == 0.0])) - r * float(np.sum(dc))) / tot
+    return out
+
+
+def _phi_m(G0, Gur, c, m, g):
+    """phi, dphi/dgamma and dphi/dm of the overlay with c_h = c / m: phi(g; m) = m phi(g / m; 1)."""
+    f, gt = _phi_hssmall_integral(G0, Gur, c, g / m)
+    return m * f, gt, f - gt * g / m
+
+
 def _hssmall_predictor(
     p: HSParams, st_n: HSState, eps_new: np.ndarray, s_n: float
 ) -> Tuple[float, np.ndarray, np.ndarray, float, bool, np.ndarray, np.ndarray]:
@@ -1029,93 +1088,79 @@ def _hssmall_predictor(
     H0 = vecs @ H0_hat @ vecs.T
     H1 = vecs @ H1_hat @ vecs.T
 
-    gam0 = math.sqrt(max(0.0, 2.0 * float(np.sum(H0 * H0))))
-    gam1 = math.sqrt(max(0.0, 2.0 * float(np.sum(H1 * H1))))
-    dgam = gam1 - gam0
-    gam_cur = math.sqrt(max(0.0, 2.0 * float(np.sum(e_rel * e_rel))))
+    # Masing factor: 1 + (reversed share) in the step of the first partial reversal
+    m_fac, m_blend = (1.0 if virgin_new else 2.0), False
+    if st_n.is_virgin and reversed_any:
+        c = np.diag(H_hat) * vals
+        R, S = float(np.sum(c[w == 0.0] ** 2)), float(c @ c)
+        m_blend = R < S
+        if m_blend:
+            m_fac = 1.0 + R / S
 
-    H1_voigt = stress_tensor_to_voigt(H1 - (np.trace(H1) / 3.0) * _I3)
-    edev_voigt = stress_tensor_to_voigt(e_rel)
-    de_voigt = stress_tensor_to_voigt(de_dev)
-
-    # Extended Masing rule: when reloading exceeds the historical maximum
-    # deviatoric strain norm since the last small-strain reset (gam_cur =
-    # |e_dev_new - e_dev_ref| > gamma_hist_max, WP-285 G08), split the step at
-    # gamma_hist_max so the loop closes on Masing (m_fac=2) and rejoins the
-    # virgin backbone (m_fac=1) beyond gamma_hist_max; H is re-seeded with e_rel.
-    if (
-        (not virgin_new)
-        and st_n.gamma_hist_max > 0.0
-        and gam_cur > st_n.gamma_hist_max + 1.0e-12
-        and dgam > 1.0e-12
-        and gam1 > 1.0e-14
-    ):
-        c_h_m = 0.385 / (2.0 * max(1.0e-12, p.gamma07_k))
-        c_h_v = 0.385 / max(1.0e-12, p.gamma07_k)
-
-        gam_v0 = max(st_n.gamma_hist_max, gam_cur - dgam)
-        dgam_v = max(0.0, gam_cur - gam_v0)
-        dgam_m = max(0.0, dgam - dgam_v)
-        gam_m1 = gam0 + dgam_m
-
-        phi_m1, gt_m1 = _phi_hssmall_integral(G0, Gur, c_h_m, gam_m1)
-        phi_m0, _ = _phi_hssmall_integral(G0, Gur, c_h_m, gam0)
-        phi_v1, gt_v1 = _phi_hssmall_integral(G0, Gur, c_h_v, gam_cur)
-        phi_v0, gt_v0 = _phi_hssmall_integral(G0, Gur, c_h_v, gam_v0)
-
-        dphi = (phi_m1 - phi_m0) + (phi_v1 - phi_v0)
-        G_sec = max(Gur, min(G0, dphi / dgam))
-        K_sec = kappa_KG * G_sec
-
-        if gam_cur - dgam < st_n.gamma_hist_max:
-            coef_gam1 = (gt_m1 - G_sec) / dgam
-            coef_gcur = (gt_v1 - gt_m1) / dgam
-        else:
-            coef_gam1 = (gt_v0 - G_sec) / dgam
-            coef_gcur = (gt_v1 - gt_v0) / dgam
-
-        dGe_deps = coef_gam1 * (2.0 / gam1) * H1_voigt + coef_gcur * (2.0 / gam_cur) * edev_voigt
-        virgin_new = True
-        H1 = e_rel.copy()
-        gam_hist_max_new = max(st_n.gamma_hist_max, gam_cur)
-        C_e = (
-            K_sec * np.outer(_I6_M, _I6_M)
-            + 2.0 * G_sec * _IDEV6
-            + 2.0 * np.outer(de_voigt, dGe_deps)
-            + kappa_KG * deps_v * np.outer(_I6_M, dGe_deps)
-        )
-        return G_sec, e_dev_new, H1, gam_hist_max_new, virgin_new, C_e, dGe_deps
-
-    gam_hist_max_new = max(st_n.gamma_hist_max, gam_cur)
-
-    m_fac = 1.0 if virgin_new else 2.0
-    c_h = 0.385 / (m_fac * max(1.0e-12, p.gamma07_k))
-
-    phi1, gt1 = _phi_hssmall_integral(G0, Gur, c_h, gam1)
-    phi0, _ = _phi_hssmall_integral(G0, Gur, c_h, gam0)
-
-    if abs(dgam) > 1.0e-12 and gam1 > 1.0e-14:
-        G_sec = (phi1 - phi0) / dgam
-        K_sec = kappa_KG * G_sec
-        dGsec_dgam1 = (gt1 - G_sec) / dgam
-        dgam1_deps = (2.0 / gam1) * H1_voigt
-        dGe_deps = dGsec_dgam1 * dgam1_deps
-        C_e = (
-            K_sec * np.outer(_I6_M, _I6_M)
-            + 2.0 * G_sec * _IDEV6
-            + 2.0 * np.outer(de_voigt, dGe_deps)
-            + kappa_KG * deps_v * np.outer(_I6_M, dGe_deps)
-        )
-        return G_sec, e_dev_new, H1, gam_hist_max_new, virgin_new, C_e, dGe_deps
+    # The measure: the diagonal in the axes of the increment (no direction: the norms)
+    w2 = (_ISO_BLEND * deps_v) ** 2
+    n2 = float(vals @ vals) + w2
+    axes = n2 > 1.0e-40
+    E_hat = vecs.T @ e_rel @ vecs
+    gam_norm = math.sqrt(2.0 * float(np.sum(e_rel * e_rel)))
+    if axes:
+        gam0, gam1, gam_cur = (_axis_gamma(A, vals, w2, n2) for A in (H0_hat, H1_hat, E_hat))
     else:
-        K_t1 = kappa_KG * gt1
-        C_e = K_t1 * np.outer(_I6_M, _I6_M) + 2.0 * gt1 * _IDEV6
-        return gt1, e_dev_new, H1, gam_hist_max_new, virgin_new, C_e, np.zeros(6)
+        gam0, gam1, gam_cur = math.sqrt(2.0 * float(np.sum(H0 * H0))), math.sqrt(2.0 * float(np.sum(H1 * H1))), gam_norm
+    dgam = gam1 - gam0
+    gam_hist_max_new = max(st_n.gamma_hist_max, gam_norm)
+    de_voigt = stress_tensor_to_voigt(de_dev)
+    c1 = 0.385 / max(1.0e-12, p.gamma07_k)
+
+    def tangent(G, dGe):
+        return (kappa_KG * G * np.outer(_I6_M, _I6_M) + 2.0 * G * _IDEV6 + 2.0 * np.outer(de_voigt, dGe)
+                + kappa_KG * deps_v * np.outer(_I6_M, dGe))
+
+    split = ((not virgin_new) and st_n.gamma_hist_max > 0.0 and gam_cur > st_n.gamma_hist_max + 1.0e-12
+             and dgam > 1.0e-12 and gam1 > 1.0e-14)
+    d0, d1, dd, dm = _axis_gamma_grads(vals, vecs, w, H_hat, E_hat, deps_v, w2, n2, gam0, gam1, gam_cur) if axes else np.zeros((4, 6))
+    if not m_blend:
+        dm = np.zeros(6)
+    if not split and not (abs(dgam) > 1.0e-12 and gam1 > 1.0e-14):
+        # no secant left: the tangent modulus at gam0, G0 / (1 + c gam0 / m)^2 below the cut-off
+        _, gt0, _ = _phi_m(G0, Gur, c1, m_fac, gam0)
+        G = max(Gur, min(G0, gt0))
+        dGe = np.zeros(6)
+        if gam0 > 1.0e-14 and G > Gur:
+            op = 1.0 + c1 * gam0 / m_fac
+            dGe = -2.0 * G0 / op**3 * c1 * (d0 / m_fac - gam0 * dm / m_fac**2)
+        return G, e_dev_new, H1, gam_hist_max_new, virgin_new, tangent(G, dGe), dGe
+
+    if split:
+        # Masing to gamma_hist_max, then the backbone; H is re-seeded with e_rel
+        full = gam_cur - dgam >= st_n.gamma_hist_max        # the whole step lies beyond gamma_hist_max
+        gam_v0, dv0 = (gam_cur - dgam, dd - d1 + d0) if full else (st_n.gamma_hist_max, np.zeros(6))
+        dgam_v, ddv = gam_cur - gam_v0, dd - dv0
+        gam_m1, dm1 = gam0 + max(0.0, dgam - dgam_v), (d0 if full else d1 - ddv)
+        a1, b1, m1 = _phi_m(G0, Gur, c1, m_fac, gam_m1)
+        a0, b0, m0 = _phi_m(G0, Gur, c1, m_fac, gam0)
+        v1, h1, _ = _phi_m(G0, Gur, c1, 1.0, gam_cur)
+        v0, h0, _ = _phi_m(G0, Gur, c1, 1.0, gam_v0)
+        dphi = (a1 - a0) + (v1 - v0)
+        ddphi = b1 * dm1 - b0 * d0 + (m1 - m0) * dm + h1 * dd - h0 * dv0
+        virgin_new, H1 = True, e_rel.copy()
+    else:
+        a1, b1, m1 = _phi_m(G0, Gur, c1, m_fac, gam1)
+        a0, b0, m0 = _phi_m(G0, Gur, c1, m_fac, gam0)
+        dphi, ddphi = a1 - a0, b1 * d1 - b0 * d0 + (m1 - m0) * dm
+    G = dphi / dgam
+    dGe_deps = (ddphi - G * (d1 - d0)) / dgam
+    if not (Gur < G < G0):
+        G, dGe_deps = max(Gur, min(G0, G)), np.zeros(6)
+    return G, e_dev_new, H1, gam_hist_max_new, virgin_new, tangent(G, dGe_deps), dGe_deps
 
 
 # --------------------------------------------------------------------------- #
 #  2D (p, q) Return-Map Solvers + Analytical Sensitivity d(p,q)/d(p_tr,q_tr,x,Ge)#
 # --------------------------------------------------------------------------- #
+SHEAR_ADM_TOL = 1.0e-9  # HSParams::kShearAdmTol (WP-1264)
+
+
 def _solve_regime1_shear(
     p: HSParams,
     p_tr: float,
@@ -1215,12 +1260,14 @@ def _solve_regime1_shear(
             break
 
     # 1D bracketed Newton-bisection fallback on q in [0, q_tr]:
+    n_inner = 35  # iterations of the inner p(q) solve
+
     def solve_p_for_q(q_val: float) -> float:
         e = inv_3Ge * (q_tr - q_val)
         p_lo = p_min_val
         p_hi = max(p_lo, p_tr + Ke * max(0.0, p.sin_psi) * c_max * e)
         p_est = max(p_lo, min(p_hi, p_tr))
-        for _ in range(35):
+        for _ in range(n_inner):
             s_psim, dspsi_dp, _ = _rowe_dilatancy(p, p_est, q_val, void_ratio, k3, Th_sig)
             cg, _, dcg_ds = gamma_factor(k1, dk1_dx, s_psim)
             r0 = p_est - p_tr - Ke * s_psim * cg * e
@@ -1253,6 +1300,7 @@ def _solve_regime1_shear(
                 qh = qm
         q_hi = ql
 
+    q_max = q_hi
     r1_hi, p_hi_sol = eval_r1_at_q(q_hi)
     if r1_hi < -1.0e-13:
         return False, p_cur, q_cur, 0.0, np.zeros((2, 4))
@@ -1283,6 +1331,22 @@ def _solve_regime1_shear(
             else 0.5 * (q_lo + q_hi)
         )
 
+    # WP-1264: the bracket holds the root, but on the kink of sin psi_m 35 inner iterations do not close p(q) and
+    # the loop above stalls above 1e-13. Bisection with 100 inner iterations, from the whole bracket (mirror of
+    # solve_regime1_shear).
+    n_inner = 100
+    q_lo, q_hi = 0.0, q_max
+    for _ in range(80):
+        q_est = 0.5 * (q_lo + q_hi)
+        r1, p_est = eval_r1_at_q(q_est)
+        if abs(r1) < 1.0e-13 or q_hi - q_lo <= 1.0e-15 * q_tr:
+            if abs(r1) < 1.0e-9:
+                return finalize_sens(p_est, q_est)
+            break
+        if r1 > 0.0:
+            q_hi = q_est
+        else:
+            q_lo = q_est
     return False, p_cur, q_cur, 0.0, np.zeros((2, 4))
 
 
@@ -2342,6 +2406,8 @@ def return_map_3d(
 
     # Try single-surface Shear (Regime 1) or Failure (Regime 2) first if shear is violated:
     # Note: e_max dilatancy cutoff is gated on st_n.void_ratio for C^1 Newton-Raphson smoothness.
+    # WP-1264: a failure return outside the shear surface, used only when no other active set closes.
+    last2 = None
     if (not solved) and (f_shear_tr > 1.0e-12 or f_fail_tr > 1.0e-12):
         ok1, p1, q1, dgam1, sens1 = _solve_regime1_shear(
             p, p_tr, q_tr, x_tr, Ke, Ge, st_n.gamma_p, st_n.void_ratio
@@ -2358,10 +2424,15 @@ def return_map_3d(
             )
             if ok2:
                 fc2 = (q2 ** 2) / (p.alpha_cap ** 2) + (p2 + p.a_apex) ** 2 - pp_hat_n ** 2
-                if fc2 <= 1.0e-8:
+                # WP-1264: a failure return is admissible only inside the shear surface too.
+                Phi2 = _phi_shear(p, p2, q2, k3_tr, Th_sig_tr)[0]
+                shear_ok = Phi2 <= st_n.gamma_p + dgam2 + SHEAR_ADM_TOL
+                if fc2 <= 1.0e-8 and shear_ok:
                     p_new, q_new, st_new.gamma_p, sens = p2, q2, st_n.gamma_p + dgam2, sens2
                     regime = "failure"
                     solved = True
+                elif fc2 <= 1.0e-8:
+                    last2 = (p2, q2, dgam2, sens2)
 
     # Try single-surface Cap (Regime 3) if not yet solved and cap is violated:
     if (not solved) and f_cap_tr > 1.0e-10:
@@ -2416,6 +2487,15 @@ def return_map_3d(
             sens, regime, solved, detached = sens_t, "tension", True, det_t
         elif solved and p_new < p_cut - 1.0e-12 * p.p_ref:
             return st_new, C_e_alg, "refused"
+
+    # WP-1264: the last resort, when a state has no admissible return (c = 0 or nearly so: next to the floored apex, or
+    # a step that unloads the point down to the cut). As in the kernel it comes after the hand-over to the mean cut, and
+    # it may not lie below the cut (p >= p_cut since WP-1368).
+    if not solved and last2 is not None and (rk or p.phi0 or not cap_hardens or last2[0] >= p_cut - 1.0e-12 * p.p_ref):
+        p_new, q_new, sens = last2[0], last2[1], last2[3]
+        st_new.gamma_p = st_n.gamma_p + last2[2]
+        regime = "failure"
+        solved = True
 
     # WP-310 (G05): the Rankine plane sigma_3 = p - k3 q >= s3c (cone first: the cone / cap return is kept when it
     # satisfies the plane; otherwise _solve_rankine_corner from st_n, regime "tension"; refused if no mode closes).

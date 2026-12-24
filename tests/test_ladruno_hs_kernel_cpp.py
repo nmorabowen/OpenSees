@@ -50,7 +50,9 @@ verifies:
      (the harness exits 38 / 37), and the G13 ISO / ISOC lines of the isotropic gamma_p-virgin tension tangent, the
      one-sided limit whatever mode the root takes (owner decision Q1(a) 2026-12-12), against the oracle; the G13
      ISONV / ISOCNV lines of the same trials from a committed gamma_p > 0 (deviatoric scale 1, review round 1).
- 14. WP-1368: the WP1368 lines (stderr) of the hardening cap at the mean tension cut: no stress jump when the trial
+ 14. WP-1264: a failure return is accepted only inside the shear surface (the harness exits 64). The WP1264 lines
+     (stderr) are compared with the oracle in test_wp1264_hs_dense_cap_return.py.
+ 15. WP-1368: the WP1368 lines (stderr) of the hardening cap at the mean tension cut: no stress jump when the trial
      crosses the cut, the shear strength of a stress-free cohesive point, no return below the cut in 200,000 random
      steps, the tangent and the surfaces in corner modes 3 to 5, the stop of a cohesionless point under p_min, also
      with -substep, and the refusal of a cone return below the cut without a solution at the cut (the harness exits 68).
