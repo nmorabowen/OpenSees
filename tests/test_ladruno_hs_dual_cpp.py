@@ -486,14 +486,14 @@ def test_g10_plaxis_measure_rows(oracle):
 
 def test_g11_contractant_rows(oracle):
     """WP-310 (G11): the contract_ scenarios (`-contractancy psi` at psi -3 in regimes 1 inside / above the ramp, 2,
-    4 inside / above the ramp, 5; liDafalias on a till-like set in regimes 1 and 4; MC and MN) ran through every leg
-    of probe() and pass its gates (bars unchanged; repeated here so a missing row cannot pass), and the
-    gamma_p-virgin isotropic TXC limit under liDafalias (QTR0VTC, the QTR0VT bars) holds. Bars:
-    wave-c/G11/declarations_after.md T6."""
+    4 inside / above the ramp, 5; liDafalias on a till-like set in regimes 1 and 4, on the plateau of the rule and,
+    WP-324, on its slope; MC and MN) ran through every leg of probe() and pass its gates (bars unchanged; repeated here
+    so a missing row cannot pass), and the gamma_p-virgin isotropic TXC limit under liDafalias (QTR0VTC, the QTR0VT
+    bars) holds. Bars: wave-c/G11/declarations_after.md T6."""
     rows = oracle[1]
     sens = [ln for ln in rows["SENS"] if ln.split()[1].startswith("contract_")]
     full = [ln for ln in rows["FULL"] if ln.split()[1].startswith("contract_")]
-    assert len(sens) == 16 and len(full) == 16, (sens, full)
+    assert len(sens) == 20 and len(full) == 20, (sens, full)
     regimes = set()
     for line in sens:
         p, kv = line.split(), _kv(line)
@@ -510,6 +510,15 @@ def test_g11_contractant_rows(oracle):
         assert float(kv["err_dualopt"]) <= TOL_DUALOPT and float(kv["sig"]) <= 1e-13, line
         if p[2] not in ("shear_cap", "failure_cap"):
             assert float(kv["err"]) <= TOL_HAND, line
+    # WP-324: solve_tension_corner modes 1 and 4 read the hand dv/ds of the rule; on its slope a wrong one shows
+    cut = {ln.split()[1]: _kv(ln) for ln in rows["SENS"] if ln.split()[1].startswith("tension_ld_")}
+    cut_full = {ln.split()[1]: _kv(ln) for ln in rows["FULL"] if ln.split()[1].startswith("tension_ld_")}
+    want = {f"tension_ld_{leg}_{lode}": m for leg, m in (("m1_direct", 1), ("m4_direct", 4), ("m4_over", 4))
+            for lode in ("mc", "mn")}
+    assert set(cut) == set(cut_full) == set(want), sorted(cut)
+    for name, m in want.items():
+        assert int(cut[name]["tmode"]) == m and float(cut[name]["err"]) <= TOL_HAND, (name, cut[name])
+        assert float(cut_full[name]["err"]) <= TOL_HAND and cut_full[name]["recon_bitid"] == "1", (name, cut_full[name])
     q = rows["QTR0VTC"]
     assert len(q) == 4, q   # MC/MN x c 5/0
     for line in q:

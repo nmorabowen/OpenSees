@@ -29,7 +29,8 @@
 //         / full / partial reset: dGe_deps vs FD, the flipped point against its -sig03 twin, and
 //         the pre-WP-268 transcription (which measures from the origin) missing the twin.
 //   tension_cut_* rows (WP-1368) the hardening cap at the mean tension cut, tension corner modes 3 (cap), 4 (shear and
-//         cap) and 5 (failure line and cap), each with the trial below the cut (direct) and above it (over).
+//         cap) and 5 (failure line and cap), each with the trial below the cut (direct) and above it (over);
+//         tension_ld_* (WP-324) modes 1 and 4 under -contractancy liDafalias, on the slope of the rule.
 //   PHI0 / PHI0MUT / PHI0ISO (WP-310 G13) phi = 0: the regime sens and C_alg against an independent
 //         dual chain; PHI0ISO the isotropic gamma_p-virgin tension tangent (owner decision Q1(a)) against the
 //         one-sided limit along TXC, as QTR0VT.
@@ -2025,7 +2026,8 @@ int main() {
   // dual IFT, C_alg vs the dual chain, -cornerSens dual, the reconstruction bit-identity), the existing gates. The
   // states are ladruno_hs_kernel_check.cpp's exit-36 legs (chosen with the oracle for their regime, sin psi_m < -1e-3
   // and >= 1e-3 in s from the rule's knots): psi -3 on base_params (regimes 1 inside / above the ramp, 2, 4 inside /
-  // above the ramp, 5) and liDafalias on a till-like set (regimes 1 and 4). Bars of
+  // above the ramp, 5) and liDafalias on a till-like set (regimes 1 and 4), on the plateau of the rule and, WP-324, on
+  // its slope (_slope: s_ld < s < sin phi_cv; the plateau legs have dv/ds = 0 and pass with a wrong derivative). Bars of
   // wave-c/G11/declarations_after.md (T6), the existing ones.
   {
     const double e_nf[6] = {2.0e-4, -1.0e-4, -1.1e-4, 5.0e-5, -2.0e-5, 1.0e-5};
@@ -2035,6 +2037,9 @@ int main() {
     const double e_ld1[6] = {1.5e-3, -5.0e-4, -6.0e-4, 3.0e-4, -1.0e-4, 1.0e-4};
     const double sig_ld4[6] = {100.0, 80.0, 80.0, 0.0, 0.0, 0.0};
     const double e_ld4[6] = {1.5e-3, 1.0e-4, 0.0, 1.0e-4, -5.0e-5, 3.0e-5};
+    const double sig_ld1s[6] = {180.0, 84.0, 80.0, 8.0, -5.0, 3.0};
+    const double sig_ld4s[6] = {180.0, 86.0, 84.0, 0.0, 0.0, 0.0};
+    const double e_ld4s[6] = {1.5e-3, -6.0e-4, -6.0e-4, 1.0e-4, -5.0e-5, 3.0e-5};
     for (int lode : {LODE_MC, LODE_MN}) {
       const char* L = (lode == LODE_MC) ? "mc" : "mn";
       HSParams pp = base_params(lode);
@@ -2059,7 +2064,9 @@ int main() {
                           {"contract_psi_shear_cap_above", &pp, sig_lat30, 1.0, e_sc2, REGIME_SHEAR_CAP},
                           {"contract_psi_failure_cap", &pp, SIG_FAIL, 1.0, E_FC, REGIME_FAILURE_CAP},
                           {"contract_ld_shear", &pt, sig_ld1, 6.0, e_ld1, REGIME_SHEAR},
-                          {"contract_ld_shear_cap", &pt, sig_ld4, 1.0, e_ld4, REGIME_SHEAR_CAP}};
+                          {"contract_ld_shear_cap", &pt, sig_ld4, 1.0, e_ld4, REGIME_SHEAR_CAP},
+                          {"contract_ld_shear_slope", &pt, sig_ld1s, 6.0, e_ld1, REGIME_SHEAR},
+                          {"contract_ld_shear_cap_slope", &pt, sig_ld4s, 1.0, e_ld4s, REGIME_SHEAR_CAP}};
       for (const Leg& g : legs) {
         Scenario sc;
         sc.name = std::string(g.n) + "_" + L;
@@ -2067,6 +2074,46 @@ int main() {
         sc.st = init_state(*g.p, g.sig, g.ocr);
         std::memcpy(sc.eps, g.e, sizeof(sc.eps));
         sc.expect = g.reg;
+        S.push_back(sc);
+      }
+      // WP-324 x WP-1368: the mean tension cut reads the hand dv/ds of the rule (solve_tension_corner modes 1 and 4), so
+      // it is held here on the slope of liDafalias (s_ld < s < sin phi_cv), base_params with psi 5: mode 1 from an
+      // overconsolidated isotropic state (the cap is far) by a fixed extension and a growing deviatoric strain, mode 4
+      // from a stress-free start, along a deviatoric ray with a little extension (direct: p_tr <= p_cut) or compression
+      // (over: p_tr > p_cut). Of the first run of points on the slope the middle one is kept.
+      HSParams pl = base_params(lode);
+      pl.psi_deg = 5.0; pl.contractancy = CONTRACTANCY_LD; pl.alpha_cap = -1.0; pl.beta_cap = -1.0;
+      if (!pl.finalize()) { std::printf("FAILPARAMS tension_ld_%s\n", L); ++n_fail; continue; }
+      const double z6[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      const double s_lo = pl.sin_phi / (2.0 - pl.sin_phi) + 0.005, s_hi = pl.sin_phicv - 0.005;
+      for (int row = 0; row < 3; ++row) {   // 0: mode 1, 1: mode 4 direct, 2: mode 4 over
+        const int want = (row == 0) ? 1 : 4;
+        const HSState s0 = (row == 0) ? init_state(pl, SIG_ISO, 15.0, 0.0) : init_state(pl, z6, 1.0);
+        const double v = (row == 2) ? 2.0e-7 : -2.0e-6;
+        const double ray[6] = {1.0e-4 + v, -4.0e-5 + v, -6.0e-5 + v, 1.0e-4, -4.0e-5, 2.0e-5};
+        auto at = [&](int k, double e[6]) {
+          scaled(ray, 0.01 * std::pow(10.0, 4.0 * k / 4000.0), e);
+          if (row == 0) for (int i = 0; i < 3; ++i) e[i] -= 2.0e-2;
+        };
+        std::vector<int> run;
+        for (int k = 0; k <= 4000; ++k) {
+          double e[6]; at(k, e);
+          HSState sn; double C[6][6];
+          bool ok = return_map_3d_comp(pl, s0, e, sn, C) == REGIME_TENSION;
+          Trial t; make_trial(pl, s0, e, t);
+          ok = ok && (t.p_tr > p_cut_of(pl)) == (row == 2) && tension_mode(pl, s0, t) == want;
+          double ps = 0.0, qs = 0.0, sens[2][4];
+          ok = ok && shipped_solve(pl, s0, t, REGIME_TENSION, ps, qs, sens);
+          const double s3 = std::max(pl.p_min, std::max(pl.p_min, ps + pl.a_apex) - t.k3 * qs);
+          const double s = t.Ths * qs / std::max(pl.p_min, 2.0 * s3 + t.Ths * qs);
+          if (ok && s > s_lo && s < s_hi) run.push_back(k); else if (!run.empty()) break;
+        }
+        char nm[64];
+        std::snprintf(nm, sizeof(nm), "tension_ld_m%d_%s_%s", want, row == 2 ? "over" : "direct", L);
+        if (run.empty()) { std::printf("FAILROW %s not found\n", nm); ++n_fail; continue; }
+        Scenario sc;
+        sc.name = nm; sc.p = pl; sc.st = s0; sc.expect = REGIME_TENSION;
+        at(run[run.size() / 2], sc.eps);
         S.push_back(sc);
       }
     }

@@ -610,12 +610,13 @@ def test_cpp17_kernel_g11_contractancy(tmp_path: Path) -> None:
     fails too, and the admissibility minimum is checked against tests/ladruno_hs_reference.py. Bars fixed before the
     runs (wave-c/G11/declarations_after.md, with amendment 1: the two near-failure regime-1 legs are judged by a
     Richardson central difference at the same 1e-7, the plain one carrying an O(h^2) truncation of ~1e-6 there on the
-    shipped default rule too)."""
+    shipped default rule too). WP-324: the liDafalias values at phi 35, psi 5 for four K0nc (G11VAL) equal the Python
+    mirror to 1e-14, and its calibrated cap to 1e-12 relative; they do not depend on K0nc."""
     _, stderr = _compile_and_run_cpp_check(tmp_path)
     assert "G11 OK" in stderr, stderr[-3000:]
     lines = stderr.splitlines()
     rule = [ln.split() for ln in lines if ln.startswith("G11RULE ")]
-    assert sorted(r[1] for r in rule) == ["ld_b1", "ld_t7", "ld_till", "off_base", "psi_m3"], rule
+    assert sorted(r[1] for r in rule) == ["ld_35_5", "ld_42_16", "ld_b1", "ld_t7", "ld_till", "off_base", "psi_m3"], rule
     for r in rule:
         assert float(r[3]) <= 1.0e-14 and float(r[5]) <= 1.0e-12 and r[7] == "1", r
     adm = [ln.split() for ln in lines if ln.startswith("G11ADM ") and "boundary" not in ln]
@@ -638,11 +639,21 @@ def test_cpp17_kernel_g11_contractancy(tmp_path: Path) -> None:
     for r in guard:
         assert 0.0 < float(r[6]) < 0.125 and r[10] == "0" and r[12] == "0", r   # D, admissible, solved
     fd = [ln.split() for ln in lines if ln.startswith("G11FD ")]
-    assert len(fd) == 16, fd
+    assert len(fd) == 20, fd
     for r in fd:
         assert float(r[6]) < -1.0e-3 and float(r[8]) >= 1.0e-3, r
+        if "_slope_" in r[1]:
+            assert float(r[12]) > 0.05, r   # dv/ds
         if r[1].startswith(("psi_shear_ramp", "psi_shear_above")):
             assert 0.0 < float(r[10]) <= 1.0e-7, r
+    val = [ln.split() for ln in lines if ln.startswith("G11VAL ")]
+    assert len(val) == 4 and len({tuple(r[4:10]) for r in val}) == 1, val
+    for r in val:
+        po = hs.HSParams(20000.0, 20000.0, 90000.0, 0.5, 0.0, 35.0, 5.0, K0nc=float(r[1]), contractancy="ld")
+        assert float(r[2]) == pytest.approx(po.alpha_cap, rel=1.0e-12), r
+        assert float(r[3]) == pytest.approx(po.beta_cap, rel=1.0e-12), r
+        for phi_m, v in zip((5.0, 10.0, 20.0, 25.0, 28.0, 30.0), r[4:10]):
+            assert abs(float(v) - hs.mobilised_sin_psi(po, math.sin(math.radians(phi_m)))[0]) <= 1.0e-14, (r[1], phi_m)
 
 
 def test_cpp17_kernel_g17_plastic_strain(tmp_path: Path) -> None:

@@ -122,10 +122,11 @@ enum SmallStrainMeasure : int {
 
 // Ladruno WP-310 (G11): contractant shear dilatancy (`-contractancy off|psi|liDafalias`). OFF is the shipped rule
 // (never contractant, psi in [0, phi]); PSI is PLAXIS HS Eq. 6.12's psi <= 0 branch (psi in [-89, phi]; for psi < 0,
-// sin psi_m = sin psi above the 3/4 sin phi threshold, ramped in like the dilatant rule); LD is PLAXIS HSsmall
-// Eq. 7.18 (the simplified Li & Dafalias 2000 contractancy) below phi_cv, psi >= 0. A parse-time constant (slot-30
-// bits 10-11 of the wire); every read is behind `contractancy != CONTRACTANCY_OFF`, so OFF adds no floating-point
-// operation and the default is bit for bit the pre-G11 kernel.
+// sin psi_m = sin psi above the 3/4 sin phi threshold, ramped in like the dilatant rule); LD is the simplified
+// Li & Dafalias (2000) contractancy of HSsmall below phi_cv, psi >= 0: Benz (2007), Eqs 7.39 and 7.40, with the lower
+// limit of PLAXIS 2026.1, Eq. 7-23 (WP-324, see ld_core). A parse-time constant (slot-30 bits 10-11 of the wire);
+// every read is behind `contractancy != CONTRACTANCY_OFF`, so OFF adds no floating-point operation and the default is
+// bit for bit the pre-G11 kernel.
 enum Contractancy : int {
   CONTRACTANCY_OFF = 0,
   CONTRACTANCY_PSI = 1,
@@ -254,11 +255,13 @@ struct HSParams {
   double Ei_ref     = 60000.0;
   double Gur_ref    = 37500.0;
   double Kur_ref    = 50000.0;
-  // Ladruno WP-310 (G11): the -contractancy liDafalias constants, M_cv = 6 sin phi_cv / (3 - sin phi_cv) and
-  // eta_K0 = 3 (1 - K0nc) / (1 + 2 K0nc). Set by finalize (before the cap calibration, which evaluates the rule on
-  // the K0nc line); read only under CONTRACTANCY_LD.
+  // Ladruno WP-310 (G11), WP-324: the -contractancy liDafalias constants, M_cv = 6 sin phi_cv / (3 - sin phi_cv),
+  // s_ld = sin phi / (2 - sin phi) (the lower limit of sin phi_m in the rule, PLAXIS 2026.1 Eq. 7-23) and x_ld =
+  // (3 - sin phi_cv) / (1 - sin phi_cv). Set by finalize (before the cap calibration, which evaluates the rule on the
+  // K0nc line); read only under CONTRACTANCY_LD.
   double M_cv       = 0.0;
-  double eta_K0     = 0.0;
+  double s_ld       = 0.0;
+  double x_ld       = 3.0;
   // Ladruno WP-310 (G13): the phi = 0 branch (Undrained B / su), selected by the input phi_deg == 0 (c > 0, psi = 0;
   // finalize refuses the rest). qf0 = 2c, the failure q at Theta = 1: f = Theta(x) q - qf0 (mc Tresca with the
   // gamma_mc smoothing, mn von Mises); s = 1 (PLAXIS's c cos(phi) form of the stiffness law at phi = 0); q_a = qf0 / Rf;
@@ -349,34 +352,28 @@ struct HSParams {
     return T(sin_psi);
   }
 
-  // Ladruno WP-310 (G11), -contractancy liDafalias below phi_cv: v(s) = min(0, max(Rowe_raw(s), LD(s))),
-  // LD = 0.1 (eta - M_cv (eta r / M_cv)^(1/15)) (PLAXIS HSsmall Eq. 7.18 with M = M_cv), eta = max(6 s /
-  // (3 - s), eta_K0) (q/p in TXC at sin phi_m = s, never below the K0nc ratio), r = Rf (1 - sin phi) / sin phi
-  // * s / (1 - s) (the kernel's q_sig / q_a at sin phi_m = s). The max with Rowe is inert: it would keep the flow
-  // from being more contractant than Rowe, but where LD < 0 Rowe stays below LD (WP-310 review round 1 scan: phi
-  // 15-50, psi 0-15, K0nc 0.2-0.98, Rf 0.5-0.99, s in [s_r, sin phi_cv): Rowe - LD <= -2.4e-4), so no test reaches
-  // it; kept as a guard (owner decision 2026-12-20: keep it, with the mirror). The min(0, .) keeps the flow never
-  // dilatant below phi_cv. Called only for s >= s_r > 0.
+  // Ladruno WP-310 (G11), WP-324, -contractancy liDafalias below phi_cv: v(s) = min(0, max(Rowe_raw(s), LD(sh))) with
+  // sh = max(s, s_ld), LD = 0.1 (M_d - M_cv X^(1/15)), M_d = 6 sh / (3 - sh), X = p_cs / p. This is Benz (2007), Box
+  // 7.2, item 4 (Eqs 7.39 and 7.40; his sign is contraction positive), with the limit s_ld of PLAXIS 2026.1, Eq. 7-23.
+  // X = (M_d / M_cv) (q_a / q) is p_cs / p of a drained TXC at constant sigma_3 to phi_cv; it reduces to
+  // x_ld (1 - sh) / (3 - sh), which is 1 at phi_cv and > 1 below it. So LD < 0 for s_ld <= s < sin phi_cv and rises to
+  // 0 at phi_cv (C0 with Rowe). Rf and K0nc are not in the rule.
+  // Before WP-324 the rule was Eq. 7.18 of the PLAXIS 2015 manual with M taken at phi_cv: the inverse ratio, with Rf,
+  // and eta held at its K0nc value. The 2015 equation, the 2026.1 equation (Eq. 7-19) and the 2026.1 figure
+  // (Fig. 7-10) disagree with each other: guide 210_ladruno_hs_plan.md, "Contractant dilatancy".
+  // The min(0, .) keeps the flow never dilatant below phi_cv; it acts only where s_ld > sin phi_cv (psi above about
+  // 13 deg at phi 35). The max with Rowe is inert (where LD < 0, Rowe stays below it) and kept as a guard (owner
+  // decision 2026-12-20). Called only for s >= s_r > 0.
   // Mirrored by tests/ladruno_hs_reference.py::_ld_core (same operation order).
   template <class T>
   T ld_core(const T& s, T* d_out) const {
-    double kr = Rf * (1.0 - sin_phi) / sin_phi;
-    T eta_s = 6.0 * s / (3.0 - s);
-    T eta, deta;
-    if (eta_s < eta_K0) {
-      eta = T(eta_K0);
-      deta = T(0.0);
-    } else {
-      eta = eta_s;
-      deta = 18.0 / ((3.0 - s) * (3.0 - s));
-    }
-    T om = 1.0 - s;
-    T r  = kr * s / om;
-    T dr = kr / (om * om);
-    T A  = (eta / M_cv) * r;
-    T Tq = pow(A, 1.0 / 15.0);
-    T LD  = 0.1 * (eta - M_cv * Tq);
-    T dLD = 0.1 * (deta - M_cv * (Tq / 15.0) * (deta / eta + dr / r));
+    const bool held = (s < s_ld);
+    T sh  = held ? T(s_ld) : s;
+    T a   = 3.0 - sh;
+    T b   = 1.0 - sh;
+    T Tq  = pow(x_ld * b / a, 1.0 / 15.0);
+    T LD  = 0.1 * (6.0 * sh / a - M_cv * Tq);
+    T dLD = held ? T(0.0) : T(0.1 * (18.0 / (a * a) + M_cv * Tq * (2.0 / 15.0) / (a * b)));
     T den   = 1.0 - s * sin_phicv;
     T rowe  = (s - sin_phicv) / den;
     T drowe = (1.0 - sin_phicv * sin_phicv) / (den * den);
@@ -391,8 +388,8 @@ struct HSParams {
   }
 
   // Ladruno WP-310 (G11): ld_core above s_r = kPsiRampFrac sin phi; below it the onset ramp v(s_r) s / s_r
-  // (sin psi_m(0) = 0, bounded slope: LD's (s)^(1/15) has an infinite slope at 0). Mirrored by
-  // tests/ladruno_hs_reference.py::_contractant_ld.
+  // (sin psi_m(0) = 0, which the q = 0 solvers and the isotropic tangent need; the published rule keeps its plateau
+  // value down to s = 0). Mirrored by tests/ladruno_hs_reference.py::_contractant_ld.
   template <class T>
   T contractant_ld(const T& s, T* d_out) const {
     double s_r = kPsiRampFrac * sin_phi;
@@ -495,16 +492,18 @@ struct HSParams {
       alpha_cap = 0.0;
       beta_cap  = 0.0;
       M_cv      = 0.0;
-      eta_K0    = 0.0;
+      s_ld      = 0.0;
+      x_ld      = 3.0;
       return true;
     }
     qf0 = 0.0;
 
-    if (K0nc >= 1.0) return false;  // eta_K0 = 0: the cap aspect ratio is undefined
+    if (K0nc >= 1.0) return false;  // eta_k0 = 0 in the calibration: the cap aspect ratio is undefined
     // Ladruno WP-310 (G11): the liDafalias constants, before the calibration (it evaluates the rule on the
     // K0nc line). Plain assignments: no other derived value reads them, so OFF is unchanged.
-    M_cv   = 6.0 * sin_phicv / (3.0 - sin_phicv);
-    eta_K0 = 3.0 * (1.0 - K0nc) / (1.0 + 2.0 * K0nc);
+    M_cv = 6.0 * sin_phicv / (3.0 - sin_phicv);
+    s_ld = sin_phi / (2.0 - sin_phi);
+    x_ld = (3.0 - sin_phicv) / (1.0 - sin_phicv);
     if (r_k0_raw() >= 0.99) calib_flags |= CALIB_K0_AT_LIMIT;
 
     if (user_alpha_cap > 0.0) alpha_cap = user_alpha_cap;

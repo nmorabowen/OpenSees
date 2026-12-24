@@ -569,8 +569,9 @@ static void* parseLadrunoHSCommon(bool presetSmallStrain) {
     } else if (std::strcmp(flag, "-contractancy") == 0) {
       // Ladruno WP-310 (G11): contractant shear dilatancy. off / none (default): never contractant, psi in
       // [0, phi], bit for bit as before. psi: PLAXIS HS Eq. 6.12, psi in [-89, phi] (sin psi_m = sin psi above the
-      // 3/4 sin phi threshold for psi < 0). liDafalias (li-dafalias, LD): PLAXIS HSsmall Eq. 7.18 below phi_cv,
-      // psi >= 0. The psi range is checked after the loop (options in any order).
+      // 3/4 sin phi threshold for psi < 0). liDafalias (li-dafalias, LD): below phi_cv the rule of Benz (2007)
+      // Eqs 7.39-7.40 with the limit of PLAXIS 2026.1 Eq. 7-23 (WP-324; before it the PLAXIS 2015 equation with M at
+      // phi_cv), psi >= 0. The psi range is checked after the loop (options in any order).
       const char* s = (OPS_GetNumRemainingInputArgs() > 0) ? OPS_GetString() : nullptr;
       if (s != nullptr && (std::strcmp(s, "off") == 0 || std::strcmp(s, "none") == 0)) {
         p.contractancy = CONTRACTANCY_OFF;
@@ -2619,7 +2620,7 @@ void LadrunoHS::Print(OPS_Stream& s, int) {
     s << "  substep tol 1e-" << params_.substep_exp << " (modified Euler on the stiffness scale)" << endln;
   // Ladruno WP-310 (G11): the contractancy mode, only when it is on (the default prints nothing new).
   if (params_.contractancy == CONTRACTANCY_LD)
-    s << "  contractancy=liDafalias (PLAXIS HSsmall Eq. 7.18 below phi_cv; M = M_cv = " << params_.M_cv << ")"
+    s << "  contractancy=liDafalias (Benz 2007 Eqs 7.39-7.40, limit PLAXIS 2026.1 Eq. 7-23; M_cv = " << params_.M_cv << ")"
       << endln;
   else if (params_.contractancy == CONTRACTANCY_PSI)
     s << "  contractancy=psi (PLAXIS HS Eq. 6.12: for psi < 0, sin psi_m = sin psi = " << params_.sin_psi

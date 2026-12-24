@@ -135,9 +135,9 @@ class HSParams:
     ss_measure: str = "norm"
     # WP-310 (G11): mirror of HSParams::contractancy (`-contractancy`): "off" (default, never
     # contractant; psi in [0, phi]), "psi" (PLAXIS HS Eq. 6.12: psi in [-89, phi], sin psi_m = sin psi
-    # above the 3/4 sin phi threshold for psi < 0) or "ld" (PLAXIS HSsmall Eq. 7.18, the simplified
-    # Li & Dafalias contractancy below phi_cv; psi >= 0). After ss_measure: positional constructions
-    # are unchanged.
+    # above the 3/4 sin phi threshold for psi < 0) or "ld" (the simplified Li & Dafalias
+    # contractancy below phi_cv, Benz 2007 Eqs 7.39-7.40 with the limit of PLAXIS 2026.1 Eq. 7-23 (WP-324);
+    # psi >= 0). After ss_measure: positional constructions are unchanged.
     contractancy: str = "off"
     # WP-310 (G05): mirror of HSParams::tension_mode (`-tension`): "mean" (default, the cut on the mean stress
     # p >= p_cut = max(p_min - a, -sigma_t)) or "rankine" (the principal-stress cutoff sigma_3 >= -sigma_t at the
@@ -166,7 +166,8 @@ class HSParams:
     Gur_ref: float = field(init=False)
     Kur_ref: float = field(init=False)
     M_cv: float = field(init=False, default=0.0)     # WP-310 (G11): 6 sin phi_cv / (3 - sin phi_cv)
-    eta_K0: float = field(init=False, default=0.0)   # WP-310 (G11): 3 (1 - K0nc) / (1 + 2 K0nc)
+    s_ld: float = field(init=False, default=0.0)     # WP-324: sin phi / (2 - sin phi), PLAXIS 2026.1 Eq. 7-23
+    x_ld: float = field(init=False, default=3.0)     # WP-324: (3 - sin phi_cv) / (1 - sin phi_cv)
     D_min: float = field(init=False, default=1.0)    # WP-310 (G11): contractancy_admissible's minimum
     # WP-310 (G13), mirror of HSParams::phi0 / qf0: the phi = 0 branch (Undrained B / su), selected by phi_deg == 0;
     # qf0 = 2c (the failure q at Theta = 1), s = 1, q_a = qf0 / Rf, psi_m = 0, no cap (alpha = beta = 0, p_p = 0),
@@ -263,7 +264,8 @@ class HSParams:
             self.alpha_cap = 0.0
             self.beta_cap = 0.0
             self.M_cv = 0.0
-            self.eta_K0 = 0.0
+            self.s_ld = 0.0
+            self.x_ld = 3.0
             return
         self.qf0 = 0.0
 
@@ -272,7 +274,8 @@ class HSParams:
         # WP-310 (G11): the -contractancy liDafalias constants (read by mobilised_sin_psi, so before the
         # cap calibration, which evaluates the rule on the K0nc line).
         self.M_cv = 6.0 * self.sin_phicv / (3.0 - self.sin_phicv)
-        self.eta_K0 = 3.0 * (1.0 - self.K0nc) / (1.0 + 2.0 * self.K0nc)
+        self.s_ld = self.sin_phi / (2.0 - self.sin_phi)
+        self.x_ld = (3.0 - self.sin_phicv) / (1.0 - self.sin_phicv)
         self.calib_flags = 0
         if self.alpha_cap <= 0.0 or self.beta_cap <= 0.0:
             alpha_cal, beta_cal = calibrate_cap_parameters(self)
@@ -321,22 +324,16 @@ def _contractant_psi(p: HSParams, s: float) -> Tuple[float, float]:
 
 
 def _ld_core(p: HSParams, s: float) -> Tuple[float, float]:
-    """-contractancy liDafalias below phi_cv: v(s) = min(0, max(Rowe_raw(s), LD(s))) and dv/ds, with
-    LD = 0.1 (eta - M_cv (eta r / M_cv)^(1/15)) (PLAXIS HSsmall Eq. 7.18), eta = max(6 s / (3 - s), eta_K0),
-    r = Rf (1 - sin phi) / sin phi * s / (1 - s) (the kernel's q_sig / q_a). Mirrors HSParams::ld_core."""
-    kr = p.Rf * (1.0 - p.sin_phi) / p.sin_phi
-    eta_s = 6.0 * s / (3.0 - s)
-    if eta_s < p.eta_K0:
-        eta, deta = p.eta_K0, 0.0
-    else:
-        eta, deta = eta_s, 18.0 / ((3.0 - s) * (3.0 - s))
-    om = 1.0 - s
-    r = kr * s / om
-    dr = kr / (om * om)
-    A = (eta / p.M_cv) * r
-    T = A ** (1.0 / 15.0)
-    LD = 0.1 * (eta - p.M_cv * T)
-    dLD = 0.1 * (deta - p.M_cv * (T / 15.0) * (deta / eta + dr / r))
+    """-contractancy liDafalias below phi_cv: v(s) = min(0, max(Rowe_raw(s), LD(sh))) and dv/ds, sh = max(s, s_ld),
+    LD = 0.1 (6 sh / (3 - sh) - M_cv X^(1/15)), X = p_cs / p = x_ld (1 - sh) / (3 - sh) (Benz 2007, Box 7.2; the limit
+    s_ld is PLAXIS 2026.1 Eq. 7-23; WP-324). Mirrors HSParams::ld_core."""
+    held = s < p.s_ld
+    sh = p.s_ld if held else s
+    a = 3.0 - sh
+    b = 1.0 - sh
+    T = (p.x_ld * b / a) ** (1.0 / 15.0)
+    LD = 0.1 * (6.0 * sh / a - p.M_cv * T)
+    dLD = 0.0 if held else 0.1 * (18.0 / (a * a) + p.M_cv * T * (2.0 / 15.0) / (a * b))
     den = 1.0 - s * p.sin_phicv
     rowe = (s - p.sin_phicv) / den
     drowe = (1.0 - p.sin_phicv * p.sin_phicv) / (den * den)
