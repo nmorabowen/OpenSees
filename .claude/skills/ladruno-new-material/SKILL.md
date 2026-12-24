@@ -321,6 +321,10 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       truncation: same state on the default path, vary h (h^2 scaling = truncation), Richardson at the
       same bar; never move the bar or the state after the result (WP-310 G11). Quirks: "Central-difference
       truncation near the HS failure line looks like a tangent error".
+- [ ] A tangent leg for a flow rule sits where the rule's slope is NOT zero, and one leg covers every return
+      that reads the hand derivative (WP-324: after a limit was added, both `ld_` legs of the HS harness lay on
+      the plateau and passed with half of the derivative deleted). Quirks: "A tangent leg on a flat part of a
+      flow rule passes with a wrong derivative".
 - [ ] A surface added to a NON-ASSOCIATED multi-surface return (a tension plane next to a cone and a cap) is
       tried AFTER the existing return, and only where that result violates it: the active set is not unique,
       and the new corner first jumped the stress by 26-45 kPa within one 2e-6 increment (WP-310 G05). Test

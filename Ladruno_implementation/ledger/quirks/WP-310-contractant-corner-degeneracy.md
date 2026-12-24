@@ -30,3 +30,9 @@ pr: "#1280"
 - **Generalises to:** any flow-rule option that changes the sign of a plastic volumetric term in a
   multi-surface return (corner determinants written for one sign), and any `recvSelf` that re-derives
   parameters: a validation it runs must decide whether the restore succeeds.
+
+#### Follow-up (WP-324)
+`-contractancy liDafalias` runs a rule that contracts more at the default K0nc, so $D_{min}$ falls a little. The grid check and
+$\kappa = 0.25$ stay as they are. At phi 35, psi 0 the smallest accepted cap $\alpha$ rises from 0.232 to 0.279. Newly refused:
+1 of 20000 random loose-sand sets (its $\alpha$ is 0.28), none of 20000 each of soft clay, till and dense sand. An older database
+whose set falls below the bound with the new rule is refused at restore, with the message of the check.
