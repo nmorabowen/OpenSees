@@ -316,3 +316,27 @@ def test_the_current_layout_carries_everything(ops, deck, tmp_path):
     assert _i(ops, "tangent") == 1
     _steps(ops, steps[half:])
     assert _all(ops) == end
+
+
+def _payload(folder, name):
+    """The host's pack as FileDatastore writes it: the longest vector, after two integers of its own."""
+    f = max(folder.glob(name + ".VECs.*"), key=lambda p: int(p.name.split(".")[-2]))
+    return np.frombuffer(f.read_bytes(), dtype="<f8", offset=8)
+
+
+def test_nothing_follows_the_record(ops, tmp_path):
+    """A build from before WP-1483 reads the blocks of its version and stops there, so the record has to begin
+    where the pack without it ends. The coarse grid never starts here: the two runs are the same run."""
+    never = 987654
+    pack = {}
+    for name, opts in (("off", ()), ("two", ("-precond", "twoLevel", "-coarseAfter", never))):
+        _slope(ops, "full", *opts)
+        _steps(ops, GROW[:2])
+        ops.database("File", str(tmp_path / name))
+        ops.save(1)
+        pack[name] = _payload(tmp_path, name)
+    off, two = pack["off"], pack["two"]
+    assert off[0] == two[0] == CURRENT and len(two) > len(off) + 2
+    assert list(two[len(off):len(off) + 2]) == [1.0, never]            # -coarseIncrements, -coarseAfter
+    other = [(a, b) for a, b in zip(off, two[:len(off)]) if a != b]
+    assert (1.0, 2.0) in other and len(other) <= 4, other              # the preconditioner; three wall clocks
