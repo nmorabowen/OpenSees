@@ -147,6 +147,11 @@ applies. Items marked **[lint]** are enforced by `python ci/check_quirk_patterns
       the cutoff AT the floored apex with dilatancy on. Quirks: "A mean-stress tension cutoff at a
       FLOORED apex that collapses every p_tr <= p_cut trial to p_cut*I skips the tension multiplier
       test".
+- [ ] A corner with a cutoff keeps the hardening of every surface that hardens just beside it, and the
+      cutoff is tested on the RETURNED stress too, not only on the trial (LadrunoHS froze the cap at the
+      mean cut: 0.55 kPa of jump, 1.5 kPa of shear strength instead of 17.5, WP-1368). Scan the crossing
+      with each hardening surface active. Quirks: "Footing BVPs stall with "material refused" on a mesh
+      that converged when coarser", follow-up WP-1368.
 - [ ] A reset of a history (stage flip, "reset small strain") must reset EVERY origin that history
       is measured from, or the gravity strain re-enters it at the first post-reset cycle (LadrunoHS
       Masing rejoin, WP-285 G08). Gate it with a staged point against its `-sig03` twin on the
