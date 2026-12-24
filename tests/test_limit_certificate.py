@@ -156,6 +156,8 @@ def test_tables_match_the_frozen_contract():
     assert (lc.FORMAT_METHOD, lc.FORMAT_REFUSAL) == (ct.FORMAT_METHOD, ct.FORMAT_REFUSAL)
     assert set(lc.KAPPA_SVD_METHODS) == ct.KAPPA_SVD_METHODS and set(lc.KAPPA_EIGEN_METHODS) == ct.KAPPA_EIGEN_METHODS
     assert set(lc.DEPENDENT_ROUTES) == ct.DEPENDENT_ROUTES and set(lc.INTERIOR_SOURCES) == ct.INTERIOR_SOURCES
+    assert set(lc.DOMAIN_CLAIMS) == set(ct.DOMAIN_CLAIMS) and set(lc.ETA_ROUTES) == ct.ETA_ROUTES
+    assert set(lc.WITHDRAWN_CHECKERS) == ct.WITHDRAWN_CHECKERS
     assert set(lc.REFUSAL_KINDS) == ct.REFUSAL_KINDS and set(lc.REFUSAL_STAGES) == ct.REFUSAL_STAGES
     assert lc.CHECKER_NAME not in ct.NON_GATE_CHECKERS
 
@@ -2533,3 +2535,1090 @@ def test_failed_first_estimate_is_raised_only_by_the_search_that_needs_it(monkey
     exact = lc.Conditioning(*near_dependent_block(0.0), dense_entries_max=0)
     assert exact.kappa is None and exact.refusal["kind"] == "conditioning" and exact.refusal["stage"] == "kappa_bound"
     assert "ArpackNoConvergence" in exact.refusal["detail"]
+
+
+# ---------------------------------------------------------------------------------------------
+# Amendment 6: the false certificates of version 0.2.0, one test for each (19.6)
+# ---------------------------------------------------------------------------------------------
+
+def offered(name, problem, arrays, formulation, fields, value=None, **extra):
+    """A result document around any field. Without ``value`` it carries the plain value of the field (17.4 step 1), or 1
+    where that is not a finite number: what a producer in good faith, or one after a certificate, would write."""
+    if value is None:
+        model = lc.Model(problem, arrays)
+        query = lc.Query(model, problem["queries"][0])
+        system = lc.UpperSystem(model, query, formulation)
+        with np.errstate(all="ignore"):
+            state = lc.UpperState(model, system, query, system.pack(fields.get("element_velocity", fields.get("velocity")),
+                                                                    fields["footing_velocity"]))
+        value = state.plain_value if state.plain_value is not None and math.isfinite(state.plain_value) else 1.0
+    bound = "lower" if formulation == ct.LOWER_ID else "upper"
+    return make_result(name, problem, arrays, bound, float(value), fields, formulation, **extra)
+
+
+def moving(arrays, velocity, formulation, footing=NO_FOOTING):
+    """Arrays of an Upper result from nodal velocities, which the jump formulation takes element by element."""
+    if formulation == ct.JUMP_ID:
+        return {"element_velocity": velocity if velocity.ndim == 3 else velocity[arrays["tets"]], "footing_velocity": footing}
+    return {"velocity": velocity, "footing_velocity": footing}
+
+
+def never_false(problem, arrays, result, fields, exact, **options):
+    """Check a field against the known collapse load. "certified" is said only of a true bound; otherwise the reason."""
+    with np.errstate(all="ignore"):
+        outcome = lc.check(problem, arrays, result, fields, **options)
+    if outcome.refusal is not None:
+        return outcome.refusal["stage"]
+    if not outcome.certified:
+        assert not lc.gate_admissible(outcome.certificate, method=outcome.method, result_arrays=fields, result=result)
+        return outcome.reasons[0]
+    value, floor = outcome.certificate["value_certified"], outcome.certificate["floor"]
+    if result["bound"] == "upper":
+        assert value + floor >= exact and value >= exact * (1.0 - 1e-9), (value, floor, exact)
+    else:
+        assert value - floor <= exact and value <= exact * (1.0 + 1e-9), (value, floor, exact)
+    return "certified"
+
+
+UPPERS = pytest.mark.parametrize("formulation", [ct.CONTROL_ID, ct.JUMP_ID])
+MISES_BAR, FRICTION_BAR = "von_mises k 1.0", "drucker_prager k 1.0 alpha 0.2"
+FRICTION_LOAD = 1.0 / (1.0 / ct.S3 + 0.2)
+
+
+@UPPERS
+def test_velocity_whose_squares_vanish_certifies_nothing(formulation):
+    """Finding 1. Scaled down to where the squares of the strain rates are below the smallest double, an inadmissible
+    field had no violation and no dissipation left. The ranges of 19.6.1 end it as ``no_candidate``."""
+    problem, arrays = ct.free_bar(FRICTION_BAR)
+    outside = arrays["nodes"] * np.array([1.0, -0.4, -0.4])
+    seen = {}
+    for power in (0, 40, -60, -300, -530, -537, -541, -560):
+        doc, fields = offered("bar", problem, arrays, formulation, moving(arrays, 2.0 ** power * outside, formulation))
+        seen[power] = never_false(problem, arrays, doc, fields, FRICTION_LOAD)
+    assert seen.pop(0) == seen.pop(40) == seen.pop(-60) == "flow_violation_too_large"
+    assert set(seen.values()) == {"no_candidate"}
+    # Rule 3: a translation of unit speed keeps v_ref in its range while the strain rate vanishes under it.
+    problem, arrays = ct.free_bar(MISES_BAR)
+    for power in (-300, -530, -537, -541):
+        for size in (1.0, 1.2, 1.4):
+            v = size * 2.0 ** power * arrays["nodes"] * np.array([1.0, 0.0, -1.0]) + np.array([0.0, 1.0, 0.0])
+            doc, fields = offered("bar", problem, arrays, formulation, moving(arrays, v, formulation), ct.S3)
+            assert never_false(problem, arrays, doc, fields, ct.S3) == "no_candidate"
+
+
+@UPPERS
+def test_velocity_whose_squares_overflow_certifies_nothing(formulation):
+    """Finding 2. Where |D|^2 overflows and the deviator does not, the violation was finite over an infinite scale."""
+    problem, arrays = ct.free_bar(FRICTION_BAR)
+    for share in (-0.25, -0.2, -0.15):
+        for scale in (2.0 ** 100, 1.3e154, 1.33e154, 1.36e154, 1e200):
+            v = scale * arrays["nodes"] * np.array([1.0, share, share])
+            doc, fields = offered("bar", problem, arrays, formulation, moving(arrays, v, formulation))
+            assert never_false(problem, arrays, doc, fields, FRICTION_LOAD) == "no_candidate"
+
+
+def refused_alike(problem, arrays, code):
+    """The checker and the contract's validator refuse a rehashed problem document with the same code."""
+    ct.rehashed_problem(problem, arrays)
+    with pytest.raises(ct.ContractError) as error:
+        ct.validate_problem(problem, arrays)
+    assert error.value.code == code
+    with pytest.raises(lc.Refusal) as error, np.errstate(all="ignore"):
+        lc.Model(problem, arrays)
+        lc.Query(lc.Model(problem, arrays), problem["queries"][0])
+    assert error.value.code == code
+
+
+def test_strength_and_size_have_a_range():
+    """Findings 1, 2 and 10. A strength of 1e-165 made the stress invariants of a field far outside yield vanish, and a
+    body of 1e80 metres made areas and volumes overflow."""
+    for strength in (1e-165, 1e-31, 1e31):
+        problem, arrays = ct.free_bar(MISES_BAR)
+        problem["regions"][0]["k"] = strength
+        refused_alike(problem, arrays, "value_range")
+    for size in (1e-80, 1e-31, 1e31, 1e80, 1e103):
+        problem, arrays = ct.free_bar(MISES_BAR)
+        arrays["nodes"] = arrays["nodes"] * size
+        problem["length_scale"] = size
+        refused_alike(problem, arrays, "value_range")
+
+
+@pytest.mark.parametrize("miss", [1e-1, 1e-3])
+def test_vanishing_squares_make_no_feasible_witness(miss):
+    """Finding 3. A frictional field with a violation of ``miss`` times its size, shrunk until the squares of the violation
+    vanished and those of the field did not, was a witness with rho = 0. The ratio no longer depends on the size."""
+    problem, arrays = ct.free_bar(FRICTION_BAR)
+    slope = 3.0 * math.sqrt(2.0) * 0.2 * math.sqrt(2.0 / 3.0)
+    share = (slope - 1.0) / (2.0 + slope) - miss
+    seen = []
+    for scale in (1.0, 1e-159, 1e-160, 3e-162, 1e-165):
+        v = scale * arrays["nodes"] * np.array([1.0, share, share])
+        doc, fields = offered("bar", problem, arrays, ct.JUMP_ID, moving(arrays, v, ct.JUMP_ID), FRICTION_LOAD if scale < 1.0 else None)
+        record, report = lc.feasibility(problem, arrays, doc, fields)
+        ct.validate_feasibility(record, problem)
+        assert record["status"] == "inconclusive" and (scale == 1.0 or record["witness_result_sha256"] is None)
+        assert not lc.gate_admissible(record) and not ct.gate_admissible(record)
+        seen.append(record["rho_feas"])
+    assert seen[0] > 0.5 * miss and seen == pytest.approx([seen[0]] * len(seen), rel=1e-12)
+
+
+@UPPERS
+def test_translation_cannot_hide_a_missing_contraction(formulation):
+    """Finding 4. Every flow condition was relative to the largest velocity, and a rigid translation costs nothing."""
+    problem, arrays = ct.free_bar(MISES_BAR)
+    seen = {}
+    for power in (0, 20, 30, 40, 48, 60):
+        for miss in (0.0, 1e-9, 1e-4, 1.0):
+            v = arrays["nodes"] * np.array([1.0, -0.5 * (1.0 - miss), -0.5 * (1.0 - miss)]) + 2.0 ** power * np.array([1.0, 1.0 / 3.0, 0.7])
+            doc, fields = offered("bar", problem, arrays, formulation, moving(arrays, v, formulation))
+            seen[power, miss] = never_false(problem, arrays, doc, fields, ct.S3)
+    assert seen[0, 0.0] == "certified" and all(seen[power, miss] != "certified" for power, miss in seen if miss >= 1e-4 or power >= 48)
+
+
+TALL_CAP_CASE = """
+case am6_tall_cap
+units       length m; force kN; stress kPa
+box         0 0 0 1 100000 1
+mesh        1 4 1
+region      soil von_mises k 1.0
+footing     cap xref 0.5 100000 0.5 law bonded
+boundary    base fixed plane y 0
+boundary    top footing plane y 100000 footing cap
+boundary    x0 footing plane x 0 footing cap
+boundary    x1 footing plane x 1 footing cap
+boundary    z0 symmetry plane z 0
+boundary    z1 symmetry plane z 1
+query       q ray
+F1          cap 1 0 0 0 0 0
+restrained  cap uy uz rx ry rz
+end
+"""
+
+
+def test_free_pressure_cannot_hide_a_missing_force():
+    """Finding 5. In a closed von Mises body a uniform pressure costs nothing, and the stress scale grew with it until the
+    equality test no longer saw the load. A cap slides over a fixed base of unit area, so the exact load is k = 1; with a
+    pressure of 2^36 and a shear of 0.89 any load up to several times that was certified. The last field leans the
+    pressure by one unit in the last place over the height, a real thrust that the stored numbers barely show."""
+    problem, arrays = ct.build_case_problem(ct.parse_case_text(TALL_CAP_CASE)["am6_tall_cap"], 0)
+    x = arrays["nodes"][arrays["tets"][:, :4], 0]
+    for pressure in (2.0 ** 20, 2.0 ** 36, 2.0 ** 38):
+        shear = 1.0 - 1.6e-12 * pressure
+        for more in (0.2, 0.4, None):
+            sigma = np.zeros((len(arrays["tets"]), 4, 6))
+            sigma[..., :3], sigma[..., 3] = pressure, shear
+            if more is None:
+                sigma[..., 0] += np.spacing(pressure) * x
+            load = shear + (max(0.4, np.spacing(pressure) * 1e5) if more is None else more)
+            doc, fields = offered("am6_tall_cap", problem, arrays, ct.LOWER_ID,
+                                  {"sigma": sigma, "resultant": ct.fixture_resultant(problem, arrays, sigma)}, load)
+            assert never_false(problem, arrays, doc, fields, 1.0) != "certified"
+    # The same pressure on a body of ordinary shape, with loads above the exact one. Next to it the projection may bring
+    # the claim back; 0.2 above it nothing can.
+    problem, arrays = ct.build_case_problem(ct.parse_case_text(ct.SLIP_BLOCK_CASE)["vm_slip_block"], 0)
+    for pressure in (1e6, 1e9, 1e12, 1e13):
+        for load, shear in ((1.0 + 1e-13 * pressure, 1.0), (1.2, 0.9), (1.2, 1.2)):
+            sigma = np.zeros((len(arrays["tets"]), 4, 6))
+            sigma[..., :3], sigma[..., 3] = -pressure, shear
+            doc, fields = offered("vm_slip_block", problem, arrays, ct.LOWER_ID,
+                                  {"sigma": sigma, "resultant": ct.fixture_resultant(problem, arrays, sigma)}, load)
+            assert never_false(problem, arrays, doc, fields, 1.0) != "certified" or load < 1.0 + 1e-6
+
+
+@pytest.mark.parametrize("height", [1, 2])
+def test_skipped_combination_cannot_hide_an_unbalanced_load(height):
+    """Finding 5, second form (19.6.3): a free body under a pressure of 1e9 k and a load on its top alone. The exact
+    multiplier is 0, and the only row combination that says so is one that the kappa proof leaves out."""
+    problem, arrays = ct.free_block(height, 0)
+    sigma = np.zeros((len(arrays["tets"]), 4, 6))
+    sigma[..., :3] = -1e9
+    doc, fields = offered("am6_free_block", problem, arrays, ct.LOWER_ID, {"sigma": sigma, "resultant": NO_FOOTING}, 5e-5)
+    outcome = lc.check(problem, arrays, doc, fields)
+    assert outcome.refusal is not None or not outcome.certified
+    # The balanced load of the same body is no trouble.
+    problem, arrays = ct.free_block(height, -1)
+    sigma[..., 2] += 1e-3
+    doc, fields = offered("am6_free_block", problem, arrays, ct.LOWER_ID, {"sigma": sigma, "resultant": NO_FOOTING}, 1e-3)
+    assert lc.check(problem, arrays, doc, fields).refusal is None
+
+
+@UPPERS
+@pytest.mark.parametrize("alpha", [1e-13, 1e-12, 1e-11, 1e-9, 1e-6, 1e-3])
+def test_margin_of_the_flow_rule_is_never_a_credit(formulation, alpha):
+    """Finding 6. For a small friction the dissipation k theta / (3 alpha) lives in the dilation, and the cone margin
+    allowed most of that dilation to be missing. A vertex never dissipates less than its isochoric part (19.6.2)."""
+    problem, arrays = ct.free_bar(f"drucker_prager k 1.0 alpha {alpha!r}")
+    exact = 1.0 / (1.0 / ct.S3 + alpha)
+    slope = 3.0 * math.sqrt(2.0) * alpha * math.sqrt(2.0 / 3.0)
+    for share in (0.0, 0.5, 0.95):
+        theta = slope * 1.5 - share * 1e-12 * math.sqrt(1.5)
+        v = arrays["nodes"] * np.array([1.0, 0.5 * (theta - 1.0), 0.5 * (theta - 1.0)])
+        doc, fields = offered("bar", problem, arrays, formulation, moving(arrays, v, formulation))
+        verdict = never_false(problem, arrays, doc, fields, exact)
+        assert verdict in (("certified",) if alpha >= 1e-6 else ("equality_ill_conditioned", "value_mismatch"))
+
+
+COHESIONLESS_NEIGHBOUR = """
+case am6_two_soils
+units       length m; force kN; stress kPa
+box         0 0 0 2 1 1
+mesh        2 1 1
+region      soil drucker_prager k 1.0 alpha 0.2
+boundary    sym symmetry plane z 0 range x 0 1
+boundary    load traction plane z 1 range x 0 1 t1 0 0 1
+boundary    z0 free plane z 0
+boundary    z1 free plane z 1
+boundary    x0 free plane x 0
+boundary    x1 free plane x 2
+boundary    y0 free plane y 0
+boundary    y1 free plane y 1
+query       q ray
+end
+"""
+
+
+@pytest.mark.parametrize("weak", [0.0, 1e-13, 1e-9])
+def test_free_region_cannot_set_the_velocity_scale(weak):
+    """Finding 7. A cohesionless neighbour may expand as fast as it likes at no cost, and its speed was the scale that the
+    violation in the loaded soil was compared with."""
+    problem, arrays = ct.build_case_problem(ct.parse_case_text(COHESIONLESS_NEIGHBOUR)["am6_two_soils"], 0)
+    problem = copy.deepcopy(problem)
+    x = arrays["nodes"][arrays["tets"]]
+    loose = x[:, :4, 0].mean(axis=1) > 1.0
+    problem["regions"].append(dict(problem["regions"][0], name="loose", k=weak))
+    arrays = dict(arrays, element_region=loose.astype("<i8"))
+    ct.rehashed_problem(problem, arrays)
+    for speed in (1.0, 1e10, 1e12, 1e14):
+        field = x * np.array([-0.5, -0.5, 1.0])
+        field[loose] = speed * (x[loose] - np.array([-0.5, 0.5, 0.5]))
+        doc, fields = offered("am6_two_soils", problem, arrays, ct.JUMP_ID, moving(arrays, field, ct.JUMP_ID))
+        assert never_false(problem, arrays, doc, fields, FRICTION_LOAD) != "certified"
+
+
+def test_geometry_and_reference_points_are_tied_to_the_body():
+    """Finding 9. With a tiny length_scale, or a reference point far from the plate, the rotation columns drowned the
+    translation of the plate, and the soil was free to stay at rest under a moving plate."""
+    for change in ({"length_scale": 1e-15}, {"length_scale": 1e-4}, {"length_scale": 1e4}, {"length_scale": 1e12}):
+        problem, arrays = case_problem("vm_plate_shear")
+        problem = dict(copy.deepcopy(problem), **change)
+        refused_alike(problem, arrays, "length_scale")
+    for far in (2e3, 1e15, 1e20):
+        problem, arrays = case_problem("vm_plate_shear")
+        problem = copy.deepcopy(problem)
+        problem["footings"][0]["x_ref"] = [far, 1.0, 0.0]
+        refused_alike(problem, arrays, "footing_x_ref")
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    still = moving(arrays, np.zeros_like(fields["velocity"]), ct.CONTROL_ID, fields["footing_velocity"])
+    doc, still = offered("vm_plate_shear", problem, arrays, ct.CONTROL_ID, still, 1e-3)
+    assert never_false(problem, arrays, doc, still, 1.0) != "certified"
+
+
+def test_witness_off_the_rows_is_no_witness():
+    """Finding 11. A support query prescribes the motion of a plate that shares an edge with a fixed facet, so no field
+    meets the rows. A projected field with a violation of order one still had rho <= 1e-9 on a frictional soil."""
+    tet = np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]])
+    nodes = np.vstack([tet, [0.5 * (tet[a] + tet[b]) for a, b in ct.EDGES]])
+    kind = {3: 1, 0: 0}         # the facet z = 0 is fixed, the inclined one is the plate
+    problem, arrays = case_problem("vm_plate_shear")
+    problem = copy.deepcopy(problem)
+    problem.update(name="am6_corner", length_scale=1.0,
+                   regions=[dict(problem["regions"][0], criterion="drucker_prager", k=1.0, alpha=0.01)],
+                   boundary_sets=[{"name": "foot", "kind": "footing", "footing": 0}, {"name": "fix", "kind": "fixed"}, {"name": "free", "kind": "free"}])
+    problem["footings"][0]["x_ref"] = [0.3, 0.3, 0.3]
+    arrays = {"nodes": nodes, "tets": np.arange(10, dtype="<i8")[None], "element_region": np.zeros(1, "<i8"),
+              "facets": np.array([[0, f] for f in range(4)], "<i8"), "facet_set": np.array([kind.get(f, 2) for f in range(4)], "<i8"),
+              "t0": np.zeros((4, 3, 3)), "t1": np.zeros((4, 3, 3))}
+    rng, met = np.random.default_rng(3), 0
+    for _ in range(200):
+        motion = rng.standard_normal(6)
+        problem["queries"] = [{"id": "q", "form": "support", "restrained": [], "direction": [motion.tolist()]}]
+        ct.rehashed_problem(problem, arrays)
+        model = lc.Model(problem, arrays)
+        query = lc.Query(model, problem["queries"][0])
+        system = lc.UpperSystem(model, query, ct.JUMP_ID)
+        zero = lc.literal_zeros(system.enforced, system.rhs)
+        x = np.concatenate([rng.standard_normal(system.nv), motion])
+        x[zero] = 0.0
+        item = lc.Conditioning(system.enforced, system.rhs, system.scales(x), zero)
+        x, _, _ = lc.project(system, system.scales(x), x, zero, item)
+        state = lc.UpperState(model, system, query, x)
+        if state.rho_flow > 0.0:
+            continue
+        met += 1
+        fields = {"element_velocity": x[: system.nv].reshape(1, 10, 3), "footing_velocity": x[system.nv:].reshape(1, 6)}
+        doc, fields = offered("am6_corner", problem, arrays, ct.JUMP_ID, fields)
+        record, _ = lc.feasibility(problem, arrays, doc, fields)
+        assert np.max(np.abs(system.residual(x))) > 0.1 and record["rho_feas"] <= T["TOL_FEAS_OK"]
+        assert record["status"] == "inconclusive" and not lc.gate_admissible(record, "support")
+        ct.validate_feasibility(record, problem)
+    assert met >= 3
+
+
+@pytest.mark.parametrize("folded,code", [(True, "mesh_nonconforming"), (False, "facets_mismatch")])
+def test_folded_mesh_is_no_mesh(folded, code):
+    """Finding 12. Two elements on the same side of their shared facet have positive volumes and overlap."""
+    problem, arrays = case_problem("vm_plate_shear")
+    problem, arrays = copy.deepcopy(problem), {key: item.copy() for key, item in arrays.items()}
+    ct._two_tets(folded)(problem, arrays)
+    refused_alike(problem, arrays, code)
+
+
+# ---------------------------------------------------------------------------------------------
+# Amendment 6: documents, gate, refusals and proofs
+# ---------------------------------------------------------------------------------------------
+
+BAD_NUMBERS = ["nan", "1.0", math.nan, math.inf, True, None, [1.0]]
+
+
+@pytest.mark.parametrize("path", [("regions", 0, "k"), ("regions", 0, "b0", 0), ("regions", 0, "b1", 2), ("footings", 0, "x_ref", 0),
+                                  ("queries", 0, "F0", 0, 1), ("queries", 0, "F1", 0, 1), ("length_scale",)])
+def test_numbers_of_a_problem_are_finite_json_numbers(path):
+    """Finding 8. A string such as 'nan' became the number NaN, no residual was larger than it, and the rows left the test:
+    with F0 = 'nan' any multiplier was certified."""
+    for bad in BAD_NUMBERS:
+        problem, arrays, result, fields = stored("vm_plate_shear", ct.LOWER_ID)
+        problem = copy.deepcopy(problem)
+        ct._set(path, bad)(problem, arrays)
+        with pytest.raises((ct.ContractError, TypeError, KeyError, ValueError)):
+            ct.validate_problem(problem, arrays)
+        doc = dict(result, problem_sha256=problem["problem_sha256"], value=1000.0, objective=-1000.0)
+        with pytest.raises(lc.Refusal):
+            lc.check(problem, arrays, doc, fields)
+    # The arrays of a query count too: a fixed component and a restrained pair hold numbers and indices of the right kind.
+    for bad in BAD_NUMBERS:
+        problem, arrays = case_problem("vm_plate_shear")
+        problem = copy.deepcopy(problem)
+        problem["queries"][0] = {"id": "q", "form": "fixed_components", "restrained": [], "fixed": [[0, 1, bad]],
+                                 "direction": [[1.0, 0, 0, 0, 0, 0]]}
+        with pytest.raises(lc.Refusal):
+            lc.Query(lc.Model(problem, arrays), problem["queries"][0])
+
+
+def test_no_number_that_is_not_finite_enters_a_system():
+    """Finding 8, inside: a system with a NaN proves no kappa, and a residual that is not finite has no small omega."""
+    matrix, rhs, scale, zero = near_dependent_block(0.0)
+    spoiled = matrix.copy()
+    spoiled.data[3] = math.nan
+
+    def proves(*item):
+        try:
+            return lc.Conditioning(*item, zero, dense_entries_max=0).kappa is not None
+        except (lc.Refusal, ArithmeticError):
+            return False
+    assert proves(matrix, rhs, scale) and not proves(spoiled, rhs, scale)
+    assert not proves(matrix, np.where(np.arange(len(rhs)) == 4, math.nan, rhs), scale)
+    assert not proves(matrix, rhs, np.where(np.arange(len(scale)) == 4, math.inf, scale))
+    x = np.ones(matrix.shape[1])
+    x[7] = math.nan
+    assert not lc.backward_error(matrix, rhs, x, scale) <= lc.TAU_EQ
+
+
+AMENDED_PROBLEMS = [
+    ("short_length_scale", ct._set(["length_scale"], 1e-4), "length_scale"), ("long_length_scale", ct._set(["length_scale"], 1e4), "length_scale"),
+    ("far_x_ref", ct._far_reference, "footing_x_ref"), ("tiny_k", ct._set(["regions", 0, "k"], 1e-31), "value_range"),
+    ("huge_k", ct._set(["regions", 0, "k"], 1e31), "value_range"), ("tiny_body", ct._tiny_body, "value_range"),
+    ("duplicate_fixed", ct._duplicate_fixed, "query_fixed"), ("boolean_index", ct._boolean_restrained, "query_restrained"),
+    ("boolean_footing", ct._boolean_footing, "boundary_footing"),
+    ("region_key", ct._set(["regions", 0, "tension_cutoff"], 0.0), "unknown_key"),
+    ("query_key", ct._set(["queries", 0, "note"], "x"), "unknown_key"),
+    ("footing_key", ct._set(["footings", 0, "gap"], 0.0), "unknown_key"),
+    ("boundary_key", ct._set(["boundary_sets", 0, "friction"], 0.3), "unknown_key"),
+    ("domain_key", ct._set(["domain", "depth"], 1.0), "unknown_key"),
+]
+
+
+@pytest.mark.parametrize("label,mutate,code", ct.PROBLEM_MUTATIONS + AMENDED_PROBLEMS, ids=[m[0] for m in ct.PROBLEM_MUTATIONS + AMENDED_PROBLEMS])
+def test_checker_refuses_every_problem_the_contract_refuses(label, mutate, code):
+    """Findings 9 and 21: the checker reads the whole document, unknown keys included. The rules of amendment 6 have the
+    contract's code; the older ones may be found by another test first."""
+    base, base_arrays = case_problem("vm_plate_shear")
+    problem, arrays = copy.deepcopy(base), {key: item.copy() for key, item in base_arrays.items()}
+    arrays = mutate(problem, arrays) or arrays
+    ct.rehashed_problem(problem, arrays)
+    with pytest.raises(ct.ContractError) as error:
+        ct.validate_problem(problem, arrays)
+    assert error.value.code == code
+    _, _, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    moved = dict(result, problem_sha256=problem["problem_sha256"])
+    moved["result_sha256"] = ct.document_hash(moved, fields, "result_sha256")
+    if code == "element_curved":                                # the checker's own code of a certificate (17.2)
+        estimate(problem, arrays, moved, fields, "curved_element")
+        return
+    with pytest.raises(lc.Refusal) as error, np.errstate(all="ignore"):
+        lc.check(problem, arrays, moved, fields)
+    assert error.value.code == code or label not in [item[0] for item in AMENDED_PROBLEMS]
+
+
+@pytest.mark.parametrize("missing", ["name", "units", "conventions", "domain", "regions", "footings", "boundary_sets", "length_scale", "problem_sha256"])
+def test_missing_key_of_a_problem_is_refused(missing):
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    problem = {key: item for key, item in problem.items() if key != missing}
+    with pytest.raises((ct.ContractError, KeyError)):
+        ct.validate_problem(problem, arrays)
+    with pytest.raises(lc.Refusal):
+        lc.check(problem, arrays, result, fields)
+
+
+@pytest.mark.parametrize("bound", ["lower", "upper"])
+def test_checker_refuses_every_result_the_contract_refuses(bound):
+    """Finding 21, the result document: an unknown or a missing key, a number of the wrong kind, arrays without a field."""
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.LOWER_ID if bound == "lower" else ct.CONTROL_ID)
+    changes = [("unknown_key", {"extra": 1}), ("solver_status", {"solver_status": "lucky"}), ("bound", {"bound": "middle"}),
+               ("format", {"format": "other"}), ("format_version", {"format_version": 1}), ("value", {"value": "1.0"}),
+               ("value", {"value": math.nan}), ("value", {"value": True}), ("objective", {"objective": None}),
+               ("solver_key", {"solver": dict(result["solver"], seed=1)}), ("producer_key", {"producer": {"name": "x"}})]
+    changes += [("missing " + key, {key: None}) for key in result if key not in ("interior_value", "wall_time_s")]
+    if bound == "lower":
+        changes.append(("objective_sign", {"objective": result["value"]}))
+    for label, change in changes:
+        doc = {key: item for key, item in result.items() if not (label.startswith("missing") and key in change)}
+        if not label.startswith("missing"):
+            doc.update(change)
+        if "result_sha256" in doc:
+            doc["result_sha256"] = ct.document_hash(doc, fields, "result_sha256")
+        with pytest.raises((ct.ContractError, KeyError, TypeError)):
+            ct.validate_result(doc, fields, problem, arrays)
+        try:
+            outcome = lc.check(problem, arrays, doc, fields)
+        except lc.Refusal:
+            continue
+        assert not outcome.certified and outcome.reasons, label
+
+
+def edited(certificate, method, **changes):
+    """A certificate with changes, checks included, and its method report tied to it again in every number they share."""
+    certificate, method = copy.deepcopy(certificate), copy.deepcopy(method)
+    for key, item in changes.items():
+        if key in certificate["checks"]:
+            certificate["checks"][key] = item
+        else:
+            certificate[key] = item
+    for key in ("problem_sha256", "result_sha256", "query_id", "bound", "formulation", "checker"):
+        method[key] = certificate.get(key)
+    method["certificate_sha256"] = lc.certificate_hash(certificate)
+    return certificate, method
+
+
+@pytest.mark.parametrize("name,formulation", [("vm_plate_shear", ct.LOWER_ID), ("vm_plate_shear", ct.CONTROL_ID), ("vm_plate_shear", ct.JUMP_ID)])
+def test_gate_reads_the_whole_certificate(name, formulation):
+    """Finding 20. A gate takes no certificate that the frozen validator would refuse: every field is changed in turn, with
+    the method report bound to the changed document again. The contract's gate refuses the same ones."""
+    problem, arrays, result, fields = stored(name, formulation)
+    outcome = certified(problem, arrays, result, fields)
+    certificate, method = outcome.certificate, outcome.method
+    assert lc.gate_failures(*edited(certificate, method)[:1], "ray", edited(certificate, method)[1]) == []
+    checks, value, lower = certificate["checks"], certificate["value_certified"], certificate["bound"] == "lower"
+    changes = [dict(format="other"), dict(format_version=9), dict(classification="estimate"), dict(classification="maybe"),
+               dict(reasons=["value_mismatch"]), dict(reasons=["no_such_code"]), dict(reasons=None), dict(flow_rule="non_associated"),
+               dict(domain_claim="box"), dict(formulation=ct.CONTROL_ID if lower else ct.LOWER_ID), dict(bound="upper" if lower else "lower"),
+               dict(tolerances={}), dict(tolerances=dict(T, TOL_CONE_MARGIN=1e-3)), dict(extra=1), dict(value_certified=None),
+               dict(value_certified=1e31), dict(value_certified=math.nan), dict(floor=None), dict(floor=0.5 * certificate["floor"]),
+               dict(floor=0.0), dict(checker={"name": lc.CHECKER_NAME, "version": "0.1.0"}), dict(checker={"name": lc.CHECKER_NAME, "version": "0.2.0"}),
+               dict(checker={"name": lc.SCHEMA_FIXTURE_CHECKER, "version": "1"}), dict(checker="someone"),
+               dict(omega_eq=2.0 * lc.TAU_EQ), dict(omega_eq=None), dict(kappa_eq=1e13), dict(tau_eq=1.0), dict(projection_move=1e-3),
+               dict(repair_mu=1e-2), dict(straightness_max=1e-3), dict(rho_defect=1e-3), dict(rho_defect=None), dict(reference_stress=1e40)]
+    if lower:
+        changes += [dict(rho_cone=0.0), dict(move_bound=1e-3), dict(move_bound=0.0), dict(load_defect=1e-3), dict(load_defect=None)]
+    else:
+        changes += [dict(rho_flow=1e-6), dict(work_reference=0.0), dict(work_reference=None), dict(work_reference=-1.0), dict(speed_ratio=0.5),
+                    dict(speed_ratio=None), dict(move_bound=1e-12)]
+    if formulation == ct.JUMP_ID:
+        changes += [dict(rho_jump_cone=1e-6), dict(rho_jump_cone=None)]
+    for change in changes:
+        bent, report = edited(certificate, method, **change)
+        assert lc.gate_failures(bent, "ray", report), change
+        assert not ct.gate_admissible(bent, "ray", report), change
+        with pytest.raises(lc.Refusal):
+            pair = (bent, report), (certificate, method)
+            low, high = pair if lower else pair[::-1]
+            lc.bracket(low[0], high[0], low[1], high[1])
+    for key in certificate:
+        bent, report = edited({k: v for k, v in certificate.items() if k != key} if key != "checks" else dict(certificate, checks={}), method)
+        assert lc.gate_failures(bent, "ray", report), key
+    # The contract's gate leaves these to its validator, which holds the problem and the result.
+    for change, code in ((dict(criteria=["von_mises", "drucker_prager"]), "certificate_lists"), (dict(problem_sha256="x"), "certificate_identity"),
+                         (dict(result_sha256=None), "certificate_identity"), (dict(query_id=None), "certificate_identity"),
+                         (dict(rho_flow=0.0) if lower else dict(rho_cone=-1.0), "rho_flow" if lower else "rho_cone")):
+        bent, report = edited(certificate, method, **change)
+        assert lc.gate_failures(bent, "ray", report) == [code]
+    # A method report with other tolerances supports nothing, whichever document carries them.
+    bent = dict(method, tolerances=dict(T, TOL_RANK=1e-3))
+    assert "tolerances" in lc.method_failures(certificate, bent) and not lc.gate_admissible(certificate, "ray", bent)
+    assert checks["rho_defect"] <= certificate["floor"] / abs(value) * (1.0 + 1e-12)
+    assert lc.gate_failures(certificate, "push", method) == ["query_form"]
+    for junk in (None, 3, [], {}, "certificate"):
+        assert lc.gate_failures(junk, "ray", method) and lc.gate_failures(certificate, "ray", junk if junk is not None else 7)
+
+
+def test_gate_reader_refuses_a_withdrawn_version_on_disk(tmp_path):
+    """Finding 20: the file of a 0.2.0 certificate, whole and consistent, opens no gate and joins no bracket."""
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    outcome = certified(problem, arrays, result, fields)
+    path = lc.write_outcome(tmp_path, result, outcome)
+    lc.read_gate_certificate(path)
+    old, report = edited(outcome.certificate, outcome.method, checker={"name": lc.CHECKER_NAME, "version": "0.2.0"})
+    lc.write_document(path, old)
+    lc.write_document(path.with_name(path.name.replace(".certificate.json", ".certificate.method.json")), report)
+    with pytest.raises(lc.Refusal) as error:
+        lc.read_gate_certificate(path)
+    assert error.value.code == "checker_withdrawn"
+    assert ("ladruno-limit-checker", "0.2.0") in ct.WITHDRAWN_CHECKERS and lc.CHECKER_VERSION == "0.3.0"
+
+
+@pytest.mark.parametrize("change", [
+    dict(witness_projection_move=2e-6), dict(witness_work_reference=1e-13), dict(witness_work_reference=0.0), dict(footing_modes=0),
+    dict(witness_omega_eq=0.4), dict(witness_omega_eq=None), dict(witness_rho_defect=1e-3), dict(witness_residual=1e-3),
+    dict(witness_result_sha256=None), dict(numerator=1.0), dict(rho_feas=1e-3), dict(denominator=0.0), dict(status="inconclusive"),
+    dict(status="maybe"), dict(rank=3), dict(tolerances={}), dict(extra=1), dict(bound="lower"),
+    dict(checker={"name": "ladruno-limit-checker", "version": "0.2.0"}),
+], ids=lambda change: "-".join(f"{key}={str(item)[:12]}" for key, item in change.items()))
+def test_gate_reads_the_whole_feasibility_record(change):
+    """Findings 11, 20 and 23: each condition on the witness, and each rule of the record, closes the gate on its own."""
+    record, _ = lc.feasibility(*stored("vm_plate_shear", ct.CONTROL_ID))
+    assert lc.gate_failures(record) == [] and ct.gate_admissible(record)
+    bent = dict(record, **change)
+    assert lc.gate_failures(bent)
+    # The contract's gate leaves the rank and the count of modes to its validator, which holds the problem.
+    with pytest.raises((ct.ContractError, AssertionError)):
+        ct.validate_feasibility(bent, case_problem("vm_plate_shear")[0])
+        assert ct.gate_admissible(bent)
+
+
+def test_witness_conditions_are_those_of_the_procedure(monkeypatch):
+    """Finding 23: ``feasibility`` itself gives no feasible verdict when one witness condition fails, not only the gate."""
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    record, _ = lc.feasibility(problem, arrays, result, fields)
+    assert record["status"] == "formulation_feasible" and lc.witness_accepted(record)
+    for change in (dict(witness_projection_move=2e-6), dict(witness_work_reference=1e-13), dict(witness_omega_eq=2.0 * lc.TAU_EQ),
+                   dict(witness_rho_defect=1.0), dict(witness_residual=1e-8), dict(witness_result_sha256=None)):
+        assert not lc.witness_accepted(dict(record, **change)) and not ct.witness_accepted(dict(record, **change)), change
+    # A projection that moved the stored field too far, reported by the procedure and not by the gate.
+    real = lc.check
+
+    def moved(*args, **kwargs):
+        outcome = real(*args, **kwargs)
+        outcome.certificate["checks"]["projection_move"] = 2e-6
+        return outcome
+    monkeypatch.setattr(lc, "check", moved)
+    record, _ = lc.feasibility(problem, arrays, result, fields)
+    ct.validate_feasibility(record, problem)
+    assert record["status"] == "inconclusive" and record["witness_projection_move"] == 2e-6
+    monkeypatch.setattr(lc, "check", real)
+    # A kernel in which no plate moves.
+    svdvals = lc.scipy.linalg.svdvals
+    monkeypatch.setattr(lc.scipy.linalg, "svdvals", lambda part, *args, **kwargs: 0.0 * svdvals(part, *args, **kwargs))
+    record, _ = lc.feasibility(problem, arrays, result, fields)
+    assert record["footing_modes"] == 0 and record["status"] == "inconclusive"
+
+
+def test_locked_verdict_needs_a_ratio_bounded_below(monkeypatch):
+    """Finding 23: with a lower bound that is positive but far below the locked limit there is no locked verdict."""
+    problem, arrays = ct.build_case_problem(ct.parse_case_text(LOCKED_PULL)["vm_locked_pull"], 0)
+    velocity = np.zeros_like(arrays["nodes"])
+    velocity[:, 1] = np.where(np.abs(arrays["nodes"][:, 1] - 1.0) < 1e-12, 1.0, 0.0)
+    doc, fields = upper_result("vm_locked_pull", problem, arrays, velocity, NO_FOOTING, ct.JUMP_ID)
+    real = lc._least_seminorm
+
+    def weak(*args, **kwargs):
+        made = real(*args, **kwargs)
+        return dict(made, lower=1e-3 * T["TOL_FEAS_LOCKED"] * made["upper"])
+    monkeypatch.setattr(lc, "_least_seminorm", weak)
+    with pytest.raises(lc.CapacityRefusal) as error:
+        lc.feasibility(problem, arrays, doc, fields)
+    assert "not established" in str(error.value)
+
+
+def test_hash_of_the_problem_and_the_reference_work_are_tested():
+    """Finding 23: a changed problem under its old hash, and a reference work that is positive but only rounding."""
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    changed = copy.deepcopy(problem)
+    changed["regions"][0]["k"] = 2.0
+    assert changed["problem_sha256"] == result["problem_sha256"]
+    estimate(changed, arrays, result, fields, "hash_mismatch")
+    # A translation along the load of 1e-13 of a motion that does no work: w1 > 0, far below TOL_WORK_MIN of its terms.
+    case = ct.parse_case_text(VM_FREE_PULL)["vm_free_pull"]
+    problem, arrays = ct.build_case_problem(case, 0)
+    nodes = arrays["nodes"]
+    velocity = np.column_stack([1e-13 * nodes[:, 0], nodes[:, 1], -nodes[:, 2]]) + np.array([1.0, 0.0, 0.0])
+    velocity[:, 1] -= 0.5e-13 * nodes[:, 1]
+    velocity[:, 2] -= 0.5e-13 * nodes[:, 2]
+    doc, fields = offered("vm_free_pull", problem, arrays, ct.CONTROL_ID, moving(arrays, velocity, ct.CONTROL_ID))
+    outcome = estimate(problem, arrays, doc, fields, "work_nonpositive")
+    assert outcome.certificate["checks"]["work_reference"] > 0.0
+
+
+def test_half_space_claims_need_all_walls_and_no_load_on_them():
+    """Finding 23: one free wall among fixed ones spoils an Upper's half-space claim, and so does a loaded wall that is
+    declared as a truncation set."""
+    problem, arrays = ct.halfspace_problem()
+    walls = problem["domain"]["truncation_sets"]
+    kinds = {item["name"]: item for item in problem["boundary_sets"]}
+    assert len(walls) > 1 and all(kinds[name]["kind"] == "fixed" for name in walls)
+    assert lc.supported_domain_claim(lc.Model(problem, arrays), "upper") == "halfspace_by_zero_extension"
+    kinds[walls[0]]["kind"] = "free"
+    assert lc.supported_domain_claim(lc.Model(problem, arrays), "upper") == "unverified" == ct.supported_domain_claim(problem, arrays, "upper")
+    problem, arrays = ct.halfspace_problem()
+    problem = copy.deepcopy(problem)
+    for item in problem["boundary_sets"]:
+        if item["name"] in walls:
+            item["kind"] = "free"
+    model = lc.Model(problem, arrays)
+    assert lc.supported_domain_claim(model, "lower") == "halfspace_by_zero_extension"
+    model.set_kind = ["traction" if item["name"] == walls[0] else kind for item, kind in zip(problem["boundary_sets"], model.set_kind)]
+    problem["boundary_sets"][[item["name"] for item in problem["boundary_sets"]].index(walls[0])]["kind"] = "traction"
+    assert lc.supported_domain_claim(model, "lower") == "unverified" == ct.supported_domain_claim(problem, arrays, "lower")
+
+
+def test_interior_field_of_an_upper_is_projected_and_tested_everywhere():
+    """Finding 23: an interior field off the rows, and one that is inside where the repair needs it and outside elsewhere."""
+    problem, arrays, candidate, open_only = opening_with_slip(1e-3, 1e-10)
+    whole = {"interior_element_velocity": open_only, "interior_footing_velocity": NO_FOOTING}
+    certified(problem, arrays, *upper_result("dp_free_hydrostatic", problem, arrays, candidate, NO_FOOTING, ct.JUMP_ID, **whole))
+    # One element away from the plane contracts by 1e-7 of the field: too little to spoil the blend, enough to be outside.
+    nodes, tets = arrays["nodes"], arrays["tets"]
+    spoiled = open_only.copy()
+    x = nodes[tets[0]]
+    spoiled[0] -= 3e-1 * (x - x[:4].mean(axis=0))
+    part = {"interior_element_velocity": spoiled, "interior_footing_velocity": NO_FOOTING}
+    doc, more = upper_result("dp_free_hydrostatic", problem, arrays, candidate, NO_FOOTING, ct.JUMP_ID, **part)
+    estimate(problem, arrays, doc, more, "interior_field_invalid")
+    # The control on a mesh with symmetry planes: a strictly dilating field that leaves one plane by 1e-3.
+    problem, arrays, result, fields = stored("dp_uniaxial_tension", ct.CONTROL_ID)
+    mutation = [e for e in ct.NEGATIVE if e["id"] == "dissipation_charge_as_repair"][0]["mutation"]
+    velocity = fields["velocity"].copy()
+    velocity[mutation["node"], mutation["component"]] += mutation["amount"]
+    for shift, code in ((0.0, None), (1e-3, "interior_field_invalid")):
+        interior = {"interior_velocity": arrays["nodes"] + shift, "interior_footing_velocity": NO_FOOTING}
+        doc, more = upper_result("dp_uniaxial_tension", problem, arrays, velocity, NO_FOOTING, ct.CONTROL_ID, **interior)
+        estimate(problem, arrays, doc, more, code) if code else certified(problem, arrays, doc, more)
+
+
+def test_final_scales_carry_the_proof_of_kappa(monkeypatch):
+    """Finding 23: kappa_eq of an Upper holds for the scales of the final field. A proof is carried to other scales with a
+    bound that covers them, or made again."""
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    asked, made = [], []
+    real_scales, real_init = lc.Conditioning.for_scales, lc.Conditioning.__init__
+
+    def counted(self, *args, **kwargs):
+        made.append(np.array(args[2]))
+        real_init(self, *args, **kwargs)
+    monkeypatch.setattr(lc.Conditioning, "__init__", counted)
+    monkeypatch.setattr(lc.Conditioning, "for_scales", lambda self, scale: asked.append(np.array(scale)))      # None: prove again
+    outcome = certified(problem, arrays, result, fields)
+    model = lc.Model(problem, arrays)
+    system = lc.UpperSystem(model, lc.Query(model, problem["queries"][0]), ct.CONTROL_ID)
+    final = system.scales(system.pack(outcome.fields["velocity"], outcome.fields["footing_velocity"]))
+    assert len(asked) == 1 and np.array_equal(asked[0], final) and len(made) == 2 and np.array_equal(made[1], final)
+    monkeypatch.undo()
+    # The carried bound covers the true value at the new scales, a common factor costs nothing, and too large a change nothing covers.
+    zero = lc.literal_zeros(system.enforced, system.rhs)
+    base = lc.Conditioning(system.enforced, system.rhs, final, zero)
+    first = base.kappa
+    bent = final * (1.0 + 5e-7 * np.random.default_rng(2).uniform(-1.0, 1.0, len(final)))
+    truth = lc.Conditioning(system.enforced, system.rhs, bent, zero).estimate
+    assert base.for_scales(bent) is base and truth <= base.kappa <= first * (1.0 + 1e-5) and base.kappa > first
+    assert base.for_scales(4.0 * final) is base
+    assert base.for_scales(final * np.where(np.arange(len(final)) == 0, 1.01, 1.0)) is None
+
+
+@pytest.mark.parametrize("alpha", [0.0, 1e-9, 1e-3, 0.2, 0.28])
+def test_flow_majorant_covers_every_stress_below_the_cap(alpha):
+    """Findings 6 and 23: psi + P zeta is never below sigma : D for a stress inside yield with a mean part of at most P,
+    whatever the strain rate, and psi is never negative: a contracting vertex, on a declared apex face or not, earns nothing."""
+    rng = np.random.default_rng(6)
+    k, cap = 1.7, 50.0
+    theta, enorm = rng.normal(size=400) * 10.0 ** rng.integers(-3, 3, 400), np.abs(rng.normal(size=400))
+    psi, zeta, slope = lc.flow_majorant(theta, enorm, k, np.full(400, alpha), 0.0)
+    assert np.all(psi >= 0.0) and np.all(zeta >= 0.0) and np.all(slope > 0.0)
+    for mean in np.linspace(-cap, cap, 41):
+        shear = k - 3.0 * alpha * mean                         # sqrt(J2) allowed at this mean stress
+        if shear >= 0.0:
+            work = mean * theta + math.sqrt(2.0) * shear * enorm
+            assert np.all(work <= (psi + cap * zeta) * (1.0 + 1e-12) + 1e-300)
+    for t_, e_, p_, z_ in zip(theta[:50], enorm, psi, zeta):
+        assert (p_, z_) == pytest.approx(ct.flow_majorant(t_, e_, k, alpha), rel=1e-14, abs=1e-300)
+
+
+def test_floor_of_a_bracket_grows_beyond_the_caps():
+    """19.6.2 and 19.6.3: an Upper faster than TOL_SPEED_CAP needs more of the Lower, and a Lower stressed above
+    TOL_STRESS_CAP needs more of the Upper. Below the caps the floors are those of the certificates."""
+    low = certified(*stored("vm_plate_shear", ct.LOWER_ID))
+    high = certified(*stored("vm_plate_shear", ct.CONTROL_ID))
+    low, high = (low.certificate, low.method), (high.certificate, high.method)
+    plain = lc.bracket(low[0], high[0], low[1], high[1])
+    assert (plain["floor_lower"], plain["floor_upper"]) == (low[0]["floor"], high[0]["floor"])
+    fast = edited(*high, speed_ratio=7.0 * T["TOL_SPEED_CAP"])
+    tall = edited(*low, reference_stress=3.0 * T["TOL_STRESS_CAP"] * high[0]["checks"]["reference_stress"])
+    for one, two, factors in ((low, fast, (7.0, 1.0)), (tall, high, (1.0, 3.0))):
+        record = lc.bracket(one[0], two[0], one[1], two[1])
+        ct.validate_bracket(record, one[0], two[0], one[1], two[1])
+        assert record["floor_lower"] == pytest.approx(factors[0] * low[0]["floor"], rel=1e-12)
+        assert record["floor_upper"] == pytest.approx(factors[1] * high[0]["floor"], rel=1e-12)
+
+
+@pytest.mark.parametrize("by_blocks", [True, False])
+def test_rounding_of_a_facet_normal_is_no_constraint(by_blocks, monkeypatch):
+    """Finding 13. A roller plane whose coordinates carry one unit of rounding has facet normals a few u off the axis. The
+    leftover coefficients were scaled up to full rows, and valid Lowers were refused. They leave the enforced rows, on
+    either route, and the final test is on the full ones."""
+    base, arrays = case_problem("vm_uniaxial_tension", 1 if len(CASES["vm_uniaxial_tension"]["mesh"]) > 1 else 0)
+    problem, arrays = copy.deepcopy(base), {key: item.copy() for key, item in arrays.items()}
+    value, sigma, _, _ = exact_fields("vm_uniaxial_tension", arrays)
+    nodes, tets = arrays["nodes"], arrays["tets"]
+    nodes += 0.3
+    on_plane = np.unique(tets[:, :4])
+    on_plane = on_plane[np.abs(nodes[on_plane, 2] - nodes[:, 2].min()) < 1e-12]
+    nodes[on_plane, 2] += np.random.default_rng(4).choice([-1, 0, 1], len(on_plane)) * np.spacing(0.3)
+    for edge, (a, b) in enumerate(ct.EDGES):                    # straight edges: every mid-edge node follows its ends
+        nodes[tets[:, 4 + edge]] = 0.5 * (nodes[tets[:, a]] + nodes[tets[:, b]])
+    ct.rehashed_problem(problem, arrays)
+    ct.validate_problem(problem, arrays)
+    model = lc.Model(problem, arrays)
+    system = lc.LowerSystem(model, lc.Query(model, problem["queries"][0]))
+    assert 0.0 < model.facet_tilt.max() < 1e-14
+    assert system.matrix.count_nonzero() > system.enforced.count_nonzero(), "some coefficients are rounding only"
+    doc, fields = lower_result("vm_uniaxial_tension", problem, arrays, value, sigma)
+    options = dict(dense_entries_max=0) if by_blocks else {}
+    outcome = certified(problem, arrays, doc, fields, **options)
+    assert outcome.certificate["value_certified"] == pytest.approx(value, rel=1e-8) and outcome.certificate["checks"]["kappa_eq"] < 1e4
+
+
+def test_noise_in_a_continuous_field_is_not_a_jump():
+    """Finding 14. The optimum of a frictional problem may be continuous. The largest jump was then the solver's own noise
+    and served as the scale of the jump conditions, so the noise violated them by order one."""
+    problem, arrays, result, fields = stored("dp_uniaxial_tension", ct.JUMP_ID)
+    size = float(np.max(np.abs(fields["element_velocity"])))
+    # The volume conditions sit on the cone in the exact field. Move strictly inside, as a solver's field is.
+    strict = fields["element_velocity"] + 1e-6 * arrays["nodes"][arrays["tets"]]
+    for seed in range(4):
+        noise = np.random.default_rng(seed).normal(size=(len(arrays["tets"]), 1, 3)) * 1e-14 * size      # one shift per element
+        doc, more = offered("dp_uniaxial_tension", problem, arrays, ct.JUMP_ID, moving(arrays, strict + noise, ct.JUMP_ID))
+        outcome = certified(problem, arrays, doc, more)
+        exact = CASES["dp_uniaxial_tension"]["target"]
+        assert exact * (1.0 - 1e-12) <= outcome.certificate["value_certified"] <= exact * (1.0 + 1e-4)
+
+
+@pytest.mark.parametrize("opening", [0.7, 1.3, 1e3])
+def test_rounding_in_a_rigid_block_is_not_a_strain_rate(opening):
+    """Finding 15. Blocks that only turn and translate have the strain rate of rounding, which was compared with itself."""
+    problem, arrays = ct.free_bar(FRICTION_BAR)
+    size = np.array([0.9, 1.1, 0.7])
+    problem, arrays = copy.deepcopy(problem), dict(arrays, nodes=arrays["nodes"] * size)
+    ct.rehashed_problem(problem, arrays)
+    centroids = (arrays["nodes"] / size)[arrays["tets"][:, :4]].mean(axis=1)
+    side = centroids[:, 1] > centroids[:, 0]
+    tau, _ = ct.jump_constants(0.2)
+    normal = np.array([-size[1], size[0], 0.0]) / math.hypot(size[0], size[1])                # of the plane between the blocks
+    x = arrays["nodes"][arrays["tets"]]
+    blocks = opening * (np.array([0.1, 0.7, 0.3]) + np.cross(0.3 * normal, x))
+    blocks[side] += opening * (normal + 0.5 / tau * np.array([0.0, 0.0, 1.0]) + np.cross(0.01 * normal, x[side]))
+    doc, fields = offered("bar", problem, arrays, ct.JUMP_ID, moving(arrays, blocks, ct.JUMP_ID))
+    outcome = certified(problem, arrays, doc, fields)
+    model = lc.Model(problem, arrays)
+    query = lc.Query(model, problem["queries"][0])
+    system = lc.UpperSystem(model, query, ct.JUMP_ID)
+    state = lc.UpperState(model, system, query, system.pack(blocks, NO_FOOTING))
+    assert 0.0 < float(state.dnorm.max()) < 1e-14 * opening and state.d_scale_vol == state.v_ref / model.l_ref
+    assert outcome.certificate["value_certified"] >= FRICTION_LOAD * (1.0 - 1e-12)
+
+
+def test_translated_field_keeps_its_value_and_pays_for_its_rounding():
+    """19.6.2: a translation of size s adds rounding of order s u to every strain rate, and the defect says so."""
+    problem, arrays = ct.free_bar(FRICTION_BAR)
+    slope = 3.0 * math.sqrt(2.0) * 0.2 * math.sqrt(1.5)
+    theta = slope * 1.0
+    seen = []
+    for power in (0, 8, 14):
+        v = arrays["nodes"] * np.array([1.0, 0.5 * (theta - 1.0), 0.5 * (theta - 1.0)]) + 2.0 ** power * np.array([1.0, 0.5, 0.25])
+        v[:, 1:] += 1e-3 * arrays["nodes"][:, 1:]
+        doc, fields = offered("bar", problem, arrays, ct.CONTROL_ID, moving(arrays, v, ct.CONTROL_ID))
+        outcome = certified(problem, arrays, doc, fields)
+        assert outcome.certificate["value_certified"] >= FRICTION_LOAD * (1.0 - 1e-9)
+        seen.append(outcome.certificate["checks"]["rho_defect"])
+    assert seen == sorted(seen) and seen[-1] > 10.0 * seen[0]
+
+
+# ---------------------------------------------------------------------------------------------
+# Amendment 6: the conditioning proof
+# ---------------------------------------------------------------------------------------------
+
+def graded_rows(ratio, zeros=3, n=60, m=90):
+    """Exactly dependent rows beside one independent row pair at ``ratio`` 1e-6 of the largest singular value."""
+    import scipy.sparse as sp
+    rng = np.random.default_rng(3)
+    base = sp.random(n, m, density=5 / m, random_state=5, format="lil")
+    base[np.arange(n), np.arange(n)] = 2.0
+
+    def build(gap):
+        pieces = [base.tocsr(), sp.csr_matrix(np.array([[1.0, 1.0, 0.0], [1.0, 1.0, gap]]))]
+        return sp.block_diag(pieces + [sp.csr_matrix(np.array([[1.0, 2.0], [2.0, 4.0]]))] * zeros).tocsr()
+    whole = build(1.0)
+    top = np.linalg.svd((sp.diags(1.0 / abs(whole).max(axis=1).toarray().ravel()) @ whole).toarray(), compute_uv=False)[0]
+    made = build(ratio * 1e-6 * top * math.sqrt(2.0))
+    made = made[rng.permutation(made.shape[0])]
+    return made, np.zeros(made.shape[0]), np.ones(made.shape[1]), np.zeros(made.shape[1], dtype=bool)
+
+
+@pytest.mark.parametrize("ratio", [1.5, 2.0, 3.0, 5.0])
+def test_null_space_iteration_runs_until_it_proves_or_meets_its_cap(ratio, monkeypatch):
+    """Finding 16. Three steps left a part of the smallest kept value in the null basis, and dependent rows that are
+    exact were refused. The iteration goes on while it gains, up to NULL_STEPS_MAX."""
+    system = graded_rows(ratio)
+    dense = lc.Conditioning(*system)
+    full = lc.Conditioning(*system, dense_entries_max=0, block_entries_max=0)
+    assert full.kappa is not None and full.dependent == 3 == dense.dependent and "subspace iteration" in full.null_route
+    assert dense.estimate <= full.kappa <= 4.0 * dense.estimate
+    assert full.proofs[0]["residual_bound"] <= T["TOL_RANK"] * full.sigma_max_upper
+    monkeypatch.setattr(lc, "NULL_STEPS_MAX", 3)
+    short = lc.Conditioning(*system, dense_entries_max=0, block_entries_max=0)
+    assert short.kappa is None and short.refusal["kind"] == "conditioning" and short.refusal["stage"] == "dependent_rows"
+
+
+@pytest.mark.parametrize("quotient,rows", [(0.3, 40), (0.5, 60), (0.7, 90), (0.9, 300)])
+def test_decaying_null_vector_is_proved_on_every_row(quotient, rows):
+    """Finding 17. The probes mark the rows where a null vector is not small. When its tail decays the marked rows are not
+    dependent by themselves, and the basis on every row, which was never tried then, proves the dependence."""
+    import scipy.sparse as sp
+    matrix = sp.diags([1.0, quotient], [0, -1], shape=(rows, rows - 1)).tocsr()
+    data = matrix, np.zeros(rows), np.ones(rows - 1), np.zeros(rows - 1, dtype=bool)
+    made = lc.Conditioning(*data, dense_entries_max=0)
+    dense = lc.Conditioning(*data)
+    assert made.dependent == 1 == dense.dependent and dense.estimate <= made.kappa <= 4.0 * dense.estimate
+    assert made.null_route == "subspace iteration", "on every row"
+
+
+def test_factorisation_refuses_a_tree_of_another_matrix():
+    """Finding 18. With an elimination tree that does not fit the matrix a child front has a row its parent has not. It
+    was added in the wrong place, and the residual bound did not see it."""
+    import scipy.sparse as sp
+    path = sp.diags([-1.0, 2.5, -1.0], [-1, 0, 1], shape=(60, 60)).tolil()
+    order = lc.nested_dissection(path.tocsc(), leaf=8)
+    lc.FrontalLDL(path.tocsc(), order)
+    path[5, 40] = path[40, 5] = -1.0
+    with pytest.raises(RuntimeError, match="elimination tree"):
+        lc.FrontalLDL(path.tocsc(), order)
+
+
+@pytest.mark.parametrize("rows,cols", [(50, 40), (400, 3), (900, 5)])
+def test_rounding_of_the_null_basis_is_covered(rows, cols, monkeypatch):
+    """Finding 19. The bound on |Z^T A_hat| carries an allowance for the rounding of that product, as large as the sums are
+    long. The product is formed here again without rounding."""
+    import scipy.sparse as sp
+    rng = np.random.default_rng(rows)
+    matrix = rng.uniform(-1.0, 1.0, (rows, cols))
+    matrix[0] = matrix[1]
+    data = sp.csr_matrix(matrix), np.zeros(rows), np.ones(cols), np.zeros(cols, dtype=bool)
+    kept, real = [], lc.Conditioning._dependent_rows
+
+    def spy(self, *args):
+        kept.append((self, real(self, *args)))
+        return kept[-1][1]
+    monkeypatch.setattr(lc.Conditioning, "_dependent_rows", spy)
+    for blocks in ({}, {"block_entries_max": 0}):
+        kept.clear()
+        made = lc.Conditioning(*data, dense_entries_max=0, **blocks)
+        assert made.kappa is not None
+        item, (bound, _, (index, basis), _) = kept[0]
+        basis = basis.toarray() if sp.issparse(basis) else np.asarray(basis)
+        hat = item.a_hat[index].toarray()
+        product = basis.T @ hat
+        exact = np.array([[math.fsum(x for a, b in zip(basis[:, i], hat[:, j]) for x in two_product(a, b))
+                           for j in range(hat.shape[1])] for i in range(min(basis.shape[1], 8))])
+        slip = float(np.max(np.linalg.norm(product[: len(exact)] - exact, axis=1)))
+        assert bound / lc.RESIDUAL_SAFETY >= np.linalg.norm(product, 2) + slip
+
+
+def two_product(a, b):
+    """a b as a sum of two doubles, exactly (Dekker, Veltkamp)."""
+    p = a * b
+    ah, bh = 134217729.0 * a, 134217729.0 * b
+    ah, bh = ah - (ah - a), bh - (bh - b)
+    al, bl = a - ah, b - bh
+    return p, ((ah * bh - p) + ah * bl + al * bh) + al * bl
+
+
+def test_inertia_count_proves_that_no_value_is_missed(monkeypatch):
+    """Finding 22. Lanczos misses the smallest eigenvalue 1e-4 and returns the next one, 0.25. The inertia of the factorised
+    matrix shows one eigenvalue below the shift that nobody explained, and there is no kappa at that shift."""
+    import scipy.sparse as sp
+    values = np.ones(60)
+    values[0], values[1] = 1e-2, 0.5
+    matrix = sp.diags(values).tocsr()
+    real = lc.spla.eigsh
+
+    def misses(item, *args, **kwargs):
+        if kwargs.get("sigma") is not None and kwargs.get("return_eigenvectors") is False:
+            return np.array([0.25])
+        return real(item, *args, **kwargs)
+    made = lc.Conditioning(matrix, np.zeros(60), np.ones(60), np.zeros(60, dtype=bool))
+    monkeypatch.setattr(lc.spla, "eigsh", misses)
+    made.a_hat, made._dense, made.kappa, made.refusal, made.sigma_min_lower = matrix, None, None, None, None      # rows not rescaled
+    made.proofs, made.dependent = [], 0
+    made._factor_sparse()
+    assert made.kappa is None or made.sigma_min_lower <= 1e-2
+    assert made.kappa is not None or made.refusal["kind"] == "conditioning"
+
+
+def test_dense_route_gives_away_its_perturbation():
+    """Finding 23: the dense route's bounds are the computed values widened by the perturbation bound, on both sides."""
+    matrix, rhs, scale, zero = near_dependent_block(0.0)
+    made = lc.Conditioning(matrix, rhs, scale, zero)
+    values = made._dense[1]
+    assert made.perturbation > 0.0
+    assert made.sigma_min_lower == values[-1] - made.perturbation and made.sigma_max_upper == values[0] + made.perturbation
+
+
+@pytest.mark.parametrize("fault,kind,options", [
+    (MemoryError("no room"), "capacity", {}), (np.linalg.LinAlgError("SVD did not converge"), "conditioning", {}),
+    (RuntimeError("zero pivot"), "conditioning", {"dense_entries_max": 0}), (MemoryError("no room"), "capacity", {"dense_entries_max": 0}),
+])
+def test_breakdown_is_a_refusal_with_its_kind(fault, kind, options, monkeypatch):
+    """Finding 24 (interface 15.8, amendment 6 item J): exhausted memory is a capacity refusal, a breakdown of the arithmetic
+    one of conditioning, and neither escapes without a record."""
+    def fails(*args, **kwargs):
+        raise fault
+    if options:
+        monkeypatch.setattr(lc, "_ldl_partial", fails)
+    else:
+        monkeypatch.setattr(lc.scipy.linalg, "svd", fails)
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    outcome = lc.check(problem, arrays, result, fields, **options)
+    assert outcome.certificate is None and outcome.refusal["kind"] == kind
+    ct.validate_refusal(outcome.refusal, problem, result)
+    assert outcome.refusal["budget"]["exceeded"] is None or kind == "capacity"
+
+
+@pytest.mark.parametrize("fault,kind", [(MemoryError("no room"), "capacity"), (FloatingPointError("overflow"), "conditioning"),
+                                        (np.linalg.LinAlgError("no convergence"), "conditioning"), (ZeroDivisionError("0"), "conditioning")])
+def test_breakdown_outside_the_factorisation_is_a_refusal(fault, kind, monkeypatch):
+    def fails(*args, **kwargs):
+        raise fault
+    monkeypatch.setattr(lc, "UpperState", fails)
+    problem, arrays, result, fields = stored("vm_plate_shear", ct.CONTROL_ID)
+    outcome = lc.check(problem, arrays, result, fields)
+    assert outcome.certificate is None and outcome.refusal["kind"] == kind and outcome.refusal["stage"] == "procedure"
+    ct.validate_refusal(outcome.refusal, problem, result)
+    with pytest.raises(lc.CapacityRefusal):
+        lc.final_check(problem, arrays, result, fields)
+
+
+@pytest.mark.parametrize("formulation", [ct.LOWER_ID, ct.CONTROL_ID, ct.JUMP_ID])
+def test_a_certificate_reproduces_itself(formulation):
+    """ARPACK drew a random start vector, so two runs of one check gave two values of kappa. Every start is fixed now."""
+    problem, arrays, result, fields = stored("vm_plate_shear", formulation)
+    seen = []
+    for seed in (1, 2):
+        np.random.seed(seed)
+        np.random.standard_normal(seed * 7)
+        outcome = certified(problem, arrays, result, fields, dense_entries_max=0)
+        assert outcome.method["kappa"]["method"].startswith("eigen_normal")
+        seen.append((lc.certificate_hash(outcome.certificate), lc.certificate_hash(outcome.method)))
+    assert seen[0] == seen[1]
+
+
+# ---------------------------------------------------------------------------------------------
+# Amendment 6: the Lower's move bound and the Upper's defect, against the contract's own evaluation
+# ---------------------------------------------------------------------------------------------
+
+def contract_row_order(arrays, model):
+    """Row of the contract's reduced system behind each row of the checker's."""
+    interior = 3 * len(arrays["tets"]) + 9 * len(model.int_minus)
+    out, position, start = list(range(interior)), interior, {}
+    for row, kind in enumerate(model.facet_kind):
+        start[row] = position
+        position += {"free": 9, "traction": 9, "symmetry": 6}.get(kind, 0)
+    for kind, count in (("free", 9), ("traction", 9), ("symmetry", 6)):
+        for row in np.nonzero(model.facet_kind == kind)[0]:
+            out += range(start[row], start[row] + count)
+    return np.array(out, dtype=np.int64), position
+
+
+RAY_LOWERS = [name for name in sorted(CASES) if (DATA / f"{ct.record_stem(name, ct.LOWER_ID)}.result.json").exists()
+              and case_problem(name)[0]["queries"][0]["form"] != "support"]
+
+
+@pytest.mark.parametrize("name", RAY_LOWERS)
+def test_lower_measure_agrees_with_the_contract(name):
+    """19.6.3 written twice: rows, sizes, both residuals, eta, load defect and consistency."""
+    problem, arrays, result, fields = stored(name, ct.LOWER_ID)
+    model = lc.Model(problem, arrays)
+    query = lc.Query(model, problem["queries"][0])
+    system = lc.LowerSystem(model, query)
+    rows = ct.lower_rows(problem, arrays)
+    order, position = contract_row_order(arrays, model)
+    order = np.concatenate([order, np.arange(position, len(rows))])
+    matrix = np.zeros((len(rows), system.n))
+    for i, row in enumerate(rows):
+        matrix[i, row["cols"]] = row["a"]
+        matrix[i, 0] = row["lam"]
+    assert np.abs(matrix[order] - system.matrix.toarray()).max() <= 1e-15 * np.abs(matrix).max()
+    x = system.pack(result["value"], fields["sigma"])
+    s_ref = lc._reference_stress(model, query, result["value"], fields["sigma"], system.resultants(x))
+    assert s_ref == pytest.approx(ct.reference_stress(problem, arrays, result["value"], fields["sigma"]), rel=1e-14)
+    zero, scale = lc.literal_zeros(system.enforced, system.rhs), system.scales(s_ref, result["value"])
+    screen = lc.SkippedRows(system, zero)
+    conditioning = lc.Conditioning(system.enforced, system.rhs, scale, zero, screen=screen)
+    measure = lc.LowerMeasure(system, conditioning, s_ref)
+    reduced = ct.reduced_lower_system(rows, system.n, scale)
+    kept = ct.skipped_combinations(reduced)
+    r, a, _ = ct.lower_eta(reduced, x)
+    one = measure.first(x)
+    assert one[0] == pytest.approx(np.linalg.norm((r + ct.tau_eq() * a) / reduced["top"][reduced["live"]]), rel=1e-6)
+    assert one[1] == pytest.approx(ct.load_defect(problem, arrays, reduced, x, ct.first_opening(reduced, x)), rel=1e-6)
+    exact = ct.exact_lower_rows(problem, arrays)
+    opening = ct.second_opening(*ct.lower_eta_double_double(rows, exact, x))
+    two = measure.second(x)
+    assert two[0] == pytest.approx(ct.lower_eta_norm(reduced, opening), rel=1e-6, abs=1e-25)
+    assert two[1] == pytest.approx(ct.load_defect(problem, arrays, reduced, x, opening), rel=1e-6, abs=1e-25)
+    assert two[0] < 1e-3 * one[0], "the second evaluation is what the field leaves open, not the rounding of the test"
+    if conditioning.dependent:
+        assert screen.coefficient_error == pytest.approx(reduced["coefficient_error"], rel=1e-6)
+        assert (screen.consistency is None) == (kept["consistency"] is None)
+
+
+UPPER_RESULTS = [(name, form) for name in sorted(CASES) for form in (ct.CONTROL_ID, ct.JUMP_ID)
+                 if (DATA / f"{ct.record_stem(name, form)}.result.json").exists()]
+
+
+@pytest.mark.parametrize("name,formulation", UPPER_RESULTS)
+def test_upper_defect_agrees_with_the_contract(name, formulation):
+    """19.6.2 written twice: value, defect and speed ratio of a field that violates every kind of condition a little."""
+    problem, arrays, result, fields = stored(name, formulation)
+    key = "element_velocity" if formulation == ct.JUMP_ID else "velocity"
+    rng = np.random.default_rng(8)
+    velocity = fields[key] + 1e-7 * rng.normal(size=fields[key].shape)
+    footing = fields["footing_velocity"] + 1e-7 * rng.normal(size=fields["footing_velocity"].shape)
+    model = lc.Model(problem, arrays)
+    query = lc.Query(model, problem["queries"][0])
+    system = lc.UpperSystem(model, query, formulation)
+    for v, plate in ((fields[key], fields["footing_velocity"]), (velocity, footing)):
+        state = lc.UpperState(model, system, query, system.pack(v, plate))
+        value, defect = ct.upper_defect(problem, arrays, v, plate)[:2]
+        assert state.value == pytest.approx(value, rel=1e-12) and state.defect() == pytest.approx(defect, rel=1e-6)
+        if formulation == ct.CONTROL_ID:
+            assert state.speed_ratio() == pytest.approx(ct.speed_ratio(problem, arrays, v, plate), rel=1e-12)
+    assert state.defect() > 1e-8, "the violation is priced at the cap"
+
+
+def test_second_evaluation_certifies_what_rounding_would_refuse():
+    """19.6.3: with a pressure of many k the first evaluation of the residual is all rounding and its move bound is above
+    the limit. The second one, in double-double on the exact rows, shows a field in equilibrium."""
+    problem, arrays = ct.build_case_problem(ct.parse_case_text(ct.SLIP_BLOCK_CASE)["vm_slip_block"], 0)
+    routes = {}
+    for pressure in (0.0, 1e4, 1e6):
+        sigma = np.zeros((len(arrays["tets"]), 4, 6))
+        sigma[..., :3], sigma[..., 3] = -pressure, 0.9
+        doc, fields = offered("vm_slip_block", problem, arrays, ct.LOWER_ID,
+                              {"sigma": sigma, "resultant": ct.fixture_resultant(problem, arrays, sigma)}, 0.9)
+        outcome = lc.check(problem, arrays, doc, fields)
+        if outcome.certified:
+            ct.validate_certificate(outcome.certificate, problem, arrays, doc)
+            ct.validate_method_report(outcome.method, outcome.certificate, problem, doc, fields, arrays)
+            assert outcome.certificate["value_certified"] <= 1.0
+            routes[pressure] = outcome.method["move_bound"]
+        else:
+            routes[pressure] = outcome.reasons or outcome.refusal["detail"]
+    assert routes[0.0]["route"] == "double", routes
+    chosen = [how for how in routes.values() if isinstance(how, dict) and how["route"] == "double_double"]
+    assert chosen and all(how["eta"] < 1e-2 * how["eta_double"] for how in chosen), routes

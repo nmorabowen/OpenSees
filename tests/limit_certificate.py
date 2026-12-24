@@ -1671,6 +1671,8 @@ class Conditioning:
         self.screen, self.kept_scale = screen, scale
         self.sparse_rows_max, self.block_entries_max = sparse_rows_max, block_entries_max
         self.factor_bytes_max, self.factor_bytes = factor_bytes_max, 0.0
+        # Before any row is measured: a row whose largest entry is a NaN would pass for a row without entries.
+        finite = bool(np.all(np.isfinite(matrix.data)) and np.all(np.isfinite(scale)) and np.all(np.isfinite(rhs)))
         keep_cols = np.nonzero(~zero)[0]
         reduced = (matrix[:, keep_cols] @ sp.diags(scale[keep_cols])).tocsr()
         row_max = abs(reduced).max(axis=1).toarray().reshape(-1) if reduced.shape[1] else np.zeros(reduced.shape[0])
@@ -1688,7 +1690,7 @@ class Conditioning:
         self.completeness, self.method, self.refusal, self.estimate, self.ritz_residual = None, None, None, None, None
         self.dependent, self.proofs, self.text, self.null_route = 0, [], "", ""
         self._dense, self._lu, self._normal_shift = None, None, None
-        if self.n_rows and not (np.all(np.isfinite(self.a_hat.data)) and np.all(np.isfinite(rhs))):
+        if not finite or (self.n_rows and not np.all(np.isfinite(self.a_hat.data))):
             self._refuse("conditioning", "kappa_bound", "the scaled rows hold a number that is not finite")
             return
         if self.screen is not None and self.n_rows:
