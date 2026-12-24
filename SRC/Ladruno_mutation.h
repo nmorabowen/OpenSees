@@ -156,7 +156,7 @@
 // WP-319: family MPM only -- OLDNORMAL restores the contact normal and gap before Amendment 3 of
 // tests/mpm_contact_interface.md (the larger mass gradient with box extents, #1330), NOFALLBACK
 // gives no normal to a pair node whose bodies' hulls touch or overlap, HELDNOISE restores Amendment
-// 3's rule at the nodes of a `fix` face: no held-flat test (A4.2), so what is left of the normal
+// 3's rule at the nodes of a `fix` face: no held-flat test (A5.2), so what is left of the normal
 // after the held components are dropped is used however small it is (LadrunoMPMContact.h).
 #define LADRUNO_MUT_OLDNORMAL   26
 #define LADRUNO_MUT_NOFALLBACK  27

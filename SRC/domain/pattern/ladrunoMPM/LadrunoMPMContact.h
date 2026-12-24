@@ -28,8 +28,9 @@
 // at 9534c9769). Included by LadrunoMPMCore.h only; OpenSees-free like the rest of the core.
 // WP-319 (#1330): the normal and the gap of its Amendment 3 (A3.x below): the line between the
 // closest points of the two bodies' particle centres at the node. The older rule (K4'' with K5')
-// stays as the mutant OLDNORMAL. Amendment 4 (A4.x): a node of a `fix` face whose bodies are apart
-// along the held components gets no normal (flag 5); without that rule: the mutant HELDNOISE.
+// stays as the mutant OLDNORMAL. Amendments 4 and 5 (A4.x, A5.x): a node of a `fix` face whose
+// bodies are apart along the held components gets no normal (flag 5); without that rule: the mutant
+// HELDNOISE.
 //
 // Engine::advance hands the step here when at least one `mpm contact` row exists; with no row the
 // existing serial / threaded step runs untouched (K2: off is the existing code path, not one field).
@@ -260,15 +261,17 @@ template <int ND> struct ContactHulls {
 };
 
 // Where a pair node's normal came from (A3.3 to A3.5). HELDFLAT: it needs none, because the `fix`
-// already keeps the bodies apart there (A4.2, A4.3: flag 5)
+// already keeps the bodies apart there (A5.2, A4.3: flag 5)
 enum ContactNormalFrom {
   CNORMAL_NONE = 0, CNORMAL_CLOSEST = 1, CNORMAL_GRADIENT = 2, CNORMAL_CENTROID = 3, CNORMAL_HELDFLAT = 4
 };
 
-// A4.2, the held-flat test: are the two bodies apart as seen along the components in `held`, by
-// more than half of their two half-extents together? Then no motion the `fix` allows closes them.
-// False with nothing held, true with everything held. zA, zB: the bodies' points at the node;
-// eA, eB their entries, pOf the entry -> particle map; w: room for ND (nA + nB) doubles.
+// A5.2, the held-flat test: with every particle moved towards the other body by half of its OWN
+// half-extent, are the two bodies still apart as seen along the components in `held`? Then no
+// motion the `fix` allows closes them. A coarse particle behind a face of fine ones cannot decide
+// for them: its centre is behind the face by at least its own half-extent. False with nothing held,
+// true with everything held. zA, zB: the bodies' points at the node; eA, eB their entries, pOf the
+// entry -> particle map; w: room for ND (nA + nB) doubles. The order of the operations is A5.3's.
 template <int ND>
 inline bool contactHeldFlat(double h, const Particles &P, const std::vector<int> &pOf, const double *zA,
                             const int *eA, int nA, const double *zB, const int *eB, int nB,
@@ -284,46 +287,55 @@ inline bool contactHeldFlat(double h, const Particles &P, const std::vector<int>
   if (nHeld == 0) return false;
   if (nHeld == ND) return true;
   if (nA == 0 || nB == 0) return false;          // cannot happen at a pair node (A3.2)
-  double q = 0.0, e[3] = {0.0, 0.0, 0.0};        // the distance along the held directions, its direction
+  double e[3] = {0.0, 0.0, 0.0};                 // the direction the test looks along
+  auto half = [&](int k) {                       // half of the own half-extent of entry k's particle
+    const int p = pOf[k];
+    return 0.5 * K::halfExtent(&P.lp[ND * p], P.V0[p], e);
+  };
+  const double inf = std::numeric_limits<double>::infinity();
   if (nHeld == 1) {
-    double loA = zA[ax], hiA = zA[ax], loB = zB[ax], hiB = zB[ax];
-    for (int i = 1; i < nA; i++) {
-      loA = std::min(loA, zA[ND * i + ax]);
-      hiA = std::max(hiA, zA[ND * i + ax]);
+    e[ax] = 1.0;
+    double loA = inf, hiA = -inf, loB = inf, hiB = -inf;
+    for (int i = 0; i < nA; i++) {
+      const double z = zA[ND * i + ax], r = half(eA[i]);
+      loA = std::min(loA, z - r);
+      hiA = std::max(hiA, z + r);
     }
-    for (int i = 1; i < nB; i++) {
-      loB = std::min(loB, zB[ND * i + ax]);
-      hiB = std::max(hiB, zB[ND * i + ax]);
+    for (int i = 0; i < nB; i++) {
+      const double z = zB[ND * i + ax], r = half(eB[i]);
+      loB = std::min(loB, z - r);
+      hiB = std::max(hiB, z + r);
     }
-    const double up = loB - hiA, dn = loA - hiB;
-    if (up > 0.0) {
-      q = up;
-      e[ax] = 1.0;
-    } else if (dn > 0.0) {
-      q = dn;
-      e[ax] = -1.0;
-    } else return false;
-  } else {
-    // two of three: A3.3's search in the plane of the held components, both together
-    double *wA = w, *wB = w + ND * nA, y[3];
-    for (int i = 0; i < nA; i++)
-      for (int a = 0; a < ND; a++) wA[ND * i + a] = (held & (1u << a)) ? zA[ND * i + a] : 0.0;
-    for (int i = 0; i < nB; i++)
-      for (int a = 0; a < ND; a++) wB[ND * i + a] = (held & (1u << a)) ? zB[ND * i + a] : 0.0;
-    if (!K::closest(wA, nA, wB, nB, h, y)) return false;
-    q = std::sqrt(K::dot(y, y));
-    for (int a = 0; a < ND; a++) e[a] = y[a] / q;
+    return loB > hiA || loA > hiB;               // B above A, or A above B
   }
-  double RA = 0.0, RB = 0.0;
-  for (int i = 0; i < nA; i++) {
-    const int p = pOf[eA[i]];
-    RA = std::max(RA, K::halfExtent(&P.lp[ND * p], P.V0[p], e));
-  }
-  for (int i = 0; i < nB; i++) {
-    const int p = pOf[eB[i]];
-    RB = std::max(RB, K::halfExtent(&P.lp[ND * p], P.V0[p], e));
-  }
-  return q > 0.5 * (RA + RB);
+  // two of three: A3.3's search in the plane of the held components, both together
+  double *wA = w, *wB = w + ND * nA, y[3];
+  for (int i = 0; i < nA; i++)
+    for (int a = 0; a < ND; a++) wA[ND * i + a] = (held & (1u << a)) ? zA[ND * i + a] : 0.0;
+  for (int i = 0; i < nB; i++)
+    for (int a = 0; a < ND; a++) wB[ND * i + a] = (held & (1u << a)) ? zB[ND * i + a] : 0.0;
+  if (!K::closest(wA, nA, wB, nB, h, y)) return false;
+  const double q = std::sqrt(K::dot(y, y));
+  for (int a = 0; a < ND; a++) e[a] = y[a] / q;  // out of A into B: one inequality is enough
+  double hiA = -inf, loB = inf;
+  for (int i = 0; i < nA; i++) hiA = std::max(hiA, K::dot(wA + ND * i, e) + half(eA[i]));
+  for (int i = 0; i < nB; i++) loB = std::min(loB, K::dot(wB + ND * i, e) - half(eB[i]));
+  return loB > hiA;
+}
+
+// A5.4: is friction lost at a flag-5 node of a row with mu > 0? Only where a component is free to
+// slide and both bodies carry mass there: more than 1e-3 of the heaviest of their own particles at
+// the node (not of m_ref, which would silence a light body). mA, mB: the fields' nodal masses.
+inline bool contactLosesFriction(const Particles &P, const std::vector<int> &pOf, int nd, unsigned held,
+                                 double mA, const int *eA, int nA, double mB, const int *eB, int nB)
+{
+  bool anyFree = false;
+  for (int a = 0; a < nd; a++) anyFree = anyFree || (held & (1u << a)) == 0u;
+  if (!anyFree) return false;
+  double pA = 0.0, pB = 0.0;
+  for (int i = 0; i < nA; i++) pA = std::max(pA, P.m[pOf[eA[i]]]);
+  for (int i = 0; i < nB; i++) pB = std::max(pB, P.m[pOf[eB[i]]]);
+  return mA > 1e-3 * pA && mB > 1e-3 * pB;
 }
 
 // A3.3 to A3.5 with A4.3, at a node that is not held-flat: the unit normal n out of A into B, and
@@ -882,7 +894,8 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
   }
   std::vector<double> rec((size_t)nPair * RL, 0.0), pairN((size_t)nPair * nd, 0.0),
       pairMr((size_t)nPair, 0.0), pairEd((size_t)nPair, 0.0);
-  std::vector<unsigned char> pairFrom((size_t)nPair, CNORMAL_NONE);
+  std::vector<unsigned char> pairFrom((size_t)nPair, CNORMAL_NONE),
+      pairLost((size_t)nPair, 0);                // A5.4: a flag-5 node that loses friction
   pfor(nPair, [&](long lo, long hi, int bl) {
     double *zA = pairZ.data() + (size_t)bl * zStride, *zB = zA + (size_t)nd * maxE;
     int *eA = pairE.data() + (size_t)bl * kStride, *eB = eA + maxE;
@@ -938,7 +951,7 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
           }
           for (int a = 0; a < nd; a++) c[a] = xc[1][a] - xc[0][a];
         };
-        // A4.2, before A3.3, at the nodes of a `fix` face only
+        // A5.2, before A3.3, at the nodes of a `fix` face only
         double *w = zB + (size_t)nd * maxE;
         const bool heldFlat = held != 0u && LADRUNO_MUTATE_MPM != MUT_C_HELDNOISE &&
             (nd == 3 ? contactHeldFlat<3>(grid.h, P, pOf, zA, eA, nEA, zB, eB, nEB, held, w)
@@ -947,6 +960,8 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
         else
           from = (nd == 3) ? contactNormal<3>(grid.h, zA, nEA, zB, nEB, held, GA, GB, mA, mB, centroids, n, u)
                            : contactNormal<2>(grid.h, zA, nEA, zB, nEB, held, GA, GB, mA, mB, centroids, n, u);
+        if (from == CNORMAL_HELDFLAT && mu > 0.0)
+          pairLost[q] = contactLosesFriction(P, pOf, nd, held, mA, eA, nEA, mB, eB, nEB) ? 1 : 0;
       } else {
         // OLDNORMAL, K4'' (§4.6 with A2.1): the larger gradient, held components zeroed first
         double gA[3], gB[3], sA = 0.0, sB = 0.0;
@@ -1079,9 +1094,9 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
     if (pairFrom[q] == CNORMAL_GRADIENT) ctLast.nFbGradient++;      // A3.9
     else if (pairFrom[q] == CNORMAL_CENTROID) ctLast.nFbCentroid++;
     if (flag == 0) { ctLast.nZeroNormal++; continue; }
-    if (flag == 5) {                         // A4.5
+    if (flag == 5) {                         // A4.5, A5.4
       ctLast.nHeldFlat++;
-      if (muF[(size_t)r[1] * NF + (size_t)r[2]] > 0.0) ctLast.nHeldFriction++;
+      if (pairLost[q]) ctLast.nHeldFriction++;
       continue;
     }
     if (flag == 1) continue;

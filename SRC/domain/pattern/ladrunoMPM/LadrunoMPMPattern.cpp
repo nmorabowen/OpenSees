@@ -1558,8 +1558,9 @@ LadrunoMPMPattern::analyze(int nSteps, double dt)
         rc = -1;
         break;
       } }
-    // WP-319 (A4.5): the friction the `fix` takes away, said once per epoch, here on the calling
-    // thread after an accepted step. accepted == 1: ctLast can also hold an older, refused attempt.
+    // WP-319 (A4.5, A5.4): the friction the `fix` takes away, said once per epoch, at the first
+    // step that has a node where friction is lost. Here on the calling thread after an accepted
+    // step; accepted == 1: ctLast can also hold an older, refused attempt.
     if (!heldFrictionSaid && !eng.contact.empty() && eng.ctLast.accepted == 1 &&
         eng.ctLast.nHeldFriction > 0) {
       heldFrictionSaid = true;

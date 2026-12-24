@@ -98,7 +98,7 @@ const int    MUT_GV_STARTLESS = 11;
 const int    MUT_R_SILENT = 12;
 // WP-319: 26 restores the contact normal and gap before Amendment 3 (K4'' with A1.1's extents);
 // 27 gives no normal to a pair node whose closest-point answer is not usable (A3.4 skipped);
-// 28 restores Amendment 3's rule at the nodes of a `fix` face (no A4.2, never flag 5).
+// 28 restores Amendment 3's rule at the nodes of a `fix` face (no held-flat test, never flag 5).
 // 13 to 25 are allocated to other work packages.
 const int    MUT_C_OLDNORMAL = 26;
 const int    MUT_C_NOFALLBACK = 27;
@@ -1034,10 +1034,11 @@ class Engine {
     long   nGapOpen = 0;                // Amendment 1 (K5'): approached, gap open, not corrected
     long   nFbGradient = 0, nFbCentroid = 0;   // Amendment 3 (A3.4): normals from a fallback
     long   nHeldFlat = 0;               // Amendment 4 (A4.3): flag 5, the `fix` parts the bodies
-    long   nHeldFriction = 0;           // those of a row with mu > 0, for the host's warning (A4.5);
+    long   nHeldFriction = 0;           // those that lose friction (A5.4: mu > 0, a component free,
+                                        // both bodies with mass there), for the host's warning;
                                         // not in contactQuery, not in the restart pack
     double Jn = 0.0, Jt = 0.0, W = 0.0;
-    double Ed = 0.0;                    // Amendment 3 (A3.7): the energy the correction dissipated
+    double Ed = 0.0;                    // Amendment 3 (A3.7): the net work the contact takes out of the two bodies
   };
   ContactTally ctLast;
   long   ctSteps = 0;
