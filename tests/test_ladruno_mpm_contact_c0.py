@@ -1,4 +1,4 @@
-"""WP-232m gate C0 (rule: WP-319's Amendment 3): the contact engine against the numpy oracle, rel 1e-12.
+"""WP-232m gate C0 (rule: WP-319's Amendments 3 to 5): the contact engine against the numpy oracle, rel 1e-12.
 
 The oracle (tests/mpm_contact_reference.py) is written from tests/mpm_contact_interface.md alone;
 its numbers are stored in tests/mpm_contact_cases.txt (the c0_* cases: (i) one grid update on a
@@ -12,7 +12,9 @@ Amendment 3 (WP-319, the closest-point normal) added (iv): 3D nodes whose closes
 edge of each hull and inside a face, unequal and anisotropic half-lengths, and the two fallbacks for
 overlapping hulls. Amendment 4 (WP-319, the held-flat nodes) added (v): half a sheet on a fixed face, with
 flag 5 at the face nodes; the tallies are 22 (nHeldFlat), and the numbers of the older cases did not change,
-bit for bit. The engine runs the same decks through the documented
+bit for bit. Amendment 5 (each particle's own half-extent at a held node) added (vi): particles of different size
+beside a fixed face and beside an axis of two fixed faces; again no older number changed. The engine runs the same
+decks through the documented
 commands (232c's harness translation, then `mpm contact`, `mpm debug contact record on`,
 `mpm analyze`) and is compared through `mpm debug contact`, its `nodes` and `grid` dumps
 (interface §7) and `mpm particleData`.
@@ -368,6 +370,28 @@ def test_oracle_fixture_iv_reaches_its_branches():
     assert set(by) == {(5, True), (3, True), (2, False), (1, False)}
     assert all(np.any(r[18:20]) for r in by[5, True]) and all(r[12] == 0.0 for r in by[3, True])
     assert res["contact_last"][21] == len(by[5, True]) and res["contact_last"][20] == 0.0
+
+
+@pytest.mark.parametrize("name, at, lost", [
+    ("c0_heldgraded_2d_gimp", ((0, 4), (0, 5), (0, 6)), {"largest": (1, 3, 2), "a5": (0, 0, 0)}),
+    ("c0_heldcorner_3d_gimp", ((0, 0, 4), (0, 0, 5), (0, 0, 6)),
+     {"largest": (1, 3, 3), "one_axis": (1, 3, 3), "a5": (0, 0, 0)})])
+def test_oracle_fixture_vi_reaches_its_branches(name, at, lost):
+    """Amendment 5's cases. Three nodes on the fixed face, or on the axis of two fixed faces, see fine and coarse
+    particles and are held-flat in every step. With the half-extents of the largest particles at the node (A4.2 as
+    first written) most of them are not, and with two held components one axis at a time does not see it either. The
+    face or the axis has corrected nodes too, and the free nodes beside it stick or slide."""
+    for rule, want in lost.items():
+        e = C.build_engine(CASES[name])
+        e.held_rule = rule
+        got = []
+        for _ in want:
+            e.step(0.01)
+            flag = {tuple(int(c) for c in e.grid.ijk[int(r[0])]): int(r[5]) for r in e.nodes_dump}
+            got.append(sum(flag[i] != 5 for i in at))
+            assert rule != "a5" or (any(flag[i] in (2, 3) for i in flag if max(i[:len(i) - 1]) == 0)
+                                    and any(flag[i] in (2, 3) for i in flag if max(i[:len(i) - 1]) > 0))
+        assert tuple(got) == want, rule
 
 
 def test_c5_helpers():

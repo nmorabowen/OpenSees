@@ -1,16 +1,19 @@
 """WP-319 (program #1075, issue #1330), gate N17: a held component that is the contact normal, mode F.
 
-Rule: Amendment 4 of tests/mpm_contact_interface.md. Decks, sizes, bands and tiers: section 10 of
-Ladruno_implementation/319_mpm_contact_normal.md, registered before the engine had the rule; no band is set
-here. Decks and measures: tests/mpm_contact_normal_decks.py. The record-by-record comparison with the oracle is
-C0's case c0_heldflat_2d_gimp. This file is apart from test_ladruno_mpm_contact_normal.py so that the mutant
-floors of that file do not move; the mutant HELDNOISE (A3.5 as committed at the held nodes) is scored here.
+Rule: Amendments 4 and 5 of tests/mpm_contact_interface.md. Decks, sizes, bands and tiers: sections 10 (a to h) and
+12 (i to l, particles of different size) of Ladruno_implementation/319_mpm_contact_normal.md, registered before the
+engine had the rules; no band is set here. Decks and measures: tests/mpm_contact_normal_decks.py. The
+record-by-record comparison with the oracle is C0's cases c0_held*. This file is apart from
+test_ladruno_mpm_contact_normal.py so that the mutant floors of that file do not move; the mutant HELDNOISE (A3.5 as
+committed at the held nodes) is scored here.
 
-The oracle half is numpy only and always runs: A4.2 under swap and reordering, the node of A4.7, one node for
-each of N17's mutants. The engine half fails (never skips) when the binary does not return 22 tallies.
+The oracle half is numpy only and always runs: A5.2 under swap and reordering and beside A4.2, the nodes of A4.7 and
+A5.6, one node for each of N17's mutants. The engine half fails (never skips) when the binary does not return 22
+tallies.
 
-Always on: a gimp 0.5 and bspline2 1 cell, b gimp, c gimp 0.5 (mu 0), d gimp 15, e gimp 0.5, f pile gimp, h, and
-the rows for tallies, messages, restart and refused steps. The rest needs LADRUNO_MPM_GATES=1.
+Always on: a gimp 0.5 and bspline2 1 cell, b gimp, c gimp 0.5 (mu 0), d gimp 15, e gimp 0.5, f pile gimp, h,
+i1 gimp, i2 bspline2, j2 gimp, l, and the rows for tallies, messages, restart and refused steps. The rest needs
+LADRUNO_MPM_GATES=1.
 """
 from __future__ import annotations
 
@@ -150,8 +153,8 @@ def drive(d, on, nthreads=1):
     return m
 
 
-def oracle(d, on, rule="a4", steps=None):
-    """The deck on the oracle (gimp and linear), under Amendment 4 or one of N17's mutants."""
+def oracle(d, on, rule="a5", steps=None):
+    """The deck on the oracle (gimp and linear), under Amendment 5 or one of N17's mutants."""
     e = C.build_engine(D.case_lines(d))
     e.held_rule = rule
     m = Held(d, on)
@@ -171,6 +174,18 @@ def falls(d, m, what, band=BAND):
     assert abs(s / d.slide - 1.0) <= band, (what, s / d.slide)
 
 
+def recorded_miss(d, m, what, band=BAND):
+    """A deck whose fall is known to stay outside the band for another reason than the rule at the held nodes: no node
+    of the plane is corrected, and the miss is a miss. If the fall comes into the band the test fails, so that the deck
+    is moved to its row."""
+    s = D.mean_disp(d, m.x) / d.slide
+    print(f"\n{what}: fall {s:.4f}, corrected on the plane {m.corrected_on} (first step {m.first_on}); flag-5 node-steps "
+          f"{m.flag5}; fallbacks {m.tally[20]:.0f}")
+    assert m.corrected_on == 0, (what, m.first_on)
+    assert abs(s - 1.0) > band, f"{what}: {s:.4f} is inside the band now"
+    pytest.xfail(f"recorded miss, {what}: fall {s:.4f} of the closed form, band {band:.0%}")
+
+
 def meets(d, m, t1, what, on_too=True):
     """d, d', e: the first corrected step is the one of the closed form, to two steps."""
     print(f"\n{what}: first corrected step {m.first}, on the plane {m.first_on}; closed form {t1 / d.dt:.1f}")
@@ -186,9 +201,9 @@ def rollers(d):
 #  The oracle half: h and the mutants                                          #
 # --------------------------------------------------------------------------- #
 def test_n17h_held_flat_is_exact_under_swap_and_reordering():
-    """A4.2, A4.4: on random and on lattice sets, straight and turned, with every choice of held components: the
-    swap negates e and changes nothing else, the order of the entries changes nothing, both bit for bit; and
-    where the test holds the bodies are apart, by at least q."""
+    """A5.2, A5.3: on random and on lattice sets, straight and turned, of particles of similar and of very different
+    size, with every choice of held components: the swap negates e and changes nothing else, the order of the entries
+    changes nothing, both bit for bit; and where the test holds the bodies are apart, by at least q."""
     rng = np.random.default_rng(1475)
     seen = set()
     for t in range(3000):
@@ -203,6 +218,8 @@ def test_n17h_held_flat_is_exact_under_swap_and_reordering():
             Q = np.linalg.qr(rng.normal(size=(nd, nd)))[0]
             A, B = A @ Q, B @ Q
         lA, lB = 0.02 + 0.01 * rng.random((nA, nd)), 0.02 + 0.01 * rng.random((nB, nd))
+        if t % 7 < 3:
+            lA, lB = lA * 0.5 ** rng.integers(0, 4, (nA, 1)), lB * 0.5 ** rng.integers(0, 4, (nB, 1))
         VA, VB = np.prod(2 * lA, 1), np.prod(2 * lB, 1)
         for held in itertools.product((False, True), repeat=nd):
             h = np.array(held)
@@ -220,15 +237,73 @@ def test_n17h_held_flat_is_exact_under_swap_and_reordering():
     assert seen == want | {(nd, 0, False) for nd in (2, 3)} | {(nd, nd, True) for nd in (2, 3)}, seen
 
 
-def _one_node(A, B, fix, rule="a4"):
-    """One oracle step of a few particles (h 0.1, half-extent 0.025) around the node (0, 0.5) or (0, 0, 0.5) of
-    a fixed plane or axis, body 1 closing on body 2 along the last component: that node's record."""
+def test_n17i_equal_particles_give_the_older_test():
+    """A5.1: with particles of one size at the node A5.2 is A4.2 up to round-off. With others it holds wherever A4.2
+    did, and at more nodes."""
+    rng = np.random.default_rng(1330)
+    more = same = 0
+    for t in range(2000):
+        nd = 2 + t % 2
+        nA, nB = rng.integers(1, 9, 2)
+        A, B = 0.12 * rng.random((nA, nd)), 0.12 * rng.random((nB, nd)) + 0.08 * rng.random(nd)
+        one = t % 4 < 2
+        lA, lB = (np.full((n, nd), 0.02) if one else np.full((n, nd), 0.025) * 0.5 ** rng.integers(0, 4, (n, 1))
+                  for n in (nA, nB))
+        VA, VB = np.prod(2 * lA, 1), np.prod(2 * lB, 1)
+        for held in itertools.product((False, True), repeat=nd):
+            f, q, _ = C.held_flat(A, lA, VA, B, lB, VB, np.array(held), 0.1)
+            g = C.held_flat(A, lA, VA, B, lB, VB, np.array(held), 0.1, "largest")[0]
+            if one:
+                assert f == g or abs(q) <= 1e-15, t
+                same += f
+            else:
+                assert f or not g, t
+                more += f and not g
+    assert same > 200 and more > 100, (same, more)
+
+
+def _face_rows(sizes, start, side):
+    """Particles of the given widths side by side along x on one side of the face y = 0: (n, 3), x, y, half-extent."""
+    x = start + np.concatenate([[0.0], np.cumsum(sizes)[:-1]]) + 0.5 * np.array(sizes)
+    return np.column_stack([x, side * 0.5 * np.array(sizes), 0.5 * np.array(sizes)])
+
+
+def test_n17j_sizes_graded_along_the_face():
+    """The limit of A5.5. Two held components, so the direction of the test joins particle centres: rows of touching
+    particles whose sizes differ ALONG the face. Up to a size ratio of 2 at the node every pair is held-flat (the
+    direction leans by at most atan(1/3)); at 4 some are not. With one held component none is missed."""
+    rng = np.random.default_rng(5)
+    H2, h = np.array([True, True, False]), 0.1
+    got = {1: [0, 0], 2: [0, 0], 4: [0, 0]}
+    for t in range(1500):
+        sets = []
+        for side in (-1, 1):
+            w = [0.05 * 0.5 ** int(rng.integers(0, 1 + t % 3)) for _ in range(40)]
+            q = _face_rows(w, -0.25 + 0.03 * rng.random(), side)
+            sets.append(q[np.abs(q[:, 0]) < 0.12])
+        (A, B), size = sets, np.concatenate([q[:, 2] for q in sets])
+        z = [np.column_stack([q[:, :2], np.zeros(len(q))]) for q in sets]
+        lp = [np.repeat(q[:, 2:], 3, 1) for q in sets]
+        V = [np.prod(2 * c, 1) for c in lp]
+        f, _, e = C.held_flat(z[0], lp[0], V[0], z[1], lp[1], V[1], H2, h)
+        k = got[round(size.max() / size.min())]
+        k[0], k[1] = k[0] + 1, k[1] + (not f)
+        assert abs(math.degrees(math.atan2(e[0], e[1]))) <= 18.5 or size.max() / size.min() > 2.1
+        assert C.held_flat(z[0], lp[0], V[0], z[1], lp[1], V[1], np.array([False, True, False]), h)[0]
+    print(f"\nsizes graded along the face, two held components: {got} (size ratio: pairs, not held-flat)")
+    assert min(k[0] for k in got.values()) > 200 and got[1][1] == got[2][1] == 0 < got[4][1] < 0.1 * got[4][0]
+
+
+def _one_node(A, B, fix, rule="a5", sides=None):
+    """One oracle step of a few particles (h 0.1, side lengths 0.05 or `sides`, a list per body) around the node
+    (0, 0.5) or (0, 0, 0.5) of a fixed plane or axis, body 1 closing on body 2 along the last component: that node's
+    record."""
     nd = len(A[0])
     x0 = np.array([0.0] * (nd - 1) + [0.5])
     d = D.Deck(nd, 0.1, (4,) * (nd - 1) + (10,), 1.0e-4, 1.0e-4, 0.3, fix=fix)
     for b, pts, v in ((1, A, -1.0), (2, B, 1.0)):
-        for x in pts:
-            d.add(b, 1000.0, x0 + np.array(x), 0.05, [0.0] * (nd - 1) + [v])
+        for k, x in enumerate(pts):
+            d.add(b, 1000.0, x0 + np.array(x), sides[b - 1][k] if sides else 0.05, [0.0] * (nd - 1) + [v])
     e = C.build_engine(D.case_lines(d))
     e.held_rule = rule
     e.step(d.dt)
@@ -238,9 +313,18 @@ def _one_node(A, B, fix, rule="a4"):
     return rec[0]
 
 
+COS35, SIN35 = math.cos(math.radians(35.0)), math.sin(math.radians(35.0))
 A47 = ([(0.025, -0.04), (0.025, 0.01)], [(0.0748, -0.025), (0.0747, -0.075)])
+A56 = ([(0.0375, -0.04), (0.0375, 0.01)], [(0.0562, -0.0375), (0.0561, -0.0875), (0.1249, -0.05)])
+S56 = ([0.025, 0.025], [0.0125, 0.0125, 0.05])
 XMIN, AXIS = (("xmin", "x"),), (("xmin", "x"), ("ymin", "y"))
-ONE = {   # mutant: sets, fix, does A4.2 hold?
+ONE = {   # mutant: sets, fix, does A5.2 hold? (side lengths)
+    "largest": (A56, XMIN, True, S56),
+    # C0's corner: a small square column beside the axis, a wall of finer particles at 35 degrees, a coarse one behind
+    "largest, axis": (([(0.02, 0.017, 0.03), (0.02, 0.017, 0.08)],
+                       [*((0.0468 * COS35 - t * SIN35, 0.0468 * SIN35 + t * COS35, z)
+                          for z in (0.0295, -0.0205) for t in (-0.024, -0.012, 0.0, 0.012, 0.024)),
+                        (0.0828 * COS35, 0.0828 * SIN35, 0.0295)]), AXIS, True, ([0.03] * 2, [0.012] * 10 + [0.06])),
     "a35": (A47, XMIN, True),
     "fallback": (A47, XMIN, True),
     # the end of the sheet above the block's edge: the closest points are 0.4 off the held axis, no slope at all
@@ -256,13 +340,13 @@ ONE = {   # mutant: sets, fix, does A4.2 hold?
 
 def test_n17h_the_worked_node():
     """A4.7: y* = (0.0497698, -0.0000995), its free part 0.0020 of it; A3.5 took (0, -1) and a closed gap from
-    that; A4.2 gives q = 0.0497 > 0.5 (R_A + R_B) = 0.025, flag 5, and zeros in the record except vcm."""
+    that; the centres are 0.0497 apart, 0.0247 after A5.2 has moved them: flag 5, and zeros in the record except vcm."""
     A, B = (np.array(p) for p in A47)
     y, _ = C.closest_vector(A, B, 0.1)
     assert np.abs(np.array(y) - (0.0497698, -0.0000995)).max() <= 5e-8
     lp, V0 = np.full((2, 2), 0.025), np.full(2, 0.0025)
     flat, q, e = C.held_flat(A, lp, V0, B, lp, V0, np.array([True, False]), 0.1)
-    assert flat and e == (1.0, 0.0) and math.isclose(q, 0.0497, rel_tol=1e-12)
+    assert flat and e == (1.0, 0.0) and math.isclose(q, 0.0622 - 0.0375, rel_tol=1e-12)
     r = _one_node(*A47, XMIN)
     assert r[5] == 5.0 and not r[12:14].any() and not r[20:25].any() and not r[29:31].any()
     assert np.array_equal(r[25:27], r[14:16]) and np.array_equal(r[27:29], r[16:18]) and r[19] != 0.0
@@ -270,12 +354,28 @@ def test_n17h_the_worked_node():
     assert int(old[5]) in (2, 3) and tuple(old[12:14]) == (0.0, -1.0) and abs(old[-1] + 0.00023) <= 1e-6
 
 
-@pytest.mark.parametrize("rule", list(ONE))
-def test_n17_mutants_are_caught_at_one_node(rule):
-    """Each of N17's mutants gives another verdict than A4.2 at a node built for it. The decks that catch them are
+def test_n17i_the_graded_worked_node():
+    """A5.6: y* = (0.0186949, -0.0000374). Against the coarse particle behind B's face the centres are too close
+    (0.0186 < 0.01875) and the node gets (0, -1) with a closed gap; with their own half-extents 0.052975 > 0.04375."""
+    A, B = (np.array(p) for p in A56)
+    y, _ = C.closest_vector(A, B, 0.1)
+    assert np.abs(np.array(y) - (0.0186949, -0.0000374)).max() <= 5e-8
+    lA, lB = (np.repeat(np.array(c)[:, None] / 2, 2, 1) for c in S56)
+    got = {r: C.held_flat(A, lA, np.prod(2 * lA, 1), B, lB, np.prod(2 * lB, 1), np.array([True, False]), 0.1, r)
+           for r in ("a5", "largest")}
+    assert got["a5"][0] and math.isclose(got["a5"][1], 0.052975 - 0.04375, rel_tol=1e-12)
+    assert not got["largest"][0] and math.isclose(got["largest"][1], 0.0186 - 0.01875, rel_tol=1e-10)
+    r, old = _one_node(*A56, XMIN, sides=S56), _one_node(*A56, XMIN, "largest", S56)
+    assert r[5] == 5.0 and int(old[5]) in (2, 3) and tuple(old[12:14]) == (0.0, -1.0) and -1e-4 < old[-1] < 0.0
+
+
+@pytest.mark.parametrize("case", list(ONE))
+def test_n17_mutants_are_caught_at_one_node(case):
+    """Each of N17's mutants gives another verdict than A5.2 at a node built for it. The decks that catch them are
     in the long tier."""
-    (A, B), fix, flat = ONE[rule]
-    r, m = _one_node(A, B, fix), _one_node(A, B, fix, rule)
+    (A, B), fix, flat, *sides = ONE[case]
+    rule, sides = case.split(",")[0], sides[0] if sides else None
+    r, m = _one_node(A, B, fix, sides=sides), _one_node(A, B, fix, rule, sides)
     nd = len(A[0])
     n = lambda q: q[8 + 2 * nd:8 + 3 * nd]  # noqa: E731
     down = [0.0] * (nd - 1) + [-1.0]
@@ -304,12 +404,16 @@ ORACLE_DECKS = {
     "d gimp 10": lambda: D.wedge("gimp", 10.0), "d linear 15": lambda: D.wedge("linear", 15.0),
     "d gimp -20": lambda: D.mirror(D.wedge("gimp", 20.0)),
     "e gimp 0.5": lambda: D.sheet("gimp", 1, cover=1, phase=1.0, T=0.2),
-    "f pile gimp": lambda: D.pile3("gimp"), "f sheet linear 0.5": lambda: D.sheet3("linear", 1)}
+    "f pile gimp": lambda: D.pile3("gimp"), "f sheet linear 0.5": lambda: D.sheet3("linear", 1),
+    "i1 gimp": lambda: graded("i1", "gimp"), "i2 linear": lambda: graded("i2", "linear"),
+    "i3 gimp": lambda: graded("i3", "gimp"), "j1 gimp": lambda: graded("j1", "gimp"),
+    "j2 gimp": lambda: graded("j2", "gimp"), "k linear": lambda: graded("k", "linear"),
+    "k gimp mu 0": lambda: graded("k0", "gimp")}
 
 
 def _plane_of(name, d):
-    return (rollers(d) if name[0] == "d" else plane(d, "ymin") if name[0] == "c"
-            else plane(d, "xmin", "ymin") if "pile" in name else plane(d, "xmin"))
+    return (rollers(d) if name[0] == "d" else plane(d, "ymin") if name[0] in "ck"
+            else plane(d, "xmin", "ymin") if "pile" in name or name[0] == "j" else plane(d, "xmin"))
 
 
 @long_deck
@@ -322,16 +426,18 @@ def test_oracle_passes_n17(name):
 
 
 MUTANT_DECKS = [("a35", "a gimp 0.5", None), ("fallback", "a gimp 0.5", None), ("angle", "b gimp 0.5", None),
-                ("one_axis", "f pile gimp", None), ("touch", "d gimp 10", None)]
+                ("one_axis", "f pile gimp", None), ("touch", "d gimp 10", None),
+                *(("largest", n, None) for n in ("i1 gimp", "i3 gimp", "j1 gimp", "j2 gimp"))]
 
 
 @long_deck
 @pytest.mark.parametrize("rule,name,steps", MUTANT_DECKS)
 def test_n17_mutants_fail_their_deck(rule, name, steps):
-    """The table of section 10: each mutant on the deck that must catch it."""
+    """The tables of sections 10 and 12: each mutant on the deck that must catch it."""
     d = ORACLE_DECKS[name]()
+    m = oracle(d, _plane_of(name, d), rule, steps)
     with pytest.raises(AssertionError):
-        ROW[name[0]](d, oracle(d, _plane_of(name, d), rule, steps), f"mutant {rule}, {name}")
+        ROW[name[0]](d, m, f"mutant {rule}, {name}")
 
 
 # --------------------------------------------------------------------------- #
@@ -372,7 +478,27 @@ def _row_e(d, m, what):
     assert v >= 0.0, (what, v)
 
 
-ROW = {"a": _row_a, "b": _row_b, "c": _row_c, "d": _row_d, "e": _row_e, "f": falls}
+ROW = {"a": _row_a, "b": _row_b, "c": _row_c, "d": _row_d, "e": _row_e, "f": falls, "i": falls, "j": falls,
+       "k": _row_c}
+F4, HH = D.FINE4, (0.5, 0.5)
+SHEETS = {   # widths of the columns: the sheet's from the plane, the block's from the contact face; start below the top
+    "i1": ((0.25, 0.25), F4, 0.0), "i2": ((0.5, 0.25), (0.25, 0.25), 0.0), "i3": ((0.5, *F4), F4, 1.0),
+    "i4": ((0.5, *F4), (0.5,), 0.0), "i5": ((*F4, 0.5), (0.5, *F4), 0.0),
+    "i' 0.125": ((0.5, *F4), F4, 0.0), "i' 0.25": ((0.5, 0.25, 0.25), (0.25, 0.25), 0.0)}
+PILES = {    # widths of the rings: the pile's from the axis, the collar's from its hole; the clearance of the hole
+    "j1": ((0.235, *F4), (*F4, *HH), 0.265), "j2": ((0.5,), (*F4, 0.5, *HH), 0.0)}
+SLABS = {    # widths of the rows from the roller base, on the advised thickness
+    "gimp": (0.5, 0.25, 0.25), "linear": (0.5, 0.25, 0.25), "bspline2": (*HH, 0.25, 0.25),
+    "bspline3": (*HH, 0.5, 0.25, 0.25)}
+
+
+def graded(row, basis):
+    if row in SHEETS:
+        return D.graded_sheet(basis, *SHEETS[row])
+    if row in PILES:
+        return D.graded_pile(basis, *PILES[row])
+    return D.graded_slab(basis, SLABS[basis], (0.25, 0.25)) if row == "k" else D.graded_slab(
+        basis, (0.25, 0.25), F4, 0.0)
 
 
 @pytest.mark.parametrize("basis,cols", _cases([("gimp", 1), ("bspline2", 2)], itertools.product(BASES, (1, 2, 3, 4))))
@@ -436,8 +562,71 @@ def test_n17f_quarter_pile(basis):
     falls(d, drive(d, plane(d, "xmin", "ymin")), f"N17f pile {basis}")
 
 
+@pytest.mark.parametrize("row,basis", _cases([("i1", "gimp"), ("i2", "bspline2")],
+                                             itertools.product(("i1", "i2", "i3", "i4", "i5"), BASES)))
+def test_n17i_graded_half_sheet(row, basis):
+    """Particles of different size on a fixed face: finer at the contact in the block (i1), in both bodies (i2, i3), in
+    the sheet alone (i4); coarser there (i5)."""
+    d = graded(row, basis)
+    m = drive(d, plane(d, "xmin"))
+    falls(d, m, f"N17{row} {basis}")
+    assert row != "i1" or m.flag5 > 0
+
+
+@long_deck
+@pytest.mark.parametrize("row", ["i' 0.125", "i' 0.25"])
+def test_n17i_graded_sheet_that_starts_at_the_edge(row):
+    """i': the rule holds (no node of the plane is corrected), the fall misses the 3 %: recorded, not widened. The
+    sheet's lower end passes the upper edge of a block that hangs a little into its way, and with fine particles the
+    corner directions there lean far (A5.5; section 12 has where the impulse comes from)."""
+    d = graded(row, "gimp")
+    recorded_miss(d, drive(d, plane(d, "xmin")), f"N17{row} gimp")
+
+
+@pytest.mark.parametrize("row,basis", _cases([("j2", "gimp")], itertools.product(PILES, BASES)))
+def test_n17j_graded_quarter_pile(row, basis):
+    """Two held components. The axis clause everywhere. The fall in j1, and in j2 with gimp: the collar of j2 reaches
+    into the pile's hull, and what that costs at the free nodes is the round pile of A5.5, not this rule. j1 in bspline2
+    is a recorded miss for that reason too: 97 % of what brakes it is at the nodes one level above the collar's rim, and
+    with the rim half a cell higher it falls freely."""
+    d = graded(row, basis)
+    m = drive(d, plane(d, "xmin", "ymin"))
+    (recorded_miss if (row, basis) == ("j1", "bspline2") else falls if row == "j1" or basis == "gimp" else _row_b)(
+        d, m, f"N17{row} {basis}")
+
+
+ROUND = {"gimp 0.5 cell, rim at 1/4": ("gimp", (0.5,), (*HH, *HH), 0.0, 0.25),
+         "linear 0.5 cell, rim at 1/2": ("linear", (0.5,), (*HH, *HH), 0.0, 0.5),
+         "bspline2 0.5 cell, rim at 0": ("bspline2", (0.5,), (*HH, *HH)),
+         "bspline2 0.5 cell, rim at 1/2": ("bspline2", (0.5,), (*HH, *HH), 0.0, 0.5),
+         "gimp j2, rim at 1/4": ("gimp", *PILES["j2"], 0.25),
+         "bspline2 0.5 cell, 4 per cell": ("bspline2", (0.25,) * 2, (0.25,) * 8),
+         "bspline2 1 cell, 4 per cell": ("bspline2", (0.25,) * 4, (0.25,) * 6),
+         "bspline3 1 cell, 4 per cell": ("bspline3", (0.25,) * 4, (0.25,) * 6),
+         "gimp 0.5 cell, 8 per cell": ("gimp", F4, (*F4, *F4, *HH))}
+
+
+@long_deck
+@pytest.mark.parametrize("name", list(ROUND))
+def test_n17j_round_pile_in_a_full_hole(name):
+    """j': the limits of A5.5: the place of the collar's rim in the grid, and fine particles. Printed, not judged; the
+    run must only finish."""
+    d = D.graded_pile(*ROUND[name])
+    m = drive(d, plane(d, "xmin", "ymin"))
+    print(f"\nN17j' {name}: fall {D.mean_disp(d, m.x) / d.slide:.4f}; corrected on the axis {m.corrected_on} (first step "
+          f"{m.first_on}); flag-5 node-steps {m.flag5}; fallbacks {m.tally[20]:.0f}")
+
+
+@pytest.mark.parametrize("row,basis", _cases([], [*(("k", b) for b in BASES), ("k0", "gimp"), ("k0", "bspline2")]))
+def test_n17k_graded_slab_on_a_roller_base(row, basis):
+    """Friction on the advised thickness (k), none on half a cell (k0), finer particles at the contact."""
+    d = graded(row, basis)
+    _row_c(d, drive(d, plane(d, "ymin")), f"N17{row} {basis}")
+
+
 SAME = {"sheet gimp": lambda: D.sheet("gimp", 1), "sheet bspline2": lambda: D.sheet("bspline2", 2),
-        "pile gimp": lambda: D.pile3("gimp")}
+        "pile gimp": lambda: D.pile3("gimp"), "graded sheet bspline2": lambda: graded("i2", "bspline2"),
+        "graded pile gimp": lambda: graded("j2", "gimp")}
 
 
 @long_deck
@@ -629,7 +818,7 @@ def test_particle_that_leaves_the_grid():
 
 
 # --------------------------------------------------------------------------- #
-#  A4.5: the friction warning                                                  #
+#  A4.5, A5.4: the friction warning                                            #
 # --------------------------------------------------------------------------- #
 def _said(capfd):
     text = "".join(capfd.readouterr())
@@ -638,17 +827,39 @@ def _said(capfd):
     return got
 
 
+def _dump(ops, nd=2):
+    return np.array(_l(ops.mpm("debug", "contact", "nodes"))).reshape(-1, 13 + 9 * nd)
+
+
+def _lose(d, r, pair=(1, 2), more=()):
+    """A5.4 from the pair-node dump r: the flag-5 nodes of the pair with a free component at which both bodies have more
+    than 1e-3 of one of their own particles. For bodies whose particles have one mass; `more`: (body, mass) of bodies
+    that are not in the deck."""
+    held = np.zeros((len(D.node_index(d)), d.nd), bool)
+    for face, axes in d.fix:
+        for c in axes:
+            held[plane(d, face), "xyz".index(c)] = True
+    m = []
+    for b in pair:
+        one = {p[1] * p[2] for p in d.parts if p[0] == b} | {q for c, q in more if c == b}
+        assert max(one) - min(one) <= 1e-12 * max(one), b
+        m.append(max(one))
+    return int(((r[:, 5] == 5.0) & (r[:, 3] == pair[0]) & (r[:, 4] == pair[1]) & ~held[r[:, 0].astype(int)].all(1)
+                & (r[:, 6] > 1e-3 * m[0]) & (r[:, 7] > 1e-3 * m[1])).sum())
+
+
 @pytest.mark.parametrize("nthreads", [1, 4])
 def test_friction_warning_is_said_once_per_epoch(nthreads, capfd):
-    """Once at the first accepted step with a flag-5 node, with the number of these nodes and the step's time;
+    """Once at the first accepted step with a node that counts (A5.4), with their number and the step's time;
     not again in 40 steps, after a changed mu, or after `-clear` and a new row; once more after `mpm reset`."""
     d = D.thin("gimp", 1)
     ops = _build(d)
     ops.ladrunoThreads(nthreads)
+    ops.mpm("debug", "contact", "record", "on")
     capfd.readouterr()
     for again in (False, True):
         ops.mpm("analyze", 1, d.dt)
-        n = _tally(ops)[21]
+        n = _lose(d, _dump(ops))
         got = _said(capfd)
         assert len(got) == 1 and got[0][0] == n > 0, (again, got, n)
         # `mpm reset` leaves the Domain clock alone (guide), so the second epoch starts after 41 steps
@@ -693,9 +904,8 @@ def test_friction_warning_counts_the_rows_with_friction(capfd):
     capfd.readouterr()
     ops.mpm("analyze", 1, d.dt)
     r = np.array(_l(ops.mpm("debug", "contact", "nodes"))).reshape(-1, 31)
-    five = r[r[:, 5] == 5.0]
-    n = np.count_nonzero((five[:, 3] == 2.0) & (five[:, 4] == 3.0))
-    assert 0 < n < len(five) == _tally(ops)[21]
+    n = _lose(d, r, (2, 3), [(3, 2.5)])
+    assert 0 < n < _tally(ops)[21] == np.count_nonzero(r[:, 5] == 5.0) and _lose(d, r) > 0
     assert [g[0] for g in _said(capfd)] == [n]
 
 
@@ -725,3 +935,147 @@ def test_friction_warning_after_a_restart(tmp_path, capfd):
     ops.mpm("analyze", 5, d.dt)
     assert len(_said(capfd)) == 1
     ops.wipe()
+
+
+@pytest.mark.parametrize("basis", BASES)
+def test_friction_warning_is_silent_where_nothing_can_slide(basis, capfd):
+    """A5.4, l: a wall beside its backfill on `fix ymin xy`. The face has flag-5 nodes from the first step on, value 21
+    counts them, and no friction is lost there: no message."""
+    d = D.backfill(basis)
+    ops = _build(d)
+    ops.mpm("debug", "contact", "record", "on")
+    capfd.readouterr()
+    ops.mpm("analyze", 1, d.dt)
+    r = _dump(ops)
+    five = r[r[:, 5] == 5.0]
+    assert _tally(ops)[21] == len(five) > 0 and plane(d, "ymin")[five[:, 0].astype(int)].all()
+    ops.mpm("analyze", d.steps - 1, d.dt)
+    assert _tally(ops)[21] > 0.0 and _said(capfd) == []
+
+
+def test_friction_warning_is_left_for_the_loss_that_comes_later(capfd):
+    """A5.4, l: the same wall and backfill, and a block that reaches half a sheet of half a cell on the roller x = 0
+    after 0.15 s. It is that loss which is reported, with its own nodes and its own step."""
+    d = D.backfill("gimp", late=True)
+    ops = _build(d, [("mpm", ["contact", 3, 4, "-mu", 0.3])])
+    ops.mpm("debug", "contact", "record", "on")
+    capfd.readouterr()
+    for k in range(d.steps):
+        ops.mpm("analyze", 1, d.dt)
+        r = _dump(ops)
+        n = _lose(d, r, (3, 4))
+        got = _said(capfd)
+        assert _tally(ops)[21] > n and _lose(d, r) == 0
+        assert [g[0] for g in got] == ([n] if n else []), (k, n, got)
+        if n:
+            break
+    assert k > 100 and math.isclose(got[0][1], (k + 1) * d.dt, rel_tol=1e-3), (k, got)
+    ops.mpm("analyze", 100, d.dt)
+    assert _said(capfd) == []
+
+
+def test_friction_warning_is_silent_on_one_cell_of_gimp(capfd):
+    """A5.4, l: N17 c's slab of exactly 1 cell. The block only touches the support of the nodes of the base, with less
+    than 1e-5 of a particle, and its slide is right: value 21 counts the nodes, and the whole run brings no message."""
+    d = D.thin("gimp", 2)
+    ops = _build(d)
+    ops.mpm("debug", "contact", "record", "on")
+    capfd.readouterr()
+    most = 0.0
+    for _ in range(d.steps // 25):
+        ops.mpm("analyze", 25, d.dt)
+        r = _dump(ops)
+        five = r[r[:, 5] == 5.0]
+        if len(five):
+            most = max(most, float(five[:, 6:8].min(1).max()) / (1000.0 * 0.05 ** 2))
+        assert _lose(d, r) == 0
+    print(f"\nthe smaller body has at most {most:.2e} of a particle at a flag-5 node")
+    assert 0.0 < most < 1e-5 and _said(capfd) == []
+
+
+@pytest.mark.parametrize("basis,rows", [("gimp", 1), ("linear", 1), ("bspline2", 1), ("bspline3", 1), ("bspline2", 2),
+                                        ("bspline3", 2), ("bspline3", 3)])
+def test_friction_warning_where_friction_is_lost(basis, rows, capfd):
+    """A5.4, l: the seven slabs of section 11 that lose friction. Said at the first step with a node that counts, with
+    the number that the dump gives."""
+    d = D.thin(basis, rows)
+    ops = _build(d)
+    ops.mpm("debug", "contact", "record", "on")
+    capfd.readouterr()
+    for _ in range(50):
+        ops.mpm("analyze", 1, d.dt)
+        n, got = _lose(d, _dump(ops)), _said(capfd)
+        assert [g[0] for g in got] == ([n] if n else []), (n, got)
+        if n:
+            return
+    pytest.fail("no node counts in 50 steps")
+
+
+@pytest.mark.parametrize("ratio", [1.0e-3, 1.0e3])
+def test_friction_warning_measures_each_body_by_its_own_particle(ratio, capfd):
+    """A5.4: a block 1000 times lighter, or heavier, than its slab loses its friction at the same nodes, and it is said
+    with the same number. (Against the largest particle of the model the light one would be passed over.)"""
+    got = []
+    for q in (1.0, ratio):
+        d = D.thin("gimp", 1, ratio=q)
+        ops = _build(d)
+        capfd.readouterr()
+        ops.mpm("analyze", 1, 1.0e-6)
+        got.append([g[0] for g in _said(capfd)])
+    assert got[0] == got[1] and len(got[0]) == 1 and got[0][0] > 5, got
+
+
+def _few(points, fix, cells=(8, 10)):
+    """A handful of particles of side 0.05 at rest: (body, density, x, y)."""
+    d = D.Deck(2, 0.1, cells, 1.0e-5, 1.0e-5, 0.3, fix=fix)
+    for b, rho, x, y in points:
+        d.add(b, rho, (x, y), 0.05)
+    return d
+
+
+EDGE = {f"{w:g} of a particle": (w, n) for w, n in ((0.9e-3, 0), (1.1e-3, 1))}
+
+
+@pytest.mark.parametrize("name", list(EDGE))
+def test_friction_warning_limit_and_its_scale(name, capfd):
+    """A5.4 to the letter: one particle of body 1 has 0.9e-3 or 1.1e-3 of its mass at the only pair node of a fixed
+    face. A particle of the same body that is 1000 times heavier and does not see the node changes nothing."""
+    w, n = EDGE[name]
+    y = 0.5 + 0.125 - math.sqrt(w / (1.0 - 0.026 / 0.1) * 4.0 * 0.1 * 0.025)     # gimp: the edge of the support along y
+    d = _few([(1, 1000.0, 0.026, y), (2, 1000.0, 0.077, 0.45), (1, 1.0e6, 0.5, 0.85)], (("xmin", "x"),))
+    e = C.build_engine(D.case_lines(d))
+    e.step(d.dt)
+    five = [r for r in e.nodes_dump if r[5] == 5.0]
+    assert len(five) == 1 and math.isclose(five[0][6], w * 2.5, rel_tol=1e-6) and e.n_lost == n
+    ops = _build(d)
+    capfd.readouterr()
+    ops.mpm("analyze", 1, d.dt)
+    assert _tally(ops)[21] == 1.0 and [g[0] for g in _said(capfd)] == [n] * n
+
+
+def test_friction_warning_does_not_count_a_corner_of_two_rollers(capfd):
+    """A5.4: at the node x = y = 0 of `fix xmin x` and `fix ymin y` both components are held. It is in value 21 and not
+    in the number of the message."""
+    d = _few([(1, 1000.0, 0.026, 0.026), (1, 1000.0, 0.072, 0.026), (2, 1000.0, 0.026, 0.077),
+              (2, 1000.0, 0.072, 0.077)], (("xmin", "x"), ("ymin", "y")))
+    e = C.build_engine(D.case_lines(d))
+    e.step(d.dt)
+    corner = int(e.grid.node_id([0, 0]))
+    five = [int(r[0]) for r in e.nodes_dump if r[5] == 5.0]
+    assert corner in five and e.n_lost == len(five) - 1 > 0
+    ops = _build(d)
+    capfd.readouterr()
+    ops.mpm("analyze", 1, d.dt)
+    assert _tally(ops)[21] == len(five) and [g[0] for g in _said(capfd)] == [e.n_lost]
+
+
+def test_friction_warning_counts_graded_particles_as_the_oracle(capfd):
+    """A5.4: half a cell of particles of 0.25 under a block of 0.125 with 0.25 behind them: the number of the message is
+    the oracle's."""
+    d = D.graded_slab("gimp", (0.25, 0.25), (0.125, 0.125, 0.25))
+    e = C.build_engine(D.case_lines(d))
+    e.step(d.dt)
+    ops = _build(d)
+    capfd.readouterr()
+    ops.mpm("analyze", 1, d.dt)
+    assert [g[0] for g in _said(capfd)] == [e.n_lost] and e.n_lost > 5

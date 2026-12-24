@@ -5,7 +5,8 @@ An independent reference for the multi-velocity step frozen in tests/mpm_contact
 per-field undamped trial update (§4.4), the node classification with the K6/K6a refusals (§4.5),
 the closest-point normal with the ellipsoid gap (Amendment 3, WP-319; `ContactEngine.rule =
 "gradient"` runs the rule it replaced, K4'' with A1.1's box gap), the held-flat test at the nodes of a
-fixed face (Amendment 4; `ContactEngine.held_rule` runs N17's mutants), the impulse-form correction (§4.7),
+fixed face (Amendment 4, with the test of Amendment 5; `ContactEngine.held_rule` runs N17's mutants), the count
+behind the friction warning (A5.4, `ContactEngine.n_lost`), the impulse-form correction (§4.7),
 conditions again (§4.8), damping on the net post-contact force (§4.9, K3'), G2P from the particle's own field
 (§4.10), the second projection with no-penetration contact (§4.11), the tallies and the dumps of
 `mpm debug contact` (§7). Written from that file, tests/mpm_interface.md and the literature they
@@ -57,12 +58,14 @@ MAX_ITER = 64               # A3.3: at the limit the node takes the fallback
 EPS_HELD = 1e-6             # A3.5: |projected| <= EPS_HELD |y| is "along the fixed axis"
 EPS_FB = 1e-2               # A3.4: a fallback vector shorter than this carries no direction
 EPS_CLOSED = 1e-12          # A3.6: closed <=> d <= EPS_CLOSED h
-HELD_SEP = 0.5              # A4.2: held-flat <=> q > HELD_SEP (R_A + R_B)
+HELD_SEP = 0.5              # A5.2: the share of its own half-extent by which each centre is moved
+EPS_LOST = 1e-3             # A5.4: with less than this share of one of its particles a body has nothing to lose
 SRC_NONE, SRC_HULL, SRC_GRADIENT, SRC_CENTROID, SRC_HELD = 0, 1, 2, 3, 4
-# N17's mutants (`held_rule`): "a4" is the rule. "a35" (HELDNOISE): A3.5 as committed, no held-flat test;
-# "angle": no normal when |y'| <= 0.2 |y*|, in place of A4.2; "fallback": a held-flat node goes to A3.4;
-# "one_axis": two held components tested one at a time; "touch": q > 0 in place of A4.2's limit.
-HELD_RULES = ("a4", "a35", "angle", "fallback", "one_axis", "touch")
+# N17's mutants (`held_rule`): "a5" is the rule. "a35" (HELDNOISE): A3.5 as committed, no held-flat test;
+# "angle": no normal when |y'| <= 0.2 |y*|, in place of the test; "fallback": a held-flat node goes to A3.4;
+# "one_axis": two held components tested one at a time; "touch": the centres apart at all, no half-extent;
+# "largest": A4.2 as first written, the centres' distance against the largest half-extents at the node.
+HELD_RULES = ("a5", "a35", "angle", "fallback", "one_axis", "touch", "largest")
 
 
 class ContactRefused(R.StepRefused):
@@ -232,11 +235,12 @@ def half_extents(lp, V0, u):
                     np.where(same, lp[:, 0], np.sqrt(s)))
 
 
-def held_flat(zA, lpA, V0A, zB, lpB, V0B, held, h, rule="a4"):
-    """A4.2: are the two sets apart when seen along the held components? z (n, nd) relative to the node,
-    held (nd,) bool. Returns (flat, q, e): e the unit vector from A to B along the held components and q the
-    separation along it; (False, 0.0, None) when they are not apart, (True, 0.0, None) with every
-    component held."""
+def held_flat(zA, lpA, V0A, zB, lpB, V0B, held, h, rule="a5"):
+    """A5.2: are the two sets apart when seen along the held components? z (n, nd) relative to the node, held
+    (nd,) bool. Returns (flat, q, e): e the unit vector from A to B along the held components and q the distance
+    along it between the two sets once every centre is moved towards the other body by half of its own
+    half-extent; flat is q > 0. (False, 0.0, None) when the centres themselves are not apart, (True, 0.0, None)
+    with every component held."""
     nd = len(held)
     H = [a for a in range(nd) if held[a]]
     if not H:
@@ -245,16 +249,18 @@ def held_flat(zA, lpA, V0A, zB, lpB, V0B, held, h, rule="a4"):
         return True, 0.0, None
     if len(H) == 1:
         a = H[0]
-        up = float(np.min(zB[:, a])) - float(np.max(zA[:, a]))
-        dn = float(np.min(zA[:, a])) - float(np.max(zB[:, a]))
-        if not (up > 0.0 or dn > 0.0):
+        zu = zA[:, a], zB[:, a]
+        if np.min(zu[1]) > np.max(zu[0]):
+            sg = 1.0
+        elif np.min(zu[0]) > np.max(zu[1]):
+            sg = -1.0
+        else:
             return False, 0.0, None
-        q = up if up > 0.0 else dn
-        e = tuple((1.0 if up > 0.0 else -1.0) if c == a else 0.0 for c in range(nd))
+        e = tuple(sg if c == a else 0.0 for c in range(nd))
+        zu = sg * zu[0], sg * zu[1]
     elif rule == "one_axis":
         for a in H:
-            one = np.arange(nd) == a
-            got = held_flat(zA, lpA, V0A, zB, lpB, V0B, one, h)
+            got = held_flat(zA, lpA, V0A, zB, lpB, V0B, np.arange(nd) == a, h)
             if got[0]:
                 return got
         return False, 0.0, None
@@ -264,9 +270,16 @@ def held_flat(zA, lpA, V0A, zB, lpB, V0B, held, h, rule="a4"):
             return False, 0.0, None
         q = math.sqrt(_d(y, y))
         e = tuple(c / q for c in y)
-    RA = float(np.max(half_extents(lpA, V0A, e)))
-    RB = float(np.max(half_extents(lpB, V0B, e)))
-    return q > (0.0 if rule == "touch" else HELD_SEP * (RA + RB)), q, e
+        zu = [np.zeros(len(z)) for z in (zA, zB)]
+        for k, z in enumerate((zA, zB)):
+            for c in H:
+                zu[k] = zu[k] + z[:, c] * e[c]
+    sep = 0.0 if rule == "touch" else HELD_SEP
+    rA, rB = sep * half_extents(lpA, V0A, e), sep * half_extents(lpB, V0B, e)
+    if rule == "largest":
+        rA, rB = np.max(rA), np.max(rB)
+    q = float(np.min(zu[1] - rB)) - float(np.max(zu[0] + rA))
+    return q > 0.0, q, e
 
 
 class ContactEngine(R.Engine):
@@ -282,7 +295,8 @@ class ContactEngine(R.Engine):
         e.nodes_dump, e.grid_dump = [], []
         e.rule = "closest"      # Amendment 3; "gradient" = K4'' with A1.1's box gap (N10's mutant)
         e.fallback = True       # False: N10's second mutant, every fallback is a zero normal
-        e.held_rule = "a4"      # Amendment 4; the others are N17's mutants (HELD_RULES)
+        e.held_rule = "a5"      # Amendments 4 and 5; the others are N17's mutants (HELD_RULES)
+        e.n_lost = 0            # A5.4: the <n> of the friction warning, of the last attempt
         return e
 
     # -- §2.1 ----------------------------------------------------------------
@@ -319,7 +333,7 @@ class ContactEngine(R.Engine):
         dtc = self.critical_dt()
         if dt > self.safety * dtc:
             raise R.StepRefused(f"dt {dt!r} > {self.safety} * dt_crit {dtc!r}")
-        self.nodes_dump, self.grid_dump = [], []
+        self.nodes_dump, self.grid_dump, self.n_lost = [], [], 0
         t = self.tally
         t[0] = len(self.rows)
         t[1] = 0.0
@@ -376,9 +390,15 @@ class ContactEngine(R.Engine):
         np.minimum.at(sB, j[inB], (xn - ln)[inB])
         return np.where(zero, 0.0, sB - sA)
 
-    def _closest_normal(self, idx, fA, fB, GAp, GBp, hp, mA, mB, fld, nid, S, nN):
-        """Amendment 3 (A3.1-A3.6) and Amendment 4 (A4.2, A4.3): the normal, the gap and the normal's source at
-        every pair node. GAp, GBp: the gradients after Amendment 2's zeroing; hp the held components."""
+    def _count_lost(self, mu, free, mA, mB, pA, pB):
+        """A5.4: a flag-5 node of a row with friction, with a free component, at which both fields have more than
+        EPS_LOST times the largest mass of their own particles there (pA, pB)."""
+        self.n_lost += int(mu > 0.0 and len(free) > 0 and mA > EPS_LOST * float(np.max(self.m[pA]))
+                           and mB > EPS_LOST * float(np.max(self.m[pB])))
+
+    def _closest_normal(self, idx, fA, fB, mu, GAp, GBp, hp, mA, mB, fld, nid, S, nN):
+        """Amendment 3 (A3.1-A3.6), Amendment 4 (A4.3) and Amendment 5 (A5.2): the normal, the gap and the normal's
+        source at every pair node. GAp, GBp: the gradients after Amendment 2's zeroing; hp the held components."""
         nd, h, g = self.ndm, self.grid.h, self.grid
         nP = idx.size
         n = np.zeros((nP, nd))
@@ -406,12 +426,13 @@ class ContactEngine(R.Engine):
             grad = tuple(GAp[k, c] / mA[k] - GBp[k, c] / mB[k] for c in range(nd))   # A3.4 (i)
             a4 = len(free) < nd and self.held_rule != "a35"       # Amendment 4 applies at this node
             skip = False                                          # the mutant "fallback" only
-            if a4 and self.held_rule != "angle":                  # A4.2, before A3.3
+            if a4 and self.held_rule != "angle":                  # A5.2, before A3.3
                 flat = held_flat(z[a], self.lp[q[a]], self.V0[q[a]], z[b], self.lp[q[b]], self.V0[q[b]],
                                  hp[k], h, self.held_rule)[0]
                 skip = flat and self.held_rule == "fallback"
                 if flat and not skip:
                     src[k] = SRC_HELD                             # A4.3: flag 5
+                    self._count_lost(mu[k], free, mA[k], mB[k], q[a], q[b])
                     continue
             y, _ = closest_vector(z[a], z[b], h)
             u = None                                              # the direction of the gap
@@ -421,6 +442,7 @@ class ContactEngine(R.Engine):
                 nf = math.sqrt(_d(yf, yf))
                 if a4 and nf <= (0.2 if self.held_rule == "angle" else EPS_HELD) * ny:
                     src[k] = SRC_HELD                             # A4.3: no free part
+                    self._count_lost(mu[k], free, mA[k], mB[k], q[a], q[b])
                     continue
                 if nf > EPS_HELD * ny and not (len(free) < nd and _d(yf, grad) < 0.0):
                     n[k] = [c / nf for c in yf]
@@ -562,7 +584,7 @@ class ContactEngine(R.Engine):
         mA = m[fA, idx]
         mB = m[fB, idx]
         if self.rule == "closest":                                # Amendment 3
-            n, dgap, src = self._closest_normal(idx, fA, fB, GAp, GBp, hp, mA, mB, fld, nid, S, nN)
+            n, dgap, src = self._closest_normal(idx, fA, fB, mu, GAp, GBp, hp, mA, mB, fld, nid, S, nN)
             five = src == SRC_HELD
             zero = (src == SRC_NONE) | five
             tally[18] = int((src == SRC_GRADIENT).sum())

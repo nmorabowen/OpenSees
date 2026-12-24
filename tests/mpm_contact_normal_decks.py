@@ -1,6 +1,6 @@
 """Decks and measures of WP-319's gates (the closest-point contact normal, mode F).
 
-Gates and bands: Ladruno_implementation/319_mpm_contact_normal.md §3 and §10. Rule: Amendments 3 and 4 of
+Gates and bands: Ladruno_implementation/319_mpm_contact_normal.md §3, §10 and §12. Rule: Amendments 3 to 5 of
 tests/mpm_contact_interface.md. Written from those two files, never from SRC/.
 
 A `Deck` is plain data: every particle is explicit, so the same deck goes to the engine
@@ -354,8 +354,9 @@ def pile3(basis, r=0.5, c=0.049, T=0.2, h=0.1, dt=4.0e-4):
     return d
 
 
-def thin(basis, rows, mu=0.3, T=0.5, h=0.1):
-    """N17 c: N1's block on a slab of `rows` particle rows over a roller base (`fix ymin y`)."""
+def thin(basis, rows, mu=0.3, T=0.5, h=0.1, ratio=1.0):
+    """N17 c: N1's block on a slab of `rows` particle rows over a roller base (`fix ymin y`). ratio: the block's
+    density over the slab's."""
     s, th, X = h / 2, math.radians(30.0), 3.0
     a, top = G * (math.sin(th) - mu * math.cos(th)), rows * s
     d = Deck(2, h, (round(X / h), 9), 2.0e-3 * h, T, mu, basis, gravity=(G * math.sin(th), -G * math.cos(th)),
@@ -363,7 +364,7 @@ def thin(basis, rows, mu=0.3, T=0.5, h=0.1):
              slide=ramped(a, T, 0.2))
     for j in range(round(0.4 / s)):
         for i in range(round(1.0 / s)):
-            d.add(1, 1000.0, (0.5 + (i + 0.5) * s, top + (j + 0.5) * s), s)
+            d.add(1, 1000.0 * ratio, (0.5 + (i + 0.5) * s, top + (j + 0.5) * s), s)
     for j in range(rows):
         for i in range(round(X / s)):
             d.add(2, 1000.0, ((i + 0.5) * s, (j + 0.5) * s), s)
@@ -391,6 +392,93 @@ def wedge(basis, phi, t1=0.02, T=0.08, h=0.1, v=1.0, dt=2.0e-4):
                 if not 0.25 * s <= y <= H - 0.25 * s or (x < xt - L if body == 1 else x > xt + run + L):
                     continue
                 d.add(body, 1000.0, (x, y), s, (v if body == 1 else 0.0, 0.0))
+    return d
+
+
+# --------------------------------------------------------------------------- #
+#  N17 i to l: the same with particles of different size (Amendment 5)         #
+# --------------------------------------------------------------------------- #
+FINE4 = (0.125,) * 4          # widths of particle columns, rows or rings, in cells
+
+
+def _widths(w, total):
+    """The given widths, then 0.5 ones until `total` cells are full."""
+    w = list(w)
+    while sum(w) + 0.25 < total:
+        w.append(0.5)
+    return w
+
+
+def graded_sheet(basis, A, B, lower=0.0, T=0.2, h=0.1, dt=2.0e-4):
+    """N17 i: `sheet` with square particles in columns of the widths A (the sheet, from the plane x = 0 outwards) and B
+    (the block, from the contact face; the rest is 0.5). lower: the sheet's lower end is that far below the block's
+    top, in cells."""
+    d = Deck(2, h, (10, 30), dt, T, 0.0, basis, gravity=(0.0, -G), fix=(("xmin", "x"), ("xmax", "xy")),
+             n_ref=(1.0, 0.0), t_ref=(0.0, -1.0), slide=0.5 * G * T * T)
+    x = 0.0
+    for body, cols, y0, H, up in ((1, A, 1.5 - lower * h, 1.2, 1), (2, _widths(B, 10.0 - sum(A)), 1.5, 0.5, -1)):
+        for w in cols:
+            w *= h
+            for j in range(round(H / w)):
+                d.add(body, 1000.0, (x + 0.5 * w, y0 + up * (j + 0.5) * w), w)
+            x += w
+    return d
+
+
+def graded_slab(basis, slab, block, mu=0.3, T=0.5, h=0.1, X=3.0):
+    """N17 k: `thin` with square particles in rows of the given widths, both lists from the roller base upwards."""
+    th = math.radians(30.0)
+    a = G * (math.sin(th) - mu * math.cos(th))
+    d = Deck(2, h, (round(X / h), 9), 2.0e-3 * h, T, mu, basis, gravity=(G * math.sin(th), -G * math.cos(th)),
+             ramp=0.2, fix=(("ymin", "y"), ("xmin", "x"), ("xmax", "x")), n_ref=(0.0, -1.0), t_ref=(1.0, 0.0),
+             slide=ramped(a, T, 0.2))
+    y = 0.0
+    for body, rows, x0, L in ((2, slab, 0.0, X), (1, _widths(block, 4.0), 0.5, 1.0)):
+        for w in rows:
+            w *= h
+            for i in range(round(L / w)):
+                d.add(body, 1000.0, (x0 + (i + 0.5) * w, y + 0.5 * w), w)
+            y += w
+    return d
+
+
+def graded_pile(basis, A, B, c=0.0, rim=0.0, T=0.2, h=0.1, dt=4.0e-4):
+    """N17 j: `pile3` with rings of the widths A (the pile, from the axis) and B (the collar, from its hole). Particles
+    are as long as their ring is wide, and 0.5 cells high. The hole is c h wider than the pile, all round.
+    rim: the collar's upper rim lies so many cells above a grid line."""
+    s = h / 2
+    n = max(2, round(sum(A) + c + sum(B)) + 1)
+    d = Deck(3, h, (n, n, 15), dt, T, 0.0, basis, gravity=(0.0, 0.0, -G),
+             fix=(("xmin", "x"), ("ymin", "y"), ("xmax", "xyz"), ("ymax", "xyz")), t_ref=(0.0, 0.0, -1.0),
+             slide=0.5 * G * T * T)
+    r = 0.0
+    for body, W, z0, nz in ((1, A, 0.3, 22), (2, B, 0.65 + rim * h, 5)):
+        r += c * h if body == 2 else 0.0
+        for w in W:
+            w *= h
+            rk = r + 0.5 * w
+            m = max(1, round(0.5 * math.pi * rk / w))
+            side = math.sqrt(0.25 * math.pi * ((r + w) ** 2 - r * r) / m)
+            r += w
+            for q in range(m):
+                a = (q + 0.5) * 0.5 * math.pi / m
+                for k in range(nz):
+                    d.add(body, 1000.0, (rk * math.cos(a), rk * math.sin(a), z0 + (k + 0.5) * s), (side, side, s))
+    return d
+
+
+def backfill(basis, late=False, T=0.2):
+    """N17 l: a wall 4 columns thick beside its backfill, both standing on `fix ymin xy`, with friction: nothing can
+    slide on that face. late: bodies 3 and 4 as well, half a sheet of half a cell on the roller x = 0 and a block thrown
+    at it at 1 m/s from 0.2 away; the row (3, 4) is the caller's."""
+    h, s = 0.1, 0.05
+    d = Deck(2, h, (16, 10), 2.0e-4, T, 0.3, basis, gravity=(0.0, -G), ramp=0.05,
+             fix=(("ymin", "xy"), ("xmin", "x"), ("xmax", "x")))
+    for body, x0, nx, y0, ny, v in ((1, 1.0, 4, 0.0, 8, 0.0), (2, 1.2, 8, 0.0, 8, 0.0),
+                                    *(((3, 0.0, 1, 0.3, 12, 0.0), (4, 0.25, 6, 0.4, 6, -1.0)) if late else ())):
+        for i in range(nx):
+            for j in range(ny):
+                d.add(body, 1000.0, (x0 + (i + 0.5) * s, y0 + (j + 0.5) * s), s, (v, 0.0))
     return d
 
 
