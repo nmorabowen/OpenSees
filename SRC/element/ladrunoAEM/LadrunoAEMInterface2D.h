@@ -41,7 +41,9 @@
 #include <Matrix.h>
 #include <Vector.h>
 #include <vector>
+#include <unordered_map>
 
+#include "LadrunoAEMExplicitCFL.h"
 #include "LadrunoAEMKernel2D.h"
 
 class Node;
@@ -75,7 +77,8 @@ class LadrunoAEMInterface2D : public Element
       bool corotational,
       bool includeKg,
       bool cutRebarOnMatrixSep,
-      const std::vector<RebarInput>& rebars);
+      const std::vector<RebarInput>& rebars,
+      bool gridShear = false);
   LadrunoAEMInterface2D();
   ~LadrunoAEMInterface2D();
 
@@ -100,6 +103,10 @@ class LadrunoAEMInterface2D : public Element
   const Matrix& getTangentStiff(void);
   const Matrix& getInitialStiff(void);
   const Matrix& getMass(void);
+  double getExplicitCriticalTimeStep(void) override;
+  LadrunoAEMExplicitCFL::InterfaceCFLBounds
+  computeExplicitCriticalTimeStepWithDegreeMap(
+      const std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo>& infoByNode);
 
   void zeroLoad(void);
   int addLoad(ElementalLoad* theLoad, double loadFactor);
@@ -124,6 +131,7 @@ class LadrunoAEMInterface2D : public Element
   double thickness(void) const { return thickness_; }
   int nSprings(void) const { return nSprings_; }
   bool corotational(void) const { return corotational_; }
+  bool gridShear(void) const { return gridShear_; }
   const std::vector<RebarInput>& rebarInputs(void) const { return rebars_; }
   bool isValid(void) const { return valid_; }
   double committedDamage(void) const;
@@ -147,6 +155,7 @@ class LadrunoAEMInterface2D : public Element
   int nSprings_;
   LadrunoAEMKernel2D::MatrixMat2D mat_;
   bool shearLocking_;
+  bool gridShear_;
   bool corotational_;
   bool includeKg_;
   bool cutRebarOnMatrixSep_;

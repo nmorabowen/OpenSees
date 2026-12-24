@@ -13,6 +13,8 @@ target_sources(OPS_Element
     LadrunoAEMInterface3D.cpp
     OPS_LadrunoAEMInterface3D.cpp
     PUBLIC
+    LadrunoAEMConcreteValidation.h
+    LadrunoAEMExplicitCFL.h
     LadrunoAEMInterface2D.h
     LadrunoAEMKernel2D.h
     LadrunoAEMInterface3D.h

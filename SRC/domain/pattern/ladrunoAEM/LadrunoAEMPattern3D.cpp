@@ -353,7 +353,8 @@ LadrunoAEMPattern3D::addRectInterface(int bi,
                                       int n2,
                                       const MatrixMat3D& mat,
                                       bool cutRebarOnSep,
-                                      const std::vector<RebarAdd3D>& rebars)
+                                      const std::vector<RebarAdd3D>& rebars,
+                                      bool gridShear)
 {
     const int nb = static_cast<int>(blocks_.size());
     if (bi < 0 || bi >= nb || bj < 0 || bj >= nb || bi == bj) {
@@ -386,7 +387,7 @@ LadrunoAEMPattern3D::addRectInterface(int bi,
     }
 
     Interface3DData iface = makeRectFaceInterface3D(
-        b1.centroid0, b2.centroid0, faceCenter, n0Use, t1, width1, width2, n1, n2, mat);
+        b1.centroid0, b2.centroid0, faceCenter, n0Use, t1, width1, width2, n1, n2, mat, 0.0, gridShear);
     if (iface.springs.empty()) {
         opserr << "WARNING LadrunoAEMPattern3D::addRectInterface -- degenerate basis or zero length\n";
         return -1;
@@ -395,8 +396,20 @@ LadrunoAEMPattern3D::addRectInterface(int bi,
     iface.bj = bj;
     iface.cut_rebar_on_matrix_sep = cutRebarOnSep;
 
-    if ((mat.kind == LadrunoAEMKernel3D::MAT3D_CONCRETE || mat.kind == LadrunoAEMKernel3D::MAT3D_GF_TENSILE) &&
-        mat.Gf > 0.0 && mat.ft > 0.0) {
+    if (mat.kind == LadrunoAEMKernel3D::MAT3D_CONCRETE && mat.Gf > 0.0) {
+        const double shearCf = iface.springs.empty() ? (gridShear ? 2.0 : 1.0) : iface.springs[0].shear_cf;
+        const double Gs = mat.G * shearCf;
+        double lMax = 0.0;
+        std::string guardReason;
+        if (!LadrunoAEM::checkP4aSnapBackGuard(
+                iface.effectiveLength, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax, &guardReason)) {
+            opserr << "WARNING LadrunoAEMPattern3D::addRectInterface -- "
+                   << guardReason.c_str() << "\n";
+            return -1;
+        }
+    } else if ((mat.kind == LadrunoAEMKernel3D::MAT3D_GF_TENSILE ||
+                mat.kind == LadrunoAEMKernel3D::MAT3D_GF_ONLY) &&
+               mat.Gf > 0.0 && mat.ft > 0.0) {
         double lMax = 0.0;
         if (!checkSnapBackGuard(iface.effectiveLength, mat.E, mat.ft, mat.Gf, &lMax)) {
             opserr << "WARNING LadrunoAEMPattern3D::addRectInterface -- snap-back violation (L="

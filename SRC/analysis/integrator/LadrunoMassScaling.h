@@ -53,6 +53,10 @@
 #include <Node.h>
 #include <NodeIter.h>
 #include <MP_Constraint.h>      // Ladruno: constraint-exclusion guard (slave-node hazard)
+#include <LadrunoAEMExplicitCFL.h>
+#include <LadrunoAEMInterface2D.h>
+#include <LadrunoAEMInterface3D.h>
+#include <unordered_map>
 #include <MP_ConstraintIter.h>
 #include <LoadPattern.h>        // Ladruno (ADR-73 P3b): overlay collection (Kadd seam)
 #include <LoadPatternIter.h>
@@ -74,6 +78,10 @@
 #include <cassert>
 #include <cmath>
 #include <functional>   // Ladruno: parallel consistent PCG (ConsistentParOps callbacks)
+
+#if defined(_PARALLEL_PROCESSING) || defined(_PARALLEL_INTERPRETERS)
+#include <mpi.h>
+#endif
 
 namespace Ladruno {
 
@@ -99,6 +107,7 @@ struct MassScalingReport {
                           //   elements that actually received scaling. The CONSISTENT
                           //   integrator qualifies its "stable after scaling" report line
                           //   when > 0 (Olovsson under-delivery, ADR-73 SS12 P3b item 5).
+    bool   aemCflConflict; // Ladruno (Round 21 R21-5 / Round 23 R23-1): unsupported AEM CFL conflict (RigidBody slave or zero-mass MP slave)
 };
 
 // --- Ladruno (ADR-73 P3b §3b.4): SMS + porous-overlay composability.
@@ -205,6 +214,7 @@ buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
     rep.nScaled = 0; rep.nElems = 0; rep.minDtScaled = dtTarget;
     rep.nSelfReport = 0; rep.minDtSelfReport = -1.0; rep.nMismatch = 0;
     rep.nConstrained = 0; rep.minDtConstrained = -1.0; rep.nOverlayAugScaled = 0;
+    rep.aemCflConflict = false;
     if (theModel == 0 || dtTarget <= 0.0) return rep;
     Domain *theDomain = theModel->getDomainPtr();
     if (theDomain == 0) return rep;
@@ -230,9 +240,70 @@ buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
     collectPorousOverlaysSMS(theDomain, overlays);
     int nAugmented = 0;
 
-    Element *ele;
-    ElementIter &elements = theDomain->getElements();
-    while ((ele = elements()) != 0) {
+    // Snapshot element pointers before iterating so self-reporting elements
+    // that query theDomain->getElements() (ADR 310 D1) cannot clobber the
+    // shared Domain SingleDomEleIter mid-loop. If Mode-A AEM interfaces are
+    // present, build the per-node stiffness-degree map once in O(N_elem)
+    // (Round 19 P1).
+    std::vector<Element*> elemList;
+    elemList.reserve(static_cast<size_t>(theDomain->getNumElements()));
+    bool hasAemIfaces = false;
+    {
+        Element *e;
+        ElementIter &elements = theDomain->getElements();
+        while ((e = elements()) != 0) {
+            elemList.push_back(e);
+            const int ct = e->getClassTag();
+            if (ct == ELE_TAG_LadrunoAEMInterface2D ||
+                ct == ELE_TAG_LadrunoAEMInterface3D) {
+                hasAemIfaces = true;
+            }
+        }
+    }
+    std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo> aemNodeInfo;
+    std::unordered_map<int, unsigned int> fixedMaskByNode;
+    if (hasAemIfaces) {
+        LadrunoAEMExplicitCFL::buildNodeMassDegreeMap(
+            elemList, aemNodeInfo,
+            [lumping](Element *e, const Matrix &M, double *mdiag) {
+                lumpElementMass(e, M, lumping, mdiag);
+            });
+        int badNode = -1, badBody = -1, badDof = -1, badMaster = -1;
+        if (LadrunoAEMExplicitCFL::findRigidBodySlaveAemConflict(
+                aemNodeInfo, badNode, badBody)) {
+            opserr << "ERROR LadrunoMassScaling: active Mode-A AEM interface shares node "
+                   << badNode << " with slave-mode LadrunoRigidBody #" << badBody
+                   << ". Slave-mode LadrunoRigidBody is unsupported with Mode-A AEM interfaces.\n";
+            rep.aemCflConflict = true;
+        } else if (LadrunoAEMExplicitCFL::findZeroMassMpSlaveConflict(
+                       theDomain, aemNodeInfo, badNode, badDof, badMaster)) {
+            opserr << "ERROR LadrunoMassScaling: active stiffness element in AEM model touches "
+                      "zero-mass MP-constrained slave node " << badNode
+                   << " (DOF " << (badDof + 1) << ", retained master node " << badMaster
+                   << "). Zero-mass MP slaves move with their master and load the master's "
+                      "unbudgeted inertia (R23-1); assign mass to the slave or attach directly "
+                      "to the master.\n";
+            rep.aemCflConflict = true;
+        } else {
+            LadrunoAEMExplicitCFL::buildFixedDofMaskMap(theDomain, fixedMaskByNode);
+        }
+    }
+    // Ladruno (Round 22 m1 / Round 23 R23-1): share AEM CFL conflict refusal
+    // across all MPI ranks (even ranks with hasAemIfaces == false) so every
+    // rank returns together without deadlocking downstream collectives.
+#if defined(_PARALLEL_PROCESSING) || defined(_PARALLEL_INTERPRETERS)
+    {
+        int cflLocal = rep.aemCflConflict ? 1 : 0;
+        int cflGlobal = cflLocal;
+        MPI_Allreduce(&cflLocal, &cflGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+        rep.aemCflConflict = (cflGlobal != 0);
+    }
+#endif
+    if (rep.aemCflConflict)
+        return rep;
+
+    for (size_t ei = 0; ei < elemList.size(); ++ei) {
+        Element *ele = elemList[ei];
         rep.nElems++;
 
         // mass first (D8), lumped via the SAME shared kernel the dt_cr query uses
@@ -264,14 +335,47 @@ buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
         //     MASS-INDEPENDENT stability limit (e.g. a bipenalty/kinematic coupling:
         //     2*sqrt(m_internal/k)). Adding nodal mass cannot move it, so do NOT
         //     pretend to scale it — skip and count it (the integrator warns).
-        if (ele->getExplicitCriticalTimeStep() > 0.0) {
-            double selfDt = ele->getExplicitCriticalTimeStep();
+        double selfDt = -1.0;
+        const int eleCt = ele->getClassTag();
+        if (hasAemIfaces && eleCt == ELE_TAG_LadrunoAEMInterface2D) {
+            selfDt = static_cast<LadrunoAEMInterface2D*>(ele)
+                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemNodeInfo)
+                         .dampedDt;
+        } else if (hasAemIfaces && eleCt == ELE_TAG_LadrunoAEMInterface3D) {
+            selfDt = static_cast<LadrunoAEMInterface3D*>(ele)
+                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemNodeInfo)
+                         .dampedDt;
+        } else {
+            selfDt = ele->getExplicitCriticalTimeStep();
+            if (selfDt > 0.0 && hasAemIfaces) {
+                selfDt *= LadrunoAEMExplicitCFL::selfReportMassScaleOnSharedNodes(
+                    ele, aemNodeInfo);
+            }
+        }
+        if (selfDt > 0.0) {
             if (selfDt < dtTarget) {
                 rep.nSelfReport++;
                 if (rep.minDtSelfReport < 0.0 || selfDt < rep.minDtSelfReport)
                     rep.minDtSelfReport = selfDt;
             }
             delete[] mdiag; continue;
+        }
+
+        // Ladruno (Round 21 R21-1 & R21-2 / Round 22 R22-1): when Mode-A AEM
+        // interfaces exist, apply the exact conservation-of-mass-budget
+        // allocation BEFORE both pricing dt_e and sizing the added mass
+        // (s - 1) * m_tilde, and drop every zero-mass or SP-fixed DOF so
+        // massless far nodes (fix, pattern sp, equalDOF, rigidLink) do not
+        // condense out stiffness.
+        std::vector<unsigned char> fixedDofsBuf;
+        const unsigned char *fixedDofsPtr = 0;
+        if (hasAemIfaces) {
+            LadrunoAEMExplicitCFL::budgetNonAemElementMass(
+                ele, mdiag, n, aemNodeInfo);
+            if (LadrunoAEMExplicitCFL::fillElementDropDofMask(
+                    ele, mdiag, n, fixedMaskByNode, fixedDofsBuf)) {
+                fixedDofsPtr = fixedDofsBuf.data();
+            }
         }
 
         // --- Ladruno (ADR-73 P3b §3b.4): fold the overlay UNDRAINED augmentation
@@ -284,7 +388,7 @@ buildMassScaling(AnalysisModel *theModel, double dtTarget, CTSLumping lumping,
 
         // self-report-aware per-element UNDAMPED stable step (= 2/w0, w0 = sqrt(lambdaMax))
         double dt_e = elementCriticalDt(ele, useTangent, mdiag, n,
-                                        augmented ? &Kaug : 0);
+                                        augmented ? &Kaug : 0, fixedDofsPtr);
         if (dt_e <= 0.0) { delete[] mdiag; continue; }
 
         // --- SMS-BETAK: size against the DAMPED step. Stiffness-proportional Rayleigh
@@ -523,6 +627,7 @@ buildMassScalingConsistent(AnalysisModel *theModel, double dtTarget, CTSLumping 
     rep.nScaled = 0; rep.nElems = 0; rep.minDtScaled = dtTarget;
     rep.nSelfReport = 0; rep.minDtSelfReport = -1.0; rep.nMismatch = 0;
     rep.nConstrained = 0; rep.minDtConstrained = -1.0; rep.nOverlayAugScaled = 0;
+    rep.aemCflConflict = false;
     if (theModel == 0 || dtTarget <= 0.0) return rep;
     Domain *theDomain = theModel->getDomainPtr();
     if (theDomain == 0) return rep;
@@ -560,6 +665,64 @@ buildMassScalingConsistent(AnalysisModel *theModel, double dtTarget, CTSLumping 
         }
     }
 
+    std::vector<Element*> domainElemList;
+    bool hasAemIfaces = false;
+    {
+        domainElemList.reserve(static_cast<size_t>(theDomain->getNumElements()));
+        Element *e;
+        ElementIter &elements = theDomain->getElements();
+        while ((e = elements()) != 0) {
+            domainElemList.push_back(e);
+            const int ct = e->getClassTag();
+            if (ct == ELE_TAG_LadrunoAEMInterface2D ||
+                ct == ELE_TAG_LadrunoAEMInterface3D) {
+                hasAemIfaces = true;
+            }
+        }
+    }
+    std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo> aemNodeInfo;
+    std::unordered_map<int, unsigned int> fixedMaskByNode;
+    if (hasAemIfaces) {
+        LadrunoAEMExplicitCFL::buildNodeMassDegreeMap(
+            domainElemList, aemNodeInfo,
+            [lumping](Element *e, const Matrix &M, double *mdiag) {
+                lumpElementMass(e, M, lumping, mdiag);
+            });
+        int badNode = -1, badBody = -1, badDof = -1, badMaster = -1;
+        if (LadrunoAEMExplicitCFL::findRigidBodySlaveAemConflict(
+                aemNodeInfo, badNode, badBody)) {
+            opserr << "ERROR LadrunoMassScaling (consistent): active Mode-A AEM interface "
+                      "shares node " << badNode << " with slave-mode LadrunoRigidBody #"
+                   << badBody << ". Slave-mode LadrunoRigidBody is unsupported with Mode-A "
+                      "AEM interfaces.\n";
+            rep.aemCflConflict = true;
+        } else if (LadrunoAEMExplicitCFL::findZeroMassMpSlaveConflict(
+                       theDomain, aemNodeInfo, badNode, badDof, badMaster)) {
+            opserr << "ERROR LadrunoMassScaling (consistent): active stiffness element in AEM "
+                      "model touches zero-mass MP-constrained slave node " << badNode
+                   << " (DOF " << (badDof + 1) << ", retained master node " << badMaster
+                   << "). Zero-mass MP slaves move with their master and load the master's "
+                      "unbudgeted inertia (R23-1); assign mass to the slave or attach directly "
+                      "to the master.\n";
+            rep.aemCflConflict = true;
+        } else {
+            LadrunoAEMExplicitCFL::buildFixedDofMaskMap(theDomain, fixedMaskByNode);
+        }
+    }
+    // Ladruno (Round 22 m1 / Round 23 R23-1): share AEM CFL conflict refusal
+    // across all MPI ranks (even ranks with hasAemIfaces == false) so every
+    // rank returns together without deadlocking downstream collectives.
+#if defined(_PARALLEL_PROCESSING) || defined(_PARALLEL_INTERPRETERS)
+    {
+        int cflLocal = rep.aemCflConflict ? 1 : 0;
+        int cflGlobal = cflLocal;
+        MPI_Allreduce(&cflLocal, &cflGlobal, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+        rep.aemCflConflict = (cflGlobal != 0);
+    }
+#endif
+    if (rep.aemCflConflict)
+        return rep;
+
     FE_Element *fePtr;
     FE_EleIter &fes = theModel->getFEs();
     while ((fePtr = fes()) != 0) {
@@ -589,14 +752,46 @@ buildMassScalingConsistent(AnalysisModel *theModel, double dtTarget, CTSLumping 
         }
 
         // self-report: mass-independent bound -> scaling can't help; skip + count.
-        if (ele->getExplicitCriticalTimeStep() > 0.0) {
-            double selfDt = ele->getExplicitCriticalTimeStep();
+        double selfDt = -1.0;
+        const int eleCt = ele->getClassTag();
+        if (hasAemIfaces && eleCt == ELE_TAG_LadrunoAEMInterface2D) {
+            selfDt = static_cast<LadrunoAEMInterface2D*>(ele)
+                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemNodeInfo)
+                         .dampedDt;
+        } else if (hasAemIfaces && eleCt == ELE_TAG_LadrunoAEMInterface3D) {
+            selfDt = static_cast<LadrunoAEMInterface3D*>(ele)
+                         ->computeExplicitCriticalTimeStepWithDegreeMap(aemNodeInfo)
+                         .dampedDt;
+        } else {
+            selfDt = ele->getExplicitCriticalTimeStep();
+            if (selfDt > 0.0 && hasAemIfaces) {
+                selfDt *= LadrunoAEMExplicitCFL::selfReportMassScaleOnSharedNodes(
+                    ele, aemNodeInfo);
+            }
+        }
+        if (selfDt > 0.0) {
             if (selfDt < dtTarget) {
                 rep.nSelfReport++;
                 if (rep.minDtSelfReport < 0.0 || selfDt < rep.minDtSelfReport)
                     rep.minDtSelfReport = selfDt;
             }
             delete[] mdiag; continue;
+        }
+
+        // Ladruno (Round 21 R21-1 & R21-2 / Round 22 R22-1): apply the exact
+        // mass-budget share BEFORE both pricing dt_e and forming the centroidal
+        // Olovsson block M_bar(m_tilde), and drop every zero-mass or SP-fixed
+        // DOF so massless far nodes (fix, pattern sp, equalDOF, rigidLink) do
+        // not condense out stiffness.
+        std::vector<unsigned char> fixedDofsBuf;
+        const unsigned char *fixedDofsPtr = 0;
+        if (hasAemIfaces) {
+            LadrunoAEMExplicitCFL::budgetNonAemElementMass(
+                ele, mdiag, n, aemNodeInfo);
+            if (LadrunoAEMExplicitCFL::fillElementDropDofMask(
+                    ele, mdiag, n, fixedMaskByNode, fixedDofsBuf)) {
+                fixedDofsPtr = fixedDofsBuf.data();
+            }
         }
 
         // Ladruno (ADR-73 P3b §3b.4): fold the overlay UNDRAINED augmentation
@@ -606,7 +801,7 @@ buildMassScalingConsistent(AnalysisModel *theModel, double dtTarget, CTSLumping 
         if (augmented) nAugmented++;
 
         double dt_e = elementCriticalDt(ele, useTangent, mdiag, n,
-                                        augmented ? &Kaug : 0);
+                                        augmented ? &Kaug : 0, fixedDofsPtr);
         if (dt_e <= 0.0) { delete[] mdiag; continue; }
 
         // betaK-damped sizing (identical closed form to the lumped path; betaK is the
@@ -710,6 +905,17 @@ buildMassScalingConsistent(AnalysisModel *theModel, double dtTarget, CTSLumping 
             }
         }
         delete[] base; delete[] ndmOf; delete[] mdiag;
+
+        // Guard: if a sub-target element has only one positive-mass node in
+        // every translational direction (e.g. a massless bar anchored to a
+        // fixed zero-mass node), Olovsson centroidal M_bar is identically zero
+        // and cannot lift dt_e to dtTarget; report it honestly as unscaled.
+        if (hasAemIfaces && !(addedTrans > 0.0)) {
+            rep.nSelfReport++;
+            if (rep.minDtSelfReport < 0.0 || dtDamped < rep.minDtSelfReport)
+                rep.minDtSelfReport = dtDamped;
+            continue;
+        }
 
         // store the block with this element's tag (Ladruno V4 energy conduit) and
         // equation-number map + compact rank-1 matvec descriptor (WP-260b).

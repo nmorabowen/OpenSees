@@ -111,7 +111,7 @@ MATERIALS = {
     "rc": (RC, ("3d", "3dc", "ps", "shell")),
     "rc_implex": (RC + ["-implex"], ("3d", "shell")),
     "rc_autoreg": (RC + ["-autoRegularization", 50.0], ("3d", "shell")),
-    "rc_interlock": (RC + ["-interlock", "-agg", 16.0, "-cyclic"], ("shell",)),
+    "rc_interlock": (RC + ["-interlock", "-agg", 16.0, "-crackSpacing", 200.0, "-cyclic"], ("shell",)),
     # -implexControl with a tolerance every commit exceeds: the commit loop prints from workers
     "rc_implexctl": (RC + ["-implex", "-implexControl", 1.0e-14, 0.1], ("shell",)),
     # the WP-196 EnergyBalance element sweep (a fifth threaded loop, on ladrunoThreadSafeForm)

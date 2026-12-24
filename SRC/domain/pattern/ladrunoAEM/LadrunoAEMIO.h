@@ -72,6 +72,7 @@ struct InterfaceSpec2D {
     LadrunoAEMKernel2D::MatrixMat2D mat;
     bool shearLocking = false;
     bool cutRebarOnSep = true;
+    bool gridShear = false;
     std::vector<RebarSpec2D> rebars;
 };
 

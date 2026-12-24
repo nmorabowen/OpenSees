@@ -589,9 +589,38 @@ int readAEMModel2D(const std::string& path,
     }
     iOk = check1D(ig, "FLAGS", 'u', 4, ni, "INTERFACES") && iOk;
 
+    bool hasGfII = false;
+    {
+        DSInfo dg = probeDS(ig, "GF_II");
+        if (dg.exists) {
+            hasGfII = true;
+            if (!dg.isDataset) {
+                err("C1-SHAPE: INTERFACES/GF_II is not a dataset");
+                iOk = false;
+            } else {
+                if (!typeIs(dg.type, 'f', 8)) {
+                    err("C1-DTYPE: INTERFACES/GF_II wrong dtype");
+                    iOk = false;
+                }
+                if (dg.dims.size() != 1 || dg.dims[0] != ni) {
+                    err("C1-SHAPE: INTERFACES/GF_II wrong shape");
+                    iOk = false;
+                }
+                if (!checkFiltersAllowed(dg)) {
+                    err("C1-FILTER: INTERFACES/GF_II disallowed filter");
+                    iOk = false;
+                }
+                if (dg.type >= 0) H5Tclose(dg.type);
+            }
+            if (ni == 0) {
+                err("C1-IFACE: INTERFACES/GF_II present but no interface sets GF_II flag (bit 3)");
+            }
+        }
+    }
+
     if (iOk && ni > 0) {
         std::vector<int32_t> pairs;
-        std::vector<double> segs, mparams;
+        std::vector<double> segs, mparams, gf2Vals;
         std::vector<int> nsp, mkind;
         std::vector<uint32_t> flags;
         readDS(ig, "BLOCK_PAIRS", H5T_NATIVE_INT32, pairs, ni * 2);
@@ -600,9 +629,26 @@ int readAEMModel2D(const std::string& path,
         readDS(ig, "MAT_KIND", H5T_NATIVE_INT, mkind, ni);
         readDS(ig, "MAT_PARAMS", H5T_NATIVE_DOUBLE, mparams, ni * nMatCols);
         readDS(ig, "FLAGS", H5T_NATIVE_UINT32, flags, ni);
+        if (hasGfII) {
+            readDS(ig, "GF_II", H5T_NATIVE_DOUBLE, gf2Vals, ni);
+        }
 
         for (double x : segs) if (!std::isfinite(x)) { err("C1-FINITE: INTERFACES/FACE_SEGMENTS non-finite"); break; }
         for (double x : mparams) if (!std::isfinite(x)) { err("C1-FINITE: INTERFACES/MAT_PARAMS non-finite"); break; }
+
+        bool anyGfIIFlag = false;
+        for (size_t i = 0; i < ni; ++i) {
+            if ((flags[i] & 8U) != 0U) {
+                anyGfIIFlag = true;
+                break;
+            }
+        }
+        if (hasGfII && !anyGfIIFlag) {
+            err("C1-IFACE: INTERFACES/GF_II present but no interface sets GF_II flag (bit 3)");
+        }
+        if (!hasGfII && anyGfIIFlag) {
+            err("C1-IFACE: INTERFACES/FLAGS sets GF_II (bit 3) without INTERFACES/GF_II dataset");
+        }
 
         out.interfaces.resize(ni);
         for (size_t i = 0; i < ni; ++i) {
@@ -616,13 +662,48 @@ int readAEMModel2D(const std::string& path,
             if (mkind[i] != 0 && mkind[i] != 1) { err("C1-IFACE: MAT_KIND must be 0 or 1"); break; }
             const double* mp = &mparams[nMatCols * i];
             if (!(mp[0] > 0.0) || !(mp[1] >= 0.0)) { err("C1-IFACE: MAT_PARAMS need E > 0, G >= 0"); break; }
+            if (mkind[i] == LadrunoAEMKernel2D::MAT_CONCRETE) {
+                std::string concreteReason;
+                if (!LadrunoAEM::checkConcreteParams(
+                        mp[2], mp[3], mp[4], mp[5], mp[6], mp[7], mp[8], mp[9], mp[11], &concreteReason)) {
+                    err("C1-IFACE: MAT_PARAMS " + concreteReason);
+                    break;
+                }
+                if (!std::isfinite(mp[10]) || !(mp[10] >= 0.0)) {
+                    err("C1-IFACE: MAT_PARAMS min_stiff_factor (col 10) must be finite and >= 0");
+                    break;
+                }
+                if (!LadrunoAEM::checkConcreteCompressionModulus(mp[0], mp[3], mp[4])) {
+                    err("C1-IFACE: MAT_PARAMS concrete inconsistent (need fc > 0, eps_c0 > 0, and E * eps_c0 >= fc)");
+                    break;
+                }
+            }
             const double gfVal = (nMatCols == 14) ? mp[12] : 0.0;
             const double wSepVal = (nMatCols == 14) ? mp[13] : 0.0;
             if (!(gfVal >= 0.0) || !(wSepVal >= 0.0)) {
                 err("C1-IFACE: MAT_PARAMS need Gf (col 12) >= 0 and w_sep (col 13) >= 0");
                 break;
             }
-            if ((flags[i] & ~3U) != 0U) { err("C1-IFACE: FLAGS has unsupported bits set"); break; }
+            if ((flags[i] & ~15U) != 0U) { err("C1-IFACE: FLAGS has unsupported bits set"); break; }
+            if ((flags[i] & 5U) == 5U) {
+                err("C1-IFACE: FLAGS cannot set both shearLocking (bit 0) and gridShear (bit 2)");
+                break;
+            }
+            double gfIIVal = 0.0;
+            if ((flags[i] & 8U) != 0U) {
+                if (mkind[i] != LadrunoAEMKernel2D::MAT_CONCRETE || !(gfVal > 0.0)) {
+                    err("C1-IFACE: FLAGS bit 3 (GF_II) requires concrete interface with Gf > 0");
+                    break;
+                }
+                if (hasGfII) {
+                    const double v = gf2Vals[i];
+                    if (!std::isfinite(v) || !(v > 0.0)) {
+                        err("C1-IFACE: INTERFACES/GF_II flagged value must be finite and > 0");
+                        break;
+                    }
+                    gfIIVal = v;
+                }
+            }
 
             InterfaceSpec2D& ifc = out.interfaces[i];
             ifc.bi = static_cast<int>(bi);
@@ -646,9 +727,11 @@ int readAEMModel2D(const std::string& path,
             ifc.mat.min_stiff_factor = mp[10];
             ifc.mat.tension_softening_eps = mp[11];
             ifc.mat.Gf = gfVal;
+            ifc.mat.GfII = gfIIVal;
             ifc.mat.w_sep = wSepVal;
             ifc.shearLocking = ((flags[i] & 1U) != 0U);
             ifc.cutRebarOnSep = ((flags[i] & 2U) != 0U);
+            ifc.gridShear = ((flags[i] & 4U) != 0U);
         }
 
         // Optional REBARS subgroup

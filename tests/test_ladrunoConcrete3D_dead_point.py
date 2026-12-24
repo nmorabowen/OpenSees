@@ -1,7 +1,8 @@
 """WP concrete3d-hang-diagnosis #877 follow-up: DEAD-POINT treatment at the material point, through the real nDMaterial
 (kernel + wrapper + element), not the numpy oracle.
 
-A point whose committed tensile damage has reached ``omegaDead`` (default 0.998, a residual strength fraction of 2e-3) is a
+A point whose committed tensile damage has reached ``omegaDead`` (default 0.998, a residual strength fraction of 2e-3) AND whose
+softening law is exhausted (WP-299: (1-omega_t)*sigtMax <= (1-omegaDead)*ft; the material reports it in response ``dead``) is a
 fully open crack: its tensile effective stress is carried ELASTICALLY (no plastic flow, so kappa_p stops growing) and the
 return map runs on the compressive remainder only. Before this, kappa_p and sig_eff ran away on such a point (K&R coarse
 kappa_p 3.4e4 / sig_eff 813 MPa; the G5 band 3.2e4 / 779 MPa) until the return map could not integrate it and the analysis
@@ -48,7 +49,7 @@ def _build(threshold_args=()):
 def _point():
     r = lambda k: list(ops.eleResponse(1, "material", 1, k))
     return dict(strain=r("strain"), sig=r("stress"), sigEff=r("effectiveStress"), kp=r("kappaP")[0],
-                dmg=r("damage"), fails=r("returnFailures")[0])
+                dmg=r("damage"), fails=r("returnFailures")[0], dead=r("dead"))
 
 
 def _ramp(target, dlam, stop=None):
@@ -69,9 +70,9 @@ def _ramp(target, dlam, stop=None):
 
 def _run_to_ten_times_death(threshold_args=()):
     _build(threshold_args)
-    up = _ramp(1.0e3, 0.02, stop=lambda p: p["dmg"][0] >= 0.998)
+    up = _ramp(1.0e3, 0.02, stop=lambda p: p["dead"][0] == 1.0)    # WP-299: the material's own dead test (law exhausted)
     lam_dead, p_dead = up[-1]
-    assert p_dead["dmg"][0] >= 0.998, "the point never died"
+    assert p_dead["dead"][0] == 1.0 and p_dead["dmg"][0] >= 0.998, "the point never died"
     more = _ramp(10.0 * lam_dead, 0.1)
     return lam_dead, p_dead, more
 
@@ -152,7 +153,7 @@ def _fiber_state():
     r = lambda k: list(ops.eleResponse(1, "section", "fiber", 0.0, 0.0, 1, k))
     ops.eleResponse(1, "forces")
     return dict(eps=ops.nodeDisp(2, 1), P=float(ops.eleResponse(1, "section", "force")[0]),
-                dmg=r("damage"), kp=r("kappaP")[0], fails=r("returnFailures")[0])
+                dmg=r("damage"), kp=r("kappaP")[0], fails=r("returnFailures")[0], dead=r("dead"))
 
 
 def _fiber_step(deps):
@@ -168,9 +169,9 @@ def test_beamfiber_view_tension_death_then_parallel_compression():
     st = _fiber_step(0.0)
     for _ in range(400):                          # to the death of the tensile channel
         st = _fiber_step(5.0e-5)
-        if st["dmg"][0] >= 0.998:
+        if st["dead"][0] == 1.0:                  # WP-299: the material's own dead test (law exhausted)
             break
-    assert st["dmg"][0] >= 0.998, "the fibre never reached omega_t >= 0.998"
+    assert st["dead"][0] == 1.0 and st["dmg"][0] >= 0.998, "the fibre never reached a tension-dead state"
     kp_dead, eps_dead = st["kp"], st["eps"]
     assert kp_dead > 1.0                           # a hardened cracked point: the regime that used to run away
     while st["eps"] < 10.0 * eps_dead:             # 10x further in tension

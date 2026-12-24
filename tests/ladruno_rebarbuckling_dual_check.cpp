@@ -10,6 +10,13 @@
 //         relative difference distribution (k_bare = E, sBare = the anchor fraction, as the wrapper's GA leg sees it).
 //  MUT    break-the-gate: the beta derivative dropped (beta frozen), and the sqrt chain dropped; both must miss.
 //
+// WP-1423: the two cyclic interpolations (straightenRatioT, carryWeightT) over a grid of windows:
+//  CBITS  the value of the Dual<1> pass (what the stress uses) == the double function, bit for bit;
+//  CDERIV d/deps by Dual<1> vs a central FD inside the window (the functions are cubics there);
+//  CENDS  r = r_rev at the reversal and 1 at e_cross, w = 1 at the re-entry and 0 at the deepest bow, both monotone
+//         and in [0,1] all the way, including reversals within 1e-12 of e_cross;
+//  MUT    the chain 1/span dropped from the derivative must miss the FD.
+//
 // Prints one line per gate (GATE <name> <ok> <value>) for tests/test_ladrunoRebarBuckling_dual_cpp.py.
 // Build: g++ -O2 -std=c++17 -I SRC/material/nD -I SRC/material/uniaxial tests/ladruno_rebarbuckling_dual_check.cpp
 
@@ -75,6 +82,54 @@ struct Dist { std::vector<double> v; void add(double x) { v.push_back(x); }
     return s[(size_t)std::min<double>(s.size() - 1, std::floor(f * (s.size() - 1) + 0.5))]; }
   double mx() const { double m = 0; for (double x : v) m = std::fmax(m, x); return m; } };
 
+// --------------------------------------------------------------------------
+// WP-1423 gates
+// --------------------------------------------------------------------------
+struct Cyc { long nBits = 0, badBits = 0, badEnds = 0, mutFlag = 0, nD = 0; double dMax = 0.0; };
+
+static void cyclicGates(Cyc& c)
+{
+  const double ecs[] = {-2.0e-3, 0.0, 1.5e-2}, lens[] = {1.0e-3, 8.0e-3, 4.0e-2}, revs[] = {0.0, 0.3, 0.7, 0.999};
+  for (double ec : ecs) for (double len : lens) for (double at : revs) for (double r0 : {0.05, 0.4, 0.9}) {
+    // window [ec - len, ec]; reversal at the fraction "at" of it, or below it (at = 0)
+    const double es = ec - len, er = (at == 0.0) ? es - 0.5 * len : es + at * len;
+    double prevR = -1.0, prevW = -1.0;
+    for (int i = 0; i <= 400; ++i) {
+      const double eps = er + (ec - er) * (i / 400.0);
+      double r, w;
+      const double dr = rb::straightenRatioDeriv(eps, er, r0, es, ec, &r);
+      const double dw = rb::carryWeightDeriv(eps, ec - 1e-4 * len, es, ec, &w);     // bow at es, re-entry near ec
+      c.nBits += 2;
+      if (!sameBits(r, rb::straightenRatioT(eps, er, r0, es, ec))) ++c.badBits;
+      if (!sameBits(w, rb::carryWeightT(eps, ec - 1e-4 * len, es, ec))) ++c.badBits;
+      if (r < r0 - 1e-15 || r > 1.0 || r < prevR - 1e-15) ++c.badEnds;
+      if (eps >= es && eps <= ec - 1e-4 * len && (w < 0.0 || w > 1.0 + 1e-15 || w < prevW - 1e-15)) ++c.badEnds;
+      if (eps >= es) prevW = w;
+      prevR = r;
+      const double h = 1.0e-4 * len;                                              // inside the window: a cubic
+      if (eps - h <= es || eps + h >= ec) continue;
+      const double B0 = rb::bowDecayT((er - es) / len), W0 = rb::bowDecayT(1e-4), sr = (1.0 - r0) / (B0 * len),
+                   sw = 1.0 / (W0 * len);
+      const double fr = (rb::straightenRatioT(eps + h, er, r0, es, ec) - rb::straightenRatioT(eps - h, er, r0, es, ec)) / (2 * h);
+      const double fw = (rb::carryWeightT(eps + h, ec - 1e-4 * len, es, ec) - rb::carryWeightT(eps - h, ec - 1e-4 * len, es, ec)) / (2 * h);
+      const double err = std::fmax(std::fabs(dr - fr) / sr, std::fabs(dw - fw) / sw);
+      ++c.nD; c.dMax = std::fmax(c.dMax, err);
+      if (std::fabs(dr * len - fr) / sr > 1e-3) ++c.mutFlag;                        // mutant: 1/span dropped
+    }
+    double r, w;
+    rb::straightenRatioDeriv(er, er, r0, es, ec, &r);          if (std::fabs(r - r0) > 1e-15) ++c.badEnds;
+    rb::straightenRatioDeriv(ec, er, r0, es, ec, &r);          if (r != 1.0) ++c.badEnds;
+    rb::carryWeightDeriv(es, er, es, ec, &w);                  if (w != 0.0) ++c.badEnds;
+    if (at > 0.0) { rb::carryWeightDeriv(er, er, es, ec, &w);  if (w != 1.0) ++c.badEnds; }
+    for (double gap : {1e-12, 1e-15, 1e-17, 0.0}) {            // a reversal at the end of the window: finite, in [0,1]
+      const double dr = rb::straightenRatioDeriv(ec - gap, ec - gap, r0, es, ec, &r);
+      if (!(r >= 0.0 && r <= 1.0) || !std::isfinite(dr)) ++c.badEnds;
+      const double dw = rb::carryWeightDeriv(es + gap, es + gap, es, ec, &w);
+      if (!(w >= 0.0 && w <= 1.0) || !std::isfinite(dw)) ++c.badEnds;
+    }
+  }
+}
+
 int main()
 {
   const double lsrs[] = {5.0, 8.0, 10.0, 12.5, 15.0, 20.0};
@@ -136,7 +191,16 @@ int main()
   std::printf("GATE deriv %d %.3e\n", (int)okDeriv, plateau.mx());
   std::printf("GATE mut_beta %d %.3e\n", (int)okM1, m1.mx());
   std::printf("GATE mut_sqrt %d %.3e\n", (int)okM2, m2.mx());
-  const bool all = okBits && okDeriv && okM1 && okM2;
+  Cyc c; cyclicGates(c);
+  std::printf("CYCLIC values %ld, differ %ld; ends/bounds bad %ld; derivative n %ld max %.2e; mutant flagged %ld\n",
+              c.nBits, c.badBits, c.badEnds, c.nD, c.dMax, c.mutFlag);
+  const bool okCB = c.nBits > 80000 && c.badBits == 0, okCD = c.nD > 30000 && c.dMax < 1e-6, okCE = c.badEnds == 0,
+             okCM = c.mutFlag > c.nD / 2;
+  std::printf("GATE cyc_bits %d %ld\n", (int)okCB, c.badBits);
+  std::printf("GATE cyc_deriv %d %.3e\n", (int)okCD, c.dMax);
+  std::printf("GATE cyc_ends %d %ld\n", (int)okCE, c.badEnds);
+  std::printf("GATE mut_span %d %ld\n", (int)okCM, c.mutFlag);
+  const bool all = okBits && okDeriv && okM1 && okM2 && okCB && okCD && okCE && okCM;
   std::printf(all ? "REBAR DUAL CHECK: ALL PASS\n" : "REBAR DUAL CHECK: FAIL\n");
   return all ? 0 : 1;
 }

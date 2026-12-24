@@ -508,6 +508,8 @@ by presizing the root's links (WP-232h, #1085; below).
    open skips that check. After a kill no writer is live, and the SWMR-read open needs no
    `HDF5_USE_FILE_LOCKING=FALSE` (measured on Windows, h5py 3.16 / HDF5 2.0.0); a reader tailing a
    *live* run is a different case (the monitor's note, `08_analysis_monitor.md`).
+   Cap the metadata read attempts (schema §7b.2 step 2, WP-1342): on a block that a SIGKILL
+   tore (step 4) the read then raises "incorrect metadata checksum" instead of hanging.
 3. **Both refuse: recover a copy.** If the SWMR-read open also refuses ("file is not already open
    for SWMR writing") and the flags are WRITE_ACCESS only (0x01), the run was killed while a stage
    was being laid out (between a reset's read-write reopen and `H5Fstart_swmr_write`, or before
@@ -523,6 +525,15 @@ by presizing the root's links (WP-232h, #1085; below).
    earlier stage that will not open is corruption. Measured: 21 of 400 kills with a reset every
    100 steps; 21 of 21 recovered every earlier stage, and in 2 the stage being laid out did not
    open.
+4. **A metadata block fails its checksum: recover a copy and mend that block** (WP-1406, #1406).
+   On Linux a SIGKILL can stop a write at a page boundary, in about 1 kill in 100. The block is
+   then new up to the boundary and old after it. Make step 3's copy, whatever the flags, and give
+   the block values that are right for every committed output, then a new checksum. A new
+   checksum alone is not enough: a length or an index counter that the boundary splits can read
+   as 0. Schema §7b.2 has the argument for each block type. For this file it rests on the write
+   barrier below: an `OFFSETS` entry on disk vouches for its output's rows, so it bounds a split
+   length of `ID`, `DATA`, `STEP`, `TIME` and the `ON_DOMAIN` series. A copy mended from a 0x05
+   file keeps the step-2 rule: every stage must read.
 
 After step 1 or step 3 a reader applies the crash rule below to every particle stage, and treats
 a LAST stage that does not open, or whose `MODEL/PARTICLES` registry is torn (crash rule step 0),
@@ -532,14 +543,14 @@ particle stage (C2-PAIR): the FE stage of a mixed file (§4) is skipped, never r
 Reference: `tests/mpm_contracts.py::particle_stage_report` (on a file opened by any step;
 `recover_particle_file` applies it after step 3).
 
-A reader that cannot open in SWMR-read mode (e.g. h5wasm) may apply step 3's repair to a copy of
+A reader that cannot open in SWMR-read mode (e.g. h5wasm) may apply steps 3 and 4 to a copy of
 any file that step 1 refuses, flags 0x05 included; the committed outputs and rows are identical
 (measured on 49 files killed in SWMR mode, and 11 with flags 0x00, against the SWMR-read path).
 The crash rule still applies after.
 
 Reference: `tests/mpm_contracts.py::open_particle_file` (steps 1–2; step 3 raises
-`StageLayoutKilledError`), which `committed_outputs(path)` uses, and
-`recover_particle_file(src, dst)` (step 3).
+`StageLayoutKilledError`, step 4 its subclass `TornBlockError`), which `committed_outputs(path)`
+uses, and `recover_particle_file(src, dst)` (steps 3 and 4).
 
 **Since WP-233 (#1082) this open rule applies to every `.ladruno`** (schema §7b.2), because
 `recorder ladruno` writes under SWMR too. Its reference implementation is
@@ -835,6 +846,8 @@ after loading `particle_set_v1.h5`; `tests/test_mpm_contracts.py` checks the map
   presized root, HDF5 locking off with the guard lock), with the reset-window replay.
 - **2026-12-16, WP-309 (PR #1335):** §2.5a, the particle stage's `ON_DOMAIN` global series,
   `FORMAT_MINOR_VERSION = 5`; C2-EMPTY admits them at minor `>= 5`; rule C2-GLOB.
+- **2026-12-21, WP-1406 (#1406):** §2.5's reader rule gains step 4, which mends, on a copy, the
+  metadata block that a SIGKILL tore at a page boundary. Reader only: no writer change.
 - **Gate before code.** The owner must ratify apeGmsh ADR 0134 (`232a_apegmsh_adr_draft.md`, through
   apeGmsh's T coordinator and maintainer) before 232c's particle-set reader and `.ladruno` writer,
   and before 232d, start (ADR §9, "Gate before code (232a)").

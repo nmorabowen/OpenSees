@@ -172,6 +172,7 @@ class MatrixSpringState:
     eps_max_t: float = 0.0         # max tensile strain reached
     eps_max_c: float = 0.0         # max compressive strain magnitude reached
     eps_p_c: float = 0.0           # compressive plastic strain (magnitude)
+    gam_p: float = 0.0             # committed plastic shear slip (Round 20 P2)
     sig_c: float = 0.0
     tau_c: float = 0.0
 
@@ -234,6 +235,7 @@ def eval_matrix_spring(
     gam: float,
     mat: MatrixMaterial2D,
     comm: MatrixSpringState,
+    shear_factor: float = 1.0,
 ) -> Tuple[float, float, float, float, MatrixSpringState]:
     """
     Evaluate 2D matrix spring constitutive law.
@@ -246,14 +248,16 @@ def eval_matrix_spring(
         eps_max_t=comm.eps_max_t,
         eps_max_c=comm.eps_max_c,
         eps_p_c=comm.eps_p_c,
+        gam_p=comm.gam_p,
     )
+    g_eff = mat.G * shear_factor
 
     if mat.kind == "elastic":
         sig = mat.E * eps
-        tau = mat.G * gam
+        tau = g_eff * gam
         tr.sig_c = sig
         tr.tau_c = tau
-        return sig, tau, mat.E, mat.G, tr
+        return sig, tau, mat.E, g_eff, tr
 
     if comm.cut:
         tr.sig_c = 0.0
@@ -270,7 +274,7 @@ def eval_matrix_spring(
         return 0.0, 0.0, 0.0, 0.0, tr
 
     E_min = mat.min_stiff_factor * mat.E
-    G_min = mat.min_stiff_factor * mat.G
+    G_min = mat.min_stiff_factor * g_eff
     eps_cr = mat.ft / mat.E
 
     # --- Normal stress ---
@@ -300,19 +304,26 @@ def eval_matrix_spring(
                 sig = 0.0
                 Et = E_min
     else:
-        # Compressive branch (Hognestad/Maekawa-style with plastic strain)
+        # Compressive branch (Sargin / EN 1992-1-1 §3.1.5 with exact initial slope E
+        # and zero-jump unloading; Round 20 P3)
         ec = -eps  # positive compression magnitude
-        if ec > tr.eps_max_c:
-            tr.eps_max_c = ec
-            # Maekawa-like plastic strain estimate
-            r = ec / mat.eps_c0
-            tr.eps_p_c = mat.eps_c0 * max(0.0, r - 0.85 * (1.0 - math.exp(-1.2 * r)))
 
         def comp_env(e_mag: float) -> Tuple[float, float]:
             if e_mag <= mat.eps_c0:
                 r = e_mag / mat.eps_c0
-                s_mag = mat.fc * (2.0 * r - r * r)
-                et = mat.fc * (2.0 / mat.eps_c0) * (1.0 - r)
+                k = (mat.E * mat.eps_c0 / mat.fc) if (mat.fc > 0.0 and mat.eps_c0 > 0.0) else 2.0
+                if k > 1.0 + 1e-9:
+                    denom = 1.0 + (k - 2.0) * r
+                    s_mag = mat.fc * (k * r - r * r) / denom
+                    et = (mat.fc / mat.eps_c0) * (k - 2.0 * r - (k - 2.0) * r * r) / (denom * denom)
+                else:
+                    s_lin = mat.E * e_mag
+                    if s_lin < mat.fc:
+                        s_mag = s_lin
+                        et = mat.E if r < 1.0 else 0.0
+                    else:
+                        s_mag = mat.fc
+                        et = 0.0
                 return s_mag, max(et, E_min)
             elif e_mag < mat.eps_cu:
                 # Linear post-peak descending to 0.15*fc
@@ -322,23 +333,33 @@ def eval_matrix_spring(
             else:
                 return 0.15 * mat.fc, E_min
 
-        if ec >= tr.eps_max_c - 1e-12:
+        if ec >= comm.eps_max_c:
             s_mag, Et = comp_env(ec)
             sig = -s_mag
+            if ec > tr.eps_max_c:
+                tr.eps_max_c = ec
+                r = ec / mat.eps_c0
+                ep_maekawa = mat.eps_c0 * max(0.0, r - 0.85 * (1.0 - math.exp(-1.2 * r)))
+                ep_max = max(0.0, ec - s_mag / mat.E) if mat.E > 0.0 else 0.0
+                tr.eps_p_c = max(tr.eps_p_c, min(ep_maekawa, ep_max))
         else:
-            # Unloading / reloading between eps_p_c and eps_max_c
-            s_peak, _ = comp_env(tr.eps_max_c)
-            denom = max(tr.eps_max_c - tr.eps_p_c, 1e-12)
-            k_un = min(mat.E, s_peak / denom)
-            if ec <= tr.eps_p_c:
+            s_peak, _ = comp_env(comm.eps_max_c)
+            denom = comm.eps_max_c - comm.eps_p_c
+            if s_peak <= 0.0 or denom <= 0.0:
                 sig = 0.0
                 Et = E_min
             else:
-                sig = -k_un * (ec - tr.eps_p_c)
-                Et = max(k_un, E_min)
+                k_un = min(mat.E, s_peak / denom)
+                s_un = s_peak - k_un * (comm.eps_max_c - ec)
+                if s_un <= 0.0:
+                    sig = 0.0
+                    Et = E_min
+                else:
+                    sig = -s_un
+                    Et = max(k_un, E_min)
 
-    # --- Shear stress + Mohr-Coulomb failure envelope (ELS §3.1.14-3.1.15) ---
-    tau_trial = mat.G * gam
+    # --- Shear stress + Mohr-Coulomb failure envelope with slip memory (Round 20 P2, #1429) ---
+    tau_trial = g_eff * (gam - comm.gam_p)
     if not tr.cracked:
         if sig <= 0.0:
             tau_lim = mat.tau0 + mat.mu * (-sig)
@@ -349,20 +370,29 @@ def eval_matrix_spring(
 
     if not tr.cracked:
         tau = tau_trial
-        Gt = mat.G
+        Gt = g_eff
+        tr.gam_p = comm.gam_p
     else:
         if sig >= 0.0:
-            # Cracked and open -> zero shear transfer (ELS Fig. 3-14)
+            # Cracked and open -> zero shear transfer, free slip
             tau = 0.0
             Gt = G_min
+            tr.gam_p = gam
         else:
             tau_res = mat.res_shear_factor * mat.tau0 + mat.mu * (-sig)
-            if abs(tau_trial) <= tau_res:
-                tau = tau_trial
-                Gt = mat.G
-            else:
-                tau = math.copysign(tau_res, tau_trial)
+            if tau_res <= 0.0:
+                tau = 0.0
                 Gt = G_min
+                tr.gam_p = gam
+            elif abs(tau_trial) <= tau_res:
+                tau = tau_trial
+                Gt = g_eff
+                tr.gam_p = comm.gam_p
+            else:
+                sgn = 1.0 if tau_trial >= 0.0 else -1.0
+                tau = sgn * tau_res
+                Gt = G_min
+                tr.gam_p = (comm.gam_p + sgn * ((abs(tau_trial) - tau_res) / g_eff)) if g_eff > 0.0 else gam
 
     tr.sig_c = sig
     tr.tau_c = tau
@@ -494,16 +524,12 @@ def interface_residual_and_tangent(
         eps = du_loc[0] / spg.L
         gam = du_loc[1] / spg.L
 
-        sig, tau, Et, Gt, tr = eval_matrix_spring(eps, gam, spg.mat, spg.state)
+        sig, tau, Et, Gt, tr = eval_matrix_spring(eps, gam, spg.mat, spg.state, spg.shear_cf)
         spg.trial = tr
 
-        # Apply thin-element shear-locking correction factor (ELS §2.6.1)
-        tau_eff = tau * spg.shear_cf
-        Gt_eff = Gt * spg.shear_cf
-
         # Local spring force acting on block j (and -f on block i)
-        f_loc = np.array([sig * spg.area, tau_eff * spg.area], dtype=float)
-        D_loc = np.diag([Et * spg.area / spg.L, Gt_eff * spg.area / spg.L])
+        f_loc = np.array([sig * spg.area, tau * spg.area], dtype=float)
+        D_loc = np.diag([Et * spg.area / spg.L, Gt * spg.area / spg.L])
 
         # Exact B matrix: delta(du_loc) = B * delta(q)
         Jr1 = J @ r1_cur
@@ -658,11 +684,11 @@ def interface_forces_only_fast(
         dun = ncx * dpx + ncy * dpy
         dus = tcx * dpx + tcy * dpy
         inv_L = 1.0 / spg.L
-        sig, tau, _, _, tr = eval_matrix_spring(dun * inv_L, dus * inv_L, spg.mat, spg.state)
+        sig, tau, _, _, tr = eval_matrix_spring(dun * inv_L, dus * inv_L, spg.mat, spg.state, spg.shear_cf)
         spg.trial = tr
 
         fn = sig * spg.area
-        fs = tau * spg.shear_cf * spg.area
+        fs = tau * spg.area
         fgx = ncx * fn + tcx * fs
         fgy = ncy * fn + tcy * fs
 

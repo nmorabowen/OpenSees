@@ -150,10 +150,7 @@ def _v2_reversal(ele, extra=()):
     return True, t, t, last
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="V2: Tier-1 Newton fails once omega_t crosses omegaDead 0.998 in compression after "
-                          "tension cracking (-noDead completes); flips when fixed")
-@pytest.mark.parametrize("ele", ["stdBrick", "LadrunoBrick"])
+@pytest.mark.parametrize("ele", ["stdBrick", "LadrunoBrick"])   # WP-299 fixed V2 (ADR-297 D1): no longer xfail
 def test_v2_reversal_through_the_dead_threshold_completes(ele):
     ok, done, steps, last = _v2_reversal(ele, ("-noDead",))
     _require(ok, f"{ele} -noDead completes the reversal path (stopped at step {done} of {steps}, last {last})")
