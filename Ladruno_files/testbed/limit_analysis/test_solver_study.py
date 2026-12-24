@@ -667,6 +667,61 @@ def test_recheck_finds_the_result_of_a_killed_checker_and_of_a_refusal(tmp_path,
     assert study.stored_result(old, {**row, "certificate_file": None, "result_sha256": "1" * 64}) is None
 
 
+@pytest.mark.parametrize("death", ["before the checker", "while it wrote its row"])
+def test_a_recheck_that_dies_leaves_nothing_of_an_earlier_check(tmp_path, monkeypatch, no_arrays, death):
+    """The kinematic record of the recheck before it survived and still passed, and the row said gate_admissible beside
+    ``no_check``."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    store(old, FIXED30)
+    record = store(new, FIXED30) / f"{UPPER3}.feasibility.json"         # an earlier recheck and its kinematic records
+    row_name = f"{UPPER3}.clarabel-pardiso.row.json"
+    row = json.loads((old / row_name).read_text(encoding="utf-8"))
+    for key in study.CHECK_KEYS:
+        row.setdefault(key, True)
+    (old / row_name).write_text(json.dumps(row), encoding="utf-8")
+
+    def run_guarded(command, wall_limit, mem_gb):
+        assert not record.exists() and not (new / row_name).exists()
+        if death == "while it wrote its row":
+            (new / row_name).write_text('{"case": "upp', encoding="utf-8")
+        return "timeout", wall_limit, 0.0, 1, "the tail"
+
+    monkeypatch.setattr(study, "run_guarded", run_guarded)
+    study.recheck(old, new, only=UPPER3)
+    row = json.loads((new / row_name).read_text(encoding="utf-8"))
+    assert row["certificate"] == {"classification": "no_check", "note": "recheck timeout exit 1"}
+    assert not set(study.CHECK_KEYS) & set(row) and "row_file" not in row
+    assert row["old_certificate"]["classification"] == "certified_bound" and row["recheck"]["tail"] == "the tail"
+    entry, failed, _ = judged(new, FIXED30)
+    assert failed == UNCHECKED3 | {KINEMATIC3} and entry["p0_blocking"] is True
+
+
+@pytest.mark.parametrize("defect, answered, classification",
+                         [("lost", True, "no_value"), ("cut", True, "no_check"), ("cut", False, "no_check")])
+def test_a_recheck_without_a_readable_result_keeps_p0_open(tmp_path, monkeypatch, no_arrays, defect, answered,
+                                                           classification):
+    """The recheck has nothing to check, so its own directory must not call the certificate ``missing`` and withhold."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    result = store(old, FIXED30, unanswered=() if answered else {(3, "upper")}) / f"{UPPER3}.result.json"
+    store(new, FIXED30)
+    result.unlink()
+    if defect == "cut":
+        result.write_text('{"format": ', encoding="utf-8")
+
+    def run_guarded(command, wall_limit, mem_gb):
+        study.main(command[2:])
+        return "completed", 0.1, 0.1, 0, ""
+
+    monkeypatch.setattr(study, "run_guarded", run_guarded)
+    study.recheck(old, new, only=UPPER3)
+    (new / "certs" / "clarabel-pardiso" / f"{UPPER3}.result.json").unlink()     # the recheck directory never had it
+    row = json.loads((new / f"{UPPER3}.clarabel-pardiso.row.json").read_text(encoding="utf-8"))
+    assert row["certificate"]["classification"] == classification and "certificate_file" not in row
+    entry, failed, _ = judged(new, FIXED30)
+    assert UNCHECKED3 <= failed and entry["p0_blocking"] is True and entry["claim_withheld"] is False
+    assert len(entry["file_notes"]) == 1
+
+
 # ---------------------------------------------------------------------------------------------------
 # The checker's kinematic record of the jump Upper (interface 11.1, 15.5)
 # ---------------------------------------------------------------------------------------------------
@@ -791,6 +846,22 @@ def test_a_missing_or_failed_kinematic_record_never_reads_as_a_pass(tmp_path, no
     if note is not None:
         assert entry["kinematic_notes"][0].endswith(note)
         assert f"- `{entry['kinematic_notes'][0]}`" in (tmp_path / "s.md").read_text(encoding="utf-8")
+
+
+def test_a_feasibility_run_killed_in_its_row_keeps_the_certificate(tmp_path, monkeypatch, no_arrays):
+    directory = store(tmp_path, FIXED30)
+    path = tmp_path / f"{UPPER3}.clarabel-pardiso.row.json"
+    before = json.loads(path.read_text(encoding="utf-8"))
+
+    def run_guarded(command, wall_limit, mem_gb):
+        path.write_text("", encoding="utf-8")
+        return "timeout", wall_limit, 0.0, 1, ""
+
+    monkeypatch.setattr(study, "run_guarded", run_guarded)
+    study.feasibility(tmp_path, only=UPPER3)
+    assert json.loads(path.read_text(encoding="utf-8")) == \
+        {**before, "feasibility": {"status": "failed", "note": "timeout, exit code 1: "}}
+    assert not (directory / f"{UPPER3}.feasibility.json").exists()
 
 
 def test_rows_of_a_superseded_mesh_count_for_nothing(tmp_path, mini_pad_case, monkeypatch):

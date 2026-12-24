@@ -141,6 +141,11 @@ def stem_of(case, mesh, formulation, solver, tag=""):
     return f"{case}.m{mesh}.q.{formulation}.{solver}" + (f".{tag}" if tag else "")
 
 
+def label_of(row):
+    """The solver and tag of a row, which also name its folder under ``certs/``."""
+    return row["solver"] + (f".{row['tag']}" if row.get("tag") else "")
+
+
 # ---------------------------------------------------------------------------------------------------
 # Solvers: one canonical program  min c^T x,  A x + s = b,  s in K  (interface 15.4)
 # ---------------------------------------------------------------------------------------------------
@@ -890,9 +895,8 @@ def stored_results(data, row):
     empty or cut is still a stored result that nothing checked, so its ``stand_in`` is returned.
     """
     data = Path(data)
-    label = row["solver"] + (f".{row['tag']}" if row.get("tag") else "")
     name = f"{row['case']}.m{row['mesh']}.q.{row['formulation']}.result.json"
-    paths = [data / "certs" / label / name, data / name]
+    paths = [data / "certs" / label_of(row) / name, data / name]
     named = (row.get("recheck") or {}).get("result_file")
     if named is not None:
         paths.insert(0, data / named)
@@ -942,6 +946,16 @@ def read_gate(path, result_path=None):
     return lc.read_gate_certificate(path, result=result, result_arrays=arrays)
 
 
+# What a row says of its last check. A new check clears all of it before it starts: a check that dies must not leave them.
+CHECK_KEYS = ("certificate_file", "gate_admissible", "gate_refusal", "interior_field", "kappa_method", "kappa_eq",
+              "repair_mu", "rho_apex", "method_apex_zero", "method_failures_with_arrays", "feasibility")
+
+
+def clear_check(row):
+    for key in CHECK_KEYS:
+        row.pop(key, None)
+
+
 def certify(row, problem_path, result_path, directory, data):
     """Run the independent checker on one stored problem and result and write what it returns.
 
@@ -954,9 +968,7 @@ def certify(row, problem_path, result_path, directory, data):
     import limit_certificate as lc
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    for stale in ("certificate_file", "gate_admissible", "gate_refusal", "interior_field", "kappa_method",
-                  "kappa_eq", "repair_mu", "rho_apex", "method_apex_zero", "method_failures_with_arrays", "feasibility"):
-        row.pop(stale, None)
+    clear_check(row)
     feasibility_path(directory, result_path).unlink(missing_ok=True)
     cproblem, carrays = lc.load_document(problem_path)
     cresult, cfields = lc.load_document(result_path)
@@ -1147,24 +1159,30 @@ def stored_result(old, row):
 
     A row with a certificate or refusal names it; the result sits beside it. A row stopped before its checker answered
     leaves the result where ``stored_results`` looks. It is taken only when it is this row's: by the result hash the row
-    recorded or, when the job died before that, by a solver record that names the row's solver path and overrides.
+    recorded or, when the job died before that, by a solver record that names the row's solver path and overrides (a row
+    read from its file name has no overrides to compare). An unreadable result is named when no readable one is this
+    row's: its recheck fails, and it still reads ``unchecked`` in the new table.
     """
     file = row.get("certificate_file")
     if file:
         return row_result_path(old, {"certificate_file": file.replace("\\", "/")})
+    unreadable = None
     for path, document in stored_results(old, row):
+        if "unreadable" in document:
+            unreadable = unreadable or path
+            continue
         record = document.get("solver", {})
         settings = record.get("settings", {})
         if row.get("result_sha256"):
             same = document.get("result_sha256") == row["result_sha256"]
         elif row["solver"].startswith("clarabel"):
-            same = record.get("name") == "clarabel" and settings.get("overrides", {}) == row.get("overrides", {}) \
-                and settings.get("direct_solve_method") == CLARABEL_METHODS.get(row["solver"])
+            same = record.get("name") == "clarabel" and settings.get("direct_solve_method") == CLARABEL_METHODS.get(row["solver"]) \
+                and ("row_file" in row or settings.get("overrides", {}) == row.get("overrides", {}))
         else:
             same = record.get("name") == row["solver"]
         if same:
             return path
-    return None
+    return unreadable
 
 
 def portable_path(path, base):
@@ -1179,26 +1197,32 @@ def portable_path(path, base):
         return str(path)
 
 
-def recheck_one(old, new, row_name):
-    """Worker of ``recheck``: the amended checker on one stored problem and result. Writes the new row."""
-    old, new = Path(old), Path(new)
-    row = normalise_outcome(json.loads((old / row_name).read_text(encoding="utf-8")))
-    previous = row.get("certificate", {})
+def recheck_start(old, new, row_name):
+    """(row, its stored result or None, its certificate entry) as a recheck starts from them: the row of ``old``, which
+    keeps nothing of its own check but ``old_certificate``."""
+    row = normalise_outcome(read_row(old / row_name))
+    previous = row.pop("certificate", {})
     row["old_certificate"] = {"classification": previous.get("classification"),
                               "value_certified": previous.get("value_certified"),
                               "reasons": previous.get("reasons"), "file": row.get("certificate_file")}
     result = stored_result(old, row)
+    clear_check(row)
     row["recheck"] = {"result_file": None if result is None else portable_path(result, new)}
+    return row, result, previous
+
+
+def recheck_one(old, new, row_name):
+    """Worker of ``recheck``: the amended checker on one stored problem and result. Writes the new row."""
+    old, new = Path(old), Path(new)
+    row, result, previous = recheck_start(old, new, row_name)
     start = time.perf_counter()
     try:
         if result is None:
-            row.pop("certificate_file", None)
             row["certificate"] = dict(previous) if previous.get("classification") == "no_value" else \
                 {"classification": "no_value", "note": "no stored result"}
         else:
-            label = row["solver"] + (f".{row['tag']}" if row.get("tag") else "")
             problem = old / f"{row['case']}.m{row['mesh']}.problem.json"
-            certify(row, problem, result, new / "certs" / label, new)
+            certify(row, problem, result, new / "certs" / label_of(row), new)
     except Exception as error:
         row["recheck"]["error"] = {"type": type(error).__name__, "message": str(error)[:300],
                                    "trace": traceback.format_exc()[-1500:]}
@@ -1217,23 +1241,19 @@ def recheck(old, new, mem_gb=MEMORY_GUARD_GB, only=None):
         if only and only not in name:
             continue
         target = new / name
-        if target.exists():
-            target.unlink()
+        target.unlink(missing_ok=True)
+        # Removed here too: a child that dies before ``certify`` must not leave the record of an earlier recheck.
+        row = read_row(old / name)
+        record = f"{row['case']}.m{row['mesh']}.q.{row['formulation']}.feasibility.json"
+        (new / "certs" / label_of(row) / record).unlink(missing_ok=True)
         command = [sys.executable, str(Path(__file__).resolve()), "recheck-one", "--old", str(old), "--new", str(new),
                    "--row", name]
         outcome, wall, peak, code, tail = run_guarded(command, RECHECK_TIME_LIMIT_S, mem_gb)
-        if target.exists():
-            row = json.loads(target.read_text(encoding="utf-8"))
-        else:   # the guard stopped the checker: the old row, with no certificate
-            row = normalise_outcome(json.loads((old / name).read_text(encoding="utf-8")))
-            row.pop("feasibility", None)
-            previous = row.get("certificate", {})
-            result = stored_result(old, row)
-            row["old_certificate"] = {"classification": previous.get("classification"),
-                                      "value_certified": previous.get("value_certified"),
-                                      "reasons": previous.get("reasons"), "file": row.pop("certificate_file", None)}
+        row = read_row(target) if target.exists() else {}
+        if "recheck" not in row:    # the child died before it wrote its row, or while it did: the old row, with no certificate
+            row = recheck_start(old, new, name)[0]
             row["certificate"] = {"classification": "no_check", "note": f"recheck {outcome} exit {code}"}
-            row["recheck"] = {"tail": tail, "result_file": None if result is None else portable_path(result, new)}
+            row["recheck"]["tail"] = tail
         row["recheck"].update(outcome=outcome if code == 0 or outcome != "completed" else "crash",
                               supervisor_wall_s=round(wall, 2), supervisor_peak_rss_gb=round(peak, 3), exit_code=code)
         target.write_text(json.dumps(row, indent=1, sort_keys=True) + "\n", encoding="utf-8")
@@ -1253,7 +1273,7 @@ def problem_of(result_path, row):
 def feasibility_one(data, row_name):
     """Worker of ``feasibility``: one stored row. Writes the record beside its certificate, and the row."""
     data = Path(data)
-    row = json.loads((data / row_name).read_text(encoding="utf-8"))
+    row = read_row(data / row_name)
 
     def save():
         (data / row_name).write_text(json.dumps(row, indent=1, sort_keys=True) + "\n", encoding="utf-8")
@@ -1267,7 +1287,7 @@ def feasibility(data, mem_gb=MEMORY_GUARD_GB, only=None, wall_limit=RECHECK_TIME
     """The kinematic record of every stored result that a gate line of a true-3D case reads, without solving again."""
     data = Path(data)
     for path in sorted(data.glob("*.row.json")):
-        row = json.loads(path.read_text(encoding="utf-8"))
+        row = read_row(path)
         if (only and only not in path.name) or not kinematic_gate(row["case"], row["mesh"], row["formulation"]):
             continue
         result = row_result_path(data, row)
@@ -1278,7 +1298,9 @@ def feasibility(data, mem_gb=MEMORY_GUARD_GB, only=None, wall_limit=RECHECK_TIME
         feasibility_path((data / row["certificate_file"]).parent, result).unlink(missing_ok=True)
         command = [sys.executable, str(Path(__file__).resolve()), "feasibility-one", "--data", str(data), "--row", path.name]
         outcome, wall, peak, code, tail = run_guarded(command, wall_limit, mem_gb)
-        row = json.loads(path.read_text(encoding="utf-8"))
+        after = read_row(path)
+        if "row_file" not in after:     # else the child was killed while it wrote: the row stays as it was
+            row = after
         if outcome != "completed" or code != 0:
             row["feasibility"] = {"status": "failed", "note": f"{outcome}, exit code {code}: {tail}"[:400]}
             path.write_text(json.dumps(row, indent=1, sort_keys=True) + "\n", encoding="utf-8")
@@ -1325,7 +1347,8 @@ def gate_records(data, rows, case):
 
     What is lost or unreadable stays open in the same way. A certificate or refusal whose result is not found is offered
     alone, and the evaluator calls it invalid (``certificate_without_candidate``); one that cannot be read itself leaves its
-    result ``unchecked``. ``file_notes`` names the files.
+    result ``unchecked``, and so does one that a recheck could not repeat because the result is gone. ``file_notes`` names
+    the files.
     """
     chosen, others, unanswered = {}, {}, {}
     for row in rows:
@@ -1335,7 +1358,9 @@ def gate_records(data, rows, case):
         answer, _, why = stored_answer(data, row)
         if answer is None:
             documents = [document for _, document in stored_results(data, row)]
-            unanswered.setdefault(key, []).extend(documents or ([stand_in(row, why)] if why else []))
+            if not documents and (why or (row.get("old_certificate") or {}).get("file")):
+                documents = [stand_in(row, "its result is not found")]
+            unanswered.setdefault(key, []).extend(documents)
             continue
         if row.get("gate_value") is not None and row_result_path(data, row) is not None:
             current = chosen.get(key)
@@ -1502,7 +1527,7 @@ def table(data, out, md=None, base=""):
         return None if path is None else lc.load_document(path)
 
     for index, row in enumerate(rows):
-        row["label"] = row["solver"] + (f".{row['tag']}" if row.get("tag") else "")
+        row["label"] = label_of(row)
         file = row.get("certificate_file")
         row["gate_value"] = None
         notes = file_notes(data, row)
@@ -1618,8 +1643,9 @@ def table(data, out, md=None, base=""):
         lines += ["", "## Lost and unreadable files", "",
                   "Left by a job killed while it wrote, or by a recheck directory whose results were moved. None of them is a "
                   "pass in the gates above. A certificate or refusal without its result is the invalid record "
-                  "`certificate_without_candidate`. An unreadable result, and the result of an unreadable certificate or row, is "
-                  "`unchecked`. A result that is gone and has neither certificate nor refusal leaves nothing to offer: `missing`.", ""]
+                  "`certificate_without_candidate`. An unreadable result, the result of an unreadable certificate or row, and a "
+                  "result that a recheck no longer found are `unchecked`. A result that is gone and never had a certificate or "
+                  "refusal leaves nothing to offer: `missing`.", ""]
         lines += [f"- `{line}`" for line in summary["file_notes"]] or ["- none"]
         lines += ["", "## P4 targets of the true-3D cases (targets, not gates)", "",
                   "The certified gap that adaptive meshing must reach at P4 at a fixed budget. The gaps are the contract's "
