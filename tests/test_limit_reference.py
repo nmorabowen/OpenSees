@@ -1162,11 +1162,17 @@ def test_problems_are_validated_and_ignored_query_fields_refused(tmp_path):
     with pytest.raises(contract.ContractError) as error:
         lr.export_program(tmp_path, program)
     assert error.value.code == "hash_mismatch"
-    for fixed, code in (([[0, 1, -0.5], [0, 1, -0.4]], "query_fixed"), ([[0, 5, 0.0]], "query_restrained_load")):
+    twice, restrained = [[0, 1, -0.5], [0, 1, -0.4]], [[0, 5, 0.0]]
+    for fixed, code in ((twice, "query_fixed"), (restrained, "query_restrained_load")):
         query = {"id": "f", "form": "fixed_components", "restrained": [[0, 5]], "fixed": fixed,
                  "direction": [[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]]}
         bad, bad_arrays = plate_unvalidated([query])
-        contract.validate_problem(bad, bad_arrays)    # the contract validator alone accepts it
+        if fixed is twice:                            # since amendment 6 the contract validator refuses it too
+            with pytest.raises(contract.ContractError) as error:
+                contract.validate_problem(bad, bad_arrays)
+            assert error.value.code == code
+        else:
+            contract.validate_problem(bad, bad_arrays)    # the contract validator alone accepts it
         with pytest.raises(contract.ContractError) as error:
             lr.assemble(bad, bad_arrays, lr.LOWER_ID, "f")
         assert error.value.code == code
