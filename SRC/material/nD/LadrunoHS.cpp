@@ -117,8 +117,8 @@ int inertSmallStrainBit(const HSParams& p) {
   return (p.use_small_strain && p.G0_ref <= p.Gur_ref) ? kGuardInertSmallStrain : 0;
 }
 
-// Ladruno WP-310 (G10): verdict bit for G0ref / Gurref > 10. PLAXIS HSsmall bounds the ratio by 10
-// (per the validation inventory; the MMM is not at hand). A diagnostic only (owner question Q3 (a)):
+// Ladruno WP-310 (G10): verdict bit for G0ref / Gurref > 10. PLAXIS HSsmall allows at most 20 (Material
+// Models 2026.1, p. 91; 10 in the 2015 edition). A diagnostic only (owner question Q3 (a)):
 // a larger ratio raises the cut-off strain and the hysteretic damping, and the material runs as given.
 // Exclusive with kGuardInertSmallStrain (G0ref <= Gurref).
 constexpr int kGuardG0GurAboveTen = 32;
@@ -161,9 +161,9 @@ void reportParamGuards(int tag, const HSParams& p, int flags, const char* when) 
   }
   if (flags & kGuardG0GurAboveTen) {
     opserr << "WARNING LadrunoHS (tag " << tag << ")" << when << ": G0ref / Gurref = " << p.G0_ref / p.Gur_ref
-           << " > 10 (Gurref = Eurref / (2 (1 + nu_ur)) = " << p.Gur_ref << "): PLAXIS HSsmall bounds this ratio"
-           << " by 10; a larger ratio raises the cut-off strain and the hysteretic damping. Results are not"
-           << " changed (WP-310 G10)\n";
+           << " > 10 (Gurref = Eurref / (2 (1 + nu_ur)) = " << p.Gur_ref << "): PLAXIS HSsmall allows at most"
+           << " 20 (10 in its 2015 manual); a larger ratio raises the cut-off strain and the hysteretic damping."
+           << " Results are not changed (WP-310 G10)\n";
   }
 }
 
