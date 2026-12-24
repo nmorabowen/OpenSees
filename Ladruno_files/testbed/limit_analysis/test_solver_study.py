@@ -392,8 +392,10 @@ def table_3d(tmp_path, monkeypatch, name, kinematic=True, **records):
     """(gate entry of one 3D case, the Markdown table) when the checker's records are the contract's synthetic ones."""
     certificates, results, feasibility, methods = contract.synthetic_records(contract.ALL_CASES[name], 8.0, 12.0, **records)
     if kinematic:
+        results_of = {result["result_sha256"]: result for result in results}
         for index, record in enumerate(feasibility):
-            (tmp_path / f"{name}.m{index}.feasibility.json").write_text(json.dumps(record), encoding="utf-8")
+            for end, document in (("feasibility", record), ("result", results_of[record["witness_result_sha256"]])):
+                (tmp_path / f"{name}.m{index}.{end}.json").write_text(json.dumps(document), encoding="utf-8")
     monkeypatch.setattr(study, "gate_records", lambda data, rows, case:
                         (certificates, results, methods, [], {}, {}) if case == name else ([], [], [], [], {}, {}))
     summary = study.table(tmp_path, tmp_path / "s.json", tmp_path / "s.md")
@@ -440,7 +442,8 @@ UPPER3 = f"{FIXED30}.m3.q.{lr.JUMP_ID}"
 
 def store(data, name, unanswered=(), kinematic=True, solver="clarabel-pardiso"):
     """The contract's synthetic records of one 3D case as the files a study leaves: a row per (mesh, bound), its result
-    and its certificate under ``certs/<solver>/``. The checker never answered the (mesh, bound) pairs ``unanswered``."""
+    its certificate and its kinematic record under ``certs/<solver>/``. The checker never answered the (mesh, bound) pairs
+    ``unanswered``, so these have a result alone."""
     case = contract.ALL_CASES[name]
     mesh_of = {sha: int(key[1:]) for key, sha in contract.load_problem_hashes()[name].items()}
     certificates, results, feasibility, methods = contract.synthetic_records(case, 8.0, 12.0)
@@ -464,7 +467,7 @@ def store(data, name, unanswered=(), kinematic=True, solver="clarabel-pardiso"):
             row.update(outcome="completed", certificate={"classification": "certified_bound"},
                        certificate_file=f"certs/{solver}/{stem}.certificate.json")
         write(data / f"{stem}.{solver}.row.json", row)
-        if kinematic and bound == "upper":
+        if kinematic and bound == "upper" and (mesh, bound) not in unanswered:
             record = next(r for r in feasibility if r["witness_result_sha256"] == result["result_sha256"])
             write(directory / f"{stem}.feasibility.json", record)
     return directory
@@ -483,23 +486,32 @@ def judged(data, name):
     return entry, {(kind, mesh, cause) for kind, mesh, _, cause in entry["failed_items"]}, summary
 
 
+KINEMATIC3 = ("kinematic_status", 3, "missing")
+MISSING3 = {("certified_upper", 3, "missing"), ("certified_bracket", 3, "missing")}
+UNCHECKED3 = {("certified_upper", 3, "unchecked"), ("certified_bracket", 3, "unchecked")}
+
+
 @pytest.mark.parametrize("place", ["certs", "top"])
-def test_a_result_whose_checker_was_killed_is_unchecked_not_missing(tmp_path, no_arrays, place):
+@pytest.mark.parametrize("bound", ["upper", "lower"])
+def test_a_result_whose_checker_was_killed_is_unchecked_not_missing(tmp_path, no_arrays, bound, place):
     """At 30 degrees OD2 withholds a missing certificate and never an unchecked result (interface 11.3). The table left
     the row out, so it said ``missing``, withheld the claim and let P0 pass over an open item."""
-    directory = store(tmp_path, FIXED30, unanswered={(3, "upper")})
-    result = directory / f"{UPPER3}.result.json"
+    directory = store(tmp_path, FIXED30, unanswered={(3, bound)})
+    result = directory / f"{FIXED30}.m3.q.{lr.JUMP_ID if bound == 'upper' else lr.LOWER_ID}.result.json"
     if place == "top":      # killed before the worker moved the result to the certificate directory
         result = result.replace(tmp_path / result.name)
     entry, failed, _ = judged(tmp_path, FIXED30)
-    assert failed == {("certified_upper", 3, "unchecked"), ("certified_bracket", 3, "unchecked")}
+    assert failed == (UNCHECKED3 | {KINEMATIC3} if bound == "upper" else {("certified_bracket", 3, "unchecked")})
     assert entry["p0_blocking"] is True and entry["claim_withheld"] is False and entry["case_passed"] is False
-    assert "| unchecked m3 | unchecked m3 |" in line_of((tmp_path / "s.md").read_text(encoding="utf-8"), FIXED30, "## P0 gate of")
-    # Only without a stored result is the certificate missing, and only then is the claim withheld.
+    cells = "| missing m3 | unchecked m3 | unchecked m3 |" if bound == "upper" else "| pass | pass | unchecked m3 |"
+    assert cells in line_of((tmp_path / "s.md").read_text(encoding="utf-8"), FIXED30, "## P0 gate of")
+    # Only without a stored result is the certificate missing, and only then is the claim withheld. An Upper without one
+    # has no kinematic record either, and that item is never withheld.
     result.unlink()
     entry, failed, _ = judged(tmp_path, FIXED30)
-    assert failed == {("certified_upper", 3, "missing"), ("certified_bracket", 3, "missing")}
-    assert entry["p0_blocking"] is False and entry["claim_withheld"] is True
+    assert failed == (MISSING3 | {KINEMATIC3} if bound == "upper" else {("certified_bracket", 3, "missing")})
+    assert entry["p0_blocking"] is (bound == "upper") and entry["claim_withheld"] is (bound == "lower")
+    assert len(entry["file_notes"]) == 1 and entry["file_notes"][0].endswith(": its result is not found")
 
 
 def test_an_unchecked_result_of_a_superseded_mesh_is_no_result(tmp_path, no_arrays):
@@ -508,7 +520,7 @@ def test_an_unchecked_result_of_a_superseded_mesh_is_no_result(tmp_path, no_arra
     document = json.loads(result.read_text(encoding="utf-8"))
     result.write_text(json.dumps({**document, "problem_sha256": "0" * 64}), encoding="utf-8")
     entry, failed, summary = judged(tmp_path, FIXED30)
-    assert failed == {("certified_upper", 3, "missing"), ("certified_bracket", 3, "missing")}
+    assert failed == MISSING3 | {KINEMATIC3}
     assert summary["superseded_rows"] == [f"{UPPER3}.clarabel-pardiso"]
 
 
@@ -517,10 +529,6 @@ def test_an_unchecked_result_yields_to_an_admissible_certificate(tmp_path, no_ar
     store(tmp_path, FIXED30, unanswered={(3, "upper")}, solver="clarabel-faer")
     entry, failed, _ = judged(tmp_path, FIXED30)
     assert not failed and entry["case_passed"] is True
-
-
-MISSING3 = {("certified_upper", 3, "missing"), ("certified_bracket", 3, "missing")}
-UNCHECKED3 = {("certified_upper", 3, "unchecked"), ("certified_bracket", 3, "unchecked")}
 
 
 def refuse(directory, name=FIXED30, mesh=3):
@@ -584,7 +592,7 @@ def test_a_recheck_directory_that_outlives_its_results_keeps_p0_open(tmp_path, n
      f"{UPPER3}.result.json: unreadable (JSONDecodeError)"),
     ("certificate", UNCHECKED3, [], f"{UPPER3}.certificate.json: unreadable (JSONDecodeError)"),
     ("row", UNCHECKED3, [], f"{UPPER3}.clarabel-pardiso.row.json: unreadable (JSONDecodeError), read from its name"),
-    ("kinematic record", {("kinematic_status", 3, "missing")}, [], None),
+    ("kinematic record", {KINEMATIC3}, [], None),
 ])
 def test_an_unreadable_file_is_unchecked_and_does_not_stop_the_table(tmp_path, no_arrays, left, defect, failures, invalid,
                                                                     note):
@@ -602,8 +610,9 @@ def test_an_unreadable_file_is_unchecked_and_does_not_stop_the_table(tmp_path, n
         assert entry["kinematic_notes"] == [f"certs/clarabel-pardiso/{UPPER3}.feasibility.json: unreadable (JSONDecodeError)"]
         assert failed == failures and entry["file_notes"] == []
         return
-    # The kinematic record of what cannot be read is no pass either: nothing shows that it was made from this result.
-    assert len(entry["kinematic_notes"]) == (defect != "row") == (("kinematic_status", 3, "missing") in failed)
+    # The kinematic record beside what cannot be read is no pass either: nothing shows that it was made from this result.
+    assert len(entry["kinematic_notes"]) == (defect in ("result of a certificate", "certificate"))
+    assert (KINEMATIC3 in failed) == (defect != "row")
     assert len(entry["file_notes"]) == 1 and entry["file_notes"][0].endswith(note), entry["file_notes"]
     assert next(e for e in entry["per_mesh"] if e["mesh"] == 3)["upper_jump"] is None
     row = next(r for r in summary["rows"] if (r["mesh"], r["formulation"]) == (3, lr.JUMP_ID))
@@ -738,6 +747,9 @@ def test_the_jump_upper_gets_its_kinematic_record_and_so_does_a_stored_result(tm
     ("inconclusive", "inconclusive, rho_feas 0.01"),
     ("another result", "not offered, its witness is not the result stored beside it"),
     ("another mesh", None),
+    ("no witness", "not offered, its witness is not the result stored beside it"),
+    ("nothing beside it", "loose.feasibility.json: not offered, neither a result nor a certificate is stored beside it"),
+    ("the witness of another mesh", "not offered, its witness is not the result stored beside it"),
 ])
 def test_a_missing_or_failed_kinematic_record_never_reads_as_a_pass(tmp_path, no_arrays, defect, note):
     directory = store(tmp_path, FIXED30)
@@ -751,9 +763,22 @@ def test_a_missing_or_failed_kinematic_record_never_reads_as_a_pass(tmp_path, no
         record["witness_result_sha256"] = "1" * 64
     elif defect == "another mesh":          # superseded by a contract amendment
         record["problem_sha256"] = "0" * 64
+    elif defect == "no witness":
+        record["witness_result_sha256"] = None
     path.write_text(json.dumps(record), encoding="utf-8")
     if defect in ("missing", "failed"):
         path.unlink()
+    elif defect == "nothing beside it":     # moved away from the result it was made from
+        path.rename(tmp_path / f"{UPPER3}.loose.feasibility.json")
+    elif defect == "the witness of another mesh":       # beside the result it names, of another problem than the record's
+        path.unlink()
+        other = directory / f"{FIXED30}.m2.q.{lr.JUMP_ID}.feasibility.json"
+        record["witness_result_sha256"] = json.loads(other.read_text(encoding="utf-8"))["witness_result_sha256"]
+        (tmp_path / "copy").mkdir()
+        for end in ("result", "certificate"):
+            source = other.with_name(other.name.replace("feasibility", end))
+            (tmp_path / "copy" / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        (tmp_path / "copy" / other.name).write_text(json.dumps(record), encoding="utf-8")
     if defect == "failed":
         row_path = tmp_path / f"{UPPER3}.clarabel-pardiso.row.json"
         row = json.loads(row_path.read_text(encoding="utf-8"))

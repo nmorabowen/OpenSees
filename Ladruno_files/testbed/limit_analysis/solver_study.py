@@ -1367,9 +1367,10 @@ def gate_records(data, rows, case):
 def kinematic_records(data, rows, case):
     """(the checker's ``*.feasibility.json`` records of one case under ``data``, one line per record that is no pass).
 
-    A record speaks for the result it was made from. One that names another result than the result or certificate stored
-    beside it was left by an earlier run, and is not offered; nor is one of a problem the contract no longer lists, one
-    that cannot be read, or one beside a result or certificate that cannot be read.
+    A record speaks for the result it was made from, so it is offered only when the result or certificate stored beside it
+    is that result, of the same problem. Another one beside it means that an earlier run left the record; nothing beside it,
+    or a file that cannot be read, means that nothing in the study shows what it was made from. A record of a problem that
+    the contract no longer lists counts for nothing and is not listed.
     """
     import test_limit_contract as contract
     current = contract.load_problem_hashes()[case].values()
@@ -1382,13 +1383,16 @@ def kinematic_records(data, rows, case):
             continue
         if record["problem_sha256"] not in current:
             continue
-        stem, witness = path.name[: -len(".feasibility.json")], record["witness_result_sha256"]
-        others = [path.with_name(stem + end) for end in (".result.json", ".certificate.json")]
+        others = [path.with_name(path.name[: -len(".feasibility.json")] + end) for end in (".result.json", ".certificate.json")]
         beside = [read_json(other)[0] for other in others if other.exists()]
+        if not beside:
+            notes.append(f"{name}: not offered, neither a result nor a certificate is stored beside it")
+            continue
         if None in beside:
             notes.append(f"{name}: not offered, the result or certificate beside it is unreadable")
             continue
-        if witness is not None and any(other["result_sha256"] != witness for other in beside):
+        made_from = (record["witness_result_sha256"], record["problem_sha256"])
+        if any((other["result_sha256"], other["problem_sha256"]) != made_from for other in beside):
             notes.append(f"{name}: not offered, its witness is not the result stored beside it")
             continue
         records.append(record)
