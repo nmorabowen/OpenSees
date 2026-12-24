@@ -297,6 +297,10 @@ LadrunoAEMInterface2D::buildInterfaceFromDomain(Domain* theDomain)
         iface_.springs[s].trial = pendingMatStates_[s];
       }
     }
+    if (mat_.principal && pendingSpringK_.size() == iface_.springs.size()) {
+      iface_.springK = pendingSpringK_;
+      iface_.springKTrial = pendingSpringK_;
+    }
     if (pendingRebarStates_.size() == iface_.rebars.size()) {
       for (size_t r = 0; r < iface_.rebars.size(); ++r) {
         iface_.rebars[r].state = pendingRebarStates_[r];
@@ -305,6 +309,7 @@ LadrunoAEMInterface2D::buildInterfaceFromDomain(Domain* theDomain)
     }
     hasPendingState_ = false;
     pendingMatStates_.clear();
+    pendingSpringK_.clear();
     pendingRebarStates_.clear();
   }
 
@@ -768,7 +773,9 @@ LadrunoAEMInterface2D::sendSelf(int commitTag, Channel& theChannel)
       payload(idx++) = st.tau_c;
       payload(idx++) = st.z;
       payload(idx++) = st.x;
-      payload(idx++) = st.k;
+      payload(idx++) = (mat_.principal && static_cast<size_t>(s) < iface_.springK.size())
+                           ? iface_.springK[static_cast<size_t>(s)]
+                           : 0.0;
     }
 
     for (int r = 0; r < nRebars; ++r) {
@@ -914,11 +921,13 @@ LadrunoAEMInterface2D::recvSelf(
   pendingSeparated_ = false;
   pendingSigma2_ = 0.0;
   pendingMatStates_.clear();
+  pendingSpringK_.clear();
   pendingRebarStates_.clear();
 
   if (hasState) {
     pendingSigma2_ = payload(idx++);
     pendingMatStates_.resize(static_cast<size_t>(nSprings_));
+    pendingSpringK_.assign(static_cast<size_t>(nSprings_), 0.0);
     for (int s = 0; s < nSprings_; ++s) {
       LadrunoAEMKernel2D::MatrixSpringState& st =
           pendingMatStates_[static_cast<size_t>(s)];
@@ -933,7 +942,7 @@ LadrunoAEMInterface2D::recvSelf(
       st.tau_c = payload(idx++);
       st.z = payload(idx++);
       st.x = payload(idx++);
-      st.k = payload(idx++);
+      pendingSpringK_[static_cast<size_t>(s)] = payload(idx++);
     }
 
     if (nRebars > 0) {

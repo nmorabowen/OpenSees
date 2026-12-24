@@ -183,6 +183,7 @@ class LadrunoAEMInterface2D : public Element
   bool pendingSeparated_;
   double pendingSigma2_;
   std::vector<LadrunoAEMKernel2D::MatrixSpringState> pendingMatStates_;
+  std::vector<double> pendingSpringK_;
   std::vector<LadrunoAEMKernel2D::RebarSpringState> pendingRebarStates_;
 
   // per-instance matrices & force vectors (6 DOF, no shared statics)
