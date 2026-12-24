@@ -82,16 +82,21 @@ Node blocks reach one node per iteration, so the iteration count grows with the 
 - **Refused, not ignored:** `-jvp fd` with it, a material without a tangent, `solver direct`, its options without it. Two-phase models are refused by the matrix-free mode itself.
 - **State.** `mpm reset` forgets the increments; a restart pack carries them (`tests/mpm_interface.md` §6.9). A failed or cut step leaves none.
 
-Measured on a 12-core desktop CPU, 12 threads, quasi-static, `-tol 1e-5`, GIMP, F-bar; total time of all steps, median of three runs (one for Mode A). The slope is a uniform `LadrunoJ2` slope loaded from 0 to a factor of 1.35; the settlement a square footing on Drucker-Prager soil.
+Measured on a 12-core desktop CPU, 12 threads, quasi-static, `-tol 1e-5`, GIMP, F-bar; total time of all steps, median of three runs (one for Mode A and `-coarseAfter 0`). The slope is a uniform `LadrunoJ2` slope loaded from 0 to a factor of 1.35; the settlement a square footing on Drucker-Prager soil. The shaken slope is dynamic (Newmark): a stronger slope loaded to 1.0 in four steps of 0.5 s, then a 2 Hz horizontal sine of 0.3 times the vertical acceleration.
 
 | Case (particles) | Node blocks | `twoLevel` | `twoLevel -coarseAfter 0` | Mode A |
 |---|---:|---:|---:|---:|
-| Slope (65,280) | 51.1 s | **16.8 s** (3.0×) | 12.7 s (4.0×) | 211 s |
-| Slope (130,560) | 118.9 s | **47.5 s** (2.5×) | 36.9 s (3.2×) | not reached |
-| Settlement (131,072) | 9.8 s | **9.7 s** | 17.3 s (0.6×) | 89.7 s |
+| Slope (65,280) | 52.4 s | **18.2 s** (2.9×) | 14.0 s (3.7×) | 211 s |
+| Slope (130,560) | 118.8 s | **47.3 s** (2.5×) | 36.8 s (3.2×) | not reached |
+| Settlement (131,072) | 9.8 s | **9.8 s** | 17.3 s (0.6×) | 89.7 s |
+| Shaken slope (65,280), load ramp | 76.4 s | **18.3 s** (4.2×) | 15.3 s (5.0×) | |
+| Same, 8 steps of 0.02 s | 11.6 s | **11.6 s** | 16.9 s (0.7×) | |
+| Same, 8 steps of 0.05 s | 49.2 s | **44.3 s** (1.1×) | 48.9 s (1.0×) | |
 
 - **Krylov iterations per Newton iteration** on the slope fall from 93–245 to 20–46 (3–13 with `-coarseAfter 0`), and do not grow from 65,000 to 131,000 particles. Newton counts differ by at most one a step.
-- **Where the time goes** (slope, `-coarseAfter 0`, 65,280 / 130,560 particles): forming the coarse matrix 2.2 / 4.7 s, factoring it 1.9 / 10.1 s, its solves 0.4 / 1.6 s, products 3.6 / 11.7 s, residuals 3.8 / 7.6 s. The factorization is the part that grows faster than the model.
+- **In dynamic steps** the coarse grid has less to do, because the mass already ties the long modes down: node blocks need 25 to 33 iterations at dt 0.02 and 59 to 88 at 0.05, the coarse grid 6 to 7 and 10 to 14, but each step then pays for the coarse matrices.
+- **On a sliding slope** Newton's path is sensitive to round-off, and single steps can take several times the usual with or without the option. Over 57 strengths of a 16,256-particle slope the last ramp steps add up to 242 s with it and 281 s without.
+- **Where the time goes** (slope, `-coarseAfter 0`, 65,280 / 130,560 particles): forming the coarse matrix 2.2 / 4.7 s, factoring it 1.9 / 10.1 s, its solves 0.4 / 1.6 s, products 3.6 / 11.7 s, residuals 3.8 / 7.6 s. The factorization is the part that grows faster than the model. These were taken with a cheaper damping estimate; today's takes ten products per Newton iterate, about 1 s more on the smaller slope.
 - **The settlement** never spends 80 iterations in one solve, so it never builds the coarse matrix. From the first iteration on, the coarse grid would cost it 1.8 times the time: its solves need about 30 iterations as they are.
 - **Mode A** here fails and cuts the last load step (#1444, fixed by #1454), and at 130,560 particles did not finish it within the time given. With #1454's tangent it takes 55.6 s and 160.8 s.
 - **Accuracy.** At a load factor of 1.35 the mean settlements with and without the coarse grid differ by 1.9e-5 at `-tol 1e-5`, by 1.2e-6 at 1e-6 and by 1.1e-7 at 1e-7. The run on node blocks is the one that moves: Mode A with #1454's tangent agrees with `twoLevel` to 1e-7 already at 1e-5.
