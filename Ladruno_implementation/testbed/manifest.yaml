@@ -2347,6 +2347,8 @@ features:
       - tests/test_ladruno_mpm_opening_gates.py        # WP-320: O1-O4, O6a/b, O7, O8, O11, O13, O14 (skip until the command exists; classic Tcl deck)
       - tests/test_ladruno_mpm_opening_stage_pencil.py # WP-320: O15 stage changes with an open particle, O16 the pencil after a closing step
       - tests/test_ladruno_mpm_opening_long.py         # WP-320: O4 footing, O5 V1, O6 (LADRUNO_MPM_GATES=1)
+      - tests/test_ladruno_mpm_admission.py            # WP-1435: every setting x the seven step drivers (A1, A2), grid-face loads (A4)
+      - tests/test_ladruno_mpm_arguments.py            # WP-1435: every argument is read or refused (A3; classic Tcl)
     tcl: WAIVED(classic-Tcl runs through OpenSees.exe inside the pytest files -- tests/ladruno_mpm_harness.py writes one deck per case, and test_ladruno_mpm_lifecycle.py carries the refusal / loadPattern-stage deck)
     zone_b: []
     core_files:

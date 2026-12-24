@@ -72,6 +72,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -437,6 +438,9 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     // Its start is the absent sentinel -1e300, so displacementFactor is ~1e300 and the box
     // prescribes nothing: addGridVel refuses it, and `mpm analyze` refuses a restored one.
     bool   startless() const;
+    // WP-1435 (R4): was it given `start`, `track`, `translate` or `profile`? It may act later.
+    bool   timed() const;
+    bool   boxChecked = false;   // stepAdmission looked at it in this epoch (not packed)
     double displacementFactor(double t) const;      // Phi(t) (profile) or max(t - start, 0)
     double stepFactor(double t, double h) const;    // (Phi(t+h) - Phi(t)) / h, or 1
     void   boxAt(double t, double lo_[3], double hi_[3]) const;
@@ -463,6 +467,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   std::vector<char>       matOwnedByEle;   // per particle: the element owns mats[p]
   std::unordered_map<long, int> liveTag;   // engine lattice index -> live grid node tag
   bool                    basesSet;
+  bool                    tagBaseUser = false;      // WP-1435: `mpm tagBase` given (basesSet is also automatic)
   int                     nodeBase, nextNodeTag, eleBase;
   std::vector<int>        hostSPTags;      // this step's grid-condition SPs, by tag (owned by the
                                            // pattern; `wipe` may delete them first, so never by pointer)
@@ -599,7 +604,29 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   void   retireNode(long ext);
   void   teardownModeA(void);
   void   updateCondForces(void);
-  int    admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &err);
+  // WP-1435 (LadrunoMPMAdmission.cpp): no setting is ignored in silence. One bit per step driver:
+  // explicit, explicit with contact rows, route S, assembled implicit / quasiStatic, matrix-free
+  // implicit / quasiStatic (the columns of the guide's "Settings by mode").
+  enum Driver : unsigned { DRV_F = 1u, DRV_FC = 2u, DRV_S = 4u, DRV_A = 8u, DRV_AQ = 16u,
+                           DRV_MF = 32u, DRV_MFQ = 64u };
+  unsigned driverNow(void) const;                  // the driver `mpm analyze` runs as the host stands
+  static std::string driverNames(unsigned mask);
+  // "" or the first setting drv refuses; `ignored` takes the controls it only warns about
+  std::string settingsAdmission(unsigned drv, std::vector<std::pair<std::string, std::string>> *ignored = 0);
+  static std::string boxText(const double *lo, const double *hi, int nd);   // "box (..) to (..)"
+  std::string emptyGridVel(const GridVel &g) const;   // R4: "" or why the box is void
+  int    stepAdmission(double t, double h, unsigned drv, std::string &err);   // R4, R7, R8, per step
+  double stepMassCutoff(unsigned drv) const;       // the node cutoff the driver's step uses
+  void   reportSeeding(int before, int shape, const double *geom, int ppc, int body) const;   // R6
+  void   warnSettings(unsigned drv);               // the controls drv ignores; R9, contact
+  void   warnOnce(const std::string &key, const std::string &text);
+  std::set<std::string> warnedOnce;                // the warnings given in this epoch
+ public:
+  std::string noSuchBody(int body) const;          // R5: "" or the message, the known bodies listed
+ private:
+  // Both mode-A drivers (WP-1435 R2): the analysis objects each one uses, then settingsAdmission,
+  // the soil stage, the two-phase values, the storage of the system and the FE seam.
+  int    admitAnalysis(unsigned drv, const LadrunoMPMAnalysisRefs &A, std::string &err);
   int    writeAfterStep(std::string &err);
   int    packState(Vector &v);
   int    unpackState(const Vector &v);

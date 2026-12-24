@@ -289,6 +289,39 @@ FAMILIES = {
                           "SEAMONESIDE": ["test_ladruno_mpm_seam.py"],
                           "SEAMRAWS": ["test_ladruno_mpm_seam.py"],
                           "SEAMBORNREF": ["test_ladruno_mpm_seam.py"],
+                          # WP-1435 (A6): ADMSKIP makes the settings admission shared by the
+                          # seven `mpm analyze` drivers answer "ok" (gate A1 red), ARGDROP the
+                          # leftover-argument check answer "none" (gate A3 red). Each is scored
+                          # on the file of its own gate: a test of the argument reader cannot see
+                          # ADMSKIP, so on one common file each new one lowered its score. Measured
+                          # 2026-12-23 with `run` / `score` (the mutant's folder on PYTHONPATH, no
+                          # --module-dir: #1300), sound build and mutants from 8bc349c49, baselines
+                          # 434/434 and 243/243. The floors sit a few tests under the scores (161
+                          # and 132 kills); never lower them.
+                          #   ADMSKIP 167/434 = 0.385: 87 of the 98 `refuses` cells of A1, 39 of
+                          #     the 48 `warns` cells, the 34 other A1 tests of a refusal or an
+                          #     ignored control, and R5's twoPhase at analyze (7/7). Other code
+                          #     refuses the 11 cells that survive: `solver direct` with options (7,
+                          #     the leftover check; no mutant kills these in its own file),
+                          #     condForce in mode F (3, at the command), stress in route S (its own
+                          #     rule). The 9 `warns` cells are not rows of the table: contact (2,
+                          #     its own warning, #1330) and gridvel:massless (7, stepAdmission).
+                          #     The rest survives by design: `honours` cells, default values, A2 (it
+                          #     reads files), A4 (stepAdmission), R4's accepted boxes, R5 at the
+                          #     command (noSuchBody), R6 (`mpm body`).
+                          #   ARGDROP 135/243 = 0.556: 126 of the 140 extra-token cases of A3, the
+                          #     joined form of `fix`, the 4 slips, the stray number after twoPhase
+                          #     (2), and the two sweeps of every form (a number, an empty text). The
+                          #     14 cases that survive are the 7 forms whose own count or keyword
+                          #     check refuses the token: particleVelocity, particleAcceleration,
+                          #     particleBodyForce (and -clear), particlePressure, gridvel affine,
+                          #     debug shape1d. The rest survives by design: what a text may be
+                          #     (readText, readAxis), values out of range, particleResponse.
+                          # The three classic-Tcl tests of the arguments file run the UNMUTATED
+                          # OpenSees.exe and survive; with none they are skipped, and ARGDROP is
+                          # 135/240 = 0.562.
+                          "ADMSKIP": ["test_ladruno_mpm_admission.py"],
+                          "ARGDROP": ["test_ladruno_mpm_arguments.py"],
                           # WP-320 (section 10): both sabotage DruckerPrager's opening law, only
                           # under `mpm opening closed`. GAPFORGET turns the gap into plastic strain
                           # at each commit (the defect of #1339), OPENDILATE lets the cone dilate
@@ -362,6 +395,33 @@ FAMILIES = {
                       "SEAMRAWS": ["test_ladruno_mpm_seam::test_n0_example_b_dropped_node",
                                    "test_ladruno_mpm_seam::test_n0_against_the_oracle[B_linear_dropped]",
                                    "_drop]", "_drop_kauto]"],      # of test_n0_oracle_cases
+                      # WP-1435: only patterns whose every test dies; a row with a `honours` cell,
+                      # or with a cell that other code refuses, is named by driver or not at all.
+                      "ADMSKIP": ["test_ladruno_mpm_admission::test_a1_matrix[UniformExcitation-",
+                                  "test_ladruno_mpm_admission::test_a1_matrix[MultipleSupport-",
+                                  "test_ladruno_mpm_admission::test_a1_matrix[gridvel:empty-",
+                                  "test_ladruno_mpm_admission::test_a1_matrix[solver:openmp-",
+                                  "test_ladruno_mpm_admission::test_a1_matrix[wall-mf",
+                                  "test_ladruno_mpm_admission::test_a1_matrix[damping-mf",
+                                  "test_ladruno_mpm_admission::test_a1_matrix[traction-contact-",
+                                  "test_ladruno_mpm_admission::test_a1_a_setting_given_between_steps_is_refused",
+                                  "test_ladruno_mpm_admission::test_a1_a_control_given_between_steps_warns_then",
+                                  "test_ladruno_mpm_admission::test_a1_every_ignored_control_is_named",
+                                  "test_ladruno_mpm_admission::test_a1_a_control_set_once_outlives_a_change_of_driver",
+                                  "test_ladruno_mpm_admission::test_a1_a_pressure_setting_with_no_two_phase_body",
+                                  "test_ladruno_mpm_admission::test_a1_a_dry_pfix_names_the_run_the_user_has",
+                                  "test_ladruno_mpm_admission::test_r5_two_phase_on_a_body_with_no_particle_"],
+                      "ARGDROP": ["test_ladruno_mpm_arguments::test_a3_fix_shows_the_joined_form",
+                                  "test_ladruno_mpm_arguments::test_a3_the_slips_of_the_review",
+                                  "test_ladruno_mpm_arguments::test_a3_an_extra_token_is_refused[fix-",
+                                  "test_ladruno_mpm_arguments::test_a3_an_extra_token_is_refused[gravity-",
+                                  "test_ladruno_mpm_arguments::test_a3_an_extra_token_is_refused[stress-",
+                                  "test_ladruno_mpm_arguments::test_a3_an_extra_token_is_refused[traction-",
+                                  "test_ladruno_mpm_arguments::test_a3_an_extra_token_is_refused[analyze-",
+                                  "test_ladruno_mpm_arguments::test_a3_an_extra_token_is_refused[twoPhase-",
+                                  "test_ladruno_mpm_arguments::test_a3_two_phase_names_a_stray_number",
+                                  "test_ladruno_mpm_arguments::test_a3_no_argument_is_read_as_the_bridges_placeholder",
+                                  "test_ladruno_mpm_arguments::test_a3_an_empty_text_is_refused_in_every_form"],
                       # WP-320
                       "GAPFORGET": ["test_ladruno_mpm_opening_gates::test_one_point_cases",
                                     "test_ladruno_mpm_opening_gates::test_o1_pressure_comes_back",
@@ -396,6 +456,7 @@ FAMILIES = {
                       "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
                       "SEAMNOG0": 0.19, "SEAMONESIDE": 0.50,    # WP-232n: measured, see paths_by_mode
                       "SEAMRAWS": 0.14, "SEAMBORNREF": 0.02,
+                      "ADMSKIP": 0.37, "ARGDROP": 0.54,        # WP-1435: measured, see paths_by_mode
                       "GAPFORGET": 0.44, "OPENDILATE": 0.12,    # WP-320: measured, see paths_by_mode
                       # WP-318: measured, see paths_by_mode
                       "MATGEO": 0.52, "MCUTGLOBAL": 0.22, "MATMID": 0.47, "MATFBAR": 0.22, "MCUTLOCAL": 0.10},

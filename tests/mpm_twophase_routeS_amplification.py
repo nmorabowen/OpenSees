@@ -8,23 +8,27 @@ route S itself. Its per-step growth over the late window is the spectral radius 
 (the dominant mode wins over the neutral ones), and D at the end is that mode: localisation by
 particle, energy split (kinetic / strain / fluid storage), grid p, and the plate (top-row v_y).
 
-argv: basis dt t_end [twin] [masscut]   twin: 1 = single phase (no twoPhase), masscut: mode-F u cutoff
+Usage: python tests/mpm_twophase_routeS_amplification.py <dist\\bin> <basis> <dt> <t_end> [twin] [masscut]
+twin: 1 = single phase (no twoPhase), masscut: mode-F u cutoff
 Writes amp_<tag>.json in the current directory. Diagnostic only (WP-232l T6 Mandel, ruling on 4b74bd335).
 """
 import json
 import math
 import os
 import sys
-B = r"C:\Users\nmb\Documents\Github\OpenSees\.claude\worktrees\compassionate-mccarthy-18cf89\dist\bin"
-os.add_dll_directory(B)
+from pathlib import Path
+
+B = sys.argv[1]
+if hasattr(os, "add_dll_directory"):
+    os.add_dll_directory(B)
 sys.path.insert(0, B)
-sys.path.insert(0, r"C:\Users\nmb\Documents\Github\OpenSees\.claude\worktrees\agent-adf46e5c8275479c0\tests")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import opensees as ops  # noqa: E402
 import ladruno_mpm_twophase_cases_harness as H  # noqa: E402
 
-basis, dt, tend = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
-twin = len(sys.argv) > 4 and sys.argv[4] == "1"
-mcut = float(sys.argv[5]) if len(sys.argv) > 5 else None
+basis, dt, tend = sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
+twin = len(sys.argv) > 5 and sys.argv[5] == "1"
+mcut = float(sys.argv[6]) if len(sys.argv) > 6 else None
 a, b, h, sig0 = 10.0, 4.0, 1.0, 10.0
 E, nu, rho, Kf, n = 1.0e4, 0.1, 2.0, 4444.0, 0.4
 M = E * (1 - nu) / ((1 + nu) * (1 - 2 * nu))
@@ -32,14 +36,18 @@ M = E * (1 - nu) / ((1 + nu) * (1 - 2 * nu))
 
 def deck():
     spec = dict(mat=(E, nu, rho), h=h, cells=(10, 4), basis=basis, box=((0.0, 0.0), (a, b)),
-                mode="explicit", fix=[("xmin", "x"), ("ymin", "y")], pfix=[("xmax", 0.0)],
+                mode="explicit", fix=[("xmin", "x"), ("ymin", "y")],
                 plate=("ymax", a * sig0), path=((0.0, 5.0, 1.0e6), (0.0, 1.0, 1.0)))
+    # The twin has no pore pressure: its pfix and pressureCutoff never acted, and since WP-1435
+    # the first is refused and the second warned about. They go with the fluid.
     if not twin:
         spec["fluid"] = (Kf, n, 1.0, 1.0e-4, "off")
+        spec["pfix"] = [("xmax", 0.0)]
     H.build(ops, spec)
     if mcut is not None:
         ops.mpm("massCutoff", mcut)
-        ops.mpm("pressureCutoff", max(mcut, 5e-2))
+        if not twin:
+            ops.mpm("pressureCutoff", max(mcut, 5e-2))
 
 
 nsteps = int(round(tend / dt))
@@ -109,5 +117,5 @@ out = {"build": ops.ladrunoBuild(), "basis": basis, "dt": dt, "t_end": tend, "tw
        "energy_split_end": rows[-1], "energy_history": [(r["t"], r["energy"]) for r in rows],
        "top_particles_by_dv": top, "plate_dvy_toprow_mean": plate_vy, "grid_dp_top": gdiff}
 print(json.dumps({k: out[k] for k in out if k != "energy_history"}, indent=1))
-tag = "%s_dt%s_%s%s" % (basis, sys.argv[2], "twin" if twin else "up", "_mc%s" % sys.argv[5] if mcut is not None else "")
+tag = "%s_dt%s_%s%s" % (basis, sys.argv[3], "twin" if twin else "up", "_mc%s" % sys.argv[6] if mcut is not None else "")
 json.dump(out, open(os.path.join(os.getcwd(), "amp_%s.json" % tag), "w"), indent=1)

@@ -46,7 +46,6 @@
 #include <ElementIter.h>
 #include <SP_Constraint.h>
 #include <SP_ConstraintIter.h>
-#include <LoadPatternIter.h>
 #include <NDMaterial.h>
 #include <Vector.h>
 #include <Matrix.h>
@@ -370,6 +369,7 @@ LadrunoMPMPattern::setTagBases(int nb, int eb, std::string &err)
   nodeBase = nextNodeTag = nb;
   eleBase = eb;
   basesSet = true;
+  tagBaseUser = true;                    // WP-1435: a setting; mode F and matrix-free do not read it
   return 0;
 }
 
@@ -460,6 +460,10 @@ LadrunoMPMPattern::addGridVel(const std::string &name, const double *lo, const d
           " moves by v x 1e300 and prescribes nothing (#1128)";
     return -1;
   }
+  if (LADRUNO_MUTATE_MPM != ladruno_mpm::MUT_A_SKIP) {
+    err = emptyGridVel(g);               // WP-1435 (R4)
+    if (!err.empty()) return -1;
+  }
   g.force.assign(nd, 0.0);
   gridVels.push_back(g);
   return 0;
@@ -517,32 +521,63 @@ LadrunoMPMPattern::addPointForce(int body, const double *lo, const double *hi, c
                                  std::string &err)
 {
   if (stepped) { err = "pforce is an initial condition: before the first step (`mpm reset` first)"; return -1; }
+  err = noSuchBody(body);                // WP-1435 (R5)
+  if (!err.empty()) return -1;
   const int nd = eng.ndm(), N = eng.P.size();
-  if ((int)pforce.size() != nd * N) pforce.resize(nd * N, 0.0);
-  int count = 0;
+  std::vector<int> held;
   for (int p = 0; p < N; p++) {
     if (eng.P.body[p] != body) continue;
     bool in = true;
     for (int d = 0; d < nd; d++) in = in && eng.P.x[nd * p + d] >= lo[d] && eng.P.x[nd * p + d] <= hi[d];
-    if (!in) continue;
-    for (int d = 0; d < nd; d++) pforce[nd * p + d] += f[d];
-    count++;
+    if (in) held.push_back(p);
   }
-  return count;
+  if (held.empty()) {                    // WP-1435 (R1): the box is read here, once, so nothing moves into it
+    err = "the " + boxText(lo, hi, nd) + " holds the centre of no particle of body " + std::to_string(body) +
+          ", so the force would load nothing";
+    return -1;
+  }
+  if ((int)pforce.size() != nd * N) pforce.resize(nd * N, 0.0);
+  for (int p : held)
+    for (int d = 0; d < nd; d++) pforce[nd * p + d] += f[d];
+  return (int)held.size();
 }
 
 // ---------------------------------------------------------------------------
 //  Admission (interface §4)
 // ---------------------------------------------------------------------------
+// WP-1435 (R2): both mode-A drivers come here. The matrix-free one had its own shorter list and
+// ignored what the list lacked. It integrates by itself, so it reads less of the user's analysis:
+// of the objects, only a Newmark's (gamma, beta).
 int
-LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &err)
+LadrunoMPMPattern::admitAnalysis(unsigned drv, const LadrunoMPMAnalysisRefs &A, std::string &err)
 {
-  Domain *dom = this->getDomain();
-  if (!A.bridged) {
+  const bool assembled = (drv & (DRV_A | DRV_AQ)) != 0u;
+  if (!assembled) {
+    // WP-232n (tests/mpm_seam_interface.md §4.2, wall 2): the matrix-free step moves no FE node. The
+    // check at the end of this function is narrower: the assembled step admits a free FE DOF.
+    std::string which;
+    if (this->domainHasFreeDOF(which)) {
+      err = "matrixFree implicit mode has no FE-MPM seam (free FE DOF: " + which +
+            "); use default direct mode A for coupled FE-MPM.";
+      return -1;
+    }
+    if (!seamRows.empty()) {
+      err = "matrixFree implicit mode has no FE-MPM seam (seam row '" + seamRows.front()->name +
+            "'); use default direct mode A for coupled FE-MPM.";
+      return -1;
+    }
+    TransientIntegrator *ti = (A.ta != 0 && A.ta->getIntegrator() != 0) ? A.ta->getIntegrator() : A.ti;
+    if (theMode == MODE_IMPLICIT && ti != 0 && ti->getClassTag() != INTEGRATOR_TAGS_Newmark) {
+      err = "transient integrator class tag " + std::to_string(ti->getClassTag()) +
+            " is not supported in matrix-free mode (only Newmark is; use the assembled mode A for HHT"
+            " / GeneralizedAlpha)";
+      return -1;
+    }
+  } else if (!A.bridged) {
     err = "this engine has no analysis bridge for mode A";
     return -1;
   }
-  if (theMode == MODE_IMPLICIT) {
+  if (assembled && theMode == MODE_IMPLICIT) {
     if (A.ta == 0) {
       err = "mode implicit needs a transient analysis: build `analysis Transient` (Newmark, HHT or"
             " GeneralizedAlpha) first";
@@ -571,7 +606,7 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
             " domainChanged() (ADR 232 §5.3, W1)";
       return -1;
     }
-  } else {
+  } else if (assembled) {
     if (A.sa == 0) {
       err = "mode quasiStatic needs a static analysis: build `analysis Static` with `integrator"
             " LoadControl` first";
@@ -614,7 +649,7 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
   for (const GridVel &g : gridVels)
     for (int d = 0; d < eng.ndm(); d++)
       if (!(g.freeMask & (1u << d)) && (g.v[d] != 0.0 || g.affine)) nonHomog = true;   // WP-232k: affine
-  if (nonHomog && A.handler != 0 && A.handler->getClassTag() == HANDLER_TAG_PlainHandler) {
+  if (assembled && nonHomog && A.handler != 0 && A.handler->getClassTag() == HANDLER_TAG_PlainHandler) {
     err = "a prescribed-velocity gridvel needs `constraints Transformation`, `Penalty` or `Lagrange`:"
           " the Plain handler assumes every constraint homogeneous (PlainHandler.cpp:92)";
     return -1;
@@ -625,26 +660,15 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
             " of an earlier support (ADR 232 §6 amendment 232f); use `mpm rayleigh <alphaM> <betaK>`";
       return -1;
     }
-  for (int f = 0; f < 6; f++)
-    if (eng.fc.wallMu[f] >= 0.0) {
-      err = "`mpm wall` is mode F only: implicit contact is decided with phase 8's seam (ADR 232 §9)";
-      return -1;
-    }
-  if (!eng.contact.empty()) {           // WP-232m (tests/mpm_contact_interface.md §2.3, C9')
-    err = "`mpm contact` is mode F only: implicit contact is decided with phase 8's seam (ADR 232 §9;"
-          " 232m K1)";
-    return -1;
-  }
-  if (eng.par.damping != 0.0) {
-    err = "`mpm damping local` is mode F only";
-    return -1;
-  }
   // WP-232n (tests/mpm_seam_interface.md §4.2): a tie row with a two-phase body, a non-default
-  // empty-node treatment, a plate or a traction
-  {
+  // empty-node treatment, a plate or a traction. Before the settings table, which refuses a two-phase
+  // body in mode quasiStatic with words of its own
+  if (assembled) {
     const std::string why = seamAdmission(A);
     if (!why.empty()) { err = why; return -1; }
   }
+  err = settingsAdmission(drv);          // WP-1435 (LadrunoMPMAdmission.cpp)
+  if (!err.empty()) return -1;
   // WP-232k (D10): no particle may take SANISAND's lazy flip without Elastic2Plastic
   {
     const std::string why = stageGuard();
@@ -673,7 +697,7 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
   // WP-318 (section 2.6): so is the exact tangent of the hypo kinematics, whatever the material
   const bool older = eng.par.antiLocking || !unsymSoil.empty() || twoPh || openDP;
   const bool exactHypo = tangentFull && eng.par.smallKin == 0;
-  if ((older || exactHypo) && A.soe != 0) {
+  if (assembled && (older || exactHypo) && A.soe != 0) {
     const int t = A.soe->getClassTag();
     // C3: every symmetric-storage SOE class (classTags.h), and the two whose symmetry is a
     // matType option (PARDISO -matType / -sym, MUMPS -matrixType 1|2), read by the bridges
@@ -705,14 +729,6 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
       return -1;
     }
   }
-  LoadPatternIter &pats = dom->getLoadPatterns();
-  LoadPattern *pat;
-  while ((pat = pats()) != 0)
-    if (pat->getClassTag() == PATTERN_TAG_UniformExcitation ||
-        pat->getClassTag() == PATTERN_TAG_MultiSupportPattern) {
-      err = "ground-motion patterns are refused in mode A in phase 1";
-      return -1;
-    }
   // WP-232n (§4.2, N-K5): free FE DOFs are admitted in mode A, checked per step (N-K4, §4.3),
   // on the single-phase step path. The general path (a two-phase body, a plate, a traction)
   // has no seam and keeps the phase-1 refusal.
@@ -903,6 +919,13 @@ LadrunoMPMPattern::GridVel::startless() const
   const int axis = (track >= 0) ? track : translate;
   if (axis < 0 || axis > 2 || profiled || affine || start > -1e299) return false;
   return !(freeMask & (1u << axis)) && v[axis] != 0.0;
+}
+
+// WP-1435 (R4)
+bool
+LadrunoMPMPattern::GridVel::timed() const
+{
+  return start > -1e299 || track >= 0 || translate >= 0 || profiled;
 }
 
 // WP-306 (#1128): only a restored record can hold a startless gridvel (addGridVel refuses one),
@@ -1607,7 +1630,8 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
            << N << " particles; refused\n";
     return -1;
   }
-  if (admitAnalysis(A, err) < 0) {
+  const unsigned drv = driverNow();
+  if (admitAnalysis(drv, A, err) < 0) {
     opserr << "ERROR mpm analyze -- " << err.c_str() << "\n";
     return -1;
   }
@@ -1623,6 +1647,7 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
            << " values for " << N << " particles (ndm per particle): set it again\n";
     return -1;
   }
+  warnSettings(drv);                                   // WP-1435: every refusal above has passed
   if ((int)pforce.size() != nd * N) pforce.resize(nd * N, 0.0);
   LadrunoMPMPoint::diagnose = !failDumpPath.empty();   // WP-249 (#1106 item 2): this host's switch
   if (!stepped) {
@@ -1680,7 +1705,8 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
     for (;;) {
       attempt++;
       armedWindow = true;
-      const int prc = prepareStep(h, err);
+      // WP-1435 (R4, R7, R8): stepAdmission changes nothing; prepareStep may (-2)
+      const int prc = (stepAdmission(dom->getCurrentTime(), h, drv, err) < 0) ? -1 : prepareStep(h, err);
       if (prc < 0) {
         if (prc == -1 && seamRefusedFlag) nSeamRefusals++;   // WP-232n (§4.3, §6.1 idx 5)
         if (prc == -2) {

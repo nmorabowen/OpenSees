@@ -37,24 +37,125 @@ Python is the same with `ops.mpm('grid', 1, '-origin', 0.0, 0.0, ...)`.
 | `mpm body <id> box <lo..> <hi..> -ppc <n> -mat <tag> -rho <ρ>` | lattice seeding (interface §5): `n` particles per cell per axis at `x0 + (a+½)h/n`, `V0 = (h/n)^ndm`, `lp = h/(2n)`; also `disc cx cy R` (2D) and `ball cx cy cz R` (3D). Ids run 0, 1, 2, … in seeding order. Returns the count |
 | `mpm shift <body> <dx..>` | translate a seeded body, before the first step |
 | `mpm particle <id> <body> <mat> <ρ> <V0> -x .. -lp .. [-v ..] [-s ..]` | one explicit particle (`-s`: initial stress, Voigt, tensor shear) |
-| `mpm velocity <body> uniform <v..>` / `sine <comp> <axis> <v0> <β> <x_ref>` | initial velocity of a body |
+| `mpm velocity <body> uniform <v..>` / `sine <comp> <axis> <v0> <β> <x_ref>` | initial velocity of a body; `<comp>` and `<axis>` are each one letter, `x`, `y` or `z` |
 | `mpm stress <body> uniform <s..>` / `geostatic <y_top> <ρ> <g> <K0>` | initial stress of a body (2D geostatic: σyy = −ρg(y_top − y), σxx = K0 σyy) |
-| `mpm fix <face> <comps>` | zero the listed grid-velocity components on a face (`xmin … zmax`; `comps` ⊂ `xyz`). A roller is the face's normal component |
+| `mpm fix <face> <comps>` | zero the listed grid-velocity components on a face (`xmin … zmax`; `comps` ⊂ `xyz`, one string: `xy`, not `x y`). A roller is the face's normal component |
 | `mpm wall <face> <μ>` | stationary rigid wall with Coulomb friction μ (no penetration, friction once per step) |
 | `mpm gravity <g..>` | body force per unit mass, signed |
 | `mpm timeSeries <tsTag>` | the factor applied to gravity (default 1) |
 | `mpm damping local <α>` | local non-viscous (FLAC) damping, α ∈ [0, 1) — for quasi-static runs |
 | `mpm flip <α_F>` | FLIP fraction: 1 pure FLIP (default), 0 pure PIC |
-| `mpm massCutoff <c_m>` / `mpm safety <s>` | node active iff `m_i > c_m · max m_p` (default 1e-10); Δt refused iff `Δt > s · Δt_c` (default 0.5) |
+| `mpm massCutoff <c_m>` / `mpm safety <s>` | node active iff `m_i > c_m · max m_p` (default 1e-10); Δt refused iff `Δt > s · Δt_c` (default 0.5). On `gimp`, `bspline2` and `bspline3` the default is less than half the largest stable step. On `linear` the margin is smaller: the largest stable step is 1.08 × the default with equal particles, and 0.71 × the default in the worst arrangement found with particle volumes of 9 to 1, so there the default is unstable. Use `s` ≤ 0.3 on `linear` with unequal particles |
 | `mpm criticalTimeStep` | `Δt_c = h / max_p (c_p + |v_p|)`, `c_p = sqrt(M_p/ρ_p)` from the material's INITIAL (elastic) tangent (interface A6): a softened current tangent would overestimate it |
 | `mpm analyze <n> <Δt>` | n explicit steps; recorders run at each `Domain::commit`, then flush |
 | `mpm reset` | particles and materials back to the state before the first ACCEPTED step; counts an epoch (`mpm info epoch`); clears an abort |
 | `mpm particles -file <path>` | load a Contract-1 particle set (232a), all or nothing; the path is opened as given (apeGmsh's emitters anchor it to the deck's folder) |
-| `mpm units <L> <F> <T> [-system <id>]` | the units the `.ladruno` group carries when no particle set declared them (default `unspecified`, which `mpm output` warns about once per stage, WP-309); e.g. `mpm units m kN s -system kN_m_s` |
-| `mpm output <path> [-every N \| -dt Δt] [-fields F..] [-compress k] [-flush s]` / `mpm output -close` | the `.ladruno` particle group (Contract 2); fields `POSITION` (always) `VELOCITY STRESS STRAIN VOLUME GIMP_HALF_LENGTH DEFORMATION_GRADIENT`, default `POSITION VELOCITY STRESS VOLUME`; no `STATE_*` token is admitted in v1. WP-309: every output also writes the stage's global series in `RESULTS/ON_DOMAIN` (`kineticEnergy`, `momentum`, `maxSpeed`; `gridvelForce` in mode A; the contact tallies in mode F), `FORMAT_MINOR_VERSION` 5 (232a §2.5a) |
+| `mpm units <L> <F> <T> [-system <id>]` | the units the `.ladruno` group carries when no particle set declared them (default `unspecified`, which `mpm output` warns about once per stage, WP-309); e.g. `mpm units m kN s -system kN_m_s`. Give it before the first step: an output stage that is already open keeps the units it was written with, and the command warns |
+| `mpm output <path> [-every N \| -dt Δt] [-fields F..] [-compress k] [-flush s]` / `mpm output -close` | the `.ladruno` particle group (Contract 2); every step unless `-every` or `-dt` says otherwise (one of them: both together are refused); fields `POSITION` (always) `VELOCITY STRESS STRAIN VOLUME GIMP_HALF_LENGTH DEFORMATION_GRADIENT`, default `POSITION VELOCITY STRESS VOLUME`; no `STATE_*` token is admitted in v1. WP-309: every output also writes the stage's global series in `RESULTS/ON_DOMAIN` (`kineticEnergy`, `momentum`, `maxSpeed`; `gridvelForce` in mode A; the contact tallies in mode F), `FORMAT_MINOR_VERSION` 5 (232a §2.5a) |
 | `mpm info numParticles\|epoch\|time\|summary` | `summary` = [mass, momentum.., max \|v\|, kinetic energy] |
 | `mpm particleData <field>` | flat list in storage order: `id body mat m V0 V x v lp F R sig sigHat epsHat sig0` |
 | `mpm debug shape <x..> -lp <lp..>` / `shape1d <h> <lp> <r>` / `activeNodes` | unit-level hooks (interface Q4) |
+
+## Settings by mode (WP-1435)
+
+**Every argument is read or refused.** A sub-command refuses an argument it did not use, and says
+what it read: `mpm fix ymin x y` is refused with the form that fixes both, `mpm fix ymin xy`. A
+refused command changes nothing.
+
+A file name (`particles -file`, `output`, the `debug` hooks that write a file) and a unit (`units`)
+must be a text: a number there is refused, in Tcl as in Python. Only a whole number counts, so
+`7a.ladruno` is a file name; for a file named `7`, give `./7`. The name of a `gridvel` or of a
+`traction` is a label, and may be a number. In Python, a path object needs `str(path)`.
+
+An empty text is refused everywhere, and the message names the slot. It is usually a variable that was
+never set: `mpm fix ymin ""` used to fix nothing and answer success. To leave an option out, leave out
+its keyword too (`units m kN s`, not `units m kN s -system ""`). A word is read whole: an axis is
+exactly `x`, `y` or `z`.
+
+**No setting is ignored in silence.** A step runs in one of seven drivers. `mpm mode` picks
+explicit, implicit or quasiStatic; `-matrixFree` picks the matrix-free solver. In explicit mode a
+`contact` row picks the multi-field step, and a two-phase body, a plate, `pfix` or a traction picks
+route S. `mpm analyze` checks every setting against the driver before anything moves. For one that the
+driver does not honour, it does one of two things, and both messages name the drivers that do:
+
+- **refuses**, when ignoring it would change the problem you asked for: loads, motions, boundary
+  conditions, damping in a dynamic run, initial state;
+- **warns** once per epoch and goes on, when it is a numerical control that only other drivers read.
+  The problem solved is the same without it, so a deck can set its controls once and then change stage
+  or driver: `rayleigh`, `flip` or `safety` may stand while a quasi-static stage runs.
+
+A value equal to the default is not a setting.
+
+| Setting | explicit | explicit with contact | route S | implicit | quasiStatic | matrix-free implicit | matrix-free quasiStatic |
+|---|---|---|---|---|---|---|---|
+| `grid`, `body`, `particle`, `shift` | honours | honours | honours | honours | honours | honours | honours |
+| `gravity`, `timeSeries`, `particleBodyForce` | honours | honours | honours | honours | honours | honours | honours |
+| `stage`, `kinematics`, `massCutoff` | honours | honours | honours | honours | honours | honours | honours |
+| `stress` ⁴ | honours | honours | refuses | honours | honours | honours | honours |
+| `fix` | honours | honours | honours | honours | honours | honours | honours |
+| `gridvel` ¹ | honours | honours | honours | honours | honours | honours | honours |
+| `gridvel`, no grid node in the box ⁵ | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
+| `gridvel`, no mass on its nodes | warns | warns | warns | warns | warns | warns | warns |
+| `condForce` | refuses | refuses | refuses | honours | honours | honours | honours |
+| `velocity`, `particleVelocity`, `particle -v` | honours | honours | honours | honours | refuses | honours | refuses |
+| `particleAcceleration` | refuses | refuses | refuses | honours | refuses | honours | refuses |
+| `flip` ≠ 1 | honours | honours | honours | honours | warns | honours | warns |
+| `safety` ≠ 0.5 | honours | honours | honours | warns | warns | warns | warns |
+| `damping local` | honours | honours | honours | refuses | refuses | refuses | refuses |
+| `rayleigh` alphaM ⁶ | refuses | refuses | refuses | honours | warns | honours | warns |
+| `rayleigh` betaK ⁶ | refuses | refuses | refuses | honours | warns | refuses | warns |
+| `wall` | honours | honours | refuses | refuses | refuses | refuses | refuses |
+| `contact` ² | warns | warns | refuses | refuses | refuses | refuses | refuses |
+| `antiLocking fbar` | honours | honours | refuses | honours ³ | honours ³ | honours | honours |
+| `pforce` | refuses | refuses | refuses | honours | honours | honours | honours |
+| `emptyNodes` ≠ renormalize, `cut` ≠ 2 4 | warns | warns | warns | honours | honours | honours | honours |
+| `tagBase` | warns | warns | warns | honours | honours | warns | warns |
+| `solver matrixFree` | warns | warns | warns | → matrix-free | → matrix-free | honours | honours |
+| `solver matrixFree -newmark` ≠ 0.5 0.25 | warns | warns | warns | → matrix-free | warns ⁷ | honours | warns |
+| `solver matrixFree -openmp 1` ⁸ | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
+| `solver direct` with any option ⁸ | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
+| `traction` ¹, `plate` ¹ | → route S | refuses | honours | honours | honours | refuses | refuses |
+| `twoPhase` | → route S | refuses | honours | honours | refuses | refuses | refuses |
+| `pfix` ¹, `porePressure`, `particlePressure`, `pressureBlend` ≠ 1, `pressureCutoff` ≠ 0.05, on a two-phase body | → route S | refuses | honours | honours | refuses | refuses | refuses |
+| `pfix`, `porePressure`, `particlePressure` with no two-phase body | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
+| `pressureBlend` ≠ 1, `pressureCutoff` ≠ 0.05 with no two-phase body | warns | warns | warns | warns | warns | warns | warns |
+| `pattern UniformExcitation`, `MultipleSupport` | refuses | refuses | refuses | refuses | refuses | refuses | refuses |
+
+¹ These also depend on where the material is: next list.
+² Honoured, with a warning once per epoch: see "Multi-body contact in mode F".
+³ On single-phase bodies with no plate.
+⁴ On single-phase bodies: a two-phase particle takes no initial stress, in route S or implicit.
+⁵ With `start`, `track`, `translate` or `profile` the box is accepted, and warned about once.
+⁶ Damping changes a dynamic run, so a dynamic driver that lacks it refuses. A static step has no rates
+for it to act on.
+⁷ The command itself makes the run matrix-free quasiStatic, where it warns.
+⁸ Refused at the command, in every mode: no driver reads `-openmp` (threads come from `ladrunoThreads`),
+and the options belong to `solver matrixFree`.
+
+**Checks on where the material is.** They warn once per epoch, except where the list says refused:
+
+- `mpm gridvel`: the command refuses a box that holds no grid node, unless it has `start`, `track`,
+  `translate` or `profile`. At the first step a box is present, it warns when it holds no node, or
+  none that carries mass.
+- `mpm traction`, `mpm plate`: the load acts on the nodes of the **grid's face**. End the grid at the
+  loaded surface, and give a traction box the extent of the material. The coordinates of the box
+  along the face's normal are not used.
+  - A warning says which part of a traction box has no particle in the cells next to the face. The
+    nodes at the edge of the material take part of that load, so an overhang of the box overloads
+    the edge.
+  - A warning says how far the material surface is from the face, once it is more than 0.25 h. The
+    surface moves away as the soil settles, and the stress in the top row is then wrong (#1110).
+  - The step is **refused** when less than 99 % of the load reaches nodes that carry mass. A smaller
+    loss only warns. A box that overhangs the material by 2 h on one side loses 1.5 h of its load, so
+    it is refused unless it is about 150 h long.
+- `mpm pfix`: the pressure is held on the grid's face. It warns when the surface of the two-phase body
+  is more than 0.25 h away.
+- `mpm velocity`, `stress`, `shift`, `pforce` and `porePressure` refuse a body with no particle, and
+  `pforce` a box that holds none of the body's particles. `mpm twoPhase` may come before `mpm body`,
+  so `mpm analyze` checks it.
+- `mpm body` warns when the shape is clipped at the grid's edge, with the seeded and the requested area
+  (2D) or volume (3D). It also warns when new particles lie closer than half a lattice step to older
+  ones: the mass there is counted twice.
 
 ## One step
 
@@ -90,8 +191,9 @@ alike; a face with no condition just has free ghost nodes. Node ids count the gh
 DruckerPrager it is refused: an additive offset would bypass the yield check, and v1 has no
 yield-consistent seeding (interface Q2, 232c's design).
 
-**Stages.** `updateMaterialStage` walks Domain elements only and never reaches particles
-(ADR W12). Use the host as the parameter target — the spelling is `loadPattern` in both engines:
+**Stages.** `updateMaterialStage` walks Domain elements only, so it reaches the particles only in the
+assembled mode A, where they are elements (ADR W12). `mpm stage` works in every mode ("Soil particles"
+below). The host is also a parameter target — the spelling is `loadPattern` in both engines:
 
 ```tcl
 parameter 1 loadPattern 1 materialState
@@ -136,10 +238,11 @@ would tie that node, free of force, wherever it was left.
 ## Output
 
 Stock recorders cannot see particles. `mpm output` writes a `.ladruno` file of its own (232a
-Contract 2): `FORMAT_VERSION` 1, `FORMAT_MINOR_VERSION` 2 (only a file that carries particles is
-2; `recorder ladruno`'s FE-only files stay at 1). Each stage is particle-only — the recorder's empty
-stage (`EMPTY_PARTITION = 1`, empty nodes, elements and result groups) plus `MODEL/PARTICLES` and
-`RESULTS/ON_PARTICLES` — with `KIND = "transient"` and `MODE = "explicit"`.
+Contract 2): `FORMAT_VERSION` 1, `FORMAT_MINOR_VERSION` 5 (only a file that carries particles is
+5; `recorder ladruno` numbers its own files). Each stage is particle-only — the recorder's empty
+stage (`EMPTY_PARTITION = 1`, no nodes, no elements) plus `MODEL/PARTICLES`, `RESULTS/ON_PARTICLES`
+and the global series in `RESULTS/ON_DOMAIN` — with `KIND = "transient"` and `MODE = "explicit"` in
+mode F.
 
 - The file is created when the first stage opens: `mpm output` followed by `-close` with no step
   leaves no file.
@@ -261,12 +364,32 @@ acceleration take FLIP increments (`mpm flip`, default 1); quasi-static leaves v
 - **Tags.** Grid nodes and particle elements take tags above every tag in use at the first
   mode-A step (`mpm tagBase <node> <ele>` to choose). Create your FE components first.
 
+**The matrix-free solver (WP-298).** `mpm mode implicit -matrixFree` or `mpm mode quasiStatic
+-matrixFree` solves the same step by Newton–Krylov (GMRES) on the grid momentum. It makes no Domain
+nodes or elements and needs no analysis objects. If you build a `Transient` analysis, it must use
+Newmark: its γ and β are adopted. The same function admits both mode-A solvers. This one is
+single-phase: no two-phase body, plate or traction. `mpm solver direct` goes back to the assembled one.
+
+| Option of `mpm solver matrixFree` | Default | Meaning |
+|---|---|---|
+| `-tol <t>` | 1e-9 | relative residual of Newton |
+| `-maxIter <n>` | 25 | Newton iterations |
+| `-krylov <m>`, `-restarts <r>` | 40, 4 | GMRES subspace and restarts |
+| `-newmark <γ> <β>` | your Newmark's, else 0.5 0.25 | implicit only |
+| `-jvp tangent\|fd` | `tangent` | the material tangent, or finite differences |
+| `-precond block\|diag` | `block` | nodal block or scalar Jacobi |
+
+Its threads come from `ladrunoThreads`, as in mode F; `-openmp 1` never had an effect and is refused.
+`mpm info matrixFree` answers 1 when it is set; mode explicit does not read it, and warns.
+
 | Command | What it does |
 |---|---|
-| `mpm mode explicit\|implicit\|quasiStatic` | the engine mode |
+| `mpm mode explicit\|implicit\|quasiStatic [-matrixFree]` | the engine mode |
+| `mpm solver direct` / `mpm solver matrixFree [options]` | the mode-A solver: above |
+| `mpm particleAcceleration <ndm·N values>` | the initial acceleration of every particle, before the first step (Newmark's start; mode implicit only) |
 | `mpm gridvel <name> box <lo..> <hi..> v <value\|free ..> [start <t0>] [track x\|y\|z]` | prescribed grid velocity on every grid node in the closed box: Δu = v·dt per step; absent before `start`; `track` moves the box's lower bound with v. A moving `track` (or `translate`) component, neither `free` nor 0, needs `start <t0>` or `profile <t0> <Tr> <t1>` (an explicit start is finite, > −1e299): without them the box would move by v × 1e300, so `mpm gridvel` refuses it (WP-306, #1128), and `mpm analyze` refuses one restored from an older pack. For a rigid footing pushed into soil, start the lower bound half a cell below the footing base (`lo = −h/2`): a bound at the base loses the soil before each node row joins (WP-244, #1112). A non-zero value needs `constraints Transformation`, `Penalty` or `Lagrange` (Plain assumes homogeneous: refused) |
-| `mpm condForce <name>` | the grid internal force Σ V σ·∇S over the gridvel's nodes at the last accepted step (resisting-force sign) — e.g. a footing load |
-| `mpm pforce <body> box <lo..> <hi..> <f..>` | a constant force per particle (initial centre in the box), scaled by the time series |
+| `mpm condForce <name>` | the grid internal force Σ V σ·∇S over the gridvel's nodes at the last accepted step (resisting-force sign). Mode A only. It is **not** the full reaction: the weight and the inertia of the material those nodes carry are missing. With gravity it is off by about ρgh/2 per unit width: a held floor under a column of weight 20000 reads 18750 at h = 1/4 and 19375 at h = 1/8, and a footing pressed into heavy soil reads high by the same amount |
+| `mpm pforce <body> box <lo..> <hi..> <f..>` | a constant force per particle (centre in the box when the command is given), scaled by the time series; returns the number of particles loaded, and refuses a box that holds none |
 | `mpm rayleigh <alphaM> <betaK>` | Rayleigh damping on the particle elements (applied at once to live ones; `0 0` clears it) |
 | `mpm tangent full\|reduced` | the particle matrix under the hypo kinematics (default `full`), above; `mpm info tangent` → 1 / 0 |
 | `mpm emptyNodes`, `mpm cut`, `mpm tagBase` | above |
@@ -274,16 +397,17 @@ acceleration take FLIP increments (`mpm flip`, default 1); quasi-static leaves v
 | `mpm info dtHistory\|gridNodeTags` | lists |
 | `mpm debug failAttempt <k> [<m>] [afterTrial]` / `mpm debug reseed default\|always\|skip` / `mpm debug tangentCheck <scale> <eps>` | test hooks: fail the first m attempts of step k (`afterTrial`: after the material update, so the retry starts from a reverted trial state); the element tangent K against central differences K_FD, as [largest, mean ‖K − K_FD‖ / max(‖K‖, ‖K_FD‖), index of the largest, its ‖K‖, count, elements entering an opening or open (WP-320: left out of the first four), the largest ‖K_FD‖ / ‖K_e‖ over those, the smallest ‖K‖ / ‖K_e‖ over the others]; K is the one of the current `mpm tangent`, and a two-phase particle is checked on its displacement block (WP-318); recreate every node each step, or skip `domainChange()` on a step with no support change (wrong on purpose: W1) |
 
-**Refused in mode A (loudly):** a symmetric-storage system under `mpm tangent full` with the hypo
+**Refused in mode A (loudly).** Both solvers refuse every setting that the table "Settings by mode"
+marks `refuses`. The matrix-free solver also refuses any transient integrator but Newmark, and a free FE
+DOF. The assembled one refuses: a symmetric-storage system under `mpm tangent full` with the hypo
 kinematics (above); any transient integrator but Newmark, HHT, GeneralizedAlpha
 (`LadrunoHHT`, `LadrunoGeneralizedAlpha` included, until a test admits them);
 `VariableTransient`; any static integrator but `LoadControl` and, on an FE node,
 `DisplacementControl` (WP-232n: never on a grid node, never with a moving gridvel) — every
 arc-length; a prescribed velocity under the Plain handler; `betaK0` / `betaKc` Rayleigh on particles
-(they name the stiffness of an earlier support); ground-motion patterns; `mpm wall` and `mpm damping
-local` (mode F only); free FE DOFs with a two-phase body, a plate or a traction; element loads on
-particles. Free FE DOFs on the single-phase path are admitted since WP-232n and checked at each
-step (the FE–MPM seam section below).
+(they name the stiffness of an earlier support); free FE DOFs with a two-phase body, a plate or a
+traction; element loads on particles. Free FE DOFs on the single-phase path are admitted since WP-232n
+and checked at each step (the FE–MPM seam section below).
 
 **Recorders.** No stock recorder and no `recorder ladruno` may watch grid nodes or particle
 elements: their tags start above yours and churn every step (ADR W4, amendment 232f), and
@@ -375,9 +499,9 @@ material velocity at that node.
 | `mpm debug shape <x..> [-lp ..] -folded` | per own node: id, then per component `S′`, `∇S′` (the images' fold) |
 | `mpm debug shape1d <h> <lp> <r> -basis bspline2\|bspline3` | the 1D factor (default `gimp`) |
 
-**Restart format.** Since WP-232i the mode-A host's restart pack is version 2 (it carries the
-particle body force). A database saved by an earlier build (version 1) is refused loudly at
-`restore`; re-run the model from its deck instead.
+**Restart format.** The host's restart pack is version 7. Versions 1 to 6 still restore in mode A: a
+pack holds what its build knew, so version 1 comes back with no particle body force. Mode F needs
+version 6 or later (WP-301).
 
 **Tcl.** Both list commands read through the shared argument cursor, so classic Tcl accepts them
 (`mpm particleBodyForce {*}$b`), but computing a body force per particle per step is a Python idiom;
@@ -450,7 +574,7 @@ restores the default, with no message.
 | `mpm particleData antiLocking` | per particle, the last accepted step's path: 0, 1 averaged, 2 fallback |
 | `mpm debug affineCheck <A: ndm²> <b: ndm>` | L1 hook: the affine field A x + b on every support node; returns [max rel change, max \|Δε̂\|, averaged, fallback, refused] |
 | `mpm debug tangentCheck <scale> <eps> -antiLocking off` | the 232f tangent check with the F-bar suppressed on the same elements (L2) |
-| `mpm debug packVersion 1\|2\|3\|4\|5\|6\|7\|8\|9\|10` | the restart layout of the next database save only (test hook). A host that needs more than was asked writes the current layout with a WARNING: mode F or a contact row needs 6 (WP-301), the matrix-free solver 7 (WP-303), `mpm opening closed` 9 (WP-320); with a seam row a version below 8 is refused (WP-232n) |
+| `mpm debug packVersion 1\|2\|3\|4\|5\|6\|7\|8\|9\|10` | the restart layout of the next database save only (test hook). 10 is the current one. A host that needs more than was asked writes the current layout with a WARNING: mode F or a contact row needs 6 (WP-301), the matrix-free solver 7 (WP-303), `mpm opening closed` 9 (WP-320); with a seam row a version below 8 is refused (WP-232n) |
 | `mpm debug failDump <path> [<k>] \| off` | on every mode-A attempt that fails before commit, append the k particles with the largest residual at their support nodes: time, attempt, id, x, residual, trial stress, tangent norm / initial, apex flag (< 1e-2), path, det ΔF_c / det ΔF |
 
 **When to use it.** Plasticity with isochoric or nearly isochoric flow (J2, Tresca, Drucker–Prager
@@ -550,8 +674,10 @@ Interface `tests/mpm_soil_interface.md` (D1–D23); results [[232k_mpm_soil_mode
 | `LadrunoSANISAND` | 3D and PlaneStrain. Mode A on every basis (quasi-static runs only measured); **mode F on `bspline2` / `bspline3` only** (K0, below) | IntScheme 1, 2, 129 (others refused); `-implex`; floors `-Pmin`, `-Presidual`, `-pRe` at their defaults unless you choose (ADR-93: the owner's) |
 | `LadrunoHS` / `LadrunoHSSmall` | 3D and PlaneStrain, both modes, every basis | `-smallStrain`, `-sigmat`, `-implex`; **`-sig0` / `-sig03` refused** |
 
-- **Serial.** Neither model is on the thread allowlist; with `ladrunoThreads N` mode A prints the
-  usual "not on the thread-safe allowlist … SERIAL" warning and the answer is unchanged.
+- **Threads.** Both models are on the thread allowlist since WP-258 (SANISAND with IntScheme 1, 2 and
+  129), so mode F and the matrix-free solver thread their material calls. The assembled mode A runs
+  its particle elements serially, with the usual "not on the thread-safe allowlist … SERIAL"
+  warning.
 - **No initial stress.** Soil particles take no `mpm stress` offset (interface Q2). The geostatic
   state comes from staging: stage 0 (elastic) under the gravity ramp, then the flip.
 - **The stage switch is `mpm stage <matTag> <s>`**, both modes. It walks every particle material
@@ -561,8 +687,9 @@ Interface `tests/mpm_soil_interface.md` (D1–D23); results [[232k_mpm_soil_mode
   no stage is refused, and so is stage 0 or 1 for a DruckerPrager tag with an open particle under
   `mpm opening closed` (above). `parameter <p> loadPattern <mpm> materialState|updateMaterialStage <tag>` +
   `updateParameter <p> <s>` and, in mode A, `updateMaterialStage -material <tag> -stage <s>` route
-  into the same walk for SANISAND and HS. DruckerPrager particles answer only `mpm stage` and the
-  parameter name `materialState`; the name and the command `updateMaterialStage` do not reach them.
+  into the same walk for SANISAND and HS (the last one in the assembled mode A only: the matrix-free
+  solver has no particle elements). DruckerPrager particles answer only `mpm stage` and the parameter
+  name `materialState`; the name and the command `updateMaterialStage` do not reach them.
 - **SANISAND's stage is class-wide** (one static for every SANISAND tag in the process, FE and MPM).
   If it moves by a route that missed the particles (an FE element answering `updateMaterialStage`
   first, another tag's flip), `mpm analyze` is refused until `mpm stage` walks them. HS keeps its
@@ -585,14 +712,17 @@ Interface `tests/mpm_soil_interface.md` (D1–D23); results [[232k_mpm_soil_mode
   material and tag. A commit refusal (SANISAND `-implex` companion at its `-maxSubsteps` cap)
   aborts the run with the particles unmoved (W17) until `mpm reset`. HS has no commit refusal at
   particles.
-- **Queries:** `mpm particleData sigZZ`, `mpm particleResponse [-size] <args>` (e.g. `state`:
-  SANISAND alpha at 6–11, e at 24), `mpm info materials`.
+- **Queries:** `mpm particleData sigZZ`, `mpm particleResponse [-size] <response>` (e.g. `state`:
+  SANISAND alpha at 6–11, e at 24), `mpm info materials`. A particle whose material does not know the
+  response adds nothing to the list. When no particle answers, the list is empty and a warning names
+  the request; `-size` gives −1 for each such particle and does not warn.
 - **Particle stress under `-implex` is the trial stress.** `particleData sig` / `sigHat` keep the
   extrapolated stress the step was equilibrated with, not the material's committed (corrected)
   stress. In the S1 one-point legs the gap is 0.035–0.233 relative from the first plastic step.
   Read the committed stress with `mpm particleResponse stress` (quirk
   `WP-232k-implex-particle-stress-is-trial`).
-- **Restart** (mode A): the restored host re-asserts SANISAND's stage flag (pack v4).
+- **Restart** (mode A, and mode F since WP-301): the restored host re-asserts SANISAND's stage flag
+  (pack v4).
 - **Cost** (M0b upper bounds): a SANISAND plastic call 0.6–1.2 ms; serial.
 - **Grid motion for drivers:** `mpm gridvel <name> box <lo> <hi> affine <L> [ref <x>]`, changed
   per step with `mpm gridvel <name> setAffine <L>`; `mpm gridvel … profile <t0> <Tr> <t1>
@@ -656,8 +786,8 @@ mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> -perm <k1> <k2> [<k3>] \
   - `mpm info gridPressure` returns [id, p, p̂] for route S's last step.
   - `mpm kinematics small | hypo` (default `hypo`; the particles move under both, see "Tangent" under
     mode A); `mpm pressureBlend <α_p>` (default 1).
-  - Output: the `PORE_PRESSURE` particle field (additive). Restart: mode A pack 5. Mode F keeps
-    refusing a database save with particles.
+  - Output: the `PORE_PRESSURE` particle field (additive; ask for it with `-fields`, it is not a
+    default field). Restart: mode A since pack 5, mode F since pack 6 (WP-301).
 - **Serial.** No new threaded code. Mode A prints the existing serial warning, and the route-S
   pressure assembly and PCG are serial.
 - **Refused.**
@@ -689,10 +819,11 @@ thread the step runs the serial code unchanged.
   the second projection and the particle kinematics (dF, the polar kernel, the stress push), plus the
   admissibility check. The material calls (`setTrialStrain`, `commitState`) and the critical-Δt
   scan (`getInitialTangent`) thread only when every particle material is on the allowlist for
-  both `ladrunoThreadSafeUpdate()` and `ladrunoThreadSafeForm()`. Today, among the materials MPM
-  admits, that is the 3D `ElasticIsotropic` alone. The 2D plane-strain elastic material is not
-  Form-safe (class-wide `sigma` / `D` statics), and DruckerPrager, LadrunoJ2, SANISAND and HS are not
-  on the list. For those, the material calls run serially in particle order (the exact serial
+  both `ladrunoThreadSafeUpdate()` and `ladrunoThreadSafeForm()`. Among the materials MPM admits,
+  those are the 3D `ElasticIsotropic`, DruckerPrager, HS and SANISAND (IntScheme 1, 2 and 129), in 3D
+  and plane strain (the last three since WP-258). The 2D plane-strain
+  elastic material is not Form-safe (class-wide `sigma` / `D` statics), and LadrunoJ2 is not on the
+  list. With one particle of those two, the material calls run serially in particle order (the exact serial
   call sequence) between a parallel kinematics pass and a parallel stress push. On that path the
   OpenMP workers sleep through the serial material and commit loops (Intel / LLVM libiomp:
   `kmp_set_blocktime` 0 for that span, restored after; nothing changes with other runtimes).
@@ -707,10 +838,11 @@ thread the step runs the serial code unchanged.
 - **Failures.** They are the serial ones: the lowest failing particle is named with the serial
   message (A7, kinematic or material refusal), the materials touched are reverted, and a commit
   refusal still aborts the run (W17).
-- **Not threaded.** Route S (two-phase `advanceUP`) and mode A are unchanged by WP-253; mode A's
-  own threading is the solver's and WP-192's. The nodal reactions of the mode-A particle elements are
-  summed on one thread at every thread count (WP-318), so a reaction recorder on a large mode-A model
-  does not use the threaded loop. A threaded request that runs serial (route S, or an MPI
+- **Not threaded.** Route S (two-phase `advanceUP`) and the assembled mode A are unchanged by WP-253;
+  the assembled mode A's own threading is the solver's and WP-192's. The matrix-free solver uses the
+  same knob as mode F. The nodal reactions of the assembled mode A's particle
+  elements are summed on one thread at every thread count (WP-318), so a reaction recorder on a large
+  model does not use the threaded loop. A threaded request that runs serial (route S, or an MPI
   binary without `-hybrid`) is announced once.
 - **Test hooks.** `mpm debug failTrial <id ..> | off` and `mpm debug failCommit <id ..> | off`
   fail those particles' material trial, or make their commit declare a refusal, at every step on
@@ -749,6 +881,12 @@ mpm contact 1 2 -mu 0.3
   gives the same bits, and grid conditions (fix, wall, gridvel) still win at that node. Local
   damping acts on each field's net force after contact. A no-penetration pass also runs in the
   second projection.
+- **It gives wrong slides in ordinary cases (#1330).** At a body's own leading corner the normal turns
+  against the motion, and the body can stop there. Only one configuration has been verified against a
+  closed form: a contact surface parallel to the grid and exactly on a grid line, the `gimp` basis,
+  and a slider no denser than what it slides on (slide / closed form 1.001). Raised by h/2, with a
+  block twice as dense, on `bspline2`, or on an oblique surface it fails. `mpm analyze` says so once
+  per epoch.
 - **Off is today's code.** With no row the step is the existing serial or threaded step, bit for
   bit. With rows, `ladrunoThreads` gives the same bits at every thread count, as WP-253 does.
 - **Refused at a step** (the step changes nothing; the line names the node and the step index):
@@ -766,7 +904,11 @@ mpm contact 1 2 -mu 0.3
   pair nodes, approaching, sticking, zero-normal and refused nodes, then the normal and tangential
   impulse and the energy removed), and the epoch's accepted steps and cumulative impulses and
   energy, then the second-projection corrections and the nodes the gap test held open (approaching,
-  gap > 0). `rows` lists [A B μ]. `record on` keeps the last attempt's per-node dumps for
+  gap > 0). Two of these are easy to misread. The impulses are sums of the nodal magnitudes over
+  every pair, not resultants. The energy removed is taken from the trial velocities, after the
+  internal forces acted, so it is **not** the energy lost to friction: two bodies at rest, pressed
+  together, add about dt² f² / (2 m_r) per node and step. That part falls with dt. In one arrested
+  block it read 774.6 J where gravity had done at most 19.0 J of work. `rows` lists [A B μ]. `record on` keeps the last attempt's per-node dumps for
   `nodes` (the pair nodes) and `grid` (every active field node). Classic Tcl returns them at full
   precision.
 - **Mutation gate (C10).** Family MPM has three contact mutants: NOAPPROACH (no approach test),
@@ -851,7 +993,8 @@ mpm seam pile -remove
   `tests/mpm_contact_cases.txt` against `tests/mpm_contact_reference.py` (232m-V).
 - The ADR W17 paths (a kernel refusal fails the step; a commit refusal aborts with particles unmoved;
   a stale refusal count does not abort) are tested on the core with a mock material
-  (`mpm_engine_check.cpp`): no admitted v1 material declares a refusal.
+  (`mpm_engine_check.cpp`). Of the admitted materials only SANISAND with `-implex` declares a commit
+  refusal ("Soil particles").
 - **Mutation gate (ADR-87 D2), family `MPM`:** `ZERO` drops the P2G internal force, `SCALE`
   multiplies the G2P position increment by 1.5. The suite is `tests/test_ladruno_mpm_engine.py`.
   Run conditions: the mutant `opensees.pyd` on `PYTHONPATH`, the default tests directory (not
@@ -863,3 +1006,6 @@ mpm seam pile -remove
   and the cases that never test a position increment under SCALE.
 - Known: the 20%-compression self-weight column misses its frozen 0.03 (0.072, as in the oracle;
   uGIMP cell crossing) — a strict xfail per interface A4.
+- Known, open: contact slides (#1330, above); a DruckerPrager column collapse gains volume, because
+  plastic volume made in tension is never recovered (#1339); a B-spline body at rest on a `fix` face
+  keeps a residual kinetic energy that `gimp` and `linear` do not show (#1340).
