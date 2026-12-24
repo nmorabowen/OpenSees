@@ -1,7 +1,7 @@
 ---
 title: "WP-319 — MPM contact: the separating-direction normal"
 program: "#1075 (MPM); fixes #1330, informs #1224"
-status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule; Amendment 2 the same day: the engine's numbers; Amendment 3 the same day: Amendment 4 of the interface and gate N17, before any code"
+status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule; Amendment 2 the same day: the engine's numbers; Amendment 3 the same day: Amendment 4 of the interface and gate N17, before any code; Amendment 4 the same day: the engine's numbers for N17"
 ---
 
 # WP-319 — the contact normal
@@ -18,7 +18,8 @@ whose particles follow the surface.
 
 **What to read.** The normative text is **Amendments 3 and 4 of `tests/mpm_contact_interface.md`** (A3.1 to A3.11, A4.1 to
 A4.7). This brief holds the reasons, the measurements, the gates and the list of files. Where the two differ, the
-interface wins. Section 10 is the newest part: a held component that is the contact normal, and gate N17.
+interface wins. Sections 10 and 11 are the newest part: a held component that is the contact normal, gate N17, and what the
+engine gives for it.
 
 ## 1. The rule in short (rewritten by Amendment 1)
 
@@ -525,4 +526,102 @@ hair and touches the node's support. Two quantities that the step already has wo
   where it is 1.03 (bspline3, 1.5 cells).
 
 Neither asks for the load, so a sheet that touches its neighbour without any force would still be reported. The numbers
-are the author's model's. Until it is ruled on, A4.5 holds as written: every flag-5 node of a row with μ > 0 counts.
+are the author's model's; section 11 has the engine's, and there the second quantity is enough. Until it is ruled on, A4.5
+holds as written: every flag-5 node of a row with μ > 0 counts.
+
+## 11. Amendment 4 of this brief (2026-12-23): N17 on the engine, and the gates run again
+
+Engine commit `0b5479e84` (Amendment 4 of the interface), Windows, MSVC; the tests of `77aa3cc3b`. "The engine before" is
+`28606e7d3`, the one of section 5. No band changed. What was not run is at the end.
+
+**The misses.** No row of N17 misses its band. The misses of section 5 are all still there, with the same numbers:
+
+| Row | Band | Engine | In the tests |
+|---|---|---|---|
+| C5, P at a/16 | 2 % | **0.964** at the first settled block end, 0.87 s; 0.993 at C5b's, 1.87 s | strict xfail |
+| C5, convergence clause | both errors smaller at a/16 than at a/8 | **not met**: a 0.018, p0 0.009 at a/16; 0.0045 and 0.0050 at a/8 | strict xfail |
+| N4, rolling disc, R/h 4 and 8 | 5 %, gated at R/h = 16 only | 0.594 and 0.521 (R/h 4), 0.879 and 0.924 (R/h 8), gimp and bspline2 | 4 strict xfails |
+| N9, slide of 0.5 s at dt/2 | 3 %, gated at 1 s only | 0.964 | strict xfail |
+| N8, V5 staircase | reported | not run again | not a test |
+
+Two results of N17 are far from the truth and break no band, because they have none:
+
+- **c′, friction that the support takes (#1475).** The block slides too far: on 0.5 cell 1.665 (gimp), 1.674 (linear), 1.587
+  (bspline2) and 1.626 (bspline3) times the closed form; on 1 cell 1.146 (bspline2) and 1.181 (bspline3).
+- **b, the pressed sheet** falls at 0.902 (gimp, 0.5 cell) and 0.955 (bspline2, 1 cell) of the free fall. The nodes of the plane
+  are not corrected in any step, as asked; the rest is lost at the free nodes beside them (A4.6).
+
+**The friction warning also comes where no friction is lost:** on gimp's slab of 1 cell, which is the thickness the warning itself
+advises. The slide there is that of linear on 1 cell, which has no flag-5 node at all. Eleven slabs with μ 0.3 over a roller base:
+
+| Slab, μ 0.3 | Slide | Steps with a flag-5 node | Largest smaller mass there |
+|---|---|---|---|
+| 0.5 cell, four bases | 1.587 to 1.674 | all 2500 | 0.50 to 0.78 of a particle's mass |
+| 1 cell: bspline3, bspline2 | 1.181, 1.146 | all 2500 | 0.15, 0.063 |
+| 1.5 cells: bspline3 | 1.028 | all 2500 | 0.0053 |
+| **1 cell: gimp** | **1.011** | 2033, from step 31 on | 6e-6 |
+| 1 cell linear, 1.5 bspline2, 2 bspline3 | 1.011, 1.010, 1.009 | none | – |
+
+So the second clause of section 10's proposal is enough by itself: a node counts only if both fields have more than
+`1e-3·m_ref`. It silences the gimp slab and keeps the warning on the seven slabs where friction is missing. It is still a
+proposal and not in force.
+
+**N17, row by row.** 131 of 131 tests of the file pass, both tiers.
+
+| Row | Band | Engine |
+|---|---|---|
+| a, 16 cases | 1 ± 0.03; no corrected node on x = 0; a flag-5 node at 0.5 cell | 0.9986 to 1.0009; none in any step; 4065 to 7062 node-steps with flag 5 at 0.5 cell |
+| b, 2 cases | no corrected node on x = 0 | none in any step |
+| c, μ 0, 12 cases | 1 ± 0.03; normals within 10°, turn 5° or less | 1.0009 to 1.0010; 2.5°; 0.45° |
+| c, μ 0.3, 4 cases | the same | 1.0114 (gimp, 1 cell), 1.0108 (linear, 1), 1.0098 (bspline2, 1.5), 1.0087 (bspline3, 2); 1.8°; 0.20° |
+| d, 21 cases | first corrected step 100 ± 2, held nodes alone too; their normals (±1, 0) exactly | 101 in all, both ways; exact |
+| d′, 4 cases | first corrected step 100 ± 2 | 101 in all. The faces end 0.000 to 0.024 of a spacing inside each other |
+| e, 8 cases | first correction on x = 0 at step 500 ± 2; no approach at 0.2 s | 500 (gimp, linear), 501 and 502 (bspline3), 502 (bspline2); they part at 0.46 to 0.67 m/s |
+| f, 8 sheets and 4 piles | 1 ± 0.03; no corrected node on the plane or the axis | sheets 1.0017 to 1.0020, piles 1.0019 to 1.0030; none in any step |
+| g, 3 cases | exchanged bodies and 2, 4 threads: bit for bit | bit for bit |
+| h | bit for bit; the node of A4.7 | passes; so do the 11 oracle decks, and the 5 oracle mutants fail theirs |
+
+The decks that nobody had run with the rule are among them: d at 15° and 30° in linear, bspline2 and bspline3, d at −20° in
+bspline2, all of g, and the turn of the normal in c.
+
+**The other gates.**
+
+| Gate | Result | Against the engine before |
+|---|---|---|
+| N1 to N16, both tiers | 122 passed, 2 skipped (h/2 is registered for gimp only), 5 xfailed (the rows above) | all 117 printed result lines are the same text |
+| C0 | 99 of 99, to 1e-12 | the new case c0_heldflat_2d_gimp is in |
+| C2, C3, C4, C6 to C9 | 18 of 18: momentum 1.7e-15 (C2) and 2.8e-15 (C6); restitution 0.800, 0.891, 0.901; slide 0.9783 m over 0.9768, stick 0.00036 m | the printed lines are the same but for the 22nd value |
+| C5 at a/8 (reported) | 1.0141, 1.0045, 0.9950 at 0.99 s; C5b 1.0102, 1.0055, 0.9948 at 1.23 s | the same digits |
+| C5 at a/16 | **0.9641**, 0.9822, 1.0090 at 0.87 s; C5b 0.9932, 1.0073, 0.9985 at 1.87 s | every printed digit is the same, both readings |
+| C1, the other MPM test files in the default tier | 47 files, 1198 tests: 1119 passed, 62 skipped, 17 expected failures of other WPs | 45 of these files were run then too: the same counts |
+
+**C5 has no held-flat node.** At a/8 value 21 was read after every one of the 15 375 steps and is 0 in all of them. The deck does
+have pair nodes on its symmetry plane, two per step, and each of them has a normal: both bodies have a column of particles a
+quarter of a cell from the plane, so their extents along x overlap and A4.2 does not hold. a/16 has the same two columns, but it is
+another deck, so it was run too, with value 21 read after every step: 0 in all 46 750. The rule does not act on C5. Both runs used
+the test file's own runner from a script, one step per `mpm analyze`, not pytest.
+
+**N10, the mutants**, built from `805fb9ea9` (HELDNOISE) and `77aa3cc3b` (the others), which have the engine sources of
+`0b5479e84`; default tier, baselines of 34, 99 and 32 passing tests.
+
+| Mutant | Killed | Before | Floor | Who survives |
+|---|---|---|---|---|
+| HELDNOISE (new) | 16 of 34 (0.471) | – | 0.47 | 8 oracle tests, the 6 of the restart warning, d at 15°, the ledge, the thick slab, and A7's refused step: none depends on the rule |
+| NORMALFLIP | 52 of 99 (0.525) | 48 of 92 | 0.52 | the 47 tests of C0 that run without the engine |
+| NOFRICTION | 48 of 99 (0.485) | 44 of 92 | 0.48, was 0.47 | the same 47, and the 4 of the μ 0 deck |
+| NOAPPROACH | 36 of 99 (0.364) | 32 of 92 | 0.36, was 0.34 | the same 47, and 16 of the decks without a separating node |
+| OLDNORMAL | 19 of 32 (0.594) | the same 19 | 0.59 | as in section 5 |
+| NOFALLBACK | 5 of 32 (0.156) | the same 5 | 0.15 | as in section 5 |
+
+- `must_kill` for HELDNOISE names N17 a (both default cases), b, c on 0.5 cell and the quarter pile. In the long tier the mutant turns
+  30 of the 88 decks of rows a to g red: a 8 of 16, b 2 of 2, c 9 of 16, f 11 of 12, and none of d, d′, e and g. These are the
+  same cases as in section 10's table for the engine before. The floor holds for the default tier only: over both tiers the file
+  scores 41 of 131 (0.313), because most of the long decks have no node that the rule touches.
+- Eleven of its 16 kills in the default tier come from the count of the flag-5 nodes and from the friction warning. The physics is
+  in the other five, and those are the ones that `must_kill` names.
+
+**One test corrected.** N17's friction-warning test wanted the time `dt` in the message of the first step after `mpm reset`. The
+reset leaves the Domain clock alone, as the guide says, so that step ends at `42·dt`. The engine was right.
+
+**Not run in this step:** N8, the six extra rolling cases at R/h = 16 of section 5, C11 and N11 (the cost; the machine was
+busy), the bonded control of C5, the RST mutants, and the name of code 28 in Tcl, since a mutant build has no `OpenSees.exe`.
