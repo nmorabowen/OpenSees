@@ -472,7 +472,8 @@ def test_mode_a_2d_explicit_vs_mode_f_cracking_rebar_parity(tmp_path):
             0.0, yf, w, yf, t, n_sp,
             "-E", E, "-G", G,
             "-concrete", ft, fc, eps_c0, eps_cu, tau0, mu, res_shear, eps_sep, min_stiff,
-            "-gf", gf,
+            # P4a: h=0.5 m requires GfII > 144.2 J/m^2 under longest(); keep exact 4-block geometry
+            "-gf", gf, "-gfII", 160.0,
         ]
         for rx in rebar_xs:
             args.extend([
@@ -544,7 +545,8 @@ def test_mode_a_2d_explicit_vs_mode_f_cracking_rebar_parity(tmp_path):
             "interface", i, i + 1, 0.0, yf, w, yf, n_sp,
             "-E", E, "-G", G,
             "-concrete", ft, fc, eps_c0, eps_cu, tau0, mu, res_shear, eps_sep, min_stiff,
-            "-gf", gf,
+            # P4a: h=0.5 m requires GfII > 144.2 J/m^2 under longest(); keep exact 4-block geometry
+            "-gf", gf, "-gfII", 160.0,
         ]
         for rx in rebar_xs:
             args.extend([
@@ -645,7 +647,8 @@ def test_hybrid_fe_rbe2_mode_a_explicit_mixed_minor4(tmp_path):
                 0.0, yf, w, yf, t, 8,
                 "-E", E, "-G", G,
                 "-concrete", 2.0e6, 30.0e6, 0.002, 0.006, 3.0e6, 0.7, 0.25, 0.10, 0.002,
-                "-gf", 150.0,
+                # P4a: h_blk=1.0 m matches 1x1 m FE pedestal; GfII=300 > 288.5 J/m^2 satisfies longest()
+                "-gf", 150.0, "-gfII", 300.0,
                 "-rebar", 0.10, yf, A_bar, 0.0, 1.0,
                 200.0e9, 77.0e9, 420.0e6, 550.0e6, 0.01, 0.12, 0.2, 0.1,
                 "-rebar", 0.90, yf, A_bar, 0.0, 1.0,
