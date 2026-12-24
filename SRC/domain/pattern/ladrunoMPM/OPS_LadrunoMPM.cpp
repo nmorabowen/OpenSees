@@ -833,16 +833,8 @@ int cmdGridVel(LadrunoMPMPattern *h)
 // WP-232n (tests/mpm_seam_interface.md §1): `mpm seam <name> -nodes <tag..> [-dofs <d..>]
 // [-k auto [-alpha <a>] | -k <K>] [-enforce penalty|al]`, `... -nodes <tag..> -free`,
 // `mpm seam <name> -remove`. Returns the row's node count (0 for -remove); nothing is stored on
-// a refusal. Tokens are read with OPS_GetStringFromAll (a Python number is not a string), and a
-// number is re-read with OPS_GetDoubleInput for full precision.
-std::string seamToken()
-{
-  if (OPS_GetNumRemainingInputArgs() < 1) return std::string();
-  char buf[128];
-  const char *s = OPS_GetStringFromAll(buf, (int)sizeof(buf));
-  return s != 0 ? std::string(s) : std::string();
-}
-
+// a refusal. A number is read as the text the user typed (readText), then again with
+// OPS_GetDoubleInput for full precision.
 bool seamNumeric(const std::string &t)
 {
   if (t.empty()) return false;
@@ -868,8 +860,9 @@ int cmdSeam(LadrunoMPMPattern *h)
                       " [-enforce penalty|al] | seam <name> -nodes <tag..> -free | seam <name> -remove";
   const int nd = h->engine().ndm();
   if (OPS_GetNumRemainingInputArgs() < 2) return fail(usage);
-  const std::string name = seamToken();
-  if (name.empty() || (name[0] == '-' && !seamNumeric(name))) return fail(usage);
+  std::string name;                                        // a label: a number is a name too
+  if (!readText("seam <name>", name)) return -1;
+  if (name[0] == '-' && !seamNumeric(name)) return fail(usage);
   const std::string pre = "seam " + name + " -- ";
   std::vector<int> nodes;
   std::vector<std::string> dofTok;
@@ -878,16 +871,26 @@ int cmdSeam(LadrunoMPMPattern *h)
   double kUser = 0.0, alpha = 1.0e3;
   int enforce = 0;
   while (OPS_GetNumRemainingInputArgs() > 0) {
-    const std::string opt = seamToken();
+    std::string opt;
+    if (!readText("seam <option>", opt)) return -1;
+    if (opt[0] != '-' || seamNumeric(opt)) {               // a value that belongs to no option (WP-1435)
+      OPS_ResetCurrentInputArg(-1);
+      break;
+    }
     if (opt == "-nodes" || opt == "-dofs") {
       const bool isNodes = opt == "-nodes";
       if (!isNodes) dofsGiven = true;
       while (OPS_GetNumRemainingInputArgs() > 0) {
-        const std::string v = seamToken();
-        if (!v.empty() && v[0] == '-' && !seamNumeric(v)) { OPS_ResetCurrentInputArg(-1); break; }
+        std::string v;
+        if (!readText(isNodes ? "seam -nodes <tag>" : "seam -dofs <d>", v)) return -1;
+        if (v[0] == '-' && !seamNumeric(v)) { OPS_ResetCurrentInputArg(-1); break; }
         if (isNodes) {
           long tag;
-          if (!seamInteger(v, tag)) return fail(usage);
+          if (!seamInteger(v, tag)) {
+            if (nodes.empty()) return fail(usage);
+            OPS_ResetCurrentInputArg(-1);                  // no tag, no option: left over
+            break;
+          }
           nodes.push_back((int)tag);
         } else {
           dofTok.push_back(v);
@@ -897,7 +900,8 @@ int cmdSeam(LadrunoMPMPattern *h)
       kGiven = true;
       if (OPS_GetNumRemainingInputArgs() < 1)
         return fail(pre + "-k needs `auto` or a positive finite stiffness");
-      const std::string v = seamToken();
+      std::string v;
+      if (!readText("seam -k <auto | K>", v)) return -1;
       if (v == "auto") {
         kAuto = true;
       } else {
@@ -912,14 +916,16 @@ int cmdSeam(LadrunoMPMPattern *h)
       alphaGiven = true;
       double a = 0.0;
       if (OPS_GetNumRemainingInputArgs() < 1) return fail(pre + "-alpha needs -k auto and a positive finite value");
-      const std::string v = seamToken();
+      std::string v;
+      if (!readText("seam -alpha <a>", v)) return -1;
       OPS_ResetCurrentInputArg(-1);
       if (!seamNumeric(v) || !readDoubles(1, &a) || !(a > 0.0) || !std::isfinite(a))
         return fail(pre + "-alpha needs -k auto and a positive finite value");
       alpha = a;
     } else if (opt == "-enforce") {
       enforceGiven = true;
-      const std::string v = seamToken();
+      std::string v;
+      if (!readText("seam -enforce <penalty | al>", v)) return -1;
       if (v == "penalty") enforce = 0;
       else if (v == "al") enforce = 1;
       else return fail(pre + "-enforce penalty|al");
@@ -934,6 +940,7 @@ int cmdSeam(LadrunoMPMPattern *h)
       return fail(pre + "unknown option '" + opt + "'");
     }
   }
+  if (leftover(usage) < 0) return -1;
   if (remove) {
     if (!nodes.empty() || free || kGiven || alphaGiven || dofsGiven || enforceGiven) return fail(usage);
     std::string err;
@@ -1219,16 +1226,19 @@ int cmdDebug(LadrunoMPMPattern *h)
     return outDoubles(out);
   }
   if (what == "seam") {                                                // WP-232n (§6.1, §6.2)
-    const std::string which = nextText();
+    std::string which;
+    if (!readText("debug seam <ties>", which)) return -1;
+    if (!which.empty() && which != "ties") return fail("debug seam [ties]");
+    if (leftover("debug seam [ties]") < 0) return -1;
     std::vector<double> out;
     if (which.empty()) h->seamTally(out);
-    else if (which == "ties") h->seamTies(out);
-    else return fail("debug seam [ties]");
+    else h->seamTies(out);
     return outDoubles(out);
   }
   if (what == "seamCheck") {                                           // WP-232n (§6.3, N0)
     double scale = 0.0;
     if (!readDoubles(1, &scale)) return fail("debug seamCheck <scale>");
+    if (leftover("debug seamCheck <scale>") < 0) return -1;
     std::vector<double> out;
     std::string err;
     if (h->debugSeamCheck(scale, out, err) < 0) return fail("debug seamCheck -- " + err);
@@ -1289,6 +1299,7 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
   if (sub == "debug" && a[1] == "seamCheck") {     // WP-232n: `mpm debug seamCheck <scale>`
     char *end = 0;
     const double scale = std::strtod(a[2].c_str(), &end);
+    if (refuseText("debug seamCheck <scale>", a[2]) < 0) return -1;     // strtod reads "" as 0
     if (end == 0 || *end != '\0') return fail("debug seamCheck <scale>");
     std::string err;
     if (h->debugSeamCheck(scale, out, err) < 0) return fail("debug seamCheck -- " + err);
@@ -1727,8 +1738,10 @@ int OPS_LadrunoMPM(void)
     return 0;
   }
   if (sub == "opening") {                                              // WP-320
-    const std::string m = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
+    std::string m;
+    if (!readText("opening <switch>", m)) return -1;
     if (m != "off" && m != "closed") return fail("opening off | closed");
+    if (leftover("opening off | closed") < 0) return -1;
     std::string err;
     if (h->setOpening(m == "closed" ? 1 : 0, err) < 0) return fail("opening -- " + err);
     return 0;
@@ -1823,8 +1836,10 @@ int OPS_LadrunoMPM(void)
     return 0;
   }
   if (sub == "tangent") {                                              // WP-318
-    const std::string m = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
+    std::string m;
+    if (!readText("tangent <matrix>", m)) return -1;
     if (m != "full" && m != "reduced") return fail("tangent full|reduced");
+    if (leftover("tangent full|reduced") < 0) return -1;
     h->setTangentFull(m == "full");
     return 0;
   }
