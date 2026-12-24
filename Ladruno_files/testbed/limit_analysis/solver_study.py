@@ -939,35 +939,40 @@ def default_wall_limit(time_limit):
 def run_guarded(command, wall_limit, mem_gb):
     """Run one child process under the wall-clock limit and the resident-memory guard.
 
-    Returns (outcome, wall, peak, returncode, tail). The child is left only once it has ended or has been killed, so
-    ``completed`` always comes with its exit code. A failed psutil sample (a process of the tree that ended between two
-    calls) loses that sample only; the wall limit holds without samples.
+    Returns (outcome, wall, peak, returncode, tail). The child is left only once it has ended, also when an exception
+    or Ctrl-C ends the watch, so ``completed`` always comes with its exit code. A failed sample (psutil raises plain
+    ``OSError`` as well as its own errors) loses that sample only; the wall limit holds without samples.
     """
     import psutil
     env = dict(os.environ, LADRUNO_OPENSEES_QUIET="1", APEGMSH_QUIET="1", PYTHONUNBUFFERED="1")
     start = time.perf_counter()
     process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     peak, outcome = 0.0, "completed"
-    while process.poll() is None:
-        try:
-            handle = psutil.Process(process.pid)
-            rss = sum(item.memory_info().rss for item in [handle] + handle.children(recursive=True)) / 2 ** 30
-        except psutil.Error:
-            rss = 0.0
-        peak = max(peak, rss)
-        if rss > mem_gb:
-            outcome = "memory_guard"
-            process.kill()
-            break
-        if time.perf_counter() - start > wall_limit:
-            outcome = "timeout"
-            process.kill()
-            break
-        time.sleep(POLL_S)
     try:
-        tail = process.communicate(timeout=30)[0][-600:]
-    except Exception:
-        tail = ""
+        while process.poll() is None:
+            try:
+                handle = psutil.Process(process.pid)
+                rss = sum(item.memory_info().rss for item in [handle] + handle.children(recursive=True)) / 2 ** 30
+            except Exception:
+                rss = 0.0
+            peak = max(peak, rss)
+            if rss > mem_gb:
+                outcome = "memory_guard"
+                process.kill()
+                break
+            if time.perf_counter() - start > wall_limit:
+                outcome = "timeout"
+                process.kill()
+                break
+            time.sleep(POLL_S)
+        try:
+            tail = process.communicate(timeout=30)[0][-600:]
+        except Exception:
+            tail = ""
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
     return outcome, time.perf_counter() - start, peak, process.returncode, tail
 
 

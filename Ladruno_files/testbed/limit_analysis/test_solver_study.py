@@ -329,18 +329,19 @@ def test_the_job_has_its_own_wall_limit(tmp_path, monkeypatch, command, options,
 
 @pytest.fixture
 def flaky_psutil(monkeypatch):
-    """psutil whose samples fail when ``failing(n)`` says so, n counting from 1; ``children`` lists what was started."""
+    """psutil whose samples raise ``error`` when ``failing(n)`` says so, n counting from 1; ``children`` lists what was
+    started. By default the error is psutil's own ``NoSuchProcess``."""
     import subprocess
     import psutil
     real_memory, real_popen = psutil.Process.memory_info, subprocess.Popen
 
     class Control:
-        calls, children, failing = 0, [], staticmethod(lambda n: False)
+        calls, children, failing, error = 0, [], staticmethod(lambda n: False), psutil.NoSuchProcess(0)
 
     def memory_info(self):
         Control.calls += 1
         if Control.failing(Control.calls):
-            raise psutil.NoSuchProcess(self.pid)
+            raise Control.error
         return real_memory(self)
 
     def popen(*args, **kwargs):
@@ -355,9 +356,12 @@ def flaky_psutil(monkeypatch):
             child.kill()
 
 
-def test_a_failed_sample_does_not_abandon_the_child(flaky_psutil):
-    """One psutil error used to end the watch: the child ran on unguarded and its row said ``completed``, exit code None."""
+@pytest.mark.parametrize("error", [None, OSError(22, "a raw Windows error")])
+def test_a_failed_sample_does_not_abandon_the_child(flaky_psutil, error):
+    """One psutil error used to end the watch: the child ran on unguarded and its row said ``completed``, exit code None.
+    An error that is not psutil's own left the supervisor, and the child ran on without any guard."""
     flaky_psutil.failing = lambda n: n == 1
+    flaky_psutil.error = error or flaky_psutil.error
     outcome, _, peak, code, tail = study.run_guarded([sys.executable, "-c", "import time; time.sleep(2); print('end')"], 60.0, 5.0)
     assert (outcome, code, tail.strip()) == ("completed", 0, "end") and peak > 0.0
     assert flaky_psutil.children[0].poll() == 0
@@ -368,6 +372,13 @@ def test_the_wall_limit_holds_when_every_sample_fails(flaky_psutil):
     outcome, wall, peak, code, _ = study.run_guarded([sys.executable, "-c", "import time; time.sleep(60)"], 1.0, 5.0)
     assert outcome == "timeout" and wall < 30.0 and peak == 0.0 and code != 0
     assert flaky_psutil.children[0].poll() is not None
+
+
+def test_ctrl_c_in_the_supervisor_ends_the_child(flaky_psutil):
+    flaky_psutil.failing, flaky_psutil.error = lambda n: n == 2, KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        study.run_guarded([sys.executable, "-c", "import time; time.sleep(60)"], 60.0, 5.0)
+    assert flaky_psutil.children[0].returncode is not None      # killed and waited for, not only asked to stop
 
 
 # ---------------------------------------------------------------------------------------------------
