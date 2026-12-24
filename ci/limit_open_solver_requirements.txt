@@ -11,6 +11,7 @@ qoco==0.3.2             # BSD-3-Clause; the second path, with its own factorisat
 numpy==2.4.6
 scipy==1.17.1
 pytest==9.2.0
+PyYAML==6.0.5           # MIT; the lane reads its own workflow file
 
 # What the packages above pull in, pinned so that the job changes only when this file does.
 cffi==2.1.1
