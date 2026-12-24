@@ -316,7 +316,7 @@ Fast rows run in Zone-A (under two minutes together). T5, T8 and the 16- and 32-
 ## 6. Restart
 
 - The setting is appended **at the end** of the pack, as one number (1 `full`, 0 `reduced`). The pack version is the
-  next free one at merge time (7 today; #1325 has reserved 8). Below it is called N.
+  next free one at merge time: 10, after the seam rows (8, #1325) and the gaps (9, WP-320). Below it is called N.
 - A pack older than N, mode A: `reduced`, because that is the matrix the run was saved with. One WARNING:
   `WARNING mpm restart pack -- version V carries no tangent setting (pack version N, WP-318): mode A restores with
   'mpm tangent reduced', the matrix it ran with`. If the restored particle masses are not all equal it adds:

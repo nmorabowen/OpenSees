@@ -145,7 +145,7 @@ is open.
 ### Numbers that are now settled
 
 - The restart pack has version 9: version 8 (the seam rows, #1325), then the switch and the gaps.
-- The mutant codes are 19 (`GAPFORGET`) and 20 (`OPENDILATE`). 13 to 16 are the seam's (#1325); 17 and 18 are reserved by WP-1435.
+- The mutant codes are 19 (`GAPFORGET`) and 20 (`OPENDILATE`). 13 to 16 are the seam's (#1325); 17 and 18 are WP-1435's.
 
 ### O9: the mutants
 
