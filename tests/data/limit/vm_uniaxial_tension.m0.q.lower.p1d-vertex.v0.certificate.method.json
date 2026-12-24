@@ -1,12 +1,13 @@
 {
  "apex_zero": null,
  "bound": "lower",
- "certificate_sha256": "1f49dae491f4bb84118f13ee3af23ce65ba364ebe55415c958cc16216687ce41",
+ "certificate_sha256": "db221ae37598bc7ee8a24aff6457fca870bdf194111321982286aadd9289cb8d",
  "checker": {
   "name": "schema-fixture",
   "version": "0"
  },
  "dependent_rows": {
+  "consistency": null,
   "n_rows": 4,
   "n_unknowns": 10,
   "proofs": [],
@@ -55,6 +56,7 @@
   "TOL_INTERIOR_MIN": 1e-06,
   "TOL_KAPPA_CAP": 100000000.0,
   "TOL_LENGTH_RATIO": 1000.0,
+  "TOL_LOAD_BALANCE": 1e-12,
   "TOL_MONOTONE": 1e-06,
   "TOL_PROJECTION_MOVE": 1e-06,
   "TOL_RANGE_MAX": 1e+30,

@@ -762,6 +762,20 @@
    "problem": "dp_free_hydrostatic.m0",
    "result": "dp_free_hydrostatic.m0.q.upper.p2d-jump-bernstein.v0.result",
    "stage": "schema"
+  },
+  {
+   "expect": "equality_ill_conditioned",
+   "harness_item": "a roller facet tilted within the planarity tolerance",
+   "id": "tilted_roller",
+   "mutation": {
+    "amount": -9e-10,
+    "axis": 2,
+    "coordinate": 1.0,
+    "kind": "tilt_wall"
+   },
+   "problem": "vm_slip_block.m0",
+   "result": "vm_slip_block.m0.q.upper.p2d-jump-bernstein.v0.result",
+   "stage": "checker"
   }
  ],
  "format": "ladruno-limit-negative-fixtures",

@@ -23,7 +23,9 @@ checker name keeps it away from every gate.
 Contract amendment 6: the Lower carries the move bound of interface 19.6.3 and clears yield by it; the Upper carries the
 defect of 19.6.2, computed by the contract's own helper; the flow and jump scales have their floors; coefficients that
 are rounding only are dropped from the enforced rows; gradients come from edge vectors, the route whose rounding 19.6
-bounds. Rerun on 2026-12-23.
+bounds. After the check of its proofs: the certificate states its reference stress; skipped combinations of Lower rows
+are shown to be identities; the Lower's rho_defect uses the scale that lambda was moved in; roller facets pay for their
+tilt. Rerun on 2026-12-23.
 """
 import copy
 import json
@@ -35,6 +37,7 @@ import clarabel
 import numpy as np
 import scipy
 import scipy.sparse as sp
+import scipy.sparse.linalg  # noqa: F401  (sp.linalg.norm)
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2] / "tests"))
@@ -109,23 +112,6 @@ class Model:
         for row, ((e, f), index) in enumerate(zip(self.arrays["facets"], self.arrays["facet_set"])):
             yield row, int(e), int(f), int(index)
 
-    def s_ref_common(self, value):
-        a = self.arrays
-        out = max(float(self.k.max()), float(np.abs(a["t0"]).max(initial=0.0)),
-                  abs(value) * float(np.abs(a["t1"]).max(initial=0.0)))
-        span = float(np.linalg.norm(self.nodes.max(axis=0) - self.nodes.min(axis=0)))
-        for r in self.problem["regions"]:
-            out = max(out, span * (np.abs(r["b0"]).max() + abs(value) * np.abs(r["b1"]).max()))
-        areas = np.zeros(self.n_f)
-        for _, e, f, index in self.boundary():
-            item = self.problem["boundary_sets"][index]
-            if item["kind"] == "footing":
-                areas[item["footing"]] += self.facet(e, f)[1]
-        for f in range(self.n_f):
-            force = np.abs(self.F0[f] + value * self.F1[f]).max()
-            out = max(out, force / areas[f])
-        return out
-
 
 # ---------------------------------------------------------------------------------------------
 # Interface 17.1 and 17.2: reduction, projection, backward error
@@ -160,8 +146,22 @@ def backward_error(A, g, x, scale):
     return float(ratio.max(initial=0.0))
 
 
-def project(A, g, x, scale, sweeps=4):
-    """Literal zeros, then the minimum-norm correction in scaled unknowns with iterative refinement."""
+def skipped_rows(hat, rhs, left, error):
+    """Interface 19.6.3 and 15.9: what the skipped combinations of Lower rows leave of the stress columns, of the load
+    column and of the right side. `left` holds the kept singular vectors, so v - left left^T v is the skipped part."""
+    def rest(v):
+        return v - left @ (left.T @ v)
+
+    def share(v):
+        size = float(np.linalg.norm(v))
+        return float(np.linalg.norm(rest(v))) / size if size > 0.0 else 0.0
+    return {"stress": float(np.linalg.norm(rest(hat[:, 1:]))), "coefficient_error": error,
+            "reference_load": share(hat[:, 0]), "dead_load": share(rhs)}
+
+
+def project(A, g, x, scale, sizes=None, sweeps=4):
+    """Literal zeros, then the minimum-norm correction in scaled unknowns with iterative refinement. `sizes` are the
+    coefficient sizes of the Lower rows, for the consistency of the skipped ones."""
     A = A.tocsr()
     zero = literal_zero_columns(A, g)
     out = x.copy()
@@ -177,11 +177,15 @@ def project(A, g, x, scale, sweeps=4):
     rank = int(np.sum(sing > TOL["TOL_RANK"] * sing[0]))
     kappa = float(sing[0] / sing[rank - 1])
     left, sing_kept, right = left[:, :rank], sing[:rank], right[:rank]
+    consistency = None
+    if sizes is not None and rank < hat.shape[0]:
+        error = sp.diags(1.0 / row_scale) @ sizes.tocsr()[keep][:, free] @ sp.diags(scale[free])
+        consistency = skipped_rows(hat, rhs / row_scale, left, T.tau_eq() * float(sp.linalg.norm(error)))
     for _ in range(sweeps):
         residual = (reduced @ out[free] - rhs) / row_scale
         out[free] -= scale[free] * (right.T @ ((left.T @ residual) / sing_kept))
     return out, {"kappa": kappa, "rank": rank, "rows": hat.shape[0], "cols": hat.shape[1],
-                 "literal_zero": int(zero.sum()), "zero_mask": zero}
+                 "literal_zero": int(zero.sum()), "zero_mask": zero, "consistency": consistency}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -246,10 +250,11 @@ def lower_rows(m):
             for j, b in enumerate(vertices):
                 column = sv(e, b)
                 for d in range(3):  # moment row d holds the tractions of the two other directions
-                    for q in PATTERN[d]:
-                        resultant_size[6 * f_index + d][column + q] = shape * area / 3.0
+                    force, moment = resultant_size[6 * f_index + d], resultant_size[6 * f_index + 3 + d]
+                    for q in PATTERN[d]:  # a vertex on two facets of the footing adds both
+                        force[column + q] = force.get(column + q, 0.0) + shape * area / 3.0
                     for q in set(PATTERN[(d + 1) % 3]) | set(PATTERN[(d + 2) % 3]):
-                        resultant_size[6 * f_index + 3 + d][column + q] = shape * area * reach / 3.0
+                        moment[column + q] = moment.get(column + q, 0.0) + shape * area * reach / 3.0
                 for c in range(6):
                     for d in range(3):
                         resultant[6 * f_index + d, column + c] += area / 3.0 * N[d, c]
@@ -322,12 +327,14 @@ def certify_lower(m, A, g, x_c, resultant, sizes):
     """Interface 17.3 for a ray query whose fixed loads are all zero (zero stress is then interior)."""
     kept = enforced(A, first=1)
     value = float(x_c[0])
-    s_ref = max(m.s_ref_common(value), float(np.abs(x_c[1:]).max()))
+    s_ref = T.reference_stress(m.problem, m.arrays, value, x_c[1:])
     scale = np.full(A.shape[1], s_ref)
     scale[0] = abs(value)
     if not (T.within_range(value) and T.within_range(s_ref)):
         return None, "no_candidate", {}
-    x_p, info = project(kept, g, x_c, scale)
+    x_p, info = project(kept, g, x_c, scale, sizes)
+    if not T.combinations_are_identities(info["consistency"]):
+        raise ArithmeticError(f"refusal, stage dependent_rows: {info['consistency']}")
     move = float(np.max(np.abs(x_p - x_c) / scale))
     if move > TOL["TOL_PROJECTION_MOVE"]:
         return None, "projection_move_too_large", {"projection_move": move}
@@ -359,7 +366,8 @@ def certify_lower(m, A, g, x_c, resultant, sizes):
     metrics = {
         "omega_eq": omega, "tau_eq": tau, "kappa_eq": kappa, "projection_move": move,
         "rho_cone": rho_cone, "repair_mu": mu, "rho_before_repair": rho_before,
-        "move_bound": eps, "rho_defect": eps, "coefficient_condition": coefficient,
+        "move_bound": eps, "rho_defect": eps * max(1.0, abs(value / x_f[0])), "coefficient_condition": coefficient,
+        "reference_stress": T.reference_stress(m.problem, m.arrays, float(x_f[0]), x_f[1:]), "consistency": info["consistency"],
         "rank": info["rank"], "rows": info["rows"], "cols": info["cols"], "literal_zero": info["literal_zero"],
     }
     if np.any(x_f[info["zero_mask"]] != 0.0):
@@ -713,6 +721,7 @@ class Jump:
                                               x_f[30 * self.m.n_e:].reshape(-1, 6))
         metrics = {
             "move_bound": None, "rho_defect": defect, "defect_terms": terms,
+            "reference_stress": T.reference_stress(self.m.problem, self.m.arrays, value),
             "omega_eq": omega, "tau_eq": tau, "kappa_eq": kappa, "projection_move": move,
             "rho_flow": ratio(*kinds[0]), "rho_jump_cone": ratio(*kinds[1]), "repair_mu": mu,
             "work_reference": W1, "rho_before_repair": rho_before, "interior_margin": interior_margin,
