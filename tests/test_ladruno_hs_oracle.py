@@ -713,7 +713,7 @@ def test_g07_floor_at_the_stress_free_cohesionless_apex_point(lode: str) -> None
         st.p_p = p_p
         eps = st.eps.copy()   # zero increment: the trial is sig_n, q_tr == 0, p_tr < p_cut
         p_tr, q_tr, x_tr, _, _, _ = hs.invariants_and_lode_grad(p, st.sig)
-        ok, _, _, _, mode, q_lim = hs._solve_tension_corner(
+        ok, _, _, _, mode, q_lim, _ = hs._solve_tension_corner(
             p, p_cut, p_tr, q_tr, x_tr, p.Kur_ref, p.Gur_ref, st.gamma_p, st.p_p, st.void_ratio)
         assert ok and q_tr == 0.0 and p_tr < p_cut and mode == 0 and 0.0 < q_lim < q_bar, (row, mode, q_lim)
         s_on, C_on, r_on = hs.return_map_3d(p, st, eps)

@@ -28,6 +28,8 @@
 //   ORIGIN (WP-285 G08) Masing splits of a flipped HSsmall point (e_dev_ref = dev(eps0) != 0), no
 //         / full / partial reset: dGe_deps vs FD, the flipped point against its -sig03 twin, and
 //         the pre-WP-268 transcription (which measures from the origin) missing the twin.
+//   tension_cut_* rows (WP-1368) the hardening cap at the mean tension cut, tension corner modes 3 (cap), 4 (shear and
+//         cap) and 5 (failure line and cap), each with the trial below the cut (direct) and above it (over).
 //   PHI0 / PHI0MUT / PHI0ISO (WP-310 G13) phi = 0: the regime sens and C_alg against an independent
 //         dual chain; PHI0ISO the isotropic gamma_p-virgin tension tangent (owner decision Q1(a)) against the
 //         one-sided limit along TXC, as QTR0VT.
@@ -418,8 +420,33 @@ static void make_trial(const HSParams& p, const HSState& st_n, const double eps[
 
 static double p_cut_of(const HSParams& p) { return std::max(p.p_min - p.a_apex, -p.sigma_t); }
 
+// WP-1368: the cap is frozen at the cut (a cohesionless step that starts below the pressure floor)
+static bool cap_frozen(const HSParams& p, const HSState& st_n) {
+  return starts_below_floor(p, p_cut_of(p), (st_n.sig[0] + st_n.sig[1] + st_n.sig[2]) / 3.0);
+}
+
+// WP-1368: the hardening cap at p = p_cut, written here on any dual in stress units: what the cap and, with `shear`,
+// the shear surface take from the trial, minus q_tr - q. The cap opens to P = sqrt(q^2 / alpha^2 + p_hat^2) and
+// takes 3 Ge (q / (alpha^2 p_hat)) d_v; the shear surface takes 3 Ge (Phi_s - gamma_p) / c_gam.
+template <class D>
+static D cap_at_cut(const HSParams& p, const HSState& st_n, bool shear, const D& q, const D& qtr, const D& k3,
+                    const D& Ths, const D& k1, const D& Ge) {
+  const double p_cut = p_cut_of(p), p_hat = std::max(p.p_min, p_cut + p.a_apex);
+  const double alpha2 = p.alpha_cap * p.alpha_cap;
+  D R = 3.0 * Ge * q * cap_dv_inverse<D>(p, st_n.p_p, sqrt(q * q / alpha2 + p_hat * p_hat)) / (alpha2 * p_hat) - (qtr - q);
+  if (shear) {
+    D Phi, sp, cg, d1, d2;
+    phi_shear<D>(p, D(p_cut), q, Phi, d1, d2, k3, Ths);
+    rowe_dilatancy<D>(p, D(p_cut), q, st_n.void_ratio, sp, d1, d2, k3, Ths);
+    gamma_factor<D>(k1, D(0.0), sp, cg, d1, d2);
+    R = R + 3.0 * Ge * (Phi - st_n.gamma_p) / cg;
+  }
+  return R;
+}
+
 // tension-corner mode, by the solver's own logic (solve_tension_corner); q_lim_out (WP-285 part 3)
-// gets the q_lim the selection compared q_tr with
+// gets the q_lim the selection compared q_tr with. WP-1368: where the cap binds, its equation is solved here by
+// bisection (modes 3, 4, 5).
 static int tension_mode(const HSParams& p, const HSState& st_n, const Trial& t, double* q_lim_out = nullptr) {
   double p_cut  = p_cut_of(p);
   double alpha2 = p.alpha_cap * p.alpha_cap;
@@ -433,8 +460,23 @@ static int tension_mode(const HSParams& p, const HSState& st_n, const Trial& t, 
   double q_hi   = std::min(t.q_tr, q_lim);
   double R = 0.0;
   eval_tension_residual<double>(p, p_cut, q_hi, t.q_tr, t.k3, t.Ths, t.k1, t.Ge, st_n.gamma_p, st_n.void_ratio, R);
-  if (R <= 0.0) return (t.q_tr <= q_lim) ? 0 : (fail_binds ? 2 : 3);
-  return 1;
+  if (R > 0.0) return 1;
+  if (t.q_tr <= q_lim) return 0;
+  if (fail_binds) return 2;
+  if (cap_frozen(p, st_n)) return 3;
+  auto shear_on = [&](double q) {
+    double Phi = 0.0, d1 = 0.0, d2 = 0.0;
+    phi_shear(p, p_cut, q, Phi, d1, d2, t.k3, t.Ths);
+    return Phi > st_n.gamma_p;
+  };
+  auto G = [&](double q) { return cap_at_cut<double>(p, st_n, shear_on(q), q, t.q_tr, t.k3, t.Ths, t.k1, t.Ge); };
+  if (q_fail < t.q_tr && G(q_fail) < 0.0) return 5;
+  double lo = q_cap, hi = std::min(t.q_tr, q_fail);
+  for (int it = 0; it < 200 && hi - lo > 1.0e-15 * hi; ++it) {
+    const double mid = 0.5 * (lo + hi);
+    if (G(mid) > 0.0) hi = mid; else lo = mid;
+  }
+  return shear_on(hi) ? 4 : 3;
 }
 
 // the shipped solver for the regime return_map_3d_comp picked, called with its arguments
@@ -457,16 +499,19 @@ static bool shipped_solve(const HSParams& p, const HSState& st_n, const Trial& t
                                   reg == REGIME_FAILURE_CAP, p_sol, q_sol, dg, pp, sens);
     case REGIME_TENSION: {
       p_sol = p_cut_of(p);
+      // WP-1368: a trial above the cut comes from the hand-over, with its round-off slack on lambda_t
+      const double lam_tol = t.p_tr > p_sol ? 1.0e-14 * std::max(p.p_ref, std::max(std::fabs(t.p_tr), t.q_tr)) / t.Ke : 0.0;
       return solve_tension_corner(p, p_sol, t.p_tr, t.q_tr, t.Theta, t.dTheta_dx, t.k3, t.dk3_dx, t.Ths,
                                   t.dThs_dx, t.k1, t.dk1_dx, t.Ke, t.Ge, st_n.gamma_p, st_n.p_p,
-                                  st_n.void_ratio, q_sol, dg, sens);
+                                  st_n.void_ratio, q_sol, dg, pp, sens, nullptr, nullptr, lam_tol, !cap_frozen(p, st_n));
     }
   }
   return false;
 }
 
 // the converged residual pair of a regime, on any dual. Tension: R0 = p - p_cut and R1 the
-// shear root (mode 1) or q minus its explicit value (mode 0: q_tr, 2: failure line, 3: cap).
+// shear root (mode 1), the cap equation (WP-1368, modes 3 and 4) or q minus its explicit value (mode 0: q_tr, 2 and 5:
+// the failure line, 3 with a frozen cap: the committed cap).
 template <class D>
 static void regime_residuals(const HSParams& p, const HSState& st_n, int reg, int tmode,
                              const D& pv, const D& qv, const D& ptr, const D& qtr, const D& Th,
@@ -495,10 +540,12 @@ static void regime_residuals(const HSParams& p, const HSState& st_n, int reg, in
         eval_tension_residual<D>(p, p_cut, qv, qtr, k3, Ths, k1, Ge, st_n.gamma_p, st_n.void_ratio, R1);
       } else if (tmode == 0) {
         R1 = qv - qtr;
-      } else if (tmode == 2) {
+      } else if (tmode == 2 || tmode == 5) {
         double p_hat = std::max(p.p_min, p_cut + p.a_apex);
         R1 = qv - p.M_c * p_hat / Th;
-      } else {   // mode 3: q on the non-hardening cap at p_cut
+      } else if (tmode == 4 || !cap_frozen(p, st_n)) {
+        R1 = cap_at_cut<D>(p, st_n, tmode == 4, qv, qtr, k3, Ths, k1, Ge);
+      } else {   // mode 3 with a frozen cap: q on the committed cap at p_cut
         double alpha2 = p.alpha_cap * p.alpha_cap;
         double p_hat  = std::max(p.p_min, p_cut + p.a_apex);
         double pp_hat = st_n.p_p + p.a_apex;
@@ -809,15 +856,17 @@ static void probe(const Scenario& sc) {
   // and was only reported, as APEX); a detached return there carries the G07 floor like any other.
   double qlim_t = -1.0;
   int tmode = (reg == REGIME_TENSION) ? tension_mode(sc.p, sc.st, t, &qlim_t) : -1;
-  // WP-285 (G07 floor, owner decision 2026-12-10): a fully detached tension return (modes 2 and 3:
-  // p and q both pinned at p_cut) ships its consistent tangent PLUS 1e-3 C_e (tangent only). The
+  // WP-285 (G07 floor, owner decision 2026-12-10): a fully detached tension return (modes 2 and 5, and 3 with a
+  // frozen cap: p and q both pinned at p_cut) ships its consistent tangent PLUS 1e-3 C_e (tangent only). The
   // reconstruction transcription adds it as the kernel does, and the FULL rows compare C_alg with
   // the dual chain plus the same floor; every other row is compared exactly as before.
   // WP-285 part 3 (owner decision 2026-12-10: "floor mode 0 only where q_lim = 0, the stress-free
   // c' = 0 point"): a mode-0 return whose q_lim (the solver's own value) is exactly 0.0 is detached
   // too (the cap collapsed to the apex at p_cut; there q_tr == 0, and every q_tr > 0 is mode 3).
-  const bool qlim0 = (reg == REGIME_TENSION) && tmode == 0 && qlim_t == 0.0;
-  const bool detached = (reg == REGIME_TENSION) && (tmode == 2 || tmode == 3 || qlim0);
+  // WP-1368: with the hardening cap the modes 3 and 4 keep a deviatoric stiffness and get no floor; q_lim == 0 is
+  // floored in every mode.
+  const bool detached = (reg == REGIME_TENSION) &&
+                        (tmode == 2 || tmode == 5 || (tmode == 3 && cap_frozen(sc.p, sc.st)) || qlim_t == 0.0);
   double p_sol = t.p_tr, q_sol = t.q_tr;
   double sens_h[2][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}};
   if (reg != REGIME_ELASTIC) {
@@ -1758,7 +1807,7 @@ int main() {
     add("cap_qtr_0_gpvirgin", p, init_state(p, SIG_ISO, 1.0), E_ISO, REGIME_CAP);
     // tension cutoff above the apex: the other modes along t * E_TC
     {
-      bool seen[4] = {false, false, false, false};
+      bool seen[6] = {false, false, false, false, false, false};
       for (int k = 1; k <= 300; ++k) {
         double e[6]; scaled(E_TC, 1.5 * k / 300.0, e);
         HSState sn; double C[6][6];
@@ -1768,15 +1817,54 @@ int main() {
         if (!seen[m]) { seen[m] = true; char nm[64]; std::snprintf(nm, sizeof(nm), "tension_mode%d", m); add(nm, p, st_ocr, e, REGIME_TENSION); }
       }
     }
-    // tension cutoff above the apex, modes 0 (q = q_tr), 2 (failure line), 3 (cap): a large
-    // committed gamma_p keeps the shear surface away, so q sits on the limit that binds first
+    // tension cutoff above the apex, modes 0 (q = q_tr), 2 (failure line), 5 (failure line and cap; the frozen cap
+    // held it in mode 3 before WP-1368): a large committed gamma_p keeps the shear surface away
     {
       const double e_m0[6] = {-2.0e-2, -2.0e-2, -2.0e-2, 1.0e-4, 0.0, 0.0};
       const double e_m2[6] = {-2.0e-2, -2.0e-2, -2.0e-2, 5.0e-3, -1.0e-3, 5.0e-4};
       const double sig_lo[6] = {1.0, 1.0, 1.0, 0.0, 0.0, 0.0};
       add("tension_m0", p, st_iso, e_m0, REGIME_TENSION);
       add("tension_m2", p, st_iso, e_m2, REGIME_TENSION);
-      add("tension_m3", p, init_state(p, sig_lo, 1.0, 0.05), e_m2, REGIME_TENSION);
+      add("tension_m5", p, init_state(p, sig_lo, 1.0, 0.05), e_m2, REGIME_TENSION);
+    }
+    // WP-1368: modes 3, 4 and 5 of the hardening cap, HS and HSsmall, from a stress-free start (the cap is close to the
+    // apex) with gamma_p 0 and 0.05, along one deviatoric ray with a little extension (direct: p_tr <= p_cut) or
+    // compression (over: p_tr > p_cut, the cap's compaction carries the return below the cut). Of the first run of
+    // each mode on the ray the middle point is kept.
+    for (int small = 0; small < 2; ++small) {
+      HSParams pc = small ? hss_params(lode) : p;
+      pc.c = 5.0;
+      pc.finalize();
+      const double z6[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      for (int over = 0; over < 2; ++over) {
+        std::vector<int> run[6];
+        double run_gp[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+        const double v = over ? 2.0e-7 : -2.0e-6;
+        const double ray[6] = {1.0e-4 + v, -4.0e-5 + v, -6.0e-5 + v, 1.0e-4, -4.0e-5, 2.0e-5};
+        auto at = [&](int k, double e[6]) { scaled(ray, 0.01 * std::pow(10.0, 4.0 * k / 400.0), e); };
+        for (double gp : {0.0, 0.05}) {
+          const HSState s0 = init_state(pc, z6, 1.0, gp);
+          int last = -1;
+          for (int k = 0; k <= 400; ++k) {
+            double e[6]; at(k, e);
+            HSState sn; double C[6][6];
+            int m = -1;
+            if (return_map_3d_comp(pc, s0, e, sn, C) == REGIME_TENSION) {
+              Trial t; make_trial(pc, s0, e, t);
+              if ((t.p_tr > p_cut_of(pc)) == (over != 0)) m = tension_mode(pc, s0, t);
+            }
+            if (m >= 3 && (run[m].empty() || (last == m && run_gp[m] == gp))) { run[m].push_back(k); run_gp[m] = gp; }
+            last = m;
+          }
+        }
+        for (int m = 3; m < 6; ++m) {
+          char nm[64];
+          std::snprintf(nm, sizeof(nm), "tension_cut_%s_m%d_%s", small ? "hss" : "hs", m, over ? "over" : "direct");
+          if (run[m].empty()) { std::printf("FAILROW %s_%s not found\n", nm, L); ++n_fail; continue; }
+          double e[6]; at(run[m][run[m].size() / 2], e);
+          add(nm, pc, init_state(pc, z6, 1.0, run_gp[m]), e, REGIME_TENSION);
+        }
+      }
     }
     // non-proportional committed path: shear, then compression, then a mixed probe
     {
@@ -1868,7 +1956,7 @@ int main() {
         pa.sigma_t = (fa.c > 0.0) ? fa.sigt_mult * fa.c / std::tan(fa.phi * kPi / 180.0) : 0.0;
         if (!pa.finalize()) { std::printf("FAILPARAMS %s\n", fa.name); ++n_fail; continue; }
         HSState s0 = init_state(pa, sig_lo, 15.0);
-        bool seen[4] = {false, false, false, false};
+        bool seen[6] = {false, false, false, false, false, false};
         for (const auto& d : dirs) {
           for (int k = 1; k <= 400; ++k) {
             double e[6]; scaled(d, 3.0 * k / 400.0, e);
@@ -2385,6 +2473,8 @@ int main() {
     Scenario d; d.name = "tension_corner_mc"; d.p = p; d.st = init_state(p, SIG_OCR, 15.0); std::memcpy(d.eps, E_TC, sizeof(d.eps));
     Scenario e; e.name = "cap_mc"; e.p = p; e.st = init_state(p, SIG_ISO, 1.0, 0.05); std::memcpy(e.eps, E_CP, sizeof(e.eps));
     for (const Scenario* s : {&a, &b, &c, &d, &e}) mutants(*s, 1.0e-10);
+    for (const Scenario& s : S)   // WP-1368: shear and cap at the cut
+      if (s.name == "tension_cut_hs_m4_over_mc" || s.name == "tension_cut_hss_m4_over_mc") mutants(s, 1.0e-10);
   }
 
   // HSsmall dG_sec/deps and the IMPL-EX identity gate

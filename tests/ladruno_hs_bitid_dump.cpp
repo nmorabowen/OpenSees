@@ -12,8 +12,8 @@
 // WP-285 (G15, issue 1201) also skips the tangent of the gamma_p-virgin isotropic cap states
 // with q_tr = 0 (the isotropic branch now takes the shear+cap limit there; the state columns
 // are still dumped and must not move). WP-285 (G07 floor, owner decision 2026-12-10) adds
-// 1e-3 C_e to the tangent of a fully detached tension return (solve_tension_corner modes 2 and
-// 3: p and q both pinned at p_cut; since WP-285 part 3 also mode 0 at q_lim == 0, the stress-free
+// 1e-3 C_e to the tangent of a fully detached tension return (solve_tension_corner mode 2 here:
+// p and q both pinned at p_cut; since WP-285 part 3 also mode 0 at q_lim == 0, the stress-free
 // c' = 0 apex point, which no dumped record reaches), so those tangents are skipped too, the state
 // columns still dumped.
 // WP-285 (G07) removed the collapse of the tension cutoff at the floored apex (p_cut = p_min - a,
@@ -23,7 +23,12 @@
 // strain, a consistent tangent, floored where detached), so its whole record changes on purpose.
 // Such records print a bare "P g07" / "K g07" marker (an input-only test, g07_floored_apex_trial),
 // and a committed path stops at its first one, since its later states inherit the change.
-// Declared counts (computed with the predicates before the G07 header was built): see
+// WP-1368 (issue 1368) lets the cap harden at the mean cut: a trial at or below p_cut whose q was held on the committed
+// cap (the old corner mode 3) returns another stress and p_p on purpose. Such records print "P w1368" / "K w1368" (an
+// input-only test, w1368_cap_at_cut), and a committed path stops at its first one. A trial above the cut whose return
+// fell below it, or failed, now goes to the same corner; those would print "w1368h" (w1368_handed_over: every header
+// gives the same answer), and this sweep has none.
+// Declared counts (computed with the predicates before each new header was run): see
 // test_ladruno_hs_dual_cpp.py.
 
 #include <algorithm>
@@ -133,11 +138,53 @@ static bool g07_floored_apex_trial(const HSParams& p, const HSState& st_n, const
   return t.p_tr <= p_cut;
 }
 
+// solve_tension_corner's selection before the cap: R_hi = the shear residual at q_hi = min(q_tr, q_lim), copied
+// verbatim (through phi_shear, rowe_dilatancy and gamma_factor, whose double calls the pre-WP-268 header has too).
+struct CutSelect { double q_fail = 0.0, q_cap = 0.0, q_lim = 0.0, R_hi = 0.0; };
+static CutSelect cut_select(const HSParams& p, const HSState& st_n, const DumpTrial& t, double p_cut) {
+  CutSelect r;
+  const double alpha2 = p.alpha_cap * p.alpha_cap;
+  const double p_hat  = std::max(p.p_min, p_cut + p.a_apex);
+  r.q_fail = p.M_c * p_hat / t.Theta;
+  const double pp_hat = st_n.p_p + p.a_apex;
+  r.q_cap  = std::sqrt(std::max(0.0, alpha2 * (pp_hat * pp_hat - p_hat * p_hat)));
+  r.q_lim  = std::min(r.q_fail, r.q_cap);
+  const double q_hi = std::min(t.q_tr, r.q_lim);
+  const double i3G  = 1.0 / (3.0 * t.Ge);
+  double Phi = 0.0, dPp = 0.0, dPq = 0.0;
+  phi_shear(p, p_cut, q_hi, Phi, dPp, dPq, t.k3, t.Ths);
+  double sp = 0.0, dsp = 0.0, dsq = 0.0;
+  rowe_dilatancy(p, p_cut, q_hi, st_n.void_ratio, sp, dsp, dsq, t.k3, t.Ths);
+  double cg = 0.0, dcg_dx = 0.0, dcg_ds = 0.0;
+  gamma_factor(t.k1, t.dk1_dx, sp, cg, dcg_dx, dcg_ds);
+  r.R_hi = Phi - st_n.gamma_p - cg * ((t.q_tr - q_hi) * i3G);
+  return r;
+}
+
+// WP-1368: the old corner mode 3 (q pinned on the committed cap at p_cut). Input-only: identical in every header.
+static int g_skipped_w1368 = 0;
+static bool w1368_cap_at_cut(const HSParams& p, const HSState& st_n, const double eps[6]) {
+  const double p_cut = std::max(p.p_min - p.a_apex, -p.sigma_t);
+  DumpTrial t;
+  kernel_trial(p, st_n, eps, t);
+  if (!(t.p_tr <= p_cut)) return false;
+  const CutSelect r = cut_select(p, st_n, t, p_cut);
+  return r.R_hi <= 0.0 && t.q_tr > r.q_lim && !(r.q_fail <= r.q_cap);
+}
+
+// WP-1368: a trial above the cut whose cone return is below it or failed (old headers), or is a tension return (new).
+static bool w1368_handed_over(const HSParams& p, const HSState& st_n, const double eps[6], int reg, const HSState& sn) {
+  const double p_cut = std::max(p.p_min - p.a_apex, -p.sigma_t);
+  DumpTrial t;
+  kernel_trial(p, st_n, eps, t);
+  return t.p_tr > p_cut && (reg == REGIME_REFUSED || reg == REGIME_TENSION ||
+                            (sn.sig[0] + sn.sig[1] + sn.sig[2]) / 3.0 < p_cut);
+}
+
 // WP-285 (G07 floor): the kernel's trigger of the tangent-only 1e-3 C_e floor -- regime tension
 // returned by solve_tension_corner with p_cut above the floored apex (a floored-apex trial is a
-// g07 marker above, never dumped) in mode 2 or 3, i.e. R(q_hi) <= 0 with q_tr > q_lim: the solver's
-// own mode selection copied verbatim (q_lim, q_hi and the shear residual through phi_shear,
-// rowe_dilatancy and gamma_factor, whose double calls the pre-WP-268 header has too), on the
+// g07 marker above, never dumped) in mode 2, i.e. R(q_hi) <= 0 with q_tr > q_lim (cut_select; the old mode 3 is
+// a w1368 marker, never dumped), on the
 // kernel's trial (kernel_trial). Input plus the regime: identical in every header. WP-285 part 3
 // (owner decision 2026-12-10): mode 0 with q_lim == 0.0 (the stress-free c' = 0 apex point, cap
 // collapsed to the apex) is floored too. Above the floored apex q_lim > 0 (p_p >= p_min, sigma_t
@@ -151,22 +198,8 @@ static bool floor_detached(const HSParams& p, const HSState& st_n, const double 
   if (p_cut <= p_apex + 1.0e-12 * std::max(1.0, std::abs(p_apex))) return false;
   DumpTrial t;
   kernel_trial(p, st_n, eps, t);
-  const double alpha2 = p.alpha_cap * p.alpha_cap;
-  const double p_hat  = std::max(p.p_min, p_cut + p.a_apex);
-  const double q_fail = p.M_c * p_hat / t.Theta;
-  const double pp_hat = st_n.p_p + p.a_apex;
-  const double q_cap  = std::sqrt(std::max(0.0, alpha2 * (pp_hat * pp_hat - p_hat * p_hat)));
-  const double q_lim  = std::min(q_fail, q_cap);
-  const double q_hi   = std::min(t.q_tr, q_lim);
-  const double i3G    = 1.0 / (3.0 * t.Ge);
-  double Phi = 0.0, dPp = 0.0, dPq = 0.0;
-  phi_shear(p, p_cut, q_hi, Phi, dPp, dPq, t.k3, t.Ths);
-  double sp = 0.0, dsp = 0.0, dsq = 0.0;
-  rowe_dilatancy(p, p_cut, q_hi, st_n.void_ratio, sp, dsp, dsq, t.k3, t.Ths);
-  double cg = 0.0, dcg_dx = 0.0, dcg_ds = 0.0;
-  gamma_factor(t.k1, t.dk1_dx, sp, cg, dcg_dx, dcg_ds);
-  const double R_hi = Phi - st_n.gamma_p - cg * ((t.q_tr - q_hi) * i3G);
-  const bool det = R_hi <= 0.0 && (!(t.q_tr <= q_lim) || q_lim == 0.0);   // modes 2/3, or 0 at q_lim 0
+  const CutSelect r = cut_select(p, st_n, t, p_cut);
+  const bool det = r.R_hi <= 0.0 && (!(t.q_tr <= r.q_lim) || r.q_lim == 0.0);   // mode 2, or 0 at q_lim 0
   if (det) ++g_skipped_floor;
   return det;
 }
@@ -235,9 +268,15 @@ int main() {
                     ++g_skipped_g07;
                     continue;
                   }
+                  if (w1368_cap_at_cut(p, st0, e)) {   // WP-1368: moved on purpose
+                    std::printf("P w1368\n");
+                    ++g_skipped_w1368;
+                    continue;
+                  }
                   HSState sn;
                   double C[6][6];
                   int reg = return_map_3d_comp(p, st0, e, sn, C);
+                  if (w1368_handed_over(p, st0, e, reg, sn)) { std::printf("P w1368h\n"); continue; }
                   const bool det = floor_detached(p, st0, e, reg);
                   g_dump_C = !partial_reset(p, st0, e) && !g15_gpvirgin_iso_cap(p, st0, e, reg) && !det;
                   dump_state("P", reg, sn, C);
@@ -254,9 +293,15 @@ int main() {
                   ++g_skipped_g07;
                   break;
                 }
+                if (w1368_cap_at_cut(p, st, e_acc)) {   // WP-1368: the rest of the path moves
+                  std::printf("K w1368\n");
+                  ++g_skipped_w1368;
+                  break;
+                }
                 HSState sn;
                 double C[6][6];
                 int reg = return_map_3d_comp(p, st, e_acc, sn, C);
+                if (w1368_handed_over(p, st, e_acc, reg, sn)) { std::printf("K w1368h\n"); break; }
                 const bool det = floor_detached(p, st, e_acc, reg);
                 g_dump_C = !partial_reset(p, st, e_acc) && !g15_gpvirgin_iso_cap(p, st, e_acc, reg) && !det;
                 dump_state("K", reg, sn, C);
@@ -288,7 +333,7 @@ int main() {
           }
     }
   }
-  std::printf("HASH %016llx sets=%d tangents_skipped=%d g07_skipped=%d floor_detached=%d\n", g_hash, nset,
-              g_skipped_C, g_skipped_g07, g_skipped_floor);
+  std::printf("HASH %016llx sets=%d tangents_skipped=%d g07_skipped=%d floor_detached=%d w1368_skipped=%d\n", g_hash,
+              nset, g_skipped_C, g_skipped_g07, g_skipped_floor, g_skipped_w1368);
   return 0;
 }

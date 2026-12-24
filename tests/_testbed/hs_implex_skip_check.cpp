@@ -2,12 +2,13 @@
 //
 //  S  SKIP = SAME BITS. return_map_3d_comp(..., doTangent = false) returns the same regime and the same HSState (every
 //     field, memcmp) as doTangent = true, and leaves C_alg untouched (a sentinel survives), on the bitid sweep (HS and
-//     HSsmall, MC/MN, sigma3/mean-p stiffness, c, tension cutoff; six committed states, nine directions, five scales,
+//     HSsmall, MC/MN, sigma3/mean-p stiffness, c, tension cutoff; seven committed states, nine directions, five scales,
 //     committed multi-step paths), so the -implex trial that passes false (LadrunoHS::integrate3D) reports what it did.
 //     WP-310 (G17): the state compared includes the plastic strain tensor eps_p (booked before the early return).
 //     WP-310 (G05): a third tension leg, -tension rankine (sigma_t 0; active with c 5, inactive with c 0): the Rankine
 //     block runs before the doTangent return too (the corner's sens are computed either way; only the tangent
 //     assembly is skipped). The sweep must reach Rankine returns (regime 6 with the plane active).
+//     WP-1368: the seventh state is stress-free, so the sweep also reaches the hardening cap at the mean cut.
 //  P  PREDICTOR DEFAULT UNCHANGED. implex_predictor_3d_comp(..., freezeGe = false) equals the 6-argument call bit for bit.
 //  F  FROZEN Ge (-implexGe frozen). With freezeGe the HSsmall predictor is LINEAR in eps_new within the step: C_exact ==
 //     C_iso (bitwise), the same C_iso at every eps_new of the step (it reads the committed state only), and
@@ -57,7 +58,7 @@ static bool sameState(const HSState& a, const HSState& b) {
   return ok;
 }
 
-static long g_skipRuns = 0, g_regimes[16] = {0}, g_refused = 0, g_rankine = 0;
+static long g_skipRuns = 0, g_regimes[16] = {0}, g_refused = 0, g_rankine = 0, g_cut_cap = 0;
 static bool g_rk_leg = false;
 
 static void skipPair(const HSParams& p, const HSState& st, const double e[6], HSState& outTrue) {
@@ -73,15 +74,17 @@ static void skipPair(const HSParams& p, const HSState& st, const double e[6], HS
   if (r1 >= 0 && r1 < 16) ++g_regimes[r1];
   if (r1 == REGIME_REFUSED) ++g_refused;
   if (g_rk_leg && r1 == REGIME_TENSION) ++g_rankine;
+  if (!g_rk_leg && r1 == REGIME_TENSION && a.p_p > st.p_p) ++g_cut_cap;   // WP-1368
   outTrue = a;
 }
 
 int main() {
-  const double sigs[6][6] = {
+  const double sigs[7][6] = {
       {150.0, 95.0, 65.0, 12.0, -8.0, 5.0}, {415.0, 95.0, 90.0, 12.0, -8.0, 5.0},
       {100.0, 100.0, 100.0, 0.0, 0.0, 0.0}, {100.0, 38.0, 38.0, 0.0, 0.0, 0.0},
-      {60.0, 30.0, 25.0, -4.0, 3.0, 2.0},   {1.0, 1.0, 1.0, 0.0, 0.0, 0.0}};
-  const double ocrs[6] = {15.0, 15.0, 1.0, 1.0, 2.0, 1.0};
+      {60.0, 30.0, 25.0, -4.0, 3.0, 2.0},   {1.0, 1.0, 1.0, 0.0, 0.0, 0.0},
+      {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}};
+  const double ocrs[7] = {15.0, 15.0, 1.0, 1.0, 2.0, 1.0, 1.0};
   const double dirs[9][6] = {
       {1.2e-3, -4.0e-4, -5.0e-4, 3.0e-4, -1.0e-4, 1.0e-4}, {2.5e-2, -1.2e-2, -1.2e-2, 3.0e-3, -1.0e-3, 1.0e-3},
       {2.0e-3, 1.9e-3, 1.8e-3, 1.0e-4, -5.0e-5, 5.0e-5},   {1.5e-3, 0.0, 0.0, 1.0e-4, -5.0e-5, 3.0e-5},
@@ -101,7 +104,7 @@ int main() {
             HSParams p = make(lode, stiff, small != 0, c, sigma_t, (lode == LODE_MC) ? 10.0 : 0.0,
                               ten == 2 ? TENSION_RANKINE : TENSION_MEAN);
             g_rk_leg = (ten == 2) && rankine_active(p);
-            for (int s = 0; s < 6; ++s) {
+            for (int s = 0; s < 7; ++s) {
               HSState st0;
               initialize_state_from_stress(p, sigs[s], st0, ocrs[s]);
               if (s == 2) st0.gamma_p = 0.05;
@@ -157,8 +160,8 @@ int main() {
   std::printf("S: %ld return maps (regimes:", g_skipRuns);
   for (int r = 0; r < 16; ++r)
     if (g_regimes[r]) std::printf(" %d:%ld", r, g_regimes[r]);
-  std::printf(" refused:%ld)  P: %ld  F: %ld (worst linearity residual %.3e)  rankine: %ld\n", g_refused, nPred, nFrozen,
-              worstLin, g_rankine);
+  std::printf(" refused:%ld)  P: %ld  F: %ld (worst linearity residual %.3e)  rankine: %ld  cap at the cut: %ld\n",
+              g_refused, nPred, nFrozen, worstLin, g_rankine, g_cut_cap);
   // the sweep must reach the elastic, a plastic and the refused regimes
   check(g_regimes[REGIME_ELASTIC] > 0, "coverage: elastic");
   int nPlastic = 0;
@@ -166,6 +169,7 @@ int main() {
     if (r != REGIME_ELASTIC && r != REGIME_REFUSED && g_regimes[r] > 0) ++nPlastic;
   check(nPlastic >= 4, "coverage: >= 4 plastic regimes", nPlastic);
   check(g_rankine > 0, "coverage: Rankine returns (WP-310 G05)");
+  check(g_cut_cap > 0, "coverage: the hardening cap at the mean cut (WP-1368)");
   if (g_fail == 0) {
     std::printf("HS IMPLEX SKIP CHECK: ALL PASS (%ld checks)\n", g_checks);
     return 0;

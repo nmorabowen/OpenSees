@@ -2365,9 +2365,9 @@ inline bool solve_regime4_corner(
 // ---------------------------------------------------------------------------
 //  p is held at p_cut by the tension multiplier; q stays continuous with the cone
 //  regimes: q = q_tr when (p_cut, q_tr) is inside the shear cone, the failure line
-//  and the (non-hardening) cap; otherwise q solves the shear residual at p = p_cut,
+//  and the committed cap; otherwise q solves the shear residual at p = p_cut,
 //  R(q) = Phi_s(p_cut, q) - gamma_p_n - c_gam (q_tr - q) / (3 Ge) = 0, or sits on the
-//  failure line / cap if those bind first. This is the single tension return, used above the
+//  failure line, or on the hardening cap (WP-1368, below). This is the single tension return, used above the
 //  apex and at the floored apex p_cut = p_min - a alike (Ladruno WP-285 G07), where p_hat =
 //  max(p_min, p_cut + a) = p_min keeps the disc q <= M_c p_min / Theta that the failure cone
 //  admits there. Collapsing to the hydrostatic point (q = 0) instead was a stress jump of
@@ -2375,19 +2375,33 @@ inline bool solve_regime4_corner(
 //  Returns false when the shear dilatancy alone lifts p back above p_cut
 //  (lambda_t = (p_cut - p_tr)/Ke - sin(psi_m) dgamma < 0): the tension surface is then
 //  not active and the ordinary regimes apply. sens rows: (p, q) wrt (p_tr, q_tr, x, Ge).
+//  Ladruno WP-1368 (issue 1368): the cap hardens here as in regimes 3-5. Where it binds (q_cap < min(q_tr, q_fail)
+//  and the shear surface is not violated at q_cap) q is the root on [q_cap, min(q_tr, q_fail)] of
+//    G(q) = <Phi_s(p_cut, q) - gamma_p_n> / c_gam + k d_v - (q_tr - q) / (3 Ge),   k = q / (alpha^2 p_hat),
+//    d_v(q) = cap_dv_inverse(P),  P = sqrt(q^2 / alpha^2 + p_hat^2),
+//  the deviatoric balance q = q_tr - 3 Ge (dgam / c_gam + k d_v) with both surfaces met; G(q_cap) <= 0 and
+//  G(q_tr) >= 0. G(q_fail) < 0: q = q_fail and dgam = c_gam ((q_tr - q) / (3 Ge) - k d_v). pp_out = P - a.
+//  The cap's compaction enters lambda_t = (p_cut - p_tr) / Ke - sin(psi_m) dgam + d_v, so the return can be
+//  active with p_tr > p_cut (the hand-over in return_map_3d_comp). A cap frozen at p_p_n gave a stress-free
+//  cohesive point 1.5 kPa of its 17.5 kPa shear strength, and a stress jump at p_tr = p_cut.
 //  mode_out (Ladruno WP-285, G07 floor), written only on a true return: 0 q = q_tr, 1 shear root,
-//  2 failure line, 3 cap. Modes 2 and 3 pin q as well as p (both independent of the trial), the
-//  "fully detached" returns that get the tangent floor in return_map_3d_comp. q_lim_out (Ladruno
-//  WP-285 part 3), written only on a true return: the q_lim = min(q_fail, q_cap) the mode test
-//  compared q_tr with. It is exactly 0.0 when the cap has collapsed to the apex at p_cut (c' = 0
-//  and p_p = p_min: the stress-free cohesionless point); mode 0 there means q_tr == 0 and every
-//  q_tr > 0 is mode 3, so return_map_3d_comp floors that mode 0 too.
+//  2 failure line, 3 cap, 4 shear + cap, 5 failure line + cap. Modes 2 and 5 pin q as well as p (both
+//  independent of the trial), the "fully detached" returns that get the tangent floor in return_map_3d_comp.
+//  q_lim_out (Ladruno WP-285 part 3), written only on a true return: the q_lim = min(q_fail, q_cap) the mode
+//  test compared q_tr with. It is exactly 0.0 when the cap has collapsed to the apex at p_cut (c' = 0
+//  and p_p = p_min: the stress-free cohesionless point); return_map_3d_comp floors every mode there.
+//  lam_tol: the slack of the lambda_t test (a strain), > 0 only on the hand-over, where the cone already
+//  returned below the cut and lambda_t can be 0 to round-off. cap_hardens = false (a step that starts below the
+//  pressure floor, starts_below_floor): the cap stays at p_p_n and q = q_cap is pinned (mode 3, floored).
+template <class T>
+inline T cap_dv_inverse(const HSParams& p, double p_p_n, const typename hs_nd<T>::type& pp_hat_target);
+
 inline bool solve_tension_corner(
     const HSParams& p, double p_cut, double p_tr, double q_tr,
     double Theta, double dTheta_dx, double k3, double dk3_dx, double Theta_sig, double dTheta_sig_dx,
     double k1, double dk1_dx, double Ke, double Ge, double gamma_p_n, double p_p_n, double void_ratio,
-    double& q_out, double& dgam_out, double sens[2][4], int* mode_out = nullptr,
-    double* q_lim_out = nullptr) {
+    double& q_out, double& dgam_out, double& pp_out, double sens[2][4], int* mode_out = nullptr,
+    double* q_lim_out = nullptr, double lam_tol = 0.0, bool cap_hardens = true) {
   for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = 0.0;
   const double alpha2 = p.alpha_cap * p.alpha_cap;
   const double p_hat  = std::max(p.p_min, p_cut + p.a_apex);
@@ -2414,7 +2428,7 @@ inline bool solve_tension_corner(
   };
 
   double q = 0.0;
-  int mode = 0;  // 0: q = q_tr, 1: shear root, 2: failure line, 3: cap
+  int mode = 0;  // 0: q = q_tr, 1: shear root, 2: failure line, 3: cap, 4: shear + cap, 5: failure line + cap
   double q_hi = std::min(q_tr, q_lim);
   double R_hi = 0.0, Rq_hi = 0.0;
   shear_res(q_hi, R_hi, Rq_hi);
@@ -2436,8 +2450,54 @@ inline bool solve_tension_corner(
     mode = 1;
   }
 
+  // Ladruno WP-1368: the hardening cap (modes 3, 4, 5).
+  const bool cap_on = (mode == 3) && cap_hardens;
+  double d_v = 0.0, k_cap = 0.0, dkd_dq = 0.0, G_q = 0.0;
+  if (cap_on) {
+    bool shear_on = false;
+    auto cap_terms = [&](double qq) {   // k d_v and its slope; d(d_v)/dP = beta (P / p_hat_ref)^-m
+      const double P = std::sqrt(qq * qq / alpha2 + p_hat * p_hat);
+      d_v    = cap_dv_inverse<double>(p, p_p_n, P);
+      k_cap  = qq / (alpha2 * p_hat);
+      const double dP_term = (P > pp_hat) ? p.beta_cap * std::pow(P / p.p_hat_ref, -p.m) * qq / (alpha2 * P) : 0.0;
+      dkd_dq = d_v / (alpha2 * p_hat) + k_cap * dP_term;
+    };
+    auto cap_res = [&](double qq) {     // G(q); sets G_q and shear_on
+      cap_terms(qq);
+      double Phi = 0.0, dPp = 0.0, dPq = 0.0;
+      phi_shear(p, p_cut, qq, Phi, dPp, dPq, k3, Theta_sig);
+      double G = k_cap * d_v - (q_tr - qq) * i3G;
+      G_q      = dkd_dq + i3G;
+      shear_on = Phi > gamma_p_n;
+      if (shear_on) {
+        double sp = 0.0, dsp = 0.0, dsq = 0.0, cg = 0.0, dcg_dx = 0.0, dcg_ds = 0.0;
+        rowe_dilatancy(p, p_cut, qq, void_ratio, sp, dsp, dsq, k3, Theta_sig);
+        gamma_factor(k1, dk1_dx, sp, cg, dcg_dx, dcg_ds);
+        G   += (Phi - gamma_p_n) / cg;
+        G_q += (dPq - (Phi - gamma_p_n) * dcg_ds * dsq / cg) / cg;
+      }
+      return G;
+    };
+    if (q_fail < q_tr && cap_res(q_fail) < 0.0) {
+      q    = q_fail;
+      mode = 5;
+    } else {
+      double lo = q_cap, hi = std::min(q_tr, q_fail);
+      q = hi;
+      for (int it = 0; it < 100; ++it) {   // safeguarded Newton on the bracket, as above
+        const double G = cap_res(q);
+        if (std::abs(G) < 1.0e-16 || (hi - lo) <= 1.0e-15 * hi) break;
+        if (G > 0.0) hi = q; else lo = q;
+        const double qn = (G_q > 0.0) ? q - G / G_q : 0.5 * (lo + hi);
+        q = (qn > lo && qn < hi) ? qn : 0.5 * (lo + hi);
+      }
+      cap_res(q);
+      mode = shear_on ? 4 : 3;
+    }
+  }
+
   double s_psim = 0.0;
-  if (mode == 2) {
+  if (mode == 2 || mode == 5) {
     s_psim = (p.emax > 0.0 && void_ratio >= p.emax && p.sin_psi > 0.0) ? 0.0 : p.sin_psi;
   } else if (mode != 0) {
     double d1 = 0.0, d2 = 0.0;
@@ -2446,13 +2506,18 @@ inline bool solve_tension_corner(
   double cg = 0.0, dcg_dx = 0.0, dcg_ds = 0.0;
   gamma_factor(k1, dk1_dx, s_psim, cg, dcg_dx, dcg_ds);
   double dgam = (mode == 0) ? 0.0 : cg * (q_tr - q) * i3G;
+  if (cap_on) dgam = (mode == 3) ? 0.0 : cg * ((q_tr - q) * i3G - k_cap * d_v);
 
   // Tension multiplier >= 0? (shear dilatancy, eps_v^p = -sin(psi_m) dgam, can lift p above
-  // p_cut by itself; then the tension surface is not active and the cone regimes apply.)
-  if ((p_cut - p_tr) / Ke - s_psim * dgam < 0.0) return false;
+  // p_cut by itself; then the tension surface is not active and the cone regimes apply.) The cap's compaction
+  // d_v pulls p down and raises it.
+  double lam_t = (p_cut - p_tr) / Ke - s_psim * dgam;
+  if (cap_on) lam_t += d_v;
+  if (lam_t < -lam_tol) return false;
 
   q_out    = q;
   dgam_out = dgam;
+  pp_out   = cap_on ? std::max(p_p_n, std::sqrt(q * q / alpha2 + p_hat * p_hat) - p.a_apex) : p_p_n;
   if (mode_out) *mode_out = mode;
   if (q_lim_out) *q_lim_out = q_lim;
   if (mode == 0) {
@@ -2467,8 +2532,20 @@ inline bool solve_tension_corner(
     sens[1][1] = (cg * i3G) / Rq;                          // -dR/dq_tr / R_q
     sens[1][2] = -(dPx - (dcg_dx + dcg_ds * dsx) * e) / Rq;  // -dR/dx / R_q
     sens[1][3] = -(cg * e / Ge) / Rq;                      // dR/dGe = +c_gam (q_tr - q)/(3 Ge^2)
-  } else if (mode == 2) {
+  } else if (mode == 2 || mode == 5) {
     sens[1][2] = -q / Theta * dTheta_dx;
+  } else if (cap_on) {                        // modes 3 and 4: dq/dtheta = -G_theta / G_q at the converged q
+    double G_x = 0.0;
+    if (mode == 4) {
+      double Phi = 0.0, dPp = 0.0, dPq = 0.0, dPx = 0.0;
+      phi_shear(p, p_cut, q, Phi, dPp, dPq, k3, Theta_sig, dk3_dx, dTheta_sig_dx, &dPx);
+      double sp = 0.0, dsp = 0.0, dsq = 0.0, dsx = 0.0;
+      rowe_dilatancy(p, p_cut, q, void_ratio, sp, dsp, dsq, k3, Theta_sig, dk3_dx, dTheta_sig_dx, &dsx);
+      G_x = (dPx - (Phi - gamma_p_n) * (dcg_dx + dcg_ds * dsx) / cg) / cg;
+    }
+    sens[1][1] = i3G / G_q;                         // G_qtr = -1 / (3 Ge)
+    sens[1][2] = -G_x / G_q;
+    sens[1][3] = -(((q_tr - q) * i3G) / Ge) / G_q;    // G_Ge = +(q_tr - q) / (3 Ge^2)
   }
   return true;
 }
@@ -2899,12 +2976,17 @@ inline bool solve_rankine_corner(
 //    rankine_mode  Ladruno WP-310 (G05): a testbed probe. When not null and the Rankine plane is active, the map
 //                 writes the solve_rankine_corner mode of a Rankine return there (RankineMode), or -1 when a cone
 //                 return was kept; nothing otherwise (an elastic return leaves it untouched). Never read.
+//    floor_start  Ladruno WP-1368: true = the STEP starts below the pressure floor of a cohesionless point. The
+//                 -substep driver projects such a start onto p_min before its first substep, so a substep cannot see
+//                 it in its own committed state: the driver passes it on, and every substep keeps the cap frozen at
+//                 the mean cut, as the step without -substep does (cap_hardens in return_map_3d_comp).
 // ---------------------------------------------------------------------------
 struct HSReturnHooks {
   const double* s_override  = nullptr;
   const double* ds_deps_ext = nullptr;
   bool tension_floor        = true;
   int* rankine_mode         = nullptr;
+  bool floor_start          = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -2925,6 +3007,18 @@ inline void plastic_strain_accumulate(double Ke, double Ge, const double sig_tr[
   const double pd = (d[0] + d[1] + d[2]) / 3.0;
   for (int i = 0; i < 3; ++i) eps_p_new[i] = eps_p_n[i] + (pd / (3.0 * Ke) + (d[i] - pd) / (2.0 * Ge));
   for (int i = 3; i < 6; ++i) eps_p_new[i] = eps_p_n[i] + d[i] / Ge;
+}
+
+// ---------------------------------------------------------------------------
+//  Ladruno WP-1368: a step that starts below the pressure floor
+// ---------------------------------------------------------------------------
+//  True when the mean cut is the floored apex (p_cut + a = p_min: c = 0) and the step's committed mean stress is under
+//  it (a stress-free start). There p = p_min is the stress of the floor, not of the load. A cap that hardens at the
+//  cut would balance a load under p_min with a strain of the wrong sign (a heave), without a message. With the frozen
+//  cap that load does not converge, which is what the point did before WP-1368. From the first accepted step on
+//  p_n >= p_min and the test is false. It reads the committed state only, so the map stays continuous in the strain.
+inline bool starts_below_floor(const HSParams& p, double p_cut, double p_start) {
+  return p_cut + p.a_apex <= p.p_min * (1.0 + 1.0e-9) && p_start < p_cut - 1.0e-9 * p.p_min;
 }
 
 // ---------------------------------------------------------------------------
@@ -3041,10 +3135,14 @@ inline ActiveRegime return_map_3d_comp(
   //    for psi > 0 and Newton cycled (the T5 associated Prandtl-strip wall, quirk
   //    WP-285-hs-floored-apex-tension-skips-lambda-t). The tangent is now the consistent one of
   //    solve_tension_corner, floored as below.
-  //    Ladruno WP-285 (G07 floor, owner decision 2026-12-10): in the corner's modes 2 (failure
-  //    line at p_cut) and 3 (cap at p_cut) q is pinned as well as p, so the consistent tangent
+  //    Ladruno WP-1368: the cap hardens at the cut, and a cone return below the cut goes to the same corner
+  //    (the block before 4.). With a frozen cap the stress jumped at p_tr = p_cut (0.55 kPa on the deck of issue
+  //    1368), and a cohesive point kept the strength of its last cap position.
+  //    Ladruno WP-285 (G07 floor, owner decision 2026-12-10): in the corner's modes 2 (failure line at p_cut) and
+  //    5 (failure line and cap), and in 3 with a frozen cap, q is pinned as well as p, so the consistent tangent
   //    annihilates the meridional plane (along an axisymmetric deviator, e.g. an oedometer, every
-  //    strain). At such a FULLY DETACHED point, at the floored apex and above it alike, the tangent
+  //    strain). Modes 3 and 4 with the hardening cap keep a deviatoric stiffness and get no floor (WP-1368).
+  //    At such a FULLY DETACHED point, at the floored apex and above it alike, the tangent
   //    gets 1e-3 * C_e (the old case-(a) floor) added to the consistent one at the end (TANGENT
   //    ONLY: stress, history and regime keep their bits; nothing when !doTangent).
   //    Ladruno WP-285 part 3 (owner decision 2026-12-10: "Floor it: floor mode 0 only where
@@ -3066,7 +3164,26 @@ inline ActiveRegime return_map_3d_comp(
   double p_new = p_tr, q_new = q_tr;
   double sens[2][4] = {{1.0, 0.0, 0.0, 0.0}, {0.0, 1.0, 0.0, 0.0}};
   bool solved = false;
-  bool detached = false;   // WP-285 G07 floor: tension corner mode 2 or 3, or 0 at q_lim == 0
+  bool detached = false;   // WP-285 G07 floor: tension corner mode 2 or 5 (3: frozen cap), or any mode at q_lim == 0
+  // The mean-cut return, called for p_tr <= p_cut (below) and for a cone return under the cut (before 4.).
+  // A step that starts below the pressure floor of a cohesionless point (starts_below_floor; under -substep the
+  // driver passes it as hooks.floor_start) keeps the cap frozen.
+  const double p_start = (st_n.sig[0] + st_n.sig[1] + st_n.sig[2]) / 3.0;
+  const bool cap_hardens = !hooks.floor_start && !starts_below_floor(p, p_cut, p_start);
+  auto take_mean_corner = [&](double lam_tol) {
+    double q_t = 0.0, dgam_t = 0.0, pp_t = 0.0, sens_t[2][4], q_lim_t = -1.0;
+    int mode_t = -1;
+    if (!solve_tension_corner(p, p_cut, p_tr, q_tr, Theta, dTheta_dx, k3, dk3_dx, Theta_sig, dTheta_sig_dx,
+                              k1, dk1_dx, Ke, Ge, st_n.gamma_p, st_n.p_p, st_n.void_ratio, q_t, dgam_t, pp_t, sens_t,
+                              &mode_t, &q_lim_t, lam_tol, cap_hardens))
+      return false;
+    p_new = p_cut; q_new = q_t; st_new.gamma_p = st_n.gamma_p + dgam_t; st_new.p_p = pp_t;
+    for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens_t[r][c];
+    regime   = REGIME_TENSION;
+    solved   = true;
+    detached = mode_t == 2 || mode_t == 5 || (mode_t == 3 && !cap_hardens) || q_lim_t == 0.0;
+    return true;
+  };
   // Ladruno WP-310 (G13): at phi = 0 the tension block is p = p_cut = -sigma_t with q from solve_phi0_q (p row of
   // sens 0); detached (the G07 floor) in its failure mode 2, where q is pinned too. Handed to step 4 like every regime.
   if (p.phi0 && p_tr <= p_cut) {
@@ -3080,18 +3197,7 @@ inline ActiveRegime return_map_3d_comp(
     solved   = true;
     detached = (mode_t == 2);
   } else if (p_tr <= p_cut) {
-    double q_t = 0.0, dgam_t = 0.0, sens_t[2][4];
-    int mode_t = -1;
-    double q_lim_t = -1.0;
-    if (solve_tension_corner(p, p_cut, p_tr, q_tr, Theta, dTheta_dx, k3, dk3_dx, Theta_sig, dTheta_sig_dx,
-                             k1, dk1_dx, Ke, Ge, st_n.gamma_p, st_n.p_p, st_n.void_ratio, q_t, dgam_t, sens_t,
-                             &mode_t, &q_lim_t)) {
-      p_new = p_cut; q_new = q_t; st_new.gamma_p = st_n.gamma_p + dgam_t;
-      for (int r = 0; r < 2; ++r) for (int c = 0; c < 4; ++c) sens[r][c] = sens_t[r][c];
-      regime = REGIME_TENSION;
-      solved = true;
-      detached = (mode_t == 2 || mode_t == 3) || (mode_t == 0 && q_lim_t == 0.0);
-    }
+    take_mean_corner(0.0);
   }
 
   // 2. Evaluate trial yield functions at (p_tr, q_tr, x_tr):
@@ -3219,6 +3325,17 @@ inline ActiveRegime return_map_3d_comp(
       regime = REGIME_FAILURE_CAP;
       solved = true;
     }
+  }
+
+  // Ladruno WP-1368: p >= p_cut in every regime. With p_tr > p_cut the cap's compaction can still carry the return below
+  // the cut (regimes 3-5; regimes 1 and 2 under a contractant psi), and at the floored apex the cone regimes can
+  // have no solution at all: both go to the mean corner, from the committed state. Its lambda_t is then >= 0 up to
+  // round-off (at lambda_t = 0 the corner and the cone return are the same point, so the stress is continuous in the
+  // strain). A corner that refuses keeps a cone return within round-off of the cut and refuses the step otherwise.
+  if (!rk && !p.phi0 && cap_hardens && regime != REGIME_TENSION && (!solved || p_new < p_cut)) {
+    if (!take_mean_corner(1.0e-14 * std::max(p.p_ref, std::max(std::abs(p_tr), q_tr)) / Ke) &&
+        solved && p_new < p_cut - 1.0e-12 * p.p_ref)
+      return REGIME_REFUSED;
   }
 
   // Ladruno WP-310 (G05): the Rankine plane sigma_3 = p - k3 q >= s3c, cone first. A cone or cap return (regimes
@@ -3367,7 +3484,7 @@ inline ActiveRegime return_map_3d_comp(
 
   // Ladruno WP-285 (G07 floor, owner decision 2026-12-10: "keep a 1e-3*C_e tangent floor at a
   // fully detached tension point ... Only the tangent changes"): C_alg = C_consistent + 1e-3 C_e at
-  // a tension-corner return in mode 2 or 3, and (WP-285 part 3, owner decision 2026-12-10) in mode 0
+  // a tension-corner return in mode 2 or 5, and (WP-285 part 3, owner decision 2026-12-10) in any mode
   // at q_lim == 0, the stress-free c' = 0 point (see 1.); where the consistent tangent vanishes this
   // is the pre-G07 case-(a) apex tangent bit for bit, and at the mode-0 point its bulk part
   // 1e-3 K_e is restored. Both branches above returned already when !doTangent.
@@ -3694,6 +3811,9 @@ inline ActiveRegime return_map_3d_comp_substep_run(
       if (S.sig[i] != st_n.sig[i]) info.projected = 1;
   }
 
+  // Ladruno WP-1368: the start of the STEP, before the projection of (b); every substep gets it.
+  const bool floor_start = starts_below_floor(p, p_cut, p_n);
+
   // (c) substeps
   double T = 0.0, dT = 1.0;
   ActiveRegime reg = REGIME_ELASTIC;
@@ -3710,7 +3830,8 @@ inline ActiveRegime return_map_3d_comp_substep_run(
     double g_a[6], g_1[6];
     const double s_a = stiffness_scale_at(p, S.sig, g_a);
     HSReturnHooks h1;
-    h1.s_override = &s_a;
+    h1.s_override  = &s_a;
+    h1.floor_start = floor_start;
     HSState S1, S2;
     double C1[6][6], C2[6][6];
     ActiveRegime r1 = return_map_3d_comp(p, S, eb, S1, C1, true, h1);
@@ -3728,6 +3849,7 @@ inline ActiveRegime return_map_3d_comp_substep_run(
       HSReturnHooks h2;
       h2.s_override  = &s_m;
       h2.ds_deps_ext = dsm;
+      h2.floor_start = floor_start;
       r2 = return_map_3d_comp(p, S, eb, S2, C2, true, h2);
     }
     if (r1 == REGIME_REFUSED || r2 == REGIME_REFUSED) {
