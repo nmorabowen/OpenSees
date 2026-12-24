@@ -292,7 +292,12 @@ FAMILIES = {
                           # "aligned" on gimp (8 of the 10 have a block of half the slab's density), so
                           # must_kill below names the cases of the default half.
                           "OLDNORMAL": ["test_ladruno_mpm_contact_normal.py"],
-                          "NOFALLBACK": ["test_ladruno_mpm_contact_normal.py"]},
+                          "NOFALLBACK": ["test_ladruno_mpm_contact_normal.py"],
+                          # WP-319 (N17): HELDNOISE restores Amendment 3's rule at the nodes of a
+                          # `fix` face (no A4.2, never flag 5). Gate rows: it turns N17 a, b, c and
+                          # the quarter pile of f red. The floor is provisional at one kill (0.01)
+                          # until the built mutant is scored, then ratcheted; never lower it.
+                          "HELDNOISE": ["test_ladruno_mpm_contact_held.py"]},
         # WP-265: IDENT 14/14 = 1.0 on dist/mut_MPM_IDENT built from d77caf8fd
         # (232l_mpm_two_phase.md, T11), re-measured 14/14 on the WP-265 tree (9487ef843,
         # 2026-11-29); the floor stays under it like the others. Every one of them must die.
@@ -312,13 +317,18 @@ FAMILIES = {
                                     "test_ladruno_mpm_contact_normal::test_n1_flat_matrix[0.75-2.0-0.3-bspline2]",
                                     "test_ladruno_mpm_contact_normal::test_n2_",
                                     "test_ladruno_mpm_contact_normal::test_n5_3d_tilted_short"],
-                      "NOFALLBACK": ["test_ladruno_mpm_contact_normal::test_n12_"]},
+                      "NOFALLBACK": ["test_ladruno_mpm_contact_normal::test_n12_"],
+                      "HELDNOISE": ["test_ladruno_mpm_contact_held::test_n17a_",
+                                    "test_ladruno_mpm_contact_held::test_n17b_",
+                                    "test_ladruno_mpm_contact_held::test_n17c_thin_slab_on_a_roller_base[gimp-1-0.0]",
+                                    "test_ladruno_mpm_contact_held::test_n17f_quarter_pile[gimp]"]},
         "min_score": {"ZERO": 0.46, "SCALE": 0.38, "IDENT": 0.90,
                       "NOAPPROACH": 0.34, "NORMALFLIP": 0.52, "NOFRICTION": 0.47,
                       "RSTFRESH": 0.17, "RSTNOTALLY": 0.17, "RSTNOROWS": 0.17,
                       "RSTNOMF": 0.72,   # WP-303: measured, see paths_by_mode
                       "GVSTARTLESS": 0.54, "RSTSILENT": 0.09,   # WP-306: measured, see paths_by_mode
-                      "OLDNORMAL": 0.59, "NOFALLBACK": 0.15},   # WP-319: measured, see paths_by_mode
+                      "OLDNORMAL": 0.59, "NOFALLBACK": 0.15,   # WP-319: measured, see paths_by_mode
+                      "HELDNOISE": 0.01},   # WP-319 (N17): provisional, not measured yet
     },
     # --- WP-3 lanes: gates NOT yet inserted in these families' elements. -----
     # Registering the paths here is deliberate (it documents the intended
