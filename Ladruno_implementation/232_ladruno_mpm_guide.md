@@ -635,12 +635,26 @@ mpm contact 1 2 -mu 0.3
   gives the same bits, and grid conditions (fix, wall, gridvel) still win at that node. Local
   damping acts on each field's net force after contact. A no-penetration pass also runs in the
   second projection.
-- **Limits.** The fallback counts tell you when the bodies overlap: `nFallbackCum` should stay near
-  zero. If it grows, the contact is too soft or the step too long, and an overlap of more than about
-  two cells is no longer pushed apart. The normal sees only the particles within the node's support
-  and treats each body as convex there, so a groove narrower than about two cells is filled. Particle
-  half-lengths do not follow the deformation, so a strongly compressed surface closes its gap a little
-  early. A rolling body loses speed in proportion to h/R: use at least 16 cells per radius for 5 %.
+- **Limits.**
+  - *Friction next to a fixed face.* Where the contact surface is parallel to a face held by `fix` and
+    a body between them is thin, the `fix` takes the normal force at the nodes of the face, and the
+    friction that belongs to it is missing. On a roller face the bodies then slide **too far**: 1.6
+    times the closed form for a slab of half a cell, μ 0.3 (#1475). The run says so once per epoch
+    (`WARNING mpm contact -- friction is not carried …`). Keep a body of at least 1 cell (gimp,
+    linear), 1.5 cells (bspline2) or 2 cells (bspline3) between the contact surface and the fixed
+    face. Without friction no thickness is needed. On a face with every component fixed the thin body
+    does not slide at all, whatever the contact does.
+  - *Concave corners.* The normal sees only the particles within the node's support and treats each
+    body as convex there. A groove narrower than about two cells is filled, and so is the corner
+    between a floor and a wall: a block that slides into it at 1 m/s runs up a slope that is not
+    there, by up to 0.11 m at its edge. Refining the grid does not cure it, and no tally shows it.
+  - *Overlaps.* An overlap of more than about two cells is no longer pushed apart. The contact is then
+    too soft or the step too long. `nFallbackCum` does not tell you: it also grows, step by step, at a
+    pair node in a concave corner where nothing overlaps. Look at the particles.
+  - *Compression.* Particle half-lengths do not follow the deformation, so a strongly compressed
+    surface closes its gap a little early.
+  - *Rolling.* A rolling body is too slow on a coarse grid: by 38 to 48 % at 4 cells per radius, 7 to
+    23 % at 8 and at most 4 % at 16. Use at least 16 cells per radius for 5 %.
 - **Off is today's code.** With no row the step is the existing serial or threaded step, bit for
   bit. With rows, `ladrunoThreads` gives the same bits at every thread count, as WP-253 does.
 - **Refused at a step** (the step changes nothing; the line names the node and the step index):
@@ -652,22 +666,27 @@ mpm contact 1 2 -mu 0.3
   - route S (a two-phase body, a plate, pfix or a traction);
   - a row whose body has no particle.
 
-  A mode-F restart keeps the rows and the tallies (pack v6, WP-301; the last five since v11, WP-319,
-  and an older pack restores those as zeros); the dumps of the last step are not kept.
-- **Reading it.** `mpm debug contact` returns 21 numbers: the rows, the last attempt (accepted,
+  A mode-F restart keeps the rows and the tallies (pack v6, WP-301; the last six since v11, WP-319: an
+  older pack restores those as zeros and says once that its run had another contact normal); the dumps
+  of the last step are not kept.
+- **Reading it.** `mpm debug contact` returns 22 numbers: the rows, the last attempt (accepted,
   pair nodes, approaching, sticking, zero-normal and refused nodes, then the normal and tangential
   impulse and the energy removed), and the epoch's accepted steps and cumulative impulses and
   energy, then the second-projection corrections and the nodes the gap test held open (approaching,
-  gap > 0), then the energy friction and impact dissipated (last attempt and cumulative, `Ed`,
-  `EdCum`), the nodes whose normal came from a fallback (by gradients, by centroids) and the
-  cumulative count of all fallbacks. Use `EdCum`, not `WCum`, for an energy balance: `WCum` is
-  computed from the trial velocity and grows with the time step even for a block at rest. `rows`
+  gap > 0), then the net work the contact took out of the two bodies by friction and impact (last
+  attempt and cumulative, `Ed`, `EdCum`), the nodes whose normal came from a fallback (by gradients,
+  by centroids), the cumulative count of all node-steps without a hull normal (`nFallbackCum`), and
+  the nodes on a face held by `fix` that need no contact normal (`nHeldFlat`). Use `EdCum`, not
+  `WCum`, for an energy balance: `WCum` is computed from the trial velocity and grows with the time
+  step even for a block at rest. `Ed` can be slightly negative during an impact, and the error of the
+  time integration itself is not in it. `rows`
   lists [A B μ]. `record on` keeps the last attempt's per-node dumps for
   `nodes` (the pair nodes) and `grid` (every active field node). Classic Tcl returns them at full
   precision.
-- **Mutation gate (C10).** Family MPM has five contact mutants: NOAPPROACH (no approach test),
-  NORMALFLIP (the normal flipped), NOFRICTION (no friction), OLDNORMAL (the older normal and gap)
-  and NOFALLBACK (no normal for overlapping hulls).
+- **Mutation gate (C10).** Family MPM has six contact mutants: NOAPPROACH (no approach test),
+  NORMALFLIP (the normal flipped), NOFRICTION (no friction), OLDNORMAL (the older normal and gap),
+  NOFALLBACK (no normal for overlapping hulls) and HELDNOISE (the older rule at the nodes of a fixed
+  face).
 
 ## Verification
 
