@@ -34,3 +34,12 @@ status: "open (rule; designed out of LadrunoHS -substep in WP-285 G14; -substep 
   stress integration, IMPL-EX correction splits) started from a state its own yield conditions
   reject: make the start admissible first, with no strain, so the strain path is integrated
   from an admissible point and the result does not depend on the schedule.
+
+#### Follow-up (WP-1368)
+
+The projection hides the start from the substeps: after it every substep sees p_n = p_min, not the stress-free point.
+A rule that depends on where the STEP started cannot be read from a substep's own committed state. WP-1368 needs one
+(the cap stays frozen at the mean cut when the step starts below p_min, c = 0). Without help the substeps hardened the
+cap, and a load of 0.05 kPa converged with a heave only under `-substep`. The driver now evaluates the rule before the
+projection and passes it to every substep (`HSReturnHooks::floor_start`). Gate: kernel_check exit 68, part c0, and
+`tests/test_wp1368_hs_tension_cut.py::test_substep_does_not_accept_a_load_below_p_min`.

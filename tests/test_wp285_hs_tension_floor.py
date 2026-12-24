@@ -24,6 +24,9 @@ where q_lim = 0, the stress-free c' = 0 apex point: test_stress_free_apex_first_
 predictor tangent), the matrix and factor the floored-apex collapse (case a) returned from WP-210
 until WP-285 G07; where the consistent tangent vanishes it is that tangent bit for bit. Stress, history and
 regime keep their bits (kernel_check 34, the dual check's floor rows).
+Since WP-1368 (issue 1368) the cap hardens at p_cut, and the old mode 3 is split: 3 on the cap, 4 on the shear surface
+and the cap, 5 on the failure line and the cap. Modes 3 and 4 keep a deviatoric stiffness and get no floor. The trigger
+is now modes 2 and 5, a cap held frozen (a point that starts below p_min), and q_lim = 0.
 
 The deck that shows it is WP-282's bare InitialStateAnalysis hold
 (test_wp282_hs_initial_state_analysis.py::test_bare_isa_off_keeps_the_state_and_resettles) with

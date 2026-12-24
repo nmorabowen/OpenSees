@@ -25,8 +25,8 @@ verifies:
      with the default map, the strength-reduction and stress-free projections, continuity and
      the wild-increment bound (the harness exits 26-29).
   8. WP-285 (G07 floor, owner decision): the TFLOOR lines (stderr) of the tension-tangent floor at a
-     fully detached tension return (tension corner modes 2 and 3, and since WP-285 part 3 mode 0 at
-     q_lim == 0, the stress-free c' = 0 apex point): state and regime bit for bit with the no-floor
+     fully detached tension return (tension corner modes 2 and 5, mode 3 with a frozen cap (WP-1368), and
+     every mode at q_lim == 0, the stress-free c' = 0 apex point): state and regime bit for bit with the no-floor
      computation, C_alg == C_nofloor + 1e-3 C_e there and untouched elsewhere, nothing done when
      doTangent is false (the harness exits 34).
   9. WP-285 (G07): the G07 lines (stderr) of the floored-apex tension check: continuity sweeps of
@@ -52,6 +52,10 @@ verifies:
      ISONV / ISOCNV lines of the same trials from a committed gamma_p > 0 (deviatoric scale 1, review round 1).
  14. WP-1264: a failure return is accepted only inside the shear surface (the harness exits 64). The WP1264 lines
      (stderr) are compared with the oracle in test_wp1264_hs_dense_cap_return.py.
+ 15. WP-1368: the WP1368 lines (stderr) of the hardening cap at the mean tension cut: no stress jump when the trial
+     crosses the cut, the shear strength of a stress-free cohesive point, no return below the cut in 200,000 random
+     steps, the tangent and the surfaces in corner modes 3 to 5, and the stop of a cohesionless point under p_min,
+     also with -substep (the harness exits 68).
 """
 
 from __future__ import annotations
@@ -384,8 +388,9 @@ def test_cpp17_kernel_tension_floor(tmp_path: Path) -> None:
     2026-12-10 before the first run against the floored header:
       row   every tension return of the scenarios (MC and MN, HS and HSsmall, case b) has ok = 1 (state
             and regime == the no-floor computation; C_alg == C_nofloor + 1e-3 C_e entry for entry
-            where detached, memcmp-equal elsewhere), and detached exactly when the mode is 2 or 3;
-      modes per lode shape every tension mode 0..3 is exercised;
+            where detached, memcmp-equal elsewhere), and detached exactly when the mode is 2 or 5, or 3 with
+            a frozen cap (the row's last field; WP-1368: before it, 2 or 3);
+      modes per lode shape every tension mode 0..5 is exercised (0..3 before WP-1368);
       oedo  the WP-282 bare InitialStateAnalysis-off oedometer state with c' = 1 is detached, its
             no-floor C_yy is singular (<= 1e-6 C_e_yy; round-off: this check prints 3.2e-11 kPa MC
             and 4.0e-14 MN, the G07 report's probe of the binary measured 1.2e-11) and its C_yy is
@@ -399,13 +404,13 @@ def test_cpp17_kernel_tension_floor(tmp_path: Path) -> None:
             "Floor it: floor mode 0 only where q_lim = 0, the stress-free c' = 0 point"; bars fixed
             before the first run) a mode-0 return whose q_lim (the solver's own min(q_fail, q_cap),
             copied in tf_mode) is exactly 0.0 is detached too: the cap has collapsed to the apex at
-            p_cut, q_tr == 0 there and every q_tr > 0 is mode 3. Five rows per lode shape from the
+            p_cut, q_tr == 0 there and every q_tr > 0 is mode 3 (frozen). Five rows per lode shape from the
             stress-free start of the oedo decks: sf_c0_zero (zero increment: mode 0, qlim0 1),
             sf_c0_isoe / sf_c0_isoc (isotropic 1e-6) detached and ok, their bulk m^T C m / 9 the
             floor's, 1e-3 m^T C_e m / 9 to 1e-6 relative (the oedo bar): the pre-G07 apex tangent's bulk
             part restored; sf_c1_zero / sf_c1_isoe (c' = 1: mode 0 with q_lim > 0) NOT detached,
             memcmp-unchanged, bulk <= 1e-6 of the floor's (the unfloored 2 G I_dev kept). Every row:
-            detached exactly when the mode is 2 or 3, or 0 with qlim0 1. The boundary of the rule
+            detached exactly by the rule of `row`, or with qlim0 1. The boundary of the rule
             (review round 1, bars fixed before the run; the last field of an sf line is q_lim):
             sf_c0_hard / sf_c0_ulp, the c' = 0 deck at sigma = (3/32) I with p_p = p_min (1 + 1e-12)
             / nextafter(p_min) (the cap not collapsed), zero increment: mode 0, 0 < q_lim < 1e-6 /
@@ -418,9 +423,10 @@ def test_cpp17_kernel_tension_floor(tmp_path: Path) -> None:
     rows = [ln.split() for ln in stderr.splitlines() if ln.startswith("TFLOOR ")]
     body = [r[2:] for r in rows if r[1] == "row"]
     assert len(body) >= 40, stderr
-    for lode, name, mode, qlim0, det, ok in body:
+    for lode, name, mode, qlim0, det, ok, frozen in body:
         assert ok == "1", (lode, name, mode, qlim0, det)
-        floored = mode in ("2", "3") or (mode == "0" and qlim0 == "1")
+        floored = mode in ("2", "5") or (mode == "3" and frozen == "1") or qlim0 == "1"
+        assert frozen == "0" or "_c0_" in name, (lode, name)   # only a cohesionless step from under p_min
         assert det == ("1" if floored else "0"), (lode, name, mode, qlim0, det)
     sf = [r[2:] for r in rows if r[1] == "sf"]
     assert sorted((r[0], r[1]) for r in sf) == sorted(
@@ -442,8 +448,8 @@ def test_cpp17_kernel_tension_floor(tmp_path: Path) -> None:
         else:
             assert (mode, qlim0, det) == ("0", "0", "0"), (lode, name, mode, qlim0, det)
             assert abs(b_on) <= 1.0e-6 * 1.0e-3 * b_e, (lode, name, b_on, b_e)
-    modes = {r[2]: [int(v) for v in r[3:7]] for r in rows if r[1] == "modes"}
-    assert sorted(modes) == ["0", "1"], modes   # LODE_MC, LODE_MN
+    modes = {r[2]: [int(v) for v in r[3:]] for r in rows if r[1] == "modes"}
+    assert sorted(modes) == ["0", "1"] and all(len(c) == 6 for c in modes.values()), modes   # LODE_MC, LODE_MN
     for lode, counts in modes.items():
         assert all(n > 0 for n in counts), (lode, counts)
     casea = {r[2]: (int(r[3]), int(r[4])) for r in rows if r[1] == "casea"}
@@ -454,7 +460,7 @@ def test_cpp17_kernel_tension_floor(tmp_path: Path) -> None:
     assert len(oedo) == 4, rows
     for lode, mode, c_off, c_on, c_e in oedo:
         c_off, c_on, c_e = float(c_off), float(c_on), float(c_e)
-        assert mode in ("2", "3"), (lode, mode)
+        assert mode == "2", (lode, mode)
         assert abs(c_off) <= 1.0e-6 * c_e, (lode, c_off, c_e)
         assert abs(c_on / (1.0e-3 * c_e) - 1.0) <= 1.0e-6, (lode, c_on, c_e)
     assert [r[2] for r in rows if r[1] == "dotangent"] == ["1"], rows
@@ -488,7 +494,32 @@ def test_cpp17_kernel_g07_floored_apex(tmp_path: Path) -> None:
     for _, _, lode, rel in fds:
         assert float(rel) <= 1.0e-7, (lode, rel)
     for _, _, lode, mode, det, ok in floors:
-        assert det == "1" and mode in ("2", "3") and ok == "1", (lode, mode, det, ok)
+        assert det == "1" and mode == "2" and ok == "1", (lode, mode, det, ok)
+
+
+def test_cpp17_kernel_wp1368_tension_cut(tmp_path: Path) -> None:
+    """WP-1368 (issue 1368): the cap hardens at the mean tension cut, and a cone return below the cut goes to the same
+    corner. The harness exits 68 on a failed mark (the comment block above check_wp1368_tension_cut in
+    ladruno_hs_kernel_check.cpp, fixed before the first run); here its WP1368 lines (stderr) are read back, so a block
+    that stopped printing fails too. With the kernel before WP-1368 the jump is 0.5506 kPa, the shear stresses are
+    1.48 / 0.74 / 2.34 kPa, and 1,480 of 100,000 random returns lie below the cut."""
+    _, stderr = _compile_and_run_cpp_check(tmp_path)
+    rows = [ln.split()[1:] for ln in stderr.splitlines() if ln.startswith("WP1368 ")]
+    assert ["OK"] in rows, stderr[-3000:]
+    by = {k: [r[1:] for r in rows if r[0] == k] for k in ("jump", "shear", "cut", "fd", "surf", "c0")}
+    assert [r[0] for r in by["jump"]] == ["0", "1"] and all(float(r[2]) < 1.0e-9 for r in by["jump"]), by["jump"]
+    want = {"20": 17.547, "5": 4.5315, "50": 40.611}
+    assert len(by["shear"]) == 18, by["shear"]
+    for c, ev, n, tau, p in by["shear"]:
+        assert abs(float(tau) / want[c] - 1.0) <= 1.0e-3, (c, ev, n, tau)
+    assert [r[0] for r in by["cut"]] == ["1", "1000"], by["cut"]
+    for _, n, refused, over, below, worst in by["cut"]:
+        assert int(n) == 100000 and int(over) > 0 and int(below) == 0 and float(worst) <= 1.0e-12, by["cut"]
+    assert sorted((r[0], r[1]) for r in by["fd"]) == [(m, h) for m in "345" for h in "01"], by["fd"]
+    for m, h, n, err in by["fd"]:
+        assert int(n) >= 50 and float(err) < 1.0e-6, (m, h, n, err)
+    assert len(by["surf"]) == 1 and by["surf"][0][5] == "1", by["surf"]
+    assert [r[0] for r in by["c0"]] == ["0", "3"] and all(int(r[1]) < 0 for r in by["c0"]), by["c0"]
 
 
 
@@ -581,12 +612,13 @@ def test_cpp17_kernel_g11_contractancy(tmp_path: Path) -> None:
     fails too, and the admissibility minimum is checked against tests/ladruno_hs_reference.py. Bars fixed before the
     runs (wave-c/G11/declarations_after.md, with amendment 1: the two near-failure regime-1 legs are judged by a
     Richardson central difference at the same 1e-7, the plain one carrying an O(h^2) truncation of ~1e-6 there on the
-    shipped default rule too)."""
+    shipped default rule too). WP-324: the liDafalias values at phi 35, psi 5 for four K0nc (G11VAL) equal the Python
+    mirror to 1e-14, and its calibrated cap to 1e-12 relative; they do not depend on K0nc."""
     _, stderr = _compile_and_run_cpp_check(tmp_path)
     assert "G11 OK" in stderr, stderr[-3000:]
     lines = stderr.splitlines()
     rule = [ln.split() for ln in lines if ln.startswith("G11RULE ")]
-    assert sorted(r[1] for r in rule) == ["ld_b1", "ld_t7", "ld_till", "off_base", "psi_m3"], rule
+    assert sorted(r[1] for r in rule) == ["ld_35_5", "ld_42_16", "ld_b1", "ld_t7", "ld_till", "off_base", "psi_m3"], rule
     for r in rule:
         assert float(r[3]) <= 1.0e-14 and float(r[5]) <= 1.0e-12 and r[7] == "1", r
     adm = [ln.split() for ln in lines if ln.startswith("G11ADM ") and "boundary" not in ln]
@@ -609,11 +641,21 @@ def test_cpp17_kernel_g11_contractancy(tmp_path: Path) -> None:
     for r in guard:
         assert 0.0 < float(r[6]) < 0.125 and r[10] == "0" and r[12] == "0", r   # D, admissible, solved
     fd = [ln.split() for ln in lines if ln.startswith("G11FD ")]
-    assert len(fd) == 16, fd
+    assert len(fd) == 20, fd
     for r in fd:
         assert float(r[6]) < -1.0e-3 and float(r[8]) >= 1.0e-3, r
+        if "_slope_" in r[1]:
+            assert float(r[12]) > 0.05, r   # dv/ds
         if r[1].startswith(("psi_shear_ramp", "psi_shear_above")):
             assert 0.0 < float(r[10]) <= 1.0e-7, r
+    val = [ln.split() for ln in lines if ln.startswith("G11VAL ")]
+    assert len(val) == 4 and len({tuple(r[4:10]) for r in val}) == 1, val
+    for r in val:
+        po = hs.HSParams(20000.0, 20000.0, 90000.0, 0.5, 0.0, 35.0, 5.0, K0nc=float(r[1]), contractancy="ld")
+        assert float(r[2]) == pytest.approx(po.alpha_cap, rel=1.0e-12), r
+        assert float(r[3]) == pytest.approx(po.beta_cap, rel=1.0e-12), r
+        for phi_m, v in zip((5.0, 10.0, 20.0, 25.0, 28.0, 30.0), r[4:10]):
+            assert abs(float(v) - hs.mobilised_sin_psi(po, math.sin(math.radians(phi_m)))[0]) <= 1.0e-14, (r[1], phi_m)
 
 
 def test_cpp17_kernel_g17_plastic_strain(tmp_path: Path) -> None:

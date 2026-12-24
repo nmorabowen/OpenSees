@@ -2,6 +2,7 @@
 wp: WP-210
 title: "A mean-stress tension cutoff ABOVE the cone apex that collapses the stress to p_cut*I makes sigma(eps) jump at p_tr = p_cut"
 date: 2026-11-09
+status: "fixed-by WP-1368 (the last jump, with the hardening cap active)"
 ---
 ### Footing BVPs stall with "material refused" on a mesh that converged when coarser
 
@@ -80,5 +81,23 @@ apex) or `-tension rankine` there is no jump.
 
 The WP-285 follow-up above says of #1264 "regime chattering, no jump". There is a jump, but not at the tension cut: a
 failure return was accepted outside the shear surface (quirk `WP-1264-hs-failure-return-outside-the-shear-surface`).
-WP-1264 fixes that and does not touch the tension corner. The jump of the WP-317 follow-up is another one and stays
-(#1368). The T5 cap-on leg is not re-run, so #1264 stays open.
+WP-1264 fixes that and does not touch the tension corner. The jump of the WP-317 follow-up is another one
+(#1368, next follow-up). The T5 cap-on leg is not re-run, so #1264 stays open.
+
+#### Follow-up (WP-1368)
+
+The last jump is gone. In the corner the cap hardens now, with the same law as in the cap regimes (modes 3 cap,
+4 shear and cap, 5 failure line and cap), and a cone return that ends below the cut, or finds no solution, is handed to
+the same corner. The point of the WP-317 follow-up: 0.55 kPa before, 1.4e-11 kPa after (kernel_check exit 68).
+- **What it cost before:** a stress-free cohesive point (c 20, phi 25) carried 1.5 kPa in simple shear instead of
+  17.5 kPa, because its cap never moved. The slope of the WP-317 follow-up stopped at F 1.125 in a static loop; it
+  reaches 1.3625 (40 x 20).
+- **What changes for a user:** the default cut is on the mean stress, so a shallow cohesive soil can carry tension in
+  one direction, and more of it than before: 15.3 kPa instead of 6.4 kPa for c 20, phi 25 under 2 kPa of vertical stress,
+  pulled 1 % sideways. `-tension rankine` is the option for no tension. There is no switch for the old result.
+- **Why the gates missed it:** the continuity scan of round 4 had a cap that never bound. Scan the crossing with every
+  hardening surface active, not only with the one that was at fault.
+- **One limit is kept on purpose:** with c = 0 a step that starts below p_min (a stress-free point) keeps the frozen cap,
+  also inside `-substep`. A hardening cap accepted a load of 0.05 kPa there with a heave of 1.3e-4 and gave no message. A
+  jump of the size of p_min is left where the failure line at the cut has its minor stress under the floor (c = 0 with
+  psi > 0, c below about 0.5 kPa).

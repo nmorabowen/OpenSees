@@ -74,3 +74,11 @@ status: "fixed (WP-285 G07 floor, owner decisions 2026-12-10: + 1e-3 C_e at a fu
   is singular, and a strain path inside the null space (oedometer, isotropic compression) stalls
   Newton however small the step. Keep a small, documented tangent-only floor there and gate it
   with a deck whose strain lies in the null space, not only with an FD of the tangent.
+
+#### Follow-up (WP-1368)
+
+The cap hardens at the mean cut now, so the old mode 3 (q pinned on the cap) is split: 3 on the hardening cap, 4 on
+the shear surface and the cap, 5 on the failure line and the cap. Modes 3 and 4 move q with the trial and get no floor.
+The floor is on modes 2 and 5, on a cap that is held frozen (a step that starts below p_min, c = 0), and on any
+mode with q_lim = 0. kernel_check exit 34 and the dual check carry the new list; the bit-identity lane counts 155
+detached records instead of 184 (the 29 old mode-3 records are "w1368" markers).

@@ -804,21 +804,23 @@ static int check_g14_substep() {
 
 // WP-285 (G07 floor, owner decision 2026-12-10: "keep a 1e-3*C_e tangent floor at a fully detached
 // tension point, in both apex cases. Only the tangent changes"). A tension return of
-// solve_tension_corner in mode 2 (q on the failure line at p_cut) or 3 (q on the cap at p_cut) pins p
+// solve_tension_corner in mode 2 (q on the failure line at p_cut) or 5 (failure line and cap) pins p
 // AND q independently of the trial, so its consistent tangent annihilates the meridional plane (bulk
 // and radial deviator; along an axisymmetric deviator, e.g. an oedometer, every strain): that is
 // "fully detached", and return_map_3d_comp adds 1e-3 C_e (the predictor tangent, the pre-G07 apex
 // floor) to it. Modes 0 (q = q_tr) and 1 (shear root) keep a deviatoric stiffness and get nothing.
+// WP-1368: so do modes 3 (cap) and 4 (shear and cap), because the cap hardens at the cut. Mode 3 is
+// detached only with a frozen cap (tf_frozen: a c' = 0 step that starts below the pressure floor).
 // Exit 34. Bars, fixed 2026-12-10 before the first run against the floored header:
 //   (i)   every tension return of the scenarios below: regime and HSState (g14_same_state) bit for bit
 //         equal to the no-floor computation (HSReturnHooks::tension_floor = false);
-//   (ii)  detached (mode 2/3, by the solver's own selection copied here, tf_mode): C_alg[i][j] ==
+//   (ii)  detached (mode 2/5, by the solver's selection done again here, tf_mode, tf_detached): C_alg[i][j] ==
 //         C_nofloor[i][j] + 1e-3 * C_e[i][j] for all 36 entries (==, C_e from the kernel's trial
-//         arithmetic copied call for call); not detached (mode 0/1): memcmp(C_alg, C_nofloor) == 0;
+//         arithmetic copied call for call); not detached (mode 0/1/3/4): memcmp(C_alg, C_nofloor) == 0;
 //   (iii) doTangent = false at a detached return leaves C_alg untouched (a sentinel survives) and gives
 //         the same state;
-//   (iv)  per lode shape, every mode 0..3 is exercised at least once (case b: p_cut above the floored
-//         apex);
+//   (iv)  per lode shape, every mode 0..5 is exercised at least once (case b: p_cut above the floored
+//         apex; 0..3 before WP-1368);
 //   (v)   the WP-282 bare InitialStateAnalysis-off oedometer state with c' = 1 (30000/30000/90000 m 0.5
 //         phi 35 psi 5 nu 0.2, gravity 100 kPa from the stress-free start in 10 steps, then the trial
 //         at zero strain) is detached; its C_yy is printed with and without the floor;
@@ -831,7 +833,7 @@ static int check_g14_substep() {
 //         "Floor it: floor mode 0 only where q_lim = 0, the stress-free c' = 0 point"; bars fixed
 //         before the first run). A mode-0 return whose q_lim (the solver's own min(q_fail, q_cap),
 //         copied in tf_mode) is exactly 0.0 -- the cap collapsed to the apex at p_cut, so q_tr == 0
-//         there and every q_tr > 0 is mode 3 -- is detached too. Rows from the stress-free state of the
+//         there and every q_tr > 0 is mode 3 (frozen cap) -- is detached too. Rows from the stress-free state of the
 //         (v)/(vi) decks: sf_c0_zero (c' = 0, zero increment: mode 0, q_lim == 0, detached, the floor
 //         form exactly), sf_c0_isoe / sf_c0_isoc (isotropic extension / compression 1e-6: detached,
 //         mode 0 at q_lim 0 or mode 3, as rounding gives), sf_c1_zero / sf_c1_isoe (c' = 1: mode 0 with
@@ -841,8 +843,8 @@ static int check_g14_substep() {
 //         (p_p = p_min (1 + 1e-12): 0 < q_lim < 1e-6, 2.4e-7) and sf_c0_ulp (p_p = nextafter(p_min),
 //         the smallest positive q_lim of the deck: 0 < q_lim < 1e-8), both mode 0, NOT detached,
 //         memcmp-unchanged: a toleranced trigger (q_lim < 1e-6 or < 1e-8) floors them and exits 34.
-// stderr: "TFLOOR row <lode> <name> <mode> <qlim0> <detached> <ok>" (qlim0: tf_mode's q_lim == 0.0),
-// "TFLOOR modes <lode> <n0> <n1> <n2> <n3>", "TFLOOR casea <lode> <n_tension> <n_detached>",
+// stderr: "TFLOOR row <lode> <name> <mode> <qlim0> <detached> <ok> <frozen>" (qlim0: tf_mode's q_lim == 0.0;
+// frozen: tf_frozen), "TFLOOR modes <lode> <n0> <n1> <n2> <n3> <n4> <n5>", "TFLOOR casea <lode> <n_tension> <n_detached>",
 // "TFLOOR oedo <lode> <mode> <C_yy no floor> <C_yy> <C_e_yy>" (c' = 1), "TFLOOR oedo_c0 <lode> ..."
 // (c' = 0), "TFLOOR sf <lode> <name> <mode> <qlim0> <detached> <ok> <mCm/9 no floor> <mCm/9> <mC_em/9>
 // <q_lim>",
@@ -885,8 +887,15 @@ static void tf_trial(const HSParams& p, const HSState& st_n, const double eps[6]
   k1_and_deriv(p, t.x, t.k1, t.dk1_dx);
 }
 
+// WP-1368: the cap is frozen at the cut (a cohesionless step that starts below the pressure floor)
+static bool tf_frozen(const HSParams& p, const HSState& st_n) {
+  return starts_below_floor(p, std::max(p.p_min - p.a_apex, -p.sigma_t), (st_n.sig[0] + st_n.sig[1] + st_n.sig[2]) / 3.0);
+}
+
 // solve_tension_corner's mode selection, copied verbatim (q_lim, q_hi, the shear residual at q_hi);
-// q_lim_out (WP-285 part 3) gets the q_lim the selection compared q_tr with
+// q_lim_out (WP-285 part 3) gets the q_lim the selection compared q_tr with.
+// WP-1368: where the cap binds, the kernel's cap equation is solved here by bisection, so modes 3, 4 and 5
+// do not come from the solver under test.
 static int tf_mode(const HSParams& p, const HSState& st_n, const TFTrial& t, double* q_lim_out = nullptr) {
   const double p_cut  = std::max(p.p_min - p.a_apex, -p.sigma_t);
   const double alpha2 = p.alpha_cap * p.alpha_cap;
@@ -905,8 +914,36 @@ static int tf_mode(const HSParams& p, const HSState& st_n, const TFTrial& t, dou
   double cg = 0.0, dcg_dx = 0.0, dcg_ds = 0.0;
   gamma_factor(t.k1, t.dk1_dx, sp, cg, dcg_dx, dcg_ds);
   const double R_hi = Phi - st_n.gamma_p - cg * ((t.q_tr - q_hi) * (1.0 / (3.0 * t.Ge)));
-  if (R_hi <= 0.0) return (t.q_tr <= q_lim) ? 0 : (fail_binds ? 2 : 3);
-  return 1;
+  if (R_hi > 0.0) return 1;
+  if (t.q_tr <= q_lim) return 0;
+  if (fail_binds) return 2;
+  if (tf_frozen(p, st_n)) return 3;
+  bool shear_on = false;
+  auto G = [&](double q) {   // <Phi_s - gamma_p> / c_gam + k d_v - (q_tr - q) / (3 Ge)
+    const double dv = cap_dv_inverse<double>(p, st_n.p_p, std::sqrt(q * q / alpha2 + p_hat * p_hat));
+    double g = q * dv / (alpha2 * p_hat) - (t.q_tr - q) / (3.0 * t.Ge);
+    phi_shear(p, p_cut, q, Phi, dPp, dPq, t.k3, t.Ths);
+    shear_on = Phi > st_n.gamma_p;
+    if (shear_on) {
+      rowe_dilatancy(p, p_cut, q, st_n.void_ratio, sp, dsp, dsq, t.k3, t.Ths);
+      gamma_factor(t.k1, t.dk1_dx, sp, cg, dcg_dx, dcg_ds);
+      g += (Phi - st_n.gamma_p) / cg;
+    }
+    return g;
+  };
+  if (q_fail < t.q_tr && G(q_fail) < 0.0) return 5;
+  double lo = q_cap, hi = std::min(t.q_tr, q_fail);
+  for (int it = 0; it < 200 && hi - lo > 1.0e-15 * hi; ++it) {
+    const double mid = 0.5 * (lo + hi);
+    if (G(mid) > 0.0) hi = mid; else lo = mid;
+  }
+  G(hi);
+  return shear_on ? 4 : 3;
+}
+
+// the returns that get the tangent floor (WP-285 G07 and part 3, WP-1368)
+static bool tf_detached(const HSParams& p, const HSState& st_n, int m, double q_lim) {
+  return m == 2 || m == 5 || (m == 3 && tf_frozen(p, st_n)) || q_lim == 0.0;
 }
 
 static int check_tension_floor() {
@@ -953,12 +990,18 @@ static int check_tension_floor() {
       }
       add(tag + "_m0", *pp, st_iso, e_m0);
       add(tag + "_m2", *pp, st_iso, e_m2);
-      add(tag + "_m3", *pp, st_lo, e_m2);
+      add(tag + "_m5", *pp, st_lo, e_m2);
+      HSState st_z0, st_z5;   // WP-1368: a stress-free start, whose cap is close to the apex (modes 3 and 4)
+      initialize_state_from_stress(*pp, zero6, st_z0, 1.0);
+      st_z5 = st_z0;
+      st_z5.gamma_p = 0.05;
       for (int k = 1; k <= 20; ++k) {   // the same deep extension, scaled
-        double e[6];
-        for (int i = 0; i < 6; ++i) e[i] = (0.1 * k) * e_m2[i];
+        double e[6], es[6];
+        for (int i = 0; i < 6; ++i) { e[i] = (0.1 * k) * e_m2[i]; es[i] = (0.01 * k) * e_m2[i]; }
         add(tag + "_iso_m2_" + std::to_string(k), *pp, st_iso, e);
         add(tag + "_lo_m2_" + std::to_string(k), *pp, st_lo, e);
+        add(tag + "_free_g0_" + std::to_string(k), *pp, st_z0, es);
+        add(tag + "_free_g5_" + std::to_string(k), *pp, st_z5, es);
       }
     }
     // (v) gravity 100 kPa in 10 steps on the oedometer (eps_yy only, compression positive) from the
@@ -1032,7 +1075,7 @@ static int check_tension_floor() {
       }
       add("a_sigt_m0", pa, st_iso, e_m0);
       add("a_sigt_m2", pa, st_iso, e_m2);
-      add("a_sigt_m3", pa, st_lo, e_m2);
+      add("a_sigt_m5", pa, st_lo, e_m2);
     }
     // the T5 deck (check_g07_floored_apex's material) and c = 0, from isotropic p0 = 0.5 (pop 1000),
     // q_tr 5 and 20, p_tr swept from p0 to -0.3 kPa in 41 points
@@ -1061,7 +1104,7 @@ static int check_tension_floor() {
       }
     }
 
-    int n_mode[4] = {0, 0, 0, 0};
+    int n_mode[6] = {0, 0, 0, 0, 0, 0};
     int n_a_ten = 0, n_a_det = 0;
     for (const Row& r : rows) {
       const bool case_a = r.name.compare(0, 2, "a_") == 0;
@@ -1088,8 +1131,7 @@ static int check_tension_floor() {
       double q_lim = -1.0;
       const int m = tf_mode(*r.p, r.st, t, &q_lim);
       const bool qlim0 = q_lim == 0.0;
-      // detached: modes 2/3, and (WP-285 part 3) mode 0 at q_lim == 0 (the stress-free c' = 0 apex)
-      const bool det = (m == 2 || m == 3) || (m == 0 && qlim0);
+      const bool det = tf_detached(*r.p, r.st, m, q_lim);
       if (case_a) {
         ++n_a_ten;
         if (det) ++n_a_det;
@@ -1104,7 +1146,7 @@ static int check_tension_floor() {
         ok = std::memcmp(C_on, C_off, sizeof(C_on)) == 0;
       }
       std::cerr << "TFLOOR row " << lode << " " << r.name << " " << m << " " << (qlim0 ? 1 : 0) << " "
-                << (det ? 1 : 0) << " " << (ok ? 1 : 0) << "\n";
+                << (det ? 1 : 0) << " " << (ok ? 1 : 0) << " " << (tf_frozen(*r.p, r.st) ? 1 : 0) << "\n";
       if (sf) {   // (vii): bulk m^T C m / 9 without and with the floor, and of C_e (%.17g)
         double b_off = 0.0, b_on = 0.0, b_e = 0.0;
         for (int i = 0; i < 3; ++i)
@@ -1153,13 +1195,13 @@ static int check_tension_floor() {
       }
     }
     std::cerr << "TFLOOR modes " << lode << " " << n_mode[0] << " " << n_mode[1] << " " << n_mode[2] << " "
-              << n_mode[3] << "\n";
+              << n_mode[3] << " " << n_mode[4] << " " << n_mode[5] << "\n";
     std::cerr << "TFLOOR casea " << lode << " " << n_a_ten << " " << n_a_det << "\n";
     if (n_a_det == 0) {
       std::fprintf(stderr, "FAIL [tfloor lode %d]: no detached case-(a) tension return\n", lode);
       return 34;
     }
-    for (int m = 0; m < 4; ++m)
+    for (int m = 0; m < 6; ++m)
       if (n_mode[m] == 0) {
         std::fprintf(stderr, "FAIL [tfloor lode %d]: tension mode %d not exercised\n", lode, m);
         return 34;
@@ -1306,7 +1348,7 @@ static int check_g07_floored_apex(const HSParams& p_base, const HSState& st_ocr,
   tf_trial(pa, st_ocr, e_ta, t);
   double q_lim = -1.0;
   const int m = tf_mode(pa, st_ocr, t, &q_lim);
-  const bool det = (m == 2 || m == 3) || (m == 0 && q_lim == 0.0);   // as check 34 (vii)
+  const bool det = tf_detached(pa, st_ocr, m, q_lim);   // as check 34 (vii)
   bool ok_floor = true;
   if (det) {
     for (int i = 0; i < 6; ++i)
@@ -1462,7 +1504,7 @@ static int check_g10_plaxis_measure() {
 // stdout across headers), inside the post-WP-268 block. Bars declared before the runs (scratch
 // wave-c/G11/declarations_after.md).
 //   exit 35: (a) HSParams::mobilised_sin_psi equals the testbed transcription g11_rule of the spec formulas at 2000 s
-//            in [0, 0.995] per mode (off; psi at psi -3; liDafalias on three sets), value <= 1e-14 abs, and its hand
+//            in [0, 0.995] per mode (off; psi at psi -3; liDafalias on five sets), value <= 1e-14 abs, and its hand
 //            derivative equals the Dual<1> derivative of the value path <= 1e-12 rel (max 1), value bit for bit;
 //            (b) OFF returns exactly 0.0 (and 0 slope) below 3/4 sin phi; PSI with psi >= 0 is OFF bit for bit
 //            (value, slope, alpha_cap, beta_cap); (c) contractancy_admissible's D_min equals the grid
@@ -1470,18 +1512,23 @@ static int check_g10_plaxis_measure() {
 //            is accepted, kappa - 0.02 refused; (d) finalize: OFF refuses psi -1, PSI accepts psi -1 and refuses
 //            -89.5, LD refuses psi -1, mode 3 is refused; (e) (WP-310 review round 1, declared before its run) the
 //            runtime guards: on a set the grid refuses, at a constructed point where the guard's factor is 0.06
-//            (0 < D < kappa / 2), solve_regime2_failure and solve_regime4_corner (failure mode) return false.
+//            (0 < D < kappa / 2), solve_regime2_failure and solve_regime4_corner (failure mode) return false;
+//            (f) (WP-324) liDafalias at phi 35, psi 5: psi_m = -1.830 / -1.830 / -1.830 / -1.501 / -0.728 / -0.208 deg
+//            at phi_m = 5 / 10 / 20 / 25 / 28 / 30 deg, within 0.002 deg; bit for bit the same for K0nc auto, 0.5, 0.6
+//            and 0.8; below 0 on all of (0, sin phi_cv) and within 1e-12 of 0 at sin phi_cv.
 //   exit 36: check_fd_tangent (bar 1e-7) at contractant returns, mc and mn: psi -3 (phi 38 set) in regime 1 inside
 //            and above the ramp, regime 2, regime 4 inside and above the ramp, regime 5; liDafalias on the till-like
-//            set in regimes 1 and 4. Every leg has sin psi_m < -1e-3 at the solution; the regime-1/4 legs sit
-//            >= 1e-3 in s from the rule's knots (s_t, s_t + delta; s_r, s_K0, the min(0, .) switch, sin phi_cv).
+//            set in regimes 1 and 4, on the plateau (dv/ds = 0) and on the slope between s_ld and sin phi_cv
+//            (WP-324: dv/ds > 0.05 there, or a wrong dv/ds would not show). Every leg has sin psi_m < -1e-3 at the
+//            solution; the regime-1/4 legs sit >= 1e-3 in s from the rule's knots (s_t, s_t + delta; s_r, s_ld, the
+//            min(0, .) switch, sin phi_cv).
 //            The two regime-1 legs near failure (f = 0.72 and 0.85 of q_f at OCR 15) are judged by a Richardson
 //            central difference (g11_fd_richardson) at the same 1e-7: there the plain central difference at
 //            h = 1e-7 carries an O(h^2) truncation of 1.1e-6 (MC) / 7.7e-7 (MN), the same on the shipped default
 //            rule (psi +3 off: 1.12e-6), and 1.1e-8 at h = 1e-8; Richardson gives 1e-10. The exact gate for these
 //            states is ladruno_hs_dual_check.cpp's contract_ rows (full_hand <= 1e-12).
-//   G11RULE / G11ADM / G11GUARD / G11FD lines (stderr) report the measured values.
-struct G11Rule { int mode; double sphi, spsi, scv, K0, Rf; };
+//   G11RULE / G11VAL / G11ADM / G11GUARD / G11FD lines (stderr) report the measured values.
+struct G11Rule { int mode; double sphi, spsi, scv; };
 
 static double g11_rule(const G11Rule& r, double s) {
   const double st = 0.75 * r.sphi, d = 0.05 * r.sphi;
@@ -1491,11 +1538,11 @@ static double g11_rule(const G11Rule& r, double s) {
   }
   if (r.mode == CONTRACTANCY_LD && s < r.scv) {
     const double M = 6.0 * r.scv / (3.0 - r.scv);
-    const double ek = 3.0 * (1.0 - r.K0) / (1.0 + 2.0 * r.K0);
-    const double kr = r.Rf * (1.0 - r.sphi) / r.sphi;
-    auto v = [&](double x) {
-      const double eta = std::max(6.0 * x / (3.0 - x), ek);
-      const double ld = 0.1 * (eta - M * std::pow(eta * (kr * x / (1.0 - x)) / M, 1.0 / 15.0));
+    const double sL = r.sphi / (2.0 - r.sphi);   // PLAXIS 2026.1 Eq. 7-23
+    auto v = [&](double x) {   // WP-324: Benz (2007) Box 7.2 item 4 in its printed form (his sign: contraction > 0)
+      const double sm = std::max(x, sL), eta = 6.0 * sm / (3.0 - sm);
+      const double pcs = eta * r.scv * (1.0 - sm) / (M * sm * (1.0 - r.scv));
+      const double ld = -(M * std::exp(std::log(pcs) / 15.0) - eta) / 10.0;
       const double rowe = (x - r.scv) / (1.0 - x * r.scv);
       return std::min(0.0, std::max(rowe, ld));
     };
@@ -1584,10 +1631,12 @@ static int check_g11_contractancy() {
                              {"psi_m3", g11_sand(30.0, -3.0, CONTRACTANCY_PSI)},
                              {"ld_b1", g11_sand(30.0, 0.0, CONTRACTANCY_LD)},
                              {"ld_t7", g11_base(LODE_MC, 8.0, CONTRACTANCY_LD)},
+                             {"ld_35_5", g11_sand(35.0, 5.0, CONTRACTANCY_LD)},
+                             {"ld_42_16", g11_sand(42.0, 16.0, CONTRACTANCY_LD)},   // s_ld > sin phi_cv: min(0, .) acts
                              {"ld_till", g11_till(LODE_MC, 6.0, CONTRACTANCY_LD)}};
     for (Set& S : sets) {
       if (!S.p.finalize()) { std::fprintf(stderr, "FAIL [g11 %s]: finalize\n", S.n); return 35; }
-      const G11Rule r = {S.p.contractancy, S.p.sin_phi, S.p.sin_psi, S.p.sin_phicv, S.p.K0nc, S.p.Rf};
+      const G11Rule r = {S.p.contractancy, S.p.sin_phi, S.p.sin_psi, S.p.sin_phicv};
       double ev = 0.0, ed = 0.0;
       bool bit = true;
       for (int i = 0; i < 2000; ++i) {
@@ -1769,6 +1818,36 @@ static int check_g11_contractancy() {
       }
     }
   }
+  {   // (f) WP-324: the values of the rule at phi 35, psi 5, the same for every K0nc
+    const double kDeg = 3.14159265358979323846 / 180.0;
+    const double at[6] = {5.0, 10.0, 20.0, 25.0, 28.0, 30.0}, want[6] = {-1.830, -1.830, -1.830, -1.501, -0.728, -0.208};
+    double first[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    int n = 0;
+    for (double K0 : {-1.0, 0.5, 0.6, 0.8}) {
+      HSParams p = g11_sand(35.0, 5.0, CONTRACTANCY_LD);
+      p.K0nc = K0;
+      if (!p.finalize()) return 35;
+      double v[6], top = -1.0, worst = 0.0;
+      bool same = true;
+      for (int i = 0; i < 6; ++i) {
+        v[i] = p.mobilised_sin_psi(std::sin(at[i] * kDeg));
+        if (n == 0) first[i] = v[i];
+        same = same && std::memcmp(&v[i], &first[i], sizeof(double)) == 0;
+        worst = std::max(worst, std::fabs(std::asin(v[i]) / kDeg - want[i]));
+      }
+      for (int i = 1; i < 2000; ++i) top = std::max(top, p.mobilised_sin_psi(p.sin_phicv * i / 2000.0));
+      const double at_cv = p.mobilised_sin_psi(p.sin_phicv * (1.0 - 1.0e-15));
+      std::cerr << std::setprecision(17) << "G11VAL " << p.K0nc << " " << p.alpha_cap << " " << p.beta_cap;
+      for (double x : v) std::cerr << " " << x;
+      std::cerr << " worst_deg " << worst << " same " << (same ? 1 : 0) << " max " << top << " at_cv " << at_cv << "\n";
+      if (!(worst <= 2.0e-3) || !same || !(top < 0.0) || !(std::fabs(at_cv) <= 1.0e-12)) {
+        std::fprintf(stderr, "FAIL [g11 values]: K0nc %.3f worst %.3e deg same %d max %.3e at phi_cv %.3e\n", p.K0nc,
+                     worst, same ? 1 : 0, top, at_cv);
+        return 35;
+      }
+      ++n;
+    }
+  }
   // exit 36: FD tangents at contractant returns
   const double sig_fail[6] = {415.0, 95.0, 90.0, 12.0, -8.0, 5.0};
   const double e_fl[6] = {2.5e-2, -1.2e-2, -1.2e-2, 3.0e-3, -1.0e-3, 1.0e-3};
@@ -1781,6 +1860,9 @@ static int check_g11_contractancy() {
   const double e_ld1[6] = {1.5e-3, -5.0e-4, -6.0e-4, 3.0e-4, -1.0e-4, 1.0e-4};
   const double sig_ld4[6] = {100.0, 80.0, 80.0, 0.0, 0.0, 0.0};
   const double e_ld4[6] = {1.5e-3, 1.0e-4, 0.0, 1.0e-4, -5.0e-5, 3.0e-5};
+  const double sig_ld1s[6] = {180.0, 84.0, 80.0, 8.0, -5.0, 3.0};   // WP-324: s_ld < s < sin phi_cv
+  const double sig_ld4s[6] = {180.0, 86.0, 84.0, 0.0, 0.0, 0.0};
+  const double e_ld4s[6] = {1.5e-3, -6.0e-4, -6.0e-4, 1.0e-4, -5.0e-5, 3.0e-5};
   for (int lode : {LODE_MC, LODE_MN}) {
     const char* L = (lode == LODE_MC) ? "mc" : "mn";
     HSParams pp = g11_base(lode, -3.0, CONTRACTANCY_PSI), pt = g11_till(lode, 6.0, CONTRACTANCY_LD);
@@ -1794,6 +1876,7 @@ static int check_g11_contractancy() {
     nf(0.85, s085);
     struct Leg {
       const char* n; const HSParams* p; const double* sig; double ocr; const double* e; ActiveRegime reg; bool rich;
+      bool slope = false;   // WP-324: dv/ds must not vanish at the solution
     };
     const Leg legs[] = {{"psi_shear_ramp", &pp, s072, 15.0, e_nf, REGIME_SHEAR, true},
                         {"psi_shear_above", &pp, s085, 15.0, e_nf, REGIME_SHEAR, true},
@@ -1802,7 +1885,9 @@ static int check_g11_contractancy() {
                         {"psi_shear_cap_above", &pp, sig_lat30, 1.0, e_sc2, REGIME_SHEAR_CAP, false},
                         {"psi_failure_cap", &pp, sig_fail, 1.0, e_fc, REGIME_FAILURE_CAP, false},
                         {"ld_shear", &pt, sig_ld1, 6.0, e_ld1, REGIME_SHEAR, false},
-                        {"ld_shear_cap", &pt, sig_ld4, 1.0, e_ld4, REGIME_SHEAR_CAP, false}};
+                        {"ld_shear_cap", &pt, sig_ld4, 1.0, e_ld4, REGIME_SHEAR_CAP, false},
+                        {"ld_shear_slope", &pt, sig_ld1s, 6.0, e_ld1, REGIME_SHEAR, false, true},
+                        {"ld_shear_cap_slope", &pt, sig_ld4s, 1.0, e_ld4s, REGIME_SHEAR_CAP, false, true}};
     for (const Leg& g : legs) {
       const HSParams& p = *g.p;
       HSState st0, st1;
@@ -1826,7 +1911,7 @@ static int check_g11_contractancy() {
         if (p.contractancy == CONTRACTANCY_PSI) {
           knots = {0.75 * p.sin_phi, 0.8 * p.sin_phi};
         } else {
-          knots = {0.05 * p.sin_phi, 3.0 * p.eta_K0 / (6.0 + p.eta_K0), p.sin_phicv};
+          knots = {0.05 * p.sin_phi, p.sin_phi / (2.0 - p.sin_phi), p.sin_phicv};
           for (int i = 1; i <= 20000; ++i) {   // the min(0, .) switch of the LD branch
             const double a = p.sin_phicv * (i - 1) / 20000.0, b = p.sin_phicv * i / 20000.0;
             if (a < 0.05 * p.sin_phi) continue;
@@ -1837,8 +1922,14 @@ static int check_g11_contractancy() {
         for (double k : knots) dk = std::min(dk, std::fabs(s - k));
       }
       const double rich = g.rich ? g11_fd_richardson(p, st0, g.e, g.reg) : 0.0;
+      double dvds = 0.0;
+      p.mobilised_sin_psi(s, &dvds);
       std::cerr << std::setprecision(17) << "G11FD " << g.n << "_" << L << " " << static_cast<int>(g.reg) << " s "
-                << s << " spsim " << spsim << " dknot " << dk << " fd_rich " << rich << "\n";
+                << s << " spsim " << spsim << " dknot " << dk << " fd_rich " << rich << " dvds " << dvds << "\n";
+      if (g.slope && !(dvds > 0.05)) {
+        std::fprintf(stderr, "FAIL [g11 %s_%s]: dv/ds %.3e, not on the slope of the rule\n", g.n, L, dvds);
+        return 36;
+      }
       if (!(spsim < -1.0e-3) || !(dk >= 1.0e-3)) {
         std::fprintf(stderr, "FAIL [g11 %s_%s]: not a contractant off-knot state (spsim %.3e dknot %.3e)\n", g.n, L,
                      spsim, dk);
@@ -3302,6 +3393,331 @@ static int check_wp1264_failure_return() {
   return 0;
 }
 
+// WP-1368 (issue 1368): the hardening cap at the mean tension cut. Before it the cap stayed at the committed p_p in
+// solve_tension_corner, so the stress jumped when the trial crossed p_cut, a stress-free cohesive point kept the
+// strength of its last cap position, and cone returns below the cut were accepted. Exit 68; stderr only. Marks, fixed
+// before the first run (kPa unless said):
+//   jump   phi 20, c 10, psi 0, E 30000/30000/90000, start 2 kPa isotropic, shear 1e-3, volumetric extension swept
+//          through the cut and the largest step bisected to 1e-15 of strain: jump < 1e-9 (0.5506 before, MC).
+//   shear  phi 25, psi 0, E 20000/20000/60000, stress-free start, simple shear 3 % in 1 and 100 steps, volumetric
+//          strain 0, -1e-3 and +1e-12: shear stress 17.547 / 4.5315 / 40.611 for c 20 / 5 / 50 within 0.1 % (a separate
+//          integration of the flow rules; 1.48 / 0.74 / 2.34 before).
+//   cut    100,000 random returns with c 0.5 to 50, in kPa and again with all stresses times 1000: p >= p_cut - 1e-12
+//          p_ref in every accepted return.
+//   fd     the consistent tangent in modes 3, 4, 5, each with the trial below the cut and above it (the hand-over):
+//          60 states per group, Richardson central differences, |C - C_fd| / (2 Ge) < 1e-6. Left out: states whose
+//          difference points change mode, and MC states at |x| > 0.99 (the rounded corner of the shape).
+//   surf   the same states: the cap equation to 1e-10, |Phi_s - gamma_p| < 1e-10 in mode 4, q on the failure line to
+//          1e-12 in mode 5, the deviatoric balance to 1e-10 max(p_ref, q_tr) in modes 3 and 4, and lambda_t >= 0 to
+//          round-off, all from the returned state.
+//   floor  C with the tangent floor is C without + 1e-3 C_e in mode 5 and the same bits in modes 3 and 4.
+//   c0     c 0, phi 35, psi 5, stress-free: a vertical stress of 0.05 (under p_min = 0.1) does not converge, 0.15 gives
+//          a strain of 7.2242e-5 to 1e-4. With -substep 1e-3 the 0.05 step must not converge either (the driver
+//          projects the start onto p_min), and a ramp of 400 steps to 20 stops or equals the ramp without it.
+struct W68Case { HSParams p; HSState s; double e[6]; };
+
+static HSParams w68_params(double E50, double Eoed, double Eur, double c, double phi, double psi, int lode = LODE_MC) {
+  HSParams p;
+  p.E50_ref = E50; p.Eoed_ref = Eoed; p.Eur_ref = Eur; p.m = 0.5; p.c = c; p.phi_deg = phi; p.psi_deg = psi;
+  p.lode_shape = lode;
+  return p;
+}
+static double w68_mean(const double s[6]) { return (s[0] + s[1] + s[2]) / 3.0; }
+static double w68_dist(const double a[6], const double b[6]) {
+  double r = 0.0;
+  for (int i = 0; i < 6; ++i) r += (a[i] - b[i]) * (a[i] - b[i]);
+  return std::sqrt(r);
+}
+static void w68_dir(G05Rng& R, double mag, double d[6]) {
+  double n = 0.0;
+  for (int i = 0; i < 6; ++i) d[i] = (2.0 * R.u() - 1.0) * (i < 3 ? 1.0 : 1.5);
+  if (R.next() % 3 == 0) {   // nearly isochoric
+    const double v = (d[0] + d[1] + d[2]) / 3.0 * (0.7 + 0.3 * R.u());
+    for (int i = 0; i < 3; ++i) d[i] -= v;
+  }
+  for (int i = 0; i < 6; ++i) n += d[i] * d[i];
+  n = std::sqrt(n);
+  for (int i = 0; i < 6; ++i) d[i] *= mag / n;
+}
+static double w68_lu(G05Rng& R, double a, double b) { return std::exp(std::log(a) + (std::log(b) - std::log(a)) * R.u()); }
+
+// a random parameter set, committed state (0 to 5 steps from an isotropic-ish or stress-free start) and step
+static bool w68_draw(G05Rng& R, double U, bool small, W68Case& c) {
+  static const double ms[4] = {0.0, 0.5, 0.8, 1.0}, cs[4] = {0.5, 2.0, 10.0, 50.0};
+  HSParams p;
+  p.p_ref = 100.0 * U;
+  p.E50_ref = w68_lu(R, 5.0e3, 5.0e4) * U;
+  p.Eoed_ref = p.E50_ref * (0.8 + 0.5 * R.u());
+  p.Eur_ref = p.E50_ref * (3.0 + 2.0 * R.u());
+  p.m = ms[R.next() % 4];
+  p.c = cs[R.next() % 4] * U;
+  p.phi_deg = 5.0 + 43.0 * R.u();
+  p.psi_deg = (R.next() % 2) ? 0.0 : 0.6 * p.phi_deg * R.u();
+  p.lode_shape = (R.next() % 2) ? LODE_MN : LODE_MC;
+  const int st = static_cast<int>(R.next() % 6);
+  const double a = p.c / std::tan(p.phi_deg * kPi / 180.0);
+  p.sigma_t = (st == 4) ? 0.3 * a : (st == 5 ? 3.0 * a : 0.0);
+  const double g0 = 1.5 + 2.5 * R.u(), g07 = w68_lu(R, 5.0e-5, 5.0e-4);
+  if (small && R.next() % 3 == 0) { p.use_small_strain = true; p.G0_ref = p.Eur_ref / 2.4 * g0; p.gamma_07 = g07; }
+  if (!p.finalize()) return false;
+  const double p0 = w68_lu(R, 0.05, 60.0) * U;
+  double sg[6];
+  for (int i = 0; i < 6; ++i) sg[i] = i < 3 ? p0 * (0.7 + 0.6 * R.u()) : (i == 3 ? p0 * (0.2 * R.u() - 0.1) : 0.0);
+  if (R.next() % 3 == 0) for (double& v : sg) v = 0.0;
+  c.p = p;
+  initialize_state_with_history(p, sg, c.s, ocr_path_for_route(p.ocr_path, false));
+  const int pre = static_cast<int>(R.next() % 6);
+  double d[6], C[6][6];
+  for (int i = 0; i < pre; ++i) {
+    w68_dir(R, w68_lu(R, 1.0e-5, 3.0e-3), d);
+    double e[6];
+    for (int j = 0; j < 6; ++j) e[j] = c.s.eps[j] + d[j];
+    HSState o;
+    if (return_map_3d_comp(p, c.s, e, o, C, false) == REGIME_REFUSED) break;
+    c.s = o;
+  }
+  w68_dir(R, w68_lu(R, 1.0e-5, 5.0e-3), d);
+  for (int j = 0; j < 6; ++j) c.e[j] = c.s.eps[j] + d[j];
+  return true;
+}
+
+// one-dimensional compression to the vertical stress L, from s; the number of iterations, or -1
+static int w68_oedo(const HSParams& p, const HSState& s, double L, HSState& o) {
+  double e = s.eps[1], C[6][6];
+  for (int it = 0; it <= 40; ++it) {
+    double en[6];
+    std::memcpy(en, s.eps, sizeof(en));
+    en[1] = e;
+    const ActiveRegime r = p.substep_exp > 0 ? return_map_3d_comp_substep(p, s, en, o, C)
+                                             : return_map_3d_comp(p, s, en, o, C);
+    if (r == REGIME_REFUSED) return -1;
+    const double R = L - o.sig[1];
+    if (std::fabs(R) < 1.0e-9 * std::max(1.0, L)) return it;
+    if (!(std::fabs(C[1][1]) > 1.0e-12)) return -1;
+    e += R / C[1][1];
+  }
+  return -1;
+}
+
+static int check_wp1368_tension_cut() {
+  bool ok = true;
+  auto fail = [&](const char* what) { std::fprintf(stderr, "FAIL [wp1368 %s]\n", what); ok = false; };
+  const double zero6[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+  double C[6][6];
+
+  // jump
+  for (int lode : {LODE_MC, LODE_MN}) {
+    HSParams p = w68_params(30000.0, 30000.0, 90000.0, 10.0, 20.0, 0.0, lode);
+    if (!p.finalize()) return 68;
+    const double s2[6] = {2.0, 2.0, 2.0, 0.0, 0.0, 0.0};
+    HSState st;
+    initialize_state_with_history(p, s2, st, OCR_PATH_K0NC);
+    const double g = 1.0e-3, evm = 5.0e-4;
+    auto at = [&](double ev, HSState& o) {
+      const double e[6] = {-(ev / 2 + g / 2), -(ev / 2 - g / 2), 0.0, 0.0, 0.0, 0.0};
+      return static_cast<int>(return_map_3d_comp(p, st, e, o, C));
+    };
+    const int N = 400;
+    double big = 0.0;
+    int k = 0;
+    HSState a, b;
+    at(0.0, a);
+    for (int i = 0; i < N; ++i) {
+      at((i + 1) * evm / N, b);
+      const double x = w68_dist(a.sig, b.sig);
+      if (x > big) { big = x; k = i; }
+      a = b;
+    }
+    double lo = k * evm / N, hi = (k + 1) * evm / N;
+    while (hi - lo > 1.0e-15) {
+      const double mid = 0.5 * (lo + hi);
+      HSState l, c, h;
+      at(lo, l); at(mid, c); at(hi, h);
+      if (w68_dist(l.sig, c.sig) > w68_dist(c.sig, h.sig)) hi = mid; else lo = mid;
+    }
+    HSState l, h;
+    const int rl = at(lo, l), rh = at(hi, h), re = at(evm, b);
+    const double jump = w68_dist(l.sig, h.sig);
+    std::fprintf(stderr, "WP1368 jump %d %.6e %.6e %d %d %d\n", lode, big, jump, rl, rh, re);
+    if (!(jump < 1.0e-9) || re != REGIME_TENSION) fail("jump");
+  }
+
+  // shear
+  const double want[3][2] = {{20.0, 17.547}, {5.0, 4.5315}, {50.0, 40.611}};
+  for (const auto& w : want) {
+    HSParams p = w68_params(20000.0, 20000.0, 60000.0, w[0], 25.0, 0.0);
+    if (!p.finalize()) return 68;
+    for (double ev : {0.0, -1.0e-3, 1.0e-12}) {
+      for (int n : {1, 100}) {
+        HSState s, o;
+        initialize_state_with_history(p, zero6, s, OCR_PATH_K0NC);
+        bool refused = false;
+        for (int i = 0; i < n && !refused; ++i) {
+          double e[6];
+          for (int j = 0; j < 6; ++j) e[j] = s.eps[j] + (j < 3 ? ev / n / 3.0 : (j == 3 ? 0.03 / n : 0.0));
+          refused = return_map_3d_comp(p, s, e, o, C) == REGIME_REFUSED;
+          s = o;
+        }
+        std::fprintf(stderr, "WP1368 shear %g %g %d %.6f %.3e\n", w[0], ev, n, s.sig[3], w68_mean(s.sig));
+        if (refused || !(std::fabs(s.sig[3] / w[1] - 1.0) <= 1.0e-3)) fail("shear");
+      }
+    }
+  }
+
+  // cut
+  for (double U : {1.0, 1000.0}) {
+    G05Rng R(1368ULL);
+    long n = 0, refused = 0, over = 0, below = 0;
+    double worst = -1.0e300;
+    while (n < 100000) {
+      W68Case c;
+      if (!w68_draw(R, U, true, c)) continue;
+      ++n;
+      HSState o;
+      const ActiveRegime r = return_map_3d_comp(c.p, c.s, c.e, o, C, false);
+      if (r == REGIME_REFUSED) { ++refused; continue; }
+      const double p_cut = tension_p_cut(c.p), gap = (p_cut - w68_mean(o.sig)) / c.p.p_ref;
+      worst = std::max(worst, gap);
+      if (gap > 1.0e-12) ++below;
+      if (r == REGIME_TENSION) {
+        TFTrial t;
+        tf_trial(c.p, c.s, c.e, t);
+        if (t.p_tr > p_cut) ++over;
+      }
+    }
+    std::fprintf(stderr, "WP1368 cut %g %ld %ld %ld %ld %.3e\n", U, n, refused, over, below, worst);
+    if (below != 0 || over == 0) fail("cut");
+  }
+
+  // fd, surf, floor
+  {
+    G05Rng R(13680ULL);
+    int have[2][3] = {{0, 0, 0}, {0, 0, 0}}, skipped = 0;
+    double fd[2][3] = {{0, 0, 0}, {0, 0, 0}};
+    double w_cap = 0.0, w_shear = 0.0, w_fail = 0.0, w_bal = 0.0, w_lam = 0.0;
+    bool floor_ok = true;
+    const int want_n = 60;
+    HSReturnHooks nofloor;
+    nofloor.tension_floor = false;
+    for (long tries = 0; tries < 400000; ++tries) {
+      bool full = true;
+      for (int h = 0; h < 2; ++h) for (int m = 0; m < 3; ++m) full = full && have[h][m] >= want_n;
+      if (full) break;
+      W68Case c;
+      if (!w68_draw(R, 1.0, false, c)) continue;
+      const double p_cut = tension_p_cut(c.p);
+      TFTrial t;
+      tf_trial(c.p, c.s, c.e, t);
+      {   // the volumetric strain moves the trial close to the cut, on either side (plain HS: Ke is of the committed state)
+        const double off = (R.next() % 2 ? 0.2 : -0.2) * w68_lu(R, 1.0e-3, 1.0) * std::max(t.q_tr, 0.1);
+        for (int i = 0; i < 3; ++i) c.e[i] += (p_cut + off - t.p_tr) / t.Ke / 3.0;
+        tf_trial(c.p, c.s, c.e, t);
+      }
+      HSState o;
+      double C_off[6][6];
+      if (return_map_3d_comp(c.p, c.s, c.e, o, C_off, true, nofloor) != REGIME_TENSION) continue;
+      double q_lim = 0.0;
+      const int m = tf_mode(c.p, c.s, t, &q_lim);
+      const int h = t.p_tr > p_cut ? 1 : 0;
+      if (m < 3 || have[h][m - 3] >= want_n) continue;
+      if (c.p.lode_shape == LODE_MC && std::fabs(t.x) > 0.99) continue;
+      double nd = 0.0;
+      for (int i = 0; i < 6; ++i) nd += (c.e[i] - c.s.eps[i]) * (c.e[i] - c.s.eps[i]);
+      const double h0 = 1.0e-5 * std::sqrt(nd);
+      double D[2][6][6];
+      bool smooth = true;
+      for (int lev = 0; lev < 2 && smooth; ++lev) {
+        const double hh = lev == 0 ? h0 : 0.5 * h0;
+        for (int j = 0; j < 6 && smooth; ++j) {
+          double e2[2][6], X[6][6];
+          HSState q2[2];
+          for (int sgn = 0; sgn < 2 && smooth; ++sgn) {
+            std::memcpy(e2[sgn], c.e, sizeof(c.e));
+            e2[sgn][j] += sgn == 0 ? hh : -hh;
+            TFTrial u;
+            tf_trial(c.p, c.s, e2[sgn], u);
+            smooth = return_map_3d_comp(c.p, c.s, e2[sgn], q2[sgn], X, false) == REGIME_TENSION &&
+                     tf_mode(c.p, c.s, u) == m;
+          }
+          for (int i = 0; i < 6; ++i) D[lev][i][j] = (q2[0].sig[i] - q2[1].sig[i]) / (2.0 * hh);
+        }
+      }
+      if (!smooth) { ++skipped; continue; }
+      ++have[h][m - 3];
+      double err = 0.0;
+      for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j)
+          err = std::max(err, std::fabs(C_off[i][j] - (4.0 * D[1][i][j] - D[0][i][j]) / 3.0) / (2.0 * t.Ge));
+      fd[h][m - 3] = std::max(fd[h][m - 3], err);
+      // surf
+      const HSParams& p = c.p;
+      const double alpha2 = p.alpha_cap * p.alpha_cap, p_hat = std::max(p.p_min, p_cut + p.a_apex);
+      double pm = 0.0, q = 0.0, x = 1.0, Th = 1.0, dq[6], dTh[6];
+      invariants_and_lode_grad(p, o.sig, pm, q, x, Th, dq, dTh);
+      const double P2 = (o.p_p + p.a_apex) * (o.p_p + p.a_apex);
+      w_cap = std::max(w_cap, std::fabs(q * q / alpha2 + p_hat * p_hat - P2) / P2);
+      double Phi = 0.0, d1 = 0.0, d2 = 0.0, sp = p.sin_psi, cg = 0.0, d3 = 0.0, d4 = 0.0;
+      if (m == 4) {
+        phi_shear(p, p_cut, q, Phi, d1, d2, t.k3, t.Ths);
+        w_shear = std::max(w_shear, std::fabs(Phi - o.gamma_p));
+      }
+      if (m == 5) w_fail = std::max(w_fail, std::fabs(q * t.Theta / (p.M_c * p_hat) - 1.0));
+      else rowe_dilatancy(p, p_cut, q, c.s.void_ratio, sp, d1, d2, t.k3, t.Ths);
+      gamma_factor(t.k1, t.dk1_dx, sp, cg, d3, d4);
+      const double dgam = o.gamma_p - c.s.gamma_p;
+      const double dv = cap_dv_inverse<double>(p, c.s.p_p, o.p_p + p.a_apex);
+      const double sc = std::max(p.p_ref, std::max(std::fabs(t.p_tr), t.q_tr));
+      if (m != 5)
+        w_bal = std::max(w_bal, std::fabs(t.q_tr - q - 3.0 * t.Ge * (dgam / cg + q * dv / (alpha2 * p_hat))) / sc);
+      w_lam = std::max(w_lam, -((p_cut - t.p_tr) / t.Ke - sp * dgam + dv) * t.Ke / sc);
+      // floor
+      HSState o2;
+      double C_on[6][6];
+      return_map_3d_comp(p, c.s, c.e, o2, C_on);
+      for (int i = 0; i < 6; ++i)
+        for (int j = 0; j < 6; ++j)
+          floor_ok = floor_ok && C_on[i][j] == (m == 5 ? C_off[i][j] + 1.0e-3 * t.C_e[i][j] : C_off[i][j]);
+    }
+    for (int h = 0; h < 2; ++h)
+      for (int m = 0; m < 3; ++m) {
+        std::fprintf(stderr, "WP1368 fd %d %d %d %.3e\n", m + 3, h, have[h][m], fd[h][m]);
+        if (have[h][m] < 50 || !(fd[h][m] < 1.0e-6)) fail("fd");
+      }
+    std::fprintf(stderr, "WP1368 surf %.3e %.3e %.3e %.3e %.3e %d %d\n", w_cap, w_shear, w_fail, w_bal, w_lam,
+                 floor_ok ? 1 : 0, skipped);
+    if (!(w_cap < 1.0e-10) || !(w_shear < 1.0e-10) || !(w_fail < 1.0e-12) || !(w_bal < 1.0e-10) || !(w_lam <= 2.0e-14))
+      fail("surf");
+    if (!floor_ok) fail("floor");
+  }
+
+  // c0
+  {
+    double ramp[2] = {-1.0, -1.0};
+    for (int k = 0; k < 2; ++k) {
+      HSParams p = w68_params(30000.0, 30000.0, 90000.0, 0.0, 35.0, 5.0);
+      p.substep_exp = k == 0 ? 0 : 3;
+      if (!p.finalize()) return 68;
+      HSState s0, o;
+      initialize_state_with_history(p, zero6, s0, OCR_PATH_K0NC);
+      const int it05 = w68_oedo(p, s0, 0.05, o), it15 = w68_oedo(p, s0, 0.15, o);
+      const double e15 = o.eps[1];
+      HSState s = s0;
+      int stop = 0;
+      for (int i = 1; i <= 400; ++i) {
+        if (w68_oedo(p, s, 20.0 * i / 400.0, o) < 0) { stop = i; break; }
+        s = o;
+      }
+      if (stop == 0) ramp[k] = s.eps[1];
+      std::fprintf(stderr, "WP1368 c0 %d %d %d %.6e %d %.6e\n", p.substep_exp, it05, it15, e15, stop, ramp[k]);
+      if (it05 >= 0) fail("c0 0.05 kPa");
+      if (k == 0 && (it15 < 0 || !(std::fabs(e15 / 7.2242e-5 - 1.0) <= 1.0e-4))) fail("c0 0.15 kPa");
+    }
+    if (ramp[1] >= 0.0 && !(std::fabs(ramp[1] - ramp[0]) <= 1.0e-3 * std::fabs(ramp[0]))) fail("c0 ramp");
+  }
+  if (ok) std::fprintf(stderr, "WP1368 OK\n");
+  return ok ? 0 : 68;
+}
+
 // WP-310 (G13): phi = 0 (Undrained B / su). Exits 38 (finalize, refusals, closed forms) and 37 (FD tangents), G13's
 // slots of the WP-310 allocation; stderr only (the WP-268 bit-identity lane compares stdout). Written against the
 // existing API (phi = 0 detected by finalize, qf0 = 2c computed here), so it compiles on the pre-G13 header and
@@ -4097,6 +4513,8 @@ int main() {
     if (rc_g05 != 0) return rc_g05;
     const int rc_1264 = check_wp1264_failure_return();         // WP-1264, stderr only
     if (rc_1264 != 0) return rc_1264;
+    const int rc_1368 = check_wp1368_tension_cut();            // WP-1368, stderr only
+    if (rc_1368 != 0) return rc_1368;
     const int rc_g13 = check_g13_phi0();                       // WP-310 (G13), stderr only
     if (rc_g13 != 0) return rc_g13;
   }

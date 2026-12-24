@@ -135,9 +135,9 @@ class HSParams:
     ss_measure: str = "norm"
     # WP-310 (G11): mirror of HSParams::contractancy (`-contractancy`): "off" (default, never
     # contractant; psi in [0, phi]), "psi" (PLAXIS HS Eq. 6.12: psi in [-89, phi], sin psi_m = sin psi
-    # above the 3/4 sin phi threshold for psi < 0) or "ld" (PLAXIS HSsmall Eq. 7.18, the simplified
-    # Li & Dafalias contractancy below phi_cv; psi >= 0). After ss_measure: positional constructions
-    # are unchanged.
+    # above the 3/4 sin phi threshold for psi < 0) or "ld" (the simplified Li & Dafalias
+    # contractancy below phi_cv, Benz 2007 Eqs 7.39-7.40 with the limit of PLAXIS 2026.1 Eq. 7-23 (WP-324);
+    # psi >= 0). After ss_measure: positional constructions are unchanged.
     contractancy: str = "off"
     # WP-310 (G05): mirror of HSParams::tension_mode (`-tension`): "mean" (default, the cut on the mean stress
     # p >= p_cut = max(p_min - a, -sigma_t)) or "rankine" (the principal-stress cutoff sigma_3 >= -sigma_t at the
@@ -166,7 +166,8 @@ class HSParams:
     Gur_ref: float = field(init=False)
     Kur_ref: float = field(init=False)
     M_cv: float = field(init=False, default=0.0)     # WP-310 (G11): 6 sin phi_cv / (3 - sin phi_cv)
-    eta_K0: float = field(init=False, default=0.0)   # WP-310 (G11): 3 (1 - K0nc) / (1 + 2 K0nc)
+    s_ld: float = field(init=False, default=0.0)     # WP-324: sin phi / (2 - sin phi), PLAXIS 2026.1 Eq. 7-23
+    x_ld: float = field(init=False, default=3.0)     # WP-324: (3 - sin phi_cv) / (1 - sin phi_cv)
     D_min: float = field(init=False, default=1.0)    # WP-310 (G11): contractancy_admissible's minimum
     # WP-310 (G13), mirror of HSParams::phi0 / qf0: the phi = 0 branch (Undrained B / su), selected by phi_deg == 0;
     # qf0 = 2c (the failure q at Theta = 1), s = 1, q_a = qf0 / Rf, psi_m = 0, no cap (alpha = beta = 0, p_p = 0),
@@ -263,7 +264,8 @@ class HSParams:
             self.alpha_cap = 0.0
             self.beta_cap = 0.0
             self.M_cv = 0.0
-            self.eta_K0 = 0.0
+            self.s_ld = 0.0
+            self.x_ld = 3.0
             return
         self.qf0 = 0.0
 
@@ -272,7 +274,8 @@ class HSParams:
         # WP-310 (G11): the -contractancy liDafalias constants (read by mobilised_sin_psi, so before the
         # cap calibration, which evaluates the rule on the K0nc line).
         self.M_cv = 6.0 * self.sin_phicv / (3.0 - self.sin_phicv)
-        self.eta_K0 = 3.0 * (1.0 - self.K0nc) / (1.0 + 2.0 * self.K0nc)
+        self.s_ld = self.sin_phi / (2.0 - self.sin_phi)
+        self.x_ld = (3.0 - self.sin_phicv) / (1.0 - self.sin_phicv)
         self.calib_flags = 0
         if self.alpha_cap <= 0.0 or self.beta_cap <= 0.0:
             alpha_cal, beta_cal = calibrate_cap_parameters(self)
@@ -321,22 +324,16 @@ def _contractant_psi(p: HSParams, s: float) -> Tuple[float, float]:
 
 
 def _ld_core(p: HSParams, s: float) -> Tuple[float, float]:
-    """-contractancy liDafalias below phi_cv: v(s) = min(0, max(Rowe_raw(s), LD(s))) and dv/ds, with
-    LD = 0.1 (eta - M_cv (eta r / M_cv)^(1/15)) (PLAXIS HSsmall Eq. 7.18), eta = max(6 s / (3 - s), eta_K0),
-    r = Rf (1 - sin phi) / sin phi * s / (1 - s) (the kernel's q_sig / q_a). Mirrors HSParams::ld_core."""
-    kr = p.Rf * (1.0 - p.sin_phi) / p.sin_phi
-    eta_s = 6.0 * s / (3.0 - s)
-    if eta_s < p.eta_K0:
-        eta, deta = p.eta_K0, 0.0
-    else:
-        eta, deta = eta_s, 18.0 / ((3.0 - s) * (3.0 - s))
-    om = 1.0 - s
-    r = kr * s / om
-    dr = kr / (om * om)
-    A = (eta / p.M_cv) * r
-    T = A ** (1.0 / 15.0)
-    LD = 0.1 * (eta - p.M_cv * T)
-    dLD = 0.1 * (deta - p.M_cv * (T / 15.0) * (deta / eta + dr / r))
+    """-contractancy liDafalias below phi_cv: v(s) = min(0, max(Rowe_raw(s), LD(sh))) and dv/ds, sh = max(s, s_ld),
+    LD = 0.1 (6 sh / (3 - sh) - M_cv X^(1/15)), X = p_cs / p = x_ld (1 - sh) / (3 - sh) (Benz 2007, Box 7.2; the limit
+    s_ld is PLAXIS 2026.1 Eq. 7-23; WP-324). Mirrors HSParams::ld_core."""
+    held = s < p.s_ld
+    sh = p.s_ld if held else s
+    a = 3.0 - sh
+    b = 1.0 - sh
+    T = (p.x_ld * b / a) ** (1.0 / 15.0)
+    LD = 0.1 * (6.0 * sh / a - p.M_cv * T)
+    dLD = 0.0 if held else 0.1 * (18.0 / (a * a) + p.M_cv * T * (2.0 / 15.0) / (a * b))
     den = 1.0 - s * p.sin_phicv
     rowe = (s - p.sin_phicv) / den
     drowe = (1.0 - p.sin_phicv * p.sin_phicv) / (den * den)
@@ -1771,17 +1768,25 @@ def _solve_regime4_corner(
 def _solve_tension_corner(
     p: HSParams, p_cut: float, p_tr: float, q_tr: float, x: float,
     Ke: float, Ge: float, gamma_p_n: float, p_p_n: float, void_ratio: float,
+    lam_tol: float = 0.0, cap_hardens: bool = True,
 ):
     """Tension cutoff at and above the floored apex: p = p_cut, q continuous with the cone
     (WP-210 r4; at the floored apex p_cut = p_min - a since WP-285 G07).
 
     Mirrors LadrunoHSKernel.h solve_tension_corner. The shear-mechanism hardening is the
     PLAXIS measure dgam = c_gam(k1, sin psi_m(q)) (q_tr - q)/(3 Ge), as in regimes 1/2/4.
-    Returns (ok, q, dgam, sens[2x4], mode, q_lim); ok is False when shear dilatancy alone lifts p
+    Returns (ok, q, dgam, sens[2x4], mode, q_lim, p_p); ok is False when shear dilatancy alone lifts p
     above p_cut (tension inactive). mode (the kernel's mode_out, WP-285 G07 floor): 0 q = q_tr,
-    1 shear root, 2 failure line at p_cut, 3 cap at p_cut; 2 and 3 are "fully detached". q_lim (the
-    kernel's q_lim_out, WP-285 part 3): the min(q_fail, q_cap) the mode test compared q_tr with;
-    mode 0 with q_lim == 0.0 (the stress-free c' = 0 apex point) is detached too.
+    1 shear root, 2 failure line at p_cut, 3 cap, 4 shear + cap, 5 failure line + cap; 2 and 5 are "fully
+    detached". q_lim (the kernel's q_lim_out, WP-285 part 3): the min(q_fail, q_cap) the mode test compared
+    q_tr with; every mode with q_lim == 0.0 (the stress-free c' = 0 apex point) is detached too.
+
+    WP-1368: the cap hardens at the cut. Where it binds, q is the root on [q_cap, min(q_tr, q_fail)] of
+      G(q) = <Phi_s(p_cut, q) - gamma_p_n> / c_gam + k d_v - (q_tr - q) / (3 Ge),  k = q / (alpha^2 p_hat),
+      d_v = _cap_dv_inverse(P),  P = sqrt(q^2 / alpha^2 + p_hat^2),
+    or q = q_fail when G(q_fail) < 0; p_p = P - a and lambda_t gains + d_v. lam_tol is the slack of the
+    lambda_t test (a strain). cap_hardens False (a step that starts below the pressure floor): q = q_cap and
+    p_p = p_p_n, mode 3, detached.
     """
     Theta, dTheta_dx, k3, dk3_dx, Th_sig, dTh_sig_dx = lode_factors_and_derivs(p, x)
     k1, dk1_dx = k1_and_deriv(p, x)
@@ -1821,7 +1826,48 @@ def _solve_tension_corner(
             q = qn if lo < qn < hi else 0.5 * (lo + hi)
         mode = 1
 
-    if mode == 2:
+    # WP-1368: the hardening cap (modes 3, 4, 5)
+    cap_on = mode == 3 and cap_hardens
+    d_v, k_cap, G_q = 0.0, 0.0, 0.0
+    if cap_on:
+        def cap_res(qq):
+            """(G, dG/dq, d_v, k, shear active) at qq."""
+            P = math.sqrt(qq * qq / alpha2 + p_hat * p_hat)
+            dv = _cap_dv_inverse(p, p_p_n, P)
+            k = qq / (alpha2 * p_hat)
+            dP = p.beta_cap * (P / p.p_hat_ref) ** (-p.m) * qq / (alpha2 * P) if P > pp_hat else 0.0
+            G = k * dv - (q_tr - qq) * i3G
+            Gq = dv / (alpha2 * p_hat) + k * dP + i3G
+            Phi, _, dPq = _phi_shear(p, p_cut, qq, k3, Th_sig)
+            on = Phi > gamma_p_n
+            if on:
+                sp, _, dsq = _rowe_dilatancy(p, p_cut, qq, void_ratio, k3, Th_sig)
+                cg, _, dcg_ds = gamma_factor(k1, dk1_dx, sp)
+                G += (Phi - gamma_p_n) / cg
+                Gq += (dPq - (Phi - gamma_p_n) * dcg_ds * dsq / cg) / cg
+            return G, Gq, dv, k, on
+
+        r_f = cap_res(q_fail) if q_fail < q_tr else None
+        if r_f is not None and r_f[0] < 0.0:
+            q, mode = q_fail, 5
+            _, G_q, d_v, k_cap, _ = r_f
+        else:
+            lo, hi = q_cap, min(q_tr, q_fail)
+            q = hi
+            for _ in range(100):
+                G, Gq, _, _, _ = cap_res(q)
+                if abs(G) < 1.0e-16 or (hi - lo) <= 1.0e-15 * hi:
+                    break
+                if G > 0.0:
+                    hi = q
+                else:
+                    lo = q
+                qn = q - G / Gq if Gq > 0.0 else 0.5 * (lo + hi)
+                q = qn if lo < qn < hi else 0.5 * (lo + hi)
+            _, G_q, d_v, k_cap, on = cap_res(q)
+            mode = 4 if on else 3
+
+    if mode in (2, 5):
         s_psim = 0.0 if (p.emax > 0.0 and void_ratio >= p.emax and p.sin_psi > 0.0) else p.sin_psi
     elif mode != 0:
         s_psim = _rowe_dilatancy(p, p_cut, q, void_ratio, k3, Th_sig)[0]
@@ -1829,8 +1875,11 @@ def _solve_tension_corner(
         s_psim = 0.0
     cg, dcg_dx, dcg_ds = gamma_factor(k1, dk1_dx, s_psim)
     dgam = 0.0 if mode == 0 else cg * (q_tr - q) * i3G
-    if (p_cut - p_tr) / Ke - s_psim * dgam < 0.0:
-        return False, 0.0, 0.0, sens, -1, q_lim
+    if cap_on:
+        dgam = 0.0 if mode == 3 else cg * ((q_tr - q) * i3G - k_cap * d_v)
+    if (p_cut - p_tr) / Ke - s_psim * dgam + d_v < -lam_tol:
+        return False, 0.0, 0.0, sens, -1, q_lim, p_p_n
+    pp_new = max(p_p_n, math.sqrt(q * q / alpha2 + p_hat * p_hat) - p.a_apex) if cap_on else p_p_n
 
     if mode == 0:
         sens[1, 1] = 1.0
@@ -1842,9 +1891,25 @@ def _solve_tension_corner(
         sens[1, 1] = (cg * i3G) / Rq
         sens[1, 2] = -(dPx - (dcg_dx + dcg_ds * dsx) * e) / Rq
         sens[1, 3] = -(cg * e / Ge) / Rq
-    elif mode == 2:
+    elif mode in (2, 5):
         sens[1, 2] = -q / Theta * dTheta_dx
-    return True, q, dgam, sens, mode, q_lim
+    elif cap_on:   # modes 3 and 4: dq/dtheta = -G_theta / G_q
+        G_x = 0.0
+        if mode == 4:
+            Phi, _, _, dPx = _phi_shear(p, p_cut, q, k3, Th_sig, dk3_dx, dTh_sig_dx, return_dx=True)
+            _, _, _, dsx = _rowe_dilatancy(p, p_cut, q, void_ratio, k3, Th_sig, dk3_dx, dTh_sig_dx, return_dx=True)
+            G_x = (dPx - (Phi - gamma_p_n) * (dcg_dx + dcg_ds * dsx) / cg) / cg
+        sens[1, 1] = i3G / G_q
+        sens[1, 2] = -G_x / G_q
+        sens[1, 3] = -((q_tr - q) * i3G / Ge) / G_q
+    return True, q, dgam, sens, mode, q_lim, pp_new
+
+
+def _starts_below_floor(p: HSParams, p_cut: float, p_start: float) -> bool:
+    """WP-1368, mirror of starts_below_floor: the mean cut is the floored apex (c = 0) and the step's committed
+    mean stress is under it (a stress-free start); the cap then stays frozen at the cut, and a load under p_min
+    does not converge (with a hardening cap it would converge to a heave)."""
+    return p_cut + p.a_apex <= p.p_min * (1.0 + 1.0e-9) and p_start < p_cut - 1.0e-9 * p.p_min
 
 
 def _solve_phi0_q(p: HSParams, q_tr: float, x: float, Ge: float, gamma_p_n: float):
@@ -2190,7 +2255,7 @@ def return_map_3d(
 
     tension_floor (WP-285 G07 floor, mirrors HSReturnHooks::tension_floor): True, the kernel's
     default, adds 1e-3 C_e to the tangent at a fully detached tension return (tension corner mode
-    2 or 3, and since WP-285 part 3 mode 0 with q_lim == 0.0, the stress-free c' = 0 apex point);
+    2 or 5, 3 with a frozen cap (WP-1368), and every mode with q_lim == 0.0, the stress-free c' = 0 apex point);
     False gives the consistent tangent there (the FD reference). Tangent only.
 
     rankine_mode (WP-310 G05, mirrors HSReturnHooks::rankine_mode): a list; with the Rankine plane
@@ -2248,12 +2313,15 @@ def return_map_3d(
     #    with q continuous with the cone at p_hat = max(p_min, p_cut + a), only while lambda_t >= 0
     #    (WP-210 r4 above the apex; WP-285 G07 at the floored apex p_cut = p_min - a too, where the
     #    pre-WP-285 kernel collapsed to p_cut I with a 1e-3 C_e tangent and no lambda_t test).
-    #    In the corner's modes 2 and 3 (q pinned as well as p: fully detached) the tangent gets
+    #    In the corner's modes 2 and 5 (q pinned as well as p: fully detached) the tangent gets
     #    + 1e-3 C_e at the end (WP-285 G07 floor, owner decision; tangent only). WP-285 part 3 (owner
     #    decision 2026-12-10, "floor mode 0 only where q_lim = 0, the stress-free c' = 0 point"): so
-    #    does mode 0 when the solver's q_lim is exactly 0.0 (the cap collapsed to the apex at p_cut).
+    #    does every mode when the solver's q_lim is exactly 0.0 (the cap collapsed to the apex at p_cut).
     #    NOTE: this mirror's invariants return q = 0 below 1e-12 (the kernel does not), so here that
-    #    mode-0 case covers q_tr < 1e-12, where the kernel is mode 3 (also floored).
+    #    mode-0 case covers q_tr < 1e-12, where the kernel is mode 3 or 4 (also floored).
+    #    WP-1368: the cap hardens in the corner (modes 3 to 5), and a cone return that ends below p_cut, or that
+    #    fails, goes to the same corner (the hand-over before the Rankine block); both off for a step that starts
+    #    below the pressure floor (_starts_below_floor).
     #    WP-310 (G05): with the Rankine plane active (rankine_active) the mean cut is the floored apex alone
     #    (tension_p_cut); the plane is enforced after the cone regimes (the Rankine block below).
     p_apex = p.p_min - p.a_apex
@@ -2266,6 +2334,16 @@ def return_map_3d(
     sens = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]], dtype=float)
     solved = False
     detached = False
+    cap_hardens = not _starts_below_floor(p, p_cut, float(st_n.sig[0] + st_n.sig[1] + st_n.sig[2]) / 3.0)
+
+    def mean_corner(lam_tol):
+        """(ok, q, gamma_p, p_p, sens, detached) of the mean-cut return from the committed state."""
+        okt, q_t, dgam_t, sens_t, mode_t, q_lim_t, pp_t = _solve_tension_corner(
+            p, p_cut, p_tr, q_tr, x_tr, Ke, Ge, st_n.gamma_p, st_n.p_p, st_n.void_ratio, lam_tol, cap_hardens
+        )
+        det = mode_t in (2, 5) or (mode_t == 3 and not cap_hardens) or q_lim_t == 0.0
+        return okt, q_t, st_n.gamma_p + dgam_t, pp_t, sens_t, det
+
     if p.phi0 and p_tr <= p_cut:
         # WP-310 (G13): p = p_cut = -sigma_t, q from _solve_phi0_q (p row of sens 0); detached in its mode 2.
         q_t, dgam_t, sq, mode_t = _solve_phi0_q(p, q_tr, x_tr, Ge, st_n.gamma_p)
@@ -2276,16 +2354,10 @@ def return_map_3d(
         solved = True
         detached = mode_t == 2
     elif p_tr <= p_cut:
-        okt, q_t, dgam_t, sens_t, mode_t, q_lim_t = _solve_tension_corner(
-            p, p_cut, p_tr, q_tr, x_tr, Ke, Ge, st_n.gamma_p, st_n.p_p, st_n.void_ratio
-        )
+        okt, q_t, gp_t, pp_t, sens_t, det_t = mean_corner(0.0)
         if okt:
-            p_new, q_new = p_cut, q_t
-            st_new.gamma_p = st_n.gamma_p + dgam_t
-            sens = sens_t
-            regime = "tension"
-            solved = True
-            detached = mode_t in (2, 3) or (mode_t == 0 and q_lim_t == 0.0)
+            p_new, q_new, st_new.gamma_p, st_new.p_p = p_cut, q_t, gp_t, pp_t
+            sens, regime, solved, detached = sens_t, "tension", True, det_t
 
     # 2. Evaluate trial yield functions at (p_tr, q_tr, x_tr):
     # WP-310 (G13): at phi = 0 the failure function is Theta q - qf0 and there is no cap (f_cap < 0).
@@ -2407,6 +2479,16 @@ def return_map_3d(
                 st_new.gamma_p = st_n.gamma_p + last2[2]
                 regime = "failure"
                 solved = True
+
+    # WP-1368: p >= p_cut in every regime. A cone return below the cut, or a failed one, goes to the mean corner from
+    # st_n; lam_tol only covers round-off at lambda_t = 0, where the two returns are the same point.
+    if not rk and not p.phi0 and cap_hardens and regime != "tension" and (not solved or p_new < p_cut):
+        okt, q_t, gp_t, pp_t, sens_t, det_t = mean_corner(1.0e-14 * max(p.p_ref, abs(p_tr), q_tr) / Ke)
+        if okt:
+            p_new, q_new, st_new.gamma_p, st_new.p_p = p_cut, q_t, gp_t, pp_t
+            sens, regime, solved, detached = sens_t, "tension", True, det_t
+        elif solved and p_new < p_cut - 1.0e-12 * p.p_ref:
+            return st_new, C_e_alg, "refused"
 
     # WP-310 (G05): the Rankine plane sigma_3 = p - k3 q >= s3c (cone first: the cone / cap return is kept when it
     # satisfies the plane; otherwise _solve_rankine_corner from st_n, regime "tension"; refused if no mode closes).

@@ -26,6 +26,11 @@ The fixture `tests/data/ladruno_hs_condensed_pin.json` holds both sets:
 
 Before WP-323 the fixture held the pre-WP-268 HSsmall paths, with two re-pinned for the tangent floor of WP-285 G07.
 The implicit PlaneStress paths at amp 1.5e-3 and 4e-3 cross the tension cutoff (issue #1272).
+
+WP-1264, WP-1368 and WP-324 do not move the two sets. These paths reach the mean cut with q inside the committed cap,
+so the hardening cap of WP-1368 does not act on them. The condensation loop and the IMPL-EX update of the material, run
+on a host with the kernel before and after the three changes, give the same bits on every step of the six strain
+paths, with and without the small-strain overlay.
 """
 import json
 import math
