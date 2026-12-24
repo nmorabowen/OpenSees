@@ -2911,7 +2911,118 @@ def test_p4b_3d_random_paths_and_fd_tangent():
         assert min(s11_seen) < -15.0 * ft and max(s11_seen) > 1.0 * ft
         assert max(abs(v) for v in s12_seen) > 3.0 * ft
 
-        # 3D small-shear guard trap: S11 = 0.8 ft, S22 = 0, S12 = 0, tau1 = 1e-12 ft, tau2 = 1.1 ft
+        # Smooth closed 3D loop under changing [S11, S22, S12]: zero energy creation
+        wp3 = [(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)]
+        for _ in range(6):
+            wp3.append((
+                float(rng.uniform(-10.0e6 * L / E, 3.0e-5)),
+                float(rng.uniform(-8.0e-5, 8.0e-5)),
+                float(rng.uniform(-8.0e-5, 8.0e-5)),
+                float(rng.uniform(-10.0 * ft, 1.2 * ft)),
+                float(rng.uniform(-10.0 * ft, 1.2 * ft)),
+                float(rng.uniform(-4.0 * ft, 4.0 * ft)),
+            ))
+        wp3.append((0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+        pts3 = np.vstack([np.linspace(a, b_p, 15)[1:] for a, b_p in zip(wp3[:-1], wp3[1:])])
+        _build_3d_p4b_cross(
+            L, E=E, G=G, ft=ft, fc=fc, tau0=tau0, mu=mu, res=0.0, Gf=Gf, GfII=GfII, principal=True,
+        )
+        dy_n3 = pts3[:, 3] * L / E_el
+        dz_n3 = pts3[:, 4] * L / E_el
+        ds_s3 = pts3[:, 5] * L / (2.0 * G_el)
+        for idx, (nid, dof, vals) in enumerate([
+            (3, 1, pts3[:, 0]), (3, 2, pts3[:, 1] + dy_n3), (3, 3, pts3[:, 2] + ds_s3),
+            (4, 1, pts3[:, 0]), (4, 2, pts3[:, 1] - dy_n3), (4, 3, pts3[:, 2] - ds_s3),
+            (5, 1, pts3[:, 0]), (5, 2, pts3[:, 1] + ds_s3), (5, 3, pts3[:, 2] + dz_n3),
+            (6, 1, pts3[:, 0]), (6, 2, pts3[:, 1] - ds_s3), (6, 3, pts3[:, 2] - dz_n3),
+            (7, 1, pts3[:, 0]), (7, 2, pts3[:, 1]),         (7, 3, pts3[:, 2]),
+        ], 1):
+            ops.timeSeries("Path", idx, "-dt", 1.0, "-values", 0.0, *[float(v) for v in vals], float(vals[-1]))
+            ops.pattern("Plain", idx, idx)
+            ops.sp(nid, dof, 1.0)
+        ops.system("FullGeneral"); ops.numberer("Plain"); ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 25); ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0); ops.analysis("Static")
+        ref_e3 = _P4bRefFace3D(L, E=E, Gs=G, ft=ft, tau0=tau0, mu=mu, res=0.0, Gf=Gf, GfII=GfII)
+        s2_p3 = np.zeros(3)
+        prev_u = np.zeros(3); prev_t = np.zeros(3); prev_psi = 0.0
+        W_closed = 0.0; D_run = 0.0
+        for step in range(len(pts3)):
+            assert ops.analyze(1) == 0
+            dn = float(ops.nodeDisp(2, 1)); d1 = float(ops.nodeDisp(2, 2)); d2 = float(ops.nodeDisp(2, 3))
+            f = ops.eleResponse(1, "forces")
+            sig_c = float(f[6]) / area; tau_c = np.array([float(f[7]) / area, float(f[8]) / area])
+            sig_r, tau_r, psi_r = ref_e3.step(dn, [d1, d2], s2_p3)
+            assert max(abs(sig_c - sig_r), abs(tau_c[0] - tau_r[0]), abs(tau_c[1] - tau_r[1])) <= 1.0e-9 * ft
+            s2_p3 = np.array([float(x) for x in ops.eleResponse(1, "sigma2")])
+            cur_u = np.array([dn, d1, d2]); cur_t = np.array([sig_c, tau_c[0], tau_c[1]])
+            dW = float(0.5 * (cur_t + prev_t) @ (cur_u - prev_u))
+            W_closed += dW
+            D_run += dW - (psi_r - prev_psi)
+            assert D_run >= -1.0e-2, f"3D energy creation at smooth loop step {step}: D={D_run}"
+            prev_u, prev_t, prev_psi = cur_u, cur_t, psi_r
+        assert W_closed > 0.0
+
+        # Real 3D central finite-difference tangent check of E1 vs ops.printA("-ret")
+        # on an open-softening step and a closed-sliding step (with S11=-3, S22=-5, S12=2 MPa).
+        Kn_el = E_el * area / L
+        Ks_el = G_el * area / L
+        K_el_3d = np.diag([Kn_el + 4.0 * Ks_el, 2.0 * Kn_el + 3.0 * Ks_el, 2.0 * Kn_el + 3.0 * Ks_el])
+        Kn_e1 = E * area / L
+        dy_t = (-3.0e6) * L / E_el
+        dz_t = (-5.0e6) * L / E_el
+        ds_t = (2.0e6) * L / (2.0 * G_el)
+        for p_dn, p_d1, p_d2 in [(1.5e-5, 3.0e-5, 2.0e-5), (-1.2e-5, 9.0e-5, 6.0e-5)]:
+            def _solve_3d_step2(p_extra=(0.0, 0.0, 0.0)):
+                _build_3d_p4b_cross(
+                    L, E=E, G=G, ft=ft, fc=fc, tau0=tau0, mu=mu, res=0.2, Gf=Gf, GfII=GfII, principal=True,
+                )
+                sp_p = [
+                    (3, 1, [0.0, p_dn]), (3, 2, [dy_t, p_d1 + dy_t]), (3, 3, [ds_t, p_d2 + ds_t]),
+                    (4, 1, [0.0, p_dn]), (4, 2, [-dy_t, p_d1 - dy_t]), (4, 3, [-ds_t, p_d2 - ds_t]),
+                    (5, 1, [0.0, p_dn]), (5, 2, [ds_t, p_d1 + ds_t]), (5, 3, [dz_t, p_d2 + dz_t]),
+                    (6, 1, [0.0, p_dn]), (6, 2, [-ds_t, p_d1 - ds_t]), (6, 3, [-dz_t, p_d2 - dz_t]),
+                    (7, 1, [0.0, p_dn]), (7, 2, [0.0, p_d1]),          (7, 3, [0.0, p_d2]),
+                ]
+                for idx, (nid, dof, vals) in enumerate(sp_p, 1):
+                    ops.timeSeries("Path", idx, "-dt", 1.0, "-values", 0.0, *vals, vals[-1])
+                    ops.pattern("Plain", idx, idx)
+                    ops.sp(nid, dof, 1.0)
+                if any(v != 0.0 for v in p_extra):
+                    ops.timeSeries("Path", 90, "-dt", 1.0, "-values", 0.0, 0.0, 1.0, 1.0)
+                    ops.pattern("Plain", 90, 90)
+                    ops.load(2, float(p_extra[0]), float(p_extra[1]), float(p_extra[2]), 0.0, 0.0, 0.0)
+                ops.system("FullGeneral"); ops.numberer("Plain"); ops.constraints("Transformation")
+                ops.test("NormDispIncr", 1.0e-13, 25); ops.algorithm("Newton")
+                ops.integrator("LoadControl", 1.0); ops.analysis("Static")
+                assert ops.analyze(1) == 0
+                assert ops.analyze(1) == 0
+                K_tot = np.array(ops.printA("-ret"), dtype=float).reshape((3, 3), order="F")
+                u2 = np.array([float(ops.nodeDisp(2, 1)), float(ops.nodeDisp(2, 2)), float(ops.nodeDisp(2, 3))])
+                f_raw = ops.eleResponse(1, "forces")
+                f1 = np.array([float(f_raw[6]), float(f_raw[7]), float(f_raw[8])])
+                return u2, f1, K_tot
+
+            _, _, K_tot0 = _solve_3d_step2((0.0, 0.0, 0.0))
+            K_e1_ana = K_tot0 - K_el_3d
+            dP = 1.0e-8 * Kn_el
+            dU_cols, dF_cols = [], []
+            for axis in range(3):
+                ep = [0.0, 0.0, 0.0]; ep[axis] = +dP
+                em = [0.0, 0.0, 0.0]; em[axis] = -dP
+                up, fp, _ = _solve_3d_step2(tuple(ep))
+                um, fm, _ = _solve_3d_step2(tuple(em))
+                dU_cols.append(up - um)
+                dF_cols.append(fp - fm)
+            K_e1_fd = np.column_stack(dF_cols) @ np.linalg.inv(np.column_stack(dU_cols))
+            tan_err = float(np.max(np.abs(K_e1_ana - K_e1_fd))) / Kn_e1
+            assert tan_err < 1.0e-5, (
+                f"3D P4b tangent mismatch vs central FD at ({p_dn},{p_d1},{p_d2}): "
+                f"err={tan_err:.3e} Kn\nana={K_e1_ana}\nfd={K_e1_fd}"
+            )
+
+        # 3D small-shear guard trap (point 11): S11 = 0.8 ft, S22 = 0, S12 = 0,
+        # dy = 1e-22 m -> tau1 ~ 1.5e-11 Pa (< 1.5e-10 Pa threshold), tau2 = 1.15 ft.
         # Without zeroing |t_i| < 1e-9 ft, 0/0 hides the crack!
         _build_3d_p4b_cross(
             L, E=E, G=G, ft=ft, fc=fc, tau0=tau0, mu=mu, res=0.0, Gf=Gf, GfII=GfII, principal=True,
@@ -2919,11 +3030,11 @@ def test_p4b_3d_random_paths_and_fd_tangent():
         dy_tr = (0.8 * ft) * L / E_el
         dz_crack = 1.15 * ft * L / G
         sp_trap = [
-            (3, 1, [0.0, 0.0]), (3, 2, [dy_tr, dy_tr + 1.0e-18]), (3, 3, [0.0, dz_crack]),
-            (4, 1, [0.0, 0.0]), (4, 2, [-dy_tr, -dy_tr + 1.0e-18]), (4, 3, [0.0, dz_crack]),
-            (5, 1, [0.0, 0.0]), (5, 2, [0.0, 1.0e-18]), (5, 3, [0.0, dz_crack]),
-            (6, 1, [0.0, 0.0]), (6, 2, [0.0, 1.0e-18]), (6, 3, [0.0, dz_crack]),
-            (7, 1, [0.0, 0.0]), (7, 2, [0.0, 1.0e-18]), (7, 3, [0.0, dz_crack]),
+            (3, 1, [0.0, 0.0]), (3, 2, [dy_tr, dy_tr + 1.0e-22]), (3, 3, [0.0, dz_crack]),
+            (4, 1, [0.0, 0.0]), (4, 2, [-dy_tr, -dy_tr + 1.0e-22]), (4, 3, [0.0, dz_crack]),
+            (5, 1, [0.0, 0.0]), (5, 2, [0.0, 1.0e-22]), (5, 3, [0.0, dz_crack]),
+            (6, 1, [0.0, 0.0]), (6, 2, [0.0, 1.0e-22]), (6, 3, [0.0, dz_crack]),
+            (7, 1, [0.0, 0.0]), (7, 2, [0.0, 1.0e-22]), (7, 3, [0.0, dz_crack]),
         ]
         for idx, (nid, dof, vals) in enumerate(sp_trap, 1):
             ops.timeSeries("Path", idx, "-dt", 1.0, "-values", 0.0, *vals, vals[-1])
@@ -2979,8 +3090,8 @@ def test_p4b_3d_flat_wall_supports_invariance_and_refusals(tmp_path):
         assert s2_wall[0] < -1.0e6, f"S11 (in-plane y) should survive uz fix, got {s2_wall}"
         assert s2_wall[1] == 0.0, f"S22 (out-of-plane z) must be 0 when uz is fixed, got {s2_wall}"
 
-        # 2. Block tied to 3D solid (stdBrick via truss/brick) -> ALL 3 components == 0,
-        #    and ladrunoActivate('off', solidTag) restores sigma2!
+        # 2a. Block attached to 2-node non-AEM truss -> ALL 3 components == 0,
+        #     and ladrunoActivate('off', trussTag) restores sigma2!
         _build_3d_p4b_cross(
             L, E=E, G=G, ft=ft, fc=fc, tau0=tau0, mu=mu, res=0.0, Gf=Gf, GfII=GfII, principal=True,
         )
@@ -3012,6 +3123,54 @@ def test_p4b_3d_flat_wall_supports_invariance_and_refusals(tmp_path):
         assert s2_rem[0] < 0.0 and abs(s2_rem[0]) < 0.7 * abs(s2_free[0])
         # reset zeroes sigma2
         ops.reset()
+        assert [float(x) for x in ops.eleResponse(1, "sigma2")] == [0.0, 0.0, 0.0]
+
+        # 2b. 3D rigidLink('beam', ...) on B2 -> ALL 3 components == 0
+        _build_3d_p4b_cross(
+            L, E=E, G=G, ft=ft, fc=fc, tau0=tau0, mu=mu, res=0.0, Gf=Gf, GfII=GfII, principal=True,
+        )
+        ops.node(98, 2.0 * L, L, 0.0)
+        ops.fix(98, 1, 1, 1, 1, 1, 1)
+        ops.rigidLink("beam", 98, 2)
+        ops.timeSeries("Constant", 1); ops.pattern("Plain", 1, 1)
+        ops.sp(3, 2, dy_n); ops.sp(4, 2, -dy_n); ops.sp(5, 3, dz_n); ops.sp(6, 3, -dz_n)
+        for nid in (3, 4, 5, 6, 7):
+            ops.sp(nid, 1, 0.0)
+        ops.sp(7, 2, 0.0); ops.sp(7, 3, 0.0)
+        ops.sp(3, 3, 0.0); ops.sp(4, 3, 0.0); ops.sp(5, 2, 0.0); ops.sp(6, 2, 0.0)
+        ops.system("FullGeneral"); ops.numberer("Plain"); ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 25); ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0); ops.analysis("Static")
+        assert ops.analyze(1) == 0
+        assert [float(x) for x in ops.eleResponse(1, "sigma2")] == [0.0, 0.0, 0.0]
+
+        # 2c. Block tied to a real 3D stdBrick solid element via equalDOF -> ALL 3 components == 0
+        _build_3d_p4b_cross(
+            L, E=E, G=G, ft=ft, fc=fc, tau0=tau0, mu=mu, res=0.0, Gf=Gf, GfII=GfII, principal=True,
+        )
+        ops.model("basic", "-ndm", 3, "-ndf", 3)
+        ops.nDMaterial("ElasticIsotropic", 21, 1.0e6, 0.2)
+        b_pts = [
+            (301, L, 0, 0), (302, L + 0.05, 0, 0), (303, L + 0.05, 0.05, 0), (304, L, 0.05, 0),
+            (305, L, 0, 0.05), (306, L + 0.05, 0, 0.05), (307, L + 0.05, 0.05, 0.05), (308, L, 0.05, 0.05),
+        ]
+        for nid, x, y, z in b_pts:
+            ops.node(nid, float(x), float(y), float(z))
+            if nid != 301:
+                ops.fix(nid, 1, 1, 1)
+        ops.element("stdBrick", 920, 301, 302, 303, 304, 305, 306, 307, 308, 21)
+        ops.equalDOF(301, 2, 1, 2, 3)
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.timeSeries("Constant", 1); ops.pattern("Plain", 1, 1)
+        ops.sp(3, 2, dy_n); ops.sp(4, 2, -dy_n); ops.sp(5, 3, dz_n); ops.sp(6, 3, -dz_n)
+        for nid in (3, 4, 5, 6, 7):
+            ops.sp(nid, 1, 0.0)
+        ops.sp(7, 2, 0.0); ops.sp(7, 3, 0.0)
+        ops.sp(3, 3, 0.0); ops.sp(4, 3, 0.0); ops.sp(5, 2, 0.0); ops.sp(6, 2, 0.0)
+        ops.system("FullGeneral"); ops.numberer("Plain"); ops.constraints("Transformation")
+        ops.test("NormDispIncr", 1.0e-12, 25); ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0); ops.analysis("Static")
+        assert ops.analyze(1) == 0
         assert [float(x) for x in ops.eleResponse(1, "sigma2")] == [0.0, 0.0, 0.0]
 
         # 3. 3D rigid rotation, element-order, and i/j swap invariance
@@ -3112,8 +3271,49 @@ def test_p4b_3d_flat_wall_supports_invariance_and_refusals(tmp_path):
         assert float(ops.eleResponse(1, "dtcr")[0]) == pytest.approx(float(ops.eleResponse(2, "dtcr")[0]), rel=1e-12)
         ops.wipe()
 
-        # 5. Closed 3D cube wrong volume fails first commit
+        # 5. 3D Mode-A parser refusals (point 12) + decimal tau0=mu*ft margin (point 6)
         ops_dir = os.path.dirname(ops.__file__)
+        hdr3 = (
+            f"import sys; sys.path.insert(0, r'{ops_dir}'); import opensees as ops\n"
+            "ops.model('basic','-ndm',3,'-ndf',6); ops.node(1,0,0,0); ops.node(2,0.08,0,0)\n"
+        )
+        bad3 = [
+            # no -concrete
+            "ops.element('LadrunoAEMInterface3D',1,1,2,0.04,0,0,1,0,0,0,1,0,0.08,0.08,1,1,'-E',30e9,'-G',12e9,'-gf',2.5e6,120,'-principal',5.12e-4,5.12e-4)",
+            # no -gf
+            "ops.element('LadrunoAEMInterface3D',1,1,2,0.04,0,0,1,0,0,0,1,0,0.08,0.08,1,1,'-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,6e6,0.7,0,0.5,0.002,'-principal',5.12e-4,5.12e-4)",
+            # tau0 == 0
+            "ops.element('LadrunoAEMInterface3D',1,1,2,0.04,0,0,1,0,0,0,1,0,0.08,0.08,1,1,'-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,0.0,0.7,0,0.5,0.002,'-gf',2.5e6,120,'-principal',5.12e-4,5.12e-4)",
+            # G == 0
+            "ops.element('LadrunoAEMInterface3D',1,1,2,0.04,0,0,1,0,0,0,1,0,0.08,0.08,1,1,'-E',30e9,'-G',0.0,'-concrete',2.5e6,90e6,0.003,0.02,6e6,0.7,0,0.5,0.002,'-gf',2.5e6,120,'-principal',5.12e-4,5.12e-4)",
+            # tau0 < mu * ft * (1 - 1e-12)
+            "ops.element('LadrunoAEMInterface3D',1,1,2,0.04,0,0,1,0,0,0,1,0,0.08,0.08,1,1,'-E',30e9,'-G',12e9,'-concrete',3.0e6,90e6,0.003,0.02,1.6499999999e6,0.55,0,0.5,0.002,'-gf',3.0e6,120,'-principal',5.12e-4,5.12e-4)",
+            # non-positive / missing volume
+            "ops.element('LadrunoAEMInterface3D',1,1,2,0.04,0,0,1,0,0,0,1,0,0.08,0.08,1,1,'-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,6e6,0.7,0,0.5,0.002,'-gf',2.5e6,120,'-principal',0.0,5.12e-4)",
+            "ops.element('LadrunoAEMInterface3D',1,1,2,0.04,0,0,1,0,0,0,1,0,0.08,0.08,1,1,'-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,6e6,0.7,0,0.5,0.002,'-gf',2.5e6,120,'-principal',5.12e-4)",
+            # L above P4b longest()
+            "ops.wipe(); ops.model('basic','-ndm',3,'-ndf',6); ops.node(1,0,0,0); ops.node(2,0.77,0,0); "
+            "ops.element('LadrunoAEMInterface3D',1,1,2,0.385,0,0,1,0,0,0,1,0,0.2,0.2,1,1,'-E',30e9,'-G',12.5e9,'-concrete',2.5e6,90e6,0.003,0.02,2.5e6,0.3,0,0.5,0.002,'-gf',2.5e6,100,'-gridShear','-principal',0.03,0.03)",
+        ]
+        for sn in bad3:
+            r3 = subprocess.run([sys.executable, "-c", hdr3 + sn], capture_output=True, text=True)
+            comb3 = r3.stdout + r3.stderr
+            assert r3.returncode != 0 and "-principal" in comb3, f"3D refusal failed: {sn}\n{comb3}"
+
+        # Point 6: decimal mu=0.55, ft=3.0e6, tau0=1.65e6 IS accepted in 3D Mode A
+        ops.wipe(); ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.node(1, 0.0, 0.0, 0.0); ops.node(2, L, 0.0, 0.0)
+        ops.element(
+            "LadrunoAEMInterface3D", 1, 1, 2, 0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            L, L, 1, 1, "-E", E, "-G", G,
+            "-concrete", 3.0e6, fc, fc / E, 0.02, 1.65e6, 0.55, 0.0, 0.5, 0.002,
+            "-gf", 3.0e6, 150.0, "-principal", V, V,
+        )
+        ops.wipe()
+
+        # 6. Closed 3D cube volume rule (point 1 addendum):
+        #    - typed 0.5*V (below enclosed) fails first commit
+        #    - typed 2.0*V (above enclosed) succeeds with a one-time NOTE
         r_badv = subprocess.run(
             [sys.executable, "-c", (
                 f"import sys; sys.path.insert(0, r'{ops_dir}'); import opensees as ops\n"
@@ -3121,7 +3321,7 @@ def test_p4b_3d_flat_wall_supports_invariance_and_refusals(tmp_path):
                 "ops.model('basic','-ndm',3,'-ndf',6)\n"
                 "for nid, p in {1:(0,0,0),2:(L,0,0),3:(L,L,0),4:(L,-L,0),5:(L,0,L),6:(L,0,-L),7:(2*L,0,0)}.items():\n"
                 "  ops.node(nid,*p); ops.fix(nid, 0 if nid==2 else 1, 0 if nid==2 else 1, 0 if nid==2 else 1, 1, 1, 1)\n"
-                "ops.element('LadrunoAEMInterface3D',31,1,2,0.5*L,0,0,1,0,0,0,1,0,L,L,1,1,'-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,6e6,0.7,0,0.5,0.002,'-gf',2.5e6,120,'-principal',V,2.0*V)\n"
+                "ops.element('LadrunoAEMInterface3D',31,1,2,0.5*L,0,0,1,0,0,0,1,0,L,L,1,1,'-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,6e6,0.7,0,0.5,0.002,'-gf',2.5e6,120,'-principal',V,0.5*V)\n"
                 "ops.element('LadrunoAEMInterface3D',32,2,3,L,0.5*L,0,0,1,0,0,0,1,L,L,1,1,'-E',30e9,'-G',12e9)\n"
                 "ops.element('LadrunoAEMInterface3D',33,2,4,L,-0.5*L,0,0,-1,0,0,0,1,L,L,1,1,'-E',30e9,'-G',12e9)\n"
                 "ops.element('LadrunoAEMInterface3D',34,2,5,L,0,0.5*L,0,0,1,0,1,0,L,L,1,1,'-E',30e9,'-G',12e9)\n"
@@ -3136,6 +3336,30 @@ def test_p4b_3d_flat_wall_supports_invariance_and_refusals(tmp_path):
         comb = r_badv.stdout + r_badv.stderr
         assert ("RC -" in comb) or r_badv.returncode != 0, comb
         assert "node 2" in comb and "31" in comb, comb
+
+        r_bigv = subprocess.run(
+            [sys.executable, "-c", (
+                f"import sys; sys.path.insert(0, r'{ops_dir}'); import opensees as ops\n"
+                "L = 0.08; V = L**3\n"
+                "ops.model('basic','-ndm',3,'-ndf',6)\n"
+                "for nid, p in {1:(0,0,0),2:(L,0,0),3:(L,L,0),4:(L,-L,0),5:(L,0,L),6:(L,0,-L),7:(2*L,0,0)}.items():\n"
+                "  ops.node(nid,*p); ops.fix(nid, 0 if nid==2 else 1, 0 if nid==2 else 1, 0 if nid==2 else 1, 1, 1, 1)\n"
+                "ops.element('LadrunoAEMInterface3D',31,1,2,0.5*L,0,0,1,0,0,0,1,0,L,L,1,1,'-E',30e9,'-G',12e9,'-concrete',2.5e6,90e6,0.003,0.02,6e6,0.7,0,0.5,0.002,'-gf',2.5e6,120,'-principal',V,2.0*V)\n"
+                "ops.element('LadrunoAEMInterface3D',32,2,3,L,0.5*L,0,0,1,0,0,0,1,L,L,1,1,'-E',30e9,'-G',12e9)\n"
+                "ops.element('LadrunoAEMInterface3D',33,2,4,L,-0.5*L,0,0,-1,0,0,0,1,L,L,1,1,'-E',30e9,'-G',12e9)\n"
+                "ops.element('LadrunoAEMInterface3D',34,2,5,L,0,0.5*L,0,0,1,0,1,0,L,L,1,1,'-E',30e9,'-G',12e9)\n"
+                "ops.element('LadrunoAEMInterface3D',35,2,6,L,0,-0.5*L,0,0,-1,0,1,0,L,L,1,1,'-E',30e9,'-G',12e9)\n"
+                "ops.element('LadrunoAEMInterface3D',36,2,7,1.5*L,0,0,1,0,0,0,1,0,L,L,1,1,'-E',30e9,'-G',12e9)\n"
+                "ops.system('FullGeneral'); ops.numberer('Plain'); ops.constraints('Plain')\n"
+                "ops.test('NormDispIncr',1e-12,10); ops.algorithm('Newton'); ops.integrator('LoadControl',1.0); ops.analysis('Static')\n"
+                "assert ops.analyze(1) == 0; assert ops.analyze(1) == 0\n"
+            )],
+            capture_output=True, text=True,
+        )
+        comb_big = r_bigv.stdout + r_bigv.stderr
+        assert r_bigv.returncode == 0, comb_big
+        big_notes = [ln for ln in comb_big.splitlines() if "NOTE" in ln and "volume" in ln and "node 2" in ln]
+        assert len(big_notes) == 1, comb_big
     finally:
         ops.wipe()
 

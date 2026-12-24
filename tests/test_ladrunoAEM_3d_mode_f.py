@@ -887,29 +887,81 @@ def test_p4b_3d_mode_f_principal_and_refusals():
         if "'0.001'" not in sn:
             assert "-principal" in comb, comb
 
-    # Valid 3D Mode-F run with -principal, relax -noDamage, and ground contact
+    # Valid 3D Mode-F run with -principal, relax -noDamage, real ground contact, and decimal tau0=mu*ft
     try:
         ops.wipe()
         ops.model("basic", "-ndm", 3, "-ndf", 6)
         ops.aem("init", 1, "-gravity", 0.0, 0.0, -9.81, "-ground", 0.0, 25.0e9, 0.6, 4.0)
-        ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.05, 0.1, 0.1, 0.1)
-        ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 0.15, 0.1, 0.1, 0.1)
-        ops.aem("block", 2, 2400.0, "-box", 0.1, 0.0, 0.15, 0.1, 0.1, 0.1)
-        ops.aem("fix", 0, 1, 1, 1, 1, 1, 1)
+        # Stable 2x1x2-style stack resting directly on z=0 ground (bottom at z=-1e-4 -> real ground contact!)
+        ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.0499, 0.1, 0.1, 0.1)
+        ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 0.1499, 0.1, 0.1, 0.1)
+        ops.aem("block", 2, 2400.0, "-box", 0.1, 0.0, 0.0499, 0.1, 0.1, 0.1)
         ops.aem(
-            "interface", 0, 1, 0.0, 0.0, 0.1, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.1, 0.1, 2, 2,
+            "interface", 0, 1, 0.0, 0.0, 0.0999, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.1, 0.1, 2, 2,
             "-E", 30.0e9, "-G", 12.0e9,
             "-concrete", 2.5e6, 90.0e6, 0.003, 0.02, 6.0e6, 0.7, 0.0, 0.5, 0.002,
             "-gf", 120.0, "-gfII", 360.0, "-principal",
         )
         ops.aem(
-            "interface", 1, 2, 0.05, 0.0, 0.15, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.1, 0.1, 2, 2,
+            "interface", 0, 2, 0.05, 0.0, 0.0499, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.1, 0.1, 2, 2,
             "-E", 30.0e9, "-G", 12.0e9,
-            "-concrete", 2.5e6, 90.0e6, 0.003, 0.02, 6.0e6, 0.7, 0.0, 0.5, 0.002,
-            "-gf", 120.0, "-gfII", 360.0, "-principal",
+            "-concrete", 3.0e6, 90.0e6, 0.003, 0.02, 1.65e6, 0.55, 0.0, 0.5, 0.002,
+            "-gf", 150.0, "-gfII", 360.0, "-principal",
         )
-        dt = 0.25 * float(ops.aem("criticalTimeStep"))
+        dt = 0.2 * float(ops.aem("criticalTimeStep"))
         assert ops.aem("relax", 4000, dt, "-tol", 1.0e-4, "-noDamage") >= 0
         assert ops.aem("analyze", 20, dt) == 0
+        assert int(ops.aem("info", "peakContacts")) > 0, "Mode-F 3D contact case never made ground contact!"
+    finally:
+        ops.wipe()
+
+
+def test_p4b_3d_mode_f_cancelling_contact_excluded():
+    """P4b point 5: a 3D Mode-F block squeezed symmetrically by two loose blocks
+    whose contact forces cancel identically to zero MUST still be excluded from sigma2
+    (matching the 1e-12 m asymmetric perturbation; fails on 342b52941)."""
+    h = 0.125
+    gap = 2.0 ** -20
+    E, G = 30.0e9, 12.0e9
+    ft, fc, tau0, mu = 2.5e6, 30.0e6, 6.0e6, 0.7
+    dt = 2.0e-6
+    n_steps = 20
+
+    def _run_pinch(shift):
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.aem("init", 1, "-gravity", 0.0, 0.0, 0.0, "-nf", 0.5, "-sf", 0.0)
+        # 0=A, 1=M (squeezed symmetrically by 4=P and 5=Q), 2=U, 3=D
+        # A & M slide in z and pull in x; U & D pull A in z; P & Q squeeze M along +/-y with mu=0.
+        V_pull, vz, vx, rel = 3.0, 2.0, -1.5, 1.0
+        ops.aem("block", 0, 2400.0, "-box", -h, 0.0, 0.0, h, h, h, "-E", 25.0e9, "-G", 10.0e9, "-mu", 0.0, "-vel", vx, 0.0, vz, 0.0, 0.0, 0.0)
+        ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 0.0, h, h, h, "-E", 25.0e9, "-G", 10.0e9, "-mu", 0.0)
+        ops.aem("block", 2, 2400.0, "-box", -h, 0.0, h, h, h, h, "-E", 25.0e9, "-G", 10.0e9, "-mu", 0.0, "-vel", vx, 0.0, vz + V_pull, 0.0, 0.0, 0.0)
+        ops.aem("block", 3, 2400.0, "-box", -h, 0.0, -h, h, h, h, "-E", 25.0e9, "-G", 10.0e9, "-mu", 0.0, "-vel", vx, 0.0, vz - V_pull, 0.0, 0.0, 0.0)
+        ops.aem("block", 4, 2400.0, "-box", 0.0, h + gap + shift, 0.0, h / 2, h, h / 2, "-E", 25.0e9, "-G", 10.0e9, "-mu", 0.0, "-vel", 0.0, -rel, 0.0, 0.0, 0.0, 0.0)
+        ops.aem("block", 5, 2400.0, "-box", 0.0, -h - gap, 0.0, h / 2, h, h / 2, "-E", 25.0e9, "-G", 10.0e9, "-mu", 0.0, "-vel", 0.0, rel, 0.0, 0.0, 0.0, 0.0)
+        ops.aem(
+            "interface", 0, 1, -0.5 * h, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, h, h, 2, 2,
+            "-E", E, "-G", G,
+            "-concrete", ft, fc, 0.001, 0.003, tau0, mu, 0.25, 0.5, 0.002,
+            "-gf", 400.0, "-gfII", 1200.0, "-principal",
+        )
+        ops.aem("interface", 0, 2, -h, 0.0, 0.5 * h, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, h, h, 2, 2, "-E", E, "-G", G)
+        ops.aem("interface", 0, 3, -h, 0.0, -0.5 * h, 0.0, 0.0, -1.0, 1.0, 0.0, 0.0, h, h, 2, 2, "-E", E, "-G", G)
+        assert ops.aem("analyze", n_steps, dt) == 0
+        peaks = int(ops.aem("info", "peakContacts"))
+        disp = np.array(ops.aem("blockData", "disp"), dtype=float).reshape(6, 6)
+        return peaks, disp
+
+    try:
+        p0, q0 = _run_pinch(0.0)
+        p1, q1 = _run_pinch(1.0e-12)
+        assert p0 > 0 and p1 > 0, f"Expected real contact in pinch test, got {p0}, {p1}"
+        # Mirror-symmetric squeeze (shift=0) and 1e-12 m broken-symmetry squeeze MUST agree!
+        diff = float(np.max(np.abs(q0[:4] - q1[:4])))
+        assert diff < 1.0e-9, (
+            f"Mirror-symmetric contact squeeze diverged from 1e-12 m shifted run by {diff:.3e} m "
+            "(cancelling contact resultant failed to exclude block M from sigma2)"
+        )
     finally:
         ops.wipe()

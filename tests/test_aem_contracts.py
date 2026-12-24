@@ -833,6 +833,30 @@ def test_element_active_on_empty_elements_refused(tmp_path):
     assert "C2-ELEM-ACTIVE" in _codes(lf.validate(str(p)))
 
 
+def test_c1_principal_decimal_tau0_mu_ft_margin(tmp_path):
+    """P4b point 6: mu=0.55, ft=3.0e6, tau0=1.65e6 (where binary mu*ft rounds up by 1 ULP)
+    is accepted in Contract 1, while tau0 < mu*ft*(1 - 1e-12) is refused."""
+    p_ok = tmp_path / "p4b_margin_ok.aem.h5"
+    ac.write_valid_aem_model(p_ok, ndm=2, include_rebars=False, gf=600.0, principal=True)
+    with h5py.File(p_ok, "r+") as f:
+        mp = f["INTERFACES/MAT_PARAMS"][...]
+        mp[0, 2] = 3.0e6   # ft
+        mp[0, 7] = 0.55    # mu
+        mp[0, 6] = 1.65e6  # tau0 == decimal mu*ft (< binary 0.55*3.0e6 by 1 ULP)
+        f["INTERFACES/MAT_PARAMS"][...] = mp
+    assert ac.validate_aem_model(str(p_ok)) == []
+
+    p_bad = tmp_path / "p4b_margin_bad.aem.h5"
+    ac.write_valid_aem_model(p_bad, ndm=2, include_rebars=False, gf=600.0, principal=True)
+    with h5py.File(p_bad, "r+") as f:
+        mp = f["INTERFACES/MAT_PARAMS"][...]
+        mp[0, 2] = 3.0e6
+        mp[0, 7] = 0.55
+        mp[0, 6] = 0.55 * 3.0e6 * (1.0 - 1.0e-11)
+        f["INTERFACES/MAT_PARAMS"][...] = mp
+    assert "C1-IFACE" in _codes(ac.validate_aem_model(str(p_bad)))
+
+
 def test_all_contract_rule_codes_have_refusal_cases():
     expected_c1 = {
         "C1-REQ", "C1-FMT", "C1-VER", "C1-GEN", "C1-SETID", "C1-PROV", "C1-UNIT", "C1-NDM",
