@@ -490,7 +490,7 @@ virtual int restoreLadrunoOpening(double gap, const Vector &committedStrain);   
 ## 7. Restart
 
 - **The host's pack** appends at its end, after whatever is last when this merges: the switch (0 or 1) and, if it is 1, one g
-  per particle in storage order. The version is **the next free version at merge time** (#1325 has reserved 8).
+  per particle in storage order. The version is **the next free version at merge time** (9, after the seam rows of #1325 in 8).
 - **Older packs** restore with the switch off and no gap.
 - **After a restore** the host sets the switch on each material and calls `restoreLadrunoOpening(g_p, ε_p)`. ε_p is the
   particle's accumulated strain, which the pack already has. Mode F and the matrix-free solver do it when their materials
