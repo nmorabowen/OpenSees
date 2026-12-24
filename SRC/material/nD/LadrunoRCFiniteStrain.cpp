@@ -194,6 +194,10 @@ void* OPS_LadrunoRCFiniteStrain(void)
                 "LadrunoRCConcrete; LadrunoRCFiniteStrain has no BeamFiber view.\n";
       return 0;
     }
+    else if (strcmp(opt, "-crackShearLaw") == 0) {   // Ladruno WP-322
+      opserr << "nDMaterial LadrunoRCFiniteStrain error: -crackShearLaw is an option of LadrunoRCConcrete only.\n";
+      return 0;
+    }
     // declared in kLadrunoRCOptions but no branch above: the table and the ladder drifted
     else { ladruno_opt::reportUnhandled("LadrunoRCFiniteStrain", tag, opt); return 0; }
   }

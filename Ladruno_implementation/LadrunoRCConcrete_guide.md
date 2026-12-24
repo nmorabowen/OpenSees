@@ -276,6 +276,49 @@ The cyclic crack-plane **slip stiffness** `G_slip` in the friction predictor is 
 2b.2b byte-identical. Because `const`/`dsfm` parametrize the *slip* stiffness, they bite only on the
 `-cyclic` path; on the 2a monotone-clip path they are inert (same `v_ci,max` plateau).
 
+### 4.5 A cap with the compression term — `-crackShearLaw vc` (WP-322)
+
+The forms of §4.1-§4.4 have three faults, found on the RW2 wall and on PV19/PV20. Their limit leaves out the
+compression across the crack, so a clamped crack is far too weak. Their wear counts elastic strain as sliding. And with
+`-cyclic` the shear on the crack grows with the full elastic `G` whatever the damage, so the option **adds** strength:
+PV19 and PV20 come out 7 to 9 % stronger with it than without. They stay available and unchanged (`legacy`).
+
+`-crackShearLaw vc` replaces them by a cap on the shear that the material already carries. Two orthogonal crack planes
+are fixed when tension damage starts. For each, with `w` its width and `f` the compression across it:
+
+$$v = 0.18\,v_m + 1.64\,f - 0.82\,\frac{f^2}{v_m},\qquad v_m=\frac{\sqrt{f_c'}}{0.31+24w/(a_g+16)}$$
+
+(Vecchio & Collins 1986, Eq. 28), held constant once `f > v_m`. `w` is the live opening strain times `-crackSpacing`; the
+opening strain is the total strain across the crack less the Poisson part of the other direction, with `-crackedNu` when
+given. `f` is the live stress **before** the tension-stiffening floor is added, because that tension is zero at the crack.
+The shear above `v` is taken away in proportion to the tensile strength the crack has lost at its largest opening so far.
+That opening counts from the last uncracked state, so nothing jumps when a crack forms, also in concrete that was crushed
+first. The weaker crack governs.
+
+- **It implies** `-interlock` and `-crackGate damage`. The gate also decides when `-crackedNu` acts, so give a run without
+  `vc` the same gate before comparing the two. **It needs** `-crackSpacing` and `-agg` (mm) and stresses in MPa, and refuses
+  values that look like another unit system: spacing outside 10-5000, aggregate outside 2-80, `f_c'` outside 5-120, `E`
+  outside 5000-80000.
+- **It refuses** `-cyclic`, `-xcrack`, the wear numbers, `-shearRetention`, `-crackGate strain`, `-addonPlane spatial`,
+  `-implex`, and a tension curve without softening. In the BeamFiber view it is switched off like the rest of §4.
+- **Tangent.** Use `-dualTangent`; it is exact apart from the small `-betaSrMin` term, and non-symmetric. With the default
+  tangent, points in reversed shear needed 200 iterations per step instead of 4.
+- **Wide cracks.** With `-crackedNu 0` some points in reversed shear find no further equilibrium once their cracks are
+  millimetres wide (14 to 16 of 200 random points, 1 to 7 without the law). In the two traced, the limit fell faster than
+  the bars could take over, so it is a limit point of the material, not a tangent error. Follow it with arc length.
+- **What it can do.** In plane stress it only takes strength away at a given strain. In a PlateFiber layer with transverse
+  shear the largest principal stresses can rise, because only the in-plane shear is cut: 0.1 MPa found in random states,
+  0.5 MPa with 5 MPa of transverse shear in both directions.
+- **High-strength concrete.** Eq. 28 comes from open cracks with `f` below `0.9 v_m`. At a crack that has closed again under
+  high compression it is an extrapolation, and it bites above `f_c'` of about 42 MPa. A crack at 45° to a plain
+  compression, opened to 0.3 % and closed, leaves 0.96 of the strength at 45 MPa, 0.78 at 60 and 0.55 at 100.
+- **What it cannot do.** It has no slip memory: sliding back and forth at constant amplitude dissipates nothing, so use it
+  for strength, not for the energy or pinching of shear loops. It cannot help where the material is too weak without it:
+  the shear across an open crack comes from the inclined strut, and with no compression along the crack there is none.
+- **Calibration** on 149 of Walraven's crack tests at imposed width, strain along the crack held at zero: model/test 0.98,
+  COV 41 % (off: rms error 2.02 MPa, with the law 1.80). Eq. 28 was itself derived from those tests, so this is no
+  independent check.
+
 ## 5. Tension stiffening (`-tensStiff`)
 
 Between cracks, bonded reinforcement carries part of the tension, so the **average** concrete tensile
@@ -430,7 +473,7 @@ The default tangent leaves the floor's own row out on the step that opens it, be
 strain there. With that row, Newton cycled around the root when a lateral tension was held as a load.
 
 Decks that relied on the old membrane default with `-tensStiff` can ask for `-crackGate strain`. Wire
-format: RC schema v11, RCF schema v4 (WP-321 added `tsEmax`).
+format: RC schema v11, RCF schema v4 (WP-321 added `tsEmax`); RC v12 since WP-322.
 
 ## 6. Crack-band regularization (`-autoRegularization`)
 
@@ -782,7 +825,7 @@ mismatched wire vectors. The two classes have independent schemas:
 
 | material | schema | wire size | versions |
 |---|---|---|---|
-| `LadrunoRCConcrete` (33015) | `RC_SCHEMA_VERSION = 11` | `RC_DATA` (params + 2 backbones + RCHist + cEps33) | v1 base · v2 IMPL-EX (242→262) · v3 shearRetFactor · v4 tension stiffening · v5 regularization · v6 betaC, crackedNu · v7 addonPlane, crackGate, tsScale (WP-241) · v8 ties, crackCheck (WP-243) · v9 lateralNoRoot (WP-247) · v10 tanModeRobust (WP-274) · v11 tsEmax (WP-321) |
+| `LadrunoRCConcrete` (33015) | `RC_SCHEMA_VERSION = 12` | `RC_DATA` (params + 2 backbones + RCHist + cEps33) | v1 base · v2 IMPL-EX (242→262) · v3 shearRetFactor · v4 tension stiffening · v5 regularization · v6 betaC, crackedNu · v7 addonPlane, crackGate, tsScale (WP-241) · v8 ties, crackCheck (WP-243) · v9 lateralNoRoot (WP-247) · v10 tanModeRobust (WP-274) · v11 tsEmax (WP-321) · v12 crackShearLaw, eOpen1, eOpen2 (WP-322) |
 | `LadrunoRCFiniteStrain` (33018) | `RCF_SCHEMA_VERSION = 4` | `RCF_DATA` (params + 2 backbones + RCHist; no `dim`/`cEps33`) | v1 · v2 betaC, crackedNu · v3 addonPlane, crackGate, tsScale (WP-241) · v4 tsEmax (WP-321) |
 
 > [!important] Serialization discipline (Quirks §22.5, §22.16)
@@ -883,6 +926,7 @@ nDMaterial LadrunoRCFiniteStrain $tag $E $nu  <same backbones + flags as above>
 | `-xcrack` | enable 2nd crack + cumulative-slip wear (⇒ `-cyclic`, §4.3) | OFF |
 | `-degKappa` / `-degSlipRef` / `-degMin` | Archard wear: max knockdown / slip reference / floor | 0.5 / 0.01 / 0.1 |
 | `-shearRetention` / `-shearRetFactor` | crack-shear slip-stiffness mode (§4.4) / `const`-mode `μ` | mcft / 0.4 |
+| `-crackShearLaw` | `legacy` (§4.1-§4.4) or `vc`, a cap with the compression term (§4.5; ⇒ `-interlock -crackGate damage`; MPa and mm). `LadrunoRCFiniteStrain` refuses it | legacy |
 | `-implex` / `-implexAlpha` / `-implexControl` | enable IMPL-EX (§7) / extrapolation multiplier / advisory `$errTol $timeRedLim` | OFF / 1.0 / off |
 | `-tensStiff` / `-tensStiffC` / `-tensStiffAlpha` | tension stiffening `vc`|`cm` (§5) / `vc` coeff `c>0` (ignored in `cm`) / `cm` scale | OFF / **200** (500 before C2) / 1.0 |
 | `-betaC` | MCFT softening coefficient `C` in `β = 1/(0.8 + C ε1)` (§3); V&C 1986: `0.34/|ε'c|` | 170 |
