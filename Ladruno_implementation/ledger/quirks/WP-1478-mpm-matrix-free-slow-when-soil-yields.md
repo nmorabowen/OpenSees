@@ -1,7 +1,7 @@
 ---
 wp: WP-1478
 title: "Matrix-free MPM is several times slower per iteration once the soil yields"
-pr: "#PRNUM"
+pr: "#1479"
 date: 2026-12-23
 status: "fixed-by WP-1478"
 ---
