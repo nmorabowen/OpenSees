@@ -639,24 +639,18 @@ def test_3d_concrete_crushing_mohr_coulomb_mixed_wsep_and_rebar():
         "-gf", ft, 150.0,
     )
     N_comp = 540.0e3  # sigma = -6.0 MPa
-    # P4a: apply compression first so Newton starts closed (not at ux=0 -> flat plateau),
-    # then ramp biaxial shear to (3.6e-3, -2.7e-3) along (0.8, -0.6) so cohesion decays (< 1e-6)
-    ops.timeSeries("Constant", 1)
+    ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
     ops.load(2, -N_comp, 0.0, 0.0, 0.0, 0.0, 0.0)
-    ops.timeSeries("Linear", 2)
-    ops.pattern("Plain", 2, 2)
-    ops.sp(2, 2, 3.6e-3)
-    ops.sp(2, 3, -2.7e-3)
+    ops.sp(2, 2, 1.2e-3)
+    ops.sp(2, 3, -0.9e-3)
     ops.system("FullGeneral")
     ops.numberer("Plain")
     ops.constraints("Transformation")
     ops.test("NormUnbalance", 1.0e-4, 30)
     ops.algorithm("Newton")
-    ops.integrator("LoadControl", 0.0)
-    ops.analysis("Static")
-    assert ops.analyze(1) == 0  # establish closed compression state before shearing
     ops.integrator("LoadControl", 0.1)
+    ops.analysis("Static")
     for _ in range(10):
         assert ops.analyze(1) == 0
 
@@ -2390,6 +2384,108 @@ def test_p4a_3d_edge_params_refusals_state_and_restart(tmp_path):
     )
     ops.wipe()
 
+    # 3b. Review item 11(b): Mode-A 3D -gf without -concrete (MAT3D_GF_TENSILE) exact
+    #     pre-P4a forces up to separation at sepJump
+    L_t, w_t = 0.2, 0.2
+    area_t = w_t * w_t
+    E_t, G_t, ft_t, Gf_t = 25.0e9, 10.4e9, 2.5e6, 100.0
+    wc_t = Gf_t / ft_t - 0.5 * (ft_t * L_t / E_t)  # 3.0e-5 m
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.node(1, 0.0, 0.0, 0.0)
+    ops.node(2, L_t, 0.0, 0.0)
+    ops.fix(1, 1, 1, 1, 1, 1, 1)
+    ops.fix(2, 0, 0, 0, 1, 1, 1)
+    ops.element(
+        "LadrunoAEMInterface3D", 1, 1, 2,
+        0.5 * L_t, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        w_t, w_t, 1, 1, "-E", E_t, "-G", G_t, "-gf", ft_t, Gf_t, "-sepJump", 0.02,
+    )
+    dn_t = [1.0e-5, 2.0e-5 + wc_t, 2.1e-2]
+    d1_t = [2.0e-5, 2.0e-5, 2.0e-5]
+    d2_t = [1.0e-5, 1.0e-5, 1.0e-5]
+    for k, arr in enumerate((dn_t, d1_t, d2_t)):
+        ops.timeSeries("Path", k + 1, "-dt", 1.0, "-values", 0.0, *arr, arr[-1])
+        ops.pattern("Plain", k + 1, k + 1)
+        ops.sp(2, k + 1, 1.0)
+    ops.system("FullGeneral")
+    ops.numberer("Plain")
+    ops.constraints("Transformation")
+    ops.test("NormDispIncr", 1.0e-12, 20)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    assert ops.analyze(1) == 0
+    f1 = ops.eleResponse(1, "forces")
+    assert float(f1[6]) == pytest.approx(E_t * (1.0e-5 / L_t) * area_t, rel=1e-12)
+    assert float(f1[7]) == pytest.approx(G_t * (2.0e-5 / L_t) * area_t, rel=1e-12)
+    assert float(f1[8]) == pytest.approx(G_t * (1.0e-5 / L_t) * area_t, rel=1e-12)
+    assert float(ops.eleResponse(1, "separated")[0]) == 0.0
+    assert ops.analyze(1) == 0
+    f2 = ops.eleResponse(1, "forces")
+    d_fac = math.exp(-1.0)
+    assert float(f2[6]) == pytest.approx(ft_t * d_fac * area_t, rel=1e-12)
+    assert float(f2[7]) == pytest.approx(d_fac * G_t * (2.0e-5 / L_t) * area_t, rel=1e-12)
+    assert float(f2[8]) == pytest.approx(d_fac * G_t * (1.0e-5 / L_t) * area_t, rel=1e-12)
+    assert float(ops.eleResponse(1, "separated")[0]) == 0.0
+    assert ops.analyze(1) == 0
+    f3 = ops.eleResponse(1, "forces")
+    assert float(ops.eleResponse(1, "separated")[0]) == 1.0
+    assert abs(float(f3[6])) < 1.0e-9 and abs(float(f3[7])) < 1.0e-9 and abs(float(f3[8])) < 1.0e-9
+    ops.wipe()
+
+    # 3c. Review item 11(c): STATE_CODE with remaining P4a cohesion via recorder ladruno
+    import h5py
+    import aem_contracts as ac
+
+    c1_3d = tmp_path / "p4a_3d_state_model.aem.h5"
+    r_3d = tmp_path / "p4a_3d_state.ladruno"
+    ac.write_valid_aem_model(c1_3d, ndm=3, include_rebars=False, block_ids=[1, 2])
+    with h5py.File(c1_3d, "r+") as hf:
+        hf["BLOCKS/CENTROID"][...] = np.array([[0.0, 0.0, 0.0], [L, 0.0, 0.0]], dtype="<f8")
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.node(1, 0.0, 0.0, 0.0)
+    ops.node(2, L, 0.0, 0.0)
+    ops.fix(1, 1, 1, 1, 1, 1, 1)
+    ops.fix(2, 0, 0, 0, 1, 1, 1)
+    ops.element(
+        "LadrunoAEMInterface3D", 1, 1, 2,
+        0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        w1, w2, 1, 1, "-E", E, "-G", G, *conc, "-gf", ft, Gf, "-gfII", GfII,
+    )
+    dn_sc = [1.15 * ft * L / E, -2.0e6 * L / E, -2.0e6 * L / E, -2.0e6 * L / E]
+    d1_sc = [0.0, 2.2e-5, 9.0e-5, 5.0e-5]
+    d2_sc = [0.0, 1.0e-5, 4.0e-5, 2.0e-5]
+    for k, arr in enumerate((dn_sc, d1_sc, d2_sc)):
+        ops.timeSeries("Path", k + 1, "-dt", 1.0, "-values", 0.0, *arr, arr[-1])
+        ops.pattern("Plain", k + 1, k + 1)
+        ops.sp(2, k + 1, 1.0)
+    ops.system("FullGeneral")
+    ops.numberer("Plain")
+    ops.constraints("Transformation")
+    ops.test("NormDispIncr", 1.0e-12, 20)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    ops.recorder("ladruno", str(r_3d), "-aemModel", str(c1_3d), "-N", "displacement")
+    nodal_f = []
+    for _ in range(4):
+        assert ops.analyze(1) == 0
+        f = ops.eleResponse(1, "forces")
+        nodal_f.append((float(f[6]), float(f[7]), float(f[8])))
+    ops.wipe()
+    with h5py.File(r_3d, "r") as hf:
+        ri = hf["MODEL_STAGE[1]/RESULTS/ON_AEM_INTERFACES"]
+        sc = ri["STATE_CODE"][:, 0]
+        rec_f = ri["FORCE"][:, 0, :]
+        assert int(sc[0]) == 1
+        assert int(sc[1]) == 1, f"3D closed stick below remaining cohesion limit must be code 1, got {int(sc[1])}"
+        assert int(sc[2]) == 2, f"3D closed slip at current cohesion limit must be code 2, got {int(sc[2])}"
+        assert int(sc[3]) == 1, f"3D closed stick after slip reversal must be code 1, got {int(sc[3])}"
+        for k in range(4):
+            assert rec_f[k, 0] == pytest.approx(nodal_f[k][0], rel=1e-9)
+            assert rec_f[k, 1] == pytest.approx(nodal_f[k][1], rel=1e-9)
+            assert rec_f[k, 2] == pytest.approx(nodal_f[k][2], rel=1e-9)
+
     # 4. Mid-softening restart in 3D (2-vector shear + -gfII)
     dn_h = np.array([1.2e-5, 2.2e-5, -5.0e6 * L / E, -5.0e6 * L / E, 3.0e-5])
     d1_h = np.array([2.0e-5, 4.0e-5, 1.0e-4, 1.8e-4, 1.2e-4])
@@ -2446,3 +2542,56 @@ def test_p4a_3d_edge_params_refusals_state_and_restart(tmp_path):
             assert float(f[8]) / area == pytest.approx(t2_full[k], rel=1e-12, abs=1e-6)
     finally:
         ops.wipe()
+
+
+def test_p4a_3d_newton_zero_normal_strain_single_step_scan():
+    """Review item 10 (3D): simultaneous axial compression + biaxial shear cracking
+    in one Newton step starting from eps == 0.0 (L=0.4 m, Gf=150) must converge
+    across all 4 axial stress levels (0.1, 0.6, 3, 6 MPa) and 94 shear levels."""
+    L, w1, w2 = 0.4, 0.3, 0.3
+    area = w1 * w2
+    E, G = 25.0e9, 10.4e9
+    ft, fc, eps_c0, eps_cu = 2.5e6, 30.0e6, 0.002, 0.006
+    tau0, mu, res_shear = 3.0e6, 0.7, 0.25
+    shear_grid = np.geomspace(5.0e-5, 2.0e-3, 94)
+
+    failures = []
+    try:
+        for p_mpa in (0.1, 0.6, 3.0, 6.0):
+            N_comp = p_mpa * 1.0e6 * area
+            for ds in shear_grid:
+                ops.wipe()
+                ops.model("basic", "-ndm", 3, "-ndf", 6)
+                ops.node(1, 0.0, 0.0, 0.0)
+                ops.node(2, L, 0.0, 0.0)
+                ops.fix(1, 1, 1, 1, 1, 1, 1)
+                ops.fix(2, 0, 0, 0, 1, 1, 1)
+                ops.element(
+                    "LadrunoAEMInterface3D", 1, 1, 2,
+                    0.5 * L, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                    w1, w2, 2, 2,
+                    "-E", E, "-G", G,
+                    "-concrete", ft, fc, eps_c0, eps_cu, tau0, mu, res_shear, 0.10, 0.002,
+                    "-gf", ft, 150.0,
+                )
+                ops.timeSeries("Linear", 1)
+                ops.pattern("Plain", 1, 1)
+                ops.load(2, -N_comp, 0.0, 0.0, 0.0, 0.0, 0.0)
+                ops.sp(2, 2, float(0.8 * ds))
+                ops.sp(2, 3, float(-0.6 * ds))
+                ops.system("FullGeneral")
+                ops.numberer("Plain")
+                ops.constraints("Transformation")
+                ops.test("NormUnbalance", 1.0e-4, 30)
+                ops.algorithm("Newton")
+                ops.integrator("LoadControl", 1.0)
+                ops.analysis("Static")
+                rc = ops.analyze(1)
+                if rc != 0:
+                    failures.append((p_mpa, float(ds), rc))
+                else:
+                    f = ops.eleResponse(1, "forces")
+                    assert abs(float(f[6]) - (-N_comp)) / N_comp < 1.0e-6
+    finally:
+        ops.wipe()
+    assert failures == [], f"3D Newton failures at eps==0.0 ({len(failures)}/376): {failures[:5]}"

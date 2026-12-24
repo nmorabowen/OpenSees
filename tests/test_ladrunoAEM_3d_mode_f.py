@@ -618,3 +618,239 @@ def test_mode_f_3d_p4a_gfii_longest_and_elastic_energy():
     ops.wipe()
     assert u_rem == pytest.approx(area * psi_ref, rel=1e-6)
     assert abs(res_after - res_before) <= 1.0e-10 * max(1.0, u_rem)
+
+
+def test_mode_f_3d_gf_only_without_concrete_matches_pre_p4a(tmp_path):
+    """Review item 1 (3D): Mode-F 3D -gf 100 alone (no -concrete, no -wSep) must
+    separate by 28 mm of opening (exact threshold eps_sep*L = 20 mm), report
+    cracked-spring-fraction DAMAGE on a partly cracked face, and allow free
+    passage after separation without bouncing."""
+    import h5py
+
+    E, G, Gf = 25.0e9, 10.4e9, 100.0
+    L = 0.2
+    # 1. Two 0.2 m cubes pulled apart at 2 m/s with -gf 100 alone, no -wSep
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.aem("init", 1, "-gravity", 0.0, 0.0, 0.0)
+    ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.5 * L, L, L, L)
+    ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 1.5 * L, L, L, L, "-vel", 0.0, 0.0, 2.0, 0.0, 0.0, 0.0)
+    ops.aem("fix", 0, 1, 1, 1, 1, 1, 1)
+    ops.aem("interface", 0, 1, 0.0, 0.0, L, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, L, L, 2, 2, "-E", E, "-G", G, "-gf", Gf)
+    dt = 0.25 * float(ops.aem("criticalTimeStep"))
+    n_steps = int(math.ceil(0.014 / dt))  # ~28 mm opening (> 20 mm eps_sep*L)
+    assert ops.aem("analyze", n_steps, dt) == 0
+    uz = float(ops.aem("blockData", "disp", 1)[2])
+    assert uz >= 0.025
+    assert int(ops.aem("info", "numSeparated")) == 1, f"3D -gf alone failed to separate at uz={uz*1e3:.1f} mm"
+
+    # Free passage after separation: block 1 moves laterally clear with upward pull then falls past z=L
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.aem("init", 1, "-gravity", 0.0, 0.0, -500.0)
+    ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.5 * L, L, L, L)
+    ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 1.5 * L, L, L, L, "-vel", 6.0, 0.0, 12.0, 0.0, 0.0, 0.0)
+    ops.aem("fix", 0, 1, 1, 1, 1, 1, 1)
+    ops.aem("interface", 0, 1, 0.0, 0.0, L, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, L, L, 2, 2, "-E", E, "-G", G, "-gf", Gf)
+    dt_fp = 0.25 * float(ops.aem("criticalTimeStep"))
+    # Flight to apex (~0.024 s, dz~0.14 m, dx~0.14 m) and fall past z=L (~0.055 s, dx~0.33 m > L)
+    assert ops.aem("analyze", int(math.ceil(0.060 / dt_fp)), dt_fp) == 0
+    assert int(ops.aem("info", "numSeparated")) == 1
+    d1_fp = ops.aem("blockData", "disp", 1)
+    v1_fp = ops.aem("blockData", "vel", 1)
+    assert float(d1_fp[0]) > 0.25 and float(d1_fp[2]) < -0.05, f"Block 1 did not pass clear: disp={d1_fp}"
+    assert float(v1_fp[2]) < -10.0, f"Separated 3D block bounced instead of passing free: vel={v1_fp}"
+    ops.wipe()
+
+    # 2. Partly cracked face DAMAGE matches exact cracked-spring fraction k/4 (not GF_TENSILE exp)
+    out_p = tmp_path / "gf_only_3d_dmg.ladruno"
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.aem("init", 1, "-gravity", 0.0, 0.0, 0.0)
+    ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.5 * L, L, L, L)
+    ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 1.5 * L, L, L, L, "-vel", 0.0, 0.0, 0.0, 0.0, 10.0, 0.0)
+    ops.aem("fix", 0, 1, 1, 1, 1, 1, 1)
+    ops.aem("interface", 0, 1, 0.0, 0.0, L, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, L, L, 4, 1, "-E", E, "-G", G, "-gf", Gf)
+    ops.aem("output", "-file", str(out_p), "-every", 1)
+    dt2 = 0.25 * float(ops.aem("criticalTimeStep"))
+    assert ops.aem("analyze", 200, dt2) == 0
+    ops.aem("output", "-close")
+    ops.wipe()
+    with h5py.File(out_p, "r") as f:
+        dmg = f["MODEL_STAGE[0]/RESULTS/ON_AEM_INTERFACES/DAMAGE"][:, 0]
+    partial = [float(d) for d in dmg if 0.0 < d < 1.0]
+    assert len(partial) > 0, f"Expected partly cracked 3D steps, got dmg range [{dmg.min()}, {dmg.max()}]"
+    for d in partial:
+        assert d * 4.0 == pytest.approx(round(d * 4.0), abs=1e-12), f"3D -gf alone DAMAGE {d} is not cracked-spring fraction k/4"
+
+
+def test_mode_f_3d_refuse_invalid_concrete_params():
+    """Review item 3 (3D): negative, NaN, and +/-inf mu or resShear must be refused
+    on both Mode-F 3D aem interface and Mode-A 3D LadrunoAEMInterface3D."""
+    E, G = 25.0e9, 10.4e9
+    bad_vals = [-0.1, -3.0, float("nan"), float("inf"), float("-inf")]
+
+    for field in ("mu", "resShear"):
+        for val in bad_vals:
+            mu = val if field == "mu" else 0.7
+            res = val if field == "resShear" else 0.25
+            conc = ["-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 3.0e6, mu, res, 0.10, 0.002]
+
+            # Mode-F 3D
+            ops.wipe()
+            ops.model("basic", "-ndm", 3, "-ndf", 6)
+            ops.aem("init", 1)
+            ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.1, 0.2, 0.2, 0.2)
+            ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 0.3, 0.2, 0.2, 0.2)
+            with pytest.raises(ops.OpenSeesError):
+                ops.aem("interface", 0, 1, 0.0, 0.0, 0.2, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.2, 0.2, 1, 1, "-E", E, "-G", G, *conc, "-gf", 200.0)
+
+            # Mode-A 3D
+            ops.wipe()
+            ops.model("basic", "-ndm", 3, "-ndf", 6)
+            ops.node(1, 0.0, 0.0, 0.1)
+            ops.node(2, 0.0, 0.0, 0.3)
+            with pytest.raises(ops.OpenSeesError):
+                ops.element(
+                    "LadrunoAEMInterface3D", 1, 1, 2,
+                    0.0, 0.0, 0.2, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0,
+                    0.2, 0.2, 1, 1, "-E", E, "-G", G, *conc, "-gf", 2.5e6, 200.0,
+                )
+    ops.wipe()
+
+
+def test_mode_f_3d_snapback_boundary_margin():
+    """Review item 4 (3D): L within 1e-9 of lMax must be refused on Mode-F 3D and Mode-A 3D;
+    L = lMax * (1 - 1e-6) stays accepted."""
+    E, G, ft, tau0, Gf = 30.0e9, 12.0e9, 3.0e6, 3.0e6, 200.0
+    l_max = 2.0 * G * Gf / (ft * tau0)  # 8/15 = 0.5333333333333333 m (shear-ruled)
+    conc = ["-concrete", ft, 90.0e6, 90.0e6 / E, 0.02, tau0, 0.7, 0.25, 0.5, 0.002]
+
+    L_too_close = l_max * (1.0 - 1.0e-12)
+    # Mode-F 3D refuses
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.aem("init", 1)
+    ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.5 * L_too_close, 0.4, 0.4, L_too_close)
+    ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 1.5 * L_too_close, 0.4, 0.4, L_too_close)
+    with pytest.raises(ops.OpenSeesError):
+        ops.aem("interface", 0, 1, 0.0, 0.0, L_too_close, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.4, 0.4, 1, 1, "-E", E, "-G", G, *conc, "-gf", Gf)
+
+    # Mode-A 3D refuses
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.node(1, 0.0, 0.0, 0.0)
+    ops.node(2, 0.0, 0.0, L_too_close)
+    with pytest.raises(ops.OpenSeesError):
+        ops.element(
+            "LadrunoAEMInterface3D", 1, 1, 2,
+            0.0, 0.0, 0.5 * L_too_close, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0,
+            0.4, 0.4, 1, 1, "-E", E, "-G", G, *conc, "-gf", ft, Gf,
+        )
+
+    # L_ok = l_max * (1 - 1e-6) accepted
+    L_ok = l_max * (1.0 - 1.0e-6)
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.aem("init", 1)
+    ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.5 * L_ok, 0.4, 0.4, L_ok)
+    ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 1.5 * L_ok, 0.4, 0.4, L_ok)
+    ops.aem("interface", 0, 1, 0.0, 0.0, L_ok, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.4, 0.4, 1, 1, "-E", E, "-G", G, *conc, "-gf", Gf)
+    dt = 0.2 * float(ops.aem("criticalTimeStep"))
+    assert ops.aem("analyze", 5, dt) == 0
+    ops.wipe()
+
+
+def test_mode_f_3d_gftensile_mixtures_refused_and_alone_unchanged():
+    """Review item 6 (updated): Mode-F 3D refuses -gfTensile together with -concrete,
+    -gf, or -gfII in any order, naming the two different laws; -gfTensile alone works."""
+    import os
+    import subprocess
+    import sys
+
+    E, G, ft, Gf = 25.0e9, 10.4e9, 2.5e6, 100.0
+    conc = ["-concrete", ft, 30.0e6, 0.002, 0.006, 3.0e6, 0.7, 0.25, 0.10, 0.002]
+    gft = ["-gfTensile", ft, Gf, 0.02]
+
+    mixtures = [
+        [*gft, *conc],
+        [*conc, *gft],
+        [*gft, "-gf", Gf],
+        ["-gf", Gf, *gft],
+        [*gft, "-gfII", 400.0],
+        ["-gfII", 400.0, *gft],
+        [*conc, "-gf", Gf, "-gfII", 400.0, *gft],
+        [*gft, *conc, "-gf", Gf, "-gfII", 400.0],
+        [*conc, "-gf", Gf, *gft],
+        [*gft, *conc, "-gf", Gf],
+    ]
+    for opts in mixtures:
+        ops.wipe()
+        ops.model("basic", "-ndm", 3, "-ndf", 6)
+        ops.aem("init", 1)
+        ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.1, 0.2, 0.2, 0.2)
+        ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 0.3, 0.2, 0.2, 0.2)
+        with pytest.raises(ops.OpenSeesError):
+            ops.aem("interface", 0, 1, 0.0, 0.0, 0.2, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.2, 0.2, 1, 1, "-E", E, "-G", G, *opts)
+
+    # Check message mentions different laws
+    ops_dir = os.path.dirname(ops.__file__)
+    code = (
+        f"import sys; sys.path.insert(0, r'{ops_dir}'); import opensees as ops; "
+        "ops.model('basic','-ndm',3,'-ndf',6); ops.aem('init',1); "
+        "ops.aem('block',0,2400,'-box',0,0,0.1,0.2,0.2,0.2); "
+        "ops.aem('block',1,2400,'-box',0,0,0.3,0.2,0.2,0.2); "
+        "ops.aem('interface',0,1,0,0,0.2,0,0,1,1,0,0,0.2,0.2,1,1,'-E',25e9,'-G',10.4e9,"
+        "'-gfTensile',2.5e6,100,0.02,'-concrete',2.5e6,30e6,0.002,0.006,3e6,0.7,0.25,0.1,0.002)"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode != 0
+    combined = (proc.stdout + proc.stderr).lower()
+    assert "different" in combined and "law" in combined, combined
+
+    # -gfTensile alone still works cleanly
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.aem("init", 1, "-gravity", 0.0, 0.0, 0.0)
+    ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.1, 0.2, 0.2, 0.2)
+    ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 0.3, 0.2, 0.2, 0.2, "-vel", 0.0, 0.0, 2.0, 0.0, 0.0, 0.0)
+    ops.aem("fix", 0, 1, 1, 1, 1, 1, 1)
+    ops.aem("interface", 0, 1, 0.0, 0.0, 0.2, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.2, 0.2, 1, 1, "-E", E, "-G", G, *gft)
+    dt = 0.25 * float(ops.aem("criticalTimeStep"))
+    assert ops.aem("analyze", int(math.ceil(0.015 / dt)), dt) == 0
+    assert int(ops.aem("info", "numSeparated")) == 1
+    ops.wipe()
+
+
+def test_mode_f_3d_concrete_ft_zero_with_gf_refused_naming_ft():
+    """Review item 7 (reversed): Mode-F 3D refuses -concrete with ft=0 + -gf naming ft
+    (not L_max=0), while -concrete with ft=0 and no -gf stays accepted."""
+    import os
+    import subprocess
+    import sys
+
+    ops_dir = os.path.dirname(ops.__file__)
+    code = (
+        f"import sys; sys.path.insert(0, r'{ops_dir}'); import opensees as ops; "
+        "ops.model('basic','-ndm',3,'-ndf',6); ops.aem('init',1); "
+        "ops.aem('block',0,2400,'-box',0,0,0.1,0.2,0.2,0.2); "
+        "ops.aem('block',1,2400,'-box',0,0,0.3,0.2,0.2,0.2); "
+        "ops.aem('interface',0,1,0,0,0.2,0,0,1,1,0,0,0.2,0.2,1,1,'-E',25e9,'-G',10.4e9,"
+        "'-concrete',0.0,30e6,0.002,0.006,3e6,0.7,0.25,0.1,0.002,'-gf',100.0)"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode != 0
+    combined = proc.stdout + proc.stderr
+    assert "ft" in combined and "L_max=0" not in combined, combined
+
+    # -concrete with ft=0 and NO -gf stays accepted
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.aem("init", 1)
+    ops.aem("block", 0, 2400.0, "-box", 0.0, 0.0, 0.1, 0.2, 0.2, 0.2)
+    ops.aem("block", 1, 2400.0, "-box", 0.0, 0.0, 0.3, 0.2, 0.2, 0.2)
+    ops.aem(
+        "interface", 0, 1, 0.0, 0.0, 0.2, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.2, 0.2, 1, 1,
+        "-E", 25.0e9, "-G", 10.4e9,
+        "-concrete", 0.0, 30.0e6, 0.002, 0.006, 3.0e6, 0.7, 0.25, 0.10, 0.002,
+    )
+    ops.wipe()

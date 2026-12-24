@@ -993,6 +993,20 @@ inline void evalSpring3D(
           for (int j = 0; j < 3; ++j) {
             Db[j] = u0 * DTV[0][j] + u1 * DTV[1][j];
           }
+          if (!(w > 0.0)) {
+            // Snap-back fallback: drop cohesion cleanly to zero (exp(-1e6) == 0.0).
+            xV = std::max(xV, 1.0e6);
+            DxV[0] = DxV[1] = DxV[2] = 0.0;
+            const double ratio = C / b;
+            for (int j = 0; j < 3; ++j) {
+              const double diff = DC[j] - ratio * Db[j];
+              DTV[0][j] = ratio * DTV[0][j] + u0 * diff;
+              DTV[1][j] = ratio * DTV[1][j] + u1 * diff;
+            }
+            TV[0] *= ratio;
+            TV[1] *= ratio;
+            return;
+          }
           const double invKsW = 1.0 / (Ks * w);
           const double dx = (b - lim) * invKsW;
           double Ddx[3];
@@ -1164,6 +1178,14 @@ inline void evalSpring3D(
             }
             x += (r - z) * invEta;
             z = r;
+          } else {
+            // Snap-back fallback: drop cleanly to g = 0 (finite state, zero stress & tangent).
+            x = std::max(x, 1.0e6);
+            Dx[0] = Dx[1] = Dx[2] = 0.0;
+            z = r;
+            Dz[0] = Dr[0];
+            Dz[1] = Dr[1];
+            Dz[2] = Dr[2];
           }
         }
         const double g = (z > 0.0) ? (std::exp(-x) / z) : 1.0;
@@ -1181,11 +1203,11 @@ inline void evalSpring3D(
           K[1][j] = g * DT[0][j] + T[0] * Dg[j];
           K[2][j] = g * DT[1][j] + T[1] * Dg[j];
         }
-        // At exact eps == 0.0 (open/closed kink), keep a tiny 1e-12*Kn normal
-        // tangent floor so free-normal-DOF Newton starting from ux = 0 under
-        // compression + large shear does not hit U(0,0) = 0 or overflow.
-        if (eps == 0.0 && K[0][0] < 1.0e-12 * Kn) {
-          K[0][0] = 1.0e-12 * Kn;
+        // At exact eps == 0.0 (open/closed kink), return the closed-side normal
+        // stiffness Kn so free-normal-DOF Newton under simultaneous axial load
+        // and shear cracking does not overshoot into compression and bounce.
+        if (eps == 0.0) {
+          K[0][0] = Kn;
         }
       }
 
@@ -2034,7 +2056,7 @@ inline bool commitInterface3D(Interface3DData& iface) {
   }
 
   const bool canSeparate =
-      (iface.mat.kind == MAT3D_CONCRETE) ||
+      (iface.mat.kind == MAT3D_CONCRETE || iface.mat.kind == MAT3D_GF_ONLY) ||
       (iface.mat.sepJump > 0.0) ||
       (iface.mat.w_sep > 0.0);
   if (allMatCut && canSeparate && (iface.cut_rebar_on_matrix_sep || allRbCut)) {
@@ -2080,7 +2102,7 @@ inline double interfaceDamageRatio3D(const Interface3DData& iface) {
   if (iface.mat.kind == MAT3D_ELASTIC) {
     return 0.0;
   }
-  if (iface.mat.kind == MAT3D_CONCRETE) {
+  if (iface.mat.kind == MAT3D_CONCRETE || iface.mat.kind == MAT3D_GF_ONLY) {
     int dmg = 0;
     for (size_t s = 0; s < iface.springs.size(); ++s) {
       if (iface.springs[s].state.cracked || iface.springs[s].state.cut) {

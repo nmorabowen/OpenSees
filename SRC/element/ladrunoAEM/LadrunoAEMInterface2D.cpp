@@ -237,12 +237,12 @@ LadrunoAEMInterface2D::buildInterfaceFromDomain(Domain* theDomain)
     const double shearCf = iface_.springs.empty() ? (gridShear_ ? 2.0 : 1.0) : iface_.springs[0].shear_cf;
     const double Gs = mat_.G * shearCf;
     double lMax = 0.0;
+    std::string guardReason;
     if (!LadrunoAEM::checkP4aSnapBackGuard(
-            iface_.L, mat_.E, Gs, mat_.ft, mat_.tau0, mat_.Gf, mat_.GfII, &lMax)) {
+            iface_.L, mat_.E, Gs, mat_.ft, mat_.tau0, mat_.Gf, mat_.GfII, &lMax, &guardReason,
+            shearLocking_, shearCf)) {
       opserr << "WARNING LadrunoAEMInterface2D " << this->getTag()
-             << ": snap-back violation (L=" << iface_.L
-             << " >= L_max=" << lMax
-             << "); use smaller blocks, lower tau0, or supply a larger -gfII\n";
+             << ": " << guardReason.c_str() << "\n";
       return;
     }
   } else if (mat_.kind == LadrunoAEMKernel2D::MAT_GF_ONLY && mat_.Gf > 0.0) {

@@ -2943,7 +2943,7 @@ def test_p4a_2d_reference_parity_energy_and_step_size(mode):
     energy creation, bounded open-close rocking work, hairline mode-change work
     (Gf in tension, GfII*tau0/ft in shear), and 1-step == 200-step opening."""
     E, G, ft, tau0, mu, res, Gf, GfII = 30.0e9, 12.0e9, 3.0e6, 3.0e6, 0.7, 0.25, 200.0, 500.0
-    b = 0.08 if mode == "lock" else 0.4
+    b = 0.04 if mode == "lock" else 0.4
     L = 0.08
     grid_shear = (mode == "grid")
     shear_locking = (mode == "lock")
@@ -2951,6 +2951,7 @@ def test_p4a_2d_reference_parity_energy_and_step_size(mode):
         cf = 2.0
     elif shear_locking:
         cf = min(1.0, 1.0 / ((G * L * L) / (E * b * b) + 0.5))
+        assert cf < 0.6, f"Expected active shear-locking reduction (cf < 0.6), got {cf}"
     else:
         cf = 1.0
     Gs = cf * G
@@ -3025,11 +3026,12 @@ def test_p4a_2d_reference_parity_energy_and_step_size(mode):
 
     # 3. Mode change after hairline crack:
     #    (a) hairline shear crack -> pure tension absorbs Gf +- 5%
+    tau0_a = 2.0e6
     dn_a = np.r_[0.0, 0.0, np.linspace(0.0, 1.5e-3, 800)[1:]]
-    ds_a = np.r_[1.01 * tau0 * L / Gs, 0.0, np.zeros(799)]
+    ds_a = np.r_[1.01 * tau0_a * L / Gs, 0.0, np.zeros(799)]
     s_a, t_a = _run_2d_single_face_path(
         L, dn_a, ds_a, E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E,
-        tau0=2.0e6, mu=mu, res=res, Gf=Gf, GfII=GfII,
+        tau0=tau0_a, mu=mu, res=res, Gf=Gf, GfII=GfII,
         grid_shear=grid_shear, shear_locking=shear_locking, b=b,
     )
     W_t = float(np.sum(0.5 * (np.r_[0.0, s_a][1:] + np.r_[0.0, s_a][:-1]) * np.diff(np.r_[0.0, dn_a])))
@@ -3049,7 +3051,7 @@ def test_p4a_2d_reference_parity_energy_and_step_size(mode):
 
     # 4. Opening a closed cracked spring in 1 step equals opening in 200 steps
     dn_pre = -10.0e6 * L / E
-    ds_pre = 1.2e-4
+    ds_pre = 1.2e-4 / cf  # ensures closed cracking at step 1 for all cf (plain, grid, lock)
     dn_end = 2.0e-5
     ds_end = ds_pre
     s_1, t_1 = _run_2d_single_face_path(
@@ -3473,8 +3475,62 @@ def test_p4a_2d_gfii_refusals_longest_guard_and_contract1(tmp_path):
         ops.element("LadrunoAEMInterface2D", 1, 1, 2, 0.5 * L_bad, -0.2, 0.5 * L_bad, 0.2, 0.25, 1, "-E", E, "-G", G, *conc, "-gf", Gf)
     ops.element("LadrunoAEMInterface2D", 2, 1, 2, 0.5 * L_bad, -0.2, 0.5 * L_bad, 0.2, 0.25, 1, "-E", E, "-G", G, *conc, "-gf", Gf, "-gfII", 600.0)
     ops.element("LadrunoAEMInterface2D", 3, 1, 2, 0.5 * L_bad, -0.2, 0.5 * L_bad, 0.2, 0.25, 1, "-E", E, "-G", G, *conc, "-gf", Gf, "-gridShear")
-    # -gf without -concrete (MAT_GF_ONLY) is untouched by P4a and uses the Mode-I guard
+    # -gf without -concrete (MAT_GF_ONLY) is untouched by P4a: exact pre-P4a Mode-I
+    # forces (including brittle zero shear on open crack) up to separation at eps_sep * L
     ops.element("LadrunoAEMInterface2D", 6, 1, 2, 0.5 * L_bad, -0.2, 0.5 * L_bad, 0.2, 0.25, 1, "-E", E, "-G", G, "-gf", Gf)
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    L_gfo, b_gfo, t_gfo = 0.2, 0.2, 0.2
+    area_gfo = b_gfo * t_gfo
+    E_gfo, G_gfo, Gf_gfo = 25.0e9, 10.4e9, 100.0
+    ft_def = 2.5e6  # MatrixMat2D default ft
+    wc_def = Gf_gfo / ft_def - 0.5 * (ft_def * L_gfo / E_gfo)  # 3.0e-5 m
+    ops.node(1, 0.0, 0.0)
+    ops.node(2, L_gfo, 0.0)
+    ops.fix(1, 1, 1, 1)
+    ops.fix(2, 0, 0, 1)
+    ops.element(
+        "LadrunoAEMInterface2D", 1, 1, 2,
+        0.5 * L_gfo, -0.5 * b_gfo, 0.5 * L_gfo, 0.5 * b_gfo, t_gfo, 1,
+        "-E", E_gfo, "-G", G_gfo, "-gf", Gf_gfo, "-noCorot",
+    )
+    dn_gfo = [1.0e-5, 2.0e-5 + wc_def, 2.1e-2]
+    ds_gfo = [2.0e-5, 2.0e-5, 2.0e-5]
+    ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, *dn_gfo, dn_gfo[-1])
+    ops.timeSeries("Path", 2, "-dt", 1.0, "-values", 0.0, *ds_gfo, ds_gfo[-1])
+    ops.pattern("Plain", 1, 1)
+    ops.sp(2, 1, 1.0)
+    ops.pattern("Plain", 2, 2)
+    ops.sp(2, 2, 1.0)
+    ops.system("FullGeneral")
+    ops.numberer("Plain")
+    ops.constraints("Transformation")
+    ops.test("NormDispIncr", 1.0e-12, 20)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    # Step 1: uncracked elastic
+    assert ops.analyze(1) == 0
+    f1 = ops.eleResponse(1, "forces")
+    assert float(f1[3]) == pytest.approx(E_gfo * (1.0e-5 / L_gfo) * area_gfo, rel=1e-12)
+    assert float(f1[4]) == pytest.approx(G_gfo * (2.0e-5 / L_gfo) * area_gfo, rel=1e-12)
+    assert float(ops.eleResponse(1, "separated")[0]) == 0.0
+    # Step 2: cracked open at w = wc -> pre-P4a exponential sig = ft*exp(-1), brittle tau = 0 (NOT P4a g*Ks*ds!)
+    assert ops.analyze(1) == 0
+    f2 = ops.eleResponse(1, "forces")
+    assert float(f2[3]) == pytest.approx(ft_def * math.exp(-1.0) * area_gfo, rel=1e-12)
+    assert abs(float(f2[4])) < 1.0e-9
+    assert float(ops.eleResponse(1, "separated")[0]) == 0.0
+    # Step 3: past eps_sep*L = 0.02 m -> separated with zero forces
+    assert ops.analyze(1) == 0
+    f3 = ops.eleResponse(1, "forces")
+    assert float(ops.eleResponse(1, "separated")[0]) == 1.0
+    assert abs(float(f3[3])) < 1.0e-9 and abs(float(f3[4])) < 1.0e-9
+    ops.wipe()
+
+    # Re-create nodes for shear-locking check below
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.node(1, 0.0, 0.0)
 
     # -shearLocking lowers Gs = cf*G, tightening longest() so an L that passes plain 1G fails with -shearLocking
     b_sl = 0.20
@@ -3621,3 +3677,360 @@ def test_p4a_2d_restart_mid_softening(tmp_path):
             assert float(f[4]) / area == pytest.approx(tau_full[k], rel=1e-12, abs=1e-6)
     finally:
         ops.wipe()
+
+
+def test_p4a_2d_gf_only_without_concrete_matches_pre_p4a(tmp_path):
+    """Review item 1 (2D): Mode-F 2D -gf alone (no -concrete, no -wSep) preserves
+    pre-P4a separation (eps_sep * L = 20 mm), cracked-spring DAMAGE fraction,
+    and free passage after separation."""
+    import h5py
+
+    E, G, Gf = 25.0e9, 10.4e9, 100.0
+    L = 0.2
+    # 1. Two 0.2 m squares pulled apart under upward body force with -gf 100 alone -> separates at 20 mm
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.aem("init", 1, "-gravity", 0.0, 20000.0)
+    ops.aem("block", 0, 0.2, 2400.0, "-verts", 4, 0.0, 0.0, L, 0.0, L, L, 0.0, L)
+    ops.aem("block", 1, 0.2, 2400.0, "-verts", 4, 0.0, L, L, L, L, 2.0 * L, 0.0, 2.0 * L)
+    ops.aem("fix", 0, 1, 1, 1)
+    ops.aem("interface", 0, 1, 0.0, L, L, L, 4, "-E", E, "-G", G, "-gf", Gf)
+    dt = 0.25 * float(ops.aem("criticalTimeStep"))
+    assert ops.aem("analyze", int(math.ceil(0.004 / dt)), dt) == 0
+    uy = float(ops.aem("blockData", "disp", 1)[1])
+    assert uy > 0.025
+    assert int(ops.aem("info", "numSeparated")) == 1
+    # Free passage after separation: block 1 accelerates freely at a_y = g_y (zero restoring force)
+    vy_before = float(ops.aem("blockData", "vel", 1)[1])
+    n_free = 40
+    assert ops.aem("analyze", n_free, dt) == 0
+    vy_after = float(ops.aem("blockData", "vel", 1)[1])
+    assert (vy_after - vy_before) == pytest.approx(20000.0 * n_free * dt, rel=1e-4)
+    ops.wipe()
+
+    # 2. Partly cracked face DAMAGE matches exact cracked-spring fraction k/4
+    out_p = tmp_path / "gf_only_2d_dmg.ladruno"
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.aem("init", 1, "-gravity", 3000.0, 0.0)
+    ops.aem("block", 0, 0.2, 2400.0, "-verts", 4, 0.0, 0.0, L, 0.0, L, L, 0.0, L)
+    ops.aem("block", 1, 0.2, 2400.0, "-verts", 4, 0.0, L, L, L, L, 3.0 * L, 0.0, 3.0 * L)
+    ops.aem("fix", 0, 1, 1, 1)
+    ops.aem("interface", 0, 1, 0.0, L, L, L, 4, "-E", E, "-G", G, "-gf", Gf)
+    ops.aem("output", "-file", str(out_p), "-every", 1)
+    dt2 = 0.25 * float(ops.aem("criticalTimeStep"))
+    assert ops.aem("analyze", 200, dt2) == 0
+    ops.aem("output", "-close")
+    ops.wipe()
+    with h5py.File(out_p, "r") as f:
+        dmg = f["MODEL_STAGE[0]/RESULTS/ON_AEM_INTERFACES/DAMAGE"][:, 0]
+    partial = [float(d) for d in dmg if 0.0 < d < 1.0]
+    assert len(partial) > 0, f"Expected partly cracked steps, got dmg range [{dmg.min()}, {dmg.max()}]"
+    for d in partial:
+        assert d * 4.0 == pytest.approx(round(d * 4.0), abs=1e-12)
+
+
+def test_p4a_contract1_atomic_refusal_on_second_face(tmp_path):
+    """Review item 2: Contract 1 refusal on face 1 (snap-back violation) must name
+    interface 1, leave 0 blocks and 0 interfaces in the pattern, and allow loading
+    a valid file afterward."""
+    import h5py
+    import subprocess
+    import aem_contracts as ac
+
+    bad_path = tmp_path / "two_faces_second_bad.aem.h5"
+    ac.write_valid_aem_model(bad_path, ndm=2, num_interfaces=2, include_rebars=False, gf=500.0)
+    with h5py.File(bad_path, "r+") as f:
+        mp = f["INTERFACES/MAT_PARAMS"][...].copy()
+        mp[1, 12] = 80.0  # Face 0 valid (Gf=500 -> L_max=1.39 > 1.0), face 1 fails (Gf=80 -> L_max=0.22 < 1.0)
+        f["INTERFACES/MAT_PARAMS"][...] = mp
+    assert ac.validate_aem_model(str(bad_path)) == []
+
+    # 1. In-process atomicity: after refusal, model must stay completely empty and usable
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.aem("init", 1)
+    with pytest.raises(ops.OpenSeesError):
+        ops.aem("model", "-file", str(bad_path))
+    assert int(ops.aem("info", "numBlocks")) == 0
+    assert int(ops.aem("info", "numInterfaces")) == 0
+
+    good_path = tmp_path / "valid_after_refusal.aem.h5"
+    ac.write_valid_aem_model(good_path, ndm=2, include_rebars=False, gf=500.0)
+    ops.aem("model", "-file", str(good_path))
+    assert int(ops.aem("info", "numBlocks")) == 2
+    assert int(ops.aem("info", "numInterfaces")) == 1
+    ops.wipe()
+
+    # 2. Subprocess check: error message names interface 1
+    code = (
+        f"import sys; sys.path.insert(0, r'{os.path.dirname(ops.__file__)}'); "
+        f"import opensees as ops; ops.model('basic', '-ndm', 2, '-ndf', 3); "
+        f"ops.aem('init', 1); "
+        f"ops.aem('model', '-file', r'{bad_path}')"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode != 0
+    combined = proc.stdout + proc.stderr
+    assert "interface 1" in combined.lower(), f"Refusal message did not name interface 1:\n{combined}"
+
+
+def test_p4a_2d_refuse_invalid_concrete_params_all_routes(tmp_path):
+    """Review item 3 (2D): negative, NaN, and +/-inf mu or resShear must be refused
+    on Mode-A 2D, Mode-F 2D, and Contract 1."""
+    import h5py
+    import aem_contracts as ac
+
+    E, G = 25.0e9, 10.4e9
+    bad_vals = [-0.1, -3.0, float("nan"), float("inf"), float("-inf")]
+
+    for field in ("mu", "resShear"):
+        for val in bad_vals:
+            mu = val if field == "mu" else 0.7
+            res = val if field == "resShear" else 0.25
+            conc = ["-concrete", 2.5e6, 30.0e6, 0.002, 0.006, 3.0e6, mu, res, 0.10, 0.002]
+
+            # Mode-A 2D element
+            ops.wipe()
+            ops.model("basic", "-ndm", 2, "-ndf", 3)
+            ops.node(1, 0.0, 0.0)
+            ops.node(2, 0.2, 0.0)
+            with pytest.raises(ops.OpenSeesError):
+                ops.element(
+                    "LadrunoAEMInterface2D", 1, 1, 2,
+                    0.1, -0.1, 0.1, 0.1, 0.2, 1,
+                    "-E", E, "-G", G, *conc, "-gf", 200.0,
+                )
+
+            # Mode-F 2D aem interface
+            ops.wipe()
+            ops.model("basic", "-ndm", 2, "-ndf", 3)
+            ops.aem("init", 1)
+            ops.aem("block", 0, 0.2, 2400.0, "-verts", 4, 0.0, 0.0, 0.2, 0.0, 0.2, 0.2, 0.0, 0.2)
+            ops.aem("block", 1, 0.2, 2400.0, "-verts", 4, 0.0, 0.2, 0.2, 0.2, 0.2, 0.4, 0.0, 0.4)
+            with pytest.raises(ops.OpenSeesError):
+                ops.aem("interface", 0, 1, 0.0, 0.2, 0.2, 0.2, 1, "-E", E, "-G", G, *conc, "-gf", 200.0)
+
+            # Contract 1 file
+            p = tmp_path / f"bad_{field}_{str(val).replace('-', 'm')}.aem.h5"
+            ac.write_valid_aem_model(p, ndm=2, include_rebars=False, gf=500.0)
+            with h5py.File(p, "r+") as f:
+                mp = f["INTERFACES/MAT_PARAMS"][...].copy()
+                mp[0, 7 if field == "mu" else 8] = val
+                f["INTERFACES/MAT_PARAMS"][...] = mp
+            ops.wipe()
+            ops.model("basic", "-ndm", 2, "-ndf", 3)
+            ops.aem("init", 1)
+            with pytest.raises(ops.OpenSeesError):
+                ops.aem("model", "-file", str(p))
+    ops.wipe()
+
+
+def test_p4a_2d_snapback_boundary_margin():
+    """Review item 4 (2D): L within 1e-9 of lMax must be refused so guard/kernel
+    rounding never yields eta <= 0; L = lMax*(1 - 1e-6) stays accepted and finite."""
+    E, G, ft, tau0, Gf = 30.0e9, 12.0e9, 3.0e6, 3.0e6, 200.0
+    l_max = _p4a_longest(E, G, ft, tau0, Gf)
+    conc = ["-concrete", ft, 90.0e6, 90.0e6 / E, 0.02, tau0, 0.7, 0.25, 0.5, 0.002]
+
+    L_too_close = l_max * (1.0 - 1.0e-12)
+    # Mode-A 2D refuses
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.node(1, 0.0, 0.0)
+    ops.node(2, L_too_close, 0.0)
+    with pytest.raises(ops.OpenSeesError):
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L_too_close, -0.2, 0.5 * L_too_close, 0.2, 0.25, 1,
+            "-E", E, "-G", G, *conc, "-gf", Gf,
+        )
+    # Mode-F 2D refuses
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.aem("init", 1)
+    ops.aem("block", 0, 0.25, 2400.0, "-verts", 4, 0.0, 0.0, L_too_close, 0.0, L_too_close, 0.4, 0.0, 0.4)
+    ops.aem("block", 1, 0.25, 2400.0, "-verts", 4, L_too_close, 0.0, 2.0 * L_too_close, 0.0, 2.0 * L_too_close, 0.4, L_too_close, 0.4)
+    with pytest.raises(ops.OpenSeesError):
+        ops.aem("interface", 0, 1, L_too_close, 0.0, L_too_close, 0.4, 1, "-E", E, "-G", G, *conc, "-gf", Gf)
+    ops.wipe()
+
+    # L_ok = l_max * (1 - 1e-6) is accepted and finite through full shear softening
+    L_ok = l_max * (1.0 - 1.0e-6)
+    ds = np.linspace(0.0, 5.0e-4, 60)
+    sig, tau = _run_2d_single_face_path(L_ok, np.zeros_like(ds), ds, E=E, G=G, ft=ft, fc=90.0e6, eps_c0=90.0e6 / E, tau0=tau0, Gf=Gf)
+    assert np.all(np.isfinite(sig)) and np.all(np.isfinite(tau))
+    assert float(np.trapezoid(tau, ds)) > 0.0
+
+
+def test_p4a_2d_size_limit_and_ft_zero_messages(tmp_path):
+    """Review items 5 & 7 (2D):
+    - Tension-ruled snap-back advises -gf (never tau0 or -gfII).
+    - Shear-ruled snap-back advises tau0 / -gfII.
+    - ft=0 with -gf is refused on Mode-A 2D, Mode-F 2D, and Contract 1, naming ft
+      instead of L_max=0; ft=0 without -gf stays accepted."""
+    import h5py
+    import subprocess
+    import aem_contracts as ac
+
+    ops_dir = os.path.dirname(ops.__file__)
+
+    def _run_expect_fail(snippet: str) -> str:
+        code = f"import sys; sys.path.insert(0, r'{ops_dir}'); import opensees as ops\n{snippet}"
+        proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        assert proc.returncode != 0, f"Expected failure, succeeded:\n{snippet}"
+        return proc.stdout + proc.stderr
+
+    # (a) Tension-ruled (tau0 = 0): L=1.5 > 2*30e9*200/(3e6)^2 = 1.333 m
+    msg_t0 = _run_expect_fail(
+        "ops.model('basic','-ndm',2,'-ndf',3); ops.node(1,0,0); ops.node(2,1.5,0); "
+        "ops.element('LadrunoAEMInterface2D',1,1,2,0.75,-0.2,0.75,0.2,0.25,1,"
+        "'-E',30e9,'-G',12e9,'-concrete',3e6,90e6,3e-3,0.02,0.0,0.7,0.25,0.5,0.002,'-gf',200.0)"
+    )
+    assert "-gf" in msg_t0 and "-gfII" not in msg_t0 and "tau0" not in msg_t0, msg_t0
+
+    # (a2) Tension-ruled (large -gfII so 2*E*Gf/ft^2 = 1.333 < shear limit)
+    msg_th = _run_expect_fail(
+        "ops.model('basic','-ndm',2,'-ndf',3); ops.node(1,0,0); ops.node(2,1.5,0); "
+        "ops.element('LadrunoAEMInterface2D',1,1,2,0.75,-0.2,0.75,0.2,0.25,1,"
+        "'-E',30e9,'-G',12e9,'-concrete',3e6,90e6,3e-3,0.02,3e6,0.7,0.25,0.5,0.002,'-gf',200.0,'-gfII',2000.0)"
+    )
+    assert "-gf" in msg_th and "-gfII" not in msg_th and "tau0" not in msg_th, msg_th
+
+    # (b) Shear-ruled: L=0.6 > 0.533 m < 1.333 m
+    msg_sh = _run_expect_fail(
+        "ops.model('basic','-ndm',2,'-ndf',3); ops.node(1,0,0); ops.node(2,0.6,0); "
+        "ops.element('LadrunoAEMInterface2D',1,1,2,0.3,-0.2,0.3,0.2,0.25,1,"
+        "'-E',30e9,'-G',12e9,'-concrete',3e6,90e6,3e-3,0.02,3e6,0.7,0.25,0.5,0.002,'-gf',200.0)"
+    )
+    assert "-gfII" in msg_sh and "tau0" in msg_sh, msg_sh
+
+    # (b2) Review item 13: -shearLocking lowers Gs on short face (b=0.2 < L=0.4) ->
+    #      message says face is short relative to L and recommends -gridShear or -gfII (NOT smaller blocks!)
+    msg_sl = _run_expect_fail(
+        "ops.model('basic','-ndm',2,'-ndf',3); ops.node(1,0,0); ops.node(2,0.4,0); "
+        "ops.element('LadrunoAEMInterface2D',1,1,2,0.2,-0.1,0.2,0.1,0.25,1,"
+        "'-E',30e9,'-G',12e9,'-concrete',3e6,90e6,3e-3,0.02,3e6,0.7,0.25,0.5,0.002,'-gf',200.0,'-shearLocking')"
+    )
+    assert "short" in msg_sl.lower() and "-gridShear" in msg_sl and "-gfII" in msg_sl, msg_sl
+    assert "smaller blocks" not in msg_sl.lower(), msg_sl
+
+    # (c) ft=0 + -gf refused naming ft (NOT L_max=0) on Mode-A 2D, Mode-F 2D, and Contract 1
+    msg_ft_a = _run_expect_fail(
+        "ops.model('basic','-ndm',2,'-ndf',3); ops.node(1,0,0); ops.node(2,0.2,0); "
+        "ops.element('LadrunoAEMInterface2D',1,1,2,0.1,-0.1,0.1,0.1,0.2,1,"
+        "'-E',30e9,'-G',12e9,'-concrete',0.0,90e6,3e-3,0.02,3e6,0.7,0.25,0.5,0.002,'-gf',200.0)"
+    )
+    assert "ft" in msg_ft_a and "L_max=0" not in msg_ft_a, msg_ft_a
+
+    msg_ft_f = _run_expect_fail(
+        "ops.model('basic','-ndm',2,'-ndf',3); ops.aem('init',1); "
+        "ops.aem('block',0,0.2,2400,'-verts',4,0,0,0.2,0,0.2,0.2,0,0.2); "
+        "ops.aem('block',1,0.2,2400,'-verts',4,0,0.2,0.2,0.2,0.2,0.4,0,0.4); "
+        "ops.aem('interface',0,1,0,0.2,0.2,0.2,1,'-E',30e9,'-G',12e9,"
+        "'-concrete',0.0,90e6,3e-3,0.02,3e6,0.7,0.25,0.5,0.002,'-gf',200.0)"
+    )
+    assert "ft" in msg_ft_f and "L_max=0" not in msg_ft_f, msg_ft_f
+
+    p_ft0 = tmp_path / "ft0_gf.aem.h5"
+    ac.write_valid_aem_model(p_ft0, ndm=2, include_rebars=False, gf=500.0)
+    with h5py.File(p_ft0, "r+") as f:
+        mp = f["INTERFACES/MAT_PARAMS"][...].copy()
+        mp[0, 2] = 0.0
+        f["INTERFACES/MAT_PARAMS"][...] = mp
+    msg_ft_c1 = _run_expect_fail(
+        f"ops.model('basic','-ndm',2,'-ndf',3); ops.aem('init',1); "
+        f"ops.aem('model','-file',r'{p_ft0}')"
+    )
+    assert "ft" in msg_ft_c1 and "L_max=0" not in msg_ft_c1, msg_ft_c1
+
+    # (d) -concrete with ft=0 and NO -gf stays accepted on Mode-A 2D and Mode-F 2D
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.node(1, 0.0, 0.0)
+    ops.node(2, 0.2, 0.0)
+    ops.element(
+        "LadrunoAEMInterface2D", 1, 1, 2, 0.1, -0.1, 0.1, 0.1, 0.2, 1,
+        "-E", 30.0e9, "-G", 12.0e9,
+        "-concrete", 0.0, 90.0e6, 3.0e-3, 0.02, 3.0e6, 0.7, 0.25, 0.5, 0.002,
+    )
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.aem("init", 1)
+    ops.aem("block", 0, 0.2, 2400.0, "-verts", 4, 0.0, 0.0, 0.2, 0.0, 0.2, 0.2, 0.0, 0.2)
+    ops.aem("block", 1, 0.2, 2400.0, "-verts", 4, 0.0, 0.2, 0.2, 0.2, 0.2, 0.4, 0.0, 0.4)
+    ops.aem(
+        "interface", 0, 1, 0.0, 0.2, 0.2, 0.2, 1,
+        "-E", 30.0e9, "-G", 12.0e9,
+        "-concrete", 0.0, 90.0e6, 3.0e-3, 0.02, 3.0e6, 0.7, 0.25, 0.5, 0.002,
+    )
+    ops.wipe()
+
+
+def test_p4a_contract1_default_valid_model_loads(tmp_path):
+    """Review item 8: write_valid_aem_model() with all default arguments must load
+    cleanly into the engine without snap-back refusal."""
+    import aem_contracts as ac
+
+    p = tmp_path / "default_valid.aem.h5"
+    ac.write_valid_aem_model(p)
+    assert ac.validate_aem_model(str(p)) == []
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.aem("init", 1)
+    ops.aem("model", "-file", str(p))
+    assert int(ops.aem("info", "numBlocks")) == 2
+    assert int(ops.aem("info", "numInterfaces")) == 1
+    dt = 0.25 * float(ops.aem("criticalTimeStep"))
+    assert ops.aem("analyze", 5, dt) == 0
+    ops.wipe()
+
+
+def test_p4a_2d_newton_zero_normal_strain_single_step_scan():
+    """Review item 10 (2D): simultaneous axial compression + shear cracking in one
+    Newton step starting from eps == 0.0 (L=0.4 m, Gf=150) must converge across
+    all 4 axial stress levels (0.1, 0.6, 3, 6 MPa) and 94 shear levels (0 failures)."""
+    L, b, t = 0.4, 0.3, 0.3
+    area = b * t
+    E, G = 25.0e9, 10.4e9
+    ft, fc, eps_c0, eps_cu = 2.5e6, 30.0e6, 0.002, 0.006
+    tau0, mu, res_shear = 3.0e6, 0.7, 0.25
+    shear_grid = np.geomspace(5.0e-5, 2.0e-3, 94)
+
+    failures = []
+    try:
+        for p_mpa in (0.1, 0.6, 3.0, 6.0):
+            N_comp = p_mpa * 1.0e6 * area
+            for ds in shear_grid:
+                ops.wipe()
+                ops.model("basic", "-ndm", 2, "-ndf", 3)
+                ops.node(1, 0.0, 0.0)
+                ops.node(2, L, 0.0)
+                ops.fix(1, 1, 1, 1)
+                ops.fix(2, 0, 0, 1)
+                ops.element(
+                    "LadrunoAEMInterface2D", 1, 1, 2,
+                    0.5 * L, -0.5 * b, 0.5 * L, 0.5 * b, t, 2,
+                    "-E", E, "-G", G,
+                    "-concrete", ft, fc, eps_c0, eps_cu, tau0, mu, res_shear, 0.10, 0.002,
+                    "-gf", 150.0, "-noCorot",
+                )
+                ops.timeSeries("Linear", 1)
+                ops.pattern("Plain", 1, 1)
+                ops.load(2, -N_comp, 0.0, 0.0)
+                ops.sp(2, 2, float(ds))
+                ops.system("FullGeneral")
+                ops.numberer("Plain")
+                ops.constraints("Transformation")
+                ops.test("NormUnbalance", 1.0e-4, 30)
+                ops.algorithm("Newton")
+                ops.integrator("LoadControl", 1.0)
+                ops.analysis("Static")
+                rc = ops.analyze(1)
+                if rc != 0:
+                    failures.append((p_mpa, float(ds), rc))
+                else:
+                    f = ops.eleResponse(1, "forces")
+                    assert abs(float(f[3]) - (-N_comp)) / N_comp < 1.0e-6
+    finally:
+        ops.wipe()
+    assert failures == [], f"2D Newton failures at eps==0.0 ({len(failures)}/376): {failures[:5]}"

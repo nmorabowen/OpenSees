@@ -466,6 +466,30 @@ C1_CASES = {
     "FLAGS shearLocking and gridShear both set (3D)": (
         _replace("INTERFACES/FLAGS", np.array([7], dtype="<u4")), {"ndm": 3}, "C1-IFACE"
     ),
+    "MAT_PARAMS concrete negative mu": (
+        _mut_first("INTERFACES/MAT_PARAMS", -0.1, col=7), {}, "C1-IFACE"
+    ),
+    "MAT_PARAMS concrete negative resShear": (
+        _mut_first("INTERFACES/MAT_PARAMS", -3.0, col=8), {}, "C1-IFACE"
+    ),
+    "MAT_PARAMS concrete negative ft": (
+        _mut_first("INTERFACES/MAT_PARAMS", -1.0e6, col=2), {}, "C1-IFACE"
+    ),
+    "MAT_PARAMS concrete negative tau0": (
+        _mut_first("INTERFACES/MAT_PARAMS", -1.0e6, col=6), {}, "C1-IFACE"
+    ),
+    "MAT_PARAMS concrete eps_cu < eps_c0": (
+        _mut_first("INTERFACES/MAT_PARAMS", 0.001, col=5), {}, "C1-IFACE"
+    ),
+    "MAT_PARAMS concrete eps_sep <= 0": (
+        _mut_first("INTERFACES/MAT_PARAMS", 0.0, col=9), {}, "C1-IFACE"
+    ),
+    "MAT_PARAMS concrete negative minStiff": (
+        _mut_first("INTERFACES/MAT_PARAMS", -1.0e-4, col=10), {}, "C1-IFACE"
+    ),
+    "MAT_PARAMS concrete negative tSoftEps": (
+        _mut_first("INTERFACES/MAT_PARAMS", -0.001, col=11), {}, "C1-IFACE"
+    ),
     "REBAR IFACE_IDX out of range": (
         _replace("INTERFACES/REBARS/IFACE_IDX", np.array([0, 2], dtype="<i4")), {}, "C1-REBAR"
     ),

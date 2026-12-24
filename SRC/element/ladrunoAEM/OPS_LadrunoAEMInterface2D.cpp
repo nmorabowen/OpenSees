@@ -161,12 +161,12 @@ void* OPS_LadrunoAEMInterface2D(void)
       mat.res_shear_factor = cdata[6];
       mat.eps_sep = cdata[7];
       mat.tension_softening_eps = cdata[8];
-      if (!(mat.ft >= 0.0) || !(mat.fc > 0.0) || !(mat.eps_c0 > 0.0) ||
-          !(mat.eps_cu >= mat.eps_c0) || !(mat.tau0 >= 0.0) || !(mat.mu >= 0.0) ||
-          !(mat.res_shear_factor >= 0.0) || !(mat.eps_sep > 0.0) ||
-          !(mat.tension_softening_eps >= 0.0)) {
+      std::string concreteReason;
+      if (!LadrunoAEM::checkConcreteParams(
+              mat.ft, mat.fc, mat.eps_c0, mat.eps_cu, mat.tau0, mat.mu,
+              mat.res_shear_factor, mat.eps_sep, mat.tension_softening_eps, &concreteReason)) {
         opserr << "WARNING LadrunoAEMInterface2D " << tag
-               << ": invalid -concrete parameter values\n";
+               << ": " << concreteReason.c_str() << "\n";
         return nullptr;
       }
     } else if (std::strcmp(opt, "-gf") == 0) {
@@ -189,8 +189,8 @@ void* OPS_LadrunoAEMInterface2D(void)
     } else if (std::strcmp(opt, "-wSep") == 0) {
       num = 1;
       if (OPS_GetNumRemainingInputArgs() < 1 || OPS_GetDoubleInput(&num, &mat.w_sep) < 0 ||
-          !(mat.w_sep > 0.0)) {
-        opserr << "WARNING LadrunoAEMInterface2D " << tag << ": -wSep wants wSep > 0\n";
+          !std::isfinite(mat.w_sep) || !(mat.w_sep > 0.0)) {
+        opserr << "WARNING LadrunoAEMInterface2D " << tag << ": -wSep wants finite wSep > 0\n";
         return nullptr;
       }
     } else if (std::strcmp(opt, "-minStiff") == 0) {
@@ -201,9 +201,9 @@ void* OPS_LadrunoAEMInterface2D(void)
                << ": -minStiff wants 1 value\n";
         return nullptr;
       }
-      if (!(mat.min_stiff_factor >= 0.0)) {
+      if (!std::isfinite(mat.min_stiff_factor) || !(mat.min_stiff_factor >= 0.0)) {
         opserr << "WARNING LadrunoAEMInterface2D " << tag
-               << ": -minStiff must be >= 0 (got " << mat.min_stiff_factor << ")\n";
+               << ": -minStiff must be finite and >= 0 (got " << mat.min_stiff_factor << ")\n";
         return nullptr;
       }
     } else if (std::strcmp(opt, "-shearLocking") == 0) {
@@ -262,19 +262,24 @@ void* OPS_LadrunoAEMInterface2D(void)
            << ": -gridShear cannot be combined with -shearLocking\n";
     return nullptr;
   }
-  if (!(mat.E > 0.0)) {
+  if (!std::isfinite(mat.E) || !(mat.E > 0.0)) {
     opserr << "WARNING LadrunoAEMInterface2D " << tag
-           << ": E must be > 0 (got " << mat.E << ")\n";
+           << ": E must be finite and > 0 (got " << mat.E << ")\n";
     return nullptr;
   }
-  if (!(mat.G >= 0.0)) {
+  if (!std::isfinite(mat.G) || !(mat.G >= 0.0)) {
     opserr << "WARNING LadrunoAEMInterface2D " << tag
-           << ": G must be >= 0 (got " << mat.G << ")\n";
+           << ": G must be finite and >= 0 (got " << mat.G << ")\n";
     return nullptr;
   }
   if (hasGfII && (!hasConcrete || !hasGf)) {
     opserr << "WARNING LadrunoAEMInterface2D " << tag
            << ": -gfII requires both -concrete and -gf\n";
+    return nullptr;
+  }
+  if (hasConcrete && hasGf && !(mat.ft > 0.0)) {
+    opserr << "WARNING LadrunoAEMInterface2D " << tag
+           << ": -gf requires ft > 0 (got ft=" << mat.ft << ")\n";
     return nullptr;
   }
   if (hasConcrete &&
@@ -322,12 +327,12 @@ void* OPS_LadrunoAEMInterface2D(void)
                   if (cf > 1.0) cf = 1.0;
                 }
                 const double Gs = mat.G * cf;
+                std::string guardReason;
                 if (!LadrunoAEM::checkP4aSnapBackGuard(
-                        L, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax)) {
+                        L, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax, &guardReason,
+                        shearLocking, cf)) {
                   opserr << "WARNING LadrunoAEMInterface2D " << tag
-                         << ": snap-back violation (L=" << L
-                         << " >= L_max=" << lMax
-                         << "); use smaller blocks, lower tau0, or supply a larger -gfII\n";
+                         << ": " << guardReason.c_str() << "\n";
                   return nullptr;
                 }
               } else if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(

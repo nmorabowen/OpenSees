@@ -252,12 +252,11 @@ LadrunoAEMInterface3D::buildInterfaceFromDomain(Domain* theDomain)
     const double shearCf = iface_.springs.empty() ? (gridShear_ ? 2.0 : 1.0) : iface_.springs[0].shear_cf;
     const double Gs = mat_.G * shearCf;
     double lMax = 0.0;
+    std::string guardReason;
     if (!LadrunoAEM::checkP4aSnapBackGuard(
-            iface_.effectiveLength, mat_.E, Gs, mat_.ft, mat_.tau0, mat_.Gf, mat_.GfII, &lMax)) {
+            iface_.effectiveLength, mat_.E, Gs, mat_.ft, mat_.tau0, mat_.Gf, mat_.GfII, &lMax, &guardReason)) {
       opserr << "WARNING LadrunoAEMInterface3D " << this->getTag()
-             << ": snap-back violation (L=" << iface_.effectiveLength
-             << " >= L_max=" << lMax
-             << "); use smaller blocks, lower tau0, or supply a larger -gfII\n";
+             << ": " << guardReason.c_str() << "\n";
       return;
     }
   } else if (mat_.kind == LadrunoAEMKernel3D::MAT3D_GF_TENSILE) {

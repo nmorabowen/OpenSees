@@ -400,11 +400,11 @@ LadrunoAEMPattern3D::addRectInterface(int bi,
         const double shearCf = iface.springs.empty() ? (gridShear ? 2.0 : 1.0) : iface.springs[0].shear_cf;
         const double Gs = mat.G * shearCf;
         double lMax = 0.0;
+        std::string guardReason;
         if (!LadrunoAEM::checkP4aSnapBackGuard(
-                iface.effectiveLength, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax)) {
-            opserr << "WARNING LadrunoAEMPattern3D::addRectInterface -- snap-back violation (L="
-                   << iface.effectiveLength << " >= L_max=" << lMax
-                   << "); use smaller blocks, lower tau0, or supply a larger -gfII\n";
+                iface.effectiveLength, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax, &guardReason)) {
+            opserr << "WARNING LadrunoAEMPattern3D::addRectInterface -- "
+                   << guardReason.c_str() << "\n";
             return -1;
         }
     } else if ((mat.kind == LadrunoAEMKernel3D::MAT3D_GF_TENSILE ||

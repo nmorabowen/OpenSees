@@ -571,6 +571,16 @@ inline SpringResponse evalMatrixSpring(
             const double lim = C + c0 * h;
             if (b > lim && b > 0.0) {
                 const double u = (TV >= 0.0) ? 1.0 : -1.0;
+                if (!(w > 0.0)) {
+                    // Snap-back fallback: drop cohesion cleanly to zero (exp(-1e6) == 0.0).
+                    xV = std::max(xV, 1.0e6);
+                    DxV[0] = 0.0;
+                    DxV[1] = 0.0;
+                    DTV[0] = u * DC[0];
+                    DTV[1] = u * DC[1];
+                    TV = u * C;
+                    return;
+                }
                 const double Db0 = u * DTV[0];
                 const double Db1 = u * DTV[1];
                 const double invKsW = 1.0 / (Ks * w);
@@ -718,6 +728,14 @@ inline SpringResponse evalMatrixSpring(
                     z = r;
                     Dz[0] = Dr0;
                     Dz[1] = Dr1;
+                } else {
+                    // Snap-back fallback: drop cleanly to g = 0 (finite state, zero stress & tangent).
+                    x = std::max(x, 1.0e6);
+                    Dx[0] = 0.0;
+                    Dx[1] = 0.0;
+                    z = r;
+                    Dz[0] = Dr0;
+                    Dz[1] = Dr1;
                 }
             }
             const double g = (z > 0.0) ? (std::exp(-x) / z) : 1.0;
@@ -729,11 +747,11 @@ inline SpringResponse evalMatrixSpring(
             K01 = g * Dn[1] + a * Dg1;
             K10 = g * DT[0] + T * Dg0;
             K11 = g * DT[1] + T * Dg1;
-            // At exact eps == 0.0 (open/closed kink), keep a tiny 1e-12*Kn normal
-            // tangent floor so free-normal-DOF Newton starting from ux = 0 under
-            // compression + large shear does not hit U(0,0) = 0 or overflow.
-            if (eps == 0.0 && K00 < 1.0e-12 * Kn) {
-                K00 = 1.0e-12 * Kn;
+            // At exact eps == 0.0 (open/closed kink), return the closed-side normal
+            // stiffness Kn so free-normal-DOF Newton under simultaneous axial load
+            // and shear cracking does not overshoot into compression and bounce.
+            if (eps == 0.0) {
+                K00 = Kn;
             }
         }
 
