@@ -948,7 +948,7 @@ that A3.4 is only half of the cause; the other half is A3.3 (A5.5). No candidate
 piles, blocks and blind holes, but slows a block on a staircase slope from 0.635 to 0.215 of the closed form at 20 degrees
 (gimp, model). So #1480 stays open.
 
-**A thin ledge at a held node** (ISSUE_LEDGE). A5.2 takes the bodies for flat while one reaches under the other by less
+**A thin ledge at a held node** (#1486). A5.2 takes the bodies for flat while one reaches under the other by less
 than a quarter of the two particle widths together. A tighter rule was tried on the model: *no particle centre of one body
 may lie inside the other body's extent*. **Do not put it in as it is.**
 
@@ -969,7 +969,7 @@ for that lean. A rule for one held component alone was not tried. One that adds 
 that face each other misses no more of the random rows than A5.2 as long as they just touch (32 and 66), but it was not
 run on any deck.
 
-**Long particles** (ISSUE_ASPECT). A3.6's half-extent closes the gap for leaning directions once a particle is longer
+**Long particles** (#1487). A3.6's half-extent closes the gap for leaning directions once a particle is longer
 along the face than √2 times its width (A5.5). N13 has such particles (2 to 1) and passes, because its block slides on a
 slab without passing an edge.
 
