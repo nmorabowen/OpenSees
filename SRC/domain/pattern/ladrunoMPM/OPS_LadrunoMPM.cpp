@@ -65,7 +65,7 @@
 //   mpm debug failTrial|failCommit <id ..> | off   WP-253: those particles' trial fails / commit
 //                                         refuses at every step, until off
 //   mpm debug quietSpan                   -> 1 when the OpenMP quiet span can act (libiomp)
-//   mpm debug contact [rows | nodes | grid | record on|off]   WP-232m: the 21 contact tallies,
+//   mpm debug contact [rows | nodes | grid | record on|off]   WP-232m: the 22 contact tallies,
 //                                         the rows, the last attempt's C0 dumps (§7)
 //
 // Mode A (WP-232f, tests/mpm_implicit_interface.md §5):
@@ -428,8 +428,8 @@ int cmdContact(LadrunoMPMPattern *h)
 }
 
 // WP-232m (§7): the double-valued `mpm debug contact [rows | nodes | grid]`. which = "" for the
-// 21 tallies (15 nGapOpen, Amendment 1; 16 to 20, Amendment 3). Returns false for an unknown
-// sub-query.
+// 22 tallies (15 nGapOpen, Amendment 1; 16 to 20, Amendment 3; 21 nHeldFlat, Amendment 4). Returns
+// false for an unknown sub-query.
 bool contactDebugQuery(const ladruno_mpm::Engine &E, const std::string &which, std::vector<double> &out)
 {
   out.clear();

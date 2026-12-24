@@ -97,10 +97,12 @@ const int    MUT_R_NOMF = 10;
 const int    MUT_GV_STARTLESS = 11;
 const int    MUT_R_SILENT = 12;
 // WP-319: 26 restores the contact normal and gap before Amendment 3 (K4'' with A1.1's extents);
-// 27 gives no normal to a pair node whose closest-point answer is not usable (A3.4 skipped).
+// 27 gives no normal to a pair node whose closest-point answer is not usable (A3.4 skipped);
+// 28 restores Amendment 3's rule at the nodes of a `fix` face (no A4.2, never flag 5).
 // 13 to 25 are allocated to other work packages.
 const int    MUT_C_OLDNORMAL = 26;
 const int    MUT_C_NOFALLBACK = 27;
+const int    MUT_C_HELDNOISE = 28;
 const double MUT_SCALE_FACTOR = 1.5;
 
 // WP-232i (tests/mpm_bspline_interface.md B4): node-centred uniform B-splines,
@@ -1031,6 +1033,9 @@ class Engine {
     long   nPair = 0, nApproach = 0, nStick = 0, nZeroNormal = 0, nRefused = 0, nApproach2 = 0;
     long   nGapOpen = 0;                // Amendment 1 (K5'): approached, gap open, not corrected
     long   nFbGradient = 0, nFbCentroid = 0;   // Amendment 3 (A3.4): normals from a fallback
+    long   nHeldFlat = 0;               // Amendment 4 (A4.3): flag 5, the `fix` parts the bodies
+    long   nHeldFriction = 0;           // those of a row with mu > 0, for the host's warning (A4.5);
+                                        // not in contactQuery, not in the restart pack
     double Jn = 0.0, Jt = 0.0, W = 0.0;
     double Ed = 0.0;                    // Amendment 3 (A3.7): the energy the correction dissipated
   };
@@ -1052,7 +1057,8 @@ class Engine {
     contactNodesDump.clear();
     contactGridDump.clear();
   }
-  // the 21 values of `mpm debug contact` (interface §7; 15 by Amendment 1, 16 to 20 by Amendment 3)
+  // the 22 values of `mpm debug contact` (interface §7; 15 by Amendment 1, 16 to 20 by Amendment 3,
+  // 21 by Amendment 4)
   void contactQuery(std::vector<double> &o) const
   {
     o = {(double)contact.size(), (double)ctLast.accepted, (double)ctLast.nPair,
@@ -1060,7 +1066,7 @@ class Engine {
          (double)ctLast.nRefused, ctLast.Jn, ctLast.Jt, ctLast.W, (double)ctSteps, ctJnCum, ctJtCum,
          ctWCum, (double)ctLast.nApproach2, (double)ctLast.nGapOpen,
          ctLast.Ed, ctEdCum, (double)ctLast.nFbGradient, (double)ctLast.nFbCentroid,
-         (double)ctFallbackCum};
+         (double)ctFallbackCum, (double)ctLast.nHeldFlat};
   }
   void countAntiLocking(const std::vector<unsigned char> &f)
   {

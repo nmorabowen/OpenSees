@@ -1989,7 +1989,7 @@ int OPS_LadrunoMutation()   // Ladruno
                               "GVSTARTLESS", "RSTSILENT",   // Ladruno WP-306 (H5): + 11, 12
                               // Ladruno WP-319: 13-25 are allocated to other work packages, so they print "?" until those land
                               "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?",
-                              "OLDNORMAL", "NOFALLBACK"};   // Ladruno WP-319: 26, 27
+                              "OLDNORMAL", "NOFALLBACK", "HELDNOISE"};   // Ladruno WP-319: 26, 27, 28
 
     // Ladruno: derive the count from the table. This loop was a hardcoded
     // `i < 5`, so adding a family to the table above without also bumping the

@@ -12038,7 +12038,7 @@ ladrunoMutation(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **
                               "GVSTARTLESS", "RSTSILENT",   // Ladruno WP-306 (H5): + 11, 12
                               // Ladruno WP-319: 13-25 are allocated to other work packages, so they print "?" until those land
                               "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "?",
-                              "OLDNORMAL", "NOFALLBACK"};   // Ladruno WP-319: 26, 27
+                              "OLDNORMAL", "NOFALLBACK", "HELDNOISE"};   // Ladruno WP-319: 26, 27, 28
 
   // Ladruno: count derived from the table -- see the twin in
   // OpenSeesOutputCommands.cpp for why the hardcoded bound was a live hazard.

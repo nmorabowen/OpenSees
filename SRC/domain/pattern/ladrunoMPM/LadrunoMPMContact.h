@@ -28,7 +28,8 @@
 // at 9534c9769). Included by LadrunoMPMCore.h only; OpenSees-free like the rest of the core.
 // WP-319 (#1330): the normal and the gap of its Amendment 3 (A3.x below): the line between the
 // closest points of the two bodies' particle centres at the node. The older rule (K4'' with K5')
-// stays as the mutant OLDNORMAL.
+// stays as the mutant OLDNORMAL. Amendment 4 (A4.x): a node of a `fix` face whose bodies are apart
+// along the held components gets no normal (flag 5); without that rule: the mutant HELDNOISE.
 //
 // Engine::advance hands the step here when at least one `mpm contact` row exists; with no row the
 // existing serial / threaded step runs untouched (K2: off is the existing code path, not one field).
@@ -258,12 +259,77 @@ template <int ND> struct ContactHulls {
   }
 };
 
-// Where a pair node's normal came from (A3.3 to A3.5)
-enum ContactNormalFrom { CNORMAL_NONE = 0, CNORMAL_CLOSEST = 1, CNORMAL_GRADIENT = 2, CNORMAL_CENTROID = 3 };
+// Where a pair node's normal came from (A3.3 to A3.5). HELDFLAT: it needs none, because the `fix`
+// already keeps the bodies apart there (A4.2, A4.3: flag 5)
+enum ContactNormalFrom {
+  CNORMAL_NONE = 0, CNORMAL_CLOSEST = 1, CNORMAL_GRADIENT = 2, CNORMAL_CENTROID = 3, CNORMAL_HELDFLAT = 4
+};
 
-// A3.3 to A3.5: the unit normal n out of A into B, and the unit direction u the gap is measured
-// along: the closest-point line BEFORE the components in `held` are dropped, n itself in a
-// fallback. GA, GB are the raw gradients; centroids(c) gives A3.4 (ii)'s raw difference.
+// A4.2, the held-flat test: are the two bodies apart as seen along the components in `held`, by
+// more than half of their two half-extents together? Then no motion the `fix` allows closes them.
+// False with nothing held, true with everything held. zA, zB: the bodies' points at the node;
+// eA, eB their entries, pOf the entry -> particle map; w: room for ND (nA + nB) doubles.
+template <int ND>
+inline bool contactHeldFlat(double h, const Particles &P, const std::vector<int> &pOf, const double *zA,
+                            const int *eA, int nA, const double *zB, const int *eB, int nB,
+                            unsigned held, double *w)
+{
+  typedef ContactHulls<ND> K;
+  int nHeld = 0, ax = 0;
+  for (int a = 0; a < ND; a++)
+    if (held & (1u << a)) {
+      nHeld++;
+      ax = a;
+    }
+  if (nHeld == 0) return false;
+  if (nHeld == ND) return true;
+  if (nA == 0 || nB == 0) return false;          // cannot happen at a pair node (A3.2)
+  double q = 0.0, e[3] = {0.0, 0.0, 0.0};        // the distance along the held directions, its direction
+  if (nHeld == 1) {
+    double loA = zA[ax], hiA = zA[ax], loB = zB[ax], hiB = zB[ax];
+    for (int i = 1; i < nA; i++) {
+      loA = std::min(loA, zA[ND * i + ax]);
+      hiA = std::max(hiA, zA[ND * i + ax]);
+    }
+    for (int i = 1; i < nB; i++) {
+      loB = std::min(loB, zB[ND * i + ax]);
+      hiB = std::max(hiB, zB[ND * i + ax]);
+    }
+    const double up = loB - hiA, dn = loA - hiB;
+    if (up > 0.0) {
+      q = up;
+      e[ax] = 1.0;
+    } else if (dn > 0.0) {
+      q = dn;
+      e[ax] = -1.0;
+    } else return false;
+  } else {
+    // two of three: A3.3's search in the plane of the held components, both together
+    double *wA = w, *wB = w + ND * nA, y[3];
+    for (int i = 0; i < nA; i++)
+      for (int a = 0; a < ND; a++) wA[ND * i + a] = (held & (1u << a)) ? zA[ND * i + a] : 0.0;
+    for (int i = 0; i < nB; i++)
+      for (int a = 0; a < ND; a++) wB[ND * i + a] = (held & (1u << a)) ? zB[ND * i + a] : 0.0;
+    if (!K::closest(wA, nA, wB, nB, h, y)) return false;
+    q = std::sqrt(K::dot(y, y));
+    for (int a = 0; a < ND; a++) e[a] = y[a] / q;
+  }
+  double RA = 0.0, RB = 0.0;
+  for (int i = 0; i < nA; i++) {
+    const int p = pOf[eA[i]];
+    RA = std::max(RA, K::halfExtent(&P.lp[ND * p], P.V0[p], e));
+  }
+  for (int i = 0; i < nB; i++) {
+    const int p = pOf[eB[i]];
+    RB = std::max(RB, K::halfExtent(&P.lp[ND * p], P.V0[p], e));
+  }
+  return q > 0.5 * (RA + RB);
+}
+
+// A3.3 to A3.5 with A4.3, at a node that is not held-flat: the unit normal n out of A into B, and
+// the unit direction u the gap is measured along: the closest-point line BEFORE the components in
+// `held` are dropped, n itself in a fallback. GA, GB are the raw gradients; centroids(c) gives
+// A3.4 (ii)'s raw difference.
 template <int ND, class Centroids>
 inline ContactNormalFrom contactNormal(double h, const double *zA, int nA, const double *zB, int nB,
                                        unsigned held, const double *GA, const double *GB, double mA,
@@ -283,7 +349,9 @@ inline ContactNormalFrom contactNormal(double h, const double *zA, int nA, const
     double yp[3];
     for (int a = 0; a < ND; a++) yp[a] = (held & (1u << a)) ? 0.0 : y[a];
     const double ny = std::sqrt(K::dot(y, y)), np = std::sqrt(K::dot(yp, yp));
-    if (np > 1e-6 * ny && !(anyHeld && K::dot(yp, g) < 0.0)) {
+    const bool anyFree = np > 1e-6 * ny;
+    if (!anyFree && anyHeld && LADRUNO_MUTATE_MPM != MUT_C_HELDNOISE) return CNORMAL_HELDFLAT;   // A4.3
+    if (anyFree && !(anyHeld && K::dot(yp, g) < 0.0)) {
       for (int a = 0; a < ND; a++) {
         n[a] = yp[a] / np;
         u[a] = y[a] / ny;
@@ -800,12 +868,13 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
     }
   };
   // A3.2: each block's buffers for one pair node's points: A's and B's centres relative to the
-  // node, and their entry indices, up to maxE entries per field. Sized here, before the loop.
+  // node, and their entry indices, up to maxE entries per field; in 3D also A4.2's copy of the
+  // points without their free component. Sized here, before the loop.
   long maxE = 0;
   if (!oldRule)
     for (long q = 0; q < nPair; q++)
       if (pairT[q] < nT) maxE = std::max(maxE, (long)(tPtr[pairT[q] + 1] - tPtr[pairT[q]]));
-  const size_t zStride = (size_t)(2 * nd * maxE + 8), kStride = (size_t)(2 * maxE + 16);
+  const size_t zStride = (size_t)((nd == 3 ? 4 : 2) * nd * maxE + 8), kStride = (size_t)(2 * maxE + 16);
   if (nPair > 0) {
     const size_t nbQ = (size_t)nbOf(nPair);
     if (pairZ.size() < nbQ * zStride) pairZ.resize(nbQ * zStride);
@@ -869,8 +938,15 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
           }
           for (int a = 0; a < nd; a++) c[a] = xc[1][a] - xc[0][a];
         };
-        from = (nd == 3) ? contactNormal<3>(grid.h, zA, nEA, zB, nEB, held, GA, GB, mA, mB, centroids, n, u)
-                         : contactNormal<2>(grid.h, zA, nEA, zB, nEB, held, GA, GB, mA, mB, centroids, n, u);
+        // A4.2, before A3.3, at the nodes of a `fix` face only
+        double *w = zB + (size_t)nd * maxE;
+        const bool heldFlat = held != 0u && LADRUNO_MUTATE_MPM != MUT_C_HELDNOISE &&
+            (nd == 3 ? contactHeldFlat<3>(grid.h, P, pOf, zA, eA, nEA, zB, eB, nEB, held, w)
+                     : contactHeldFlat<2>(grid.h, P, pOf, zA, eA, nEA, zB, eB, nEB, held, w));
+        if (heldFlat) from = CNORMAL_HELDFLAT;
+        else
+          from = (nd == 3) ? contactNormal<3>(grid.h, zA, nEA, zB, nEB, held, GA, GB, mA, mB, centroids, n, u)
+                           : contactNormal<2>(grid.h, zA, nEA, zB, nEB, held, GA, GB, mA, mB, centroids, n, u);
       } else {
         // OLDNORMAL, K4'' (§4.6 with A2.1): the larger gradient, held components zeroed first
         double gA[3], gB[3], sA = 0.0, sB = 0.0;
@@ -896,7 +972,7 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
         }
       }
       pairFrom[q] = (unsigned char)from;
-      const bool zeroN = from == CNORMAL_NONE;
+      const bool zeroN = from == CNORMAL_NONE || from == CNORMAL_HELDFLAT;
       if (LADRUNO_MUTATE_MPM == MUT_C_NORMALFLIP && !zeroN)
         for (int a = 0; a < nd; a++) {
           n[a] = -n[a];
@@ -921,7 +997,7 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
         rvB0[a] = vB[a];
         rvcm[a] = (mA * vA[a] + mB * vB[a]) / (mA + mB);
       }
-      int flag = 0;
+      int flag = (from == CNORMAL_HELDFLAT) ? 5 : 0;   // A4.3: 5 is written like 0
       if (!zeroN) {
         double vr[3], vrn = 0.0;
         for (int a = 0; a < nd; a++) vr[a] = vA[a] - vB[a];
@@ -1003,6 +1079,11 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
     if (pairFrom[q] == CNORMAL_GRADIENT) ctLast.nFbGradient++;      // A3.9
     else if (pairFrom[q] == CNORMAL_CENTROID) ctLast.nFbCentroid++;
     if (flag == 0) { ctLast.nZeroNormal++; continue; }
+    if (flag == 5) {                         // A4.5
+      ctLast.nHeldFlat++;
+      if (muF[(size_t)r[1] * NF + (size_t)r[2]] > 0.0) ctLast.nHeldFriction++;
+      continue;
+    }
     if (flag == 1) continue;
     if (flag == 4) { ctLast.nGapOpen++; continue; }   // Amendment 1 (A1.6)
     const double *rsc = r + 8 + 6 * nd;
@@ -1132,7 +1213,8 @@ inline int Engine::advanceContact(double dt, double lambda, MaterialPoints &mats
   std::vector<unsigned char> hit2((size_t)nPair, 0);
   pfor(nPair, [&](long lo, long hi, int) {
     for (long q = lo; q < hi; q++) {
-      if (rec[(size_t)q * RL + 5] == 0.0) continue;    // a zero normal: no correction
+      const double flag = rec[(size_t)q * RL + 5];
+      if (flag == 0.0 || flag == 5.0) continue;        // no normal: no correction (A4.3)
       if (!(rec[(size_t)q * RL + RL - 1] <= dClosed)) continue;   // A1.3: the first pass's gap verdict
       const long t = pairT[q], i = touched[t];
       const int fA = nodeFA[t], fB = nodeFB[t];

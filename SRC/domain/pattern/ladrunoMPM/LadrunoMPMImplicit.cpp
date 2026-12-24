@@ -1616,8 +1616,9 @@ void getParticles(Unpacker &u, ladruno_mpm::Particles &P)
 // pack below 7 restores on the assembled (direct) solver with the default MFConfig, and a mode-A
 // one says so with a WARNING (no build before WP-303 could save a matrix-free run: it has no
 // particle elements, and sendSelf refused a mode-A save without them).
-// WP-319 (Amendment 3, A3.9): 11, + the contact tallies 16 to 20 at the END of the pack, in index
-// order. A pack below 11 restores them as zeros, without a message. 8 to 10 are allocated to #1325,
+// WP-319 (A3.9, A4.5): 11, + the contact tallies 16 to 21 at the END of the pack, in index order. A
+// pack below 11 restores them as zeros and, if it brings a contact row, says once that the run goes
+// on with another contact normal than the one that wrote it. 8 to 10 are allocated to #1325,
 // WP-320 and WP-318, which are not in this tree: this build does not know their fields, so it
 // refuses those versions as it refuses any version it does not know. The number is settled at merge.
 const int MPM_PACK_VERSION = 11;
@@ -1762,7 +1763,7 @@ LadrunoMPMPattern::packState(Vector &out)
     for (const auto &row : eng.contact) {
       k.put(row.first.first); k.put(row.first.second); k.put(row.second);
     }
-    // indices 1-15, in contactQuery's order (LadrunoMPMCore.h); 16-20 end the pack (version 11)
+    // indices 1-15, in contactQuery's order (LadrunoMPMCore.h); 16-21 end the pack (version 11)
     const ladruno_mpm::Engine::ContactTally &c = eng.ctLast;
     k.put(c.accepted);
     k.put((double)c.nPair); k.put((double)c.nApproach); k.put((double)c.nStick);
@@ -1794,10 +1795,11 @@ LadrunoMPMPattern::packState(Vector &out)
     k.put((double)mfWallP2GUs); k.put((double)mfWallResUs); k.put((double)mfWallMatVecUs);
     k.put((double)mfLastActiveNodes);
   }
-  if (ver >= 11) {                                  // WP-319 (A3.9): indices 16-20 of `mpm debug contact`
+  if (ver >= 11) {                                  // WP-319 (A3.9, A4.5): indices 16-21 of `mpm debug contact`
     const ladruno_mpm::Engine::ContactTally &c = eng.ctLast;
     k.put(c.Ed); k.put(eng.ctEdCum);
     k.put((double)c.nFbGradient); k.put((double)c.nFbCentroid); k.put((double)eng.ctFallbackCum);
+    k.put((double)c.nHeldFlat);
   }
   out.resize((int)k.d.size());
   for (int i = 0; i < (int)k.d.size(); i++) out(i) = k.d[i];
@@ -1972,10 +1974,12 @@ LadrunoMPMPattern::unpackState(const Vector &in)
   eng.contact.clear();
   eng.contactResetTallies();
   eng.contactRecord = false;
+  heldFrictionSaid = false;                        // WP-319 (A4.5): a restored run says it once again
   eng.alFlag.clear();
   eng.alAveraged = eng.alFallback = 0;
+  int nc = 0;                                      // the pack's contact rows
   if (ver >= 6) {
-    const int nc = (int)u.get();
+    nc = (int)u.get();
     if (nc < 0) return -1;
     // WP-301 round 5: read into a local map, moved in only when every row is valid
     std::map<std::pair<int, int>, double> rows;
@@ -2038,15 +2042,21 @@ LadrunoMPMPattern::unpackState(const Vector &in)
               " version 7, WP-303): mode A restores on the assembled (direct) solver with the"
               " default matrix-free configuration\n";
   }
-  // WP-319 (A3.9): a pack below 11 leaves the zeros of contactResetTallies above
+  // WP-319 (A3.9, A4.5): a pack below 11 leaves the zeros of contactResetTallies above
   if (ver >= 11) {
     ladruno_mpm::Engine::ContactTally &c = eng.ctLast;
     c.Ed = u.get(); eng.ctEdCum = u.get();
     c.nFbGradient = (long)u.get(); c.nFbCentroid = (long)u.get();
     eng.ctFallbackCum = (long long)u.get();
+    c.nHeldFlat = (long)u.get();                   // A4.5
     if (LADRUNO_MUTATE_MPM == ladruno_mpm::MUT_R_NOTALLY) eng.contactResetTallies();   // G1m (ii)
   }
   if (u.bad) return -1;
+  if (ver < 11 && nc > 0)                          // A4.5: another contact law from here on
+    opserr << "WARNING mpm restart pack -- version " << ver << " is older than 11 and carries " << nc
+           << " contact row(s): the run goes on with the closest-point contact normal (WP-319), not"
+              " with the normal of the run that wrote the pack; the contact tallies 16 to 21 start"
+              " at 0\n";
   for (int f = 0; f < 6; f++) if (plateTag[f] != 0) liveTags.insert(plateTag[f]);
   // review item 3: a pack older than 4 has no stage record; relinkElements refuses it if the
   // restored particle materials are soil (they are reachable only after the relink)
