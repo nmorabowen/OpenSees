@@ -381,7 +381,8 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   after `wipe`, or a restore that rebuilt the Domain, re-issue `parameter … loadPattern <tag> …`;
   on the live path they stay, above). `ladrunoThreads` is a process knob: set it after a
   restore in a fresh process (the threaded engine keeps no state between steps).
-- **The two-level preconditioner's record** (WP-1483, #1483; the version stays 7). With `mpm solver
+- **The two-level preconditioner's record** (WP-1483, #1483; it has no version of its own, and follows the
+  blocks of whatever version from 7 on is written, today 11). With `mpm solver
   matrixFree -precond twoLevel` the preconditioner field reads 2 (0 = diag, 1 = block) and one more record
   closes the payload: `-coarseIncrements`, `-coarseAfter`, the displacement increments of the last accepted
   steps (at most three, by grid node) and the coarse counters of `mpm info`. The increments ARE saved: they

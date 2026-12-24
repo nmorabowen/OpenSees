@@ -88,7 +88,8 @@ def test_cpp_matrixfree_core_gates(mf_exe):
 def test_cpp_matrixfree_coarse_grid(mf_exe):
     rc, out = _run(mf_exe, "--coarse")
     assert rc == 0, out
-    assert len(re.findall(r"^\[PASS\] coarse", out, flags=re.M)) == 9, out
+    # nine cases; the eight of finite kinematics again with `mpm tangent reduced`
+    assert len(re.findall(r"^\[PASS\] coarse", out, flags=re.M)) == 17, out
 
 
 @pytest.mark.t1
