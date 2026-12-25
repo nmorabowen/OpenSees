@@ -81,7 +81,7 @@ mpm contact -clear                       remove every row
 | route S (`routeSOn()`, `TwoPhase.cpp:1129-1135`) with a row | `routeSAdmission`, beside its wall refusal (`TwoPhase.cpp:1146-1148`) | `` `mpm contact` is refused with a two-phase body, a plate, pfix or a traction in route S (the u-p step carries one velocity field) `` |
 | a row whose body has no particle at the step start | the mode-F prologue, before the step loop (`Pattern.cpp:952-1032`) | `contact row (<A>, <B>): body <b> has no particle` |
 
-> **Amended (2026-12-25, #1503):** phase 8 is built, and its seam ties FE nodes to the particles; it does not
+> **Amended (Amendment 6):** phase 8 is built, and its seam ties FE nodes to the particles; it does not
 > slide or open. The first two messages are now `` `mpm contact` is mode F only: there is no implicit contact
 > (ADR 232 §9). In mode A `mpm seam` ties FE nodes to the particles; it does not slide or open ``, and the same
 > with `` `mpm wall` ``. What is refused has not changed.
@@ -1273,3 +1273,9 @@ A4.2:   q = 0.0561 − 0.0375 = 0.0186,   0.5·(0.0125 + 0.025) = 0.01875:   not
 A5.2:   B: min(0.0561 − 0.003125, 0.1249 − 0.0125) = 0.052975
         A: 0.0375 + 0.00625 = 0.04375                                     held-flat, flag 5
 ```
+
+### Amendment 6 — the words of two refusals (2026-12-25, #1503)
+
+**Why.** The mode-A refusals of `mpm contact` and `mpm wall` (§2.3) said that implicit contact "is decided with
+phase 8's seam". Phase 8 is built, and its seam ties FE nodes to the particles: it does not slide or open. The note
+under the table of §2.3 has the new words. No rule, no number and no refused deck changes.

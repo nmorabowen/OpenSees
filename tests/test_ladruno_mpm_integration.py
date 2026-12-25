@@ -234,9 +234,9 @@ def _sheared(ops, drv, H=2.0e5, theta=0.5):
     (CURRENT, 2.0e5, 0.5, 0), (7, 2.0e5, 1.0, 0), (7, 0.0, 0.5, 0)])
 @pytest.mark.parametrize("drv", ["explicit", "implicit", "mfQuasiStatic"])
 def test_an_older_pack_with_kinematic_hardening_is_told_to_run_again(ops, drv, ask, H, theta, told, tmp_path):
-    """No build that writes a version below 11 has the repair of #1457, so such a pack may carry a back stress of the
-    wrong sign. That is said once: at the restore, or in assembled mode A at the first `mpm analyze`, when the
-    materials are back with the host. H = 0 and theta = 1 have no back stress. (This build writes the right sign
+    """No build of `ladruno` that writes a version below 11 has the repair of #1457, so such a pack may carry a back
+    stress of the wrong sign. That is said once: at the restore, or in assembled mode A at the first `mpm analyze`, when
+    the materials are back with the host. H = 0 and theta = 1 have no back stress. (This build writes the right sign
     under every version, so only the message is under test.)"""
     db, dt = str(tmp_path / "db"), STEP[drv][1]
     _sheared(ops, drv, H, theta)
