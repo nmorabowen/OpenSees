@@ -143,12 +143,15 @@ def run_point(ops, view, clock, sched, *, extra=(), save_at=None, db=None):
     return rows
 
 
-def after_a_failed_step(ops, view, clock, nsteps=15, extra=()):
-    """`nsteps` equal steps, then one that is refused (one iteration at an unreachable tolerance), so that the Domain
+def after_a_failed_step(ops, view, clock, nsteps=15, extra=(), last=1.0):
+    """`nsteps` equal steps and one `last` times as large, then one that is refused (one iteration at an unreachable tolerance), so that the Domain
     reverts. Returns the stress read before and after the refused step."""
     point(ops, view, clock, extra=extra)
     assert ops.analyze(nsteps) == 0
+    ops.integrator("LoadControl", last)
+    assert ops.analyze(1) == 0
     before = resp(ops, view, "stress")
+    ops.integrator("LoadControl", 1.0)
     ops.test("NormDispIncr", 1.0e-30, 1, 0)
     assert ops.analyze(1) != 0
     ops.eleForce(1)                       # ShellMITC4 has no update(): its material keeps the refused stress until then

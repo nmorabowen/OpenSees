@@ -239,7 +239,7 @@ is worth less on Linux.
 
 **1. Clock.** *Implemented, opt-in, as `-implexClock step`: the three ASD materials in PR #1413 (WP-260r), the two RC
 materials in PR #1493 (WP-260r2). `pseudo` was dropped (#1488).* The RC materials gain only with `-dualTangent` and plain
-Newton (12 steps of a 36-shell wall: 114 -> 45 iterations), and need 3 to 5 iterations per step, not 2.
+Newton (12 steps of a 36-shell wall: 114 -> 45 iterations), and need up to 6 iterations per step, not 2.
 Without the flag the result stays byte-identical. A model reaches 2 iterations only when *every* IMPL-EX
 material in it uses the clock and is linear for a frozen extrapolation. *Risk:* `step` is exact only for
 uniform steps of the control variable.

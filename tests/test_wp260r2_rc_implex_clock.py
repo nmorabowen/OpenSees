@@ -119,6 +119,21 @@ def test_a_failed_step_shows_the_committed_state(view):
     assert abs(decks.after_a_failed_step(ops, view, None)[1][0] / before[0] - 1.0) > 0.05, "the control lost the fault"
 
 
+@pytest.mark.parametrize("last", [3.0, 0.1])
+@pytest.mark.parametrize("view", decks.VIEWS)
+def test_a_failed_step_after_a_step_of_another_size(view, last):
+    """As above, after a step of another size, where the IMPL-EX error is large. The stress after the refused step is the
+    implicit one of the last step in every view: LadrunoRCConcrete reported it already (the beam fibre solves its
+    lateral strain again, 0.1 %), LadrunoRCFiniteStrain reported the extrapolated one until then."""
+    want = decks.after_a_failed_step(ops, "3d", "step", last=last)[0][0]
+    before, after = decks.after_a_failed_step(ops, view, "step", last=last)
+    assert after[0] == pytest.approx(want, rel=3.0e-3), view
+    if view == "finite":
+        assert abs(before[0] / after[0] - 1.0) > 0.05, "LadrunoRCFiniteStrain now reports the implicit stress: fix the guide, 7.1"
+    else:
+        assert after == pytest.approx(before, rel=2.0e-3 if view == "beamfiber" else 1.0e-6, abs=1.0e-6), view
+
+
 @pytest.mark.parametrize("element", asd.SHELLS)
 def test_forces_read_between_steps_are_those_of_the_converged_step(element, tmp_path):
     """Three of these shells evaluate the material again whenever a force is asked for, also between steps. The

@@ -86,7 +86,7 @@ extrapolation ahead after every step, and so is `reactions` where the load facto
 - Where a `LoadControl` load factor turns from rising to falling, the default uses `f = -1` for one step, which moves
   `x` backwards. `step` keeps 1.
 - A model reaches two iterations per step only if **every** IMPL-EX material in it has a fixed ratio.
-  `LadrunoRCConcrete` and `LadrunoRCFiniteStrain` have the same option (WP-260r2, guide §7.1), but need 3 to 5 iterations
+  `LadrunoRCConcrete` and `LadrunoRCFiniteStrain` have the same option (WP-260r2, guide §7.1), but need up to 6 iterations
   with it. `LadrunoConcrete3D` still reads `ops_Dt` live.
 - `-implexAlpha` multiplies `f`. `ASDSteel1D` has no alpha.
 - `-implexClock` without `-implex` is an error, and so is any value other than `step`.
