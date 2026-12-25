@@ -16,6 +16,7 @@ import pytest
 _MP = os.environ.get("LADRUNO_MP_EXE", "")
 _MPIEXEC = os.environ.get("LADRUNO_MPIEXEC", "")
 
+# ci-coverage: local-only needs the Linux MPI build, which PR CI does not make; run by build.sh test-mpi
 pytestmark = [
     pytest.mark.zone_a,
     pytest.mark.skipif(sys.platform == "win32" or not (os.path.isfile(_MP) and os.path.isfile(_MPIEXEC)),
