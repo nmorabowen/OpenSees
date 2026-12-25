@@ -141,8 +141,9 @@ def test_the_run_does_not_see_the_hook(ops, mode, material, hook, tmp_path):
     the ones of a run without the hook, and so are the steps after a restore."""
     if hook == "assemble" and mode == "quasiStatic":
         pytest.skip("`mpm debug assemble` needs mode implicit")
+    n = 4 if mode == "implicit" else 2                   # the quasi-static block collapses at t = 0.55
     _deck(ops, mode, material)
-    _steps(ops, mode, 4)
+    _steps(ops, mode, n)
     middle = _seen(ops)
     _steps(ops, mode, 2)
     end = _seen(ops)
@@ -150,7 +151,7 @@ def test_the_run_does_not_see_the_hook(ops, mode, material, hook, tmp_path):
     virgin = _seen(ops)
     _hook(ops, hook, tmp_path, mode)
     assert _seen(ops) == virgin
-    _steps(ops, mode, 4)
+    _steps(ops, mode, n)
     assert _seen(ops) == middle
     _hook(ops, hook, tmp_path, mode)
     assert _seen(ops) == middle
@@ -243,18 +244,25 @@ def test_the_numbers_are_those_of_the_assembled_host(ops, material, hook, tmp_pa
 
 
 def test_the_hook_reads_the_history_of_J2(ops, tmp_path):
-    """LadrunoJ2's own copy starts without its plastic strain; the hook must not use it. A block pressed past yield:
-    the stress in the blocks file is the one of the particle."""
+    """LadrunoJ2's own copy starts without its plastic strain; the hook must not use it. After yield the forces of an
+    element that does not move are those of its particle's stress, which such a copy would not give."""
     _deck(ops, material="J2", fbar=False)
     _steps(ops, "implicit", 6)
-    sig = _state(ops)["sig"]
-    n = len(sig) // len(ops.mpm("particleData", "id"))
-    mises = [math.hypot(sig[n * p] - sig[n * p + 1], 2.0 * sig[n * p + n - 1]) for p in range(len(sig) // n)]
-    assert max(mises) > 4.0e3                            # past the first yield stress, about 2 / sqrt(3) of it
+    s = _state(ops)
+    sig, n = s["sig"], len(s["sig"]) // len(s["V"])
+    mises = [math.hypot(sig[n * p] - sig[n * p + 1], 2.0 * sig[n * p + n - 1]) for p in range(len(s["V"]))]
+    p = mises.index(max(mises))
+    assert mises[p] > 6.0e3                              # well past the first yield stress, 4e3
     before = _seen(ops)
-    zero = _l(ops.mpm("debug", "affineCheck", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+    path = tmp_path / "blocks.json"
+    ops.mpm("debug", "particleBlocks", p, str(path), *[0.0] * 6)
     assert _seen(ops) == before
-    assert zero[4] == 0.0
+    d = json.loads(path.read_text())
+    sx, sy, t = sig[n * p], sig[n * p + 1], sig[n * p + n - 1]
+    want = [f for (gx, gy), w in zip(d["dS"], d["S"])    # and the particle's weight
+            for f in (d["V"] * (sx * gx + t * gy) - w * d["m"] * 2.0, d["V"] * (t * gx + sy * gy) + w * d["m"] * 9.81)]
+    top = max(map(abs, want))
+    assert max(abs(x - y) for x, y in zip(d["R_static"], want)) < 1.0e-9 * top
 
 
 def test_a_hook_that_fails_leaves_nothing_either(ops, tmp_path):

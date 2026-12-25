@@ -7,13 +7,12 @@ to deleted nodes. The host now counts once more in that case.
 
 Every sequence runs in a child process, once with the analysis kept and once with a new one after every restore.
 The two end on the same bits. Where the sequence walks the path of a run without a restore, on the bits of
-that run too.
+that run too; with a seam to rounding (below 1e-12), which was so before for a new analysis.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -78,16 +77,15 @@ def _analysis(ops, c):
     ops.analysis("Transient" if c["mode"] == "implicit" else "Static")
 
 
-def _hash(ops, c):
-    v = [ops.getTime()]
+def _state(ops, c):
+    v = {"time": [ops.getTime()]}
     for f in ("x", "v", "sig", "F", "V", "p"):
-        r = ops.mpm("particleData", f)
-        v += list(r) if isinstance(r, (list, tuple)) else [r]
+        v[f] = list(ops.mpm("particleData", f))
     if c.get("seam"):
-        for n in range(FE + 1, FE + 5):
-            v += ops.nodeDisp(n) + ops.nodeVel(n) + ops.nodeAccel(n)
-        v += list(ops.mpm("debug", "seam", "ties"))[4:17]
-    return hashlib.sha256(struct.pack("%dd" % len(v), *map(float, v))).hexdigest()[:16]
+        for f, get in (("nodeDisp", ops.nodeDisp), ("nodeVel", ops.nodeVel), ("nodeAccel", ops.nodeAccel)):
+            v[f] = [u for n in range(FE + 1, FE + 5) for u in get(n)]
+        v["ties"] = list(ops.mpm("debug", "seam", "ties"))[4:17]
+    return v
 
 
 def _sequence(ops, c, name, kept, tmp):
@@ -109,70 +107,70 @@ def _sequence(ops, c, name, kept, tmp):
     ops.database("File", str(Path(tmp) / ("%s_%d" % (name, kept))))
     step(2)
     ops.save(1)
-    out["2"] = _hash(ops, c)
+    out["2"] = _state(ops, c)
     if name == "straight":
         for k in ("3", "4", "5"):
             step()
-            out[k] = _hash(ops, c)
+            out[k] = _state(ops, c)
     elif name == "one":
         step()
         restore()
-        out["2 again"] = _hash(ops, c)
+        out["2 again"] = _state(ops, c)
         step()
-        out["3"] = _hash(ops, c)
+        out["3"] = _state(ops, c)
         step()
-        out["4"] = _hash(ops, c)
+        out["4"] = _state(ops, c)
     elif name == "two in a row":
         step()
         ops.restore(1)
         restore()
         step()
-        out["3"] = _hash(ops, c)
+        out["3"] = _state(ops, c)
     elif name == "again after a step":
         for _ in range(3):
             step()
             restore()
         step(2)
-        out["4"] = _hash(ops, c)
+        out["4"] = _state(ops, c)
     elif name == "two steps after the save":          # the numbers differed: it always ran
         step(2)
         restore()
         step()
-        out["3"] = _hash(ops, c)
+        out["3"] = _state(ops, c)
     elif name == "no step after the save":
         restore()
         step()
-        out["3"] = _hash(ops, c)
+        out["3"] = _state(ops, c)
     elif name == "another path in between":
         step()
         ops.save(2)
         restore()
         step(1, 0.5 * dt)
-        out["other"] = _hash(ops, c)
+        out["other"] = _state(ops, c)
         restore(2)
         step()
-        out["4"] = _hash(ops, c)
+        out["4"] = _state(ops, c)
     elif name == "reset after":                       # the step counter of `mpm reset` starts again
         step()
         restore()
         ops.mpm("reset")
         ops.setTime(0.0)
         step(2)
-        out["after reset"] = _hash(ops, c)
+        out["after reset"] = _state(ops, c)
     elif name == "reset before":
         step()
         ops.mpm("reset")
         restore()
         step()
-        out["3"] = _hash(ops, c)
+        out["3"] = _state(ops, c)
     elif name == "assemble first":
         step()
         restore()
         path = str(Path(tmp) / ("k%d.json" % kept))
         ops.mpm("debug", "assemble", path, dt)
-        out["K"] = hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
+        out["K"] = {"file": hashlib.sha256(Path(path).read_bytes()).hexdigest()}
         step()
-        out["3"] = _hash(ops, c)
+        out["3"] = _state(ops, c)
     return out
 
 
@@ -209,14 +207,17 @@ def _run(c, names, tmp):
     return json.loads(line[5:])
 
 
-def _check(r, names):
+def _check(r, names, tol=0.0):
     straight = r["straight/0"]
     for name in names:
         rebuilt, kept = r[name + "/0"], r[name + "/1"]
         assert kept == rebuilt, "%s: the kept analysis gives another answer than a new one" % name
-        for k, h in kept.items():
+        for k in kept:
             ref = straight.get(k.split()[0]) if k[0].isdigit() else None
-            assert ref is None or h == ref, "%s: step %s is not the one of the run without a restore" % (name, k)
+            for f in ref or ():
+                off = max(abs(x - y) for x, y in zip(kept[k][f], ref[f]))
+                assert off <= tol * max(map(abs, ref[f])), \
+                    "%s: %s at step %s is %.1e off the run without a restore" % (name, f, k, off)
 
 
 SEQUENCES = ["one", "two in a row", "again after a step", "two steps after the save", "no step after the save",
@@ -251,4 +252,4 @@ DECKS = {
 @pytest.mark.parametrize("deck", list(DECKS))
 def test_every_kind_of_run(deck, tmp_path):
     names = ["one", "two in a row", "another path in between", "reset after"]
-    _check(_run(DECKS[deck], names, tmp_path), names)
+    _check(_run(DECKS[deck], names, tmp_path), names, 1.0e-10 if DECKS[deck].get("seam") else 0.0)
