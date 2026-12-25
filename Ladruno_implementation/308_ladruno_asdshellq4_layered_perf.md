@@ -2,7 +2,7 @@
 title: "WP-308 — ASDShellQ4 on LayeredShell sections: state determination made faster, bit-identical"
 project: Ladruno
 type: performance work package (element state determination)
-status: "implemented, draft PR #1334 — not merged; results bit-identical on the production model"
+status: "implemented, draft PR #1334 — not merged; production model bit-identical at 00e2ace96 (2026-12-16), not repeated since"
 priority: high
 owner: nmora
 related:
@@ -78,8 +78,8 @@ Where the waste was:
   `ASDConcrete3D`), plus a heap `Matrix` copy in `PlateFromPlaneStress::getTangent`.
 - **The mass was formed at every residual** (Rayleigh / dynamic path asks `getMass`).
 - **Zeros multiplied:** the linear transformation T is block-diagonal by node (plus the
-  warping coupling), B is half zeros, the 8x8 section rotation Rs has a 2x2 + 2x2 + ...
-  pattern; the stock code ran full dense products.
+  warping coupling), B is mostly zeros, the 8x8 section rotation Rs has 3x3 + 3x3 + 2x2
+  blocks; the stock code ran full dense products.
 - **CrackPlanes copies** (2–6 per `compute`/`commit`) did an atomic increment/decrement
   on the one `shared_ptr` control block all material points share.
 
@@ -99,7 +99,7 @@ per call — not worth a hand solver.
 | 7 | crack-plane smoothing keeps only X1 = exp(−angle²/sden) | `angle = acos(|n·nᵢ|) ∈ [0, π/2]`; `π − angle ≥ π/2 ≥ angle` and `angle + π > angle` survive rounding (monotone), so X2, X3 ≤ X1 and `max(X1, X2, X3)` was X1 (tie at π/2 gives the same value); a NaN angle gives NaN X1 → ignored by the `max` below, as before |
 
 **Which layers may be cached.** Some materials do not answer from what the section's calls left in them.
-`updateMaterialStage` calls `setParameter` on one element of the domain only, and the soils of all the others
+`updateMaterialStage` calls `setParameter` on the elements in turn until one accepts, and the soils of all the others
 (`LadrunoHS`, the multi-yield family) read the new stage when they are next asked; `LinearElasticGGmax` divides by the
 live `ops_Dt`. A cache in front of them returns the old stage. The first version of this work had that error: after
 `updateMaterialStage` only the shell that took the parameter saw the new stage (found in review, 2026-12-24). So a
@@ -108,6 +108,9 @@ material now has to say that its `getStress` / `getTangent` return only what its
 Read and marked: `ASDConcrete3D`, `LadrunoRCConcrete`, `ElasticIsotropic` (plate fiber), `ASDSteel1D`, `Steel02`,
 `Hysteretic`, uniaxial `Elastic`; the wrappers `PlateFromPlaneStress`, `PlateRebar`, `PlateFiber` and `PlaneStress`
 answer for what they wrap. Any other layer runs as before this work, without the cache.
+`eleResponse(e, "material", "1", "answersStored")` returns 1 if the section may reuse its answers, 0 if not.
+A section that is asked for a parameter loses the cache even if it refuses it, so `updateMaterialStage` also slows
+the layered shells that come before the first soil element (results unchanged).
 
 Rejected (not bit-identical or not worth it): a per-element K0 cache for `betaK0`
 (changes results on layered sections — quirk), a closed-form IMPL-EX plane-stress
@@ -152,6 +155,12 @@ base 8.84 → v2 5.95 s/step (−33 %), consistent with the deep runs above.
 
 ## 5. Oracle
 
+The production runs of this section, §4 and §6 are of 2026-12-16 at `00e2ace96`. What came later (the merge with
+`ladruno`, the rule for which layers are cached, no mass reuse with `-noeas`) was compared with a build without WP-308 on
+1,120 small decks (15 shell types and options, 10 layer materials, 13 load sequences; displacements, reactions, forces and
+layer stresses at every step). All are bitwise equal except 5, which compare a build with itself no better: `J2Plasticity`
+layers after a database restore (#1497).
+
 At 1 thread the comparison is exact: pseudo-time and iteration count of every step
 identical, and `np.array_equal` on the (8, 34 599, 6) displacement history of `v1` and
 `v2` against the unmodified build: **True** (bitwise). At 24 threads two runs of the SAME
@@ -161,10 +170,11 @@ build already differ at ~1e-9 relative (threaded MKL PARDISO, see the LEGACY qui
 `tests/test_wp308_asdshellq4_layered_cache.py` (Zone-A) holds the invariants on a small
 cracking wall: cache on == cache off (bitwise digests of every nodal displacement and
 element force, implicit Newton and IMPL-EX), threaded == serial (§6), and eigenvalues after `setNodeCoord` ==
-those of a model built at the new coordinates (mass guard + section caches). It also holds
+those of a model built at the new coordinates (mass guard; the densities of the guard the same way). It also holds
 cache on == cache off across a refused step, `reset`, a database restore and
-`updateMaterialStage`. On and off run the same zero-skipping kernels, so those are checked against
-mechanics instead: on a flat and a warped shell, for each option, the elastic stiffness is symmetric and gives no
+`updateMaterialStage`, and for every declared material. On and off run the same zero-skipping kernels, so those are checked against
+mechanics instead: on a flat and a warped shell, for the default, `-noeas`, `-local`,
+`-drillingStab` and `-drillingNL`, the elastic stiffness is symmetric and gives no
 force for the six rigid motions, and the nodal forces balance, with `-corotational` in the deformed position.
 
 ## 6. Thread safety (WP-192 loops)
@@ -177,7 +187,7 @@ commit loops. Every change was checked against that:
 | change | state it adds | why it is safe on the threaded loops |
 |---|---|---|
 | section cache | per-instance `stressResultant`/`tangent` + flags | each element owns copies of its 4 sections (`getCopy`), and a loop hands an element to exactly one thread; the change REMOVES two `thread_local` statics, so a returned reference is no longer overwritten by the next section evaluated on the same thread |
-| `PlateFromPlaneStress` by-reference tangent | none | read before any other call on the wrapped material. It is a member of that material, or the per-thread scratch of `PlaneStressMaterial` / `LadrunoRCConcrete` (WP-192), which only the next call on the same thread overwrites |
+| `PlateFromPlaneStress` by-reference tangent | none | read before any other call on the wrapped material. It is a member of that material, or the per-thread scratch of `PlaneStressMaterial` (WP-192), which only the next call on the same thread overwrites |
 | mass cache | per-element `m_lumped_mass[4]`, guard, flag | written only inside the element's own `getMass`, called from the element's own loop body (residual, WP-196 energy sweep); the output matrix is still the WP-192 per-thread `ASDShellQ4Globals` scratch |
 | skip-zero kernels, T by node blocks | none (stack / existing `thread_local` scratch) | no new static |
 | `CrackPlanes::operator=` | none | compares/copies the `shared_ptr` of the material's OWN members; the shared normals list is read-only after construction. It also removes the atomic refcount traffic every thread put on the one control block per `n90` |

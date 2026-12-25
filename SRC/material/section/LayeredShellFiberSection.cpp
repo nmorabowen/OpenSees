@@ -359,6 +359,9 @@ LayeredShellFiberSection::setResponse(const char **argv, int argc,
 	   (strcmp(argv[0],"hasFailed") == 0)) {
     theResponse = new MaterialResponse(this, 777, 0);
   }
+  else if (strcmp(argv[0],"answersStored") == 0) {   // Ladruno WP-308
+    theResponse = new MaterialResponse(this, 308, 0);
+  }
   
   if (theResponse == 0)
     return SectionForceDeformation::setResponse(argv, argc, output);
@@ -383,6 +386,9 @@ LayeredShellFiberSection::getResponse(int responseID, Information &secInfo)
     
     return secInfo.setInt(count);
   }
+  
+  if (responseID == 308)   // Ladruno WP-308: may this section reuse its last answers?
+    return secInfo.setInt(cacheEnabled ? 1 : 0);
   
   return SectionForceDeformation::getResponse(responseID, secInfo);
 }

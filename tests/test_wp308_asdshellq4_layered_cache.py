@@ -8,7 +8,9 @@ WP-308 made the element faster without changing a single bit of its results:
     that moves the state invalidates the cache (setTrialSectionDeformation,
     commit, revert, revertToStart, updateParameter, recvSelf); a setParameter
     registered on the section switches it off for good, because a parameter
-    that reaches a layer updates the layer behind the section's back.
+    that reaches a layer updates the layer behind the section's back. It is on
+    only if every layer declares Material::ladrunoResponseStored(). The section
+    response `answersStored` (1 / 0) tells which.
   * ASDShellQ4 caches its lumped mass, guarded by the four section densities
     and the twelve nodal coordinates (the LadrunoMassCache.h idea).
   * ASDShellQ4 skips structural zeros in T, B and the section rotation, adding
@@ -20,7 +22,7 @@ So the oracle is EQUALITY of full-field digests, never a tolerance:
   * cracking + yielding wall, cache on == cache off (setParameter switches
     it off), implicit Newton and IMPL-EX Linear
   * eigen after setNodeCoord == a fresh model built at the new coordinates
-    (the mass guard and the section caches see the new geometry)
+    (the mass guard sees the new geometry), and the same for a new density
   * the same wall on the WP-192 threaded element loops (all shells threaded,
     none serial in place): static and transient (mass, alphaM + betaKc, so
     getMass and the commit-time Kc refresh run on the threads) digests equal
@@ -46,7 +48,22 @@ def _tag(i, k, nx=NX):
     return 1 + i + k * (nx + 1)
 
 
-def _build(height=4.0, implex=False, nocache=False, rho=2.4, nx=NX, nz=NZ, ft=3e3):
+def _stored():
+    """May the sections answer from their last result? The same for all."""
+    flags = {ops.eleResponse(e, 'material', g, 'answersStored')[0]
+             for e in ops.getEleTags() for g in ('1', '4')}
+    assert len(flags) == 1, flags
+    return flags.pop() == 1
+
+
+def _switch_off():
+    """Any parameter that reaches a section switches its cache off for good."""
+    for e in ops.getEleTags():
+        ops.parameter(e, 'element', e, 'wp308')
+    assert not _stored()
+
+
+def _build(height=4.0, implex=False, nocache=False, rho=2.4, nx=NX, nz=NZ, ft=3e3, options=('-drillingNL',)):
     """Cantilever wall strip in the XZ plane: concrete (ASDConcrete3D,
     crack planes) + two rebar curtains each way, -drillingNL."""
     ops.wipe()
@@ -70,12 +87,11 @@ def _build(height=4.0, implex=False, nocache=False, rho=2.4, nx=NX, nz=NZ, ft=3e
     for k in range(nz):
         for i in range(nx):
             ops.element('ASDShellQ4', e, _tag(i, k, nx), _tag(i + 1, k, nx),
-                        _tag(i + 1, k + 1, nx), _tag(i, k + 1, nx), 10, '-drillingNL')
+                        _tag(i + 1, k + 1, nx), _tag(i, k + 1, nx), 10, *options)
             e += 1
     if nocache:
-        # any parameter reaching the sections switches their cache off
-        for j in range(1, e):
-            ops.parameter(j, 'element', j, 'wp308')
+        _switch_off()
+    assert _stored() == (not nocache)
     return [_tag(i, nz, nx) for i in range(nx + 1)]
 
 
@@ -251,22 +267,27 @@ def test_transient_is_nonlinear():
 
 # --- what may be cached, and what must not (review of #1334) ------------------
 
-def _strip(material, xs=(0.0, 1.0, 2.0), nocache=False, options=()):
-    """A row of shells, one layer material (tag 11, PlateFiber) three times."""
+def _strip(material, bars=None, nocache=False, element='ASDShellQ4'):
+    """Two shells side by side. `material` makes the PlateFiber layer 11, `bars`
+    the uniaxial material 3 of two bar layers."""
     ops.wipe()
     ops.model('basic', '-ndm', 3, '-ndf', 6)
     material()
-    ops.section('LayeredShell', 1, 3, 11, 0.1, 11, 0.1, 11, 0.1)
-    n = len(xs)
-    for i, x in enumerate(xs):
-        ops.node(1 + i, x, 0.0, 0.0)
-        ops.node(11 + i, x, 0.0, 1.0)
+    layers = [11, 0.1, 11, 0.1, 11, 0.1]
+    if bars:
+        bars()
+        ops.nDMaterial('PlateRebar', 21, 3, 0.0)
+        ops.nDMaterial('PlateRebar', 22, 3, 90.0)
+        layers[2:2] = [21, 0.001, 22, 0.001]
+    ops.section('LayeredShell', 1, len(layers) // 2, *layers)
+    for i in range(3):
+        ops.node(1 + i, float(i), 0.0, 0.0)
+        ops.node(11 + i, float(i), 0.0, 1.0)
         ops.fix(1 + i, 1, 1, 1, 1, 1, 1)
-    for i in range(n - 1):
-        ops.element('ASDShellQ4', 1 + i, 1 + i, 2 + i, 12 + i, 11 + i, 1, *options)
+    for i in range(2):
+        ops.element(element, 1 + i, 1 + i, 2 + i, 12 + i, 11 + i, 1)
     if nocache:
-        for e in ops.getEleTags():
-            ops.parameter(e, 'element', e, 'wp308')
+        _switch_off()
 
 
 def _hs():
@@ -274,19 +295,42 @@ def _hs():
                    '-pref', 100., '-sig0', 25., '-rho', 2.0, '-stage', 0)
 
 
+def _elastic(E=3e7, rho=2.4):
+    ops.nDMaterial('ElasticIsotropic', 11, E, 0.2, rho)
+
+
 def test_material_stage_reaches_every_shell():
-    """updateMaterialStage calls setParameter on ONE element of the domain; the
-    materials of the others pick the stage up when they are next asked. A
+    """updateMaterialStage calls setParameter on the elements until ONE takes it;
+    the soils of the others pick the stage up when they are next asked. A
     section may keep only answers that its layers promise are stored
     (Material::ladrunoResponseStored)."""
     freq = {}
     for nocache in (False, True):
         _strip(_hs, nocache=nocache)
+        assert not _stored()
         before = ops.eigen('-fullGenLapack', 2)      # the sections answer once, at stage 0
         ops.updateMaterialStage('-material', 11, '-stage', 1)
         freq[nocache] = ops.eigen('-fullGenLapack', 2)
         assert abs(freq[nocache][0] / before[0] - 1) > 1e-3, (before, freq)
     assert freq[False] == freq[True]
+
+
+@pytest.mark.parametrize('name,new', [('E', 6e7), ('rho', 4.8)])
+def test_parameter_reaches_the_answers(name, new):
+    """A real parameter of a layer, changed after the section (E) and the mass
+    (rho) have answered: the same as a model built with the new value."""
+    _strip(_elastic)
+    assert _stored()
+    before = ops.eigen('-fullGenLapack', 2)
+    for e in ops.getEleTags():
+        ops.parameter(e, 'element', e, name)
+    assert ops.eigen('-fullGenLapack', 2) == before
+    for e in ops.getEleTags():
+        ops.updateParameter(e, new)
+    changed = ops.eigen('-fullGenLapack', 2)
+    _strip(lambda: _elastic(**{name: new}))
+    assert ops.eigen('-fullGenLapack', 2) == changed
+    assert abs(changed[0] / before[0] - 1) > 0.1
 
 
 def _step(tol=1e-5, iterations=50):
@@ -310,47 +354,119 @@ def _load(top, tag=1):
         ops.load(n, 1.0, 0, 0, 0, 0, 0)
 
 
-def _all(top):
+def _all():
     out = [ops.getTime()]
     for n in ops.getNodeTags():
         out += ops.nodeDisp(n)
     for e in ops.getEleTags():
         out += ops.eleResponse(e, 'forces')
-        out += ops.eleResponse(e, 'stresses')
+        for g in ('1', '2', '3', '4'):
+            out += ops.eleResponse(e, 'material', g, 'forces')
     return out
 
 
-@pytest.mark.parametrize('implex', [False, True])
-@pytest.mark.parametrize('event', ['none', 'refused', 'reset'])
-def test_cache_forgets_with_the_layers(event, implex):
-    """Every way back or forward of the layers' state drops the cache: commit
-    (IMPL-EX commits another stress than it iterated on), a refused step
-    (revertToLastCommit), reset (revertToStart). Read before AND after the
-    event, so that a stale value would be there to be found."""
-    algorithm = 'Linear' if implex else 'Newton'
+LAWS = ('-Te', 0, 1e-4, 2e-3, '-Ts', 0, 3e3, 3e2, '-Td', 0, 0, 0.9,
+        '-Ce', 0, 5e-4, 2e-3, 1e-2, '-Cs', 0, 15e3, 30e3, 6e3, '-Cd', 0, 0, 0, 0.8)
+
+
+def _asd(view, *options):
+    ops.nDMaterial('ASDConcrete3D', 1, 3e7, 0.2, *LAWS, *options)
+    if view == 'PlateFiber':
+        ops.nDMaterial('PlateFiber', 11, 1)
+    else:
+        ops.nDMaterial('PlateFromPlaneStress', 11, 1, 1.25e7)
+
+
+CONCRETE = {
+    'ASDConcrete3D-PlaneStress': lambda: _asd('PlaneStress'),
+    'ASDConcrete3D-PlateFiber': lambda: _asd('PlateFiber'),
+    'LadrunoRCConcrete': lambda: ops.nDMaterial('LadrunoRCConcrete', 11, 3e7, 0.2, *LAWS, '-beta'),
+    'ElasticIsotropic': _elastic,
+}
+BARS = {
+    'ASDSteel1D': lambda: ops.uniaxialMaterial('ASDSteel1D', 3, 200e6, 420e3, 540e3, 0.10),
+    'Steel02': lambda: ops.uniaxialMaterial('Steel02', 3, 420e3, 200e6, 0.02, 18.0, 0.925, 0.15),
+    'Hysteretic': lambda: ops.uniaxialMaterial(
+        'Hysteretic', 3, 420e3, 2.1e-3, 540e3, 0.1, -420e3, -2.1e-3, -540e3, -0.1, 0.8, 0.2, 0.0, 0.0, 0.0),
+    'Elastic': lambda: ops.uniaxialMaterial('Elastic', 3, 200e6),
+}
+
+
+@pytest.mark.parametrize('concrete,bars', [(c, 'Steel02') for c in CONCRETE] + [('ASDConcrete3D-PlaneStress', b) for b in BARS if b != 'Steel02'])
+def test_every_declared_material(concrete, bars):
+    """Each material that declares its answers stored: on, and equal to off over
+    a push, an unloading and a push back, read between the steps."""
     out = {}
     for nocache in (False, True):
-        top = _build(implex=implex, nocache=nocache)
+        _strip(CONCRETE[concrete], BARS[bars], nocache=nocache)
+        assert _stored() == (not nocache)
+        top = (11, 12, 13)
+        _load(top)
+        seen = []
+        for du in (4e-5, -4e-5, -4e-5, 4e-5):
+            _setup(top, du)
+            for _ in range(5):
+                assert _step(1e-9) == 0
+                seen.append(_all())
+        out[nocache] = seen
+    assert out[False] == out[True]
+
+
+@pytest.mark.parametrize('material', [_hs, lambda: (ops.nDMaterial('ElasticIsotropic', 1, 3e7, 0.2), ops.nDMaterial('PlateFiber', 11, 1))],
+                         ids=['LadrunoHS', 'undeclared-behind-PlateFiber'])
+def test_undeclared_material_is_asked_every_time(material):
+    _strip(material)
+    assert not _stored()
+
+
+@pytest.mark.parametrize('law', ['implicit', 'implex-Newton', 'implex-Linear'])
+@pytest.mark.parametrize('event', ['none', 'refused', 'reset'])
+def test_cache_forgets_with_the_layers(event, law):
+    """Every way back or forward of the layers' state drops the cache: commit
+    (IMPL-EX commits another stress than it iterated on; with Newton the
+    section has answered since the last trial), a refused step
+    (revertToLastCommit), reset. Read before AND after the event, so that a
+    stale value would be there to be found."""
+    algorithm = 'Linear' if law == 'implex-Linear' else 'Newton'
+    out = {}
+    for nocache in (False, True):
+        top = _build(implex=law != 'implicit', nocache=nocache,
+                     options=() if law == 'implex-Newton' else ('-drillingNL',))
         _load(top)
         _setup(top, 1e-3, algorithm)
         seen = []
         for _ in range(4):
             assert _step() == 0
-            seen.append(_all(top))
+            seen.append(_all())
         if event == 'refused':
             ops.algorithm('Newton')
             ops.integrator('DisplacementControl', top[0], 1, 4e-3)
             assert _step(1e-30, 2) != 0
-            seen.append(_all(top))
+            seen.append(_all())
         elif event == 'reset':
             ops.reset()
-            seen.append(_all(top))
+            seen.append(_all())
         _setup(top, 1e-3, algorithm)
         for _ in range(3):
             assert _step() == 0
-            seen.append(_all(top))
+            seen.append(_all())
         out[nocache] = seen
     assert out[False] == out[True]
+
+
+def test_reset_reaches_a_shell_without_update():
+    """ShellMITC4 sets the section strain only when it is asked for forces, so
+    after reset nothing but revertToStart tells the section."""
+    for nocache in (False, True):
+        _strip(CONCRETE['ASDConcrete3D-PlaneStress'], BARS['Steel02'], nocache=nocache, element='ShellMITC4')
+        assert _stored() == (not nocache)
+        _load((11, 12, 13))
+        _setup((11, 12, 13), 4e-5)
+        for _ in range(4):
+            assert _step(1e-9) == 0
+        assert max(map(abs, ops.eleResponse(1, 'stresses'))) > 1.0
+        ops.reset()
+        assert max(map(abs, ops.eleResponse(1, 'stresses'))) == 0.0
 
 
 def test_cache_after_restore(tmp_path):
@@ -372,17 +488,17 @@ def test_cache_after_restore(tmp_path):
         ops.model('basic', '-ndm', 3, '-ndf', 6)
         ops.database('File', name)
         ops.restore(1)
+        assert _stored()
         if nocache:
-            for e in ops.getEleTags():
-                ops.parameter(e, 'element', e, 'wp308')
-        back = _all(top)
+            _switch_off()
+        back = _all()
         assert [ops.nodeDisp(n) for n in ops.getNodeTags()] == saved
         _load(top, 9)
         _setup(top, 1e-3)
         seen = [back]
         for _ in range(3):
             assert _step() == 0
-            seen.append(_all(top))
+            seen.append(_all())
         out[nocache] = seen
         ops.wipe()
     assert out[False] == out[True]
@@ -399,7 +515,7 @@ WARPED = [(0.0, 0.0, 0.0), (1.1, 0.1, 0.12), (1.3, 1.2, -0.05), (-0.1, 0.9, 0.15
 # -noeas builds its drilling term with the Jacobian of the last shell (#1498)
 STALE_JACOBIAN = pytest.mark.xfail(strict=True, reason='#1498')
 OPTIONS = {'default': (), 'noeas': ('-noeas',), 'local': ('-local', 0.6, 0.5, 0.2),
-           'reduced': ('-reducedIntegration',), 'drillingNL': ('-drillingNL',)}
+           'drillingStab': ('-drillingStab', 0.4), 'drillingNL': ('-drillingNL',)}
 
 
 def _one(nodes, options, fixed=()):

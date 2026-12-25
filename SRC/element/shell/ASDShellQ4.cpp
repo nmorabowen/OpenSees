@@ -1249,6 +1249,7 @@ const Matrix& ASDShellQ4::getMass()
     }
     // Not with -noeas: its drilling term reads the Jacobian that the last call on
     // this thread left (#1498), and the integration below is one of those calls.
+    // (A -noeas shell next to default ones can still see another Jacobian than before.)
     if (guard_ok && m_lumped_mass_valid && m_eas) {
         bool hit = true;
         for (int k = 0; k < 16 && hit; k++)
