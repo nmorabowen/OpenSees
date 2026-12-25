@@ -176,6 +176,9 @@ cache on == cache off across a refused step, `reset`, a database restore and
 mechanics instead: on a flat and a warped shell, for the default, `-noeas`, `-local`,
 `-drillingStab` and `-drillingNL`, the elastic stiffness is symmetric and gives no
 force for the six rigid motions, and the nodal forces balance, with `-corotational` in the deformed position.
+Each safeguard of the cache and one term of each kernel were switched off in turn (19 cases): the tests fail for all but
+three. Two of those lines repeat a protection given elsewhere (`updateParameter`, the start of `recvSelf`); the third, no
+mass reuse with `-noeas`, only shows next to a shell of another size and was checked against the build without WP-308.
 
 ## 6. Thread safety (WP-192 loops)
 

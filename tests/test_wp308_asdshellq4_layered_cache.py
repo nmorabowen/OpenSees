@@ -63,7 +63,7 @@ def _switch_off():
     assert not _stored()
 
 
-def _build(height=4.0, implex=False, nocache=False, rho=2.4, nx=NX, nz=NZ, ft=3e3, options=('-drillingNL',)):
+def _build(height=4.0, implex=False, nocache=False, rho=2.4, nx=NX, nz=NZ, ft=3e3):
     """Cantilever wall strip in the XZ plane: concrete (ASDConcrete3D,
     crack planes) + two rebar curtains each way, -drillingNL."""
     ops.wipe()
@@ -87,7 +87,7 @@ def _build(height=4.0, implex=False, nocache=False, rho=2.4, nx=NX, nz=NZ, ft=3e
     for k in range(nz):
         for i in range(nx):
             ops.element('ASDShellQ4', e, _tag(i, k, nx), _tag(i + 1, k, nx),
-                        _tag(i + 1, k + 1, nx), _tag(i, k + 1, nx), 10, *options)
+                        _tag(i + 1, k + 1, nx), _tag(i, k + 1, nx), 10, '-drillingNL')
             e += 1
     if nocache:
         _switch_off()
@@ -329,7 +329,8 @@ def test_parameter_reaches_the_answers(name, new):
         ops.updateParameter(e, new)
     changed = ops.eigen('-fullGenLapack', 2)
     _strip(lambda: _elastic(**{name: new}))
-    assert ops.eigen('-fullGenLapack', 2) == changed
+    # not the same bits for E: the element reads its drilling stiffness once
+    assert ops.eigen('-fullGenLapack', 2) == pytest.approx(changed, rel=1e-6)
     assert abs(changed[0] / before[0] - 1) > 0.1
 
 
@@ -379,6 +380,7 @@ def _asd(view, *options):
 
 CONCRETE = {
     'ASDConcrete3D-PlaneStress': lambda: _asd('PlaneStress'),
+    'ASDConcrete3D-implex': lambda: _asd('PlaneStress', '-implex'),
     'ASDConcrete3D-PlateFiber': lambda: _asd('PlateFiber'),
     'LadrunoRCConcrete': lambda: ops.nDMaterial('LadrunoRCConcrete', 11, 3e7, 0.2, *LAWS, '-beta'),
     'ElasticIsotropic': _elastic,
@@ -395,7 +397,10 @@ BARS = {
 @pytest.mark.parametrize('concrete,bars', [(c, 'Steel02') for c in CONCRETE] + [('ASDConcrete3D-PlaneStress', b) for b in BARS if b != 'Steel02'])
 def test_every_declared_material(concrete, bars):
     """Each material that declares its answers stored: on, and equal to off over
-    a push, an unloading and a push back, read between the steps."""
+    a push, an unloading and a push back, read between the steps. The IMPL-EX
+    case is the one that needs the commit to drop the cache: with Newton the
+    section has answered since its last trial, and the commit then replaces the
+    stress it iterated on by the implicit one."""
     out = {}
     for nocache in (False, True):
         _strip(CONCRETE[concrete], BARS[bars], nocache=nocache)
@@ -419,19 +424,16 @@ def test_undeclared_material_is_asked_every_time(material):
     assert not _stored()
 
 
-@pytest.mark.parametrize('law', ['implicit', 'implex-Newton', 'implex-Linear'])
-@pytest.mark.parametrize('event', ['none', 'refused', 'reset'])
-def test_cache_forgets_with_the_layers(event, law):
-    """Every way back or forward of the layers' state drops the cache: commit
-    (IMPL-EX commits another stress than it iterated on; with Newton the
-    section has answered since the last trial), a refused step
-    (revertToLastCommit), reset. Read before AND after the event, so that a
-    stale value would be there to be found."""
-    algorithm = 'Linear' if law == 'implex-Linear' else 'Newton'
+@pytest.mark.parametrize('implex', [False, True])
+@pytest.mark.parametrize('event', ['refused', 'reset'])
+def test_cache_forgets_with_the_layers(event, implex):
+    """A refused step (revertToLastCommit) and a reset drop the cache. Read
+    before AND after the event, so that a stale value would be there to be
+    found."""
+    algorithm = 'Linear' if implex else 'Newton'
     out = {}
     for nocache in (False, True):
-        top = _build(implex=law != 'implicit', nocache=nocache,
-                     options=() if law == 'implex-Newton' else ('-drillingNL',))
+        top = _build(implex=implex, nocache=nocache)
         _load(top)
         _setup(top, 1e-3, algorithm)
         seen = []
@@ -467,6 +469,28 @@ def test_reset_reaches_a_shell_without_update():
         assert max(map(abs, ops.eleResponse(1, 'stresses'))) > 1.0
         ops.reset()
         assert max(map(abs, ops.eleResponse(1, 'stresses'))) == 0.0
+
+
+def test_restore_keeps_the_cache_off_behind_a_parameter(tmp_path):
+    """ShellMITC4 keeps its sections in a restore over the live model, and the
+    sections their layers, so a parameter still points at them."""
+    freq = {}
+    for restore in (False, True):
+        _strip(_elastic, element='ShellMITC4')
+        for e in ops.getEleTags():
+            ops.parameter(e, 'element', e, 'E')
+        if restore:
+            ops.database('File', str(tmp_path / 'db'))
+            ops.save(1)
+            ops.restore(1)
+        assert not _stored()
+        before = ops.eigen('-fullGenLapack', 2)
+        for e in ops.getEleTags():
+            ops.updateParameter(e, 6e7)
+        freq[restore] = ops.eigen('-fullGenLapack', 2)
+        assert abs(freq[restore][0] / before[0] - 1) > 0.1
+        ops.wipe()
+    assert freq[False] == freq[True]
 
 
 def test_cache_after_restore(tmp_path):
