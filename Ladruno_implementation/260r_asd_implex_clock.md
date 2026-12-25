@@ -34,11 +34,19 @@ changes at every iteration, and the law with it. No element tangent contains tha
 
 `step` sets `f = 1`: every step repeats the last committed increment of `x`, whatever `ops_Dt` does.
 
-While no step is open, `step` uses 0. Materials are evaluated then too: by the update after a failed step or a
-restore, and by every force request to an element without `update()` (`ShellMITC4`, `ShellDKGQ`, `ShellNLDKGQ`,
-`BbarBrick` and others), recorders included. With 0 those forces and stresses are the ones of the last converged step.
-The default law has no such rule. On those elements its `eleForce` and element-force recorder are one extrapolation
-ahead, while `reactions` is right (#1490).
+**Where no time passes, `step` uses `f = 0`.** Materials are evaluated at the committed state too: by the update after a
+failed step or a restore, by `eigen`, by a load that is held, by `responseSpectrumAnalysis -increment`, and by every
+force request to an element without `update()` (`ShellMITC4`, `ShellDKGQ`, `ShellNLDKGQ`, `BbarBrick` and others),
+recorders included. With 0 the material returns its committed state. The rule is the time increment of the Domain,
+`dT = 0`. Inside a step of `DisplacementControl` or arc-length the ratio is always 1, because the load factor is an
+unknown there and an increment of 0 would be a coincidence.
+
+For the two concretes the committed state is the stress of the converged step. For `ASDSteel1D` it is the implicit stress
+of that step. Once the bar yields, that differs from the extrapolated stress that was in equilibrium, by the IMPL-EX
+error of the step. An element without `update()`, or any element after a failed step, then shows the implicit one.
+
+The default law has no such rule. On elements without `update()` its `eleForce` and element-force recorder are one
+extrapolation ahead after every step, and so is `reactions` where the load factor falls (#1490).
 
 ## When to use it
 
@@ -49,6 +57,7 @@ ahead, while `reactions` is right (#1490).
 | `LoadControl` or transient, one constant step size | either; they are the same law while the load factor rises |
 | `LoadControl` or transient, steps of changing size, cut-backs, or a new stage with another step size | no flag |
 | `ExplicitBathe`, which evaluates the materials twice per step | no flag |
+| a push with held-load passes in between (`ladrunoBeginAugment`, contact augmentation) | `step`: a held pass extrapolates nothing, as without the flag |
 
 - `f = 1` is exact for uniform steps of the controlled quantity. After a cut to 1/10 the first small step
   extrapolates ten times too far, and the first restored step ten times too little. Each error lasts one step.
