@@ -3,7 +3,7 @@ LadrunoRCFiniteStrain. The same option as WP-260r gave the three ASD materials.
 
 Under `-implex` both materials extrapolate the damage thresholds and the plastic strains with `ops_Dt / dt_commit`,
 bounded to (0, 2]. Under DisplacementControl `ops_Dt` is the load-factor increment, an unknown, so the law moves at
-every iterate. `step` makes the ratio 1 (times `-implexAlpha`), and 0 while no step is open.
+every iterate. `step` makes the ratio 1 (times `-implexAlpha`), and 0 where no time passes.
 
 These materials also recompute the stress split and the crack-shear terms at the current strain in every iterate, so a
 fixed ratio does not give two iterations per step as it does for ASDConcrete3D. It pays with `-dualTangent` and plain
@@ -122,6 +122,17 @@ def test_forces_read_between_steps_are_those_of_the_converged_step(element, tmp_
     want = asd.shell_forces(ops, "ASDShellQ4", None, str(tmp_path), concrete=concrete)["eleForce"]
     got = asd.shell_forces(ops, element, "step", str(tmp_path), concrete=concrete)
     assert got == {k: pytest.approx(want, rel=2.0e-4) for k in got}, (element, want)
+
+
+@pytest.mark.parametrize("element", ["ASDShellQ4", "ShellMITC4"])
+def test_eigen_between_steps_changes_nothing(element):
+    """`eigen` makes DisplacementControl rebuild its reference load at the committed state (WP-260r). The forces read
+    after it, and the iterations and forces of the later steps, are those of the run without it."""
+    concrete = ("LadrunoRCConcrete", 1, decks.E, decks.NU, *decks.LAWS)
+    plain, mode = asd.shell_dc(ops, element, "step", concrete=concrete)
+    with_eigen, _ = asd.shell_dc(ops, element, "step", eigen_at=15, concrete=concrete)
+    _same(with_eigen, plain)
+    assert mode == pytest.approx(plain[-1][1], rel=1.0e-7)
 
 
 @pytest.mark.parametrize("view", ["3d", "finite"])
