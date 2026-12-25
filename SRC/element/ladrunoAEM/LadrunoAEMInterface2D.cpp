@@ -441,7 +441,7 @@ LadrunoAEMInterface2D::getMass(void)
 double
 LadrunoAEMInterface2D::getExplicitCriticalTimeStep(void)
 {
-  if (!valid_ || !this->isActive() || iface_.separated) {
+  if (!valid_ || !this->isActive()) {
     return -1.0;
   }
   return LadrunoAEMExplicitCFL::computeInterfaceCriticalTimeStep(
@@ -458,7 +458,7 @@ LadrunoAEMExplicitCFL::InterfaceCFLBounds
 LadrunoAEMInterface2D::computeExplicitCriticalTimeStepWithDegreeMap(
     const std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo>& infoByNode)
 {
-  if (!valid_ || !this->isActive() || iface_.separated) {
+  if (!valid_ || !this->isActive()) {
     return LadrunoAEMExplicitCFL::InterfaceCFLBounds();
   }
   return LadrunoAEMExplicitCFL::computeInterfaceCriticalTimeStepWithMap(
