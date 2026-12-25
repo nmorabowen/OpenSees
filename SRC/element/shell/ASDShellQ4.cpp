@@ -1247,7 +1247,9 @@ const Matrix& ASDShellQ4::getMass()
         for (int j = 0; j < 3; j++)
             guard[4 + a * 3 + j] = crd(j);
     }
-    if (guard_ok && m_lumped_mass_valid) {
+    // Not with -noeas: its drilling term reads the Jacobian that the last call on
+    // this thread left (#1498), and the integration below is one of those calls.
+    if (guard_ok && m_lumped_mass_valid && m_eas) {
         bool hit = true;
         for (int k = 0; k < 16 && hit; k++)
             hit = (guard[k] == m_lumped_mass_guard[k]);

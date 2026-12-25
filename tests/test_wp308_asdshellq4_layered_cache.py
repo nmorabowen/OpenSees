@@ -247,3 +247,245 @@ def test_transient_is_nonlinear():
     # same deck with concrete that cannot crack or crush
     _, _, peak_el = _transient(_build(nx=TNX, nz=TNZ, ft=1e9), TNX)
     assert abs(peak - peak_el) > 0.1 * peak_el, (peak, peak_el)
+
+
+# --- what may be cached, and what must not (review of #1334) ------------------
+
+def _strip(material, xs=(0.0, 1.0, 2.0), nocache=False, options=()):
+    """A row of shells, one layer material (tag 11, PlateFiber) three times."""
+    ops.wipe()
+    ops.model('basic', '-ndm', 3, '-ndf', 6)
+    material()
+    ops.section('LayeredShell', 1, 3, 11, 0.1, 11, 0.1, 11, 0.1)
+    n = len(xs)
+    for i, x in enumerate(xs):
+        ops.node(1 + i, x, 0.0, 0.0)
+        ops.node(11 + i, x, 0.0, 1.0)
+        ops.fix(1 + i, 1, 1, 1, 1, 1, 1)
+    for i in range(n - 1):
+        ops.element('ASDShellQ4', 1 + i, 1 + i, 2 + i, 12 + i, 11 + i, 1, *options)
+    if nocache:
+        for e in ops.getEleTags():
+            ops.parameter(e, 'element', e, 'wp308')
+
+
+def _hs():
+    ops.nDMaterial('LadrunoHS', 11, 35000., 35000., 105000., 0.5, 5.0, 42., 12.,
+                   '-pref', 100., '-sig0', 25., '-rho', 2.0, '-stage', 0)
+
+
+def test_material_stage_reaches_every_shell():
+    """updateMaterialStage calls setParameter on ONE element of the domain; the
+    materials of the others pick the stage up when they are next asked. A
+    section may keep only answers that its layers promise are stored
+    (Material::ladrunoResponseStored)."""
+    freq = {}
+    for nocache in (False, True):
+        _strip(_hs, nocache=nocache)
+        before = ops.eigen('-fullGenLapack', 2)      # the sections answer once, at stage 0
+        ops.updateMaterialStage('-material', 11, '-stage', 1)
+        freq[nocache] = ops.eigen('-fullGenLapack', 2)
+        assert abs(freq[nocache][0] / before[0] - 1) > 1e-3, (before, freq)
+    assert freq[False] == freq[True]
+
+
+def _step(tol=1e-5, iterations=50):
+    ops.test('NormDispIncr', tol, iterations, 0)
+    return ops.analyze(1)
+
+
+def _setup(top, du, algorithm='Newton'):
+    ops.wipeAnalysis()
+    ops.system('UmfPack'); ops.numberer('RCM'); ops.constraints('Plain')
+    ops.test('NormDispIncr', 1e-5, 50, 0)
+    ops.algorithm(algorithm)
+    ops.integrator('DisplacementControl', top[0], 1, du)
+    ops.analysis('Static', '-noWarnings')
+
+
+def _load(top, tag=1):
+    ops.timeSeries('Linear', tag)
+    ops.pattern('Plain', tag, tag)
+    for n in top:
+        ops.load(n, 1.0, 0, 0, 0, 0, 0)
+
+
+def _all(top):
+    out = [ops.getTime()]
+    for n in ops.getNodeTags():
+        out += ops.nodeDisp(n)
+    for e in ops.getEleTags():
+        out += ops.eleResponse(e, 'forces')
+        out += ops.eleResponse(e, 'stresses')
+    return out
+
+
+@pytest.mark.parametrize('implex', [False, True])
+@pytest.mark.parametrize('event', ['none', 'refused', 'reset'])
+def test_cache_forgets_with_the_layers(event, implex):
+    """Every way back or forward of the layers' state drops the cache: commit
+    (IMPL-EX commits another stress than it iterated on), a refused step
+    (revertToLastCommit), reset (revertToStart). Read before AND after the
+    event, so that a stale value would be there to be found."""
+    algorithm = 'Linear' if implex else 'Newton'
+    out = {}
+    for nocache in (False, True):
+        top = _build(implex=implex, nocache=nocache)
+        _load(top)
+        _setup(top, 1e-3, algorithm)
+        seen = []
+        for _ in range(4):
+            assert _step() == 0
+            seen.append(_all(top))
+        if event == 'refused':
+            ops.algorithm('Newton')
+            ops.integrator('DisplacementControl', top[0], 1, 4e-3)
+            assert _step(1e-30, 2) != 0
+            seen.append(_all(top))
+        elif event == 'reset':
+            ops.reset()
+            seen.append(_all(top))
+        _setup(top, 1e-3, algorithm)
+        for _ in range(3):
+            assert _step() == 0
+            seen.append(_all(top))
+        out[nocache] = seen
+    assert out[False] == out[True]
+
+
+def test_cache_after_restore(tmp_path):
+    """A restored model (sections built by the broker, state by recvSelf) reads
+    and goes on the same with the cache and without. Its stresses are not
+    compared with the saved ones: they differ on this element (#1499)."""
+    out = {}
+    for nocache in (False, True):
+        top = _build()
+        _load(top)
+        _setup(top, 1e-3)
+        for _ in range(4):
+            assert _step() == 0
+        saved = [ops.nodeDisp(n) for n in ops.getNodeTags()]
+        name = str(tmp_path / ('off' if nocache else 'on'))
+        ops.database('File', name)
+        ops.save(1)
+        ops.wipe()                                   # a restore over a live model: #1008
+        ops.model('basic', '-ndm', 3, '-ndf', 6)
+        ops.database('File', name)
+        ops.restore(1)
+        if nocache:
+            for e in ops.getEleTags():
+                ops.parameter(e, 'element', e, 'wp308')
+        back = _all(top)
+        assert [ops.nodeDisp(n) for n in ops.getNodeTags()] == saved
+        _load(top, 9)
+        _setup(top, 1e-3)
+        seen = [back]
+        for _ in range(3):
+            assert _step() == 0
+            seen.append(_all(top))
+        out[nocache] = seen
+        ops.wipe()
+    assert out[False] == out[True]
+
+
+# --- the kernels that skip zeros ---------------------------------------------
+# On and off the cache the same kernels run, so the tests above cannot see a term
+# that is skipped by mistake. Mechanics can: no force for a rigid motion, a
+# symmetric elastic stiffness, forces in balance on a warped shell, and the same
+# in the deformed position with -corotational.
+
+FLAT = [(0.0, 0.0, 0.0), (1.1, 0.1, 0.0), (1.3, 1.2, 0.0), (-0.1, 0.9, 0.0)]
+WARPED = [(0.0, 0.0, 0.0), (1.1, 0.1, 0.12), (1.3, 1.2, -0.05), (-0.1, 0.9, 0.15)]
+# -noeas builds its drilling term with the Jacobian of the last shell (#1498)
+STALE_JACOBIAN = pytest.mark.xfail(strict=True, reason='#1498')
+OPTIONS = {'default': (), 'noeas': ('-noeas',), 'local': ('-local', 0.6, 0.5, 0.2),
+           'reduced': ('-reducedIntegration',), 'drillingNL': ('-drillingNL',)}
+
+
+def _one(nodes, options, fixed=()):
+    ops.wipe()
+    ops.model('basic', '-ndm', 3, '-ndf', 6)
+    ops.nDMaterial('ElasticIsotropic', 1, 3.0e4, 0.2)
+    ops.nDMaterial('PlateFiber', 2, 1)
+    ops.nDMaterial('ElasticIsotropic', 3, 9.0e4, 0.1)
+    ops.nDMaterial('PlateFiber', 4, 3)
+    # unsymmetric through the thickness: membrane and bending are coupled
+    ops.section('LayeredShell', 1, 3, 2, 0.05, 4, 0.02, 2, 0.13)
+    for i, x in enumerate(nodes):
+        ops.node(i + 1, *x)
+    for i in fixed:
+        ops.fix(i, 1, 1, 1, 1, 1, 1)
+    ops.element('ASDShellQ4', 1, 1, 2, 3, 4, 1, *options)
+
+
+def _forces():
+    f = ops.eleResponse(1, 'forces')
+    return [f[6 * i:6 * i + 6] for i in range(4)]
+
+
+def _unbalanced(position):
+    """Resultant force and moment of the element's nodal forces."""
+    r = [0.0] * 6
+    for (x, y, z), (fx, fy, fz, mx, my, mz) in zip(position, _forces()):
+        for k, v in enumerate((fx, fy, fz, mx + y * fz - z * fy, my + z * fx - x * fz, mz + x * fy - y * fx)):
+            r[k] += v
+    return max(map(abs, r))
+
+
+@pytest.mark.parametrize('shape', [FLAT, WARPED], ids=['flat', 'warped'])
+@pytest.mark.parametrize('option', [pytest.param(o, marks=STALE_JACOBIAN) if o == 'noeas' else o for o in OPTIONS])
+def test_stiffness_is_symmetric_and_free_of_rigid_motions(shape, option):
+    np = pytest.importorskip('numpy')
+    _one(shape, OPTIONS[option])
+    ops.constraints('Plain'); ops.numberer('Plain'); ops.system('FullGeneral')
+    ops.test('NormDispIncr', 1.0, 1, 0)
+    ops.algorithm('Linear')
+    ops.integrator('GimmeMCK', 0.0, 0.0, 1.0)
+    ops.analysis('Transient', '-noWarnings')
+    ops.analyze(1, 0.0)
+    K = np.array(ops.printA('-ret')).reshape(24, 24)
+    size = abs(K).max()
+    assert size > 1.0
+    assert abs(K - K.T).max() < 1e-10 * size
+    rigid = np.zeros((24, 6))
+    for i in range(4):
+        x, y, z = shape[i]
+        dofs = ops.nodeDOFs(i + 1)
+        rigid[dofs[:3], :3] = np.eye(3)
+        rigid[dofs[3:], 3:] = np.eye(3)
+        rigid[dofs[:3], 3:] = [[0, z, -y], [-z, 0, x], [y, -x, 0]]
+    assert abs(K @ rigid).max() < 1e-9 * size
+    # and nothing else is free: 24 - 6 stiff modes
+    values = np.linalg.eigvalsh(0.5 * (K + K.T))
+    assert values[6] > 1e-6 * values[-1]
+    assert abs(values[:6]).max() < 1e-9 * values[-1]
+
+
+@pytest.mark.parametrize('shape', [FLAT, WARPED], ids=['flat', 'warped'])
+@pytest.mark.parametrize('option,kinematics', [
+    pytest.param(o, k, marks=STALE_JACOBIAN) if (o, k) == ('noeas', 'linear') else (o, k)
+    for o in OPTIONS for k in ('linear', 'corotational')])
+def test_forces_balance(shape, option, kinematics):
+    corotational = kinematics == 'corotational'
+    _one(shape, OPTIONS[option] + (('-corotational',) if corotational else ()), fixed=(1, 2))
+    ops.timeSeries('Linear', 1)
+    ops.pattern('Plain', 1, 1)
+    load = 12.0 if corotational else 1.0
+    ops.load(3, 0.3 * load, -0.2 * load, load, 0.05 * load, 0.02 * load, -0.01 * load)
+    ops.load(4, -0.1 * load, 0.4 * load, 0.8 * load, 0.0, -0.03 * load, 0.02 * load)
+    ops.constraints('Plain'); ops.numberer('Plain'); ops.system('FullGeneral')
+    ops.test('NormUnbalance', 1e-9, 15, 0)
+    ops.algorithm('Newton')
+    ops.integrator('LoadControl', 0.1)
+    ops.analysis('Static', '-noWarnings')
+    worst = 0
+    for _ in range(10):
+        assert ops.analyze(1) == 0
+        worst = max(worst, ops.testIter())
+    # the tangent belongs to the forces: one correction if linear, a few if not
+    assert worst <= (7 if corotational else 2), worst
+    moved = [[a + b for a, b in zip(x, ops.nodeDisp(i + 1)[:3])] for i, x in enumerate(shape)]
+    if corotational:
+        assert max(abs(v) for v in ops.nodeDisp(3)[:3]) > 0.1        # the rotation is finite
+    size = max(abs(v) for f in _forces() for v in f)
+    assert _unbalanced(moved if corotational else shape) < 1e-7 * size

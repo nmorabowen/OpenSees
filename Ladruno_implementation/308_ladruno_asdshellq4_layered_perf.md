@@ -11,7 +11,7 @@ related:
   - "[[40_ladruno_performance_adr]] (profiler first)"
   - "WP-216 quirk (ASDShellQ4 call-history round-off), LadrunoMassCache.h (the mass-guard idea)"
 tags: [performance, shell, asdshellq4, layeredshell, asdconcrete3d, wp-308]
-updated: 2026-12-16
+updated: 2026-12-25
 ---
 
 # WP-308 — ASDShellQ4 on LayeredShell sections
@@ -90,13 +90,24 @@ per call — not worth a hand solver.
 
 | # | change | why the bits cannot change |
 |---|---|---|
-| 1 | `LayeredShellFiberSection` caches `stressResultant` / `tangent` per trial state (per instance; replaces the WP-192 `thread_local` statics) | the cached value is the one the same code computed for the same layer states; every path that moves a layer invalidates it (trial deformation, commit, revert, revertToStart, updateParameter, recvSelf); `setParameter` switches the cache off for good |
+| 1 | `LayeredShellFiberSection` caches `stressResultant` / `tangent` per trial state (per instance; replaces the WP-192 `thread_local` statics) | the cached value is the one the same code computed for the same layer states; every section call that moves a layer invalidates it (trial deformation, commit, revert, revertToStart, updateParameter, recvSelf); `setParameter` switches the cache off for good; and it is on only if every layer promises that its answers are stored (`Material::ladrunoResponseStored`, below) |
 | 2 | `PlateFromPlaneStress::get(Initial)Tangent` binds the wrapped tangent by reference | same values, no copy |
-| 3 | `ASDShellQ4::getMass` reuses the lumped mass while the 4 section `getRho()` and 12 node coordinates are bitwise unchanged | same inputs → same arithmetic; reset in `setDomain` / `recvSelf` |
+| 3 | `ASDShellQ4::getMass` reuses the lumped mass while the 4 section `getRho()` and 12 node coordinates are bitwise unchanged | same inputs → same arithmetic; reset in `setDomain` / `recvSelf`; not used with `-noeas`, whose drilling term reads the Jacobian that the last call on the thread left (#1498), and forming the mass is such a call. **Exception:** in a model that mixes default and `-noeas` shells, the reused mass of a default shell can still change what a `-noeas` shell reads, until #1498 is fixed |
 | 4 | B^T D B, drilling Bd^T Bd, Rs^T D Rs skip terms whose B / Bd / Rs factor is exactly 0, same ascending order | each sum starts at +0.0; adding `±0` to it never changes a finite value or its sign, and +0 + (−0) = +0, so skipping the exact-zero products leaves every partial sum unchanged (Inf/NaN inputs aside, which the stock code would propagate anyway) |
 | 5 | T = W R built directly; T u, T^T F and T^T K T applied by 6x6 node blocks | the entries outside the node blocks are exact zeros; the products inside each block run in the same ascending order as the dense loop |
 | 6 | `CrackPlanes::operator=` assigns the normals pointer only if it differs | same object state |
-| 7 | crack-plane smoothing keeps only X1 = exp(−angle²/sden) | `angle = acos(|n·nᵢ|) ∈ [0, π/2]`; `π − angle ≥ angle` and `angle + π > angle` survive rounding (monotone), so X2, X3 ≤ X1 and `max(X1, X2, X3)` was X1 (tie at π/2 gives the same value); a NaN angle gives NaN X1 → ignored by the `max` below, as before |
+| 7 | crack-plane smoothing keeps only X1 = exp(−angle²/sden) | `angle = acos(|n·nᵢ|) ∈ [0, π/2]`; `π − angle ≥ π/2 ≥ angle` and `angle + π > angle` survive rounding (monotone), so X2, X3 ≤ X1 and `max(X1, X2, X3)` was X1 (tie at π/2 gives the same value); a NaN angle gives NaN X1 → ignored by the `max` below, as before |
+
+**Which layers may be cached.** Some materials do not answer from what the section's calls left in them.
+`updateMaterialStage` calls `setParameter` on one element of the domain only, and the soils of all the others
+(`LadrunoHS`, the multi-yield family) read the new stage when they are next asked; `LinearElasticGGmax` divides by the
+live `ops_Dt`. A cache in front of them returns the old stage. The first version of this work had that error: after
+`updateMaterialStage` only the shell that took the parameter saw the new stage (found in review, 2026-12-24). So a
+material now has to say that its `getStress` / `getTangent` return only what its own last call stored
+(`virtual bool ladrunoResponseStored() const`, default **false**), and the section caches only if all its layers do.
+Read and marked: `ASDConcrete3D`, `LadrunoRCConcrete`, `ElasticIsotropic` (plate fiber), `ASDSteel1D`, `Steel02`,
+`Hysteretic`, uniaxial `Elastic`; the wrappers `PlateFromPlaneStress`, `PlateRebar`, `PlateFiber` and `PlaneStress`
+answer for what they wrap. Any other layer runs as before this work, without the cache.
 
 Rejected (not bit-identical or not worth it): a per-element K0 cache for `betaK0`
 (changes results on layered sections — quirk), a closed-form IMPL-EX plane-stress
@@ -150,19 +161,23 @@ build already differ at ~1e-9 relative (threaded MKL PARDISO, see the LEGACY qui
 `tests/test_wp308_asdshellq4_layered_cache.py` (Zone-A) holds the invariants on a small
 cracking wall: cache on == cache off (bitwise digests of every nodal displacement and
 element force, implicit Newton and IMPL-EX), threaded == serial (§6), and eigenvalues after `setNodeCoord` ==
-those of a model built at the new coordinates (mass guard + section caches).
+those of a model built at the new coordinates (mass guard + section caches). It also holds
+cache on == cache off across a refused step, `reset`, a database restore and
+`updateMaterialStage`. On and off run the same zero-skipping kernels, so those are checked against
+mechanics instead: on a flat and a warped shell, for each option, the elastic stiffness is symmetric and gives no
+force for the six rigid motions, and the nodal forces balance, with `-corotational` in the deformed position.
 
 ## 6. Thread safety (WP-192 loops)
 
-`ASDShellQ4`, `LayeredShellFiberSection`, `PlateFromPlaneStress`, `PlaneStress`,
-`ASDConcrete3D` and `ASDSteel1D` are on the WP-192 thread-safe allowlist, so on the
+`ASDShellQ4` (without `-damp`), `LayeredShellFiberSection`, `PlateFromPlaneStress`, `PlateRebar`, `PlaneStress`,
+`ASDConcrete3D` and `ASDSteel1D` (without `-slip`) are on the WP-192 thread-safe allowlist, so on the
 production model all 21 230 shells run in the threaded update / tangent / residual /
 commit loops. Every change was checked against that:
 
 | change | state it adds | why it is safe on the threaded loops |
 |---|---|---|
 | section cache | per-instance `stressResultant`/`tangent` + flags | each element owns copies of its 4 sections (`getCopy`), and a loop hands an element to exactly one thread; the change REMOVES two `thread_local` statics, so a returned reference is no longer overwritten by the next section evaluated on the same thread |
-| `PlateFromPlaneStress` by-reference tangent | none | the reference is to the wrapped material's own member, read before any other call on it |
+| `PlateFromPlaneStress` by-reference tangent | none | read before any other call on the wrapped material. It is a member of that material, or the per-thread scratch of `PlaneStressMaterial` / `LadrunoRCConcrete` (WP-192), which only the next call on the same thread overwrites |
 | mass cache | per-element `m_lumped_mass[4]`, guard, flag | written only inside the element's own `getMass`, called from the element's own loop body (residual, WP-196 energy sweep); the output matrix is still the WP-192 per-thread `ASDShellQ4Globals` scratch |
 | skip-zero kernels, T by node blocks | none (stack / existing `thread_local` scratch) | no new static |
 | `CrackPlanes::operator=` | none | compares/copies the `shared_ptr` of the material's OWN members; the shared normals list is read-only after construction. It also removes the atomic refcount traffic every thread put on the one control block per `n90` |
@@ -183,6 +198,8 @@ branch and the unmodified build.
 
 ## 7. Contract for the next change
 
+- A material may override `ladrunoResponseStored()` with true only after its getters were read: no global, no
+  `ops_Dt`, no state picked up when asked, no tangent formed on demand from something another call changes.
 - A new path that changes a layer's state, or a section parameter, must call
   `LayeredShellFiberSection::invalidateCache()` (or go through one of the methods that
   do). `setParameter` already switches the cache off.

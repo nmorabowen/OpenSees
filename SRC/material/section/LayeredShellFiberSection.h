@@ -135,15 +135,20 @@ class LayeredShellFiberSection : public SectionForceDeformation{
     // a plane-stress condensation per concrete layer). The cache is dropped
     // by every call that can change a layer's state (setTrial, commit, revert,
     // recvSelf, parameters); after a setParameter on a layer it is off for
-    // good, since a parameter update then reaches the layer directly.
+    // good, since a parameter update then reaches the layer directly. It is on
+    // only if every layer says that its answers are stored
+    // (Material::ladrunoResponseStored): updateMaterialStage calls setParameter
+    // on ONE element of the domain, the other soils read the new stage when asked.
     double stressResultantData[8];
     double tangentData[64];
     Vector stressResultant ;
     Matrix tangent ;
     bool stressResultantValid = false;
     bool tangentValid = false;
-    bool cacheEnabled = true;
+    bool cacheEnabled = false;
+    bool parameterSeen = false;
     void invalidateCache(void) { stressResultantValid = false; tangentValid = false; }
+    void enableCacheIfStored(void);
 
     static thread_local ID array ;     // Ladruno WP-192
 

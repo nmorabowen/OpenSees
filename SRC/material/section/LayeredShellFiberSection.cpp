@@ -190,6 +190,18 @@ stressResultant(stressResultantData, 8), tangent(tangentData, 8, 8)   // Ladruno
     sg[i] = currLoc * h1 - 1.0;
     currLoc = currLoc + thickness[i];
   }
+
+  this->enableCacheIfStored( ) ;   // Ladruno WP-308
+}
+
+// Ladruno WP-308: keep the resultants of a trial state only if every layer
+// answers from stored values (see Material::ladrunoResponseStored)
+void LayeredShellFiberSection::enableCacheIfStored( )
+{
+  this->invalidateCache( ) ;
+  cacheEnabled = !parameterSeen && theFibers != 0 && nLayers > 0 ;
+  for (int i = 0; i < nLayers && cacheEnabled; i++ )
+    cacheEnabled = theFibers[i] != 0 && theFibers[i]->ladrunoResponseStored( ) ;
 }
 
 //destructor
@@ -381,6 +393,7 @@ int LayeredShellFiberSection::setParameter(const char** argv, int argc, Paramete
     // itself, behind this section's back, so the cache can no longer be trusted
     this->invalidateCache();
     cacheEnabled = false;
+    parameterSeen = true;
     // if the user explicitly wants to update a material in this section...
     if (argc > 1) {
         // case 1: fiber value (all fibers)
@@ -867,12 +880,14 @@ LayeredShellFiberSection::recvSelf(int commitTag, Channel &theChannel, FEM_Objec
       }
     }
   }
+
+  this->enableCacheIfStored();   // Ladruno WP-308: the layers may be others now
     
   return res;
 }
 
-// Ladruno WP-192 -- the section's own scratch (stressResultant, tangent,
-// array and the function-scope work vectors) is thread_local, so the answer is
+// Ladruno WP-192 -- the section's own scratch (array and the function-scope work
+// vectors) is thread_local, its resultants are its own (WP-308), so the answer is
 // the layers'.
 bool
 LayeredShellFiberSection::ladrunoThreadSafeUpdate(void) const

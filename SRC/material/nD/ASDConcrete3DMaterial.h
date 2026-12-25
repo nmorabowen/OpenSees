@@ -354,6 +354,7 @@ public:
 	// Ladruno WP-192: threaded element loops opt-in (scratch thread_local; IMPL-EX error diagnostics serialised).
 	bool ladrunoThreadSafeUpdate(void) const { return true; }
 	bool ladrunoThreadSafeForm(void) const { return true; }
+	bool ladrunoResponseStored(void) const { return true; }   // Ladruno WP-308
 	NDMaterial* getCopy(const char* code);
 	const char* getType(void) const;
 	int getOrder(void) const;

@@ -1,6 +1,6 @@
 ---
 wp: WP-308
-title: "LayeredShellFiberSection::getInitialTangent() returns the CURRENT tangent: betaK0 and -drillingNL on layered shells follow the damaged state"
+title: "LayeredShellFiberSection::getInitialTangent() returns the CURRENT tangent: betaK0, Newton -initial and the -drillingNL damage of layered shells use the damaged state"
 date: 2026-12-16
 pr: "#1334"
 ---
@@ -10,9 +10,10 @@ pr: "#1334"
   ASDShellT3 on a `LayeredShell` section as constant. `LayeredShellFiberSection.h`
   has `getInitialTangent() { return this->getSectionTangent(); }`, so
   `OPT_LHS_IS_INITIAL` (Rayleigh `betaK0`, `Newton -initial`) assembles the
-  current tangent of the cracked layers, and `-drillingNL`, which scales the
-  drilling stiffness by the section's "initial" tangent at every call, follows
-  the damage too. A per-element K0 cache (the obvious speed-up for `betaK0`
+  current tangent of the cracked layers. The drilling stiffness itself is read
+  once, in `setDomain`, so it stays elastic; `-drillingNL` uses the "initial"
+  tangent as the elastic predictor of its damage, which it therefore
+  underestimates once the layers are damaged. A per-element K0 cache (the obvious speed-up for `betaK0`
   damping) is therefore NOT bit-identical on layered shells: it freezes a
   matrix that the stock code re-forms from the current state.
 - **Why:** upstream choice in the section (the layers' `getInitialTangent()`

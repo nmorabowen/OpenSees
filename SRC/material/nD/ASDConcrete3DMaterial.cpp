@@ -1483,8 +1483,8 @@ void ASDConcrete3DMaterial::CrackPlanes::updateCurrentEquivalentStrain(double x,
 				double adot = std::abs(m_current_normal.dot(normals[i]));
 				double angle = std::acos(adot);
 				// Ladruno WP-308: adot >= 0, so angle is in [0, pi/2] (or NaN if
-				// adot > 1 by round-off). Then |angle - pi| >= angle (Sterbenz:
-				// angle - M_PI is exact) and angle + pi > angle, so the two
+				// adot > 1 by round-off). Then |angle - pi| >= pi/2 >= angle, also
+				// rounded (rounding is monotone), and angle + pi > angle, so the two
 				// periodic images X2 = exp(-(angle+pi)^2/sden) and
 				// X3 = exp(-(angle-pi)^2/sden) never exceed X1 (they tie only at
 				// angle == pi/2, with the same value). The max was always X1:

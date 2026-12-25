@@ -56,6 +56,7 @@ class PlateRebarMaterial: public NDMaterial{
     // Ladruno WP-192: threaded element loops opt-in (delegates to the wrapped uniaxial material).
     bool ladrunoThreadSafeUpdate(void) const { return theMat != 0 && theMat->ladrunoThreadSafeUpdate(); }
     bool ladrunoThreadSafeForm(void) const { return theMat != 0 && theMat->ladrunoThreadSafeForm(); }
+    bool ladrunoResponseStored(void) const { return theMat != 0 && theMat->ladrunoResponseStored(); }   // Ladruno WP-308
     NDMaterial *getCopy( const char *type ) ;
 
     //send back order of strain in vector form
