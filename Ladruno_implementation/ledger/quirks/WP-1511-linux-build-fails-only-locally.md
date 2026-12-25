@@ -13,6 +13,9 @@ date: 2026-12-25
   - **libpython.** A module linked to it does not load properly in interpreters that carry it inside (uv, conda): the
     library is missing, or it is a second Python.
   - **Once-per-process warnings.** A test that expects one fails if an earlier file in the same process already used it up.
+  - **Dual `opensees.so` `STB_GNU_UNIQUE` segfault.** When stock `openseespylinux/opensees.so` and Ladruno `opensees.so` are loaded in the same Python process, glibc unifies `STB_GNU_UNIQUE` symbols across `RTLD_LOCAL` modules. Stock exports inline `static` guards (e.g. `ASDShellQ4Transformation::computeTransformationMatrix`) as non-TLS `OBJECT` symbols, while Ladruno WP-192 made them `static thread_local`, so `ld.so` resolves Ladruno's TLS relocation to stock's BSS offset (~40 MB past stock's 28 KB TLS block) and `cmpb $0, (%rax)` immediately segfaults.
 - **Fix:** build and test with `Ladruno_scripts/build.sh`. It disables the LAPACK search, pins numpy and sets
-  `OMP_WAIT_POLICY=passive`; the CMake files link `Python3::Module` on Linux. Run a test of a once-per-process warning in
-  its own process, as `tests/test_manzari_safety_pack.py` does.
+  `OMP_WAIT_POLICY=passive`; `CMakeLists.txt` links `OpenSeesPy` and `OpenSeesPyMP` with Linux version scripts exporting
+  only `PyInit_opensees` / `PyInit_openseesmp` (and `build.sh` plus `tests/test_linux_symbol_isolation.py` enforce zero
+  `STB_GNU_UNIQUE` exports), while the sparse-Python CMake files link `Python3::Module` on Linux. Run a test of a
+  once-per-process warning in its own process, as `tests/test_manzari_safety_pack.py` does.

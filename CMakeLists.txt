@@ -1589,6 +1589,19 @@ target_link_libraries(OpenSeesPy
    ${LADRUNO_OPENMP_LINK_LIBS}   # Ladruno WP-107/WP-109: OpenMP runtime ONLY (see the option)
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # Ladruno WP-1511: export only PyInit_opensees (matching Windows DLL visibility).
+  # Stock openseespylinux exports C++ static-local guards as STB_GNU_UNIQUE
+  # (non-TLS), while Ladruno WP-192 made many of them thread_local. Without a
+  # version script, glibc unifies STB_GNU_UNIQUE across RTLD_LOCAL modules and
+  # resolves Ladruno's TLS relocations against stock's BSS offsets, segfaulting
+  # whenever both extensions are loaded in the same Python process.
+  set(_ops_py_map "${CMAKE_CURRENT_BINARY_DIR}/OpenSeesPy.map")
+  file(WRITE "${_ops_py_map}" "{\n  global: PyInit_opensees;\n  local: *;\n};\n")
+  target_link_options(OpenSeesPy PRIVATE "-Wl,--version-script=${_ops_py_map}")
+  set_property(TARGET OpenSeesPy APPEND PROPERTY LINK_DEPENDS "${_ops_py_map}")
+endif()
+
 
 #
 # OpenSeesPyMP Module (MPI-enabled Python module, imports as `openseesmp`)
@@ -1673,6 +1686,14 @@ target_link_libraries(OpenSeesPyMP
 
 if(LADRUNO_CMS)
   target_compile_definitions(OpenSeesPyMP PRIVATE _LADRUNO_CMS)
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # Ladruno WP-1511: mirror OpenSeesPy symbol isolation for openseesmp.so.
+  set(_ops_pymp_map "${CMAKE_CURRENT_BINARY_DIR}/OpenSeesPyMP.map")
+  file(WRITE "${_ops_pymp_map}" "{\n  global: PyInit_openseesmp;\n  local: *;\n};\n")
+  target_link_options(OpenSeesPyMP PRIVATE "-Wl,--version-script=${_ops_pymp_map}")
+  set_property(TARGET OpenSeesPyMP APPEND PROPERTY LINK_DEPENDS "${_ops_pymp_map}")
 endif()
 
 endif()

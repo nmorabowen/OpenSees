@@ -190,6 +190,15 @@ for t in "${TARGETS[@]}"; do
   f=$(built "$t"); want=$FLAVOR; case $t in *SP|*MP) want=mpi;; esac
   needs=$(readelf -d "$f" | grep -c 'NEEDED.*libmkl' || true)
   case $want:$needs in free:0|mkl:3|threaded:3|mpi:5) ;; *) echo "ERROR: $f needs $needs MKL libraries, wrong for $want" >&2; exit 1;; esac
+  case $t in
+    OpenSeesPy|OpenSeesPyMP)
+      sym=PyInit_opensees; [ "$t" = OpenSeesPy ] || sym=PyInit_openseesmp
+      uniq=$(readelf -sW --dyn-syms "$f" | grep -c ' UNIQUE ' || true)
+      [ "$uniq" -eq 0 ] || { echo "ERROR: $f leaks $uniq STB_GNU_UNIQUE dynamic symbols" >&2; exit 1; }
+      exp=$(readelf -sW --dyn-syms "$f" | awk 'NR>3 && $7!="UND" && ($5=="GLOBAL"||$5=="WEAK"||$5=="UNIQUE"){print $8}' | sort -u)
+      [ "$exp" = "$sym" ] || { echo "ERROR: $f exports unexpected symbols (want only $sym): $exp" >&2; exit 1; }
+      ;;
+  esac
 done
 
 echo "=== dist/ ==="
