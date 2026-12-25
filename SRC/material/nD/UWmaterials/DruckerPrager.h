@@ -105,6 +105,9 @@ class DruckerPrager : public NDMaterial
   // Ladruno WP-320: the stage flag as `materialState` left it, below 2 the update is elastic. Read only: the MPM host
   // keeps a point with a gap out of the elastic stages.
   int ladrunoStage(void) const { return mElastFlag; }
+  // Ladruno #1457: the kinematic hardening modulus (1 - theta) H, 0 when there is no back stress. Read only: the MPM
+  // host names the particles of a database older than the repair of its sign.
+  double ladrunoKinematicModulus(void) const { return mHprime; }
 
  protected:
   

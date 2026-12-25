@@ -375,7 +375,7 @@ LadrunoMPMPattern::~LadrunoMPMPattern()
   // host relinks first, so its elements leave the Domain before their nodes do.
   if (elementsRestored) {
     std::string err;
-    relinkElements(err);
+    relinkElements(err, false);
   }
   teardownModeA();
   link->host = 0;        // an element that outlives us is an orphan, never a dangling caller
@@ -750,6 +750,7 @@ LadrunoMPMPattern::recvSelfBody(int commitTag, Channel &theChannel, FEM_ObjectBr
       releaseOwnMaterials();
       return -1;
     }
+    warnOldBackStress();                                              // #1457
   }
   // WP-303 (G-MUT): RSTNOMF drops the restored solver record after a clean restore -- the
   // #1299 bug: the run resumes on the assembled solver with the default configuration

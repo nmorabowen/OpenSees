@@ -203,6 +203,10 @@ def test_rows_tallies_and_reset():
 # --------------------------------------------------------------------------- #
 #  §2.3 and §6 -- refusals at `mpm analyze`                                    #
 # --------------------------------------------------------------------------- #
+MODE_F_ONLY = ("`mpm contact` is mode F only: there is no implicit contact (ADR 232 §9). In mode A `mpm seam` ties"
+               " FE nodes to the particles; it does not slide or open")
+
+
 def test_mode_a_refuses_a_row():
     cmds = blocks()
     cmds.insert(4, ("mpm", ["mode", "quasiStatic"]))
@@ -212,8 +216,7 @@ def test_mode_a_refuses_a_row():
              ("mpm", ["analyze", 1, 0.1])]
     out, steps = _child(cmds)
     assert steps[len(cmds) - 1][0] == "EXC", out[-2000:]
-    assert ("`mpm contact` is mode F only: implicit contact is decided with phase 8's seam"
-            " (ADR 232 §9; 232m K1)") in out, out[-2000:]
+    assert MODE_F_ONLY in out, out[-2000:]
 
 
 def test_matrix_free_refuses_a_row():
@@ -224,8 +227,7 @@ def test_matrix_free_refuses_a_row():
              ("mpm", ["analyze", 1, 1.0e-3])]
     out, steps = _child(cmds)
     assert steps[len(cmds) - 1][0] == "EXC", out[-2000:]
-    assert ("`mpm contact` is mode F only: implicit contact is decided with phase 8's seam"
-            " (ADR 232 §9; 232m K1)") in out, out[-2000:]
+    assert MODE_F_ONLY in out, out[-2000:]
 
 
 def _refused_step(cmds, tag):

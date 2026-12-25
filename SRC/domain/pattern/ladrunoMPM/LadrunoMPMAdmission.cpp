@@ -182,16 +182,18 @@ LadrunoMPMPattern::settingsAdmission(unsigned drv,
     const std::string why = emptyGridVel(g);
     if (!why.empty()) return why;
   }
+  const std::string noContact = " is mode F only: there is no implicit contact (ADR 232 §9). In mode A `mpm seam`"
+                                " ties FE nodes to the particles; it does not slide or open";
   row("`mpm contact`", !eng.contact.empty(), DRV_FC, 0u,
       S ? " is refused with a two-phase body, a plate, pfix or a traction in route S"
           " (the u-p step carries one velocity field)"
-        : " is mode F only: implicit contact is decided with phase 8's seam (ADR 232 §9; 232m K1)");
+        : noContact);
   bool wall = false;
   for (int f = 0; f < 6; f++) wall = wall || eng.fc.wallMu[f] >= 0.0;
   row("`mpm wall`", wall, DRV_F | DRV_FC, 0u,
       S ? " is refused with a two-phase body, a plate or a traction in route S (interface §7a Q4: a"
           " conditional wall has no fixed M^-1)"
-        : " is mode F only: implicit contact is decided with phase 8's seam (ADR 232 §9)");
+        : noContact);
   // WP-232n (tests/mpm_seam_interface.md §4.2, walls 1 and 2, whose words these are). What a tie row
   // needs of the assembled step is seamAdmission.
   const bool mf = (drv & FREE) != 0u;

@@ -90,15 +90,54 @@
 //   mpm info g2p|acceptedSteps|retries|domainChanges|connectivityChanges|gridNodes|mode
 //   mpm info tangent                      -> 1 full, 0 reduced
 //   mpm info dtHistory | gridNodeTags     -> lists
-//   mpm debug failAttempt <k> [<attempts>] | reseed default|always|skip
+//   mpm info matrixFree                   -> 1 when `mpm solver matrixFree` is set
+//   mpm info mfNewtonIters|mfKrylovIters|mfResEvals|mfMatVecs|mfFdFallbacks|mfNonMonotone
+//                                         counters of the matrix-free steps of this epoch (WP-298)
+//   mpm info mfCoarseBuilds|mfCoarseFallbacks|mfCoarseDofs   those of `-precond twoLevel` (WP-1483)
+//   mpm info mfWallP2GUs|mfWallResUs|mfWallMatVecUs|mfWallCoarseUs   wall times, microseconds
+//   mpm info failDump                     -> 1 while `mpm debug failDump` is on, for every host (WP-249)
+//   mpm debug failAttempt <k> [<attempts>] [afterTrial] | reseed default|always|skip
+//   mpm debug tangentCheck <scale> <eps> [-antiLocking off|fbar] | failDump <path> [<k>] | off
+//   mpm debug packVersion <v>             the restart layout of the next save only
+//   mpm debug matrixFreeConfig | restoreProbe | coarseCheck [0|1] | trialStateless <p> <strainScale>
+// WP-232j (tests/mpm_antilocking_interface.md):
+//   mpm antiLocking off|fbar              the cell-centre F-bar, both modes; fixed for an epoch
+//   mpm info antiLocking                  -> 0 off, 1 fbar
+//   mpm info antiLockingCounts            -> [averaged, fallback] particle-steps of this epoch
+//   mpm particleData antiLocking          0 off, 1 averaged, 2 fallback, at the last accepted step
+//   mpm debug affineCheck <A: ndm*ndm> <b: ndm>
 // WP-232k (tests/mpm_soil_interface.md):
 //   mpm stage <matTag> <s>                the one stage walk over every particle material of
 //                                         the tag (SANISAND 0/1, HS 0/1, DruckerPrager 0/1/2);
 //                                         s goes through unchanged (D7-D9)
 //   mpm gridvel ... [translate <axis>] [profile <t0> <Tr> <t1>]   (D17; mode F too, D18)
+//   mpm gridvel <name> box <lo..> <hi..> affine <L: ndm*ndm> ref <x..> | mpm gridvel <name> setAffine <L>
 //   mpm particleData sigZZ                sigma_zz per particle (D16)
 //   mpm particleResponse [-size] <response>   a material response per particle, flat (D16)
 //   mpm info materials                    [tag classTag scheme implex stage count] per tag
+// WP-232l (tests/mpm_twophase_interface.md):
+//   mpm twoPhase <body> -Kf <Kf> -poro <n> -rhoF <rhoF> (-perm <k..> | -permH <k..> -gammaW <gw>)
+//                       [-alpha <a>] [-Ks <Ks>] [-stab auto [<a0>] | off | <alpha>]
+//                       [-fluidBody <b..>] [-dynSeepage off]
+//   mpm kinematics hypo|small
+//   mpm pfix <face> <p0> | plate <face> <F> | traction <name> <face> <lo..> <hi..> <t..>
+//   mpm porePressure <body> uniform <p>   the initial pore pressure of a body
+//   mpm particlePressure <N or 3N values> | particleAcceleration <ndm*N values>   storage order
+//   mpm pressureCutoff <c> | mpm pressureBlend <alpha_p>
+//   mpm criticalTimeStep drainedPencil|undrainedPencil
+//   mpm info twoPhase <body>              -> [route, constants, alpha_st, pressureCutoff, max |pi_perp|]
+//   mpm info gridPressure                 -> [id, p, p^] per node of route S's last step
+//   mpm particleData p | pd | pdd         the pore pressure and its rates
+//   mpm debug assemble <path> <dt> | particleBlocks <p> <path> <s_u> <s_p> <s_v> <s_pd> <s_a> <s_pdd>
+//   mpm debug routeSLimit on|off
+// WP-232n (tests/mpm_seam_interface.md):
+//   mpm seam <name> -nodes <tag..> [-dofs <d..>] [-k auto [-alpha <a>] | -k <K>] [-enforce penalty|al]
+//                                         ties FE nodes to the particles (assembled mode A only)
+//   mpm seam <name> -nodes <tag..> -free  FE nodes inside the particles that stay untied
+//   mpm seam <name> -remove
+//   mpm debug seam [ties]                 -> the 19 tallies of the last accepted step, then one value per
+//                                         tie row | `ties`: the state and the grid nodes of each tie
+//   mpm debug seamCheck <scale>           the N0 hook
 // WP-232i (tests/mpm_bspline_interface.md):
 //   mpm info basis                        -> 0 gimp, 1 linear, 2 bspline2, 3 bspline3
 //   mpm particleBodyForce <ndm*N doubles> | -clear   body force per unit mass, storage order,
@@ -1987,7 +2026,10 @@ int OPS_LadrunoMPM(void)
     if (ok) return outInt((int)c);
     return fail("info -- numParticles, epoch, basis, antiLocking, antiLockingCounts, opening, volume, time, summary, materials,"
                 " g2p, acceptedSteps, retries, dtHistory, domainChanges, connectivityChanges,"
-                " gridNodes, gridNodeTags, mode, tangent or failDump");
+                " gridNodes, gridNodeTags, gridPressure, twoPhase <body>, mode, tangent, matrixFree,"
+                " mfNewtonIters, mfKrylovIters, mfResEvals, mfMatVecs, mfFdFallbacks, mfNonMonotone,"
+                " mfWallP2GUs, mfWallResUs, mfWallMatVecUs, mfCoarseBuilds, mfCoarseFallbacks,"
+                " mfCoarseDofs, mfWallCoarseUs or failDump");
   }
   if (sub == "debug") return cmdDebug(h);
   return fail("-- unknown sub-command '" + sub + "'");

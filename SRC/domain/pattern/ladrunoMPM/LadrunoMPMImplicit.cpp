@@ -714,7 +714,10 @@ LadrunoMPMPattern::admitAnalysis(unsigned drv, const LadrunoMPMAnalysisRefs &A, 
             (solverSym ? ", a symmetric matrix type" : "") +
             ") is refused; use an unsymmetric one: UmfPack, SparseGEN, FullGeneral or"
             " `system Pardiso` (matType 0), or `mpm tangent reduced` (the matrix used before WP-318; the"
-            " converged answer is the same for the same accepted steps, see `mpm info dtHistory`)";
+            " converged answer is the same for the same accepted steps, see `mpm info dtHistory`)."
+            " `reduced` is symmetric only for an associated material: with a non-associated one"
+            " (DruckerPrager with rhoBar different from rho) it is unsymmetric too, and Newton can cut"
+            " steps on this system; use an unsymmetric one there";
       return -1;
     }
     if (sym) {
@@ -837,7 +840,7 @@ LadrunoMPMPattern::createElements(std::string &err)
 
 // After a database restore: the elements are in the Domain, the host is new.
 int
-LadrunoMPMPattern::relinkElements(std::string &err)
+LadrunoMPMPattern::relinkElements(std::string &err, bool say)
 {
   Domain *dom = this->getDomain();
   const int N = eng.P.size();
@@ -867,8 +870,30 @@ LadrunoMPMPattern::relinkElements(std::string &err)
     return -1;
   }
   if (restoreOpenings(err) < 0) return -1;            // WP-320 (section 7)
+  if (say) warnOldBackStress();
   elementsRestored = false;
   return 0;
+}
+
+// #1457 repaired the sign of DruckerPrager's kinematic hardening. On `ladruno` it came with version 11, so
+// an older pack brings back stresses that went the wrong way, and the run cannot go on from them. Called
+// where the restored materials are complete: here (assembled mode A, at the first command that needs them)
+// and in recvSelfBody (mode F, matrix-free). `mpm reset` clears the version first, so it says nothing.
+void
+LadrunoMPMPattern::warnOldBackStress(void) const
+{
+  if (restoredPackVersion == 0 || restoredPackVersion >= 11) return;
+  int n = 0, tag = 0;
+  for (NDMaterial *m : mats)
+    if (m != 0 && isDruckerPragerTag(m->getClassTag()) &&
+        static_cast<const DruckerPrager *>(m)->ladrunoKinematicModulus() != 0.0 && n++ == 0)
+      tag = m->getTag();
+  if (n == 0) return;
+  opserr << "WARNING mpm restart pack -- version " << restoredPackVersion << " is older than 11 and carries "
+         << n << " DruckerPrager particle(s) with kinematic hardening (H not 0, theta < 1; material " << tag
+         << "): the build that wrote it moved their back stress the wrong way (#1457). Where they have"
+            " yielded, this run goes on from a wrong state, and its result is neither the old one nor the"
+            " right one: run it again from the start\n";
 }
 
 // ---------------------------------------------------------------------------
@@ -1887,11 +1912,13 @@ void getParticles(Unpacker &u, ladruno_mpm::Particles &P)
 // pack below 8 restores with no rows; rows need 8. WP-320 (#1339): 9, + the
 // `mpm opening` switch and, when it is on, one gap per particle; an older pack restores with the
 // switch off and no gap. WP-318: 10, + `mpm tangent` (1 full, 0 reduced). A pack below 10 restores
-// mode A as `reduced`, the matrix it ran with, with a WARNING; mode F and `kinematics small`, which
-// never use the setting, as the default. WP-319 (A3.9, A4.5): 11, + the contact tallies 16 to 21, in
-// index order. A pack below 11 restores them as zeros and, if it brings a contact row, says once that
-// the run goes on with another contact normal than the one that wrote it. Each block is read in the
-// order of its version: 7, the seam rows, the opening, the tangent, the tallies.
+// mode A as `reduced`, the matrix it ran with, with a WARNING; mode F, `kinematics small` and a
+// matrix-free host with `-jvp fd`, which never use the setting, as the default. WP-319 (A3.9, A4.5):
+// 11, + the contact tallies 16 to 21, in index order. A pack below 11 restores them as zeros and, if it
+// brings a contact row, says once that the run goes on with another contact normal than the one that
+// wrote it; a DruckerPrager with kinematic hardening brings back stresses of the wrong sign (#1457,
+// warnOldBackStress). Each block is read in the order of its version: 7, the seam rows, the opening, the
+// tangent, the tallies.
 const int MPM_PACK_VERSION = 11;
 
 namespace {
@@ -2457,22 +2484,24 @@ LadrunoMPMPattern::unpackState(const Vector &in)
     if (!u.bad) eng.par.opening = on;
   }
   // WP-318 (section 6): a pack older than 10 was saved by a build whose only matrix is `reduced`, so
-  // mode A under `kinematics hypo` goes on with it and says so. Mode F and `kinematics small` never use
-  // the setting and get the default (Amendment 4, P3): a later `mpm reset` and `mpm kinematics hypo`
-  // would otherwise run on `reduced` without a word. Under `small` only the cut-off's part is said,
-  // where it applies (Amendment 3, F4). Set for every version, so a restore without `wipe` never keeps
-  // the live host's.
+  // mode A under `kinematics hypo` goes on with it and says so. Mode F, `kinematics small` and a
+  // matrix-free host with `-jvp fd`, which builds no matrix, never use the setting and get the default
+  // (Amendment 4, P3): a later `mpm reset` and `mpm kinematics hypo` would otherwise run on `reduced`
+  // without a word, and `mpm analyze` would name a setting that the user never gave. In mode A only the
+  // cut-off's part is said then, where it applies (Amendment 3, F4). Set for every version, so a restore
+  // without `wipe` never keeps the live host's.
   if (ver >= 10) {
     tangentFull = u.get() != 0.0;
   } else {
     tangentFull = TANGENT_FULL_DEFAULT;
     if (theMode != MODE_EXPLICIT && !u.bad) {
-      if (eng.par.smallKin == 0) tangentFull = false;
+      const bool used = eng.par.smallKin == 0 && !(useMatrixFree && !mfCfg.useExactTangent);
+      if (used) tangentFull = false;
       bool equal = true;
       for (double m : eng.P.m) if (m != eng.P.m[0]) equal = false;
       const std::string cut = equal ? "" : "the mass cut-off now compares weights, not masses, so the"
                                            " active grid nodes may differ";
-      if (eng.par.smallKin == 0)
+      if (used)
         opserr << "WARNING mpm restart pack -- version " << ver << " carries no tangent setting (pack"
                   " version 10, WP-318): mode A restores with 'mpm tangent reduced', the matrix it"
                   " ran with"

@@ -617,7 +617,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    seamNextTag(void);
   int    prepareStep(double h, std::string &err);
   int    createElements(std::string &err);
-  int    relinkElements(std::string &err);
+  int    relinkElements(std::string &err, bool say = true);   // say = false: the host goes away, no warning
   void   removeHostSPs(void);
   void   retireNode(long ext);
   void   teardownModeA(void);
@@ -692,6 +692,7 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   static std::string openingRefusal(NDMaterial *m);
   bool         anyDruckerPrager(void) const;
   int          restoreOpenings(std::string &err);
+  void         warnOldBackStress(void) const;   // #1457: a pack below 11 with kinematic hardening
   std::vector<double> restoredGap;     // the pack's gaps until restoreOpenings() hands them over (else empty)
   bool domainHasFreeDOF(std::string &which);
   bool isGridNode(int tag) const;

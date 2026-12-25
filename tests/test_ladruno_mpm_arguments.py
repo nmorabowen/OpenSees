@@ -437,6 +437,38 @@ def _takes_a_number(args, i):
             or (args[0] == "particleResponse" and args[i] == "stress"))
 
 
+def _between(text, start, stop):
+    assert text.count(start) == 1, start
+    return text.split(start)[1].split(stop)[0]
+
+
+def test_the_info_usage_names_every_query():
+    """The refusal of an unknown `mpm info` lists every name that the source accepts, and each one answers. Every
+    sub-command, `mpm seam` with them, is in the header of the command file."""
+    if not COMMANDS.exists():
+        pytest.skip("no source beside the tests")
+    src, implicit = (f.read_text(encoding="utf-8", errors="replace")
+                     for f in (COMMANDS, COMMANDS.parent / "LadrunoMPMImplicit.cpp"))
+    names = set(re.findall(r'\bw == "(\w+)"', _between(implicit, "\nLadrunoMPMPattern::infoCounter(", "\n}")))
+    names |= set(re.findall(r'\bwhat == "(\w+)"', _between(src, '  if (sub == "info") {', "\n  }\n")))
+    names |= set(re.findall(r'a\[1\] == "(\w+)"', _between(src, '(sub == "info" && a.size() > 1 && (', "(sub ==")))
+    assert len(names) > 30, sorted(names)
+    ops = _ops()
+    _build(ops, "implicit", two=True)
+    err, text = _try(lambda: ops.mpm("info", "no-such-name"))
+    assert err is not None
+    listed = set(re.findall(r"\w+", _named(text, "mpm info")[0].split("info -- ")[1]))
+    assert sorted(names - listed) == [] and sorted(listed - names) == ["body", "or"], text
+    for name in sorted(names):
+        err, text = _try(lambda: ops.mpm("info", *((name, 1) if name == "twoPhase" else (name,))))      # noqa: B023
+        assert err is None, text
+    ops.wipe()
+    header = src.split("#include")[0]
+    missing = [s for s in sorted({_sub(r) for r in M["set"] if not r[0].isupper()} | set(M["other"]))
+               if not re.search(r"^//.*\bmpm %s\b|^//.*\| (mpm )?%s\b" % (s, s), header, re.M)]
+    assert missing == [], "not in the header of %s" % COMMANDS.name
+
+
 def test_a3_no_argument_is_read_as_the_bridges_placeholder(tmp_path, monkeypatch):
     """Every text of every form, one at a time, becomes a number, None and a path object. None of
     them is stored or shown as `Invalid String Input!`. What is not a text is refused everywhere; a

@@ -98,10 +98,10 @@ def _mode(ops, drv):
             *(["-matrixFree"] if drv in MATRIX_FREE else []))
 
 
-def _build(ops, drv, two=False, stack=False, floor=True, mat=1, basis="gimp"):
+def _build(ops, drv, two=False, stack=False, floor=True, mat=1, basis="gimp", cells=(8, 4)):
     """A 1 m x 1 m block on the floor, its top on the grid's top face, under inclined gravity.
     `contact`, or `stack`: two blocks, one on the other (only `contact` gets the row)."""
-    _model(ops, basis=basis)
+    _model(ops, cells=cells, basis=basis)
     _mode(ops, drv)
     opt = ("-ppc", 2, "-mat", mat, "-rho", RHO)
     if drv == "contact" or stack:

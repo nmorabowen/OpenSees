@@ -2,7 +2,8 @@
 
 test_ladruno_mpm_seam_tangent.py holds the seam with the tangent alone. Here:
 
-- one restart pack carries the tie rows, the gaps and the tangent, and every older layout still restores;
+- one restart pack carries the tie rows, the gaps and the tangent, and every older layout still restores; it says
+  what is different, and nothing about a setting that its run did not use;
 - the load checks of WP-1435 use the active-node rule of the driver that runs (WP-318: mode A compares
   weights, the explicit drivers masses);
 - the matrix-free step refuses a free FE DOF, which the assembled step admits since WP-232n;
@@ -21,7 +22,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ladruno_mpm_admission_harness import (  # noqa: E402
-    HC, RHO, STEP, _analysis, _build, _l, _messages, _mode, _model, _named, _ops, _refused, _state, _try)
+    E, HC, NU, RHO, STEP, _analysis, _build, _l, _messages, _mode, _model, _named, _ops, _refused, _state, _try)
 
 pytestmark = pytest.mark.zone_a
 
@@ -157,6 +158,132 @@ def test_an_older_explicit_pack_brings_no_warning_about_the_tangent(ops, ask, tm
     assert _state(ops) == end
 
 
+@pytest.mark.parametrize("ask", [7, 8, 9, 10, CURRENT])
+@pytest.mark.parametrize("dense", [False, True], ids=["equal-masses", "beside-a-dense-body"])
+@pytest.mark.parametrize("drv", ["mfImplicit", "mfQuasiStatic"])
+def test_an_older_pack_of_a_run_with_jvp_fd(ops, drv, dense, ask, tmp_path):
+    """`-jvp fd` builds no matrix, so the run did not use `mpm tangent`: an older pack restores the default without a
+    word about it, and the next `mpm analyze` does not name a setting that the user never gave. The new mass cut-off
+    is said where it can matter."""
+    db, (n, dt) = str(tmp_path / "db"), STEP[drv]
+    _build(ops, drv)
+    if dense:
+        ops.mpm("body", 2, "box", 1.5, 0.0, 1.75, 0.25, "-ppc", 2, "-mat", 1, "-rho", 2.0 * RHO)
+    ops.mpm("solver", "matrixFree", "-jvp", "fd")
+    _analysis(ops, drv)
+    ops.mpm("analyze", 1, dt)
+    ops.mpm("debug", "packVersion", ask)
+    ops.database("File", db)
+    ops.save(1)
+    ops.mpm("analyze", n - 1, dt)
+    end = _state(ops)
+    err, text = _restored(ops, db, 1)
+    assert err is None and "tangent" not in text, text
+    assert len(_named(text, "compares weights", "WARNING")) == int(dense and ask < TANGENT) == len(_messages(text)), text
+    assert int(ops.mpm("info", "tangent")) == 1 and int(ops.mpm("info", "matrixFree")) == 1
+    _analysis(ops, drv)
+    err, text = _try(lambda: ops.mpm("analyze", n - 1, dt))
+    assert err is None and _messages(text) == [], text
+    assert _state(ops) == end
+
+
+@pytest.mark.parametrize("ask", [7, 9])
+def test_an_older_pack_of_a_run_with_jvp_tangent(ops, ask, tmp_path):
+    """The other matrix-free run did use its matrix: it goes on with `reduced`, and says so."""
+    db, dt = str(tmp_path / "db"), STEP["mfQuasiStatic"][1]
+    _build(ops, "mfQuasiStatic")
+    ops.mpm("solver", "matrixFree", "-jvp", "tangent")
+    ops.mpm("tangent", "reduced")
+    ops.mpm("analyze", 1, dt)
+    ops.mpm("debug", "packVersion", ask)
+    ops.database("File", db)
+    ops.save(1)
+    ops.mpm("analyze", 1, dt)
+    end = _state(ops)
+    err, text = _restored(ops, db, 1)
+    assert err is None and len(_named(text, "mpm tangent reduced", "WARNING")) == 1 == len(_messages(text)), text
+    assert int(ops.mpm("info", "tangent")) == 0
+    ops.mpm("analyze", 1, dt)
+    assert _state(ops) == end
+
+
+# #1457: the sign of DruckerPrager's kinematic hardening
+BACK_STRESS = r"version %d is older than 11 and carries %d DruckerPrager particle\(s\) with kinematic hardening"
+
+
+def _sheared(ops, drv, H=2.0e5, theta=0.5):
+    """A DruckerPrager block (material 3) with hardening whose top is pushed sideways until it yields, and beside it
+    a small one of the harness's material 2, which has none."""
+    _model(ops)
+    _mode(ops, drv)
+    ops.nDMaterial("DruckerPrager", 3, E / (3 * (1 - 2 * NU)), E / (2 * (1 + NU)), 2.0e3, 0.2,
+                   0.0, 0.0, 0.0, 0.0, 0.0, H, theta, RHO)
+    ops.mpm("body", 1, "box", 0.0, 0.0, 1.0, 1.0, "-ppc", 2, "-mat", 3, "-rho", RHO)
+    ops.mpm("body", 2, "box", 1.5, 0.0, 1.75, 0.25, "-ppc", 2, "-mat", 2, "-rho", RHO)
+    ops.mpm("fix", "ymin", "xy")
+    ops.mpm("gravity", 2.0, -9.81)
+    if drv == "mfQuasiStatic":
+        ops.mpm("timeSeries", 7)
+    n, dt = STEP[drv]
+    ops.mpm("gridvel", "lid", "box", -0.1, 0.99, 1.1, 1.01, "v", 0.02 / (n * dt), "free")
+    _analysis(ops, drv)
+
+
+@pytest.mark.parametrize("ask,H,theta,told", [
+    (7, 2.0e5, 0.5, 1), (10, 2.0e5, 0.5, 1), (10, 2.0e5, 0.0, 1),
+    (CURRENT, 2.0e5, 0.5, 0), (7, 2.0e5, 1.0, 0), (7, 0.0, 0.5, 0)])
+@pytest.mark.parametrize("drv", ["explicit", "implicit", "mfQuasiStatic"])
+def test_an_older_pack_with_kinematic_hardening_is_told_to_run_again(ops, drv, ask, H, theta, told, tmp_path):
+    """No build that writes a version below 11 has the repair of #1457, so such a pack may carry a back stress of the
+    wrong sign. That is said once: at the restore, or in assembled mode A at the first `mpm analyze`, when the
+    materials are back with the host. H = 0 and theta = 1 have no back stress. (This build writes the right sign
+    under every version, so only the message is under test.)"""
+    db, dt = str(tmp_path / "db"), STEP[drv][1]
+    _sheared(ops, drv, H, theta)
+    ops.mpm("analyze", STEP[drv][0] - 1, dt)
+    assert max(_l(ops.mpm("particleResponse", "state"))[3::5]) > 1.0e-3, "no particle has yielded"
+    ops.mpm("debug", "packVersion", ask)
+    ops.database("File", db)
+    ops.save(1)
+    err, text = _restored(ops, db, 1)
+    assert err is None, text
+    _analysis(ops, drv)
+    said = [text]
+    for _ in range(2):
+        err, text = _try(lambda: ops.mpm("analyze", 1, dt))
+        assert err is None, text
+        said.append(text)
+    n = [len(_named(t, BACK_STRESS % (ask, 64), "WARNING")) for t in said]
+    assert n == ([0, told, 0] if drv == "implicit" else [told, 0, 0]), said
+    text = "".join(said)
+    assert text.count("back stress") == told and text.count("run it again from the start") == told, text
+    assert told == 0 or "material 3" in text and "#1457" in text, text
+
+
+@pytest.mark.parametrize("then", [("reset",), ("remove", "loadPattern", 1)], ids=["mpm-reset", "remove"])
+def test_nothing_is_said_about_a_back_stress_that_is_dropped(ops, then, tmp_path):
+    """In mode A the message waits for the materials. `mpm reset` takes the run back to its start and `remove
+    loadPattern` ends it, so neither says it."""
+    db, dt = str(tmp_path / "db"), STEP["implicit"][1]
+    _sheared(ops, "implicit")
+    ops.mpm("analyze", 1, dt)
+    ops.mpm("debug", "packVersion", 10)
+    ops.database("File", db)
+    ops.save(1)
+    err, text = _restored(ops, db, 1)
+    assert err is None, text
+
+    def drop():
+        if then[0] == "remove":
+            ops.remove(*then[1:])
+        else:
+            ops.mpm(*then)
+            _analysis(ops, "implicit")
+            ops.mpm("analyze", 1, dt)
+    err, more = _try(drop)
+    assert err is None and "back stress" not in text + more, text + more
+
+
 @pytest.mark.parametrize("v", [0, CURRENT + 1])
 def test_an_unknown_layout_is_refused(ops, v):
     text = _refused(ops, lambda: ops.mpm("debug", "packVersion", v), "version")
@@ -186,7 +313,8 @@ MODE_A = ["implicit", "quasiStatic", "mfImplicit", "mfQuasiStatic"]
 @pytest.mark.parametrize("dense", [False, True], ids=["alone", "beside-a-dense-body"])
 @pytest.mark.parametrize("drv", ["implicit", "quasiStatic"])
 def test_a_traction_on_a_light_body_acts_in_mode_a(ops, drv, dense):
-    """R7 of WP-1435 counts the load that reaches active nodes, by the rule of the step."""
+    """R7 of WP-1435 counts the load that reaches active nodes, by the rule of the step. [alone] is a control: with one
+    body the two rules agree, so it guards no repair."""
     _light_and_dense(ops, drv, dense)
     ops.mpm("traction", "q", "ymax", 0.0, 0.9, 0.5, 1.1, 0.0, -1000.0)
     _analysis(ops, drv)
@@ -250,7 +378,8 @@ def test_matrix_free_refuses_a_free_fe_dof(ops, drv, where):
     (True, "full", True, False), (True, "reduced", True, False)])
 def test_a_symmetric_system(ops, opening, tangent, refused, offers):
     """`mpm opening closed` makes the matrix unsymmetric under both settings of `mpm tangent`, so its
-    refusal does not send the user to `reduced`."""
+    refusal does not send the user to `reduced`. The other one does, and says for which materials that helps.
+    [False-reduced] is a control: it runs before and after, and guards no repair."""
     _pulled(ops, opening=opening, tangent=tangent)
     ops.system("ProfileSPD")
     go = lambda: ops.mpm("analyze", 1, 0.25)             # noqa: E731
@@ -259,7 +388,7 @@ def test_a_symmetric_system(ops, opening, tangent, refused, offers):
         assert err is None, text
         return
     text = _refused(ops, go, "unsymmetric")
-    assert ("mpm tangent reduced" in text) == offers, text
+    assert ("mpm tangent reduced" in text) == offers == ("symmetric only for an associated material" in text), text
     assert opening == bool(re.search(r"\bopening\b", text)) and "UmfPack" in text, text
 
 
@@ -331,16 +460,41 @@ def _tally(ops):
     return q
 
 
-def _pressed(ops):
+def _pressed(ops, cells=(8, 4)):
     """The two blocks of the harness in DruckerPrager soil with `mpm opening closed` and F-bar, one on the other.
     The upper one comes down and slides while its top is pulled up for the first ten steps, so it opens and presses
     at the same time, and its gaps then close again: only there does `mpm opening` change the stresses."""
-    _build(ops, "contact", mat=2)
+    _build(ops, "contact", mat=2, cells=cells)
     ops.mpm("opening", "closed")
     ops.mpm("antiLocking", "fbar")
     ops.mpm("velocity", 2, "uniform", 0.5, -0.5)
     ops.mpm("gridvel", "lid", "box", -0.1, 0.99, 1.1, 1.01, "v", "free", 0.5, "profile", 0.0, 1.0e-3,
             10 * STEP["contact"][1])
+
+
+def _pressed_and_counted(ops):
+    """`_pressed`, and beside it three more pairs of bodies, so that each of WP-319's six tallies has something to
+    count. A slab lies on another one on the fixed floor, whose `fix` keeps them apart (21, nHeldFlat). In the other
+    two pairs the particles of both bodies lie on one line, to the left and to the right of a grid node, so neither
+    is on one side of the other. With equal volumes the mass gradients cancel there and the centroids give the normal
+    (19, nFbCentroid); with unequal ones the gradient does (18, nFbGradient). Every one of them adds to 20."""
+    _pressed(ops, cells=(20, 4))
+    for body, y in ((3, 0.0), (4, HC)):
+        ops.mpm("body", body, "box", 2.0, y, 2.75, y + HC, "-ppc", 2, "-mat", 2, "-rho", RHO)
+    s, tag = 0.5 * HC, 1000
+    for body, x, y, V0 in ((5, 3.75 - s, 0.5, s * s), (5, 3.75 + s, 0.5, s * s),
+                           (6, 3.75 - 1.4 * s, 0.5, s * s), (6, 3.75 + s, 0.5, s * s),
+                           (7, 4.75 - s, 0.625, s * s), (7, 4.75 + s, 0.625, s * s),
+                           (8, 4.75 - 1.4 * s, 0.625, 2.0 * s * s), (8, 4.75 + s, 0.625, s * s)):
+        ops.mpm("particle", tag, body, 2, RHO, V0, "-x", x, y, "-lp", 0.5 * s, 0.5 * s)
+        tag += 1
+    for a, mu in ((3, 0.0), (5, 0.3), (7, 0.3)):
+        ops.mpm("contact", a, a + 1, "-mu", mu)
+
+
+def _all_six_count(q):
+    """None of the tallies 16 to 21 is 0 and no two are equal, so a lost or an exchanged one shows."""
+    assert all(q[16:]) and len(set(q[16:])) == 6, q
 
 
 def _tie(ops):
@@ -397,7 +551,7 @@ def test_the_two_kinds_of_warning_are_each_said_once(ops):
 
 
 def test_f_bar_the_gaps_and_contact_on_threads(ops):
-    """The same bits on 1, 2 and 4 threads."""
+    """The same bits on 1, 2 and 4 threads. A control: no fault of this kind was found, so it guards no repair."""
     hw = int(ops.ladrunoThreads(4))
     out = {}
     try:
@@ -430,11 +584,11 @@ def test_each_of_the_three_changes_the_run(ops, off):
 @pytest.mark.parametrize("seam", [False, True], ids=["contact", "contact-and-a-tie"])
 def test_a_pack_with_contact_rows(ops, ask, seam, tmp_path):
     """An explicit run with contact, F-bar and gaps, saved in the middle. A pack that holds the gaps (9 and
-    above) is written as asked, with a tie row too. Every version brings the contact row back. The tallies 16 to
+    above) is written as asked, with a tie row too. Every version brings the contact rows back. The tallies 16 to
     21 come back from version 11 only; an older pack says once that its run had another contact normal. The motion
     goes on bit for bit."""
     db, dt = str(tmp_path / "db"), STEP["contact"][1]
-    _pressed(ops)
+    _pressed_and_counted(ops)
     ops.mpm("analyze", 10, dt)
     if seam:
         if ask < 8:
@@ -452,13 +606,16 @@ def test_a_pack_with_contact_rows(ops, ask, seam, tmp_path):
     ops.mpm("analyze", 10, dt)
     end = _everything(ops)
     _acts(end)
+    _all_six_count(mid["contact"])
+    _all_six_count(end["contact"])
 
     err, text = _restored(ops, db, 1)
     assert err is None, text
     said = _named(text, OTHER_NORMAL, "WARNING")
     assert len(said) == int(written < CURRENT) and "tangent" not in text, text
-    assert all("version %d is older than 11 and carries 1 contact row(s)" % written in s for s in said), text
+    assert all("version %d is older than 11 and carries 4 contact row(s)" % written in s for s in said), text
     got = _everything(ops)
+    mid_fallbacks = mid["contact"][20]
     if written < CURRENT:
         assert got["contact"] == mid["contact"][:16] + [0.0] * 6
         mid.pop("contact"), got.pop("contact")
@@ -470,7 +627,9 @@ def test_a_pack_with_contact_rows(ops, ask, seam, tmp_path):
     assert err is None and _messages(text) == [], text
     got = _everything(ops)
     if written < CURRENT:                                # the cumulative ones count from the restore
-        assert got["contact"][:16] == end["contact"][:16] and got["contact"][17] != end["contact"][17]
+        q, r = got["contact"], end["contact"]
+        assert [v for k, v in enumerate(q) if k not in (17, 20)] == [v for k, v in enumerate(r) if k not in (17, 20)]
+        assert q[17] != r[17] and q[20] == r[20] - mid_fallbacks
         end.pop("contact"), got.pop("contact")
     assert got == end
 
@@ -503,7 +662,7 @@ def test_the_output_file_of_a_contact_run_with_gaps_and_f_bar(ops, tmp_path):
     import ladruno_format as lf
 
     db, out, dt = str(tmp_path / "db"), tmp_path / "run.ladruno", STEP["contact"][1]
-    _pressed(ops)
+    _pressed_and_counted(ops)
     ops.mpm("units", "m", "N", "s")
     ops.mpm("analyze", 10, dt)
     ops.mpm("debug", "packVersion", 10)
@@ -523,6 +682,6 @@ def test_the_output_file_of_a_contact_run_with_gaps_and_f_bar(ops, tmp_path):
     with h5py.File(out, "r") as f:
         on = f["MODEL_STAGE[0]/RESULTS/ON_DOMAIN"]
         got = {k: on[k]["DATA"][:, 0, :].tolist() for k in ("contactWork", "contactDissipation", "contactFallback")}
-    assert want[-1][17] != 0.0
+    _all_six_count(want[-1])
     assert got == {"contactWork": [[q[9], q[13]] for q in want], "contactDissipation": [q[16:18] for q in want],
                    "contactFallback": [q[18:21] for q in want]}
