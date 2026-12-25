@@ -55,6 +55,11 @@ public:
 	int getResponse(void);
 	int getResponseSensitivity(int gradNumber);
 
+	// Ladruno WP-307: the threaded recorder collect asks the element whether
+	// this id may run on a worker (Element::ladrunoThreadSafeResponse).
+	Element *ladrunoElement(void) const { return theElement; }
+	int ladrunoResponseID(void) const { return responseID; }
+
 private:
 	Element *theElement;
 	int responseID;

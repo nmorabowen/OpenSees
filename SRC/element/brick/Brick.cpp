@@ -2313,3 +2313,29 @@ Brick::ladrunoThreadSafeForm(void) const
       return false;
   return true;
 }
+
+// Ladruno WP-307 -- see Element.h. getResponse's own buffers are thread_local
+// (WP-192); each id's call graph:
+//   1 force, 2 stiff     getResistingForce / getTangentStiff: the form path
+//   3 stresses, 6 stress3D6   material getStress: the form path
+//   4 strains, 7 strain3D6    material getStrain: NOT on the form path, so every
+//                             material must also answer ladrunoThreadSafeStrain
+//   195 tangent-cache stats   reads this element's members only
+//   5 dampingStresses     never (Damping is not audited; form-safe implies none)
+bool
+Brick::ladrunoThreadSafeResponse(int responseID) const
+{
+  switch (responseID) {
+  case 1: case 2: case 3: case 6: case 195:
+    return this->ladrunoThreadSafeForm();
+  case 4: case 7:
+    if (!this->ladrunoThreadSafeForm())
+      return false;
+    for (int i = 0; i < 8; i++)
+      if (!materialPointers[i]->ladrunoThreadSafeStrain())
+        return false;
+    return true;
+  default:
+    return false;
+  }
+}

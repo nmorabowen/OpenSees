@@ -2427,6 +2427,16 @@ namespace detail {
 		// identically on every element on every step — unlatched it floods the log
 		// (and dominates the runtime) for the rest of the analysis.
 		bool m_size_warned;
+		// Ladruno WP-307: threaded collect. Per-row opt-in (an ElementResponse
+		// whose element answers ladrunoThreadSafeResponse(id)), re-derived when
+		// the bucket's responses change; per-row width reported by the workers
+		// so the mismatch warning is printed after the loop, on this thread.
+		int collectThreads(const detail::ProcessInfo& info);
+		std::vector<Response*> m_safe_for;
+		std::vector<char> m_safe;
+		int m_num_safe = 0;
+		int m_announced = 0;
+		std::vector<int> m_row_size;
 	};
 
 	/* ======================================================================

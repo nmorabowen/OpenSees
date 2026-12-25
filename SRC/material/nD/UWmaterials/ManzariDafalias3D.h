@@ -57,6 +57,8 @@ class ManzariDafalias3D : public ManzariDafalias
     
   //send back the strain
   const Vector& getStrain();
+  // Ladruno WP-307: getStrain returns mEpsilon_M, a thread_local.
+  bool ladrunoThreadSafeStrain(void) const { return true; }
   
   //send back the stress 
   const Vector& getStress();

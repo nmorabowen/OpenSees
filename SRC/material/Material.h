@@ -78,6 +78,13 @@ class Material : public TaggedObject, public MovableObject
     // Consulted by Element::ladrunoThreadSafeForm. Default false.
     virtual bool ladrunoThreadSafeForm(void) const { return false; }
 
+    // Ladruno WP-307. May getStrain() run concurrently on DIFFERENT instances?
+    // It is not on any form path, so ladrunoThreadSafeForm does not cover it; an
+    // element's recorder response that reads strains (Element::
+    // ladrunoThreadSafeResponse) consults this. True only after checking that
+    // getStrain returns per-instance or thread_local storage. Default false.
+    virtual bool ladrunoThreadSafeStrain(void) const { return false; }
+
   protected:
     
   private:

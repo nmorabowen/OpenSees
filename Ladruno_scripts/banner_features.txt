@@ -62,6 +62,7 @@ Ladruno recorder — -flush / -compress, 1 MiB chunks, in-place envelopes (WP-16
 Ladruno recorder — topology-keyed stages, persistent energy, RUN_ID (WP-165)
 Ladruno recorder — SWMR writes, survives a hard kill (WP-233)
 Ladruno recorder — off-thread chunk compression, threaded reactions (WP-251)
+Ladruno recorder — threaded element collect (WP-307)
 LadrunoMonitor — live SWMR-HDF5 analysis monitor
 LadrunoRigidBody — 6-DOF rigid body (finite-rotation slaving)
 LadrunoSolidShell — 8-node ANS/EAS solid-shell

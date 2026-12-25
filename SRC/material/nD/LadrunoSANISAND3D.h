@@ -86,6 +86,8 @@ class LadrunoSANISAND3D : public LadrunoSANISAND // Ladruno
 
   //send back the strain
   const Vector& getStrain();
+  // Ladruno WP-307: getStrain returns mEpsilon_M, a thread_local.
+  bool ladrunoThreadSafeStrain(void) const { return true; }
 
   //send back the stress
   const Vector& getStress();
