@@ -452,8 +452,9 @@ run the particle elements either: they move only inside `mpm analyze`.
 
 **Restart.** `database File <name>`, `save <n>` between `mpm analyze` calls (after the first
 mode-A step), then `restore <n>` — in the same process after `wipe` and `model basic …`, or in a
-new one — rebuild your analysis and continue. Without `wipe` the analysis you have can go on too: it gives the
-same bits as a new one (#1512; before, it could end the process with a segmentation fault). The particle state, the elements and their
+new one — rebuild your analysis and continue. Without `wipe`, `mpm analyze` can go on with the analysis
+you have: it gives the same bits as a new one (#1512; before, it could end the process with a segmentation
+fault). Plain `analyze` still needs a new one. The particle state, the elements and their
 materials, the grid nodes and the counters come back; re-issue `mpm output`. Right after a restore and
 until the next step, `mpm debug seam` returns zeros and `nodeReaction` of a tied node is 0 (a call of
 `reactions` then gives the node's other forces, without the tie's). In both modes, a database older than pack
