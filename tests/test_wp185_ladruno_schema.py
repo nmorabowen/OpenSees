@@ -57,8 +57,15 @@ RC_FAMILY = ("LadrunoRCConcrete", "LadrunoRCFiniteStrain")
 
 # Anchors: a capability is a promise apeGmsh gates on; dropping it must fail here
 # even after a rebuild. Each one's behaviour test is named in kCapabilities.
-PINNED_CAPABILITIES = ("mdStageFlagPreserved",       # apeGmsh#2517 / #2444
-                       "recorderLadrunoNodeRegion")  # WP-234
+PINNED_CAPABILITIES = (
+    "asdShellPDelta",            # WP-205 / WP-209 (ccbf92b33)
+    "beam3dPartialLoad",         # WP-098 / WP-200 (34df942c7) + forceBeamPartialLoad
+    "feastModalProperties",      # WP-203 (c83ee812e)
+    "forceBeamPartialLoad",      # upstream f4c791df6 + WP-098
+    "mdStageFlagPreserved",      # apeGmsh#2517 / #2444
+    "membraneDiaphragmOptions",  # WP-204 / WP-208 (b6d3e3d2)
+    "recorderLadrunoNodeRegion", # WP-234
+)
 
 
 # ---- what the source declares ------------------------------------------------
