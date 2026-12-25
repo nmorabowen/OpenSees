@@ -40,7 +40,9 @@
 #include <ElementalLoad.h>
 #include <FEM_ObjectBroker.h>
 #include <Information.h>
+#include <LadrunoElementLoadSupport.h>
 #include <LadrunoElementShell.h>
+#include <LadrunoMaterialStatus.h>
 #include <NDMaterial.h>
 #include <Node.h>
 #include <OPS_Globals.h>
@@ -560,6 +562,9 @@ LadrunoMembrane::setDomain(Domain *theDomain)
   m_geometryValid = false;
   m_framesResolved = false;
   m_activeBeamLoads.clear();
+  m_loadLost = false;
+  m_lostReported.clear();
+  m_revert = Revert::none;
   LadrunoShell::dropKi(Ki);
   m_massCache.invalidate();
 
@@ -1329,6 +1334,13 @@ LadrunoMembrane::tangentScale(void)
 int
 LadrunoMembrane::commitState(void)
 {
+  // #1546: some integrators ignore update()'s code (ArcLength1, HSConstraint,
+  // CentralDifferenceNoDamping, CentralDifferenceAlternative). Domain::commit
+  // drops this return code too; the refusal note fails the step.
+  if (m_loadLost) {
+    ladrunoNoteCommitRefusal();
+    return -1;
+  }
   int retVal = 0;
   if ((retVal = this->Element::commitState()) != 0) {
     opserr << "LadrunoMembrane::commitState() - failed in base class\n";
@@ -1343,6 +1355,7 @@ LadrunoMembrane::commitState(void)
 int
 LadrunoMembrane::revertToLastCommit(void)
 {
+  m_revert = Revert::reverted;
   if (m_theMaterial != nullptr) {
     return m_theMaterial->revertToLastCommit();
   }
@@ -1352,6 +1365,7 @@ LadrunoMembrane::revertToLastCommit(void)
 int
 LadrunoMembrane::revertToStart(void)
 {
+  m_revert = Revert::reverted;
   if (m_theMaterial != nullptr) {
     return m_theMaterial->revertToStart();
   }
@@ -1381,12 +1395,13 @@ LadrunoMembrane::update(void)
       }
     }
   }
+  int res = 0;
   if (m_theMaterial != nullptr && m_hasInPlaneStiff) {
     Vector eps2d(3);
     this->computeMeanInPlaneStrain(eps2d);
-    return m_theMaterial->setTrialStrain(eps2d);
+    res = m_theMaterial->setTrialStrain(eps2d);
   }
-  return 0;
+  return m_loadLost ? -1 : res;   // #1546
 }
 
 const Matrix &
@@ -1463,6 +1478,17 @@ LadrunoMembrane::getMass(void)
 void
 LadrunoMembrane::zeroLoad(void)
 {
+  // #1546: Domain::revertToLastCommit applies the loads once more. That is still
+  // the step that failed, so it does not repeat the message; the next one may.
+  if (m_revert == Revert::reverted) {
+    m_revert = Revert::reloaded;
+  } else {
+    if (m_revert == Revert::reloaded || !m_loadLost) {
+      m_lostReported.clear();
+    }
+    m_revert = Revert::none;
+  }
+  m_loadLost = false;
   if (m_Q.Size() == m_numDOF) {
     m_Q.Zero();
   }
@@ -1472,12 +1498,70 @@ LadrunoMembrane::zeroLoad(void)
   m_appliedGlobalTraction = {0.0, 0.0, 0.0};
 }
 
+// #1546: false when the frame's share of the panel is round-off (a frame along
+// the span of a -method oneway panel): nothing is lost there.
+bool
+LadrunoMembrane::frameTakesLoad(int frameIdx) const
+{
+  double area = 0.0;
+  for (const auto &seg : m_unitSubLoads) {
+    if (seg.frameIdx == frameIdx) {
+      area += 0.5 * (std::abs(seg.waUnit) + std::abs(seg.wbUnit)) * seg.length;
+    }
+  }
+  return area > 1.0e-12 * m_slabArea;
+}
+
+// #1546: fails this step; true when the message is still due
+bool
+LadrunoMembrane::loseLoad(Lost what, int tag)
+{
+  m_loadLost = true;
+  const std::pair<Lost, int> entry(what, tag);
+  if (std::find(m_lostReported.begin(), m_lostReported.end(), entry) != m_lostReported.end()) {
+    return false;
+  }
+  m_lostReported.push_back(entry);
+  return true;
+}
+
+void
+LadrunoMembrane::reportFrame(int frameIdx, const char *className, const char *why)
+{
+  int frameTag = m_frameInfos[frameIdx].frameTag;
+  if (!this->loseLoad(Lost::frame, frameTag)) {
+    return;
+  }
+  opserr << "ERROR LadrunoMembrane " << this->getTag() << " - frame " << frameTag << " ("
+         << className << ") " << why
+         << ": the slab load on it would be lost. The analysis step fails. Frames that support it: "
+         << ladrunoLoadSupporters(m_ndm == 3 ? LOAD_TAG_Beam3dPartialUniformLoad
+                                             : LOAD_TAG_Beam2dPartialUniformLoad)
+         << endln;
+}
+
 int
 LadrunoMembrane::addLoad(ElementalLoad *theLoad, double loadFactor)
 {
-  if (!m_framesResolved) {
-    if (this->resolveAndBuildTransfer() < 0) {
-      return -1;
+  // #1546: the frames as they are now. One may be missing (never made, removed, on
+  // another rank) or replaced since the transfer was built.
+  Domain *theDomain = this->getDomain();
+  bool frameMissing = false;
+  bool frameReplaced = false;
+  for (std::size_t k = 0; theDomain != nullptr && k < m_frameTags.size(); ++k) {
+    Element *frame = theDomain->getElement(m_frameTags[k]);
+    if (frame == nullptr) {
+      frameMissing = true;
+    } else if (m_framesResolved && frame != m_frameInfos[k].framePtr) {
+      frameReplaced = true;
+    }
+  }
+  if (!frameMissing) {
+    if (frameReplaced) {
+      m_framesResolved = false;
+    }
+    if (!m_framesResolved && this->resolveAndBuildTransfer() < 0) {
+      return -1;   // update() fails for the same reason
     }
   }
 
@@ -1518,8 +1602,12 @@ LadrunoMembrane::addLoad(ElementalLoad *theLoad, double loadFactor)
     qy = loadFactor * (wx * m_e1[1] + wy * m_e2[1]);
     qz = 0.0;
   } else {
-    opserr << "LadrunoMembrane::addLoad - load type " << type
-           << " unknown for element " << this->getTag() << "\n";
+    // #1546: a zero load factor (the revert to time 0) loses nothing
+    if (loadFactor != 0.0 && this->loseLoad(Lost::loadType, type)) {
+      opserr << "ERROR LadrunoMembrane " << this->getTag() << " - load type " << type
+             << " is not supported: the load would be lost. The analysis step fails. Use "
+             << "-surfaceLoad, -selfWeight or a full-span uniform -beamUniform" << endln;
+    }
     return -1;
   }
 
@@ -1528,6 +1616,48 @@ LadrunoMembrane::addLoad(ElementalLoad *theLoad, double loadFactor)
   qy = 0.0;
   qz = 0.0;
 #endif
+
+  // #1546: refuse before anything is applied when a frame is known to drop its
+  // share. A zero load loses nothing. (In 2-D the frames never get qz.)
+  const int frameLoadTag = (m_ndm == 3) ? LOAD_TAG_Beam3dPartialUniformLoad
+                                        : LOAD_TAG_Beam2dPartialUniformLoad;
+  const bool hasLoad = qx != 0.0 || qy != 0.0 || (m_ndm == 3 && qz != 0.0);
+  if (frameMissing) {   // m_frameInfos may point to a deleted element: use only the tags
+    for (int frameTag : m_frameTags) {
+      if (hasLoad && theDomain->getElement(frameTag) == nullptr &&
+          this->loseLoad(Lost::frame, frameTag)) {
+        opserr << "ERROR LadrunoMembrane " << this->getTag() << " - frame " << frameTag
+               << " does not exist: the load on the membrane would be lost. "
+               << "The analysis step fails." << endln;
+      }
+    }
+    return -1;
+  }
+  std::vector<bool> frameDrops(m_frameInfos.size(), false);
+  bool refused = false;
+  for (std::size_t k = 0; k < m_frameInfos.size(); ++k) {
+    if (m_frameInfos[k].framePtr == nullptr) {
+      continue;
+    }
+    const int classTag = m_frameInfos[k].framePtr->getClassTag();
+    const char *why = "cannot carry a trapezoidal or partial-span load";
+    const char *className = ladrunoDroppingClassName(classTag, frameLoadTag);
+    if (className == nullptr) {
+      why = "ignores every element load";
+      className = ladrunoLoadIgnoringClassName(classTag);
+    }
+    if (className == nullptr) {
+      continue;
+    }
+    frameDrops[k] = true;
+    if (hasLoad && this->frameTakesLoad(static_cast<int>(k))) {
+      this->reportFrame(static_cast<int>(k), className, why);
+      refused = true;
+    }
+  }
+  if (refused) {
+    return -1;
+  }
 
   double qn = qx * m_normal[0] + qy * m_normal[1] + qz * m_normal[2];
   m_appliedNormalPressure += qn;
@@ -1541,8 +1671,8 @@ LadrunoMembrane::addLoad(ElementalLoad *theLoad, double loadFactor)
       continue;
     }
     const auto &fInfo = m_frameInfos[seg.frameIdx];
-    if (fInfo.framePtr == nullptr) {
-      continue;
+    if (fInfo.framePtr == nullptr || frameDrops[seg.frameIdx]) {
+      continue;   // #1546: here a dropping frame has nothing to carry
     }
 
     double wxa_g = seg.waUnit * qx;
@@ -1560,24 +1690,38 @@ LadrunoMembrane::addLoad(ElementalLoad *theLoad, double loadFactor)
     double wyb = wxb_g * fInfo.vy[0] + wyb_g * fInfo.vy[1] + wzb_g * fInfo.vy[2];
     double wzb = wxb_g * fInfo.vz[0] + wyb_g * fInfo.vz[1] + wzb_g * fInfo.vz[2];
 
+    int frameRes = 0;
     if (m_ndm == 3) {
       auto ptr = std::make_unique<Beam3dPartialUniformLoad>(
           0, wya, wza, wxa, seg.aOverL, seg.bOverL, wyb, wzb, wxb, fInfo.frameTag);
       ElementalLoad *rawPtr = ptr.get();
       m_activeBeamLoads.push_back(std::move(ptr));
-      fInfo.framePtr->addLoad(rawPtr, 1.0);
+      frameRes = fInfo.framePtr->addLoad(rawPtr, 1.0);
     } else {
       auto ptr = std::make_unique<Beam2dPartialUniformLoad>(
           0, wya, wyb, wxa, wxb, seg.aOverL, seg.bOverL, fInfo.frameTag);
       ElementalLoad *rawPtr = ptr.get();
       m_activeBeamLoads.push_back(std::move(ptr));
-      fInfo.framePtr->addLoad(rawPtr, 1.0);
+      frameRes = fInfo.framePtr->addLoad(rawPtr, 1.0);
+    }
+
+    // #1546: a class that is not in the lists but says so itself (RockingBC: +1). The loads the
+    // other frames already have go away at the next zeroLoad.
+    if (frameRes != 0 && hasLoad && this->frameTakesLoad(seg.frameIdx)) {
+      this->reportFrame(seg.frameIdx, fInfo.framePtr->getClassType(),
+                        "did not accept its trapezoidal load");
+      refused = true;
+      continue;
     }
 
     double areaSeg = 0.5 * (seg.waUnit + seg.wbUnit) * seg.length;
     m_appliedTotalLoad(0) += areaSeg * qx;
     m_appliedTotalLoad(1) += areaSeg * qy;
     m_appliedTotalLoad(2) += areaSeg * qz;
+  }
+
+  if (refused) {
+    return -1;
   }
 
   // 1b. Emit off-span endpoint-clamped tributary loads at frame end nodes (Ladruno WP-209)

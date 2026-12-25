@@ -24,7 +24,9 @@
 // ElementalLoad::applyLoad() is void: when an element's addLoad() does not
 // know a load type it prints a warning (or not even that) and the load is
 // gone, while analyze() still returns 0. The eleLoad command asks here first
-// and refuses. A class or load type with no entry behaves as it always did.
+// and refuses (3-D -beamUniform); LadrunoMembrane asks about the frames it sends
+// its slab load to (3-D and 2-D). A class or load type with no entry behaves as
+// it always did.
 //
 // To cover another load type, add one row to theDroppedLoads in the .cpp.
 
@@ -39,6 +41,19 @@ class ID;
 // true when elements of class eleClassTag are known to drop loads of class
 // loadClassTag (a LOAD_TAG_*)
 bool ladrunoElementDropsLoad(int eleClassTag, int loadClassTag);
+
+// The class name when it does, 0 otherwise. Use it in messages: getClassType()
+// is wrong for some of these classes.
+const char *ladrunoDroppingClassName(int eleClassTag, int loadClassTag);
+
+// The class name when elements of this class ignore EVERY element load and say
+// nothing (addLoad() returns 0), 0 otherwise. Only LadrunoMembrane asks; eleLoad
+// does not. Only classes someone could use as a frame are listed.
+const char *ladrunoLoadIgnoringClassName(int eleClassTag);
+
+// The element commands that do carry this load, for messages ("" for a load type
+// with no row)
+const char *ladrunoLoadSupporters(int loadClassTag);
 
 // The same question for the element with this tag in the domain. false when the
 // element does not exist (yet, or on this rank): eleLoad keeps its old

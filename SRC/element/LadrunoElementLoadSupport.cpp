@@ -28,7 +28,10 @@
 #include <ID.h>
 #include <OPS_Globals.h>
 
-// upstream defines this one in DispBeamColumn3dWithSensitivity.cpp only
+// upstream defines these two in DispBeamColumn[23]dWithSensitivity.cpp only
+#ifndef ELE_TAG_DispBeamColumn2dWithSensitivity
+#define ELE_TAG_DispBeamColumn2dWithSensitivity 102030
+#endif
 #ifndef ELE_TAG_DispBeamColumn3dWithSensitivity
 #define ELE_TAG_DispBeamColumn3dWithSensitivity 1110000
 #endif
@@ -64,6 +67,36 @@ const ElementClass noBeam3dPartial[] = {
   {ELE_TAG_TimoshenkoBeamColumn3d, "TimoshenkoBeamColumn3d"},
 };
 
+// The same for LOAD_TAG_Beam2dUniformLoad and LOAD_TAG_Beam2dPartialUniformLoad.
+// Only LadrunoMembrane asks; the 2-D eleLoad command does not. BeamColumnwLHNMYS
+// drops the load too but cannot be listed: it is built with the class tag of
+// ElasticBeam2d, which carries it. Its addLoad() returns -1.
+const ElementClass noBeam2dPartial[] = {
+  {ELE_TAG_AxEqDispBeamColumn2d, "AxEqDispBeamColumn2d"},
+  {ELE_TAG_ComponentElement2d, "ComponentElement2d"},
+  {ELE_TAG_DispBeamColumn2dInt, "DispBeamColumn2dInt"},
+  {ELE_TAG_DispBeamColumn2dThermal, "DispBeamColumn2dThermal"},
+  {ELE_TAG_DispBeamColumn2dWithSensitivity, "DispBeamColumn2dWithSensitivity"},
+  {ELE_TAG_DispBeamColumnNL2d, "DispBeamColumnNL2d"},
+  {ELE_TAG_ElasticForceBeamColumn2d, "ElasticForceBeamColumn2d"},
+  {ELE_TAG_ElasticForceBeamColumnWarping2d, "ElasticForceBeamColumnWarping2d"},
+  {ELE_TAG_ForceBeamColumn2dThermal, "ForceBeamColumn2dThermal"},
+  {ELE_TAG_ForceBeamColumnCBDI2d, "ForceBeamColumnCBDI2d"},
+  {ELE_TAG_ForceBeamColumnWarping2d, "ForceBeamColumnWarping2d"},
+  {ELE_TAG_LadrunoMembrane, "LadrunoMembrane"},
+  {ELE_TAG_MixedBeamColumn2d, "MixedBeamColumn2d"},
+  {ELE_TAG_ModElasticBeam2d, "ModElasticBeam2d"},
+  {ELE_TAG_TimoshenkoBeamColumn2d, "TimoshenkoBeamColumn2d"},
+};
+
+// No addLoad(ElementalLoad *, double) of their own: Element::addLoad returns 0
+// and the load is gone. See ladrunoLoadIgnoringClassName().
+const ElementClass ignoresEveryLoad[] = {
+  {ELE_TAG_BeamGT, "BeamGT"},
+  {ELE_TAG_GradientInelasticBeamColumn2d, "GradientInelasticBeamColumn2d"},
+  {ELE_TAG_GradientInelasticBeamColumn3d, "GradientInelasticBeamColumn3d"},
+};
+
 struct DroppedLoad {
   int loadClassTag;
   const char *what;        // the load, as the user wrote it
@@ -81,6 +114,11 @@ const DroppedLoad theDroppedLoads[] = {
    "elasticBeamColumn, ElasticTimoshenkoBeam, dispBeamColumn, forceBeamColumn, "
    "LadrunoDispBeamColumn, LadrunoForceBeamColumn, LadrunoIMKBeam",
    noBeam3dPartial, count(noBeam3dPartial)},
+  {LOAD_TAG_Beam2dPartialUniformLoad,
+   "a trapezoidal or partial-span -beamUniform load (ndm 2)",
+   "elasticBeamColumn, ElasticTimoshenkoBeam, dispBeamColumn, forceBeamColumn, "
+   "LadrunoDispBeamColumn, LadrunoForceBeamColumn, LadrunoIMKBeam",
+   noBeam2dPartial, count(noBeam2dPartial)},
 };
 
 const DroppedLoad *findLoad(int loadClassTag)
@@ -102,11 +140,33 @@ const char *findClass(const DroppedLoad &load, int eleClassTag)
 
 } // namespace
 
+const char *
+ladrunoDroppingClassName(int eleClassTag, int loadClassTag)
+{
+  const DroppedLoad *load = findLoad(loadClassTag);
+  return load != 0 ? findClass(*load, eleClassTag) : 0;
+}
+
+const char *
+ladrunoLoadIgnoringClassName(int eleClassTag)
+{
+  for (const ElementClass &c : ignoresEveryLoad)
+    if (c.classTag == eleClassTag)
+      return c.name;
+  return 0;
+}
+
+const char *
+ladrunoLoadSupporters(int loadClassTag)
+{
+  const DroppedLoad *load = findLoad(loadClassTag);
+  return load != 0 ? load->supported : "";
+}
+
 bool
 ladrunoElementDropsLoad(int eleClassTag, int loadClassTag)
 {
-  const DroppedLoad *load = findLoad(loadClassTag);
-  return load != 0 && findClass(*load, eleClassTag) != 0;
+  return ladrunoDroppingClassName(eleClassTag, loadClassTag) != 0;
 }
 
 bool

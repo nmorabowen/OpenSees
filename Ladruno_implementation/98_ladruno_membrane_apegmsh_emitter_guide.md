@@ -18,7 +18,7 @@ tags:
 
 This guide specifies how **`apeGmsh`** should emit and post-process the two capabilities shipped in **WP-098** ([`98_ladruno_membrane_load_distribution_adr.md`](98_ladruno_membrane_load_distribution_adr.md) and [`LadrunoMembrane_guide.md`](LadrunoMembrane_guide.md)):
 
-1. **Non-Uniform (Partial / Trapezoidal) Frame Loads** (`LOAD_TAG_Beam2dPartialUniformLoad = 12`, `LOAD_TAG_Beam3dPartialUniformLoad = 121`) across all 2D and 3D OpenSees frame elements (`ElasticBeam`, `ModElasticBeam3d`, `ElasticTimoshenkoBeam`, `DispBeamColumn`, `LadrunoDispBeamColumn`, `ForceBeamColumn`, `ForceBeamColumnCBDI3d`, `ForceBeamColumn3dThermal`).
+1. **Non-Uniform (Partial / Trapezoidal) Frame Loads** (`LOAD_TAG_Beam2dPartialUniformLoad = 12`, `LOAD_TAG_Beam3dPartialUniformLoad = 121`) on the frame elements listed in section 1.1.
 2. **ETABS-Style Load-Distributing Membrane Element** (`element LadrunoMembrane`, `ELE_TAG_LadrunoMembrane = 33022`) supporting 4 load-transfer modes (`tributary`, `oneway`, `fea_poisson`, `fea_plate`), arbitrary $N$-gon perimeter polygons (`-nodes`), interior openings (`-hole`), supporting frame elements (`-frames`), isolated column/wall point supports (`-supportNodes`), and optional Guyan-condensed in-plane CST diaphragm stiffness and mass (`-thick`, `-mat`, `-E`, `-nu`, `-rho`, `-lumped`).
 
 ---
@@ -27,7 +27,14 @@ This guide specifies how **`apeGmsh`** should emit and post-process the two capa
 
 ### 1.1 Emitting Partial Trapezoidal Loads on Frame Elements
 
-Any `BeamUniformLoad` primitive in `apeGmsh` now supports partial span bounds `[aOverL, bOverL]` ($0 \le a/L < b/L \le 1$) and distinct start/end intensities $(w_a, w_b)$ on **every** 2D and 3D frame element type in Ladruno OpenSees.
+Any `BeamUniformLoad` primitive in `apeGmsh` now supports partial span bounds `[aOverL, bOverL]` ($0 \le a/L < b/L \le 1$) and distinct start/end intensities $(w_a, w_b)$ on the frame elements that implement it:
+
+| `ndm` | Elements that carry a partial or trapezoidal load |
+|---|---|
+| 3 and 2 | `elasticBeamColumn`, `ElasticTimoshenkoBeam`, `dispBeamColumn`, `forceBeamColumn`, `LadrunoDispBeamColumn`, `LadrunoForceBeamColumn`, `LadrunoIMKBeam` |
+| 3 only | `ModElasticBeam3d`, `forceBeamColumnCBDI`, `forceBeamColumnThermal` |
+
+The other beams only know the full-span uniform load, for example `mixedBeamColumn`, `elasticForceBeamColumn`, `timoshenkoBeamColumn` and `dispBeamColumnThermal`. The full lists are in `SRC/element/LadrunoElementLoadSupport.cpp`. On those, in 3D, `eleLoad` refuses a partial or trapezoidal load; in 2D it still accepts the load and the element drops it with a warning.
 
 #### 3D Frame Elements (`ndm == 3`)
 - **Full-span uniform load (3 numeric args after `-beamUniform`):**
@@ -127,6 +134,21 @@ Inside any `pattern Plain $patTag $tsTag { ... }`, `LadrunoMembrane` accepts sta
    eleLoad -ele $memTag -type -beamUniform $qy_local $qz_normal $qx_local
    ```
    Applies traction components $(q_{x,\text{local}}\,\hat{e}_1 + q_{y,\text{local}}\,\hat{e}_2 + q_{z,\text{normal}}\,\hat{n}) \times \text{loadFactor}$ per load pattern (ideal when Dead and Live patterns have different uniform pressures on the same membrane without changing `-pressure`).
+
+#### Which frames can carry a membrane
+
+The membrane sends its load to `-frames` as partial trapezoidal loads, so only the elements in the table of section 1.1 can carry it. With a frame that drops the load (such as `mixedBeamColumn`), ignores every element load (`gradientInelasticBeamColumn`, `BeamGT`) or refuses it (a truss, for example), the step fails (`analyze` returns a negative code) and the console names the membrane and the frame:
+
+```text
+ERROR LadrunoMembrane 100 - frame 3 (MixedBeamColumn3d) cannot carry a trapezoidal or partial-span load: the slab load on it would be lost. ...
+```
+
+- Older builds returned 0 and lost that part of the slab load (#1546). `apeGmsh` should check the frame type before it emits the membrane.
+- The check runs when a load is applied. Such frames are fine under a membrane that has no load, a zero load, or a load that goes only to `-supportNodes`, and as the frames parallel to the span of a `-method oneway` panel.
+- To recover, remove the load pattern or change the frame element, then analyze again.
+- The step also fails, with one message, when load is applied to a membrane with a `-frames` tag that does not exist, or when the membrane gets a load type it does not know (`-beamPoint`, a partial `-beamUniform`). Without load, a missing frame is still accepted, so the membrane can be declared before its frames.
+- `eleLoad` applied directly to a `gradientInelasticBeamColumn` or `BeamGT` is still lost without a message; only the membrane checks these two.
+- In `OpenSeesMP` the frames must be on the same rank as the membrane. On a refusal only the rank that holds the membrane fails; the other ranks can wait forever in the shared solver, so check the frame types before a parallel run.
 
 #### ETABS Area Object Mapping (`etabs_import.py`)
 | ETABS Shell / Deck Type | Recommended `LadrunoMembrane` Configuration |
