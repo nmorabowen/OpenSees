@@ -27,6 +27,7 @@ _SRC = os.path.join(os.path.dirname(_HERE), "SRC")
 _MAT = os.path.join(_SRC, "material", "nD", "LadrunoSANISAND.cpp")
 _HDR = os.path.join(_SRC, "material", "LadrunoMaterialStatus.h")
 _FILES = ["material/nD/LadrunoSANISAND3D.cpp", "material/nD/LadrunoSANISANDPlaneStrain.cpp",
+          "material/nD/LadrunoSANISANDAxiSymmetric.cpp",
           "material/nD/LadrunoSANISANDSasME.cpp", "material/nD/UWmaterials/ManzariDafalias.cpp",
           "material/nD/UWmaterials/ManzariDafalias3D.cpp",
           "material/nD/UWmaterials/ManzariDafaliasPlaneStrain.cpp", "material/nD/NDMaterial.cpp",

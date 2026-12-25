@@ -80,6 +80,7 @@ FAMILY = {
     "LadrunoSANISAND": (_ND / "LadrunoSANISAND.cpp", 4),
     "LadrunoSANISAND3D": (_ND / "LadrunoSANISAND3D.cpp", 2),
     "LadrunoSANISANDPlaneStrain": (_ND / "LadrunoSANISANDPlaneStrain.cpp", 2),
+    "LadrunoSANISANDAxiSymmetric": (_ND / "LadrunoSANISANDAxiSymmetric.cpp", 2),
 }
 _COMMENT_OR_STRING = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'',
                                 re.S)

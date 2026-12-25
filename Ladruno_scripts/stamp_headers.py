@@ -92,6 +92,7 @@ GLOBS = [
     "SRC/material/nD/LadrunoSANISANDKernelTypes.h",   # WP-279
     "SRC/material/nD/LadrunoSANISANDSasMEKernel.h",   # WP-286
     "SRC/material/nD/LadrunoSANISANDPlaneStrain.*",
+    "SRC/material/nD/LadrunoSANISANDAxiSymmetric.*",
     "SRC/material/nD/LadrunoConcrete3D.*", "SRC/material/nD/LadrunoConcrete3DKernel.h",
     "SRC/material/nD/LadrunoHS.*", "SRC/material/nD/LadrunoHSKernel.h",
     "SRC/material/nD/LadrunoHardening.h",

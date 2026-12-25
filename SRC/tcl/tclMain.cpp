@@ -270,6 +270,7 @@ static void OPS_PrintLadrunoFeatures(FILE *out)
 "        • ASDConcrete3D/1D, ASDSteel1D — -implexClock step, fixed IMPL-EX ratio (WP-260r)\n"
 "        • LadrunoRCConcrete/FiniteStrain — -implexClock step, fixed IMPL-EX ratio (WP-260r2)\n"
 "        • LadrunoAEM — 2D/3D concrete slip memory & Sargin compression (#1428)\n"
+"        • LadrunoSANISAND — axisymmetric view [rr, zz, tt, rz] for round footings (#1506)\n"
 "\n";
     // FEATURES-END
 

@@ -68,6 +68,7 @@ target_sources(OPS_Material
     LadrunoSANISAND.cpp
     LadrunoSANISAND3D.cpp
     LadrunoSANISANDPlaneStrain.cpp
+    LadrunoSANISANDAxiSymmetric.cpp
     LadrunoSANISANDSasME.cpp
     LadrunoRCConcrete.cpp
     LadrunoRCFiniteStrain.cpp
@@ -165,6 +166,7 @@ target_sources(OPS_Material
     LadrunoSANISAND.h
     LadrunoSANISAND3D.h
     LadrunoSANISANDPlaneStrain.h
+    LadrunoSANISANDAxiSymmetric.h
     # Ladruno WP-272: the extracted IntScheme-1 kernel (header-only)
     LadrunoSANISANDKernel.h
     LadrunoSANISANDKernelGlue.h
