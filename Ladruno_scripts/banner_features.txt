@@ -133,4 +133,5 @@ LadrunoSANISAND — SAS-ME (IntScheme 129) -dualTangent on, exact substep-chain 
 LadrunoSANISAND — -dualFreezeStep diagnostic, frozen substep size (WP-311)
 LadrunoDual — SSE2 lanes and fused accumulate, bit-identical (WP-313)
 ladrunoActivate — element birth/death, sparsity kept, Pardiso reuse (WP-296)
+ASDConcrete3D/1D, ASDSteel1D — -implexClock step, fixed IMPL-EX ratio (WP-260r)
 LadrunoAEM — 2D/3D concrete slip memory & Sargin compression (#1428)

@@ -208,4 +208,20 @@ struct LadrunoFailedStepRevertScope {
     LadrunoFailedStepRevertScope &operator=(const LadrunoFailedStepRevertScope &);
 };
 
+// Ladruno WP-260r: "no analysis step is open". True from the end of Domain::commit(), from Domain::revertToLastCommit()
+// and from a restore, until the next step starts (Domain::analysisStep, or applyLoad with a time increment other than 0).
+// Materials are still evaluated in between, at the committed strain: by the update that ends a revert, and by every
+// force request to an element without update() (ShellMITC4, ShellNLDKGQ, BbarBrick, ...), recorders included. An
+// IMPL-EX material that extrapolates with a constant ratio must use 0 there, or it reports a state one extrapolation
+// ahead of the converged one. ops_Dt cannot tell: the recorders run with the ops_Dt of the finished step, and an iterate
+// on a plateau under DisplacementControl can have an increment of exactly 0.
+// Written on the main thread, outside the element loops; read inside them.
+inline std::atomic<bool> &ladrunoBetweenStepsFlag(void)
+{
+    static std::atomic<bool> nBetweenSteps(false);
+    return nBetweenSteps;
+}
+inline bool ladrunoBetweenSteps(void) { return ladrunoBetweenStepsFlag().load(std::memory_order_relaxed); }
+inline void ladrunoSetBetweenSteps(bool between) { ladrunoBetweenStepsFlag().store(between, std::memory_order_relaxed); }
+
 #endif
