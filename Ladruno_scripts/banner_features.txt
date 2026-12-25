@@ -141,3 +141,4 @@ ASDConcrete3D/1D, ASDSteel1D — -implexClock step, fixed IMPL-EX ratio (WP-260r
 LadrunoRCConcrete/FiniteStrain — -implexClock step, fixed IMPL-EX ratio (WP-260r2)
 LadrunoAEM — 2D/3D concrete slip memory & Sargin compression (#1428)
 LadrunoSANISAND — axisymmetric view [rr, zz, tt, rz] for round footings (#1506)
+LadrunoLST — -type AxiSymmetric, 6-node triangle for round footings (#1398)

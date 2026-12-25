@@ -717,6 +717,7 @@ initopensees(void)
 "        • LadrunoRCConcrete/FiniteStrain — -implexClock step, fixed IMPL-EX ratio (WP-260r2)\n"
 "        • LadrunoAEM — 2D/3D concrete slip memory & Sargin compression (#1428)\n"
 "        • LadrunoSANISAND — axisymmetric view [rr, zz, tt, rz] for round footings (#1506)\n"
+"        • LadrunoLST — -type AxiSymmetric, 6-node triangle for round footings (#1398)\n"
 "\n";
         // FEATURES-END
         PySys_FormatStdout("%s\n", kFeatures);
