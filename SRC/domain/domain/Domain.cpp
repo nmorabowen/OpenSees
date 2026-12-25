@@ -1165,6 +1165,7 @@ Domain::clearAll(void) {
   currentTime = 0.0;
   committedTime = 0.0;
   dT = 0.0;
+  ladrunoSetBetweenSteps(false);   // Ladruno WP-260r
 
   this->setModalDampingFactors(0);
 
@@ -2126,6 +2127,7 @@ Domain::applyLoad(double timeStep)
     // set the current pseudo time in the domai to be newTime
     currentTime = timeStep;
     dT = currentTime - committedTime;
+    if (dT != 0.0) ladrunoSetBetweenSteps(false);   // Ladruno WP-260r: loads re-applied at the committed time open no step
 
     //
     // first loop over nodes and elements getting them to first zero their loads
@@ -2403,6 +2405,7 @@ Domain::commit(void)
     // set the new committed time in the domain
     committedTime = currentTime;
     dT = 0.0;
+    ladrunoSetBetweenSteps(true);   // Ladruno WP-260r: before the recorders
 
     // Ladruno (ADR-41 D1): a held-load within-step augmentation sweep (analyze_augmented at a
     // zero load increment) re-commits this Domain once per Uzawa pass to let theContactDomain
@@ -2430,6 +2433,7 @@ Domain::commit(void)
 int
 Domain::revertToLastCommit(void)
 {
+    ladrunoSetBetweenSteps(true);   // Ladruno WP-260r: for the element reverts and the update() at the end
     // 
     // first invoke revertToLastCommit  on all nodes and elements in the domain
     //
@@ -2960,6 +2964,7 @@ Domain::updateParameter(int tag, double value)
 int
 Domain::analysisStep(double dT)
 {
+  ladrunoSetBetweenSteps(false);   // Ladruno WP-260r: a step starts, whatever its time increment
   return 0;
 }
 
@@ -4494,6 +4499,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
       }
     }
 
+    ladrunoSetBetweenSteps(true);   // Ladruno WP-260r: the update() below evaluates the committed state just received
     Element *theEle;
     ElementIter &theElements = this->getElements();
     while ((theEle = theElements()) != 0) {

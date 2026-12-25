@@ -156,6 +156,25 @@ def test_a_failed_step_shows_the_committed_state(mat):
         assert after[0] == pytest.approx(before[0], rel=1e-9)
 
 
+@pytest.mark.parametrize("element", decks.SHELLS)
+def test_forces_read_between_steps_are_those_of_the_converged_step(element, tmp_path):
+    """Three of these shells have no update(): every force request evaluates the materials again at the committed
+    strain. No step is open then, so `step` must use the ratio 0, or the force is one extrapolation ahead (3.29
+    instead of 3.57 per unit area of concrete here). The reference is `reactions` without the flag, which sets
+    ops_Dt = 0 and with it the default ratio."""
+    want = decks.shell_forces(ops, element, None, str(tmp_path))["reactions"]
+    got = decks.shell_forces(ops, element, "step", str(tmp_path))
+    assert got == {k: pytest.approx(want, rel=2.0e-5) for k in got}, (element, want)
+
+
+def test_a_step_with_a_zero_increment_is_still_a_step():
+    """The ratio is 0 only while no step is open, not whenever ops_Dt is 0: under DisplacementControl an iterate on a
+    plateau can have an increment of exactly 0, and the law must not change inside the step."""
+    held = [1.0] * 15 + [0.0]
+    on, off = (decks.run_point(ops, "concrete1d", c, held)[-1][-1] for c in ("step", None))
+    assert on > 1.0e-2 and off < 1.0e-9, (on, off)
+
+
 # ------------------------------------------------------------------------------------------------ cut-back
 def _err(rows, i, j):
     return max(r[-1] for r in rows[i:j])

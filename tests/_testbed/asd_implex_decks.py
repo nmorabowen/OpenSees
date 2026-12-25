@@ -312,6 +312,72 @@ def after_a_failed_step(ops, mat, clock, nsteps=15):
     return before, after
 
 
+# ASDShellQ4 evaluates its materials in update(). The other three have no update(): they evaluate them whenever a
+# force or a tangent is asked for, also when no step is open.
+SHELLS = ("ASDShellQ4", "ShellMITC4", "ShellDKGQ", "ShellNLDKGQ")
+
+
+def shell_forces(ops, element, clock, folder, nsteps=15):
+    """One layered shell (ASDConcrete3D and ASDSteel1D bars) stretched past cracking in equal LoadControl steps.
+    Returns the axial force of the last converged step read in every way there is: right after the step, then after a
+    refused step, then restored from a database into an empty model."""
+    import os
+
+    def analysis():
+        ops.constraints("Transformation")
+        ops.numberer("Plain")
+        ops.system("FullGeneral")
+        ops.test("NormDispIncr", 1.0e-10, 30, 0)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+
+    def force():
+        f = ops.eleForce(1)
+        return f[6] + f[12]
+
+    def reaction():
+        ops.reactions()
+        return -ops.nodeReaction(1, 1) - ops.nodeReaction(4, 1)
+
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.nDMaterial("ASDConcrete3D", 1, E_C, 0.2, *LAWS, "-implex", *clock_args(clock))
+    ops.uniaxialMaterial("ASDSteel1D", 2, *STEEL, "-implex", *clock_args(clock))
+    ops.nDMaterial("PlateRebar", 4, 2, 0.0)
+    ops.section("LayeredShell", 1, 5, 1, 0.25, 1, 0.25, 4, 0.01, 1, 0.25, 1, 0.25)
+    for i, (x, y, _) in enumerate(CUBE[:4], 1):
+        ops.node(i, float(x), float(y), 0.0)
+        ops.fix(i, 0 if x else 1, 0 if y else 1, 1, 1, 1, 1)
+    ops.element(element, 1, 1, 2, 3, 4, 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for d in (2, 3):
+        ops.sp(d, 1, UNIT["concrete3d"])
+    files = [os.path.join(folder, f"{element}_{clock}_{k}.out") for k in ("ele", "node")]
+    ops.recorder("Element", "-file", files[0], "-ele", 1, "force")
+    ops.recorder("Node", "-file", files[1], "-node", 1, 4, "-dof", 1, "reaction")
+    analysis()
+    assert ops.analyze(nsteps) == 0
+    out = {"eleForce": force(), "reactions": reaction()}
+    ops.remove("recorders")
+    rows = [[float(v) for v in open(f).read().split("\n")[nsteps - 1].split()] for f in files]
+    out["element recorder"], out["reaction recorder"] = rows[0][6] + rows[0][12], -sum(rows[1])
+    ops.test("NormDispIncr", 1.0e-30, 1, 0)
+    assert ops.analyze(1) != 0
+    out["eleForce after a refused step"], out["reactions after a refused step"] = force(), reaction()
+    db = os.path.join(folder, f"{element}_{clock}_db")
+    ops.database("File", db)
+    ops.save(1)
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.database("File", db)
+    ops.restore(1)
+    out["eleForce after a restore"], out["reactions after a restore"] = force(), reaction()
+    ops.wipe()
+    return out
+
+
 def sp_series(ops, mat, clock, sched, *, implex=True):
     """`series` with the spring end driven by an imposed displacement under LoadControl. Rows [u2, stress,
     implexError]."""

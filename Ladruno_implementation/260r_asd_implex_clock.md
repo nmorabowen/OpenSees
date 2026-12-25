@@ -32,9 +32,13 @@ That holds for `LoadControl` and for a transient analysis with one evaluation ti
 `DisplacementControl` and arc-length, `ops_Dt` is the increment of the load factor, which is an unknown: it
 changes at every iteration, and the law with it. No element tangent contains that term, so Newton keeps chasing it.
 
-`step` sets `f = 1`: every step repeats the last committed increment of `x`, whatever `ops_Dt` does. The one
-exception is the update that follows a failed step, which uses 0, so that stresses and reactions read after
-`analyze` fails are those of the last converged state.
+`step` sets `f = 1`: every step repeats the last committed increment of `x`, whatever `ops_Dt` does.
+
+While no step is open, `step` uses 0. Materials are evaluated then too: by the update after a failed step or a
+restore, and by every force request to an element without `update()` (`ShellMITC4`, `ShellDKGQ`, `ShellNLDKGQ`,
+`BbarBrick` and others), recorders included. With 0 those forces and stresses are the ones of the last converged step.
+The default law has no such rule. On those elements its `eleForce` and element-force recorder are one extrapolation
+ahead, while `reactions` is right (#1490).
 
 ## When to use it
 

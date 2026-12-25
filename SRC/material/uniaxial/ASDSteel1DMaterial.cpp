@@ -46,7 +46,7 @@
 #include <mutex>
 #include <vector>
 #include <LadrunoThreads.h>   // Ladruno WP-239
-#include <LadrunoMaterialStatus.h>   // Ladruno WP-260r: ladrunoFailedStepRevert
+#include <LadrunoMaterialStatus.h>   // Ladruno WP-260r: ladrunoBetweenSteps
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -2228,8 +2228,8 @@ int ASDSteel1DMaterial::setTrialStrain(double v, double r)
 	}
 	// time factor for explicit extrapolation
 	double time_factor = 1.0;
-	if (params.implex && params.implex_clock_step)   // Ladruno WP-260r: ratio 1; 0 in the update after a failed step, to show the committed state
-		time_factor = ladrunoFailedStepRevert() ? 0.0 : 1.0;
+	if (params.implex && params.implex_clock_step)   // Ladruno WP-260r: ratio 1; 0 while no step is open, to show the committed state
+		time_factor = ladrunoBetweenSteps() ? 0.0 : 1.0;
 	else if (params.implex && (dtime_n_commit > 0.0))
 		time_factor = dtime_n / dtime_n_commit;
 	
@@ -2878,7 +2878,7 @@ int ASDSteel1DMaterial::homogenize(bool do_implex)
 	// time factor for explicit extrapolation
 	double time_factor = 1.0;
 	if (params.implex && do_implex && params.implex_clock_step)   // Ladruno WP-260r: as in setTrialStrain
-		time_factor = ladrunoFailedStepRevert() ? 0.0 : 1.0;
+		time_factor = ladrunoBetweenSteps() ? 0.0 : 1.0;
 	else if (params.implex && do_implex && (dtime_n_commit > 0.0))
 		time_factor = dtime_n / dtime_n_commit;
 
