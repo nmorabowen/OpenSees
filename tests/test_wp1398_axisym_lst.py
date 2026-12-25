@@ -590,11 +590,9 @@ def test_tangent_of_a_dilating_sand():
             f.append(np.array(ops.eleResponse(1, "force")))
         Kfd[:, j] = (f[0] - f[1]) / (2 * h)
     ops.wipe()
-    # eleResponse returns the matrix row by row or column by column: accept the one that matches
-    err = [np.linalg.norm(M - Kfd) / np.linalg.norm(Kfd) for M in (K, K.T)]
-    asym = np.linalg.norm(Kfd - Kfd.T) / np.linalg.norm(Kfd)
-    assert asym > 1e-3, asym
-    assert min(err) <= 1e-6, err
+    norm = np.linalg.norm(Kfd)
+    assert np.linalg.norm(Kfd - Kfd.T) > 1e-3 * norm
+    assert np.linalg.norm(K - Kfd) <= 1e-6 * norm, np.linalg.norm(K - Kfd) / norm
 
 
 def _cylinder(mat, n, a, b, du, steps, p0):
@@ -685,16 +683,21 @@ def test_round_footing_on_clay():
 #  6. steps that must fail, restore, dynamics, responses, Tcl
 # =============================================================================================
 def test_a_material_refusal_fails_the_step():
-    """One wild trial increment on a pressure-dependent sand: a material refuses, and the code
-    that reaches analyze() is negative whatever the other points return."""
+    """A strain LadrunoConcrete3D cannot integrate stops the solution (analyze returns -3). With the
+    code lost in update() the step converges on the stale stress and dies only at the commit
+    (-4), because this material also refuses there; others do not."""
+    from test_ladrunoConcrete3D_element import _mat as concrete
     _model(_ONE)
-    ops.nDMaterial("LadrunoHS", 1, *DENSE_HOSTUN, "-sig0", 100.0)
+    concrete(1)
     _elements(_CONN, 1)
     for k in range(1, 7):
         ops.fix(k, 1, 1)
     _static(system="FullGeneral", constraints="Plain")     # Transformation would reset the imposed u to 0
-    ops.setNodeDisp(3, 2, float("nan"), "-commit")
-    assert ops.analyze(1) < 0
+    for scale, want in ((0.01, 0), (1.0, -3)):             # the small strain is integrated
+        for i, (r, z) in enumerate(_ONE):
+            ops.setNodeDisp(i + 1, 1, scale * -9.7e-4 * r, "-commit")
+            ops.setNodeDisp(i + 1, 2, scale * (-8.3e-4 * z - 9.7e-4 * r), "-commit")
+        assert ops.analyze(1) == want, scale
     ops.wipe()
 
 
