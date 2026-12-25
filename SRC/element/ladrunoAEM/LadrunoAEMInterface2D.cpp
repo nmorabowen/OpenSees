@@ -449,6 +449,19 @@ LadrunoAEMInterface2D::commitState(void)
       // Re-evaluate after separation or transition to permanent apart so P_/K_
       // reflect the post-cut or zero apart response in the same commit.
       this->update();
+      if (Kc != nullptr) {
+        bool anyMatrixForce = false;
+        for (size_t s = 0; s < iface_.springs.size(); ++s) {
+          const LadrunoAEMKernel2D::MatrixSpringState& tr = iface_.springs[s].trial;
+          if (tr.sig_c != 0.0 || tr.tau_c != 0.0) {
+            anyMatrixForce = true;
+            break;
+          }
+        }
+        if (!anyMatrixForce) {
+          *Kc = K_;
+        }
+      }
     }
     this->syncActingRayleighFactors();
   }

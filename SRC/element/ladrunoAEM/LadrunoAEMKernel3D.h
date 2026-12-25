@@ -50,6 +50,7 @@
 #define LadrunoAEMKernel3D_h
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -358,7 +359,7 @@ struct Spring3DState {
   double eps_max_t = 0.0;
   double eps_max_c = 0.0;
   double eps_p_c = 0.0;
-  double eps_cut_c = 0.0;  // exact compressive onset strain when cut (0 if cut in tension/shear)
+  double eps_cut_c = 0.0;  // Mode F: compressive strain at a crushing cut. Mode A: e0, the strain of a strip that hangs outside its partner (ADR 310 D10)
   double gam_p1 = 0.0;     // committed plastic shear slip along t1 on cracked face (Round 20 P2)
   double gam_p2 = 0.0;     // committed plastic shear slip along t2 on cracked face (Round 20 P2)
   double sig_c = 0.0;
@@ -938,7 +939,7 @@ inline void evalCompressionCurve3D(
   }
 }
 
-// Mode-A post-cut contact law for one 3D concrete spring (#1477, #1467; reference: after_cut_law.py).
+// Mode-A post-cut contact law for one 3D concrete spring (#1477, #1467; ADR 310 D10).
 // Shared by evalSpring3DP4a and evalSpring3DPrincipal.
 inline void evalModeACutSpring3D(
     const MatrixMat3D& mat,
@@ -1016,7 +1017,14 @@ inline void evalModeACutSpring3D(
     DT[0][1] = g * Ks;
     DT[1][2] = g * Ks;
     const double b = std::hypot(T[0], T[1]);
-    if (b > cap && b > 0.0) {
+    // A cut spring sitting on its friction limit (within rounding) sticks so
+    // Newmark's start-of-step re-evaluation at the committed pose uses the
+    // stick tangent (ADR 310 D10).
+    const double dsNorm = std::hypot(dt1, dt2);
+    const double sNorm = std::hypot(sp.state.gam_p1 * L, sp.state.gam_p2 * L);
+    const double slipMargin =
+        cap * (1.0 + 1.0e-10) + 8.0 * DBL_EPSILON * Ks * (dsNorm + sNorm);
+    if (b > slipMargin) {
       const double u0 = T[0] / b;
       const double u1 = T[1] / b;
       const double ratio = cap / b;
@@ -1052,7 +1060,9 @@ inline void evalModeACutSpring3D(
 }
 
 // Mode-A post-cut contact law for 3D MAT3D_GF_TENSILE (elastic compression with
-// overlap and e0, no tension, no shear). Called on every evaluation after cut commits.
+// overlap, e0, and non-increasing energy when a strip's share grows; ADR 310 D10).
+// Called on every evaluation after cut commits; gam_p1/gam_p2 store the slip strain
+// so a* = share(committed slip) without adding a state field (0 before cut -> a* = 1).
 inline void evalModeACutGfTensile3D(
     const MatrixMat3D& mat,
     Spring3D& sp,
@@ -1061,7 +1071,8 @@ inline void evalModeACutGfTensile3D(
     double width2,
     double fLoc[3],
     double dLocMat[9]) {
-  const double invL = 1.0 / sp.length;
+  const double L = sp.length;
+  const double invL = 1.0 / L;
   const double dn = dLoc[0];
   const double dt1 = dLoc[1];
   const double dt2 = dLoc[2];
@@ -1074,23 +1085,39 @@ inline void evalModeACutGfTensile3D(
   const double daDdt1 = da1Ddt1 * a2;
   const double daDdt2 = a1 * da2Ddt2;
 
+  double aStar1 = 1.0, daStar1 = 0.0;
+  double aStar2 = 1.0, daStar2 = 0.0;
+  evalStripShare3D(sp.strip_y1, sp.strip_d1, width1, sp.state.gam_p1 * L, aStar1, daStar1);
+  evalStripShare3D(sp.strip_y2, sp.strip_d2, width2, sp.state.gam_p2 * L, aStar2, daStar2);
+  const double aStar = aStar1 * aStar2;
+
   const double e = -dn * invL;
   const double ePos = (e > 0.0) ? e : 0.0;
-  const double e0 = (a > 0.0) ? std::min(sp.state.eps_cut_c, ePos) : ePos;
-  sp.trial.eps_cut_c = e0;
+  const double e0Base = (a > 0.0) ? std::min(sp.state.eps_cut_c, ePos) : ePos;
+  const double x = std::max(0.0, e - e0Base);
 
-  const double eEff = e - e0;
   double sig = 0.0;
-  if (a > 0.0 && eEff > 0.0) {
-    const double s0 = mat.E * eEff;
-    sig = -a * s0;
-    dLocMat[0] = a * mat.E * invL * sp.area;
-    dLocMat[1] = -s0 * daDdt1 * sp.area;
-    dLocMat[2] = -s0 * daDdt2 * sp.area;
+  if (a > aStar + 1.0e-12) {
+    sp.trial.eps_cut_c = e0Base + (1.0 - aStar / a) * x;
+    if (x > 0.0 && aStar > 0.0) {
+      sig = -aStar * mat.E * x;
+      dLocMat[0] = aStar * mat.E * invL * sp.area;
+    }
+  } else {
+    sp.trial.eps_cut_c = e0Base;
+    if (a > 0.0 && x > 0.0) {
+      const double s0 = mat.E * x;
+      sig = -a * s0;
+      dLocMat[0] = a * mat.E * invL * sp.area;
+      dLocMat[1] = -s0 * daDdt1 * sp.area;
+      dLocMat[2] = -s0 * daDdt2 * sp.area;
+    }
   }
   fLoc[0] = sig * sp.area;
   fLoc[1] = 0.0;
   fLoc[2] = 0.0;
+  sp.trial.gam_p1 = dt1 * invL;
+  sp.trial.gam_p2 = dt2 * invL;
   sp.trial.sig_c = sig;
   sp.trial.tau1_c = 0.0;
   sp.trial.tau2_c = 0.0;
@@ -3718,7 +3745,8 @@ inline uint8_t computeInterfaceStateCode3D(const Interface3DData& iface, bool is
             shearSlip = true;
           }
         }
-        if (!iface.mat.principal && epsCr > 0.0 && st.eps_max_t < epsCr * (1.0 - 1.0e-9)) {
+        if (!iface.mat.principal && !(isModeA && st.cut) &&
+            epsCr > 0.0 && st.eps_max_t < epsCr * (1.0 - 1.0e-9)) {
           shearSlip = true;
         }
       }

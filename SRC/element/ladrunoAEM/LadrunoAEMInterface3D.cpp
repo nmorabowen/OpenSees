@@ -502,6 +502,19 @@ LadrunoAEMInterface3D::commitState(void)
       iface_, ui, qCommit_[0], uj, qCommit_[1]);
   if (needUpdate) {
     this->update();
+    if (Kc != nullptr) {
+      bool anyMatrixForce = false;
+      for (size_t s = 0; s < iface_.springs.size(); ++s) {
+        const LadrunoAEMKernel3D::Spring3DState& tr = iface_.springs[s].trial;
+        if (tr.sig_c != 0.0 || tr.tau1_c != 0.0 || tr.tau2_c != 0.0) {
+          anyMatrixForce = true;
+          break;
+        }
+      }
+      if (!anyMatrixForce) {
+        *Kc = K_;
+      }
+    }
   }
   this->syncActingRayleighFactors();
   return 0;

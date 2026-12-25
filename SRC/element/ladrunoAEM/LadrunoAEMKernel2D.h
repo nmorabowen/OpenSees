@@ -37,6 +37,7 @@
 #define LadrunoAEMKernel2D_h
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -194,7 +195,7 @@ struct MatrixSpringState {
     double eps_max_t = 0.0;
     double eps_max_c = 0.0;
     double eps_p_c = 0.0;
-    double eps_cut_c = 0.0;  // exact compressive onset strain when cut (0 if cut in tension/shear)
+    double eps_cut_c = 0.0;  // Mode F: compressive strain at a crushing cut. Mode A: e0, the strain of a strip that hangs outside its partner (ADR 310 D10)
     double gam_p = 0.0;      // committed plastic shear slip strain on cracked face (Round 20 P2)
     double sig_c = 0.0;
     double tau_c = 0.0;
@@ -565,7 +566,7 @@ inline void evalCompressionCurve2D(
     }
 }
 
-// Mode-A post-cut contact law for one 2D spring (#1477, #1467; reference: after_cut_law.py).
+// Mode-A post-cut contact law for one 2D spring (#1477, #1467; ADR 310 D10).
 // Shared by evalMatrixSpringP4a and evalMatrixSpringPrincipal.
 inline SpringResponse evalModeACutSpring2D(
     double eps,
@@ -630,7 +631,13 @@ inline SpringResponse evalModeACutSpring2D(
     if (cap > 0.0 && gEff > 0.0) {
         const double tTrial = g * gEff * (gam - comm.gam_p);
         const double b = std::fabs(tTrial);
-        if (b > cap) {
+        // A cut spring sitting on its friction limit (within rounding) sticks so
+        // Newmark's start-of-step re-evaluation at the committed pose uses the
+        // stick tangent (ADR 310 D10).
+        const double slipMargin =
+            cap * (1.0 + 1.0e-10)
+            + 8.0 * DBL_EPSILON * gEff * (std::fabs(gam) + std::fabs(comm.gam_p));
+        if (b > slipMargin) {
             const double u = (tTrial >= 0.0) ? 1.0 : -1.0;
             tau = u * cap;
             dTauDEps = u * (-mat.mu * res.Et);
@@ -1904,8 +1911,9 @@ inline SpringResponse evalRebarSpring(
 // q_i = [ux_i, uy_i, th_i], q_j = [ux_j, uy_j, th_j]
 // fOut[6]: resisting force on [qi, qj]
 // kOut[36]: row-major 6x6 tangent (pass nullptr for forces-only fast path)
-// compressionContactAfterCut: when true (Mode A), cut/separated matrix springs retain
-// a local compression-only penalty (dun < 0) to prevent interpenetration without contact search.
+// compressionContactAfterCut: when true (Mode A), cut/separated matrix springs use
+// the ADR 310 D10 post-cut contact law (continuous compression curve, strip overlap
+// share, overhanging strain e0, and Coulomb friction with slip memory; zero once apart).
 inline void interfaceResidualAndTangent(
     Interface2DData& iface,
     const double qi[3],
@@ -2538,7 +2546,8 @@ inline uint8_t computeInterfaceStateCode(const Interface2DData& iface, bool isMo
                     shearSlip = true;
                 }
             }
-            if (!iface.mat.principal && epsCr > 0.0 && st.eps_max_t < epsCr * (1.0 - 1.0e-9)) {
+            if (!iface.mat.principal && !(isModeA && st.cut) &&
+                epsCr > 0.0 && st.eps_max_t < epsCr * (1.0 - 1.0e-9)) {
                 shearSlip = true;
             }
             if (shearSlip) {
