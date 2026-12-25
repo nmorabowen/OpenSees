@@ -326,6 +326,8 @@ Fast rows run in Zone-A (under two minutes together). T5, T8 and the 16- and 32-
   Under `kinematics small` the setting has no effect, so only the part about the cut-off is printed, and nothing when the
   masses are equal (Amendment 3). Such a pack restores `full`, the default: it never used the other matrix, and a later
   `mpm reset` and `mpm kinematics hypo` would otherwise run on it without a word (Amendment 4).
+  The same holds for a matrix-free run with `-jvp fd`, which builds no matrix: it restores `full`, without the part about
+  the tangent (#1503).
 - A pack older than N, mode F: `full`, no message.
 - The older message of WP-303 ("carries no solver record") stays as it is.
 - `mpm debug packVersion` accepts versions up to N, and its usage line lists them.
