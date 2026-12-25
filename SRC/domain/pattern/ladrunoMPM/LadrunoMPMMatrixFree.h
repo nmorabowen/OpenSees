@@ -133,7 +133,7 @@ struct MFStats {
   double wallMatVecS      = 0.0;  // cumulative wall time inside tangentMatVec (flat-array J*v)
   double wallSolveS       = 0.0;
   // WP-1483, two-level preconditioner
-  int    coarseBuilds     = 0;    // coarse matrices formed and factored
+  int    coarseBuilds     = 0;    // coarse matrices formed and factored; each serves several linearizations
   int    coarseFallbacks  = 0;    // linear solves left on node blocks: coarse matrix unusable, or cycles that amplify
   int    coarseDofs       = 0;    // size of the coarse space, increments included
   double wallCoarseBuildS = 0.0;  // forming (and, the first time in a step, the coarse functions and the damping)
@@ -1577,11 +1577,16 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   };
 
   // ---- 2c. WP-1483: the two-level cycle, one damped node-block sweep on each side of a coarse correction
-  // coarseState belongs to the current linearization: 0 not built, 1 in use, -1 unusable.
+  // coarseState: 0 not built, 1 in use, -1 unusable for the current linearization. What one linearization built
+  // serves the next ones of the step too (WP-1500), until it has cost about as many extra iterations as a new
+  // build is worth. The first solve after a build sets the measure, iterations per decade of the residual.
+  // Counts and not seconds, so that a run is repeatable; nothing outlives the step, so a restart needs nothing.
   MFCoarse coarse;
   int coarseState = 0;
   bool coarseSetUp = false, coarseHard = (cfg.coarseAfter <= 0);
-  double coarseOmega = 1.0;
+  double coarseOmega = 1.0, coarseRate = 0.0, coarseExcess = 0.0;
+  int coarseAge = 0;                             // linearizations since the build
+  const double coarseWorth = 8.0;                // iterations: a build against a cycle, at 65,000 to 522,000 particles
   std::vector<double> coarseNodal, coarseBlk, cycR, cycX;
   auto checkCoarse = [&]() {                     // P^T (K (P x)), one column at a time, against the assembled matrix
     std::vector<double> x, y, z;
@@ -1608,8 +1613,9 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     v.avg = par.antiLocking ? alPend.data() : nullptr;
     v.cornerG = linCornerGHat.data();
     v.Fi = linFi.data(); v.vol = trV.data(); v.isFixed = isFixed.data();
+    auto loop = [&](long n, auto &&fn) { mfForBlocks(n, mfBlocksFor(n), fn); };
     if (!coarseSetUp) {
-      coarse.setup(grid, actExt, v, N);
+      coarse.setup(grid, actExt, v, N, /*fold=*/!cfg.checkCoarse, loop);
       coarse.setFixedMask(isFixed.data());
       if (cfg.coarseIncrements) {
         std::vector<std::vector<double>> inc;
@@ -1627,7 +1633,6 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       cycR.assign(nDof, 0.0);
       stats.coarseDofs = coarse.nTotal();
     }
-    auto loop = [&](long n, auto &&fn) { mfForBlocks(n, mfBlocksFor(n), fn); };
     coarse.assemble(v, coarseNodal, coarseBlk, tangentStress, loop);
     for (int i = 0; i < nAct; i++) {             // from here on the step's node blocks are the current tangent's
       double *B = &coarseBlk[(size_t)nn * i];
@@ -1676,8 +1681,15 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     const bool ok = coarse.factor(*in.coarseSolver);
     stats.wallCoarseFactorS += std::chrono::duration<double>(Clock::now() - tC1).count();
     coarseState = ok ? 1 : -1;
+    coarseAge = 0;
+    coarseExcess = 0.0;
     if (ok) stats.coarseBuilds++;
     else stats.coarseFallbacks++;
+  };
+  // The cycle did not work: an aged one is built anew, a fresh one leaves this linearization to node blocks
+  auto dropCoarse = [&]() {
+    coarseState = (coarseAge > 0) ? 0 : -1;
+    if (coarseAge == 0) stats.coarseFallbacks++;
   };
   // z = M v; false = the coarse solve failed, z holds the node blocks' result
   auto applyCycle = [&](const std::vector<double> &vIn, std::vector<double> &zOut) -> bool {
@@ -1766,13 +1778,17 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           trialMatchesU = true;
         }
         if (!buildLinearization()) return false;
-        coarseState = 0;
+        if (coarseState == 1 && coarseExcess < coarseWorth) coarseAge++;
+        else coarseState = 0;
       }
-      int itSolve = 0, nAmplify = 0;
+      int itSolve = 0, nAmplify = 0, nCycle = 0;
+      double cycleStart = 0.0;                   // the residual when this solve's cycles began
+      double linNorm = rCur;
+      auto decades = [&]() { return std::max(0.1, std::log10(cycleStart / std::max(linNorm, 1e-300))); };
+      auto excessCycles = [&]() { return nCycle - coarseRate * decades(); };
       du.assign(nDof, 0.0);
       std::vector<double> rLin(nDof);
       for (int dof = 0; dof < nDof; dof++) rLin[dof] = -g[dof];
-      double linNorm = rCur;
       bool jvpFailed = false;
 
       const int mMax = std::max(1, std::min(cfg.gmresRestart, nDof));
@@ -1792,14 +1808,15 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           if (cfg.twoLevel && coarseState == 0 && useTan && (coarseHard || itSolve >= cfg.coarseAfter)) {
             coarseHard = true;
             buildCoarse();
+            nCycle = 0;
           }
           // GMRES keeps Z, so the preconditioner may change between iterations. A finite-difference solve
           // stays on node blocks: a line search has moved the state its cycle would linearize about.
           bool cycled = (coarseState == 1 && useTan);
+          if (cycled && nCycle++ == 0) cycleStart = linNorm;
           if (cycled && !applyCycle(V[j], Z[j])) {
             cycled = false;
-            coarseState = -1;
-            stats.coarseFallbacks++;
+            dropCoarse();
           }
           if (!cycled) applyPrecond(V[j], Z[j]);
           itSolve++;
@@ -1812,8 +1829,8 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
             double left = 0.0;
             for (int dof = 0; dof < nDof; dof++) left += (V[j][dof] - w[dof]) * (V[j][dof] - w[dof]);
             if (left > 1.0 && ++nAmplify == 10) {
-              coarseState = -1;
-              stats.coarseFallbacks++;
+              nAmplify = 0;
+              dropCoarse();
             }
           }
 
@@ -1858,6 +1875,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
 
           mUsed = j + 1;
           linNorm = std::fabs(e1[j + 1]);
+          if (cycled && coarseState == 1 && coarseAge > 0 && excessCycles() > 2.0 * coarseWorth) coarseState = 0;
           if (linNorm <= targetLin || hNext <= 1e-15 * rCur) break;
         }
 
@@ -1875,6 +1893,10 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
         if (!okR) { jvpFailed = true; break; }
         for (int dof = 0; dof < nDof; dof++) rLin[dof] = -g[dof] - Jdu[dof];
         linNorm = mf_detail::vecNorm(rLin);
+      }
+      if (useTan && coarseState == 1 && nCycle > 0) {
+        if (coarseAge == 0) coarseRate = nCycle / decades();
+        else coarseExcess += excessCycles();
       }
       return !jvpFailed && (mf_detail::vecNorm(du) > 0.0);
     };
