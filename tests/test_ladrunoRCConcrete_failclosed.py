@@ -72,6 +72,7 @@ ACCEPTED = {
     "-crackCheck": ["sum", 150.0, 100.0],
     "-lateralNoRoot": ["modelC"],                 # Ladruno WP-247 (LadrunoRCConcrete only)
     "-dualTangent": [],                           # Ladruno WP-263: tangentMode 3 (both materials)
+    "-implexClock": ["step"],                     # Ladruno WP-260r2 (both materials)
     # Ladruno WP-322 (LadrunoRCConcrete only). legacy here: vc refuses the interlock options of the all-together
     # line (test_ladrunoRCConcrete_wp322_crack_shear.py has vc).
     "-crackShearLaw": ["legacy"],
@@ -132,6 +133,8 @@ def test_every_declared_option_still_parses(mat, opt):
         pytest.skip("RC-only option, refused by RCF (test_rcf_refuses_rc_only_options)")
     _fresh()
     extra = ["-crackSpacing", 100.0] if opt in NEEDS_SPACING else []
+    if opt == "-implexClock":
+        extra = ["-implex"]                                          # Ladruno WP-260r2: refused without it
     ops.nDMaterial(*_cmd(mat, 11, [opt, *ACCEPTED[opt], *extra]))   # raises if refused
 
 
@@ -172,7 +175,7 @@ def test_undeclared_token_fails_and_names_it(mat, case, capfd):
 
 
 @pytest.mark.parametrize("mat", FAMILY)
-@pytest.mark.parametrize("opt", ["-Kc", "-betaFloor", "-rho", "-implexControl", "-shearRetention"])
+@pytest.mark.parametrize("opt", ["-Kc", "-betaFloor", "-rho", "-implexControl", "-implexClock", "-shearRetention"])
 def test_declared_option_missing_its_values_fails(mat, opt, capfd):
     _fresh()
     vals = ACCEPTED[opt][:-1]               # one value short, at the end of the line
