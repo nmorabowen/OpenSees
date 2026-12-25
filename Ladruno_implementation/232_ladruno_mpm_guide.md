@@ -265,6 +265,10 @@ run the particle elements either: they move only inside `mpm analyze`.
 mode-A step), then `restore <n>` — in the same process after `wipe` and `model basic …`, or in a
 new one — rebuild your analysis and continue. The particle state, the elements and their
 materials, the grid nodes and the counters come back; re-issue `mpm output`.
+A restore that rebuilds the Domain (a restore without `wipe` after a mode-A step; see the restart
+paragraph below) leaves a transient analysis holding the old nodes: `mpm analyze` refuses that
+state (#1512) with "the Domain was rebuilt by a restore" until you rebuild the analysis
+(`wipeAnalysis`, then the analysis commands). A static analysis is not checked, so rebuild it too.
 
 **Restart in mode F (WP-301).** The same commands, between `mpm analyze` calls, before the first
 step too; there is no analysis to rebuild. The particles, their materials (the host sends them
@@ -281,7 +285,7 @@ restore succeeds. When a restore without `wipe` reaches the live host (Domain un
 the save, same datastore) the Parameters stay usable (a stage Parameter points at the host; material Parameters are registered again with the restored materials; one no restored
 material answers is named in a WARNING: `remove parameter <t>` and issue it again). Otherwise
 (a mode-A step since the save, a host-only Domain) OpenSees rebuilds the whole Domain: the run
-equals `wipe` + restore, and recorders and Parameters must be re-issued as after `wipe`; that
+equals `wipe` + restore (rebuild the analysis too, see above), and recorders and Parameters must be re-issued as after `wipe`; that
 rebuild prints one `WARNING Domain::recvSelf` naming the Parameter tags and the recorder count it
 deletes (WP-306, #1301). The warning is worded for any OpenSees deck; in an MPM deck, read a
 Parameter in it as possibly a soil stage switch (`parameter <t> loadPattern <host> stage …`):

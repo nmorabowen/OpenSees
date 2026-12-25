@@ -58,6 +58,7 @@
 #include <LadrunoSANISAND.h>         // WP-232k (S6): the class-wide stage flag at restore
 #include <StaticAnalysis.h>
 #include <DirectIntegrationAnalysis.h>
+#include <AnalysisModel.h>
 #include <VariableTimeStepDirectIntegrationAnalysis.h>
 #include <PFEMAnalysis.h>
 #include <TransientIntegrator.h>
@@ -397,6 +398,26 @@ LadrunoMPMPattern::addPointForce(int body, const double *lo, const double *hi, c
   return count;
 }
 
+// WP-232 (#1512): a restore that rebuilt the Domain (a restore without `wipe` after a mode-A
+// step) deleted the nodes the user's transient analysis still holds. Its DOF groups point at
+// them, and the Newmark update dereferences them (`DOF_Group::setNodeAccel: 0 Node Pointer`, then
+// a segmentation fault). A numbered analysis has set every node's DOF group pointer (the handler
+// does; the group's destructor clears it); after the rebuild no node of the live Domain has one.
+// Only the transient path is checked: a static analysis has no public model accessor.
+static bool
+mpmTransientHoldsOldNodes(Domain *dom, AnalysisModel *model)
+{
+  if (dom == 0 || model == 0 || model->getNumDOF_Groups() == 0) return false;
+  NodeIter &nodes = dom->getNodes();
+  Node *n = 0;
+  bool any = false;
+  while ((n = nodes()) != 0) {
+    any = true;
+    if (n->getDOF_GroupPtr() != 0) return false;
+  }
+  return any;
+}
+
 // ---------------------------------------------------------------------------
 //  Admission (interface §4)
 // ---------------------------------------------------------------------------
@@ -435,6 +456,12 @@ LadrunoMPMPattern::admitAnalysis(const LadrunoMPMAnalysisRefs &A, std::string &e
       err = "transient integrator class tag " + std::to_string(tag) + " is refused in mode A: only"
             " Newmark, HHT and GeneralizedAlpha re-seed from the committed nodal state in"
             " domainChanged() (ADR 232 §5.3, W1)";
+      return -1;
+    }
+    if (mpmTransientHoldsOldNodes(dom, A.ta->getModel())) {
+      err = "the Domain was rebuilt by a restore: rebuild the analysis (`wipeAnalysis`, then the"
+            " analysis commands) before `mpm analyze`; the transient analysis still holds the nodes"
+            " of the Domain before the restore (WP-232, #1512)";
       return -1;
     }
   } else {
