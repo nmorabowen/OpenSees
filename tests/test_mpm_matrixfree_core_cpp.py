@@ -79,7 +79,7 @@ def test_cpp_matrixfree_coarse_grid(mf_exe):
     rc, out = _run(mf_exe, "--coarse")
     assert rc == 0, out
     assert len(re.findall(r"^\[PASS\] coarse", out, flags=re.M)) == 9, out
-    assert len(re.findall(r"^\[PASS\] fold", out, flags=re.M)) == 12, out      # WP-1500: the 3^nd-point stencil
+    assert len(re.findall(r"^\[PASS\] fold", out, flags=re.M)) == 18, out      # WP-1500: the 3^nd-point stencil
 
 
 @pytest.mark.t1

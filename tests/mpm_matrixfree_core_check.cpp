@@ -625,10 +625,13 @@ int runCoarse(const CoarseCase &c, int precond, std::vector<double> &x, MFStats 
 }
 
 // WP-1500: the folded coarse matrix against P^T K P, on a cloud of particles at random places with an unsymmetric
-// tangent and F-bar. Same energy v^T K u for every pair of linear fields where no parent is missing, for constant
-// ones below a sloping surface too; and the 3^nd-point stencil, which P^T K P exceeds.
-bool foldCheck(int nd, Basis basis, bool air)
+// tangent and F-bar. Same energy v^T K u for every pair of linear fields where no parent is missing; next to a
+// fixed face, for the linear fields that are zero on it; below a sloping surface, for constant ones only (how far
+// the linear ones are off is printed). And the 3^nd-point stencil, which P^T K P exceeds.
+enum FoldDeck { FOLD_FULL, FOLD_FACE, FOLD_AIR };
+bool foldCheck(int nd, Basis basis, FoldDeck deck)
 {
+  const bool air = (deck == FOLD_AIR), face = (deck == FOLD_FACE);
   Grid g;
   g.ndm = nd; g.h = 0.5; g.ghost = isBSpline(basis) ? 2 : 1;
   for (int d = 0; d < nd; d++) g.n[d] = 9;
@@ -677,7 +680,12 @@ bool foldCheck(int nd, Basis basis, bool air)
     for (int d = 0; d < nd; d++) Fi[(size_t)(p * nd + d) * nd + d] = 1.0;
   }
   const std::vector<unsigned char> avg((size_t)N, 1);
-  const std::vector<char> isFixed(ext.size() * nd, 0);
+  std::vector<char> isFixed(ext.size() * nd, 0);
+  for (size_t i = 0; face && i < ext.size(); i++) {        // the particles start at the face x = 2h
+    int ijk[3];
+    g.extIJK(ext[i], ijk);
+    for (int c = 0; ijk[0] <= 2 && c < nd; c++) isFixed[i * nd + c] = 1;
+  }
   MFElementView v;
   v.nd = nd; v.nAct = (int)ext.size(); v.pOff = pOff.data(); v.pLoc = pLoc.data(); v.pOddOff = odd.data();
   v.pdW = dW.data(); v.cornerOff = cOff.data(); v.corner = cLoc.data(); v.avg = avg.data(); v.cornerG = cG.data();
@@ -696,7 +704,7 @@ bool foldCheck(int nd, Basis basis, bool air)
   const std::vector<double> nodal(ext.size(), 0.0);
   MFCoarse A[2];
   std::vector<double> blk, E[2];
-  const int nf = air ? nd : nd * (nd + 1);                 // the fields: constants, then linear ones
+  const int nf = face ? nd : nd * (nd + 1);                // the fields: constants, then linear ones
   long nnz[2], full = 1;
   for (int q = 0; q < 2; q++) {
     A[q].setup(g, ext, v, N, q == 1, loop);
@@ -712,8 +720,8 @@ bool foldCheck(int nd, Basis basis, bool air)
         g.extIJK(ext[i / nd], ijk);
         if (x[i] == 0.0 || ijk[0] % 2 != 0 || ijk[1] % 2 != 0 || ijk[2] % 2 != 0) continue;
         const int c = (int)(i % nd);
-        U[(size_t)j * nf + c] = 1.0;
-        for (int d = 0; !air && d < nd; d++) U[(size_t)j * nf + nd * (d + 1) + c] = ijk[d];
+        U[(size_t)j * nf + c] = face ? ijk[0] - 2.0 : 1.0;
+        for (int d = 0; !face && d < nd; d++) U[(size_t)j * nf + nd * (d + 1) + c] = ijk[d];
       }
     }
     E[q].assign((size_t)nf * nf, 0.0);
@@ -724,15 +732,23 @@ bool foldCheck(int nd, Basis basis, bool air)
           for (int b = 0; b < nf; b++) E[q][(size_t)a * nf + b] += U[(size_t)i * nf + a] * e * U[(size_t)j * nf + b];
       }
   }
-  double diff = 0.0, top = (double)N;                      // the scale of an energy: N particles, unit moduli
-  for (size_t i = 0; i < E[0].size(); i++) diff = std::max(diff, std::fabs(E[0][i] - E[1][i]));
+  double diff = 0.0, off = 0.0, big = 0.0, top = (double)N;   // the scale of an energy: N particles, unit moduli
+  for (int a = 0; a < nf; a++)
+    for (int b = 0; b < nf; b++) {
+      const double e0 = E[0][(size_t)a * nf + b], e = std::fabs(e0 - E[1][(size_t)a * nf + b]);
+      big = std::max(big, std::fabs(e0));
+      off = std::max(off, e);
+      if (!air || a < nd || b < nd) diff = std::max(diff, e);
+    }
   for (int d = 0; d < nd; d++) full *= 3;
   full *= (long)nd * A[1].nCoarse();
   // on a full lattice the outermost functions lose their particles to folding and are taken out
   const bool ok = (air ? A[1].nCoarse() == A[0].nCoarse() : A[1].nCoarse() <= A[0].nCoarse()) && diff < 1e-10 * top && nnz[1] <= full && nnz[0] > nnz[1] &&
-                  (air || std::fabs(E[0].back()) > 1e-3 * top);
-  std::printf("[%s] fold %dD %-8s %s: functions %d -> %d, entries %ld -> %ld, energies differ by %.1e of %.1e\n", ok ? "PASS" : "FAIL",
-              nd, basisName(basis), air ? "with air" : "full", A[0].nCoarse(), A[1].nCoarse(), nnz[0], nnz[1], diff, std::fabs(E[0].back()));
+                  big > 1e-3 * top;
+  std::printf("[%s] fold %dD %-8s %s: functions %d -> %d, entries %ld -> %ld, energies differ by %.1e of %.1e", ok ? "PASS" : "FAIL",
+              nd, basisName(basis), air ? "with air" : face ? "face" : "full", A[0].nCoarse(), A[1].nCoarse(), nnz[0], nnz[1], diff, big);
+  if (air) std::printf(", linear fields by %.1e", off);
+  std::printf("\n");
   return ok;
 }
 
@@ -741,7 +757,7 @@ int runCoarseSuite()
   int rc = 0;
   for (int nd = 2; nd <= 3; nd++)
     for (Basis b : {BASIS_GIMP, BASIS_BSPLINE2, BASIS_BSPLINE3})
-      for (bool air : {false, true}) if (!foldCheck(nd, b, air)) rc = 1;
+      for (FoldDeck deck : {FOLD_FULL, FOLD_FACE, FOLD_AIR}) if (!foldCheck(nd, b, deck)) rc = 1;
   const CoarseCase cases[] = {
       {2, BASIS_GIMP, 1, 0, -2.0, false, true},     {2, BASIS_GIMP, 1, 0, -2.0, true, true},
       {2, BASIS_LINEAR, 0, 0, -2.0, true, true},    {2, BASIS_BSPLINE2, 1, 0, -2.0, true, false},

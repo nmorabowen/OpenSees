@@ -236,7 +236,7 @@ class MFCoarse {
         }
       }
     }
-    // a function that folding left without any particle would be a zero column
+    // a function that folding left without any particle would be a zero column: taken out, it counts as zero in P
     std::vector<char> held((size_t)nAct, 0), had(cFree.size(), 0);
     for (int k = 0; k < v.pOff[N]; k++) held[(size_t)v.pLoc[k]] = 1;
     for (int i = 0; i < nAct; i++)
@@ -533,7 +533,9 @@ class MFCoarse {
   // a coarse plane sees three planes a direction, the outermost with little weight. Kept, they turn the 3^nd-point
   // stencil into a 5^nd-point one, and a factor costs six times as much (#1500). The value on that plane is
   // extrapolated from the two others instead, u2 = 2 u1 - u0, which is exact for linear fields, for the rows as for
-  // the columns: a symmetric tangent stays symmetric. Next to the air, where a plane has no node, constants stay exact.
+  // the columns: a symmetric tangent stays symmetric. What it gives up: the matrix is no longer P^T K P. Next to a
+  // fixed face the linear fields that are zero on it stay exact; next to the air, where a plane has no node, only
+  // constants do; near nodes fixed inside the body (a footing) the extrapolation does not know that they are held.
   void foldBox(int p, int nBox, bool avg, Scratch &w) const
   {
     const signed char *drop = &pDrop[3 * (size_t)p];
