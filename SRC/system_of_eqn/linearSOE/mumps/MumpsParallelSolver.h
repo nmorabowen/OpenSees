@@ -93,6 +93,19 @@ class MumpsParallelSolver : public LinearSOESolver
   int setPrecision(int single, int refineSteps);
   static bool singlePrecisionAvailable(void);
 
+  // Ladruno WP-260g: `-refine gmres` (gmresMode 1) -- Ruiz (useRuiz), one
+  // FP32 solve per call, the omega guard (omegaGuard > 0), GMRES-IR restarted
+  // every gmresRestart iterations, and the DMUMPS fallback. Only meaningful
+  // after setPrecision(1, 0); the parsers refuse the options otherwise.
+  // Carried by sendSelf/recvSelf so OpenSeesSP subordinates run the same
+  // collectives as P0.
+  int setMixedOptions(int gmresMode, int useRuiz, double omegaGuard, int gmresRestart);
+  // sqrt(u_single) = 2^-12, the default guard (ADR-194 section 9)
+  static double defaultOmegaGuard(void);
+  static int defaultGmresRestart(void) { return 15; }
+  // consecutive tangents whose FP32 solve fell back before DMUMPS stays on
+  static const int kFp64StickyAfter = 2;
+
  protected:
 
  private:
@@ -134,6 +147,30 @@ class MumpsParallelSolver : public LinearSOESolver
   int refineSteps;
   LadrunoMumpsMixed *theMixed;
   int solveMixed(void);
+
+  // Ladruno WP-260g: gmres-mode options and the FP64 fallback state. At most
+  // one factor is alive at a time: a fallback releases the SMUMPS instance
+  // before DMUMPS factors, and the next tangent releases DMUMPS before SMUMPS
+  // factors again, unless kFp64StickyAfter consecutive tangents fell back.
+  int    mixedGmres;
+  int    mixedRuiz;
+  double mixedOmegaGuard;
+  int    mixedRestart;
+  bool   mixedNeedsAnalysis;  // SMUMPS analysis pending (DMUMPS keeps needsSetSize)
+  bool   fp64Active;          // the current tangent is factored by DMUMPS
+  bool   fp64Sticky;          // DMUMPS for the rest of the run
+  bool   tangentFellBack;     // the current tangent fell back
+  int    consecutiveFallbacks;
+  int    nFp64Fallbacks;
+  int    solveFp64(void);     // initializeMumps() + solveAfterInitialization()
+  void   releaseDmumps(void);
+  int    commRank(void) const;
+  // WP-260g/P1 `-stats` totals of the DMUMPS path (rank 0), for the A/B runs
+  int    nDmumpsFac;
+  int    nDmumpsSolve;
+  double tPreFactorWaitSum;
+  double tFactorPureSum;
+  double tSolveSumTotal;
 
   DMUMPS_STRUC_C id;
 

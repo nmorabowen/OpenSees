@@ -175,6 +175,9 @@ All WP-260 work packages compose through six seams. They are frozen when the own
   - Explicit: FP32 element kinematics / elastic / CPML / J2 **force evaluation** paired with **FP64 nodal state accumulation** (`u += dt * v_half`). CPML auxiliary memory variables (the recursive-convolution state, updated every step) are **accumulated state and stay FP64**.
 - **Strictly Forbidden (FP64 Only):** `LadrunoSANISAND` (`p'→p_min`), `LadrunoConcrete3D` softening, `LadrunoHS` corner/cap returns, any state accumulated over time steps (nodal state, CPML memory variables, plastic/damage internal variables), and un-accumulated long-duration wave time-stepping.
 
+> [!note] Status of `260g`'s MUMPS leg (2026-12-16)
+> `system Mumps -precision single -refine gmres` (k = 0 + componentwise backward-error guard τ = 2⁻¹² + restarted GMRES-IR + per-tangent FP64 fallback) is implemented opt-in on `wp/260g-mixed-precision-mumps`; design, guard derivation and local tests in [[194_ladruno_mumps_mixed_precision_adr]] §8. DMUMPS stays the default until the whole-record `ranks16_port` A/B at production dt (both arms, both orders) shows G ≥ 1.10. The guard bounds the backward error only; the forward error cond(A)·ω is not checked (§8.3 there).
+
 ---
 
 ## 6. Tier-3 Traps Explicitly Rejected

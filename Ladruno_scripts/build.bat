@@ -70,6 +70,22 @@ set "MUMPS_BUILD=%ROOT%\mumps-build"
 set "MUMPS_INSTALL=%ROOT%\mumps-install"
 set "MUMPS_ARCHIVE=%ROOT%\mumps-archive"
 
+REM Ladruno WP-260g: LADRUNO_MUMPS_PREFIX builds against an EXTERNAL MUMPS prefix
+REM holding lib\ and include\ instead of the in-tree 5.5.1 double-only build, for
+REM example the s+d MUMPS 5.9.0 + METIS toolchain that `-precision single` needs:
+REM   set LADRUNO_MUMPS_PREFIX=C:\Users\nmb\toolchains\mumps-5.9.0-metis-sd
+REM Step 1 then never builds MUMPS: the prefix must already hold dmumps.lib.
+REM CMake links smumps.lib and metis.lib from it when present and prints their
+REM paths and the smumps.lib md5 in the configure log ^(WP-260g lines^).
+if not defined LADRUNO_MUMPS_PREFIX goto :mumps_prefix_done
+set "MUMPS_INSTALL=%LADRUNO_MUMPS_PREFIX%"
+if not exist "%MUMPS_INSTALL%\lib\dmumps.lib" (
+    echo ERROR: LADRUNO_MUMPS_PREFIX=%LADRUNO_MUMPS_PREFIX% has no lib\dmumps.lib
+    exit /b 1
+)
+echo === Using external MUMPS prefix: %MUMPS_INSTALL% ===
+:mumps_prefix_done
+
 set "MKL_BIN=C:\Program Files (x86)\Intel\oneAPI\mkl\latest\bin"
 set "ICOMP_BIN=C:\Program Files (x86)\Intel\oneAPI\compiler\latest\bin"
 

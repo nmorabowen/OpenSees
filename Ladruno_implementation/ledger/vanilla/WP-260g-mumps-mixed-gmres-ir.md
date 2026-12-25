@@ -1,0 +1,13 @@
+---
+wp: WP-260g
+title: "Mixed-precision MUMPS GMRES-IR: MumpsParallelSolver orchestration, the two system parsers, CMake and build.bat"
+date: 2026-12-16
+pr: "#1345"
+files: ["`SRC/system_of_eqn/linearSOE/mumps/MumpsParallelSolver.h`", "`SRC/system_of_eqn/linearSOE/mumps/MumpsParallelSolver.cpp`", "`SRC/tcl/commands.cpp`", "`SRC/interpreter/OpenSeesCommands.cpp`", "`CMakeLists.txt`", "`Ladruno_scripts/build.bat`"]
+---
+| `SRC/system_of_eqn/linearSOE/mumps/MumpsParallelSolver.h` | `// Ladruno WP-260g`: `setMixedOptions()`, `defaultOmegaGuard()` (2⁻¹²), `defaultGmresRestart()`, `kFp64StickyAfter`; members for the options, the SMUMPS analysis flag (DMUMPS keeps `needsSetSize`), the fallback state, `solveFp64()`, `releaseDmumps()`, `commRank()`, and DMUMPS run totals. Not filed upstream. | [#1345](https://github.com/nmorabowen/OpenSees/pull/1345) |
+| `SRC/system_of_eqn/linearSOE/mumps/MumpsParallelSolver.cpp` | `// Ladruno WP-260g`: `solveMixed()` gm branch (fallback orchestration: release SMUMPS, DMUMPS for the tangent, back to SMUMPS on the next, sticky after 2); the WP-194 branch unchanged; `sendSelf`/`recvSelf` append `ID(3)` {gmres, ruiz, restart} + `Vector(1)` {τ}; `-stats` DMUMPS block gains the barrier-split wait/pure factor timing and a teardown summary; teardown prints the fallback count. Not filed upstream. | [#1345](https://github.com/nmorabowen/OpenSees/pull/1345) |
+| `SRC/tcl/commands.cpp` | `// Ladruno WP-260g`: `system Mumps` parses `-refine gmres`, `-omegaGuard`, `-gmresRestart`/`-maxGmres`, `-ruiz`/`-noRuiz`; refuses them without `-refine gmres`, a non-positive/non-finite τ, m < 1, a missing value. Not filed upstream. | [#1345](https://github.com/nmorabowen/OpenSees/pull/1345) |
+| `SRC/interpreter/OpenSeesCommands.cpp` | `// Ladruno WP-260g`: the same options and refusals in `OPS_MumpsSolver`; `-refine` reads its value as text (`OPS_GetStringFromAll`) so an int k and `gmres` both parse. Not filed upstream. | [#1345](https://github.com/nmorabowen/OpenSees/pull/1345) |
+| `CMakeLists.txt` | `# Ladruno WP-260g`: links `${MUMPS_DIR}/metis.lib` (`libmetis.a`) when present; with SMUMPS found, prints the SMUMPS library path + md5 and the MUMPS include dir, and force-includes an external prefix's `dmumps_c.h` (the ADR-194 §5 header trap, previously done by hand). | [#1345](https://github.com/nmorabowen/OpenSees/pull/1345) |
+| `Ladruno_scripts/build.bat` | `REM Ladruno WP-260g`: `LADRUNO_MUMPS_PREFIX` builds against an external MUMPS prefix (e.g. the s+d 5.9.0 + METIS toolchain) instead of the in-tree 5.5.1 build; refuses a prefix without `lib\dmumps.lib`. | [#1345](https://github.com/nmorabowen/OpenSees/pull/1345) |
