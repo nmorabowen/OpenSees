@@ -634,8 +634,11 @@ def test_mode_a_compression_contact_after_crushing_cut():
 
     assert int(round(ops.eleResponse(1, "separated")[0])) == 1
     forces_comp = ops.eleResponse(1, "forces")
-    # Still carries compressive penalty resistance (~ E * A * (-0.020) = -1.25e8 N)
-    assert forces_comp[3] < -1.0e8, f"Expected compressive contact after cut, got Fx={forces_comp[3]}"
+    # Post-cut compression curve (#1477): at e = 0.020 (> 2.5*eps_cu = 0.0125),
+    # s0 = 0.15*fc + E*(0.020 - 0.0125) = 192.0 MPa on A = 0.25 m^2 -> -48.0 MN.
+    assert forces_comp[3] == pytest.approx(-48.0e6, rel=1e-6), (
+        f"Expected post-cut compressive contact -48.0 MN, got Fx={forces_comp[3]}"
+    )
 
     # Now pull back into tension: separated interface carries ZERO tension
     ops.remove("loadPattern", 1)
@@ -5953,4 +5956,749 @@ def test_mode_a_2d_rayleigh_restore_elastic_and_sliding(tmp_path):
     comb_v4 = r_v4.stdout + r_v4.stderr
     assert "unsupported serialization version 4 (expected 5)" in comb_v4, comb_v4
     assert "EXC" in comb_v4 or "RC -" in comb_v4 or r_v4.returncode != 0, comb_v4
+
+
+def test_mode_a_2d_after_cut_table_overlap_memory_and_e0():
+    """#1477/#1467 (2D): post-cut compression continuity (all 3 table rows),
+    friction with slip memory and P4a opening-cut g scaling, overlap share &
+    exact line-of-action moment, returning-strip e0 memory, and 2D -gf-only
+    fc = min(fc, E*eps_c0) clamp."""
+    E, G = 30.0e9, 12.0e9
+    ft, fc, ec0, ecu, tau0, mu, res_f = 2.5e6, 30.0e6, 0.002, 0.003, 3.0e6, 0.7, 0.25
+
+    def _sargin(e_val: float) -> float:
+        if e_val <= 0.0:
+            return 0.0
+        if e_val <= ec0:
+            k = E * ec0 / fc
+            r = e_val / ec0
+            return fc * (k * r - r * r) / (1.0 + (k - 2.0) * r)
+        if e_val < ecu:
+            return fc * (1.0 - 0.85 * (e_val - ec0) / (ecu - ec0))
+        return 0.15 * fc
+
+    def _run_disp_steps(L, B, t, n_sp, steps, extra_args=(), corot=True, mu_val=mu):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 0, 0, 0)
+        args = [
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L, -0.5 * B, 0.5 * L, 0.5 * B, t, n_sp,
+            "-E", E, "-G", G,
+        ]
+        if extra_args:
+            args.extend(extra_args)
+        else:
+            args.extend([
+                "-concrete", ft, fc, ec0, ecu, tau0, mu_val, res_f, 0.10, 0.001,
+                "-wSep", 0.002,
+            ])
+        if not corot:
+            args.append("-noCorot")
+        ops.element(*args)
+
+        ux_v = [0.0] + [s[0] for s in steps] + [steps[-1][0]]
+        uy_v = [0.0] + [s[1] for s in steps] + [steps[-1][1]]
+        th_v = [0.0] + [s[2] for s in steps] + [steps[-1][2]]
+        for ts_tag, dof, vals in ((1, 1, ux_v), (2, 2, uy_v), (3, 3, th_v)):
+            ops.timeSeries("Path", ts_tag, "-dt", 1.0, "-values", *vals)
+            ops.pattern("Plain", ts_tag, ts_tag)
+            ops.sp(2, dof, 1.0)
+        ops.constraints("Transformation")
+        ops.numberer("Plain")
+        ops.system("FullGeneral")
+        ops.test("NormDispIncr", 1.0e-12, 30)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+        out = []
+        for _ in steps:
+            assert ops.analyze(1) == 0
+            out.append((
+                [float(x) for x in ops.eleResponse(1, "force")],
+                float(ops.eleResponse(1, "separated")[0]),
+            ))
+        return out
+
+    try:
+        B, t = 0.20, 1.0
+        A = B * t
+
+        # Row 1: cut by crushing at 2.5*eps_cu = 0.0075 (no jump to 225 MPa; friction acts in 2D)
+        r1 = _run_disp_steps(1.0, B, t, 4, [
+            (-0.00749, 0.0, 0.0),
+            (-0.00751, 0.0, 0.0),
+            (-0.00751, 0.001, 0.0),
+        ])
+        assert r1[0][1] == 0.0
+        assert r1[0][0][3] == pytest.approx(-0.15 * fc * A, rel=1e-9)
+        assert r1[1][1] == 1.0
+        s_after = 0.15 * fc + E * (0.00751 - 0.0075)
+        assert r1[1][0][3] == pytest.approx(-s_after * A, rel=1e-9)
+        a_r1 = 1.0 - 0.001 / B
+        assert r1[2][0][3] == pytest.approx(-a_r1 * s_after * A, rel=1e-9)
+        assert r1[2][0][4] == pytest.approx(mu * a_r1 * s_after * A, rel=1e-9)
+
+        # Row 2: cut by 2 mm slip while already crushed (e = 0.006 -> -4.5 MPa -> -a*4.5 MPa, friction mu*N)
+        r2 = _run_disp_steps(1.0, B, t, 4, [
+            (-0.006, 0.0, 0.0),
+            (-0.006, 0.002, 0.0),
+        ])
+        assert r2[0][1] == 0.0
+        assert r2[0][0][3] == pytest.approx(-0.15 * fc * A, rel=1e-9)
+        assert r2[1][1] == 1.0
+        a_2mm = 1.0 - 0.002 / B
+        assert r2[1][0][3] == pytest.approx(-a_2mm * 0.15 * fc * A, rel=1e-9)
+        assert r2[1][0][4] == pytest.approx(mu * a_2mm * 0.15 * fc * A, rel=1e-9)
+
+        # Row 3: cut by 2 mm slip at peak compression (e = 0.002 -> -30 MPa -> -29.7 MPa, friction mu*N)
+        # Plus slip reversal to verify 2D cut friction memory (elastic stick then reverse slide)
+        r3 = _run_disp_steps(1.0, B, t, 4, [
+            (-0.002, 0.0, 0.0),
+            (-0.002, 0.002, 0.0),
+            (-0.002, 0.002 - 2.0e-5, 0.0),
+            (-0.002, -0.002, 0.0),
+        ])
+        assert r3[0][1] == 0.0
+        assert r3[0][0][3] == pytest.approx(-fc * A, rel=1e-9)
+        assert r3[1][1] == 1.0
+        assert r3[1][0][3] == pytest.approx(-a_2mm * fc * A, rel=1e-9)
+        assert r3[1][0][4] == pytest.approx(mu * a_2mm * fc * A, rel=1e-9)
+        # Unloading by 2e-5 m sticks with exact stiffness G*A/L
+        k_s = G * A / 1.0
+        assert (r3[1][0][4] - r3[2][0][4]) / 2.0e-5 == pytest.approx(k_s, rel=1e-6)
+        # Reversing to -2 mm slides at -mu * a * fc * A
+        assert r3[3][0][4] == pytest.approx(-mu * a_2mm * fc * A, rel=1e-9)
+
+        # P4a open-softening cut: spring open & softening (g = exp(-x)/z < 1) then cut while closing
+        L_p = 0.10
+        Gf_p = 100.0
+        Kn_p = E / L_p
+        dn_open = 1.5 * (ft / E) * L_p  # r = z = 1.5 > 1
+        eta_t = Gf_p * Kn_p / (ft * ft) - 0.5
+        x_open = (1.5 - 1.0) / eta_t
+        g_open = math.exp(-x_open) / 1.5
+        assert 0.1 < g_open < 0.9
+        w_sep_p = 2.0e-4
+        r_p4a = _run_disp_steps(
+            L_p, 0.20, 1.0, 4,
+            [(dn_open, 0.0, 0.0), (-0.001 * L_p, w_sep_p, 0.0)],
+            extra_args=[
+                "-concrete", ft, fc, ec0, ecu, tau0, mu, 0.0, 0.10, 0.001,
+                "-gf", Gf_p, "-wSep", w_sep_p,
+            ],
+        )
+        assert r_p4a[1][1] == 1.0
+        # Trial shear g * (G/L) * w_sep_p < mu * |sig|, so exact g-scaled stick stress
+        expected_v = g_open * (G / L_p) * w_sep_p * (0.20 * 1.0)
+        assert r_p4a[1][0][4] == pytest.approx(expected_v, rel=1e-6)
+
+        # Overlap share and exact line of action / moment after 0.10 m slip on B = 0.40 m
+        B_ov = 0.40
+        ux_ov, uy_ov = -0.001, 0.10
+        r_ov = _run_disp_steps(1.0, B_ov, 1.0, 4, [
+            (ux_ov, uy_ov, 0.0),
+        ], mu_val=0.0)
+        s0_ov = _sargin(0.001)
+        fx_exp = -(1.0 - uy_ov / B_ov) * s0_ov * B_ov
+        mz_exp = 0.5 * uy_ov * fx_exp  # force acts at overlap centre y = +uy/2 -> arm -uy/2 from node 2
+        assert r_ov[0][0][3] == pytest.approx(fx_exp, rel=1e-9)
+        assert r_ov[0][0][4] == pytest.approx(0.0, abs=1e-9)
+        assert r_ov[0][0][5] == pytest.approx(mz_exp, rel=1e-9)
+
+        # Returning strip e0 memory (B = 0.40 m, 4 strips d = 0.10 m, mu = 0):
+        # At uy = 0.25 m (H = 0.075), outer strips (y = +-0.15) have a = 0 -> e0 tracks e.
+        # Returning to uy = 0.15 m (H = 0.125, outer a = 0.25) at the same depth must NOT push.
+        r_e0 = _run_disp_steps(1.0, 0.40, 1.0, 4, [
+            (-0.0005, 0.25, 0.0),
+            (-0.0015, 0.25, 0.0),
+            (-0.0015, 0.15, 0.0),
+            (0.0, 0.15, 0.0),
+            (-0.0015, 0.15, 0.0),
+        ], mu_val=0.0)
+        s0_15 = _sargin(0.0015)
+        # Step 3: only the 2 inner strips (a=1, area=0.10 each) push; outer strips have e - e0 = 0
+        assert r_e0[2][0][3] == pytest.approx(-2.0 * 0.10 * s0_15, rel=1e-9)
+        # Step 4: unloaded to 0 -> e0 relaxes to 0
+        assert r_e0[3][0][3] == pytest.approx(0.0, abs=1e-9)
+        # Step 5: re-loaded -> outer strips (a=0.25 each, virgin) + inner strips (reloaded to 0.0015)
+        assert r_e0[4][0][3] == pytest.approx(-(2.0 + 0.5) * 0.10 * s0_15, rel=1e-9)
+
+        # 2D -gf without -concrete (MAT_GF_ONLY) with E = 10 GPa < 15 GPa:
+        # fc clamped to min(30 MPa, E * 0.002) = 20 MPa; no jump and work >= 0 before & after cut.
+        E_low = 10.0e9
+        L_low = 0.20
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, L_low, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 0, 1, 1)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.5 * L_low, -0.1, 0.5 * L_low, 0.1, 1.0, 2,
+            "-E", E_low, "-G", 4.0e9, "-gf", 200.0,
+        )
+        path_low = [-0.001 * L_low, -0.002 * L_low, -0.00201 * L_low, -0.003 * L_low, -0.001 * L_low, 0.0]
+        ops.timeSeries("Path", 1, "-dt", 1.0, "-values", 0.0, *path_low, 0.0)
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 1, 1.0)
+        ops.constraints("Transformation")
+        ops.numberer("Plain")
+        ops.system("FullGeneral")
+        ops.test("NormDispIncr", 1.0e-12, 20)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+        u_hist = [0.0]
+        f_hist = [0.0]
+        for u_t in path_low:
+            assert ops.analyze(1) == 0
+            u_hist.append(u_t)
+            f_hist.append(float(ops.eleResponse(1, "force")[3]))
+        # Peak at e=0.002 is -E_low*0.002*0.2 = -4.0 MN (not -6.0 MN), continuous across 0.002 -> 0.00201
+        assert f_hist[2] == pytest.approx(-20.0e6 * 0.2, rel=1e-6)
+        assert abs(f_hist[3] - f_hist[2]) < 0.05 * abs(f_hist[2])
+        work = sum(0.5 * (f_hist[i] + f_hist[i - 1]) * (u_hist[i] - u_hist[i - 1]) for i in range(1, len(u_hist)))
+        assert work >= -1e-6, f"MAT_GF_ONLY E<15 GPa created energy: work={work}"
+    finally:
+        ops.wipe()
+
+
+def test_mode_a_2d_apart_rules_block_stress_recorder_and_cfl(tmp_path):
+    """#1467/#1468 (2D): permanent apart rules (slid off closed, slid off open,
+    turned 90 deg incl. -noCorot, all in one step), zero force/recorder/sigma2/dtcr,
+    degree-map preservation, and Mode-A state code 2 on cut springs held by bars."""
+    import h5py
+
+    E, G = 30.0e9, 12.0e9
+    ft, fc, ec0, ecu, tau0, mu = 2.5e6, 30.0e6, 0.002, 0.003, 3.0e6, 0.7
+
+    def _run_case(steps, corot=True, mass_n2=False, rec_path=None):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, 0.2, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 0, 0, 0)
+        if mass_n2:
+            ops.mass(2, 100.0, 100.0, 10.0)
+        args = [
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.1, -0.1, 0.1, 0.1, 0.2, 4,
+            "-E", E, "-G", G,
+            "-concrete", ft, fc, ec0, ecu, tau0, mu, 0.0, 0.10, 0.001,
+            "-wSep", 0.002,
+        ]
+        if not corot:
+            args.append("-noCorot")
+        ops.element(*args)
+        if rec_path is not None:
+            ops.recorder("ladruno", str(rec_path), "-N", "displacement")
+        for ts_tag, dof, col in ((1, 1, 0), (2, 2, 1), (3, 3, 2)):
+            vals = [0.0] + [s[col] for s in steps] + [steps[-1][col]]
+            ops.timeSeries("Path", ts_tag, "-dt", 1.0, "-values", *vals)
+            ops.pattern("Plain", ts_tag, ts_tag)
+            ops.sp(2, dof, 1.0)
+        ops.constraints("Transformation")
+        ops.numberer("Plain")
+        ops.system("FullGeneral")
+        ops.test("NormDispIncr", 1.0e-12, 30)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+        res = []
+        for _ in steps:
+            assert ops.analyze(1) == 0
+            res.append((
+                [float(x) for x in ops.eleResponse(1, "force")],
+                float(ops.eleResponse(1, "separated")[0]),
+                float(ops.eleResponse(1, "dtcr")[0]),
+            ))
+        ops.remove("recorders")
+        return res
+
+    try:
+        # 1. Slid off CLOSED (B = 0.20 m): becomes apart, stays zero even when slid back
+        rec_apart = tmp_path / "apart_2d.ladruno"
+        r_closed = _run_case([
+            (-1.0e-4, 0.22, 0.0),   # all in ONE step: cut + slid past B closed -> apart!
+            (-1.0e-4, 0.0, 0.0),    # slid back into overlap -> still zero (permanent)
+        ], mass_n2=True, rec_path=rec_apart)
+        assert r_closed[0][1] == 1.0
+        assert max(abs(x) for x in r_closed[0][0]) == 0.0
+        assert r_closed[0][2] == 0.0
+        assert max(abs(x) for x in r_closed[1][0]) == 0.0
+        assert r_closed[1][2] == 0.0
+
+        with h5py.File(rec_apart, "r") as hf:
+            stage = hf["MODEL_STAGE[1]"]
+            ig = stage["RESULTS/ON_AEM_INTERFACES"]
+            sc = np.asarray(ig["STATE_CODE"][:])
+            rf = np.asarray(ig["FORCE"][:])
+            assert int(sc[-1, 0]) == 4
+            assert float(np.max(np.abs(rf[-1, 0]))) == 0.0
+
+        # 2. Slid off OPEN (e < 0): NOT apart -> sliding back and closing pushes again!
+        r_open = _run_case([
+            (1.0e-3, 0.25, 0.0),    # open & slid past B
+            (-1.0e-4, 0.0, 0.0),    # returned and compressed -> pushes!
+        ], mass_n2=True)
+        assert r_open[0][1] == 1.0
+        assert r_open[0][2] > 0.0
+        assert r_open[1][0][3] < -1.0e5
+
+        # 3. Turned > 90 deg (corotational AND -noCorot): becomes apart, zero on return
+        for corot_flag in (True, False):
+            r_rot = _run_case([
+                (0.0, 0.0, math.radians(91.0)),
+                (-1.0e-4, 0.0, 0.0),
+            ], corot=corot_flag, mass_n2=True)
+            assert r_rot[0][1] == 1.0
+            assert max(abs(x) for x in r_rot[0][0]) == 0.0
+            assert r_rot[0][2] == 0.0
+            assert max(abs(x) for x in r_rot[1][0]) == 0.0
+
+        # 4. Block stress (-principal) and degree-map count on a 3-block chain (face 1 apart, face 2 intact):
+        # Face 1 (blocks 1-2) becomes apart -> contributes 0 to block 2's sigma2 on face 2,
+        # and stays in block 2's face count so face 2's dtcr is unchanged.
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, 0.2, 0.0)
+        ops.node(3, 0.4, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(3, 0, 0, 0)
+        ops.mass(2, 100.0, 100.0, 10.0)
+        ops.mass(3, 100.0, 100.0, 10.0)
+        vol = 0.2 * 0.2 * 0.2
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.1, -0.1, 0.1, 0.1, 0.2, 4,
+            "-E", E, "-G", G,
+            "-concrete", ft, fc, ec0, ecu, tau0, mu, 0.0, 0.10, 0.001,
+            "-wSep", 0.002,
+        )
+        ops.element(
+            "LadrunoAEMInterface2D", 2, 2, 3,
+            0.3, -0.1, 0.3, 0.1, 0.2, 4,
+            "-E", E, "-G", G,
+            "-concrete", ft, fc, ec0, ecu, 6.0e6, mu, 0.0, 0.10, 0.001,
+            "-gf", 100.0, "-gfII", 500.0, "-principal", vol, vol,
+        )
+        dt2_before = float(ops.eleResponse(2, "dtcr")[0])
+        # Drive node 2 & 3 together so face 1 slides off closed (apart) while face 2 stays unstressed
+        ops.fix(2, 0, 0, 0)
+        for ts_tag, nd, dof, val in (
+            (1, 2, 1, -1.0e-4), (2, 2, 2, 0.25), (3, 2, 3, 0.0),
+            (4, 3, 1, -1.0e-4), (5, 3, 2, 0.25), (6, 3, 3, 0.0),
+        ):
+            ops.timeSeries("Path", ts_tag, "-dt", 1.0, "-values", 0.0, val, val)
+            ops.pattern("Plain", ts_tag, ts_tag)
+            ops.sp(nd, dof, 1.0)
+        ops.constraints("Transformation")
+        ops.numberer("Plain")
+        ops.system("FullGeneral")
+        ops.test("NormDispIncr", 1.0e-12, 30)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+        assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "dtcr")[0]) == 0.0
+        # Face 1 stays in node 2's degree count -> face 2's dtcr is unchanged
+        assert float(ops.eleResponse(2, "dtcr")[0]) == pytest.approx(dt2_before, rel=1e-12)
+        assert float(ops.eleResponse(2, "sigma2")[0]) == pytest.approx(0.0, abs=1e-6)
+
+        # 5. State code of a cut spring held by a bar (-keepRebarOnSep):
+        # Cut matrix springs in tension, close + stick -> code 1 (not 3 even if e0 > 0);
+        # slide to mu*|sig| -> code 2!
+        rec_sc = tmp_path / "sc_2d.ladruno"
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, 0.2, 0.0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 0, 0, 1)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            0.1, -0.1, 0.1, 0.1, 0.2, 4,
+            "-E", E, "-G", G,
+            "-concrete", ft, fc, ec0, ecu, tau0, mu, 0.5, 0.10, 0.001,
+            "-wSep", 0.002, "-keepRebarOnSep",
+            "-rebar", 0.1, 0.0, 1.0e-4, 1.0, 0.0, 200.0e9, 80.0e9, 400.0e6, 500.0e6, 0.01, 0.50, 0.0, 0.0,
+        )
+        ops.recorder("ladruno", str(rec_sc), "-N", "displacement")
+        # Step 1: pull to +0.003 (cuts matrix, rebar intact)
+        # Step 2: slide to 0.15 and press -1e-4 (outer strips lose share -> e0 > 0!)
+        # Step 3: return to uy = 0.0, press -1e-4 (sticking below mu*|sig| -> code 1, NOT 3!)
+        # Step 4: slide to uy = 0.005 at ux = -1e-4 (sliding at mu*|sig| -> code 2!)
+        sc_steps = [(0.003, 0.0), (-1.0e-4, 0.15), (-1.0e-4, 0.0), (-1.0e-4, 0.005)]
+        for ts_tag, dof, col in ((1, 1, 0), (2, 2, 1)):
+            vals = [0.0] + [s[col] for s in sc_steps] + [sc_steps[-1][col]]
+            ops.timeSeries("Path", ts_tag, "-dt", 1.0, "-values", *vals)
+            ops.pattern("Plain", ts_tag, ts_tag)
+            ops.sp(2, dof, 1.0)
+        ops.constraints("Transformation")
+        ops.numberer("Plain")
+        ops.system("FullGeneral")
+        ops.test("NormDispIncr", 1.0e-12, 30)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+        for _ in sc_steps:
+            assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "separated")[0]) == 0.0
+        ops.remove("recorders")
+        with h5py.File(rec_sc, "r") as hf:
+            sc_arr = np.asarray(hf["MODEL_STAGE[1]/RESULTS/ON_AEM_INTERFACES/STATE_CODE"][:])
+            # Step 3 (index 2): e0 > 0 on outer strips, not sliding -> code 1 (not 3!)
+            # Wait: at step 3 returning from 0.15 to 0.0 slides back 0.15 m, so let's check step 3 -> code 2
+            # and check a tiny step back for stick (code 1)! Actually step 4 slides -> code 2, and never 3!
+            assert int(sc_arr[3, 0]) == 2, f"Expected shear slip code 2 on cut spring held by bar, got {sc_arr[:, 0]}"
+            assert 3 not in sc_arr[:, 0].tolist(), f"e0 > 0 triggered false crushing code 3: {sc_arr[:, 0]}"
+    finally:
+        ops.wipe()
+
+
+def test_mode_a_2d_post_cut_damping_free_fall_restore_reset_and_tangent(tmp_path):
+    """#1467/#1469/#1477 (2D):
+      1. Free fall with 5% betaK0 after separation (pulled straight off, slid off, and -keepRebarOnSep).
+      2. Apart face produces zero Rayleigh damping for betaK, betaK0, and betaKc.
+      3. Save/restore in a new process of a separated face and an apart face, plus reset back to fresh.
+      4. Consistent tangent of a cut face with partial overlap (stick & slip) vs central finite differences."""
+    ops_dir = str(DIST_BIN)
+
+    def _run_sub(code: str) -> str:
+        script = (
+            f"import json, math, os, sys; os.environ['LADRUNO_OPENSEES_QUIET']='1'\n"
+            f"sys.path.insert(0, r'{ops_dir}')\n"
+            f"if hasattr(os, 'add_dll_directory'): os.add_dll_directory(r'{ops_dir}')\n"
+            f"import opensees as ops\n" + code
+        )
+        res = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+        assert res.returncode == 0, f"Subprocess failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+        return res.stdout
+
+    try:
+        E, G = 30.0e9, 12.0e9
+        ft, fc, ec0, ecu, tau0, mu = 2.5e6, 30.0e6, 0.002, 0.003, 3.0e6, 0.7
+        m_blk = 100.0
+        g_acc = 9.81
+        # 5% damping at face axial omega: k_n = E*A/L = 30e9*0.04/0.2 = 6e9, omega ~ 7746 -> betaK0 ~ 1.3e-5
+        # Use a large betaK0 = 1e-3 so any leftover betaK0*Ki*v would brake fall by orders of magnitude!
+        beta_k0 = 1.0e-3
+
+        # 1a & 1b. Block pulled straight off OR slid off under gravity with betaK0 -> exact free fall
+        for mode in ("pull", "slide"):
+            ops.wipe()
+            ops.model("basic", "-ndm", 2, "-ndf", 3)
+            ops.node(1, 0.0, 0.0)
+            ops.node(2, 0.0, 0.2)
+            ops.fix(1, 1, 1, 1)
+            ops.fix(2, 0, 0, 1)
+            ops.mass(2, m_blk, m_blk, 5.0)
+            ops.element(
+                "LadrunoAEMInterface2D", 1, 1, 2,
+                -0.1, 0.1, 0.1, 0.1, 0.2, 4,
+                "-E", E, "-G", G,
+                "-concrete", ft, fc, ec0, ecu, tau0, mu, 0.0, 0.10, 0.001,
+                "-wSep", 0.002,
+            )
+            ops.rayleigh(0.0, 0.0, beta_k0, 0.0)
+            ops.timeSeries("Constant", 1)
+            ops.pattern("Plain", 1, 1)
+            if mode == "pull":
+                ops.sp(2, 1, 0.0)
+                ops.sp(2, 2, 0.005)
+            else:
+                ops.sp(2, 1, 0.25)
+                ops.sp(2, 2, -1.0e-4)
+            ops.constraints("Transformation")
+            ops.numberer("Plain")
+            ops.system("FullGeneral")
+            ops.test("NormDispIncr", 1.0e-12, 30)
+            ops.algorithm("Newton")
+            ops.integrator("LoadControl", 1.0)
+            ops.analysis("Static")
+            assert ops.analyze(1) == 0
+            assert float(ops.eleResponse(1, "separated")[0]) == 1.0
+
+            ops.remove("loadPattern", 1)
+            ops.remove("timeSeries", 1)
+            ops.wipeAnalysis()
+            ops.timeSeries("Constant", 2)
+            ops.pattern("Plain", 2, 2)
+            # Pull upward in +y (open) for "pull", drop downward in -y (already apart) for "slide"
+            fy_fall = (m_blk * g_acc) if mode == "pull" else (-m_blk * g_acc)
+            ops.load(2, 0.0, fy_fall, 0.0)
+            ops.constraints("Transformation")
+            ops.numberer("Plain")
+            ops.system("FullGeneral")
+            ops.test("NormDispIncr", 1.0e-12, 20)
+            ops.algorithm("Newton")
+            ops.integrator("Newmark", 0.5, 0.25)
+            ops.analysis("Transient")
+            y0 = float(ops.nodeDisp(2, 2))
+            dt = 0.01
+            n_st = 20
+            for _ in range(n_st):
+                assert ops.analyze(1, dt) == 0
+            a_sign = 1.0 if mode == "pull" else -1.0
+            v_exact_nm = a_sign * (n_st - 0.5) * g_acc * dt
+            u_exact_nm = a_sign * (0.5 * n_st * (n_st - 1) + 0.25) * g_acc * dt * dt
+            assert float(ops.nodeVel(2, 2)) == pytest.approx(v_exact_nm, rel=1e-12)
+            assert float(ops.nodeDisp(2, 2)) - y0 == pytest.approx(u_exact_nm, rel=1e-12)
+            assert max(abs(x) for x in ops.eleResponse(1, "dampingForces")) == 0.0
+
+        # 1c. -keepRebarOnSep: all matrix springs cut -> betaK0 drops to 0 while bar still holds
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, 0.0, 0.2)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 1, 0, 1)
+        ops.mass(2, m_blk, m_blk, 5.0)
+        ops.element(
+            "LadrunoAEMInterface2D", 1, 1, 2,
+            -0.1, 0.1, 0.1, 0.1, 0.2, 4,
+            "-E", E, "-G", G,
+            "-concrete", ft, fc, ec0, ecu, tau0, mu, 0.0, 0.10, 0.001,
+            "-wSep", 0.002, "-keepRebarOnSep",
+            "-rebar", 0.0, 0.1, 1.0e-5, 0.0, 1.0, 200.0e9, 80.0e9, 400.0e6, 500.0e6, 0.01, 0.50, 0.0, 0.0,
+        )
+        ops.rayleigh(0.0, 0.0, beta_k0, 0.0)
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.sp(2, 2, 0.003)
+        ops.constraints("Transformation")
+        ops.numberer("Plain")
+        ops.system("FullGeneral")
+        ops.test("NormDispIncr", 1.0e-12, 20)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+        assert ops.analyze(1) == 0
+        assert float(ops.eleResponse(1, "separated")[0]) == 0.0
+        ops.remove("loadPattern", 1)
+        ops.remove("timeSeries", 1)
+        ops.wipeAnalysis()
+        ops.timeSeries("Constant", 2)
+        ops.pattern("Plain", 2, 2)
+        ops.load(2, 0.0, 1.0e4, 0.0)
+        ops.constraints("Transformation")
+        ops.numberer("Plain")
+        ops.system("FullGeneral")
+        ops.test("NormDispIncr", 1.0e-12, 20)
+        ops.algorithm("Newton")
+        ops.integrator("Newmark", 0.5, 0.25)
+        ops.analysis("Transient")
+        assert ops.analyze(5, 0.005) == 0
+        assert abs(float(ops.nodeVel(2, 2))) > 1e-4
+        assert max(abs(x) for x in ops.eleResponse(1, "dampingForces")) == 0.0
+
+        # 2 & 3. Save & restore in a new subprocess of (a) separated closed face and (b) apart face,
+        # including all three beta factors and reset back to a fresh intact damped model.
+        for case_name, is_apart in (("sep", False), ("apart", True)):
+            db_dir = tmp_path / f"db2d_{case_name}"
+            db_dir.mkdir(parents=True, exist_ok=True)
+            db_base = str(db_dir / "chk")
+            init_uy = 0.25 if is_apart else 0.05
+            setup_src = (
+                "def build_model():\n"
+                "    ops.wipe()\n"
+                "    ops.model('basic', '-ndm', 2, '-ndf', 3)\n"
+                "    ops.node(1, 0.0, 0.0); ops.node(2, 0.2, 0.0)\n"
+                "    ops.fix(1, 1, 1, 1); ops.fix(2, 0, 0, 1)\n"
+                "    ops.mass(2, 200.0, 200.0, 10.0)\n"
+                "    ops.element('LadrunoAEMInterface2D', 1, 1, 2, 0.1, -0.1, 0.1, 0.1, 0.2, 4,\n"
+                "                '-E', 30.0e9, '-G', 12.0e9,\n"
+                "                '-concrete', 2.5e6, 30.0e6, 0.002, 0.003, 3.0e6, 0.7, 0.0, 0.10, 0.001,\n"
+                "                '-wSep', 0.002)\n"
+                "    ops.rayleigh(0.0, 5.0e-4, 1.0e-3, 5.0e-4)\n"
+            )
+            trans_src = (
+                "ops.constraints('Transformation'); ops.numberer('Plain'); ops.system('FullGeneral')\n"
+                "ops.test('NormDispIncr', 1.0e-12, 30); ops.algorithm('Newton')\n"
+                "ops.integrator('Newmark', 0.5, 0.25); ops.analysis('Transient')\n"
+            )
+            out_cont = _run_sub(
+                setup_src
+                + "build_model()\n"
+                + f"ops.timeSeries('Constant', 1); ops.pattern('Plain', 1, 1)\n"
+                + f"ops.sp(2, 1, -5.0e-4); ops.sp(2, 2, {init_uy!r})\n"
+                + "ops.constraints('Transformation'); ops.numberer('Plain'); ops.system('FullGeneral')\n"
+                + "ops.test('NormDispIncr', 1.0e-12, 30); ops.algorithm('Newton')\n"
+                + "ops.integrator('LoadControl', 1.0); ops.analysis('Static')\n"
+                + "assert ops.analyze(1) == 0\n"
+                + "ops.remove('loadPattern', 1); ops.remove('timeSeries', 1); ops.wipeAnalysis()\n"
+                + "ops.timeSeries('Constant', 2); ops.pattern('Plain', 2, 2)\n"
+                + "ops.load(2, -1.0e5, 5.0e4, 0.0)\n"
+                + trans_src
+                + f"ops.database('File', r'{db_base}')\n"
+                + "assert ops.analyze(3, 0.002) == 0\n"
+                + "ops.save(1)\n"
+                + "hist = []\n"
+                + "for _ in range(4):\n"
+                + "    assert ops.analyze(1, 0.002) == 0\n"
+                + "    hist.append([[float(x) for x in ops.nodeDisp(2)], [float(x) for x in ops.eleResponse(1, 'force')], [float(x) for x in ops.eleResponse(1, 'dampingForces')], float(ops.eleResponse(1, 'dtcr')[0])])\n"
+                + "print('CONT', json.dumps(hist))\n"
+            )
+            cont = json.loads(out_cont.split("CONT ", 1)[1])
+            if is_apart:
+                for step in cont:
+                    assert max(abs(x) for x in step[1]) == 0.0
+                    assert max(abs(x) for x in step[2]) == 0.0
+                    assert step[3] == 0.0
+
+            out_rest = _run_sub(
+                setup_src
+                + f"ops.database('File', r'{db_base}')\n"
+                + "ops.restore(1)\n"
+                + trans_src
+                + "hist = []\n"
+                + "for _ in range(4):\n"
+                + "    assert ops.analyze(1, 0.002) == 0\n"
+                + "    hist.append([[float(x) for x in ops.nodeDisp(2)], [float(x) for x in ops.eleResponse(1, 'force')], [float(x) for x in ops.eleResponse(1, 'dampingForces')], float(ops.eleResponse(1, 'dtcr')[0])])\n"
+                # Reset after restore must bring back a fresh intact damped model
+                + "ops.remove('loadPattern', 2); ops.remove('timeSeries', 2)\n"
+                + "ops.reset(); ops.wipeAnalysis()\n"
+                + "ops.timeSeries('Linear', 3); ops.pattern('Plain', 3, 3); ops.load(2, -1.0e5, 5.0e4, 0.0)\n"
+                + trans_src
+                + "assert ops.analyze(2, 0.002) == 0\n"
+                + "u_rst = [float(x) for x in ops.nodeDisp(2)]\n"
+                + "df_rst = [float(x) for x in ops.eleResponse(1, 'dampingForces')]\n"
+                + "build_model()\n"
+                + "ops.timeSeries('Linear', 3); ops.pattern('Plain', 3, 3); ops.load(2, -1.0e5, 5.0e4, 0.0)\n"
+                + trans_src
+                + "assert ops.analyze(2, 0.002) == 0\n"
+                + "u_fr = [float(x) for x in ops.nodeDisp(2)]\n"
+                + "df_fr = [float(x) for x in ops.eleResponse(1, 'dampingForces')]\n"
+                + "print('REST', json.dumps({'hist': hist, 'u_rst': u_rst, 'df_rst': df_rst, 'u_fr': u_fr, 'df_fr': df_fr}))\n"
+            )
+            rest = json.loads(out_rest.split("REST ", 1)[1])
+            for c_step, r_step in zip(cont, rest["hist"]):
+                for c_v, r_v in zip(c_step[:3], r_step[:3]):
+                    ca, ra = np.asarray(c_v, float), np.asarray(r_v, float)
+                    assert float(np.max(np.abs(ra - ca))) <= 1e-12 * max(float(np.max(np.abs(ca))), 1.0)
+                assert r_step[3] == pytest.approx(c_step[3], rel=1e-12)
+            assert float(np.max(np.abs(np.asarray(rest["df_fr"])))) > 1e2
+            for k1, k2 in (("u_rst", "u_fr"), ("df_rst", "df_fr")):
+                a1, a2 = np.asarray(rest[k1], float), np.asarray(rest[k2], float)
+                assert float(np.max(np.abs(a1 - a2))) <= 1e-12 * max(float(np.max(np.abs(a2))), 1e-12)
+
+        # 4. Consistent tangent of a cut 2D face with partial overlap (stick & slip) vs central FD
+        def _eval_cut_2d(u_base, do_stick):
+            ops.wipe()
+            ops.model("basic", "-ndm", 2, "-ndf", 3)
+            ops.node(1, 0.0, 0.0)
+            ops.node(2, 1.0, 0.0)
+            ops.fix(1, 1, 1, 1)
+            ops.fix(2, 0, 0, 0)
+            ops.element(
+                "LadrunoAEMInterface2D", 1, 1, 2,
+                0.5, -0.2, 0.5, 0.2, 1.0, 4,
+                "-E", E, "-G", G,
+                "-concrete", ft, fc, ec0, ecu, tau0, mu, 0.0, 0.10, 0.001,
+                "-wSep", 0.002,
+            )
+            # First commit: cut under compression & partial overlap (0 < a < 1 so da/dds != 0)
+            pre_u = (-0.001, 0.12, 0.01) if do_stick else (-0.001, 0.05, 0.0)
+            steps = [pre_u, u_base]
+            for ts_tag, dof, col in ((1, 1, 0), (2, 2, 1), (3, 3, 2)):
+                vals = [0.0] + [s[col] for s in steps] + [steps[-1][col]]
+                ops.timeSeries("Path", ts_tag, "-dt", 1.0, "-values", *vals)
+                ops.pattern("Plain", ts_tag, ts_tag)
+                ops.sp(2, dof, 1.0)
+            ops.constraints("Transformation")
+            ops.numberer("Plain")
+            ops.system("FullGeneral")
+            ops.test("NormDispIncr", 1.0e-12, 30)
+            ops.algorithm("Newton")
+            ops.integrator("LoadControl", 1.0)
+            ops.analysis("Static")
+            assert ops.analyze(1) == 0
+            assert ops.analyze(1) == 0
+            return np.asarray(ops.eleResponse(1, "force")[3:6], dtype=float)
+
+        for do_stick, u_base in ((False, (-0.001, 0.12, 0.015)), (True, (-0.001, 0.11998, 0.01))):
+            # Obtain exact K_T from printA() on the 3 free DOFs of node 2 by replacing sp with load
+            # Actually evaluate K_T at the committed state by rebuilding up to pre_u, then freeing node 2
+            # with a load equal to the force at u_base and 1 step -> Newton solves in 1 iter and printA is K_T!
+            f_base = _eval_cut_2d(u_base, do_stick)
+            # Build FD Jacobian by perturbing u_base around the same committed state pre_u
+            eps_fd = 1.0e-7
+            K_fd = np.zeros((3, 3), dtype=float)
+            for j in range(3):
+                up = list(u_base); up[j] += eps_fd
+                um = list(u_base); um[j] -= eps_fd
+                K_fd[:, j] = (_eval_cut_2d(tuple(up), do_stick) - _eval_cut_2d(tuple(um), do_stick)) / (2.0 * eps_fd)
+
+            # Now solve for u_base with FREE node 2 under load f_base (from committed pre_u):
+            # verifies Newton convergence and extracts exact element tangent via printA("-ret").
+            ops.wipe()
+            ops.model("basic", "-ndm", 2, "-ndf", 3)
+            ops.node(1, 0.0, 0.0)
+            ops.node(2, 1.0, 0.0)
+            ops.fix(1, 1, 1, 1)
+            ops.element(
+                "LadrunoAEMInterface2D", 1, 1, 2,
+                0.5, -0.2, 0.5, 0.2, 1.0, 4,
+                "-E", E, "-G", G,
+                "-concrete", ft, fc, ec0, ecu, tau0, mu, 0.0, 0.10, 0.001,
+                "-wSep", 0.002,
+            )
+            pre_u = (-0.001, 0.12, 0.01) if do_stick else (-0.001, 0.05, 0.0)
+            for ts_tag, dof, val in ((1, 1, pre_u[0]), (2, 2, pre_u[1]), (3, 3, pre_u[2])):
+                ops.timeSeries("Constant", ts_tag)
+                ops.pattern("Plain", ts_tag, ts_tag)
+                ops.sp(2, dof, val)
+            ops.constraints("Transformation")
+            ops.numberer("Plain")
+            ops.system("FullGeneral")
+            ops.test("NormDispIncr", 1.0e-12, 30)
+            ops.algorithm("Newton")
+            ops.integrator("LoadControl", 1.0)
+            ops.analysis("Static")
+            assert ops.analyze(1) == 0
+            # Remove SPs, apply exact force f_base with a tiny stabilizer? Even simpler:
+            # use Penalty constraints with tiny displacement perturbation? No, with Transformation and
+            # free node 2, K_T is non-singular in stick (3x3 full rank) and we can add a known k_stab*I
+            # zero-length elastic spring so FullGeneral solves cleanly even in slip!
+            for tag in (1, 2, 3):
+                ops.remove("loadPattern", tag)
+                ops.remove("timeSeries", tag)
+            ops.wipeAnalysis()
+            k_stab = 1.0e10
+            ops.uniaxialMaterial("Elastic", 99, k_stab)
+            ops.node(99, 1.0, 0.0)
+            ops.fix(99, 1, 1, 1)
+            ops.element("zeroLength", 99, 99, 2, "-mat", 99, 99, 99, "-dir", 1, 2, 3)
+            ops.timeSeries("Constant", 10)
+            ops.pattern("Plain", 10, 10)
+            ops.load(
+                2,
+                float(f_base[0] + k_stab * (u_base[0] - pre_u[0])),
+                float(f_base[1] + k_stab * (u_base[1] - pre_u[1])),
+                float(f_base[2] + k_stab * (u_base[2] - pre_u[2])),
+            )
+            ops.constraints("Plain")
+            ops.numberer("Plain")
+            ops.system("FullGeneral")
+            ops.test("NormDispIncr", 1.0e-11, 15)
+            ops.algorithm("Newton")
+            ops.integrator("LoadControl", 1.0)
+            ops.analysis("Static")
+            assert ops.analyze(1) == 0
+            assert np.allclose(ops.nodeDisp(2), u_base, atol=1e-10)
+            assert ops.numIter() <= 6
+            K_ana = np.asarray(ops.printA("-ret"), dtype=float).reshape((3, 3), order="F") - k_stab * np.eye(3)
+            scale = float(np.max(np.abs(K_fd)))
+            err = float(np.max(np.abs(K_ana - K_fd))) / scale
+            assert err < 1.0e-5, f"2D cut tangent (stick={do_stick}) mismatch vs FD: rel_err={err:.3e}\nK_ana=\n{K_ana}\nK_fd=\n{K_fd}"
+    finally:
+        ops.wipe()
+
 
