@@ -271,7 +271,7 @@ Reasons, each checked in the code:
 **This departs from the recommendation the owner accepted.** That one put the memory in the engine for two reasons. The
 first was that finite element users see no change. Form M keeps that, because only the MPM host turns the switch. The
 second was that it covers every admitted soil. That is lost for now: each soil needs its own law, and this work package
-writes one. *Form M was accepted with the package (owner, 2026-12-25).*
+writes one. *The owner's decisions of 2026-12-25 do not name this choice (§13).*
 
 ## 2. Command
 
@@ -625,10 +625,10 @@ Both fail the cycle of O1 today, and neither can take the law of §3 as it is. T
    routes, is issue #1462.
 2. **O5 at a = 3 is a recorded miss:** 1.0522 against 1.05. The band stays on the total volume. The test has no
    expected-failure mark, so it is red whenever the long rows run.
-3. **Form M is accepted** with the package.
+3. **Form M was not ruled on.** It ships as built, and the question stays open.
 4. **Rule 1 of Amendment 3 stays:** a tag with an open particle does not go back to an elastic stage.
 
-The scope is `DruckerPrager` only for now. `LadrunoHS` (#1470) and `LadrunoSANISAND` (#1471) follow later (§11).
+The scope is `DruckerPrager` only for now. `LadrunoHS` (#1470) and `LadrunoSANISAND` (#1471) are open issues (§11).
 
 ## 14. Sources
 

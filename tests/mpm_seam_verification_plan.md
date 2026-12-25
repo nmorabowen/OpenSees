@@ -289,7 +289,7 @@ reference or another point is registered. Two facts for that choice:
   largest one-step fall of q came at s = 0.81 h; the point 0.15 m is 0.6 h.
 
 **Decided (owner, 2026-12-25).** The point 0.15 m stays as registered, against this reference, and N8 is a recorded miss.
-No other reference and no other point is registered. N10's second row was not part of this decision. It stays a miss.
+No other reference and no other point is registered. N10's second row was not part of this decision. It stays a miss, and open.
 
 ## 0. Round 2: the rulings, what the frozen interface settles, and what was measured
 

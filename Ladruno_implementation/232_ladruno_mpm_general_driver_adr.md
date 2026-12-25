@@ -1414,15 +1414,16 @@ ADR-88).
 - **2026-12-25** — #1503: six MPM pull requests in one merge, on top of #1484. They are WP-232n (#1325, phase 8's
   tied seam), WP-320 (#1456), WP-318 (#1454), WP-1435 (#1466), WP-319 (#1455) and the sign of `DruckerPrager`'s
   kinematic hardening (#1457). Restart pack 11 holds the seam rows, the gaps, the tangent setting and the contact
-  tallies. The owner decided the open points the same day. No band changed:
+  tallies. The owner decided the points below the same day, except where one is called open. No band changed:
   - WP-232n: N8's point at s = 0.15 m (11.71 %, band 10 %) stays as registered and is a recorded miss. N10's
-    second row is a miss too (#1107). Plan §0e, `tests/mpm_seam_verification_plan.md`.
+    second row is a miss too (#1107), and still open. Plan §0e, `tests/mpm_seam_verification_plan.md`.
   - WP-320: O5 at a = 3 (1.0522 against 1.05) and O6 (falls of 9.2 % and 8.3 % against 80 %, cause #1462) are
-    recorded misses. The scope is `DruckerPrager` only for now (#1470, #1471). `320_mpm_opening_memory.md` §13.
+    recorded misses. An open particle still cannot go back to an elastic stage. The scope
+    is `DruckerPrager` only for now (#1470, #1471). Form M is still open. `320_mpm_opening_memory.md` §13.
   - WP-318: the default of `mpm tangent` is `full`. A like-with-like reference for T8 is still open.
     `318_mpm_modea_tangent.md`.
-  - WP-319: C5's force at a/16 (0.964, band 2 %) and its convergence clause are recorded misses. From the next
-    round on K-C5s must hold for 0.2 s before a reading. The wording of the clause is still open.
+  - WP-319: C5's force at a/16 (0.964, band 2 %) is a recorded miss. From the next round on K-C5s must hold for
+    0.2 s before a reading. C5's convergence clause misses too, and its wording is still open.
     `319_mpm_contact_normal.md` §5.
   - WP-1435: the four refusals beyond its first list stay. `1435_mpm_refuse_or_honour.md`.
 
