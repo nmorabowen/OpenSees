@@ -1,0 +1,807 @@
+{
+ "date": "2026-12-24",
+ "driver": "Ladruno_files/testbed/limit_analysis/certificate_demo.py",
+ "numpy": "2.5.5",
+ "runs": [
+  {
+   "case": "tresca_strip_vm_thin_slab",
+   "kuhn": null,
+   "lower": {
+    "certificate": {
+     "bound": "lower",
+     "checker": {
+      "name": "procedure-demo",
+      "version": "0"
+     },
+     "checks": {
+      "kappa_eq": 52.52827240356698,
+      "load_defect": 2.462077892601811e-08,
+      "move_bound": 4.873966189190994e-10,
+      "omega_eq": 9.862558279665443e-17,
+      "projection_move": 3.880926838993482e-14,
+      "reference_stress": 5.446803570992781,
+      "repair_mu": 1.057170733531727e-08,
+      "rho_apex": null,
+      "rho_bc": null,
+      "rho_cone": -1.9514578161757575e-09,
+      "rho_defect": 2.462077892601811e-08,
+      "rho_div": null,
+      "rho_flow": null,
+      "rho_jump": null,
+      "rho_jump_cone": null,
+      "rho_resultant": null,
+      "speed_ratio": null,
+      "straightness_max": 0.0,
+      "tau_eq": 7.105427357601002e-15,
+      "work_reference": null
+     },
+     "classification": "certified_bound",
+     "criteria": [
+      "von_mises"
+     ],
+     "domain_claim": "box_stated",
+     "floor": 1.1533478879242376e-07,
+     "flow_rule": "associated",
+     "format": "ladruno-limit-certificate",
+     "format_version": 0,
+     "formulation": "lower.p1d-vertex.v0",
+     "interface_laws": [
+      "bonded"
+     ],
+     "problem_sha256": "9b57c9711bfb7f9dca333e9d1cded21bb4efd07b6f522954ef615efb0c432399",
+     "query_id": "q",
+     "reasons": [],
+     "result_sha256": "b8890f7fc44bd02aa5a15c88807232ac9f94c578ff838860e65861c775d9bc26",
+     "tolerances": {
+      "FLOOR_MIN_REL": 1e-12,
+      "MAX_GAP_3D_DP": 0.5,
+      "MAX_GAP_3D_VM": 0.3,
+      "MAX_GAP_PRANDTL": 0.1,
+      "MAX_GAP_STRIP": 0.05,
+      "TOL_CASE_EXACT_GAP": 1e-06,
+      "TOL_CASE_ONE_SIDED": 1e-06,
+      "TOL_COEFF_ROUNDING": 64.0,
+      "TOL_CONE_ACCEPT": 1e-06,
+      "TOL_CONE_MARGIN": 1e-12,
+      "TOL_DD_ROUNDING_FACTOR": 256.0,
+      "TOL_EQ_ROUNDING_FACTOR": 64.0,
+      "TOL_FEAS_LOCKED": 1e-06,
+      "TOL_FEAS_OK": 1e-09,
+      "TOL_FLOOR_MAX": 1e-06,
+      "TOL_FLOW_ACCEPT": 1e-06,
+      "TOL_GEOM_NORMAL": 1e-12,
+      "TOL_GEOM_PLANE": 1e-09,
+      "TOL_GEOM_STRAIGHT": 1e-09,
+      "TOL_GEOM_VOLUME": 1e-10,
+      "TOL_INTERIOR_MIN": 1e-06,
+      "TOL_KAPPA_CAP": 100000000.0,
+      "TOL_LENGTH_RATIO": 1000.0,
+      "TOL_LOAD_BALANCE": 1e-12,
+      "TOL_MONOTONE": 1e-06,
+      "TOL_PROJECTION_MOVE": 1e-06,
+      "TOL_RANGE_MAX": 1e+30,
+      "TOL_RANGE_MIN": 1e-30,
+      "TOL_RANK": 1e-10,
+      "TOL_REPAIR_MAX": 0.001,
+      "TOL_SPEED_CAP": 1000.0,
+      "TOL_STRESS_CAP": 1000.0,
+      "TOL_VALUE_MATCH": 1e-06,
+      "TOL_WORK_MIN": 1e-12
+     },
+     "value_candidate": 4.684449275884966,
+     "value_certified": 4.684449226362341
+    },
+    "diagnostics": {
+     "coefficient_condition": 8.406477881579367e-10,
+     "cols": 3445,
+     "consistency": {
+      "coefficient_error": 4.000179701207138e-12,
+      "dead_load": 0.0,
+      "identity_ratio": 0.26087738526944265,
+      "reference_load": 7.504155277295495e-16,
+      "stress": 3.5128948940414885e-14
+     },
+     "literal_zero": 1164,
+     "rank": 2732,
+     "rho_before_repair": -1.0556691726597418e-11,
+     "rows": 2836
+    },
+    "result": {
+     "arrays": "tresca_strip_vm_thin_slab.m0.q.lower.p1d-vertex.v0.result.npz",
+     "bound": "lower",
+     "format": "ladruno-limit-result",
+     "format_version": 0,
+     "formulation": "lower.p1d-vertex.v0",
+     "objective": -4.684449275884966,
+     "problem_sha256": "9b57c9711bfb7f9dca333e9d1cded21bb4efd07b6f522954ef615efb0c432399",
+     "producer": {
+      "name": "certificate_demo",
+      "version": "0"
+     },
+     "query_id": "q",
+     "result_sha256": "b8890f7fc44bd02aa5a15c88807232ac9f94c578ff838860e65861c775d9bc26",
+     "solver": {
+      "name": "clarabel",
+      "settings": {
+       "defaults": true
+      },
+      "version": "0.11.1"
+     },
+     "solver_status": "solved",
+     "value": 4.684449275884966,
+     "wall_time_s": null
+    }
+   },
+   "mesh": 0,
+   "mesh_label": "listed",
+   "problem_sha256": "9b57c9711bfb7f9dca333e9d1cded21bb4efd07b6f522954ef615efb0c432399",
+   "tets": 192,
+   "upper": {
+    "certificate": {
+     "bound": "upper",
+     "checker": {
+      "name": "procedure-demo",
+      "version": "0"
+     },
+     "checks": {
+      "kappa_eq": 141.83873456329667,
+      "load_defect": null,
+      "move_bound": null,
+      "omega_eq": 6.733102905822197e-17,
+      "projection_move": 1.0436096421280752e-14,
+      "reference_stress": 5.328413849172253,
+      "repair_mu": 0.0,
+      "rho_apex": null,
+      "rho_bc": null,
+      "rho_cone": null,
+      "rho_defect": 1.1476027090493198e-08,
+      "rho_div": null,
+      "rho_flow": 0.0,
+      "rho_jump": null,
+      "rho_jump_cone": 0.0,
+      "rho_resultant": null,
+      "speed_ratio": 2.0000000019539326,
+      "straightness_max": 0.0,
+      "tau_eq": 7.105427357601002e-15,
+      "work_reference": 1.0
+     },
+     "classification": "certified_bound",
+     "criteria": [
+      "von_mises"
+     ],
+     "domain_claim": "box_stated",
+     "floor": 6.114902168245991e-08,
+     "flow_rule": "associated",
+     "format": "ladruno-limit-certificate",
+     "format_version": 0,
+     "formulation": "upper.p2d-jump-bernstein.v0",
+     "interface_laws": [
+      "bonded"
+     ],
+     "problem_sha256": "9b57c9711bfb7f9dca333e9d1cded21bb4efd07b6f522954ef615efb0c432399",
+     "query_id": "q",
+     "reasons": [],
+     "result_sha256": "49a2eff245f7ca483420a0c5fc15047c8e208a556a3e8954e659171401546824",
+     "tolerances": {
+      "FLOOR_MIN_REL": 1e-12,
+      "MAX_GAP_3D_DP": 0.5,
+      "MAX_GAP_3D_VM": 0.3,
+      "MAX_GAP_PRANDTL": 0.1,
+      "MAX_GAP_STRIP": 0.05,
+      "TOL_CASE_EXACT_GAP": 1e-06,
+      "TOL_CASE_ONE_SIDED": 1e-06,
+      "TOL_COEFF_ROUNDING": 64.0,
+      "TOL_CONE_ACCEPT": 1e-06,
+      "TOL_CONE_MARGIN": 1e-12,
+      "TOL_DD_ROUNDING_FACTOR": 256.0,
+      "TOL_EQ_ROUNDING_FACTOR": 64.0,
+      "TOL_FEAS_LOCKED": 1e-06,
+      "TOL_FEAS_OK": 1e-09,
+      "TOL_FLOOR_MAX": 1e-06,
+      "TOL_FLOW_ACCEPT": 1e-06,
+      "TOL_GEOM_NORMAL": 1e-12,
+      "TOL_GEOM_PLANE": 1e-09,
+      "TOL_GEOM_STRAIGHT": 1e-09,
+      "TOL_GEOM_VOLUME": 1e-10,
+      "TOL_INTERIOR_MIN": 1e-06,
+      "TOL_KAPPA_CAP": 100000000.0,
+      "TOL_LENGTH_RATIO": 1000.0,
+      "TOL_LOAD_BALANCE": 1e-12,
+      "TOL_MONOTONE": 1e-06,
+      "TOL_PROJECTION_MOVE": 1e-06,
+      "TOL_RANGE_MAX": 1e+30,
+      "TOL_RANGE_MIN": 1e-30,
+      "TOL_RANK": 1e-10,
+      "TOL_REPAIR_MAX": 0.001,
+      "TOL_SPEED_CAP": 1000.0,
+      "TOL_STRESS_CAP": 1000.0,
+      "TOL_VALUE_MATCH": 1e-06,
+      "TOL_WORK_MIN": 1e-12
+     },
+     "value_candidate": 5.328413849172236,
+     "value_certified": 5.328413849172253
+    },
+    "diagnostics": {
+     "cols": 4418,
+     "d_scale_jump": 4.000000003907865,
+     "d_scale_vol": 12.129283858007584,
+     "defect_terms": {
+      "boundary": 2.4289120595819497e-09,
+      "charge": 7.463732897897067e-12,
+      "jump": 1.1924454893988814e-09,
+      "volume": 2.6944667321597738e-08,
+      "work": 1.0222377534862718e-12
+     },
+     "interior_margin": null,
+     "literal_zero": 1348,
+     "rank": 2422,
+     "repaired_conditions": 0,
+     "rho_before_repair": 0.0,
+     "rows": 2422,
+     "value_candidate_recomputed": 5.328413849172236
+    },
+    "interior_solver_status": null,
+    "result": {
+     "arrays": "tresca_strip_vm_thin_slab.m0.q.upper.p2d-jump-bernstein.v0.result.npz",
+     "bound": "upper",
+     "format": "ladruno-limit-result",
+     "format_version": 0,
+     "formulation": "upper.p2d-jump-bernstein.v0",
+     "objective": 5.3284148426271845,
+     "problem_sha256": "9b57c9711bfb7f9dca333e9d1cded21bb4efd07b6f522954ef615efb0c432399",
+     "producer": {
+      "name": "certificate_demo",
+      "version": "0"
+     },
+     "query_id": "q",
+     "result_sha256": "49a2eff245f7ca483420a0c5fc15047c8e208a556a3e8954e659171401546824",
+     "solver": {
+      "name": "clarabel",
+      "settings": {
+       "defaults": true
+      },
+      "version": "0.11.1"
+     },
+     "solver_status": "solved",
+     "value": 5.328413849172236,
+     "wall_time_s": null
+    }
+   }
+  },
+  {
+   "case": "upper3d_fixed_phi00",
+   "kuhn": null,
+   "lower": {
+    "certificate": {
+     "bound": "lower",
+     "checker": {
+      "name": "procedure-demo",
+      "version": "0"
+     },
+     "checks": {
+      "kappa_eq": 190.30557546613454,
+      "load_defect": 1.554831231112848e-08,
+      "move_bound": 4.3729524291616856e-10,
+      "omega_eq": 5.503091378590926e-17,
+      "projection_move": 6.446787333106109e-16,
+      "reference_stress": 3.7886943185366952,
+      "repair_mu": 0.0,
+      "rho_apex": null,
+      "rho_bc": null,
+      "rho_cone": -2.36414478738424e-08,
+      "rho_defect": 1.554831231112848e-08,
+      "rho_div": null,
+      "rho_flow": null,
+      "rho_jump": null,
+      "rho_jump_cone": null,
+      "rho_resultant": null,
+      "speed_ratio": null,
+      "straightness_max": 0.0,
+      "tau_eq": 7.105427357601002e-15,
+      "work_reference": null
+     },
+     "classification": "certified_bound",
+     "criteria": [
+      "von_mises"
+     ],
+     "domain_claim": "box_stated",
+     "floor": 4.07453172536293e-08,
+     "flow_rule": "associated",
+     "format": "ladruno-limit-certificate",
+     "format_version": 0,
+     "formulation": "lower.p1d-vertex.v0",
+     "interface_laws": [
+      "bonded"
+     ],
+     "problem_sha256": "38cc220caeae021575cd17162a19cf9bc1ee86cd8c2bf127c7c1be9745641309",
+     "query_id": "q",
+     "reasons": [],
+     "result_sha256": "4bbea5a54d1dcb4208ea96627bd4afb62288ae7f02f1a61bbc0aee1234d6779c",
+     "tolerances": {
+      "FLOOR_MIN_REL": 1e-12,
+      "MAX_GAP_3D_DP": 0.5,
+      "MAX_GAP_3D_VM": 0.3,
+      "MAX_GAP_PRANDTL": 0.1,
+      "MAX_GAP_STRIP": 0.05,
+      "TOL_CASE_EXACT_GAP": 1e-06,
+      "TOL_CASE_ONE_SIDED": 1e-06,
+      "TOL_COEFF_ROUNDING": 64.0,
+      "TOL_CONE_ACCEPT": 1e-06,
+      "TOL_CONE_MARGIN": 1e-12,
+      "TOL_DD_ROUNDING_FACTOR": 256.0,
+      "TOL_EQ_ROUNDING_FACTOR": 64.0,
+      "TOL_FEAS_LOCKED": 1e-06,
+      "TOL_FEAS_OK": 1e-09,
+      "TOL_FLOOR_MAX": 1e-06,
+      "TOL_FLOW_ACCEPT": 1e-06,
+      "TOL_GEOM_NORMAL": 1e-12,
+      "TOL_GEOM_PLANE": 1e-09,
+      "TOL_GEOM_STRAIGHT": 1e-09,
+      "TOL_GEOM_VOLUME": 1e-10,
+      "TOL_INTERIOR_MIN": 1e-06,
+      "TOL_KAPPA_CAP": 100000000.0,
+      "TOL_LENGTH_RATIO": 1000.0,
+      "TOL_LOAD_BALANCE": 1e-12,
+      "TOL_MONOTONE": 1e-06,
+      "TOL_PROJECTION_MOVE": 1e-06,
+      "TOL_RANGE_MAX": 1e+30,
+      "TOL_RANGE_MIN": 1e-30,
+      "TOL_RANK": 1e-10,
+      "TOL_REPAIR_MAX": 0.001,
+      "TOL_SPEED_CAP": 1000.0,
+      "TOL_STRESS_CAP": 1000.0,
+      "TOL_VALUE_MATCH": 1e-06,
+      "TOL_WORK_MIN": 1e-12
+     },
+     "value_candidate": 2.620562054472396,
+     "value_certified": 2.620562054472396
+    },
+    "diagnostics": {
+     "coefficient_condition": 2.8490872038397125e-09,
+     "cols": 5413,
+     "consistency": null,
+     "literal_zero": 420,
+     "rank": 4224,
+     "rho_before_repair": -2.36414478738424e-08,
+     "rows": 4224
+    },
+    "result": {
+     "arrays": "upper3d_fixed_phi00.m0.q.lower.p1d-vertex.v0.result.npz",
+     "bound": "lower",
+     "format": "ladruno-limit-result",
+     "format_version": 0,
+     "formulation": "lower.p1d-vertex.v0",
+     "objective": -2.620562054472396,
+     "problem_sha256": "38cc220caeae021575cd17162a19cf9bc1ee86cd8c2bf127c7c1be9745641309",
+     "producer": {
+      "name": "certificate_demo",
+      "version": "0"
+     },
+     "query_id": "q",
+     "result_sha256": "4bbea5a54d1dcb4208ea96627bd4afb62288ae7f02f1a61bbc0aee1234d6779c",
+     "solver": {
+      "name": "clarabel",
+      "settings": {
+       "defaults": true
+      },
+      "version": "0.11.1"
+     },
+     "solver_status": "almost_solved",
+     "value": 2.620562054472396,
+     "wall_time_s": null
+    }
+   },
+   "mesh": 0,
+   "mesh_label": "listed",
+   "problem_sha256": "38cc220caeae021575cd17162a19cf9bc1ee86cd8c2bf127c7c1be9745641309",
+   "tets": 243,
+   "upper": {
+    "certificate": {
+     "bound": "upper",
+     "checker": {
+      "name": "procedure-demo",
+      "version": "0"
+     },
+     "checks": {
+      "kappa_eq": 54.77244919659326,
+      "load_defect": null,
+      "move_bound": null,
+      "omega_eq": 4.569332874351798e-17,
+      "projection_move": 2.158982079660711e-11,
+      "reference_stress": 12.310834286020633,
+      "repair_mu": 0.0,
+      "rho_apex": null,
+      "rho_bc": null,
+      "rho_cone": null,
+      "rho_defect": 8.415576798803599e-09,
+      "rho_div": null,
+      "rho_flow": 0.0,
+      "rho_jump": null,
+      "rho_jump_cone": 0.0,
+      "rho_resultant": null,
+      "speed_ratio": 8.518765247756138,
+      "straightness_max": 0.0,
+      "tau_eq": 7.105427357601002e-15,
+      "work_reference": 1.0000000000000957
+     },
+     "classification": "certified_bound",
+     "criteria": [
+      "von_mises"
+     ],
+     "domain_claim": "box_stated",
+     "floor": 1.0360277139135111e-07,
+     "flow_rule": "associated",
+     "format": "ladruno-limit-certificate",
+     "format_version": 0,
+     "formulation": "upper.p2d-jump-bernstein.v0",
+     "interface_laws": [
+      "bonded"
+     ],
+     "problem_sha256": "38cc220caeae021575cd17162a19cf9bc1ee86cd8c2bf127c7c1be9745641309",
+     "query_id": "q",
+     "reasons": [],
+     "result_sha256": "b21ba79f08281f10885676a342632a8eb7b61c0c7effd99463a7f5977b9f39a7",
+     "tolerances": {
+      "FLOOR_MIN_REL": 1e-12,
+      "MAX_GAP_3D_DP": 0.5,
+      "MAX_GAP_3D_VM": 0.3,
+      "MAX_GAP_PRANDTL": 0.1,
+      "MAX_GAP_STRIP": 0.05,
+      "TOL_CASE_EXACT_GAP": 1e-06,
+      "TOL_CASE_ONE_SIDED": 1e-06,
+      "TOL_COEFF_ROUNDING": 64.0,
+      "TOL_CONE_ACCEPT": 1e-06,
+      "TOL_CONE_MARGIN": 1e-12,
+      "TOL_DD_ROUNDING_FACTOR": 256.0,
+      "TOL_EQ_ROUNDING_FACTOR": 64.0,
+      "TOL_FEAS_LOCKED": 1e-06,
+      "TOL_FEAS_OK": 1e-09,
+      "TOL_FLOOR_MAX": 1e-06,
+      "TOL_FLOW_ACCEPT": 1e-06,
+      "TOL_GEOM_NORMAL": 1e-12,
+      "TOL_GEOM_PLANE": 1e-09,
+      "TOL_GEOM_STRAIGHT": 1e-09,
+      "TOL_GEOM_VOLUME": 1e-10,
+      "TOL_INTERIOR_MIN": 1e-06,
+      "TOL_KAPPA_CAP": 100000000.0,
+      "TOL_LENGTH_RATIO": 1000.0,
+      "TOL_LOAD_BALANCE": 1e-12,
+      "TOL_MONOTONE": 1e-06,
+      "TOL_PROJECTION_MOVE": 1e-06,
+      "TOL_RANGE_MAX": 1e+30,
+      "TOL_RANGE_MIN": 1e-30,
+      "TOL_RANK": 1e-10,
+      "TOL_REPAIR_MAX": 0.001,
+      "TOL_SPEED_CAP": 1000.0,
+      "TOL_STRESS_CAP": 1000.0,
+      "TOL_VALUE_MATCH": 1e-06,
+      "TOL_WORK_MIN": 1e-12
+     },
+     "value_candidate": 12.31083428609336,
+     "value_certified": 12.310834286020633
+    },
+    "diagnostics": {
+     "cols": 5088,
+     "d_scale_jump": 2.085915310168965,
+     "d_scale_vol": 4.158576328785005,
+     "defect_terms": {
+      "boundary": 9.431096427125618e-09,
+      "charge": 4.8632615826940816e-12,
+      "jump": 6.431195754211316e-09,
+      "volume": 3.593097200621593e-08,
+      "work": 3.25824654495272e-12
+     },
+     "interior_margin": null,
+     "literal_zero": 2208,
+     "rank": 3140,
+     "repaired_conditions": 0,
+     "rho_before_repair": 0.0,
+     "rows": 3140,
+     "value_candidate_recomputed": 12.31083428609336
+    },
+    "interior_solver_status": null,
+    "result": {
+     "arrays": "upper3d_fixed_phi00.m0.q.upper.p2d-jump-bernstein.v0.result.npz",
+     "bound": "upper",
+     "format": "ladruno-limit-result",
+     "format_version": 0,
+     "formulation": "upper.p2d-jump-bernstein.v0",
+     "objective": 12.310834154661574,
+     "problem_sha256": "38cc220caeae021575cd17162a19cf9bc1ee86cd8c2bf127c7c1be9745641309",
+     "producer": {
+      "name": "certificate_demo",
+      "version": "0"
+     },
+     "query_id": "q",
+     "result_sha256": "b21ba79f08281f10885676a342632a8eb7b61c0c7effd99463a7f5977b9f39a7",
+     "solver": {
+      "name": "clarabel",
+      "settings": {
+       "defaults": true
+      },
+      "version": "0.11.1"
+     },
+     "solver_status": "solved",
+     "value": 12.31083428609336,
+     "wall_time_s": null
+    }
+   }
+  },
+  {
+   "case": "dp_prandtl_cohesion_thin_slab",
+   "kuhn": [
+    8,
+    1,
+    4
+   ],
+   "lower": {
+    "certificate": {
+     "bound": "lower",
+     "checker": {
+      "name": "procedure-demo",
+      "version": "0"
+     },
+     "checks": {
+      "kappa_eq": 45.1268956450349,
+      "load_defect": 3.195657636072993e-08,
+      "move_bound": 1.5314615708638044e-10,
+      "omega_eq": 4.656275455579305e-17,
+      "projection_move": 3.620758200953629e-10,
+      "reference_stress": 13.773268424046172,
+      "repair_mu": 9.141038988103035e-09,
+      "rho_apex": null,
+      "rho_bc": null,
+      "rho_cone": -6.145652284037994e-10,
+      "rho_defect": 3.195657636072993e-08,
+      "rho_div": null,
+      "rho_flow": null,
+      "rho_jump": null,
+      "rho_jump_cone": null,
+      "rho_resultant": null,
+      "speed_ratio": null,
+      "straightness_max": 0.0,
+      "tau_eq": 7.105427357601002e-15,
+      "work_reference": null
+     },
+     "classification": "certified_bound",
+     "criteria": [
+      "drucker_prager"
+     ],
+     "domain_claim": "box_stated",
+     "floor": 3.220668567902989e-07,
+     "flow_rule": "associated",
+     "format": "ladruno-limit-certificate",
+     "format_version": 0,
+     "formulation": "lower.p1d-vertex.v0",
+     "interface_laws": [
+      "bonded"
+     ],
+     "problem_sha256": "e83189ff4278b8f5963dd386c27b2b2fc259ba1c18841aeaa950ed794785d93c",
+     "query_id": "q",
+     "reasons": [],
+     "result_sha256": "169d9ef8c6b60ee33cbe30e3b02b5d4891b07f72722b4ccadfc45e3888e2cede",
+     "tolerances": {
+      "FLOOR_MIN_REL": 1e-12,
+      "MAX_GAP_3D_DP": 0.5,
+      "MAX_GAP_3D_VM": 0.3,
+      "MAX_GAP_PRANDTL": 0.1,
+      "MAX_GAP_STRIP": 0.05,
+      "TOL_CASE_EXACT_GAP": 1e-06,
+      "TOL_CASE_ONE_SIDED": 1e-06,
+      "TOL_COEFF_ROUNDING": 64.0,
+      "TOL_CONE_ACCEPT": 1e-06,
+      "TOL_CONE_MARGIN": 1e-12,
+      "TOL_DD_ROUNDING_FACTOR": 256.0,
+      "TOL_EQ_ROUNDING_FACTOR": 64.0,
+      "TOL_FEAS_LOCKED": 1e-06,
+      "TOL_FEAS_OK": 1e-09,
+      "TOL_FLOOR_MAX": 1e-06,
+      "TOL_FLOW_ACCEPT": 1e-06,
+      "TOL_GEOM_NORMAL": 1e-12,
+      "TOL_GEOM_PLANE": 1e-09,
+      "TOL_GEOM_STRAIGHT": 1e-09,
+      "TOL_GEOM_VOLUME": 1e-10,
+      "TOL_INTERIOR_MIN": 1e-06,
+      "TOL_KAPPA_CAP": 100000000.0,
+      "TOL_LENGTH_RATIO": 1000.0,
+      "TOL_LOAD_BALANCE": 1e-12,
+      "TOL_MONOTONE": 1e-06,
+      "TOL_PROJECTION_MOVE": 1e-06,
+      "TOL_RANGE_MAX": 1e+30,
+      "TOL_RANGE_MIN": 1e-30,
+      "TOL_RANK": 1e-10,
+      "TOL_REPAIR_MAX": 0.001,
+      "TOL_SPEED_CAP": 1000.0,
+      "TOL_STRESS_CAP": 1000.0,
+      "TOL_VALUE_MATCH": 1e-06,
+      "TOL_WORK_MIN": 1e-12
+     },
+     "value_candidate": 10.07826545931613,
+     "value_certified": 10.078265367189744
+    },
+    "diagnostics": {
+     "coefficient_condition": 6.71576014968249e-10,
+     "cols": 3421,
+     "consistency": {
+      "coefficient_error": 3.719816636639624e-12,
+      "dead_load": 0.0,
+      "identity_ratio": 0.16567465877831672,
+      "reference_load": 6.698125658588121e-16,
+      "stress": 3.4487491014496616e-14
+     },
+     "literal_zero": 1188,
+     "rank": 2722,
+     "rho_before_repair": -2.7248741340909006e-12,
+     "rows": 2826
+    },
+    "result": {
+     "arrays": "dp_prandtl_cohesion_thin_slab.m0.q.lower.p1d-vertex.v0.result.npz",
+     "bound": "lower",
+     "format": "ladruno-limit-result",
+     "format_version": 0,
+     "formulation": "lower.p1d-vertex.v0",
+     "objective": -10.07826545931613,
+     "problem_sha256": "e83189ff4278b8f5963dd386c27b2b2fc259ba1c18841aeaa950ed794785d93c",
+     "producer": {
+      "name": "certificate_demo",
+      "version": "0"
+     },
+     "query_id": "q",
+     "result_sha256": "169d9ef8c6b60ee33cbe30e3b02b5d4891b07f72722b4ccadfc45e3888e2cede",
+     "solver": {
+      "name": "clarabel",
+      "settings": {
+       "defaults": true
+      },
+      "version": "0.11.1"
+     },
+     "solver_status": "almost_solved",
+     "value": 10.07826545931613,
+     "wall_time_s": null
+    }
+   },
+   "mesh": 0,
+   "mesh_label": "coarse-demo",
+   "problem_sha256": "e83189ff4278b8f5963dd386c27b2b2fc259ba1c18841aeaa950ed794785d93c",
+   "tets": 192,
+   "upper": {
+    "certificate": {
+     "bound": "upper",
+     "checker": {
+      "name": "procedure-demo",
+      "version": "0"
+     },
+     "checks": {
+      "kappa_eq": 3.605551275463992,
+      "load_defect": null,
+      "move_bound": null,
+      "omega_eq": 2.839143954226353e-17,
+      "projection_move": 4.61550640261039e-13,
+      "reference_stress": 16.751906917045105,
+      "repair_mu": 1.0209694052955769e-07,
+      "rho_apex": null,
+      "rho_bc": null,
+      "rho_cone": null,
+      "rho_defect": 9.230317986967155e-10,
+      "rho_div": null,
+      "rho_flow": 0.0,
+      "rho_jump": null,
+      "rho_jump_cone": 0.0,
+      "rho_resultant": null,
+      "speed_ratio": 3.7805501425618835,
+      "straightness_max": 0.0,
+      "tau_eq": 7.105427357601002e-15,
+      "work_reference": 0.9999970849047783
+     },
+     "classification": "certified_bound",
+     "criteria": [
+      "drucker_prager"
+     ],
+     "domain_claim": "box_stated",
+     "floor": 1.5462542773240092e-08,
+     "flow_rule": "associated",
+     "format": "ladruno-limit-certificate",
+     "format_version": 0,
+     "formulation": "upper.p2d-jump-bernstein.v0",
+     "interface_laws": [
+      "bonded"
+     ],
+     "problem_sha256": "e83189ff4278b8f5963dd386c27b2b2fc259ba1c18841aeaa950ed794785d93c",
+     "query_id": "q",
+     "reasons": [],
+     "result_sha256": "c5a596ae76871ae694efd9a3afc69deee7badb14b0e6a35c4c8073defb8bad80",
+     "tolerances": {
+      "FLOOR_MIN_REL": 1e-12,
+      "MAX_GAP_3D_DP": 0.5,
+      "MAX_GAP_3D_VM": 0.3,
+      "MAX_GAP_PRANDTL": 0.1,
+      "MAX_GAP_STRIP": 0.05,
+      "TOL_CASE_EXACT_GAP": 1e-06,
+      "TOL_CASE_ONE_SIDED": 1e-06,
+      "TOL_COEFF_ROUNDING": 64.0,
+      "TOL_CONE_ACCEPT": 1e-06,
+      "TOL_CONE_MARGIN": 1e-12,
+      "TOL_DD_ROUNDING_FACTOR": 256.0,
+      "TOL_EQ_ROUNDING_FACTOR": 64.0,
+      "TOL_FEAS_LOCKED": 1e-06,
+      "TOL_FEAS_OK": 1e-09,
+      "TOL_FLOOR_MAX": 1e-06,
+      "TOL_FLOW_ACCEPT": 1e-06,
+      "TOL_GEOM_NORMAL": 1e-12,
+      "TOL_GEOM_PLANE": 1e-09,
+      "TOL_GEOM_STRAIGHT": 1e-09,
+      "TOL_GEOM_VOLUME": 1e-10,
+      "TOL_INTERIOR_MIN": 1e-06,
+      "TOL_KAPPA_CAP": 100000000.0,
+      "TOL_LENGTH_RATIO": 1000.0,
+      "TOL_LOAD_BALANCE": 1e-12,
+      "TOL_MONOTONE": 1e-06,
+      "TOL_PROJECTION_MOVE": 1e-06,
+      "TOL_RANGE_MAX": 1e+30,
+      "TOL_RANGE_MIN": 1e-30,
+      "TOL_RANK": 1e-10,
+      "TOL_REPAIR_MAX": 0.001,
+      "TOL_SPEED_CAP": 1000.0,
+      "TOL_STRESS_CAP": 1000.0,
+      "TOL_VALUE_MATCH": 1e-06,
+      "TOL_WORK_MIN": 1e-12
+     },
+     "value_candidate": 16.751816487810146,
+     "value_certified": 16.751906917045105
+    },
+    "diagnostics": {
+     "cols": 4541,
+     "d_scale_jump": 3.1023672669186326,
+     "d_scale_vol": 4.3289567042878305,
+     "defect_terms": {
+      "boundary": 7.62985168202194e-09,
+      "charge": 9.818338121644151e-11,
+      "jump": 0.0,
+      "volume": 0.0,
+      "work": 3.213785989390168e-12
+     },
+     "interior_margin": -0.00013702932128975892,
+     "literal_zero": 1225,
+     "rank": 12,
+     "repaired_conditions": 480,
+     "rho_before_repair": 1.7857333628639593e-09,
+     "rows": 12,
+     "value_candidate_recomputed": 16.751816487810146
+    },
+    "interior_solver_status": "Solved",
+    "result": {
+     "arrays": "dp_prandtl_cohesion_thin_slab.m0.q.upper.p2d-jump-bernstein.v0.result.npz",
+     "bound": "upper",
+     "format": "ladruno-limit-result",
+     "format_version": 0,
+     "formulation": "upper.p2d-jump-bernstein.v0",
+     "objective": 16.751816487810206,
+     "problem_sha256": "e83189ff4278b8f5963dd386c27b2b2fc259ba1c18841aeaa950ed794785d93c",
+     "producer": {
+      "name": "certificate_demo",
+      "version": "0"
+     },
+     "query_id": "q",
+     "result_sha256": "c5a596ae76871ae694efd9a3afc69deee7badb14b0e6a35c4c8073defb8bad80",
+     "solver": {
+      "name": "clarabel",
+      "settings": {
+       "defaults": true
+      },
+      "version": "0.11.1"
+     },
+     "solver_status": "solved",
+     "value": 16.751816487810146,
+     "wall_time_s": null
+    }
+   }
+  }
+ ],
+ "scipy": "1.18.1",
+ "solver": {
+  "name": "clarabel",
+  "settings": "defaults",
+  "version": "0.11.1"
+ },
+ "title": "PROCEDURE DEMONSTRATION, NOT A CERTIFIED BOUND: interface 17.3 and 17.4 on solver fields. Producer and checker share one author, so every value stays an estimate for the program."
+}
