@@ -53,6 +53,7 @@ ops = bind_worktree_engine(_DIST)
 
 sys.path.insert(0, str(_HERE))
 import wp133_pdmy03_deck as D  # noqa: E402
+import _mkl_cnr as C  # noqa: E402
 
 pytestmark = [pytest.mark.zone_a]
 
@@ -67,6 +68,27 @@ def _run(extra=(), tag=1):
 
 def _hex(res):
     return D.to_hex(res)
+
+
+# The byte-identity (G1) and crossing-step (G2) gates read MKL's last bits:
+# their decks run in a child with MKL pinned to its reproducible path
+# (tests/_mkl_cnr.py). Lossless: the child returns float.hex.
+_DECK = _HERE / "wp133_pdmy03_deck.py"
+
+
+def _pinned_runs(*extras):
+    """``_run(extra)`` for each flag list, in one pinned child."""
+    res, _ = C.python_child(_DECK, _DIST, "runs",
+                            json.dumps([[*map(_jsonable, e)] for e in extras]))
+    return res  # hex dicts
+
+
+def _jsonable(v):
+    return v if isinstance(v, (int, float, str)) else float(v)
+
+
+def _pinned(*extras):
+    return [C.from_hex(r) for r in _pinned_runs(*extras)]
 
 
 def _void_ratio(res, ei=0.6):
@@ -102,25 +124,29 @@ def _cs1_mid(ref):
 # ---------------------------------------------------------------- G1
 def test_g1_python_byte_identical_to_unmodified_build():
     base = json.loads((_HERE / "wp133_pdmy03_byteid_baseline.json").read_text())
-    for name, fn in D.CASES.items():
-        got = _hex(fn(ops))
+    allgot, _ = C.python_child(_DECK, _DIST, "cases")
+    assert set(allgot) == set(D.CASES)
+    for name in D.CASES:
+        got = allgot[name]
         assert got["n"] == base[name]["n"], name
         assert got == base[name], f"{name}: not byte-identical to the pre-WP-133 build"
 
 
 def test_g1_python_explicit_default_flags_identical():
     base = json.loads((_HERE / "wp133_pdmy03_byteid_baseline.json").read_text())
-    assert _hex(_run(DEFAULT_FLAGS)) == base["default_tail"]
     # order-independent
     shuffled = ["-cs3", 0.7, "-ei", 0.6, "-cs2", 0.02, "-cs1", 0.9]
-    assert _hex(_run(shuffled)) == base["default_tail"]
+    explicit, reordered = _pinned_runs(DEFAULT_FLAGS, shuffled)
+    assert explicit == base["default_tail"]
+    assert reordered == base["default_tail"]
 
 
 def _tcl(*extra):
     exe = os.path.join(_DIST, "OpenSees.exe")
     r = subprocess.run([exe, str(_HERE / "wp133_pdmy03_deck.tcl"), *map(str, extra)],
                        capture_output=True, text=True, timeout=300,
-                       stdin=subprocess.DEVNULL)  # a Tcl error drops to the prompt
+                       stdin=subprocess.DEVNULL,  # a Tcl error drops to the prompt
+                       env=C.pinned_env())
     out = (r.stdout or "") + (r.stderr or "")
     rows = [ln for ln in out.splitlines() if ln[:1].isdigit()]
     return rows, out
@@ -139,7 +165,7 @@ def test_g1_tcl_and_python_agree():
     # same deck through both parsers -> same numbers. Not bitwise: Tcl's
     # eleResponse result passes through a decimal string (last-ulp noise).
     rows, _ = _tcl("-cs1", 0.62)
-    res = _run(["-cs1", 0.62])
+    (res,) = _pinned(["-cs1", 0.62])
     assert len(rows) == res["n"]
     for row, s, e in zip(rows, res["stress"], res["strain"]):
         vals = [float(v) for v in row.split()[1:]]
@@ -148,31 +174,34 @@ def test_g1_tcl_and_python_agree():
 
 # ---------------------------------------------------------------- G2
 def test_g2_constants_reach_the_brake():
-    ref = _run()
+    (ref,) = _pinned([])
     # with the defaults the dense deck stays far below the CSL (e ~ 0.60-0.63
     # vs e_cr ~ 0.8-0.88): cs1 = 5 moves the line even further away -> the
     # response cannot change
-    assert _hex(_run(["-cs1", 5.0])) == _hex(ref)
     cs1 = _cs1_mid(ref)
-    moved = _run(["-cs1", cs1])
+    far, moved = _pinned(["-cs1", 5.0], ["-cs1", cs1])
+    assert _hex(far) == _hex(ref)
     assert moved["n"] == ref["n"]
     k = _divergence_step(moved, ref)
     assert k is not None and 5 < k < moved["n"] - 5, k
 
 
 def test_g2_crossing_moves_with_each_constant():
-    ref = _run()
+    (ref,) = _pinned([])
     cs1 = _cs1_mid(ref)
-    k0 = _divergence_step(_run(["-cs1", cs1]), ref)
+    mid, hi1, hi2, hi3, hie = _pinned(
+        ["-cs1", cs1], ["-cs1", cs1 + 0.01], ["-cs1", cs1, "-cs2", 0.025],
+        ["-cs1", cs1, "-cs3", 0.8], ["-cs1", cs1, "-ei", 0.605])
+    k0 = _divergence_step(mid, ref)
     assert k0 is not None
     # e rises (dilation) while e_cr = cs1 - cs2 (p/pa)^cs3 falls (p rises):
-    k = _divergence_step(_run(["-cs1", cs1 + 0.01]), ref)
+    k = _divergence_step(hi1, ref)
     assert k > k0, ("higher cs1 -> line higher -> later crossing", k0, k)
-    k = _divergence_step(_run(["-cs1", cs1, "-cs2", 0.025]), ref)
+    k = _divergence_step(hi2, ref)
     assert k < k0, ("higher cs2 -> line lower -> earlier crossing", k0, k)
-    k = _divergence_step(_run(["-cs1", cs1, "-cs3", 0.8]), ref)
+    k = _divergence_step(hi3, ref)
     assert k < k0, ("higher cs3 (p > pa) -> line lower -> earlier", k0, k)
-    k = _divergence_step(_run(["-cs1", cs1, "-ei", 0.605]), ref)
+    k = _divergence_step(hie, ref)
     assert k < k0, ("higher ei -> e higher -> earlier crossing", k0, k)
 
 
@@ -180,8 +209,8 @@ def test_g2_brake_is_a_crossing_event_not_a_state():
     """The act's reading, checked: isCriticalState() returns 1 only while
     current and trial states sit on OPPOSITE sides of the CSL. Once past
     the line, dilation resumes at the reference rate -- no plateau."""
-    ref = _run()
-    moved = _run(["-cs1", _cs1_mid(ref)])
+    (ref,) = _pinned([])
+    (moved,) = _pinned(["-cs1", _cs1_mid(ref)])
     k = _divergence_step(moved, ref)
     ev = lambda r: [st[0] + st[1] for st in r["strain"]]
     vr, vm = ev(ref), ev(moved)
