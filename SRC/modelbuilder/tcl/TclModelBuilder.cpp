@@ -73,6 +73,7 @@
 #include <Beam3dPointLoad.h>
 #include <Beam3dUniformLoad.h>
 #include <Beam3dPartialUniformLoad.h>
+#include <LadrunoElementLoadSupport.h> // Ladruno: which elements drop which load
 #include <BrickSelfWeight.h>
 #include <SurfaceLoader.h>
 #include <LysmerVelocityLoader.h>   // Ladruno (ADR-69): expose the compliant-base loader
@@ -2127,9 +2128,15 @@ TclCommand_addElementalLoad(ClientData clientData, Tcl_Interp *interp, int argc,
         return TCL_ERROR;
       }
 
+      // Ladruno: the end values make a full-span load partial too (as in the 2-D branch)
+      const bool partial = aL > 0.0 || bL < 1.0 || wy != wyb || wz != wzb || wx != wxb;
+      // Ladruno: refuse, before any load is added, on elements that would silently drop it
+      if (partial &&
+          ladrunoCheckElementLoad(*theTclDomain, theEleTags, LOAD_TAG_Beam3dPartialUniformLoad) < 0)
+        return TCL_ERROR;
+
       for (int i=0; i<theEleTags.Size(); i++) {
-        // Ladruno: the end values make a full-span load partial too (as in the 2-D branch)
-        if (aL > 0.0 || bL < 1.0 || wy != wyb || wz != wzb || wx != wxb)
+        if (partial) // Ladruno
           theLoad = new Beam3dPartialUniformLoad(eleLoadTag, wy, wz, wx, aL, bL, wyb, wzb, wxb, theEleTags(i));
         else 
           theLoad = new Beam3dUniformLoad(eleLoadTag, wy, wz, wx, theEleTags(i));            
