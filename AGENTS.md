@@ -29,7 +29,8 @@ ruff F811 and `ci/check_duplicate_defs.py` fail a duplicate definition. Never ad
 
 ## Building — there is exactly ONE way (REQUIRED)
 
-From a fresh `cmd.exe` at the fork root:
+On Linux it is `Ladruno_scripts/build.sh` (then `test`, `install`); see [BUILDING.md](BUILDING.md#linux). Rules 2 and 4
+below hold there too. On Windows, from a fresh `cmd.exe` at the fork root:
 
 ```cmd
 call Ladruno_scripts\setup_env.bat

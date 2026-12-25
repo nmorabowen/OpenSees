@@ -92,7 +92,7 @@ _MKL = r"C:\Program Files (x86)\Intel\oneAPI\mkl\latest\bin"
 _ICOMP = r"C:\Program Files (x86)\Intel\oneAPI\compiler\latest\bin"
 for d in (MODDIR, _IMPI, _LIBFABRIC, _MKL, _ICOMP):
     if d and os.path.isdir(d):
-        os.add_dll_directory(d)
+        getattr(os, "add_dll_directory", str)(d)  # Windows only
 os.environ["PATH"] = os.pathsep.join(
     [p for p in (_IMPI, _LIBFABRIC, MODDIR, os.environ.get("PATH", "")) if p])
 sys.path.insert(0, MODDIR)
@@ -107,7 +107,7 @@ with open(os.path.join(OUT, "mp_rank%d.txt" % pid), "w") as fh:
 _SERIAL_DRIVER = r'''
 import os, sys
 DIST_BIN = sys.argv[1]; EFILE = sys.argv[2]; MODEL = sys.argv[3]
-os.add_dll_directory(DIST_BIN)
+getattr(os, "add_dll_directory", str)(DIST_BIN)  # Windows only
 sys.path.insert(0, DIST_BIN)
 os.environ["PATH"] = DIST_BIN + os.pathsep + os.environ.get("PATH", "")
 for k in ("PMI_RANK", "PMI_SIZE", "OMPI_COMM_WORLD_RANK", "OMPI_COMM_WORLD_SIZE"):
