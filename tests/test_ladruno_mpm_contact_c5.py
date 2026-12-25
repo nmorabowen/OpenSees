@@ -89,6 +89,9 @@ clause (errors of a and p0: 0.018 and 0.009 at a/16, 0.0045 and 0.0050 at a/8). 
 in stages and K-C5s holds during each pause: P/Pt 0.964 at 0.87 s, 0.985 at 1.31 to 1.39 s, 0.993 from 1.67 s.
 THE OLDER RULE PASSES BOTH CLAUSES on the same machine: 0.989, 1.010, 0.990 at a/16 (1.43 s) and 1.004, 1.026,
 0.956 at a/8 (0.99 s).
+Owner, 2026-12-25: the miss of P at a/16 is accepted as recorded. From the next round on, K-C5s must hold for 0.2 s
+before a reading is taken; the readings and the verdict of this round do not change. The owner did not rule on the
+convergence clause: its miss is recorded, and its wording is open.
 
 Tiers: every engine case is `slow`; the settling logic runs in Zone A on made-up block ends. a/16 and
 the bonded control also need LADRUNO_C5_A16=1 (about 25 min each for the deck's 0.75 s on the box of the table;

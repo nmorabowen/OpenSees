@@ -242,7 +242,8 @@ would tie that node, free of force, wherever it was left.
 
 ## Refused in v1
 
-- a Domain with a free FE DOF (no FE–MPM seam yet): fix every node or remove the FE model;
+- a Domain with a free FE DOF, except in mode A on the assembled solver, which has the FE–MPM seam
+  (WP-232n, below): fix every node or remove the FE model;
 - database `save` before the first `mpm analyze` step in mode A on the assembled solver (mode F
   and the matrix-free solver save before it too: WP-301, WP-303);
 - `mpm` in OpenSeesSP / OpenSeesMP;
@@ -947,7 +948,7 @@ mpm contact 1 2 -mu 0.3
   - a node where two fields meet with no row between them (K6a: a contact body against the
     common field, or two contact bodies with no row). Add the row.
 - **Refused at `mpm analyze`:**
-  - mode A (`implicit`, `quasiStatic`), which gets contact through phase 8's seam;
+  - mode A (`implicit`, `quasiStatic`), which has no contact; its FE–MPM seam (WP-232n) is bonded only;
   - route S (a two-phase body, a plate, pfix or a traction);
   - a row whose body has no particle.
 

@@ -280,13 +280,16 @@ That is not a pass: a run that stops is a miss (§0b), and steps 78 to 87 do not
 the deck finishes with either element, but this row is registered on one thread (§0c). The footing sits on a stagnating
 ladder, and where such a run gives up depends on round-off in the solver library (#1107, found on this footing at r3).
 
-**Open, for the owner.** Either the point 0.15 m stays against this reference and N8 is a recorded miss, or another
+**Open, for the owner, until 2026-12-25.** Either the point 0.15 m stays against this reference and N8 is a recorded miss, or another
 reference or another point is registered. Two facts for that choice:
 
 - A new registration would come after these numbers were seen. The points were moved once before, and that was before
   any N8 number.
 - The box at 0 is the one WP-244 replaced (#1112), because with it the footing loses the soil as s nears h. At r2 its
   largest one-step fall of q came at s = 0.81 h; the point 0.15 m is 0.6 h.
+
+**Decided (owner, 2026-12-25).** The point 0.15 m stays as registered, against this reference, and N8 is a recorded miss.
+No other reference and no other point is registered. N10's second row was not part of this decision. It stays a miss, and open.
 
 ## 0. Round 2: the rulings, what the frozen interface settles, and what was measured
 

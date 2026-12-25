@@ -1,7 +1,7 @@
 ---
 title: "WP-320 — MPM: soil that opens remembers the gap"
 program: "#1075 (MPM); #1339"
-status: "brief and gates registered 2026-12-23; Amendment 1 of the same day, both before any code; Amendment 2 after the first build; Amendment 3 after the independent review"
+status: "brief and gates registered 2026-12-23; Amendment 1 of the same day, both before any code; Amendment 2 after the first build; Amendment 3 after the independent review; the owner's decisions of 2026-12-25 in section 13"
 ---
 
 # WP-320 — memory of the opening
@@ -44,7 +44,8 @@ led to these changes. No C++ of this work package exists yet. No registered band
   amount. At 0.4 s, 127 of 288 particles are open and the solid volume is 0.24 % smaller, which is the 24 kPa. The column
   stops moving when the squeezed particles can carry it. So remembering the gap is right, and it is not enough. Averaging
   the volume strain over each cell did not cure it either (40.9 kPa with `off`, 37.9 with `closed`). The row stays, its
-  test is a strict expected failure, and the owner decides (§13).
+  test is a strict expected failure, and the owner decides (§13). *Decided on 2026-12-25: a recorded miss; the cause is
+  issue #1462.*
 - **O5 at a = 3 sits on its limit.** The total volume at the end counts true gaps between loose particles at the toe, and it
   is chaotic. A change of 1e-8 in the cohesion moved a = 3 from +3.9 % to +5.3 %. The new solid-volume row has no such
   scatter.
@@ -67,7 +68,7 @@ Amendment 1 expected this miss by chance. It is a miss all the same.
 **2. O6 misses.** The false effective pressure of the undrained column falls by 9.2 % on route S (26.76 to 24.28 kPa) and
 by 8.3 % on route E (24.78 to 22.71 kPa). The registered fall is 80 %. The test is a strict expected failure.
 
-Both wait for the owner (§13).
+Both wait for the owner (§13). *Decided on 2026-12-25: both are recorded misses. No band changed.*
 
 ### The measured numbers
 
@@ -205,7 +206,8 @@ With `off` the same point keeps its 79.76 kPa, because it has no gap to be open.
 
 **What it costs.** The refusal can last. The same block with stage 2 kept and `mpm damping local 0.7` comes to rest with 16
 of 128 particles still open, with gaps up to 7e-4, and 1.05 s later they are open still. One open particle is enough, so
-`mpm stage 1 0` stays refused there until `mpm reset`. Elastic stages belong before the soil opens (§13).
+`mpm stage 1 0` stays refused there until `mpm reset`. Elastic stages belong before the soil opens (§13). *The refusal
+stays (owner, 2026-12-25).*
 
 ### Rule 2: the pencil does not read a closing tangent
 
@@ -269,7 +271,7 @@ Reasons, each checked in the code:
 **This departs from the recommendation the owner accepted.** That one put the memory in the engine for two reasons. The
 first was that finite element users see no change. Form M keeps that, because only the MPM host turns the switch. The
 second was that it covers every admitted soil. That is lost for now: each soil needs its own law, and this work package
-writes one.
+writes one. *The owner's decisions of 2026-12-25 do not name this choice (§13).*
 
 ## 2. Command
 
@@ -539,8 +541,8 @@ Rows marked **R** were registered in the first text, and their bands are unchang
 | **O2 shear while open (R)** | Shearing an open point gives no shear stress and I₁ = T₀. Closing it afterwards without shear gives p₀ within 1 %. **Added:** shear and opening in one step with dilation; closing with shear; after closing, shear reaches the cone again, ‖s‖ = ρ (T₀ − I₁). All against the oracle, as in O1. |
 | **O3 legitimate dilation (R)** | A dilative Drucker–Prager point sheared under constant pressure keeps its plastic volume: equal to `off` within 1e-10 while the cut-off is not reached. |
 | **O4 no effect in compression (R)** | A geostatic `DruckerPrager` column (modes F and A) and the V3 footing at 4 and 8 cells give the same answer with `closed` as with `off` to 1e-12 wherever the cut-off is never reached. The soil gates of HS and SANISAND run with `off` and must not change. With `closed` those bodies are refused. |
-| **O5 V1 volume (R)** | a = 0.5, 1, 2 and 3 at R₀/8 with `closed` and F-bar: ΣV within ±5 % (#1339's guard). a = 6 on a grid long enough to finish: reported. a = 1 at R₀/16: within ±5 %. **Added:** the solid volume within ±0.2 % in every one of these runs. *a = 3 may miss the registered band by chance; see Amendment 1.* |
-| **O6 undrained column (R)** | The two-phase column of the review (φ 30°, sudden gravity): mean cut-off pressure falls by at least 80 % against `off`. *Expected to fail: 9 %. Strict expected failure until the owner rules.* |
+| **O5 V1 volume (R)** | a = 0.5, 1, 2 and 3 at R₀/8 with `closed` and F-bar: ΣV within ±5 % (#1339's guard). a = 6 on a grid long enough to finish: reported. a = 1 at R₀/16: within ±5 %. **Added:** the solid volume within ±0.2 % in every one of these runs. *a = 3 may miss the registered band by chance; see Amendment 1.* *It does, at 1.0522: a recorded miss (owner, 2026-12-25).* |
+| **O6 undrained column (R)** | The two-phase column of the review (φ 30°, sudden gravity): mean cut-off pressure falls by at least 80 % against `off`. *Expected to fail: 9 %. Strict expected failure until the owner rules.* *Decided on 2026-12-25: a recorded miss, cause #1462. The strict expected failure stays.* |
 | **O6a (new)** | The same column, routes S and E, from 0.1 s to 0.2 s: at every particle p′ = K max(0, −ln(V/V₀)), within 5 % of the mean p′ (or of 1 kPa if that is larger). `GAPFORGET` misses it by 137 %. |
 | **O6b (new)** | The same column held sideways, routes S and E, against the undrained answer: at 0.1 s the mean pore pressure is γ_sat z̄ = 14.7 kPa within 2 %, and the mean p′ is below 1 % of it. |
 | **O7 mode A (R)** | `mpm debug tangentCheck` on closing and closed points: ≤ 1e-6 away from the switch point. **Added:** the stiffness by finite difference is 0 on open points; ‖K‖ is at least 1 % of the elastic one on the others; the material's closing tangent equals the oracle's to 1e-6 of the largest entry of C_e; the open tangent equals 1e-3 C_e. The element check runs with `mpm kinematics small`. *With finite kinematics today's element tangent leaves out a term of the size of p/K whatever the law does: 1.2e-4 at 19 kPa on V1's soil.* |
@@ -583,7 +585,8 @@ Family MPM, the next two free codes at merge time (13 and 14 today), defined in 
 
 ## 11. What HS and SANISAND will need
 
-Both fail the cycle of O1 today, and neither can take the law of §3 as it is. These become follow-up issues.
+Both fail the cycle of O1 today, and neither can take the law of §3 as it is. These become follow-up issues: #1470 for
+`LadrunoHS` and #1471 for `LadrunoSANISAND`.
 
 **`LadrunoHS`** (`SRC/material/nD/LadrunoHSKernel.h`):
 - The stiffness scale `s_n` is frozen at the **committed** stress of the step (line 2969). A closing step starts at almost
@@ -605,7 +608,7 @@ Both fail the cycle of O1 today, and neither can take the law of §3 as it is. T
 
 - **Water cavitation.** The pore pressure may go far below zero and pull a gap shut. `closed` in an undrained column models
   soil that separates under water that never cavitates. It does not model a crack that fills with air.
-- The false effective pressure that remains in the undrained column after this change (O6).
+- The false effective pressure that remains in the undrained column after this change (O6). It is issue #1462.
 - Loss of cohesion on separation, hardening `DruckerPrager` sets, run-out, `.ladruno` output of the gap.
 
 ## 13. Decisions for the owner
@@ -615,6 +618,17 @@ Both fail the cycle of O1 today, and neither can take the law of §3 as it is. T
 3. **Form M** departs from the accepted recommendation (§1).
 4. **Rule 1 of Amendment 3** can hold a tag in stage 2 for good, for a few grains that stay apart at rest. Accept it, or ask
    for a way to drop small gaps.
+
+**Decided (owner, 2026-12-25).**
+
+1. **O6 is a recorded miss.** The row, its band and the strict expected failure stay. The cause, the volume noise in the u–p
+   routes, is issue #1462.
+2. **O5 at a = 3 is a recorded miss:** 1.0522 against 1.05. The band stays on the total volume. The test has no
+   expected-failure mark, so it is red whenever the long rows run.
+3. **Form M was not ruled on.** It ships as built, and the question stays open.
+4. **Rule 1 of Amendment 3 stays:** a tag with an open particle does not go back to an elastic stage.
+
+The scope is `DruckerPrager` only for now. `LadrunoHS` (#1470) and `LadrunoSANISAND` (#1471) are open issues (§11).
 
 ## 14. Sources
 

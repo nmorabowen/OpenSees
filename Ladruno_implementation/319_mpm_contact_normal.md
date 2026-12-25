@@ -1,7 +1,7 @@
 ---
 title: "WP-319 — MPM contact: the separating-direction normal"
 program: "#1075 (MPM); fixes #1330, informs #1224"
-status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule; Amendment 2 the same day: the engine's numbers; Amendment 3 the same day: Amendment 4 of the interface and gate N17, before any code; Amendment 4 the same day: the engine's numbers for N17; Amendment 5 on 2026-12-24: Amendment 5 of the interface and N17's graded rows, before any code; the same day: the engine's numbers for them (section 13); the same day, after an independent review and a design study: the limits of piles, corners, ledges and long particles corrected (section 14), no change of the rule"
+status: "brief and gates registered 2026-12-23; Amendment 1 the same day, before any code; C5b (reported only) the same day, before any engine number under the new rule; Amendment 2 the same day: the engine's numbers; Amendment 3 the same day: Amendment 4 of the interface and gate N17, before any code; Amendment 4 the same day: the engine's numbers for N17; Amendment 5 on 2026-12-24: Amendment 5 of the interface and N17's graded rows, before any code; the same day: the engine's numbers for them (section 13); the same day, after an independent review and a design study: the limits of piles, corners, ledges and long particles corrected (section 14), no change of the rule; the owner's decision on C5 of 2026-12-25 in section 5"
 ---
 
 # WP-319 — the contact normal
@@ -210,6 +210,9 @@ follow-up deck has run.
 - C5b is a second reading, registered after the model had predicted both misses. It does not turn a miss into a pass.
   Whether K-C5s should hold for 0.2 s, and what the convergence clause should ask of a deck that is already within
   0.5 %, is the owner's decision.
+- **Decided (owner, 2026-12-25):** the miss of P at a/16 (0.964, band 2 %) is accepted as recorded. From the next round on,
+  K-C5s must hold for 0.2 s before a reading is taken. The readings and the verdict above do not change. The convergence
+  clause is missed too. The owner did not rule on it, so what it should ask stays open.
 - **A record that did not reproduce.** #1220 reports the older rule at a/8 as settled at step 9375 with P 0.992 (another
   machine and compiler). The base binary on Windows gives P 1.028 at that step, with the cylinder still at 0.006 m/s, and
   settles at step 12375. The cause was not looked for. The a/16 record of #1220 (0.989, 1.010, 0.990) does reproduce.

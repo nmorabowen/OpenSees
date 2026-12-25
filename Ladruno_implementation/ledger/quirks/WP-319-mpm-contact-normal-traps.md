@@ -1,6 +1,7 @@
 ---
 wp: WP-319
 title: "MPM contact normals: a deck on the grid line hides a wrong one, and a unit vector can be noise"
+pr: "#1455"
 date: 2026-12-23
 ---
 ### MPM contact normals: a deck on the grid line hides a wrong one, and a unit vector can be noise

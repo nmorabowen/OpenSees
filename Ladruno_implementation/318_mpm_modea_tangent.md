@@ -1,7 +1,7 @@
 ---
 title: "WP-318 — MPM mode A: the complete tangent, a collapse criterion, and a local mass cut-off"
 program: "#1075 (MPM); solver side #1156"
-status: "brief and gates registered 2026-12-23, amended the same day before any code (Amendment 1); measured (Amendment 2); reviewed (Amendment 3); T8's difference explained, two reports and one restore ruled on (Amendment 4)"
+status: "brief and gates registered 2026-12-23, amended the same day before any code (Amendment 1); measured (Amendment 2); reviewed (Amendment 3); T8's difference explained, two reports and one restore ruled on (Amendment 4); the owner kept the default on 2026-12-25 (2.9)"
 ---
 
 # WP-318 — mode A: tangent, collapse criterion, mass cut-off
@@ -218,6 +218,8 @@ A deck that names no system gets ProfileSPD from the analysis command, so it is 
 
 ### 2.9 The default is the owner's to reverse
 
+**Decided (owner, 2026-12-25): the default stays `full`.** The two choices were:
+
 | | `full` (chosen) | `reduced` |
 |---|---|---|
 | Gain | Newton sees the matrix of the force it solves. | No deck changes its behaviour. |
@@ -395,7 +397,7 @@ The first brief went to an outside review and then to a numerical check. No C++ 
 3. **The F-bar terms are part of the work (2.2, 2.4).** WP-232j's formula is not the derivative of its own force. Its gate compared the
    F-bar error with the error of the matrix without F-bar, which was as large, so it could not see it. The matrix-free driver has the same formula.
 4. **No `auto` (2.5, 2.6).** A setting that changes with the linear system hides which matrix ran. The default is `full`, and a symmetric
-   system is refused with a message that names both ways out. This is the owner's to reverse (2.9).
+   system is refused with a message that names both ways out. This is the owner's to reverse (2.9). *Decided on 2026-12-25: `full` stays.*
 5. **`betaK` damping keeps `reduced` (2.7),** because the damping force is in the residual.
 6. **The cut-off compares weights (section 3).** The first rule, the heaviest particle in reach, is not continuous. It also leaves
    nodes out in touching bodies with bspline2: 44 of 45 and 48 of 50. It named one of the three places that need the rule.
@@ -610,7 +612,7 @@ What follows for T8:
 3. **The curve is not flat for the same reason.** From `α = 3` to 4.5 the moving finite element slope rises by 2.6 % and MPM by 2.2 to
    2.4 %; with the original geometry both rise by less than 0.1 %.
 4. The owner may register a like-with-like reference: MPM with `E` × 1000 against the stored curves, or the moving finite element
-   values. That needs its own band, fixed before the runs it will judge. Nothing is registered here.
+   values. That needs its own band, fixed before the runs it will judge. Nothing is registered here. *Still open on 2026-12-25: the owner did not rule on it.*
 
 **`mpm kinematics small` is not a way to keep the original geometry.** It leaves the rotation and the volume change out of the stress update,
 but the particles still move and each step starts from where they are. The slope of T8 under `small` gives 5.7161 at 8 cells
