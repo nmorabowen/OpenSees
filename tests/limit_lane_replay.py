@@ -397,7 +397,7 @@ def test_the_change_scope_skips_the_lane_only_for_other_files(tmp_path):
         git("commit", "--quiet", "--allow-empty", "-m", "change")
         return git("rev-parse", "HEAD")
 
-    def lane(base, head):
+    def scope(base, head):
         output.write_text("", encoding="utf-8")
         env = {**os.environ, "BASE_REV": base, "HEAD_REV": head, "GITHUB_OUTPUT": output.as_posix()}
         done = subprocess.run([shutil.which("bash"), "-e", script.as_posix()], cwd=repo, env=env, capture_output=True, text=True)
@@ -413,15 +413,15 @@ def test_the_change_scope_skips_the_lane_only_for_other_files(tmp_path):
 
     for name in needed + other:
         head = pull_request(lambda name=name: (repo / name).write_text("changed\n", encoding="utf-8"))
-        assert lane(start, head) == ("lane=true\n" if name in needed else "lane=false\n"), name
+        assert scope(start, head) == ("lane=true\n" if name in needed else "lane=false\n"), name
     child_file = repo / "tests/limit_open_solver.py"
-    assert lane(start, pull_request((repo / "tests/limit_new.py").touch)) == "lane=true\n"
-    assert lane(start, pull_request(child_file.unlink)) == "lane=true\n"
-    assert lane(start, pull_request(lambda: child_file.rename(repo / "tests/moved.py"))) == "lane=true\n"
+    assert scope(start, pull_request((repo / "tests/limit_new.py").touch)) == "lane=true\n"
+    assert scope(start, pull_request(child_file.unlink)) == "lane=true\n"
+    assert scope(start, pull_request(lambda: child_file.rename(repo / "tests/moved.py"))) == "lane=true\n"
     # The lane changed on the base branch only, after the pull request left it: not a change of the pull request.
     moved_on = pull_request(lambda: child_file.write_text("newer\n", encoding="utf-8"))
     head = pull_request(lambda: (repo / "README.md").write_text("changed\n", encoding="utf-8"))
-    assert lane(moved_on, head) == "lane=false\n"
+    assert scope(moved_on, head) == "lane=false\n"
     # git cannot answer, or GitHub gave no revision: the lane runs. Without the `:?` git would compare the head with itself.
-    assert lane("0" * 40, head) == "lane=true\n"
-    assert lane("", head) == lane(start, "") == "the job fails"
+    assert scope("0" * 40, head) == "lane=true\n"
+    assert scope("", head) == scope(start, "") == "the job fails"
