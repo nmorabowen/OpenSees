@@ -1,0 +1,57 @@
+# Toolchain image for Ladruno_scripts/build.sh (the Linux build). It holds tools only: the source, the
+# build tree and the caches are mounted at run time. build.sh rebuilds it when this file changes.
+#
+# Ubuntu 24.04 / GCC 13, the platform every Linux CI job is pinned to (WP-225): a newer GCC moves the
+# bit-exact and tight-baseline tests. Same digest as the Concrete3D replay job in ladruno.yml, so bump
+# the two together.
+FROM docker.io/library/buildpack-deps:noble@sha256:924bf5a2e44d8ad64669df739cc3a7d331dfb0a5b41815f0ca71a4819a503e8a
+
+# No libblas/liblapack/libopenblas and no distribution MPI on purpose: CMake would find them and the build would stop
+# matching Zone-A, which uses the bundled OTHER/ sources.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      gfortran cmake ninja-build ccache patchelf python3 python3-dev python3-venv \
+ && rm -rf /var/lib/apt/lists/*
+
+# conan drives the dependencies; the rest is what the Zone-A suite imports. Versions of a green Zone-A run
+# (51699845437, 2026-12-25): numpy 2.5 on an AVX-512 CPU moves six 1e-15 oracle tests that never touch OpenSees.
+RUN python3 -m venv /opt/tools \
+ && /opt/tools/bin/pip install --no-cache-dir conan==2.36.0 pytest-xdist \
+      h5py==3.16.0 numpy==2.4.6 pytest==9.2.0 pyyaml==6.0.5 scipy==1.17.1 sympy==1.14.0
+
+# oneMKL 2024.2.2, the oldest the fork supports (WP-148) and the one the -mkl release links. Unpacked,
+# NOT pip-installed: find_package(MKL) must not find MKLConfig.cmake and leave the Linux opt-in path.
+RUN set -eu; mkdir -p /tmp/whl /tmp/x /opt/mkl/lib /opt/mkl/include; \
+    /opt/tools/bin/pip download --no-deps --only-binary=:all: -d /tmp/whl mkl==2024.2.2 mkl-include==2024.2.2; \
+    for w in /tmp/whl/*.whl; do python3 -m zipfile -e "$w" /tmp/x; done; \
+    mv /tmp/x/mkl-*.data/data/lib/* /opt/mkl/lib/; \
+    mv /tmp/x/mkl_include-*.data/data/include/* /opt/mkl/include/; \
+    cd /opt/mkl/lib; for f in libmkl_*.so.2; do ln -s "$f" "${f%.2}"; done; \
+    grep "define INTEL_MKL_VERSION" /opt/mkl/include/mkl_version.h; rm -rf /tmp/whl /tmp/x
+
+# MPI for OpenSeesSP / OpenSeesMP / openseesmp: the Windows set, so both platforms run the same code path (no
+# _OPENMPI). Intel MPI 2021.13 (the oneAPI 2024.2 generation, like the MKL above; the PyPI wheel lacks mpif.h) and
+# MUMPS 5.5.1 with its own PORD ordering, double and single (`-precision single`), on MKL's ScaLAPACK.
+# Kept off PATH: build.sh points only the MPI build tree at it.
+RUN set -eu; \
+    curl -fsSL https://apt.repos.intel.com/intel-gpg-keys/GPG-PUB-KEY-INTEL-SW-PRODUCTS.PUB | gpg --dearmor > /usr/share/keyrings/oneapi.gpg; \
+    echo "deb [signed-by=/usr/share/keyrings/oneapi.gpg] https://apt.repos.intel.com/oneapi all main" > /etc/apt/sources.list.d/oneapi.list; \
+    apt-get update; apt-get install -y --no-install-recommends intel-oneapi-mpi-devel-2021.13; \
+    rm -rf /var/lib/apt/lists/* /etc/apt/sources.list.d/oneapi.list; \
+    ln -s /opt/intel/oneapi/mpi/2021.13 /opt/impi; test -f /opt/impi/include/mpif.h
+RUN set -eu; mkdir /tmp/mumps; cd /tmp/mumps; \
+    curl -fsSL -o m.tgz https://mumps-solver.org/MUMPS_5.5.1.tar.gz; \
+    echo "1abff294fa47ee4cfd50dfd5c595942b72ebfcedce08142a75a99ab35014fa15  m.tgz" | sha256sum -c; \
+    tar xzf m.tgz --strip-components=1; \
+    { echo 'LPORDDIR = $(topdir)/PORD/lib/'; echo 'IPORD = -I$(topdir)/PORD/include/'; echo 'LPORD = -L$(LPORDDIR) -lpord'; \
+      echo 'ORDERINGSF = -Dpord'; echo 'ORDERINGSC = $(ORDERINGSF)'; echo 'IORDERINGSC = $(IPORD)'; echo 'LORDERINGS = $(LPORD)'; \
+      echo 'PLAT ='; echo 'LIBEXT = .a'; echo 'LIBEXT_SHARED = .so'; echo 'OUTC = -o '; echo 'OUTF = -o '; echo 'RM = /bin/rm -f'; \
+      echo 'CC = gcc'; echo 'FC = gfortran'; echo 'FL = gfortran'; echo 'AR = ar vr '; echo 'RANLIB = ranlib'; \
+      echo 'INCPAR = -I/opt/impi/include'; echo 'INCS = $(INCPAR)'; echo 'LIBS ='; echo 'CDEFS = -DAdd_'; echo 'LIBSEQNEEDED ='; \
+      echo 'OPTF = -O3 -fPIC -fallow-argument-mismatch'; echo 'OPTC = -O3 -fPIC'; echo 'OPTL = -O3'; } > Makefile.inc; \
+    make prerequisites > make.log 2>&1; \
+    for a in d s; do make -j"$(nproc)" -C src $a >> make.log 2>&1 || { tail -30 make.log; exit 1; }; done; \
+    mkdir -p /opt/mumps; cp -r lib include /opt/mumps/; ls /opt/mumps/lib; \
+    test -f /opt/mumps/lib/libdmumps.a -a -f /opt/mumps/lib/libsmumps.a -a -f /opt/mumps/lib/libmumps_common.a -a -f /opt/mumps/lib/libpord.a; \
+    rm -rf /tmp/mumps
+
+ENV PATH=/opt/tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

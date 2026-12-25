@@ -112,7 +112,10 @@ def _mpi_cmd(exe: Path, np_ranks: int, script: Path) -> list[str]:
     assert MPIEXEC is not None
     if os.name == "nt":
         return [MPIEXEC, "-localonly", "-n", str(np_ranks), str(exe), str(script)]
-    return [MPIEXEC, "--oversubscribe", "-np", str(np_ranks), str(exe), str(script)]
+    # OpenMPI refuses more ranks than cores without this; Intel MPI (Ladruno_scripts/build.sh) has no such flag.
+    ver = subprocess.run([MPIEXEC, "--version"], capture_output=True, text=True, timeout=60)
+    over = ["--oversubscribe"] if "Open MPI" in ver.stdout + ver.stderr else []
+    return [MPIEXEC, *over, "-np", str(np_ranks), str(exe), str(script)]
 
 
 def _run_py_child(script: str, extra_env: dict[str, str] | None = None, timeout: int = 120):
