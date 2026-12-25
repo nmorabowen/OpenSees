@@ -98,6 +98,8 @@ class LadrunoAEMInterface2D : public Element
   int revertToLastCommit(void);
   int revertToStart(void);
   int update(void);
+  int setRayleighDampingFactors(
+      double alphaM, double betaK, double betaK0, double betaKc) override;
   void onActivate(void) override {}
   void onDeactivate(void) override {}
 
@@ -160,6 +162,8 @@ class LadrunoAEMInterface2D : public Element
  private:
   void buildInterfaceFromDomain(Domain* theDomain);
   double computeMaxCrackWidth(void) const;
+  bool allMatrixSpringsCut(void) const;
+  void syncActingRayleighFactors(void);
 
   ID connectedExternalNodes_;
   Node* theNodes_[2];
@@ -185,9 +189,17 @@ class LadrunoAEMInterface2D : public Element
   LadrunoAEMKernel2D::Interface2DData iface_;
   bool valid_;
 
+  // user-supplied Rayleigh factors (saved in sendSelf; restored on reset;
+  // base Element holds the currently acting factors per #1467/#1469/#1477)
+  double userAlphaM_ = 0.0;
+  double userBetaK_ = 0.0;
+  double userBetaK0_ = 0.0;
+  double userBetaKc_ = 0.0;
+
   // pending restored state when recvSelf runs before setDomain
   bool hasPendingState_;
   bool pendingSeparated_;
+  bool pendingApart_ = false;
   double pendingSigma2_;
   std::vector<LadrunoAEMKernel2D::MatrixSpringState> pendingMatStates_;
   std::vector<double> pendingSpringK_;
