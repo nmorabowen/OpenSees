@@ -87,7 +87,10 @@ const char *OPS_RelativeMassDampingCmdName = "relativeMassDamping";
 
 // ------------------------------------------------------------------ registry
 
-static std::map<int, RelativeMassDamping *> theRelativeMassDampings;
+// Never destroyed: at exit() ~Domain (the global `theDomain`) still clears it, and a plain
+// static map can be gone by then (double free, #1551).
+static std::map<int, RelativeMassDamping *> &theRelativeMassDampings =
+  *new std::map<int, RelativeMassDamping *>;
 
 int
 OPS_addRelativeMassDamping(RelativeMassDamping *theRef)
