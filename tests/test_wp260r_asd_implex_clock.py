@@ -64,8 +64,8 @@ def test_no_flag_series_numbers(mat):
 
 @pytest.mark.parametrize("rebar", sorted(PIN_WALL))
 def test_no_flag_wall_numbers(rebar):
-    """The band is 1 %, not round-off: in plane stress the sign of a normal stress of about 1e-17 decides
-    the frozen tension projector of ASDConcrete3D, so a 1e-10 change of the preload, or another BLAS thread
+    """The band is 1 %, not round-off: the `-drillingNL` of these shells forms a damage from the ratio of two
+    round-off errors (#1415), so a 1e-10 change of the preload, or another BLAS thread
     count, moves this base shear by up to 0.5 % in any build. `step` moves it by 3.9 % (measured, step 5, both
     walls), so the band can tell the two apart. The exact comparison is
     test_no_flag_is_bit_identical_to_the_unmodified_build."""

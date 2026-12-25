@@ -43,16 +43,17 @@ class Digest:
 
 
 # --------------------------------------------------------------------------- layered wall
-def wall(ops, clock=None, *, threads=1, nsteps=12, n=6, rebar="hysteretic", after_preload=None):
+def wall(ops, clock=None, *, threads=1, nsteps=12, n=6, rebar="hysteretic", after_preload=None, extra=(), scale=1.0,
+         shell=("-noeas", "-drillingNL")):
     """3.0 x 3.0 m layered RC wall, n x n ASDShellQ4, fixed base, rigid top beam, 5 % axial load, then a
     uniform DisplacementControl push past cracking (the d6a deck, coarser). Returns a dict: iterations and
     base shear (kN) per step, the largest tensile damage at the end, the digest of all displacements and
-    base reactions."""
+    base reactions. `extra`: more options of the concrete; `scale`: a factor on the axial load."""
     L = 3000.0
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
     ops.nDMaterial("ASDConcrete3D", 1, E_C, 0.2, *LAWS, "-Kc", 2.0 / 3.0, "-implex", *clock_args(clock),
-                   "-crackPlanes", 4, 4, 45.0, "-autoRegularization", 6.37755)
+                   "-crackPlanes", 4, 4, 45.0, "-autoRegularization", 6.37755, *extra)
     if rebar == "asd":
         ops.uniaxialMaterial("ASDSteel1D", 2, *STEEL, "-implex", *clock_args(clock))
     else:
@@ -72,7 +73,7 @@ def wall(ops, clock=None, *, threads=1, nsteps=12, n=6, rebar="hysteretic", afte
     for k in range(n):
         for i in range(n):
             ops.element("ASDShellQ4", 1 + i + n * k, nid(i, k), nid(i + 1, k), nid(i + 1, k + 1), nid(i, k + 1),
-                        10, "-noeas", "-drillingNL", "-local", 1.0, 0.0, 0.0)
+                        10, *shell, "-local", 1.0, 0.0, 0.0)
     base = [nid(i, 0) for i in range(n + 1)]
     for b in base:
         ops.fix(b, 1, 1, 1, 1, 1, 1)
@@ -84,7 +85,7 @@ def wall(ops, clock=None, *, threads=1, nsteps=12, n=6, rebar="hysteretic", afte
     try:
         ops.timeSeries("Constant", 1)
         ops.pattern("Plain", 1, 1)
-        ops.load(top, 0.0, 0.0, -0.05 * 36.4 * L * 200.0, 0.0, 0.0, 0.0)
+        ops.load(top, 0.0, 0.0, -0.05 * 36.4 * L * 200.0 * scale, 0.0, 0.0, 0.0)
         ops.constraints("Transformation")
         ops.numberer("RCM")
         ops.system("BandGeneral")
@@ -609,6 +610,8 @@ def case_digest(ops, case, threads=1, clock=None):
         return wall(ops, clock, threads=threads)["digest"]
     if case == "wall_asdsteel":
         return wall(ops, clock, threads=threads, rebar="asd")["digest"]
+    if case == "wall_native":        # WP-260s
+        return wall(ops, clock, threads=threads, extra=("-nativePlaneStress",))["digest"]
     assert clock is None
     return point_digest(ops, case)
 

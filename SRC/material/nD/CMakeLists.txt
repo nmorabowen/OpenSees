@@ -70,6 +70,7 @@ target_sources(OPS_Material
     LadrunoSANISANDPlaneStrain.cpp
     LadrunoSANISANDSasME.cpp
     LadrunoRCConcrete.cpp
+    LadrunoASDConcretePS.cpp
     LadrunoRCFiniteStrain.cpp
     LadrunoUniaxialFiber.cpp
     LadrunoMCFTStrip.cpp
@@ -171,6 +172,8 @@ target_sources(OPS_Material
     LadrunoSANISANDKernelTypes.h    # Ladruno WP-279: Params + DualRecord (header-only)
     LadrunoSANISANDSasMEKernel.h    # Ladruno WP-286: the SAS-ME dual replay (header-only)
     LadrunoRCConcrete.h
+    LadrunoASDConcretePS.h
+    LadrunoASDConcretePSKernel.h
     LadrunoRCFiniteStrain.h
     LadrunoUniaxialFiber.h
     LadrunoMCFTStrip.h

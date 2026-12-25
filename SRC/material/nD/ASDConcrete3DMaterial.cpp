@@ -32,6 +32,7 @@
 #include <mutex>
 #include <vector>
 #include <ASDConcrete3DMaterial.h>
+#include <LadrunoASDConcretePS.h>   // Ladruno WP-260s
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
 #include <OPS_Globals.h>
@@ -428,7 +429,7 @@ void *OPS_ASDConcrete3DMaterial(void)
 			"<-cdf $cdf>"
 			"<-crackPlanes $nct $ncc $smoothingAngle>"
 			"<-eta $eta> <-tangent> <-autoRegularization $lch_ref>"
-			"<-shearRetention $beta0 $eps0>\n";
+			"<-shearRetention $beta0 $eps0> <-nativePlaneStress>\n";
 		return nullptr;
 	}
 
@@ -452,6 +453,7 @@ void *OPS_ASDConcrete3DMaterial(void)
 	bool auto_regularization = false;
 	double shear_retention = 0.0;
 	double shear_retention_eps0 = 1.0;
+	bool native_ps = false;             // Ladruno WP-260s
 	double lch_ref = 1.0;
 	std::vector<double> Te, Ts, Td, Ce, Cs, Cd;
 	double cdf = 0.0;
@@ -589,6 +591,9 @@ void *OPS_ASDConcrete3DMaterial(void)
 				return nullptr;
 			}
 			implex_clock_step = true;
+		}
+		else if (strcmp(value, "-nativePlaneStress") == 0) {
+			native_ps = true;   // Ladruno WP-260s
 		}
 		else if (strcmp(value, "-eta") == 0) {
 			if (!lam_optional_double("eta", eta))
@@ -836,6 +841,12 @@ void *OPS_ASDConcrete3DMaterial(void)
 		return nullptr;
 	}
 
+	// Ladruno WP-260s: the native plane-stress law exists for IMPL-EX only
+	if (native_ps && !implex) {
+		opserr << "nDMaterial ASDConcrete3D Error: '-nativePlaneStress' needs '-implex'.\n";
+		return nullptr;
+	}
+
 	// create the material
 	NDMaterial* instance = new ASDConcrete3DMaterial(
 		tag, 
@@ -849,6 +860,7 @@ void *OPS_ASDConcrete3DMaterial(void)
 		return nullptr;
 	}
 	static_cast<ASDConcrete3DMaterial*>(instance)->setImplexClockStep(implex_clock_step);   // Ladruno WP-260r
+	static_cast<ASDConcrete3DMaterial*>(instance)->setNativePlaneStress(native_ps);   // Ladruno WP-260s
 	if (shear_retention > 0.0)
 		static_cast<ASDConcrete3DMaterial*>(instance)->setShearRetention(shear_retention, shear_retention_eps0);
 	return instance;
@@ -1860,6 +1872,38 @@ const Matrix &ASDConcrete3DMaterial::getInitialTangent(void)
 	return D;
 }
 
+// Ladruno WP-192: the process-wide IMPL-EX error diagnostics are a reduction over every integration point; serialise them
+// when the commit loop is threaded. (The max is order-free; the average is the `avgImplexError` diagnostic only and may
+// differ in its last bits.) WP-260s: a function, because LadrunoASDConcretePS feeds the same two numbers.
+void ASDConcrete3DMaterial::ladrunoAddImplexError(double x)
+{
+	if (ladruno_inThreadedRegion()) {
+		LadrunoImplexPartial& p = ladrunoImplexTL();
+		if (x > p.maxe) p.maxe = x;
+		p.sum += x;
+		++p.count;
+	}
+	else {
+		GlobalParameters::instance().setMaxError(std::max(x, GlobalParameters::instance().getMaxError()));
+		GlobalParameters::instance().accumulateAverageError(x);
+	}
+}
+
+double ASDConcrete3DMaterial::ladrunoImplexError(bool average)
+{
+	ladrunoFlushImplexError();
+	return average ? GlobalParameters::instance().getAverageError() : GlobalParameters::instance().getMaxError();
+}
+
+void ASDConcrete3DMaterial::ladrunoSetImplexError(bool average, double x)
+{
+	ladrunoFlushImplexError();
+	if (average)
+		GlobalParameters::instance().setAverageError(x);
+	else
+		GlobalParameters::instance().setMaxError(x);
+}
+
 int ASDConcrete3DMaterial::commitState(void)
 {
 	// implicit stage
@@ -1873,19 +1917,7 @@ int ASDConcrete3DMaterial::commitState(void)
 		double dt_implicit = dt_bar;
 		double dc_implicit = dc_bar;
 		implex_error = std::max(std::abs(dt - dt_implicit), std::abs(dc - dc_implicit));
-		// Ladruno WP-192: the process-wide IMPL-EX error diagnostics are a
-		// reduction over every integration point; serialise them when the
-		// commit loop is threaded. (The max is order-free; the average is the
-		// `avgImplexError` diagnostic only and may differ in its last bits.)
-		if (ladruno_inThreadedRegion()) {
-			LadrunoImplexPartial& ladrunoP = ladrunoImplexTL();
-			if (implex_error > ladrunoP.maxe) ladrunoP.maxe = implex_error;
-			ladrunoP.sum += implex_error;
-			++ladrunoP.count;
-		} else {
-				GlobalParameters::instance().setMaxError(std::max(implex_error, GlobalParameters::instance().getMaxError()));
-			GlobalParameters::instance().accumulateAverageError(implex_error);
-		}
+		ladrunoAddImplexError(implex_error);   // Ladruno WP-192, moved out for WP-260s
 	}
 	// store the previously committed variables for next move from n to n - 1
 	svt_commit_old = svt_commit;
@@ -2009,6 +2041,16 @@ NDMaterial* ASDConcrete3DMaterial::getCopy(const char* code)
 {
 	if (strcmp(code, "ThreeDimensional") == 0)
 		return getCopy();
+	// Ladruno WP-260s: -nativePlaneStress
+	if (native_ps) {
+		if (strcmp(code, "PlaneStress") == 0 || strcmp(code, "PlaneStress2D") == 0)
+			return LadrunoASDConcretePS::create(*this);
+		if (!native_ps_warned) {
+			opserr << "WARNING ASDConcrete3D " << getTag() << ": '-nativePlaneStress' acts on the plane-stress view only; the '"
+				<< code << "' view asked for here uses the generic wrapper, as without the flag.\n";
+			native_ps_warned = true;
+		}
+	}
 	return NDMaterial::getCopy(code);
 }
 
@@ -2047,7 +2089,7 @@ int ASDConcrete3DMaterial::sendSelf(int commitTag, Channel &theChannel)
 	static thread_local ID idata(11);   // Ladruno WP-192
 	counter = 0;
 	idata(counter++) = getTag();
-	idata(counter++) = (implex ? 1 : 0) + (implex_clock_step ? 2 : 0);   // Ladruno WP-260r: was the implex flag alone
+	idata(counter++) = (implex ? 1 : 0) + (implex_clock_step ? 2 : 0) + (native_ps ? 4 : 0);   // Ladruno WP-260r: was the implex flag alone
 	idata(counter++) = static_cast<int>(implex_control);
 	idata(counter++) = static_cast<int>(tangent);
 	idata(counter++) = static_cast<int>(auto_regularize);
@@ -2136,7 +2178,8 @@ int ASDConcrete3DMaterial::recvSelf(int commitTag, Channel & theChannel, FEM_Obj
 	counter = 0;
 	setTag(idata(counter++));
 	implex = (idata(counter) & 1) != 0;   // Ladruno WP-260r
-	implex_clock_step = (idata(counter++) & 2) != 0;   // Ladruno WP-260r
+	implex_clock_step = (idata(counter) & 2) != 0;   // Ladruno WP-260r
+	native_ps = (idata(counter++) & 4) != 0;   // Ladruno WP-260s
 	implex_control = static_cast<bool>(idata(counter++));
 	tangent = static_cast<bool>(idata(counter++));
 	auto_regularize = static_cast<bool>(idata(counter++));

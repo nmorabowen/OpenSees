@@ -322,6 +322,13 @@ public:
 	// Ladruno WP-260r: -implexClock step
 	void setImplexClockStep(bool on) { implex_clock_step = on; }
 
+	// Ladruno WP-260s: -nativePlaneStress. getCopy("PlaneStress") returns a LadrunoASDConcretePS, not the generic wrapper
+	void setNativePlaneStress(bool on) { native_ps = on; }
+	// Ladruno WP-260s: the process-wide IMPL-EX error (maximum or average), which both classes feed and report
+	static void ladrunoAddImplexError(double x);
+	static double ladrunoImplexError(bool average);
+	static void ladrunoSetImplexError(bool average, double x);
+
 	// info
 	const char* getClassType(void) const { return "ASDConcrete3DMaterial"; };
 
@@ -371,6 +378,7 @@ public:
 	int getResponse(int responseID, Information& matInformation);
 
 private:
+	friend class LadrunoASDConcretePS;   // Ladruno WP-260s: reads the options when a plane-stress copy is made
 	// internal computation
 	int compute(bool do_implex, bool do_tangent);
 	double lublinerCriterion(double s1, double s2, double s3, double ft, double fc, double k1, double scale) const;
@@ -460,6 +468,9 @@ private:
 	// -shearRetention
 	double shear_retention = 0.0;
 	double shear_retention_eps0 = 1.0;
+	// Ladruno WP-260s: -nativePlaneStress
+	bool native_ps = false;
+	bool native_ps_warned = false;
 	Vector sr_normal = Vector(3);
 	Vector sr_normal_commit = Vector(3);
 	static void shearRetentionProjector(const double n[3], Matrix& P);
