@@ -701,16 +701,24 @@ bool foldCheck(int nd, Basis basis, FoldDeck deck)
     pbar = 0.3;
   };
   auto loop = [](long n, auto &&fn) { fn(0L, n, 0); };
+  auto backwards = [](long n, auto &&fn) { for (long i = n; i-- > 0; ) fn(i, i + 1, 0); };
   const std::vector<double> nodal(ext.size(), 0.0);
   MFCoarse A[2];
-  std::vector<double> blk, E[2];
+  std::vector<double> blk, blk2, E[2];
+  bool apart = true;
   const int nf = face ? nd : nd * (nd + 1);                // the fields: constants, then linear ones
   long nnz[2], full = 1;
   for (int q = 0; q < 2; q++) {
     A[q].setup(g, ext, v, N, q == 1, loop);
     A[q].setFixedMask(isFixed.data());
     A[q].assemble(v, nodal, blk, kernel, loop);
+    // the bins of one colour run at the same time, so they must share no entry, of the matrix or of the node
+    // blocks: then their order does not matter to the last bit
+    MFCoarse B = A[q];
+    B.assemble(v, nodal, blk2, kernel, backwards);
     const int n = A[q].nCoarse();
+    apart = apart && blk == blk2;
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) apart = apart && A[q].entry(i, j) == B.entry(i, j);
     nnz[q] = A[q].nonzeros();
     std::vector<double> U((size_t)n * nf, 0.0), x;
     for (int j = 0; j < n; j++) {
@@ -743,10 +751,11 @@ bool foldCheck(int nd, Basis basis, FoldDeck deck)
   for (int d = 0; d < nd; d++) full *= 3;
   full *= (long)nd * A[1].nCoarse();
   // on a full lattice the outermost functions lose their particles to folding and are taken out
-  const bool ok = (air ? A[1].nCoarse() == A[0].nCoarse() : A[1].nCoarse() <= A[0].nCoarse()) && diff < 1e-10 * top && nnz[1] <= full && nnz[0] > nnz[1] &&
+  const bool ok = apart && (air ? A[1].nCoarse() == A[0].nCoarse() : A[1].nCoarse() <= A[0].nCoarse()) && diff < 1e-10 * top && nnz[1] <= full && nnz[0] > nnz[1] &&
                   big > 1e-3 * top;
   std::printf("[%s] fold %dD %-8s %s: functions %d -> %d, entries %ld -> %ld, energies differ by %.1e of %.1e", ok ? "PASS" : "FAIL",
               nd, basisName(basis), air ? "with air" : face ? "face" : "full", A[0].nCoarse(), A[1].nCoarse(), nnz[0], nnz[1], diff, big);
+  if (!apart) std::printf(", BINS OF ONE COLOUR OVERLAP");
   if (air) std::printf(", linear fields by %.1e", off);
   std::printf("\n");
   return ok;

@@ -38,9 +38,10 @@
 // Coarse matrix: P^T K P is summed particle by particle with the same linearized stress update the
 // matrix-free product uses (the caller's kernel), F-bar's corner coupling included, so it may be
 // unsymmetric. Unfolded it is the projection of the product to round-off; folded (foldBox, the
-// setting in use) it keeps the 3^nd-point stencil. Particles are binned by the coarse
-// cell they start in and the bins are coloured: bins of one colour touch disjoint rows, and the sum
-// in every entry has one fixed order, so the matrix is bit-identical at every thread count.
+// setting in use) it keeps the 3^nd-point stencil. Particles are binned by the coarse cell they
+// start in and the bins are coloured: bins of one colour touch disjoint rows and disjoint fine nodes
+// (the node blocks), and the sum in every entry has one fixed order, so both are bit-identical at
+// every thread count.
 
 #ifndef LadrunoMPMCoarseGrid_h
 #define LadrunoMPMCoarseGrid_h
@@ -134,6 +135,7 @@ class MFCoarse {
     // outer plane it leans on least is left out (addParticle)
     std::vector<int> pLo((size_t)N * 3, 0), pExt((size_t)N * 3, 1);
     pBox.assign((size_t)N * 3, 0); pDrop.assign((size_t)N * 3, 0);
+    std::vector<int> pNear((size_t)N, 0), pFar((size_t)N, 0);   // its fine nodes, counted from the box's first plane
     const int nc = 1 << nd;
     loop(N, [&](long pa, long pb, int) {
       for (int p = (int)pa; p < (int)pb; p++) {
@@ -165,6 +167,12 @@ class MFCoarse {
           pExt[3 * (size_t)p + d] = 2;
           if (low < high) pLo[3 * (size_t)p + d]++;
         }
+        for (int k = v.pOff[p]; k < v.pOff[p + 1]; k++)
+          for (int d = 0; d < nd; d++) {
+            const int at = lo[3 * (size_t)v.pLoc[k] + d] + hi[3 * (size_t)v.pLoc[k] + d] - 2 * pLo[3 * (size_t)p + d];
+            pNear[p] = std::min(pNear[p], at);
+            pFar[p] = std::max(pFar[p], at);
+          }
       }
     });
     // bins: particles by the first coarse node of their box; span = the widest box
@@ -173,8 +181,13 @@ class MFCoarse {
       span = std::max(span, pExt[q]);
       box = std::max(box, pExt[q] + (pDrop[q] != 0 ? 1 : 0));
     }
+    // bins of one colour are `apart` coarse nodes from each other. The rows of the matrix need the span; the node
+    // blocks are summed on the fine nodes, and those still reach into a plane that was folded away
+    int nearest = 0, farthest = 0;
+    for (int p = 0; p < N; p++) { nearest = std::min(nearest, pNear[p]); farthest = std::max(farthest, pFar[p]); }
+    const int apart = std::max(span, (farthest - nearest) / 2 + 1);
     mLoc = 1; wAdj = 1; int nCol = 1;
-    for (int d = 0; d < nd; d++) { mLoc *= span; wAdj *= 2 * span - 1; nCol *= span; }
+    for (int d = 0; d < nd; d++) { mLoc *= span; wAdj *= 2 * span - 1; nCol *= apart; }
     std::vector<int> latCnt((size_t)nLat + 1, 0), pKey((size_t)N);
     for (int p = 0; p < N; p++) {
       const int *a = &pLo[3 * (size_t)p];
@@ -186,7 +199,7 @@ class MFCoarse {
     for (long key = 0; key < nLat; key++) {
       if (latCnt[(size_t)key + 1] == 0) continue;
       const int x = (int)(key % cn[0]), y = (int)((key / cn[0]) % cn[1]), z = (int)(key / ((long)cn[0] * cn[1]));
-      byColor[(size_t)((x % span) + span * ((y % span) + span * (nd == 3 ? z % span : 0)))].push_back((int)key);
+      byColor[(size_t)((x % apart) + apart * ((y % apart) + apart * (nd == 3 ? z % apart : 0)))].push_back((int)key);
     }
     std::vector<int> binOf((size_t)nLat, -1);
     binBase.clear(); binPtr.assign(1, 0);
