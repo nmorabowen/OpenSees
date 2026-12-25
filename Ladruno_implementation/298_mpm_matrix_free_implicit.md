@@ -97,8 +97,8 @@ Measured on a 12-core desktop CPU, 12 threads, quasi-static, `-tol 1e-5`, GIMP, 
 | Slope, half the cell size (523,264) | 1759.7 s | **192.9 s** (9.1×) | 350.4 s | | |
 | Settlement (131,072) | 9.8 s | **9.7 s** | 9.9 s | 17.3 s | 89.7 s |
 | Shaken slope (65,280), load ramp | 76.4 s | **14.8 s** (5.2×) | 18.3 s | 15.3 s | |
-| Same, 8 steps of 0.02 s | 11.6 s | **11.5 s** | 11.6 s | 16.9 s | |
-| Same, 8 steps of 0.05 s | 49.2 s | **42.0 s** (1.2×) | 43.8 s | 48.9 s | |
+| Same, 8 steps of 0.02 s | 11.6 s | **11.5 s** | 11.5 s | 16.9 s | |
+| Same, 8 steps of 0.05 s | 49.2 s | **42.0 s** (1.2×) | 43.9 s | 48.9 s | |
 
 The runs of 522,000 particles without the option and before WP-1500 are one run each.
 
