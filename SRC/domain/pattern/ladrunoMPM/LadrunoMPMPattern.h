@@ -621,6 +621,10 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   void   removeHostSPs(void);
   void   retireNode(long ext);
   void   teardownModeA(void);
+  // #1512: the analysis rebuilds its links when the Domain's stamp differs from the one it stored. Called between
+  // prepareStep and the analysis: a stamp that reads the same although the Domain changed is raised once more
+  void   freshDomainStamp(int analysisStamp);
+  bool   restoredSinceStep = false;         // #1512: recvSelf ran since the last call of freshDomainStamp
   void   updateCondForces(void);
   // WP-1435 (LadrunoMPMAdmission.cpp): no setting is ignored in silence. One bit per step driver:
   // explicit, explicit with contact rows, route S, assembled implicit / quasiStatic, matrix-free

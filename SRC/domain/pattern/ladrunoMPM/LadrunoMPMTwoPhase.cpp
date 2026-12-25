@@ -1449,6 +1449,7 @@ LadrunoMPMPattern::debugAssemble(const std::string &path, double dt, const Ladru
     if (prc == -2) aborted = true;
     return -1;
   }
+  freshDomainStamp(A.ta->ladrunoDomainStamp());            // #1512
   stepT0 = dom->getCurrentTime();
   inStep = true;
   TransientIntegrator *ti = A.ta->getIntegrator();

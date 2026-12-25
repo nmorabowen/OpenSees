@@ -807,6 +807,21 @@ LadrunoMPMPattern::teardownModeA(void)
   if (dom != 0) dom->domainChange();
 }
 
+// #1512. The analysis (StaticAnalysis, DirectIntegrationAnalysis) keeps the Domain's stamp and rebuilds its
+// DOF_Groups and FE_Elements when that number differs. A restore makes every node and element anew and sets the
+// stamp back to the saved number. One step after the save the analysis holds saved + 1; the first step after the
+// restore raises the Domain to saved + 1 again, the analysis sees no change, and it writes to nodes that were
+// deleted. So the number is compared here, and raised once more when it says "no change" after one. It never says
+// so in a run without a restore, whose stamps are the same as before.
+void
+LadrunoMPMPattern::freshDomainStamp(int analysisStamp)
+{
+  Domain *dom = this->getDomain();
+  const bool changed = dom->getDomainChangeFlag() || restoredSinceStep;
+  restoredSinceStep = false;
+  if (dom->hasDomainChanged() == analysisStamp && changed) dom->domainChange();
+}
+
 int
 LadrunoMPMPattern::createElements(std::string &err)
 {
@@ -1744,6 +1759,8 @@ LadrunoMPMPattern::analyzeImplicit(int nSteps, double dt, const LadrunoMPMAnalys
         rc = -1;
         break;
       }
+      freshDomainStamp(theMode == MODE_IMPLICIT ? A.ta->ladrunoDomainStamp()
+                                                : A.sa->ladrunoDomainStamp());   // #1512
       stepT0 = dom->getCurrentTime();
       failNow = (failStep > 0 && failStep == epochSteps + 1 && attempt <= failAttempts)
                 ? (failAfterTrial ? 2 : 1) : 0;
