@@ -37,13 +37,15 @@ changes at every iteration, and the law with it. No element tangent contains tha
 **Where no time passes, `step` uses `f = 0`.** Materials are evaluated at the committed state too: by the update after a
 failed step or a restore, by `eigen`, by a load that is held, by `responseSpectrumAnalysis -increment`, and by every
 force request to an element without `update()` (`ShellMITC4`, `ShellDKGQ`, `ShellNLDKGQ`, `BbarBrick` and others),
-recorders included. With 0 the material returns its committed state. The rule is the time increment of the Domain,
-`dT = 0`. Inside a step of `DisplacementControl` or arc-length the ratio is always 1, because the load factor is an
+recorders included. With 0 the material returns its committed state. The rule is the time increment of the Domain:
+`dT = 0`, up to round-off. Inside a step of `DisplacementControl` or arc-length the ratio is always 1, because the load factor is an
 unknown there and an increment of 0 would be a coincidence.
 
-For the two concretes the committed state is the stress of the converged step. For `ASDSteel1D` it is the implicit stress
-of that step. Once the bar yields, that differs from the extrapolated stress that was in equilibrium, by the IMPL-EX
-error of the step. An element without `update()`, or any element after a failed step, then shows the implicit one.
+The committed state is the **implicit** stress of the step, in all three materials. The stress that was in equilibrium is
+the extrapolated one, and the two differ by the IMPL-EX error of the step. On a cracked unit shell they are equal on
+uniform steps, and 17 % apart after a step three times larger than the last. The concretes report the implicit stress as soon as the step is
+committed. `ASDSteel1D` reports the extrapolated one until something evaluates it again, such as a force request on an
+element without `update()` or a failed step.
 
 The default law has no such rule. On elements without `update()` its `eleForce` and element-force recorder are one
 extrapolation ahead after every step, and so is `reactions` where the load factor falls (#1490).
@@ -54,10 +56,10 @@ extrapolation ahead after every step, and so is `reactions` where the load facto
 |---|---|
 | `DisplacementControl` or arc-length, uniform steps | `step` |
 | `DisplacementControl` or arc-length with cut-backs | `step`, but it is off for one step after each change of size, and not with `-implexControl` |
-| `LoadControl` or transient, one constant step size | either; they are the same law while the load factor rises |
+| `LoadControl` or transient, one constant step size | either; they are the same law while the load factor rises. Exceptions: the explicit integrators named below |
 | `LoadControl` or transient, steps of changing size, cut-backs, or a new stage with another step size | no flag |
-| `ExplicitBathe`, which evaluates the materials twice per step | no flag |
-| a push with held-load passes in between (`ladrunoBeginAugment`, contact augmentation) | `step`: a held pass extrapolates nothing, as without the flag |
+| `ExplicitBathe`, `CentralDifference`, `CentralDifferenceNoDamping`, `CentralDifferenceAlternative` | no flag (see below) |
+| a push with held-load passes in between (`ladrunoBeginAugment`, contact augmentation) | `step`, with small steps (see below) |
 
 - `f = 1` is exact for uniform steps of the controlled quantity. After a cut to 1/10 the first small step
   extrapolates ten times too far, and the first restored step ten times too little. Each error lasts one step.
@@ -71,6 +73,16 @@ extrapolation ahead after every step, and so is `reactions` where the load facto
   committed increment, so below that size a smaller step makes the checked error grow, not shrink. Measured on
   `ASDConcrete1D` past the peak with `-implexControl 0.01 0.01`: a retry at 1/2 passes with the default and is refused
   with `step`, and so is every halving down to 1/64. At 1/128 the time limit switches the check off.
+- **Explicit integrators.** `ExplicitBathe` evaluates the materials twice per step. The three stock central-difference
+  integrators evaluate the new strain while the Domain is still at the old time, so `step` takes it for the committed
+  state and does not extrapolate. Measured against the implicit law at a time step of 0.01: displacement error 5.2 %
+  with `step` and 0.3 % without on `ShellMITC4`, 9 % and 2 % on an `ASDSteel1D` truss. `CentralDifferenceLadruno` and the
+  other transient integrators tested agree with the default law.
+- **Held-load passes.** A held pass is a step of size 0. It extrapolates nothing with `step`. Without the flag only the
+  first one after a rising load does that. With either law the push step after it extrapolates nothing, so its IMPL-EX
+  error is larger (`implexError` 0.039 against 0.021 on a bar), and the structure moves a little at the held load. With
+  one pass after every `DisplacementControl` step, the free node of a softening bar was 10 displacement increments away
+  from the implicit solution with `step`, and 16 without the flag.
 - Where a `LoadControl` load factor turns from rising to falling, the default uses `f = -1` for one step, which moves
   `x` backwards. `step` keeps 1.
 - A model reaches two iterations per step only if **every** IMPL-EX material in it has a fixed ratio.

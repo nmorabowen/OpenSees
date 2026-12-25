@@ -2099,7 +2099,7 @@ Domain::setCurrentTime(double newTime)
 {
     currentTime = newTime;
     dT = currentTime - committedTime;
-    ladrunoSetTimeStands(dT == 0.0);   // Ladruno WP-260r: see ladrunoAtCommittedState
+    ladrunoSetTimeStands(dT, currentTime);   // Ladruno WP-260r: see ladrunoAtCommittedState
 }
 
 void
@@ -2107,7 +2107,7 @@ Domain::setCommittedTime(double newTime)
 {
     committedTime = newTime;
     dT = currentTime - committedTime;
-    ladrunoSetTimeStands(dT == 0.0);   // Ladruno WP-260r: see ladrunoAtCommittedState
+    ladrunoSetTimeStands(dT, currentTime);   // Ladruno WP-260r: see ladrunoAtCommittedState
 }
 
 void
@@ -2129,7 +2129,7 @@ Domain::applyLoad(double timeStep)
     // set the current pseudo time in the domai to be newTime
     currentTime = timeStep;
     dT = currentTime - committedTime;
-    ladrunoSetTimeStands(dT == 0.0);   // Ladruno WP-260r: see ladrunoAtCommittedState
+    ladrunoSetTimeStands(dT, currentTime);   // Ladruno WP-260r: see ladrunoAtCommittedState
 
     //
     // first loop over nodes and elements getting them to first zero their loads

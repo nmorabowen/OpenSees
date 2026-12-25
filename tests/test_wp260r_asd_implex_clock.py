@@ -194,12 +194,35 @@ def test_step_equals_the_default_law_on_equal_time_steps(integrator):
         assert a == pytest.approx(b, rel=1.0e-7, abs=1.0e-12), (integrator, k + 1)
 
 
-def test_a_held_load_extrapolates_nothing():
-    """A LoadControl step of size 0, which contact augmentation sweeps use: no time passes, so the ratio is 0, as
-    without the flag."""
-    held = [1.0] * 15 + [0.0]
-    on, off = (decks.run_point(ops, "concrete1d", c, held)[-1] for c in ("step", None))
-    assert on == pytest.approx(off, rel=1.0e-12) and on[-1] < 1.0e-9, (on, off)
+@pytest.mark.parametrize("element", decks.SHELLS)
+def test_round_off_in_the_time_is_not_a_step(element):
+    """The load factor does not always come back from `domainChanged()` to the last bit (`after_an_eigen`). With an exact
+    `dT == 0` the ratio was 1 from there to the next commit: force -6.6 %, eigenvalue -6.8 %, held pass +6 % in u. The
+    state does not depend on the size of the reference load, so p = 1, where it comes back, is the reference."""
+    small, one = (decks.after_an_eigen(ops, element, "step", p) for p in (1000.0, 1.0))
+    print(element, small, one)
+    assert small["time shift"] != 0.0 == one["time shift"], "the deck lost the round-off"
+    for got in (small, one):
+        assert got["force after"] == pytest.approx(got["force before"], rel=1.0e-9)
+        assert got["eigenvalue"] == pytest.approx(one["eigenvalue"], rel=1.0e-7)
+        assert got["u, held / before"] == pytest.approx(1.0, rel=1.0e-4)
+
+
+@pytest.mark.parametrize("held", [("LoadControl", 0.0), ("LadrunoLoadControl", 0.0), ("HarmonicSteadyState", 0.0, 1.0)],
+                         ids=lambda h: h[0])
+def test_a_held_load_extrapolates_nothing(held):
+    """A step of size 0, which contact augmentation sweeps use: no time passes, so the ratio is 0. After a rising load
+    the first such pass has the ratio 0 without the flag too."""
+    def last(clock):
+        decks._sp_series(ops, "concrete1d", clock)
+        assert ops.analyze(15) == 0
+        ops.integrator(*held)
+        assert ops.analyze(1) == 0
+        row = [ops.nodeDisp(2, 1)] + [decks.resp(ops, "concrete1d", k)[0] for k in ("stress", "implexError")]
+        ops.wipe()
+        return row
+    on, off = last("step"), last(None)
+    assert on == pytest.approx(off, rel=1.0e-9, abs=1.0e-12) and on[-1] < 1.0e-3, (on, off)
 
 
 def test_displacement_control_extrapolates_at_a_zero_load_increment():
@@ -218,12 +241,43 @@ def test_displacement_control_extrapolates_at_a_zero_load_increment():
     its, error = ops.testIter(), decks.resp(ops, "concrete1d", "implexError")[0]
     ops.wipe()
     assert its <= 2 and error > 1.0e-2, (its, error)
+    # ShellMITC4 evaluates its materials when the solver asks for the residual, ASDShellQ4 in update()
+    (before, mitc4), (_, asdq4) = (decks.zero_control_step(ops, e, "step") for e in ("ShellMITC4", "ASDShellQ4"))
+    assert mitc4 == pytest.approx(asdq4, rel=1.0e-6) and mitc4 < 0.95 * before, (before, mitc4, asdq4)
 
 
-def test_the_material_tester_is_not_a_held_load():
+@pytest.mark.parametrize("curve", [decks.tester_curve, decks.nd_tester_curve], ids=["uniaxial", "nd"])
+def test_the_material_tester_is_not_a_held_load(curve):
     """The tester strains a material while no Domain time passes; after an analysis it must still extrapolate."""
-    off, on = (decks.tester_curve(ops, c) for c in (None, "step"))
+    off, on = (curve(ops, c) for c in (None, "step"))
     assert on == pytest.approx(off, rel=1.0e-9)
+
+
+def _tcl_exe():
+    exe = os.environ.get("LADRUNO_TCL_EXE") or os.path.join(_DIST_BIN, "OpenSees.exe" if os.name == "nt" else "OpenSees")
+    return exe if os.path.isfile(exe) else None
+
+
+@pytest.mark.skipif(_tcl_exe() is None, reason="classic OpenSees exe not found (build it, or set LADRUNO_TCL_EXE)")
+@pytest.mark.parametrize("tester", sorted(decks.TCL_TESTERS))
+def test_the_tcl_testers_are_not_a_held_load(tester, tmp_path):
+    """The same in the four Tcl testers: the curve after an analysis is the one of a fresh process, where nothing is
+    committed yet. `ndTest revert` goes back to the committed state, so there the ratio is 0."""
+    def run(prefix, clock):
+        deck = tmp_path / "tester.tcl"
+        deck.write_text(prefix + decks.TCL_TESTERS[tester].replace("@", clock), encoding="ascii")
+        p = subprocess.run([_tcl_exe(), str(deck)], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=300, cwd=str(tmp_path),
+                           env=dict(os.environ, LADRUNO_OPENSEES_QUIET="1"))
+        lines = [ln.split() for ln in (p.stdout + "\n" + p.stderr).splitlines()]
+        out = [float(ln[1]) for ln in lines if ln and ln[0] == "OUT"]
+        assert len(out) == 15, (p.stdout + p.stderr)[-2000:]
+        return out, {ln[0]: float(ln[1]) for ln in lines if ln and ln[0] in ("COMMITTED", "REVERTED")}
+    fresh, _ = run("", "-implexClock step")
+    after, state = run(decks.TCL_ANALYSIS, "-implexClock step")
+    assert after == pytest.approx(fresh, rel=1.0e-9)
+    if tester == "nd":
+        assert state["REVERTED"] == pytest.approx(state["COMMITTED"], rel=1.0e-9), state
 
 
 # ------------------------------------------------------------------------------------------------ cut-back

@@ -84,9 +84,9 @@ static int ndTestVector(Tcl_Interp *interp, const Vector &v)
   return TCL_OK;
 }
 
-static int ndTestSetStrain(Tcl_Interp *interp, const Vector &e)
+static int ndTestSetStrain(Tcl_Interp *interp, const Vector &e, int scope = LADRUNO_STEP_OPEN)
 {
-  LadrunoStepScope ladrunoStep(LADRUNO_STEP_OPEN);   // WP-260r: a strain step, although no Domain time passes
+  LadrunoStepScope ladrunoStep(scope);   // WP-260r: a strain step, although no Domain time passes; HELD for a revert
   if (theMaterial->setTrialStrain(e) < 0)
     return ndTestError(interp, "the material refused the trial strain");
   return TCL_OK;
@@ -235,7 +235,7 @@ static int ndTestCommand(ClientData, Tcl_Interp *interp, int argc, TCL_Char **ar
   }
   if (std::strcmp(sub, "revert") == 0) {
     if (theMaterial->revertToLastCommit() < 0) return ndTestError(interp, "the material refused to revert");
-    return ndTestSetStrain(interp, theCommitted);
+    return ndTestSetStrain(interp, theCommitted, LADRUNO_STEP_HELD);
   }
   return ndTestError(interp, std::string("unknown subcommand ") + sub);
 }
