@@ -46,6 +46,7 @@ UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #include <Beam2dUniformLoad.h>
 #include <Beam3dUniformLoad.h>
 #include <Beam3dPartialUniformLoad.h>
+#include <LadrunoElementLoadSupport.h> // Ladruno: which elements drop which load
 #include <Beam2dPointLoad.h>
 #include <Beam3dPointLoad.h>
 #include <BrickSelfWeight.h>
@@ -364,13 +365,22 @@ int OPS_ElementalLoad()
 			opserr << "WARNING eleLoad - invalid value for beamUniform\n";
 			return -1;
 		}
+		if (numdata == 4 || numdata == 5) {
+			data[5] = data[0];
+			data[6] = data[1];
+			data[7] = data[2];
+		}
+		// Ladruno: some elements would silently drop a partial load. A full-span
+		// uniform one is a plain uniform load for them; anything else is refused
+		// here, before any load is added.
+		bool fullUniform = data[3] == 0.0 && data[4] == 1.0 &&
+			data[0] == data[5] && data[1] == data[6] && data[2] == data[7];
+		if (numdata > 3 && !fullUniform &&
+			ladrunoCheckElementLoad(*theDomain, theEleTags, LOAD_TAG_Beam3dPartialUniformLoad) < 0)
+			return -1;
 		for (int i = 0; i < theEleTags.Size(); i++) {
-			if (numdata == 4 || numdata == 5) {
-				data[5] = data[0];
-				data[6] = data[1];
-				data[7] = data[2];
-			}
-			if (numdata > 3)
+			if (numdata > 3 && !(fullUniform && // Ladruno
+				ladrunoElementDropsLoad(*theDomain, theEleTags(i), LOAD_TAG_Beam3dPartialUniformLoad)))
 				theLoad = new Beam3dPartialUniformLoad(eleLoadTag, data[0],data[1],data[2],data[3],data[4],data[5],data[6],data[7], theEleTags(i));
 			else
 			    theLoad = new Beam3dUniformLoad(eleLoadTag, data[0], data[1], data[2], theEleTags(i));

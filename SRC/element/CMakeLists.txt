@@ -10,11 +10,13 @@ target_sources(OPS_Element
     PRIVATE
       Element.cpp
       ElementalLoad.cpp
+      LadrunoElementLoadSupport.cpp # Ladruno: which elements drop which load
       WrapperElement.cpp
       #Information.cpp
     PUBLIC
       Element.h
       ElementalLoad.h
+      LadrunoElementLoadSupport.h # Ladruno
       WrapperElement.h
       #Information.h
 )
