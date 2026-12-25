@@ -145,8 +145,6 @@ struct Params {
   double eta = 0.0;
   double sden = 1.0, expz = 0.0;                    // smoothing: 2 sig^2, and the weight at 90 degrees
   double sr0 = 0.0, sreps0 = 1.0;                   // -shearRetention
-  double zeroTol = 0.0;                             // an in-plane principal stress up to zeroTol times the other one is
-                                                    // taken as zero; 0 keeps the sign of its round-off, as the 3D law does
   Law ht, hc;
   Normals nt, nc;
 
@@ -349,11 +347,6 @@ inline void implicitLaw(const Params& P, const State& st, const double* planesT,
     o.a1 = -s;
     da -= t * S[2];
     db += t * S[2];
-  }
-  if (P.zeroTol > 0.0) {
-    const double z = P.zeroTol * std::max(std::fabs(da), std::fabs(db));
-    if (std::fabs(da) <= z) da = 0.0;
-    if (std::fabs(db) <= z) db = 0.0;
   }
 
   // sort with the 3D law's three exchanges; axis 2 is z, with a stress of exactly 0

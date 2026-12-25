@@ -30,6 +30,7 @@ library conflicts. Parent processes generate `.h5drm` files and pass `h5drm_path
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -680,7 +681,10 @@ _D6_HYST = [491.0, 0.002455, 492.18599, 0.02, 652.29469, 0.1,
 def _run_d6_shell_wall(ops, deck_key: str, *, size: str) -> Dict:
     """3.0 x 3.0 m x 206 mm wall in the xz plane, fixed base, rigid top beam, 5 % axial load, then a
     monotonic in-plane push past cracking (IMPL-EX concrete: the implicit law stalls at crack onset).
-    `d6a`/`d6b` differ in the element class only."""
+    `d6a`/`d6b` differ in the element class only. `-implexClock step` (WP-260r) fixes the extrapolation ratio, so the
+    table ranks the shells and not the clock; tables up to `ae0ecd659` ran without it. More options of the concrete, to
+    compare two of them in one build (`-nativePlaneStress`, WP-260s): environment variable WP260_D6_CONCRETE."""
+    concrete = os.environ.get("WP260_D6_CONCRETE", "").split()
     sp = SIZE_SPECS[deck_key][size]
     nx, nz, nsteps = sp["nx"], sp["nz"], sp["nsteps"]
     L, H = 3000.0, 3000.0
@@ -689,8 +693,8 @@ def _run_d6_shell_wall(ops, deck_key: str, *, size: str) -> Dict:
     ops.model("basic", "-ndm", 3, "-ndf", 6)
     ops.nDMaterial("ASDConcrete3D", 1, 28356.2, 0.2, "-Te", *_D6_TE, "-Ts", *_D6_TS,
                    "-Td", *_D6_TD, "-Ce", *_D6_CE, "-Cs", *_D6_CS, "-Cd", *_D6_CD,
-                   "-Kc", 2.0 / 3.0, "-implex", "-crackPlanes", 4, 4, 45.0,
-                   "-autoRegularization", 6.37755)
+                   "-Kc", 2.0 / 3.0, "-implex", "-implexClock", "step", "-crackPlanes", 4, 4, 45.0,
+                   "-autoRegularization", 6.37755, *concrete)
     ops.uniaxialMaterial("Hysteretic", 2, *_D6_HYST)
     ops.nDMaterial("PlateFromPlaneStress", 3, 1, 11910.0)
     ops.nDMaterial("PlateRebar", 4, 2, 0.0)
@@ -762,6 +766,7 @@ def _run_d6_shell_wall(ops, deck_key: str, *, size: str) -> Dict:
         "ndof_est": 6 * (nx + 1) * (nz - 1) + 6,
         "size": size,
         "family": "D6a-Shell-ASDShellQ4" if deck_key == "d6a_shell_asdq4" else "D6b-Shell-NLDKGQ",
+        "concrete": " ".join(["-implexClock step", *concrete]),
         "constraints": "Transformation",
     }
 

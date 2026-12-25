@@ -158,7 +158,7 @@ static ASD* makeASD(const Cfg& c, bool native = false, bool control = false)
                    c.nct, c.ncc, c.smooth);
   m->setImplexClockStep(c.clockStep);
   m->setShearRetention(c.sr0, c.sreps0);
-  m->setNativePlaneStress(native, 0.0);
+  m->setNativePlaneStress(native);
   return m;
 }
 
@@ -251,7 +251,7 @@ struct Shared {   // one per hardening law and crack-plane count: shared by all 
     l.p = pts.data(); l.n = static_cast<int>(pts.size()); l.xtol = h.strainTolerance(); l.ytol = h.stressTolerance();
     return l;
   }
-  explicit Shared(const Cfg& c, double zeroTol = 0.0)
+  explicit Shared(const Cfg& c)
   {
     ASD::HardeningLaw ht(1, ASD::HardeningLawType::Tension, E0, TE, TS, TD);
     ASD::HardeningLaw hc(1, ASD::HardeningLawType::Compression, E0, CE, CS, CD);
@@ -263,7 +263,6 @@ struct Shared {   // one per hardening law and crack-plane count: shared by all 
     P.hc = view(hc, this->c);
     P.sr0 = c.sr0;
     P.sreps0 = c.sreps0;
-    P.zeroTol = zeroTol;
     const int n90[2] = { c.nct, c.ncc };
     PS::Normals* N[2] = { &P.nt, &P.nc };
     for (int k = 0; k < 2; ++k)

@@ -843,6 +843,26 @@ features:
       the Staged* family reads coherently. Plan/ADR:
       Ladruno_implementation/staged_deformation_gradiend.md.
 
+  - feature: LadrunoASDConcretePS
+    classtag: 33033          # ND_TAG family; the plane-stress view of ASDConcrete3D -implex -nativePlaneStress
+    tag_symbol: ND_TAG_LadrunoASDConcretePS
+    pr: 1538
+    feature_class: material
+    required_tiers: [T0m, T1]
+    pytest: tests/test_wp260s_asd_native_plane_stress.py   # panel, database, reset, parameters, ndTest, wall and threads, against the PlaneStressMaterial wrapper
+    tcl: WAIVED(reached through nDMaterial ASDConcrete3D ... -nativePlaneStress; the Tcl ndTest driver runs inside the pytest)
+    core_files:
+      - SRC/classTags.h
+      - SRC/actor/objectBroker/FEM_ObjectBrokerAllClasses.cpp
+      - SRC/material/nD/ASDConcrete3DMaterial.cpp
+      - SRC/material/nD/CMakeLists.txt
+    dispatch: {tcl: false, functionMap: false}
+    status: active
+    notes: >
+      WP-260s. No parser of its own: ASDConcrete3D::getCopy("PlaneStress") makes it. The law is
+      LadrunoASDConcretePSKernel.h, compared with the production 3D law under the production wrapper, and with
+      8 mutants, by tests/test_wp260s_asd_ps_kernel_cpp.py (stand-alone C++, no OpenSees build).
+
   - feature: LadrunoRCConcrete
     classtag: 33015          # ND_TAG family; RC plastic-damage (ASDConcrete3D spine + MCFT compression softening); multi-dim 3D/PlaneStress/PlateFiber (33013 InitDefGrad, 33014 StagedStrain)
     tag_symbol: ND_TAG_LadrunoRCConcrete

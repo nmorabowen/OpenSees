@@ -62,7 +62,7 @@ static const int EC_IMPLEX_ERROR_CONTROL = -10;   // the code of the 3D law
 struct LadrunoASDConcretePS::Options {
   int tag = 0;
   // the numbers of the 3D material, in wire order
-  enum { E0, V0, ETA, KC, TOL, TLIM, ALPHA, LCHREF, SMOOTH, CDF, SR0, SREPS0, ZEROTOL, FCFT, ND };
+  enum { E0, V0, ETA, KC, TOL, TLIM, ALPHA, LCHREF, SMOOTH, CDF, SR0, SREPS0, FCFT, ND };
   double d[ND] = {};
   int nct = 0, ncc = 0;
   bool control = false, clockStep = false, autoReg = false;
@@ -171,7 +171,6 @@ LadrunoASDConcretePS::Model::make(const std::shared_ptr<const Options>& o, doubl
   P.hc = view(m->hc, m->lawC);
   P.sr0 = o->d[Options::SR0];
   P.sreps0 = o->d[Options::SREPS0];
-  P.zeroTol = o->d[Options::ZEROTOL];
   normals(o->nct, m->normal[0], m->normal[1], P.nt);
   normals(o->ncc, m->normal[2], m->normal[3], P.nc);
   m->nT = PS::Normals::planes(o->nct);
@@ -248,7 +247,6 @@ LadrunoASDConcretePS* LadrunoASDConcretePS::create(ASDConcrete3DMaterial& a)
   o.d[Options::CDF] = a.cdf;
   o.d[Options::SR0] = a.shear_retention;
   o.d[Options::SREPS0] = a.shear_retention_eps0;
-  o.d[Options::ZEROTOL] = a.native_ps_zero_tol;
   o.nct = a.nct;
   o.ncc = a.ncc;
   o.control = a.implex_control;

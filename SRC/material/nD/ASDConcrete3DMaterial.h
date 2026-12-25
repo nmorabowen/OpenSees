@@ -323,7 +323,7 @@ public:
 	void setImplexClockStep(bool on) { implex_clock_step = on; }
 
 	// Ladruno WP-260s: -nativePlaneStress. getCopy("PlaneStress") returns a LadrunoASDConcretePS, not the generic wrapper
-	void setNativePlaneStress(bool on, double zero_tol) { native_ps = on; native_ps_zero_tol = zero_tol; }
+	void setNativePlaneStress(bool on) { native_ps = on; }
 	// Ladruno WP-260s: the process-wide IMPL-EX error (maximum or average), which both classes feed and report
 	static void ladrunoAddImplexError(double x);
 	static double ladrunoImplexError(bool average);
@@ -471,7 +471,6 @@ private:
 	// Ladruno WP-260s: -nativePlaneStress
 	bool native_ps = false;
 	bool native_ps_warned = false;
-	double native_ps_zero_tol = 0.0;
 	Vector sr_normal = Vector(3);
 	Vector sr_normal_commit = Vector(3);
 	static void shearRetentionProjector(const double n[3], Matrix& P);

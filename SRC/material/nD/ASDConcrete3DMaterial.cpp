@@ -454,7 +454,6 @@ void *OPS_ASDConcrete3DMaterial(void)
 	double shear_retention = 0.0;
 	double shear_retention_eps0 = 1.0;
 	bool native_ps = false;             // Ladruno WP-260s
-	double native_ps_zero_tol = 0.0;    // Ladruno WP-260s
 	double lch_ref = 1.0;
 	std::vector<double> Te, Ts, Td, Ce, Cs, Cd;
 	double cdf = 0.0;
@@ -595,15 +594,6 @@ void *OPS_ASDConcrete3DMaterial(void)
 		}
 		else if (strcmp(value, "-nativePlaneStress") == 0) {
 			native_ps = true;   // Ladruno WP-260s
-		}
-		else if (strcmp(value, "-nativePlaneStressZero") == 0) {
-			// Ladruno WP-260s: an in-plane principal stress up to $tol times the other one is exactly zero
-			if (!lam_optional_double("tol", native_ps_zero_tol))
-				return nullptr;
-			if (!(native_ps_zero_tol >= 0.0 && native_ps_zero_tol < 1.0)) {
-				opserr << "nDMaterial ASDConcrete3D Error: '-nativePlaneStressZero' needs 0 <= $tol < 1.\n";
-				return nullptr;
-			}
 		}
 		else if (strcmp(value, "-eta") == 0) {
 			if (!lam_optional_double("eta", eta))
@@ -856,10 +846,6 @@ void *OPS_ASDConcrete3DMaterial(void)
 		opserr << "nDMaterial ASDConcrete3D Error: '-nativePlaneStress' needs '-implex'.\n";
 		return nullptr;
 	}
-	if (native_ps_zero_tol > 0.0 && !native_ps) {
-		opserr << "nDMaterial ASDConcrete3D Error: '-nativePlaneStressZero' needs '-nativePlaneStress'.\n";
-		return nullptr;
-	}
 
 	// create the material
 	NDMaterial* instance = new ASDConcrete3DMaterial(
@@ -874,7 +860,7 @@ void *OPS_ASDConcrete3DMaterial(void)
 		return nullptr;
 	}
 	static_cast<ASDConcrete3DMaterial*>(instance)->setImplexClockStep(implex_clock_step);   // Ladruno WP-260r
-	static_cast<ASDConcrete3DMaterial*>(instance)->setNativePlaneStress(native_ps, native_ps_zero_tol);   // Ladruno WP-260s
+	static_cast<ASDConcrete3DMaterial*>(instance)->setNativePlaneStress(native_ps);   // Ladruno WP-260s
 	if (shear_retention > 0.0)
 		static_cast<ASDConcrete3DMaterial*>(instance)->setShearRetention(shear_retention, shear_retention_eps0);
 	return instance;
@@ -2089,7 +2075,7 @@ int ASDConcrete3DMaterial::sendSelf(int commitTag, Channel &theChannel)
 	int counter;
 
 	// variable DBL data size
-	int nv_dbl = 139 + (native_ps ? 1 : 0) +   // Ladruno WP-260s
+	int nv_dbl = 139 +
 		ht.serializationDataSize() +
 		hc.serializationDataSize() +
 		svt.serializationDataSize() +
@@ -2169,7 +2155,6 @@ int ASDConcrete3DMaterial::sendSelf(int commitTag, Channel &theChannel)
 	svc.serialize(ddata, counter);
 	svc_commit.serialize(ddata, counter);
 	svc_commit_old.serialize(ddata, counter);
-	if (native_ps) ddata(counter++) = native_ps_zero_tol;   // Ladruno WP-260s
 	if (theChannel.sendVector(getDbTag(), commitTag, ddata) < 0) {
 		opserr << "ASDConcrete3DMaterial::sendSelf() - failed to send DBL data\n";
 		return -1;
@@ -2260,7 +2245,6 @@ int ASDConcrete3DMaterial::recvSelf(int commitTag, Channel & theChannel, FEM_Obj
 	svc.deserialize(ddata, counter);
 	svc_commit.deserialize(ddata, counter);
 	svc_commit_old.deserialize(ddata, counter);
-	native_ps_zero_tol = native_ps ? ddata(counter++) : 0.0;   // Ladruno WP-260s
 
 	// done
 	return 0;
