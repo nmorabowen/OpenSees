@@ -30,7 +30,7 @@
 // converges quadratically — the usable quadratic triangle for the plane family.
 //
 //   element('LadrunoLST', tag, n1,n2,n3, n4,n5,n6, matTag,
-//           '-type', <PlaneStrain|PlaneStress>,    (default PlaneStrain)
+//           '-type', <PlaneStrain|PlaneStress|AxiSymmetric>,   (default PlaneStrain)
 //           '-geom', <linear|finite>,              (default linear)
 //           '-thick', t, '-rho', r, '-body', b1, b2, '-pressure', p)
 //
@@ -53,6 +53,15 @@
 //   FiniteStrainND2DMaterial (e.g. LogStrain2D) by the TOTAL 2x2 F via
 //   setTrialF(F) through the shared LadrunoFiniteStrain2DKernel. PlaneStrain
 //   only. corot (large-rotation/small-strain) is out of scope (ADR 70 §1 note).
+//
+// -type AxiSymmetric (alias AxiSymmetric2D; #1398): x = r (radius, r >= 0), y = z (axial),
+//   axis at r = 0. Strain [e_rr, e_zz, e_tt, g_rz] with e_tt = u_r / r into the material's
+//   4-component AxiSymmetric view; dV = theta r detJ w with theta = -thick, the subtended
+//   angle in radians (default 1, per radian). std, small strain. The stiffness and the
+//   stresses use the 3-point rule above; the body force and the mass use 6 points (degree 4),
+//   because r raises their degree and there is no stress there to over-constrain.
+//   A node at r = 0, corner or midside, must be fixed in x: the 3 points lie off the axis, so
+//   a free one gives no error and a slightly wrong stress. update() refuses the step when it moves.
 //
 // MASS (deliberate divergence from SixNodeTri): getMass uses HRZ lumping
 // (diagonal of the consistent mass, ∫ρN_a² dV, rescaled to the exact total) —
@@ -99,6 +108,10 @@ class LadrunoLST : public Element
     ~LadrunoLST();
 
     const char *getClassType(void) const { return "LadrunoLST"; }
+
+    // Ladruno (#1398): false when the constructor refused the element (a material refused its
+    // copy, or an AxiSymmetric copy is not 4-component); OPS_LadrunoLST then deletes it.
+    bool constructedOK(void) const { return constructOK_; }
 
     int getNumExternalNodes(void) const;
     const ID &getExternalNodes(void);
@@ -165,7 +178,18 @@ class LadrunoLST : public Element
     Geom geom;                         // Ladruno (ADR 70): LINEAR / FINITE geometry axis
     double bulkVisc_b1;                // Ladruno (W2-E1): explicit bulk-viscosity coeffs (0=off)
     double bulkVisc_b2;
-    int planeType;                     // 1 = PlaneStrain, 2 = PlaneStress
+    int planeType;                     // 1 = PlaneStrain, 2 = PlaneStress, 3 = AxiSymmetric (#1398)
+
+    // Ladruno (#1398). Not on the wire: constructOK_ is a construction verdict; axiBadGeom_ and
+    // axisNode_ are recomputed by setDomain; axiRadialAccel_ is set by addInertiaLoadToUnbalance
+    // for the current load and cleared by zeroLoad; the *Warned_ flags keep each message to one
+    // per element.
+    bool constructOK_;
+    bool axiBadGeom_;
+    bool axiRadialAccel_;
+    bool axiRadialWarned_;
+    bool axisMoveWarned_;
+    bool axisNode_[numnodes];          // the node lies on the axis (r = 0)
 
     static double shp[3][numnodes];    // shp[0/1] = dN/dx,dN/dy ; shp[2] = N
     static double pts[numgp][2];       // integration points (barycentric interior)
@@ -178,6 +202,17 @@ class LadrunoLST : public Element
     bool isFinite(void) const { return geom == Geom::FINITE; }
     int  updateFinite(void);              // per GP: F (+F-bar scale) → setTrialF(F)
     void formFinite(int tang_flag);       // fills static P (resid) + K (tangent) via kernel
+
+    // --- -type AxiSymmetric (#1398): reached only under planeType == 3 ------- //
+    double gaussRadius(void) const;           // sum N_a r_a at the last shapeFunction() point
+    void   axiSetGeometry(void);              // setDomain's checks: fills axiBadGeom_, axisNode_
+    int    axisNodeThatMoved(void);           // index of an axis node with u_r != 0, or -1
+    void   formBaxi(Matrix &B, double r);     // 4x12 [e_rr, e_zz, e_tt, g_rz]
+    int    updateAxi(void);
+    int    formAxiK(bool initial);            // fills static K; -1 (K = 0) on a refused geometry
+    void   formAxiP(void);                    // fills static P (f_int - body), no loads
+    void   formAxiMass(void);                 // fills static K with the HRZ mass
+    void   setPressureLoadAtNodesAxi(void);
 
     void setPressureLoadAtNodes(void);
     const char *typeString(void) const;

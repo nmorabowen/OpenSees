@@ -366,9 +366,30 @@ axisymmetric analysis); B-bar after Hughes (1980).
 - **Threads, database:** the element update stays re-entrant (WP-107), and
   `planeType` 3 rides the existing slot of the 18-double wire, so a database
   restore keeps the mode; `recvSelf` refuses a plane type outside 1..3.
-- Not available: axisymmetric triangles (`LadrunoCST` / `LadrunoLST` refuse the
-  type), and a fallback through the material's 3D view for materials without a
-  4-component view (follow-ups #1398 and #1399).
+- Not available: the axisymmetric 3-node triangle (`LadrunoCST` refuses the type, #1398), and a
+  fallback through the material's 3D view for materials without a 4-component view (#1399).
+
+**`LadrunoLST -type AxiSymmetric`** (#1398) is the same interface on the 6-node triangle, `std`
+and small strain only: same strains, materials, θ, loads, refusals and responses (12 values:
+4 per Gauss point). Prefer it for collapse loads. What differs from the quad:
+
+- **Three Gauss points for the stiffness and the stresses, six for the weight and the mass.**
+  At failure each stress point adds one condition on the volume strain, and a mesh has about
+  4 unknowns per triangle. In plane strain the volume strain is linear, so any rule gives 3
+  conditions; the hoop term u_r/r is not a polynomial, so here six points give 6 and the mesh
+  is too stiff. A round footing on clay then carries 26, 12 and 10 % more than with three, on
+  4, 8 and 16 cells (6, 3 and 1 % at 20° of friction and dilation; numpy programs of the #1398
+  review). The weight and the mass need the higher degree and carry no stress.
+- **Fix u_r = 0 on every node of the axis, midside nodes included.** No Gauss point lies on
+  the axis, so a free midside node gives no error, only a slightly wrong stress at the axis (up
+  to 0.8 % on coarse elastic meshes, fading with refinement; 11 % for a corner). The element
+  checks it: when a node at r = 0 moves by more than 1e-6 of the element's largest displacement,
+  the step fails and a message names the node. A penalty constraint passes.
+- **Geostatic stress is not exact in the elements on the axis**, because the two rules differ:
+  σ_zz is off by 0.75 % of γH there with 8 cells over the height and 0.4 % with 16, and by less
+  than 0.03 % elsewhere.
+- Clockwise nodes, or a midside node far off its edge, are refused like a node at r < 0.
+- Lumped (HRZ) mass, positive at every node; `-pressure` is exact on curved edges, times θ.
 
 ---
 
@@ -486,7 +507,7 @@ per-point `material`/`integrPoint` response (§7).
 | `LogStrain2D` finite-strain material adaptor (`33016`) | **SHIPPED** (#536) — the `setTrialF` seam `-geom finite` drives |
 | Gradient-damage / phase-field localization (T1/T2) | research frontier — [[26_ladruno_plane_frontier_adr]] |
 | Element-level `-initStrain` | not planned — use `InitStrainNDMaterial` / `StagedStrain` (§5.4) |
-| Axisymmetric triangles (`LadrunoCST` / `LadrunoLST` `-type AxiSymmetric`) | follow-up, #1398 (WP-294 G21 shipped the quad only; LST first) |
+| Axisymmetric triangles (`-type AxiSymmetric`) | `LadrunoLST` shipped (#1398, §4.1); `LadrunoCST` follow-up, same issue |
 | Axisymmetric `ssp` / `eas` / `-geom finite` / `-bulkViscosity` | refused at parse; each needs its own hoop-term derivation |
 | Axisymmetric through the material's 3D view (materials without a 4-component view, e.g. PM4Sand) | follow-up, #1399; today refused |
 

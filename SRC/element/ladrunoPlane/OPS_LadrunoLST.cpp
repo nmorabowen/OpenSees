@@ -26,8 +26,11 @@
 
 // Parser/factory for LadrunoLST (Ladruno fork, ADR 70 P3). Flag-based:
 //   element LadrunoLST tag n1 n2 n3 n4 n5 n6 matTag
-//       <-type PlaneStrain|PlaneStress> <-geom linear|finite>
+//       <-type PlaneStrain|PlaneStress|AxiSymmetric> <-geom linear|finite>
 //       <-thick t> <-rho r> <-body b1 b2> <-pressure p>
+// -type AxiSymmetric (alias AxiSymmetric2D; #1398): x = r, y = z, axis x = 0, -thick = the
+// subtended angle in radians (default 1); small strain, no -bulkViscosity. Fix dof 1 of every
+// node on the axis, midside nodes included.
 // Node order matches upstream SixNodeTri: corners n1,n2,n3 (CCW), midsides
 // n4=(1-2), n5=(2-3), n6=(3-1). std ONLY: '-formulation bbar' is refused —
 // constant element-mean dilatation is rank-deficient on the T6 (two conformal
@@ -51,7 +54,7 @@ void *OPS_LadrunoLST()
   if (OPS_GetNumRemainingInputArgs() < 8) {
     opserr << "WARNING insufficient arguments\n";
     opserr << "Want: element LadrunoLST tag n1 n2 n3 n4 n5 n6 matTag "
-              "<-type PlaneStrain|PlaneStress> "
+              "<-type PlaneStrain|PlaneStress|AxiSymmetric> "
               "<-geom linear|finite> <-thick t> <-rho r> <-body b1 b2> <-pressure p>\n";
     return 0;
   }
@@ -96,6 +99,8 @@ void *OPS_LadrunoLST()
         strcpy(typeBuf, "PlaneStrain");
       else if (strcmp(t, "PlaneStress") == 0 || strcmp(t, "PlaneStress2D") == 0)
         strcpy(typeBuf, "PlaneStress");
+      else if (strcmp(t, "AxiSymmetric") == 0 || strcmp(t, "AxiSymmetric2D") == 0)
+        strcpy(typeBuf, "AxiSymmetric");   // Ladruno (#1398)
       else { opserr << "WARNING LadrunoLST -- unknown -type " << t << "\n"; return 0; }
 
     } else if (strcmp(opt, "-formulation") == 0 || strcmp(opt, "-form") == 0) {
@@ -160,6 +165,22 @@ void *OPS_LadrunoLST()
     }
   }
 
+  // Ladruno (#1398): the AxiSymmetric lane is small strain without bulk viscosity; each other
+  // lane is refused with its reason, so no planar formula ever runs on an axisymmetric mesh.
+  if (strcmp(typeBuf, "AxiSymmetric") == 0) {
+    if (geom == LadrunoLST::Geom::FINITE) {
+      opserr << "WARNING LadrunoLST " << idata[0] << " -- -type AxiSymmetric is small strain "
+                "only: '-geom finite' carries a 2x2 F with no hoop stretch F_tt = 1 + u_r/R; "
+                "refused\n";
+      return 0;
+    }
+    if (bvB1 > 0.0 || bvB2 > 0.0) {
+      opserr << "WARNING LadrunoLST " << idata[0] << " -- -type AxiSymmetric does not carry "
+                "-bulkViscosity (the volumetric rate would need the v_r/r hoop term); refused\n";
+      return 0;
+    }
+  }
+
   // Ladruno (ADR 70): -geom finite is plane-strain only. formFinite's current
   // volume weight dv = J·detJ0·thickness·w holds the thickness fixed — it omits
   // the out-of-plane stretch λ = F_33 that a finite plane-stress state develops.
@@ -196,6 +217,12 @@ void *OPS_LadrunoLST()
                         idata[4], idata[5], idata[6],
                         *mat, typeBuf, thk, form, geom, rho, b1, b2, pressure,
                         bvB1, bvB2);   // Ladruno (ADR 70) form/geom; (W2-E1) bulk-viscosity
+  if (!theEle->constructedOK()) {      // Ladruno (#1398): refused, not exit(-1)
+    opserr << "WARNING LadrunoLST " << idata[0] << " -- not created (material " << matTag
+           << " gave no usable " << typeBuf << " copy)\n";
+    delete theEle;
+    return 0;
+  }
   theEle->setMassCache(massCacheOn);   // Ladruno (ADR-77 G2 ext): transient, unserialized
   return theEle;
 }
