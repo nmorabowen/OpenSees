@@ -91,6 +91,38 @@ static const int kSchemaVersion = 1;
 // holds; consumers read absence as "older build, refuse". A name's meaning is
 // frozen: to promise something different, add a new name.
 static const char* const kCapabilities[] = {
+  // ASDShellQ4 and ASDShellT3 carry `-pDelta` (linear kinematics +
+  // initial-stress geometric stiffness, mutually exclusive with
+  // `-corotational`, plus the EICR corotational tangent fix; WP-205, PR #1011,
+  // ccbf92b33) and freeze the preload membrane forces N0 after `loadConst`
+  // (WP-209). Available on every build flavor.
+  // Test: tests/test_fork_fix_capabilities.py.
+  "asdShellPDelta",
+  // 3-D `eleLoad -beamUniform` partial-span / trapezoidal loads
+  // (`LOAD_TAG_Beam3dPartialUniformLoad`, 8 args `wy wz wx aL bL wyb wzb wxb`)
+  // on the six non-force 3-D beam families (ElasticBeam3d, ModElasticBeam3d,
+  // ElasticTimoshenkoBeam3d, DispBeamColumn3d [WP-098, PR #993],
+  // LadrunoDispBeamColumn3d, LadrunoIMKBeam [WP-200, 34df942c7]) AND
+  // everything `forceBeamPartialLoad` promises, so one `eleLoad` reaching both
+  // kinds needs only this capability.
+  // Test: tests/test_fork_fix_capabilities.py.
+  "beam3dPartialLoad",
+  // When `eigen -feast` runs, `modalProperties` after it is right and does not
+  // end the process: the FEAST reconcile trims every node's eigenvector matrix
+  // alongside the domain eigenvalue list via `FeastEigenSOE::trimDomainModes`
+  // (WP-203, PR #1010, c83ee812e; also adds `-traceStop`). Does NOT promise
+  // that FEAST is compiled in: listed on every build flavor, and a build
+  // without MKL (`free`, `threaded`) still refuses `eigen -feast` itself.
+  // Test: tests/test_fork_fix_capabilities.py.
+  "feastModalProperties",
+  // 3-D `eleLoad -beamUniform` partial-span / trapezoidal loads
+  // (`LOAD_TAG_Beam3dPartialUniformLoad`) on `forceBeamColumn`
+  // (ForceBeamColumn3d: upstream f4c791df6, hardened with fixed
+  // SECTION_RESPONSE_VZ triangular sign and degenerate-span guard in WP-098
+  // PR #993; plus ForceBeamColumnCBDI3d, ForceBeamColumn3dThermal, and
+  // LadrunoForceBeamColumn3d).
+  // Test: tests/test_fork_fix_capabilities.py.
+  "forceBeamPartialLoad",
   // ManzariDafalias' class-wide stage flag (static mElastFlag) survives the
   // construction of any further ManzariDafalias or LadrunoSANISAND instance:
   // no constructor (full, or the classTag one getCopy() runs) resets it, so an
@@ -98,6 +130,12 @@ static const char* const kCapabilities[] = {
   // keeps every MD material plastic. Fix 43b235bbb (fork PR #1005, apeGmsh#2444);
   // marker apeGmsh#2517. Test: tests/test_md_stage_flag_capability.py.
   "mdStageFlagPreserved",
+  // `LadrunoMembrane` diaphragm options `-diaphragmNodes`, `-f11`, `-f22`,
+  // `-f12`, exact all-node LST Guyan condensation and membrane-force outputs
+  // (WP-204, PR #1013), plus straight-edge compatibility along loop and frame
+  // connection lines so the constant-strain patch test is exact (WP-208,
+  // PR #1016, b6d3e3d2). Test: tests/test_fork_fix_capabilities.py.
+  "membraneDiaphragmOptions",
   // `recorder ladruno ... -R <eleRegion> -RN <nodeRegion>`: the node channel
   // (MODEL/NODES and the -N rows) takes the -R region's nodes plus the -RN
   // region's nodes, while -R alone still restricts the elements; -RN without -R
