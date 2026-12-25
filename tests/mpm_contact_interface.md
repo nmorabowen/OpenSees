@@ -81,6 +81,11 @@ mpm contact -clear                       remove every row
 | route S (`routeSOn()`, `TwoPhase.cpp:1129-1135`) with a row | `routeSAdmission`, beside its wall refusal (`TwoPhase.cpp:1146-1148`) | `` `mpm contact` is refused with a two-phase body, a plate, pfix or a traction in route S (the u-p step carries one velocity field) `` |
 | a row whose body has no particle at the step start | the mode-F prologue, before the step loop (`Pattern.cpp:952-1032`) | `contact row (<A>, <B>): body <b> has no particle` |
 
+> **Amended (2026-12-25, #1503):** phase 8 is built, and its seam ties FE nodes to the particles; it does not
+> slide or open. The first two messages are now `` `mpm contact` is mode F only: there is no implicit contact
+> (ADR 232 §9). In mode A `mpm seam` ties FE nodes to the particles; it does not slide or open ``, and the same
+> with `` `mpm wall` ``. What is refused has not changed.
+
 The step-time refusals of K6 and K6a are §6.
 
 ## 3. Fields and storage

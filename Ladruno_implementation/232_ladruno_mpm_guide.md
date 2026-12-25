@@ -360,7 +360,10 @@ acceleration take FLIP increments (`mpm flip`, default 1); quasi-static leaves v
   - `full` is unsymmetric for every material. `mpm analyze` therefore refuses a symmetric-storage system
     with it: `BandSPD`, `ProfileSPD` (also what a deck that names no system gets), `SProfileSPD`,
     `SparseSPD`, the distributed SPD systems, and PARDISO with a symmetric matrix type. Use UmfPack,
-    SparseGEN, FullGeneral or `system Pardiso` (matType 0), or `mpm tangent reduced`.
+    SparseGEN, FullGeneral or `system Pardiso` (matType 0), or `mpm tangent reduced`. `reduced` is symmetric
+    only for an associated material: with a non-associated one (DruckerPrager with `rhoBar` different from
+    `rho`) it is unsymmetric too. `mpm analyze` admits it on a symmetric system, but Newton can cut steps
+    there: use an unsymmetric system.
   - `betaK` damping always uses the `reduced` matrix, because the damping force is part of the residual.
     `reactions -rayleigh` and `eleResponse <ele> dampingForces` report that force, also for a two-phase
     body (nothing at the pressures). `inertialForces` is `dynamicForces` minus `forces` minus
@@ -445,7 +448,12 @@ run the particle elements either: they move only inside `mpm analyze`.
 **Restart.** `database File <name>`, `save <n>` between `mpm analyze` calls (after the first
 mode-A step), then `restore <n>` — in the same process after `wipe` and `model basic …`, or in a
 new one — rebuild your analysis and continue. The particle state, the elements and their
-materials, the grid nodes and the counters come back; re-issue `mpm output`.
+materials, the grid nodes and the counters come back; re-issue `mpm output`. Right after a restore and
+until the next step, `mpm debug seam` returns zeros and `nodeReaction` of a tied node is 0 (a call of
+`reactions` then gives the node's other forces, without the tie's). In both modes, a database older than pack
+version 11 whose DruckerPrager has `H` not 0 and `theta` below 1 carries a back stress of the wrong sign
+(#1457): one WARNING says so, at the restore or, for the assembled solver, at the first `mpm analyze`, and
+where the material has yielded the run must be done again from the start.
 
 **Restart in mode F (WP-301).** The same commands, between `mpm analyze` calls, before the first
 step too; there is no analysis to rebuild. The particles, their materials (the host sends them
@@ -586,9 +594,9 @@ matrix type. The restart pack carries the setting since version 3; a version-2
 database (232i) restores with anti-locking off. **`mpm tangent`** is in the pack since version 10
 (WP-318). An older database restores mode A with `mpm tangent reduced`, the matrix it ran with, and
 says so with a WARNING; when its particle masses differ the WARNING adds that the active grid nodes
-may differ, because the cut-off now compares weights. A database saved under `mpm kinematics small`
-never used the setting: it restores the default, `full`, and only that second part is said. Mode F
-restores the default, with no message.
+may differ, because the cut-off now compares weights. A database saved under `mpm kinematics small`, or by
+a matrix-free run with `-jvp fd` (which builds no matrix), never used the setting: it restores the default,
+`full`, and only that second part is said. Mode F restores the default, with no message.
 
 | Command | What it does |
 |---|---|

@@ -368,12 +368,17 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   of it. A version-8 pack restores its seam rows, a version-9 pack also its gaps. A pack below 10 restores
   mode A with `mpm tangent reduced`, the matrix it ran with, and a WARNING that names the setting and,
   when the particle masses differ, says that the active grid nodes may differ (the cut-off compares
-  weights since WP-318). Mode F takes the default with no message.
+  weights since WP-318). Mode F takes the default with no message. A pack that never used the setting
+  (`mpm kinematics small`, or a matrix-free host with `-jvp fd`) takes the default too, and only the
+  second part of the WARNING is said, where it applies.
 - **Pack version 11** (both modes; WP-319, #1455) = version 10 + the six tallies of
   `mpm_contact_interface.md` A3.9 and A4.5 (indices 16 to 21 of `mpm debug contact`), at the end. A pack
   below 11 restores them as zeros: the cumulative ones then count from the restore. If it brings contact
   rows (6 and above can), the restore prints one WARNING, because the run that wrote it had another
-  contact normal (A4.5 has the line); without rows it says nothing. `mpm debug packVersion` takes 1 to 11.
+  contact normal (A4.5 has the line); without rows it says nothing. If it brings a DruckerPrager particle
+  with (1 - theta) H not 0, one WARNING says that its back stress has the wrong sign (#1457) and that the run
+  must be done again from the start: at the restore in mode F and matrix-free, at the first command that
+  relinks the elements in assembled mode A. `mpm debug packVersion` takes 1 to 11.
 - **Not restored** (both modes): the particle writer (re-issue `mpm output`, D4); the last step's
   contact dumps (`debug contact nodes|grid`, empty after a restore; `record` is off); route S's
   grid pressure (`info gridPressure`, rebuilt by the next step); the per-step caches (the

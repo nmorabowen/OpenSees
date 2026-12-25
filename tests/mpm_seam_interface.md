@@ -908,3 +908,19 @@ cut-off and the pack. The tie's force, its matrix and its state do not change.
    When a version below 8 was asked for and rows were added after it, the save writes version 10, not 8,
    so the setting is not lost.
 5. **`mpm reset`** keeps the rows (born again at the next step) and the tangent setting.
+
+---
+
+## 15. Amendment, the pack that the engine writes (2026-12-25, #1503)
+
+A correction of the text. The seam block, its version (8) and the messages' first halves do not change.
+
+1. **The layout (§5, §14 item 4).** The engine writes version 11. In the order of the pack: version 7, the seam
+   block of §5.2 (8), the switch and the gaps of `mpm opening` (9, WP-320), the setting of `mpm tangent` (10,
+   WP-318) and the six contact tallies 16 to 21 (11, WP-319). The record of the two-level preconditioner
+   (`-precond twoLevel`, WP-1483) has no version; when there is one it is the last. The tangent setting is
+   therefore no longer the last number.
+2. **A lower version asked for (§5.3, §14 item 4).** With rows, a save that was asked for a version below 8 writes
+   version 11, and says
+   `WARNING mpm restart pack -- version <v> was requested, but seam rows need version 8: writing version 11`.
+   The number at the end is the engine's current version. §5.3 quotes 8 there and §14 says 10.

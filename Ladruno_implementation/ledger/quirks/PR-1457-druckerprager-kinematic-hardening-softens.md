@@ -18,7 +18,8 @@ pr: "#1457"
   equal √(2/3)(σ_y + θHα₁) − ρI₁ (plus the Kinf term if used). It did not.
 - **Fixed** in `SRC/material/nD/UWmaterials/DruckerPrager.cpp` (`+` in the `mBeta_n1` update), gate
   `tests/test_drucker_prager_kinematic.py`. A database saved by an older engine with H ≠ 0 and θ < 1
-  still carries the wrong back stress.
+  still carries the wrong back stress. The MPM host warns when it restores one (pack version below 11,
+  #1503); a finite-element run gets no warning. Run it again from the start.
 - **Not fixed:** `SRC/material/nD/DruckerPragerThermal.cpp` (classic Tcl only) is a copy of the same
   return map with the same minus. It also keeps the dead tension-cutoff arm of the ADR-95 quirk.
 - **On an older engine:** use θ = 1, or another material (`LadrunoJ2`) if the Bauschinger effect
