@@ -341,21 +341,49 @@ def _code(path):
     return re.sub(r"//[^\n]*", " ", text)
 
 
-def test_list_matches_sources():
-    """A new element with a uniform branch and no partial one must join the list;
-    an element that learns the partial load must leave it."""
-    support = "LadrunoElementLoadSupport.cpp"
-    root = REPO / "SRC" / "element"
-    listed = re.findall(r"\{ELE_TAG_(\w+), \"(\w+)\"\}", _code(root / support))
-    assert all(tag == name for tag, name in listed), listed
+SUPPORT = "LadrunoElementLoadSupport.cpp"
+# drops the 2-D load too, but is built with ELE_TAG_ElasticBeam2d, so a class tag
+# cannot tell it from the elasticBeamColumn that carries it; addLoad returns -1
+SHARES_A_TAG = {"BeamColumnwLHNMYS"}
 
+
+def listed_classes(array):
+    """The (class tag, name) pairs of one array of the table."""
+    code = _code(REPO / "SRC" / "element" / SUPPORT)
+    body = re.search(array + r"\[\] = \{(.*?)\};", code, flags=re.S).group(1)
+    return re.findall(r"\{ELE_TAG_(\w+), \"(\w+)\"\}", body)
+
+
+def _droppers_in_sources(dim):
     droppers = set()
-    for path in root.rglob("*.cpp"):
-        if path.name == support:
+    for path in (REPO / "SRC" / "element").rglob("*.cpp"):
+        if path.name == SUPPORT:
             continue
         code = _code(path)
-        if re.search(r"\bLOAD_TAG_Beam3dUniformLoad\b", code) \
-                and not re.search(r"\bLOAD_TAG_Beam3dPartialUniformLoad\b", code):
+        # handling it is a comparison: LadrunoMembrane.cpp also names the tag to ask the table
+        if re.search(rf"\bLOAD_TAG_Beam{dim}UniformLoad\b", code) \
+                and not re.search(rf"(==|\bcase)\s*LOAD_TAG_Beam{dim}PartialUniformLoad\b", code):
             droppers.add(path.stem)
-    assert droppers == {name for _, name in listed}
-    assert droppers == set(DROPPERS) | CANNOT_BE_BUILT, "add a builder for the new element"
+    return droppers
+
+
+@pytest.mark.parametrize("dim, exceptions", [("3d", set()), ("2d", SHARES_A_TAG)])
+def test_list_matches_sources(dim, exceptions):
+    """A new element with a uniform branch and no partial one must join the list;
+    an element that learns the partial load must leave it."""
+    listed = listed_classes(f"noBeam{dim}Partial")
+    assert all(tag == name for tag, name in listed), listed
+    assert len(set(listed)) == len(listed)
+    assert _droppers_in_sources(dim) == {name for _, name in listed} | exceptions
+
+
+def test_builders_cover_the_3d_list():
+    listed = {name for _, name in listed_classes("noBeam3dPartial")}
+    assert listed == set(DROPPERS) | CANNOT_BE_BUILT, "add a builder for the new element"
+
+
+def test_shared_tag_exception_still_holds():
+    code = _code(REPO / "SRC" / "element" / "LHMYS" / "BeamColumnwLHNMYS.cpp")
+    assert re.search(r"Element\(tag,\s*ELE_TAG_ElasticBeam2d\)", code), "now it can join the list"
+    add_load = code[code.index("::addLoad("):]
+    assert "return -1;" in add_load[:add_load.index("::addInertiaLoadToUnbalance(")]
