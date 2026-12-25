@@ -46,6 +46,11 @@ bool ladrunoElementDropsLoad(int eleClassTag, int loadClassTag);
 // is wrong for some of these classes.
 const char *ladrunoDroppingClassName(int eleClassTag, int loadClassTag);
 
+// The class name when elements of this class ignore EVERY element load and say
+// nothing (addLoad() returns 0), 0 otherwise. Only LadrunoMembrane asks; eleLoad
+// does not. Only classes someone could use as a frame are listed.
+const char *ladrunoLoadIgnoringClassName(int eleClassTag);
+
 // The element commands that do carry this load, for messages ("" for a load type
 // with no row)
 const char *ladrunoLoadSupporters(int loadClassTag);

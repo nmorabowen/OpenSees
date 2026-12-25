@@ -7,6 +7,8 @@ message that names the membrane and the frame.
 
 Oracle: on fixed nodes the reactions sum to pressure x area, whatever the frames.
 """
+import re
+
 import pytest
 
 import test_eleload_refuse_dropped_partial as E
@@ -392,10 +394,203 @@ def test_2d_eleload_command_is_unchanged(name):
     ops.eleLoad("-ele", 1, "-type", "-beamUniform", -4.0, 0.0, 0.2, 0.7, -8.0, 0.0)
     assert list(ops.getEleLoadClassTags(1)) == [PARTIAL_2D]
     _static()
-    assert ops.analyze(1) == 0
+    # a membrane fails the step on a load type it does not know (see below)
+    assert (ops.analyze(1) == 0) is (name != "LadrunoMembrane")
 
 
 def test_2d_builders_cover_the_table():
     """test_list_matches_sources ties the table to the sources; this ties it to the builders."""
     listed = {name for _, name in E.listed_classes("noBeam2dPartial")}
     assert listed == set(DROPPERS_2D) | NOT_BUILT_2D
+
+
+# --------------------------------------------------------------------------
+# frames that ignore every element load (Element::addLoad returns 0, no message)
+# --------------------------------------------------------------------------
+def _gradient(tag, i, j):
+    ops.geomTransf("Linear", tag, *([0.0, 0.0, 1.0] if ops.getNDM()[0] == 3 else []))
+    if ops.getNDM()[0] == 3:
+        E._section(tag)
+    else:
+        _section_2d(tag)
+    ops.element("gradientInelasticBeamColumn", tag, i, j, tag, tag, 0.1)
+
+
+def _beam_gt(tag, i, j):
+    ops.uniaxialMaterial("Elastic", tag, 1.0e6)
+    ops.element("BeamGT", tag, i, j, tag, tag, tag, 0.1, 0.1, 0.1, 1.0)
+
+
+# name in the table -> (builder, ndm)
+IGNORERS = {
+    "BeamGT": (_beam_gt, 2),
+    "GradientInelasticBeamColumn2d": (_gradient, 2),
+    "GradientInelasticBeamColumn3d": (_gradient, 3),
+}
+
+
+def _ignorer_panel(name):
+    make, ndm = IGNORERS[name]
+    if ndm == 2:
+        _two_frames_2d(make)
+    else:
+        _two_frames(make, 6, "-pressure", 1.0)
+    return ndm
+
+
+@pytest.mark.parametrize("name", IGNORERS)
+def test_frame_that_ignores_every_load_fails_the_step(name, capfd):
+    _ignorer_panel(name)
+    _pattern("-selfWeight", 0.0, 0.0, 0.0)
+    _static()
+    assert ops.analyze(1) == 0, "control: the model solves"
+    assert LOST not in capfd.readouterr().err
+
+    _pattern("-selfWeight", 0.0, -5.0, 0.0, tag=2)
+    assert ops.analyze(1) != 0
+    _refused(capfd, (1, name), (2, name))
+
+
+@pytest.mark.parametrize("name", IGNORERS)
+def test_eleload_on_such_a_frame_is_unchanged(name):
+    """That list is for the membrane: eleLoad accepts the load and nothing takes it."""
+    ndm = _ignorer_panel(name)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    values = E.TRAPEZOID if ndm == 3 else (-4.0, 0.0, 0.2, 0.7, -8.0, 0.0)
+    ops.eleLoad("-ele", 1, "-type", "-beamUniform", *values)
+    assert list(ops.getEleLoadClassTags(1)) == [E.PARTIAL if ndm == 3 else PARTIAL_2D]
+    _static()
+    assert ops.analyze(1) == 0
+
+
+def _rocking(tag, i, j):
+    ops.element("RockingBC", tag, i, j, 21, 3.0e7, 0.2, -3.0e4, 1.0, 1.0, 0.5)
+
+
+def _elastic_gnl(tag, i, j):
+    ops.element("elastic2dGNL", tag, i, j, 1.0, 1.0e6, 1.0)
+
+
+@pytest.mark.parametrize("make", [_rocking, _elastic_gnl], ids=["plus1", "minus1"])
+def test_2d_frame_not_listed_is_caught_by_its_return_code(make, capfd):
+    """RockingBC::addLoad returns +1, elastic2dGNL (class tag -1) returns -1."""
+    _two_frames_2d(make)
+    _pattern("-selfWeight", 0.0, -5.0, 0.0)
+    _static()
+    assert ops.analyze(1) != 0
+    lines = [x for x in capfd.readouterr().err.splitlines() if LOST in x]
+    assert [f"frame {t} " in x for t, x in zip((1, 2), lines)] == [True, True]
+
+
+def test_ignoring_classes_match_the_sources():
+    listed = E.listed_classes("ignoresEveryLoad")
+    assert {name for _, name in listed} == set(IGNORERS)
+    root = E.REPO / "SRC" / "element"
+    for tag, name in listed:
+        assert tag == name
+        code = "".join(E._code(p) for p in root.rglob(f"{name}.*") if p.suffix in (".h", ".cpp"))
+        assert f"class {name}" in code
+        assert "addLoad" not in code, f"{name} takes loads now: remove it from the list"
+
+
+# --------------------------------------------------------------------------
+# a -frames tag that does not exist
+# --------------------------------------------------------------------------
+def _missing(capfd, tag):
+    lines = [s for s in capfd.readouterr().err.splitlines() if LOST in s]
+    assert len(lines) == 1 and f"LadrunoMembrane {MEM} - frame {tag} does not exist" in lines[0]
+
+
+def _good_panel_without_frame(tag, *mem_args):
+    _panel([GOOD] * 4, *mem_args)
+    ops.remove("element", tag)
+
+
+@pytest.mark.parametrize("analyzed_before", [False, True])
+def test_missing_frame_fails_the_step_and_recovers(analyzed_before, capfd):
+    """Also after the membrane has used the frame: it must not keep the old pointer."""
+    _panel([GOOD] * 4)
+    _pattern("-surfaceLoad", series="Constant")
+    _static()
+    if analyzed_before:
+        assert ops.analyze(1) == 0
+    ops.remove("element", 2)
+    for _ in range(2):
+        assert ops.analyze(1) != 0
+        _missing(capfd, 2)
+
+    ops.element("elasticBeamColumn", 2, 2, 3, 1.0, 1.0e6, 1.0e6, 1.0, 1.0, 1.0, 2)
+    assert ops.analyze(1) == 0
+    assert _vertical() == pytest.approx(80.0, rel=1e-12)
+    assert LOST not in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("load", [True, False], ids=["load", "no-load"])
+def test_frame_tag_that_never_existed(load, capfd):
+    _panel([GOOD] * 4)
+    ops.remove("element", MEM)
+    ops.element("LadrunoMembrane", MEM, "-nodes", 1, 2, 3, 4, "-frames", 1, 2, 3, 77,
+                "-pressure", -5.0)
+    _pattern(*(("-surfaceLoad",) if load else ()))
+    _static()
+    if load:
+        assert ops.analyze(1) != 0
+        _missing(capfd, 77)
+    else:
+        assert ops.analyze(1) == 0
+        assert LOST not in capfd.readouterr().err
+
+
+def test_replacing_a_bad_frame_recovers(capfd):
+    _panel([GOOD, MIXED, GOOD, GOOD])
+    _pattern("-surfaceLoad")
+    _static()
+    assert ops.analyze(1) != 0
+    _refused(capfd, (2, "MixedBeamColumn3d"))
+    ops.remove("element", 2)
+    ops.element("elasticBeamColumn", 2, 2, 3, 1.0, 1.0e6, 1.0e6, 1.0, 1.0, 1.0, 2)
+    assert ops.analyze(1) == 0
+    assert _vertical() == pytest.approx(80.0, rel=1e-12)
+    assert LOST not in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("load", [None, ("-selfWeight", 0.0, 0.0, 0.0)], ids=["none", "zero"])
+def test_missing_frame_without_load_still_runs(load, capfd):
+    _good_panel_without_frame(2, "-pressure", -5.0, "-thick", 0.2, "-E", 1.0e7, "-nu", 0.2)
+    _pattern(*(load or ()))
+    _static()
+    assert ops.analyze(2) == 0
+    assert LOST not in capfd.readouterr().err
+
+
+def test_membrane_before_its_frames():
+    _panel([GOOD] * 4)
+    for e in (1, 2, 3, 4, MEM):
+        ops.remove("element", e)
+    ops.element("LadrunoMembrane", MEM, "-nodes", 1, 2, 3, 4, "-frames", 1, 2, 3, 4,
+                "-pressure", -5.0)
+    _pattern("-surfaceLoad")
+    for e, i, j in ((1, 1, 2), (2, 2, 3), (3, 3, 4), (4, 4, 1)):
+        ops.element("elasticBeamColumn", e, i, j, 1.0, 1.0e6, 1.0e6, 1.0, 1.0, 1.0, 1)
+    _static()
+    assert ops.analyze(1) == 0
+    assert _vertical() == pytest.approx(80.0, rel=1e-12)
+
+
+# --------------------------------------------------------------------------
+# a load type the membrane does not know
+# --------------------------------------------------------------------------
+def test_unknown_load_type_fails_the_step(capfd):
+    _panel([GOOD] * 4)
+    _pattern("-beamPoint", 1.0, 1.0, 0.5)
+    _static()
+    for _ in range(2):
+        assert ops.analyze(1) != 0
+        lines = [s for s in capfd.readouterr().err.splitlines() if LOST in s]
+        assert len(lines) == 1 and f"LadrunoMembrane {MEM} - load type" in lines[0]
+
+    ops.remove("loadPattern", 1)
+    _pattern("-surfaceLoad", tag=2, series="Constant")
+    assert ops.analyze(1) == 0
+    assert _vertical() == pytest.approx(80.0, rel=1e-12)

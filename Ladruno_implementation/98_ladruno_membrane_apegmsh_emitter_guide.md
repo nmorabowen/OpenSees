@@ -137,7 +137,7 @@ Inside any `pattern Plain $patTag $tsTag { ... }`, `LadrunoMembrane` accepts sta
 
 #### Which frames can carry a membrane
 
-The membrane sends its load to `-frames` as partial trapezoidal loads, so only the elements in the table of section 1.1 can carry it. With any listed element that drops the load, or any `-frames` element whose `addLoad` returns an error (a truss, for example), the step fails (`analyze` returns a negative code) and the console names the membrane and the frame:
+The membrane sends its load to `-frames` as partial trapezoidal loads, so only the elements in the table of section 1.1 can carry it. With a frame that drops the load (such as `mixedBeamColumn`), ignores every element load (`gradientInelasticBeamColumn`, `BeamGT`) or refuses it (a truss, for example), the step fails (`analyze` returns a negative code) and the console names the membrane and the frame:
 
 ```text
 ERROR LadrunoMembrane 100 - frame 3 (MixedBeamColumn3d) cannot carry a trapezoidal or partial-span load: the slab load on it would be lost. ...
@@ -146,8 +146,9 @@ ERROR LadrunoMembrane 100 - frame 3 (MixedBeamColumn3d) cannot carry a trapezoid
 - Older builds returned 0 and lost that part of the slab load (#1546). `apeGmsh` should check the frame type before it emits the membrane.
 - The check runs when a load is applied. Such frames are fine under a membrane that has no load, a zero load, or a load that goes only to `-supportNodes`, and as the frames parallel to the span of a `-method oneway` panel.
 - To recover, remove the load pattern or change the frame element, then analyze again.
-- `gradientInelasticBeamColumn` is **not** detected: it accepts every element load and ignores it, without a message. Do not use it as a `-frames` element.
-- In `OpenSeesMP` only the rank that holds the membrane fails; the other ranks can wait forever in the shared solver, so check the frame types before a parallel run.
+- The step also fails, with one message, when load is applied to a membrane with a `-frames` tag that does not exist, or when the membrane gets a load type it does not know (`-beamPoint`, a partial `-beamUniform`). Without load, a missing frame is still accepted, so the membrane can be declared before its frames.
+- `eleLoad` applied directly to a `gradientInelasticBeamColumn` or `BeamGT` is still lost without a message; only the membrane checks these two.
+- In `OpenSeesMP` the frames must be on the same rank as the membrane. On a refusal only the rank that holds the membrane fails; the other ranks can wait forever in the shared solver, so check the frame types before a parallel run.
 
 #### ETABS Area Object Mapping (`etabs_import.py`)
 | ETABS Shell / Deck Type | Recommended `LadrunoMembrane` Configuration |

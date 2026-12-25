@@ -89,6 +89,14 @@ const ElementClass noBeam2dPartial[] = {
   {ELE_TAG_TimoshenkoBeamColumn2d, "TimoshenkoBeamColumn2d"},
 };
 
+// No addLoad(ElementalLoad *, double) of their own: Element::addLoad returns 0
+// and the load is gone. See ladrunoLoadIgnoringClassName().
+const ElementClass ignoresEveryLoad[] = {
+  {ELE_TAG_BeamGT, "BeamGT"},
+  {ELE_TAG_GradientInelasticBeamColumn2d, "GradientInelasticBeamColumn2d"},
+  {ELE_TAG_GradientInelasticBeamColumn3d, "GradientInelasticBeamColumn3d"},
+};
+
 struct DroppedLoad {
   int loadClassTag;
   const char *what;        // the load, as the user wrote it
@@ -137,6 +145,15 @@ ladrunoDroppingClassName(int eleClassTag, int loadClassTag)
 {
   const DroppedLoad *load = findLoad(loadClassTag);
   return load != 0 ? findClass(*load, eleClassTag) : 0;
+}
+
+const char *
+ladrunoLoadIgnoringClassName(int eleClassTag)
+{
+  for (const ElementClass &c : ignoresEveryLoad)
+    if (c.classTag == eleClassTag)
+      return c.name;
+  return 0;
 }
 
 const char *
