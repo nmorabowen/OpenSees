@@ -317,10 +317,11 @@ def after_a_failed_step(ops, mat, clock, nsteps=15):
 SHELLS = ("ASDShellQ4", "ShellMITC4", "ShellDKGQ", "ShellNLDKGQ")
 
 
-def shell_forces(ops, element, clock, folder, nsteps=15):
+def shell_forces(ops, element, clock, folder, nsteps=15, concrete=None):
     """One layered shell (ASDConcrete3D and ASDSteel1D bars) stretched past cracking in equal LoadControl steps.
     Returns the axial force of the last converged step read in every way there is: right after the step, then after a
-    refused step, then restored from a database into an empty model."""
+    refused step, then restored from a database into an empty model. `concrete`: the arguments of another nDMaterial to
+    use in place of ASDConcrete3D (tag 1)."""
     import os
 
     def analysis():
@@ -342,7 +343,7 @@ def shell_forces(ops, element, clock, folder, nsteps=15):
 
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
-    ops.nDMaterial("ASDConcrete3D", 1, E_C, 0.2, *LAWS, "-implex", *clock_args(clock))
+    ops.nDMaterial(*(concrete or ("ASDConcrete3D", 1, E_C, 0.2, *LAWS)), "-implex", *clock_args(clock))
     ops.uniaxialMaterial("ASDSteel1D", 2, *STEEL, "-implex", *clock_args(clock))
     ops.nDMaterial("PlateRebar", 4, 2, 0.0)
     ops.section("LayeredShell", 1, 5, 1, 0.25, 1, 0.25, 4, 0.01, 1, 0.25, 1, 0.25)

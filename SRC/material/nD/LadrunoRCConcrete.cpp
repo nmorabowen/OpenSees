@@ -533,9 +533,9 @@ double LadrunoRCConcrete::implexTimeFactor(void) const
   // fall back to alpha whenever the ratio is non-finite/non-positive, and clamp the
   // acceleration to a safe band so a one-step time spike cannot detonate the damage.
   // Ladruno WP-260r2, -implexClock step: a constant ratio. The one below follows ops_Dt, which under DisplacementControl
-  // and arc-length is the load-factor increment and moves at every iterate. 0 in the update that ends a failed step
-  // (WP-278): it evaluates the committed strain again, and any other ratio moves the state the user then reads.
-  if (P.implex && P.implexClockStep) return ladrunoFailedStepRevert() ? 0.0 : P.implexAlpha;
+  // and arc-length is the load-factor increment and moves at every iterate. 0 while no step is open (WP-260r): the
+  // committed strain is evaluated again then, and any other ratio moves the state the user reads.
+  if (P.implex && P.implexClockStep) return ladrunoBetweenSteps() ? 0.0 : P.implexAlpha;
   if (!P.implex || !commitDone) return P.implexAlpha;
   if (dtime_n_commit <= 0.0 || dtime_n <= 0.0) return P.implexAlpha;
   double tf = dtime_n / dtime_n_commit * P.implexAlpha;

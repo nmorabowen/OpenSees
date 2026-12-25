@@ -72,6 +72,10 @@ def point(ops, view, clock=None, *, implex=True, extra=()):
         ops.element("zeroLengthSection", 1, 1, 2, 1)
         ops.fix(1, 1, 1, 1, 1, 1, 1)
         ops.fix(2, 0, 1, 1, 1, 1, 1)
+        ops.node(3, 0.0, 0.0, 0.0)                        # a free node on a spring: without it there is no equation
+        ops.fix(3, 0, 1, 1, 1, 1, 1)
+        ops.uniaxialMaterial("Elastic", 9, 1.0)
+        ops.element("zeroLength", 2, 2, 3, "-mat", 9, "-dir", 1)
         drive = [2]
     else:
         shell = view == "platefiber"
