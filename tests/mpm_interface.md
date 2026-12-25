@@ -371,8 +371,9 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   closes the payload: `-coarseIncrements`, `-coarseAfter`, the displacement increments of the last accepted
   steps (at most three, by grid node) and the coarse counters of `mpm info`. The increments ARE saved: they
   shape the coarse space, so without them the restored run would take other iterations than the uninterrupted
-  one. A build before WP-1483 reads 2 as node blocks, stops before the record and runs on. The record must stay
-  the last of the payload: a later pack version puts its own fields before it.
+  one. The coarse matrix and its factor are not saved: every step builds its own (WP-1500). A build before
+  WP-1483 reads 2 as node blocks, stops before the record and runs on. The record must stay the last of the
+  payload: a later pack version puts its own fields before it.
 - **What the restored host answers.** At the restore point every host-held query equals the
   uninterrupted run's, bit for bit; the material-derived ones (`particleData sigZZ`,
   `particleResponse`) equal it after every continued step (some vanilla materials restore their

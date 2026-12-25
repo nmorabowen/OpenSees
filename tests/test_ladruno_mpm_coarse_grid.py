@@ -145,7 +145,8 @@ def test_same_run_with_fewer_iterations():
         assert all(abs(a - b) <= 1 for a, b in zip(n0, n1)), (n0, n1)
         assert np.allclose(s1, s0, rtol=1e-5, atol=0.0), (s0, s1)
         assert 3 * c1["mfKrylovIters"] < c0["mfKrylovIters"], (c0, c1)
-        assert c1["mfCoarseBuilds"] == c1["mfNewtonIters"] and c1["mfCoarseFallbacks"] == 0
+        # WP-1500: one build serves several Newton iterates, and every step begins with its own
+        assert len(steps) <= c1["mfCoarseBuilds"] < c1["mfNewtonIters"] and c1["mfCoarseFallbacks"] == 0, c1
         dofs = c1["mfCoarseDofs"]
         if with_increments:
             top = dofs
@@ -156,7 +157,8 @@ def test_same_run_with_fewer_iterations():
 
 @pytest.mark.parametrize("model, dt, ghost", [(_slope, 50.0, None), (_slope, 50.0, 0.01), (_footing3d, 0.02, None)])
 def test_coarse_matrix_is_the_projected_product(model, dt, ghost):
-    """Every entry of the assembled P^T K P against P^T (K (P x)) with the matrix-free product, yielded and F-bar."""
+    """Every entry of the assembled P^T K P against P^T (K (P x)) with the matrix-free product, yielded and F-bar.
+    The check assembles without folding (WP-1500); the C++ check compares the folded matrix with this one."""
     model(*FROM_START)
     if ghost is not None:
         ops.mpm("emptyNodes", "ghost", ghost)
@@ -165,7 +167,7 @@ def test_coarse_matrix_is_the_projected_product(model, dt, ghost):
     assert ops.mpm("analyze", 3, dt) == 0
     err = ops.mpm("debug", "coarseCheck")[0]
     print(f"[WP-1483 coarse matrix {model.__name__} ghost={ghost}] relative error {err:.1e}, yielded {_yielded(model):.2f}, {_info()}")
-    assert _info()["mfCoarseBuilds"] > 3 and 0.0 <= err < 1e-12
+    assert _info()["mfCoarseBuilds"] >= 3 and 0.0 <= err < 1e-12       # one a step at least
     assert _yielded(model) > 0.02
 
 
@@ -216,7 +218,7 @@ def test_bit_identical_across_threads(model, dt):
             out[nt] = (_state(), _info())
     finally:
         ops.ladrunoThreads(1)
-    assert out[1][1]["mfCoarseBuilds"] > 0
+    assert 0 < out[1][1]["mfCoarseBuilds"] < out[1][1]["mfNewtonIters"]       # aged builds are in it too
     for nt, got in out.items():
         assert got == out[1], f"{nt} threads differ from 1"
 
@@ -247,6 +249,7 @@ def test_restart_continues_bit_for_bit(tmp_path):
     assert ops.mpm("debug", "matrixFreeConfig")[15] == 2.0
     assert ops.mpm("analyze", 1, 25.0) == 0
     assert _state() == ref and _info() == c0
+    assert c0["mfCoarseBuilds"] < c0["mfNewtonIters"]     # with builds reused: none of them outlives its step
     ops.wipe()
 
 
@@ -290,3 +293,27 @@ def test_two_phase_is_refused(capfd):
     assert int(ops.mpm("info", "acceptedSteps")) == 0
     assert "single-phase only" in capfd.readouterr().err
     ops.wipe()
+
+
+def test_a_loose_piece_over_a_gap_keeps_the_coarse_grid():
+    """WP-1500: four particles above a gap hang on one row of nodes. Folding cancelled their gradients, and the sparse
+    solver returned corrections 1e30 too large without calling the matrix singular."""
+    x, it = {}, {}
+    for name, opts in (("blocks", ()), ("two", FROM_START)):
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.nDMaterial("LadrunoJ2", 1, 1.0e7 / 1.2, 1.0e7 / 2.6, "-iso", "voce", 1.0e9, 0.0, 0.0, 0.0)
+        ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 1.0, "-cells", 12, 9, "-basis", "gimp")
+        ops.mpm("mode", "quasiStatic", "-matrixFree")
+        ops.mpm("solver", "matrixFree", "-tol", 1e-6, *opts)
+        at = [(0.5 * (i + 0.5), 3.97 - 0.5 * k) for i in range(24) for k in range(8)]
+        at += [(6.05 + 0.45 * i, 6.03 + 0.45 * k) for i in range(2) for k in range(2)]
+        for n, (a, b) in enumerate(at):
+            ops.mpm("particle", n + 1, 1, 1, 1900.0, 0.25, "-x", a, b, "-lp", 0.25, 0.25)
+        ops.mpm("fix", "xmin", "x"); ops.mpm("fix", "xmax", "x"); ops.mpm("fix", "ymin", "xy")
+        ops.mpm("gravity", 0.0, -9.81); ops.mpm("massCutoff", 0.05)
+        assert ops.mpm("analyze", 1, 0.02) == 0, name
+        x[name], it[name] = np.array(ops.mpm("particleData", "x")), _info()
+    assert it["two"]["mfCoarseBuilds"] > 0 and it["two"]["mfCoarseFallbacks"] == 0, it
+    assert it["two"]["mfKrylovIters"] < it["blocks"]["mfKrylovIters"], it
+    assert np.abs(x["two"] - x["blocks"]).max() < 1e-5
