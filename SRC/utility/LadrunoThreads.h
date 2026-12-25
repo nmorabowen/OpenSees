@@ -146,6 +146,13 @@ typedef int (*LadrunoIndexBody)(int i, void *ctx);
 int ladruno_parallelFor(int n, int nThreads, int chunk,
                         LadrunoIndexBody body, void *ctx, int *firstFail);
 
+// Ladruno WP-260f4 -- the chunk ladruno_parallelFor really uses: the caller's
+// chunk taken as a ceiling and shrunk to max(1, n / (4 * nThreads)) when that
+// is smaller, so a loop of a few heavy bodies still splits across the threads
+// (a fixed chunk of 4 put a 4-element deck on one thread at 8). It changes
+// only which thread runs a body, never a result.
+int ladruno_loopChunk(int n, int nThreads, int chunk);
+
 // Ladruno WP-260f3: static owner-mapped parallel dispatch over [0, nThreads)
 // on the same OpenMP team as ladruno_parallelFor (no nested parallelism).
 // When the OpenMP team grants all nThreads workers, worker tid runs owner

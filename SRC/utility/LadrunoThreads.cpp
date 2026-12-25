@@ -255,6 +255,32 @@ ladruno_loopThreads(const char **why)
 #endif
 }
 
+// Ladruno WP-260f4 -- the chunk a loop of n bodies actually hands out. The
+// caller's chunk is a CEILING: it amortises the dynamic-schedule dispatch on a
+// big loop, but with a fixed chunk only ceil(n / chunk) threads ever get work,
+// so a deck of a few heavy elements (WP-260 d5: 4 force beams, ~97 % of the
+// time in the element kernel) ran on ONE thread at 8. The rule shrinks the
+// chunk until every thread can take about LADRUNO_CHUNKS_PER_THREAD chunks,
+// and never below 1. A big loop keeps the caller's chunk unchanged (n >= that
+// many chunks of it). The chunk decides only WHICH thread runs a body; every
+// caller writes per-index slots and folds them serially, and the sum and the
+// first-failure index below are order-free, so results do not depend on it.
+static const int LADRUNO_CHUNKS_PER_THREAD = 4;
+
+int
+ladruno_loopChunk(int n, int nThreads, int chunk)
+{
+    if (chunk < 1)
+        chunk = 1;
+    if (nThreads < 2 || n < 1)
+        return chunk;
+    const long long perChunk =
+        (long long)n / ((long long)LADRUNO_CHUNKS_PER_THREAD * (long long)nThreads);
+    if (perChunk < (long long)chunk)
+        chunk = (perChunk < 1) ? 1 : (int)perChunk;
+    return chunk;
+}
+
 int
 ladruno_parallelFor(int n, int nThreads, int chunk,
                     LadrunoIndexBody body, void *ctx, int *firstFail)
@@ -263,6 +289,7 @@ ladruno_parallelFor(int n, int nThreads, int chunk,
     int first = n;
     if (chunk < 1)
         chunk = 1;
+    chunk = ladruno_loopChunk(n, nThreads, chunk);   // Ladruno WP-260f4
     const long long loopId = ladruno_nextLoopId();   // Ladruno WP-258
 
 #ifdef _LADRUNO_OPENMP
