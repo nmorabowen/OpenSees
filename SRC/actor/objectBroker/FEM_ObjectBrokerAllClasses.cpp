@@ -335,6 +335,7 @@
 #include "InitStrainNDMaterial.h"
 #include "MinMaxNDMaterial.h"
 #include "ASDConcrete3DMaterial.h"
+#include "LadrunoASDConcretePS.h"   // Ladruno WP-260s
 #include "PlasticDamageConcrete3d.h"
 #include "PlasticDamageConcretePlaneStress.h"
 #include "ConcreteS.h"
@@ -2683,6 +2684,8 @@ FEM_ObjectBrokerAllClasses::getNewNDMaterial(int classTag)
 
   case ND_TAG_ASDConcrete3DMaterial:
       return new ASDConcrete3DMaterial();
+  case ND_TAG_LadrunoASDConcretePS:               // Ladruno WP-260s
+      return new LadrunoASDConcretePS();
 
   case ND_TAG_PlasticDamageConcrete3d:
       return new PlasticDamageConcrete3d();

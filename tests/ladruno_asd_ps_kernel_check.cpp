@@ -13,6 +13,9 @@
 // or whether -shearRetention acts. They are run on purpose and listed apart, next to what the wrapper differs from
 // itself when all strains change by 1e-13.
 //
+// The material around the kernel, LadrunoASDConcretePS, runs beside it in every history and has to give the same bits.
+// Its copies, transfer, reverts, parameters, outputs, options and first trials from threads are checked after that.
+//
 //   ladruno_asd_ps_kernel_check                 the comparison; exits non-zero on a failure
 //   ladruno_asd_ps_kernel_check --time N        microseconds per point and step for N points
 //
@@ -29,27 +32,34 @@
 #include <mutex>
 #include <random>
 #include <string>
+#include <thread>
+#include <tuple>
 #include <vector>
 
+#include <Channel.h>
 #include <DummyStream.h>
+#include <FEM_ObjectBroker.h>
 #include <ID.h>
 #include <Information.h>
 #include <LadrunoMaterialStatus.h>
 #include <Matrix.h>
 #include <NDMaterial.h>
+#include <Parameter.h>
+#include <Response.h>
 #include <Vector.h>
 #include <elementAPI.h>
 
 #define private public   // reads the crack-plane strains and the damages; no private function is called
 #define protected public
 #include <ASDConcrete3DMaterial.h>
+#include <LadrunoASDConcretePS.h>
 #include <PlaneStressMaterial.h>
 #undef private
 #undef protected
 
 #include <LadrunoASDConcretePSKernel.h>
 
-namespace PS = LadrunoASDConcretePS;
+namespace PS = LadrunoASDConcretePSKernel;
 
 // ---------------------------------------------------------------------------------------------
 // Stubs: the interpreter, the globals, and a 3x3 linear solver under LAPACK's name.
@@ -140,14 +150,15 @@ struct Cfg {
 
 using ASD = ASDConcrete3DMaterial;
 
-static ASD* makeASD(const Cfg& c)
+static ASD* makeASD(const Cfg& c, bool native = false, bool control = false)
 {
   ASD::HardeningLaw ht(1, ASD::HardeningLawType::Tension, E0, TE, TS, TD);
   ASD::HardeningLaw hc(1, ASD::HardeningLawType::Compression, E0, CE, CS, CD);
-  ASD* m = new ASD(1, E0, c.nu, 0.0, c.eta, c.Kc, true, false, 0.05, 0.01, c.alpha, false, true, c.lchRef, ht, hc, c.cdf,
+  ASD* m = new ASD(1, E0, c.nu, 0.0, c.eta, c.Kc, true, control, 0.05, 0.01, c.alpha, false, true, c.lchRef, ht, hc, c.cdf,
                    c.nct, c.ncc, c.smooth);
   m->setImplexClockStep(c.clockStep);
   m->setShearRetention(c.sr0, c.sreps0);
+  m->setNativePlaneStress(native, 0.0);
   return m;
 }
 
@@ -310,6 +321,28 @@ struct Kernel {
 };
 
 // ---------------------------------------------------------------------------------------------
+// The material around the kernel, as ASDConcrete3D::getCopy("PlaneStress") makes it with -nativePlaneStress.
+// ---------------------------------------------------------------------------------------------
+struct Native {
+  std::unique_ptr<NDMaterial> m;
+  explicit Native(const Cfg& c) : m(std::unique_ptr<ASD>(makeASD(c, true))->getCopy("PlaneStress")) {}
+  LadrunoASDConcretePS& law() { return *static_cast<LadrunoASDConcretePS*>(m.get()); }
+  void trial(const double e[3])
+  {
+    static Vector v(3);
+    v(0) = e[0]; v(1) = e[1]; v(2) = e[2];
+    m->setTrialStrain(v);
+  }
+  void stress(double s[3]) { const Vector& v = m->getStress(); for (int i = 0; i < 3; ++i) s[i] = v(i); }
+  void tangent(double C[9])
+  {
+    const Matrix& t = m->getTangent();
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) C[3 * i + j] = t(i, j);
+  }
+  void commit() { m->commitState(); }
+};
+
+// ---------------------------------------------------------------------------------------------
 // Comparison
 // ---------------------------------------------------------------------------------------------
 struct Worst {
@@ -330,6 +363,7 @@ struct Family {
   Worst tlow, thigh;                                      // the same against Tight
   long cases = 0, special = 0;                            // cases that met a state with no unique answer
   double tilt = 0.0;                                      // largest coupling of the plane with yz, xz in the 3D split
+  double native = 0.0;                                    // the material against the kernel: the same arithmetic, so 0
   double selfS = 0.0, selfC = 0.0, selfSc = 0.0;          // the wrapper against itself with all strains times 1 + 1e-13
 };
 
@@ -387,6 +421,24 @@ template <class R> static bool compareCommit(R& ref, const Kernel& k, const Cfg&
   return bad;
 }
 
+static double nativeDiff(Native& n, const Kernel& k, bool committed)
+{
+  double a[9], b[9];
+  n.stress(a); k.stress(b);
+  double m = maxdiff(a, b, 3);
+  n.tangent(a); k.tangent(b);
+  m = std::max(m, maxdiff(a, b, 9));
+  if (committed) {
+    const LadrunoASDConcretePS& p = n.law();
+    const double* planes = p.big.empty() ? p.small : p.big.data();
+    const int nT = 1 + k.sh->P.nt.n, nC = 1 + k.sh->P.nc.n;
+    m = std::max(m, maxdiff(planes, k.planes[0], nT));
+    m = std::max(m, maxdiff(planes + nT, k.planes[1], nC));
+    m = std::max(m, std::max(std::fabs(p.dtBar - k.last.dt), std::fabs(p.dcBar - k.last.dc)));
+  }
+  return m;
+}
+
 typedef std::vector<std::vector<double>> Path;   // committed strains
 
 // One case. rng: trials that are not the committed strain, and time steps.
@@ -396,6 +448,7 @@ static void runCase(Family& F, const Cfg& c, const Path& path, std::mt19937_64& 
   Shared sh(c);
   Kernel k(sh);
   Wrapper w(c), w2(c);
+  Native nat(c);
   Tight t(c);
   bool special = false;
   ++F.cases;
@@ -406,7 +459,8 @@ static void runCase(Family& F, const Cfg& c, const Path& path, std::mt19937_64& 
       if (q + 1 < ntr) for (int i = 0; i < 3; ++i) x[i] += noise * U(rng);
       ops_Dt = c.clockStep && c.eta == 0.0 ? 1.0 : T(rng);
       ladrunoSetTimeStands(c.clockStep && q == 0 && ntr == 3);   // an evaluation where no time passes: factor 0
-      k.trial(x); w.trial(x); t.trial(x);
+      k.trial(x); w.trial(x); t.trial(x); nat.trial(x);
+      F.native = std::max(F.native, nativeDiff(nat, k, false));
       const double y[3] = { x[0] * (1.0 + 1.0e-13), x[1] * (1.0 + 1.0e-13), x[2] * (1.0 + 1.0e-13) };
       w2.trial(y);
       double a[9], b[9];
@@ -418,7 +472,8 @@ static void runCase(Family& F, const Cfg& c, const Path& path, std::mt19937_64& 
       compareTrial(t, k, c, F.tlow, F.thigh, F.tsw);
     }
     ladrunoSetTimeStands(false);
-    k.commit(); w.commit(); t.commit(); w2.commit();
+    k.commit(); w.commit(); t.commit(); w2.commit(); nat.commit();
+    F.native = std::max(F.native, nativeDiff(nat, k, true));
     {
       double a[3], b[3];
       w.stress(a); w2.stress(b);
@@ -451,6 +506,7 @@ static void print(const Family& F)
                   r.n, r.w->n, r.w->over, r.w->s, r.w->C, r.w->sc, r.w->d, r.w->pl);
   std::printf("   wrapper against itself, strains times 1 + 1e-13:   ds/ft %.1e  dC/E %.1e | commit ds/ft %.1e | tilt %.1e\n",
               F.selfS, F.selfC, F.selfSc, F.tilt);
+  if (F.native != 0.0) std::printf("   LadrunoASDConcretePS differs from the kernel by %.1e\n", F.native);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -512,7 +568,278 @@ static Cfg randomCfg(std::mt19937_64& g)
   return c;
 }
 
-static bool within(const Family& F) { return F.low.over == 0 && F.low.s <= LIM_S && F.low.C <= LIM_C; }
+static bool within(const Family& F) { return F.native == 0.0 && F.low.over == 0 && F.low.s <= LIM_S && F.low.C <= LIM_C; }
+
+// ---------------------------------------------------------------------------------------------
+// The material: copies, transfer, reverts, parameters, outputs, options, threads
+// ---------------------------------------------------------------------------------------------
+struct Pipe : public Channel {   // what is sent is received in the same order
+  std::vector<ID> ids;
+  std::vector<Vector> vecs;
+  std::size_t ri = 0, rv = 0;
+  char* addToProgram(void) { return 0; }
+  int setUpConnection(void) { return 0; }
+  int setNextAddress(const ChannelAddress&) { return 0; }
+  ChannelAddress* getLastSendersAddress(void) { return 0; }
+  int sendObj(int, MovableObject&, ChannelAddress*) { return -1; }
+  int recvObj(int, MovableObject&, FEM_ObjectBroker&, ChannelAddress*) { return -1; }
+  int sendMsg(int, int, const Message&, ChannelAddress*) { return -1; }
+  int recvMsg(int, int, Message&, ChannelAddress*) { return -1; }
+  int sendMatrix(int, int, const Matrix&, ChannelAddress*) { return -1; }
+  int recvMatrix(int, int, Matrix&, ChannelAddress*) { return -1; }
+  int sendVector(int, int, const Vector& v, ChannelAddress*) { vecs.push_back(v); return 0; }
+  int recvVector(int, int, Vector& v, ChannelAddress*) { if (rv >= vecs.size()) return -1; v = vecs[rv++]; return 0; }
+  int sendID(int, int, const ID& v, ChannelAddress*) { ids.push_back(v); return 0; }
+  int recvID(int, int, ID& v, ChannelAddress*) { if (ri >= ids.size()) return -1; v = ids[ri++]; return 0; }
+};
+
+static int verdict(const char* name, bool ok, double value)
+{
+  std::printf("%s material: %s (%.1e)\n", ok ? "ok" : "FAIL", name, value);
+  return ok ? 0 : 1;
+}
+
+static void push(NDMaterial& m, const std::vector<double>& e, double dt = 1.0)
+{
+  static thread_local Vector v(3);
+  for (int i = 0; i < 3; ++i) v(i) = e[i];
+  ops_Dt = dt;
+  m.setTrialStrain(v);
+}
+
+// Largest difference in strain, stress [ft] and tangent [E] of two plane-stress materials.
+static double gap(NDMaterial& a, NDMaterial& b, bool tangent = true, bool strain = true)
+{
+  const Vector sa(a.getStress()), sb(b.getStress()), ea(a.getStrain()), eb(b.getStrain());
+  double m = 0.0;
+  for (int i = 0; i < 3; ++i) m = std::max(m, std::max(std::fabs(sa(i) - sb(i)) / FT, strain ? std::fabs(ea(i) - eb(i)) : 0.0));
+  if (tangent) {
+    const Matrix ca(a.getTangent()), cb(b.getTangent());
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) m = std::max(m, std::fabs(ca(i, j) - cb(i, j)) / E0);
+  }
+  return m;
+}
+
+static bool ask(NDMaterial& m, std::vector<const char*> argv, Vector& out)
+{
+  DummyStream s;
+  std::unique_ptr<Response> r(m.setResponse(argv.data(), static_cast<int>(argv.size()), s));
+  if (!r || r->getResponse() < 0) return false;
+  out = *r->getInformation().theVector;
+  return true;
+}
+
+static double answerGap(NDMaterial& a, NDMaterial& b, const std::vector<const char*>& argv)
+{
+  Vector x, y;
+  if (!ask(a, argv, x) || !ask(b, argv, y) || x.Size() != y.Size() || x.Size() == 0) return 1.0e300;
+  double m = 0.0;
+  for (int i = 0; i < x.Size(); ++i) m = std::max(m, std::fabs(x(i) - y(i)) / std::max(1.0, std::fabs(x(i))));
+  return m;
+}
+
+static void setParam(NDMaterial& m, const char* name, double x)
+{
+  Parameter p(1, 0, 0, 0);
+  m.setParameter(&name, 1, p);
+  p.update(x);
+}
+
+static int materialChecks()
+{
+  int bad = 0;
+  std::mt19937_64 g(260020);
+  std::uniform_real_distribution<double> U(0.0, 1.0);
+  typedef std::unique_ptr<NDMaterial> Mat;
+  const auto native = [](const Cfg& c, bool control = false) {
+    return Mat(std::unique_ptr<ASD>(makeASD(c, true, control))->getCopy("PlaneStress"));
+  };
+  const auto wrapper = [](const Cfg& c, bool control = false) {
+    return Mat(std::unique_ptr<ASD>(makeASD(c, false, control))->getCopy("PlaneStress"));
+  };
+
+  // A copy, a copy of the copy asked by type, and a transferred point, all made in mid history, go on as the original.
+  double worst = 0.0, late = 0.0;
+  bool sent = true;
+  FEM_ObjectBroker broker;
+  for (int i = 0; i < 120; ++i) {
+    const Cfg c = randomCfg(g);
+    const Path p = randomPath(g, 30, 6, 6.0e-5);
+    Mat m = native(c);
+    const std::size_t cut = g() % 20;
+    const bool afterCommit = i % 2 == 0;
+    for (std::size_t k = 0; k <= cut; ++k) {
+      push(*m, p[k], 0.5 + U(g));
+      if (k < cut || afterCommit) m->commitState();
+    }
+    Pipe pipe;
+    Mat a(m->getCopy()), b(a->getCopy(i % 3 ? "PlaneStress" : "PlaneStress2D")), r(new LadrunoASDConcretePS());
+    sent = sent && m->sendSelf(0, pipe) == 0 && r->recvSelf(0, pipe, broker) == 0 && pipe.ri == pipe.ids.size() && pipe.rv == pipe.vecs.size();
+    for (Mat* q : { &a, &b, &r }) worst = std::max(worst, gap(*m, **q));
+    for (std::size_t k = cut + (afterCommit ? 1 : 0); k < p.size(); ++k) {
+      const double dt = 0.5 + U(g);
+      for (Mat* q : { &m, &a, &b, &r }) {
+        push(**q, p[k], dt);
+        if (q != &m) worst = std::max(worst, gap(*m, **q));
+      }
+      for (Mat* q : { &m, &a, &b, &r }) {
+        (*q)->commitState();
+        if (q != &m) late = std::max(late, gap(*m, **q));
+      }
+    }
+  }
+  bad += verdict("copy, copy by type and transfer in mid history", sent && worst == 0.0 && late == 0.0, std::max(worst, late));
+
+  double discarded = 0.0;
+  // Reverts. After revertToStart a point repeats its history; after revertToLastCommit the trial leaves no trace.
+  worst = 0.0;
+  for (int i = 0; i < 60; ++i) {
+    Cfg c = randomCfg(g);
+    c.sr0 = 0.0;
+    const Path p = randomPath(g, 20, 6, 6.0e-5), far = randomPath(g, 20, 3, 3.0e-4);
+    Mat a = native(c), b = native(c), w = wrapper(c);
+    for (const auto& e : far) { push(*b, e); b->commitState(); }
+    b->revertToStart();
+    for (std::size_t k = 0; k < p.size(); ++k) {
+      push(*b, far[k], 2.0);
+      push(*w, far[k], 2.0);
+      if (k > 0) {
+        b->revertToLastCommit();
+        w->revertToLastCommit();
+        // stress and tangent are still those of the discarded trial, as in the wrapper; the strain is the committed one
+        // (the wrapper returns the discarded one)
+        discarded = std::max(discarded, gap(*w, *b, true, false));
+        for (int q = 0; q < 3; ++q) worst = std::max(worst, std::fabs(b->getStrain()(q) - p[k - 1][q]));
+      }
+      push(*a, p[k]); push(*b, p[k]); push(*w, p[k]);
+      worst = std::max(worst, gap(*a, *b));
+      a->commitState(); b->commitState(); w->commitState();
+      worst = std::max(worst, gap(*a, *b));
+    }
+  }
+  bad += verdict("revertToStart and revertToLastCommit", worst == 0.0, worst);
+  bad += verdict("stress and tangent after revertToLastCommit, against the wrapper", discarded < 1.0e-6, discarded);
+
+  // Against the wrapper: E, v and the time increments changed by parameters, two commits in a row, -implexControl.
+  double wp = 0.0, wc = 0.0;
+  long flags = 0, onlyWrapper = 0, onlyNative = 0;
+  for (int i = 0; i < 80; ++i) {
+    Cfg c = randomCfg(g);
+    c.sr0 = 0.0;
+    const Path p = randomPath(g, 30, 8, 4.0e-5);
+    Mat a = native(c), b = wrapper(c), x = native(c, true), y = wrapper(c, true);
+    for (std::size_t k = 0; k < p.size(); ++k) {
+      if (k == 8) for (Mat* q : { &a, &b }) setParam(**q, "E", 0.8 * E0);
+      if (k == 12) for (Mat* q : { &a, &b }) setParam(**q, "v", 0.11);
+      const double dt = 0.5 + U(g);
+      if (k == 16) for (Mat* q : { &a, &b }) setParam(**q, "dTime", dt);
+      if (k > 20) for (Mat* q : { &a, &b }) setParam(**q, "dTimeCommit", 0.7);
+      push(*a, p[k], dt); push(*b, p[k], dt);
+      if (k > 9 && k % 7 == 0) for (Mat* q : { &a, &b }) (*q)->commitState();
+      wp = std::max(wp, gap(*a, *b));
+      a->commitState(); b->commitState();
+      wp = std::max(wp, gap(*a, *b));
+      static Vector v(3);
+      for (int j = 0; j < 3; ++j) v(j) = p[k][j];
+      ops_Dt = dt;
+      const int fx = x->setTrialStrain(v), fy = y->setTrialStrain(v);
+      flags += fx < 0;
+      onlyWrapper += fy < 0 && fx >= 0;   // it asks at every iterate of its out-of-plane loop, not only at the last
+      onlyNative += fx < 0 && fy >= 0;
+      if (fx == 0 && fy == 0) wc = std::max(wc, gap(*x, *y));
+      if (fy < 0) break;   // the wrapper stops iterating here
+      x->commitState(); y->commitState();
+      wc = std::max(wc, gap(*x, *y));
+    }
+  }
+  bad += verdict("parameters and repeated commits, against the wrapper", wp < 1.0e-6, wp);
+  std::printf("   -implexControl: %ld refusals; %ld more by the wrapper alone, %ld by the material alone\n", flags, onlyWrapper,
+              onlyNative);
+  bad += verdict("-implexControl, against the wrapper", wc < 1.0e-6 && flags > 5 && onlyNative == 0, wc);
+
+  // Outputs against the wrapper, after a commit; and the refusals.
+  worst = 0.0;
+  const std::vector<std::vector<const char*>> asks = {
+    { "Ce" }, { "Cs" }, { "Cq" }, { "Te" }, { "Ts" }, { "Tq" }, { "damage" }, { "equivalentPlasticStrain" },
+    { "equivalentTotalStrain" }, { "cw" }, { "crackPattern" }, { "crushPattern" }, { "implexError" }, { "time" },
+    { "crackInfo", "1", "0", "0" }, { "crushInfo", "0.3", "-1", "0" }, { "crackInfo", "0", "0", "1" },
+    { "crackStrain", "-lchRef", "2.5" }, { "crushStrain", "-lchRef", "2.5" }, { "stress" }, { "strain" } };
+  std::vector<double> each(asks.size(), 0.0);
+  bool refused = true;
+  for (int i = 0; i < 80; ++i) {
+    const Cfg c = i % 2 ? randomCfg(g) : Cfg();
+    if (c.sr0 != 0.0) continue;
+    const Path p = randomPath(g, 25, 8, 6.0e-5);
+    Mat a = native(c), b = wrapper(c);
+    for (const auto& e : p) {
+      push(*a, e); push(*b, e);
+      a->commitState(); b->commitState();
+    }
+    for (std::size_t q = 0; q < asks.size(); ++q) if (q != 10 && q != 11) each[q] = std::max(each[q], answerGap(*b, *a, asks[q]));
+    // crackPattern, crushPattern: up to three directions of 3 components. The first is the same one. The others may be
+    // planes inclined to the shell in the 3D law, which only ever get smoothed values: here they are planes that exist.
+    for (int q : { 10, 11 }) {
+      Vector y, z;
+      if (!ask(*b, asks[q], y) || !ask(*a, asks[q], z) || y.Size() != 9 || z.Size() != 9) { each[q] = 1.0e300; continue; }
+      for (int k = 0; k < 3; ++k) each[q] = std::max(each[q], std::fabs(y(k) - z(k)));
+      for (int k = 3; k < 9; k += 3) if (std::hypot(z(k), z(k + 1)) > 0.0) each[q] = std::max(each[q], std::fabs(z(k + 2)));
+    }
+    Vector x;
+    if (c.nct > 0) refused = refused && !ask(*a, { "damage", "-avg" }, x) && !ask(*a, { "cw", "-avg" }, x);
+    if (c.nct == 0 && c.ncc == 0) each[6] = std::max(each[6], answerGap(*b, *a, { "damage", "-avg" }));
+    if (c.nct > 1) refused = refused && !ask(*a, { "crackInfo", "1", "0", "1" }, x);
+    refused = refused && std::unique_ptr<NDMaterial>(a->getCopy("PlateFiber")) == nullptr;
+  }
+  for (std::size_t q = 0; q < asks.size(); ++q) {
+    if (each[q] > 1.0e-6) std::printf("   %s differs from the wrapper by %.1e\n", asks[q][0], each[q]);
+    worst = std::max(worst, each[q]);
+  }
+  bad += verdict("outputs against the wrapper", worst < 1.0e-6, worst);
+  bad += verdict("outputs that need unreachable planes are refused", refused, 0.0);
+
+  // The options outlive nothing: with the last point gone the registry holds no live model.
+  {
+    Mat keep = native(Cfg());
+    push(*keep, { 1.0e-5, 0.0, 0.0 });
+    const auto* before = static_cast<LadrunoASDConcretePS*>(keep.get())->model.get();
+    Mat other = native(Cfg());
+    push(*other, { 1.0e-5, 0.0, 0.0 });
+    bad += verdict("points with equal options share one model", static_cast<LadrunoASDConcretePS*>(other.get())->model.get() == before, 0.0);
+  }
+
+  // First trials from several threads (each point then asks for its regularized laws), against a serial run.
+  {
+    const std::size_t n = 4000;
+    std::vector<Mat> a(n), b(n);
+    std::vector<std::vector<double>> e(n);
+    std::normal_distribution<double> N;
+    for (std::size_t i = 0; i < n; ++i) {
+      Cfg c;
+      c.lchRef *= 1.0 + 0.01 * (i % 50);
+      a[i] = native(c);
+      b[i] = native(c);
+      e[i] = { 2.0e-4 * N(g), 2.0e-4 * N(g), 4.0e-4 * N(g) };
+    }
+    ops_Dt = 1.0;
+    const auto run = [&e, n](std::vector<Mat>& m, std::size_t from, std::size_t by) {
+      Vector v(3);
+      for (int k = 1; k <= 6; ++k)
+        for (std::size_t i = from; i < n; i += by) {
+          for (int j = 0; j < 3; ++j) v(j) = e[i][j] * k / 6;
+          m[i]->setTrialStrain(v);
+          m[i]->commitState();
+        }
+    };
+    run(a, 0, 1);
+    std::vector<std::thread> t;
+    for (std::size_t q = 0; q < 8; ++q) t.emplace_back([&run, &b, q]() { ladruno_tlInRegion = 1; run(b, q, 8); });
+    for (auto& x : t) x.join();
+    worst = 0.0;
+    for (std::size_t i = 0; i < n; ++i) worst = std::max(worst, gap(*a[i], *b[i]));
+    bad += verdict("eight threads against one", worst == 0.0, worst);
+  }
+  return bad;
+}
 
 static int compareAll()
 {
@@ -606,10 +933,12 @@ static int compareAll()
     const Family& F = special[i];
     print(F);
     if (i > 2) continue;
-    const bool ok = F.low.s <= LIM_S && F.low.sc <= LIM_S && F.special == F.cases;
+    const bool ok = F.native == 0.0 && F.low.s <= LIM_S && F.low.sc <= LIM_S && F.special == F.cases;
     std::printf("%s %s\n\n", ok ? "ok" : "FAIL", F.name.c_str());
     if (!ok) ++bad;
   }
+  std::printf("\n");
+  bad += materialChecks();
   std::printf("\nWP-260S KERNEL CHECK: %s\n", bad ? "FAIL" : "PASS");
   return bad ? 1 : 0;
 }
@@ -672,6 +1001,13 @@ static int timing(std::size_t n, int steps, int reps)
       for (auto& p : w) if (p->law().dt_bar > 0.0) ++cracked;
       std::printf("wrapper  3 trials %.3f  getters %.3f  commit %.3f  | law %.3f | cracked %.0f %%\n", o[0], o[1], o[2], o[3],
                   100.0 * cracked / n);
+    }
+    {
+      std::vector<std::unique_ptr<Native>> w(n);
+      for (auto& p : w) p.reset(new Native(c));
+      timeRun(w, amp, steps, o, sum);
+      std::printf("native   3 trials %.3f  getters %.3f  commit %.3f  | law %.3f | %zu bytes per point\n", o[0], o[1], o[2], o[3],
+                  sizeof(LadrunoASDConcretePS));
     }
     {
       std::vector<std::unique_ptr<Kernel>> w(n);

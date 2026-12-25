@@ -49,7 +49,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace LadrunoASDConcretePS {
+namespace LadrunoASDConcretePSKernel {
 
 // One point of a hardening law, and a view of the whole law (after regularization).
 struct LawPoint {
@@ -179,7 +179,8 @@ struct State {
   double R = 0.0;
   double xt = 0.0, xtOld = 0.0;       // strain at the current crack plane, now and one commit earlier
   double xc = 0.0, xcOld = 0.0;
-  double srn[2] = { 0.0, 0.0 };       // crack normal of -shearRetention
+  double srn[2] = { 0.0, 0.0 };       // crack normal at the largest tensile strain so far (-shearRetention, crackPattern)
+  double crn[2] = { 0.0, 0.0 };       // the same in compression (crushPattern)
   double xtMax = 0.0, xcMax = 0.0;
 };
 
@@ -466,7 +467,11 @@ inline void commit(const Params& P, State& st, double* planesT, double* planesC,
   }
   if (o.growC) {
     updatePlanes(P, P.nc, planesC, o.locC, o.cn, o.xc);
-    st.xcMax = std::max(st.xcMax, o.xcTrial);
+    if (o.xcTrial > st.xcMax) {
+      st.xcMax = o.xcTrial;
+      st.crn[0] = o.cn[0];
+      st.crn[1] = o.cn[1];
+    }
   }
   st.xt = planesT[o.locT];
   st.xc = planesC[o.locC];
@@ -481,6 +486,6 @@ inline void commit(const Params& P, State& st, double* planesT, double* planesC,
   st.R = o.R;
 }
 
-} // namespace LadrunoASDConcretePS
+} // namespace LadrunoASDConcretePSKernel
 
 #endif

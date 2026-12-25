@@ -30,8 +30,11 @@ _FILES = ["material/nD/ASDConcrete3DMaterial.cpp", "material/nD/PlaneStressMater
           "actor/actor/MovableObject.cpp", "actor/channel/Channel.cpp", "element/Information.cpp",
           "recorder/response/Response.cpp", "recorder/response/MaterialResponse.cpp",
           "domain/component/Parameter.cpp", "handler/OPS_Stream.cpp", "handler/DummyStream.cpp",
-          "handler/StandardStream.cpp"]
-GATED = 9   # families with a verdict
+          "handler/StandardStream.cpp", "actor/objectBroker/FEM_ObjectBroker.cpp"]
+# The material is built once per kernel: its object holds the kernel's inline functions, so one object for all the mutants
+# would let the linker put the real kernel into them.
+_MATERIAL = os.path.join(_SRC, "material", "nD", "LadrunoASDConcretePS.cpp")
+GATED = 9 + 9   # families of histories, checks of the material
 
 # name -> (text in the kernel, its replacement)
 MUTANTS = {
@@ -80,9 +83,9 @@ class _Build:
         assert cc.returncode == 0, f"g++ failed on {src}:\n{cc.stderr[-4000:]}"
         return out
 
-    def run(self, check, name):
+    def run(self, objs, name):
         exe = os.path.join(self.td, name + ".exe")
-        ld = subprocess.run([self.gpp, *self.common, check, "-o", exe, *cxx_runtime_flags()],
+        ld = subprocess.run([self.gpp, *objs, *self.common, "-o", exe, *cxx_runtime_flags()],
                             stdin=subprocess.DEVNULL, capture_output=True, text=True)
         assert ld.returncode == 0, f"link failed:\n{ld.stderr[-4000:]}"
         rr = subprocess.run([exe], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
@@ -95,18 +98,20 @@ class _Build:
 def results(tmp_path_factory):
     """name -> (return code, ok, bad, output) of the real kernel and of every mutant, built in parallel."""
     b = _Build(tmp_path_factory.mktemp("wp260s_kernel"))
-    jobs = [(os.path.join(_SRC, f), os.path.basename(f)[:-4]) for f in _FILES] + [(_CHECK, "check_real")]
+    jobs = [(os.path.join(_SRC, f), os.path.basename(f)[:-4]) for f in _FILES] + [(_CHECK, "check_real"), (_MATERIAL, "material_real")]
     for name in MUTANTS:
         d = os.path.join(b.td, name)
         os.mkdir(d)
         with open(os.path.join(d, os.path.basename(_KERNEL)), "w", encoding="utf-8") as fh:
             fh.write(_mutate(name))
-        jobs.append((_CHECK, "check_" + name, d))   # the mutated header comes first on the include path
+        jobs += [(_CHECK, "check_" + name, d), (_MATERIAL, "material_" + name, d)]   # d: the mutated header comes first
     with concurrent.futures.ThreadPoolExecutor(min(8, os.cpu_count() or 2)) as ex:
         objs = list(ex.map(lambda j: b.obj(*j), jobs))
         b.common = objs[:len(_FILES)]
         names = ["real", *MUTANTS]
-        return dict(zip(names, ex.map(lambda no: b.run(no[1], "run_" + no[0]), zip(names, objs[len(_FILES):]))))
+        own = objs[len(_FILES):]
+        pairs = [own[2 * i:2 * i + 2] for i in range(len(names))]
+        return dict(zip(names, ex.map(lambda no: b.run(no[1], "run_" + no[0]), zip(names, pairs))))
 
 
 def test_kernel_matches_the_production_law(results):
