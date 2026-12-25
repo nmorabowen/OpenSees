@@ -37,6 +37,7 @@
 #include <ArrayOfTaggedObjects.h>
 #include <UniaxialMaterial.h>
 #include <TclUniaxialMaterialTester.h>
+#include <LadrunoMaterialStatus.h>   // Ladruno WP-260r: LadrunoStepScope
 
 //
 // SOME STATIC POINTERS USED IN THE FUNCTIONS INVOKED BY THE INTERPRETER
@@ -190,6 +191,7 @@ TclUniaxialMaterialTester_setStrainUniaxialMaterial(ClientData clientData, Tcl_I
 
   // delete the old testing material
   if (theTestingUniaxialMaterial !=0) {
+    LadrunoStepScope ladrunoStep(LADRUNO_STEP_OPEN);   // Ladruno WP-260r: a strain step, although no Domain time passes
     if (argc > 2)
       theTestingUniaxialMaterial->setTrialStrain(strain,temp,0.0); // last arg is strain rate
     else

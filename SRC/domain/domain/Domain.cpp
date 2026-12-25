@@ -1178,6 +1178,7 @@ Domain::clearAll(void) {
   currentTime = 0.0;
   committedTime = 0.0;
   dT = 0.0;
+  ladrunoSetTimeStands(false);   // Ladruno WP-260r: see ladrunoAtCommittedState; nothing is committed yet
 
   this->setModalDampingFactors(0);
 
@@ -2111,6 +2112,7 @@ Domain::setCurrentTime(double newTime)
 {
     currentTime = newTime;
     dT = currentTime - committedTime;
+    ladrunoSetTimeStands(dT, currentTime);   // Ladruno WP-260r: see ladrunoAtCommittedState
 }
 
 void
@@ -2118,6 +2120,7 @@ Domain::setCommittedTime(double newTime)
 {
     committedTime = newTime;
     dT = currentTime - committedTime;
+    ladrunoSetTimeStands(dT, currentTime);   // Ladruno WP-260r: see ladrunoAtCommittedState
 }
 
 void
@@ -2139,6 +2142,7 @@ Domain::applyLoad(double timeStep)
     // set the current pseudo time in the domai to be newTime
     currentTime = timeStep;
     dT = currentTime - committedTime;
+    ladrunoSetTimeStands(dT, currentTime);   // Ladruno WP-260r: see ladrunoAtCommittedState
 
     //
     // first loop over nodes and elements getting them to first zero their loads
@@ -2430,6 +2434,7 @@ Domain::commit(void)
     // set the new committed time in the domain
     committedTime = currentTime;
     dT = 0.0;
+    ladrunoSetTimeStands(true);   // Ladruno WP-260r: see ladrunoAtCommittedState; before the recorders
 
     // Ladruno (ADR-41 D1): a held-load within-step augmentation sweep (analyze_augmented at a
     // zero load increment) re-commits this Domain once per Uzawa pass to let theContactDomain
@@ -2457,6 +2462,7 @@ Domain::commit(void)
 int
 Domain::revertToLastCommit(void)
 {
+    ladrunoSetTimeStands(true);   // Ladruno WP-260r: see ladrunoAtCommittedState; before the element reverts
     // 
     // first invoke revertToLastCommit  on all nodes and elements in the domain
     //
@@ -4106,6 +4112,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
   currentTime = domainTime(0);
   committedTime = currentTime;
+  ladrunoSetTimeStands(true);   // Ladruno WP-260r: see ladrunoAtCommittedState
   m_loadConstActive = (domainData(17) & LADRUNO_DOMAIN_LOADCONST_BIT) != 0; // Ladruno WP-209
 
   // 
@@ -4168,6 +4175,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
     currentTime = domainTime(0);
     committedTime = currentTime;
+    ladrunoSetTimeStands(true);   // Ladruno WP-260r: see ladrunoAtCommittedState; clearAll() reset it
     m_loadConstActive = (domainData(17) & LADRUNO_DOMAIN_LOADCONST_BIT) != 0; // Ladruno WP-209
 
     // 

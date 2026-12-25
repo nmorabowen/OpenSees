@@ -64,6 +64,8 @@
 #define LadrunoMaterialStatus_h
 
 #include <atomic>
+#include <cfloat>
+#include <cmath>
 
 // Returned by a Ladruno material whose update did not integrate the increment.
 // The committed state is guaranteed untouched; the caller must fail the step.
@@ -206,6 +208,60 @@ struct LadrunoFailedStepRevertScope {
   private:
     LadrunoFailedStepRevertScope(const LadrunoFailedStepRevertScope &);
     LadrunoFailedStepRevertScope &operator=(const LadrunoFailedStepRevertScope &);
+};
+
+// Ladruno WP-260r: "this evaluation looks at the committed state; no time passes in it". Domain sets it where it writes
+// dT: true if dT is 0 up to round-off (ladrunoSetTimeStands), false after clearAll, which leaves nothing committed. Recorders, eleForce and reactions (on elements without update(), such as ShellMITC4),
+// the update that ends a revert, a restore, held loads, responseSpectrumAnalysis -increment and the integrators that form
+// the unbalance at the old time all evaluate materials like that. An IMPL-EX material with a constant extrapolation ratio
+// must use 0 there: any other ratio reports a state one extrapolation ahead of the committed one. ops_Dt does not say
+// it: Domain::commit leaves the ops_Dt of the finished step, and the recorders run with it.
+//
+// LadrunoStepScope overrides it in the three places where dT is not the answer:
+//   LADRUNO_STEP_OPEN  StaticAnalysis, while a step is solved whose load factor is an unknown (DisplacementControl,
+//                      arc-length): an iterate can land on dT == 0, and the law must not change inside a step. Also the
+//                      strain commands of the material and section testers, which have no clock.
+//   LADRUNO_STEP_HELD  StaticAnalysis, around Integrator::domainChanged(): it applies lambda and lambda + 1 at the
+//                      committed state and subtracts, so both must use the same law. Also `ndTest revert`.
+// Written on the main thread, outside the element loops; read inside them.
+enum { LADRUNO_STEP_HELD = -1, LADRUNO_STEP_BY_TIME = 0, LADRUNO_STEP_OPEN = 1 };
+
+inline std::atomic<bool> &ladrunoTimeStandsFlag(void)
+{
+    static std::atomic<bool> bTimeStands(false);
+    return bTimeStands;
+}
+
+inline std::atomic<int> &ladrunoStepScopeValue(void)
+{
+    static std::atomic<int> iStepScope(LADRUNO_STEP_BY_TIME);
+    return iStepScope;
+}
+
+inline void ladrunoSetTimeStands(bool stands) { ladrunoTimeStandsFlag().store(stands, std::memory_order_relaxed); }
+
+// Not `dT == 0.0`: Integrator::domainChanged() (DisplacementControl, arc-length) adds 1 to the load factor and takes it
+// away again, so after an `eigen` the time stands up to DBL_EPSILON * (1 + |time|) beside the committed one, and dT
+// keeps that until the next commit. dT and ops_Dt themselves are left alone.
+inline void ladrunoSetTimeStands(double dT, double time)
+{
+    ladrunoSetTimeStands(std::fabs(dT) <= 4.0 * DBL_EPSILON * (1.0 + std::fabs(time)));
+}
+
+inline bool ladrunoAtCommittedState(void)
+{
+    const int scope = ladrunoStepScopeValue().load(std::memory_order_relaxed);
+    return scope != LADRUNO_STEP_BY_TIME ? scope == LADRUNO_STEP_HELD
+                                         : ladrunoTimeStandsFlag().load(std::memory_order_relaxed);
+}
+
+struct LadrunoStepScope {
+    explicit LadrunoStepScope(int scope) : outer(ladrunoStepScopeValue().exchange(scope)) {}
+    ~LadrunoStepScope() { ladrunoStepScopeValue().store(outer); }
+  private:
+    const int outer;
+    LadrunoStepScope(const LadrunoStepScope &);
+    LadrunoStepScope &operator=(const LadrunoStepScope &);
 };
 
 #endif
