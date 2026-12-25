@@ -237,6 +237,7 @@ struct LadrunoReplayRequest            // Ladruno WP-127
 {
     bool   compressionPositive;  // true: sigma/dStrain are the INTERNAL (mSigma) convention
     bool   planeStrain;          // run on a LadrunoSANISANDPlaneStrain copy (else 3D)
+    bool   axiSymmetric;         // run on a LadrunoSANISANDAxiSymmetric copy (#1506)
     double sigma[6];             // Voigt xx yy zz xy yz zx
     double alpha[6];             // back-stress ratio (no sign flip in either convention)
     double alphaIn[6];           // alpha at the last load reversal
@@ -248,7 +249,7 @@ struct LadrunoReplayRequest            // Ladruno WP-127
     bool   primed;               // the P2-7 reversal-noise guard armed (a plastic commit happened)
     double prevIncrNorm;         // ||last committed d_eps|| for -reversalRel
     LadrunoReplayRequest()
-      : compressionPositive(true), planeStrain(false), e(0.0), traceCap(10000),
+      : compressionPositive(true), planeStrain(false), axiSymmetric(false), e(0.0), traceCap(10000),
         dt(1.0), primed(true), prevIncrNorm(0.0)
     {
         for (int i = 0; i < 6; i++)
@@ -268,7 +269,7 @@ class LadrunoSANISAND : public ManzariDafalias
     template <class H> friend struct ladruno_sanisand_kernel::Glue;
 
     // full constructor, explicit classTag -- used by the parser and by the
-    // LadrunoSANISAND3D / LadrunoSANISANDPlaneStrain wrappers.
+    // LadrunoSANISAND3D / LadrunoSANISANDPlaneStrain / LadrunoSANISANDAxiSymmetric wrappers.
     // Defaults of the five optional integration args match the base's
     // equivalent (int tag, int classTag, ...) form: 1, 0, 1, 1e-7, 1e-7.
     LadrunoSANISAND(int tag, int classTag, double G0, double nu, double e_init, double Mc, double c, double lambda_c,

@@ -320,6 +320,7 @@
 #include "LadrunoSANISAND.h"             // Ladruno — ManzariDafalias subclass with settable/wired/echoed p_residual, p_min (ADR 86)
 #include "LadrunoSANISAND3D.h"           // Ladruno — 3D wrapper for LadrunoSANISAND (ADR 86)
 #include "LadrunoSANISANDPlaneStrain.h"  // Ladruno — PlaneStrain wrapper for LadrunoSANISAND (ADR 86)
+#include "LadrunoSANISANDAxiSymmetric.h"  // Ladruno — AxiSymmetric wrapper for LadrunoSANISAND (#1506)
 #include "UANDESmaterials/SAniSandMS.h"
 #include "UANDESmaterials/SAniSandMS3D.h"
 #include "UANDESmaterials/SAniSandMSPlaneStrain.h"
@@ -2637,6 +2638,9 @@ FEM_ObjectBrokerAllClasses::getNewNDMaterial(int classTag)
 
   case ND_TAG_LadrunoSANISANDPlaneStrain:         // Ladruno — PlaneStrain wrapper for LadrunoSANISAND (ADR 86)
     return new LadrunoSANISANDPlaneStrain();
+
+  case ND_TAG_LadrunoSANISANDAxiSymmetric:        // Ladruno — AxiSymmetric wrapper for LadrunoSANISAND (#1506)
+    return new LadrunoSANISANDAxiSymmetric();
 
   case ND_TAG_PM4Sand:
     return new PM4Sand();
