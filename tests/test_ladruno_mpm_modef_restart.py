@@ -719,6 +719,7 @@ for role in ("ref", "wipe", "nowipe"):
             step(K, K + {m})                 # mode-A steps re-seed the elements: a Domain change
             ops.restore(K)
             out["probe"] = L(ops.mpm("debug", "restoreProbe"))
+            ops.wipeAnalysis(); run(H.analysis_commands(c))   # #1512: the rebuilt Domain needs the analysis rebuilt
         step(K, N)
     out[role] = obs()
 print("MODEA " + json.dumps(out), flush=True)
@@ -733,7 +734,9 @@ def test_g4_mode_a_restore_without_wipe_after_steps(name, m, tmp_path):
     object). The continuation equals `wipe` + restore and the uninterrupted run bit for bit --
     particles, particle-element material state, counters, the host's tag, time and load factor,
     nodes, elements and fixities. (clearAll also deletes the user's recorders and Parameters, as
-    `wipe` does: re-issue them.)"""
+    `wipe` does: re-issue them.) The analysis is rebuilt after the restore, as the guide requires:
+    a transient analysis that still holds the old Domain is refused (#1512, see
+    test_g4_mode_a_restore_rebuilt_domain_refuses_analyze)."""
     _ops()
     import json
     from _testbed.subprocess_run import run_python_script
@@ -747,6 +750,70 @@ def test_g4_mode_a_restore_without_wipe_after_steps(name, m, tmp_path):
     for key in r["ref"]:
         assert r["wipe"][key] == r["ref"][key], ("wipe", key)
         assert r["nowipe"][key] == r["ref"][key], ("nowipe", key)
+
+
+_REBUILT_CHILD = r"""
+import os, sys
+sys.path.insert(0, @TESTS@)
+from _testbed import ops
+def analysis():
+    ops.wipeAnalysis(); ops.system("UmfPack"); ops.numberer("RCM"); ops.constraints("Transformation")
+    ops.test("NormUnbalance", 1e-8, 20); ops.algorithm("Newton"); ops.integrator("Newmark", 0.5, 0.25)
+    ops.analysis("Transient")
+ops.wipe(); ops.model("basic", "-ndm", 2, "-ndf", 2)
+ops.nDMaterial("ElasticIsotropic", 1, 1.0e6, 0.3, 2000.0)
+ops.mpm("grid", 1, "-origin", 0.0, 0.0, "-h", 0.25, "-cells", 4, 6, "-basis", "gimp")
+ops.mpm("body", 1, "box", 0.0, 0.0, 1.0, 1.0, "-ppc", 2, "-mat", 1, "-rho", 2000.0)
+ops.mpm("fix", "ymin", "xy"); ops.mpm("gravity", 0.0, -9.81); ops.mpm("mode", "implicit"); analysis()
+ops.mpm("analyze", 2, 1e-3)
+ops.database("File", @DB@)
+ops.save(1)
+print("saved", flush=True)
+if @STEP_AFTER@:
+    ops.mpm("analyze", 1, 1e-3)                 # one more step after the save: a Domain change
+ops.restore(1)
+print("restored in place, without wipe", flush=True)
+if @REBUILD@:
+    analysis()
+try:
+    rc = ops.mpm("analyze", 1, 1e-3)
+except Exception as exc:
+    rc = "raised " + str(exc)
+print("ANALYZE " + str(rc), flush=True)
+"""
+
+
+def test_g4_mode_a_restore_rebuilt_domain_refuses_analyze(tmp_path):
+    """#1512: a mode-A restore without `wipe` after a step rebuilds the Domain. The transient
+    analysis still holds the old nodes, and `mpm analyze` used to crash there (`DOF_Group::
+    setNodeAccel: 0 Node Pointer`). It now refuses with "the Domain was rebuilt by a restore" and
+    names the rebuild. Three runs of the issue's repro, each in its own process: stale analysis
+    (refused, no crash); analysis rebuilt after the restore (runs); restore straight after the
+    save with no step between (the Domain is not rebuilt, runs)."""
+    _ops()
+    from _testbed.subprocess_run import run_python_script
+    cases = {
+        "stale": (1, 0),       # (step after the save, rebuild the analysis after the restore)
+        "rebuilt": (1, 1),
+        "no_step": (0, 0),
+    }
+    outs = {}
+    for name, (step_after, rebuild) in cases.items():
+        script = (_REBUILT_CHILD.replace("@TESTS@", repr(str(TESTS)))
+                  .replace("@DB@", repr(str(tmp_path / name)))
+                  .replace("@STEP_AFTER@", str(step_after))
+                  .replace("@REBUILD@", str(rebuild)))
+        rc, out = run_python_script(script, cwd=str(tmp_path), timeout=600, merge_stderr=True)
+        assert rc == 0, (name, rc, out[-3000:])      # a segmentation fault is not a refusal
+        assert "saved" in out and "restored in place" in out, (name, out[-3000:])
+        assert "ANALYZE " in out, (name, out[-3000:])
+        outs[name] = out
+    stale = outs["stale"]
+    assert "the Domain was rebuilt by a restore" in stale and "wipeAnalysis" in stale, stale[-3000:]
+    assert "setNodeAccel" not in stale, stale[-3000:]
+    for name in ("rebuilt", "no_step"):
+        assert "the Domain was rebuilt by a restore" not in outs[name], (name, outs[name][-3000:])
+        assert "ERROR mpm analyze" not in outs[name], (name, outs[name][-3000:])
 
 
 def test_g4_v6_and_v5_restore_alike(tmp_path):
