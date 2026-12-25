@@ -219,6 +219,8 @@ struct MatrixSpring2D {
     double area = 0.0;
     double L = 1.0;
     double shear_cf = 1.0;
+    double strip_y = 0.0;   // undeformed spring-strip centre along face tangent t0
+    double strip_d = 0.0;   // undeformed spring-strip width (b / nSprings)
     MatrixSpringState state;
     MatrixSpringState trial;
 };
@@ -245,6 +247,7 @@ struct Interface2DData {
     std::vector<MatrixSpring2D> springs;
     std::vector<RebarSpring2D> rebars;
     bool separated = false;
+    bool apart = false;     // Mode A (#1467/#1477): slid off or turned >= 90 deg -> permanently zero until reset
     bool cut_rebar_on_matrix_sep = true;
     // Round 20 P4b (-principal): mean neighbour block stress along the face tangent t0
     // formed at the last commit (Pa, tension positive), plus per-spring frozen onset
@@ -319,6 +322,8 @@ inline Interface2DData makeInterface2D(
         iface.springK.assign(static_cast<size_t>(nSprings), 0.0);
         iface.springKTrial.assign(static_cast<size_t>(nSprings), 0.0);
     }
+    const double midX = 0.5 * (p0[0] + p1[0]);
+    const double midY = 0.5 * (p0[1] + p1[1]);
     for (int s = 0; s < nSprings; ++s) {
         double xi = (static_cast<double>(s) + 0.5) / static_cast<double>(nSprings);
         double px = p0[0] + xi * sx;
@@ -331,6 +336,8 @@ inline Interface2DData makeInterface2D(
         sp.area = As;
         sp.L = L;
         sp.shear_cf = cf;
+        sp.strip_y = (px - midX) * t0x + (py - midY) * t0y;
+        sp.strip_d = d;
     }
     return iface;
 }
@@ -404,7 +411,7 @@ inline void addBlockStress2D(
     double Si[4],
     double Sj[4])
 {
-    if (f.springs.empty()) return;
+    if (f.springs.empty() || f.apart) return;
     const double d = corotational ? (0.5 * (thj - thi)) : 0.0;
     const double c = std::cos(d);
     const double s = std::sin(d);
@@ -449,6 +456,201 @@ inline void addBlockStress2D(
 #endif
 #endif
 
+// Shared strip overlap fraction a in [0, 1] and slope da/d(ds) for a strip
+// [y - d/2, y + d/2] inside a face of width B after tangential slip ds.
+inline void evalStripShare2D(
+    double y, double d, double B, double ds, double& aOut, double& daDdsOut)
+{
+    if (!(d > 0.0) || !(B > 0.0)) {
+        aOut = 1.0;
+        daDdsOut = 0.0;
+        return;
+    }
+    const double H = 0.5 * (B - std::fabs(ds));
+    const double halfD = 0.5 * d;
+    const double top = std::min(y + halfD, H);
+    const double low = std::max(y - halfD, -H);
+    if (top <= low) {
+        aOut = 0.0;
+        daDdsOut = 0.0;
+        return;
+    }
+    const int nCut = ((y + halfD > H) ? 1 : 0) + ((y - halfD < -H) ? 1 : 0);
+    const double sgn = (ds > 0.0) ? 1.0 : ((ds < 0.0) ? -1.0 : 0.0);
+    aOut = (top - low) / d;
+    daDdsOut = -static_cast<double>(nCut) * sgn / (2.0 * d);
+}
+
+// Shared compression curve of a 2D concrete spring (Round 20 P3), called with
+// ec = -eps for whole springs and ec = e - e0 for Mode-A cut springs (#1477).
+inline void evalCompressionCurve2D(
+    double ec,
+    const MatrixMat2D& mat,
+    const MatrixSpringState& comm,
+    MatrixSpringState& tr,
+    double& sigOut,
+    double& etOut)
+{
+    auto compEnv = [&](double eMag, double& sMag, double& etEnv) {
+        if (eMag <= mat.eps_c0) {
+            const double r = eMag / mat.eps_c0;
+            const double k = (mat.fc > 0.0 && mat.eps_c0 > 0.0)
+                ? (mat.E * mat.eps_c0 / mat.fc)
+                : 2.0;
+            if (k > 1.0 + 1.0e-9) {
+                const double denom = 1.0 + (k - 2.0) * r;
+                sMag = mat.fc * (k * r - r * r) / denom;
+                etEnv = (mat.fc / mat.eps_c0)
+                    * (k - 2.0 * r - (k - 2.0) * r * r) / (denom * denom);
+            } else {
+                const double sLin = mat.E * eMag;
+                if (sLin < mat.fc) {
+                    sMag = sLin;
+                    etEnv = (r < 1.0) ? mat.E : 0.0;
+                } else {
+                    sMag = mat.fc;
+                    etEnv = 0.0;
+                }
+            }
+        } else if (eMag < mat.eps_cu) {
+            double denom = mat.eps_cu - mat.eps_c0;
+            if (denom < 1.0e-9) denom = 1.0e-9;
+            const double frac = (eMag - mat.eps_c0) / denom;
+            sMag = mat.fc * (1.0 - 0.85 * frac);
+            etEnv = -0.85 * mat.fc / denom;
+        } else {
+            sMag = 0.15 * mat.fc;
+            etEnv = 0.0;
+        }
+    };
+
+    if (ec >= comm.eps_max_c) {
+        double sMag = 0.0;
+        compEnv(ec, sMag, etOut);
+        sigOut = -sMag;
+        if (ec > tr.eps_max_c) {
+            tr.eps_max_c = ec;
+            const double r = ec / mat.eps_c0;
+            const double pRatio = r - 0.85 * (1.0 - std::exp(-1.2 * r));
+            const double epMaekawa = mat.eps_c0 * ((pRatio > 0.0) ? pRatio : 0.0);
+            // Cap plastic strain at the elastic-unloading ceiling ec - sMag/E
+            // so unloading at slope <= E always meets the envelope point with
+            // zero stress jump (Round 20 P3).
+            double epMax = (mat.E > 0.0) ? (ec - sMag / mat.E) : 0.0;
+            if (epMax < 0.0) epMax = 0.0;
+            const double epNew = (epMaekawa < epMax) ? epMaekawa : epMax;
+            if (epNew > tr.eps_p_c) tr.eps_p_c = epNew;
+        }
+    } else {
+        double sPeak = 0.0, dummyEt = 0.0;
+        compEnv(comm.eps_max_c, sPeak, dummyEt);
+        const double denom = comm.eps_max_c - comm.eps_p_c;
+        if (!(sPeak > 0.0) || !(denom > 0.0)) {
+            sigOut = 0.0;
+            etOut = 0.0;
+        } else {
+            double kUn = sPeak / denom;
+            if (kUn > mat.E) kUn = mat.E;
+            // Anchor the unloading line at (comm.eps_max_c, sPeak) for exact
+            // C0 continuity on unloading reversal.
+            const double sUn = sPeak - kUn * (comm.eps_max_c - ec);
+            if (sUn <= 0.0) {
+                sigOut = 0.0;
+                etOut = 0.0;
+            } else {
+                sigOut = -sUn;
+                etOut = kUn;
+            }
+        }
+    }
+}
+
+// Mode-A post-cut contact law for one 2D spring (#1477, #1467; reference: after_cut_law.py).
+// Shared by evalMatrixSpringP4a and evalMatrixSpringPrincipal.
+inline SpringResponse evalModeACutSpring2D(
+    double eps,
+    double gam,
+    const MatrixMat2D& mat,
+    const MatrixSpringState& comm,
+    MatrixSpringState& tr,
+    double springL,
+    double gEff,
+    double stripY,
+    double stripD,
+    double faceB,
+    bool justCut)
+{
+    tr.cracked = true;
+    tr.cut = true;
+
+    const double g = (justCut && !(comm.sig_c < 0.0) && comm.z > 0.0)
+        ? (std::exp(-comm.x) / comm.z)
+        : 1.0;
+
+    const double ds = gam * springL;
+    double a = 1.0, daDds = 0.0;
+    evalStripShare2D(stripY, stripD, faceB, ds, a, daDds);
+
+    const double e = -eps;
+    const double ePos = (e > 0.0) ? e : 0.0;
+    const double e0Prev = justCut ? 0.0 : comm.eps_cut_c;
+    const double e0 = (a > 0.0) ? std::min(e0Prev, ePos) : ePos;
+    tr.eps_cut_c = e0;
+
+    const double eEff = e - e0;
+    const double eL = 2.5 * mat.eps_cu;
+    const double cL = (mat.E > 0.0) ? (eL - 0.15 * mat.fc / mat.E) : eL;
+
+    double s0 = 0.0;
+    double etPush = 0.0;
+    if (a > 0.0 && eEff > 0.0) {
+        if (std::max(eEff, comm.eps_max_c) > eL) {
+            tr.eps_max_c = std::max(eEff, comm.eps_max_c);
+            if (eEff > cL) {
+                s0 = mat.E * (eEff - cL);
+                etPush = mat.E;
+            }
+        } else {
+            double sigComp = 0.0, etComp = 0.0;
+            evalCompressionCurve2D(eEff, mat, comm, tr, sigComp, etComp);
+            s0 = -sigComp;
+            etPush = etComp;
+        }
+    }
+
+    SpringResponse res;
+    res.sig = -a * s0;
+    res.Et = a * etPush;
+    res.dSig_dGam = -s0 * daDds * springL;
+
+    const double cap = -mat.mu * res.sig;
+    double tau = 0.0;
+    double dTauDEps = 0.0;
+    double Gt = 0.0;
+    if (cap > 0.0 && gEff > 0.0) {
+        const double tTrial = g * gEff * (gam - comm.gam_p);
+        const double b = std::fabs(tTrial);
+        if (b > cap) {
+            const double u = (tTrial >= 0.0) ? 1.0 : -1.0;
+            tau = u * cap;
+            dTauDEps = u * (-mat.mu * res.Et);
+            Gt = u * (-mat.mu * res.dSig_dGam);
+        } else {
+            tau = tTrial;
+            dTauDEps = 0.0;
+            Gt = g * gEff;
+        }
+    }
+    tr.gam_p = (gEff > 0.0) ? (gam - tau / gEff) : gam;
+
+    res.tau = tau;
+    res.dTau_dEps = dTauDEps;
+    res.Gt = Gt;
+    tr.sig_c = res.sig;
+    tr.tau_c = res.tau;
+    return res;
+}
+
 inline SpringResponse evalMatrixSpringP4a(
     double eps,
     double gam,
@@ -458,7 +660,10 @@ inline SpringResponse evalMatrixSpringP4a(
     bool compressionContactAfterCut = false,
     double springL = 1.0,
     double cutCompBarrierRatio = 0.0,
-    double shearFactor = 1.0)
+    double shearFactor = 1.0,
+    double stripY = 0.0,
+    double stripD = 0.0,
+    double faceB = 0.0)
 {
     tr = comm;
     SpringResponse out;
@@ -474,16 +679,11 @@ inline SpringResponse evalMatrixSpringP4a(
         return out;
     }
 
-    auto cutResponse = [&]() -> SpringResponse {
+    auto cutResponseModeF = [&]() -> SpringResponse {
         tr.cracked = true;
         tr.cut = true;
         SpringResponse res;
-        if (compressionContactAfterCut && eps < 0.0) {
-            // Mode-A local compression-only penalty prevents block interpenetration
-            // after crushing/separation without requiring runtime contact search.
-            res.sig = mat.E * eps;
-            res.Et = mat.E;
-        } else if (cutCompBarrierRatio > 0.0 && eps < 0.0) {
+        if (cutCompBarrierRatio > 0.0 && eps < 0.0) {
             // Mode-F continuous solid-body compression barrier on cut springs while
             // the parent interface is still bonded (before ContactEngine2D takes over).
             // Starts at exact zero stress at the recorded cut onset (-tr.eps_cut_c):
@@ -502,7 +702,11 @@ inline SpringResponse evalMatrixSpringP4a(
     };
 
     if (comm.cut) {
-        return cutResponse();
+        if (compressionContactAfterCut) {
+            return evalModeACutSpring2D(
+                eps, gam, mat, comm, tr, springL, gEff, stripY, stripD, faceB, false);
+        }
+        return cutResponseModeF();
     }
 
     const double epsPos = (eps > 0.0) ? eps : 0.0;
@@ -511,6 +715,10 @@ inline SpringResponse evalMatrixSpringP4a(
         ? (sepNorm * springL >= mat.w_sep)
         : (sepNorm >= mat.eps_sep);
     if (sepReached || (-eps) >= 2.5 * mat.eps_cu) {
+        if (compressionContactAfterCut) {
+            return evalModeACutSpring2D(
+                eps, gam, mat, comm, tr, springL, gEff, stripY, stripD, faceB, true);
+        }
         if ((-eps) >= 2.5 * mat.eps_cu) {
             tr.eps_cut_c = -eps;
             if (tr.eps_max_c < -eps) {
@@ -519,87 +727,13 @@ inline SpringResponse evalMatrixSpringP4a(
         } else {
             tr.eps_cut_c = 0.0;
         }
-        return cutResponse();
+        return cutResponseModeF();
     }
 
     const double eps_cr = mat.ft / mat.E;
 
-    // Compression envelope helper (Round 20 P3), shared by P4a (-gf) and
-    // non-Gf concrete paths so compression behavior is identical.
     auto evalCompression = [&](double& sigOut, double& etOut) {
-        const double ec = -eps;
-        auto compEnv = [&](double eMag, double& sMag, double& etEnv) {
-            if (eMag <= mat.eps_c0) {
-                const double r = eMag / mat.eps_c0;
-                const double k = (mat.fc > 0.0 && mat.eps_c0 > 0.0)
-                    ? (mat.E * mat.eps_c0 / mat.fc)
-                    : 2.0;
-                if (k > 1.0 + 1.0e-9) {
-                    const double denom = 1.0 + (k - 2.0) * r;
-                    sMag = mat.fc * (k * r - r * r) / denom;
-                    etEnv = (mat.fc / mat.eps_c0)
-                        * (k - 2.0 * r - (k - 2.0) * r * r) / (denom * denom);
-                } else {
-                    const double sLin = mat.E * eMag;
-                    if (sLin < mat.fc) {
-                        sMag = sLin;
-                        etEnv = (r < 1.0) ? mat.E : 0.0;
-                    } else {
-                        sMag = mat.fc;
-                        etEnv = 0.0;
-                    }
-                }
-            } else if (eMag < mat.eps_cu) {
-                double denom = mat.eps_cu - mat.eps_c0;
-                if (denom < 1.0e-9) denom = 1.0e-9;
-                const double frac = (eMag - mat.eps_c0) / denom;
-                sMag = mat.fc * (1.0 - 0.85 * frac);
-                etEnv = -0.85 * mat.fc / denom;
-            } else {
-                sMag = 0.15 * mat.fc;
-                etEnv = 0.0;
-            }
-        };
-
-        if (ec >= comm.eps_max_c) {
-            double sMag = 0.0;
-            compEnv(ec, sMag, etOut);
-            sigOut = -sMag;
-            if (ec > tr.eps_max_c) {
-                tr.eps_max_c = ec;
-                const double r = ec / mat.eps_c0;
-                const double pRatio = r - 0.85 * (1.0 - std::exp(-1.2 * r));
-                const double epMaekawa = mat.eps_c0 * ((pRatio > 0.0) ? pRatio : 0.0);
-                // Cap plastic strain at the elastic-unloading ceiling ec - sMag/E
-                // so unloading at slope <= E always meets the envelope point with
-                // zero stress jump (Round 20 P3).
-                double epMax = (mat.E > 0.0) ? (ec - sMag / mat.E) : 0.0;
-                if (epMax < 0.0) epMax = 0.0;
-                const double epNew = (epMaekawa < epMax) ? epMaekawa : epMax;
-                if (epNew > tr.eps_p_c) tr.eps_p_c = epNew;
-            }
-        } else {
-            double sPeak = 0.0, dummyEt = 0.0;
-            compEnv(comm.eps_max_c, sPeak, dummyEt);
-            const double denom = comm.eps_max_c - comm.eps_p_c;
-            if (!(sPeak > 0.0) || !(denom > 0.0)) {
-                sigOut = 0.0;
-                etOut = 0.0;
-            } else {
-                double kUn = sPeak / denom;
-                if (kUn > mat.E) kUn = mat.E;
-                // Anchor the unloading line at (comm.eps_max_c, sPeak) for exact
-                // C0 continuity on unloading reversal.
-                const double sUn = sPeak - kUn * (comm.eps_max_c - ec);
-                if (sUn <= 0.0) {
-                    sigOut = 0.0;
-                    etOut = 0.0;
-                } else {
-                    sigOut = -sUn;
-                    etOut = kUn;
-                }
-            }
-        }
+        evalCompressionCurve2D(-eps, mat, comm, tr, sigOut, etOut);
     };
 
     // Round 20 P4a: coupled tension-shear fracture softening law for concrete
@@ -1011,7 +1145,10 @@ LADRUNO_AEM_NOINLINE inline SpringResponse evalMatrixSpringPrincipal(
     double shearFactor = 1.0,
     double sigma2 = 0.0,
     double commK = 0.0,
-    double* trKOut = nullptr)
+    double* trKOut = nullptr,
+    double stripY = 0.0,
+    double stripD = 0.0,
+    double faceB = 0.0)
 {
     if (trKOut != nullptr) {
         *trKOut = commK;
@@ -1030,21 +1167,11 @@ LADRUNO_AEM_NOINLINE inline SpringResponse evalMatrixSpringPrincipal(
         return out;
     }
 
-    auto cutResponse = [&]() -> SpringResponse {
+    auto cutResponseModeF = [&]() -> SpringResponse {
         tr.cracked = true;
         tr.cut = true;
         SpringResponse res;
-        if (compressionContactAfterCut && eps < 0.0) {
-            // Mode-A local compression-only penalty prevents block interpenetration
-            // after crushing/separation without requiring runtime contact search.
-            res.sig = mat.E * eps;
-            res.Et = mat.E;
-        } else if (cutCompBarrierRatio > 0.0 && eps < 0.0) {
-            // Mode-F continuous solid-body compression barrier on cut springs while
-            // the parent interface is still bonded (before ContactEngine2D takes over).
-            // Starts at exact zero stress at the recorded cut onset (-tr.eps_cut_c):
-            //   - crushing cut: eps_cut_c = -eps at the cut step (zero jump even on overshoot)
-            //   - tension/shear cut: eps_cut_c = 0.0 (resists closure at eps = 0)
+        if (cutCompBarrierRatio > 0.0 && eps < 0.0) {
             const double eOver = (-eps) - tr.eps_cut_c;
             if (eOver > 0.0) {
                 const double eBar = cutCompBarrierRatio * mat.E;
@@ -1058,7 +1185,11 @@ LADRUNO_AEM_NOINLINE inline SpringResponse evalMatrixSpringPrincipal(
     };
 
     if (comm.cut) {
-        return cutResponse();
+        if (compressionContactAfterCut) {
+            return evalModeACutSpring2D(
+                eps, gam, mat, comm, tr, springL, gEff, stripY, stripD, faceB, false);
+        }
+        return cutResponseModeF();
     }
 
     const double epsPos = (eps > 0.0) ? eps : 0.0;
@@ -1067,6 +1198,10 @@ LADRUNO_AEM_NOINLINE inline SpringResponse evalMatrixSpringPrincipal(
         ? (sepNorm * springL >= mat.w_sep)
         : (sepNorm >= mat.eps_sep);
     if (sepReached || (-eps) >= 2.5 * mat.eps_cu) {
+        if (compressionContactAfterCut) {
+            return evalModeACutSpring2D(
+                eps, gam, mat, comm, tr, springL, gEff, stripY, stripD, faceB, true);
+        }
         if ((-eps) >= 2.5 * mat.eps_cu) {
             tr.eps_cut_c = -eps;
             if (tr.eps_max_c < -eps) {
@@ -1075,87 +1210,13 @@ LADRUNO_AEM_NOINLINE inline SpringResponse evalMatrixSpringPrincipal(
         } else {
             tr.eps_cut_c = 0.0;
         }
-        return cutResponse();
+        return cutResponseModeF();
     }
 
     const double eps_cr = mat.ft / mat.E;
 
-    // Compression envelope helper (Round 20 P3), shared by P4a (-gf) and
-    // non-Gf concrete paths so compression behavior is identical.
     auto evalCompression = [&](double& sigOut, double& etOut) {
-        const double ec = -eps;
-        auto compEnv = [&](double eMag, double& sMag, double& etEnv) {
-            if (eMag <= mat.eps_c0) {
-                const double r = eMag / mat.eps_c0;
-                const double k = (mat.fc > 0.0 && mat.eps_c0 > 0.0)
-                    ? (mat.E * mat.eps_c0 / mat.fc)
-                    : 2.0;
-                if (k > 1.0 + 1.0e-9) {
-                    const double denom = 1.0 + (k - 2.0) * r;
-                    sMag = mat.fc * (k * r - r * r) / denom;
-                    etEnv = (mat.fc / mat.eps_c0)
-                        * (k - 2.0 * r - (k - 2.0) * r * r) / (denom * denom);
-                } else {
-                    const double sLin = mat.E * eMag;
-                    if (sLin < mat.fc) {
-                        sMag = sLin;
-                        etEnv = (r < 1.0) ? mat.E : 0.0;
-                    } else {
-                        sMag = mat.fc;
-                        etEnv = 0.0;
-                    }
-                }
-            } else if (eMag < mat.eps_cu) {
-                double denom = mat.eps_cu - mat.eps_c0;
-                if (denom < 1.0e-9) denom = 1.0e-9;
-                const double frac = (eMag - mat.eps_c0) / denom;
-                sMag = mat.fc * (1.0 - 0.85 * frac);
-                etEnv = -0.85 * mat.fc / denom;
-            } else {
-                sMag = 0.15 * mat.fc;
-                etEnv = 0.0;
-            }
-        };
-
-        if (ec >= comm.eps_max_c) {
-            double sMag = 0.0;
-            compEnv(ec, sMag, etOut);
-            sigOut = -sMag;
-            if (ec > tr.eps_max_c) {
-                tr.eps_max_c = ec;
-                const double r = ec / mat.eps_c0;
-                const double pRatio = r - 0.85 * (1.0 - std::exp(-1.2 * r));
-                const double epMaekawa = mat.eps_c0 * ((pRatio > 0.0) ? pRatio : 0.0);
-                // Cap plastic strain at the elastic-unloading ceiling ec - sMag/E
-                // so unloading at slope <= E always meets the envelope point with
-                // zero stress jump (Round 20 P3).
-                double epMax = (mat.E > 0.0) ? (ec - sMag / mat.E) : 0.0;
-                if (epMax < 0.0) epMax = 0.0;
-                const double epNew = (epMaekawa < epMax) ? epMaekawa : epMax;
-                if (epNew > tr.eps_p_c) tr.eps_p_c = epNew;
-            }
-        } else {
-            double sPeak = 0.0, dummyEt = 0.0;
-            compEnv(comm.eps_max_c, sPeak, dummyEt);
-            const double denom = comm.eps_max_c - comm.eps_p_c;
-            if (!(sPeak > 0.0) || !(denom > 0.0)) {
-                sigOut = 0.0;
-                etOut = 0.0;
-            } else {
-                double kUn = sPeak / denom;
-                if (kUn > mat.E) kUn = mat.E;
-                // Anchor the unloading line at (comm.eps_max_c, sPeak) for exact
-                // C0 continuity on unloading reversal.
-                const double sUn = sPeak - kUn * (comm.eps_max_c - ec);
-                if (sUn <= 0.0) {
-                    sigOut = 0.0;
-                    etOut = 0.0;
-                } else {
-                    sigOut = -sUn;
-                    etOut = kUn;
-                }
-            }
-        }
+        evalCompressionCurve2D(-eps, mat, comm, tr, sigOut, etOut);
     };
 
     // Round 20 P4a / P4b: coupled tension-shear fracture softening law for concrete
@@ -1860,6 +1921,7 @@ inline void interfaceResidualAndTangent(
     if (kOut != nullptr) {
         for (int i = 0; i < 36; ++i) kOut[i] = 0.0;
     }
+    if (iface.apart) return;
     if (iface.separated && !compressionContactAfterCut) return;
 
     const double uix = qi[0], uiy = qi[1], thi = qi[2];
@@ -2006,20 +2068,22 @@ inline void interfaceResidualAndTangent(
         if (!iface.mat.principal) {
             sr = evalMatrixSpringP4a(
                 dun * invL, dus * invL, iface.mat, sp.state, sp.trial,
-                compressionContactAfterCut, sp.L, cutCompBarrierRatio, sp.shear_cf);
+                compressionContactAfterCut, sp.L, cutCompBarrierRatio, sp.shear_cf,
+                sp.strip_y, sp.strip_d, iface.b);
         } else {
             const double commK = (s < iface.springK.size()) ? iface.springK[s] : 0.0;
             double trK = commK;
             sr = evalMatrixSpringPrincipal(
                 dun * invL, dus * invL, iface.mat, sp.state, sp.trial,
                 compressionContactAfterCut, sp.L, cutCompBarrierRatio, sp.shear_cf,
-                iface.sigma2, commK, &trK);
+                iface.sigma2, commK, &trK, sp.strip_y, sp.strip_d, iface.b);
             if (s < iface.springKTrial.size()) {
                 iface.springKTrial[s] = trK;
             }
         }
 
-        if (sp.trial.cut && sr.sig == 0.0 && sr.Et == 0.0) {
+        if (sp.trial.cut && sr.sig == 0.0 && sr.tau == 0.0 && sr.Et == 0.0 &&
+            sr.dSig_dGam == 0.0 && sr.dTau_dEps == 0.0 && sr.Gt == 0.0) {
             continue;
         }
 
@@ -2116,6 +2180,123 @@ inline bool commitInterface(Interface2DData& iface)
     return false;
 }
 
+// Mode-A commit: keeps committing matrix springs after separation (never rebars
+// once separated) and checks the permanent apart rule on every commit (#1467/#1477).
+// Returns true if the interface just transitioned to separated or to apart so the
+// element re-evaluates its residual/tangent in the same commit.
+inline bool commitInterfaceModeA2D(
+    Interface2DData& iface,
+    const double qi[3],
+    const double qj[3],
+    bool corotational)
+{
+    if (iface.apart) return false;
+
+    bool justSeparated = false;
+    if (iface.separated) {
+        for (size_t s = 0; s < iface.springs.size(); ++s) {
+            iface.springs[s].state = iface.springs[s].trial;
+        }
+        if (iface.mat.principal && iface.springK.size() == iface.springKTrial.size()) {
+            iface.springK = iface.springKTrial;
+        }
+    } else {
+        bool allMatCut = true;
+        for (size_t s = 0; s < iface.springs.size(); ++s) {
+            iface.springs[s].state = iface.springs[s].trial;
+            if (!iface.springs[s].state.cut) allMatCut = false;
+        }
+        if (iface.mat.principal && iface.springK.size() == iface.springKTrial.size()) {
+            iface.springK = iface.springKTrial;
+        }
+
+        bool allRbCut = true;
+        for (size_t r = 0; r < iface.rebars.size(); ++r) {
+            iface.rebars[r].state = iface.rebars[r].trial;
+            if (!(iface.rebars[r].state.cut && iface.rebars[r].state.soften_rem <= 1.0e-9)) {
+                allRbCut = false;
+            }
+        }
+
+        if (allMatCut && (iface.cut_rebar_on_matrix_sep || allRbCut)) {
+            iface.separated = true;
+            for (size_t r = 0; r < iface.rebars.size(); ++r) {
+                iface.rebars[r].state.cut = true;
+                iface.rebars[r].state.soften_rem = 0.0;
+                iface.rebars[r].state.sig_c = 0.0;
+                iface.rebars[r].state.tau_c = 0.0;
+                iface.rebars[r].trial = iface.rebars[r].state;
+            }
+            justSeparated = true;
+        }
+    }
+
+    if (iface.separated && !iface.springs.empty()) {
+        // Apart rule: relative turn >= 90 deg (cos(th_j - th_i) <= 0, also with -noCorot),
+        // OR no spring has overlap share AND |mean(ds)| >= B AND some spring has e > 0.
+        bool isApart = (std::cos(qj[2] - qi[2]) <= 0.0);
+        if (!isApart) {
+            const double uix = qi[0], uiy = qi[1], thi = qi[2];
+            const double ujx = qj[0], ujy = qj[1], thj = qj[2];
+            const double dux = ujx - uix;
+            const double duy = ujy - uiy;
+            double ci = 1.0, si = 0.0, cj = 1.0, sj = 0.0, cb = 1.0, sb = 0.0;
+            if (corotational) {
+                ci = std::cos(thi); si = std::sin(thi);
+                cj = std::cos(thj); sj = std::sin(thj);
+                const double thBar = 0.5 * (thi + thj);
+                cb = std::cos(thBar); sb = std::sin(thBar);
+            }
+            const double ncx = cb * iface.n0[0] - sb * iface.n0[1];
+            const double ncy = sb * iface.n0[0] + cb * iface.n0[1];
+            const double tcx = cb * iface.t0[0] - sb * iface.t0[1];
+            const double tcy = sb * iface.t0[0] + cb * iface.t0[1];
+
+            double sumDs = 0.0;
+            double maxShare = 0.0;
+            double maxStrain = -1.0e300;
+            for (size_t s = 0; s < iface.springs.size(); ++s) {
+                const MatrixSpring2D& sp = iface.springs[s];
+                double dpx, dpy;
+                if (corotational) {
+                    const double r1x = ci * sp.r1_0[0] - si * sp.r1_0[1];
+                    const double r1y = si * sp.r1_0[0] + ci * sp.r1_0[1];
+                    const double r2x = cj * sp.r2_0[0] - sj * sp.r2_0[1];
+                    const double r2y = sj * sp.r2_0[0] + cj * sp.r2_0[1];
+                    dpx = dux + (r2x - sp.r2_0[0]) - (r1x - sp.r1_0[0]);
+                    dpy = duy + (r2y - sp.r2_0[1]) - (r1y - sp.r1_0[1]);
+                } else {
+                    dpx = dux - sp.r2_0[1] * thj + sp.r1_0[1] * thi;
+                    dpy = duy + sp.r2_0[0] * thj - sp.r1_0[0] * thi;
+                }
+                const double dun = ncx * dpx + ncy * dpy;
+                const double dus = tcx * dpx + tcy * dpy;
+                sumDs += dus;
+                double a = 1.0, da = 0.0;
+                evalStripShare2D(sp.strip_y, sp.strip_d, iface.b, dus, a, da);
+                if (a > maxShare) maxShare = a;
+                const double e = -dun / sp.L;
+                if (e > maxStrain) maxStrain = e;
+            }
+            const double meanDs = sumDs / static_cast<double>(iface.springs.size());
+            if (std::fabs(meanDs) >= iface.b && maxShare == 0.0 && maxStrain > 0.0) {
+                isApart = true;
+            }
+        }
+        if (isApart) {
+            iface.apart = true;
+            for (size_t s = 0; s < iface.springs.size(); ++s) {
+                iface.springs[s].state.sig_c = 0.0;
+                iface.springs[s].state.tau_c = 0.0;
+                iface.springs[s].trial.sig_c = 0.0;
+                iface.springs[s].trial.tau_c = 0.0;
+            }
+            return true;
+        }
+    }
+    return justSeparated;
+}
+
 inline void revertInterfaceTrial(Interface2DData& iface)
 {
     for (size_t s = 0; s < iface.springs.size(); ++s) {
@@ -2132,6 +2313,7 @@ inline void revertInterfaceTrial(Interface2DData& iface)
 inline void revertInterfaceToStart(Interface2DData& iface)
 {
     iface.separated = false;
+    iface.apart = false;
     iface.sigma2 = 0.0;
     for (size_t s = 0; s < iface.springs.size(); ++s) {
         iface.springs[s].state = MatrixSpringState();
@@ -2222,7 +2404,7 @@ inline void computeInterfaceResultantForce(
     fMid[0] = 0.0;
     fMid[1] = 0.0;
     fMid[2] = 0.0;
-    if (iface.springs.empty() && iface.rebars.empty()) return;
+    if (iface.apart || (iface.springs.empty() && iface.rebars.empty())) return;
 
     const double thi = qi[2];
     const double thj = qj[2];
@@ -2312,7 +2494,7 @@ inline void computeInterfaceResultantForce(
 
 // Categorical interface state code (priority 4 > 3 > 2 > 1 > 0; (code==4) == separated):
 //   0 = intact, 1 = cracked, 2 = shear_slip, 3 = crushed, 4 = separated.
-inline uint8_t computeInterfaceStateCode(const Interface2DData& iface)
+inline uint8_t computeInterfaceStateCode(const Interface2DData& iface, bool isModeA = false)
 {
     if (iface.separated) return 4;
     if (iface.mat.kind == MAT_ELASTIC) return 0;
@@ -2321,7 +2503,7 @@ inline uint8_t computeInterfaceStateCode(const Interface2DData& iface)
     const double epsCr = (iface.mat.E > 0.0) ? (iface.mat.ft / iface.mat.E) : 0.0;
     for (size_t s = 0; s < iface.springs.size(); ++s) {
         const MatrixSpringState& st = iface.springs[s].state;
-        if (st.eps_cut_c > 0.0 ||
+        if ((!isModeA && st.eps_cut_c > 0.0) ||
             (iface.mat.eps_cu > 0.0 && st.eps_max_c >= iface.mat.eps_cu)) {
             return 3;
         }
@@ -2332,20 +2514,25 @@ inline uint8_t computeInterfaceStateCode(const Interface2DData& iface)
                                 (iface.mat.G * iface.springs[s].shear_cf) > 0.0);
             bool shearSlip = false;
             if (st.sig_c < 0.0) {
-                const bool usePrincipal = (isP4a && iface.mat.principal);
-                const double resEff = usePrincipal
-                    ? std::min(iface.mat.res_shear_factor, 1.0)
-                    : iface.mat.res_shear_factor;
-                const double kCur = (usePrincipal && s < iface.springK.size())
-                    ? iface.springK[s]
-                    : 0.0;
-                const double cCoh = usePrincipal
-                    ? p4bCohesion2D(iface.mat, kCur, st.sig_c)
-                    : iface.mat.tau0;
-                const double c0 = std::max(0.0, 1.0 - resEff) * cCoh;
-                const double tauLim = resEff * cCoh
-                    + (isP4a ? (c0 * std::exp(-st.x)) : 0.0)
-                    + iface.mat.mu * (-st.sig_c);
+                double tauLim = 0.0;
+                if (isModeA && st.cut) {
+                    tauLim = iface.mat.mu * (-st.sig_c);
+                } else {
+                    const bool usePrincipal = (isP4a && iface.mat.principal);
+                    const double resEff = usePrincipal
+                        ? std::min(iface.mat.res_shear_factor, 1.0)
+                        : iface.mat.res_shear_factor;
+                    const double kCur = (usePrincipal && s < iface.springK.size())
+                        ? iface.springK[s]
+                        : 0.0;
+                    const double cCoh = usePrincipal
+                        ? p4bCohesion2D(iface.mat, kCur, st.sig_c)
+                        : iface.mat.tau0;
+                    const double c0 = std::max(0.0, 1.0 - resEff) * cCoh;
+                    tauLim = resEff * cCoh
+                        + (isP4a ? (c0 * std::exp(-st.x)) : 0.0)
+                        + iface.mat.mu * (-st.sig_c);
+                }
                 const double tol = 1.0e-5 * std::max(1.0, tauLim);
                 if (tauLim > 0.0 && std::fabs(st.tau_c) >= tauLim - tol) {
                     shearSlip = true;

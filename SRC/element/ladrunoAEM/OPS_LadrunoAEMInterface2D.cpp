@@ -342,6 +342,14 @@ void* OPS_LadrunoAEMInterface2D(void)
     mat.kind = LadrunoAEMKernel2D::MAT_CONCRETE;
   } else if (hasGf) {
     mat.kind = LadrunoAEMKernel2D::MAT_GF_ONLY;
+    // Mode A (-gf without -concrete): keep built-in fc reachable by initial E at eps_c0
+    // so the compression envelope stays continuous and passive when E < fc/eps_c0.
+    if (mat.E > 0.0 && mat.eps_c0 > 0.0) {
+      const double eEc0 = mat.E * mat.eps_c0;
+      if (mat.fc > eEc0) {
+        mat.fc = eEc0;
+      }
+    }
   } else {
     mat.kind = LadrunoAEMKernel2D::MAT_ELASTIC;
   }
