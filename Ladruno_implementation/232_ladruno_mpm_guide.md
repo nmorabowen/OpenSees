@@ -360,10 +360,15 @@ acceleration take FLIP increments (`mpm flip`, default 1); quasi-static leaves v
   - `full` is unsymmetric for every material. `mpm analyze` therefore refuses a symmetric-storage system
     with it: `BandSPD`, `ProfileSPD` (also what a deck that names no system gets), `SProfileSPD`,
     `SparseSPD`, the distributed SPD systems, and PARDISO with a symmetric matrix type. Use UmfPack,
-    SparseGEN, FullGeneral or `system Pardiso` (matType 0), or `mpm tangent reduced`. `reduced` is symmetric
-    only for an associated material: with a non-associated one (DruckerPrager with `rhoBar` different from
-    `rho`) it is unsymmetric too. `mpm analyze` admits it on a symmetric system, but Newton can cut steps
-    there: use an unsymmetric system.
+    SparseGEN, FullGeneral or `system Pardiso` (matType 0), or `mpm tangent reduced`.
+  - **A non-associated DruckerPrager needs an unsymmetric system under every setting (#1509).** With `rhoBar`
+    different from `rho` its own tangent is unsymmetric, so `reduced` and `mpm kinematics small` do not help:
+    `mpm analyze` refuses the symmetric-storage systems above for the assembled solver and names the material and
+    both numbers. It reads them at every call, so a value set by a `parameter` counts, and so does a restored one.
+    `rhoBar` equal to `rho` (up to rounding, 1e-12 relative) is admitted, 0 and 0 included. One small asymmetry is
+    admitted with it: when `delta2` is above 0, a point on the cone and on the tension cut-off at once has an
+    unsymmetric tangent for equal values too (6e-3 of the elastic modulus at `delta2` = 50).
+    `mpm solver matrixFree` stores no matrix and is not concerned.
   - `betaK` damping always uses the `reduced` matrix, because the damping force is part of the residual.
     `reactions -rayleigh` and `eleResponse <ele> dampingForces` report that force, also for a two-phase
     body (nothing at the pressures). `inertialForces` is `dynamicForces` minus `forces` minus
@@ -421,12 +426,12 @@ blocks, and the size of the last one. Measurements: `298_mpm_matrix_free_implici
 | `mpm emptyNodes`, `mpm cut`, `mpm tagBase` | above |
 | `mpm info g2p\|acceptedSteps\|retries\|domainChanges\|connectivityChanges\|gridNodes\|mode` | counters (`g2p` counts G2P passes, one per accepted step) |
 | `mpm info dtHistory\|gridNodeTags` | lists |
-| `mpm debug failAttempt <k> [<m>] [afterTrial]` / `mpm debug reseed default\|always\|skip` / `mpm debug tangentCheck <scale> <eps>` | test hooks: fail the first m attempts of step k (`afterTrial`: after the material update, so the retry starts from a reverted trial state); the element tangent K against central differences K_FD, as [largest, mean ‖K − K_FD‖ / max(‖K‖, ‖K_FD‖), index of the largest, its ‖K‖, count, elements entering an opening or open (WP-320: left out of the first four), the largest ‖K_FD‖ / ‖K_e‖ over those, the smallest ‖K‖ / ‖K_e‖ over the others]; K is the one of the current `mpm tangent`, and a two-phase particle is checked on its displacement block (WP-318); recreate every node each step, or skip `domainChange()` on a step with no support change (wrong on purpose: W1) |
+| `mpm debug failAttempt <k> [<m>] [afterTrial]` / `mpm debug reseed default\|always\|skip` / `mpm debug tangentCheck <scale> <eps>` | test hooks: fail the first m attempts of step k (`afterTrial`: after the material update, so the retry starts from a reverted trial state); the element tangent K against central differences K_FD, as [largest, mean ‖K − K_FD‖ / max(‖K‖, ‖K_FD‖), index of the largest, its ‖K‖, count, elements entering an opening or open (WP-320: left out of the first four), the largest ‖K_FD‖ / ‖K_e‖ over those, the smallest ‖K‖ / ‖K_e‖ over the others]; K is the one of the current `mpm tangent`, and a two-phase particle is checked on its displacement block (WP-318); recreate every node each step, or skip `domainChange()` on a step with no support change (wrong on purpose: W1). `tangentCheck`, `affineCheck`, `particleBlocks` and `assemble` need particle elements: under `mpm solver matrixFree` they make them for the call and leave the host as they found it (#1510) |
 
 **Refused in mode A (loudly).** Both solvers refuse every setting that the table "Settings by mode"
 marks `refuses`. The matrix-free solver also refuses any transient integrator but Newmark, and a free FE
 DOF. The assembled one refuses: a symmetric-storage system under `mpm tangent full` with the hypo
-kinematics (above); any transient integrator but Newmark, HHT, GeneralizedAlpha
+kinematics, and under every setting with a DruckerPrager particle whose `rhoBar` is not its `rho` (both above); any transient integrator but Newmark, HHT, GeneralizedAlpha
 (`LadrunoHHT`, `LadrunoGeneralizedAlpha` included, until a test admits them);
 `VariableTransient`; any static integrator but `LoadControl` and, on an FE node,
 `DisplacementControl` (WP-232n: never on a grid node, never with a moving gridvel) — every
@@ -447,7 +452,8 @@ run the particle elements either: they move only inside `mpm analyze`.
 
 **Restart.** `database File <name>`, `save <n>` between `mpm analyze` calls (after the first
 mode-A step), then `restore <n>` — in the same process after `wipe` and `model basic …`, or in a
-new one — rebuild your analysis and continue. The particle state, the elements and their
+new one — rebuild your analysis and continue. Without `wipe` the analysis you have can go on too: it gives the
+same bits as a new one (#1512; before, it could end the process with a segmentation fault). The particle state, the elements and their
 materials, the grid nodes and the counters come back; re-issue `mpm output`. Right after a restore and
 until the next step, `mpm debug seam` returns zeros and `nodeReaction` of a tied node is 0 (a call of
 `reactions` then gives the node's other forces, without the tie's). In both modes, a database older than pack
@@ -737,7 +743,7 @@ Interface `tests/mpm_soil_interface.md` (D1–D23); results [[232k_mpm_soil_mode
   a non-zero stage would miss the walk, and is refused. `mpm stage` takes 0 or 1 for SANISAND and HS
   (DruckerPrager 0/1/2). Restart packs older than 4 are refused with soil particles.
 - **Symmetric systems** (ProfileSPD, BandSPD, SparseSYM, PARDISO symmetric) are refused in
-  mode A with a SANISAND or HS particle unless `-implex` (its material tangent is the frozen isotropic
+  mode A with a DruckerPrager particle whose `rhoBar` is not its `rho`, and with a SANISAND or HS particle unless `-implex` (its material tangent is the frozen isotropic
   elastic one). With `-implex` they also need `mpm tangent reduced` or `mpm kinematics small`: the
   default `full` is unsymmetric for every material (WP-318).
 - **Refusals.** A trial refusal fails the step (mode F) or cuts it (mode A), naming particle,

@@ -33,3 +33,10 @@ a duplicate: never clean a Parameter whose target survives.
 
 The rebuild is no longer silent: on a datastore, `Domain::recvSelf` prints one WARNING naming the
 Parameter tags and the recorder count it deletes (#1301); they still have to be re-issued.
+
+#### Follow-up (WP-1509)
+
+"Harmless for the numbers" held only for an analysis built again after the restore. The rebuilt Domain takes the saved
+stamp, so an analysis that was kept could see no change and use deleted nodes: a segmentation fault when exactly one step
+had followed the save (#1512). `mpm analyze` now raises the stamp in that case. The plain finite element case is in the quirk
+"`restore` without `wipe` and with the same transient analysis".
