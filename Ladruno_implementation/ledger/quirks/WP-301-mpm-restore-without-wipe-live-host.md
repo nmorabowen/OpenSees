@@ -40,3 +40,14 @@ Parameter tags and the recorder count it deletes (#1301); they still have to be 
 stamp, so an analysis that was kept could see no change and use deleted nodes: a segmentation fault when exactly one step
 had followed the save (#1512). `mpm analyze` now raises the stamp in that case. The plain finite element case is in the quirk
 "`restore` without `wipe` and with the same transient analysis".
+
+**Not repaired: the grid conditions double when no step followed the save.** The restore then reaches the live host, and
+`unpackState` clears `hostSPTags` without `removeHostSPs()`: the old SP_Constraints stay in the pattern and no one owns them.
+The next step adds its own. In assembled mode A, for a new analysis as for a kept one, on builds before WP-1509 too:
+
+- a wrong answer without a message where a `gridvel` moves (Transformation, Penalty) or ends (Penalty): velocities off by
+  their own size;
+- too many equations, a singular matrix, under Lagrange;
+- under Penalty and Lagrange the process ends (`exit(-1)`) once the node of an old constraint is retired, as `mpm reset` does.
+
+`wipe` before the restore avoids it. A step between the save and the restore does too: the Domain is then rebuilt.

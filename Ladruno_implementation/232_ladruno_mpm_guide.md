@@ -365,9 +365,11 @@ acceleration take FLIP increments (`mpm flip`, default 1); quasi-static leaves v
     different from `rho` its own tangent is unsymmetric, so `reduced` and `mpm kinematics small` do not help:
     `mpm analyze` refuses the symmetric-storage systems above for the assembled solver and names the material and
     both numbers. It reads them at every call, so a value set by a `parameter` counts, and so does a restored one.
-    `rhoBar` equal to `rho` (up to rounding, 1e-12 relative) is admitted, 0 and 0 included. One small asymmetry is
-    admitted with it: when `delta2` is above 0, a point on the cone and on the tension cut-off at once has an
-    unsymmetric tangent for equal values too (6e-3 of the elastic modulus at `delta2` = 50).
+    An elastic stage (`mpm stage` 0) is refused too. `rhoBar` equal to `rho` (up to rounding, 1e-12 relative) is
+    admitted, 0 and 0 included. One asymmetry is admitted with it: when `delta2` is above 0, a point on the cone and on
+    the tension cut-off at once has an unsymmetric tangent for equal values too. It grows with `delta2` T0 / (9K),
+    T0 = sqrt(2/3) sigmaY / `rho`: about 1 % of the elastic modulus at 0.03 and 10 % at 0.3. An unsymmetric system
+    avoids it.
     `mpm solver matrixFree` stores no matrix and is not concerned.
   - `betaK` damping always uses the `reduced` matrix, because the damping force is part of the residual.
     `reactions -rayleigh` and `eleResponse <ele> dampingForces` report that force, also for a two-phase
@@ -454,7 +456,10 @@ run the particle elements either: they move only inside `mpm analyze`.
 mode-A step), then `restore <n>` — in the same process after `wipe` and `model basic …`, or in a
 new one — rebuild your analysis and continue. Without `wipe`, `mpm analyze` can go on with the analysis
 you have: it gives the same bits as a new one (#1512; before, it could end the process with a segmentation
-fault). Plain `analyze` still needs a new one. The particle state, the elements and their
+fault). Plain `analyze` still needs a new one. Keep the whole analysis or build it all again: `integrator`
+alone, after such a restore or after `mpm reset`, can end the process (stock OpenSees, not repaired). Do not
+restore without `wipe` when no step followed the save: the old grid conditions stay beside the new ones, and the
+answer is wrong where a `gridvel` moves or ends (not repaired). The particle state, the elements and their
 materials, the grid nodes and the counters come back; re-issue `mpm output`. Right after a restore and
 until the next step, `mpm debug seam` returns zeros and `nodeReaction` of a tied node is 0 (a call of
 `reactions` then gives the node's other forces, without the tie's). In both modes, a database older than pack
