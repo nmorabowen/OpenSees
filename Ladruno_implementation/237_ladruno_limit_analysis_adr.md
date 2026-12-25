@@ -14,7 +14,7 @@ related:
   - "Fork ADR 236 (draft PR #1117): material history transfer; not a dependency of Level A"
   - "apeGmsh ADR 0136 (apeGmsh#3052, accepted and merged 2026-12-14): adaptive mesh convergence; needed from P4"
 tags: [adr, limit-analysis, conic-optimization, bounds, certificate, apegmsh, wp-237]
-updated: 2026-12-24
+updated: 2026-12-25
 ---
 
 # ADR 237 — Certified finite-element limit analysis
@@ -991,7 +991,7 @@ P0 is complete only when all of these are demonstrated:
 | K2 | the thin-slab strip fails after operator tests pass, or no Upper formulation passes the true-3D gate at `phi = 0, 10, 20`. A 30-degree Drucker-Prager miss after the box correction withholds that claim instead (§10.1) | stop and rethink the formulation |
 | K3 | certified Lower above certified Upper for one problem | stop the program |
 | K4 | solver integration disturbs the default build | keep or repair the run-time adapter before going on |
-| K5 | after adaptivity, the certified gap cannot separate the result it must judge | label the 3D result limited evidence and ask the owner |
+| K5 | after adaptivity, the certified gap cannot separate the result it must judge. Read since 2026-12-25 as a certified gap above 0.20 (§19.2) | label the 3D result limited evidence and ask the owner |
 
 A failed gap gate keeps P0 open but is not a kill rule by itself. Thresholds are not tuned to reach a reference, and neither is an element, tolerance or mesh rule.
 
@@ -1080,6 +1080,20 @@ are in §14.1.
 (PARDISO 439 s and 2.7 GB, `faer` 3,212 s and 17 GB, neither certified), the day after #1118 recorded that no mesh-5 Lower existed. The
 acceptance moves no limit, gate line or kill threshold. The [proposed] reading in §14.1 does widen what counts as an open path in K1 and in
 §14.4, because Clarabel with MKL PARDISO now counts.
+
+**K5 as a number, and the first target, decided by the owner on 2026-12-25, after results.**
+
+- **K5.** A bracket catches an error of a finite-element analysis only above about half its gap. An angle meets K5 when both bounds are certified on
+  one mesh with a gap of at most 0.20, which catches errors of about 10 %. Until then its 3D result is labelled limited evidence. The P4 gap limits
+  `MAX_GAP_3D_VM` and `MAX_GAP_3D_DP` do not move.
+- **Target.** A bonded square footing of 2 m on associated soil with weight, a 10 kPa surcharge and `phi = 20` degrees. The weightless
+  `phi = 20` footing of the contract is the first step. The fork's `Ladruno_files/testbed/hypo_bearing` footing, which was named before, cannot be
+  bracketed as it stands: its flow is not associated, so the Lower would not hold, and its footing is smooth, which the contract does not cover.
+
+*Disclosure.* The best certified gaps on one mesh were known, by checker 0.3.1, fixed and roller walls: 0.147 and 0.202 at `phi = 0`, 0.143 and 0.166
+at 10, 0.238 and 0.245 at 20, 0.402 and 0.402 at 30 degrees. So the bar passes `phi = 10` and one wall type at `phi = 0`. The 0.143 needed 25,169
+tetrahedra; the same case has 0.201 at 12,896. In the first comparison, on the roller case at `phi = 10`, the bracket rejected finite-element
+meshes that were 27 % and 3 % above the Upper and passed one still about 5 % too high. These runs are not in this repository.
 
 **Working defaults, proposed, not decided one by one.** They are the design to build to since the acceptance, and each is still confirmed
 before the step it names. The acceptance does not start P1: the owner decided on 2026-12-23 that the C++ engine (237f) waits for P0 exit and
@@ -1201,6 +1215,7 @@ This records the method of the table in §10.1. It is not a reference implementa
   an exact field (§11.1 to §11.3); R15 and R16 wait for the owner, and checker versions up to 0.3.0 are withdrawn (§19.2). No limit, gate line
   or kill threshold moves.
 - **2026-12-24, OD8.** The owner accepted R15 and R16 as written, after results (§11.1, §19.2). Text only.
+- **2026-12-25, K5 and the first target.** K5 is read as a gap above 0.20, and the target is an associated footing at `phi = 20` degrees; both after results (§18.3, §19.2).
 
 ## Implementation log
 
