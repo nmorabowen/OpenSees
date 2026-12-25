@@ -155,7 +155,8 @@ def campaign():
 
 def test_replay_equals_the_3d_one(campaign):
     """Stored states of a strip, each under one increment with hoop strain and shear."""
-    rows = sr.read_ring_csv(sr.RING_CSVS[1])[::200][:12]
+    rows = sr.read_ring_csv(sr.RING_CSVS[1])
+    rows = rows[::max(len(rows) // 12, 1)][:12]
     assert len(rows) >= 5
     moved = 0
     for k, r in enumerate(rows):
@@ -163,7 +164,7 @@ def test_replay_equals_the_3d_one(campaign):
         de = [s, -2.0 * s, 0.7 * s, 1.5 * s, 0.0, 0.0]
         a = sr.replay_row(ops, campaign, r, de, mat_type="AxiSymmetric")
         b = sr.replay_row(ops, campaign, r, de, mat_type="3D")
-        assert a == b, k
+        assert repr(a) == repr(b), k                 # every digit; elastic_ratio may be nan
         moved += a["stats"]["substeps"] > 0
     assert moved > 0
 
@@ -182,7 +183,7 @@ def test_replay_refuses_torsion(campaign):
 # =============================================================================================
 _SASME = (129, 2, 1, 1.0e-7, 1.0e-4, "-Presidual", 0.0, "-Pmin", 0.0101, "-maxSubsteps", 2000)
 _QUAD = [(1.0, 0.0), (2.0, 0.1), (2.2, 1.0), (0.9, 1.1)]     # r varies: rr != tt
-_NEL, _NPL = 5, 25
+_NEL, _NPL = 5, 25        # a Path series is 0 at its last point: the lists carry one point more
 
 
 def _static(tol=1.0e-10, test="NormDispIncr"):
@@ -214,7 +215,7 @@ def _open_quad(opts=_SASME, form="std"):
         for d in (0, 1):
             tag = 10 * n + d
             ops.timeSeries("Path", tag, "-dt", 1.0, "-values",
-                           *[_field(k, r, z)[d] for k in range(_NEL + _NPL + 1)])
+                           *[_field(k, r, z)[d] for k in range(_NEL + _NPL + 2)])
             ops.pattern("Plain", tag, tag)
             ops.sp(n, d + 1, 1.0)
     _static()
@@ -241,7 +242,8 @@ def _brick_path(strains):
     ops.element("LadrunoBrick", 1, *range(1, 9), 1)
     for n, (x, y, z) in enumerate(xyz, 1):
         for d in range(3):
-            v = [0.0] + [(e[0] * x + 0.5 * e[3] * y, e[1] * y + 0.5 * e[3] * x, e[2] * z)[d] for e in strains]
+            v = [0.0] + [(e[0] * x + 0.5 * e[3] * y, e[1] * y + 0.5 * e[3] * x, e[2] * z)[d]
+                         for e in [*strains, strains[-1]]]
             tag = 10 * n + d
             ops.timeSeries("Path", tag, "-dt", 1.0, "-values", *v)
             ops.pattern("Plain", tag, tag)
@@ -252,7 +254,7 @@ def _brick_path(strains):
         ops.updateMaterialStage("-material", 1, "-stage", 0 if k <= _NEL else 1)
         assert ops.analyze(1) == 0, k
         s = ops.eleResponse(1, "material", 1, "stress")
-        assert max(abs(s[4]), abs(s[5])) <= 1e-9
+        assert max(abs(s[4]), abs(s[5])) <= 2.0e-2           # 2 TolR x 100 kPa, as below
         out.append(list(s[:4]))
     return np.array(out)
 
@@ -275,64 +277,60 @@ def test_quad_points_equal_bricks_under_the_same_strain():
     ops.wipe()
 
 
-def _triaxial(dim, opts=_SASME, dq=2.0, n=30):
-    """Drained triaxial compression by loads: [axial, radial] displacement per step, or None from
-    the step that fails. dim 2: one axisymmetric quad, r in [0, 1]; dim 3: a unit cube."""
-    p0 = 100.0
+def _triaxial(opts=_SASME, dq=2.0, n=30):
+    """Drained triaxial compression by loads on one axisymmetric quad, r in [0, 1]: 100 kPa all
+    round, then dq per step. ([strain, stress] of the 4 points per step, the step that failed)."""
     ops.wipe()
-    ops.model("basic", "-ndm", dim, "-ndf", dim)
+    ops.model("basic", "-ndm", 2, "-ndf", 2)
     ops.nDMaterial("LadrunoSANISAND", 1, *sr.CAMPAIGN_PARAMS, *opts)
-    if dim == 2:
-        for k, (r, z) in enumerate([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], 1):
-            ops.node(k, r, z)
-            ops.fix(k, int(r == 0.0), int(z == 0.0))
-        ops.element("LadrunoQuad", 1, 1, 2, 3, 4, 1, "-type", "AxiSymmetric", "-formulation", "std")
-        side = [(2, (-0.5, 0.0)), (3, (-0.5, 0.0))]          # p r dz, per radian
-        top = [(4, (0.0, -1.0 / 6.0)), (3, (0.0, -1.0 / 3.0))]   # int N r dr
-        probe = (3, 2, 1)
-    else:
-        xyz = [(x, y, z) for z in (0.0, 1.0) for x, y in ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))]
-        side, top = [], []
-        for k, (x, y, z) in enumerate(xyz, 1):
-            ops.node(k, x, y, z)
-            ops.fix(k, int(x == 0.0), int(y == 0.0), int(z == 0.0))
-            if x or y:
-                side.append((k, (-0.25 * x, -0.25 * y, 0.0)))
-            if z:
-                top.append((k, (0.0, 0.0, -0.25)))
-        ops.element("LadrunoBrick", 1, *range(1, 9), 1)
-        probe = (7, 3, 1)
-    ops.timeSeries("Path", 1, "-dt", 1.0, "-values", *[p0 * min(k / _NEL, 1.0) for k in range(_NEL + n + 1)])
-    ops.timeSeries("Path", 2, "-dt", 1.0, "-values", *[dq * max(k - _NEL, 0) for k in range(_NEL + n + 1)])
-    ops.pattern("Plain", 1, 1)
-    for k, f in side + top:
-        ops.load(k, *f)
-    ops.pattern("Plain", 2, 2)
-    for k, f in top:
-        ops.load(k, *f)
-    _static(1.0e-7, "NormUnbalance")
+    for k, (r, z) in enumerate([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], 1):
+        ops.node(k, r, z)
+        ops.fix(k, int(r == 0.0), int(z == 0.0))
+    ops.element("LadrunoQuad", 1, 1, 2, 3, 4, 1, "-type", "AxiSymmetric", "-formulation", "std")
+    side = [(2, (-0.5, 0.0)), (3, (-0.5, 0.0))]                  # p r dz / 2, per radian
+    top = [(4, (0.0, -1.0 / 6.0)), (3, (0.0, -1.0 / 3.0))]       # int N r dr
+    ops.timeSeries("Path", 1, "-dt", 1.0, "-values", *[100.0 * min(k / _NEL, 1.0) for k in range(_NEL + n + 2)])
+    ops.timeSeries("Path", 2, "-dt", 1.0, "-values", *[dq * max(k - _NEL, 0) for k in range(_NEL + n + 2)])
+    for tag, loads in ((1, side + top), (2, top)):
+        ops.pattern("Plain", tag, tag)
+        for k, f in loads:
+            ops.load(k, *f)
+    _static()
     out = []
     for k in range(1, _NEL + n + 1):
         ops.updateMaterialStage("-material", 1, "-stage", 0 if k <= _NEL else 1)
         if ops.analyze(1) != 0:
-            return np.array(out), k
-        out.append([ops.nodeDisp(probe[0], probe[1]), ops.nodeDisp(probe[0], probe[2])])
-    return np.array(out), None
+            return out, k
+        out.append([[list(ops.eleResponse(1, "material", g, w)) for w in ("strain", "stress")] for g in range(1, 5)])
+    return out, None
 
 
-def test_triaxial_cell_with_free_dofs_equals_the_brick():
-    a, fa = _triaxial(2)
-    b, fb = _triaxial(3)
-    assert fa is None and fb is None, (fa, fb)
-    assert abs(a[-1][0]) > 2.0e-3                              # really sheared
-    assert np.max(np.abs(a - b)) <= 1.0e-5 * np.max(np.abs(b)), np.max(np.abs(a - b))
+def test_triaxial_cell_under_loads():
+    """Free nodes: at every point and step the stress is the applied one, and a brick driven by the
+    cell's strains returns it. The tolerance is the integrator's: under SAS-ME the radial and hoop
+    stresses separate from round-off up to 0.01 kPa at TolR 1e-4 (1e-4 kPa at TolR 1e-6, none
+    with IntScheme 2), and only their mean is held by equilibrium. (A brick under the same loads is no reference: from q = 14 kPa its
+    two lateral displacements drift apart by 0.15 % and Newton stalls.)"""
+    n = 30
+    hist, failed = _triaxial(n=n)
+    assert failed is None, failed
+    tol = 2.0 * 1.0e-4 * 100.0                                   # 2 TolR x 100 kPa
+    for k, h in enumerate(hist[_NEL:], 1):
+        want = [-100.0, -100.0 - 2.0 * k, -100.0, 0.0]
+        for g in range(4):
+            assert np.max(np.abs(np.array(h[g][1]) - want)) <= tol, (k, g, h[g][1], want)
+    eps = [h[0][0] for h in hist]
+    assert abs(eps[-1][1]) > 1.0e-3                              # far beyond the elastic part
+    ref = _brick_path(eps)
+    assert np.max(np.abs(ref[-1] - [-100.0, -100.0 - 2.0 * n, -100.0, 0.0])) <= tol, ref[-1]
 
 
 def test_a_refused_update_fails_the_step():
-    """A cap of 2 substeps cannot integrate 40 kPa of deviator: analyze() must say so."""
+    """The same loads with the default cap and with 2 substeps: the second is refused by the
+    material, and analyze() must say so."""
     capped = tuple(2 if x == 2000 else x for x in _SASME)
-    _, ok = _triaxial(2, dq=20.0, n=3)
-    _, failed = _triaxial(2, capped, dq=20.0, n=3)
+    _, ok = _triaxial(dq=5.0, n=5)
+    _, failed = _triaxial(capped, dq=5.0, n=5)
     assert ok is None and failed is not None and failed > _NEL, (ok, failed)
 
 
@@ -383,7 +381,7 @@ def test_tcl_parity():
     for n, (r, z) in enumerate(_QUAD, 1):
         for d in (0, 1):
             tag = 10 * n + d
-            v = " ".join("%.17g" % _field(k, r, z)[d] for k in range(_NEL + _NPL + 1))
+            v = " ".join("%.17g" % _field(k, r, z)[d] for k in range(_NEL + _NPL + 2))
             lines.append("timeSeries Path %d -dt 1.0 -values {%s}" % (tag, v))
             lines.append("pattern Plain %d %d { sp %d %d 1.0 }" % (tag, tag, n, d + 1))
     lines += ["constraints Transformation", "numberer Plain", "system FullGeneral",

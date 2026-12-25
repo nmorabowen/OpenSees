@@ -120,7 +120,7 @@ def _source(name=None):
 def _mutate(name):
     s = _source(name)
     for old, new in MUTANTS[name][0]:
-        want = 2 if name == "flag_not_in_getCopy" else 1
+        want = 3 if name == "flag_not_in_getCopy" else 1     # one per view (#1506 added the third)
         assert s.count(old) == want, f"mutant {name}: its anchor is gone (found {s.count(old)}): {old!r}"
         s = s.replace(old, new)
     return s
