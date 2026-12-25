@@ -1579,17 +1579,22 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   // ---- 2c. WP-1483: the two-level cycle, one damped node-block sweep on each side of a coarse correction
   // coarseState: 0 not built, 1 in use, -1 unusable for the current linearization. What one linearization built
   // serves the next ones of the step too (WP-1500), until it has cost about as many extra iterations as a new
-  // build is worth. The first solve that ran on it from its first iteration sets the measure, iterations per decade
-  // of the residual; until then nothing is held against it. A folded matrix that is refused, or whose cycles do
-  // not work when it is new, is built again without folding, and so are the others of the step.
+  // build is worth. The solve it was made for sets the measure, iterations per decade of the residual, if it ran on
+  // the build from its first iteration. A build made in the middle of a solve has no measure and serves that solve
+  // only: with friction and a load reversal the tangent of the next iterate can be a different one, and a poor aged
+  // build must not set its own measure. An aged build given up in the middle of a solve has saved nothing, so the
+  // next 4 iterates make their own; after the second such loss 8, and so on. A folded matrix that is refused, or
+  // whose cycles do not work when it is new, is built again without folding, and so are the others of the step.
   // Counts and not seconds, so that a run is repeatable; nothing outlives the step, so a restart needs nothing.
   MFCoarse coarse;
   int coarseState = 0;
   bool coarseSetUp = false, coarseFold = !cfg.checkCoarse, coarseHard = (cfg.coarseAfter <= 0);
   double coarseOmega = 1.0, coarseRate = 0.0, coarseExcess = 0.0;   // rate 0 = not measured yet
   int coarseAge = 0;                             // linearizations since the build
+  int coarseHold = 0, coarseHoldNext = 4;        // linearizations still to make their own; after the next loss
   const double coarseWorth = 8.0;                // iterations: a build against a cycle, at 65,000 to 522,000 particles
   std::vector<double> coarseNodal, coarseBlk, cycR, cycX;
+  auto holdReuse = [&]() { coarseHold = coarseHoldNext; coarseHoldNext *= 2; };
   auto checkCoarse = [&]() {                     // P^T (K (P x)), one column at a time, against the assembled matrix
     std::vector<double> x, y, z;
     double top = 0.0, bad = 0.0;
@@ -1786,8 +1791,8 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           trialMatchesU = true;
         }
         if (!buildLinearization()) return false;
-        if (coarseState == 1 && coarseExcess < coarseWorth) coarseAge++;
-        else coarseState = 0;
+        if (coarseState == 1 && coarseHold == 0 && coarseRate > 0.0 && coarseExcess < coarseWorth) coarseAge++;
+        else { coarseState = 0; coarseHold = std::max(0, coarseHold - 1); }
       }
       int itSolve = 0, nAmplify = 0, nCycle = 0;
       double cycleStart = 0.0;                   // the residual when this solve's cycles began
@@ -1833,11 +1838,13 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           stats.krylovIters++;
           // Safeguard: a sound cycle leaves less of V[j] than there was, but for a few early ones. One that keeps
           // amplifying (31 to 58 % of the iterations with too large a damping, at most 4 % otherwise) is dropped.
+          // An aged one sooner: on a sliding slope it can amplify from the first cycle on.
           if (cycled) {
             double left = 0.0;
             for (int dof = 0; dof < nDof; dof++) left += (V[j][dof] - w[dof]) * (V[j][dof] - w[dof]);
-            if (left > 1.0 && ++nAmplify == 10) {
+            if (left > 1.0 && ++nAmplify == (coarseAge > 0 ? 2 : 10)) {
               nAmplify = 0;
+              if (coarseAge > 0) holdReuse();
               dropCoarse();
             }
           }
@@ -1883,7 +1890,10 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
 
           mUsed = j + 1;
           linNorm = std::fabs(e1[j + 1]);
-          if (cycled && coarseState == 1 && coarseRate > 0.0 && excessCycles() > 2.0 * coarseWorth) coarseState = 0;
+          if (cycled && coarseState == 1 && coarseRate > 0.0 && excessCycles() > 2.0 * coarseWorth) {
+            coarseState = 0;
+            holdReuse();
+          }
           if (linNorm <= targetLin || hNext <= 1e-15 * rCur) break;
         }
 

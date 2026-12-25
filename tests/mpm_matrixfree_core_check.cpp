@@ -780,7 +780,8 @@ bool foldCheck(int nd, Basis basis, FoldDeck deck)
 // WP-1500: a loose piece of material over a gap, held to the body by one row of nodes only. Folding can take that
 // tie away. With coarse grid and with node blocks the step must end in the same place, and no solve may fall back.
 // patterns = how often the step set up: 2 where folding is refused and the unfolded matrix takes over.
-struct LooseCase { const char *name; Basis basis; int nx, ny; double top, cx, cy, sp; int cn, cm, patterns; };
+// dt = 0 is a quasi-static step. With inertia the matrix is not singular, and only its amplifying cycles tell.
+struct LooseCase { const char *name; Basis basis; int nx, ny; double top, cx, cy, sp; int cn, cm, patterns; double dt; };
 int runLoose(const LooseCase &c, bool twoLevel, std::vector<double> &x, MFStats &m, int &patterns, std::string &err)
 {
   Engine eng;
@@ -800,11 +801,11 @@ int runLoose(const LooseCase &c, bool twoLevel, std::vector<double> &x, MFStats 
     for (int j = 0; j < c.cm; j++) if (!add(c.cx + i * c.sp, c.cy + j * c.sp)) return 1;
   ElasticMats mats(2, 1.0e7, 0.3);
   MFConfig cfg;
-  cfg.quasiStatic = true; cfg.massCutoff = 0.05; cfg.tol = 1e-6; cfg.twoLevel = twoLevel; cfg.coarseAfter = 0;
+  cfg.quasiStatic = c.dt == 0.0; cfg.massCutoff = 0.05; cfg.tol = 1e-6; cfg.twoLevel = twoLevel; cfg.coarseAfter = 0;
   DenseCoarseSolver lu;
   MFStepInput in;
   in.coarseSolver = &lu;
-  if (eng.advanceMatrixFree(0.02, 1.0, mats, cfg, in, m, err) != 0) return 1;
+  if (eng.advanceMatrixFree(c.dt == 0.0 ? 0.02 : c.dt, 1.0, mats, cfg, in, m, err) != 0) return 1;
   patterns = lu.patterns;
   x = eng.P.x;
   return 0;
@@ -827,12 +828,14 @@ bool looseCheck(const LooseCase &c)
   return ok;
 }
 
-// WP-1500: when a build is renewed, on a yielding slope of 4,080 particles.
-int runSlope(int steps, double load, int coarseAfter, int maxNewton, MFCoarseSolver &lu, MFStats &m, std::string &err)
+// WP-1500: when a build is renewed, on a yielding slope of 4,080 particles (`fine` 2). `friction`:
+// c 10 and 30 degrees without dilation instead of J2, and the last step shakes the slope.
+int runSlope(int steps, double load, int coarseAfter, int maxNewton, MFCoarseSolver &lu, MFStats &m, std::string &err,
+             bool friction = false, int fine = 2)
 {
   Engine eng;
-  const double x0[2] = {0.0, 0.0}, h = 0.625, s = h / 2, lp[3] = {s / 2, s / 2, s / 2}, zero[3] = {0, 0, 0};
-  const int n[2] = {64, 28};
+  const double x0[2] = {0.0, 0.0}, h = 1.25 / fine, s = h / 2, lp[3] = {s / 2, s / 2, s / 2}, zero[3] = {0, 0, 0};
+  const int n[2] = {32 * fine, 14 * fine};
   eng.setGrid(2, x0, h, n, err);
   eng.par.basis = BASIS_GIMP; eng.par.antiLocking = 1; eng.par.gravity[1] = -30.0;
   eng.fc.fixMask[0] = eng.fc.fixMask[1] = 1u; eng.fc.fixMask[2] = 3u;
@@ -844,23 +847,26 @@ int runSlope(int steps, double load, int coarseAfter, int maxNewton, MFCoarseSol
       if (eng.addParticle(id++, 1, 1, 2.0, s * s, q, lp, zero, 0, err) < 0) return 1;
     }
   }
-  NonAssocDPMats mats(2, eng.P.size(), 5.0e4, 0.3, 50.0, 0.0, 0.0);
-  mats.kF = 50.0;                                          // friction angle zero: J2
+  NonAssocDPMats mats(2, eng.P.size(), 5.0e4, 0.3, friction ? 10.0 : 50.0, friction ? 30.0 : 0.0, 0.0);
+  if (!friction) mats.kF = 50.0;                           // friction angle zero: J2
   MFConfig cfg;
   cfg.quasiStatic = true; cfg.tol = 1e-5; cfg.maxNewton = maxNewton; cfg.twoLevel = true; cfg.coarseAfter = coarseAfter;
   MFStepInput in;
   in.coarseSolver = &lu;
   for (int st = 0; st < steps; st++) {
     m = MFStats();
-    if (eng.advanceMatrixFree(1.0, load * (st + 1), mats, cfg, in, m, err) != 0) return 1;
+    const bool shake = friction && st == steps - 1;
+    if (shake) { cfg.quasiStatic = false; eng.par.gravity[0] = 9.0 * std::sin(0.4 * 3.14159265358979323846); }
+    if (eng.advanceMatrixFree(shake ? 0.1 : 1.0, shake ? load : load * (st + 1), mats, cfg, in, m, err) != 0) return 1;
   }
   return 0;
 }
-// The second Newton iterate meets an aged build whose cycles amplify nine times and then do nothing, so that it is
-// renewed after 16 iterations too many. The new build amplifies twice, which must not count as eleven times.
+// The second Newton iterate meets an aged build whose cycles amplify `bad` times and then do nothing. With 1 it is
+// renewed after 16 iterations too many, and the new build amplifies nine times, which must not count as ten; with
+// more it is let go after the second. `aged` counts its cycles.
 class ScriptedSolver : public DenseCoarseSolver {
  public:
-  int good = 1 << 30, builds = 0, solves = 0;
+  int good = 1 << 30, bad = 1, builds = 0, solves = 0, aged = 0;
   bool factor(int n, const std::vector<int> &ptr, const std::vector<int> &row, const std::vector<double> &val, bool np) override
   {
     builds++;
@@ -871,7 +877,8 @@ class ScriptedSolver : public DenseCoarseSolver {
   {
     DenseCoarseSolver::solve(b, x);
     const int at = solves++ - (builds == 1 ? good : 0);
-    const double f = at < 0 ? 1.0 : builds == 1 ? (at < 9 ? -50.0 : 0.0) : (builds == 2 && at < 2) ? -50.0 : 1.0;
+    if (builds == 1 && at >= 0) aged++;
+    const double f = at < 0 ? 1.0 : builds == 1 ? (at < bad ? -50.0 : 0.0) : (builds == 2 && bad == 1 && at < 9) ? -50.0 : 1.0;
     for (double &a : x) a *= f;
     return true;
   }
@@ -881,19 +888,32 @@ bool reuseCheck()
   std::string err;
   MFStats m;
   DenseCoarseSolver lu;
-  // near collapse the tangent changes little from one iterate to the next, and most builds serve several of them
-  bool ok = runSlope(2, 0.243, 80, 60, lu, m, err) == 0 && 2 * m.coarseBuilds <= m.newtonIters && m.coarseFallbacks == 0;
+  // near collapse, where aged builds often fail: a build costs about 8 iterations, and measured on the tail of a
+  // solve, or with credit for solves that need fewer iterations, the rule came to 2099 in all
+  bool ok = runSlope(2, 0.243, 80, 60, lu, m, err) == 0 && m.krylovIters + 8 * m.coarseBuilds < 2000 && m.coarseFallbacks == 0;
   std::printf("[%s] reuse near collapse: Newton %d, Krylov %d, builds %d, fallbacks %d %s\n", ok ? "PASS" : "FAIL",
               m.newtonIters, m.krylovIters, m.coarseBuilds, m.coarseFallbacks, err.c_str());
-  ScriptedSolver one, two;
-  runSlope(1, 0.2, 0, 1, one, m, err);                     // one iterate only, to count its cycles
-  two.good = m.krylovIters;
+  // a slope with friction is shaken: the first iterate is elastic and builds after 80 iterations, the next ones slide.
+  // That first build must not serve them. A build costs about 8 iterations; one for every iterate makes 353 in all
+  MFStats f;
+  const bool sliding = runSlope(2, 0.6, 80, 40, lu, f, err, true, 3) == 0 && f.krylovIters + 8 * f.coarseBuilds < 440 &&
+                       f.coarseFallbacks == 0;
+  std::printf("[%s] reuse with friction, shaken: Newton %d, Krylov %d, builds %d, fallbacks %d %s\n", sliding ? "PASS" : "FAIL",
+              f.newtonIters, f.krylovIters, f.coarseBuilds, f.coarseFallbacks, err.c_str());
+  ScriptedSolver one, two, three;
+  runSlope(1, 0.3, 0, 1, one, m, err);                     // one iterate only, to count its cycles
+  two.good = three.good = m.krylovIters;
+  three.bad = 100;
   err.clear();
-  MFStats r;
-  const bool renewed = runSlope(1, 0.2, 0, 25, two, r, err) == 0 && two.builds == 2 && r.coarseFallbacks == 0;
-  std::printf("[%s] reuse renewed in a solve: first iterate %d cycles; Newton %d, Krylov %d, builds %d, fallbacks %d %s\n",
-              renewed ? "PASS" : "FAIL", two.good, r.newtonIters, r.krylovIters, r.coarseBuilds, r.coarseFallbacks, err.c_str());
-  return ok && renewed;
+  // the build that was lost makes the next four iterates build their own, and those are all there are
+  MFStats r, q;
+  const bool renewed = runSlope(1, 0.3, 0, 25, two, r, err) == 0 && two.builds == r.newtonIters && two.aged > 16 &&
+                       two.aged < 25 && r.coarseFallbacks == 0 && runSlope(1, 0.3, 0, 25, three, q, err) == 0 &&
+                       three.aged == 2 && q.coarseFallbacks == 0;
+  std::printf("[%s] reuse renewed in a solve: first iterate %d cycles; aged %d and %d; Newton %d and %d, builds %d and %d, fallbacks %d and %d %s\n",
+              renewed ? "PASS" : "FAIL", two.good, two.aged, three.aged, r.newtonIters, q.newtonIters,
+              two.builds, three.builds, r.coarseFallbacks, q.coarseFallbacks, err.c_str());
+  return ok && sliding && renewed;
 }
 
 int runCoarseSuite()
@@ -902,10 +922,11 @@ int runCoarseSuite()
   for (int nd = 2; nd <= 3; nd++)
     for (Basis b : {BASIS_GIMP, BASIS_BSPLINE2, BASIS_BSPLINE3})
       for (FoldDeck deck : {FOLD_FULL, FOLD_FACE, FOLD_ODD_FACE, FOLD_AIR, FOLD_HOLES, FOLD_GAP}) if (!foldCheck(nd, b, deck)) rc = 1;
-  const LooseCase loose[] = {{"clump", BASIS_GIMP, 12, 9, 3.97, 6.05, 6.03, 0.45, 2, 2, 1},
-                             {"clump", BASIS_BSPLINE3, 12, 9, 3.97, 6.05, 6.03, 0.45, 2, 2, 1},
-                             {"block", BASIS_GIMP, 12, 12, 3.97, 4.05, 6.03, 0.5, 8, 4, 2},
-                             {"block", BASIS_BSPLINE2, 12, 12, 3.73, 4.96, 6.11, 0.5, 6, 4, 2}};
+  const LooseCase loose[] = {{"clump", BASIS_GIMP, 12, 9, 3.97, 6.05, 6.03, 0.45, 2, 2, 1, 0.0},
+                             {"clump", BASIS_BSPLINE3, 12, 9, 3.97, 6.05, 6.03, 0.45, 2, 2, 1, 0.0},
+                             {"block", BASIS_GIMP, 12, 12, 3.97, 4.05, 6.03, 0.5, 8, 4, 2, 0.0},
+                             {"block", BASIS_BSPLINE2, 12, 12, 3.73, 4.96, 6.11, 0.5, 6, 4, 2, 0.0},
+                             {"shaken", BASIS_BSPLINE2, 12, 12, 3.73, 4.96, 6.11, 0.5, 6, 4, 2, 1.0}};
   for (const LooseCase &c : loose) if (!looseCheck(c)) rc = 1;
   if (!reuseCheck()) rc = 1;
   const CoarseCase cases[] = {

@@ -10,8 +10,8 @@ tests/mpm_matrixfree_core_check.cpp includes only the ladrunoMPM headers
 * the R2-5 Taylor test of `tangentMatVec` (T1-T5, eps = 1e-2 ... 1e-6), and
 * WP-1483's coarse matrix (`--coarse`, 9 yielding decks): against P^T (K (P x)) column by column, the
   converged run against node blocks, and a coarse solver that always reports a singular matrix; and
-* WP-1500's folded matrix (also `--coarse`): 36 clouds of particles against P^T K P, 4 loose pieces over a gap
-  where folding can make it singular, and 2 checks of when a build is renewed.
+* WP-1500's folded matrix (also `--coarse`): 36 clouds of particles against P^T K P, 5 loose pieces over a gap
+  where folding can make it singular, and 3 checks of when a build is renewed.
 
 The Taylor rows are a regression guard on the tangent's consistency, not a proof of
 exactness: T1 (smallKin) is exact to round-off; T2-T5 (finite-step hypo, F-bar,
@@ -82,8 +82,8 @@ def test_cpp_matrixfree_coarse_grid(mf_exe):
     assert rc == 0, out
     assert len(re.findall(r"^\[PASS\] coarse", out, flags=re.M)) == 9, out
     assert len(re.findall(r"^\[PASS\] fold", out, flags=re.M)) == 36, out      # WP-1500: the 3^nd-point stencil
-    assert len(re.findall(r"^\[PASS\] loose", out, flags=re.M)) == 4, out
-    assert len(re.findall(r"^\[PASS\] reuse", out, flags=re.M)) == 2, out
+    assert len(re.findall(r"^\[PASS\] loose", out, flags=re.M)) == 5, out
+    assert len(re.findall(r"^\[PASS\] reuse", out, flags=re.M)) == 3, out
 
 
 @pytest.mark.t1
