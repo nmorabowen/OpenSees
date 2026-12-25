@@ -1095,9 +1095,20 @@ at 10, 0.238 and 0.245 at 20, 0.402 and 0.402 at 30 degrees. So the bar passes `
 tetrahedra; the same case has 0.201 at 12,896. In the first comparison, on the roller case at `phi = 10`, the bracket rejected finite-element
 meshes that were 27 % and 3 % above the Upper and passed one still about 5 % too high. These runs are not in this repository.
 
+**Three more decisions of the owner, 2026-12-25.**
+
+- **237f stays on hold** until the target above has a certified gap of at most 0.20. The time goes into the conic solve, the clearance solves and the
+  Python checker, and the engine speeds up none of them. First come a Lower solve that is reliable near 20,000 tetrahedra, `phi = 20` under the bar,
+  a compiled version of the checker's slow part, and a route for `phi = 0`.
+- **A bracket may take its two bounds from two meshes**, in principle. Each bound holds for the body and not for its mesh. It needs a contract amendment
+  with a hash of the problem without its mesh, a new checker version and its review. Until then a bracket has one mesh, for K5 too. This was decided
+  after results: the best pairs known give 0.201 (roller) and 0.231 (fixed) at `phi = 20`.
+- **O17: `limit-open-solver` becomes a required check** once the five WP-237 pull requests are merged and the job reports on every pull request. Today a
+  path filter leaves it out of most of them, and a required check that never reports would block them.
+
 **Working defaults, proposed, not decided one by one.** They are the design to build to since the acceptance, and each is still confirmed
 before the step it names. The acceptance does not start P1: the owner decided on 2026-12-23 that the C++ engine (237f) waits for P0 exit and
-a provisional K1 table for the four angles.
+a provisional K1 table for the four angles, and on 2026-12-25 that it waits for the first target (above).
 
 | ID | Default | Confirm before |
 |---|---|---|
@@ -1120,7 +1131,7 @@ a provisional K1 table for the four angles.
 | O13 | ADR 236 §6 questions | decide in D0; coordinate S1 with MPM | D1 |
 | O14 | ADR 0136 questions: Level A first, driver location, Bezier gate | ADR 0136 was accepted on 2026-12-04 and merged on 2026-12-14; confirm that it settles all three | C0 |
 | O15 | How run-time solver adapters are distributed | separate from the default fork build; decide before release | 237f release |
-| O17 | Make `limit-open-solver` a required check | yes, once it is stable | I1 |
+| O17 | Make `limit-open-solver` a required check | decided yes on 2026-12-25 (above); needs a change of its workflow first | I1 |
 | O18 | Confirm the FEniCS reading rules of §15. (MKL PARDISO for the solve was ruled on by the owner on 2026-12-15; the toolchain reading came with the acceptance, §14.1) | as written | 237e |
 
 ### 19.3 Unverified or partly verified
@@ -1216,6 +1227,7 @@ This records the method of the table in §10.1. It is not a reference implementa
   or kill threshold moves.
 - **2026-12-24, OD8.** The owner accepted R15 and R16 as written, after results (§11.1, §19.2). Text only.
 - **2026-12-25, K5 and the first target.** K5 is read as a gap above 0.20, and the target is an associated footing at `phi = 20` degrees; both after results (§18.3, §19.2).
+  237f waits for that target, two-mesh brackets are approved in principle, and O17 is decided (§19.2).
 
 ## Implementation log
 
