@@ -30,6 +30,7 @@ import fnmatch
 import json
 import math
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -279,24 +280,42 @@ DRIVER_TESTS = "Ladruno_files/testbed/limit_analysis/test_solver_study.py"
 NEEDED = [WORKFLOW, limit_lane.PINS, HERE.parent / DRIVER_TESTS, *LANE_FILES, *(Path(module.__file__) for module in (limit_lane, child, reference, checker, contract)),
           *(HERE / name for name in ("limit_lane_guard.py", "test_limit_reference.py", "conftest.py", "pytest.ini", "limit_cases.txt",
                                      "data/limit/problem_hashes.json"))]
+REPOSITORY = "github.repository == 'nmorabowen/OpenSees'"
+LANE_IF = f"!cancelled() && {REPOSITORY} && (github.event_name != 'pull_request' || needs.changes.outputs.lane != 'false')"
+PULL_REQUEST = {"branches": ["ladruno"], "types": ["opened", "synchronize", "reopened", "ready_for_review"]}
 
+
+def scope_job(paths):
+    """The ``changes`` job for these paths, with its command on one line. It says ``lane=false`` only if git finds no change."""
+    wanted = " ".join(f'"{path}"' for path in paths)
+    return {
+        "name": "change scope (limit-analysis lane)", "if": f"{REPOSITORY} && github.event_name == 'pull_request'",
+        "runs-on": "ubuntu-24.04", "timeout-minutes": 10, "outputs": {"lane": "${{ steps.scope.outputs.lane }}"},
+        "steps": [
+            {"uses": "actions/checkout@v4", "with": {"fetch-depth": 0}},
+            {"name": "change scope", "id": "scope",
+             "env": {"BASE_REV": "${{ github.event.pull_request.base.sha }}", "HEAD_REV": "${{ github.event.pull_request.head.sha }}"},
+             "run": f'code=0\ngit diff --quiet --no-renames "${{BASE_REV:?}}...${{HEAD_REV:?}}" -- {wanted} || code=$?\n'
+                    'if [ "$code" = 0 ]; then echo "lane=false"; else echo "lane=true"; fi >> "$GITHUB_OUTPUT"\n'}]}
 
 def workflow_faults(text):
-    """What lets the workflow of this text pass without running every lane file, or not start on a change of one.
+    """What lets the workflow of this text pass without running every lane file, not start on a change of one, or not
+    report on a pull request (the check is to be a required one, O17, and one that never reports blocks the merge).
 
     The workflow is read as YAML, so a comment counts for nothing, and only what is known to be harmless is allowed. So
     ``continue-on-error``, a condition on a step, ``PYTEST_ADDOPTS`` and a selection of tests are all faults."""
     document = yaml.safe_load(text)
-    job, faults = document["jobs"]["limit-open-solver"], []
+    job, changes, faults = document["jobs"]["limit-open-solver"], document["jobs"]["changes"], []
 
     def only(what, mapping, allowed):
         faults.extend(f"{what} has {key!r}" for key in mapping if key not in allowed)
 
     only("the workflow", document, {"name", True, "concurrency", "permissions", "jobs"})       # YAML reads `on` as True
-    only("the job", job, {"name", "if", "runs-on", "timeout-minutes", "env", "steps"})
+    only("the list of jobs", document["jobs"], {"changes", "limit-open-solver"})
+    only("the job", job, {"name", "needs", "if", "runs-on", "timeout-minutes", "env", "steps"})
     only("the environment", job["env"], THREADS)
-    if job["if"] != "github.repository == 'nmorabowen/OpenSees'":
-        faults.append(f"the job runs if {job['if']}")
+    if (job["name"], job["needs"], job["if"]) != ("limit-open-solver", "changes", LANE_IF):
+        faults.append(f"the job is {job['name']}, needs {job['needs']} and runs if {job['if']}")
     commands = []
     for step in job["steps"]:
         only("a step", step, {"uses", "with"} if "uses" in step else {"name", "run"})
@@ -305,12 +324,15 @@ def workflow_faults(text):
         faults.append(f"the commands are {commands}")
     elif sorted(commands[1][len(RUN):]) != [f"tests/{path.name}" for path in LANE_FILES]:
         faults.append(f"the second command does not run exactly the lane's files: {commands[1][len(RUN):]}")
-    filters = [document[True][event]["paths"] for event in ("push", "pull_request")]
-    if filters[0] != filters[1]:
-        faults.append("the two path filters differ")
+    if document[True]["pull_request"] != PULL_REQUEST:
+        faults.append(f"the job does not report on every pull request: {document[True]['pull_request']}")
+    paths = document[True]["push"]["paths"]
+    steps = [{**step, "run": re.sub(r"\s*\\\n\s*", " ", step["run"])} if "run" in step else step for step in changes["steps"]]
+    if {**changes, "steps": steps} != scope_job(paths):
+        faults.append(f"the job `changes` is not the one for the paths of `push`: {changes}")
     root = HERE.parent
     faults += [f"a change of {path.name} does not start the job" for path in NEEDED
-               if not any(fnmatch.fnmatch(path.relative_to(root).as_posix(), pattern) for pattern in filters[0])]
+               if not any(fnmatch.fnmatch(path.relative_to(root).as_posix(), pattern) for pattern in paths)]
     return faults
 
 
@@ -336,10 +358,70 @@ PYTEST_STEP = "      - name: L2 replay"
     (PYTEST_STEP, f"      - continue-on-error: true\n{PYTEST_STEP.replace('-', ' ')}"),
     ("    timeout-minutes: 15\n", "    timeout-minutes: 15\n    continue-on-error: true\n"),
     (PYTEST_STEP, f"      - if: github.event_name == 'push'\n{PYTEST_STEP.replace('-', ' ')}"),
-    ("    env:\n", '    env:\n      PYTEST_ADDOPTS: "-k nothing"\n'),
+    ("    timeout-minutes: 15\n    env:\n", '    timeout-minutes: 15\n    env:\n      PYTEST_ADDOPTS: "-k nothing"\n'),
     ('      - "tests/conftest.py"\n', ""),
     ('      - "tests/pytest.ini"\n', ""),
+    ("    types: [opened,", '    paths: ["tests/limit_*"]\n    types: [opened,'),
+    (", ready_for_review]", "]"),
+    ("    name: limit-open-solver\n", "    name: open solvers\n"),
+    ("outputs.lane != 'false'", "outputs.lane == 'true'"),
+    ('            "tests/limit_*" \\\n', ""),
+    ("|| code=$?", "|| true"),
+    ("${BASE_REV:?}", "${HEAD_REV:?}"),
+    ("${BASE_REV:?}", "${BASE_REV}"),
 ])
 def test_the_check_of_the_workflow_sees_a_weaker_one(old, new):
     text = WORKFLOW.read_text(encoding="utf-8")
     assert old in text and workflow_faults(f"{text.replace(old, new)}# {GRAVITY} in a comment is not run\n")
+
+
+def test_the_change_scope_skips_the_lane_only_for_other_files(tmp_path):
+    """The command of ``changes``, run as GitHub runs it, on a pull request that changes, adds, deletes or moves one file."""
+    command = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["changes"]["steps"][-1]["run"]
+    repo, script, output = tmp_path / "repo", tmp_path / "scope.sh", tmp_path / "output"
+    script.write_text(command, encoding="utf-8", newline="\n")
+    needed = [path.relative_to(HERE.parent).as_posix() for path in NEEDED]
+    other = ["SRC/main.cpp", "tests/test_other.py", "README.md"]
+    for name in needed + other:
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(f"{name}\n", encoding="utf-8")
+
+    def git(*args):
+        done = subprocess.run(["git", "-c", "user.name=lane", "-c", "user.email=lane@example.invalid", "-c", "core.autocrlf=false", *args],
+                              cwd=repo, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    def commit():
+        git("add", "--all")
+        git("commit", "--quiet", "--allow-empty", "-m", "change")
+        return git("rev-parse", "HEAD")
+
+    def lane(base, head):
+        output.write_text("", encoding="utf-8")
+        env = {**os.environ, "BASE_REV": base, "HEAD_REV": head, "GITHUB_OUTPUT": output.as_posix()}
+        done = subprocess.run([shutil.which("bash"), "-e", script.as_posix()], cwd=repo, env=env, capture_output=True, text=True)
+        return output.read_text(encoding="utf-8") if done.returncode == 0 else "the job fails"
+
+    git("init", "--quiet")
+    start = commit()
+
+    def pull_request(change):
+        git("checkout", "--quiet", "--detach", start)
+        change()
+        return commit()
+
+    for name in needed + other:
+        head = pull_request(lambda name=name: (repo / name).write_text("changed\n", encoding="utf-8"))
+        assert lane(start, head) == ("lane=true\n" if name in needed else "lane=false\n"), name
+    child_file = repo / "tests/limit_open_solver.py"
+    assert lane(start, pull_request((repo / "tests/limit_new.py").touch)) == "lane=true\n"
+    assert lane(start, pull_request(child_file.unlink)) == "lane=true\n"
+    assert lane(start, pull_request(lambda: child_file.rename(repo / "tests/moved.py"))) == "lane=true\n"
+    # The lane changed on the base branch only, after the pull request left it: not a change of the pull request.
+    moved_on = pull_request(lambda: child_file.write_text("newer\n", encoding="utf-8"))
+    head = pull_request(lambda: (repo / "README.md").write_text("changed\n", encoding="utf-8"))
+    assert lane(moved_on, head) == "lane=false\n"
+    # git cannot answer, or GitHub gave no revision: the lane runs. Without the `:?` git would compare the head with itself.
+    assert lane("0" * 40, head) == "lane=true\n"
+    assert lane("", head) == lane(start, "") == "the job fails"
