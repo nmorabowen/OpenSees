@@ -16,7 +16,14 @@ arithmetic, not convergence) until the root cracks (or, `3dc`, the prism crushes
   * `3dc`:   the same prism crushed axially (tip face tied in x), so the
              compressive hardening / damage branch runs;
   * `3dcr`:  LadrunoConcrete3D pushed past the crush: return maps fail, steps are
-             refused, and the process-wide warning budget saturates;
+             refused, and the process-wide warning budget saturates. The push
+             stops at the FIRST refused step (`_NPUSH` is only the ceiling, which
+             keeps the WP-259 review's 2-3 step margin to the cliff): each failing
+             Gauss point runs the bounded sub-increment ladder and the adaptive
+             rescue (up to 64 attempts of up to 100 Newton iterations), so on nmb a
+             refused step costs ~30-60 s at 1 thread. Three of them made each
+             `3dcr` case ~5-6 min and the file ~12 min, which a short outer
+             timeout reads as a hang;
   * `pe`/`ps`: the same cantilever in 2D, `LadrunoQuad -type PlaneStrain` /
              `PlaneStress` (the update loop threads; the PlaneStress view runs
              the sigma_22 / sigma_33 = 0 condensation Newton);
@@ -41,6 +48,7 @@ Each configuration runs in a child process per thread count.
 """
 import json
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -241,6 +249,8 @@ for s in range(n_push):
     r = ops.analyze(1)
     q = ops.getLoadFactor(1)
     steps.append([r, q.hex(), [x.hex() for n in nodes for x in ops.nodeDisp(n)]])
+    if r < 0 and cfg["stop_on_refusal"]:
+        break                                             # 3dcr: the first refused step is the gate
 pts = {}
 for what in diag:
     pts[what] = [[float(v).hex() for v in ops.eleResponse(e, *path, what)] for e, path in gps]
@@ -268,6 +278,9 @@ _DS = {"3d": 0.03, "3dc": 0.085, "3dcr": 0.12, "pe": 0.03, "ps": 0.03, "shell": 
 _KP_MIN = 0.5
 _NPUSH = {"3d": 8, "3dc": 8, "3dcr": 9, "pe": 8, "ps": 8, "shell": 8}
 _WARN = "return map did not converge"
+# Per child process. The slowest child (3dcr, 1 thread) takes ~20 s on nmb; a hang fails here, naming
+# the case, instead of eating the suite's time budget.
+_CHILD_TIMEOUT = 300
 _COUNTED = ("sigma_22 condensation", "sigma_33 condensation", ") commit: ", "IMPL-EX error")
 _SUPPRESSED = "further return-map warnings suppressed"
 
@@ -279,14 +292,19 @@ def _run_fe(mat, host, nthreads, iters=8):
         os.close(fd)
     cfg = {"mat": MATERIALS[mat][0], "host": host, "threads": nthreads,
            "n_push": _NPUSH[_base(host)], "iters": iters, "ds": _DS[_base(host)],
-           "eb_file": eb_file}
-    code, out = run_python_script(_FE_CHILD, argv=[_DIST_BIN, _TESTS, json.dumps(cfg)],
-                                  timeout=900)
-    if eb_file:
-        try:
-            os.remove(eb_file)
-        except OSError:
-            pass
+           "eb_file": eb_file, "stop_on_refusal": _base(host) == "3dcr"}
+    try:
+        code, out = run_python_script(_FE_CHILD, argv=[_DIST_BIN, _TESTS, json.dumps(cfg)],
+                                      timeout=_CHILD_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        pytest.fail("%s on %s at %d threads did not finish in %d s (hang?)"
+                    % (mat, host, nthreads, _CHILD_TIMEOUT))
+    finally:
+        if eb_file:
+            try:
+                os.remove(eb_file)
+            except OSError:
+                pass
     assert code == 0, out[-3000:]
     res = [ln for ln in out.splitlines() if ln.startswith("RESULT ")]
     assert res, out[-3000:]
@@ -347,6 +365,7 @@ def test_fe_threaded_equal_serial(mat, host):
     for n in _THREADS[1:]:
         got, text = _run_fe(mat, host, n)
         assert got["build"] == base["build"]
+        assert len(got["steps"]) == len(base["steps"]), (mat, host, n, "push length differs")
         for s, (a, b) in enumerate(zip(base["steps"], got["steps"])):
             assert a[0] == b[0] and a[1] == b[1], (mat, host, n, s, a[:2], b[:2])
             assert a[2] == b[2], (mat, host, n, "nodal displacements differ at push step %d" % s)
