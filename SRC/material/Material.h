@@ -78,6 +78,14 @@ class Material : public TaggedObject, public MovableObject
     // Consulted by Element::ladrunoThreadSafeForm. Default false.
     virtual bool ladrunoThreadSafeForm(void) const { return false; }
 
+    // Ladruno WP-308. Do getStress / getTangent depend only on what the last setTrialStrain, commitState, revert,
+    // recvSelf or updateParameter of THIS instance left? Then a section may keep the sum over its layers until the
+    // next such call. A parameter updates the layer without telling the section, so the section must stop keeping it
+    // at the first setParameter. False for a material that reads something else when it is asked: LadrunoHS and the multi-yield soils
+    // pick up a stage set on another instance, LinearElasticGGmax divides by the live ops_Dt. Default false: a
+    // material nobody has read is asked every time.
+    virtual bool ladrunoResponseStored(void) const { return false; }
+
   protected:
     
   private:

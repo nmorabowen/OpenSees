@@ -128,9 +128,27 @@ class LayeredShellFiberSection : public SectionForceDeformation{
 
     Vector strainResultant ;
 
-    static thread_local Vector stressResultant ;   // Ladruno WP-192
-
-    static thread_local Matrix tangent ;   // Ladruno WP-192
+    // Ladruno WP-308: per-instance stress resultant and tangent, cached for
+    // the current trial state. The element reads them several times per state
+    // (residual, tangent, the -drillingNL initial tangent, the betaKc commit)
+    // and every read used to re-run the layer loop (getTangent of each layer:
+    // a plane-stress condensation per concrete layer). The cache is dropped
+    // by every call that can change a layer's state (setTrial, commit, revert,
+    // recvSelf, parameters); after a setParameter on a layer it is off for
+    // good, since a parameter update then reaches the layer directly. It is on
+    // only if every layer says that its answers are stored
+    // (Material::ladrunoResponseStored): updateMaterialStage calls setParameter
+    // on ONE element of the domain, the other soils read the new stage when asked.
+    double stressResultantData[8];
+    double tangentData[64];
+    Vector stressResultant ;
+    Matrix tangent ;
+    bool stressResultantValid = false;
+    bool tangentValid = false;
+    bool cacheEnabled = false;
+    bool parameterSeen = false;
+    void invalidateCache(void) { stressResultantValid = false; tangentValid = false; }
+    void enableCacheIfStored(void);
 
     static thread_local ID array ;     // Ladruno WP-192
 

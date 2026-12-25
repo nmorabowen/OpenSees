@@ -124,6 +124,7 @@ public:
 
 	bool ladrunoThreadSafeUpdate(void) const { return !params.slip; } // Ladruno
 	bool ladrunoThreadSafeForm(void) const   { return !params.slip; } // Ladruno
+	bool ladrunoResponseStored(void) const   { return true; }   // Ladruno WP-308
 
 private:
 	int homogenize(bool do_implex);

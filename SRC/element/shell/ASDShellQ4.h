@@ -251,6 +251,14 @@ private:
 
     // initialization flag
     bool m_initialized = false;
+
+    // Ladruno WP-308: lumped translational mass per node, kept between calls
+    // (the residual asks for the mass at every call). Guarded, as
+    // LadrunoMassCache.h does, by every mutable input of the formation: the 4
+    // section densities and the 12 nodal coordinates; a mismatch re-forms it.
+    double m_lumped_mass[4] = { 0.0, 0.0, 0.0, 0.0 };
+    double m_lumped_mass_guard[16] = {};
+    bool m_lumped_mass_valid = false;
 };
 
 #endif // ASDShellQ4_h

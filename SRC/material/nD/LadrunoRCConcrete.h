@@ -91,6 +91,7 @@ class LadrunoRCConcrete : public NDMaterial {
   // PlaneStress and PlateFiber; BeamFiber stays serial (no threaded host requests it; not gated).
   bool ladrunoThreadSafeUpdate(void) const { return dim != DIM_BEAMFIBER; }
   bool ladrunoThreadSafeForm(void) const { return this->ladrunoThreadSafeUpdate(); }
+  bool ladrunoResponseStored(void) const { return true; }   // Ladruno WP-308
 
   double getRho(void) { return rho; }
 
