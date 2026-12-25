@@ -83,6 +83,10 @@ jobs:
       # one refusal per rule. Pure Python, no build -- so it gates drafts too.
       - name: MPM contracts -- particle set + .ladruno particle group (WP-232a)
         run: pytest -q -p no:cacheprovider tests/test_mpm_contracts.py
+      # Reader rule step 4 (schema §7b.2): a metadata block torn at a page boundary is mended on
+      # a copy, and no committed row is lost. Pure h5py + numpy, no build.
+      - name: torn-block repair -- .ladruno reader rule step 4 (WP-1406)
+        run: pytest -q -p no:cacheprovider tests/test_ladruno_torn_block.py
       # Header-stamp gate (WP-122): the LADRUNO-HEADER-START stamp IS the quirk
       # lint's scope, so every file in stamp_headers.py GLOBS must carry a current
       # stamp, and every tracked SRC source upstream OpenSees does not have (per the
@@ -353,7 +357,11 @@ jobs:
           export TCL_LIBRARY="$(dirname "$(find ~/.conan2 -name init.tcl -path '*/tcl8.6/*' | head -1)")"
           cp build/Release/opensees.so tests/
           cd tests
-          pytest -v -m "zone_a"
+          # WP-1342: a test that runs 900 s has stalled: print every thread's stack and exit
+          # (pytest's own faulthandler plugin; a watchdog thread, so it also ends a native wait
+          # that no Python signal interrupts). The slowest passing test in 40 runs took 244 s,
+          # and the kill tests' own bounds go up to 600 s, so those fail first, by name.
+          pytest -v -m "zone_a" -o faulthandler_timeout=900 -o faulthandler_exit_on_timeout=true
       # ADR-76 spin-off: a singular matrix must not report SUCCESS (LAPACK
       # `return -info+1`). Gate on the deck's terminal marker, NOT the exit code
       # — OpenSees exits 0 after a Tcl parse error (recorded quirk), so an exit-

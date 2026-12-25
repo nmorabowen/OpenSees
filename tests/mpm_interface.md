@@ -316,6 +316,12 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   `database` command, a new channel, or after a mode-A step, whose re-seed is a change) Domain
   rebuilds everything instead (`Domain::clearAll`): the continuation equals `wipe` + restore bit
   for bit, and, as with `wipe`, the user's recorders and Parameters are gone (re-issue them).
+  Since WP-306 (#1301) that rebuild says so: on a datastore, when the Domain holds a Parameter or
+  a recorder, `Domain::recvSelf` prints one `WARNING Domain::recvSelf -- this restore rebuilds
+  the Domain as `wipe` does …` naming every Parameter tag and the recorder count it deletes
+  (an MPM soil stage switch is a Parameter); its count is of live recorders (`remove recorder`
+  empties a slot). A `wipe` + restore, which has none left, and the
+  live-host path stay quiet. Nothing else changes.
   `mpm debug restoreProbe` returns [`recvSelf` calls on this host object, the own materials the
   last one released] (a test hook).
 - **A record that fails** (a material that does not arrive, a broker miss, a particle with no
@@ -324,6 +330,11 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   null material. A restore that fails after it began to overwrite the host (anything after the
   version and mode check, e.g. an invalid contact row) marks the host restore-refused: `mpm
   analyze`, `mpm reset` and `mpm criticalTimeStep` refuse until a restore succeeds (or `wipe`).
+- **A startless gridvel in an old pack** (WP-306, #1128). A pack written before WP-306 can hold
+  a `track` / `translate` gridvel with neither `start` nor `profile` (its start the absent
+  sentinel −1e300, §7). It restores, and `mpm analyze` refuses it in either mode with `ERROR mpm
+  analyze -- gridvel '<name>' has track|translate without `start` or `profile` …`: re-issue the
+  model with a start.
 - **Pack version 6** (both modes) = version 5 + the `mpm contact` rows (A, B, mu, in key order),
   the 15 tallies of `mpm debug contact` (indices 1–15: the last step's and the cumulative ones),
   and the anti-locking flags of the last step and the epoch's counts. A pack below 6 restores
@@ -332,7 +343,8 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   from a mode-F host, or from any host with a row, writes 6 with a WARNING (D3).
 - **Pack version 7** (both modes; WP-303, #1299) = version 6 + WP-298's matrix-free solver: the
   `useMatrixFree` flag, every `MFConfig` field (`mpm debug matrixFreeConfig` returns them in the
-  packed order) and the epoch's matrix-free counters (`mpm info mf*`, and `gridNodes` in
+  packed order; since WP-1478 the tangent field reads 0 = fd, 1 = tangent by default, 2 = `-jvp
+  tangent` given, and older builds read 2 as tangent) and the epoch's matrix-free counters (`mpm info mf*`, and `gridNodes` in
   matrix-free mode). A matrix-free mode-A host never creates particle elements, so it holds its
   materials as mode F does: it sends them after the payload (N = its particle count; `recvSelf`
   expects N in mode F or when the restored pack is matrix-free, 0 otherwise) and saves before its
@@ -354,6 +366,13 @@ brief. Mode A's restart is `tests/mpm_implicit_interface.md` §6; the record bel
   after `wipe`, or a restore that rebuilt the Domain, re-issue `parameter … loadPattern <tag> …`;
   on the live path they stay, above). `ladrunoThreads` is a process knob: set it after a
   restore in a fresh process (the threaded engine keeps no state between steps).
+- **The two-level preconditioner's record** (WP-1483, #1483; the version stays 7). With `mpm solver
+  matrixFree -precond twoLevel` the preconditioner field reads 2 (0 = diag, 1 = block) and one more record
+  closes the payload: `-coarseIncrements`, `-coarseAfter`, the displacement increments of the last accepted
+  steps (at most three, by grid node) and the coarse counters of `mpm info`. The increments ARE saved: they
+  shape the coarse space, so without them the restored run would take other iterations than the uninterrupted
+  one. A build before WP-1483 reads 2 as node blocks, stops before the record and runs on. The record must stay
+  the last of the payload: a later pack version puts its own fields before it.
 - **What the restored host answers.** At the restore point every host-held query equals the
   uninterrupted run's, bit for bit; the material-derived ones (`particleData sigZZ`,
   `particleResponse`) equal it after every continued step (some vanilla materials restore their
@@ -389,6 +408,15 @@ zmin, zmax`, then every `fix` (a fixed component wins). Second-projection operat
 tangential part untouched — friction is applied once per step), then every `fix`.
 
 Domain `fix`, `sp` and load patterns never reach the grid (ADR §5.2 step 2).
+
+**`gridvel` (both modes; grammar: `tests/mpm_implicit_interface.md` §5 and the guide).** A moving box needs a
+start time: `track <axis>` or `translate <axis>` takes `start <t0>` or `profile <t0> <Tr> <t1>`.
+Without either, the stored start is the absent sentinel −1e300, so the box would move by
+v × 1e300 and prescribe nothing; since WP-306 (#1128) `mpm gridvel` refuses that form, naming
+`start` and `profile`, and registers nothing (the name stays free). The refusal is for an axis
+that moves: a `track` / `translate` component that is `free` or 0 never moves (0 x 1e300 = 0) and
+is accepted without `start`, as is a fixed box (no `track`, no `translate`), present from t = 0.
+An explicit `start` must be a finite time above -1e299 (the sentinel itself is refused).
 
 ## 8. The incremental hypo-kernel entry
 

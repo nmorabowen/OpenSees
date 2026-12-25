@@ -41,7 +41,9 @@
 #include <Matrix.h>
 #include <Vector.h>
 #include <vector>
+#include <unordered_map>
 
+#include "LadrunoAEMExplicitCFL.h"
 #include "LadrunoAEMKernel2D.h"
 
 class Node;
@@ -75,7 +77,10 @@ class LadrunoAEMInterface2D : public Element
       bool corotational,
       bool includeKg,
       bool cutRebarOnMatrixSep,
-      const std::vector<RebarInput>& rebars);
+      const std::vector<RebarInput>& rebars,
+      bool gridShear = false,
+      double volI = 0.0,
+      double volJ = 0.0);
   LadrunoAEMInterface2D();
   ~LadrunoAEMInterface2D();
 
@@ -100,6 +105,10 @@ class LadrunoAEMInterface2D : public Element
   const Matrix& getTangentStiff(void);
   const Matrix& getInitialStiff(void);
   const Matrix& getMass(void);
+  double getExplicitCriticalTimeStep(void) override;
+  LadrunoAEMExplicitCFL::InterfaceCFLBounds
+  computeExplicitCriticalTimeStepWithDegreeMap(
+      const std::unordered_map<int, LadrunoAEMExplicitCFL::NodeMassDegreeInfo>& infoByNode);
 
   void zeroLoad(void);
   int addLoad(ElementalLoad* theLoad, double loadFactor);
@@ -124,6 +133,21 @@ class LadrunoAEMInterface2D : public Element
   double thickness(void) const { return thickness_; }
   int nSprings(void) const { return nSprings_; }
   bool corotational(void) const { return corotational_; }
+  bool gridShear(void) const { return gridShear_; }
+  bool principal(void) const { return mat_.principal; }
+  double volI(void) const { return volI_; }
+  double volJ(void) const { return volJ_; }
+  bool volumeSeenI(void) const { return volumeSeenI_; }
+  bool volumeSeenJ(void) const { return volumeSeenJ_; }
+  void markVolumeSeenI(void) { volumeSeenI_ = true; }
+  void markVolumeSeenJ(void) { volumeSeenJ_ = true; }
+  const LadrunoAEMKernel2D::MatrixMat2D& matParams(void) const { return mat_; }
+  double sigma2(void) const { return iface_.sigma2; }
+  void setSigma2(double s2) { iface_.sigma2 = s2; }
+  bool isWhole(void) const;
+  void addBlockStress(double Si[4], double Sj[4]) const;
+  bool faceVolumeGeometry(
+      double& area, double nOutI[2], double rI[2], double rJ[2]) const;
   const std::vector<RebarInput>& rebarInputs(void) const { return rebars_; }
   bool isValid(void) const { return valid_; }
   double committedDamage(void) const;
@@ -147,6 +171,11 @@ class LadrunoAEMInterface2D : public Element
   int nSprings_;
   LadrunoAEMKernel2D::MatrixMat2D mat_;
   bool shearLocking_;
+  bool gridShear_;
+  double volI_;
+  double volJ_;
+  bool volumeSeenI_ = false;
+  bool volumeSeenJ_ = false;
   bool corotational_;
   bool includeKg_;
   bool cutRebarOnMatrixSep_;
@@ -159,7 +188,9 @@ class LadrunoAEMInterface2D : public Element
   // pending restored state when recvSelf runs before setDomain
   bool hasPendingState_;
   bool pendingSeparated_;
+  double pendingSigma2_;
   std::vector<LadrunoAEMKernel2D::MatrixSpringState> pendingMatStates_;
+  std::vector<double> pendingSpringK_;
   std::vector<LadrunoAEMKernel2D::RebarSpringState> pendingRebarStates_;
 
   // per-instance matrices & force vectors (6 DOF, no shared statics)

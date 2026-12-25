@@ -94,7 +94,8 @@ public:
                      const LadrunoAEMKernel2D::MatrixMat2D& mat,
                      bool shearLocking,
                      bool cutRebarOnSep,
-                     const std::vector<RebarAdd>& rebars);
+                     const std::vector<RebarAdd>& rebars,
+                     bool gridShear = false);
 
     // ---- Contract 1 & 2 HDF5 I/O (LadrunoAEMIO) ----------------------------
     int loadModelFile(const std::string& path);
@@ -151,6 +152,9 @@ public:
     int getBlockData(const std::string& kind, int bid, std::vector<double>& outVec) const;
 
 private:
+    void emitPrincipalNotesOnce();
+    void updatePrincipalSigma2(const std::vector<double>& blockStressSum);
+
     std::vector<LadrunoAEMContact2DKernel::BlockProxy2D> blocks_;
     std::vector<LadrunoAEMKernel2D::Interface2DData> ifaces_;
     std::vector<uint8_t> fixedDofs_;
@@ -184,6 +188,13 @@ private:
     int relaxCracked_ = 0;
     int relaxCut_ = 0;
     bool corotational_ = true;
+    bool hasPrincipal_ = false;
+    bool notedPrincipalGfII_ = false;
+    bool notedPrincipalTau0_ = false;
+    bool notedPrincipalNoUsable_ = false;
+    std::vector<double> principalBlockStress_;
+    std::vector<uint8_t> principalHeldMask_;
+    std::vector<uint8_t> principalBlockContacted_;
     bool contactReady_ = false;
     bool stepped_ = false;
     int totalSteps_ = 0;

@@ -315,10 +315,10 @@ def main(out=None):
     _stt = ref._confined_state0(); _hit = None
     for _i, _e in enumerate(_t):
         _s, _p, _stt, _dd = ref.confined_step(_stt, _e, mp_h, Gf, Gc, lch, As, 0.0, 1.0e30)
-        if _dd["wt"] >= ref.OMEGA_DEAD:
+        if ref._tension_exhausted(mp_h, _stt):     # WP-299: dead = the tension law exhausted, not omega_t alone
             _hit = _i
             break
-    assert _hit is not None, "the cracked fibre probe never reached omega_t >= omega_dead"
+    assert _hit is not None, "the cracked fibre probe never reached a tension-dead (law-exhausted) state"
     add_cfib("cfib_cracked_tension", mp_h, lch, 0.0, 0, 1.0e-4, 0.0, 1.0e30, path=list(_t[:_hit + 1]))
     add_cfib("cfib_cracked_compress", mp_h, lch, 0.0, 0, -1.0e-5, 1200.0, 1.0e30,
              path=list(_t[:_hit + 1]) + list(np.linspace(_t[_hit], 3.0e-3, 100)) + list(np.linspace(3.0e-3, -1.5e-3, 300)),

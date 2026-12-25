@@ -182,8 +182,10 @@
 //   4. H: in.etPrev reaches N.eqc and the outputs through the CDPM2 compressive history (compDrive = 1 on every record);
 //      the kernel sets N.etPrev from this step's drive. I: wt wc reach N.dwt N.dwc. P eta and implex are mode
 //      switches, 0 on every record, so the Duvaut-Lions and IMPL-EX paths are a coverage limit of this fixture; so is
-//      the crushed freeze (no record has wc >= omegaDead; the cracked tension cutoff is covered by one record, cls 10).
-//      P subIncrMode is IN (0 on every record: adaptive and refuse move the sub-incremented records); the Params
+//      the crushed freeze (no record has wc >= omegaDead; the cracked tension cutoff is covered by one record, cls 10:
+//      since WP-299 the synthetic record pick=synthetic-cracked-exhausted, seq 18653 with its committed wt at the cap).
+//      P subIncrMode is IN (0 on every pick: adaptive and refuse move the sub-incremented records; 1 on the synthetic
+//      record WP-312 appended, F seq 7754 under -subIncr adaptive, the fixture's only failure, cls 6); the Params
 //      fields integrate() never sets are PINned to the kernel defaults (K::Params{}), maxSubIncr to its constant 10.
 //   5. K kind= is IN, but every changed kind is refused at load by its line shape (R -> F: its Z lines; C/F -> R: no
 //      Z trace): the R rows (C[1]@R, T[i]@R) prove the R replay reads the loop start and strain the C/F replay does not.
@@ -669,13 +671,20 @@ static Loop sigma22Loop(const K::Params& mp, const K::State& in, const double st
     double s6[6]; for (int i = 0; i < 6; ++i) s6[i] = strain[i]; s6[2] = eps22;
     Loop L; bool lastFailed = false, conv = false, pivot = false; const int maxIt = 30;
     for (int it = 0; it < maxIt; ++it) {
+        double deps[6], sTr[6]; bool inRange = true;   // WP-315: the wrapper's bound on the predictor, before the kernel
+        for (int i = 0; i < 6; ++i) deps[i] = s6[i] - in.eps[i];
+        K::elasticPredTensor(in.sigEff, deps, mp, sTr);
+        for (int i = 0; i < 6; ++i) if (!(std::fabs(sTr[i]) <= 1.0e30 * mp.fc)) inRange = false;
+        if (!inRange) { lastFailed = true; break; }
         Ev m = integrate(mp, in, s6, dt); L.last = m; lastFailed = (m.status != 0);
         for (int i = 0; i < 6; ++i) L.lastS6[i] = s6[i];
         const double d22 = m.D[2][2];
         double smag = 0.0; for (int i = 0; i < 6; ++i) smag += m.sig[i] * m.sig[i]; smag = std::sqrt(smag);
         L.z.push_back(Pass{it, m.status, m.sub, s6[2], m.sig[2], d22});
-        const double tol22 = 1.0e-9 * (smag > 1.0 ? smag : 1.0);
-        if (std::fabs(m.sig[2]) <= tol22) { conv = true; break; }
+        const double tol22 = 1.0e-9 * (smag > mp.ft ? smag : mp.ft);   // WP-315: the wrapper's ft floor
+        // WP-312: the wrapper's eps_22 step test, mirrored (pins eps_22 on a tension-dead point's near-flat branch)
+        if (std::fabs(m.sig[2]) <= tol22 &&
+            (std::fabs(d22) < 1.0e-300 || std::fabs(m.sig[2]) * (1.0e-3 * mp.E) <= tol22 * std::fabs(d22))) { conv = true; break; }
         if (std::fabs(d22) < 1.0e-300) { pivot = true; break; }
         s6[2] -= m.sig[2] / d22;
     }
@@ -708,14 +717,14 @@ static std::string qProbe() {   // the dump's Q line: 21 transcendental probes o
 }
 
 // K cls= (note 1), DERIVED from this tree's kernel: the returned status and State::subInfo, the committed damage against
-// Params::omegaDead, the deterministic piece count K::returnMapPieces, and -- for a converged sub-incremented return in
+// Params::omegaDead (the cut: K::tensionExhausted, WP-299), the deterministic piece count K::returnMapPieces, and -- for a converged sub-incremented return in
 // the deterministic mode -- the same return re-run with Params::subIncrRescue = 0, which converges with the same piece
 // count iff the ladder itself converged (the rescue is reached only after the ladder failed, and a ladder level that
 // failed fails again with the rescue off). The kernel has no class API; these are its whole report. -1: no class
 // fits the kernel's report (compared, so it fails the record).
 static int deriveCls(const K::Params& mp, const K::State& in, const double s6[6], double dt, const Ev& e) {
     if (in.wc >= mp.omegaDead) return 8;                  // crushed: the strict freeze (status 0, subInfo 0), no return map
-    const int cut = (in.wt >= mp.omegaDead) ? 10 : 0;     // cracked: the return map ran on the compressive remainder
+    const int cut = K::tensionExhausted(mp, in) ? 10 : 0; // cracked (WP-299: the law exhausted): the return map ran on the compressive remainder
     int base = -1;
     if (mp.subIncrMode == 2 || mp.maxSubIncr <= 0) base = (e.status == 0) ? 0 : 7;   // the direct return only
     else if (mp.subIncrMode == 1) base = (e.status != 0) ? 6 : (e.sub == 0 ? 0 : 5);  // the adaptive path from the start

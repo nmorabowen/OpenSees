@@ -89,6 +89,7 @@ GLOBS = [
     "SRC/material/nD/LadrunoSANISANDSasME.cpp",
     "SRC/material/nD/LadrunoSANISANDKernel.h", "SRC/material/nD/LadrunoSANISANDKernelGlue.h",   # WP-272
     "SRC/material/nD/LadrunoSANISANDKernelTypes.h",   # WP-279
+    "SRC/material/nD/LadrunoSANISANDSasMEKernel.h",   # WP-286
     "SRC/material/nD/LadrunoSANISANDPlaneStrain.*",
     "SRC/material/nD/LadrunoConcrete3D.*", "SRC/material/nD/LadrunoConcrete3DKernel.h",
     "SRC/material/nD/LadrunoHS.*", "SRC/material/nD/LadrunoHSKernel.h",
@@ -145,7 +146,7 @@ GLOBS = [
     "SRC/domain/pattern/ladrunoPorousOverlay/*.cpp", "SRC/domain/pattern/ladrunoPorousOverlay/*.h",
     "SRC/domain/pattern/ladrunoMPM/*.cpp", "SRC/domain/pattern/ladrunoMPM/*.h",   # WP-232
     "SRC/domain/pattern/ladrunoAEM/*.cpp", "SRC/domain/pattern/ladrunoAEM/*.h",   # Ladruno AEM Mode-F host
-    "SRC/domain/aem/*.h",                                                         # Ladruno AEM 2D contact kernel
+    "SRC/domain/aem/*.cpp", "SRC/domain/aem/*.h",                                 # Ladruno AEM contact kernels + P4b block-stress pass
     "SRC/material/section/LadrunoShellModifierSection.*",
     "SRC/material/section/LadrunoNDFiberSection3d.*", "SRC/material/section/LadrunoFiberShearKernel.h",
     "SRC/material/nD/LadrunoUniaxialFiber.*",

@@ -545,26 +545,6 @@ int particleField(const ladruno_mpm::Particles &P, const std::string &f, std::ve
   return 0;
 }
 
-// [total mass, momentum (ndm), max |v|, kinetic energy] of the committed state
-void summary(const ladruno_mpm::Particles &P, int nd, std::vector<double> &out)
-{
-  double mt = 0.0, mom[3] = {0, 0, 0}, vmax = 0.0, ke = 0.0;
-  for (int p = 0; p < P.size(); p++) {
-    double v2 = 0.0;
-    for (int d = 0; d < nd; d++) {
-      mom[d] += P.m[p] * P.v[nd * p + d];
-      v2 += P.v[nd * p + d] * P.v[nd * p + d];
-    }
-    mt += P.m[p];
-    ke += 0.5 * P.m[p] * v2;
-    vmax = std::max(vmax, std::sqrt(v2));
-  }
-  out.assign(1, mt);
-  for (int d = 0; d < nd; d++) out.push_back(mom[d]);
-  out.push_back(vmax);
-  out.push_back(ke);
-}
-
 // gridvel <name> box <lo..> <hi..> v <value|free ..> [start <t0>] [track <axis>]
 int cmdGridVel(LadrunoMPMPattern *h)
 {
@@ -620,6 +600,12 @@ int cmdGridVel(LadrunoMPMPattern *h)
     const std::string opt = OPS_GetString();
     if (opt == "start") {
       if (!readDoubles(1, &start)) return fail(usage);
+      // WP-306 (#1128): an explicit start must be a time, not the absent-start sentinel
+      // (mutant GVSTARTLESS silences it, as it does GridVel::startless())
+      if (LADRUNO_MUTATE_MPM != ladruno_mpm::MUT_GV_STARTLESS &&
+          (!std::isfinite(start) || start <= -1e299))
+        return fail("gridvel start must be a finite time (> -1e299; -1e300 is the absent-start"
+                    " sentinel)");
     } else if (opt == "track") {
       const std::string ax = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
       track = ax.empty() ? -1 : ax[0] - 'x';
@@ -733,14 +719,28 @@ int cmdDebug(LadrunoMPMPattern *h)
   if (what == "matrixFreeConfig") {                                    // WP-303 (#1299): G-MF reads it
     // [useMatrixFree, quasiStatic, newmarkGamma, newmarkBeta, newmarkExplicit, rayAlphaM,
     //  ghostGamma, massCutoff, tol, absTol, maxNewton, gmresRestart, maxRestarts, linTol,
-    //  useExactTangent, useBlockJacobi, useOpenMP, runTaylorTest] -- the packed order (v7)
+    //  useExactTangent, useBlockJacobi, useOpenMP, runTaylorTest] -- the packed order (v7);
+    //  useExactTangent reads 0 = fd, 1 = tangent by default, 2 = `-jvp tangent` (WP-1478);
+    //  useBlockJacobi reads 0 = diag, 1 = block, 2 = twoLevel (WP-1483)
     const ladruno_mpm::MFConfig &c = h->matrixFreeConfig();
     std::vector<double> out = {
         h->matrixFreeSolver() ? 1.0 : 0.0, c.quasiStatic ? 1.0 : 0.0, c.newmarkGamma, c.newmarkBeta,
         c.newmarkExplicit ? 1.0 : 0.0, c.rayAlphaM, c.ghostGamma, c.massCutoff, c.tol, c.absTol,
         (double)c.maxNewton, (double)c.gmresRestart, (double)c.maxRestarts, c.linTol,
-        c.useExactTangent ? 1.0 : 0.0, c.useBlockJacobi ? 1.0 : 0.0, c.useOpenMP ? 1.0 : 0.0,
+        c.useExactTangent ? (c.tangentPinned ? 2.0 : 1.0) : 0.0, c.twoLevel ? 2.0 : (c.useBlockJacobi ? 1.0 : 0.0), c.useOpenMP ? 1.0 : 0.0,
         c.runTaylorTest ? 1.0 : 0.0};
+    return outDoubles(out);
+  }
+  if (what == "coarseCheck") {                                         // WP-1483 test hook
+    // `1` / `0` turns the comparison on / off; alone it returns the largest error of an entry of the coarse
+    // matrix against P^T (K (P x)) over the largest entry, of all the matrices formed since (-1 = none)
+    if (OPS_GetNumRemainingInputArgs() > 0) {
+      int flag = 0;
+      if (!readInt(flag) || (flag != 0 && flag != 1)) return fail("debug coarseCheck [0|1]");
+      h->setCoarseCheck(flag == 1);
+      return 0;
+    }
+    std::vector<double> out(1, h->coarseCheck());
     return outDoubles(out);
   }
   if (what == "restoreProbe") {                                        // WP-301 (round 4) test hook
@@ -961,7 +961,7 @@ int ladrunoMPMDoubleQuery(Domain *dom, const std::vector<std::string> &a, std::v
   if (a[1] == "dtHistory") { out = h->dtHistory(); return 1; }
   if (a[1] == "gridNodeTags") { h->gridNodeTags(out); return 1; }
   if (a[1] == "materials") { h->materialsInfo(out); return 1; }       // WP-232k (D16)
-  summary(E.P, E.ndm(), out);
+  ladruno_mpm::summary(E.P, E.ndm(), out);   // WP-309: shared with the ON_DOMAIN series
   return 1;
 }
 
@@ -999,7 +999,7 @@ int OPS_LadrunoMPM(void)
   if (OPS_GetNumRemainingInputArgs() < 1)
     return fail("<grid|body|particles|units|output|shift|particle|velocity|particleVelocity|particleBodyForce|"
                 "stress|fix|wall|contact|gravity|timeSeries|damping|flip|"
-                "massCutoff|safety|criticalTimeStep|analyze|reset|info|particleData|debug|mode|gridvel|"
+                "massCutoff|safety|criticalTimeStep|analyze|reset|info|particleData|debug|mode|solver|gridvel|"
                 "condForce|pforce|emptyNodes|cut|tagBase|rayleigh|antiLocking|stage|particleResponse|"
                 "particleAcceleration|kinematics|plate|traction|twoPhase|particlePressure|porePressure|"
                 "pfix|pressureBlend|pressureCutoff> ...");
@@ -1172,8 +1172,9 @@ int OPS_LadrunoMPM(void)
   if (sub == "solver") {
     const std::string s = OPS_GetNumRemainingInputArgs() > 0 ? OPS_GetString() : "";
     if (s != "direct" && s != "matrixFree")
-      return fail("solver direct|matrixFree [-tol t] [-maxIter n] [-krylov m] [-restarts r] [-newmark g b] [-jvp tangent|fd] [-precond block|diag] [-openmp 0|1]");
+      return fail("solver direct|matrixFree [-tol t] [-maxIter n] [-krylov m] [-restarts r] [-newmark g b] [-jvp tangent|fd] [-precond block|diag|twoLevel] [-coarseIncrements 0|1] [-coarseAfter n] [-openmp 0|1]");
     ladruno_mpm::MFConfig cfg = h->matrixFreeConfig();
+    bool coarseOpt = false;                              // WP-1483: an option of -precond twoLevel was given
     while (OPS_GetNumRemainingInputArgs() > 0) {
       const std::string opt = OPS_GetString();
       if (opt == "-tol") {
@@ -1196,12 +1197,23 @@ int OPS_LadrunoMPM(void)
         if (m == "tangent") cfg.useExactTangent = true;
         else if (m == "fd") cfg.useExactTangent = false;
         else return fail("solver -jvp expects tangent or fd");
+        cfg.tangentPinned = cfg.useExactTangent;         // WP-1478: asked for, not the default
       } else if (opt == "-precond") {
-        if (OPS_GetNumRemainingInputArgs() < 1) return fail("solver -precond block|diag");
+        if (OPS_GetNumRemainingInputArgs() < 1) return fail("solver -precond block|diag|twoLevel");
         const std::string m = OPS_GetString();
-        if (m == "block") cfg.useBlockJacobi = true;
-        else if (m == "diag") cfg.useBlockJacobi = false;
-        else return fail("solver -precond expects block or diag");
+        if (m != "block" && m != "diag" && m != "twoLevel")
+          return fail("solver -precond expects block, diag or twoLevel");
+        cfg.useBlockJacobi = (m != "diag");
+        cfg.twoLevel = (m == "twoLevel");                // WP-1483
+        coarseOpt = coarseOpt || cfg.twoLevel;
+      } else if (opt == "-coarseIncrements") {
+        int flag = 0;
+        if (!readInt(flag) || (flag != 0 && flag != 1)) return fail("solver -coarseIncrements 0|1");
+        cfg.coarseIncrements = (flag == 1);
+        coarseOpt = true;
+      } else if (opt == "-coarseAfter") {
+        if (!readInt(cfg.coarseAfter) || cfg.coarseAfter < 0) return fail("solver -coarseAfter needs >= 0");
+        coarseOpt = true;
       } else if (opt == "-openmp") {
         int flag = 0;
         if (!readInt(flag)) return fail("solver -openmp 0|1");
@@ -1210,6 +1222,8 @@ int OPS_LadrunoMPM(void)
         return fail("solver -- unknown option '" + opt + "'");
       }
     }
+    if (coarseOpt && !cfg.twoLevel) return fail("solver -coarseIncrements / -coarseAfter need -precond twoLevel");
+    if (coarseOpt && s == "direct") return fail("solver -precond twoLevel needs `solver matrixFree`");
     std::string err;
     if (h->setMatrixFreeSolver(s == "matrixFree", cfg, err) < 0) return fail("solver -- " + err);
     return 0;
@@ -1375,6 +1389,13 @@ int OPS_LadrunoMPM(void)
     if (h->restoreRefused())                   // WP-301 round 5
       return fail("analyze -- a restore of this host failed after it began to overwrite it; the"
                   " state is not consistent: refused until a restore succeeds");
+    {                                          // WP-306 (#1128): one refusal for all three paths
+      const std::string gv = h->startlessGridVel();
+      if (!gv.empty()) {
+        opserr << "ERROR mpm analyze -- " << gv.c_str() << "\n";
+        return -1;
+      }
+    }
     if (h->mode() != LadrunoMPMPattern::MODE_EXPLICIT) {
       LadrunoMPMAnalysisRefs none;
       if (h->matrixFreeSolver()) {

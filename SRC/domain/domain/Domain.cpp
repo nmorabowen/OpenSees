@@ -42,6 +42,7 @@
 #include <profiler/Profiler.h>        // Ladruno WP-107: deep() gate, H6 refusal
 #include <LadrunoThreads.h>           // Ladruno WP-107: the one thread-count knob
 #include <vector>                     // Ladruno WP-107: the loop-A snapshot (H3)
+#include <Ladruno_mutation.h>         // Ladruno WP-306 (#1301): the RSTSILENT mutant gate (H5)
 
 #include <ElementIter.h>
 #include <NodeIter.h>
@@ -84,6 +85,7 @@
 #include <classTags.h>   // Ladruno WP-196: recorder scope names
 #include <MeshRegion.h>
 #include <LadrunoContactDomain.h>   // Ladruno: ADR-39
+#include <LadrunoAEMBlockStress.h>  // Ladruno: ADR-310 P4b
 #include <LadrunoPorousOverlay.h>   // Ladruno: ADR-73
 #include <LadrunoEnergyChannels.h>  // Ladruno: ADR-69/72 — energy-channel reset on wipe
 #include <LadrunoMaterialStatus.h>  // Ladruno: WP-99 (F7) — commit-time refusal seam
@@ -138,7 +140,7 @@ Domain::Domain()
  theModalDampingFactors(0), inclModalMatrix(false),
  lastChannel(0),
  paramIndex(0), paramSize(0), numParameters(0),
- theContactDomain(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + D1 + WP-209
+ theContactDomain(0), theAEMBlockStress(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + ADR-310 P4b + D1 + WP-209
 {
   
     // init the arrays for storing the domain components
@@ -197,7 +199,7 @@ Domain::Domain(int numNodes, int numElements, int numSPs, int numMPs, int numEQs
  theModalProperties(0),
  theModalDampingFactors(0), inclModalMatrix(false),
  lastChannel(0), paramIndex(0), paramSize(0), numParameters(0),
- theContactDomain(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + D1 + WP-209
+ theContactDomain(0), theAEMBlockStress(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + ADR-310 P4b + D1 + WP-209
 {
     // init the arrays for storing the domain components
     theElements = new MapOfTaggedObjects();
@@ -264,7 +266,7 @@ Domain::Domain(TaggedObjectStorage &theNodesStorage,
  theModalProperties(0),
  theModalDampingFactors(0), inclModalMatrix(false),
  lastChannel(0),paramIndex(0), paramSize(0), numParameters(0),
- theContactDomain(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + D1 + WP-209
+ theContactDomain(0), theAEMBlockStress(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + ADR-310 P4b + D1 + WP-209
 {
     // init the arrays for storing the domain components
     thePCs      = new MapOfTaggedObjects();
@@ -327,7 +329,7 @@ Domain::Domain(TaggedObjectStorage &theStorage)
  theModalProperties(0),
  theModalDampingFactors(0), inclModalMatrix(false),
  lastChannel(0),paramIndex(0), paramSize(0), numParameters(0),
- theContactDomain(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + D1 + WP-209
+ theContactDomain(0), theAEMBlockStress(0), contactAugmenting(false), m_loadConstActive(false)   // Ladruno: ADR-39 + ADR-310 P4b + D1 + WP-209
 {
     // init the arrays for storing the domain components
     theStorage.clearAll(); // clear the storage just in case populated
@@ -475,6 +477,12 @@ Domain::~Domain()
   if (theContactDomain != 0) {
     delete theContactDomain;
     theContactDomain = 0;
+  }
+
+  // Ladruno (ADR-310 P4b): delete the owned AEM block-stress helper
+  if (theAEMBlockStress != 0) {
+    delete theAEMBlockStress;
+    theAEMBlockStress = 0;
   }
 
   theRecorders = 0;
@@ -1154,6 +1162,12 @@ Domain::clearAll(void) {
     theContactDomain = 0;
   }
 
+  // Ladruno (ADR-310 P4b): clear AEM block-stress cache and one-time notes on wipe.
+  if (theAEMBlockStress != 0) {
+    delete theAEMBlockStress;
+    theAEMBlockStress = 0;
+  }
+
   // Ladruno (WP-101 r2): clear a held-load augmentation sweep that was never closed. While
   // contactAugmenting is ON this Domain commits recorder-silently, so leaking it across a
   // `wipe` into the next model would silently produce empty recorder files there.
@@ -1164,6 +1178,7 @@ Domain::clearAll(void) {
   currentTime = 0.0;
   committedTime = 0.0;
   dT = 0.0;
+  ladrunoSetTimeStands(false);   // Ladruno WP-260r: see ladrunoAtCommittedState; nothing is committed yet
 
   this->setModalDampingFactors(0);
 
@@ -2097,6 +2112,7 @@ Domain::setCurrentTime(double newTime)
 {
     currentTime = newTime;
     dT = currentTime - committedTime;
+    ladrunoSetTimeStands(dT, currentTime);   // Ladruno WP-260r: see ladrunoAtCommittedState
 }
 
 void
@@ -2104,6 +2120,7 @@ Domain::setCommittedTime(double newTime)
 {
     committedTime = newTime;
     dT = currentTime - committedTime;
+    ladrunoSetTimeStands(dT, currentTime);   // Ladruno WP-260r: see ladrunoAtCommittedState
 }
 
 void
@@ -2125,6 +2142,7 @@ Domain::applyLoad(double timeStep)
     // set the current pseudo time in the domai to be newTime
     currentTime = timeStep;
     dT = currentTime - committedTime;
+    ladrunoSetTimeStands(dT, currentTime);   // Ladruno WP-260r: see ladrunoAtCommittedState
 
     //
     // first loop over nodes and elements getting them to first zero their loads
@@ -2293,6 +2311,14 @@ Domain::record(bool fromAnalysis)
 int
 Domain::commit(void)
 {
+    // Ladruno (ADR-310 P4b): pre-commit topology & volume check for -principal AEM faces.
+    // Runs before nodes or elements commit so a refused volume leaves the model unchanged.
+    // Inline no-op while the model does not change and no -principal face exists.
+    if (theAEMBlockStress == 0)
+      theAEMBlockStress = new LadrunoAEMBlockStress();
+    if (theAEMBlockStress->preCommit(this, ladrunoEleGeneration, currentGeoTag) < 0)
+      return -1;
+
     // 
     // first invoke commit on all nodes and elements in the domain
     //
@@ -2355,6 +2381,12 @@ Domain::commit(void)
       return -1;
     }
 
+    // Ladruno (ADR-310 P4b): form neighbour-block stress sigma2 for -principal AEM faces.
+    // Runs once after every element has committed and passed the refusal check, before
+    // contact, recorders and commitTag++. Inline no-op when no -principal face exists.
+    if (theAEMBlockStress != 0 && theAEMBlockStress->postCommit(this) < 0)
+      return -1;
+
     // Ladruno (ADR-39): commit contact pair state (gap0, friction) at the single
     // integrator-agnostic choke point (the design gate's BLOCKER-1 fix — the
     // ConstraintHandler is never called at commit).
@@ -2402,6 +2434,7 @@ Domain::commit(void)
     // set the new committed time in the domain
     committedTime = currentTime;
     dT = 0.0;
+    ladrunoSetTimeStands(true);   // Ladruno WP-260r: see ladrunoAtCommittedState; before the recorders
 
     // Ladruno (ADR-41 D1): a held-load within-step augmentation sweep (analyze_augmented at a
     // zero load increment) re-commits this Domain once per Uzawa pass to let theContactDomain
@@ -2429,6 +2462,7 @@ Domain::commit(void)
 int
 Domain::revertToLastCommit(void)
 {
+    ladrunoSetTimeStands(true);   // Ladruno WP-260r: see ladrunoAtCommittedState; before the element reverts
     // 
     // first invoke revertToLastCommit  on all nodes and elements in the domain
     //
@@ -3092,6 +3126,8 @@ void
 Domain::domainChange(void)
 {
     hasDomainChangedFlag = true;
+    if (theAEMBlockStress != 0)
+      theAEMBlockStress->markDirty();   // Ladruno: ADR-310 P4b
 }
 
 
@@ -4076,6 +4112,7 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
 
   currentTime = domainTime(0);
   committedTime = currentTime;
+  ladrunoSetTimeStands(true);   // Ladruno WP-260r: see ladrunoAtCommittedState
   m_loadConstActive = (domainData(17) & LADRUNO_DOMAIN_LOADCONST_BIT) != 0; // Ladruno WP-209
 
   // 
@@ -4105,11 +4142,40 @@ Domain::recvSelf(int cTag, Channel &theChannel, FEM_ObjectBroker &theBroker)
     // at time all the data was sent if not we must clear out the objects and rebuild
     lastGeoSendTag = domainData(0);
 
+    // Ladruno WP-306 (#1301): a database restore that lands here rebuilds the Domain from the
+    // record, as `wipe` + restore would: clearAll() deletes the user's Parameters and recorders,
+    // and neither is in a database (Parameter::sendSelf is a no-op; recorders are never sent).
+    // Say so once, naming what is about to go, instead of dropping it silently. The text is
+    // FE-neutral (any deck can land here); the MPM consequence -- a soil stage switch is a
+    // Parameter -- is in the MPM guide. Print only; nothing else changes. Mutant RSTSILENT skips it.
+    // removeRecorder() nulls a slot without shrinking numRecorders: count the live ones.
+    int liveRecorders = 0;
+    for (int r = 0; r < numRecorders; r++)
+      if (theRecorders[r] != 0) liveRecorders++;
+    if (theChannel.isDatastore() == 1 && LADRUNO_MUTATE_MPM != LADRUNO_MUT_RSTSILENT &&
+        (this->getNumParameters() > 0 || liveRecorders > 0)) {
+      opserr << "WARNING Domain::recvSelf -- this restore rebuilds the Domain as `wipe` does (the"
+                " Domain differs from the saved one: the model changed since the save, another"
+                " `database` was opened, or this is the first restore in this process): it deletes "
+             << this->getNumParameters() << " Parameter(s)";
+      if (this->getNumParameters() > 0) {
+        opserr << " (tags";
+        Parameter *theParam;
+        ParameterIter &theParams = this->getParameters();
+        while ((theParam = theParams()) != 0)
+          opserr << " " << theParam->getTag();
+        opserr << ")";
+      }
+      opserr << " and " << liveRecorders << " recorder(s). Parameters and recorders are not in a"
+                " database: re-issue them after the restore\n";
+    }
+
     // clear out the all the components in the current domain
     this->clearAll();
 
     currentTime = domainTime(0);
     committedTime = currentTime;
+    ladrunoSetTimeStands(true);   // Ladruno WP-260r: see ladrunoAtCommittedState; clearAll() reset it
     m_loadConstActive = (domainData(17) & LADRUNO_DOMAIN_LOADCONST_BIT) != 0; // Ladruno WP-209
 
     // 

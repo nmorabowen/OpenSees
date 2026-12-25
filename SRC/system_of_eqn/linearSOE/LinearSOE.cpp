@@ -90,12 +90,6 @@ LinearSOE::doSetSize(Graph &)
   return -1;
 }
 
-int
-LinearSOE::addAMapped(const double *, int, const int32_t *, double)
-{
-  return -1;
-}
-
 int 
 LinearSOE::solve(void)
 {

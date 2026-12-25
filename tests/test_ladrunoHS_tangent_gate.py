@@ -26,6 +26,8 @@ Legs (OCR 2 puts the rig in the shear+cap corner, OCR 8 in shear hardening):
                 18.5 % of the tangent at first loading (kernel gate); this leg is the
                 binary twin of the IMPLEX lines of tests/ladruno_hs_dual_check.cpp.
 
+WP-310 (G05): test_hs_rankine_tangent_matches_fd, rows hs_rankine_t0 / hs_rankine_ts of -tension rankine (bar 5e-8).
+
 Asserted per leg: the probe is plastic (the FD departs from 'stiffInitial'), the FD is
 unsymmetric (ASYM_MIN), max|K - K_fd| <= TOL * max|K|. Break-the-gate, in process: the
 initial (elastic) tangent and the symmetrized sym(K) must miss by > MISS_FACTOR x TOL.
@@ -220,6 +222,88 @@ def test_hs_tangent_matches_fd_at_plastic_state(mat):
     assert m["asym_fd"] > ASYM_MIN, f"{mat}: FD symmetric ({m['asym_fd']:.3e}); the gate cannot see sym(K)"
     # break-the-gate
     assert m["sym_err"] > MISS_FACTOR * tol, f"{mat}: sym(K) passes ({m['sym_err']:.3e})"
+
+
+# WP-310 (G05): -tension rankine rows. The Rankine corner's sens are exact (T0 closed form; TS by the Dual<5>
+# implicit-function pass of rankine_sens_dual), as the shear regime's, so the bar is hs_shear's 5e-8, declared before
+# the first run (scratch wave-c/G05/declarations_after.md). The rig is the homogeneous unit cube (LadrunoBrick std,
+# Lagrange): one committed step from an isotropic 20 kPa start along the kernel direction d1 (kernel sign; its first
+# return is TS), then the probe: along d1 again (TS, x = -0.736) or along d2 (T0, x = -0.879: the Lode column of
+# the T0 sens is live). The mode on the homogeneous path is the mirror's (rankine_mode probe).
+_RK_MAT = ("LadrunoHS", 1, 30000.0, 30000.0, 90000.0, 0.5, 20.0, 30.0, 0.0, "-nu", 0.2, "-pref", 100.0, "-Rf", 0.9,
+           "-sig03", 20.0, 20.0, 20.0, "-tension", "rankine")
+_RK_D1 = np.array([-1.0, 0.2, -0.1, 0.15, 0.05, 0.0])     # kernel Voigt (compression +, engineering shear)
+_RK_D2 = np.array([-1.0, -0.5, -0.2, 0.05, 0.0, 0.0])
+_RK_T1 = 5.2e-4
+_RK_LEGS = {"hs_rankine_ts": (_RK_D1, 1.0e-4, 2), "hs_rankine_t0": (_RK_D2, 5.0e-5, 1)}
+_RK_TOL = 5e-8
+
+
+def _rk_F(eps_k):
+    """u = (F - I) X with F - I the OpenSees (tension +) small-strain tensor of a kernel strain."""
+    e = -np.asarray(eps_k)
+    return np.eye(3) + np.array([[e[0], 0.5 * e[3], 0.5 * e[5]],
+                                 [0.5 * e[3], e[1], 0.5 * e[4]],
+                                 [0.5 * e[5], 0.5 * e[4], e[2]]])
+
+
+def _rk_probe(u_probe, want_k=False):
+    nodes = _G15_CUBE
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 3)
+    for tag, X in nodes.items():
+        ops.node(tag, *X)
+    ops.nDMaterial(*_RK_MAT)
+    ops.element("LadrunoBrick", 1, *sorted(nodes), 1, "-formulation", "std")
+    ops.constraints("Lagrange")
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.test("NormDispIncr", 1.0e-12, 50, 0)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    ops.timeSeries("Constant", 1)
+    _step_to(nodes, _affine(nodes, _rk_F(_RK_T1 * _RK_D1)), 0)
+    _step_to(nodes, u_probe, 1)
+    f = np.array(ops.eleForce(1), dtype=float)
+    reg = [int(ops.eleResponse(1, "material", g, "regime")[0]) for g in range(1, 9)]
+    if not want_k:
+        return f, reg
+    n = len(u_probe)
+    K = np.array(ops.eleResponse(1, "stiff"), dtype=float).reshape(n, n)
+    K0 = np.array(ops.eleResponse(1, "stiffInitial"), dtype=float).reshape(n, n)
+    return f, reg, K, K0
+
+
+@pytest.mark.parametrize("leg", sorted(_RK_LEGS))
+def test_hs_rankine_tangent_matches_fd(leg):
+    import ladruno_hs_reference as hsref
+
+    d, dt, mode = _RK_LEGS[leg]
+    eps_probe = _RK_T1 * _RK_D1 + dt * d
+    # the mode on the homogeneous path (mirror)
+    p = hsref.HSParams(30000.0, 30000.0, 90000.0, 0.5, 20.0, 30.0, 0.0, nu_ur=0.2, p_ref=100.0, Rf=0.9,
+                       ocr_path="auto_iso", tension_mode="rankine")
+    st = hsref.initialize_state_from_stress(p, np.array([20.0, 20.0, 20.0, 0.0, 0.0, 0.0]))
+    modes = []
+    st, _, _ = hsref.return_map_3d(p, st, _RK_T1 * _RK_D1, rankine_mode=modes)
+    st, _, reg = hsref.return_map_3d(p, st, eps_probe, rankine_mode=modes)
+    assert modes == [hsref.RK_TS, mode] and reg == "tension", (leg, modes, reg)
+    u = _affine(_G15_CUBE, _rk_F(eps_probe))
+    f0, reg0, K, K0 = _rk_probe(u, want_k=True)
+    assert reg0 == [6] * 8, reg0
+    Kfd = np.zeros((len(u), len(u)))
+    for k in range(len(u)):
+        up = u.copy(); up[k] += FD_H
+        um = u.copy(); um[k] -= FD_H
+        Kfd[:, k] = (_rk_probe(up)[0] - _rk_probe(um)[0]) / (2.0 * FD_H)
+    err = np.abs(K - Kfd).max() / np.abs(K).max()
+    plastic = np.abs(Kfd - K0).max() / np.abs(K0).max()
+    init_err = np.abs(K0 - Kfd).max() / np.abs(Kfd).max()
+    assert np.isfinite(K).all() and np.isfinite(f0).all()
+    assert err <= _RK_TOL, f"{leg}: max|K - K_fd|/max|K| = {err:.3e} > {_RK_TOL:.0e}"
+    assert plastic > PLASTIC_MIN, f"{leg}: probe not plastic ({plastic:.3e})"
+    assert init_err > MISS_FACTOR * _RK_TOL, f"{leg}: stiffInitial passes ({init_err:.3e})"
 
 
 # WP-285 (G15, issue 1201): binary twin of the QTR0VT / QTR0VD rows of tests/ladruno_hs_dual_check.cpp.
@@ -471,32 +555,27 @@ def test_corner_sens_survives_database_roundtrip():
     assert np.array_equal(restored("fd", "dual"), C_fd)
 
 
-# WP-268 review m6: the one stress path WP-268 can move, pinned against the pre-WP engine
-# PlateFiber, implicit, amplitude >= 1.5e-3: the shell's condensed HSsmall run is
-# ill-conditioned there. The pre-WP engine REFUSES mid-path (steps 11 and 18), the two
-# engines separate at one step and stay ~1.6e-4 apart. PlaneStress with the same membrane
-# strain does not; pre-existing, issue #1202. Only
-# no-regression is asserted: the WP-268 engine must get at least as far.
-_UNSTABLE = {"PlateFiber|implex=0|amp=0.0015", "PlateFiber|implex=0|amp=0.004"}
-# WP-285 (G07 floor, owner decision 2026-12-10): the implicit PlaneStress paths that cross the
-# tension cutoff (amp 1.5e-3: regime 6 at steps 9-15 and 31-37; 4e-3: 7-15 and 29-37) pass fully
-# detached tension returns, whose tangent now carries 1e-3 C_e; the sigma_33 condensation slope
-# changes there and the paths move by 1.5e-11 / 3.0e-11 of their scale (A/B on one tree, the
-# pre-floor engine within 1.8e-15 of the pin). The fixture re-pins them ("repinned", the floored
-# engine) and they are held to the re-pin at the unchanged 1e-12, and to the pre-WP-268 path at the
-# floor's bound declared before the run: the condensation Newton's own tolerance,
-# LadrunoHS::setTrialStrain tol22 = 1e-10 max(1, |sig|).
-_FLOOR_MOVE_TOL = 1.0e-10
+# WP-268 review m6: the condensed stress paths a tangent change alone can move, pinned
+# (tests/ladruno_hs_condensed_paths.py says which engine wrote which set).
+# PlateFiber, implicit: the shell's condensed run is ill-conditioned (issue #1202): a change of the strain
+# amplitude by 1e-14 moves it by 5.3e-12 / 2.2e-7 / 9.2e-11 of its scale with HSsmall and by 1.5e-14 / 5.8e-7 /
+# 6.2e-11 with plain HS (WP-323 engine, amplitudes 3e-4 / 1.5e-3 / 4e-3). A path that amplifies this to more than
+# 1e-12 cannot be held to 1e-12 on another platform. It must get at least as far as when it was pinned, and it gets a
+# loose bar where 48 random changes of 1e-14 of the strain path stay ten times below that bar: worst 8.2e-12 and
+# 2.8e-10 (HSsmall, 3e-4 and 4e-3) and 2.1e-10 (plain HS, 4e-3). The two paths at 1.5e-3 move by up to 1.05e-5 and
+# 1.74e-5 and have no bar (None). The rules were fixed before the measurements. The other paths stay below 5e-14.
+_UNSTABLE = {"hssmall": {"PlateFiber|implex=0|amp=0.0003": 1e-9, "PlateFiber|implex=0|amp=0.0015": None,
+                         "PlateFiber|implex=0|amp=0.004": 1e-8},
+             "plain": {"PlateFiber|implex=0|amp=0.0015": None, "PlateFiber|implex=0|amp=0.004": 1e-8}}
 
 
-def test_condensed_hssmall_paths_pinned():
-    """Implicit HSsmall in PlaneStress / PlateFiber: the sigma_33 condensation Newton reads its
-    slope from C_alg[2][2], which WP-268 changed at partial resets, so these paths may move
-    at tolerance level (pinned at 1e-12; measured <= 6.3e-15 on 43110c52f). Under -implex
-    the slope is kept (d22Slope_): PlaneStress bit-identical, PlateFiber <= 1.5e-14.
-    Fixture written by the pre-WP-268 engine (tests/ladruno_hs_condensed_paths.py); the two
-    implicit PlaneStress paths through the tension cutoff are re-pinned by WP-285's G07 floor
-    (see _FLOOR_MOVE_TOL above)."""
+@pytest.mark.parametrize("model", ["plain", "hssmall"])
+def test_condensed_hssmall_paths_pinned(model):
+    """PlaneStress / PlateFiber, implicit and -implex, three amplitudes, at 1e-12: the sigma_33 condensation Newton
+    reads its slope from the tangent, so a change of the tangent shows here as a change of the stress. The plain HS
+    set was written before WP-323 and must not have moved; the HSsmall set was written again by WP-323, which changed
+    its history measure (measured on the engine that wrote it: 0; the condensed tangent of WP-268, the detached
+    tension floor of WP-285 G07 and the exact -implex slope of WP-323 are in it)."""
     import json
     import os
 
@@ -504,31 +583,23 @@ def test_condensed_hssmall_paths_pinned():
 
     pin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "ladruno_hs_condensed_pin.json")
     with open(pin, encoding="utf-8") as f:
-        data = json.load(f)
-    ref, repinned = data["paths"], data.get("repinned", {})
-    assert sorted(repinned) == ["PlaneStress|implex=0|amp=0.0015", "PlaneStress|implex=0|amp=0.004"]
-    new = cp.paths(ops)
-    assert set(new) == set(ref)
-    for key, rows in repinned.items():   # WP-285 G07 floor: the pre-WP-268 path, within the declared bound
-        a = ref[key]
-        b = [r for r in new[key] if r[0] != "failed"]
-        assert len(b) == len(a) == len(rows), key
-        scale = max(abs(v) for r in a for v in r)
-        dev = max(abs(x - y) for r, s in zip(a, b) for x, y in zip(r, s))
-        assert dev <= _FLOOR_MOVE_TOL * max(1.0, scale), f"{key}: {dev / scale:.2e} from the pre-WP-268 path"
+        ref = json.load(f)[model]["paths"]
+    new = cp.paths(ops, cp.PLAIN if model == "plain" else cp.MAT)
+    assert set(new) == set(ref) and len(ref) == 12
     for key, old_rows in ref.items():
-        old_rows = repinned.get(key, old_rows)
         new_rows = new[key]
         old_fail = [r[1] for r in old_rows if r[0] == "failed"]
         new_fail = [r[1] for r in new_rows if r[0] == "failed"]
-        if key in _UNSTABLE:
+        bar = _UNSTABLE[model].get(key, 1e-12)
+        if key in _UNSTABLE[model]:
             reach_old = old_fail[0] if old_fail else cp.NSTEP + 1
             reach_new = new_fail[0] if new_fail else cp.NSTEP + 1
-            assert reach_new >= reach_old, f"{key}: refuses at step {reach_new}, pre-WP at {reach_old}"
-            continue
-        assert old_fail == new_fail, f"{key}: refusal changed ({old_fail} -> {new_fail})"
+            assert reach_new >= reach_old, f"{key}: refuses at step {reach_new}, pinned at {reach_old}"
+        else:
+            assert old_fail == new_fail, f"{key}: refusal changed ({old_fail} -> {new_fail})"
         a = [r for r in old_rows if r[0] != "failed"]
         b = [r for r in new_rows if r[0] != "failed"]
         scale = max(abs(v) for r in a for v in r)
         dev = max(abs(x - y) for r, s in zip(a, b) for x, y in zip(r, s))
-        assert dev <= 1e-12 * scale, f"{key}: {dev / scale:.2e} relative to the pre-WP path"
+        print(f"{model} {key}: {dev / scale:.1e}")
+        assert bar is None or dev <= bar * scale, f"{model} {key}: {dev / scale:.2e} relative to the pin (bar {bar})"

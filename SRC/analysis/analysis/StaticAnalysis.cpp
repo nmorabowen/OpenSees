@@ -49,7 +49,8 @@
 //#include <Timer.h>
 #include <Integrator.h>//Abbas
 #include <profiler/ProfilerMacros.h>
-#include <LadrunoMaterialStatus.h>   // Ladruno WP-278: the failed-step revert flag
+#include <LadrunoMaterialStatus.h>   // Ladruno WP-278: the failed-step revert flag; WP-260r: LadrunoStepScope
+#include <classTags.h>   // Ladruno WP-260r
 
 // Constructor
 //    sets theModel and theSysOFEqn to 0 and the Algorithm to the one supplied
@@ -125,6 +126,22 @@ StaticAnalysis::clearAll(void)
 }    
 
 
+// Ladruno WP-260r: with these integrators the script gives the load factor, so dT == 0 means a held load. With all
+// the others it is an unknown of the step (LadrunoStepScope, LadrunoMaterialStatus.h).
+static int ladrunoStepScopeOf(const StaticIntegrator &integrator)
+{
+    switch (integrator.getClassTag()) {
+    case INTEGRATOR_TAGS_LoadControl:
+    case INTEGRATOR_TAGS_StagedLoadControl:
+    case INTEGRATOR_TAGS_LadrunoLoadControl:
+    case INTEGRATOR_TAGS_LoadPath:
+    case INTEGRATOR_TAGS_HarmonicSteadyState:
+	return LADRUNO_STEP_BY_TIME;
+    default:
+	return LADRUNO_STEP_OPEN;
+    }
+}
+
 int 
 StaticAnalysis::analyze(int numSteps, bool flush)
 {
@@ -169,7 +186,8 @@ StaticAnalysis::analyze(int numSteps, bool flush)
 	}
 
 	{ OPS_PROFILE_SCOPE("newStep");
-	result = theIntegrator->newStep();
+	{ LadrunoStepScope ladrunoStep(ladrunoStepScopeOf(*theIntegrator));   // Ladruno WP-260r
+	  result = theIntegrator->newStep(); }
 	if (result < 0) {
 	    opserr << "StaticAnalysis::analyze() - the Integrator failed";
 	    opserr << " at step: " << i << " with domain at load factor ";
@@ -184,7 +202,8 @@ StaticAnalysis::analyze(int numSteps, bool flush)
 	}
 
 	{ OPS_PROFILE_SCOPE("solveCurrentStep");
-           result = theAlgorithm->solveCurrentStep();
+	{ LadrunoStepScope ladrunoStep(ladrunoStepScopeOf(*theIntegrator));   // Ladruno WP-260r
+	  result = theAlgorithm->solveCurrentStep(); }
 	if (result < 0) {
 	    opserr << "StaticAnalysis::analyze() - the Algorithm failed";
 	    opserr << " at step: " << i << " with domain at load factor ";
@@ -479,7 +498,8 @@ StaticAnalysis::domainChanged(void)
     // objects .. informing them that the model has changed
 
     { OPS_PROFILE_SCOPE("dc.integrator");   // Ladruno WP-232g
-    result = theIntegrator->domainChanged();
+    { LadrunoStepScope ladrunoStep(LADRUNO_STEP_HELD);   // Ladruno WP-260r: its load probes see one law
+      result = theIntegrator->domainChanged(); }
     if (result < 0) {
 	opserr << "StaticAnalysis::setAlgorithm() - ";
 	opserr << "Integrator::domainChanged() failed";

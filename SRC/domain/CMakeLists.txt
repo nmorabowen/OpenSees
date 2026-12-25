@@ -17,4 +17,5 @@ add_subdirectory(region)
 add_subdirectory(partitioner)
 add_subdirectory(IGA)
 add_subdirectory(contact)   # Ladruno: ADR-39 ContactDomain
+add_subdirectory(aem)       # Ladruno: ADR-310 P4b AEM block-stress pass
 

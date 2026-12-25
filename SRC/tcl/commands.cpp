@@ -1017,7 +1017,7 @@ int Tcl_InterpOpenSeesObjCmd(ClientData clientData,  Tcl_Interp *interp, int obj
 // HDF5 writer live in OPS_Utilities (interpreter-neutral, always linked); only
 // the command surface was new-interpreter-only, which left the deployed Tcl
 // executables without `profiler`. Subcommands and flags mirror the Python
-// side: start [-deep] [-memory] [-perStep] | stop | reset |
+// side: start [-deep] [-memory] [-perStep] [-cpu] | stop | reset |
 // report <file> [-run <id>] | memory.
 // Run-header identity: like the new interpreter (cmds->get*Name()), the
 // user-typed analysis type strings are stashed at command time by
@@ -1040,14 +1040,16 @@ TclCommand_profiler(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Cha
   const char* sub = argv[1];
 
   if (strcmp(sub, "start") == 0) {
-    bool deep = false, mem = false;
+    bool deep = false, mem = false, cpu = false;
     for (int i = 2; i < argc; i++) {
       if (strcmp(argv[i], "-deep") == 0)         deep = true;
       else if (strcmp(argv[i], "-memory") == 0)  mem = true;
       else if (strcmp(argv[i], "-perStep") == 0) P.config().perStep = true;
+      else if (strcmp(argv[i], "-cpu") == 0)     cpu = true;   // Ladruno WP-260w1 (#1242)
     }
     P.setDeep(deep);
     P.setMem(mem);
+    P.setScopeCpu(cpu);
     P.start();
     return TCL_OK;
   }
@@ -5943,14 +5945,17 @@ ladrunoSpecifyIntegratorImpl(ClientData clientData, Tcl_Interp *interp, int argc
 
   else if ((strcmp(argv[1],"TRBDF2") == 0) || (strcmp(argv[1],"Bathe") == 0)) {
     theTransientIntegrator = new TRBDF2();           
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
   }
 
   else if ((strcmp(argv[1],"TRBDF3") == 0) || (strcmp(argv[1],"Bathe3") == 0)) {
       theTransientIntegrator = new TRBDF3();     
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
   }
 
   else if (strcmp(argv[1],"Houbolt") == 0) {
       theTransientIntegrator = new Houbolt();     
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
   }
   
   /*else if (strcmp(argv[1],"ParkLMS3") == 0) {
@@ -5966,6 +5971,7 @@ ladrunoSpecifyIntegratorImpl(ClientData clientData, Tcl_Interp *interp, int argc
           }
       }
       theTransientIntegrator = new BackwardEuler(optn);     
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
   }
 
   
@@ -5979,6 +5985,7 @@ ladrunoSpecifyIntegratorImpl(ClientData clientData, Tcl_Interp *interp, int argc
   
   else if (strcmp(argv[1],"GimmeMCK") == 0 || strcmp(argv[1],"ZZTop") == 0) {
     theTransientIntegrator = (TransientIntegrator*)OPS_GimmeMCK();
+      ladrunoSetIntegratorIfAny(theTransientAnalysis, theTransientIntegrator);   // Ladruno WP-171 follow-up
    }
   else if (strcmp(argv[1],"StagedNewmark") == 0) {
     theTransientIntegrator = (TransientIntegrator*)OPS_StagedNewmark();
@@ -12027,7 +12034,8 @@ ladrunoMutation(ClientData clientData, Tcl_Interp *interp, int argc, TCL_Char **
   };
   // Ladruno WP-232m (C10): modes 4-6 are the MPM contact mutants; Ladruno WP-301 (G1m): 7-9 the restart mutants
   const char *modeName[] = {"NONE", "ZERO", "SCALE", "IDENT", "NOAPPROACH", "NORMALFLIP", "NOFRICTION",
-                              "RSTFRESH", "RSTNOTALLY", "RSTNOROWS", "RSTNOMF"};   // Ladruno WP-303: + RSTNOMF
+                              "RSTFRESH", "RSTNOTALLY", "RSTNOROWS", "RSTNOMF",   // Ladruno WP-303: + RSTNOMF
+                              "GVSTARTLESS", "RSTSILENT"};   // Ladruno WP-306 (H5): + 11, 12
 
   // Ladruno: count derived from the table -- see the twin in
   // OpenSeesOutputCommands.cpp for why the hardcoded bound was a live hazard.

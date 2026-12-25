@@ -58,6 +58,7 @@ public:
 		double gamma2 = 0.0;
 		// misc
 		bool implex = false;
+		bool implex_clock_step = false;   // Ladruno WP-260r: -implexClock step, IMPL-EX ratio 1 instead of dtime_n / dtime_n_commit
 		bool implex_control = false;
 		double implex_error_tolerance = 0.0;
 		double implex_time_redution_limit = 0.0;

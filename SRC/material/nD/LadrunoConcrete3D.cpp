@@ -44,6 +44,9 @@
 #include <elementAPI.h>
 #include <LadrunoThreads.h>   // Ladruno WP-259: LadrunoOutputGuard (opserr from a threaded loop)
 #include <atomic>             // Ladruno WP-259: the return-map warning budget
+#include <mutex>              // Ladruno WP-315: the once-per-tag warnings
+#include <set>
+#include <utility>
 #include <limits>             // Ladruno WP-289: the explicit commit's +inf error estimate
 
 using Ladruno::Concrete3D::Params;
@@ -65,7 +68,23 @@ static std::atomic<long> s_returnMapWarnPrinted(0);
 // WP-289 (ADR-288 D2): the explicit-commit warning, same budget design (20 lines, then one suppression line).
 static std::atomic<long> s_implexFallbackWarnPrinted(0);
 
-void ladrunoConcrete3dResetWarningBudget(void) { s_returnMapWarnPrinted.store(0); s_implexFallbackWarnPrinted.store(0); }
+// WP-315: warnings printed ONCE PER MATERIAL TAG. Every Gauss point is a copy with the prototype's tag, so a flag on the
+// instance prints once per point. claimTagWarning returns true to exactly one caller per (tag, kind) until `wipe`.
+enum TagWarning { WARN_LCH_TENSION, WARN_GC_BELOW, WARN_GC_ABOVE, WARN_FIBER_TIER1, WARN_TRIAL_RANGE };
+static std::mutex s_tagWarnMutex;
+static std::set<std::pair<int, int> > s_tagWarned;
+static bool claimTagWarning(int tag, TagWarning kind)
+{
+  std::lock_guard<std::mutex> lock(s_tagWarnMutex);
+  return s_tagWarned.insert(std::make_pair(tag, (int)kind)).second;
+}
+
+void ladrunoConcrete3dResetWarningBudget(void)
+{
+  s_returnMapWarnPrinted.store(0); s_implexFallbackWarnPrinted.store(0);
+  std::lock_guard<std::mutex> lock(s_tagWarnMutex);
+  s_tagWarned.clear();
+}
 
 // ===========================================================================
 //  OPS parser
@@ -183,7 +202,7 @@ void* OPS_LadrunoConcrete3D(void)
     }
     else if (strcmp(flag, "-implexControl") == 0) {
       // ADR-288 D4: IMPL-EX with the implicit companion in EVERY trial (the pre-WP-289 path) plus ASDConcrete3D's error
-      // rule: the trial refuses when max|omega_impl - omega~| > tol while dt >= tmin * dt0 (dt0 = the first step's dt),
+      // rule: the trial refuses when max|omega_impl - omega~| > tol while |dt| >= tmin |dt0| (dt0 = the first step's dt),
       // and when the companion fails. Every refusal is at the trial, where the step cut recovers. Implies -implex.
       double t2[2]; numData = 2;
       if (OPS_GetNumRemainingInputArgs() < 2 || OPS_GetDoubleInput(&numData, t2) < 0 || !(t2[0] > 0.0) || t2[1] < 0.0) {
@@ -343,9 +362,6 @@ void* OPS_LadrunoConcrete3D(void)
   if (hoopK > 0.0) {
     opserr << "LadrunoConcrete3D (tag " << tag << "): -hoop K=" << hoopK << (hoopFy < 1.0e29 ? "" : " (no yield)")
            << " — confined-fiber view (§4.6); active only through getCopy(\"BeamFiber\") (e.g. NDFiberSection3d).\n";
-    if (implex || eta > 0.0)
-      opserr << "LadrunoConcrete3D (tag " << tag << "): the confined-fiber (BeamFiber) view runs Tier-1 implicit "
-             << "ONLY — -implex / -eta are INERT in this view (the 3D / plane views still use them).\n";
   }
 
   if (tcTemper == 0)
@@ -391,7 +407,7 @@ LadrunoConcrete3D::LadrunoConcrete3D()
     hoopK(0.0), hoopFy(1.0e30),
     tensionLaw(1), epsFcUser(0.0), flowPotential(1), compDrive(1), verbose(false), tcTemper(2), subIncrMode(0), omegaDead(0.998),
     nSub(0.0), nFail(0.0), nSubStep(0.0), nFailStep(0.0),
-    gcTabReady(false), gcLch(-1.0), gcEpsFc(0.0), gcWarned(false),
+    gcTabReady(false), gcLch(-1.0), gcEpsFc(0.0), lchChecked(-1.0),
     dim(DIM_3D), ncomp(6), condense(false), confined(false), cEps22(0.0),
     kp_n(0.0), etmax_n(0.0), kdt1_n(0.0), kdt2_n(0.0), kdc_n(0.0), kdc1_n(0.0), kdc2_n(0.0),
     sigtmax_n(0.0), sigcmax_n(0.0),
@@ -427,7 +443,7 @@ LadrunoConcrete3D::LadrunoConcrete3D(int tag, double E_, double nu_, double fc_,
     hoopK(hoopK_), hoopFy(hoopFy_),
     tensionLaw(tensionLaw_), epsFcUser(epsFcUser_), flowPotential(flowPotential_), compDrive(compDrive_),
     verbose(verbose_), tcTemper(tcTemper_), subIncrMode(subIncrMode_), omegaDead(omegaDead_), nSub(0.0), nFail(0.0), nSubStep(0.0), nFailStep(0.0), gcTabReady(false), gcLch(-1.0),
-    gcEpsFc(0.0), gcWarned(false),
+    gcEpsFc(0.0), lchChecked(-1.0),
     dim(dimMode), ncomp(6), condense(false), confined(false), cEps22(0.0),
     kp_n(0.0), etmax_n(0.0), kdt1_n(0.0), kdt2_n(0.0), kdc_n(0.0), kdc1_n(0.0), kdc2_n(0.0),
     sigtmax_n(0.0), sigcmax_n(0.0),
@@ -547,6 +563,40 @@ void LadrunoConcrete3D::absorbKernelOut(const State& out)
   for (int i = 0; i < 6; i++) depl_t[i] = out.depl[i];
 }
 
+// WP-315 (#1285): false when a component of the trial's elastic predictor is above TRIAL_RANGE fc, or is NaN. The kernel
+// is not asked: it checks the returned stress only, and a dead point can return a finite stress from an input whose cubic
+// invariants overflowed (the damage histories turn NaN and omega_t falls from 1 to 0). The bound is a stress of the material,
+// so the same strain is refused in every unit system, view and tier. It is far above any trial a global iteration sends (a
+// strain of 1e20 gives ~1e23 fc), and in Pa its cube is ~1e113, far from the overflow.
+static const double TRIAL_RANGE = 1.0e30;
+bool LadrunoConcrete3D::predictorInRange(void) const
+{
+  Params p; p.E = E; p.nu = nu;
+  double deps[6], sigTr[6];
+  for (int i = 0; i < 6; i++) deps[i] = strain6[i] - eps_n[i];
+  Ladruno::Concrete3D::elasticPredTensor(sigEff_n, deps, p, sigTr);
+  for (int i = 0; i < 6; i++) if (!(fabs(sigTr[i]) <= TRIAL_RANGE * fc)) return false;   // NaN: false
+  return true;
+}
+
+// WP-315: refuse a trial out of range before the kernel sees it. An element that ignores the return code still reads this
+// point until the commit fails the step, so it gets finite numbers: the committed stress and the elastic tangent. Not a
+// return-map failure (no return map ran), so noteReturnStatus does not count it.
+int LadrunoConcrete3D::refuseOutOfRange(void)
+{
+  if (claimTagWarning(this->getTag(), WARN_TRIAL_RANGE)) {
+    LadrunoOutputGuard ladrunoOut;   // reached from integrate() on a worker
+    opserr << "WARNING LadrunoConcrete3D (tag " << this->getTag() << "): trial strain refused, its elastic stress is not a "
+           << "number or is above " << TRIAL_RANGE << " fc. Printed once per tag.\n";
+  }
+  for (int i = 0; i < 6; i++) stress6[i] = sig_n[i];
+  Params p; p.E = E; p.nu = nu;
+  Ladruno::Concrete3D::elasticC(p, Dtan6);
+  tanValid = true; cmpPending = false;
+  lastStatus = STATUS_OUT_OF_RANGE;
+  return lastStatus;
+}
+
 void LadrunoConcrete3D::noteReturnStatus(int subInfo)
 {
   // B2 diagnostics: count sub-incremented rescues and FINAL failures; warn only on a FINAL failure (the
@@ -582,18 +632,74 @@ void LadrunoConcrete3D::noteReturnStatus(int subInfo)
   }
 }
 
+// WP-315: total energy per unit crack area over Gf in uniaxial tension at p.lch, measured on the kernel itself (free
+// lateral strains, step ft/(20 E), to 1 % of the peak; ~1 ms). It takes in the tension law and the pre-peak plasticity.
+static double tensionDissipationRatio(const Params& p0)
+{
+  Params p = p0; p.implex = false; p.eta = 0.0;
+  const double de = p.ft / (20.0 * p.E);
+  double e = 0.0, sPrev = 0.0, peak = 0.0, area = 0.0;
+  State in;
+  for (int n = 0; n < 2000; n++) {
+    e += de;
+    double strain[6], sig[6], sigEff[6], Dt[6][6];
+    for (int i = 0; i < 6; i++) strain[i] = in.eps[i];
+    strain[0] = e; strain[3] = strain[5] = 0.0;
+    State out;
+    if (Ladruno::Concrete3D::driveConfinedFiber(p, strain, in, out, sig, sigEff, Dt, false, 0.0, 1.0e30, 0.0) != 0) break;
+    in = out;
+    area += 0.5 * (sig[0] + sPrev) * de;
+    sPrev = sig[0];
+    if (sPrev > peak) peak = sPrev;
+    else if (sPrev < 0.01 * peak) break;
+  }
+  return area * p.lch / p.Gf;
+}
+
+// WP-315: what to do about an lch above a crack-band limit. It depends on where lch came from: a refined mesh does not change
+// an lch that is not read from the element, and a wrong one is above the limit whatever the element size is.
+static const char* lchRemedy(bool fromElement, bool autoReg)
+{
+  if (fromElement) return "Use smaller elements.";
+  if (autoReg)
+    return "-autoRegularization found no element size here (a zero-length section has none), so lch is the -lch value (default 1.0): "
+           "set -lch to the length over which the crack localizes.";
+  return "This lch is the -lch value (default 1.0), it is not read from the element: set -lch to the element size, or use "
+         "-autoRegularization where the element has a size. If it already is the element size, use smaller elements.";
+}
+
+// WP-315: past lch = E Gf / ft^2 the stress-strain curve would have to snap back (the exponential law leaves the peak at
+// slope -lch ft^2 / Gf, steeper than -E), which a strain-driven point cannot follow, so an element of size lch dissipates more
+// than Gf (one of size h dissipates h / lch times that: a wrong lch is not detected). The default bilinear law leaves the peak
+// 5 % steeper, so it snaps back from E Gf / (1.05 ft^2); the excess in that 5 % band is below 2 % and is not reported. The Gc
+// counterpart is the lower end of the Gc-energy table (compressiveEpsFc).
+void LadrunoConcrete3D::checkCrackBand(const Params& p, bool lchFromElement)
+{
+  lchChecked = p.lch;
+  const double limit = E * Gf / (ft * ft);
+  if (!(p.lch > limit) || !claimTagWarning(this->getTag(), WARN_LCH_TENSION)) return;
+  const double ratio = tensionDissipationRatio(p);
+  LadrunoOutputGuard ladrunoOut;   // reached from integrate() on a worker
+  opserr << "WARNING LadrunoConcrete3D (tag " << this->getTag() << "): lch = " << p.lch
+         << " is above the crack-band limit E*Gf/ft^2 = " << limit << ": an element of size lch dissipates about " << ratio
+         << " times Gf in tension. " << lchRemedy(lchFromElement, autoReg)
+         << " Printed once per tag, for the first such element, not the worst.\n";
+}
+
 int LadrunoConcrete3D::integrate(bool doTangent)
 {
   // crack-band: lch from the active element (mesh-objective) when -autoRegularization is on,
   // else the fixed -lch the input was calibrated for.
   double lch = lchFixed;
+  bool lchFromElement = false;                        // WP-315: only for the wording of the crack-band warnings
   if (autoReg && ops_TheActiveElement != 0) {
     double l = ops_TheActiveElement->getCharacteristicLength();
-    if (l > 0.0) lch = l;
+    if (l > 0.0) { lch = l; lchFromElement = true; }
   }
-  const double epsFc = this->compressiveEpsFc(lch);   // -epsFc, or Gc (physical energy) -> eps_fc at this lch
+  const double epsFc = this->compressiveEpsFc(lch, lchFromElement);   // -epsFc, or Gc (physical energy) -> eps_fc at this lch
   Params p;
   this->fillParams(p, lch, epsFc);
+  if (lch != lchChecked) this->checkCrackBand(p, lchFromElement);   // WP-315: one warning per tag; the response does not change
   State in;
   this->fillCommitted(in);
 
@@ -602,6 +708,8 @@ int LadrunoConcrete3D::integrate(bool doTangent)
   // Ignored when neither -implex nor -eta is active (inviscid Tier-1).
   double dt = ops_Dt;
   if (implex && !implexCommitted) implexDt0 = dt;   // WP-289: -implexControl's tmin reference (ASD's dtime_0)
+
+  if (!this->predictorInRange()) return this->refuseOutOfRange();   // WP-315 (#1285): every view and tier, before the kernel
 
   // WP-260c2: remember the trial's Params inputs (the lazy tangent rebuilds Params from them, so it never reads
   // ops_TheActiveElement again), and decide whether this trial defers its tangent.
@@ -646,7 +754,7 @@ int LadrunoConcrete3D::integrate(bool doTangent)
   this->absorbKernelOut(out);
   this->noteReturnStatus(out.subInfo);
   // WP-289 (ADR-288 D3/D4): the trial-time companion's IMPL-EX error (max |omega_impl - omega~|; 0 on a crushed point),
-  // and -implexControl's rule: refuse the trial when it exceeds tol while dt >= tmin dt0 (ASDConcrete3D's
+  // and -implexControl's rule: refuse the trial when it exceeds tol while |dt| >= tmin |dt0| (ASDConcrete3D's
   // -implexControl). Checked after noteReturnStatus, so an error refusal is not counted as a return failure.
   if (implex && !confined) {
     implexErr_t = 0.0;
@@ -656,7 +764,9 @@ int LadrunoConcrete3D::integrate(bool doTangent)
       const double et = fabs(omegaT - wtX), ec = fabs(omegaC - wcX);
       implexErr_t = et > ec ? et : ec;
     }
-    if (implexControl && lastStatus == 0 && implexErr_t > implexTol && dt >= implexTmin * implexDt0) {
+    // WP-315: the step sizes compare in magnitude. ops_Dt is d(lambda) in a static analysis, negative on a falling load
+    // factor. The signed test was then false after a rise, and for every tmin < 1 when all steps fall: it never refused.
+    if (implexControl && lastStatus == 0 && implexErr_t > implexTol && fabs(dt) >= implexTmin * fabs(implexDt0)) {
       lastStatus = 3;
       nImplexErrRefusal += 1.0;
     }
@@ -765,7 +875,9 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
     return concrete3DTrialCode(trialRefused);
   }
 
-  double eps22 = strain6[2];
+  // warm start from the last iterate; after a refused trial, from the commit (WP-315): a refused or absurd trial can leave
+  // eps_22 anywhere, and a host that retries without a revert would start every retry there
+  double eps22 = trialRefused ? cEps22 : strain6[2];
   for (int i = 0; i < 6; i++) strain6[i] = 0.0;
   if (condense) strain6[2] = eps22;
 
@@ -794,12 +906,27 @@ int LadrunoConcrete3D::setTrialStrain(const Vector& e)
   const int maxIt = 30;
   for (int it = 0; it < maxIt; it++) {
     lastFailed = (this->integrate(true) != 0);
+    if (lastStatus == STATUS_OUT_OF_RANGE) break;   // WP-315: eps_22 cannot bring the trial back into range
     double d22 = Dtan6[2][2];
     double smag = 0.0;
     for (int i = 0; i < 6; i++) smag += stress6[i]*stress6[i];
     smag = sqrt(smag);
-    double tol22 = 1.0e-9 * (smag > 1.0 ? smag : 1.0);
-    if (fabs(stress6[2]) <= tol22) { s22Converged = true; break; }
+    // WP-315: the floor is ft, a stress of the material. It was the number 1, i.e. 1 MPa in N-mm but 1 Pa in N-m. At
+    // a tension-dead point |sigma| is ~1e-6 ft, so in Pa tol22 fell to ~3e-15 ft, below the round-off of sigma_22,
+    // and the step test below refused a converged state (the loop cycled across the kink at sigma_22 = 0).
+    double tol22 = 1.0e-9 * (smag > ft ? smag : ft);
+    // WP-312: the stress test alone does not fix eps_22 on a near-flat branch. At a tension-dead point
+    // sigma_22 = (1 - omega_t) sigma_bar_22 with 1 - omega_t ~ 1e-6, so |sigma_22| <= tol22 holds across
+    // a band of eps_22 ~ tol22 / (1e-6 E) wide, and the warm start picks where in that band the loop
+    // stops. Through the Poisson coupling that band moves the in-plane stress, so the same in-plane
+    // strain returned a different stress on each global iterate (G6, lch 50: a Newton limit cycle across
+    // the dead point's kink). Also asking that the Newton step on eps_22 be negligible pins the
+    // converged eps_22 within one root: the step must also be below tol22 / (1e-3 E), so a branch of stiffness
+    // 1e-6 E pins eps_22 to ~1e3 tol22 / E. Wherever d22 >= 1e-3 E (every live point, and damaged ones up
+    // to omega ~ 0.999) the stress test already implies it, so those calls run exactly the old passes. It does not make
+    // the root unique: near a cracked point sigma_22 = 0 can have several, and the warm start picks one (WP-315 review).
+    if (fabs(stress6[2]) <= tol22 &&
+        (fabs(d22) < 1.0e-300 || fabs(stress6[2]) * (1.0e-3 * E) <= tol22 * fabs(d22))) { s22Converged = true; break; }
     if (fabs(d22) < 1.0e-300) {        // a near-zero pivot with sigma_22 != 0: unconverged, refuse
       LadrunoOutputGuard ladrunoOut;   // WP-259: opserr is shared under threads
       opserr << "WARNING LadrunoConcrete3D: sigma_22 condensation pivot vanished (tag "
@@ -1072,7 +1199,7 @@ void LadrunoConcrete3D::ensureGcTable(void)
   gcTabReady = true;
 }
 
-double LadrunoConcrete3D::compressiveEpsFc(double lch)
+double LadrunoConcrete3D::compressiveEpsFc(double lch, bool lchFromElement)
 {
   if (epsFcUser > 0.0) return epsFcUser;
   if (epsFcUser < 0.0) return 0.0;                 // -gcLegacy: the kernel's own Gc/(fc*lch) (byte-identical)
@@ -1081,13 +1208,18 @@ double LadrunoConcrete3D::compressiveEpsFc(double lch)
     int st = 0;
     gcEpsFc = Ladruno::Concrete3D::epsFcFromGc(gcEfc, gcG, Gc, lch, &st);
     gcLch = lch;
-    if (st != 0 && !gcWarned) {
+    if (st != 0 && claimTagWarning(this->getTag(), st < 0 ? WARN_GC_BELOW : WARN_GC_ABOVE)) {   // WP-315: per tag
       LadrunoOutputGuard ladrunoOut;   // WP-259: reached from integrate() on a worker
       opserr << "WARNING LadrunoConcrete3D (tag " << this->getTag() << "): Gc/lch = " << Gc / lch
              << " is " << (st < 0 ? "BELOW" : "ABOVE") << " the calibrated range [" << gcG[0] << ", "
-             << gcG[7] << "] (energy per unit volume); eps_fc clamped to " << gcEpsFc
-             << (st < 0 ? " — the element is too large for this Gc (compressive snap-back limit)" : "") << "\n";
-      gcWarned = true;
+             << gcG[7] << "] (energy per unit volume); eps_fc clamped to " << gcEpsFc;
+      if (st < 0)
+        opserr << ". lch = " << lch << " is above the compressive crack-band limit " << Gc / gcG[0]
+               << ": an element of size lch dissipates about " << gcG[0] * lch / Gc << " times Gc after the peak. "
+               << lchRemedy(lchFromElement, autoReg);
+      else
+        opserr << ".";
+      opserr << " Printed once per tag, for the first such element, not the worst.\n";
     }
   }
   return gcEpsFc;
@@ -1118,6 +1250,15 @@ NDMaterial* LadrunoConcrete3D::getCopy(const char* type)
 
   if (d < 0)
     return NDMaterial::getCopy(type);   // let the base report the unsupported type
+
+  // WP-315: said where the view is requested, so it does not depend on -hoop and reaches whoever builds the fibre
+  if (d == DIM_BEAMFIBER && (implex || eta > 0.0) && claimTagWarning(this->getTag(), WARN_FIBER_TIER1))
+    opserr << "WARNING LadrunoConcrete3D (tag " << this->getTag() << "): the BeamFiber (confined-fiber) view ignores "
+           << (implex ? (implexControl ? "-implexControl" : "-implex") : "") << (implex && eta > 0.0 ? " and " : "")
+           << (eta > 0.0 ? "-eta" : "") << ": it always runs the inviscid implicit return (Tier-1). "
+           << "The 3D and plane views of this material still use "
+           << (implex ? (implexControl ? "-implexControl" : "-implex") : "-eta")
+           << (implex && eta > 0.0 ? "; with it they ignore -eta too" : "") << ".\n";
 
   this->ensureGcTable();
   LadrunoConcrete3D* c = new LadrunoConcrete3D(this->getTag(), E, nu, fc, ft, Gf, Gc, ecc, Df, As,
@@ -1221,7 +1362,7 @@ int LadrunoConcrete3D::recvSelf(int commitTag, Channel& theChannel, FEM_ObjectBr
   omegaDead = data(c++);                            // dead-point threshold
   implexControl = (data(c++) != 0.0); implexTol = data(c++); implexTmin = data(c++);   // WP-289 (ADR-288 D4)
   implexDt0 = data(c++); implexCommitted = (data(c++) != 0.0); implexErr = data(c++);
-  gcLch = -1.0; gcWarned = false;
+  gcLch = -1.0; lchChecked = -1.0;
 
   this->setupDim();             // rebuild vmap/ncomp/condense + resize the return buffers
   this->revertToLastCommit();   // sync trial buffers + tangent to the received committed state
@@ -1290,6 +1431,8 @@ Response* LadrunoConcrete3D::setResponse(const char** argv, int argc, OPS_Stream
     return new MaterialResponse(this, 12, Vector(1));
   if (strcmp(a, "implexErrorRefusals") == 0)     // WP-289: -implexControl trial refusals on the error rule (cumulative)
     return new MaterialResponse(this, 13, Vector(1));
+  if (strcmp(a, "dead") == 0 || strcmp(a, "deadPoint") == 0)   // WP-299: [tension-dead, crushed] of the current state (1/0)
+    return new MaterialResponse(this, 14, Vector(2));
 
   return NDMaterial::setResponse(argv, argc, s);
 }
@@ -1350,6 +1493,14 @@ int LadrunoConcrete3D::getResponse(int responseID, Information& matInfo)
       return 0;
     case 13:
       if (matInfo.theVector) (*(matInfo.theVector))(0) = nImplexErrRefusal;
+      return 0;
+    case 14:                                  // WP-299: the kernel's own dead tests on the current (trial == committed after a
+      if (matInfo.theVector) {                // commit) state: what the NEXT step treats as dead. Tension-dead = the law exhausted.
+        Params p; p.ft = ft; p.omegaDead = omegaDead;   // all tensionExhausted reads
+        Ladruno::Concrete3D::State st; st.wt = wt_t; st.wc = wc_t; st.sigtMax = sigtmax_t;
+        (*(matInfo.theVector))(0) = Ladruno::Concrete3D::tensionExhausted(p, st) ? 1.0 : 0.0;
+        (*(matInfo.theVector))(1) = (wc_t >= p.omegaDead) ? 1.0 : 0.0;
+      }
       return 0;
     default:
       return -1;

@@ -178,6 +178,7 @@ LadrunoAEMPattern3D::getCopy(void)
     cp->contactParams_ = contactParams_;
     cp->contactConfigured_ = false;
     cp->stepped_ = stepped_;
+    cp->hasPrincipal_ = hasPrincipal_;
     cp->g_[0] = g_[0];
     cp->g_[1] = g_[1];
     cp->g_[2] = g_[2];
@@ -353,7 +354,8 @@ LadrunoAEMPattern3D::addRectInterface(int bi,
                                       int n2,
                                       const MatrixMat3D& mat,
                                       bool cutRebarOnSep,
-                                      const std::vector<RebarAdd3D>& rebars)
+                                      const std::vector<RebarAdd3D>& rebars,
+                                      bool gridShear)
 {
     const int nb = static_cast<int>(blocks_.size());
     if (bi < 0 || bi >= nb || bj < 0 || bj >= nb || bi == bj) {
@@ -386,7 +388,7 @@ LadrunoAEMPattern3D::addRectInterface(int bi,
     }
 
     Interface3DData iface = makeRectFaceInterface3D(
-        b1.centroid0, b2.centroid0, faceCenter, n0Use, t1, width1, width2, n1, n2, mat);
+        b1.centroid0, b2.centroid0, faceCenter, n0Use, t1, width1, width2, n1, n2, mat, 0.0, gridShear);
     if (iface.springs.empty()) {
         opserr << "WARNING LadrunoAEMPattern3D::addRectInterface -- degenerate basis or zero length\n";
         return -1;
@@ -395,8 +397,21 @@ LadrunoAEMPattern3D::addRectInterface(int bi,
     iface.bj = bj;
     iface.cut_rebar_on_matrix_sep = cutRebarOnSep;
 
-    if ((mat.kind == LadrunoAEMKernel3D::MAT3D_CONCRETE || mat.kind == LadrunoAEMKernel3D::MAT3D_GF_TENSILE) &&
-        mat.Gf > 0.0 && mat.ft > 0.0) {
+    if (mat.kind == LadrunoAEMKernel3D::MAT3D_CONCRETE && mat.Gf > 0.0) {
+        const double shearCf = iface.springs.empty() ? (gridShear ? 2.0 : 1.0) : iface.springs[0].shear_cf;
+        const double Gs = mat.G * shearCf;
+        double lMax = 0.0;
+        std::string guardReason;
+        if (!LadrunoAEM::checkP4aSnapBackGuard(
+                iface.effectiveLength, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax, &guardReason,
+                false, 1.0, mat.principal, mat.mu)) {
+            opserr << "WARNING LadrunoAEMPattern3D::addRectInterface -- "
+                   << guardReason.c_str() << "\n";
+            return -1;
+        }
+    } else if ((mat.kind == LadrunoAEMKernel3D::MAT3D_GF_TENSILE ||
+                mat.kind == LadrunoAEMKernel3D::MAT3D_GF_ONLY) &&
+               mat.Gf > 0.0 && mat.ft > 0.0) {
         double lMax = 0.0;
         if (!checkSnapBackGuard(iface.effectiveLength, mat.E, mat.ft, mat.Gf, &lMax)) {
             opserr << "WARNING LadrunoAEMPattern3D::addRectInterface -- snap-back violation (L="
@@ -413,6 +428,7 @@ LadrunoAEMPattern3D::addRectInterface(int bi,
     }
 
     ifaces_.push_back(iface);
+    if (mat.principal) hasPrincipal_ = true;
     const uint64_t pkey = packPairKey3D(bi, bj);
     bondedCounts_[pkey] += 1;
     bondedPairs_.insert(pkey);
@@ -618,6 +634,11 @@ LadrunoAEMPattern3D::analyze(int nSteps, double dt)
     }
 
     const double tStart = currentTime_;
+    std::vector<double> blockStressSum;
+    if (hasPrincipal_) {
+        emitPrincipalNotesOnce();
+        blockStressSum.assign(static_cast<size_t>(9 * nb), 0.0);
+    }
     for (int step = 0; step < nSteps; ++step) {
         // 1. Symplectic Lie-Verlet half-kick + full drift on T*SE(3)
         for (int i = 0; i < nb; ++i) {
@@ -726,6 +747,9 @@ LadrunoAEMPattern3D::analyze(int nSteps, double dt)
         fIntPrev_ = fInt_;
         fConPrev_ = fCon_;
         std::fill(fInt_.begin(), fInt_.end(), 0.0);
+        if (hasPrincipal_) {
+            std::fill(blockStressSum.begin(), blockStressSum.end(), 0.0);
+        }
         for (Interface3DData& ifc : ifaces_) {
             if (ifc.separated) continue;
             double fe[12];
@@ -749,14 +773,30 @@ LadrunoAEMPattern3D::analyze(int nSteps, double dt)
                     }
                 }
             }
+            if (hasPrincipal_) {
+                LadrunoAEMKernel3D::addBlockStress3D<true>(
+                    ifc,
+                    q_[static_cast<size_t>(ifc.bi)],
+                    q_[static_cast<size_t>(ifc.bj)],
+                    &blockStressSum[static_cast<size_t>(9 * ifc.bi)],
+                    &blockStressSum[static_cast<size_t>(9 * ifc.bj)]);
+            }
         }
 
         // 3. Open-universe 3D rigid-block & ground contact
+        if (hasPrincipal_) {
+            principalBlockContacted_.assign(static_cast<size_t>(nb), 0);
+        }
         const int nCon = contact_.computeForces(
             blocks_, u_.data(), q_.data(), vHalf.data(), omegaHalfSpatial.data(),
-            dt, bondedPairs_, fCon_.data(), true, blockActive_.data());
+            dt, bondedPairs_, fCon_.data(), true, blockActive_.data(),
+            hasPrincipal_ ? principalBlockContacted_.data() : nullptr);
         lastContacts_ = nCon;
         if (nCon > peakContacts_) peakContacts_ = nCon;
+
+        if (hasPrincipal_) {
+            updatePrincipalSigma2(blockStressSum);
+        }
 
         // 4. Second half-kick + exact SE(3) trapezoidal energy balance
         for (int i = 0; i < nb; ++i) {
@@ -946,8 +986,16 @@ LadrunoAEMPattern3D::relax(int maxSteps, double dt, double tol, bool resetTime, 
     std::fill(omegaBody_.begin(), omegaBody_.end(), 0.0);
 
     std::vector<double> omegaSp(static_cast<size_t>(3 * nb), 0.0);
+    std::vector<double> blockStressSum;
+    if (hasPrincipal_) {
+        emitPrincipalNotesOnce();
+        blockStressSum.assign(static_cast<size_t>(9 * nb), 0.0);
+    }
     auto evalForces = [&](bool doCommit) -> double {
         std::fill(fInt_.begin(), fInt_.end(), 0.0);
+        if (hasPrincipal_) {
+            std::fill(blockStressSum.begin(), blockStressSum.end(), 0.0);
+        }
         for (Interface3DData& ifc : ifaces_) {
             if (ifc.separated) continue;
             double fe[12];
@@ -959,6 +1007,14 @@ LadrunoAEMPattern3D::relax(int maxSteps, double dt, double tol, bool resetTime, 
             for (int k = 0; k < 6; ++k) {
                 fInt_[static_cast<size_t>(6 * ifc.bi + k)] += fe[k];
                 fInt_[static_cast<size_t>(6 * ifc.bj + k)] += fe[6 + k];
+            }
+            if (hasPrincipal_) {
+                LadrunoAEMKernel3D::addBlockStress3D<true>(
+                    ifc,
+                    q_[static_cast<size_t>(ifc.bi)],
+                    q_[static_cast<size_t>(ifc.bj)],
+                    &blockStressSum[static_cast<size_t>(9 * ifc.bi)],
+                    &blockStressSum[static_cast<size_t>(9 * ifc.bj)]);
             }
             if (doCommit) {
                 if (commitInterface3D(ifc)) {
@@ -977,9 +1033,16 @@ LadrunoAEMPattern3D::relax(int maxSteps, double dt, double tol, bool resetTime, 
             }
         }
         computeSpatialOmegas(omegaSp);
+        if (hasPrincipal_) {
+            principalBlockContacted_.assign(static_cast<size_t>(nb), 0);
+        }
         contact_.computeForces(
             blocks_, u_.data(), q_.data(), v_.data(), omegaSp.data(),
-            dt, bondedPairs_, fCon_.data(), doCommit, blockActive_.data());
+            dt, bondedPairs_, fCon_.data(), doCommit, blockActive_.data(),
+            hasPrincipal_ ? principalBlockContacted_.data() : nullptr);
+        if (hasPrincipal_) {
+            updatePrincipalSigma2(blockStressSum);
+        }
 
         double maxRes = 0.0;
         for (int i = 0; i < nb; ++i) {
@@ -1152,6 +1215,145 @@ LadrunoAEMPattern3D::removeInterface(int iid)
         stepped_ = false;
     }
     return 0;
+}
+
+void
+LadrunoAEMPattern3D::emitPrincipalNotesOnce()
+{
+    if (notedPrincipalGfII_ && notedPrincipalTau0_) return;
+    int nGfII = 0;
+    int nTau0 = 0;
+    for (const Interface3DData& ifc : ifaces_) {
+        if (!ifc.mat.principal) continue;
+        const double effGfII = (ifc.mat.GfII > 0.0) ? ifc.mat.GfII : ifc.mat.Gf;
+        if (!notedPrincipalGfII_ && effGfII <= ifc.mat.Gf * (1.0 + 1.0e-12)) {
+            ++nGfII;
+        }
+        if (!notedPrincipalTau0_ &&
+            ifc.mat.tau0 < std::sqrt(1.0 + ifc.mat.mu * ifc.mat.mu) * ifc.mat.ft) {
+            ++nTau0;
+        }
+    }
+    if (!notedPrincipalGfII_) {
+        if (nGfII > 0) {
+            opserr << "NOTE LadrunoAEMPattern3D (-principal): " << nGfII
+                   << " face(s) have G_fII <= G_f (default); aligned blocks can slide early "
+                      "without a higher -gfII\n";
+        }
+        notedPrincipalGfII_ = true;
+    }
+    if (!notedPrincipalTau0_) {
+        if (nTau0 > 0) {
+            opserr << "NOTE LadrunoAEMPattern3D (-principal): " << nTau0
+                   << " face(s) have tau0 < sqrt(1 + mu^2) * ft; shear criterion may govern "
+                      "before principal tension reaches ft\n";
+        }
+        notedPrincipalTau0_ = true;
+    }
+}
+
+void
+LadrunoAEMPattern3D::updatePrincipalSigma2(const std::vector<double>& blockStressSum)
+{
+    const size_t nb = blocks_.size();
+    if (nb == 0 || blockStressSum.size() < 9 * nb) return;
+
+    principalBlockStress_.assign(9 * nb, 0.0);
+    principalHeldMask_.assign(nb, 0);
+    for (size_t b = 0; b < nb; ++b) {
+        const double vol = blocks_[b].volume;
+        if (vol > 0.0) {
+            const double invV = 1.0 / vol;
+            for (int k = 0; k < 9; ++k) {
+                principalBlockStress_[9 * b + static_cast<size_t>(k)] =
+                    blockStressSum[9 * b + static_cast<size_t>(k)] * invV;
+            }
+        }
+        uint8_t h = 0;
+        for (int c = 0; c < 3; ++c) {
+            if (fixedDofs_[6 * b + static_cast<size_t>(c)] != 0) {
+                h |= static_cast<uint8_t>(1U << c);
+            }
+        }
+        if (b < principalBlockContacted_.size() && principalBlockContacted_[b] != 0) {
+            h |= 7U;
+        }
+        principalHeldMask_[b] = h;
+    }
+
+    auto usable3DComp = [](uint8_t h, const double ta[3], const double tb[3]) -> bool {
+        double pa2 = 0.0;
+        double pb2 = 0.0;
+        for (int d = 0; d < 3; ++d) {
+            if ((h & (1U << d)) != 0U) {
+                pa2 += ta[d] * ta[d];
+                pb2 += tb[d] * tb[d];
+            }
+        }
+        return !(pa2 > 1.0e-12 && pb2 > 1.0e-12);
+    };
+
+    auto projSym = [](const double S[9], const double a[3], const double b[3]) -> double {
+        double s1 = 0.0;
+        double s2 = 0.0;
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                s1 += a[r] * S[3 * r + c] * b[c];
+                s2 += b[r] * S[3 * r + c] * a[c];
+            }
+        }
+        return 0.5 * (s1 + s2);
+    };
+
+    int nNoUsableWhole = 0;
+    for (Interface3DData& ifc : ifaces_) {
+        if (!ifc.mat.principal || ifc.separated) continue;
+        const size_t bi = static_cast<size_t>(ifc.bi);
+        const size_t bj = static_cast<size_t>(ifc.bj);
+        const double t1[3] = {ifc.R0[1], ifc.R0[4], ifc.R0[7]};
+        const double t2[3] = {ifc.R0[2], ifc.R0[5], ifc.R0[8]};
+
+        double s11 = 0.0, s22 = 0.0, s12 = 0.0;
+        int c11 = 0, c22 = 0, c12 = 0;
+        const size_t bIdx[2] = {bi, bj};
+        for (int side = 0; side < 2; ++side) {
+            const size_t b = bIdx[side];
+            const double* S = &principalBlockStress_[9 * b];
+            const uint8_t h = principalHeldMask_[b];
+            if (usable3DComp(h, t1, t1)) {
+                s11 += projSym(S, t1, t1);
+                ++c11;
+            }
+            if (usable3DComp(h, t2, t2)) {
+                s22 += projSym(S, t2, t2);
+                ++c22;
+            }
+            if (usable3DComp(h, t1, t2)) {
+                s12 += projSym(S, t1, t2);
+                ++c12;
+            }
+        }
+        ifc.sigma2[0] = (c11 > 0) ? (s11 / static_cast<double>(c11)) : 0.0;
+        ifc.sigma2[1] = (c22 > 0) ? (s22 / static_cast<double>(c22)) : 0.0;
+        ifc.sigma2[2] = (c12 > 0) ? (s12 / static_cast<double>(c12)) : 0.0;
+
+        if (c11 == 0 && c22 == 0 && c12 == 0 && !notedPrincipalNoUsable_) {
+            bool whole = true;
+            for (const auto& sp : ifc.springs) {
+                if (sp.state.cracked || sp.state.cut) {
+                    whole = false;
+                    break;
+                }
+            }
+            if (whole) ++nNoUsableWhole;
+        }
+    }
+
+    if (!notedPrincipalNoUsable_ && nNoUsableWhole > 0) {
+        opserr << "NOTE LadrunoAEMPattern3D (-principal): " << nNoUsableWhole
+               << " whole face(s) have no usable neighbour block; sigma2 is set to 0 on those faces\n";
+        notedPrincipalNoUsable_ = true;
+    }
 }
 
 int

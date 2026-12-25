@@ -1,0 +1,14 @@
+---
+wp: WP-260
+title: "TransformationConstraintHandler::enforceSPs() double-updates every constrained element outside elem.update"
+date: 2026-11-26
+pr: "#1158"
+---
+### `TransformationConstraintHandler::enforceSPs()` double-updates every constrained element outside `elem.update`
+
+- **Bites:** Any model using `constraints Transformation` with fixed nodes or `equalDOF` ties — notably `DisplacementControl` (which calls `applyLoadDomain()` → `enforceSPs()` and then `updateDomain()` on every Newton/Krylov iteration) and explicit/implicit `newStep()` (which calls `applyLoadDomain()` before `updateDomain()`).
+- **Why:** `TransformationConstraintHandler::enforceSPs()` (`SRC/analysis/handler/TransformationConstraintHandler.cpp:502-527`) loops over every `FE_Element` touching a constrained node and calls `theEle->updateElement()`. Immediately afterward, `updateDomain()` calls `Domain::update()`, updating **every** element in the domain again. Materials without a same-strain early return (such as `LadrunoConcrete3D::setTrialStrain`, and `LadrunoCPML::update` on jacket boundary elements) integrate the identical strain twice. In the profiler tree, the `enforceSPs()` call runs outside `elem.update`, so its time appears directly under `update` or `newStep` (e.g., ~29 % of D1b `LadrunoBrick` + `LadrunoConcrete3D` with a fixed base + `equalDOF` cap, and ~18–29 % of `newStep`/`update` on D3a/D3b CPML jackets).
+- **Workaround/status:** Accounted in its own named column (`upd_constrained`) in `Ladruno_scripts/wp260_profiles/summarize.py`; proposed as a standalone optimization issue (not modified in `260-w0`). Learned 2026-11-26 (#1158).
+- **Fixed (WP-260q, #1366, 2026-12-19):** where `Domain::update()` follows straight away (`AnalysisModel::updateDomain(t, dT)`, and `DisplacementControl`'s `newStep`/`update` through `AnalysisModel::ladrunoApplyLoadUpdateDomain`), the handler now sets the SP values only (`ConstraintHandler::ladrunoApplyLoadBeforeDomainUpdate`). Measured share before: 26-33 % of d1b, 14-22 % of d2, 18-30 % of d3a/d3b (`RESULTS_325bac210.md`).
+- **Still double-updates:** `applyLoadDomain()` followed by `updateDomain()` in the other path-following integrators (ArcLength, ArcLength1, DistributedDisplacementControl, EQPath, HSConstraint, LadrunoArcLength, LadrunoIndirectControl) -- switching each call site to `ladrunoApplyLoadUpdateDomain` is safe only where nothing reads the elements in between; check each one. `applyLoadDomain()` alone must keep updating: `LoadControl::newStep` and `DisplacementControl::domainChanged` read the residual next.
+- **Rule:** an element update that a full `Domain::update()` repeats before anything reads the element is pure cost; an element update followed by a residual or tangent query is not. `LADRUNO_ENFORCESPS_TWICE=1` restores the upstream behaviour for an A/B.

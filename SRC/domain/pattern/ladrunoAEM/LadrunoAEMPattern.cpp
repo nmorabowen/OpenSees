@@ -25,6 +25,7 @@
 
 #include <Channel.h>
 #include <FEM_ObjectBroker.h>
+#include <LadrunoThreads.h>
 #include <OPS_Globals.h>
 #include <OPS_Stream.h>
 #include <classTags.h>
@@ -134,6 +135,7 @@ LadrunoAEMPattern::getCopy(void)
     cp->relaxCracked_ = relaxCracked_;
     cp->relaxCut_ = relaxCut_;
     cp->corotational_ = corotational_;
+    cp->hasPrincipal_ = hasPrincipal_;
     cp->contactReady_ = contactReady_;
     cp->stepped_ = stepped_;
     cp->totalSteps_ = totalSteps_;
@@ -160,43 +162,195 @@ LadrunoAEMPattern::loadModelFile(const std::string& path)
         return -1;
     }
 
+    // Stage and validate every block and interface before mutating pattern state
+    // so any refusal leaves the pattern completely unchanged (atomic load).
+    std::vector<BlockProxy2D> stagedBlocks;
+    stagedBlocks.reserve(model.blocks.size());
+    std::vector<uint8_t> stagedFixed(3 * model.blocks.size(), 0);
+
     for (size_t i = 0; i < model.blocks.size(); ++i) {
         const auto& bs = model.blocks[i];
         const int bid = static_cast<int>(i);
-        // Derive effective density rho from exact polygon area so addBlock computes exact mass,
-        // then overwrite exact mass/iz/centroid0 from Contract 1 for bit-exact fidelity.
+        if (!(bs.thickness > 0.0) || !std::isfinite(bs.thickness) ||
+            !(bs.mass > 0.0) || !std::isfinite(bs.mass) ||
+            !(bs.iz > 0.0) || !std::isfinite(bs.iz)) {
+            opserr << "ERROR aem model -- block " << bid
+                   << ": thickness, mass, and inertia must be positive finite values\n";
+            return -1;
+        }
+        if (bs.worldVerts.size() < 6 || (bs.worldVerts.size() % 2 != 0)) {
+            opserr << "ERROR aem model -- block " << bid << ": at least 3 (x,y) vertices required\n";
+            return -1;
+        }
+        for (double v : bs.worldVerts) {
+            if (!std::isfinite(v)) {
+                opserr << "ERROR aem model -- block " << bid << ": vertex coordinates must be finite\n";
+                return -1;
+            }
+        }
+        if (!(bs.E > 0.0) || !(bs.G >= 0.0) || !(bs.mu >= 0.0) || !(bs.reboundN >= 1.0)) {
+            opserr << "ERROR aem model -- block " << bid << ": invalid contact material properties\n";
+            return -1;
+        }
+
+        BlockProxy2D blk;
+        blk.bid = bid;
+        blk.thickness = bs.thickness;
+        blk.E_contact = bs.E;
+        blk.G_contact = bs.G;
+        blk.mu_contact = bs.mu;
+        blk.rebound_n = bs.reboundN;
+
         const int nVerts = static_cast<int>(bs.worldVerts.size() / 2);
         const PolygonMassProps mp =
-            computePolygonMassProperties(bs.worldVerts.data(), nVerts, bs.thickness, 1.0, nullptr);
-        const double rhoEff = (mp.area > 0.0 && bs.thickness > 0.0)
-            ? (bs.mass / (mp.area * bs.thickness))
-            : 1.0;
-        if (this->addBlock(bid, bs.thickness, rhoEff, bs.worldVerts, bs.E, bs.G, bs.mu, bs.reboundN) < 0) {
+            computePolygonMassProperties(bs.worldVerts.data(), nVerts, bs.thickness, 1.0, &blk.localVerts);
+        if (!(mp.area > 0.0)) {
+            opserr << "ERROR aem model -- block " << bid << ": degenerate polygon\n";
             return -1;
         }
-        blocks_.back().centroid0[0] = bs.centroid[0];
-        blocks_.back().centroid0[1] = bs.centroid[1];
-        blocks_.back().mass = bs.mass;
-        blocks_.back().iz = bs.iz;
-        if (bs.fixed[0] || bs.fixed[1] || bs.fixed[2]) {
-            this->fixBlock(bid, bs.fixed[0], bs.fixed[1], bs.fixed[2]);
-        }
+        blk.centroid0[0] = bs.centroid[0];
+        blk.centroid0[1] = bs.centroid[1];
+        blk.area = mp.area;
+        blk.mass = bs.mass;
+        blk.iz = bs.iz;
+        stagedBlocks.push_back(blk);
+
+        const size_t base = 3 * i;
+        stagedFixed[base + 0] = static_cast<uint8_t>(bs.fixed[0] != 0 ? 1 : 0);
+        stagedFixed[base + 1] = static_cast<uint8_t>(bs.fixed[1] != 0 ? 1 : 0);
+        stagedFixed[base + 2] = static_cast<uint8_t>(bs.fixed[2] != 0 ? 1 : 0);
     }
 
-    for (const auto& is : model.interfaces) {
-        std::vector<RebarAdd> rbs;
-        rbs.reserve(is.rebars.size());
-        for (const auto& rs : is.rebars) {
-            RebarAdd ra;
-            ra.pt[0] = rs.pt[0]; ra.pt[1] = rs.pt[1];
-            ra.area = rs.area;
-            ra.axis[0] = rs.axis[0]; ra.axis[1] = rs.axis[1];
-            ra.mat = rs.mat;
-            rbs.push_back(ra);
-        }
-        if (this->addInterface(is.bi, is.bj, is.p0, is.p1, is.nSprings, is.mat,
-                               is.shearLocking, is.cutRebarOnSep, rbs) < 0) {
+    const int nb = static_cast<int>(stagedBlocks.size());
+    std::vector<Interface2DData> stagedIfaces;
+    stagedIfaces.reserve(model.interfaces.size());
+    bool anyConcreteNoGf = false;
+
+    for (size_t i = 0; i < model.interfaces.size(); ++i) {
+        const auto& is = model.interfaces[i];
+        const int ifaceIdx = static_cast<int>(i);
+        if (is.bi < 0 || is.bi >= nb || is.bj < 0 || is.bj >= nb || is.bi == is.bj) {
+            opserr << "ERROR aem model -- interface " << ifaceIdx
+                   << ": invalid block pair (" << is.bi << ", " << is.bj << ")\n";
             return -1;
+        }
+        if (is.shearLocking && is.gridShear) {
+            opserr << "ERROR aem model -- interface " << ifaceIdx
+                   << " (blocks " << is.bi << "-" << is.bj
+                   << "): -gridShear cannot be combined with -shearLocking\n";
+            return -1;
+        }
+        if (is.nSprings < 1) {
+            opserr << "ERROR aem model -- interface " << ifaceIdx
+                   << " (blocks " << is.bi << "-" << is.bj << "): nSprings must be >= 1\n";
+            return -1;
+        }
+        if (!std::isfinite(is.mat.E) || !(is.mat.E > 0.0) ||
+            !std::isfinite(is.mat.G) || !(is.mat.G >= 0.0)) {
+            opserr << "ERROR aem model -- interface " << ifaceIdx
+                   << " (blocks " << is.bi << "-" << is.bj << "): need finite E > 0 and G >= 0\n";
+            return -1;
+        }
+        const double segLen = std::hypot(is.p1[0] - is.p0[0], is.p1[1] - is.p0[1]);
+        if (!(segLen > 0.0) || !std::isfinite(segLen)) {
+            opserr << "ERROR aem model -- interface " << ifaceIdx
+                   << " (blocks " << is.bi << "-" << is.bj << "): zero-length interface segment\n";
+            return -1;
+        }
+
+        const BlockProxy2D& b1 = stagedBlocks[static_cast<size_t>(is.bi)];
+        const BlockProxy2D& b2 = stagedBlocks[static_cast<size_t>(is.bj)];
+        const double T = std::min(b1.thickness, b2.thickness);
+
+        if (is.mat.principal && ladruno_parallelBuild()) {
+            opserr << "ERROR aem model -- interface " << ifaceIdx
+                   << ": -principal is refused in OpenSeesSP / OpenSeesMP: "
+                      "a block on a partition boundary would miss faces\n";
+            return -1;
+        }
+
+        Interface2DData iface = makeInterface2D(
+            is.bi, is.bj, b1.centroid0, b2.centroid0, is.p0, is.p1, T, is.nSprings, is.mat,
+            is.shearLocking, is.cutRebarOnSep, is.gridShear);
+
+        if (is.mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE) {
+            if (is.mat.Gf > 0.0) {
+                const double shearCf = iface.springs.empty() ? (is.gridShear ? 2.0 : 1.0) : iface.springs[0].shear_cf;
+                const double Gs = is.mat.G * shearCf;
+                double lMax = 0.0;
+                std::string guardReason;
+                if (!LadrunoAEM::checkP4aSnapBackGuard(
+                        iface.L, is.mat.E, Gs, is.mat.ft, is.mat.tau0, is.mat.Gf, is.mat.GfII, &lMax, &guardReason,
+                        is.shearLocking, shearCf, is.mat.principal, is.mat.mu)) {
+                    opserr << "ERROR aem model -- interface " << ifaceIdx
+                           << " (blocks " << is.bi << "-" << is.bj << "): "
+                           << guardReason.c_str() << "\n";
+                    return -1;
+                }
+            } else {
+                anyConcreteNoGf = true;
+            }
+        } else if (is.mat.kind == LadrunoAEMKernel2D::MAT_GF_ONLY && is.mat.Gf > 0.0) {
+            double lMax = 0.0;
+            if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(
+                    iface.L, is.mat.E, is.mat.ft, is.mat.Gf, &lMax)) {
+                opserr << "ERROR aem model -- interface " << ifaceIdx
+                       << " (blocks " << is.bi << "-" << is.bj
+                       << "): snap-back violation (L=" << iface.L
+                       << " >= 2*E*G_f/ft^2=" << lMax
+                       << "); refine block size or increase -gf\n";
+                return -1;
+            }
+        }
+
+        for (const auto& rs : is.rebars) {
+            const double alen = std::hypot(rs.axis[0], rs.axis[1]);
+            if (!(rs.area > 0.0) || !(alen > 0.0)) {
+                opserr << "ERROR aem model -- interface " << ifaceIdx
+                       << " (blocks " << is.bi << "-" << is.bj
+                       << "): rebar needs area > 0 and non-zero axis\n";
+                return -1;
+            }
+            addRebarSpring2D(iface, b1.centroid0, b2.centroid0, rs.pt, rs.area, rs.axis, rs.mat);
+        }
+
+        stagedIfaces.push_back(std::move(iface));
+    }
+
+    // All blocks and interfaces validated cleanly; commit atomically.
+    const size_t newNdof = 3 * stagedBlocks.size();
+    blocks_ = std::move(stagedBlocks);
+    blockActive_.assign(blocks_.size(), 1);
+    fixedDofs_ = std::move(stagedFixed);
+    q_.assign(newNdof, 0.0);
+    v_.assign(newNdof, 0.0);
+    a_.assign(newNdof, 0.0);
+    fInt_.assign(newNdof, 0.0);
+    fIntPrev_.assign(newNdof, 0.0);
+    fCon_.assign(newNdof, 0.0);
+    fConPrev_.assign(newNdof, 0.0);
+    fDampPrev_.assign(newNdof, 0.0);
+    vHalf_.assign(newNdof, 0.0);
+    contactReady_ = false;
+
+    ifaces_ = std::move(stagedIfaces);
+    hasPrincipal_ = false;
+    notedPrincipalGfII_ = false;
+    notedPrincipalTau0_ = false;
+    notedPrincipalNoUsable_ = false;
+    for (const Interface2DData& iface : ifaces_) {
+        if (iface.mat.principal) hasPrincipal_ = true;
+        const uint64_t pkey = packPairKey(iface.bi, iface.bj);
+        bondedCounts_[pkey] += 1;
+        bondedPairs_.insert(pkey);
+    }
+
+    if (anyConcreteNoGf) {
+        static std::atomic<bool> warnedPatternNoGfModel{false};
+        if (!warnedPatternNoGfModel.exchange(true)) {
+            opserr << "NOTE LadrunoAEMPattern: concrete interface without G_f uses "
+                      "block-size-dependent strain softening; supply -gf (or Contract 1 col 12) "
+                      "for mesh-objective fracture\n";
         }
     }
 
@@ -341,12 +495,17 @@ LadrunoAEMPattern::addInterface(int bi,
                                 const MatrixMat2D& mat,
                                 bool shearLocking,
                                 bool cutRebarOnSep,
-                                const std::vector<RebarAdd>& rebars)
+                                const std::vector<RebarAdd>& rebars,
+                                bool gridShear)
 {
     const int nb = static_cast<int>(blocks_.size());
     if (bi < 0 || bi >= nb || bj < 0 || bj >= nb || bi == bj) {
         opserr << "WARNING LadrunoAEMPattern::addInterface -- invalid block pair ("
                << bi << ", " << bj << ")\n";
+        return -1;
+    }
+    if (shearLocking && gridShear) {
+        opserr << "WARNING LadrunoAEMPattern::addInterface -- -gridShear cannot be combined with -shearLocking\n";
         return -1;
     }
     if (nSprings < 1) {
@@ -368,14 +527,20 @@ LadrunoAEMPattern::addInterface(int bi,
     const double T = std::min(b1.thickness, b2.thickness);
 
     Interface2DData iface = makeInterface2D(
-        bi, bj, b1.centroid0, b2.centroid0, p0, p1, T, nSprings, mat, shearLocking, cutRebarOnSep);
+        bi, bj, b1.centroid0, b2.centroid0, p0, p1, T, nSprings, mat,
+        shearLocking, cutRebarOnSep, gridShear);
 
     if (mat.kind == LadrunoAEMKernel2D::MAT_CONCRETE) {
         if (mat.Gf > 0.0) {
+            const double shearCf = iface.springs.empty() ? (gridShear ? 2.0 : 1.0) : iface.springs[0].shear_cf;
+            const double Gs = mat.G * shearCf;
             double lMax = 0.0;
-            if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(iface.L, mat.E, mat.ft, mat.Gf, &lMax)) {
-                opserr << "WARNING LadrunoAEMPattern::addInterface -- snap-back violation (L="
-                       << iface.L << " >= 2*E*G_f/ft^2=" << lMax << "); refine block size\n";
+            std::string guardReason;
+            if (!LadrunoAEM::checkP4aSnapBackGuard(
+                    iface.L, mat.E, Gs, mat.ft, mat.tau0, mat.Gf, mat.GfII, &lMax, &guardReason,
+                    shearLocking, shearCf, mat.principal, mat.mu)) {
+                opserr << "WARNING LadrunoAEMPattern::addInterface -- "
+                       << guardReason.c_str() << "\n";
                 return -1;
             }
         } else {
@@ -385,6 +550,15 @@ LadrunoAEMPattern::addInterface(int bi,
                           "block-size-dependent strain softening; supply -gf (or Contract 1 col 12) "
                           "for mesh-objective fracture\n";
             }
+        }
+    } else if (mat.kind == LadrunoAEMKernel2D::MAT_GF_ONLY && mat.Gf > 0.0) {
+        double lMax = 0.0;
+        if (!LadrunoAEMKernel2D::checkSnapBackGuard2D(
+                iface.L, mat.E, mat.ft, mat.Gf, &lMax)) {
+            opserr << "WARNING LadrunoAEMPattern::addInterface -- snap-back violation (L="
+                   << iface.L << " >= 2*E*G_f/ft^2=" << lMax
+                   << "); refine block size or increase -gf\n";
+            return -1;
         }
     }
 
@@ -398,6 +572,7 @@ LadrunoAEMPattern::addInterface(int bi,
     }
 
     ifaces_.push_back(iface);
+    if (mat.principal) hasPrincipal_ = true;
     const uint64_t pkey = packPairKey(bi, bj);
     bondedCounts_[pkey] += 1;
     bondedPairs_.insert(pkey);
@@ -593,6 +768,13 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
     }
 
     const double tStart = currentTime_;
+    if (hasPrincipal_) {
+        emitPrincipalNotesOnce();
+    }
+    std::vector<double> blockStressSum;
+    if (hasPrincipal_) {
+        blockStressSum.assign(static_cast<size_t>(4 * nb), 0.0);
+    }
 
     // Open Contract 2 stage on first analyze when output is configured, and emit initial state (step 0)
     if (writer_ && writer_->isConfigured() && !writer_->stageOpen()) {
@@ -623,6 +805,9 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
         fIntPrev_ = fInt_;
         fConPrev_ = fCon_;
         std::fill(fInt_.begin(), fInt_.end(), 0.0);
+        if (hasPrincipal_) {
+            std::fill(blockStressSum.begin(), blockStressSum.end(), 0.0);
+        }
         for (Interface2DData& ifc : ifaces_) {
             if (ifc.separated) continue;
             double fe[6];
@@ -650,13 +835,30 @@ LadrunoAEMPattern::analyze(int nSteps, double dt)
                     }
                 }
             }
+            if (hasPrincipal_) {
+                LadrunoAEMKernel2D::addBlockStress2D<true>(
+                    ifc,
+                    q_[static_cast<size_t>(3 * ifc.bi + 2)],
+                    q_[static_cast<size_t>(3 * ifc.bj + 2)],
+                    corotational_,
+                    &blockStressSum[static_cast<size_t>(4 * ifc.bi)],
+                    &blockStressSum[static_cast<size_t>(4 * ifc.bj)]);
+            }
         }
 
         // 3. Open-universe rigid-block & ground contact
+        if (hasPrincipal_) {
+            principalBlockContacted_.assign(static_cast<size_t>(nb), 0);
+        }
         const int nCon = contact_.computeForces(
-            blocks_, q_.data(), vHalf_.data(), dt, bondedPairs_, fCon_.data(), true, blockActive_.data());
+            blocks_, q_.data(), vHalf_.data(), dt, bondedPairs_, fCon_.data(), true, blockActive_.data(),
+            hasPrincipal_ ? principalBlockContacted_.data() : nullptr);
         lastContacts_ = nCon;
         if (nCon > peakContacts_) peakContacts_ = nCon;
+
+        if (hasPrincipal_) {
+            updatePrincipalSigma2(blockStressSum);
+        }
 
         // 4. Energy balance accumulation (trapezoidal work on free DOFs) + velocity update
         for (int i = 0; i < ndof; ++i) {
@@ -786,9 +988,19 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime, bo
     std::fill(a_.begin(), a_.end(), 0.0);
 
     double fScale = fExtMax;
+    if (hasPrincipal_) {
+        emitPrincipalNotesOnce();
+    }
+    std::vector<double> blockStressSum;
+    if (hasPrincipal_) {
+        blockStressSum.assign(static_cast<size_t>(4 * nb), 0.0);
+    }
 
     auto evalForces = [&](bool doCommit) -> double {
         std::fill(fInt_.begin(), fInt_.end(), 0.0);
+        if (hasPrincipal_) {
+            std::fill(blockStressSum.begin(), blockStressSum.end(), 0.0);
+        }
         for (Interface2DData& ifc : ifaces_) {
             if (ifc.separated) continue;
             double fe[6];
@@ -804,6 +1016,15 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime, bo
             for (int k = 0; k < 3; ++k) {
                 fInt_[static_cast<size_t>(3 * ifc.bi + k)] += fe[k];
                 fInt_[static_cast<size_t>(3 * ifc.bj + k)] += fe[3 + k];
+            }
+            if (hasPrincipal_) {
+                LadrunoAEMKernel2D::addBlockStress2D<true>(
+                    ifc,
+                    q_[static_cast<size_t>(3 * ifc.bi + 2)],
+                    q_[static_cast<size_t>(3 * ifc.bj + 2)],
+                    corotational_,
+                    &blockStressSum[static_cast<size_t>(4 * ifc.bi)],
+                    &blockStressSum[static_cast<size_t>(4 * ifc.bj)]);
             }
             if (doCommit) {
                 if (commitInterface(ifc)) {
@@ -821,8 +1042,15 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime, bo
                 revertInterfaceTrial(ifc);
             }
         }
+        if (hasPrincipal_) {
+            principalBlockContacted_.assign(static_cast<size_t>(nb), 0);
+        }
         contact_.computeForces(
-            blocks_, q_.data(), v_.data(), dt, bondedPairs_, fCon_.data(), doCommit, blockActive_.data());
+            blocks_, q_.data(), v_.data(), dt, bondedPairs_, fCon_.data(), doCommit, blockActive_.data(),
+            hasPrincipal_ ? principalBlockContacted_.data() : nullptr);
+        if (hasPrincipal_) {
+            updatePrincipalSigma2(blockStressSum);
+        }
 
         // Unit-independent scale fallback when gravity / external force is zero.
         if (!(fScale > 0.0)) {
@@ -954,6 +1182,116 @@ LadrunoAEMPattern::relax(int maxSteps, double dt, double tol, bool resetTime, bo
         return -1;
     }
     return convergedSteps;
+}
+
+void
+LadrunoAEMPattern::emitPrincipalNotesOnce()
+{
+    if (notedPrincipalGfII_ && notedPrincipalTau0_) return;
+    int nGfII = 0;
+    int nTau0 = 0;
+    for (const Interface2DData& ifc : ifaces_) {
+        if (!ifc.mat.principal) continue;
+        const double effGfII = (ifc.mat.GfII > 0.0) ? ifc.mat.GfII : ifc.mat.Gf;
+        if (!notedPrincipalGfII_ && effGfII <= ifc.mat.Gf * (1.0 + 1.0e-12)) {
+            ++nGfII;
+        }
+        if (!notedPrincipalTau0_ &&
+            ifc.mat.tau0 < std::sqrt(1.0 + ifc.mat.mu * ifc.mat.mu) * ifc.mat.ft) {
+            ++nTau0;
+        }
+    }
+    if (!notedPrincipalGfII_) {
+        if (nGfII > 0) {
+            opserr << "NOTE LadrunoAEMPattern (-principal): " << nGfII
+                   << " face(s) have G_fII <= G_f (default); aligned blocks can slide early "
+                      "without a higher -gfII\n";
+        }
+        notedPrincipalGfII_ = true;
+    }
+    if (!notedPrincipalTau0_) {
+        if (nTau0 > 0) {
+            opserr << "NOTE LadrunoAEMPattern (-principal): " << nTau0
+                   << " face(s) have tau0 < sqrt(1 + mu^2) * ft; shear criterion may govern "
+                      "before principal tension reaches ft\n";
+        }
+        notedPrincipalTau0_ = true;
+    }
+}
+
+void
+LadrunoAEMPattern::updatePrincipalSigma2(const std::vector<double>& blockStressSum)
+{
+    const size_t nb = blocks_.size();
+    if (nb == 0 || blockStressSum.size() < 4 * nb) return;
+
+    principalBlockStress_.assign(4 * nb, 0.0);
+    principalHeldMask_.assign(nb, 0);
+    for (size_t b = 0; b < nb; ++b) {
+        const double vol = blocks_[b].area * blocks_[b].thickness;
+        if (vol > 0.0) {
+            const double invV = 1.0 / vol;
+            for (int k = 0; k < 4; ++k) {
+                principalBlockStress_[4 * b + static_cast<size_t>(k)] =
+                    blockStressSum[4 * b + static_cast<size_t>(k)] * invV;
+            }
+        }
+        uint8_t h = 0;
+        if (fixedDofs_[3 * b + 0] != 0) h |= 1U;
+        if (fixedDofs_[3 * b + 1] != 0) h |= 2U;
+        if (b < principalBlockContacted_.size() && principalBlockContacted_[b] != 0) {
+            h |= 3U;
+        }
+        principalHeldMask_[b] = h;
+    }
+
+    auto usable2D = [](uint8_t h, const double t0[2]) -> bool {
+        double p2 = 0.0;
+        if ((h & 1U) != 0U) p2 += t0[0] * t0[0];
+        if ((h & 2U) != 0U) p2 += t0[1] * t0[1];
+        return !(p2 > 1.0e-12);
+    };
+
+    int nNoUsableWhole = 0;
+    for (Interface2DData& ifc : ifaces_) {
+        if (!ifc.mat.principal || ifc.separated) continue;
+        const size_t bi = static_cast<size_t>(ifc.bi);
+        const size_t bj = static_cast<size_t>(ifc.bj);
+        const double* t0 = ifc.t0;
+
+        double sumS2 = 0.0;
+        int cnt = 0;
+        if (usable2D(principalHeldMask_[bi], t0)) {
+            const double* S = &principalBlockStress_[4 * bi];
+            sumS2 += t0[0] * (S[0] * t0[0] + S[1] * t0[1]) +
+                     t0[1] * (S[2] * t0[0] + S[3] * t0[1]);
+            ++cnt;
+        }
+        if (usable2D(principalHeldMask_[bj], t0)) {
+            const double* S = &principalBlockStress_[4 * bj];
+            sumS2 += t0[0] * (S[0] * t0[0] + S[1] * t0[1]) +
+                     t0[1] * (S[2] * t0[0] + S[3] * t0[1]);
+            ++cnt;
+        }
+        ifc.sigma2 = (cnt > 0) ? (sumS2 / static_cast<double>(cnt)) : 0.0;
+
+        if (cnt == 0 && !notedPrincipalNoUsable_) {
+            bool whole = true;
+            for (const auto& sp : ifc.springs) {
+                if (sp.state.cracked || sp.state.cut) {
+                    whole = false;
+                    break;
+                }
+            }
+            if (whole) ++nNoUsableWhole;
+        }
+    }
+
+    if (!notedPrincipalNoUsable_ && nNoUsableWhole > 0) {
+        opserr << "NOTE LadrunoAEMPattern (-principal): " << nNoUsableWhole
+               << " whole face(s) have no usable neighbour block; sigma2 is set to 0 on those faces\n";
+        notedPrincipalNoUsable_ = true;
+    }
 }
 
 int

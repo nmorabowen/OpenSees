@@ -92,6 +92,9 @@ class LinearSOE;
 class SP_Constraint;
 class Node;
 
+// Ladruno WP-1483: a new direct solver for the matrix-free coarse matrix (LadrunoMPMCoarseSolver.cpp)
+std::unique_ptr<ladruno_mpm::MFCoarseSolver> ladruno_newMPMCoarseSolver();
+
 // The user's analysis, as each engine's bridge sees it (interface §4): classic
 // Tcl from its globals (commands.cpp), Python from the `cmds` singleton
 // (OpenSeesCommands.cpp). Mode F needs none.
@@ -198,6 +201,9 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   // no step may read: `mpm analyze`, `mpm reset` and `criticalTimeStep` refuse until a restore
   // succeeds (or the host is removed / the model wiped).
   bool restoreRefused(void) const { return restoreRefusedFlag; }
+  // WP-306 (#1128): empty, or a message naming the first gridvel that is startless() -- only a
+  // restored record can hold one (a pack written before WP-306); `mpm analyze` refuses it.
+  std::string startlessGridVel(void) const;
 
   double criticalTimeStep(void);
   // Run nSteps explicit steps of dt. 0 on success; -1 on a refusal or failure
@@ -212,6 +218,8 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int    setMatrixFreeSolver(bool on, const ladruno_mpm::MFConfig &cfg, std::string &err);
   bool   matrixFreeSolver(void) const { return useMatrixFree; }
   const ladruno_mpm::MFConfig &matrixFreeConfig(void) const { return mfCfg; }
+  double coarseCheck(void) const { return mfCoarseCheck; }              // Ladruno WP-1483
+  void   setCoarseCheck(bool on) { mfCfg.checkCoarse = on; mfCoarseCheck = -1.0; }
   // Ladruno WP-303 (#1299): who holds the particle materials across a save. Mode F and a
   // matrix-free mode-A host (which never creates particle elements) keep them in `mats`, so the
   // host's sendSelf sends them after its payload (WP-301 D1); an assembled mode-A host's
@@ -368,6 +376,10 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   int                     stepsSinceOutput;
   double                  nextOutputTime;
   std::vector<int>        idOrder;         // storage index of each particle, by id
+  // WP-309: the ON_DOMAIN series the open output stage carries, fixed when it opened
+  std::vector<std::string> outGridVels;    // gridvelForce: these gridvels, in this order
+  bool                    outContact = false;   // contactCounts / Impulse / Work
+  bool                    outLateWarned = false;   // a row / gridvel added after the stage opened
 
   bool                    aborted;         // a commit refusal aborted the run (W17); `mpm reset` clears it
 
@@ -387,6 +399,10 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
     // the prescribed component a at a node with coordinates c, at step factor fac
     double valueAt(int a, const double *c, int nd, double fac) const;
     bool   presentAt(double t) const;
+    // WP-306 (#1128): a moving box (`track` / `translate`) with neither `start` nor `profile`.
+    // Its start is the absent sentinel -1e300, so displacementFactor is ~1e300 and the box
+    // prescribes nothing: addGridVel refuses it, and `mpm analyze` refuses a restored one.
+    bool   startless() const;
     double displacementFactor(double t) const;      // Phi(t) (profile) or max(t - start, 0)
     double stepFactor(double t, double h) const;    // (Phi(t+h) - Phi(t)) / h, or 1
     void   boxAt(double t, double lo_[3], double hi_[3]) const;
@@ -396,6 +412,18 @@ class LadrunoMPMPattern : public LoadPattern, public LadrunoMPMPointHost
   Mode                    theMode;
   bool                    useMatrixFree = false;   // Ladruno WP-298
   ladruno_mpm::MFConfig   mfCfg;
+  std::unique_ptr<ladruno_mpm::MFCoarseSolver> mfCoarseSolver;   // Ladruno WP-1483: made when a step first needs it
+  long                    mfCoarseBuildsTotal = 0, mfCoarseFallbackTotal = 0;
+  int                     mfCoarseDofs = 0;
+  long                    mfWallCoarseUs = 0;      // forming, factoring and solving; the products inside the cycle are in mfWallMatVecUs
+  double                  mfCoarseCheck = -1.0;    // `mpm debug coarseCheck`: largest relative error of an entry
+  void                    clearCoarseRecord(void)
+  {
+    eng.mfPrev.clear();
+    mfCoarseBuildsTotal = mfCoarseFallbackTotal = mfWallCoarseUs = 0;
+    mfCoarseDofs = 0;
+    mfCoarseCheck = -1.0;
+  }
   long                    mfNewtonTotal = 0, mfKrylovTotal = 0, mfResEvalsTotal = 0;
   long                    mfMatVecsTotal = 0, mfFdFallbackTotal = 0, mfNonMonotoneTotal = 0;
   long                    mfWallP2GUs = 0, mfWallResUs = 0, mfWallMatVecUs = 0;

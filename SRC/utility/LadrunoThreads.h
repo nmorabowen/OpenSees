@@ -146,6 +146,14 @@ typedef int (*LadrunoIndexBody)(int i, void *ctx);
 int ladruno_parallelFor(int n, int nThreads, int chunk,
                         LadrunoIndexBody body, void *ctx, int *firstFail);
 
+// Ladruno WP-260f3: static owner-mapped parallel dispatch over [0, nThreads)
+// on the same OpenMP team as ladruno_parallelFor (no nested parallelism).
+// When the OpenMP team grants all nThreads workers, worker tid runs owner
+// ow == tid (sticky cache affinity for row-owned CSR scatter); if the runtime
+// grants fewer threads (e.g. OMP_THREAD_LIMIT), workers stride across remaining
+// owners so every ow in [0, nThreads) runs exactly once without races.
+int ladruno_parallelStatic(int nThreads, LadrunoIndexBody body, void *ctx);
+
 // Hybrid MPI + threads (ADR-75b section 11 q6), WP-192. WP-107 refuses every
 // MPI binary because an `mpiexec`-inherited LADRUNO_THREADS would oversubscribe
 // the job silently. WP-192 keeps that refusal as the DEFAULT and adds an

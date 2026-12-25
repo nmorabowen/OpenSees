@@ -57,6 +57,8 @@
 #include <utility>
 #include <vector>
 
+#include "LadrunoMPMCoarseGrid.h"  // WP-1483: the coarse half of `-precond twoLevel`
+
 #ifdef _OPENMP
 #  include <omp.h>
 #endif
@@ -85,6 +87,15 @@ struct MFConfig {
   bool   useBlockJacobi  = true;  // Phase 1.5: d x d nodal block-Jacobi (false = scalar diag)
   bool   useOpenMP    = false;    // parallel particle loop (always safe in tangentMatVec; residual only when mats.threadSafe())
   bool   runTaylorTest = false;   // R2-5 diagnostic: run log-log Taylor test at converged u
+  // WP-1483: node blocks around a coarse correction (LadrunoMPMCoarseGrid.h); needs the tangent product
+  bool   twoLevel        = false;
+  bool   coarseIncrements = true;  // the displacement increments of the last accepted steps join the coarse space
+  // Krylov iterations one linear solve may spend on node blocks before the step turns to the coarse grid. At
+  // about 80 they have cost what a coarse matrix does (65,000 to 131,000 particles), so an easy step pays nothing.
+  int    coarseAfter     = 80;
+  double coarseDamping   = 1.5;   // over rho(D^-1 K); a sweep amplifies from 2 on, which only the tests want
+  bool   checkCoarse     = false; // diagnostic: compare the coarse matrix with P^T (K (P x)), column by column
+  bool   tangentPinned   = false; // WP-1478: `-jvp tangent` was given: slow contraction never leaves it (a failed line search still does)
 };
 
 // One prescribed nodal DOF condition (from `fix` faces or `gridvel` boxes).
@@ -101,6 +112,8 @@ struct MFStepInput {
   // Optional per-particle point force (ndm entries per particle, UNSCALED by lambda,
   // matching Mode A's `pforce` which is scaled by lambda at runtime). Empty = none.
   std::vector<double> pforce;
+  // WP-1483: the host's direct solver for `twoLevel`; null = none (the option is then refused)
+  MFCoarseSolver *coarseSolver = nullptr;
 };
 
 // Diagnostics & reactions reported after an accepted (or failed) step.
@@ -119,6 +132,14 @@ struct MFStats {
   double wallResS         = 0.0;  // cumulative wall time inside evalResidual (setTrialStrain + scatter)
   double wallMatVecS      = 0.0;  // cumulative wall time inside tangentMatVec (flat-array J*v)
   double wallSolveS       = 0.0;
+  // WP-1483, two-level preconditioner
+  int    coarseBuilds     = 0;    // coarse matrices formed and factored
+  int    coarseFallbacks  = 0;    // linear solves left on node blocks: coarse matrix unusable, or cycles that amplify
+  int    coarseDofs       = 0;    // size of the coarse space, increments included
+  double wallCoarseBuildS = 0.0;  // forming (and, the first time in a step, the coarse functions and the damping)
+  double wallCoarseFactorS = 0.0;
+  double wallCoarseSolveS = 0.0;
+  double coarseCheck      = -1.0; // checkCoarse: largest error of an entry over the largest entry
   double wallTotalS       = 0.0;
   // R2-5 Taylor test outputs at eps = {1e-2, 1e-3, 1e-4, 1e-5, 1e-6} (populated when cfg.runTaylorTest)
   double taylorErr[5]     = {0, 0, 0, 0, 0};  // ||g(u+eps*v) - g(u) - eps*Jv||_2
@@ -157,6 +178,31 @@ inline double vecDot(const std::vector<double> &a, const std::vector<double> &b)
 inline double vecNorm(const std::vector<double> &a)
 {
   return std::sqrt(vecDot(a, a));
+}
+
+// Largest modulus among the eigenvalues of the leading m x m part of A (row stride n), as ||A^k||^(1/k) for
+// k = 4096. Complex pairs, which a non-associated tangent can give, need no special case.
+inline double spectralRadius(int n, int m, const std::vector<double> &A)
+{
+  std::vector<double> P((size_t)m * m), S((size_t)m * m);
+  for (int i = 0; i < m; i++)
+    for (int j = 0; j < m; j++) P[(size_t)i * m + j] = A[(size_t)i * n + j];
+  double logRho = 0.0, weight = 1.0;
+  for (int sq = 0; ; sq++) {
+    const double f = vecNorm(P);
+    if (!(f > 0.0) || !std::isfinite(f)) return 0.0;
+    logRho += weight * std::log(f);
+    if (sq == 12) return std::exp(logRho);
+    for (double &a : P) a /= f;
+    for (int i = 0; i < m; i++)
+      for (int j = 0; j < m; j++) {
+        double s = 0.0;
+        for (int l = 0; l < m; l++) s += P[(size_t)i * m + l] * P[(size_t)l * m + j];
+        S[(size_t)i * m + j] = s;
+      }
+    P.swap(S);
+    weight *= 0.5;
+  }
 }
 
 // Solve upper-triangular (m x m) R y = rhs in place via back-substitution.
@@ -301,6 +347,11 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   if (!in.pforce.empty() && (long)in.pforce.size() != (long)nd * N) {
     err = "particle pforce size mismatch; step refused";
     return -1;
+  }
+
+  if (cfg.twoLevel && in.coarseSolver == nullptr) {
+    err = "the two-level preconditioner needs a direct solver for its coarse matrix, and this build gives none";
+    return -3;
   }
 
   // ---- 0. Threading contract (R2-8 / WP-253): bit-identical across thread counts ----
@@ -927,6 +978,11 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     double Dprobe[36];
     hasExactTan = mats.getTangent(0, Dprobe);
   }
+  if (cfg.twoLevel && !(hasExactTan && useBlockPrecond)) {
+    err = "`-precond twoLevel` needs the tangent product and node blocks: this material gives no tangent, or"
+          " `-jvp fd` was asked for";
+    return -3;
+  }
 
   // Shared deterministic node-centric force gather (ascending particle/entry order -> bit-identical
   // across 1, 2, 4, 8, 24 threads; zero thread-local nDof buffers).
@@ -1269,6 +1325,94 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     return true;
   };
 
+  // The linearized stress update of one particle, shared by the matvec below and the coarse matrix (WP-1483).
+  // In: L = grad v and, averaged (F-bar), Lhat at the cell centre, row-major 3x3. Out (zeroed by the caller):
+  // node force = vol Stilde g_a, corner force = vol (betaOverV ghat_q - pbar Lhat^T ghat_q).
+  auto tangentStress = [&](int p, bool avg, const double *L, const double *Lhat,
+                           double *Stilde, double &betaOverV, double &pbar) {
+    const double *Dc = &linDc[(size_t)nvv2 * p];
+    const double *sg = &linSg[(size_t)9 * p];
+
+    // 2. Symmetric Voigt strain rate e_v = B * v and constitutive response s_v = D_c * e_v
+    double ev[6] = {0, 0, 0, 0, 0, 0};
+    if (nd == 3) {
+      ev[0] = L[0]; ev[1] = L[4]; ev[2] = L[8];
+      ev[3] = L[1] + L[3];
+      ev[4] = L[5] + L[7];
+      ev[5] = L[2] + L[6];
+    } else {
+      ev[0] = L[0]; ev[1] = L[4];
+      ev[2] = L[1] + L[3];
+    }
+    double sv[6] = {0, 0, 0, 0, 0, 0};
+    for (int r = 0; r < nvv; r++) {
+      double s = 0.0;
+      for (int c = 0; c < nvv; c++) s += Dc[nvv * r + c] * ev[c];
+      sv[r] = s;
+    }
+    mf_detail::voigtToTensor3x3(nd, sv, Stilde);
+
+    // 3. Consistent-to-first-order spatial hypo-kernel geometric stress derivative:
+    //    d(J*sigma*g_a) = J * [ D_c:sym(L) + tr(L)*sigma - sigma*L^T + Omega*sigma - sigma*Omega ] * g_a
+    if (!par.smallKin) {
+      double trLGeo = 0.0;
+      for (int i = 0; i < nd; i++) trLGeo += L[3 * i + i];
+      double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      for (int i = 0; i < nd; i++)
+        for (int j = 0; j < nd; j++) W[3 * i + j] = 0.5 * (L[3 * i + j] - L[3 * j + i]);
+      for (int i = 0; i < nd; i++)
+        for (int j = 0; j < nd; j++) {
+          double s = trLGeo * sg[3 * i + j];
+          for (int l = 0; l < nd; l++) {
+            s += W[3 * i + l] * sg[3 * l + j]
+               - sg[3 * i + l] * W[3 * l + j]
+               - sg[3 * i + l] * L[3 * j + l];
+          }
+          Stilde[3 * i + j] += s;
+        }
+    }
+
+    // 4. F-bar anti-locking tangent (matches LadrunoMPMPoint::addFbarTangent in O(n_s))
+    if (avg) {
+      double Qv[6] = {0}, Q[9] = {0}, qv[6] = {0}, sScal = 0.0;
+      for (int r = 0; r < nvv; r++) {
+        double t = 0.0;
+        for (int c = 0; c < nd; c++) t += Dc[nvv * r + c];
+        Qv[r] = t;
+      }
+      for (int c = 0; c < nvv; c++) {
+        double t = 0.0;
+        for (int r = 0; r < nd; r++) t += Dc[nvv * r + c];
+        qv[c] = t / nd;
+      }
+      for (int c = 0; c < nd; c++) sScal += qv[c];
+      sScal /= nd;
+      mf_detail::voigtToTensor3x3(nd, Qv, Q);
+      for (int k = 0; k < 9; k++) Q[k] = (Q[k] + 2.0 * sg[k]) / nd;
+      for (int i = 0; i < nd; i++) pbar += sg[3 * i + i];
+      pbar /= nd;
+
+      double trL = 0.0, trLh = 0.0;
+      for (int i = 0; i < nd; i++) { trL += L[3 * i + i]; trLh += Lhat[3 * i + i]; }
+      const double alphaD = trLh - trL;
+
+      double qDotEv = 0.0;
+      for (int c = 0; c < nvv; c++) qDotEv += qv[c] * ev[c];
+      double LdotSig = 0.0;
+      for (int k = 0; k < nd; k++)
+        for (int m = 0; m < nd; m++) LdotSig += L[3 * k + m] * sg[3 * m + k];
+      betaOverV = qDotEv + (2.0 / nd) * LdotSig + (sScal + 2.0 * pbar / nd) * alphaD;
+
+      for (int i = 0; i < nd; i++) {
+        for (int j = 0; j < nd; j++) {
+          Stilde[3 * i + j] += alphaD * Q[3 * i + j];
+          if (pbar != 0.0) Stilde[3 * i + j] += pbar * L[3 * j + i];
+        }
+        Stilde[3 * i + i] -= betaOverV;
+      }
+    }
+  };
+
   // Consistent-to-first-order O(P * n_s) matrix-free tangent matvec (exact for smallKin,
   // O(||F_rel - I||)-consistent for finite-step hypo per R2-5 Taylor test):
   // material B^T D_c B + spatial hypo geometric stress + F-bar tangent + ghost + inertia.
@@ -1294,8 +1438,6 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       const int oo = pOddOff[p];
       const bool useOdd = (oo >= 0);
       const double vol = trV[p];
-      const double *Dc = &linDc[(size_t)nvv2 * p];
-      const double *sg = &linSg[(size_t)9 * p];
       const double *Fi = &linFi[(size_t)nn * p];
 
       // 1. Gather spatial displacement gradient L_{ij} = sum_a v_{ai} g_{ai, j}
@@ -1347,50 +1489,10 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
         }
       }
 
-      // 2. Symmetric Voigt strain rate e_v = B * v and constitutive response s_v = D_c * e_v
-      double ev[6] = {0, 0, 0, 0, 0, 0};
-      if (nd == 3) {
-        ev[0] = L[0]; ev[1] = L[4]; ev[2] = L[8];
-        ev[3] = L[1] + L[3];
-        ev[4] = L[5] + L[7];
-        ev[5] = L[2] + L[6];
-      } else {
-        ev[0] = L[0]; ev[1] = L[4];
-        ev[2] = L[1] + L[3];
-      }
-      double sv[6] = {0, 0, 0, 0, 0, 0};
-      for (int r = 0; r < nvv; r++) {
-        double s = 0.0;
-        for (int c = 0; c < nvv; c++) s += Dc[nvv * r + c] * ev[c];
-        sv[r] = s;
-      }
-      double Stilde[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-      mf_detail::voigtToTensor3x3(nd, sv, Stilde);
-
-      // 3. Consistent-to-first-order spatial hypo-kernel geometric stress derivative:
-      //    d(J*sigma*g_a) = J * [ D_c:sym(L) + tr(L)*sigma - sigma*L^T + Omega*sigma - sigma*Omega ] * g_a
-      if (!par.smallKin) {
-        double trLGeo = 0.0;
-        for (int i = 0; i < nd; i++) trLGeo += L[3 * i + i];
-        double W[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
-        for (int i = 0; i < nd; i++)
-          for (int j = 0; j < nd; j++) W[3 * i + j] = 0.5 * (L[3 * i + j] - L[3 * j + i]);
-        for (int i = 0; i < nd; i++)
-          for (int j = 0; j < nd; j++) {
-            double s = trLGeo * sg[3 * i + j];
-            for (int l = 0; l < nd; l++) {
-              s += W[3 * i + l] * sg[3 * l + j]
-                 - sg[3 * i + l] * W[3 * l + j]
-                 - sg[3 * i + l] * L[3 * j + l];
-            }
-            Stilde[3 * i + j] += s;
-          }
-      }
-
-      // 4. F-bar anti-locking tangent (matches LadrunoMPMPoint::addFbarTangent in O(n_s))
+      // F-bar: the cell-centre gradient Lhat_{ij} = sum_c v_{ci} ghat_{c, j}
+      double Lhat[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+      const int c0 = avg ? pCornerOff[p] : 0;
       if (avg) {
-        const int c0 = pCornerOff[p];
-        double Lhat[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
         for (int q = 0; q < nc; q++) {
           const int base = nd * pCorners[c0 + q];
           const double *gh = &linCornerGHat[(size_t)(c0 + q) * nd];
@@ -1399,43 +1501,13 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
             for (int j = 0; j < nd; j++) Lhat[3 * i + j] += vi * gh[j];
           }
         }
-        double Qv[6] = {0}, Q[9] = {0}, qv[6] = {0}, sScal = 0.0, pbar = 0.0;
-        for (int r = 0; r < nvv; r++) {
-          double t = 0.0;
-          for (int c = 0; c < nd; c++) t += Dc[nvv * r + c];
-          Qv[r] = t;
-        }
-        for (int c = 0; c < nvv; c++) {
-          double t = 0.0;
-          for (int r = 0; r < nd; r++) t += Dc[nvv * r + c];
-          qv[c] = t / nd;
-        }
-        for (int c = 0; c < nd; c++) sScal += qv[c];
-        sScal /= nd;
-        mf_detail::voigtToTensor3x3(nd, Qv, Q);
-        for (int k = 0; k < 9; k++) Q[k] = (Q[k] + 2.0 * sg[k]) / nd;
-        for (int i = 0; i < nd; i++) pbar += sg[3 * i + i];
-        pbar /= nd;
+      }
 
-        double trL = 0.0, trLh = 0.0;
-        for (int i = 0; i < nd; i++) { trL += L[3 * i + i]; trLh += Lhat[3 * i + i]; }
-        const double alphaD = trLh - trL;
+      double Stilde[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0}, betaOverV = 0.0, pbar = 0.0;
+      tangentStress(p, avg, L, Lhat, Stilde, betaOverV, pbar);
 
-        double qDotEv = 0.0;
-        for (int c = 0; c < nvv; c++) qDotEv += qv[c] * ev[c];
-        double LdotSig = 0.0;
-        for (int k = 0; k < nd; k++)
-          for (int m = 0; m < nd; m++) LdotSig += L[3 * k + m] * sg[3 * m + k];
-        const double betaOverV = qDotEv + (2.0 / nd) * LdotSig + (sScal + 2.0 * pbar / nd) * alphaD;
+      if (avg) {
         const double betaRow = vol * betaOverV;
-
-        for (int i = 0; i < nd; i++) {
-          for (int j = 0; j < nd; j++) {
-            Stilde[3 * i + j] += alphaD * Q[3 * i + j];
-            if (pbar != 0.0) Stilde[3 * i + j] += pbar * L[3 * j + i];
-          }
-          Stilde[3 * i + i] -= betaOverV;
-        }
         for (int q = 0; q < nc; q++) {
           const double *gh = &linCornerGHat[(size_t)(c0 + q) * nd];
           for (int i = 0; i < nd; i++) {
@@ -1504,6 +1576,127 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     }
   };
 
+  // ---- 2c. WP-1483: the two-level cycle, one damped node-block sweep on each side of a coarse correction
+  // coarseState belongs to the current linearization: 0 not built, 1 in use, -1 unusable.
+  MFCoarse coarse;
+  int coarseState = 0;
+  bool coarseSetUp = false, coarseHard = (cfg.coarseAfter <= 0);
+  double coarseOmega = 1.0;
+  std::vector<double> coarseNodal, coarseBlk, cycR, cycX;
+  auto checkCoarse = [&]() {                     // P^T (K (P x)), one column at a time, against the assembled matrix
+    std::vector<double> x, y, z;
+    double top = 0.0, bad = 0.0;
+    for (int j = 0; j < coarse.nTotal(); j++) {
+      coarse.column(j, x);
+      tangentMatVec(x, cycR);
+      coarse.restrictTo(cycR, y, z);
+      y.insert(y.end(), z.begin(), z.end());
+      for (int i = 0; i < coarse.nTotal(); i++) {
+        top = std::max(top, std::fabs(y[i]));
+        bad = std::max(bad, std::fabs(y[i] - coarse.entry(i, j)));
+      }
+    }
+    stats.coarseCheck = std::max(stats.coarseCheck, bad / std::max(top, 1e-300));
+  };
+  auto buildCoarse = [&]() {
+    const auto tC0 = Clock::now();
+    MFElementView v;
+    v.nd = nd; v.nAct = nAct;
+    v.pOff = pOff.data(); v.pLoc = pLoc.data(); v.pOddOff = pOddOff.data();
+    v.pdW = pdW.data(); v.pdSc = pdSc.data();
+    v.cornerOff = pCornerOff.data(); v.corner = pCorners.data();
+    v.avg = par.antiLocking ? alPend.data() : nullptr;
+    v.cornerG = linCornerGHat.data();
+    v.Fi = linFi.data(); v.vol = trV.data(); v.isFixed = isFixed.data();
+    if (!coarseSetUp) {
+      coarse.setup(grid, actExt, v, N);
+      coarse.setFixedMask(isFixed.data());
+      if (cfg.coarseIncrements) {
+        std::vector<std::vector<double>> inc;
+        for (const MFIncrement &old : mfPrev) {
+          inc.emplace_back((size_t)nDof, 0.0);
+          for (size_t i = 0; i < old.ext.size(); i++) {
+            const int loc = (size_t)old.ext[i] < gridToLoc.size() ? gridToLoc[(size_t)old.ext[i]] : -1;
+            if (loc >= 0) for (int a = 0; a < nd; a++) inc.back()[nd * loc + a] = old.u[nd * i + a];
+          }
+        }
+        coarse.setIncrements(inc, diagK, isFixed.data());
+      }
+      coarseNodal.resize(nAct);
+      for (int i = 0; i < nAct; i++) coarseNodal[i] = ghostNode[i] + mNode[i] * inertDiagFac;
+      cycR.assign(nDof, 0.0);
+      stats.coarseDofs = coarse.nTotal();
+    }
+    auto loop = [&](long n, auto &&fn) { mfForBlocks(n, mfBlocksFor(n), fn); };
+    coarse.assemble(v, coarseNodal, coarseBlk, tangentStress, loop);
+    for (int i = 0; i < nAct; i++) {             // from here on the step's node blocks are the current tangent's
+      double *B = &coarseBlk[(size_t)nn * i];
+      for (int a = 0; a < nd; a++) B[nd * a + a] += coarseNodal[i];
+      mf_detail::invertNodeBlock(nd, B, &isFixed[nd * i], &blockInv0[(size_t)nn * i], &diagInv[nd * i],
+                                 &blockInv[(size_t)nn * i]);
+    }
+    if (cfg.checkCoarse) checkCoarse();
+    // Damping 1.5 / rho(D^-1 K). A sweep multiplies the largest mode's error by 1 - omega rho, so an estimate below
+    // 0.75 rho makes it amplify. That mode can sit on a few light nodes while the mass holds all others near 1, and
+    // power iteration then misses it. Arnoldi with 10 vectors gave at least 0.86 rho wherever it was measured.
+    const int nArn = 10;
+    std::vector<std::vector<double>> Q(1, std::vector<double>(nDof, 0.0));
+    std::vector<double> H((size_t)nArn * nArn, 0.0), q(nDof);
+    uint64_t rng = 0x9e3779b97f4a7c15ULL;        // the start alternates from node to node and is uneven, so no mode
+    for (int i = 0; i < nAct; i++) {             // is missing from it and the short ones are strong
+      int ijk[3] = {0, 0, 0};
+      grid.extIJK(actExt[i], ijk);
+      const double sign = ((ijk[0] + ijk[1] + ijk[2]) % 2 == 0) ? 1.0 : -1.0;
+      for (int a = 0; a < nd; a++) {
+        rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
+        const double z = (double)((rng * 2685821657736338717ULL) >> 11) * (1.0 / 4503599627370496.0);   // 0 to 2
+        if (!isFixed[nd * i + a]) Q[0][nd * i + a] = sign * z;
+      }
+    }
+    int m = 0;
+    for (double h = mf_detail::vecNorm(Q[0]); m < nArn && h > 1e-12; ) {
+      for (double &a : Q[m]) a /= h;
+      tangentMatVec(Q[m], cycR);
+      applyPrecond(cycR, q);
+      m++;
+      for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < m; i++) {
+          const double hij = mf_detail::vecDot(q, Q[i]);
+          H[(size_t)i * nArn + m - 1] += hij;
+          for (int dof = 0; dof < nDof; dof++) q[dof] -= hij * Q[i][dof];
+        }
+      h = mf_detail::vecNorm(q);
+      if (m < nArn) { H[(size_t)m * nArn + m - 1] = h; Q.push_back(q); }
+    }
+    const double rho = mf_detail::spectralRadius(nArn, m, H);
+    if (rho > 0.0) coarseOmega = cfg.coarseDamping / rho;
+    coarseSetUp = true;
+    const auto tC1 = Clock::now();
+    stats.wallCoarseBuildS += std::chrono::duration<double>(tC1 - tC0).count();
+    const bool ok = coarse.factor(*in.coarseSolver);
+    stats.wallCoarseFactorS += std::chrono::duration<double>(Clock::now() - tC1).count();
+    coarseState = ok ? 1 : -1;
+    if (ok) stats.coarseBuilds++;
+    else stats.coarseFallbacks++;
+  };
+  // z = M v; false = the coarse solve failed, z holds the node blocks' result
+  auto applyCycle = [&](const std::vector<double> &vIn, std::vector<double> &zOut) -> bool {
+    applyPrecond(vIn, zOut);
+    cycX = zOut;
+    for (double &a : cycX) a *= coarseOmega;
+    tangentMatVec(cycX, cycR);
+    for (int dof = 0; dof < nDof; dof++) cycR[dof] = vIn[dof] - cycR[dof];
+    const auto tS0 = Clock::now();
+    const bool ok = coarse.correct(*in.coarseSolver, cycR, cycX);
+    stats.wallCoarseSolveS += std::chrono::duration<double>(Clock::now() - tS0).count();
+    if (!ok) return false;
+    tangentMatVec(cycX, cycR);
+    for (int dof = 0; dof < nDof; dof++) cycR[dof] = isFixed[dof] ? 0.0 : vIn[dof] - cycR[dof];
+    applyPrecond(cycR, zOut);
+    for (int dof = 0; dof < nDof; dof++) zOut[dof] = cycX[dof] + coarseOmega * zOut[dof];
+    return true;
+  };
+
   // ---- 3. Matrix-Free Inexact Newton + Restarted Right-Preconditioned GMRES ---
   std::vector<double> u(nDof, 0.0);
   for (int dof = 0; dof < nDof; dof++)
@@ -1529,6 +1722,8 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
   std::vector<double> uPert(nDof), gPert(nDof), du(nDof), uTry(nDof), gTry(nDof);
   bool stepUseTan = hasExactTan;
   int slowTanCount = 0;
+  bool checkTan = false;            // WP-1478: two slow contractions, so test the product before the next one
+  const double slowRatio = 0.35;    // a Newton iteration that leaves more than this of ||g|| is slow
 
   for (int outer = 0; outer < cfg.maxNewton && !converged; outer++) {
     stats.newtonIters++;
@@ -1571,7 +1766,9 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           trialMatchesU = true;
         }
         if (!buildLinearization()) return false;
+        coarseState = 0;
       }
+      int itSolve = 0, nAmplify = 0;
       du.assign(nDof, 0.0);
       std::vector<double> rLin(nDof);
       for (int dof = 0; dof < nDof; dof++) rLin[dof] = -g[dof];
@@ -1580,8 +1777,8 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
 
       const int mMax = std::max(1, std::min(cfg.gmresRestart, nDof));
       for (int rst = 0; rst < cfg.maxRestarts && linNorm > targetLin && !jvpFailed; rst++) {
-        std::vector<std::vector<double>> V(mMax + 1, std::vector<double>(nDof, 0.0));
-        std::vector<std::vector<double>> Z(mMax, std::vector<double>(nDof, 0.0));
+        std::vector<std::vector<double>> V(mMax + 1), Z(mMax);   // allocated as the iterations need them
+        V[0].resize(nDof);
         std::vector<double> H((size_t)(mMax + 1) * mMax, 0.0);
         std::vector<double> cs(mMax, 0.0), sn(mMax, 0.0), e1(mMax + 1, 0.0);
 
@@ -1591,10 +1788,34 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
         int mUsed = 0;
         std::vector<double> w(nDof);
         for (int j = 0; j < mMax; j++) {
-          applyPrecond(V[j], Z[j]);
+          Z[j].resize(nDof);
+          if (cfg.twoLevel && coarseState == 0 && useTan && (coarseHard || itSolve >= cfg.coarseAfter)) {
+            coarseHard = true;
+            buildCoarse();
+          }
+          // GMRES keeps Z, so the preconditioner may change between iterations. A finite-difference solve
+          // stays on node blocks: a line search has moved the state its cycle would linearize about.
+          bool cycled = (coarseState == 1 && useTan);
+          if (cycled && !applyCycle(V[j], Z[j])) {
+            cycled = false;
+            coarseState = -1;
+            stats.coarseFallbacks++;
+          }
+          if (!cycled) applyPrecond(V[j], Z[j]);
+          itSolve++;
           const bool ok = useTan ? tangentMatVec(Z[j], w) : fdJvp(Z[j], w);
           if (!ok) { jvpFailed = true; break; }
           stats.krylovIters++;
+          // Safeguard: a sound cycle leaves less of V[j] than there was, but for a few early ones. One that keeps
+          // amplifying (31 to 58 % of the iterations with too large a damping, at most 4 % otherwise) is dropped.
+          if (cycled) {
+            double left = 0.0;
+            for (int dof = 0; dof < nDof; dof++) left += (V[j][dof] - w[dof]) * (V[j][dof] - w[dof]);
+            if (left > 1.0 && ++nAmplify == 10) {
+              coarseState = -1;
+              stats.coarseFallbacks++;
+            }
+          }
 
           // 2-pass Modified Gram-Schmidt for tight numerical orthogonality
           for (int pass = 0; pass < 2; pass++) {
@@ -1606,6 +1827,7 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
           }
           const double hNext = mf_detail::vecNorm(w);
           H[(size_t)(j + 1) * mMax + j] = hNext;
+          V[j + 1].assign(nDof, 0.0);
           if (hNext > 1e-30) {
             const double invH = 1.0 / hNext;
             for (int dof = 0; dof < nDof; dof++) V[j + 1][dof] = w[dof] * invH;
@@ -1695,26 +1917,38 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
       return false;
     };
 
-    bool accepted = false;
+    // WP-1478: does the analytic product, and not the soil, explain a slow contraction? The part of ||g||
+    // that its error leaves unsolved is ||(J_fd - J_tan) du|| / ||g||. One residual and one matvec.
+    auto tangentIsInexact = [&]() -> bool {
+      std::vector<double> jTan, jFd;
+      if (!tangentMatVec(du, jTan) || !fdJvp(du, jFd)) return false;   // no evidence against it
+      for (int dof = 0; dof < nDof; dof++) jFd[dof] -= jTan[dof];
+      return mf_detail::vecNorm(jFd) > slowRatio * rCur;
+    };
+
+    bool accepted = false, usedFd = !stepUseTan;
     if (stepUseTan) {
-      if (solveLinear(/*useTan=*/true)) {
+      if (solveLinear(/*useTan=*/true) && !(checkTan && tangentIsInexact())) {
         accepted = tryLineSearch(/*allowNonMonotone=*/false);
       }
-      // Automatic FD-JVP fallback if analytical/continuum tangent stalled line search
+      checkTan = false;
+      // Automatic FD-JVP fallback if analytical/continuum tangent stalled line search (or failed the check)
       if (!accepted) {
         stats.fdFallbackSteps++;
         stepUseTan = false;
+        usedFd = true;
         if (solveLinear(/*useTan=*/false)) {
           accepted = tryLineSearch(/*allowNonMonotone=*/true);
         }
       } else if (rCur > targetRes) {
-        // Stagnation guard: if an approximate algorithmic tangent (e.g. ModifiedEuler SANISAND)
-        // contracts slowly twice in a row, polish the rest of this step with exact FD-JVP!
-        if (rCur > 0.35 * rPrev) {
-          slowTanCount++;
-          if (slowTanCount >= 2) {
-            stepUseTan = false;
-            stats.fdFallbackSteps++;
+        // Stagnation guard: an approximate algorithmic tangent (e.g. ModifiedEuler SANISAND) contracts slowly,
+        // but so does an exact one while plastic flow spreads. After two slow iterations in a row the next one
+        // measures the product along its own du, and FD-JVP polishes the rest of the step only if the error
+        // is large enough to explain them. An explicit `-jvp tangent` is not questioned.
+        if (rCur > slowRatio * rPrev) {
+          if (++slowTanCount >= 2 && !cfg.tangentPinned) {
+            checkTan = true;
+            slowTanCount = 0;
           }
         } else {
           slowTanCount = 0;
@@ -1736,6 +1970,9 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     }
 
     if (rCur <= targetRes) converged = true;
+    // WP-1483: an iteration that finite differences leave just as slow was not slow because of the tangent. A step
+    // that has the coarse grid goes back to it, at a third of the cost or less of ~100 residuals per iteration.
+    if (usedFd && hasExactTan && cfg.twoLevel && coarseHard && rCur > slowRatio * rPrev) stepUseTan = true;
   }
 
   stats.finalRes = rCur;
@@ -1877,6 +2114,14 @@ inline int Engine::advanceMatrixFree(double dt, double lambda, MaterialPoints &m
     }
   }
   if (par.antiLocking) countAntiLocking(alPend);
+
+  // WP-1483: this accepted step's displacements, for the next steps' coarse space
+  if (cfg.twoLevel && cfg.coarseIncrements) {
+    mfPrev.insert(mfPrev.begin(), MFIncrement{actExt, u});
+    if (mfPrev.size() > 3) mfPrev.pop_back();
+  } else {
+    mfPrev.clear();
+  }
 
   // Store converged static resisting force per active node (for host `condForce`)
   stats.staticResisting.reserve((size_t)nAct * 2);

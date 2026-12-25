@@ -1,0 +1,12 @@
+---
+wp: WP-294
+title: "A ground-motion pattern drops the element's addInertiaLoadToUnbalance return code: an element cannot refuse an excitation there, only fail its next update"
+pr: "#1281"
+date: 2026-12-11
+status: "open (worked around in LadrunoQuad -type AxiSymmetric by WP-294 G21; the pattern itself is unchanged)"
+---
+### A ground-motion pattern drops the element's addInertiaLoadToUnbalance return code: an element cannot refuse an excitation there, only fail its next update
+- **Bites:** an element that must refuse a ground motion (WP-294 G21: `LadrunoQuad -type AxiSymmetric` under a `UniformExcitation` along x = r, which is the Fourier n = 1 mode and not axisymmetric) returns -1 from `addInertiaLoadToUnbalance`, and nothing happens: the step runs on with whatever load the element left in its vector. The refusal is invisible unless the element also prints.
+- **Why:** `EarthquakePattern::applyLoad(double)` is `void` and calls `theElement->addInertiaLoadToUnbalance(*uDotDotG)` for every element without reading the result (`SRC/domain/pattern/EarthquakePattern.cpp:100-103`); `UniformExcitation::applyLoad` calls it (`UniformExcitation.cpp:361`). `LoadPattern::applyLoad` and `Domain::applyLoad` have no return channel either, so the integrator never learns of it. The same holds for element loads: `ElementalLoad::applyLoad` drops `theElement->addLoad(this, loadFactor)` (`SRC/element/ElementalLoad.cpp:84`). `Domain::applyLoad` calls every element's `zeroLoad()` before the patterns (`Domain.cpp:2138-2142`).
+- **Workaround (what WP-294 does):** carry the refusal in element state. `LadrunoQuad::addInertiaLoadToUnbalance` sets `axiRadialAccel_` when any node's `getRV(accel)(0)` is non-zero, warns once per element, and returns -1; `update()` returns -1 while the flag is set, so the Newton step fails with the warning on the console (`analyze` < 0). `zeroLoad()` clears the flag, so it is judged again at every `applyLoad` (a later pattern without the radial component runs). An axial excitation (dof 2) runs on the r-weighted lumped mass. Gate: `tests/test_wp294_g21_axisym_quad.py::test_t11_uniform_excitation_axis_only`.
+- **Rule:** an element that needs to refuse a load from a pattern refuses it through state that `update()` or `getResistingForce` reads, never through the return code of `addLoad` / `addInertiaLoadToUnbalance` alone. Clear the state in `zeroLoad()`, which every `applyLoad` calls first.

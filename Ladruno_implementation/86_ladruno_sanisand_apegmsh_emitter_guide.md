@@ -112,7 +112,28 @@ different command name plus the flags. Class tags 33019 / 33020 / 33021 (base / 
 > **Emit `-dualTangent off` to reproduce a pre-WP-278 run bit for bit.** It is accepted on every
 > deck since `4d13ee2d6` (owner, 2026-12-01): where the dual cannot act (IntScheme other than 1 or
 > 2, TanType 0 or 1, `-implex`) it is a reported no-op, never a WARNING, so an emitter may write
-> it unconditionally. An explicit `-dualTangent on` on such a deck is refused.
+> it unconditionally. An explicit `-dualTangent on` on such a deck is refused, except on IntScheme 129 (below).
+
+> [!note] SAS-ME (IntScheme 129) takes `-dualTangent on` -- opt-in, as of WP-286
+> On `IntScheme 129` with `TanType 2`, `-dualTangent on` hands Newton the exact derivative of the
+> executed SAS-ME update: the accepted AND rejected substeps, the step-size controller, every
+> decision frozen as it ran (alpha_in re-seats, H floor, re-seat hysteresis, soft cap, drift
+> correction, predictor path), capped at `3·||Ce||` as on IntScheme 1. It is **opt-in**: a SAS-ME
+> deck that does not name the flag runs `off` (no WP-278 default, no safe step), and `off` or no
+> flag is bit for bit the pre-WP-286 run, tangent included. Any other `TanType` with `on` is
+> refused. The update itself is untouched: `on` changes the tangent only.
+>
+> Where the dual cannot be formed the point hands out the continuum tangent it always did, and
+> the census counts it (`eleResponse … dualTangentStats`, 20 slots): a refused update, the
+> `-maxSubsteps` cap, the tension-cutoff (separated) branch [3]; a replay that does not
+> reproduce the production update bit for bit [14] (must stay 0) and [10]; the conditioning cap
+> [8]. Slot [18] counts the duals actually handed out, [19] the updates that ended on the elastic
+> predictor (their dual is `Ce` at the end state, the derivative of what ran).
+>
+> Emit `system FullGeneral`/`UmfPack`/`Pardiso -matrixType 0` (unsymmetric), as for TanType 2.
+> At the adopted `TolR 1e-4` the SAS-ME map has a near-singular direction at axisymmetric states
+> (quirk WP-286): the dual reproduces it faithfully, the cap then hands out the continuum
+> tangent there. `TolR 1e-6` removes it; prefer it when Newton plateaus.
 >
 > **Caveats for apeGmsh today.** apeGmsh cannot emit `-dualTangent` yet: decks it writes get the
 > default. Engines older than `4d13ee2d6` refuse `-dualTangent off` on decks outside the dual's
@@ -188,7 +209,7 @@ fail the step and the analysis' own step-cut / subdivision logic gets its chance
 `opserr` line per process (budget 10) names the material tag, `T` and `dT`.
 
 > [!warning] PRECONDITION — do not emit a cap without also emitting the right element
-> **A cap is only safe under an element that PROPAGATES a material refusal**, and only at the TRIAL. Corrected by WP-99 (F7) — this box used to say "today `LadrunoBrick` only" and named `QuadUP` among the discarders; both were wrong, audited at source on `9c2f964ea`. **Forward any nonzero code (examples):** `LadrunoBrick20`, `LadrunoQuad`/`CST`/`LST`, `LadrunoUP`, `BezierTet10`/`Tri6`, `FourNodeQuad`, `TenNodeTetrahedron`, and **every vanilla u-p element with its own `update()`** — `FourNodeQuadUP` (`:419`), `BBarFourNodeQuadUP` (`:369`), `Nine_Four_Node_QuadUP` (`:572`), `Twenty_Eight_Node_BrickUP` (`:983`). **Forward only the sentinel `LADRUNO_MATERIAL_REFUSED`:** `LadrunoBrick`, the only one (ADR-33/34). **Discard it (examples):** `Brick` (= `stdBrick`; `Brick.cpp:1069` → `return 0` at `:1073`), `BbarBrick`, `BrickUP`, `BBarBrickUP`, `SSPquad`/`SSPquadUP`, `SSPbrick`/`SSPbrickUP`, `FourNodeTetrahedron`, `EnhancedQuad`, `NineNodeMixedQuad`, `LadrunoSolidShell`. **These are EXAMPLES, not the roster** — the full audited table (52 elements) is **Element refusal roster** in `LEDGER_quirks.md` (52 elements: 26 forward, 1 sentinel-only, 25 discard). Under a discarding element a capped update returns early at `T < 1` and the element assembles a **partially-integrated** stress / `alpha` / `fabric` and a partial `aCep_Consistent` as if converged. That is strictly **worse** than the un-capped force-accept it replaces, which at least always drove `T` to 1. **On those elements a capped run is INVALID, not merely un-cut.** At **commit** time no element propagates anything at all (`Domain::commit()` drops the return); under `-implex` the material latches instead (WP-99).
+> **A cap is only safe under an element that PROPAGATES a material refusal**, and only at the TRIAL. Corrected by WP-99 (F7) — this box used to say "today `LadrunoBrick` only" and named `QuadUP` among the discarders; both were wrong, audited at source on `9c2f964ea`. **Forward any nonzero code (examples):** `LadrunoBrick20`, `LadrunoQuad`/`CST`/`LST`, `LadrunoUP`, `BezierTet10`/`Tri6`, `FourNodeQuad`, `TenNodeTetrahedron`, and **every vanilla u-p element with its own `update()`** — `FourNodeQuadUP` (`:419`), `BBarFourNodeQuadUP` (`:369`), `Nine_Four_Node_QuadUP` (`:572`), `Twenty_Eight_Node_BrickUP` (`:983`). **Forward only the sentinel `LADRUNO_MATERIAL_REFUSED`:** `LadrunoBrick` (ADR-33/34) and `LadrunoSolidShell`. **Discard it (examples):** `Brick` (= `stdBrick`; `Brick.cpp:1069` → `return 0` at `:1073`), `BbarBrick`, `BrickUP`, `BBarBrickUP`, `SSPquad`/`SSPquadUP`, `SSPbrick`/`SSPbrickUP`, `FourNodeTetrahedron`, `EnhancedQuad`, `NineNodeMixedQuad`. **These are EXAMPLES, not the roster** — the full audited table (52 elements) is **Element refusal roster** in `LEDGER_quirks.md` (counts there). Under a discarding element a capped update returns early at `T < 1` and the element assembles a **partially-integrated** stress / `alpha` / `fabric` and a partial `aCep_Consistent` as if converged. That is strictly **worse** than the un-capped force-accept it replaces, which at least always drove `T` to 1. **On those elements a capped run is INVALID, not merely un-cut.** At **commit** time no element propagates anything at all (`Domain::commit()` drops the return); under `-implex` the material latches instead (WP-99).
 >
 > The material cannot see which element holds it, so **nothing checks this at run time**. It is an
 > emitter rule. The construction `Print()` record states it; the `opserr` line when the cap fires
@@ -404,6 +425,12 @@ moves with TolE, but its cost does: the footing costs +30 % at TolE 1e-5 and 3.6
 stops at cube_cyc's first reversal, which it survives at 1e-4. Source: research note 09 §9.6–9.7
 (dual-numbers-opensees), issue #1174.
 
+Freezing the substep size in the dual (`-dualFreezeStep 1`, WP-311) is not a substitute. It
+removes the dual's 3|Ce| caps, which come from the derivative of the step-size controller, but it
+converges worse (SFIM: 637 against 630 iterations, 34 against 21 slow steps; small decks equal or
+1-5 % more iterations under Newton). The stalls come from the jumps where the substep partition
+changes, which no derivative carries. Leave it off; it is a diagnostic. Source: note 09 §9.10.
+
 ---
 
 ## 7. `-Presidual` on a deep push — the decision the consumer owes (ADR-86 D5a tripwire)
@@ -555,3 +582,5 @@ the TanType 0-vs-2 answer gap quoted in §1 shrinks from 4.5e-3 to 1.6e-3 (displ
   wrong tangent, and why converged answers under `NormUnbalance` are unaffected.
 - 2026-12-10 — Section 6.1: with the dual tangent, TolE stays within 10× a tolerance tighter than
   about 1e-5 (SFIM and small-deck measurement, issue #1174).
+- 2026-12-18 — Section 6.1: `-dualFreezeStep` (WP-311) measured; it is a diagnostic, not a
+  better tangent (#1355).

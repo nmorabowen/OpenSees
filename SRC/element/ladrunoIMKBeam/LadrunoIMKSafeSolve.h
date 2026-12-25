@@ -64,6 +64,18 @@ inline void ladrunoIMKSolveDense(int n, double A[6][6], double r[6], double pivo
   }
 }
 
+// Ladruno (WP-1349, #1350): round-off scale |k x| of one hinge-law term of the
+// residual, for the fallback's acceptance test. k is the tangent the law
+// REPORTS, which only estimates the slope of the branch that set its stress: a
+// law with a jump reports ~jump/ulp (ElasticMultiLinear at a one-ulp step:
+// 1.8e22), and |k x| would then accept a residual of thousands of moment units.
+// kCap (the element's rotation-resolution stiffness, from initial tangents) is
+// the ceiling. Below it the product is formed exactly as before.
+inline double ladrunoIMKRoundoffTerm(double k, double x, double kCap)
+{
+  return (fabs(k) <= kCap) ? fabs(k * x) : kCap * fabs(x);
+}
+
 // Ladruno (WP-261): safeguarded fallback for the local hinge solve.
 //
 // Why: the plain local Newton cycles when a hinge must UNLOAD from a plastic

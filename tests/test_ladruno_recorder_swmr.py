@@ -165,11 +165,14 @@ _PROBE_OPEN = """
 import sys, h5py, ladruno_format as lf
 try:
     f = lf.open_ladruno(sys.argv[1])
-except lf.StageLayoutKilledError:
+except lf.StageLayoutKilledError:              # step 3, or 4: a torn block (WP-1406)
     lf.repair_copy(sys.argv[1], sys.argv[1] + ".probe")
     f = h5py.File(sys.argv[1] + ".probe", "r")
 with f:
-    lf.stage_report(f)
+    for r in lf.stage_report(f):              # every read the test makes (WP-1342)
+        if r.get("committed"):
+            for g in lf._streaming_results(f[r["stage"]]):
+                [g[ds][:r["committed"]] for ds in ("DATA", "TIME", "STEP")]
 """
 
 
@@ -194,7 +197,7 @@ def test_a_killed_run_reads_by_the_rule(tmp_path, every):
         lf.repair_copy(out, rep)
         f = h5py.File(rep, "r")
     with f:
-        report = lf.stage_report(f)
+        report = lf.stage_report(f, swmr_armed=(lf.superblock_flags(out) == 0x05))
         assert report and all("committed" in r for r in report[:-1]), report
         ref = str(tmp_path / "ref.ladruno")
         n_total = sum(r["committed"] or 0 for r in report if "committed" in r)

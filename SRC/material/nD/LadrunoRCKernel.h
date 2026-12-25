@@ -61,6 +61,7 @@
 // ============================================================================
 
 #include <math.h>
+#include <cmath>     // std::isfinite (WP-316)
 #include <type_traits>
 #include "LadrunoDual.h"   // Ladruno WP-263: dual numbers (forward-mode AD)
 
@@ -312,6 +313,19 @@ inline void regularize(Backbone& b, double lch, double lch_ref, double E)
         dscale = (g > 0.0) ? gnew / g : 1.0;
     }
     adjustBackbone(b, E, 0.0, 0.0);                        // final re-adjust (ASDConcrete3D:1000)
+}
+
+// WP-316: what regularize() can deliver. It scales the softening energy to g0*lch_ref/lch but floors
+// it at gmin (its own definition above), so past
+//     lch_max = lch_ref * g0 / gmin
+// the element dissipates about lch/lch_max times the energy the backbone was written for. Returns
+// lch_max from the backbone as AUTHORED (call before regularize), 0 without a softening branch.
+inline double regularizationMaxLength(const Backbone& b, double lch_ref, double E)
+{
+    int bounded, pos1, pos2;
+    const double g0 = fractureEnergy(b, E, &bounded, &pos1, &pos2);
+    const double gmin = (b.y[pos1] * b.x[pos1] / 2.0) * 1.01;
+    return (bounded && gmin > 0.0) ? lch_ref * g0 / gmin : 0.0;
 }
 
 template <class T>
@@ -702,6 +716,7 @@ struct Params {
     // --- Phase 4 (pulled forward): IMPL-EX (implicit-explicit) ---
     bool   implex;                 // false => fully implicit (default, baseline-identical)
     double implexAlpha;            // extrapolation factor multiplier (default 1.0)
+    bool   implexClockStep = false;   // WP-260r2 -implexClock step: the ratio is implexAlpha, not dt / dt_commit (read by the hosts, not here)
     bool   implexControl;          // adaptive time-step error control (advisory)
     double implexErrTol;           // error tolerance for -implexControl (default 0.05)
     double implexTimeRedLim;       // min dt fraction for -implexControl (default 0.01)
@@ -728,13 +743,14 @@ struct Params {
     //     with spatial (parser); the kernel skips it defensively.
     int    addonPlane = 0;         // -addonPlane {membrane|spatial}
     // crackGate: what opens the cracked-nu latch and the tension-stiffening floor.
-    //   0 strain (default): eps1 >= crackStrain. eps1 is the TOTAL principal strain, so Poisson
+    //   0 strain (the parser's default without -tensStiff): eps1 >= crackStrain. eps1 is the TOTAL principal strain, so Poisson
     //     expansion under compression opens it with no crack (WP-241 probe: at ~0.42 fc in
     //     uniaxial compression of a plane-stress point).
     //   1 damage: tensile damage has started, i.e. the tensile threshold xt is past the peak of
     //     the tension backbone (latch: committed xt; floor: trial xt), and for the floor also
     //     eps1 >= crackStrain. The Lubliner tensile measure is zero without a tensile principal
-    //     stress, so compression alone never opens it.
+    //     stress, so compression alone never opens it. WP-316: the LadrunoRCConcrete parser
+    //     selects it whenever -tensStiff is given and -crackGate is not.
     int    crackGate = 0;          // -crackGate {strain|damage}
     // --- Ladruno WP-243 BeamFiber view: smeared transverse ties (read only by driveBeamFiber) ---
     // Tie ratios per lateral direction of the fibre frame (y = index 1, z = index 2), yield stress,
@@ -754,6 +770,10 @@ struct Params {
     // Ladruno WP-247: what the BeamFiber view does when the lateral balance has no root (read by
     // driveBeamFiber): 0 refuse the trial (default) | 1 modelC, keep Model C's bisection end point.
     int    lateralNoRoot = 0;              // -lateralNoRoot {refuse|modelC}
+    // Ladruno WP-322: the law of the fixed cracks in the -interlock block. 0 legacy (the three -interlock forms above)
+    // | 1 vc: the shear the material carries on two orthogonal frozen crack planes is capped at Vecchio & Collins (1986)
+    // Eq. 28, with the live width and the live compression across each crack. No slip state, no wear. MPa and mm only.
+    int    crackShearLaw = 0;              // -crackShearLaw {legacy|vc}
 };
 
 // Strain abscissa of the tension backbone's maximum stress (the crack-onset threshold used by
@@ -914,6 +934,11 @@ struct RCHist {
     // the damage-gated floor first opens; the floor is then s * sigma_ts(e1). Unused (stays -1)
     // under crackGate = strain.
     double tsScale;
+    // --- Ladruno WP-321: largest eps1 at which that floor acted (membrane plane; the closing branch starts there) ---
+    double tsEmax;
+    // --- Ladruno WP-322 (crackShearLaw = vc): largest opening strain across crack 1 and across crack 2, and the part of
+    // each that was there beyond the peak of the tension curve before the cracks formed ---
+    double eOpen1, eOpen2, eCap1, eCap2;
 };
 
 inline void histZero(RCHist& h)
@@ -926,6 +951,29 @@ inline void histZero(RCHist& h)
     h.xt_old = h.xc_old = 0.0; h.eps1_old = 0.0;
     h.nuCracked = 0.0;
     h.tsScale = -1.0;
+    h.tsEmax = 0.0;
+    h.eOpen1 = h.eOpen2 = h.eCap1 = h.eCap2 = 0.0;
+}
+
+// Ladruno WP-322 (crackShearLaw = vc). Shear that one crack can pass [MPa]: Vecchio & Collins (1986) Eq. 28, f = compression
+// across the crack (>= 0), w = its width [mm]. Held at the apex past f = v_m, where the parabola would fall (Walraven's tests
+// stop at f/v_m = 0.89).
+template <class T>
+inline T crackShearLimit(const Params& P, T f, T w)
+{
+    const T vm = P.sqrtFc / (0.31 + 24.0 * w / (P.aggSize + 16.0));
+    const T fh = (f < vm) ? f : vm;
+    return 0.18 * vm + 1.64 * fh - 0.82 * fh * fh / vm;
+}
+// Share of the tensile strength already lost at the opening strain e: 0 at the peak of the tension backbone, 1 at its end. The
+// part of the crack plane that is still whole is not limited, so a crack takes effect gradually as it forms.
+template <class T>
+inline T crackedShare(const Backbone& b, double xPeak, T e)
+{
+    if (!(e > xPeak)) return T(0.0);
+    const double yp = backboneMaxStress(b);
+    const T s = (yp - evaluateAt(b, e).y) / (yp - b.y[b.n - 1]);
+    return (s < 1.0) ? s : T(1.0);
 }
 
 template <class T>
@@ -981,7 +1029,72 @@ template <class T>
 inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
                         T sig6[6], double Dtan6[6][6], RCHist& out,
                         bool do_tangent, double* residual,
-                        bool do_implex, double time_factor, int tmodeIn = -1)
+                        bool do_implex, double time_factor, int tmodeIn = -1, T* bareProbe = 0);
+
+// Ladruno WP-316 (crackGate = damage, membrane plane): the bare stress q along p1 and sigma_ts(e1) at the
+// point of the step where the tension-stiffening floor opens, i.e. at strain in + a (eps6 - in) with a the
+// smallest fraction for which the threshold has passed the backbone peak AND e1 has passed crackStrain. Both
+// come from the map itself (bareProbe), so on any path the value is what a step ending at the crack would
+// give. The effective stress is linear in a and both conditions cross once. Returns false, and the caller
+// keeps the end-of-step values, when both conditions already held at the start of the step (cracked earlier
+// with the floor shut) or the crack is at the end of the step. Runs only until the floor opens.
+// T = Dual: a depends on the trial strain; one Newton correction in T at the converged a carries da/deps
+// (implicit function theorem).
+template <class T>
+inline bool tensStiffOnset(const Params& P, const T eps6[6], const RCHist& in, double xtPeak, T& q_on, T& sts_on)
+{
+    const bool xtOpens = in.xt <= xtPeak, e1Opens = in.eps1 <= P.crackStrain;
+    if (!xtOpens && !e1Opens) return false;
+    double Dun[6][6]; RCHist hun;
+    // g[0] = threshold - peak, g[1] = e1 - crackStrain, g[2] = bare q, g[3] = sigma_ts
+    auto probe = [&](double a, double g[4]) {
+        double x[6], sx[6];
+        for (int i = 0; i < 6; ++i) x[i] = in.strain[i] + a * (value(eps6[i]) - in.strain[i]);
+        returnMap3DT<double>(P, x, in, sx, Dun, hun, false, 0, false, 1.0, 0, g);
+        g[0] -= xtPeak; g[1] -= P.crackStrain;
+    };
+    double aOn = 0.0; int which = -1;
+    for (int w = 0; w < 2; ++w) {
+        if (w == 0 ? !xtOpens : !e1Opens) continue;
+        double g[4], lo = aOn, hi = 1.0;
+        probe(lo, g); double flo = g[w]; if (flo >= 0.0) continue;       // met at the later of the two, or at the start
+        probe(hi, g); double fhi = g[w]; if (fhi <= 0.0) return false;
+        for (int k = 0; k < 100 && hi - lo > 1.0e-14; ++k) {             // Illinois, bisection when it does not halve
+            const double w0 = hi - lo;
+            double m = lo - flo * w0 / (fhi - flo);
+            if (!(m > lo && m < hi)) m = 0.5 * (lo + hi);
+            probe(m, g);
+            if (g[w] == 0.0) { lo = hi = m; break; }
+            if (g[w] < 0.0) { lo = m; flo = g[w]; fhi *= 0.5; } else { hi = m; fhi = g[w]; flo *= 0.5; }
+            if (hi - lo > 0.5 * w0) {
+                m = 0.5 * (lo + hi); probe(m, g);
+                if (g[w] < 0.0) { lo = m; flo = g[w]; } else { hi = m; fhi = g[w]; }
+            }
+        }
+        aOn = hi; which = w;
+    }
+    if (aOn >= 1.0) return false;
+    T a = aOn, x[6], sx[6], g[4];
+    if constexpr (ladruno_dual::is_dual<T>::value) if (which >= 0) {
+        for (int i = 0; i < 6; ++i) x[i] = in.strain[i] + aOn * (eps6[i] - in.strain[i]);
+        returnMap3DT<T>(P, x, in, sx, Dun, hun, false, 0, false, 1.0, 0, g);
+        double gp[4], gm[4]; const double h = 1.0e-6;                    // aOn + h may pass 1: the map is defined there
+        probe(aOn + h, gp); probe(aOn, gm);
+        const double slope = (gp[which] - gm[which]) / h;
+        if (slope > 0.0) { T r = g[which]; ladruno_dual::zero_value(r); a -= r / slope; }
+    }
+    for (int i = 0; i < 6; ++i) x[i] = in.strain[i] + a * (eps6[i] - in.strain[i]);
+    returnMap3DT<T>(P, x, in, sx, Dun, hun, false, 0, false, 1.0, 0, g);
+    q_on = g[2]; sts_on = g[3];
+    return true;
+}
+
+// bareProbe (WP-316): return right after the bare nominal stress with {new_xt, e1, q along p1, sigma_ts(e1)}.
+template <class T>
+inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
+                        T sig6[6], double Dtan6[6][6], RCHist& out,
+                        bool do_tangent, double* residual,
+                        bool do_implex, double time_factor, int tmodeIn, T* bareProbe)
 {
     const bool implexExplicit = (P.implex && do_implex);
     // WP-263 M1: the tangent mode this call builds (-1: P.tangentMode). condenseSigma33 iterates
@@ -1125,6 +1238,14 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
         }
         sig6[a] = (1.0 - dt_bar) * D.ST[a] + cterm;
     }
+    if (bareProbe) {                                               // WP-316: membrane plane only
+        T unused = 0.0;
+        bareProbe[0] = new_xt; bareProbe[1] = e1;
+        bareProbe[2] = degen ? T(0.5 * (sig6[0] + sig6[1]))
+                             : T(p1[0]*p1[0]*sig6[0] + p1[1]*p1[1]*sig6[1] + 2.0*p1[0]*p1[1]*sig6[3]);
+        bareProbe[3] = tensStiff(e1, P.tensStiffMode, P.ftPeak, P.tensStiffC, P.tensStiffAlpha, &unused);
+        return STATUS_OK;
+    }
 
     // ---- Phase 3: tension stiffening (rank-1 FLOOR along the live principal tensile axis) ----
     // Between cracks, bonded reinforcement holds the average concrete tension above the bare
@@ -1137,18 +1258,27 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     // frozen from the extrapolated committed eps1 (like beta), and the tangent cross-term is
     // omitted below (constant secant).
     // SCOPE / LIMITATIONS (v1, documented boundaries -- see LadrunoRCConcrete_guide + LEDGER_quirks):
-    //  (1) MONOTONIC backbone floor: sigma_ts is a pure function of the LIVE e1 (no eps1max
-    //      memory). sigma_ts DECREASES with e1, so on UNLOADING (e1 decreasing) the floor
-    //      RE-INFLATES (tracks sigma_ts(live e1) back up). This is correct on the monotone
-    //      loading branch (the slab / distributed-reinforcement pushover use case TS is scoped
-    //      for) but is NOT a hysteretic cyclic-tension model -- use -tensStiff for MONOTONIC /
-    //      pushover analyses. (A future eps1max-envelope + secant-unload is the cyclic upgrade.)
+    //  (1) crackGate = strain and the spatial plane: MONOTONIC backbone floor. sigma_ts is a pure
+    //      function of the LIVE e1 (no eps1max memory), so on UNLOADING it RE-INFLATES, and it pins
+    //      a closing crack to tension until e1 < eps_cr, where the stress drops to the contact
+    //      pressure in one step (5-10 MPa, at any step size). Use those for MONOTONIC analyses.
+    //      Ladruno WP-321, crackGate = damage on the membrane plane (the -tensStiff default): below
+    //      the largest e1 reached (tsEmax) the floor follows the line from s sigma_ts(tsEmax) to zero
+    //      at eps_cr, and it is ADDED to a compressive q (the crack faces are in contact) instead of
+    //      replacing it. The average stress is then contact pressure + bond tension, continuous
+    //      through closure and reopening. The other in-plane principal direction gets its own floor on
+    //      the same line once its strain passes eps_cr (bars bond in both directions). Without it the
+    //      floor turned by 90 deg where the two strains cross, and the shear of a panel with equal bars
+    //      stepped by 0.6 MPa at every reversal.
+    //      Limit: tsEmax is one scalar for all directions, like the tensile damage. A first crack at
+    //      90 deg to an earlier, wider one starts on the line, with almost no floor.
     //  (2) TS uses the LIVE principal axis p1 (rotating-crack MCFT view). When combined with the
     //      FIXED-crack -interlock block (which uses the frozen crack normal), TS's normal-stress
     //      injection adds a small shear on the FROZEN crack plane once principal axes rotate
     //      (delta*sin(th_rel)cos(th_rel)) which the interlock then bounds. Combined TS+interlock
     //      is validated for NON-rotating (proportional) loading; rotating-axis combined use is a
     //      documented boundary, not a guaranteed-correct superposition.
+    const T bare[3] = { sig6[0], sig6[1], sig6[3] };   // WP-322: before the floor, whose tension is zero at the crack itself
     T e1_ts = e1;
     if (implexExplicit && P.tensStiffMode != 0) {
         e1_ts = in.eps1 + time_factor * (in.eps1 - in.eps1_old);
@@ -1179,16 +1309,32 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     // So the floor is scaled by s = min(1, q / sigma_ts(e1)) taken on the step it first opens
     // (delta = 0 there: continuous), and frozen at commit (RCHist::tsScale). The gate stays shut
     // while q <= 0. crackGate = strain: s = 1 always (byte-identical).
-    T tsScale = in.tsScale;
+    // WP-316 (membrane plane): s belongs to the ONSET, not to the end of the step that contains it.
+    // At the end of the step the bare q has already softened, so s, which is frozen for good, fell
+    // with the step size (PV19: s = 0.24 and -13 % peak shear at 100 steps against s = 1 at 400).
+    // tensStiffOnset evaluates q and sigma_ts where the crack opens. The IMPL-EX explicit pass does not
+    // use it: its threshold and e1 are extrapolated, not reached by the live strain. There the bare
+    // end-of-step q gives delta = 0, and the implicit commit freezes s. With s unset (q <= 0) nothing is
+    // injected; the spatial plane keeps the end-of-step q and, there, the pinning of q < 0 to zero.
+    T tsScale = in.tsScale, tsEmax = in.tsEmax;
+    const bool tsCloses = (P.crackGate == 1 && !spatial);        // WP-321: the floor has a closing branch
+    bool ts_pins = true;                                         // the floor replaces q (false: it is added to q < 0)
+    bool ts2_active = false, ts2_pins = true;                    // the same for the second in-plane principal direction
+    T ts2_inj[3] = { T(0.0), T(0.0), T(0.0) }; double ts2_dsig = 0.0;       // over {0,1,3}; also d(eps2)/d(eps)
+    T d1x = p1[0], d1y = p1[1];
+    if (tsCloses && degen) {                                     // equal strains: any axis is principal, keep the committed one
+        double pc1[2]; int dg = 0; eps1FromMembrane(in.strain[0], in.strain[1], in.strain[3], pc1, &dg);
+        d1x = dg ? 1.0 : pc1[0]; d1y = dg ? 0.0 : pc1[1];
+    }
     if (P.tensStiffMode != 0 && e1_ts >= P.crackStrain && ts_gate) {
         if (spatial) {
             for (int k = 0; k < 6; ++k) { ts_inj[k] = sp_inj[k]; ts_meas[k] = sp_meas[k]; ts_P1eps[k] = sp_P1[k]; }
-        } else if (degen) {
+        } else if (degen && !tsCloses) {
             ts_inj[0] = 1.0;  ts_inj[1] = 1.0;
             ts_meas[0] = 0.5; ts_meas[1] = 0.5;
             ts_P1eps[0] = 0.5; ts_P1eps[1] = 0.5;         // de1/d(exx)=de1/d(eyy)=0.5 (mean)
         } else {
-            T a = p1[0]*p1[0], b = p1[1]*p1[1], ab = p1[0]*p1[1];
+            T a = d1x*d1x, b = d1y*d1y, ab = d1x*d1y;
             ts_inj[0] = a;  ts_inj[1] = b;  ts_inj[3] = ab;
             ts_meas[0] = a; ts_meas[1] = b; ts_meas[3] = 2.0*ab;
             ts_P1eps[0] = a; ts_P1eps[1] = b; ts_P1eps[3] = ab;   // de1/deps (membrane)
@@ -1197,13 +1343,43 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
         for (int k = 0; k < ts_n; ++k) q += ts_meas[ts_idx[k]] * sig6[ts_idx[k]];
         T sig_ts = tensStiff(e1_ts, P.tensStiffMode, P.ftPeak, P.tensStiffC, P.tensStiffAlpha, &ts_dsig);
         if (P.crackGate == 1) {
-            if (tsScale < 0.0 && q > 0.0 && sig_ts > 0.0)      // onset step: open at q
-                tsScale = (q < sig_ts) ? T(q / sig_ts) : T(1.0);
+            if (tsScale < 0.0 && sig_ts > 0.0) {               // onset step: open at q
+                T q_on = q, sts_on = sig_ts;
+                if (!spatial && !implexExplicit) tensStiffOnset(P, eps6, in, xtPeak, q_on, sts_on);
+                if (q_on > 0.0 && sts_on > 0.0)
+                    tsScale = (q_on < sts_on) ? T(q_on / sts_on) : T(1.0);
+            }
             const T s = (tsScale < 0.0) ? T(0.0) : tsScale;      // q <= 0: still shut
+            if (tsCloses && !(tsScale < 0.0)) {                  // WP-321
+                if (e1_ts < in.tsEmax) {                         // e1_ts >= crackStrain here: the span is > 0
+                    T unused = 0.0;
+                    const double span = in.tsEmax - P.crackStrain;
+                    ts_dsig = value(tensStiff(T(in.tsEmax), P.tensStiffMode, P.ftPeak, P.tensStiffC, P.tensStiffAlpha, &unused)) / span;
+                    sig_ts  = ts_dsig * (e1_ts - P.crackStrain);
+                } else tsEmax = e1_ts;
+            }
             sig_ts *= s; ts_dsig *= s;
+            // WP-321: second direction. eps2 <= eps1 <= tsEmax, so it is always on the line: zero at eps_cr, equal to
+            // the first floor where the two strains meet. The explicit pass takes the committed eps2 (constant).
+            T e2_ts = eps6[0] + eps6[1] - e1;
+            if (implexExplicit) e2_ts = in.strain[0] + in.strain[1] - in.eps1;
+            if (tsCloses && !(tsScale < 0.0) && e2_ts > P.crackStrain && tsEmax > P.crackStrain) {
+                T dum = 0.0;
+                const T k2 = s * tensStiff(tsEmax, P.tensStiffMode, P.ftPeak, P.tensStiffC, P.tensStiffAlpha, &dum) / (tsEmax - P.crackStrain);
+                ts2_inj[0] = d1y*d1y; ts2_inj[1] = d1x*d1x; ts2_inj[2] = -(d1x*d1y);
+                const T q2 = ts2_inj[0]*sig6[0] + ts2_inj[1]*sig6[1] + 2.0*ts2_inj[2]*sig6[3];
+                ts2_pins = !(q2 < 0.0);
+                const T f2 = k2 * (e2_ts - P.crackStrain), delta2 = ts2_pins ? T(f2 - q2) : f2;
+                if (delta2 > 0.0) {
+                    sig6[0] += delta2 * ts2_inj[0]; sig6[1] += delta2 * ts2_inj[1]; sig6[3] += delta2 * ts2_inj[2];
+                    ts2_active = true; ts2_dsig = value(k2);
+                }
+            }
         }
-        T delta  = sig_ts - q;
-        if (delta > 0.0) {
+        const bool shut = (P.crackGate == 1 && !spatial && tsScale < 0.0);   // WP-316
+        ts_pins = !(tsCloses && q < 0.0);
+        T delta  = ts_pins ? T(sig_ts - q) : sig_ts;
+        if (delta > 0.0 && !shut) {
             for (int k = 0; k < ts_n; ++k) sig6[ts_idx[k]] += delta * ts_inj[ts_idx[k]];
             ts_active = true;
         }
@@ -1234,6 +1410,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     T tauCr = in.tauCr, gammaCr = in.gammaCr;        // 2b cyclic crack-shear state
     double cracked2 = in.cracked2;                   // 2b.2b X-crack + wear state
     T slipCum = in.slipCum;
+    double eOpen1 = in.eOpen1, eOpen2 = in.eOpen2, eCap1 = in.eCap1, eCap2 = in.eCap2;   // WP-322 (vc)
     T betaSr = 1.0;
     bool   il_active = false, il_capped = false, il_cyclic = false;
     T il_m[3] = { T(0.0), T(0.0), T(0.0) };          // m_eps: stress back-rotation of a shear change
@@ -1245,7 +1422,9 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     // WP-241: the fixed crack is an x-y object (2D normal, scalar slip); the spatial add-on
     // plane refuses -interlock in the parser and the kernel skips it here as a backstop.
     if (P.interlockOn && P.shearRetMode != 3 && !spatial) {
-        if (cracked < 0.5 && e1 >= P.crackStrain && !degen) {   // freeze crack normal
+        // WP-322 (vc): the axes freeze when tension damage starts, not on Poisson expansion in compression
+        const bool whole = (P.crackShearLaw == 1 && !(new_xt > xtPeak));
+        if (cracked < 0.5 && e1 >= P.crackStrain && !degen && !whole) {   // freeze crack normal
             cracked = 1.0; crk_c = p1[0]; crk_s = p1[1];
         }
         bool just_captured = (in.cracked < 0.5 && cracked >= 0.5);
@@ -1287,7 +1466,38 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
             T sxx = sig6[0], syy = sig6[1], sxy = sig6[3];
             T tau_sm = cs * (syy - sxx) + (c2 - s2) * sxy;      // smeared crack-plane shear
             T tau_ci;
-            if (P.interlockCyclic) {
+            if (P.crackShearLaw == 1) {
+                // WP-322. Each crack caps |tau| on the share of its plane that has cracked; the weaker one governs, because both
+                // planes carry the same |tau|. Only the shear changes, so f and w are known beforehand: no iteration, and in plane
+                // stress the principal stresses stay between those without the option. Width: the total strain across the crack
+                // less the Poisson part of the other direction, with the cracked ratio from the start. nuAct changes one step
+                // after the crack, and the opening would jump with it.
+                const double nuE = (P.crackedNu >= 0.0 ? P.crackedNu : P.nu) / E, xPeak = backbonePeakAbscissa(P.ht);
+                const T f1 = macauley(T(-(c2*bare[0] + s2*bare[1] + 2.0*cs*bare[2]))), f2 = macauley(T(-(s2*bare[0] + c2*bare[1] - 2.0*cs*bare[2])));
+                const T o1 = en - nuE*f2, o2 = exx*s2 + eyy*c2 - gxy*cs - nuE*f1;
+                const T m1 = (o1 > in.eOpen1) ? o1 : T(in.eOpen1), m2 = (o2 > in.eOpen2) ? o2 : T(in.eOpen2);
+                eOpen1 = value(m1); eOpen2 = value(m2);
+                // The share counts from the last uncracked state. Concrete that was crushed or expanded first is already past
+                // xPeak across the new crack, and the cut would start at a finite value. An ordinary crack has nothing to take off.
+                T cap1 = in.eCap1, cap2 = in.eCap2;
+                if (just_captured) {
+                    const double* z = in.strain;
+                    cap1 = macauley(T(z[0]*c2 + z[1]*s2 + z[3]*cs - nuE*f2 - xPeak)); cap2 = macauley(T(z[0]*s2 + z[1]*c2 - z[3]*cs - nuE*f1 - xPeak));
+                    eCap1 = value(cap1); eCap2 = value(cap2);
+                }
+                const T t0 = fabs(tau_sm);
+                const T over1 = t0 - crackShearLimit(P, f1, T(macauley(o1)*sth)), over2 = t0 - crackShearLimit(P, f2, T(macauley(o2)*sth));
+                T cut = 0.0;
+                if (over1 > 0.0) cut = crackedShare(P.ht, xPeak, T(m1 - cap1)) * over1;
+                if (over2 > 0.0) { const T cut2 = crackedShare(P.ht, xPeak, T(m2 - cap2)) * over2; if (cut2 > cut) cut = cut2; }
+                il_capped = cut > 0.0;
+                tau_ci = !il_capped ? tau_sm : (tau_sm > 0.0) ? T(tau_sm - cut) : T(tau_sm + cut);
+                betaSr = il_capped ? T(tau_ci / tau_sm) : T(1.0);
+                wmax = in.wmax; if (macauley(o1)*sth > wmax) wmax = macauley(o1)*sth;
+                if (value(m2 - cap2) > xPeak) cracked2 = 1.0;
+                tauCr = tau_ci; gammaCr = 2.0*(eyy - exx)*cs + gxy*(c2 - s2);            // output only
+                if constexpr (ladruno_dual::is_dual<T>::value) il_floor = tau_sm;
+            } else if (P.interlockCyclic) {
                 il_cyclic = true;
                 // crack-shear slip stiffness G_slip per -shearRetention mode (cap unchanged).
                 double Gfull = 0.5 * E / (1.0 + nuAct);         // full elastic shear modulus G (C2: live nu)
@@ -1320,9 +1530,11 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
             }
             T dtau = tau_ci - tau_sm;
             il_m[0] = -2.0*cs; il_m[1] = 2.0*cs; il_m[2] = c2 - s2;   // m_eps
-            sig6[0] += dtau * il_m[0];
-            sig6[1] += dtau * il_m[1];
-            sig6[3] += dtau * il_m[2];
+            if (P.crackShearLaw != 1 || il_capped) {                  // vc below the limit: untouched, bit for bit
+                sig6[0] += dtau * il_m[0];
+                sig6[1] += dtau * il_m[1];
+                sig6[3] += dtau * il_m[2];
+            }
             // WP-263 (Dual only): on a capped crack tau_ci = +/- v_ci,max is pinned, so the exact
             // tangent has ZERO crack-shear stiffness: the in-plane block is singular. An element
             // that inverts a block of the material tangent then blows up -- ASDShellQ4's EAS
@@ -1360,6 +1572,8 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
     out.xt_old = in.xt_old; out.xc_old = in.xc_old; out.eps1_old = in.eps1_old;
     out.nuCracked = nuCr;   // Ladruno (C2)
     out.tsScale = value(tsScale);  // Ladruno WP-241 (damage-gated TS onset scale)
+    out.tsEmax = value(tsEmax);    // Ladruno WP-321 (start of the closing branch)
+    out.eOpen1 = eOpen1; out.eOpen2 = eOpen2; out.eCap1 = eCap1; out.eCap2 = eCap2;   // Ladruno WP-322
 
     // tangent. WP-263: built on the double path only. A Dual run (tangentMode 3, via
     // returnMap3DDual) reads the tangent off the derivative part of sig6 instead.
@@ -1422,16 +1636,30 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
             // projector-secant character of the W_B/beta tangents. Skipped under IMPL-EX (e1 frozen
             // => constant secant). Placed before the interlock tangent so the interlock cross-term
             // reads the floored Dtan (consistent with the floored stress order).
-            if (tmode == 0 && ts_active && !implexExplicit) {
+            // WP-316: not on the step that opens the damage-gated floor. There s follows the trial strain (it is
+            // read at the onset inside the step) and the row takes it as constant: K_xx came out near zero or
+            // negative where the slope is ~E, and Newton cycled around the root under a held lateral tension.
+            const bool tsOpening = (P.crackGate == 1 && !spatial && in.tsScale < 0.0);
+            if (tmode == 0 && ts_active && !implexExplicit && !tsOpening) {
                 double row[6];                                              // d(q)/deps, all cols
                 for (int c = 0; c < 6; ++c) {
                     double acc = 0.0;
-                    for (int k = 0; k < ts_n; ++k) acc += ts_meas[ts_idx[k]] * Dtan6[ts_idx[k]][c];
+                    if (ts_pins)                                                // WP-321: q < 0 is kept, not pinned away
+                        for (int k = 0; k < ts_n; ++k) acc += ts_meas[ts_idx[k]] * Dtan6[ts_idx[k]][c];
                     row[c] = acc;
                 }
                 for (int a = 0; a < ts_n; ++a)
                     for (int c = 0; c < 6; ++c)
                         Dtan6[ts_idx[a]][c] += ts_inj[ts_idx[a]] * (ts_dsig * ts_P1eps[c] - row[c]);
+            }
+            if (tmode == 0 && ts2_active && !implexExplicit && !tsOpening) {   // WP-321: second direction (normal to the first)
+                const int id[3] = { 0, 1, 3 }; double row[6];
+                for (int c = 0; c < 6; ++c)
+                    row[c] = ts2_pins ? ts2_inj[0]*Dtan6[0][c] + ts2_inj[1]*Dtan6[1][c] + 2.0*ts2_inj[2]*Dtan6[3][c] : 0.0;
+                for (int a = 0; a < 3; ++a) {
+                    for (int c = 0; c < 6; ++c) Dtan6[id[a]][c] -= ts2_inj[a] * row[c];
+                    for (int c = 0; c < 3; ++c) Dtan6[id[a]][id[c]] += ts2_inj[a] * ts2_dsig * ts2_inj[c];
+                }
             }
             // Phase-2a interlock CONSISTENT tangent. The stress clips the crack-shear
             // tau_sm = m_sigma.sig_ip to +/- v_ci,max via sig_ip += dtau*m_eps. Below the
@@ -1485,6 +1713,7 @@ inline int returnMap3DT(const Params& P, const T eps6[6], const RCHist& in,
                     row[j] = acc;
                 }
                 double fac = 1.0 - P.betaSrMin;
+                if (P.crackShearLaw == 1) fac = 1.0 - fmax(value(betaSr), P.betaSrMin);   // WP-322: secant tau_ci / tau_sm
                 for (int a = 0; a < 3; ++a)
                     for (int j = 0; j < 6; ++j)
                         Dtan6[vidx[a]][j] -= fac * il_m[a] * row[j];
@@ -1549,6 +1778,58 @@ inline int returnMap3D(const Params& P, const double eps6[6], const RCHist& in,
 // dt = 0.905, the iterate then left for eps33 = 5.9e2 and stalled), the secant W_B C0 never is.
 // A dual material then takes ONE Dual pass at the converged eps33 for the tangent it reports: the
 // root is sigma_33 = 0, the same one, so eps33, the stress and the history are mode 0's bit for bit.
+// WP-316 (#1410): the fallback of condenseSigma33. With transverse shear (PlateFiber) the secant d22
+// leaves out the rotation of the projectors, so the loop there converges only linearly and could spend
+// its 25 iterations on a trial that has a root. Bracket the root from the loop's last iterate along the
+// secant direction: it is next to the root the loop was approaching, while a start from the committed
+// eps33 could step over that root and land on a farther, cracked one. Then run guarded regula falsi
+// (Illinois) on sigma_33 itself, bisecting whenever a step does not halve the bracket: on a flat cracked
+// branch Illinois alone moves one end by next to nothing. The first step has a floor in strain, because
+// a residual just above tol would otherwise give a step below round-off. The stress floor of the
+// tolerance follows E, so that a refusal does not depend on the stress unit (in Pa, 1 unit is below
+// round-off on a fully cracked point). A refusal hands eps33 back at the committed value. Bounded work;
+// it is reached only by trials the loop gave up on, so a trial the loop converges is untouched. When
+// the bracket closes on a stress jump there is no root: false, and the caller refuses the trial.
+inline bool condenseSigma33Bracket(const Params& P, double eps6[6], const RCHist& in, double sig6[6],
+                                   double Dtan6[6][6], RCHist& out, bool do_implex, double time_factor,
+                                   double tol, int itMode, int* iters)
+{
+    int n = 0;
+    bool ok = false;
+    auto f = [&](double e33) {
+        eps6[2] = e33; ++n;
+        returnMap3DMode(P, itMode, eps6, in, sig6, Dtan6, out, true, 0, do_implex, time_factor);
+        double smag = 0.0; for (int i = 0; i < 6; i++) smag += sig6[i]*sig6[i];
+        smag = sqrt(smag);
+        ok = std::isfinite(smag) && fabs(sig6[2]) <= tol * fmax(smag, fmax(1.0, 1.0e-4 * P.E));
+        return sig6[2];
+    };
+    double a = std::isfinite(eps6[2]) ? eps6[2] : in.strain[2], fa = f(a), b = a, fb = fa;
+    double h = (Dtan6[2][2] > 1.0e-14 * P.E) ? fabs(fa) / Dtan6[2][2] : fabs(fa) / P.E;
+    if (h < 1.0e-9) h = 1.0e-9;
+    for (int k = 0; !ok && k < 30 && fa * fb > 0.0; ++k, h *= 2.0) {
+        if (k) { a = b; fa = fb; }
+        b = a - (fa > 0.0 ? h : -h); fb = f(b);
+    }
+    if (!ok && fa * fb < 0.0) {
+        int side = 0;
+        double w = 2.0 * fabs(b - a);
+        for (int k = 0; !ok && k < 130; ++k) {
+            const double wn = fabs(b - a);
+            double c = (fa * b - fb * a) / (fa - fb);
+            if (wn > 0.5 * w || !(c > fmin(a, b) && c < fmax(a, b))) { c = 0.5 * (a + b); side = 0; }
+            w = wn;
+            if (c == a || c == b) break;                                             // closed on a jump
+            const double fc = f(c);
+            if (fc * fb < 0.0) { a = b; fa = fb; b = c; fb = fc; side = 0; }
+            else { b = c; fb = fc; if (side) fa *= 0.5; side = 1; }
+        }
+    }
+    if (!ok) eps6[2] = in.strain[2];
+    if (iters) *iters += n;
+    return ok;
+}
+
 inline bool condenseSigma33(const Params& P, double eps6[6], const RCHist& in, double sig6[6],
                             double Dtan6[6][6], RCHist& out, bool do_implex, double time_factor,
                             double tol = 1.0e-10, int maxIt = 25, int* iters = 0)
@@ -1563,7 +1844,7 @@ inline bool condenseSigma33(const Params& P, double eps6[6], const RCHist& in, d
         smag = sqrt(smag);
         double tol22 = tol * (smag > 1.0 ? smag : 1.0);
         double abs33 = fabs(sig6[2]);
-        if (abs33 <= tol22) { converged = true; break; }
+        if (abs33 <= tol22 && std::isfinite(smag)) { converged = true; break; }   // WP-316: not on an overflow
         double d22 = Dtan6[2][2];
         double step;
         if (fabs(d22) < 1.0e-14 * P.E) step = (sig6[2] > 0.0 ? 1.0 : -1.0) * 1.0e-6;  // bisection nudge
@@ -1573,6 +1854,8 @@ inline bool condenseSigma33(const Params& P, double eps6[6], const RCHist& in, d
         prevAbs = abs33;
     }
     if (iters) *iters = converged ? it + 1 : it;
+    if (!converged)
+        converged = condenseSigma33Bracket(P, eps6, in, sig6, Dtan6, out, do_implex, time_factor, tol, itMode, iters);
     if (converged && P.tangentMode == 3)
         returnMap3DMode(P, 3, eps6, in, sig6, Dtan6, out, true, 0, do_implex, time_factor);
     return converged;

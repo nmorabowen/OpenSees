@@ -154,6 +154,8 @@ class LadrunoHS : public NDMaterial {
   // written by Domain::update on the main thread before the threaded element loops and only read inside
   // them; the latch it feeds (implexClock_, implexDtCommit_, implexFactor_) is per instance, written by the
   // thread updating / committing this instance's element. The WP-217 hinge pattern; no tag-wide state.
+  // WP-310 (G17): HSState::eps_p is per-instance state like the rest of HSState (written by this instance's return
+  // map on the thread updating its element); the ids 20-26 helpers are pure. No tag-wide state.
   bool ladrunoThreadSafeUpdate(void) const override { return true; }
   bool ladrunoThreadSafeForm(void) const override { return true; }
 
@@ -203,7 +205,7 @@ class LadrunoHS : public NDMaterial {
   double cEps22_comp_;        // committed out-of-plane compressive strain in condensed modes
   double Dtan_[6][6];         // 6x6 trial algorithmic tangent
   double Dtan_n_[6][6];       // 6x6 committed algorithmic tangent
-  double d22Slope_;           // sigma_33 condensation Newton slope (WP-268: pre-IMPL-EX-fix Dtan_[2][2])
+  double d22Slope_;           // sigma_33 condensation Newton slope (the reported tangent's, -implex included: WP-323)
   bool   refused_;            // WP-99 commit-refusal latch when setTrialStrain fails
   // Ladruno WP-260c2. -implexGe frozen (G-OPT, HSsmall): the IMPL-EX predictor's Ge is the committed one
   // (implex_predictor_3d_comp freezeGe), so a step is linear and the IMPL-EX tangent symmetric.

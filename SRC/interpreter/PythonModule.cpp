@@ -701,7 +701,17 @@ initopensees(void)
 "        • -corotTangent lever — rotational lever, LadrunoUP default (WP-276)\n"
 "        • LadrunoSANISAND — dual tangent by default, safe first step (WP-278)\n"
 "        • LadrunoSANISAND — lazy dual tangent, computed only when read (WP-279/280)\n"
+"        • LadrunoHSSmall -smallStrainMeasure plaxis (WP-310 G10)\n"
+"        • LadrunoHS -contractancy psi|liDafalias — contractant flow (WP-310 G11)\n"
+"        • LadrunoHS -tension rankine — principal-stress cutoff (WP-310 G05)\n"
+"        • LadrunoHS phi 0 — Undrained B / su branch, no cap (WP-310 G13)\n"
+"        • LadrunoSANISAND — SAS-ME (IntScheme 129) -dualTangent on, exact substep-chain tangent (WP-286)\n"
+"        • LadrunoSANISAND — -dualFreezeStep diagnostic, frozen substep size (WP-311)\n"
+"        • LadrunoDual — SSE2 lanes and fused accumulate, bit-identical (WP-313)\n"
 "        • ladrunoActivate — element birth/death, sparsity kept, Pardiso reuse (WP-296)\n"
+"        • ASDConcrete3D/1D, ASDSteel1D — -implexClock step, fixed IMPL-EX ratio (WP-260r)\n"
+"        • LadrunoRCConcrete/FiniteStrain — -implexClock step, fixed IMPL-EX ratio (WP-260r2)\n"
+"        • LadrunoAEM — 2D/3D concrete slip memory & Sargin compression (#1428)\n"
 "\n";
         // FEATURES-END
         PySys_FormatStdout("%s\n", kFeatures);

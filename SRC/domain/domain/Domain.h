@@ -80,6 +80,7 @@ class FEM_ObjectBroker;
 class TaggedObjectStorage;
 
 class DomainModalProperties;
+class LadrunoAEMBlockStress;   // Ladruno: ADR-310 P4b
 
 class Domain
 {
@@ -416,6 +417,7 @@ class Domain
     int numParameters;
 
     LadrunoContactDomain *theContactDomain;   // Ladruno: ADR-39 (owned, nullable; declared last)
+    LadrunoAEMBlockStress *theAEMBlockStress = 0; // Ladruno: ADR-310 P4b (owned, nullable)
     bool contactAugmenting = false;           // Ladruno: ADR-41 D1 (held-load augmentation suppression; the
                                               // in-class init is a safety net — every ctor also sets it false)
     bool m_loadConstActive = false;           // Ladruno WP-209: true after setLoadConstant() until unset/reset/wipe

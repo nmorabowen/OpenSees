@@ -621,7 +621,9 @@ ENVELOPES/ON_ELEMENTS/<display>/<bucket>/           (element: nested + COLUMN_MA
 
 `MODEL_STAGE[*]/MODEL/PARTICLES` and `RESULTS/ON_PARTICLES` add MPM particle output.
 The change is additive. `FORMAT_VERSION` stays 1, and a file that holds a particle group writes
-`FORMAT_MINOR_VERSION = 2`.
+`FORMAT_MINOR_VERSION = 2`. WP-309 adds the particle stage's `RESULTS/ON_DOMAIN` global
+series at `FORMAT_MINOR_VERSION = 5` ([[232a_mpm_contracts]] §2.5a), in §7.0's streaming layout
+(`ID [[0]]`, `DATA [T×1×nComp]`, `STEP`, `TIME`), as the recorder's `ON_DOMAIN/energyBalance`.
 
 **The full contract is
 [[232a_mpm_contracts]] §2. It is the only copy until the move into this document, which is
@@ -795,6 +797,10 @@ seconds", did not hold (quirk `WP-233-recorder-killed-without-swmr`).
    kill while SWMR was armed (flags 0x05), which is almost every kill. Never `h5clear` first:
    the stored end-of-allocation lags the data, and only an SWMR-read open skips that check.
    No `HDF5_USE_FILE_LOCKING=FALSE` is needed after a kill (measured, Windows).
+   Cap the metadata read attempts (`H5Pset_metadata_read_attempts`, 30; WP-1342). On Linux a
+   SIGKILL can tear one metadata block (step 4). HDF5's default of 100 attempts, each sleep
+   twice the last, then never returns; capped, the read raises "incorrect metadata checksum"
+   in about a second.
 3. If that also refuses ("not already open for SWMR writing") and the flags are 0x01, the
    run was killed during a layout step. Recover a **copy**, never the original:
    - set the flags to 0x00;
@@ -802,6 +808,10 @@ seconds", did not hold (quirk `WP-233-recorder-killed-without-swmr`).
    - pad the copy with zeros up to it if the file is shorter;
    - re-checksum the superblock (lookup3 over bytes 0–43, stored at 44);
    - open the copy plainly.
+4. If a metadata block fails its checksum after step 2, or in the copy of step 3, the kill
+   tore it (WP-1406, below). Recover a **copy** by step 3, whatever the flags, and mend that
+   one block in the copy. Look for it at the open: read the root's links, then the last
+   stage's objects and their chunk indexes. A kill tears only what was being written.
 
 **Only the last stage may be torn, and only by a kill inside its layout.**
 
@@ -828,6 +838,64 @@ repaired copy of a 0x05 file, `recover_ladruno`).
 A reader that cannot open in SWMR-read mode (e.g. h5wasm) may apply step 3's repair to a
 copy of any file that step 1 refuses, flags 0x05 included. A repaired copy of a 0x05 file
 keeps the step-2 rule: no stage may be torn.
+
+**The block a SIGKILL tears (step 4, WP-1406, #1406).** Linux copies a buffered `write` page
+by page and checks for a fatal signal in between. A SIGKILL can therefore leave the block
+being written new up to a multiple of 4,096 (the *cut*) and old after it, so its checksum
+fails. One thread writes, one block per write, so at most one block of a file is torn, and
+only one that a page boundary crosses. HDF5 writes a dataset's blocks in dependency order:
+index data blocks, super blocks, index block, index header, object header. So whatever the
+torn block points to is on disk, and everything that points to it is still old.
+
+Each field of the torn block then holds its old or its new value, and for committed outputs
+either one is right. The mend gives the block a new checksum. That alone is not enough for a
+field that is *rewritten*, not set once, when the cut falls inside its bytes: a length going
+from 255 to 256, cut after its low byte, reads 0, and every committed row is gone without an
+error.
+
+| Torn block | Why old or new is right for committed outputs | What is mended besides the checksum |
+|---|---|---|
+| Index data block (and each of its pages, 1,024 entries), super block, index block | An entry (a chunk's address, and its size when deflated) or a block address is set once, from undefined. A committed entry has the same bytes in both halves. The cut can only split one being set, and the header on disk is still old, so no reader follows it. A block new as a whole is not pointed to yet. | Nothing. One case is **refused**: a deflated chunk rewritten while it fills moves, and its entry, which covers committed rows, is rewritten (#1416). |
+| Index header | The index block's address is set once. Of the counters a reader uses one, `max_idx_set`: HDF5 reads every chunk past it as **fill**. Too high is harmless (an unset entry is fill anyway), too low loses rows silently. | `max_idx_set` = the larger of its value and the chunks that the dataset's length on disk covers. That length is written after the index. With no row on disk yet (the first chunk), the index is emptied again. |
+| Dataset object header | An append rewrites the length, `dims[0]`; the first append also sets the index address. | A split length: its low bytes are new, so the length being written ends in them. The mend takes the smallest such length at or past a bound that its neighbours give (below). A first append is undone: length 0, no index. |
+| Group object header: the root, a modes `DATA`, a stage | Rewritten in layout steps only. It gains one link, in front of the empty message that fills the presized header, or the stage's `KIND` is restated. The links of earlier stages have the same bytes in both halves. | A split link is dropped (it names what was being laid out) and the empty message after it rebuilt. A split `KIND` is completed from its new letters. |
+| Superblock | 48 bytes at offset 0: no page boundary inside. | — |
+| Raw data | No checksum. In an unfiltered chunk, rewritten in place, the committed rows have the same bytes in both halves; a deflated one is written once. | — |
+
+*The bound on a split length.* It must reach the committed rows and never pass the rows
+written, or fill would read as data.
+- In a particle stage an `OFFSETS` entry follows the flush of its output's rows (232a §2.5).
+  It vouches for `max(OFFSETS)` rows of `ID` and `DATA`, and for `len(OFFSETS) − 1` rows of
+  every per-output axis.
+- In a recorder result the bound is the shorter of the other two of `DATA`, `TIME` and `STEP`,
+  less one for `TIME` and `STEP`: `DATA` is extended first, and a cache eviction can put a
+  neighbour's next row on disk before this header. Limit: if at least 255 steps were
+  unflushed and the low bytes happen to match (1 in 256), the last flushed step is dropped.
+
+*What is not mended*, so that its read still raises: a block with no page boundary inside (no
+kill did that), one whose stored checksum is 0 (never written whole: an object of the stage
+being laid out), and the rewritten entry above.
+
+*Why the reader and not the writer.* HDF5's paged file space would keep a block smaller than a
+page inside one, but not an index page (8 KB, or 20 KB when deflated) nor the presized root
+(44 KB). It would also grow every file, and it does nothing for the files that exist.
+
+*Measured on Linux* (esmeralda, kernel 6.8, ext4; the strict kill tests in a loop):
+
+| Kill test | Kills before | Unreadable | Kills after | Torn, then read exactly | Failed |
+|---|---|---|---|---|---|
+| `recorder ladruno` | 1,656 | 5 | 1,724 | 4 | 0 |
+| particle file | 832 | 6 | 864 | 5 | 0 |
+
+Two of the recorder's five were the root's header, torn while a new stage was linked: every
+earlier stage was unreadable. The exhaustive replays (`hdf5_crash_replay.py` and
+`recorder_crash_replay.py`, `--tear page`, `any` and `every`) check every page boundary inside
+every write, and sampled bytes of every kind of block. No committed row was lost or wrong in
+11,601 torn images.
+
+Reference: `ladruno_format.mend_torn_block`, called by `repair_copy`; `open_ladruno` raises
+`TornBlockError`, a `StageLayoutKilledError`, because the recovery is the same. Gate:
+`tests/test_ladruno_torn_block.py`.
 
 **A file a live run is writing.** The reader must never write to or repair the original.
 
@@ -1101,6 +1169,10 @@ in STKO). Fiber section as today.
   contents of a closed file are unchanged: same groups, datasets, attributes and dtypes.
   Readers need HDF5 ≥ 1.10. No version bump (owner, #1082): a killed file must be opened
   before `INFO` can be read, so the rule cannot be gated on an attribute.
+- 2026-12-21 — **WP-1342 (#1342): the reader rule caps the metadata read attempts (§7b.2).**
+  Reader only: no recorder change, no version bump. The torn block itself is #1406.
+- 2026-12-21 — **WP-1406 (#1406): the reader rule mends the block a SIGKILL tore (§7b.2,
+  step 4).** On a copy, never the original. Reader only: no recorder change, no version bump.
 - 2026-10-19 — **apeGmsh #2214: every `ON_NODES` group's name and labels (§7.1.2).**
   Adds velocity, acceleration, reaction, Rayleigh, unbalanced and tie-force groups, the
   angular groups, `PRESSURE`, `overlayPressure_<tag>` and the `-NS` sensitivity groups,

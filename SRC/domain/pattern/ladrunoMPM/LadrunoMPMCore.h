@@ -90,6 +90,12 @@ const int    MUT_R_NOTALLY = 8;
 const int    MUT_R_NOROWS = 9;
 // WP-303 (G-MUT): 10 drops a restored matrix-free solver record (flag and MFConfig), the #1299 bug.
 const int    MUT_R_NOMF = 10;
+// WP-306 (H5): 11 makes GridVel::startless() false, so a `track` / `translate` gridvel with no
+// `start` or `profile` is accepted again and a restored one runs, and an explicit `start` that is
+// not finite or <= -1e299 is accepted (OPS_LadrunoMPM.cpp cmdGridVel) (#1128); 12 skips
+// Domain::recvSelf's rebuild warning about the Parameters and recorders it deletes (#1301).
+const int    MUT_GV_STARTLESS = 11;
+const int    MUT_R_SILENT = 12;
 const double MUT_SCALE_FACTOR = 1.5;
 
 // WP-232i (tests/mpm_bspline_interface.md B4): node-centred uniform B-splines,
@@ -863,6 +869,28 @@ struct Particles {
   }
 };
 
+// [total mass, momentum (ndm), max |v|, kinetic energy] of the committed state: `mpm info
+// summary`, and (WP-309) the `.ladruno` ON_DOMAIN series kineticEnergy / momentum / maxSpeed,
+// one function so the two are bit-equal.
+inline void summary(const Particles &P, int nd, std::vector<double> &out)
+{
+  double mt = 0.0, mom[3] = {0, 0, 0}, vmax = 0.0, ke = 0.0;
+  for (int p = 0; p < P.size(); p++) {
+    double v2 = 0.0;
+    for (int d = 0; d < nd; d++) {
+      mom[d] += P.m[p] * P.v[nd * p + d];
+      v2 += P.v[nd * p + d] * P.v[nd * p + d];
+    }
+    mt += P.m[p];
+    ke += 0.5 * P.m[p] * v2;
+    vmax = std::max(vmax, std::sqrt(v2));
+  }
+  out.assign(1, mt);
+  for (int d = 0; d < nd; d++) out.push_back(mom[d]);
+  out.push_back(vmax);
+  out.push_back(ke);
+}
+
 // --------------------------------------------------------------------------- //
 //  The engine                                                                  //
 // --------------------------------------------------------------------------- //
@@ -989,6 +1017,10 @@ class Engine {
   // the engine without them.
   struct Presc { unsigned mask; double val[3]; };
   std::unordered_map<long, Presc> presc;
+  // WP-1483: the grid displacements of the last accepted matrix-free steps, most recent first (at most
+  // three), by engine node: extra coarse functions of `-precond twoLevel`. Empty with any other setting.
+  struct MFIncrement { std::vector<long> ext; std::vector<double> u; };   // u: ndm per node of ext
+  std::vector<MFIncrement> mfPrev;
   // WP-232m (tests/mpm_contact_interface.md): the contact rows, {bodyA < bodyB} -> mu. EMPTY =
   // the single-field step of today, bit for bit (K2): advance() runs its existing code.
   std::map<std::pair<int, int>, double> contact;
@@ -1051,6 +1083,7 @@ class Engine {
     }
     P.ndm = ndm;
     P.nv = nv();
+    mfPrev.clear();                                                    // WP-1483: they name grid nodes
     return true;
   }
 

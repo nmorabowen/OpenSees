@@ -42,6 +42,10 @@ FORMAT_MINOR_VERSION_AEM = 3
 # CRACK_WIDTH/FORCE/STATE_CODE, optional AEM_REBARS/ON_AEM_CONTACTS/ON_DOMAIN/CONVERSIONS,
 # and canonical ON_DOMAIN/energyBalance). Additive: FORMAT_VERSION stays 1.
 FORMAT_MINOR_VERSION_AEM_V4 = 4
+# WP-309: INFO/FORMAT_MINOR_VERSION 5 = minor 4 + the particle stage's RESULTS/ON_DOMAIN
+# global series (Ladruno_implementation/309_mpm_output_gaps.md §2; 232a §2.5a). Below 5 a
+# particle-only stage's ON_DOMAIN stays empty (C2-EMPTY). Additive: FORMAT_VERSION stays 1.
+FORMAT_MINOR_VERSION_MPM_GLOBALS = 5
 
 # COLUMN_MAP/LEVELS path codes (schema §7.2)
 LEVEL_ELEMENT, LEVEL_GAUSS, LEVEL_SECTION, LEVEL_FIBER, LEVEL_MATERIAL = 0, 1, 2, 3, 4
@@ -352,9 +356,12 @@ def _iter_envelope_leaves(grp, prefix: str = ""):
 # The reader rule:
 #   1. open plainly;
 #   2. on "already open for write" / "truncated file": open with swmr=True (never
-#      h5clear first: the stored end-of-allocation lags the data);
+#      h5clear first: the stored end-of-allocation lags the data), with the metadata
+#      read attempts capped (SWMR_READ_ATTEMPTS: a torn block is retried for ever else);
 #   3. if that refuses and the flags are 0x01: recover a COPY (repair_copy) and open
-#      the copy plainly. Only the stage being laid out may be torn.
+#      the copy plainly. Only the stage being laid out may be torn;
+#   4. if a metadata block fails its checksum (Linux: a SIGKILL inside a write that crosses
+#      a page), recover a COPY too: repair_copy also mends that block (mend_torn_block).
 # A reader that cannot open in SWMR-read mode (e.g. h5wasm) may apply step 3's repair
 # to a copy of ANY file step 1 refuses (flags 0x05 included).
 
@@ -380,6 +387,11 @@ class StageLayoutKilledError(OSError):
     """A .ladruno killed while a layout was being written (schema §7b.2, reader rule
     step 3): both the plain and the SWMR-read open refuse it. Recover a copy with
     ``repair_copy`` (or ``recover_ladruno``)."""
+
+
+class TornBlockError(StageLayoutKilledError):
+    """A .ladruno whose kill tore one metadata block at a page boundary (schema §7b.2,
+    reader rule step 4; Linux, #1406). The recovery is step 3's: ``repair_copy``."""
 
 
 def lookup3(data: bytes, initval: int = 0) -> int:
@@ -448,6 +460,35 @@ def superblock_flags(path) -> int | None:
     return sb[11] if len(sb) == 12 and sb[:8] == _SB_SIG and sb[8] in (2, 3) else None
 
 
+#: Metadata read attempts of the SWMR-read open (WP-1342, #1342). HDF5's default is 100,
+#: sleeping 1 ns, 2 ns, 4 ns... in between: 72 minutes by attempt 42, for ever in practice.
+#: 30 attempts wait 1.1 s, plenty for a live writer to finish the block it is writing.
+SWMR_READ_ATTEMPTS = 30
+
+
+def _open_swmr_read(path) -> h5py.File:
+    """``h5py.File(path, "r", swmr=True)`` that gives up on a torn metadata block.
+
+    A SIGKILL can land inside a ``write`` that crosses a page boundary (Linux), leaving a
+    block whose checksum never matches. HDF5 retries it, because a live writer would
+    complete it; after a kill nobody will. Capped, the read raises "incorrect metadata
+    checksum after all read attempts". h5py has no setter, hence ctypes."""
+    import ctypes
+    import os
+    from pathlib import Path
+    if os.name == "nt":
+        dll = Path(h5py.__file__).with_name("hdf5.dll")      # the wheel's; else the loaded one
+        lib, name = ctypes.CDLL(str(dll) if dll.exists() else "hdf5.dll"), str(path).encode("utf-8")
+    else:
+        lib, name = ctypes.CDLL(h5py.h5.__file__), os.fsencode(path)
+    lib.H5Pset_metadata_read_attempts.argtypes = (ctypes.c_int64, ctypes.c_uint)
+    fapl = h5py.h5p.create(h5py.h5p.FILE_ACCESS)
+    fapl.set_fclose_degree(h5py.h5f.CLOSE_STRONG)            # as h5py.File sets it
+    if lib.H5Pset_metadata_read_attempts(fapl.id, SWMR_READ_ATTEMPTS) < 0:
+        raise RuntimeError("H5Pset_metadata_read_attempts failed")
+    return h5py.File(h5py.h5f.open(name, h5py.h5f.ACC_RDONLY | h5py.h5f.ACC_SWMR_READ, fapl=fapl))
+
+
 def open_ladruno(path) -> h5py.File:
     """Open a .ladruno read-only by the reader rule (schema §7b.2), steps 1-2.
 
@@ -456,7 +497,8 @@ def open_ladruno(path) -> h5py.File:
     ``StageLayoutKilledError``; recover a copy with ``repair_copy`` /
     ``recover_ladruno``. The file itself is never repaired here. Any other refusal
     re-raises the plain open's error. No ``HDF5_USE_FILE_LOCKING=FALSE`` is needed after
-    a kill (measured, Windows)."""
+    a kill (measured, Windows). A metadata block torn by the kill (step 4, #1406) raises
+    ``TornBlockError`` here, not at some later read; recover a copy the same way."""
     try:
         return h5py.File(path, "r")
     except OSError as e:
@@ -467,7 +509,7 @@ def open_ladruno(path) -> h5py.File:
             raise
         plain = e
     try:
-        return h5py.File(path, "r", swmr=True)
+        f = _open_swmr_read(path)
     except OSError as e:
         if _busy(e):
             raise WriterBusyError(f"{path}: a live writer holds the file (a layout step); "
@@ -485,16 +527,26 @@ def open_ladruno(path) -> h5py.File:
             "accepts); recover a copy with repair_copy(src, dst), or for a particle file "
             "recover_particle_file(src, dst) (schema section 7b.2 / 232a section 2.5, "
             "reader rule step 3)") from e
+    torn = _torn_object(f)
+    if torn is not None:
+        f.close()
+        raise TornBlockError(
+            f"{path}: the kill tore a metadata block of {torn} (incorrect metadata checksum); "
+            "recover a copy with repair_copy(src, dst), or for a particle file "
+            "recover_particle_file(src, dst) (schema section 7b.2 / 232a section 2.5, "
+            "reader rule step 4)")
+    return f
 
 
-def repair_copy(src, dst) -> None:
-    """Reader rule step 3 (schema §7b.2) on a COPY; ``src`` is never modified.
+def repair_copy(src, dst) -> str | None:
+    """Reader rule steps 3 and 4 (schema §7b.2) on a COPY; ``src`` is never modified.
 
     Copy ``src`` to ``dst``; set the superblock consistency flags to 0x00; set the
     stored end-of-allocation to max(stored EOA, file size); pad the copy with zeros up
     to the stored EOA when the file is shorter; re-checksum the superblock. The copy
-    then opens plainly. Works for every killed file (flags 0x05 too), so a reader
-    without SWMR-read support can read any killed file through it."""
+    then opens plainly. Then mend the metadata block the kill tore, if any
+    (``mend_torn_block``; returns what it says). Works for every killed file (flags 0x05
+    too), so a reader without SWMR-read support can read any killed file through it."""
     import shutil
     from pathlib import Path
     if Path(src).resolve() == Path(dst).resolve():
@@ -508,6 +560,276 @@ def repair_copy(src, dst) -> None:
     if size < eoa:
         with open(dst, "ab") as fh:
             fh.write(b"\0" * (eoa - size))
+    return mend_torn_block(dst)
+
+
+# ---- step 4: the metadata block a SIGKILL tore (WP-1406, #1406) --------------------------
+#
+# Linux copies a buffered write page by page and checks for a fatal signal in between, so a
+# SIGKILL leaves the block being written NEW up to a page boundary (the cut) and OLD after it.
+# One thread writes, so at most one block is torn; HDF5 writes a dataset's index before its
+# header, so what the torn block points to is on disk. Every field is then its old or its new
+# value, and either is right for committed outputs (the argument per block: schema §7b.2).
+# What needs more than a new checksum is a field that is REWRITTEN and that the cut splits:
+# a length going 255 -> 256 cut after its low byte reads 0.
+
+_UNDEF = b"\xff" * 8                                      # HDF5's undefined address
+_CHECKSUM_ERROR = "incorrect metadata checksum"
+
+
+def _uint(b, at: int, n: int = 8) -> int:
+    return int.from_bytes(b[at:at + n], "little")
+
+
+def _cuts(lo: int, hi: int) -> range:
+    """Where a write of bytes [lo, hi) can have stopped: the page boundaries inside it."""
+    return range((lo // 4096 + 1) * 4096, hi, 4096)
+
+
+def _torn_object(f) -> str | None:
+    """The name of an object that fails HDF5's metadata checksum, or None. A kill can only
+    tear what was being written: the root, or the last stage. Any other failure is left to
+    the caller (a stage killed in its layout does not open)."""
+    try:
+        names = list(f)
+    except Exception as e:  # noqa: BLE001
+        return "/" if _CHECKSUM_ERROR in str(e) else None
+    stages = sorted((k for k in names if k.startswith("MODEL_STAGE[")), key=_stage_id)
+    todo = [(f, k) for k in (stages[-1:] or names)]
+    while todo:
+        grp, name = todo.pop()
+        try:
+            obj = grp[name]
+            if isinstance(obj, h5py.Group):
+                todo += [(obj, k) for k in obj]
+            elif obj.chunks:
+                obj.id.get_num_chunks()                  # reads the whole chunk index
+        except Exception as e:  # noqa: BLE001
+            if _CHECKSUM_ERROR in str(e):
+                return f"{grp.name.rstrip('/')}/{name}"
+    return None
+
+
+def _header_blocks(b, at: int):
+    """The blocks of a version-2 object header (its first chunk, then its continuations):
+    [(start, end = its checksum, message prefix size, [(id, body, size, message start)])]."""
+    flags = b[at + 5]
+    q = at + 6 + (16 if flags & 0x20 else 0) + (4 if flags & 0x10 else 0)
+    width, prefix = 1 << (flags & 3), 6 if flags & 0x04 else 4
+    todo = [(at, q + width, q + width + _uint(b, q, width))]
+    out = []
+    while todo:
+        lo, pos, end = todo.pop(0)
+        messages = []
+        while pos + prefix <= end:
+            size = _uint(b, pos + 1, 2)
+            if pos + prefix + size > end:
+                break
+            body = pos + prefix
+            messages.append((b[pos], body, size, pos))
+            if b[pos] == 0x10:                              # continuation: address, length
+                c = _uint(b, body)
+                if b[c:c + 4] == b"OCHK":
+                    todo.append((c, c + 4, c + _uint(b, body + 8) - 4))
+            pos = body + size
+        out.append((lo, end, prefix, messages))
+    return out
+
+
+def _chunked(b, messages):
+    """(where dims[0] is stored, dims, chunk dims, where the index address is stored) of a
+    dataset with an extensible-array chunk index (one unlimited axis), else None."""
+    dims = layout = None
+    for kind, at, _, _ in messages:
+        if kind == 0x01:                                    # dataspace
+            dims = at + 4, [_uint(b, at + 4 + 8 * i) for i in range(b[at + 1])]
+        elif kind == 0x08 and b[at + 1] == 2:               # layout, class chunked
+            nd, w = b[at + 3], b[at + 4]
+            if b[at + 5 + nd * w] == 4:                     # index type: extensible array
+                layout = [_uint(b, at + 5 + i * w, w) for i in range(nd - 1)], at + 11 + nd * w
+    return (*dims, *layout) if dims and layout else None
+
+
+def _index_blocks(b, hdr: int):
+    """Every block of an extensible-array chunk index: (kind, start, end = its checksum, its
+    first chunk entry, how many). An entry is an address, then with a filter size and mask."""
+    es, bits, n_inline, n_min, ptrs, page_bits = b[hdr + 6:hdr + 12]
+    yield "index header", hdr, hdr + 68, 0, 0
+    iblk = _uint(b, hdr + 60)
+    if b[iblk:iblk + 4] != b"EAIB":
+        return
+    n_direct = 2 * (ptrs - 1)                               # data blocks it points to itself
+    first_sblk = 2 * (ptrs.bit_length() - 1)
+    n_sblk = 1 + bits - (n_min.bit_length() - 1) - first_sblk
+    at = iblk + 14 + n_inline * es
+    yield "index block", iblk, at + 8 * (n_direct + n_sblk), iblk + 14, n_inline
+    off, page = (bits + 7) // 8, 1 << page_bits
+    blocks = []                                             # (address, entries, pages in use)
+    for s in range(first_sblk):
+        for _ in range(1 << (s // 2)):
+            blocks.append((_uint(b, at), n_min << ((s + 1) // 2), ()))
+            at += 8
+    for s in range(first_sblk, first_sblk + n_sblk):
+        sblk = _uint(b, at)
+        at += 8
+        if b[sblk:sblk + 4] != b"EASB":
+            continue
+        nd, ne = 1 << (s // 2), n_min << ((s + 1) // 2)
+        npg = ne // page if ne > page else 0
+        bitmap = sblk + 14 + off
+        addrs = bitmap + nd * ((npg + 7) // 8)
+        yield "index super block", sblk, addrs + 8 * nd, 0, 0
+        for d in range(nd):
+            used = [k for k in range(npg)
+                    if b[bitmap + (d * npg + k) // 8] & (0x80 >> (d * npg + k) % 8)]
+            blocks.append((_uint(b, addrs + 8 * d), ne, used))
+    for a, ne, used in blocks:
+        if b[a:a + 4] != b"EADB":
+            continue
+        e0 = a + 14 + off
+        if ne <= page:
+            yield "index data block", a, e0 + ne * es, e0, ne
+            continue
+        yield "index data block", a, e0, 0, 0
+        for k in used:
+            lo = e0 + 4 + k * (page * es + 4)
+            yield "index data block page", lo, lo + page * es, lo, page
+
+
+def _rows_at_least(f, name: str) -> int | None:
+    """A length that dataset ``name`` had reached when its header was being written, from its
+    neighbours on disk; None when it has none to tell. A particle OFFSETS entry is written
+    once its output's rows are flushed, so it vouches for all of them. A recorder result
+    grows one row per step, DATA first: only TIME or STEP can be a row behind the others."""
+    where, leaf = name.rsplit("/", 1)
+    stage = name.partition("/RESULTS/")[0]
+    try:
+        g, op = f[where], f.get(f"{stage}/RESULTS/ON_PARTICLES")
+        axes = [g[k].shape[0] for k in ("DATA", "TIME", "STEP")
+                if k != leaf and g.get(k, getclass=True) is h5py.Dataset]
+        rows = [min(axes) - (leaf in ("TIME", "STEP"))] if axes else []
+        if op is not None and "OFFSETS" in op and name != f"{op.name}/OFFSETS":
+            offsets = op["OFFSETS"]
+            if g.name.startswith(op.name) and leaf in ("ID", "DATA"):
+                return int(max(offsets[...], default=0))    # one row per particle, not output
+            rows.append(offsets.shape[0] - 1)
+        return max(rows, default=None)
+    except Exception:  # noqa: BLE001
+        return None                                         # a stage killed in its layout
+
+
+def mend_torn_block(path) -> str | None:
+    """Reader rule step 4 (schema §7b.2), IN PLACE: give the one metadata block a SIGKILL tore
+    values that are right for every committed output, and its checksum. Only for the copy
+    ``repair_copy`` makes. Returns what it mended, or None: nothing is torn, or not in a way
+    it can prove safe (the block then stays unreadable, never guessed)."""
+    import mmap
+    with h5py.File(path, "r") as f:
+        name = _torn_object(f)
+        if name is None:
+            return None
+        rows = _rows_at_least(f, name)
+        grp, leaf = name.rsplit("/", 1)
+        at = None
+        if leaf:                                            # its address, without opening it
+            parent = f[grp or "/"]
+            at = parent.id.links.get_info(leaf.encode()).u
+    with open(path, "r+b") as fh, mmap.mmap(fh.fileno(), 0) as b:
+        if at is None:
+            at = _uint(b, 36)                               # the root: from the superblock
+        if b[at:at + 5] != b"OHDR\x02":
+            return None
+        header = _header_blocks(b, at)
+        messages = [m for x in header for m in x[3]]
+        ds = _chunked(b, messages)
+        index = _uint(b, ds[3]) if ds else 0
+        blocks = [("object header", x[0], x[1], 0, 0) for x in header]
+        if ds and b[index:index + 4] == b"EAHD":
+            blocks += _index_blocks(b, index)
+        for kind, lo, end, first, n in blocks:
+            if lookup3(b[lo:end]) != _uint(b, end, 4):
+                break
+        else:
+            return None
+        cuts = _cuts(lo, end + 4)
+        # no page boundary inside: no kill did this. No old checksum: the whole block was
+        # new, an object of the stage being laid out, with nothing committed in it
+        if not cuts or _uint(b, end, 4) == 0:
+            return None
+        if kind == "index header":
+            _mend_index_header(b, lo, ds)
+        elif n and _entry_rewritten(b, cuts, first, n, b[index + 6]):
+            return None
+        elif kind == "object header" and ds:
+            k = next((c - ds[0] for c in cuts if 0 < c - ds[0] < 8), 0)
+            if b[index:index + 4] != b"EAHD" and all(ds[1][1:]):    # the first append: undo it
+                b[ds[0]:ds[0] + 8] = bytes(8)
+                b[ds[3]:ds[3] + 8] = _UNDEF
+            elif k and rows is None:
+                return None
+            elif k:
+                # the cut split the length: its k low bytes are new, so the new length is one
+                # of those that end in them. The first at or past ``rows`` is not beyond it
+                rows += (_uint(b, ds[0], k) - rows) % (1 << 8 * k)
+                b[ds[0]:ds[0] + 8] = rows.to_bytes(8, "little")
+        elif kind == "object header" and not any(m[0] == 0x01 for m in messages):
+            _, _, prefix, messages = next(x for x in header if x[0] == lo)
+            if not _mend_group_header(b, messages, end, prefix, cuts):
+                return None
+        b[end:end + 4] = lookup3(b[lo:end]).to_bytes(4, "little")
+    return f"{kind} of {name}"
+
+
+def _mend_index_header(b, lo: int, ds) -> None:
+    """Of its fields a reader uses two: the index block's address, set once, and max_idx_set,
+    rewritten: HDF5 reads any chunk past it as fill. Make it cover the rows of the dataset's
+    header, which is written after the index (so its rows are all in the index)."""
+    chunks = 1
+    for dim, chunk in zip(ds[1], ds[2]):
+        chunks *= -(-dim // chunk)
+    if chunks:
+        b[lo + 44:lo + 52] = max(_uint(b, lo + 44), chunks).to_bytes(8, "little")
+    else:                                                   # no row yet, the first chunk: undo it
+        b[lo + 44:lo + 52] = bytes(8)
+        b[lo + 60:lo + 68] = _UNDEF
+
+
+def _entry_rewritten(b, cuts, first: int, n: int, es: int) -> bool:
+    """Did the cut split a chunk entry that was already set? Entries are set once, so the one
+    being set had an unset old half and no committed row. The exception is a deflated chunk
+    rewritten while it fills (it moves): its entry holds committed rows, and is then lost."""
+    unset = _UNDEF + bytes(es - 8)
+    for cut in cuts:
+        i, k = divmod(cut - first, es)
+        nxt = first + (i + 1) * es
+        if (es > 8 and 0 <= i < n and k and b[cut:nxt] != unset[k:]
+                and (i == n - 1 or b[nxt:nxt + 8] == _UNDEF)):
+            return True
+    return False
+
+
+def _mend_group_header(b, messages, end: int, prefix: int, cuts) -> bool:
+    """A group's header is rewritten in layout steps only: a link is added in front of the NIL
+    message that fills the header, or a stage's KIND is restated. Drop a link the cut split
+    (it names what was being laid out) and restore the NIL; complete a split KIND."""
+    for kind, at, size, pos in messages:
+        if kind == 0x0C and b"KIND\0" in b[at + 8:at + 14]:
+            data = at + size - 9
+            for cut in (c for c in cuts if data < c < data + 9):
+                for v in (b"static", b"transient", b"eigen"):
+                    if v.ljust(9, b"\0").startswith(b[data:cut]):
+                        b[data:data + 9] = v.ljust(9, b"\0")
+        if kind not in (0x00, 0x06):
+            continue
+        cut = next((c for c in cuts if (pos < c < at + size if kind else pos <= c < at)), None)
+        # past the cut is the body of the old NIL, zeros (its own size when the cut is in the prefix)
+        if cut and not any(b[max(cut, pos + prefix):end]) and end - pos >= prefix:
+            b[pos:end] = b"\0" + (end - pos - prefix).to_bytes(2, "little") + bytes(end - pos - 3)
+            return True
+        target = _uint(b, at + size - 8) if cut and kind else None
+        if target is not None and b[target:target + 4] != b"OHDR":
+            return False
+    return bool(messages) and end - messages[-1][1] - messages[-1][2] < prefix
 
 
 def _streaming_results(stage_grp):
@@ -712,13 +1034,18 @@ def validate(path: str) -> list[str]:
     def err(msg: str) -> None:
         problems.append(msg)
 
-    with LadrunoReader(path) as r:
-        # WP-233: the validator checks CLOSED files. A killed run's file opens (the
-        # reader rule) and reads by the crash rule, but it is not conformant.
+    # WP-233: the validator checks CLOSED files. A killed run's file opens (the
+    # reader rule) and reads by the crash rule, but it is not conformant.
+    killed = ("FILE-KILLED: the superblock consistency flags are set (the writer was "
+              "killed, not closed); read it by the crash rule (schema §7b.2), do not "
+              "validate it")
+    try:
+        reader = LadrunoReader(path)
+    except StageLayoutKilledError:            # steps 3 and 4: only a repaired copy reads
+        return [killed]
+    with reader as r:
         if r.killed:
-            err("FILE-KILLED: the superblock consistency flags are set (the writer was "
-                "killed, not closed); read it by the crash rule (schema §7b.2), do not "
-                "validate it")
+            err(killed)
         info = r.info()
         if info.get("GENERATOR") != GENERATOR:
             err(f"INFO/GENERATOR must be {GENERATOR!r}, got {info.get('GENERATOR')!r}")
@@ -1033,6 +1360,23 @@ def _validate_element_results(r: LadrunoReader, stage: str, err) -> None:
 H5Z_ALLOWED_FILTERS = {1: "deflate", 2: "shuffle", 3: "fletcher32"}  # H5Z_FILTER_* ids
 
 PARTICLE_INDEX = ("STEP", "TIME", "OFFSETS", "ID")
+# WP-309 (C2-GLOB): the particle stage's ON_DOMAIN series -> (COMPONENTS for ndm 2 / 3, or
+# None for gridvelForce's per-gridvel labels; DIMENSION; DATA_TYPE). Each equals an engine
+# query at the output (309 §2).
+_XYZ = ("x", "y", "z")
+PARTICLE_GLOBAL_SERIES = {
+    "kineticEnergy": (lambda nd: ["KE"], "F*L", 0),
+    "momentum": (lambda nd: [f"P{a}" for a in _XYZ[:nd]], "F*t", 1),
+    "maxSpeed": (lambda nd: ["vmax"], "L/t", 0),
+    "gridvelForce": (None, "F", 1),
+    "contactCounts": (lambda nd: ["nRows", "accepted", "nPair", "nApproach", "nStick",
+                                  "nZeroNormal", "nRefused", "nSteps", "nApproach2",
+                                  "nGapOpen"], "", 0),
+    "contactImpulse": (lambda nd: ["Jn", "Jt", "JnCum", "JtCum"], "F*t", 0),
+    "contactWork": (lambda nd: ["W", "WCum"], "F*L", 0),
+}
+PARTICLE_GLOBALS_ALWAYS = ("kineticEnergy", "momentum", "maxSpeed")
+PARTICLE_GLOBALS_CONTACT = ("contactCounts", "contactImpulse", "contactWork")
 PARTICLE_FIELD_NAME = re.compile(r"^(?:[A-Z][A-Z0-9_]*|STATE_[A-Za-z0-9_]+)$")
 UUID4 = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 MAX_SAFE_ID = 2**53 - 1
@@ -1124,7 +1468,7 @@ def _validate_particles(r: LadrunoReader, info: dict, ndim: int, err) -> None:
         if ep != epoch:            # `mpm reset` starts a new epoch: the id rules restart
             alive, removed = set(), set()
         epoch = ep
-        alive, removed = _validate_particle_stage(r, stage, ndim, err, alive, removed)
+        alive, removed = _validate_particle_stage(r, stage, ndim, err, alive, removed, minor)
 
 
 def _validate_particle_model(r, stage, ndim, err):
@@ -1249,12 +1593,14 @@ def check_bodies(bg, ctx: str, err, code: str) -> set[int]:
     return set(vals.tolist())
 
 
-def _validate_particle_stage(r, stage, ndim, err, alive, removed):
+def _validate_particle_stage(r, stage, ndim, err, alive, removed,
+                             minor=FORMAT_MINOR_VERSION_PARTICLES):
     kind = r.stage_attrs(stage).get("KIND")
     if kind not in ("transient", "static"):
         err(f"C2-KIND: {stage}: KIND {kind!r} must be transient|static for particles")
     lo, hi, reg_ids = _validate_particle_model(r, stage, ndim, err)
-    _validate_particle_only_stage(r, stage, ndim, err)
+    globals_ok = minor >= FORMAT_MINOR_VERSION_MPM_GLOBALS
+    _validate_particle_only_stage(r, stage, ndim, err, globals_ok)
 
     op = r.f[f"{stage}/RESULTS/ON_PARTICLES"]
     octx = f"{stage}/RESULTS/ON_PARTICLES"
@@ -1286,6 +1632,8 @@ def _validate_particle_stage(r, stage, ndim, err, alive, removed):
     # readers key outputs by index / STEP, never by TIME.
     if np.any(~np.isfinite(times)):
         err(f"C2-AXES: {octx}/TIME not finite")
+    if globals_ok:
+        _validate_particle_globals(r, stage, ndim, steps, times, err)
     if (offs.shape[0] != T + 1 or offs[0] != 0 or np.any(np.diff(offs) < 0)
             or offs[-1] != ids.shape[0]):
         err(f"C2-OFF: {octx}/OFFSETS must be [T+1], start at 0, never decrease, end at len(ID)")
@@ -1314,13 +1662,14 @@ def _validate_particle_stage(r, stage, ndim, err, alive, removed):
     return alive, removed
 
 
-def _validate_particle_only_stage(r, stage, ndim, err) -> None:
+def _validate_particle_only_stage(r, stage, ndim, err, globals_ok=False) -> None:
     """C2-EMPTY (232a §2.3): a particle stage with no FE nodes is written exactly as
     LadrunoRecorder writes an empty stage (LadrunoRecorder.cpp, writeModel + the WP-165
     MP-8 branch of writeModelNodes): EMPTY_PARTITION = 1, NODES/ID int32 [0 x 1],
     NODES/COORDINATES float64 [0 x ndm], an empty MODEL/ELEMENTS, and empty
     RESULTS/ON_NODES, ON_ELEMENTS, ON_DOMAIN, ON_REGIONS. Today's readers skip it as an
-    empty stage. A stage with nodes must not claim EMPTY_PARTITION."""
+    empty stage. A stage with nodes must not claim EMPTY_PARTITION. WP-309: at minor >= 5
+    ON_DOMAIN may hold the global series (C2-GLOB checks them)."""
     sg = r.f[stage]
     nodes = r.f.get(f"{stage}/MODEL/NODES")
     if nodes is None or "ID" not in nodes or "COORDINATES" not in nodes:
@@ -1344,11 +1693,91 @@ def _validate_particle_only_stage(r, stage, ndim, err) -> None:
         probs.append("MODEL/ELEMENTS missing or not empty")
     for g in EMPTY_RESULT_GROUPS:
         grp = r.f.get(f"{stage}/RESULTS/{g}")
+        if g == "ON_DOMAIN" and globals_ok and grp is not None:
+            continue
         if grp is None or len(grp):
             probs.append(f"RESULTS/{g} missing or not empty")
     if probs:
         err(f"C2-EMPTY: {stage}: particle-only stage is not the recorder's empty stage: "
             + "; ".join(probs))
+
+
+def _validate_particle_globals(r, stage, ndim, steps, times, err) -> None:
+    """C2-GLOB (WP-309, minor >= 5): RESULTS/ON_DOMAIN/<series> of a particle stage, the
+    recorder's ON_DOMAIN layout (schema §7.0 / §7.1): result-group attrs, ID int32 [[0]],
+    DATA float64 [T x 1 x nComp] finite, STEP int32 / TIME float64 equal to ON_PARTICLES's.
+    The three summary series are required; the contact series come together. In a
+    particle-only stage every ON_DOMAIN member is a series of the catalogue."""
+    path = f"{stage}/RESULTS/ON_DOMAIN"
+    od = r.f.get(path)
+    if od is None:
+        err(f"C2-GLOB: {path} missing")
+        return
+    nodes = r.f.get(f"{stage}/MODEL/NODES/ID")
+    particle_only = nodes is None or nodes.shape[0] == 0
+    T = steps.shape[0]
+    for name in PARTICLE_GLOBALS_ALWAYS:
+        if name not in od:
+            err(f"C2-GLOB: {path}/{name} missing (required at minor >= {FORMAT_MINOR_VERSION_MPM_GLOBALS})")
+    have_contact = [n for n in PARTICLE_GLOBALS_CONTACT if n in od]
+    if have_contact and len(have_contact) != len(PARTICLE_GLOBALS_CONTACT):
+        err(f"C2-GLOB: {path}: the contact series come together, found only {have_contact}")
+    for name in od:
+        ctx = f"{path}/{name}"
+        if name not in PARTICLE_GLOBAL_SERIES:
+            if particle_only:
+                err(f"C2-GLOB: {ctx}: not a particle-stage global series")
+            continue
+        g = od[name]
+        if not isinstance(g, h5py.Group):
+            err(f"C2-GLOB: {ctx}: must be a group")
+            continue
+        comps_of, dim, dtype_code = PARTICLE_GLOBAL_SERIES[name]
+        miss = [k for k in ("DISPLAY_NAME", "COMPONENTS", "TYPE", "DATA_TYPE", "PARTITION_REDUCTION")
+                if k not in g.attrs]
+        if miss:
+            err(f"C2-GLOB: {ctx}: attributes missing {miss}")
+            continue
+        if not str(_attr(g, "DISPLAY_NAME")):
+            err(f"C2-GLOB: {ctx}: DISPLAY_NAME is empty")
+        if _attr(g, "PARTITION_REDUCTION") != "NONE":
+            err(f"C2-GLOB: {ctx}: PARTITION_REDUCTION must be NONE")
+        if int(_attr(g, "TYPE")) != 0 or int(_attr(g, "DATA_TYPE")) != dtype_code:
+            err(f"C2-GLOB: {ctx}: TYPE must be 0 and DATA_TYPE {dtype_code}")
+        got_dim = str(_attr(g, "DIMENSION")) if "DIMENSION" in g.attrs else ""
+        if got_dim != dim:
+            err(f"C2-GLOB: {ctx}: DIMENSION {got_dim!r} != {dim!r}")
+        comps = str(_attr(g, "COMPONENTS")).split(",")
+        if any(not c for c in comps) or len(set(comps)) != len(comps):
+            err(f"C2-GLOB: {ctx}: COMPONENTS {comps!r} has an empty or repeated label")
+        if comps_of is not None:
+            if comps != comps_of(ndim):
+                err(f"C2-GLOB: {ctx}: COMPONENTS {comps!r} != {comps_of(ndim)!r}")
+        else:                       # gridvelForce: <label>.F<axis> per gridvel, axes in order
+            want = [f".F{a}" for a in _XYZ[:ndim]]
+            if len(comps) % ndim or any(
+                    not comps[i].endswith(want[i % ndim])
+                    or comps[i][:-3] != comps[i - i % ndim][:-3] for i in range(len(comps))):
+                err(f"C2-GLOB: {ctx}: COMPONENTS {comps!r} must be <name>.F{'/'.join(_XYZ[:ndim])} per gridvel")
+        miss = [k for k in ("ID", "DATA", "STEP", "TIME") if k not in g or not isinstance(g[k], h5py.Dataset)]
+        if miss:
+            err(f"C2-GLOB: {ctx}: datasets missing {miss}")
+            continue
+        for k in ("ID", "DATA", "STEP", "TIME"):
+            check_filters(g[k], f"{ctx}/{k}", err, "C2-FILTER")
+        if not _dtype_is(g["ID"], "<i4") or g["ID"].shape != (1, 1) or int(g["ID"][0, 0]) != 0:
+            err(f"C2-GLOB: {ctx}/ID must be int32 [[0]]")
+        d = g["DATA"]
+        if not _dtype_is(d, "<f8") or d.shape != (T, 1, len(comps)):
+            err(f"C2-GLOB: {ctx}/DATA must be float64 ({T}, 1, {len(comps)}), got {d.dtype} {d.shape}")
+        elif d.size and not np.all(np.isfinite(d[...])):
+            err(f"C2-GLOB: {ctx}/DATA has non-finite values")
+        gs = np.asarray(g["STEP"][...]).reshape(-1)
+        gt = np.asarray(g["TIME"][...]).reshape(-1)
+        if not _dtype_is(g["STEP"], "<i4") or not np.array_equal(gs, steps):
+            err(f"C2-GLOB: {ctx}/STEP must be int32 and equal ON_PARTICLES/STEP")
+        if not _dtype_is(g["TIME"], "<f8") or not np.array_equal(gt, times):
+            err(f"C2-GLOB: {ctx}/TIME must be float64 and equal ON_PARTICLES/TIME")
 
 
 def _validate_particle_field(item, name, fctx, ndim, S, lo, hi, err) -> None:

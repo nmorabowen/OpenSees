@@ -48,6 +48,8 @@
 #include <Matrix.h>
 #include <Vector.h>
 #include "LadrunoRCKernel.h"
+#include <atomic>   // Ladruno WP-316: regSizeWarned
+#include <memory>
 
 class LadrunoRCConcrete : public NDMaterial {
  public:
@@ -107,7 +109,7 @@ class LadrunoRCConcrete : public NDMaterial {
  private:
   // Ladruno WP-274: the mode `dualTangent 0` returns to -- the constructor's
   // (0 default, 1 -secant, 2 -numericalTangent; 0 when built -dualTangent).
-  // On the wire (schema v10) and copied by getCopy, so a runtime switch survives
+  // On the wire (schema v10 on) and copied by getCopy, so a runtime switch survives
   // a database round trip and comes back to the same robust mode.
   int tanModeRobust;
   ladruno_rc_kernel::Params P;       // material constants + backbones (kernel-side)
@@ -145,6 +147,7 @@ class LadrunoRCConcrete : public NDMaterial {
   bool   regularizationDone;       // latched once at first setTrialStrain (mirror ASDConcrete3D)
   double regLch;                   // characteristic length used for regularization (diagnostic)
   bool   regWarned;                // loud-fail message emitted once (transient, not serialized)
+  std::shared_ptr<std::atomic<unsigned> > regSizeWarned;   // WP-316: element-too-large warning, one mask per material tag (1 tension, 2 compression)
   int    regularizeIfNeeded(void); // resolve lch (element or -lch) + regularize ht/hc once; -1 loud-fail
 
   // helpers
