@@ -1647,7 +1647,7 @@ arguments.
 ### 18.1 Accepted owner amendments
 
 The owner accepted A1 to A4 for ADR 237 on 2026-11-18, and decided OD1, OD2, OD3, OD4 and OD5 on 2026-11-19 (OD3 and OD4
-recorded by amendment 2, OD5 by amendment 3), OD6 on 2026-12-15 and OD7 on 2026-12-23 (both recorded by amendment 4). The `OD` ids are this contract's; they are not the ADR's working defaults O1 and O2.
+recorded by amendment 2, OD5 by amendment 3), OD6 on 2026-12-15 and OD7 on 2026-12-23 (both recorded by amendment 4), and OD8 on 2026-12-24 (recorded in amendment 6). The `OD` ids are this contract's; they are not the ADR's working defaults O1 and O2.
 
 | Id | Amendment | In this contract |
 |---|---|---|
@@ -1662,12 +1662,13 @@ recorded by amendment 2, OD5 by amendment 3), OD6 on 2026-12-15 and OD7 on 2026-
 | OD5 | 2026-11-19, after mesh-4 and mesh-5 results were seen (disclosed in 19.3): the true-3D P0 gate is the kinematic test, a certified Upper and a certified bracket on meshes 0 to 4 with monotonicity along `(0, 4)`. Mesh 5 gates nothing in P0 and stays as evidence. `MAX_GAP_3D_VM` 0.30 and `MAX_GAP_3D_DP` 0.50 keep their values as P4 exit targets for adaptive true-3D. ADR kill criterion K1 is judged at P4, not at P0 exit. Supersedes OD1 for the two 3D limits and the 3D gate meshes only | Sections 11, 11.2, 11.3, 17.8, 18.3, 19.3; `tests/limit_cases.txt` |
 | OD6 | 2026-12-15 (UTC), after the checker refused the fixed-wall `phi = 10` mesh-5 Lower and after mesh-3 and mesh-5 results were seen (disclosed in 19.4.1): two nodes of `upper3d_phi10_d` move by 9.3e-7 onto their neighbours' line. Approved then as a commit on a WP branch, and taken into this contract by amendment 4, which the owner accepted on 2026-12-23. Supersedes OD1's closed gate meshes for that one file | Sections 11, 11.2, 15.2, 19.4.1; `problem_hashes.json` |
 | OD7 | 2026-12-23, after the gate mesh was certified (disclosed in 19.4.2): `upper.p2c-vertex.v0` is a non-binding `control` on `dp_prandtl_cohesion_thin_slab`. `dp_prandtl_surcharge_thin_slab` is not covered. `MAX_GAP_PRANDTL` is unchanged | Section 19.4.2; `tests/limit_cases.txt` |
+| OD8 | 2026-12-24, after results (disclosed in 19.6.6): accepts rulings R15 and R16 as written. A certified Lower claims its value under the speed cap `TOL_SPEED_CAP`, and the correction made after the review of checker version 0.3.0 stands. No rule, tolerance, gate line, gap limit or gate mesh changes with the acceptance | Sections 18.2, 19.6 |
 
 ### 18.2 Orchestrator P0 rulings
 
 These are orchestrator rulings for P0. R1 to R8 were recorded on 2026-11-18, R9 to R11 on 2026-11-19, R13 and R14 on
-2026-12-23. **They are not owner decisions.** R15 is **proposed** by the author of the repairs A6b-1 to A6b-7 on
-2026-12-24 and waits for the orchestrator's confirmation.
+2026-12-23. **They are not owner decisions**, except where the owner confirmed one: R12 (OD4), and R15 and R16 (OD8). R15 and R16
+were proposed on 2026-12-24 by the authors of the repairs they record.
 
 | Id | Ruling | In this contract |
 |---|---|---|
@@ -1685,8 +1686,8 @@ These are orchestrator rulings for P0. R1 to R8 were recorded on 2026-11-18, R9 
 | R12 | A checker capacity or conditioning failure is not an OD2 miss; it keeps P0 open. Orchestrator ruling of 2026-11-19, **confirmed by the owner the same day as OD4** (18.1; recorded by amendment 2) | Sections 11.3, 15.8 |
 | R13 | 2026-12-23, after results and after a review that refused to admit checker version 0.2.0 (disclosed in 19.6): ranges, the Upper's `rho_defect` and `psi`, the Lower's `move_bound` and clearance, geometry, witness, gate and evaluator rules, and the withdrawal of checker versions 0.1.0 and 0.2.0; and, after an independent check of the proofs, the repairs A6-1 to A6-6. Two of its rules relax a refusal. No gate line, limit, gate mesh or case value changes | Section 19.6 |
 | R14 | 2026-12-23, after two stored mesh-5 Lowers had been seen to miss the first form of R13's move bound (disclosed in 19.6.6): the Lower's `eta` gets a second evaluation in double-double arithmetic, used only when the first exceeds `TOL_FLOOR_MAX`. No limit changes | Sections 15.9, 19.6.3 |
-| R15 | *Proposed*, 2026-12-24, after a second independent check of the proofs and with every stored result in view (disclosed in 19.6.6): the certified Lower claim gets a speed cap, `TOL_SPEED_CAP` 1e3, as the Upper claim has a stress cap, and in return needs no premise; `load_defect` and `speed_ratio` in `checks`, `identity_ratio` and `load_defect_double` in method reports, a stretched `floor_lower` in brackets, and the smallest element. No gate line, gap limit, gate mesh, case value or existing tolerance changes | Sections 7, 13, 15.6, 15.9, 17.5, 17.7, 17.8, 19.6.1, 19.6.3 |
-| R16 | *Proposed*, 2026-12-24, after a second review found a false certificate of checker version 0.3.0 (disclosed in 19.6.6): the gap to the prescribed motion of a `support` query spelled out, `not_comparable`, the limit on the change of value, two limits of the method report, the weight of a rotation, and the withdrawal of version 0.3.0. All of them tighten. No gate line, gap limit, gate mesh, case value or tolerance changes | Sections 11.3, 15.6, 15.9, 17.1, 17.6, 17.7, 17.9, 19.6.2, 19.6.4, 19.6.5 |
+| R15 | 2026-12-24, **accepted by the owner the same day as OD8** (18.1), after a second independent check of the proofs and with every stored result in view (disclosed in 19.6.6): the certified Lower claim gets a speed cap, `TOL_SPEED_CAP` 1e3, as the Upper claim has a stress cap, and in return needs no premise; `load_defect` and `speed_ratio` in `checks`, `identity_ratio` and `load_defect_double` in method reports, a stretched `floor_lower` in brackets, and the smallest element. No gate line, gap limit, gate mesh, case value or existing tolerance changes | Sections 7, 13, 15.6, 15.9, 17.5, 17.7, 17.8, 19.6.1, 19.6.3 |
+| R16 | 2026-12-24, **accepted by the owner the same day as OD8** (18.1), after a second review found a false certificate of checker version 0.3.0 (disclosed in 19.6.6): the gap to the prescribed motion of a `support` query spelled out, `not_comparable`, the limit on the change of value, two limits of the method report, the weight of a rotation, and the withdrawal of version 0.3.0. All of them tighten, except the weight of a rotation, which makes a rule independent of the unit of length and which version 0.3.0 already applied. No gate line, gap limit, gate mesh, case value or tolerance changes | Sections 11.3, 15.6, 15.9, 17.1, 17.6, 17.7, 17.9, 19.6.2, 19.6.4, 19.6.5 |
 
 ### 18.3 Evidence notes and chronology
 
@@ -1705,7 +1706,7 @@ case. That did not happen, and the record says so:
 | This revision, 2026-11-19 | Review-fix round. The Drucker-Prager 3D gate meshes are replaced by per-angle boxes (section 11) because the old box did not hold the mechanism scale. No solve has been run on any of the new meshes. The owner accepted the limits and gate meshes as disclosed (OD1); they are **closed** from this revision |
 | Amendment 3, 2026-11-19 | After the mesh-4 and mesh-5 results on `upper3d_{fixed,roller}_phi00` below had been seen, the owner moved the true-3D gate off mesh 5 and made `MAX_GAP_3D_VM` and `MAX_GAP_3D_DP` P4 exit targets with unchanged values (OD5, section 19.3). The closure stated in the row above therefore did not hold for the 3D gate. The strip and Prandtl limits and gate meshes did not move |
 | Amendment 4, 2026-12-23 | After results on both had been seen, the owner approved a 9.3e-7 shift of two nodes in the `phi = 10` mesh-3 fixture (OD6, given on 2026-12-15) and made continuous P2 a control on the cohesion strip (OD7). Disclosed in section 19.4. No limit moved |
-| Amendment 6, 2026-12-23 | After five reviews had found false certificates of checker version 0.2.0, and with every stored result in view, the orchestrator changed the acceptance rules of section 17 and withdrew checker versions 0.1.0 and 0.2.0 (R13, section 19.6). Every certified value quoted below, and in 19.3 and 19.4, was written by a withdrawn version and has no gate standing. No limit, gate line or gate mesh moved. On 2026-12-24 a second check of its proofs led to the repairs A6b-1 to A6b-7 (R15, proposed), again with every stored result in view |
+| Amendment 6, 2026-12-23 | After five reviews had found false certificates of checker version 0.2.0, and with every stored result in view, the orchestrator changed the acceptance rules of section 17 and withdrew checker versions 0.1.0 and 0.2.0 (R13, section 19.6). Every certified value quoted below, and in 19.3 and 19.4, was written by a withdrawn version and has no gate standing. No limit, gate line or gate mesh moved. On 2026-12-24 a second check of its proofs led to the repairs A6b-1 to A6b-7 (R15), again with every stored result in view, and the review of checker version 0.3.0 to a correction (R16). The owner accepted both the same day (OD8) |
 
 **Estimates and where they sit.**
 
@@ -2265,7 +2266,8 @@ behind `lower_le_target`, is recalled as before, and Shield (1954), Prandtl (192
 **Record.** Amendment 6 is the sixth change after the freeze at `03f59c1a4`, on top of amendment 5. Five independent
 reviews of checker version 0.2.0 and an adjudicator found certificates that were false, and several of the causes are
 rules of this contract, not faults of the checker. This amendment repairs those rules first. Its rulings are the
-orchestrator's (R13, section 18.2). They are **not owner decisions**. "Finding n" is the number in the adjudicated list;
+orchestrator's (R13 and R14, section 18.2). They are **not owner decisions**; the two rulings added on 2026-12-24, R15 and
+R16, were accepted by the owner (OD8, section 18.1). "Finding n" is the number in the adjudicated list;
 every number used here is defined in this file, so no reader needs that list. Where this section changes a passage it
 says so by section; the frozen text and amendments 1 to 5 otherwise stand.
 
@@ -2274,14 +2276,14 @@ includes their repair, before any checker implements it; the end of 19.6.6 lists
 Lower's `eta` (item D) was added at the same time (R14).
 
 A second independent check, of that revision, returned seven more findings, A6b-1 to A6b-7. All seven were reproduced and
-are repaired here (R15, proposed); 19.6.6 lists them, with the parts of the proposals that are not adopted. The main one
+are repaired here (R15); 19.6.6 lists them, with the parts of the proposals that are not adopted. The main one
 changes what a certified Lower claims: its proof rested on a premise about skipped rows that the stored doubles of the
 refined gate meshes do not meet. The claim now needs no premise and states a speed cap instead, the counterpart of the
 Upper's stress cap.
 
 Version 0.3.0 of the checker implemented this text and was reviewed again. The review found one false certificate, which
 comes from the checker and not from a rule, and five places where a rule was silent or loose. The passages marked
-*correction* repair them (R16, proposed); 19.6.6 lists them.
+*correction* repair them (R16); 19.6.6 lists them.
 
 | Item | Change | Findings | Sections | Executable form |
 |---|---|---|---|---|
@@ -3190,8 +3192,10 @@ tighten what a certificate has to show, or say less in its claim.
 confirmed twelve findings, one of them a blocker; six concern this text and are listed here, and the others the
 checker's code and tests. All were reproduced before anything was changed. The correction was made on 2026-12-24 and, like
 the rest of this section, **decided after results**: the stored records had been read, and the factor 100 of 17.7 was
-set after the largest quotient on them, 28, was known. Every rule below tightens: none changes the value or the floor of
-a ray query, it only refuses more. On the 489 stored certified records of version 0.1.0 neither the limit on
+set after the largest quotient on them, 28, was known. Every rule below except CK2B-3 tightens: none of them changes the
+value or the floor of a ray query, they only refuse more. CK2B-3 brings the text to what version 0.3.0 already did. Against
+the first text it drops more coefficients on a body with `L_ref` above 1 and fewer below 1; the final field is measured on
+the original rows either way (19.6.4). On the 489 stored certified records of version 0.1.0 neither the limit on
 `perturbation_bound` nor that of 17.7 stops one; they are older than `consistency`, so the third limit has nothing to
 read there.
 
@@ -3206,6 +3210,12 @@ read there.
 The sixth, the withdrawal, is item K. The limit of 17.7 is not a proof of anything: every value it stops was a bound. It
 keeps the certificate about the field that was submitted.
 
+**Acceptance by the owner (OD8).** The owner accepted R15 and R16 as written on 2026-12-24, **after results**: checker version
+0.3.1, which implements both, had certified again every result that an earlier version had certified, before the question
+was put. The acceptance changes no rule and no number of this section. When it was recorded, a review found that this
+section and R16 said of every part of R16 that it tightens; that is not so for CK2B-3, and both sentences were corrected.
+The rule itself is as accepted.
+
 **What stays open.**
 
 1. Mechanisms faster than the speed cap. The certified Lower holds against them only with a floor that grows in
@@ -3218,7 +3228,7 @@ keeps the certificate about the field that was submitted.
 4. A `kappa_eq` above about 1e7 on meshes of this size. There the coefficient condition, which still uses the double
    matrix, and the residual itself become the limits. No stored Lower is near.
 5. The stress cap of 19.6.2 for collapse loads whose stress needs a mean part above 1000 `S_ref`.
-6. The gate names withdrawn versions; it does not name the one admitted version. That needs the version to exist.
+6. The gate names withdrawn versions; it does not name the one admitted version.
 7. A mesh that overlaps itself without a fold.
 8. The `support` forms of `load_defect` and `speed_ratio` are derived in 19.6.3 and 17.7. The contract test has the second
    and not the first, because it has no Lower rows for `support`.

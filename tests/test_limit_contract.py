@@ -8322,7 +8322,10 @@ def test_interface_records_amendment_6():
         assert row in log, row
     rulings = text[text.index("### 18.2"):text.index("### 18.3")]
     assert "| R13 |" in rulings and "| R14 |" in rulings and "2026-12-23" in rulings
-    assert "| R15 | *Proposed*, 2026-12-24" in rulings
+    for ruling in ("R15", "R16"):
+        assert f"| {ruling} | 2026-12-24, **accepted by the owner the same day as OD8**" in rulings, ruling
+    assert "| OD8 | 2026-12-24, after results" in text[text.index("### 18.1"):text.index("### 18.2")]
+    assert "**Acceptance by the owner (OD8).** The owner accepted R15 and R16 as written on 2026-12-24, **after results**" in log
     assert "| Amendment 6, 2026-12-23 |" in text[text.index("### 18.3"):text.index("## 19.")]
     for name, version in sorted(WITHDRAWN_CHECKERS):
         assert f"`{name}` {version}" in log
