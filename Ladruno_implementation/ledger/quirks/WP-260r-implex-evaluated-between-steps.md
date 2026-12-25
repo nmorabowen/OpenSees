@@ -28,10 +28,17 @@ date: 2026-12-24
   `reactions` sets it to 0, so a ratio built on it is right there, but only if the last committed increment was positive.
 - **A flag for "a step is open" does not say it either.** The first fix used one, set by `commit` and cleared by
   `analysisStep`; a review found seven paths where it was wrong.
+- **`dT == 0.0` as an exact test does not say it after an `eigen`.** `domainChanged` ends with `lambda += 1; lambda -= 1`,
+  which often misses the old value by the last bit (94 % of the values below 0.1). `dT` stays about 1e-17 until the next
+  commit. Measured with an exact test: `eleForce` -6.6 %, the eigenvalue itself -6.8 %, a held-load pass +6 % in
+  displacement. A test with a reference load of 1 does not see it, because a load factor of about 4 comes back exactly.
 - **What it changes:** where the value is only read, the committed variables and the next step stay right. In
   `KRAlphaExplicit_TP`, the starter and held-load passes it enters the solution itself.
 - **Fix:** use ratio 0 while `ladrunoAtCommittedState()` is true (`SRC/material/LadrunoMaterialStatus.h`). It follows the
-  `dT == 0` of the Domain; `LadrunoStepScope` overrides it where the load factor is an unknown.
+  `dT` of the Domain with a tolerance of round-off size; `LadrunoStepScope` overrides it where the load factor is an
+  unknown, and in the material testers, which have no clock.
+- **Not covered:** `CentralDifference`, `CentralDifferenceNoDamping` and `CentralDifferenceAlternative` evaluate the new
+  strain before the time moves, so the rule takes it for the committed state. Do not use the clock flag with them.
 - **Open:** the ASD default law, `LadrunoRCConcrete`, `LadrunoRCFiniteStrain`, `LadrunoHS` (#1490).
 - **Test on an element without `update()`.** `ASDShellQ4`, `stdBrick` and `Truss` hide this.
 - **Gate:** the "no time passes" block of `tests/test_wp260r_asd_implex_clock.py`.

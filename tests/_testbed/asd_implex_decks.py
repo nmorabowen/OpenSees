@@ -388,18 +388,24 @@ def shell_forces(ops, element, clock, folder, nsteps=15, concrete=None):
     for k in ("a restore", "a second restore"):
         ops.restore(1)
         out[f"eleForce after {k}"], out[f"reactions after {k}"] = _axial(ops), _reaction(ops)
+    ops.loadConst("-time", 0.0)
+    out["eleForce after loadConst"] = _axial(ops)
     ops.wipe()
     return out
+
+
+def _shell_dc(ops, element, clock, concrete, p):
+    shell(ops, element, clock, concrete)
+    ops.equalDOF(2, 3, 1)
+    ops.load(2, p, 0.0, 0.0, 0.0, 0.0, 0.0)
+    _shell_analysis(ops, ("DisplacementControl", 2, 1, UNIT["concrete3d"]))
 
 
 def shell_dc(ops, element, clock, eigen_at=None, nsteps=18, concrete=None):
     """`shell` pushed by DisplacementControl. `eigen_at`: ask for one eigenvalue after that step; the first call makes
     the integrator rebuild its reference load at the committed state. Rows: iterations, eleForce, reaction. Last,
     after a loadConst, the force in a response-spectrum mode of zero amplitude imposed about the committed state."""
-    shell(ops, element, clock, concrete)
-    ops.equalDOF(2, 3, 1)
-    ops.load(2, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-    _shell_analysis(ops, ("DisplacementControl", 2, 1, UNIT["concrete3d"]))
+    _shell_dc(ops, element, clock, concrete, 1.0)
     rows = []
     for i in range(1, nsteps + 1):
         assert ops.analyze(1) == 0, (element, clock, i)
@@ -414,6 +420,40 @@ def shell_dc(ops, element, clock, eigen_at=None, nsteps=18, concrete=None):
     mode = _axial(ops)
     ops.wipe()
     return rows, mode
+
+
+def after_an_eigen(ops, element, clock, p, concrete=None):
+    """15 steps as in `shell_dc` with the reference load `p`, then `eigen`, then one LoadControl pass of size 0. To form
+    its reference load, the integrator adds 1 to the load factor and takes it away again. That comes back exactly for
+    p = 1 (a load factor of about 4) and not for p = 1000 (0.004). The sides are held: free ones carry a stress of about
+    0, whose sign is round-off and decides the lowest mode of this shell (#1415)."""
+    _shell_dc(ops, element, clock, concrete, p)
+    for i in (3, 4):
+        ops.fix(i, 0, 1, 0, 0, 0, 0)
+    assert ops.analyze(15) == 0
+    out = {"force before": _axial(ops)}
+    t = ops.getTime()
+    out["eigenvalue"] = ops.eigen("-fullGenLapack", 1)[0]
+    out["time shift"] = ops.getTime() - t
+    out["force after"] = _axial(ops)
+    u = ops.nodeDisp(2, 1)
+    ops.integrator("LoadControl", 0.0)
+    assert ops.analyze(1) == 0
+    out["u, held / before"] = ops.nodeDisp(2, 1) / u
+    ops.wipe()
+    return out
+
+
+def zero_control_step(ops, element, clock):
+    """Load factor before and after a DisplacementControl step of size 0."""
+    _shell_dc(ops, element, clock, None, 1.0)
+    assert ops.analyze(15) == 0
+    before = ops.getTime()
+    ops.integrator("DisplacementControl", 2, 1, 0.0)
+    assert ops.analyze(1) == 0
+    after = ops.getTime()
+    ops.wipe()
+    return before, after
 
 
 # Integrators whose no-flag ratio is 1 inside every step of a constant size, and the time at which they evaluate the
@@ -478,6 +518,64 @@ def tester_curve(ops, clock):
         out.append(ops.getStress())
     ops.wipe()
     return out
+
+
+def nd_tester_curve(ops, clock):
+    """The same with ASDConcrete3D and NDTest."""
+    point(ops, "concrete3d", clock)
+    assert ops.analyze(8) == 0
+    ops.nDMaterial("ASDConcrete3D", 7, E_C, 0.2, *LAWS, "-implex", *clock_args(clock))
+    out = []
+    for k in range(1, 16):
+        ops.NDTest("SetStrain", 7, k * UNIT["concrete3d"], 0.0, 0.0, 0.0, 0.0, 0.0)
+        out.append(ops.NDTest("GetStress", 7)[0])
+        ops.NDTest("CommitState", 7)
+    ops.wipe()
+    return out
+
+
+# One committed step of an elastic truss: the Domain is left with dT = 0.
+TCL_ANALYSIS = """model basic -ndm 1 -ndf 1
+uniaxialMaterial Elastic 1 1000.0
+node 1 0.0; node 2 1.0; fix 1 1; element Truss 1 1 2 1.0 1
+timeSeries Linear 1; pattern Plain 1 1 { load 2 1.0 }
+constraints Plain; numberer Plain; system FullGeneral; test NormDispIncr 1e-12 30 0; algorithm Newton
+integrator LoadControl 1.0; analysis Static; analyze 1
+"""
+_TCL_STEEL = "uniaxialMaterial ASDSteel1D 7 " + " ".join(map(str, STEEL)) + " -implex @"
+_TCL_CONCRETE = f"nDMaterial ASDConcrete3D 7 {E_C} 0.2 " + " ".join(map(str, LAWS)) + " -implex @"
+# 15 strain steps in each Tcl tester; @ is the clock option
+TCL_TESTERS = {
+    "uniaxial": f"""model testUniaxial
+{_TCL_STEEL}
+uniaxialTest 7
+for {{set k 1}} {{$k <= 15}} {{incr k}} {{ strainUniaxialTest [expr $k*5.0e-4]; puts "OUT [stressUniaxialTest]" }}
+""",
+    "section": f"""model testSection
+{_TCL_STEEL}
+section Uniaxial 1 7 P
+sectionTest 1
+for {{set k 1}} {{$k <= 15}} {{incr k}} {{ strainSectionTest [expr $k*5.0e-4]; puts "OUT [lindex [stressSectionTest] 0]" }}
+""",
+    # every second call commits: the stress is read at the trial
+    "planestress": f"""model testPlaneStress 2
+{_TCL_CONCRETE}
+setMaterial 7
+for {{set k 1}} {{$k <= 15}} {{incr k}} {{
+  setStrain [expr $k*2.0e-5] 0.0 0.0; puts "OUT [lindex [getStress] 0]"; setStrain [expr $k*2.0e-5] 0.0 0.0
+}}
+""",
+    "nd": f"""model testNDMaterial
+{_TCL_CONCRETE}
+ndTest material 7 ThreeDimensional
+for {{set k 1}} {{$k <= 15}} {{incr k}} {{
+  ndTest strain [expr $k*2.0e-5] 0.0 0.0 0.0 0.0 0.0; puts "OUT [lindex [ndTest getStress] 0]"; ndTest commit
+}}
+puts "COMMITTED [lindex [ndTest getStress] 0]"
+ndTest revert
+puts "REVERTED [lindex [ndTest getStress] 0]"
+""",
+}
 
 
 def sp_series(ops, mat, clock, sched, *, implex=True):
