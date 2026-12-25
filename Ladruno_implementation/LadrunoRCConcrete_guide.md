@@ -537,6 +537,42 @@ thresholds are recomputed at commit to advance the state and measure the IMPL-EX
 > `loadConst`), so the raw `Δt_{n+1}/Δt_n` would detonate the extrapolation. The material guards `t_f`
 > (falls back to `α`, clamps to `2α`) — supply roughly uniform load steps.
 
+### 7.1 `-implexClock step`: a constant ratio (WP-260r2)
+
+```tcl
+nDMaterial LadrunoRCConcrete $tag $E $nu ... -implex -implexClock step -dualTangent
+```
+
+Under `DisplacementControl` and arc-length, `Δt_{n+1}` is the increment of the load factor. That is an unknown, so it
+changes at every iteration, and the stress law moves inside the step. `-implexClock step` sets `t_f = α`, and `t_f = 0`
+where the committed state is evaluated and no time passes. Both materials take it; without it the results are
+bit-identical to before. It needs `-implex`. The rule, when to use it and its limits are those of the ASD materials
+([260r_asd_implex_clock.md](260r_asd_implex_clock.md)): for uniform steps of the controlled displacement, off for one step
+after a change of step size, and not with `CentralDifference`.
+
+**Use it with `-dualTangent` and plain Newton.** The ASD materials then need 2 iterations per step. This one needs 3 to 5,
+because it recomputes the stress split and the crack shear at the current strain in every iteration, so the frozen law is
+still nonlinear. The default tangent leaves that part out, and with it the clock saves little. A 3 x 3 m layered wall,
+6 x 6 `ASDShellQ4`, `DisplacementControl`, 12 steps of 0.25 mm, iterations in total (largest in one step):
+
+| tangent, algorithm | plain law: no flag | `step` | with `-beta`, `-tensStiff vc`, `-interlock -cyclic`: no flag | `step` |
+|---|---|---|---|---|
+| `-dualTangent`, `Newton` | stops at step 7 | **39** (4) | 114 (18) | **45** (5) |
+| `-dualTangent`, `KrylovNewton` | 80 (11) | 50 (6) | 79 (10) | 64 (8) |
+| default, `KrylovNewton` | 141 (21) | 112 (17) | 85 (10) | 76 (9) |
+| default, `Newton` | stops at step 7 | 267 (58) | 111 (14) | 109 (14) |
+
+The first row holds on 12 x 12 shells (stops at step 8 against 41; 144 against 51) and, with the add-ons, at steps four
+times smaller (438 against 158). The base shear moves by 1 % or less. With `step` it is the one of the same path driven by
+`LoadControl`, where the time increment is constant: within 0.5 % while the first cracks form and 0.12 % after. These are
+iterations, not times: `-dualTangent` costs about 5.8 times more per trial in the condensed views, so time your own model.
+
+> [!warning] Without `-implexClock step`, forces of shells without `update()` are wrong after every step (#1490)
+> On `ShellMITC4`, `ShellDKGQ` and `ShellNLDKGQ` (and other elements that evaluate their materials when a force is asked
+> for) the default law extrapolates once more in `eleForce`, in `reactions` and in the recorders. Measured on a cracked
+> unit shell: 3.28 instead of 3.47. `ASDShellQ4` is right after a converged step, and shows it after a refused step or a
+> restore.
+
 `-implex` is **default OFF** ⇒ fully-implicit, bit-identical. For a *meshed cyclic wall* `-implex`
 helps but does not fully cure the reversals — the robust cyclic tool is quasi-static explicit
 (Part III §19).
@@ -895,7 +931,7 @@ nDMaterial LadrunoRCConcrete $tag $E $nu \
     [-cyclic] \
     [-xcrack [-degKappa $k] [-degSlipRef $sr] [-degMin $dm]] \
     [-shearRetention {mcft|const|dsfm|rots}] [-shearRetFactor $μ] \
-    [-implex [-implexAlpha $a] [-implexControl $errTol $timeRedLim]] \
+    [-implex [-implexAlpha $a] [-implexClock step] [-implexControl $errTol $timeRedLim]] \
     [-tensStiff {vc|cm} [-tensStiffC $c] [-tensStiffAlpha $a]] \
     [-betaC $C] [-crackedNu $nu_c] \
     [-addonPlane {membrane|spatial}] [-crackGate {strain|damage}] \
@@ -928,6 +964,7 @@ nDMaterial LadrunoRCFiniteStrain $tag $E $nu  <same backbones + flags as above>
 | `-shearRetention` / `-shearRetFactor` | crack-shear slip-stiffness mode (§4.4) / `const`-mode `μ` | mcft / 0.4 |
 | `-crackShearLaw` | `legacy` (§4.1-§4.4) or `vc`, a cap with the compression term (§4.5; ⇒ `-interlock -crackGate damage`; MPa and mm). `LadrunoRCFiniteStrain` refuses it | legacy |
 | `-implex` / `-implexAlpha` / `-implexControl` | enable IMPL-EX (§7) / extrapolation multiplier / advisory `$errTol $timeRedLim` | OFF / 1.0 / off |
+| `-implexClock` | `step`: a constant extrapolation ratio, for `DisplacementControl` and arc-length with uniform steps; use it with `-dualTangent` and plain Newton (§7.1). Refused without `-implex` | off (ratio of time increments) |
 | `-tensStiff` / `-tensStiffC` / `-tensStiffAlpha` | tension stiffening `vc`|`cm` (§5) / `vc` coeff `c>0` (ignored in `cm`) / `cm` scale | OFF / **200** (500 before C2) / 1.0 |
 | `-betaC` | MCFT softening coefficient `C` in `β = 1/(0.8 + C ε1)` (§3); V&C 1986: `0.34/|ε'c|` | 170 |
 | `-crackedNu` | Poisson ratio of the elastic operator once `ε1 ≥ ε_cr` (irreversible latch, §5.1); must be in [0, 0.5) | off (elastic `ν` kept) |

@@ -151,6 +151,7 @@ def after_a_failed_step(ops, view, clock, nsteps=15, extra=()):
     before = resp(ops, view, "stress")
     ops.test("NormDispIncr", 1.0e-30, 1, 0)
     assert ops.analyze(1) != 0
+    ops.eleForce(1)                       # ShellMITC4 has no update(): its material keeps the refused stress until then
     after = resp(ops, view, "stress")
     ops.wipe()
     return before, after
@@ -170,7 +171,8 @@ WALLS = {
 def wall(ops, opts, clock=None, *, drive="dc", threads=1, nsteps=12, n=6, algorithm=("Newton",)):
     """3.0 x 3.0 m layered wall (six concrete layers, two bar meshes), n x n ASDShellQ4, fixed base, rigid top beam,
     axial load, then pushed 0.25 mm per step past cracking. `drive`: "dc" DisplacementControl; "sp" the same path as
-    an imposed displacement under LoadControl, where ops_Dt is constant. Returns iterations and base shear (kN) per
+    a displacement imposed through a stiff spring under LoadControl, where ops_Dt is constant (not on the top node
+    itself: the retained node of a rigidLink with an sp drifts under the Transformation handler, #1474). Returns iterations and base shear (kN) per
     completed step, the largest tensile damage, whether every step converged, and a digest of all displacements and
     base reactions."""
     L = 3000.0
@@ -226,7 +228,12 @@ def wall(ops, opts, clock=None, *, drive="dc", threads=1, nsteps=12, n=6, algori
             ops.load(top, 1.0e5, 0.0, 0.0, 0.0, 0.0, 0.0)
             solve(("DisplacementControl", top, 1, 0.25), 1e-6, algorithm)
         else:
-            ops.sp(top, 1, 0.25)
+            far = (n + 1) ** 2 + 1
+            ops.node(far, *ops.nodeCoord(top))
+            ops.fix(far, 0, 1, 1, 1, 1, 1)
+            ops.uniaxialMaterial("Elastic", 9, 1.0e10)
+            ops.element("zeroLength", n * n + 1, top, far, "-mat", 9, "-dir", 1)
+            ops.sp(far, 1, 0.25)
             solve(("LoadControl", 1.0), 1e-6, algorithm)
         its, shear, dg, ok = [], [], Digest(), True
         for _ in range(nsteps):

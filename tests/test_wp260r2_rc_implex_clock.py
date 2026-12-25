@@ -101,17 +101,22 @@ def test_step_wall_under_displacement_control(opts):
     print(opts, "step", sum(on["its"]), on["its"], "| LoadControl path", sum(ref["its"]), ref["its"],
           "| no flag", off["ok"], sum(off["its"]), off["its"])
     assert on["ok"] and ref["ok"] and on["damage"] > 0.9, on
-    assert on["shear"] == pytest.approx(ref["shear"], rel=1.0e-4)
+    # round-off (a preload changed by 1e-12, MKL threads) moves the shear by up to 0.5 % while the first cracks form,
+    # and by up to 0.12 % after step 5
+    assert on["shear"][:5] == pytest.approx(ref["shear"][:5], rel=1.0e-2)
+    assert on["shear"][5:] == pytest.approx(ref["shear"][5:], rel=3.0e-3)
     assert max(on["its"]) <= 8
     assert not off["ok"] or sum(off["its"]) > 1.5 * sum(on["its"]), "the control lost the defect"
 
 
 @pytest.mark.parametrize("view", decks.VIEWS)
 def test_a_failed_step_shows_the_committed_state(view):
-    """After a refused step the Domain updates every element once more at the committed strain."""
+    """After a refused step the committed strain is evaluated once more. LadrunoRCFiniteStrain reports the extrapolated
+    stress of a step until then, the others the implicit one, so there the two differ by the IMPL-EX error (1e-6)."""
     before, after = decks.after_a_failed_step(ops, view, "step")
     assert abs(before[0]) > 1.0
-    assert after == pytest.approx(before, rel=1e-9, abs=1e-6), view
+    assert after == pytest.approx(before, rel=1e-5 if view == "finite" else 1e-6, abs=1e-6), view
+    assert abs(decks.after_a_failed_step(ops, view, None)[1][0] / before[0] - 1.0) > 0.05, "the control lost the fault"
 
 
 @pytest.mark.parametrize("element", asd.SHELLS)
@@ -127,11 +132,13 @@ def test_forces_read_between_steps_are_those_of_the_converged_step(element, tmp_
 @pytest.mark.parametrize("element", ["ASDShellQ4", "ShellMITC4"])
 def test_eigen_between_steps_changes_nothing(element):
     """`eigen` makes DisplacementControl rebuild its reference load at the committed state (WP-260r). The forces read
-    after it, and the iterations and forces of the later steps, are those of the run without it."""
+    after it, and those of the later steps, are those of the run without it. The next step may take fewer iterations:
+    with the default tangent a commit leaves the implicit one for the predictor, and `eigen` forms it again."""
     concrete = ("LadrunoRCConcrete", 1, decks.E, decks.NU, *decks.LAWS)
     plain, mode = asd.shell_dc(ops, element, "step", concrete=concrete)
     with_eigen, _ = asd.shell_dc(ops, element, "step", eigen_at=15, concrete=concrete)
-    _same(with_eigen, plain)
+    _same([r[1:] for r in with_eigen], [r[1:] for r in plain])
+    assert all(a[0] <= b[0] for a, b in zip(with_eigen, plain)), (with_eigen, plain)
     assert mode == pytest.approx(plain[-1][1], rel=1.0e-7)
 
 

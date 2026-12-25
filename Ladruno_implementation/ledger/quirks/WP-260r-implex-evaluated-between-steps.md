@@ -39,6 +39,7 @@ date: 2026-12-24
   unknown, and in the material testers, which have no clock.
 - **Not covered:** `CentralDifference`, `CentralDifferenceNoDamping` and `CentralDifferenceAlternative` evaluate the new
   strain before the time moves, so the rule takes it for the committed state. Do not use the clock flag with them.
-- **Open:** the ASD default law, `LadrunoRCConcrete`, `LadrunoRCFiniteStrain`, `LadrunoHS` (#1490).
+- **Open:** the default law of the ASD and RC materials, and `LadrunoHS` (#1490). The RC default law uses the ratio alpha
+  where the time increment is 0, so on elements without `update()` its `reactions` are wrong on a rising load too.
 - **Test on an element without `update()`.** `ASDShellQ4`, `stdBrick` and `Truss` hide this.
 - **Gate:** the "no time passes" block of `tests/test_wp260r_asd_implex_clock.py`.
